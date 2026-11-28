@@ -13,8 +13,8 @@ CREATE TABLE rag_search_log (
     org         text        NOT NULL,
     id          uuid        NOT NULL,
     principal   text        NOT NULL,
-    -- 要求ごとの相関 ID（サーバが振る。自由文を入れさせないよう長さを抑える）。
-    trace_id    text        CHECK (char_length(trace_id) <= 128),
+    -- 要求ごとの相関 ID（サーバが振る）。自由文を入れさせないよう、英数字と _ . : - だけ・128 字まで。
+    trace_id    text        CHECK (trace_id ~ '^[0-9A-Za-z_.:-]{1,128}$'),
     -- チャットの回答のための検索なら、会話と回答（AuditTrail・#829）。
     thread_id   uuid,
     message_id  uuid,

@@ -543,3 +543,114 @@ async fn retention_and_tenant_purge_remove_rows() {
     assert_eq!(log.purge_tenant(env.ctx.tenant_id()).await.unwrap(), 1);
     assert!(log.by_trace(&env.ctx, &fresh).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn deleting_tenant_is_not_recorded_and_deleted_tenant_rows_are_swept() {
+    let Some(env) = setup().await else { return };
+    let svc = service(&env, readable(&env, &[]), RagConfig::default());
+    let before = trace();
+    svc.search(
+        &env.ctx,
+        QUERY,
+        None,
+        SearchMode::Hybrid,
+        None,
+        Some(before.as_str()),
+    )
+    .await
+    .unwrap();
+    wait_rows(&env, &env.ctx, &before).await;
+
+    // 撤去を始めた（mark_deleting と同じ状態）テナントの検索は記録しない。
+    sqlx::query(
+        "insert into tenant (tenant_id, org, display_name, status) values ($1, $2, 'x', 'deleting')",
+    )
+    .bind(env.ctx.tenant_id())
+    .bind(env.ctx.org())
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let after = trace();
+    let out = svc
+        .search(
+            &env.ctx,
+            QUERY,
+            None,
+            SearchMode::Hybrid,
+            None,
+            Some(after.as_str()),
+        )
+        .await
+        .unwrap();
+    let log = SearchLog::new(env.pool.clone());
+    let direct = rag::SearchLogEntry::new(
+        &AuditTrail::from(Some(after.as_str())),
+        SearchMode::Hybrid,
+        false,
+        1,
+        &out.debug,
+        &out.results,
+        false,
+    );
+    log.write(&env.ctx, &direct).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(log.by_trace(&env.ctx, &after).await.unwrap().is_empty());
+
+    // 撤去済み（tombstone）のテナントの行は、保持期間に関わらず掃除で消える。
+    sqlx::query("update tenant set status = 'deleted' where tenant_id = $1")
+        .bind(env.ctx.tenant_id())
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    log.sweep().await.unwrap();
+    assert!(log.by_trace(&env.ctx, &before).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn free_text_trace_id_is_not_stored() {
+    let Some(env) = setup().await else { return };
+    let svc = service(&env, readable(&env, &[]), RagConfig::default());
+    let (thread, message) = (Uuid::new_v4(), Uuid::new_v4());
+    svc.search(
+        &env.ctx,
+        QUERY,
+        None,
+        SearchMode::Hybrid,
+        None,
+        AuditTrail::for_answer(Some(QUERY), thread, message),
+    )
+    .await
+    .unwrap();
+    // 行は残るが trace_id は空（自由文は落とす）。
+    let mut found = None;
+    for _ in 0..100 {
+        let mut tx = storage::db_tenant::begin_tenant_tx(&env.pool, env.ctx.tenant())
+            .await
+            .unwrap();
+        found = sqlx::query_scalar::<_, Option<String>>(
+            "select trace_id from rag_search_log where tenant_id = $1 and message_id = $2",
+        )
+        .bind(env.ctx.tenant_id())
+        .bind(message)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(found, Some(None));
+    // DB 側でも自由文の trace_id は入らない。
+    let mut tx = storage::db_tenant::begin_tenant_tx(&env.pool, env.ctx.tenant())
+        .await
+        .unwrap();
+    let err = sqlx::query("update rag_search_log set trace_id = $1 where message_id = $2")
+        .bind("sales forecast")
+        .bind(message)
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("check"), "{err}");
+}

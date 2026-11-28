@@ -10,10 +10,12 @@
 //!   さらに `tenant_id` ＋ `org` で絞る。
 //! - 保持期間は監査ログと同じ `tenant.audit_retention_days`（既定 365 日）。
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use authz::{AuthContext, TenantId};
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::audit_trail::AuditTrail;
@@ -149,7 +151,7 @@ impl SearchLogEntry {
         narrow_empty: bool,
     ) -> Self {
         SearchLogEntry {
-            trace_id: trail.trace_id.map(str::to_owned),
+            trace_id: trail.trace_id.and_then(safe_trace_id),
             thread_id: trail.thread_id,
             message_id: trail.message_id,
             caller: trail.caller,
@@ -161,6 +163,19 @@ impl SearchLogEntry {
             zero_reason: zero_reason(debug, results.len(), narrow_empty),
         }
     }
+}
+
+/// trace_id として残してよい形か（英数字と `_ . : -` だけ・128 字まで）。
+///
+/// trace_id はサーバが振る相関 ID（OTel の 32 桁の 16 進など）だが、経路によっては外から渡った値が
+/// 来得る。空白や日本語を含む値は自由文（検索語など）になり得るので残さない（migration の CHECK と同じ規則）。
+#[must_use]
+pub fn safe_trace_id(trace_id: &str) -> Option<String> {
+    let ok = (1..=128).contains(&trace_id.len())
+        && trace_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'));
+    ok.then(|| trace_id.to_owned())
 }
 
 fn mode_str(mode: SearchMode) -> &'static str {
@@ -219,16 +234,29 @@ const SWEEP_BATCH: i64 = 5_000;
 /// 監査ログの保持日数の既定（`tenant` 行が無いテナント向け・migration 0106 と同じ）。
 const DEFAULT_RETENTION_DAYS: i32 = 365;
 
+/// 同時に走らせる書き込みの上限（超えた分は記録を諦める・検索と DB プールを守る）。
+const MAX_INFLIGHT_WRITES: usize = 32;
+
 /// `rag_search_log` の読み書き。
 #[derive(Clone)]
 pub struct SearchLog {
     pool: PgPool,
+    inflight: Arc<Semaphore>,
 }
 
 impl SearchLog {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        SearchLog { pool }
+        Self::with_max_inflight(pool, MAX_INFLIGHT_WRITES)
+    }
+
+    /// 同時書き込みの上限を指定して作る。
+    #[must_use]
+    pub fn with_max_inflight(pool: PgPool, max: usize) -> Self {
+        SearchLog {
+            pool,
+            inflight: Arc::new(Semaphore::new(max)),
+        }
     }
 
     /// 1 行書く（テナント文脈つきのトランザクション）。
@@ -242,6 +270,18 @@ impl SearchLog {
         let (nodes, chunks): (Vec<Uuid>, Vec<Uuid>) = entry.results.iter().copied().unzip();
         let prefilter = Some(d.prefilter_mode.as_str()).filter(|m| !m.is_empty());
         let mut tx = storage::db_tenant::begin_tenant_tx(&self.pool, ctx.tenant()).await?;
+        // 撤去中・撤去済みのテナントには書かない。テナント行を共有ロックで読むので、撤去
+        // （`mark_deleting` の UPDATE → 各データの消去）とは直列になり、消去の後に遅れて届いた
+        // 書き込みが記録を復活させることはない（テナント行が無い構成は書く）。
+        let status: Option<String> =
+            sqlx::query_scalar("select status from tenant where tenant_id = $1 for share")
+                .bind(ctx.tenant_id())
+                .fetch_optional(&mut *tx)
+                .await?;
+        if status.is_some_and(|s| s != "active") {
+            tracing::debug!("撤去中のテナントの検索は記録しない");
+            return Ok(());
+        }
         sqlx::query(
             "insert into rag_search_log (tenant_id, org, id, principal, trace_id, thread_id, \
                message_id, caller, mode, scoped, top_k, returned, prefilter_mode, readable_tags, \
@@ -291,10 +331,17 @@ impl SearchLog {
     }
 
     /// 検索の応答を待たせずに書く。失敗しても検索には影響させず warn を出す。
-    pub fn spawn_write(&self, ctx: &AuthContext, entry: SearchLogEntry) {
+    ///
+    /// 同時の書き込みが上限に達していれば、書かずに warn を出して `false` を返す（記録より検索を優先）。
+    pub fn spawn_write(&self, ctx: &AuthContext, entry: SearchLogEntry) -> bool {
+        let Ok(permit) = Arc::clone(&self.inflight).try_acquire_owned() else {
+            tracing::warn!("検索の記録の書き込みが混んでいるため、この検索は記録しません");
+            return false;
+        };
         let log = self.clone();
         let ctx = ctx.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             if let Err(e) = log.write(&ctx, &entry).await {
                 tracing::warn!(
                     error = %e,
@@ -303,6 +350,7 @@ impl SearchLog {
                 );
             }
         });
+        true
     }
 
     /// trace_id で引く（呼び出し元の `tenant_id` ＋ `org` の行だけ）。
@@ -371,6 +419,7 @@ impl SearchLog {
                    select l.ctid from rag_search_log l \
                    left join tenant t on t.tenant_id = l.tenant_id \
                    where l.created_at < now() - make_interval(days => coalesce(t.audit_retention_days, $1)) \
+                      or t.status = 'deleted' \
                    limit $2))",
             )
             .bind(DEFAULT_RETENTION_DAYS)
@@ -503,6 +552,51 @@ mod tests {
             ..d
         };
         assert_eq!(zero_reason(&d, 0, false), Some(ZeroReason::Unknown));
+    }
+
+    #[test]
+    fn trace_id_keeps_only_token_like_values() {
+        assert_eq!(
+            safe_trace_id("4bf92f3577b34da6a3ce929d0e0e4736").as_deref(),
+            Some("4bf92f3577b34da6a3ce929d0e0e4736")
+        );
+        assert_eq!(
+            safe_trace_id("trace-a.b:c_d").as_deref(),
+            Some("trace-a.b:c_d")
+        );
+        assert_eq!(safe_trace_id(""), None);
+        assert_eq!(safe_trace_id("四半期売上"), None);
+        assert_eq!(safe_trace_id("sales forecast"), None);
+        assert_eq!(safe_trace_id(&"a".repeat(129)), None);
+    }
+
+    #[tokio::test]
+    async fn writes_beyond_the_inflight_limit_are_dropped() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody:nothing@127.0.0.1:1/none")
+            .unwrap();
+        let ctx = AuthContext::new(
+            authz::Principal {
+                kind: authz::PrincipalKind::User,
+                id: "u".into(),
+                email: None,
+                groups: vec![],
+                roles: vec![],
+                tenant_id: Some("t".into()),
+            },
+            "o".into(),
+            TenantId::parse("t").unwrap(),
+        );
+        let entry = SearchLogEntry::new(
+            &AuditTrail::default(),
+            SearchMode::Hybrid,
+            false,
+            1,
+            &SearchDebug::default(),
+            &[],
+            false,
+        );
+        assert!(!SearchLog::with_max_inflight(pool, 0).spawn_write(&ctx, entry));
     }
 
     #[test]
