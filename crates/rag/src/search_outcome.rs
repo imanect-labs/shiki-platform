@@ -76,8 +76,9 @@ pub struct SearchOutcome {
 /// - outcome: 0 件 = `Zero`／1 件以上で「件数 < `top_k`」または「最上位の関連度が `Low`」=
 ///   `Low`／それ以外 = `Hit`。
 /// - `Zero` の理由は次の順で最初に当たったもの: `Degraded` → `NoReadable` → `NoCandidates` →
-///   `AllDenied` → `StaleIndex` → `BelowMinScore`。どれにも当たらない（post-filter 後の
-///   上限スコープの再検証で全部外れた）ときは `NoCandidates`（範囲内に候補が無かった）。
+///   `AllDenied` → `StaleIndex`（post-filter 通過分が rerank に 1 件も届かず、hydrate で落ちた
+///   ものがある）→ `BelowMinScore`。どれにも当たらない（post-filter 後の上限スコープの再検証で
+///   全部外れた）ときは `NoCandidates`（範囲内に候補が無かった）。
 /// - `Low` の理由は、`Degraded` が優先、次に件数を最も削った段（同数なら上の順で前の段）。
 ///   件数は満たしていて関連度だけが低い場合、削った段は無いので `None`。
 #[must_use]
@@ -125,7 +126,10 @@ fn zero_reason(d: &SearchDebug) -> ZeroReason {
         ZeroReason::NoCandidates
     } else if d.fused > 0 && passed == 0 {
         ZeroReason::AllDenied
-    } else if passed > 0 && d.hydrate_dropped >= passed {
+    } else if passed > 0 && d.reranked == 0 && d.hydrate_dropped > 0 {
+        // post-filter を通った候補がどれも rerank に届かず、hydrate で落ちたものがある。
+        // 「通過数 <= hydrate 落ち」では判定しない: 最終 hydrate の前にプールを
+        // `rerank_pool.max(top_k)` へ切り詰めるので、切り詰めで外れた分が分母に残る。
         ZeroReason::StaleIndex
     } else if d.reranked > 0 && d.below_min_score >= d.reranked {
         ZeroReason::BelowMinScore
@@ -231,6 +235,18 @@ mod tests {
         for (d, want) in cases {
             assert_eq!(zero(&d), Some(want), "{d:?}");
         }
+    }
+
+    #[test]
+    fn stale_index_ignores_candidates_cut_by_pool_truncation() {
+        // 認可済み 64 件をプール 32 件へ切り詰め、その 32 件が最終 hydrate で全部落ちた。
+        let d = SearchDebug {
+            dense_hits: 64,
+            fused: 64,
+            hydrate_dropped: 32,
+            ..debug()
+        };
+        assert_eq!(zero(&d), Some(ZeroReason::StaleIndex));
     }
 
     #[test]
