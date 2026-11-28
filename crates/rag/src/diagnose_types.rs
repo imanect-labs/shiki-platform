@@ -14,7 +14,8 @@ use crate::search_types::SearchMode;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnoseStage {
-    /// 索引に検索できるチャンクが無い（未取り込み・失敗・埋め込みモデル版の不一致）。
+    /// 索引に検索できるチャンクが無い（未取り込み・失敗）。dense 単独では埋め込みモデル版の
+    /// 不一致も含む（keyword は埋め込みを使わないので hybrid / keyword では落ちない）。
     Index,
     /// pre-filter の可読タグに文書のタグが入らない（読める範囲の外）。
     Readable,
@@ -24,7 +25,8 @@ pub enum DiagnoseStage {
     Keyword,
     /// hybrid モードで、dense と keyword のどちらの候補にも入らなかった。
     Retrieval,
-    /// post-filter（OpenFGA の file 粒度の最終判定）で落ちた。
+    /// 候補に入ったのに post-filter（OpenFGA の file 粒度の最終判定）の許可が得られなかった。
+    /// 検索中に権限が剥奪されて拒否されたときは、読めない文書と同じく診断全体が NotFound になる。
     PostFilter,
     /// RRF 融合後の順位が rerank プールの上限より下だった。
     Fusion,
@@ -70,6 +72,7 @@ pub struct IndexDiagnosis {
     /// 検索対象のチャンクの埋め込みモデル版（重複なし）。
     pub embedding_model_versions: Vec<String>,
     /// 全チャンクの埋め込みモデル版が現行設定と一致するか（チャンクが無ければ false）。
+    /// 不一致で索引落ちと判定するのは dense 単独モードだけ。
     pub model_matches: bool,
 }
 

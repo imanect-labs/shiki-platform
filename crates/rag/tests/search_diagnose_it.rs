@@ -18,9 +18,14 @@
 mod common;
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use authz::AuthContext;
+use async_trait::async_trait;
+use authz::{
+    AuthContext, AuthzClient, AuthzError, Consistency, FgaObject, ObjectType, ReadTupleKey,
+    Relation, Subject,
+};
 use common::{fake_vector, test_ctx, FakeEmbedder, FakeReranker, FakeVectorStore, ScriptedAuthz};
 use rag::fulltext::{FulltextDoc, FulltextIndex};
 use rag::vector_store::{ChunkPoint, VectorStore};
@@ -290,7 +295,7 @@ async fn index_stage_for_missing_failed_and_stale_model() {
     assert_eq!(d.index.job_status.as_deref(), Some("failed"));
     assert!(d.index.job_has_error);
 
-    // 埋め込みモデル版が現行設定と違う（旧版の索引のまま）。
+    // 埋め込みモデル版が現行設定と違う（旧版の索引のまま）。dense 単独では索引落ち。
     let stale = seed(
         &env,
         Doc {
@@ -299,7 +304,7 @@ async fn index_stage_for_missing_failed_and_stale_model() {
         },
     )
     .await;
-    let d = diagnose(&svc, &env, stale, 3, SearchMode::Hybrid)
+    let d = diagnose(&svc, &env, stale, 3, SearchMode::Dense)
         .await
         .unwrap();
     assert_eq!(d.dropped_at, DiagnoseStage::Index);
@@ -309,6 +314,21 @@ async fn index_stage_for_missing_failed_and_stale_model() {
         vec!["old-model".to_string()]
     );
     assert!(!d.index.model_matches);
+
+    // keyword は埋め込みを使わないので、keyword 単独では通常検索に出る（索引落ちにしない）。
+    let d = diagnose(&svc, &env, stale, 3, SearchMode::Keyword)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Found);
+    assert!(
+        !d.index.model_matches,
+        "不一致そのものは索引の情報として返す"
+    );
+    let output = svc
+        .search(&env.ctx, QUERY, Some(3), SearchMode::Keyword, None, None)
+        .await
+        .unwrap();
+    assert!(output.results.iter().any(|r| r.file_id == stale));
 }
 
 #[tokio::test]
@@ -550,4 +570,139 @@ async fn audit_records_diagnose_without_content() {
     .await
     .unwrap();
     assert_eq!(searches, 0);
+}
+
+/// file の check を先頭 `allowed_checks` 回だけ台本どおりに答え、その後は deny する（検索中の剥奪）。
+/// `fail_list` なら可読集合の算出（ListObjects）を失敗させる（検索の途中失敗）。
+struct FlakyAuthz {
+    inner: ScriptedAuthz,
+    allowed_checks: AtomicUsize,
+    fail_list: bool,
+}
+
+#[async_trait]
+impl AuthzClient for FlakyAuthz {
+    async fn check(
+        &self,
+        subject: &Subject,
+        relation: Relation,
+        object: &FgaObject,
+        consistency: Consistency,
+    ) -> Result<bool, AuthzError> {
+        let remaining = self.allowed_checks.load(Ordering::SeqCst);
+        if remaining == 0 {
+            return Ok(false);
+        }
+        self.allowed_checks.store(remaining - 1, Ordering::SeqCst);
+        self.inner
+            .check(subject, relation, object, consistency)
+            .await
+    }
+    async fn write_tuple(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        self.inner.write_tuple(s, r, o).await
+    }
+    async fn delete_tuple(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        self.inner.delete_tuple(s, r, o).await
+    }
+    async fn read_tuples(
+        &self,
+        o: &FgaObject,
+        r: Option<Relation>,
+    ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        self.inner.read_tuples(o, r).await
+    }
+    async fn list_objects(
+        &self,
+        s: &Subject,
+        r: Relation,
+        t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        if self.fail_list {
+            return Err(AuthzError::Unexpected {
+                status: 503,
+                body: "unavailable".into(),
+            });
+        }
+        self.inner.list_objects(s, r, t).await
+    }
+    async fn delete_object_tuples(&self, o: &FgaObject) -> Result<u32, AuthzError> {
+        self.inner.delete_object_tuples(o).await
+    }
+    async fn read_subject_objects(
+        &self,
+        s: &Subject,
+        t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        self.inner.read_subject_objects(s, t).await
+    }
+}
+
+fn flaky_service(env: &Env, allowed_checks: usize, fail_list: bool) -> SearchService {
+    SearchService::new(
+        env.pool.clone(),
+        config(4, 2, None),
+        Arc::new(FakeEmbedder),
+        Arc::new(FakeReranker),
+        Arc::clone(&env.vector) as _,
+        Arc::clone(&env.fulltext) as _,
+        Arc::new(FlakyAuthz {
+            inner: authz(env, &[]),
+            allowed_checks: AtomicUsize::new(allowed_checks),
+            fail_list,
+        }),
+        AuditRecorder::new(env.pool.clone()),
+    )
+}
+
+async fn last_diagnose_audit(env: &Env) -> (String, serde_json::Value) {
+    sqlx::query_as(
+        "select decision, metadata from audit_log \
+         where tenant_id = $1 and action = 'rag.diagnose' order by id desc limit 1",
+    )
+    .bind(env.ctx.tenant_id())
+    .fetch_one(&env.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn revoked_during_search_is_not_found_without_details() {
+    let Some(env) = setup().await else { return };
+    let file = seed(&env, Doc::new("doc", 0.9, "revenue report")).await;
+    // 冒頭の判定（1 回目の check）は許可、検索中の post-filter（2 回目）で剥奪済み → deny。
+    let svc = flaky_service(&env, 1, false);
+    let err = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
+        .await
+        .expect_err("検索中に剥奪されたら順位・スコアを返さない");
+    assert!(matches!(err, RagError::NotFound), "{err:?}");
+    let (decision, metadata) = last_diagnose_audit(&env).await;
+    assert_eq!(decision, "deny");
+    assert_eq!(metadata["dropped_at"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn failed_diagnose_is_still_audited() {
+    let Some(env) = setup().await else { return };
+    let file = seed(&env, Doc::new("doc", 0.9, "revenue report")).await;
+    // 冒頭の判定は通るが、検索の可読集合の算出（ListObjects）が失敗する。
+    let svc = flaky_service(&env, usize::MAX, true);
+    let err = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
+        .await
+        .expect_err("検索の失敗はそのまま返す");
+    assert!(matches!(err, RagError::Authz(_)), "{err:?}");
+    let (decision, metadata) = last_diagnose_audit(&env).await;
+    assert_eq!(decision, "allow");
+    assert_eq!(metadata["failed"], true);
+    assert_eq!(metadata["dropped_at"], serde_json::Value::Null);
+    assert_eq!(metadata["file_id"], serde_json::json!(file));
 }

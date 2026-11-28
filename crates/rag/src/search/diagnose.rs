@@ -157,9 +157,26 @@ impl DiagnoseProbe {
     }
 }
 
+/// 監査に残す診断の結末。
+#[derive(Debug, Clone, Copy)]
+enum Outcome {
+    /// 判定まで届いた（落ちた段階）。
+    Done(DiagnoseStage),
+    /// 読めない・存在しない（deny）。
+    NotFound,
+    /// 途中で失敗した。
+    Failed,
+}
+
+/// 索引の段階を通るか。検索対象チャンクが無ければ落ちる。埋め込みモデル版の不一致は dense
+/// 単独のときだけ落とす（keyword は埋め込みを使わないので、hybrid / keyword では通常検索にも出る）。
+fn index_passes(d: &SearchDiagnosis) -> bool {
+    d.index.chunk_count > 0 && (d.index.model_matches || d.mode != SearchMode::Dense)
+}
+
 /// 記録から落ちた段階を決める（検索の処理順に最初に外れた段階）。
 fn dropped_at(d: &SearchDiagnosis) -> DiagnoseStage {
-    if d.index.chunk_count == 0 || !d.index.model_matches {
+    if !index_passes(d) {
         return DiagnoseStage::Index;
     }
     if d.readable.as_ref().is_some_and(|r| !r.in_readable_tags) {
@@ -209,16 +226,52 @@ impl SearchService {
         mode: SearchMode,
         trace_id: Option<&str>,
     ) -> Result<SearchDiagnosis, RagError> {
-        // 存在・org・削除済みと、post-filter と同じ OpenFGA の判定を**両方とも**引いてから
-        // まとめて判定する（どちらで落ちても同じ仕事量・同じエラー）。
-        let (exists, decisions) = futures::try_join!(
-            self.live_file_exists(ctx, file_id),
-            file_decisions(ctx, self.authz.as_ref(), vec![file_id]),
-        )?;
-        if !(exists && decisions.get(&file_id).copied().unwrap_or(false)) {
-            self.audit_diagnose(ctx, query, file_id, None, trace_id)
+        // 成否にかかわらず 1 回の診断につき 1 行の監査を残す（失敗した診断も追えるように）。
+        match self
+            .diagnose_inner(ctx, query, file_id, top_k, mode, trace_id)
+            .await
+        {
+            Ok(Some(diagnosis)) => {
+                self.audit_diagnose(
+                    ctx,
+                    query,
+                    file_id,
+                    Outcome::Done(diagnosis.dropped_at),
+                    trace_id,
+                )
                 .await?;
-            return Err(RagError::NotFound);
+                Ok(diagnosis)
+            }
+            Ok(None) => {
+                self.audit_diagnose(ctx, query, file_id, Outcome::NotFound, trace_id)
+                    .await?;
+                Err(RagError::NotFound)
+            }
+            Err(err) => {
+                // 元のエラーを返す（監査の失敗で上書きしない）。監査の失敗はログに残す。
+                if let Err(audit_err) = self
+                    .audit_diagnose(ctx, query, file_id, Outcome::Failed, trace_id)
+                    .await
+                {
+                    tracing::warn!(error = %audit_err, "rag.diagnose の失敗の監査を残せなかった");
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// 診断の本体。`Ok(None)` は「読めない・存在しない」（呼び出し側で NotFound にする）。
+    async fn diagnose_inner(
+        &self,
+        ctx: &AuthContext,
+        query: &str,
+        file_id: Uuid,
+        top_k: Option<u32>,
+        mode: SearchMode,
+        trace_id: Option<&str>,
+    ) -> Result<Option<SearchDiagnosis>, RagError> {
+        if !self.can_view_live_file(ctx, file_id).await? {
+            return Ok(None);
         }
 
         let top_k = self.effective_top_k(top_k);
@@ -237,7 +290,7 @@ impl SearchService {
             rerank: None,
             final_rank: None,
         };
-        if diagnosis.index.chunk_count > 0 && diagnosis.index.model_matches {
+        if index_passes(&diagnosis) {
             let mut probe = DiagnoseProbe::new(file_id, file_tags);
             self.search_bounded(
                 ctx,
@@ -252,11 +305,26 @@ impl SearchService {
             .await?;
             self.fill_from_probe(ctx, query, mode, probe, &mut diagnosis)
                 .await?;
+            // 冒頭の判定の後で剥奪・削除されたら、後段で集めた順位・スコアも返さない。
+            // post-filter で拒否された（検索中に剥奪された）場合も、読めない文書と同じ扱い。
+            if diagnosis.post_filter_allowed == Some(false)
+                || !self.can_view_live_file(ctx, file_id).await?
+            {
+                return Ok(None);
+            }
         }
         diagnosis.dropped_at = dropped_at(&diagnosis);
-        self.audit_diagnose(ctx, query, file_id, Some(diagnosis.dropped_at), trace_id)
-            .await?;
-        Ok(diagnosis)
+        Ok(Some(diagnosis))
+    }
+
+    /// 本人が今その文書を読めるか: 存在・org・削除済みと、post-filter と同じ OpenFGA の判定を
+    /// **両方とも**引いてからまとめて判定する（どちらで落ちても同じ仕事量・同じ結果）。
+    async fn can_view_live_file(&self, ctx: &AuthContext, file_id: Uuid) -> Result<bool, RagError> {
+        let (exists, decisions) = futures::try_join!(
+            self.live_file_exists(ctx, file_id),
+            file_decisions(ctx, self.authz.as_ref(), vec![file_id]),
+        )?;
+        Ok(exists && decisions.get(&file_id).copied().unwrap_or(false))
     }
 
     /// 観測点の記録を結果へ移す。dense / keyword の候補に入らなかったら、同じ検索を文書だけに
@@ -401,15 +469,20 @@ impl SearchService {
     }
 
     /// `rag.diagnose` の監査。検索語は `rag.search` と同じ鍵付き HMAC（本文・検索語は残さない）。
-    /// 文書が見つからなかった（読めない・存在しない）ときは deny で段階なし。
+    /// 文書が見つからなかった（読めない・存在しない）ときは deny で段階なし。途中で失敗した
+    /// 診断は allow・段階なし・`failed: true`（認可は通ったが判定まで届かなかった）。
     async fn audit_diagnose(
         &self,
         ctx: &AuthContext,
         query: &str,
         file_id: Uuid,
-        stage: Option<DiagnoseStage>,
+        outcome: Outcome,
         trace_id: Option<&str>,
     ) -> Result<(), RagError> {
+        let stage = match outcome {
+            Outcome::Done(stage) => Some(stage),
+            Outcome::NotFound | Outcome::Failed => None,
+        };
         let query_hmac = self.query_hash_key.digest(ctx.tenant_id(), query);
         let file = file_id.to_string();
         self.audit
@@ -419,16 +492,17 @@ impl SearchService {
                     action: AuditAction::RagDiagnose,
                     object_type: "file",
                     object_id: &file,
-                    decision: if stage.is_some() {
-                        Decision::Allow
-                    } else {
+                    decision: if matches!(outcome, Outcome::NotFound) {
                         Decision::Deny
+                    } else {
+                        Decision::Allow
                     },
                     trace_id,
                     metadata: serde_json::json!({
                         "query_hmac": query_hmac,
                         "file_id": file_id,
                         "dropped_at": stage.map(DiagnoseStage::as_str),
+                        "failed": matches!(outcome, Outcome::Failed),
                     }),
                 },
             )
@@ -488,7 +562,14 @@ mod tests {
         assert_eq!(dropped_at(&base()), DiagnoseStage::Found);
 
         let mut d = base();
+        d.index.chunk_count = 0;
+        assert_eq!(dropped_at(&d), DiagnoseStage::Index);
+
+        // モデル版の不一致は dense 単独だけ索引落ち（keyword は埋め込みを使わない）。
+        let mut d = base();
         d.index.model_matches = false;
+        assert_eq!(dropped_at(&d), DiagnoseStage::Found);
+        d.mode = SearchMode::Dense;
         assert_eq!(dropped_at(&d), DiagnoseStage::Index);
 
         let mut d = base();
