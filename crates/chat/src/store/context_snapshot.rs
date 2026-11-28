@@ -300,6 +300,35 @@ mod tests {
         assert_eq!(b.truncated_count(), 2);
     }
 
+    /// 剪定（agent-core の実関数）で畳まれた検索結果が、控えの folded / truncated_count に届く。
+    #[test]
+    fn real_pruning_feeds_truncated_count() {
+        use llm_gateway::{Block, Message, Role};
+        let big = "検索結果".repeat(400);
+        let result = |id: &str| Message {
+            role: Role::Tool,
+            content: vec![Block::tool_result(id, &big, false)],
+        };
+        // 2 回検索した履歴（1 回目は古い・2 回目は直近）。
+        let mut messages = vec![result("search-1"), result("search-2")];
+        let mut b = SnapshotBuilder::default();
+        b.observe_tool_result("search-1");
+        b.observe_citation(&cite("c1", "f1", Some(1)));
+        b.observe_citation(&cite("c2", "f2", Some(1)));
+        b.observe_tool_result("search-2");
+        b.observe_citation(&cite("c3", "f3", Some(2)));
+        // 直近 1 件を残して古い結果を畳む（文脈長の都合で切られた）。
+        assert!(agent_core::context::prune_history(&mut messages, 1, 1));
+        b.mark_folded(agent_core::context::folded_tool_results(&messages));
+        let folded: Vec<(&str, bool)> = b
+            .entries()
+            .iter()
+            .map(|e| (e.chunk_id.as_str(), e.folded))
+            .collect();
+        assert_eq!(folded, vec![("c1", true), ("c2", true), ("c3", false)]);
+        assert_eq!(b.truncated_count(), 2);
+    }
+
     #[test]
     fn entries_serialize_without_snippet() {
         let mut b = SnapshotBuilder::default();
