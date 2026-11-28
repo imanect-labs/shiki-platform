@@ -77,10 +77,58 @@ class ParseRequest(BaseModel):
         return self
 
 
+class ParserKind(StrEnum):
+    """どの経路で解析したか。"""
+
+    DOCLING = "docling"
+    PLAIN_TEXT = "plain_text"
+    SLIDE = "slide"
+
+
+class ParseFallback(StrEnum):
+    """本来の解析が全うできず、代わりの結果を返したか。"""
+
+    NONE = "none"
+    # 構造解析をあきらめ、平文として扱った（現状の経路では出さない。将来の代替経路用）。
+    PLAIN_TEXT = "plain_text"
+    # Docling が一部のページ・要素の変換に失敗し、残りだけを返した。
+    PARTIAL_SUCCESS = "partial_success"
+
+
+class ParseQuality(BaseModel):
+    """解析の出来を表す数値とラベル（構造が壊れたことに気づくための信号・#44）。
+
+    **文書の本文は一切入れない**（数とラベルだけ）。保存・メトリクス・画面にそのまま出すため、
+    ここに文字列の本文が混ざると権限の外へ漏れる。
+    """
+
+    parser: ParserKind
+    fallback: ParseFallback = ParseFallback.NONE
+    # ページの概念が無い形式（docx・md・平文など）は 0。slide はスライド数。
+    page_count: int = 0
+    # 本文（または表のセル）が 1 つでも取れたページの数。
+    pages_with_text: int = 0
+    # OCR したセルを含むページの割合（0〜1）。ページが無ければ 0。
+    ocr_page_ratio: float = 0.0
+    # OCR の平均信頼度（0〜1）。OCR したページが無い・取れないときは null。
+    ocr_confidence: float | None = None
+    table_count: int = 0
+    table_cell_count: int = 0
+    # セルが取れなかった（セル 0 件・全セルが空）表の数。セル照合・表構造の失敗の兆候。
+    tables_without_cells: int = 0
+    heading_count: int = 0
+    # 見出しレベル（1 が最上位）ごとの件数。JSON のキーは文字列（"1"・"2"…）になる。
+    heading_levels: dict[int, int] = Field(default_factory=dict)
+    # 本文の文字に占める U+FFFD と制御文字（改行・タブ等を除く）の割合（0〜1）。
+    replacement_char_ratio: float = 0.0
+
+
 class ParseResponse(BaseModel):
     blocks: list[ParsedBlock]
-    # OCR を実行したか（スキャン PDF の可視化・デバッグ用）。
+    # OCR を実行したか（スキャン PDF の可視化・デバッグ用）。後方互換のため残す。
     used_ocr: bool = False
+    # 解析の出来（本文を含まない数値だけ）。/parse は常に埋める。
+    quality: ParseQuality | None = None
 
 
 class EmbedInputType(StrEnum):

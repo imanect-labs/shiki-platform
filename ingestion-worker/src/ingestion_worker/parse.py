@@ -20,7 +20,8 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, HTTPException
 
-from .schemas import BlockType, ParsedBlock, ParseRequest, ParseResponse, Prov
+from .quality import block_quality, docling_quality
+from .schemas import BlockType, ParsedBlock, ParseRequest, ParseResponse, ParserKind, Prov
 from .security import source_url_rejection
 from .settings import get_settings
 
@@ -517,13 +518,16 @@ async def parse(req: ParseRequest) -> ParseResponse:
     data = await _load(req)
 
     if content_type in _PLAIN_TEXT_TYPES:
-        return ParseResponse(blocks=_plain_text_blocks(data), used_ocr=False)
+        blocks = _plain_text_blocks(data)
+        quality = block_quality(blocks, ParserKind.PLAIN_TEXT)
+        return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
 
     if content_type == _SLIDE_TYPE:
         blocks = _slide_blocks(data)
         if not blocks:
             raise _parse_error("empty_document", "抽出可能なテキストがありません")
-        return ParseResponse(blocks=blocks, used_ocr=False)
+        quality = block_quality(blocks, ParserKind.SLIDE)
+        return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
 
     if content_type not in _DOCLING_TYPES:
         raise _parse_error("unsupported_content_type", content_type)
@@ -586,4 +590,8 @@ async def _docling_parse(
     blocks = _docling_blocks(result.document)
     if not blocks:
         raise _parse_error("empty_document", "抽出可能なテキストがありません")
-    return ParseResponse(blocks=blocks, used_ocr=content_type == "application/pdf")
+    return ParseResponse(
+        blocks=blocks,
+        used_ocr=content_type == "application/pdf",
+        quality=docling_quality(result.document, result, blocks),
+    )
