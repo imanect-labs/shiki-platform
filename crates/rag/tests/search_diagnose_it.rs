@@ -2,8 +2,9 @@
 //!
 //! 実 Postgres のみ必要（`STORAGE_TEST_DATABASE_URL`）。authz は台本フェイク（ScriptedAuthz）で
 //! 可読タグと deny を厳密に制御し、段階ごとに「そこで落ちる状況」を作って判定を確かめる:
-//! 索引（未取り込み・失敗・モデル版不一致）／読める範囲／dense・keyword の圏外／融合／rerank／
-//! top_k／found（通常検索の同じ順位と一致）／読めない・存在しない・別 org が同じ NotFound／監査。
+//! 索引（未取り込み・失敗・モデル版不一致）／古い版／読める範囲／dense・keyword の圏外／融合／
+//! rerank（下限・押し出し）／top_k／found（通常検索の同じ順位と一致）／読めない・存在しない・
+//! 別 org が同じ NotFound／監査／検索の記録（rag_search_log）に残さない。
 
 // テストコード: pedantic/安全系 lint は本番コードのみ厳格化する方針のため許容する。
 #![allow(
@@ -459,12 +460,25 @@ async fn top_k_stage_and_found_match_normal_search() {
     let b = seed(&env, Doc::new("b", 0.9, "revenue")).await;
     let c = seed(&env, Doc::new("c", 0.7, "rep")).await;
 
-    // top_k=1 では b（rerank 2 位）は top_k 外。
+    // top_k=1: b は融合 1 位（dense 1 位）だが rerank で 2 位へ押し出された。
     let d = diagnose(&svc, &env, b, 1, SearchMode::Hybrid)
         .await
         .unwrap();
-    assert_eq!(d.dropped_at, DiagnoseStage::TopK);
+    assert_eq!(d.dropped_at, DiagnoseStage::RerankDemoted);
+    assert_eq!(d.fusion.as_ref().and_then(|f| f.rank), Some(1));
     assert_eq!(d.final_rank, Some(2));
+
+    // top_k=1: c は融合の時点で top_k の外 → top_k で切られた。
+    let d = diagnose(&svc, &env, c, 1, SearchMode::Hybrid)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::TopK);
+    assert!(d
+        .fusion
+        .as_ref()
+        .and_then(|f| f.rank)
+        .is_some_and(|r| r > 1));
+    assert!(d.final_rank.is_some_and(|r| r > 1));
 
     // top_k=3 なら全部出る。診断の「found・順位 n」は通常検索の n 番目と一致する。
     let output = svc
@@ -485,6 +499,106 @@ async fn top_k_stage_and_found_match_normal_search() {
             "診断の順位 {n} と通常検索の結果が一致する"
         );
     }
+}
+
+/// 文書の現行版を進める（索引のチャンクは版 1 のまま＝新しい版の取り込みが失敗・未完了）。
+async fn bump_version(env: &Env, file: Uuid) {
+    sqlx::query("update node set version = version + 1 where id = $1")
+        .bind(file)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn stale_version_unless_found() {
+    let Some(env) = setup().await else { return };
+    // dense_stage と同じ設定: 2 位以下は dense の候補に入らない。
+    let svc = service(&env, authz(&env, &[]), config(1, 1, None));
+    let top = seed(&env, Doc::new("top", 0.9, "revenue report")).await;
+    let target = seed(&env, Doc::new("target", 0.3, "revenue report")).await;
+    bump_version(&env, top).await;
+    bump_version(&env, target).await;
+
+    // 旧版のまま出なかった → 古い版（dense の圏外より優先）。
+    let d = diagnose(&svc, &env, target, 1, SearchMode::Dense)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::StaleVersion);
+    assert_eq!(
+        (d.index.indexed_version, d.index.current_version),
+        (Some(1), 2)
+    );
+    assert_eq!(
+        d.dense.as_ref().and_then(|r| r.rank),
+        None,
+        "段階の記録は返す"
+    );
+
+    // 旧版のままでも実際に結果に出ていれば found。
+    let d = diagnose(&svc, &env, top, 1, SearchMode::Dense)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Found);
+    assert_eq!(d.final_rank, Some(1));
+
+    // 版が揃っていれば古い版にはならない。
+    let fresh = seed(&env, Doc::new("fresh", 0.2, "revenue report")).await;
+    let d = diagnose(&svc, &env, fresh, 1, SearchMode::Dense)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Dense);
+    assert_eq!(
+        (d.index.indexed_version, d.index.current_version),
+        (Some(1), 1)
+    );
+}
+
+#[tokio::test]
+async fn diagnose_is_not_recorded_as_search() {
+    let Some(env) = setup().await else { return };
+    let svc = service(&env, authz(&env, &[]), config(4, 2, None));
+    let file = seed(&env, Doc::new("doc", 0.9, "revenue report")).await;
+    let d = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Found);
+
+    // 通常の検索は記録される。記録は 1 本の書き手が順に書くので、通常の検索の行（trace_id で
+    // 見分ける）が見えた時点で、先に走った診断の行も（書かれていれば）見えている。
+    let trace = "0123456789abcdef0123456789abcdef";
+    svc.search(
+        &env.ctx,
+        QUERY,
+        Some(3),
+        SearchMode::Hybrid,
+        None,
+        Some(trace),
+    )
+    .await
+    .unwrap();
+    let mut seen = false;
+    for _ in 0..100 {
+        seen = sqlx::query_scalar(
+            "select exists(select 1 from rag_search_log where tenant_id = $1 and trace_id = $2)",
+        )
+        .bind(env.ctx.tenant_id())
+        .bind(trace)
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        if seen {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(seen, "通常の検索は記録される");
+    let rows: i64 = sqlx::query_scalar("select count(*) from rag_search_log where tenant_id = $1")
+        .bind(env.ctx.tenant_id())
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "診断は検索の記録に残さず、通常の検索の 1 行だけ");
 }
 
 #[tokio::test]

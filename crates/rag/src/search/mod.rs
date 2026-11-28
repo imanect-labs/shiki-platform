@@ -251,7 +251,8 @@ impl SearchService {
     ///
     /// `probe` は取りこぼし診断（[`Self::diagnose`]）の観測点で、期待した文書の各段階での位置を
     /// 記録するだけ（判定には一切関与しない）。`None`（通常の検索）なら従来と全く同じ動きをする。
-    /// `Some` のときは引用ではないので `rag.search` の引用監査を残さない（診断側が `rag.diagnose` を残す）。
+    /// `Some` のときは引用ではないので `rag.search` の引用監査も検索の記録（`rag_search_log`）も
+    /// 残さない（診断側が `rag.diagnose` を残す）。
     #[allow(clippy::too_many_arguments)] // search の引数＋上限・観測点（呼び出しは本モジュール内）。
     pub(super) async fn search_bounded(
         &self,
@@ -428,20 +429,16 @@ impl SearchService {
         let ranked: Vec<(Uuid, f32)> = ranked.into_iter().take(top_k).collect();
         let results = self.build_results(ctx, &ranked, &rows).await?;
 
-        // 8. 引用監査（Task 2.7 受入条件: 引用 chunk と認可判定が監査ログに残る）。
-        // 診断（probe あり）は引用ではないので残さない（診断側が `rag.diagnose` を残す）。
-        if probe.is_none() {
-            self.audit_citations(ctx, query, &results, &file_decisions, scope, trail)
-                .await?;
-        }
-
+        // 8. 引用監査（Task 2.7 受入条件: 引用 chunk と認可判定が監査ログに残る）と検索の記録。
+        // 診断（probe あり）は引用でも利用者の検索でもないので、引用監査も検索ごとの記録
+        // （rag_search_log・件数とゼロ件の集計）も残さない（診断側が `rag.diagnose` を残す）。
         debug.stage_ms = timings;
+        if probe.is_some() {
+            return Ok(SearchOutput { results, debug });
+        }
+        self.audit_citations(ctx, query, &results, &file_decisions, scope, trail)
+            .await?;
         Ok(self.recorded(ctx, &trail, (mode, top_k), scope, bounds, results, debug))
-    }
-
-    /// 要求された件数を実際に返す件数へ丸める（未指定は既定・1〜`max_top_k`）。
-    fn effective_top_k(&self, top_k: Option<u32>) -> usize {
-        (top_k.unwrap_or(self.config.default_top_k as u32) as usize).clamp(1, self.config.max_top_k)
     }
 
     /// 足切り（#100）: reranker の生スコアが下限未満のヒットは返さない（top_k を割っても

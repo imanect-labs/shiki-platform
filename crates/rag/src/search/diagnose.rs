@@ -176,11 +176,29 @@ fn index_passes(d: &SearchDiagnosis) -> bool {
     d.index.chunk_count > 0 && (d.index.model_matches || d.mode != SearchMode::Dense)
 }
 
-/// 記録から落ちた段階を決める（検索の処理順に最初に外れた段階）。
+/// 索引のチャンクが文書の現行版より古い版か（新しい版の取り込みが失敗・未完了）。
+fn index_is_stale(d: &SearchDiagnosis) -> bool {
+    d.index
+        .indexed_version
+        .is_some_and(|v| v < d.index.current_version)
+}
+
+/// 記録から落ちた段階を決める。実際に結果に出ていれば何があっても [`DiagnoseStage::Found`]。
+/// 出ていなければ、索引（チャンク無し）→ 古い版 → 検索の処理順に最初に外れた段階。
+/// 古い版は旧版の内容で検索されているため、それより後の段階の順位は現行版の内容を表さない。
 fn dropped_at(d: &SearchDiagnosis) -> DiagnoseStage {
     if !index_passes(d) {
         return DiagnoseStage::Index;
     }
+    match dropped_in_search(d) {
+        DiagnoseStage::Found => DiagnoseStage::Found,
+        _ if index_is_stale(d) => DiagnoseStage::StaleVersion,
+        stage => stage,
+    }
+}
+
+/// 検索の処理順に最初に外れた段階（索引を通った後）。
+fn dropped_in_search(d: &SearchDiagnosis) -> DiagnoseStage {
     if d.readable.as_ref().is_some_and(|r| !r.in_readable_tags) {
         return DiagnoseStage::Readable;
     }
@@ -209,6 +227,15 @@ fn dropped_at(d: &SearchDiagnosis) -> DiagnoseStage {
     }
     match d.final_rank {
         Some(rank) if rank <= d.top_k => DiagnoseStage::Found,
+        // 融合順位では top_k 以内だった = rerank の並べ替えで押し出された。
+        _ if d
+            .fusion
+            .as_ref()
+            .and_then(|f| f.rank)
+            .is_some_and(|rank| rank <= d.top_k) =>
+        {
+            DiagnoseStage::RerankDemoted
+        }
         _ => DiagnoseStage::TopK,
     }
 }
@@ -458,18 +485,30 @@ impl SearchService {
         .bind(file_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (chunk_count, versions): (i64, Vec<String>) = sqlx::query_as(
-            "select count(*), \
+        let (chunk_count, versions, indexed_version): (i64, Vec<String>, Option<i64>) =
+            sqlx::query_as(
+                "select count(*), \
                     coalesce(array_agg(distinct embedding_model_version) \
-                             filter (where embedding_model_version is not null), '{}') \
+                             filter (where embedding_model_version is not null), '{}'), \
+                    max(version) \
              from rag_chunk \
              where tenant_id = $1 and org = $2 and node_id = $3 and kind in ('leaf', 'table')",
+            )
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(file_id)
+            .fetch_one(&self.pool)
+            .await?;
+        // 冒頭の can_view_live_file で生存を確かめ済み（間で消えたら 0 版＝古い版と判定しない）。
+        let current_version: i64 = sqlx::query_scalar(
+            "select version from node where id = $1 and tenant_id = $2 and org = $3",
         )
+        .bind(file_id)
         .bind(ctx.tenant_id())
         .bind(ctx.org())
-        .bind(file_id)
-        .fetch_one(&self.pool)
-        .await?;
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(0);
         let tags: Vec<String> = sqlx::query_scalar(
             "select distinct t from rag_chunk c, unnest(c.authz_tags) t \
              where c.tenant_id = $1 and c.org = $2 and c.node_id = $3 \
@@ -496,6 +535,8 @@ impl SearchService {
                 chunk_count,
                 embedding_model_versions: versions,
                 model_matches,
+                indexed_version,
+                current_version,
             },
             tags.into_iter().collect(),
         ))
@@ -561,6 +602,8 @@ mod tests {
                 chunk_count: 2,
                 embedding_model_versions: vec!["m".into()],
                 model_matches: true,
+                indexed_version: Some(1),
+                current_version: 1,
             },
             readable: Some(ReadableDiagnosis {
                 prefilter_mode: "tags".into(),
@@ -640,8 +683,40 @@ mod tests {
         d.final_rank = None;
         assert_eq!(dropped_at(&d), DiagnoseStage::Rerank);
 
+        // 融合順位の時点で top_k の外 → top_k で切られた。
         let mut d = base();
+        d.fusion = Some(FusionDiagnosis {
+            rank: Some(4),
+            pool_limit: 4,
+        });
         d.final_rank = Some(4);
         assert_eq!(dropped_at(&d), DiagnoseStage::TopK);
+
+        // 融合順位では top_k 以内だったのに rerank で押し出された。
+        let mut d = base();
+        d.final_rank = Some(4);
+        assert_eq!(dropped_at(&d), DiagnoseStage::RerankDemoted);
+    }
+
+    #[test]
+    fn stale_version_unless_found() {
+        // 旧版のままでも、実際に結果に出ていれば Found。
+        let mut d = base();
+        d.index.current_version = 2;
+        assert_eq!(dropped_at(&d), DiagnoseStage::Found);
+
+        // 結果に出ていなければ、後段の段階より古い版を原因にする。
+        d.final_rank = Some(4);
+        assert_eq!(dropped_at(&d), DiagnoseStage::StaleVersion);
+        d.readable = Some(ReadableDiagnosis {
+            prefilter_mode: "tags".into(),
+            in_readable_tags: false,
+        });
+        assert_eq!(dropped_at(&d), DiagnoseStage::StaleVersion);
+
+        // チャンクが無ければ索引落ち（古い版より前）。
+        d.index.chunk_count = 0;
+        d.index.indexed_version = None;
+        assert_eq!(dropped_at(&d), DiagnoseStage::Index);
     }
 }
