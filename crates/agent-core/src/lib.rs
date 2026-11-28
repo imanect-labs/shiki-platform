@@ -66,6 +66,7 @@ pub use profile::{
 };
 pub use retrieval_signal::{
     cited_chunk_ids, judge, MissReason, RetrievalRecorder, RetrievalVerdict, SearchRecord,
+    SearchSlot,
 };
 pub use tool::{
     ArtifactRef, ArtifactStore, AttachmentRef, AttachmentStore, Citation, CsvDraft, SlideDraft,

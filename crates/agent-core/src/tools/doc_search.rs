@@ -460,6 +460,8 @@ impl Tool for DocSearchTool {
         trace_id: Option<&str>,
     ) -> Result<ToolOutcome, ToolError> {
         let input = DocSearchInput::parse(&input)?;
+        // 何回目かは開始順で決める（並列の検索は完了順が入れ替わる）。最初の await より前に取る。
+        let slot = self.recorder.as_deref().map(RetrievalRecorder::begin);
         // 省略時も設定の既定値をツール上限で丸める（既定値を 20 超に設定した環境でも観測を抑える）。
         let default_top_k = u32::try_from(self.search.default_top_k()).unwrap_or(u32::MAX);
         let top_k = input.top_k.unwrap_or(default_top_k).min(self.max_top_k());
@@ -484,17 +486,17 @@ impl Tool for DocSearchTool {
             },
         )
         .await?;
-        note(self.recorder.as_deref(), &result);
+        note(slot, &result);
         let mut outcome = ToolOutcome::ok(result.context_text);
         outcome.citations = result.citations;
         Ok(outcome)
     }
 }
 
-/// 記録器が付いていれば検索 1 回の要約を足す（無ければ何もしない）。
-fn note(recorder: Option<&RetrievalRecorder>, result: &DocSearchResult) {
-    if let Some(r) = recorder {
-        r.push(result.record.clone());
+/// 記録器が付いていれば、開始時に取った枠へ検索 1 回の要約を入れる（無ければ何もしない）。
+fn note(slot: Option<crate::retrieval_signal::SearchSlot<'_>>, result: &DocSearchResult) {
+    if let Some(slot) = slot {
+        slot.finish(result.record.clone());
     }
 }
 
@@ -749,8 +751,8 @@ mod tests {
         // 記録器なし: 何も起きない（観測・引用は result のまま）。
         note(None, &result);
         let recorder = RetrievalRecorder::shared();
-        note(Some(&recorder), &result);
-        note(Some(&recorder), &result);
+        note(Some(recorder.begin()), &result);
+        note(Some(recorder.begin()), &result);
         assert_eq!(recorder.searches(), vec![result.record.clone(); 2]);
         assert_eq!(result.context_text, NO_RESULTS);
     }

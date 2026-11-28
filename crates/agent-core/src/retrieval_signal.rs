@@ -53,9 +53,36 @@ fn rank(r: Relevance) -> u8 {
 }
 
 /// 回答 1 件ぶんの検索の記録器。`Arc` で検索の経路（ツール・古典注入）と回答の完了処理とで共有する。
+///
+/// 「何回目の検索か」は**開始した順**で決める。並列に走った検索は完了順が入れ替わるので、
+/// 開始時に [`RetrievalRecorder::begin`] で枠を取り、終わったら [`SearchSlot::finish`] で埋める。
+/// 埋まらなかった枠（検索の失敗）は記録に出さない。
 #[derive(Debug, Default)]
 pub struct RetrievalRecorder {
-    searches: Mutex<Vec<SearchRecord>>,
+    searches: Mutex<Vec<Option<SearchRecord>>>,
+}
+
+/// 開始した検索の枠（[`RetrievalRecorder::begin`] が返す）。
+#[derive(Debug)]
+#[must_use = "検索が終わったら finish で埋める"]
+pub struct SearchSlot<'a> {
+    recorder: &'a RetrievalRecorder,
+    index: usize,
+}
+
+impl SearchSlot<'_> {
+    /// 開始時に取った枠へ検索 1 回の要約を入れる。
+    pub fn finish(self, record: SearchRecord) {
+        if let Some(slot) = self
+            .recorder
+            .searches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(self.index)
+        {
+            *slot = Some(record);
+        }
+    }
 }
 
 impl RetrievalRecorder {
@@ -65,21 +92,34 @@ impl RetrievalRecorder {
         Arc::new(Self::default())
     }
 
-    /// 検索 1 回の要約を足す（呼ばれた順に何回目かが決まる）。
+    /// 検索の開始を記録し、何回目かを確定した枠を返す（並列でも開始順になる）。
+    pub fn begin(&self) -> SearchSlot<'_> {
+        let mut searches = self.searches.lock().unwrap_or_else(PoisonError::into_inner);
+        searches.push(None);
+        SearchSlot {
+            recorder: self,
+            index: searches.len() - 1,
+        }
+    }
+
+    /// 終わった検索 1 回の要約を足す（並列に走らない経路用。呼ばれた順に何回目かが決まる）。
     pub fn push(&self, record: SearchRecord) {
         self.searches
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(record);
+            .push(Some(record));
     }
 
-    /// これまでの記録（検索した順）。
+    /// これまでの記録（開始した順。失敗して埋まらなかった検索は除く）。
     #[must_use]
     pub fn searches(&self) -> Vec<SearchRecord> {
         self.searches
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 }
 
@@ -185,7 +225,9 @@ pub fn judge<S: AsRef<str>>(
 
 /// 回答本文に出た `[n]` から、引用された社内文書のチャンク ID を引く（`[n]` → cite_id → chunk_id）。
 ///
-/// 対応する引用が無い番号と、ウェブの引用は除く。結果は本文に初めて出た順で重複しない。
+/// 対応する引用が無い番号と、ウェブの引用は除く。コード（` ``` ` で囲んだブロックと
+/// `` ` `` で囲んだインライン）の中の `[n]`（配列の添字など）は引用として数えない。
+/// 結果は本文に初めて出た順で重複しない。
 #[must_use]
 pub fn cited_chunk_ids(answer: &str, citations: &[Citation]) -> Vec<String> {
     let by_id: HashMap<u32, &str> = citations
@@ -195,7 +237,39 @@ pub fn cited_chunk_ids(answer: &str, citations: &[Citation]) -> Vec<String> {
         .collect();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let mut rest = answer;
+    for prose in prose_segments(answer) {
+        collect_markers(prose, &by_id, &mut seen, &mut out);
+    }
+    out
+}
+
+/// 本文のうちコードの外側の断片（フェンスの中の行と、インラインコードを除く）。
+fn prose_segments(answer: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for line in answer.lines() {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        // バッククォートで区切った偶数番目がコードの外側。
+        out.extend(line.split('`').step_by(2));
+    }
+    out
+}
+
+/// 断片の中の `[n]` を引用のチャンク ID へ写して足す。
+fn collect_markers<'a>(
+    text: &str,
+    by_id: &HashMap<u32, &'a str>,
+    seen: &mut HashSet<&'a str>,
+    out: &mut Vec<String>,
+) {
+    let mut rest = text;
     while let Some(at) = rest.find('[') {
         let after = &rest[at + 1..];
         let digits = after.bytes().take_while(u8::is_ascii_digit).count();
@@ -212,7 +286,6 @@ pub fn cited_chunk_ids(answer: &str, citations: &[Citation]) -> Vec<String> {
         }
         rest = after;
     }
-    out
 }
 
 #[cfg(test)]

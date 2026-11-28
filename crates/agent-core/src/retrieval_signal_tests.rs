@@ -185,3 +185,50 @@ fn cited_chunk_ids_follow_answer_markers() {
     assert_eq!(cited_chunk_ids(answer, &citations), vec!["c2", "c1"]);
     assert!(cited_chunk_ids("引用なし", &citations).is_empty());
 }
+
+#[test]
+fn parallel_searches_keep_start_order_even_if_they_finish_out_of_order() {
+    let recorder = RetrievalRecorder::shared();
+    let first = recorder.begin();
+    let second = recorder.begin();
+    let failed = recorder.begin();
+    // 2 回目が先に終わる。3 回目は失敗して埋まらない。
+    second.finish(rec("b", 1, Some(Relevance::High)));
+    first.finish(rec("a", 2, Some(Relevance::Medium)));
+    drop(failed);
+    recorder.push(rec("c", 0, None));
+    let searches = recorder.searches();
+    assert_eq!(
+        searches,
+        vec![
+            rec("a", 2, Some(Relevance::Medium)),
+            rec("b", 1, Some(Relevance::High)),
+            rec("c", 0, None),
+        ]
+    );
+    // 1 回目（開始順）の結果を引用しているので re_searched にはならない。
+    let v = judge(&searches, &["a0"]).unwrap();
+    assert_eq!(v.cited_searches, vec![1]);
+    assert!(!v.reasons.contains(&MissReason::ReSearched));
+}
+
+#[test]
+fn markers_inside_code_are_not_citations() {
+    let citations = vec![cite(1, "c1", false), cite(2, "c2", false)];
+    let answer = "例:\n```rust\nlet x = v[1];\n```\n`a[2]` を使う。根拠 [2]。\n~~~\n[1]\n~~~\n";
+    assert_eq!(cited_chunk_ids(answer, &citations), vec!["c2"]);
+    // コードの中にしか番号が無ければ、ヒットは未使用と判定される。
+    let only_code = "```\nfoo[1]\n```\n`bar[2]`";
+    let ids = cited_chunk_ids(only_code, &citations);
+    assert!(ids.is_empty());
+    let v = judge(
+        &[SearchRecord {
+            hits: 2,
+            top_relevance: Some(Relevance::High),
+            chunk_ids: vec!["c1".into(), "c2".into()],
+            reason: None,
+        }],
+        &ids,
+    );
+    assert_eq!(reasons(&v), vec![MissReason::UnusedHits]);
+}
