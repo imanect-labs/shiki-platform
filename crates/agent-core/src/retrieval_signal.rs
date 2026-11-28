@@ -243,49 +243,121 @@ pub fn cited_chunk_ids(answer: &str, citations: &[Citation]) -> Vec<String> {
     out
 }
 
-/// 本文のうちコードの外側の断片（フェンスの中の行と、インラインコードを除く）。
+/// 本文のうちコードの外側の断片。画面の引用表示（`web/src/lib/citation.ts` の `splitByCode`）と
+/// 同じ規則で分ける: 行頭（字下げ可）の ` ``` ` / `~~~`（3 個以上）から同じ並び以上の閉じ行までを
+/// フェンス（閉じていなければ末尾まで）、同じ数のバッククォートで閉じた 1 行内の範囲を
+/// インラインコードとする。
 fn prose_segments(answer: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    let mut in_fence = false;
-    for line in answer.lines() {
-        let t = line.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            in_fence = !in_fence;
+    let mut fence: Option<&str> = None;
+    for line in answer.split('\n') {
+        let t = line.trim_start_matches([' ', '\t']);
+        if let Some(open) = fence {
+            let ch = open.as_bytes()[0];
+            let run = t.bytes().take_while(|b| *b == ch).count();
+            if run >= open.len() && t[run..].trim_matches([' ', '\t']).is_empty() {
+                fence = None;
+            }
             continue;
         }
-        if in_fence {
+        let run_of = |c: u8| t.bytes().take_while(|b| *b == c).count();
+        let (bt, tl) = (run_of(b'`'), run_of(b'~'));
+        if bt >= 3 || tl >= 3 {
+            fence = Some(&t[..bt.max(tl)]);
             continue;
         }
-        // バッククォートで区切った偶数番目がコードの外側。
-        out.extend(line.split('`').step_by(2));
+        split_inline_code(line, &mut out);
     }
     out
 }
 
-/// 断片の中の `[n]` を引用のチャンク ID へ写して足す。
+/// 1 行をインラインコードの外側の断片に分ける（閉じていないバッククォートは本文のまま）。
+fn split_inline_code<'a>(line: &'a str, out: &mut Vec<&'a str>) {
+    let bytes = line.as_bytes();
+    let mut prose_from = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let n = bytes[i..].iter().take_while(|b| **b == b'`').count();
+        let body = i + n;
+        // 中身は 1 文字以上でバッククォートを含まず、同じ数のバッククォートで閉じる。
+        let close = bytes[body..]
+            .iter()
+            .position(|b| *b == b'`')
+            .map(|p| body + p);
+        match close {
+            Some(c) if c > body && bytes[c..].starts_with(&bytes[i..body]) => {
+                out.push(&line[prose_from..i]);
+                i = c + n;
+                prose_from = i;
+            }
+            _ => i = body,
+        }
+    }
+    out.push(&line[prose_from..]);
+}
+
+/// 断片の中の引用マーカーを引用のチャンク ID へ写して足す。
+///
+/// 画面と同じく、連続した `[n]` / `[Hn]` の並びを 1 まとまりとし、Markdown リンクの一部は
+/// 除く: 直前が `]` / `!`（`[本文][1]`・`![1](x)`）、直後が `(` / `[` / `:`（`[1](url)`・
+/// `[1][ref]`・`[1]: url`）の並びは引用ではない。`[Hn]` はヘルプの引用なので数えない。
 fn collect_markers<'a>(
     text: &str,
     by_id: &HashMap<u32, &'a str>,
     seen: &mut HashSet<&'a str>,
     out: &mut Vec<String>,
 ) {
-    let mut rest = text;
-    while let Some(at) = rest.find('[') {
-        let after = &rest[at + 1..];
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 && after[digits..].starts_with(']') {
-            if let Some(chunk) = after[..digits]
-                .parse::<u32>()
-                .ok()
-                .and_then(|n| by_id.get(&n))
-            {
-                if seen.insert(*chunk) {
-                    out.push((*chunk).to_string());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'[' || (i > 0 && matches!(bytes[i - 1], b']' | b'!')) {
+            i += 1;
+            continue;
+        }
+        let mut ns = Vec::new();
+        let mut j = i;
+        while let Some((n, len)) = marker_at(&text[j..]) {
+            ns.extend(n);
+            j += len;
+        }
+        if j == i {
+            i += 1;
+            continue;
+        }
+        if !matches!(bytes.get(j), Some(b'(' | b'[' | b':')) {
+            for n in ns {
+                if let Some(chunk) = by_id.get(&n) {
+                    if seen.insert(*chunk) {
+                        out.push((*chunk).to_string());
+                    }
                 }
             }
         }
-        rest = after;
+        i = j;
     }
+}
+
+/// 先頭の `[n]`（番号を返す）か `[Hn]`（None を返す）と、その長さ。
+fn marker_at(s: &str) -> Option<(Option<u32>, usize)> {
+    let rest = s.strip_prefix('[')?;
+    let (help, rest) = match rest.strip_prefix('H') {
+        Some(r) => (true, r),
+        None => (false, rest),
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || !rest[digits..].starts_with(']') {
+        return None;
+    }
+    let n = if help {
+        None
+    } else {
+        rest[..digits].parse().ok()
+    };
+    Some((n, 1 + usize::from(help) + digits + 1))
 }
 
 #[cfg(test)]

@@ -232,3 +232,43 @@ fn markers_inside_code_are_not_citations() {
     );
     assert_eq!(reasons(&v), vec![MissReason::UnusedHits]);
 }
+
+#[test]
+fn markdown_link_labels_and_help_markers_are_not_citations() {
+    let citations = vec![cite(1, "c1", false), cite(2, "c2", false)];
+    for answer in [
+        "詳しくは[1](https://example.com)を参照。",
+        "画像 ![1](x.png)",
+        "参照リンク [本文][1] と [1][ref]",
+        "[1]: https://example.com",
+        "リンクの一部 [1][2](u)",
+        "ヘルプ [H1] だけ",
+    ] {
+        assert!(cited_chunk_ids(answer, &citations).is_empty(), "{answer}");
+    }
+    // ヘルプと混ざった並び・句読点を挟んだ並びは数える。
+    assert_eq!(
+        cited_chunk_ids("規程による[H1][2]。また[1]、", &citations),
+        vec!["c2", "c1"]
+    );
+}
+
+#[test]
+fn code_fences_and_inline_code_follow_the_display_rules() {
+    let citations = vec![cite(1, "c1", false), cite(2, "c2", false)];
+    // 閉じていないフェンスは末尾までコード。
+    assert!(cited_chunk_ids("```\nv[1]\n", &citations).is_empty());
+    // 長いフェンスは同じ長さ以上で閉じる（短い ``` では閉じない）。
+    assert_eq!(
+        cited_chunk_ids("````\n```\n[1]\n````\n根拠 [2]", &citations),
+        vec!["c2"]
+    );
+    // 字下げしたフェンスも同じ。
+    assert!(cited_chunk_ids("  ~~~\n  [1]\n  ~~~", &citations).is_empty());
+    // 閉じていないバッククォートは本文のまま、``a`b`` のような二重も扱う。
+    assert_eq!(cited_chunk_ids("`開いたまま [1]", &citations), vec!["c1"]);
+    assert_eq!(
+        cited_chunk_ids("``x[1]`` と `` ` `` の後 [2]", &citations),
+        vec!["c2"]
+    );
+}
