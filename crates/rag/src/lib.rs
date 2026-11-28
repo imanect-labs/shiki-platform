@@ -18,6 +18,7 @@ pub mod audit_trail;
 pub mod authz_filter;
 pub mod chunker;
 pub mod config;
+pub mod diagnose_types;
 pub mod embedding;
 pub mod error;
 pub mod fulltext;
@@ -42,6 +43,10 @@ pub use admin::RagAdmin;
 pub use anchor::{Anchor, BoxOrigin, PageBox, TextQuote};
 pub use audit_trail::AuditTrail;
 pub use config::RagConfig;
+pub use diagnose_types::{
+    DiagnoseStage, FusionDiagnosis, IndexDiagnosis, ReadableDiagnosis, RerankDiagnosis,
+    RetrievalDiagnosis, SearchDiagnosis,
+};
 pub use embedding::{EmbedInput, EmbedResponse, EmbeddingProvider, HttpEmbeddingProvider};
 pub use error::RagError;
 pub use fulltext::{FulltextDoc, FulltextIndex};
