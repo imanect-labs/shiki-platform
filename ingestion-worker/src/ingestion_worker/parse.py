@@ -594,11 +594,17 @@ async def _docling_parse(
         errors = "; ".join(str(e) for e in (result.errors or [])) or str(result.status)
         raise _parse_error("parse_failed", errors)
 
-    blocks = _docling_blocks(result.document)
+    def _assemble() -> tuple[list[ParsedBlock], Any]:
+        blocks = _docling_blocks(result.document)
+        return blocks, docling_quality(result.document, result, blocks) if blocks else None
+
+    # ブロック化と品質の集計は文書の大きさに比例する同期処理なので、これもスレッドで行い
+    # イベントループ（他のリクエスト・/healthz）を止めない。
+    blocks, quality = await asyncio.to_thread(_assemble)
     if not blocks:
         raise _parse_error("empty_document", "抽出可能なテキストがありません")
     return ParseResponse(
         blocks=blocks,
         used_ocr=content_type == "application/pdf",
-        quality=docling_quality(result.document, result, blocks),
+        quality=quality,
     )

@@ -11,21 +11,17 @@
 from __future__ import annotations
 
 import math
-import unicodedata
+import re
 from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
 from .schemas import BlockType, ParsedBlock, ParseFallback, ParseQuality, ParserKind
 
-# 制御文字のうち、本文に普通に現れるもの（数えない）。
-_ALLOWED_CONTROLS = frozenset("\n\r\t")
-
-
-def _is_broken_char(ch: str) -> bool:
-    if ch == "�":
-        return True
-    return ch not in _ALLOWED_CONTROLS and unicodedata.category(ch) == "Cc"
+# U+FFFD と制御文字（Unicode の Cc = U+0000–001F・U+007F–009F）。本文に普通に現れる
+# 改行・タブ（\t \n \r）は除く。1 文字ずつの Python ループではなく正規表現（C 実装）で
+# 数え、大きな文書でも呼び出し側を長く止めない。
+_BROKEN_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]")
 
 
 def replacement_char_ratio(texts: Iterable[str]) -> float:
@@ -33,7 +29,7 @@ def replacement_char_ratio(texts: Iterable[str]) -> float:
     total = broken = 0
     for text in texts:
         total += len(text)
-        broken += sum(1 for ch in text if _is_broken_char(ch))
+        broken += sum(1 for _ in _BROKEN_CHARS.finditer(text))
     return broken / total if total else 0.0
 
 
@@ -76,7 +72,11 @@ def _table_has_cells(table: Any) -> bool:
 
 
 def _pages_with_text(document: Any) -> int:
-    """本文（または中身のある表）の prov があるページの数。"""
+    """本文（または中身のある表）の prov があるページの数。
+
+    ページ一覧（`document.pages`）にあるページだけを数える。一覧に無いページを指す prov が
+    あっても、文字が取れたページ数が総ページ数を超えないようにする。
+    """
     from docling_core.types.doc import TableItem
 
     pages: set[int] = set()
@@ -87,7 +87,7 @@ def _pages_with_text(document: Any) -> int:
             has_text = bool((getattr(item, "text", "") or "").strip())
         if has_text:
             pages.update(int(p.page_no) for p in getattr(item, "prov", None) or [])
-    return len(pages)
+    return len(pages & {int(no) for no in getattr(document, "pages", None) or {}})
 
 
 def _ocr_scores(result: Any) -> list[float]:

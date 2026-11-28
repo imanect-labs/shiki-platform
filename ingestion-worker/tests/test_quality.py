@@ -13,6 +13,7 @@ import io
 import json
 import math
 import os
+import unicodedata
 from types import SimpleNamespace
 
 import pytest
@@ -28,7 +29,12 @@ from docling_core.types.doc import (
 from fastapi.testclient import TestClient
 
 from ingestion_worker import parse as parse_mod
-from ingestion_worker.quality import block_quality, docling_quality, replacement_char_ratio
+from ingestion_worker.quality import (
+    _BROKEN_CHARS,
+    block_quality,
+    docling_quality,
+    replacement_char_ratio,
+)
 from ingestion_worker.schemas import ParsedBlock, ParseFallback, ParserKind
 
 # --- 偽の Docling 文書 ---------------------------------------------------------------
@@ -144,6 +150,29 @@ def test_replacement_char_ratio_counts_fffd_and_controls_only() -> None:
     assert replacement_char_ratio(["改行\nとタブ\tは数えない\r"]) == 0.0
     assert replacement_char_ratio(["ab�\x07"]) == pytest.approx(0.5)
     assert replacement_char_ratio(["�", "abc"]) == pytest.approx(0.25)
+
+
+def test_replacement_chars_match_unicode_control_category() -> None:
+    """正規表現の文字集合が「U+FFFD ＋ 改行・タブ以外の Cc」と一致する（BMP 全体で照合）。"""
+    expected = {
+        ch
+        for ch in map(chr, range(0x10000))
+        if ch == "\ufffd" or (ch not in "\n\r\t" and unicodedata.category(ch) == "Cc")
+    }
+    got = {ch for ch in map(chr, range(0x10000)) if _BROKEN_CHARS.fullmatch(ch)}
+    assert got == expected
+
+
+def test_pages_with_text_ignores_pages_missing_from_page_list() -> None:
+    """ページ一覧に無いページを指す prov は数えない（文字のあるページ数 ≦ 総ページ数）。"""
+    doc = DoclingDocument(name="stray")
+    doc.add_page(page_no=1, size=Size(width=595, height=842))
+    doc.add_text(DocItemLabel.TEXT, "一枚目", prov=_prov(1))
+    doc.add_text(DocItemLabel.TEXT, "一覧に無いページ", prov=_prov(9))
+
+    q = docling_quality(doc, SimpleNamespace(), parse_mod._docling_blocks(doc))
+
+    assert (q.page_count, q.pages_with_text) == (1, 1)
 
 
 def test_block_quality_counts_slide_pages_and_headings() -> None:
