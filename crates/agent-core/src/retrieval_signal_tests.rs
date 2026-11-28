@@ -1,0 +1,187 @@
+use super::*;
+
+/// 検索 1 回の記録（チャンク ID は `"{tag}{i}"`）。
+fn rec(tag: &str, hits: u32, top: Option<Relevance>) -> SearchRecord {
+    SearchRecord {
+        hits,
+        top_relevance: top,
+        chunk_ids: (0..hits).map(|i| format!("{tag}{i}")).collect(),
+        reason: None,
+    }
+}
+
+fn reasons(v: &Option<RetrievalVerdict>) -> Vec<MissReason> {
+    v.as_ref().unwrap().reasons.clone()
+}
+
+#[test]
+fn no_search_is_not_judged() {
+    assert_eq!(judge::<&str>(&[], &[]), None);
+    assert_eq!(judge(&[], &["x"]), None);
+}
+
+#[test]
+fn single_medium_hit_that_is_cited_is_not_a_miss() {
+    let v = judge(&[rec("a", 3, Some(Relevance::Medium))], &["a1"]).unwrap();
+    assert_eq!(
+        v,
+        RetrievalVerdict {
+            search_count: 1,
+            hits_per_search: vec![3],
+            cited: 1,
+            cited_searches: vec![1],
+            suspected_miss: false,
+            reasons: vec![],
+        }
+    );
+    let v = judge(&[rec("a", 1, Some(Relevance::High))], &["a0"]).unwrap();
+    assert!(!v.suspected_miss);
+}
+
+#[test]
+fn zero_hits_on_every_search() {
+    let v = judge::<&str>(&[rec("a", 0, None), rec("b", 0, None)], &[]);
+    // 2 回目も外れたので re_searched も立つ。
+    assert_eq!(
+        reasons(&v),
+        vec![MissReason::ZeroHits, MissReason::ReSearched]
+    );
+    let v = judge::<&str>(&[rec("a", 0, None)], &[]);
+    assert_eq!(reasons(&v), vec![MissReason::ZeroHits]);
+    assert!(v.unwrap().suspected_miss);
+}
+
+#[test]
+fn hits_without_any_document_citation_are_unused() {
+    // ウェブの引用など、検索の記録に無いチャンクは社内文書の引用として数えない。
+    let v = judge(&[rec("a", 2, Some(Relevance::High))], &["web-1"]);
+    assert_eq!(reasons(&v), vec![MissReason::UnusedHits]);
+    assert_eq!(v.unwrap().cited, 0);
+}
+
+#[test]
+fn re_searched_when_first_search_was_not_cited() {
+    let v = judge(
+        &[
+            rec("a", 2, Some(Relevance::Medium)),
+            rec("b", 2, Some(Relevance::High)),
+        ],
+        &["b0", "b1"],
+    )
+    .unwrap();
+    assert_eq!(v.reasons, vec![MissReason::ReSearched]);
+    assert_eq!(v.cited_searches, vec![2]);
+    assert_eq!(v.cited, 2);
+    assert_eq!(v.hits_per_search, vec![2, 2]);
+    // 1 回目が引用されていれば、検索し直しても疑いにしない。
+    let v = judge(
+        &[
+            rec("a", 2, Some(Relevance::Medium)),
+            rec("b", 2, Some(Relevance::High)),
+        ],
+        &["a0", "b0"],
+    )
+    .unwrap();
+    assert!(!v.suspected_miss);
+    assert_eq!(v.cited_searches, vec![1, 2]);
+}
+
+#[test]
+fn low_relevance_when_every_hit_search_tops_out_low() {
+    // 0 件の回は「ヒットのあった回」に入れない。
+    let v = judge(
+        &[rec("a", 0, None), rec("b", 1, Some(Relevance::Low))],
+        &["b0"],
+    )
+    .unwrap();
+    assert_eq!(
+        v.reasons,
+        vec![MissReason::ReSearched, MissReason::LowRelevance]
+    );
+    let v = judge(&[rec("a", 1, Some(Relevance::Low))], &["a0"]);
+    assert_eq!(reasons(&v), vec![MissReason::LowRelevance]);
+    // 1 回でも「中」以上があれば立たない。
+    let v = judge(
+        &[
+            rec("a", 1, Some(Relevance::Low)),
+            rec("b", 1, Some(Relevance::Medium)),
+        ],
+        &["a0"],
+    );
+    assert_eq!(reasons(&v), Vec::<MissReason>::new());
+}
+
+#[test]
+fn same_chunk_from_two_searches_counts_once() {
+    let mut second = rec("a", 1, Some(Relevance::High));
+    second.chunk_ids = vec!["a0".into()];
+    let v = judge(&[rec("a", 1, Some(Relevance::High)), second], &["a0"]).unwrap();
+    assert_eq!(v.cited, 1);
+    assert_eq!(v.cited_searches, vec![1, 2]);
+}
+
+#[test]
+fn records_and_verdicts_carry_no_query_or_text_fields() {
+    let r = serde_json::to_value(rec("a", 1, Some(Relevance::Low))).unwrap();
+    let keys: Vec<&str> = r.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys.len(), 4);
+    for k in ["hits", "top_relevance", "chunk_ids", "reason"] {
+        assert!(keys.contains(&k), "{k}");
+    }
+    assert_eq!(r["top_relevance"], "low");
+    let v = serde_json::to_value(judge::<&str>(&[rec("a", 0, None)], &[]).unwrap()).unwrap();
+    let text = serde_json::to_string(&v).unwrap();
+    for banned in ["query", "snippet", "content", "text"] {
+        assert!(!text.contains(banned), "{banned} in {text}");
+        assert!(
+            !serde_json::to_string(&r).unwrap().contains(banned),
+            "{banned}"
+        );
+    }
+    assert_eq!(v["reasons"][0], "zero_hits");
+}
+
+#[test]
+fn miss_reason_names_match_serde() {
+    for r in [
+        MissReason::ZeroHits,
+        MissReason::UnusedHits,
+        MissReason::ReSearched,
+        MissReason::LowRelevance,
+    ] {
+        assert_eq!(serde_json::to_value(r).unwrap(), r.as_str());
+    }
+}
+
+fn cite(cite_id: u32, chunk: &str, web: bool) -> Citation {
+    Citation {
+        cite_id,
+        node_id: "n".into(),
+        chunk_id: chunk.into(),
+        snippet: "本文".into(),
+        page: None,
+        heading_path: vec![],
+        score: 1.0,
+        version: None,
+        anchor: None,
+        quote: None,
+        boxes: vec![],
+        web: web.then(|| crate::tool::WebSource {
+            url: "https://example.com".into(),
+            title: "t".into(),
+        }),
+    }
+}
+
+#[test]
+fn cited_chunk_ids_follow_answer_markers() {
+    let citations = vec![
+        cite(1, "c1", false),
+        cite(2, "c2", false),
+        cite(3, "w3", true),
+        cite(4, "c4", false),
+    ];
+    let answer = "育休は 1 年 [2]。申請は人事へ [1][2]。外部 [3]、無い番号 [9]、配列 a[0]、[x]、[4";
+    assert_eq!(cited_chunk_ids(answer, &citations), vec!["c2", "c1"]);
+    assert!(cited_chunk_ids("引用なし", &citations).is_empty());
+}

@@ -1,0 +1,220 @@
+//! 回答単位の検索の記録と、取りこぼし（suspected miss）の判定。
+//!
+//! 👎 を押されない「検索したのに役立たなかった」回答を運用側から見えるようにするための部品。
+//! 1 回答のあいだに走った社内文書検索（エージェントの `doc_search`・古典 RAG の事前検索）を、
+//! 1 回ごとに**数と ID だけ**で [`RetrievalRecorder`] へ足し、回答の完了後に
+//! [`judge`] で本文に出た引用と突き合わせて取りこぼしの疑いを判定する。
+//!
+//! - 残すのはヒット数・最上位の関連度の段階・返したチャンク ID・理由だけ。質問・検索語・
+//!   チャンク本文の欄は型に持たない（メトリクス・span・テーブルへ本文が漏れる経路を作らない）。
+//! - 記録器を付けなければ検索の振る舞いは何も変わらない（観測テキスト・引用は同じ）。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use rag::{Relevance, SearchResult};
+use serde::{Deserialize, Serialize};
+
+use crate::tool::Citation;
+
+/// 検索 1 回の要約（数と ID だけ。検索語・本文は持たない）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchRecord {
+    /// ヒット数（post-filter 後に返した件数）。
+    pub hits: u32,
+    /// 返した結果のうち最も高い関連度の段階。0 件なら None。
+    pub top_relevance: Option<Relevance>,
+    /// 返したチャンクの ID（返した順）。
+    pub chunk_ids: Vec<String>,
+    /// 0 件の理由の分類（未分類なら None。分類は別の案件で埋める）。
+    pub reason: Option<String>,
+}
+
+impl SearchRecord {
+    /// 検索結果から要約を作る（本文・ファイル名・検索語は写さない）。
+    #[must_use]
+    pub fn from_results(results: &[SearchResult]) -> Self {
+        SearchRecord {
+            hits: u32::try_from(results.len()).unwrap_or(u32::MAX),
+            top_relevance: results.iter().map(|r| r.relevance).min_by_key(|r| rank(*r)),
+            chunk_ids: results.iter().map(|r| r.chunk_id.to_string()).collect(),
+            reason: None,
+        }
+    }
+}
+
+/// 関連度の順位（小さいほど高い）。
+fn rank(r: Relevance) -> u8 {
+    match r {
+        Relevance::High => 0,
+        Relevance::Medium => 1,
+        Relevance::Low => 2,
+    }
+}
+
+/// 回答 1 件ぶんの検索の記録器。`Arc` で検索の経路（ツール・古典注入）と回答の完了処理とで共有する。
+#[derive(Debug, Default)]
+pub struct RetrievalRecorder {
+    searches: Mutex<Vec<SearchRecord>>,
+}
+
+impl RetrievalRecorder {
+    /// 共有用の空の記録器。
+    #[must_use]
+    pub fn shared() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// 検索 1 回の要約を足す（呼ばれた順に何回目かが決まる）。
+    pub fn push(&self, record: SearchRecord) {
+        self.searches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(record);
+    }
+
+    /// これまでの記録（検索した順）。
+    #[must_use]
+    pub fn searches(&self) -> Vec<SearchRecord> {
+        self.searches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// 取りこぼしの疑いの理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissReason {
+    /// 検索した全回がヒット 0 件。
+    ZeroHits,
+    /// ヒットはあったが、社内文書の引用が 0 件。
+    UnusedHits,
+    /// 2 回以上検索し、1 回目の結果が引用されなかった。
+    ReSearched,
+    /// ヒットのあった回の最上位が全部「低」。
+    LowRelevance,
+}
+
+impl MissReason {
+    /// メトリクスのラベル・span 属性に使う名前。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MissReason::ZeroHits => "zero_hits",
+            MissReason::UnusedHits => "unused_hits",
+            MissReason::ReSearched => "re_searched",
+            MissReason::LowRelevance => "low_relevance",
+        }
+    }
+}
+
+/// 回答 1 件の判定結果（数・何回目か・理由だけ）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetrievalVerdict {
+    /// 検索した回数。
+    pub search_count: u32,
+    /// 回ごとのヒット数（検索した順）。
+    pub hits_per_search: Vec<u32>,
+    /// 本文に出た社内文書の引用の数（重複しないチャンク数）。
+    pub cited: u32,
+    /// 引用されたチャンクを返した回（1 起点・昇順）。
+    pub cited_searches: Vec<u32>,
+    /// 取りこぼしの疑いがあるか（`reasons` が空でない）。
+    pub suspected_miss: bool,
+    /// 当てはまった理由（[`MissReason`] の宣言順）。
+    pub reasons: Vec<MissReason>,
+}
+
+/// 記録と「回答本文に出た引用のチャンク ID」から取りこぼしの疑いを判定する。
+///
+/// 検索していない回答（記録が空）は判定の対象外で None を返す。検索の記録に無いチャンク
+/// （ウェブの引用など）は社内文書の引用として数えない。
+#[must_use]
+pub fn judge<S: AsRef<str>>(
+    searches: &[SearchRecord],
+    cited_chunk_ids: &[S],
+) -> Option<RetrievalVerdict> {
+    if searches.is_empty() {
+        return None;
+    }
+    let cited_set: HashSet<&str> = cited_chunk_ids.iter().map(AsRef::as_ref).collect();
+    let mut cited_chunks: HashSet<&str> = HashSet::new();
+    let mut cited_searches = Vec::new();
+    for (n, s) in (1u32..).zip(searches) {
+        let mut used = false;
+        for id in &s.chunk_ids {
+            if cited_set.contains(id.as_str()) {
+                cited_chunks.insert(id.as_str());
+                used = true;
+            }
+        }
+        if used {
+            cited_searches.push(n);
+        }
+    }
+    let hit_searches: Vec<&SearchRecord> = searches.iter().filter(|s| s.hits > 0).collect();
+
+    let mut reasons = Vec::new();
+    if hit_searches.is_empty() {
+        reasons.push(MissReason::ZeroHits);
+    } else if cited_chunks.is_empty() {
+        reasons.push(MissReason::UnusedHits);
+    }
+    if searches.len() >= 2 && cited_searches.first() != Some(&1) {
+        reasons.push(MissReason::ReSearched);
+    }
+    if !hit_searches.is_empty()
+        && hit_searches
+            .iter()
+            .all(|s| s.top_relevance == Some(Relevance::Low))
+    {
+        reasons.push(MissReason::LowRelevance);
+    }
+
+    Some(RetrievalVerdict {
+        search_count: u32::try_from(searches.len()).unwrap_or(u32::MAX),
+        hits_per_search: searches.iter().map(|s| s.hits).collect(),
+        cited: u32::try_from(cited_chunks.len()).unwrap_or(u32::MAX),
+        cited_searches,
+        suspected_miss: !reasons.is_empty(),
+        reasons,
+    })
+}
+
+/// 回答本文に出た `[n]` から、引用された社内文書のチャンク ID を引く（`[n]` → cite_id → chunk_id）。
+///
+/// 対応する引用が無い番号と、ウェブの引用は除く。結果は本文に初めて出た順で重複しない。
+#[must_use]
+pub fn cited_chunk_ids(answer: &str, citations: &[Citation]) -> Vec<String> {
+    let by_id: HashMap<u32, &str> = citations
+        .iter()
+        .filter(|c| c.cite_id > 0 && c.web.is_none())
+        .map(|c| (c.cite_id, c.chunk_id.as_str()))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut rest = answer;
+    while let Some(at) = rest.find('[') {
+        let after = &rest[at + 1..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && after[digits..].starts_with(']') {
+            if let Some(chunk) = after[..digits]
+                .parse::<u32>()
+                .ok()
+                .and_then(|n| by_id.get(&n))
+            {
+                if seen.insert(*chunk) {
+                    out.push((*chunk).to_string());
+                }
+            }
+        }
+        rest = after;
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "retrieval_signal_tests.rs"]
+mod tests;
