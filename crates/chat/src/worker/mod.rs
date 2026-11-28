@@ -25,6 +25,7 @@ mod run_model;
 mod user_urls;
 pub use opts::parse_timezone;
 mod bug_report_tool;
+mod search_marks;
 mod search_scope;
 mod sink;
 /// 生成の枠と承認待ちの保留（検証 C-P1-3）。
@@ -489,43 +490,32 @@ impl ChatWorker {
 
         let snapshot = worker_sink.snapshot();
         let snapshot = Some((snapshot.entries(), snapshot.truncated_count()));
-        match gen_result {
-            Ok(()) if cancelled => {
-                self.store
-                    .finalize_run_with_ui(
-                        run_id,
-                        fencing,
-                        RunStatus::Cancelled,
-                        &content,
-                        None,
-                        Some(&StreamEventKind::Status {
-                            status: RunStatus::Cancelled,
-                        }),
-                        &ui_bindings,
-                        snapshot,
-                    )
-                    .await?;
-            }
-            Ok(()) => {
-                self.store
-                    .finalize_run_with_ui(
-                        run_id,
-                        fencing,
-                        RunStatus::Done,
-                        &content,
-                        None,
-                        Some(&StreamEventKind::Done {
-                            message_id: run.message_id,
-                        }),
-                        &ui_bindings,
-                        snapshot,
-                    )
-                    .await?;
-            }
-            Err(e) => {
-                // 生成失敗→retry のため確定しない（リース失効で takeover・最終試行で force_fail）。
-                return Err(e);
-            }
+        // 生成失敗→retry のため確定しない（リース失効で takeover・最終試行で force_fail）。
+        gen_result?;
+        let (status, terminal) = if cancelled {
+            let status = RunStatus::Cancelled;
+            (status, StreamEventKind::Status { status })
+        } else {
+            let message_id = run.message_id;
+            (RunStatus::Done, StreamEventKind::Done { message_id })
+        };
+        let finalized = self
+            .store
+            .finalize_run_with_ui(
+                run_id,
+                fencing,
+                status,
+                &content,
+                None,
+                Some(&terminal),
+                &ui_bindings,
+                snapshot,
+            )
+            .await?;
+        // 確定した回答の検索に「検索し直し」「引用されなかった」の印を付ける。停止した回答は
+        // 本文が途中なので、検索の回だけ付ける。
+        if finalized {
+            self.mark_answer_searches(&ctx, &run, &content, !cancelled);
         }
         Ok(())
     }

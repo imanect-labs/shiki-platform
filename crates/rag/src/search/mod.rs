@@ -180,6 +180,13 @@ impl SearchService {
         self
     }
 
+    /// 回答の確定で、その回答のための検索の記録に印（検索し直し・引用されなかった）を付ける。
+    ///
+    /// 検索の記録と同じ書き込み係へ積むので、回答を待たせず、先に積んだ記録の後に処理される。
+    pub fn mark_answer(&self, ctx: &AuthContext, marks: crate::AnswerMarks) -> bool {
+        self.search_log.spawn_mark(ctx, marks)
+    }
+
     /// 要求された件数を設定の範囲に丸める。
     pub(super) fn effective_top_k(&self, top_k: Option<u32>) -> usize {
         (top_k.unwrap_or(self.config.default_top_k as u32) as usize).clamp(1, self.config.max_top_k)

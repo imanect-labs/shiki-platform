@@ -228,6 +228,10 @@ pub struct SearchLogRow {
     pub result_node_ids: Vec<Uuid>,
     pub result_chunk_ids: Vec<Uuid>,
     pub zero_reason: Option<String>,
+    /// その回答の中で何回目の検索か（回答の確定で付く・2 以上が検索し直し）。
+    pub search_round: Option<i32>,
+    /// 返したチャンクが回答の引用に 1 つも入らなかったか（回答の確定で付く）。
+    pub uncited: Option<bool>,
 }
 
 /// 保持期間の削除 1 回あたりの行数。
@@ -238,13 +242,19 @@ const DEFAULT_RETENTION_DAYS: i32 = 365;
 /// 書き込み待ちの記録の上限（DB が止まって溜まり続けたときだけ溢れる）。
 const QUEUE_CAPACITY: usize = 4096;
 
-/// 書き込み係へ渡す 1 件。
-type Job = (AuthContext, SearchLogEntry);
+/// 書き込み係へ渡す 1 件（記録の追加か、回答の印付け）。
+///
+/// 印付けも同じ係が順に処理するので、回答の確定より前に積んだ検索の記録は、印を付ける時点で
+/// 必ず書き終わっている。
+pub(crate) enum Job {
+    Write(AuthContext, SearchLogEntry),
+    Mark(AuthContext, crate::search_log_marks::AnswerMarks),
+}
 
 /// `rag_search_log` の読み書き。
 #[derive(Clone)]
 pub struct SearchLog {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     capacity: usize,
     /// 書き込み係（1 本・最初の記録で起動）への送り口。
     queue: Arc<OnceLock<mpsc::Sender<Job>>>,
@@ -343,27 +353,45 @@ impl SearchLog {
     /// 奪わない）。書き込み待ちが上限（既定 4096 件）に達したとき（DB が止まっている等）だけ、
     /// 書かずに warn を出して `false` を返す。
     pub fn spawn_write(&self, ctx: &AuthContext, entry: SearchLogEntry) -> bool {
-        let tx = self.queue.get_or_init(|| {
-            let (tx, rx) = mpsc::channel(self.capacity);
-            tokio::spawn(Self::run_writer(self.clone(), rx));
-            tx
-        });
-        if tx.try_send((ctx.clone(), entry)).is_ok() {
+        if self.enqueue(Job::Write(ctx.clone(), entry)) {
             return true;
         }
         tracing::warn!("検索の記録の書き込み待ちが溢れたため、この検索は記録しません");
         false
     }
 
-    /// 書き込み係: 届いた順に 1 件ずつ書く。
+    /// 書き込み係へ 1 件積む（係は最初の 1 件で起動）。待ちが上限なら `false`。
+    pub(crate) fn enqueue(&self, job: Job) -> bool {
+        let tx = self.queue.get_or_init(|| {
+            let (tx, rx) = mpsc::channel(self.capacity);
+            tokio::spawn(Self::run_writer(self.clone(), rx));
+            tx
+        });
+        tx.try_send(job).is_ok()
+    }
+
+    /// 書き込み係: 届いた順に 1 件ずつ処理する。
     async fn run_writer(log: SearchLog, mut rx: mpsc::Receiver<Job>) {
-        while let Some((ctx, entry)) = rx.recv().await {
-            if let Err(e) = log.write(&ctx, &entry).await {
-                tracing::warn!(
-                    error = %e,
-                    trace_id = entry.trace_id.as_deref().unwrap_or(""),
-                    "検索の記録（rag_search_log）の書き込みに失敗しました（検索は成功扱い）"
-                );
+        while let Some(job) = rx.recv().await {
+            match job {
+                Job::Write(ctx, entry) => {
+                    if let Err(e) = log.write(&ctx, &entry).await {
+                        tracing::warn!(
+                            error = %e,
+                            trace_id = entry.trace_id.as_deref().unwrap_or(""),
+                            "検索の記録（rag_search_log）の書き込みに失敗しました（検索は成功扱い）"
+                        );
+                    }
+                }
+                Job::Mark(ctx, marks) => {
+                    if let Err(e) = log.mark_answer(&ctx, &marks).await {
+                        tracing::warn!(
+                            error = %e,
+                            message_id = %marks.message_id,
+                            "検索の記録への回答の印付けに失敗しました（回答は確定済み）"
+                        );
+                    }
+                }
             }
         }
     }
@@ -386,7 +414,7 @@ impl SearchLog {
                returned, prefilter_mode, readable_tags, dense_hits, keyword_hits, fused, \
                authz_denied_chunks, authz_denied_files, backfill_rounds, hydrate_dropped, reranked, \
                below_min_score, readable_set_ms, embed_ms, retrieve_ms, post_filter_ms, rerank_ms, \
-               hydrate_ms, result_node_ids, result_chunk_ids, zero_reason \
+               hydrate_ms, result_node_ids, result_chunk_ids, zero_reason, search_round, uncited \
              from rag_search_log \
              where tenant_id = $1 and org = $2 and principal = $3 and trace_id = $4 \
              order by created_at, id",
