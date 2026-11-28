@@ -26,6 +26,7 @@ pub mod fusion;
 pub mod parser;
 pub mod parser_http;
 pub mod pipeline;
+pub mod quality;
 pub mod query_key;
 pub mod record_source;
 pub mod rerank;
