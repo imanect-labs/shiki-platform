@@ -54,17 +54,55 @@ fn us(d: Duration) -> f64 {
     d.as_secs_f64() * 1e6
 }
 
-async fn run_round(pool: &sqlx::PgPool, per_round: usize, out: &mut Vec<Duration>) -> Duration {
+/// 計測するクエリの重さ。
+#[derive(Clone, Copy)]
+enum Workload {
+    /// 20 行を返す極小のクエリ（0.15ms 前後）。span のコストが最も目立つ側。
+    Tiny,
+    /// サーバ側で 2 万行を集計するミリ秒級のクエリ（本番のクエリに近い重さ）。
+    Millis,
+}
+
+impl Workload {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tiny => "極小（20 行）",
+            Self::Millis => "ミリ秒級（2 万行の集計）",
+        }
+    }
+}
+
+async fn run_round(
+    pool: &sqlx::PgPool,
+    workload: Workload,
+    per_round: usize,
+    out: &mut Vec<Duration>,
+) -> Duration {
     let started = Instant::now();
     for i in 0..per_round {
         let t = Instant::now();
-        let rows: Vec<i32> = sqlx::query_scalar("SELECT g FROM generate_series(1, $1) AS g")
-            .bind(20 + (i % 3) as i32)
-            .fetch_all(pool)
-            .instrument(tracing::info_span!("request"))
-            .await
-            .unwrap();
-        assert!(rows.len() >= 20);
+        let jitter = (i % 3) as i32;
+        match workload {
+            Workload::Tiny => {
+                let rows: Vec<i32> =
+                    sqlx::query_scalar("SELECT g FROM generate_series(1, $1) AS g")
+                        .bind(20 + jitter)
+                        .fetch_all(pool)
+                        .instrument(tracing::info_span!("request"))
+                        .await
+                        .unwrap();
+                assert!(rows.len() >= 20);
+            }
+            Workload::Millis => {
+                let n: i64 = sqlx::query_scalar("SELECT count(*) FROM generate_series(1, $1) AS g")
+                    .bind(20_000 + jitter)
+                    .fetch_one(pool)
+                    .instrument(tracing::info_span!("request"))
+                    .await
+                    .unwrap();
+                assert!(n >= 20_000);
+            }
+        }
         out.push(t.elapsed());
     }
     started.elapsed() / per_round as u32
@@ -103,6 +141,7 @@ async fn db_span_overhead() {
         .with_batch_exporter(exporter.clone())
         .build();
     let tracer = provider.tracer("bench");
+    let mut expected_db_spans = 0;
     // 変更前の構成（全体に EnvFilter・OTel レイヤ）と、変更後の構成（per-layer ＋ DB span）。
     let before = || {
         tracing_subscriber::registry()
@@ -112,36 +151,48 @@ async fn db_span_overhead() {
     let after =
         || tracing_subscriber::registry().with(crate::telemetry::otel_layers(tracer.clone()));
 
-    // 温め（接続・準備済み文のキャッシュ）。
-    let mut warm = Vec::new();
-    run_round(&pool, per_round, &mut warm).await;
+    let workloads = [Workload::Tiny, Workload::Millis];
+    for workload in workloads {
+        // 極小は 1 周 per_round 本、ミリ秒級は時間がかかるので 1/10。
+        let per_round = match workload {
+            Workload::Tiny => per_round,
+            Workload::Millis => (per_round / 10).max(1),
+        };
+        // 温め（接続・準備済み文のキャッシュ）。
+        let mut warm = Vec::new();
+        run_round(&pool, workload, per_round, &mut warm).await;
 
-    let (mut b_all, mut a_all) = (Vec::new(), Vec::new());
-    let (mut b_rounds, mut a_rounds) = (Vec::new(), Vec::new());
-    for r in 0..rounds {
-        // 順番の偏り（温まり・他の負荷）を打ち消すため、回ごとに先後を入れ替える。
-        for first_before in [r % 2 == 0, r % 2 != 0] {
-            if first_before {
-                let _g = tracing::subscriber::set_default(before());
-                b_rounds.push(run_round(&pool, per_round, &mut b_all).await);
-            } else {
-                let _g = tracing::subscriber::set_default(after());
-                a_rounds.push(run_round(&pool, per_round, &mut a_all).await);
+        let (mut b_all, mut a_all) = (Vec::new(), Vec::new());
+        let (mut b_rounds, mut a_rounds) = (Vec::new(), Vec::new());
+        for r in 0..rounds {
+            // 順番の偏り（温まり・他の負荷）を打ち消すため、回ごとに先後を入れ替える。
+            for first_before in [r % 2 == 0, r % 2 != 0] {
+                if first_before {
+                    let _g = tracing::subscriber::set_default(before());
+                    b_rounds.push(run_round(&pool, workload, per_round, &mut b_all).await);
+                } else {
+                    let _g = tracing::subscriber::set_default(after());
+                    a_rounds.push(run_round(&pool, workload, per_round, &mut a_all).await);
+                }
             }
         }
+        expected_db_spans += rounds * per_round;
+        println!(
+            "DB span のオーバーヘッド: {}（{rounds} 回 × {per_round} クエリ・各回で先後を交互）",
+            workload.name()
+        );
+        let b = report("変更前(OTel)", b_all, &b_rounds);
+        let a = report("変更後(+DB)", a_all, &a_rounds);
+        println!(
+            "差（平均）= {:+.1}µs/クエリ（{:+.2}%）",
+            a - b,
+            (a - b) / b * 100.0
+        );
     }
-    println!("DB span のオーバーヘッド（{rounds} 回 × {per_round} クエリ・各回で先後を交互）");
-    let b = report("変更前(OTel)", b_all, &b_rounds);
-    let a = report("変更後(+DB)", a_all, &a_rounds);
-    println!(
-        "差（平均）= {:+.1}µs/クエリ（{:+.2}%）",
-        a - b,
-        (a - b) / b * 100.0
-    );
     provider.shutdown().unwrap();
     // 「変更後」の回のクエリだけが DB span になっている（計測が空振りしていない）こと。
     assert_eq!(
         exporter.db_spans.load(std::sync::atomic::Ordering::Relaxed),
-        rounds * per_round
+        expected_db_spans
     );
 }
