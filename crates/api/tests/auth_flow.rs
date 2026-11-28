@@ -329,7 +329,7 @@ fn config_with(idp_base: &str, cors: Vec<String>) -> AppConfig {
             otlp_endpoint: None,
             service_name: "test".into(),
             log_format: LogFormat::Json,
-            trust_incoming_trace_context: true,
+            trust_incoming_trace_context: false,
         },
         storage: StorageConfig {
             backend: ObjectStoreBackend::S3,

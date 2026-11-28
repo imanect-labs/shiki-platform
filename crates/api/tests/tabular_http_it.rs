@@ -237,7 +237,7 @@ fn config(db_url: &str) -> AppConfig {
             otlp_endpoint: None,
             service_name: "test".into(),
             log_format: LogFormat::Json,
-            trust_incoming_trace_context: true,
+            trust_incoming_trace_context: false,
         },
         storage: StorageConfig {
             backend: ObjectStoreBackend::S3,

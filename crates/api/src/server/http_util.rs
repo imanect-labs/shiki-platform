@@ -1,13 +1,15 @@
 //! HTTP ミドルウェア補助（CORS・リクエスト span）。server.rs の行数ゲート対応で分離。
 
+use std::time::Duration;
+
 use axum::extract::{MatchedPath, Request};
-use axum::http::{header, HeaderName, HeaderValue, Method};
-use axum::middleware::Next;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method};
 use axum::response::Response;
+use opentelemetry::propagation::Extractor;
 use tower_http::cors::CorsLayer;
-use tracing::Instrument;
+use tower_http::trace::{DefaultOnResponse, OnResponse};
+use tracing::field::Empty;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
-use tracing_opentelemetry_instrumentation_sdk::http as otel_http;
 
 /// 設定されたオリジンに限定した CORS レイヤを構築する（空なら `None` = レイヤ無効）。
 pub(super) fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
@@ -41,91 +43,88 @@ pub(super) fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     )
 }
 
-/// トレース対象から外す疎通確認のパス（オーケストレータが数秒おきに叩くため、span を作らない）。
-const UNTRACED_PATHS: &[&str] = &["/healthz", "/readyz"];
-
-/// span を作る対象か（true = 作る）。
-fn is_traced_path(path: &str) -> bool {
-    !UNTRACED_PATHS.contains(&path)
-}
-
-/// リクエストの root span を作るミドルウェア。
+/// リクエスト span（OTel の HTTP server span）を作る関数を返す。
 ///
-/// span の宣言は `tracing-opentelemetry-instrumentation-sdk`（`OtelAxumLayer` と同じ部品）の
-/// HTTP semconv をそのまま使い、`http.route`（ルートのテンプレート）・`otel.name` を足して、
-/// 受信した W3C `traceparent` を親として継続する。応答では `http.response.status_code` を
-/// **整数**で、5xx なら `otel.status_code=ERROR` を記録する（`OtelAxumLayer` は u16 で記録し、
-/// tracing-opentelemetry 0.31 がそれを文字列に変えてしまうため、層は自前で持つ）。
-/// `trace_id` は [`telemetry::observe`] が後から記録する（span 側で Empty 宣言済み）。
-///
-/// `Router::layer` で掛ける（ルートごとに包まれるので `MatchedPath` が引ける）。
+/// - **URL 情報はルートテンプレート（`http.route`、例 `/files/{id}`）だけを載せる。** 生パス
+///   （ファイル ID などを含む）もクエリ（WOPI の `access_token` など資格情報が来うる）も、
+///   span 名・属性・イベントのどこにも載せない（span は Tempo にそのまま残るため。
+///   `axum-tracing-opentelemetry` の既定 span は `url.path`/`url.query` を載せるので使わない）。
+/// - `trust_incoming` が `false`（既定）のあいだは受信した `traceparent` / `tracestate` を読まず、
+///   trace_id は常にここで発行する（ブラウザが持ち込んだ ID を監査ログの突合に使わない。
+///   docs/design.md §4.9）。`true` は公開入口が外部ヘッダを捨てて Shiki 発行の ID を渡す
+///   信頼済みの内部経路でだけ使う。
+/// - `trace_id` は [`telemetry::observe`] が、status は [`record_response`] が後から記録する。
 ///
 /// [`telemetry::observe`]: crate::telemetry::observe
-pub(super) async fn request_span(req: Request, next: Next) -> Response {
-    if !is_traced_path(req.uri().path()) {
-        return next.run(req).await;
+pub(super) fn make_request_span(
+    trust_incoming: bool,
+) -> impl Fn(&Request) -> tracing::Span + Clone {
+    move |req: &Request| {
+        let method = req.method().as_str();
+        let route = req
+            .extensions()
+            .get::<MatchedPath>()
+            .map(MatchedPath::as_str);
+        let span = tracing::info_span!(
+            "http_request",
+            otel.name = %span_name(method, route),
+            otel.kind = "server",
+            otel.status_code = Empty,
+            http.request.method = %method,
+            http.route = route,
+            http.response.status_code = Empty,
+            // 変更前からある名前。ログ（JSON の span 欄）の検索・集計が参照しうるので残す。
+            method = %method,
+            trace_id = Empty,
+        );
+        if trust_incoming {
+            span.set_parent(extract_parent(req.headers()));
+        }
+        span
     }
-    let span = otel_http::http_server::make_span_from_request(&req);
-    let method = otel_http::http_method(req.method());
-    let route = req
-        .extensions()
-        .get::<MatchedPath>()
-        .map_or("", MatchedPath::as_str);
-    span.record("http.route", route);
-    span.record("otel.name", format!("{method} {route}").trim());
-    span.set_parent(otel_http::extract_context(req.headers()));
-
-    let resp = next.run(req).instrument(span.clone()).await;
-    record_response(&span, resp.status().as_u16());
-    resp
 }
 
-/// 応答の status を root span に記録する（semconv: `http.response.status_code` は整数、
-/// サーバ span の status は 5xx のときだけ Error・4xx 以下は Unset のまま）。
-fn record_response(span: &tracing::Span, status: u16) {
-    span.record("http.response.status_code", i64::from(status));
-    if status >= 500 {
-        span.record("otel.status_code", "ERROR");
+/// semconv の span 名（`{method} {route}`）。ルート不一致（404 など）は method だけにする
+/// （生のパスを名前に入れると span 名の種類が際限なく増えるため）。
+fn span_name(method: &str, route: Option<&str>) -> String {
+    match route {
+        Some(route) => format!("{method} {route}"),
+        None => method.to_owned(),
     }
 }
 
-/// 受信したトレース文脈（`traceparent` / `tracestate`）を捨てる。
-///
-/// `telemetry.trust_incoming_trace_context=false`（既定）のとき [`request_span`] の外側に掛け、
-/// クライアントが選んだ trace_id・sampled フラグを継続しない（毎リクエスト新しいトレース）。
-pub(super) async fn strip_incoming_trace_context(mut req: Request) -> Request {
-    let headers = req.headers_mut();
-    headers.remove("traceparent");
-    headers.remove("tracestate");
-    req
+/// 受信ヘッダから親のトレース文脈を取り出す（global propagator 経由）。
+/// 信頼済みの内部経路（`trust_incoming`）でだけ呼ぶ。sampled フラグはそのまま渡し、従うかどうかはサンプラ（`telemetry::LocalDecisionSampler`）
+/// が決める（外部の親のフラグは無視する）。
+fn extract_parent(headers: &HeaderMap) -> opentelemetry::Context {
+    opentelemetry::global::get_text_map_propagator(|p| p.extract(&HeaderExtractor(headers)))
+}
+
+struct HeaderExtractor<'a>(&'a HeaderMap);
+
+impl Extractor for HeaderExtractor<'_> {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).and_then(|v| v.to_str().ok())
+    }
+
+    fn keys(&self) -> Vec<&str> {
+        self.0.keys().map(HeaderName::as_str).collect()
+    }
+}
+
+/// 応答の status を span に記録する。5xx は span の status を ERROR にする
+/// （semconv: server span では 4xx は ERROR にしない）。
+/// 既定の応答ログ（`tower_http::trace` の DEBUG「finished processing request」、
+/// latency・status 付き）もこれまでどおり出す。
+pub(super) fn record_response(res: &Response, latency: Duration, span: &tracing::Span) {
+    DefaultOnResponse::new().on_response(res, latency, span);
+    let status = res.status();
+    span.record("http.response.status_code", i64::from(status.as_u16()));
+    if status.is_server_error() {
+        span.record("otel.status_code", "error");
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn health_checks_are_not_traced() {
-        assert!(!is_traced_path("/healthz"));
-        assert!(!is_traced_path("/readyz"));
-        assert!(is_traced_path("/me"));
-        assert!(is_traced_path("/healthz/extra"));
-    }
-
-    #[tokio::test]
-    async fn strip_removes_only_trace_context_headers() {
-        let req = Request::builder()
-            .header(
-                "traceparent",
-                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-            )
-            .header("tracestate", "k=v")
-            .header("x-csrf-token", "t")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let req = strip_incoming_trace_context(req).await;
-        assert!(req.headers().get("traceparent").is_none());
-        assert!(req.headers().get("tracestate").is_none());
-        assert_eq!(req.headers().get("x-csrf-token").unwrap(), "t");
-    }
-}
+#[path = "http_util_tests.rs"]
+mod tests;

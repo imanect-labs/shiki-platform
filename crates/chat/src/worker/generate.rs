@@ -422,6 +422,8 @@ impl ChatWorker {
             agent_core::AgentError::Llm(msg) => ChatError::from_agent_llm(&msg),
             other => ChatError::Unavailable(format!("agent: {other}")),
         })?;
+        // 剪定で畳まれた検索結果を、回答の文脈の控えに反映する（最終履歴＝剪定後）。
+        sink.mark_folded_in(&outcome.checkpoint.messages);
         // Completed / Budget / LoopDetected / Cancelled は content ＋ status で処理する。
         // 出力上限で切れたまま終わった run だけは、黙って「完了」に見せない（途中で止まったのか
         // 終わったのか利用者に分からず、次の依頼で何を頼めばよいかも分からない）。

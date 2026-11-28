@@ -465,7 +465,8 @@ impl Tool for DocSearchTool {
             match self.answer {
                 Some((thread, message)) => AuditTrail::for_answer(trace_id, thread, message),
                 None => AuditTrail::from(trace_id),
-            },
+            }
+            .with_caller(rag::SearchCaller::DocSearch),
         )
         .await?;
         let mut outcome = ToolOutcome::ok(result.context_text);
