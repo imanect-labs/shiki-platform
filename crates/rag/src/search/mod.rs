@@ -57,6 +57,8 @@ pub struct SearchService {
     audit: AuditRecorder,
     /// 監査に残す検索語ハッシュの鍵（#833）。
     query_hash_key: crate::QueryHashKey,
+    /// 検索 1 回ごとの記録（段階ごとの件数・ゼロ件の理由・文言は残さない）。
+    search_log: crate::search_log::SearchLog,
 }
 
 /// 検索の内部出力（API 層が debug の出し分けを行う）。
@@ -120,6 +122,7 @@ impl SearchService {
             crate::QueryHashKey::random()
         });
         SearchService {
+            search_log: crate::search_log::SearchLog::new(pool.clone()),
             pool,
             config,
             embedder,
@@ -130,6 +133,60 @@ impl SearchService {
             audit,
             query_hash_key,
         }
+    }
+
+    /// 検索の記録の書き込み先を差し替える（既定は検索と同じ DB）。
+    #[must_use]
+    pub fn with_search_log(mut self, log: crate::search_log::SearchLog) -> Self {
+        self.search_log = log;
+        self
+    }
+
+    /// 要求された件数を設定の範囲に丸める。
+    pub(super) fn effective_top_k(&self, top_k: Option<u32>) -> usize {
+        (top_k.unwrap_or(self.config.default_top_k as u32) as usize).clamp(1, self.config.max_top_k)
+    }
+
+    /// 検索 1 回の記録を、応答を待たせずに書く（失敗しても検索は成功・warn だけ）。
+    #[allow(clippy::too_many_arguments)] // 記録に載せる文脈の束（呼び出しは本モジュール内）。
+    pub(super) fn record_search(
+        &self,
+        ctx: &AuthContext,
+        trail: &crate::AuditTrail<'_>,
+        mode: SearchMode,
+        scoped: bool,
+        top_k: usize,
+        debug: &SearchDebug,
+        results: &[SearchResult],
+        narrow_empty: bool,
+    ) {
+        let entry = crate::search_log::SearchLogEntry::new(
+            trail,
+            mode,
+            scoped,
+            top_k,
+            debug,
+            results,
+            narrow_empty,
+        );
+        self.search_log.spawn_write(ctx, entry);
+    }
+
+    /// 検索の出力を記録してから返す（[`Self::record_search`]）。
+    #[allow(clippy::too_many_arguments)] // 記録に載せる文脈の束（呼び出しは本モジュール内）。
+    fn recorded(
+        &self,
+        ctx: &AuthContext,
+        trail: &crate::AuditTrail<'_>,
+        (mode, top_k): (SearchMode, usize),
+        scope: Option<&SearchScope>,
+        bounds: &[&SearchScope],
+        results: Vec<SearchResult>,
+        debug: SearchDebug,
+    ) -> SearchOutput {
+        let scoped = scope.is_some_and(|s| !s.is_empty()) || !bounds.is_empty();
+        self.record_search(ctx, trail, mode, scoped, top_k, &debug, &results, false);
+        SearchOutput { results, debug }
     }
 
     /// permission-aware 検索。`scope` は知識スコープ（skill・Task 6.8）、またはそれとモデルの
@@ -164,8 +221,7 @@ impl SearchService {
         bounds: &[&SearchScope],
         trail: crate::AuditTrail<'_>,
     ) -> Result<SearchOutput, RagError> {
-        let top_k = (top_k.unwrap_or(self.config.default_top_k as u32) as usize)
-            .clamp(1, self.config.max_top_k);
+        let top_k = self.effective_top_k(top_k);
         let mut debug = SearchDebug::default();
         let mut timings = StageTimings::default();
 
@@ -339,7 +395,7 @@ impl SearchService {
             .await?;
 
         debug.stage_ms = timings;
-        Ok(SearchOutput { results, debug })
+        Ok(self.recorded(ctx, &trail, (mode, top_k), scope, bounds, results, debug))
     }
 
     /// 足切り（#100）: reranker の生スコアが下限未満のヒットは返さない（top_k を割っても
