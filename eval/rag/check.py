@@ -6,7 +6,7 @@
 - JSON Schema（schema/question.schema.json）に合う
 - id が一意
 - gold_file が corpus/corpus.json にあり、問題の kind が文書の kind と合う
-- gold_passages が正規化後 8 文字以上で、gold_file の原文にそのまま（正規化後）含まれる
+- gold_passages が正規化後 8 文字以上で、gold_file の原文にそのまま（空白の並びの違いだけ許す）含まれる
 - 知識が無い問題は gold_file が null で、probe_keywords がコーパスのどの原文にも現れない
 - 知識が無い問題の割合が 8〜15%、問題数が 50 以上、4 種の文書の問題がそろっている
 
@@ -50,20 +50,32 @@ def normalize(text: str) -> str:
     return "".join(t.split())
 
 
+def collapse_ws(text: str) -> str:
+    """検査用の厳しい正規化: NFKC → 空白（改行を含む）の並びを 1 つの空白に詰める。記号は残す。
+
+    正解の一節が原文に「そのまま」あることは、空白の違いだけを許してこちらで確かめる。
+    `normalize()` は解析結果やチャンクとの照合用（記号や空白の入り方が解析器で変わる）で、
+    検査に使うと、原文に無い記号や語の区切りを持つ一節まで通してしまう。
+    """
+    return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
 @dataclass
 class Corpus:
     documents: dict[str, dict]  # name -> {src, format, kind}
-    sources: dict[str, str]  # name -> 正規化済みの原文
+    sources: dict[str, str]  # name -> normalize() 済みの原文（キーワード・チャンク照合用）
+    strict_sources: dict[str, str]  # name -> collapse_ws() 済みの原文（一節の検査用）
 
     @classmethod
     def load(cls, corpus_path: Path = CORPUS_PATH, src_dir: Path = SRC_DIR) -> Corpus:
         docs = json.loads(corpus_path.read_text(encoding="utf-8"))["documents"]
         documents = {d["name"]: d for d in docs}
-        sources = {
-            name: normalize((src_dir / d["src"]).read_text(encoding="utf-8"))
-            for name, d in documents.items()
-        }
-        return cls(documents, sources)
+        raw = {n: (src_dir / d["src"]).read_text(encoding="utf-8") for n, d in documents.items()}
+        return cls(
+            documents,
+            {n: normalize(t) for n, t in raw.items()},
+            {n: collapse_ws(t) for n, t in raw.items()},
+        )
 
 
 def check(data: object, corpus: Corpus, schema: dict | None = None) -> list[str]:
@@ -107,7 +119,7 @@ def check(data: object, corpus: Corpus, schema: dict | None = None) -> list[str]
             continue
         if doc["kind"] != q["kind"]:
             errors.append(f"{qid}: kind「{q['kind']}」が文書の kind「{doc['kind']}」と合わない")
-        src = corpus.sources[q["gold_file"]]
+        src = corpus.strict_sources[q["gold_file"]]
         for p in q["gold_passages"]:
             norm = normalize(p)
             if len(norm) < MIN_PASSAGE_CHARS:
@@ -115,7 +127,7 @@ def check(data: object, corpus: Corpus, schema: dict | None = None) -> list[str]
                 errors.append(
                     f"{qid}: 一節が正規化後 {len(norm)} 文字で、{MIN_PASSAGE_CHARS} 文字に足りない:「{p}」"
                 )
-            elif norm not in src:
+            elif collapse_ws(p) not in src:
                 errors.append(f"{qid}: 一節が {q['gold_file']} の原文に無い:「{p}」")
 
     total = len(questions)

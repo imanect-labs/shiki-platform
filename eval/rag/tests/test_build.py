@@ -102,3 +102,27 @@ def test_font_without_japanese_glyphs_is_rejected():
     assert "点" in build.missing_glyphs("点検日 2026", Path(latin))
     with pytest.raises(SystemExit, match="字形の無い文字"):
         build.render_scan_pages("点検日: 2026年4月17日", Path(latin))
+
+
+@pytest.mark.parametrize(
+    "name", ["../evil.pdf", "/tmp/evil.pdf", "sub/evil.pdf", "..", ".", "", "a\\b.pdf"]
+)
+def test_unsafe_document_name_is_rejected(tmp_path, name):
+    """corpus.json の name・src は出力先・原文の置き場の直下のファイル名だけを許す。"""
+    with pytest.raises(SystemExit, match="ファイル名にしてください"):
+        build.safe_child(tmp_path, name, "name")
+
+
+def test_build_rejects_name_outside_out_dir(tmp_path, monkeypatch):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    out = tmp_path / "out"
+    docs = [{"name": "../victim.txt", "src": "controller_manual.md", "format": "markdown"}]
+    monkeypatch.setattr(build, "load_corpus", lambda: docs)
+    with pytest.raises(SystemExit):
+        build.build(out)
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+
+def test_safe_child_accepts_plain_file_name(tmp_path):
+    assert build.safe_child(tmp_path, "price_list.pdf", "name") == tmp_path / "price_list.pdf"

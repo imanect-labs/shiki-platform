@@ -44,6 +44,26 @@ def load_corpus() -> list[dict]:
     return json.loads((CORPUS_DIR / "corpus.json").read_text(encoding="utf-8"))["documents"]
 
 
+def safe_child(base: Path, name: str, what: str) -> Path:
+    """base 直下のファイル名だけを許す（`../x`・絶対パス・サブディレクトリを拒む）。
+
+    corpus.json の書き方次第で、出力先の外のファイルを上書きしたり原文の置き場の外を読んだりしないため。
+    """
+    p = Path(name)
+    if (
+        not name
+        or p.is_absolute()
+        or p.name != name
+        or name in {".", ".."}
+        or "\\" in name
+        or (base / name).resolve().parent != base.resolve()
+    ):
+        raise SystemExit(
+            f"corpus.json の {what}「{name}」はディレクトリを含まないファイル名にしてください"
+        )
+    return base / name
+
+
 # ---- 原文（Markdown の小さな部分集合）の読み取り ----
 
 
@@ -329,8 +349,10 @@ def build(out_dir: Path) -> dict:
     scan_font: Path | None = None
     entries = []
     for doc in load_corpus():
-        src = SRC_DIR / doc["src"]
-        dest = out_dir / doc["name"]
+        src = safe_child(SRC_DIR, doc["src"], "src")
+        dest = safe_child(out_dir, doc["name"], "name")
+        if dest.name == "manifest.json":
+            raise SystemExit("corpus.json の name に manifest.json は使えません")
         fmt = doc["format"]
         if fmt in {"table_pdf", "text_pdf"}:
             build_text_pdf(src, dest)

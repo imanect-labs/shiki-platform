@@ -160,3 +160,35 @@ def test_blank_probe_keyword_is_rejected(corpus):
 
     errors = check.check(_broken(mutate), corpus)
     assert any("正規化後に空" in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    "passage",
+    [
+        # 区切り記号を落として語をつなげた一節（原文には「| TM-220 | 卓上フライス 標準機 |」とある）
+        "TM-220 卓上フライス 標準機 640,000",
+        # 原文に無い記号を足した一節
+        "## 所定労働時間は1日7時間45分",
+        "**所定労働時間は1日7時間45分**",
+    ],
+)
+def test_passage_differing_in_symbols_is_rejected(corpus, passage):
+    """一節は空白の並びの違いしか許さない。記号の有無や語の区切りが原文と違えば落とす。"""
+
+    def mutate(d):
+        q = _first(d, no_knowledge=False)
+        q["gold_file"] = "price_list.pdf" if "TM-220" in passage else "work_rules.docx"
+        q["kind"] = "table_pdf" if "TM-220" in passage else "regulation"
+        q["id"] = f"{q['kind']}-99"
+        q["gold_passages"] = [passage]
+
+    errors = check.check(_broken(mutate), corpus)
+    assert any("原文に無い" in e for e in errors), errors
+
+
+def test_passage_differing_only_in_whitespace_is_accepted(corpus):
+    def mutate(d):
+        q = next(x for x in d["questions"] if x["id"] == "table_pdf-01")
+        q["gold_passages"] = ["|   TM-220 |\n卓上フライス   標準機 | 640,000 | 3週間 |"]
+
+    assert check.check(_broken(mutate), corpus) == []
