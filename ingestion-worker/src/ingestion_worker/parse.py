@@ -21,7 +21,8 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from opentelemetry import trace
 
-from .schemas import BlockType, ParsedBlock, ParseRequest, ParseResponse, Prov
+from .quality import block_quality, docling_quality
+from .schemas import BlockType, ParsedBlock, ParseRequest, ParseResponse, ParserKind, Prov
 from .security import source_url_rejection
 from .settings import get_settings
 from .telemetry import inference_span
@@ -276,8 +277,12 @@ def _html_text_parts(html: str) -> list[str]:
     return extractor.parts
 
 
-def _slide_blocks(data: bytes) -> list[ParsedBlock]:
-    """`.slide`（正規化 JSON）をスライド順の見出し＋段落ブロックへ落とす。"""
+def _slide_blocks(data: bytes) -> tuple[list[ParsedBlock], set[int]]:
+    """`.slide`（正規化 JSON）をスライド順の見出し＋段落ブロックへ落とす。
+
+    2 つ目の戻り値は、文字が取れなかったスライドに補った見出し（「スライド N」）の
+    ブロック番号。品質の集計で「文字が取れたページ」「見出し」から除くために返す。
+    """
     try:
         doc = json.loads(data.decode("utf-8", errors="replace"))
     except json.JSONDecodeError as exc:
@@ -286,6 +291,7 @@ def _slide_blocks(data: bytes) -> list[ParsedBlock]:
         raise _parse_error("parse_failed", "スライド JSON はオブジェクトである必要があります")
 
     blocks: list[ParsedBlock] = []
+    synthetic: set[int] = set()
     meta = doc.get("meta") or {}
     title = meta.get("title") if isinstance(meta, dict) else None
     if isinstance(title, str) and title.strip():
@@ -299,13 +305,15 @@ def _slide_blocks(data: bytes) -> list[ParsedBlock]:
             continue
         parts = _html_text_parts(str(slide.get("html") or ""))
         heading = parts[0] if parts else f"スライド {page}"
+        if not parts:
+            synthetic.add(len(blocks))
         blocks.append(ParsedBlock(type=BlockType.HEADING, level=2, text=heading, page=page))
         for part in parts[1:]:
             blocks.append(ParsedBlock(type=BlockType.PARAGRAPH, text=part, page=page))
         notes = str(slide.get("notes") or "").strip()
         if notes:
             blocks.append(ParsedBlock(type=BlockType.PARAGRAPH, text=notes, page=page))
-    return blocks
+    return blocks, synthetic
 
 
 def _page_of(item: Any) -> int | None:
@@ -513,6 +521,20 @@ def _docling_blocks(document: Any) -> list[ParsedBlock]:
     return blocks
 
 
+def _plain_text_response(data: bytes) -> ParseResponse:
+    blocks = _plain_text_blocks(data)
+    quality = block_quality(blocks, ParserKind.PLAIN_TEXT)
+    return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
+
+
+def _slide_response(data: bytes) -> ParseResponse:
+    blocks, synthetic = _slide_blocks(data)
+    if not blocks:
+        raise _parse_error("empty_document", "抽出可能なテキストがありません")
+    quality = block_quality(blocks, ParserKind.SLIDE, synthetic=synthetic)
+    return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
+
+
 @router.post("/parse")
 async def parse(req: ParseRequest) -> ParseResponse:
     content_type = req.content_type.split(";")[0].strip().lower()
@@ -533,15 +555,15 @@ async def parse(req: ParseRequest) -> ParseResponse:
         return resp
 
 
+
 async def _extract(req: ParseRequest, data: bytes, content_type: str) -> ParseResponse:
+    # 平文・スライドのブロック化と品質の集計も入力の大きさに比例する同期処理なので、
+    # スレッドで行いイベントループ（他のリクエスト・/healthz）を止めない。
     if content_type in _PLAIN_TEXT_TYPES:
-        return ParseResponse(blocks=_plain_text_blocks(data), used_ocr=False)
+        return await asyncio.to_thread(_plain_text_response, data)
 
     if content_type == _SLIDE_TYPE:
-        blocks = _slide_blocks(data)
-        if not blocks:
-            raise _parse_error("empty_document", "抽出可能なテキストがありません")
-        return ParseResponse(blocks=blocks, used_ocr=False)
+        return await asyncio.to_thread(_slide_response, data)
 
     if content_type not in _DOCLING_TYPES:
         raise _parse_error("unsupported_content_type", content_type)
@@ -604,7 +626,18 @@ async def _docling_parse(
     # Docling は空ページも数えた文書のページ数を持つ（ブロックから数えるより正確）。
     span = trace.get_current_span()
     span.set_attribute("worker.pages", len(getattr(result.document, "pages", None) or {}))
-    blocks = _docling_blocks(result.document)
+
+    def _assemble() -> tuple[list[ParsedBlock], Any]:
+        blocks = _docling_blocks(result.document)
+        return blocks, docling_quality(result.document, result, blocks) if blocks else None
+
+    # ブロック化と品質の集計は文書の大きさに比例する同期処理なので、これもスレッドで行い
+    # イベントループ（他のリクエスト・/healthz）を止めない。
+    blocks, quality = await asyncio.to_thread(_assemble)
     if not blocks:
         raise _parse_error("empty_document", "抽出可能なテキストがありません")
-    return ParseResponse(blocks=blocks, used_ocr=content_type == "application/pdf")
+    return ParseResponse(
+        blocks=blocks,
+        used_ocr=content_type == "application/pdf",
+        quality=quality,
+    )

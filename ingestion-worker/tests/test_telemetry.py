@@ -14,7 +14,8 @@ from opentelemetry.trace import SpanKind, StatusCode
 from ingestion_worker import model_registry, telemetry
 from ingestion_worker import parse as parse_mod
 from ingestion_worker.main import create_app
-from ingestion_worker.schemas import BlockType, ParsedBlock
+from ingestion_worker.quality import block_quality
+from ingestion_worker.schemas import BlockType, ParsedBlock, ParserKind
 
 # Rust 側（shiki-server）が inject する想定の W3C traceparent。
 TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
@@ -152,6 +153,13 @@ def test_docling_parse_span_records_page_count(traced, monkeypatch: pytest.Monke
         parse_mod,
         "_docling_blocks",
         lambda _doc: [ParsedBlock(type=BlockType.PARAGRAPH, text="段落", page=1)],
+    )
+    # 品質の集計は本物の DoclingDocument を前提にするので、ここでは平文と同じ集計で代える
+    # （このテストが見るのは span の親子とページ数だけ）。
+    monkeypatch.setattr(
+        parse_mod,
+        "docling_quality",
+        lambda _doc, _result, blocks: block_quality(blocks, ParserKind.DOCLING),
     )
     client, exporter = traced
     resp = client.post(

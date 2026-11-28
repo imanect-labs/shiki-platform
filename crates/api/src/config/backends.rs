@@ -18,6 +18,14 @@ pub struct TelemetryConfig {
     pub service_name: String,
     /// ログ出力形式（`json` or `pretty`）。
     pub log_format: LogFormat,
+    /// 受信した W3C `traceparent` / `tracestate` を親として継続するか（既定 `false`）。
+    ///
+    /// `false` のあいだは受信ヘッダを読まず、trace_id は常に Shiki が発行する（ブラウザが
+    /// 持ち込んだ ID を監査ログの突合に使わない・docs/design.md §4.9）。公開入口（BFF）が
+    /// 外部のヘッダを捨て、Shiki 発行の ID を信頼済みの内部経路で渡すようになってから、
+    /// その内部経路の構成でだけ `true` にする。
+    #[serde(default)]
+    pub trust_incoming_trace_context: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
