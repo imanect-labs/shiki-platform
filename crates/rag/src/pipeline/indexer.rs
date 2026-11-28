@@ -24,6 +24,7 @@ use crate::embedding::EmbedInput;
 use crate::error::RagError;
 use crate::fulltext::FulltextDoc;
 use crate::parser::{ParseRequest, ParseSource};
+use crate::quality::VersionQuality;
 use crate::store;
 use crate::types::ChunkKind;
 use crate::vector_store::ChunkPoint;
@@ -200,11 +201,12 @@ async fn index_node(
         .await?;
 
     // chunk（決定的 ID）＋ authz_tags（構造タグ: file 自身＋祖先フォルダ・PIT-1 (b)）。
+    let chunk_params = ChunkParams::default();
     let chunks = chunk_document(
         message.node_id,
         message.version,
         &parsed.blocks,
-        &ChunkParams::default(),
+        &chunk_params,
     );
     let authz_tags = compute_authz_tags(deps, ctx, message.node_id).await?;
 
@@ -239,6 +241,13 @@ async fn index_node(
         &parsed.blocks,
         &authz_tags,
         deps.embedder.model_version(),
+    )
+    .await?;
+    record_parse_quality(
+        deps,
+        ctx,
+        message,
+        VersionQuality::new(parsed.quality, &chunks, chunk_params.max_leaf_chars),
     )
     .await?;
 
@@ -282,6 +291,41 @@ async fn index_node(
     Ok(IndexOutcome::Indexed {
         chunks: chunks.len(),
     })
+}
+
+/// 版の解析品質を保存し、閾値を超えた信号ごとに `rag.ingest.parse_quality{signal}` を 1 増やす（#44）。
+///
+/// 保存はジョブの再試行で同じ版に上書きされる（冪等）。カウンタは再試行のたびに増えるが、
+/// 「怪しい文書の取り込みがあった」ことを見る用途なので許容する。
+async fn record_parse_quality(
+    deps: &Arc<PipelineDeps>,
+    ctx: &AuthContext,
+    message: &IngestMessage,
+    quality: VersionQuality,
+) -> Result<(), RagError> {
+    let signals = quality.signals();
+    store::upsert_parse_quality(
+        &deps.pool,
+        ctx,
+        message.node_id,
+        message.version,
+        &quality,
+        &signals,
+    )
+    .await?;
+    if !signals.is_empty() {
+        let counter = opentelemetry::global::meter("shiki.rag")
+            .u64_counter("rag.ingest.parse_quality")
+            .with_description("閾値を超えた解析品質の信号（版の取り込みごと）")
+            .build();
+        for signal in &signals {
+            counter.add(
+                1,
+                &[opentelemetry::KeyValue::new("signal", signal.as_str())],
+            );
+        }
+    }
+    Ok(())
 }
 
 /// フォルダの move/delete/restore を子孫ファイルの個別ジョブへ展開する。

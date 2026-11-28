@@ -75,6 +75,69 @@ pub struct ParsedDocument {
     pub blocks: Vec<ParsedBlock>,
     #[serde(default)]
     pub used_ocr: bool,
+    /// 解析の出来（worker `/parse` の `quality`・本文を含まない数値だけ・#44）。
+    ///
+    /// 数値を返さない解析器（web_fetch の簡易抽出・古い worker）は `None`。
+    #[serde(default)]
+    pub quality: Option<ParseQuality>,
+}
+
+/// どの経路で解析したか（worker の `ParserKind`）。
+///
+/// 未知の値は [`ParserKind::Other`] に寄せる。worker 側に経路が増えても取り込みを止めず、
+/// 保存・メトリクスに外から来た任意の文字列を流さない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParserKind {
+    Docling,
+    PlainText,
+    Slide,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+/// 本来の解析が全うできず、代わりの結果を返したか（worker の `ParseFallback`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParseFallback {
+    #[default]
+    None,
+    /// 構造解析をあきらめ、平文として扱った。
+    PlainText,
+    /// Docling が一部のページ・要素の変換に失敗し、残りだけを返した。
+    PartialSuccess,
+    /// 未知の値（代わりの結果であることだけは分かる）。
+    #[serde(other)]
+    Other,
+}
+
+/// 解析の出来を表す数値とラベル（worker `/parse` の `quality`・#44）。
+///
+/// **文書の本文は一切持たない。** 文字列の値は固定の語彙（enum）だけにしてあり、
+/// 保存（`rag_parse_quality`）・メトリクスへそのまま出せる。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParseQuality {
+    pub parser: ParserKind,
+    pub fallback: ParseFallback,
+    /// ページの概念が無い形式は 0。スライドはスライド数。
+    pub page_count: u32,
+    /// 本文（または表のセル）が 1 つでも取れたページの数。
+    pub pages_with_text: u32,
+    /// OCR したセルを含むページの割合（0〜1）。
+    pub ocr_page_ratio: f64,
+    /// OCR の平均信頼度（0〜1）。OCR したページが無い・取れないときは `None`。
+    pub ocr_confidence: Option<f64>,
+    pub table_count: u32,
+    pub table_cell_count: u32,
+    /// セルが取れなかった（セル 0 件・全セルが空）表の数。
+    pub tables_without_cells: u32,
+    pub heading_count: u32,
+    /// 見出しレベル（1 が最上位）ごとの件数。
+    pub heading_levels: std::collections::BTreeMap<u32, u32>,
+    /// 本文の文字に占める U+FFFD と制御文字（改行・タブ等を除く）の割合（0〜1）。
+    pub replacement_char_ratio: f64,
 }
 
 /// チャンク種別。検索対象は leaf / table、parent は small-to-big の文脈提示用。

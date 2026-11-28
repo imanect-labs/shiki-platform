@@ -9,6 +9,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::error::RagError;
+use crate::quality::{QualitySignal, VersionQuality};
 use crate::types::{Chunk, ChunkKind, ParsedBlock};
 
 /// rag_chunk の 1 行（ハイドレーション・再投入用）。
@@ -247,8 +248,68 @@ pub async fn delete_node(pool: &PgPool, ctx: &AuthContext, node_id: Uuid) -> Res
         .bind(node_id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("delete from rag_parse_quality where tenant_id = $1 and node_id = $2")
+        .bind(ctx.tenant_id())
+        .bind(node_id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// 版の解析品質を保存する（同じ版の再取り込みは上書き・#44）。
+///
+/// 本文は持たない（[`VersionQuality`] は数値とラベルだけ・signals は固定の語彙）。
+pub async fn upsert_parse_quality(
+    pool: &PgPool,
+    ctx: &AuthContext,
+    node_id: Uuid,
+    version: i64,
+    quality: &VersionQuality,
+    signals: &[QualitySignal],
+) -> Result<(), RagError> {
+    let names: Vec<&str> = signals.iter().map(|s| s.as_str()).collect();
+    sqlx::query(
+        "insert into rag_parse_quality (tenant_id, node_id, version, metrics, signals) \
+         values ($1, $2, $3, $4, $5) \
+         on conflict (tenant_id, node_id, version) do update \
+         set metrics = excluded.metrics, signals = excluded.signals, created_at = now()",
+    )
+    .bind(ctx.tenant_id())
+    .bind(node_id)
+    .bind(version)
+    .bind(sqlx::types::Json(quality))
+    .bind(&names)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 保存済みの版の解析品質（1 行）。
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct StoredParseQuality {
+    pub version: i64,
+    pub metrics: serde_json::Value,
+    pub signals: Vec<String>,
+}
+
+/// ノードの版の解析品質（その版の行が無ければ `None`）。
+pub async fn parse_quality(
+    pool: &PgPool,
+    ctx: &AuthContext,
+    node_id: Uuid,
+    version: i64,
+) -> Result<Option<StoredParseQuality>, RagError> {
+    let row = sqlx::query_as::<_, StoredParseQuality>(
+        "select version, metrics, signals from rag_parse_quality \
+         where tenant_id = $1 and node_id = $2 and version = $3",
+    )
+    .bind(ctx.tenant_id())
+    .bind(node_id)
+    .bind(version)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
 }
 
 /// ノードの全チャンク行（move 時の全文再投入用・ordinal 順）。
@@ -268,7 +329,7 @@ pub async fn chunks_for_node(
     Ok(rows)
 }
 
-/// テナント消去（SAAS.2）: rag_chunk / rag_ingest_job を破棄する。
+/// テナント消去（SAAS.2）: rag_chunk / doc_block / rag_parse_quality / rag_ingest_job を破棄する。
 pub async fn purge_tenant(conn: &mut PgConnection, tenant_id: &str) -> Result<u64, RagError> {
     let chunks = sqlx::query("delete from rag_chunk where tenant_id = $1")
         .bind(tenant_id)
@@ -280,10 +341,15 @@ pub async fn purge_tenant(conn: &mut PgConnection, tenant_id: &str) -> Result<u6
         .execute(&mut *conn)
         .await?
         .rows_affected();
+    let quality = sqlx::query("delete from rag_parse_quality where tenant_id = $1")
+        .bind(tenant_id)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
     let jobs = sqlx::query("delete from rag_ingest_job where tenant_id = $1")
         .bind(tenant_id)
         .execute(conn)
         .await?
         .rows_affected();
-    Ok(chunks + blocks + jobs)
+    Ok(chunks + blocks + quality + jobs)
 }
