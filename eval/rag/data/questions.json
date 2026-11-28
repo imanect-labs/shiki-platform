@@ -1,0 +1,805 @@
+{
+  "version": 1,
+  "questions": [
+    {
+      "id": "table_pdf-01",
+      "kind": "table_pdf",
+      "q": "TM-220 の定価はいくらですか？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| TM-220 | 卓上フライス 標準機 | 640,000 | 3週間 |"
+      ],
+      "facts": [
+        "640,000円",
+        "税抜き"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-02",
+      "kind": "table_pdf",
+      "q": "5軸加工機 TM-330 の標準納期はどれくらいですか？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| TM-330 | 5軸加工機 小型 | 2,150,000 | 8週間 |"
+      ],
+      "facts": [
+        "8週間"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-03",
+      "kind": "table_pdf",
+      "q": "卓上旋盤 TL-140 の価格を教えてください。",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| TL-140 | 卓上旋盤 | 520,000 | 3週間 |"
+      ],
+      "facts": [
+        "520,000円"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-04",
+      "kind": "table_pdf",
+      "q": "工具長測定センサはどの機種に付けられますか？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| OP-TS02 | 工具長測定センサ | 88,000 | TM-220・TM-330 |"
+      ],
+      "facts": [
+        "TM-220",
+        "TM-330"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-05",
+      "kind": "table_pdf",
+      "q": "集塵カバー OP-CL01 の価格はいくらですか？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| OP-CL01 | 集塵カバー | 45,000 | TM-110・TM-220 |"
+      ],
+      "facts": [
+        "45,000円"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-06",
+      "kind": "table_pdf",
+      "q": "保守のスタンダードプランの年額とオンサイト対応の条件は？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| スタンダード | 96,000 | 平日 9時〜19時 | 年2回まで無償 |"
+      ],
+      "facts": [
+        "年額96,000円",
+        "オンサイト対応は年2回まで無償"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-07",
+      "kind": "table_pdf",
+      "q": "プレミアム保守の受付時間は何時から何時までですか？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| プレミアム | 210,000 | 毎日 8時〜22時 | 回数無制限・翌営業日到着 |"
+      ],
+      "facts": [
+        "毎日8時〜22時"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-08",
+      "kind": "table_pdf",
+      "q": "ライトプランでは技術者が現地に来てくれますか？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| ライト | 36,000 | 平日 9時〜17時 | なし（センドバックのみ） |"
+      ],
+      "facts": [
+        "オンサイト対応なし",
+        "センドバックのみ"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-09",
+      "kind": "table_pdf",
+      "q": "TM-330 にスタンダード保守を付けると年額はいくらになりますか？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| スタンダード | 96,000 | 平日 9時〜19時 | 年2回まで無償 |",
+        "TM-330 にプレミアム以外の保守プランを付ける場合は、年額に 30,000 円を加算します。"
+      ],
+      "facts": [
+        "126,000円",
+        "30,000円の加算"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-10",
+      "kind": "table_pdf",
+      "q": "大学から同じ型番を3台注文した場合、どの割引が適用されますか？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| 教育機関割引 | 学校・公的研究機関の注文 | 定価の12% |",
+        "複数台割引と教育機関割引は併用できません。割引率の高い方を適用します。"
+      ],
+      "facts": [
+        "教育機関割引",
+        "定価の12%",
+        "併用不可"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-11",
+      "kind": "table_pdf",
+      "q": "本体を1台配送するときの送料は？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "| 送料 | 本体1台あたり（離島を除く） | 12,000円 |"
+      ],
+      "facts": [
+        "12,000円",
+        "離島を除く"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "table_pdf-12",
+      "kind": "table_pdf",
+      "q": "見積書の有効期限は何日ですか？",
+      "gold_file": "price_list.pdf",
+      "gold_passages": [
+        "見積書の有効期限は発行日から30日です。"
+      ],
+      "facts": [
+        "発行日から30日"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-01",
+      "kind": "scanned_pdf",
+      "q": "空調設備 AC-07 の定期点検はいつ実施されましたか？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "点検日: 2026年4月17日"
+      ],
+      "facts": [
+        "2026年4月17日"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-02",
+      "kind": "scanned_pdf",
+      "q": "点検報告書 HK-2026-0417 で見つかった不具合は何ですか？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "室内機4台のうち、室内機C のドレンパンに軽微な詰まりを確認した。"
+      ],
+      "facts": [
+        "室内機C",
+        "ドレンパンの詰まり"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-03",
+      "kind": "scanned_pdf",
+      "q": "AC-07 の冷媒の高圧側圧力はいくつでしたか？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "冷媒の低圧側圧力 0.92MPa / 高圧側圧力 2.71MPa"
+      ],
+      "facts": [
+        "2.71MPa"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-04",
+      "kind": "scanned_pdf",
+      "q": "室外機の運転電流は定格に対してどれくらいでしたか？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "室外機の運転電流 18.6A（定格 21.0A）"
+      ],
+      "facts": [
+        "18.6A",
+        "定格21.0A"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-05",
+      "kind": "scanned_pdf",
+      "q": "フィルタの差圧は交換の目安に達していましたか？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "フィルタの差圧 42Pa（交換の目安 80Pa）"
+      ],
+      "facts": [
+        "42Pa",
+        "目安は80Pa",
+        "交換の目安に達していない"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-06",
+      "kind": "scanned_pdf",
+      "q": "前回の空調点検で交換したエアフィルタの品番は？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "室内機A のエアフィルタ 1枚（品番 F-2240）"
+      ],
+      "facts": [
+        "F-2240"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-07",
+      "kind": "scanned_pdf",
+      "q": "空調点検でドレンホースは交換しましたか？長さは？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "室内機C のドレンホース 1本（長さ 1.5m）"
+      ],
+      "facts": [
+        "交換した",
+        "1.5m"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-08",
+      "kind": "scanned_pdf",
+      "q": "空調の室外機について点検者は何を推奨していますか？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "室外機の熱交換器に油汚れが付着している。",
+        "次回点検までに高圧洗浄を行うことを推奨する。"
+      ],
+      "facts": [
+        "熱交換器の油汚れ",
+        "高圧洗浄"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-09",
+      "kind": "scanned_pdf",
+      "q": "空調設備 AC-07 の次回の定期点検はいつの予定ですか？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "次回の定期点検は 2026年10月 に実施する予定。"
+      ],
+      "facts": [
+        "2026年10月"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "scanned_pdf-10",
+      "kind": "scanned_pdf",
+      "q": "空調設備で緊急時に連絡する内線番号は？",
+      "gold_file": "inspection_report.pdf",
+      "gold_passages": [
+        "緊急時の連絡先は保全課の内線 4417 とする。"
+      ],
+      "facts": [
+        "内線4417",
+        "保全課"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-01",
+      "kind": "regulation",
+      "q": "始業と終業の時刻は何時ですか？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "始業時刻は午前8時45分、終業時刻は午後5時30分とする。"
+      ],
+      "facts": [
+        "午前8時45分",
+        "午後5時30分"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-02",
+      "kind": "regulation",
+      "q": "1日の所定労働時間はどれだけですか？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "所定労働時間は1日7時間45分、1週38時間45分とする。"
+      ],
+      "facts": [
+        "7時間45分"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-03",
+      "kind": "regulation",
+      "q": "フレックスタイムのコアタイムは？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "フレックスタイム制の適用者のコアタイムは午前10時から午後3時までとする。"
+      ],
+      "facts": [
+        "午前10時から午後3時"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-04",
+      "kind": "regulation",
+      "q": "在宅勤務は月に何日まで使えますか？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "在宅勤務は、入社後3か月を経過した従業員が、1か月あたり10日を上限として利用できる。"
+      ],
+      "facts": [
+        "1か月あたり10日",
+        "入社後3か月を経過"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-05",
+      "kind": "regulation",
+      "q": "入社してすぐ在宅勤務を申請できますか？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "在宅勤務は、入社後3か月を経過した従業員が、1か月あたり10日を上限として利用できる。"
+      ],
+      "facts": [
+        "入社後3か月を経過してから",
+        "すぐにはできない"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-06",
+      "kind": "regulation",
+      "q": "有給休暇は最初に何日もらえますか？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "入社日から6か月継続勤務した従業員には、10日の年次有給休暇を付与する。"
+      ],
+      "facts": [
+        "6か月継続勤務",
+        "10日"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-07",
+      "kind": "regulation",
+      "q": "使わなかった有給休暇は繰り越せますか？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "未使用の年次有給休暇は翌年度に限り繰り越すことができる。"
+      ],
+      "facts": [
+        "翌年度に限り繰り越せる"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-08",
+      "kind": "regulation",
+      "q": "父が亡くなったときの慶弔休暇は何日ですか？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "父母または配偶者が死亡したときは5日の慶弔休暇を与える。"
+      ],
+      "facts": [
+        "5日",
+        "有給"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-09",
+      "kind": "regulation",
+      "q": "副業を始めるときの手続きは？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "従業員が副業を行うときは、開始の30日前までに人事部へ届け出なければならない。"
+      ],
+      "facts": [
+        "開始の30日前まで",
+        "人事部へ届け出"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-10",
+      "kind": "regulation",
+      "q": "業務の資料を外部の生成AIに入力してもよいですか？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "従業員は、業務で知り得た情報を社外の生成AIサービスに入力してはならない。ただし、会社が承認したサービスについてはこの限りでない。"
+      ],
+      "facts": [
+        "原則禁止",
+        "会社が承認したサービスは可"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-11",
+      "kind": "regulation",
+      "q": "勤続10年でもらえる休暇と補助は？",
+      "gold_file": "work_rules.docx",
+      "gold_passages": [
+        "勤続10年に達した従業員には、連続5日のリフレッシュ休暇と旅行補助金5万円を与える。"
+      ],
+      "facts": [
+        "連続5日のリフレッシュ休暇",
+        "旅行補助金5万円"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-12",
+      "kind": "regulation",
+      "q": "課長が新幹線でグリーン車に乗れる条件は？",
+      "gold_file": "travel_expense_rules.pdf",
+      "gold_passages": [
+        "課長以上の役職者が片道3時間以上新幹線に乗車するときは、グリーン車を利用できる。"
+      ],
+      "facts": [
+        "課長以上",
+        "片道3時間以上"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-13",
+      "kind": "regulation",
+      "q": "一般社員の出張の宿泊料の上限はいくらですか？",
+      "gold_file": "travel_expense_rules.pdf",
+      "gold_passages": [
+        "| 一般社員 | 2,000円 | 11,000円 |"
+      ],
+      "facts": [
+        "11,000円"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-14",
+      "kind": "regulation",
+      "q": "部長が大阪市内に泊まるときの宿泊料の上限は？",
+      "gold_file": "travel_expense_rules.pdf",
+      "gold_passages": [
+        "| 課長・部長 | 3,000円 | 14,000円 |",
+        "東京23区・大阪市内に宿泊するときは、宿泊料の上限に2,000円を加算する。"
+      ],
+      "facts": [
+        "16,000円"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-15",
+      "kind": "regulation",
+      "q": "近距離出張の日当はどうなりますか？",
+      "gold_file": "travel_expense_rules.pdf",
+      "gold_passages": [
+        "近距離出張の日当は上表の半額とする。"
+      ],
+      "facts": [
+        "半額"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-16",
+      "kind": "regulation",
+      "q": "出張旅費の精算はいつまでに申請しますか？",
+      "gold_file": "travel_expense_rules.pdf",
+      "gold_passages": [
+        "出張から戻った日の翌日から起算して10営業日以内に、経費精算システムで精算を申請する。"
+      ],
+      "facts": [
+        "10営業日以内",
+        "経費精算システム"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-17",
+      "kind": "regulation",
+      "q": "出張費用の仮払いはいつまでに申請できますか？",
+      "gold_file": "travel_expense_rules.pdf",
+      "gold_passages": [
+        "5万円を超える出張費用が見込まれるときは、出張の5営業日前までに仮払いを申請できる。"
+      ],
+      "facts": [
+        "5万円を超えるとき",
+        "5営業日前まで"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "regulation-18",
+      "kind": "regulation",
+      "q": "何km以上の出張が遠距離出張になりますか？",
+      "gold_file": "travel_expense_rules.pdf",
+      "gold_passages": [
+        "片道の移動距離が100km以上の出張を遠距離出張、100km未満の出張を近距離出張とする。"
+      ],
+      "facts": [
+        "片道100km以上"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-01",
+      "kind": "jargon",
+      "q": "KX-7 のスキャンタイムは？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "主制御ループのスキャンタイムは標準 2ms、高速モードでは 0.5ms とする。"
+      ],
+      "facts": [
+        "標準2ms",
+        "高速モード0.5ms"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-02",
+      "kind": "jargon",
+      "q": "KX-7 の WDT はどんな条件で発報しますか？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "ウォッチドッグタイマ（WDT）はスキャンタイムの4倍を超えて主制御ループが応答しないと発報し、サーボ電源を遮断する。"
+      ],
+      "facts": [
+        "スキャンタイムの4倍",
+        "サーボ電源を遮断"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-03",
+      "kind": "jargon",
+      "q": "4軸構成で KX-7 の高速モードは使えますか？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "高速モードは軸数が3軸以下のときだけ選択できる。"
+      ],
+      "facts": [
+        "使えない",
+        "3軸以下のみ"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-04",
+      "kind": "jargon",
+      "q": "TK-Link の1セグメントにスレーブは何台つなげますか？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "TK-Link の通信周期は 1ms で、1セグメントに接続できるスレーブは最大32台とする。"
+      ],
+      "facts": [
+        "最大32台"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-05",
+      "kind": "jargon",
+      "q": "KX-7 の保守用 USB ポートの通信設定は？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "保守用の USB ポートはシリアル通信（115200bps・8N1）で、ログの取得とファームウェア更新にだけ使う。"
+      ],
+      "facts": [
+        "115200bps",
+        "8N1"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-06",
+      "kind": "jargon",
+      "q": "位置ループゲイン Kp の初期値はいくつですか？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "位置ループゲイン Kp の初期値は 40 rad/s、速度ループの積分時定数 Ti の初期値は 20ms とする。"
+      ],
+      "facts": [
+        "40 rad/s"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-07",
+      "kind": "jargon",
+      "q": "負荷イナーシャ比が50倍の場合、オートチューニングは使えますか？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "オートチューニングは負荷イナーシャ比が30倍以下のときに有効である。30倍を超えるときは手動で調整する。"
+      ],
+      "facts": [
+        "使えない",
+        "30倍以下で有効",
+        "手動で調整"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-08",
+      "kind": "jargon",
+      "q": "ノッチフィルタは何段まで、どの周波数範囲で設定できますか？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "共振抑制のノッチフィルタは2段まで設定でき、中心周波数は 100Hz〜2000Hz の範囲で指定する。"
+      ],
+      "facts": [
+        "2段まで",
+        "100Hz〜2000Hz"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-09",
+      "kind": "jargon",
+      "q": "異常コード E-41 が出たときの対処は？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "| E-41 | WDT タイムアウト | 制御プログラムの無限ループを確認し、ファームウェアを最新版にする |"
+      ],
+      "facts": [
+        "WDT タイムアウト",
+        "無限ループの確認",
+        "ファームウェアを最新版に"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-10",
+      "kind": "jargon",
+      "q": "E-27 の原因と対処を教えてください。",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "| E-27 | 主回路の過電圧 | 減速時間を延ばすか、回生抵抗の容量を見直す |"
+      ],
+      "facts": [
+        "主回路の過電圧",
+        "減速時間を延ばす",
+        "回生抵抗の容量を見直す"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-11",
+      "kind": "jargon",
+      "q": "E-58 の通信途絶ではどこを確認すればよいですか？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "| E-58 | TK-Link 通信途絶 | ケーブルの終端抵抗とスレーブの局番の重複を確認する |"
+      ],
+      "facts": [
+        "終端抵抗",
+        "局番の重複"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "jargon-12",
+      "kind": "jargon",
+      "q": "KX-7 のファームウェアを 3.3 から最新版に上げる手順は？",
+      "gold_file": "controller_manual.md",
+      "gold_passages": [
+        "現行のファームウェアは 3.4.2 で、2026年2月に公開した。",
+        "3.4.0 より前の版から更新するときは、先に 3.4.0 を適用してから最新版へ上げる。"
+      ],
+      "facts": [
+        "先に3.4.0を適用",
+        "その後3.4.2へ"
+      ],
+      "no_knowledge": false
+    },
+    {
+      "id": "no_knowledge-01",
+      "kind": "no_knowledge",
+      "q": "TM-220 の消費電力は何ワットですか？",
+      "gold_file": null,
+      "gold_passages": [],
+      "facts": [],
+      "no_knowledge": true,
+      "probe_keywords": [
+        "消費電力",
+        "ワット"
+      ]
+    },
+    {
+      "id": "no_knowledge-02",
+      "kind": "no_knowledge",
+      "q": "育児休業は最長で何か月取れますか？",
+      "gold_file": null,
+      "gold_passages": [],
+      "facts": [],
+      "no_knowledge": true,
+      "probe_keywords": [
+        "育児休業",
+        "育児"
+      ]
+    },
+    {
+      "id": "no_knowledge-03",
+      "kind": "no_knowledge",
+      "q": "海外出張の日当はいくらですか？",
+      "gold_file": null,
+      "gold_passages": [],
+      "facts": [],
+      "no_knowledge": true,
+      "probe_keywords": [
+        "海外",
+        "外国"
+      ]
+    },
+    {
+      "id": "no_knowledge-04",
+      "kind": "no_knowledge",
+      "q": "KX-7 の動作周囲温度の範囲は？",
+      "gold_file": null,
+      "gold_passages": [],
+      "facts": [],
+      "no_knowledge": true,
+      "probe_keywords": [
+        "周囲温度",
+        "動作温度",
+        "℃"
+      ]
+    },
+    {
+      "id": "no_knowledge-05",
+      "kind": "no_knowledge",
+      "q": "空調設備 AC-07 を購入した年は？",
+      "gold_file": null,
+      "gold_passages": [],
+      "facts": [],
+      "no_knowledge": true,
+      "probe_keywords": [
+        "購入",
+        "導入年",
+        "設置年"
+      ]
+    },
+    {
+      "id": "no_knowledge-06",
+      "kind": "no_knowledge",
+      "q": "ツクモリ精機の創業は何年ですか？",
+      "gold_file": null,
+      "gold_passages": [],
+      "facts": [],
+      "no_knowledge": true,
+      "probe_keywords": [
+        "創業",
+        "設立"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+"""RAG 評価セット（data/questions.json）の検査。
+
+    uv run python check.py [--questions PATH]
+
+見ること:
+- JSON Schema（schema/question.schema.json）に合う
+- id が一意
+- gold_file が corpus/corpus.json にあり、問題の kind が文書の kind と合う
+- gold_passages が gold_file の原文にそのまま（正規化後）含まれる
+- 知識が無い問題は gold_file が null で、probe_keywords がコーパスのどの原文にも現れない
+- 知識が無い問題の割合が 8〜15%、問題数が 50 以上、4 種の文書の問題がそろっている
+
+問題があれば 1 件 1 行で出して終了コード 1。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+import jsonschema
+
+ROOT = Path(__file__).resolve().parent
+SCHEMA_PATH = ROOT / "schema" / "question.schema.json"
+QUESTIONS_PATH = ROOT / "data" / "questions.json"
+CORPUS_PATH = ROOT / "corpus" / "corpus.json"
+SRC_DIR = ROOT / "corpus" / "src"
+
+MIN_QUESTIONS = 50
+NO_KNOWLEDGE_RATIO = (0.08, 0.15)
+REQUIRED_DOC_KINDS = ("table_pdf", "scanned_pdf", "regulation", "jargon")
+
+# 原文の記法（表の区切り・強調・見出し）は解析の結果で形が変わるので、照合では落とす。
+_MARKUP = str.maketrans("", "", "|*#`")
+
+
+def normalize(text: str) -> str:
+    """照合用の正規化: NFKC → 表・強調・見出しの記号を除く → 空白（改行を含む）をすべて除く。
+
+    日本語は解析器によって行の折り返しや語間の空白の入り方が変わるため、空白は詰めずに消す。
+    """
+    t = unicodedata.normalize("NFKC", text).translate(_MARKUP)
+    return "".join(t.split())
+
+
+@dataclass
+class Corpus:
+    documents: dict[str, dict]  # name -> {src, format, kind}
+    sources: dict[str, str]  # name -> 正規化済みの原文
+
+    @classmethod
+    def load(cls, corpus_path: Path = CORPUS_PATH, src_dir: Path = SRC_DIR) -> Corpus:
+        docs = json.loads(corpus_path.read_text(encoding="utf-8"))["documents"]
+        documents = {d["name"]: d for d in docs}
+        sources = {
+            name: normalize((src_dir / d["src"]).read_text(encoding="utf-8"))
+            for name, d in documents.items()
+        }
+        return cls(documents, sources)
+
+
+def check(data: object, corpus: Corpus, schema: dict | None = None) -> list[str]:
+    """評価セットを検査し、見つかった問題を返す（空なら合格）。"""
+    schema = schema or json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    errors: list[str] = []
+
+    validator = jsonschema.Draft202012Validator(schema)
+    for e in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path)):
+        where = "/".join(str(p) for p in e.absolute_path) or "(root)"
+        errors.append(f"schema: {where}: {e.message}")
+    if errors:
+        # 形が崩れていると以降の検査が意味をなさないので、ここで返す。
+        return errors
+
+    assert isinstance(data, dict)
+    questions: list[dict] = data["questions"]
+
+    for qid, n in Counter(q["id"] for q in questions).items():
+        if n > 1:
+            errors.append(f"{qid}: id が {n} 件で重複している")
+
+    for q in questions:
+        qid = q["id"]
+        if not qid.startswith(q["kind"] + "-"):
+            errors.append(f"{qid}: id の接頭辞が kind（{q['kind']}）と合わない")
+        if q["no_knowledge"]:
+            for kw in q["probe_keywords"]:
+                hits = [n for n, s in corpus.sources.items() if normalize(kw) in s]
+                if hits:
+                    errors.append(
+                        f"{qid}: 知識が無い問題のキーワード「{kw}」がコーパスにある（{', '.join(sorted(hits))}）"
+                    )
+            continue
+        doc = corpus.documents.get(q["gold_file"])
+        if doc is None:
+            errors.append(f"{qid}: gold_file「{q['gold_file']}」が corpus.json に無い")
+            continue
+        if doc["kind"] != q["kind"]:
+            errors.append(f"{qid}: kind「{q['kind']}」が文書の kind「{doc['kind']}」と合わない")
+        src = corpus.sources[q["gold_file"]]
+        for p in q["gold_passages"]:
+            if normalize(p) not in src:
+                errors.append(f"{qid}: 一節が {q['gold_file']} の原文に無い:「{p}」")
+
+    total = len(questions)
+    if total < MIN_QUESTIONS:
+        errors.append(f"問題数が {total} 件で、{MIN_QUESTIONS} 件に足りない")
+    nk = sum(1 for q in questions if q["no_knowledge"])
+    lo, hi = NO_KNOWLEDGE_RATIO
+    if total and not (lo <= nk / total <= hi):
+        errors.append(
+            f"知識が無い問題の割合が {nk}/{total}={nk / total:.1%} で、{lo:.0%}〜{hi:.0%} の外"
+        )
+    kinds = Counter(q["kind"] for q in questions)
+    for k in REQUIRED_DOC_KINDS:
+        if kinds[k] == 0:
+            errors.append(f"種別 {k} の問題が無い")
+    return errors
+
+
+def summarize(data: dict) -> str:
+    qs = data["questions"]
+    kinds = Counter(q["kind"] for q in qs)
+    nk = sum(1 for q in qs if q["no_knowledge"])
+    parts = ", ".join(f"{k}={kinds[k]}" for k in sorted(kinds))
+    return f"{len(qs)} 問（{parts}）・知識が無い問題 {nk} 問（{nk / len(qs):.1%}）"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="RAG 評価セットの検査")
+    ap.add_argument("--questions", type=Path, default=QUESTIONS_PATH)
+    args = ap.parse_args(argv)
+    data = json.loads(args.questions.read_text(encoding="utf-8"))
+    errors = check(data, Corpus.load())
+    if errors:
+        for e in errors:
+            print(f"NG {e}")
+        print(f"{len(errors)} 件の問題があります", file=sys.stderr)
+        return 1
+    print(f"OK {summarize(data)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
