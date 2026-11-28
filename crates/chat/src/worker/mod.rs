@@ -523,17 +523,18 @@ impl ChatWorker {
                 return Err(e);
             }
         };
-        // 確定できた回答（fencing 一致）にだけ、文脈の控えを残す。保存の失敗で回答は落とさない。
-        if finalized {
-            if let Err(e) = self
-                .store
-                .save_context_snapshot(&run, worker_sink.snapshot())
-                .await
-            {
-                tracing::warn!(run_id = %run_id, error = %e, "文脈の控えの保存に失敗");
-            }
-        }
+        self.save_snapshot(finalized, &run, &worker_sink).await;
         Ok(())
+    }
+
+    /// 確定できた回答（fencing 一致）にだけ、文脈の控えを残す。保存の失敗で回答は落とさない。
+    async fn save_snapshot(&self, finalized: bool, run: &ClaimedRun, sink: &WorkerSink) {
+        if !finalized {
+            return;
+        }
+        if let Err(e) = self.store.save_context_snapshot(run, sink.snapshot()).await {
+            tracing::warn!(run_id = %run.run_id, error = %e, "文脈の控えの保存に失敗");
+        }
     }
 
     /// 孤児回収 sweeper（定期）。

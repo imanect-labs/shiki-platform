@@ -7,6 +7,9 @@
 
 use super::*;
 
+/// 控えの 1 件を比べやすい形にしたもの（chunk, file, version, position, round, folded）。
+type EntryView<'a> = (&'a str, &'a str, Option<i64>, u32, u32, bool);
+
 /// 同テナントの別の利用者（共有された閲覧者・管理者の代わり）。
 fn other_user(tenant: &str) -> AuthContext {
     AuthContext::new(
@@ -125,7 +128,7 @@ async fn finished_answer_leaves_one_snapshot_readable_only_by_its_owner() {
         .unwrap()
         .expect("本人は読める");
     assert_eq!(own.truncated_count, 1);
-    let got: Vec<(&str, &str, Option<i64>, u32, u32, bool)> = own
+    let got: Vec<EntryView<'_>> = own
         .entries
         .iter()
         .map(|e| {

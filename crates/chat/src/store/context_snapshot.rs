@@ -82,12 +82,11 @@ impl SnapshotBuilder {
         if c.web.is_some() || c.node_id.is_empty() || c.chunk_id.is_empty() {
             return;
         }
-        let round = match self.rounds.iter().position(|k| *k == self.current_call) {
-            Some(i) => i + 1,
-            None => {
-                self.rounds.push(self.current_call.clone());
-                self.rounds.len()
-            }
+        let round = if let Some(i) = self.rounds.iter().position(|k| *k == self.current_call) {
+            i + 1
+        } else {
+            self.rounds.push(self.current_call.clone());
+            self.rounds.len()
         };
         self.entries.push(SnapshotEntry {
             chunk_id: c.chunk_id.clone(),
@@ -124,6 +123,9 @@ impl SnapshotBuilder {
         i32::try_from(self.entries.iter().filter(|e| e.folded).count()).unwrap_or(i32::MAX)
     }
 }
+
+/// 読み出しの行（run_id, entries, truncated_count, created_at）。
+type SnapshotRow = (Uuid, Json<Vec<SnapshotEntry>>, i32, DateTime<Utc>);
 
 fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
@@ -181,7 +183,7 @@ impl ChatStore {
             trace_id,
         )
         .await?;
-        let row: Option<(Uuid, Json<Vec<SnapshotEntry>>, i32, DateTime<Utc>)> = sqlx::query_as(
+        let row: Option<SnapshotRow> = sqlx::query_as(
             "SELECT s.run_id, s.entries, s.truncated_count, s.created_at \
              FROM answer_context_snapshot s \
              JOIN thread t ON t.id = s.thread_id AND t.tenant_id = s.tenant_id \

@@ -97,8 +97,9 @@ impl WorkerSink {
     }
 
     /// 剪定で畳まれたツール結果（呼び出し ID）を控えに反映する（run の最終履歴から）。
-    pub(crate) fn mark_folded<'a>(&mut self, folded_calls: impl IntoIterator<Item = &'a str>) {
-        self.snapshot.mark_folded(folded_calls);
+    pub(crate) fn mark_folded_in(&mut self, messages: &[llm_gateway::Message]) {
+        self.snapshot
+            .mark_folded(agent_core::context::folded_tool_results(messages));
     }
 
     /// リースを失ったか（ゾンビ化）。
