@@ -2,14 +2,13 @@
 --
 -- チャットの回答 1 件ごとに、モデルへ渡した社内文書のチャンクを **ID だけ** で残す。
 -- 誤答の原因が検索（正しい文書が文脈に無かった）か生成（あったのに誤った）かを後から分けるため。
--- 本文（snippet）は持たない（列が無い）。本文は rag_chunk 側が正本で、読み直すときは
+-- 子エージェントが参照しただけのチャンク・Web の出典は入れない。本文（snippet）は持たない（列が無い）。本文は rag_chunk 側が正本で、読み直すときは
 -- その時点の権限で post-filter を通す。
 --
--- entries: [{chunk_id, file_id, version, position, search_round, folded, via_subagent}]
+-- entries: [{chunk_id, file_id, version, position, search_round, folded}]
 --   position      文脈内の並び順（1 始まり）
---   search_round  何回目の検索で入ったか（1 始まり。classic 経路は常に 1）
---   folded        文脈長の都合で検索結果が畳まれた（切られた）か
---   via_subagent  子エージェントが参照したチャンク（親のモデルには子の findings だけが渡る）
+--   search_round  何回目の検索（doc_search の呼び出し順・0 件の回も数える）で入ったか（classic は 1）
+--   folded        文脈長の都合で切られたか（剪定後も先頭に丸ごと残った結果は false）
 -- truncated_count: folded のエントリ数。
 --
 -- 規約: tenant_id not null。読み出しは tenant_id ＋ org ＋スレッドの持ち主で絞る。

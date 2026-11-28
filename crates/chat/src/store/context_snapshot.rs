@@ -20,9 +20,8 @@ use storage::audit::AuditAction;
 use uuid::Uuid;
 
 use crate::error::ChatError;
-use crate::model::Citation;
+use crate::model::{Citation, StreamEventKind};
 
-use super::runs::ClaimedRun;
 use super::threads::map_db;
 use super::ChatStore;
 
@@ -39,15 +38,10 @@ pub struct SnapshotEntry {
     pub position: u32,
     /// 何回目の検索で入ったか（1 始まり。classic 経路は常に 1）。
     pub search_round: u32,
-    /// 文脈長の都合で、この検索結果が畳まれた（切られた）か。
-    /// 子エージェント由来（`via_subagent`）は親の履歴から判定できないので常に false。
+    /// 文脈長の都合で、この検索結果が畳まれた（切られた）か。剪定後も先頭に丸ごと残った
+    /// 検索結果は false。
     #[serde(default)]
     pub folded: bool,
-    /// 子エージェント（`subagent`）が参照したチャンク。親のモデルにはチャンクそのものではなく
-    /// 子の最終 findings だけが渡る（引用は表示用に伝播する）ため、親の文脈に入ったチャンクとは
-    /// 区別する。診断は「モデルに渡した」根拠として数えない。
-    #[serde(default)]
-    pub via_subagent: bool,
 }
 
 /// 回答 1 件の文脈の控え。
@@ -64,27 +58,46 @@ pub struct ContextSnapshot {
 
 /// 生成イベントから控えを組み立てる（純粋・1 run 分）。
 ///
-/// 検索の回は「引用を出したツール呼び出し」ごとに 1 つ。引用は直前の ToolResult の呼び出しに
-/// 属する（agent-core は結果 → 引用の順に流す）。ツール呼び出しを経ない引用（classic の事前検索）は
-/// 1 回目に入る。Web の出典は社内文書ではない（ファイル ID・版が無い）ので数えない。
-/// 同じチャンクが別の回で再び入ったときも 1 件ずつ残す（どちらも文脈に入っていたため）。
-/// 子エージェントの呼び出しが伝播した引用は `via_subagent` で区別する。
+/// - 検索の回は `doc_search` の呼び出しごとに 1 つ（呼び出し順・1 始まり）。0 件の検索も回に
+///   数える（番号が飛んだ回は「検索したが何も入らなかった」）。ツール呼び出しを経ない引用
+///   （classic の事前検索）は 1 回目。
+/// - 引用は直前の ToolResult の呼び出しに属する（agent-core は結果 → 引用の順に流す）。
+/// - 子エージェント（`subagent`）が伝播した引用は入れない。親のモデルには子の最終 findings
+///   だけが渡り、チャンクそのものは渡らない（引用は表示用のイベント）。
+/// - Web の出典は社内文書ではない（ファイル ID・版が無い）ので入れない。
+/// - 同じチャンクが別の回で再び入ったときも 1 件ずつ残す（どちらも文脈に入っていたため）。
 #[derive(Debug, Default)]
 pub(crate) struct SnapshotBuilder {
     entries: Vec<SnapshotEntry>,
-    /// 子エージェントを呼んだツール呼び出し ID。
-    subagent_calls: HashSet<String>,
-    /// 回ごとのツール呼び出し ID（添字 + 1 が回の番号）。
+    /// 回ごとの呼び出し ID（添字 + 1 が回の番号。`None` はツールを経ない事前検索）。
     rounds: Vec<Option<String>>,
+    /// 子エージェントを呼んだ呼び出し ID。
+    subagent_calls: HashSet<String>,
     /// 直前に結果を返したツール呼び出し。
     current_call: Option<String>,
 }
 
 impl SnapshotBuilder {
-    /// ツールの呼び出しを見た（子エージェントの呼び出しを覚える）。
+    /// 生成イベント 1 件を見る（呼び出し・結果・引用だけを使う）。
+    pub(crate) fn observe(&mut self, kind: &StreamEventKind) {
+        match kind {
+            StreamEventKind::ToolCall { id, name, .. } => self.observe_tool_call(id, name),
+            StreamEventKind::ToolResult { tool_call_id, .. } => {
+                self.observe_tool_result(tool_call_id);
+            }
+            StreamEventKind::Citation(c) => self.observe_citation(c),
+            _ => {}
+        }
+    }
+
+    /// ツールの呼び出しを見た（検索の回と子エージェントの呼び出しを覚える）。
     pub(crate) fn observe_tool_call(&mut self, id: &str, name: &str) {
         if name == agent_core::ToolName::Subagent.as_str() {
             self.subagent_calls.insert(id.to_string());
+        } else if name == agent_core::ToolName::DocSearch.as_str()
+            && !self.rounds.iter().any(|r| r.as_deref() == Some(id))
+        {
+            self.rounds.push(Some(id.to_string()));
         }
     }
 
@@ -93,9 +106,16 @@ impl SnapshotBuilder {
         self.current_call = Some(tool_call_id.to_string());
     }
 
-    /// 引用を見た（社内文書のチャンクだけ控えに足す）。
+    /// 引用を見た（親のモデルに渡った社内文書のチャンクだけ控えに足す）。
     pub(crate) fn observe_citation(&mut self, c: &Citation) {
         if c.web.is_some() || c.node_id.is_empty() || c.chunk_id.is_empty() {
+            return;
+        }
+        if self
+            .current_call
+            .as_ref()
+            .is_some_and(|id| self.subagent_calls.contains(id))
+        {
             return;
         }
         let round = if let Some(i) = self.rounds.iter().position(|k| *k == self.current_call) {
@@ -111,25 +131,28 @@ impl SnapshotBuilder {
             position: to_u32(self.entries.len() + 1),
             search_round: to_u32(round),
             folded: false,
-            via_subagent: self
-                .current_call
-                .as_ref()
-                .is_some_and(|id| self.subagent_calls.contains(id)),
         });
     }
 
-    /// 剪定で畳まれたツール結果の呼び出し ID から、該当する回のエントリに印を付ける。
-    pub(crate) fn mark_folded<'a>(&mut self, folded_calls: impl IntoIterator<Item = &'a str>) {
-        let folded: HashSet<&str> = folded_calls.into_iter().collect();
-        if folded.is_empty() {
-            return;
-        }
-        for e in self.entries.iter_mut().filter(|e| !e.via_subagent) {
-            let idx = (e.search_round as usize).saturating_sub(1);
-            if let Some(Some(call)) = self.rounds.get(idx) {
-                if folded.contains(call.as_str()) {
-                    e.folded = true;
-                }
+    /// 剪定で畳まれた検索結果に印を付ける。先頭に丸ごと残った件数（`intact_documents`）より
+    /// 後ろの結果だけが切られた扱い（検索結果は並び順に文脈へ入る）。
+    pub(crate) fn mark_folded(&mut self, folded: &[agent_core::context::FoldedResult<'_>]) {
+        for f in folded {
+            let Some(idx) = self
+                .rounds
+                .iter()
+                .position(|r| r.as_deref() == Some(f.tool_use_id))
+            else {
+                continue;
+            };
+            let round = to_u32(idx + 1);
+            for e in self
+                .entries
+                .iter_mut()
+                .filter(|e| e.search_round == round)
+                .skip(f.intact_documents)
+            {
+                e.folded = true;
             }
         }
     }
@@ -151,38 +174,36 @@ fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-impl ChatStore {
-    /// 回答の文脈の控えを保存する（ワーカーが run を確定できたときだけ呼ぶ）。
-    ///
-    /// 範囲（tenant / org / thread / message）は fencing 済みで確定した run 行から取る。
-    /// 同じ回答の再保存（takeover 後の確定など）は上書き。
-    pub(crate) async fn save_context_snapshot(
-        &self,
-        run: &ClaimedRun,
-        snapshot: &SnapshotBuilder,
-    ) -> Result<(), ChatError> {
-        sqlx::query(
-            "INSERT INTO answer_context_snapshot \
-             (tenant_id, org, thread_id, message_id, run_id, entries, truncated_count) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) \
-             ON CONFLICT (message_id) DO UPDATE SET \
-               run_id = EXCLUDED.run_id, entries = EXCLUDED.entries, \
-               truncated_count = EXCLUDED.truncated_count, created_at = now() \
-             WHERE answer_context_snapshot.tenant_id = EXCLUDED.tenant_id",
-        )
-        .bind(&run.tenant_id)
-        .bind(&run.org)
-        .bind(run.thread_id)
-        .bind(run.message_id)
-        .bind(run.run_id)
-        .bind(Json(snapshot.entries()))
-        .bind(snapshot.truncated_count())
-        .execute(&self.db)
-        .await
-        .map_err(map_db)?;
-        Ok(())
-    }
+/// 回答の文脈の控えを、回答の確定と**同じトランザクション**で書く（`finalize_run_with_ui` から）。
+///
+/// 範囲（tenant / org / thread / message）は fencing 一致で確定した run 行から取る。確定が
+/// rollback されれば控えも残らず、確定した回答には必ず控えがある。同じ回答の再保存は上書き。
+pub(super) async fn insert_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run_id: Uuid,
+    entries: &[SnapshotEntry],
+    truncated_count: i32,
+) -> Result<(), ChatError> {
+    sqlx::query(
+        "INSERT INTO answer_context_snapshot \
+         (tenant_id, org, thread_id, message_id, run_id, entries, truncated_count) \
+         SELECT r.tenant_id, r.org, r.thread_id, r.message_id, r.run_id, $2, $3 \
+         FROM generation_run r WHERE r.run_id = $1 \
+         ON CONFLICT (message_id) DO UPDATE SET \
+           run_id = EXCLUDED.run_id, entries = EXCLUDED.entries, \
+           truncated_count = EXCLUDED.truncated_count, created_at = now() \
+         WHERE answer_context_snapshot.tenant_id = EXCLUDED.tenant_id",
+    )
+    .bind(run_id)
+    .bind(Json(entries))
+    .bind(truncated_count)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db)?;
+    Ok(())
+}
 
+impl ChatStore {
     /// 回答の文脈の控えを読む（**本人のスレッドだけ**・後続の診断／再生が使う）。
     ///
     /// スレッドの owner（OpenFGA）を確かめたうえで、SQL でも tenant_id ＋ org ＋持ち主本人に絞る。
@@ -253,6 +274,24 @@ mod tests {
         }
     }
 
+    use agent_core::context::FoldedResult;
+
+    fn folded(id: &str, intact: usize) -> FoldedResult<'_> {
+        FoldedResult {
+            tool_use_id: id,
+            intact_documents: intact,
+        }
+    }
+
+    /// doc_search の呼び出し → 結果 → 引用、の順に流す。
+    fn search(b: &mut SnapshotBuilder, id: &str, cites: &[Citation]) {
+        b.observe_tool_call(id, "doc_search");
+        b.observe_tool_result(id);
+        for c in cites {
+            b.observe_citation(c);
+        }
+    }
+
     #[test]
     fn classic_citations_are_round_one_in_order() {
         let mut b = SnapshotBuilder::default();
@@ -272,15 +311,22 @@ mod tests {
     #[test]
     fn multiple_searches_record_their_round() {
         let mut b = SnapshotBuilder::default();
-        b.observe_tool_result("call-a");
-        b.observe_citation(&cite("c1", "f1", Some(1)));
-        b.observe_citation(&cite("c2", "f1", Some(1)));
-        // 引用を出さないツール（web 以外の別ツール）は回を作らない。
+        search(
+            &mut b,
+            "call-a",
+            &[cite("c1", "f1", Some(1)), cite("c2", "f1", Some(1))],
+        );
+        // 検索以外のツールは回を作らない。
+        b.observe_tool_call("call-noop", "web_fetch");
         b.observe_tool_result("call-noop");
-        b.observe_tool_result("call-b");
-        b.observe_citation(&cite("c3", "f2", Some(5)));
-        // 同じチャンクが 2 回目にも入ったら、2 回目のものとしても残す。
-        b.observe_citation(&cite("c1", "f1", Some(1)));
+        // 0 件の検索も回に数える（番号が飛ぶ）。
+        search(&mut b, "call-empty", &[]);
+        // 同じチャンクが別の回にも入ったら、その回のものとしても残す。
+        search(
+            &mut b,
+            "call-b",
+            &[cite("c3", "f2", Some(5)), cite("c1", "f1", Some(1))],
+        );
         let rounds: Vec<(&str, u32, u32)> = b
             .entries()
             .iter()
@@ -288,7 +334,7 @@ mod tests {
             .collect();
         assert_eq!(
             rounds,
-            vec![("c1", 1, 1), ("c2", 2, 1), ("c3", 3, 2), ("c1", 4, 2)]
+            vec![("c1", 1, 1), ("c2", 2, 1), ("c3", 3, 3), ("c1", 4, 3)]
         );
     }
 
@@ -307,72 +353,90 @@ mod tests {
     }
 
     #[test]
-    fn folded_rounds_are_marked_and_counted() {
+    fn only_results_after_the_kept_head_are_truncated() {
         let mut b = SnapshotBuilder::default();
-        b.observe_tool_result("call-a");
-        b.observe_citation(&cite("c1", "f1", None));
-        b.observe_citation(&cite("c2", "f1", None));
-        b.observe_tool_result("call-b");
-        b.observe_citation(&cite("c3", "f2", None));
-        b.mark_folded(["call-a", "unrelated"]);
-        let folded: Vec<bool> = b.entries().iter().map(|e| e.folded).collect();
-        assert_eq!(folded, vec![true, true, false]);
-        assert_eq!(b.truncated_count(), 2);
-    }
-
-    #[test]
-    fn subagent_citations_are_kept_apart_from_parent_context() {
-        let mut b = SnapshotBuilder::default();
-        b.observe_tool_call("call-a", "doc_search");
-        b.observe_tool_result("call-a");
-        b.observe_citation(&cite("c1", "f1", None));
-        b.observe_tool_call("call-sub", "subagent");
-        b.observe_tool_result("call-sub");
-        b.observe_citation(&cite("c2", "f2", None));
-        // 親の履歴で子の findings が畳まれても、子のチャンクの folded は判定しない。
-        b.mark_folded(["call-a", "call-sub"]);
-        let got: Vec<(&str, u32, bool, bool)> = b
-            .entries()
-            .iter()
-            .map(|e| {
-                (
-                    e.chunk_id.as_str(),
-                    e.search_round,
-                    e.via_subagent,
-                    e.folded,
-                )
-            })
-            .collect();
-        assert_eq!(got, vec![("c1", 1, false, true), ("c2", 2, true, false)]);
-        assert_eq!(b.truncated_count(), 1);
-    }
-
-    /// 剪定（agent-core の実関数）で畳まれた検索結果が、控えの folded / truncated_count に届く。
-    #[test]
-    fn real_pruning_feeds_truncated_count() {
-        use llm_gateway::{Block, Message, Role};
-        let big = "検索結果".repeat(400);
-        let result = |id: &str| Message {
-            role: Role::Tool,
-            content: vec![Block::tool_result(id, &big, false)],
-        };
-        // 2 回検索した履歴（1 回目は古い・2 回目は直近）。
-        let mut messages = vec![result("search-1"), result("search-2")];
-        let mut b = SnapshotBuilder::default();
-        b.observe_tool_result("search-1");
-        b.observe_citation(&cite("c1", "f1", Some(1)));
-        b.observe_citation(&cite("c2", "f2", Some(1)));
-        b.observe_tool_result("search-2");
-        b.observe_citation(&cite("c3", "f3", Some(2)));
-        // 直近 1 件を残して古い結果を畳む（文脈長の都合で切られた）。
-        assert!(agent_core::context::prune_history(&mut messages, 1, 1));
-        b.mark_folded(agent_core::context::folded_tool_results(&messages));
-        let folded: Vec<(&str, bool)> = b
+        search(
+            &mut b,
+            "call-a",
+            &[
+                cite("c1", "f1", None),
+                cite("c2", "f1", None),
+                cite("c3", "f1", None),
+            ],
+        );
+        search(&mut b, "call-b", &[cite("c4", "f2", None)]);
+        // 1 回目は先頭 1 件だけ丸ごと残った。関係の無い呼び出しは無視する。
+        b.mark_folded(&[folded("call-a", 1), folded("unrelated", 0)]);
+        let got: Vec<(&str, bool)> = b
             .entries()
             .iter()
             .map(|e| (e.chunk_id.as_str(), e.folded))
             .collect();
-        assert_eq!(folded, vec![("c1", true), ("c2", true), ("c3", false)]);
+        assert_eq!(
+            got,
+            vec![("c1", false), ("c2", true), ("c3", true), ("c4", false)]
+        );
+        assert_eq!(b.truncated_count(), 2);
+    }
+
+    #[test]
+    fn subagent_citations_are_not_in_the_parent_context() {
+        let mut b = SnapshotBuilder::default();
+        search(&mut b, "call-a", &[cite("c1", "f1", None)]);
+        b.observe_tool_call("call-sub", "subagent");
+        b.observe_tool_result("call-sub");
+        b.observe_citation(&cite("c2", "f2", None));
+        search(&mut b, "call-b", &[cite("c3", "f3", None)]);
+        let got: Vec<(&str, u32, u32)> = b
+            .entries()
+            .iter()
+            .map(|e| (e.chunk_id.as_str(), e.position, e.search_round))
+            .collect();
+        // 子の引用は入らず、子の呼び出しは検索の回にも数えない。
+        assert_eq!(got, vec![("c1", 1, 1), ("c3", 2, 2)]);
+    }
+
+    /// 剪定（agent-core の実関数）で切られた検索結果が、控えの folded / truncated_count に届く。
+    #[test]
+    fn real_pruning_feeds_truncated_count() {
+        use llm_gateway::{Block, Message, Role};
+        // doc_search の観測と同じ形（引用番号 → 封筒 → ID 行）。
+        let doc = |body: &str| {
+            format!("[1] 関連度: 高\n<document>\n{body}\n</document>\n（file_id: f, 版 1）\n")
+        };
+        let first = format!("{}{}{}", doc("短い"), doc(&"長".repeat(2000)), doc("後ろ"));
+        let result = |id: &str, content: &str| Message {
+            role: Role::Tool,
+            content: vec![Block::tool_result(id, content, false)],
+        };
+        let mut messages = vec![
+            result("search-1", &first),
+            result("search-2", &doc(&"直近".repeat(400))),
+        ];
+        let mut b = SnapshotBuilder::default();
+        search(
+            &mut b,
+            "search-1",
+            &[
+                cite("c1", "f1", Some(1)),
+                cite("c2", "f2", Some(1)),
+                cite("c3", "f3", Some(1)),
+            ],
+        );
+        search(&mut b, "search-2", &[cite("c4", "f4", Some(2))]);
+        // 直近 1 件を残して古い結果を畳む（文脈長の都合で切られた）。
+        assert!(agent_core::context::prune_history(&mut messages, 1, 1));
+        b.mark_folded(&agent_core::context::folded_tool_results(&messages));
+        let got: Vec<(&str, bool)> = b
+            .entries()
+            .iter()
+            .map(|e| (e.chunk_id.as_str(), e.folded))
+            .collect();
+        // 先頭に丸ごと残った c1 は切られていない。切れ目にかかった c2 と後ろの c3 は切られた。
+        assert_eq!(
+            got,
+            vec![("c1", false), ("c2", true), ("c3", true), ("c4", false)]
+        );
         assert_eq!(b.truncated_count(), 2);
     }
 
@@ -385,8 +449,7 @@ mod tests {
             json,
             serde_json::json!([{
                 "chunk_id": "c1", "file_id": "f1", "version": 2,
-                "position": 1, "search_round": 1, "folded": false,
-                "via_subagent": false
+                "position": 1, "search_round": 1, "folded": false
             }])
         );
         assert!(!json.to_string().contains("本文"));

@@ -99,7 +99,7 @@ impl WorkerSink {
     /// 剪定で畳まれたツール結果（呼び出し ID）を控えに反映する（run の最終履歴から）。
     pub(crate) fn mark_folded_in(&mut self, messages: &[llm_gateway::Message]) {
         self.snapshot
-            .mark_folded(agent_core::context::folded_tool_results(messages));
+            .mark_folded(&agent_core::context::folded_tool_results(messages));
     }
 
     /// リースを失ったか（ゾンビ化）。
@@ -136,6 +136,8 @@ impl WorkerSink {
     /// projection しない種別（plan/予算/承認/office ライブ編集/status 等）はここで落とす
     /// （進捗はライブ SSE 側・履歴再生で二重 paste しない・#328）。
     fn accumulate(&mut self, kind: &StreamEventKind) {
+        // 回答の文脈の控えも同じ写像で組む（ライブ生成と takeover の再構築で同じ）。
+        self.snapshot.observe(kind);
         match kind {
             StreamEventKind::Token { text } => match self.content.last_mut() {
                 Some(ContentBlock::Text { text: acc }) => acc.push_str(text),
@@ -154,7 +156,6 @@ impl WorkerSink {
                 step,
                 ..
             } => {
-                self.snapshot.observe_tool_call(id, name);
                 self.content.push(ContentBlock::ToolCall {
                     id: id.clone(),
                     name: name.clone(),
@@ -167,7 +168,6 @@ impl WorkerSink {
                 content,
                 ok,
             } => {
-                self.snapshot.observe_tool_result(tool_call_id);
                 self.content.push(ContentBlock::ToolResult {
                     tool_call_id: tool_call_id.clone(),
                     content: content.clone(),
@@ -189,7 +189,6 @@ impl WorkerSink {
                 self.content.push(ContentBlock::HelpCitation(c.clone()));
             }
             StreamEventKind::Citation(c) => {
-                self.snapshot.observe_citation(c);
                 self.content.push(ContentBlock::Citation(c.clone()));
             }
             // code_interpreter の保存済み成果物（Task 4.11）。
@@ -397,6 +396,66 @@ impl EventSink for WorkerSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_events_build_the_context_snapshot() {
+        // ループが流す順（呼び出し → 結果 → 引用）を、SSE への写像（to_stream_kind）経由で控えへ。
+        let cite = |chunk: &str| agent_core::Citation {
+            cite_id: 0,
+            node_id: format!("file-{chunk}"),
+            chunk_id: chunk.into(),
+            snippet: "本文".into(),
+            page: None,
+            heading_path: Vec::new(),
+            score: 1.0,
+            version: Some(7),
+            anchor: None,
+            quote: None,
+            boxes: Vec::new(),
+            web: None,
+        };
+        let call = |id: &str, name: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            input: serde_json::json!({}),
+            step: 0,
+        };
+        let result = |id: &str| AgentEvent::ToolResult {
+            tool_call_id: id.into(),
+            ok: true,
+            content: String::new(),
+        };
+        let events = [
+            call("s1", "doc_search"),
+            result("s1"),
+            AgentEvent::Citation(cite("c1")),
+            call("sub", "subagent"),
+            result("sub"),
+            AgentEvent::Citation(cite("c-child")),
+            call("s2", "doc_search"),
+            result("s2"),
+            AgentEvent::Citation(cite("c2")),
+        ];
+        let mut b = SnapshotBuilder::default();
+        for ev in &events {
+            b.observe(&to_stream_kind(ev));
+        }
+        let got: Vec<String> = b
+            .entries()
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}:{}:{:?}:{}:{}",
+                    e.chunk_id, e.file_id, e.version, e.position, e.search_round
+                )
+            })
+            .collect();
+        // 子エージェントの引用は入らず、子の呼び出しは検索の回にも数えない。
+        assert_eq!(
+            got,
+            vec!["c1:file-c1:Some(7):1:1", "c2:file-c2:Some(7):2:2"]
+        );
+    }
 
     #[test]
     fn artifact_event_maps_to_file_ref() {

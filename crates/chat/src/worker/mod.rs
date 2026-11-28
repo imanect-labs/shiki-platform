@@ -487,7 +487,9 @@ impl ChatWorker {
             Vec::new()
         };
 
-        let finalized = match gen_result {
+        let snapshot = worker_sink.snapshot();
+        let snapshot = Some((snapshot.entries(), snapshot.truncated_count()));
+        match gen_result {
             Ok(()) if cancelled => {
                 self.store
                     .finalize_run_with_ui(
@@ -500,8 +502,9 @@ impl ChatWorker {
                             status: RunStatus::Cancelled,
                         }),
                         &ui_bindings,
+                        snapshot,
                     )
-                    .await?
+                    .await?;
             }
             Ok(()) => {
                 self.store
@@ -515,26 +518,16 @@ impl ChatWorker {
                             message_id: run.message_id,
                         }),
                         &ui_bindings,
+                        snapshot,
                     )
-                    .await?
+                    .await?;
             }
             Err(e) => {
                 // 生成失敗→retry のため確定しない（リース失効で takeover・最終試行で force_fail）。
                 return Err(e);
             }
-        };
-        self.save_snapshot(finalized, &run, &worker_sink).await;
+        }
         Ok(())
-    }
-
-    /// 確定できた回答（fencing 一致）にだけ、文脈の控えを残す。保存の失敗で回答は落とさない。
-    async fn save_snapshot(&self, finalized: bool, run: &ClaimedRun, sink: &WorkerSink) {
-        if !finalized {
-            return;
-        }
-        if let Err(e) = self.store.save_context_snapshot(run, sink.snapshot()).await {
-            tracing::warn!(run_id = %run.run_id, error = %e, "文脈の控えの保存に失敗");
-        }
     }
 
     /// 孤児回収 sweeper（定期）。
