@@ -578,6 +578,8 @@ struct FlakyAuthz {
     inner: ScriptedAuthz,
     allowed_checks: AtomicUsize,
     fail_list: bool,
+    /// check そのものを失敗させる（OpenFGA に届かない）。
+    fail_check: bool,
 }
 
 #[async_trait]
@@ -589,6 +591,12 @@ impl AuthzClient for FlakyAuthz {
         object: &FgaObject,
         consistency: Consistency,
     ) -> Result<bool, AuthzError> {
+        if self.fail_check {
+            return Err(AuthzError::Unexpected {
+                status: 503,
+                body: "unavailable".into(),
+            });
+        }
         let remaining = self.allowed_checks.load(Ordering::SeqCst);
         if remaining == 0 {
             return Ok(false);
@@ -647,7 +655,12 @@ impl AuthzClient for FlakyAuthz {
     }
 }
 
-fn flaky_service(env: &Env, allowed_checks: usize, fail_list: bool) -> SearchService {
+fn flaky_service(
+    env: &Env,
+    allowed_checks: usize,
+    fail_list: bool,
+    fail_check: bool,
+) -> SearchService {
     SearchService::new(
         env.pool.clone(),
         config(4, 2, None),
@@ -659,6 +672,7 @@ fn flaky_service(env: &Env, allowed_checks: usize, fail_list: bool) -> SearchSer
             inner: authz(env, &[]),
             allowed_checks: AtomicUsize::new(allowed_checks),
             fail_list,
+            fail_check,
         }),
         AuditRecorder::new(env.pool.clone()),
     )
@@ -680,7 +694,7 @@ async fn revoked_during_search_is_not_found_without_details() {
     let Some(env) = setup().await else { return };
     let file = seed(&env, Doc::new("doc", 0.9, "revenue report")).await;
     // 冒頭の判定（1 回目の check）は許可、検索中の post-filter（2 回目）で剥奪済み → deny。
-    let svc = flaky_service(&env, 1, false);
+    let svc = flaky_service(&env, 1, false, false);
     let err = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
         .await
         .expect_err("検索中に剥奪されたら順位・スコアを返さない");
@@ -695,7 +709,7 @@ async fn failed_diagnose_is_still_audited() {
     let Some(env) = setup().await else { return };
     let file = seed(&env, Doc::new("doc", 0.9, "revenue report")).await;
     // 冒頭の判定は通るが、検索の可読集合の算出（ListObjects）が失敗する。
-    let svc = flaky_service(&env, usize::MAX, true);
+    let svc = flaky_service(&env, usize::MAX, true, false);
     let err = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
         .await
         .expect_err("検索の失敗はそのまま返す");
@@ -705,4 +719,44 @@ async fn failed_diagnose_is_still_audited() {
     assert_eq!(metadata["failed"], true);
     assert_eq!(metadata["dropped_at"], serde_json::Value::Null);
     assert_eq!(metadata["file_id"], serde_json::json!(file));
+}
+
+#[tokio::test]
+async fn revoked_after_index_drop_returns_no_index_details() {
+    let Some(env) = setup().await else { return };
+    // 未取り込み（索引で落ちる）文書。冒頭の判定は許可、検索後の確かめ直しで剥奪済み。
+    let file = seed(
+        &env,
+        Doc {
+            job: Some("failed"),
+            model: None,
+            ..Doc::new("doc", 0.9, "revenue report")
+        },
+    )
+    .await;
+    let svc = flaky_service(&env, 1, false, false);
+    let err = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
+        .await
+        .expect_err("剥奪されたら索引の情報も返さない");
+    assert!(matches!(err, RagError::NotFound), "{err:?}");
+    let (decision, _) = last_diagnose_audit(&env).await;
+    assert_eq!(decision, "deny");
+}
+
+#[tokio::test]
+async fn authz_error_is_audited_as_deny() {
+    let Some(env) = setup().await else { return };
+    let file = seed(&env, Doc::new("doc", 0.9, "revenue report")).await;
+    // 冒頭の認可判定そのものが失敗する（OpenFGA に届かない）。
+    let svc = flaky_service(&env, usize::MAX, false, true);
+    let err = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
+        .await
+        .expect_err("認可判定の失敗はそのまま返す");
+    assert!(matches!(err, RagError::Authz(_)), "{err:?}");
+    let (decision, metadata) = last_diagnose_audit(&env).await;
+    assert_eq!(
+        decision, "deny",
+        "認可を確かめられていないので許可として残さない"
+    );
+    assert_eq!(metadata["failed"], true);
 }

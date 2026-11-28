@@ -164,8 +164,10 @@ enum Outcome {
     Done(DiagnoseStage),
     /// 読めない・存在しない（deny）。
     NotFound,
-    /// 途中で失敗した。
+    /// 認可を確かめた後、途中で失敗した（allow・failed）。
     Failed,
+    /// 冒頭の認可判定そのものが失敗した（deny・failed）。
+    FailedBeforeAuthz,
 }
 
 /// 索引の段階を通るか。検索対象チャンクが無ければ落ちる。埋め込みモデル版の不一致は dense
@@ -227,6 +229,20 @@ impl SearchService {
         trace_id: Option<&str>,
     ) -> Result<SearchDiagnosis, RagError> {
         // 成否にかかわらず 1 回の診断につき 1 行の監査を残す（失敗した診断も追えるように）。
+        // 冒頭の認可判定そのものが失敗したら、認可は確かめられていないので deny で残す。
+        match self.can_view_live_file(ctx, file_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                self.audit_diagnose(ctx, query, file_id, Outcome::NotFound, trace_id)
+                    .await?;
+                return Err(RagError::NotFound);
+            }
+            Err(err) => {
+                self.audit_failure(ctx, query, file_id, Outcome::FailedBeforeAuthz, trace_id)
+                    .await;
+                return Err(err);
+            }
+        }
         match self
             .diagnose_inner(ctx, query, file_id, top_k, mode, trace_id)
             .await
@@ -248,19 +264,32 @@ impl SearchService {
                 Err(RagError::NotFound)
             }
             Err(err) => {
-                // 元のエラーを返す（監査の失敗で上書きしない）。監査の失敗はログに残す。
-                if let Err(audit_err) = self
-                    .audit_diagnose(ctx, query, file_id, Outcome::Failed, trace_id)
-                    .await
-                {
-                    tracing::warn!(error = %audit_err, "rag.diagnose の失敗の監査を残せなかった");
-                }
+                self.audit_failure(ctx, query, file_id, Outcome::Failed, trace_id)
+                    .await;
                 Err(err)
             }
         }
     }
 
-    /// 診断の本体。`Ok(None)` は「読めない・存在しない」（呼び出し側で NotFound にする）。
+    /// 失敗した診断の監査。元のエラーを返すため、監査の失敗はログに残すだけにする。
+    async fn audit_failure(
+        &self,
+        ctx: &AuthContext,
+        query: &str,
+        file_id: Uuid,
+        outcome: Outcome,
+        trace_id: Option<&str>,
+    ) {
+        if let Err(audit_err) = self
+            .audit_diagnose(ctx, query, file_id, outcome, trace_id)
+            .await
+        {
+            tracing::warn!(error = %audit_err, "rag.diagnose の失敗の監査を残せなかった");
+        }
+    }
+
+    /// 診断の本体（冒頭の認可判定は呼び出し側で済ませる）。`Ok(None)` は途中で読めなくなった
+    /// （呼び出し側で NotFound にする）。
     async fn diagnose_inner(
         &self,
         ctx: &AuthContext,
@@ -270,10 +299,6 @@ impl SearchService {
         mode: SearchMode,
         trace_id: Option<&str>,
     ) -> Result<Option<SearchDiagnosis>, RagError> {
-        if !self.can_view_live_file(ctx, file_id).await? {
-            return Ok(None);
-        }
-
         let top_k = self.effective_top_k(top_k);
         let (index, file_tags) = self.index_state(ctx, file_id).await?;
         let mut diagnosis = SearchDiagnosis {
@@ -290,7 +315,7 @@ impl SearchService {
             rerank: None,
             final_rank: None,
         };
-        if index_passes(&diagnosis) {
+        let probe = if index_passes(&diagnosis) {
             let mut probe = DiagnoseProbe::new(file_id, file_tags);
             self.search_bounded(
                 ctx,
@@ -303,15 +328,23 @@ impl SearchService {
                 Some(&mut probe),
             )
             .await?;
+            Some(probe)
+        } else {
+            None
+        };
+        // 冒頭の判定の後で剥奪・削除されたら、索引の情報も順位・スコアも返さない（索引で落ちた
+        // 場合も含めて必ず確かめ直す）。post-filter で拒否された（検索中に剥奪された）場合も、
+        // 読めない文書と同じ扱い。圏外のスコアの補完は、この確認を通ってから行う。
+        if probe
+            .as_ref()
+            .is_some_and(|p| p.post_filter_allowed == Some(false))
+            || !self.can_view_live_file(ctx, file_id).await?
+        {
+            return Ok(None);
+        }
+        if let Some(probe) = probe {
             self.fill_from_probe(ctx, query, mode, probe, &mut diagnosis)
                 .await?;
-            // 冒頭の判定の後で剥奪・削除されたら、後段で集めた順位・スコアも返さない。
-            // post-filter で拒否された（検索中に剥奪された）場合も、読めない文書と同じ扱い。
-            if diagnosis.post_filter_allowed == Some(false)
-                || !self.can_view_live_file(ctx, file_id).await?
-            {
-                return Ok(None);
-            }
         }
         diagnosis.dropped_at = dropped_at(&diagnosis);
         Ok(Some(diagnosis))
@@ -481,7 +514,7 @@ impl SearchService {
     ) -> Result<(), RagError> {
         let stage = match outcome {
             Outcome::Done(stage) => Some(stage),
-            Outcome::NotFound | Outcome::Failed => None,
+            Outcome::NotFound | Outcome::Failed | Outcome::FailedBeforeAuthz => None,
         };
         let query_hmac = self.query_hash_key.digest(ctx.tenant_id(), query);
         let file = file_id.to_string();
@@ -492,7 +525,7 @@ impl SearchService {
                     action: AuditAction::RagDiagnose,
                     object_type: "file",
                     object_id: &file,
-                    decision: if matches!(outcome, Outcome::NotFound) {
+                    decision: if matches!(outcome, Outcome::NotFound | Outcome::FailedBeforeAuthz) {
                         Decision::Deny
                     } else {
                         Decision::Allow
@@ -502,7 +535,7 @@ impl SearchService {
                         "query_hmac": query_hmac,
                         "file_id": file_id,
                         "dropped_at": stage.map(DiagnoseStage::as_str),
-                        "failed": matches!(outcome, Outcome::Failed),
+                        "failed": matches!(outcome, Outcome::Failed | Outcome::FailedBeforeAuthz),
                     }),
                 },
             )
