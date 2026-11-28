@@ -233,6 +233,10 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/search", &["POST"], Session, || {
             post(routes::search::search)
         }),
+        // 取りこぼし診断（本人のセッションで呼ぶ内部 API・読めない文書は区別しない 404）。
+        r("/search/diagnose", &["POST"], Session, || {
+            post(routes::search::diagnose)
+        }),
         // --- アーティファクト共通枠（Task 6.1・バージョン付き共有本文） ---
         r("/artifacts", &["GET", "POST"], Session, || {
             get(routes::artifacts::list_artifacts).post(routes::artifacts::create_artifact)
