@@ -5,10 +5,11 @@
 -- 本文（snippet）は持たない（列が無い）。本文は rag_chunk 側が正本で、読み直すときは
 -- その時点の権限で post-filter を通す。
 --
--- entries: [{chunk_id, file_id, version, position, search_round, folded}]
+-- entries: [{chunk_id, file_id, version, position, search_round, folded, via_subagent}]
 --   position      文脈内の並び順（1 始まり）
 --   search_round  何回目の検索で入ったか（1 始まり。classic 経路は常に 1）
 --   folded        文脈長の都合で検索結果が畳まれた（切られた）か
+--   via_subagent  子エージェントが参照したチャンク（親のモデルには子の findings だけが渡る）
 -- truncated_count: folded のエントリ数。
 --
 -- 規約: tenant_id not null。読み出しは tenant_id ＋ org ＋スレッドの持ち主で絞る。

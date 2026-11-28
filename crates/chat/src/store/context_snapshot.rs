@@ -40,8 +40,14 @@ pub struct SnapshotEntry {
     /// 何回目の検索で入ったか（1 始まり。classic 経路は常に 1）。
     pub search_round: u32,
     /// 文脈長の都合で、この検索結果が畳まれた（切られた）か。
+    /// 子エージェント由来（`via_subagent`）は親の履歴から判定できないので常に false。
     #[serde(default)]
     pub folded: bool,
+    /// 子エージェント（`subagent`）が参照したチャンク。親のモデルにはチャンクそのものではなく
+    /// 子の最終 findings だけが渡る（引用は表示用に伝播する）ため、親の文脈に入ったチャンクとは
+    /// 区別する。診断は「モデルに渡した」根拠として数えない。
+    #[serde(default)]
+    pub via_subagent: bool,
 }
 
 /// 回答 1 件の文脈の控え。
@@ -62,9 +68,12 @@ pub struct ContextSnapshot {
 /// 属する（agent-core は結果 → 引用の順に流す）。ツール呼び出しを経ない引用（classic の事前検索）は
 /// 1 回目に入る。Web の出典は社内文書ではない（ファイル ID・版が無い）ので数えない。
 /// 同じチャンクが別の回で再び入ったときも 1 件ずつ残す（どちらも文脈に入っていたため）。
+/// 子エージェントの呼び出しが伝播した引用は `via_subagent` で区別する。
 #[derive(Debug, Default)]
 pub(crate) struct SnapshotBuilder {
     entries: Vec<SnapshotEntry>,
+    /// 子エージェントを呼んだツール呼び出し ID。
+    subagent_calls: HashSet<String>,
     /// 回ごとのツール呼び出し ID（添字 + 1 が回の番号）。
     rounds: Vec<Option<String>>,
     /// 直前に結果を返したツール呼び出し。
@@ -72,6 +81,13 @@ pub(crate) struct SnapshotBuilder {
 }
 
 impl SnapshotBuilder {
+    /// ツールの呼び出しを見た（子エージェントの呼び出しを覚える）。
+    pub(crate) fn observe_tool_call(&mut self, id: &str, name: &str) {
+        if name == agent_core::ToolName::Subagent.as_str() {
+            self.subagent_calls.insert(id.to_string());
+        }
+    }
+
     /// ツールの結果を見た（以降の引用はこの呼び出しに属する）。
     pub(crate) fn observe_tool_result(&mut self, tool_call_id: &str) {
         self.current_call = Some(tool_call_id.to_string());
@@ -95,6 +111,10 @@ impl SnapshotBuilder {
             position: to_u32(self.entries.len() + 1),
             search_round: to_u32(round),
             folded: false,
+            via_subagent: self
+                .current_call
+                .as_ref()
+                .is_some_and(|id| self.subagent_calls.contains(id)),
         });
     }
 
@@ -104,7 +124,7 @@ impl SnapshotBuilder {
         if folded.is_empty() {
             return;
         }
-        for e in &mut self.entries {
+        for e in self.entries.iter_mut().filter(|e| !e.via_subagent) {
             let idx = (e.search_round as usize).saturating_sub(1);
             if let Some(Some(call)) = self.rounds.get(idx) {
                 if folded.contains(call.as_str()) {
@@ -300,6 +320,33 @@ mod tests {
         assert_eq!(b.truncated_count(), 2);
     }
 
+    #[test]
+    fn subagent_citations_are_kept_apart_from_parent_context() {
+        let mut b = SnapshotBuilder::default();
+        b.observe_tool_call("call-a", "doc_search");
+        b.observe_tool_result("call-a");
+        b.observe_citation(&cite("c1", "f1", None));
+        b.observe_tool_call("call-sub", "subagent");
+        b.observe_tool_result("call-sub");
+        b.observe_citation(&cite("c2", "f2", None));
+        // 親の履歴で子の findings が畳まれても、子のチャンクの folded は判定しない。
+        b.mark_folded(["call-a", "call-sub"]);
+        let got: Vec<(&str, u32, bool, bool)> = b
+            .entries()
+            .iter()
+            .map(|e| {
+                (
+                    e.chunk_id.as_str(),
+                    e.search_round,
+                    e.via_subagent,
+                    e.folded,
+                )
+            })
+            .collect();
+        assert_eq!(got, vec![("c1", 1, false, true), ("c2", 2, true, false)]);
+        assert_eq!(b.truncated_count(), 1);
+    }
+
     /// 剪定（agent-core の実関数）で畳まれた検索結果が、控えの folded / truncated_count に届く。
     #[test]
     fn real_pruning_feeds_truncated_count() {
@@ -338,7 +385,8 @@ mod tests {
             json,
             serde_json::json!([{
                 "chunk_id": "c1", "file_id": "f1", "version": 2,
-                "position": 1, "search_round": 1, "folded": false
+                "position": 1, "search_round": 1, "folded": false,
+                "via_subagent": false
             }])
         );
         assert!(!json.to_string().contains("本文"));

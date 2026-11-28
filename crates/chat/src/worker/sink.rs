@@ -154,6 +154,7 @@ impl WorkerSink {
                 step,
                 ..
             } => {
+                self.snapshot.observe_tool_call(id, name);
                 self.content.push(ContentBlock::ToolCall {
                     id: id.clone(),
                     name: name.clone(),
