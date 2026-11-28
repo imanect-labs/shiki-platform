@@ -182,6 +182,55 @@ pub(crate) fn is_folded(s: &str) -> bool {
     s.contains(FOLD_MARK)
 }
 
+/// 剪定で畳まれた `tool_result` 1 件（回答ごとの文脈の控えが使う）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoldedResult<'a> {
+    /// 畳まれた結果の呼び出し ID（`tool_use_id`）。
+    pub tool_use_id: &'a str,
+    /// 畳んだ後も先頭に**丸ごと**残った文書（`<document>…</document>` と直後の ID 行）の数。
+    /// 検索結果は並び順に入るので、先頭からこの数までは切られていない。
+    pub intact_documents: usize,
+}
+
+/// 剪定で畳まれた `tool_result` を履歴の順に返す（どの結果が畳まれ、先頭に何件残ったか）。
+///
+/// 回答ごとの文脈の控え（chat）が「どの検索結果が文脈長の都合で切られたか」を数えるのに使う。
+/// 剪定そのもの（[`ContextLimits::apply`]）の振る舞いは変えない。文書の境界は封筒の閉じタグの
+/// 直後の ID 行（doc_search の `（file_id: …）`）が**行末まで**残っているかで数える。切れ目で
+/// 補った閉じタグ（[`crate::tools::document_envelope::close_dangling`]）の後ろには ID 行が無く、
+/// ID 行の途中で切れた文書は行末の `）` と改行が無いので、どちらも残ったとは数えない。
+#[must_use]
+pub fn folded_tool_results(messages: &[Message]) -> Vec<FoldedResult<'_>> {
+    messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            Block::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } => content.find(FOLD_MARK).map(|at| FoldedResult {
+                tool_use_id: tool_use_id.as_str(),
+                intact_documents: intact_documents(&content[..at]),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 畳んだ結果の先頭（注記より前）に丸ごと残った文書の数（閉じタグ＋行末までの ID 行）。
+fn intact_documents(head: &str) -> usize {
+    let mark = format!("{}\n（", crate::tools::document_envelope::CLOSE);
+    head.match_indices(mark.as_str())
+        .filter(|(at, _)| {
+            let line = &head[at + mark.len()..];
+            line.find('\n')
+                .is_some_and(|end| line[..end].ends_with('）'))
+        })
+        .count()
+}
+
 /// tool_result 本文を「先頭 KEEP_HEAD_BYTES ＋省略注記」に畳む（UTF-8 境界を守る）。
 fn fold(content: &str, is_error: bool) -> String {
     let mut end = KEEP_HEAD_BYTES.min(content.len());
@@ -434,6 +483,58 @@ mod tests {
         if let Block::ToolResult { content, .. } = &msgs[1].content[0] {
             assert_eq!(content.len(), big.len());
         }
+    }
+
+    #[test]
+    fn folded_tool_results_lists_only_folded_ids() {
+        let big = "y".repeat(4000);
+        let mut msgs = vec![
+            Message {
+                role: Role::Tool,
+                content: vec![Block::tool_result("old", &big, false)],
+            },
+            Message {
+                role: Role::Tool,
+                content: vec![Block::tool_result("recent", &big, false)],
+            },
+        ];
+        assert!(folded_tool_results(&msgs).is_empty());
+        assert!(prune_history(&mut msgs, 1, 1));
+        let folded = folded_tool_results(&msgs);
+        assert_eq!(folded.len(), 1);
+        assert_eq!(folded[0].tool_use_id, "old");
+        assert_eq!(folded[0].intact_documents, 0);
+    }
+
+    #[test]
+    fn folded_tool_results_counts_documents_kept_whole_in_the_head() {
+        // 先頭に丸ごと入る短い文書 1 件 → 切れ目にかかる長い文書 → 後ろの文書。
+        let doc = |body: &str| {
+            format!("[1] 関連度: 高\n<document>\n{body}\n</document>\n（file_id: f, 版 1）\n")
+        };
+        let content = format!("{}{}{}", doc("短い"), doc(&"長".repeat(2000)), doc("後ろ"));
+        let mut msgs = vec![
+            Message {
+                role: Role::Tool,
+                content: vec![Block::tool_result("s1", &content, false)],
+            },
+            Message::text(Role::User, "次"),
+        ];
+        assert!(prune_history(&mut msgs, 1, 1));
+        let folded = folded_tool_results(&msgs);
+        assert_eq!(folded.len(), 1);
+        assert_eq!(folded[0].intact_documents, 1, "{folded:?}");
+    }
+
+    #[test]
+    fn document_cut_inside_its_id_line_is_not_intact() {
+        let doc = "[1] 関連度: 高\n<document>\n本文\n</document>\n（file_id: f, 版 1）\n";
+        assert_eq!(intact_documents(doc), 1);
+        // ID 行の途中で切れた（行末の `）` と改行が無い）。
+        let cut = &doc[..doc.find("版").unwrap_or(doc.len())];
+        assert_eq!(intact_documents(cut), 0);
+        // 閉じタグだけ補われた（ID 行が無い）。
+        assert_eq!(intact_documents("<document>\n本文\n</document>"), 0);
     }
 
     #[test]

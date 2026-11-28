@@ -1017,6 +1017,13 @@ FR-8。スライドは Collabora に委任せず**自前の第一級ドキュメ
   - **本文は Langfuse だけ**: 本文を見たいときは同じ trace_id で Langfuse を引く。Tempo には ID・名前・
     列挙値・数値だけを置く。Langfuse は配備内に置き、閲覧は運用者に限るのを基本とする
     （[connect-ops-foundation.md](./connect-ops-foundation.md) §4 と同じ扱い）。
+- **トレースの URL 情報と trace_id の出どころ**（#1380・human 判断 2026-11-28）:
+  - Tempo（span 名・属性・イベント）に出す HTTP の URL 情報は**ルートテンプレート（`http.route`、例 `/files/{id}`）だけ**。
+    生パス（ファイル ID 等）とクエリ（WOPI の `access_token` 等）は載せない。旧 `path` 属性は廃止。
+  - **ブラウザが持ち込んだトレース ID は監査ログの突合に使わない。** 公開入口（BFF）は外部の `traceparent` /
+    `tracestate` を捨て、Shiki が発行した ID を信頼済みの内部経路で引き継ぐ。api は既定で受信コンテキストを信頼せず
+    （`telemetry.trust_incoming_trace_context=false`）、入口側の対応が揃うまで継続を有効にしない。
+  - 生 URL なしでの調査手順と、いまできる範囲は [guides/tracing.md](./guides/tracing.md)。
 - **監査ログの保持期間**（#831・human 判断 2026-10-22）: 既定 365 日、運用者がテナントごとに 90〜3650 日で設定
   （`tenant.audit_retention_days`・`PUT /admin/tenants/{id}/audit-retention`／`shiki-admin audit-retention`）。
   期限を過ぎた行は日次で削除し、外部へは退避しない。ハッシュチェーン（#828）は**先頭から連続して**消し、消した
