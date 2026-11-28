@@ -487,6 +487,8 @@ impl ChatWorker {
             Vec::new()
         };
 
+        let snapshot = worker_sink.snapshot();
+        let snapshot = Some((snapshot.entries(), snapshot.truncated_count()));
         match gen_result {
             Ok(()) if cancelled => {
                 self.store
@@ -500,6 +502,7 @@ impl ChatWorker {
                             status: RunStatus::Cancelled,
                         }),
                         &ui_bindings,
+                        snapshot,
                     )
                     .await?;
             }
@@ -515,6 +518,7 @@ impl ChatWorker {
                             message_id: run.message_id,
                         }),
                         &ui_bindings,
+                        snapshot,
                     )
                     .await?;
             }
