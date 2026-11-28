@@ -34,7 +34,7 @@ Google の "The Calculus of Service Availability"（Treynor ほか）と AWS・M
 | 流れ | 重要な依存先（止まると失敗する） | SLA の積（今の想定構成） |
 | --- | --- | --- |
 | すべての API（セッション検証） | Postgres・Redis（セッションの保管先）・Keycloak（access token の更新・§2.3）・実行基盤 | 99.95 × 99.9 × 99.9 ≈ **99.75%**。Keycloak を §2.4 の 99.99% で入れると ≈ 99.74% |
-| ドライブ | 上記＋OpenFGA＋オブジェクトストア | 上記 × 99.9 ≈ **99.65%** |
+| ドライブ | 上記＋OpenFGA＋オブジェクトストア | 上記 × 99.99（OpenFGA・§2.4）× 99.9 ≈ **99.64%** |
 | 検索 | 上記（オブジェクトストアを除く）＋Qdrant・Tantivy・ingestion-worker（埋め込み・rerank） | 自前運用の部品の目標次第 |
 | チャット | すべての API の依存先＋LLM の提供元 | × 99.5% ≈ **99.25%**（切り替えなし） |
 

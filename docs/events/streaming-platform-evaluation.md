@@ -606,8 +606,9 @@ relay のレイテンシは、relay txn 内で INSERT した時点の `clock_tim
 > | workflow | 1 バッチ 500 件・満杯なら 1 tick に最大 32 バッチ続ける（`RELAY_BATCH`・`RELAY_BATCHES_PER_TICK`・`api/src/workflow_runtime/mod.rs`）。tick 5s の中で、タイマー起床などとはまだ直列 | 固定周期の上限は 1 tick あたり 16,000 件まで上がった（処理時間で律速） |
 > | miniapp-functions | 1 回 500 件・満杯なら待たずに続ける（`EVENT_BATCH`・`api/src/miniapp_triggers.rs`） | 固定周期の上限は外れた（処理時間で律速） |
 > | RAG relay | 変更なし（64 件・満杯でも毎回 500ms 待つ） | ~128 ev/s のまま。レコード変更のイベントも読んでから捨てるので、一括取込の間はアップロードの索引が遅れる（#1382） |
+> | outbox GC | 1 周期で 20 バッチに達したら、1s 休んで続ける（`CATCH_UP_INTERVAL`・`storage/src/outbox_gc.rs`） | 60 秒ごとの固定の上限は外れた |
 >
-> 変更後の再計測はまだ無い。下の「上 4 行の最小値」の結論は、RAG relay と GC を除いて古くなっている。
+> 変更後の再計測はまだ無い。下の「上 4 行の最小値」の結論は古くなっており、今も固定周期で律速するのは RAG relay だけ。
 > SLO での扱いは [slo/async.md](../slo/async.md) の EV-1・ING-1。
 
 GC は relay の ack（`processed_at`）と、登録済み全台帳コンシューマへの配送の両方が揃った行しか消さない。

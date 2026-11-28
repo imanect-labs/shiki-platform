@@ -513,7 +513,7 @@ flowchart LR
   当該ステップのみ再生成**。「途中から続き生成」は採らない。#351 で配線済み: 自律 run はステップ境界ごとに
   Checkpoint（計画・消費・剪定後履歴・ループ検出器）を `generation_run.checkpoint` へ fenced 保存し、
   claim/takeover 時に resume へ渡す・端末確定でクリア・projection はイベント replay で再構築）③キャンセルは `generation_run.cancel_requested` を立て、
-  ワーカーがリース heartbeat（リースの 1/3＝10s ごと）で検知して止める（サンドボックス実行中ツールへ kill 伝播）。`cancelling` という status は持たない。
+  ワーカーがリース heartbeat（リースの 1/3＝10s ごと）で検知して止める（サンドボックス実行中ツールへ kill 伝播。承認待ちの間は承認の待機が 1s ごとに確認する）。`cancelling` という status は持たない。
   Redis 等での即時通知は未実装で、検知まで最大 10s かかる（短縮は #1382・SLO は [slo/ai-agents.md](./slo/ai-agents.md) CHAT-7）
   ④課金は attempt 単位で実消費を記録（表示は run 単位に集約）。
 
@@ -532,7 +532,8 @@ flowchart LR
   **チョークポイント（会計・認可・監査・Langfuse）は Rust in-process から動かさない**。
   エアギャップ構成では LiteLLM を積まない（vLLM 直結のみ・NFR-2 無傷）。
 - 機能は必要分のみ（リトライ/トークン会計/Langfuse計装/権限注入）。リトライは**同一要求の再送**だけ
-  （接続前の失敗を最大 4 回・ストリーム開始直後の切断を最大 2 回・429 の Retry-After を 1 回待つ・`llm-gateway/src/retry.rs`）。
+  （接続前の失敗を最大 4 回・本文やツール呼び出しが出る前の切断を最大 2 回・`llm-gateway/src/retry.rs`。
+  OpenAI 互換のプロバイダだけ、429 の Retry-After を 1 回待つ・`providers/openai.rs`）。
   **別モデル・別プロバイダへのフォールバックは未実装**。入れるときは、組織（tenant_id＋org）のモデル許可リストと
   `requires_opt_in` の同意の中に限り（下の「モデルカタログ」）、不透明な推論ブロックは別プロバイダへ送らない（#542）。SLO ではチャットの完走（[slo/ai-agents.md](./slo/ai-agents.md) CHAT-5）を目標扱いから外す前提になる。
   セマンティックキャッシュ・高度ルーティング・仮想キーは後追い。
