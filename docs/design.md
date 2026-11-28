@@ -512,8 +512,9 @@ flowchart LR
   ②クラッシュ回復はステップ境界から（完了済みツール結果はチェックポイント復元、**生成途中の LLM ストリームは破棄して
   当該ステップのみ再生成**。「途中から続き生成」は採らない。#351 で配線済み: 自律 run はステップ境界ごとに
   Checkpoint（計画・消費・剪定後履歴・ループ検出器）を `generation_run.checkpoint` へ fenced 保存し、
-  claim/takeover 時に resume へ渡す・端末確定でクリア・projection はイベント replay で再構築）③キャンセルは status=`cancelling`＋pub/sub 通知で
-  ステップ境界・ストリーム読取ループが検知（サンドボックス実行中ツールへ kill 伝播）
+  claim/takeover 時に resume へ渡す・端末確定でクリア・projection はイベント replay で再構築）③キャンセルは `generation_run.cancel_requested` を立て、
+  ワーカーがリース heartbeat（リースの 1/3＝10s ごと）で検知して止める（サンドボックス実行中ツールへ kill 伝播）。`cancelling` という status は持たない。
+  Redis 等での即時通知は未実装で、検知まで最大 10s かかる（短縮は #1382・SLO は [slo/ai-agents.md](./slo/ai-agents.md) CHAT-7）
   ④課金は attempt 単位で実消費を記録（表示は run 単位に集約）。
 
 ### 4.5 llm-gateway（自作・in-process）
@@ -530,7 +531,10 @@ flowchart LR
   雑多な外部プロバイダを一括で足したい時だけ LiteLLM Proxy アダプタを有効化。
   **チョークポイント（会計・認可・監査・Langfuse）は Rust in-process から動かさない**。
   エアギャップ構成では LiteLLM を積まない（vLLM 直結のみ・NFR-2 無傷）。
-- 機能は必要分のみ（フォールバック/リトライ/トークン会計/Langfuse計装/権限注入）。
+- 機能は必要分のみ（リトライ/トークン会計/Langfuse計装/権限注入）。リトライは**同一要求の再送**だけ
+  （接続前の失敗を最大 4 回・ストリーム開始直後の切断を最大 2 回・429 の Retry-After を 1 回待つ・`llm-gateway/src/retry.rs`）。
+  **別モデル・別プロバイダへのフォールバックは未実装**。入れるときは、テナントが許可した提供元・地域の中に限る
+  （国外処理の同意・NFR-10）。SLO ではチャットの完走（[slo/ai-agents.md](./slo/ai-agents.md) CHAT-5）を目標扱いから外す前提になる。
   セマンティックキャッシュ・高度ルーティング・仮想キーは後追い。
 - **モデルカタログ**: モデルの実体（接続先・API キー）・**モデル別単価（課金単価表と同居）**・国外処理バッジ
   （データレジデンシ明示）は**デプロイ設定（運営側）が正**で、組織の管理者（`organization#admin`）は管理コンソールで

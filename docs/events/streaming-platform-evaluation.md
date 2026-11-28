@@ -599,8 +599,19 @@ relay のレイテンシは、relay txn 内で INSERT した時点の `clock_tim
 | outbox GC | 1,000 行 × 20 バッチ / 60 秒（`storage/src/outbox_gc.rs:30,36`・`event/gc.rs:18`） | レプリカごと | 333 ev/s × レプリカ数 |
 | （参考）RAG ingest consumer | `consumer_concurrency=2`（`rag/src/config.rs:165`）・満杯なら待たずに続ける。処理時間（パース＋埋め込み）で律速 | プールに 1 本（relay と同じリーダー） | 2 件 ÷ 1 件あたりの処理秒（1 秒なら **2 ev/s**） |
 
+> **その後の変更（2026-11-28 時点のコード）**: 上の表は 2026-10-22 の計測時点の定数。F8 のうち台帳コンシューマ 2 本は直っている。
+>
+> | コンシューマ | 今の定数 | 上限の変化 |
+> |---|---|---|
+> | workflow | 1 バッチ 500 件・満杯なら 1 tick に最大 32 バッチ続ける（`RELAY_BATCH`・`RELAY_BATCHES_PER_TICK`・`api/src/workflow_runtime/mod.rs`）。tick 5s の中で、タイマー起床などとはまだ直列 | 固定周期の上限は 1 tick あたり 16,000 件まで上がった（処理時間で律速） |
+> | miniapp-functions | 1 回 500 件・満杯なら待たずに続ける（`EVENT_BATCH`・`api/src/miniapp_triggers.rs`） | 固定周期の上限は外れた（処理時間で律速） |
+> | RAG relay | 変更なし（64 件・満杯でも毎回 500ms 待つ） | ~128 ev/s のまま。レコード変更のイベントも読んでから捨てるので、一括取込の間はアップロードの索引が遅れる（#1382） |
+>
+> 変更後の再計測はまだ無い。下の「上 4 行の最小値」の結論は、RAG relay と GC を除いて古くなっている。
+> SLO での扱いは [slo/async.md](../slo/async.md) の EV-1・ING-1。
+
 GC は relay の ack（`processed_at`）と、登録済み全台帳コンシューマへの配送の両方が揃った行しか消さない。
-このため**プール全体で持続できるイベント経路のレートは、上 4 行の最小値（現状 ~10〜12.8 ev/s）**になる。
+このため**プール全体で持続できるイベント経路のレートは、上 4 行の最小値（計測時点で ~10〜12.8 ev/s）**になる。
 RAG ingest consumer は GC を止めない（relay が `processed_at` を立てた時点で outbox 側は消せる）。
 ただし、その上限を超えた分は job_queue の rag_ingest に溜まる。その結果、索引の反映が遅れ、
 §8.3(b) のキュー間干渉の原因にもなる。これは §8.2 の一次目標の 1〜2 桁下で、1,000 人規模の 1 社のピークにも届かない。
