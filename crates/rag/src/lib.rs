@@ -30,6 +30,7 @@ pub mod query_key;
 pub mod record_source;
 pub mod rerank;
 pub mod search;
+pub mod search_log;
 pub mod search_types;
 pub mod store;
 pub mod types;
@@ -58,6 +59,7 @@ pub use search::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, SearchOutput, SearchService,
     DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
+pub use search_log::{SearchCaller, SearchLog, SearchLogEntry, SearchLogRow, ZeroReason};
 pub use search_types::{
     DocBlock, DocBlocksPage, RecordSearchResult, Relevance, SearchDebug, SearchHit, SearchMode,
     SearchRequest, SearchResponse, SearchResult, SearchScope, StageTimings,
