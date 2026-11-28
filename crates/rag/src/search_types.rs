@@ -202,6 +202,10 @@ pub struct SearchDebug {
     pub reranked: u32,
     /// reranker の生スコアが設定の下限（`min_rerank_score`）未満で落としたヒット数（#100）。
     pub below_min_score: u32,
+    /// dense を使うモードなのにクエリ埋め込みが得られず、keyword だけで検索した。
+    pub embedding_degraded: bool,
+    /// スコープの絞り込みの交差が空で、検索せずに 0 件を返した。
+    pub scope_empty: bool,
     pub stage_ms: StageTimings,
 }
 

@@ -90,7 +90,10 @@ impl SearchService {
                 .await?;
                 return Ok(SearchOutput {
                     results: Vec::new(),
-                    debug: SearchDebug::default(),
+                    debug: SearchDebug {
+                        scope_empty: true,
+                        ..SearchDebug::default()
+                    },
                 });
             }
             scope = Some(next);
