@@ -176,9 +176,31 @@ def find_scan_font() -> Path:
     )
 
 
+def missing_glyphs(text: str, font_path: Path) -> list[str]:
+    """フォントの文字表（cmap）に無い文字を返す。空白・改行は見ない。
+
+    字形の無い文字は豆腐（□）や空白で描かれ、文字が欠けたスキャン PDF になる。それを防ぐ。
+    """
+    from fontTools.ttLib import TTFont
+
+    font = TTFont(str(font_path), fontNumber=0, lazy=True)
+    try:
+        cmap = font.getBestCmap() or {}
+    finally:
+        font.close()
+    return sorted({ch for ch in text if not ch.isspace() and ord(ch) not in cmap})
+
+
 def render_scan_pages(text: str, font_path: Path) -> list:
     """原文を A4・150dpi の画像に描く。わずかな傾きと粒状のノイズを固定の乱数で足す。"""
     from PIL import Image, ImageDraw, ImageFont
+
+    missing = missing_glyphs(text, font_path)
+    if missing:
+        raise SystemExit(
+            f"スキャン PDF のフォント {font_path} に字形の無い文字があります（{len(missing)} 字: "
+            f"{''.join(missing[:20])}）。日本語フォントを RAG_EVAL_SCAN_FONT で指定してください"
+        )
 
     width, height, margin = 1240, 1754, 110
     font = ImageFont.truetype(str(font_path), 26)

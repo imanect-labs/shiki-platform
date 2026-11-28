@@ -1,6 +1,7 @@
 """見本文書の生成が決定的で、狙った形（テキスト層の有無）になっていること。"""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -74,3 +75,30 @@ def test_parse_markdown_blocks():
     blocks = build.parse_markdown("# 見出し\n\n本文\n\n- 項目\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")
     assert [b.kind for b in blocks] == ["heading", "para", "list", "table"]
     assert blocks[3].rows == [["a", "b"], ["1", "2"]]
+
+
+def test_scan_font_covers_source_text():
+    font = build.find_scan_font()
+    text = (build.SRC_DIR / "inspection_report.txt").read_text(encoding="utf-8")
+    assert build.missing_glyphs(text, font) == []
+
+
+def test_font_without_japanese_glyphs_is_rejected():
+    """日本語の字形が無いフォントでは、文字が欠けたスキャン PDF を作らずに止まる。"""
+    latin = next(
+        (
+            p
+            for p in (
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            )
+            if Path(p).is_file()
+        ),
+        None,
+    )
+    if latin is None:
+        pytest.skip("日本語を含まない比較用フォントが無い")
+    assert "点" in build.missing_glyphs("点検日 2026", Path(latin))
+    with pytest.raises(SystemExit, match="字形の無い文字"):
+        build.render_scan_pages("点検日: 2026年4月17日", Path(latin))

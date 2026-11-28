@@ -141,3 +141,22 @@ def test_main_reports_broken_file(tmp_path, capsys):
     p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     assert check.main(["--questions", str(p)]) == 1
     assert "NG " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("passage", ["    ", "| | | |", "**##**", "|  |\n|--|"])
+def test_passage_empty_after_normalize_is_rejected(corpus, passage):
+    """空白や記号だけの一節は正規化で空になり、どの原文にも含まれてしまうので落とす。"""
+
+    def mutate(d):
+        _first(d, no_knowledge=False)["gold_passages"] = [passage]
+
+    errors = check.check(_broken(mutate), corpus)
+    assert any("文字に足りない" in e for e in errors), errors
+
+
+def test_blank_probe_keyword_is_rejected(corpus):
+    def mutate(d):
+        _first(d, no_knowledge=True)["probe_keywords"] = ["  "]
+
+    errors = check.check(_broken(mutate), corpus)
+    assert any("正規化後に空" in e for e in errors), errors

@@ -6,7 +6,7 @@
 - JSON Schema（schema/question.schema.json）に合う
 - id が一意
 - gold_file が corpus/corpus.json にあり、問題の kind が文書の kind と合う
-- gold_passages が gold_file の原文にそのまま（正規化後）含まれる
+- gold_passages が正規化後 8 文字以上で、gold_file の原文にそのまま（正規化後）含まれる
 - 知識が無い問題は gold_file が null で、probe_keywords がコーパスのどの原文にも現れない
 - 知識が無い問題の割合が 8〜15%、問題数が 50 以上、4 種の文書の問題がそろっている
 
@@ -34,6 +34,8 @@ SRC_DIR = ROOT / "corpus" / "src"
 MIN_QUESTIONS = 50
 NO_KNOWLEDGE_RATIO = (0.08, 0.15)
 REQUIRED_DOC_KINDS = ("table_pdf", "scanned_pdf", "regulation", "jargon")
+# 正規化後の一節の最小の長さ。短すぎる一節は答えの場所を特定しない（空なら何にでも一致する）。
+MIN_PASSAGE_CHARS = 8
 
 # 原文の記法（表の区切り・強調・見出し）は解析の結果で形が変わるので、照合では落とす。
 _MARKUP = str.maketrans("", "", "|*#`")
@@ -90,6 +92,9 @@ def check(data: object, corpus: Corpus, schema: dict | None = None) -> list[str]
             errors.append(f"{qid}: id の接頭辞が kind（{q['kind']}）と合わない")
         if q["no_knowledge"]:
             for kw in q["probe_keywords"]:
+                if not normalize(kw):
+                    errors.append(f"{qid}: 知識が無い問題のキーワード「{kw}」が正規化後に空")
+                    continue
                 hits = [n for n, s in corpus.sources.items() if normalize(kw) in s]
                 if hits:
                     errors.append(
@@ -104,7 +109,13 @@ def check(data: object, corpus: Corpus, schema: dict | None = None) -> list[str]
             errors.append(f"{qid}: kind「{q['kind']}」が文書の kind「{doc['kind']}」と合わない")
         src = corpus.sources[q["gold_file"]]
         for p in q["gold_passages"]:
-            if normalize(p) not in src:
+            norm = normalize(p)
+            if len(norm) < MIN_PASSAGE_CHARS:
+                # 空白や記号だけの一節は正規化で空（か極端に短く）なり、どの原文にも「含まれる」ことになる。
+                errors.append(
+                    f"{qid}: 一節が正規化後 {len(norm)} 文字で、{MIN_PASSAGE_CHARS} 文字に足りない:「{p}」"
+                )
+            elif norm not in src:
                 errors.append(f"{qid}: 一節が {q['gold_file']} の原文に無い:「{p}」")
 
     total = len(questions)
