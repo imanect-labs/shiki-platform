@@ -182,6 +182,27 @@ pub(crate) fn is_folded(s: &str) -> bool {
     s.contains(FOLD_MARK)
 }
 
+/// 剪定で畳まれた `tool_result` の呼び出し ID（`tool_use_id`）を履歴の順に返す。
+///
+/// 回答ごとの文脈の控え（chat）が「どの検索結果が文脈長の都合で切られたか」を数えるのに使う。
+/// 剪定そのもの（[`ContextLimits::apply`]）の振る舞いは変えない。
+#[must_use]
+pub fn folded_tool_results(messages: &[Message]) -> Vec<&str> {
+    messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            Block::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } if is_folded(content) => Some(tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// tool_result 本文を「先頭 KEEP_HEAD_BYTES ＋省略注記」に畳む（UTF-8 境界を守る）。
 fn fold(content: &str, is_error: bool) -> String {
     let mut end = KEEP_HEAD_BYTES.min(content.len());
@@ -434,6 +455,24 @@ mod tests {
         if let Block::ToolResult { content, .. } = &msgs[1].content[0] {
             assert_eq!(content.len(), big.len());
         }
+    }
+
+    #[test]
+    fn folded_tool_results_lists_only_folded_ids() {
+        let big = "y".repeat(4000);
+        let mut msgs = vec![
+            Message {
+                role: Role::Tool,
+                content: vec![Block::tool_result("old", &big, false)],
+            },
+            Message {
+                role: Role::Tool,
+                content: vec![Block::tool_result("recent", &big, false)],
+            },
+        ];
+        assert!(folded_tool_results(&msgs).is_empty());
+        assert!(prune_history(&mut msgs, 1, 1));
+        assert_eq!(folded_tool_results(&msgs), vec!["old"]);
     }
 
     #[test]

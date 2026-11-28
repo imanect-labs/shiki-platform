@@ -487,7 +487,7 @@ impl ChatWorker {
             Vec::new()
         };
 
-        match gen_result {
+        let finalized = match gen_result {
             Ok(()) if cancelled => {
                 self.store
                     .finalize_run_with_ui(
@@ -501,7 +501,7 @@ impl ChatWorker {
                         }),
                         &ui_bindings,
                     )
-                    .await?;
+                    .await?
             }
             Ok(()) => {
                 self.store
@@ -516,11 +516,21 @@ impl ChatWorker {
                         }),
                         &ui_bindings,
                     )
-                    .await?;
+                    .await?
             }
             Err(e) => {
                 // 生成失敗→retry のため確定しない（リース失効で takeover・最終試行で force_fail）。
                 return Err(e);
+            }
+        };
+        // 確定できた回答（fencing 一致）にだけ、文脈の控えを残す。保存の失敗で回答は落とさない。
+        if finalized {
+            if let Err(e) = self
+                .store
+                .save_context_snapshot(&run, worker_sink.snapshot())
+                .await
+            {
+                tracing::warn!(run_id = %run_id, error = %e, "文脈の控えの保存に失敗");
             }
         }
         Ok(())

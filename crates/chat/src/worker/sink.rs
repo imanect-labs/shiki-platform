@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::stream_map::to_stream_kind;
 use crate::model::{ContentBlock, StreamEventKind};
-use crate::store::ChatStore;
+use crate::store::{ChatStore, SnapshotBuilder};
 
 /// durable 保存するチェックポイントの封筒（#351）。
 ///
@@ -44,6 +44,8 @@ pub(crate) struct WorkerSink {
     help: Option<(Arc<shiki_bug_report::BugReportService>, authz::AuthContext)>,
     /// この sink が追記した最新の `generation_event` seq（チェックポイント封筒の境界）。
     last_seq: i64,
+    /// 回答の文脈の控え（渡したチャンクの ID・版・順序・検索の回）。projection と同じ写像で組む。
+    snapshot: SnapshotBuilder,
 }
 
 impl WorkerSink {
@@ -65,6 +67,7 @@ impl WorkerSink {
             persist_checkpoints: false,
             help: None,
             last_seq: 0,
+            snapshot: SnapshotBuilder::default(),
         }
     }
 
@@ -86,6 +89,16 @@ impl WorkerSink {
     /// projection として確定した content を取り出す。
     pub(crate) fn content(&self) -> &[ContentBlock] {
         &self.content
+    }
+
+    /// 回答の文脈の控え（確定時に保存する）。
+    pub(crate) fn snapshot(&self) -> &SnapshotBuilder {
+        &self.snapshot
+    }
+
+    /// 剪定で畳まれたツール結果（呼び出し ID）を控えに反映する（run の最終履歴から）。
+    pub(crate) fn mark_folded<'a>(&mut self, folded_calls: impl IntoIterator<Item = &'a str>) {
+        self.snapshot.mark_folded(folded_calls);
     }
 
     /// リースを失ったか（ゾンビ化）。
@@ -152,6 +165,7 @@ impl WorkerSink {
                 content,
                 ok,
             } => {
+                self.snapshot.observe_tool_result(tool_call_id);
                 self.content.push(ContentBlock::ToolResult {
                     tool_call_id: tool_call_id.clone(),
                     content: content.clone(),
@@ -173,6 +187,7 @@ impl WorkerSink {
                 self.content.push(ContentBlock::HelpCitation(c.clone()));
             }
             StreamEventKind::Citation(c) => {
+                self.snapshot.observe_citation(c);
                 self.content.push(ContentBlock::Citation(c.clone()));
             }
             // code_interpreter の保存済み成果物（Task 4.11）。
