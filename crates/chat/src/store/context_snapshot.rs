@@ -64,7 +64,8 @@ pub struct ContextSnapshot {
 /// - 引用は直前の ToolResult の呼び出しに属する（agent-core は結果 → 引用の順に流す）。
 /// - 子エージェント（`subagent`）が伝播した引用は入れない。親のモデルには子の最終 findings
 ///   だけが渡り、チャンクそのものは渡らない（引用は表示用のイベント）。
-/// - Web の出典は社内文書ではない（ファイル ID・版が無い）ので入れない。
+/// - 検索以外のツールが出した文書の引用は入れない（回を作らない）。Web の出典は社内文書ではない
+///   （ファイル ID・版が無い）ので入れない。
 /// - 同じチャンクが別の回で再び入ったときも 1 件ずつ残す（どちらも文脈に入っていたため）。
 #[derive(Debug, Default)]
 pub(crate) struct SnapshotBuilder {
@@ -118,11 +119,15 @@ impl SnapshotBuilder {
         {
             return;
         }
+        // 検索の回に属する引用だけを残す。ツールを経ない引用（classic の事前検索）は 1 回目。
+        // 検索以外のツールが出した文書の引用は、回を作らず入れない（回の番号をずらさない）。
         let round = if let Some(i) = self.rounds.iter().position(|k| *k == self.current_call) {
             i + 1
-        } else {
-            self.rounds.push(self.current_call.clone());
+        } else if self.current_call.is_none() {
+            self.rounds.push(None);
             self.rounds.len()
+        } else {
+            return;
         };
         self.entries.push(SnapshotEntry {
             chunk_id: c.chunk_id.clone(),
@@ -377,6 +382,22 @@ mod tests {
             vec![("c1", false), ("c2", true), ("c3", true), ("c4", false)]
         );
         assert_eq!(b.truncated_count(), 2);
+    }
+
+    #[test]
+    fn citations_from_non_search_tools_do_not_shift_rounds() {
+        let mut b = SnapshotBuilder::default();
+        search(&mut b, "call-a", &[cite("c1", "f1", None)]);
+        b.observe_tool_call("call-x", "some_other_tool");
+        b.observe_tool_result("call-x");
+        b.observe_citation(&cite("cx", "fx", None));
+        search(&mut b, "call-b", &[cite("c2", "f2", None)]);
+        let got: Vec<(&str, u32)> = b
+            .entries()
+            .iter()
+            .map(|e| (e.chunk_id.as_str(), e.search_round))
+            .collect();
+        assert_eq!(got, vec![("c1", 1), ("c2", 2)]);
     }
 
     #[test]

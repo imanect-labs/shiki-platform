@@ -196,11 +196,11 @@ pub struct FoldedResult<'a> {
 ///
 /// 回答ごとの文脈の控え（chat）が「どの検索結果が文脈長の都合で切られたか」を数えるのに使う。
 /// 剪定そのもの（[`ContextLimits::apply`]）の振る舞いは変えない。文書の境界は封筒の閉じタグの
-/// 直後の ID 行（doc_search の `（file_id: …）`）で数える。切れ目で補った閉じタグ
-/// （[`crate::tools::document_envelope::close_dangling`]）の後ろには ID 行が無いので数えない。
+/// 直後の ID 行（doc_search の `（file_id: …）`）が**行末まで**残っているかで数える。切れ目で
+/// 補った閉じタグ（[`crate::tools::document_envelope::close_dangling`]）の後ろには ID 行が無く、
+/// ID 行の途中で切れた文書は行末の `）` と改行が無いので、どちらも残ったとは数えない。
 #[must_use]
 pub fn folded_tool_results(messages: &[Message]) -> Vec<FoldedResult<'_>> {
-    let intact_mark = format!("{}\n（", crate::tools::document_envelope::CLOSE);
     messages
         .iter()
         .filter(|m| m.role == Role::Tool)
@@ -212,11 +212,23 @@ pub fn folded_tool_results(messages: &[Message]) -> Vec<FoldedResult<'_>> {
                 ..
             } => content.find(FOLD_MARK).map(|at| FoldedResult {
                 tool_use_id: tool_use_id.as_str(),
-                intact_documents: content[..at].matches(intact_mark.as_str()).count(),
+                intact_documents: intact_documents(&content[..at]),
             }),
             _ => None,
         })
         .collect()
+}
+
+/// 畳んだ結果の先頭（注記より前）に丸ごと残った文書の数（閉じタグ＋行末までの ID 行）。
+fn intact_documents(head: &str) -> usize {
+    let mark = format!("{}\n（", crate::tools::document_envelope::CLOSE);
+    head.match_indices(mark.as_str())
+        .filter(|(at, _)| {
+            let line = &head[at + mark.len()..];
+            line.find('\n')
+                .is_some_and(|end| line[..end].ends_with('）'))
+        })
+        .count()
 }
 
 /// tool_result 本文を「先頭 KEEP_HEAD_BYTES ＋省略注記」に畳む（UTF-8 境界を守る）。
@@ -512,6 +524,17 @@ mod tests {
         let folded = folded_tool_results(&msgs);
         assert_eq!(folded.len(), 1);
         assert_eq!(folded[0].intact_documents, 1, "{folded:?}");
+    }
+
+    #[test]
+    fn document_cut_inside_its_id_line_is_not_intact() {
+        let doc = "[1] 関連度: 高\n<document>\n本文\n</document>\n（file_id: f, 版 1）\n";
+        assert_eq!(intact_documents(doc), 1);
+        // ID 行の途中で切れた（行末の `）` と改行が無い）。
+        let cut = &doc[..doc.find("版").unwrap_or(doc.len())];
+        assert_eq!(intact_documents(cut), 0);
+        // 閉じタグだけ補われた（ID 行が無い）。
+        assert_eq!(intact_documents("<document>\n本文\n</document>"), 0);
     }
 
     #[test]
