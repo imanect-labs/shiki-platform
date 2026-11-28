@@ -47,17 +47,23 @@ def _block_counts(blocks: list[ParsedBlock]) -> dict[str, Any]:
     }
 
 
-def block_quality(blocks: list[ParsedBlock], parser: ParserKind) -> ParseQuality:
+def block_quality(
+    blocks: list[ParsedBlock], parser: ParserKind, synthetic: set[int] | None = None
+) -> ParseQuality:
     """Docling を経由しない経路（平文・スライド）の品質。
 
     ページはブロックの `page`（スライドはスライド番号）から数える。平文はページを持たない。
+    `synthetic` は文書から取れた文字ではなく補ったブロックの番号（文字の無いスライドの
+    「スライド N」見出し）。総ページ数には数えるが、文字が取れたページ・見出し・文字化けには
+    数えない（文字が取れなかったページを品質から判別できるようにする）。
     """
-    pages = {b.page for b in blocks if b.page is not None}
+    synthetic = synthetic or set()
+    extracted = [b for i, b in enumerate(blocks) if i not in synthetic]
     return ParseQuality(
         parser=parser,
-        page_count=len(pages),
-        pages_with_text=len(pages),
-        **_block_counts(blocks),
+        page_count=len({b.page for b in blocks if b.page is not None}),
+        pages_with_text=len({b.page for b in extracted if b.page is not None}),
+        **_block_counts(extracted),
     )
 
 

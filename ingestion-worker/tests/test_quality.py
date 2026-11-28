@@ -203,6 +203,16 @@ def test_parse_slide_returns_quality(client: TestClient) -> None:
     assert SECRET_TITLE not in str(q) and SECRET_BODY not in str(q)
 
 
+def test_parse_slide_without_text_is_not_counted_as_extracted(client: TestClient) -> None:
+    """画像だけのスライドに補う「スライド N」見出しは、文字が取れたページ・見出しに数えない。"""
+    slide = {"slides": [{"html": '<img src="chart.png">'}, {"html": "<h1>二枚目</h1><p>本文</p>"}]}
+    body = _post(client, json.dumps(slide).encode(), "application/vnd.shiki.slide+json", "b.slide")
+    assert body["blocks"][0]["text"] == "スライド 1"  # ブロック列は従来どおり。
+    q = body["quality"]
+    assert (q["page_count"], q["pages_with_text"]) == (2, 1)
+    assert (q["heading_count"], q["heading_levels"]) == (1, {"2": 1})
+
+
 # --- PDF の見本（Docling 実走） --------------------------------------------------------
 
 

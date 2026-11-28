@@ -275,8 +275,12 @@ def _html_text_parts(html: str) -> list[str]:
     return extractor.parts
 
 
-def _slide_blocks(data: bytes) -> list[ParsedBlock]:
-    """`.slide`（正規化 JSON）をスライド順の見出し＋段落ブロックへ落とす。"""
+def _slide_blocks(data: bytes) -> tuple[list[ParsedBlock], set[int]]:
+    """`.slide`（正規化 JSON）をスライド順の見出し＋段落ブロックへ落とす。
+
+    2 つ目の戻り値は、文字が取れなかったスライドに補った見出し（「スライド N」）の
+    ブロック番号。品質の集計で「文字が取れたページ」「見出し」から除くために返す。
+    """
     try:
         doc = json.loads(data.decode("utf-8", errors="replace"))
     except json.JSONDecodeError as exc:
@@ -285,6 +289,7 @@ def _slide_blocks(data: bytes) -> list[ParsedBlock]:
         raise _parse_error("parse_failed", "スライド JSON はオブジェクトである必要があります")
 
     blocks: list[ParsedBlock] = []
+    synthetic: set[int] = set()
     meta = doc.get("meta") or {}
     title = meta.get("title") if isinstance(meta, dict) else None
     if isinstance(title, str) and title.strip():
@@ -298,13 +303,15 @@ def _slide_blocks(data: bytes) -> list[ParsedBlock]:
             continue
         parts = _html_text_parts(str(slide.get("html") or ""))
         heading = parts[0] if parts else f"スライド {page}"
+        if not parts:
+            synthetic.add(len(blocks))
         blocks.append(ParsedBlock(type=BlockType.HEADING, level=2, text=heading, page=page))
         for part in parts[1:]:
             blocks.append(ParsedBlock(type=BlockType.PARAGRAPH, text=part, page=page))
         notes = str(slide.get("notes") or "").strip()
         if notes:
             blocks.append(ParsedBlock(type=BlockType.PARAGRAPH, text=notes, page=page))
-    return blocks
+    return blocks, synthetic
 
 
 def _page_of(item: Any) -> int | None:
@@ -523,10 +530,10 @@ async def parse(req: ParseRequest) -> ParseResponse:
         return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
 
     if content_type == _SLIDE_TYPE:
-        blocks = _slide_blocks(data)
+        blocks, synthetic = _slide_blocks(data)
         if not blocks:
             raise _parse_error("empty_document", "抽出可能なテキストがありません")
-        quality = block_quality(blocks, ParserKind.SLIDE)
+        quality = block_quality(blocks, ParserKind.SLIDE, synthetic=synthetic)
         return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
 
     if content_type not in _DOCLING_TYPES:
