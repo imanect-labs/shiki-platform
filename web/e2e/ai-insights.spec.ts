@@ -99,7 +99,14 @@ test.describe("見つからなかった文書", () => {
   }) => {
     await loginViaKeycloak(page);
     const name = `旅費規程-${Date.now()}.txt`;
+    // 一覧を読み終えてから入れる（読み込み前だとアップロードの処理がまだ付いていない）。
+    const listed = page.waitForResponse((r) => r.url().includes("/api/nodes?") && r.ok());
     await page.goto("/drive");
+    await listed;
+    const finalized = page.waitForResponse(
+      (r) => /\/api\/files\/[^/]+\/finalize$/.test(r.url()) && r.ok(),
+      { timeout: 60_000 },
+    );
     await page
       .locator('input[type="file"]:not([webkitdirectory])')
       .first()
@@ -108,7 +115,7 @@ test.describe("見つからなかった文書", () => {
         mimeType: "text/plain",
         buffer: Buffer.from("出張の宿泊費の上限は 1 泊 1 万 2 千円です。"),
       });
-    await expect(page.getByText(name).first()).toBeVisible({ timeout: 60_000 });
+    await finalized;
 
     await page.goto("/");
     await page.getByLabel("メッセージを入力").fill("出張の宿泊費の上限は？");
@@ -143,7 +150,7 @@ test.describe("見つからなかった文書", () => {
       timeout: 30_000,
     });
     await expect(result).toContainText(name);
-    await dialog.getByRole("button", { name: "閉じる" }).click();
+    await dialog.getByText("閉じる", { exact: true }).click();
     await expect(dialog).toBeHidden();
 
     // 管理者（alice）は文書ごとの回数を見られる（質問・選んだ人は出ない）。

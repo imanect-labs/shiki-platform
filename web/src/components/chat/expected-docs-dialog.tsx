@@ -48,7 +48,16 @@ export function ExpectedDocsDialog({
   onDiagnosed?: (items: FileDiagnosis[]) => void;
 }) {
   const [picked, setPicked] = React.useState<Picked[]>([]);
-  const [pickerOpen, setPickerOpen] = React.useState(false);
+  const [pickerOpen, setPickerOpenState] = React.useState(false);
+  /// ピッカーは別のダイアログなので、開くとこちらには「外側へのフォーカス移動」が届く。state の
+  /// 反映より先に届くので、閉じる要求を退けるかは同期で読める ref で判定する。
+  const pickerActive = React.useRef(false);
+  const setPickerOpen = React.useCallback((v: boolean) => {
+    if (v) pickerActive.current = true;
+    // 閉じた直後に届くフォーカスの戻りでもこちらを閉じない。
+    else window.setTimeout(() => (pickerActive.current = false), 0);
+    setPickerOpenState(v);
+  }, []);
   const [phase, setPhase] = React.useState<Phase>({ kind: "select" });
 
   // 開くたびに選び直しから始める。
@@ -95,8 +104,21 @@ export function ExpectedDocsDialog({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={(v) => !sending && onOpenChange(v)}>
-        <DialogContent className="max-w-lg" aria-busy={sending}>
+      <Dialog
+        open={open}
+        onOpenChange={(v) => {
+          if (!v && (sending || pickerActive.current)) return;
+          onOpenChange(v);
+        }}
+      >
+        <DialogContent
+          className="max-w-lg"
+          aria-busy={sending}
+          // ドライブのピッカーは別のダイアログなので、その中の操作を「外側」とみなして閉じない。
+          onInteractOutside={(e) => {
+            if (pickerActive.current) e.preventDefault();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>出てほしかった文書を教えてください</DialogTitle>
             <DialogDescription>
