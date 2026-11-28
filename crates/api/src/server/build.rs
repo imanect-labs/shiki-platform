@@ -110,6 +110,7 @@ pub fn build_router(state: AppState) -> Router {
         .map(|o| office::build_wopi_router(o.wopi.clone()).layer(long_timeout()));
 
     let cors = cors_layer(&state.config.server.cors_allowed_origins);
+    let trust_incoming_trace = state.config.telemetry.trust_incoming_trace_context;
     let mut router = public
         .merge(session_std)
         .merge(session_long)
@@ -132,7 +133,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(middleware::from_fn(telemetry::observe))
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(make_request_span)
+                .make_span_with(make_request_span(trust_incoming_trace))
                 .on_response(record_response),
         );
 

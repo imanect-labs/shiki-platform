@@ -4,7 +4,9 @@
 //!   Tempo/Prometheus へ collector 経由）。
 //! - リクエスト span に trace_id を載せ、ログ行にも trace_id を注入して突合可能にする。
 //! - `otlp_endpoint` 未設定や collector 未起動でも**起動を妨げない**（ログのみ）。
-//! - 受信した W3C `traceparent` はリクエスト span の親として継続する（`server::http_util`）。
+//! - 受信した W3C `traceparent` / `tracestate` は既定では読まない（trace_id は常に Shiki が
+//!   発行する）。`trust_incoming_trace_context` を有効にした信頼済みの内部経路でだけ継続する。
+//! - span・ログに載せる URL 情報はルートテンプレート（`http.route`）だけ（生パス・クエリは載せない）。
 //! - サンプラは [`sampler::LocalDecisionSampler`]: 外部の親の sampled フラグには従わず、
 //!   api 側の root サンプラで決める（既定は全量）。比率は OTel 標準の環境変数
 //!   `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`（例: `traceidratio` / `0.1`）で変える。
@@ -149,7 +151,13 @@ pub async fn observe(mut req: Request, next: Next) -> Response {
     }
 
     let method = req.method().as_str().to_owned();
-    let path = req.uri().path().to_owned();
+    // 生パスは記録しない（この event は span event として Tempo にも出る）。ルートテンプレート
+    // だけを載せ、ルート不一致（404 など）は空にする。
+    let route = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_default();
     let start = Instant::now();
     let resp = next.run(req).await;
     let status = resp.status().as_u16();
@@ -169,8 +177,8 @@ pub async fn observe(mut req: Request, next: Next) -> Response {
     tracing::info!(
         trace_id = %trace_id,
         method = %method,
-        path = %path,
-        status,
+        http.route = %route,
+        status = i64::from(status),
         latency_ms,
         "request"
     );
@@ -216,6 +224,7 @@ mod tests {
             otlp_endpoint: otlp_endpoint.map(str::to_string),
             service_name: "shiki-server-test".into(),
             log_format,
+            trust_incoming_trace_context: false,
         }
     }
 

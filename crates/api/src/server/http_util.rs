@@ -43,40 +43,45 @@ pub(super) fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     )
 }
 
-/// リクエスト span（OTel の HTTP server span）。
+/// リクエスト span（OTel の HTTP server span）を作る関数を返す。
 ///
-/// - 受信した W3C `traceparent` を親として継続する（BFF などの上流とトレースをつなぐ）。
-///   OTel 無効時は global propagator が no-op なので親は付かない。
-/// - 属性は OTel semconv の HTTP server span に合わせる。`http.route` はルートの型
-///   （`/files/{id}` など）で、生の ID を含む `url.path` とは別に持つ。
-/// - **`url.query` は載せない。** WOPI の `access_token` のように資格情報がクエリで来る
-///   経路があり、span 属性はそのまま Tempo に残るため（`axum-tracing-opentelemetry` の
-///   既定 span はクエリを載せるので使わない）。
+/// - **URL 情報はルートテンプレート（`http.route`、例 `/files/{id}`）だけを載せる。** 生パス
+///   （ファイル ID などを含む）もクエリ（WOPI の `access_token` など資格情報が来うる）も、
+///   span 名・属性・イベントのどこにも載せない（span は Tempo にそのまま残るため。
+///   `axum-tracing-opentelemetry` の既定 span は `url.path`/`url.query` を載せるので使わない）。
+/// - `trust_incoming` が `false`（既定）のあいだは受信した `traceparent` / `tracestate` を読まず、
+///   trace_id は常にここで発行する（ブラウザが持ち込んだ ID を監査ログの突合に使わない。
+///   docs/design.md §4.9）。`true` は公開入口が外部ヘッダを捨てて Shiki 発行の ID を渡す
+///   信頼済みの内部経路でだけ使う。
 /// - `trace_id` は [`telemetry::observe`] が、status は [`record_response`] が後から記録する。
 ///
 /// [`telemetry::observe`]: crate::telemetry::observe
-pub(super) fn make_request_span(req: &Request) -> tracing::Span {
-    let method = req.method().as_str();
-    let route = req
-        .extensions()
-        .get::<MatchedPath>()
-        .map(MatchedPath::as_str);
-    let span = tracing::info_span!(
-        "http_request",
-        otel.name = %span_name(method, route),
-        otel.kind = "server",
-        otel.status_code = Empty,
-        http.request.method = %method,
-        http.route = route,
-        http.response.status_code = Empty,
-        url.path = %req.uri().path(),
-        // 変更前からある名前。ログ（JSON の span 欄）の検索・集計が参照しうるので残す。
-        method = %method,
-        path = %req.uri().path(),
-        trace_id = Empty,
-    );
-    span.set_parent(extract_parent(req.headers()));
-    span
+pub(super) fn make_request_span(
+    trust_incoming: bool,
+) -> impl Fn(&Request) -> tracing::Span + Clone {
+    move |req: &Request| {
+        let method = req.method().as_str();
+        let route = req
+            .extensions()
+            .get::<MatchedPath>()
+            .map(MatchedPath::as_str);
+        let span = tracing::info_span!(
+            "http_request",
+            otel.name = %span_name(method, route),
+            otel.kind = "server",
+            otel.status_code = Empty,
+            http.request.method = %method,
+            http.route = route,
+            http.response.status_code = Empty,
+            // 変更前からある名前。ログ（JSON の span 欄）の検索・集計が参照しうるので残す。
+            method = %method,
+            trace_id = Empty,
+        );
+        if trust_incoming {
+            span.set_parent(extract_parent(req.headers()));
+        }
+        span
+    }
 }
 
 /// semconv の span 名（`{method} {route}`）。ルート不一致（404 など）は method だけにする
@@ -89,7 +94,7 @@ fn span_name(method: &str, route: Option<&str>) -> String {
 }
 
 /// 受信ヘッダから親のトレース文脈を取り出す（global propagator 経由）。
-/// sampled フラグはそのまま渡し、従うかどうかはサンプラ（`telemetry::LocalDecisionSampler`）
+/// 信頼済みの内部経路（`trust_incoming`）でだけ呼ぶ。sampled フラグはそのまま渡し、従うかどうかはサンプラ（`telemetry::LocalDecisionSampler`）
 /// が決める（外部の親のフラグは無視する）。
 fn extract_parent(headers: &HeaderMap) -> opentelemetry::Context {
     opentelemetry::global::get_text_map_propagator(|p| p.extract(&HeaderExtractor(headers)))
