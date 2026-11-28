@@ -169,8 +169,10 @@ pub struct RetrievalVerdict {
 
 /// 記録と「回答本文に出た引用のチャンク ID」から取りこぼしの疑いを判定する。
 ///
-/// 検索していない回答（記録が空）は判定の対象外で None を返す。検索の記録に無いチャンク
-/// （ウェブの引用など）は社内文書の引用として数えない。
+/// 検索していない回答（記録が空）は判定の対象外で None を返す。`cited_chunk_ids` は社内文書の
+/// 引用（[`cited_chunk_ids`] がウェブの引用を除いたもの）で、記録に無いチャンク（サブエージェントや
+/// 記録器を付けていない経路の検索で得た文書）も引用として数える（`unused_hits` を誤って立てない）。
+/// 何回目の検索が引用されたか（`cited_searches`）は記録にあるチャンクだけで決まる。
 #[must_use]
 pub fn judge<S: AsRef<str>>(
     searches: &[SearchRecord],
@@ -180,26 +182,17 @@ pub fn judge<S: AsRef<str>>(
         return None;
     }
     let cited_set: HashSet<&str> = cited_chunk_ids.iter().map(AsRef::as_ref).collect();
-    let mut cited_chunks: HashSet<&str> = HashSet::new();
-    let mut cited_searches = Vec::new();
-    for (n, s) in (1u32..).zip(searches) {
-        let mut used = false;
-        for id in &s.chunk_ids {
-            if cited_set.contains(id.as_str()) {
-                cited_chunks.insert(id.as_str());
-                used = true;
-            }
-        }
-        if used {
-            cited_searches.push(n);
-        }
-    }
+    let cited_searches: Vec<u32> = (1u32..)
+        .zip(searches)
+        .filter(|(_, s)| s.chunk_ids.iter().any(|id| cited_set.contains(id.as_str())))
+        .map(|(n, _)| n)
+        .collect();
     let hit_searches: Vec<&SearchRecord> = searches.iter().filter(|s| s.hits > 0).collect();
 
     let mut reasons = Vec::new();
     if hit_searches.is_empty() {
         reasons.push(MissReason::ZeroHits);
-    } else if cited_chunks.is_empty() {
+    } else if cited_set.is_empty() {
         reasons.push(MissReason::UnusedHits);
     }
     if searches.len() >= 2 && cited_searches.first() != Some(&1) {
@@ -216,7 +209,7 @@ pub fn judge<S: AsRef<str>>(
     Some(RetrievalVerdict {
         search_count: u32::try_from(searches.len()).unwrap_or(u32::MAX),
         hits_per_search: searches.iter().map(|s| s.hits).collect(),
-        cited: u32::try_from(cited_chunks.len()).unwrap_or(u32::MAX),
+        cited: u32::try_from(cited_set.len()).unwrap_or(u32::MAX),
         cited_searches,
         suspected_miss: !reasons.is_empty(),
         reasons,
@@ -251,6 +244,8 @@ fn prose_segments(answer: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut fence: Option<&str> = None;
     for line in answer.split('\n') {
+        // CRLF の改行でも行末の \r を本文・閉じ行の判定に残さない。
+        let line = line.strip_suffix('\r').unwrap_or(line);
         let t = line.trim_start_matches([' ', '\t']);
         if let Some(open) = fence {
             let ch = open.as_bytes()[0];
@@ -271,9 +266,13 @@ fn prose_segments(answer: &str) -> Vec<&str> {
     out
 }
 
-/// 1 行をインラインコードの外側の断片に分ける（閉じていないバッククォートは本文のまま）。
+/// 1 行をインラインコードの外側の断片に分ける（CommonMark のコードスパン）。
+///
+/// n 個のバッククォートの並びで開き、次に現れる**ちょうど n 個**の並びで閉じる（中に長さの違う
+/// バッククォートの並びがあってもよい: ``a`b`` は 1 つのコード）。閉じが無い並びは本文のまま。
 fn split_inline_code<'a>(line: &'a str, out: &mut Vec<&'a str>) {
     let bytes = line.as_bytes();
+    let run_at = |i: usize| bytes[i..].iter().take_while(|b| **b == b'`').count();
     let mut prose_from = 0;
     let mut i = 0;
     while i < bytes.len() {
@@ -281,15 +280,25 @@ fn split_inline_code<'a>(line: &'a str, out: &mut Vec<&'a str>) {
             i += 1;
             continue;
         }
-        let n = bytes[i..].iter().take_while(|b| **b == b'`').count();
+        let n = run_at(i);
         let body = i + n;
-        // 中身は 1 文字以上でバッククォートを含まず、同じ数のバッククォートで閉じる。
-        let close = bytes[body..]
-            .iter()
-            .position(|b| *b == b'`')
-            .map(|p| body + p);
+        // 開きと同じ長さの並びを探す（長さの違う並びは中身として飛ばす）。
+        let mut j = body;
+        let mut close = None;
+        while j < bytes.len() {
+            if bytes[j] == b'`' {
+                let m = run_at(j);
+                if m == n {
+                    close = Some(j);
+                    break;
+                }
+                j += m;
+            } else {
+                j += 1;
+            }
+        }
         match close {
-            Some(c) if c > body && bytes[c..].starts_with(&bytes[i..body]) => {
+            Some(c) if c > body => {
                 out.push(&line[prose_from..i]);
                 i = c + n;
                 prose_from = i;

@@ -53,10 +53,22 @@ fn zero_hits_on_every_search() {
 
 #[test]
 fn hits_without_any_document_citation_are_unused() {
-    // ウェブの引用など、検索の記録に無いチャンクは社内文書の引用として数えない。
-    let v = judge(&[rec("a", 2, Some(Relevance::High))], &["web-1"]);
+    // ウェブの引用は cited_chunk_ids が除くので、社内文書の引用が 0 件として渡る。
+    let v = judge::<&str>(&[rec("a", 2, Some(Relevance::High))], &[]);
     assert_eq!(reasons(&v), vec![MissReason::UnusedHits]);
     assert_eq!(v.unwrap().cited, 0);
+    let citations = vec![cite(1, "web-1", true)];
+    assert!(cited_chunk_ids("外部 [1]", &citations).is_empty());
+}
+
+#[test]
+fn document_citation_outside_the_records_is_not_unused_hits() {
+    // 記録器を付けていない経路（サブエージェントなど）で得た社内文書の引用も引用として数える。
+    let v = judge(&[rec("a", 2, Some(Relevance::High))], &["other-doc"]).unwrap();
+    assert_eq!(v.reasons, Vec::<MissReason>::new());
+    assert_eq!(v.cited, 1);
+    // 何回目の検索が引用されたかは、記録にあるチャンクだけで決まる。
+    assert!(v.cited_searches.is_empty());
 }
 
 #[test]
@@ -271,4 +283,32 @@ fn code_fences_and_inline_code_follow_the_display_rules() {
         cited_chunk_ids("``x[1]`` と `` ` `` の後 [2]", &citations),
         vec!["c2"]
     );
+}
+
+#[test]
+fn crlf_fences_close_and_later_citations_count() {
+    let citations = vec![cite(1, "c1", false), cite(2, "c2", false)];
+    let answer = "```rust\r\nlet x = v[1];\r\n```\r\n根拠 [2]。\r\n";
+    assert_eq!(cited_chunk_ids(answer, &citations), vec!["c2"]);
+    assert_eq!(
+        cited_chunk_ids("~~~\r\n[1]\r\n~~~  \r\n[1]", &citations),
+        vec!["c1"]
+    );
+}
+
+#[test]
+fn code_spans_may_contain_backtick_runs_of_other_lengths() {
+    let citations = vec![cite(1, "c1", false), cite(2, "c2", false)];
+    // ``a`b[1]`` は 1 つのコード（中の単独の ` で閉じない）。
+    assert_eq!(
+        cited_chunk_ids("``a`b[1]`` の後 [2]", &citations),
+        vec!["c2"]
+    );
+    // `a``b[1]` も 1 つのコード（中の `` で閉じない）。
+    assert_eq!(
+        cited_chunk_ids("`a``b[1]` の後 [2]", &citations),
+        vec!["c2"]
+    );
+    // 同じ長さの閉じが無い並びは本文のまま。
+    assert_eq!(cited_chunk_ids("``a`b [1]", &citations), vec!["c1"]);
 }
