@@ -27,6 +27,7 @@ from docling_core.types.doc import (
     TableData,
 )
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from ingestion_worker import parse as parse_mod
 from ingestion_worker.quality import (
@@ -35,7 +36,7 @@ from ingestion_worker.quality import (
     docling_quality,
     replacement_char_ratio,
 )
-from ingestion_worker.schemas import ParsedBlock, ParseFallback, ParserKind
+from ingestion_worker.schemas import ParsedBlock, ParseFallback, ParseResponse, ParserKind
 
 # --- 偽の Docling 文書 ---------------------------------------------------------------
 
@@ -96,7 +97,7 @@ def test_docling_quality_counts_pages_tables_headings_and_ocr() -> None:
     doc = _fake_document()
     blocks = parse_mod._docling_blocks(doc)
     # 4 ページ中 2 ページで OCR したセルがある（NaN は OCR していないページ）。
-    result = _fake_result("success", {0: 0.9, 1: math.nan, 2: 0.7, 3: math.nan})
+    result = _fake_result("success", {1: 0.9, 2: math.nan, 3: 0.7, 4: math.nan})
 
     q = docling_quality(doc, result, blocks)
 
@@ -134,7 +135,7 @@ def test_docling_quality_without_ocr_or_pages() -> None:
 def test_quality_json_has_no_document_text() -> None:
     doc = _fake_document()
     blocks = parse_mod._docling_blocks(doc)
-    q = docling_quality(doc, _fake_result("success", {0: 0.9}), blocks)
+    q = docling_quality(doc, _fake_result("success", {1: 0.9}), blocks)
 
     dumped = q.model_dump_json()
 
@@ -143,6 +144,27 @@ def test_quality_json_has_no_document_text() -> None:
     # 値は数とラベルだけ（文字列の値は parser と fallback のラベルのみ）。
     strings = {v for v in q.model_dump(mode="json").values() if isinstance(v, str)}
     assert strings == {"docling", "none"}
+
+
+def test_ocr_scores_ignore_pages_outside_page_list_and_non_finite_values() -> None:
+    """ページ一覧に無いページの OCR スコアと、有限でない値（NaN・無限大）は集計に使わない。"""
+    doc = DoclingDocument(name="ocr")
+    for page in (1, 2):
+        doc.add_page(page_no=page, size=Size(width=595, height=842))
+    doc.add_text(DocItemLabel.TEXT, "本文", prov=_prov(1))
+    scores = {1: 0.6, 2: math.inf, 7: 0.2, 8: 0.4}
+    q = docling_quality(doc, _fake_result("success", scores), parse_mod._docling_blocks(doc))
+
+    assert q.ocr_page_ratio == pytest.approx(0.5)
+    assert q.ocr_confidence == pytest.approx(0.6)
+    assert "Infinity" not in q.model_dump_json()
+
+
+def test_parse_response_requires_quality() -> None:
+    with pytest.raises(ValidationError):
+        ParseResponse(blocks=[])
+    with pytest.raises(ValidationError):
+        ParseResponse(blocks=[], quality=None)
 
 
 def test_replacement_char_ratio_counts_fffd_and_controls_only() -> None:

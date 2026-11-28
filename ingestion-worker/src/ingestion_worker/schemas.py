@@ -127,8 +127,8 @@ class ParseResponse(BaseModel):
     blocks: list[ParsedBlock]
     # OCR を実行したか（スキャン PDF の可視化・デバッグ用）。後方互換のため残す。
     used_ocr: bool = False
-    # 解析の出来（本文を含まない数値だけ）。/parse は常に埋める。
-    quality: ParseQuality | None = None
+    # 解析の出来（本文を含まない数値だけ）。必須（省略・null を許さない）。
+    quality: ParseQuality
 
 
 class EmbedInputType(StrEnum):

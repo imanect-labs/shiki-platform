@@ -519,22 +519,32 @@ def _docling_blocks(document: Any) -> list[ParsedBlock]:
     return blocks
 
 
+def _plain_text_response(data: bytes) -> ParseResponse:
+    blocks = _plain_text_blocks(data)
+    quality = block_quality(blocks, ParserKind.PLAIN_TEXT)
+    return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
+
+
+def _slide_response(data: bytes) -> ParseResponse:
+    blocks, synthetic = _slide_blocks(data)
+    if not blocks:
+        raise _parse_error("empty_document", "抽出可能なテキストがありません")
+    quality = block_quality(blocks, ParserKind.SLIDE, synthetic=synthetic)
+    return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
+
+
 @router.post("/parse")
 async def parse(req: ParseRequest) -> ParseResponse:
     content_type = req.content_type.split(";")[0].strip().lower()
     data = await _load(req)
 
+    # 平文・スライドのブロック化と品質の集計も入力の大きさに比例する同期処理なので、
+    # スレッドで行いイベントループ（他のリクエスト・/healthz）を止めない。
     if content_type in _PLAIN_TEXT_TYPES:
-        blocks = _plain_text_blocks(data)
-        quality = block_quality(blocks, ParserKind.PLAIN_TEXT)
-        return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
+        return await asyncio.to_thread(_plain_text_response, data)
 
     if content_type == _SLIDE_TYPE:
-        blocks, synthetic = _slide_blocks(data)
-        if not blocks:
-            raise _parse_error("empty_document", "抽出可能なテキストがありません")
-        quality = block_quality(blocks, ParserKind.SLIDE, synthetic=synthetic)
-        return ParseResponse(blocks=blocks, used_ocr=False, quality=quality)
+        return await asyncio.to_thread(_slide_response, data)
 
     if content_type not in _DOCLING_TYPES:
         raise _parse_error("unsupported_content_type", content_type)

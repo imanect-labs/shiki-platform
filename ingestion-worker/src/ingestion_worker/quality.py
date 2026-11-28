@@ -90,14 +90,20 @@ def _pages_with_text(document: Any) -> int:
     return len(pages & {int(no) for no in getattr(document, "pages", None) or {}})
 
 
-def _ocr_scores(result: Any) -> list[float]:
-    """OCR したセルがあるページの OCR 信頼度（Docling はセルが無いページを NaN にする）。"""
+def _ocr_scores(result: Any, page_nos: set[int]) -> list[float]:
+    """OCR したセルがあるページの OCR 信頼度（Docling はセルが無いページを NaN にする）。
+
+    ページ一覧（`page_nos`、Docling の文書と同じ 1 始まり）にあるページだけを使い、
+    有限でない値（NaN・無限大）は捨てる（割合が 1 を超えず、JSON にできない値を出さない）。
+    """
     confidence = getattr(result, "confidence", None)
     pages = getattr(confidence, "pages", None) or {}
     scores = []
-    for page in pages.values():
-        score = getattr(page, "ocr_score", math.nan)
-        if score is not None and not math.isnan(float(score)):
+    for page_no, page in pages.items():
+        score = getattr(page, "ocr_score", None)
+        if int(page_no) not in page_nos or score is None:
+            continue
+        if math.isfinite(float(score)):
             scores.append(float(score))
     return scores
 
@@ -112,15 +118,16 @@ def _fallback(result: Any) -> ParseFallback:
 
 def docling_quality(document: Any, result: Any, blocks: list[ParsedBlock]) -> ParseQuality:
     """Docling の変換結果の品質。`result` は `ConversionResult`（status・confidence を読む）。"""
-    page_count = len(getattr(document, "pages", None) or {})
+    page_nos = {int(no) for no in getattr(document, "pages", None) or {}}
+    page_count = len(page_nos)
     tables = list(getattr(document, "tables", None) or [])
-    ocr = _ocr_scores(result)
+    ocr = _ocr_scores(result, page_nos)
     return ParseQuality(
         parser=ParserKind.DOCLING,
         fallback=_fallback(result),
         page_count=page_count,
         pages_with_text=_pages_with_text(document),
-        ocr_page_ratio=min(1.0, len(ocr) / page_count) if page_count else 0.0,
+        ocr_page_ratio=len(ocr) / page_count if page_count else 0.0,
         ocr_confidence=sum(ocr) / len(ocr) if ocr else None,
         table_count=len(tables),
         table_cell_count=sum(len(_cells(t)) for t in tables),
