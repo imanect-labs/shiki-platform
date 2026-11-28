@@ -115,7 +115,46 @@ test.describe("見つからなかった文書", () => {
         mimeType: "text/plain",
         buffer: Buffer.from("出張の宿泊費の上限は 1 泊 1 万 2 千円です。"),
       });
-    await finalized;
+    const fileId = ((await (await finalized).json()) as { id: string }).id;
+
+    // CI の E2E は検索（RAG）を無効にして動かすので、サーバは「選べない」と返す（検索が無いと
+    // 調べられないため）。そのときだけ、検索に依存する応答（選べるか・調べた結果・集計）を
+    // 差し替えて画面の流れを確かめる。サーバ側の判定・保存・拒否は Rust の結合テスト
+    // （chat_http・search_diagnose_it・insights_it）が実 DB で確かめている。
+    let stubbed = false;
+    await page.route(/\/api\/threads\/[^/]+\/feedback$/, async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as { expected_docs_enabled: boolean };
+      if (!body.expected_docs_enabled) stubbed = true;
+      await route.fulfill({ response: res, json: { ...body, expected_docs_enabled: true } });
+    });
+    await page.route(/\/feedback\/expected$/, async (route) => {
+      if (!stubbed) return route.continue();
+      await route.fulfill({
+        json: {
+          items: [
+            {
+              file_id: fileId,
+              stage: "indexing",
+              dense_rank: null,
+              keyword_rank: null,
+              rerank_rank: null,
+              score: null,
+            },
+          ],
+        },
+      });
+    });
+    await page.route(/\/api\/org-admin\/insights\/missed-documents/, async (route) => {
+      if (!stubbed) return route.continue();
+      await route.fulfill({
+        json: {
+          items: [{ file_id: fileId, name, count: 1, stages: [{ stage: "indexing", count: 1 }] }],
+          hidden: [],
+          total: 1,
+        },
+      });
+    });
 
     await page.goto("/");
     await page.getByLabel("メッセージを入力").fill("出張の宿泊費の上限は？");
