@@ -13,6 +13,7 @@ mod autonomous;
 mod branches;
 mod custom_instructions;
 mod feedback;
+mod feedback_expected;
 mod message_view;
 mod pending_approvals;
 mod post;

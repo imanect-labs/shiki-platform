@@ -27,12 +27,14 @@ pub const FEEDBACK_CATEGORIES: &[&str] = &[
 ];
 
 /// 回答への評価（自分の分）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MessageFeedback {
     pub message_id: Uuid,
     /// 1 = 👍、-1 = 👎。
     pub rating: i16,
     pub category: Option<String>,
+    /// 👎「見つからなかった」で選んだ期待した文書と診断の結果（無ければ空）。
+    pub expected: Vec<rag::FileDiagnosis>,
 }
 
 impl ChatStore {
@@ -104,6 +106,19 @@ impl ChatStore {
         .execute(&self.db)
         .await
         .map_err(map_db)?;
+        // 理由が「見つからなかった」でなくなったら、期待した文書の記録も消す（評価に従属させる）。
+        if category != Some("not_found") {
+            sqlx::query(
+                "DELETE FROM message_feedback_expected \
+                 WHERE tenant_id = $1 AND message_id = $2 AND user_id = $3",
+            )
+            .bind(ctx.tenant_id())
+            .bind(message_id)
+            .bind(&ctx.principal().id)
+            .execute(&self.db)
+            .await
+            .map_err(map_db)?;
+        }
         Ok(())
     }
 
@@ -162,12 +177,21 @@ impl ChatStore {
         .fetch_all(&self.db)
         .await
         .map_err(map_db)?;
+        let expected = self.my_expected(ctx, thread_id).await?;
         Ok(rows
             .into_iter()
-            .map(|(message_id, rating, category)| MessageFeedback {
-                message_id,
-                rating,
-                category,
+            .map(|(message_id, rating, category)| {
+                let mine = expected
+                    .iter()
+                    .filter(|(m, _)| *m == message_id)
+                    .map(|(_, d)| d.clone())
+                    .collect();
+                MessageFeedback {
+                    message_id,
+                    rating,
+                    category,
+                    expected: mine,
+                }
             })
             .collect())
     }

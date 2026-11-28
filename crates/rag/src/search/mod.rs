@@ -32,11 +32,13 @@ use crate::search_types::{SearchDebug, SearchMode, SearchResult, SearchScope, St
 use crate::vector_store::{PreFilter, ScoredChunk, VectorSearch, VectorStore};
 
 mod blocks;
+mod diagnose;
 mod hydrate;
 mod narrow;
 mod read;
 
 pub use blocks::MAX_BLOCKS_PER_PAGE;
+pub use diagnose::{DiagnoseOutcome, FileDiagnosis, MissStage, MAX_DIAGNOSE_FILES};
 pub use read::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };

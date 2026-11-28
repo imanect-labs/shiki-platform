@@ -92,3 +92,110 @@ test.describe("回答の評価", () => {
     );
   });
 });
+
+test.describe("見つからなかった文書", () => {
+  test("「見つからない」で出てほしかった文書を選ぶと、見落とした段階が出て、管理画面で数えられる", async ({
+    page,
+  }) => {
+    await loginViaKeycloak(page);
+    const name = `旅費規程-${Date.now()}.txt`;
+    await page.goto("/drive");
+    await page
+      .locator('input[type="file"]:not([webkitdirectory])')
+      .first()
+      .setInputFiles({
+        name,
+        mimeType: "text/plain",
+        buffer: Buffer.from("出張の宿泊費の上限は 1 泊 1 万 2 千円です。"),
+      });
+    await expect(page.getByText(name).first()).toBeVisible({ timeout: 60_000 });
+
+    await page.goto("/");
+    await page.getByLabel("メッセージを入力").fill("出張の宿泊費の上限は？");
+    await page.getByRole("button", { name: "送信" }).click();
+    await page.waitForURL(/\/c\//);
+    const down = page.getByRole("button", { name: "役に立たなかった" }).last();
+    await expect(down).toBeVisible({ timeout: 30_000 });
+    await down.click();
+    await page
+      .getByRole("button", { name: "社内の情報が見つからない" })
+      .click();
+    await page
+      .getByRole("button", { name: /出てほしかった文書を選ぶ/ })
+      .click();
+
+    const dialog = page.getByRole("dialog", {
+      name: "出てほしかった文書を教えてください",
+    });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "調べる" })).toBeDisabled();
+    await dialog.getByRole("button", { name: "ドライブから選ぶ" }).click();
+    const picker = page.getByRole("dialog", {
+      name: "出てほしかった文書を選ぶ",
+    });
+    await picker.getByRole("button", { name }).click();
+    await expect(
+      dialog.getByRole("list", { name: "選んだ文書" }),
+    ).toContainText(name);
+    await dialog.getByRole("button", { name: "調べる" }).click();
+    const result = dialog.getByRole("status");
+    await expect(result).toContainText("ありがとうございます", {
+      timeout: 30_000,
+    });
+    await expect(result).toContainText(name);
+    await dialog.getByRole("button", { name: "閉じる" }).click();
+    await expect(dialog).toBeHidden();
+
+    // 管理者（alice）は文書ごとの回数を見られる（質問・選んだ人は出ない）。
+    await page.goto("/admin/ai/insights/missed-documents");
+    await expect(
+      page.getByRole("heading", { name: "見つからなかった文書" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("row", { name: new RegExp(name) }),
+    ).toBeVisible();
+  });
+
+  test("組織の設定でオフにすると、出てほしかった文書を選べない", async ({
+    page,
+  }) => {
+    await loginViaKeycloak(page);
+    await page.goto("/admin/ai/insights/settings");
+    const toggle = page.getByRole("switch", {
+      name: "見つからなかった文書を教えてもらう",
+    });
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await page.getByRole("button", { name: "変更を保存" }).click();
+    await expect(
+      page.getByText("分析の設定を保存しました", { exact: true }),
+    ).toBeVisible();
+    try {
+      await page.goto("/");
+      await page.getByLabel("メッセージを入力").fill("設定オフの確認");
+      await page.getByRole("button", { name: "送信" }).click();
+      await page.waitForURL(/\/c\//);
+      const down = page
+        .getByRole("button", { name: "役に立たなかった" })
+        .last();
+      await expect(down).toBeVisible({ timeout: 30_000 });
+      await down.click();
+      await page
+        .getByRole("button", { name: "社内の情報が見つからない" })
+        .click();
+      await expect(
+        page.getByRole("button", { name: /出てほしかった文書を選ぶ/ }),
+      ).toHaveCount(0);
+    } finally {
+      // 後片付け（再実行でも同じ前提にする）。
+      await page.goto("/admin/ai/insights/settings");
+      await page
+        .getByRole("switch", { name: "見つからなかった文書を教えてもらう" })
+        .click();
+      await page.getByRole("button", { name: "変更を保存" }).click();
+      await expect(
+        page.getByText("分析の設定を保存しました", { exact: true }),
+      ).toBeVisible();
+    }
+  });
+});
