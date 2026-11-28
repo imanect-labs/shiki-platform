@@ -9,6 +9,7 @@
 //!
 //! 日本語は語の間に空白を置かないため、空白を「1 個に畳む」ではなく「取り除く」で比べる。
 
+use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
 /// 照合の結果。
@@ -42,30 +43,33 @@ pub enum PassageMatch {
 /// 一節を丸ごと含むチャンクがあれば [`PassageMatch::Found`]、隣り合う 2 チャンクの境界で
 /// 割れていれば [`PassageMatch::Split`]、どちらでもなければ [`PassageMatch::Missing`]。
 ///
-/// チャンクは 1 つずつ読み、保持するのは直前のチャンクの末尾（一節の長さ未満）だけ。
-/// 1 チャンクあたりの計算量は O(チャンク長 + 一節の長さ)。
+/// 一節側の前処理（KMP の失敗関数）は 1 回だけ作り、チャンクは 1 つずつ読む。
+/// 1 チャンクあたりの計算量は O(チャンク長)（一節の長さに依らない）で、
+/// チャンクをまたいで保持するのは直前のチャンクの照合状態（整数 1 つ）だけ。
 pub fn passage_found_in<'a>(passage: &str, chunks: impl Iterator<Item = &'a str>) -> PassageMatch {
     let needle = normalize(passage);
     if needle.is_empty() {
         return PassageMatch::Missing;
     }
+    let forward = Kmp::new(needle.clone());
+    let backward = Kmp::new(needle.iter().rev().copied().collect());
+    let n = needle.len();
     let mut first_split = None;
-    // 直前のチャンクの末尾 `needle.len() - 1` 文字（境界割れの前半はここに収まる）。
-    let mut prev_tail: Option<Vec<char>> = None;
+    // 直前のチャンクの末尾が一節の前半 needle[..k] で終わる最長の k（0 なら無し）。
+    let mut prev_k = 0usize;
     for (index, chunk) in chunks.enumerate() {
         let chunk = normalize(chunk);
-        if contains(&chunk, &needle) {
+        let Scan {
+            found,
+            suffix_prefix,
+        } = forward.scan(&chunk);
+        if found {
             return PassageMatch::Found { chunk_index: index };
         }
-        if first_split.is_none()
-            && prev_tail
-                .as_deref()
-                .is_some_and(|head| straddles(head, &chunk, &needle))
-        {
+        if first_split.is_none() && prev_k > 0 && starts_with_rest(&backward, &chunk, n, prev_k) {
             first_split = Some(index - 1);
         }
-        let keep = chunk.len().saturating_sub(needle.len() - 1);
-        prev_tail = Some(chunk[keep..].to_vec());
+        prev_k = suffix_prefix;
     }
     first_split.map_or(PassageMatch::Missing, |first_half_in| PassageMatch::Split {
         first_half_in,
@@ -77,72 +81,119 @@ pub fn passage_found_in<'a>(passage: &str, chunks: impl Iterator<Item = &'a str>
 ///
 /// NFKC と同じ互換等価で比べるが、合成はしない。合成すると、チャンク境界で
 /// 「カ」と結合濁点が別のチャンクに分かれたときに一節の「ガ」と文字単位で揃わなくなるため。
+/// 分解したことで「カ」が「ガ」（= カ＋結合濁点）の前半に当たらないよう、一致の直後に
+/// 結合文字が続く場合は一致とみなさない（[`continues_previous`]）。
 fn normalize(s: &str) -> Vec<char> {
     s.nfkd().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// `text` の各位置 i について、`text[i..]` と `pattern` の最長共通接頭辞の長さ。
+/// 直前の文字と合わせて 1 文字になる文字か（結合文字、ハングルの中声・終声字母）。
 ///
-/// Z アルゴリズムで O(|pattern| + |text|)。同じ文字が続く入力でも 2 乗にならない。
-fn common_prefix_lengths(pattern: &[char], text: &[char]) -> Vec<usize> {
-    // pattern + 区切り（どの文字とも一致しない None）+ text の Z 配列。
-    let s: Vec<Option<char>> = pattern
-        .iter()
-        .copied()
-        .map(Some)
-        .chain(std::iter::once(None))
-        .chain(text.iter().copied().map(Some))
-        .collect();
-    let mut z = vec![0usize; s.len()];
-    let (mut left, mut right) = (0usize, 0usize);
-    for i in 1..s.len() {
-        let mut len = if i < right {
-            z[i - left].min(right - i)
-        } else {
-            0
-        };
-        while i + len < s.len() && s[len].is_some() && s[len] == s[i + len] {
-            len += 1;
+/// 一致の直後がこれだと、一致は文字の途中で切れている（例: 一節「カ」とチャンク「ガ」）。
+fn continues_previous(c: char) -> bool {
+    is_combining_mark(c) || ('\u{1160}'..='\u{11FF}').contains(&c)
+}
+
+/// 一節（または逆順の一節）の KMP 照合器。失敗関数は一節ごとに 1 回だけ作る。
+struct Kmp {
+    pattern: Vec<char>,
+    /// `fail[i]` = `pattern[..=i]` の真の接頭辞かつ接尾辞である最長の長さ。
+    fail: Vec<usize>,
+}
+
+/// 1 チャンクを走査した結果。
+struct Scan {
+    /// 文字の途中で切れていない完全一致があったか。
+    found: bool,
+    /// チャンクの末尾が `pattern[..k]` で終わる最長の k（k < 一節の長さ）。
+    suffix_prefix: usize,
+}
+
+impl Kmp {
+    fn new(pattern: Vec<char>) -> Self {
+        let mut fail = vec![0usize; pattern.len()];
+        let mut k = 0;
+        for i in 1..pattern.len() {
+            while k > 0 && pattern[i] != pattern[k] {
+                k = fail[k - 1];
+            }
+            if pattern[i] == pattern[k] {
+                k += 1;
+            }
+            fail[i] = k;
         }
-        z[i] = len;
-        if i + len > right {
-            (left, right) = (i, i + len);
+        Kmp { pattern, fail }
+    }
+
+    /// `text` を走査する。完全一致は直後の文字が [`continues_previous`] でないときだけ数える。
+    fn scan(&self, text: &[char]) -> Scan {
+        let n = self.pattern.len();
+        let mut k = 0;
+        for (i, &c) in text.iter().enumerate() {
+            while k > 0 && c != self.pattern[k] {
+                k = self.fail[k - 1];
+            }
+            if c == self.pattern[k] {
+                k += 1;
+            }
+            if k == n {
+                if !text
+                    .get(i + 1)
+                    .is_some_and(|&next| continues_previous(next))
+                {
+                    return Scan {
+                        found: true,
+                        suffix_prefix: 0,
+                    };
+                }
+                k = self.fail[k - 1];
+            }
+        }
+        Scan {
+            found: false,
+            suffix_prefix: k,
         }
     }
-    z.split_off(pattern.len() + 1)
+
+    /// `text` の末尾が `pattern` の接頭辞で終わる最長の長さ（完全一致も含めて n まで）。
+    fn scan_suffix(&self, text: &[char]) -> usize {
+        let n = self.pattern.len();
+        let mut k = 0;
+        for &c in text {
+            if k == n {
+                k = self.fail[k - 1];
+            }
+            while k > 0 && c != self.pattern[k] {
+                k = self.fail[k - 1];
+            }
+            if c == self.pattern[k] {
+                k += 1;
+            }
+        }
+        k
+    }
 }
 
-fn contains(haystack: &[char], needle: &[char]) -> bool {
-    common_prefix_lengths(needle, haystack).contains(&needle.len())
-}
-
-/// `head` の末尾が `needle` の前半 `needle[..k]`（k≥1）で終わり、`tail` の先頭が
-/// その続き `needle[j..]`（1≤j≤k。チャンク間の重なりを許す）で始まるか。
+/// `tail` の先頭が一節の続き `needle[j..]`（1≤j≤`k`。チャンク間の重なりを許す）で始まり、
+/// その直後が文字の途中でないか。`backward` は逆順の一節の照合器。
 ///
-/// 条件を満たす (k, j) があるのは「最長の k」≥「最短の j」のときに限る。
-/// 呼び出し前に「どちらのチャンクも一節を丸ごとは含まない」ことを確かめている前提。
-fn straddles(head: &[char], tail: &[char], needle: &[char]) -> bool {
-    let n = needle.len();
-    // head の位置 i から末尾までが needle の接頭辞になっていれば k = head.len() - i。
-    let longest_k = common_prefix_lengths(needle, head)
-        .iter()
-        .enumerate()
-        .filter(|&(i, &len)| len == head.len() - i)
-        .map(|(i, _)| head.len() - i)
-        .filter(|&k| k < n)
-        .max();
-    let Some(longest_k) = longest_k else {
-        return false;
-    };
-    // needle[j..] が tail の先頭と一致する最短の j（j≥1）。
-    let tail_head = &tail[..tail.len().min(n)];
-    let shortest_j = common_prefix_lengths(tail_head, needle)
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|&(j, &len)| len == n - j)
-        .map(|(j, _)| j);
-    shortest_j.is_some_and(|j| j <= longest_k)
+/// 「一節の接尾辞＝`tail` の接頭辞」は、逆順にすると「逆順の一節の接頭辞＝逆順の `tail` の
+/// 接尾辞」なので、逆順の `tail` を 1 回走査すれば最長のものが分かる。短いものは失敗関数で辿る。
+fn starts_with_rest(backward: &Kmp, tail: &[char], n: usize, k: usize) -> bool {
+    let reversed: Vec<char> = tail.iter().rev().copied().collect();
+    // 逆順 tail の末尾が逆順一節の何文字目まで一致しているか（= 一節の接尾辞の長さ L）。
+    let mut len = backward.scan_suffix(&reversed);
+    while len > 0 {
+        let j = n - len;
+        if j > k {
+            return false;
+        }
+        if j >= 1 && !tail.get(len).is_some_and(|&next| continues_previous(next)) {
+            return true;
+        }
+        len = backward.fail[len - 1];
+    }
+    false
 }
 
 #[cfg(test)]
@@ -278,6 +329,53 @@ mod tests {
             check("ガス", &["ｶﾞｽ"]),
             PassageMatch::Found { chunk_index: 0 }
         );
+    }
+
+    #[test]
+    fn match_must_not_end_inside_a_composed_character() {
+        // 分解後の部分一致で「カ」が「ガ」（カ＋結合濁点）に当たらない。
+        assert_eq!(check("カ", &["ガ"]), PassageMatch::Missing);
+        assert_eq!(check("カス", &["ガス"]), PassageMatch::Missing);
+        assert_eq!(
+            check("ア カ", &["アガ", "アカ"]),
+            PassageMatch::Found { chunk_index: 1 }
+        );
+        // ハングルも字母に分解されるため、「가」が「각」の前半に当たらない。
+        assert_eq!(check("가", &["각"]), PassageMatch::Missing);
+        assert_eq!(
+            check("가", &["각", "가방"]),
+            PassageMatch::Found { chunk_index: 1 }
+        );
+        // 境界割れでも、続きの直後が結合文字なら割れとみなさない。
+        assert_eq!(check("前カ", &["前", "ガ"]), PassageMatch::Missing);
+        // 続きのチャンクの途中にある一致が結合文字で潰れていても、先頭の続きは見る。
+        assert_eq!(
+            check("前カ", &["前", "カ前ガ"]),
+            PassageMatch::Split {
+                first_half_in: 0,
+                second_half_in: 1
+            }
+        );
+        assert_eq!(
+            check("前カ", &["前", "カ後"]),
+            PassageMatch::Split {
+                first_half_in: 0,
+                second_half_in: 1
+            }
+        );
+    }
+
+    #[test]
+    fn many_short_chunks_with_long_passage_is_fast() {
+        // 一節の前処理は 1 回だけで、チャンクごとの処理はチャンク長に比例する。
+        let passage = "あい".repeat(20_000);
+        let chunks: Vec<String> = (0..100_000).map(|i| format!("う{i}")).collect();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            passage_found_in(&passage, chunks.iter().map(String::as_str)),
+            PassageMatch::Missing
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
