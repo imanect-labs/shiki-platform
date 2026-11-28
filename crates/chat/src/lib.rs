@@ -46,6 +46,7 @@ pub mod office_engine_tool;
 pub mod office_live_tool;
 pub mod office_tool;
 pub mod preferences;
+pub mod regenerate;
 pub mod selection;
 pub(crate) mod skill;
 pub mod skill_catalog;

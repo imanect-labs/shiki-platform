@@ -32,7 +32,7 @@ pub mod web_translate;
 
 pub use browser::BrowserTool;
 pub use code_interpreter::CodeInterpreterTool;
-pub use doc_search::{run_doc_search, DocSearchResult, DocSearchTool};
+pub use doc_search::{doc_context, run_doc_search, DocSearchResult, DocSearchTool};
 pub use fs::{FsListTool, FsReadTool, GrepTool};
 pub use fs_append::FsAppendTool;
 pub use fs_write::{FsDeleteTool, FsEditTool, FsWriteTool};

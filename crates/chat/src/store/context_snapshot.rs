@@ -257,6 +257,49 @@ impl ChatStore {
     }
 }
 
+impl ChatStore {
+    /// 回答（assistant メッセージ）が答えた質問の本文（同じ文脈での再生成が使う）。
+    ///
+    /// 回答の親の user メッセージ。親を持たない古い行は、同じスレッドでその回答より前の最後の
+    /// user メッセージ。**認可はしない**（[`Self::context_snapshot`] で持ち主本人を確かめた後に
+    /// 呼ぶ）が、SQL でも tenant_id ＋ org ＋持ち主本人に絞る。本文のテキストだけを返す。
+    pub async fn answer_question(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        message_id: Uuid,
+    ) -> Result<Option<String>, ChatError> {
+        let row: Option<Json<Vec<crate::model::ContentBlock>>> = sqlx::query_scalar(
+            "SELECT u.content FROM message a \
+             JOIN thread t ON t.id = a.thread_id AND t.tenant_id = a.tenant_id \
+             JOIN message u ON u.thread_id = a.thread_id AND u.tenant_id = a.tenant_id \
+               AND u.role = 'user' \
+               AND (u.id = a.parent_id OR (a.parent_id IS NULL AND u.created_at <= a.created_at)) \
+             WHERE a.id = $1 AND a.thread_id = $2 AND a.tenant_id = $3 AND a.org = $4 \
+               AND a.role = 'assistant' AND t.owner = $5 AND t.deleted_at IS NULL \
+             ORDER BY (u.id = a.parent_id) DESC, u.created_at DESC, u.id DESC LIMIT 1",
+        )
+        .bind(message_id)
+        .bind(thread_id)
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(&ctx.principal().id)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(map_db)?;
+        Ok(row.map(|Json(blocks)| {
+            blocks
+                .iter()
+                .filter_map(|b| match b {
+                    crate::model::ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
