@@ -13,8 +13,9 @@ CREATE TABLE rag_search_log (
     org         text        NOT NULL,
     id          uuid        NOT NULL,
     principal   text        NOT NULL,
-    -- 要求ごとの相関 ID（サーバが振る）。自由文を入れさせないよう、英数字と _ . : - だけ・128 字まで。
-    trace_id    text        CHECK (trace_id ~ '^[0-9A-Za-z_.:-]{1,128}$'),
+    -- 要求ごとの相関 ID（サーバが振る OTel のトレース ID・ワークフローの実行 ID）。外から渡った値
+    -- （検索語・トークン等）を入れさせないよう、32 桁の小文字 16 進だけ。
+    trace_id    text        CHECK (trace_id ~ '^[0-9a-f]{32}$'),
     -- チャットの回答のための検索なら、会話と回答（AuditTrail・#829）。
     thread_id   uuid,
     message_id  uuid,

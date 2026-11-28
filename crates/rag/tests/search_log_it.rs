@@ -163,7 +163,7 @@ async fn seed(env: &Env, name: &str, weight: f32) -> Uuid {
 }
 
 fn trace() -> String {
-    format!("trace-{}", Uuid::new_v4().simple())
+    Uuid::new_v4().simple().to_string()
 }
 
 /// 記録は別タスクで書かれるので、現れるまで待つ。
@@ -486,6 +486,9 @@ async fn other_tenant_and_other_org_cannot_read_rows() {
         .await
         .unwrap()
         .is_empty());
+    // 同じ org の別の利用者にも、他人の記録は返さない。
+    let bob = test_ctx(env.ctx.tenant_id(), "bob");
+    assert!(log.by_trace(&bob, &trace_id).await.unwrap().is_empty());
 
     // RLS: 他テナントの文脈では、条件に tenant_id を書かなくても行が見えない（superuser は RLS を
     // 迂回するので、実行時のロール shiki_runtime に切り替えて確かめる）。

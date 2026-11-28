@@ -10,12 +10,12 @@
 //!   さらに `tenant_id` ＋ `org` で絞る。
 //! - 保持期間は監査ログと同じ `tenant.audit_retention_days`（既定 365 日）。
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use authz::{AuthContext, TenantId};
 use sqlx::PgPool;
-use tokio::sync::Semaphore;
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::audit_trail::AuditTrail;
@@ -165,16 +165,17 @@ impl SearchLogEntry {
     }
 }
 
-/// trace_id として残してよい形か（英数字と `_ . : -` だけ・128 字まで）。
+/// trace_id として残してよい形か（32 桁の小文字 16 進だけ）。
 ///
-/// trace_id はサーバが振る相関 ID（OTel の 32 桁の 16 進など）だが、経路によっては外から渡った値が
-/// 来得る。空白や日本語を含む値は自由文（検索語など）になり得るので残さない（migration の CHECK と同じ規則）。
+/// サーバが振る trace_id は OTel のトレース ID（32 桁の 16 進）と、ワークフローの実行 ID
+/// （UUID の 16 進 32 桁）だけ。それ以外の形は外から渡った値（検索語・トークン等）であり得るので
+/// 残さない（migration の CHECK と同じ規則）。
 #[must_use]
 pub fn safe_trace_id(trace_id: &str) -> Option<String> {
-    let ok = (1..=128).contains(&trace_id.len())
+    let ok = trace_id.len() == 32
         && trace_id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'));
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     ok.then(|| trace_id.to_owned())
 }
 
@@ -234,28 +235,34 @@ const SWEEP_BATCH: i64 = 5_000;
 /// 監査ログの保持日数の既定（`tenant` 行が無いテナント向け・migration 0106 と同じ）。
 const DEFAULT_RETENTION_DAYS: i32 = 365;
 
-/// 同時に走らせる書き込みの上限（超えた分は記録を諦める・検索と DB プールを守る）。
-const MAX_INFLIGHT_WRITES: usize = 32;
+/// 書き込み待ちの記録の上限（DB が止まって溜まり続けたときだけ溢れる）。
+const QUEUE_CAPACITY: usize = 4096;
+
+/// 書き込み係へ渡す 1 件。
+type Job = (AuthContext, SearchLogEntry);
 
 /// `rag_search_log` の読み書き。
 #[derive(Clone)]
 pub struct SearchLog {
     pool: PgPool,
-    inflight: Arc<Semaphore>,
+    capacity: usize,
+    /// 書き込み係（1 本・最初の記録で起動）への送り口。
+    queue: Arc<OnceLock<mpsc::Sender<Job>>>,
 }
 
 impl SearchLog {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self::with_max_inflight(pool, MAX_INFLIGHT_WRITES)
+        Self::with_queue_capacity(pool, QUEUE_CAPACITY)
     }
 
-    /// 同時書き込みの上限を指定して作る。
+    /// 書き込み待ちの上限を指定して作る（0 は 1 として扱う）。
     #[must_use]
-    pub fn with_max_inflight(pool: PgPool, max: usize) -> Self {
+    pub fn with_queue_capacity(pool: PgPool, capacity: usize) -> Self {
         SearchLog {
             pool,
-            inflight: Arc::new(Semaphore::new(max)),
+            capacity: capacity.max(1),
+            queue: Arc::new(OnceLock::new()),
         }
     }
 
@@ -332,16 +339,25 @@ impl SearchLog {
 
     /// 検索の応答を待たせずに書く。失敗しても検索には影響させず warn を出す。
     ///
-    /// 同時の書き込みが上限に達していれば、書かずに warn を出して `false` を返す（記録より検索を優先）。
+    /// 記録は 1 本の書き込み係が順に書く（DB の接続は同時に 1 本しか使わない・検索の接続を
+    /// 奪わない）。書き込み待ちが上限（既定 4096 件）に達したとき（DB が止まっている等）だけ、
+    /// 書かずに warn を出して `false` を返す。
     pub fn spawn_write(&self, ctx: &AuthContext, entry: SearchLogEntry) -> bool {
-        let Ok(permit) = Arc::clone(&self.inflight).try_acquire_owned() else {
-            tracing::warn!("検索の記録の書き込みが混んでいるため、この検索は記録しません");
-            return false;
-        };
-        let log = self.clone();
-        let ctx = ctx.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
+        let tx = self.queue.get_or_init(|| {
+            let (tx, rx) = mpsc::channel(self.capacity);
+            tokio::spawn(Self::run_writer(self.clone(), rx));
+            tx
+        });
+        if tx.try_send((ctx.clone(), entry)).is_ok() {
+            return true;
+        }
+        tracing::warn!("検索の記録の書き込み待ちが溢れたため、この検索は記録しません");
+        false
+    }
+
+    /// 書き込み係: 届いた順に 1 件ずつ書く。
+    async fn run_writer(log: SearchLog, mut rx: mpsc::Receiver<Job>) {
+        while let Some((ctx, entry)) = rx.recv().await {
             if let Err(e) = log.write(&ctx, &entry).await {
                 tracing::warn!(
                     error = %e,
@@ -349,13 +365,12 @@ impl SearchLog {
                     "検索の記録（rag_search_log）の書き込みに失敗しました（検索は成功扱い）"
                 );
             }
-        });
-        true
+        }
     }
 
-    /// trace_id で引く（呼び出し元の `tenant_id` ＋ `org` の行だけ）。
+    /// 自分の検索の記録を trace_id で引く（呼び出し元の `tenant_id` ＋ `org` ＋ 本人の行だけ）。
     ///
-    /// 閲覧権限（管理者か等）の判定は呼び出し側で行うこと。ここは境界（テナント・org）だけを課す。
+    /// 他人の記録は返さない。管理者が組織の記録を見る経路は、権限の検査と一緒に別に足す。
     ///
     /// # Errors
     ///
@@ -373,11 +388,12 @@ impl SearchLog {
                below_min_score, readable_set_ms, embed_ms, retrieve_ms, post_filter_ms, rerank_ms, \
                hydrate_ms, result_node_ids, result_chunk_ids, zero_reason \
              from rag_search_log \
-             where tenant_id = $1 and org = $2 and trace_id = $3 \
+             where tenant_id = $1 and org = $2 and principal = $3 and trace_id = $4 \
              order by created_at, id",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
+        .bind(&ctx.principal().id)
         .bind(trace_id)
         .fetch_all(&mut *tx)
         .await?;
@@ -560,10 +576,11 @@ mod tests {
             safe_trace_id("4bf92f3577b34da6a3ce929d0e0e4736").as_deref(),
             Some("4bf92f3577b34da6a3ce929d0e0e4736")
         );
-        assert_eq!(
-            safe_trace_id("trace-a.b:c_d").as_deref(),
-            Some("trace-a.b:c_d")
-        );
+        // 英数字だけの検索語・トークン・大文字の 16 進も残さない。
+        assert_eq!(safe_trace_id("quarterlysalesforecast"), None);
+        assert_eq!(safe_trace_id("ghp0123456789abcdefABCDEF01234567"), None);
+        assert_eq!(safe_trace_id("4BF92F3577B34DA6A3CE929D0E0E4736"), None);
+        assert_eq!(safe_trace_id("trace-a.b:c_d"), None);
         assert_eq!(safe_trace_id(""), None);
         assert_eq!(safe_trace_id("四半期売上"), None);
         assert_eq!(safe_trace_id("sales forecast"), None);
@@ -571,7 +588,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn writes_beyond_the_inflight_limit_are_dropped() {
+    async fn writes_beyond_the_queue_capacity_are_dropped() {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://nobody:nothing@127.0.0.1:1/none")
             .unwrap();
@@ -596,7 +613,16 @@ mod tests {
             &[],
             false,
         );
-        assert!(!SearchLog::with_max_inflight(pool, 0).spawn_write(&ctx, entry));
+        // 書き込み係が到達できない DB で詰まっている間に、待ちの上限（1）を超えた分は捨てる。
+        let log = SearchLog::with_queue_capacity(pool, 1);
+        let results: Vec<bool> = (0..4)
+            .map(|_| log.spawn_write(&ctx, entry.clone()))
+            .collect();
+        assert!(results[0], "最初の 1 件は受け付ける");
+        assert!(
+            results.iter().any(|ok| !ok),
+            "上限を超えた分は捨てる: {results:?}"
+        );
     }
 
     #[test]
