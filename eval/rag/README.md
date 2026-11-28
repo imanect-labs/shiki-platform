@@ -1,10 +1,11 @@
 # RAG 層別評価
 
 RAG の誤回答が解析・埋め込み・検索・リランク・生成のどの層で起きているかを数字で切り分けるための
-評価基盤。ここ（部分 1）には **正解付きの評価セットの形式・見本文書・質問集・その検査** だけを置く。
-ランナーと層ごとの集計は部分 2・3 で足す（下の「層ごとの数え方の予定」）。
+評価基盤。正解付きの評価セット（形式・見本文書・質問集・検査）と、解析〜リランクの層を数える
+ランナー・集計・比較を置く。知識・生成の層の採点は部分 3 で足す（下の「層ごとの数え方」）。
 
-製品コード（`crates/`・`web/`・`ingestion-worker/`）には触らない。PR の CI でも回さない。
+製品の検索経路は変えない。検索系の数値は Rust の CLI（`crates/rag/examples/rag_eval`）が
+製品の診断（`SearchService::diagnose`）を呼んで出す。PR の CI では回さない。
 
 ## 前提
 
@@ -35,7 +36,11 @@ uv run ruff check . && uv run ruff format --check .
 | `corpus/src/` | 見本文書の原文（Markdown / テキスト） |
 | `corpus/build.py` | 原文から PDF・docx・md を決定的に作る |
 | `check.py` | 評価セットの検査 |
-| `tests/` | 検査と生成のテスト |
+| `run.py` | 層別評価を 1 回回す（`RAG_EVAL=1` のときだけ） |
+| `layers.py` | 結果 → 層ごとの数値（各層は前の層の成功だけで数える） |
+| `compare.py` | 2 回分の結果を層ごとに並べた差の表 |
+| `tests/` | 検査・生成・集計・比較のテスト |
+| `results/` | 実行結果（JSONL とまとめの表。コミットしない） |
 
 ## 評価セットの形式
 
@@ -110,19 +115,70 @@ NFKC → 表・強調・見出しの記号（`|` `*` `#` `` ` ``）を除く →
 ディレクトリを含まないファイル名だけ。出力先・原文の置き場の外を指すものは build.py が拒む。形式は
 `table_pdf`・`text_pdf`・`scanned_pdf`・`docx`・`markdown`）。
 
-## 層ごとの数え方の予定（部分 2・3 で実装）
+## 層別評価の回し方
 
-実行は `RAG_EVAL=1` のときだけ（`DATA_BENCH=1` と同じ流儀）。各層は **前の層が成功した問題だけ**
-で数える。検索系の数値は Python で書き直さず、製品の検索経路の診断（Rust 側）を呼ぶ。
+`RAG_EVAL=1` のときだけ動く（`DATA_BENCH=1` と同じ流儀）。無ければ `run.py` も CLI も何もせず終了 0。
 
-| 層 | 数えるもの | 対象 |
+```bash
+# 1. インフラだけ起こす（shiki-server は起こさない・動いていたら止める）
+cd deploy/compose && cp -n .env.example .env
+docker compose up -d postgres openfga-migrate openfga rustfs qdrant ingestion-worker
+docker compose stop shiki-server   # 動いていれば
+
+# 2. 1 回回す（見本文書の生成 → 取り込み → 診断 → まとめ）
+cd ../../eval/rag
+RAG_EVAL=1 uv run python run.py --label base
+RAG_EVAL=1 uv run python run.py --label min045 --min-rerank-score 0.45
+
+# 3. 2 回分を比べる
+uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
+```
+
+- CLI は実行ごとに新しいテナント（`rag-eval-<乱数>`）・組織 `rag-eval`・利用者 `evaluator` を作り、
+  本人の `AuthContext` で StorageService 経由で専用フォルダに見本文書を書き込む。取り込みは CLI 自身が
+  relay → consumer を回す（Tantivy の索引は一時ディレクトリ）。**shiki-server が同じ DB で動いていると
+  取り込みジョブを取り合う**ので止めておく（取り込みが時間切れになったらまずここを疑う）。
+- 解析層は、StorageService で読めることを確かめてから正解の文書の leaf / table チャンクを引き、
+  `rag::quality::passage_found_in` で照合する（上の `normalize()` と同じ記号を先に落とす）。
+- 検索系は `SearchService::diagnose` を mode=dense / keyword / hybrid で回す（pre-filter ＋ post-filter
+  の二段 authz を通る）。順位はチャンク単位で、正解の **文書** の最良チャンクの位置（一節の入った
+  チャンクそのものではない）。
+- 接続先は環境変数で変えられる（既定は compose の開発用の値）。
+
+| 環境変数 | 既定値 |
+|---|---|
+| `RAG_EVAL_DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/shiki` |
+| `RAG_EVAL_OPENFGA_URL` / `RAG_EVAL_OPENFGA_STORE` | `http://localhost:8082` / `shiki-rag-eval` |
+| `RAG_EVAL_QDRANT_URL` / `RAG_EVAL_QDRANT_API_KEY` | `http://localhost:6333` / `shiki-qdrant-dev-key` |
+| `RAG_EVAL_WORKER_URL` / `RAG_EVAL_WORKER_TOKEN` | `http://localhost:8000` / `shiki-worker-dev-token` |
+| `RAG_EVAL_S3_ENDPOINT` | `http://localhost:9000`（CLI が書き込む先） |
+| `RAG_EVAL_S3_WORKER_ENDPOINT` | `http://rustfs:9000`（worker に渡す presigned URL のホスト。worker をホストで動かすなら `http://localhost:9000` にし、worker の `SOURCE_URL_ALLOWED_HOSTS` も揃える） |
+| `RAG_EVAL_S3_BUCKET` / `RAG_EVAL_S3_ACCESS_KEY` / `RAG_EVAL_S3_SECRET_KEY` | `shiki-rag-eval` / `minioadmin` / `minioadmin` |
+| `RAG_EVAL_EMBEDDING_MODEL` / `RAG_EVAL_RERANK_MODEL` | worker の `EMBED_MODEL` / `RERANK_MODEL` と揃える |
+| `RAG_EVAL_INGEST_TIMEOUT_SECS` | `1800` |
+
+`run.py` の引数: `--min-rerank-score`（未指定は足切りなし）・`--top-k`（5）・`--rerank-pool`（16）・
+`--label`・`--out`・`--skip-build`。
+
+### 結果の形
+
+`results/<日時>[-<label>].jsonl` の先頭行が設定、2 行目以降が 1 問 1 行。まとめの表は同じ名前の `.md`。
+
+- 設定の行: `embedding_model`・`reranker`・`min_rerank_score`・`rerank_pool`・`top_k`・`chunk`
+  （leaf / parent の最大文字数）・`parser`（docling の版。`ingestion-worker/uv.lock` から）・
+  `prompt_version` と `llm`（生成の層＝部分 3 で埋める。今は null）・`git_commit`・`label`
+- 問の行: `parse.passages[].match`（`found` / `split` / `missing`）と、`diagnose.{dense,keyword,hybrid}`
+  （`SearchDiagnosis` そのまま。失敗は `{"error": …}`）。知識が無い問題は `no_knowledge: true` だけ
+
+## 層ごとの数え方
+
+各層は **前の層が成功した問題だけ** で数える（`layers.py`・`tests/test_layers.py`）。順位の k は `--top-k`。
+
+| 層 | 数えるもの | 母数 |
 |---|---|---|
-| 知識 | 知識が無い問題で「分からない」と答えた割合 | `no_knowledge` の問題 |
-| 解析 | 正解の一節がいずれかのチャンクに（正規化後）入っている割合 | それ以外の問題 |
-| 埋め込み | dense のみ・keyword のみの recall@k | 解析が成功した問題 |
-| 検索 | 融合・二段 authz 後・リランク前の recall@k | 解析が成功した問題 |
-| リランク | 前後の recall@k・正解の順位の変化・下限（`min_rerank_score`）で落とした割合 | 検索が成功した問題 |
-| 生成 | LLM 判定（llm-gateway 経由）＋`facts` の照合で正しさ・忠実さ | 正解が文脈に入った問題 |
-
-実行ごとに設定（パーサの版・埋め込みモデル・チャンク設定・リランカと下限・プロンプトの版・LLM）を
-記録し、結果は JSONL とまとめの表で出す。2 回分の結果を層ごとに並べた差の表も出す。
+| 知識 | 知識が無い問題で「分からない」と答えた割合（部分 3） | `no_knowledge` の問題 |
+| 解析 | 正解の一節が **すべて**、いずれかのチャンクにそのまま入っている割合（境界で割れたものは別に数える） | それ以外の問題 |
+| 埋め込み | dense 単独・keyword 単独の recall@k | 解析が成功した問題 |
+| 検索 | hybrid の融合＋post-filter 後・リランク前の recall@k、リランクに回った割合 | 解析が成功した問題 |
+| リランク | リランク後（足切り前）・足切り後の recall@k、下限（`min_rerank_score`）で落とした割合、正解の順位の変化 | 検索が成功した問題（足切り後の recall はリランクに回った問題でも出す） |
+| 生成 | LLM 判定（llm-gateway 経由）＋`facts` の照合で正しさ・忠実さ（部分 3） | 正解が文脈に入った問題 |
