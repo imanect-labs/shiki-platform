@@ -1,4 +1,4 @@
-//! 検索 1 回ごとの記録（`rag_search_log`・migration 0123）の結合テスト。
+//! 検索 1 回ごとの記録（`rag_search_log`・migration 0124）の結合テスト。
 //!
 //! 実 Postgres のみ必要（`STORAGE_TEST_DATABASE_URL`・未設定なら skip）。authz は台本フェイク。
 //!

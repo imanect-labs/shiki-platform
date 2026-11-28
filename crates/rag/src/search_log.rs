@@ -1,7 +1,7 @@
 //! 検索 1 回ごとの記録（段階ごとの件数・所要時間・ゼロ件の理由）。
 //!
 //! 検索で欲しい文書が出なかった失敗を後から追えるようにする土台。`SearchService` が計算する
-//! [`SearchDebug`] を、検索 1 回につき `rag_search_log` に 1 行残す（migration 0123）。
+//! [`SearchDebug`] を、検索 1 回につき `rag_search_log` に 1 行残す（migration 0124）。
 //!
 //! - **検索の文言・チャンク本文・スニペットは保存しない**（FR-16 の既定）。残すのは件数・段階・
 //!   返した文書とチャンクの id・trace_id・会話と回答の id だけ。テーブルにも自由文の列は無い。
@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn vocabularies_match_the_migration() {
-        let sql = include_str!("../../../migrations/0123_rag_search_log.sql");
+        let sql = include_str!("../../../migrations/0124_rag_search_log.sql");
         for r in [
             ZeroReason::NarrowEmpty,
             ZeroReason::NoReadable,
