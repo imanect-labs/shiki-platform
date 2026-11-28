@@ -765,14 +765,15 @@
     {
       "id": "no_knowledge-03",
       "kind": "no_knowledge",
-      "q": "海外出張の日当はいくらですか？",
+      "q": "社用車を週末に私用で借りることはできますか？",
       "gold_file": null,
       "gold_passages": [],
       "facts": [],
       "no_knowledge": true,
       "probe_keywords": [
-        "海外",
-        "外国"
+        "社用車",
+        "車両",
+        "私用"
       ]
     },
     {
