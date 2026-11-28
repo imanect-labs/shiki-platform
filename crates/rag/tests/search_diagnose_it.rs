@@ -1,0 +1,553 @@
+//! 取りこぼし診断（`SearchService::diagnose`）の結合テスト。
+//!
+//! 実 Postgres のみ必要（`STORAGE_TEST_DATABASE_URL`）。authz は台本フェイク（ScriptedAuthz）で
+//! 可読タグと deny を厳密に制御し、段階ごとに「そこで落ちる状況」を作って判定を確かめる:
+//! 索引（未取り込み・失敗・モデル版不一致）／読める範囲／dense・keyword の圏外／融合／rerank／
+//! top_k／found（通常検索の同じ順位と一致）／読めない・存在しない・別 org が同じ NotFound／監査。
+
+// テストコード: pedantic/安全系 lint は本番コードのみ厳格化する方針のため許容する。
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::pedantic
+)]
+
+mod common;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use authz::AuthContext;
+use common::{fake_vector, test_ctx, FakeEmbedder, FakeReranker, FakeVectorStore, ScriptedAuthz};
+use rag::fulltext::{FulltextDoc, FulltextIndex};
+use rag::vector_store::{ChunkPoint, VectorStore};
+use rag::{
+    DiagnoseStage, QueryHashKey, RagConfig, RagError, SearchDiagnosis, SearchMode, SearchService,
+    TantivyFulltext,
+};
+use sqlx::{postgres::PgPoolOptions, PgPool};
+use storage::audit::AuditRecorder;
+use uuid::Uuid;
+
+const MODEL: &str = "fake-model";
+const QUERY: &str = "revenue report";
+
+fn hash_key() -> QueryHashKey {
+    QueryHashKey::try_from("0123456789abcdef0123456789abcdef".to_owned()).unwrap()
+}
+
+struct Env {
+    pool: PgPool,
+    ctx: AuthContext,
+    vector: Arc<FakeVectorStore>,
+    fulltext: Arc<TantivyFulltext>,
+    folder_tag: String,
+    _tmp: tempfile::TempDir,
+}
+
+async fn setup() -> Option<Env> {
+    let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return None;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .expect("Postgres へ接続できること");
+    sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let ctx = test_ctx(&tenant, "alice");
+    let tmp = tempfile::tempdir().unwrap();
+    Some(Env {
+        pool,
+        folder_tag: ctx.ns().folder("shared").as_str().to_string(),
+        ctx,
+        vector: Arc::new(FakeVectorStore::default()),
+        fulltext: Arc::new(TantivyFulltext::new(tmp.path())),
+        _tmp: tmp,
+    })
+}
+
+/// 可読フォルダは `shared` だけ、`denied` の file は OpenFGA で deny。
+fn authz(env: &Env, denied: &[Uuid]) -> ScriptedAuthz {
+    ScriptedAuthz {
+        readable_folders: vec![env.folder_tag.clone()],
+        readable_files: vec![],
+        denied_files: denied
+            .iter()
+            .map(|id| env.ctx.ns().file(&id.to_string()).as_str().to_string())
+            .collect::<HashSet<_>>(),
+    }
+}
+
+fn config(rerank_pool: usize, over_fetch: usize, min_rerank_score: Option<f32>) -> RagConfig {
+    RagConfig {
+        enabled: true,
+        rerank_pool,
+        over_fetch_tags: over_fetch,
+        min_rerank_score,
+        embedding_model_version: MODEL.into(),
+        query_hash_key: Some(hash_key()),
+        ..RagConfig::default()
+    }
+}
+
+fn service(env: &Env, authz: ScriptedAuthz, config: RagConfig) -> SearchService {
+    SearchService::new(
+        env.pool.clone(),
+        config,
+        Arc::new(FakeEmbedder),
+        Arc::new(FakeReranker),
+        Arc::clone(&env.vector) as _,
+        Arc::clone(&env.fulltext) as _,
+        Arc::new(authz),
+        AuditRecorder::new(env.pool.clone()),
+    )
+}
+
+/// 文書の作り方。
+struct Doc<'a> {
+    name: &'a str,
+    /// dense のスコア（クエリベクトルとの内積）。
+    weight: f32,
+    /// チャンク本文（keyword の索引と FakeReranker の採点に使う）。
+    content: &'a str,
+    /// 構造タグのフォルダ（既定 `shared`）。
+    folder_tag: Option<&'a str>,
+    org: Option<&'a str>,
+    /// 取り込みジョブの状態（None ならジョブなし）。
+    job: Option<&'a str>,
+    /// rag_chunk の埋め込みモデル版（None ならチャンクを作らない＝未取り込み）。
+    model: Option<&'a str>,
+}
+
+impl<'a> Doc<'a> {
+    fn new(name: &'a str, weight: f32, content: &'a str) -> Self {
+        Doc {
+            name,
+            weight,
+            content,
+            folder_tag: None,
+            org: None,
+            job: Some("succeeded"),
+            model: Some(MODEL),
+        }
+    }
+}
+
+/// node・取り込みジョブ・rag_chunk・ベクタ・全文索引を作る。
+async fn seed(env: &Env, doc: Doc<'_>) -> Uuid {
+    let ctx = &env.ctx;
+    let org = doc.org.unwrap_or(ctx.org());
+    let sha = format!("{:0>64}", Uuid::new_v4().simple().to_string());
+    sqlx::query(
+        "insert into blob (tenant_id, org, sha256, size_bytes, content_type, object_key, refcount) \
+         values ($1, $2, $3, 10, 'text/plain', $4, 1)",
+    )
+    .bind(ctx.tenant_id())
+    .bind(org)
+    .bind(&sha)
+    .bind(format!("{}/{}/{}", ctx.tenant_id(), org, sha))
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let node_id: Uuid = sqlx::query_scalar(
+        "insert into node (org, tenant_id, kind, name, blob_sha256, size_bytes, content_type, \
+                           created_by, updated_by) \
+         values ($1, $2, 'file', $3, $4, 10, 'text/plain', $5, $5) returning id",
+    )
+    .bind(org)
+    .bind(ctx.tenant_id())
+    .bind(doc.name)
+    .bind(&sha)
+    .bind(&ctx.principal().id)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    if let Some(status) = doc.job {
+        sqlx::query(
+            "insert into rag_ingest_job (tenant_id, org, node_id, version, op, status, last_error) \
+             values ($1, $2, $3, 1, 'upsert', $4, $5)",
+        )
+        .bind(ctx.tenant_id())
+        .bind(org)
+        .bind(node_id)
+        .bind(status)
+        .bind((status == "failed").then_some("parse_failed"))
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    }
+    let Some(model) = doc.model else {
+        return node_id;
+    };
+    let chunk_id = Uuid::new_v5(&node_id, b"leaf-0");
+    let tags = vec![
+        ctx.ns().file(&node_id.to_string()).as_str().to_string(),
+        doc.folder_tag.unwrap_or(&env.folder_tag).to_string(),
+    ];
+    sqlx::query(
+        "insert into rag_chunk \
+             (id, tenant_id, org, node_id, version, parent_id, kind, ordinal, page, heading_path, \
+              content, char_count, authz_tags, embedding_model_version) \
+         values ($1, $2, $3, $4, 1, null, 'leaf', 0, 1, '{}', $5, 10, $6, $7)",
+    )
+    .bind(chunk_id)
+    .bind(ctx.tenant_id())
+    .bind(org)
+    .bind(node_id)
+    .bind(doc.content)
+    .bind(&tags)
+    .bind(model)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let query_vec = fake_vector(QUERY);
+    env.vector
+        .upsert(
+            ctx,
+            &[ChunkPoint {
+                chunk_id,
+                node_id,
+                version: 1,
+                vector: query_vec.iter().map(|x| x * doc.weight).collect(),
+                authz_tags: tags.clone(),
+            }],
+        )
+        .await
+        .unwrap();
+    env.fulltext
+        .replace_node(
+            ctx,
+            node_id,
+            &[FulltextDoc {
+                chunk_id,
+                node_id,
+                version: 1,
+                text: doc.content,
+                authz_tags: &tags,
+            }],
+        )
+        .unwrap();
+    node_id
+}
+
+async fn diagnose(
+    svc: &SearchService,
+    env: &Env,
+    file: Uuid,
+    top_k: u32,
+    mode: SearchMode,
+) -> Result<SearchDiagnosis, RagError> {
+    svc.diagnose(&env.ctx, QUERY, file, Some(top_k), mode, Some("trace-diag"))
+        .await
+}
+
+#[tokio::test]
+async fn index_stage_for_missing_failed_and_stale_model() {
+    let Some(env) = setup().await else { return };
+    let svc = service(&env, authz(&env, &[]), config(4, 2, None));
+
+    // ジョブもチャンクも無い（未取り込み）。
+    let none = seed(
+        &env,
+        Doc {
+            job: None,
+            model: None,
+            ..Doc::new("none", 0.9, "revenue report")
+        },
+    )
+    .await;
+    let d = diagnose(&svc, &env, none, 3, SearchMode::Hybrid)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Index);
+    assert_eq!(d.index.job_status, None);
+    assert_eq!(d.index.chunk_count, 0);
+    assert!(
+        d.readable.is_none() && d.dense.is_none(),
+        "索引で落ちたら検索は回さない"
+    );
+
+    // 取り込みが失敗した。
+    let failed = seed(
+        &env,
+        Doc {
+            job: Some("failed"),
+            model: None,
+            ..Doc::new("failed", 0.9, "revenue report")
+        },
+    )
+    .await;
+    let d = diagnose(&svc, &env, failed, 3, SearchMode::Hybrid)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Index);
+    assert_eq!(d.index.job_status.as_deref(), Some("failed"));
+    assert!(d.index.job_has_error);
+
+    // 埋め込みモデル版が現行設定と違う（旧版の索引のまま）。
+    let stale = seed(
+        &env,
+        Doc {
+            model: Some("old-model"),
+            ..Doc::new("stale", 0.9, "revenue report")
+        },
+    )
+    .await;
+    let d = diagnose(&svc, &env, stale, 3, SearchMode::Hybrid)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Index);
+    assert_eq!(d.index.chunk_count, 1);
+    assert_eq!(
+        d.index.embedding_model_versions,
+        vec!["old-model".to_string()]
+    );
+    assert!(!d.index.model_matches);
+}
+
+#[tokio::test]
+async fn readable_stage_when_outside_readable_tags() {
+    let Some(env) = setup().await else { return };
+    let other_folder = env.ctx.ns().folder("other").as_str().to_string();
+    let svc = service(&env, authz(&env, &[]), config(4, 2, None));
+    let outside = seed(
+        &env,
+        Doc {
+            folder_tag: Some(&other_folder),
+            ..Doc::new("outside", 0.9, "revenue report")
+        },
+    )
+    .await;
+    let d = diagnose(&svc, &env, outside, 3, SearchMode::Hybrid)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Readable);
+    let readable = d.readable.unwrap();
+    assert_eq!(readable.prefilter_mode, "tags");
+    assert!(!readable.in_readable_tags);
+}
+
+#[tokio::test]
+async fn dense_stage_reports_out_of_range_with_supplemented_score() {
+    let Some(env) = setup().await else { return };
+    // pool_target = max(top_k=1, rerank_pool=1) = 1・over_fetch=1 → fetch_k=1。1 ラウンド目で
+    // 上位 1 件が許可されて打ち切るので、2 位以下は dense の候補に入らない。
+    let svc = service(&env, authz(&env, &[]), config(1, 1, None));
+    seed(&env, Doc::new("top", 0.9, "revenue report")).await;
+    seed(&env, Doc::new("second", 0.8, "revenue report")).await;
+    let target = seed(&env, Doc::new("target", 0.3, "revenue report")).await;
+
+    let d = diagnose(&svc, &env, target, 1, SearchMode::Dense)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Dense);
+    let dense = d.dense.unwrap();
+    assert_eq!(dense.rank, None, "圏外");
+    assert_eq!(dense.round, None);
+    let score = dense.score.expect("文書に絞った同じ検索でスコアを補う");
+    assert!((score - 0.3).abs() < 1e-3, "最良チャンクのスコア: {score}");
+    assert!(d.keyword.is_none(), "dense 単独では keyword を見ない");
+}
+
+#[tokio::test]
+async fn keyword_stage_reports_out_of_range_with_supplemented_score() {
+    let Some(env) = setup().await else { return };
+    let svc = service(&env, authz(&env, &[]), config(1, 1, None));
+    seed(
+        &env,
+        Doc::new("dense-a", 0.9, "revenue revenue revenue report report"),
+    )
+    .await;
+    seed(
+        &env,
+        Doc::new("dense-b", 0.8, "revenue revenue report report"),
+    )
+    .await;
+    let target = seed(
+        &env,
+        Doc::new(
+            "target",
+            0.1,
+            "an unrelated long memo about many other topics that mentions revenue once \
+             alongside budgets schedules hiring travel office supplies and more",
+        ),
+    )
+    .await;
+
+    let d = diagnose(&svc, &env, target, 1, SearchMode::Keyword)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Keyword);
+    let keyword = d.keyword.unwrap();
+    assert_eq!(keyword.rank, None, "圏外");
+    assert!(
+        keyword.score.is_some_and(|s| s > 0.0),
+        "BM25 のスコアを補う: {keyword:?}"
+    );
+    assert!(d.dense.is_none(), "keyword 単独では dense を見ない");
+}
+
+#[tokio::test]
+async fn fusion_stage_when_below_rerank_pool() {
+    let Some(env) = setup().await else { return };
+    // fetch_k = 1 × 2 = 2 → 2 件とも候補に入るが、rerank プールは 1 件に切り詰める。
+    let svc = service(&env, authz(&env, &[]), config(1, 2, None));
+    seed(&env, Doc::new("top", 0.9, "revenue report")).await;
+    let target = seed(&env, Doc::new("target", 0.5, "revenue report")).await;
+
+    let d = diagnose(&svc, &env, target, 1, SearchMode::Dense)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Fusion);
+    let dense = d.dense.unwrap();
+    assert_eq!((dense.round, dense.rank), (Some(1), Some(2)));
+    assert_eq!(d.post_filter_allowed, Some(true));
+    let fusion = d.fusion.unwrap();
+    assert_eq!((fusion.rank, fusion.pool_limit), (Some(2), 1));
+}
+
+#[tokio::test]
+async fn rerank_stage_when_below_min_score() {
+    let Some(env) = setup().await else { return };
+    // FakeReranker はクエリとの共通文字数で採点する。target の本文はクエリの文字を含まない。
+    let svc = service(&env, authz(&env, &[]), config(4, 2, Some(3.0)));
+    seed(&env, Doc::new("top", 0.9, "revenue report")).await;
+    let target = seed(&env, Doc::new("target", 0.8, "xyz")).await;
+
+    let d = diagnose(&svc, &env, target, 3, SearchMode::Dense)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Rerank);
+    let rerank = d.rerank.unwrap();
+    assert_eq!(rerank.score, Some(0.0));
+    assert_eq!(rerank.min_score, Some(3.0));
+    assert_eq!(d.final_rank, None);
+}
+
+#[tokio::test]
+async fn top_k_stage_and_found_match_normal_search() {
+    let Some(env) = setup().await else { return };
+    let svc = service(&env, authz(&env, &[]), config(4, 2, None));
+    // rerank の採点（共通文字数）: a > b > c。
+    let a = seed(&env, Doc::new("a", 0.5, "revenue report")).await;
+    let b = seed(&env, Doc::new("b", 0.9, "revenue")).await;
+    let c = seed(&env, Doc::new("c", 0.7, "rep")).await;
+
+    // top_k=1 では b（rerank 2 位）は top_k 外。
+    let d = diagnose(&svc, &env, b, 1, SearchMode::Hybrid)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::TopK);
+    assert_eq!(d.final_rank, Some(2));
+
+    // top_k=3 なら全部出る。診断の「found・順位 n」は通常検索の n 番目と一致する。
+    let output = svc
+        .search(&env.ctx, QUERY, Some(3), SearchMode::Hybrid, None, None)
+        .await
+        .unwrap();
+    let files: Vec<Uuid> = output.results.iter().map(|r| r.file_id).collect();
+    assert_eq!(files.len(), 3);
+    for file in [a, b, c] {
+        let d = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
+            .await
+            .unwrap();
+        assert_eq!(d.dropped_at, DiagnoseStage::Found);
+        let n = d.final_rank.unwrap() as usize;
+        assert_eq!(
+            files[n - 1],
+            file,
+            "診断の順位 {n} と通常検索の結果が一致する"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_missing_and_cross_org_are_the_same_not_found() {
+    let Some(env) = setup().await else { return };
+    let denied = seed(&env, Doc::new("denied", 0.9, "revenue report")).await;
+    let cross_org = seed(
+        &env,
+        Doc {
+            org: Some("other-org"),
+            ..Doc::new("cross-org", 0.9, "revenue report")
+        },
+    )
+    .await;
+    let svc = service(&env, authz(&env, &[denied]), config(4, 2, None));
+
+    let mut errors = Vec::new();
+    for file in [denied, Uuid::new_v4(), cross_org] {
+        let err = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
+            .await
+            .expect_err("読めない・存在しない・別 org は NotFound");
+        assert!(matches!(err, RagError::NotFound), "{err:?}");
+        errors.push((format!("{err}"), format!("{err:?}")));
+    }
+    assert!(
+        errors.windows(2).all(|w| w[0] == w[1]),
+        "応答で区別できない: {errors:?}"
+    );
+
+    // 見つからなかった診断も deny として監査に残る（段階なし）。
+    let denies: i64 = sqlx::query_scalar(
+        "select count(*) from audit_log where tenant_id = $1 and action = 'rag.diagnose' \
+           and decision = 'deny' and metadata->'dropped_at' = 'null'::jsonb",
+    )
+    .bind(env.ctx.tenant_id())
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(denies, 3);
+}
+
+#[tokio::test]
+async fn audit_records_diagnose_without_content() {
+    let Some(env) = setup().await else { return };
+    let svc = service(&env, authz(&env, &[]), config(4, 2, None));
+    let secret = "revenue report confidential body";
+    let file = seed(&env, Doc::new("doc", 0.9, secret)).await;
+
+    let d = diagnose(&svc, &env, file, 3, SearchMode::Hybrid)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Found);
+    // 応答に本文が無い。
+    let body = serde_json::to_string(&d).unwrap();
+    assert!(!body.contains("confidential"), "本文を返さない: {body}");
+
+    let (metadata, trace_id, object_id): (serde_json::Value, Option<String>, String) =
+        sqlx::query_as(
+            "select metadata, trace_id, object_id from audit_log \
+             where tenant_id = $1 and action = 'rag.diagnose' and decision = 'allow' \
+             order by id desc limit 1",
+        )
+        .bind(env.ctx.tenant_id())
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(trace_id.as_deref(), Some("trace-diag"));
+    assert_eq!(object_id, file.to_string());
+    assert_eq!(metadata["file_id"], serde_json::json!(file));
+    assert_eq!(metadata["dropped_at"], "found");
+    assert_eq!(
+        metadata["query_hmac"],
+        hash_key().digest(env.ctx.tenant_id(), QUERY)
+    );
+    assert!(!metadata.to_string().contains("confidential"));
+
+    // 診断は引用ではないので rag.search の引用監査を残さない。
+    let searches: i64 = sqlx::query_scalar(
+        "select count(*) from audit_log where tenant_id = $1 and action = 'rag.search'",
+    )
+    .bind(env.ctx.tenant_id())
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(searches, 0);
+}

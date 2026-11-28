@@ -32,6 +32,7 @@ use crate::search_types::{SearchDebug, SearchMode, SearchResult, SearchScope, St
 use crate::vector_store::{PreFilter, ScoredChunk, VectorSearch, VectorStore};
 
 mod blocks;
+mod diagnose;
 mod hydrate;
 mod narrow;
 mod read;
@@ -40,6 +41,43 @@ pub use blocks::MAX_BLOCKS_PER_PAGE;
 pub use read::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
+
+/// 知識スコープ → 構造タグ（`folder:<t>|<id>` は配下全体をカバー）。
+/// 空スコープは「絞らない」として扱う（skill 側の保存時検証が空を拒否する前提の防御）。
+/// 交差が空になった絞り込みは、呼び出し側が検索せずに 0 件を返す（`narrow_scope` の契約）。
+fn scope_tags(ctx: &AuthContext, scope: Option<&SearchScope>) -> Vec<String> {
+    scope.map_or_else(Vec::new, |s| {
+        let ns = ctx.ns();
+        s.folders
+            .iter()
+            .map(|id| ns.folder(&id.to_string()).as_str().to_string())
+            .chain(
+                s.files
+                    .iter()
+                    .map(|id| ns.file(&id.to_string()).as_str().to_string()),
+            )
+            .collect()
+    })
+}
+
+/// 融合スコアの降順（同点は chunk_id 順で決定的に）。
+fn sort_by_fused_score(chunks: &mut [ScoredChunk]) {
+    chunks.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+    });
+}
+
+/// 診断の観測点があれば記録する（通常の検索では何もしない）。
+fn observe(
+    probe: &mut Option<&mut diagnose::DiagnoseProbe>,
+    f: impl FnOnce(&mut diagnose::DiagnoseProbe),
+) {
+    if let Some(p) = probe.as_deref_mut() {
+        f(p);
+    }
+}
 
 /// バックフィルの上限（PIT-2: 候補が尽きるまで最終件数が top_k を下回らない）。
 const MAX_BACKFILL_ROUNDS: u32 = 3;
@@ -145,7 +183,7 @@ impl SearchService {
         scope: Option<&SearchScope>,
         trail: impl Into<crate::AuditTrail<'_>>,
     ) -> Result<SearchOutput, RagError> {
-        self.search_bounded(ctx, query, top_k, mode, scope, &[], trail.into())
+        self.search_bounded(ctx, query, top_k, mode, scope, &[], trail.into(), None)
             .await
     }
 
@@ -153,7 +191,11 @@ impl SearchService {
     /// 候補のファイルは全部の内側になければならない（モデルの絞り込みを交差させた検索で、元の
     /// 知識スコープと絞り込みを渡す・[`Self::search_narrowed`]）。`scope` は索引のタグで絞るため、
     /// 交差を取った後のフォルダ移動や、移動後の非同期な再タグ付けが済む前の古いタグで範囲を外れ得る。
-    #[allow(clippy::too_many_arguments)] // search の引数＋上限（呼び出しは本モジュール内）。
+    ///
+    /// `probe` は取りこぼし診断（[`Self::diagnose`]）の観測点で、期待した文書の各段階での位置を
+    /// 記録するだけ（判定には一切関与しない）。`None`（通常の検索）なら従来と全く同じ動きをする。
+    /// `Some` のときは引用ではないので `rag.search` の引用監査を残さない（診断側が `rag.diagnose` を残す）。
+    #[allow(clippy::too_many_arguments)] // search の引数＋上限・観測点（呼び出しは本モジュール内）。
     pub(super) async fn search_bounded(
         &self,
         ctx: &AuthContext,
@@ -163,27 +205,13 @@ impl SearchService {
         scope: Option<&SearchScope>,
         bounds: &[&SearchScope],
         trail: crate::AuditTrail<'_>,
+        mut probe: Option<&mut diagnose::DiagnoseProbe>,
     ) -> Result<SearchOutput, RagError> {
-        let top_k = (top_k.unwrap_or(self.config.default_top_k as u32) as usize)
-            .clamp(1, self.config.max_top_k);
+        let top_k = self.effective_top_k(top_k);
         let mut debug = SearchDebug::default();
         let mut timings = StageTimings::default();
 
-        // 知識スコープ → 構造タグ（`folder:<t>|<id>` は配下全体をカバー）。
-        // 空スコープは「絞らない」として扱う（skill 側の保存時検証が空を拒否する前提の防御）。
-        // 交差が空になった絞り込みは、呼び出し側が検索せずに 0 件を返す（`narrow_scope` の契約）。
-        let scope_tags: Vec<String> = scope.map_or_else(Vec::new, |s| {
-            let ns = ctx.ns();
-            s.folders
-                .iter()
-                .map(|id| ns.folder(&id.to_string()).as_str().to_string())
-                .chain(
-                    s.files
-                        .iter()
-                        .map(|id| ns.file(&id.to_string()).as_str().to_string()),
-                )
-                .collect()
-        });
+        let scope_tags = scope_tags(ctx, scope);
 
         // 1. 可読集合（pre-filter）。クエリごとに算出＝grant 即時反映（PIT-3）。
         let t = Instant::now();
@@ -191,6 +219,7 @@ impl SearchService {
             readable_set(ctx, self.authz.as_ref(), self.config.readable_tags_max).await?;
         timings.readable_set_ms = t.elapsed().as_millis() as u64;
         debug.readable_tags = readable.tags.len() as u32;
+        observe(&mut probe, |p| p.on_readable(&readable));
         let (prefilter, over_fetch) = if readable.overflowed {
             debug.prefilter_mode = "tenant_only".into();
             (PreFilter::TenantOnly, self.config.over_fetch_tenant_only)
@@ -211,6 +240,7 @@ impl SearchService {
             resp.vectors.into_iter().next()
         };
         timings.embed_ms = t.elapsed().as_millis() as u64;
+        observe(&mut probe, |p| p.on_query_vector(query_vector.as_deref()));
 
         // 3〜5. 取得 → RRF → post-filter → **hydrate** → バックフィル。
         //
@@ -246,6 +276,9 @@ impl SearchService {
                 .await?;
             debug.dense_hits += dense.len() as u32;
             debug.keyword_hits += keyword.len() as u32;
+            observe(&mut probe, |p| {
+                p.on_retrieved(debug.backfill_rounds, &dense, &keyword);
+            });
             // 両系統とも fetch_k 未満 = 候補が尽きた（これ以上のバックフィルは無意味）。
             let exhausted = dense.len() < fetch_k && keyword.len() < fetch_k;
 
@@ -302,12 +335,12 @@ impl SearchService {
         timings.post_filter_ms = post_filter_ms;
 
         // 融合スコア順で rerank プールへ。
-        allowed.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+        sort_by_fused_score(&mut allowed);
+        let pool_limit = self.config.rerank_pool.max(top_k);
+        observe(&mut probe, |p| {
+            p.on_pool(&file_decisions, &allowed, pool_limit);
         });
-        allowed.truncate(self.config.rerank_pool.max(top_k));
+        allowed.truncate(pool_limit);
 
         // 本文の hydration は**プール確定後に 1 回だけ**（従来どおりの転送量）。ここでも org /
         // deleted_at の述語が再評価されるので、ループ中に soft-delete された node の本文が
@@ -327,19 +360,31 @@ impl SearchService {
         let ranked = self.rerank(ctx, query, &allowed, &rows).await?;
         debug.reranked = ranked.len() as u32;
         timings.rerank_ms = t.elapsed().as_millis() as u64;
+        observe(&mut probe, |p| {
+            p.on_reranked(&ranked, self.config.min_rerank_score);
+        });
 
         let ranked = self.cut_below_min_score(ranked, &mut debug);
+        observe(&mut probe, |p| p.on_final(&ranked));
 
         // 7(後半). 上位 top_k を確定し、親チャンクを展開する。
         let ranked: Vec<(Uuid, f32)> = ranked.into_iter().take(top_k).collect();
         let results = self.build_results(ctx, &ranked, &rows).await?;
 
         // 8. 引用監査（Task 2.7 受入条件: 引用 chunk と認可判定が監査ログに残る）。
-        self.audit_citations(ctx, query, &results, &file_decisions, scope, trail)
-            .await?;
+        // 診断（probe あり）は引用ではないので残さない（診断側が `rag.diagnose` を残す）。
+        if probe.is_none() {
+            self.audit_citations(ctx, query, &results, &file_decisions, scope, trail)
+                .await?;
+        }
 
         debug.stage_ms = timings;
         Ok(SearchOutput { results, debug })
+    }
+
+    /// 要求された件数を実際に返す件数へ丸める（未指定は既定・1〜`max_top_k`）。
+    fn effective_top_k(&self, top_k: Option<u32>) -> usize {
+        (top_k.unwrap_or(self.config.default_top_k as u32) as usize).clamp(1, self.config.max_top_k)
     }
 
     /// 足切り（#100）: reranker の生スコアが下限未満のヒットは返さない（top_k を割っても

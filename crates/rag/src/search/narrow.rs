@@ -97,8 +97,17 @@ impl SearchService {
         }
         // 知識スコープと全部の絞り込みを検索時点の木で再検証する（全部の内側 = 交差の内側）。
         let bounds: Vec<&SearchScope> = base.into_iter().chain(narrows).collect();
-        self.search_bounded(ctx, query, top_k, mode, scope.as_ref(), &bounds, trail)
-            .await
+        self.search_bounded(
+            ctx,
+            query,
+            top_k,
+            mode,
+            scope.as_ref(),
+            &bounds,
+            trail,
+            None,
+        )
+        .await
     }
 
     /// ファイルが知識スコープの内側にあるか（検索時点の木で判定・`doc_read` の範囲限定・#425）。
