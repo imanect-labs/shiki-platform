@@ -290,10 +290,12 @@ impl SearchService {
                 .collect();
             // 上限スコープの再検証も採択条件に含める（落ちた分は `seen` に入っているので、
             // 次ラウンドのバックフィルが上限内の候補で埋め直す・Codex）。
+            let before_bounds = round_live.len();
             for bound in bounds {
                 let inside = self.files_within(ctx, bound, &round_live).await?;
                 round_live.retain(|c| inside.contains(&c.node_id));
             }
+            debug.scope_dropped += (before_bounds - round_live.len()) as u32;
             allowed.extend(round_live);
 
             if allowed.len() >= pool_target

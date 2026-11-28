@@ -76,8 +76,8 @@ pub struct SearchOutcome {
 /// - outcome: 0 件 = `Zero`／1 件以上で「件数 < `top_k`」または「最上位の関連度が `Low`」=
 ///   `Low`／それ以外 = `Hit`。
 /// - `Zero` の理由は次の順で最初に当たったもの: `Degraded` → `NoReadable` → `NoCandidates` →
-///   `AllDenied` → `StaleIndex`（post-filter 通過分が rerank に 1 件も届かず、hydrate で落ちた
-///   ものがある）→ `BelowMinScore`。どれにも当たらない（post-filter 後の上限スコープの再検証で
+///   `AllDenied` → `StaleIndex`（post-filter 通過分が rerank に 1 件も届かず、落ちたのが
+///   hydrate だけ）→ `BelowMinScore`。どれにも当たらない（post-filter 後の上限スコープの再検証で
 ///   全部外れた）ときは `NoCandidates`（範囲内に候補が無かった）。
 /// - `Low` の理由は、`Degraded` が優先、次に件数を最も削った段（同数なら上の順で前の段）。
 ///   件数は満たしていて関連度だけが低い場合、削った段は無いので `None`。
@@ -126,10 +126,11 @@ fn zero_reason(d: &SearchDebug) -> ZeroReason {
         ZeroReason::NoCandidates
     } else if d.fused > 0 && passed == 0 {
         ZeroReason::AllDenied
-    } else if passed > 0 && d.reranked == 0 && d.hydrate_dropped > 0 {
-        // post-filter を通った候補がどれも rerank に届かず、hydrate で落ちたものがある。
+    } else if passed > 0 && d.reranked == 0 && d.hydrate_dropped > 0 && d.scope_dropped == 0 {
+        // post-filter を通った候補がどれも rerank に届かず、落ちたのが hydrate だけ。
         // 「通過数 <= hydrate 落ち」では判定しない: 最終 hydrate の前にプールを
         // `rerank_pool.max(top_k)` へ切り詰めるので、切り詰めで外れた分が分母に残る。
+        // スコープの再検証で落ちた分が混ざるなら、全落ちの原因は hydrate だけではない。
         ZeroReason::StaleIndex
     } else if d.reranked > 0 && d.below_min_score >= d.reranked {
         ZeroReason::BelowMinScore
@@ -250,6 +251,19 @@ mod tests {
     }
 
     #[test]
+    fn mixed_hydrate_and_scope_drops_are_not_stale_index() {
+        // 一部は hydrate で、残りはスコープの再検証で落ちた → hydrate だけの全落ちではない。
+        let d = SearchDebug {
+            dense_hits: 4,
+            fused: 4,
+            hydrate_dropped: 1,
+            scope_dropped: 3,
+            ..debug()
+        };
+        assert_eq!(zero(&d), Some(ZeroReason::NoCandidates));
+    }
+
+    #[test]
     fn tenant_only_with_no_tags_is_not_no_readable() {
         // 縮退時は readable_tags を pre-filter に使わないので、0 でも「読める範囲が無い」ではない。
         let d = SearchDebug {
@@ -266,6 +280,7 @@ mod tests {
         let d = SearchDebug {
             dense_hits: 2,
             fused: 2,
+            scope_dropped: 2,
             ..debug()
         };
         assert_eq!(zero(&d), Some(ZeroReason::NoCandidates));

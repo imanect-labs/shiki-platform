@@ -198,6 +198,8 @@ pub struct SearchDebug {
     /// post-filter は通ったが hydrate で落ちた chunk 数（他 org＝PIT-45 / 索引より先に削除済み）。
     /// バックフィルが埋め直すので結果は欠けないが、恒常的に大きいなら索引が実体とずれている合図。
     pub hydrate_dropped: u32,
+    /// hydrate は通ったが、絞り込みスコープの再検証（検索時点の木）で範囲外として落ちた chunk 数。
+    pub scope_dropped: u32,
     /// reranker に渡した候補数。
     pub reranked: u32,
     /// reranker の生スコアが設定の下限（`min_rerank_score`）未満で落としたヒット数（#100）。
