@@ -402,7 +402,7 @@ pub async fn get_missed_documents(
     }
     let r = range(&q)?;
     service(&state)
-        .missed_documents(state.authz.as_ref(), &ctx, &r)
+        .missed_documents(&state.storage, &ctx, &r)
         .await
         .map(Json)
         .map_err(|e| ApiError::Internal(format!("insights: {e}")))

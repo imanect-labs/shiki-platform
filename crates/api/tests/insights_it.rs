@@ -693,7 +693,74 @@ async fn login_registers_users_and_requests_backfill() {
     assert_eq!(n, 0, "次の実行は初回と同じく遡る");
 }
 
-/// 管理者が開けない文書だけを拒否する authz（`denied` に入れた file の viewer だけ false）。
+/// 何もしないオブジェクトストア（集計は名前の取得だけで本体を読まない）。
+struct FakeStore;
+
+#[async_trait]
+impl storage::object_store::ObjectStore for FakeStore {
+    async fn ensure_bucket(&self) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+    async fn presign_get_internal(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+    ) -> Result<String, storage::ObjectStoreError> {
+        Ok("http://fake/internal".into())
+    }
+    async fn presign_put(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+        _len: i64,
+    ) -> Result<String, storage::ObjectStoreError> {
+        Ok("http://test/put".into())
+    }
+    async fn presign_get(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+        _filename: Option<&str>,
+        _content_type: Option<&str>,
+    ) -> Result<String, storage::ObjectStoreError> {
+        Ok("http://test/get".into())
+    }
+    async fn read_and_hash(&self, _key: &str) -> Result<(String, u64), storage::ObjectStoreError> {
+        Err(storage::ObjectStoreError::NotFound("test".into()))
+    }
+    async fn put_object(
+        &self,
+        _key: &str,
+        _bytes: Vec<u8>,
+        _content_type: &str,
+    ) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+    async fn get_object(&self, _key: &str) -> Result<Vec<u8>, storage::ObjectStoreError> {
+        Err(storage::ObjectStoreError::NotFound("test".into()))
+    }
+    async fn exists(&self, _key: &str) -> Result<bool, storage::ObjectStoreError> {
+        Ok(false)
+    }
+    async fn copy(&self, _src: &str, _dst: &str) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+    async fn delete(&self, _key: &str) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+    async fn list_prefix(
+        &self,
+        _prefix: &str,
+        _continuation: Option<&str>,
+    ) -> Result<(Vec<String>, Option<String>), storage::ObjectStoreError> {
+        Ok((vec![], None))
+    }
+    async fn delete_batch(&self, _keys: &[String]) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+}
+
+/// 管理者が開けない文書だけを拒否する authz（StorageService に渡す）（`denied` に入れた file の viewer だけ false）。
 struct DenyFiles(Vec<String>);
 
 #[async_trait]
@@ -896,13 +963,20 @@ async fn missed_documents_hide_files_the_admin_cannot_open() {
     .unwrap();
 
     let admin = ctx(&tenant, "admin");
-    let authz = DenyFiles(vec![admin
-        .ns()
-        .file(&secret.to_string())
-        .as_str()
-        .to_string()]);
+    let storage = storage::StorageService::new(
+        pool.clone(),
+        Arc::new(FakeStore),
+        Arc::new(DenyFiles(vec![admin
+            .ns()
+            .file(&secret.to_string())
+            .as_str()
+            .to_string()])),
+        std::time::Duration::from_secs(120),
+        std::time::Duration::from_secs(900),
+        1024 * 1024,
+    );
     let got = InsightsService::new(pool.clone())
-        .missed_documents(&authz, &admin, &range(None))
+        .missed_documents(&storage, &admin, &range(None))
         .await
         .unwrap();
     assert_eq!(got.total, seeded);
@@ -939,7 +1013,7 @@ async fn missed_documents_hide_files_the_admin_cannot_open() {
     let yesterday = today_jst() - Duration::days(1);
     let empty = InsightsService::new(pool.clone())
         .missed_documents(
-            &authz,
+            &storage,
             &admin,
             &Range {
                 from: yesterday,

@@ -241,13 +241,32 @@ async fn reports_index_state_when_the_file_has_no_chunks() {
     let failed = seed_node(&env, "失敗", env.ctx.org()).await;
     seed_job(&env, failed, "dead").await;
     let missing = seed_node(&env, "未索引", env.ctx.org()).await;
+    // 取り込みが始まる前（ジョブの行がまだ無い）: outbox で relay 待ち／取り込みキューで待ち。
+    let in_outbox = seed_node(&env, "relay 待ち", env.ctx.org()).await;
+    sqlx::query(
+        "insert into storage_event_outbox (org, tenant_id, node_id, version, op, actor) \
+         values ($1, $2, $3, 1, 'create', 'alice')",
+    )
+    .bind(env.ctx.org())
+    .bind(env.ctx.tenant_id())
+    .bind(in_outbox)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let in_queue = seed_node(&env, "取り込み待ち", env.ctx.org()).await;
+    sqlx::query("insert into job_queue (queue, tenant_id, payload) values ('rag_ingest', $1, $2)")
+        .bind(env.ctx.tenant_id())
+        .bind(serde_json::json!({"node_id": in_queue, "version": 1}))
+        .execute(&env.pool)
+        .await
+        .unwrap();
     let svc = service(&env, &[], config(5, None));
 
     let got = done(
         svc.diagnose_expected(
             &env.ctx,
             QUERY,
-            &[indexing, failed, missing, indexing],
+            &[indexing, failed, missing, indexing, in_outbox],
             None,
         )
         .await
@@ -259,9 +278,20 @@ async fn reports_index_state_when_the_file_has_no_chunks() {
         [
             MissStage::Indexing,
             MissStage::IndexFailed,
-            MissStage::NotIndexed
+            MissStage::NotIndexed,
+            MissStage::Indexing
         ],
-        "重複は除く"
+        "重複は除く。relay 待ちは準備中"
+    );
+    let queued = done(
+        svc.diagnose_expected(&env.ctx, QUERY, &[in_queue], None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        queued[0].stage,
+        MissStage::Indexing,
+        "取り込みキューで待っていれば準備中"
     );
     assert!(got
         .iter()

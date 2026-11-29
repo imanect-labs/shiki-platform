@@ -5,11 +5,15 @@
 //!
 //! 組織管理者でも、文書そのものを読めるとは限らない（file の viewer は管理者を含まない）。
 //! **管理者が読めない文書は名前と ID を伏せ、1 行（`hidden`）にまとめる**（名前から中身が推せる
-//! 文書があるため）。
+//! 文書があるため）。名前と閲覧可否は StorageService（`get_metadata`）で引く（単一チョークポイント:
+//! 共有リンクの期限切れの失効と、メタデータ閲覧の監査をそのまま通す）。
+//!
+//! 名前を引くのは回数の多い順に [`MAX_NAME_LOOKUPS`] 件まで。それより後ろの文書と、読めない文書は
+//! まとめて `hidden` に入れる（一覧に出すのは上位 [`MAX_MISSED_DOCS`] 件だけ）。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use authz::{AuthContext, AuthzClient, CheckTuple, Consistency, Relation};
+use authz::AuthContext;
 use serde::Serialize;
 use sqlx::PgPool;
 use utoipa::ToSchema;
@@ -19,6 +23,9 @@ use super::Range;
 
 /// 一覧に出す文書の上限（回数の多い順）。
 pub const MAX_MISSED_DOCS: usize = 50;
+
+/// 名前を引く文書の上限（読めない文書で一覧が埋まらないよう、表示の上限より多めに見る）。
+pub const MAX_NAME_LOOKUPS: usize = 100;
 
 /// 段階ごとの回数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -51,7 +58,7 @@ pub struct MissedDocs {
 /// 期間内の集計を作る。
 pub async fn missed_documents(
     db: &PgPool,
-    authz: &dyn AuthzClient,
+    storage: &storage::StorageService,
     ctx: &AuthContext,
     range: &Range,
 ) -> Result<MissedDocs, MissedDocsError> {
@@ -72,19 +79,30 @@ pub async fn missed_documents(
     for (file, stage, n) in rows {
         *by_file.entry(file).or_default().entry(stage).or_default() += n;
     }
-    let files: Vec<Uuid> = by_file.keys().copied().collect();
-    let names = visible_names(db, authz, ctx, &files).await?;
+    // 回数の多い順（同数は ID 順で安定させる）。
+    let mut ordered: Vec<(Uuid, BTreeMap<String, i64>, i64)> = by_file
+        .into_iter()
+        .map(|(f, stages)| {
+            let count = stages.values().sum();
+            (f, stages, count)
+        })
+        .collect();
+    ordered.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
 
     let mut items = Vec::new();
     let mut hidden: BTreeMap<String, i64> = BTreeMap::new();
     let mut total = 0i64;
-    for (file, stages) in by_file {
-        let count: i64 = stages.values().sum();
+    for (i, (file, stages, count)) in ordered.into_iter().enumerate() {
         total += count;
-        match names.get(&file) {
+        let name = if i < MAX_NAME_LOOKUPS && items.len() < MAX_MISSED_DOCS {
+            visible_name(storage, ctx, file).await?
+        } else {
+            None
+        };
+        match name {
             Some(name) => items.push(MissedDoc {
                 file_id: file,
-                name: name.clone(),
+                name,
                 count,
                 stages: stage_counts(&stages),
             }),
@@ -96,7 +114,6 @@ pub async fn missed_documents(
         }
     }
     items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
-    items.truncate(MAX_MISSED_DOCS);
     Ok(MissedDocs {
         items,
         hidden: stage_counts(&hidden),
@@ -104,52 +121,17 @@ pub async fn missed_documents(
     })
 }
 
-/// 管理者本人が読める・この組織の・削除されていない文書の名前（読めないものは入らない）。
-async fn visible_names(
-    db: &PgPool,
-    authz: &dyn AuthzClient,
+/// 管理者本人が読める文書の名前（StorageService 経由。読めない・存在しない・削除済み・別組織は None）。
+async fn visible_name(
+    storage: &storage::StorageService,
     ctx: &AuthContext,
-    files: &[Uuid],
-) -> Result<HashMap<Uuid, String>, MissedDocsError> {
-    if files.is_empty() {
-        return Ok(HashMap::new());
+    file: Uuid,
+) -> Result<Option<String>, MissedDocsError> {
+    match storage.get_metadata(ctx, file, None).await {
+        Ok(node) => Ok(Some(node.name)),
+        Err(storage::StorageError::Forbidden | storage::StorageError::NotFound) => Ok(None),
+        Err(e) => Err(MissedDocsError::Storage(e)),
     }
-    let live: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, name FROM node \
-         WHERE tenant_id = $1 AND org = $2 AND id = any($3) \
-           AND kind = 'file' AND deleted_at IS NULL",
-    )
-    .bind(ctx.tenant_id())
-    .bind(ctx.org())
-    .bind(files)
-    .fetch_all(db)
-    .await?;
-    if live.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let subject = ctx.subject();
-    let checks: Vec<CheckTuple> = live
-        .iter()
-        .map(|(id, _)| CheckTuple {
-            subject: subject.clone(),
-            relation: Relation::Viewer,
-            object: ctx.ns().file(&id.to_string()),
-        })
-        .collect();
-    let allowed = authz
-        .batch_check(&checks, Consistency::HigherConsistency)
-        .await?;
-    if allowed.len() != live.len() {
-        return Err(MissedDocsError::Authz(authz::AuthzError::Unexpected {
-            status: 0,
-            body: "batch_check の応答数が問い数と一致しません".into(),
-        }));
-    }
-    Ok(live
-        .into_iter()
-        .zip(allowed)
-        .filter_map(|(row, ok)| ok.then_some(row))
-        .collect())
 }
 
 /// 段階 → 回数を、回数の多い順（同数は段階の順）に並べる。未知の段階は捨てる。
@@ -172,8 +154,8 @@ fn stage_counts(m: &BTreeMap<String, i64>) -> Vec<StageCount> {
 pub enum MissedDocsError {
     #[error("db: {0}")]
     Db(#[from] sqlx::Error),
-    #[error("authz: {0}")]
-    Authz(#[from] authz::AuthzError),
+    #[error("storage: {0}")]
+    Storage(#[from] storage::StorageError),
 }
 
 #[cfg(test)]

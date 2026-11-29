@@ -103,9 +103,14 @@ pub struct FileDiagnosis {
 
 impl FileDiagnosis {
     /// 取りこぼし診断の結果を、フィードバックに残す要約にする。
+    ///
+    /// `ingest_pending` は、取り込みがまだ始まっていない（outbox・取り込みキューで待っている）か。
+    /// 取り込みジョブの行は処理が始まるまで作られないので、待っている文書を「対象外」と誤らないために
+    /// 別に渡す。待っていれば、前の版のジョブの状態より優先して「準備中」にする。
     #[must_use]
-    pub fn from_diagnosis(d: &SearchDiagnosis) -> Self {
+    pub fn from_diagnosis(d: &SearchDiagnosis, ingest_pending: bool) -> Self {
         let stage = match d.dropped_at {
+            DiagnoseStage::Index if ingest_pending => MissStage::Indexing,
             DiagnoseStage::Index => match d.index.job_status.as_deref() {
                 Some("running") => MissStage::Indexing,
                 Some("failed" | "dead") => MissStage::IndexFailed,
@@ -176,13 +181,35 @@ impl SearchService {
                 .diagnose(ctx, query, f, None, SearchMode::Hybrid, trace_id)
                 .await
             {
-                Ok(d) => out.push(FileDiagnosis::from_diagnosis(&d)),
+                Ok(d) => {
+                    let pending =
+                        d.dropped_at == DiagnoseStage::Index && self.ingest_pending(ctx, f).await?;
+                    out.push(FileDiagnosis::from_diagnosis(&d, pending));
+                }
                 // 先の確認と診断の間に権限が剥奪された・削除された。
                 Err(RagError::NotFound) => return Ok(DiagnoseOutcome::Unreadable),
                 Err(e) => return Err(e),
             }
         }
         Ok(DiagnoseOutcome::Done(out))
+    }
+
+    /// 文書の取り込みが、まだ始まらずに待っているか（outbox で relay 待ち・`rag_ingest` キューで
+    /// consumer 待ち）。`rag_ingest_job` の行は consumer が処理を始めるまで作られない。
+    async fn ingest_pending(&self, ctx: &AuthContext, file: Uuid) -> Result<bool, RagError> {
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM storage_event_outbox \
+                             WHERE tenant_id = $1 AND node_id = $2 AND processed_at IS NULL) \
+                 OR EXISTS (SELECT 1 FROM job_queue \
+                             WHERE queue = $3 AND tenant_id = $1 AND payload ->> 'node_id' = $4)",
+        )
+        .bind(ctx.tenant_id())
+        .bind(file)
+        .bind(crate::pipeline::RAG_INGEST_QUEUE)
+        .bind(file.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(pending)
     }
 }
 
@@ -233,12 +260,22 @@ mod tests {
 
     #[test]
     fn index_stage_splits_by_job_status() {
-        let s = |job| FileDiagnosis::from_diagnosis(&diag(DiagnoseStage::Index, job)).stage;
+        let s = |job| FileDiagnosis::from_diagnosis(&diag(DiagnoseStage::Index, job), false).stage;
         assert_eq!(s(Some("running")), MissStage::Indexing);
         assert_eq!(s(Some("failed")), MissStage::IndexFailed);
         assert_eq!(s(Some("dead")), MissStage::IndexFailed);
         assert_eq!(s(Some("succeeded")), MissStage::NotIndexed);
         assert_eq!(s(None), MissStage::NotIndexed);
+        // 取り込みが始まらずに待っていれば、ジョブが無くても・前の版が失敗していても準備中。
+        let pending =
+            |job| FileDiagnosis::from_diagnosis(&diag(DiagnoseStage::Index, job), true).stage;
+        assert_eq!(pending(None), MissStage::Indexing);
+        assert_eq!(pending(Some("failed")), MissStage::Indexing);
+        // 索引落ち以外の段では待ちを見ない。
+        assert_eq!(
+            FileDiagnosis::from_diagnosis(&diag(DiagnoseStage::Rerank, None), true).stage,
+            MissStage::BelowMinScore
+        );
     }
 
     #[test]
@@ -256,14 +293,14 @@ mod tests {
         ];
         for (from, to) in cases {
             assert_eq!(
-                FileDiagnosis::from_diagnosis(&diag(from, None)).stage,
+                FileDiagnosis::from_diagnosis(&diag(from, None), false).stage,
                 to,
                 "{from:?}"
             );
         }
         // rerank に届かなければ dense のスコア、届けば rerank の生スコア。
         let mut d = diag(DiagnoseStage::Rerank, None);
-        let f = FileDiagnosis::from_diagnosis(&d);
+        let f = FileDiagnosis::from_diagnosis(&d, false);
         assert_eq!(
             (f.dense_rank, f.rerank_rank, f.score),
             (Some(7), None, Some(0.4))
@@ -273,7 +310,7 @@ mod tests {
             score: Some(0.1),
             min_score: Some(0.3),
         });
-        let f = FileDiagnosis::from_diagnosis(&d);
+        let f = FileDiagnosis::from_diagnosis(&d, false);
         assert_eq!((f.rerank_rank, f.score), (Some(3), Some(0.1)));
     }
 }
