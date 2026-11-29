@@ -33,7 +33,7 @@ create table answer_retrieval_signal (
     check (jsonb_array_length(searches) = search_count),
     check (suspected_miss = (cardinality(reasons) > 0)),
     -- searches の要素は {hits, top_relevance, reason} だけ。値は数と固定の語彙に限る（自由文を入れさせない）。
-    -- reason の語彙は rag_search_log.zero_reason（0126）と同じ。
+    -- reason の語彙は rag_search_log.zero_reason（0125）と同じ。
     check (not jsonb_path_exists(searches,
         '$[*].keyvalue() ? (!(@.key == "hits" || @.key == "top_relevance" || @.key == "reason"))')),
     check (not jsonb_path_exists(searches, '$[*] ? (!(@.hits.type() == "number"))')),
