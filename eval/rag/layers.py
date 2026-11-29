@@ -15,9 +15,15 @@
 | 層 | 母数 | 成功 |
 |---|---|---|
 | 解析 | 知識が無い問題以外 | 正解の一節がすべて、いずれかのチャンクにそのまま入っている |
-| 埋め込み | 解析の成功 | dense 単独・keyword 単独の候補で k 位以内 |
-| 検索 | 解析の成功 | hybrid の融合＋post-filter 後（リランク前）で k 位以内 |
+| 埋め込み | 解析の成功（診断に失敗した問題を除く） | dense 単独・keyword 単独の候補で k 位以内 |
+| 検索 | 同上 | post-filter（二段 authz の後段）を通った／融合＋post-filter 後（リランク前）で k 位以内 |
 | リランク | 検索の成功 | リランク後（足切り前）・足切り後で k 位以内。下限で落ちた割合・順位の変化 |
+
+診断（`SearchService::diagnose`）がエラーを返した問題は、検索の品質ではなく実行の失敗なので、
+埋め込み以降の母数から外し、「実行」の行に件数を出す（未ヒットとして数えない）。
+
+融合の順位は製品の検索と同じく post-filter を通った候補の中での順位で、post-filter 前の融合の
+順位は診断に無い。そのため post-filter は「通ったか」を別の行で数え、融合はその後の順位で数える。
 
 知識が無い問題と生成の層は部分 3（llm-gateway 経由の採点）で数える。
 """
@@ -27,7 +33,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-LAYERS = ("解析", "埋め込み", "検索", "リランク")
+LAYERS = ("解析", "実行", "埋め込み", "検索", "リランク")
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,21 @@ def _diag(record: dict, mode: str) -> dict | None:
     return d if isinstance(d, dict) and "error" not in d else None
 
 
+def diagnose_failed(record: dict) -> bool:
+    """いずれかのモードの診断がエラーを返した（サービスの障害など。検索の未ヒットとは分ける）。"""
+    diag = record.get("diagnose") or {}
+    return any(
+        not isinstance(diag.get(mode), dict) or "error" in diag[mode]
+        for mode in ("dense", "keyword", "hybrid")
+    )
+
+
+def post_filter_passed(record: dict) -> bool:
+    """hybrid の post-filter（OpenFGA の file 粒度の判定）で拒否されなかった。"""
+    d = _diag(record, "hybrid")
+    return d is not None and d.get("post_filter_allowed") is True
+
+
 def dense_hit(record: dict, k: int) -> bool:
     return _within(_rank(_diag(record, "dense"), "dense", "rank"), k)
 
@@ -143,9 +164,10 @@ def answerable(records: Iterable[dict]) -> list[dict]:
 def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
     """層ごとの数値。各層は前の層が成功した問題だけを母数にする。"""
     qs = answerable(records)
-    parsed = [r for r in qs if parse_ok(r)]
+    parsed_all = [r for r in qs if parse_ok(r)]
+    # 診断に失敗した問題は、検索の未ヒットと混ぜないよう後ろの層の母数から外す。
+    parsed = [r for r in parsed_all if not diagnose_failed(r)]
     searched = [r for r in parsed if search_hit(r, k)]
-    pooled = [r for r in parsed if reached_rerank(r)]
     moved = [
         fusion_rank(r) - rr
         for r in searched
@@ -155,6 +177,13 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
         _count("解析", "正解の一節がチャンクにある", "知識が無い問題以外", qs, parse_ok),
         _count("解析", "うち一節がチャンク境界で割れた", "知識が無い問題以外", qs, parse_split),
         _count(
+            "実行",
+            "診断に失敗した（埋め込み以降の母数から外す）",
+            "解析の成功",
+            parsed_all,
+            diagnose_failed,
+        ),
+        _count(
             "埋め込み", f"dense 単独 recall@{k}", "解析の成功", parsed, lambda r: dense_hit(r, k)
         ),
         _count(
@@ -163,6 +192,13 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
             "解析の成功",
             parsed,
             lambda r: keyword_hit(r, k),
+        ),
+        _count(
+            "検索",
+            "post-filter を通った（二段 authz の後段で落ちなかった）",
+            "解析の成功",
+            parsed,
+            post_filter_passed,
         ),
         _count(
             "検索",
@@ -201,13 +237,6 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
             "検索の成功",
             sum(moved) / len(moved) if moved else None,
             len(moved),
-        ),
-        _count(
-            "リランク",
-            f"足切り後 recall@{k}（リランクに回った問題）",
-            "リランクに回った",
-            pooled,
-            lambda r: _within(final_rank(r), k),
         ),
     ]
 

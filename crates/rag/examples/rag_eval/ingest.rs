@@ -68,20 +68,26 @@ fn is_terminal(status: &str) -> bool {
     matches!(status, "succeeded" | "skipped" | "dead")
 }
 
-/// 評価以外の取り込み待ちが残っていれば止める。
+/// 評価以外のテナントの取り込み待ちがあれば止める。
 ///
 /// relay は全テナントの outbox を、consumer は `rag_ingest` キュー全体を処理する。評価以外の文書を
 /// 拾うと、その全文索引が評価の一時ディレクトリに書かれたまま ack され（実行後に消える）、blob も
-/// 評価用バケットに無いので失敗・DLQ になり得る。書き込む前に、待ちが 1 件も無いことを確かめる。
+/// 評価用バケットに無いので失敗・DLQ になり得る。書き込む前と、relay / consumer を回す**毎回の前**に
+/// 確かめる（途中で他の書き込みが来ても拾う前に止まる）。
 async fn ensure_no_foreign_work(env: &Env) -> Result<(), BoxError> {
-    let outbox: i64 =
-        sqlx::query_scalar("select count(*) from storage_event_outbox where processed_at is null")
+    let tenant = env.ctx.tenant_id();
+    let outbox: i64 = sqlx::query_scalar(
+        "select count(*) from storage_event_outbox where processed_at is null and tenant_id <> $1",
+    )
+    .bind(tenant)
+    .fetch_one(&env.pool)
+    .await?;
+    let queued: i64 =
+        sqlx::query_scalar("select count(*) from job_queue where queue = $1 and tenant_id <> $2")
+            .bind(rag::RAG_INGEST_QUEUE)
+            .bind(tenant)
             .fetch_one(&env.pool)
             .await?;
-    let queued: i64 = sqlx::query_scalar("select count(*) from job_queue where queue = $1")
-        .bind(rag::RAG_INGEST_QUEUE)
-        .fetch_one(&env.pool)
-        .await?;
     if outbox > 0 || queued > 0 {
         return Err(format!(
             "評価以外の取り込み待ちがあります（未処理の outbox {outbox} 件・rag_ingest のジョブ \
@@ -124,6 +130,7 @@ pub(crate) async fn ingest(
     let started = Instant::now();
     let deadline = Duration::from_secs(settings.ingest_timeout_secs);
     loop {
+        ensure_no_foreign_work(env).await?;
         relay::relay_once(&env.pool, &env.pipeline.config).await?;
         let consumed = consumer::consume_once(&env.pipeline).await?;
         let statuses = job_statuses(env, &ids).await?;

@@ -1,8 +1,10 @@
 //! 評価を始める前の確認: 評価専用 DB の用意と、worker が評価の設定と同じモデルを積んでいるか。
 
+use std::collections::HashSet;
 use std::str::FromStr as _;
 
 use sqlx::postgres::PgConnectOptions;
+use sqlx::PgPool;
 use sqlx::{ConnectOptions as _, Connection as _};
 
 use crate::settings::Settings;
@@ -38,6 +40,47 @@ pub(crate) async fn ensure_database(url: &str) -> Result<(), BoxError> {
         eprintln!("rag_eval: データベース {name} を作りました");
     }
     admin.close().await?;
+    Ok(())
+}
+
+/// 評価専用の DB として扱う名前の接頭辞（既定 `shiki_rag_eval`）。
+const DEDICATED_PREFIX: &str = "shiki_rag_eval";
+
+/// DB を最新のスキーマにする。ただし評価専用でない DB（名前が `shiki_rag_eval` で始まらない）に
+/// 未適用の migration があれば、共有の DB のスキーマを評価が勝手に変えないよう止める。
+pub(crate) async fn migrate(pool: &PgPool, url: &str) -> Result<(), BoxError> {
+    let migrator = sqlx::migrate!("../../migrations");
+    let name = PgConnectOptions::from_str(url)?
+        .get_database()
+        .unwrap_or_default()
+        .to_owned();
+    if !name.starts_with(DEDICATED_PREFIX) {
+        let has_table: bool =
+            sqlx::query_scalar("select to_regclass('_sqlx_migrations') is not null")
+                .fetch_one(pool)
+                .await?;
+        let applied: HashSet<i64> = if has_table {
+            sqlx::query_scalar("select version from _sqlx_migrations where success")
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let pending = migrator
+            .iter()
+            .filter(|m| !m.migration_type.is_down_migration() && !applied.contains(&m.version))
+            .count();
+        if pending > 0 {
+            return Err(format!(
+                "評価専用でない DB {name} に未適用の migration が {pending} 本あります。共有の DB の\
+                 スキーマは評価から変えないので、評価専用の DB（名前が {DEDICATED_PREFIX} で始まる）を使う"
+            )
+            .into());
+        }
+    }
+    migrator.run(pool).await?;
     Ok(())
 }
 

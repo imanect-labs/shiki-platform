@@ -116,19 +116,33 @@ def test_rerank_layer_cutoff_and_rank_change():
     moved = metric(rows, "リランク", "正解の順位の変化")
     assert moved.count == 3
     assert moved.value == pytest.approx(((3 - 1) + (2 - 2) + (1 - 5)) / 3)
-    pooled = metric(rows, "リランク", f"足切り後 recall@{K}（リランクに回った問題）")
-    assert (pooled.hits, pooled.total) == (2, 4)
+    # 融合で k 位より下（rescued）は検索の失敗なので、リランクのどの行の母数にも入らない。
+    assert all(r.total == 3 for r in rows if r.layer == "リランク" and hasattr(r, "total"))
 
 
-def test_post_filter_denied_and_diagnose_error_are_search_failures():
+def test_post_filter_is_counted_separately_from_fusion():
     records = [
         q("denied", hybrid=diag(fusion=1, allowed=False, rerank=1, final=1)),
-        q("error", hybrid={"error": "見つかりません"}),
+        q("passed_low", hybrid=diag(fusion=7, rerank=1, final=1)),
+        q("ok"),
     ]
     rows = layers.summarize(records, K)
+    passed = metric(rows, "検索", "post-filter を通った")
+    assert (passed.hits, passed.total) == (2, 3)
     search = metric(rows, "検索", "融合")
-    assert (search.hits, search.total) == (0, 2)
-    assert metric(rows, "リランク", f"足切り後 recall@{K}").total == 0
+    assert (search.hits, search.total) == (1, 3)
+    assert metric(rows, "リランク", f"足切り後 recall@{K}").total == 1
+
+
+def test_diagnose_error_is_not_counted_as_search_miss():
+    # 診断の失敗（サービス障害など）は「実行」の行に出し、埋め込み以降の母数から外す。
+    records = [q("error", hybrid={"error": "upstream unavailable"}), q("ok")]
+    rows = layers.summarize(records, K)
+    failed = metric(rows, "実行", "診断に失敗した")
+    assert (failed.hits, failed.total) == (1, 2)
+    for layer, prefix in (("埋め込み", "dense"), ("検索", "融合")):
+        row = metric(rows, layer, prefix)
+        assert (row.hits, row.total) == (1, 1)
 
 
 def test_table_and_compare_show_each_layer_and_delta():
