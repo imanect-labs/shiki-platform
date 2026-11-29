@@ -4,8 +4,10 @@
 //! だった」とした文書（👎 で選んだもの・評価セットの正解）を突き合わせ、誤答の原因が生成にあるかを
 //! 判定する。
 //!
-//! - 期待した文書が控えにある → 「検索は成功・生成で失敗」。文脈内の位置（n 番目 / 全 m 件）と、
-//!   文脈長の都合で切られていたかを添える。
+//! - 期待した文書が控えにあり、少なくとも 1 か所は切られずに渡っていた → 「検索は成功・生成で
+//!   失敗」。文脈内の位置（n 番目 / 全 m 件）と、文脈長の都合で切られていたかを添える。
+//! - 期待した文書は控えにあるが、一致した位置が**すべて**文脈長の都合で切られていた → 「文脈で
+//!   切られた」。モデルには根拠が丸ごとは見えていないので、生成の失敗とはしない。
 //! - 控えに無い → 生成の段では判定しない（検索側の段へ回す）。
 //! - 控えのチャンクが `rag_chunk` に残っていない（再索引で置き換わった）→ 「再現不可」。当時の
 //!   文脈をもう組み立て直せず、チャンク ID での突き合わせも当時の ID と今の ID がずれうるため、
@@ -58,6 +60,14 @@ pub enum GenerationVerdict {
         /// 文脈に入っていたチャンクの件数（m）。
         total: u32,
     },
+    /// 期待した文書は文脈に入ったが、一致した位置がすべて文脈長の都合で切られていた
+    /// （モデルに根拠が丸ごとは見えていないので、生成の失敗とはしない）。
+    TruncatedInContext {
+        /// 一致した位置（すべて `folded`）。
+        hits: Vec<ContextHit>,
+        /// 文脈に入っていたチャンクの件数（m）。
+        total: u32,
+    },
     /// 期待した文書は文脈に無かった（生成の段では判定せず、検索側の段へ回す）。
     NotInContext,
     /// 当時のチャンクが再索引で消えており、同じ文脈を再現できない。
@@ -67,19 +77,6 @@ pub enum GenerationVerdict {
         /// 控えにあったチャンクの数（重複を除く）。
         total_chunks: u32,
     },
-}
-
-impl GenerationVerdict {
-    /// 一致した位置がすべて切られていた（モデルに丸ごとは見えていなかった）か。
-    #[must_use]
-    pub fn all_hits_folded(&self) -> bool {
-        match self {
-            Self::GenerationFailure { hits, .. } => {
-                !hits.is_empty() && hits.iter().all(|h| h.folded)
-            }
-            _ => false,
-        }
-    }
 }
 
 /// 控えと期待した文書から判定する（純粋）。
@@ -113,12 +110,13 @@ pub fn judge<S: BuildHasher>(
             folded: e.folded,
         })
         .collect();
+    let total = to_u32(entries.len());
     if hits.is_empty() {
-        return GenerationVerdict::NotInContext;
-    }
-    GenerationVerdict::GenerationFailure {
-        hits,
-        total: to_u32(entries.len()),
+        GenerationVerdict::NotInContext
+    } else if hits.iter().all(|h| h.folded) {
+        GenerationVerdict::TruncatedInContext { hits, total }
+    } else {
+        GenerationVerdict::GenerationFailure { hits, total }
     }
 }
 
@@ -211,11 +209,24 @@ mod tests {
             .map(|h| (h.chunk_id.as_str(), h.position, h.search_round, h.folded))
             .collect();
         assert_eq!(got, vec![("c2", 2, 1, false), ("c4", 4, 2, false)]);
-        assert!(!v.all_hits_folded());
     }
 
     #[test]
-    fn expected_chunk_matches_only_that_chunk_and_reports_folded() {
+    fn partly_folded_match_is_still_generation_failure() {
+        let mut e = context();
+        // f3 は 3 番目（切られた）と 5 番目（切られていない）に入っていた。
+        e.push(entry("c5", "f3", 5, 3, false));
+        let v = judge(&e, &[file("f3")], &all_alive(&e));
+        let GenerationVerdict::GenerationFailure { hits, total } = &v else {
+            panic!("一部でも切られずに渡っていれば生成の失敗: {v:?}");
+        };
+        assert_eq!(*total, 5);
+        let got: Vec<(u32, bool)> = hits.iter().map(|h| (h.position, h.folded)).collect();
+        assert_eq!(got, vec![(3, true), (5, false)]);
+    }
+
+    #[test]
+    fn match_cut_everywhere_is_truncated_not_generation_failure() {
         let e = context();
         let x = ExpectedDocument {
             file_id: "f3".into(),
@@ -224,7 +235,7 @@ mod tests {
         let v = judge(&e, &[x], &all_alive(&e));
         assert_eq!(
             v,
-            GenerationVerdict::GenerationFailure {
+            GenerationVerdict::TruncatedInContext {
                 hits: vec![ContextHit {
                     chunk_id: "c3".into(),
                     file_id: "f3".into(),
@@ -235,7 +246,6 @@ mod tests {
                 total: 4,
             }
         );
-        assert!(v.all_hits_folded(), "切られていたことが分かる");
         // 同じファイルでも別チャンクを期待していたら一致しない。
         let other = ExpectedDocument {
             file_id: "f3".into(),
@@ -263,7 +273,6 @@ mod tests {
             judge(&[], &[file("f1")], &HashSet::new()),
             GenerationVerdict::NotInContext
         );
-        assert!(!GenerationVerdict::NotInContext.all_hits_folded());
     }
 
     #[test]

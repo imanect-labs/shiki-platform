@@ -219,6 +219,23 @@ async fn generation_failure_not_in_context_and_unreproducible_after_reindex() {
         GenerationVerdict::NotInContext
     );
 
+    // 期待したチャンク A#1 は 3 番目に入ったが文脈長で切られていた → 生成の失敗にしない。
+    let expect_a1 = [ExpectedDocument {
+        file_id: fa.to_string(),
+        chunk_id: Some(a[1].id.to_string()),
+    }];
+    let v = store
+        .diagnose_generation(&c, &snap, &expect_a1)
+        .await
+        .unwrap();
+    let GenerationVerdict::TruncatedInContext { hits, total } = &v else {
+        panic!("切られていた一致は生成の失敗にしないこと: {v:?}");
+    };
+    assert_eq!(
+        (*total, hits.len(), hits[0].position, hits[0].folded),
+        (3, 1, 3, true)
+    );
+
     // 別テナントからは同じ ID の行も残っていない扱い（tenant_id で絞る）。
     let other = ctx(&format!("t-{}", Uuid::new_v4().simple()));
     assert_eq!(
