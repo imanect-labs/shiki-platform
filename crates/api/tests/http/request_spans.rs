@@ -56,6 +56,24 @@ fn has(spans: &[SpanRec], name: &str, parent: &str) -> bool {
     spans.iter().any(|(n, p)| *n == name && *p == Some(parent))
 }
 
+/// テストのスレッドに subscriber を差す（`set_default`）前に、何もしない global default を
+/// プロセスで 1 回だけ置く。
+///
+/// tracing-core は生きている dispatcher が 1 つだけのとき、callsite の interest を「最初にその
+/// callsite を踏んだスレッドの default」だけで決めてキャッシュする。同じバイナリの別テストが
+/// subscriber の無いスレッドで先に `http_request` を踏むと interest が never で固まり、
+/// `set_default` したこのスレッドでも span が作られなくなる（`cargo test` は 1 プロセスで並行に
+/// テストを回すため、Coverage ジョブでだけ落ちる。nextest はテストごとに別プロセス）。
+/// global default があれば dispatcher は常に 2 つ以上になり、全 dispatcher の interest を
+/// 合わせて決まるので never で固まらない。
+fn install_noop_global_subscriber() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // 既に別の global default があっても同じ効果なので、失敗は無視する。
+        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+    });
+}
+
 /// 1 リクエストあたりの span 数の上限（Issue の目安「数十まで」）。
 const MAX_SPANS_PER_REQUEST: usize = 30;
 
@@ -161,6 +179,7 @@ async fn list_and_download_requests_emit_child_spans_under_http_request() {
     let app = build_router(state);
 
     // 本番の既定 EnvFilter（`info,...`）と同じく INFO 以上だけを数える。
+    install_noop_global_subscriber();
     let rec = Recorder::default();
     let _guard = tracing::subscriber::set_default(
         tracing_subscriber::registry()
@@ -213,6 +232,7 @@ async fn session_route_request_span_carries_tenant_and_principal() {
         .build();
     let subscriber = tracing_subscriber::registry()
         .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+    install_noop_global_subscriber();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let app = build_router(state_with(store_with_valid_session().await, None));
