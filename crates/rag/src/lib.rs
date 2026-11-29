@@ -33,6 +33,7 @@ pub mod record_source;
 pub mod rerank;
 pub mod search;
 pub mod search_log;
+pub mod search_outcome;
 pub mod search_types;
 pub mod store;
 mod telemetry;
@@ -67,6 +68,8 @@ pub use search::{
     DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
 pub use search_log::{SearchCaller, SearchLog, SearchLogEntry, SearchLogRow, ZeroReason};
+// 理由の列挙は `search_log::ZeroReason`（記録の列）と名前が重なるので、モジュール経由で使う。
+pub use search_outcome::{Outcome, SearchOutcome};
 pub use search_types::{
     DocBlock, DocBlocksPage, RecordSearchResult, Relevance, SearchDebug, SearchHit, SearchMode,
     SearchRequest, SearchResponse, SearchResult, SearchScope, StageTimings,

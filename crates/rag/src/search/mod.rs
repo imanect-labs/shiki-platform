@@ -30,6 +30,7 @@ use crate::fulltext::FulltextIndex;
 use crate::fusion::{rrf_fuse, RRF_K};
 use crate::rerank::Reranker;
 use crate::search_types::{SearchDebug, SearchMode, SearchResult, SearchScope, StageTimings};
+use crate::telemetry;
 use crate::vector_store::{PreFilter, ScoredChunk, VectorSearch, VectorStore};
 
 mod blocks;
@@ -104,6 +105,19 @@ pub struct SearchService {
 pub struct SearchOutput {
     pub results: Vec<SearchResult>,
     pub debug: SearchDebug,
+}
+
+impl SearchOutput {
+    /// ゼロ件・少数件の分類（観測用・[`crate::search_outcome::classify`]）。`top_k` は要求件数。
+    #[must_use]
+    pub fn outcome(&self, top_k: usize) -> crate::search_outcome::SearchOutcome {
+        crate::search_outcome::classify(
+            &self.debug,
+            self.results.len(),
+            top_k,
+            self.results.first().map(|r| r.relevance),
+        )
+    }
 }
 
 impl SearchService {
@@ -301,12 +315,9 @@ impl SearchService {
 
         // 1. 可読集合（pre-filter）。クエリごとに算出＝grant 即時反映（PIT-3）。
         let t = Instant::now();
-        let readable = crate::telemetry::pre_filter(readable_set(
-            ctx,
-            self.authz.as_ref(),
-            self.config.readable_tags_max,
-        ))
-        .await?;
+        let max_tags = self.config.readable_tags_max;
+        let readable =
+            telemetry::pre_filter(readable_set(ctx, self.authz.as_ref(), max_tags)).await?;
         timings.readable_set_ms = t.elapsed().as_millis() as u64;
         debug.readable_tags = readable.tags.len() as u32;
         observe(&mut probe, |p| p.on_readable(&readable));
@@ -321,6 +332,8 @@ impl SearchService {
         // 2. クエリ埋め込み（keyword 単独モードでは不要）。
         let t = Instant::now();
         let query_vector = self.embed_query(ctx, query, mode).await?;
+        // 埋め込みが得られないと dense は黙って飛ばされる（keyword だけの縮退）。分類用に残す。
+        debug.embedding_degraded = mode != SearchMode::Keyword && query_vector.is_none();
         timings.embed_ms = t.elapsed().as_millis() as u64;
         observe(&mut probe, |p| p.on_query_vector(query_vector.as_deref()));
 
@@ -403,10 +416,12 @@ impl SearchService {
                 .collect();
             // 上限スコープの再検証も採択条件に含める（落ちた分は `seen` に入っているので、
             // 次ラウンドのバックフィルが上限内の候補で埋め直す・Codex）。
+            let before_bounds = round_live.len();
             for bound in bounds {
                 let inside = self.files_within(ctx, bound, &round_live).await?;
                 round_live.retain(|c| inside.contains(&c.node_id));
             }
+            debug.scope_dropped += (before_bounds - round_live.len()) as u32;
             allowed.extend(round_live);
 
             if allowed.len() >= pool_target
@@ -485,7 +500,7 @@ impl SearchService {
         kept
     }
 
-    /// クエリを埋め込む（keyword 単独モードでは埋め込まない）。
+    /// クエリ埋め込み（keyword 単独モードでは不要なので `None`）。計装は [`crate::telemetry::embed`]。
     async fn embed_query(
         &self,
         ctx: &AuthContext,
