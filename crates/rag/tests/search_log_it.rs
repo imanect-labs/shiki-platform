@@ -539,7 +539,9 @@ async fn retention_and_tenant_purge_remove_rows() {
     tx.commit().await.unwrap();
 
     let log = SearchLog::new(env.pool.clone());
-    assert!(log.sweep().await.unwrap() >= 1);
+    // sweep は全テナントが対象で、同じバイナリの他のテストの sweep が先にこの行を消すことがある。
+    // 消した件数ではなく、古い行が消えて新しい行が残ったことで確かめる。
+    log.sweep().await.unwrap();
     assert!(log.by_trace(&env.ctx, &old).await.unwrap().is_empty());
     assert_eq!(log.by_trace(&env.ctx, &fresh).await.unwrap().len(), 1);
 
