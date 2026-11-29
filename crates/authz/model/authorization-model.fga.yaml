@@ -1,0 +1,298 @@
+# authorization model の振る舞いテスト（`fga model test`）。
+#
+# authorization-model.fga のコメントに書かれたポリシ決定を、check / list_objects の期待値として固定する。
+# モデルを変えて権限が意図せず広がる（admin が閲覧権に連鎖する・editor が user:* を受理する・
+# ロール継承の向きが逆になる等）と、ここが落ちる。
+#
+# - 否定側（「〜では読めない」）を厚くする。権限の拡大は肯定側のテストでは見つからない。
+# - 識別子は本番と同じテナント名前空間化（`<type>:<tenant>|<id>`・crates/authz/src/object.rs）で書く。
+#   t1 / t2 は別テナント、alice は同じ local id を両テナントに持たせ、越境しないことを見る。
+# - 期待値を変えるのはポリシ決定の変更なので human のレビューを通す（CLAUDE.md）。
+# - 実行: bash scripts/check-fga-model.sh（CI は quality ジョブ）。
+name: shiki authorization model
+model_file: ./authorization-model.fga
+
+tuples:
+  # --- organization / role ---
+  - { user: "user:t1|alice", relation: member, object: "organization:t1|acme" }
+  - { user: "user:t1|bob", relation: member, object: "organization:t1|acme" }
+  - { user: "user:t1|admin", relation: admin, object: "organization:t1|acme" }
+  - { user: "user:t1|auditor", relation: audit_viewer, object: "organization:t1|acme" }
+  - { user: "user:t2|alice", relation: member, object: "organization:t2|acme" }
+  # 営業部 ⊇ 営業1課（上方向ロールアップ）
+  - { user: "user:t1|sales1", relation: member, object: "role:t1|sales-1" }
+  - { user: "user:t1|salesboss", relation: member, object: "role:t1|sales" }
+  - { user: "role:t1|sales-1#member", relation: member, object: "role:t1|sales" }
+
+  # --- storage: folder ツリー root > mid > leaf、file は leaf 配下と root 直下 ---
+  - { user: "folder:t1|root", relation: parent, object: "folder:t1|mid" }
+  - { user: "folder:t1|mid", relation: parent, object: "folder:t1|leaf" }
+  - { user: "folder:t1|leaf", relation: parent, object: "file:t1|report" }
+  - { user: "user:t1|owner", relation: owner, object: "folder:t1|root" }
+  - { user: "user:t1|owner", relation: owner, object: "file:t1|orphan" }
+  - { user: "user:t1|viewer", relation: viewer, object: "folder:t1|mid" }
+  - { user: "user:t1|editor", relation: editor, object: "folder:t1|leaf" }
+  - { user: "role:t1|sales#member", relation: viewer, object: "folder:t1|sales-docs" }
+  # 共有リンク: 社内（organization#member）と redeem 由来の per-user 付与
+  - { user: "organization:t1|acme#member", relation: viewer, object: "folder:t1|company" }
+  - { user: "user:t1|redeemer", relation: viewer_via_link, object: "file:t1|linked" }
+  - { user: "user:t1|redeemer", relation: editor_via_link, object: "folder:t1|linked-edit" }
+  # 予約済みの user:*（現状の共有リンクは書かない）
+  - { user: "user:*", relation: viewer, object: "folder:t1|public" }
+  - { user: "workflow:t1|nightly", relation: owner, object: "folder:t1|wf-out" }
+
+  # --- thread ---
+  - { user: "user:t1|owner", relation: owner, object: "thread:t1|chat" }
+  - { user: "user:t1|commenter", relation: commenter, object: "thread:t1|chat" }
+  - { user: "role:t1|sales-1#member", relation: viewer, object: "thread:t1|chat" }
+
+  # --- artifact ---
+  - { user: "user:t1|owner", relation: owner, object: "artifact:t1|skill" }
+  - { user: "organization:t1|acme#member", relation: viewer, object: "artifact:t1|skill" }
+  - { user: "workflow:t1|nightly", relation: viewer, object: "artifact:t1|ir" }
+
+  # --- secret ---
+  - { user: "user:t1|owner", relation: owner, object: "secret:t1|api-key" }
+  - { user: "miniapp:t1|crm", relation: can_use, object: "secret:t1|api-key" }
+  - { user: "workflow:t1|nightly", relation: can_use, object: "secret:t1|api-key" }
+
+  # --- data_table / data_record ---
+  - { user: "miniapp:t1|crm", relation: owner, object: "data_table:t1|deals" }
+  - { user: "role:t1|sales#member", relation: viewer, object: "data_table:t1|deals" }
+  - { user: "user:t1|editor", relation: editor, object: "data_table:t1|deals" }
+  - { user: "user:t1|bob", relation: editor, object: "data_record:t1|deal-1" }
+  - { user: "role:t1|sales-1#member", relation: viewer, object: "data_record:t1|deal-2" }
+
+tests:
+  - name: organization の 3 relation は互いに含意しない（#553・#634）
+    check:
+      - user: "user:t1|admin"
+        object: "organization:t1|acme"
+        assertions: { admin: true, member: false, audit_viewer: false }
+      - user: "user:t1|auditor"
+        object: "organization:t1|acme"
+        assertions: { audit_viewer: true, admin: false, member: false }
+      - user: "user:t1|alice"
+        object: "organization:t1|acme"
+        assertions: { member: true, admin: false, audit_viewer: false }
+      - user: "user:t2|alice"
+        object: "organization:t1|acme"
+        assertions: { member: false }
+
+  - name: ロールは上方向にだけロールアップする（子のメンバーは親のメンバー・逆は成り立たない）
+    check:
+      - user: "user:t1|sales1"
+        object: "role:t1|sales"
+        assertions: { member: true }
+      - user: "user:t1|salesboss"
+        object: "role:t1|sales-1"
+        assertions: { member: false }
+      - user: "user:t1|alice"
+        object: "role:t1|sales"
+        assertions: { member: false }
+
+  - name: folder / file は owner ⊇ editor ⊇ viewer で、親フォルダから多段に継承する
+    check:
+      - user: "user:t1|owner"
+        object: "file:t1|report"
+        assertions: { owner: false, editor: true, viewer: true }
+      - user: "user:t1|owner"
+        object: "folder:t1|root"
+        assertions: { owner: true, editor: true, viewer: true }
+      - user: "user:t1|viewer"
+        object: "file:t1|report"
+        assertions: { viewer: true, editor: false, owner: false }
+      - user: "user:t1|editor"
+        object: "file:t1|report"
+        assertions: { editor: true, viewer: true, owner: false }
+      - user: "user:t1|owner"
+        object: "file:t1|orphan"
+        assertions: { owner: true, editor: true, viewer: true }
+
+  - name: 継承は子から親へは遡らない
+    check:
+      - user: "user:t1|viewer"
+        object: "folder:t1|root"
+        assertions: { viewer: false }
+      - user: "user:t1|editor"
+        object: "folder:t1|mid"
+        assertions: { editor: false, viewer: false }
+
+  - name: owner は親フォルダから継承しない（owner の横展開を防ぐ）
+    check:
+      - user: "user:t1|owner"
+        object: "folder:t1|leaf"
+        assertions: { owner: false }
+
+  - name: org メンバー・org 管理者・監査担当であるだけでは中身を読めない（厳格モデル・PIT-65）
+    check:
+      - user: "user:t1|alice"
+        object: "file:t1|report"
+        assertions: { viewer: false, editor: false }
+      - user: "user:t1|admin"
+        object: "folder:t1|root"
+        assertions: { viewer: false, editor: false, owner: false }
+      - user: "user:t1|admin"
+        object: "thread:t1|chat"
+        assertions: { viewer: false }
+      - user: "user:t1|admin"
+        object: "artifact:t1|ir"
+        assertions: { viewer: false }
+      - user: "user:t1|admin"
+        object: "secret:t1|api-key"
+        assertions: { can_use: false }
+      - user: "user:t1|admin"
+        object: "data_table:t1|deals"
+        assertions: { viewer: false }
+      - user: "user:t1|auditor"
+        object: "file:t1|report"
+        assertions: { viewer: false }
+
+  - name: role#member への共有は配下ロールのメンバーまで届き、ロール外には届かない
+    check:
+      - user: "user:t1|sales1"
+        object: "folder:t1|sales-docs"
+        assertions: { viewer: true, editor: false }
+      - user: "user:t1|salesboss"
+        object: "folder:t1|sales-docs"
+        assertions: { viewer: true }
+      - user: "user:t1|alice"
+        object: "folder:t1|sales-docs"
+        assertions: { viewer: false }
+
+  - name: 社内共有リンク（organization#member）は同じ組織のメンバーだけに届く（#342）
+    check:
+      - user: "user:t1|alice"
+        object: "folder:t1|company"
+        assertions: { viewer: true, editor: false }
+      - user: "user:t2|alice"
+        object: "folder:t1|company"
+        assertions: { viewer: false }
+      # admin は organization#member を含意しないので、社内リンクでも読めない
+      - user: "user:t1|admin"
+        object: "folder:t1|company"
+        assertions: { viewer: false }
+
+  - name: redeem 由来の付与は editor_via_link ⊇ viewer、viewer_via_link は閲覧のみ（#366）
+    check:
+      - user: "user:t1|redeemer"
+        object: "file:t1|linked"
+        assertions: { viewer: true, editor: false, viewer_via_link: true, editor_via_link: false }
+      - user: "user:t1|redeemer"
+        object: "folder:t1|linked-edit"
+        assertions: { editor: true, viewer: true, owner: false }
+
+  - name: user:* は viewer だけが受理する（editor へは昇格しない・#342 A-2）
+    check:
+      - user: "user:t1|alice"
+        object: "folder:t1|public"
+        assertions: { viewer: true, editor: false }
+      # 越境を subject 側では防いでいない現状の構造を固定する（モデルの user:* のコメント）。
+      # 跨ぎ公開を開く／閉じる設計変更をしたら、この期待値も見直す。
+      - user: "user:t2|alice"
+        object: "folder:t1|public"
+        assertions: { viewer: true, editor: false }
+
+  - name: workflow プリンシパルは委譲されたものだけに届く（Task 10.4a）
+    check:
+      - user: "workflow:t1|nightly"
+        object: "folder:t1|wf-out"
+        assertions: { owner: true, editor: true, viewer: true }
+      - user: "workflow:t1|nightly"
+        object: "artifact:t1|ir"
+        assertions: { viewer: true, editor: false, owner: false }
+      - user: "workflow:t1|nightly"
+        object: "folder:t1|root"
+        assertions: { viewer: false }
+
+  - name: thread は owner ⊇ editor ⊇ commenter ⊇ viewer（#37）
+    check:
+      - user: "user:t1|owner"
+        object: "thread:t1|chat"
+        assertions: { owner: true, editor: true, commenter: true, viewer: true }
+      - user: "user:t1|commenter"
+        object: "thread:t1|chat"
+        assertions: { commenter: true, viewer: true, editor: false, owner: false }
+      - user: "user:t1|sales1"
+        object: "thread:t1|chat"
+        assertions: { viewer: true, commenter: false }
+      - user: "user:t1|alice"
+        object: "thread:t1|chat"
+        assertions: { viewer: false }
+
+  - name: artifact の organization#member は閲覧だけ（公式 skill を org 全員が書き換えない・#387）
+    check:
+      - user: "user:t1|alice"
+        object: "artifact:t1|skill"
+        assertions: { viewer: true, editor: false, owner: false }
+      - user: "user:t2|alice"
+        object: "artifact:t1|skill"
+        assertions: { viewer: false }
+
+  - name: secret の can_use は owner を含意しない（Task 10.9）
+    check:
+      - user: "user:t1|owner"
+        object: "secret:t1|api-key"
+        assertions: { owner: true, can_use: true }
+      - user: "miniapp:t1|crm"
+        object: "secret:t1|api-key"
+        assertions: { can_use: true, owner: false }
+      - user: "workflow:t1|nightly"
+        object: "secret:t1|api-key"
+        assertions: { can_use: true, owner: false }
+      - user: "user:t1|alice"
+        object: "secret:t1|api-key"
+        assertions: { can_use: false }
+
+  - name: data_table は owner ⊇ editor ⊇ viewer、miniapp は所有テーブルにだけ届く（Task 9.2・9.6）
+    check:
+      - user: "miniapp:t1|crm"
+        object: "data_table:t1|deals"
+        assertions: { owner: true, editor: true, viewer: true }
+      - user: "miniapp:t1|crm"
+        object: "data_table:t1|other"
+        assertions: { owner: false, editor: false, viewer: false }
+      - user: "user:t1|sales1"
+        object: "data_table:t1|deals"
+        assertions: { viewer: true, editor: false }
+      - user: "user:t1|editor"
+        object: "data_table:t1|deals"
+        assertions: { editor: true, viewer: true, owner: false }
+
+  - name: data_record の個別共有は editor ⊇ viewer で、テーブルの権限とは連動しない（Task 9.3）
+    check:
+      - user: "user:t1|bob"
+        object: "data_record:t1|deal-1"
+        assertions: { editor: true, viewer: true }
+      - user: "user:t1|sales1"
+        object: "data_record:t1|deal-2"
+        assertions: { viewer: true, editor: false }
+      # テーブルの viewer であることは行の個別共有を含意しない（行の基礎可視性は data の述語が決める）
+      - user: "user:t1|salesboss"
+        object: "data_record:t1|deal-1"
+        assertions: { viewer: false }
+
+  - name: 閲覧できるオブジェクトの一覧が広がっていない
+    list_objects:
+      - user: "user:t1|viewer"
+        type: folder
+        assertions:
+          viewer: ["folder:t1|mid", "folder:t1|leaf", "folder:t1|public"]
+          editor: []
+      - user: "user:t1|viewer"
+        type: file
+        assertions:
+          viewer: ["file:t1|report"]
+      - user: "user:t1|alice"
+        type: folder
+        assertions:
+          viewer: ["folder:t1|company", "folder:t1|public"]
+          editor: []
+      - user: "user:t1|admin"
+        type: file
+        assertions:
+          viewer: []
+      - user: "user:t2|alice"
+        type: artifact
+        assertions:
+          viewer: []
