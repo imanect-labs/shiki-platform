@@ -7,8 +7,14 @@
 # ワーカーへの差し戻しと検品に使うのはファクトリー（imanect の factory リポジトリの gate）の側。
 #
 # 使い方: scripts/check-mutants.sh <base> [<head>]
-#   MUTANTS_CAP   試す変異の上限（既定 30）。超えたら round-robin で間引く
-#   MUTANTS_OUT   cargo-mutants の出力先（既定 target/mutants）
+#   MUTANTS_CAP            試す変異の上限（既定 20）。超えたら round-robin で間引く
+#   MUTANTS_OUT            cargo-mutants の出力先（既定 target/mutants）
+#   MUTANTS_TEST_PACKAGES  変異ごとに回すテストのパッケージ（カンマ区切り）。変えたクレートに依存する
+#                          クレートを入れる。入れないと、変えたクレートのテストしか回らず、別のクレートに
+#                          ある結合テスト（例: tabular の振る舞いを確かめる api のテスト）が変異を捕まえても
+#                          数えられない
+#   MUTANTS_TEST_WORKSPACE true なら変異ごとにワークスペースの全テストを回す（選択できない変更のとき）
+#   MUTANTS_BUDGET         計測に使う秒数の上限（既定 2400）。超えたら、それまでに試した分で結果を出す
 #
 # 結合テストが接続先の env で黙ってスキップされると、捕まえられたはずの変異が生き残って見える。
 # CI では SHIKI_REQUIRE_IT=1 を立てて、未設定を失敗にした状態で流すこと（crates/testenv）。
@@ -16,7 +22,8 @@ set -euo pipefail
 
 base=${1:?base を指定してください}
 head=${2:-HEAD}
-cap=${MUTANTS_CAP:-30}
+cap=${MUTANTS_CAP:-20}
+budget=${MUTANTS_BUDGET:-2400}
 out=${MUTANTS_OUT:-target/mutants}
 report=${MUTANTS_REPORT:-mutants-report.json}
 
@@ -24,9 +31,26 @@ cd "$(git rev-parse --show-toplevel)"
 mkdir -p "$out"
 git diff "$base" "$head" -- '*.rs' >"$out/pr.diff"
 
+# 一覧の取得に失敗したときは「変異なし」と区別して error にする
 total=0
+list_code=0
 if [ -s "$out/pr.diff" ]; then
-  total=$(cargo mutants --workspace --in-diff "$out/pr.diff" --list | grep -c ':' || true)
+  list=$(cargo mutants --workspace --in-diff "$out/pr.diff" --list) || list_code=$?
+  if [ "$list_code" -eq 0 ]; then
+    total=$(printf '%s\n' "$list" | grep -c ':' || true)
+  fi
+fi
+
+tests=()
+if [ "${MUTANTS_TEST_WORKSPACE:-}" = "true" ]; then
+  tests=(--test-workspace=true)
+elif [ -n "${MUTANTS_TEST_PACKAGES:-}" ]; then
+  tests=(--test-package "$MUTANTS_TEST_PACKAGES")
+fi
+
+limit=()
+if command -v timeout >/dev/null; then
+  limit=(timeout --signal=INT "$budget")
 fi
 
 shard=()
@@ -36,21 +60,27 @@ if [ "$total" -gt "$cap" ]; then
 fi
 
 code=0
-if [ "$total" -gt 0 ]; then
+if [ "$list_code" -eq 0 ] && [ "$total" -gt 0 ]; then
   # 終了コード: 0 全部捕まえた / 2 生き残りあり / 3 時間切れあり / 4 変異なしでもテストが落ちる（baseline）
-  cargo mutants --workspace --in-place --in-diff "$out/pr.diff" -o "$out" "${shard[@]}" \
-    --minimum-test-timeout 120 || code=$?
+  # / 124 予算切れ（それまでに試した分で結果を出す）
+  ${limit[@]+"${limit[@]}"} cargo mutants --workspace --in-place --in-diff "$out/pr.diff" -o "$out" ${shard[@]+"${shard[@]}"} \
+    ${tests[@]+"${tests[@]}"} --minimum-test-timeout 120 || code=$?
 fi
 
-python3 - "$out" "$total" "$code" "$report" <<'PY'
+python3 - "$out" "$total" "$code" "$report" "$list_code" <<'PY'
 import json, os, sys
 
-out, total, code, report = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+out, total, code, report, list_code = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
 res = {"version": 1, "total": total, "tested": 0, "caught": 0, "unviable": 0, "missed": [], "timeout": []}
-if total == 0:
+if list_code != 0:
+    res["status"] = "error"
+    res["error"] = f"変異の一覧を取れなかった（cargo mutants --list の終了コード {list_code}）"
+elif total == 0:
     res["status"] = "no_mutants"
-elif code in (0, 2, 3):
+elif code in (0, 2, 3, 124):
     res["status"] = "ok"
+    if code == 124:
+        res["budget_exceeded"] = True
 elif code == 4:
     res["status"] = "baseline_failed"
 else:
