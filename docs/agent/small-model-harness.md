@@ -4,6 +4,7 @@
 > 関連: [Phase 5 / Task 5.3](../roadmap/phase-5.md)（コンテキスト管理・圧縮）・Task 5.5（失敗回復）・
 > design §4.4（agent-core）・#529（窓に合わせた剪定）・#1326（畳んだ結果の注記）・[budget-planning.md](./budget-planning.md)。
 > 評価基盤: [eval/agent-harness/](../../eval/agent-harness/README.md)。
+> 実装の詳細（モジュール・呼び出し順・閾値・テスト）: [small-model-harness-impl.md](./small-model-harness-impl.md)。
 
 ## 1. 解決する問題
 
