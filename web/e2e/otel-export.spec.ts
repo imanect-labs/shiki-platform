@@ -288,11 +288,20 @@ test.describe("middleware（rewrites の素通し）", () => {
 test.describe("span の URL 情報の整形", () => {
   test("文字列に埋め込まれた生パス・クエリ・URL の認証情報を落とす", () => {
     const cases: [string, string, string?][] = [
-      ["fetch failed (GET /files/RAWID?x=SECRET)", "fetch failed (GET )"],
+      // クエリは閉じ括弧ごと落とす（クエリの中の括弧と区別できないので、取りこぼさない側に倒す）。
+      ["fetch failed (GET /files/RAWID?x=SECRET)", "fetch failed (GET"],
+      ["fetch failed (GET /files/RAWID)", "fetch failed (GET )"],
       ['url="/x/RAWID?y=SECRET" path=/p/RAWID, next', 'url="" path=, next'],
       ["http://user:pass@host:8080/p/RAWID?q=SECRET end", "http://host:8080 end"],
       ["fetch GET https://h.example/a/RAWID?b=SECRET", "fetch GET https://h.example"],
       ["callback ?code=SECRET done", "callback done"],
+      // クエリ・フラグメントは括弧・カンマを含んでも丸ごと落とす。
+      ["GET /files/RAWID?a=(SECRET),b=SECRET#frag-SECRET end", "GET end"],
+      ["see http://h/p/RAWID?x=(SECRET)#SECRET.", "see http://h"],
+      // 括弧・引用符以外の区切り（`>`・`|`・`;`）の後ろの生パスも落とす。
+      ["a>/x/RAWID|/y/RAWID;/z/RAWID", "a>"],
+      // ルートと同じパスでも、付いたクエリは落とす。
+      ["render /drive/[id]?x=SECRET", "render /drive/[id]", "/drive/[id]"],
       // 語の途中の `/` とルートテンプレートは残す。
       ["text/html; charset=utf-8", "text/html; charset=utf-8"],
       ["render route (app) /drive/[id]", "render route (app) /drive/[id]", "/drive/[id]"],
@@ -316,6 +325,8 @@ test.describe("span の URL 情報の整形", () => {
         "http.target": "/drive/RAWID?x=SECRET",
         "next.route": "/drive/[id]",
         "error.detail": "at handler (/drive/RAWID)",
+        "url.fragment": "token=SECRET",
+        "http.request.header.referer": "https://web.example/drive/RAWID?x=SECRET",
       },
       links: [],
       events: [
@@ -336,6 +347,7 @@ test.describe("span の URL 情報の整形", () => {
     expect(out.attributes["http.route"]).toBe("/drive/[id]");
     expect(out.attributes["http.response.status_code"]).toBe(500);
     expect(out.attributes["http.target"]).toBeUndefined();
+    expect(out.attributes["url.fragment"]).toBeUndefined();
     expect(out.events[0].attributes?.["exception.message"]).toBe("fetch http://api:8080 failed");
     const dump = JSON.stringify({ name: out.name, attributes: out.attributes, events: out.events, status: out.status });
     for (const raw of ["RAWID", "SECRET", "u:p@"]) expect(dump).not.toContain(raw);

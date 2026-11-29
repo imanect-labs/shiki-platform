@@ -38,6 +38,11 @@ const RAW_URL_KEYS = new Set([
   "url.full",
   "url.path",
   "url.query",
+  "url.fragment",
+  "url.original",
+  // 参照元（ブラウザの前のページの URL）。
+  "http.referer",
+  "http.request.header.referer",
   // @vercel/otel が fetch・サーバ span に付ける（値は URL・生パス）。
   "resource.name",
   // Next.js の span 名の控え（`GET /drive/0f3a…` の形）。
@@ -112,27 +117,30 @@ function scrubValue(value: AttributeValue | undefined, route: string | undefined
   return value;
 }
 
-/// 文字列に埋め込まれた URL・生パス・クエリを落とす（span 名・属性・イベント・status の message に使う）。
+/// 文字列に埋め込まれた URL・生パス・クエリ・フラグメントを落とす（span 名・属性・イベント・status の message に使う）。
 ///
-/// - 絶対 URL（`scheme://user:pass@host:port/path?query`）は `scheme://host:port` だけにする（認証情報・パス・クエリを落とす）。
-/// - `/` で始まる語（生パス・クエリ付きも含む）は落とす。語の始まりは行頭・空白・括弧・引用符・`=`・`:`・`,` の直後
-///   （例外メッセージの `(GET /files/…)`・`url="/x?y"`・`path=/x` に当たる）。`text/html` のような語の途中の `/` は残す。
-///   ルートテンプレートと同じ語は残す（`render route (app) /drive/[id]` などの Next.js の内部 span 名）。
-/// - パスの付かないクエリ（`?code=…`）も落とす。
+/// - 絶対 URL（`scheme://user:pass@host:port/path?query#frag`）は `scheme://host:port` だけにする。
+/// - `/` で始まる語（生パス）は落とす。語の始まりは行頭か、英数字・`.`・`~`・`%`・`-`・`_` 以外の文字の直後
+///   （空白・括弧・引用符・`=`・`:`・`,`・`>` など。例外メッセージの `(GET /files/…)`・`url="/x?y"` に当たる）。
+///   `text/html` のような語の途中の `/` は残す。ルートテンプレートと同じパスは残す（クエリ・フラグメントは落とす）。
+/// - クエリ・フラグメント（`?…`・`#…`）は、括弧・カンマ・波括弧を含んでも空白・引用符・`<>` まで丸ごと落とす。
+///   パスの付かないクエリ（`?code=…`）も落とす。
+/// `/` で始まらない相対パス（`files/0f3a…`）は普通の文と区別できないので対象外（属性のキーで落とす）。
 export function scrubText(text: string, route?: string): string {
   return text
-    .replace(SCRUB_PATTERN, (whole, scheme?: string, host?: string, lead?: string, path?: string) => {
+    .replace(SCRUB_PATTERN, (_whole, scheme?: string, host?: string, lead?: string, path?: string) => {
       if (scheme !== undefined) return `${scheme}${host}`;
-      if (path !== undefined) return path === route ? whole : (lead ?? "");
+      if (path !== undefined) return path === route ? `${lead}${path}` : (lead ?? "");
       return "";
     })
     .replace(/\s{2,}/g, " ")
     .trim();
 }
 
-/// 1) 絶対 URL、2) 語の始まりの `/` から続く生パス、3) パスの付かないクエリ。
+/// 1) 絶対 URL（＋パス・クエリ・フラグメント）、2) 語の始まりの `/` から続く生パス（＋クエリ・フラグメント）、
+/// 3) パスの付かないクエリ。クエリ・フラグメントの部分は空白・引用符・`<>` までを丸ごと含める。
 const SCRUB_PATTERN =
-  /\b([a-z][a-z0-9+.-]*:\/\/)(?:[^\s/?#@]*@)?([^\s/?#@"'`<>()]+)[^\s"'`<>()]*|(^|[\s(\[{"'`=:,<])(\/[^\s"'`()<>{},]*)|\?[^\s"'`()<>]+/gi;
+  /\b([a-z][a-z0-9+.-]*:\/\/)(?:[^\s/?#@]*@)?([^\s/?#@"'`<>()]+)[^\s"'`<>?#()]*(?:[?#][^\s"'`<>]*)?|(^|[^\w.~%-])(\/[^\s"'`()<>{},?#]*)(?:[?#][^\s"'`<>]*)?|\?[^\s"'`<>]+/gi;
 
 function routeOf(attributes: Attributes): string | undefined {
   for (const key of ROUTE_KEYS) {
