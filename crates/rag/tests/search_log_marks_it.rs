@@ -66,7 +66,9 @@ fn entry(message: Uuid, caller: SearchCaller, chunks: &[Uuid]) -> SearchLogEntry
         debug: SearchDebug::default(),
         results: chunks.iter().map(|c| (Uuid::new_v4(), *c)).collect(),
         zero_reason: chunks.is_empty().then_some(ZeroReason::NoCandidates),
-        started: Some(Instant::now()),
+        // 開始時刻は付けない（回は記録した順）。µs 差の開始時刻は DB の時計へ換算する際の
+        // 揺れで前後し得るので、開始順は専用のテストで十分離した時刻を使って確かめる。
+        started: None,
     }
 }
 
