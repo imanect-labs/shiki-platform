@@ -342,6 +342,7 @@ async fn owner_regenerates_with_the_same_context_and_others_get_not_found() {
         search: &search,
         gateway: &gateway,
         default_system_prompt: "既定の指示",
+        max_tokens: Some(512),
     };
     let before = message_count(&pool, thread.id).await;
 
@@ -398,7 +399,7 @@ async fn owner_regenerates_with_the_same_context_and_others_get_not_found() {
     assert_eq!(default.model, "m");
     assert!(default.answer.contains("既定の指示\n\n# 参考"));
 
-    // 許可されていないモデルは gateway が拒否する（404 にはしない）。
+    // 組織が許可していない（カタログに無い）モデルは、通常の投稿と同じ解決で 400（404 にはしない）。
     let unknown = regen
         .run(
             &alice,
@@ -411,10 +412,48 @@ async fn owner_regenerates_with_the_same_context_and_others_get_not_found() {
             None,
         )
         .await;
+    assert!(matches!(unknown, Err(ChatError::Invalid(_))), "{unknown:?}");
+
+    // 組織がモデルの選択を禁じていれば、許可リスト内のモデルでも指定できない（通常の投稿と同じ）。
+    // 省略時は組織の既定で生成できる。
+    gateway
+        .update_tenant_settings(
+            &alice,
+            &llm_gateway::SettingsPatch {
+                allow_user_choice: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let forbidden = regen
+        .run(
+            &alice,
+            thread.id,
+            res.assistant_message_id,
+            &RegenerateRequest {
+                model: Some("m2".into()),
+                system_prompt: None,
+            },
+            None,
+        )
+        .await;
     assert!(
-        matches!(unknown, Err(ref e) if !matches!(e, ChatError::NotFound)),
-        "{unknown:?}"
+        matches!(forbidden, Err(ChatError::Invalid(_))),
+        "{forbidden:?}"
     );
+    let by_default = regen
+        .run(
+            &alice,
+            thread.id,
+            res.assistant_message_id,
+            &RegenerateRequest::default(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_default.model, "m");
 
     // 他人（同テナント・OpenFGA は通す＝管理者の代わり）・他テナントは NotFound。
     for other in [

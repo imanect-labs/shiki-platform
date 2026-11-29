@@ -9,22 +9,27 @@
 //!   post-filter ＋ hydrate）。読めない・消えたチャンクは使わず、件数と「再現不可」を返す。
 //! - 文脈テキストの組み立ては doc_search と共有する（[`agent_core::doc_context`]・古典注入と
 //!   同じ書式・番号は [`agent_core::CitationLedger`]）。
-//! - 生成は llm-gateway 経由（組織の許可モデル・利用上限の判定を通る）。**結果はスレッドに
-//!   保存しない**（応答で返すだけ）。会計は通常どおり記録する。
+//! - 会話の履歴は通常の生成と同じく、対象の回答の**祖先**だけ（別の枝の発話は混ぜない）。
+//! - モデルは通常の投稿と同じく組織の設定で解決する（選択の禁止・許可リスト・Auto）。出力の
+//!   上限はチャットの設定値。生成は llm-gateway 経由。**結果はスレッドに保存しない**
+//!   （応答で返すだけ）。会計は通常どおり記録する。
 
 use authz::AuthContext;
 use llm_gateway::{
-    GenerateRequest, GenerationRecord, LlmGateway, Message as LlmMessage, StreamDelta, Usage,
+    GenerateRequest, GenerationRecord, LlmGateway, Message as LlmMessage, ModelChoice, Role,
+    StreamDelta, Usage,
 };
 use uuid::Uuid;
 
 use crate::error::ChatError;
+use crate::model::{ContentBlock, Message, Role as ChatRole};
 use crate::store::{ChatStore, SnapshotEntry};
 
 /// 再生の指定（どちらも省略なら当時と同じ既定で生成する）。
 #[derive(Debug, Clone, Default)]
 pub struct RegenerateRequest {
-    /// 論理モデル名（省略時は既定モデル）。組織が許可していないモデルは gateway が拒否する。
+    /// 論理モデル名（省略時は組織の既定・Auto の振り先）。組織が選択を禁じている・許可して
+    /// いないモデルは [`ChatError::Invalid`]。
     pub model: Option<String>,
     /// システムプロンプト（省略時は呼び出し側が渡す既定）。文脈は常にこの後ろに付ける。
     pub system_prompt: Option<String>,
@@ -37,22 +42,26 @@ pub struct RegenerateOutcome {
     pub answer: String,
     /// 生成に使った論理モデル名。
     pub model: String,
-    /// 文脈に入れたチャンク ID（控えの順）。
+    /// 文脈に入れたチャンク ID（控えの順・当時複数回入ったチャンクはその回数だけ並ぶ）。
     pub used_chunk_ids: Vec<Uuid>,
-    /// 読めない・消えたため使わなかったチャンクの数。
+    /// 読めない・消えたため使わなかった（控えの）チャンクの数。
     pub dropped_count: usize,
     /// 当時、文脈長の都合で畳まれていたため入れなかったチャンクの数（再現不可には数えない）。
     pub folded_count: usize,
-    /// 当時の文脈を欠けなく再現できたか（`dropped_count == 0`）。
+    /// 当時の**チャンクの集合と並び**を欠けなく再現できたか（`dropped_count == 0`）。関連度の
+    /// 表記は控えに無いため、この判定には含まない。
     pub reproducible: bool,
     pub usage: Usage,
 }
 
-/// 控え → 読み直すチャンク ID（控えの順）。
+/// 控え → 読み直すチャンク ID。
 ///
 /// 畳まれた（切られた）チャンクは当時モデルが丸ごとは読んでいないので入れない（件数は返す）。
 /// ID として読めないもの（壊れた行）は使えなかった件数に入れる。
 pub(crate) struct RereadPlan {
+    /// 文脈に並べる順（控えの position 順。同じチャンクが複数回入っていればその回数だけ）。
+    pub order: Vec<Uuid>,
+    /// 読み直す ID（重複なし）。
     pub ids: Vec<Uuid>,
     pub invalid: usize,
     pub folded: usize,
@@ -62,6 +71,7 @@ pub(crate) fn plan(entries: &[SnapshotEntry]) -> RereadPlan {
     let mut sorted: Vec<&SnapshotEntry> = entries.iter().collect();
     sorted.sort_by_key(|e| e.position);
     let mut out = RereadPlan {
+        order: Vec::new(),
         ids: Vec::new(),
         invalid: 0,
         folded: 0,
@@ -70,7 +80,7 @@ pub(crate) fn plan(entries: &[SnapshotEntry]) -> RereadPlan {
         if e.folded {
             out.folded += 1;
         } else if let Ok(id) = Uuid::parse_str(&e.chunk_id) {
-            // 同じチャンクが別の回にも入っていたら 1 回だけ渡す（読み直しも重複を畳む）。
+            out.order.push(id);
             if !out.ids.contains(&id) {
                 out.ids.push(id);
             }
@@ -91,9 +101,66 @@ fn same_version(entries: &[SnapshotEntry], r: &rag::SearchResult) -> bool {
         .all(|e| e.version.is_none_or(|v| v == r.version))
 }
 
+/// 読み直した結果を控えの並び（重複込み）に戻す。戻り値は（並べた結果, 使えなかった件数）。
+fn arrange(
+    plan: &RereadPlan,
+    entries: &[SnapshotEntry],
+    results: Vec<rag::SearchResult>,
+) -> (Vec<rag::SearchResult>, usize) {
+    let by_id: std::collections::HashMap<Uuid, rag::SearchResult> = results
+        .into_iter()
+        .filter(|r| same_version(entries, r))
+        .map(|r| (r.chunk_id, r))
+        .collect();
+    let mut out = Vec::with_capacity(plan.order.len());
+    let mut missing = plan.invalid;
+    for id in &plan.order {
+        match by_id.get(id) {
+            Some(r) => out.push(r.clone()),
+            None => missing += 1,
+        }
+    }
+    (out, missing)
+}
+
+/// 対象の回答より前の会話（祖先だけ）→ モデルへ送る履歴。本文のテキストだけを使う。
+/// 最後が user の発話でなければ（答える質問が無い）`None`。
+pub(crate) fn history_before(path: &[Message], message_id: Uuid) -> Option<Vec<LlmMessage>> {
+    let end = path.iter().position(|m| m.id == message_id)?;
+    let history: Vec<LlmMessage> = path[..end]
+        .iter()
+        .filter_map(|m| {
+            let role = match m.role {
+                ChatRole::User => Role::User,
+                ChatRole::Assistant => Role::Assistant,
+                _ => return None,
+            };
+            let text = m
+                .content
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.trim().is_empty()).then(|| LlmMessage::text(role, text))
+        })
+        .collect();
+    matches!(history.last(), Some(m) if m.role == Role::User).then_some(history)
+}
+
 /// システムプロンプト＋文脈（古典注入と同じ見出し）。
 pub(crate) fn system_with_context(prompt: &str, context_text: &str) -> String {
     format!("{prompt}\n\n# 参考（社内文書検索の結果）\n{context_text}")
+}
+
+/// 権限なしも「無い」と同じにする（存在を明かさない）。
+fn hide_forbidden(e: ChatError) -> ChatError {
+    match e {
+        ChatError::Forbidden => ChatError::NotFound,
+        other => other,
+    }
 }
 
 /// 生成のやり直しに使う依存。
@@ -103,6 +170,8 @@ pub struct Regenerator<'a> {
     pub gateway: &'a LlmGateway,
     /// 指定が無いときのシステムプロンプト（チャットの設定と同じもの）。
     pub default_system_prompt: &'a str,
+    /// 出力の上限（チャットの設定と同じもの）。
+    pub max_tokens: Option<u32>,
 }
 
 impl Regenerator<'_> {
@@ -115,24 +184,19 @@ impl Regenerator<'_> {
         req: &RegenerateRequest,
         trace_id: Option<&str>,
     ) -> Result<RegenerateOutcome, ChatError> {
-        // 持ち主本人でなければ、権限なしも「無い」と同じ 404 にする（存在を明かさない）。
-        let snapshot = match self
+        let snapshot = self
             .store
             .context_snapshot(ctx, thread_id, message_id, trace_id)
             .await
-        {
-            Ok(Some(s)) => s,
-            Ok(None) | Err(ChatError::Forbidden | ChatError::NotFound) => {
-                return Err(ChatError::NotFound)
-            }
-            Err(e) => return Err(e),
-        };
-        let question = self
-            .store
-            .answer_question(ctx, thread_id, message_id)
-            .await?
-            .filter(|q| !q.trim().is_empty())
+            .map_err(hide_forbidden)?
             .ok_or(ChatError::NotFound)?;
+        let path = self
+            .store
+            .get_message_path(ctx, thread_id, message_id, trace_id)
+            .await
+            .map_err(hide_forbidden)?;
+        let history = history_before(&path, message_id).ok_or(ChatError::NotFound)?;
+        let (model, effort) = self.resolve_model(ctx, req.model.as_deref()).await?;
 
         let plan = plan(&snapshot.entries);
         let reread = self
@@ -144,13 +208,7 @@ impl Regenerator<'_> {
             )
             .await
             .map_err(|e| ChatError::Unavailable(format!("reread chunks: {e}")))?;
-        let before = reread.results.len();
-        let results: Vec<rag::SearchResult> = reread
-            .results
-            .into_iter()
-            .filter(|r| same_version(&snapshot.entries, r))
-            .collect();
-        let dropped_count = plan.invalid + reread.dropped + (before - results.len());
+        let (results, dropped_count) = arrange(&plan, &snapshot.entries, reread.results);
 
         // 文脈の組み立ては doc_search と共有（番号は 1 から振る・古典注入と同じ）。
         let mut doc = agent_core::doc_context(&results);
@@ -165,12 +223,8 @@ impl Regenerator<'_> {
             system_with_context(prompt, &doc.context_text)
         };
 
-        let model = req
-            .model
-            .clone()
-            .unwrap_or_else(|| self.gateway.default_model().to_string());
         let (answer, usage) = self
-            .generate(ctx, &model, system, &question, trace_id)
+            .generate(ctx, &model, effort, system, history, trace_id)
             .await?;
         Ok(RegenerateOutcome {
             answer,
@@ -183,24 +237,59 @@ impl Regenerator<'_> {
         })
     }
 
+    /// モデルの指定を組織の設定で解決する（通常の投稿と同じ `resolve_choice`）。
+    async fn resolve_model(
+        &self,
+        ctx: &AuthContext,
+        model: Option<&str>,
+    ) -> Result<(String, Option<llm_gateway::Effort>), ChatError> {
+        let choice = ModelChoice {
+            model: model.map(str::to_string),
+            effort: None,
+        };
+        match self
+            .gateway
+            .resolve_choice(ctx, &choice)
+            .await
+            .map_err(|e| ChatError::Internal(format!("tenant llm settings: {e}")))?
+        {
+            Ok(r) => Ok((r.model, r.effort)),
+            Err(e) => Err(ChatError::Invalid(e.to_string())),
+        }
+    }
+
     /// llm-gateway で 1 往復生成し、会計を記録する。
     async fn generate(
         &self,
         ctx: &AuthContext,
         model: &str,
+        effort: Option<llm_gateway::Effort>,
         system: String,
-        question: &str,
+        history: Vec<LlmMessage>,
         trace_id: Option<&str>,
     ) -> Result<(String, Usage), ChatError> {
         use futures::StreamExt as _;
 
+        // 会計・計装のプレビューは通常チャットと同じ扱い（最後の質問・回答の先頭）。
+        let question = history
+            .last()
+            .map(|m| {
+                m.content
+                    .iter()
+                    .filter_map(|b| match b {
+                        llm_gateway::Block::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
         let req = GenerateRequest {
             model: Some(model.to_string()),
             system: Some(system),
-            messages: vec![LlmMessage::text(llm_gateway::Role::User, question)],
+            messages: history,
             tools: Vec::new(),
-            effort: None,
-            max_tokens: None,
+            effort,
+            max_tokens: self.max_tokens,
             temperature: None,
             session_id: None,
         };
@@ -268,9 +357,108 @@ mod tests {
             entry(&a.to_string(), 5, false, Some(1)),
         ];
         let p = plan(&entries);
-        assert_eq!(p.ids, vec![a, c], "position 順・重複は最初の 1 件");
+        assert_eq!(
+            p.order,
+            vec![a, c, a],
+            "position 順・複数回入ったものはその回数だけ"
+        );
+        assert_eq!(p.ids, vec![a, c], "読み直しは重複なし");
         assert_eq!(p.invalid, 1);
         assert_eq!(p.folded, 1);
+    }
+
+    fn found(id: Uuid, version: i64) -> rag::SearchResult {
+        rag::SearchResult {
+            chunk_id: id,
+            file_id: Uuid::nil(),
+            file_name: "a".into(),
+            folder_id: None,
+            page: None,
+            heading_path: Vec::new(),
+            content: id.to_string(),
+            parent_content: None,
+            score: 0.0,
+            rerank_score: 0.0,
+            relevance: rag::Relevance::Medium,
+            version,
+            anchor: None,
+            quote: None,
+            boxes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn arrange_restores_snapshot_order_with_repeats_and_counts_missing() {
+        let (a, b, gone) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let entries = vec![
+            entry(&a.to_string(), 1, false, Some(1)),
+            entry(&gone.to_string(), 2, false, None),
+            entry(&b.to_string(), 3, false, Some(5)),
+            entry(&a.to_string(), 4, false, Some(1)),
+            entry("broken", 5, false, None),
+        ];
+        let p = plan(&entries);
+        // b は版が変わっていた（当時の文脈ではない）。
+        let (got, missing) = arrange(&p, &entries, vec![found(b, 6), found(a, 1)]);
+        let ids: Vec<Uuid> = got.iter().map(|r| r.chunk_id).collect();
+        assert_eq!(
+            ids,
+            vec![a, a],
+            "控えの並びに戻し、2 回入った a は 2 回並ぶ"
+        );
+        assert_eq!(missing, 3, "消えた・版違い・壊れた ID");
+    }
+
+    fn msg(id: Uuid, role: ChatRole, text: &str) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "role": role,
+            "content": [
+                { "type": "text", "text": text },
+                { "type": "thinking", "text": "思考は送らない" },
+            ],
+            "agent_mode": false,
+            "created_at": "2026-01-01T00:00:00Z",
+        }))
+        .expect("Message を組み立てる")
+    }
+
+    #[test]
+    fn history_is_the_ancestors_before_the_answer() {
+        let ids: Vec<Uuid> = (0..4).map(|_| Uuid::new_v4()).collect();
+        let path = vec![
+            msg(ids[0], ChatRole::User, "規程は？"),
+            msg(ids[1], ChatRole::Assistant, "第 5 条です"),
+            msg(ids[2], ChatRole::User, "それの例外は？"),
+            msg(ids[3], ChatRole::Assistant, "当時の回答"),
+        ];
+        let h = history_before(&path, ids[3]).expect("最後が質問");
+        let got: Vec<(Role, String)> = h
+            .iter()
+            .map(|m| {
+                let text = m
+                    .content
+                    .iter()
+                    .filter_map(|b| match b {
+                        llm_gateway::Block::Text { text } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<String>();
+                (m.role, text)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (Role::User, "規程は？".to_string()),
+                (Role::Assistant, "第 5 条です".to_string()),
+                (Role::User, "それの例外は？".to_string()),
+            ],
+            "対象の回答自身は入れず、前の往復は入れる"
+        );
+        // 答える質問が無い（対象が user の発話・経路に無い）なら None。
+        assert!(history_before(&path, ids[2]).is_none());
+        assert!(history_before(&path, Uuid::new_v4()).is_none());
     }
 
     #[test]

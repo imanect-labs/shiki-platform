@@ -28,7 +28,8 @@ const MAX_SYSTEM_PROMPT_CHARS: usize = 20_000;
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegenerateWithContextRequest {
-    /// 生成に使うモデル（論理名）。省略時は既定モデル。組織が許可していなければ 400。
+    /// 生成に使うモデル（論理名）。省略時は組織の既定（Auto の振り先）。組織が許可していない・
+    /// 選択を禁じているなら 400。
     #[serde(default)]
     pub model: Option<String>,
     /// システムプロンプト。省略時はチャットの設定と同じもの。文脈（当時の文書）はこの後ろに付く。
@@ -43,13 +44,14 @@ pub struct RegenerateWithContextResponse {
     pub answer: String,
     /// 生成に使ったモデル（論理名）。
     pub model: String,
-    /// 文脈に入れたチャンク ID（当時の文脈の順）。
+    /// 文脈に入れたチャンク ID（当時の文脈の順・複数回入ったものはその回数だけ）。
     pub used_chunk_ids: Vec<Uuid>,
     /// 読めなくなった・消えたため使わなかったチャンクの数。
     pub dropped_count: usize,
     /// 当時、文脈長の都合で畳まれていたため入れなかったチャンクの数。
     pub folded_count: usize,
-    /// 当時の文脈を欠けなく再現できたか（false は「再現不可」: 使えないチャンクがあった）。
+    /// 当時のチャンクの集合と並びを欠けなく再現できたか（false は「再現不可」: 使えないチャンクが
+    /// あった）。関連度の表記は控えに無いため判定に含まない。
     pub reproducible: bool,
 }
 
@@ -93,7 +95,7 @@ fn validate(req: &RegenerateWithContextRequest) -> Result<(), ApiError> {
     ),
     responses(
         (status = 200, description = "生成した（スレッドには保存しない）", body = RegenerateWithContextResponse),
-        (status = 400, description = "入力不正・許可されていないモデル"),
+        (status = 400, description = "入力不正・組織が許可していない／選択を禁じているモデル"),
         (status = 404, description = "自分の会話の回答ではない／文脈の控えが無い"),
         (status = 429, description = "利用上限"),
         (status = 503, description = "chat・検索・LLM が無効"),
@@ -123,6 +125,14 @@ pub async fn regenerate_with_context(
         search,
         gateway,
         default_system_prompt: &default_prompt,
+        // 出力の上限は通常チャットと同じ設定値（`wiring.rs`）。
+        max_tokens: Some(
+            state
+                .config
+                .chat
+                .max_tokens
+                .unwrap_or_else(|| chat::WorkerConfig::default().max_tokens),
+        ),
     }
     .run(
         &ctx,
