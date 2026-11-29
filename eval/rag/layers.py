@@ -16,7 +16,7 @@
 |---|---|---|
 | 解析 | 知識が無い問題以外 | 正解の一節がすべて、いずれかのチャンクにそのまま入っている |
 | 埋め込み | 解析の成功（診断に失敗した問題を除く） | dense 単独・keyword 単独の候補で k 位以内 |
-| 検索 | 同上 | post-filter（二段 authz の後段）を通った／融合＋post-filter 後（リランク前）で k 位以内 |
+| 検索 | 埋め込みの成功（dense 単独か keyword 単独のどちらかで k 位以内） | post-filter（二段 authz の後段）を通った／融合＋post-filter 後（リランク前）で k 位以内 |
 | リランク | 検索の成功 | リランク後（足切り前）・足切り後で k 位以内。下限で落ちた割合・順位の変化 |
 
 診断（`SearchService::diagnose`）がエラーを返した問題は、検索の品質ではなく実行の失敗なので、
@@ -167,7 +167,9 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
     parsed_all = [r for r in qs if parse_ok(r)]
     # 診断に失敗した問題は、検索の未ヒットと混ぜないよう後ろの層の母数から外す。
     parsed = [r for r in parsed_all if not diagnose_failed(r)]
-    searched = [r for r in parsed if search_hit(r, k)]
+    # hybrid は dense と keyword を融合するので、どちらかで k 位以内に入った問題を埋め込みの成功とする。
+    embedded = [r for r in parsed if dense_hit(r, k) or keyword_hit(r, k)]
+    searched = [r for r in embedded if search_hit(r, k)]
     moved = [
         fusion_rank(r) - rr
         for r in searched
@@ -196,22 +198,22 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
         _count(
             "検索",
             "post-filter を通った（二段 authz の後段で落ちなかった）",
-            "解析の成功",
-            parsed,
+            "埋め込みの成功",
+            embedded,
             post_filter_passed,
         ),
         _count(
             "検索",
             f"融合＋post-filter 後 recall@{k}（リランク前）",
-            "解析の成功",
-            parsed,
+            "埋め込みの成功",
+            embedded,
             lambda r: search_hit(r, k),
         ),
         _count(
             "検索",
             "リランクに回った（融合の順位 ≤ rerank_pool）",
-            "解析の成功",
-            parsed,
+            "埋め込みの成功",
+            embedded,
             reached_rerank,
         ),
         _count(

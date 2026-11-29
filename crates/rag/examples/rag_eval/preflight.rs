@@ -1,18 +1,21 @@
 //! 評価を始める前の確認: 評価専用 DB の用意と、worker が評価の設定と同じモデルを積んでいるか。
 
-use std::collections::HashSet;
 use std::str::FromStr as _;
 
 use sqlx::postgres::PgConnectOptions;
-use sqlx::PgPool;
 use sqlx::{ConnectOptions as _, Connection as _};
 
 use crate::settings::Settings;
 use crate::BoxError;
 
-/// `RAG_EVAL_DATABASE_URL` のデータベースが無ければ作る（同じサーバの `postgres` DB から）。
+/// 評価が作った DB に置く印の表。これがある DB だけを評価専用とみなす（名前では判断しない）。
+const OWNER_MARK: &str = "rag_eval_owner";
+
+/// `RAG_EVAL_DATABASE_URL` のデータベースが無ければ作り、評価専用の印を置く。
 ///
-/// 評価は relay / consumer を自分で回すので、開発用の DB と分けて他の取り込みを拾わないようにする。
+/// 評価は relay / consumer を自分で回し、それらは全テナントの待ちを処理する。他の書き込みと混ざらない
+/// よう、評価は **自分が作った（印のある）DB でしか動かない**。既にある DB に印が無ければ、名前に
+/// かかわらず移行も取り込みもせずに止める（開発用・共有の DB を評価が変えない）。
 pub(crate) async fn ensure_database(url: &str) -> Result<(), BoxError> {
     let options = PgConnectOptions::from_str(url)?;
     let name = options
@@ -23,6 +26,7 @@ pub(crate) async fn ensure_database(url: &str) -> Result<(), BoxError> {
         return Err(format!("データベース名は英数字と _ に限ります: {name}").into());
     }
     let mut admin = options
+        .clone()
         .database("postgres")
         .connect()
         .await
@@ -37,50 +41,31 @@ pub(crate) async fn ensure_database(url: &str) -> Result<(), BoxError> {
         sqlx::query(&format!("create database \"{name}\""))
             .execute(&mut admin)
             .await?;
-        eprintln!("rag_eval: データベース {name} を作りました");
     }
     admin.close().await?;
-    Ok(())
-}
 
-/// 評価専用の DB として扱う名前の接頭辞（既定 `shiki_rag_eval`）。
-const DEDICATED_PREFIX: &str = "shiki_rag_eval";
-
-/// DB を最新のスキーマにする。ただし評価専用でない DB（名前が `shiki_rag_eval` で始まらない）に
-/// 未適用の migration があれば、共有の DB のスキーマを評価が勝手に変えないよう止める。
-pub(crate) async fn migrate(pool: &PgPool, url: &str) -> Result<(), BoxError> {
-    let migrator = sqlx::migrate!("../../migrations");
-    let name = PgConnectOptions::from_str(url)?
-        .get_database()
-        .unwrap_or_default()
-        .to_owned();
-    if !name.starts_with(DEDICATED_PREFIX) {
-        let has_table: bool =
-            sqlx::query_scalar("select to_regclass('_sqlx_migrations') is not null")
-                .fetch_one(pool)
-                .await?;
-        let applied: HashSet<i64> = if has_table {
-            sqlx::query_scalar("select version from _sqlx_migrations where success")
-                .fetch_all(pool)
-                .await?
-                .into_iter()
-                .collect()
-        } else {
-            HashSet::new()
-        };
-        let pending = migrator
-            .iter()
-            .filter(|m| !m.migration_type.is_down_migration() && !applied.contains(&m.version))
-            .count();
-        if pending > 0 {
-            return Err(format!(
-                "評価専用でない DB {name} に未適用の migration が {pending} 本あります。共有の DB の\
-                 スキーマは評価から変えないので、評価専用の DB（名前が {DEDICATED_PREFIX} で始まる）を使う"
-            )
-            .into());
-        }
+    let mut conn = options.connect().await?;
+    if !exists {
+        sqlx::query(&format!(
+            "create table {OWNER_MARK} (created_at timestamptz not null default now())"
+        ))
+        .execute(&mut conn)
+        .await?;
+        eprintln!("rag_eval: 評価専用のデータベース {name} を作りました");
     }
-    migrator.run(pool).await?;
+    let owned: bool = sqlx::query_scalar("select to_regclass($1) is not null")
+        .bind(OWNER_MARK)
+        .fetch_one(&mut conn)
+        .await?;
+    conn.close().await?;
+    if !owned {
+        return Err(format!(
+            "データベース {name} は評価が作ったものではありません（{OWNER_MARK} の印が無い）。\
+             評価は他の取り込みを拾ったりスキーマを変えたりしないよう、自分で作った DB でしか動かない。\
+             RAG_EVAL_DATABASE_URL に存在しない DB 名を指定する（CLI が作る）"
+        )
+        .into());
+    }
     Ok(())
 }
 

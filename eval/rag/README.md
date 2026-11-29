@@ -137,11 +137,10 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 - CLI は実行ごとに新しいテナント（`rag-eval-<乱数>`）・組織 `rag-eval`・利用者 `evaluator` を作り、
   本人の `AuthContext` で StorageService 経由で専用フォルダに見本文書を書き込む。取り込みは CLI 自身が
   relay → consumer を回す（Tantivy の索引は一時ディレクトリ）。relay / consumer は全テナントの待ちを
-  処理するので、**既定では評価専用の DB（`shiki_rag_eval`）を使い**、書き込む前と relay / consumer を回す毎回の前に、
-  評価以外のテナントの取り込み待ち（未処理の outbox・`rag_ingest` のジョブ）が 1 件でもあれば止まる。
-  評価専用でない DB（名前が `shiki_rag_eval` で始まらない）に未適用の migration があれば、スキーマを
-  変えずに止まる。shiki-server を同じ DB に向けて
-  動かしているなら止めておく（取り込みが時間切れになったらまずここを疑う）。
+  処理するので、**評価は自分が作った DB でしか動かない**。`RAG_EVAL_DATABASE_URL`（既定
+  `shiki_rag_eval`）の DB が無ければ作って印の表 `rag_eval_owner` を置き、既にある DB に印が無ければ
+  （名前にかかわらず）移行も取り込みもせずに止まる。開発用の DB を指定しても変えない。書き込む前と
+  relay / consumer を回す毎回の前に、このテナント以外の取り込み待ち（同時に動く別の評価の分）があれば止まる。
 - 始める前に worker の `/healthz` で埋め込み・リランカのモデルを確かめ、`RAG_EVAL_EMBEDDING_MODEL` /
   `RAG_EVAL_RERANK_MODEL` と違えば止まる（結果に記録するモデル名と実際に採点したモデルを揃える）。
 - 解析層は、StorageService で読めることを確かめてから正解の文書の leaf / table チャンクを引き、
@@ -154,7 +153,7 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 
 | 環境変数 | 既定値 |
 |---|---|
-| `RAG_EVAL_DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/shiki_rag_eval`（評価専用。無ければ同じサーバに作る） |
+| `RAG_EVAL_DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/shiki_rag_eval`（無ければ評価専用として作る。評価が作っていない DB では動かない） |
 | `RAG_EVAL_OPENFGA_URL` / `RAG_EVAL_OPENFGA_STORE` | `http://localhost:8082` / `shiki-rag-eval` |
 | `RAG_EVAL_QDRANT_URL` / `RAG_EVAL_QDRANT_API_KEY` | `http://localhost:6333` / `shiki-qdrant-dev-key` |
 | `RAG_EVAL_WORKER_URL` / `RAG_EVAL_WORKER_TOKEN` | `http://localhost:8000` / `shiki-worker-dev-token` |
@@ -165,7 +164,7 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 | `RAG_EVAL_INGEST_TIMEOUT_SECS` | `1800` |
 
 `run.py` の引数: `--min-rerank-score`（未指定は足切りなし）・`--top-k`（5）・`--rerank-pool`（16）・
-`--label`・`--out`・`--skip-build`。
+`--label`・`--out`（`.jsonl` で終わること。まとめの表を同じ名前の `.md` に書くため）・`--skip-build`。
 
 ### 結果の形
 
@@ -193,6 +192,6 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 | 知識 | 知識が無い問題で「分からない」と答えた割合（部分 3） | `no_knowledge` の問題 |
 | 解析 | 正解の一節が **すべて**、いずれかのチャンクにそのまま入っている割合（境界で割れたものは別に数える） | それ以外の問題 |
 | 埋め込み | dense 単独・keyword 単独の recall@k | 解析が成功した問題 |
-| 検索 | post-filter（二段 authz の後段）を通った割合、hybrid の融合＋post-filter 後・リランク前の recall@k、リランクに回った割合 | 解析が成功した問題 |
+| 検索 | post-filter（二段 authz の後段）を通った割合、hybrid の融合＋post-filter 後・リランク前の recall@k、リランクに回った割合 | 埋め込みが成功した問題（dense 単独か keyword 単独のどちらかで k 位以内） |
 | リランク | リランク後（足切り前）・足切り後の recall@k、下限（`min_rerank_score`）で落とした割合、正解の順位の変化 | 検索が成功した問題 |
 | 生成 | LLM 判定（llm-gateway 経由）＋`facts` の照合で正しさ・忠実さ（部分 3） | 正解が文脈に入った問題 |

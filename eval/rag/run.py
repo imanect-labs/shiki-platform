@@ -102,6 +102,10 @@ def main(argv: list[str] | None = None) -> int:
 
     started = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
     out = args.out or RESULTS / f"{started}{'-' + args.label if args.label else ''}.jsonl"
+    if out.suffix != ".jsonl":
+        # まとめの表は同じ名前の .md に書くので、.md などを渡すと結果を上書きしてしまう。
+        print(f"--out は .jsonl で終わるパスにする: {out}", file=sys.stderr)
+        return 2
     out.parent.mkdir(parents=True, exist_ok=True)
     if not args.skip_build:
         subprocess.run([sys.executable, str(ROOT / "corpus" / "build.py")], check=True)

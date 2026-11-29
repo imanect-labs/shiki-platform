@@ -2,7 +2,7 @@
 //!
 //! | 環境変数 | 既定値 |
 //! |---|---|
-//! | `RAG_EVAL_DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/shiki_rag_eval`（評価専用。無ければ作る） |
+//! | `RAG_EVAL_DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/shiki_rag_eval`（無ければ評価専用として作る。評価が作っていない DB では動かない） |
 //! | `RAG_EVAL_OPENFGA_URL` | `http://localhost:8082` |
 //! | `RAG_EVAL_OPENFGA_STORE` | `shiki-rag-eval` |
 //! | `RAG_EVAL_QDRANT_URL` / `RAG_EVAL_QDRANT_API_KEY` | `http://localhost:6333` / `shiki-qdrant-dev-key` |

@@ -68,12 +68,12 @@ fn is_terminal(status: &str) -> bool {
     matches!(status, "succeeded" | "skipped" | "dead")
 }
 
-/// 評価以外のテナントの取り込み待ちがあれば止める。
+/// このテナント以外の取り込み待ちがあれば止める。
 ///
-/// relay は全テナントの outbox を、consumer は `rag_ingest` キュー全体を処理する。評価以外の文書を
-/// 拾うと、その全文索引が評価の一時ディレクトリに書かれたまま ack され（実行後に消える）、blob も
-/// 評価用バケットに無いので失敗・DLQ になり得る。書き込む前と、relay / consumer を回す**毎回の前**に
-/// 確かめる（途中で他の書き込みが来ても拾う前に止まる）。
+/// relay は全テナントの outbox を、consumer は `rag_ingest` キュー全体を処理する。評価は自分が作った
+/// DB でしか動かない（`preflight::ensure_database`）ので、ここで見つかるのは同時に動く別の評価の分。
+/// 拾うと相手の全文索引がこちらの一時ディレクトリに書かれて消えるので、書き込む前と relay / consumer
+/// を回す毎回の前に確かめる。
 async fn ensure_no_foreign_work(env: &Env) -> Result<(), BoxError> {
     let tenant = env.ctx.tenant_id();
     let outbox: i64 = sqlx::query_scalar(
@@ -90,9 +90,8 @@ async fn ensure_no_foreign_work(env: &Env) -> Result<(), BoxError> {
             .await?;
     if outbox > 0 || queued > 0 {
         return Err(format!(
-            "評価以外の取り込み待ちがあります（未処理の outbox {outbox} 件・rag_ingest のジョブ \
-             {queued} 件）。評価はそれらまで処理してしまうので、評価専用の DB \
-             （RAG_EVAL_DATABASE_URL の既定 shiki_rag_eval）で回すか、shiki-server に処理させてから回す"
+            "このテナント以外の取り込み待ちがあります（未処理の outbox {outbox} 件・rag_ingest のジョブ \
+             {queued} 件）。評価専用の DB で別の評価が同時に動いている可能性がある。終わってから回す"
         )
         .into());
     }

@@ -148,7 +148,8 @@ pub(crate) async fn connect(settings: &Settings, index_dir: &Path) -> Result<Env
         .connect(&settings.database_url)
         .await
         .map_err(|e| format!("Postgres に接続できません（RAG_EVAL_DATABASE_URL）: {e}"))?;
-    crate::preflight::migrate(&pool, &settings.database_url).await?;
+    // 印のある（評価が作った）DB だけがここに来る（`ensure_database`）。
+    sqlx::migrate!("../../migrations").run(&pool).await?;
 
     let fga = OpenFgaClient::connect(
         reqwest::Client::new(),

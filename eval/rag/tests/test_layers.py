@@ -134,6 +134,23 @@ def test_post_filter_is_counted_separately_from_fusion():
     assert metric(rows, "リランク", f"足切り後 recall@{K}").total == 1
 
 
+def test_search_counts_only_questions_that_passed_embedding():
+    # 埋め込み（dense・keyword のどちらも k 位より下）で落ちた問題は、融合で当たっても検索の母数に入らない。
+    records = [
+        q("embed_miss", dense=9, keyword=9, hybrid=diag(fusion=1, rerank=1, final=1)),
+        q("ok"),
+    ]
+    rows = layers.summarize(records, K)
+    search = metric(rows, "検索", "融合")
+    assert (search.hits, search.total) == (1, 1)
+    assert metric(rows, "検索", "post-filter を通った").total == 1
+
+
+def test_run_rejects_out_that_would_be_overwritten_by_summary(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAG_EVAL", "1")
+    assert run.main(["--out", str(tmp_path / "result.md"), "--skip-build"]) == 2
+
+
 def test_diagnose_error_is_not_counted_as_search_miss():
     # 診断の失敗（サービス障害など）は「実行」の行に出し、埋め込み以降の母数から外す。
     records = [q("error", hybrid={"error": "upstream unavailable"}), q("ok")]
