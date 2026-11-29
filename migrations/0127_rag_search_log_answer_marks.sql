@@ -1,4 +1,4 @@
--- 検索の記録（rag_search_log・0126）に、回答ごとの自動の信号を足す。
+-- 検索の記録（rag_search_log・0125）に、回答ごとの自動の信号を足す。
 --
 -- 回答（message_id）の生成が終わった時点で、その回答のための検索（doc_search・古典 RAG 注入）の行に
 -- 印を付ける（crates/rag/src/search_log_marks.rs）。どちらも件数・真偽だけで、文言・本文は持たない。
