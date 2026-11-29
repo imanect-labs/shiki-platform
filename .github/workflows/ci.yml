@@ -248,6 +248,10 @@ jobs:
       # 穴が戻るので、shiki_testenv::var 経由に限る（crates/testenv）。
       - name: it-env gate (結合テストの接続先は shiki_testenv::var で読む)
         run: bash scripts/check-it-env.sh
+      # authorization model のポリシ決定（admin が閲覧権に連鎖しない・ロールは上方向だけ等）を check /
+      # list_objects の期待値で固定する。サーバ不要で数秒。付与できる型の拡大は model_invariants.rs が見る。
+      - name: fga model test (authorization model の振る舞い)
+        run: bash scripts/check-fga-model.sh
       # 同じく CI で拾えない構造的バグ（#453）。CI は全サービスをまとめて起動せず必要な
       # ものだけ名指しで起動するため、ホストポートの二重 publish が衝突する組み合わせは
       # 一度も同時に立ち上がらない。ローカルの `docker compose up` だけが壊れる。
