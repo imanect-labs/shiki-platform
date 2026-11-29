@@ -17,7 +17,8 @@ pub enum DiagnoseStage {
     /// 索引に検索できるチャンクが無い（未取り込み・失敗）。dense 単独では埋め込みモデル版の
     /// 不一致も含む（keyword は埋め込みを使わないので hybrid / keyword では落ちない）。
     Index,
-    /// 索引のチャンクが文書の現行版より古い版のまま（新しい版の取り込みが失敗・未完了）。
+    /// 索引のチャンクが文書の最新の内容版より古い版のまま（新しい内容の取り込みが失敗・未完了）。
+    /// rename / move だけの版の進みは内容が変わらないので該当しない。
     /// 検索には旧版の内容で当たるので、現行版の内容で期待した文書は出ないことがある。
     StaleVersion,
     /// pre-filter の可読タグに文書のタグが入らない（読める範囲の外）。
@@ -83,8 +84,9 @@ pub struct IndexDiagnosis {
     pub model_matches: bool,
     /// 検索対象チャンクの版（複数あれば最大）。チャンクが無ければ null。
     pub indexed_version: Option<i64>,
-    /// 文書（node）の現行版。
-    pub current_version: i64,
+    /// 文書の最新の内容版（`node_version` の提案でない版のうち現行版以下の最大）。rename / move は
+    /// 内容を変えないので含まない。分からなければ null（古い版の判定はしない）。
+    pub content_version: Option<i64>,
 }
 
 /// 読める範囲（pre-filter）の判定。

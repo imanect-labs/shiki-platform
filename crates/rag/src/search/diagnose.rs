@@ -176,11 +176,14 @@ fn index_passes(d: &SearchDiagnosis) -> bool {
     d.index.chunk_count > 0 && (d.index.model_matches || d.mode != SearchMode::Dense)
 }
 
-/// 索引のチャンクが文書の現行版より古い版か（新しい版の取り込みが失敗・未完了）。
+/// 索引のチャンクが文書の最新の内容版より古いか（新しい内容の取り込みが失敗・未完了）。
+/// rename / move は `node.version` を進めるが内容は変わらず再チャンクもしないので、
+/// `node.version` ではなく内容版（`node_version`）と比べる。内容版が分からなければ判定しない。
 fn index_is_stale(d: &SearchDiagnosis) -> bool {
-    d.index
-        .indexed_version
-        .is_some_and(|v| v < d.index.current_version)
+    matches!(
+        (d.index.indexed_version, d.index.content_version),
+        (Some(indexed), Some(content)) if indexed < content
+    )
 }
 
 /// 記録から落ちた段階を決める。実際に結果に出ていれば何があっても [`DiagnoseStage::Found`]。
@@ -499,16 +502,19 @@ impl SearchService {
             .bind(file_id)
             .fetch_one(&self.pool)
             .await?;
-        // 冒頭の can_view_live_file で生存を確かめ済み（間で消えたら 0 版＝古い版と判定しない）。
-        let current_version: i64 = sqlx::query_scalar(
-            "select version from node where id = $1 and tenant_id = $2 and org = $3",
+        // 最新の内容版。node_version は内容が変わった版だけを持つ（rename / move の版は欠番）。
+        // 提案中の版（is_proposal）と、現行版より先の番号は内容としてまだ採用されていない。
+        let content_version: Option<i64> = sqlx::query_scalar(
+            "select max(v.version) from node_version v \
+             join node n on n.id = v.node_id and n.tenant_id = v.tenant_id and n.org = v.org \
+             where v.node_id = $1 and v.tenant_id = $2 and v.org = $3 \
+               and not v.is_proposal and v.version <= n.version",
         )
         .bind(file_id)
         .bind(ctx.tenant_id())
         .bind(ctx.org())
-        .fetch_optional(&self.pool)
-        .await?
-        .unwrap_or(0);
+        .fetch_one(&self.pool)
+        .await?;
         let tags: Vec<String> = sqlx::query_scalar(
             "select distinct t from rag_chunk c, unnest(c.authz_tags) t \
              where c.tenant_id = $1 and c.org = $2 and c.node_id = $3 \
@@ -536,7 +542,7 @@ impl SearchService {
                 embedding_model_versions: versions,
                 model_matches,
                 indexed_version,
-                current_version,
+                content_version,
             },
             tags.into_iter().collect(),
         ))
@@ -603,7 +609,7 @@ mod tests {
                 embedding_model_versions: vec!["m".into()],
                 model_matches: true,
                 indexed_version: Some(1),
-                current_version: 1,
+                content_version: Some(1),
             },
             readable: Some(ReadableDiagnosis {
                 prefilter_mode: "tags".into(),
@@ -702,12 +708,16 @@ mod tests {
     fn stale_version_unless_found() {
         // 旧版のままでも、実際に結果に出ていれば Found。
         let mut d = base();
-        d.index.current_version = 2;
+        d.index.content_version = Some(2);
         assert_eq!(dropped_at(&d), DiagnoseStage::Found);
 
         // 結果に出ていなければ、後段の段階より古い版を原因にする。
         d.final_rank = Some(4);
         assert_eq!(dropped_at(&d), DiagnoseStage::StaleVersion);
+        // 内容版が分からなければ古い版と判定しない（本来の段階を返す）。
+        let mut unknown = d.clone();
+        unknown.index.content_version = None;
+        assert_eq!(dropped_at(&unknown), DiagnoseStage::RerankDemoted);
         d.readable = Some(ReadableDiagnosis {
             prefilter_mode: "tags".into(),
             in_readable_tags: false,

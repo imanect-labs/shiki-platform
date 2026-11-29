@@ -501,9 +501,25 @@ async fn top_k_stage_and_found_match_normal_search() {
     }
 }
 
-/// 文書の現行版を進める（索引のチャンクは版 1 のまま＝新しい版の取り込みが失敗・未完了）。
-async fn bump_version(env: &Env, file: Uuid) {
-    sqlx::query("update node set version = version + 1 where id = $1")
+/// 内容の版を 1 つ進める（upload と同じく node.version と node_version を進める）。索引の
+/// チャンクは版 1 のまま＝新しい内容の取り込みが失敗・未完了。
+async fn update_content(env: &Env, file: Uuid) {
+    sqlx::query(
+        "with n as (update node set version = version + 1 where id = $1 \
+                    returning id, version, org, tenant_id, blob_sha256, size_bytes, content_type) \
+         insert into node_version \
+             (node_id, version, org, tenant_id, blob_sha256, size_bytes, content_type, author) \
+         select id, version, org, tenant_id, blob_sha256, size_bytes, content_type, 'alice' from n",
+    )
+    .bind(file)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+}
+
+/// rename / move（node.version だけ進み、内容の版は増えない・再チャンクもしない）。
+async fn rename(env: &Env, file: Uuid) {
+    sqlx::query("update node set version = version + 1, name = name || '-renamed' where id = $1")
         .bind(file)
         .execute(&env.pool)
         .await
@@ -517,8 +533,8 @@ async fn stale_version_unless_found() {
     let svc = service(&env, authz(&env, &[]), config(1, 1, None));
     let top = seed(&env, Doc::new("top", 0.9, "revenue report")).await;
     let target = seed(&env, Doc::new("target", 0.3, "revenue report")).await;
-    bump_version(&env, top).await;
-    bump_version(&env, target).await;
+    update_content(&env, top).await;
+    update_content(&env, target).await;
 
     // 旧版のまま出なかった → 古い版（dense の圏外より優先）。
     let d = diagnose(&svc, &env, target, 1, SearchMode::Dense)
@@ -526,8 +542,8 @@ async fn stale_version_unless_found() {
         .unwrap();
     assert_eq!(d.dropped_at, DiagnoseStage::StaleVersion);
     assert_eq!(
-        (d.index.indexed_version, d.index.current_version),
-        (Some(1), 2)
+        (d.index.indexed_version, d.index.content_version),
+        (Some(1), Some(2))
     );
     assert_eq!(
         d.dense.as_ref().and_then(|r| r.rank),
@@ -542,16 +558,33 @@ async fn stale_version_unless_found() {
     assert_eq!(d.dropped_at, DiagnoseStage::Found);
     assert_eq!(d.final_rank, Some(1));
 
-    // 版が揃っていれば古い版にはならない。
-    let fresh = seed(&env, Doc::new("fresh", 0.2, "revenue report")).await;
-    let d = diagnose(&svc, &env, fresh, 1, SearchMode::Dense)
+    // rename / move だけで版が進んだ文書は、内容が最新なので古い版にしない（本来の段階を返す）。
+    let renamed = seed(&env, Doc::new("renamed", 0.2, "revenue report")).await;
+    update_content(&env, renamed).await;
+    sqlx::query("update rag_chunk set version = 2 where node_id = $1")
+        .bind(renamed)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    rename(&env, renamed).await;
+    rename(&env, renamed).await;
+    let d = diagnose(&svc, &env, renamed, 1, SearchMode::Dense)
         .await
         .unwrap();
     assert_eq!(d.dropped_at, DiagnoseStage::Dense);
     assert_eq!(
-        (d.index.indexed_version, d.index.current_version),
-        (Some(1), 1)
+        (d.index.indexed_version, d.index.content_version),
+        (Some(2), Some(2))
     );
+
+    // 内容の版の記録が無い文書は判定しない。
+    let unknown = seed(&env, Doc::new("unknown", 0.1, "revenue report")).await;
+    rename(&env, unknown).await;
+    let d = diagnose(&svc, &env, unknown, 1, SearchMode::Dense)
+        .await
+        .unwrap();
+    assert_eq!(d.dropped_at, DiagnoseStage::Dense);
+    assert_eq!(d.index.content_version, None);
 }
 
 #[tokio::test]
