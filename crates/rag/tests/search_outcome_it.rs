@@ -23,10 +23,11 @@ use async_trait::async_trait;
 use authz::AuthContext;
 use common::{fake_vector, test_ctx, FakeEmbedder, FakeReranker, FakeVectorStore, ScriptedAuthz};
 use rag::embedding::{EmbedInput, EmbedResponse, EmbeddingProvider};
+use rag::search_outcome::ZeroReason;
 use rag::vector_store::{ChunkPoint, VectorStore};
 use rag::{
     Outcome, RagConfig, RagError, SearchMode, SearchOutcome, SearchScope, SearchService,
-    TantivyFulltext, ZeroReason,
+    TantivyFulltext,
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::audit::AuditRecorder;
