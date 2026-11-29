@@ -43,6 +43,14 @@ ignore = [
     { id = "RUSTSEC-2026-0391", reason = "影響は stream::raw::{Encoder,Decoder}::with_context のみ。tantivy は bulk API、wasmtime は encode_all/decode_all だけを使う。" },
     { id = "RUSTSEC-2026-0398", reason = "影響は seekable 機能の Seekable::decompress・AdvancedSeekable::decompress のみ。seekable 機能は無効。" },
     { id = "RUSTSEC-2026-0403", reason = "影響は DCtx::decompress_stream（stream::write::Decoder 経由）のみ。bulk API・decode_all は対象外と advisory に明記。" },
+    # curve25519-dalek 4.1.3 は ed25519-dalek 2.2.0（shiki-app-platform の署名検証）の推移依存。
+    # 修正版は 5.1.0 以上だが ed25519-dalek 2.x は 4 系に固定で、cargo update では到達できない。
+    # advisory によれば 4.0.0〜4.1.3 で AVX-512 バックエンドが選ばれるのは nightly でビルドし、かつ
+    # 実行 CPU が avx512ifma/avx512vl を持つ場合だけ（stable では選ばれない・回避策も「stable で
+    # ビルド」）。ツールチェーンは rust-toolchain.toml で stable 1.96.0 に固定し、target-cpu=native・
+    # curve25519_dalek_backend の cfg も指定していない。nightly ビルドに変えたら見直し、
+    # ed25519-dalek が curve25519-dalek 5.1 以上に上がったら外す（要追跡）。
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 バックエンドは 4.1.3 では nightly ビルドでだけ選ばれる。stable 1.96.0 固定で該当しない。" },
 ]
 
 [licenses]
