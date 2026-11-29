@@ -57,20 +57,28 @@ test("script 入り .slide の直接アップロードがどの経路でも実�
   });
 
   // ドライブへ直接アップロード（エディタ・API 正規化を通らない流入経路）。
+  // 先行 spec の成果物でルートは 50 件（一覧の 1 ページ目）を超えることがあり、名前順で後ろの
+  // xss-… は 1 ページ目に出ない。一覧での表示ではなく、アップロードの確定を待ってから検索で探す。
+  // 別のアップロードの確定で先走らないよう、確定したノードの名前まで照合する。
+  const finalized = page.waitForResponse(
+    async (r) =>
+      /\/files\/[^/]+\/finalize$/.test(new URL(r.url()).pathname) &&
+      r.request().method() === "POST" &&
+      (await r.json().catch(() => null))?.name === fileName,
+    { timeout: 20_000 },
+  );
   await page.locator('input[type="file"][multiple]').setInputFiles({
     name: fileName,
     mimeType: "application/vnd.shiki.slide+json",
     buffer: Buffer.from(malicious),
   });
-  // 一覧は名前順で 50 件ずつ読み込むので、ルートにファイルが多いと（CI で多数の spec を流した後）
-  // 新しいファイルが 1 ページ目に入らない。検索で 1 件に絞ってから見る。アップロードの完了前に
-  // 検索すると結果に出ないので、出るまで検索をやり直す。
-  const search = page.getByPlaceholder("ドライブを検索");
-  await expect(async () => {
-    await search.fill("");
-    await search.fill(fileName);
-    await expect(page.getByText(fileName, { exact: true }).first()).toBeVisible({ timeout: 3_000 });
-  }).toPass({ timeout: 30_000 });
+  expect((await finalized).ok()).toBe(true);
+
+  // 一覧はアップロード直後の再取得で揺れるため、検索で 1 件に絞ってから開く。
+  await page.getByPlaceholder("ドライブを検索").fill(fileName);
+  await expect(page.getByText(fileName, { exact: true }).first()).toBeVisible({
+    timeout: 10_000,
+  });
   // 検索絞り込み後も content 検索の遅延反映で行が差し替わり、クリックが再マウント前の
   // 要素に当たって遷移しないことがある（CI で実測）。遷移しなければ再クリックする。
   for (let i = 0; i < 3 && !/\/slides\//.test(page.url()); i++) {
