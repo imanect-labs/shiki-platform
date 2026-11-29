@@ -59,12 +59,12 @@
      -H 'tracestate: ext=leak' -b 'shiki_session=<テスト用アカウントのセッション>' http://<web>/api/me
    ```
    Tempo で TraceQL `{ trace:id = "0af7651916cd43dd8448eb211c80319c" }` が**何も返さない**こと、
-   `{ resource.service.name = "shiki-web" && span.http.route = "/api/[...path]" }` で新しいトレースが出ることを見る。
+   `{ resource.service.name = "shiki-web" && span.http.route = "/api/[...path]/route" }` で新しいトレースが出ることを見る。
 3. **生 URL が出ないこと。** 2. のトレースの span（web・api とも）の名前と属性に、ID 入りのパスやクエリが無いこと。
    `span.http.route` と `span.http.response.status_code = 200`（整数）で絞れること。
 4. **web → api が同じトレースで見えること（信頼済みの内部経路）。** api の
    `SHIKI__TELEMETRY__TRUST_INCOMING_TRACE_CONTEXT=true` で起動し直し、2. と同じリクエストを送る。web の
-   `GET /api/[...path]` の下に api の `GET /me` がぶら下がり、trace_id が外部の値と違うことを見る。監査ログに残る
+   `GET /api/[...path]/route` の下に api の `GET /me` がぶら下がり、trace_id が外部の値と違うことを見る。監査ログに残る
    trace_id も同じ値になる。
 5. 確かめ終わったら、本番の設定は上の 3 条件を満たすまで `false` に戻す。
 

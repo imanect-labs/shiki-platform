@@ -8,7 +8,7 @@
 ///   から生パスとクエリを落とし、サーバ span には `http.route`・`http.request.method`・整数の
 ///   `http.response.status_code` を揃える（api 側 #1380 と同じ語彙。design.md §4.9）。Next.js は `http.route` を
 ///   span の終了間際に付けるので、終了後（エクスポートの直前）に整える。
-import type { Context, TextMapGetter, TextMapPropagator, TextMapSetter } from "@opentelemetry/api";
+import type { Context, TextMapPropagator, TextMapSetter } from "@opentelemetry/api";
 import { SpanKind, type Attributes, type AttributeValue } from "@opentelemetry/api";
 import { W3CTraceContextPropagator, type ExportResult } from "@opentelemetry/core";
 import type { ReadableSpan, SpanExporter, TimedEvent } from "@opentelemetry/sdk-trace-base";
@@ -22,7 +22,7 @@ export class IngressTraceContextPropagator implements TextMapPropagator {
   }
 
   /// 外部のヘッダからは何も取り出さない（受け取った context をそのまま返す）。
-  extract(context: Context, _carrier: unknown, _getter: TextMapGetter): Context {
+  extract(context: Context): Context {
     return context;
   }
 

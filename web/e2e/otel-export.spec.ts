@@ -172,7 +172,7 @@ test.describe("Web のトレース（OTel 有効）", () => {
     const serverSpan = (route: string) =>
       collector.spans.find((s) => s.kind === 2 && attr(s, "http.route")?.stringValue === route);
     await expect
-      .poll(() => ["/api/[...path]", "/login"].every((r) => serverSpan(r)), { timeout: 20_000 })
+      .poll(() => ["/api/[...path]/route", "/login"].every((r) => serverSpan(r)), { timeout: 20_000 })
       .toBe(true);
     // 307・404 の span も届くまで少し待つ（BatchSpanProcessor の間隔）。
     await new Promise((r) => setTimeout(r, 1_000));
@@ -183,9 +183,10 @@ test.describe("Web のトレース（OTel 有効）", () => {
       expect(hexId(s.parentSpanId)).not.toBe(EXT_SPAN_ID);
     }
 
-    // 中継のサーバ span: ルートテンプレート・整数の status・上流と同じ trace_id。
-    const relay = serverSpan("/api/[...path]")!;
-    expect(relay.name).toBe("GET /api/[...path]");
+    // 中継のサーバ span: ルートテンプレート（app router の route handler は Next.js が `/route` を付けて名乗る）・
+    // 整数の status・上流と同じ trace_id。
+    const relay = serverSpan("/api/[...path]/route")!;
+    expect(relay.name).toBe("GET /api/[...path]/route");
     expect(attr(relay, "http.request.method")?.stringValue).toBe("GET");
     expect(Number(attr(relay, "http.response.status_code")?.intValue)).toBe(200);
     expect(attr(relay, "http.response.status_code")?.stringValue).toBeUndefined();
