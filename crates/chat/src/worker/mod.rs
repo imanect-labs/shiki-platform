@@ -25,6 +25,8 @@ mod run_model;
 mod user_urls;
 pub use opts::parse_timezone;
 mod bug_report_tool;
+mod retrieval_signal;
+pub use retrieval_signal::{record_answer_signal, SUSPECTED_MISS_METRIC};
 mod search_scope;
 mod sink;
 /// 生成の枠と承認待ちの保留（検証 C-P1-3）。
@@ -516,7 +518,8 @@ impl ChatWorker {
                     .await?;
             }
             Ok(()) => {
-                self.store
+                let finalized = self
+                    .store
                     .finalize_run_with_ui(
                         run_id,
                         fencing,
@@ -530,6 +533,8 @@ impl ChatWorker {
                         snapshot,
                     )
                     .await?;
+                // 取りこぼし信号（#40）は確定（done 済み）の後。書き込みは待たない。
+                self.leave_retrieval_signal(finalized, &ctx, &run, &worker_sink, &content);
             }
             Err(e) => {
                 // 生成失敗→retry のため確定しない（リース失効で takeover・最終試行で force_fail）。

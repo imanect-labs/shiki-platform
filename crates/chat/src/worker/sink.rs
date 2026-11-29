@@ -46,6 +46,11 @@ pub(crate) struct WorkerSink {
     last_seq: i64,
     /// 回答の文脈の控え（渡したチャンクの ID・版・順序・検索の回）。projection と同じ写像で組む。
     snapshot: SnapshotBuilder,
+    /// この回答の社内文書検索の記録器（取りこぼし信号・#40）。doc_search ツールと古典の事前検索が足す。
+    retrieval: Arc<agent_core::RetrievalRecorder>,
+    /// takeover / 承認後の再開で、イベントログから続きを組み直したか。再開前の検索は記録器に
+    /// 無いので、取りこぼし信号は残さない（誤った判定を残さない）。
+    resumed: bool,
 }
 
 impl WorkerSink {
@@ -68,6 +73,8 @@ impl WorkerSink {
             help: None,
             last_seq: 0,
             snapshot: SnapshotBuilder::default(),
+            retrieval: agent_core::RetrievalRecorder::shared(),
+            resumed: false,
         }
     }
 
@@ -96,6 +103,16 @@ impl WorkerSink {
         &self.snapshot
     }
 
+    /// この回答の検索の記録器（ツール・古典注入へ渡す）。
+    pub(crate) fn retrieval(&self) -> &Arc<agent_core::RetrievalRecorder> {
+        &self.retrieval
+    }
+
+    /// 再開した run か（再開前の検索が記録器に無い）。
+    pub(crate) fn resumed(&self) -> bool {
+        self.resumed
+    }
+
     /// 剪定で畳まれたツール結果（呼び出し ID）を控えに反映する（run の最終履歴から）。
     pub(crate) fn mark_folded_in(&mut self, messages: &[llm_gateway::Message]) {
         self.snapshot
@@ -114,6 +131,7 @@ impl WorkerSink {
     /// `up_to_seq`＝チェックポイント境界までに限定する（中断ステップの途中イベントは当該ステップ
     /// ごと再生成されるため、混ぜると二重になる）。写像はライブ経路と同一の [`Self::accumulate`]。
     pub(crate) async fn seed_from_log(&mut self, up_to_seq: i64) -> Result<(), crate::ChatError> {
+        self.resumed = true;
         for ev in self
             .store
             .replay_events(&self.tenant_id, self.run_id, 0)
