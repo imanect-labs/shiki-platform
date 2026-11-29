@@ -68,13 +68,15 @@ fn numbering_only(c: &Citation) -> agent_core::Citation {
 impl ChatWorker {
     /// 確定した回答の検索に印を付ける（検索の記録の書き込み係へ積むだけ・回答を待たせない）。
     ///
-    /// `completed` が偽（停止した回答）なら「引用されなかった」は判定しない。
+    /// `completed` が偽（停止した回答）なら「引用されなかった」は判定しない。`since` より前に始めた
+    /// 検索（捨てた試行の検索）は数えない。
     pub(super) fn mark_answer_searches(
         &self,
         ctx: &AuthContext,
         run: &ClaimedRun,
         content: &[ContentBlock],
         completed: bool,
+        since: Option<std::time::Instant>,
     ) {
         let Some(search) = &self.search else {
             return;
@@ -84,6 +86,7 @@ impl ChatWorker {
             rag::AnswerMarks {
                 message_id: run.message_id,
                 cited_chunks: completed.then(|| cited_chunks(content)),
+                since,
             },
         );
     }

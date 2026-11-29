@@ -405,7 +405,7 @@ impl ChatWorker {
                 .finalize_empty(run_id, fencing, RunStatus::Cancelled, None)
                 .await?
             {
-                self.mark_answer_searches(&ctx, &run, &[], false);
+                self.mark_answer_searches(&ctx, &run, &[], false, None);
             }
             return Ok(());
         }
@@ -415,6 +415,11 @@ impl ChatWorker {
         // 新 attempt の行になる。削除に失敗したまま続行すると、以後の checkpoint の event_seq が
         // 破棄行を包含し、次の takeover の seed（projection 再構築）へ部分出力が混入して
         // message.content の真実まで壊れるため、**続行せず Err で job retry へ回す**。
+        // 一から作り直す試行は、前の（捨てた）試行の検索を回に数えない。チェックポイントから再開する
+        // 試行は、境界までの検索が回答に残るので全部数える。
+        let searches_since = approval_policy::restore_checkpoint(&run)
+            .is_none()
+            .then(std::time::Instant::now);
         if let Some(envelope) = approval_policy::restore_checkpoint(&run) {
             if let Err(e) = self
                 .store
@@ -528,7 +533,7 @@ impl ChatWorker {
         // 確定した回答の検索に「検索し直し」「引用されなかった」の印を付ける。停止した回答は
         // 本文が途中なので、検索の回だけ付ける。
         if finalized {
-            self.mark_answer_searches(&ctx, &run, &content, !cancelled);
+            self.mark_answer_searches(&ctx, &run, &content, !cancelled, searches_since);
         }
         Ok(())
     }

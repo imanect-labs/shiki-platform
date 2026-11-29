@@ -163,7 +163,8 @@ impl SearchLogEntry {
             debug: debug.clone(),
             results: results.iter().map(|r| (r.file_id, r.chunk_id)).collect(),
             zero_reason: zero_reason(debug, results.len(), narrow_empty),
-            started: trail.started,
+            // 開始時刻は回答の検索の回を数えるためだけに使う（回答のための検索でなければ残さない）。
+            started: trail.message_id.and(trail.started),
         }
     }
 }
@@ -663,6 +664,32 @@ mod tests {
             results.iter().any(|ok| !ok),
             "上限を超えた分は捨てる: {results:?}"
         );
+    }
+
+    #[test]
+    fn only_answer_searches_keep_their_start_time() {
+        let started = std::time::Instant::now();
+        let new = |trail: AuditTrail<'_>| {
+            SearchLogEntry::new(
+                &trail,
+                SearchMode::Hybrid,
+                false,
+                1,
+                &SearchDebug::default(),
+                &[],
+                false,
+            )
+        };
+        let api = AuditTrail {
+            started: Some(started),
+            ..AuditTrail::default()
+        };
+        assert_eq!(new(api).started, None, "回答のための検索でなければ残さない");
+        let answer = AuditTrail {
+            started: Some(started),
+            ..AuditTrail::for_answer(None, Uuid::new_v4(), Uuid::new_v4())
+        };
+        assert_eq!(new(answer).started, Some(started));
     }
 
     #[test]

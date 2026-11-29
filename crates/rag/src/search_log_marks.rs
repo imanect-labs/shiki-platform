@@ -28,6 +28,9 @@ pub struct AnswerMarks {
     pub message_id: Uuid,
     /// 回答の本文が引用したチャンク。`None` は回答が中断した等で「引用されなかった」を判定しない。
     pub cited_chunks: Option<HashSet<Uuid>>,
+    /// この時刻より前に始めた検索は数えない（失敗した試行を捨てて一から作り直した回答で、捨てた
+    /// 試行の検索を除く）。`None` は全部数える（チェックポイントから再開した回答・開始前の停止）。
+    pub since: Option<std::time::Instant>,
 }
 
 /// 印を付ける行 1 件分（検索の記録の id・何回目の検索か・引用されなかったか）。
@@ -88,6 +91,8 @@ impl SearchLog {
             "select id, result_chunk_ids from rag_search_log \
              where tenant_id = $1 and org = $2 and principal = $3 and message_id = $4 \
                and caller = any($5) \
+               and ($6::bigint is null or coalesce(started_at, created_at) \
+                    >= clock_timestamp() - $6::bigint * interval '1 microsecond') \
              order by coalesce(started_at, created_at), created_at, id",
         )
         .bind(ctx.tenant_id())
@@ -95,6 +100,12 @@ impl SearchLog {
         .bind(&ctx.principal().id)
         .bind(marks.message_id)
         .bind(&callers[..])
+        // 経過（µs）を DB の時計から引いて境界にする（検索の started_at と同じ換算）。
+        .bind(
+            marks
+                .since
+                .map(|t| i64::try_from(t.elapsed().as_micros()).unwrap_or(i64::MAX)),
+        )
         .fetch_all(&mut *tx)
         .await?;
         let marked = row_marks(&rows, marks.cited_chunks.as_ref());

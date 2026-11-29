@@ -134,6 +134,7 @@ async fn second_doc_search_is_a_retry_and_only_the_cited_search_is_not_uncited()
         AnswerMarks {
             message_id: message,
             cited_chunks: Some([second].into_iter().collect()),
+            since: None,
         },
     ));
 
@@ -170,6 +171,7 @@ async fn rounds_follow_the_start_order_even_if_searches_finish_out_of_order() {
         &AnswerMarks {
             message_id: message,
             cited_chunks: Some([early].into_iter().collect()),
+            since: None,
         },
     )
     .await
@@ -198,6 +200,45 @@ async fn rounds_follow_the_start_order_even_if_searches_finish_out_of_order() {
 }
 
 #[tokio::test]
+async fn searches_of_a_discarded_attempt_are_not_counted() {
+    let Some(pool) = pool().await else { return };
+    let ctx = test_ctx(&tenant(), "alice");
+    let log = SearchLog::new(pool.clone());
+    let message = Uuid::new_v4();
+    let now = Instant::now();
+
+    // 失敗して捨てた試行の検索（作り直した試行の開始より前に始めた）。
+    let mut discarded = entry(message, SearchCaller::DocSearch, &[Uuid::new_v4()]);
+    discarded.started = Some(now - Duration::from_secs(5));
+    log.write(&ctx, &discarded).await.unwrap();
+    // 作り直した試行の検索。
+    let mut kept = entry(message, SearchCaller::DocSearch, &[Uuid::new_v4()]);
+    kept.started = Some(now - Duration::from_secs(1));
+    log.write(&ctx, &kept).await.unwrap();
+
+    let n = log
+        .mark_answer(
+            &ctx,
+            &AnswerMarks {
+                message_id: message,
+                cited_chunks: Some(HashSet::new()),
+                since: Some(now - Duration::from_secs(3)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(n, 1, "作り直した試行の検索だけ");
+    assert_eq!(
+        marks(&pool, &ctx, message).await,
+        vec![
+            ("doc_search".into(), None, None, 1),
+            ("doc_search".into(), Some(1), Some(true), 1),
+        ],
+        "捨てた試行の検索は回に数えない（作り直した試行の最初の検索が 1 回目）"
+    );
+}
+
+#[tokio::test]
 async fn answer_without_citations_marks_its_searches_uncited() {
     let Some(pool) = pool().await else { return };
     let ctx = test_ctx(&tenant(), "alice");
@@ -220,6 +261,7 @@ async fn answer_without_citations_marks_its_searches_uncited() {
             &AnswerMarks {
                 message_id: message,
                 cited_chunks: Some(HashSet::new()),
+                since: None,
             },
         )
         .await
@@ -253,6 +295,7 @@ async fn interrupted_answer_gets_rounds_but_no_uncited_judgement() {
         &AnswerMarks {
             message_id: message,
             cited_chunks: None,
+            since: None,
         },
     )
     .await
@@ -271,6 +314,7 @@ async fn interrupted_answer_gets_rounds_but_no_uncited_judgement() {
             &AnswerMarks {
                 message_id: Uuid::new_v4(),
                 cited_chunks: Some(HashSet::new()),
+                since: None,
             },
         )
         .await
@@ -318,6 +362,7 @@ async fn marks_stay_inside_the_answer_tenant_org_and_principal() {
             &AnswerMarks {
                 message_id: message,
                 cited_chunks: Some(HashSet::new()),
+                since: None,
             },
         )
         .await
