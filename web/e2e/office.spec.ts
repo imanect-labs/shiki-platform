@@ -33,7 +33,8 @@ test("新規ドキュメント→Collabora エディタが起動し文書が編�
   });
   // Writer のルーラーが出ている（Collabora はブラウザでは既定で隠すので、起動時の
   // ui_defaults で出している・#995）。
-  await expect(frame.locator(".cool-ruler")).toBeVisible();
+  // 横と縦の 2 本が出るので、どちらかが見えていればよい。
+  await expect(frame.locator(".cool-ruler").first()).toBeVisible();
 
   // コピー＆ペーストの前提: Collabora のオリジンにクリップボードの許可が委譲されている。
   // 委譲が無いと navigator.clipboard.write が拒否され、Ctrl+C でも右クリックのコピーでも
@@ -53,10 +54,10 @@ test("新規ドキュメント→Collabora エディタが起動し文書が編�
   expect(policy).toEqual({ write: true, read: true });
 });
 
-test("Office 未対応拡張子は開くとダウンロードにフォールバックする", async ({ page }) => {
+test("Office 未対応拡張子は開くと Collabora ではなくプレビューできない画面になる", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");
-  // .bin をアップロードして開く → ダウンロードが発火する（/office へは遷移しない）。
+  // .bin をアップロードして開く → /office へは遷移しない。
   const name = `sample-${Date.now()}.bin`;
   await page.locator('input[type="file"][multiple]').setInputFiles({
     name,
@@ -67,10 +68,8 @@ test("Office 未対応拡張子は開くとダウンロードにフォールバ�
   // アップロード直後は一覧の再描画で行が差し替わるため、検索で絞り込んでからクリックする。
   await page.getByPlaceholder("ドライブを検索").fill(name);
   await expect(page.getByText(name, { exact: true })).toBeVisible({ timeout: 20_000 });
-  // ダウンロードは presigned URL を新規タブで開く実装（storage.ts triggerDownload）のため
-  // popup の発生で検証する。
-  const popupPromise = page.waitForEvent("popup", { timeout: 20_000 });
+  // 開くではダウンロードせず、「プレビューできません」の画面（ダウンロードボタン付き）を出す（#775）。
   await page.getByText(name, { exact: true }).click();
-  await popupPromise;
+  await expect(page.getByTestId("file-no-preview")).toBeVisible({ timeout: 20_000 });
   expect(page.url()).not.toMatch(/\/office\//);
 });
