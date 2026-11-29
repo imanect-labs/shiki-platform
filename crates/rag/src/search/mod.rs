@@ -439,11 +439,6 @@ impl SearchService {
         Ok(self.recorded(ctx, &trail, (mode, top_k), scope, bounds, results, debug))
     }
 
-    /// 要求された件数を実際に返す件数へ丸める（未指定は既定・1〜`max_top_k`）。
-    fn effective_top_k(&self, top_k: Option<u32>) -> usize {
-        (top_k.unwrap_or(self.config.default_top_k as u32) as usize).clamp(1, self.config.max_top_k)
-    }
-
     /// 足切り（#100）: reranker の生スコアが下限未満のヒットは返さない（top_k を割っても
     /// 埋めない）。下限が未設定なら何もしない。落とした件数はデバッグに出す。
     fn cut_below_min_score(
