@@ -912,6 +912,36 @@ async fn revoked_during_search_is_not_found_without_details() {
 }
 
 #[tokio::test]
+async fn index_drop_is_returned_even_if_search_fails() {
+    let Some(env) = setup().await else { return };
+    // 記録の上で dense の索引落ち（モデル版の不一致）。検索（可読集合の算出）は失敗する。
+    let file = seed(
+        &env,
+        Doc {
+            model: Some("old-model"),
+            ..Doc::new("doc", 0.9, "revenue report")
+        },
+    )
+    .await;
+    let svc = flaky_service(&env, usize::MAX, true, false);
+    let d = diagnose(&svc, &env, file, 3, SearchMode::Dense)
+        .await
+        .expect("索引落ちが記録から分かるなら、検索の失敗で診断を失敗させない");
+    assert_eq!(d.dropped_at, DiagnoseStage::Index);
+    assert!(
+        d.readable.is_none() && d.dense.is_none(),
+        "検索の記録は無い"
+    );
+
+    // 索引を通る文書では、検索の失敗はそのまま返す（従来どおり）。
+    let ok = seed(&env, Doc::new("ok", 0.9, "revenue report")).await;
+    let err = diagnose(&svc, &env, ok, 3, SearchMode::Dense)
+        .await
+        .expect_err("検索の失敗");
+    assert!(matches!(err, RagError::Authz(_)), "{err:?}");
+}
+
+#[tokio::test]
 async fn failed_diagnose_is_still_audited() {
     let Some(env) = setup().await else { return };
     let file = seed(&env, Doc::new("doc", 0.9, "revenue report")).await;

@@ -189,7 +189,8 @@ fn index_is_stale(d: &SearchDiagnosis) -> bool {
 }
 
 /// 記録から落ちた段階を決める。実際に結果に出ていれば何があっても [`DiagnoseStage::Found`]。
-/// 出ていなければ、索引（チャンク無し）→ 古い版 → 検索の処理順に最初に外れた段階。
+/// 出ていなければ、索引（チャンク無し）→ 権限・スコープの除外 → 古い版 → 検索の処理順に最初に
+/// 外れた段階。
 /// 古い版は旧版の内容で検索されているため、それより後の段階の順位は現行版の内容を表さない。
 fn dropped_at(d: &SearchDiagnosis) -> DiagnoseStage {
     // 実際に結果に出ていれば、索引の記録（モデル版の不一致など）に関わらず found。
@@ -200,7 +201,8 @@ fn dropped_at(d: &SearchDiagnosis) -> DiagnoseStage {
         return DiagnoseStage::Index;
     }
     match dropped_in_search(d) {
-        DiagnoseStage::Found => DiagnoseStage::Found,
+        // 権限・スコープの除外は内容の版に関係なく起きるので、古い版より優先して返す。
+        stage @ (DiagnoseStage::Readable | DiagnoseStage::PostFilter) => stage,
         _ if index_is_stale(d) => DiagnoseStage::StaleVersion,
         stage => stage,
     }
@@ -353,20 +355,30 @@ impl SearchService {
         };
         // チャンクがあれば必ず検索を回す（モデル版の不一致で索引落ちと見ても、実際に結果に出て
         // いれば found を返すため。shadow index の切替中など、記録と索引がずれることがある）。
+        // 記録の上で索引落ち（モデル版の不一致）と分かっているなら、検索の失敗（基盤の障害など）で
+        // 診断全体を失敗させず、索引落ちの診断を返す（検索は found の確認のためだけに回している）。
         let probe = if diagnosis.index.chunk_count > 0 {
             let mut probe = DiagnoseProbe::new(file_id, file_tags);
-            self.search_bounded(
-                ctx,
-                query,
-                u32::try_from(top_k).ok(),
-                mode,
-                None,
-                &[],
-                trace_id.into(),
-                Some(&mut probe),
-            )
-            .await?;
-            Some(probe)
+            match self
+                .search_bounded(
+                    ctx,
+                    query,
+                    u32::try_from(top_k).ok(),
+                    mode,
+                    None,
+                    &[],
+                    trace_id.into(),
+                    Some(&mut probe),
+                )
+                .await
+            {
+                Ok(_) => Some(probe),
+                Err(err) if !index_passes(&diagnosis) => {
+                    tracing::warn!(error = %err, "診断の検索に失敗したため、索引の記録で判定する");
+                    None
+                }
+                Err(err) => return Err(err),
+            }
         } else {
             None
         };
@@ -739,11 +751,16 @@ mod tests {
         let mut unknown = d.clone();
         unknown.index.content_version = None;
         assert_eq!(dropped_at(&unknown), DiagnoseStage::RerankDemoted);
-        d.readable = Some(ReadableDiagnosis {
+        // 権限・スコープの除外は古い版より優先する（内容の版に関係なく起きるため）。
+        let mut excluded = d.clone();
+        excluded.readable = Some(ReadableDiagnosis {
             prefilter_mode: "tags".into(),
             in_readable_tags: false,
         });
-        assert_eq!(dropped_at(&d), DiagnoseStage::StaleVersion);
+        assert_eq!(dropped_at(&excluded), DiagnoseStage::Readable);
+        let mut denied = d.clone();
+        denied.post_filter_allowed = Some(false);
+        assert_eq!(dropped_at(&denied), DiagnoseStage::PostFilter);
 
         // チャンクが無ければ索引落ち（古い版より前）。
         d.index.chunk_count = 0;
