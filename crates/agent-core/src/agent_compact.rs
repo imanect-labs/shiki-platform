@@ -21,9 +21,16 @@ pub(crate) async fn try_compact(
         return Ok(None);
     }
     let started_at = chrono::Utc::now();
-    let outcome =
-        crate::compaction::compact(gateway, run.ctx, opts, &state.messages, &state.plan, budget)
-            .await;
+    let outcome = crate::compaction::compact(
+        gateway,
+        run.ctx,
+        opts,
+        &state.messages,
+        &state.plan,
+        budget,
+        sink,
+    )
+    .await;
     let mut compacted = match outcome {
         Ok(Some(c)) => c,
         Ok(None) => return Ok(None),

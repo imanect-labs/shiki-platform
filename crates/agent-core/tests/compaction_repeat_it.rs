@@ -18,6 +18,7 @@
     clippy::print_stderr
 )]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
@@ -44,6 +45,8 @@ struct Mock {
     tool_turns: usize,
     summaries: usize,
     prompts_with_previous: Vec<bool>,
+    /// 立っていれば、要約の要求に応答せず黙り込み、その間に停止を要求する（停止の検証用）。
+    hang_summary: Option<Arc<AtomicBool>>,
 }
 
 /// ツールのターンを何回返したら終えるか。
@@ -145,6 +148,16 @@ async fn spawn_mock(mock: Arc<Mutex<Mock>>) -> String {
                     buf.extend_from_slice(&tmp[..n]);
                 }
                 let body: Value = serde_json::from_slice(&buf[head_end..head_end + len]).unwrap();
+                let is_summary = body["tools"].as_array().is_none_or(Vec::is_empty);
+                let hang = mock.lock().unwrap().hang_summary.clone();
+                if let Some(cancel) = hang.filter(|_| is_summary) {
+                    // 応答ヘッダを返したまま黙り込む（思考中のモデル）。その間に停止を要求する。
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+                    sock.write_all(head.as_bytes()).await.unwrap();
+                    cancel.store(true, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_mins(2)).await;
+                    return;
+                }
                 let payload = respond(&body, &mock);
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{payload}",
@@ -197,6 +210,7 @@ impl Tool for BigRead {
 struct Recording {
     events: Vec<AgentEvent>,
     checkpoints: Vec<Checkpoint>,
+    cancel: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -206,7 +220,7 @@ impl EventSink for Recording {
         Ok(())
     }
     fn is_cancelled(&self) -> bool {
-        false
+        self.cancel.load(Ordering::SeqCst)
     }
     async fn save_checkpoint(&mut self, c: &Checkpoint) -> Result<(), AgentError> {
         self.checkpoints.push(c.clone());
@@ -278,6 +292,78 @@ async fn heavy_tokenizer_still_compacts_repeatedly() {
     }
 }
 
+/// 要約の生成を待っている間に止められたら、要約の完了やプロバイダのタイムアウトを待たずに止まる
+/// （通常の生成と同じく、待機中も停止を見張って上流を手放す）。
+#[tokio::test]
+async fn cancel_during_summary_stops_promptly() {
+    let Some(pool) = setup().await else { return };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mock = Arc::new(Mutex::new(Mock {
+        hang_summary: Some(Arc::clone(&cancel)),
+        ..Mock::default()
+    }));
+    let base = spawn_mock(Arc::clone(&mock)).await;
+    let gateway = LlmGateway::build(
+        pool,
+        reqwest::Client::new(),
+        GatewayConfig {
+            provider: ProviderConfig {
+                kind: ProviderKind::Openai,
+                base_url: Some(base),
+                ..Default::default()
+            },
+            catalog: ModelCatalog {
+                default_model: "m".into(),
+                models: vec![ModelEntry {
+                    id: "m".into(),
+                    context_window_tokens: Some(10_000),
+                    ..Default::default()
+                }],
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let c = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(BigRead { chars: 1_300 })];
+    let mut opts = AgentOptions::autonomous(20, None, 10_000_000, 10_000_000);
+    opts.max_tokens = Some(1_000);
+    opts.offer_plan_tool = false;
+    opts.tool_search.enabled = false;
+    let mut sink = Recording {
+        events: Vec::new(),
+        checkpoints: Vec::new(),
+        cancel,
+    };
+    let rc = RunContext {
+        ctx: &c,
+        idempotency_prefix: format!("run-{}:0", uuid::Uuid::new_v4()),
+        trace_id: None,
+        input_preview: "cancel".into(),
+        app_id: None,
+        owns_trace: true,
+    };
+    let run = run_agent(
+        &gateway,
+        &tools,
+        vec![LlmMessage::text(LlmRole::User, "報告を全部読んで集計して")],
+        &rc,
+        &opts,
+        None,
+        None,
+        &mut sink,
+    );
+    let out = tokio::time::timeout(std::time::Duration::from_secs(20), run)
+        .await
+        .expect("要約の待機中の停止で 20 秒以内に止まる")
+        .unwrap();
+    assert!(
+        matches!(out.stop, agent_core::AgentStop::Cancelled),
+        "{:?}",
+        out.stop
+    );
+}
+
 /// シナリオを回し、圧縮したステップ（送ったリクエスト数で数えた位置）を返す。DB が無ければ `None`。
 async fn run_scenario(
     summary_pad: usize,
@@ -323,6 +409,7 @@ async fn run_scenario(
     let mut sink = Recording {
         events: Vec::new(),
         checkpoints: Vec::new(),
+        cancel: Arc::new(AtomicBool::new(false)),
     };
     let out = run_agent(
         &gateway,

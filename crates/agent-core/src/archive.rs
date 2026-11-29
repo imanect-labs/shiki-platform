@@ -189,18 +189,44 @@ pub(crate) fn stub(item: &ArchivedItem, max_tokens: usize) -> String {
         }
         turn_head = !turn_head;
     }
-    for l in lines.iter().take(head) {
-        s.push_str(l);
+    // 文書の封筒（`<document>` 等）を切り出しの前後で閉じ・開き直す（文書由来の文章を封筒の外に
+    // 出さない・こちらの「省略」注記を封筒の中＝文書のデータに見せない）。
+    let head_text = lines[..head].join("\n");
+    s.push_str(&crate::tools::document_envelope::close_dangling(&head_text));
+    if head > 0 {
         s.push('\n');
     }
     if head + tail < n {
         let _ = writeln!(s, "…（{} 行省略）…", n - head - tail);
     }
-    for l in lines.iter().skip(n - tail) {
-        s.push_str(l);
+    if tail > 0 {
+        let before = lines[..n - tail].join("\n");
+        let tail_text = lines[n - tail..].join("\n");
+        let reopened = format!(
+            "{}{tail_text}",
+            crate::tools::document_envelope::reopen_for(&before)
+        );
+        s.push_str(&crate::tools::document_envelope::close_dangling(&reopened));
         s.push('\n');
     }
     s
+}
+
+/// 行範囲 `[from, to)` を描く（`render` で 1 行ずつ）。切り出しの前で開いていた封筒を補い、
+/// 末尾で閉じる（保存した原本が文書の封筒を含むとき、途中の行が封筒の外に出ないように）。
+fn enveloped_lines(
+    lines: &[String],
+    from: usize,
+    to: usize,
+    mut render: impl FnMut(usize, &str) -> String,
+) -> String {
+    let before = lines[..from].join("\n");
+    let mut body = crate::tools::document_envelope::reopen_for(&before);
+    for (i, l) in lines.iter().enumerate().take(to).skip(from) {
+        body.push_str(&render(i, l));
+    }
+    let closed = crate::tools::document_envelope::close_dangling(body.trim_end_matches('\n'));
+    format!("{closed}\n")
 }
 
 /// 読み戻した内容の前置き（外部データとして読ませる）。
@@ -235,15 +261,17 @@ pub(crate) fn render_read(
     }
     let mut used = 0usize;
     let mut last = start - 1;
-    for (i, l) in lines.iter().enumerate().skip(start - 1).take(max_lines) {
+    for l in lines.iter().skip(start - 1).take(max_lines) {
         let t = crate::context::text_tokens(l) + 2;
         if used + t > max_tokens && last >= start {
             break;
         }
         used += t;
-        let _ = writeln!(out, "{:>5}| {l}", i + 1);
-        last = i + 1;
+        last += 1;
     }
+    out.push_str(&enveloped_lines(&lines, start - 1, last, |i, l| {
+        format!("{:>5}| {l}\n", i + 1)
+    }));
     if last < n {
         let _ = write!(
             out,
@@ -283,10 +311,10 @@ fn search_one(
         shown += 1;
         let from = i.saturating_sub(context);
         let to = (i + context).min(lines.len() - 1);
-        for (j, ctx_line) in lines.iter().enumerate().take(to + 1).skip(from) {
+        out.push_str(&enveloped_lines(&lines, from, to + 1, |j, ctx_line| {
             let mark = if j == i { ">" } else { " " };
-            let _ = writeln!(out, "{}:{:>5}{mark} {ctx_line}", item.reference, j + 1);
-        }
+            format!("{}:{:>5}{mark} {ctx_line}\n", item.reference, j + 1)
+        }));
         out.push_str("--\n");
     }
     (total, shown)
@@ -536,6 +564,26 @@ mod tests {
         assert!(short.contains("    1| 行1") && short.contains("続きは start_line="));
         // 範囲外。
         assert!(render_read(&it, 999, 5, false, 10_000).contains("ありません"));
+    }
+
+    #[test]
+    fn slices_of_an_enveloped_document_stay_inside_the_envelope() {
+        let doc = crate::tools::document_envelope::wrap("出典: 規程.pdf", &numbered(100));
+        let it = item("r1", &doc);
+        let read = render_read(&it, 50, 3, false, 10_000);
+        let body = &read[read.find('\n').unwrap()..];
+        assert!(body.contains("<document>\n   50| 行47"), "{read}");
+        assert!(body.contains("</document>"), "{read}");
+        let found = render_search(std::slice::from_ref(&it), "行60", 0, 1, 10_000);
+        assert!(
+            found.contains("<document>\nr1:") && found.contains("</document>"),
+            "{found}"
+        );
+        // 参照の先頭・末尾も、封筒を閉じ・開き直す（省略の注記は封筒の外）。
+        let s = stub(&it, 400);
+        let omit = s.find("行省略").unwrap();
+        assert!(s[..omit].contains("</document>"), "{s}");
+        assert!(s[omit..].contains("<document>"), "{s}");
     }
 
     #[test]

@@ -194,7 +194,14 @@ impl Task for Logs {
             .iter()
             .filter(|(s, n)| number_after(five, s) == Some(**n))
             .count();
-        let ip_ok = section(&report, "## 5xx が最も多い IP").contains(&self.top_ip.0);
+        // IP とその 5xx の件数の両方を見る（IP の中の数字は件数として数えない）。
+        let ip_section = section(&report, "## 5xx が最も多い IP");
+        let ip_ok = ip_section.contains(&self.top_ip.0)
+            && ip_section
+                .replace(&self.top_ip.0, " ")
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|t| !t.is_empty())
+                .any(|t| t.parse::<usize>().ok() == Some(self.top_ip.1));
         let refused = section(&report, "## connection refused");
         let first_ok = refused
             .lines()
@@ -240,6 +247,13 @@ mod tests {
         l.files.lock().unwrap().insert("report.md".into(), r);
         let g = l.grade();
         assert!(g.success, "{}", g.details);
+        // 最多 IP の件数を誤ると満点にならない。
+        let wrong = l.files.lock().unwrap()["report.md"].replace(
+            &format!("（{} 件）", l.top_ip.1),
+            &format!("（{} 件）", l.top_ip.1 + 3),
+        );
+        l.files.lock().unwrap().insert("report.md".into(), wrong);
+        assert!(!l.grade().success);
         // 5xx の件数は search で数えられる形（svc と status が隣り合う）。
         let fs = l.files.lock().unwrap();
         let api: usize = fs

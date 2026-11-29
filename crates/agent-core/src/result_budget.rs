@@ -46,8 +46,10 @@ fn shorten(content: &str, max_tokens: usize, read_only: bool) -> String {
         "この操作は実行済みです。呼び直さずに結果を確かめてください"
     };
     let head = crate::tools::document_envelope::close_dangling(&content[..a]);
+    // 末尾は、切り出し位置で開いていた封筒の中に戻す（文書由来の文章を封筒の外に出さない）。
+    let reopen = crate::tools::document_envelope::reopen_for(&content[..b]);
     format!(
-        "{head}\n［長すぎるため中ほど {} バイトを省略。{hint}。］\n{}",
+        "{head}\n［長すぎるため中ほど {} バイトを省略。{hint}。］\n{reopen}{}",
         b - a,
         &content[b..]
     )
@@ -148,6 +150,22 @@ mod tests {
         assert_eq!(deferred, 9);
         let total: usize = c.iter().map(|s| text_tokens(s)).sum();
         assert!(total <= 8_400 + 9 * 200, "{total}");
+    }
+
+    #[test]
+    fn the_kept_tail_of_a_shortened_document_stays_in_its_envelope() {
+        let doc = crate::tools::document_envelope::wrap("出典: 規程.pdf", &"本文".repeat(5_000));
+        let out = shorten(&doc, 500, true);
+        let note = out.find("［長すぎるため").unwrap();
+        // 先頭は閉じ、省略の注記（こちらの文章）は封筒の外、末尾は封筒を開き直す。
+        assert!(
+            out[..note].trim_end().ends_with("</document>"),
+            "{}",
+            &out[..note]
+        );
+        let tail = &out[note..];
+        assert!(tail.contains("］\n<document>\n"), "{tail}");
+        assert!(tail.trim_end().ends_with("</document>"));
     }
 
     #[test]
