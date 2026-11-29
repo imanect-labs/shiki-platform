@@ -1,4 +1,4 @@
-//! 回答ごとの自動の信号（`rag_search_log` の `search_round`・`uncited`・migration 0125）の結合テスト。
+//! 回答ごとの自動の信号（`rag_search_log` の `search_round`・`uncited`・migration 0127）の結合テスト。
 //!
 //! 実 Postgres のみ必要（`STORAGE_TEST_DATABASE_URL`・未設定なら skip）。
 //!
