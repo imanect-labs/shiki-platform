@@ -61,6 +61,10 @@ pub enum RagError {
     /// 再試行しても直らない恒久エラー（DLQ へ送って可視化する）。
     #[error("tenant_id が不正です: {0}")]
     InvalidTenant(String),
+
+    /// 対象の文書が無い。**読めない・存在しない・別 org・削除済みを区別しない**（取りこぼし診断）。
+    #[error("対象が見つかりません")]
+    NotFound,
 }
 
 impl RagError {
@@ -83,7 +87,30 @@ impl RagError {
             | RagError::Serde(_)
             | RagError::Config(_)
             | RagError::ChunkIdConflict { .. }
-            | RagError::InvalidTenant(_) => false,
+            | RagError::InvalidTenant(_)
+            | RagError::NotFound => false,
+        }
+    }
+
+    /// 利用者がアップロードした**文書そのもの**が原因で worker が拒否したなら、その code。
+    ///
+    /// 壊れた・空・未対応形式・上限超過の文書は想定どおりの失敗で、運用者が直すものではない
+    /// （DLQ には送るが ERROR では出さない）。取得失敗・許可外 URL・base64 不正などの
+    /// 基盤や設定側の 422 は含めない（こちらは調べるべき障害なので `None`）。
+    pub fn document_rejection_code(&self) -> Option<&str> {
+        match self {
+            RagError::Parse { code, .. } if DOCUMENT_REJECTION_CODES.contains(&code.as_str()) => {
+                Some(code)
+            }
+            _ => None,
         }
     }
 }
+
+/// worker（`ingestion-worker/.../parse.py`）の 422 のうち、文書の中身が原因のもの。
+const DOCUMENT_REJECTION_CODES: &[&str] = &[
+    "parse_failed",
+    "empty_document",
+    "unsupported_content_type",
+    "source_too_large",
+];

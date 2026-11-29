@@ -1,0 +1,166 @@
+//! 検索の取りこぼし診断（`SearchService::diagnose`）の結果型（単一定義）。
+//!
+//! 「期待した文書が検索のどの段階で落ちたか」を、段階ごとの順位とスコアだけで返す。
+//! **本文（チャンクの content）は持たない**（診断は引用ではない）。api 層はこの型をそのまま
+//! utoipa → OpenAPI → TS へ流す（手書きミラー禁止・codegen が正）。
+
+use serde::Serialize;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::search_types::SearchMode;
+
+/// 期待した文書が落ちた段階（検索の処理順）。落ちていなければ [`DiagnoseStage::Found`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnoseStage {
+    /// 索引に検索できるチャンクが無い（未取り込み・失敗）。dense 単独では埋め込みモデル版の
+    /// 不一致も含む（keyword は埋め込みを使わないので hybrid / keyword では落ちない）。
+    Index,
+    /// pre-filter の可読タグに文書のタグが入らない（読める範囲の外）。
+    Readable,
+    /// dense 単独モードで、dense の候補に入らなかった。
+    Dense,
+    /// keyword 単独モードで、keyword の候補に入らなかった。
+    Keyword,
+    /// hybrid モードで、dense と keyword のどちらの候補にも入らなかった。
+    Retrieval,
+    /// 候補に入ったのに post-filter（OpenFGA の file 粒度の最終判定）の許可が得られなかった。
+    /// 検索中に権限が剥奪されて拒否されたときは、読めない文書と同じく診断全体が NotFound になる。
+    PostFilter,
+    /// RRF 融合後の順位が rerank プールの上限より下だった。
+    Fusion,
+    /// rerank スコアが下限（`min_rerank_score`）未満だった。
+    Rerank,
+    /// 最終順位が top_k より下だった。
+    TopK,
+    /// 落ちていない（検索結果に出る）。
+    Found,
+}
+
+impl DiagnoseStage {
+    /// 監査に残す文字列（serde の表記と同じ）。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DiagnoseStage::Index => "index",
+            DiagnoseStage::Readable => "readable",
+            DiagnoseStage::Dense => "dense",
+            DiagnoseStage::Keyword => "keyword",
+            DiagnoseStage::Retrieval => "retrieval",
+            DiagnoseStage::PostFilter => "post_filter",
+            DiagnoseStage::Fusion => "fusion",
+            DiagnoseStage::Rerank => "rerank",
+            DiagnoseStage::TopK => "top_k",
+            DiagnoseStage::Found => "found",
+        }
+    }
+}
+
+/// 索引の状態（`rag_ingest_job` の最新版と `rag_chunk`）。
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct IndexDiagnosis {
+    /// 最新版の取り込みジョブの状態（`running` / `succeeded` / `skipped` / `failed` / `dead`）。
+    /// ジョブが無ければ null。
+    pub job_status: Option<String>,
+    /// 最新の取り込みジョブの版。
+    pub job_version: Option<i64>,
+    /// 最新の取り込みジョブにエラーが記録されているか（エラー文は返さない）。
+    pub job_has_error: bool,
+    /// 検索対象のチャンク（leaf / table）の数。
+    pub chunk_count: i64,
+    /// 検索対象のチャンクの埋め込みモデル版（重複なし）。
+    pub embedding_model_versions: Vec<String>,
+    /// 全チャンクの埋め込みモデル版が現行設定と一致するか（チャンクが無ければ false）。
+    /// 不一致で索引落ちと判定するのは dense 単独モードだけ。
+    pub model_matches: bool,
+}
+
+/// 読める範囲（pre-filter）の判定。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ReadableDiagnosis {
+    /// `tags`（可読タグで絞った）か `tenant_only`（上限超過で縮退・post-filter に全依存）。
+    pub prefilter_mode: String,
+    /// 文書（または祖先フォルダ）のタグが可読タグに入ったか。`tenant_only` では常に true。
+    pub in_readable_tags: bool,
+}
+
+/// dense / keyword の 1 系統での位置（文書の最良チャンク）。
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct RetrievalDiagnosis {
+    /// 最初に候補に入った取得ラウンド（1 始まり・バックフィルで 2 以降）。圏外なら null。
+    pub round: Option<u32>,
+    /// そのラウンドの候補内での順位（1 始まり）。圏外なら null。
+    pub rank: Option<u32>,
+    /// 最良チャンクのスコア。圏外のときは文書だけに絞った同じ検索で補った値。
+    /// スコアの付かない文書（keyword で語が当たらない等）は null。
+    pub score: Option<f32>,
+}
+
+/// RRF 融合後の位置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct FusionDiagnosis {
+    /// 認可済みの候補を融合スコア順に並べたときの順位（1 始まり）。候補に無ければ null。
+    pub rank: Option<u32>,
+    /// rerank に回す候補数の上限（`max(rerank_pool, top_k)`）。
+    pub pool_limit: u32,
+}
+
+/// rerank の結果。
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct RerankDiagnosis {
+    /// rerank 後の順位（1 始まり・足切り前）。
+    pub rank: Option<u32>,
+    /// 最良チャンクの rerank スコア。
+    pub score: Option<f32>,
+    /// 足切りの下限（設定 `min_rerank_score`）。未設定なら null。
+    pub min_score: Option<f32>,
+}
+
+/// 診断の結果。段階の記録が無い（その段階まで進まなかった・該当しないモード）ものは null。
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct SearchDiagnosis {
+    pub file_id: Uuid,
+    pub mode: SearchMode,
+    pub top_k: u32,
+    /// 落ちた段階（落ちていなければ `found`）。
+    pub dropped_at: DiagnoseStage,
+    pub index: IndexDiagnosis,
+    pub readable: Option<ReadableDiagnosis>,
+    /// dense の位置（keyword 単独モードでは null）。
+    pub dense: Option<RetrievalDiagnosis>,
+    /// keyword の位置（dense 単独モードでは null）。
+    pub keyword: Option<RetrievalDiagnosis>,
+    /// post-filter（OpenFGA）の判定。候補に入らず判定されなかったら null。
+    pub post_filter_allowed: Option<bool>,
+    pub fusion: Option<FusionDiagnosis>,
+    pub rerank: Option<RerankDiagnosis>,
+    /// 足切り後の最終順位（1 始まり）。`top_k` 以下なら検索結果のその位置に出る。
+    pub final_rank: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_str_matches_serde() {
+        for stage in [
+            DiagnoseStage::Index,
+            DiagnoseStage::Readable,
+            DiagnoseStage::Dense,
+            DiagnoseStage::Keyword,
+            DiagnoseStage::Retrieval,
+            DiagnoseStage::PostFilter,
+            DiagnoseStage::Fusion,
+            DiagnoseStage::Rerank,
+            DiagnoseStage::TopK,
+            DiagnoseStage::Found,
+        ] {
+            assert_eq!(
+                serde_json::to_value(stage).ok(),
+                Some(serde_json::json!(stage.as_str()))
+            );
+        }
+    }
+}
