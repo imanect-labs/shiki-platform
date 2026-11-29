@@ -136,6 +136,8 @@ pub struct SearchLogEntry {
     /// 返した結果（順位順）の (node_id, chunk_id)。
     pub results: Vec<(Uuid, Uuid)>,
     pub zero_reason: Option<ZeroReason>,
+    /// 検索を始めた時刻（書き込み時に DB の時計へ換算して `started_at` に入れる）。
+    pub started: Option<std::time::Instant>,
 }
 
 impl SearchLogEntry {
@@ -161,6 +163,7 @@ impl SearchLogEntry {
             debug: debug.clone(),
             results: results.iter().map(|r| (r.file_id, r.chunk_id)).collect(),
             zero_reason: zero_reason(debug, results.len(), narrow_empty),
+            started: trail.started,
         }
     }
 }
@@ -305,9 +308,11 @@ impl SearchLog {
                dense_hits, keyword_hits, fused, authz_denied_chunks, authz_denied_files, \
                backfill_rounds, hydrate_dropped, reranked, below_min_score, readable_set_ms, \
                embed_ms, retrieve_ms, post_filter_ms, rerank_ms, hydrate_ms, result_node_ids, \
-               result_chunk_ids, zero_reason) \
+               result_chunk_ids, zero_reason, started_at) \
              values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-               $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)",
+               $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, \
+               case when $33::bigint is null then null \
+               else clock_timestamp() - $33::bigint * interval '1 microsecond' end)",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
@@ -341,6 +346,13 @@ impl SearchLog {
         .bind(&nodes)
         .bind(&chunks)
         .bind(entry.zero_reason.map(ZeroReason::as_str))
+        // 開始からの経過（µs）。書き込み時点の DB の時計から引いて開始時刻にする（アプリと DB の
+        // 時計のずれに左右されない）。開始が分からなければ NULL。
+        .bind(
+            entry
+                .started
+                .map(|s| i64::try_from(s.elapsed().as_micros()).unwrap_or(i64::MAX)),
+        )
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

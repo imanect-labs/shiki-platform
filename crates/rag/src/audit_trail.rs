@@ -16,6 +16,9 @@ pub struct AuditTrail<'a> {
     pub message_id: Option<Uuid>,
     /// 検索の呼び出し元（検索の記録 `rag_search_log` に残す）。監査の metadata には載せない。
     pub caller: crate::search_log::SearchCaller,
+    /// 検索を始めた時刻（検索の記録の `started_at`・同じ回答の検索の回を開始順で数える）。
+    /// 監査の metadata には載せない。
+    pub started: Option<std::time::Instant>,
 }
 
 impl<'a> AuditTrail<'a> {
@@ -34,6 +37,13 @@ impl<'a> AuditTrail<'a> {
     #[must_use]
     pub fn with_caller(mut self, caller: crate::search_log::SearchCaller) -> Self {
         self.caller = caller;
+        self
+    }
+
+    /// 検索の開始時刻を付ける（既に付いていれば変えない）。
+    #[must_use]
+    pub fn started_now(mut self) -> Self {
+        self.started.get_or_insert_with(std::time::Instant::now);
         self
     }
 

@@ -355,7 +355,7 @@ impl ChatWorker {
         fencing: i64,
         status: RunStatus,
         last_error: Option<&str>,
-    ) -> Result<(), ChatError> {
+    ) -> Result<bool, ChatError> {
         self.store
             .finalize_run(
                 run_id,
@@ -365,8 +365,7 @@ impl ChatWorker {
                 last_error,
                 Some(&StreamEventKind::Status { status }),
             )
-            .await?;
-        Ok(())
+            .await
     }
 
     /// 1 run を生成する（claim→モード分岐→確定）。
@@ -389,21 +388,26 @@ impl ChatWorker {
         // （再試行しても直らない・リース切れで同じ run を取り直し続けない）。
         let Some(ctx) = build_ctx(&run) else {
             tracing::error!(%run_id, "run の tenant_id が文字ポリシーに反する（失敗で確定）");
-            return self
-                .finalize_empty(
-                    run_id,
-                    fencing,
-                    RunStatus::Failed,
-                    Some("tenant_id が不正です"),
-                )
-                .await;
+            self.finalize_empty(
+                run_id,
+                fencing,
+                RunStatus::Failed,
+                Some("tenant_id が不正です"),
+            )
+            .await?;
+            return Ok(());
         };
 
         // 明示停止済みなら即キャンセル確定（終端イベントは finalize と同一 TX）。
+        // 再試行待ちの間に停止された回答も、前の試行の検索に回の番号だけ付ける。
         if run.cancel_requested {
-            return self
+            if self
                 .finalize_empty(run_id, fencing, RunStatus::Cancelled, None)
-                .await;
+                .await?
+            {
+                self.mark_answer_searches(&ctx, &run, &[], false);
+            }
+            return Ok(());
         }
 
         // resume する run は、チェックポイント境界より後に残る**破棄 attempt のイベント**を

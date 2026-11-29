@@ -247,7 +247,8 @@ impl SearchService {
         scope: Option<&SearchScope>,
         trail: impl Into<crate::AuditTrail<'_>>,
     ) -> Result<SearchOutput, RagError> {
-        self.search_bounded(ctx, query, top_k, mode, scope, &[], trail.into(), None)
+        let trail = trail.into().started_now();
+        self.search_bounded(ctx, query, top_k, mode, scope, &[], trail, None)
             .await
     }
 

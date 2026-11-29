@@ -2,7 +2,8 @@
 //!
 //! チャットの回答（message_id）の生成が終わった時点で、その回答のための検索の行に印を付ける。
 //!
-//! - **検索し直し**（`search_round`）: その回答の中で何回目の検索か（検索した順・1 始まり）。
+//! - **検索し直し**（`search_round`）: その回答の中で何回目の検索か（検索を**始めた**順・1 始まり。
+//!   並列の doc_search は終わる順が入れ替わるため、完了順ではなく `started_at` で数える）。
 //!   2 以上が「同じ回答の中で検索し直した」。
 //! - **引用されなかった**（`uncited`）: その検索が返したチャンクのどれも、回答の本文の引用
 //!   （`[n]`）に入らなかった。0 件の検索も true。回答が中断したときは判定しない（NULL のまま）。
@@ -87,7 +88,7 @@ impl SearchLog {
             "select id, result_chunk_ids from rag_search_log \
              where tenant_id = $1 and org = $2 and principal = $3 and message_id = $4 \
                and caller = any($5) \
-             order by created_at, id",
+             order by coalesce(started_at, created_at), created_at, id",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())

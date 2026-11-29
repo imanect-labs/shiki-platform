@@ -22,7 +22,7 @@
 mod common;
 
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use authz::AuthContext;
 use common::{test_ctx, test_ctx_org};
@@ -31,6 +31,9 @@ use rag::{
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use uuid::Uuid;
+
+/// (返したチャンク, search_round, uncited)。
+type RoundRow = (Vec<Uuid>, Option<i32>, Option<bool>);
 
 async fn pool() -> Option<PgPool> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
@@ -63,6 +66,7 @@ fn entry(message: Uuid, caller: SearchCaller, chunks: &[Uuid]) -> SearchLogEntry
         debug: SearchDebug::default(),
         results: chunks.iter().map(|c| (Uuid::new_v4(), *c)).collect(),
         zero_reason: chunks.is_empty().then_some(ZeroReason::NoCandidates),
+        started: Some(Instant::now()),
     }
 }
 
@@ -139,6 +143,55 @@ async fn second_doc_search_is_a_retry_and_only_the_cited_search_is_not_uncited()
             ("doc_search".into(), Some(2), Some(false), 1),
         ],
         "1 回目は引用されず、2 回目（検索し直し）は引用された"
+    );
+}
+
+#[tokio::test]
+async fn rounds_follow_the_start_order_even_if_searches_finish_out_of_order() {
+    let Some(pool) = pool().await else { return };
+    let ctx = test_ctx(&tenant(), "alice");
+    let log = SearchLog::new(pool.clone());
+    let message = Uuid::new_v4();
+    let (early, late) = (Uuid::new_v4(), Uuid::new_v4());
+    let now = Instant::now();
+
+    // 並列の doc_search: 後から始めた検索（late）が先に終わって先に記録される。
+    let mut first_written = entry(message, SearchCaller::DocSearch, &[late]);
+    first_written.started = Some(now - Duration::from_millis(500));
+    let mut second_written = entry(message, SearchCaller::DocSearch, &[early]);
+    second_written.started = Some(now - Duration::from_secs(2));
+    log.write(&ctx, &first_written).await.unwrap();
+    log.write(&ctx, &second_written).await.unwrap();
+
+    log.mark_answer(
+        &ctx,
+        &AnswerMarks {
+            message_id: message,
+            cited_chunks: Some([early].into_iter().collect()),
+        },
+    )
+    .await
+    .unwrap();
+    let mut tx = storage::db_tenant::begin_tenant_tx(&pool, ctx.tenant())
+        .await
+        .unwrap();
+    let rounds: Vec<RoundRow> = sqlx::query_as(
+        "select result_chunk_ids, search_round, uncited from rag_search_log \
+         where tenant_id = $1 and message_id = $2 order by search_round",
+    )
+    .bind(ctx.tenant_id())
+    .bind(message)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        rounds,
+        vec![
+            (vec![early], Some(1), Some(false)),
+            (vec![late], Some(2), Some(true)),
+        ],
+        "先に始めた検索が 1 回目（記録された順ではない）"
     );
 }
 

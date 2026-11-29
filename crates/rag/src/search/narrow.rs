@@ -67,7 +67,8 @@ impl SearchService {
         narrows: &[&SearchScope],
         trail: impl Into<crate::AuditTrail<'_>>,
     ) -> Result<SearchOutput, RagError> {
-        let trail = trail.into();
+        // 絞り込みの交差を取る前から検索の開始とする（並列の検索の回を開始順で数える）。
+        let trail = trail.into().started_now();
         let base = base.filter(|b| !b.is_empty());
         let narrows: Vec<&SearchScope> =
             narrows.iter().copied().filter(|n| !n.is_empty()).collect();
