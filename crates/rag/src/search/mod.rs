@@ -105,6 +105,19 @@ pub struct SearchOutput {
     pub debug: SearchDebug,
 }
 
+impl SearchOutput {
+    /// ゼロ件・少数件の分類（観測用・[`crate::search_outcome::classify`]）。`top_k` は要求件数。
+    #[must_use]
+    pub fn outcome(&self, top_k: usize) -> crate::search_outcome::SearchOutcome {
+        crate::search_outcome::classify(
+            &self.debug,
+            self.results.len(),
+            top_k,
+            self.results.first().map(|r| r.relevance),
+        )
+    }
+}
+
 impl SearchService {
     /// 検索が使う埋め込み（ツール・skill の検索の融合にも同じものを使う・#517）。
     #[must_use]
@@ -295,15 +308,9 @@ impl SearchService {
 
         // 2. クエリ埋め込み（keyword 単独モードでは不要）。
         let t = Instant::now();
-        let query_vector = if mode == SearchMode::Keyword {
-            None
-        } else {
-            let resp = self
-                .embedder
-                .embed(ctx, EmbedInput::Query, &[query.to_string()])
-                .await?;
-            resp.vectors.into_iter().next()
-        };
+        let query_vector = self.embed_query(ctx, query, mode).await?;
+        // 埋め込みが得られないと dense は黙って飛ばされる（keyword だけの縮退）。分類用に残す。
+        debug.embedding_degraded = mode != SearchMode::Keyword && query_vector.is_none();
         timings.embed_ms = t.elapsed().as_millis() as u64;
         observe(&mut probe, |p| p.on_query_vector(query_vector.as_deref()));
 
@@ -381,10 +388,12 @@ impl SearchService {
                 .collect();
             // 上限スコープの再検証も採択条件に含める（落ちた分は `seen` に入っているので、
             // 次ラウンドのバックフィルが上限内の候補で埋め直す・Codex）。
+            let before_bounds = round_live.len();
             for bound in bounds {
                 let inside = self.files_within(ctx, bound, &round_live).await?;
                 round_live.retain(|c| inside.contains(&c.node_id));
             }
+            debug.scope_dropped += (before_bounds - round_live.len()) as u32;
             allowed.extend(round_live);
 
             if allowed.len() >= pool_target
@@ -461,6 +470,23 @@ impl SearchService {
         let kept: Vec<(Uuid, f32)> = ranked.into_iter().filter(|(_, s)| *s >= min).collect();
         debug.below_min_score = before.saturating_sub(kept.len()) as u32;
         kept
+    }
+
+    /// クエリ埋め込み（keyword 単独モードでは不要なので `None`）。
+    async fn embed_query(
+        &self,
+        ctx: &AuthContext,
+        query: &str,
+        mode: SearchMode,
+    ) -> Result<Option<Vec<f32>>, RagError> {
+        if mode == SearchMode::Keyword {
+            return Ok(None);
+        }
+        let resp = self
+            .embedder
+            .embed(ctx, EmbedInput::Query, &[query.to_string()])
+            .await?;
+        Ok(resp.vectors.into_iter().next())
     }
 
     /// dense / keyword を並列取得する。

@@ -89,7 +89,10 @@ impl SearchService {
                     trail,
                 )
                 .await?;
-                let debug = SearchDebug::default();
+                let debug = SearchDebug {
+                    scope_empty: true,
+                    ..SearchDebug::default()
+                };
                 let top_k = self.effective_top_k(top_k);
                 self.record_search(ctx, &trail, mode, true, top_k, &debug, &[], true);
                 return Ok(SearchOutput {

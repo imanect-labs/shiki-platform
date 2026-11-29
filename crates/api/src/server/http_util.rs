@@ -43,6 +43,10 @@ pub(super) fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     )
 }
 
+/// span を作らない疎通確認のパス（オーケストレータ・ロードバランサが数秒おきに叩くため、
+/// トレースの量を食うだけで調べる価値が無い）。
+const UNTRACED_PATHS: &[&str] = &["/healthz", "/readyz"];
+
 /// リクエスト span（OTel の HTTP server span）を作る関数を返す。
 ///
 /// - **URL 情報はルートテンプレート（`http.route`、例 `/files/{id}`）だけを載せる。** 生パス
@@ -54,12 +58,16 @@ pub(super) fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
 ///   docs/design.md §4.9）。`true` は公開入口が外部ヘッダを捨てて Shiki 発行の ID を渡す
 ///   信頼済みの内部経路でだけ使う。
 /// - `trace_id` は [`telemetry::observe`] が、status は [`record_response`] が後から記録する。
+/// - `/healthz`・`/readyz`（[`UNTRACED_PATHS`]）は span を作らない（`Span::none()`）。
 ///
 /// [`telemetry::observe`]: crate::telemetry::observe
 pub(super) fn make_request_span(
     trust_incoming: bool,
 ) -> impl Fn(&Request) -> tracing::Span + Clone {
     move |req: &Request| {
+        if UNTRACED_PATHS.contains(&req.uri().path()) {
+            return tracing::Span::none();
+        }
         let method = req.method().as_str();
         let route = req
             .extensions()
