@@ -19,60 +19,49 @@ use crate::model::{Citation, ContentBlock};
 use crate::store::ClaimedRun;
 
 /// 回答の本文が `[n]` で指した社内文書のチャンク。
+///
+/// `[n]` の読み方（コード・Markdown リンクの扱い）は agent-core の
+/// [`agent_core::retrieval_signal::cited_chunk_ids`]（画面の表示規則と同じ）に任せる。
 pub(super) fn cited_chunks(content: &[ContentBlock]) -> HashSet<Uuid> {
-    let mut numbers = HashSet::new();
-    for block in content {
-        if let ContentBlock::Text { text } = block {
-            numbers.extend(cite_numbers(text));
-        }
-    }
-    content
+    let answer = content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Citation(c) => internal_chunk(c),
+            ContentBlock::Text { text } => Some(text.as_str()),
             _ => None,
         })
-        .filter(|(n, _)| numbers.contains(n))
-        .map(|(_, chunk)| chunk)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let citations: Vec<agent_core::Citation> = content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Citation(c) if !c.node_id.is_empty() => Some(numbering_only(c)),
+            _ => None,
+        })
+        .collect();
+    agent_core::retrieval_signal::cited_chunk_ids(&answer, &citations)
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
         .collect()
 }
 
-/// 社内文書の引用なら（番号, チャンク）。Web の出典・番号の無い旧データは除く。
-fn internal_chunk(c: &Citation) -> Option<(u32, Uuid)> {
-    if c.web.is_some() || c.cite_id == 0 || c.node_id.is_empty() {
-        return None;
-    }
-    Some((c.cite_id, Uuid::parse_str(&c.chunk_id).ok()?))
-}
-
-/// 本文の引用番号（`[n]`）。コード（フェンス・インライン）の中と Markdown リンクのラベル
-/// （`[1](…)`）は数えない（画面の判定と同じ）。
-fn cite_numbers(text: &str) -> HashSet<u32> {
-    let mut out = HashSet::new();
-    for (i, fenced) in text.split("```").enumerate() {
-        if i % 2 == 1 {
-            continue;
-        }
-        for (j, plain) in fenced.split('`').enumerate() {
-            if j % 2 == 0 {
-                scan_markers(plain, &mut out);
-            }
-        }
-    }
-    out
-}
-
-fn scan_markers(s: &str, out: &mut HashSet<u32>) {
-    let mut rest = s;
-    while let Some(at) = rest.find('[') {
-        let after = &rest[at + 1..];
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 && after[digits..].starts_with(']') && !after[digits + 1..].starts_with('(') {
-            if let Ok(n) = after[..digits].parse() {
-                out.insert(n);
-            }
-        }
-        rest = after;
+/// 番号と出典の種類だけを写した引用（本文の照合に要る欄だけ）。
+fn numbering_only(c: &Citation) -> agent_core::Citation {
+    agent_core::Citation {
+        cite_id: c.cite_id,
+        node_id: c.node_id.clone(),
+        chunk_id: c.chunk_id.clone(),
+        snippet: String::new(),
+        page: None,
+        heading_path: Vec::new(),
+        score: 0.0,
+        version: None,
+        anchor: None,
+        quote: None,
+        boxes: Vec::new(),
+        web: c.web.as_ref().map(|w| agent_core::WebSource {
+            url: w.url.clone(),
+            title: w.title.clone(),
+        }),
     }
 }
 
