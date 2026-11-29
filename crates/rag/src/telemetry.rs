@@ -41,6 +41,7 @@ fn error_kind(e: &RagError) -> &'static str {
         RagError::ChunkIdConflict { .. } => "chunk_id_conflict",
         RagError::Source(_) => "source",
         RagError::InvalidTenant(_) => "invalid_tenant",
+        RagError::NotFound => "not_found",
     }
 }
 

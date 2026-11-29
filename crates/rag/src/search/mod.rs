@@ -33,6 +33,7 @@ use crate::search_types::{SearchDebug, SearchMode, SearchResult, SearchScope, St
 use crate::vector_store::{PreFilter, ScoredChunk, VectorSearch, VectorStore};
 
 mod blocks;
+mod diagnose;
 mod hydrate;
 mod narrow;
 mod read;
@@ -41,6 +42,43 @@ pub use blocks::MAX_BLOCKS_PER_PAGE;
 pub use read::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
+
+/// 知識スコープ → 構造タグ（`folder:<t>|<id>` は配下全体をカバー）。
+/// 空スコープは「絞らない」として扱う（skill 側の保存時検証が空を拒否する前提の防御）。
+/// 交差が空になった絞り込みは、呼び出し側が検索せずに 0 件を返す（`narrow_scope` の契約）。
+fn scope_tags(ctx: &AuthContext, scope: Option<&SearchScope>) -> Vec<String> {
+    scope.map_or_else(Vec::new, |s| {
+        let ns = ctx.ns();
+        s.folders
+            .iter()
+            .map(|id| ns.folder(&id.to_string()).as_str().to_string())
+            .chain(
+                s.files
+                    .iter()
+                    .map(|id| ns.file(&id.to_string()).as_str().to_string()),
+            )
+            .collect()
+    })
+}
+
+/// 融合スコアの降順（同点は chunk_id 順で決定的に）。
+fn sort_by_fused_score(chunks: &mut [ScoredChunk]) {
+    chunks.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+    });
+}
+
+/// 診断の観測点があれば記録する（通常の検索では何もしない）。
+fn observe(
+    probe: &mut Option<&mut diagnose::DiagnoseProbe>,
+    f: impl FnOnce(&mut diagnose::DiagnoseProbe),
+) {
+    if let Some(p) = probe.as_deref_mut() {
+        f(p);
+    }
+}
 
 /// バックフィルの上限（PIT-2: 候補が尽きるまで最終件数が top_k を下回らない）。
 const MAX_BACKFILL_ROUNDS: u32 = 3;
@@ -58,6 +96,8 @@ pub struct SearchService {
     audit: AuditRecorder,
     /// 監査に残す検索語ハッシュの鍵（#833）。
     query_hash_key: crate::QueryHashKey,
+    /// 検索 1 回ごとの記録（段階ごとの件数・ゼロ件の理由・文言は残さない）。
+    search_log: crate::search_log::SearchLog,
 }
 
 /// 検索の内部出力（API 層が debug の出し分けを行う）。
@@ -121,6 +161,7 @@ impl SearchService {
             crate::QueryHashKey::random()
         });
         SearchService {
+            search_log: crate::search_log::SearchLog::new(pool.clone()),
             pool,
             config,
             embedder,
@@ -131,6 +172,60 @@ impl SearchService {
             audit,
             query_hash_key,
         }
+    }
+
+    /// 検索の記録の書き込み先を差し替える（既定は検索と同じ DB）。
+    #[must_use]
+    pub fn with_search_log(mut self, log: crate::search_log::SearchLog) -> Self {
+        self.search_log = log;
+        self
+    }
+
+    /// 要求された件数を設定の範囲に丸める。
+    pub(super) fn effective_top_k(&self, top_k: Option<u32>) -> usize {
+        (top_k.unwrap_or(self.config.default_top_k as u32) as usize).clamp(1, self.config.max_top_k)
+    }
+
+    /// 検索 1 回の記録を、応答を待たせずに書く（失敗しても検索は成功・warn だけ）。
+    #[allow(clippy::too_many_arguments)] // 記録に載せる文脈の束（呼び出しは本モジュール内）。
+    pub(super) fn record_search(
+        &self,
+        ctx: &AuthContext,
+        trail: &crate::AuditTrail<'_>,
+        mode: SearchMode,
+        scoped: bool,
+        top_k: usize,
+        debug: &SearchDebug,
+        results: &[SearchResult],
+        narrow_empty: bool,
+    ) {
+        let entry = crate::search_log::SearchLogEntry::new(
+            trail,
+            mode,
+            scoped,
+            top_k,
+            debug,
+            results,
+            narrow_empty,
+        );
+        self.search_log.spawn_write(ctx, entry);
+    }
+
+    /// 検索の出力を記録してから返す（[`Self::record_search`]）。
+    #[allow(clippy::too_many_arguments)] // 記録に載せる文脈の束（呼び出しは本モジュール内）。
+    fn recorded(
+        &self,
+        ctx: &AuthContext,
+        trail: &crate::AuditTrail<'_>,
+        (mode, top_k): (SearchMode, usize),
+        scope: Option<&SearchScope>,
+        bounds: &[&SearchScope],
+        results: Vec<SearchResult>,
+        debug: SearchDebug,
+    ) -> SearchOutput {
+        let scoped = scope.is_some_and(|s| !s.is_empty()) || !bounds.is_empty();
+        self.record_search(ctx, trail, mode, scoped, top_k, &debug, &results, false);
+        SearchOutput { results, debug }
     }
 
     /// permission-aware 検索。`scope` は知識スコープ（skill・Task 6.8）、またはそれとモデルの
@@ -146,7 +241,7 @@ impl SearchService {
         scope: Option<&SearchScope>,
         trail: impl Into<crate::AuditTrail<'_>>,
     ) -> Result<SearchOutput, RagError> {
-        self.search_bounded(ctx, query, top_k, mode, scope, &[], trail.into())
+        self.search_bounded(ctx, query, top_k, mode, scope, &[], trail.into(), None)
             .await
     }
 
@@ -155,9 +250,13 @@ impl SearchService {
     /// 知識スコープと絞り込みを渡す・[`Self::search_narrowed`]）。`scope` は索引のタグで絞るため、
     /// 交差を取った後のフォルダ移動や、移動後の非同期な再タグ付けが済む前の古いタグで範囲を外れ得る。
     ///
+    /// `probe` は取りこぼし診断（[`Self::diagnose`]）の観測点で、期待した文書の各段階での位置を
+    /// 記録するだけ（判定には一切関与しない）。`None`（通常の検索）なら従来と全く同じ動きをする。
+    /// `Some` のときは引用ではないので `rag.search` の引用監査を残さない（診断側が `rag.diagnose` を残す）。
+    ///
     /// 検索全体を `rag.search` span で包み、pre-filter／post-filter 前後の件数とヒット件数を
     /// 刻む（[`crate::telemetry`]・本文は載せない）。
-    #[allow(clippy::too_many_arguments)] // search の引数＋上限（呼び出しは本モジュール内）。
+    #[allow(clippy::too_many_arguments)] // search の引数＋上限・観測点（呼び出しは本モジュール内）。
     pub(super) async fn search_bounded(
         &self,
         ctx: &AuthContext,
@@ -167,12 +266,12 @@ impl SearchService {
         scope: Option<&SearchScope>,
         bounds: &[&SearchScope],
         trail: crate::AuditTrail<'_>,
+        probe: Option<&mut diagnose::DiagnoseProbe>,
     ) -> Result<SearchOutput, RagError> {
-        let top_k = (top_k.unwrap_or(self.config.default_top_k as u32) as usize)
-            .clamp(1, self.config.max_top_k);
+        let top_k = self.effective_top_k(top_k);
         let span = crate::telemetry::search_span(top_k, mode, scope.is_some());
         let res = self
-            .search_traced(ctx, query, top_k, mode, scope, bounds, trail)
+            .search_traced(ctx, query, top_k, mode, scope, bounds, trail, probe)
             .instrument(span.clone())
             .await;
         match &res {
@@ -193,25 +292,12 @@ impl SearchService {
         scope: Option<&SearchScope>,
         bounds: &[&SearchScope],
         trail: crate::AuditTrail<'_>,
+        mut probe: Option<&mut diagnose::DiagnoseProbe>,
     ) -> Result<SearchOutput, RagError> {
         let mut debug = SearchDebug::default();
         let mut timings = StageTimings::default();
 
-        // 知識スコープ → 構造タグ（`folder:<t>|<id>` は配下全体をカバー）。
-        // 空スコープは「絞らない」として扱う（skill 側の保存時検証が空を拒否する前提の防御）。
-        // 交差が空になった絞り込みは、呼び出し側が検索せずに 0 件を返す（`narrow_scope` の契約）。
-        let scope_tags: Vec<String> = scope.map_or_else(Vec::new, |s| {
-            let ns = ctx.ns();
-            s.folders
-                .iter()
-                .map(|id| ns.folder(&id.to_string()).as_str().to_string())
-                .chain(
-                    s.files
-                        .iter()
-                        .map(|id| ns.file(&id.to_string()).as_str().to_string()),
-                )
-                .collect()
-        });
+        let scope_tags = scope_tags(ctx, scope);
 
         // 1. 可読集合（pre-filter）。クエリごとに算出＝grant 即時反映（PIT-3）。
         let t = Instant::now();
@@ -223,6 +309,7 @@ impl SearchService {
         .await?;
         timings.readable_set_ms = t.elapsed().as_millis() as u64;
         debug.readable_tags = readable.tags.len() as u32;
+        observe(&mut probe, |p| p.on_readable(&readable));
         let (prefilter, over_fetch) = if readable.overflowed {
             debug.prefilter_mode = "tenant_only".into();
             (PreFilter::TenantOnly, self.config.over_fetch_tenant_only)
@@ -235,6 +322,7 @@ impl SearchService {
         let t = Instant::now();
         let query_vector = self.embed_query(ctx, query, mode).await?;
         timings.embed_ms = t.elapsed().as_millis() as u64;
+        observe(&mut probe, |p| p.on_query_vector(query_vector.as_deref()));
 
         // 3〜5. 取得 → RRF → post-filter → **hydrate** → バックフィル。
         //
@@ -270,6 +358,9 @@ impl SearchService {
                 .await?;
             debug.dense_hits += dense.len() as u32;
             debug.keyword_hits += keyword.len() as u32;
+            observe(&mut probe, |p| {
+                p.on_retrieved(debug.backfill_rounds, &dense, &keyword);
+            });
             // 両系統とも fetch_k 未満 = 候補が尽きた（これ以上のバックフィルは無意味）。
             let exhausted = dense.len() < fetch_k && keyword.len() < fetch_k;
 
@@ -331,12 +422,12 @@ impl SearchService {
         timings.post_filter_ms = post_filter_ms;
 
         // 融合スコア順で rerank プールへ。
-        allowed.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+        sort_by_fused_score(&mut allowed);
+        let pool_limit = self.config.rerank_pool.max(top_k);
+        observe(&mut probe, |p| {
+            p.on_pool(&file_decisions, &allowed, pool_limit);
         });
-        allowed.truncate(self.config.rerank_pool.max(top_k));
+        allowed.truncate(pool_limit);
 
         // 本文の hydration は**プール確定後に 1 回だけ**（従来どおりの転送量）。ここでも org /
         // deleted_at の述語が再評価されるので、ループ中に soft-delete された node の本文が
@@ -356,19 +447,26 @@ impl SearchService {
         let ranked = self.rerank(ctx, query, &allowed, &rows).await?;
         debug.reranked = ranked.len() as u32;
         timings.rerank_ms = t.elapsed().as_millis() as u64;
+        observe(&mut probe, |p| {
+            p.on_reranked(&ranked, self.config.min_rerank_score);
+        });
 
         let ranked = self.cut_below_min_score(ranked, &mut debug);
+        observe(&mut probe, |p| p.on_final(&ranked));
 
         // 7(後半). 上位 top_k を確定し、親チャンクを展開する。
         let ranked: Vec<(Uuid, f32)> = ranked.into_iter().take(top_k).collect();
         let results = self.build_results(ctx, &ranked, &rows).await?;
 
         // 8. 引用監査（Task 2.7 受入条件: 引用 chunk と認可判定が監査ログに残る）。
-        self.audit_citations(ctx, query, &results, &file_decisions, scope, trail)
-            .await?;
+        // 診断（probe あり）は引用ではないので残さない（診断側が `rag.diagnose` を残す）。
+        if probe.is_none() {
+            self.audit_citations(ctx, query, &results, &file_decisions, scope, trail)
+                .await?;
+        }
 
         debug.stage_ms = timings;
-        Ok(SearchOutput { results, debug })
+        Ok(self.recorded(ctx, &trail, (mode, top_k), scope, bounds, results, debug))
     }
 
     /// 足切り（#100）: reranker の生スコアが下限未満のヒットは返さない（top_k を割っても
