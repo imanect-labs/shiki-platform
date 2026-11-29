@@ -2,7 +2,7 @@
 //!
 //! | 環境変数 | 既定値 |
 //! |---|---|
-//! | `RAG_EVAL_DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/shiki` |
+//! | `RAG_EVAL_DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/shiki_rag_eval`（評価専用。無ければ作る） |
 //! | `RAG_EVAL_OPENFGA_URL` | `http://localhost:8082` |
 //! | `RAG_EVAL_OPENFGA_STORE` | `shiki-rag-eval` |
 //! | `RAG_EVAL_QDRANT_URL` / `RAG_EVAL_QDRANT_API_KEY` | `http://localhost:6333` / `shiki-qdrant-dev-key` |
@@ -83,7 +83,7 @@ impl Settings {
         Ok(Settings {
             database_url: var(
                 "RAG_EVAL_DATABASE_URL",
-                "postgres://postgres:postgres@localhost:5432/shiki",
+                "postgres://postgres:postgres@localhost:5432/shiki_rag_eval",
             ),
             openfga_url: var("RAG_EVAL_OPENFGA_URL", "http://localhost:8082"),
             openfga_store: var("RAG_EVAL_OPENFGA_STORE", "shiki-rag-eval"),

@@ -37,7 +37,19 @@ fn passage_record(index: usize, m: PassageMatch) -> Value {
     }
 }
 
-/// 正解の文書の検索対象チャンク（leaf / table・最新版・出現順）。
+/// 埋め込み・全文索引に渡す検索用テキスト（`rag::types::Chunk::searchable_text` と同じ組み立て）。
+///
+/// 解析器が見出しに分類した行は `content` ではなく `heading_path` に入るので、`content` だけで
+/// 照合すると、検索対象には残っている一節を解析の失敗に数えてしまう。
+fn searchable_text(heading_path: &[String], content: &str) -> String {
+    if heading_path.is_empty() {
+        content.to_owned()
+    } else {
+        format!("{}\n{}", heading_path.join(" > "), content)
+    }
+}
+
+/// 正解の文書の検索対象チャンク（leaf / table・最新版・出現順）の検索用テキスト。
 ///
 /// 先に StorageService で本人が読めることを確かめ（OpenFGA の判定・監査つき）、読めたものだけ
 /// 本人のテナント・組織で絞って引く。
@@ -45,8 +57,8 @@ async fn gold_chunks(env: &Env, file_id: Uuid) -> Result<Vec<String>, BoxError> 
     env.storage
         .get_metadata(&env.ctx, file_id, Some("rag-eval"))
         .await?;
-    Ok(sqlx::query_scalar(
-        "select content from rag_chunk \
+    let rows: Vec<(Vec<String>, String)> = sqlx::query_as(
+        "select heading_path, content from rag_chunk \
          where tenant_id = $1 and org = $2 and node_id = $3 and kind in ('leaf', 'table') \
            and version = (select max(version) from rag_chunk \
                           where tenant_id = $1 and org = $2 and node_id = $3) \
@@ -56,7 +68,11 @@ async fn gold_chunks(env: &Env, file_id: Uuid) -> Result<Vec<String>, BoxError> 
     .bind(env.ctx.org())
     .bind(file_id)
     .fetch_all(&env.pool)
-    .await?)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|(heading_path, content)| searchable_text(heading_path, content))
+        .collect())
 }
 
 fn strings(question: &Value, key: &str) -> Vec<String> {

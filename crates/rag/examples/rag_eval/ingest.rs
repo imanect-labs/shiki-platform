@@ -68,12 +68,38 @@ fn is_terminal(status: &str) -> bool {
     matches!(status, "succeeded" | "skipped" | "dead")
 }
 
+/// 評価以外の取り込み待ちが残っていれば止める。
+///
+/// relay は全テナントの outbox を、consumer は `rag_ingest` キュー全体を処理する。評価以外の文書を
+/// 拾うと、その全文索引が評価の一時ディレクトリに書かれたまま ack され（実行後に消える）、blob も
+/// 評価用バケットに無いので失敗・DLQ になり得る。書き込む前に、待ちが 1 件も無いことを確かめる。
+async fn ensure_no_foreign_work(env: &Env) -> Result<(), BoxError> {
+    let outbox: i64 =
+        sqlx::query_scalar("select count(*) from storage_event_outbox where processed_at is null")
+            .fetch_one(&env.pool)
+            .await?;
+    let queued: i64 = sqlx::query_scalar("select count(*) from job_queue where queue = $1")
+        .bind(rag::RAG_INGEST_QUEUE)
+        .fetch_one(&env.pool)
+        .await?;
+    if outbox > 0 || queued > 0 {
+        return Err(format!(
+            "評価以外の取り込み待ちがあります（未処理の outbox {outbox} 件・rag_ingest のジョブ \
+             {queued} 件）。評価はそれらまで処理してしまうので、評価専用の DB \
+             （RAG_EVAL_DATABASE_URL の既定 shiki_rag_eval）で回すか、shiki-server に処理させてから回す"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// 専用フォルダに見本文書を書き込み、全文書の取り込みが終わるまでパイプラインを回す。
 pub(crate) async fn ingest(
     env: &Env,
     settings: &Settings,
     docs: &[Doc],
 ) -> Result<Ingested, BoxError> {
+    ensure_no_foreign_work(env).await?;
     let folder = env
         .storage
         .create_folder(&env.ctx, None, "rag-eval", Some("rag-eval"))

@@ -141,6 +141,8 @@ fn user_ctx(tenant: &str) -> Result<AuthContext, BoxError> {
 
 /// 接続し、新しい評価用テナントに利用者を組織のメンバーとして登録する。
 pub(crate) async fn connect(settings: &Settings, index_dir: &Path) -> Result<Env, BoxError> {
+    crate::preflight::check_worker_models(settings).await?;
+    crate::preflight::ensure_database(&settings.database_url).await?;
     let pool = PgPoolOptions::new()
         .max_connections(8)
         .connect(&settings.database_url)

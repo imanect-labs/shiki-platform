@@ -136,10 +136,15 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 
 - CLI は実行ごとに新しいテナント（`rag-eval-<乱数>`）・組織 `rag-eval`・利用者 `evaluator` を作り、
   本人の `AuthContext` で StorageService 経由で専用フォルダに見本文書を書き込む。取り込みは CLI 自身が
-  relay → consumer を回す（Tantivy の索引は一時ディレクトリ）。**shiki-server が同じ DB で動いていると
-  取り込みジョブを取り合う**ので止めておく（取り込みが時間切れになったらまずここを疑う）。
+  relay → consumer を回す（Tantivy の索引は一時ディレクトリ）。relay / consumer は全テナントの待ちを
+  処理するので、**既定では評価専用の DB（`shiki_rag_eval`）を使い**、書き込む前に評価以外の取り込み待ち
+  （未処理の outbox・`rag_ingest` のジョブ）が 1 件でもあれば止まる。shiki-server を同じ DB に向けて
+  動かしているなら止めておく（取り込みが時間切れになったらまずここを疑う）。
+- 始める前に worker の `/healthz` で埋め込み・リランカのモデルを確かめ、`RAG_EVAL_EMBEDDING_MODEL` /
+  `RAG_EVAL_RERANK_MODEL` と違えば止まる（結果に記録するモデル名と実際に採点したモデルを揃える）。
 - 解析層は、StorageService で読めることを確かめてから正解の文書の leaf / table チャンクを引き、
-  `rag::quality::passage_found_in` で照合する（上の `normalize()` と同じ記号を先に落とす）。
+  `rag::quality::passage_found_in` で照合する。照合するのは検索に渡すのと同じ「見出しの階層＋本文」
+  （解析器が見出しに分類した行は本文ではなく見出しに入るため）。比べる前に、上の `normalize()` と同じ記号を先に落とす。
 - 検索系は `SearchService::diagnose` を mode=dense / keyword / hybrid で回す（pre-filter ＋ post-filter
   の二段 authz を通る）。順位はチャンク単位で、正解の **文書** の最良チャンクの位置（一節の入った
   チャンクそのものではない）。
@@ -147,7 +152,7 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 
 | 環境変数 | 既定値 |
 |---|---|
-| `RAG_EVAL_DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/shiki` |
+| `RAG_EVAL_DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/shiki_rag_eval`（評価専用。無ければ同じサーバに作る） |
 | `RAG_EVAL_OPENFGA_URL` / `RAG_EVAL_OPENFGA_STORE` | `http://localhost:8082` / `shiki-rag-eval` |
 | `RAG_EVAL_QDRANT_URL` / `RAG_EVAL_QDRANT_API_KEY` | `http://localhost:6333` / `shiki-qdrant-dev-key` |
 | `RAG_EVAL_WORKER_URL` / `RAG_EVAL_WORKER_TOKEN` | `http://localhost:8000` / `shiki-worker-dev-token` |
