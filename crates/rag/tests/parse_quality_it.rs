@@ -197,3 +197,69 @@ async fn every_signal_is_accepted_and_unknown_ones_are_rejected() {
     );
     store::delete_node(&pool, &ctx, node).await.unwrap();
 }
+
+/// 品質の行はチャンクと同じトランザクションで書かれる: チャンクの書き込みが失敗したら品質の行も残らず、
+/// 成功したら両方が入る。
+#[tokio::test]
+async fn parse_quality_is_written_atomically_with_chunks() {
+    let Some(pool) = setup().await else { return };
+    let tenant_a = format!("t-{}", Uuid::new_v4().simple());
+    let tenant_b = format!("t-{}", Uuid::new_v4().simple());
+    let (a, b) = (auth(&tenant_a), auth(&tenant_b));
+    let node = Uuid::new_v4();
+    let chunks = vec![leaf(node, 0, &"本文".repeat(30))];
+    let q = quality(node, 1);
+    let signals = q.signals();
+
+    store::replace_chunks_with_quality(
+        &pool,
+        &a,
+        node,
+        1,
+        &chunks,
+        &[],
+        &["tag".to_string()],
+        "m",
+        Some((&q, &signals)),
+    )
+    .await
+    .unwrap();
+    let row = store::parse_quality(&pool, &a, node, 1)
+        .await
+        .unwrap()
+        .expect("チャンクと一緒に品質の行が入る");
+    assert_eq!(row.signals, vec!["table_structure_lost".to_string()]);
+
+    // 別テナントが同じ chunk_id を書こうとするとチャンクの書き込みが失敗する（ChunkIdConflict）。
+    // そのとき品質の行も入らない（同じトランザクションでロールバック）。
+    let err = store::replace_chunks_with_quality(
+        &pool,
+        &b,
+        node,
+        1,
+        &chunks,
+        &[],
+        &["tag".to_string()],
+        "m",
+        Some((&q, &signals)),
+    )
+    .await
+    .expect_err("chunk_id の衝突で失敗する");
+    assert!(
+        matches!(err, rag::RagError::ChunkIdConflict { .. }),
+        "{err:?}"
+    );
+    assert!(
+        store::parse_quality(&pool, &b, node, 1)
+            .await
+            .unwrap()
+            .is_none(),
+        "チャンクが失敗したのに品質の行だけ残った"
+    );
+
+    store::delete_node(&pool, &a, node).await.unwrap();
+    assert!(store::parse_quality(&pool, &a, node, 1)
+        .await
+        .unwrap()
+        .is_none());
+}

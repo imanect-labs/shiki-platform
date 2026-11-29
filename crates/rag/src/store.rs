@@ -60,7 +60,39 @@ pub async fn replace_chunks(
     authz_tags: &[String],
     embedding_model_version: &str,
 ) -> Result<(), RagError> {
+    replace_chunks_with_quality(
+        pool,
+        ctx,
+        node_id,
+        version,
+        chunks,
+        blocks,
+        authz_tags,
+        embedding_model_version,
+        None,
+    )
+    .await
+}
+
+/// [`replace_chunks`] と同じ差し替えに、版の解析品質（#44）の upsert を**同じトランザクション**で足す。
+///
+/// 品質の行だけ・チャンクだけが書かれた中途半端な状態を残さない（どちらかが失敗すれば両方戻る）。
+#[allow(clippy::too_many_arguments)] // replace_chunks の引数＋品質。
+pub async fn replace_chunks_with_quality(
+    pool: &PgPool,
+    ctx: &AuthContext,
+    node_id: Uuid,
+    version: i64,
+    chunks: &[Chunk],
+    blocks: &[ParsedBlock],
+    authz_tags: &[String],
+    embedding_model_version: &str,
+    quality: Option<(&VersionQuality, &[QualitySignal])>,
+) -> Result<(), RagError> {
     let mut tx = pool.begin().await?;
+    if let Some((quality, signals)) = quality {
+        write_parse_quality(&mut tx, ctx, node_id, version, quality, signals).await?;
+    }
     sqlx::query("delete from rag_chunk where tenant_id = $1 and node_id = $2")
         .bind(ctx.tenant_id())
         .bind(node_id)
@@ -268,6 +300,18 @@ pub async fn upsert_parse_quality(
     quality: &VersionQuality,
     signals: &[QualitySignal],
 ) -> Result<(), RagError> {
+    let mut conn = pool.acquire().await?;
+    write_parse_quality(&mut conn, ctx, node_id, version, quality, signals).await
+}
+
+async fn write_parse_quality(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    node_id: Uuid,
+    version: i64,
+    quality: &VersionQuality,
+    signals: &[QualitySignal],
+) -> Result<(), RagError> {
     let names: Vec<&str> = signals.iter().map(|s| s.as_str()).collect();
     sqlx::query(
         "insert into rag_parse_quality (tenant_id, node_id, version, metrics, signals) \
@@ -280,7 +324,7 @@ pub async fn upsert_parse_quality(
     .bind(version)
     .bind(sqlx::types::Json(quality))
     .bind(&names)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
