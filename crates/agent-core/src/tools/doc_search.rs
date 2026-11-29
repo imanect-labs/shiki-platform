@@ -100,6 +100,7 @@ pub fn doc_context(results: &[SearchResult]) -> DocSearchResult {
     DocSearchResult {
         citations: results.iter().map(to_citation).collect(),
         context_text: context_text(results, false),
+        record: SearchRecord::from_results(results),
     }
 }
 
