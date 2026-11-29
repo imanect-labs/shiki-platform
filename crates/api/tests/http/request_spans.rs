@@ -56,6 +56,24 @@ fn has(spans: &[SpanRec], name: &str, parent: &str) -> bool {
     spans.iter().any(|(n, p)| *n == name && *p == Some(parent))
 }
 
+/// テストのスレッドに subscriber を差す（`set_default`）前に、何もしない global default を
+/// プロセスで 1 回だけ置く。
+///
+/// tracing-core は生きている dispatcher が 1 つだけのとき、callsite の interest を「最初にその
+/// callsite を踏んだスレッドの default」だけで決めてキャッシュする。同じバイナリの別テストが
+/// subscriber の無いスレッドで先に `http_request` を踏むと interest が never で固まり、
+/// `set_default` したこのスレッドでも span が作られなくなる（`cargo test` は 1 プロセスで並行に
+/// テストを回すため、Coverage ジョブでだけ落ちる。nextest はテストごとに別プロセス）。
+/// global default があれば dispatcher は常に 2 つ以上になり、全 dispatcher の interest を
+/// 合わせて決まるので never で固まらない。
+fn install_noop_global_subscriber() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // 既に別の global default があっても同じ効果なので、失敗は無視する。
+        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+    });
+}
+
 /// 1 リクエストあたりの span 数の上限（Issue の目安「数十まで」）。
 const MAX_SPANS_PER_REQUEST: usize = 30;
 
@@ -161,6 +179,7 @@ async fn list_and_download_requests_emit_child_spans_under_http_request() {
     let app = build_router(state);
 
     // 本番の既定 EnvFilter（`info,...`）と同じく INFO 以上だけを数える。
+    install_noop_global_subscriber();
     let rec = Recorder::default();
     let _guard = tracing::subscriber::set_default(
         tracing_subscriber::registry()
@@ -198,4 +217,54 @@ async fn list_and_download_requests_emit_child_spans_under_http_request() {
         "storage.issue_download_url"
     ));
     assert!(spans.len() <= MAX_SPANS_PER_REQUEST, "{}", spans.len());
+}
+
+/// 実ルータ（`build_router`）で、認証ミドルウェア（`require_session`）が解決したテナントと
+/// プリンシパルの ID がリクエスト span（`GET /me`）の属性に載る。
+#[tokio::test]
+async fn session_route_request_span_carries_tenant_and_principal() {
+    use opentelemetry::trace::TracerProvider as _;
+    use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let subscriber = tracing_subscriber::registry()
+        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
+    install_noop_global_subscriber();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let app = build_router(state_with(store_with_valid_session().await, None));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/me")
+                .header(COOKIE, "shiki_session=sid-valid.default")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    // TraceLayer の span は応答本文を読み終える（応答を捨てる）まで閉じない。
+    let _ = resp.into_body().collect().await.unwrap();
+
+    provider.force_flush().unwrap();
+    let spans = exporter.get_finished_spans().unwrap();
+    let root = spans
+        .iter()
+        .find(|s| s.name == "GET /me")
+        .unwrap_or_else(|| panic!("リクエスト span が無い: {spans:?}"));
+    let attr = |key: &str| {
+        root.attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.as_str().into_owned())
+    };
+    assert_eq!(attr("tenant_id").as_deref(), Some("default"));
+    assert_eq!(
+        attr("enduser.id").as_deref(),
+        Some("00000000-0000-0000-0000-000000000001")
+    );
 }

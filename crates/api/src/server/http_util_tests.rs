@@ -43,6 +43,17 @@ fn router(trust_incoming: bool) -> Router {
             get(|t: TraceIdExt| async move { t.0.unwrap_or_default() }),
         )
         .route(
+            "/healthz",
+            get(|t: TraceIdExt| async move { t.0.unwrap_or_default() }),
+        )
+        .route(
+            "/authed",
+            get(|| async {
+                telemetry::record_auth_on_span("tenant-a", "user-1");
+                "ok"
+            }),
+        )
+        .route(
             "/boom/{id}",
             get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "x") }),
         )
@@ -393,4 +404,23 @@ async fn inquiry_id_does_not_change_trusted_trace_continuation() {
 fn span_name_follows_semconv() {
     assert_eq!(span_name("POST", Some("/files/{id}")), "POST /files/{id}");
     assert_eq!(span_name("GET", None), "GET");
+}
+
+#[tokio::test]
+async fn health_check_creates_no_span() {
+    let out = call_trusted(get_req("/healthz", Some(traceparent("01")))).await;
+    assert_eq!(out.status, StatusCode::OK);
+    assert!(out.spans.is_empty(), "{:?}", out.spans);
+    assert_eq!(
+        out.audit_trace_id, "",
+        "span が無いので trace_id も載らない"
+    );
+}
+
+#[tokio::test]
+async fn auth_attributes_land_on_request_span() {
+    let out = call(get_req("/authed", None)).await;
+    let span = request_span(&out.spans);
+    assert_eq!(attr(span, "tenant_id"), Some(&Value::from("tenant-a")));
+    assert_eq!(attr(span, "enduser.id"), Some(&Value::from("user-1")));
 }
