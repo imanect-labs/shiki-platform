@@ -206,10 +206,7 @@ pub async fn observe(mut req: Request, next: Next) -> Response {
     let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     let metrics = http_metrics();
-    let attrs = [
-        KeyValue::new("method", method.clone()),
-        KeyValue::new("status", i64::from(status)),
-    ];
+    let attrs = metric_attrs(&method, status, &route);
     metrics.requests.add(1, &attrs);
     metrics
         .duration
@@ -228,6 +225,30 @@ pub async fn observe(mut req: Request, next: Next) -> Response {
     resp
 }
 
+/// HTTP メトリクスの属性。`http.route`（ルートテンプレート）はルートに一致したときだけ付ける
+/// （404 など不一致は付けない）。生パスは系列が際限なく増えるので載せない。
+fn metric_attrs(method: &str, status: u16, route: &str) -> Vec<KeyValue> {
+    let mut attrs = vec![
+        KeyValue::new("method", method.to_owned()),
+        KeyValue::new("status", i64::from(status)),
+    ];
+    if !route.is_empty() {
+        attrs.push(KeyValue::new("http.route", route.to_owned()));
+    }
+    attrs
+}
+
+/// 認証済みのリクエストの root span に、テナントとプリンシパルの ID を OTel 属性として載せる。
+///
+/// 認証ミドルウェアが `Principal` を解決した直後に呼ぶ（リクエスト span の中で動く前提）。
+/// 載せるのは `tenant_id` と `enduser.id`（OIDC の `sub` 等の不透明な ID）だけで、
+/// メールや氏名は載せない。OTel が無効なら何もしない。
+pub fn record_auth_on_span(tenant_id: &str, principal_id: &str) {
+    let span = tracing::Span::current();
+    span.set_attribute("tenant_id", tenant_id.to_owned());
+    span.set_attribute("enduser.id", principal_id.to_owned());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +263,23 @@ mod tests {
             LogFormat::Json => tracing_subscriber::fmt::layer().json().boxed(),
             LogFormat::Pretty => tracing_subscriber::fmt::layer().pretty().boxed(),
         }
+    }
+
+    #[test]
+    fn metric_attrs_carry_route_template_not_raw_path() {
+        let attrs = metric_attrs("GET", 200, "/files/{id}");
+        let route = attrs.iter().find(|kv| kv.key.as_str() == "http.route");
+        assert_eq!(
+            route.map(|kv| kv.value.as_str().into_owned()).as_deref(),
+            Some("/files/{id}")
+        );
+        // ルート不一致（404 等）は http.route を付けない。生パスの属性はどちらにも無い。
+        let unmatched = metric_attrs("GET", 404, "");
+        assert!(unmatched.iter().all(|kv| kv.key.as_str() != "http.route"));
+        assert!(attrs
+            .iter()
+            .chain(unmatched.iter())
+            .all(|kv| kv.key.as_str() != "path"));
     }
 
     #[test]
