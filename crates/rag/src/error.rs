@@ -61,6 +61,10 @@ pub enum RagError {
     /// 再試行しても直らない恒久エラー（DLQ へ送って可視化する）。
     #[error("tenant_id が不正です: {0}")]
     InvalidTenant(String),
+
+    /// 対象の文書が無い。**読めない・存在しない・別 org・削除済みを区別しない**（取りこぼし診断）。
+    #[error("対象が見つかりません")]
+    NotFound,
 }
 
 impl RagError {
@@ -83,7 +87,8 @@ impl RagError {
             | RagError::Serde(_)
             | RagError::Config(_)
             | RagError::ChunkIdConflict { .. }
-            | RagError::InvalidTenant(_) => false,
+            | RagError::InvalidTenant(_)
+            | RagError::NotFound => false,
         }
     }
 

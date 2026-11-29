@@ -11,6 +11,7 @@ mod answer_images;
 mod approval;
 mod autonomous;
 mod branches;
+mod context_snapshot;
 mod custom_instructions;
 mod feedback;
 mod feedback_expected;
@@ -28,6 +29,8 @@ mod threads;
 mod ui_actions;
 mod yui_actions;
 
+pub(crate) use context_snapshot::SnapshotBuilder;
+pub use context_snapshot::{ContextSnapshot, SnapshotEntry};
 pub use feedback::{MessageFeedback, FEEDBACK_CATEGORIES};
 pub use post::{BranchTarget, PostResult};
 pub use runs::{ClaimedRun, CurrentRun, RunContext, CHAT_GENERATION_QUEUE};

@@ -284,8 +284,8 @@ audit_actions! {
     OrgAuditVerify = "org_audit.verify", "監査ログのチェーンを検証", Audit;
     OrgAuditViewerGrant = "org_audit.viewer.grant", "監査閲覧者を付与", Audit;
     OrgAuditViewerRevoke = "org_audit.viewer.revoke", "監査閲覧者を剥奪", Audit;
-    RagDocRead = "rag.doc_read", "文書を読む（AI）", Search;
     RagDiagnose = "rag.diagnose", "検索の取りこぼしを診断", Search;
+    RagDocRead = "rag.doc_read", "文書を読む（AI）", Search;
     RagSearch = "rag.search", "文書を検索（AI）", Search;
     SecretBindingUpdate = "secret.binding.update", "シークレットの紐付けを変更", Secret;
     SecretCreate = "secret.create", "シークレットを作成", Secret;

@@ -86,8 +86,10 @@ pub async fn diagnose_expected_docs(
     let question = store
         .expected_question(&ctx, id, message_id, trace.as_deref())
         .await?;
-    let trail = rag::AuditTrail::for_answer(trace.as_deref(), id, message_id);
-    let items = match search.diagnose(&ctx, &question, &files, trail).await? {
+    let items = match search
+        .diagnose_expected(&ctx, &question, &files, trace.as_deref())
+        .await?
+    {
         rag::DiagnoseOutcome::Unreadable => return Err(ApiError::NotFound),
         rag::DiagnoseOutcome::Done(items) => items,
     };
