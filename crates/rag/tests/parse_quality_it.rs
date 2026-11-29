@@ -81,13 +81,38 @@ fn quality(node: Uuid, tables_without_cells: u32) -> VersionQuality {
     )
 }
 
-async fn save(pool: &PgPool, ctx: &AuthContext, node: Uuid, version: i64, q: &VersionQuality) {
-    store::upsert_parse_quality(pool, ctx, node, version, q, &q.signals())
-        .await
-        .unwrap();
+/// 版の取り込み（チャンクの差し替え＋品質の upsert を同じトランザクションで）。
+/// indexer が呼ぶのと同じ `replace_chunks_with_quality` を通す。
+async fn ingest(
+    pool: &PgPool,
+    ctx: &AuthContext,
+    node: Uuid,
+    version: i64,
+    q: &VersionQuality,
+    signals: &[QualitySignal],
+) {
+    let chunks = [leaf(node, 0, &"社外秘の本文".repeat(20))];
+    store::replace_chunks_with_quality(
+        pool,
+        ctx,
+        node,
+        version,
+        &chunks,
+        &[],
+        &["tag".to_string()],
+        "m",
+        Some((q, signals)),
+    )
+    .await
+    .unwrap();
 }
 
-/// 版ごとに 1 行保存され、同じ版の再取り込みは上書きになり、ノードの削除で全版が消える。
+async fn save(pool: &PgPool, ctx: &AuthContext, node: Uuid, version: i64, q: &VersionQuality) {
+    ingest(pool, ctx, node, version, q, &q.signals()).await;
+}
+
+/// 取り込み（チャンクの差し替えと同じ経路）で版ごとに 1 行保存され、同じ版の再取り込みは
+/// 上書きになり、ノードの削除で全版が消える。
 #[tokio::test]
 async fn parse_quality_is_kept_per_version_overwritten_and_deleted() {
     let Some(pool) = setup().await else { return };
@@ -99,8 +124,9 @@ async fn parse_quality_is_kept_per_version_overwritten_and_deleted() {
     // 版 1: 表のセルが取れなかった。版 2: 問題なし。
     save(&pool, &ctx, node, 1, &quality(node, 1)).await;
     save(&pool, &ctx, node, 2, &quality(node, 0)).await;
-    // 別テナントの同じ node_id は混ざらない。
-    save(&pool, &other, node, 1, &quality(node, 0)).await;
+    // 別テナントの同じ node_id は混ざらない（chunk_id が衝突しないよう別ノードの行で確かめる）。
+    let other_node = Uuid::new_v4();
+    save(&pool, &other, other_node, 1, &quality(other_node, 0)).await;
 
     let v1 = store::parse_quality(&pool, &ctx, node, 1)
         .await
@@ -120,14 +146,25 @@ async fn parse_quality_is_kept_per_version_overwritten_and_deleted() {
         .unwrap()
         .unwrap();
     assert!(v2.signals.is_empty());
-    let other_v1 = store::parse_quality(&pool, &other, node, 1)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(other_v1.signals.is_empty(), "別テナントの行と混ざった");
+    assert!(
+        store::parse_quality(&pool, &other, node, 1)
+            .await
+            .unwrap()
+            .is_none(),
+        "別テナントから見えた"
+    );
 
-    // 同じ版の再取り込み: 主キーで上書き（行は増えない）。
+    // 同じ版の再取り込み（チャンクの差し替えごと）: 主キーで上書き（行は増えない）。
     save(&pool, &ctx, node, 1, &quality(node, 0)).await;
+    let chunk_rows: i64 = sqlx::query_scalar(
+        "select count(*) from rag_chunk where tenant_id = $1 and node_id = $2 and version = 1",
+    )
+    .bind(&tenant)
+    .bind(node)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(chunk_rows, 1, "再取り込みでチャンクも差し替わる");
     let v1 = store::parse_quality(&pool, &ctx, node, 1)
         .await
         .unwrap()
@@ -154,11 +191,11 @@ async fn parse_quality_is_kept_per_version_overwritten_and_deleted() {
         .await
         .unwrap()
         .is_none());
-    assert!(store::parse_quality(&pool, &other, node, 1)
+    assert!(store::parse_quality(&pool, &other, other_node, 1)
         .await
         .unwrap()
         .is_some());
-    store::delete_node(&pool, &other, node).await.unwrap();
+    store::delete_node(&pool, &other, other_node).await.unwrap();
 }
 
 /// 信号の列は固定の語彙だけを受け付ける（Rust の語彙と DB の CHECK がずれていない）。
@@ -169,9 +206,7 @@ async fn every_signal_is_accepted_and_unknown_ones_are_rejected() {
     let ctx = auth(&tenant);
     let node = Uuid::new_v4();
     let q = quality(node, 0);
-    store::upsert_parse_quality(&pool, &ctx, node, 1, &q, &QualitySignal::ALL)
-        .await
-        .unwrap();
+    ingest(&pool, &ctx, node, 1, &q, &QualitySignal::ALL).await;
     let row = store::parse_quality(&pool, &ctx, node, 1)
         .await
         .unwrap()

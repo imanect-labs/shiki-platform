@@ -78,8 +78,33 @@ pub struct ParsedDocument {
     /// 解析の出来（worker `/parse` の `quality`・本文を含まない数値だけ・#44）。
     ///
     /// 数値を返さない解析器（web_fetch の簡易抽出・古い worker）は `None`。
-    #[serde(default)]
+    ///
+    /// 品質は診断用の付帯情報なので、形が合わない（型の不一致など）ときは本文の解析を巻き込んで
+    /// 失敗させず、warn を出して `None` として読む。
+    #[serde(default, deserialize_with = "lenient_quality")]
     pub quality: Option<ParseQuality>,
+}
+
+/// `quality` を読む。読めなければ `None`（取り込みは止めない）。
+fn lenient_quality<'de, D>(deserializer: D) -> Result<Option<ParseQuality>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    match serde_json::from_value(value) {
+        Ok(quality) => Ok(Some(quality)),
+        Err(e) => {
+            // エラー文に値（本文ではないが worker 由来）を含めないよう、種別だけ出す。
+            tracing::warn!(
+                category = ?e.classify(),
+                "解析品質（quality）を読めないため無視します（取り込みは続ける）"
+            );
+            Ok(None)
+        }
+    }
 }
 
 /// どの経路で解析したか（worker の `ParserKind`）。

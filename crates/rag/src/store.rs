@@ -90,9 +90,6 @@ pub async fn replace_chunks_with_quality(
     quality: Option<(&VersionQuality, &[QualitySignal])>,
 ) -> Result<(), RagError> {
     let mut tx = pool.begin().await?;
-    if let Some((quality, signals)) = quality {
-        write_parse_quality(&mut tx, ctx, node_id, version, quality, signals).await?;
-    }
     sqlx::query("delete from rag_chunk where tenant_id = $1 and node_id = $2")
         .bind(ctx.tenant_id())
         .bind(node_id)
@@ -144,6 +141,11 @@ pub async fn replace_chunks_with_quality(
         if inserted.len() < batch.len() {
             ensure_skipped_are_own(&mut tx, ctx, node_id, batch).await?;
         }
+    }
+    // 品質の行は最後に書く。delete_node と同じ rag_chunk → doc_block → rag_parse_quality の順で
+    // ロックを取り、同じノードの取り込みと削除が並行してもロック順が逆にならない（デッドロックしない）。
+    if let Some((quality, signals)) = quality {
+        write_parse_quality(&mut tx, ctx, node_id, version, quality, signals).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -289,21 +291,10 @@ pub async fn delete_node(pool: &PgPool, ctx: &AuthContext, node_id: Uuid) -> Res
     Ok(())
 }
 
-/// 版の解析品質を保存する（同じ版の再取り込みは上書き・#44）。
+/// 版の解析品質を upsert する（同じ版の再取り込みは上書き・#44）。
 ///
 /// 本文は持たない（[`VersionQuality`] は数値とラベルだけ・signals は固定の語彙）。
-pub async fn upsert_parse_quality(
-    pool: &PgPool,
-    ctx: &AuthContext,
-    node_id: Uuid,
-    version: i64,
-    quality: &VersionQuality,
-    signals: &[QualitySignal],
-) -> Result<(), RagError> {
-    let mut conn = pool.acquire().await?;
-    write_parse_quality(&mut conn, ctx, node_id, version, quality, signals).await
-}
-
+/// 呼び出しは [`replace_chunks_with_quality`] のトランザクションの中だけ。
 async fn write_parse_quality(
     conn: &mut PgConnection,
     ctx: &AuthContext,

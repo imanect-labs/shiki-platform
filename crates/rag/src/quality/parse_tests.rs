@@ -225,10 +225,34 @@ fn parse_quality_reads_worker_json() {
     assert_eq!(q.parser, ParserKind::Other);
     assert_eq!(q.fallback, ParseFallback::Other);
 
-    // quality が無い応答（古い worker）でも ParsedDocument は読める。
+    // quality が無い応答（古い worker）・null でも ParsedDocument は読める。
     let doc: crate::types::ParsedDocument =
         serde_json::from_value(serde_json::json!({"blocks": []})).unwrap();
     assert!(doc.quality.is_none());
+    let doc: crate::types::ParsedDocument =
+        serde_json::from_value(serde_json::json!({"blocks": [], "quality": null})).unwrap();
+    assert!(doc.quality.is_none());
+}
+
+/// quality の形が合わなくても、解析応答（ブロック）は読めて quality だけが None になる。
+#[test]
+fn malformed_quality_does_not_reject_the_parse_response() {
+    for quality in [
+        serde_json::json!({"page_count": "3"}),
+        serde_json::json!({"page_count": -1}),
+        serde_json::json!({"heading_levels": {"x": 1}}),
+        serde_json::json!("壊れた値"),
+        serde_json::json!([1, 2]),
+    ] {
+        let doc: crate::types::ParsedDocument = serde_json::from_value(serde_json::json!({
+            "blocks": [{"type": "paragraph", "level": null, "text": "本文", "page": 1}],
+            "used_ocr": false,
+            "quality": quality,
+        }))
+        .unwrap();
+        assert_eq!(doc.blocks.len(), 1);
+        assert!(doc.quality.is_none(), "{quality}");
+    }
 }
 
 /// 保存する metrics に本文（チャンク・見出し・ラベル以外の文字列）が入らない。
