@@ -272,13 +272,14 @@ impl ChatStore {
             last_error,
             terminal_event,
             &[],
+            None,
         )
         .await
     }
 
     /// [`Self::finalize_run`] に、本文の図のワークフローのボタンの束縛（#604）を添えて確定する。
     ///
-    /// 束縛は本文と**同じトランザクション**で書く。確定した直後に押されても束縛が見え、
+    /// 束縛と回答の文脈の控え（`context_snapshot`）は本文と**同じトランザクション**で書く。確定した直後に押されても束縛が見え、
     /// 本文が確定しなかった（fencing 不一致）ときは束縛も残らない。
     #[allow(clippy::too_many_arguments)]
     pub async fn finalize_run_with_ui(
@@ -290,6 +291,7 @@ impl ChatStore {
         last_error: Option<&str>,
         terminal_event: Option<&StreamEventKind>,
         ui_bindings: &[crate::yui_actions::UiWorkflowBinding],
+        context_snapshot: Option<(&[super::SnapshotEntry], i32)>,
     ) -> Result<bool, ChatError> {
         let mut tx = self.db.begin().await.map_err(map_db)?;
         // 回答が確定したらスレッドの更新日を進める（サイドバー履歴の先頭へ上げる。別の画面に
@@ -329,6 +331,10 @@ impl ChatStore {
             .await
             .map_err(map_db)?;
         super::yui_actions::insert_bindings(&mut tx, message_id, ui_bindings).await?;
+        // 回答の文脈の控え（#52）も同じ TX で書く（確定した回答に控えが欠けない）。
+        if let Some((entries, truncated)) = context_snapshot {
+            super::context_snapshot::insert_in_tx(&mut tx, run_id, entries, truncated).await?;
+        }
         // 端末確定でチェックポイントを落とす（再開対象でなくなった run の履歴 JSON を残さない・#351）。
         // tenant-sql: allow(fencing 確定済みの run の checkpoint を消去)
         sqlx::query("UPDATE generation_run SET checkpoint = NULL WHERE run_id = $1")
