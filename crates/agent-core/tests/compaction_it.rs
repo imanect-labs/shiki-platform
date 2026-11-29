@@ -234,6 +234,43 @@ async fn small_window_history_is_summarized_and_stays_well_formed() {
     assert_eq!(summaries, 1);
 }
 
+/// 何度要約しても縮まない run（stub の要約は依頼文をそのまま返す・先頭の依頼が大きい）では、
+/// 毎ステップ要約を試さない。効かなかった圧縮が続いたら間隔を空け、3 回で諦めて剪定に任せる。
+#[tokio::test]
+async fn ineffective_compaction_backs_off_and_gives_up() {
+    let Some(pool) = setup().await else { return };
+    let gateway = small_window_gateway(pool);
+    let c = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(BigRead)];
+    let mut sink = RecordingSink { events: Vec::new() };
+    let mut o = opts(true);
+    o.budget = agent_core::budget::Budget::autonomous(16, None, 10_000_000, 10_000_000);
+    let out = run_agent(
+        &gateway,
+        &tools,
+        vec![LlmMessage::text(
+            LlmRole::User,
+            format!("loop: 全部読んで集計して。{}", "前提".repeat(1_200)),
+        )],
+        &run_context(&c),
+        &o,
+        None,
+        None,
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let cp = &out.checkpoint;
+    assert!(cp.spent.steps >= 12, "ステップを重ねる: {}", cp.spent.steps);
+    assert!(
+        cp.compactions <= 3,
+        "縮まない圧縮は 3 回で諦める: {} 回（{} ステップ）",
+        cp.compactions,
+        cp.spent.steps
+    );
+    assert_pairs_intact(&cp.messages);
+}
+
 #[tokio::test]
 async fn compaction_disabled_keeps_pruning_only() {
     let Some(pool) = setup().await else { return };

@@ -51,6 +51,13 @@ pub struct Checkpoint {
     /// この run で実行した読み戻し（`recall_read` / `recall_search`）の回数。
     #[serde(default)]
     pub recalls: u32,
+    /// 最後に呼ぶツール（`AgentOptions::final_tool`）が成功したか。圧縮で履歴から呼び出しが
+    /// 消えても、提出済みを忘れて二重に提出させない。
+    #[serde(default)]
+    pub final_tool_done: bool,
+    /// 最後に呼ぶツールの催促を済ませたか（圧縮で催促の文が消えても 2 度目を出さない）。
+    #[serde(default)]
+    pub final_tool_nudged: bool,
 }
 
 impl Checkpoint {
@@ -70,6 +77,8 @@ impl Checkpoint {
             compactions: 0,
             archive_seq: 0,
             recalls: 0,
+            final_tool_done: false,
+            final_tool_nudged: false,
         }
     }
 }

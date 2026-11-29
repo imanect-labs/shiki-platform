@@ -58,6 +58,8 @@ pub(crate) enum ToolPhaseOutcome {
         /// ツールの内側で起きた LLM 消費の合計（`subagent`・#391）。
         /// 呼び出し側が親の `Spent` へ `add_external` で積む（子の消費で親の予算が止まる）。
         external: crate::tool::ToolUsage,
+        /// 実際に実行した読み戻し（`recall_*`）の数。枠を超えて実行しなかった呼び出しは数えない。
+        recalled: usize,
     },
 }
 
@@ -160,6 +162,7 @@ pub(crate) async fn run_tool_calls(
         blocks,
         looping,
         external,
+        recalled: seq.recalled,
     })
 }
 
@@ -236,6 +239,8 @@ fn politeness_key(call: &PendingCall) -> Option<String> {
 struct SequentialRun {
     results: Vec<Processed>,
     cancelled: bool,
+    /// 実際に実行した読み戻しの数。
+    recalled: usize,
 }
 
 /// 並列対象**以外**を呼び出し順に処理する（承認ゲート・plan メタツール・破壊系）。
@@ -319,6 +324,7 @@ async fn run_sequential(
                     return Ok(SequentialRun {
                         results,
                         cancelled: true,
+                        recalled,
                     })
                 }
                 Authz::Reject(msg) => (ToolOutcome::error(msg), Disposition::Rejected),
@@ -337,6 +343,7 @@ async fn run_sequential(
     Ok(SequentialRun {
         results,
         cancelled: false,
+        recalled,
     })
 }
 

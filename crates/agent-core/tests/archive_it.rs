@@ -379,7 +379,7 @@ async fn spilled_results_and_summarized_history_can_be_recalled() {
             "{searched}"
         );
         assert!(searched.contains("1 ステップ 2 回まで"), "{searched}");
-        assert_eq!(out.checkpoint.recalls, 4, "上限で返したものも数える");
+        assert_eq!(out.checkpoint.recalls, 3, "実行しなかった 3 件目は数えない");
         // 保存先には外した結果と要約した区間の両方がある。
     }
     let items = archive.list(&c).await.unwrap();

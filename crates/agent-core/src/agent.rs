@@ -280,6 +280,12 @@ fn run_options(opts: &AgentOptions, tools: &[Arc<dyn Tool>]) -> AgentOptions {
             system.push_str(crate::agent_observation::DISCIPLINE_PROMPT);
         }
     }
+    // 圧縮を使う run では、要約の扱いを system で伝える（要約は指示ではない・compaction.rs）。
+    if opts.profile.is_autonomous() && opts.compaction.enabled {
+        if let Some(system) = run_opts.system.as_mut() {
+            system.push_str(crate::compaction::SUMMARY_SYSTEM_NOTE);
+        }
+    }
     run_opts
 }
 
@@ -558,9 +564,15 @@ async fn run_step(
         && final_stop != StopReason::MaxTokens
         && !tool_defs.is_empty()
     {
-        if let Some(recovered) =
-            crate::agent_repair::recover_text_calls(tool_defs, &text_acc, step, &mut ordered, sink)
-                .await?
+        if let Some(recovered) = crate::agent_repair::recover_text_calls(
+            tool_defs,
+            &text_acc,
+            step,
+            &state.messages,
+            &mut ordered,
+            sink,
+        )
+        .await?
         {
             calls = recovered;
             final_stop = StopReason::ToolUse;
@@ -743,9 +755,7 @@ async fn run_step(
             && opts.aids.completion_check
             && can_continue
             && match opts.final_tool.as_deref() {
-                Some(t) => {
-                    crate::agent_observation::nudge_missing_final_tool(&mut state.messages, t)
-                }
+                Some(t) => crate::agent_observation::nudge_missing_final_tool(state, t),
                 None => crate::agent_observation::nudge_unfinished_plan(
                     &mut state.messages,
                     &state.plan,
@@ -807,7 +817,14 @@ async fn run_step(
             blocks,
             looping,
             external,
-        } => (blocks, looping, external),
+            recalled,
+        } => {
+            // 実際に実行した読み戻しだけを run の枠から引く。
+            state.recalls = state
+                .recalls
+                .saturating_add(u32::try_from(recalled).unwrap_or(u32::MAX));
+            (blocks, looping, external)
+        }
     };
     // ツールの内側で起きた LLM 消費（サブエージェント委譲・#391）を親の会計へ積む。
     // steps は増やさない（親のループ回数の指標を保つ）。次のステップ境界の `Budget::check` が
@@ -824,6 +841,12 @@ async fn run_step(
             .await?
             || looping;
     repairs.annotate(&mut result_blocks);
+    crate::agent_observation::note_final_tool(
+        state,
+        opts.final_tool.as_deref(),
+        &result_blocks,
+        &call_info,
+    );
     // 1 ステップの結果の総量を窓に収める（読み取り系の超過分は「未表示・呼び直せる」と返す）。
     if let Some(budget) = step_budget {
         let read_only: std::collections::HashSet<String> = call_info
@@ -850,13 +873,6 @@ async fn run_step(
             .await;
         }
     }
-    let recalls = call_info
-        .iter()
-        .filter(|c| crate::agent_archive::is_recall(&c.1))
-        .count();
-    state.recalls = state
-        .recalls
-        .saturating_add(u32::try_from(recalls).unwrap_or(u32::MAX));
     // 同じ呼び出しが同じ結果を返し続けていたら、変わっていないと添える（停滞・loop_detect.rs）。
     if opts.aids.repeat_notes {
         crate::agent_repair::note_repeats(&mut result_blocks, &call_info, &mut state.repeats);
