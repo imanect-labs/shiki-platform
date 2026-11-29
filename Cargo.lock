@@ -5434,6 +5434,8 @@ dependencies = [
  "chrono-tz",
  "futures",
  "imagesize",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -5459,6 +5461,8 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
  "url",
  "utoipa",
  "uuid",
@@ -5583,11 +5587,16 @@ name = "shiki-jobq"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "serde_json",
  "shiki-testenv",
  "sqlx",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -5695,6 +5704,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "unicode-normalization",
  "utoipa",
  "uuid",
 ]
@@ -5854,6 +5864,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
  "uuid",
  "zstd",

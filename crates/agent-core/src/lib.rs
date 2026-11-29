@@ -40,6 +40,8 @@ pub mod help_cite;
 pub mod loop_detect;
 pub mod plan;
 pub mod profile;
+/// 回答単位の検索の記録器と取りこぼし（suspected miss）の判定。
+pub mod retrieval_signal;
 pub mod tool;
 /// tool search（遅延ツールを検索して読み込む `tool_search` メタツール）。
 mod tool_search;
@@ -61,6 +63,10 @@ pub use plan::{Plan, Subtask, SubtaskStatus};
 pub use profile::{
     AgentOptions, AgentOutcome, AgentProfile, ToolSearchOptions, DEFAULT_PARALLEL_READ_TOOLS,
     DEFAULT_TOOL_SEARCH_MIN_DEFERRED_TOKENS,
+};
+pub use retrieval_signal::{
+    cited_chunk_ids, judge, MissReason, RetrievalRecorder, RetrievalVerdict, SearchRecord,
+    SearchSlot,
 };
 pub use tool::{
     ArtifactRef, ArtifactStore, AttachmentRef, AttachmentStore, Citation, CsvDraft, SlideDraft,

@@ -228,6 +228,12 @@ pub(crate) fn wire_rag(
         Some(Arc::clone(&vector)),
         Some(Arc::clone(&fulltext)),
     ));
+    // 検索の記録（rag_search_log）も監査ログと同じ保持期間で消す。
+    let retention = config.storage.audit_retention;
+    if retention.enabled {
+        rag::SearchLog::new(db.clone())
+            .spawn_retention_timer(std::time::Duration::from_secs(retention.interval_secs));
+    }
     Ok((
         Some(Arc::new(rag::SearchService::new(
             db.clone(),
