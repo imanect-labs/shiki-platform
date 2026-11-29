@@ -50,7 +50,7 @@ pub async fn search(
             req.top_k,
             req.mode.unwrap_or(SearchMode::Hybrid),
             None,
-            trace_id.as_deref(),
+            rag::AuditTrail::from(trace_id.as_deref()).with_caller(rag::SearchCaller::Api),
         )
         .await?;
     Ok(Json(SearchResponse {
