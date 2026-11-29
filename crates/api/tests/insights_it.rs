@@ -954,3 +954,112 @@ async fn missed_documents_hide_files_the_admin_cannot_open() {
         (0, 0, 0)
     );
 }
+
+/// 自分が残した診断の結果は、文書の閲覧権限を今の時点で確かめ直して返す（剥奪・削除後は返さない）。
+#[tokio::test]
+async fn my_expected_rechecks_file_permission() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let allow = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+        .await
+        .unwrap();
+    let c = ctx(&tenant, "u0");
+    let sha = format!("{:0>64}", uuid::Uuid::new_v4().simple().to_string());
+    sqlx::query(
+        "INSERT INTO blob (tenant_id, org, sha256, size_bytes, content_type, object_key, refcount) \
+         VALUES ($1, 'acme', $2, 10, 'text/plain', $3, 1)",
+    )
+    .bind(&tenant)
+    .bind(&sha)
+    .bind(format!("{tenant}/acme/{sha}"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let file: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO node (org, tenant_id, kind, name, blob_sha256, size_bytes, content_type, \
+                           created_by, updated_by) \
+         VALUES ('acme', $1, 'file', '規程.pdf', $2, 10, 'text/plain', 'x', 'x') RETURNING id",
+    )
+    .bind(&tenant)
+    .bind(&sha)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let t = allow
+        .create_thread(&c, "会話", false, None, None)
+        .await
+        .unwrap();
+    let posted = allow
+        .post_message(
+            &c,
+            t.id,
+            "規程は？",
+            &[],
+            None,
+            Some(false),
+            false,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    allow
+        .set_feedback(
+            &c,
+            t.id,
+            posted.assistant_message_id,
+            -1,
+            Some("not_found"),
+            None,
+        )
+        .await
+        .unwrap();
+    allow
+        .save_expected(
+            &c,
+            posted.assistant_message_id,
+            None,
+            &[rag::FileDiagnosis {
+                file_id: file,
+                stage: rag::MissStage::Indexing,
+                dense_rank: None,
+                keyword_rank: None,
+                rerank_rank: None,
+                score: None,
+            }],
+        )
+        .await
+        .unwrap();
+    let expected = |fb: Vec<chat::MessageFeedback>| fb[0].expected.len();
+    assert_eq!(
+        expected(allow.my_feedback(&c, t.id, None).await.unwrap()),
+        1
+    );
+
+    // 閲覧権限が剥奪された（authz が拒否する）なら返さない。評価そのものは返す。
+    let denied = ChatStore::connect(
+        pool.clone(),
+        Arc::new(DenyFiles(vec![c
+            .ns()
+            .file(&file.to_string())
+            .as_str()
+            .to_string()])),
+        None,
+    )
+    .await
+    .unwrap();
+    let fb = denied.my_feedback(&c, t.id, None).await.unwrap();
+    assert_eq!(fb.len(), 1, "評価は残る");
+    assert_eq!(fb[0].expected.len(), 0, "読めない文書の診断は返さない");
+
+    // 削除された文書も返さない。
+    sqlx::query("UPDATE node SET deleted_at = now() WHERE id = $1")
+        .bind(file)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        expected(allow.my_feedback(&c, t.id, None).await.unwrap()),
+        0
+    );
+}

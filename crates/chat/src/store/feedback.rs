@@ -87,6 +87,9 @@ impl ChatStore {
         .await
         .map_err(map_db)?;
         let (model,) = row.ok_or(ChatError::NotFound)?;
+        // 評価の更新と、理由が「見つからなかった」でなくなったときの期待した文書の削除は 1 つの
+        // トランザクションで行う（片方だけ成功して古い診断が集計に残らないように）。
+        let mut tx = self.db.begin().await.map_err(map_db)?;
         sqlx::query(
             "INSERT INTO message_feedback \
              (tenant_id, org, message_id, thread_id, user_id, rating, category, model) \
@@ -103,10 +106,9 @@ impl ChatStore {
         .bind(rating)
         .bind(category)
         .bind(model)
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await
         .map_err(map_db)?;
-        // 理由が「見つからなかった」でなくなったら、期待した文書の記録も消す（評価に従属させる）。
         if category != Some("not_found") {
             sqlx::query(
                 "DELETE FROM message_feedback_expected \
@@ -115,10 +117,11 @@ impl ChatStore {
             .bind(ctx.tenant_id())
             .bind(message_id)
             .bind(&ctx.principal().id)
-            .execute(&self.db)
+            .execute(&mut *tx)
             .await
             .map_err(map_db)?;
         }
+        tx.commit().await.map_err(map_db)?;
         Ok(())
     }
 

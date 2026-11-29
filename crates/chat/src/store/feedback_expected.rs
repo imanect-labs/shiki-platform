@@ -4,7 +4,9 @@
 //! 質問の本文は [`ChatStore::expected_question`] がサーバ側で読んで診断に渡すだけで、保存しない
 //! （`message_feedback_expected` に列が無い）。行は自分の評価（`message_feedback`）に従属する。
 
-use authz::{AuthContext, Relation};
+use std::collections::HashSet;
+
+use authz::{AuthContext, CheckTuple, Consistency, Relation};
 use rag::{FileDiagnosis, MissStage};
 use storage::audit::AuditAction;
 use uuid::Uuid;
@@ -142,8 +144,12 @@ impl ChatStore {
         Ok(())
     }
 
-    /// このスレッドで自分が残した診断の結果（回答ごと）。呼び出し側が viewer を確かめ済みの前提で、
-    /// [`Self::my_feedback`] からだけ呼ぶ。
+    /// このスレッドで自分が残した診断の結果（回答ごと）。呼び出し側がスレッドの viewer を確かめ済みの
+    /// 前提で、[`Self::my_feedback`] からだけ呼ぶ。
+    ///
+    /// **文書の閲覧権限は今の時点で確かめ直す。** 選んだ後に権限が剥奪された・削除された・別組織へ
+    /// 移った文書は返さない（file_id と診断の結果から、もう読めない文書の存在を知らせない）。
+    /// 判定に失敗したら何も返さない（fail-closed）。
     pub(super) async fn my_expected(
         &self,
         ctx: &AuthContext,
@@ -164,17 +170,22 @@ impl ChatStore {
              FROM message_feedback_expected e \
              JOIN message_feedback f ON f.tenant_id = e.tenant_id \
                AND f.message_id = e.message_id AND f.user_id = e.user_id \
+             JOIN node n ON n.tenant_id = e.tenant_id AND n.id = e.file_id \
+               AND n.org = $4 AND n.kind = 'file' AND n.deleted_at IS NULL \
              WHERE e.tenant_id = $1 AND f.thread_id = $2 AND e.user_id = $3 \
              ORDER BY e.message_id, e.created_at, e.file_id",
         )
         .bind(ctx.tenant_id())
         .bind(thread_id)
         .bind(&ctx.principal().id)
+        .bind(ctx.org())
         .fetch_all(&self.db)
         .await
         .map_err(map_db)?;
+        let readable = self.readable_files(ctx, rows.iter().map(|r| r.1)).await;
         Ok(rows
             .into_iter()
+            .filter(|(_, file_id, ..)| readable.contains(file_id))
             .filter_map(|(m, file_id, stage, dense, keyword, rerank, score)| {
                 Some((
                     m,
@@ -189,6 +200,47 @@ impl ChatStore {
                 ))
             })
             .collect())
+    }
+}
+
+impl ChatStore {
+    /// 行に出てくる文書のうち、本人が今 viewer を持つもの（OpenFGA・HigherConsistency）。
+    /// 判定に失敗したら空（何も返さない）。
+    async fn readable_files(
+        &self,
+        ctx: &AuthContext,
+        files: impl Iterator<Item = Uuid>,
+    ) -> HashSet<Uuid> {
+        let mut files: Vec<Uuid> = files.collect();
+        files.sort_unstable();
+        files.dedup();
+        if files.is_empty() {
+            return HashSet::new();
+        }
+        let subject = ctx.subject();
+        let items: Vec<CheckTuple> = files
+            .iter()
+            .map(|f| CheckTuple {
+                subject: subject.clone(),
+                relation: Relation::Viewer,
+                object: ctx.ns().file(&f.to_string()),
+            })
+            .collect();
+        match self
+            .authz
+            .batch_check(&items, Consistency::HigherConsistency)
+            .await
+        {
+            Ok(allowed) if allowed.len() == files.len() => files
+                .into_iter()
+                .zip(allowed)
+                .filter_map(|(f, ok)| ok.then_some(f))
+                .collect(),
+            Ok(_) | Err(_) => {
+                tracing::warn!("期待した文書の閲覧権限を確かめられない: 診断の結果を返さない");
+                HashSet::new()
+            }
+        }
     }
 }
 
