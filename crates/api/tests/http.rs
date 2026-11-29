@@ -355,6 +355,7 @@ fn base_config() -> AppConfig {
             otlp_endpoint: None,
             service_name: "test".into(),
             log_format: LogFormat::Json,
+            trust_incoming_trace_context: false,
         },
         storage: StorageConfig {
             backend: ObjectStoreBackend::S3,
@@ -1375,3 +1376,6 @@ mod version_backup;
 
 #[path = "http/search_diagnose.rs"]
 mod search_diagnose;
+
+#[path = "http/request_spans.rs"]
+mod request_spans;
