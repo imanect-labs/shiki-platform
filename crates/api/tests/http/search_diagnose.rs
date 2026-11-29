@@ -135,8 +135,10 @@ impl VectorStore for EmptyVectors {
     }
 }
 
-/// 可読タグは `readable_folder` だけ、`denied` の file は OpenFGA の check で deny する認可。
+/// `owner` 本人にだけ可読タグ `readable_folder` を返し、`denied` の file は check で deny する認可。
+/// 主体を見るので、別ユーザーの依頼は何も読めない（API が依頼者本人の主体で認可することを確かめる）。
 struct FolderAuthz {
+    owner: Subject,
     readable_folder: String,
     denied: String,
 }
@@ -145,12 +147,12 @@ struct FolderAuthz {
 impl AuthzClient for FolderAuthz {
     async fn check(
         &self,
-        _subject: &Subject,
+        subject: &Subject,
         _relation: Relation,
         object: &FgaObject,
         _consistency: Consistency,
     ) -> Result<bool, AuthzError> {
-        Ok(object.as_str() != self.denied)
+        Ok(*subject == self.owner && object.as_str() != self.denied)
     }
     async fn write_tuple(
         &self,
@@ -177,10 +179,13 @@ impl AuthzClient for FolderAuthz {
     }
     async fn list_objects(
         &self,
-        _subject: &Subject,
+        subject: &Subject,
         _relation: Relation,
         object_type: ObjectType,
     ) -> Result<Vec<String>, AuthzError> {
+        if *subject != self.owner {
+            return Ok(vec![]);
+        }
         Ok(match object_type {
             ObjectType::Folder => vec![self.readable_folder.clone()],
             _ => vec![],
@@ -285,6 +290,16 @@ async fn post_diagnose(
     tenant: &str,
     body: serde_json::Value,
 ) -> (StatusCode, axum::body::Bytes) {
+    post_diagnose_as(app, "sid-diag", tenant, body).await
+}
+
+/// 指定のセッション ID で POST する。
+async fn post_diagnose_as(
+    app: axum::Router,
+    sid: &str,
+    tenant: &str,
+    body: serde_json::Value,
+) -> (StatusCode, axum::body::Bytes) {
     let resp = app
         .oneshot(
             Request::builder()
@@ -292,7 +307,7 @@ async fn post_diagnose(
                 .uri("/search/diagnose")
                 .header(
                     COOKIE,
-                    format!("shiki_session=sid-diag.{tenant}; shiki_csrf=csrf"),
+                    format!("shiki_session={sid}.{tenant}; shiki_csrf=csrf"),
                 )
                 .header("x-csrf-token", "csrf")
                 .header("content-type", "application/json")
@@ -334,6 +349,13 @@ async fn diagnose_returns_stages_for_readable_file_and_same_404_otherwise() {
         .put(&tenant, "sid-diag", &record, Duration::from_secs(3600))
         .await
         .unwrap();
+    // 同じテナント・org の別ユーザー（認可は何も与えない）。
+    let mut other = record.clone();
+    other.principal.id = "00000000-0000-0000-0000-0000000000ff".into();
+    sessions
+        .put(&tenant, "sid-other", &other, Duration::from_secs(3600))
+        .await
+        .unwrap();
 
     let index_dir = std::env::temp_dir().join(format!("shiki-diag-{}", Uuid::new_v4().simple()));
     let fulltext = Arc::new(rag::TantivyFulltext::new(&index_dir));
@@ -356,6 +378,7 @@ async fn diagnose_returns_stages_for_readable_file_and_same_404_otherwise() {
         Arc::new(EmptyVectors),
         Arc::clone(&fulltext) as _,
         Arc::new(FolderAuthz {
+            owner: ctx.subject(),
             readable_folder: folder_tag.clone(),
             denied: ctx.ns().file(&denied.to_string()).as_str().to_string(),
         }),
@@ -419,6 +442,17 @@ async fn diagnose_returns_stages_for_readable_file_and_same_404_otherwise() {
         "読めない／存在しないを区別しない"
     );
 
+    // 本人が読める文書でも、別ユーザーのセッションでは同じ 404（依頼者本人の主体で認可する）。
+    let (other_status, other_body) = post_diagnose_as(
+        app.clone(),
+        "sid-other",
+        &tenant,
+        serde_json::json!({ "query": QUERY, "file_id": readable }),
+    )
+    .await;
+    assert_eq!(other_status, StatusCode::NOT_FOUND);
+    assert_eq!(other_body, missing_body, "別ユーザーにも区別できない");
+
     // 空クエリは 400（診断を走らせない）。
     let (status, _) = post_diagnose(
         app,
@@ -428,7 +462,7 @@ async fn diagnose_returns_stages_for_readable_file_and_same_404_otherwise() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // 診断は rag.diagnose として監査に残る（成功 2 件＋NotFound 2 件）。
+    // 診断は rag.diagnose として監査に残る（成功 2 件＋NotFound 3 件）。
     let audited: i64 = sqlx::query_scalar(
         "select count(*) from audit_log where tenant_id = $1 and action = 'rag.diagnose'",
     )
@@ -436,7 +470,7 @@ async fn diagnose_returns_stages_for_readable_file_and_same_404_otherwise() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(audited, 4);
+    assert_eq!(audited, 5);
 
     let _ = std::fs::remove_dir_all(&index_dir);
 }
