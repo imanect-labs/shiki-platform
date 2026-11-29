@@ -112,15 +112,27 @@ function scrubValue(value: AttributeValue | undefined, route: string | undefined
   return value;
 }
 
-/// URL（`scheme://host/…`）は origin だけにし、空白区切りで `/` から始まる語（生パス）は落とす。
-/// ルートテンプレートと同じ語は残す（`render route (app) /drive/[id]` などの Next.js の内部 span 名）。
+/// 文字列に埋め込まれた URL・生パス・クエリを落とす（span 名・属性・イベント・status の message に使う）。
+///
+/// - 絶対 URL（`scheme://user:pass@host:port/path?query`）は `scheme://host:port` だけにする（認証情報・パス・クエリを落とす）。
+/// - `/` で始まる語（生パス・クエリ付きも含む）は落とす。語の始まりは行頭・空白・括弧・引用符・`=`・`:`・`,` の直後
+///   （例外メッセージの `(GET /files/…)`・`url="/x?y"`・`path=/x` に当たる）。`text/html` のような語の途中の `/` は残す。
+///   ルートテンプレートと同じ語は残す（`render route (app) /drive/[id]` などの Next.js の内部 span 名）。
+/// - パスの付かないクエリ（`?code=…`）も落とす。
 export function scrubText(text: string, route?: string): string {
   return text
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s/?#]+)[^\s]*/gi, "$1")
-    .replace(/(^|\s)(\/[^\s]*)/g, (whole, lead: string, path: string) => (path === route ? whole : lead))
+    .replace(SCRUB_PATTERN, (whole, scheme?: string, host?: string, lead?: string, path?: string) => {
+      if (scheme !== undefined) return `${scheme}${host}`;
+      if (path !== undefined) return path === route ? whole : (lead ?? "");
+      return "";
+    })
     .replace(/\s{2,}/g, " ")
     .trim();
 }
+
+/// 1) 絶対 URL、2) 語の始まりの `/` から続く生パス、3) パスの付かないクエリ。
+const SCRUB_PATTERN =
+  /\b([a-z][a-z0-9+.-]*:\/\/)(?:[^\s/?#@]*@)?([^\s/?#@"'`<>()]+)[^\s"'`<>()]*|(^|[\s(\[{"'`=:,<])(\/[^\s"'`()<>{},]*)|\?[^\s"'`()<>]+/gi;
 
 function routeOf(attributes: Attributes): string | undefined {
   for (const key of ROUTE_KEYS) {

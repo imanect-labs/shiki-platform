@@ -3,9 +3,12 @@ import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 
+import { SpanKind } from "@opentelemetry/api";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
 import { expect, test } from "@playwright/test";
 import { NextRequest } from "next/server";
 
+import { sanitizeSpan, scrubText } from "../src/instrumentation-sanitize";
 import { middleware } from "../src/middleware";
 
 /// Web（Next.js サーバ）のトレースの信頼境界とエクスポートの中身を確かめる（docs/guides/tracing.md「信頼境界」）。
@@ -157,7 +160,11 @@ test.describe("Web のトレース（OTel 有効）", () => {
       redirect: "manual",
     });
     expect(redirect.status).toBe(307);
-    await fetch(`${web.origin}/no-such-RAWID-missing?y=SECRET-missing`, { headers: EXT_HEADERS });
+    // 存在しないパスは、ログイン済み扱い（Cookie あり）にして middleware を通し、404 まで描画させる。
+    const missing = await fetch(`${web.origin}/no-such-RAWID-missing?y=SECRET-missing`, {
+      headers: { ...EXT_HEADERS, cookie: "shiki_session=dummy" },
+    });
+    expect(missing.status).toBe(404);
 
     // 上流には Shiki 発行の traceparent だけが届く（外部の値・tracestate・baggage は届かない）。
     expect(backend.seen).toHaveLength(1);
@@ -171,11 +178,20 @@ test.describe("Web のトレース（OTel 有効）", () => {
     // 各ルートのサーバ span がエクスポートされるまで待つ。
     const serverSpan = (route: string) =>
       collector.spans.find((s) => s.kind === 2 && attr(s, "http.route")?.stringValue === route);
+    // middleware を通ったリクエスト（ログイン誘導の 307 と、Cookie 付きの 404）は、それぞれ middleware のサーバ span
+    // （`next.bubble`。ルートを持たないので名前はメソッドだけ）を出す。全部が届いてから中身を調べる
+    // （届く前に調べると、漏れていても見逃す）。
+    const middlewareSpans = () =>
+      collector.spans.filter((s) => s.kind === 2 && attr(s, "next.bubble")?.boolValue === true);
     await expect
-      .poll(() => ["/api/[...path]/route", "/login"].every((r) => serverSpan(r)), { timeout: 20_000 })
-      .toBe(true);
-    // 307・404 の span も届くまで少し待つ（BatchSpanProcessor の間隔）。
-    await new Promise((r) => setTimeout(r, 1_000));
+      .poll(
+        () => ({
+          routes: ["/api/[...path]/route", "/login", "/404"].filter((r) => serverSpan(r)),
+          middleware: middlewareSpans().length,
+        }),
+        { timeout: 20_000 },
+      )
+      .toEqual({ routes: ["/api/[...path]/route", "/login", "/404"], middleware: 2 });
 
     // どの span も外部の trace_id・親を使わない。
     for (const s of collector.spans) {
@@ -191,6 +207,12 @@ test.describe("Web のトレース（OTel 有効）", () => {
     expect(Number(attr(relay, "http.response.status_code")?.intValue)).toBe(200);
     expect(attr(relay, "http.response.status_code")?.stringValue).toBeUndefined();
     expect(hexId(relay.traceId)).toBe(shikiTraceId);
+
+    // 404 はルート `/404` と整数の 404 で絞れる。middleware の span は生パスを持たずメソッドだけ。
+    const notFound = serverSpan("/404")!;
+    expect(notFound.name).toBe("GET /404");
+    expect(Number(attr(notFound, "http.response.status_code")?.intValue)).toBe(404);
+    for (const s of middlewareSpans()) expect(s.name).toBe("GET");
 
     const login = serverSpan("/login")!;
     expect(login.name).toBe("GET /login");
@@ -260,5 +282,62 @@ test.describe("middleware（rewrites の素通し）", () => {
     const res = middleware(new NextRequest("http://web.test/drive?x=1"));
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe("http://web.test/login?next=%2Fdrive%3Fx%3D1");
+  });
+});
+
+test.describe("span の URL 情報の整形", () => {
+  test("文字列に埋め込まれた生パス・クエリ・URL の認証情報を落とす", () => {
+    const cases: [string, string, string?][] = [
+      ["fetch failed (GET /files/RAWID?x=SECRET)", "fetch failed (GET )"],
+      ['url="/x/RAWID?y=SECRET" path=/p/RAWID, next', 'url="" path=, next'],
+      ["http://user:pass@host:8080/p/RAWID?q=SECRET end", "http://host:8080 end"],
+      ["fetch GET https://h.example/a/RAWID?b=SECRET", "fetch GET https://h.example"],
+      ["callback ?code=SECRET done", "callback done"],
+      // 語の途中の `/` とルートテンプレートは残す。
+      ["text/html; charset=utf-8", "text/html; charset=utf-8"],
+      ["render route (app) /drive/[id]", "render route (app) /drive/[id]", "/drive/[id]"],
+    ];
+    for (const [input, expected, route] of cases) expect(scrubText(input, route), input).toBe(expected);
+  });
+
+  test("例外イベント・status の message・属性から生パスを落とし、サーバ span をルートに揃える", () => {
+    const span = {
+      name: "GET /drive/RAWID",
+      kind: SpanKind.SERVER,
+      spanContext: () => ({ traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: 1 }),
+      startTime: [0, 0],
+      endTime: [0, 1],
+      duration: [0, 1],
+      ended: true,
+      status: { code: 2, message: "failed: GET /drive/RAWID?x=SECRET" },
+      attributes: {
+        "http.method": "GET",
+        "http.status_code": 500,
+        "http.target": "/drive/RAWID?x=SECRET",
+        "next.route": "/drive/[id]",
+        "error.detail": "at handler (/drive/RAWID)",
+      },
+      links: [],
+      events: [
+        {
+          name: "exception",
+          time: [0, 0],
+          attributes: { "exception.message": "fetch http://u:p@api:8080/files/RAWID?SECRET failed" },
+        },
+      ],
+      resource: {},
+      instrumentationScope: { name: "next.js" },
+      droppedAttributesCount: 0,
+      droppedEventsCount: 0,
+      droppedLinksCount: 0,
+    } as unknown as ReadableSpan;
+    const out = sanitizeSpan(span);
+    expect(out.name).toBe("GET /drive/[id]");
+    expect(out.attributes["http.route"]).toBe("/drive/[id]");
+    expect(out.attributes["http.response.status_code"]).toBe(500);
+    expect(out.attributes["http.target"]).toBeUndefined();
+    expect(out.events[0].attributes?.["exception.message"]).toBe("fetch http://api:8080 failed");
+    const dump = JSON.stringify({ name: out.name, attributes: out.attributes, events: out.events, status: out.status });
+    for (const raw of ["RAWID", "SECRET", "u:p@"]) expect(dump).not.toContain(raw);
   });
 });
