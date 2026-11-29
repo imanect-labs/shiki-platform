@@ -30,7 +30,7 @@ Claude Haiku 5.5）で回し、決定的に採点できる課題で「最後ま�
 OpenRouter のモデルは窓が広いが、オンプレの vLLM では 32k 前後で運用する。カタログの
 `context_window_tokens` を `--window`（既定 32768）にし、**実測 prompt＋出力枠が窓を超えたら、
 その時点で拒否されたとみなす**（vLLM と同じ文言のエラーを返す）。ハーネスはこれを窓あふれとして
-扱える（圧縮してやり直す）。やり直しも失敗すれば `overflow` として記録する。
+扱える（圧縮してやり直す）。`overflow` は**一度でも拒否された** run で `true` になる（やり直して完遂した run も含む。失敗かどうかは `success` と `stop` で見る）。
 
 ## 実行
 
@@ -44,7 +44,7 @@ python3 eval/agent-harness/summarize.py eval/agent-harness/results/v4-w32k.jsonl
 ```
 
 - `--model`: `gemma`（google/gemma-4-31b-it）・`gemma-moe`（26b-a4b）・`qwen`（qwen/qwen3.8-27b）・`haiku`（anthropic/claude-haiku-5.5）。
-- `--variant`: `baseline`（圧縮と補助をすべて切る＝現行 main 相当）・`improved`（既定）・`full`（improved＋元に戻せる圧縮〔メモリの保存先・`recall_read` / `recall_search`〕＋最後に呼ぶツールの確認）・`no-compaction`・`no-budget`・`no-discipline`。
+- `--variant`: `baseline`（既定。圧縮と補助をすべて切る＝ほぼ現行 main。直近のターンの結果を守る剪定の修正だけは切れない）・`improved`（前回までの改善をすべて有効）・`full`（improved＋元に戻せる圧縮〔メモリの保存先・`recall_read` / `recall_search`〕＋最後に呼ぶツールの確認）・`no-compaction`・`no-budget`・`no-discipline`。
 - OpenRouter のキーはプロキシが注入する前提で、プレースホルダを送る（キーを環境変数に置かない）。
 - `--ledger` に推定費用をモデル群（`open`＝gemma/qwen、`haiku`）ごとに積み、`--budget-open` / `--budget-haiku`（USD）に達したら新しい run を始めない。実額は OpenRouter の `/api/v1/key` の利用額で突き合わせる（反映が遅れるので run ごとの差分は取らない）。
 - `--transcripts` に run ごとの履歴とイベント列（要約付き）を書く。失敗の分類はこれを読んで行う。
