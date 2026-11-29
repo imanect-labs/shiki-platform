@@ -94,10 +94,14 @@ impl SearchService {
                 };
                 let top_k = self.effective_top_k(top_k);
                 self.record_search(ctx, &trail, mode, true, top_k, &debug, &[], true);
-                return Ok(SearchOutput {
+                let output = SearchOutput {
                     results: Vec::new(),
                     debug,
-                });
+                };
+                // 検索しないで返す経路も、検索 1 回として観測へ出す（理由は no_readable）。
+                let span = crate::search_observe::span(trail.source, ctx.tenant_id());
+                super::observe_outcome(&span, &trail, &output, top_k);
+                return Ok(output);
             }
             scope = Some(next);
         }

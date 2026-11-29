@@ -189,6 +189,7 @@ impl HelpSearchService {
         }
         let candidates = (top_k * 4).min(80);
         let keyword = self.index.search(query, candidates)?;
+        let mut degraded = false;
         let dense = if self.embedder.model_version() == self.vector_manifest.model_version {
             match self
                 .embedder
@@ -217,11 +218,13 @@ impl HelpSearchService {
                 }
                 _ => {
                     self.fallback("embedding_failed");
+                    degraded = true;
                     Vec::new()
                 }
             }
         } else {
             self.fallback("model_mismatch");
+            degraded = true;
             Vec::new()
         };
         let mut fused = HashMap::<usize, f64>::new();
@@ -234,6 +237,10 @@ impl HelpSearchService {
         }
         let mut ranked: Vec<_> = fused.into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        crate::search_observe::count(
+            crate::search_observe::SearchSource::Help,
+            help_outcome(ranked.len().min(top_k), top_k, degraded),
+        );
         Ok(ranked
             .into_iter()
             .take(top_k)
@@ -251,6 +258,35 @@ impl HelpSearchService {
                 }
             })
             .collect())
+    }
+}
+/// ヘルプ検索の分類（[`crate::search_outcome::classify`] と同じ outcome / reason の語彙）。
+///
+/// ヘルプは権限・rerank・hydrate が無いので、起きる理由は「一致が無い（no_candidates）」と
+/// 「埋め込みが使えず keyword だけ（degraded）」だけ。関連度の段階も無いので件数だけで判定する。
+pub(super) fn help_outcome(
+    results: usize,
+    top_k: usize,
+    degraded: bool,
+) -> crate::search_outcome::SearchOutcome {
+    use crate::search_outcome::{Outcome, SearchOutcome, ZeroReason};
+    if results >= top_k {
+        return SearchOutcome {
+            outcome: Outcome::Hit,
+            reason: None,
+        };
+    }
+    SearchOutcome {
+        outcome: if results == 0 {
+            Outcome::Zero
+        } else {
+            Outcome::Low
+        },
+        reason: Some(if degraded {
+            ZeroReason::Degraded
+        } else {
+            ZeroReason::NoCandidates
+        }),
     }
 }
 fn valid_vector(v: &[f32], dimension: usize) -> bool {

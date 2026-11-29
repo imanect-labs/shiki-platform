@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 use storage::audit::AuditAction;
+use tracing::Instrument as _;
 
 use authz::{AuthContext, AuthzClient};
 use sqlx::PgPool;
@@ -77,6 +78,23 @@ fn observe(
     if let Some(p) = probe.as_deref_mut() {
         f(p);
     }
+}
+
+/// 検索 1 回の分類を観測へ出す（span 属性・カウンタ・zero/low のログ・[`crate::search_observe`]）。
+fn observe_outcome(
+    span: &tracing::Span,
+    trail: &crate::AuditTrail<'_>,
+    output: &SearchOutput,
+    top_k: usize,
+) {
+    crate::search_observe::finish(
+        span,
+        trail.source,
+        &output.debug,
+        (output.results.len(), top_k),
+        output.outcome(top_k),
+        trail.trace_id,
+    );
 }
 
 /// バックフィルの上限（PIT-2: 候補が尽きるまで最終件数が top_k を下回らない）。
@@ -265,6 +283,9 @@ impl SearchService {
     /// `probe` は取りこぼし診断（[`Self::diagnose`]）の観測点で、期待した文書の各段階での位置を
     /// 記録するだけ（判定には一切関与しない）。`None`（通常の検索）なら従来と全く同じ動きをする。
     /// `Some` のときは引用ではないので `rag.search` の引用監査を残さない（診断側が `rag.diagnose` を残す）。
+    ///
+    /// 通常の検索（probe なし）は span `rag.search` で包み、終わったら結果を 1 回だけ分類して
+    /// 観測へ出す（[`crate::search_observe`]）。診断は検索ではないので出さない。
     #[allow(clippy::too_many_arguments)] // search の引数＋上限・観測点（呼び出しは本モジュール内）。
     pub(super) async fn search_bounded(
         &self,
@@ -275,9 +296,36 @@ impl SearchService {
         scope: Option<&SearchScope>,
         bounds: &[&SearchScope],
         trail: crate::AuditTrail<'_>,
-        mut probe: Option<&mut diagnose::DiagnoseProbe>,
+        probe: Option<&mut diagnose::DiagnoseProbe>,
     ) -> Result<SearchOutput, RagError> {
         let top_k = self.effective_top_k(top_k);
+        if probe.is_some() {
+            return self
+                .search_bounded_inner(ctx, query, top_k, mode, scope, bounds, trail, probe)
+                .await;
+        }
+        let span = crate::search_observe::span(trail.source, ctx.tenant_id());
+        let output = self
+            .search_bounded_inner(ctx, query, top_k, mode, scope, bounds, trail, None)
+            .instrument(span.clone())
+            .await?;
+        observe_outcome(&span, &trail, &output, top_k);
+        Ok(output)
+    }
+
+    /// [`Self::search_bounded`] の本体（`top_k` は丸め済み）。
+    #[allow(clippy::too_many_arguments)] // search の引数＋上限・観測点（呼び出しは本モジュール内）。
+    async fn search_bounded_inner(
+        &self,
+        ctx: &AuthContext,
+        query: &str,
+        top_k: usize,
+        mode: SearchMode,
+        scope: Option<&SearchScope>,
+        bounds: &[&SearchScope],
+        trail: crate::AuditTrail<'_>,
+        mut probe: Option<&mut diagnose::DiagnoseProbe>,
+    ) -> Result<SearchOutput, RagError> {
         let mut debug = SearchDebug::default();
         let mut timings = StageTimings::default();
 

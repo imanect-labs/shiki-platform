@@ -24,7 +24,14 @@ impl app_gateway::RagPort for GatewayRagPort {
     ) -> Result<Vec<app_gateway::RagHit>, app_gateway::GatewayError> {
         let out = self
             .0
-            .search(ctx, query, top_k, rag::SearchMode::Hybrid, None, trace_id)
+            .search(
+                ctx,
+                query,
+                top_k,
+                rag::SearchMode::Hybrid,
+                None,
+                rag::AuditTrail::from(trace_id).with_source(rag::SearchSource::App),
+            )
             .await
             .map_err(|e| app_gateway::GatewayError::Upstream(format!("rag: {e}")))?;
         Ok(out
