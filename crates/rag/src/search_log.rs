@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn vocabularies_match_the_migration() {
-        let sql = include_str!("../../../migrations/0123_rag_search_log.sql");
+        let sql = include_str!("../../../migrations/0125_rag_search_log.sql");
         for r in [
             ZeroReason::NarrowEmpty,
             ZeroReason::NoReadable,
