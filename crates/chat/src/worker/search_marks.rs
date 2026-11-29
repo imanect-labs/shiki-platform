@@ -76,7 +76,7 @@ impl ChatWorker {
         run: &ClaimedRun,
         content: &[ContentBlock],
         completed: bool,
-        since: Option<std::time::Instant>,
+        since: Option<std::time::SystemTime>,
     ) {
         let Some(search) = &self.search else {
             return;

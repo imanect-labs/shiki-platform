@@ -22,7 +22,7 @@
 mod common;
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use authz::AuthContext;
 use common::{test_ctx, test_ctx_org};
@@ -66,8 +66,7 @@ fn entry(message: Uuid, caller: SearchCaller, chunks: &[Uuid]) -> SearchLogEntry
         debug: SearchDebug::default(),
         results: chunks.iter().map(|c| (Uuid::new_v4(), *c)).collect(),
         zero_reason: chunks.is_empty().then_some(ZeroReason::NoCandidates),
-        // 開始時刻は付けない（回は記録した順）。µs 差の開始時刻は DB の時計へ換算する際の
-        // 揺れで前後し得るので、開始順は専用のテストで十分離した時刻を使って確かめる。
+        // 開始時刻は付けない（回は記録した順）。開始順は専用のテストで確かめる。
         started: None,
     }
 }
@@ -156,7 +155,7 @@ async fn rounds_follow_the_start_order_even_if_searches_finish_out_of_order() {
     let log = SearchLog::new(pool.clone());
     let message = Uuid::new_v4();
     let (early, late) = (Uuid::new_v4(), Uuid::new_v4());
-    let now = Instant::now();
+    let now = SystemTime::now();
 
     // 並列の doc_search: 後から始めた検索（late）が先に終わって先に記録される。
     let mut first_written = entry(message, SearchCaller::DocSearch, &[late]);
@@ -205,7 +204,7 @@ async fn searches_of_a_discarded_attempt_are_not_counted() {
     let ctx = test_ctx(&tenant(), "alice");
     let log = SearchLog::new(pool.clone());
     let message = Uuid::new_v4();
-    let now = Instant::now();
+    let now = SystemTime::now();
 
     // 失敗して捨てた試行の検索（作り直した試行の開始より前に始めた）。
     let mut discarded = entry(message, SearchCaller::DocSearch, &[Uuid::new_v4()]);

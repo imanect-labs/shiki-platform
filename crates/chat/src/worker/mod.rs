@@ -419,7 +419,7 @@ impl ChatWorker {
         // 試行は、境界までの検索が回答に残るので全部数える。
         let searches_since = approval_policy::restore_checkpoint(&run)
             .is_none()
-            .then(std::time::Instant::now);
+            .then(std::time::SystemTime::now);
         if let Some(envelope) = approval_policy::restore_checkpoint(&run) {
             if let Err(e) = self
                 .store

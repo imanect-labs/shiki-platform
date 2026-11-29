@@ -136,8 +136,9 @@ pub struct SearchLogEntry {
     /// 返した結果（順位順）の (node_id, chunk_id)。
     pub results: Vec<(Uuid, Uuid)>,
     pub zero_reason: Option<ZeroReason>,
-    /// 検索を始めた時刻（書き込み時に DB の時計へ換算して `started_at` に入れる）。
-    pub started: Option<std::time::Instant>,
+    /// 検索を始めた時刻（アプリの時計で取ったまま `started_at` に入れる。回の順と作り直した試行の
+    /// 境界は同じ時計どうしで比べるので、DB への往復の遅れが混ざらない）。
+    pub started: Option<std::time::SystemTime>,
 }
 
 impl SearchLogEntry {
@@ -167,6 +168,12 @@ impl SearchLogEntry {
             started: trail.message_id.and(trail.started),
         }
     }
+}
+
+/// 時刻 → Unix 紀元からの µs（`timestamptz 'epoch' + n µs` で DB の時刻にする）。
+pub(crate) fn epoch_micros(t: std::time::SystemTime) -> i64 {
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
 }
 
 /// trace_id として残してよい形か（32 桁の小文字 16 進だけ）。
@@ -312,8 +319,7 @@ impl SearchLog {
                result_chunk_ids, zero_reason, started_at) \
              values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
                $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, \
-               case when $33::bigint is null then null \
-               else clock_timestamp() - $33::bigint * interval '1 microsecond' end)",
+               timestamptz 'epoch' + $33::bigint * interval '1 microsecond')",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
@@ -347,13 +353,8 @@ impl SearchLog {
         .bind(&nodes)
         .bind(&chunks)
         .bind(entry.zero_reason.map(ZeroReason::as_str))
-        // 開始からの経過（µs）。書き込み時点の DB の時計から引いて開始時刻にする（アプリと DB の
-        // 時計のずれに左右されない）。開始が分からなければ NULL。
-        .bind(
-            entry
-                .started
-                .map(|s| i64::try_from(s.elapsed().as_micros()).unwrap_or(i64::MAX)),
-        )
+        // 開始時刻（Unix 紀元からの µs）。開始が分からなければ NULL。
+        .bind(entry.started.map(epoch_micros))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -667,8 +668,16 @@ mod tests {
     }
 
     #[test]
+    fn epoch_micros_is_exact() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let t = UNIX_EPOCH + Duration::from_micros(1_795_000_000_123_456);
+        assert_eq!(epoch_micros(t), 1_795_000_000_123_456);
+        assert_eq!(epoch_micros(UNIX_EPOCH - Duration::from_secs(1)), 0);
+    }
+
+    #[test]
     fn only_answer_searches_keep_their_start_time() {
-        let started = std::time::Instant::now();
+        let started = std::time::SystemTime::now();
         let new = |trail: AuditTrail<'_>| {
             SearchLogEntry::new(
                 &trail,
