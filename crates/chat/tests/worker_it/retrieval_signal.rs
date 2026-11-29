@@ -428,3 +428,114 @@ async fn write_is_spawned_and_its_failure_is_swallowed() {
             .unwrap();
     assert_eq!(n, 0);
 }
+
+/// 自分のスレッドに他テナントの回答 ID を付けても行を作らない（回答の所属も照合する）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_tenants_message_id_is_not_recorded_under_own_thread() {
+    let Some(pool) = setup().await else { return };
+    let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+        .await
+        .unwrap();
+    let mine = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let theirs = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let (my_thread, _) = answer(&store, &mine).await;
+    let (_, their_message) = answer(&store, &theirs).await;
+    // 同じテナントでも、別のスレッドの回答は付けない。
+    let (_, my_other_message) = answer(&store, &mine).await;
+    for message_id in [their_message, my_other_message] {
+        chat::worker::record_answer_signal(
+            &store,
+            &mine,
+            my_thread,
+            message_id,
+            None,
+            vec![rec(0, None, &[])],
+            &[],
+        )
+        .unwrap()
+        .await
+        .unwrap();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM answer_retrieval_signal WHERE message_id = $1",
+        )
+        .bind(message_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 0, "スレッドに属さない回答の行は作らない");
+    }
+}
+
+/// 記録の唯一の文字列欄（0 件の理由）に検索語が紛れても保存しない。DB の制約も自由文を拒む。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn free_text_never_reaches_the_searches_column() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+        .await
+        .unwrap();
+    let c = ctx(&tenant);
+    let (thread_id, message_id) = answer(&store, &c).await;
+    let mut leaked = rec(0, None, &[]);
+    leaked.reason = Some(format!("検索語: {SECRET}"));
+    let mut known = rec(0, None, &[]);
+    known.reason = Some("no_candidates".into());
+    chat::worker::record_answer_signal(
+        &store,
+        &c,
+        thread_id,
+        message_id,
+        None,
+        vec![leaked, known],
+        &[text("見つかりません")],
+    )
+    .unwrap()
+    .await
+    .unwrap();
+    let (_, json) = row(&pool, &tenant, message_id).await.expect("行が残る");
+    assert!(!json.to_string().contains(SECRET), "{json}");
+    assert_eq!(
+        json["searches"],
+        serde_json::json!([
+            {"hits": 0, "top_relevance": null, "reason": null},
+            {"hits": 0, "top_relevance": null, "reason": "no_candidates"},
+        ])
+    );
+
+    // 書き込みの経路を通さずに入れても、制約が自由文・余計な鍵を拒む。
+    let (thread2, message2) = answer(&store, &c).await;
+    for searches in [
+        serde_json::json!([{"hits": 0, "top_relevance": null, "reason": SECRET}]),
+        serde_json::json!([{"hits": 0, "top_relevance": null, "reason": null, "query": SECRET}]),
+        serde_json::json!([{"hits": SECRET, "top_relevance": null, "reason": null}]),
+        serde_json::json!([{"hits": 1, "top_relevance": SECRET, "reason": null}]),
+    ] {
+        let err = sqlx::query(
+            "INSERT INTO answer_retrieval_signal \
+               (message_id, thread_id, org, tenant_id, search_count, searches, cited_count, \
+                suspected_miss, reasons) \
+             VALUES ($1, $2, 'acme', $3, 1, $4, 0, true, ARRAY['zero_hits'])",
+        )
+        .bind(message2)
+        .bind(thread2)
+        .bind(&tenant)
+        .bind(&searches)
+        .execute(&pool)
+        .await;
+        assert!(err.is_err(), "制約が拒むこと: {searches}");
+    }
+    // 対照: 語彙どおりの値なら同じ INSERT が通る（上の失敗が別の理由でないこと）。
+    sqlx::query(
+        "INSERT INTO answer_retrieval_signal \
+           (message_id, thread_id, org, tenant_id, search_count, searches, cited_count, \
+            suspected_miss, reasons) \
+         VALUES ($1, $2, 'acme', $3, 1, $4, 0, true, ARRAY['zero_hits'])",
+    )
+    .bind(message2)
+    .bind(thread2)
+    .bind(&tenant)
+    .bind(serde_json::json!([{"hits": 0, "top_relevance": "low", "reason": "unknown"}]))
+    .execute(&pool)
+    .await
+    .expect("語彙どおりの値は入る");
+}

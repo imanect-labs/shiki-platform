@@ -31,10 +31,31 @@ pub struct AnswerRetrievalSignal {
 
 /// `searches` 列の 1 要素（数と固定の語彙だけ）。
 #[derive(Debug, Serialize)]
-struct SearchSummary<'a> {
+struct SearchSummary {
     hits: u32,
     top_relevance: Option<Relevance>,
-    reason: Option<&'a str>,
+    reason: Option<&'static str>,
+}
+
+/// 0 件の理由の語彙（`rag_search_log.zero_reason` と同じ・migration の CHECK とも同じ）。
+const ZERO_REASONS: [rag::ZeroReason; 8] = [
+    rag::ZeroReason::NarrowEmpty,
+    rag::ZeroReason::NoReadable,
+    rag::ZeroReason::NoCandidates,
+    rag::ZeroReason::AuthzDeniedAll,
+    rag::ZeroReason::HydrateDroppedAll,
+    rag::ZeroReason::OutOfScope,
+    rag::ZeroReason::BelowMinScoreAll,
+    rag::ZeroReason::Unknown,
+];
+
+/// 記録の理由を固定の語彙へ写す（語彙に無い文字列は保存しない＝自由文を入れない）。
+fn known_reason(reason: Option<&str>) -> Option<&'static str> {
+    let reason = reason?;
+    ZERO_REASONS
+        .iter()
+        .map(|z| z.as_str())
+        .find(|known| *known == reason)
 }
 
 /// 保存してよいトレース ID か（32 桁の小文字 16 進）。
@@ -45,8 +66,9 @@ fn valid_trace_id(id: &str) -> bool {
 impl ChatStore {
     /// 回答の信号を 1 行書く（同じ回答に 2 度目が来たら何もしない）。
     ///
-    /// tenant_id・org は `ctx` から取り、スレッドがその tenant ＋ org のものでなければ書かない
-    /// （他テナントのスレッド ID を指す行を作らない）。書いたら true。
+    /// tenant_id・org は `ctx` から取り、回答（message）がそのスレッドに属し、スレッドがその
+    /// tenant ＋ org のものでなければ書かない（他テナントのスレッド・回答の ID を指す行を作らない）。
+    /// 書いたら true。
     ///
     /// # Errors
     ///
@@ -56,13 +78,13 @@ impl ChatStore {
         ctx: &AuthContext,
         signal: &AnswerRetrievalSignal,
     ) -> Result<bool, ChatError> {
-        let searches: Vec<SearchSummary<'_>> = signal
+        let searches: Vec<SearchSummary> = signal
             .searches
             .iter()
             .map(|s| SearchSummary {
                 hits: s.hits,
                 top_relevance: s.top_relevance,
-                reason: s.reason.as_deref(),
+                reason: known_reason(s.reason.as_deref()),
             })
             .collect();
         let v = &signal.verdict;
@@ -78,7 +100,8 @@ impl ChatStore {
                (message_id, thread_id, org, tenant_id, trace_id, search_count, searches, \
                 cited_count, cited_search_index, suspected_miss, reasons) \
              SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 \
-             WHERE EXISTS (SELECT 1 FROM thread WHERE id = $2 AND tenant_id = $4 AND org = $3) \
+             WHERE EXISTS (SELECT 1 FROM message m JOIN thread t ON t.id = m.thread_id \
+                           WHERE m.id = $1 AND t.id = $2 AND t.tenant_id = $4 AND t.org = $3) \
              ON CONFLICT (message_id) DO NOTHING",
         )
         .bind(signal.message_id)
@@ -110,6 +133,18 @@ mod tests {
         assert!(!valid_trace_id("0123456789ABCDEF0123456789ABCDEF"));
         assert!(!valid_trace_id("short"));
         assert!(!valid_trace_id("0123456789abcdef0123456789abcdeg"));
+    }
+
+    #[test]
+    fn only_known_zero_reasons_are_kept() {
+        assert_eq!(known_reason(Some("no_candidates")), Some("no_candidates"));
+        assert_eq!(known_reason(Some("社外秘の検索語")), None);
+        assert_eq!(known_reason(None), None);
+        // migration の CHECK と同じ語彙であること。
+        let sql = include_str!("../../../../migrations/0128_answer_retrieval_signal.sql");
+        for z in ZERO_REASONS {
+            assert!(sql.contains(z.as_str()), "{}", z.as_str());
+        }
     }
 
     #[test]

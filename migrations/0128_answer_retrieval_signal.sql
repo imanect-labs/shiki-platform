@@ -31,7 +31,16 @@ create table answer_retrieval_signal (
     created_at          timestamptz not null default now(),
     primary key (message_id),
     check (jsonb_array_length(searches) = search_count),
-    check (suspected_miss = (cardinality(reasons) > 0))
+    check (suspected_miss = (cardinality(reasons) > 0)),
+    -- searches の要素は {hits, top_relevance, reason} だけ。値は数と固定の語彙に限る（自由文を入れさせない）。
+    -- reason の語彙は rag_search_log.zero_reason（0126）と同じ。
+    check (not jsonb_path_exists(searches,
+        '$[*].keyvalue() ? (!(@.key == "hits" || @.key == "top_relevance" || @.key == "reason"))')),
+    check (not jsonb_path_exists(searches, '$[*] ? (!(@.hits.type() == "number"))')),
+    check (not jsonb_path_exists(searches,
+        '$[*] ? (@.top_relevance != null && !(@.top_relevance like_regex "^(high|medium|low)$"))')),
+    check (not jsonb_path_exists(searches,
+        '$[*] ? (@.reason != null && !(@.reason like_regex "^(narrow_empty|no_readable|no_candidates|authz_denied_all|hydrate_dropped_all|out_of_scope|below_min_score_all|unknown)$"))'))
 );
 
 -- 「疑いのある回答」の一覧（新しい順）。
