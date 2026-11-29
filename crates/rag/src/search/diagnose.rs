@@ -177,6 +177,8 @@ fn index_passes(d: &SearchDiagnosis) -> bool {
 }
 
 /// 索引のチャンクが文書の最新の内容版より古いか（新しい内容の取り込みが失敗・未完了）。
+/// `indexed_version` は検索対象チャンクの最も古い版なので、新旧のチャンクが混在する途中の
+/// 索引も古い版と判定する。
 /// rename / move は `node.version` を進めるが内容は変わらず再チャンクもしないので、
 /// `node.version` ではなく内容版（`node_version`）と比べる。内容版が分からなければ判定しない。
 fn index_is_stale(d: &SearchDiagnosis) -> bool {
@@ -190,6 +192,10 @@ fn index_is_stale(d: &SearchDiagnosis) -> bool {
 /// 出ていなければ、索引（チャンク無し）→ 古い版 → 検索の処理順に最初に外れた段階。
 /// 古い版は旧版の内容で検索されているため、それより後の段階の順位は現行版の内容を表さない。
 fn dropped_at(d: &SearchDiagnosis) -> DiagnoseStage {
+    // 実際に結果に出ていれば、索引の記録（モデル版の不一致など）に関わらず found。
+    if d.final_rank.is_some_and(|rank| rank <= d.top_k) {
+        return DiagnoseStage::Found;
+    }
     if !index_passes(d) {
         return DiagnoseStage::Index;
     }
@@ -345,7 +351,9 @@ impl SearchService {
             rerank: None,
             final_rank: None,
         };
-        let probe = if index_passes(&diagnosis) {
+        // チャンクがあれば必ず検索を回す（モデル版の不一致で索引落ちと見ても、実際に結果に出て
+        // いれば found を返すため。shadow index の切替中など、記録と索引がずれることがある）。
+        let probe = if diagnosis.index.chunk_count > 0 {
             let mut probe = DiagnoseProbe::new(file_id, file_tags);
             self.search_bounded(
                 ctx,
@@ -493,7 +501,7 @@ impl SearchService {
                 "select count(*), \
                     coalesce(array_agg(distinct embedding_model_version) \
                              filter (where embedding_model_version is not null), '{}'), \
-                    max(version) \
+                    min(version) \
              from rag_chunk \
              where tenant_id = $1 and org = $2 and node_id = $3 and kind in ('leaf', 'table')",
             )
@@ -643,18 +651,31 @@ mod tests {
     fn stages_follow_search_order() {
         assert_eq!(dropped_at(&base()), DiagnoseStage::Found);
 
-        let mut d = base();
+        // 以降は結果に出なかった場合（実際に出ていれば常に found なので、段階を見るには外す）。
+        let missed = || {
+            let mut d = base();
+            d.final_rank = None;
+            d
+        };
+
+        // チャンクが無ければ検索は回さない（段階の記録も無い）。
+        let mut d = missed();
         d.index.chunk_count = 0;
+        d.final_rank = None;
         assert_eq!(dropped_at(&d), DiagnoseStage::Index);
 
         // モデル版の不一致は dense 単独だけ索引落ち（keyword は埋め込みを使わない）。
-        let mut d = base();
+        let mut d = missed();
         d.index.model_matches = false;
-        assert_eq!(dropped_at(&d), DiagnoseStage::Found);
+        d.final_rank = Some(4);
+        assert_eq!(dropped_at(&d), DiagnoseStage::RerankDemoted);
         d.mode = SearchMode::Dense;
         assert_eq!(dropped_at(&d), DiagnoseStage::Index);
+        // 索引の記録が不一致でも、実際に結果に出ていれば found（索引より優先）。
+        d.final_rank = Some(1);
+        assert_eq!(dropped_at(&d), DiagnoseStage::Found);
 
-        let mut d = base();
+        let mut d = missed();
         d.readable = Some(ReadableDiagnosis {
             prefilter_mode: "tags".into(),
             in_readable_tags: false,
@@ -666,7 +687,7 @@ mod tests {
             (SearchMode::Dense, DiagnoseStage::Dense),
             (SearchMode::Keyword, DiagnoseStage::Keyword),
         ] {
-            let mut d = base();
+            let mut d = missed();
             d.mode = mode;
             if let Some(r) = d.dense.as_mut() {
                 r.rank = None;
@@ -674,23 +695,23 @@ mod tests {
             assert_eq!(dropped_at(&d), stage);
         }
 
-        let mut d = base();
+        let mut d = missed();
         d.post_filter_allowed = Some(false);
         assert_eq!(dropped_at(&d), DiagnoseStage::PostFilter);
 
-        let mut d = base();
+        let mut d = missed();
         d.fusion = Some(FusionDiagnosis {
             rank: Some(5),
             pool_limit: 4,
         });
         assert_eq!(dropped_at(&d), DiagnoseStage::Fusion);
 
-        let mut d = base();
+        let mut d = missed();
         d.final_rank = None;
         assert_eq!(dropped_at(&d), DiagnoseStage::Rerank);
 
         // 融合順位の時点で top_k の外 → top_k で切られた。
-        let mut d = base();
+        let mut d = missed();
         d.fusion = Some(FusionDiagnosis {
             rank: Some(4),
             pool_limit: 4,
@@ -699,7 +720,7 @@ mod tests {
         assert_eq!(dropped_at(&d), DiagnoseStage::TopK);
 
         // 融合順位では top_k 以内だったのに rerank で押し出された。
-        let mut d = base();
+        let mut d = missed();
         d.final_rank = Some(4);
         assert_eq!(dropped_at(&d), DiagnoseStage::RerankDemoted);
     }
