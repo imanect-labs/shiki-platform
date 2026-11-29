@@ -5,7 +5,7 @@
 /// （サーバも本人の権限で確かめ直す）。質問や本文は送らない（サーバがスレッドから読む）。
 
 import * as React from "react";
-import { FileSearch, Loader2, Plus, X } from "lucide-react";
+import { Loader2, Plus, Send, X } from "lucide-react";
 
 import {
   diagnoseExpectedDocs,
@@ -94,7 +94,7 @@ export function ExpectedDocsDialog({
     } catch (e) {
       setPhase({
         kind: "error",
-        message: e instanceof Error ? e.message : "調べられませんでした",
+        message: e instanceof Error ? e.message : "送れませんでした",
       });
     }
   };
@@ -122,7 +122,7 @@ export function ExpectedDocsDialog({
           <DialogHeader>
             <DialogTitle>出てほしかった文書を教えてください</DialogTitle>
             <DialogDescription>
-              選んだ文書が検索で見つからなかった理由をその場で調べます。記録するのは文書と調べた結果だけで、
+              選んだ文書を送ると、検索で見つからなかった理由をお知らせします。記録するのは文書と検索のどこで漏れたかだけで、
               質問や文書の本文は記録しません。
             </DialogDescription>
           </DialogHeader>
@@ -213,13 +213,13 @@ export function ExpectedDocsDialog({
                   {sending ? (
                     <Loader2 className="size-4 animate-spin" aria-hidden />
                   ) : (
-                    <FileSearch className="size-4" aria-hidden />
+                    <Send className="size-4" aria-hidden />
                   )}
                   {sending
-                    ? "調べています…"
+                    ? "送信中…"
                     : phase.kind === "error"
-                      ? "もう一度調べる"
-                      : "調べる"}
+                      ? "もう一度送る"
+                      : "送信"}
                 </Button>
               </>
             )}

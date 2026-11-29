@@ -174,7 +174,7 @@ test.describe("見つからなかった文書", () => {
       name: "出てほしかった文書を教えてください",
     });
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "調べる" })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "送信" })).toBeDisabled();
     await dialog.getByRole("button", { name: "ドライブから選ぶ" }).click();
     const picker = page.getByRole("dialog", {
       name: "出てほしかった文書を選ぶ",
@@ -183,7 +183,7 @@ test.describe("見つからなかった文書", () => {
     await expect(
       dialog.getByRole("list", { name: "選んだ文書" }),
     ).toContainText(name);
-    await dialog.getByRole("button", { name: "調べる" }).click();
+    await dialog.getByRole("button", { name: "送信" }).click();
     const result = dialog.getByRole("status");
     await expect(result).toContainText("ありがとうございます", {
       timeout: 30_000,
