@@ -988,3 +988,5 @@ async fn ui_reference_is_offered_only_when_yui_is_enabled() {
 
 #[path = "worker_it/bug_report.rs"]
 mod bug_report;
+#[path = "worker_it/context_snapshot.rs"]
+mod context_snapshot;
