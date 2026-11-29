@@ -53,9 +53,13 @@ pub(super) fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
 ///   trace_id は常にここで発行する（ブラウザが持ち込んだ ID を監査ログの突合に使わない。
 ///   docs/design.md §4.9）。`true` は公開入口が外部ヘッダを捨てて Shiki 発行の ID を渡す
 ///   信頼済みの内部経路でだけ使う。
+/// - BFF が渡す問い合わせ番号（`x-shiki-inquiry-id`）は、形式を検査したうえで属性
+///   `shiki.inquiry_id` に載せる（[`telemetry::inquiry_id`]。不正な値は載せない）。trace_id の
+///   発行・継続には影響しない。
 /// - `trace_id` は [`telemetry::observe`] が、status は [`record_response`] が後から記録する。
 ///
 /// [`telemetry::observe`]: crate::telemetry::observe
+/// [`telemetry::inquiry_id`]: crate::telemetry::inquiry_id
 pub(super) fn make_request_span(
     trust_incoming: bool,
 ) -> impl Fn(&Request) -> tracing::Span + Clone {
@@ -76,6 +80,7 @@ pub(super) fn make_request_span(
             // 変更前からある名前。ログ（JSON の span 欄）の検索・集計が参照しうるので残す。
             method = %method,
             trace_id = Empty,
+            shiki.inquiry_id = crate::telemetry::inquiry_id(req.headers()),
         );
         if trust_incoming {
             span.set_parent(extract_parent(req.headers()));

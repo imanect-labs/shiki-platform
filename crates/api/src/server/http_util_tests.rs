@@ -306,6 +306,89 @@ async fn unmatched_route_uses_method_only_name() {
     assert_eq!(span.status, Status::Unset);
 }
 
+const INQUIRY_ID: &str = "3f2b8c1e-9d4a-4e7b-a1c2-5d6e7f8a9b0c";
+
+fn get_with_inquiry(values: &[&str]) -> Request<Body> {
+    let mut b = Request::get("/items/1");
+    for v in values {
+        b = b.header("x-shiki-inquiry-id", *v);
+    }
+    b.body(Body::empty()).unwrap()
+}
+
+/// span 属性 `shiki.inquiry_id` と、完了ログ（span event `request`）の `inquiry_id`。
+fn inquiry_fields(span: &SpanData) -> (Option<String>, Option<String>) {
+    let ev = span
+        .events
+        .iter()
+        .find(|e| e.name == "request")
+        .expect("observe の完了ログが span event に出ること");
+    let ev_val = ev
+        .attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == "inquiry_id")
+        .map(|kv| kv.value.as_str().into_owned());
+    let span_val = attr(span, "shiki.inquiry_id").map(|v| v.as_str().into_owned());
+    (span_val, ev_val)
+}
+
+#[tokio::test]
+async fn valid_inquiry_id_reaches_span_and_completion_log() {
+    let out = call(get_with_inquiry(&[INQUIRY_ID])).await;
+    assert_eq!(out.status, StatusCode::OK);
+    let span = request_span(&out.spans);
+    let (span_val, ev_val) = inquiry_fields(span);
+    assert_eq!(span_val.as_deref(), Some(INQUIRY_ID));
+    assert_eq!(ev_val.as_deref(), Some(INQUIRY_ID));
+    // 監査ログへ渡る trace_id は api 発行のまま（番号は使わない）。
+    assert_eq!(out.audit_trace_id, span.span_context.trace_id().to_string());
+    assert!(!out.audit_trace_id.contains(&INQUIRY_ID.replace('-', "")));
+}
+
+#[tokio::test]
+async fn invalid_inquiry_ids_are_dropped() {
+    let too_long = format!("{INQUIRY_ID}0");
+    let injected = format!("{INQUIRY_ID} status=500");
+    let cases: &[&[&str]] = &[
+        // 大文字
+        &["3F2B8C1E-9D4A-4E7B-A1C2-5D6E7F8A9B0C"],
+        // 版が 4 でない（v1）
+        &["3f2b8c1e-9d4a-1e7b-a1c2-5d6e7f8a9b0c"],
+        // variant が 8/9/a/b でない
+        &["3f2b8c1e-9d4a-4e7b-c1c2-5d6e7f8a9b0c"],
+        // ハイフン無し・位置違い・16 進以外
+        &["3f2b8c1e9d4a4e7ba1c25d6e7f8a9b0c"],
+        &["3f2b8c1e9-d4a-4e7b-a1c2-5d6e7f8a9b0c"],
+        &["3f2b8c1e-9d4a-4e7b-a1c2-5d6e7f8a9b0g"],
+        // 長すぎる・後ろに任意文字列
+        &[too_long.as_str()],
+        &[injected.as_str()],
+        // 空
+        &[""],
+        // 複数値（どちらも正しい形式でも採用しない）
+        &[INQUIRY_ID, "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"],
+    ];
+    for values in cases {
+        let out = call(get_with_inquiry(values)).await;
+        assert_eq!(out.status, StatusCode::OK);
+        let span = request_span(&out.spans);
+        assert_eq!(inquiry_fields(span), (None, None), "採用された: {values:?}");
+        assert_eq!(out.audit_trace_id, span.span_context.trace_id().to_string());
+    }
+}
+
+#[tokio::test]
+async fn inquiry_id_does_not_change_trusted_trace_continuation() {
+    // 信頼済み経路でも、番号は trace_id の継続に影響しない（traceparent に従う）。
+    let mut req = get_with_inquiry(&[INQUIRY_ID]);
+    req.headers_mut()
+        .insert("traceparent", traceparent("01").parse().unwrap());
+    let out = call_trusted(req).await;
+    assert_eq!(out.audit_trace_id, REMOTE_TRACE_ID);
+    let (span_val, _) = inquiry_fields(request_span(&out.spans));
+    assert_eq!(span_val.as_deref(), Some(INQUIRY_ID));
+}
+
 #[test]
 fn span_name_follows_semconv() {
     assert_eq!(span_name("POST", Some("/files/{id}")), "POST /files/{id}");
