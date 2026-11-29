@@ -220,20 +220,32 @@ async fn reread_of_nothing_reads_nothing() {
     assert_eq!(out.dropped, 0);
 }
 
-/// 上限を超えた分は読まずに、使えなかった件数へ数える。
+/// 件数で打ち切らない: 200 件を超える控えでも、読めるチャンクは全部、要求の順で返る。
 #[tokio::test]
-async fn reread_caps_the_number_of_chunks() {
+async fn reread_does_not_cap_readable_chunks() {
     let Some(pool) = pool().await else { return };
     let ctx = test_ctx(&format!("t-{}", Uuid::new_v4().simple()), "alice");
+    let tag = ctx
+        .ns()
+        .folder(&Uuid::new_v4().to_string())
+        .as_str()
+        .to_string();
+    let file = make_file(&pool, &ctx, "大きな規程.pdf").await;
+    let mut ids = Vec::new();
+    for i in 0..230 {
+        ids.push(chunk(&pool, &ctx, file, &tag, &format!("節 {i}")).await);
+    }
+    ids.reverse();
+    let gone = Uuid::new_v4();
+    let mut wanted = ids.clone();
+    wanted.push(gone);
     let tmp = tempfile::tempdir().unwrap();
-    let search = service(&pool, &tmp, "folder:none", HashSet::new());
-    let ids: Vec<Uuid> = (0..rag::MAX_REREAD_CHUNKS + 3)
-        .map(|_| Uuid::new_v4())
-        .collect();
+    let search = service(&pool, &tmp, &tag, HashSet::new());
     let out = search
-        .reread_chunks(&ctx, &ids, AuditTrail::default())
+        .reread_chunks(&ctx, &wanted, AuditTrail::default())
         .await
         .unwrap();
-    assert!(out.results.is_empty());
-    assert_eq!(out.dropped, rag::MAX_REREAD_CHUNKS + 3);
+    let got: Vec<Uuid> = out.results.iter().map(|r| r.chunk_id).collect();
+    assert_eq!(got, ids, "230 件とも読め、要求の順を保つ");
+    assert_eq!(out.dropped, 1, "消えた 1 件だけ");
 }

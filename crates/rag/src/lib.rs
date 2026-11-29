@@ -63,7 +63,7 @@ pub use record_source::{
 pub use rerank::{HttpReranker, Reranker};
 pub use search::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, Reread, SearchOutput, SearchService,
-    DEFAULT_READ_CHARS, MAX_READ_CHARS, MAX_REREAD_CHUNKS,
+    DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
 pub use search_log::{SearchCaller, SearchLog, SearchLogEntry, SearchLogRow, ZeroReason};
 pub use search_types::{

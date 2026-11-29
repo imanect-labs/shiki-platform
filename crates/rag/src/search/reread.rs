@@ -23,16 +23,13 @@ use crate::search::SearchService;
 use crate::search_types::SearchResult;
 use crate::vector_store::ScoredChunk;
 
-/// 1 回に読み直せるチャンク数の上限（控えは 1 回答ぶん。これを超える要求は先頭だけ読む）。
-pub const MAX_REREAD_CHUNKS: usize = 200;
-
 /// 読み直しの結果。
 #[derive(Debug, Clone)]
 pub struct Reread {
     /// 読めたチャンク（**要求の順**・同じ ID の重複は最初の 1 件だけ）。`relevance` は控えに
     /// 無いので中立（[`crate::Relevance::Medium`]）で埋める。
     pub results: Vec<SearchResult>,
-    /// 使えなかったチャンクの数（権限が外れた・削除・再索引で消えた・上限超過で読まなかった）。
+    /// 使えなかったチャンクの数（権限が外れた・削除・再索引で消えた）。
     pub dropped: usize,
 }
 
@@ -51,12 +48,12 @@ impl SearchService {
             .copied()
             .filter(|id| seen.insert(*id))
             .collect();
-        let over = wanted.len().saturating_sub(MAX_REREAD_CHUNKS);
-        let wanted = &wanted[..wanted.len().min(MAX_REREAD_CHUNKS)];
+        // 件数で打ち切らない（控えはサーバが記録した 1 回答ぶんの文脈で、件数は文脈長で有界）。
+        // 読める分まで落とすと当時の文脈を再現できない。OpenFGA の判定は post-filter が束ねて引く。
         if wanted.is_empty() {
             return Ok(Reread {
                 results: Vec::new(),
-                dropped: over,
+                dropped: 0,
             });
         }
 
@@ -71,7 +68,7 @@ impl SearchService {
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
-        .bind(wanted)
+        .bind(&wanted)
         .bind(tags)
         .fetch_all(&self.pool)
         .await?;
@@ -99,7 +96,7 @@ impl SearchService {
         for r in &mut results {
             r.relevance = crate::search_types::Relevance::Medium;
         }
-        let dropped = over + (wanted.len() - results.len());
+        let dropped = wanted.len() - results.len();
 
         self.audit_reread(ctx, &results, dropped, trail).await?;
         Ok(Reread { results, dropped })
