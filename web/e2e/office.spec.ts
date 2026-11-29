@@ -39,7 +39,8 @@ test("新規ドキュメント→Collabora エディタが起動し文書が編�
   // 委譲が無いと navigator.clipboard.write が拒否され、Ctrl+C でも右クリックのコピーでも
   // 「ショートカットを使って」の警告になる（iframe は src なしで form POST するため、allow の
   // 既定の許可先では Collabora に届かない）。
-  const editorFrame = await page.getByTestId("office-frame").contentFrame();
+  const editorFrame = await (await page.getByTestId("office-frame").elementHandle())?.contentFrame();
+  expect(editorFrame).toBeTruthy();
   const policy = await editorFrame!.evaluate(() => {
     const fp = (document as Document & {
       featurePolicy?: { allowsFeature(feature: string): boolean };
