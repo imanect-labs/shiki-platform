@@ -33,20 +33,29 @@ create table answer_retrieval_signal (
     check (jsonb_array_length(searches) = search_count),
     check (suspected_miss = (cardinality(reasons) > 0)),
     -- searches の要素は {hits, top_relevance, reason} だけ。値は数と固定の語彙に限る（自由文を入れさせない）。
-    -- reason の語彙は rag_search_log.zero_reason（0125）と同じ。
+    -- jsonpath の lax モードは配列を自動で展開するので（["low", "自由文"] が語彙の照合を 1 要素で
+    -- 通ってしまう）、語彙を照合する前に型を固定する。reason の語彙は rag_search_log.zero_reason（0125）と同じ。
+    check (not jsonb_path_exists(searches, '$[*] ? (@.type() != "object")')),
     check (not jsonb_path_exists(searches,
         '$[*].keyvalue() ? (!(@.key == "hits" || @.key == "top_relevance" || @.key == "reason"))')),
     check (not jsonb_path_exists(searches, '$[*] ? (!(@.hits.type() == "number"))')),
     check (not jsonb_path_exists(searches,
-        '$[*] ? (@.top_relevance != null && !(@.top_relevance like_regex "^(high|medium|low)$"))')),
+        '$[*] ? (!(@.top_relevance.type() == "null" || @.top_relevance.type() == "string"))')),
     check (not jsonb_path_exists(searches,
-        '$[*] ? (@.reason != null && !(@.reason like_regex "^(narrow_empty|no_readable|no_candidates|authz_denied_all|hydrate_dropped_all|out_of_scope|below_min_score_all|unknown)$"))'))
+        '$[*] ? (@.top_relevance.type() == "string" && !(@.top_relevance like_regex "^(high|medium|low)$"))')),
+    check (not jsonb_path_exists(searches,
+        '$[*] ? (!(@.reason.type() == "null" || @.reason.type() == "string"))')),
+    check (not jsonb_path_exists(searches,
+        '$[*] ? (@.reason.type() == "string" && !(@.reason like_regex "^(narrow_empty|no_readable|no_candidates|authz_denied_all|hydrate_dropped_all|out_of_scope|below_min_score_all|unknown)$"))'))
 );
 
 -- 「疑いのある回答」の一覧（新しい順）。
 create index answer_retrieval_signal_suspected
     on answer_retrieval_signal (tenant_id, org, created_at desc)
     where suspected_miss;
+-- スレッドの削除（thread への ON DELETE CASCADE）で全表を走査しないための索引。
+create index answer_retrieval_signal_thread
+    on answer_retrieval_signal (thread_id);
 -- trace_id からの突き合わせ。
 create index answer_retrieval_signal_trace
     on answer_retrieval_signal (tenant_id, org, trace_id)

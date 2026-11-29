@@ -509,6 +509,13 @@ async fn free_text_never_reaches_the_searches_column() {
         serde_json::json!([{"hits": 0, "top_relevance": null, "reason": null, "query": SECRET}]),
         serde_json::json!([{"hits": SECRET, "top_relevance": null, "reason": null}]),
         serde_json::json!([{"hits": 1, "top_relevance": SECRET, "reason": null}]),
+        // 語彙の値と自由文を配列に混ぜる（jsonpath の lax モードの配列展開で通さない）。
+        serde_json::json!([{"hits": 0, "top_relevance": null, "reason": ["no_candidates", SECRET]}]),
+        serde_json::json!([{"hits": 1, "top_relevance": ["low", SECRET], "reason": null}]),
+        serde_json::json!([{"hits": [0, SECRET], "top_relevance": null, "reason": null}]),
+        // 要素が配列（入れ子）でも通さない。
+        serde_json::json!([[{"hits": 0, "top_relevance": null, "reason": SECRET}]]),
+        serde_json::json!([{"hits": 0, "top_relevance": null, "reason": {"q": SECRET}}]),
     ] {
         let err = sqlx::query(
             "INSERT INTO answer_retrieval_signal \
