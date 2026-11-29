@@ -32,7 +32,7 @@ import { searchDirectory, searchRoles } from "@/lib/storage";
 import { seasonAccentStyle } from "@/lib/season";
 import { cn } from "@/lib/utils";
 
-import { GROUP_SEASON, ROLE_LABEL, ROLE_SEASON, RoleTag } from "./role-color";
+import { GROUP_SEASON, ReachTag, ROLE_LABEL, ROLE_SEASON, RoleTag } from "./role-color";
 
 export type PrincipalKind = "user" | "role";
 export type PeopleRole = "viewer" | "editor";
@@ -319,7 +319,11 @@ export function SharePeoplePanel({
           <p className="truncate text-[13.5px] font-medium">{c.primary}</p>
           {/* 同名の相手を見分けられるよう、共有中でもメール等は消さずに状態を横に添える。 */}
           <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-            <span className="min-w-0 truncate">{c.secondary}</span>
+            {c.kind === "role" ? (
+              <ReachTag kind="role" />
+            ) : (
+              <span className="min-w-0 truncate">{c.secondary}</span>
+            )}
             {existing ? (
               <span className="shrink-0">
                 <RoleTag role={existing.role}>{ROLE_LABEL[existing.role]}で共有中</RoleTag>
@@ -457,21 +461,24 @@ export function SharePeoplePanel({
                   // 名前を引けないメンバーが複数いても行（と操作ボタンの読み上げ）を区別できるよう、短縮 ID を添える。
                   const shortId = !name && s.target.type !== "role" ? s.target.id.slice(0, 8) : null;
                   const a11yName = shortId ? `${fallback}（ID ${shortId}）` : (name ?? fallback);
-                  const secondary =
-                    s.target.type === "role"
-                      ? "部署・ロール"
-                      : (s.email ?? (shortId ? `メンバー · ID ${shortId}…` : "メンバー"));
+                  const secondary = s.email ?? (shortId ? `メンバー · ID ${shortId}…` : "メンバー");
                   return (
                     <li key={k} data-testid="share-entry" className={cn(ROW, "pr-1.5")}>
                       <PrincipalAvatar kind={s.target.type} name={name} />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[13.5px] font-medium">{name ?? fallback}</p>
-                        <p
-                          className="truncate text-xs text-muted-foreground"
-                          title={shortId ? s.target.id : undefined}
-                        >
-                          {secondary}
-                        </p>
+                        {s.target.type === "role" ? (
+                          <p className="mt-0.5 flex">
+                            <ReachTag kind="role" />
+                          </p>
+                        ) : (
+                          <p
+                            className="truncate text-xs text-muted-foreground"
+                            title={shortId ? s.target.id : undefined}
+                          >
+                            {secondary}
+                          </p>
+                        )}
                       </div>
                       <RoleSelect
                         value={s.role}

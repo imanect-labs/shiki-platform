@@ -6,7 +6,7 @@ import { Loader2, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "@/components/drive/dialogs";
 import { SoonBadge } from "@/components/settings/settings-ui";
 
-import { RoleTag } from "./role-color";
+import { ReachTag, RoleTag } from "./role-color";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -384,6 +384,7 @@ export function ShareLinksPanel({
                       <div className="min-w-0 flex-1 basis-40">
                         <p className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium">
                           <span className="truncate">{AUDIENCE_LABEL[link.audience]}</span>
+                          {link.audience !== "restricted" ? <ReachTag kind="organization" /> : null}
                           {/* 既存の権限者のみのリンクは新しい権限を付けないので、権限の札は出さない。 */}
                           {link.audience !== "restricted" ? (
                             <RoleTag role={link.role === "editor" ? "editor" : "viewer"}>
@@ -588,6 +589,7 @@ export function ShareLinksPanel({
                           )}
                         >
                           {a.label}
+                          {a.value === "organization" ? <ReachTag kind="organization" /> : null}
                           {a.disabled ? <SoonBadge /> : null}
                         </span>
                         <span className="mt-0.5 block text-xs text-muted-foreground">{a.desc}</span>
