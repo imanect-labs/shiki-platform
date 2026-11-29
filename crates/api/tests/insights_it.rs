@@ -862,15 +862,14 @@ async fn missed_documents_hide_files_the_admin_cannot_open() {
     let deleted = file(&pool, &tenant, "acme", "古い規程.pdf", true).await;
 
     // 👎「見つからなかった」と期待した文書（段階は保存値をそのまま入れる）。
-    let mut seeded = 0;
-    for (user, file_id, stage) in [
-        ("u0", visible, "indexing"),
-        ("u1", visible, "below_min_score"),
-        ("u2", visible, "indexing"),
-        ("u0", secret, "not_retrieved"),
-        ("u1", deleted, "not_indexed"),
-    ] {
-        let c = ctx(&tenant, user);
+    async fn seed_one(
+        chat: &ChatStore,
+        tenant: &str,
+        user: &str,
+        file_id: uuid::Uuid,
+        stage: &str,
+    ) {
+        let c = ctx(tenant, user);
         let t = chat
             .create_thread(&c, "会話", false, None, None)
             .await
@@ -914,6 +913,16 @@ async fn missed_documents_hide_files_the_admin_cannot_open() {
         )
         .await
         .unwrap();
+    }
+    let mut seeded = 0;
+    for (user, file_id, stage) in [
+        ("u0", visible, "indexing"),
+        ("u1", visible, "below_min_score"),
+        ("u2", visible, "indexing"),
+        ("u0", secret, "not_retrieved"),
+        ("u1", deleted, "not_indexed"),
+    ] {
+        seed_one(&chat, &tenant, user, file_id, stage).await;
         seeded += 1;
     }
     // 別テナントの行は数えない。
@@ -996,13 +1005,30 @@ async fn missed_documents_hide_files_the_admin_cannot_open() {
         ],
         "回数の多い順"
     );
+    assert!(
+        got.hidden.is_empty(),
+        "伏せた分が 5 件未満なら内訳も出さない（個別の診断を推測させない）: {got:?}"
+    );
+    let text = format!("{got:?}");
+    assert!(!text.contains("人事評価") && !text.contains(&secret.to_string()));
+
+    // 伏せた分が 5 件以上になれば、名前を伏せたまま段階の内訳だけ出す。
+    for user in ["u2", "u3", "u4"] {
+        seed_one(&chat, &tenant, user, secret, "not_retrieved").await;
+        seeded += 1;
+    }
+    let got = InsightsService::new(pool.clone())
+        .missed_documents(&storage, &admin, &range(None))
+        .await
+        .unwrap();
+    assert_eq!(got.total, seeded);
     let hidden: Vec<(rag::MissStage, i64)> =
         got.hidden.iter().map(|s| (s.stage, s.count)).collect();
     assert_eq!(
         hidden,
         [
-            (rag::MissStage::NotIndexed, 1),
-            (rag::MissStage::NotRetrieved, 1)
+            (rag::MissStage::NotRetrieved, 4),
+            (rag::MissStage::NotIndexed, 1)
         ],
         "開けない文書・削除済みは名前を伏せて段階だけ"
     );

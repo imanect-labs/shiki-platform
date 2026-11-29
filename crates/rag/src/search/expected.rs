@@ -159,12 +159,14 @@ impl SearchService {
         files: &[Uuid],
         trace_id: Option<&str>,
     ) -> Result<DiagnoseOutcome, RagError> {
-        let mut uniq: Vec<Uuid> = Vec::with_capacity(files.len());
-        for f in files {
-            if !uniq.contains(f) {
-                uniq.push(*f);
-            }
+        // 重複を除く前に件数で弾く（呼び出し側が大量の ID を渡しても重複除去に時間を使わない）。
+        if files.len() > MAX_DIAGNOSE_FILES * 2 {
+            return Err(RagError::Config(format!(
+                "診断する文書は 1〜{MAX_DIAGNOSE_FILES} 件です"
+            )));
         }
+        let mut seen = std::collections::HashSet::with_capacity(files.len());
+        let uniq: Vec<Uuid> = files.iter().copied().filter(|f| seen.insert(*f)).collect();
         if uniq.is_empty() || uniq.len() > MAX_DIAGNOSE_FILES {
             return Err(RagError::Config(format!(
                 "診断する文書は 1〜{MAX_DIAGNOSE_FILES} 件です"

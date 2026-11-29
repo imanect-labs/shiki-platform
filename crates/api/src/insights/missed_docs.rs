@@ -19,7 +19,7 @@ use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::Range;
+use super::{Range, MIN_GROUP_SIZE};
 
 /// 一覧に出す文書の上限（回数の多い順）。
 pub const MAX_MISSED_DOCS: usize = 50;
@@ -50,6 +50,7 @@ pub struct MissedDoc {
 pub struct MissedDocs {
     pub items: Vec<MissedDoc>,
     /// 管理者が読めない（または削除済みの）文書の分。名前は出さず、段階の内訳だけ。
+    /// 合計が 5 件未満なら空（期間を絞って個別の診断を推測されないように）。
     pub hidden: Vec<StageCount>,
     /// 期間内の全件（伏せた分を含む）。
     pub total: i64,
@@ -114,9 +115,17 @@ pub async fn missed_documents(
         }
     }
     items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    // 伏せた分の内訳は、合計が少人数の区分を伏せる閾値（PIT-17）未満なら出さない（期間を絞って
+    // 1 件ずつの診断を推測されないように）。件数は全体の `total` にだけ含める。
+    let hidden_total: i64 = hidden.values().sum();
+    let hidden = if hidden_total < MIN_GROUP_SIZE {
+        Vec::new()
+    } else {
+        stage_counts(&hidden)
+    };
     Ok(MissedDocs {
         items,
-        hidden: stage_counts(&hidden),
+        hidden,
         total,
     })
 }

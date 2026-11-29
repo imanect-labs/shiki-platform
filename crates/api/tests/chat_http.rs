@@ -2132,6 +2132,18 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     assert_eq!(st, StatusCode::NO_CONTENT);
 
     // 件数の範囲外は 400。
+    // 大量の ID は重複を除く前に 400（重複除去に時間を使わない）。
+    let many: Vec<uuid::Uuid> = (0..10_000).map(|_| mine).collect();
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": many}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let six: Vec<uuid::Uuid> = (0..6).map(|_| uuid::Uuid::new_v4()).collect();
     let (st, _) = send_json(
         &app,

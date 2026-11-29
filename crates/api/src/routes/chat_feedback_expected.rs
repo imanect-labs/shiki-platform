@@ -59,12 +59,20 @@ pub async fn diagnose_expected_docs(
     Path((id, message_id)): Path<(Uuid, Uuid)>,
     Json(req): Json<ExpectedDocsRequest>,
 ) -> Result<Json<ExpectedDocsResponse>, ApiError> {
-    let mut files: Vec<Uuid> = Vec::with_capacity(req.file_ids.len());
-    for f in req.file_ids {
-        if !files.contains(&f) {
-            files.push(f);
-        }
+    // 重複を除く前に件数で弾く（大量の ID を送られても重複除去に時間を使わない）。重複は数件の
+    // 押し間違い程度なので、上限の 2 倍までは受けて除く。
+    if req.file_ids.len() > rag::MAX_DIAGNOSE_FILES * 2 {
+        return Err(ApiError::invalid_input(&format!(
+            "文書は 1〜{} 件選んでください",
+            rag::MAX_DIAGNOSE_FILES
+        )));
     }
+    let mut seen = std::collections::HashSet::with_capacity(req.file_ids.len());
+    let files: Vec<Uuid> = req
+        .file_ids
+        .into_iter()
+        .filter(|f| seen.insert(*f))
+        .collect();
     if files.is_empty() || files.len() > rag::MAX_DIAGNOSE_FILES {
         return Err(ApiError::invalid_input(&format!(
             "文書は 1〜{} 件選んでください",
