@@ -61,7 +61,8 @@ fn build_tools(
             Some(tool) if !allowed(tool) => skipped.push(name.clone()),
             Some(ToolName::DocSearch) => {
                 if let Some(s) = search {
-                    let tool = DocSearchTool::with_scope(Arc::clone(s), None);
+                    let tool = DocSearchTool::with_scope(Arc::clone(s), None)
+                        .with_source(rag::SearchSource::App);
                     tools.push(Arc::new(if doc_read_wired {
                         tool.with_doc_read()
                     } else {

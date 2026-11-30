@@ -68,6 +68,29 @@ pub enum RagError {
 }
 
 impl RagError {
+    /// エラーの種別（メトリクス・span の属性に使う固定文字列。`Display` の文言は載せない）。
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            RagError::Parse { .. } => "parse",
+            RagError::Http(_) => "http",
+            RagError::EmbeddingVersionMismatch { .. } => "embedding_version_mismatch",
+            RagError::Worker(_) => "worker",
+            RagError::Vector(_) => "vector",
+            RagError::Fulltext(_) => "fulltext",
+            RagError::Authz(_) => "authz",
+            RagError::Db(_) => "db",
+            RagError::Jobq(_) => "jobq",
+            RagError::Storage(_) => "storage",
+            RagError::Serde(_) => "serde",
+            RagError::Config(_) => "config",
+            RagError::ChunkIdConflict { .. } => "chunk_id_conflict",
+            RagError::Source(_) => "source",
+            RagError::InvalidTenant(_) => "invalid_tenant",
+            RagError::NotFound => "not_found",
+        }
+    }
+
     /// リトライで回復しうる一時エラーか（consumer のバックオフ/DLQ 判断に使う）。
     ///
     /// パース失敗・版不一致・設定エラーは再試行しても直らない恒久エラー。
