@@ -18,6 +18,7 @@ pub mod audit_trail;
 pub mod authz_filter;
 pub mod chunker;
 pub mod config;
+pub mod diagnose_types;
 pub mod embedding;
 pub mod error;
 pub mod fulltext;
@@ -26,12 +27,17 @@ pub mod fusion;
 pub mod parser;
 pub mod parser_http;
 pub mod pipeline;
+pub mod quality;
 pub mod query_key;
 pub mod record_source;
 pub mod rerank;
 pub mod search;
+pub mod search_log;
+pub mod search_log_marks;
+pub mod search_outcome;
 pub mod search_types;
 pub mod store;
+mod telemetry;
 pub mod types;
 pub mod vector_qdrant;
 pub mod vector_store;
@@ -40,6 +46,10 @@ pub use admin::RagAdmin;
 pub use anchor::{Anchor, BoxOrigin, PageBox, TextQuote};
 pub use audit_trail::AuditTrail;
 pub use config::RagConfig;
+pub use diagnose_types::{
+    DiagnoseStage, FusionDiagnosis, IndexDiagnosis, ReadableDiagnosis, RerankDiagnosis,
+    RetrievalDiagnosis, SearchDiagnosis,
+};
 pub use embedding::{EmbedInput, EmbedResponse, EmbeddingProvider, HttpEmbeddingProvider};
 pub use error::RagError;
 pub use fulltext::{FulltextDoc, FulltextIndex};
@@ -58,6 +68,10 @@ pub use search::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, SearchOutput, SearchService,
     DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
+pub use search_log::{SearchCaller, SearchLog, SearchLogEntry, SearchLogRow, ZeroReason};
+pub use search_log_marks::AnswerMarks;
+// 理由の列挙は `search_log::ZeroReason`（記録の列）と名前が重なるので、モジュール経由で使う。
+pub use search_outcome::{Outcome, SearchOutcome};
 pub use search_types::{
     DocBlock, DocBlocksPage, RecordSearchResult, Relevance, SearchDebug, SearchHit, SearchMode,
     SearchRequest, SearchResponse, SearchResult, SearchScope, StageTimings,

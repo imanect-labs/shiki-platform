@@ -14,6 +14,11 @@ pub struct AuditTrail<'a> {
     pub thread_id: Option<Uuid>,
     /// 生成中の回答（assistant のメッセージ）。
     pub message_id: Option<Uuid>,
+    /// 検索の呼び出し元（検索の記録 `rag_search_log` に残す）。監査の metadata には載せない。
+    pub caller: crate::search_log::SearchCaller,
+    /// 検索を始めた時刻（検索の記録の `started_at`・同じ回答の検索の回を開始順で数える）。
+    /// 監査の metadata には載せない。
+    pub started: Option<std::time::SystemTime>,
 }
 
 impl<'a> AuditTrail<'a> {
@@ -24,7 +29,22 @@ impl<'a> AuditTrail<'a> {
             trace_id,
             thread_id: Some(thread_id),
             message_id: Some(message_id),
+            ..AuditTrail::default()
         }
+    }
+
+    /// 検索の呼び出し元を付ける。
+    #[must_use]
+    pub fn with_caller(mut self, caller: crate::search_log::SearchCaller) -> Self {
+        self.caller = caller;
+        self
+    }
+
+    /// 検索の開始時刻を付ける（既に付いていれば変えない）。
+    #[must_use]
+    pub fn started_now(mut self) -> Self {
+        self.started.get_or_insert_with(std::time::SystemTime::now);
+        self
     }
 
     /// 監査の metadata に会話と回答を書き足す（無ければ何もしない）。
@@ -64,5 +84,7 @@ mod tests {
         assert_eq!(m["thread_id"], serde_json::json!(th));
         assert_eq!(m["message_id"], serde_json::json!(msg));
         assert_eq!(trail.trace_id, Some("t"));
+        let trail = trail.with_caller(crate::search_log::SearchCaller::Api);
+        assert_eq!(trail.caller, crate::search_log::SearchCaller::Api);
     }
 }

@@ -9,7 +9,7 @@
 
 ## 1. 設計原則
 
-1. **モジュラモノリス＋特権分離**: コアは単一バイナリ。特権が要るサンドボックスだけ別プロセス。
+1. **モジュラモノリス＋特権分離**: コアは単一バイナリ。権限・配置・障害境界が異なる処理は別プロセスに隔離する（サンドボックス、script-runtime、設計中のConnect/Ops等）。
 2. **差し替え点はトレイトに集約**: クラウド/オンプレ差は4〜5本のトレイト実装で吸収、アプリ本体は不変。
 3. **単一チョークポイント**: ストレージ・認可・LLM呼出は各々1経路に集約し、権限/監査/イベントをそこで担保。
 4. **枯れた基盤に乗る／コアを自作**: 隔離・認可・認証・パースは既製、サンドボックス制御/RAG/agent/gatewayは自作。
@@ -994,6 +994,36 @@ FR-8。スライドは Collabora に委任せず**自前の第一級ドキュメ
 
 - OTel計装（axum/tonic/agent-core）→ Tempo/Loki/Prometheus（クラウドはエクスポータ差し替え）。
 - Langfuse で LLM 可視化。**監査ログ（権限・引用chunk）と Langfuse を trace_id で突合**（早期に種を蒔く）。
+- **トレースの span 属性は allowlist**（human 判断 2026-11-27）。Tempo はテナント横断の 1 か所に集まり、
+  オンプレでは顧客の collector 経由で外へ出る構成もありうるため、**載せてよいと列挙したものだけ**を載せ、
+  一覧に無いものは載せない（新しい属性は先にこの一覧へ足す）。**span の中で出すログ（span event として
+  Tempo に出る）のフィールドも同じ一覧に従う**（新しく書くログに本文・秘密・自由文を載せない）。
+  - 載せてよい: ID（`tenant_id`・principal の不透明 ID・org・リソース ID〔ファイル・フォルダ・テーブル・
+    チャット・スレッド・ミニアプリ・ワークフロー run 等〕・trace_id・外部プロバイダのリクエスト ID）／
+    名前（システムが定義する識別子に限る: モデル名・プロバイダ名・組込みツール名・ノード種別・ルートの
+    テンプレート `/files/{id}`。ミニアプリ等が宣言したツールはその ID を載せ、利用者が付けた名前は載せない）／
+    列挙値（認可の許可/拒否・relation 名・処理結果の種別・HTTP ステータス・キャッシュ命中）／
+    数値（件数〔ヒット数・pre/post-filter で落ちた件数・行数〕・バイト数・トークン数・所要時間・再試行回数）。
+  - 載せない（一覧に無いので不可の例）: プロンプト・応答の本文、文書の中身・抜粋、検索クエリの文字列、
+    SQL・フィルタ式・バインド値、シークレット・トークン、メールアドレス・氏名・表示名、ファイル名・
+    テーブル名などユーザーが付けた名前、URL のクエリ文字列。
+  - **エラー**: span 属性にはエラーの種別（列挙値・エラーコード・HTTP ステータス）だけを載せ、`Display`
+    の文言は載せない。`tracing` のログは span event として Tempo にも出るため、既存ログの `error = %e` 等で
+    ユーザー入力が混ざる経路は別途棚卸しして塞ぐ。
+  - **`traceparent` は外部へ送らない**: 内部コンポーネント（同じ配備内の ingestion-worker 等）への HTTP/gRPC
+    にだけ注入し、外部 LLM プロバイダ・公開 Web 取得には注入も転送もしない。プロバイダとの突合は応答の
+    リクエスト ID を span 属性に載せて行う（外部から来た値なので、英数字と `-` `_` `.` だけで 128 文字以内の
+    ときだけ載せ、合わなければ載せない）。
+  - **本文は Langfuse だけ**: 本文を見たいときは同じ trace_id で Langfuse を引く。Tempo には ID・名前・
+    列挙値・数値だけを置く。Langfuse は配備内に置き、閲覧は運用者に限るのを基本とする
+    （[connect-ops-foundation.md](./connect-ops-foundation.md) §4 と同じ扱い）。
+- **トレースの URL 情報と trace_id の出どころ**（#1380・human 判断 2026-11-28）:
+  - Tempo（span 名・属性・イベント）に出す HTTP の URL 情報は**ルートテンプレート（`http.route`、例 `/files/{id}`）だけ**。
+    生パス（ファイル ID 等）とクエリ（WOPI の `access_token` 等）は載せない。旧 `path` 属性は廃止。
+  - **ブラウザが持ち込んだトレース ID は監査ログの突合に使わない。** 公開入口（BFF）は外部の `traceparent` /
+    `tracestate` を捨て、Shiki が発行した ID を信頼済みの内部経路で引き継ぐ。api は既定で受信コンテキストを信頼せず
+    （`telemetry.trust_incoming_trace_context=false`）、入口側の対応が揃うまで継続を有効にしない。
+  - 生 URL なしでの調査手順と、いまできる範囲は [guides/tracing.md](./guides/tracing.md)。
 - **監査ログの保持期間**（#831・human 判断 2026-10-22）: 既定 365 日、運用者がテナントごとに 90〜3650 日で設定
   （`tenant.audit_retention_days`・`PUT /admin/tenants/{id}/audit-retention`／`shiki-admin audit-retention`）。
   期限を過ぎた行は日次で削除し、外部へは退避しない。ハッシュチェーン（#828）は**先頭から連続して**消し、消した
@@ -1460,6 +1490,20 @@ post-filter で落ちること）。
 
 **外部ユーザーは参加できない。** principal はテナント内に限り、Phase 13 の匿名 `PrincipalKind` を
 messaging の経路へ流さない。
+
+### 4.15 Shiki Connect / Shiki Ops（設計先行）
+
+FR-19/20の将来設計。**この節の追加は実装・配備・PoCコードのマージを意味しない。**
+
+- **Connect**: 業務データ/システム接続。初期はRust file daemonとShiki側Gateway。原本I/OはStorageService、認可はOpenFGA、RAGはpre/postの二段認可を経由する。
+- **Ops**: オンプレの任意の運用・セキュリティ管理。外部LLM/Web proxy、選択的監視送信、署名更新/rollback、弊社fleet管理。SaaS運営コンソールやConnectの業務主体とは権限を分ける。
+- **共有範囲**: outbound TLS、認証部品、再接続/有界配送のライブラリ。プロセス・資格情報・audience・台帳・キュー・特権を共有しない。
+- **外部送信/停止**: 顧客側の最終許可を必須とし、Ops障害をコアreadinessの条件にしない。エアギャップでは外部poll/exportを含め停止する。
+- **既存境界**: 弊社proxyはLlmProvider/SearchProviderのadapterとして追加し、§4.5の認可/会計/監査をオンプレ側に残す。Ops agentは業務本文や任意shellへ到達しない。
+
+詳細は[共通基盤](./connect-ops-foundation.md)、[Connect](./shiki-connect.md)、[Ops](./shiki-ops.md)。
+[PoC記録](./connect-poc-evidence.md)は条件付きの試験事実を示し、本番保証やOpsの実証とは区別する。
+実装順と既存Phase 8との対応は[COトラック](./roadmap/parallel-tracks.md#connect-ops-track)を参照。
 
 ## 5. リポジトリ構成（モノレポ・Rustワークスペース）
 
