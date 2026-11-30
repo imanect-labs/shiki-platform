@@ -56,6 +56,11 @@ FULL_TRIGGERS = (
 # 例 crates/chat/src/worker/yui_guide.md）。
 IGNORED_PREFIXES = ("docs/", ".claude/")
 
+# SQL のスコープ検査（tools/sql-scope-lint・#1418）。workspace の外にあり、ci.yml の sql-scope ジョブが
+# 変更の選択に依らず毎回回すので、ここが変わっても workspace のテストは選ばない。
+SQL_SCOPE_PREFIX = "tools/sql-scope-lint/"
+SQL_SCOPE_FILES = ("ci/sql-scope-lint.toml", "ci/sql-scope-baseline.json")
+
 # パッケージ名は nextest の式・cargo の引数・GITHUB_OUTPUT に流すので、想定外の文字は通さない。
 PACKAGE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -230,6 +235,8 @@ def select(members: dict[str, dict], files: list[str], full_run: bool = False,
             python = True
         elif f == ci_scenarios.TABLE:
             pass  # E2E の選び方だけが変わる（回すかどうかは他の変更で決まり、決まれば E2E を全部回す）
+        elif f.startswith(SQL_SCOPE_PREFIX) or f in SQL_SCOPE_FILES:
+            pass  # workspace 外の独立クレートとその設定。専用の sql-scope ジョブが毎回回す（#1418）
         else:
             full = True
             reasons.append(f"全量（選択規則に無いパス）: {f}")

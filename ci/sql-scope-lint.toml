@@ -1,0 +1,27 @@
+# sql-scope-lint（tools/sql-scope-lint・#1418）の shiki 向け設定。
+#
+# SQL のスコープ条件を pg_query の構文木で検査する。字句検査（scripts/check-tenant-sql.py）と違い、
+# `tenant_id = $1 OR …`・サブクエリだけにある条件・`tenant_id IS NOT NULL` は条件とみなさない。
+# 既存の指摘はベースラインに載せ、新しい指摘だけで落とす（直したら --update-baseline で消す）。
+#
+#   cargo run --manifest-path tools/sql-scope-lint/Cargo.toml --release -- --config ci/sql-scope-lint.toml
+#   （全指摘を見る: --all ／ ベースラインの更新: --update-baseline ／ 動的 SQL の位置: --list-dynamic）
+
+migrations = "migrations"
+sources = ["crates/*/src/*.rs"]
+baseline = "ci/sql-scope-baseline.json"
+
+# テナント（SaaS の隔離境界）。data_* は tenant_int で持つ。
+# 注記 `// tenant-sql: allow(<理由>)` は check-tenant-sql.py と共通。
+[[scope]]
+name = "tenant"
+columns = ["tenant_id", "tenant_int"]
+allow_marker = "tenant-sql"
+# RLS のテナント文脈（migration 0114）。引数なしで現在のテナントを返す。
+anchor_functions = ["shiki_rls_tenant"]
+
+# org（テナント内の隔離境界・PIT-45）。注記は `// org-sql: allow(<理由>)`。
+[[scope]]
+name = "org"
+columns = ["org"]
+allow_marker = "org-sql"

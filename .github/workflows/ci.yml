@@ -348,6 +348,40 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # SQL のスコープ条件（tenant・org）を pg_query の構文木で検査する（#1418・tools/sql-scope-lint）。
+  # 字句の tenant-sql gate が通す `tenant_id = $1 OR …`・サブクエリだけにある条件・org の書き忘れを拾う。
+  # 既存の指摘は ci/sql-scope-baseline.json に載せ、新しい指摘と、直したのにベースラインに残る指摘で落とす
+  # （直したら `--update-baseline`）。pg_query（libpg_query の C ビルド）をメイン workspace に混ぜないよう
+  # 独立クレートにしてあるので専用ジョブで回す。どのクレートの SQL の変更も対象なので変更の選択には依らず毎回回す。
+  sql-scope:
+    name: SQL scope lint (tenant・org の条件を構文木で検査)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.96.0"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: tools/sql-scope-lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-deny
+      - name: fmt / clippy / test (sql-scope-lint)
+        run: |
+          cargo fmt --manifest-path tools/sql-scope-lint/Cargo.toml --check
+          cargo clippy --manifest-path tools/sql-scope-lint/Cargo.toml --all-targets --all-features -- -D warnings
+          cargo test --manifest-path tools/sql-scope-lint/Cargo.toml
+      # workspace 外なのでメインの cargo-deny ジョブが見ない依存グラフ（pg_query・syn 等）をここで見る。
+      - name: cargo deny check (sql-scope-lint)
+        run: cargo deny --manifest-path tools/sql-scope-lint/Cargo.toml --all-features check
+      - name: sql-scope gate (新しい指摘・消えた指摘で落とす)
+        run: cargo run --manifest-path tools/sql-scope-lint/Cargo.toml --release -- --config ci/sql-scope-lint.toml
+
   # gVisor 既定ティア（#346）の gated IT。GHA ランナーで runsc（rootless・systrap・KVM 不要）を
   # 実際に回し、rootfs 同梱の numpy/pandas import・shell・メモリ watchdog を検証する。
   # ランナー環境（AppArmor の非特権 userns 制限等）に依存するため、安定を確認するまで
@@ -1220,7 +1254,7 @@ jobs:
   # 非ブロッキングの sandbox-gvisor と、main 専用の selection-gap は含めない。
   ci-ok:
     name: ci-ok
-    needs: [changes, rust, build-server, quality, cargo-deny, tabular-runner, python, coverage, data-strategies,
+    needs: [changes, rust, build-server, quality, cargo-deny, tabular-runner, sql-scope, python, coverage, data-strategies,
             gen-api, web, compose-smoke, web-e2e]
     if: always()
     runs-on: ubuntu-latest

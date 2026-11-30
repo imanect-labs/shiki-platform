@@ -1,0 +1,62 @@
+# SQL のスコープ条件（tenant・org 等）を pg_query の AST で検査するリンタ（#1418）。
+#
+# **メイン workspace から独立した**クレート（独自の [workspace]・Cargo.lock）。理由は 2 つ:
+#
+# - pg_query は libpg_query（C）をビルドする。メイン workspace の --all-features build/clippy/coverage に
+#   混ぜると全ジョブが重くなる（crates/tabular/runner の DuckDB と同じ扱い）。
+# - 後で OSS として切り出す前提で作っている。shiki のクレート・型・テーブル名には依存せず、
+#   検査対象（スコープ列・migration・ソース）はすべて設定ファイルで渡す（shiki 側は ci/sql-scope-lint.toml）。
+#
+# 実行: cargo run --manifest-path tools/sql-scope-lint/Cargo.toml --release -- --config ci/sql-scope-lint.toml
+[package]
+name = "sql-scope-lint"
+edition = "2021"
+rust-version = "1.96"
+license = "UNLICENSED"
+publish = false
+version = "0.1.0"
+
+[workspace]
+
+[[bin]]
+name = "sql-scope-lint"
+path = "src/main.rs"
+
+[dependencies]
+# PostgreSQL 本体のパーサ（libpg_query）。リンタと DB の解釈差がそのまま見逃しになるため、
+# 方言を近似する sqlparser-rs ではなくこちらを使う。
+pg_query = "6.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Rust ソースから sqlx に渡した SQL リテラルを取り出す。span-locations は行番号を得るため。
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+toml = "0.8"
+
+[lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+# メイン workspace の [workspace.lints.clippy] と同じ床。
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+large_enum_variant = "deny"
+too_many_arguments = "deny"
+cognitive_complexity = "warn"
+print_stdout = "deny"
+print_stderr = "deny"
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+doc_markdown = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+items_after_statements = "allow"

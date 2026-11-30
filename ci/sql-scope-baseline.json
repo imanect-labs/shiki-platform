@@ -1,0 +1,4114 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "dd399283df3c8e86"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob",
+      "fingerprint": "02cced596f1e5e3a"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob",
+      "fingerprint": "40780baa85da4249"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob",
+      "fingerprint": "c82877bef69db9ad"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob",
+      "fingerprint": "d67e2487a61839e3"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "directory_role",
+      "fingerprint": "078345413ba66e31"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "directory_user",
+      "fingerprint": "29beb376c6b2a53d"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "29beb376c6b2a53d"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "9a1bd5dab1802baa"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "29beb376c6b2a53d"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "dd399283df3c8e86"
+    },
+    {
+      "path": "crates/api/src/bin/shiki_admin/org_groups.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "38b2f77e0e431c29"
+    },
+    {
+      "path": "crates/api/src/bin/shiki_admin/org_groups.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "c41020b129e66e62"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "b41a90596a9b3a25"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread_insight",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "thread_insight",
+      "fingerprint": "c5d738b690b5769c"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/report/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "directory_role",
+      "fingerprint": "249f0615fd5f6ec0"
+    },
+    {
+      "path": "crates/api/src/insights/rollup.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "directory_user",
+      "fingerprint": "f8d9436a86ff0188"
+    },
+    {
+      "path": "crates/api/src/insights/rollup.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "980f2b29eb210338"
+    },
+    {
+      "path": "crates/api/src/insights/rollup.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "directory_user",
+      "fingerprint": "f8d9436a86ff0188"
+    },
+    {
+      "path": "crates/api/src/insights/rollup.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "980f2b29eb210338"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_event_subscription",
+      "fingerprint": "f622e66d5a65814b"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_function_schedule",
+      "fingerprint": "96557e980e282bea"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_function_schedule",
+      "fingerprint": "d4d45fcab25725e9"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "8633c536aa5161d8"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "app_function_schedule",
+      "fingerprint": "96557e980e282bea"
+    },
+    {
+      "path": "crates/api/src/workflow_runtime/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "671cc86a8807cdb1"
+    },
+    {
+      "path": "crates/api/src/workflow_runtime/ports.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "0478ee065a199124"
+    },
+    {
+      "path": "crates/api/src/workflow_semantics_audit.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "f747ab27202d6863"
+    },
+    {
+      "path": "crates/api/src/workflow_semantics_audit.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "f747ab27202d6863"
+    },
+    {
+      "path": "crates/api/src/workflow_semantics_audit.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "artifact_version",
+      "fingerprint": "f747ab27202d6863"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_installation",
+      "fingerprint": "5d1628669837383e"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_installation",
+      "fingerprint": "e4d5eb73441ef8ee"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "app_installation",
+      "fingerprint": "5d1628669837383e"
+    },
+    {
+      "path": "crates/app-gateway/src/notification.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_notification",
+      "fingerprint": "40211280f4cdebe0"
+    },
+    {
+      "path": "crates/app-gateway/src/usage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_capability_usage",
+      "fingerprint": "3ae9418666625db2"
+    },
+    {
+      "path": "crates/app-gateway/src/usage.rs",
+      "scope": "org",
+      "rule": "S3",
+      "table": "app_capability_usage",
+      "fingerprint": "5197077557830dae"
+    },
+    {
+      "path": "crates/app-gateway/src/usage.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "app_capability_usage",
+      "fingerprint": "5197077557830dae"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "registry_entry",
+      "fingerprint": "5f83ac4e8b9a006c"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "registry_entry",
+      "fingerprint": "6ef48e505b61ef64"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "registry_entry",
+      "fingerprint": "73492e144836119b"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "registry_entry",
+      "fingerprint": "a9c52e9f7bf8b95d"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "registry_entry",
+      "fingerprint": "e4a2eb9db7851711"
+    },
+    {
+      "path": "crates/app-platform/src/skill_catalog_queries.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "1723639156371e24"
+    },
+    {
+      "path": "crates/app-platform/src/skill_catalog_queries.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "f3504212a987b1da"
+    },
+    {
+      "path": "crates/app-platform/src/skill_catalog_queries.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "skill_installation",
+      "fingerprint": "f3504212a987b1da"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "a50ff2028074fbae"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "skill_installation",
+      "fingerprint": "463a25191e89c64b"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "skill_installation",
+      "fingerprint": "6e88282ba303a599"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "skill_installation",
+      "fingerprint": "a50ff2028074fbae"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "skill_installation",
+      "fingerprint": "9dd29f80b6505114"
+    },
+    {
+      "path": "crates/app-platform/src/trusted_key.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_trusted_key",
+      "fingerprint": "244accff16130272"
+    },
+    {
+      "path": "crates/app-platform/src/trusted_key.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_trusted_key",
+      "fingerprint": "bda90f8a8062696d"
+    },
+    {
+      "path": "crates/app-platform/src/trusted_key.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_trusted_key",
+      "fingerprint": "d4b6eddc56ea90c0"
+    },
+    {
+      "path": "crates/app-platform/src/trusted_key.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "app_trusted_key",
+      "fingerprint": "fe62e8d79ebe6547"
+    },
+    {
+      "path": "crates/artifact/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "03484737aaf38a09"
+    },
+    {
+      "path": "crates/artifact/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "0478ee065a199124"
+    },
+    {
+      "path": "crates/artifact/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "71fa2b2bae448035"
+    },
+    {
+      "path": "crates/artifact/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "d95f2a63377cab2c"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "40220af883d152a5"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "918f185fb7a3bdea"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "918f185fb7a3bdea"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "b56412189edc41c1"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "cc646604da322b00"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "ee25205b72d1ac18"
+    },
+    {
+      "path": "crates/bug-report/src/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report_delivery",
+      "fingerprint": "399781293018f0a3"
+    },
+    {
+      "path": "crates/bug-report/src/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report_submission",
+      "fingerprint": "399781293018f0a3"
+    },
+    {
+      "path": "crates/bug-report/src/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "399781293018f0a3"
+    },
+    {
+      "path": "crates/bug-report/src/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "bfdb5521a7d5f3bc"
+    },
+    {
+      "path": "crates/bug-report/src/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "f98ffe9544043a21"
+    },
+    {
+      "path": "crates/bug-report/src/help_case.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_event",
+      "fingerprint": "85d9f1cad6f7604a"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report",
+      "fingerprint": "3653f10ffb83d217"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report_command",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report_delivery",
+      "fingerprint": "3653f10ffb83d217"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report_delivery",
+      "fingerprint": "3653f10ffb83d217"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report_delivery",
+      "fingerprint": "3653f10ffb83d217"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report_submission",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "bug_report_submission",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "help_resolution_case",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/chat/src/store/answer_images.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "6c48c089501fd7e6"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "03e6ed898589bc65"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "7955614d9b0b68dc"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "84415409747dcb0e"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "8fbf4254ae418429"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "cd8089a7c2717485"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "e785f9fa8acfd29b"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "fa8be4abefa9358d"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "d61d17c36236a682"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "d61d17c36236a682"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "d61d17c36236a682"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "run_approval",
+      "fingerprint": "9e569aaddde7cd0f"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "run_approval",
+      "fingerprint": "a24842195d81fe4d"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "5db4754656fddd8e"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "7e08dc7f9e8e9481"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "80afe3c100d7a10c"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "c905daa7d6aca959"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "S2",
+      "table": "run_approval",
+      "fingerprint": "8fbf4254ae418429"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "45cb8d1ca17bc8f4"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "86025c9d2a975603"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "30dc6b05c125a491"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "350950f5597643fc"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "8e9aa519fccb83ec"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_event",
+      "fingerprint": "45cb8d1ca17bc8f4"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "45cb8d1ca17bc8f4"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "b69285911162a3a4"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "555c6388fb014741"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "6da5f39fa6f7e618"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "046e60e5859075d2"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "25f83a37ed30b98f"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "6da5f39fa6f7e618"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "6eca14cab6fb4fde"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "c2b1ed63e63a18d4"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "27dc9b4a496891c0"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "org",
+      "rule": "S2",
+      "table": "answer_context_snapshot",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "answer_context_snapshot",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "tenant",
+      "rule": "S2",
+      "table": "answer_context_snapshot",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "tenant",
+      "rule": "S4",
+      "table": "answer_context_snapshot",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "3d5f1a1969a1751b"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message_feedback",
+      "fingerprint": "3d32dfb1282965ed"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message_feedback",
+      "fingerprint": "5495e0f7c40d137e"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "message_feedback",
+      "fingerprint": "c0ed96bafdb47e9b"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "3d5f1a1969a1751b"
+    },
+    {
+      "path": "crates/chat/src/store/message_view.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "4ee920c13faa08a1"
+    },
+    {
+      "path": "crates/chat/src/store/message_view.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "d0d4a79d8bd940ef"
+    },
+    {
+      "path": "crates/chat/src/store/pending_approvals.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "5af1b175298f2810"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "7b8553ae6633dd48"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "e3e4836b6016a1d8"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "e3e4836b6016a1d8"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "129481770929511f"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "d333b861d13a008d"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "thread_skill_pin",
+      "fingerprint": "129481770929511f"
+    },
+    {
+      "path": "crates/chat/src/store/preferences.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "30dc6b05c125a491"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "0113f053047c552d"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "1fc9dd152a725346"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "461a24f55489a230"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "76f847bea4aec527"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "76f847bea4aec527"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "job_queue",
+      "fingerprint": "76f847bea4aec527"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "05f1f9e2205a9a10"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "2442a641ac45633b"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "2442a641ac45633b"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "3e0424990ddaaf58"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "46fb18e082878f1f"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "7a1985644eaa59f4"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "92f11edb8ab211e3"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "b5e607d4fedb2386"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "c63853f6a0c24746"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "e81237a4ba71eed5"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "93f52ae73e7fd65c"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "e81237a4ba71eed5"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "2442a641ac45633b"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "2442a641ac45633b"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "e81237a4ba71eed5"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "2d73a21b650ae977"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "4cf131fc8b8293a1"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "4cf131fc8b8293a1"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "4cf131fc8b8293a1"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "516834f5828b5963"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "5f58b129074ed841"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "9567fa0b15dc4075"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "bae82e7c0353767d"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "cfd5ac66a4eae94a"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "37706802d56ccdcc"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "64190c0698749649"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "c1004035bf11b3ff"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "da1004c16459d676"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "e502127b1011e2ed"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "09b46e2b5a20eb2d"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "9c6143a6f133b8cf"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "9c6143a6f133b8cf"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "1b5b8bfaf4ab74a5"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "9567fa0b15dc4075"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "c2b1ed63e63a18d4"
+    },
+    {
+      "path": "crates/chat/src/store/ui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "a96061d0ca086a80"
+    },
+    {
+      "path": "crates/chat/src/store/ui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "ui_action_invocation",
+      "fingerprint": "36f1a7775d20948f"
+    },
+    {
+      "path": "crates/chat/src/store/ui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "ui_action_invocation",
+      "fingerprint": "715fc17987ea4268"
+    },
+    {
+      "path": "crates/chat/src/store/ui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "ui_action_invocation",
+      "fingerprint": "cbef8552bc636b79"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "4136b73f0434e80e"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "5da1b8cc1017a951"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "ui_action_run",
+      "fingerprint": "23bedcaab9ba9b7f"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "ui_action_run",
+      "fingerprint": "6acbf202da8a7acf"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "ui_action_run",
+      "fingerprint": "ac5a3a5892930715"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "ui_action_run",
+      "fingerprint": "c780a10da770ebdb"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "ui_action_run",
+      "fingerprint": "df2145633dd6d471"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "4136b73f0434e80e"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "tenant",
+      "rule": "S2",
+      "table": "ui_action_binding",
+      "fingerprint": "4136b73f0434e80e"
+    },
+    {
+      "path": "crates/chat/src/worker/generate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "83ab36e854448e28"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "collab_doc",
+      "fingerprint": "3c7644a1a8eb71cd"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "collab_doc",
+      "fingerprint": "48c5a94c494293a6"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "collab_doc",
+      "fingerprint": "59454b1c73778a86"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "collab_doc",
+      "fingerprint": "9ab8a8b5368f142d"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "collab_doc",
+      "fingerprint": "c7ce4e1b7670791b"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "collab_doc",
+      "fingerprint": "dabc04955a72bfc0"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "16c681ebd38668cc"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "7fbefcd6e635835f"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "aaaa8be56c329efb"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "aaaa8be56c329efb"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "72d135e3c0e0dbd3"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "a346dc6237a49dcc"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "2e4803738b72301b"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "3580e7ac4ca0f3d6"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "f560046c890cfbc8"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "2e4803738b72301b"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "3580e7ac4ca0f3d6"
+    },
+    {
+      "path": "crates/data/src/bulk/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "3516290f02b0bab1"
+    },
+    {
+      "path": "crates/data/src/bulk/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "7d62db94f2bf2e9c"
+    },
+    {
+      "path": "crates/data/src/bulk/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "a2df3bd21672fa4e"
+    },
+    {
+      "path": "crates/data/src/bulk/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "ac58d23dc0bad69d"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "07de32d3025986f8"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "97b7739db9a95eaf"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "c194ef10d089ba39"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "c6bff8a3b7c18c08"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "b1213c5683369bf1"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "f1932d822129cbb9"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "dcc7e3123360551d"
+    },
+    {
+      "path": "crates/data/src/derived/links.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "da6f9fe15a8a64bf"
+    },
+    {
+      "path": "crates/data/src/derived/links.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "591ef653710d9c89"
+    },
+    {
+      "path": "crates/data/src/derived/links.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "75a8e918d41574b8"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "856e3f7d3f97840f"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "c0e7baebae145613"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "f050113e53c377af"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "c46a6716941dd578"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "ceefa015c5a272e0"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "eb8bf0ecd30d2830"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "29654a525216ebc0"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "3bd14c3863343089"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "50aaaf7609b8873b"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "b5dbf3f4a9c566b9"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "11990a853d298ce6"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "11990a853d298ce6"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "35c3142c0b3cbeaa"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "3b1a9cd9ad5bd44c"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "83748f255eb2c8b9"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "99042efb4cccb277"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "be8be3bfe18dc9fd"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "fe754a5c6436c9ef"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_index_backfill",
+      "fingerprint": "f956696344e9e684"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_link_value_migration",
+      "fingerprint": "a7d7d14657d72e16"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "35c3142c0b3cbeaa"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "be8be3bfe18dc9fd"
+    },
+    {
+      "path": "crates/data/src/index/composite.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "34bfc2ea6a5496ba"
+    },
+    {
+      "path": "crates/data/src/index/composite.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "8dfda0faf149b346"
+    },
+    {
+      "path": "crates/data/src/index/composite.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "18484e50a3f6c7ec"
+    },
+    {
+      "path": "crates/data/src/index/composite.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "ca224de49043602f"
+    },
+    {
+      "path": "crates/data/src/index/link.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "52aa3f1cc52e17e5"
+    },
+    {
+      "path": "crates/data/src/index/link.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "dcc7e3123360551d"
+    },
+    {
+      "path": "crates/data/src/index/parity.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "ca224de49043602f"
+    },
+    {
+      "path": "crates/data/src/index/parity.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "dcc7e3123360551d"
+    },
+    {
+      "path": "crates/data/src/index/partition.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "8a024491253c35f8"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_bulk_import",
+      "fingerprint": "26d387de1b691d83"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "34bfc2ea6a5496ba"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "f1932d822129cbb9"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "410e2e85b7ea2552"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "86a1bbe7a8b6a55d"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "ceefa015c5a272e0"
+    },
+    {
+      "path": "crates/data/src/index/scan.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "b324509266bb38f3"
+    },
+    {
+      "path": "crates/data/src/index/state.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "54d0d035dac217f3"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "85f5bfaca4b0f6a8"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "3a8d63c715cb6099"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "658caebd2b00d07f"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "70cda65bd47295c9"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "bb61bedbe179455a"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "e38689ed26b6c372"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "3a8d63c715cb6099"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "658caebd2b00d07f"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "e38689ed26b6c372"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "4a53b2fdc9f25a6e"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "76455bb0b6a22eb6"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "8b19f381af8d9c17"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "315d9d6efef45d52"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "439dd796163f5ff8"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "ad8569534075a600"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "d3039213df3b53ec"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "d7c9feae83251e47"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_link_value_migration",
+      "fingerprint": "d7c9feae83251e47"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "439dd796163f5ff8"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "d7c9feae83251e47"
+    },
+    {
+      "path": "crates/data/src/query/executor.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "fa559b7a31b4f527"
+    },
+    {
+      "path": "crates/data/src/query/optimizer_ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "2c0697917e40f140"
+    },
+    {
+      "path": "crates/data/src/query/run.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "11990a853d298ce6"
+    },
+    {
+      "path": "crates/data/src/record.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "ba58047db893916d"
+    },
+    {
+      "path": "crates/data/src/record_share.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "3dc46b9139c9b2f2"
+    },
+    {
+      "path": "crates/data/src/revision.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "092ab5e3d5840ed8"
+    },
+    {
+      "path": "crates/data/src/stats/analyze.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "be9d29e1d04a979a"
+    },
+    {
+      "path": "crates/data/src/stats/analyze.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "5913d7c161e22e73"
+    },
+    {
+      "path": "crates/data/src/stats/analyze.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "fb24b4cd266b2676"
+    },
+    {
+      "path": "crates/data/src/stats/analyze.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "outbox_delivery",
+      "fingerprint": "fb24b4cd266b2676"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "44a3052776b2405d"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "52281610eeeceda4"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "e0ea412d65ed2343"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "f499f039294178ee"
+    },
+    {
+      "path": "crates/data/src/stream/auth.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "5dd0e7d2a1b3a545"
+    },
+    {
+      "path": "crates/data/src/stream/invalidate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "f314e6e447de64c1"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "649800200e44ee0a"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_record",
+      "fingerprint": "b2c9b96bf61db43b"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "17c82a07ec765195"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "d9883b76516f4589"
+    },
+    {
+      "path": "crates/data/src/table_list.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "data_table",
+      "fingerprint": "025a32e143362c7d"
+    },
+    {
+      "path": "crates/gui/src/miniapp_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "miniapp_action_run",
+      "fingerprint": "584f9c71cf5c81f5"
+    },
+    {
+      "path": "crates/gui/src/miniapp_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "miniapp_action_run",
+      "fingerprint": "62922dc7474f236a"
+    },
+    {
+      "path": "crates/gui/src/miniapp_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "miniapp_action_run",
+      "fingerprint": "7cff89c5ef77d526"
+    },
+    {
+      "path": "crates/gui/src/miniapp_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "miniapp_action_run",
+      "fingerprint": "ae245b280476ff88"
+    },
+    {
+      "path": "crates/gui/src/miniapp_actions.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "miniapp_action_run",
+      "fingerprint": "f0a12f4b57b98d27"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "job_queue",
+      "fingerprint": "2f9e6d892de55c6d"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "job_queue",
+      "fingerprint": "7bfa39d0a6986b1e"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "job_queue",
+      "fingerprint": "7f1f0a33388892bc"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "job_queue",
+      "fingerprint": "7f1f0a33388892bc"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "job_queue_dead",
+      "fingerprint": "24278fdf78fed63c"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "S2",
+      "table": "job_queue_dead",
+      "fingerprint": "2f9e6d892de55c6d"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "S2",
+      "table": "job_queue_dead",
+      "fingerprint": "7bfa39d0a6986b1e"
+    },
+    {
+      "path": "crates/llm-gateway/src/accounting.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "llm_usage",
+      "fingerprint": "1201ffedf307f035"
+    },
+    {
+      "path": "crates/llm-gateway/src/accounting.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "llm_usage",
+      "fingerprint": "cebfb62add0c164c"
+    },
+    {
+      "path": "crates/rag/src/pipeline/job_state.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_ingest_job",
+      "fingerprint": "23da790d884c0ce0"
+    },
+    {
+      "path": "crates/rag/src/pipeline/job_state.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_ingest_job",
+      "fingerprint": "23da790d884c0ce0"
+    },
+    {
+      "path": "crates/rag/src/pipeline/job_state.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "rag_ingest_job",
+      "fingerprint": "2568d3737d8bcd5a"
+    },
+    {
+      "path": "crates/rag/src/search/hydrate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "162c521e013dd4b3"
+    },
+    {
+      "path": "crates/rag/src/search/hydrate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "67eb9cb8c3296604"
+    },
+    {
+      "path": "crates/rag/src/search/hydrate.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "6e9046e17f13f14a"
+    },
+    {
+      "path": "crates/rag/src/search/narrow.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "216c0c3bd48541b8"
+    },
+    {
+      "path": "crates/rag/src/search/narrow.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "811a478e5747835a"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_search_log",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_search_log",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_search_log",
+      "fingerprint": "dda81bbc2acb4ec3"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "f98ffe9544043a21"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "rag_search_log",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "rag_search_log",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "doc_block",
+      "fingerprint": "9de7d31724fcdb16"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "doc_block",
+      "fingerprint": "a4ad9a4709e2726d"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "doc_block",
+      "fingerprint": "c46a61c37ec71479"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "doc_block",
+      "fingerprint": "c46a61c37ec71479"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "doc_block",
+      "fingerprint": "de0baac8480ccf9a"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "25603e3848069596"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "2c5195c8115091cb"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "3b252378dc5002d2"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "3b252378dc5002d2"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "b2acdde3c65cc57a"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "cb0215565172d6d7"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_ingest_job",
+      "fingerprint": "e173ac2f307473f9"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "b2acdde3c65cc57a"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "secret",
+      "fingerprint": "086d38e99be6ae5c"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "secret",
+      "fingerprint": "6bca83cb02674eaf"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "secret",
+      "fingerprint": "c5862f100f0f2ae5"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "secret",
+      "fingerprint": "d238b888c559c8fd"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "secret",
+      "fingerprint": "d238b888c559c8fd"
+    },
+    {
+      "path": "crates/secrets/src/store/reencrypt.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "secret",
+      "fingerprint": "5bc7a96c43329393"
+    },
+    {
+      "path": "crates/secrets/src/store/reencrypt.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "secret",
+      "fingerprint": "ed0248ce0f256234"
+    },
+    {
+      "path": "crates/secrets/src/store/reencrypt.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "secret",
+      "fingerprint": "5bc7a96c43329393"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "12718ac6c8b43488"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "3dfd154d3edfa01e"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "3dfd154d3edfa01e"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "64bfae45e349e259"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "76ecb51de1633d9c"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "76ecb51de1633d9c"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "277f4e9d0c9253d5"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "4e3a2263db5b2837"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "b595162a11bdc0b1"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "12718ac6c8b43488"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "3dfd154d3edfa01e"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "3dfd154d3edfa01e"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "audit_log",
+      "fingerprint": "64bfae45e349e259"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob",
+      "fingerprint": "fee4bc09b2144dd1"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/backfill.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "fee4bc09b2144dd1"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "b93f6e8e062ea922"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob",
+      "fingerprint": "ba4548332c6046b1"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob_storage_hold",
+      "fingerprint": "8238a04459f0b5d7"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob_storage_object",
+      "fingerprint": "24775ce4c0535be4"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob_storage_object",
+      "fingerprint": "ba4548332c6046b1"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "blob_storage_hold",
+      "fingerprint": "8238a04459f0b5d7"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/purge.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob_storage_hold",
+      "fingerprint": "8238a04459f0b5d7"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob_storage_hold",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob_storage_hold",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob_storage_scope",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "blob_storage_scope",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "directory_user_role",
+      "fingerprint": "7a8e4639b9ef56df"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "S3",
+      "table": "directory_role",
+      "fingerprint": "0b9fc884ec313e2f"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "S3",
+      "table": "directory_user",
+      "fingerprint": "4a9115cc1f94e04b"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "S3",
+      "table": "directory_user",
+      "fingerprint": "5eaf22c266c81015"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "directory_role",
+      "fingerprint": "0b9fc884ec313e2f"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "directory_user",
+      "fingerprint": "4a9115cc1f94e04b"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "directory_user",
+      "fingerprint": "5eaf22c266c81015"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "4ac8ab759c9e08f0"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "76cf502556c0f2bb"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "outbox_delivery",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "outbox_delivery",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "4ac8ab759c9e08f0"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "76cf502556c0f2bb"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S2",
+      "table": "outbox_delivery",
+      "fingerprint": "4ac8ab759c9e08f0"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "S2",
+      "table": "outbox_delivery",
+      "fingerprint": "76cf502556c0f2bb"
+    },
+    {
+      "path": "crates/storage/src/event/gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "7ccb16630266a91a"
+    },
+    {
+      "path": "crates/storage/src/event/gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "9a2d95c991a0150e"
+    },
+    {
+      "path": "crates/storage/src/event/gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "9a2d95c991a0150e"
+    },
+    {
+      "path": "crates/storage/src/event/gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "ef4b50276f84149d"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "0ef12953e845e59e"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "9a8063b16c98d639"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "0ef12953e845e59e"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "34cad714ef348c0f"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "908a30aeeb348c6a"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "9a8063b16c98d639"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "0ef12953e845e59e"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "9a8063b16c98d639"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "0ef12953e845e59e"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "50de530e439cf768"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "74ab359dee7e1c80"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "d48802e39652024e"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "e7a41631c1280046"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "outbox_delivery",
+      "fingerprint": "74ab359dee7e1c80"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "outbox_delivery",
+      "fingerprint": "e7a41631c1280046"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "74ab359dee7e1c80"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "0cdb4c828a9bf98c"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "2979bbf257c395f4"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "d4c4cca513af2e53"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "2979bbf257c395f4"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "d4c4cca513af2e53"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "296e9341c0455faa"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "2979bbf257c395f4"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "d4c4cca513af2e53"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "6082572ce0099c73"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "directory_role",
+      "fingerprint": "078345413ba66e31"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "3f2d5af30df6c162"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "secret",
+      "fingerprint": "a2a7e32d74342d2f"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "fad7df0674e40961"
+    },
+    {
+      "path": "crates/storage/src/service/finalize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "pending_upload",
+      "fingerprint": "80a756be9036e330"
+    },
+    {
+      "path": "crates/storage/src/service/finalize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "pending_upload",
+      "fingerprint": "80a756be9036e330"
+    },
+    {
+      "path": "crates/storage/src/service/finalize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "pending_upload",
+      "fingerprint": "80a756be9036e330"
+    },
+    {
+      "path": "crates/storage/src/service/finalize.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "pending_upload",
+      "fingerprint": "80a756be9036e330"
+    },
+    {
+      "path": "crates/storage/src/service/folder.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "41a36481377d9e14"
+    },
+    {
+      "path": "crates/storage/src/service/folder.rs",
+      "scope": "org",
+      "rule": "S2",
+      "table": "node_closure",
+      "fingerprint": "41a36481377d9e14"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "4e0a4229447743eb"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "4e0a4229447743eb"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "4e0a4229447743eb"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "e7aaa7eef0a2ee72"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "e97be0d848ba2d79"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "e97be0d848ba2d79"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "eb099da612b0c3d9"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "eb099da612b0c3d9"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "eb099da612b0c3d9"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "S2",
+      "table": "node_closure",
+      "fingerprint": "e97be0d848ba2d79"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "4e0a4229447743eb"
+    },
+    {
+      "path": "crates/storage/src/service/proposal.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_version",
+      "fingerprint": "f115c4b39cf664cb"
+    },
+    {
+      "path": "crates/storage/src/service/proposal.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node_version",
+      "fingerprint": "f115c4b39cf664cb"
+    },
+    {
+      "path": "crates/storage/src/service/read.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "03e8b7c40c73885c"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "be16714573c1cef9"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "be16714573c1cef9"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "51dc336127370135"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "be16714573c1cef9"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "be16714573c1cef9"
+    },
+    {
+      "path": "crates/storage/src/service/share_link.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "72ea26fb21c9ff6d"
+    },
+    {
+      "path": "crates/storage/src/service/share_link.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "e886db10aa2295d6"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "02a20eec2fc09a97"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "3b6264e10c57fd4e"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "3d5a09713ccd5e06"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "a6c89a325f9589b9"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "a6c89a325f9589b9"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "3b6264e10c57fd4e"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_grant.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "1a6412982766f5f0"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_grant.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "4e2cc20bc194bcb2"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_grant.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "1a6412982766f5f0"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_grant.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "4e2cc20bc194bcb2"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_reconcile.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_share_link",
+      "fingerprint": "0128b343a938b4c1"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_redeem.rs",
+      "scope": "tenant",
+      "rule": "S4",
+      "table": "node_share_link_grant",
+      "fingerprint": "d9108a2a2fc84386"
+    },
+    {
+      "path": "crates/storage/src/service/trash.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "9f709b69352b3b1c"
+    },
+    {
+      "path": "crates/storage/src/service/upload.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "41a36481377d9e14"
+    },
+    {
+      "path": "crates/storage/src/service/upload.rs",
+      "scope": "org",
+      "rule": "S2",
+      "table": "node_closure",
+      "fingerprint": "41a36481377d9e14"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "pending_upload",
+      "fingerprint": "ab38eaa9caafb18a"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "pending_upload",
+      "fingerprint": "ab38eaa9caafb18a"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "node",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "pending_upload",
+      "fingerprint": "ab38eaa9caafb18a"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "pending_upload",
+      "fingerprint": "ab38eaa9caafb18a"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/tenant.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "29ebcfca1c859f90"
+    },
+    {
+      "path": "crates/storage/src/tenant.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "50a68ab8a9650ad9"
+    },
+    {
+      "path": "crates/storage/src/tenant.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "9bee9a19e2e1e393"
+    },
+    {
+      "path": "crates/storage/src/tenant.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "da3d845e4ca93bc9"
+    },
+    {
+      "path": "crates/storage/src/tenant.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "f118fa9d99c93229"
+    },
+    {
+      "path": "crates/storage/src/tenant.rs",
+      "scope": "org",
+      "rule": "S3",
+      "table": "tenant",
+      "fingerprint": "da2e97c356648baf"
+    },
+    {
+      "path": "crates/storage/src/tenant.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "tenant",
+      "fingerprint": "da2e97c356648baf"
+    },
+    {
+      "path": "crates/storage/src/tenant.rs",
+      "scope": "tenant",
+      "rule": "S2",
+      "table": "tenant_placement",
+      "fingerprint": "fd739963391dea25"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "concurrency_counter",
+      "fingerprint": "613a3369e80ec7d0"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "concurrency_counter",
+      "fingerprint": "613a3369e80ec7d0"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "concurrency_counter",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "concurrency_counter",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "concurrency_counter",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "concurrency_counter",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "step_execution",
+      "fingerprint": "613a3369e80ec7d0"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "step_execution",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "step_execution",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "6143dc0a21fe4ddf"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "7201be1c4704435f"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "90a340e87507d909"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "f4bf4d3418daedad"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "S4",
+      "table": "workflow_registration",
+      "fingerprint": "10ffcbed501e658d"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "90a340e87507d909"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "b20fff7579087c63"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "b3b6931d23da6d79"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "7e1f5c55e7f32ef9"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "b6378c7b15212f78"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "bc2d65eb94159489"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "cba67ae018693543"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "d7543da80716e59b"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "7aa59698f9c4fbc3"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "f947f4d4ce0094ab"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "58148508c59370ff"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/gc.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "7fb28994b2ef446c"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/gc.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "tenant",
+      "fingerprint": "58148508c59370ff"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "0b7e9610f0b9033a"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "7ed5831a5c2d2817"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "c30095641e9b9ef3"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "db571541f6a0047c"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "5b04c4e32decb13e"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "7e1f5c55e7f32ef9"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "c628e627ba8fbf78"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "ca1171250430f791"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "fc73d4f4bf942a6e"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "5b04c4e32decb13e"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "fc73d4f4bf942a6e"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "226a441a046ca612"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "270165717aa7fd7f"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "569e7e250f7a2db2"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "644ea54f00d3b320"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "98effb24fbed164a"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "9c0b5ec0568e5a3b"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "b9f9f8c72f88e132"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "ba62de8eafa62622"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "f31f3734bfd2a207"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "ba62de8eafa62622"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "4df4cbe542f01423"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "4df4cbe542f01423"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "bfb4ce1f154c0d47"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "cde01752d6e1b4c3"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "f947f4d4ce0094ab"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "step_execution",
+      "fingerprint": "bfb4ce1f154c0d47"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "wait_subscription",
+      "fingerprint": "cde01752d6e1b4c3"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "bfb4ce1f154c0d47"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "cde01752d6e1b4c3"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "node_closure",
+      "fingerprint": "5f83b4f336658e79"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "5f83b4f336658e79"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "de9f87901b89b138"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "de9f87901b89b138"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "workflow_trigger",
+      "fingerprint": "de9f87901b89b138"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "9b938bbf6832bc09"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "c70bebc1ab5e55fb"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "artifact",
+      "fingerprint": "ee1899d372663212"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "9b938bbf6832bc09"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_registration",
+      "fingerprint": "c70bebc1ab5e55fb"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "0416f0feba8af382"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "workflow_run",
+      "fingerprint": "ee1899d372663212"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "artifact_version",
+      "fingerprint": "ee1899d372663212"
+    }
+  ]
+}

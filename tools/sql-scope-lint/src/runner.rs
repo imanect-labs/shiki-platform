@@ -1,0 +1,304 @@
+//! 設定を読み、migration からスキーマを作り、ソースの SQL を全部検査する。
+
+use std::path::Path;
+use std::process::Command;
+
+use crate::analyze::{check, Finding};
+use crate::baseline::{fingerprint, Entry};
+use crate::extract::{allow_reason, extract, SqlSite};
+use crate::schema::{Schema, ScopeSpec};
+
+/// 設定ファイル（TOML）。パスはリポジトリのルートからの相対。
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Config {
+    /// migration（`*.sql`）のディレクトリ。ファイル名の順に適用する。
+    pub migrations: String,
+    /// 検査する Rust ソース（`git ls-files` の pathspec）。
+    pub sources: Vec<String>,
+    /// テスト用のファイル（`tests/`・`tests.rs`・`*_tests.rs`・`tests_*`）を飛ばすか。
+    #[serde(default = "yes")]
+    pub skip_test_files: bool,
+    /// ベースラインのファイル（無ければ全指摘で落とす）。
+    pub baseline: Option<String>,
+    #[serde(rename = "scope")]
+    pub scopes: Vec<ScopeSpec>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let c: Config = toml::from_str(text).map_err(|e| format!("設定を読めない: {e}"))?;
+        if c.scopes.is_empty() {
+            return Err("設定に [[scope]] が 1 つも無い".into());
+        }
+        Ok(c)
+    }
+}
+
+/// 指摘 1 件（ソース上の位置つき）。
+#[derive(Debug, Clone)]
+pub struct Violation {
+    pub path: String,
+    pub line: usize,
+    pub finding: Finding,
+    pub entry: Entry,
+    /// 指摘位置を含む SQL の 1 行。
+    pub snippet: String,
+}
+
+/// 検査結果。
+#[derive(Debug, Default)]
+pub struct Report {
+    pub tables: usize,
+    /// スコープごとのスコープ表の数。
+    pub scoped: Vec<(String, usize)>,
+    pub files: usize,
+    pub sites: usize,
+    /// 動的 SQL の呼び出し（ファイル, 行）。
+    pub dynamic: Vec<(String, usize)>,
+    /// 注記で外した指摘の数。
+    pub allowed: usize,
+    pub violations: Vec<Violation>,
+    pub warnings: Vec<String>,
+}
+
+/// migration からスキーマを作る。
+pub fn load_schema(
+    root: &Path,
+    cfg: &Config,
+    warnings: &mut Vec<String>,
+) -> Result<Schema, String> {
+    let dir = root.join(&cfg.migrations);
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "sql"))
+        .collect();
+    files.sort();
+    let mut schema = Schema::default();
+    for f in files {
+        let sql = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let mut w = Vec::new();
+        schema.apply_ddl(&sql, &mut w);
+        warnings.extend(w.into_iter().map(|m| format!("{}: {m}", f.display())));
+    }
+    Ok(schema)
+}
+
+/// テスト用のファイルか（`check-tenant-sql.py` と同じ判定）。
+pub fn is_test_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path.contains("/tests/")
+        || name == "tests.rs"
+        || name.ends_with("_tests.rs")
+        || name.starts_with("tests_")
+}
+
+/// リポジトリ全体を検査する。
+pub fn scan(root: &Path, cfg: &Config) -> Result<Report, String> {
+    let mut report = Report::default();
+    let schema = load_schema(root, cfg, &mut report.warnings)?;
+    report.tables = schema.len();
+    report.scoped = cfg
+        .scopes
+        .iter()
+        .map(|s| (s.name.clone(), schema.scoped_tables(s).len()))
+        .collect();
+    let out = Command::new("git")
+        .arg("ls-files")
+        .arg("--")
+        .args(&cfg.sources)
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git ls-files を実行できない: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git ls-files が失敗した: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let listing = String::from_utf8_lossy(&out.stdout);
+    for path in listing
+        .lines()
+        .filter(|p| Path::new(p).extension().is_some_and(|e| e == "rs"))
+    {
+        if cfg.skip_test_files && is_test_path(path) {
+            continue;
+        }
+        let src = std::fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"))?;
+        scan_file(path, &src, &schema, &cfg.scopes, &mut report);
+    }
+    Ok(report)
+}
+
+/// 1 ファイルを検査して `report` に積む。
+pub fn scan_file(
+    path: &str,
+    src: &str,
+    schema: &Schema,
+    scopes: &[ScopeSpec],
+    report: &mut Report,
+) {
+    report.files += 1;
+    let x = match extract(src) {
+        Ok(x) => x,
+        Err(e) => {
+            report.warnings.push(format!("{path}: {e}"));
+            return;
+        }
+    };
+    report
+        .dynamic
+        .extend(x.dynamic.iter().map(|l| (path.to_string(), *l)));
+    let lines: Vec<&str> = src.lines().collect();
+    for site in &x.sites {
+        report.sites += 1;
+        let fp = fingerprint(&site.sql);
+        for f in check(&site.sql, schema, scopes) {
+            if allowed(&lines, site, &f.scope, scopes) {
+                report.allowed += 1;
+                continue;
+            }
+            let (line, snippet) = position(site, f.location);
+            report.violations.push(Violation {
+                path: path.to_string(),
+                line,
+                entry: Entry {
+                    path: path.to_string(),
+                    scope: f.scope.clone(),
+                    rule: f.rule,
+                    table: f.table.clone(),
+                    fingerprint: fp.clone(),
+                },
+                finding: f,
+                snippet,
+            });
+        }
+    }
+}
+
+/// 呼び出しの直前 3 行から SQL の開始行まで（`const` なら定義の直前 3 行も）に、そのスコープの
+/// 注記があるか。SQL を読めない指摘（スコープ `*`）はどのスコープの注記でも外せる。
+fn allowed(lines: &[&str], site: &SqlSite, scope: &str, scopes: &[ScopeSpec]) -> bool {
+    let markers: Vec<&str> = scopes
+        .iter()
+        .filter(|s| scope == "*" || s.name == scope)
+        .map(|s| s.allow_marker.as_str())
+        .collect();
+    let mut ranges = vec![(site.call_line.saturating_sub(3), site.call_line)];
+    if site.sql_line >= site.call_line {
+        ranges.push((site.call_line, site.sql_line));
+    } else {
+        ranges.push((site.sql_line.saturating_sub(3), site.sql_line));
+    }
+    ranges.iter().any(|&(a, b)| {
+        (a.max(1)..=b).any(|n| {
+            lines
+                .get(n - 1)
+                .is_some_and(|l| markers.iter().any(|m| allow_reason(l, m).is_some()))
+        })
+    })
+}
+
+/// 指摘のソース上の行と、その位置を含む SQL の 1 行。
+fn position(site: &SqlSite, loc: Option<usize>) -> (usize, String) {
+    let Some(loc) = loc.filter(|&l| l <= site.sql.len() && site.sql.is_char_boundary(l)) else {
+        let first = site
+            .sql
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
+        return (site.sql_line, clip(first.trim()));
+    };
+    let before = &site.sql[..loc];
+    let line = site.sql_line + before.matches('\n').count();
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    let end = site.sql[loc..]
+        .find('\n')
+        .map_or(site.sql.len(), |i| loc + i);
+    (line, clip(site.sql[start..end].trim()))
+}
+
+fn clip(s: &str) -> String {
+    const MAX: usize = 140;
+    if s.chars().count() <= MAX {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(MAX).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn scopes() -> Vec<ScopeSpec> {
+        vec![ScopeSpec {
+            name: "tenant".into(),
+            columns: vec!["tenant_id".into()],
+            anchor_functions: vec![],
+            allow_marker: "tenant-sql".into(),
+            exclude_tables: BTreeMap::new(),
+        }]
+    }
+
+    fn schema() -> Schema {
+        let mut s = Schema::default();
+        s.add_table("t", ["id", "tenant_id"]);
+        s
+    }
+
+    #[test]
+    fn config_requires_scope() {
+        assert!(Config::parse("migrations = \"m\"\nsources = []").is_err());
+        let c = Config::parse(
+            "migrations = \"m\"\nsources = [\"a\"]\n[[scope]]\nname = \"tenant\"\ncolumns = [\"tenant_id\"]\nallow_marker = \"tenant-sql\"\n",
+        )
+        .unwrap();
+        assert!(c.skip_test_files);
+        assert!(c.baseline.is_none());
+    }
+
+    #[test]
+    fn scan_file_reports_and_honours_allow() {
+        let src = "fn f() {\n    sqlx::query(\"SELECT id\\nFROM t WHERE id = $1\");\n    // tenant-sql: allow(横断の保守)\n    sqlx::query(\"DELETE FROM t\");\n    sqlx::query(&x);\n}\n";
+        let mut r = Report::default();
+        scan_file("crates/a/src/x.rs", src, &schema(), &scopes(), &mut r);
+        assert_eq!(r.sites, 2);
+        assert_eq!(r.allowed, 1);
+        assert_eq!(r.dynamic, vec![("crates/a/src/x.rs".to_string(), 5)]);
+        assert_eq!(r.violations.len(), 1);
+        let v = &r.violations[0];
+        assert_eq!(v.line, 3);
+        assert_eq!(v.snippet, "FROM t WHERE id = $1");
+    }
+
+    #[test]
+    fn unreadable_source_is_a_warning() {
+        let mut r = Report::default();
+        scan_file("x.rs", "fn (", &schema(), &scopes(), &mut r);
+        assert_eq!(r.warnings.len(), 1);
+    }
+
+    #[test]
+    fn test_paths() {
+        assert!(is_test_path("crates/a/tests/x.rs"));
+        assert!(is_test_path("crates/a/src/tests.rs"));
+        assert!(is_test_path("crates/a/src/foo_tests.rs"));
+        assert!(is_test_path("crates/a/src/tests_foo.rs"));
+        assert!(!is_test_path("crates/a/src/contest.rs"));
+    }
+
+    #[test]
+    fn clip_long_lines() {
+        assert_eq!(clip("abc"), "abc");
+        assert_eq!(clip(&"あ".repeat(200)).chars().count(), 141);
+    }
+}

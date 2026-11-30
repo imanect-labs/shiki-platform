@@ -196,6 +196,20 @@ class SelectTest(unittest.TestCase):
         sel = ci.select(self.members, ["ci/scenarios.toml"])
         self.assertFalse(sel["full"] or sel["rust"] or sel["compose"])
 
+    def test_sql_scope_lint_is_its_own_job(self):
+        # workspace 外の独立クレートと設定・ベースラインは専用ジョブが回すので、workspace のテストを選ばない。
+        sel = ci.select(self.members, [
+            "tools/sql-scope-lint/src/analyze/stmt.rs",
+            "tools/sql-scope-lint/Cargo.lock",
+            "ci/sql-scope-lint.toml",
+            "ci/sql-scope-baseline.json",
+        ])
+        self.assertFalse(sel["full"] or sel["rust"] or sel["compose"], sel["reasons"])
+        # 他のツールや ci/ の別ファイルは従来どおり全量に倒す。
+        for f in ["tools/other/x.rs", "ci/other.toml"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.select(self.members, [f])["full"])
+
     def test_always_run_errors(self):
         root = Path(self._tmp.name)
         tests = root / "crates" / "data" / "tests"
