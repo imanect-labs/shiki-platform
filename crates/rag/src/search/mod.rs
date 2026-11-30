@@ -34,6 +34,7 @@ use crate::telemetry;
 use crate::vector_store::{PreFilter, ScoredChunk, VectorSearch, VectorStore};
 
 mod blocks;
+mod chunks;
 mod diagnose;
 mod expected;
 mod hydrate;

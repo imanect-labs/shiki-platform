@@ -42,6 +42,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# 回答の取りこぼし信号のメトリクスと生成 span の属性（#40）。
+opentelemetry.workspace = true
+tracing-opentelemetry.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 base64.workspace = true
@@ -73,6 +76,8 @@ opentelemetry.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
+# RAG の層別評価の CLI（examples/rag_eval・eval/rag/run.py から呼ぶ）。プロンプトの版のハッシュ。
+sha2.workspace = true
 
 # lib 名 authz/storage/jobq/rag/llm_gateway/agent_core で参照するため machete が誤検出する。
 [package.metadata.cargo-machete]

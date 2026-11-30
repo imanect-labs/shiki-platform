@@ -551,6 +551,12 @@ pub fn route_table() -> Vec<RouteDecl> {
             || get(routes::doc_blocks::list_blocks),
         ),
         r(
+            "/files/{id}/versions/{version}/chunks",
+            &["GET"],
+            SessionLongRunning,
+            || get(routes::doc_chunks::list_chunks),
+        ),
+        r(
             "/files/{id}/versions/{version}/restore",
             &["POST"],
             SessionLongRunning,

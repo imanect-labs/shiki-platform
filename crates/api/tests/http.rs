@@ -1378,6 +1378,9 @@ mod version_backup;
 #[path = "http/search_diagnose.rs"]
 mod search_diagnose;
 
+#[path = "http/doc_chunks.rs"]
+mod doc_chunks;
+
 #[path = "http/request_spans.rs"]
 mod request_spans;
 
