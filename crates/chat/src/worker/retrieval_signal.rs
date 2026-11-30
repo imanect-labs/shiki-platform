@@ -129,8 +129,45 @@ pub fn record_answer_signal(
     }))
 }
 
+/// 回答の検索の結果を Langfuse の trace に印として付ける（human 判断・#34 の 3/3）。
+///
+/// ゼロ件・少数件だった回答に `rag:zero` / `rag:low` と `rag:reason:<理由>` のタグを、検索した
+/// 回答すべてにスコア `rag_outcome`（zero = 0・low = 0.5・hit = 1）を付け、運用者が Langfuse で
+/// 該当する回答だけを絞り込めるようにする。送るのは固定の語彙のタグと数値だけで、本文（質問・
+/// 検索語・チャンク）は送らない（本文は既に同じ trace の generation にある）。`all_denied` も
+/// 載せる（Langfuse は運用者だけが見る前提・human 判断）。
+///
+/// trace_id が無い・Langfuse が未設定・分類のある検索が無い回答は何もせず None。送信は
+/// `tokio::spawn` した別タスクで行い待たない（失敗は gateway 側で WARN）。
+#[must_use = "送信の完了を待たないならハンドルは捨ててよい（let _ = …）"]
+pub(super) fn annotate_answer_trace(
+    gateway: &llm_gateway::LlmGateway,
+    trace_id: Option<&str>,
+    message_id: Uuid,
+    searches: &[SearchRecord],
+) -> Option<tokio::task::JoinHandle<()>> {
+    let trace_id = trace_id?.to_owned();
+    if !gateway.langfuse_enabled() {
+        return None;
+    }
+    let outcome = agent_core::retrieval_outcome::answer_outcome(searches)?;
+    let (tags, score) = (outcome.tags(), outcome.score());
+    let gateway = gateway.clone();
+    Some(tokio::spawn(async move {
+        gateway
+            .annotate_trace(
+                &trace_id,
+                &message_id.to_string(),
+                &tags,
+                &[(agent_core::retrieval_outcome::SCORE_NAME, score)],
+            )
+            .await;
+    }))
+}
+
 impl super::ChatWorker {
-    /// done で確定した回答の取りこぼし信号を残す（[`record_answer_signal`]・書き込みは待たない）。
+    /// done で確定した回答の取りこぼし信号を残し（[`record_answer_signal`]）、Langfuse の trace に
+    /// 検索の結果の印を付ける（[`annotate_answer_trace`]）。どちらも待たない。
     ///
     /// 確定できなかった（リース喪失）回答と、再開（takeover・承認後の再開）した run は残さない。
     /// 再開前の検索は記録器に無く、誤った判定を残してしまうため。
@@ -145,13 +182,20 @@ impl super::ChatWorker {
         if !finalized || sink.resumed() {
             return;
         }
+        let searches = sink.retrieval().searches();
+        let _ = annotate_answer_trace(
+            &self.gateway,
+            run.trace_id.as_deref(),
+            run.message_id,
+            &searches,
+        );
         let _ = record_answer_signal(
             &self.store,
             ctx,
             run.thread_id,
             run.message_id,
             run.trace_id.clone(),
-            sink.retrieval().searches(),
+            searches,
             content,
         );
     }
@@ -160,3 +204,7 @@ impl super::ChatWorker {
 #[cfg(test)]
 #[path = "retrieval_signal_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "langfuse_mark_tests.rs"]
+mod langfuse_mark_tests;

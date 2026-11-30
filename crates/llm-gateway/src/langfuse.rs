@@ -51,7 +51,78 @@ pub struct GenerationTrace<'a> {
     pub metadata: Value,
 }
 
+/// 既存の trace に付ける印（タグ・数値スコア）。本文（input / output）は持たない。
+///
+/// 生成の計装（[`GenerationTrace`]）とは別に、回答が確定した後で送る。trace-create は id で
+/// upsert されるので、id と tags 以外のフィールドは送らない（質問・応答・名前を上書きしない）。
+pub struct TraceAnnotation<'a> {
+    pub trace_id: &'a str,
+    /// この印を一意に指す id（回答の message_id）。score とイベントの id に使い、再送で重複させない。
+    pub annotation_id: &'a str,
+    /// 固定の語彙のタグ（例 `rag:zero`）。
+    pub tags: &'a [String],
+    /// 数値スコア（名前, 値）。
+    pub scores: &'a [(&'a str, f64)],
+}
+
+/// trace の印の batch（[`LangfuseClient::annotate_trace`] が送るもの）。
+#[must_use]
+pub fn annotation_batch(a: &TraceAnnotation<'_>, timestamp: &str) -> Value {
+    let mut batch = Vec::new();
+    // タグが無ければ trace-create を送らない（空のタグで既存のタグを上書きしない）。
+    if !a.tags.is_empty() {
+        batch.push(json!({
+            "id": format!("{}-tags", a.annotation_id),
+            "type": "trace-create",
+            "timestamp": timestamp,
+            // id と tags だけ（upsert で他のフィールドを消さない・本文を増やさない）。
+            "body": { "id": a.trace_id, "tags": a.tags },
+        }));
+    }
+    for (name, value) in a.scores {
+        batch.push(json!({
+            "id": format!("{}-score-{name}", a.annotation_id),
+            "type": "score-create",
+            "timestamp": timestamp,
+            "body": {
+                "id": format!("{}-{name}", a.annotation_id),
+                "traceId": a.trace_id,
+                "name": name,
+                "value": value,
+                "dataType": "NUMERIC",
+            },
+        }));
+    }
+    json!({ "batch": batch })
+}
+
 impl LangfuseClient {
+    /// 既存の trace に印（タグ・スコア）を付ける（best-effort・エラーは warn）。
+    pub async fn annotate_trace(&self, a: TraceAnnotation<'_>) {
+        if a.tags.is_empty() && a.scores.is_empty() {
+            return;
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        self.ingest(&annotation_batch(&a, &now)).await;
+    }
+
+    /// ingestion へ batch を送る（best-effort・エラーは warn）。
+    async fn ingest(&self, batch: &Value) {
+        let url = format!("{}/api/public/ingestion", self.base_url);
+        let res = self
+            .http
+            .post(&url)
+            .basic_auth(&self.public_key, Some(&self.secret_key))
+            .json(batch)
+            .send_traced()
+            .await;
+        match res {
+            Ok(r) if r.status().is_success() => {}
+            Ok(r) => tracing::warn!(status = %r.status(), "langfuse ingestion non-success"),
+            Err(e) => tracing::warn!(error = %e, "langfuse ingestion failed"),
+        }
+    }
+
     pub fn new(http: reqwest::Client, cfg: &LangfuseConfig) -> Self {
         LangfuseClient {
             http,
@@ -119,18 +190,6 @@ impl LangfuseClient {
                 }
             ]
         });
-        let url = format!("{}/api/public/ingestion", self.base_url);
-        let res = self
-            .http
-            .post(&url)
-            .basic_auth(&self.public_key, Some(&self.secret_key))
-            .json(&batch)
-            .send_traced()
-            .await;
-        match res {
-            Ok(r) if r.status().is_success() => {}
-            Ok(r) => tracing::warn!(status = %r.status(), "langfuse ingestion non-success"),
-            Err(e) => tracing::warn!(error = %e, "langfuse ingestion failed"),
-        }
+        self.ingest(&batch).await;
     }
 }

@@ -218,7 +218,21 @@ async fn all_denied_output_equals_no_candidates() {
     assert_eq!(d.context_text, e.context_text, "古典注入の文脈テキスト");
     assert_eq!(d.citations, e.citations);
     assert!(d.citations.is_empty());
-    assert_eq!(d.record, e.record);
+    // 回答単位の記録も、検索 1 回の分類（運用者向けの Langfuse の印にだけ使う・直列化しない）を
+    // 除けば同じ。分類は all_denied / no_candidates を区別して持つ。
+    let without_outcome = |r: &agent_core::SearchRecord| agent_core::SearchRecord {
+        outcome: None,
+        ..r.clone()
+    };
+    assert_eq!(without_outcome(&d.record), without_outcome(&e.record));
+    assert_eq!(
+        d.record.outcome.and_then(|o| o.reason).map(|r| r.as_str()),
+        Some("all_denied")
+    );
+    assert_eq!(
+        e.record.outcome.and_then(|o| o.reason).map(|r| r.as_str()),
+        Some("no_candidates")
+    );
     assert_eq!(tool(&denied).await, tool(&empty).await, "doc_search の結果");
 }
 

@@ -14,7 +14,7 @@ use axum::Router;
 use serde_json::Value;
 
 use llm_gateway::config::LangfuseConfig;
-use llm_gateway::langfuse::{GenerationTrace, LangfuseClient};
+use llm_gateway::langfuse::{GenerationTrace, LangfuseClient, TraceAnnotation};
 use llm_gateway::model::Usage;
 
 /// **受信を全件ためる。** 1 件だけ保持する作りだと、
@@ -148,4 +148,100 @@ async fn end_time_comes_from_caller_not_from_send_time() {
         ended.to_rfc3339(),
         "送信時刻ではなく呼び出し側が渡した終了時刻を使うこと"
     );
+}
+
+/// 印のテスト用。
+fn annotation<'a>(
+    trace_id: &'a str,
+    id: &'a str,
+    tags: &'a [String],
+    scores: &'a [(&'a str, f64)],
+) -> TraceAnnotation<'a> {
+    TraceAnnotation {
+        trace_id,
+        annotation_id: id,
+        tags,
+        scores,
+    }
+}
+
+/// JSON object のキー（並べ替え済み）。
+fn keys(v: &Value) -> Vec<String> {
+    let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+    k.sort();
+    k
+}
+
+/// **印は trace の id と tags、score の数値だけを送る。** 本文（input / output）・名前・
+/// metadata を送らない（upsert で質問・応答を上書きせず、Langfuse に本文を増やさない）。
+#[tokio::test]
+async fn annotate_trace_sends_only_tags_and_numeric_scores() {
+    let (client, captured) = spawn().await;
+    let tags = vec!["rag:zero".to_owned(), "rag:reason:all_denied".to_owned()];
+    client
+        .annotate_trace(annotation(
+            "trace-abc",
+            "msg-1",
+            &tags,
+            &[("rag_outcome", 0.0)],
+        ))
+        .await;
+
+    let all = captured.lock().unwrap().clone();
+    assert_eq!(all.len(), 1);
+    let batch = all[0]["batch"].as_array().unwrap();
+    assert_eq!(batch.len(), 2);
+
+    assert_eq!(batch[0]["type"], "trace-create");
+    assert_eq!(batch[0]["id"], "msg-1-tags");
+    assert_eq!(keys(&batch[0]["body"]), vec!["id", "tags"]);
+    assert_eq!(batch[0]["body"]["id"], "trace-abc");
+    assert_eq!(
+        batch[0]["body"]["tags"],
+        serde_json::json!(["rag:zero", "rag:reason:all_denied"])
+    );
+
+    assert_eq!(batch[1]["type"], "score-create");
+    assert_eq!(
+        keys(&batch[1]["body"]),
+        vec!["dataType", "id", "name", "traceId", "value"]
+    );
+    assert_eq!(batch[1]["body"]["traceId"], "trace-abc");
+    assert_eq!(batch[1]["body"]["name"], "rag_outcome");
+    assert_eq!(batch[1]["body"]["value"], 0.0);
+    assert_eq!(batch[1]["body"]["dataType"], "NUMERIC");
+    // 同じ回答の再送は同じ score に upsert される（id が回答で決まる）。
+    assert_eq!(batch[1]["body"]["id"], "msg-1-rag_outcome");
+    // 本文を運ぶフィールドがどこにも無い。
+    let text = all[0].to_string();
+    for f in ["input", "output", "metadata", "comment"] {
+        assert!(
+            !text.contains(&format!("\"{f}\"")),
+            "{f} を送らないこと: {text}"
+        );
+    }
+}
+
+/// タグが無い（hit の）回答は trace-create を送らない（空のタグで既存のタグを上書きしない）。
+#[tokio::test]
+async fn annotate_trace_without_tags_sends_only_the_score() {
+    let (client, captured) = spawn().await;
+    client
+        .annotate_trace(annotation(
+            "trace-abc",
+            "msg-2",
+            &[],
+            &[("rag_outcome", 1.0)],
+        ))
+        .await;
+    let all = captured.lock().unwrap().clone();
+    let batch = all[0]["batch"].as_array().unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0]["type"], "score-create");
+
+    // 何も付けない印は送らない。
+    client
+        .annotate_trace(annotation("trace-abc", "msg-3", &[], &[]))
+        .await;
+    assert_eq!(captured.lock().unwrap().len(), 1);
 }
