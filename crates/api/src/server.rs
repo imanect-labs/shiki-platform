@@ -434,6 +434,13 @@ pub fn route_table() -> Vec<RouteDecl> {
                     .delete(routes::chat_feedback::clear_message_feedback)
             },
         ),
+        // 👎「見つからなかった」の期待した文書と取りこぼしの診断。
+        r(
+            "/threads/{id}/messages/{message_id}/feedback/expected",
+            &["POST"],
+            Session,
+            || post(routes::chat_feedback_expected::diagnose_expected_docs),
+        ),
         // 回答の Web 画像の代理取得（出所に現れた URL だけ・#1044）。
         r(
             "/threads/{id}/messages/{message_id}/image",
