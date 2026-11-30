@@ -47,8 +47,8 @@ pub use anchor::{Anchor, BoxOrigin, PageBox, TextQuote};
 pub use audit_trail::AuditTrail;
 pub use config::RagConfig;
 pub use diagnose_types::{
-    DiagnoseStage, FusionDiagnosis, IndexDiagnosis, ReadableDiagnosis, RerankDiagnosis,
-    RetrievalDiagnosis, SearchDiagnosis,
+    DiagnoseRequest, DiagnoseStage, FusionDiagnosis, IndexDiagnosis, ReadableDiagnosis,
+    RerankDiagnosis, RetrievalDiagnosis, SearchDiagnosis,
 };
 pub use embedding::{EmbedInput, EmbedResponse, EmbeddingProvider, HttpEmbeddingProvider};
 pub use error::RagError;
