@@ -1,0 +1,162 @@
+//! 回答の完了時に、検索の取りこぼしの疑いを判定して残す（#40 の 2/3）。
+//!
+//! 1 回答のあいだに走った社内文書検索（エージェントの `doc_search`・古典 RAG の事前検索）の
+//! 要約（[`agent_core::RetrievalRecorder`] に溜まったもの）と、確定した本文に出た引用 `[n]` を
+//! 突き合わせ（[`agent_core::judge`]）、次の 3 か所に残す:
+//!
+//! - メトリクス `rag.answer.suspected_miss{reason}`（理由ごとに +1。ラベルは理由だけ）
+//! - 生成中の span の属性 `rag.answer.*`（数と理由だけ）
+//! - テーブル `answer_retrieval_signal`（**別タスク**で書く。回答の完了を待たせず、失敗は WARN）
+//!
+//! 質問・検索語・チャンク本文はどこにも残さない（判定に使うのは本文の `[n]` と引用の番号・
+//! チャンク ID だけで、残すのは数・回の番号・関連度の段階・理由だけ）。検索しなかった回答は
+//! 何も残さない。
+
+use agent_core::{RetrievalVerdict, SearchRecord};
+use authz::AuthContext;
+use opentelemetry::{Array, KeyValue, StringValue, Value};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
+use uuid::Uuid;
+
+use crate::model::{Citation, ContentBlock};
+use crate::store::{AnswerRetrievalSignal, ChatStore};
+
+/// メトリクスの名前（理由ごとの回答数）。
+pub const SUSPECTED_MISS_METRIC: &str = "rag.answer.suspected_miss";
+
+/// 確定した本文と検索の要約から判定する（検索していなければ None）。
+#[must_use]
+pub(crate) fn verdict_for(
+    searches: &[SearchRecord],
+    content: &[ContentBlock],
+) -> Option<RetrievalVerdict> {
+    if searches.is_empty() {
+        return None;
+    }
+    let text = content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let citations: Vec<agent_core::Citation> = content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Citation(c) if !c.withheld => Some(id_only(c)),
+            _ => None,
+        })
+        .collect();
+    let cited = agent_core::cited_chunk_ids(&text, &citations);
+    agent_core::judge(searches, &cited)
+}
+
+/// 判定に要る番号・チャンク ID・Web かどうかだけを写した引用（本文・位置は写さない）。
+fn id_only(c: &Citation) -> agent_core::Citation {
+    agent_core::Citation {
+        cite_id: c.cite_id,
+        node_id: c.node_id.clone(),
+        chunk_id: c.chunk_id.clone(),
+        snippet: String::new(),
+        page: None,
+        heading_path: Vec::new(),
+        score: 0.0,
+        version: None,
+        anchor: None,
+        quote: None,
+        boxes: Vec::new(),
+        web: c.web.as_ref().map(|w| agent_core::WebSource {
+            url: w.url.clone(),
+            title: String::new(),
+        }),
+    }
+}
+
+/// メトリクスと span の属性に判定を載せる（数と理由だけ）。
+pub(crate) fn observe(span: &tracing::Span, v: &RetrievalVerdict) {
+    let counter = opentelemetry::global::meter("shiki.chat")
+        .u64_counter(SUSPECTED_MISS_METRIC)
+        .with_description("取りこぼしの疑いがある回答の数（理由ごと）")
+        .build();
+    for r in &v.reasons {
+        counter.add(1, &[KeyValue::new("reason", r.as_str())]);
+    }
+    span.set_attribute("rag.answer.search_count", i64::from(v.search_count));
+    span.set_attribute("rag.answer.cited", i64::from(v.cited));
+    span.set_attribute("rag.answer.suspected_miss", v.suspected_miss);
+    span.set_attribute(
+        "rag.answer.miss_reasons",
+        Value::Array(Array::String(
+            v.reasons
+                .iter()
+                .map(|r| StringValue::from(r.as_str()))
+                .collect(),
+        )),
+    );
+}
+
+/// 確定した回答 1 件の取りこぼし信号を残す。
+///
+/// 判定・メトリクス・span（現在の span）はその場で行い、テーブルへの書き込みだけを
+/// `tokio::spawn` した別タスクに渡して**待たずに返る**（失敗は WARN で捨てる）。検索して
+/// いない回答は何もせず None。戻り値のハンドルは待たなくてよい（テストで完了を待つ用）。
+#[must_use = "書き込みの完了を待たないならハンドルは捨ててよい（let _ = …）"]
+pub fn record_answer_signal(
+    store: &ChatStore,
+    ctx: &AuthContext,
+    thread_id: Uuid,
+    message_id: Uuid,
+    trace_id: Option<String>,
+    searches: Vec<SearchRecord>,
+    content: &[ContentBlock],
+) -> Option<tokio::task::JoinHandle<()>> {
+    let verdict = verdict_for(&searches, content)?;
+    observe(&tracing::Span::current(), &verdict);
+    let signal = AnswerRetrievalSignal {
+        thread_id,
+        message_id,
+        trace_id,
+        searches,
+        verdict,
+    };
+    let (store, ctx) = (store.clone(), ctx.clone());
+    Some(tokio::spawn(async move {
+        if let Err(e) = store.insert_retrieval_signal(&ctx, &signal).await {
+            tracing::warn!(error = %e, message_id = %signal.message_id,
+                "回答の取りこぼし信号（answer_retrieval_signal）の書き込みに失敗（回答は確定済み）");
+        }
+    }))
+}
+
+impl super::ChatWorker {
+    /// done で確定した回答の取りこぼし信号を残す（[`record_answer_signal`]・書き込みは待たない）。
+    ///
+    /// 確定できなかった（リース喪失）回答と、再開（takeover・承認後の再開）した run は残さない。
+    /// 再開前の検索は記録器に無く、誤った判定を残してしまうため。
+    pub(super) fn leave_retrieval_signal(
+        &self,
+        finalized: bool,
+        ctx: &AuthContext,
+        run: &crate::store::ClaimedRun,
+        sink: &super::sink::WorkerSink,
+        content: &[ContentBlock],
+    ) {
+        if !finalized || sink.resumed() {
+            return;
+        }
+        let _ = record_answer_signal(
+            &self.store,
+            ctx,
+            run.thread_id,
+            run.message_id,
+            run.trace_id.clone(),
+            sink.retrieval().searches(),
+            content,
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "retrieval_signal_tests.rs"]
+mod tests;
