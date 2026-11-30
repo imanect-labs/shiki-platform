@@ -233,6 +233,10 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/search", &["POST"], Session, || {
             post(routes::search::search)
         }),
+        // 取りこぼし診断（本人のセッションで呼ぶ内部 API・読めない文書は区別しない 404）。
+        r("/search/diagnose", &["POST"], Session, || {
+            post(routes::search::diagnose)
+        }),
         // --- アーティファクト共通枠（Task 6.1・バージョン付き共有本文） ---
         r("/artifacts", &["GET", "POST"], Session, || {
             get(routes::artifacts::list_artifacts).post(routes::artifacts::create_artifact)
@@ -433,6 +437,13 @@ pub fn route_table() -> Vec<RouteDecl> {
                 put(routes::chat_feedback::set_message_feedback)
                     .delete(routes::chat_feedback::clear_message_feedback)
             },
+        ),
+        // 同じ文脈で生成をやり直す（本人の会話だけ・#52 の 3/3）。
+        r(
+            "/threads/{id}/messages/{message_id}/regenerate-with-context",
+            &["POST"],
+            Session,
+            || post(routes::chat_regenerate::regenerate_with_context),
         ),
         // 回答の Web 画像の代理取得（出所に現れた URL だけ・#1044）。
         r(

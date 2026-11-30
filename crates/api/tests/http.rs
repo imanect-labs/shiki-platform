@@ -1374,5 +1374,8 @@ mod bug_reports;
 #[path = "http/version_backup.rs"]
 mod version_backup;
 
+#[path = "http/search_diagnose.rs"]
+mod search_diagnose;
+
 #[path = "http/request_spans.rs"]
 mod request_spans;

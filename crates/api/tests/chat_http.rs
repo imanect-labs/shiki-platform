@@ -1883,3 +1883,162 @@ async fn chat_branch_and_fork_over_http() {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {uri}");
     }
 }
+
+/// 同じ文脈で生成をやり直す（#52 の 3/3）: 本人の回答は 200（スレッドに保存しない）、
+/// 控えの無い回答・他人／存在しないスレッドは 404、検索が無効なら 503。
+#[tokio::test]
+async fn regenerate_with_context_over_http() {
+    let Some((mut state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let pool = PgPoolOptions::new().connect(&db_url).await.unwrap();
+    let gw = llm_gateway::LlmGateway::build(
+        pool.clone(),
+        reqwest::Client::new(),
+        llm_gateway::GatewayConfig {
+            catalog: llm_gateway::ModelCatalog {
+                default_model: "fast".into(),
+                models: vec![
+                    llm_gateway::ModelEntry {
+                        id: "fast".into(),
+                        ..Default::default()
+                    },
+                    llm_gateway::ModelEntry {
+                        id: "local".into(),
+                        ..Default::default()
+                    },
+                ],
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    state.llm = Some(Arc::new(gw));
+    let (cookie, csrf) = login(&sessions, "sid-chat-regen").await;
+    let post = |uri: String, body: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(COOKIE, &cookie)
+            .header("x-csrf-token", csrf)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    // 検索が無効（search=None）なら 503。
+    let app = build_router(state.clone());
+    let resp = app
+        .clone()
+        .oneshot(post("/threads".into(), r#"{"title":"regen"}"#))
+        .await
+        .unwrap();
+    let tid = body_json(resp).await["id"].as_str().unwrap().to_string();
+    let resp = app
+        .clone()
+        .oneshot(post(
+            format!("/threads/{tid}/messages"),
+            r#"{"text":"規程は？"}"#,
+        ))
+        .await
+        .unwrap();
+    let posted = body_json(resp).await;
+    let run_id: uuid::Uuid = posted["run_id"].as_str().unwrap().parse().unwrap();
+    let mid = posted["assistant_message_id"].as_str().unwrap().to_string();
+    let regen = format!("/threads/{tid}/messages/{mid}/regenerate-with-context");
+    let resp = app.oneshot(post(regen.clone(), "{}")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // 読み直しだけに使う検索（埋め込み・ベクタ・rerank は呼ばれない）。
+    let http = reqwest::Client::new();
+    state.search = Some(Arc::new(rag::SearchService::new(
+        pool.clone(),
+        rag::RagConfig::default(),
+        Arc::new(rag::HttpEmbeddingProvider::new(
+            http.clone(),
+            "http://127.0.0.1:9",
+            "m",
+        )),
+        Arc::new(rag::HttpReranker::new(http.clone(), "http://127.0.0.1:9")),
+        Arc::new(rag::QdrantVectorStore::new(http, "http://127.0.0.1:9", "m")),
+        Arc::new(rag::TantivyFulltext::new(
+            std::env::temp_dir().join(format!("regen-http-{}", uuid::Uuid::new_v4())),
+        )),
+        Arc::new(AllowAll),
+        storage::audit::AuditRecorder::new(pool.clone()),
+    )));
+    let store = state.chat.clone().unwrap();
+    let app = build_router(state);
+
+    // 控えがまだ無い（確定していない）回答は 404。
+    let resp = app
+        .clone()
+        .oneshot(post(regen.clone(), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // 確定して控えを残すと、本人は指定したモデルでやり直せる。
+    let run = store
+        .claim_run(run_id, "it-worker", 60)
+        .await
+        .unwrap()
+        .expect("claim");
+    assert!(store
+        .finalize_run_with_ui(
+            run.run_id,
+            run.fencing_token,
+            chat::RunStatus::Done,
+            &[chat::ContentBlock::Text {
+                text: "当時の回答".into()
+            }],
+            None,
+            None,
+            &[],
+            Some((&[], 0)),
+        )
+        .await
+        .unwrap());
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM message WHERE thread_id = $1::uuid")
+            .bind(&tid)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = count().await;
+    let resp = app
+        .clone()
+        .oneshot(post(regen.clone(), r#"{"model":"local"}"#))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body["model"], "local");
+    assert_eq!(body["reproducible"], true);
+    assert_eq!(body["dropped_count"], 0);
+    assert_eq!(body["used_chunk_ids"], serde_json::json!([]));
+    assert!(body["answer"].as_str().unwrap().contains("規程は？"));
+    assert_eq!(count().await, before, "スレッドに保存しない");
+
+    // 検索のやり直しなど未知の指定は受け付けない。
+    let resp = app
+        .clone()
+        .oneshot(post(regen.clone(), r#"{"query":"x"}"#))
+        .await
+        .unwrap();
+    assert!(resp.status().is_client_error());
+
+    // 存在しないスレッド・回答は 404。
+    let missing = uuid::Uuid::new_v4();
+    let resp = app
+        .oneshot(post(
+            format!("/threads/{missing}/messages/{mid}/regenerate-with-context"),
+            "{}",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
