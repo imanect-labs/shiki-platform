@@ -25,6 +25,7 @@ mod run_model;
 mod user_urls;
 pub use opts::parse_timezone;
 mod bug_report_tool;
+mod search_marks;
 mod search_scope;
 mod sink;
 /// 生成の枠と承認待ちの保留（検証 C-P1-3）。
@@ -49,6 +50,7 @@ use authz::{AuthContext, Principal};
 use llm_gateway::LlmGateway;
 use rag::SearchService;
 use sqlx::PgPool;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::model::{ContentBlock, RunStatus, StreamEventKind};
@@ -302,9 +304,16 @@ impl ChatWorker {
         }
 
         let last_attempt = job.attempts >= job.max_attempts;
+        // 初回はユーザーが待っている生成なので、発話を受けたリクエストのトレースの**子**にする。
+        // 再試行（バックオフ後）はリンクにして、元のリクエストのトレースを何十分も伸ばさない
+        // （順番待ちの先送りは attempts を消費しないので初回のまま。先送りでは span を作らない）。
+        let span = job.span(jobq::JobSpanLink::parent_unless_retry(job.attempts));
         // 生成の間（承認待ちを含む）ジョブを再配信させない。接続は拍ごとに借りるだけ。
         let lease = job_lease::JobLease::start(self.db.clone(), job.id, vt);
-        let result = self.process_run(run_id, worker_id, slot).await;
+        let result = self
+            .process_run(run_id, worker_id, slot)
+            .instrument(span.clone())
+            .await;
         drop(lease);
         match result {
             Ok(()) => {
@@ -317,7 +326,8 @@ impl ChatWorker {
                 // 再試行しても同じ結果になる失敗（プロバイダが要求を拒否した等）は、残りの試行を
                 // 待たずに確定する。再試行の間は「生成中」に見え続けるため（#877）。
                 let give_up = last_attempt || !e.is_retryable();
-                tracing::warn!(error = %e, run_id = %run_id, last_attempt, give_up, "generation failed");
+                tracing::warn!(parent: &span, error = %e, run_id = %run_id, last_attempt, give_up,
+                    "generation failed");
                 // 確定するなら run を failed 化し UI に反映（DLQ 行き）。会話には定型文だけを
                 // 出し、上流の生エラー（プロバイダ JSON・URL 等）は last_error と tracing に留める。
                 if give_up {
@@ -345,7 +355,7 @@ impl ChatWorker {
         fencing: i64,
         status: RunStatus,
         last_error: Option<&str>,
-    ) -> Result<(), ChatError> {
+    ) -> Result<bool, ChatError> {
         self.store
             .finalize_run(
                 run_id,
@@ -355,8 +365,7 @@ impl ChatWorker {
                 last_error,
                 Some(&StreamEventKind::Status { status }),
             )
-            .await?;
-        Ok(())
+            .await
     }
 
     /// 1 run を生成する（claim→モード分岐→確定）。
@@ -379,21 +388,26 @@ impl ChatWorker {
         // （再試行しても直らない・リース切れで同じ run を取り直し続けない）。
         let Some(ctx) = build_ctx(&run) else {
             tracing::error!(%run_id, "run の tenant_id が文字ポリシーに反する（失敗で確定）");
-            return self
-                .finalize_empty(
-                    run_id,
-                    fencing,
-                    RunStatus::Failed,
-                    Some("tenant_id が不正です"),
-                )
-                .await;
+            self.finalize_empty(
+                run_id,
+                fencing,
+                RunStatus::Failed,
+                Some("tenant_id が不正です"),
+            )
+            .await?;
+            return Ok(());
         };
 
         // 明示停止済みなら即キャンセル確定（終端イベントは finalize と同一 TX）。
+        // 再試行待ちの間に停止された回答も、前の試行の検索に回の番号だけ付ける。
         if run.cancel_requested {
-            return self
+            if self
                 .finalize_empty(run_id, fencing, RunStatus::Cancelled, None)
-                .await;
+                .await?
+            {
+                self.mark_answer_searches(&ctx, &run, &[], false, None);
+            }
+            return Ok(());
         }
 
         // resume する run は、チェックポイント境界より後に残る**破棄 attempt のイベント**を
@@ -401,6 +415,11 @@ impl ChatWorker {
         // 新 attempt の行になる。削除に失敗したまま続行すると、以後の checkpoint の event_seq が
         // 破棄行を包含し、次の takeover の seed（projection 再構築）へ部分出力が混入して
         // message.content の真実まで壊れるため、**続行せず Err で job retry へ回す**。
+        // 一から作り直す試行は、前の（捨てた）試行の検索を回に数えない。チェックポイントから再開する
+        // 試行は、境界までの検索が回答に残るので全部数える。
+        let searches_since = approval_policy::restore_checkpoint(&run)
+            .is_none()
+            .then(std::time::SystemTime::now);
         if let Some(envelope) = approval_policy::restore_checkpoint(&run) {
             if let Err(e) = self
                 .store
@@ -487,41 +506,34 @@ impl ChatWorker {
             Vec::new()
         };
 
-        match gen_result {
-            Ok(()) if cancelled => {
-                self.store
-                    .finalize_run_with_ui(
-                        run_id,
-                        fencing,
-                        RunStatus::Cancelled,
-                        &content,
-                        None,
-                        Some(&StreamEventKind::Status {
-                            status: RunStatus::Cancelled,
-                        }),
-                        &ui_bindings,
-                    )
-                    .await?;
-            }
-            Ok(()) => {
-                self.store
-                    .finalize_run_with_ui(
-                        run_id,
-                        fencing,
-                        RunStatus::Done,
-                        &content,
-                        None,
-                        Some(&StreamEventKind::Done {
-                            message_id: run.message_id,
-                        }),
-                        &ui_bindings,
-                    )
-                    .await?;
-            }
-            Err(e) => {
-                // 生成失敗→retry のため確定しない（リース失効で takeover・最終試行で force_fail）。
-                return Err(e);
-            }
+        let snapshot = worker_sink.snapshot();
+        let snapshot = Some((snapshot.entries(), snapshot.truncated_count()));
+        // 生成失敗→retry のため確定しない（リース失効で takeover・最終試行で force_fail）。
+        gen_result?;
+        let (status, terminal) = if cancelled {
+            let status = RunStatus::Cancelled;
+            (status, StreamEventKind::Status { status })
+        } else {
+            let message_id = run.message_id;
+            (RunStatus::Done, StreamEventKind::Done { message_id })
+        };
+        let finalized = self
+            .store
+            .finalize_run_with_ui(
+                run_id,
+                fencing,
+                status,
+                &content,
+                None,
+                Some(&terminal),
+                &ui_bindings,
+                snapshot,
+            )
+            .await?;
+        // 確定した回答の検索に「検索し直し」「引用されなかった」の印を付ける。停止した回答は
+        // 本文が途中なので、検索の回だけ付ける。
+        if finalized {
+            self.mark_answer_searches(&ctx, &run, &content, !cancelled, searches_since);
         }
         Ok(())
     }
