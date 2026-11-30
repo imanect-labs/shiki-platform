@@ -15,6 +15,7 @@ pub mod chat_images;
 mod chat_images_cache;
 mod chat_images_fetch;
 pub mod chat_manage;
+pub mod chat_regenerate;
 pub(crate) mod chat_selection;
 pub mod chat_sharing;
 pub mod chat_skills;
