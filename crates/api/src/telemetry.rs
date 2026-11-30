@@ -8,6 +8,8 @@
 //! - 受信した W3C `traceparent` / `tracestate` は既定では読まない（trace_id は常に Shiki が
 //!   発行する）。`trust_incoming_trace_context` を有効にした信頼済みの内部経路でだけ継続する。
 //! - span・ログに載せる URL 情報はルートテンプレート（`http.route`）だけ（生パス・クエリは載せない）。
+//! - BFF が渡す問い合わせ番号（`x-shiki-inquiry-id`）は [`inquiry_id`] で形式を検査し、
+//!   リクエスト span と完了ログ行にだけ載せる（監査ログの突合には使わない）。
 //! - サンプラは [`sampler::LocalDecisionSampler`]: 外部の親の sampled フラグには従わず、
 //!   api 側の root サンプラで決める（既定は全量）。比率は OTel 標準の環境変数
 //!   `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`（例: `traceidratio` / `0.1`）で変える。
@@ -42,6 +44,37 @@ mod db_spans;
 fn env_filter() -> EnvFilter {
     EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,shiki_api=debug,authz=debug"))
+}
+
+/// BFF（Web 中継）が 1 リクエストごとに発行して渡す問い合わせ番号のヘッダ名。
+pub(crate) const INQUIRY_ID_HEADER: &str = "x-shiki-inquiry-id";
+
+/// 受信ヘッダから問い合わせ番号を取り出す。
+///
+/// ヘッダがちょうど 1 つで、値が UUID v4 の小文字ハイフン区切り（36 文字）のときだけ返す。
+/// それ以外（形式違い・大文字・複数値）は捨てる（ログ・span への任意文字列の注入を防ぐ）。
+/// 調査の手がかりにだけ使い、監査ログの突合には使わない（鍵は api 発行の trace_id。
+/// docs/design.md §4.9）。
+pub(crate) fn inquiry_id(headers: &axum::http::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(INQUIRY_ID_HEADER).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let s = value.to_str().ok()?;
+    is_lower_uuid_v4(s).then_some(s)
+}
+
+/// `xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx`（16 進は小文字のみ）に一致するか。
+fn is_lower_uuid_v4(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, &c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
+        })
+        && b[14] == b'4'
+        && matches!(b[19], b'8' | b'9' | b'a' | b'b')
 }
 
 /// プロセス終了時に span/metric をフラッシュするためのガード。
@@ -200,6 +233,8 @@ pub async fn observe(mut req: Request, next: Next) -> Response {
         .get::<axum::extract::MatchedPath>()
         .map(|p| p.as_str().to_owned())
         .unwrap_or_default();
+    // 形式を検査済みの問い合わせ番号だけ（無ければフィールドごと出さない）。
+    let inquiry = inquiry_id(req.headers()).map(str::to_owned);
     let start = Instant::now();
     let resp = next.run(req).await;
     let status = resp.status().as_u16();
@@ -217,6 +252,7 @@ pub async fn observe(mut req: Request, next: Next) -> Response {
         trace_id = %trace_id,
         method = %method,
         http.route = %route,
+        inquiry_id = inquiry.as_deref(),
         status = i64::from(status),
         latency_ms,
         "request"
