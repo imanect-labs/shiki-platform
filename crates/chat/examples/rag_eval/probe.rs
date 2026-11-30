@@ -102,8 +102,10 @@ pub(crate) async fn question(
         "kind": field("kind"),
         "gold_file": field("gold_file"),
         "no_knowledge": field("no_knowledge"),
+        // 生成の層の事実の照合に使う（`eval/rag/layers.py`）。
+        "facts": field("facts"),
     });
-    // 知識が無い問題は生成の層（部分 3）で数える。ここでは検索しない。
+    // 知識が無い問題は知識の層（answer.rs の回答と判定）で数える。ここでは診断しない。
     if question.get("no_knowledge").and_then(Value::as_bool) == Some(true) {
         return Ok(record);
     }

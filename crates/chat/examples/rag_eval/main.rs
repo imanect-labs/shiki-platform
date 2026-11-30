@@ -5,6 +5,8 @@
 //!
 //! - 解析層: 正解の文書のチャンク本文に正解の一節が入っているか（[`rag::quality::passage_found_in`]）
 //! - 検索系: [`rag::SearchService::diagnose`] を mode=dense / keyword / hybrid で回した段階ごとの順位
+//! - 生成・知識の層: チャットの古典注入と同じ検索・プロンプトで作った回答と、採点の LLM の判定
+//!   （どちらも llm-gateway 経由・`answer.rs`）
 //!
 //! を JSONL に書く。数え方（層ごとのまとめ）は Python 側（`eval/rag/layers.py`）が持つ。
 //!
@@ -14,13 +16,18 @@
 //! - 取り込みは CLI 自身が relay → consumer を回す（Tantivy の索引は `--index-dir`）。
 //!   shiki-server が同じ DB で動いていると outbox を取り合うので、止めてから回す。
 //!
-//! 使い方: `cargo run -p shiki-rag --example rag_eval -- --questions <json> --corpus-dir <dir>
-//! --index-dir <dir> --out <jsonl>`（接続先は環境変数。`settings.rs` を参照）。
+//! 製品のプロンプトと文脈の組み立て（chat・agent-core）を使うため、rag ではなく chat の example に置く
+//! （rag から chat・agent-core へは依存できない）。
+//!
+//! 使い方: `cargo run -p shiki-chat --example rag_eval -- --questions <json> --corpus-dir <dir>
+//! --index-dir <dir> --out <jsonl>`（接続先は環境変数。`settings.rs`・`llm.rs` を参照）。
 
 // 評価用の CLI: 失敗は標準エラーに出して終了コードで返す。
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod answer;
 mod ingest;
+mod llm;
 mod preflight;
 mod probe;
 mod settings;
@@ -82,6 +89,7 @@ async fn main() {
 async fn run() -> Result<(), BoxError> {
     let args = parse_args()?;
     let settings = settings::Settings::from_env()?;
+    let llm_settings = llm::LlmSettings::from_env()?;
     let questions: serde_json::Value = serde_json::from_slice(&std::fs::read(&args.questions)?)?;
     let questions = questions
         .get("questions")
@@ -90,13 +98,25 @@ async fn run() -> Result<(), BoxError> {
     let docs = ingest::corpus_files(&args.corpus_dir)?;
 
     let env = wiring::connect(&settings, &args.index_dir).await?;
+    let generator = answer::Generator::new(&env, llm_settings)?;
     let mut out = std::io::BufWriter::new(std::fs::File::create(&args.out)?);
-    writeln!(out, "{}", settings.config_line(env.ctx.tenant_id()))?;
+    let mut config = settings.config_line(env.ctx.tenant_id());
+    let (prompt_version, llm) = generator.config_fields();
+    config["prompt_version"] = prompt_version;
+    config["llm"] = llm;
+    writeln!(out, "{config}")?;
 
     let files = ingest::ingest(&env, &settings, &docs).await?;
-    for question in questions {
-        let record = probe::question(&env, &settings, &files, question).await?;
+    for (i, question) in questions.iter().enumerate() {
+        let mut record = probe::question(&env, &settings, &files, question).await?;
+        let gold = question
+            .get("gold_file")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|g| files.get(g))
+            .map(|(id, _)| *id);
+        record["answer"] = generator.question(&env, &settings, gold, question).await;
         writeln!(out, "{record}")?;
+        eprintln!("rag_eval: {}/{} 問", i + 1, questions.len());
     }
     out.flush()?;
     eprintln!(
