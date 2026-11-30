@@ -245,3 +245,65 @@ async fn annotate_trace_without_tags_sends_only_the_score() {
         .await;
     assert_eq!(captured.lock().unwrap().len(), 1);
 }
+
+/// **207 のボディの `errors` を読む。** 一部のイベント（例えばスコア）だけが拒まれても 207 が
+/// 返るので、ステータスだけでは見逃す。拒まれたイベントの id が返ること。
+#[tokio::test]
+async fn annotate_trace_reports_events_rejected_inside_a_207() {
+    async fn partial(Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
+        let score_id = body["batch"][1]["id"].clone();
+        (
+            StatusCode::MULTI_STATUS,
+            Json(serde_json::json!({
+                "successes": [{ "id": body["batch"][0]["id"], "status": 201 }],
+                "errors": [{ "id": score_id, "status": 400, "message": "invalid" }],
+            })),
+        )
+    }
+    let app = Router::new().route("/api/public/ingestion", post(partial));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let client = LangfuseClient::new(
+        reqwest::Client::new(),
+        &LangfuseConfig {
+            base_url: format!("http://{addr}"),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+        },
+    );
+    let tags = vec!["rag:zero".to_owned()];
+    let failed = client
+        .annotate_trace(annotation(
+            "trace-abc",
+            "msg-9",
+            &tags,
+            &[("rag_outcome", 0.0)],
+        ))
+        .await;
+    assert_eq!(failed, vec!["msg-9-score-rag_outcome".to_owned()]);
+
+    // 全件成功（errors が空）・ボディが JSON でない 207 は失敗なし。
+    let (ok_client, _) = spawn().await;
+    assert!(ok_client
+        .annotate_trace(annotation("trace-abc", "msg-10", &tags, &[]))
+        .await
+        .is_empty());
+}
+
+#[test]
+fn failed_events_reads_ids_and_statuses() {
+    use llm_gateway::langfuse::failed_events;
+    let body = serde_json::json!({
+        "successes": [{ "id": "a", "status": 201 }],
+        "errors": [{ "id": "b", "status": 400 }, { "id": "c", "status": 500 }],
+    });
+    assert_eq!(
+        failed_events(&body),
+        vec![("b".to_owned(), 400), ("c".to_owned(), 500)]
+    );
+    assert!(failed_events(&serde_json::json!({ "successes": [] })).is_empty());
+    assert!(failed_events(&Value::Null).is_empty());
+}

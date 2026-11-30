@@ -114,3 +114,20 @@ fn tags_are_fixed_vocabulary_only() {
         }
     }
 }
+
+#[test]
+fn the_best_search_wins_regardless_of_order() {
+    // hit の後に 0 件の回があっても hit（並びの最後ではなく最良で決める）。
+    let a = answer_outcome(&[
+        rec(5, Some((Outcome::Hit, None))),
+        rec(0, zero(ZeroReason::NoCandidates)),
+    ])
+    .unwrap();
+    assert_eq!(a.outcome, Outcome::Hit);
+    let a = answer_outcome(&[
+        rec(1, Some((Outcome::Low, None))),
+        rec(0, zero(ZeroReason::NoCandidates)),
+    ])
+    .unwrap();
+    assert_eq!(a.outcome, Outcome::Low);
+}

@@ -65,6 +65,25 @@ pub struct TraceAnnotation<'a> {
     pub scores: &'a [(&'a str, f64)],
 }
 
+/// ingestion の応答ボディ（`{"successes": [...], "errors": [{"id", "status", ...}]}`）から、
+/// 登録に失敗したイベントの id とステータスを取り出す（形が違えば空）。
+#[must_use]
+pub fn failed_events(body: &Value) -> Vec<(String, u64)> {
+    body.get("errors")
+        .and_then(Value::as_array)
+        .map(|errs| {
+            errs.iter()
+                .map(|e| {
+                    (
+                        e.get("id").and_then(Value::as_str).unwrap_or("").to_owned(),
+                        e.get("status").and_then(Value::as_u64).unwrap_or(0),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// trace の印の batch（[`LangfuseClient::annotate_trace`] が送るもの）。
 #[must_use]
 pub fn annotation_batch(a: &TraceAnnotation<'_>, timestamp: &str) -> Value {
@@ -98,16 +117,20 @@ pub fn annotation_batch(a: &TraceAnnotation<'_>, timestamp: &str) -> Value {
 
 impl LangfuseClient {
     /// 既存の trace に印（タグ・スコア）を付ける（best-effort・エラーは warn）。
-    pub async fn annotate_trace(&self, a: TraceAnnotation<'_>) {
+    /// 戻り値は Langfuse が登録を拒んだイベントの id（207 の `errors`）。
+    pub async fn annotate_trace(&self, a: TraceAnnotation<'_>) -> Vec<String> {
         if a.tags.is_empty() && a.scores.is_empty() {
-            return;
+            return Vec::new();
         }
         let now = chrono::Utc::now().to_rfc3339();
-        self.ingest(&annotation_batch(&a, &now)).await;
+        self.ingest(&annotation_batch(&a, &now)).await
     }
 
-    /// ingestion へ batch を送る（best-effort・エラーは warn）。
-    async fn ingest(&self, batch: &Value) {
+    /// ingestion へ batch を送る（best-effort・エラーは warn）。登録に失敗したイベントの id を返す。
+    ///
+    /// Langfuse の ingestion は batch の一部だけが失敗しても 207 を返し、失敗はボディの `errors`
+    /// にだけ載る。ステータスだけ見ると個別のタグ・スコアの登録失敗を見逃すため、ボディも読む。
+    async fn ingest(&self, batch: &Value) -> Vec<String> {
         let url = format!("{}/api/public/ingestion", self.base_url);
         let res = self
             .http
@@ -117,9 +140,23 @@ impl LangfuseClient {
             .send_traced()
             .await;
         match res {
-            Ok(r) if r.status().is_success() => {}
-            Ok(r) => tracing::warn!(status = %r.status(), "langfuse ingestion non-success"),
-            Err(e) => tracing::warn!(error = %e, "langfuse ingestion failed"),
+            Ok(r) if r.status().is_success() => {
+                let body: Value = r.json().await.unwrap_or(Value::Null);
+                let failed = failed_events(&body);
+                for (id, status) in &failed {
+                    // 文言（message）は載せない（イベントの id とステータスだけ）。
+                    tracing::warn!(event_id = %id, status = *status, "langfuse ingestion event rejected");
+                }
+                failed.into_iter().map(|(id, _)| id).collect()
+            }
+            Ok(r) => {
+                tracing::warn!(status = %r.status(), "langfuse ingestion non-success");
+                Vec::new()
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "langfuse ingestion failed");
+                Vec::new()
+            }
         }
     }
 
@@ -190,6 +227,6 @@ impl LangfuseClient {
                 }
             ]
         });
-        self.ingest(&batch).await;
+        let _ = self.ingest(&batch).await;
     }
 }

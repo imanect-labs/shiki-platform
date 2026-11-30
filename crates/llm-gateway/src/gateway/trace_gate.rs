@@ -16,13 +16,15 @@ impl LlmGateway {
         scores: &[(&str, f64)],
     ) {
         if let Some(lf) = &self.inner.langfuse {
-            lf.annotate_trace(TraceAnnotation {
-                trace_id,
-                annotation_id,
-                tags,
-                scores,
-            })
-            .await;
+            // 拒まれたイベントは langfuse 側で WARN 済み（best-effort なのでここでは捨てる）。
+            let _ = lf
+                .annotate_trace(TraceAnnotation {
+                    trace_id,
+                    annotation_id,
+                    tags,
+                    scores,
+                })
+                .await;
         }
     }
 
