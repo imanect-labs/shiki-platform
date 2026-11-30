@@ -33,9 +33,11 @@ pub mod record_source;
 pub mod rerank;
 pub mod search;
 pub mod search_log;
+pub mod search_log_marks;
 pub mod search_outcome;
 pub mod search_types;
 pub mod store;
+mod telemetry;
 pub mod types;
 pub mod vector_qdrant;
 pub mod vector_store;
@@ -67,6 +69,7 @@ pub use search::{
     SearchOutput, SearchService, DEFAULT_READ_CHARS, MAX_DIAGNOSE_FILES, MAX_READ_CHARS,
 };
 pub use search_log::{SearchCaller, SearchLog, SearchLogEntry, SearchLogRow, ZeroReason};
+pub use search_log_marks::AnswerMarks;
 // 理由の列挙は `search_log::ZeroReason`（記録の列）と名前が重なるので、モジュール経由で使う。
 pub use search_outcome::{Outcome, SearchOutcome};
 pub use search_types::{
