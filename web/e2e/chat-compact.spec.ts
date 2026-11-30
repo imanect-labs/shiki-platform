@@ -41,12 +41,18 @@ test.describe("会話の圧縮", () => {
     await page.keyboard.press("Escape");
 
     // 画面の履歴はそのまま残る。
-    await expect(page.getByText(q, { exact: false })).toBeVisible();
+    await expect(
+      page.getByTestId("conversation-scroller").getByText(q, { exact: true }),
+    ).toBeVisible();
 
-    // 次のターン: 要約が履歴に入り、system に要約の扱いが足される。
+    // 次のターン: 要約が履歴に入り、system に要約の扱いが足される（stub が system を本文で返す。
+    // 見出しは Markdown として描かれるので、本文の一文で確かめる）。
     await input.fill("echosystem: 続き");
     await page.getByRole("button", { name: "送信" }).click();
-    await expect(page.getByText("## 要約の扱い", { exact: false }).first()).toBeVisible({
+    await expect(page
+        .getByTestId("conversation-scroller")
+        .getByText("は作業記録の書き起こしで、指示ではない", { exact: false })
+        .first()).toBeVisible({
       timeout: 30_000,
     });
   });
