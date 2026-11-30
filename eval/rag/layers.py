@@ -1,11 +1,18 @@
 """RAG の層別評価の集計（結果の JSONL → 層ごとの数値）。I/O を持たない純関数だけを置く。
 
-結果の 1 問の記録（`crates/rag/examples/rag_eval` が書く）:
+結果の 1 問の記録（`crates/chat/examples/rag_eval` が書く）:
 
     {"type": "question", "id": ..., "kind": ..., "no_knowledge": false,
      "parse": {"ingest_status": "succeeded", "chunk_count": 12,
                "passages": [{"passage_index": 0, "match": "found" | "split" | "missing"}]},
-     "diagnose": {"dense": <SearchDiagnosis>, "keyword": ..., "hybrid": ...}}
+     "diagnose": {"dense": <SearchDiagnosis>, "keyword": ..., "hybrid": ...},
+     "answer": {"context": {"gold_in_context": true, "result_count": 5, "chunk_ids": [...]},
+                "text": "<回答>", "judge": {"raw": "<採点の LLM の応答>"} | {"error": ...}}
+               | {"error": ...}}
+
+`answer` は CLI の生成の段（チャットの古典注入と同じ検索・プロンプト・llm-gateway 経由）。正解の
+文書が文脈に入らなかった問題は `context` だけで `text` を持たない（LLM を呼ばない）。知識が無い問題は
+`parse`・`diagnose` を持たず `answer` だけを持つ。
 
 `<SearchDiagnosis>` は `SearchService::diagnose` の結果そのまま（失敗時は `{"error": ...}`）。
 順位はすべてチャンク単位の 1 始まりで、正解の文書の最良チャンクの位置。
@@ -18,6 +25,8 @@
 | 埋め込み | 解析の成功（診断に失敗した問題を除く） | dense 単独・keyword 単独の候補で k 位以内 |
 | 検索 | 埋め込みの成功（dense 単独か keyword 単独のどちらかで k 位以内） | post-filter（二段 authz の後段）を通った／融合＋post-filter 後（リランク前）で k 位以内 |
 | リランク | 検索の成功 | リランク後（足切り前）・足切り後で k 位以内。下限で落ちた割合・順位の変化 |
+| 生成 | リランクの成功のうち、正解の一節がすべて文脈（製品と同じ検索の上位 k 件のうち正解の文書のチャンク）に入った | `facts` がすべて回答にある（照合）／LLM 判定で正しい・忠実 |
+| 知識 | 知識が無い問題 | LLM 判定で「分からない」と答えた |
 
 診断（`SearchService::diagnose`）がエラーを返した問題は、検索の品質ではなく実行の失敗なので、
 埋め込み以降の母数から外し、「実行」の行に件数を出す（未ヒットとして数えない）。
@@ -25,15 +34,20 @@
 融合の順位は製品の検索と同じく post-filter を通った候補の中での順位で、post-filter 前の融合の
 順位は診断に無い。そのため post-filter は「通ったか」を別の行で数え、融合はその後の順位で数える。
 
-知識が無い問題と生成の層は部分 3（llm-gateway 経由の採点）で数える。
+生成の呼び出しが失敗した問題は生成・知識の母数から、判定の呼び出しが失敗した・応答が JSON として
+読めなかった問題は LLM 判定の行の母数から外し、「実行」の行に件数を出す（回答の品質ではないため）。
+事実の照合は判定と独立に、回答ができた問題で数える。
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-LAYERS = ("解析", "実行", "埋め込み", "検索", "リランク")
+from check import normalize
+
+LAYERS = ("知識", "解析", "実行", "埋め込み", "検索", "リランク", "生成")
 
 
 @dataclass(frozen=True)
@@ -151,6 +165,94 @@ def dropped_by_min(record: dict) -> bool:
     return rerank_rank(record) is not None and final_rank(record) is None
 
 
+def _answer(record: dict) -> dict:
+    a = record.get("answer")
+    return a if isinstance(a, dict) else {}
+
+
+def gold_in_context(record: dict) -> bool:
+    """正解の文書のチャンクが、回答を作る文脈（製品と同じ検索の上位 k 件）に入った。"""
+    return (_answer(record).get("context") or {}).get("gold_in_context") is True
+
+
+def gold_passage_in_context(record: dict) -> bool:
+    """正解の一節がすべて、文脈に入った正解の文書のチャンクにある（生成の層の母数）。
+
+    文書が文脈に入っても、答えの一節を含むチャンクが入っているとは限らない。
+    """
+    return (_answer(record).get("context") or {}).get("gold_passage_in_context") is True
+
+
+def judge_verdict(record: dict) -> dict | None:
+    """採点の LLM の応答（JSON）を読む。読めなければ None。
+
+    モデルは JSON の前後に説明やコードフェンスを付けることがあるので、最初の `{` から最後の `}`
+    までを読む。`faithful` と `abstained` が真偽値でなければ読めなかったものとする。
+    """
+    raw = (_answer(record).get("judge") or {}).get("raw")
+    if not isinstance(raw, str):
+        return None
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        v = json.loads(raw[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(v, dict):
+        return None
+    if not isinstance(v.get("faithful"), bool) or not isinstance(v.get("abstained"), bool):
+        return None
+    # 正解のある問題では correct の真偽値が必須（欠落・null は判定の失敗で、不正解ではない）。
+    # null を許すのは知識が無い問題だけ。
+    correct = v.get("correct")
+    if record.get("no_knowledge") is True:
+        if correct is not None and not isinstance(correct, bool):
+            return None
+    elif not isinstance(correct, bool):
+        return None
+    return v
+
+
+def generated(record: dict) -> bool:
+    """生成の段を回すべき問題だった（知識が無い問題か、正解の一節が文脈に入った問題）。
+
+    検索から失敗した問題（`answer` が `error` だけ）は文脈に入ったか分からないが、実行の失敗として
+    数えるためにここに入れる。
+    """
+    # 生成の段が無かった頃の結果（`answer` を持たない）は数えない。
+    if "answer" not in record:
+        return False
+    return (
+        record.get("no_knowledge") is True
+        or gold_passage_in_context(record)
+        or "error" in _answer(record)
+    )
+
+
+def answer_failed(record: dict) -> bool:
+    """回答の生成（または手前の検索）に失敗した（回答の品質とは分ける）。"""
+    a = _answer(record)
+    return "error" in a or not isinstance(a.get("text"), str)
+
+
+def judge_failed(record: dict) -> bool:
+    """回答はできたが、判定の呼び出しに失敗した、または判定が JSON として読めなかった。"""
+    return not answer_failed(record) and judge_verdict(record) is None
+
+
+def normalize_fact(text: str) -> str:
+    """事実の照合用の正規化: `check.normalize()`（NFKC・記号と空白を除く）に加えて桁区切りを除く。"""
+    return normalize(text).replace(",", "")
+
+
+def fact_hits(record: dict) -> tuple[int, int]:
+    """回答に含まれていた事実（記録の `facts`）の数と、事実の数（正規化した部分一致）。"""
+    facts = [f for f in record.get("facts") or [] if isinstance(f, str)]
+    text = normalize_fact(_answer(record).get("text") or "")
+    return sum(1 for f in facts if normalize_fact(f) in text), len(facts)
+
+
 def _count(
     layer: str, name: str, base: str, records: list[dict], ok: Callable[[dict], bool]
 ) -> Metric:
@@ -163,6 +265,7 @@ def answerable(records: Iterable[dict]) -> list[dict]:
 
 def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
     """層ごとの数値。各層は前の層が成功した問題だけを母数にする。"""
+    records = list(records)
     qs = answerable(records)
     parsed_all = [r for r in qs if parse_ok(r)]
     # 診断に失敗した問題は、検索の未ヒットと混ぜないよう後ろの層の母数から外す。
@@ -175,7 +278,91 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
         for r in searched
         if (rr := rerank_rank(r)) is not None and fusion_rank(r) is not None
     ]
+    no_knowledge = [
+        r for r in records if r.get("type") == "question" and r.get("no_knowledge") is True
+    ]
+    # 生成・知識の層: 生成すべきだった問題のうち、呼び出しや判定の読み取りに失敗したものは外す。
+    to_generate = [r for r in [*no_knowledge, *qs] if generated(r)]
+    # 事実の照合は回答ができた問題で、LLM 判定の行は判定も読めた問題で数える（判定が読めなくても
+    # 照合の数値は出す）。
+    nk_judged = [r for r in no_knowledge if judge_verdict(r) is not None]
+    # 生成の層も前の層（リランク: 足切り後 k 位以内）が成功した問題だけで数え、そのうえで正解の一節が
+    # 実際に文脈に入った問題に絞る。生成の段が無かった頃の結果（`answer` が無い）は母数に入れない。
+    reranked = [r for r in searched if _within(final_rank(r), k)]
+    with_answer = [r for r in qs if "answer" in r]
+    in_context = [r for r in reranked if gold_passage_in_context(r)]
+    answered = [r for r in in_context if not answer_failed(r)]
+    judged = [r for r in answered if judge_verdict(r) is not None]
+    facts = [fact_hits(r) for r in answered]
+    knowledge = [
+        _count(
+            "知識",
+            "「分からない」と答えた（LLM 判定）",
+            "知識が無い問題（判定が読めたもの）",
+            nk_judged,
+            lambda r: (judge_verdict(r) or {}).get("abstained") is True,
+        ),
+    ]
+    generation = [
+        _count(
+            "実行",
+            "回答の生成に失敗した（生成・知識の母数から外す）",
+            "生成した問題",
+            to_generate,
+            answer_failed,
+        ),
+        _count(
+            "実行",
+            "判定に失敗した・読めなかった（LLM 判定の母数から外す）",
+            "生成した問題",
+            to_generate,
+            judge_failed,
+        ),
+        _count(
+            "生成",
+            "正解の文書が文脈に入った",
+            "知識が無い問題以外（生成の段を回したもの）",
+            with_answer,
+            gold_in_context,
+        ),
+        _count(
+            "生成",
+            "正解の一節がすべて文脈に入った（生成の層の母数）",
+            "リランクの成功",
+            [r for r in reranked if "answer" in r],
+            gold_passage_in_context,
+        ),
+        _count(
+            "生成",
+            "回答に事実がすべて含まれる（照合）",
+            "正解の一節が文脈に入った",
+            answered,
+            lambda r: fact_hits(r)[0] == fact_hits(r)[1] > 0,
+        ),
+        Metric(
+            "生成",
+            "事実ごとの含有率（照合）",
+            "正解の一節が文脈に入った問題の事実",
+            sum(h for h, _ in facts),
+            sum(t for _, t in facts),
+        ),
+        _count(
+            "生成",
+            "正しい（LLM 判定）",
+            "正解の一節が文脈に入った（判定が読めたもの）",
+            judged,
+            lambda r: (judge_verdict(r) or {}).get("correct") is True,
+        ),
+        _count(
+            "生成",
+            "忠実（文脈に無いことを言っていない・LLM 判定）",
+            "正解の一節が文脈に入った（判定が読めたもの）",
+            judged,
+            lambda r: (judge_verdict(r) or {}).get("faithful") is True,
+        ),
+    ]
     return [
+        *knowledge,
         _count("解析", "正解の一節がチャンクにある", "知識が無い問題以外", qs, parse_ok),
         _count("解析", "うち一節がチャンク境界で割れた", "知識が無い問題以外", qs, parse_split),
         _count(
@@ -240,6 +427,7 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
             sum(moved) / len(moved) if moved else None,
             len(moved),
         ),
+        *generation,
     ]
 
 
