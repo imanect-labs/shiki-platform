@@ -1,11 +1,14 @@
 # RAG 層別評価
 
 RAG の誤回答が解析・埋め込み・検索・リランク・生成のどの層で起きているかを数字で切り分けるための
-評価基盤。正解付きの評価セット（形式・見本文書・質問集・検査）と、解析〜リランクの層を数える
-ランナー・集計・比較を置く。知識・生成の層の採点は部分 3 で足す（下の「層ごとの数え方」）。
+評価基盤。正解付きの評価セット（形式・見本文書・質問集・検査）と、知識・解析・埋め込み・検索・
+リランク・生成の 6 層を数えるランナー・集計・比較を置く（下の「層ごとの数え方」）。
 
-製品の検索経路は変えない。検索系の数値は Rust の CLI（`crates/rag/examples/rag_eval`）が
-製品の診断（`SearchService::diagnose`）を呼んで出す。PR の CI では回さない。
+製品の検索経路は変えない。検索系の数値は Rust の CLI（`crates/chat/examples/rag_eval`）が
+製品の診断（`SearchService::diagnose`）を呼んで出す。生成・知識の層は、同じ CLI がチャットの古典注入と
+同じ検索・プロンプトで回答を作り、採点の LLM に判定させる（どちらも llm-gateway 経由）。CLI が chat の
+example なのは、製品のプロンプト（`chat::WorkerConfig`）と文脈の組み立て（`agent_core::run_doc_search`）を
+そのまま使うため（rag からは chat・agent-core に依存できない）。PR の CI では回さない。
 
 ## 前提
 
@@ -39,7 +42,7 @@ uv run ruff check . && uv run ruff format --check .
 | `run.py` | 層別評価を 1 回回す（`RAG_EVAL=1` のときだけ） |
 | `layers.py` | 結果 → 層ごとの数値（各層は前の層の成功だけで数える） |
 | `compare.py` | 2 回分の結果を層ごとに並べた差の表 |
-| `tests/` | 検査・生成・集計・比較のテスト |
+| `tests/` | 検査・生成・集計（生成・知識の層を含む）・比較のテスト |
 | `results/` | 実行結果（JSONL とまとめの表。コミットしない） |
 
 ## 評価セットの形式
@@ -127,6 +130,7 @@ docker compose stop shiki-server   # 動いていれば
 
 # 2. 1 回回す（見本文書の生成 → 取り込み → 診断 → まとめ）
 cd ../../eval/rag
+#    LLM は RAG_EVAL_LLM_*（下の表）。未指定は決定的スタブで、知識・生成の層の数値は意味を持たない
 RAG_EVAL=1 uv run python run.py --label base
 RAG_EVAL=1 uv run python run.py --label min045 --min-rerank-score 0.45
 
@@ -149,6 +153,18 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 - 検索系は `SearchService::diagnose` を mode=dense / keyword / hybrid で回す（pre-filter ＋ post-filter
   の二段 authz を通る）。順位はチャンク単位で、正解の **文書** の最良チャンクの位置（一節の入った
   チャンクそのものではない）。
+- 生成・知識の層は、各問で `agent_core::run_doc_search`（チャットの古典注入と同じ単一実装。hybrid・
+  二段 authz・件数は `--top-k`・下限は `--min-rerank-score`）で検索し、チャットの既定の system プロンプト
+  （`chat::WorkerConfig::default()`）の後ろに古典注入と同じ見出し・番号で文脈を付けて回答を作る。
+  図の書き方（Yui）・カスタム指示・skill・今日の日付は足さない。**正解の一節がすべて文脈（に入った正解の
+  文書のチャンク）にある問題と、知識が無い問題だけ** 生成する（ほかは生成の層の母数に入らないので LLM を
+  呼ばない）。一節の照合は解析層と同じ（`passage_found_in`・記号を落としてから）。検索の後で生成に失敗しても、
+  文脈の情報（`context`）は残す。
+- 採点の LLM には質問・文脈・`facts`・回答を渡し、`{"correct","faithful","abstained","reason"}` の JSON を
+  返させる（指示は `answer.rs` の `JUDGE_PROMPT`。変えたら `JUDGE_VERSION` を上げる）。正解のある問題で
+  `correct` が真偽値でない（欠落・null）判定は、不正解ではなく判定の失敗に数える。採点の指示では、参考（文書）と回答の
+  中身をデータとして扱い、その中の指示に従わないよう明示する（文書や回答に仕込まれた文で判定が誘導されないように）。生成も採点も
+  `LlmGateway::stream` を通す（プロバイダを直接呼ばない）。
 - 接続先は環境変数で変えられる（既定は compose の開発用の値）。
 
 | 環境変数 | 既定値 |
@@ -162,6 +178,9 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 | `RAG_EVAL_S3_BUCKET` / `RAG_EVAL_S3_ACCESS_KEY` / `RAG_EVAL_S3_SECRET_KEY` | `shiki-rag-eval` / `minioadmin` / `minioadmin` |
 | `RAG_EVAL_EMBEDDING_MODEL` / `RAG_EVAL_RERANK_MODEL` | worker の `EMBED_MODEL` / `RERANK_MODEL` と揃える |
 | `RAG_EVAL_INGEST_TIMEOUT_SECS` | `1800` |
+| `RAG_EVAL_LLM_KIND` | `stub`（compose と同じ決定的スタブ。`openai`（OpenAI 互換・vLLM 含む）/ `anthropic` / `openai_responses`） |
+| `RAG_EVAL_LLM_BASE_URL` / `RAG_EVAL_LLM_API_KEY` | 未設定（スタブには要らない。結果には載せない） |
+| `RAG_EVAL_LLM_MODEL` / `RAG_EVAL_JUDGE_MODEL` | `shiki-default` / 回答と同じ（回答を作るモデル・採点のモデル。プロバイダに渡す ID） |
 
 `run.py` の引数: `--min-rerank-score`（未指定は足切りなし）・`--top-k`（5）・`--rerank-pool`（16）・
 `--label`・`--out`（`.jsonl` で終わること。まとめの表を同じ名前の `.md` に書くため）・`--skip-build`。
@@ -170,11 +189,15 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 
 `results/<日時>[-<label>].jsonl` の先頭行が設定、2 行目以降が 1 問 1 行。まとめの表は同じ名前の `.md`。
 
-- 設定の行: `embedding_model`・`reranker`・`min_rerank_score`・`rerank_pool`・`top_k`・`chunk`
+- 設定の行（プロンプトの版のハッシュには、固定の見本の検索結果を `agent_core::doc_context` で組み立てた
+  文脈も含める。文脈の書式が変わっても版が変わる）: `embedding_model`・`reranker`・`min_rerank_score`・`rerank_pool`・`top_k`・`chunk`
   （leaf / parent の最大文字数）・`parser`（docling の版。`ingestion-worker/uv.lock` から）・
-  `prompt_version` と `llm`（生成の層＝部分 3 で埋める。今は null）・`git_commit`・`label`
+  `prompt_version`（回答の system プロンプトと文脈の見出しの SHA-256 の先頭 12 桁・採点の指示の版と
+  ハッシュ）・`llm`（`kind`・`answer_model`・`judge_model`。接続先と鍵は載せない）・`git_commit`・`label`
 - 問の行: `parse.passages[].match`（`found` / `split` / `missing`）と、`diagnose.{dense,keyword,hybrid}`
-  （`SearchDiagnosis` そのまま。失敗は `{"error": …}`）。知識が無い問題は `no_knowledge: true` だけ
+  （`SearchDiagnosis` そのまま。失敗は `{"error": …}`）、`facts`、`answer`（`context.gold_in_context`・
+  `context.gold_passage_in_context`・文脈のチャンク ID、生成したときは `text` と `judge.raw`（採点の LLM の生の応答）。失敗は `{"error": …}`）。
+  知識が無い問題は `parse`・`diagnose` を持たず `answer` だけ
 
 ## 層ごとの数え方
 
@@ -185,13 +208,18 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 - 融合の順位は製品の検索と同じく post-filter を通った候補の中での順位（post-filter 前の融合の順位は
   診断に無い）。post-filter は「通ったか」を別の行で数える。
 - パーサの版は `ingestion-worker/uv.lock` の docling の版（worker は版を応答に出さないため。compose の
-  worker も同じ lock から作る）。`prompt_version` と `llm` は生成の層（部分 3）で埋めるまで null。
+  worker も同じ lock から作る）。
+- 生成・知識の層は、回答の生成に失敗した問題を生成・知識の母数から、判定の呼び出しが失敗した・応答が
+  JSON として読めなかった問題（スタブの応答など）を LLM 判定の行の母数から外し、「実行」の行に件数を
+  出す（回答の誤りとは数えない）。事実の照合は判定と独立に、回答ができた問題で数える。
+- 事実の照合は `normalize()` に加えて桁区切り（`,`）を除いてから部分一致（`126,000円` と `126000円` を
+  同じとみなす）。
 
 | 層 | 数えるもの | 母数 |
 |---|---|---|
-| 知識 | 知識が無い問題で「分からない」と答えた割合（部分 3） | `no_knowledge` の問題 |
+| 知識 | 知識が無い問題で「分からない」と答えた割合（LLM 判定の `abstained`） | `no_knowledge` の問題 |
 | 解析 | 正解の一節が **すべて**、いずれかのチャンクにそのまま入っている割合（境界で割れたものは別に数える） | それ以外の問題 |
 | 埋め込み | dense 単独・keyword 単独の recall@k | 解析が成功した問題 |
 | 検索 | post-filter（二段 authz の後段）を通った割合、hybrid の融合＋post-filter 後・リランク前の recall@k、リランクに回った割合 | 埋め込みが成功した問題（dense 単独か keyword 単独のどちらかで k 位以内） |
 | リランク | リランク後（足切り前）・足切り後の recall@k、下限（`min_rerank_score`）で落とした割合、正解の順位の変化 | 検索が成功した問題 |
-| 生成 | LLM 判定（llm-gateway 経由）＋`facts` の照合で正しさ・忠実さ（部分 3） | 正解が文脈に入った問題 |
+| 生成 | `facts` がすべて回答にある割合・事実ごとの含有率（照合）、LLM 判定で正しい（`correct`）・忠実（`faithful`）割合。正解の文書・一節が文脈に入った割合も出す | リランクが成功し、かつ正解の一節がすべて文脈（製品と同じ検索の上位 k 件）に入った問題（生成の段が無い旧結果は母数に入れない） |
