@@ -3,6 +3,7 @@
 import type { components } from "@/generated/api";
 
 import { apiFetch } from "./api";
+import { measureSearch } from "./client-timing";
 import { numberedName } from "./file-name";
 import { sha256Hex } from "./sha256";
 import { storageScopeGeneration } from "./user-storage";
@@ -125,16 +126,20 @@ export function listChildren(opts: {
   /// 名前の部分一致検索。指定時はフォルダ階層を跨いで横断検索する。
   q?: string;
 }): Promise<ChildrenResponse> {
-  return apiFetch(
-    `/nodes${qs({
-      parent_id: opts.parentId,
-      sort: opts.sort,
-      desc: opts.desc ? "true" : undefined,
-      cursor: opts.cursor,
-      limit: opts.limit,
-      q: opts.q,
-    })}`,
-  ).then((r) => okJson<ChildrenResponse>(r));
+  const send = () =>
+    apiFetch(
+      `/nodes${qs({
+        parent_id: opts.parentId,
+        sort: opts.sort,
+        desc: opts.desc ? "true" : undefined,
+        cursor: opts.cursor,
+        limit: opts.limit,
+        q: opts.q,
+      })}`,
+    );
+  // 名前検索（q 指定時）だけ、ブラウザでの受信時間を問い合わせ番号つきで記録する（BFF の分類と同じ条件）。
+  if (opts.q?.trim()) return measureSearch("drive_name_search", send, (r) => okJson<ChildrenResponse>(r));
+  return send().then((r) => okJson<ChildrenResponse>(r));
 }
 
 /// ノードのパンくず（root→自身。読める接頭のみ）。

@@ -83,6 +83,25 @@ fn observe(
     }
 }
 
+/// 検索 1 回の分類を観測へ出す（span 属性・カウンタ・zero/low のログ・[`crate::search_observe`]）。
+fn observe_outcome(
+    span: &tracing::Span,
+    ctx: &AuthContext,
+    trail: &crate::AuditTrail<'_>,
+    output: &SearchOutput,
+    top_k: usize,
+) {
+    crate::search_observe::finish(
+        span,
+        ctx.tenant_id(),
+        trail.source,
+        &output.debug,
+        (output.results.len(), top_k),
+        output.outcome(top_k),
+        trail.trace_id,
+    );
+}
+
 /// バックフィルの上限（PIT-2: 候補が尽きるまで最終件数が top_k を下回らない）。
 const MAX_BACKFILL_ROUNDS: u32 = 3;
 /// 1 回の取得数（fetch_k）の上限。
@@ -280,7 +299,8 @@ impl SearchService {
     /// 残さない（診断側が `rag.diagnose` を残す）。
     ///
     /// 検索全体を `rag.search` span で包み、pre-filter／post-filter 前後の件数とヒット件数を
-    /// 刻む（[`crate::telemetry`]・本文は載せない）。
+    /// 刻む（[`crate::telemetry`]・本文は載せない）。通常の検索（probe なし）は終わったら結果を
+    /// 1 回だけ分類して観測へ出す（[`crate::search_observe`]）。診断は検索ではないので出さない。
     #[allow(clippy::too_many_arguments)] // search の引数＋上限・観測点（呼び出しは本モジュール内）。
     pub(super) async fn search_bounded(
         &self,
@@ -294,14 +314,25 @@ impl SearchService {
         probe: Option<&mut diagnose::DiagnoseProbe>,
     ) -> Result<SearchOutput, RagError> {
         let top_k = self.effective_top_k(top_k);
+        let observed = probe.is_none();
         let span = crate::telemetry::search_span(top_k, mode, scope.is_some());
         let res = self
             .search_traced(ctx, query, top_k, mode, scope, bounds, trail, probe)
             .instrument(span.clone())
             .await;
         match &res {
-            Ok(out) => crate::telemetry::record_search(&span, &out.debug, out.results.len()),
-            Err(e) => crate::telemetry::record_error(&span, e),
+            Ok(out) => {
+                crate::telemetry::record_search(&span, &out.debug, out.results.len());
+                if observed {
+                    observe_outcome(&span, ctx, &trail, out, top_k);
+                }
+            }
+            Err(e) => {
+                crate::telemetry::record_error(&span, e);
+                if observed {
+                    crate::search_observe::fail(&span, ctx.tenant_id(), trail.source, e);
+                }
+            }
         }
         res
     }
