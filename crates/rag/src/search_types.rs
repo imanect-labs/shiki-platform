@@ -179,9 +179,12 @@ pub struct DocChunk {
     pub page: Option<i32>,
     /// 見出しの階層（上位から順）。
     pub heading_path: Vec<String>,
+    /// 本文。1 チャンクの上限（20,000 文字）を超える分は切り詰める（`content_truncated`）。
     pub content: String,
-    /// 本文の文字数（Unicode のスカラー値で数える）。
+    /// 本文の文字数（切り詰める前・Unicode のスカラー値で数える）。
     pub char_count: i32,
+    /// 本文を上限で切り詰めたか（分割しない巨大な表など）。
+    pub content_truncated: bool,
 }
 
 /// 版の解析品質（数値と信号・本文は含まない）。

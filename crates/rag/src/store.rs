@@ -354,6 +354,7 @@ pub async fn parse_quality(
 ///
 /// **最初から窓の行だけを読む**（`unique (node_id, version, ordinal)` の索引に乗る）。tenant_id と
 /// org で必ず絞る。認可（ファイルの viewer）は呼び出し側が StorageService で済ませていること。
+/// 本文は 1 行 `max_content_chars` 文字までに DB 側で切り詰める（分割しない巨大な表で応答が膨らまない）。
 pub async fn chunks_window(
     pool: &PgPool,
     ctx: &AuthContext,
@@ -361,9 +362,11 @@ pub async fn chunks_window(
     version: i64,
     from: i32,
     limit: i64,
+    max_content_chars: i32,
 ) -> Result<Vec<DocChunk>, RagError> {
     let rows = sqlx::query_as::<_, DocChunk>(
-        "select ordinal, id, parent_id, kind, page, heading_path, content, char_count \
+        "select ordinal, id, parent_id, kind, page, heading_path, \
+                left(content, $7) as content, char_count, char_count > $7 as content_truncated \
          from rag_chunk \
          where tenant_id = $1 and org = $2 and node_id = $3 and version = $4 and ordinal >= $5 \
          order by ordinal limit $6",
@@ -374,6 +377,7 @@ pub async fn chunks_window(
     .bind(version)
     .bind(from.max(0))
     .bind(limit.max(0))
+    .bind(max_content_chars.max(1))
     .fetch_all(pool)
     .await?;
     Ok(rows)

@@ -10,10 +10,14 @@ use super::*;
 use authz::{AuthContext, TenantId};
 use uuid::Uuid;
 
-/// 本人（`owner`）だけが読め、`denied` の file は誰も読めない認可。
+/// 本人（`owner`）だけが `viewer` で読め、`denied` の file は誰も読めない認可。
+///
+/// 要求された relation も見る（`viewer` 以外の問い合わせは拒否）ので、読み出しの経路が
+/// 誤った relation で判定していれば本人でも読めずテストが落ちる。問い合わせは `asked` に残す。
 struct OwnerOnly {
     owner: Subject,
     denied: String,
+    asked: std::sync::Mutex<Vec<(Relation, String)>>,
 }
 
 #[async_trait]
@@ -21,11 +25,19 @@ impl AuthzClient for OwnerOnly {
     async fn check(
         &self,
         subject: &Subject,
-        _relation: Relation,
+        relation: Relation,
         object: &FgaObject,
         _consistency: Consistency,
     ) -> Result<bool, AuthzError> {
-        Ok(*subject == self.owner && object.as_str() != self.denied)
+        self.asked
+            .lock()
+            .unwrap()
+            .push((relation, object.as_str().to_string()));
+        Ok(
+            relation == Relation::Viewer
+                && *subject == self.owner
+                && object.as_str() != self.denied,
+        )
     }
     async fn write_tuple(
         &self,
@@ -120,7 +132,7 @@ type SeedChunk = (
     &'static str,
     Option<i32>,
     Vec<String>,
-    &'static str,
+    String,
 );
 
 /// 本文を持つ file（node）と、そのチャンク列・版の品質の行を作る。
@@ -151,14 +163,14 @@ async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
     .await
     .unwrap();
     let parent = Uuid::new_v5(&node_id, b"1/0");
-    let rows: [SeedChunk; 4] = [
+    let rows: [SeedChunk; 5] = [
         (
             0,
             None,
             "parent",
             Some(1),
             vec!["概要".into()],
-            "親の本文 親の本文",
+            "親の本文 親の本文".into(),
         ),
         (
             1,
@@ -166,7 +178,7 @@ async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
             "leaf",
             Some(1),
             vec!["概要".into()],
-            "葉の本文その一",
+            "葉の本文その一".into(),
         ),
         (
             2,
@@ -174,7 +186,7 @@ async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
             "leaf",
             Some(2),
             vec!["概要".into(), "詳細".into()],
-            "葉の本文その二",
+            "葉の本文その二".into(),
         ),
         (
             3,
@@ -182,7 +194,16 @@ async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
             "table",
             Some(2),
             vec!["概要".into()],
-            "| a | b |\n| 1 | 2 |",
+            "| a | b |\n| 1 | 2 |".into(),
+        ),
+        // 分割しない巨大な表（1 チャンクの本文の上限 20,000 文字を超える）。
+        (
+            4,
+            None,
+            "table",
+            Some(3),
+            vec!["付録".into()],
+            "表".repeat(25_000),
         ),
     ];
     for (ordinal, parent_id, kind, page, heading, content) in rows {
@@ -206,7 +227,7 @@ async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
         .bind(ordinal)
         .bind(page)
         .bind(&heading)
-        .bind(content)
+        .bind(&content)
         .bind(i32::try_from(content.chars().count()).unwrap())
         .bind(MODEL)
         .execute(pool)
@@ -286,10 +307,12 @@ async fn version_chunks_returns_window_for_reader_and_hides_from_others() {
 
     let readable = seed_file(&pool, &ctx, "readable.pdf").await;
     let denied = seed_file(&pool, &ctx, "denied.pdf").await;
-    let authz: Arc<dyn AuthzClient> = Arc::new(OwnerOnly {
+    let owner_only = Arc::new(OwnerOnly {
         owner: ctx.subject(),
         denied: ctx.ns().file(&denied.to_string()).as_str().to_string(),
+        asked: std::sync::Mutex::new(Vec::new()),
     });
+    let authz: Arc<dyn AuthzClient> = owner_only.clone();
 
     let index_dir = std::env::temp_dir().join(format!("shiki-chunks-{}", Uuid::new_v4().simple()));
     let search = rag::SearchService::new(
@@ -355,15 +378,36 @@ async fn version_chunks_returns_window_for_reader_and_hides_from_others() {
     .await;
     assert_eq!(status, StatusCode::OK, "{page}");
     let chunks = page["chunks"].as_array().unwrap();
-    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks.len(), 3);
     assert_eq!(chunks[0]["ordinal"], 2);
     assert_eq!(chunks[0]["page"], 2);
+    assert_eq!(chunks[0]["content_truncated"], false);
     assert_eq!(
         chunks[0]["heading_path"],
         serde_json::json!(["概要", "詳細"])
     );
     assert_eq!(chunks[1]["kind"], "table");
+    // 巨大な表は本文を 20,000 文字で切り詰め、元の文字数と切り詰めた印を返す。
+    assert_eq!(chunks[2]["kind"], "table");
+    assert_eq!(chunks[2]["content_truncated"], true);
+    assert_eq!(chunks[2]["char_count"], 25_000);
+    assert_eq!(
+        chunks[2]["content"].as_str().unwrap().chars().count(),
+        20_000
+    );
     assert!(page["next_from"].is_null());
+
+    // 読み出しの認可は、そのファイルへの viewer の問い合わせで行われた。
+    let file_obj = ctx.ns().file(&readable.to_string()).as_str().to_string();
+    assert!(
+        owner_only
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(relation, object)| *relation == Relation::Viewer && *object == file_obj),
+        "viewer でファイルを判定していること"
+    );
 
     // 存在しない版（node.version より新しい）は空。品質も返さない。
     let (status, page) = get_as(
@@ -404,7 +448,7 @@ async fn version_chunks_returns_window_for_reader_and_hides_from_others() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[0]["version"], 1);
     assert_eq!(rows[0]["ordinals"], serde_json::json!([0, 1]));
-    assert_eq!(rows[1]["ordinals"], serde_json::json!([2, 3]));
+    assert_eq!(rows[1]["ordinals"], serde_json::json!([2, 4]));
 
     let _ = std::fs::remove_dir_all(&index_dir);
 }
