@@ -121,6 +121,7 @@ export const ADMIN_SECTIONS: AdminSection[] = [
           { label: "利用者と部署", href: "/admin/ai/insights/adoption" },
           { label: "用途", href: "/admin/ai/insights/use-cases" },
           { label: "効果", href: "/admin/ai/insights/impact" },
+          { label: "見つからなかった文書", href: "/admin/ai/insights/missed-documents" },
           { label: "利用量", href: "/admin/ai/usage" },
         ],
       },

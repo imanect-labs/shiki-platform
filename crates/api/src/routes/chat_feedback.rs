@@ -88,12 +88,16 @@ pub struct FeedbackItem {
     pub message_id: Uuid,
     pub rating: FeedbackRating,
     pub category: Option<FeedbackCategory>,
+    /// 👎「見つからなかった」に付けた期待した文書と診断の結果（無ければ空）。
+    pub expected: Vec<rag::FileDiagnosis>,
 }
 
 /// `GET /threads/{id}/feedback` のレスポンス。
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ThreadFeedbackResponse {
     pub items: Vec<FeedbackItem>,
+    /// 👎「見つからなかった」で期待した文書を選べるか（組織の設定・検索が有効か）。
+    pub expected_docs_enabled: bool,
 }
 
 /// このスレッドで自分が付けた評価（再訪時にボタンの状態を戻す）。
@@ -126,9 +130,15 @@ pub async fn get_thread_feedback(
                 FeedbackRating::Down
             },
             category: f.category.as_deref().and_then(FeedbackCategory::parse),
+            expected: f.expected,
         })
         .collect();
-    Ok(Json(ThreadFeedbackResponse { items }))
+    let expected_docs_enabled =
+        super::chat_feedback_expected::expected_docs_enabled(&state, &ctx).await;
+    Ok(Json(ThreadFeedbackResponse {
+        items,
+        expected_docs_enabled,
+    }))
 }
 
 /// 回答に評価を付ける（付け直しは上書き）。

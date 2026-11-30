@@ -438,6 +438,13 @@ pub fn route_table() -> Vec<RouteDecl> {
                     .delete(routes::chat_feedback::clear_message_feedback)
             },
         ),
+        // 👎「見つからなかった」の期待した文書と取りこぼしの診断。
+        r(
+            "/threads/{id}/messages/{message_id}/feedback/expected",
+            &["POST"],
+            Session,
+            || post(routes::chat_feedback_expected::diagnose_expected_docs),
+        ),
         // 同じ文脈で生成をやり直す（本人の会話だけ・#52 の 3/3）。
         r(
             "/threads/{id}/messages/{message_id}/regenerate-with-context",
@@ -542,6 +549,12 @@ pub fn route_table() -> Vec<RouteDecl> {
             &["GET"],
             SessionLongRunning,
             || get(routes::doc_blocks::list_blocks),
+        ),
+        r(
+            "/files/{id}/versions/{version}/chunks",
+            &["GET"],
+            SessionLongRunning,
+            || get(routes::doc_chunks::list_chunks),
         ),
         r(
             "/files/{id}/versions/{version}/restore",

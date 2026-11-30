@@ -14,7 +14,7 @@ use rag::vector_store::{ChunkPoint, ScoredChunk, VectorSearch, VectorStore};
 use rag::RagError;
 use uuid::Uuid;
 
-const MODEL: &str = "fake-model";
+pub(super) const MODEL: &str = "fake-model";
 const QUERY: &str = "quarterly revenue";
 
 #[tokio::test]
@@ -50,7 +50,7 @@ async fn diagnose_is_503_when_rag_disabled() {
 }
 
 /// 定数ベクタを返す埋め込み（keyword で当てるのでベクタの値は判定に効かない）。
-struct ConstEmbedder;
+pub(super) struct ConstEmbedder;
 
 #[async_trait]
 impl EmbeddingProvider for ConstEmbedder {
@@ -73,7 +73,7 @@ impl EmbeddingProvider for ConstEmbedder {
 }
 
 /// 全パッセージに同じスコアを付ける reranker。
-struct ConstReranker;
+pub(super) struct ConstReranker;
 
 #[async_trait]
 impl Reranker for ConstReranker {
@@ -94,7 +94,7 @@ impl Reranker for ConstReranker {
 }
 
 /// 何も返さないベクタストア（dense は常に圏外）。
-struct EmptyVectors;
+pub(super) struct EmptyVectors;
 
 #[async_trait]
 impl VectorStore for EmptyVectors {

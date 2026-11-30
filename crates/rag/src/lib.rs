@@ -66,8 +66,8 @@ pub use record_source::{
 };
 pub use rerank::{HttpReranker, Reranker};
 pub use search::{
-    Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, Reread, SearchOutput, SearchService,
-    DEFAULT_READ_CHARS, MAX_READ_CHARS,
+    Cursor, DiagnoseOutcome, DocRead, DocReadPage, FileDiagnosis, MissStage, ReadFrom, ReadSource,
+    Reread, SearchOutput, SearchService, DEFAULT_READ_CHARS, MAX_DIAGNOSE_FILES, MAX_READ_CHARS,
 };
 pub use search_log::{SearchCaller, SearchLog, SearchLogEntry, SearchLogRow, ZeroReason};
 pub use search_log_marks::AnswerMarks;
@@ -75,8 +75,9 @@ pub use search_log_marks::AnswerMarks;
 pub use search_observe::SearchSource;
 pub use search_outcome::{Outcome, SearchOutcome};
 pub use search_types::{
-    DocBlock, DocBlocksPage, RecordSearchResult, Relevance, SearchDebug, SearchHit, SearchMode,
-    SearchRequest, SearchResponse, SearchResult, SearchScope, StageTimings,
+    DocBlock, DocBlocksPage, DocChunk, DocChunksPage, DocChunksQuality, RecordSearchResult,
+    Relevance, SearchDebug, SearchHit, SearchMode, SearchRequest, SearchResponse, SearchResult,
+    SearchScope, StageTimings,
 };
 pub use vector_qdrant::QdrantVectorStore;
 pub use vector_store::{ChunkPoint, PreFilter, ScoredChunk, VectorSearch, VectorStore};

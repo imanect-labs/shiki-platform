@@ -14,6 +14,10 @@ export type UpdateInsightSettings = components["schemas"]["UpdateInsightSettings
 export type FeedbackItem = components["schemas"]["FeedbackItem"];
 export type FeedbackRating = components["schemas"]["FeedbackRating"];
 export type FeedbackCategory = components["schemas"]["FeedbackCategory"];
+export type FileDiagnosis = components["schemas"]["FileDiagnosis"];
+export type MissStage = components["schemas"]["MissStage"];
+export type MissedDocs = components["schemas"]["MissedDocs"];
+export type ThreadFeedback = components["schemas"]["ThreadFeedbackResponse"];
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -78,13 +82,63 @@ export async function updateInsightSettings(body: UpdateInsightSettings): Promis
   );
 }
 
-/// 自分がこの会話で付けた評価。
-export async function fetchThreadFeedback(threadId: string): Promise<FeedbackItem[]> {
-  const r = await json<{ items: FeedbackItem[] }>(
-    await apiFetch(`/threads/${encodeURIComponent(threadId)}/feedback`),
-  );
-  return r.items;
+/// 自分がこの会話で付けた評価と、期待した文書を選べるか。
+export async function fetchThreadFeedback(threadId: string): Promise<ThreadFeedback> {
+  return json<ThreadFeedback>(await apiFetch(`/threads/${encodeURIComponent(threadId)}/feedback`));
 }
+
+/// 1 回に選べる期待した文書の上限（API の `MAX_DIAGNOSE_FILES` と同じ）。
+export const MAX_EXPECTED_DOCS = 5;
+
+/// 👎「見つからなかった」に、出てほしかった文書を付けて診断する。
+export async function diagnoseExpectedDocs(
+  threadId: string,
+  messageId: string,
+  fileIds: string[],
+): Promise<FileDiagnosis[]> {
+  const res = await apiFetch(
+    `/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}/feedback/expected`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_ids: fileIds }),
+    },
+  );
+  if (res.status === 403) throw new ApiError(403, "組織の設定でこの機能は使えません");
+  if (res.status === 404) throw new ApiError(404, "選んだ文書の中に、開けないものがありました");
+  return (await json<{ items: FileDiagnosis[] }>(res)).items;
+}
+
+/// 見つけられなかった文書の集計（管理者）。部署では絞れない。
+export async function fetchMissedDocuments(q: InsightsQuery): Promise<MissedDocs> {
+  return json(await apiFetch(`/org-admin/insights/missed-documents?${qs({ from: q.from, to: q.to })}`));
+}
+
+/// 診断の段階 → 本人に見せる一言（`dropped` は権限の再確認で外れた場合を含むので出さない）。
+export const MISS_STAGE_MESSAGES: Record<MissStage, string | null> = {
+  not_indexed: "この文書は検索の対象になっていませんでした（形式に対応していないか、中身を読み取れませんでした）",
+  indexing: "この文書はまだ検索の準備中でした",
+  index_failed: "この文書は検索の準備に失敗していました",
+  not_retrieved: "この文書は検索の候補に入りませんでした（質問との関連が低いと判断されました）",
+  dropped: null,
+  outside_rerank_pool: "この文書は候補に入りましたが、上位に届きませんでした",
+  below_min_score: "この文書は見つかりましたが、関連が低いとして外されました",
+  outside_top_k: "この文書は見つかりましたが、回答に使う上位の件数に入りませんでした",
+  included: "この文書は検索では見つかっていました（回答の作り方に問題があったかもしれません）",
+};
+
+/// 管理画面の段階の名前（短い）。
+export const MISS_STAGE_LABELS: Record<MissStage, string> = {
+  not_indexed: "検索の対象外",
+  indexing: "準備中",
+  index_failed: "準備に失敗",
+  not_retrieved: "候補に入らない",
+  dropped: "確認で除外",
+  outside_rerank_pool: "上位に届かない",
+  below_min_score: "関連が低い",
+  outside_top_k: "件数の外",
+  included: "見つかっていた",
+};
 
 export async function setMessageFeedback(
   threadId: string,
