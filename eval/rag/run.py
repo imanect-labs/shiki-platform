@@ -1,16 +1,18 @@
-"""RAG の層別評価を 1 回回す（解析〜リランクの層）。
+"""RAG の層別評価を 1 回回す（知識・解析・埋め込み・検索・リランク・生成の層）。
 
     RAG_EVAL=1 uv run python run.py [--min-rerank-score 0.45] [--top-k 5] [--label base]
 
 `RAG_EVAL=1` が無ければ何もしないで終了 0（PR の CI では回さない）。
 
 1. 見本文書を作る（corpus/build.py）
-2. Rust の CLI（`crates/rag/examples/rag_eval`）を呼ぶ。新しいテナントに見本文書を取り込み、
-   各問の解析（チャンクに正解の一節があるか）と、検索の段階ごとの診断を書く
+2. Rust の CLI（`crates/chat/examples/rag_eval`）を呼ぶ。新しいテナントに見本文書を取り込み、
+   各問の解析（チャンクに正解の一節があるか）と、検索の段階ごとの診断と、製品と同じ検索・
+   プロンプトで作った回答とその採点（どちらも llm-gateway 経由）を書く
 3. 先頭行に設定を足した結果を `results/<日時>[-<label>].jsonl` に書き、層ごとのまとめの表を出す
    （同じ名前の `.md` にも書く）
 
-接続先は CLI の環境変数（`RAG_EVAL_DATABASE_URL` など・README）。2 回分の差は compare.py。
+接続先は CLI の環境変数（`RAG_EVAL_DATABASE_URL`・`RAG_EVAL_LLM_*` など・README）。2 回分の差は
+compare.py。
 """
 
 from __future__ import annotations
@@ -54,16 +56,16 @@ def git_commit() -> str | None:
 
 
 def header(cli_config: dict, label: str | None, started: str) -> dict:
-    """結果の先頭行: この実行の設定（プロンプトの版・LLM は生成の層＝部分 3 で埋める）。"""
+    """結果の先頭行: この実行の設定（プロンプトの版・LLM は CLI が書く）。"""
     return {
+        "prompt_version": None,
+        "llm": None,
         **cli_config,
         "type": "config",
         "label": label,
         "started_at": started,
         "git_commit": git_commit(),
         "parser": parser_version(),
-        "prompt_version": None,
-        "llm": None,
     }
 
 
@@ -75,15 +77,26 @@ def summary(records: list[dict]) -> str:
     config = records[0]
     rows = layers.summarize(records[1:], int(config["top_k"]))
     n = len(layers.answerable(records[1:]))
-    skipped = sum(1 for r in records[1:] if r.get("no_knowledge") is True)
+    nk = sum(1 for r in records[1:] if r.get("no_knowledge") is True)
     settings = ", ".join(
         f"{k}={config.get(k)}"
         for k in ("embedding_model", "reranker", "min_rerank_score", "rerank_pool", "top_k")
     )
-    return (
-        f"設定: {settings}, parser=docling {config['parser']['version']}\n"
-        f"対象: {n} 問（知識が無い問題 {skipped} 問は部分 3 で数える）\n\n" + layers.table(rows)
-    )
+    llm = config.get("llm") or {}
+    prompt = config.get("prompt_version") or {}
+    lines = [
+        f"設定: {settings}, parser=docling {config['parser']['version']}",
+        f"LLM: {llm.get('kind')}（回答 {llm.get('answer_model')}・判定 {llm.get('judge_model')}）, "
+        f"プロンプト: 回答 {(prompt.get('answer') or {}).get('sha256_12')}・"
+        f"判定 {(prompt.get('judge') or {}).get('version')}",
+        f"対象: {n} 問＋知識が無い問題 {nk} 問",
+    ]
+    if llm.get("kind") == "stub":
+        lines.append(
+            "注意: LLM が決定的スタブ（stub）のため、知識・生成の層の数値は品質を表さない"
+            "（RAG_EVAL_LLM_KIND などで実モデルを指定する）"
+        )
+    return "\n".join(lines) + "\n\n" + layers.table(rows)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -120,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="rag-eval-") as tmp:
         raw = Path(tmp) / "raw.jsonl"
         cmd = [
-            "cargo", "run", "-q", "-p", "shiki-rag", "--example", "rag_eval", "--",
+            "cargo", "run", "-q", "-p", "shiki-chat", "--example", "rag_eval", "--",
             "--questions", str(ROOT / "data" / "questions.json"),
             "--corpus-dir", str(ROOT / "corpus"),
             "--index-dir", str(Path(tmp) / "index"),

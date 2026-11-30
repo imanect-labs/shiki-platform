@@ -166,6 +166,50 @@ pub struct DocBlocksPage {
     pub next_from: Option<i32>,
 }
 
+/// 版のチャンク列の 1 チャンク（解析の結果の確認用・#44）。
+#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
+pub struct DocChunk {
+    /// 版の中の出現順（parent / leaf / table を通しで数える）。
+    pub ordinal: i32,
+    pub id: uuid::Uuid,
+    /// small-to-big の親チャンク（parent 自身と表は null のことがある）。
+    pub parent_id: Option<uuid::Uuid>,
+    #[sqlx(try_from = "String")]
+    pub kind: crate::types::ChunkKind,
+    pub page: Option<i32>,
+    /// 見出しの階層（上位から順・先頭 16 段まで、1 段 200 文字まで）。
+    pub heading_path: Vec<String>,
+    /// 本文（`content_offset` 文字目から、1 チャンクの上限 20,000 文字まで）。
+    pub content: String,
+    /// 本文の文字数（切り詰める前の全体・Unicode のスカラー値で数える）。
+    pub char_count: i32,
+    /// `content` が本文の何文字目から始まるか（窓の先頭のチャンクに `content_offset` を渡したときだけ 0 以外）。
+    pub content_offset: i32,
+    /// 本文の続きが残っているか。続きは `from` = このチャンクの ordinal、
+    /// `content_offset` = `content_offset` + `content` の文字数で読む。
+    pub content_truncated: bool,
+}
+
+/// 版の解析品質（数値と信号・本文は含まない）。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DocChunksQuality {
+    /// 保存された数値。形が読めない古い行は null。
+    pub metrics: Option<crate::quality::VersionQuality>,
+    /// 閾値を超えた信号。
+    pub signals: Vec<crate::quality::QualitySignal>,
+}
+
+/// `GET /files/{id}/versions/{version}/chunks` のレスポンス（ordinal 順の窓）。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DocChunksPage {
+    /// チャンクの窓。検索の索引は最新の版だけを持つので、古い版は空になる。
+    pub chunks: Vec<DocChunk>,
+    /// 窓の後ろに続きがあれば、次に `from` へ渡す ordinal。
+    pub next_from: Option<i32>,
+    /// 版の解析品質。品質を記録する前に取り込んだ版・未解析の版は null。
+    pub quality: Option<DocChunksQuality>,
+}
+
 /// 各検索段の所要時間（ms）。
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 pub struct StageTimings {

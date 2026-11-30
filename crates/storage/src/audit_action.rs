@@ -226,6 +226,7 @@ audit_actions! {
     DataTenantSettingsUpdate = "data.tenant_settings.update", "データの設定を変更", Admin;
     DataViewList = "data.view.list", "ビューの一覧", Data;
     FileBlocksRead = "file.blocks.read", "ファイルの本文を読む", File;
+    FileChunksRead = "file.chunks.read", "ファイルのチャンク分割を読む", File;
     FileContentUpdate = "file.content.update", "ファイルの内容を更新", File;
     FileDelete = "file.delete", "ファイルを削除", File;
     FileDownloadUrlIssue = "file.download_url.issue", "ダウンロード URL を発行", File;
