@@ -110,12 +110,20 @@ impl FileDiagnosis {
     #[must_use]
     pub fn from_diagnosis(d: &SearchDiagnosis, ingest_pending: bool) -> Self {
         let stage = match d.dropped_at {
-            DiagnoseStage::Index if ingest_pending => MissStage::Indexing,
+            DiagnoseStage::Index | DiagnoseStage::StaleVersion if ingest_pending => {
+                MissStage::Indexing
+            }
             DiagnoseStage::Index => match d.index.job_status.as_deref() {
                 Some("running") => MissStage::Indexing,
                 Some("failed" | "dead") => MissStage::IndexFailed,
                 // succeeded / skipped でチャンクが無い（空・未対応の形式）か、ジョブ自体が無い。
                 _ => MissStage::NotIndexed,
+            },
+            // 最新の内容がまだ索引に入っていない（旧版のまま）。新しい版の取り込みが待ち・実行中なら
+            // 「準備中」、失敗していれば「準備に失敗」。状態が分からなければ「準備中」とみなす。
+            DiagnoseStage::StaleVersion => match d.index.job_status.as_deref() {
+                Some("failed" | "dead") => MissStage::IndexFailed,
+                _ => MissStage::Indexing,
             },
             DiagnoseStage::Readable | DiagnoseStage::PostFilter => MissStage::Dropped,
             DiagnoseStage::Dense | DiagnoseStage::Keyword | DiagnoseStage::Retrieval => {
@@ -123,7 +131,8 @@ impl FileDiagnosis {
             }
             DiagnoseStage::Fusion => MissStage::OutsideRerankPool,
             DiagnoseStage::Rerank => MissStage::BelowMinScore,
-            DiagnoseStage::TopK => MissStage::OutsideTopK,
+            // rerank で押し出された分も、利用者から見れば「上位の件数に入らなかった」。
+            DiagnoseStage::TopK | DiagnoseStage::RerankDemoted => MissStage::OutsideTopK,
             DiagnoseStage::Found => MissStage::Included,
         };
         let rerank_score = d.rerank.as_ref().and_then(|r| r.score);
@@ -184,8 +193,10 @@ impl SearchService {
                 .await
             {
                 Ok(d) => {
-                    let pending =
-                        d.dropped_at == DiagnoseStage::Index && self.ingest_pending(ctx, f).await?;
+                    let pending = matches!(
+                        d.dropped_at,
+                        DiagnoseStage::Index | DiagnoseStage::StaleVersion
+                    ) && self.ingest_pending(ctx, f).await?;
                     out.push(FileDiagnosis::from_diagnosis(&d, pending));
                 }
                 // 先の確認と診断の間に権限が剥奪された・削除された。
@@ -233,6 +244,8 @@ mod tests {
                 chunk_count: 0,
                 embedding_model_versions: vec![],
                 model_matches: false,
+                content_version: None,
+                indexed_version: None,
             },
             readable: None,
             dense: Some(RetrievalDiagnosis {
@@ -258,6 +271,20 @@ mod tests {
             );
         }
         assert_eq!(MissStage::parse("ghost"), None);
+    }
+
+    #[test]
+    fn stale_version_is_indexing_unless_the_new_version_failed() {
+        let s = |job, pending| {
+            FileDiagnosis::from_diagnosis(&diag(DiagnoseStage::StaleVersion, job), pending).stage
+        };
+        assert_eq!(s(None, false), MissStage::Indexing);
+        assert_eq!(s(Some("running"), false), MissStage::Indexing);
+        assert_eq!(s(Some("succeeded"), false), MissStage::Indexing);
+        assert_eq!(s(Some("failed"), false), MissStage::IndexFailed);
+        assert_eq!(s(Some("dead"), false), MissStage::IndexFailed);
+        // 新しい版が待っていれば、前の失敗より準備中を優先する。
+        assert_eq!(s(Some("failed"), true), MissStage::Indexing);
     }
 
     #[test]
@@ -291,6 +318,7 @@ mod tests {
             (DiagnoseStage::Fusion, MissStage::OutsideRerankPool),
             (DiagnoseStage::Rerank, MissStage::BelowMinScore),
             (DiagnoseStage::TopK, MissStage::OutsideTopK),
+            (DiagnoseStage::RerankDemoted, MissStage::OutsideTopK),
             (DiagnoseStage::Found, MissStage::Included),
         ];
         for (from, to) in cases {
