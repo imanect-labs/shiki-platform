@@ -10,6 +10,7 @@ import { Loader2, Plus, Send, X } from "lucide-react";
 import {
   diagnoseExpectedDocs,
   MAX_EXPECTED_DOCS,
+  DIAGNOSIS_SCOPE_NOTE,
   MISS_STAGE_MESSAGES,
   type FileDiagnosis,
 } from "@/lib/insights-api";
@@ -122,7 +123,7 @@ export function ExpectedDocsDialog({
           <DialogHeader>
             <DialogTitle>出てほしかった文書を教えてください</DialogTitle>
             <DialogDescription>
-              選んだ文書を送ると、検索で見つからなかった理由をお知らせします。記録するのは文書と検索のどこで漏れたかだけで、
+              選んだ文書を送ると、同じ質問で今もう一度検索し、その文書がどこまで届いたかをお知らせします。記録するのは文書と検索のどこで漏れたかだけで、
               質問や文書の本文は記録しません。
             </DialogDescription>
           </DialogHeader>
@@ -248,18 +249,23 @@ function Results({
   return (
     <div className="flex flex-col gap-2" role="status">
       {shown.length > 0 ? (
-        <ul className="flex flex-col gap-2">
-          {shown.map((d) => (
-            <li key={d.file_id} className="rounded-lg border px-3 py-2.5">
-              <p className="truncate text-sm font-medium">
-                {nameOf(d.file_id)}
-              </p>
-              <p className="mt-0.5 text-sm text-muted-foreground">
-                {MISS_STAGE_MESSAGES[d.stage]}
-              </p>
-            </li>
-          ))}
-        </ul>
+        <>
+          <p className="text-xs text-muted-foreground">
+            {DIAGNOSIS_SCOPE_NOTE}
+          </p>
+          <ul className="flex flex-col gap-2" aria-label="再検索の結果">
+            {shown.map((d) => (
+              <li key={d.file_id} className="rounded-lg border px-3 py-2.5">
+                <p className="truncate text-sm font-medium">
+                  {nameOf(d.file_id)}
+                </p>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  {MISS_STAGE_MESSAGES[d.stage]}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </>
       ) : null}
       <p className="text-sm">ありがとうございます。検索の改善に使います。</p>
     </div>
