@@ -33,22 +33,55 @@ export type DriveSearchItem = {
   score: number;
 };
 
-/// 内容一致検索（RAG）。RAG 無効（503）の環境では以後問い合わせず空を返す。
+/// 内容一致検索の状態。
+/// - `failed`: 一時的な失敗（BFF の中継が上流に届かない `upstream_unavailable`・通信断など）。次の検索で再試行する。
+/// - `unavailable`: サーバが 503 を返した（RAG の無効設定か依存先の停止。サーバの本文では区別できない）。
+///   少しの間だけ問い合わせを控え、その後の検索で再確認する（永久には止めない）。
+export type ContentSearchStatus = "idle" | "loading" | "ok" | "failed" | "unavailable";
+
+/// サーバの 503 のあと、問い合わせを控える時間（ミリ秒）。過ぎれば次の検索で再確認する。
+export const CONTENT_SEARCH_RECHECK_MS = 60_000;
+
+/// 失敗を一時的なもの（次の検索で再試行）とサーバが利用不可と答えたものに分ける。
+export function classifyContentSearchError(e: unknown): "failed" | "unavailable" {
+  if (e instanceof SearchApiError && e.status === 503 && e.code !== "upstream_unavailable") {
+    return "unavailable";
+  }
+  return "failed";
+}
+
+/// 内容一致検索（RAG）。失敗しても以後の検索を止めない（失敗は `status` で返し、画面が「本文は検索できなかった」と出す）。
 export function useContentSearch(query: string, enabled: boolean) {
   const [hits, setHits] = React.useState<ContentHit[]>([]);
-  const [loading, setLoading] = React.useState(false);
-  const [disabled, setDisabled] = React.useState(false);
+  const [status, setStatus] = React.useState<ContentSearchStatus>("idle");
   const seq = React.useRef(0);
+  /// サーバが 503 を返した時刻（この時刻から CONTENT_SEARCH_RECHECK_MS の間は問い合わせない）。
+  const unavailableAt = React.useRef<number | null>(null);
+  /// 「再試行」で同じ検索語をもう一度問い合わせるためのカウンタ。
+  const [attempt, setAttempt] = React.useState(0);
+  const retry = React.useCallback(() => {
+    unavailableAt.current = null;
+    setAttempt((n) => n + 1);
+  }, []);
 
   React.useEffect(() => {
     const q = query.trim();
-    if (!enabled || !q || disabled) {
+    if (!enabled || !q) {
+      ++seq.current;
       setHits([]);
-      setLoading(false);
+      setStatus("idle");
       return;
     }
     const mySeq = ++seq.current;
-    setLoading(true);
+    if (unavailableAt.current !== null) {
+      if (Date.now() - unavailableAt.current < CONTENT_SEARCH_RECHECK_MS) {
+        setHits([]);
+        setStatus("unavailable");
+        return;
+      }
+      unavailableAt.current = null;
+    }
+    setStatus("loading");
     void (async () => {
       try {
         const res = await searchDocuments({ query: q, top_k: 20, mode: "hybrid" });
@@ -68,17 +101,18 @@ export function useContentSearch(query: string, enabled: boolean) {
           }
         }
         setHits([...byFile.values()].sort((a, b) => b.score - a.score));
+        setStatus("ok");
       } catch (e) {
         if (mySeq !== seq.current) return;
         setHits([]);
-        if (e instanceof SearchApiError && e.status === 503) setDisabled(true);
-      } finally {
-        if (mySeq === seq.current) setLoading(false);
+        const kind = classifyContentSearchError(e);
+        if (kind === "unavailable") unavailableAt.current = Date.now();
+        setStatus(kind);
       }
     })();
-  }, [query, enabled, disabled]);
+  }, [query, enabled, attempt]);
 
-  return { hits, loading, disabled };
+  return { hits, status, loading: status === "loading", retry };
 }
 
 /// 名前一致（フォルダ/ファイル横断・先頭 1 ページのみ。パレット等の要約表示用）。
