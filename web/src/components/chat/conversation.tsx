@@ -450,6 +450,31 @@ export function Conversation({
     }),
     [threadId, generating],
   );
+  // 入力欄の `/compact`: コンテキスト画面を開いて圧縮を始める（進み具合と結果をそこで見せる）。
+  // 使用量がまだ無い（画面を出せない）会話では、その場で圧縮して結果を知らせる。
+  const [autoCompact, setAutoCompact] = React.useState(false);
+  const compactStarted = React.useCallback(() => setAutoCompact(false), []);
+  const runBuiltinCommand = React.useCallback(
+    (name: string) => {
+      if (name !== "compact") return;
+      if (contextUsage) {
+        setAutoCompact(true);
+        setContextOpen(true);
+        return;
+      }
+      if (compactAction.disabledReason) {
+        setError(compactAction.disabledReason);
+        return;
+      }
+      compactAction
+        .run()
+        .then(() => setNotice("会話を圧縮しました。次の回答から反映されます。"))
+        .catch((e: unknown) =>
+          setError(e instanceof Error ? e.message : "会話を圧縮できませんでした。"),
+        );
+    },
+    [contextUsage, compactAction],
+  );
   // onDone は makeHandlers の中で閉じ込められるため、最新の件数を ref で見る。
   const queuedCountRef = React.useRef(0);
   React.useEffect(() => {
@@ -1204,6 +1229,8 @@ export function Conversation({
             open={contextOpen}
             onOpenChange={setContextOpen}
             compact={compactAction}
+            autoCompact={autoCompact}
+            onCompactStarted={compactStarted}
           />
           <ThreadExportDialog
             open={exportOpen}
@@ -1403,6 +1430,7 @@ export function Conversation({
                   onApprovalModeChange={changeApprovalMode}
                   bypassAllowed={bypassAllowed}
                   threadId={threadId}
+                  onBuiltinCommand={runBuiltinCommand}
                   autoFocus
                 />
               </div>

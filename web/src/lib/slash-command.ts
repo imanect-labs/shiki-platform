@@ -15,6 +15,10 @@ import type { components } from "@/generated/api";
 /// （手書き DTO を置くと optional/null の変更が型検査に出ない）。
 export type SkillCatalogItem = components["schemas"]["SkillCatalogItem"];
 
+/// 組み込みのスラッシュコマンド（スキルではなくアプリの操作・`gui::BUILTIN_COMMANDS`）。
+/// スレッドの中でだけサーバが返す。
+export type BuiltinCommand = components["schemas"]["BuiltinCommandDto"];
+
 /// 補完候補 1 件（コマンド × 引数プリセットの直積）。
 ///
 /// **`token` は一意ではない**: 別々のスキルが同じコマンド名を宣言できる（名前空間を
@@ -36,6 +40,8 @@ export type SlashSuggestion = {
   /// 候補の説明（variant があればその summary、無ければ skill の description）。
   summary: string;
   hint: string | null;
+  /// 組み込みコマンドの名前（スキルではない）。送信すると発話ではなくアプリの操作を呼ぶ。
+  builtin?: string;
 };
 
 /// 確定したコマンド（コンポーザがピルとして持つ）。`token` が空ならコマンド宣言の無いスキル。
@@ -47,6 +53,8 @@ export type ActiveCommand = {
   skillId: string;
   skillVersion: number;
   hint: string | null;
+  /// 組み込みコマンドの名前（[`SlashSuggestion.builtin`]）。
+  builtin?: string;
 };
 
 /// 実行主体から見える skill カタログ（モデルが `skill` ツールで見ているものと同一の源）。
@@ -54,12 +62,14 @@ export type ActiveCommand = {
 /// `threadId` を渡すと、そのスレッドの**ピン済み skill もマージ**して返る。共有で読めて
 /// ピンされているが本人が所有/インストールしていない skill は、モデルには適用済みなのに
 /// 個人カタログには出ない — スレッド内のコンポーザではこれを渡さないと候補がずれる。
-export async function fetchSkillCatalog(threadId?: string): Promise<SkillCatalogItem[]> {
+export async function fetchSkillCatalog(
+  threadId?: string,
+): Promise<{ skills: SkillCatalogItem[]; builtins: BuiltinCommand[] }> {
   const qs = threadId ? `?thread_id=${encodeURIComponent(threadId)}` : "";
   const res = await apiFetch(`/skills/catalog${qs}`);
   if (!res.ok) throw new Error(`API ${res.status}`);
   const data = (await res.json()) as components["schemas"]["SkillCatalogResponse"];
-  return data.skills ?? [];
+  return { skills: data.skills ?? [], builtins: data.builtin_commands ?? [] };
 }
 
 /// カタログを補完候補へ展開する。
@@ -69,8 +79,23 @@ export async function fetchSkillCatalog(threadId?: string): Promise<SkillCatalog
 /// 送信は skill id のピン（`POST /threads/{id}/messages` の `skills`）だけで起動する。
 /// 名前から `/` 名を作ると、サーバがコマンド名をスラグに限定している理由（コンポーザの
 /// パースの曖昧さ・一覧での他コマンドへの視覚的な詐称を防ぐ）をフロントが迂回することになる。
-export function toSuggestions(items: SkillCatalogItem[]): SlashSuggestion[] {
-  const out: SlashSuggestion[] = [];
+export function toSuggestions(
+  items: SkillCatalogItem[],
+  builtins: BuiltinCommand[] = [],
+): SlashSuggestion[] {
+  // 組み込みコマンドを先に並べる（名前はスキル側で予約済みなので token は衝突しない）。
+  const out: SlashSuggestion[] = builtins.map((b) => ({
+    key: `builtin:${b.name}`,
+    token: b.name,
+    command: b.name,
+    args: "",
+    skillName: b.label,
+    skillId: "",
+    skillVersion: 0,
+    summary: b.summary,
+    hint: null,
+    builtin: b.name,
+  }));
   for (const item of items) {
     const cmd = item.command;
     if (!cmd?.name) {

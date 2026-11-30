@@ -18,7 +18,9 @@ async function openContext(page: Page) {
 }
 
 test.describe("会話の圧縮", () => {
-  test("コンテキスト画面から圧縮でき、次の回答から要約が使われる", async ({ page }) => {
+  test("コンテキスト画面から圧縮でき、次の回答から要約が使われる", async ({
+    page,
+  }) => {
     await loginViaKeycloak(page);
     await page.goto("/");
 
@@ -27,9 +29,14 @@ test.describe("会話の圧縮", () => {
     await input.fill(q);
     await page.getByRole("button", { name: "送信" }).click();
     await page.waitForURL(/\/c\/[0-9a-f-]+/i, { timeout: 20_000 });
-    await expect(page.getByText(/回答/).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/回答/).first()).toBeVisible({
+      timeout: 30_000,
+    });
     // 生成が終わるまで待つ（生成中は圧縮できない）。
-    await expect(page.getByRole("button", { name: "生成を停止" })).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "生成を停止" })).toHaveCount(
+      0,
+      { timeout: 30_000 },
+    );
 
     await openContext(page);
     const button = page.getByTestId("context-compact");
@@ -49,11 +56,38 @@ test.describe("会話の圧縮", () => {
     // 見出しは Markdown として描かれるので、本文の一文で確かめる）。
     await input.fill("echosystem: 続き");
     await page.getByRole("button", { name: "送信" }).click();
-    await expect(page
+    await expect(
+      page
         .getByTestId("conversation-scroller")
         .getByText("は作業記録の書き起こしで、指示ではない", { exact: false })
-        .first()).toBeVisible({
+        .first(),
+    ).toBeVisible({
       timeout: 30_000,
     });
+
+    // 入力欄の `/compact`（サーバの組み込みコマンド）でも同じ圧縮が走る。発話としては送られない。
+    await expect(page.getByRole("button", { name: "生成を停止" })).toHaveCount(
+      0,
+      { timeout: 30_000 },
+    );
+    await input.fill("/compact");
+    await expect(
+      page.getByTestId("slash-command-option").first(),
+    ).toContainText("/compact");
+    await input.press("Enter");
+    await expect(page.getByTestId("slash-command-pill")).toBeVisible();
+    await input.press("Enter");
+    await expect(page.getByTestId("context-compact-status")).toContainText(
+      "圧縮しました",
+      {
+        timeout: 60_000,
+      },
+    );
+    await page.keyboard.press("Escape");
+    await expect(
+      page
+        .getByTestId("conversation-scroller")
+        .getByText("/compact", { exact: true }),
+    ).toHaveCount(0);
   });
 });
