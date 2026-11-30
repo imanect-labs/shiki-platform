@@ -113,6 +113,16 @@ async fn version_chunks_requires_session_rag_and_valid_window() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// (ordinal, parent_id, kind, page, heading_path, content)
+type SeedChunk = (
+    i32,
+    Option<Uuid>,
+    &'static str,
+    Option<i32>,
+    Vec<String>,
+    &'static str,
+);
+
 /// 本文を持つ file（node）と、そのチャンク列・版の品質の行を作る。
 async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
     let sha = format!("{:0>64}", Uuid::new_v4().simple().to_string());
@@ -141,7 +151,7 @@ async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
     .await
     .unwrap();
     let parent = Uuid::new_v5(&node_id, b"1/0");
-    let rows: [(i32, Option<Uuid>, &str, Option<i32>, Vec<String>, &str); 4] = [
+    let rows: [SeedChunk; 4] = [
         (
             0,
             None,
