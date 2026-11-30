@@ -28,6 +28,11 @@ pub struct SearchRecord {
     pub chunk_ids: Vec<String>,
     /// 0 件の理由の分類（未分類なら None。分類は別の案件で埋める）。
     pub reason: Option<String>,
+    /// 検索 1 回の結果の分類（`rag.search.results` と同じ・[`rag::SearchOutcome`]）。分類できない
+    /// 経路（検索を経ない読み直し）は None。回答単位の Langfuse の印（[`crate::retrieval_outcome`]）
+    /// だけに使い、テーブル（`answer_retrieval_signal`）には書かない（直列化しない）。
+    #[serde(skip)]
+    pub outcome: Option<rag::SearchOutcome>,
 }
 
 impl SearchRecord {
@@ -39,7 +44,15 @@ impl SearchRecord {
             top_relevance: results.iter().map(|r| r.relevance).min_by_key(|r| rank(*r)),
             chunk_ids: results.iter().map(|r| r.chunk_id.to_string()).collect(),
             reason: None,
+            outcome: None,
         }
+    }
+
+    /// 検索 1 回の結果の分類を添える（[`rag::SearchService::outcome_of`] の値）。
+    #[must_use]
+    pub fn with_outcome(mut self, outcome: rag::SearchOutcome) -> Self {
+        self.outcome = Some(outcome);
+        self
     }
 }
 

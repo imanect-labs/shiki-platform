@@ -144,7 +144,8 @@ async fn search_docs(
     Ok(DocSearchResult {
         citations,
         context_text,
-        record: SearchRecord::from_results(&out.results),
+        record: SearchRecord::from_results(&out.results)
+            .with_outcome(search.outcome_of(&out, p.top_k)),
     })
 }
 

@@ -226,6 +226,17 @@ impl SearchService {
         self.search_log.spawn_mark(ctx, marks)
     }
 
+    /// 検索結果の分類（[`SearchOutput::outcome`]）。`top_k` は検索に渡したのと同じ値（未指定なら
+    /// 設定の既定）で、観測（`rag.search.results`）と同じ丸めで分類する。
+    #[must_use]
+    pub fn outcome_of(
+        &self,
+        output: &SearchOutput,
+        top_k: Option<u32>,
+    ) -> crate::search_outcome::SearchOutcome {
+        output.outcome(self.effective_top_k(top_k))
+    }
+
     /// 要求された件数を設定の範囲に丸める。
     pub(super) fn effective_top_k(&self, top_k: Option<u32>) -> usize {
         (top_k.unwrap_or(self.config.default_top_k as u32) as usize).clamp(1, self.config.max_top_k)
