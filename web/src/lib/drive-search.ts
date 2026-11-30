@@ -52,39 +52,39 @@ export function classifyContentSearchError(e: unknown): "failed" | "unavailable"
   return "failed";
 }
 
+/// 一時的な失敗の `Retry-After` を守る上限（秒）。これより長い値でも、この時間を過ぎれば次の検索で送る。
+export const CONTENT_SEARCH_MAX_RETRY_AFTER_SEC = 30;
+
 /// 内容一致検索（RAG）。失敗しても以後の検索を止めない（失敗は `status` で返し、画面が「本文は検索できなかった」と出す）。
+/// 一時的な失敗に `Retry-After` が付いていれば、次の検索語の問い合わせはその時刻まで遅らせる（捨てはしない）。
 export function useContentSearch(query: string, enabled: boolean) {
   const [hits, setHits] = React.useState<ContentHit[]>([]);
   const [status, setStatus] = React.useState<ContentSearchStatus>("idle");
   const seq = React.useRef(0);
-  /// サーバが 503 を返した時刻（この時刻から CONTENT_SEARCH_RECHECK_MS の間は問い合わせない）。
+  /// サーバがコード無しの 503 を返した時刻（この時刻から CONTENT_SEARCH_RECHECK_MS の間は問い合わせない）。
   const unavailableAt = React.useRef<number | null>(null);
-  /// 「再試行」で同じ検索語をもう一度問い合わせるためのカウンタ。
-  const [attempt, setAttempt] = React.useState(0);
-  const retry = React.useCallback(() => {
-    unavailableAt.current = null;
-    setAttempt((n) => n + 1);
-  }, []);
+  /// 一時的な失敗の `Retry-After` が明ける時刻（ミリ秒）。それまでは次の問い合わせを待たせる。
+  const retryNotBefore = React.useRef(0);
 
   React.useEffect(() => {
     const q = query.trim();
+    // 検索語が変わったら前の結果は捨てる（新しい検索語の行に古い一致を混ぜない）。
+    setHits([]);
     if (!enabled || !q) {
       ++seq.current;
-      setHits([]);
       setStatus("idle");
       return;
     }
     const mySeq = ++seq.current;
     if (unavailableAt.current !== null) {
       if (Date.now() - unavailableAt.current < CONTENT_SEARCH_RECHECK_MS) {
-        setHits([]);
         setStatus("unavailable");
         return;
       }
       unavailableAt.current = null;
     }
     setStatus("loading");
-    void (async () => {
+    const run = async () => {
       try {
         const res = await searchDocuments({ query: q, top_k: 20, mode: "hybrid" });
         if (mySeq !== seq.current) return;
@@ -109,12 +109,24 @@ export function useContentSearch(query: string, enabled: boolean) {
         setHits([]);
         const kind = classifyContentSearchError(e);
         if (kind === "unavailable") unavailableAt.current = Date.now();
+        if (e instanceof SearchApiError && e.retryAfterSec !== null) {
+          const sec = Math.min(e.retryAfterSec, CONTENT_SEARCH_MAX_RETRY_AFTER_SEC);
+          retryNotBefore.current = Date.now() + sec * 1000;
+        }
         setStatus(kind);
       }
-    })();
-  }, [query, enabled, attempt]);
+    };
+    const wait = retryNotBefore.current - Date.now();
+    if (wait <= 0) {
+      void run();
+      return;
+    }
+    // 検索語がさらに変わったら、待っている問い合わせは送らずに捨てる。
+    const timer = setTimeout(() => void run(), wait);
+    return () => clearTimeout(timer);
+  }, [query, enabled]);
 
-  return { hits, status, loading: status === "loading", retry };
+  return { hits, status, loading: status === "loading" };
 }
 
 /// 名前一致（フォルダ/ファイル横断・先頭 1 ページのみ。パレット等の要約表示用）。

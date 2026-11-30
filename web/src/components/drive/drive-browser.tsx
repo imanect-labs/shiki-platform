@@ -556,7 +556,7 @@ export function DriveBrowser() {
 
         {/* 名前一致があるときの注記（0 件のときは下の空表示が同じことを言う） */}
         {contentFailed && !list.loading && !list.error && list.items.length > 0 ? (
-          <ContentSearchNotice status={contentSearch.status} onRetry={contentSearch.retry} />
+          <ContentSearchNotice status={contentSearch.status} />
         ) : null}
 
         {list.loading ? (
@@ -574,13 +574,6 @@ export function DriveBrowser() {
                 className="max-md:mx-3"
                 title="名前が一致するものはありません"
                 description={`「${query}」に名前が一致するファイル・フォルダはありません。${contentSearchFailureText(contentSearch.status)}`}
-                action={
-                  contentSearch.status === "failed" ? (
-                    <Button variant="outline" size="sm" onClick={contentSearch.retry}>
-                      本文をもう一度検索
-                    </Button>
-                  ) : undefined
-                }
               />
             ) : contentSearch.hits.length === 0 ? (
               <EmptyState
@@ -762,17 +755,11 @@ function EmptyFolder({ onUpload, onNewFolder }: { onUpload: () => void; onNewFol
 function contentSearchFailureText(status: ContentSearchStatus): string {
   return status === "unavailable"
     ? "本文検索は現在利用できないため、本文は検索していません。"
-    : "本文の検索に失敗したため、本文は検索できていません。";
+    : "本文の検索に失敗したため、本文は検索できていません。検索語を変えると、本文ももう一度検索します。";
 }
 
-/// 名前一致の結果の下に出す「本文は検索できなかった」の注記。一時的な失敗なら再試行できる。
-function ContentSearchNotice({
-  status,
-  onRetry,
-}: {
-  status: ContentSearchStatus;
-  onRetry: () => void;
-}) {
+/// 名前一致の結果の上に出す「本文は検索できなかった」の注記。
+function ContentSearchNotice({ status }: { status: ContentSearchStatus }) {
   return (
     <div
       role="status"
@@ -782,11 +769,6 @@ function ContentSearchNotice({
       <span className="min-w-0 flex-1">
         {contentSearchFailureText(status)}ファイル名の一致だけを表示しています。
       </span>
-      {status === "failed" ? (
-        <Button variant="outline" size="sm" className="h-7" onClick={onRetry}>
-          本文をもう一度検索
-        </Button>
-      ) : null}
     </div>
   );
 }

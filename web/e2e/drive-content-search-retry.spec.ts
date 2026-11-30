@@ -70,26 +70,11 @@ test("本文検索が一時的な 503 を返しても、検索語を変えると
   const second = uniqueName("本文だけ");
   await input.fill(second);
   const contentRows = page.locator('[aria-label="内容が一致した文書"]');
-  await expect(contentRows.getByText(fileName, { exact: true })).toBeVisible();
+  // 中継の Retry-After（5 秒）が明けるまで待ってから送るので、待ち時間を長めに取る。
+  await expect(contentRows.getByText(fileName, { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(contentRows.getByText(`${second} を含む本文`)).toBeVisible();
   expect(queries).toEqual([first, second]);
   await expect(page.getByText("本文の検索に失敗したため")).toHaveCount(0);
-});
-
-test("本文検索の一時的な失敗は、同じ検索語のまま「もう一度検索」でやり直せる", async ({ page }) => {
-  const fileName = `${uniqueName("報告書")}.txt`;
-  let calls = 0;
-  await page.route("**/api/search", async (route: Route) => {
-    calls += 1;
-    if (calls === 1) return route.fulfill(UPSTREAM_UNAVAILABLE);
-    return route.fulfill({ json: { results: [hit(fileName, "本文の一致")] } });
-  });
-
-  const input = await openDriveSearch(page);
-  await input.fill(uniqueName("本文だけ"));
-  await page.getByRole("button", { name: "本文をもう一度検索" }).click();
-  await expect(page.locator('[aria-label="内容が一致した文書"]').getByText(fileName, { exact: true })).toBeVisible();
-  expect(calls).toBe(2);
 });
 
 test("名前・本文ともに正常に 0 件なら、通常の 0 件表示を出す", async ({ page }) => {
@@ -172,4 +157,64 @@ test("コード無しの 503 は 60 秒だけ本文検索を控え、過ぎた�
   await search(third);
   await expect(page.locator('[aria-label="内容が一致した文書"]').getByText(fileName, { exact: true })).toBeVisible();
   expect(queries).toEqual([first, third]);
+});
+
+test("一時的な 503 の Retry-After が明けるまで、次の検索語の本文検索を遅らせる（捨てない）", async ({ page }) => {
+  const fileName = `${uniqueName("計画書")}.txt`;
+  const queries: string[] = [];
+  await page.route("**/api/search", async (route: Route) => {
+    const body = route.request().postDataJSON() as { query: string };
+    queries.push(body.query);
+    if (queries.length === 1) return route.fulfill(UPSTREAM_UNAVAILABLE);
+    return route.fulfill({ json: { results: [hit(fileName, "本文の一致")] } });
+  });
+
+  await loginViaKeycloak(page);
+  await page.clock.install();
+  await page.goto("/drive");
+  const input = page.getByPlaceholder("ドライブを検索");
+
+  const first = uniqueName("本文だけ");
+  await input.fill(first);
+  await page.clock.runFor(400);
+  await expect(page.getByText("本文の検索に失敗したため", { exact: false })).toBeVisible();
+
+  // Retry-After（5 秒）の間に検索語を変えても、すぐには送らない。
+  const second = uniqueName("本文だけ");
+  await input.fill(second);
+  await page.clock.runFor(1_000);
+  expect(queries).toEqual([first]);
+
+  // 明けたら、変えた検索語で送る。
+  await page.clock.runFor(5_000);
+  await expect(page.locator('[aria-label="内容が一致した文書"]').getByText(fileName, { exact: true })).toBeVisible();
+  expect(queries).toEqual([first, second]);
+});
+
+test("検索語を変えたら、前の検索語の本文一致は新しい応答を待つ間も出さない", async ({ page }) => {
+  const oldFile = `${uniqueName("古い一致")}.txt`;
+  const newFile = `${uniqueName("新しい一致")}.txt`;
+  let releaseSecond: () => void = () => {};
+  const secondHeld = new Promise<void>((resolve) => (releaseSecond = resolve));
+  let calls = 0;
+  await page.route("**/api/search", async (route: Route) => {
+    calls += 1;
+    if (calls === 1) return route.fulfill({ json: { results: [hit(oldFile, "古い本文")] } });
+    await secondHeld;
+    return route.fulfill({ json: { results: [hit(newFile, "新しい本文")] } });
+  });
+
+  const input = await openDriveSearch(page);
+  const contentRows = page.locator('[aria-label="内容が一致した文書"]');
+  await input.fill(uniqueName("本文だけ"));
+  await expect(contentRows.getByText(oldFile, { exact: true })).toBeVisible();
+
+  // 2 回目の応答を止めている間、前の検索語の一致は消えている。
+  await input.fill(uniqueName("本文だけ"));
+  await expect.poll(() => calls).toBe(2);
+  await expect(page.getByText(oldFile, { exact: true })).toHaveCount(0);
+
+  releaseSecond();
+  await expect(contentRows.getByText(newFile, { exact: true })).toBeVisible();
+  await expect(page.getByText(oldFile, { exact: true })).toHaveCount(0);
 });
