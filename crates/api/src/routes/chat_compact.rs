@@ -36,14 +36,14 @@ pub struct CompactThreadResponse {
     pub after_tokens: u64,
 }
 
-/// 会話を圧縮する（editor 権限・生成中は 400）。
+/// 会話を圧縮する（editor 権限・生成中は 422）。
 #[utoipa::path(
     post, path = "/threads/{id}/compact",
     params(("id" = Uuid, Path, description = "スレッド ID")),
     request_body = CompactThreadRequest,
     responses(
         (status = 200, description = "圧縮した", body = CompactThreadResponse),
-        (status = 400, description = "生成中・圧縮できるやり取りが無い"),
+        (status = 422, description = "生成中・圧縮できるやり取りが無い（message に理由）"),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "存在しない"),
         (status = 503, description = "chat 無効・LLM 未構成・要約を作れなかった"),

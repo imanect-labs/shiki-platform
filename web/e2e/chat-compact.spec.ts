@@ -1,0 +1,53 @@
+import { test, expect, type Page } from "@playwright/test";
+
+import { loginViaKeycloak } from "./helpers";
+
+/// 会話の手動の圧縮（コンテキスト画面の「会話を圧縮」）の E2E。
+/// 前提: compose で chat 有効＋ LLM=stub（決定的）。stub は system を `echosystem:` で返せるので、
+/// 圧縮の後のターンで要約の扱い（system に足す注意）が実際に届いたことを確かめる。
+
+async function openContext(page: Page) {
+  const contextItem = page.getByRole("menuitem", { name: /^コンテキスト / });
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await page.getByTestId("chrome-menu").first().click();
+    await expect(contextItem).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
+  await contextItem.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+}
+
+test.describe("会話の圧縮", () => {
+  test("コンテキスト画面から圧縮でき、次の回答から要約が使われる", async ({ page }) => {
+    await loginViaKeycloak(page);
+    await page.goto("/");
+
+    const q = `売上を集計して ${Date.now().toString(36)}`;
+    const input = page.getByLabel("メッセージを入力");
+    await input.fill(q);
+    await page.getByRole("button", { name: "送信" }).click();
+    await page.waitForURL(/\/c\/[0-9a-f-]+/i, { timeout: 20_000 });
+    await expect(page.getByText(/回答/).first()).toBeVisible({ timeout: 30_000 });
+    // 生成が終わるまで待つ（生成中は圧縮できない）。
+    await expect(page.getByRole("button", { name: "生成を停止" })).toHaveCount(0, { timeout: 30_000 });
+
+    await openContext(page);
+    const button = page.getByTestId("context-compact");
+    await expect(button).toBeEnabled();
+    await button.click();
+    const status = page.getByTestId("context-compact-status");
+    await expect(status).toContainText("圧縮しました", { timeout: 60_000 });
+    await expect(status).toContainText("次の回答から反映されます");
+    await page.keyboard.press("Escape");
+
+    // 画面の履歴はそのまま残る。
+    await expect(page.getByText(q, { exact: false })).toBeVisible();
+
+    // 次のターン: 要約が履歴に入り、system に要約の扱いが足される。
+    await input.fill("echosystem: 続き");
+    await page.getByRole("button", { name: "送信" }).click();
+    await expect(page.getByText("## 要約の扱い", { exact: false }).first()).toBeVisible({
+      timeout: 30_000,
+    });
+  });
+});

@@ -2,8 +2,11 @@
 
 import * as React from "react";
 
+import { Loader2 } from "lucide-react";
+
 import { cn } from "@/lib/utils";
-import type { ContextCategory, ContextUsage } from "@/lib/chat-api";
+import type { CompactResult, ContextCategory, ContextUsage } from "@/lib/chat-api";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -90,6 +93,89 @@ function parts(usage: ContextUsage): { parts: Part[]; total: number } {
   return { parts: out, total: window };
 }
 
+/// 手動の圧縮（コンテキスト画面のボタン）。`disabledReason` があれば押せない（生成中など）。
+export type CompactAction = {
+  run: () => Promise<CompactResult>;
+  disabledReason: string | null;
+};
+
+type CompactState =
+  | { kind: "idle" }
+  | { kind: "running" }
+  | { kind: "done"; result: CompactResult }
+  | { kind: "error"; message: string };
+
+/// 会話の圧縮の欄（押す→要約中→結果）。結果は帯の値を変えない（帯は直前のリクエストの実測で、
+/// 次の回答で更新される）ので、見積りの前後を文で出す。
+function CompactSection({ action, open }: { action: CompactAction; open: boolean }) {
+  const [state, setState] = React.useState<CompactState>({ kind: "idle" });
+  // 開き直したら結果の表示を消す（要約中なら残す・閉じても要求は続く）。
+  React.useEffect(() => {
+    if (open) setState((s) => (s.kind === "running" ? s : { kind: "idle" }));
+  }, [open]);
+  const running = state.kind === "running";
+  const onClick = async () => {
+    setState({ kind: "running" });
+    try {
+      setState({ kind: "done", result: await action.run() });
+    } catch (e) {
+      setState({
+        kind: "error",
+        message: e instanceof Error ? e.message : "会話を圧縮できませんでした。",
+      });
+    }
+  };
+  return (
+    <section className="mt-4 rounded-lg border p-3" aria-labelledby="context-compact-title">
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <p id="context-compact-title" className="text-[13px] font-medium">
+            会話を圧縮
+          </p>
+          <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+            これまでのやり取りを要約に置き換え、次の回答から文脈を空けます。画面の履歴はそのまま残ります。
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="shrink-0"
+          onClick={onClick}
+          // 圧縮した直後は押せない（新しいやり取りが無いので要約し直すものが無い）。開き直せば押せる。
+          disabled={running || state.kind === "done" || action.disabledReason !== null}
+          data-testid="context-compact"
+        >
+          {running ? (
+            <>
+              <Loader2 className="size-3.5 animate-spin" aria-hidden />
+              要約しています…
+            </>
+          ) : (
+            "圧縮する"
+          )}
+        </Button>
+      </div>
+      <p
+        className={cn(
+          "mt-2 text-[12px] leading-relaxed empty:hidden",
+          state.kind === "error" ? "text-destructive" : "text-muted-foreground",
+        )}
+        aria-live="polite"
+        data-testid="context-compact-status"
+      >
+        {state.kind === "done"
+          ? `圧縮しました（推定 ${formatTokens(state.result.beforeTokens)} → ${formatTokens(state.result.afterTokens)} トークン）。次の回答から反映されます。`
+          : state.kind === "error"
+            ? state.message
+            : state.kind === "idle" && action.disabledReason
+              ? action.disabledReason
+              : null}
+      </p>
+    </section>
+  );
+}
+
 /// コンテキストの使用量（何がどれだけ占めているか）。会話の ⋯ メニューから開く。
 ///
 /// 値は**直前の LLM リクエスト**のもの（生成中はステップごとに更新される）。総量はモデルの実測、
@@ -100,10 +186,13 @@ export function ContextUsageDialog({
   usage,
   open,
   onOpenChange,
+  compact,
 }: {
   usage: ContextUsage | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /// 会話の手動の圧縮（省略すると欄を出さない）。
+  compact?: CompactAction;
 }) {
   const [active, setActive] = React.useState<string | null>(null);
   React.useEffect(() => {
@@ -226,6 +315,8 @@ export function ContextUsageDialog({
             </li>
           ))}
         </ul>
+
+        {compact ? <CompactSection action={compact} open={open} /> : null}
 
         <p className="mt-4 border-t pt-3 text-[11px] leading-relaxed text-muted-foreground">
           直前のリクエスト時点（{usage.model}）。

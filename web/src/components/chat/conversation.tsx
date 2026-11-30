@@ -27,6 +27,7 @@ import {
   isEmptyContent,
   notifyThreadsChanged,
   resumeMessage,
+  compactThread,
   setAutonomousMode,
   streamMessage,
   submitApproval,
@@ -122,7 +123,7 @@ import {
 import { ThreadShareDialog } from "./share-dialog";
 import { ChatPageHeaderSlot } from "./chat-header-actions";
 import { ThreadExportDialog } from "./thread-export-dialog";
-import { ContextUsageDialog } from "./context-meter";
+import { ContextUsageDialog, type CompactAction } from "./context-meter";
 import type { MetaToolName } from "@/generated/gui-spec";
 import { ApprovalCard, BudgetBanner } from "./agent-progress";
 import {
@@ -437,6 +438,18 @@ export function Conversation({
   }, [scroller, approvalCard, composerHeight]);
   // 順番待ちの発話（サーバ受理済み・生成未開始）。ストリーム行の下に並べる。
   const [queued, setQueued] = React.useState<QueuedMessage[]>([]);
+  // コンテキスト画面の「会話を圧縮」。生成中・順番待ちがある間は押せない（サーバも拒否する）。
+  // 要約のモデルは入力欄で選んでいるもの（未選択は組織の既定）。
+  const generating = stream !== null || queued.length > 0;
+  const compactAction = React.useMemo<CompactAction>(
+    () => ({
+      run: () => compactThread(threadId, readModelChoice(threadId)?.model ?? null),
+      disabledReason: generating
+        ? "回答の生成中は圧縮できません。生成が終わってからお試しください。"
+        : null,
+    }),
+    [threadId, generating],
+  );
   // onDone は makeHandlers の中で閉じ込められるため、最新の件数を ref で見る。
   const queuedCountRef = React.useRef(0);
   React.useEffect(() => {
@@ -1186,7 +1199,12 @@ export function Conversation({
             />
           ) : null}
           <ThreadShareDialog open={shareOpen} onOpenChange={setShareOpen} threadId={threadId} />
-          <ContextUsageDialog usage={contextUsage} open={contextOpen} onOpenChange={setContextOpen} />
+          <ContextUsageDialog
+            usage={contextUsage}
+            open={contextOpen}
+            onOpenChange={setContextOpen}
+            compact={compactAction}
+          />
           <ThreadExportDialog
             open={exportOpen}
             onOpenChange={setExportOpen}

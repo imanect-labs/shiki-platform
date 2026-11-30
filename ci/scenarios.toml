@@ -67,6 +67,7 @@ e2e = [
     "bug-report-ai.spec.ts",
     "chat-ai-edit-revert.spec.ts",
     "chat-branch.spec.ts",
+    "chat-compact.spec.ts",
     "chat-approval-banner.spec.ts",
     "chat-mobile.spec.ts",
     "chat-answer-export.spec.ts",
