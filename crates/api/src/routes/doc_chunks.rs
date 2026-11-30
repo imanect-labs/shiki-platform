@@ -27,8 +27,11 @@ use crate::{
 pub struct ChunksQuery {
     /// 先頭の ordinal（既定 0）。
     pub from: Option<i32>,
-    /// 件数（既定 50・上限 200）。
+    /// 件数（既定 50・上限 200）。本文＋見出しの合計が 100,000 文字を超える手前でも窓を切る。
     pub limit: Option<u32>,
+    /// 先頭（ordinal = from）のチャンクの本文を読み始める文字位置（既定 0）。
+    /// 1 チャンク 20,000 文字の上限で切れた本文（`content_truncated`）の続きを読むのに使う。
+    pub content_offset: Option<i32>,
 }
 
 /// 版のチャンク列を ordinal 順に返す（版の解析品質つき）。
@@ -62,6 +65,11 @@ pub async fn list_chunks(
             "from は0以上で指定してください".into(),
         ));
     }
+    if q.content_offset.is_some_and(|offset| offset < 0) {
+        return Err(ApiError::BadRequest(
+            "content_offset は0以上で指定してください".into(),
+        ));
+    }
     if q.limit == Some(0) {
         return Err(ApiError::BadRequest(
             "limit は1以上で指定してください".into(),
@@ -89,6 +97,7 @@ pub async fn list_chunks(
             version,
             q.from.unwrap_or(0),
             q.limit.unwrap_or(50),
+            q.content_offset.unwrap_or(0),
             trace.as_deref(),
         )
         .await?;

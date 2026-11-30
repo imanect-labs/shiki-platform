@@ -350,37 +350,89 @@ pub async fn parse_quality(
     Ok(row)
 }
 
-/// 版のチャンク列の窓（ordinal が `from` 以上を `limit` 行・ordinal 順）。
+/// 版のチャンク列の窓の指定（[`chunks_window`]）。
+#[derive(Debug, Clone, Copy)]
+pub struct ChunkWindow {
+    /// 先頭の ordinal。
+    pub from: i32,
+    /// 返す件数の上限。
+    pub limit: i64,
+    /// 先頭（ordinal = `from`）のチャンクだけ、本文をこの文字位置から返す（長いチャンクの続き）。
+    pub content_offset: i32,
+    /// 1 チャンクで返す本文の上限（文字）。
+    pub max_content_chars: i32,
+    /// 見出しの文脈の段数の上限と、1 段の上限（文字）。
+    pub max_headings: i32,
+    pub max_heading_chars: i32,
+    /// 1 回で返す本文＋見出しの合計の上限（文字）。先頭の 1 件は必ず返す。
+    pub budget_chars: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct WindowRow {
+    #[sqlx(flatten)]
+    chunk: DocChunk,
+    next_from: Option<i32>,
+}
+
+/// 版のチャンク列の窓（ordinal 順）と、続きがあれば次に `from` へ渡す ordinal。
 ///
-/// **最初から窓の行だけを読む**（`unique (node_id, version, ordinal)` の索引に乗る）。tenant_id と
-/// org で必ず絞る。認可（ファイルの viewer）は呼び出し側が StorageService で済ませていること。
-/// 本文は 1 行 `max_content_chars` 文字までに DB 側で切り詰める（分割しない巨大な表で応答が膨らまない）。
+/// **最初から窓の行・窓の本文だけを読む。** 件数・本文と見出しの合計の上限は SQL の中で決め
+/// （まず `char_count` と見出しの長さだけで窓を決め、残った行の本文だけを切り詰めて読む）、
+/// 上限を超える本文を DB から取り出さない。`unique (node_id, version, ordinal)` の索引に乗る。
+/// tenant_id と org で必ず絞る。認可（ファイルの viewer）は呼び出し側が StorageService で済ませていること。
 pub async fn chunks_window(
     pool: &PgPool,
     ctx: &AuthContext,
     node_id: Uuid,
     version: i64,
-    from: i32,
-    limit: i64,
-    max_content_chars: i32,
-) -> Result<Vec<DocChunk>, RagError> {
-    let rows = sqlx::query_as::<_, DocChunk>(
-        "select ordinal, id, parent_id, kind, page, heading_path, \
-                left(content, $7) as content, char_count, char_count > $7 as content_truncated \
-         from rag_chunk \
-         where tenant_id = $1 and org = $2 and node_id = $3 and version = $4 and ordinal >= $5 \
-         order by ordinal limit $6",
+    w: ChunkWindow,
+) -> Result<(Vec<DocChunk>, Option<i32>), RagError> {
+    let rows = sqlx::query_as::<_, WindowRow>(
+        "with w as ( \
+             select ordinal, \
+                    greatest(char_count - case when ordinal = $5 then $7 else 0 end, 0) as rest, \
+                    (select coalesce(sum(least(char_length(h), $9)), 0) \
+                       from unnest(heading_path[1:$10]) as h) as hlen \
+             from rag_chunk \
+             where tenant_id = $1 and org = $2 and node_id = $3 and version = $4 and ordinal >= $5 \
+             order by ordinal limit $6 + 1 \
+         ), k as ( \
+             select ordinal, row_number() over (order by ordinal) as rn, \
+                    sum(least(rest, $8) + hlen) over (order by ordinal) as run \
+             from w \
+         ), sel as ( \
+             select ordinal, (rn = 1 or run <= $11) and rn <= $6 as keep from k \
+         ) \
+         select c.ordinal, c.id, c.parent_id, c.kind, c.page, \
+                array(select left(t.h, $9) \
+                        from unnest(c.heading_path[1:$10]) with ordinality as t(h, i) \
+                       order by t.i) as heading_path, \
+                substr(c.content, (case when c.ordinal = $5 then $7 else 0 end) + 1, $8) as content, \
+                c.char_count, \
+                (case when c.ordinal = $5 then $7 else 0 end) as content_offset, \
+                c.char_count > (case when c.ordinal = $5 then $7 else 0 end) + $8 \
+                    as content_truncated, \
+                (select min(ordinal) from sel where not keep) as next_from \
+         from rag_chunk c join sel on sel.ordinal = c.ordinal and sel.keep \
+         where c.tenant_id = $1 and c.org = $2 and c.node_id = $3 and c.version = $4 \
+         order by c.ordinal",
     )
     .bind(ctx.tenant_id())
     .bind(ctx.org())
     .bind(node_id)
     .bind(version)
-    .bind(from.max(0))
-    .bind(limit.max(0))
-    .bind(max_content_chars.max(1))
+    .bind(w.from.max(0))
+    .bind(w.limit.max(1))
+    .bind(w.content_offset.max(0))
+    .bind(w.max_content_chars.max(1))
+    .bind(w.max_heading_chars.max(1))
+    .bind(w.max_headings.max(0))
+    .bind(w.budget_chars.max(1))
     .fetch_all(pool)
     .await?;
-    Ok(rows)
+    let next_from = rows.first().and_then(|r| r.next_from);
+    Ok((rows.into_iter().map(|r| r.chunk).collect(), next_from))
 }
 
 /// ノードの全チャンク行（move 時の全文再投入用・ordinal 順）。

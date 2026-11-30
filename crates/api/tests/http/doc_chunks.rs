@@ -117,7 +117,7 @@ async fn version_chunks_requires_session_rag_and_valid_window() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
     let app = build_router(state_with(store_with_valid_session().await, None));
-    for query in ["from=-1", "limit=0"] {
+    for query in ["from=-1", "limit=0", "content_offset=-1"] {
         let (status, _) = get_with_session(app.clone(), &format!("{path}?{query}")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
     }
@@ -135,8 +135,8 @@ type SeedChunk = (
     String,
 );
 
-/// 本文を持つ file（node）と、そのチャンク列・版の品質の行を作る。
-async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
+/// file の node（blob つき）だけを作る。
+async fn seed_node(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
     let sha = format!("{:0>64}", Uuid::new_v4().simple().to_string());
     sqlx::query(
         "insert into blob (tenant_id, org, sha256, size_bytes, content_type, object_key, refcount) \
@@ -149,7 +149,7 @@ async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
-    let node_id: Uuid = sqlx::query_scalar(
+    sqlx::query_scalar(
         "insert into node (org, tenant_id, kind, name, blob_sha256, size_bytes, content_type, \
                            created_by, updated_by) \
          values ($1, $2, 'file', $3, $4, 10, 'application/pdf', $5, $5) returning id",
@@ -161,7 +161,69 @@ async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
     .bind(&ctx.principal().id)
     .fetch_one(pool)
     .await
+    .unwrap()
+}
+
+/// 1 行のチャンクを入れる。
+async fn insert_chunk(
+    pool: &sqlx::PgPool,
+    ctx: &AuthContext,
+    node_id: Uuid,
+    parent: Uuid,
+    (ordinal, parent_id, kind, page, heading, content): SeedChunk,
+) {
+    let id = if ordinal == 0 {
+        parent
+    } else {
+        Uuid::new_v5(&node_id, format!("1/{ordinal}").as_bytes())
+    };
+    sqlx::query(
+        "insert into rag_chunk \
+             (id, tenant_id, org, node_id, version, parent_id, kind, ordinal, page, heading_path, \
+              content, char_count, authz_tags, embedding_model_version) \
+         values ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9, $10, $11, '{}', $12)",
+    )
+    .bind(id)
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(node_id)
+    .bind(parent_id)
+    .bind(kind)
+    .bind(ordinal)
+    .bind(page)
+    .bind(&heading)
+    .bind(&content)
+    .bind(i32::try_from(content.chars().count()).unwrap())
+    .bind(MODEL)
+    .execute(pool)
+    .await
     .unwrap();
+}
+
+/// 本文が 25,000 文字の表チャンクを 7 つ持つ file（見出しは 20 段・1 段 300 文字）。
+async fn seed_big_file(pool: &sqlx::PgPool, ctx: &AuthContext) -> Uuid {
+    let node_id = seed_node(pool, ctx, "big.pdf").await;
+    let parent = Uuid::new_v5(&node_id, b"1/0");
+    let headings: Vec<String> = (0..20).map(|i| format!("{i}").repeat(300)).collect();
+    for ordinal in 0..7 {
+        let content: String = (0..25_000)
+            .map(|i| if i % 2 == 0 { '表' } else { '値' })
+            .collect();
+        insert_chunk(
+            pool,
+            ctx,
+            node_id,
+            parent,
+            (ordinal, None, "table", Some(1), headings.clone(), content),
+        )
+        .await;
+    }
+    node_id
+}
+
+/// 本文を持つ file（node）と、そのチャンク列・版の品質の行を作る。
+async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
+    let node_id = seed_node(pool, ctx, name).await;
     let parent = Uuid::new_v5(&node_id, b"1/0");
     let rows: [SeedChunk; 5] = [
         (
@@ -206,33 +268,8 @@ async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
             "表".repeat(25_000),
         ),
     ];
-    for (ordinal, parent_id, kind, page, heading, content) in rows {
-        let id = if ordinal == 0 {
-            parent
-        } else {
-            Uuid::new_v5(&node_id, format!("1/{ordinal}").as_bytes())
-        };
-        sqlx::query(
-            "insert into rag_chunk \
-                 (id, tenant_id, org, node_id, version, parent_id, kind, ordinal, page, heading_path, \
-                  content, char_count, authz_tags, embedding_model_version) \
-             values ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9, $10, $11, '{}', $12)",
-        )
-        .bind(id)
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(node_id)
-        .bind(parent_id)
-        .bind(kind)
-        .bind(ordinal)
-        .bind(page)
-        .bind(&heading)
-        .bind(&content)
-        .bind(i32::try_from(content.chars().count()).unwrap())
-        .bind(MODEL)
-        .execute(pool)
-        .await
-        .unwrap();
+    for row in rows {
+        insert_chunk(pool, ctx, node_id, parent, row).await;
     }
     sqlx::query(
         "insert into rag_parse_quality (tenant_id, node_id, version, metrics, signals) \
@@ -307,6 +344,7 @@ async fn version_chunks_returns_window_for_reader_and_hides_from_others() {
 
     let readable = seed_file(&pool, &ctx, "readable.pdf").await;
     let denied = seed_file(&pool, &ctx, "denied.pdf").await;
+    let big = seed_big_file(&pool, &ctx).await;
     let owner_only = Arc::new(OwnerOnly {
         owner: ctx.subject(),
         denied: ctx.ns().file(&denied.to_string()).as_str().to_string(),
@@ -408,6 +446,63 @@ async fn version_chunks_returns_window_for_reader_and_hides_from_others() {
             .any(|(relation, object)| *relation == Relation::Viewer && *object == file_obj),
         "viewer でファイルを判定していること"
     );
+
+    // 巨大なチャンクの文書: 本文＋見出しの合計 100,000 文字の手前で窓を切る（DB の中で判定）。
+    // 1 件 = 本文 20,000 ＋ 見出し 16 段 × 200 = 23,200 文字 → 4 件で 92,800、5 件目で超える。
+    let big_base = format!("/files/{big}/versions/1/chunks");
+    let (status, page) = get_as(
+        app.clone(),
+        "sid-chunks",
+        &tenant,
+        &format!("{big_base}?limit=10"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let chunks = page["chunks"].as_array().unwrap();
+    assert_eq!(chunks.len(), 4, "合計の上限で窓を切る");
+    assert_eq!(page["next_from"], 4);
+    let heading = chunks[0]["heading_path"].as_array().unwrap();
+    assert_eq!(heading.len(), 16, "見出しは 16 段まで");
+    assert_eq!(
+        heading[0].as_str().unwrap().chars().count(),
+        200,
+        "1 段 200 文字まで"
+    );
+    assert_eq!(chunks[0]["content_truncated"], true);
+    assert_eq!(chunks[0]["content_offset"], 0);
+    let head = chunks[0]["content"].as_str().unwrap().to_string();
+    assert_eq!(head.chars().count(), 20_000);
+    // 切れた本文の続きは content_offset で読める（先頭のチャンクだけに効く）。
+    let (status, page) = get_as(
+        app.clone(),
+        "sid-chunks",
+        &tenant,
+        &format!("{big_base}?from=0&limit=2&content_offset=20000"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let chunks = page["chunks"].as_array().unwrap();
+    assert_eq!(chunks[0]["content_offset"], 20_000);
+    assert_eq!(chunks[0]["content_truncated"], false);
+    let rest = chunks[0]["content"].as_str().unwrap();
+    assert_eq!(rest.chars().count(), 5_000);
+    assert_eq!(
+        format!("{head}{rest}").chars().count(),
+        25_000,
+        "続きで全文が揃う"
+    );
+    assert_eq!(chunks[1]["content_offset"], 0, "2 件目には効かない");
+    // 先頭 1 件は上限より大きくても必ず返す（limit=1 なら次は 1）。
+    let (status, page) = get_as(
+        app.clone(),
+        "sid-chunks",
+        &tenant,
+        &format!("{big_base}?from=6&limit=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["chunks"].as_array().unwrap().len(), 1);
+    assert!(page["next_from"].is_null());
 
     // 存在しない版（node.version より新しい）は空。品質も返さない。
     let (status, page) = get_as(

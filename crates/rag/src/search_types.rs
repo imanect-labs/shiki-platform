@@ -177,13 +177,16 @@ pub struct DocChunk {
     #[sqlx(try_from = "String")]
     pub kind: crate::types::ChunkKind,
     pub page: Option<i32>,
-    /// 見出しの階層（上位から順）。
+    /// 見出しの階層（上位から順・先頭 16 段まで、1 段 200 文字まで）。
     pub heading_path: Vec<String>,
-    /// 本文。1 チャンクの上限（20,000 文字）を超える分は切り詰める（`content_truncated`）。
+    /// 本文（`content_offset` 文字目から、1 チャンクの上限 20,000 文字まで）。
     pub content: String,
-    /// 本文の文字数（切り詰める前・Unicode のスカラー値で数える）。
+    /// 本文の文字数（切り詰める前の全体・Unicode のスカラー値で数える）。
     pub char_count: i32,
-    /// 本文を上限で切り詰めたか（分割しない巨大な表など）。
+    /// `content` が本文の何文字目から始まるか（窓の先頭のチャンクに `content_offset` を渡したときだけ 0 以外）。
+    pub content_offset: i32,
+    /// 本文の続きが残っているか。続きは `from` = このチャンクの ordinal、
+    /// `content_offset` = `content_offset` + `content` の文字数で読む。
     pub content_truncated: bool,
 }
 
