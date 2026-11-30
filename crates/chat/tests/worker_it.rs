@@ -503,14 +503,18 @@ async fn custom_instructions_reach_the_model_in_system_prompt() {
 /// サーバ側直列化が前提で、ページを離れても消えないのはメッセージがサーバにあるため。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn messages_sent_during_generation_are_queued_and_run_in_order() {
-    let Some(pool) = setup().await else { return };
+    // 専用 DB（共有 DB だと、ほかのテストのワーカーがこのスレッドの run を claim したまま、その
+    // テストの終わりとともに消え、リースが切れるまで run が進まない＝待ちが尽きて落ちる）。
+    let Some(pool) = isolated_setup("chat_queue_order").await else {
+        return;
+    };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
     let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
         .await
         .unwrap();
     let gateway = stub_gateway(pool.clone());
     // 並列 consumer を複数立てて「同時に claim され得る」状況を作る。
-    ChatWorker::new(
+    let workers = ChatWorker::new(
         pool.clone(),
         store.clone(),
         test_deps(gateway),
@@ -523,6 +527,8 @@ async fn messages_sent_during_generation_are_queued_and_run_in_order() {
         },
     )
     .spawn(4);
+    // テストの終わりでワーカーを止める（専用 DB なので、ほかのテストの run は拾わない）。
+    let _workers = AbortOnDrop(workers);
 
     let c = ctx(&tenant);
     let thread = store
@@ -732,6 +738,17 @@ async fn earlier_unfinished_run_blocks_later_ones_until_it_ends() {
 ///
 /// 生成ジョブの待ち行列は全テストで共有なので、同じ DB では他のテスト（並列に走る別プロセス）の
 /// ワーカーがジョブを拾い、自分の gateway（stub）で生成を成功させてしまう。
+/// 立てたワーカーのタスクを、持ち主が抜けるときに止める。
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
+        }
+    }
+}
+
 async fn isolated_setup(prefix: &str) -> Option<PgPool> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
@@ -990,3 +1007,5 @@ async fn ui_reference_is_offered_only_when_yui_is_enabled() {
 mod bug_report;
 #[path = "worker_it/context_snapshot.rs"]
 mod context_snapshot;
+#[path = "worker_it/retrieval_signal.rs"]
+mod retrieval_signal;
