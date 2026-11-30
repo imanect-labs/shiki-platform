@@ -8,6 +8,7 @@
 /// 個別の中継（購読の SSE・CSV 取込）は、より具体的なルートとして先に解決される。
 
 import { isGatewayFailure, upstreamUnavailable } from "@/lib/bff-upstream";
+import { dropTraceHeaders } from "@/lib/trace-headers";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -24,6 +25,8 @@ async function proxy(req: Request): Promise<Response> {
   const target = `${BACKEND}${url.pathname.replace(/^\/api(?=\/|$)/, "") || "/"}${url.search}`;
   const headers = new Headers(req.headers);
   for (const h of HOP_REQ) headers.delete(h);
+  // 外部のトレース文脈は引き継がない（OTel が有効なら fetch の計装が Shiki 発行の traceparent を付ける）。
+  dropTraceHeaders(headers);
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
   let upstream: Response;
   try {

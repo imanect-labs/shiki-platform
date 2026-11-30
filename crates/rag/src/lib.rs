@@ -48,8 +48,8 @@ pub use anchor::{Anchor, BoxOrigin, PageBox, TextQuote};
 pub use audit_trail::AuditTrail;
 pub use config::RagConfig;
 pub use diagnose_types::{
-    DiagnoseStage, FusionDiagnosis, IndexDiagnosis, ReadableDiagnosis, RerankDiagnosis,
-    RetrievalDiagnosis, SearchDiagnosis,
+    DiagnoseRequest, DiagnoseStage, FusionDiagnosis, IndexDiagnosis, ReadableDiagnosis,
+    RerankDiagnosis, RetrievalDiagnosis, SearchDiagnosis,
 };
 pub use embedding::{EmbedInput, EmbedResponse, EmbeddingProvider, HttpEmbeddingProvider};
 pub use error::RagError;
@@ -66,7 +66,7 @@ pub use record_source::{
 };
 pub use rerank::{HttpReranker, Reranker};
 pub use search::{
-    Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, SearchOutput, SearchService,
+    Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, Reread, SearchOutput, SearchService,
     DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
 pub use search_log::{SearchCaller, SearchLog, SearchLogEntry, SearchLogRow, ZeroReason};
