@@ -29,6 +29,7 @@ pub mod data_stream;
 pub mod data_views;
 pub mod directory;
 pub mod doc_blocks;
+pub mod doc_chunks;
 pub mod documents;
 pub mod file_versions;
 pub mod files;
