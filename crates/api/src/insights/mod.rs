@@ -5,12 +5,14 @@
 //! - [`timer`][]: 上の 2 つを定期実行する（複数インスタンスでも advisory lock で 1 つだけ）。
 //! - [`report`][]: 管理画面（`/org-admin/insights/*`）の集計。少人数の区分は伏せる（PIT-17）。
 //! - [`settings`][]: 組織の分析設定（分類・個人別表示・前提時間・時給）。
+//! - [`missed_docs`][]: 👎「見つからなかった」で選ばれた期待した文書の集計（読めない文書は伏せる）。
 //! - [`service`][]: 管理 API の窓口（範囲は常に `AuthContext` から）。
 //!
 //! 管理者は会話本文を読めない（PIT-65）。ここで扱う本文は分類のために LLM へ渡すユーザー発話の
 //! 抜粋だけで、保存するのはラベルだけ。
 
 pub mod classify;
+pub mod missed_docs;
 pub mod report;
 pub mod rollup;
 pub mod service;

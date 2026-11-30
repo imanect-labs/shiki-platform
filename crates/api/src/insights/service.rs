@@ -52,6 +52,16 @@ impl InsightsService {
         settings::load(&self.db, ctx.tenant_id(), ctx.org()).await
     }
 
+    /// 見つけられなかった文書の集計（管理者が読めない文書は伏せる）。
+    pub async fn missed_documents(
+        &self,
+        storage: &storage::StorageService,
+        ctx: &AuthContext,
+        r: &Range,
+    ) -> Result<super::missed_docs::MissedDocs, super::missed_docs::MissedDocsError> {
+        super::missed_docs::missed_documents(&self.db, storage, ctx, r).await
+    }
+
     pub async fn update_settings(
         &self,
         ctx: &AuthContext,
