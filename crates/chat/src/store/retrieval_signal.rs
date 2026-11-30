@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(known_reason(Some("社外秘の検索語")), None);
         assert_eq!(known_reason(None), None);
         // migration の CHECK と同じ語彙であること。
-        let sql = include_str!("../../../../migrations/0127_answer_retrieval_signal.sql");
+        let sql = include_str!("../../../../migrations/0128_answer_retrieval_signal.sql");
         for z in ZERO_REASONS {
             assert!(sql.contains(z.as_str()), "{}", z.as_str());
         }
