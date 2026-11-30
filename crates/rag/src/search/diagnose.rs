@@ -176,11 +176,40 @@ fn index_passes(d: &SearchDiagnosis) -> bool {
     d.index.chunk_count > 0 && (d.index.model_matches || d.mode != SearchMode::Dense)
 }
 
-/// 記録から落ちた段階を決める（検索の処理順に最初に外れた段階）。
+/// 索引のチャンクが文書の最新の内容版より古いか（新しい内容の取り込みが失敗・未完了）。
+/// `indexed_version` は検索対象チャンクの最も古い版なので、新旧のチャンクが混在する途中の
+/// 索引も古い版と判定する。
+/// rename / move は `node.version` を進めるが内容は変わらず再チャンクもしないので、
+/// `node.version` ではなく内容版（`node_version`）と比べる。内容版が分からなければ判定しない。
+fn index_is_stale(d: &SearchDiagnosis) -> bool {
+    matches!(
+        (d.index.indexed_version, d.index.content_version),
+        (Some(indexed), Some(content)) if indexed < content
+    )
+}
+
+/// 記録から落ちた段階を決める。実際に結果に出ていれば何があっても [`DiagnoseStage::Found`]。
+/// 出ていなければ、索引（チャンク無し）→ 権限・スコープの除外 → 古い版 → 検索の処理順に最初に
+/// 外れた段階。
+/// 古い版は旧版の内容で検索されているため、それより後の段階の順位は現行版の内容を表さない。
 fn dropped_at(d: &SearchDiagnosis) -> DiagnoseStage {
+    // 実際に結果に出ていれば、索引の記録（モデル版の不一致など）に関わらず found。
+    if d.final_rank.is_some_and(|rank| rank <= d.top_k) {
+        return DiagnoseStage::Found;
+    }
     if !index_passes(d) {
         return DiagnoseStage::Index;
     }
+    match dropped_in_search(d) {
+        // 権限・スコープの除外は内容の版に関係なく起きるので、古い版より優先して返す。
+        stage @ (DiagnoseStage::Readable | DiagnoseStage::PostFilter) => stage,
+        _ if index_is_stale(d) => DiagnoseStage::StaleVersion,
+        stage => stage,
+    }
+}
+
+/// 検索の処理順に最初に外れた段階（索引を通った後）。
+fn dropped_in_search(d: &SearchDiagnosis) -> DiagnoseStage {
     if d.readable.as_ref().is_some_and(|r| !r.in_readable_tags) {
         return DiagnoseStage::Readable;
     }
@@ -209,6 +238,15 @@ fn dropped_at(d: &SearchDiagnosis) -> DiagnoseStage {
     }
     match d.final_rank {
         Some(rank) if rank <= d.top_k => DiagnoseStage::Found,
+        // 融合順位では top_k 以内だった = rerank の並べ替えで押し出された。
+        _ if d
+            .fusion
+            .as_ref()
+            .and_then(|f| f.rank)
+            .is_some_and(|rank| rank <= d.top_k) =>
+        {
+            DiagnoseStage::RerankDemoted
+        }
         _ => DiagnoseStage::TopK,
     }
 }
@@ -315,20 +353,32 @@ impl SearchService {
             rerank: None,
             final_rank: None,
         };
-        let probe = if index_passes(&diagnosis) {
+        // チャンクがあれば必ず検索を回す（モデル版の不一致で索引落ちと見ても、実際に結果に出て
+        // いれば found を返すため。shadow index の切替中など、記録と索引がずれることがある）。
+        // 記録の上で索引落ち（モデル版の不一致）と分かっているなら、検索の失敗（基盤の障害など）で
+        // 診断全体を失敗させず、索引落ちの診断を返す（検索は found の確認のためだけに回している）。
+        let probe = if diagnosis.index.chunk_count > 0 {
             let mut probe = DiagnoseProbe::new(file_id, file_tags);
-            self.search_bounded(
-                ctx,
-                query,
-                u32::try_from(top_k).ok(),
-                mode,
-                None,
-                &[],
-                trace_id.into(),
-                Some(&mut probe),
-            )
-            .await?;
-            Some(probe)
+            match self
+                .search_bounded(
+                    ctx,
+                    query,
+                    u32::try_from(top_k).ok(),
+                    mode,
+                    None,
+                    &[],
+                    trace_id.into(),
+                    Some(&mut probe),
+                )
+                .await
+            {
+                Ok(_) => Some(probe),
+                Err(err) if !index_passes(&diagnosis) => {
+                    tracing::warn!(error = %err, "診断の検索に失敗したため、索引の記録で判定する");
+                    None
+                }
+                Err(err) => return Err(err),
+            }
         } else {
             None
         };
@@ -458,16 +508,31 @@ impl SearchService {
         .bind(file_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (chunk_count, versions): (i64, Vec<String>) = sqlx::query_as(
-            "select count(*), \
+        let (chunk_count, versions, indexed_version): (i64, Vec<String>, Option<i64>) =
+            sqlx::query_as(
+                "select count(*), \
                     coalesce(array_agg(distinct embedding_model_version) \
-                             filter (where embedding_model_version is not null), '{}') \
+                             filter (where embedding_model_version is not null), '{}'), \
+                    min(version) \
              from rag_chunk \
              where tenant_id = $1 and org = $2 and node_id = $3 and kind in ('leaf', 'table')",
+            )
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(file_id)
+            .fetch_one(&self.pool)
+            .await?;
+        // 最新の内容版。node_version は内容が変わった版だけを持つ（rename / move の版は欠番）。
+        // 提案中の版（is_proposal）と、現行版より先の番号は内容としてまだ採用されていない。
+        let content_version: Option<i64> = sqlx::query_scalar(
+            "select max(v.version) from node_version v \
+             join node n on n.id = v.node_id and n.tenant_id = v.tenant_id and n.org = v.org \
+             where v.node_id = $1 and v.tenant_id = $2 and v.org = $3 \
+               and not v.is_proposal and v.version <= n.version",
         )
+        .bind(file_id)
         .bind(ctx.tenant_id())
         .bind(ctx.org())
-        .bind(file_id)
         .fetch_one(&self.pool)
         .await?;
         let tags: Vec<String> = sqlx::query_scalar(
@@ -496,6 +561,8 @@ impl SearchService {
                 chunk_count,
                 embedding_model_versions: versions,
                 model_matches,
+                indexed_version,
+                content_version,
             },
             tags.into_iter().collect(),
         ))
@@ -561,6 +628,8 @@ mod tests {
                 chunk_count: 2,
                 embedding_model_versions: vec!["m".into()],
                 model_matches: true,
+                indexed_version: Some(1),
+                content_version: Some(1),
             },
             readable: Some(ReadableDiagnosis {
                 prefilter_mode: "tags".into(),
@@ -594,18 +663,31 @@ mod tests {
     fn stages_follow_search_order() {
         assert_eq!(dropped_at(&base()), DiagnoseStage::Found);
 
-        let mut d = base();
+        // 以降は結果に出なかった場合（実際に出ていれば常に found なので、段階を見るには外す）。
+        let missed = || {
+            let mut d = base();
+            d.final_rank = None;
+            d
+        };
+
+        // チャンクが無ければ検索は回さない（段階の記録も無い）。
+        let mut d = missed();
         d.index.chunk_count = 0;
+        d.final_rank = None;
         assert_eq!(dropped_at(&d), DiagnoseStage::Index);
 
         // モデル版の不一致は dense 単独だけ索引落ち（keyword は埋め込みを使わない）。
-        let mut d = base();
+        let mut d = missed();
         d.index.model_matches = false;
-        assert_eq!(dropped_at(&d), DiagnoseStage::Found);
+        d.final_rank = Some(4);
+        assert_eq!(dropped_at(&d), DiagnoseStage::RerankDemoted);
         d.mode = SearchMode::Dense;
         assert_eq!(dropped_at(&d), DiagnoseStage::Index);
+        // 索引の記録が不一致でも、実際に結果に出ていれば found（索引より優先）。
+        d.final_rank = Some(1);
+        assert_eq!(dropped_at(&d), DiagnoseStage::Found);
 
-        let mut d = base();
+        let mut d = missed();
         d.readable = Some(ReadableDiagnosis {
             prefilter_mode: "tags".into(),
             in_readable_tags: false,
@@ -617,7 +699,7 @@ mod tests {
             (SearchMode::Dense, DiagnoseStage::Dense),
             (SearchMode::Keyword, DiagnoseStage::Keyword),
         ] {
-            let mut d = base();
+            let mut d = missed();
             d.mode = mode;
             if let Some(r) = d.dense.as_mut() {
                 r.rank = None;
@@ -625,23 +707,64 @@ mod tests {
             assert_eq!(dropped_at(&d), stage);
         }
 
-        let mut d = base();
+        let mut d = missed();
         d.post_filter_allowed = Some(false);
         assert_eq!(dropped_at(&d), DiagnoseStage::PostFilter);
 
-        let mut d = base();
+        let mut d = missed();
         d.fusion = Some(FusionDiagnosis {
             rank: Some(5),
             pool_limit: 4,
         });
         assert_eq!(dropped_at(&d), DiagnoseStage::Fusion);
 
-        let mut d = base();
+        let mut d = missed();
         d.final_rank = None;
         assert_eq!(dropped_at(&d), DiagnoseStage::Rerank);
 
-        let mut d = base();
+        // 融合順位の時点で top_k の外 → top_k で切られた。
+        let mut d = missed();
+        d.fusion = Some(FusionDiagnosis {
+            rank: Some(4),
+            pool_limit: 4,
+        });
         d.final_rank = Some(4);
         assert_eq!(dropped_at(&d), DiagnoseStage::TopK);
+
+        // 融合順位では top_k 以内だったのに rerank で押し出された。
+        let mut d = missed();
+        d.final_rank = Some(4);
+        assert_eq!(dropped_at(&d), DiagnoseStage::RerankDemoted);
+    }
+
+    #[test]
+    fn stale_version_unless_found() {
+        // 旧版のままでも、実際に結果に出ていれば Found。
+        let mut d = base();
+        d.index.content_version = Some(2);
+        assert_eq!(dropped_at(&d), DiagnoseStage::Found);
+
+        // 結果に出ていなければ、後段の段階より古い版を原因にする。
+        d.final_rank = Some(4);
+        assert_eq!(dropped_at(&d), DiagnoseStage::StaleVersion);
+        // 内容版が分からなければ古い版と判定しない（本来の段階を返す）。
+        let mut unknown = d.clone();
+        unknown.index.content_version = None;
+        assert_eq!(dropped_at(&unknown), DiagnoseStage::RerankDemoted);
+        // 権限・スコープの除外は古い版より優先する（内容の版に関係なく起きるため）。
+        let mut excluded = d.clone();
+        excluded.readable = Some(ReadableDiagnosis {
+            prefilter_mode: "tags".into(),
+            in_readable_tags: false,
+        });
+        assert_eq!(dropped_at(&excluded), DiagnoseStage::Readable);
+        let mut denied = d.clone();
+        denied.post_filter_allowed = Some(false);
+        assert_eq!(dropped_at(&denied), DiagnoseStage::PostFilter);
+
+        // チャンクが無ければ索引落ち（古い版より前）。
+        d.index.chunk_count = 0;
+        d.index.indexed_version = None;
+        assert_eq!(dropped_at(&d), DiagnoseStage::Index);
     }
 }
