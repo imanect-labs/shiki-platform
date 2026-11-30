@@ -58,6 +58,8 @@ sqlx.workspace = true
 reqwest.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 async-trait.workspace = true
+# ツール呼び出しの span（agent_gate.rs）をテストで捕まえる。
+tracing-subscriber.workspace = true
 serde_json.workspace = true
 futures.workspace = true
 proptest.workspace = true

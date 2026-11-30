@@ -162,34 +162,35 @@ async fn all_denied_is_counted_spanned_and_logged_without_text() {
     assert_eq!(spans.len(), 1, "検索 1 回に span 1 つ");
     let f = &spans[0].fields;
     for (k, want) in [
-        ("outcome", "zero"),
-        ("reason", "all_denied"),
-        ("source", "api"),
-        ("prefilter_mode", "tags"),
-        ("fused", "2"),
-        ("authz_denied_chunks", "2"),
-        ("authz_denied_files", "2"),
-        ("dense_hits", "2"),
-        ("keyword_hits", "0"),
-        ("reranked", "0"),
-        ("readable_tags", "1"),
-        ("top_k", "5"),
-        ("results", "0"),
-        ("embedding_degraded", "false"),
+        ("rag.search.outcome", "zero"),
+        ("rag.search.reason", "all_denied"),
+        ("rag.search.source", "api"),
+        ("rag.prefilter.mode", "tags"),
+        ("rag.postfilter.input", "2"),
+        ("rag.postfilter.denied_chunks", "2"),
+        ("rag.postfilter.denied_files", "2"),
+        ("rag.search.dense_hits", "2"),
+        ("rag.search.keyword_hits", "0"),
+        ("rag.search.reranked", "0"),
+        ("rag.prefilter.readable_tags", "1"),
+        ("rag.search.top_k", "5"),
+        ("rag.search.hits", "0"),
+        ("rag.search.embedding_degraded", "false"),
     ] {
         assert_eq!(f.get(k).map(String::as_str), Some(want), "span 属性 {k}");
     }
     assert_eq!(f.get("tenant_id"), Some(&env.ctx.tenant_id().to_string()));
     for k in [
-        "backfill_rounds",
-        "hydrate_dropped",
-        "below_min_score",
-        "readable_set_ms",
-        "embed_ms",
-        "retrieve_ms",
-        "post_filter_ms",
-        "hydrate_ms",
-        "rerank_ms",
+        "rag.search.backfill_rounds",
+        "rag.search.hydrate_dropped",
+        "rag.search.below_min_score",
+        "rag.search.scope_dropped",
+        "rag.search.stage.readable_set_ms",
+        "rag.search.stage.embed_ms",
+        "rag.search.stage.retrieve_ms",
+        "rag.search.stage.post_filter_ms",
+        "rag.search.stage.hydrate_ms",
+        "rag.search.stage.rerank_ms",
     ] {
         assert!(f.contains_key(k), "span 属性 {k} がある");
     }
@@ -235,8 +236,8 @@ async fn hit_is_counted_with_reason_none_and_no_log() {
     assert_eq!(out.results.len(), 1);
     assert_eq!(telemetry::search_results("hit", "none", "api"), before + 1);
     let spans = cap.captured.spans("rag.search");
-    assert_eq!(spans[0].fields.get("outcome").unwrap(), "hit");
-    assert_eq!(spans[0].fields.get("reason").unwrap(), "none");
+    assert_eq!(spans[0].fields.get("rag.search.outcome").unwrap(), "hit");
+    assert_eq!(spans[0].fields.get("rag.search.reason").unwrap(), "none");
     assert!(
         !cap.captured
             .events()
@@ -280,8 +281,14 @@ async fn empty_scope_intersection_is_counted_as_no_readable() {
     );
     let spans = cap.captured.spans("rag.search");
     assert_eq!(spans.len(), 1, "早期 return でも span は 1 つ");
-    assert_eq!(spans[0].fields.get("scope_empty").unwrap(), "true");
-    assert_eq!(spans[0].fields.get("source").unwrap(), "workflow");
+    assert_eq!(
+        spans[0].fields.get("rag.search.scope_empty").unwrap(),
+        "true"
+    );
+    assert_eq!(
+        spans[0].fields.get("rag.search.source").unwrap(),
+        "workflow"
+    );
 }
 
 /// all_denied のとき、API の応答（debug なし）は no_candidates のときと同じ（読めない文書の
@@ -378,8 +385,9 @@ async fn failed_search_is_counted_as_error_with_kind() {
         before + 1
     );
     let spans = cap.captured.spans("rag.search");
-    assert_eq!(spans[0].fields.get("outcome").unwrap(), "error");
-    assert_eq!(spans[0].fields.get("reason").unwrap(), "vector");
+    assert_eq!(spans[0].fields.get("rag.search.outcome").unwrap(), "error");
+    assert_eq!(spans[0].fields.get("rag.search.reason").unwrap(), "vector");
+    assert_eq!(spans[0].fields.get("error.type").unwrap(), "vector");
     assert_no_text(&cap.captured.all_values());
     for v in cap.captured.all_values() {
         assert!(!v.contains(BROKEN), "エラーの文言が観測に出ている: {v}");

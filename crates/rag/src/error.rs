@@ -74,7 +74,7 @@ impl RagError {
         match self {
             RagError::Parse { .. } => "parse",
             RagError::Http(_) => "http",
-            RagError::EmbeddingVersionMismatch { .. } => "embedding_version",
+            RagError::EmbeddingVersionMismatch { .. } => "embedding_version_mismatch",
             RagError::Worker(_) => "worker",
             RagError::Vector(_) => "vector",
             RagError::Fulltext(_) => "fulltext",

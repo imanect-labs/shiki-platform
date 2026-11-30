@@ -12,7 +12,6 @@
 use opentelemetry::metrics::Counter;
 use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::KeyValue;
-use tracing::field::Empty;
 use tracing::Span;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
@@ -93,10 +92,12 @@ pub fn count_error(source: SearchSource, err: &crate::RagError) {
     );
 }
 
-/// 検索の失敗を span に載せて計上する（文言は載せない）。
-pub(crate) fn fail(span: &Span, source: SearchSource, err: &crate::RagError) {
-    span.record("outcome", "error");
-    span.record("reason", err.kind());
+/// 検索の失敗を span に載せて計上する（文言は載せない。`error.type` は [`crate::telemetry`] が刻む）。
+pub(crate) fn fail(span: &Span, tenant_id: &str, source: SearchSource, err: &crate::RagError) {
+    span.record("tenant_id", tenant_id);
+    span.record("rag.search.source", source.as_str());
+    span.record("rag.search.outcome", "error");
+    span.record("rag.search.reason", err.kind());
     count_error(source, err);
 }
 
@@ -111,83 +112,35 @@ fn log_trace_id(otel: opentelemetry::trace::TraceId, fallback: Option<&str>) -> 
         .unwrap_or_default()
 }
 
-/// 検索 1 回を包む span。属性は終わってから [`finish`] が埋める。
-#[must_use]
-pub(crate) fn span(source: SearchSource, tenant_id: &str) -> Span {
-    tracing::info_span!(
-        "rag.search",
-        tenant_id = %tenant_id,
-        source = source.as_str(),
-        outcome = Empty,
-        reason = Empty,
-        top_k = Empty,
-        results = Empty,
-        prefilter_mode = Empty,
-        readable_tags = Empty,
-        dense_hits = Empty,
-        keyword_hits = Empty,
-        fused = Empty,
-        authz_denied_chunks = Empty,
-        authz_denied_files = Empty,
-        hydrate_dropped = Empty,
-        scope_dropped = Empty,
-        reranked = Empty,
-        below_min_score = Empty,
-        backfill_rounds = Empty,
-        embedding_degraded = Empty,
-        scope_empty = Empty,
-        readable_set_ms = Empty,
-        embed_ms = Empty,
-        retrieve_ms = Empty,
-        post_filter_ms = Empty,
-        hydrate_ms = Empty,
-        rerank_ms = Empty,
-    )
-}
-
 /// 検索の終わりに 1 回だけ呼ぶ: span に件数と分類を載せ、カウンタを進め、zero / low ならログを出す。
 ///
 /// `fallback_trace_id` は OTel の trace が無いとき（OTLP 無効など）にログへ載せる相関 ID。
+#[allow(clippy::too_many_arguments)] // span に刻む文脈の束（呼び出しは search モジュールだけ）。
 pub(crate) fn finish(
     span: &Span,
+    tenant_id: &str,
     source: SearchSource,
     debug: &SearchDebug,
     (results, top_k): (usize, usize),
     outcome: SearchOutcome,
     fallback_trace_id: Option<&str>,
 ) {
+    // 件数（pre/post-filter・dense/keyword・rerank 等）は `telemetry::record_search` が刻む。
+    // ここは分類と、そちらに無い件数・段ごとの所要時間だけ。
     let t = &debug.stage_ms;
-    span.record("outcome", outcome.outcome.as_str());
-    span.record("reason", reason_label(outcome));
-    span.record("top_k", top_k as u64);
-    span.record("results", results as u64);
-    // prefilter_mode はコードが入れる `tags` / `tenant_only` だけ（念のため固定文字列に写す）。
-    let prefilter_mode = match debug.prefilter_mode.as_str() {
-        "tags" => "tags",
-        "tenant_only" => "tenant_only",
-        "" => "none",
-        _ => "other",
-    };
-    span.record("prefilter_mode", prefilter_mode);
-    span.record("readable_tags", debug.readable_tags);
-    span.record("dense_hits", debug.dense_hits);
-    span.record("keyword_hits", debug.keyword_hits);
-    span.record("fused", debug.fused);
-    span.record("authz_denied_chunks", debug.authz_denied_chunks);
-    span.record("authz_denied_files", debug.authz_denied_files);
-    span.record("hydrate_dropped", debug.hydrate_dropped);
-    span.record("scope_dropped", debug.scope_dropped);
-    span.record("reranked", debug.reranked);
-    span.record("below_min_score", debug.below_min_score);
-    span.record("backfill_rounds", debug.backfill_rounds);
-    span.record("embedding_degraded", debug.embedding_degraded);
-    span.record("scope_empty", debug.scope_empty);
-    span.record("readable_set_ms", t.readable_set_ms);
-    span.record("embed_ms", t.embed_ms);
-    span.record("retrieve_ms", t.retrieve_ms);
-    span.record("post_filter_ms", t.post_filter_ms);
-    span.record("hydrate_ms", t.hydrate_ms);
-    span.record("rerank_ms", t.rerank_ms);
+    span.record("tenant_id", tenant_id);
+    span.record("rag.search.source", source.as_str());
+    span.record("rag.search.outcome", outcome.outcome.as_str());
+    span.record("rag.search.reason", reason_label(outcome));
+    span.record("rag.search.scope_dropped", debug.scope_dropped);
+    span.record("rag.search.embedding_degraded", debug.embedding_degraded);
+    span.record("rag.search.scope_empty", debug.scope_empty);
+    span.record("rag.search.stage.readable_set_ms", t.readable_set_ms);
+    span.record("rag.search.stage.embed_ms", t.embed_ms);
+    span.record("rag.search.stage.retrieve_ms", t.retrieve_ms);
+    span.record("rag.search.stage.post_filter_ms", t.post_filter_ms);
+    span.record("rag.search.stage.hydrate_ms", t.hydrate_ms);
+    span.record("rag.search.stage.rerank_ms", t.rerank_ms);
     count(source, outcome);
     if outcome.outcome != Outcome::Hit {
         let trace_id = log_trace_id(

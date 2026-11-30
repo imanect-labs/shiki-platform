@@ -193,10 +193,13 @@ impl HelpSearchService {
         })?;
         let mut degraded = false;
         let dense = if self.embedder.model_version() == self.vector_manifest.model_version {
-            match self
-                .embedder
-                .embed(ctx, EmbedInput::Query, &[query.to_string()])
-                .await
+            match crate::telemetry::embed(
+                self.embedder.as_ref(),
+                ctx,
+                EmbedInput::Query,
+                &[query.to_string()],
+            )
+            .await
             {
                 Ok(response)
                     if response.model_version == self.vector_manifest.model_version

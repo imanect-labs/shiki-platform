@@ -105,8 +105,9 @@ impl SearchService {
                     debug,
                 };
                 // 検索しないで返す経路も、検索 1 回として観測へ出す（理由は no_readable）。
-                let span = crate::search_observe::span(trail.source, ctx.tenant_id());
-                super::observe_outcome(&span, &trail, &output, top_k);
+                let span = crate::telemetry::search_span(top_k, mode, true);
+                crate::telemetry::record_search(&span, &output.debug, 0);
+                super::observe_outcome(&span, ctx, &trail, &output, top_k);
                 return Ok(output);
             }
             scope = Some(next);
