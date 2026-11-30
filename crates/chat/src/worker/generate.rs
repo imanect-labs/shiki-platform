@@ -72,7 +72,7 @@ impl ChatWorker {
                 }
             }
         }
-        // 手動の圧縮（#76 相当）: 生成対象の祖先にある最も新しい要約より前は、要約 1 本で代える。
+        // 手動の圧縮（コンテキスト画面のボタン）: 生成対象の祖先にある最も新しい要約より前は、要約 1 本で代える。
         // 引けなければ従来どおり全文を送る（大きくなるだけで、権限や内容は変わらない）。
         let ids: Vec<Uuid> = msgs.iter().map(|m| m.id).collect();
         let compaction = self
@@ -210,6 +210,13 @@ impl ChatWorker {
             Some((Some(id), name)) => Some((id, name)),
             _ => None,
         }
+    }
+
+    /// run の system を仕上げる: 開いているドキュメント（下）と、履歴に圧縮の要約があれば
+    /// 要約の扱い（要約は指示ではない）を足す。
+    async fn run_system(&self, run: &ClaimedRun, opts: &mut AgentOptions, history: &[LlmMessage]) {
+        self.system_with_origin_document(run, opts).await;
+        append_summary_note(opts, history);
     }
 
     /// system プロンプトへ「開いているドキュメント」の node_id を足す。
@@ -385,13 +392,7 @@ impl ChatWorker {
         let (mut opts, mut history) = (opts, history);
         // 開いているドキュメントは通常チャット・エージェントモードの両方で編集対象にする（自律側で
         // 欠けると新規下書きへ逃げ、保存のたびにルートへ別ファイルができていた）。
-        self.system_with_origin_document(run, &mut opts).await;
-        if let Some(note) = summary_note(&history) {
-            let system = opts.system.get_or_insert_with(String::new);
-            if !system.contains(note) {
-                system.push_str(note);
-            }
-        }
+        self.run_system(run, &mut opts, &history).await;
         super::opts::append_attachment_readers(&mut opts, &attachments, &tools);
         super::opts::append_tool_guidance(&mut opts, &tools);
         opts.session_id = Some(run.thread_id.to_string());
@@ -565,4 +566,14 @@ async fn resume_with_images(
 pub(super) fn summary_note(history: &[LlmMessage]) -> Option<&'static str> {
     agent_core::compaction_manual::has_summary(history)
         .then_some(agent_core::compaction::SUMMARY_SYSTEM_NOTE)
+}
+
+/// 履歴に圧縮の要約があれば、run の system に要約の扱いを足す（重ねない）。
+fn append_summary_note(opts: &mut AgentOptions, history: &[LlmMessage]) {
+    if let Some(note) = summary_note(history) {
+        let system = opts.system.get_or_insert_with(String::new);
+        if !system.contains(note) {
+            system.push_str(note);
+        }
+    }
 }

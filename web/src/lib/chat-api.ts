@@ -429,8 +429,10 @@ export async function compactThread(
     let message = "会話を圧縮できませんでした。しばらくしてからもう一度お試しください。";
     if (res.status === 403) message = "この会話を圧縮する権限がありません。";
     try {
-      const data = (await res.json()) as { message?: string };
-      if (res.status === 422 && data.message) message = data.message;
+      // 理由は検証エラーなら `message`、モデルの解決の失敗なら `detail` に入る。
+      const data = (await res.json()) as { message?: string; detail?: string };
+      const reason = data.message ?? data.detail;
+      if (res.status === 400 && reason) message = reason;
     } catch {
       /* 本文が JSON でなければ定型文のまま */
     }
