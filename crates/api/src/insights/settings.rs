@@ -20,6 +20,8 @@ pub struct InsightSettings {
     pub minutes_per_task: BTreeMap<String, i32>,
     /// ワークフロー 1 回の成功で浮く分数。
     pub workflow_minutes: i32,
+    /// 👎「見つからなかった」で期待した文書を選べるようにするか（既定オン）。
+    pub expected_docs_enabled: bool,
 }
 
 impl Default for InsightSettings {
@@ -30,6 +32,7 @@ impl Default for InsightSettings {
             hourly_wage_jpy: None,
             minutes_per_task: BTreeMap::new(),
             workflow_minutes: 3,
+            expected_docs_enabled: true,
         }
     }
 }
@@ -59,6 +62,7 @@ pub struct InsightSettingsPatch {
     /// 指定したカテゴリだけ上書きする。
     pub minutes_per_task: BTreeMap<String, i32>,
     pub workflow_minutes: Option<i32>,
+    pub expected_docs_enabled: Option<bool>,
 }
 
 /// 検証エラー（API は 400 に写す）。
@@ -84,6 +88,9 @@ pub fn apply_patch(
     if let Some(v) = patch.individual_view {
         next.individual_view = v;
     }
+    if let Some(v) = patch.expected_docs_enabled {
+        next.expected_docs_enabled = v;
+    }
     if let Some(w) = patch.hourly_wage_jpy {
         if w.is_some_and(|w| !(1..=100_000).contains(&w)) {
             return Err(SettingsError::InvalidWage);
@@ -108,13 +115,13 @@ pub fn apply_patch(
     Ok(next)
 }
 
-type Row = (bool, bool, Option<i32>, serde_json::Value, i32);
+type Row = (bool, bool, Option<i32>, serde_json::Value, i32, bool);
 
 /// 組織の設定を読む（行が無ければ既定）。
 pub async fn load(db: &PgPool, tenant_id: &str, org: &str) -> Result<InsightSettings, sqlx::Error> {
     let row: Option<Row> = sqlx::query_as(
         "SELECT classify_enabled, individual_view, hourly_wage_jpy, minutes_per_task, \
-                workflow_minutes \
+                workflow_minutes, expected_docs_enabled \
          FROM ai_insight_settings WHERE tenant_id = $1 AND org = $2",
     )
     .bind(tenant_id)
@@ -122,13 +129,14 @@ pub async fn load(db: &PgPool, tenant_id: &str, org: &str) -> Result<InsightSett
     .fetch_optional(db)
     .await?;
     Ok(
-        row.map_or_else(InsightSettings::default, |(c, i, w, m, wf)| {
+        row.map_or_else(InsightSettings::default, |(c, i, w, m, wf, e)| {
             InsightSettings {
                 classify_enabled: c,
                 individual_view: i,
                 hourly_wage_jpy: w,
                 minutes_per_task: serde_json::from_value(m).unwrap_or_default(),
                 workflow_minutes: wf,
+                expected_docs_enabled: e,
             }
         }),
     )
@@ -149,9 +157,9 @@ pub async fn update(
     .bind(ctx.org())
     .execute(&mut *tx)
     .await?;
-    let (classify, individual, wage, minutes, workflow): Row = sqlx::query_as(
+    let (classify, individual, wage, minutes, workflow, expected): Row = sqlx::query_as(
         "SELECT classify_enabled, individual_view, hourly_wage_jpy, minutes_per_task, \
-                workflow_minutes \
+                workflow_minutes, expected_docs_enabled \
          FROM ai_insight_settings WHERE tenant_id = $1 AND org = $2 FOR UPDATE",
     )
     .bind(ctx.tenant_id())
@@ -164,6 +172,7 @@ pub async fn update(
         hourly_wage_jpy: wage,
         minutes_per_task: serde_json::from_value(minutes).unwrap_or_default(),
         workflow_minutes: workflow,
+        expected_docs_enabled: expected,
     };
     let next = match apply_patch(&current, patch) {
         Ok(n) => n,
@@ -172,7 +181,7 @@ pub async fn update(
     sqlx::query(
         "UPDATE ai_insight_settings SET classify_enabled = $3, individual_view = $4, \
                 hourly_wage_jpy = $5, minutes_per_task = $6, workflow_minutes = $7, \
-                updated_by = $8, updated_at = now() \
+                expected_docs_enabled = $9, updated_by = $8, updated_at = now() \
          WHERE tenant_id = $1 AND org = $2",
     )
     .bind(ctx.tenant_id())
@@ -183,6 +192,7 @@ pub async fn update(
     .bind(serde_json::to_value(&next.minutes_per_task).unwrap_or_default())
     .bind(next.workflow_minutes)
     .bind(&ctx.principal().id)
+    .bind(next.expected_docs_enabled)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -227,6 +237,7 @@ mod tests {
         };
         let next = apply_patch(&base, &ok).unwrap();
         assert!(next.classify_enabled && !next.individual_view);
+        assert!(next.expected_docs_enabled, "期待した文書の選択は既定でオン");
         assert_eq!(next.hourly_wage_jpy, Some(2500));
         assert_eq!(next.minutes_for("summarize"), 20);
         assert_eq!(next.workflow_minutes, 5);
@@ -236,5 +247,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(apply_patch(&next, &off).unwrap().hourly_wage_jpy, None);
+        let no_docs = InsightSettingsPatch {
+            expected_docs_enabled: Some(false),
+            ..Default::default()
+        };
+        assert!(!apply_patch(&next, &no_docs).unwrap().expected_docs_enabled);
     }
 }
