@@ -278,7 +278,16 @@ async fn answers_without_search_leave_no_row() {
     .is_none());
 
     // ワーカーを通して: 通常チャット（agent-core ループ）と古典の両方で、done まで進んでも行が無い。
+    // 経路ごとに専用 DB にする（共有 DB だと、ほかのテストのワーカーがこの run を拾って確かめたい
+    // 経路で生成されない。逆に、テストの終わりで止まるワーカーがほかのテストの run を握ったまま
+    // 消え、そのテストをリースが切れるまで待たせる）。
     for classic_rag in [false, true] {
+        let Some(pool) = isolated_setup("chat_signal").await else {
+            return;
+        };
+        let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+            .await
+            .unwrap();
         let worker = ChatWorker::new(
             pool.clone(),
             store.clone(),
@@ -292,7 +301,7 @@ async fn answers_without_search_leave_no_row() {
                 ..Default::default()
             },
         );
-        worker.spawn(1);
+        let handles = worker.spawn(1);
         let thread = store
             .create_thread(&c, "t", false, None, None)
             .await
@@ -330,6 +339,9 @@ async fn answers_without_search_leave_no_row() {
                 .is_none(),
             "検索しなかった回答は行が無い（classic_rag={classic_rag}）"
         );
+        for h in handles {
+            h.abort();
+        }
     }
 }
 
