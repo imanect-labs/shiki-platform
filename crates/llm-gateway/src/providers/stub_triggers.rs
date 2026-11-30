@@ -21,6 +21,26 @@ pub(super) fn echo_system_call(
     })
 }
 
+/// 要約の依頼（agent-core の圧縮・要約係の system）に、記録の中に `stub:short-summary` があれば
+/// 短い固定の要約を返す（手動の圧縮の e2e・結合テストで「要約が会話より短くなる」場合を作る）。
+/// 合図が無ければ従来どおり依頼文をそのまま返す（縮まない圧縮の検証が依存している）。
+pub(super) fn short_summary_call(
+    req: &GenerateRequest,
+    user_text: &str,
+    prompt_tokens: u64,
+) -> Option<DeltaStream> {
+    let summarizer = req
+        .system
+        .as_deref()
+        .is_some_and(|s| s.starts_with("あなたは作業記録の要約係です"));
+    (summarizer && user_text.contains("stub:short-summary")).then(|| {
+        text_stream(
+            "## 目標と制約\n利用者の依頼を続ける（stub の短い要約）。\n\n## 確認済みの事実\nなし\n\n## 未完了の作業\nなし",
+            prompt_tokens,
+        )
+    })
+}
+
 /// `<conversation>` で包んだ発話（会話の自動タイトル・chat の worker/title.rs）には、包みの中の
 /// 最初の空でない行を返す（「回答: 」を付けない）。付けると、画面のどこにでもタイトルとして
 /// 「回答:」が出て、本文の回答を探す e2e が履歴の行に当たってしまう。

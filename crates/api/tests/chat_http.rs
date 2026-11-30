@@ -2511,3 +2511,159 @@ async fn regenerate_with_context_over_http() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+/// 会話の手動の圧縮（`POST /threads/{id}/compact`）: LLM 未構成は 503、やり取りが無い・生成中は
+/// 400（理由つき）、回答のある会話は圧縮でき、見積りの前後が返る。
+#[tokio::test]
+async fn chat_compact_over_http() {
+    let Some((mut state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-compact").await;
+    let post = |uri: String, body: &'static str| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(COOKIE, &cookie)
+            .header("x-csrf-token", csrf)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // LLM が無い構成は 503。
+    let app = build_router(state.clone());
+    let resp = app
+        .clone()
+        .oneshot(post("/threads".into(), r#"{"title":"compact"}"#))
+        .await
+        .unwrap();
+    let tid = body_json(resp).await["id"].as_str().unwrap().to_string();
+    let resp = app
+        .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let pool = PgPoolOptions::new().connect(&db_url).await.unwrap();
+    let gw = llm_gateway::LlmGateway::build(
+        pool.clone(),
+        reqwest::Client::new(),
+        llm_gateway::GatewayConfig {
+            catalog: llm_gateway::ModelCatalog {
+                default_model: "m".into(),
+                models: vec![llm_gateway::ModelEntry {
+                    id: "m".into(),
+                    ..Default::default()
+                }],
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    state.llm = Some(Arc::new(gw));
+    let app = build_router(state);
+
+    // まだ回答が無い会話は 400（理由つき）。
+    let resp = app
+        .clone()
+        .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(resp).await;
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("圧縮"),
+        "{body}"
+    );
+
+    // 回答のある会話（生成済みとして直接書く）は圧縮でき、見積りの前後が返る。
+    let thread_id = uuid::Uuid::parse_str(&tid).unwrap();
+    let (tenant, org): (String, String) =
+        sqlx::query_as("SELECT tenant_id, org FROM thread WHERE id = $1")
+            .bind(thread_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let user_id = uuid::Uuid::new_v4();
+    let asst_id = uuid::Uuid::new_v4();
+    let long_answer = "集計しました。営業部は 112% でした。".repeat(200);
+    for (id, parent, role, text) in [
+        (user_id, None, "user", "売上を集計して"),
+        (
+            asst_id,
+            Some(user_id),
+            "assistant",
+            // 要約の方が短くなる長さ（会話が短すぎると要約が元より長くなり、保存しない）。
+            long_answer.as_str(),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO message (id, thread_id, tenant_id, org, role, content, parent_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(id)
+        .bind(thread_id)
+        .bind(&tenant)
+        .bind(&org)
+        .bind(role)
+        .bind(serde_json::json!([{ "type": "text", "text": text }]))
+        .bind(parent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // stub の要約は依頼文をそのまま返す（会話より長い）ので、縮まない要約は保存しない（400）。
+    let resp = app
+        .clone()
+        .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(resp).await;
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("短くならなかった"),
+        "{body}"
+    );
+    // 短い要約を返させる（stub の合図）と保存できる。
+    sqlx::query("UPDATE message SET content = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(serde_json::json!([{ "type": "text", "text": "売上を集計して stub:short-summary" }]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert!(body["before_tokens"].as_u64().unwrap() > 0, "{body}");
+    assert!(body["after_tokens"].as_u64().unwrap() > 0, "{body}");
+    let saved: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM thread_compaction WHERE thread_id = $1")
+            .bind(thread_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(saved, 1);
+
+    // 組織で使えないモデルの指定は 400（本文の生成と同じ解決）。
+    let resp = app
+        .oneshot(post(
+            format!("/threads/{tid}/compact"),
+            r#"{"model":"ghost"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}

@@ -282,7 +282,12 @@ fn run_options(opts: &AgentOptions, tools: &[Arc<dyn Tool>]) -> AgentOptions {
     }
     // 圧縮を使う run では、要約の扱いを system で伝える（要約は指示ではない・compaction.rs）。
     if opts.profile.is_autonomous() && opts.compaction.enabled {
-        if let Some(system) = run_opts.system.as_mut() {
+        // 手動の圧縮の要約を履歴に持つ run では、呼び出し側が既に足している（重ねない）。
+        if let Some(system) = run_opts
+            .system
+            .as_mut()
+            .filter(|s| !s.contains(crate::compaction::SUMMARY_SYSTEM_NOTE))
+        {
             system.push_str(crate::compaction::SUMMARY_SYSTEM_NOTE);
         }
     }
