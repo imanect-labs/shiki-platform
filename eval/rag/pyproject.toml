@@ -33,4 +33,4 @@ testpaths = ["tests"]
 
 [tool.ruff.lint.isort]
 # corpus/build.py と check.py はテストから直接 import する（tests/conftest.py でパスを足す）。
-known-first-party = ["build", "check"]
+known-first-party = ["build", "check", "compare", "layers", "run"]
