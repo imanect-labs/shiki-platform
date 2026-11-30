@@ -89,6 +89,8 @@ impl ChatWorker {
             .await
             {
                 Ok(mut result) => {
+                    // 回答単位の検索の要約（取りこぼし信号・#40）。古典は 1 回だけ。
+                    sink.retrieval().push(result.record.clone());
                     // 検索は 1 回だけなので 1 から振る（ツールループと同じ台帳で番号を確定する）。
                     agent_core::CitationLedger::default()
                         .number(&mut result.citations, &mut result.context_text);
