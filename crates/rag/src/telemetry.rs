@@ -340,6 +340,7 @@ mod tests {
             Ok(ParsedDocument {
                 blocks: vec![],
                 used_ocr: false,
+                quality: None,
             })
         }
     }

@@ -24,6 +24,7 @@ use crate::embedding::EmbedInput;
 use crate::error::RagError;
 use crate::fulltext::FulltextDoc;
 use crate::parser::{ParseRequest, ParseSource};
+use crate::quality::{QualitySignal, VersionQuality};
 use crate::store;
 use crate::types::ChunkKind;
 use crate::vector_store::ChunkPoint;
@@ -199,11 +200,12 @@ async fn index_node(
     .await?;
 
     // chunk（決定的 ID）＋ authz_tags（構造タグ: file 自身＋祖先フォルダ・PIT-1 (b)）。
+    let chunk_params = ChunkParams::default();
     let chunks = chunk_document(
         message.node_id,
         message.version,
         &parsed.blocks,
-        &ChunkParams::default(),
+        &chunk_params,
     );
     let authz_tags = compute_authz_tags(deps, ctx, message.node_id).await?;
 
@@ -227,7 +229,10 @@ async fn index_node(
 
     // 差替え: rag_chunk（正本）→ Qdrant → Tantivy。
     // 途中失敗はジョブ再試行で全段やり直し（決定的 ID により冪等）。
-    store::replace_chunks(
+    // 版の解析品質（#44）はチャンクと同じトランザクションで書く（片方だけ残さない）。
+    let quality = VersionQuality::new(parsed.quality, &chunks, chunk_params.max_leaf_chars);
+    let signals = quality.signals();
+    store::replace_chunks_with_quality(
         &deps.pool,
         ctx,
         message.node_id,
@@ -236,8 +241,10 @@ async fn index_node(
         &parsed.blocks,
         &authz_tags,
         deps.embedder.model_version(),
+        Some((&quality, &signals)),
     )
     .await?;
+    count_quality_signals(&signals);
 
     let points: Vec<ChunkPoint> = embeddable
         .iter()
@@ -279,6 +286,26 @@ async fn index_node(
     Ok(IndexOutcome::Indexed {
         chunks: chunks.len(),
     })
+}
+
+/// 閾値を超えた信号ごとに `rag.ingest.parse_quality{signal}` を 1 増やす（#44）。
+///
+/// 保存（チャンクと同じトランザクション）が成功した後にだけ呼ぶ。ジョブの再試行で同じ版が
+/// 再び成功すればまた増えるが、「怪しい文書の取り込みがあった」ことを見る用途なので許容する。
+fn count_quality_signals(signals: &[QualitySignal]) {
+    if signals.is_empty() {
+        return;
+    }
+    let counter = opentelemetry::global::meter("shiki.rag")
+        .u64_counter("rag.ingest.parse_quality")
+        .with_description("閾値を超えた解析品質の信号（版の取り込みごと）")
+        .build();
+    for signal in signals {
+        counter.add(
+            1,
+            &[opentelemetry::KeyValue::new("signal", signal.as_str())],
+        );
+    }
 }
 
 /// フォルダの move/delete/restore を子孫ファイルの個別ジョブへ展開する。
@@ -430,4 +457,16 @@ async fn replace_fulltext(
     })
     .await
     .map_err(|e| RagError::Fulltext(format!("spawn_blocking: {e}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 信号が無ければ何もせず、あれば信号ごとに記録する（グローバルの meter は既定で no-op）。
+    #[test]
+    fn count_quality_signals_accepts_every_signal() {
+        count_quality_signals(&[]);
+        count_quality_signals(&QualitySignal::ALL);
+    }
 }

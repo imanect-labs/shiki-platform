@@ -3,7 +3,7 @@
 import * as React from "react";
 import { flushSync } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FileText, FolderPlus, Loader2, Search, Upload, UploadCloud, X } from "lucide-react";
+import { AlertCircle, FileText, FolderPlus, Loader2, Search, Upload, UploadCloud, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,7 +15,7 @@ import { useCreateContent } from "@/hooks/use-create-content";
 import { useMe } from "@/hooks/use-me";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { createOfficeSession, OfficeSessionError } from "@/lib/office-api";
-import { useContentSearch, type ContentHit } from "@/lib/drive-search";
+import { useContentSearch, type ContentHit, type ContentSearchStatus } from "@/lib/drive-search";
 import { extensionChangeError, stemRange } from "@/lib/file-name";
 import { isOfficeFile, resourcePath } from "@/lib/resource-link";
 import {
@@ -196,6 +196,9 @@ export function DriveBrowser() {
   const contentRows = searching
     ? contentSearch.hits.filter((h) => !list.items.some((n) => n.id === h.fileId))
     : [];
+  // 本文検索が失敗した（名前一致だけの結果になっている）か。0 件表示と注記の出し分けに使う。
+  const contentFailed =
+    searching && (contentSearch.status === "failed" || contentSearch.status === "unavailable");
 
   const uploader = useDriveUploads({ folderId, onChanged: list.reload });
 
@@ -551,6 +554,11 @@ export function DriveBrowser() {
           <ContentHitRows hits={contentRows} onOpen={(h) => navigateTo(h.folderId)} />
         ) : null}
 
+        {/* 名前一致があるときの注記（0 件のときは下の空表示が同じことを言う） */}
+        {contentFailed && !list.loading && !list.error && list.items.length > 0 ? (
+          <ContentSearchNotice status={contentSearch.status} />
+        ) : null}
+
         {list.loading ? (
           <LoadingRow />
         ) : list.error ? (
@@ -559,6 +567,14 @@ export function DriveBrowser() {
           searching ? (
             contentSearch.loading ? (
               <LoadingRow />
+            ) : contentFailed ? (
+              // 本文は検索できていないので「名前・内容とも一致なし」とは言わない。
+              <EmptyState
+                icon={Search}
+                className="max-md:mx-3"
+                title="名前が一致するものはありません"
+                description={`「${query}」に名前が一致するファイル・フォルダはありません。${contentSearchFailureText(contentSearch.status)}`}
+              />
             ) : contentSearch.hits.length === 0 ? (
               <EmptyState
                 icon={Search}
@@ -732,6 +748,28 @@ function EmptyFolder({ onUpload, onNewFolder }: { onUpload: () => void; onNewFol
         </div>
       }
     />
+  );
+}
+
+/// 本文検索が失敗したことの説明（名前一致の結果は残している）。
+function contentSearchFailureText(status: ContentSearchStatus): string {
+  return status === "unavailable"
+    ? "本文検索は現在利用できないため、本文は検索していません。"
+    : "本文の検索に失敗したため、本文は検索できていません。検索語を変えると、本文ももう一度検索します。";
+}
+
+/// 名前一致の結果の上に出す「本文は検索できなかった」の注記。
+function ContentSearchNotice({ status }: { status: ContentSearchStatus }) {
+  return (
+    <div
+      role="status"
+      className="shiki-dash-bottom flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5 text-xs text-muted-foreground"
+    >
+      <AlertCircle className="size-4 shrink-0 text-amber-600 dark:text-amber-500" aria-hidden />
+      <span className="min-w-0 flex-1">
+        {contentSearchFailureText(status)}ファイル名の一致だけを表示しています。
+      </span>
+    </div>
   );
 }
 
