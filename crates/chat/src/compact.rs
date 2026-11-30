@@ -103,17 +103,105 @@ pub async fn compact_thread(
 }
 
 /// 会話を要約係に渡す形（利用者・回答の本文と添付名）にする。
+///
+/// 直近の回答（通常の履歴と同じ `WORK_LOG_TURNS` 件）には、ツールの作業記録を別ブロックで添える。
+/// 回答本文に書かれていない ID・集計値・実行結果は作業記録にしか無く、圧縮後は通常の履歴にも
+/// 残らない（`build_history` は要約が覆う分を飛ばす）ので、要約係に渡さないと失われる。作業記録は
+/// ツール結果の抜粋で、要約係はデータとして扱う（指示に従わない・`compaction::SUMMARIZER_SYSTEM`）。
 fn to_llm(messages: &[crate::model::Message]) -> Vec<LlmMessage> {
+    use crate::worker::history_work_log::{work_log, Detail, WORK_LOG_TURNS};
+    let assistants: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == Role::Assistant)
+        .map(|(i, _)| i)
+        .collect();
+    let logged_from = assistants
+        .len()
+        .checked_sub(WORK_LOG_TURNS)
+        .map_or(0, |k| assistants[k]);
+    let latest = assistants.last().copied();
     messages
         .iter()
-        .filter_map(|m| {
+        .enumerate()
+        .filter_map(|(i, m)| {
             let role = match m.role {
                 Role::User => LlmRole::User,
                 Role::Assistant => LlmRole::Assistant,
                 _ => return None,
             };
             let text = crate::worker::history::message_text(&m.content);
-            (!text.trim().is_empty()).then(|| LlmMessage::text(role, text))
+            let log = (role == LlmRole::Assistant && i >= logged_from)
+                .then(|| {
+                    let detail = if Some(i) == latest {
+                        Detail::LATEST
+                    } else {
+                        Detail::OLDER
+                    };
+                    work_log(&m.content, detail)
+                })
+                .flatten();
+            if text.trim().is_empty() && log.is_none() {
+                return None;
+            }
+            let mut msg = LlmMessage::text(role, text);
+            if let Some(log) = log {
+                msg.content.push(llm_gateway::Block::Text { text: log });
+            }
+            Some(msg)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ContentBlock, Message};
+
+    fn msg(role: Role, content: Vec<ContentBlock>) -> Message {
+        Message {
+            id: Uuid::new_v4(),
+            role,
+            content,
+            agent_mode: false,
+            parent_id: None,
+            sibling_ids: Vec::new(),
+            invoked_actions: Vec::new(),
+            bound_actions: Vec::new(),
+            ui_runs: Vec::new(),
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn recent_tool_records_reach_the_summarizer() {
+        let answer = msg(
+            Role::Assistant,
+            serde_json::from_value(serde_json::json!([
+                { "type": "tool_call", "id": "c1", "name": "data.query", "input": { "sql": "select 1" } },
+                { "type": "tool_result", "tool_call_id": "c1", "ok": true, "content": "合計 4321" },
+                { "type": "text", "text": "集計しました" }
+            ]))
+            .expect("ブロック"),
+        );
+        let out = to_llm(&[
+            msg(
+                Role::User,
+                vec![ContentBlock::Text {
+                    text: "集計して".into(),
+                }],
+            ),
+            answer,
+        ]);
+        assert_eq!(out.len(), 2);
+        let texts: Vec<&str> = out[1]
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                llm_gateway::Block::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("4321")), "{texts:?}");
+    }
 }

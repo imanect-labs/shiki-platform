@@ -14,7 +14,10 @@
 
 use llm_gateway::{Block, LlmGateway, Message, Role, Usage};
 
-use crate::compaction::{rebuild, summarizer_prompt, Split, SUMMARY_MARK, SUMMARY_PREAMBLE};
+use crate::compaction::{
+    rebuild, shorten_middle, summarizer_prompt, Split, SUMMARY_MARK, SUMMARY_PREAMBLE,
+};
+use crate::context::estimate_prompt_tokens;
 
 /// 窓を知らないモデルでの有効窓の仮定（要約の依頼を切り詰める量にだけ使う）。
 const DEFAULT_WINDOW: usize = 32_000;
@@ -52,7 +55,7 @@ pub async fn summarize_conversation(
     ctx: &authz::AuthContext,
     req: ConversationSummaryRequest<'_>,
 ) -> Result<Option<ConversationSummary>, llm_gateway::LlmError> {
-    let Some((synthetic, split)) = plan(req.previous, req.messages) else {
+    let Some((mut synthetic, split)) = plan(req.previous, req.messages) else {
         return Ok(None);
     };
     let effective_window = gateway
@@ -64,6 +67,17 @@ pub async fn summarize_conversation(
         .min(u32::try_from(effective_window / 4).unwrap_or(u32::MAX))
         .max(512);
     let prompt_budget = effective_window.saturating_sub(max_summary as usize + 1_500);
+    // 記録の書き起こし（render_transcript）が削るのはツール結果だけ。手動の圧縮で渡すのは本文の
+    // テキストなので、ここで本文も予算に収める（収めないと要約の依頼そのものが窓を溢れる）。
+    let fixed = synthetic[..split.head_end]
+        .iter()
+        .map(|m| estimate_prompt_tokens(std::slice::from_ref(m)))
+        .sum::<usize>()
+        + 1_000;
+    fit_text_to_budget(
+        &mut synthetic[split.head_end..],
+        prompt_budget.saturating_sub(fixed).max(1_000),
+    );
     let prompt = summarizer_prompt(&synthetic, split, prompt_budget);
     let mut sink = NeverCancelled;
     let outcome = crate::compaction_llm::summarize_with_retry(
@@ -118,6 +132,30 @@ pub fn insert_summary(messages: &mut Vec<Message>, summary: &str) {
                 content: vec![block],
             },
         ),
+    }
+}
+
+/// 本文のテキストを、見積りが `budget` に収まるまで、いちばん大きいブロックから中ほどを削って
+/// 縮める（頭と尻尾は残す）。小さいブロックしか残らなくなったら諦める（要約係の窓に任せる）。
+fn fit_text_to_budget(messages: &mut [Message], budget: usize) {
+    const MIN_BYTES: usize = 400;
+    for _ in 0..512 {
+        if estimate_prompt_tokens(messages) <= budget {
+            return;
+        }
+        let largest = messages
+            .iter_mut()
+            .flat_map(|m| m.content.iter_mut())
+            .filter_map(|b| match b {
+                Block::Text { text } => Some(text),
+                _ => None,
+            })
+            .max_by_key(|t| t.len());
+        let Some(text) = largest.filter(|t| t.len() > MIN_BYTES) else {
+            return;
+        };
+        let target = (text.len() * 2 / 3).max(MIN_BYTES);
+        *text = shorten_middle(text, target);
     }
 }
 
@@ -207,6 +245,22 @@ mod tests {
         insert_summary(&mut msgs, &summary);
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].role, Role::User);
+    }
+
+    #[test]
+    fn long_conversation_text_is_fit_to_the_budget() {
+        let long = "あ".repeat(20_000);
+        let mut msgs = vec![user(&long), assistant(&long), user("短い")];
+        assert!(estimate_prompt_tokens(&msgs) > 5_000);
+        fit_text_to_budget(&mut msgs, 5_000);
+        assert!(
+            estimate_prompt_tokens(&msgs) <= 5_000,
+            "{}",
+            estimate_prompt_tokens(&msgs)
+        );
+        // 短いブロックは削らない・削ったブロックは頭と尻尾が残る。
+        assert!(matches!(&msgs[2].content[0], Block::Text { text } if text == "短い"));
+        assert!(matches!(&msgs[0].content[0], Block::Text { text } if text.contains("中略")));
     }
 
     #[test]

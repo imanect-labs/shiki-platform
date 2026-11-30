@@ -259,7 +259,7 @@ pub(crate) fn neutralize(s: &str) -> String {
 }
 
 /// 中ほどを削って `max_bytes` 前後に縮める（UTF-8 境界を守る）。
-fn shorten_middle(s: &str, max_bytes: usize) -> String {
+pub(crate) fn shorten_middle(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
     }
