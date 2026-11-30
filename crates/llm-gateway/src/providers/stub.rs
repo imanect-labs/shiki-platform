@@ -72,7 +72,11 @@ fn last_user_text(req: &GenerateRequest) -> String {
                 .iter()
                 .filter_map(|b| match b {
                     // 前のターンの作業記録（chat の履歴が足す）は利用者の発話ではない。
-                    Block::Text { text } if !text.starts_with(crate::WORK_LOG_MARK) => {
+                    // 圧縮の要約（agent-core が足す）も同じく利用者の発話ではない。
+                    Block::Text { text }
+                        if !text.starts_with(crate::WORK_LOG_MARK)
+                            && !text.starts_with(crate::SUMMARY_MARK) =>
+                    {
                         Some(text.as_str())
                     }
                     _ => None,

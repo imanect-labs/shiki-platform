@@ -62,7 +62,7 @@ impl CompactionOptions {
 }
 
 /// 要約ブロックの目印（再圧縮で前の要約を見つける・冪等判定）。
-pub(crate) const SUMMARY_MARK: &str = "［これまでの作業の要約（文脈を空けるため自動で圧縮）］";
+pub(crate) const SUMMARY_MARK: &str = llm_gateway::SUMMARY_MARK;
 
 /// 要約の前置き（要約を読むエージェント向け）。
 const SUMMARY_PREAMBLE: &str = "文脈の上限に近づいたため、ここまでの古いやり取りを下の要約に置き換えました。\
