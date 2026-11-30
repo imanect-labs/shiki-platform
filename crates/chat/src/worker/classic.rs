@@ -47,6 +47,9 @@ impl ChatWorker {
         // 直近ユーザー発話で事前検索し、文脈注入＋引用イベント。
         let query = history.last().map(message_preview).unwrap_or_default();
         let mut system = self.config.system_prompt.clone();
+        if let Some(note) = super::generate::summary_note(&history) {
+            system.push_str(note);
+        }
         // classic はツールを渡さないので ui_reference を呼べない。図を書かせる構成なら、
         // 種類ごとの書き方を system に全部載せる（早見だけでは書き方が分からず崩れる）。
         if self.config.yui {

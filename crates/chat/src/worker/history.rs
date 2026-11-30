@@ -60,7 +60,7 @@ pub(super) fn ui_runs_text(runs: &[crate::model::UiActionRun]) -> Option<String>
 }
 
 /// content block 列からテキスト（＋添付名・参照メモ）を抽出する（LLM 履歴用）。
-pub(super) fn message_text(blocks: &[ContentBlock]) -> String {
+pub(crate) fn message_text(blocks: &[ContentBlock]) -> String {
     message_text_with(blocks, &|_| true, &SkillViews::new())
 }
 

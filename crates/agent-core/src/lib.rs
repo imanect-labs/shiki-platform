@@ -44,6 +44,10 @@ pub mod checkpoint;
 pub mod cite;
 /// LLM 要約によるコンテキスト圧縮。
 pub mod compaction;
+/// 要約係の LLM 呼び出し（自動・手動の圧縮で共有）。
+pub(crate) mod compaction_llm;
+/// 利用者の操作による会話の圧縮。
+pub mod compaction_manual;
 pub mod context;
 pub mod context_replay;
 pub mod context_usage;

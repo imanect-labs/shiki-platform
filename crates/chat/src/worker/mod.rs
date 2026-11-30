@@ -14,7 +14,7 @@ mod classic;
 mod config;
 mod gate;
 mod generate;
-mod history;
+pub(crate) mod history;
 mod history_images;
 mod history_work_log;
 /// 生成ジョブの可視期限のハートビート（接続を待ちの間に持たない）。

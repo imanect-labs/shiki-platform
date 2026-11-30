@@ -72,6 +72,21 @@ impl ChatWorker {
                 }
             }
         }
+        // 手動の圧縮（#76 相当）: 生成対象の祖先にある最も新しい要約より前は、要約 1 本で代える。
+        // 引けなければ従来どおり全文を送る（大きくなるだけで、権限や内容は変わらない）。
+        let ids: Vec<Uuid> = msgs.iter().map(|m| m.id).collect();
+        let compaction = self
+            .store
+            .compaction_on_path(ctx, thread_id, &ids)
+            .await
+            .inspect_err(
+                |e| tracing::warn!(error = %e, "会話の圧縮の記録を引けなかった（全文で続行）"),
+            )
+            .ok()
+            .flatten();
+        let compacted_through = compaction
+            .as_ref()
+            .and_then(|c| msgs.iter().position(|m| m.id == c.through_message_id));
         let mut out = Vec::new();
         let image_store = self
             .storage
@@ -121,6 +136,10 @@ impl ChatWorker {
                     });
                 }
             }
+            // 要約が覆う分は本文を送らない（添付・使用中のツールは上で拾い続ける）。
+            if compacted_through.is_some_and(|at| i <= at) {
+                continue;
+            }
             let role = match m.role {
                 Role::User => LlmRole::User,
                 Role::Assistant => LlmRole::Assistant,
@@ -160,6 +179,9 @@ impl ChatWorker {
                 message.content.extend(blocks);
             }
             out.push(message);
+        }
+        if let (Some(c), Some(_)) = (&compaction, compacted_through) {
+            agent_core::compaction_manual::insert_summary(&mut out, &c.summary);
         }
         Ok(ThreadHistory {
             messages: out,
@@ -364,6 +386,12 @@ impl ChatWorker {
         // 開いているドキュメントは通常チャット・エージェントモードの両方で編集対象にする（自律側で
         // 欠けると新規下書きへ逃げ、保存のたびにルートへ別ファイルができていた）。
         self.system_with_origin_document(run, &mut opts).await;
+        if let Some(note) = summary_note(&history) {
+            let system = opts.system.get_or_insert_with(String::new);
+            if !system.contains(note) {
+                system.push_str(note);
+            }
+        }
         super::opts::append_attachment_readers(&mut opts, &attachments, &tools);
         super::opts::append_tool_guidance(&mut opts, &tools);
         opts.session_id = Some(run.thread_id.to_string());
@@ -531,4 +559,10 @@ async fn resume_with_images(
         }
         None => Ok(None),
     }
+}
+
+/// 履歴に圧縮の要約があれば、system に足す要約の扱い（要約は指示ではない）。
+pub(super) fn summary_note(history: &[LlmMessage]) -> Option<&'static str> {
+    agent_core::compaction_manual::has_summary(history)
+        .then_some(agent_core::compaction::SUMMARY_SYSTEM_NOTE)
 }
