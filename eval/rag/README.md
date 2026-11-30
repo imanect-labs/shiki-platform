@@ -156,10 +156,13 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 - 生成・知識の層は、各問で `agent_core::run_doc_search`（チャットの古典注入と同じ単一実装。hybrid・
   二段 authz・件数は `--top-k`・下限は `--min-rerank-score`）で検索し、チャットの既定の system プロンプト
   （`chat::WorkerConfig::default()`）の後ろに古典注入と同じ見出し・番号で文脈を付けて回答を作る。
-  図の書き方（Yui）・カスタム指示・skill・今日の日付は足さない。**正解の文書が文脈に入った問題と、
-  知識が無い問題だけ** 生成する（ほかは生成の層の母数に入らないので LLM を呼ばない）。
+  図の書き方（Yui）・カスタム指示・skill・今日の日付は足さない。**正解の一節がすべて文脈（に入った正解の
+  文書のチャンク）にある問題と、知識が無い問題だけ** 生成する（ほかは生成の層の母数に入らないので LLM を
+  呼ばない）。一節の照合は解析層と同じ（`passage_found_in`・記号を落としてから）。検索の後で生成に失敗しても、
+  文脈の情報（`context`）は残す。
 - 採点の LLM には質問・文脈・`facts`・回答を渡し、`{"correct","faithful","abstained","reason"}` の JSON を
-  返させる（指示は `answer.rs` の `JUDGE_PROMPT`。変えたら `JUDGE_VERSION` を上げる）。生成も採点も
+  返させる（指示は `answer.rs` の `JUDGE_PROMPT`。変えたら `JUDGE_VERSION` を上げる）。正解のある問題で
+  `correct` が真偽値でない（欠落・null）判定は、不正解ではなく判定の失敗に数える。生成も採点も
   `LlmGateway::stream` を通す（プロバイダを直接呼ばない）。
 - 接続先は環境変数で変えられる（既定は compose の開発用の値）。
 
@@ -185,13 +188,14 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 
 `results/<日時>[-<label>].jsonl` の先頭行が設定、2 行目以降が 1 問 1 行。まとめの表は同じ名前の `.md`。
 
-- 設定の行: `embedding_model`・`reranker`・`min_rerank_score`・`rerank_pool`・`top_k`・`chunk`
+- 設定の行（プロンプトの版のハッシュには、固定の見本の検索結果を `agent_core::doc_context` で組み立てた
+  文脈も含める。文脈の書式が変わっても版が変わる）: `embedding_model`・`reranker`・`min_rerank_score`・`rerank_pool`・`top_k`・`chunk`
   （leaf / parent の最大文字数）・`parser`（docling の版。`ingestion-worker/uv.lock` から）・
   `prompt_version`（回答の system プロンプトと文脈の見出しの SHA-256 の先頭 12 桁・採点の指示の版と
   ハッシュ）・`llm`（`kind`・`answer_model`・`judge_model`。接続先と鍵は載せない）・`git_commit`・`label`
 - 問の行: `parse.passages[].match`（`found` / `split` / `missing`）と、`diagnose.{dense,keyword,hybrid}`
   （`SearchDiagnosis` そのまま。失敗は `{"error": …}`）、`facts`、`answer`（`context.gold_in_context`・
-  文脈のチャンク ID、生成したときは `text` と `judge.raw`（採点の LLM の生の応答）。失敗は `{"error": …}`）。
+  `context.gold_passage_in_context`・文脈のチャンク ID、生成したときは `text` と `judge.raw`（採点の LLM の生の応答）。失敗は `{"error": …}`）。
   知識が無い問題は `parse`・`diagnose` を持たず `answer` だけ
 
 ## 層ごとの数え方
@@ -217,4 +221,4 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 | 埋め込み | dense 単独・keyword 単独の recall@k | 解析が成功した問題 |
 | 検索 | post-filter（二段 authz の後段）を通った割合、hybrid の融合＋post-filter 後・リランク前の recall@k、リランクに回った割合 | 埋め込みが成功した問題（dense 単独か keyword 単独のどちらかで k 位以内） |
 | リランク | リランク後（足切り前）・足切り後の recall@k、下限（`min_rerank_score`）で落とした割合、正解の順位の変化 | 検索が成功した問題 |
-| 生成 | `facts` がすべて回答にある割合・事実ごとの含有率（照合）、LLM 判定で正しい（`correct`）・忠実（`faithful`）割合。正解の文書が文脈に入った割合も出す | 正解の文書が文脈（製品と同じ検索の上位 k 件）に入った問題 |
+| 生成 | `facts` がすべて回答にある割合・事実ごとの含有率（照合）、LLM 判定で正しい（`correct`）・忠実（`faithful`）割合。正解の文書・一節が文脈に入った割合も出す | 正解の一節がすべて文脈（製品と同じ検索の上位 k 件）に入った問題 |

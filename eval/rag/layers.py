@@ -25,7 +25,7 @@
 | 埋め込み | 解析の成功（診断に失敗した問題を除く） | dense 単独・keyword 単独の候補で k 位以内 |
 | 検索 | 埋め込みの成功（dense 単独か keyword 単独のどちらかで k 位以内） | post-filter（二段 authz の後段）を通った／融合＋post-filter 後（リランク前）で k 位以内 |
 | リランク | 検索の成功 | リランク後（足切り前）・足切り後で k 位以内。下限で落ちた割合・順位の変化 |
-| 生成 | 正解の文書が文脈（製品と同じ検索の上位 k 件）に入った | `facts` がすべて回答にある（照合）／LLM 判定で正しい・忠実 |
+| 生成 | 正解の一節がすべて文脈（製品と同じ検索の上位 k 件のうち正解の文書のチャンク）に入った | `facts` がすべて回答にある（照合）／LLM 判定で正しい・忠実 |
 | 知識 | 知識が無い問題 | LLM 判定で「分からない」と答えた |
 
 診断（`SearchService::diagnose`）がエラーを返した問題は、検索の品質ではなく実行の失敗なので、
@@ -175,6 +175,14 @@ def gold_in_context(record: dict) -> bool:
     return (_answer(record).get("context") or {}).get("gold_in_context") is True
 
 
+def gold_passage_in_context(record: dict) -> bool:
+    """正解の一節がすべて、文脈に入った正解の文書のチャンクにある（生成の層の母数）。
+
+    文書が文脈に入っても、答えの一節を含むチャンクが入っているとは限らない。
+    """
+    return (_answer(record).get("context") or {}).get("gold_passage_in_context") is True
+
+
 def judge_verdict(record: dict) -> dict | None:
     """採点の LLM の応答（JSON）を読む。読めなければ None。
 
@@ -195,19 +203,30 @@ def judge_verdict(record: dict) -> dict | None:
         return None
     if not isinstance(v.get("faithful"), bool) or not isinstance(v.get("abstained"), bool):
         return None
-    if v.get("correct") is not None and not isinstance(v.get("correct"), bool):
+    # 正解のある問題では correct の真偽値が必須（欠落・null は判定の失敗で、不正解ではない）。
+    # null を許すのは知識が無い問題だけ。
+    correct = v.get("correct")
+    if record.get("no_knowledge") is True:
+        if correct is not None and not isinstance(correct, bool):
+            return None
+    elif not isinstance(correct, bool):
         return None
     return v
 
 
 def generated(record: dict) -> bool:
-    """生成の段を回すべき問題だった（知識が無い問題か、正解が文脈に入った問題）。
+    """生成の段を回すべき問題だった（知識が無い問題か、正解の一節が文脈に入った問題）。
 
     検索から失敗した問題（`answer` が `error` だけ）は文脈に入ったか分からないが、実行の失敗として
     数えるためにここに入れる。
     """
+    # 生成の段が無かった頃の結果（`answer` を持たない）は数えない。
+    if "answer" not in record:
+        return False
     return (
-        record.get("no_knowledge") is True or gold_in_context(record) or "error" in _answer(record)
+        record.get("no_knowledge") is True
+        or gold_passage_in_context(record)
+        or "error" in _answer(record)
     )
 
 
@@ -267,7 +286,7 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
     # 事実の照合は回答ができた問題で、LLM 判定の行は判定も読めた問題で数える（判定が読めなくても
     # 照合の数値は出す）。
     nk_judged = [r for r in no_knowledge if judge_verdict(r) is not None]
-    in_context = [r for r in qs if gold_in_context(r)]
+    in_context = [r for r in qs if gold_passage_in_context(r)]
     answered = [r for r in in_context if not answer_failed(r)]
     judged = [r for r in answered if judge_verdict(r) is not None]
     facts = [fact_hits(r) for r in answered]
@@ -298,29 +317,36 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
         _count("生成", "正解の文書が文脈に入った", "知識が無い問題以外", qs, gold_in_context),
         _count(
             "生成",
+            "正解の一節がすべて文脈に入った（生成の層の母数）",
+            "知識が無い問題以外",
+            qs,
+            gold_passage_in_context,
+        ),
+        _count(
+            "生成",
             "回答に事実がすべて含まれる（照合）",
-            "正解が文脈に入った",
+            "正解の一節が文脈に入った",
             answered,
             lambda r: fact_hits(r)[0] == fact_hits(r)[1] > 0,
         ),
         Metric(
             "生成",
             "事実ごとの含有率（照合）",
-            "正解が文脈に入った問題の事実",
+            "正解の一節が文脈に入った問題の事実",
             sum(h for h, _ in facts),
             sum(t for _, t in facts),
         ),
         _count(
             "生成",
             "正しい（LLM 判定）",
-            "正解が文脈に入った（判定が読めたもの）",
+            "正解の一節が文脈に入った（判定が読めたもの）",
             judged,
             lambda r: (judge_verdict(r) or {}).get("correct") is True,
         ),
         _count(
             "生成",
             "忠実（文脈に無いことを言っていない・LLM 判定）",
-            "正解が文脈に入った（判定が読めたもの）",
+            "正解の一節が文脈に入った（判定が読めたもの）",
             judged,
             lambda r: (judge_verdict(r) or {}).get("faithful") is True,
         ),

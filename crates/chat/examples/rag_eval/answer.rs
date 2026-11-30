@@ -5,17 +5,19 @@
 //! - system プロンプトはチャットの既定（[`chat::WorkerConfig`]）の後ろに、古典注入と同じ見出しで
 //!   文脈を付ける（番号は [`agent_core::CitationLedger`]）。図の書き方（Yui）・カスタム指示・skill・
 //!   今日の日付は足さない（評価の答えに関係せず、版の比較を揺らすため）。
-//! - 生成するのは、正解の文書が文脈に入った問題と、知識が無い問題だけ（ほかは生成の層の母数に
+//! - 生成するのは、正解の一節がすべて文脈（正解の文書のチャンク）に入った問題と、知識が無い問題だけ（ほかは生成の層の母数に
 //!   入らないので LLM を呼ばない）。
 //! - 採点の数え方（事実の照合・判定の JSON の解釈）は Python 側（`eval/rag/layers.py`）が持つ。
 //!   ここは判定の生の応答をそのまま記録する。
 
 use llm_gateway::LlmGateway;
+use rag::quality::{passage_found_in, PassageMatch};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::llm::{self, LlmSettings};
+use crate::probe::{searchable_text, strings, strip_markup};
 use crate::settings::Settings;
 use crate::wiring::Env;
 use crate::BoxError;
@@ -66,10 +68,16 @@ impl Generator {
 
     /// 結果の先頭行に載せるプロンプトの版と LLM。
     pub(crate) fn config_fields(&self) -> (Value, Value) {
-        let answer_template = format!("{}{CONTEXT_HEADING}", self.system_prompt);
+        // 見出しだけでなく、文脈の本文の組み立て（doc_context の書式・番号の振り方）が変わっても
+        // 版が変わるよう、固定の見本の検索結果を実際に組み立てた文脈をハッシュに含める。
+        let answer_template = format!(
+            "{}{CONTEXT_HEADING}{}",
+            self.system_prompt,
+            sample_context()
+        );
         let prompt_version = json!({
             "answer": {
-                "source": "chat::WorkerConfig::default().system_prompt + 古典注入の文脈",
+                "source": "chat::WorkerConfig::default().system_prompt + 古典注入の文脈（見本の検索結果を組み立てた文脈を含めてハッシュ）",
                 "sha256_12": sha12(&answer_template),
             },
             "judge": {"version": JUDGE_VERSION, "sha256_12": sha12(JUDGE_PROMPT)},
@@ -85,10 +93,15 @@ impl Generator {
         gold_file: Option<Uuid>,
         question: &Value,
     ) -> Value {
-        match self.run(env, settings, gold_file, question).await {
-            Ok(v) => v,
-            Err(e) => json!({"error": e.to_string()}),
+        // 検索の後で失敗しても、それまでに分かった文脈（正解が入ったか）は捨てずに残す。
+        let mut record = json!({});
+        if let Err(e) = self
+            .run(env, settings, gold_file, question, &mut record)
+            .await
+        {
+            record["error"] = json!(e.to_string());
         }
+        record
     }
 
     async fn run(
@@ -97,7 +110,8 @@ impl Generator {
         settings: &Settings,
         gold_file: Option<Uuid>,
         question: &Value,
-    ) -> Result<Value, BoxError> {
+        record: &mut Value,
+    ) -> Result<(), BoxError> {
         let query = question
             .get("q")
             .and_then(Value::as_str)
@@ -117,16 +131,36 @@ impl Generator {
         let gold_in_context = gold
             .as_ref()
             .is_some_and(|g| doc.citations.iter().any(|c| &c.node_id == g));
-        let mut record = json!({
-            "context": {
-                "gold_in_context": gold_in_context,
-                "result_count": doc.citations.len(),
-                "chunk_ids": doc.citations.iter().map(|c| c.chunk_id.as_str()).collect::<Vec<_>>(),
-            },
+        // 正解の文書のチャンクが文脈にあっても、答えの一節が入っているとは限らない。正解の一節が
+        // すべて、文脈に入った正解の文書のチャンク（検索用テキスト）に入っているかを確かめる。
+        let gold_chunks: Vec<String> = gold
+            .as_ref()
+            .map(|g| {
+                doc.citations
+                    .iter()
+                    .filter(|c| &c.node_id == g)
+                    .map(|c| strip_markup(&searchable_text(&c.heading_path, &c.snippet)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let passages = strings(question, "gold_passages");
+        let passage_in_context = gold_in_context
+            && !passages.is_empty()
+            && passages.iter().all(|p| {
+                matches!(
+                    passage_found_in(&strip_markup(p), gold_chunks.iter().map(String::as_str)),
+                    PassageMatch::Found { .. }
+                )
+            });
+        record["context"] = json!({
+            "gold_in_context": gold_in_context,
+            "gold_passage_in_context": passage_in_context,
+            "result_count": doc.citations.len(),
+            "chunk_ids": doc.citations.iter().map(|c| c.chunk_id.as_str()).collect::<Vec<_>>(),
         });
-        if gold.is_some() && !gold_in_context {
-            // 生成の層は正解が文脈に入った問題だけで数えるので、LLM を呼ばない。
-            return Ok(record);
+        if gold.is_some() && !passage_in_context {
+            // 生成の層は正解の一節が文脈に入った問題だけで数えるので、LLM を呼ばない。
+            return Ok(());
         }
         let system = format!(
             "{}{CONTEXT_HEADING}{}",
@@ -158,8 +192,35 @@ impl Generator {
             Ok(raw) => json!({"raw": raw}),
             Err(e) => json!({"error": e.to_string()}),
         };
-        Ok(record)
+        Ok(())
     }
+}
+
+/// プロンプトの版のハッシュに含める、固定の見本の検索結果から組み立てた文脈。
+fn sample_context() -> String {
+    let result = |n: u128, relevance| rag::SearchResult {
+        chunk_id: Uuid::from_u128(n),
+        file_id: Uuid::from_u128(100 + n),
+        file_name: format!("sample-{n}.md"),
+        folder_id: None,
+        page: Some(1),
+        heading_path: vec!["見出し".into(), format!("節 {n}")],
+        content: format!("見本の本文 {n}"),
+        parent_content: None,
+        score: 0.5,
+        rerank_score: 0.5,
+        relevance,
+        version: 1,
+        anchor: None,
+        quote: None,
+        boxes: Vec::new(),
+    };
+    let mut doc = agent_core::doc_context(&[
+        result(1, rag::Relevance::High),
+        result(2, rag::Relevance::Low),
+    ]);
+    agent_core::CitationLedger::default().number(&mut doc.citations, &mut doc.context_text);
+    doc.context_text
 }
 
 /// 採点の LLM に渡す本文。

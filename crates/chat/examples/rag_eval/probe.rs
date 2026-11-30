@@ -19,7 +19,7 @@ const MODES: [(SearchMode, &str); 3] = [
 
 /// 表・強調・見出しの記号を落とす（`eval/rag/check.py` の `normalize()` と同じ記号）。
 /// 空白・全角半角の違いは [`passage_found_in`] 側が吸収する。
-fn strip_markup(text: &str) -> String {
+pub(crate) fn strip_markup(text: &str) -> String {
     text.chars()
         .filter(|c| !matches!(c, '|' | '*' | '#' | '`'))
         .collect()
@@ -41,7 +41,7 @@ fn passage_record(index: usize, m: PassageMatch) -> Value {
 ///
 /// 解析器が見出しに分類した行は `content` ではなく `heading_path` に入るので、`content` だけで
 /// 照合すると、検索対象には残っている一節を解析の失敗に数えてしまう。
-fn searchable_text(heading_path: &[String], content: &str) -> String {
+pub(crate) fn searchable_text(heading_path: &[String], content: &str) -> String {
     if heading_path.is_empty() {
         content.to_owned()
     } else {
@@ -75,7 +75,7 @@ async fn gold_chunks(env: &Env, file_id: Uuid) -> Result<Vec<String>, BoxError> 
         .collect())
 }
 
-fn strings(question: &Value, key: &str) -> Vec<String> {
+pub(crate) fn strings(question: &Value, key: &str) -> Vec<String> {
     question
         .get(key)
         .and_then(Value::as_array)

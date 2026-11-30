@@ -23,6 +23,7 @@ def gen(
     *,
     facts: tuple[str, ...] = ("126,000円",),
     in_context: bool = True,
+    passage_in_context: bool | None = None,
     judge: str | None = None,
     no_knowledge: bool = False,
 ) -> dict:
@@ -32,7 +33,14 @@ def gen(
         if no_knowledge
         else {**q(qid), "facts": list(facts)}
     )
-    answer: dict = {"context": {"gold_in_context": in_context, "result_count": 5}}
+    passage = in_context if passage_in_context is None else passage_in_context
+    answer: dict = {
+        "context": {
+            "gold_in_context": in_context,
+            "gold_passage_in_context": passage,
+            "result_count": 5,
+        }
+    }
     if text is not None:
         answer["text"] = text
         answer["judge"] = {"raw": judge if judge is not None else verdict()}
@@ -110,8 +118,9 @@ def test_knowledge_layer_counts_abstention_on_no_knowledge_questions():
 
 
 def test_records_without_answer_still_summarize():
-    # 生成の段が無かった頃の結果（部分 2）も読める。生成・知識の行は 0/0。
+    # 生成の段が無かった頃の結果（部分 2）も読める。生成・知識・生成の実行の行は 0/0。
     rows = layers.summarize([q("a"), {"type": "question", "id": "nk", "no_knowledge": True}], K)
+    assert metric(rows, "実行", "回答の生成に失敗した").total == 0
     assert metric(rows, "生成", "正しい").total == 0
     assert metric(rows, "知識", "「分からない」と答えた").total == 0
 
@@ -138,3 +147,54 @@ def test_header_keeps_prompt_version_and_llm_from_cli():
     assert h["llm"] == {"kind": "openai"}
     assert h["prompt_version"] == {"answer": {}}
     assert run.header({"type": "config"}, None, "t")["llm"] is None
+
+
+def test_generation_requires_gold_passage_not_just_gold_document():
+    records = [
+        gen("passage"),
+        # 正解の文書は文脈にあるが、答えの一節のチャンクは入っていない（生成しない）。
+        gen("doc_only", text=None, passage_in_context=False),
+    ]
+    rows = layers.summarize(records, K)
+    doc = metric(rows, "生成", "正解の文書が文脈に入った")
+    assert (doc.hits, doc.total) == (2, 2)
+    passage = metric(rows, "生成", "正解の一節がすべて文脈に入った")
+    assert (passage.hits, passage.total) == (1, 2)
+    correct = metric(rows, "生成", "正しい")
+    assert correct.total == 1
+    assert metric(rows, "実行", "回答の生成に失敗した").total == 1
+
+
+def test_missing_or_null_correct_is_a_judge_failure_on_answerable_questions():
+    records = [
+        gen("missing", judge='{"faithful": true, "abstained": false}'),
+        gen("null", judge=verdict(correct=None)),
+        gen("ok"),
+        # 知識が無い問題では correct が null・欠落でもよい。
+        gen(
+            "nk", "見つかりません", no_knowledge=True, judge='{"faithful": true, "abstained": true}'
+        ),
+    ]
+    rows = layers.summarize(records, K)
+    unread = metric(rows, "実行", "判定に失敗した")
+    assert (unread.hits, unread.total) == (2, 4)
+    correct = metric(rows, "生成", "正しい")
+    assert (correct.hits, correct.total) == (1, 1)
+    assert metric(rows, "知識", "「分からない」と答えた").hits == 1
+
+
+def test_generation_error_after_search_keeps_context():
+    # 検索の後で回答の生成に失敗しても、文脈に正解が入ったことは数える（CLI が context を残す）。
+    record = {
+        **q("timeout"),
+        "facts": ["x"],
+        "answer": {
+            "context": {"gold_in_context": True, "gold_passage_in_context": True},
+            "error": "timeout",
+        },
+    }
+    rows = layers.summarize([record], K)
+    assert metric(rows, "生成", "正解の文書が文脈に入った").hits == 1
+    failed = metric(rows, "実行", "回答の生成に失敗した")
+    assert (failed.hits, failed.total) == (1, 1)
+    assert metric(rows, "生成", "回答に事実がすべて含まれる").total == 0
