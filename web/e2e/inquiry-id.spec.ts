@@ -9,10 +9,11 @@ import { loginViaKeycloak } from "./helpers";
 
 /// 問い合わせ番号（`x-shiki-inquiry-id`）とブラウザ計測（docs/guides/tracing.md「問い合わせ番号から調べる」）。
 ///
-/// - 合成の上流: ビルド済みの web を偽の上流（shiki-server の代わり）に向けて別ポートで起動し、正常応答・上流停止の
-///   両方で番号が返ること、ブラウザが送った同名ヘッダが使われないこと、Web の記録（標準出力の JSON 行）の中身を確かめる。
-/// - ブラウザ計測: compose の実スタックでドライブを検索し、受け口への beacon が名前検索・本文検索の別と
-///   2 つの時間（応答ヘッダ受信まで・本文受信完了まで）を持つことを確かめる。
+/// - 合成の上流: ビルド済みの web を偽の上流（shiki-server の代わり）に向けて別ポートで起動し、正常応答・送信後の切断・
+///   上流停止で番号が返ること、ブラウザが送った同名ヘッダが使われないこと、受け口の検査、Web の記録（標準出力の JSON 行）の
+///   中身を確かめる。ドライブ画面を実際に開き、名前検索・本文検索のブラウザ計測が番号つきで Web の記録になることも確かめる。
+/// - 実スタック: compose（Keycloak・shiki-server）でドライブを検索し、受け口への beacon が名前検索・本文検索の別と
+///   2 つの時間（応答ヘッダ受信まで・本文受信完了まで）を持ち、受け付けられることを確かめる。
 
 const WEB_DIR = path.resolve(__dirname, "..");
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -20,6 +21,8 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const FORGED = "11111111-1111-4111-8111-111111111111";
 /// 記録に出てはいけない検索語・ファイル名（合成）。
 const SECRET_QUERY = "synthetic-secret-term";
+/// ブラウザ計測のテストで画面から打つ検索語（記録・beacon に出てはいけない）。
+const PROBE = "inquiry-probe";
 
 async function listen(server: Server): Promise<number> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -33,15 +36,31 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/// ブラウザ計測のテストで画面が読む最小限の応答（それ以外のパスは空のオブジェクト）。
+const ME = { id: "u-synthetic", roles: [], org: "o-synthetic", tenant_id: "t-synthetic", is_admin: false, can_view_audit: false };
+
 /// 偽の上流。受け取ったヘッダをため、同名ヘッダを返して上書きされることも確かめる。
+/// クエリに `drop-connection` を含む要求は、受け取った後で応答せずに接続を切る（送信後の切断）。
 async function startBackend(): Promise<{ port: number; seen: IncomingHttpHeaders[]; server: Server }> {
   const seen: IncomingHttpHeaders[] = [];
   const server = createServer((req, res) => {
     seen.push(req.headers);
     req.resume();
+    const url = new URL(req.url ?? "/", "http://upstream");
+    if (url.search.includes("drop-connection")) {
+      req.socket.destroy();
+      return;
+    }
+    let body: unknown = {};
+    if (url.pathname === "/me") body = ME;
+    else if (url.pathname === "/search") body = { results: [] };
+    else if (url.pathname === "/nodes")
+      body = url.searchParams.get("q") === SECRET_QUERY
+        ? { items: [{ name: `${SECRET_QUERY}.pdf` }], next_cursor: null }
+        : { items: [], next_cursor: null };
     res
       .writeHead(200, { "content-type": "application/json", "x-shiki-inquiry-id": FORGED })
-      .end(JSON.stringify({ items: [{ name: `${SECRET_QUERY}.pdf` }], next_cursor: null }));
+      .end(JSON.stringify(body));
   });
   return { port: await listen(server), seen, server };
 }
@@ -193,6 +212,55 @@ test.describe("問い合わせ番号（合成の上流）", () => {
     // 上流へは中継しない。
     expect(backend.seen.length).toBe(seenBefore);
     expect(JSON.stringify(web.lines())).not.toContain(SECRET_QUERY);
+  });
+
+  test("ブラウザ計測: ドライブ検索で名前検索・本文検索を区別し、2 つの時間を番号つきで送り、Web の記録になる", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: "shiki_session", value: "synthetic", url: web.origin }]);
+    const page = await context.newPage();
+    const accepted: number[] = [];
+    page.on("response", (r) => {
+      if (new URL(r.url()).pathname === "/api/client-timing") accepted.push(r.status());
+    });
+    const nameRes = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/nodes" && r.url().includes("q="));
+    const contentRes = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/search");
+    await page.goto(`${web.origin}/drive?q=${encodeURIComponent(PROBE)}`);
+    const ids = {
+      drive_name_search: (await nameRes).headers()["x-shiki-inquiry-id"],
+      content_search: (await contentRes).headers()["x-shiki-inquiry-id"],
+    };
+    for (const kind of ["drive_name_search", "content_search"] as const) {
+      expect(ids[kind]).toMatch(UUID_V4);
+      // 受け口が受けて Web の記録（web.client_timing）になり、BFF の記録（bff.relay）と同じ番号で突き合わせられる。
+      await expect
+        .poll(() => web.lines().find((l) => l.event === "web.client_timing" && l.inquiry_id === ids[kind]))
+        .toMatchObject({ kind, status: 200, outcome: "received" });
+      const t = web.lines().find((l) => l.event === "web.client_timing" && l.inquiry_id === ids[kind])!;
+      expect(typeof t.headers_ms).toBe("number");
+      expect(t.received_ms as number).toBeGreaterThanOrEqual(t.headers_ms as number);
+      expect(web.lines().find((l) => l.event === "bff.relay" && l.inquiry_id === ids[kind])).toMatchObject({
+        operation: kind,
+        outcome: "upstream",
+      });
+    }
+    expect(accepted.length).toBeGreaterThanOrEqual(2);
+    expect(accepted.every((s) => s === 204)).toBe(true);
+    expect(JSON.stringify(web.lines())).not.toContain(PROBE);
+    await context.close();
+  });
+
+  test("送信後の切断: 503 と番号が返り、記録は upstream_disconnected（届いた可能性あり）になる", async () => {
+    const res = await fetch(`${web.origin}/api/nodes?q=drop-connection`);
+    expect(res.status).toBe(503);
+    const id = res.headers.get("x-shiki-inquiry-id") ?? "";
+    expect(id).toMatch(UUID_V4);
+    expect(await relayLine(web, id)).toMatchObject({
+      operation: "drive_name_search",
+      status: 503,
+      outcome: "upstream_disconnected",
+    });
   });
 
   test("上流停止: 503 と番号が返り、Web の記録の結果が upstream_unavailable になる", async () => {

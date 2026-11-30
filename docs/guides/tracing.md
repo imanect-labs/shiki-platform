@@ -95,7 +95,8 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 | 値 | 意味 | status |
 | --- | --- | --- |
 | `upstream` | 上流（api）が応答した | 上流の status |
-| `upstream_unavailable` | 上流に繋がらなかった（停止・再起動中など）。api には届いていない | 503 に置き換え |
+| `upstream_unavailable` | 上流との接続を確立できなかった（接続拒否・名前解決の失敗・接続の時間切れ。停止・再起動中など）。api には届いていない | 503 に置き換え |
+| `upstream_disconnected` | 接続した後、応答ヘッダの前に切れた（送信後の切断など）。api に届いて処理が進んでいることがある | 503 に置き換え |
 | `gateway_failure` | 上流の手前の経路（ロードバランサ等）が本文なしの 502/504 を返した。504（時間切れ）などでは api に届いて処理が進んでいることがある | 503 に置き換え |
 | `client_aborted` | 上流の応答ヘッダが来る前にブラウザが離れた。要求はすでに api へ送られていて、api 側では処理が終わっていることがある | 499 |
 
@@ -104,7 +105,8 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 1. **番号で Web の記録を引く。** Loki なら web のログに `|= "<番号>"` か `| json | inquiry_id="<番号>"`。
    `bff.relay` が 1 行、ブラウザが受け取り終えていれば `web.client_timing` が 1 行出る。
 2. **上流に届いたかを `outcome` で分ける。** api に届いていないと言い切れるのは `upstream_unavailable` だけ（api の停止・再起動・
-   接続先の設定を疑う）。`gateway_failure`（web と api の間の経路を疑う）と `client_aborted` は、api に届いている場合がある
+   接続先の設定を疑う）。`upstream_disconnected`（api の異常終了・接続の切断を疑う）・`gateway_failure`（web と api の間の経路を疑う）・
+   `client_aborted` は、api に届いている場合がある
    ので、**必ず次の手順で api の完了ログを同じ番号で引き**、あれば届いた・無ければ届かなかったと判断する。
 3. **届いていれば api の完了ログを同じ番号で引く。** `| json | fields_inquiry_id="<番号>"`（完了ログ `request`）。
    そこにある `trace_id` で、Tempo（TraceQL `{ trace:id = "<trace_id>" }`、または `{ span.shiki.inquiry_id = "<番号>" }`）と、

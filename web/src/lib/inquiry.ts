@@ -30,8 +30,42 @@ export type InquiryOperation = "drive_name_search" | "content_search" | "other";
 /// - `upstream`: 上流が応答した（status は上流のもの）
 /// - `upstream_unavailable`: 上流に繋がらなかった（503 に置き換え）
 /// - `gateway_failure`: 上流の手前の経路が 502/504 を返した（503 に置き換え）
+/// - `upstream_disconnected`: 上流との接続が応答ヘッダの前に切れた（送信後の切断・時間切れ。上流に届いている場合がある）
 /// - `client_aborted`: 応答ヘッダを受ける前にブラウザが離れた
-export type RelayOutcome = "upstream" | "upstream_unavailable" | "gateway_failure" | "client_aborted";
+export type RelayOutcome =
+  | "upstream"
+  | "upstream_unavailable"
+  | "upstream_disconnected"
+  | "gateway_failure"
+  | "client_aborted";
+
+/// 接続を確立する前に失敗したことを示すエラーコード（要求は上流へ送られていない）。
+const NOT_CONNECTED_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EADDRNOTAVAIL",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function errorCodes(e: unknown, depth = 0): string[] {
+  if (!e || typeof e !== "object" || depth > 3) return [];
+  const o = e as { code?: unknown; cause?: unknown; errors?: unknown };
+  const own = typeof o.code === "string" ? [o.code] : [];
+  const nested = Array.isArray(o.errors) ? o.errors.flatMap((x) => errorCodes(x, depth + 1)) : [];
+  return [...own, ...nested, ...errorCodes(o.cause, depth + 1)];
+}
+
+/// 上流への fetch が投げた例外を分類する。接続の確立に失敗したと分かるときだけ `upstream_unavailable`
+/// （上流に届いていない）。それ以外（送信後の切断など、届いたかが分からない）は `upstream_disconnected`。
+export function classifyFetchFailure(e: unknown): "upstream_unavailable" | "upstream_disconnected" {
+  const codes = errorCodes(e);
+  return codes.length > 0 && codes.some((c) => NOT_CONNECTED_CODES.has(c)) && !codes.includes("ECONNRESET")
+    ? "upstream_unavailable"
+    : "upstream_disconnected";
+}
 
 /// 中継先のパス（`/api` を外したもの）とメソッドから、記録する操作の種類を決める。
 /// 名前検索は `GET /nodes` の `q` 指定時だけ（一覧表示と同じルート）。

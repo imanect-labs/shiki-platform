@@ -41,6 +41,8 @@ export async function measureSearch<T>(
     body = await res.arrayBuffer();
   } catch (e) {
     report(kind, res, "body_failed", headersMs, performance.now() - start);
+    // エラーの status（403・503 など）は本文が読めなくても呼び出し側の分岐に渡す（本文なしで read させる）。
+    if (!res.ok) return read(new Response(null, { status: res.status, statusText: res.statusText, headers: res.headers }));
     throw e;
   }
   report(kind, res, "received", headersMs, performance.now() - start);

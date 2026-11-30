@@ -15,6 +15,7 @@ import { trace } from "@opentelemetry/api";
 
 import { isGatewayFailure, upstreamUnavailable } from "@/lib/bff-upstream";
 import {
+  classifyFetchFailure,
   classifyOperation,
   INQUIRY_HEADER,
   newInquiryId,
@@ -79,8 +80,8 @@ async function proxy(req: Request): Promise<Response> {
       record(499, "client_aborted");
       return new Response(null, { status: 499, headers: { [INQUIRY_HEADER]: inquiryId } });
     }
-    void e;
-    record(503, "upstream_unavailable");
+    // 接続できなかった（届いていない）か、送信後に切れた（届いている場合がある）かを分けて記録する。応答はどちらも 503。
+    record(503, classifyFetchFailure(e));
     return upstreamUnavailable(inquiryId);
   }
   const out = new Headers();
