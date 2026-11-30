@@ -5,7 +5,10 @@
 -- 検索 1 回の結果分類（rag の search_outcome・`rag.search` span の `rag.search.reason` と同じ語彙）。
 -- span と同じ語彙にして、回答の記録・回答 span・検索 span を同じ言葉で突き合わせられるようにする。
 --
--- 0130 の時点では reason は常に null で書いていたので、既存の行は新しい CHECK を満たす。
+-- 新しい CHECK は NOT VALID で足す（0127 と同じ）。既存の行を全走査しないので、表が大きくても
+-- 排他ロックを短く保てる。また、旧 CHECK が許していた語彙の行が仮に残っていても追加は失敗しない
+-- （0130 の書き込みは reason を常に null にしていたので、実際にはそういう行は無い）。以後に書く行・
+-- 更新する行は検査される（この表は追記だけで、既存の行を更新する経路は無い）。
 -- all_denied は運用者向けの記録（このテーブル・span）にだけ入り、利用者には出さない。
 
 SET LOCAL lock_timeout = '5s';
@@ -28,4 +31,5 @@ END $$;
 ALTER TABLE answer_retrieval_signal
     ADD CONSTRAINT answer_retrieval_signal_search_reason
     CHECK (not jsonb_path_exists(searches,
-        '$[*] ? (@.reason.type() == "string" && !(@.reason like_regex "^(no_readable|no_candidates|all_denied|stale_index|below_min_score|degraded)$"))'));
+        '$[*] ? (@.reason.type() == "string" && !(@.reason like_regex "^(no_readable|no_candidates|all_denied|stale_index|below_min_score|degraded)$"))'))
+    NOT VALID;

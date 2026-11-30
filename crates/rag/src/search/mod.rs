@@ -92,6 +92,7 @@ fn observe_outcome(
     output: &SearchOutput,
     top_k: usize,
 ) {
+    record_answer_id(span, trail);
     crate::search_observe::finish(
         span,
         ctx.tenant_id(),
@@ -101,6 +102,13 @@ fn observe_outcome(
         output.outcome(top_k),
         trail.trace_id,
     );
+}
+
+/// 回答のための検索なら、`rag.search` span にその回答の ID を刻む（回答 span と対応づける）。
+fn record_answer_id(span: &tracing::Span, trail: &crate::AuditTrail<'_>) {
+    if let Some(id) = trail.message_id {
+        span.record("rag.search.message_id", id.to_string().as_str());
+    }
 }
 
 /// バックフィルの上限（PIT-2: 候補が尽きるまで最終件数が top_k を下回らない）。
@@ -345,6 +353,7 @@ impl SearchService {
             Err(e) => {
                 crate::telemetry::record_error(&span, e);
                 if observed {
+                    record_answer_id(&span, &trail);
                     crate::search_observe::fail(&span, ctx.tenant_id(), trail.source, e);
                 }
             }

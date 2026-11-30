@@ -79,8 +79,10 @@ const NO_SEARCH_REASON: &str = "none";
 /// メトリクスと span の属性に判定を載せる（数と理由だけ）。
 ///
 /// `rag.answer.search_reasons` は検索した順（開始順）の理由の配列で、`rag.search` span の
-/// `rag.search.reason` と同じ語彙（理由なしは `none`）。同じ trace の中の検索 span と開始順で
-/// 対応づけられる。語彙に無い文字列は載せない（`none` にする・自由文を span に出さない）。
+/// `rag.search.reason` と同じ語彙（理由なしは `none`）。回答の要約で、検索 span との対応は
+/// 順番に頼らず、検索 span の `rag.search.message_id`（この回答の ID）で引く（失敗した検索は
+/// 配列に入らないが span は残るため、順番だけでは対応がずれ得る）。語彙に無い文字列は載せない
+/// （`none` にする・自由文を span に出さない）。
 pub(crate) fn observe(span: &tracing::Span, v: &RetrievalVerdict, searches: &[SearchRecord]) {
     let counter = opentelemetry::global::meter("shiki.chat")
         .u64_counter(SUSPECTED_MISS_METRIC)
