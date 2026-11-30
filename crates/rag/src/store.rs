@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::error::RagError;
 use crate::quality::{QualitySignal, VersionQuality};
+use crate::search_types::DocChunk;
 use crate::types::{Chunk, ChunkKind, ParsedBlock};
 
 /// rag_chunk の 1 行（ハイドレーション・再投入用）。
@@ -347,6 +348,35 @@ pub async fn parse_quality(
     .fetch_optional(pool)
     .await?;
     Ok(row)
+}
+
+/// 版のチャンク列の窓（ordinal が `from` 以上を `limit` 行・ordinal 順）。
+///
+/// **最初から窓の行だけを読む**（`unique (node_id, version, ordinal)` の索引に乗る）。tenant_id と
+/// org で必ず絞る。認可（ファイルの viewer）は呼び出し側が StorageService で済ませていること。
+pub async fn chunks_window(
+    pool: &PgPool,
+    ctx: &AuthContext,
+    node_id: Uuid,
+    version: i64,
+    from: i32,
+    limit: i64,
+) -> Result<Vec<DocChunk>, RagError> {
+    let rows = sqlx::query_as::<_, DocChunk>(
+        "select ordinal, id, parent_id, kind, page, heading_path, content, char_count \
+         from rag_chunk \
+         where tenant_id = $1 and org = $2 and node_id = $3 and version = $4 and ordinal >= $5 \
+         order by ordinal limit $6",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(node_id)
+    .bind(version)
+    .bind(from.max(0))
+    .bind(limit.max(0))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
 
 /// ノードの全チャンク行（move 時の全文再投入用・ordinal 順）。

@@ -111,7 +111,7 @@ where
 ///
 /// 未知の値は [`ParserKind::Other`] に寄せる。worker 側に経路が増えても取り込みを止めず、
 /// 保存・メトリクスに外から来た任意の文字列を流さない。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ParserKind {
     Docling,
@@ -123,7 +123,7 @@ pub enum ParserKind {
 }
 
 /// 本来の解析が全うできず、代わりの結果を返したか（worker の `ParseFallback`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ParseFallback {
     #[default]
@@ -141,7 +141,7 @@ pub enum ParseFallback {
 ///
 /// **文書の本文は一切持たない。** 文字列の値は固定の語彙（enum）だけにしてあり、
 /// 保存（`rag_parse_quality`）・メトリクスへそのまま出せる。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct ParseQuality {
     pub parser: ParserKind,
@@ -166,7 +166,8 @@ pub struct ParseQuality {
 }
 
 /// チャンク種別。検索対象は leaf / table、parent は small-to-big の文脈提示用。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum ChunkKind {
     Parent,
     Leaf,
@@ -180,6 +181,23 @@ impl ChunkKind {
             ChunkKind::Leaf => "leaf",
             ChunkKind::Table => "table",
         }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "parent" => ChunkKind::Parent,
+            "leaf" => ChunkKind::Leaf,
+            "table" => ChunkKind::Table,
+            _ => return None,
+        })
+    }
+}
+
+impl TryFrom<String> for ChunkKind {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        ChunkKind::parse(&s).ok_or_else(|| format!("unknown chunk kind: {s}"))
     }
 }
 

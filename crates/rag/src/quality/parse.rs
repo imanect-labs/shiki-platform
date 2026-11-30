@@ -10,7 +10,8 @@
 //!
 //! 閾値は運用で見直す前提の初期値（[`thresholds`]）。I/O を持たない純関数。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::types::{Chunk, ChunkKind, ParseFallback, ParseQuality, ParserKind};
 
@@ -37,7 +38,7 @@ pub mod thresholds {
 }
 
 /// 怪しい文書の信号。`rag_parse_quality.signals` とメトリクスのラベルに使う固定の語彙。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QualitySignal {
     /// 文字が取れなかったページがある（スキャンの OCR 失敗・画像だけのページ）。
@@ -83,6 +84,11 @@ impl QualitySignal {
             QualitySignal::Fallback => "fallback",
         }
     }
+
+    /// 保存された語彙（`rag_parse_quality.signals`）から読む。未知の語は `None`。
+    pub fn parse(s: &str) -> Option<Self> {
+        QualitySignal::ALL.into_iter().find(|q| q.as_str() == s)
+    }
 }
 
 /// leaf チャンク（検索の本文チャンク）の長さ（文字数）の分布。
@@ -90,7 +96,8 @@ impl QualitySignal {
 /// 表チャンクは「1 表＝1 チャンクで絶対に分割しない」ため長さが上限に縛られず、parent は
 /// 文脈提示用の打ち切りなので、どちらも分布に入れない（入れると大きな表だけで `long_chunks`
 /// が出る）。
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
 pub struct ChunkLengthStats {
     /// leaf チャンクの件数。
     pub count: u32,
@@ -150,7 +157,8 @@ impl ChunkLengthStats {
 }
 
 /// 版の解析品質（`rag_parse_quality.metrics` に入る形）。
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
 pub struct VersionQuality {
     /// worker の数値。数値を返さない解析器なら `None`（チャンクの分布だけで判定する）。
     pub parse: Option<ParseQuality>,
