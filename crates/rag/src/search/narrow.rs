@@ -77,7 +77,12 @@ impl SearchService {
         // 交差を順に取る（木の部分木どうしは入れ子か交わらないので、交差は 1 つで表せる）。
         let mut scope = base.cloned();
         for narrow in &narrows {
-            let next = self.narrow_scope(ctx, scope.as_ref(), narrow).await?;
+            // 検索に入る前の失敗も検索 1 回の失敗として数える（検索本体の失敗は search_bounded が数える）。
+            let count_error = |e: &RagError| crate::search_observe::count_error(trail.source, e);
+            let next = self
+                .narrow_scope(ctx, scope.as_ref(), narrow)
+                .await
+                .inspect_err(count_error)?;
             if next.is_empty() {
                 self.audit_citations(
                     ctx,
@@ -87,7 +92,8 @@ impl SearchService {
                     Some(&next),
                     trail,
                 )
-                .await?;
+                .await
+                .inspect_err(count_error)?;
                 let debug = SearchDebug {
                     scope_empty: true,
                     ..SearchDebug::default()

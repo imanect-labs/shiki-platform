@@ -188,7 +188,9 @@ impl HelpSearchService {
             return Err(invalid("query/top_k limit"));
         }
         let candidates = (top_k * 4).min(80);
-        let keyword = self.index.search(query, candidates)?;
+        let keyword = self.index.search(query, candidates).inspect_err(|e| {
+            crate::search_observe::count_error(crate::search_observe::SearchSource::Help, e);
+        })?;
         let mut degraded = false;
         let dense = if self.embedder.model_version() == self.vector_manifest.model_version {
             match self

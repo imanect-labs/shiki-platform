@@ -305,10 +305,17 @@ impl SearchService {
                 .await;
         }
         let span = crate::search_observe::span(trail.source, ctx.tenant_id());
-        let output = self
+        let output = match self
             .search_bounded_inner(ctx, query, top_k, mode, scope, bounds, trail, None)
             .instrument(span.clone())
-            .await?;
+            .await
+        {
+            Ok(output) => output,
+            Err(e) => {
+                crate::search_observe::fail(&span, trail.source, &e);
+                return Err(e);
+            }
+        };
         observe_outcome(&span, &trail, &output, top_k);
         Ok(output)
     }

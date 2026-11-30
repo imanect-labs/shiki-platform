@@ -38,6 +38,19 @@ pub async fn search(
     let Some(search) = state.search.as_ref() else {
         return Err(ApiError::ServiceUnavailable("rag.enabled=false".into()));
     };
+    Ok(Json(
+        respond(search, &ctx, trace_id.as_deref(), &req).await?,
+    ))
+}
+
+/// ハンドラの本体（検索 → 応答の組み立て）。debug は要求したときだけ載せる（`all_denied` 等の
+/// 分類はメトリクス・span にだけ出し、応答には出さない）。
+pub(crate) async fn respond(
+    search: &rag::SearchService,
+    ctx: &authz::AuthContext,
+    trace_id: Option<&str>,
+    req: &SearchRequest,
+) -> Result<SearchResponse, ApiError> {
     let query = req.query.trim();
     if query.is_empty() {
         return Err(ApiError::BadRequest("query が空です".into()));
@@ -45,16 +58,20 @@ pub async fn search(
 
     let output = search
         .search(
-            &ctx,
+            ctx,
             query,
             req.top_k,
             req.mode.unwrap_or(SearchMode::Hybrid),
             None,
-            rag::AuditTrail::from(trace_id.as_deref()).with_caller(rag::SearchCaller::Api),
+            rag::AuditTrail::from(trace_id).with_caller(rag::SearchCaller::Api),
         )
         .await?;
-    Ok(Json(SearchResponse {
+    Ok(SearchResponse {
         results: output.results,
         debug: req.debug.then_some(output.debug),
-    }))
+    })
 }
+
+#[cfg(test)]
+#[path = "search_tests.rs"]
+mod tests;

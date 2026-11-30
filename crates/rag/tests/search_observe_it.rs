@@ -337,3 +337,99 @@ async fn all_denied_api_response_equals_no_candidates() {
     );
     assert_eq!(response(d), response(e));
 }
+
+/// 索引が落ちているとき: 検索はエラーを返し、`{error, vector, api}` が計上され、span にも
+/// outcome=error・reason=vector が載る（エラーの文言は載せない）。
+#[tokio::test]
+async fn failed_search_is_counted_as_error_with_kind() {
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup().await else { return };
+    telemetry::install_meter();
+    let svc = SearchService::new(
+        env.pool.clone(),
+        RagConfig {
+            enabled: true,
+            ..RagConfig::default()
+        },
+        Arc::new(FakeEmbedder),
+        Arc::new(FakeReranker),
+        Arc::new(BrokenVectorStore),
+        Arc::new(TantivyFulltext::new(env._tmp.path())),
+        Arc::new(readable(&env)),
+        AuditRecorder::new(env.pool.clone()),
+    );
+    let cap = telemetry::capture();
+    let before = telemetry::search_results("error", "vector", "api");
+    let err = svc
+        .search(
+            &env.ctx,
+            QUERY,
+            Some(5),
+            SearchMode::Dense,
+            None,
+            api_trail("req-3"),
+        )
+        .await
+        .err()
+        .expect("索引の失敗はエラーになる");
+    assert_eq!(err.kind(), "vector");
+    assert_eq!(
+        telemetry::search_results("error", "vector", "api"),
+        before + 1
+    );
+    let spans = cap.captured.spans("rag.search");
+    assert_eq!(spans[0].fields.get("outcome").unwrap(), "error");
+    assert_eq!(spans[0].fields.get("reason").unwrap(), "vector");
+    assert_no_text(&cap.captured.all_values());
+    for v in cap.captured.all_values() {
+        assert!(!v.contains(BROKEN), "エラーの文言が観測に出ている: {v}");
+    }
+}
+
+const BROKEN: &str = "索引が落ちている BRKmark";
+
+/// 検索のたびに失敗するベクタ索引。
+struct BrokenVectorStore;
+
+#[async_trait::async_trait]
+impl rag::vector_store::VectorStore for BrokenVectorStore {
+    async fn ensure_ready(&self, _dimension: usize) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn upsert(
+        &self,
+        _ctx: &AuthContext,
+        _points: &[rag::ChunkPoint],
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn delete_node(&self, _ctx: &AuthContext, _node_id: Uuid) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn delete_stale_versions(
+        &self,
+        _ctx: &AuthContext,
+        _node_id: Uuid,
+        _keep_version: i64,
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn set_authz_tags(
+        &self,
+        _ctx: &AuthContext,
+        _node_id: Uuid,
+        _tags: &[String],
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn search(
+        &self,
+        _ctx: &AuthContext,
+        _query: &rag::VectorSearch<'_>,
+    ) -> Result<Vec<rag::ScoredChunk>, rag::RagError> {
+        Err(rag::RagError::Vector(BROKEN.into()))
+    }
+    async fn purge_tenant(&self, _tenant_id: &str) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+}

@@ -80,6 +80,37 @@ pub fn count(source: SearchSource, outcome: SearchOutcome) {
     );
 }
 
+/// 検索が失敗したときの計上: `rag.search.results{outcome=error, reason=<エラーの種別>, source}`。
+/// 失敗した検索も「結果が返らなかった検索」として数えないと、ゼロ件の割合を過小に見てしまう。
+pub fn count_error(source: SearchSource, err: &crate::RagError) {
+    results_counter().add(
+        1,
+        &[
+            KeyValue::new("outcome", "error"),
+            KeyValue::new("reason", err.kind()),
+            KeyValue::new("source", source.as_str()),
+        ],
+    );
+}
+
+/// 検索の失敗を span に載せて計上する（文言は載せない）。
+pub(crate) fn fail(span: &Span, source: SearchSource, err: &crate::RagError) {
+    span.record("outcome", "error");
+    span.record("reason", err.kind());
+    count_error(source, err);
+}
+
+/// ログに載せてよい trace_id か（OTel の trace が無いときの代わりの値は外から来得るので、
+/// 検索の記録と同じ「32 桁の小文字 16 進」だけを通す）。
+fn log_trace_id(otel: opentelemetry::trace::TraceId, fallback: Option<&str>) -> String {
+    if otel != opentelemetry::trace::TraceId::INVALID {
+        return otel.to_string();
+    }
+    fallback
+        .and_then(crate::search_log::safe_trace_id)
+        .unwrap_or_default()
+}
+
 /// 検索 1 回を包む span。属性は終わってから [`finish`] が埋める。
 #[must_use]
 pub(crate) fn span(source: SearchSource, tenant_id: &str) -> Span {
@@ -159,12 +190,10 @@ pub(crate) fn finish(
     span.record("rerank_ms", t.rerank_ms);
     count(source, outcome);
     if outcome.outcome != Outcome::Hit {
-        let otel = span.context().span().span_context().trace_id();
-        let trace_id = if otel == opentelemetry::trace::TraceId::INVALID {
-            fallback_trace_id.unwrap_or("").to_string()
-        } else {
-            otel.to_string()
-        };
+        let trace_id = log_trace_id(
+            span.context().span().span_context().trace_id(),
+            fallback_trace_id,
+        );
         let _enter = span.enter();
         tracing::info!(
             trace_id = %trace_id,
@@ -200,5 +229,35 @@ mod tests {
             reason: None,
         };
         assert_eq!(reason_label(hit), "none");
+    }
+
+    #[test]
+    fn log_trace_id_prefers_otel_and_filters_fallback() {
+        use opentelemetry::trace::TraceId;
+        let otel = TraceId::from_hex("0af7651916cd43dd8448eb211c80319c").unwrap();
+        assert_eq!(
+            log_trace_id(otel, Some("x")),
+            "0af7651916cd43dd8448eb211c80319c"
+        );
+        let ok = "4bf92f3577b34da6a3ce929d0e0e4736";
+        assert_eq!(log_trace_id(TraceId::INVALID, Some(ok)), ok);
+        for bad in [
+            "社内の検索語",
+            "Bearer abc",
+            "4BF92F3577B34DA6A3CE929D0E0E4736",
+            "",
+        ] {
+            assert_eq!(log_trace_id(TraceId::INVALID, Some(bad)), "");
+        }
+        assert_eq!(log_trace_id(TraceId::INVALID, None), "");
+    }
+
+    #[test]
+    fn error_kinds_are_fixed_strings() {
+        assert_eq!(
+            crate::RagError::Vector("秘密の文言".into()).kind(),
+            "vector"
+        );
+        assert_eq!(crate::RagError::NotFound.kind(), "not_found");
     }
 }

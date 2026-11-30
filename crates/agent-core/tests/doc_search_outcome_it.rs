@@ -221,3 +221,22 @@ async fn all_denied_output_equals_no_candidates() {
     assert_eq!(d.record, e.record);
     assert_eq!(tool(&denied).await, tool(&empty).await, "doc_search の結果");
 }
+
+/// ミニアプリの agent.invoke が提示する doc_search は source=app で数える。
+#[tokio::test]
+async fn doc_search_tool_from_app_counts_app_source() {
+    let _serial = SERIAL.lock().await;
+    let Some(empty) = setup(false).await else {
+        return;
+    };
+    meters();
+    let before = search_results("zero", "no_candidates", "app");
+    let chat_before = search_results("zero", "no_candidates", "chat");
+    DocSearchTool::new(Arc::clone(&empty.search))
+        .with_source(rag::SearchSource::App)
+        .call(&empty.ctx, serde_json::json!({ "query": QUERY }), None)
+        .await
+        .unwrap();
+    assert_eq!(search_results("zero", "no_candidates", "app"), before + 1);
+    assert_eq!(search_results("zero", "no_candidates", "chat"), chat_before);
+}

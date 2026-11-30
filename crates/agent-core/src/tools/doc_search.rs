@@ -232,6 +232,8 @@ pub struct DocSearchTool {
     answer: Option<(uuid::Uuid, uuid::Uuid)>,
     /// 回答単位の検索の記録器（付いていれば検索 1 回ごとに要約を足す）。
     recorder: Option<Arc<RetrievalRecorder>>,
+    /// 検索元（メトリクス `rag.search.results` の `source`）。既定はチャット。
+    source: rag::SearchSource,
 }
 
 impl DocSearchTool {
@@ -249,7 +251,15 @@ impl DocSearchTool {
             description: DESCRIPTION.to_string(),
             answer: None,
             recorder: None,
+            source: rag::SearchSource::Chat,
         }
+    }
+
+    /// 検索元を付け替える（ミニアプリの agent.invoke など、チャット以外から提示するとき）。
+    #[must_use]
+    pub fn with_source(mut self, source: rag::SearchSource) -> Self {
+        self.source = source;
+        self
     }
 
     /// 絞り込みを常に課す（会話の検索フォルダ・#965）。知識スコープとは交差前のまま持ち、
@@ -484,7 +494,8 @@ impl Tool for DocSearchTool {
                 Some((thread, message)) => AuditTrail::for_answer(trace_id, thread, message),
                 None => AuditTrail::from(trace_id),
             }
-            .with_caller(rag::SearchCaller::DocSearch),
+            .with_caller(rag::SearchCaller::DocSearch)
+            .with_source(self.source),
         )
         .await?;
         note(slot, &result);
