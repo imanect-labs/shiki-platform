@@ -20,6 +20,11 @@ fn rec(hits: u32, top: Option<Relevance>, chunks: &[&str]) -> SearchRecord {
     }
 }
 
+fn with_reason(mut r: SearchRecord, reason: Option<&str>) -> SearchRecord {
+    r.reason = reason.map(str::to_string);
+    r
+}
+
 fn cite(n: u32, chunk: &str) -> ContentBlock {
     ContentBlock::Citation(Citation {
         cite_id: n,
@@ -120,14 +125,22 @@ fn observe_puts_counts_and_reasons_only_on_span_and_metric() {
         .build();
     opentelemetry::global::set_meter_provider(meter_provider.clone());
 
+    // 検索した順の理由: 少数件（no_candidates）→ 0 件（all_denied）→ ヒット（理由なし）→
+    // 語彙に無い自由文（載せずに none にする）。
+    let searches = [
+        with_reason(rec(1, Some(Relevance::Low), &["a"]), Some("no_candidates")),
+        with_reason(rec(0, None, &[]), Some("all_denied")),
+        rec(2, Some(Relevance::Low), &["b", "c"]),
+        with_reason(rec(0, None, &[]), Some(&format!("{SECRET} の検索語"))),
+    ];
     let v = verdict_for(
-        &[rec(1, Some(Relevance::Low), &["a"]), rec(0, None, &[])],
+        &searches,
         &[cite(1, "a"), text(&format!("{SECRET} への答え"))],
     )
     .unwrap();
     tracing::subscriber::with_default(subscriber, || {
         let span = tracing::info_span!("chat.generate");
-        observe(&span, &v);
+        observe(&span, &v, &searches);
     });
     tracer_provider.force_flush().unwrap();
     meter_provider.force_flush().unwrap();
@@ -140,7 +153,7 @@ fn observe_puts_counts_and_reasons_only_on_span_and_metric() {
             .find(|kv| kv.key.as_str() == k)
             .map(|kv| kv.value.clone())
     };
-    assert_eq!(attr("rag.answer.search_count"), Some(Value::I64(2)));
+    assert_eq!(attr("rag.answer.search_count"), Some(Value::I64(4)));
     assert_eq!(attr("rag.answer.cited"), Some(Value::I64(0)));
     assert_eq!(attr("rag.answer.suspected_miss"), Some(Value::Bool(true)));
     assert_eq!(
@@ -149,6 +162,15 @@ fn observe_puts_counts_and_reasons_only_on_span_and_metric() {
             "unused_hits".into(),
             "re_searched".into(),
             "low_relevance".into(),
+        ])))
+    );
+    assert_eq!(
+        attr("rag.answer.search_reasons"),
+        Some(Value::Array(Array::String(vec![
+            "no_candidates".into(),
+            "all_denied".into(),
+            "none".into(),
+            "none".into(),
         ])))
     );
     let span_dump = format!("{:?}", span.attributes);

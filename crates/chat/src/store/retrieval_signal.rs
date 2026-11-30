@@ -24,7 +24,7 @@ pub struct AnswerRetrievalSignal {
     pub message_id: Uuid,
     /// 生成の OTel トレース ID。32 桁の小文字 16 進でなければ保存しない（列の CHECK と同じ）。
     pub trace_id: Option<String>,
-    /// 検索した順の要約（保存するのは数と関連度の段階・0 件の理由だけ。チャンク ID は保存しない）。
+    /// 検索した順の要約（保存するのは数と関連度の段階・理由だけ。チャンク ID は保存しない）。
     pub searches: Vec<SearchRecord>,
     pub verdict: RetrievalVerdict,
 }
@@ -37,17 +37,8 @@ struct SearchSummary {
     reason: Option<&'static str>,
 }
 
-/// 0 件の理由の語彙（`rag_search_log.zero_reason` と同じ・migration の CHECK とも同じ）。
-const ZERO_REASONS: [rag::ZeroReason; 8] = [
-    rag::ZeroReason::NarrowEmpty,
-    rag::ZeroReason::NoReadable,
-    rag::ZeroReason::NoCandidates,
-    rag::ZeroReason::AuthzDeniedAll,
-    rag::ZeroReason::HydrateDroppedAll,
-    rag::ZeroReason::OutOfScope,
-    rag::ZeroReason::BelowMinScoreAll,
-    rag::ZeroReason::Unknown,
-];
+/// 理由の語彙（検索 1 回の結果分類・`rag.search.reason` と同じ。migration 0131 の CHECK とも同じ）。
+const ZERO_REASONS: [rag::search_outcome::ZeroReason; 6] = rag::search_outcome::ZeroReason::ALL;
 
 /// 記録の理由を固定の語彙へ写す（語彙に無い文字列は保存しない＝自由文を入れない）。
 fn known_reason(reason: Option<&str>) -> Option<&'static str> {
@@ -138,13 +129,21 @@ mod tests {
     #[test]
     fn only_known_zero_reasons_are_kept() {
         assert_eq!(known_reason(Some("no_candidates")), Some("no_candidates"));
+        assert_eq!(known_reason(Some("all_denied")), Some("all_denied"));
         assert_eq!(known_reason(Some("社外秘の検索語")), None);
+        // 旧語彙（rag_search_log の理由）は保存しない（0131 の CHECK で弾かれる）。
+        assert_eq!(known_reason(Some("narrow_empty")), None);
         assert_eq!(known_reason(None), None);
-        // migration の CHECK と同じ語彙であること。
-        let sql = include_str!("../../../../migrations/0130_answer_retrieval_signal.sql");
-        for z in ZERO_REASONS {
-            assert!(sql.contains(z.as_str()), "{}", z.as_str());
-        }
+        // migration の CHECK と同じ語彙であること（正規表現の選択肢をそのまま突き合わせる）。
+        let sql = include_str!("../../../../migrations/0131_answer_retrieval_signal_reason.sql");
+        let alts: Vec<String> = ZERO_REASONS
+            .iter()
+            .map(|z| z.as_str().to_string())
+            .collect();
+        assert!(
+            sql.contains(&format!("^({})$", alts.join("|"))),
+            "語彙と CHECK がずれている: {alts:?}"
+        );
     }
 
     #[test]

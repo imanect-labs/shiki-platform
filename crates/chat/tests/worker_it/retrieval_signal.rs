@@ -492,13 +492,16 @@ async fn free_text_never_reaches_the_searches_column() {
     leaked.reason = Some(format!("検索語: {SECRET}"));
     let mut known = rec(0, None, &[]);
     known.reason = Some("no_candidates".into());
+    // 旧語彙（rag_search_log の理由）は保存しない。
+    let mut stale = rec(0, None, &[]);
+    stale.reason = Some("narrow_empty".into());
     chat::worker::record_answer_signal(
         &store,
         &c,
         thread_id,
         message_id,
         None,
-        vec![leaked, known],
+        vec![leaked, known, stale],
         &[text("見つかりません")],
     )
     .unwrap()
@@ -511,6 +514,7 @@ async fn free_text_never_reaches_the_searches_column() {
         serde_json::json!([
             {"hits": 0, "top_relevance": null, "reason": null},
             {"hits": 0, "top_relevance": null, "reason": "no_candidates"},
+            {"hits": 0, "top_relevance": null, "reason": null},
         ])
     );
 
@@ -528,6 +532,8 @@ async fn free_text_never_reaches_the_searches_column() {
         // 要素が配列（入れ子）でも通さない。
         serde_json::json!([[{"hits": 0, "top_relevance": null, "reason": SECRET}]]),
         serde_json::json!([{"hits": 0, "top_relevance": null, "reason": {"q": SECRET}}]),
+        // 旧語彙（rag_search_log の理由・0131 で差し替え）は入らない。
+        serde_json::json!([{"hits": 0, "top_relevance": null, "reason": "narrow_empty"}]),
     ] {
         let err = sqlx::query(
             "INSERT INTO answer_retrieval_signal \
@@ -553,7 +559,7 @@ async fn free_text_never_reaches_the_searches_column() {
     .bind(message2)
     .bind(thread2)
     .bind(&tenant)
-    .bind(serde_json::json!([{"hits": 0, "top_relevance": "low", "reason": "unknown"}]))
+    .bind(serde_json::json!([{"hits": 0, "top_relevance": "low", "reason": "all_denied"}]))
     .execute(&pool)
     .await
     .expect("語彙どおりの値は入る");

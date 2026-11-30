@@ -141,10 +141,13 @@ async fn search_docs(
 
     let citations: Vec<Citation> = out.results.iter().map(to_citation).collect();
     let context_text = context_text(&out.results, p.for_tool);
+    // 理由は運用者向けの記録にだけ入れる（`all_denied` を含み得る）。観測テキスト・引用は
+    // 結果だけから作るので、`all_denied` でも `no_candidates` と同じになる。
+    let reason = search.classify_output(&out, p.top_k).reason;
     Ok(DocSearchResult {
         citations,
         context_text,
-        record: SearchRecord::from_results(&out.results),
+        record: SearchRecord::from_results(&out.results).with_reason(reason),
     })
 }
 
@@ -780,6 +783,12 @@ mod tests {
         assert_eq!(rec.reason, None);
         let empty = SearchRecord::from_results(&[]);
         assert_eq!((empty.hits, empty.top_relevance), (0, None));
+        // 理由は分類の語彙（`rag.search.reason` と同じ固定文字列）で入る。
+        let denied = empty
+            .clone()
+            .with_reason(Some(rag::search_outcome::ZeroReason::AllDenied));
+        assert_eq!(denied.reason.as_deref(), Some("all_denied"));
+        assert_eq!(empty.with_reason(None).reason, None);
     }
 
     #[test]

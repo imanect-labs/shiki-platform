@@ -165,6 +165,20 @@ impl SearchService {
         )
     }
 
+    /// 検索の出力を分類する（`rag.search` span の `rag.search.reason` と同じ分類）。
+    ///
+    /// `top_k` は検索に渡した要求件数（未指定は None）。span と同じ値になるよう、設定の範囲に
+    /// 丸めてから [`SearchOutput::outcome`] で分類する。`AllDenied` を含むので運用者向けの観測に
+    /// だけ使い、利用者に返す結果・回答文脈には使わない。
+    #[must_use]
+    pub fn classify_output(
+        &self,
+        output: &SearchOutput,
+        top_k: Option<u32>,
+    ) -> crate::search_outcome::SearchOutcome {
+        output.outcome(self.effective_top_k(top_k))
+    }
+
     /// 1 回の検索で返せる件数の上限（ツールの入力スキーマに出す・#423）。
     #[must_use]
     pub fn max_top_k(&self) -> usize {
