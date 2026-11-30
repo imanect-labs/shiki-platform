@@ -1,4 +1,4 @@
-//! 検索 1 回ごとの記録（`rag_search_log`・migration 0123）の結合テスト。
+//! 検索 1 回ごとの記録（`rag_search_log`・migration 0125）の結合テスト。
 //!
 //! 実 Postgres のみ必要（`STORAGE_TEST_DATABASE_URL`・未設定なら skip）。authz は台本フェイク。
 //!
@@ -539,7 +539,9 @@ async fn retention_and_tenant_purge_remove_rows() {
     tx.commit().await.unwrap();
 
     let log = SearchLog::new(env.pool.clone());
-    assert!(log.sweep().await.unwrap() >= 1);
+    // sweep は全テナントが対象で、同じバイナリの他のテストの sweep が先にこの行を消すことがある。
+    // 消した件数ではなく、古い行が消えて新しい行が残ったことで確かめる。
+    log.sweep().await.unwrap();
     assert!(log.by_trace(&env.ctx, &old).await.unwrap().is_empty());
     assert_eq!(log.by_trace(&env.ctx, &fresh).await.unwrap().len(), 1);
 
