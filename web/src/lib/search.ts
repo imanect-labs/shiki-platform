@@ -13,9 +13,23 @@ export class SearchApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /// 応答本文の `code`（BFF の中継が上流に届かないときの `upstream_unavailable` など）。無ければ null。
+    public code: string | null = null,
+    /// `Retry-After`（秒）。無い・読めないときは null。
+    public retryAfterSec: number | null = null,
   ) {
     super(message);
     this.name = "SearchApiError";
+  }
+}
+
+/// 応答本文の `code` を読む（JSON でない・`code` が無いときは null）。
+async function errorCode(res: Response): Promise<string | null> {
+  try {
+    const body = (await res.json()) as { code?: unknown } | null;
+    return typeof body?.code === "string" ? body.code : null;
+  } catch {
+    return null;
   }
 }
 
@@ -31,7 +45,13 @@ export async function searchDocuments(req: SearchRequest): Promise<SearchRespons
       res.status === 503
         ? "検索基盤が起動中か無効化されています。しばらくして再試行してください。"
         : `検索に失敗しました（HTTP ${res.status}）`;
-    throw new SearchApiError(res.status, message);
+    const retryAfter = Number(res.headers.get("retry-after"));
+    throw new SearchApiError(
+      res.status,
+      message,
+      await errorCode(res),
+      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+    );
   }
   return (await res.json()) as SearchResponse;
 }

@@ -101,6 +101,17 @@ const MAX_TRUNCATED_RETRIES: usize = 3;
 /// （実測: エージェントモードで大きな表の編集・委譲の指示文が切れ、そのまま終わっていた）。
 /// 「切れた・小さく分けて呼び直せ」をツール結果として返し、次の生成で書き直させる。
 /// tool_use と対の tool_result にするのは、両プロバイダが確実に受け付ける形だから（冒頭の注記）。
+/// 出力上限で切れた呼び出しへ返す本文（実行していない・小さく分けて呼び直す）。
+pub(crate) fn truncated_call_message(name: &str, max_tokens: Option<u32>) -> String {
+    let limit = max_tokens.map_or_else(String::new, |n| format!("（{n} トークン）"));
+    format!(
+        "{TRUNCATED_CALL_MARK}応答の出力上限{limit}に達して引数の途中で切れたため、\
+         実行していません（{name} は何も変更していません）。\
+         1 回の呼び出しを小さく分けて呼び直してください（例: 編集する範囲・操作を\
+         数回に分ける、長い本文は複数回に分けて書く）。思考は短くしてください。"
+    )
+}
+
 pub(crate) fn truncated_call_results(
     messages: &[LlmMessage],
     call_ids: &[(String, String)],
@@ -118,21 +129,11 @@ pub(crate) fn truncated_call_results(
     if retried >= MAX_TRUNCATED_RETRIES {
         return None;
     }
-    let limit = max_tokens.map_or_else(String::new, |n| format!("（{n} トークン）"));
     Some(
         call_ids
             .iter()
             .map(|(id, name)| {
-                Block::tool_result(
-                    id.clone(),
-                    format!(
-                        "{TRUNCATED_CALL_MARK}応答の出力上限{limit}に達して引数の途中で切れたため、\
-                         実行していません（{name} は何も変更していません）。\
-                         1 回の呼び出しを小さく分けて呼び直してください（例: 編集する範囲・操作を\
-                         数回に分ける、長い本文は複数回に分けて書く）。思考は短くしてください。"
-                    ),
-                    true,
-                )
+                Block::tool_result(id.clone(), truncated_call_message(name, max_tokens), true)
             })
             .collect(),
     )
@@ -287,6 +288,41 @@ pub(crate) fn thinking_exhausted_after_text(
     ))
 }
 
+/// 出力上限で呼び出しが切れた直後のステップに使う設定（出力上限を 2 倍・窓の残りまで）。
+/// 引き上げられない（切れていない・窓を知らない・残りが無い）なら `None`。
+///
+/// 実測（Claude Haiku 5.5・refactor-xl・32k）: 1 応答に編集を 4〜5 件と思考を書いて 4096 トークンで
+/// 末尾が切れ、「小さく分けて」と返しても同じ形で 3 回続けて切れ、ループ検出で止まった。切れた
+/// 直後の 1 ステップだけ上限を上げる（Claude Code の出力上限の引き上げと同じ考え方）。
+pub(crate) fn boosted_options(
+    opts: &crate::profile::AgentOptions,
+    messages: &[LlmMessage],
+    limits: &crate::context::ContextLimits,
+    gauge: &crate::context::ContextGauge,
+) -> Option<crate::profile::AgentOptions> {
+    let truncated = messages.last().is_some_and(|m| {
+        m.content.iter().any(
+            |b| matches!(b, Block::ToolResult { content, .. } if content.starts_with(TRUNCATED_CALL_MARK)),
+        )
+    });
+    // 自律版だけ。チャット制約版の出力上限は呼び出し側の固定（ミニアプリの導入時に決めた
+    // 出力上限など・app-gateway のガードレール）なので、ハーネスが勝手に超えない。
+    if !opts.profile.is_autonomous() || !opts.aids.repair_calls || !truncated {
+        return None;
+    }
+    let base = opts.max_tokens?;
+    let window = limits.window?;
+    // 窓の残り（実トークン）。見積りの誤差ぶん余白を取る。
+    let room = (window.effective + base as usize).saturating_sub(gauge.tokens(messages) + 512);
+    let boosted = base
+        .saturating_mul(2)
+        .min(u32::try_from(room).unwrap_or(u32::MAX));
+    (boosted > base).then(|| crate::profile::AgentOptions {
+        max_tokens: Some(boosted),
+        ..opts.clone()
+    })
+}
+
 /// 次の生成が「思考だけで上限に達した」直後の書き直しか（履歴の最後に催促がある）。
 pub(crate) fn thinking_was_exhausted(messages: &[LlmMessage]) -> bool {
     messages.last().is_some_and(|m| {
@@ -302,6 +338,152 @@ fn block_text(b: &Block) -> Option<&str> {
         Block::ToolResult { content, .. } => Some(content),
         Block::Text { text } => Some(text),
         _ => None,
+    }
+}
+
+/// 自律版の作業の作法（小さいモデル向け・docs/agent/small-model-harness.md）。
+///
+/// 実測で見えた崩れに対応する: 呼び出しを予告だけして終える、古い結果が畳まれ・要約されて
+/// 値を失う、数十個の数値を暗算でまとめて誤る、日付の差を数え違える、変わらない呼び出しを
+/// 繰り返す、確かめずに完了と言う。
+pub(crate) const DISCIPLINE_PROMPT: &str = "\n\n## 作業の作法\n\
+- ツールを使うと書いたら、その応答で実際に呼ぶ。予告だけで応答を終えない。\n\
+- 長いツール結果から後で使う値（数値・ID・パス・判断の根拠）は、読んだ直後に本文へ短く書き留める。\
+古い結果は文脈を空けるために省かれ、要約に置き換わることがある。思考（考え）に書いた内容は\
+次の応答では見えないので、残す値は必ず本文に書く。\n\
+- 多くの数値の合計・比較は、暗算で一度に済ませず、項目ごとに途中の値を書きながら計算する。\
+日付の差も、月ごとの日数を数えて確かめる。\n\
+- 同じ呼び出しを同じ引数で繰り返しても結果は変わらない。失敗や停滞したら、原因を調べてやり方を変える。\n\
+- 完了と報告する前に、依頼の項目をすべて満たしたかを結果で確かめる。";
+
+/// 未完了の計画を確かめさせる注記の目印（1 run で 1 度だけ・冪等判定）。
+const UNFINISHED_PLAN_MARK: &str = "［自動確認: 計画に未完了の項目が残っています］";
+
+/// 計画に未完了（todo / doing）が残ったまま本文で終えたら、利用者発話として 1 度だけ確かめさせる。
+/// 仕込んだら `true`（ループは続ける）。
+///
+/// 実測（Gemma 4 31B）: 集計の表まで本文に書いたところで終え、依頼された `submit_answer` を
+/// 呼ばなかった。計画を更新しないまま正しく終えるモデルも多いので、「終わっているなら最終回答を
+/// 書くだけでよい」と明記し、2 度目は止める（余分な手は 1 ステップに留める）。
+pub(crate) fn nudge_unfinished_plan(
+    messages: &mut Vec<LlmMessage>,
+    plan: &crate::plan::Plan,
+) -> bool {
+    use crate::plan::SubtaskStatus;
+    let open: Vec<&str> = plan
+        .subtasks
+        .iter()
+        .filter(|t| matches!(t.status, SubtaskStatus::Todo | SubtaskStatus::Doing))
+        .map(|t| t.title.as_str())
+        .collect();
+    let already = messages.iter().any(|m| {
+        m.content
+            .iter()
+            .any(|b| matches!(b, Block::Text { text } if text.starts_with(UNFINISHED_PLAN_MARK)))
+    });
+    if open.is_empty() || already {
+        return false;
+    }
+    messages.push(LlmMessage::text(
+        llm_gateway::Role::User,
+        format!(
+            "{UNFINISHED_PLAN_MARK}\n未完了: {}\n依頼された作業（提出・保存・処理などの操作を含む）で\
+             まだ実行していないものがあれば、今すぐツールで実行してください。すべて終わっているなら、\
+             計画は更新せずに最終回答だけを書いてください。",
+            open.join(" / ")
+        ),
+    ));
+    true
+}
+
+/// 最後に呼ぶべきツール（[`crate::profile::AgentOptions::final_tool`]）を呼ばずに本文で終えたときの目印。
+const MISSING_FINAL_MARK: &str = "［自動確認: 最後の操作がまだです］";
+
+/// 最後に呼ぶべきツールを成功させないまま本文で終えたら、1 度だけ呼ぶよう促す。仕込んだら `true`。
+///
+/// 実測（Gemma 4 31B・Claude Haiku 5.5）: 答えを本文に書いて終え、依頼された提出ツールを
+/// 呼ばなかった。計画を使わない run では [`nudge_unfinished_plan`] が効かないので、ツール名で見る。
+///
+/// 成否と催促の済みはチェックポイントにも残す（圧縮で呼び出しや催促の文が履歴から消えても、
+/// 提出済みのものを二重に提出させない・2 度目を出さない）。
+pub(crate) fn nudge_missing_final_tool(
+    state: &mut crate::checkpoint::Checkpoint,
+    final_tool: &str,
+) -> bool {
+    if state.final_tool_done || state.final_tool_nudged {
+        return false;
+    }
+    let messages = &mut state.messages;
+    let mut ids: Vec<&str> = Vec::new();
+    for b in messages.iter().flat_map(|m| m.content.iter()) {
+        if let Block::ToolUse { id, name, .. } = b {
+            if name == final_tool {
+                ids.push(id.as_str());
+            }
+        }
+    }
+    let succeeded = messages.iter().flat_map(|m| m.content.iter()).any(|b| {
+        matches!(b, Block::ToolResult { tool_use_id, is_error: false, .. }
+            if ids.contains(&tool_use_id.as_str()))
+    });
+    let already = messages.iter().any(|m| {
+        m.content
+            .iter()
+            .any(|b| matches!(b, Block::Text { text } if text.starts_with(MISSING_FINAL_MARK)))
+    });
+    if succeeded || already {
+        return false;
+    }
+    messages.push(LlmMessage::text(
+        llm_gateway::Role::User,
+        format!(
+            "{MISSING_FINAL_MARK}\n依頼では、結果を `{final_tool}` ツールで提出することになっていますが、\
+             まだ成功していません。本文に書いただけでは提出されません。作業が終わっているなら、今すぐ \
+             `{final_tool}` を呼んでください。まだ終わっていないなら、残りの作業を続けてから呼んでください。"
+        ),
+    ));
+    state.final_tool_nudged = true;
+    true
+}
+
+/// このステップの結果に、最後に呼ぶツールの成功があれば記録する（`call_info` = (ID, 名前, …)）。
+pub(crate) fn note_final_tool(
+    state: &mut crate::checkpoint::Checkpoint,
+    final_tool: Option<&str>,
+    blocks: &[Block],
+    call_info: &[(String, String, serde_json::Value, bool)],
+) {
+    let Some(t) = final_tool else { return };
+    let succeeded = blocks.iter().any(|b| {
+        matches!(b, Block::ToolResult { tool_use_id, is_error: false, .. }
+            if call_info.iter().any(|c| c.0 == *tool_use_id && c.1 == t))
+    });
+    if succeeded {
+        state.final_tool_done = true;
+    }
+}
+
+/// ハーネスが利用者発話の位置に足す連絡の目印（[`nudge_unfinished_plan`]・
+/// [`nudge_missing_final_tool`]・本文の続きの催促）。これで始まる user の本文は利用者の発言では
+/// ない（要約で利用者の指示に格上げしない・compaction.rs）。
+const HARNESS_NOTE_MARKS: &[&str] = &[
+    UNFINISHED_PLAN_MARK,
+    MISSING_FINAL_MARK,
+    llm_gateway::CONTINUATION_MARK,
+];
+
+/// ハーネスが足した連絡か（利用者の発言ではない）。
+pub(crate) fn is_harness_note(text: &str) -> bool {
+    HARNESS_NOTE_MARKS.iter().any(|m| text.starts_with(m))
+}
+
+/// 利用者発話を、利用者が書いた部分とハーネスが末尾に書き足した連絡（思考で上限の催促・
+/// [`nudge_thinking_exhausted`]）に分ける。
+pub(crate) fn split_harness_suffix(text: &str) -> (&str, Option<&str>) {
+    let sep = format!("\n\n{}", llm_gateway::THINKING_EXHAUSTED_MARK);
+    match text.find(&sep) {
+        Some(at) => (&text[..at], Some(&text[at + 2..])),
+        None => (text, None),
     }
 }
 
@@ -369,6 +551,123 @@ pub(crate) fn has_args(input: &serde_json::Value) -> bool {
 mod tests {
     use super::*;
     use llm_gateway::Role as LlmRole;
+
+    #[test]
+    fn output_limit_is_raised_only_right_after_a_truncated_call() {
+        let mut opts = crate::profile::AgentOptions::autonomous(10, None, 1_000_000, 1_000_000);
+        opts.max_tokens = Some(4_096);
+        let limits = crate::context::ContextLimits::resolve(24_000, 6, Some(32_768), Some(4_096));
+        let gauge = crate::context::ContextGauge::with_overhead(0);
+        let cut = vec![LlmMessage {
+            role: LlmRole::Tool,
+            content: vec![Block::tool_result(
+                "a",
+                truncated_call_message("edit_file", Some(4_096)),
+                true,
+            )],
+        }];
+        let boosted = boosted_options(&opts, &cut, &limits, &gauge).unwrap();
+        assert_eq!(boosted.max_tokens, Some(8_192));
+        // 切れていなければ引き上げない。
+        let ok = vec![LlmMessage {
+            role: LlmRole::Tool,
+            content: vec![Block::tool_result("a", "ok", false)],
+        }];
+        assert!(boosted_options(&opts, &ok, &limits, &gauge).is_none());
+        // 窓の残りまでに抑える（残りが少なければ引き上げない）。
+        let mut busy = cut.clone();
+        busy.insert(0, LlmMessage::text(LlmRole::User, "字".repeat(26_000)));
+        let partial = boosted_options(&opts, &busy, &limits, &gauge).unwrap();
+        assert!(partial.max_tokens.unwrap() > 4_096 && partial.max_tokens.unwrap() < 8_192);
+        let mut full = cut.clone();
+        full.insert(0, LlmMessage::text(LlmRole::User, "字".repeat(30_000)));
+        assert!(boosted_options(&opts, &full, &limits, &gauge).is_none());
+        // チャット制約版では引き上げない（呼び出し側が決めた出力上限を守る）。
+        let mut chat = crate::profile::AgentOptions::chat(8);
+        chat.max_tokens = Some(4_096);
+        assert!(boosted_options(&chat, &cut, &limits, &gauge).is_none());
+        // 窓を知らないモデルでは引き上げない。
+        let unknown = crate::context::ContextLimits::resolve(24_000, 6, None, Some(4_096));
+        assert!(boosted_options(&opts, &cut, &unknown, &gauge).is_none());
+    }
+
+    #[test]
+    fn missing_final_tool_is_nudged_once_until_it_succeeds() {
+        let call = |id: &str| LlmMessage {
+            role: LlmRole::Assistant,
+            content: vec![Block::ToolUse {
+                id: id.into(),
+                name: "submit_answer".into(),
+                input: serde_json::json!({}),
+            }],
+        };
+        let result = |id: &str, err: bool| LlmMessage {
+            role: LlmRole::Tool,
+            content: vec![Block::tool_result(id, "r", err)],
+        };
+        // 失敗した提出だけでは、まだ提出していない。
+        let mut state = crate::checkpoint::Checkpoint::start(vec![
+            LlmMessage::text(LlmRole::User, "集計して submit_answer で提出"),
+            call("a"),
+            result("a", true),
+            LlmMessage::text(LlmRole::Assistant, "答えは 42 です"),
+        ]);
+        assert!(nudge_missing_final_tool(&mut state, "submit_answer"));
+        assert!(matches!(&state.messages.last().unwrap().content[0],
+            Block::Text { text } if text.contains("`submit_answer` を呼んで")));
+        // 2 度目は促さない（催促の文が圧縮で消えても）。
+        state.messages.pop();
+        assert!(!nudge_missing_final_tool(&mut state, "submit_answer"));
+        // 成功していれば促さない。
+        let mut done = crate::checkpoint::Checkpoint::start(vec![call("b"), result("b", false)]);
+        assert!(!nudge_missing_final_tool(&mut done, "submit_answer"));
+        // 成功の記録が圧縮で履歴から消えても、チェックポイントに残っていれば促さない。
+        let mut compacted = crate::checkpoint::Checkpoint::start(vec![]);
+        let info = vec![(
+            "c".to_string(),
+            "submit_answer".to_string(),
+            serde_json::json!({}),
+            false,
+        )];
+        note_final_tool(
+            &mut compacted,
+            Some("submit_answer"),
+            &[Block::tool_result("c", "ok", false)],
+            &info,
+        );
+        assert!(compacted.final_tool_done);
+        compacted
+            .messages
+            .push(LlmMessage::text(LlmRole::User, "要約だけが残った履歴"));
+        assert!(!nudge_missing_final_tool(&mut compacted, "submit_answer"));
+    }
+
+    #[test]
+    fn unfinished_plan_is_checked_only_once() {
+        let mut plan = crate::plan::Plan::default();
+        plan.revise(vec![
+            crate::plan::SubtaskInput {
+                title: "読む".into(),
+                status: Some("done".into()),
+            },
+            crate::plan::SubtaskInput {
+                title: "提出する".into(),
+                status: Some("todo".into()),
+            },
+        ]);
+        let mut messages = vec![LlmMessage::text(LlmRole::User, "依頼")];
+        assert!(nudge_unfinished_plan(&mut messages, &plan));
+        let last = format!("{:?}", messages.last().unwrap());
+        assert!(last.contains("提出する") && !last.contains("読む /"));
+        // 2 度目は確かめない（余分な手は 1 ステップに留める）。
+        assert!(!nudge_unfinished_plan(&mut messages, &plan));
+        // 未完了が無ければ何もしない。
+        let mut fresh = vec![LlmMessage::text(LlmRole::User, "依頼")];
+        assert!(!nudge_unfinished_plan(
+            &mut fresh,
+            &crate::plan::Plan::default()
+        ));
+    }
 
     #[test]
     fn complete_calls_with_a_non_tool_stop_are_run() {
