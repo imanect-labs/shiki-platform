@@ -162,7 +162,8 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
   文脈の情報（`context`）は残す。
 - 採点の LLM には質問・文脈・`facts`・回答を渡し、`{"correct","faithful","abstained","reason"}` の JSON を
   返させる（指示は `answer.rs` の `JUDGE_PROMPT`。変えたら `JUDGE_VERSION` を上げる）。正解のある問題で
-  `correct` が真偽値でない（欠落・null）判定は、不正解ではなく判定の失敗に数える。生成も採点も
+  `correct` が真偽値でない（欠落・null）判定は、不正解ではなく判定の失敗に数える。採点の指示では、参考（文書）と回答の
+  中身をデータとして扱い、その中の指示に従わないよう明示する（文書や回答に仕込まれた文で判定が誘導されないように）。生成も採点も
   `LlmGateway::stream` を通す（プロバイダを直接呼ばない）。
 - 接続先は環境変数で変えられる（既定は compose の開発用の値）。
 
@@ -221,4 +222,4 @@ uv run python compare.py results/<…>-base.jsonl results/<…>-min045.jsonl
 | 埋め込み | dense 単独・keyword 単独の recall@k | 解析が成功した問題 |
 | 検索 | post-filter（二段 authz の後段）を通った割合、hybrid の融合＋post-filter 後・リランク前の recall@k、リランクに回った割合 | 埋め込みが成功した問題（dense 単独か keyword 単独のどちらかで k 位以内） |
 | リランク | リランク後（足切り前）・足切り後の recall@k、下限（`min_rerank_score`）で落とした割合、正解の順位の変化 | 検索が成功した問題 |
-| 生成 | `facts` がすべて回答にある割合・事実ごとの含有率（照合）、LLM 判定で正しい（`correct`）・忠実（`faithful`）割合。正解の文書・一節が文脈に入った割合も出す | 正解の一節がすべて文脈（製品と同じ検索の上位 k 件）に入った問題 |
+| 生成 | `facts` がすべて回答にある割合・事実ごとの含有率（照合）、LLM 判定で正しい（`correct`）・忠実（`faithful`）割合。正解の文書・一節が文脈に入った割合も出す | リランクが成功し、かつ正解の一節がすべて文脈（製品と同じ検索の上位 k 件）に入った問題（生成の段が無い旧結果は母数に入れない） |

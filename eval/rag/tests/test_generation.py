@@ -198,3 +198,24 @@ def test_generation_error_after_search_keeps_context():
     failed = metric(rows, "実行", "回答の生成に失敗した")
     assert (failed.hits, failed.total) == (1, 1)
     assert metric(rows, "生成", "回答に事実がすべて含まれる").total == 0
+
+
+def test_generation_counts_only_questions_that_passed_rerank():
+    # 文脈に一節が入っていても、リランク（足切り後 k 位以内）で落ちた問題は生成の層の母数に入れない。
+    from test_layers import diag
+
+    cut = gen("cut")
+    cut["diagnose"]["hybrid"] = diag(fusion=1, rerank=1, final=None)
+    rows = layers.summarize([gen("ok"), cut], K)
+    passage = metric(rows, "生成", "正解の一節がすべて文脈に入った")
+    assert (passage.hits, passage.total) == (1, 1)
+    assert metric(rows, "生成", "回答に事実がすべて含まれる").total == 1
+
+
+def test_old_results_without_answer_do_not_lower_context_rates():
+    # 生成の段が無い旧結果は「文脈に入らなかった」ではなく母数の外（新旧比較で偽の改善を出さない）。
+    rows = layers.summarize([gen("new"), q("old")], K)
+    doc = metric(rows, "生成", "正解の文書が文脈に入った")
+    assert (doc.hits, doc.total) == (1, 1)
+    passage = metric(rows, "生成", "正解の一節がすべて文脈に入った")
+    assert (passage.hits, passage.total) == (1, 1)

@@ -25,7 +25,7 @@
 | 埋め込み | 解析の成功（診断に失敗した問題を除く） | dense 単独・keyword 単独の候補で k 位以内 |
 | 検索 | 埋め込みの成功（dense 単独か keyword 単独のどちらかで k 位以内） | post-filter（二段 authz の後段）を通った／融合＋post-filter 後（リランク前）で k 位以内 |
 | リランク | 検索の成功 | リランク後（足切り前）・足切り後で k 位以内。下限で落ちた割合・順位の変化 |
-| 生成 | 正解の一節がすべて文脈（製品と同じ検索の上位 k 件のうち正解の文書のチャンク）に入った | `facts` がすべて回答にある（照合）／LLM 判定で正しい・忠実 |
+| 生成 | リランクの成功のうち、正解の一節がすべて文脈（製品と同じ検索の上位 k 件のうち正解の文書のチャンク）に入った | `facts` がすべて回答にある（照合）／LLM 判定で正しい・忠実 |
 | 知識 | 知識が無い問題 | LLM 判定で「分からない」と答えた |
 
 診断（`SearchService::diagnose`）がエラーを返した問題は、検索の品質ではなく実行の失敗なので、
@@ -286,7 +286,11 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
     # 事実の照合は回答ができた問題で、LLM 判定の行は判定も読めた問題で数える（判定が読めなくても
     # 照合の数値は出す）。
     nk_judged = [r for r in no_knowledge if judge_verdict(r) is not None]
-    in_context = [r for r in qs if gold_passage_in_context(r)]
+    # 生成の層も前の層（リランク: 足切り後 k 位以内）が成功した問題だけで数え、そのうえで正解の一節が
+    # 実際に文脈に入った問題に絞る。生成の段が無かった頃の結果（`answer` が無い）は母数に入れない。
+    reranked = [r for r in searched if _within(final_rank(r), k)]
+    with_answer = [r for r in qs if "answer" in r]
+    in_context = [r for r in reranked if gold_passage_in_context(r)]
     answered = [r for r in in_context if not answer_failed(r)]
     judged = [r for r in answered if judge_verdict(r) is not None]
     facts = [fact_hits(r) for r in answered]
@@ -314,12 +318,18 @@ def summarize(records: Iterable[dict], k: int) -> list[Metric | Value]:
             to_generate,
             judge_failed,
         ),
-        _count("生成", "正解の文書が文脈に入った", "知識が無い問題以外", qs, gold_in_context),
+        _count(
+            "生成",
+            "正解の文書が文脈に入った",
+            "知識が無い問題以外（生成の段を回したもの）",
+            with_answer,
+            gold_in_context,
+        ),
         _count(
             "生成",
             "正解の一節がすべて文脈に入った（生成の層の母数）",
-            "知識が無い問題以外",
-            qs,
+            "リランクの成功",
+            [r for r in reranked if "answer" in r],
             gold_passage_in_context,
         ),
         _count(
