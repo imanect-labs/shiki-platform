@@ -14,7 +14,7 @@
 
 use llm_gateway::{Block, LlmGateway, Message, Role, Usage};
 
-use crate::compaction::{rebuild, summarizer_prompt, Split, SUMMARY_MARK};
+use crate::compaction::{rebuild, summarizer_prompt, Split, SUMMARY_MARK, SUMMARY_PREAMBLE};
 
 /// 窓を知らないモデルでの有効窓の仮定（要約の依頼を切り詰める量にだけ使う）。
 const DEFAULT_WINDOW: usize = 32_000;
@@ -140,6 +140,12 @@ fn plan(previous: Option<&str>, messages: &[Message]) -> Option<(Vec<Message>, S
     Some((synthetic, split))
 }
 
+/// 手動の圧縮の前置き（自動の圧縮の「文脈の上限に近づいたため」を、実際の理由に差し替える）。
+/// 続きの指示（要約に言及しない・取り直す・実行済みの操作を繰り返さない）は自動の圧縮と同じ。
+const MANUAL_PREAMBLE: &str = "利用者の操作で、ここまでのやり取りを下の要約に置き換えました。\
+要約に言及せず、そのまま会話を続けてください。要約に無い詳細が必要なら、読み取り系のツールで取り直して\
+ください。「実行済みの操作」にある変更（保存・編集・送信・処理など）は繰り返さないでください。";
+
 /// 要約の本文から、差し込む 1 つのテキスト（目印・前置き・要約・利用者の発言の原文）を組む。
 fn compose(synthetic: &[Message], split: Split, summary: &str, user_budget: usize) -> String {
     rebuild(
@@ -155,6 +161,7 @@ fn compose(synthetic: &[Message], split: Split, summary: &str, user_budget: usiz
         Block::Text { text } if text.starts_with(SUMMARY_MARK) => Some(text),
         _ => None,
     })
+    .map(|t| t.replacen(SUMMARY_PREAMBLE, MANUAL_PREAMBLE, 1))
     .unwrap_or_default()
 }
 
@@ -241,6 +248,9 @@ mod tests {
         assert!(text.contains("売上の集計"));
         // 利用者の発言は要約に任せず原文で写る。
         assert!(text.contains("売上を集計して"));
+        // 前置きは手動の圧縮の理由に差し替わる（「上限に近づいたため」とは書かない）。
+        assert!(text.contains(MANUAL_PREAMBLE), "{text}");
+        assert!(!text.contains(SUMMARY_PREAMBLE), "{text}");
     }
 
     #[test]

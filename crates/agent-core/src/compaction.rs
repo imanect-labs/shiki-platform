@@ -65,7 +65,7 @@ impl CompactionOptions {
 pub(crate) const SUMMARY_MARK: &str = llm_gateway::SUMMARY_MARK;
 
 /// 要約の前置き（要約を読むエージェント向け）。
-const SUMMARY_PREAMBLE: &str = "文脈の上限に近づいたため、ここまでの古いやり取りを下の要約に置き換えました。\
+pub(crate) const SUMMARY_PREAMBLE: &str = "文脈の上限に近づいたため、ここまでの古いやり取りを下の要約に置き換えました。\
 要約に言及せず、そのまま作業を続けてください。要約に無い詳細が必要なら、読み取り系のツールで取り直して\
 ください。「実行済みの操作」にある変更（保存・編集・送信・処理など）は繰り返さないでください。";
 
