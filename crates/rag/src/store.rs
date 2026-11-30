@@ -4,6 +4,8 @@
 //! Postgres の `rag_chunk` が持つ。move（タグ再評価）・全文の再投入・検索の
 //! ハイドレーションはここを読む。
 
+use std::collections::HashSet;
+
 use authz::AuthContext;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -266,6 +268,28 @@ pub async fn chunks_for_node(
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+/// 渡したチャンク ID のうち、いま `rag_chunk` に残っているものを返す（診断の生存確認・#52）。
+///
+/// 再索引（`replace_chunks`）はノードの旧版の行を消して新しい決定的 ID で入れ直すので、当時の
+/// 文脈の控えにある ID が無ければ、その文脈はもう組み立て直せない。**tenant_id で絞り、渡した
+/// ID の行の `id` だけを引く**（本文・全件は読まない）。別テナントの行は残っていても返さない。
+pub async fn existing_chunk_ids(
+    pool: &PgPool,
+    ctx: &AuthContext,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, RagError> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let rows: Vec<(Uuid,)> =
+        sqlx::query_as("select id from rag_chunk where tenant_id = $1 and id = any($2)")
+            .bind(ctx.tenant_id())
+            .bind(ids)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
 /// テナント消去（SAAS.2）: rag_chunk / rag_ingest_job を破棄する。

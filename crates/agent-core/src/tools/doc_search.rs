@@ -90,6 +90,20 @@ pub async fn run_doc_search(
     .await
 }
 
+/// 読み直したチャンク（検索結果の形）→ 古典注入と同じ文脈テキストと引用。
+///
+/// 同じ文脈での再生成（chat の `regenerate`）と評価セットの生成の層が使う。検索を経ないので、
+/// 呼び出し側が二段 authz を通した結果（`SearchService::reread_chunks`）だけを渡すこと。
+/// 番号は仮の印のまま返す（[`run_doc_search`] と同じく呼び出し側が台帳で振る）。
+#[must_use]
+pub fn doc_context(results: &[SearchResult]) -> DocSearchResult {
+    DocSearchResult {
+        citations: results.iter().map(to_citation).collect(),
+        context_text: context_text(results, false),
+        record: SearchRecord::from_results(results),
+    }
+}
+
 /// 検索パラメータ（[`search_docs`] の引数束）。
 struct SearchParams<'a> {
     query: &'a str,
@@ -608,6 +622,21 @@ mod tests {
             quote: None,
             boxes: vec![],
         }
+    }
+
+    #[test]
+    fn doc_context_matches_classic_injection_and_keeps_order() {
+        let (a, b) = (result("a.pdf", None), result("b.pdf", None));
+        let out = doc_context(&[b.clone(), a.clone()]);
+        // 古典注入と同じ書式（ID を載せない）で、渡した順に並ぶ。
+        assert_eq!(
+            out.context_text,
+            context_text(&[b.clone(), a.clone()], false)
+        );
+        assert!(!out.context_text.contains("file_id"));
+        let ids: Vec<String> = out.citations.iter().map(|c| c.chunk_id.clone()).collect();
+        assert_eq!(ids, vec![b.chunk_id.to_string(), a.chunk_id.to_string()]);
+        assert!(out.context_text.find("b.pdf") < out.context_text.find("a.pdf"));
     }
 
     #[test]
