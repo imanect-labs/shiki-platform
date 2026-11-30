@@ -14,18 +14,23 @@
 SET LOCAL lock_timeout = '5s';
 
 -- 0130 の名前なしの CHECK（旧語彙）を定義の中身で探して外す（自動で振られた名前に依らない）。
+-- 対象は「reason の語彙を照合する CHECK」1 本だけ: 旧語彙の 2 語（narrow_empty・
+-- hydrate_dropped_all）と reason の照合（定義は正規化され `@."reason"` になる）を全部含むものに絞り、ちょうど 1 本でなければ止める
+-- （別の検証規則を巻き込んで落とさない・想定外の形なら migration を失敗させる）。
 DO $$
 DECLARE
-    c text;
+    names text[];
 BEGIN
-    FOR c IN
-        SELECT conname FROM pg_constraint
-         WHERE conrelid = 'answer_retrieval_signal'::regclass
-           AND contype = 'c'
-           AND pg_get_constraintdef(oid) LIKE '%narrow_empty%'
-    LOOP
-        EXECUTE format('ALTER TABLE answer_retrieval_signal DROP CONSTRAINT %I', c);
-    END LOOP;
+    SELECT array_agg(conname) INTO names FROM pg_constraint
+     WHERE conrelid = 'answer_retrieval_signal'::regclass
+       AND contype = 'c'
+       AND pg_get_constraintdef(oid) LIKE '%@."reason" like_regex%'
+       AND pg_get_constraintdef(oid) LIKE '%narrow_empty%'
+       AND pg_get_constraintdef(oid) LIKE '%hydrate_dropped_all%';
+    IF coalesce(cardinality(names), 0) <> 1 THEN
+        RAISE EXCEPTION '0131: reason の旧語彙の CHECK がちょうど 1 本ではない: %', names;
+    END IF;
+    EXECUTE format('ALTER TABLE answer_retrieval_signal DROP CONSTRAINT %I', names[1]);
 END $$;
 
 ALTER TABLE answer_retrieval_signal
