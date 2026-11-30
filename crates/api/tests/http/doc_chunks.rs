@@ -115,13 +115,27 @@ async fn version_chunks_requires_session_rag_and_valid_window() {
 
 /// 本文を持つ file（node）と、そのチャンク列・版の品質の行を作る。
 async fn seed_file(pool: &sqlx::PgPool, ctx: &AuthContext, name: &str) -> Uuid {
+    let sha = format!("{:0>64}", Uuid::new_v4().simple().to_string());
+    sqlx::query(
+        "insert into blob (tenant_id, org, sha256, size_bytes, content_type, object_key, refcount) \
+         values ($1, $2, $3, 10, 'application/pdf', $4, 1)",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(&sha)
+    .bind(format!("{}/{}/{}", ctx.tenant_id(), ctx.org(), sha))
+    .execute(pool)
+    .await
+    .unwrap();
     let node_id: Uuid = sqlx::query_scalar(
-        "insert into node (org, tenant_id, kind, name, size_bytes, content_type, created_by, updated_by) \
-         values ($1, $2, 'file', $3, 10, 'text/plain', $4, $4) returning id",
+        "insert into node (org, tenant_id, kind, name, blob_sha256, size_bytes, content_type, \
+                           created_by, updated_by) \
+         values ($1, $2, 'file', $3, $4, 10, 'application/pdf', $5, $5) returning id",
     )
     .bind(ctx.org())
     .bind(ctx.tenant_id())
     .bind(name)
+    .bind(&sha)
     .bind(&ctx.principal().id)
     .fetch_one(pool)
     .await
@@ -353,16 +367,14 @@ async fn version_chunks_returns_window_for_reader_and_hides_from_others() {
     assert_eq!(page["chunks"], serde_json::json!([]));
     assert!(page["quality"].is_null());
 
-    // 読めない文書（本人でも）・読めない人（同じテナントの別ユーザー）は 403/404、本文は返さない。
+    // 読めない文書（本人でも）・読めない人（同じテナントの別ユーザー）は 404、本文は返さない。
     for (sid, uri) in [
         ("sid-chunks", format!("/files/{denied}/versions/1/chunks")),
         ("sid-other", base.clone()),
     ] {
         let (status, body) = get_as(app.clone(), sid, &tenant, &uri).await;
-        assert!(
-            status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
-            "{sid} {uri}: {status}"
-        );
+        // 読めない／存在しないを区別しない（StorageService は 404 で返す）。
+        assert_eq!(status, StatusCode::NOT_FOUND, "{sid} {uri}");
         assert!(!body.to_string().contains("本文"), "本文を返さない: {body}");
     }
     // 別テナントのセッションでは、ファイルそのものが見えない（404）。
