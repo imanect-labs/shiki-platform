@@ -118,7 +118,16 @@ async fn compaction_is_saved_and_used_by_the_next_turn() {
         .create_thread(&c, "t", false, None, None)
         .await
         .unwrap();
-    send(&store, &c, thread.id, "売上を集計して ALPHA-123").await;
+    // 長い回答（stub の `long:`）を先に置き、要約の方が短くなるようにする（会話が短すぎると要約が
+    // 元より長くなり、保存しない）。`stub:short-summary` は stub に短い要約を返させる合図。
+    send(&store, &c, thread.id, "long:10").await;
+    send(
+        &store,
+        &c,
+        thread.id,
+        "売上を集計して ALPHA-123 stub:short-summary",
+    )
+    .await;
 
     let out =
         chat::compact::compact_thread(&store, &gateway, &c, thread.id, Some("m".into()), None)
@@ -146,7 +155,7 @@ async fn compaction_is_saved_and_used_by_the_next_turn() {
         "表示中の枝の最後まで"
     );
     // 画面のメッセージは消さない。
-    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs.len(), 4);
 
     // 要約の生成も会計に積まれる（本文の生成・タイトルと別の行）。
     let compact_usage: i64 = sqlx::query_scalar(
@@ -227,6 +236,25 @@ async fn compaction_is_refused_while_generating_or_without_answers() {
         .expect_err("生成中は圧縮できない");
     match err {
         chat::ChatError::Invalid(msg) => assert!(msg.contains("生成中"), "{msg}"),
+        other => panic!("{other:?}"),
+    }
+    // 要約を待つ間に生成が始まった場合も保存しない（保存と同じ文で生成中を確かめる）。
+    let msgs = store.get_messages(&c, thread.id, None).await.unwrap();
+    let err = store
+        .save_compaction(
+            &c,
+            thread.id,
+            chat::store::NewCompaction {
+                through_message_id: msgs[0].id,
+                summary: "［これまでの作業の要約（文脈を空けるため自動で圧縮）］\n要約",
+                model: "m",
+            },
+            None,
+        )
+        .await
+        .expect_err("生成中は保存しない");
+    match err {
+        chat::ChatError::Invalid(msg) => assert!(msg.contains("生成が始まった"), "{msg}"),
         other => panic!("{other:?}"),
     }
     let rows: i64 =

@@ -84,6 +84,12 @@ pub async fn compact_thread(
         LlmRole::User,
         summary.text.clone(),
     )]);
+    // 要約が元の会話より長ければ保存しない（次のターンの文脈がかえって増える）。
+    if after_tokens >= before_tokens {
+        return Err(ChatError::Invalid(
+            "要約しても会話が短くならなかったため、圧縮しませんでした".into(),
+        ));
+    }
     store
         .save_compaction(
             ctx,

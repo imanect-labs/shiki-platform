@@ -59,17 +59,7 @@ impl ChatStore {
             trace_id,
         )
         .await?;
-        let busy: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM generation_run \
-             WHERE thread_id = $1 AND tenant_id = $2 \
-               AND status IN ('queued', 'running', 'waiting_approval'))",
-        )
-        .bind(thread_id)
-        .bind(ctx.tenant_id())
-        .fetch_one(&self.db)
-        .await
-        .map_err(map_db)?;
-        if busy {
+        if self.thread_busy(ctx, thread_id).await? {
             return Err(ChatError::Invalid(
                 "回答の生成中は会話を圧縮できません。生成が終わってからもう一度お試しください"
                     .into(),
@@ -109,29 +99,7 @@ impl ChatStore {
             trace_id,
         )
         .await?;
-        sqlx::query(
-            "INSERT INTO thread_compaction \
-               (tenant_id, org, thread_id, through_message_id, summary, model, created_by) \
-             SELECT $1, $2, $3, m.id, $5, $6, $7 FROM message m \
-             WHERE m.id = $4 AND m.thread_id = $3 AND m.tenant_id = $1",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(thread_id)
-        .bind(new.through_message_id)
-        .bind(new.summary)
-        .bind(new.model)
-        .bind(&ctx.principal().id)
-        .execute(&self.db)
-        .await
-        .map_err(map_db)
-        .and_then(|r| {
-            if r.rows_affected() == 0 {
-                Err(ChatError::NotFound)
-            } else {
-                Ok(())
-            }
-        })?;
+        // 監査を先に残す（監査に失敗したら保存しない・要約は次の回答に使われる操作なので）。
         self.audit
             .record(
                 ctx,
@@ -149,7 +117,54 @@ impl ChatStore {
             )
             .await
             .map_err(|e| ChatError::Internal(format!("audit: {e}")))?;
+        // 生成中でないことを保存と同じ文で確かめる（要約を待つ間に回答の生成が始まったら保存しない・
+        // 走っている run と次の run で前提が食い違わないように）。
+        let inserted = sqlx::query(
+            "INSERT INTO thread_compaction \
+               (tenant_id, org, thread_id, through_message_id, summary, model, created_by) \
+             SELECT $1, $2, $3, m.id, $5, $6, $7 FROM message m \
+             WHERE m.id = $4 AND m.thread_id = $3 AND m.tenant_id = $1 \
+               AND NOT EXISTS (SELECT 1 FROM generation_run r \
+                 WHERE r.thread_id = $3 AND r.tenant_id = $1 \
+                   AND r.status IN ('queued', 'running', 'waiting_approval'))",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(thread_id)
+        .bind(new.through_message_id)
+        .bind(new.summary)
+        .bind(new.model)
+        .bind(&ctx.principal().id)
+        .execute(&self.db)
+        .await
+        .map_err(map_db)?
+        .rows_affected();
+        if inserted == 0 {
+            return Err(if self.thread_busy(ctx, thread_id).await? {
+                ChatError::Invalid(
+                    "要約している間に回答の生成が始まったため、圧縮を保存しませんでした。\
+                     生成が終わってからもう一度お試しください"
+                        .into(),
+                )
+            } else {
+                ChatError::NotFound
+            });
+        }
         Ok(())
+    }
+
+    /// 生成中（待機・実行・承認待ち）の run があるか。
+    async fn thread_busy(&self, ctx: &AuthContext, thread_id: Uuid) -> Result<bool, ChatError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM generation_run \
+             WHERE thread_id = $1 AND tenant_id = $2 \
+               AND status IN ('queued', 'running', 'waiting_approval'))",
+        )
+        .bind(thread_id)
+        .bind(ctx.tenant_id())
+        .fetch_one(&self.db)
+        .await
+        .map_err(map_db)
     }
 
     /// 経路（根から順の id）上にある最も新しい要約。認可は呼び出し側（経路を引いた時点）で済んで

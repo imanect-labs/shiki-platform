@@ -34,7 +34,7 @@ use super::stub_stream::{
 };
 use super::stub_triggers::{
     conversation_title_call, echo_system_call, generic_tool_call, note_suggest_call,
-    note_tool_call, tool_search_call,
+    note_tool_call, short_summary_call, tool_search_call,
 };
 use super::timeouts::RequestClock;
 use crate::config::LlmTimeouts;
@@ -370,6 +370,7 @@ fn fixed_reply_call(
         .or_else(|| reasoning_call(req, user_text, prompt_tokens))
         .or_else(|| echo_system_call(req, user_text, prompt_tokens))
         .or_else(|| conversation_title_call(user_text, prompt_tokens))
+        .or_else(|| short_summary_call(req, user_text, prompt_tokens))
 }
 
 /// 図の回答 `yui:<kind>`（#530）: ```ui ブロックを含む本文を数文字ずつ流す

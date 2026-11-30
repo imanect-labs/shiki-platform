@@ -74,10 +74,13 @@ pub async fn summarize_conversation(
         .map(|m| estimate_prompt_tokens(std::slice::from_ref(m)))
         .sum::<usize>()
         + 1_000;
-    fit_text_to_budget(
-        &mut synthetic[split.head_end..],
-        prompt_budget.saturating_sub(fixed).max(1_000),
-    );
+    let mut middle = synthetic.split_off(split.head_end);
+    fit_text_to_budget(&mut middle, prompt_budget.saturating_sub(fixed).max(1_000));
+    synthetic.extend(middle);
+    let split = Split {
+        head_end: split.head_end,
+        tail_start: synthetic.len(),
+    };
     let prompt = summarizer_prompt(&synthetic, split, prompt_budget);
     let mut sink = NeverCancelled;
     let outcome = crate::compaction_llm::summarize_with_retry(
@@ -137,7 +140,31 @@ pub fn insert_summary(messages: &mut Vec<Message>, summary: &str) {
 
 /// 本文のテキストを、見積りが `budget` に収まるまで、いちばん大きいブロックから中ほどを削って
 /// 縮める（頭と尻尾は残す）。小さいブロックしか残らなくなったら諦める（要約係の窓に任せる）。
-fn fit_text_to_budget(messages: &mut [Message], budget: usize) {
+///
+/// 短いブロックが多数あって削っても収まらないときは、古いメッセージから落とし、落とした件数を
+/// 先頭の注記で伝える（直近のやり取りを優先して残す）。
+fn fit_text_to_budget(messages: &mut Vec<Message>, budget: usize) {
+    shrink_large_blocks(messages, budget);
+    let mut dropped = 0usize;
+    while messages.len() > 2 && estimate_prompt_tokens(messages) > budget {
+        messages.remove(0);
+        dropped += 1;
+    }
+    if dropped > 0 {
+        let note = format!(
+            "（これより前のやり取り {dropped} 件は、長すぎるため要約の入力から省きました）"
+        );
+        match messages.first_mut() {
+            Some(first) if first.role == Role::User => {
+                first.content.insert(0, Block::Text { text: note });
+            }
+            _ => messages.insert(0, Message::text(Role::User, note)),
+        }
+    }
+}
+
+/// いちばん大きいブロックから中ほどを削る（小さいブロックしか残らなければ止める）。
+fn shrink_large_blocks(messages: &mut [Message], budget: usize) {
     const MIN_BYTES: usize = 400;
     for _ in 0..512 {
         if estimate_prompt_tokens(messages) <= budget {
@@ -261,6 +288,37 @@ mod tests {
         // 短いブロックは削らない・削ったブロックは頭と尻尾が残る。
         assert!(matches!(&msgs[2].content[0], Block::Text { text } if text == "短い"));
         assert!(matches!(&msgs[0].content[0], Block::Text { text } if text.contains("中略")));
+    }
+
+    #[test]
+    fn many_short_messages_are_dropped_from_the_oldest_until_they_fit() {
+        let mut msgs: Vec<Message> = (0..400)
+            .map(|i| {
+                if i % 2 == 0 {
+                    user(&format!("質問{i} {}", "い".repeat(100)))
+                } else {
+                    assistant(&format!("回答{i} {}", "う".repeat(100)))
+                }
+            })
+            .collect();
+        fit_text_to_budget(&mut msgs, 3_000);
+        assert!(
+            estimate_prompt_tokens(&msgs) <= 3_000 + 64,
+            "{}",
+            estimate_prompt_tokens(&msgs)
+        );
+        // 直近は残り、落とした件数を伝える。
+        let all: String = msgs
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|b| match b {
+                Block::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(all.contains("回答399"));
+        assert!(!all.contains("質問0 "));
+        assert!(all.contains("件は、長すぎるため"));
     }
 
     #[test]

@@ -24,7 +24,9 @@ test.describe("会話の圧縮", () => {
     await loginViaKeycloak(page);
     await page.goto("/");
 
-    const q = `売上を集計して ${Date.now().toString(36)}`;
+    // `stub:short-summary` は stub に短い要約を返させる合図（stub の要約は既定では依頼文をそのまま返し、
+    // 会話より長くなるので保存されない）。
+    const q = `売上を集計して ${Date.now().toString(36)} stub:short-summary`;
     const input = page.getByLabel("メッセージを入力");
     await input.fill(q);
     await page.getByRole("button", { name: "送信" }).click();
@@ -36,6 +38,19 @@ test.describe("会話の圧縮", () => {
     await expect(page.getByRole("button", { name: "生成を停止" })).toHaveCount(
       0,
       { timeout: 30_000 },
+    );
+    // 長い回答（stub の `long:`）を足し、要約の方が会話より短くなるようにする（短すぎる会話は
+    // 要約が元より長くなり、保存しない）。
+    await input.fill("long:10");
+    await page.getByRole("button", { name: "送信" }).click();
+    await expect(
+      page.getByText("段落10。", { exact: false }).first(),
+    ).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(page.getByRole("button", { name: "生成を停止" })).toHaveCount(
+      0,
+      { timeout: 60_000 },
     );
 
     await openContext(page);

@@ -2123,13 +2123,15 @@ async fn chat_compact_over_http() {
             .unwrap();
     let user_id = uuid::Uuid::new_v4();
     let asst_id = uuid::Uuid::new_v4();
+    let long_answer = "集計しました。営業部は 112% でした。".repeat(200);
     for (id, parent, role, text) in [
         (user_id, None, "user", "売上を集計して"),
         (
             asst_id,
             Some(user_id),
             "assistant",
-            "集計しました。営業部は 112% でした。",
+            // 要約の方が短くなる長さ（会話が短すぎると要約が元より長くなり、保存しない）。
+            long_answer.as_str(),
         ),
     ] {
         sqlx::query(
@@ -2147,6 +2149,28 @@ async fn chat_compact_over_http() {
         .await
         .unwrap();
     }
+    // stub の要約は依頼文をそのまま返す（会話より長い）ので、縮まない要約は保存しない（400）。
+    let resp = app
+        .clone()
+        .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(resp).await;
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("短くならなかった"),
+        "{body}"
+    );
+    // 短い要約を返させる（stub の合図）と保存できる。
+    sqlx::query("UPDATE message SET content = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(serde_json::json!([{ "type": "text", "text": "売上を集計して stub:short-summary" }]))
+        .execute(&pool)
+        .await
+        .unwrap();
     let resp = app
         .clone()
         .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
