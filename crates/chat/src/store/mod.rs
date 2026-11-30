@@ -61,6 +61,11 @@ pub struct ChatStore {
 }
 
 impl ChatStore {
+    /// 接続プール（同じクレートの別モジュールが、ストアの範囲外の表を引くとき用）。
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.db
+    }
+
     /// ストアを構築する。`redis_url` があれば pub/sub を有効化する（無ければ DB replay のみで動作）。
     pub async fn connect(
         db: PgPool,

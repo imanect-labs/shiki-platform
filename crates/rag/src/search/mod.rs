@@ -39,12 +39,14 @@ mod expected;
 mod hydrate;
 mod narrow;
 mod read;
+mod reread;
 
 pub use blocks::MAX_BLOCKS_PER_PAGE;
 pub use expected::{DiagnoseOutcome, FileDiagnosis, MissStage, MAX_DIAGNOSE_FILES};
 pub use read::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
+pub use reread::Reread;
 
 /// 知識スコープ → 構造タグ（`folder:<t>|<id>` は配下全体をカバー）。
 /// 空スコープは「絞らない」として扱う（skill 側の保存時検証が空を拒否する前提の防御）。
