@@ -106,3 +106,70 @@ test("名前・本文ともに正常に 0 件なら、通常の 0 件表示を�
   await expect(page.getByText("本文の検索に失敗したため")).toHaveCount(0);
   expect(calls).toBe(1);
 });
+
+test("upstream_unavailable 以外のコード付き 503 も一時的な失敗として扱い、次の検索語で再送する", async ({ page }) => {
+  const fileName = `${uniqueName("仕様書")}.txt`;
+  let calls = 0;
+  await page.route("**/api/search", async (route: Route) => {
+    calls += 1;
+    if (calls === 1) {
+      return route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ status: 503, title: "Service Unavailable", code: "read_timeout" }),
+      });
+    }
+    return route.fulfill({ json: { results: [hit(fileName, "本文の一致")] } });
+  });
+
+  const input = await openDriveSearch(page);
+  await input.fill(uniqueName("本文だけ"));
+  await expect(page.getByText("本文の検索に失敗したため", { exact: false })).toBeVisible();
+  await input.fill(uniqueName("本文だけ"));
+  await expect(page.locator('[aria-label="内容が一致した文書"]').getByText(fileName, { exact: true })).toBeVisible();
+  expect(calls).toBe(2);
+});
+
+test("コード無しの 503 は 60 秒だけ本文検索を控え、過ぎたら次の検索語で再確認する", async ({ page }) => {
+  const fileName = `${uniqueName("手順書")}.txt`;
+  const queries: string[] = [];
+  await page.route("**/api/search", async (route: Route) => {
+    const body = route.request().postDataJSON() as { query: string };
+    queries.push(body.query);
+    if (queries.length === 1) {
+      // サーバ自身の 503（RAG の無効設定など）は本文に code を持たない。
+      return route.fulfill({ status: 503, json: { status: 503, title: "Service Unavailable" } });
+    }
+    return route.fulfill({ json: { results: [hit(fileName, "本文の一致")] } });
+  });
+
+  await loginViaKeycloak(page);
+  // ログインの後で時計を差し替える（Keycloak の画面には影響させない）。
+  await page.clock.install();
+  await page.goto("/drive");
+  const input = page.getByPlaceholder("ドライブを検索");
+  /// 入力のデバウンス（300ms）を進めて検索を走らせる。
+  const search = async (q: string) => {
+    await input.fill(q);
+    await page.clock.runFor(400);
+  };
+
+  const first = uniqueName("本文だけ");
+  await search(first);
+  await expect(page.getByText("本文検索は現在利用できないため", { exact: false })).toBeVisible();
+  expect(queries).toEqual([first]);
+
+  // 60 秒以内は検索語を変えても送らない（利用不可のまま、名前・内容とも一致なしとは言わない）。
+  const second = uniqueName("本文だけ");
+  await search(second);
+  await expect(page.getByText(`「${second}」に名前が一致するファイル・フォルダはありません。`, { exact: false })).toBeVisible();
+  await expect(page.getByText("本文検索は現在利用できないため", { exact: false })).toBeVisible();
+  expect(queries).toEqual([first]);
+
+  // 60 秒を過ぎたら、次の検索語で再確認し、本文一致が出る。
+  await page.clock.fastForward(60_000);
+  const third = uniqueName("本文だけ");
+  await search(third);
+  await expect(page.locator('[aria-label="内容が一致した文書"]').getByText(fileName, { exact: true })).toBeVisible();
+  expect(queries).toEqual([first, third]);
+});

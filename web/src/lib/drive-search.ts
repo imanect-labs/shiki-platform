@@ -34,8 +34,8 @@ export type DriveSearchItem = {
 };
 
 /// 内容一致検索の状態。
-/// - `failed`: 一時的な失敗（BFF の中継が上流に届かない `upstream_unavailable`・通信断など）。次の検索で再試行する。
-/// - `unavailable`: サーバが 503 を返した（RAG の無効設定か依存先の停止。サーバの本文では区別できない）。
+/// - `failed`: 一時的な失敗（BFF の中継が上流に届かない `upstream_unavailable` などコード付きの 503・通信断など）。次の検索で再試行する。
+/// - `unavailable`: サーバがコード無しの 503 を返した（RAG の無効設定か依存先の停止。サーバの本文では区別できない）。
 ///   少しの間だけ問い合わせを控え、その後の検索で再確認する（永久には止めない）。
 export type ContentSearchStatus = "idle" | "loading" | "ok" | "failed" | "unavailable";
 
@@ -43,8 +43,10 @@ export type ContentSearchStatus = "idle" | "loading" | "ok" | "failed" | "unavai
 export const CONTENT_SEARCH_RECHECK_MS = 60_000;
 
 /// 失敗を一時的なもの（次の検索で再試行）とサーバが利用不可と答えたものに分ける。
+/// 「利用不可」はサーバ自身のコード無しの 503（`rag.enabled=false` など）だけ。`upstream_unavailable` を含め、
+/// コード付きの 503 は理由が分かる一時的な失敗として扱い、問い合わせを控えない。
 export function classifyContentSearchError(e: unknown): "failed" | "unavailable" {
-  if (e instanceof SearchApiError && e.status === 503 && e.code !== "upstream_unavailable") {
+  if (e instanceof SearchApiError && e.status === 503 && e.code === null) {
     return "unavailable";
   }
   return "failed";
