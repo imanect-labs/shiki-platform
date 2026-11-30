@@ -2,6 +2,7 @@
 import type { components } from "@/generated/api";
 
 import { apiFetch } from "./api";
+import { measureSearch } from "./client-timing";
 
 export type SearchRequest = components["schemas"]["SearchRequest"];
 export type SearchResponse = components["schemas"]["SearchResponse"];
@@ -34,12 +35,18 @@ async function errorCode(res: Response): Promise<string | null> {
 }
 
 /// `POST /search`。403/503 等はステータス付きエラーにして UI 側で文言を出し分ける。
+/// ブラウザでの受信時間を問い合わせ番号つきで記録する（`lib/client-timing.ts`）。
 export async function searchDocuments(req: SearchRequest): Promise<SearchResponse> {
-  const res = await apiFetch("/search", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(req),
-  });
+  const send = () =>
+    apiFetch("/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    });
+  return measureSearch("content_search", send, readSearchResponse);
+}
+
+async function readSearchResponse(res: Response): Promise<SearchResponse> {
   if (!res.ok) {
     const message =
       res.status === 503
