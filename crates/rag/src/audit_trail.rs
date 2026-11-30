@@ -18,6 +18,9 @@ pub struct AuditTrail<'a> {
     pub caller: crate::search_log::SearchCaller,
     /// 検索元（メトリクス `rag.search.results` の `source`）。監査の metadata には載せない。
     pub source: crate::search_observe::SearchSource,
+    /// 検索を始めた時刻（検索の記録の `started_at`・同じ回答の検索の回を開始順で数える）。
+    /// 監査の metadata には載せない。
+    pub started: Option<std::time::SystemTime>,
 }
 
 impl<'a> AuditTrail<'a> {
@@ -51,6 +54,13 @@ impl<'a> AuditTrail<'a> {
     #[must_use]
     pub fn with_source(mut self, source: crate::search_observe::SearchSource) -> Self {
         self.source = source;
+        self
+    }
+
+    /// 検索の開始時刻を付ける（既に付いていれば変えない）。
+    #[must_use]
+    pub fn started_now(mut self) -> Self {
+        self.started.get_or_insert_with(std::time::SystemTime::now);
         self
     }
 

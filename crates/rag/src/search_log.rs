@@ -136,6 +136,9 @@ pub struct SearchLogEntry {
     /// 返した結果（順位順）の (node_id, chunk_id)。
     pub results: Vec<(Uuid, Uuid)>,
     pub zero_reason: Option<ZeroReason>,
+    /// 検索を始めた時刻（アプリの時計で取ったまま `started_at` に入れる。回の順と作り直した試行の
+    /// 境界は同じ時計どうしで比べるので、DB への往復の遅れが混ざらない）。
+    pub started: Option<std::time::SystemTime>,
 }
 
 impl SearchLogEntry {
@@ -161,8 +164,16 @@ impl SearchLogEntry {
             debug: debug.clone(),
             results: results.iter().map(|r| (r.file_id, r.chunk_id)).collect(),
             zero_reason: zero_reason(debug, results.len(), narrow_empty),
+            // 開始時刻は回答の検索の回を数えるためだけに使う（回答のための検索でなければ残さない）。
+            started: trail.message_id.and(trail.started),
         }
     }
+}
+
+/// 時刻 → Unix 紀元からの µs（`timestamptz 'epoch' + n µs` で DB の時刻にする）。
+pub(crate) fn epoch_micros(t: std::time::SystemTime) -> i64 {
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
 }
 
 /// trace_id として残してよい形か（32 桁の小文字 16 進だけ）。
@@ -228,6 +239,10 @@ pub struct SearchLogRow {
     pub result_node_ids: Vec<Uuid>,
     pub result_chunk_ids: Vec<Uuid>,
     pub zero_reason: Option<String>,
+    /// その回答の中で何回目の検索か（回答の確定で付く・2 以上が検索し直し）。
+    pub search_round: Option<i32>,
+    /// 返したチャンクが回答の引用に 1 つも入らなかったか（回答の確定で付く）。
+    pub uncited: Option<bool>,
 }
 
 /// 保持期間の削除 1 回あたりの行数。
@@ -238,13 +253,19 @@ const DEFAULT_RETENTION_DAYS: i32 = 365;
 /// 書き込み待ちの記録の上限（DB が止まって溜まり続けたときだけ溢れる）。
 const QUEUE_CAPACITY: usize = 4096;
 
-/// 書き込み係へ渡す 1 件。
-type Job = (AuthContext, SearchLogEntry);
+/// 書き込み係へ渡す 1 件（記録の追加か、回答の印付け）。
+///
+/// 印付けも同じ係が順に処理するので、回答の確定より前に積んだ検索の記録は、印を付ける時点で
+/// 必ず書き終わっている。
+pub(crate) enum Job {
+    Write(AuthContext, SearchLogEntry),
+    Mark(AuthContext, crate::search_log_marks::AnswerMarks),
+}
 
 /// `rag_search_log` の読み書き。
 #[derive(Clone)]
 pub struct SearchLog {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     capacity: usize,
     /// 書き込み係（1 本・最初の記録で起動）への送り口。
     queue: Arc<OnceLock<mpsc::Sender<Job>>>,
@@ -295,9 +316,10 @@ impl SearchLog {
                dense_hits, keyword_hits, fused, authz_denied_chunks, authz_denied_files, \
                backfill_rounds, hydrate_dropped, reranked, below_min_score, readable_set_ms, \
                embed_ms, retrieve_ms, post_filter_ms, rerank_ms, hydrate_ms, result_node_ids, \
-               result_chunk_ids, zero_reason) \
+               result_chunk_ids, zero_reason, started_at) \
              values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-               $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)",
+               $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, \
+               timestamptz 'epoch' + $33::bigint * interval '1 microsecond')",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
@@ -331,6 +353,8 @@ impl SearchLog {
         .bind(&nodes)
         .bind(&chunks)
         .bind(entry.zero_reason.map(ZeroReason::as_str))
+        // 開始時刻（Unix 紀元からの µs）。開始が分からなければ NULL。
+        .bind(entry.started.map(epoch_micros))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -343,27 +367,45 @@ impl SearchLog {
     /// 奪わない）。書き込み待ちが上限（既定 4096 件）に達したとき（DB が止まっている等）だけ、
     /// 書かずに warn を出して `false` を返す。
     pub fn spawn_write(&self, ctx: &AuthContext, entry: SearchLogEntry) -> bool {
-        let tx = self.queue.get_or_init(|| {
-            let (tx, rx) = mpsc::channel(self.capacity);
-            tokio::spawn(Self::run_writer(self.clone(), rx));
-            tx
-        });
-        if tx.try_send((ctx.clone(), entry)).is_ok() {
+        if self.enqueue(Job::Write(ctx.clone(), entry)) {
             return true;
         }
         tracing::warn!("検索の記録の書き込み待ちが溢れたため、この検索は記録しません");
         false
     }
 
-    /// 書き込み係: 届いた順に 1 件ずつ書く。
+    /// 書き込み係へ 1 件積む（係は最初の 1 件で起動）。待ちが上限なら `false`。
+    pub(crate) fn enqueue(&self, job: Job) -> bool {
+        let tx = self.queue.get_or_init(|| {
+            let (tx, rx) = mpsc::channel(self.capacity);
+            tokio::spawn(Self::run_writer(self.clone(), rx));
+            tx
+        });
+        tx.try_send(job).is_ok()
+    }
+
+    /// 書き込み係: 届いた順に 1 件ずつ処理する。
     async fn run_writer(log: SearchLog, mut rx: mpsc::Receiver<Job>) {
-        while let Some((ctx, entry)) = rx.recv().await {
-            if let Err(e) = log.write(&ctx, &entry).await {
-                tracing::warn!(
-                    error = %e,
-                    trace_id = entry.trace_id.as_deref().unwrap_or(""),
-                    "検索の記録（rag_search_log）の書き込みに失敗しました（検索は成功扱い）"
-                );
+        while let Some(job) = rx.recv().await {
+            match job {
+                Job::Write(ctx, entry) => {
+                    if let Err(e) = log.write(&ctx, &entry).await {
+                        tracing::warn!(
+                            error = %e,
+                            trace_id = entry.trace_id.as_deref().unwrap_or(""),
+                            "検索の記録（rag_search_log）の書き込みに失敗しました（検索は成功扱い）"
+                        );
+                    }
+                }
+                Job::Mark(ctx, marks) => {
+                    if let Err(e) = log.mark_answer(&ctx, &marks).await {
+                        tracing::warn!(
+                            error = %e,
+                            message_id = %marks.message_id,
+                            "検索の記録への回答の印付けに失敗しました（回答は確定済み）"
+                        );
+                    }
+                }
             }
         }
     }
@@ -386,7 +428,7 @@ impl SearchLog {
                returned, prefilter_mode, readable_tags, dense_hits, keyword_hits, fused, \
                authz_denied_chunks, authz_denied_files, backfill_rounds, hydrate_dropped, reranked, \
                below_min_score, readable_set_ms, embed_ms, retrieve_ms, post_filter_ms, rerank_ms, \
-               hydrate_ms, result_node_ids, result_chunk_ids, zero_reason \
+               hydrate_ms, result_node_ids, result_chunk_ids, zero_reason, search_round, uncited \
              from rag_search_log \
              where tenant_id = $1 and org = $2 and principal = $3 and trace_id = $4 \
              order by created_at, id",
@@ -623,6 +665,40 @@ mod tests {
             results.iter().any(|ok| !ok),
             "上限を超えた分は捨てる: {results:?}"
         );
+    }
+
+    #[test]
+    fn epoch_micros_is_exact() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let t = UNIX_EPOCH + Duration::from_micros(1_795_000_000_123_456);
+        assert_eq!(epoch_micros(t), 1_795_000_000_123_456);
+        assert_eq!(epoch_micros(UNIX_EPOCH - Duration::from_secs(1)), 0);
+    }
+
+    #[test]
+    fn only_answer_searches_keep_their_start_time() {
+        let started = std::time::SystemTime::now();
+        let new = |trail: AuditTrail<'_>| {
+            SearchLogEntry::new(
+                &trail,
+                SearchMode::Hybrid,
+                false,
+                1,
+                &SearchDebug::default(),
+                &[],
+                false,
+            )
+        };
+        let api = AuditTrail {
+            started: Some(started),
+            ..AuditTrail::default()
+        };
+        assert_eq!(new(api).started, None, "回答のための検索でなければ残さない");
+        let answer = AuditTrail {
+            started: Some(started),
+            ..AuditTrail::for_answer(None, Uuid::new_v4(), Uuid::new_v4())
+        };
+        assert_eq!(new(answer).started, Some(started));
     }
 
     #[test]
