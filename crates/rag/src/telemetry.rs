@@ -23,26 +23,9 @@ pub(crate) fn record_error(span: &Span, e: &RagError) {
     span.record("error.type", error_kind(e));
 }
 
-/// エラーの種別名（`error.type` 属性）。
+/// エラーの種別名（`error.type` 属性・[`RagError::kind`]）。
 fn error_kind(e: &RagError) -> &'static str {
-    match e {
-        RagError::Parse { .. } => "parse",
-        RagError::Http(_) => "http",
-        RagError::EmbeddingVersionMismatch { .. } => "embedding_version_mismatch",
-        RagError::Worker(_) => "worker",
-        RagError::Vector(_) => "vector",
-        RagError::Fulltext(_) => "fulltext",
-        RagError::Authz(_) => "authz",
-        RagError::Db(_) => "db",
-        RagError::Jobq(_) => "jobq",
-        RagError::Storage(_) => "storage",
-        RagError::Serde(_) => "serde",
-        RagError::Config(_) => "config",
-        RagError::ChunkIdConflict { .. } => "chunk_id_conflict",
-        RagError::Source(_) => "source",
-        RagError::InvalidTenant(_) => "invalid_tenant",
-        RagError::NotFound => "not_found",
-    }
+    e.kind()
 }
 
 /// 結果に応じて span の status を刻む。
@@ -197,6 +180,20 @@ pub(crate) fn search_span(top_k: usize, mode: SearchMode, scoped: bool) -> Span 
         "rag.search.reranked" = Empty,
         "rag.search.below_min_score" = Empty,
         "rag.search.hits" = Empty,
+        // 結果の分類（[`crate::search_observe::finish`] が刻む・診断の検索では空のまま）。
+        "tenant_id" = Empty,
+        "rag.search.source" = Empty,
+        "rag.search.outcome" = Empty,
+        "rag.search.reason" = Empty,
+        "rag.search.scope_dropped" = Empty,
+        "rag.search.embedding_degraded" = Empty,
+        "rag.search.scope_empty" = Empty,
+        "rag.search.stage.readable_set_ms" = Empty,
+        "rag.search.stage.embed_ms" = Empty,
+        "rag.search.stage.retrieve_ms" = Empty,
+        "rag.search.stage.post_filter_ms" = Empty,
+        "rag.search.stage.hydrate_ms" = Empty,
+        "rag.search.stage.rerank_ms" = Empty,
         "otel.status_code" = Empty,
         "error.type" = Empty,
     )

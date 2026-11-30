@@ -78,7 +78,12 @@ impl SearchService {
         // 交差を順に取る（木の部分木どうしは入れ子か交わらないので、交差は 1 つで表せる）。
         let mut scope = base.cloned();
         for narrow in &narrows {
-            let next = self.narrow_scope(ctx, scope.as_ref(), narrow).await?;
+            // 検索に入る前の失敗も検索 1 回の失敗として数える（検索本体の失敗は search_bounded が数える）。
+            let count_error = |e: &RagError| crate::search_observe::count_error(trail.source, e);
+            let next = self
+                .narrow_scope(ctx, scope.as_ref(), narrow)
+                .await
+                .inspect_err(count_error)?;
             if next.is_empty() {
                 self.audit_citations(
                     ctx,
@@ -88,17 +93,23 @@ impl SearchService {
                     Some(&next),
                     trail,
                 )
-                .await?;
+                .await
+                .inspect_err(count_error)?;
                 let debug = SearchDebug {
                     scope_empty: true,
                     ..SearchDebug::default()
                 };
                 let top_k = self.effective_top_k(top_k);
                 self.record_search(ctx, &trail, mode, true, top_k, &debug, &[], true);
-                return Ok(SearchOutput {
+                let output = SearchOutput {
                     results: Vec::new(),
                     debug,
-                });
+                };
+                // 検索しないで返す経路も、検索 1 回として観測へ出す（理由は no_readable）。
+                let span = crate::telemetry::search_span(top_k, mode, true);
+                crate::telemetry::record_search(&span, &output.debug, 0);
+                super::observe_outcome(&span, ctx, &trail, &output, top_k);
+                return Ok(output);
             }
             scope = Some(next);
         }
