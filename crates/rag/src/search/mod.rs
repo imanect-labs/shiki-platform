@@ -19,6 +19,7 @@ use storage::audit::AuditAction;
 use authz::{AuthContext, AuthzClient};
 use sqlx::PgPool;
 use storage::audit::{AuditEntry, AuditRecorder, Decision};
+use tracing::{field::Empty, Instrument};
 use uuid::Uuid;
 
 use crate::authz_filter::{post_filter_by_file, readable_set, PostFilterOutcome};
@@ -29,6 +30,7 @@ use crate::fulltext::FulltextIndex;
 use crate::fusion::{rrf_fuse, RRF_K};
 use crate::rerank::Reranker;
 use crate::search_types::{SearchDebug, SearchMode, SearchResult, SearchScope, StageTimings};
+use crate::telemetry;
 use crate::vector_store::{PreFilter, ScoredChunk, VectorSearch, VectorStore};
 
 mod blocks;
@@ -36,11 +38,13 @@ mod diagnose;
 mod hydrate;
 mod narrow;
 mod read;
+mod reread;
 
 pub use blocks::MAX_BLOCKS_PER_PAGE;
 pub use read::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
+pub use reread::Reread;
 
 /// 知識スコープ → 構造タグ（`folder:<t>|<id>` は配下全体をカバー）。
 /// 空スコープは「絞らない」として扱う（skill 側の保存時検証が空を拒否する前提の防御）。
@@ -103,6 +107,19 @@ pub struct SearchService {
 pub struct SearchOutput {
     pub results: Vec<SearchResult>,
     pub debug: SearchDebug,
+}
+
+impl SearchOutput {
+    /// ゼロ件・少数件の分類（観測用・[`crate::search_outcome::classify`]）。`top_k` は要求件数。
+    #[must_use]
+    pub fn outcome(&self, top_k: usize) -> crate::search_outcome::SearchOutcome {
+        crate::search_outcome::classify(
+            &self.debug,
+            self.results.len(),
+            top_k,
+            self.results.first().map(|r| r.relevance),
+        )
+    }
 }
 
 impl SearchService {
@@ -180,6 +197,13 @@ impl SearchService {
         self
     }
 
+    /// 回答の確定で、その回答のための検索の記録に印（検索し直し・引用されなかった）を付ける。
+    ///
+    /// 検索の記録と同じ書き込み係へ積むので、回答を待たせず、先に積んだ記録の後に処理される。
+    pub fn mark_answer(&self, ctx: &AuthContext, marks: crate::AnswerMarks) -> bool {
+        self.search_log.spawn_mark(ctx, marks)
+    }
+
     /// 要求された件数を設定の範囲に丸める。
     pub(super) fn effective_top_k(&self, top_k: Option<u32>) -> usize {
         (top_k.unwrap_or(self.config.default_top_k as u32) as usize).clamp(1, self.config.max_top_k)
@@ -240,7 +264,8 @@ impl SearchService {
         scope: Option<&SearchScope>,
         trail: impl Into<crate::AuditTrail<'_>>,
     ) -> Result<SearchOutput, RagError> {
-        self.search_bounded(ctx, query, top_k, mode, scope, &[], trail.into(), None)
+        let trail = trail.into().started_now();
+        self.search_bounded(ctx, query, top_k, mode, scope, &[], trail, None)
             .await
     }
 
@@ -252,6 +277,9 @@ impl SearchService {
     /// `probe` は取りこぼし診断（[`Self::diagnose`]）の観測点で、期待した文書の各段階での位置を
     /// 記録するだけ（判定には一切関与しない）。`None`（通常の検索）なら従来と全く同じ動きをする。
     /// `Some` のときは引用ではないので `rag.search` の引用監査を残さない（診断側が `rag.diagnose` を残す）。
+    ///
+    /// 検索全体を `rag.search` span で包み、pre-filter／post-filter 前後の件数とヒット件数を
+    /// 刻む（[`crate::telemetry`]・本文は載せない）。
     #[allow(clippy::too_many_arguments)] // search の引数＋上限・観測点（呼び出しは本モジュール内）。
     pub(super) async fn search_bounded(
         &self,
@@ -262,9 +290,34 @@ impl SearchService {
         scope: Option<&SearchScope>,
         bounds: &[&SearchScope],
         trail: crate::AuditTrail<'_>,
-        mut probe: Option<&mut diagnose::DiagnoseProbe>,
+        probe: Option<&mut diagnose::DiagnoseProbe>,
     ) -> Result<SearchOutput, RagError> {
         let top_k = self.effective_top_k(top_k);
+        let span = crate::telemetry::search_span(top_k, mode, scope.is_some());
+        let res = self
+            .search_traced(ctx, query, top_k, mode, scope, bounds, trail, probe)
+            .instrument(span.clone())
+            .await;
+        match &res {
+            Ok(out) => crate::telemetry::record_search(&span, &out.debug, out.results.len()),
+            Err(e) => crate::telemetry::record_error(&span, e),
+        }
+        res
+    }
+
+    /// [`Self::search_bounded`] の本体（`top_k` は丸め済み）。
+    #[allow(clippy::too_many_arguments)]
+    async fn search_traced(
+        &self,
+        ctx: &AuthContext,
+        query: &str,
+        top_k: usize,
+        mode: SearchMode,
+        scope: Option<&SearchScope>,
+        bounds: &[&SearchScope],
+        trail: crate::AuditTrail<'_>,
+        mut probe: Option<&mut diagnose::DiagnoseProbe>,
+    ) -> Result<SearchOutput, RagError> {
         let mut debug = SearchDebug::default();
         let mut timings = StageTimings::default();
 
@@ -272,8 +325,9 @@ impl SearchService {
 
         // 1. 可読集合（pre-filter）。クエリごとに算出＝grant 即時反映（PIT-3）。
         let t = Instant::now();
+        let max_tags = self.config.readable_tags_max;
         let readable =
-            readable_set(ctx, self.authz.as_ref(), self.config.readable_tags_max).await?;
+            telemetry::pre_filter(readable_set(ctx, self.authz.as_ref(), max_tags)).await?;
         timings.readable_set_ms = t.elapsed().as_millis() as u64;
         debug.readable_tags = readable.tags.len() as u32;
         observe(&mut probe, |p| p.on_readable(&readable));
@@ -287,15 +341,9 @@ impl SearchService {
 
         // 2. クエリ埋め込み（keyword 単独モードでは不要）。
         let t = Instant::now();
-        let query_vector = if mode == SearchMode::Keyword {
-            None
-        } else {
-            let resp = self
-                .embedder
-                .embed(ctx, EmbedInput::Query, &[query.to_string()])
-                .await?;
-            resp.vectors.into_iter().next()
-        };
+        let query_vector = self.embed_query(ctx, query, mode).await?;
+        // 埋め込みが得られないと dense は黙って飛ばされる（keyword だけの縮退）。分類用に残す。
+        debug.embedding_degraded = mode != SearchMode::Keyword && query_vector.is_none();
         timings.embed_ms = t.elapsed().as_millis() as u64;
         observe(&mut probe, |p| p.on_query_vector(query_vector.as_deref()));
 
@@ -351,7 +399,12 @@ impl SearchService {
                 denied_chunks,
                 denied_files,
                 file_decisions: decisions,
-            } = post_filter_by_file(ctx, self.authz.as_ref(), fused).await?;
+            } = crate::telemetry::post_filter(
+                debug.backfill_rounds,
+                fused.len(),
+                post_filter_by_file(ctx, self.authz.as_ref(), fused),
+            )
+            .await?;
             post_filter_ms += t_pf.elapsed().as_millis() as u64;
             debug.authz_denied_chunks += denied_chunks as u32;
             debug.authz_denied_files += denied_files as u32;
@@ -373,10 +426,12 @@ impl SearchService {
                 .collect();
             // 上限スコープの再検証も採択条件に含める（落ちた分は `seen` に入っているので、
             // 次ラウンドのバックフィルが上限内の候補で埋め直す・Codex）。
+            let before_bounds = round_live.len();
             for bound in bounds {
                 let inside = self.files_within(ctx, bound, &round_live).await?;
                 round_live.retain(|c| inside.contains(&c.node_id));
             }
+            debug.scope_dropped += (before_bounds - round_live.len()) as u32;
             allowed.extend(round_live);
 
             if allowed.len() >= pool_target
@@ -455,6 +510,22 @@ impl SearchService {
         kept
     }
 
+    /// クエリ埋め込み（keyword 単独モードでは不要なので `None`）。計装は [`crate::telemetry::embed`]。
+    async fn embed_query(
+        &self,
+        ctx: &AuthContext,
+        query: &str,
+        mode: SearchMode,
+    ) -> Result<Option<Vec<f32>>, RagError> {
+        if mode == SearchMode::Keyword {
+            return Ok(None);
+        }
+        let texts = [query.to_string()];
+        let resp =
+            crate::telemetry::embed(self.embedder.as_ref(), ctx, EmbedInput::Query, &texts).await?;
+        Ok(resp.vectors.into_iter().next())
+    }
+
     /// dense / keyword を並列取得する。
     #[allow(clippy::too_many_arguments)]
     async fn retrieve(
@@ -472,7 +543,15 @@ impl SearchService {
             match (mode, query_vector) {
                 (SearchMode::Keyword, _) | (_, None) => Ok(Vec::new()),
                 (_, Some(vector)) => {
-                    self.vector
+                    let span = tracing::info_span!(
+                        "rag.vector.search",
+                        "rag.search.limit" = fetch_k,
+                        "rag.search.hits" = Empty,
+                        "otel.status_code" = Empty,
+                        "error.type" = Empty,
+                    );
+                    let res = self
+                        .vector
                         .search(
                             ctx,
                             &VectorSearch {
@@ -483,7 +562,10 @@ impl SearchService {
                                 exclude,
                             },
                         )
-                        .await
+                        .instrument(span.clone())
+                        .await;
+                    record_hits(&span, &res);
+                    res
                 }
             }
         };
@@ -498,11 +580,22 @@ impl SearchService {
             let prefilter = prefilter.clone();
             let scope_tags = scope_tags.to_vec();
             let exclude = exclude.to_vec();
-            tokio::task::spawn_blocking(move || {
+            let span = tracing::info_span!(
+                "rag.keyword.search",
+                "rag.search.limit" = fetch_k,
+                "rag.search.hits" = Empty,
+                "otel.status_code" = Empty,
+                "error.type" = Empty,
+            );
+            let res = tokio::task::spawn_blocking(move || {
                 fulltext.search(&ctx, &query, fetch_k, &prefilter, &scope_tags, &exclude)
             })
+            .instrument(span.clone())
             .await
-            .map_err(|e| RagError::Fulltext(format!("spawn_blocking: {e}")))?
+            .map_err(|e| RagError::Fulltext(format!("spawn_blocking: {e}")))
+            .and_then(|r| r);
+            record_hits(&span, &res);
+            res
         };
         futures::try_join!(dense_fut, keyword_fut)
     }
@@ -564,5 +657,15 @@ impl SearchService {
             )
             .await?;
         Ok(())
+    }
+}
+
+/// 取得系の span にヒット件数か失敗を刻む。
+fn record_hits(span: &tracing::Span, res: &Result<Vec<ScoredChunk>, RagError>) {
+    match res {
+        Ok(hits) => {
+            span.record("rag.search.hits", hits.len());
+        }
+        Err(e) => crate::telemetry::record_error(span, e),
     }
 }

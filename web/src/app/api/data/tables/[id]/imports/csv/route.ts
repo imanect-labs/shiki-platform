@@ -7,6 +7,7 @@
 
 import { isGatewayFailure, upstreamUnavailable } from "@/lib/bff-upstream";
 import { MAX_IMPORT_BYTES } from "@/lib/data-api";
+import { dropTraceHeaders } from "@/lib/trace-headers";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -27,6 +28,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (Number.isFinite(length) && length > MAX_IMPORT_BYTES) return tooLarge();
   const headers = new Headers(req.headers);
   for (const h of HOP) headers.delete(h);
+  dropTraceHeaders(headers);
   const search = new URL(req.url).search;
   try {
     const upstream = await fetch(`${BACKEND}/data/tables/${encodeURIComponent(id)}/imports/csv${search}`, {
