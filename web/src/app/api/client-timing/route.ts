@@ -6,7 +6,7 @@
 ///
 /// 受けるのは次をすべて満たす要求だけ。それ以外は 400（理由は返さない）。
 /// - セッション Cookie がある（有効性までは見ない。middleware と同じ一段目の関門）
-/// - 同一オリジン（`Sec-Fetch-Site` が来ていれば `same-origin`、`Origin` が来ていれば自分と同じ）
+/// - 同一オリジン（`Sec-Fetch-Site` か `Origin` の少なくとも一方があり、`Sec-Fetch-Site` は `same-origin`、`Origin` は自分と同じ）
 /// - 本文が 2KB 以下の JSON で、キー・語彙・数値・番号の形式が決まったとおり（`parseClientTiming`）
 ///
 /// 生 URL・検索語・ファイル名は受けない・書かない（キーが固定で、値は固定語彙・整数・UUID だけ）。
@@ -31,10 +31,13 @@ function hasSessionCookie(req: Request): boolean {
   });
 }
 
+/// 同一オリジンの要求か。ブラウザ（sendBeacon）は `Sec-Fetch-Site` と `Origin` を付けるので、どちらも無い要求
+/// （ブラウザ以外・古いクライアント）は受けない。どちらかがあれば、あるものはすべて同一オリジンを示していること。
 function isSameOrigin(req: Request): boolean {
   const site = req.headers.get("sec-fetch-site");
-  if (site !== null && site !== "same-origin") return false;
   const origin = req.headers.get("origin");
+  if (site === null && origin === null) return false;
+  if (site !== null && site !== "same-origin") return false;
   if (origin === null) return true;
   // 公開入口のリバースプロキシ越しでも比べられるよう、Host（転送されていれば X-Forwarded-Host）と比べる。
   const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");

@@ -153,7 +153,12 @@ test.describe("問い合わせ番号（合成の上流）", () => {
     const post = (body: string, headers: Record<string, string> = {}) =>
       fetch(`${web.origin}/api/client-timing`, {
         method: "POST",
-        headers: { "content-type": "application/json", cookie: "shiki_session=synthetic", ...headers },
+        headers: {
+          "content-type": "application/json",
+          cookie: "shiki_session=synthetic",
+          "sec-fetch-site": "same-origin",
+          ...headers,
+        },
         body,
       });
     const seenBefore = backend.seen.length;
@@ -165,6 +170,20 @@ test.describe("問い合わせ番号（合成の上流）", () => {
     expect(noCookie.status).toBe(400);
     expect((await post(JSON.stringify(ok), { origin: "https://evil.example" })).status).toBe(400);
     expect((await post(JSON.stringify(ok), { "sec-fetch-site": "cross-site" })).status).toBe(400);
+    // オリジンの情報（Sec-Fetch-Site・Origin）が無い要求（ブラウザ以外）は受けない。
+    const noOriginInfo = await fetch(`${web.origin}/api/client-timing`, {
+      method: "POST",
+      headers: { cookie: "shiki_session=synthetic" },
+      body: JSON.stringify(ok),
+    });
+    expect(noOriginInfo.status).toBe(400);
+    // Origin だけ（Sec-Fetch-Site なし）でも自分と同じなら受ける。
+    const originOnly = await fetch(`${web.origin}/api/client-timing`, {
+      method: "POST",
+      headers: { cookie: "shiki_session=synthetic", origin: web.origin },
+      body: JSON.stringify(ok),
+    });
+    expect(originOnly.status).toBe(204);
     expect((await post(JSON.stringify({ ...ok, q: SECRET_QUERY }))).status).toBe(400);
     expect((await post(JSON.stringify({ ...ok, kind: SECRET_QUERY }))).status).toBe(400);
     expect((await post(JSON.stringify({ ...ok, inquiry_id: "x" }))).status).toBe(400);
