@@ -95,6 +95,25 @@ pub fn close_dangling(head: &str) -> String {
     out
 }
 
+/// 文書の途中から切り出した本文の前に、`before`（切り出し位置より前）で開いたまま閉じていない
+/// 封筒の開始タグを補う（中ほどを削った結果の末尾・保存済みの記録の行範囲の読み戻し用）。
+///
+/// 切り出した位置が封筒の内側だと、本文が封筒の外に出て、文書の書き手が書いた文章が
+/// こちらの文章と区別できなくなる。本文中のタグは中和済みなので、数えるのは本物だけ。
+#[must_use]
+pub fn reopen_for(before: &str) -> String {
+    let mut out = String::new();
+    for (open, close) in [(OPEN, CLOSE), ("<web_page>", "</web_page>")] {
+        let opened = before.matches(open).count();
+        let closed = before.matches(close).count();
+        for _ in closed..opened {
+            out.push_str(open);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// 文書由来の 1 行メタを無害化する（改行の潰し込み → 長さ上限 → 封筒タグの中和 → 引用印の無害化）。
 fn meta(raw: &str, max_chars: usize) -> String {
     let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -133,6 +152,18 @@ pub fn wrap(label: &str, body: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+
+    #[test]
+    fn reopen_for_restores_the_envelope_of_a_tail_slice() {
+        let full = wrap("出典: 規程.pdf", "一行目\n二行目\n三行目");
+        let cut = full.find("三行目").unwrap();
+        let tail = format!("{}{}", reopen_for(&full[..cut]), &full[cut..]);
+        assert!(tail.starts_with(OPEN) && tail.trim_end().ends_with(CLOSE));
+        // 封筒の外から切り出したなら何も補わない。
+        assert_eq!(reopen_for(&full), "");
+        assert_eq!(reopen_for("前置き"), "");
+    }
+
     use super::*;
 
     #[test]
