@@ -30,6 +30,10 @@ pub enum DiagnoseStage {
     /// 索引に検索できるチャンクが無い（未取り込み・失敗）。dense 単独では埋め込みモデル版の
     /// 不一致も含む（keyword は埋め込みを使わないので hybrid / keyword では落ちない）。
     Index,
+    /// 索引のチャンクが文書の最新の内容版より古い版のまま（新しい内容の取り込みが失敗・未完了）。
+    /// rename / move だけの版の進みは内容が変わらないので該当しない。
+    /// 検索には旧版の内容で当たるので、現行版の内容で期待した文書は出ないことがある。
+    StaleVersion,
     /// pre-filter の可読タグに文書のタグが入らない（読める範囲の外）。
     Readable,
     /// dense 単独モードで、dense の候補に入らなかった。
@@ -43,11 +47,13 @@ pub enum DiagnoseStage {
     PostFilter,
     /// RRF 融合後の順位が rerank プールの上限より下だった。
     Fusion,
-    /// rerank スコアが下限（`min_rerank_score`）未満だった。
+    /// rerank スコアが下限（`min_rerank_score`）未満だった（スコア下限で落ちた）。
     Rerank,
-    /// 最終順位が top_k より下だった。
+    /// 融合後の順位は top_k 以内だったのに、rerank で top_k より下へ押し出された。
+    RerankDemoted,
+    /// 融合後の順位の時点で top_k より下で、最終順位も top_k より下だった（top_k で切られた）。
     TopK,
-    /// 落ちていない（検索結果に出る）。
+    /// 落ちていない（検索結果に出る）。索引の記録（モデル版・古い版）より優先する。
     Found,
 }
 
@@ -57,6 +63,7 @@ impl DiagnoseStage {
     pub fn as_str(self) -> &'static str {
         match self {
             DiagnoseStage::Index => "index",
+            DiagnoseStage::StaleVersion => "stale_version",
             DiagnoseStage::Readable => "readable",
             DiagnoseStage::Dense => "dense",
             DiagnoseStage::Keyword => "keyword",
@@ -64,6 +71,7 @@ impl DiagnoseStage {
             DiagnoseStage::PostFilter => "post_filter",
             DiagnoseStage::Fusion => "fusion",
             DiagnoseStage::Rerank => "rerank",
+            DiagnoseStage::RerankDemoted => "rerank_demoted",
             DiagnoseStage::TopK => "top_k",
             DiagnoseStage::Found => "found",
         }
@@ -87,6 +95,12 @@ pub struct IndexDiagnosis {
     /// 全チャンクの埋め込みモデル版が現行設定と一致するか（チャンクが無ければ false）。
     /// 不一致で索引落ちと判定するのは dense 単独モードだけ。
     pub model_matches: bool,
+    /// 検索対象チャンクの最も古い版（新旧が混在する途中の索引も古い版と判定できるように）。
+    /// チャンクが無ければ null。
+    pub indexed_version: Option<i64>,
+    /// 文書の最新の内容版（`node_version` の提案でない版のうち現行版以下の最大）。rename / move は
+    /// 内容を変えないので含まない。分からなければ null（古い版の判定はしない）。
+    pub content_version: Option<i64>,
 }
 
 /// 読める範囲（pre-filter）の判定。
@@ -160,6 +174,7 @@ mod tests {
     fn stage_str_matches_serde() {
         for stage in [
             DiagnoseStage::Index,
+            DiagnoseStage::StaleVersion,
             DiagnoseStage::Readable,
             DiagnoseStage::Dense,
             DiagnoseStage::Keyword,
@@ -167,6 +182,7 @@ mod tests {
             DiagnoseStage::PostFilter,
             DiagnoseStage::Fusion,
             DiagnoseStage::Rerank,
+            DiagnoseStage::RerankDemoted,
             DiagnoseStage::TopK,
             DiagnoseStage::Found,
         ] {
