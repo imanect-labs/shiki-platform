@@ -25,6 +25,8 @@ mod run_model;
 mod user_urls;
 pub use opts::parse_timezone;
 mod bug_report_tool;
+mod retrieval_signal;
+pub use retrieval_signal::{record_answer_signal, SUSPECTED_MISS_METRIC};
 mod search_marks;
 mod search_scope;
 mod sink;
@@ -535,6 +537,8 @@ impl ChatWorker {
         if finalized {
             self.mark_answer_searches(&ctx, &run, &content, !cancelled, searches_since);
         }
+        // 取りこぼし信号（#40）は done で確定した回答だけ（停止した回答は本文が途中）。書き込みは待たない。
+        self.leave_retrieval_signal(finalized && !cancelled, &ctx, &run, &worker_sink, &content);
         Ok(())
     }
 

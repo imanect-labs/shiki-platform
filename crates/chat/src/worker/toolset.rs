@@ -29,6 +29,7 @@ impl ChatWorker {
         attachments: &[AttachmentRef],
         run: &ClaimedRun,
         user_urls: Vec<url::Url>,
+        retrieval: &Arc<agent_core::RetrievalRecorder>,
     ) -> Result<Vec<Arc<dyn Tool>>, crate::ChatError> {
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
         if let Some(storage) = &self.storage {
@@ -44,7 +45,9 @@ impl ChatWorker {
             // この回答のための検索・読み出しとして監査に残す（1 回答の判定と引用を引ける・#829）。
             let doc_search = DocSearchTool::with_scope(search.clone(), bounds.skill.clone())
                 .within(folder.clone())
-                .for_answer(run.thread_id, run.message_id);
+                .for_answer(run.thread_id, run.message_id)
+                // 回答単位の検索の要約（数と ID だけ）を記録器へ足す（取りこぼし信号・#40）。
+                .record_into(Arc::clone(retrieval));
             // 当たった文書を引用の外まで読む（#425）。認可は StorageService の viewer 判定で、
             // 知識スコープは検索と同じものを課す（スコープ ∩ ReBAC）。
             if let Some(storage) = &self.storage {
@@ -147,8 +150,11 @@ impl ChatWorker {
         skills: &[crate::skill::AppliedSkill],
         attachments: &[AttachmentRef],
         user_urls: Vec<url::Url>,
+        retrieval: &Arc<agent_core::RetrievalRecorder>,
     ) -> Result<Vec<Arc<dyn Tool>>, crate::ChatError> {
-        let mut tools = self.core_tools(skills, attachments, run, user_urls).await?;
+        let mut tools = self
+            .core_tools(skills, attachments, run, user_urls, retrieval)
+            .await?;
         // skill ツール（カタログ引き・#344 Task 10.11）。
         self.push_skill_tool(&mut tools, ctx, run, skills).await;
         // AI ドキュメント共同編集（ノート/スライド・Task 11P.4/11.3）＋下書き系＋

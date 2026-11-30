@@ -290,7 +290,7 @@ impl ChatWorker {
         .await?;
 
         let mut tools = self
-            .agent_tools(ctx, run, &skills, &attachments, user_urls)
+            .agent_tools(ctx, run, &skills, &attachments, user_urls, sink.retrieval())
             .await?;
 
         let input_preview = history.last().map(message_preview).unwrap_or_default();
