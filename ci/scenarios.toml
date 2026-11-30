@@ -115,6 +115,7 @@ e2e = [
     "ai-live-edit-video.spec.ts",
     "composer-create.spec.ts",
     "csv-editor.spec.ts",
+    "drive-content-search-retry.spec.ts",
     "drive-crud.spec.ts",
     "drive-dnd-move.spec.ts",
     "drive-html-preview.spec.ts",
