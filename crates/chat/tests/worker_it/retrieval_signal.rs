@@ -532,7 +532,7 @@ async fn free_text_never_reaches_the_searches_column() {
         // 要素が配列（入れ子）でも通さない。
         serde_json::json!([[{"hits": 0, "top_relevance": null, "reason": SECRET}]]),
         serde_json::json!([{"hits": 0, "top_relevance": null, "reason": {"q": SECRET}}]),
-        // 旧語彙（rag_search_log の理由・0131 で差し替え）は入らない。
+        // 旧語彙（rag_search_log の理由・0132 で差し替え）は入らない。
         serde_json::json!([{"hits": 0, "top_relevance": null, "reason": "narrow_empty"}]),
     ] {
         let err = sqlx::query(

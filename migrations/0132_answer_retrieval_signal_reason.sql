@@ -28,7 +28,7 @@ BEGIN
        AND pg_get_constraintdef(oid) LIKE '%narrow_empty%'
        AND pg_get_constraintdef(oid) LIKE '%hydrate_dropped_all%';
     IF coalesce(cardinality(names), 0) <> 1 THEN
-        RAISE EXCEPTION '0131: reason の旧語彙の CHECK がちょうど 1 本ではない: %', names;
+        RAISE EXCEPTION '0132: reason の旧語彙の CHECK がちょうど 1 本ではない: %', names;
     END IF;
     EXECUTE format('ALTER TABLE answer_retrieval_signal DROP CONSTRAINT %I', names[1]);
 END $$;
