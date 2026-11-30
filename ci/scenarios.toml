@@ -277,6 +277,15 @@ e2e = ["bug-report-manual.spec.ts", "bug-report-approval.spec.ts"]
 # Web サーバのトレース（OTel の計装・公開入口でのトレース文脈の破棄・URL 情報の整形）。ページは持たない。
 [scenario.observability]
 pages = []
-paths = ["web/src/instrumentation.ts", "web/src/instrumentation-*.ts", "web/src/lib/trace-headers.ts"]
+paths = [
+    "web/src/instrumentation.ts",
+    "web/src/instrumentation-*.ts",
+    "web/src/lib/trace-headers.ts",
+    "web/src/lib/inquiry.ts",
+    "web/src/lib/client-timing.ts",
+    "web/src/app/api/[...path]/route.ts",
+    "web/src/app/api/client-timing/route.ts",
+]
 crates = []
-e2e = ["otel-export.spec.ts"]
+# inquiry-id: 問い合わせ番号（合成の上流）とドライブ検索のブラウザ計測。
+e2e = ["otel-export.spec.ts", "inquiry-id.spec.ts"]

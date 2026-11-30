@@ -68,24 +68,89 @@
    trace_id も同じ値になる。
 5. 確かめ終わったら、本番の設定は上の 3 条件を満たすまで `false` に戻す。
 
-## 調査手順
+## 問い合わせ番号から調べる
 
-1. **問い合わせ番号から該当操作を探す。** 問い合わせ番号（利用者に返す ID）と trace_id の突合は別 PR で入る予定（下の「まだできないこと」）。それまでは、利用者の報告した時刻・操作から `http.route` と時間帯で絞る（TraceQL 例: `{ span.http.route = "/files/{id}" && duration > 2s }`）。
-2. **trace_id で監査ログを引く。** 監査ログの `trace_id` は span と同じ値なので、どの利用者・どのファイルへの操作だったかは監査ログで確かめる（監査ログの閲覧権限の範囲で）。
-3. **ドライブは「ファイル名検索」と「本文検索」を分けて見る。** 名前検索は `GET /nodes`（`q` 指定時。一覧表示と同じルートで、トレース上は区別できない）、本文検索は `POST /search`。別のルートとして出るので、遅いのがどちらの工程かを先に分ける。
-4. **まとめて処理する箇所は個別ファイルに帰属させない。** 取り込みジョブ・一括処理などは複数ファイルを 1 回で扱うため、その所要時間を特定のファイルのせいにしない。バッチ単位（ジョブ単位）の遅さとして扱う。
+**問い合わせ番号**は、Web 中継（BFF・`web/src/app/api/[...path]/route.ts`）が `/api/*` の 1 リクエストごとに発行する
+UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流に届かなかった 503 にも付く）。利用者には開発者ツールの
+ネットワーク欄から、該当リクエストの応答ヘッダを写してもらう（画面への表示はまだ無い）。
 
-## 今回（#1380）できる範囲
+- ブラウザが送ってきた `x-shiki-inquiry-id` は捨てて付け直す。上流（api）へは同じ名前の内部ヘッダで、発行した値だけを渡す。
+- api は形式（小文字の UUID v4）を確かめたうえで、リクエスト span の `shiki.inquiry_id` と完了ログ `request` の
+  `inquiry_id` に載せる。**監査ログには載せない**（監査ログの突合の鍵は api 発行の trace_id のまま）。
+
+### 記録の在りか
+
+| 記録 | 出どころ | いつ出るか | 中身 |
+| --- | --- | --- | --- |
+| `event: "bff.relay"` | web の標準出力（JSON 1 行） | 名前検索（`GET /nodes` の `q` 指定時）・本文検索（`POST /search`）は毎回。それ以外のルートは中継エラーのときだけ | `inquiry_id`・`operation`（`drive_name_search` / `content_search` / `other`）・`status`・`outcome`・`upstream_ms`・`trace_id`（web の OTel が有効なとき） |
+| `event: "web.client_timing"` | web の標準出力（JSON 1 行） | ブラウザが名前検索・本文検索の応答を受け取り終えたとき（`navigator.sendBeacon` で `/api/client-timing` へ） | `inquiry_id`・`kind`（`drive_name_search` / `content_search`）・`status`・`outcome`（`received` / `body_failed`）・`headers_ms`・`received_ms` |
+| 完了ログ `request` | api の標準出力 | api に届いたリクエストごと | `inquiry_id`・`trace_id`・`http.route`・status・所要時間 |
+| span | Tempo | api（と web の OTel が有効なら web）| `shiki.inquiry_id`（api の span）・`trace_id` |
+| `rag_search_log` | DB | 本文検索ごと | `trace_id` |
+
+どの記録にも生 URL・クエリ・検索語・ファイル名は入らない（固定語彙・整数・ID だけ）。
+
+`outcome`（`bff.relay`）の意味:
+
+| 値 | 意味 | status |
+| --- | --- | --- |
+| `upstream` | 上流（api）が応答した | 上流の status |
+| `upstream_unavailable` | 上流に繋がらなかった（停止・再起動中など） | 503 に置き換え |
+| `gateway_failure` | 上流の手前の経路（ロードバランサ等）が本文なしの 502/504 を返した | 503 に置き換え |
+| `client_aborted` | 上流の応答ヘッダが来る前にブラウザが離れた | 499 |
+
+### 手順
+
+1. **番号で Web の記録を引く。** Loki なら web のログに `|= "<番号>"` か `| json | inquiry_id="<番号>"`。
+   `bff.relay` が 1 行、ブラウザが受け取り終えていれば `web.client_timing` が 1 行出る。
+2. **上流に届いたかを `outcome` で分ける。** `upstream` 以外なら api には届いていない（api 側には同じ番号の記録が無い）。
+   `upstream_unavailable` は api の停止・再起動・接続先の設定を、`gateway_failure` は web と api の間の経路を疑う。
+3. **届いていれば api の完了ログを同じ番号で引く。** `| json | fields_inquiry_id="<番号>"`（完了ログ `request`）。
+   そこにある `trace_id` で、Tempo（TraceQL `{ trace:id = "<trace_id>" }`、または `{ span.shiki.inquiry_id = "<番号>" }`）と、
+   本文検索なら `rag_search_log`（`trace_id` 列）を引く。
+4. **trace_id で監査ログを引く。** どの利用者・どのファイルへの操作だったかは監査ログで確かめる（閲覧権限の範囲で）。
+   監査ログの突合には api 発行の trace_id を使い、ブラウザ由来の値（問い合わせ番号を含む）は使わない。
+
+### どの工程が遅いかの切り分け（名前検索・本文検索）
+
+名前検索と本文検索は別々のリクエスト（別の番号）なので、先にどちらが遅いかを分ける（`operation` / `kind`）。
+そのうえで、同じ番号の値を外側から順に引き算する。
+
+| 工程 | 求め方 | 遅いときに見るもの |
+| --- | --- | --- |
+| ブラウザ受信（本文の転送・ブラウザの混み） | `received_ms - headers_ms` | 応答の大きさ・利用者の回線・端末の負荷 |
+| ブラウザ ↔ Web（送信と応答ヘッダの往復） | `headers_ms - upstream_ms` | 公開入口・利用者の回線（`headers_ms` は送信から応答ヘッダ受信まで） |
+| Web 中継 → api（api の処理全体） | `upstream_ms`（web）と api の完了ログの所要時間の差 | web と api の間の経路・接続の確立 |
+| api の中（検索内部） | api の span（子 span が付いていればその内訳） | 本文検索は RAG の子 span と `rag_search_log`、名前検索は `GET /nodes` の DB・認可 |
+
+- `headers_ms` と `upstream_ms` は別の時計（ブラウザ・web サーバ）で測った所要時間なので、差は目安として読む。
+- 名前検索は `GET /nodes`（`q` 指定時）で、トレース上は一覧表示と同じルートになる。区別は `bff.relay` の `operation` で付ける。
+- `web.client_timing` が無いときは、ブラウザが応答を受け取る前に離れた（画面を閉じた・入力を続けて前の検索を捨てた）か、
+  送信が失敗した。検索の結果は変わらない（計測の失敗は検索を止めない）。
+
+### 一括処理は特定ファイルに帰属させない
+
+取り込みジョブ・一括処理などは複数ファイルを 1 回で扱うため、その所要時間を特定のファイルのせいにしない。
+バッチ単位（ジョブ単位）の遅さとして扱う。本文検索の所要時間も、ヒットした個々のファイルではなく検索 1 回の遅さとして扱う。
+
+## 番号が無いときの調べ方
+
+利用者の報告した時刻・操作から `http.route` と時間帯で絞る（TraceQL 例: `{ span.http.route = "/files/{id}" && duration > 2s }`）。
+`/auth/*` と共同編集の WebSocket は rewrites の素通しで BFF の中継を通らないので、番号は付かない。
+
+## できる範囲
 
 - api の入口の span（`http_request`）で、ルート別の所要時間・status・5xx が見える。
 - trace_id は常に api が発行し、監査ログ・Langfuse と突合できる。
 - サンプリングは api 側だけで決める（`OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`、既定は全量）。
+- BFF が発行する問い合わせ番号から、Web の記録・ブラウザの受信時間（名前検索・本文検索）・api の完了ログと span を辿れる。
 
 ## まだできないこと（別 PR）
 
-- ブラウザで応答を受け取るまでの計測と、問い合わせ番号の返却・trace_id との突合。
 - api の `telemetry.trust_incoming_trace_context` の既定は `false` のまま。web 側の破棄は入ったので、上の
   「信頼境界」の 3 条件を環境ごとに確かめてから有効にする。
+- 問い合わせ番号を画面に出してコピーさせる UI。いまは開発者ツールで応答ヘッダから取る。
+- ブラウザ計測は名前検索・本文検索の 2 種だけ。ほかの画面の受信時間は測らない。
 - 内部サービス（OpenFGA・Qdrant・ingestion-worker）への伝搬、認可・ストレージ・RAG・LLM・DB の子 span、
   ジョブ実行の継続。いまは api の span の中で何に時間を使ったかまでは見えない。
 
