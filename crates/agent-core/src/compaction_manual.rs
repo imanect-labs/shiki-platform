@@ -74,6 +74,10 @@ pub async fn summarize_conversation(
         .map(|m| estimate_prompt_tokens(std::slice::from_ref(m)))
         .sum::<usize>()
         + 1_000;
+    // 原文の写し（利用者の発言・`rebuild`）は削る前の会話から作る（削った入力から作ると、古い依頼や
+    // 制約が次のターンに引き継がれない）。削るのは要約係に渡す記録だけ。
+    let original = synthetic.clone();
+    let original_split = split;
     let mut middle = synthetic.split_off(split.head_end);
     fit_text_to_budget(&mut middle, prompt_budget.saturating_sub(fixed).max(1_000));
     synthetic.extend(middle);
@@ -105,7 +109,7 @@ pub async fn summarize_conversation(
     let text = if text.trim().len() < 40 {
         String::new()
     } else {
-        compose(&synthetic, split, &text, effective_window / 10)
+        compose(&original, original_split, &text, effective_window / 10)
     };
     Ok(Some(ConversationSummary { text, usage, model }))
 }

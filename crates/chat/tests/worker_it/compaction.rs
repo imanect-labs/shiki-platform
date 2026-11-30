@@ -265,6 +265,26 @@ async fn compaction_is_refused_while_generating_or_without_answers() {
             .unwrap();
     assert_eq!(rows, 0);
 
+    // 同じ会話で同時に 2 つ圧縮しない（印が付いている間は断り、外せば始められる）。
+    store
+        .begin_compaction(&c, empty.id)
+        .await
+        .expect("印を付けられる");
+    let err = store
+        .begin_compaction(&c, empty.id)
+        .await
+        .expect_err("2 つ目は断る");
+    match err {
+        chat::ChatError::Invalid(msg) => assert!(msg.contains("いま圧縮しています"), "{msg}"),
+        other => panic!("{other:?}"),
+    }
+    store.end_compaction(&c, empty.id).await.unwrap();
+    store
+        .begin_compaction(&c, empty.id)
+        .await
+        .expect("外した後は始められる");
+    store.end_compaction(&c, empty.id).await.unwrap();
+
     // 編集権限が無ければ拒否（LLM を呼ぶ前に止まる・会計に積まれない）。
     let denied = ChatStore::connect(pool.clone(), Arc::new(DenyAll), None)
         .await

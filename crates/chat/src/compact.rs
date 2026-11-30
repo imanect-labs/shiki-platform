@@ -35,6 +35,25 @@ pub async fn compact_thread(
     trace_id: Option<&str>,
 ) -> Result<CompactOutcome, ChatError> {
     let input = store.compaction_input(ctx, thread_id, trace_id).await?;
+    store.begin_compaction(ctx, thread_id).await?;
+    let out = run(store, gateway, ctx, thread_id, model, trace_id, input).await;
+    // 成否によらず印を外す（外せなくても 10 分で失効する）。
+    if let Err(e) = store.end_compaction(ctx, thread_id).await {
+        tracing::warn!(error = %e, "圧縮の印を外せなかった（10 分で失効する）");
+    }
+    out
+}
+
+/// 印を付けた後の本体（要約・会計・保存）。
+async fn run(
+    store: &ChatStore,
+    gateway: &LlmGateway,
+    ctx: &AuthContext,
+    thread_id: Uuid,
+    model: Option<String>,
+    trace_id: Option<&str>,
+    input: crate::store::CompactionInput,
+) -> Result<CompactOutcome, ChatError> {
     let messages = to_llm(&input.messages);
     let mut before: Vec<LlmMessage> = Vec::with_capacity(messages.len() + 1);
     if let Some(p) = &input.previous {
@@ -80,10 +99,20 @@ pub async fn compact_thread(
             "要約を作れませんでした。しばらくしてからもう一度お試しください".into(),
         ));
     }
+    // 要約があると次のターンの system に「要約の扱い」が足される。前回の要約が無ければ、その分も
+    // 圧縮後に増える量として数える（増える分を見落として「縮んだ」と判定しない）。
+    let note = if input.previous.is_some() {
+        0
+    } else {
+        agent_core::context::estimate_prompt_tokens(&[LlmMessage::text(
+            LlmRole::User,
+            agent_core::compaction::SUMMARY_SYSTEM_NOTE,
+        )])
+    };
     let after_tokens = agent_core::context::estimate_prompt_tokens(&[LlmMessage::text(
         LlmRole::User,
         summary.text.clone(),
-    )]);
+    )]) + note;
     // 要約が元の会話より長ければ保存しない（次のターンの文脈がかえって増える）。
     if after_tokens >= before_tokens {
         return Err(ChatError::Invalid(

@@ -27,6 +27,9 @@ create table thread_compaction (
 create index thread_compaction_thread_idx
     on thread_compaction (tenant_id, thread_id, created_at desc);
 
+-- 圧縮の最中の印（同じ会話で同時に 2 つ要約しない・二重課金を防ぐ）。10 分で失効させる。
+ALTER TABLE thread ADD COLUMN compaction_started_at timestamptz;
+
 -- 0114 と同じ RLS（移行モード: 文脈が未設定なら通し、設定されていればその tenant の行だけ）。
 SET LOCAL lock_timeout = '5s';
 ALTER TABLE thread_compaction ENABLE ROW LEVEL SECURITY;

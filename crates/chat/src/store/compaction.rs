@@ -117,8 +117,22 @@ impl ChatStore {
             )
             .await
             .map_err(|e| ChatError::Internal(format!("audit: {e}")))?;
-        // 生成中でないことを保存と同じ文で確かめる（要約を待つ間に回答の生成が始まったら保存しない・
-        // 走っている run と次の run で前提が食い違わないように）。
+        // 生成中でないことを、生成の開始と排他して確かめる（要約を待つ間に回答の生成が始まったら
+        // 保存しない・走っている run と次の run で前提が食い違わないように）。発話の投稿は同じ
+        // トランザクションでスレッドの行を更新してから run を積む（`post::touch_live_thread`）ので、
+        // ここで同じ行をロックすれば投稿と直列になり、続く INSERT は投稿が積んだ run を必ず見る。
+        let mut tx = self.db.begin().await.map_err(map_db)?;
+        let live: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM thread WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL FOR UPDATE",
+        )
+        .bind(thread_id)
+        .bind(ctx.tenant_id())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        if live.is_none() {
+            return Err(ChatError::NotFound);
+        }
         let inserted = sqlx::query(
             "INSERT INTO thread_compaction \
                (tenant_id, org, thread_id, through_message_id, summary, model, created_by) \
@@ -135,10 +149,11 @@ impl ChatStore {
         .bind(new.summary)
         .bind(new.model)
         .bind(&ctx.principal().id)
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await
         .map_err(map_db)?
         .rows_affected();
+        tx.commit().await.map_err(map_db)?;
         if inserted == 0 {
             return Err(if self.thread_busy(ctx, thread_id).await? {
                 ChatError::Invalid(
@@ -150,6 +165,52 @@ impl ChatStore {
                 ChatError::NotFound
             });
         }
+        Ok(())
+    }
+
+    /// 圧縮を始める印を付ける（同じ会話で同時に 2 つ要約しない・要約の二重課金を防ぐ）。
+    ///
+    /// 印が付いていれば `Invalid`。終わったら成否によらず [`Self::end_compaction`] で外す。
+    /// 外し損ねた印は 10 分で失効する（プロセスが落ちても圧縮できなくならない）。
+    pub async fn begin_compaction(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+    ) -> Result<(), ChatError> {
+        let claimed = sqlx::query(
+            "UPDATE thread SET compaction_started_at = now() \
+             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL \
+               AND (compaction_started_at IS NULL \
+                    OR compaction_started_at < now() - interval '10 minutes')",
+        )
+        .bind(thread_id)
+        .bind(ctx.tenant_id())
+        .execute(&self.db)
+        .await
+        .map_err(map_db)?
+        .rows_affected();
+        if claimed == 0 {
+            return Err(ChatError::Invalid(
+                "この会話はいま圧縮しています。終わってからもう一度お試しください".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 圧縮の印を外す。
+    pub async fn end_compaction(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+    ) -> Result<(), ChatError> {
+        sqlx::query(
+            "UPDATE thread SET compaction_started_at = NULL WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(thread_id)
+        .bind(ctx.tenant_id())
+        .execute(&self.db)
+        .await
+        .map_err(map_db)?;
         Ok(())
     }
 
