@@ -284,6 +284,14 @@ fn session_record(csrf: &str) -> SessionRecord {
 
 /// 実 DB の AppState を組む（chat 有効／無効を選べる）。DB 未設定なら None。
 async fn build_state(with_chat: bool) -> Option<(AppState, Arc<dyn SessionStore>)> {
+    build_state_with(with_chat, false).await
+}
+
+/// [`build_state`] に、フェイクの埋め込み・rerank・空のベクタ索引で組んだ検索を足せる版。
+async fn build_state_with(
+    with_chat: bool,
+    with_search: bool,
+) -> Option<(AppState, Arc<dyn SessionStore>)> {
     let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").ok()?;
     let pool = PgPoolOptions::new()
         .max_connections(4)
@@ -393,11 +401,12 @@ async fn build_state(with_chat: bool) -> Option<(AppState, Arc<dyn SessionStore>
         tabular::RunnerConfig::new("shiki-tabular-runner", std::time::Duration::from_secs(5)),
         tabular::Quotas::default(),
     ));
+    let pool_for_search = pool.clone();
     let state = AppState {
         bug_report: None,
         config: Arc::new(config),
         insights: std::sync::Arc::new(api::insights::InsightsService::new(pool.clone())),
-        db: api::state::ReadinessProbe::new(pool),
+        db: api::state::ReadinessProbe::new(pool.clone()),
         authz: Arc::new(AllowAll),
         jwks,
         sessions: sessions.clone(),
@@ -427,7 +436,7 @@ async fn build_state(with_chat: bool) -> Option<(AppState, Arc<dyn SessionStore>
         workflow_runs: None,
         directory,
         tenants,
-        search: None,
+        search: with_search.then(|| fake_search(pool_for_search.clone())),
         chat,
         llm: None,
         rag_admin,
@@ -1882,6 +1891,466 @@ async fn chat_branch_and_fork_over_http() {
         let resp = send(method, uri.clone(), Some(body)).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {uri}");
     }
+}
+
+// ── 👎「見つからなかった」の期待した文書と取りこぼしの診断 ─────────────────────
+
+struct ConstEmbedder;
+
+#[async_trait]
+impl rag::EmbeddingProvider for ConstEmbedder {
+    async fn embed(
+        &self,
+        _ctx: &authz::AuthContext,
+        _input: rag::EmbedInput,
+        texts: &[String],
+    ) -> Result<rag::EmbedResponse, rag::RagError> {
+        Ok(rag::EmbedResponse {
+            vectors: texts.iter().map(|_| vec![1.0, 0.0]).collect(),
+            model_version: "fake-model".into(),
+            dimension: 2,
+        })
+    }
+    fn model_version(&self) -> &str {
+        "fake-model"
+    }
+}
+
+struct ZeroReranker;
+
+#[async_trait]
+impl rag::Reranker for ZeroReranker {
+    async fn rerank(
+        &self,
+        _ctx: &authz::AuthContext,
+        _query: &str,
+        passages: &[rag::rerank::RerankPassage],
+    ) -> Result<Vec<rag::rerank::RerankScore>, rag::RagError> {
+        Ok(passages
+            .iter()
+            .map(|p| rag::rerank::RerankScore {
+                id: p.id.clone(),
+                score: 0.0,
+            })
+            .collect())
+    }
+}
+
+/// 何も返さないベクタ索引（このテストは索引の無い文書＝未索引の段階だけを見る）。
+struct EmptyVectors;
+
+#[async_trait]
+impl rag::vector_store::VectorStore for EmptyVectors {
+    async fn ensure_ready(&self, _d: usize) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn upsert(
+        &self,
+        _c: &authz::AuthContext,
+        _p: &[rag::vector_store::ChunkPoint],
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn delete_node(
+        &self,
+        _c: &authz::AuthContext,
+        _n: uuid::Uuid,
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn delete_stale_versions(
+        &self,
+        _c: &authz::AuthContext,
+        _n: uuid::Uuid,
+        _k: i64,
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn set_authz_tags(
+        &self,
+        _c: &authz::AuthContext,
+        _n: uuid::Uuid,
+        _t: &[String],
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn search(
+        &self,
+        _c: &authz::AuthContext,
+        _q: &rag::vector_store::VectorSearch<'_>,
+    ) -> Result<Vec<rag::vector_store::ScoredChunk>, rag::RagError> {
+        Ok(vec![])
+    }
+    async fn purge_tenant(&self, _t: &str) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+}
+
+fn fake_search(pool: sqlx::PgPool) -> Arc<rag::SearchService> {
+    let dir = std::env::temp_dir().join(format!("shiki-ft-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    Arc::new(rag::SearchService::new(
+        pool.clone(),
+        rag::RagConfig {
+            enabled: true,
+            ..rag::RagConfig::default()
+        },
+        Arc::new(ConstEmbedder),
+        Arc::new(ZeroReranker),
+        Arc::new(EmptyVectors),
+        Arc::new(rag::TantivyFulltext::new(&dir)),
+        Arc::new(AllowAll),
+        storage::audit::AuditRecorder::new(pool),
+    ))
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    csrf: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(COOKIE, cookie)
+                .header("x-csrf-token", csrf)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+/// 期待した文書: 自分の 👎「見つからなかった」にだけ付けられ、読めない文書は 404、組織の設定で
+/// オフなら 403。保存されるのは段階・順位だけで、理由を変えると消える。
+#[tokio::test]
+async fn expected_docs_diagnose_and_persist_only_metadata() {
+    let Some((state, sessions)) = build_state_with(true, true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let (cookie, csrf) = login(&sessions, "sid-expected-1").await;
+    let app = build_router(state);
+
+    let (st, thread) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        &cookie,
+        csrf,
+        serde_json::json!({"title": "期待した文書", "agent_mode": false}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let (st, posted) = send_json(
+        &app,
+        "POST",
+        &format!("/threads/{tid}/messages"),
+        &cookie,
+        csrf,
+        serde_json::json!({"text": "出張旅費の上限は？"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let mid = posted["assistant_message_id"].as_str().unwrap().to_string();
+    let (tenant, org): (String, String) =
+        sqlx::query_as("SELECT tenant_id, org FROM thread WHERE id = $1::uuid")
+            .bind(&tid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // 本人の組織の文書（索引なし）と、別の組織の文書。
+    let mut files = Vec::new();
+    for o in [org.as_str(), "other-org"] {
+        let sha = format!("{:0>64}", uuid::Uuid::new_v4().simple().to_string());
+        sqlx::query(
+            "INSERT INTO blob (tenant_id, org, sha256, size_bytes, content_type, object_key, \
+                               refcount) VALUES ($1, $2, $3, 10, 'text/plain', $4, 1)",
+        )
+        .bind(&tenant)
+        .bind(o)
+        .bind(&sha)
+        .bind(format!("{tenant}/{o}/{sha}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO node (org, tenant_id, kind, name, blob_sha256, size_bytes, content_type, \
+                               created_by, updated_by) \
+             VALUES ($1, $2, 'file', $4, $3, 10, 'text/plain', 'x', 'x') RETURNING id",
+        )
+        .bind(o)
+        .bind(&tenant)
+        .bind(&sha)
+        // 同じテナント（default）を再実行でも使い回すので、名前は毎回変える。
+        .bind(format!("旅費規程-{}.txt", uuid::Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        files.push(id);
+    }
+    let (mine, other_org) = (files[0], files[1]);
+    let uri = format!("/threads/{tid}/messages/{mid}/feedback/expected");
+
+    // 「見つからなかった」の評価が無いうちは 400。
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": [mine]}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/threads/{tid}/messages/{mid}/feedback"),
+        &cookie,
+        csrf,
+        serde_json::json!({"rating": "down", "category": "not_found"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // 件数の範囲外は 400。
+    // 大量の ID は重複を除く前に 400（重複除去に時間を使わない）。
+    let many: Vec<uuid::Uuid> = (0..10_000).map(|_| mine).collect();
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": many}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let six: Vec<uuid::Uuid> = (0..6).map(|_| uuid::Uuid::new_v4()).collect();
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": six}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": []}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 読めない（別組織・存在しない）文書が混ざれば 404。何も保存しない。
+    for bad in [other_org, uuid::Uuid::new_v4()] {
+        let (st, _) = send_json(
+            &app,
+            "POST",
+            &uri,
+            &cookie,
+            csrf,
+            serde_json::json!({"file_ids": [mine, bad]}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{bad}");
+    }
+    let saved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_feedback_expected WHERE message_id = $1::uuid",
+    )
+    .bind(&mid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, 0);
+
+    // 読める文書なら診断して保存する（索引が無いので未索引）。
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": [mine, mine]}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 1, "重複は除く");
+    assert_eq!(body["items"][0]["file_id"], serde_json::json!(mine));
+    assert_eq!(body["items"][0]["stage"], "not_indexed");
+    let row: (String, Option<String>) = sqlx::query_as(
+        "SELECT stage, trace_id FROM message_feedback_expected \
+         WHERE message_id = $1::uuid AND file_id = $2",
+    )
+    .bind(&mid)
+    .bind(mine)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "not_indexed");
+
+    // 再訪時に結果を戻せる。設定でオンなら選択肢を出す。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/threads/{tid}/feedback"))
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let fb = body_json(resp).await;
+    assert_eq!(fb["expected_docs_enabled"], true);
+    assert_eq!(fb["items"][0]["expected"][0]["stage"], "not_indexed");
+
+    // 理由を変えたら期待した文書の記録も消える。
+    let (st, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/threads/{tid}/messages/{mid}/feedback"),
+        &cookie,
+        csrf,
+        serde_json::json!({"rating": "down", "category": "inaccurate"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let saved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_feedback_expected WHERE message_id = $1::uuid",
+    )
+    .bind(&mid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, 0);
+
+    // 組織の設定でオフなら 403（GET も選択肢を出さない）。
+    sqlx::query(
+        "INSERT INTO ai_insight_settings (tenant_id, org, expected_docs_enabled) \
+         VALUES ($1, $2, false) \
+         ON CONFLICT (tenant_id, org) DO UPDATE SET expected_docs_enabled = false",
+    )
+    .bind(&tenant)
+    .bind(&org)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (st, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/threads/{tid}/messages/{mid}/feedback"),
+        &cookie,
+        csrf,
+        serde_json::json!({"rating": "down", "category": "not_found"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": [mine]}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/threads/{tid}/feedback"))
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["expected_docs_enabled"], false);
+    sqlx::query(
+        "UPDATE ai_insight_settings SET expected_docs_enabled = true \
+         WHERE tenant_id = $1 AND org = $2",
+    )
+    .bind(&tenant)
+    .bind(&org)
+    .execute(&pool)
+    .await
+    .unwrap();
+}
+
+/// 本文を置けないこと: 保存する表の列は、ID・段階・順位・スコア・時刻だけ。
+#[tokio::test]
+async fn expected_docs_table_has_no_text_columns() {
+    let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+    let cols: Vec<(String, String)> = sqlx::query_as(
+        "SELECT column_name::text, data_type::text FROM information_schema.columns \
+         WHERE table_name = 'message_feedback_expected' ORDER BY ordinal_position",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let names: Vec<&str> = cols.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "tenant_id",
+            "org",
+            "message_id",
+            "user_id",
+            "file_id",
+            "trace_id",
+            "stage",
+            "dense_rank",
+            "keyword_rank",
+            "rerank_rank",
+            "score",
+            "created_at"
+        ],
+        "質問・本文を入れる列を足すなら FR-16 の同意の設計が要る"
+    );
+    // text の列は ID・段階（CHECK で語彙を固定）だけ。
+    let text_cols: Vec<&str> = cols
+        .iter()
+        .filter(|(_, t)| t == "text")
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(
+        text_cols,
+        ["tenant_id", "org", "user_id", "trace_id", "stage"]
+    );
 }
 
 /// 同じ文脈で生成をやり直す（#52 の 3/3）: 本人の回答は 200（スレッドに保存しない）、

@@ -124,7 +124,14 @@ export function useDepartments(): InsightDepartment[] {
 }
 
 /// 期間と部署の絞り込み（画面の上に 1 行・すべてのグラフに効く）。
-export function InsightsToolbar({ filter }: { filter: InsightsFilter }) {
+export function InsightsToolbar({
+  filter,
+  deptless = false,
+}: {
+  filter: InsightsFilter;
+  /// 部署で絞れない画面（期間だけ出す）。
+  deptless?: boolean;
+}) {
   const depts = useDepartments();
   // 保存されていた部署が無くなった・少人数になったら全体に戻す。
   const { dept, update } = filter;
@@ -143,25 +150,27 @@ export function InsightsToolbar({ filter }: { filter: InsightsFilter }) {
         onValueChange={(v) => filter.update({ period: v as InsightsPeriod })}
         className="col-span-2 max-md:w-full max-md:[&>*]:flex-1"
       />
-      <Select
-        value={filter.dept ?? ALL}
-        onValueChange={(v) => filter.update({ dept: v === ALL ? null : v })}
-      >
-        <SelectTrigger className="col-span-2 h-8 w-full text-[13px] md:w-52" aria-label="部署で絞り込む">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={ALL}>すべての部署</SelectItem>
-          {depts.map((d) => (
-            <SelectItem key={d.role_id} value={d.role_id} disabled={d.too_small}>
-              {d.label}
-              <span className="ml-1.5 text-xs text-muted-foreground">
-                {d.too_small ? "5 人未満" : `${formatInt(d.members)} 人`}
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      {deptless ? null : (
+        <Select
+          value={filter.dept ?? ALL}
+          onValueChange={(v) => filter.update({ dept: v === ALL ? null : v })}
+        >
+          <SelectTrigger className="col-span-2 h-8 w-full text-[13px] md:w-52" aria-label="部署で絞り込む">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>すべての部署</SelectItem>
+            {depts.map((d) => (
+              <SelectItem key={d.role_id} value={d.role_id} disabled={d.too_small}>
+                {d.label}
+                <span className="ml-1.5 text-xs text-muted-foreground">
+                  {d.too_small ? "5 人未満" : `${formatInt(d.members)} 人`}
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
       <span className="col-span-2 text-xs tabular-nums text-muted-foreground md:ml-auto">
         {filter.query.from} 〜 {filter.query.to}
       </span>
