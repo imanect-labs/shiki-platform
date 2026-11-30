@@ -14,6 +14,7 @@ mod branches;
 mod context_snapshot;
 mod custom_instructions;
 mod feedback;
+mod feedback_expected;
 mod message_view;
 mod pending_approvals;
 mod post;

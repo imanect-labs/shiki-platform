@@ -402,7 +402,11 @@ impl SearchService {
 
     /// 本人が今その文書を読めるか: 存在・org・削除済みと、post-filter と同じ OpenFGA の判定を
     /// **両方とも**引いてからまとめて判定する（どちらで落ちても同じ仕事量・同じ結果）。
-    async fn can_view_live_file(&self, ctx: &AuthContext, file_id: Uuid) -> Result<bool, RagError> {
+    pub(super) async fn can_view_live_file(
+        &self,
+        ctx: &AuthContext,
+        file_id: Uuid,
+    ) -> Result<bool, RagError> {
         let (exists, decisions) = futures::try_join!(
             self.live_file_exists(ctx, file_id),
             file_decisions(ctx, self.authz.as_ref(), vec![file_id]),
