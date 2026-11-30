@@ -438,6 +438,13 @@ pub fn route_table() -> Vec<RouteDecl> {
                     .delete(routes::chat_feedback::clear_message_feedback)
             },
         ),
+        // 同じ文脈で生成をやり直す（本人の会話だけ・#52 の 3/3）。
+        r(
+            "/threads/{id}/messages/{message_id}/regenerate-with-context",
+            &["POST"],
+            Session,
+            || post(routes::chat_regenerate::regenerate_with_context),
+        ),
         // 回答の Web 画像の代理取得（出所に現れた URL だけ・#1044）。
         r(
             "/threads/{id}/messages/{message_id}/image",
