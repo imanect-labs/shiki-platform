@@ -4,11 +4,24 @@
 //! **本文（チャンクの content）は持たない**（診断は引用ではない）。api 層はこの型をそのまま
 //! utoipa → OpenAPI → TS へ流す（手書きミラー禁止・codegen が正）。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::search_types::SearchMode;
+
+/// `POST /search/diagnose` のリクエスト（依頼者本人のセッションで呼ぶ内部 API）。
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct DiagnoseRequest {
+    /// 診断する検索クエリ（通常検索と同じ入力）。
+    pub query: String,
+    /// 検索に出てほしかった文書（file）の ID。
+    pub file_id: Uuid,
+    /// 返す件数（通常検索と同じ既定・上限で丸める）。
+    pub top_k: Option<u32>,
+    /// 検索モード（既定 hybrid）。
+    pub mode: Option<SearchMode>,
+}
 
 /// 期待した文書が落ちた段階（検索の処理順）。落ちていなければ [`DiagnoseStage::Found`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
