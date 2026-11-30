@@ -18,7 +18,8 @@ import {
 function sendTiming(t: ClientTiming): void {
   try {
     if (typeof navigator === "undefined" || typeof navigator.sendBeacon !== "function") return;
-    navigator.sendBeacon(CLIENT_TIMING_PATH, new Blob([JSON.stringify(t)], { type: "application/json" }));
+    // 文字列で送る（text/plain。受け口は Content-Type を見ず本文の JSON だけを検査する）。
+    navigator.sendBeacon(CLIENT_TIMING_PATH, JSON.stringify(t));
   } catch {
     /* 計測の送信失敗は検索に影響させない */
   }

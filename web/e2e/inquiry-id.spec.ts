@@ -208,8 +208,12 @@ test.describe("ブラウザ計測（実スタック）", () => {
   test("ドライブ検索で名前検索・本文検索を区別し、2 つの時間を番号つきで送る", async ({ page }) => {
     await loginViaKeycloak(page);
     const beacons: Record<string, unknown>[] = [];
+    const accepted: number[] = [];
     page.on("request", (r: Request) => {
       if (new URL(r.url()).pathname === "/api/client-timing") beacons.push(r.postDataJSON() as Record<string, unknown>);
+    });
+    page.on("response", (r) => {
+      if (new URL(r.url()).pathname === "/api/client-timing") accepted.push(r.status());
     });
     const nameRes = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/nodes" && r.url().includes("q="));
     const contentRes = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/search");
@@ -232,5 +236,8 @@ test.describe("ブラウザ計測（実スタック）", () => {
       // 検索語は送らない。
       expect(JSON.stringify(b)).not.toContain("inquiry-probe");
     }
+    // 受け口が 2 件とも受け付けた（形式の検査を通った）。
+    await expect.poll(() => accepted.filter((s) => s === 204).length).toBeGreaterThanOrEqual(2);
+    expect(accepted.every((s) => s === 204)).toBe(true);
   });
 });
