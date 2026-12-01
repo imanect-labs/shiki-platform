@@ -44,9 +44,40 @@ use uuid::Uuid;
 struct Recorder {
     spans: Arc<Mutex<Vec<SpanRec>>>,
     errors: Arc<Mutex<Vec<String>>>,
-    infos: Arc<Mutex<Vec<String>>>,
+    /// INFO イベント（span 名・メッセージ・`error.kind`）。
+    infos: Arc<Mutex<Vec<InfoRec>>>,
     /// `authz.batch_check` の `count`（判定した問いの数）。
     batch_counts: Arc<Mutex<Vec<u64>>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct InfoRec {
+    span: String,
+    message: String,
+    kind: String,
+}
+
+/// イベントから `message` と `error.kind` を拾う。
+#[derive(Default)]
+struct EventVisitor {
+    message: String,
+    kind: String,
+}
+
+impl tracing::field::Visit for EventVisitor {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "error.kind" {
+            self.kind = value.to_string();
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "message" => self.message = format!("{value:?}"),
+            "error.kind" => self.kind = format!("{value:?}").trim_matches('"').to_string(),
+            _ => {}
+        }
+    }
 }
 
 /// span 属性から `count` を拾う。
@@ -95,13 +126,21 @@ where
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        let sink = match *event.metadata().level() {
-            Level::ERROR => &self.errors,
-            Level::INFO => &self.infos,
-            _ => return,
+        let Some(span) = ctx.event_span(event) else {
+            return;
         };
-        if let Some(span) = ctx.event_span(event) {
-            sink.lock().unwrap().push(span.name().to_string());
+        match *event.metadata().level() {
+            Level::ERROR => self.errors.lock().unwrap().push(span.name().to_string()),
+            Level::INFO => {
+                let mut v = EventVisitor::default();
+                event.record(&mut v);
+                self.infos.lock().unwrap().push(InfoRec {
+                    span: span.name().to_string(),
+                    message: v.message,
+                    kind: v.kind,
+                });
+            }
+            _ => {}
         }
     }
 }
@@ -391,8 +430,10 @@ async fn list_and_download_emit_bounded_child_spans() {
     let infos = std::mem::take(&mut *rec.infos.lock().unwrap());
     let (_, errors) = rec.take();
     assert!(
-        infos.iter().any(|n| n == "storage.issue_download_url"),
-        "拒否が storage span のイベントとして残らない: {infos:?}"
+        infos.iter().any(|r| r.span == "storage.issue_download_url"
+            && r.message == "ストレージ操作が利用者の操作により失敗"
+            && (r.kind == "forbidden" || r.kind == "not_found")),
+        "拒否が storage span に種別付きの INFO として残らない: {infos:?}"
     );
     assert!(
         errors.is_empty(),
