@@ -1,4 +1,4 @@
-//! 会話の手動の圧縮（コンパクション）の記録（`thread_compaction`・migration 0132）。
+//! 会話の手動の圧縮（コンパクション）の記録（`thread_compaction`・migration 0133）。
 //!
 //! 要約そのものは agent-core（[`agent_core::compaction_manual`]）が作る。ここは、要約に回す
 //! 会話の取り出し（編集権限・生成中でないこと）、要約の保存、次のターンの履歴で使う要約の
