@@ -36,12 +36,14 @@ use crate::vector_store::{PreFilter, ScoredChunk, VectorSearch, VectorStore};
 mod blocks;
 mod chunks;
 mod diagnose;
+mod expected;
 mod hydrate;
 mod narrow;
 mod read;
 mod reread;
 
 pub use blocks::MAX_BLOCKS_PER_PAGE;
+pub use expected::{DiagnoseOutcome, FileDiagnosis, MissStage, MAX_DIAGNOSE_FILES};
 pub use read::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, DEFAULT_READ_CHARS, MAX_READ_CHARS,
 };
@@ -222,6 +224,17 @@ impl SearchService {
     /// 検索の記録と同じ書き込み係へ積むので、回答を待たせず、先に積んだ記録の後に処理される。
     pub fn mark_answer(&self, ctx: &AuthContext, marks: crate::AnswerMarks) -> bool {
         self.search_log.spawn_mark(ctx, marks)
+    }
+
+    /// 検索結果の分類（[`SearchOutput::outcome`]）。`top_k` は検索に渡したのと同じ値（未指定なら
+    /// 設定の既定）で、観測（`rag.search.results`）と同じ丸めで分類する。
+    #[must_use]
+    pub fn outcome_of(
+        &self,
+        output: &SearchOutput,
+        top_k: Option<u32>,
+    ) -> crate::search_outcome::SearchOutcome {
+        output.outcome(self.effective_top_k(top_k))
     }
 
     /// 要求された件数を設定の範囲に丸める。

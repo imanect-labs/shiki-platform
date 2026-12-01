@@ -12,6 +12,7 @@ pub mod chat_branches;
 pub mod chat_compact;
 pub mod chat_dto;
 pub mod chat_feedback;
+pub mod chat_feedback_expected;
 pub mod chat_images;
 mod chat_images_cache;
 mod chat_images_fetch;

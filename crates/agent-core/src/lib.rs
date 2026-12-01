@@ -58,6 +58,8 @@ pub mod plan;
 pub mod profile;
 /// 1 ステップのツール結果の総量の上限。
 pub(crate) mod result_budget;
+/// 回答単位の検索の結果（ゼロ件・少数件）と Langfuse の trace に付ける印。
+pub mod retrieval_outcome;
 /// 回答単位の検索の記録器と取りこぼし（suspected miss）の判定。
 pub mod retrieval_signal;
 pub mod tool;
