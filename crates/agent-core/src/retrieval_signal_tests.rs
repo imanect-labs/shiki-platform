@@ -7,6 +7,7 @@ fn rec(tag: &str, hits: u32, top: Option<Relevance>) -> SearchRecord {
         top_relevance: top,
         chunk_ids: (0..hits).map(|i| format!("{tag}{i}")).collect(),
         reason: None,
+        outcome: None,
     }
 }
 
@@ -239,6 +240,7 @@ fn markers_inside_code_are_not_citations() {
             top_relevance: Some(Relevance::High),
             chunk_ids: vec!["c1".into(), "c2".into()],
             reason: None,
+            outcome: None,
         }],
         &ids,
     );

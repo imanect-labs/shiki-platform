@@ -21,6 +21,7 @@ fn rec(hits: u32, top: Option<Relevance>, chunks: &[&str]) -> SearchRecord {
         top_relevance: top,
         chunk_ids: chunks.iter().map(|c| (*c).to_string()).collect(),
         reason: None,
+        outcome: None,
     }
 }
 

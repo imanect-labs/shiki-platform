@@ -30,6 +30,11 @@ pub struct SearchRecord {
     /// span の `rag.search.reason` と同じ分類）。要求を満たした回と、分類しない経路（検索を
     /// 経ない読み直し）は None。`all_denied` を含み得るので運用者向けの記録にだけ使う。
     pub reason: Option<String>,
+    /// 検索 1 回の結果の分類（`rag.search.results` と同じ・[`rag::SearchOutcome`]）。分類できない
+    /// 経路（検索を経ない読み直し）は None。回答単位の Langfuse の印（[`crate::retrieval_outcome`]）
+    /// だけに使い、テーブル（`answer_retrieval_signal`）には書かない（直列化しない）。
+    #[serde(skip)]
+    pub outcome: Option<rag::SearchOutcome>,
 }
 
 impl SearchRecord {
@@ -41,13 +46,16 @@ impl SearchRecord {
             top_relevance: results.iter().map(|r| r.relevance).min_by_key(|r| rank(*r)),
             chunk_ids: results.iter().map(|r| r.chunk_id.to_string()).collect(),
             reason: None,
+            outcome: None,
         }
     }
 
-    /// 検索の分類（`rag::search_outcome::classify`）の理由を付ける。
+    /// 検索 1 回の結果の分類を添える（[`rag::SearchService::outcome_of`] の値）。理由（`reason`・
+    /// テーブルに書く）も同じ分類から埋める。
     #[must_use]
-    pub fn with_reason(mut self, reason: Option<rag::search_outcome::ZeroReason>) -> Self {
-        self.reason = reason.map(|r| r.as_str().to_string());
+    pub fn with_outcome(mut self, outcome: rag::SearchOutcome) -> Self {
+        self.outcome = Some(outcome);
+        self.reason = outcome.reason.map(|r| r.as_str().to_string());
         self
     }
 }
