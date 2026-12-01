@@ -217,4 +217,67 @@ test("解析の結果: 対象外の形式・解析前・エラー・開けない
   await page.goto(`/file/${uuid(999)}/chunks`);
   await expect(page.getByText("このファイルの解析の結果は開けません")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("link", { name: "ドライブへ戻る" })).toBeVisible();
+
+  // ファイル情報の取得がサーバのエラー（5xx）なら、権限エラーと分けて再試行できる。
+  let nodeFails = true;
+  await page.route(new RegExp(`/api/files/${fileId}$`), async (route) => {
+    if (nodeFails) {
+      await route.fulfill({ status: 502, contentType: "application/json", body: '{"status":502,"title":"Bad Gateway"}' });
+    } else {
+      await route.continue();
+    }
+  });
+  respond = () => empty("unsupported_type");
+  await page.goto(url);
+  await expect(page.getByText("解析の結果を読み込めませんでした")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("このファイルの解析の結果は開けません")).toHaveCount(0);
+  nodeFails = false;
+  await page.getByTestId("analysis-retry").click();
+  await expect(page.getByText("この形式のファイルは解析の対象外です")).toBeVisible();
+});
+
+test("解析の結果: 長い本文の続きは、表示を切り替えても二重に足さない", async ({ page }) => {
+  await loginViaKeycloak(page);
+  const fileId = await uploadText(page, `${uniqueName("解析続き")}.txt`);
+  const head = "前半".repeat(400);
+  const tail = "後半の本文です。";
+  const truncated = {
+    ...chunk(0, "parent", head, { char_count: Array.from(head + tail).length, content_truncated: true }),
+  };
+  let restCalls = 0;
+  await page.route(new RegExp(`/api/files/${fileId}/versions/\\d+/chunks`), async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    if (q.get("content_offset")) {
+      restCalls += 1;
+      // 応答を遅らせ、その間に表示を切り替えて「続き」を押し直せるようにする。
+      await new Promise((r) => setTimeout(r, 1_500));
+      const body = {
+        chunks: [{ ...truncated, content: tail, content_offset: Number(q.get("content_offset")), content_truncated: false }],
+        next_from: null,
+        quality: null,
+        skipped: null,
+      };
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    }
+    const body = { chunks: [truncated, chunk(1, "leaf", "本文。", { parent_id: uuid(1) })], next_from: null, quality: null, skipped: null };
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  });
+
+  await page.goto(`/file/${fileId}/chunks`);
+  await page.getByTestId("analysis-show-context").click();
+  const parent = page.locator('[data-kind="parent"]');
+  await parent.getByRole("button", { name: "全文を表示" }).click();
+  await parent.getByRole("button", { name: "本文の続きを読み込む" }).click();
+  // 読み込み中に文脈を隠して出し直すと項目が作り直される。もう一度押しても二重に読まない。
+  await page.getByTestId("analysis-show-context").click();
+  await page.getByTestId("analysis-show-context").click();
+  const again = page.locator('[data-kind="parent"]');
+  await again.getByRole("button", { name: "全文を表示" }).click();
+  const button = again.getByRole("button", { name: "本文の続きを読み込む" });
+  if (await button.isVisible()) await button.click();
+  await expect(again).toContainText(tail, { timeout: 10_000 });
+  await expect(again.getByRole("button", { name: "本文の続きを読み込む" })).toHaveCount(0);
+  const text = (await again.textContent()) ?? "";
+  expect(text.split(tail).length - 1).toBe(1);
+  expect(restCalls).toBe(1);
 });

@@ -83,8 +83,16 @@ export function FileAnalysisView({ id }: { id: string }) {
       let node: NodeResponse;
       try {
         node = await getNode(id);
-      } catch {
-        if (active) setState({ phase: "unavailable" });
+      } catch (e) {
+        if (!active) return;
+        // 読めない（403・404）ときだけ「開けません」。通信障害・5xx は再試行できるエラーにする。
+        if (lostAccess(e)) setState({ phase: "unavailable" });
+        else
+          setState({
+            phase: "error",
+            disabled: false,
+            message: e instanceof Error ? e.message : String(e),
+          });
         return;
       }
       try {
@@ -159,9 +167,12 @@ export function FileAnalysisView({ id }: { id: string }) {
   }, [data]);
 
   /// 20,000 文字で切れた本文の続きを読み、そのチャンクの本文に継ぎ足す。
+  // 本文の続きを読んでいる ordinal（表示の切替で項目が作り直されても二重に読まない）。
+  const readingRestRef = React.useRef(new Set<number>());
   const readRest = React.useCallback(
     async (chunk: DocChunk) => {
-      if (!data) return;
+      if (!data || readingRestRef.current.has(chunk.ordinal)) return;
+      readingRestRef.current.add(chunk.ordinal);
       const offset = chunk.content_offset + scalarLength(chunk.content);
       try {
         const page = await getVersionChunks(data.node.id, data.version, {
@@ -177,8 +188,9 @@ export function FileAnalysisView({ id }: { id: string }) {
                 phase: "ready",
                 data: {
                   ...cur.data,
+                  // 足すのは、いまの本文の終わりが読み始めた位置と一致するときだけ（同じ続きを二重に足さない）。
                   chunks: cur.data.chunks.map((c) =>
-                    c.ordinal === chunk.ordinal
+                    c.ordinal === chunk.ordinal && c.content_offset + scalarLength(c.content) === offset
                       ? { ...c, content: c.content + rest.content, content_truncated: rest.content_truncated }
                       : c,
                   ),
@@ -196,6 +208,8 @@ export function FileAnalysisView({ id }: { id: string }) {
           title: "本文の続きを読み込めませんでした",
           description: e instanceof Error ? e.message : undefined,
         });
+      } finally {
+        readingRestRef.current.delete(chunk.ordinal);
       }
     },
     [data],
