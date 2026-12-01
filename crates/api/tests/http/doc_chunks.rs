@@ -405,6 +405,10 @@ async fn version_chunks_returns_window_for_reader_and_hides_from_others() {
     );
     assert_eq!(page["quality"]["metrics"]["parse"]["table_count"], 1);
     assert_eq!(page["quality"]["metrics"]["chunks"]["count"], 2);
+    assert!(
+        page["skipped"].is_null(),
+        "対応形式は対象外の理由を持たない"
+    );
 
     // 続きの窓: 見出しの文脈・ページ・表チャンク。最後まで読んだら next_from は null。
     let (status, page) = get_as(
