@@ -495,6 +495,13 @@ pub fn route_table() -> Vec<RouteDecl> {
                     .put(routes::chat_autonomous::set_autonomous_mode)
             },
         ),
+        // 会話の手動の圧縮（要約の生成を待つので長めのポリシ）。
+        r(
+            "/threads/{id}/compact",
+            &["POST"],
+            SessionLongRunning,
+            || post(routes::chat_compact::compact_thread),
+        ),
         r(
             "/threads/{id}/shares",
             &["POST", "DELETE", "GET"],
