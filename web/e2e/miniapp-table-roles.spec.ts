@@ -83,7 +83,7 @@ test("インストールしたアプリのテーブルを使える部署・グ�
     await expect(page.locator("li", { hasText: plain }).getByRole("button", { name: /使える部署・グループ/ })).toHaveCount(0);
     await card.getByRole("button", { name: `「${name}」のテーブルを使える部署・グループ` }).click();
     const dialog = page.getByTestId("app-table-roles-dialog");
-    await expect(dialog.getByRole("heading")).toHaveText(`「${name}」のテーブルを使える部署・グループ`);
+    await expect(dialog.getByRole("heading", { level: 2 })).toHaveText(`「${name}」のテーブルを使える部署・グループ`);
     await expect(dialog.getByTestId("app-table-roles-note")).toHaveText(
       `選んだ部署・グループの人が、このアプリのテーブル（「${table}」）を使えるようになります。外した部署・グループの人は、すぐに使えなくなります。見られるレコードと列は、開いた人の権限で決まります。`,
     );
