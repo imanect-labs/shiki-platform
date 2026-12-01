@@ -231,6 +231,88 @@ test.describe("見つからなかった文書", () => {
     await expect(page.getByText(question)).toHaveCount(0);
   });
 
+  test("回答の後に入れた文書が再検索で見つかっても、回答時に見つかったとは表示しない", async ({
+    page,
+  }) => {
+    await loginViaKeycloak(page);
+    // 先に質問して回答を受け取る（この時点で次の文書はまだ無い＝回答時の検索の対象外）。
+    await page.goto("/");
+    await page.getByLabel("メッセージを入力").fill("出張の日当はいくら？");
+    await page.getByRole("button", { name: "送信" }).click();
+    await page.waitForURL(/\/c\//);
+    const threadUrl = page.url();
+    await expect(
+      page.getByRole("button", { name: "役に立たなかった" }).last(),
+    ).toBeVisible({ timeout: 30_000 });
+
+    // 回答の後に文書を入れる。
+    const name = `日当規程-${Date.now()}.txt`;
+    const listed = page.waitForResponse((r) => r.url().includes("/api/nodes?") && r.ok());
+    await page.goto("/drive");
+    await listed;
+    const finalized = page.waitForResponse(
+      (r) => /\/api\/files\/[^/]+\/finalize$/.test(r.url()) && r.ok(),
+      { timeout: 60_000 },
+    );
+    await page
+      .locator('input[type="file"]:not([webkitdirectory])')
+      .first()
+      .setInputFiles({
+        name,
+        mimeType: "text/plain",
+        buffer: Buffer.from("出張の日当は 1 日 2 千円です。"),
+      });
+    const fileId = ((await (await finalized).json()) as { id: string }).id;
+
+    // 再検索で「見つかった（included）」になった場合の表示を確かめる。検索の有無に左右されないよう、
+    // 調べた結果は常に included に差し替える（判定そのものは Rust の結合テストが確かめている）。
+    await page.route(/\/api\/threads\/[^/]+\/feedback$/, async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as { expected_docs_enabled: boolean };
+      await route.fulfill({ response: res, json: { ...body, expected_docs_enabled: true } });
+    });
+    await page.route(/\/feedback\/expected$/, (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            {
+              file_id: fileId,
+              stage: "included",
+              dense_rank: 1,
+              keyword_rank: 1,
+              rerank_rank: 1,
+              score: 0.9,
+            },
+          ],
+        },
+      }),
+    );
+
+    await page.goto(threadUrl);
+    const down = page.getByRole("button", { name: "役に立たなかった" }).last();
+    await expect(down).toBeVisible({ timeout: 30_000 });
+    await down.click();
+    await page.getByRole("button", { name: "社内の情報が見つからない" }).click();
+    await page.getByRole("button", { name: /出てほしかった文書を選ぶ/ }).click();
+    const dialog = page.getByRole("dialog", { name: "出てほしかった文書を教えてください" });
+    await dialog.getByRole("button", { name: "ドライブから選ぶ" }).click();
+    await page
+      .getByRole("dialog", { name: "出てほしかった文書を選ぶ" })
+      .getByRole("button", { name })
+      .click();
+    await dialog.getByRole("button", { name: "送信" }).click();
+
+    const result = dialog.getByRole("status");
+    await expect(result).toContainText("ありがとうございます", { timeout: 30_000 });
+    await expect(result).toContainText("現在の状態でもう一度検索した結果です");
+    await expect(
+      result.getByRole("list", { name: "再検索の結果" }).getByRole("listitem"),
+    ).toContainText("今回の再検索では見つかりました。回答時に使われたかは分かりません。");
+    // 回答時に見つかっていた・回答の作り方が原因、とは言わない。
+    await expect(result).not.toContainText("見つかっていました");
+    await expect(result).not.toContainText("回答の作り方");
+  });
+
   test("組織の設定でオフにすると、出てほしかった文書を選べない", async ({
     page,
   }) => {

@@ -122,19 +122,26 @@ export async function fetchMissedDocuments(q: InsightsQuery): Promise<MissedDocs
 }
 
 /// 診断の段階 → 本人に見せる一言（`dropped` は権限の再確認で外れた場合を含むので出さない）。
+///
+/// 診断は👎の後に「現在の状態で」もう一度検索した結果で、回答したときの検索を再現したものではない
+/// （回答後に取り込まれた文書も見つかりうる）。なので回答時の検索・生成の原因を断定する言い方にしない。
 export const MISS_STAGE_MESSAGES: Record<MissStage, string | null> = {
-  not_indexed: "この文書は検索の対象になっていませんでした（形式に対応していないか、中身を読み取れませんでした）",
-  indexing: "この文書はまだ検索の準備中でした",
-  index_failed: "この文書は検索の準備に失敗していました",
-  not_retrieved: "この文書は検索の候補に入りませんでした（質問との関連が低いと判断されました）",
+  not_indexed: "現在、この文書は検索の対象になっていません（形式に対応していないか、中身を読み取れません）",
+  indexing: "現在、この文書は検索の準備中です",
+  index_failed: "現在、この文書は検索の準備に失敗しています",
+  not_retrieved: "今回の再検索では、候補に入りませんでした（質問との関連が低いと判断されました）",
   dropped: null,
-  outside_rerank_pool: "この文書は候補に入りましたが、上位に届きませんでした",
-  below_min_score: "この文書は見つかりましたが、関連が低いとして外されました",
-  outside_top_k: "この文書は見つかりましたが、回答に使う上位の件数に入りませんでした",
-  included: "この文書は検索では見つかっていました（回答の作り方に問題があったかもしれません）",
+  outside_rerank_pool: "今回の再検索では、候補に入りましたが上位に届きませんでした",
+  below_min_score: "今回の再検索では、関連が低いとして外されました",
+  outside_top_k: "今回の再検索では、上位の件数に入りませんでした",
+  included: "今回の再検索では見つかりました。回答時に使われたかは分かりません。",
 };
 
-/// 管理画面の段階の名前（短い）。
+/// 診断欄の注記。結果が回答時の検索ではないことを、結果の前に示す。
+export const DIAGNOSIS_SCOPE_NOTE =
+  "現在の状態でもう一度検索した結果です。回答したときの検索結果とは異なることがあります。";
+
+/// 管理画面の段階の名前（短い）。どれも👎の後に再検索した時点の結果。
 export const MISS_STAGE_LABELS: Record<MissStage, string> = {
   not_indexed: "検索の対象外",
   indexing: "準備中",
@@ -144,7 +151,7 @@ export const MISS_STAGE_LABELS: Record<MissStage, string> = {
   outside_rerank_pool: "上位に届かない",
   below_min_score: "関連が低い",
   outside_top_k: "件数の外",
-  included: "見つかっていた",
+  included: "再検索で見つかった",
 };
 
 export async function setMessageFeedback(
