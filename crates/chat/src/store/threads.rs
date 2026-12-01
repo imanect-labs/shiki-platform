@@ -427,7 +427,7 @@ impl ChatStore {
         Ok(messages)
     }
 
-    async fn messages_on_path(
+    pub(super) async fn messages_on_path(
         &self,
         ctx: &AuthContext,
         thread_id: Uuid,

@@ -112,6 +112,17 @@ pub(crate) struct TruncatedCalls<'a> {
     pub(crate) whole: &'a [(String, String)],
 }
 
+/// 出力上限で切れた呼び出しへ返す本文（実行していない・小さく分けて呼び直す）。
+pub(crate) fn truncated_call_message(name: &str, max_tokens: Option<u32>) -> String {
+    let limit = max_tokens.map_or_else(String::new, |n| format!("（{n} トークン）"));
+    format!(
+        "{TRUNCATED_CALL_MARK}応答の出力上限{limit}に達して引数の途中で切れたため、\
+         実行していません（{name} は何も変更していません）。\
+         1 回の呼び出しを小さく分けて呼び直してください（例: 編集する範囲・操作を\
+         数回に分ける、長い本文は複数回に分けて書く）。思考は短くしてください。"
+    )
+}
+
 /// **出力上限（`max_tokens`）で止まった応答のツール呼び出し**へ返す結果を組む。上限回数を超えたら `None`。
 ///
 /// 切れた呼び出しの引数は途中までしか無く、アダプタは読めない引数の呼び出しを渡さない（BUG-225）。
@@ -328,6 +339,41 @@ pub(crate) fn thinking_exhausted_after_text(
     ))
 }
 
+/// 出力上限で呼び出しが切れた直後のステップに使う設定（出力上限を 2 倍・窓の残りまで）。
+/// 引き上げられない（切れていない・窓を知らない・残りが無い）なら `None`。
+///
+/// 実測（Claude Haiku 5.5・refactor-xl・32k）: 1 応答に編集を 4〜5 件と思考を書いて 4096 トークンで
+/// 末尾が切れ、「小さく分けて」と返しても同じ形で 3 回続けて切れ、ループ検出で止まった。切れた
+/// 直後の 1 ステップだけ上限を上げる（Claude Code の出力上限の引き上げと同じ考え方）。
+pub(crate) fn boosted_options(
+    opts: &crate::profile::AgentOptions,
+    messages: &[LlmMessage],
+    limits: &crate::context::ContextLimits,
+    gauge: &crate::context::ContextGauge,
+) -> Option<crate::profile::AgentOptions> {
+    let truncated = messages.last().is_some_and(|m| {
+        m.content.iter().any(
+            |b| matches!(b, Block::ToolResult { content, .. } if content.starts_with(TRUNCATED_CALL_MARK)),
+        )
+    });
+    // 自律版だけ。チャット制約版の出力上限は呼び出し側の固定（ミニアプリの導入時に決めた
+    // 出力上限など・app-gateway のガードレール）なので、ハーネスが勝手に超えない。
+    if !opts.profile.is_autonomous() || !opts.aids.repair_calls || !truncated {
+        return None;
+    }
+    let base = opts.max_tokens?;
+    let window = limits.window?;
+    // 窓の残り（実トークン）。見積りの誤差ぶん余白を取る。
+    let room = (window.effective + base as usize).saturating_sub(gauge.tokens(messages) + 512);
+    let boosted = base
+        .saturating_mul(2)
+        .min(u32::try_from(room).unwrap_or(u32::MAX));
+    (boosted > base).then(|| crate::profile::AgentOptions {
+        max_tokens: Some(boosted),
+        ..opts.clone()
+    })
+}
+
 /// 次の生成が「思考だけで上限に達した」直後の書き直しか（履歴の最後に催促がある）。
 pub(crate) fn thinking_was_exhausted(messages: &[LlmMessage]) -> bool {
     messages.last().is_some_and(|m| {
@@ -343,6 +389,35 @@ fn block_text(b: &Block) -> Option<&str> {
         Block::ToolResult { content, .. } => Some(content),
         Block::Text { text } => Some(text),
         _ => None,
+    }
+}
+
+pub(crate) use crate::agent_completion::{
+    note_final_tool, nudge_missing_final_tool, nudge_unfinished_plan, DISCIPLINE_PROMPT,
+};
+use crate::agent_completion::{MISSING_FINAL_MARK, UNFINISHED_PLAN_MARK};
+
+/// ハーネスが利用者発話の位置に足す連絡の目印（[`nudge_unfinished_plan`]・
+/// [`nudge_missing_final_tool`]・本文の続きの催促）。これで始まる user の本文は利用者の発言では
+/// ない（要約で利用者の指示に格上げしない・compaction.rs）。
+const HARNESS_NOTE_MARKS: &[&str] = &[
+    UNFINISHED_PLAN_MARK,
+    MISSING_FINAL_MARK,
+    llm_gateway::CONTINUATION_MARK,
+];
+
+/// ハーネスが足した連絡か（利用者の発言ではない）。
+pub(crate) fn is_harness_note(text: &str) -> bool {
+    HARNESS_NOTE_MARKS.iter().any(|m| text.starts_with(m))
+}
+
+/// 利用者発話を、利用者が書いた部分とハーネスが末尾に書き足した連絡（思考で上限の催促・
+/// [`nudge_thinking_exhausted`]）に分ける。
+pub(crate) fn split_harness_suffix(text: &str) -> (&str, Option<&str>) {
+    let sep = format!("\n\n{}", llm_gateway::THINKING_EXHAUSTED_MARK);
+    match text.find(&sep) {
+        Some(at) => (&text[..at], Some(&text[at + 2..])),
+        None => (text, None),
     }
 }
 
@@ -410,6 +485,45 @@ pub(crate) fn has_args(input: &serde_json::Value) -> bool {
 mod tests {
     use super::*;
     use llm_gateway::Role as LlmRole;
+
+    #[test]
+    fn output_limit_is_raised_only_right_after_a_truncated_call() {
+        let mut opts = crate::profile::AgentOptions::autonomous(10, None, 1_000_000, 1_000_000);
+        opts.max_tokens = Some(4_096);
+        let limits = crate::context::ContextLimits::resolve(24_000, 6, Some(32_768), Some(4_096));
+        let gauge = crate::context::ContextGauge::with_overhead(0);
+        let cut = vec![LlmMessage {
+            role: LlmRole::Tool,
+            content: vec![Block::tool_result(
+                "a",
+                truncated_call_message("edit_file", Some(4_096)),
+                true,
+            )],
+        }];
+        let boosted = boosted_options(&opts, &cut, &limits, &gauge).unwrap();
+        assert_eq!(boosted.max_tokens, Some(8_192));
+        // 切れていなければ引き上げない。
+        let ok = vec![LlmMessage {
+            role: LlmRole::Tool,
+            content: vec![Block::tool_result("a", "ok", false)],
+        }];
+        assert!(boosted_options(&opts, &ok, &limits, &gauge).is_none());
+        // 窓の残りまでに抑える（残りが少なければ引き上げない）。
+        let mut busy = cut.clone();
+        busy.insert(0, LlmMessage::text(LlmRole::User, "字".repeat(26_000)));
+        let partial = boosted_options(&opts, &busy, &limits, &gauge).unwrap();
+        assert!(partial.max_tokens.unwrap() > 4_096 && partial.max_tokens.unwrap() < 8_192);
+        let mut full = cut.clone();
+        full.insert(0, LlmMessage::text(LlmRole::User, "字".repeat(30_000)));
+        assert!(boosted_options(&opts, &full, &limits, &gauge).is_none());
+        // チャット制約版では引き上げない（呼び出し側が決めた出力上限を守る）。
+        let mut chat = crate::profile::AgentOptions::chat(8);
+        chat.max_tokens = Some(4_096);
+        assert!(boosted_options(&chat, &cut, &limits, &gauge).is_none());
+        // 窓を知らないモデルでは引き上げない。
+        let unknown = crate::context::ContextLimits::resolve(24_000, 6, None, Some(4_096));
+        assert!(boosted_options(&opts, &cut, &unknown, &gauge).is_none());
+    }
 
     #[test]
     fn complete_calls_with_a_non_tool_stop_are_run() {

@@ -11,13 +11,17 @@ mod answer_images;
 mod approval;
 mod autonomous;
 mod branches;
+mod compaction;
+mod context_snapshot;
 mod custom_instructions;
 mod feedback;
+mod feedback_expected;
 mod message_view;
 mod pending_approvals;
 mod post;
 mod preferences;
 mod reaper;
+mod retrieval_signal;
 mod runs;
 mod sharing;
 mod stream;
@@ -30,8 +34,12 @@ mod ui_actions;
 mod ui_runs;
 mod yui_actions;
 
+pub use compaction::{AppliedCompaction, CompactionInput, NewCompaction};
+pub(crate) use context_snapshot::SnapshotBuilder;
+pub use context_snapshot::{ContextSnapshot, SnapshotEntry};
 pub use feedback::{MessageFeedback, FEEDBACK_CATEGORIES};
 pub use post::{BranchTarget, PostResult};
+pub use retrieval_signal::AnswerRetrievalSignal;
 pub use runs::{ClaimedRun, CurrentRun, RunContext, CHAT_GENERATION_QUEUE};
 pub use thread_manage::{MAX_PINNED, MAX_THREAD_TITLE_CHARS};
 pub use threads::ThreadOrigin;
@@ -63,6 +71,11 @@ pub struct ChatStore {
 }
 
 impl ChatStore {
+    /// 接続プール（同じクレートの別モジュールが、ストアの範囲外の表を引くとき用）。
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.db
+    }
+
     /// ストアを構築する。`redis_url` があれば pub/sub を有効化する（無ければ DB replay のみで動作）。
     pub async fn connect(
         db: PgPool,

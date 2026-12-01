@@ -165,6 +165,14 @@ function refreshLlmModels(view: ModelsView): Promise<void> {
   return next;
 }
 
+/// 一定時間たっていれば取り直す（モデル選択を開いたときにも呼ぶ。プロバイダの状態も新しくなる）。既定はチャットの見え方。
+export function refreshLlmModelsIfStale(
+  view: ModelsView = { purpose: "chat", modality: "chat" },
+): void {
+  const cache = modelsCaches.get(viewKey(view));
+  if (!cache || Date.now() - cache.at > STALE_MS) void refreshLlmModels(view);
+}
+
 /// 選べるモデルの一覧を古いものとして取り直す（管理画面で AI の設定を保存した後に呼ぶ・全部の見え方）。
 export function invalidateLlmModels(): void {
   for (const cache of modelsCaches.values()) cache.at = 0;
@@ -193,15 +201,11 @@ function useModelsCache<T>(
     if (!entry) modelListeners.set(key, (entry = { view, listeners: new Set() }));
     const listeners = entry.listeners;
     listeners.add(sync);
-    const refreshIfStale = () => {
-      const cache = modelsCaches.get(key);
-      if (!cache || Date.now() - cache.at > STALE_MS) void refreshLlmModels(view);
-    };
     // 取り直しを始めてから読む（失敗の後の取り直しの間は読み込み中に見せる）。
-    refreshIfStale();
+    refreshLlmModelsIfStale(view);
     sync();
     const onVisible = () => {
-      if (document.visibilityState === "visible") refreshIfStale();
+      if (document.visibilityState === "visible") refreshLlmModelsIfStale(view);
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {

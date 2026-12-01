@@ -451,7 +451,8 @@ export function ValueExprInput({
             <SelectTrigger
               // 欄の名前（label）を含めない（getByLabel(label) が入力の欄だけに当たるように）。
               aria-label="値の入れ方"
-              className="h-6 w-auto gap-1 border-none bg-transparent px-1.5 text-[11px] text-muted-foreground shadow-none pointer-coarse:h-8"
+              // 押せると分かるように枠とホバーを付ける（#1337）。
+              className="h-6 w-auto shrink-0 gap-1 border-input bg-background px-1.5 text-[11px] text-foreground shadow-none hover:bg-accent hover:text-accent-foreground data-[state=open]:bg-accent pointer-coarse:h-8 [&>svg]:size-3.5"
             >
               <SelectValue />
             </SelectTrigger>

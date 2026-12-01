@@ -617,6 +617,7 @@ mod tests {
             op: op.into(),
             actor: "alice".into(),
             trace_id: None,
+            traceparent: None,
             payload,
             created_at: chrono::Utc::now(),
             system: false,

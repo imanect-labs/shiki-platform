@@ -459,7 +459,7 @@ pub async fn post_message(
 ///
 /// LLM ゲートウェイが無い構成（テスト・未構成）では、指定が無ければ従来どおり run にモデルを
 /// 載せない（ワーカーの既定で生成）。指定があるのに解決できないなら 503。
-async fn resolve_run_model(
+pub(super) async fn resolve_run_model(
     state: &AppState,
     ctx: &authz::AuthContext,
     model: Option<&str>,

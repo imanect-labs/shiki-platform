@@ -51,14 +51,16 @@ const OWNER_ONLY = {
 const WORDING: SharePeopleWording = {
   grant: "追加",
   granted: "追加済み",
-  grantRoleLabel: (name) => `${name} を追加するときの権限`,
+  grantRoleLabel: "追加する部署・グループの権限",
   grantedToast: (name) => `「${name}」を追加しました`,
   grantFailed: "追加できませんでした",
   listTitle: "使える部署・グループ",
   listFailed: "使える部署・グループを読み込めませんでした",
   empty: "まだどの部署・グループも使えません。",
+  emptyHint: "上の検索欄から、部署・グループを探して追加できます。",
   revokeLabel: (name) => `${name} を外す`,
   revokeFailed: "外せませんでした",
+  sharedAs: (role) => `${role}で使える`,
 };
 
 function entriesOf(access: AppTableAccess): PeopleEntry<TableShareRole>[] {

@@ -11,6 +11,8 @@
     clippy::pedantic
 )]
 
+pub mod capture;
+
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -345,4 +347,76 @@ impl AuthzClient for ScriptedAuthz {
     ) -> Result<Vec<String>, AuthzError> {
         unreachable!("テストでは使わない")
     }
+}
+
+/// node＋rag_chunk 行を直接作り、`vector` にクエリ `query` と内積 `weight` のベクタを積む。
+/// 本文は `"<name> の本文"`。文書は `folder_tag` のフォルダ配下にあることにする。
+pub async fn seed_doc(
+    pool: &sqlx::PgPool,
+    ctx: &AuthContext,
+    vector: &FakeVectorStore,
+    folder_tag: &str,
+    name: &str,
+    query: &str,
+    weight: f32,
+) -> Uuid {
+    let sha = format!("{:0>64}", Uuid::new_v4().simple().to_string());
+    sqlx::query(
+        "insert into blob (tenant_id, org, sha256, size_bytes, content_type, object_key, refcount) \
+         values ($1, $2, $3, 10, 'text/plain', $4, 1)",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(&sha)
+    .bind(format!("{}/{}/{}", ctx.tenant_id(), ctx.org(), sha))
+    .execute(pool)
+    .await
+    .unwrap();
+    let node_id: Uuid = sqlx::query_scalar(
+        "insert into node (org, tenant_id, kind, name, blob_sha256, size_bytes, content_type, \
+                           created_by, updated_by) \
+         values ($1, $2, 'file', $3, $4, 10, 'text/plain', $5, $5) returning id",
+    )
+    .bind(ctx.org())
+    .bind(ctx.tenant_id())
+    .bind(name)
+    .bind(&sha)
+    .bind(&ctx.principal().id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let chunk_id = Uuid::new_v5(&node_id, b"leaf-0");
+    let tags = vec![
+        ctx.ns().file(&node_id.to_string()).as_str().to_string(),
+        folder_tag.to_string(),
+    ];
+    sqlx::query(
+        "insert into rag_chunk \
+             (id, tenant_id, org, node_id, version, parent_id, kind, ordinal, page, heading_path, \
+              content, char_count, authz_tags, embedding_model_version) \
+         values ($1, $2, $3, $4, 1, null, 'leaf', 0, 1, '{}', $5, 10, $6, 'fake-model')",
+    )
+    .bind(chunk_id)
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(node_id)
+    .bind(format!("{name} の本文"))
+    .bind(&tags)
+    .execute(pool)
+    .await
+    .unwrap();
+    vector
+        .upsert(
+            ctx,
+            &[ChunkPoint {
+                chunk_id,
+                node_id,
+                version: 1,
+                vector: fake_vector(query).iter().map(|x| x * weight).collect(),
+                authz_tags: tags,
+            }],
+        )
+        .await
+        .unwrap();
+    node_id
 }

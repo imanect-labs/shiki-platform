@@ -115,6 +115,7 @@ impl DocumentParser for FetchingParser {
         Ok(ParsedDocument {
             blocks,
             used_ocr: false,
+            quality: None,
         })
     }
 }

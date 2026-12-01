@@ -1376,6 +1376,7 @@ impl rag::DocumentParser for InvoiceParser {
                 list_marker: None,
             }],
             used_ocr: false,
+            quality: None,
         })
     }
 }

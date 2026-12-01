@@ -93,6 +93,7 @@ impl DocumentParser for FakeParser {
                     list_marker: None,
                 }],
                 used_ocr: false,
+                quality: None,
             });
         }
         Ok(ParsedDocument {
@@ -115,6 +116,7 @@ impl DocumentParser for FakeParser {
                 },
             ],
             used_ocr: false,
+            quality: None,
         })
     }
 }

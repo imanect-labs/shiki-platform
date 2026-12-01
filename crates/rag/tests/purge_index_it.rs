@@ -78,6 +78,7 @@ impl DocumentParser for TextParser {
                 })
                 .collect(),
             used_ocr: false,
+            quality: None,
         })
     }
 }

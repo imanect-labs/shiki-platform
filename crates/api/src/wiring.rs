@@ -161,17 +161,17 @@ pub(crate) fn wire_rag(
     // （Qdrant は `Authorization: Bearer` も API キーとして読むため、混ぜると worker の
     // トークンが Qdrant へ漏れる・#812）。
     let worker_headers = worker_headers(config)?;
-    let rag_http = reqwest::Client::builder()
+    let rag_http = shiki_http_trace::internal_client_builder()
         .timeout(Duration::from_mins(1))
         .default_headers(worker_headers.clone())
         .build()
         .context("RAG 用 HTTP クライアントの構築に失敗")?;
-    let parse_http = reqwest::Client::builder()
+    let parse_http = shiki_http_trace::internal_client_builder()
         .timeout(Duration::from_mins(5))
         .default_headers(worker_headers)
         .build()
         .context("parse 用 HTTP クライアントの構築に失敗")?;
-    let qdrant_http = reqwest::Client::builder()
+    let qdrant_http = shiki_http_trace::internal_client_builder()
         .timeout(Duration::from_mins(1))
         .build()
         .context("Qdrant 用 HTTP クライアントの構築に失敗")?;
@@ -230,6 +230,12 @@ pub(crate) fn wire_rag(
         Some(Arc::clone(&vector)),
         Some(Arc::clone(&fulltext)),
     ));
+    // 検索の記録（rag_search_log）も監査ログと同じ保持期間で消す。
+    let retention = config.storage.audit_retention;
+    if retention.enabled {
+        rag::SearchLog::new(db.clone())
+            .spawn_retention_timer(std::time::Duration::from_secs(retention.interval_secs));
+    }
     Ok((
         Some(Arc::new(rag::SearchService::new(
             db.clone(),
@@ -311,6 +317,8 @@ pub(crate) fn build_gateway(
         timeouts: llm.timeouts(),
         limits: llm.usage_limits(),
         chatgpt,
+        health: Some(health_recorder(db)),
+        health_thresholds: llm.health,
     };
     LlmGateway::build(db.clone(), http.clone(), gateway_config)
         .map_err(|e| anyhow::anyhow!("llm-gateway 構築に失敗: {e}"))
@@ -340,6 +348,21 @@ fn chatgpt_account(
             llm_gateway::ChatGptSettings::new(&llm.chatgpt.credential_path),
         ))
     })))
+}
+
+/// プロバイダの稼働状況の記録先（プロセスで 1 つ）。初めて作るときに書き出しタスクを起こす。
+///
+/// gateway は経路ごとに組まれるので、記録先を共有しないとインスタンス内で数が割れる。
+fn health_recorder(db: &sqlx::PgPool) -> Arc<llm_gateway::health::HealthRecorder> {
+    static RECORDER: std::sync::OnceLock<Arc<llm_gateway::health::HealthRecorder>> =
+        std::sync::OnceLock::new();
+    Arc::clone(RECORDER.get_or_init(|| {
+        let recorder = Arc::new(llm_gateway::health::HealthRecorder::new());
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(Arc::clone(&recorder).run_flusher(db.clone()));
+        }
+        recorder
+    }))
 }
 
 /// 設定の backend をプロバイダ種別へ写す（未実装の枠は起動を止める）。
@@ -525,7 +548,7 @@ pub(crate) async fn wire_chat(
             // 共有トークンを載せた worker 専用クライアント（タイムアウトは従来どおり無し）。
             office: if config.office.enabled {
                 Some(Arc::new(office::OfficeEditor::new(
-                    reqwest::Client::builder()
+                    shiki_http_trace::internal_client_builder()
                         .default_headers(worker_headers(config)?)
                         .build()
                         .context("office 編集用 HTTP クライアントの構築に失敗")?,
@@ -693,7 +716,7 @@ fn wire_help(
     let help_embedder: Arc<dyn rag::EmbeddingProvider> = match search {
         Some(search) => search.embedder(),
         None => Arc::new(rag::HttpEmbeddingProvider::new(
-            reqwest::Client::builder()
+            shiki_http_trace::internal_client_builder()
                 .timeout(Duration::from_secs(15))
                 .default_headers(worker_headers(config)?)
                 .build()?,

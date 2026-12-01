@@ -33,23 +33,58 @@ export type DriveSearchItem = {
   score: number;
 };
 
-/// 内容一致検索（RAG）。RAG 無効（503）の環境では以後問い合わせず空を返す。
+/// 内容一致検索の状態。
+/// - `failed`: 一時的な失敗（BFF の中継が上流に届かない `upstream_unavailable` などコード付きの 503・通信断など）。次の検索で再試行する。
+/// - `unavailable`: サーバがコード無しの 503 を返した（RAG の無効設定か依存先の停止。サーバの本文では区別できない）。
+///   少しの間だけ問い合わせを控え、その後の検索で再確認する（永久には止めない）。
+export type ContentSearchStatus = "idle" | "loading" | "ok" | "failed" | "unavailable";
+
+/// サーバの 503 のあと、問い合わせを控える時間（ミリ秒）。過ぎれば次の検索で再確認する。
+export const CONTENT_SEARCH_RECHECK_MS = 60_000;
+
+/// 失敗を一時的なもの（次の検索で再試行）とサーバが利用不可と答えたものに分ける。
+/// 「利用不可」はサーバ自身のコード無しの 503（`rag.enabled=false` など）だけ。`upstream_unavailable` を含め、
+/// コード付きの 503 は理由が分かる一時的な失敗として扱い、問い合わせを控えない。
+export function classifyContentSearchError(e: unknown): "failed" | "unavailable" {
+  if (e instanceof SearchApiError && e.status === 503 && e.code === null) {
+    return "unavailable";
+  }
+  return "failed";
+}
+
+/// 一時的な失敗の `Retry-After` を守る上限（秒）。これより長い値でも、この時間を過ぎれば次の検索で送る。
+export const CONTENT_SEARCH_MAX_RETRY_AFTER_SEC = 30;
+
+/// 内容一致検索（RAG）。失敗しても以後の検索を止めない（失敗は `status` で返し、画面が「本文は検索できなかった」と出す）。
+/// 一時的な失敗に `Retry-After` が付いていれば、次の検索語の問い合わせはその時刻まで遅らせる（捨てはしない）。
 export function useContentSearch(query: string, enabled: boolean) {
   const [hits, setHits] = React.useState<ContentHit[]>([]);
-  const [loading, setLoading] = React.useState(false);
-  const [disabled, setDisabled] = React.useState(false);
+  const [status, setStatus] = React.useState<ContentSearchStatus>("idle");
   const seq = React.useRef(0);
+  /// サーバがコード無しの 503 を返した時刻（この時刻から CONTENT_SEARCH_RECHECK_MS の間は問い合わせない）。
+  const unavailableAt = React.useRef<number | null>(null);
+  /// 一時的な失敗の `Retry-After` が明ける時刻（ミリ秒）。それまでは次の問い合わせを待たせる。
+  const retryNotBefore = React.useRef(0);
 
   React.useEffect(() => {
     const q = query.trim();
-    if (!enabled || !q || disabled) {
-      setHits([]);
-      setLoading(false);
+    // 検索語が変わったら前の結果は捨てる（新しい検索語の行に古い一致を混ぜない）。
+    setHits([]);
+    if (!enabled || !q) {
+      ++seq.current;
+      setStatus("idle");
       return;
     }
     const mySeq = ++seq.current;
-    setLoading(true);
-    void (async () => {
+    if (unavailableAt.current !== null) {
+      if (Date.now() - unavailableAt.current < CONTENT_SEARCH_RECHECK_MS) {
+        setStatus("unavailable");
+        return;
+      }
+      unavailableAt.current = null;
+    }
+    setStatus("loading");
+    const run = async () => {
       try {
         const res = await searchDocuments({ query: q, top_k: 20, mode: "hybrid" });
         if (mySeq !== seq.current) return;
@@ -68,17 +103,30 @@ export function useContentSearch(query: string, enabled: boolean) {
           }
         }
         setHits([...byFile.values()].sort((a, b) => b.score - a.score));
+        setStatus("ok");
       } catch (e) {
         if (mySeq !== seq.current) return;
         setHits([]);
-        if (e instanceof SearchApiError && e.status === 503) setDisabled(true);
-      } finally {
-        if (mySeq === seq.current) setLoading(false);
+        const kind = classifyContentSearchError(e);
+        if (kind === "unavailable") unavailableAt.current = Date.now();
+        if (e instanceof SearchApiError && e.retryAfterSec !== null) {
+          const sec = Math.min(e.retryAfterSec, CONTENT_SEARCH_MAX_RETRY_AFTER_SEC);
+          retryNotBefore.current = Date.now() + sec * 1000;
+        }
+        setStatus(kind);
       }
-    })();
-  }, [query, enabled, disabled]);
+    };
+    const wait = retryNotBefore.current - Date.now();
+    if (wait <= 0) {
+      void run();
+      return;
+    }
+    // 検索語がさらに変わったら、待っている問い合わせは送らずに捨てる。
+    const timer = setTimeout(() => void run(), wait);
+    return () => clearTimeout(timer);
+  }, [query, enabled]);
 
-  return { hits, loading, disabled };
+  return { hits, status, loading: status === "loading" };
 }
 
 /// 名前一致（フォルダ/ファイル横断・パレット等の要約表示用）。先頭の `limit` 件だけを読む。

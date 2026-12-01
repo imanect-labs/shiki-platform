@@ -26,6 +26,7 @@ impl ChatWorker {
     ///
     /// 戻り値は回答が途中で止まった理由（GAP-106）。ツールのループが無いので、出力の上限での
     /// 打ち切りだけが起こり得る。
+    #[allow(clippy::too_many_lines)] // 圧縮の要約（#1416）と回答単位の検索の記録（#40）の配線で 1 行だけ超える。
     pub(super) async fn run_classic_mode(
         &self,
         ctx: &AuthContext,
@@ -50,8 +51,9 @@ impl ChatWorker {
         // 直近ユーザー発話で事前検索し、文脈注入＋引用イベント。
         let query = history.last().map(message_preview).unwrap_or_default();
         let mut system = self.config.system_prompt.clone();
-        // classic はツールを渡さないので ui_reference を呼べない。図を書かせる構成なら、
-        // 種類ごとの書き方を system に全部載せる（早見だけでは書き方が分からず崩れる）。
+        system.push_str(super::generate::summary_note(&history).unwrap_or_default()); // 圧縮の要約の扱い
+                                                                                      // classic はツールを渡さないので ui_reference を呼べない。図を書かせる構成なら、
+                                                                                      // 種類ごとの書き方を system に全部載せる（早見だけでは書き方が分からず崩れる）。
         if self.config.yui {
             system.push_str(&super::yui_reference::classic_kind_guides());
         }
@@ -86,11 +88,14 @@ impl ChatWorker {
                 bounds.skill.as_ref(),
                 &bounds.folder.iter().collect::<Vec<_>>(),
                 // この回答のための検索として監査に残す（#829）。
-                rag::AuditTrail::for_answer(run.trace_id.as_deref(), run.thread_id, run.message_id),
+                rag::AuditTrail::for_answer(run.trace_id.as_deref(), run.thread_id, run.message_id)
+                    .with_caller(rag::SearchCaller::ClassicRag),
             )
             .await
             {
                 Ok(mut result) => {
+                    // 回答単位の検索の要約（取りこぼし信号・#40）。古典は 1 回だけ。
+                    sink.retrieval().push(result.record.clone());
                     // 検索は 1 回だけなので 1 から振る（ツールループと同じ台帳で番号を確定する）。
                     agent_core::CitationLedger::default()
                         .number(&mut result.citations, &mut result.context_text);

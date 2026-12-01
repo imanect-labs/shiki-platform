@@ -70,7 +70,9 @@ e2e = [
     "chat-ai-edit-revert.spec.ts",
     "chat-branch.spec.ts",
     "chat-builder-ref.spec.ts",
+    "chat-compact.spec.ts",
     "chat-approval-banner.spec.ts",
+    "chat-approval-summary.spec.ts",
     "chat-mobile.spec.ts",
     "chat-answer-export.spec.ts",
     "chat-thread-export.spec.ts",
@@ -98,6 +100,7 @@ e2e = [
     "note-conversation-drafts.spec.ts",
     "office-chart-insert.spec.ts",
     "office-conversation-create.spec.ts",
+    "office-frame-permissions.spec.ts",
     "office-live-real-llm-deep.spec.ts",
     "office-live-video.spec.ts",
     "queued-message.spec.ts",
@@ -126,6 +129,7 @@ e2e = [
     "csv-editor.spec.ts",
     "csv-save-name-taken.spec.ts",
     "csv-sql-save-folder.spec.ts",
+    "drive-content-search-retry.spec.ts",
     "drive-crud.spec.ts",
     "drive-dnd-move.spec.ts",
     "drive-html-preview.spec.ts",
@@ -141,7 +145,9 @@ e2e = [
     "drive-trash-purge.spec.ts",
     "drive-upload-same-name.spec.ts",
     "drive-versions.spec.ts",
+    "file-chunks.spec.ts",
     "pdf-workspace.spec.ts",
+    "share-dialog-layout.spec.ts",
     "immersive-editor.spec.ts",
     "notes-markdown.spec.ts",
     "notes-yui.spec.ts",
@@ -149,6 +155,7 @@ e2e = [
     "office-assistant.spec.ts",
     "office-chart-insert.spec.ts",
     "office-conversation-create.spec.ts",
+    "office-frame-permissions.spec.ts",
     "office-live-real-llm-deep.spec.ts",
     "office-live-real-llm.spec.ts",
     "office-live-video.spec.ts",
@@ -207,6 +214,7 @@ e2e = [
     "office-assistant.spec.ts",
     "office-chart-insert.spec.ts",
     "office-conversation-create.spec.ts",
+    "office-frame-permissions.spec.ts",
     "office-live-real-llm-deep.spec.ts",
     "office-live-real-llm.spec.ts",
     "office-live-video.spec.ts",
@@ -441,3 +449,19 @@ e2e = ["campaign-app01a.spec.ts", "campaign-app01b.spec.ts", "campaign-app02-rag
 pages = ["web/src/app/(auth)/bug-reports/**", "web/src/app/(admin)/admin/bug-reports/**"]
 crates = ["shiki-bug-report"]
 e2e = ["bug-report-manual.spec.ts", "bug-report-approval.spec.ts"]
+
+# Web サーバのトレース（OTel の計装・公開入口でのトレース文脈の破棄・URL 情報の整形）。ページは持たない。
+[scenario.observability]
+pages = []
+paths = [
+    "web/src/instrumentation.ts",
+    "web/src/instrumentation-*.ts",
+    "web/src/lib/trace-headers.ts",
+    "web/src/lib/inquiry.ts",
+    "web/src/lib/client-timing.ts",
+    "web/src/app/api/[...path]/route.ts",
+    "web/src/app/api/client-timing/route.ts",
+]
+crates = []
+# inquiry-id: 問い合わせ番号（合成の上流）とドライブ検索のブラウザ計測。
+e2e = ["otel-export.spec.ts", "inquiry-id.spec.ts"]

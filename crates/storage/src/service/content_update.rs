@@ -21,6 +21,16 @@ impl StorageService {
     /// 対象行を `FOR UPDATE` でロックし（blob より前・ロックの順 node → blob → 監査のチェーン）、
     /// 並行保存の lost-update を防ぐ。rename/move とは
     /// 独立（名前・親は触らない）。返り値は更新後のノードメタ。
+    #[tracing::instrument(
+        name = "storage.update_file_content",
+        skip_all,
+        fields(
+            tenant_id = ctx.tenant_id(),
+            node_kind = "file",
+            node_id = %file_id,
+            bytes = bytes.len(),
+        ),
+    )]
     pub async fn update_file_content_internal(
         &self,
         ctx: &AuthContext,
@@ -29,8 +39,10 @@ impl StorageService {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
-        self.update_content(ctx, file_id, None, bytes, content_type, trace_id)
-            .await
+        crate::span_err::storage(
+            self.update_content(ctx, file_id, None, bytes, content_type, trace_id)
+                .await,
+        )
     }
 
     /// [`Self::update_file_content_internal`] に、内容更新の楽観ロック（`base_version`）を足したもの。

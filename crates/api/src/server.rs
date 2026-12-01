@@ -98,6 +98,8 @@ pub fn route_table() -> Vec<RouteDecl> {
         // --- Public（認証不要。/auth/* はセッション確立前に叩く。logout は内部で CSRF 自己検証） ---
         r("/healthz", &["GET"], Public, || get(health::healthz)),
         r("/readyz", &["GET"], Public, || get(health::readyz)),
+        // 動いているイメージのコミットとビルド日時（外部から版を確かめる用。Public なので OpenAPI には載せない）。
+        r("/version", &["GET"], Public, || get(health::version)),
         r("/auth/login", &["GET"], Public, || get(routes::auth::login)),
         r("/auth/callback", &["GET"], Public, || {
             get(routes::auth::callback)
@@ -235,6 +237,10 @@ pub fn route_table() -> Vec<RouteDecl> {
         // permission-aware 検索（Phase 2・二段 authz は rag::SearchService 内で一律強制）。
         r("/search", &["POST"], Session, || {
             post(routes::search::search)
+        }),
+        // 取りこぼし診断（本人のセッションで呼ぶ内部 API・読めない文書は区別しない 404）。
+        r("/search/diagnose", &["POST"], Session, || {
+            post(routes::search::diagnose)
         }),
         // --- アーティファクト共通枠（Task 6.1・バージョン付き共有本文） ---
         r("/artifacts", &["GET", "POST"], Session, || {
@@ -490,6 +496,20 @@ pub fn route_table() -> Vec<RouteDecl> {
                     .delete(routes::chat_feedback::clear_message_feedback)
             },
         ),
+        // 👎「見つからなかった」の期待した文書と取りこぼしの診断。
+        r(
+            "/threads/{id}/messages/{message_id}/feedback/expected",
+            &["POST"],
+            Session,
+            || post(routes::chat_feedback_expected::diagnose_expected_docs),
+        ),
+        // 同じ文脈で生成をやり直す（本人の会話だけ・#52 の 3/3）。
+        r(
+            "/threads/{id}/messages/{message_id}/regenerate-with-context",
+            &["POST"],
+            Session,
+            || post(routes::chat_regenerate::regenerate_with_context),
+        ),
         // 回答の Web 画像の代理取得（出所に現れた URL だけ・#1044）。
         r(
             "/threads/{id}/messages/{message_id}/image",
@@ -532,6 +552,13 @@ pub fn route_table() -> Vec<RouteDecl> {
                 get(routes::chat_autonomous::get_autonomous_mode)
                     .put(routes::chat_autonomous::set_autonomous_mode)
             },
+        ),
+        // 会話の手動の圧縮（要約の生成を待つので長めのポリシ）。
+        r(
+            "/threads/{id}/compact",
+            &["POST"],
+            SessionLongRunning,
+            || post(routes::chat_compact::compact_thread),
         ),
         r(
             "/threads/{id}/shares",
@@ -594,6 +621,12 @@ pub fn route_table() -> Vec<RouteDecl> {
             &["GET"],
             SessionLongRunning,
             || get(routes::doc_blocks::list_blocks),
+        ),
+        r(
+            "/files/{id}/versions/{version}/chunks",
+            &["GET"],
+            SessionLongRunning,
+            || get(routes::doc_chunks::list_chunks),
         ),
         r(
             "/files/{id}/versions/{version}/restore",

@@ -9,7 +9,7 @@
 //! ほかの人の `debug: true` は黙って無視する（403 にしない・利用者の画面は変わらない）。
 
 use axum::{extract::State, Json};
-use rag::{SearchMode, SearchRequest, SearchResponse};
+use rag::{DiagnoseRequest, SearchDiagnosis, SearchMode, SearchRequest, SearchResponse};
 
 use crate::{
     error::ApiError,
@@ -43,6 +43,30 @@ pub async fn search(
     let Some(search) = state.search.as_ref() else {
         return Err(ApiError::ServiceUnavailable("rag.enabled=false".into()));
     };
+    let mut response = respond(search, &ctx, trace_id.as_deref(), &req).await?;
+    // 管理者かどうかは内訳を頼まれたときだけ問う（ふつうの検索に認可の往復を足さない）。剥奪の直後に内訳を
+    // 返さないよう、管理のゲートと同じ HigherConsistency で引く。
+    if response.debug.is_some()
+        && !crate::middleware::org_admin::is_org_admin(
+            &state,
+            &ctx,
+            authz::Consistency::HigherConsistency,
+        )
+        .await?
+    {
+        response.debug = None;
+    }
+    Ok(Json(response))
+}
+
+/// ハンドラの本体（検索 → 応答の組み立て）。debug は要求したときだけ載せる（`all_denied` 等の
+/// 分類はメトリクス・span にだけ出し、応答には出さない）。
+pub(crate) async fn respond(
+    search: &rag::SearchService,
+    ctx: &authz::AuthContext,
+    trace_id: Option<&str>,
+    req: &SearchRequest,
+) -> Result<SearchResponse, ApiError> {
     let query = req.query.trim();
     if query.is_empty() {
         return Err(ApiError::BadRequest("query が空です".into()));
@@ -50,30 +74,64 @@ pub async fn search(
 
     let output = search
         .search(
-            &ctx,
+            ctx,
             query,
             req.top_k,
             req.mode.unwrap_or(SearchMode::Hybrid),
             None,
+            rag::AuditTrail::from(trace_id).with_caller(rag::SearchCaller::Api),
+        )
+        .await?;
+    Ok(SearchResponse {
+        results: output.results,
+        debug: req.debug.then_some(output.debug),
+    })
+}
+
+/// 取りこぼし診断: 期待した文書が、この検索語の検索のどの段階で落ちたかを返す（内部 API）。
+///
+/// 依頼者本人のセッションだけで走らせる（`rag::SearchService::diagnose`）。読めない／存在しない／
+/// 別 org／削除済みの文書はすべて同じ 404（応答で区別できない）。応答に本文は含めない。
+/// 実行は `rag.diagnose` として監査に残る。
+#[utoipa::path(
+    post,
+    path = "/search/diagnose",
+    request_body = DiagnoseRequest,
+    responses(
+        (status = 200, description = "段階ごとの判定（落ちた段階・順位・スコア）", body = SearchDiagnosis),
+        (status = 400, description = "不正なリクエスト（空クエリ等）"),
+        (status = 401, description = "未認証"),
+        (status = 404, description = "文書が無い・読めない（区別しない）"),
+        (status = 503, description = "RAG が無効設定、または依存サービスへ到達不能"),
+    ),
+    security(("session" = [])),
+)]
+pub async fn diagnose(
+    State(state): State<AppState>,
+    AuthContextExt(ctx): AuthContextExt,
+    TraceIdExt(trace_id): TraceIdExt,
+    Json(req): Json<DiagnoseRequest>,
+) -> Result<Json<SearchDiagnosis>, ApiError> {
+    let Some(search) = state.search.as_ref() else {
+        return Err(ApiError::ServiceUnavailable("rag.enabled=false".into()));
+    };
+    let query = req.query.trim();
+    if query.is_empty() {
+        return Err(ApiError::BadRequest("query が空です".into()));
+    }
+    let diagnosis = search
+        .diagnose(
+            &ctx,
+            query,
+            req.file_id,
+            req.top_k,
+            req.mode.unwrap_or(SearchMode::Hybrid),
             trace_id.as_deref(),
         )
         .await?;
-    // 管理者かどうかは内訳を頼まれたときだけ問う（ふつうの検索に認可の往復を足さない）。剥奪の直後に内訳を
-    // 返さないよう、管理のゲートと同じ HigherConsistency で引く。
-    let debug = if req.debug
-        && crate::middleware::org_admin::is_org_admin(
-            &state,
-            &ctx,
-            authz::Consistency::HigherConsistency,
-        )
-        .await?
-    {
-        Some(output.debug)
-    } else {
-        None
-    };
-    Ok(Json(SearchResponse {
-        results: output.results,
-        debug,
-    }))
+    Ok(Json(diagnosis))
 }
+
+#[cfg(test)]
+#[path = "search_tests.rs"]
+mod tests;

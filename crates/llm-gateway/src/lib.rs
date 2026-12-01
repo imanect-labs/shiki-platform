@@ -27,6 +27,7 @@ pub mod chatgpt;
 pub mod config;
 pub mod decision;
 pub mod gateway;
+pub mod health;
 pub mod langfuse;
 pub mod limits;
 pub mod model;
@@ -34,6 +35,7 @@ pub mod provider;
 pub mod providers;
 mod retry;
 pub mod structured;
+mod telemetry;
 pub mod tenant;
 pub mod tool_loading;
 pub mod usage_report;
@@ -70,6 +72,12 @@ pub use tenant::{
 /// 書式は chat が持つ。ここに置くのは、決定的 stub がこのブロックを利用者の発話として
 /// 読まない（`search:` 等の先頭一致の駆動を崩さない）ために参照するから。
 pub const WORK_LOG_MARK: &str = "[システムが付けた記録]";
+
+/// 圧縮（コンパクション）の要約ブロックの先頭の目印（agent-core の圧縮が付ける）。
+///
+/// 要約は利用者メッセージの中に独立したテキストブロックとして入るが、利用者の発話ではない。
+/// スタブプロバイダが「最後の利用者の発話」を読むときに除くため、ここに置く。
+pub const SUMMARY_MARK: &str = "［これまでの作業の要約（文脈を空けるため自動で圧縮）］";
 /// 本文が出力上限で切れたとき、続きを書かせる催促（agent-core が足す user 発話）の先頭の印。
 ///
 /// 文言は agent-core が持つ。ここに置くのは、決定的 stub がこの発話を見分けて続きを返すため。

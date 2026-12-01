@@ -84,6 +84,11 @@ impl StorageService {
     /// finalize の新規作成経路（`finalize.rs`）を「バイトを既に所持している」前提で写した実装。
     /// staging/incoming を経ず、sha256 をメモリ上で計算して content-addressed に直接昇格する
     /// （バイト所持＝所持証明そのものなので、宣言ハッシュ照合は不要）。公開 API。
+    #[tracing::instrument(
+        name = "storage.write_file",
+        skip_all,
+        fields(tenant_id = ctx.tenant_id(), node_kind = "file", bytes = bytes.len()),
+    )]
     pub async fn write_file_internal(
         &self,
         ctx: &AuthContext,
@@ -93,16 +98,21 @@ impl StorageService {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
-        self.write_file_named(
-            ctx,
-            parent_id,
-            name,
-            bytes,
-            content_type,
-            OnNameTaken::Fail,
-            trace_id,
+        crate::span_err::storage(
+            async {
+                self.write_file_named(
+                    ctx,
+                    parent_id,
+                    name,
+                    bytes,
+                    content_type,
+                    OnNameTaken::Fail,
+                    trace_id,
+                )
+                .await
+            }
+            .await,
         )
-        .await
     }
 
     /// 同名衝突時に ` (2)` `(3)` … を付けて保存する新規作成（Drive 風・上限あり・#381）。
@@ -110,6 +120,11 @@ impl StorageService {
     /// 「新規作成」の入口（`/notes`・`/slides`・`/documents`・AI の Office 作成ツール）が共有する
     /// 振る舞い。番号の規則は [`numbered_name`]（ワークフローの「ファイルを保存」と同じ・D-112）。
     /// 上限まで空きが無ければ [`StorageError::Conflict`]（黙って上書きしない・fail-closed）。
+    #[tracing::instrument(
+        name = "storage.write_file_unique",
+        skip_all,
+        fields(tenant_id = ctx.tenant_id(), node_kind = "file", bytes = bytes.len()),
+    )]
     pub async fn write_file_unique_internal(
         &self,
         ctx: &AuthContext,
@@ -119,16 +134,21 @@ impl StorageService {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
-        self.write_file_named(
-            ctx,
-            parent_id,
-            file_name,
-            bytes,
-            content_type,
-            OnNameTaken::AddNumber,
-            trace_id,
+        crate::span_err::storage(
+            async {
+                self.write_file_named(
+                    ctx,
+                    parent_id,
+                    file_name,
+                    bytes,
+                    content_type,
+                    OnNameTaken::AddNumber,
+                    trace_id,
+                )
+                .await
+            }
+            .await,
         )
-        .await
     }
 
     /// 同じ名前のファイルがあるときの扱いを選んで新規作成する（冪等キーなし・D-112）。
@@ -177,6 +197,11 @@ impl StorageService {
     /// 同じ名前のファイルがあるときは `on_taken` に従う。番号を付けるときも予約・記録は頼まれた書込 1 つで、
     /// 空いている名前を同じ TX の中で探す（試し直しは記録済みの結果＝前に付けた名前を返す・D-112）。
     #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(
+        name = "storage.write_file_idempotent",
+        skip_all,
+        fields(tenant_id = ctx.tenant_id(), node_kind = "file", bytes = bytes.len()),
+    )]
     pub async fn write_file_internal_idempotent(
         &self,
         ctx: &AuthContext,
@@ -189,22 +214,27 @@ impl StorageService {
         op_digest: &str,
         trace_id: Option<&str>,
     ) -> Result<Value, StorageError> {
-        match self
-            .write_file_core(
-                ctx,
-                parent_id,
-                name,
-                bytes,
-                content_type,
-                on_taken,
-                trace_id,
-                Some((idempotency_key, op_digest)),
-            )
-            .await?
-        {
-            WriteCoreOut::Written(node) => Ok(write_summary(&node)),
-            WriteCoreOut::Deduped(summary) => Ok(summary),
-        }
+        crate::span_err::storage(
+            async {
+                match self
+                    .write_file_core(
+                        ctx,
+                        parent_id,
+                        name,
+                        bytes,
+                        content_type,
+                        on_taken,
+                        trace_id,
+                        Some((idempotency_key, op_digest)),
+                    )
+                    .await?
+                {
+                    WriteCoreOut::Written(node) => Ok(write_summary(&node)),
+                    WriteCoreOut::Deduped(summary) => Ok(summary),
+                }
+            }
+            .await,
+        )
     }
 
     /// 配置先（親フォルダ or org ルート）への新規作成権限を確認する（書込チョークポイントの
@@ -502,6 +532,16 @@ impl StorageService {
     /// 上限は**読み出す版そのもの**の `size_bytes` で、ダウンロードの前に判定する（blob は
     /// content-addressed なので、判定した版と取得する内容は一致する）。呼び出し側が事前に確認した
     /// サイズを渡せば、確認後に大きい版へ差し替わっても全体をメモリへ載せる前に拒否できる。
+    #[tracing::instrument(
+        name = "storage.read_file",
+        skip_all,
+        fields(
+            tenant_id = ctx.tenant_id(),
+            node_kind = "file",
+            node_id = %file_id,
+            bytes = tracing::field::Empty,
+        ),
+    )]
     pub async fn read_file_internal_bounded(
         &self,
         ctx: &AuthContext,
@@ -509,45 +549,51 @@ impl StorageService {
         max_bytes: i64,
         trace_id: Option<&str>,
     ) -> Result<(Node, Vec<u8>), StorageError> {
-        let node = self.load_node(ctx, file_id, false).await?;
-        if node.kind != NodeKind::File {
-            return Err(StorageError::NotFound);
-        }
-        self.require_read(
-            ctx,
-            &ctx.ns().file(&file_id.to_string()),
-            AuditAction::FileReadInternal,
-            "file",
-            &file_id.to_string(),
-            trace_id,
-        )
-        .await?;
-        let limit = max_bytes.min(self.max_upload_size);
-        if node.size_bytes.unwrap_or(0) > limit {
-            return Err(StorageError::Invalid(format!(
-                "size が内部読み取りの上限を超えています（最大 {limit} バイト）"
-            )));
-        }
-        let sha = node.blob_sha256.as_ref().ok_or(StorageError::NotFound)?;
-        let mut tx = crate::db_tenant::begin_tenant_tx(&self.db, ctx.tenant()).await?;
-        let bytes = self
-            .content
-            .read_on(&mut tx, ctx.tenant(), ctx.org(), sha)
-            .await?;
-        tx.commit().await?;
-        self.audit
-            .record(
-                ctx,
-                AuditEntry {
-                    action: AuditAction::FileReadInternal,
-                    object_type: "file",
-                    object_id: &file_id.to_string(),
-                    decision: Decision::Allow,
+        crate::span_err::storage(
+            async {
+                let node = self.load_node(ctx, file_id, false).await?;
+                if node.kind != NodeKind::File {
+                    return Err(StorageError::NotFound);
+                }
+                self.require_read(
+                    ctx,
+                    &ctx.ns().file(&file_id.to_string()),
+                    AuditAction::FileReadInternal,
+                    "file",
+                    &file_id.to_string(),
                     trace_id,
-                    metadata: json!({ "size": bytes.len() }),
-                },
-            )
-            .await?;
-        Ok((node, bytes))
+                )
+                .await?;
+                let limit = max_bytes.min(self.max_upload_size);
+                if node.size_bytes.unwrap_or(0) > limit {
+                    return Err(StorageError::Invalid(format!(
+                        "size が内部読み取りの上限を超えています（最大 {limit} バイト）"
+                    )));
+                }
+                let sha = node.blob_sha256.as_ref().ok_or(StorageError::NotFound)?;
+                let mut tx = crate::db_tenant::begin_tenant_tx(&self.db, ctx.tenant()).await?;
+                let bytes = self
+                    .content
+                    .read_on(&mut tx, ctx.tenant(), ctx.org(), sha)
+                    .await?;
+                tx.commit().await?;
+                self.audit
+                    .record(
+                        ctx,
+                        AuditEntry {
+                            action: AuditAction::FileReadInternal,
+                            object_type: "file",
+                            object_id: &file_id.to_string(),
+                            decision: Decision::Allow,
+                            trace_id,
+                            metadata: json!({ "size": bytes.len() }),
+                        },
+                    )
+                    .await?;
+                tracing::Span::current().record("bytes", bytes.len());
+                Ok((node, bytes))
+            }
+            .await,
+        )
     }
 }

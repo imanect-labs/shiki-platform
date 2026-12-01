@@ -231,6 +231,7 @@ audit_actions! {
     DataTenantSettingsUpdate = "data.tenant_settings.update", "データの設定を変更", Admin;
     DataViewList = "data.view.list", "ビューの一覧", Data;
     FileBlocksRead = "file.blocks.read", "ファイルの本文を読む", File;
+    FileChunksRead = "file.chunks.read", "ファイルのチャンク分割を読む", File;
     FileContentUpdate = "file.content.update", "ファイルの内容を更新", File;
     FileDelete = "file.delete", "ファイルを削除", File;
     FileDownloadUrlIssue = "file.download_url.issue", "ダウンロード URL を発行", File;
@@ -295,6 +296,7 @@ audit_actions! {
     OrgAuditViewerRevoke = "org_audit.viewer.revoke", "監査閲覧者を剥奪", Audit;
     OrgMemberGrant = "org.member.grant", "組織のメンバーに追加", Admin;
     OrgMemberRevoke = "org.member.revoke", "組織のメンバーから外す", Admin;
+    RagDiagnose = "rag.diagnose", "検索の取りこぼしを診断", Search;
     RagDocRead = "rag.doc_read", "文書を読む（AI）", Search;
     RagSearch = "rag.search", "文書を検索（AI）", Search;
     RoleMemberGrant = "role.member.grant", "部署・ロールのメンバーに追加", Admin;
@@ -324,6 +326,7 @@ audit_actions! {
     TenantPurge = "tenant.purge", "テナントを撤去", Admin;
     TenantRetenant = "tenant.retenant", "テナント ID を変更", Admin;
     TenantTrashRetentionSet = "tenant.trash_retention.set", "ゴミ箱の保持期間を変更", Admin;
+    ThreadCompact = "thread.compact", "会話を圧縮", Chat;
     ThreadCreate = "thread.create", "スレッドを作成", Chat;
     ThreadDelete = "thread.delete", "スレッドを削除", Chat;
     ThreadFeedback = "thread.feedback", "回答を評価", Chat;

@@ -15,14 +15,14 @@ use crate::model::ContentBlock;
 pub(super) use llm_gateway::WORK_LOG_MARK;
 
 /// 作業記録を添える直近の assistant ターン数（古いターンは本文だけ・履歴の膨張を抑える）。
-pub(super) const WORK_LOG_TURNS: usize = 3;
+pub(crate) const WORK_LOG_TURNS: usize = 3;
 
 /// 記録の細かさ。**直前のターン**は続きの作業の材料そのものなので、呼び出しを全件・結果を
 /// 集計表が読める長さで残す。実測（プレビュー環境）: 抜粋を 1 ターン 16 件・結果 300 字に
 /// していたため、36 件呼んだターンの後半が落ち、時間帯・曜日別の集計結果も途中で切れ、
 /// 「続けて」で同じ集計を確かめ直していた。それより前のターンは短い抜粋に留める。
 #[derive(Clone, Copy)]
-pub(super) struct Detail {
+pub(crate) struct Detail {
     /// 記録する呼び出し数の上限（超えた分は件数だけ伝える）。
     max_calls: usize,
     /// 引数の抜粋の上限（文字）。SQL・検索語がどの結果に対応するか読める長さ。
@@ -35,14 +35,14 @@ pub(super) struct Detail {
 
 impl Detail {
     /// 直前のターン。
-    pub(super) const LATEST: Self = Self {
+    pub(crate) const LATEST: Self = Self {
         max_calls: 64,
         input_chars: 800,
         result_chars: 2_000,
         total_chars: 40_000,
     };
     /// それより前のターン。
-    pub(super) const OLDER: Self = Self {
+    pub(crate) const OLDER: Self = Self {
         max_calls: 16,
         input_chars: 200,
         result_chars: 300,
@@ -54,17 +54,17 @@ impl Detail {
 const RESULT_WITHHELD: &str =
     "（結果の本文は、共有の相手がいる会話では渡しません。要るなら読み直してください）";
 
-/// 記録しないメタツール（計画の更新・定義の読み込みは、続きの作業の材料にならない）。
+/// 記録しないメタツール（計画の更新・定義の読み込み・保存済みの記録の読み戻しは、続きの作業の
+/// 材料にならない。読み戻しの参照はその run の中でだけ意味を持つ）。
 /// 名前は正本の語彙から引く（手書きの対応物を作らない）。
 fn is_skipped(name: &str) -> bool {
-    use agent_core::MetaToolName as M;
-    name == M::Plan.as_str() || name == M::ToolSearch.as_str()
+    agent_core::MetaToolName::parse(name).is_some()
 }
 
 /// assistant メッセージの本文ブロックから作業記録を組む。記録する呼び出しが無ければ `None`。
 ///
 /// `with_results` が偽（共有の相手がいる会話・PIT-84・D-214）なら、結果の本文を載せず成否だけを残す。
-pub(super) fn work_log(
+pub(crate) fn work_log(
     blocks: &[ContentBlock],
     detail: Detail,
     with_results: bool,

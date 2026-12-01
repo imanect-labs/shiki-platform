@@ -16,8 +16,9 @@ use crate::config::{
     AutoConfig, GatewayConfig, LlmTimeouts, ModelCatalog, ModelEntry, ProviderConfig, ProviderKind,
     DEFAULT_PROVIDER_ID,
 };
+use crate::health::Monitored;
 use crate::langfuse::{GenerationTrace, LangfuseClient};
-use crate::limits::{LimitError, MonthUsage, UsageLimiter};
+use crate::limits::{MonthUsage, UsageLimiter};
 use crate::model::{Effort, GenerateRequest, Usage};
 use crate::provider::{DeltaStream, LlmError, LlmProvider};
 use crate::providers::{
@@ -26,19 +27,25 @@ use crate::providers::{
 };
 use crate::retry::{resume_unsettled, stream_with_retry, MIDSTREAM_RETRIES, UNAVAILABLE_BACKOFF};
 use crate::structured;
+use crate::telemetry;
 use crate::tenant::{
     self, apply_patch, resolve_choice, ChoiceError, ModelChoice, ResolvedChoice, SettingsError,
     SettingsPatch, TenantLlmSettings, TenantLlmStore,
 };
 use crate::usage_report::{UsageFilter, UsageReport, UsageReporter};
 use std::sync::Arc;
+use tracing::Instrument;
 
 /// ChatGPT プランの照合・モデルの見え方（gateway.rs の行数上限のため分割）。
 mod chatgpt_gate;
 /// 判定のチョークポイントと決定器の構築（同上・FEAT-1）。
 mod decide;
+mod health_gate;
+/// 利用制限（月次コスト上限）の確かめ。
+mod limits_gate;
 /// ノード（ワークフロー・ミニアプリ）のモデル解決（同上）。
 mod node_choice;
+mod trace_gate;
 /// 利用者ごとのプロバイダの許可（同上・#1014）。
 mod user_provider_gate;
 /// ワークフローを編集する人から見たモデルの設定（同上・D-169）。
@@ -137,6 +144,8 @@ struct Inner {
     deciders: decide::Deciders,
     /// 判定の決定キャッシュ（ai.decide の step 属性 `cache`・T10）。
     decision_cache: crate::decision::cache::DecisionCacheStore,
+    /// 利用者向けの状態の短い間のキャッシュ（モデル一覧の取得ごとに DB を引かない）。
+    states: health_gate::StateCache,
 }
 
 impl LlmGateway {
@@ -152,10 +161,17 @@ impl LlmGateway {
         http: reqwest::Client,
         config: GatewayConfig,
     ) -> Result<Self, LlmError> {
-        let langfuse = config
-            .langfuse
-            .as_ref()
-            .map(|c| LangfuseClient::new(http.clone(), c));
+        // Langfuse には traceparent を付けるため、共有 `http`（外部プロバイダ向けでリダイレクトを
+        // 追う）ではなく、リダイレクトを追わない内部用クライアントを使う（shiki-http-trace）。
+        let langfuse = match config.langfuse.as_ref() {
+            Some(c) => {
+                let lf_http = shiki_http_trace::internal_client_builder()
+                    .build()
+                    .map_err(|e| LlmError::Config(format!("langfuse http client: {e}")))?;
+                Some(LangfuseClient::new(lf_http, c))
+            }
+            None => None,
+        };
         let mut providers: HashMap<String, ProviderSlot> = HashMap::new();
         let chatgpt_plan = chatgpt_gate::plan_provider(&http, &config)?;
         for pc in std::iter::once(&config.provider).chain(config.extra_providers.iter()) {
@@ -163,13 +179,17 @@ impl LlmGateway {
             if providers.contains_key(&id) {
                 return Err(LlmError::Config(format!("duplicate llm provider id: {id}")));
             }
-            let provider = build_provider(
+            let mut provider = build_provider(
                 http.clone(),
                 pc,
                 &config.catalog,
                 config.timeouts,
                 chatgpt_plan.as_ref(),
             )?;
+            // 連携者個人のプラン枠（ChatGPT）は呼び出し主体ごとの枠なので、プロバイダの稼働状況には数えない。
+            if let (Some(h), false) = (&config.health, pc.kind == ProviderKind::ChatgptPlan) {
+                provider = Monitored::wrap(provider, &id, Arc::clone(h));
+            }
             providers.insert(
                 id,
                 ProviderSlot {
@@ -206,6 +226,7 @@ impl LlmGateway {
                 chatgpt_plan,
                 deciders,
                 config,
+                states: health_gate::StateCache::default(),
             }),
         })
     }
@@ -390,15 +411,42 @@ impl LlmGateway {
     /// ワークフロー・エージェントのどの経路も必ずここを通るので、管理画面での許可・無効化
     /// （国外処理モデルを止める等）が経路によらず効く。判定用のモデルは生成に使えない（`Config`・
     /// 判定は [`Self::decide`]）。
+    ///
+    /// 呼び出しは GenAI semconv の span で包む（[`crate::telemetry`]）。span は返した
+    /// ストリームの終わり（または drop）まで閉じない。
     pub async fn stream(
         &self,
         ctx: &AuthContext,
-        mut req: GenerateRequest,
+        req: GenerateRequest,
     ) -> Result<DeltaStream, LlmError> {
+        let started = std::time::Instant::now();
         let logical = req
             .model
             .clone()
             .unwrap_or_else(|| self.inner.config.catalog.default_model.clone());
+        let span = telemetry::llm_span();
+        match self
+            .open_stream(ctx, req, logical, &span)
+            .instrument(span.clone())
+            .await
+        {
+            Ok(stream) => Ok(telemetry::trace_stream(stream, span, started)),
+            Err(e) => {
+                telemetry::record_error(&span, &e);
+                Err(e)
+            }
+        }
+    }
+
+    /// [`Self::stream`] の本体（認可・利用制限・振り分け・再試行）。`span` は計装先で、
+    /// `Span::current()` には頼らない（span が無効だと親の span に書いてしまうため）。
+    async fn open_stream(
+        &self,
+        ctx: &AuthContext,
+        mut req: GenerateRequest,
+        logical: String,
+        span: &tracing::Span,
+    ) -> Result<DeltaStream, LlmError> {
         let entry = self
             .inner
             .config
@@ -425,8 +473,9 @@ impl LlmGateway {
         // 構造化出力はモデルのモードに合わせ、写せないものは system の指示に落とす（GAP-13）。
         structured::apply_mode(&mut req, structured::mode_for(slot.config.kind, entry));
         req.model = Some(entry.resolved_id().to_string());
+        telemetry::record_target(span, &logical, entry.resolved_id(), slot.provider.name());
 
-        self.open_stream(ctx, slot, req).await
+        self.stream_on_slot(ctx, slot, req).await
     }
 
     /// 確かめを済ませた要求を振り先のプロバイダで流す。接続前の一時障害は待ってから送り直し、流れ始めた後に
@@ -434,7 +483,7 @@ impl LlmGateway {
     ///
     /// 連携者の ChatGPT プランも同じく送り直す（BUG-224）。プランは連携した本人の呼び出しにだけ使える（D-30）ので、
     /// 送り直すのも本人の生成だけで、トークンの取得時に呼び出し主体と照合し直す（送り直しのたびにも）。
-    async fn open_stream(
+    async fn stream_on_slot(
         &self,
         ctx: &AuthContext,
         slot: &ProviderSlot,
@@ -446,45 +495,6 @@ impl LlmGateway {
         };
         let first = stream_with_retry(provider.as_ref(), &req, &UNAVAILABLE_BACKOFF).await?;
         Ok(resume_unsettled(provider, req, first, MIDSTREAM_RETRIES))
-    }
-
-    /// 利用制限（月次コスト上限・プレビュー環境向け）を生成前に確かめる。
-    ///
-    /// 上限超過は [`LlmError::RateLimited`]（文言はそのままユーザーへ出す）。集計に失敗したら
-    /// **生成しない**（fail-closed）。既定の無効設定では問い合わせ自体を行わない。
-    async fn check_limits(
-        &self,
-        ctx: &AuthContext,
-        provider: &ProviderConfig,
-    ) -> Result<(), LlmError> {
-        let res = self
-            .inner
-            .limits
-            .check(
-                ctx,
-                &self.inner.config.limits,
-                provider.effective_id(),
-                provider.label(),
-            )
-            .await;
-        match res {
-            Ok(()) => Ok(()),
-            Err(LimitError::Exceeded(msg)) => {
-                tracing::info!(
-                    provider = provider.effective_id(),
-                    user = %ctx.principal().id,
-                    "llm usage limit reached; generation rejected"
-                );
-                Err(LlmError::RateLimited(msg))
-            }
-            Err(LimitError::Query(e)) => {
-                // DB 詳細はユーザーへ出さない（tracing にのみ残す）。
-                tracing::error!(error = %e, "llm usage limit lookup failed");
-                Err(LlmError::Unavailable(
-                    "利用量の確認に失敗しました。しばらく待ってからもう一度お試しください。".into(),
-                ))
-            }
-        }
     }
 
     /// モデル（論理名）の振り先プロバイダの会計ラベル（アダプタ種別名, プロバイダ ID）。

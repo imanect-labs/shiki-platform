@@ -6,6 +6,7 @@
 ///   モデルの切替と思考の深さ（3 段のスライダー）を変えられる。Auto に戻すのも一覧から。
 ///   スマホで既定のまま（モデルを選んでいない）ときは入力欄に出さず、「＋」のシートから開く。
 /// - 一覧はプロバイダごとの見出しで分け、1 モデル 1 行（名前・国外処理・選択中の印を列で揃える）。
+///   プロバイダが不安定・停止中なら見出しに注意を出す（状態だけ・数値は出さない）。
 ///   モデルが多いときは検索欄を出し、高さは画面に残っている分で抑えてスクロールさせる。
 ///   一覧そのもの（`ModelList`）は components/llm/model-list.tsx にあり、ワークフローのモデル欄と共用する。
 /// - 狭い画面では横に開くポップオーバーが画面からはみ出すので、下からのシートで出す。
@@ -17,7 +18,12 @@ import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import type { EffortLevel, LlmModelOption, LlmModelsResponse } from "@/lib/admin-ai-api";
-import { useLlmModels, useModelChoice, type ModelChoice } from "@/lib/model-choice";
+import {
+  refreshLlmModelsIfStale,
+  useLlmModels,
+  useModelChoice,
+  type ModelChoice,
+} from "@/lib/model-choice";
 import { ModelList, SEARCH_MIN_MODELS, type ModelListDefaultRow } from "@/components/llm/model-list";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -242,6 +248,10 @@ export function ModelButton({
   const [openState, setOpenState] = React.useState(false);
   const open = openProp ?? openState;
   const setOpen = onOpenChange ?? setOpenState;
+  // 開くたびに古ければ取り直す（開いたままの画面でもプロバイダの状態を新しく保つ）。
+  React.useEffect(() => {
+    if (open) refreshLlmModelsIfStale();
+  }, [open]);
   if (!data || !data.allow_user_choice || data.models.length === 0) return null;
 
   const { name, effort, summary, fallback, effective, currentEffort } = summarize(

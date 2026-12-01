@@ -44,6 +44,11 @@ impl StorageService {
     /// 自分に共有されたノード一覧（自分が作成したものを除く・org+tenant スコープ・新しい順）。
     ///
     /// `after` は前のページの [`SharedPage::next`]。全件取得はせず、`next` で無限スクロールする。
+    #[tracing::instrument(
+        name = "storage.list_shared_with_me",
+        skip_all,
+        fields(tenant_id = ctx.tenant_id(), limit = limit, count = tracing::field::Empty),
+    )]
     pub async fn list_shared_with_me(
         &self,
         ctx: &AuthContext,
@@ -51,53 +56,59 @@ impl StorageService {
         limit: usize,
         trace_id: Option<&str>,
     ) -> Result<SharedPage, StorageError> {
-        let limit = limit.clamp(1, 100);
-        let subject = ctx.subject();
-        let mut known: Vec<Uuid> = Vec::new();
-        let mut cut = false;
-        for object_type in [ObjectType::File, ObjectType::Folder] {
-            let objs = self
-                .authz
-                .list_objects(&subject, Relation::Viewer, object_type)
-                .await?;
-            cut |= authz::visible::list_may_be_cut(objs.len());
-            for o in objs {
-                // "file:<tenant>|<uuid>" / "folder:<tenant>|<uuid>" から自テナントの id 部を取り出す。
-                // strip_object_id が tenant 不一致を弾くため、共用ストアでも越境オブジェクトは混入しない
-                // （FGA 側の名前空間化に加え、DB 側 org+tenant フィルタと二重防御）。
-                let Some((_, id_part)) = o.split_once(':') else {
-                    continue;
-                };
-                if let Some(local) = ctx.ns().strip_object_id(id_part) {
-                    if let Ok(uuid) = Uuid::parse_str(local) {
-                        known.push(uuid);
+        crate::span_err::storage(
+            async {
+                let limit = limit.clamp(1, 100);
+                let subject = ctx.subject();
+                let mut known: Vec<Uuid> = Vec::new();
+                let mut cut = false;
+                for object_type in [ObjectType::File, ObjectType::Folder] {
+                    let objs = self
+                        .authz
+                        .list_objects(&subject, Relation::Viewer, object_type)
+                        .await?;
+                    cut |= authz::visible::list_may_be_cut(objs.len());
+                    for o in objs {
+                        // "file:<tenant>|<uuid>" / "folder:<tenant>|<uuid>" から自テナントの id 部を取り出す。
+                        // strip_object_id が tenant 不一致を弾くため、共用ストアでも越境オブジェクトは混入しない
+                        // （FGA 側の名前空間化に加え、DB 側 org+tenant フィルタと二重防御）。
+                        let Some((_, id_part)) = o.split_once(':') else {
+                            continue;
+                        };
+                        if let Some(local) = ctx.ns().strip_object_id(id_part) {
+                            if let Ok(uuid) = Uuid::parse_str(local) {
+                                known.push(uuid);
+                            }
+                        }
                     }
                 }
+                let (rows, next) = if cut {
+                    self.scan_shared_with_me(ctx, after, limit, known).await?
+                } else {
+                    self.shared_in_set(ctx, after, limit, &known).await?
+                };
+                self.audit
+                    .record(
+                        ctx,
+                        AuditEntry {
+                            action: AuditAction::NodeSharedWithMeList,
+                            object_type: "organization",
+                            object_id: ctx.org(),
+                            decision: Decision::Allow,
+                            trace_id,
+                            metadata: json!({ "count": rows.len() }),
+                        },
+                    )
+                    .await?;
+                let items = rows
+                    .into_iter()
+                    .map(row_to_node)
+                    .collect::<Result<Vec<_>, _>>()?;
+                tracing::Span::current().record("count", items.len());
+                Ok(SharedPage { items, next })
             }
-        }
-        let (rows, next) = if cut {
-            self.scan_shared_with_me(ctx, after, limit, known).await?
-        } else {
-            self.shared_in_set(ctx, after, limit, &known).await?
-        };
-        self.audit
-            .record(
-                ctx,
-                AuditEntry {
-                    action: AuditAction::NodeSharedWithMeList,
-                    object_type: "organization",
-                    object_id: ctx.org(),
-                    decision: Decision::Allow,
-                    trace_id,
-                    metadata: json!({ "count": rows.len() }),
-                },
-            )
-            .await?;
-        let items = rows
-            .into_iter()
-            .map(row_to_node)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(SharedPage { items, next })
+            .await,
+        )
     }
 
     /// ListObjects が上限より少なく返したときの経路: viewer の集合（id）を DB メタへ keyset で解決する。

@@ -290,7 +290,7 @@ mod tests {
 
         let owner = ctx(authz::PrincipalKind::User, "owner");
         let out: Vec<String> = gw
-            .open_stream(&owner, slot, req.clone())
+            .stream_on_slot(&owner, slot, req.clone())
             .await
             .unwrap()
             .map(|d| match d {
@@ -312,7 +312,7 @@ mod tests {
         // 本人でない呼び出しは、トークンの取得で断る（推論 API へは送らない）。
         let other = ctx(authz::PrincipalKind::User, "someone");
         assert!(matches!(
-            gw.open_stream(&other, slot, req).await,
+            gw.stream_on_slot(&other, slot, req).await,
             Err(LlmError::Config(_))
         ));
         assert_eq!(calls.load(Ordering::SeqCst), 2);

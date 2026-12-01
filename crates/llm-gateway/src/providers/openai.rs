@@ -14,7 +14,6 @@ use serde_json::{json, Value};
 use super::identity::IdentityHeaders;
 use super::think_tags::{split_content, Piece, ThinkSplitter};
 use super::timeouts::RequestClock;
-use super::tool_args;
 use super::tool_names::ToolNameMap;
 use crate::config::LlmTimeouts;
 use crate::model::{Block, GenerateRequest, Message, Role, StopReason, StreamDelta, Usage};
@@ -336,25 +335,26 @@ impl ToolAcc {
             .collect()
     }
 
-    /// 完了イベント（ToolUseStop 列）へ落とす。引数の JSON が読めない呼び出しは `{}` にして渡さず、応答の止まり方
-    /// `stop` が出力の上限でなければ誤りにする（[`super::tool_args`]・BUG-225）。
-    fn drain_stops(&mut self, stop: StopReason) -> Result<Vec<StreamDelta>, LlmError> {
-        let mut broken = 0;
-        let stops = std::mem::take(&mut self.calls)
+    /// 完了イベント（ToolUseStop 列）へ落とす。引数の JSON が読めない呼び出しは `{}` に潰さず、生の文字列の
+    /// まま渡す（agent-core が直すか、直し方の分かるエラーでモデルに返す・BUG-225 を #1408 の修復に寄せた）。
+    fn drain_stops(&mut self) -> Vec<StreamDelta> {
+        std::mem::take(&mut self.calls)
             .into_values()
             .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
-            .filter_map(|(id, _name, args)| {
-                let Some(input) = tool_args::parse("openai", &id, &args) else {
-                    broken += 1;
-                    return None;
+            .map(|(id, name, args)| {
+                // 読めない引数は `{}` に潰さず、生の文字列のまま渡す（agent-core が直すか、
+                // 直し方の分かるエラーで返す）。`{}` だと「引数を渡さなかった」と区別できない。
+                // 空（引数なしの呼び出し）は `{}`。
+                let raw = args.trim();
+                let input: Value = if raw.is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
                 };
-                Some(StreamDelta::ToolUseStop { id, input })
+                let _ = name; // name は id で参照済み（tool_use 側で保持）
+                StreamDelta::ToolUseStop { id, input }
             })
-            .collect();
-        match tool_args::refuse("openai", broken, stop) {
-            Some(e) => Err(e),
-            None => Ok(stops),
-        }
+            .collect()
     }
 
     /// 新しく ID と名前の揃った呼び出しの `ToolUseStart`（呼び出しごとに 1 回）。wire 名（サニタイズ済み）は元の
@@ -371,6 +371,15 @@ impl ToolAcc {
         }
         out
     }
+}
+
+/// デルタの思考。vLLM・一部モデルは `reasoning_content`、OpenRouter・新しい vLLM は `reasoning`
+/// （Qwen3.x の思考はこちらで届く）。どちらも思考として流す。
+fn delta_thinking(delta: &Value) -> Option<&str> {
+    delta
+        .get("reasoning_content")
+        .or_else(|| delta.get("reasoning"))
+        .and_then(Value::as_str)
 }
 
 /// 本文から切り出した断片を中立デルタへ写す。
@@ -479,9 +488,7 @@ impl LlmProvider for OpenAiProvider {
                             refused = true;
                             let _ = tx.unbounded_send(Ok(d));
                         }
-                        // vLLM / 一部モデルは reasoning_content で思考を返す。
-                        if let Some(think) = delta.get("reasoning_content").and_then(Value::as_str)
-                        {
+                        if let Some(think) = delta_thinking(delta) {
                             if !think.is_empty() {
                                 let _ = tx.unbounded_send(Ok(StreamDelta::ThinkingDelta {
                                     text: think.to_string(),
@@ -517,13 +524,7 @@ impl LlmProvider for OpenAiProvider {
             for s in acc.drain_extras() {
                 let _ = tx.unbounded_send(Ok(s));
             }
-            let stops = match acc.drain_stops(stop) {
-                Ok(stops) => stops,
-                Err(e) => {
-                    let _ = tx.unbounded_send(Err(e));
-                    return;
-                }
-            };
+            let stops = acc.drain_stops();
             // Gemini API はツールを呼んでも `finish_reason: "stop"` を返す。呼び出しがあるのに
             // EndTurn で返すと、エージェントがツールを実行せずに終わる。finish_reason が
             // 届かずに切れたストリーム（引数が途中かもしれない）は昇格させない。
@@ -610,6 +611,8 @@ async fn send_waiting_out_rate_limit(
     {
         Some(wait) => {
             tracing::warn!(?wait, "プロバイダが 429 で待ちを指示した（待って送り直す）");
+            // 稼働状況では待つ前の 429 も 1 回の試行として数える（待ちは TTFT から除く）。
+            crate::health::note_rate_limit_wait(wait);
             tokio::time::sleep(wait).await;
             clock.send(again).await
         }
@@ -789,7 +792,7 @@ mod tests {
             &json!([{"index":0,"id":"t1","function":{"name":"doc_search","arguments":"{\"q"}}]),
         );
         acc.ingest(&json!([{"index":0,"function":{"arguments":"uery\":\"経費\"}"}}]));
-        let stops = acc.drain_stops(StopReason::ToolUse).unwrap();
+        let stops = acc.drain_stops();
         assert_eq!(stops.len(), 1);
         match &stops[0] {
             StreamDelta::ToolUseStop { id, input } => {
@@ -800,38 +803,35 @@ mod tests {
         }
     }
 
-    /// 引数の JSON が読めない呼び出しは `{}` にして渡さない（BUG-225）。出力の上限で止まった応答なら、その呼び出しを
-    /// 渡さないだけにし、それ以外は誤りにする。引数の無い呼び出しは `{}` で渡す。
+    /// 引数の JSON が読めない呼び出しは `{}` に潰さず、生の文字列のまま渡す（BUG-225・#1408）。引数の無い
+    /// 呼び出しは `{}` で渡す。
     #[test]
-    fn tool_acc_does_not_hand_over_unreadable_arguments() {
-        let ingest = |acc: &mut ToolAcc| {
+    fn tool_acc_hands_over_unreadable_arguments_as_raw_text() {
+        {
+            let mut acc = ToolAcc::default();
             acc.ingest(&json!([
                 {"index":0,"id":"t1","function":{"name":"list_items","arguments":"{\"filter\":"}},
                 {"index":1,"id":"t2","function":{"name":"list_items","arguments":""}}
             ]));
-        };
-        let mut acc = ToolAcc::default();
-        ingest(&mut acc);
-        match acc.drain_stops(StopReason::ToolUse) {
-            Err(LlmError::Unavailable(m)) => assert_eq!(
-                m,
-                format!(
-                    "{}openai: {}",
-                    crate::provider::CUT_BY_PROVIDER,
-                    tool_args::BROKEN_TOOL_INPUT
-                )
-            ),
-            other => panic!("{other:?}"),
+            let mut stops = acc.drain_stops();
+            stops.sort_by_key(|d| match d {
+                StreamDelta::ToolUseStop { id, .. } => id.clone(),
+                _ => String::new(),
+            });
+            assert_eq!(
+                stops,
+                [
+                    StreamDelta::ToolUseStop {
+                        id: "t1".into(),
+                        input: Value::String("{\"filter\":".into())
+                    },
+                    StreamDelta::ToolUseStop {
+                        id: "t2".into(),
+                        input: json!({})
+                    }
+                ]
+            );
         }
-        let mut acc = ToolAcc::default();
-        ingest(&mut acc);
-        assert_eq!(
-            acc.drain_stops(StopReason::MaxTokens).unwrap(),
-            [StreamDelta::ToolUseStop {
-                id: "t2".into(),
-                input: json!({})
-            }]
-        );
     }
 
     #[test]
@@ -864,8 +864,7 @@ mod tests {
             [("c1".into(), json!({"k":1})), ("c3".into(), json!({"k":3}))]
         );
         let stops: Vec<(String, Value)> = acc
-            .drain_stops(StopReason::ToolUse)
-            .unwrap()
+            .drain_stops()
             .into_iter()
             .map(|d| match d {
                 StreamDelta::ToolUseStop { id, input } => (id, input),

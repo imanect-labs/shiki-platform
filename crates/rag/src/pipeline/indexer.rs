@@ -26,6 +26,8 @@ use crate::embedding::EmbedInput;
 use crate::error::RagError;
 use crate::fulltext::FulltextDoc;
 use crate::parser::{ParseRequest, ParseSource};
+use crate::quality::{QualitySignal, VersionQuality};
+use crate::search_types::IngestSkip;
 use crate::store;
 use crate::types::ChunkKind;
 use crate::vector_store::ChunkPoint;
@@ -66,6 +68,25 @@ pub fn parsable_type(content_type: Option<&str>, file_name: &str) -> Option<Stri
         .rsplit_once('.')
         .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("csv"));
     (base == "application/vnd.ms-excel" && csv_name).then(|| "text/csv".to_string())
+}
+
+/// 形式・大きさで取り込みの対象外になるか（対象なら `None`）。
+///
+/// 取り込みの判定とチャンク一覧 API（「解析前」と「対象外」の見分け）で同じ判定（[`parsable_type`]）を使う。
+#[must_use]
+pub fn ingest_skip(
+    content_type: Option<&str>,
+    file_name: &str,
+    size_bytes: Option<i64>,
+    max_parse_bytes: i64,
+) -> Option<IngestSkip> {
+    if parsable_type(content_type, file_name).is_none() {
+        return Some(IngestSkip::UnsupportedType);
+    }
+    if size_bytes.unwrap_or(0) > max_parse_bytes {
+        return Some(IngestSkip::TooLarge);
+    }
+    None
 }
 
 /// ジョブの結果（ログ・rag_ingest_job の status に対応）。
@@ -227,24 +248,24 @@ async fn index_node(
             ParseSource::Url(&source_url)
         }
     };
-    let parsed = deps
-        .parser
-        .parse(
-            ctx,
-            ParseRequest {
-                source,
-                content_type: &base_type,
-                file_name: &snapshot.name,
-            },
-        )
-        .await?;
+    let parsed = crate::telemetry::parse(
+        deps.parser.as_ref(),
+        ctx,
+        ParseRequest {
+            source,
+            content_type: &base_type,
+            file_name: &snapshot.name,
+        },
+    )
+    .await?;
 
     // chunk（決定的 ID）＋ authz_tags（構造タグ: file 自身＋祖先フォルダ・PIT-1 (b)）。
+    let chunk_params = ChunkParams::default();
     let chunks = chunk_document(
         message.node_id,
         message.version,
         &parsed.blocks,
-        &ChunkParams::default(),
+        &chunk_params,
     );
     let authz_tags = compute_authz_tags(deps, ctx, message.node_id).await?;
 
@@ -256,10 +277,8 @@ async fn index_node(
     // searchable_text() は本文の String を新規に作る。埋め込みと Tantivy で 2 度呼ぶと
     // 文書全文ぶんの確保が二重に走るので、1 度だけ作って使い回す。
     let texts: Vec<String> = embeddable.iter().map(|c| c.searchable_text()).collect();
-    let embedded = deps
-        .embedder
-        .embed(ctx, EmbedInput::Document, &texts)
-        .await?;
+    let embedded =
+        crate::telemetry::embed(deps.embedder.as_ref(), ctx, EmbedInput::Document, &texts).await?;
     if embedded.vectors.len() != embeddable.len() {
         return Err(RagError::Worker(format!(
             "埋め込み応答数の不一致: 期待 {} 実際 {}",
@@ -270,7 +289,10 @@ async fn index_node(
 
     // 差替え: rag_chunk（正本）→ Qdrant → Tantivy。
     // 途中失敗はジョブ再試行で全段やり直し（決定的 ID により冪等）。
-    store::replace_chunks(
+    // 版の解析品質（#44）はチャンクと同じトランザクションで書く（片方だけ残さない）。
+    let quality = VersionQuality::new(parsed.quality, &chunks, chunk_params.max_leaf_chars);
+    let signals = quality.signals();
+    store::replace_chunks_with_quality(
         &deps.pool,
         ctx,
         message.node_id,
@@ -279,8 +301,10 @@ async fn index_node(
         &parsed.blocks,
         &authz_tags,
         deps.embedder.model_version(),
+        Some((&quality, &signals)),
     )
     .await?;
+    count_quality_signals(&signals);
 
     let points: Vec<ChunkPoint> = embeddable
         .iter()
@@ -322,6 +346,26 @@ async fn index_node(
     Ok(IndexOutcome::Indexed {
         chunks: chunks.len(),
     })
+}
+
+/// 閾値を超えた信号ごとに `rag.ingest.parse_quality{signal}` を 1 増やす（#44）。
+///
+/// 保存（チャンクと同じトランザクション）が成功した後にだけ呼ぶ。ジョブの再試行で同じ版が
+/// 再び成功すればまた増えるが、「怪しい文書の取り込みがあった」ことを見る用途なので許容する。
+fn count_quality_signals(signals: &[QualitySignal]) {
+    if signals.is_empty() {
+        return;
+    }
+    let counter = opentelemetry::global::meter("shiki.rag")
+        .u64_counter("rag.ingest.parse_quality")
+        .with_description("閾値を超えた解析品質の信号（版の取り込みごと）")
+        .build();
+    for signal in signals {
+        counter.add(
+            1,
+            &[opentelemetry::KeyValue::new("signal", signal.as_str())],
+        );
+    }
 }
 
 /// フォルダの move/delete/restore を子孫ファイルの個別ジョブへ展開する。
@@ -477,7 +521,7 @@ async fn replace_fulltext(
 
 #[cfg(test)]
 mod tests {
-    use super::parsable_type;
+    use super::*;
 
     /// Excel を入れた Windows のブラウザーが `.csv` に付ける MIME は、名前が `.csv` のときだけ CSV として取り込む
     /// （本物の `.xls` は取り込まない・D-118）。
@@ -500,5 +544,37 @@ mod tests {
         );
         assert_eq!(parsable_type(Some("image/png"), "a.csv"), None);
         assert_eq!(parsable_type(None, "a.csv"), None);
+    }
+
+    #[test]
+    fn ingest_skip_matches_supported_types_and_size_limit() {
+        assert_eq!(
+            ingest_skip(Some("application/pdf"), "a.pdf", Some(10), 100),
+            None
+        );
+        assert_eq!(
+            ingest_skip(Some("Text/Plain; charset=utf-8"), "a.txt", None, 100),
+            None,
+            "パラメータ・大小文字は無視する"
+        );
+        assert_eq!(
+            ingest_skip(Some("image/png"), "a.png", Some(10), 100),
+            Some(IngestSkip::UnsupportedType)
+        );
+        assert_eq!(
+            ingest_skip(None, "a", Some(10), 100),
+            Some(IngestSkip::UnsupportedType)
+        );
+        assert_eq!(
+            ingest_skip(Some("application/pdf"), "a.pdf", Some(101), 100),
+            Some(IngestSkip::TooLarge)
+        );
+    }
+
+    /// 信号が無ければ何もせず、あれば信号ごとに記録する（グローバルの meter は既定で no-op）。
+    #[test]
+    fn count_quality_signals_accepts_every_signal() {
+        count_quality_signals(&[]);
+        count_quality_signals(&QualitySignal::ALL);
     }
 }

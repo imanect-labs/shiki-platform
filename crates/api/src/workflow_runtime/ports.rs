@@ -287,7 +287,8 @@ impl NodePorts for ProdNodePorts {
                 top_k,
                 rag::SearchMode::Hybrid,
                 None,
-                ec.trace_id.as_deref(),
+                rag::AuditTrail::from(ec.trace_id.as_deref())
+                    .with_source(rag::SearchSource::Workflow),
             )
             .await
             .map_err(|e| PortError::unavailable(format!("rag: {e}")))?;

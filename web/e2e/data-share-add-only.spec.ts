@@ -81,10 +81,11 @@ test("テーブルを「追加だけ」で共有すると、相手は追加で�
     await expect(page.getByTestId("data-grid")).toHaveAttribute("data-loaded", "1");
     await page.getByRole("button", { name: "テーブルを共有" }).click();
     const share = page.getByTestId("table-share-dialog");
-    await share.getByPlaceholder("名前・メールで検索").fill("bob");
+    await share.getByPlaceholder("名前や部署で検索").fill("bob");
     const bobRow = share.locator("li", { hasText: "bob@" });
     await expect(bobRow).toBeVisible({ timeout: 10_000 });
-    await bobRow.getByRole("combobox", { name: /と共有する権限$/ }).click();
+    // 付ける権限は検索欄の横で 1 回だけ選ぶ。
+    await share.getByRole("combobox", { name: "追加する相手の権限" }).click();
     // 一覧の中にだけ補足（見られるのは自分が追加したレコードと個別に共有されたレコード）が出る。
     const option = page.getByTestId("share-role-submitter");
     await expect(option).toContainText("見られるのは、自分が追加したレコードと、個別に共有されたレコードです。");

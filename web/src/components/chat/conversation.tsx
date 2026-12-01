@@ -27,6 +27,7 @@ import {
   isEmptyContent,
   notifyThreadsChanged,
   resumeMessage,
+  compactThread,
   setAutonomousMode,
   getChatUiRun,
   streamMessage,
@@ -125,7 +126,7 @@ import {
 import { ThreadShareDialog } from "./share-dialog";
 import { ChatPageHeaderSlot } from "./chat-header-actions";
 import { ThreadExportDialog } from "./thread-export-dialog";
-import { ContextUsageDialog } from "./context-meter";
+import { ContextUsageDialog, type CompactAction } from "./context-meter";
 import type { MetaToolName } from "@/generated/gui-spec";
 import { ApprovalCard, BudgetBanner } from "./agent-progress";
 import {
@@ -444,6 +445,43 @@ export function Conversation({
   }, [scroller, approvalCard, composerHeight]);
   // 順番待ちの発話（サーバ受理済み・生成未開始）。ストリーム行の下に並べる。
   const [queued, setQueued] = React.useState<QueuedMessage[]>([]);
+  // コンテキスト画面の「会話を圧縮」。生成中・順番待ちがある間は押せない（サーバも拒否する）。
+  // 要約のモデルは入力欄で選んでいるもの（未選択は組織の既定）。
+  const generating = stream !== null || queued.length > 0;
+  const compactAction = React.useMemo<CompactAction>(
+    () => ({
+      run: () => compactThread(threadId, readModelChoice(threadId)?.model ?? null),
+      disabledReason: generating
+        ? "回答の生成中は圧縮できません。生成が終わってからお試しください。"
+        : null,
+    }),
+    [threadId, generating],
+  );
+  // 入力欄の `/compact`: コンテキスト画面を開いて圧縮を始める（進み具合と結果をそこで見せる）。
+  // 使用量がまだ無い（画面を出せない）会話では、その場で圧縮して結果を知らせる。
+  const [autoCompact, setAutoCompact] = React.useState(false);
+  const compactStarted = React.useCallback(() => setAutoCompact(false), []);
+  const runBuiltinCommand = React.useCallback(
+    (name: string) => {
+      if (name !== "compact") return;
+      if (contextUsage) {
+        setAutoCompact(true);
+        setContextOpen(true);
+        return;
+      }
+      if (compactAction.disabledReason) {
+        setError(compactAction.disabledReason);
+        return;
+      }
+      compactAction
+        .run()
+        .then(() => setNotice("会話を圧縮しました。次の回答から反映されます。"))
+        .catch((e: unknown) =>
+          setError(e instanceof Error ? e.message : "会話を圧縮できませんでした。"),
+        );
+    },
+    [contextUsage, compactAction],
+  );
   // onDone は makeHandlers の中で閉じ込められるため、最新の件数を ref で見る。
   const queuedCountRef = React.useRef(0);
   React.useEffect(() => {
@@ -1203,7 +1241,14 @@ export function Conversation({
             />
           ) : null}
           <ThreadShareDialog open={shareOpen} onOpenChange={setShareOpen} threadId={threadId} />
-          <ContextUsageDialog usage={contextUsage} open={contextOpen} onOpenChange={setContextOpen} />
+          <ContextUsageDialog
+            usage={contextUsage}
+            open={contextOpen}
+            onOpenChange={setContextOpen}
+            compact={compactAction}
+            autoCompact={autoCompact}
+            onCompactStarted={compactStarted}
+          />
           <ThreadExportDialog
             open={exportOpen}
             onOpenChange={setExportOpen}
@@ -1403,6 +1448,7 @@ export function Conversation({
                   onApprovalModeChange={changeApprovalMode}
                   bypassAllowed={bypassAllowed}
                   threadId={threadId}
+                  onBuiltinCommand={runBuiltinCommand}
                   autoFocus
                 />
               </div>

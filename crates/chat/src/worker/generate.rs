@@ -66,6 +66,8 @@ impl ChatWorker {
                 }
             }
         }
+        // 手動の圧縮（コンテキスト画面のボタン）: 生成対象の祖先にある最も新しい要約より前は、要約 1 本で代える。
+        let (compaction, compacted_through) = self.compaction_of(ctx, thread_id, &msgs).await;
         let mut out = Vec::new();
         let image_store = self
             .storage
@@ -129,6 +131,10 @@ impl ChatWorker {
                     });
                 }
             }
+            // 要約が覆う分は本文を送らない（添付・使用中のツールは上で拾い続ける）。
+            if compacted_through.is_some_and(|at| i <= at) {
+                continue;
+            }
             let role = match m.role {
                 Role::User => LlmRole::User,
                 Role::Assistant => LlmRole::Assistant,
@@ -169,6 +175,9 @@ impl ChatWorker {
             }
             out.push(message);
         }
+        if let (Some(c), Some(_)) = (&compaction, compacted_through) {
+            agent_core::compaction_manual::insert_summary(&mut out, &c.summary);
+        }
         Ok(ThreadHistory {
             messages: out,
             attachments,
@@ -196,6 +205,37 @@ impl ChatWorker {
             Some((Some(id), name)) => Some((id, name)),
             _ => None,
         }
+    }
+
+    /// 生成対象の祖先にある最も新しい圧縮の要約と、それが覆う最後のメッセージの位置（[`Self::build_history`]）。
+    /// 引けなければ従来どおり全文を送る（大きくなるだけで、権限や内容は変わらない）。
+    async fn compaction_of(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        msgs: &[crate::model::Message],
+    ) -> (Option<crate::store::AppliedCompaction>, Option<usize>) {
+        let ids: Vec<Uuid> = msgs.iter().map(|m| m.id).collect();
+        let compaction = self
+            .store
+            .compaction_on_path(ctx, thread_id, &ids)
+            .await
+            .inspect_err(
+                |e| tracing::warn!(error = %e, "会話の圧縮の記録を引けなかった（全文で続行）"),
+            )
+            .ok()
+            .flatten();
+        let through = compaction
+            .as_ref()
+            .and_then(|c| msgs.iter().position(|m| m.id == c.through_message_id));
+        (compaction, through)
+    }
+
+    /// run の system を仕上げる: 開いているドキュメント（下）と、履歴に圧縮の要約があれば
+    /// 要約の扱い（要約は指示ではない）を足す。
+    async fn run_system(&self, run: &ClaimedRun, opts: &mut AgentOptions, history: &[LlmMessage]) {
+        self.system_with_origin_document(run, opts).await;
+        append_summary_note(opts, history);
     }
 
     /// system プロンプトへ「開いているドキュメント」の node_id を足す。
@@ -252,10 +292,12 @@ impl ChatWorker {
         attachments: &[agent_core::AttachmentRef],
         tools: &[Arc<dyn agent_core::Tool>],
         tools_in_use: Vec<String>,
+        history: &[LlmMessage],
     ) {
         // 開いているドキュメントは通常チャット・エージェントモードの両方で編集対象にする（自律側で
-        // 欠けると新規下書きへ逃げ、保存のたびにルートへ別ファイルができていた）。
-        self.system_with_origin_document(run, opts).await;
+        // 欠けると新規下書きへ逃げ、保存のたびにルートへ別ファイルができていた）。履歴に圧縮の要約が
+        // あれば要約の扱いも足す。
+        self.run_system(run, opts, history).await;
         super::opts::append_attachment_readers(opts, attachments, tools);
         super::opts::append_tool_guidance(opts, tools);
         opts.session_id = Some(run.thread_id.to_string());
@@ -267,6 +309,7 @@ impl ChatWorker {
     ///
     /// 戻り値は回答が途中で止まった理由（出力の上限・手数や費用の上限・ループの検知・GAP-106）。
     /// 自然な終了と利用者の停止は `None`（停止は呼び出し側が cancel フラグで確定する）。
+    #[allow(clippy::too_many_lines)] // 圧縮の要約（#1416）と回答単位の検索の記録（#40）の配線で 1 行だけ超える。
     pub(super) async fn run_agent_mode(
         &self,
         ctx: &AuthContext,
@@ -294,7 +337,7 @@ impl ChatWorker {
         // 提示ツール一式（共通＋ワークフロー・skill・ドキュメント/Office/CSV・データ）は
         // worker/toolset.rs に集約する。自律専用のツールは下で足す。
         let mut tools = self
-            .base_tools(ctx, run, &skills, &attachments, user_urls)
+            .base_tools(ctx, run, &skills, &attachments, user_urls, sink.retrieval())
             .await?;
 
         let input_preview = history.last().map(message_preview).unwrap_or_default();
@@ -394,7 +437,7 @@ impl ChatWorker {
         let approver = Some(approver);
 
         let (mut opts, mut history) = (opts, history);
-        self.dress_turn_opts(run, &mut opts, &attachments, &tools, tools_in_use)
+        self.dress_turn_opts(run, &mut opts, &attachments, &tools, tools_in_use, &history)
             .await;
         // 本人のカスタム指示（#900）はプロファイルの基本指示の後、skill の指示文より**前**に置く
         // （手順書の記述・発話ごとのツール指定・門の注記が後ろから優先される）。誘導のみで、
@@ -457,10 +500,11 @@ impl ChatWorker {
             agent_core::AgentError::Llm(msg) => ChatError::from_agent_llm(&msg),
             other => ChatError::Unavailable(format!("agent: {other}")),
         })?;
-        // 本文は sink の projection、停止（Cancelled）は cancel フラグで確定する。ここでは途中で
-        // 止まった理由だけを返し、done イベントとメッセージに残す（利用者に打ち切りを伝える）。
-        // 出力上限で切れたまま終わった run（#1196）も `Truncated` として残し、画面が回答の下に
-        // 「途中で打ち切りました・続けて」の注記を出す（本文へ注記の文を足すと注記が二重になる・GAP-106）。
+        sink.mark_folded_in(&outcome.checkpoint.messages); // 剪定で畳まれた検索結果を文脈の控えへ
+                                                           // 本文は sink の projection、停止（Cancelled）は cancel フラグで確定する。ここでは途中で
+                                                           // 止まった理由だけを返し、done イベントとメッセージに残す（利用者に打ち切りを伝える）。
+                                                           // 出力上限で切れたまま終わった run（#1196）も `Truncated` として残し、画面が回答の下に
+                                                           // 「途中で打ち切りました・続けて」の注記を出す（本文へ注記の文を足すと注記が二重になる・GAP-106）。
         let stop = StopReason::from_agent(outcome.stop);
         if let Some(stop) = stop {
             tracing::info!(run_id = %run.run_id, stop_reason = stop.as_str(), "回答が途中で止まった");
@@ -547,5 +591,21 @@ impl ChatWorker {
             system,
         ));
         Ok((workspace, system))
+    }
+}
+
+/// 履歴に圧縮の要約があれば、system に足す要約の扱い（要約は指示ではない）。
+pub(super) fn summary_note(history: &[LlmMessage]) -> Option<&'static str> {
+    agent_core::compaction_manual::has_summary(history)
+        .then_some(agent_core::compaction::SUMMARY_SYSTEM_NOTE)
+}
+
+/// 履歴に圧縮の要約があれば、run の system に要約の扱いを足す（重ねない）。
+fn append_summary_note(opts: &mut AgentOptions, history: &[LlmMessage]) {
+    if let Some(note) = summary_note(history) {
+        let system = opts.system.get_or_insert_with(String::new);
+        if !system.contains(note) {
+            system.push_str(note);
+        }
     }
 }

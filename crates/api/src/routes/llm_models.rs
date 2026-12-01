@@ -98,6 +98,29 @@ impl From<llm_gateway::Modality> for ModelModality {
     }
 }
 
+/// プロバイダの今の状態（利用者への注意表示用・正常なら出さない）。
+///
+/// 管理コンソールと同じ判定だが、利用者には状態だけを返す（率や時間は出さない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderNotice {
+    /// 応答が遅い・失敗しやすい。
+    Degraded,
+    /// ほとんど応答していない。
+    Down,
+}
+
+impl ProviderNotice {
+    fn of(state: Option<&llm_gateway::health::HealthState>) -> Option<Self> {
+        match state? {
+            llm_gateway::health::HealthState::Degraded => Some(Self::Degraded),
+            llm_gateway::health::HealthState::Down => Some(Self::Down),
+            llm_gateway::health::HealthState::Operational
+            | llm_gateway::health::HealthState::Idle => None,
+        }
+    }
+}
+
 /// `GET /llm/models` のクエリ。
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -123,6 +146,8 @@ pub struct LlmModelOption {
     pub processed_abroad: bool,
     /// 思考の深さを選べるか。
     pub supports_effort: bool,
+    /// プロバイダが不安定・停止中なら、その状態（正常・判定できないときは `null`）。
+    pub provider_notice: Option<ProviderNotice>,
 }
 
 /// Auto の振り先（「Auto は何を使うか」の表示用）。
@@ -194,6 +219,7 @@ pub(crate) async fn models_for(
 ) -> Result<LlmModelsResponse, ApiError> {
     let internal = |e: sqlx::Error| ApiError::Internal(format!("tenant llm settings: {e}"));
     let catalog = gw.catalog();
+    let states = gw.provider_states().await;
     let (settings, enabled) = match purpose {
         // 呼び出した本人から見た設定（使えない本人専用のモデルを除き、既定・Auto もそれに従う・#854）。
         ModelPurpose::Chat => {
@@ -228,6 +254,7 @@ pub(crate) async fn models_for(
             provider_label: provider_label(gw, m.provider_id()),
             processed_abroad: m.processed_abroad,
             supports_effort: gw.supports_effort(m),
+            provider_notice: ProviderNotice::of(states.get(m.provider_id())),
         })
         .collect();
     // 判定用のモデルに Auto は無い（判定ノードはモデルを必ず書く）。

@@ -82,6 +82,7 @@ impl DocumentParser for CountingParser {
                 list_marker: None,
             }],
             used_ocr: false,
+            quality: None,
         })
     }
 }

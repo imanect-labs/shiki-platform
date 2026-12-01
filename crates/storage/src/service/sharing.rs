@@ -113,6 +113,11 @@ impl StorageService {
     /// 「ACL は変わったが監査が無い」状態を残さない。ただし補償は **実際に付与したとき
     /// （`write_tuple` が `true`）のみ**行う。冪等 no-op（既共有の再共有）を巻き戻すと
     /// 既存共有を誤って剥奪してしまうため（idempotent 補償の逆破壊を防ぐ）。
+    #[tracing::instrument(
+        name = "storage.share_node",
+        skip_all,
+        fields(tenant_id = ctx.tenant_id(), node_id = %node_id),
+    )]
     pub async fn share_node(
         &self,
         ctx: &AuthContext,
@@ -121,16 +126,21 @@ impl StorageService {
         role: ShareRole,
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
-        validate_share_target(target)?;
-        let obj = self
-            .authorize_share_admin(ctx, node_id, AuditAction::NodeShare, trace_id)
-            .await?;
-        self.change_share(
-            ctx,
-            ShareChange::Grant,
-            ShareAudit::new(node_id, obj, target, role, trace_id),
+        crate::span_err::storage(
+            async {
+                validate_share_target(target)?;
+                let obj = self
+                    .authorize_share_admin(ctx, node_id, AuditAction::NodeShare, trace_id)
+                    .await?;
+                self.change_share(
+                    ctx,
+                    ShareChange::Grant,
+                    ShareAudit::new(node_id, obj, target, role, trace_id),
+                )
+                .await
+            }
+            .await,
         )
-        .await
     }
 
     /// 共有を解除する（owner 権限・冪等）。
@@ -138,6 +148,11 @@ impl StorageService {
     /// PIT-11: read 認可は HIGHER_CONSISTENCY で問い合わせるため、剥奪は次リクエストから即時に効く。
     /// 監査失敗時は剥奪を補償付与するが、**実際に剥奪したとき（`delete_tuple` が `true`）のみ**。
     /// 冪等 no-op（未共有の unshare）を巻き戻すと存在しなかった権限を新規付与してしまうため。
+    #[tracing::instrument(
+        name = "storage.unshare_node",
+        skip_all,
+        fields(tenant_id = ctx.tenant_id(), node_id = %node_id),
+    )]
     pub async fn unshare_node(
         &self,
         ctx: &AuthContext,
@@ -146,16 +161,21 @@ impl StorageService {
         role: ShareRole,
         trace_id: Option<&str>,
     ) -> Result<(), StorageError> {
-        validate_share_target(target)?;
-        let obj = self
-            .authorize_share_admin(ctx, node_id, AuditAction::NodeUnshare, trace_id)
-            .await?;
-        self.change_share(
-            ctx,
-            ShareChange::Revoke,
-            ShareAudit::new(node_id, obj, target, role, trace_id),
+        crate::span_err::storage(
+            async {
+                validate_share_target(target)?;
+                let obj = self
+                    .authorize_share_admin(ctx, node_id, AuditAction::NodeUnshare, trace_id)
+                    .await?;
+                self.change_share(
+                    ctx,
+                    ShareChange::Revoke,
+                    ShareAudit::new(node_id, obj, target, role, trace_id),
+                )
+                .await
+            }
+            .await,
         )
-        .await
     }
 
     /// 共有の付け外しの FGA の区間（タプルの付け外し → 監査 → 監査の失敗で戻す）を、別のタスクで最後まで
@@ -203,28 +223,37 @@ impl StorageService {
     /// 親フォルダからの継承は含めない＝「このノードで誰に共有したか」の管理ビュー）。
     /// 相手の表示名（user は email も）は呼び出し元テナント（＋ org）のディレクトリから 1 クエリで
     /// 一括解決する（#741）。解決失敗は非致命（名前は表示補助・一覧自体は返す）。
+    #[tracing::instrument(
+        name = "storage.list_shares",
+        skip_all,
+        fields(tenant_id = ctx.tenant_id(), node_id = %node_id, count = tracing::field::Empty),
+    )]
     pub async fn list_shares(
         &self,
         ctx: &AuthContext,
         node_id: Uuid,
         trace_id: Option<&str>,
     ) -> Result<Vec<ShareEntry>, StorageError> {
-        let obj = self
-            .authorize_share_admin(ctx, node_id, AuditAction::NodeSharesList, trace_id)
-            .await?;
-        let tuples = self.authz.read_tuples(&obj, None).await?;
-        let mut shares = Vec::new();
-        for t in tuples {
-            // viewer/editor のみ共有として扱う（owner/parent は管理対象外）。
-            let Some(role) = Relation::parse(&t.relation).and_then(ShareRole::from_relation) else {
-                continue;
-            };
-            let Some(target) = ShareTarget::parse_subject(&ctx.ns(), &t.user) else {
-                continue;
-            };
-            shares.push((target, role));
-        }
-        let profiles = crate::directory::resolve_share_profiles(
+        crate::span_err::storage(
+            async {
+                let obj = self
+                    .authorize_share_admin(ctx, node_id, AuditAction::NodeSharesList, trace_id)
+                    .await?;
+                let tuples = self.authz.read_tuples(&obj, None).await?;
+                let mut shares = Vec::new();
+                for t in tuples {
+                    // viewer/editor のみ共有として扱う（owner/parent は管理対象外）。
+                    let Some(role) =
+                        Relation::parse(&t.relation).and_then(ShareRole::from_relation)
+                    else {
+                        continue;
+                    };
+                    let Some(target) = ShareTarget::parse_subject(&ctx.ns(), &t.user) else {
+                        continue;
+                    };
+                    shares.push((target, role));
+                }
+                let profiles = crate::directory::resolve_share_profiles(
             &self.db,
             ctx,
             shares.iter().map(|(t, _)| t),
@@ -234,18 +263,22 @@ impl StorageService {
             tracing::warn!(error = %e, "共有相手の表示名解決に失敗（ID 表示へフォールバック）");
             crate::directory::ShareProfiles::default()
         });
-        Ok(shares
-            .into_iter()
-            .map(|(target, role)| {
-                let p = profiles.get(&target);
-                ShareEntry {
-                    target,
-                    role,
-                    display_name: p.display_name,
-                    email: p.email,
-                }
-            })
-            .collect())
+                tracing::Span::current().record("count", shares.len());
+                Ok(shares
+                    .into_iter()
+                    .map(|(target, role)| {
+                        let p = profiles.get(&target);
+                        ShareEntry {
+                            target,
+                            role,
+                            display_name: p.display_name,
+                            email: p.email,
+                        }
+                    })
+                    .collect())
+            }
+            .await,
+        )
     }
 
     /// 共有管理（share/unshare/list）の前段: ノードの存在確認＋owner 認可。FGA object を返す。

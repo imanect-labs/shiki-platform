@@ -180,6 +180,8 @@ impl From<rag::RagError> for ApiError {
             RE::Http(_) | RE::Worker(_) | RE::Vector(_) => {
                 ApiError::ServiceUnavailable(format!("rag: {err}"))
             }
+            // 読めない／存在しない／別 org を区別しない 404（診断・#39）。
+            RE::NotFound => ApiError::NotFound,
             other => ApiError::Internal(format!("rag: {other}")),
         }
     }

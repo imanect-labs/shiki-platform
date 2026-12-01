@@ -189,6 +189,7 @@ mod internal_io;
 mod labels;
 mod move_rename;
 mod node_scan;
+mod post_filter;
 mod proposal;
 mod purge;
 mod purge_empty;
@@ -213,6 +214,7 @@ mod workspace_io;
 
 pub use labels::{NodeLabel, MAX_NODE_LABELS};
 pub use node_scan::{named_scan_sql, NODE_SCAN_MAX_CHECKS};
+use post_filter::{ancestor_decisions, post_filter_front};
 pub use purge::{PurgeOutcome, PurgeReport};
 pub use purge_empty::{
     EmptyTrashOutcome, TrashEntry, TrashPage, EMPTY_TRASH_MAX_NODES, EMPTY_TRASH_MAX_ROOTS,

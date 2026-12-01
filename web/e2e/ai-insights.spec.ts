@@ -45,6 +45,28 @@ test.describe("AI 活用分析", () => {
     await expect(page.getByText("分析の設定を保存しました", { exact: true })).toBeVisible();
   });
 
+  test("検索の取りこぼしは件数の推移・原因の内訳・事例を出す", async ({ page }) => {
+    // 画面を開くだけ（会話・評価は作らない。後続のテストに状態を残さないため）。
+    // 検索語・本文・検索した人が応答に入らないことは Rust の結合テスト（insights_misses_it）が確かめている。
+    await loginViaKeycloak(page);
+    await page.goto("/admin/ai/insights");
+    await page.getByRole("navigation", { name: "AI" }).getByRole("link", { name: "検索の取りこぼし" }).click();
+    await expect(page.getByRole("heading", { name: "検索の取りこぼし" })).toBeVisible();
+    const tiles = page.getByRole("region", { name: "取りこぼしの件数" });
+    for (const label of ["ゼロ件", "引用されなかった", "検索し直し", "本人申告"]) {
+      await expect(tiles).toContainText(label);
+    }
+    await expect(page.getByText("件数の推移")).toBeVisible();
+    await expect(page.getByText("原因の内訳")).toBeVisible();
+    // 事例は表・「事例はありません」・「5 人未満のため表示しません」のどれか（dev seed の人数による）。
+    await expect(
+      page
+        .getByRole("table", { name: /取りこぼしの事例/ })
+        .or(page.getByText("この期間に取りこぼしの事例はありません"))
+        .or(page.getByText(/5 人未満のため、個人が分からないよう/)),
+    ).toBeVisible();
+  });
+
   test("前提の時間は範囲外だと保存できない", async ({ page }) => {
     await loginViaKeycloak(page);
     await page.goto("/admin/ai/insights/settings");
@@ -90,5 +112,240 @@ test.describe("回答の評価", () => {
       "aria-pressed",
       "false",
     );
+  });
+});
+
+test.describe("見つからなかった文書", () => {
+  test("「見つからない」で出てほしかった文書を選ぶと、見落とした段階が出て、管理画面で数えられる", async ({
+    page,
+  }) => {
+    await loginViaKeycloak(page);
+    const name = `旅費規程-${Date.now()}.txt`;
+    // 一覧を読み終えてから入れる（読み込み前だとアップロードの処理がまだ付いていない）。
+    const listed = page.waitForResponse((r) => r.url().includes("/api/nodes?") && r.ok());
+    await page.goto("/drive");
+    await listed;
+    const finalized = page.waitForResponse(
+      (r) => /\/api\/files\/[^/]+\/finalize$/.test(r.url()) && r.ok(),
+      { timeout: 60_000 },
+    );
+    await page
+      .locator('input[type="file"]:not([webkitdirectory])')
+      .first()
+      .setInputFiles({
+        name,
+        mimeType: "text/plain",
+        buffer: Buffer.from("出張の宿泊費の上限は 1 泊 1 万 2 千円です。"),
+      });
+    const fileId = ((await (await finalized).json()) as { id: string }).id;
+
+    // CI の E2E は検索（RAG）を無効にして動かすので、サーバは「選べない」と返す（検索が無いと
+    // 調べられないため）。そのときだけ、検索に依存する応答（選べるか・調べた結果・集計）を
+    // 差し替えて画面の流れを確かめる。サーバ側の判定・保存・拒否は Rust の結合テスト
+    // （chat_http・search_diagnose_it・insights_it）が実 DB で確かめている。
+    let stubbed = false;
+    await page.route(/\/api\/threads\/[^/]+\/feedback$/, async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as { expected_docs_enabled: boolean };
+      if (!body.expected_docs_enabled) stubbed = true;
+      await route.fulfill({ response: res, json: { ...body, expected_docs_enabled: true } });
+    });
+    await page.route(/\/feedback\/expected$/, async (route) => {
+      if (!stubbed) return route.continue();
+      await route.fulfill({
+        json: {
+          items: [
+            {
+              file_id: fileId,
+              stage: "indexing",
+              dense_rank: null,
+              keyword_rank: null,
+              rerank_rank: null,
+              score: null,
+            },
+          ],
+        },
+      });
+    });
+    await page.route(/\/api\/org-admin\/insights\/missed-documents/, async (route) => {
+      if (!stubbed) return route.continue();
+      await route.fulfill({
+        json: {
+          items: [{ file_id: fileId, name, count: 1, stages: [{ stage: "indexing", count: 1 }] }],
+          hidden: [],
+          total: 1,
+        },
+      });
+    });
+
+    await page.goto("/");
+    await page.getByLabel("メッセージを入力").fill("出張の宿泊費の上限は？");
+    await page.getByRole("button", { name: "送信" }).click();
+    await page.waitForURL(/\/c\//);
+    const down = page.getByRole("button", { name: "役に立たなかった" }).last();
+    await expect(down).toBeVisible({ timeout: 30_000 });
+    await down.click();
+    await page
+      .getByRole("button", { name: "社内の情報が見つからない" })
+      .click();
+    await page
+      .getByRole("button", { name: /出てほしかった文書を選ぶ/ })
+      .click();
+
+    const dialog = page.getByRole("dialog", {
+      name: "出てほしかった文書を教えてください",
+    });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "送信" })).toBeDisabled();
+    await dialog.getByRole("button", { name: "ドライブから選ぶ" }).click();
+    const picker = page.getByRole("dialog", {
+      name: "出てほしかった文書を選ぶ",
+    });
+    await picker.getByRole("button", { name }).click();
+    await expect(
+      dialog.getByRole("list", { name: "選んだ文書" }),
+    ).toContainText(name);
+    await dialog.getByRole("button", { name: "送信" }).click();
+    const result = dialog.getByRole("status");
+    await expect(result).toContainText("ありがとうございます", {
+      timeout: 30_000,
+    });
+    await expect(result).toContainText(name);
+    await dialog.getByText("閉じる", { exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    // 管理者（alice）は文書ごとの回数を見られる（質問・選んだ人は出ない）。
+    await page.goto("/admin/ai/insights/missed-documents");
+    await expect(
+      page.getByRole("heading", { name: "見つからなかった文書" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("row", { name: new RegExp(name) }),
+    ).toBeVisible();
+  });
+
+  test("回答の後に入れた文書が再検索で見つかっても、回答時に見つかったとは表示しない", async ({
+    page,
+  }) => {
+    await loginViaKeycloak(page);
+    // 先に質問して回答を受け取る（この時点で次の文書はまだ無い＝回答時の検索の対象外）。
+    await page.goto("/");
+    await page.getByLabel("メッセージを入力").fill("出張の日当はいくら？");
+    await page.getByRole("button", { name: "送信" }).click();
+    await page.waitForURL(/\/c\//);
+    const threadUrl = page.url();
+    await expect(
+      page.getByRole("button", { name: "役に立たなかった" }).last(),
+    ).toBeVisible({ timeout: 30_000 });
+
+    // 回答の後に文書を入れる。
+    const name = `日当規程-${Date.now()}.txt`;
+    const listed = page.waitForResponse((r) => r.url().includes("/api/nodes?") && r.ok());
+    await page.goto("/drive");
+    await listed;
+    const finalized = page.waitForResponse(
+      (r) => /\/api\/files\/[^/]+\/finalize$/.test(r.url()) && r.ok(),
+      { timeout: 60_000 },
+    );
+    await page
+      .locator('input[type="file"]:not([webkitdirectory])')
+      .first()
+      .setInputFiles({
+        name,
+        mimeType: "text/plain",
+        buffer: Buffer.from("出張の日当は 1 日 2 千円です。"),
+      });
+    const fileId = ((await (await finalized).json()) as { id: string }).id;
+
+    // 再検索で「見つかった（included）」になった場合の表示を確かめる。検索の有無に左右されないよう、
+    // 調べた結果は常に included に差し替える（判定そのものは Rust の結合テストが確かめている）。
+    await page.route(/\/api\/threads\/[^/]+\/feedback$/, async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as { expected_docs_enabled: boolean };
+      await route.fulfill({ response: res, json: { ...body, expected_docs_enabled: true } });
+    });
+    await page.route(/\/feedback\/expected$/, (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            {
+              file_id: fileId,
+              stage: "included",
+              dense_rank: 1,
+              keyword_rank: 1,
+              rerank_rank: 1,
+              score: 0.9,
+            },
+          ],
+        },
+      }),
+    );
+
+    await page.goto(threadUrl);
+    const down = page.getByRole("button", { name: "役に立たなかった" }).last();
+    await expect(down).toBeVisible({ timeout: 30_000 });
+    await down.click();
+    await page.getByRole("button", { name: "社内の情報が見つからない" }).click();
+    await page.getByRole("button", { name: /出てほしかった文書を選ぶ/ }).click();
+    const dialog = page.getByRole("dialog", { name: "出てほしかった文書を教えてください" });
+    await dialog.getByRole("button", { name: "ドライブから選ぶ" }).click();
+    await page
+      .getByRole("dialog", { name: "出てほしかった文書を選ぶ" })
+      .getByRole("button", { name })
+      .click();
+    await dialog.getByRole("button", { name: "送信" }).click();
+
+    const result = dialog.getByRole("status");
+    await expect(result).toContainText("ありがとうございます", { timeout: 30_000 });
+    await expect(result).toContainText("現在の状態でもう一度検索した結果です");
+    await expect(
+      result.getByRole("list", { name: "再検索の結果" }).getByRole("listitem"),
+    ).toContainText("今回の再検索では見つかりました。回答時に使われたかは分かりません。");
+    // 回答時に見つかっていた・回答の作り方が原因、とは言わない。
+    await expect(result).not.toContainText("見つかっていました");
+    await expect(result).not.toContainText("回答の作り方");
+  });
+
+  test("組織の設定でオフにすると、出てほしかった文書を選べない", async ({
+    page,
+  }) => {
+    await loginViaKeycloak(page);
+    await page.goto("/admin/ai/insights/settings");
+    const toggle = page.getByRole("switch", {
+      name: "見つからなかった文書を教えてもらう",
+    });
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await page.getByRole("button", { name: "変更を保存" }).click();
+    await expect(
+      page.getByText("分析の設定を保存しました", { exact: true }),
+    ).toBeVisible();
+    try {
+      await page.goto("/");
+      await page.getByLabel("メッセージを入力").fill("設定オフの確認");
+      await page.getByRole("button", { name: "送信" }).click();
+      await page.waitForURL(/\/c\//);
+      const down = page
+        .getByRole("button", { name: "役に立たなかった" })
+        .last();
+      await expect(down).toBeVisible({ timeout: 30_000 });
+      await down.click();
+      await page
+        .getByRole("button", { name: "社内の情報が見つからない" })
+        .click();
+      await expect(
+        page.getByRole("button", { name: /出てほしかった文書を選ぶ/ }),
+      ).toHaveCount(0);
+    } finally {
+      // 後片付け（再実行でも同じ前提にする）。
+      await page.goto("/admin/ai/insights/settings");
+      await page
+        .getByRole("switch", { name: "見つからなかった文書を教えてもらう" })
+        .click();
+      await page.getByRole("button", { name: "変更を保存" }).click();
+      await expect(
+        page.getByText("分析の設定を保存しました", { exact: true }),
+      ).toBeVisible();
+    }
   });
 });

@@ -9,7 +9,7 @@ use llm_gateway::Message as LlmMessage;
 use crate::model::ContentBlock;
 
 /// content block 列からテキスト（＋添付名・参照メモ）を抽出する（LLM 履歴用）。
-pub(super) fn message_text(blocks: &[ContentBlock]) -> String {
+pub(crate) fn message_text(blocks: &[ContentBlock]) -> String {
     message_text_with(blocks, &|_| true, &SkillViews::new())
 }
 
@@ -416,7 +416,12 @@ pub(super) fn message_preview(m: &LlmMessage) -> String {
         .filter_map(|b| match b {
             // 前のターンの作業記録（history_work_log）は発話ではない（検索クエリ・Langfuse の
             // 入力に混ぜない）。
-            llm_gateway::Block::Text { text } if !text.starts_with(llm_gateway::WORK_LOG_MARK) => {
+            // 圧縮の要約（agent-core の手動・自動の圧縮）も発話ではない。混ぜると、別の話題の質問でも
+            // 過去の会話全体に引っ張られた検索になる。
+            llm_gateway::Block::Text { text }
+                if !text.starts_with(llm_gateway::WORK_LOG_MARK)
+                    && !text.starts_with(llm_gateway::SUMMARY_MARK) =>
+            {
                 Some(text.as_str())
             }
             _ => None,
@@ -884,5 +889,21 @@ mod tests {
             origin_document_tools(None),
             [T::DocumentRead, T::DocumentEdit]
         );
+    }
+
+    #[test]
+    fn message_preview_skips_the_compaction_summary() {
+        let m = llm_gateway::Message {
+            role: llm_gateway::Role::User,
+            content: vec![
+                llm_gateway::Block::Text {
+                    text: format!("{}\n過去の会話の要約", llm_gateway::SUMMARY_MARK),
+                },
+                llm_gateway::Block::Text {
+                    text: "新しい質問".into(),
+                },
+            ],
+        };
+        assert_eq!(super::message_preview(&m), "新しい質問");
     }
 }
