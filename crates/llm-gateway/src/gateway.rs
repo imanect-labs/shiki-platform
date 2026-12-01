@@ -38,6 +38,7 @@ use tracing::Instrument;
 /// ChatGPT プランの照合・モデルの見え方（gateway.rs の行数上限のため分割）。
 mod chatgpt_gate;
 mod health_gate;
+mod trace_gate;
 mod user_provider_gate;
 
 /// 会計の「利用元」（管理画面の利用元別集計・`llm_usage.source`）。
