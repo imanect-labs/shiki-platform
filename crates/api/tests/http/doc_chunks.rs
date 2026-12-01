@@ -549,5 +549,22 @@ async fn version_chunks_returns_window_for_reader_and_hides_from_others() {
     assert_eq!(rows[0]["ordinals"], serde_json::json!([0, 1]));
     assert_eq!(rows[1]["ordinals"], serde_json::json!([2, 4]));
 
+    // 取り込みの対象外は理由を返す（形式 → unsupported_type、大きさ → too_large）。
+    // 判定は取り込みと同じ ingest_skip（node の現在の content_type・size_bytes で決まる）。
+    for (content_type, size, expected) in [
+        ("image/png", 10_i64, "unsupported_type"),
+        ("application/pdf", i64::MAX / 2, "too_large"),
+    ] {
+        sqlx::query("update node set content_type = $2, size_bytes = $3 where id = $1")
+            .bind(readable)
+            .bind(content_type)
+            .bind(size)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, page) = get_as(app.clone(), "sid-chunks", &tenant, &base).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["skipped"], expected, "{content_type} {size}");
+    }
     let _ = std::fs::remove_dir_all(&index_dir);
 }

@@ -190,7 +190,24 @@ test("解析の結果: 対象外の形式・解析前・エラー・開けない
   await page.getByTestId("analysis-retry").click();
   await expect(page.getByText("ファイルが大きすぎるため解析していません")).toBeVisible();
 
-  // 検索が無効な環境（503）は、再試行させずに理由を出す。
+  // 区切りが 0 件でも、品質の信号があれば警告を出す（文字が取れない・代わりの解析など）。
+  respond = () => empty(null, { metrics: QUALITY.metrics, signals: ["no_text_pages", "fallback"] });
+  await page.goto(url);
+  await expect(page.getByText("本文を取り出せませんでした")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("analysis-warnings").locator("[data-signal]")).toHaveCount(2);
+  await expect(page.getByText("通常の方法で解析できませんでした")).toBeVisible();
+
+  // 続きの読み込みで読めなくなった（共有の解除など）ら、取得済みの本文も消して「開けません」にする。
+  await mockChunks(page, fileId, (from) =>
+    from === 0 ? { status: 200, body: FIRST_PAGE } : { status: 404, body: { status: 404, title: "Not Found" } },
+  );
+  await page.goto(url);
+  await expect(page.getByText("このファイルの解析の結果は開けません")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("基本料金は月額 1,000 円です。")).toHaveCount(0);
+  await page.unroute(new RegExp(`/api/files/${fileId}/versions/\\d+/chunks`));
+  await mockChunks(page, fileId, () => respond());
+
+
   respond = () => ({ status: 503, body: { status: 503, title: "Service Unavailable" } });
   await page.goto(url);
   await expect(page.getByText("文書の検索が無効になっています")).toBeVisible({ timeout: 20_000 });

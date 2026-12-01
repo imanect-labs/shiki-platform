@@ -41,6 +41,11 @@ import { cn } from "@/lib/utils";
 
 import { CHUNK_KIND_LABEL, scalarLength, signalText } from "./quality-text";
 
+/// 読めなくなった（共有の解除・削除）。取得済みの本文も画面から消す。
+function lostAccess(e: unknown): boolean {
+  return e instanceof StorageApiError && (e.status === 403 || e.status === 404);
+}
+
 /// 1 回に読む区切りの数。
 const PAGE_SIZE = 50;
 
@@ -64,6 +69,9 @@ export function FileAnalysisView({ id }: { id: string }) {
   const [reloadKey, setReloadKey] = React.useState(0);
   const [loadingMore, setLoadingMore] = React.useState(false);
   const [moreFailed, setMoreFailed] = React.useState(false);
+  // 追加取得の排他。番兵と「続きを読み込む」が同時に走っても、同じ窓を二重に足さない
+  //（loadingMore は描画後にしか反映されないので、同じ tick の 2 回目を止められない）。
+  const loadingMoreRef = React.useRef(false);
   const [showContext, setShowContext] = React.useState(false);
   const back = useEditorBack();
 
@@ -95,7 +103,7 @@ export function FileAnalysisView({ id }: { id: string }) {
         });
       } catch (e) {
         if (!active) return;
-        if (e instanceof StorageApiError && (e.status === 403 || e.status === 404)) {
+        if (lostAccess(e)) {
           setState({ phase: "unavailable" });
         } else {
           setState({
@@ -125,25 +133,30 @@ export function FileAnalysisView({ id }: { id: string }) {
   );
 
   const loadMore = React.useCallback(async () => {
-    if (!data || data.nextFrom == null || loadingMore) return;
+    if (!data || data.nextFrom == null || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    const from = data.nextFrom;
     setLoadingMore(true);
     setMoreFailed(false);
     try {
-      const page = await getVersionChunks(data.node.id, data.version, { from: data.nextFrom, limit: PAGE_SIZE });
+      const page = await getVersionChunks(data.node.id, data.version, { from, limit: PAGE_SIZE });
       setState((cur) =>
-        cur.phase === "ready" && cur.data.node.id === data.node.id
+        // 窓の先頭が変わっていれば（別の取得が先に足した）捨てる。
+        cur.phase === "ready" && cur.data.node.id === data.node.id && cur.data.nextFrom === from
           ? {
               phase: "ready",
               data: { ...cur.data, chunks: [...cur.data.chunks, ...page.chunks], nextFrom: page.next_from ?? null },
             }
           : cur,
       );
-    } catch {
-      setMoreFailed(true);
+    } catch (e) {
+      if (lostAccess(e)) setState({ phase: "unavailable" });
+      else setMoreFailed(true);
     } finally {
+      loadingMoreRef.current = false;
       setLoadingMore(false);
     }
-  }, [data, loadingMore]);
+  }, [data]);
 
   /// 20,000 文字で切れた本文の続きを読み、そのチャンクの本文に継ぎ足す。
   const readRest = React.useCallback(
@@ -174,6 +187,10 @@ export function FileAnalysisView({ id }: { id: string }) {
             : cur,
         );
       } catch (e) {
+        if (lostAccess(e)) {
+          setState({ phase: "unavailable" });
+          return;
+        }
         toast({
           variant: "destructive",
           title: "本文の続きを読み込めませんでした",
@@ -239,7 +256,14 @@ export function FileAnalysisView({ id }: { id: string }) {
         </div>
 
         {chunks.length === 0 ? (
-          <NoChunks skipped={skipped} parsed={quality != null} onReload={reload} />
+          <>
+            {quality && quality.signals.length > 0 ? (
+              <div className="mb-6">
+                <QualitySection quality={quality} />
+              </div>
+            ) : null}
+            <NoChunks skipped={skipped} parsed={quality != null} onReload={reload} />
+          </>
         ) : (
           <>
             <p className="mb-5 text-sm text-muted-foreground">
