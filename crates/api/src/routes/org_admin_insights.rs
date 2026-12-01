@@ -25,6 +25,7 @@ use crate::{
         report::{
             adoption::{Adoption, PersonRow},
             impact::Impact,
+            misses::{SearchMisses, TraceLinks},
             overview::Overview,
             usecases::UseCases,
             ReportError,
@@ -69,6 +70,12 @@ pub(crate) fn org_admin_insights_route_decls() -> Vec<RouteDecl> {
             &["GET"],
             AccessPolicy::OrgAdmin,
             || get(get_impact),
+        ),
+        r(
+            "/org-admin/insights/search-misses",
+            &["GET"],
+            AccessPolicy::OrgAdmin,
+            || get(get_search_misses),
         ),
         r(
             "/org-admin/insights/departments",
@@ -275,6 +282,34 @@ pub async fn get_impact(
     let rate = jpy_rate(&state, &ctx).await;
     service(&state)
         .impact(&ctx, &r, rate)
+        .await
+        .map(Json)
+        .map_err(map_report)
+}
+
+/// 検索の取りこぼし。
+#[utoipa::path(
+    get, path = "/org-admin/insights/search-misses", params(InsightsQuery),
+    responses(
+        (status = 200, description = "検索の取りこぼし（件数の推移・原因の内訳・事例の trace_id。検索語・本文・検索した人は含まない）", body = SearchMisses),
+        (status = 400, description = "期間が不正・部署が 5 人未満"),
+        (status = 403, description = "組織管理者ではない"),
+    ),
+    security(("session" = [])),
+)]
+pub async fn get_search_misses(
+    State(state): State<AppState>,
+    AuthContextExt(ctx): AuthContextExt,
+    Query(q): Query<InsightsQuery>,
+) -> Result<Json<SearchMisses>, ApiError> {
+    let r = range(&q)?;
+    let cfg = &state.config.insights;
+    let links = TraceLinks {
+        tempo: cfg.tempo_trace_url.clone().filter(|u| !u.is_empty()),
+        langfuse: cfg.langfuse_trace_url.clone().filter(|u| !u.is_empty()),
+    };
+    service(&state)
+        .search_misses(&ctx, &r, &links)
         .await
         .map(Json)
         .map_err(map_report)

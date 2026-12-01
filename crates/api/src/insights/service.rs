@@ -122,6 +122,16 @@ impl InsightsService {
         report::impact::impact(&self.db, &Self::scope(ctx, r), &s, jpy_per_usd_centi).await
     }
 
+    /// 検索の取りこぼし（件数の推移・原因の内訳・事例の trace_id。本文は出さない）。
+    pub async fn search_misses(
+        &self,
+        ctx: &AuthContext,
+        r: &Range,
+        links: &report::misses::TraceLinks,
+    ) -> Result<report::misses::SearchMisses, ReportError> {
+        report::misses::search_misses(&self.db, ctx.tenant(), &Self::scope(ctx, r), links).await
+    }
+
     /// 部署の一覧（絞り込みの選択肢・少人数の部署は選べない印つき）。
     pub async fn departments(
         &self,
