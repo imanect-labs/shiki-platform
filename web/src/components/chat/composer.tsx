@@ -1,7 +1,18 @@
 "use client";
 
 import * as React from "react";
-import { ArrowUp, Bot, HardDrive, Loader2, Paperclip, Sparkles, Square, TextSelect, X } from "lucide-react";
+import {
+  ArrowUp,
+  Bot,
+  HardDrive,
+  Loader2,
+  Minimize2,
+  Paperclip,
+  Sparkles,
+  Square,
+  TextSelect,
+  X,
+} from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { usePdfAttachments, usePdfAttachmentTarget, takePdfAttachments } from "@/lib/pdf-attachment-handoff";
@@ -86,6 +97,7 @@ function toActiveCommand(s: SlashSuggestion): ActiveCommand {
     skillId: s.skillId,
     skillVersion: s.skillVersion,
     hint: s.hint,
+    ...(s.builtin ? { builtin: s.builtin } : {}),
   };
 }
 
@@ -140,6 +152,7 @@ const ScopedComposer = React.memo(function ScopedComposer({
   draftKey,
   onHasInputChange,
   restoreOnError = false,
+  onBuiltinCommand,
   className,
 }: {
   onSubmit: (
@@ -153,6 +166,9 @@ const ScopedComposer = React.memo(function ScopedComposer({
   /// 指定すると、`onSubmit` が返した Promise が reject したときに送った入力（本文・添付・コマンド）を
   /// 入力欄へ戻す（送れなかった発話を打ち直させない）。
   restoreOnError?: boolean;
+  /// 組み込みのスラッシュコマンド（`/compact` など）を受ける。指定したときだけ候補に出す
+  /// （スレッドの中の入力欄だけが渡す）。送信すると発話ではなくこれを呼ぶ。
+  onBuiltinCommand?: (name: string) => void;
   /// 生成中に停止する（指定時は送信ボタンが停止ボタンに変わる）。
   onStop?: () => void;
   placeholder?: string;
@@ -297,6 +313,9 @@ const ScopedComposer = React.memo(function ScopedComposer({
 
   // スラッシュコマンド（#387）。候補はカタログ（モデルが見ているものと同一）由来。
   const [suggestions, setSuggestions] = React.useState<SlashSuggestion[]>([]);
+  // カタログの取り直しを受け手の有無の変化で起こさない（受け手は毎レンダー作り直されうる）。
+  const onBuiltinCommandRef = React.useRef(onBuiltinCommand);
+  onBuiltinCommandRef.current = onBuiltinCommand;
   const [command, setCommand] = React.useState<ActiveCommand | null>(null);
   const [slashIndex, setSlashIndex] = React.useState(0);
   const [slashDismissed, setSlashDismissed] = React.useState(false);
@@ -313,7 +332,11 @@ const ScopedComposer = React.memo(function ScopedComposer({
     let active = true;
     // カタログが引けない環境（chat 無効等）でもコンポーザは壊さない＝候補ゼロで動く。
     fetchSkillCatalog(threadId)
-      .then((items) => active && setSuggestions(toSuggestions(items)))
+      // 組み込みコマンドは受け手（`onBuiltinCommand`）があるときだけ候補に出す（呼べない候補を出さない）。
+      .then(
+        ({ skills, builtins }) =>
+          active && setSuggestions(toSuggestions(skills, onBuiltinCommandRef.current ? builtins : [])),
+      )
       .catch(() => active && setSuggestions([]));
     return () => {
       active = false;
@@ -384,6 +407,16 @@ const ScopedComposer = React.memo(function ScopedComposer({
 
   const submit = () => {
     if (disabled || uploading) return;
+    // 組み込みコマンド（`/compact` など）は発話として送らず、アプリの操作を呼ぶ。
+    const typedBuiltin = command ? null : resolveTypedCommand(value, suggestions);
+    const builtin = command?.builtin ?? typedBuiltin?.suggestion.builtin;
+    if (builtin && onBuiltinCommand) {
+      onBuiltinCommand(builtin);
+      setValue("");
+      setCommand(null);
+      setSlashDismissed(false);
+      return;
+    }
     // 補完で確定していなくても、既知のコマンドが直接打たれていれば拾う（#387・Codex P2）。
     // 拾わないと skill のピン処理を通らず、コマンドがただのテキストとして流れる。
     // 「スキルを検索」の途中で（選ばずに）送るときは、入れた `/` 行を本文に含めない。
@@ -509,7 +542,10 @@ const ScopedComposer = React.memo(function ScopedComposer({
   const approvalLabel =
     autonomous && approvalMode ? approvalModeDef(approvalMode).label : null;
   const effectivePlaceholder = command
-    ? (command.hint ?? `${commandLabel(command)} に依頼`)
+    ? command.builtin
+      ? // 組み込みコマンドは本文を使わない（送ると操作を呼ぶだけ）。
+        `送信すると${command.skillName}します`
+      : (command.hint ?? `${commandLabel(command)} に依頼`)
     : onAutonomousChange && autonomous
       ? desktop
         ? `エージェントに依頼${approvalLabel ? `（${approvalLabel}）` : ""}`
@@ -522,7 +558,7 @@ const ScopedComposer = React.memo(function ScopedComposer({
     tokens.push({
       key: "command",
       label: commandLabel(command),
-      icon: Sparkles,
+      icon: command.builtin ? Minimize2 : Sparkles,
       removeLabel: "コマンドを外す",
       onRemove: () => setCommand(null),
       testId: "slash-command-pill",

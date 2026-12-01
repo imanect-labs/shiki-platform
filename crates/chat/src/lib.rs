@@ -28,6 +28,7 @@ pub mod approver;
 pub mod artifacts;
 pub mod attachments;
 pub mod autonomous;
+pub mod compact;
 pub mod csv_tool;
 pub mod custom_instructions;
 pub mod data_tool;

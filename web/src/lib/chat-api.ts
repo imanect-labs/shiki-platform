@@ -408,6 +408,40 @@ export async function setAutonomousMode(
   return { mode: data.mode, bypassAllowed: data.bypass_allowed };
 }
 
+/// 会話の手動の圧縮の結果（手元の概算トークン）。
+export type CompactResult = { beforeTokens: number; afterTokens: number };
+
+/// 会話を圧縮する（これまでのやり取りを要約に置き換え、次の回答から文脈を空ける）。
+///
+/// 画面のメッセージは消えない。要約の生成を待つので数十秒かかることがある。失敗時は
+/// サーバの理由（生成中・やり取りが無い等）を `Error.message` に入れて投げる。
+export async function compactThread(
+  threadId: string,
+  model?: string | null,
+): Promise<CompactResult> {
+  const body: components["schemas"]["CompactThreadRequest"] = { model: model ?? undefined };
+  const res = await apiFetch(`/threads/${threadId}/compact`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let message = "会話を圧縮できませんでした。しばらくしてからもう一度お試しください。";
+    if (res.status === 403) message = "この会話を圧縮する権限がありません。";
+    try {
+      // 理由は検証エラーなら `message`、モデルの解決の失敗なら `detail` に入る。
+      const data = (await res.json()) as { message?: string; detail?: string };
+      const reason = data.message ?? data.detail;
+      if (res.status === 400 && reason) message = reason;
+    } catch {
+      /* 本文が JSON でなければ定型文のまま */
+    }
+    throw new Error(message);
+  }
+  const data = (await res.json()) as components["schemas"]["CompactThreadResponse"];
+  return { beforeTokens: data.before_tokens, afterTokens: data.after_tokens };
+}
+
 export class ThreadNotFound extends Error {
   constructor() {
     super("スレッドが見つかりません");
