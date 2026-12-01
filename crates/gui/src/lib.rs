@@ -51,7 +51,10 @@ pub use skill::{
     validate_skill_body, FewShotExample, KnowledgeScope, ModelDefaults, ScriptKind, SkillBody,
     SkillScript,
 };
-pub use skill_command::{CommandPhase, SkillCommand, SkillCommandVariant};
+pub use skill_command::{
+    is_builtin_command, BuiltinCommand, CommandPhase, SkillCommand, SkillCommandVariant,
+    BUILTIN_COMMANDS,
+};
 pub use skill_store::SkillStore;
 pub use store::GuiError;
 pub use validate::GuiValidationError;

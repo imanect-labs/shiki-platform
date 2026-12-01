@@ -180,6 +180,10 @@ async fn all_denied_is_counted_spanned_and_logged_without_text() {
         assert_eq!(f.get(k).map(String::as_str), Some(want), "span 属性 {k}");
     }
     assert_eq!(f.get("tenant_id"), Some(&env.ctx.tenant_id().to_string()));
+    assert!(
+        !f.contains_key("rag.search.message_id"),
+        "回答のための検索でなければ回答の ID は載せない"
+    );
     for k in [
         "rag.search.backfill_rounds",
         "rag.search.hydrate_dropped",
@@ -440,4 +444,39 @@ impl rag::vector_store::VectorStore for BrokenVectorStore {
     async fn purge_tenant(&self, _tenant_id: &str) -> Result<(), rag::RagError> {
         Ok(())
     }
+}
+
+/// 回答のための検索は、`rag.search` span に回答（assistant のメッセージ）の ID を載せる。
+/// 回答の span（`rag.answer.search_reasons`）と順番に頼らず対応づけるため。
+#[tokio::test]
+async fn answer_search_span_carries_message_id() {
+    let _serial = SERIAL.lock().await;
+    let Some(env) = setup().await else { return };
+    telemetry::install_meter();
+    seed(&env, "doc-a", 0.9).await;
+    let svc = service(&env, readable(&env));
+    let cap = telemetry::capture();
+    let (thread_id, message_id) = (Uuid::new_v4(), Uuid::new_v4());
+    svc.search(
+        &env.ctx,
+        QUERY,
+        Some(5),
+        SearchMode::Dense,
+        None,
+        AuditTrail::for_answer(Some("req-ans"), thread_id, message_id)
+            .with_caller(SearchCaller::DocSearch),
+    )
+    .await
+    .unwrap();
+    let spans = cap.captured.spans("rag.search");
+    assert_eq!(spans.len(), 1);
+    let f = &spans[0].fields;
+    assert_eq!(
+        f.get("rag.search.message_id"),
+        Some(&message_id.to_string())
+    );
+    assert_eq!(
+        f.get("rag.search.reason").map(String::as_str),
+        Some("no_candidates")
+    );
 }
