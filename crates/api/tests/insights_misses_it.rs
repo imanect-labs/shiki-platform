@@ -342,6 +342,27 @@ async fn seed(pool: &PgPool) -> Fixture {
     .await
     .unwrap();
 
+    // 本人申告（trace なし）: u5 の 👎「見つからなかった」。診断も回答の信号も無い → 件数にだけ入る。
+    let c5 = ctx(&tenant, "u5");
+    let t5 = chat
+        .create_thread(&c5, "会話", false, None, None)
+        .await
+        .unwrap();
+    let p5 = chat
+        .post_message(&c5, t5.id, "質問", &[], None, Some(false), false, &[], None)
+        .await
+        .unwrap();
+    chat.set_feedback(
+        &c5,
+        t5.id,
+        p5.assistant_message_id,
+        -1,
+        Some("not_found"),
+        None,
+    )
+    .await
+    .unwrap();
+
     Fixture {
         tenant,
         eng,
@@ -366,7 +387,7 @@ async fn misses_follow_the_range_and_stay_in_the_tenant() {
     let f = seed(&pool).await;
     let today = today_jst();
 
-    // 今日だけ: 検索 6・ゼロ件 2・引用されず 1・検索し直し 1・本人申告 1。他 org・他テナントは入らない。
+    // 今日だけ: 検索 6・ゼロ件 2・引用されず 1・検索し直し 1・本人申告 2。他 org・他テナントは入らない。
     let m = misses(&pool, &f, &range(today, today, None)).await.unwrap();
     assert_eq!(m.days.len(), 1);
     assert_eq!(
@@ -377,7 +398,7 @@ async fn misses_follow_the_range_and_stay_in_the_tenant() {
             m.totals.retried,
             m.totals.self_reported
         ),
-        (6, 2, 1, 1, 1)
+        (6, 2, 1, 1, 2)
     );
     let causes: Vec<_> = m
         .causes
@@ -425,7 +446,10 @@ async fn cases_show_trace_ids_without_text_or_people() {
     let m = misses(&pool, &f, &range(today, today, None)).await.unwrap();
     assert!(!m.cases_hidden);
     // ゼロ件 2・引用されず 1・検索し直し 1・本人申告 1（普通の検索は事例にならない）。
+    // trace の無い本人申告（u5）は件数に入るが、事例には出ない。
+    assert_eq!(m.totals.self_reported, 2);
     assert_eq!(m.cases.len(), 5);
+    assert!(m.cases.iter().all(|c| c.trace_id.is_some()));
     let traces: Vec<_> = m.cases.iter().filter_map(|c| c.trace_id.clone()).collect();
     for t in [1, 2, 3, 4] {
         assert!(traces.contains(&trace(t)), "trace {t}");
@@ -438,6 +462,9 @@ async fn cases_show_trace_ids_without_text_or_people() {
         .unwrap();
     assert_eq!(reported.cause_group.as_deref(), Some("retrieval"));
     assert_eq!(reported.trace_id.as_deref(), Some(trace(6).as_str()));
+    // 監査ログを絞る日は trace（診断）の記録時刻。検索の事例では検索の時刻。
+    assert!(reported.trace_at.is_some());
+    assert!(m.cases.iter().all(|c| c.trace_at.is_some()));
     let zero = m
         .cases
         .iter()
@@ -480,11 +507,29 @@ async fn small_groups_hide_cases_and_reject_small_departments() {
     let today = today_jst();
     let three = today - Duration::days(3);
 
-    // 3 日前は u0・u1 の 2 人だけが検索した → 件数は出すが事例は伏せる。
+    // 3 日前はワークフロー 4 本（ディレクトリにいない主体）も検索したが、人は u0・u1 の 2 人だけ。
+    // 主体は 6 でも人数は 2 → 件数は出すが事例は伏せる。
+    for i in 0..4 {
+        insert_search(
+            &pool,
+            &f.tenant,
+            &Search {
+                org: "acme",
+                principal: &format!("workflow:wf-{i}"),
+                days_ago: 3,
+                returned: 0,
+                zero_reason: Some("no_candidates"),
+                round: None,
+                uncited: None,
+                trace: &trace(50 + i),
+            },
+        )
+        .await;
+    }
     let m = misses(&pool, &f, &range(three, three, None)).await.unwrap();
     assert!(m.cases_hidden);
     assert!(m.cases.is_empty());
-    assert_eq!(m.totals.zero, 2);
+    assert_eq!(m.totals.zero, 6);
 
     // 1 人の部署は断る。6 人の部署は絞れる（u6 は solo なので今日の記録は全部 eng）。
     assert!(matches!(
@@ -494,5 +539,19 @@ async fn small_groups_hide_cases_and_reject_small_departments() {
     let eng = misses(&pool, &f, &range(today, today, Some(&f.eng)))
         .await
         .unwrap();
-    assert_eq!((eng.totals.searches, eng.totals.self_reported), (6, 1));
+    assert_eq!((eng.totals.searches, eng.totals.self_reported), (6, 2));
+
+    // 3 日前〜今日: 期間全体では 6 人が検索したので事例は出すが、2 人しか検索していない
+    // 3 日前の事例（trace 5）は出さない。件数には入る。
+    let wide = misses(&pool, &f, &range(three, today, None)).await.unwrap();
+    assert!(!wide.cases_hidden);
+    assert_eq!(wide.totals.zero, 8);
+    assert!(wide
+        .cases
+        .iter()
+        .all(|c| c.trace_id != Some(trace(5)) && c.trace_id != Some(trace(50))));
+    assert!(wide
+        .cases
+        .iter()
+        .all(|c| c.at >= noon_jst(0) - Duration::hours(12)));
 }

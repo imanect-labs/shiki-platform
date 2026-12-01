@@ -10,7 +10,8 @@
 //! - 本人申告: 👎 の理由が「見つからなかった」（`not_found`）。
 //!
 //! **検索の文言・本文・誰が検索したかは返さない**（列として読まない）。事例は時刻・種類・原因・
-//! trace_id だけで、期間内に検索した人が [`MIN_GROUP_SIZE`] 人未満なら事例を伏せる（PIT-17）。
+//! trace_id だけで、期間内に検索した人が [`MIN_GROUP_SIZE`] 人未満なら事例を伏せ、期間内でも
+//! その日に検索した人が少ない日の事例は出さない（PIT-17）。trace_id の無い記録は件数にだけ入る。
 //! 集計は SQL の `count(*) FILTER` と日ごとの `GROUP BY` で、必要な列だけ読む。
 //!
 //! `rag_search_log` は RLS がテナント文脈を必須にしているので（0125）、テナント文脈を設定した
@@ -26,6 +27,10 @@ use crate::insights::MIN_GROUP_SIZE;
 
 const RANGE: &str = "($3::date)::timestamp AT TIME ZONE 'Asia/Tokyo'";
 const RANGE_END: &str = "($4::date + 1)::timestamp AT TIME ZONE 'Asia/Tokyo'";
+/// 人（ディレクトリの在籍者）の検索だけ。少人数の判定で、ワークフロー・システムの主体
+/// （`principal` 列に同じく入る）を人数に数えない。
+const HUMAN: &str =
+    "principal IN (SELECT u.user_id FROM directory_user u WHERE u.tenant_id = $1 AND u.org = $2)";
 
 /// 事例の最大件数（新しい順）。
 pub const MAX_CASES: i64 = 50;
@@ -86,6 +91,9 @@ pub struct MissCase {
     pub returned: Option<i32>,
     /// OTel / Langfuse の trace_id（32 桁の小文字 16 進だけ）。
     pub trace_id: Option<String>,
+    /// trace_id の要求が記録された時刻（監査ログをこの日で絞る）。本人申告では回答の生成・診断の
+    /// 時刻で、評価した時刻（`at`）とは日が違うことがある。trace_id が無ければ null。
+    pub trace_at: Option<DateTime<Utc>>,
     /// Tempo のトレース画面（設定があるときだけ）。
     pub tempo_url: Option<String>,
     /// Langfuse のトレース画面（設定があるときだけ）。
@@ -99,7 +107,8 @@ pub struct SearchMisses {
     /// 期間の全日（0 件の日も 0 で入る）。
     pub days: Vec<MissDay>,
     pub causes: Vec<CauseRow>,
-    /// 新しい順に最大 [`MAX_CASES`] 件。`cases_hidden` なら空。
+    /// 新しい順に最大 [`MAX_CASES`] 件。trace_id のあるものだけで、その日に検索した人が
+    /// 5 人未満の日の事例は含まない。`cases_hidden` なら空。
     pub cases: Vec<MissCase>,
     /// 期間内に検索した人が少なく、事例を伏せた。
     pub cases_hidden: bool,
@@ -222,6 +231,7 @@ type CaseRow = (
     Option<String>,
     Option<i32>,
     Option<String>,
+    Option<DateTime<Utc>>,
 );
 
 /// 検索の取りこぼしを組み立てる。
@@ -294,7 +304,7 @@ pub async fn search_misses(
     .await?;
 
     let searchers: i64 = sqlx::query_scalar(&format!(
-        "SELECT count(DISTINCT principal) FROM rag_search_log \
+        "SELECT count(DISTINCT principal) FILTER (WHERE {HUMAN}) FROM rag_search_log \
          WHERE tenant_id = $1 AND org = $2 \
            AND created_at >= {RANGE} AND created_at < {RANGE_END} AND {search_dept}"
     ))
@@ -336,6 +346,11 @@ pub async fn search_misses(
 }
 
 /// 事例（新しい順に最大 [`MAX_CASES`] 件）。検索の記録と 👎「見つからなかった」をまとめる。
+///
+/// - trace_id が無いものは追えないので出さない（件数には入っている）。
+/// - その日（日本時間）に検索した人が [`MIN_GROUP_SIZE`] 人未満の日の事例は出さない。期間全体で
+///   5 人以上でも、期間を広げて少人数の日の事例を覗く経路を作らないため（PIT-17）。
+/// - 本人申告の診断・回答の信号は、評価と同じ tenant_id ＋ org ＋ 回答で引く。
 async fn recent_cases(
     conn: &mut sqlx::PgConnection,
     s: &Scope,
@@ -343,32 +358,47 @@ async fn recent_cases(
     fb_dept: &str,
 ) -> Result<Vec<CaseRow>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "(SELECT created_at, returned = 0, COALESCE(uncited AND returned > 0, false), \
+        "WITH ok_days AS ( \
+           SELECT (created_at AT TIME ZONE 'Asia/Tokyo')::date AS day FROM rag_search_log \
+           WHERE tenant_id = $1 AND org = $2 \
+             AND created_at >= {RANGE} AND created_at < {RANGE_END} AND {search_dept} \
+           GROUP BY 1 HAVING count(DISTINCT principal) FILTER (WHERE {HUMAN}) >= $7) \
+         (SELECT created_at, returned = 0, COALESCE(uncited AND returned > 0, false), \
                  COALESCE(search_round >= 2, false), false, zero_reason, caller, returned, \
-                 trace_id \
+                 trace_id, created_at \
           FROM rag_search_log \
           WHERE tenant_id = $1 AND org = $2 \
             AND created_at >= {RANGE} AND created_at < {RANGE_END} AND {search_dept} \
             AND (returned = 0 OR (uncited AND returned > 0) OR search_round >= 2) \
+            AND trace_id IS NOT NULL \
+            AND (created_at AT TIME ZONE 'Asia/Tokyo')::date IN (SELECT day FROM ok_days) \
           ORDER BY created_at DESC LIMIT $6) \
          UNION ALL \
-         (SELECT f.created_at, false, false, false, true, \
-                 (SELECT e.stage FROM message_feedback_expected e \
-                  WHERE e.tenant_id = f.tenant_id AND e.message_id = f.message_id \
-                    AND e.user_id = f.user_id ORDER BY e.created_at LIMIT 1), \
-                 NULL, NULL, \
-                 COALESCE(ars.trace_id, \
-                    (SELECT e.trace_id FROM message_feedback_expected e \
-                     WHERE e.tenant_id = f.tenant_id AND e.message_id = f.message_id \
-                       AND e.user_id = f.user_id AND e.trace_id IS NOT NULL \
-                     ORDER BY e.created_at LIMIT 1)) \
-          FROM message_feedback f \
-          LEFT JOIN answer_retrieval_signal ars \
-            ON ars.tenant_id = f.tenant_id AND ars.message_id = f.message_id \
-          WHERE f.tenant_id = $1 AND f.org = $2 AND f.rating = -1 \
-            AND f.category = 'not_found' \
-            AND f.created_at >= {RANGE} AND f.created_at < {RANGE_END} AND {fb_dept} \
-          ORDER BY f.created_at DESC LIMIT $6) \
+         (SELECT r.at, false, false, false, true, r.stage, NULL, NULL, r.trace, r.trace_at \
+          FROM (SELECT f.created_at AS at, \
+                  (SELECT e.stage FROM message_feedback_expected e \
+                   WHERE e.tenant_id = f.tenant_id AND e.org = f.org \
+                     AND e.message_id = f.message_id AND e.user_id = f.user_id \
+                   ORDER BY e.created_at LIMIT 1) AS stage, \
+                  COALESCE(ars.trace_id, ed.trace_id) AS trace, \
+                  CASE WHEN ars.trace_id IS NOT NULL THEN ars.created_at \
+                       ELSE ed.created_at END AS trace_at \
+                FROM message_feedback f \
+                LEFT JOIN answer_retrieval_signal ars \
+                  ON ars.tenant_id = f.tenant_id AND ars.org = f.org \
+                 AND ars.message_id = f.message_id \
+                LEFT JOIN LATERAL ( \
+                  SELECT e.trace_id, e.created_at FROM message_feedback_expected e \
+                  WHERE e.tenant_id = f.tenant_id AND e.org = f.org \
+                    AND e.message_id = f.message_id AND e.user_id = f.user_id \
+                    AND e.trace_id IS NOT NULL \
+                  ORDER BY e.created_at LIMIT 1) ed ON true \
+                WHERE f.tenant_id = $1 AND f.org = $2 AND f.rating = -1 \
+                  AND f.category = 'not_found' \
+                  AND f.created_at >= {RANGE} AND f.created_at < {RANGE_END} AND {fb_dept} \
+                  AND (f.created_at AT TIME ZONE 'Asia/Tokyo')::date IN (SELECT day FROM ok_days)) r \
+          WHERE r.trace IS NOT NULL \
+          ORDER BY r.at DESC LIMIT $6) \
          ORDER BY 1 DESC LIMIT $6"
     ))
     .bind(&s.tenant_id)
@@ -377,6 +407,7 @@ async fn recent_cases(
     .bind(s.to)
     .bind(s.dept.as_deref())
     .bind(MAX_CASES)
+    .bind(MIN_GROUP_SIZE)
     .fetch_all(conn)
     .await
 }
@@ -394,7 +425,7 @@ fn totals(days: &[DayRow]) -> MissTotals {
 }
 
 fn to_case(row: CaseRow, links: &TraceLinks) -> MissCase {
-    let (at, zero, uncited, retried, reported, cause, caller, returned, trace) = row;
+    let (at, zero, uncited, retried, reported, cause, caller, returned, trace, trace_at) = row;
     let kinds = [
         (zero, "zero"),
         (uncited, "uncited"),
@@ -422,6 +453,7 @@ fn to_case(row: CaseRow, links: &TraceLinks) -> MissCase {
         returned,
         tempo_url: link(links.tempo.as_deref(), trace_id.as_deref()),
         langfuse_url: link(links.langfuse.as_deref(), trace_id.as_deref()),
+        trace_at: trace_id.as_ref().and(trace_at),
         trace_id,
     }
 }
@@ -488,6 +520,7 @@ mod tests {
                 Some("doc_search".into()),
                 Some(0),
                 Some(t.into()),
+                Some(Utc::now()),
             ),
             &links,
         );
@@ -509,10 +542,12 @@ mod tests {
                 None,
                 None,
                 Some("\"><script>".into()),
+                Some(Utc::now()),
             ),
             &links,
         );
         assert_eq!(bad.trace_id, None);
+        assert_eq!(bad.trace_at, None);
         assert_eq!(bad.tempo_url, None);
         assert_eq!(bad.cause_group.as_deref(), Some("authz"));
         assert_eq!(bad.kinds, vec!["self_reported"]);

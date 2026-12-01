@@ -153,7 +153,8 @@ const linkCls =
 
 function TraceCell({ c }: { c: MissCase }) {
   if (!c.trace_id) return <span className="text-muted-foreground">—</span>;
-  const day = dayJst(c.at);
+  // 監査ログは trace の要求が記録された日で絞る（本人申告では評価した日と違うことがある）。
+  const day = dayJst(c.trace_at ?? c.at);
   const audit = `/admin/audit?${new URLSearchParams({ trace_id: c.trace_id, from: day, to: day })}`;
   return (
     <div className="flex flex-col gap-1">
