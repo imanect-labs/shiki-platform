@@ -184,6 +184,18 @@ function TraceCell({ c }: { c: MissCase }) {
   );
 }
 
+function Caller({ c }: { c: MissCase }) {
+  if (!c.caller) return <span className="text-muted-foreground">👎 の評価</span>;
+  return (
+    <>
+      {CALLER_LABELS[c.caller] ?? c.caller}
+      {c.returned != null ? (
+        <span className="ml-1 tabular-nums text-muted-foreground">{formatInt(c.returned)} 件</span>
+      ) : null}
+    </>
+  );
+}
+
 function Cases({ d }: { d: SearchMisses }) {
   if (d.cases_hidden) {
     return (
@@ -206,7 +218,24 @@ function Cases({ d }: { d: SearchMisses }) {
   const hasExternal = d.cases.some((c) => c.tempo_url || c.langfuse_url);
   return (
     <>
-      <div className="overflow-x-auto">
+      <ul className="divide-y md:hidden" aria-label="取りこぼしの事例（新しい順）">
+        {d.cases.map((c, i) => (
+          <li key={`${c.at}-${c.trace_id ?? ""}-${i}`} className="flex flex-col gap-1.5 px-4 py-3 text-[13px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 tabular-nums">{timeFmt.format(new Date(c.at))}</span>
+              {c.kinds.map((k) => (
+                <span key={k} className="whitespace-nowrap rounded-full bg-secondary px-2 py-0.5 text-xs">
+                  {kindLabel(k)}
+                </span>
+              ))}
+            </div>
+            {c.cause_label ? <p className="text-xs">{c.cause_label}</p> : null}
+            <p className="text-xs text-muted-foreground"><Caller c={c} /></p>
+            <TraceCell c={c} />
+          </li>
+        ))}
+      </ul>
+      <div className="hidden overflow-x-auto md:block">
         <table className="w-full min-w-[640px] text-[13px]">
           <caption className="sr-only">取りこぼしの事例（新しい順）。検索の文言・本文・検索した人は含みません</caption>
           <thead className="whitespace-nowrap text-xs text-muted-foreground">
@@ -247,16 +276,7 @@ function Cases({ d }: { d: SearchMisses }) {
                   {c.cause_label ?? <span className="text-muted-foreground">—</span>}
                 </td>
                 <td className="px-2 py-2.5 text-xs">
-                  {c.caller ? (
-                    <>
-                      {CALLER_LABELS[c.caller] ?? c.caller}
-                      {c.returned != null ? (
-                        <span className="ml-1 tabular-nums text-muted-foreground">{formatInt(c.returned)} 件</span>
-                      ) : null}
-                    </>
-                  ) : (
-                    <span className="text-muted-foreground">👎 の評価</span>
-                  )}
+                  <Caller c={c} />
                 </td>
                 <td className="px-4 py-2.5">
                   <TraceCell c={c} />
@@ -298,18 +318,16 @@ function Body({ d }: { d: SearchMisses }) {
           {KINDS.map((k) => `${k.label}＝${k.hint}`).join("、")}。
         </Note>
       </Panel>
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <Panel
-          title="原因の内訳"
-          description="ゼロ件の検索の理由と、本人が選んだ文書の診断を、検索の段階でまとめたもの"
-          actions={<MoreLink href="/admin/ai/insights/missed-documents">文書ごとに見る</MoreLink>}
-        >
-          <Causes causes={d.causes} />
-        </Panel>
-        <Panel title="事例" description="取りこぼしの記録がある検索と 👎 の評価">
-          <Cases d={d} />
-        </Panel>
-      </div>
+      <Panel
+        title="原因の内訳"
+        description="ゼロ件の検索の理由と、本人が選んだ文書の診断を、検索の段階でまとめたもの"
+        actions={<MoreLink href="/admin/ai/insights/missed-documents">文書ごとに見る</MoreLink>}
+      >
+        <Causes causes={d.causes} />
+      </Panel>
+      <Panel title="事例" description="取りこぼしの記録がある検索と 👎 の評価">
+        <Cases d={d} />
+      </Panel>
     </>
   );
 }
