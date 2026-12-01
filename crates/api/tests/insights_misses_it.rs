@@ -190,6 +190,30 @@ fn trace(n: u32) -> String {
     format!("{n:032x}")
 }
 
+/// 👎「見つからなかった」を付けた回答の ID を返す。
+async fn self_report(chat: &ChatStore, tenant: &str, user: &str) -> Uuid {
+    let c = ctx(tenant, user);
+    let t = chat
+        .create_thread(&c, "会話", false, None, None)
+        .await
+        .unwrap();
+    let p = chat
+        .post_message(&c, t.id, "質問", &[], None, Some(false), false, &[], None)
+        .await
+        .unwrap();
+    chat.set_feedback(
+        &c,
+        t.id,
+        p.assistant_message_id,
+        -1,
+        Some("not_found"),
+        None,
+    )
+    .await
+    .unwrap();
+    p.assistant_message_id
+}
+
 struct Fixture {
     tenant: String,
     eng: String,
@@ -363,6 +387,30 @@ async fn seed(pool: &PgPool) -> Fixture {
     .await
     .unwrap();
 
+    // 本人申告（u3）: 診断の trace_id が形式違い → 件数・内訳には入るが事例には出ない。
+    // 本人申告（u2）: 評価は今日だが、診断（trace）は 3 日前（人 2 人の日）→ 事例には出ない。
+    for (user, stage, tr, diag_days_ago) in [
+        ("u3", "outside_top_k", "not-a-trace".to_string(), 0),
+        ("u2", "below_min_score", trace(7), 3),
+    ] {
+        let mid = self_report(&chat, &tenant, user).await;
+        sqlx::query(
+            "INSERT INTO message_feedback_expected \
+               (tenant_id, org, message_id, user_id, file_id, trace_id, stage, created_at) \
+             VALUES ($1, 'acme', $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(&tenant)
+        .bind(mid)
+        .bind(user)
+        .bind(Uuid::new_v4())
+        .bind(tr)
+        .bind(stage)
+        .bind(noon_jst(diag_days_ago))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     Fixture {
         tenant,
         eng,
@@ -387,7 +435,7 @@ async fn misses_follow_the_range_and_stay_in_the_tenant() {
     let f = seed(&pool).await;
     let today = today_jst();
 
-    // 今日だけ: 検索 6・ゼロ件 2・引用されず 1・検索し直し 1・本人申告 2。他 org・他テナントは入らない。
+    // 今日だけ: 検索 6・ゼロ件 2・引用されず 1・検索し直し 1・本人申告 4。他 org・他テナントは入らない。
     let m = misses(&pool, &f, &range(today, today, None)).await.unwrap();
     assert_eq!(m.days.len(), 1);
     assert_eq!(
@@ -398,17 +446,22 @@ async fn misses_follow_the_range_and_stay_in_the_tenant() {
             m.totals.retried,
             m.totals.self_reported
         ),
-        (6, 2, 1, 1, 2)
+        (6, 2, 1, 1, 4)
     );
     let causes: Vec<_> = m
         .causes
         .iter()
         .map(|c| (c.group.as_str(), c.count))
         .collect();
-    // 候補なし（ゼロ件）＋候補に入らず（診断）＝ retrieval 2、権限 1。narrow（他 org・他テナント）は無い。
-    assert_eq!(causes, vec![("retrieval", 2), ("authz", 1)]);
+    // 候補なし（ゼロ件）＋候補に入らず（診断）＝ retrieval 2、件数の外（診断）＝ rank 1、
+    // 関連が低い（3 日前の診断だが評価は今日）＝ rerank 1、権限 1。narrow（他 org・他テナント）は無い。
+    // 診断は評価した日で数える。
+    assert_eq!(
+        causes,
+        vec![("retrieval", 2), ("rank", 1), ("rerank", 1), ("authz", 1)]
+    );
 
-    // 3 日前〜今日: 4 日分、ゼロ件は 4、内訳にスコア下限が入る。
+    // 3 日前〜今日: 4 日分、ゼロ件は 4、内訳のスコア下限はゼロ件 2＋診断 1 の 3。
     let wide = misses(&pool, &f, &range(today - Duration::days(3), today, None))
         .await
         .unwrap();
@@ -420,7 +473,7 @@ async fn misses_follow_the_range_and_stay_in_the_tenant() {
     assert!(wide
         .causes
         .iter()
-        .any(|c| c.group == "rerank" && c.count == 2));
+        .any(|c| c.group == "rerank" && c.count == 3));
     assert_ne!(m.causes, wide.causes);
 
     // 他テナント・他 org から見ると、こちらの記録は 1 件も見えない（自分のゼロ件 1 件だけ）。
@@ -446,8 +499,10 @@ async fn cases_show_trace_ids_without_text_or_people() {
     let m = misses(&pool, &f, &range(today, today, None)).await.unwrap();
     assert!(!m.cases_hidden);
     // ゼロ件 2・引用されず 1・検索し直し 1・本人申告 1（普通の検索は事例にならない）。
-    // trace の無い本人申告（u5）は件数に入るが、事例には出ない。
-    assert_eq!(m.totals.self_reported, 2);
+    // trace の無い本人申告（u5）・形式違いの trace（u3）・trace が少人数の日のもの（u2）は
+    // 件数に入るが、事例には出ない。
+    assert_eq!(m.totals.self_reported, 4);
+    assert!(m.cases.iter().all(|c| c.trace_id != Some(trace(7))));
     assert_eq!(m.cases.len(), 5);
     assert!(m.cases.iter().all(|c| c.trace_id.is_some()));
     let traces: Vec<_> = m.cases.iter().filter_map(|c| c.trace_id.clone()).collect();
@@ -539,7 +594,10 @@ async fn small_groups_hide_cases_and_reject_small_departments() {
     let eng = misses(&pool, &f, &range(today, today, Some(&f.eng)))
         .await
         .unwrap();
-    assert_eq!((eng.totals.searches, eng.totals.self_reported), (6, 2));
+    assert_eq!((eng.totals.searches, eng.totals.self_reported), (6, 4));
+    // 3 日前の内訳に、今日評価された本人申告の診断（関連が低い）は入らない（評価した日で数える）。
+    let rerank = m.causes.iter().find(|c| c.group == "rerank").unwrap();
+    assert!(rerank.details.iter().all(|d| d.source == "zero_reason"));
 
     // 3 日前〜今日: 期間全体では 6 人が検索したので事例は出すが、2 人しか検索していない
     // 3 日前の事例（trace 5）は出さない。件数には入る。

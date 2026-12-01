@@ -291,8 +291,12 @@ pub async fn search_misses(
 
     let diag: Vec<(String, i64)> = sqlx::query_as(&format!(
         "SELECT e.stage, count(*) FROM message_feedback_expected e \
+         JOIN message_feedback f \
+           ON f.tenant_id = e.tenant_id AND f.org = e.org \
+          AND f.message_id = e.message_id AND f.user_id = e.user_id \
          WHERE e.tenant_id = $1 AND e.org = $2 \
-           AND e.created_at >= {RANGE} AND e.created_at < {RANGE_END} AND {exp_dept} \
+           AND f.rating = -1 AND f.category = 'not_found' \
+           AND f.created_at >= {RANGE} AND f.created_at < {RANGE_END} AND {exp_dept} \
          GROUP BY 1"
     ))
     .bind(&s.tenant_id)
@@ -340,16 +344,24 @@ pub async fn search_misses(
             )
             .collect(),
         causes: group_causes(zero, diag),
-        cases: cases.into_iter().map(|r| to_case(r, links)).collect(),
+        // SQL でも 32 桁の 16 進だけに絞っているが、念のため URL を作る前にもう一度確かめ、
+        // trace_id の無い事例は出さない。
+        cases: cases
+            .into_iter()
+            .map(|r| to_case(r, links))
+            .filter(|c| c.trace_id.is_some())
+            .collect(),
         cases_hidden,
     })
 }
 
 /// 事例（新しい順に最大 [`MAX_CASES`] 件）。検索の記録と 👎「見つからなかった」をまとめる。
 ///
-/// - trace_id が無いものは追えないので出さない（件数には入っている）。
+/// - trace_id が無い・形式が正しくないものは追えないので出さない（件数には入っている）。
+///   上限で切る前に SQL で絞る（不正な行が有効な事例を押し出さないように）。
 /// - その日（日本時間）に検索した人が [`MIN_GROUP_SIZE`] 人未満の日の事例は出さない。期間全体で
 ///   5 人以上でも、期間を広げて少人数の日の事例を覗く経路を作らないため（PIT-17）。
+/// - 本人申告は、評価した日と trace の記録日の両方が人数を満たす日でなければ出さない。
 /// - 本人申告の診断・回答の信号は、評価と同じ tenant_id ＋ org ＋ 回答で引く。
 async fn recent_cases(
     conn: &mut sqlx::PgConnection,
@@ -370,7 +382,7 @@ async fn recent_cases(
           WHERE tenant_id = $1 AND org = $2 \
             AND created_at >= {RANGE} AND created_at < {RANGE_END} AND {search_dept} \
             AND (returned = 0 OR (uncited AND returned > 0) OR search_round >= 2) \
-            AND trace_id IS NOT NULL \
+            AND trace_id ~ '^[0-9a-f]{{32}}$' \
             AND (created_at AT TIME ZONE 'Asia/Tokyo')::date IN (SELECT day FROM ok_days) \
           ORDER BY created_at DESC LIMIT $6) \
          UNION ALL \
@@ -397,7 +409,8 @@ async fn recent_cases(
                   AND f.category = 'not_found' \
                   AND f.created_at >= {RANGE} AND f.created_at < {RANGE_END} AND {fb_dept} \
                   AND (f.created_at AT TIME ZONE 'Asia/Tokyo')::date IN (SELECT day FROM ok_days)) r \
-          WHERE r.trace IS NOT NULL \
+          WHERE r.trace ~ '^[0-9a-f]{{32}}$' \
+            AND (r.trace_at AT TIME ZONE 'Asia/Tokyo')::date IN (SELECT day FROM ok_days) \
           ORDER BY r.at DESC LIMIT $6) \
          ORDER BY 1 DESC LIMIT $6"
     ))
