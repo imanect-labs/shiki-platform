@@ -25,6 +25,7 @@ use crate::error::RagError;
 use crate::fulltext::FulltextDoc;
 use crate::parser::{ParseRequest, ParseSource};
 use crate::quality::{QualitySignal, VersionQuality};
+use crate::search_types::IngestSkip;
 use crate::store;
 use crate::types::ChunkKind;
 use crate::vector_store::ChunkPoint;
@@ -42,6 +43,35 @@ const SUPPORTED_TYPES: &[&str] = &[
     "text/csv",
     "text/plain",
 ];
+
+/// MIME のパラメータ（`; charset=...`）を落として小文字にする。
+fn base_content_type(content_type: Option<&str>) -> String {
+    content_type
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// 形式・大きさで取り込みの対象外になるか（対象なら `None`）。
+///
+/// 取り込みの判定とチャンク一覧 API（「解析前」と「対象外」の見分け）で同じ関数を使う。
+#[must_use]
+pub fn ingest_skip(
+    content_type: Option<&str>,
+    size_bytes: Option<i64>,
+    max_parse_bytes: i64,
+) -> Option<IngestSkip> {
+    if !SUPPORTED_TYPES.contains(&base_content_type(content_type).as_str()) {
+        return Some(IngestSkip::UnsupportedType);
+    }
+    if size_bytes.unwrap_or(0) > max_parse_bytes {
+        return Some(IngestSkip::TooLarge);
+    }
+    None
+}
 
 /// ジョブの結果（ログ・rag_ingest_job の status に対応）。
 #[derive(Debug)]
@@ -166,19 +196,16 @@ async fn index_node(
     if snapshot.version != message.version {
         return Ok(IndexOutcome::Skipped("superseded"));
     }
-    let content_type = snapshot.content_type.as_deref().unwrap_or("");
-    let base_type = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !SUPPORTED_TYPES.contains(&base_type.as_str()) {
-        return Ok(IndexOutcome::Skipped("unsupported-type"));
+    match ingest_skip(
+        snapshot.content_type.as_deref(),
+        snapshot.size_bytes,
+        deps.config.max_parse_bytes,
+    ) {
+        Some(IngestSkip::UnsupportedType) => return Ok(IndexOutcome::Skipped("unsupported-type")),
+        Some(IngestSkip::TooLarge) => return Ok(IndexOutcome::Skipped("too-large")),
+        None => {}
     }
-    if snapshot.size_bytes.unwrap_or(0) > deps.config.max_parse_bytes {
-        return Ok(IndexOutcome::Skipped("too-large"));
-    }
+    let base_type = base_content_type(snapshot.content_type.as_deref());
     let Some(blob_sha256) = snapshot.blob_sha256.as_deref() else {
         return Ok(IndexOutcome::Skipped("no-blob"));
     };
@@ -462,6 +489,28 @@ async fn replace_fulltext(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingest_skip_matches_supported_types_and_size_limit() {
+        assert_eq!(ingest_skip(Some("application/pdf"), Some(10), 100), None);
+        assert_eq!(
+            ingest_skip(Some("Text/Plain; charset=utf-8"), None, 100),
+            None,
+            "パラメータ・大小文字は無視する"
+        );
+        assert_eq!(
+            ingest_skip(Some("image/png"), Some(10), 100),
+            Some(IngestSkip::UnsupportedType)
+        );
+        assert_eq!(
+            ingest_skip(None, Some(10), 100),
+            Some(IngestSkip::UnsupportedType)
+        );
+        assert_eq!(
+            ingest_skip(Some("application/pdf"), Some(101), 100),
+            Some(IngestSkip::TooLarge)
+        );
+    }
 
     /// 信号が無ければ何もせず、あれば信号ごとに記録する（グローバルの meter は既定で no-op）。
     #[test]

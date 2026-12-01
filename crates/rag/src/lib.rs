@@ -75,9 +75,9 @@ pub use search_log_marks::AnswerMarks;
 pub use search_observe::SearchSource;
 pub use search_outcome::{Outcome, SearchOutcome};
 pub use search_types::{
-    DocBlock, DocBlocksPage, DocChunk, DocChunksPage, DocChunksQuality, RecordSearchResult,
-    Relevance, SearchDebug, SearchHit, SearchMode, SearchRequest, SearchResponse, SearchResult,
-    SearchScope, StageTimings,
+    DocBlock, DocBlocksPage, DocChunk, DocChunksPage, DocChunksQuality, IngestSkip,
+    RecordSearchResult, Relevance, SearchDebug, SearchHit, SearchMode, SearchRequest,
+    SearchResponse, SearchResult, SearchScope, StageTimings,
 };
 pub use vector_qdrant::QdrantVectorStore;
 pub use vector_store::{ChunkPoint, PreFilter, ScoredChunk, VectorSearch, VectorStore};

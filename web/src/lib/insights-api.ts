@@ -8,6 +8,8 @@ export type InsightsAdoption = components["schemas"]["Adoption"];
 export type InsightsPerson = components["schemas"]["PersonRow"];
 export type InsightsUseCases = components["schemas"]["UseCases"];
 export type InsightsImpact = components["schemas"]["Impact"];
+export type SearchMisses = components["schemas"]["SearchMisses"];
+export type MissCase = components["schemas"]["MissCase"];
 export type InsightDepartment = components["schemas"]["InsightDepartment"];
 export type InsightSettings = components["schemas"]["InsightSettingsDto"];
 export type UpdateInsightSettings = components["schemas"]["UpdateInsightSettingsRequest"];
@@ -110,6 +112,11 @@ export async function diagnoseExpectedDocs(
 }
 
 /// 見つけられなかった文書の集計（管理者）。部署では絞れない。
+/// 検索の取りこぼし（件数の推移・原因の内訳・事例の trace_id。検索語・本文・検索した人は含まない）。
+export async function fetchSearchMisses(q: InsightsQuery): Promise<SearchMisses> {
+  return json(await apiFetch(`/org-admin/insights/search-misses?${qs(q)}`));
+}
+
 export async function fetchMissedDocuments(q: InsightsQuery): Promise<MissedDocs> {
   return json(await apiFetch(`/org-admin/insights/missed-documents?${qs({ from: q.from, to: q.to })}`));
 }

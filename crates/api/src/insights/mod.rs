@@ -66,6 +66,14 @@ pub struct InsightsConfig {
     /// 分類に使うモデル（論理名）。省略は組織の既定（Auto の振り先など）。
     #[serde(default)]
     pub classifier_model: Option<String>,
+    /// 検索の取りこぼしの事例から Tempo のトレース画面へ飛ぶ URL のひな形（`{trace_id}` を
+    /// 置き換える。例: Grafana の Explore の URL）。未設定ならリンクを出さない。
+    #[serde(default)]
+    pub tempo_trace_url: Option<String>,
+    /// 同じく Langfuse のトレース画面の URL のひな形（例: `https://langfuse.example/trace/{trace_id}`）。
+    /// Langfuse の trace id は OTel の trace_id と同じ（llm-gateway の langfuse.rs）。
+    #[serde(default)]
+    pub langfuse_trace_url: Option<String>,
 }
 
 impl Default for InsightsConfig {
@@ -75,6 +83,8 @@ impl Default for InsightsConfig {
             interval_secs: default_interval_secs(),
             classify_batch: default_classify_batch(),
             classifier_model: None,
+            tempo_trace_url: None,
+            langfuse_trace_url: None,
         }
     }
 }

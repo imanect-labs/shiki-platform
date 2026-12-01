@@ -88,6 +88,7 @@ pub async fn list_chunks(
             chunks: Vec::new(),
             next_from: None,
             quality: None,
+            skipped: None,
         }));
     }
     let page = search

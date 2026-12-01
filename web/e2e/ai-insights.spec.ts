@@ -45,6 +45,28 @@ test.describe("AI 活用分析", () => {
     await expect(page.getByText("分析の設定を保存しました", { exact: true })).toBeVisible();
   });
 
+  test("検索の取りこぼしは件数の推移・原因の内訳・事例を出す", async ({ page }) => {
+    // 画面を開くだけ（会話・評価は作らない。後続のテストに状態を残さないため）。
+    // 検索語・本文・検索した人が応答に入らないことは Rust の結合テスト（insights_misses_it）が確かめている。
+    await loginViaKeycloak(page);
+    await page.goto("/admin/ai/insights");
+    await page.getByRole("navigation", { name: "AI" }).getByRole("link", { name: "検索の取りこぼし" }).click();
+    await expect(page.getByRole("heading", { name: "検索の取りこぼし" })).toBeVisible();
+    const tiles = page.getByRole("region", { name: "取りこぼしの件数" });
+    for (const label of ["ゼロ件", "引用されなかった", "検索し直し", "本人申告"]) {
+      await expect(tiles).toContainText(label);
+    }
+    await expect(page.getByText("件数の推移")).toBeVisible();
+    await expect(page.getByText("原因の内訳")).toBeVisible();
+    // 事例は表・「事例はありません」・「5 人未満のため表示しません」のどれか（dev seed の人数による）。
+    await expect(
+      page
+        .getByRole("table", { name: /取りこぼしの事例/ })
+        .or(page.getByText("この期間に取りこぼしの事例はありません"))
+        .or(page.getByText(/5 人未満のため、個人が分からないよう/)),
+    ).toBeVisible();
+  });
+
   test("前提の時間は範囲外だと保存できない", async ({ page }) => {
     await loginViaKeycloak(page);
     await page.goto("/admin/ai/insights/settings");
