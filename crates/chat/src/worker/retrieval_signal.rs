@@ -5,7 +5,7 @@
 //! 突き合わせ（[`agent_core::judge`]）、次の 3 か所に残す:
 //!
 //! - メトリクス `rag.answer.suspected_miss{reason}`（理由ごとに +1。ラベルは理由だけ）
-//! - 生成中の span の属性 `rag.answer.*`（数と理由だけ）
+//! - 生成中の span の属性 `rag.answer.*`（数と理由だけ。検索の回ごとの理由は `rag.search` span と同じ語彙）
 //! - テーブル `answer_retrieval_signal`（**別タスク**で書く。回答の完了を待たせず、失敗は WARN）
 //!
 //! 質問・検索語・チャンク本文はどこにも残さない（判定に使うのは本文の `[n]` と引用の番号・
@@ -73,8 +73,17 @@ fn id_only(c: &Citation) -> agent_core::Citation {
     }
 }
 
+/// 検索の回に理由が無いとき（要求件数を満たした回）の値。
+const NO_SEARCH_REASON: &str = "none";
+
 /// メトリクスと span の属性に判定を載せる（数と理由だけ）。
-pub(crate) fn observe(span: &tracing::Span, v: &RetrievalVerdict) {
+///
+/// `rag.answer.search_reasons` は検索した順（開始順）の理由の配列で、`rag.search` span の
+/// `rag.search.reason` と同じ語彙（理由なしは `none`）。回答の要約で、検索 span との対応は
+/// 順番に頼らず、検索 span の `rag.search.message_id`（この回答の ID）で引く（失敗した検索は
+/// 配列に入らないが span は残るため、順番だけでは対応がずれ得る）。語彙に無い文字列は載せない
+/// （`none` にする・自由文を span に出さない）。
+pub(crate) fn observe(span: &tracing::Span, v: &RetrievalVerdict, searches: &[SearchRecord]) {
     let counter = opentelemetry::global::meter("shiki.chat")
         .u64_counter(SUSPECTED_MISS_METRIC)
         .with_description("取りこぼしの疑いがある回答の数（理由ごと）")
@@ -91,6 +100,21 @@ pub(crate) fn observe(span: &tracing::Span, v: &RetrievalVerdict) {
             v.reasons
                 .iter()
                 .map(|r| StringValue::from(r.as_str()))
+                .collect(),
+        )),
+    );
+    span.set_attribute(
+        "rag.answer.search_reasons",
+        Value::Array(Array::String(
+            searches
+                .iter()
+                .map(|s| {
+                    let known = rag::search_outcome::ZeroReason::ALL
+                        .iter()
+                        .map(|z| z.as_str())
+                        .find(|z| Some(*z) == s.reason.as_deref());
+                    StringValue::from(known.unwrap_or(NO_SEARCH_REASON))
+                })
                 .collect(),
         )),
     );
@@ -112,7 +136,7 @@ pub fn record_answer_signal(
     content: &[ContentBlock],
 ) -> Option<tokio::task::JoinHandle<()>> {
     let verdict = verdict_for(&searches, content)?;
-    observe(&tracing::Span::current(), &verdict);
+    observe(&tracing::Span::current(), &verdict, &searches);
     let signal = AnswerRetrievalSignal {
         thread_id,
         message_id,

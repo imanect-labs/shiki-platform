@@ -90,9 +90,18 @@ struct Env {
     _tmp: tempfile::TempDir,
 }
 
-/// `deny_seeded` なら文書を 2 件積み、両方を post-filter で拒否する（all_denied）。
-/// そうでなければ文書なし（no_candidates）。
-async fn setup(deny_seeded: bool) -> Option<Env> {
+/// 積む文書。
+#[derive(Clone, Copy, PartialEq)]
+enum Seed {
+    /// 文書なし（no_candidates）。
+    Empty,
+    /// 文書を 2 件積み、両方を post-filter で拒否する（all_denied）。
+    Denied,
+    /// 読める文書を 2 件積む。
+    Readable,
+}
+
+async fn setup(seed: Seed) -> Option<Env> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
@@ -107,10 +116,12 @@ async fn setup(deny_seeded: bool) -> Option<Env> {
     let folder_tag = ctx.ns().folder("shared").as_str().to_string();
     let vector = Arc::new(FakeVectorStore::default());
     let mut denied = HashSet::new();
-    if deny_seeded {
+    if seed != Seed::Empty {
         for (name, w) in [("secret-a", 0.9), ("secret-b", 0.8)] {
             let id = seed_doc(&pool, &ctx, &vector, &folder_tag, name, QUERY, w).await;
-            denied.insert(ctx.ns().file(&id.to_string()).as_str().to_string());
+            if seed == Seed::Denied {
+                denied.insert(ctx.ns().file(&id.to_string()).as_str().to_string());
+            }
         }
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -170,10 +181,10 @@ async fn tool(env: &Env) -> (String, usize) {
 #[tokio::test]
 async fn classic_injection_counts_zero_with_reason_and_chat_source() {
     let _serial = SERIAL.lock().await;
-    let Some(denied) = setup(true).await else {
+    let Some(denied) = setup(Seed::Denied).await else {
         return;
     };
-    let Some(empty) = setup(false).await else {
+    let Some(empty) = setup(Seed::Empty).await else {
         return;
     };
     meters();
@@ -188,10 +199,10 @@ async fn classic_injection_counts_zero_with_reason_and_chat_source() {
 #[tokio::test]
 async fn doc_search_tool_counts_zero_with_reason_and_chat_source() {
     let _serial = SERIAL.lock().await;
-    let Some(denied) = setup(true).await else {
+    let Some(denied) = setup(Seed::Denied).await else {
         return;
     };
-    let Some(empty) = setup(false).await else {
+    let Some(empty) = setup(Seed::Empty).await else {
         return;
     };
     meters();
@@ -208,10 +219,10 @@ async fn doc_search_tool_counts_zero_with_reason_and_chat_source() {
 #[tokio::test]
 async fn all_denied_output_equals_no_candidates() {
     let _serial = SERIAL.lock().await;
-    let Some(denied) = setup(true).await else {
+    let Some(denied) = setup(Seed::Denied).await else {
         return;
     };
-    let Some(empty) = setup(false).await else {
+    let Some(empty) = setup(Seed::Empty).await else {
         return;
     };
     let (d, e) = (classic(&denied).await, classic(&empty).await);
@@ -223,6 +234,13 @@ async fn all_denied_output_equals_no_candidates() {
     let without_outcome = |r: &agent_core::SearchRecord| agent_core::SearchRecord {
         outcome: None,
         ..r.clone()
+    };
+    // 運用者向けの理由（テーブルに書く `reason`）も同じ分類から入る。
+    assert_eq!(d.record.reason.as_deref(), Some("all_denied"));
+    assert_eq!(e.record.reason.as_deref(), Some("no_candidates"));
+    let without_outcome = |r: &agent_core::SearchRecord| agent_core::SearchRecord {
+        reason: None,
+        ..without_outcome(r)
     };
     assert_eq!(without_outcome(&d.record), without_outcome(&e.record));
     assert_eq!(
@@ -240,7 +258,7 @@ async fn all_denied_output_equals_no_candidates() {
 #[tokio::test]
 async fn doc_search_tool_from_app_counts_app_source() {
     let _serial = SERIAL.lock().await;
-    let Some(empty) = setup(false).await else {
+    let Some(empty) = setup(Seed::Empty).await else {
         return;
     };
     meters();
@@ -253,4 +271,57 @@ async fn doc_search_tool_from_app_counts_app_source() {
         .unwrap();
     assert_eq!(search_results("zero", "no_candidates", "app"), before + 1);
     assert_eq!(search_results("zero", "no_candidates", "chat"), chat_before);
+}
+
+/// 検索 1 回の要約（回答ごとの検索の記録）に、`rag.search.reason` と同じ分類の理由が入る。
+/// 0 件・少数件は理由あり、要求件数を満たした回は理由なし。
+#[tokio::test]
+async fn search_record_carries_outcome_reason() {
+    let _serial = SERIAL.lock().await;
+    let Some(empty) = setup(Seed::Empty).await else {
+        return;
+    };
+    let Some(readable) = setup(Seed::Readable).await else {
+        return;
+    };
+    let run = |env: &Env, top_k: u32| {
+        let (search, ctx) = (Arc::clone(&env.search), env.ctx.clone());
+        async move {
+            run_doc_search(
+                &search,
+                &ctx,
+                QUERY,
+                Some(top_k),
+                None,
+                &[],
+                AuditTrail::for_answer(Some("t"), Uuid::new_v4(), Uuid::new_v4())
+                    .with_caller(SearchCaller::ClassicRag),
+            )
+            .await
+            .unwrap()
+            .record
+        }
+    };
+    // 0 件: 索引に候補が無い。
+    let zero = run(&empty, 5).await;
+    assert_eq!(
+        (zero.hits, zero.reason.as_deref()),
+        (0, Some("no_candidates"))
+    );
+    // 少数件: 2 件しか無いのに 5 件を求めた（候補そのものの不足）。
+    let few = run(&readable, 5).await;
+    assert_eq!(
+        (few.hits, few.reason.as_deref()),
+        (2, Some("no_candidates"))
+    );
+    // ヒット: 要求件数を満たし、関連度も低くない。
+    let hit = run(&readable, 1).await;
+    assert_eq!((hit.hits, hit.reason.as_deref()), (1, None));
+    assert_ne!(hit.top_relevance, Some(rag::Relevance::Low));
+    // 要求件数は rag 側の丸め後の値で分類する（上限超えの要求は上限に丸まり、少数件になる）。
+    let over = run(&readable, u32::MAX).await;
+    assert_eq!(
+        (over.hits, over.reason.as_deref()),
+        (2, Some("no_candidates"))
+    );
 }

@@ -185,6 +185,9 @@ pub(crate) fn search_span(top_k: usize, mode: SearchMode, scoped: bool) -> Span 
         "rag.search.source" = Empty,
         "rag.search.outcome" = Empty,
         "rag.search.reason" = Empty,
+        // 回答のための検索なら、その回答（assistant のメッセージ）の ID。回答の span の
+        // `rag.answer.search_reasons` と、順番に頼らず対応づける（リソース ID・#40）。
+        "rag.search.message_id" = Empty,
         "rag.search.scope_dropped" = Empty,
         "rag.search.embedding_degraded" = Empty,
         "rag.search.scope_empty" = Empty,
