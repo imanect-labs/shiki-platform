@@ -687,6 +687,7 @@ use utoipa::{
         rag::DocChunk,
         rag::DocChunksPage,
         rag::DocChunksQuality,
+        rag::IngestSkip,
         rag::types::ChunkKind,
         rag::quality::VersionQuality,
         rag::quality::ChunkLengthStats,

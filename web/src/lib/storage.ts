@@ -21,6 +21,10 @@ export type FileVersionResponse = components["schemas"]["FileVersionResponse"];
 export type FileVersionsResponse = components["schemas"]["FileVersionsResponse"];
 export type DocBlock = components["schemas"]["DocBlock"];
 export type DocBlocksPage = components["schemas"]["DocBlocksPage"];
+export type DocChunk = components["schemas"]["DocChunk"];
+export type DocChunksPage = components["schemas"]["DocChunksPage"];
+export type QualitySignal = components["schemas"]["QualitySignal"];
+export type VersionQuality = components["schemas"]["VersionQuality"];
 export type ShareEntry = components["schemas"]["ShareEntry"];
 export type ShareRole = components["schemas"]["ShareRole"];
 export type ShareTarget = components["schemas"]["ShareTarget"];
@@ -361,6 +365,18 @@ export function getVersionBlocks(
   return apiFetch(`/files/${fileId}/versions/${version}/blocks${qs({ from: opts.from, limit: opts.limit, page: opts.page, page_end: opts.page_end })}`).then(
     (r) => okJson<DocBlocksPage>(r),
   );
+}
+
+/// 版のチャンク列（検索に入った区切り）と解析品質を ordinal 順の窓で取る（#44）。
+/// `content_offset` は先頭チャンクの本文の読み始め（20,000 文字で切れた本文の続き）。
+export function getVersionChunks(
+  fileId: string,
+  version: number,
+  opts: { from?: number; limit?: number; content_offset?: number } = {},
+): Promise<DocChunksPage> {
+  return apiFetch(
+    `/files/${fileId}/versions/${version}/chunks${qs({ from: opts.from, limit: opts.limit, content_offset: opts.content_offset })}`,
+  ).then((r) => okJson<DocChunksPage>(r));
 }
 
 export function restoreVersion(fileId: string, version: number): Promise<NodeResponse> {
