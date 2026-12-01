@@ -573,10 +573,16 @@ jobs:
   # **shiki-server だけは別名ではなく「印を押し直した薄いイメージ」を付ける。**
   # server は焼いたコミットを `GET /version` で返す (SHIKI_BUILD_COMMIT) ので、
   # 別名のままだと `sha-<今回>` のイメージが前回焼いたコミットを返し、ピンした
-  # タグと食い違う。元の digest を FROM にして ENV とラベルだけを差し替えるので、
-  # コンパイルも layer の転送も無い (config と manifest だけが新しくなる)。
-  # 実際に焼いたコミットは `app.imanect.shiki.source-revision` ラベルに残す。
-  # `:main` は動かさないので、select の比較基準 (前回焼いたコミット) は変わらない。
+  # タグと食い違う。元の digest を FROM にして SHIKI_BUILD_COMMIT とラベルだけを
+  # 差し替えるので、コンパイルも layer の転送も無い (config と manifest だけが新しくなる)。
+  # `/version` の commit は「このタグのコミット」(バイナリは前回焼いたものと同じで、
+  # その間に server に効く変更が無いことは select が確かめている)。
+  # **SHIKI_BUILD_TIME は差し替えない** — 元イメージの値を継ぐので、built_at は
+  # 実際にバイナリを焼いた日時のまま。
+  # 実際に焼いたコミットと元の digest は `app.imanect.shiki.source-revision` /
+  # `app.imanect.shiki.source-digest` ラベルに残す (元 digest に付いた provenance
+  # attestation はそこから辿る)。`:main` は動かさないので、select の比較基準
+  # (前回焼いたコミット) は変わらない。
   retag:
     needs: [select, build-and-push]
     # ビルドが落ちても、焼かなかった分の別名は付けてよい (落ちた方のタグが
@@ -618,14 +624,15 @@ jobs:
             if [ "$name" = shiki-server ]; then
               echo "$img@$digest → $img:$SHA_TAG (焼いたコミット: $rev・/version の印を押し直す)"
               # Dockerfile は標準入力から渡す (context 無し)。ARG/ENV は deploy/Dockerfile と同じ名前。
+              # SHIKI_BUILD_TIME は元イメージの値を継ぐ (焼いた日時を偽らない)。
               printf '%s\n' "FROM $img@$digest" \
-                'ARG SHIKI_BUILD_COMMIT' 'ARG SHIKI_BUILD_TIME' \
-                'ENV SHIKI_BUILD_COMMIT=${SHIKI_BUILD_COMMIT} SHIKI_BUILD_TIME=${SHIKI_BUILD_TIME}' \
+                'ARG SHIKI_BUILD_COMMIT' \
+                'ENV SHIKI_BUILD_COMMIT=${SHIKI_BUILD_COMMIT}' \
                 | docker buildx build --platform linux/amd64 --push \
                     --build-arg "SHIKI_BUILD_COMMIT=$GITHUB_SHA" \
-                    --build-arg "SHIKI_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
                     --label "org.opencontainers.image.revision=$GITHUB_SHA" \
                     --label "app.imanect.shiki.source-revision=$rev" \
+                    --label "app.imanect.shiki.source-digest=$digest" \
                     --tag "$img:$SHA_TAG" -
               echo "- \`$img:$SHA_TAG\` = \`$digest\` に /version の印を押し直した版 (焼いたコミット \`$rev\`)" \
                 >> "$GITHUB_STEP_SUMMARY"
