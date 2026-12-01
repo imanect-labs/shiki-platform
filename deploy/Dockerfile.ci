@@ -18,5 +18,10 @@ RUN chmod +x /usr/local/bin/shiki-server
 # （PATH 解決）に一致させて /usr/local/bin へ焼く。これが無いと E2E で CSV グリッドが出ない。
 COPY deploy/compose/prebuilt/shiki-tabular-runner /usr/local/bin/shiki-tabular-runner
 RUN chmod +x /usr/local/bin/shiki-tabular-runner
+# `GET /version` が返す値（deploy/Dockerfile と同じ。compose smoke がビルドしたコミットと突き合わせる）。
+ARG SHIKI_BUILD_COMMIT=
+ARG SHIKI_BUILD_TIME=
+ENV SHIKI_BUILD_COMMIT=${SHIKI_BUILD_COMMIT} \
+    SHIKI_BUILD_TIME=${SHIKI_BUILD_TIME}
 EXPOSE 8080
 ENTRYPOINT ["shiki-server"]

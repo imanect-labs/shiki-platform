@@ -542,6 +542,11 @@ services:
     build:
       context: ../..
       dockerfile: deploy/Dockerfile
+      # `GET /version` に埋め込む値。未指定なら null を返す
+      # （例: SHIKI_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build shiki-server）。
+      args:
+        SHIKI_BUILD_COMMIT: ${SHIKI_BUILD_COMMIT:-}
+        SHIKI_BUILD_TIME: ${SHIKI_BUILD_TIME:-}
     environment:
       SHIKI__SERVER__HOST: "0.0.0.0"
       SHIKI__SERVER__PORT: "8080"

@@ -1050,6 +1050,10 @@ jobs:
           SHIKI__RAG__ENABLED: "false"
         run: |
           cp .env.example .env
+          # `GET /version` に焼く値。smoke-bff.sh が同じコミットが返ることを確かめる。
+          SHIKI_BUILD_COMMIT=$(git rev-parse HEAD)
+          SHIKI_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          export SHIKI_BUILD_COMMIT SHIKI_BUILD_TIME
           docker compose up -d --build shiki-server
           for i in $(seq 1 60); do
             s=$(docker compose ps shiki-server --format '{{.Health}}' || true)
@@ -1062,9 +1066,9 @@ jobs:
         run: cargo test -p shiki-authz --test check --no-run
       - name: wait for shiki-server healthy
         wait: compose-up
-      - name: smoke test (BFF code フロー)
+      - name: smoke test (BFF code フロー・/version)
         working-directory: deploy/compose
-        run: bash smoke-bff.sh
+        run: EXPECT_COMMIT=$(git rev-parse HEAD) bash smoke-bff.sh
 
       # tenant / roles 属性はユーザーが Account API で書き換えられない（越境防止）・管理者は書ける（#809）。
       - name: smoke test (Keycloak User Profile — tenant / roles は管理者のみ)
