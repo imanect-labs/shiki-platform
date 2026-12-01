@@ -50,6 +50,16 @@ pub enum ZeroReason {
 }
 
 impl ZeroReason {
+    /// 全部の理由（語彙の照合・保存先の CHECK との突き合わせ用）。
+    pub const ALL: [ZeroReason; 6] = [
+        ZeroReason::NoReadable,
+        ZeroReason::NoCandidates,
+        ZeroReason::AllDenied,
+        ZeroReason::StaleIndex,
+        ZeroReason::BelowMinScore,
+        ZeroReason::Degraded,
+    ];
+
     /// メトリクス・span の属性に使う固定文字列。
     #[must_use]
     pub fn as_str(self) -> &'static str {

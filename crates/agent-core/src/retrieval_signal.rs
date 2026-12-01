@@ -26,7 +26,9 @@ pub struct SearchRecord {
     pub top_relevance: Option<Relevance>,
     /// 返したチャンクの ID（返した順）。
     pub chunk_ids: Vec<String>,
-    /// 0 件の理由の分類（未分類なら None。分類は別の案件で埋める）。
+    /// 0 件・少数件・関連度が低い回の理由（`rag::search_outcome::ZeroReason` の語彙。`rag.search`
+    /// span の `rag.search.reason` と同じ分類）。要求を満たした回と、分類しない経路（検索を
+    /// 経ない読み直し）は None。`all_denied` を含み得るので運用者向けの記録にだけ使う。
     pub reason: Option<String>,
     /// 検索 1 回の結果の分類（`rag.search.results` と同じ・[`rag::SearchOutcome`]）。分類できない
     /// 経路（検索を経ない読み直し）は None。回答単位の Langfuse の印（[`crate::retrieval_outcome`]）
@@ -48,10 +50,12 @@ impl SearchRecord {
         }
     }
 
-    /// 検索 1 回の結果の分類を添える（[`rag::SearchService::outcome_of`] の値）。
+    /// 検索 1 回の結果の分類を添える（[`rag::SearchService::outcome_of`] の値）。理由（`reason`・
+    /// テーブルに書く）も同じ分類から埋める。
     #[must_use]
     pub fn with_outcome(mut self, outcome: rag::SearchOutcome) -> Self {
         self.outcome = Some(outcome);
+        self.reason = outcome.reason.map(|r| r.as_str().to_string());
         self
     }
 }
