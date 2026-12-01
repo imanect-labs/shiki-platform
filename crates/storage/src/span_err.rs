@@ -32,7 +32,11 @@ fn storage_kind(e: &StorageError) -> &'static str {
 /// 利用者の操作が原因の失敗か（API では 4xx になる）。
 ///
 /// 存在しないファイルを開く・権限の無い操作・名前や版の衝突・不正な入力は想定内の結果なので、
-/// ERROR（障害）として扱わない。ObjectStore・DB・認可の呼び出しの失敗だけが障害。
+/// ERROR（障害）として扱わない。
+///
+/// `Integrity` は API では 400 に写るが、保存済み実体のハッシュ不一致・認可応答の件数不一致・
+/// 保存表現の復号失敗など**サーバ側の異常**にも使われるため、障害として ERROR に残す
+/// （アップロード確定時の申告ハッシュ不一致も ERROR になるが、取りこぼすより安全側に倒す）。
 fn is_client_error(e: &StorageError) -> bool {
     match e {
         StorageError::Forbidden
@@ -40,15 +44,17 @@ fn is_client_error(e: &StorageError) -> bool {
         | StorageError::Conflict
         | StorageError::VersionConflict { .. }
         | StorageError::Locked
-        | StorageError::Invalid(_)
-        | StorageError::Integrity(_) => true,
-        StorageError::ObjectStore(_) | StorageError::Db(_) | StorageError::Authz(_) => false,
+        | StorageError::Invalid(_) => true,
+        StorageError::Integrity(_)
+        | StorageError::ObjectStore(_)
+        | StorageError::Db(_)
+        | StorageError::Authz(_) => false,
     }
 }
 
 /// StorageService の結果を span に記録する（失敗なら種別だけを残す）。
 ///
-/// サーバ側の障害（ObjectStore・DB・認可）は ERROR（span は error 状態）、利用者の操作が原因の
+/// サーバ側の障害（整合性・ObjectStore・DB・認可）は ERROR（span は error 状態）、利用者の操作が原因の
 /// 失敗（4xx 相当）は INFO で残す。4xx まで ERROR にすると、想定内の失敗が障害として通知される。
 pub(crate) fn storage<T>(r: Result<T, StorageError>) -> Result<T, StorageError> {
     if let Err(e) = &r {
@@ -162,7 +168,6 @@ mod tests {
             StorageError::VersionConflict { current: 2 },
             StorageError::Locked,
             StorageError::Invalid("x".into()),
-            StorageError::Integrity("x".into()),
         ] {
             let kind = storage_kind(&e);
             let events = captured_levels(e);
@@ -172,10 +177,12 @@ mod tests {
         }
     }
 
-    /// サーバ側の障害（ObjectStore・DB）は従来どおり ERROR で残す。
+    /// サーバ側の障害（整合性・ObjectStore・DB）は従来どおり ERROR で残す。
+    /// 整合性は保存済み実体のハッシュ不一致などサーバ側の異常にも使われるため ERROR のまま。
     #[test]
     fn server_errors_are_logged_as_error() {
         for e in [
+            StorageError::Integrity("x".into()),
             StorageError::ObjectStore(ObjectStoreError::Backend("body".into())),
             StorageError::Db(sqlx::Error::PoolTimedOut),
         ] {
