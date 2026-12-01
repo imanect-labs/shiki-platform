@@ -45,6 +45,28 @@ test.describe("AI 活用分析", () => {
     await expect(page.getByText("分析の設定を保存しました", { exact: true })).toBeVisible();
   });
 
+  test("検索の取りこぼしは件数の推移・原因の内訳・事例を出す", async ({ page }) => {
+    // 画面を開くだけ（会話・評価は作らない。後続のテストに状態を残さないため）。
+    // 検索語・本文・検索した人が応答に入らないことは Rust の結合テスト（insights_misses_it）が確かめている。
+    await loginViaKeycloak(page);
+    await page.goto("/admin/ai/insights");
+    await page.getByRole("navigation", { name: "AI" }).getByRole("link", { name: "検索の取りこぼし" }).click();
+    await expect(page.getByRole("heading", { name: "検索の取りこぼし" })).toBeVisible();
+    const tiles = page.getByRole("region", { name: "取りこぼしの件数" });
+    for (const label of ["ゼロ件", "引用されなかった", "検索し直し", "本人申告"]) {
+      await expect(tiles).toContainText(label);
+    }
+    await expect(page.getByText("件数の推移")).toBeVisible();
+    await expect(page.getByText("原因の内訳")).toBeVisible();
+    // 事例は表・「事例はありません」・「5 人未満のため表示しません」のどれか（dev seed の人数による）。
+    await expect(
+      page
+        .getByRole("table", { name: /取りこぼしの事例/ })
+        .or(page.getByText("この期間に取りこぼしの事例はありません"))
+        .or(page.getByText(/5 人未満のため、個人が分からないよう/)),
+    ).toBeVisible();
+  });
+
   test("前提の時間は範囲外だと保存できない", async ({ page }) => {
     await loginViaKeycloak(page);
     await page.goto("/admin/ai/insights/settings");
@@ -200,35 +222,6 @@ test.describe("見つからなかった文書", () => {
     await expect(
       page.getByRole("row", { name: new RegExp(name) }),
     ).toBeVisible();
-  });
-
-  test("検索の取りこぼしは件数・原因・事例を出し、質問の文言は出さない", async ({ page }) => {
-    await loginViaKeycloak(page);
-    // 検索を伴う質問を 1 つ送り、👎「見つからない」を付ける（本人申告の件数になる）。
-    const question = `取りこぼし確認用の固有の質問 ${Date.now()}`;
-    await page.goto("/");
-    await page.getByLabel("メッセージを入力").fill(question);
-    await page.getByRole("button", { name: "送信" }).click();
-    await page.waitForURL(/\/c\//);
-    const down = page.getByRole("button", { name: "役に立たなかった" }).last();
-    await expect(down).toBeVisible({ timeout: 30_000 });
-    await down.click();
-    await page.getByRole("button", { name: "社内の情報が見つからない" }).click();
-
-    await page.goto("/admin/ai/insights");
-    await page.getByRole("navigation", { name: "AI" }).getByRole("link", { name: "検索の取りこぼし" }).click();
-    await expect(page.getByRole("heading", { name: "検索の取りこぼし" })).toBeVisible();
-    const tiles = page.getByRole("region", { name: "取りこぼしの件数" });
-    for (const label of ["ゼロ件", "引用されなかった", "検索し直し", "本人申告"]) {
-      await expect(tiles).toContainText(label);
-    }
-    await expect(page.getByText("件数の推移")).toBeVisible();
-    await expect(page.getByText("原因の内訳")).toBeVisible();
-    // 事例は表か「5 人未満のため表示しません」のどちらか（dev seed の人数による）。
-    await expect(
-      page.getByRole("table", { name: /取りこぼしの事例/ }).or(page.getByText(/5 人未満のため、個人が分からないよう/)),
-    ).toBeVisible();
-    await expect(page.getByText(question)).toHaveCount(0);
   });
 
   test("回答の後に入れた文書が再検索で見つかっても、回答時に見つかったとは表示しない", async ({
