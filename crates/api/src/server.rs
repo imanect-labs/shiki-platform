@@ -98,6 +98,8 @@ pub fn route_table() -> Vec<RouteDecl> {
         // --- Public（認証不要。/auth/* はセッション確立前に叩く。logout は内部で CSRF 自己検証） ---
         r("/healthz", &["GET"], Public, || get(health::healthz)),
         r("/readyz", &["GET"], Public, || get(health::readyz)),
+        // 動いているイメージのコミットとビルド日時（外部から版を確かめる用。Public なので OpenAPI には載せない）。
+        r("/version", &["GET"], Public, || get(health::version)),
         r("/auth/login", &["GET"], Public, || get(routes::auth::login)),
         r("/auth/callback", &["GET"], Public, || {
             get(routes::auth::callback)
