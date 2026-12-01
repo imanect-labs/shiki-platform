@@ -43,6 +43,7 @@ fn is_client_error(e: &StorageError) -> bool {
         StorageError::Forbidden
         | StorageError::NotFound
         | StorageError::Conflict
+        | StorageError::IdempotencyConflict
         | StorageError::VersionConflict { .. }
         | StorageError::Locked
         | StorageError::Invalid(_) => true,
