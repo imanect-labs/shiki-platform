@@ -308,6 +308,9 @@ export function DriveBrowser() {
         versionTargetRef.current = node;
         versionInputRef.current?.click();
         break;
+      case "analysis":
+        router.push(`/file/${node.id}/chunks`);
+        break;
       default:
         setActiveNode(node);
         setDialog(action);

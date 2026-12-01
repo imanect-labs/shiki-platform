@@ -208,6 +208,19 @@ pub struct DocChunksPage {
     pub next_from: Option<i32>,
     /// 版の解析品質。品質を記録する前に取り込んだ版・未解析の版は null。
     pub quality: Option<DocChunksQuality>,
+    /// 形式・大きさで取り込みの対象外なら、その理由（対象なら null）。
+    /// チャンクが空のとき「まだ解析していない」と「解析しない」を見分けるのに使う。
+    pub skipped: Option<IngestSkip>,
+}
+
+/// 取り込みの対象外になる理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IngestSkip {
+    /// 解析できない形式（画像・動画・圧縮ファイルなど）。
+    UnsupportedType,
+    /// 解析の上限より大きい。
+    TooLarge,
 }
 
 /// 各検索段の所要時間（ms）。

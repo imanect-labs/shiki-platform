@@ -11,6 +11,7 @@ import {
   History,
   MoreVertical,
   Pencil,
+  ScanText,
   Share2,
   Trash2,
   type LucideIcon,
@@ -40,6 +41,7 @@ export type NodeAction =
   | "move"
   | "share"
   | "versions"
+  | "analysis"
   | "delete";
 
 /// シェルの浮いたクロームと同じ切替幅（md 未満をスマホとして扱う）。
@@ -90,6 +92,7 @@ function actionGroups(node: NodeResponse): { tiles: ActionDef[]; rows: ActionDef
       { action: "move", label: "移動", icon: FolderInput },
       { action: "newversion", label: "新しいバージョン", icon: FilePlus2 },
       { action: "versions", label: "版履歴", icon: History },
+      { action: "analysis", label: "解析の結果", icon: ScanText },
       COPY_ID,
     ],
   };
@@ -247,6 +250,7 @@ const DESKTOP_ORDER: MenuAction[] = [
   "share",
   "newversion",
   "versions",
+  "analysis",
   "copyid",
 ];
 

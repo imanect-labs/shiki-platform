@@ -39,5 +39,12 @@ COPY --from=builder /usr/local/bin/shiki-server /usr/local/bin/shiki-server
 COPY --from=builder /usr/local/bin/shiki-tabular-runner /usr/local/bin/shiki-tabular-runner
 # スライドエディタ砂箱 dist（compose の SHIKI__GATEWAY__BUILTIN_DIR 既定 /opt/shiki/builtin）。
 COPY --from=editor-sandbox /web/editor-sandbox/dist /opt/shiki/builtin
+# 動いている版を外から確かめる値（`GET /version`）。images.yml がイメージのタグと同じコミットを渡す。
+# 最終段の末尾で入れるので、値が毎回変わっても Rust のビルドや上の COPY のキャッシュは壊さない。
+# 未指定（ローカルの素の build）なら空で、/version は null を返す。
+ARG SHIKI_BUILD_COMMIT=
+ARG SHIKI_BUILD_TIME=
+ENV SHIKI_BUILD_COMMIT=${SHIKI_BUILD_COMMIT} \
+    SHIKI_BUILD_TIME=${SHIKI_BUILD_TIME}
 EXPOSE 8080
 ENTRYPOINT ["shiki-server"]

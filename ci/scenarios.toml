@@ -124,6 +124,7 @@ e2e = [
     "drive-mobile-tabs.spec.ts",
     "drive-share.spec.ts",
     "drive-versions.spec.ts",
+    "file-chunks.spec.ts",
     "pdf-workspace.spec.ts",
     "share-dialog-layout.spec.ts",
     "immersive-editor.spec.ts",
