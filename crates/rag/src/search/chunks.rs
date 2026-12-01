@@ -76,10 +76,16 @@ impl SearchService {
                 },
             )
             .await?;
+        let skipped = crate::pipeline::indexer::ingest_skip(
+            node.content_type.as_deref(),
+            node.size_bytes,
+            self.config.max_parse_bytes,
+        );
         Ok(DocChunksPage {
             chunks,
             next_from,
             quality,
+            skipped,
         })
     }
 }
