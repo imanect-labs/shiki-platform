@@ -5,7 +5,8 @@
 //! 検証: ファイル一覧・ダウンロードの 1 リクエスト（`http_request` span の中）で、
 //! `storage.*`（StorageService）・`authz.*`（OpenFGA クライアント）・`objstore.*`（ObjectStore）の
 //! 子 span が出ること。子ごとの認可がループで span を増やさず（BatchCheck に寄せる）、
-//! 1 リクエストの span 数が有界であること。拒否（エラー）が span 内の ERROR イベントになること。
+//! 1 リクエストの span 数が有界であること。拒否（利用者の操作が原因の失敗）は span 内の INFO
+//! イベントとして残り、ERROR（障害）にはならないこと。
 
 #![allow(
     clippy::unwrap_used,
@@ -38,13 +39,45 @@ use tracing_subscriber::{
 };
 use uuid::Uuid;
 
-/// 作られた span（名前・親の名前・`http_request` の配下か）と、ERROR イベントが出た span 名を記録する。
+/// 作られた span（名前・親の名前・`http_request` の配下か）と、ERROR / INFO イベントが出た span 名を記録する。
 #[derive(Clone, Default)]
 struct Recorder {
     spans: Arc<Mutex<Vec<SpanRec>>>,
     errors: Arc<Mutex<Vec<String>>>,
+    /// INFO イベント（span 名・メッセージ・`error.kind`）。
+    infos: Arc<Mutex<Vec<InfoRec>>>,
     /// `authz.batch_check` の `count`（判定した問いの数）。
     batch_counts: Arc<Mutex<Vec<u64>>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct InfoRec {
+    span: String,
+    message: String,
+    kind: String,
+}
+
+/// イベントから `message` と `error.kind` を拾う。
+#[derive(Default)]
+struct EventVisitor {
+    message: String,
+    kind: String,
+}
+
+impl tracing::field::Visit for EventVisitor {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "error.kind" {
+            self.kind = value.to_string();
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "message" => self.message = format!("{value:?}"),
+            "error.kind" => self.kind = format!("{value:?}").trim_matches('"').to_string(),
+            _ => {}
+        }
+    }
 }
 
 /// span 属性から `count` を拾う。
@@ -93,10 +126,21 @@ where
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        if *event.metadata().level() == Level::ERROR {
-            if let Some(span) = ctx.event_span(event) {
-                self.errors.lock().unwrap().push(span.name().to_string());
+        let Some(span) = ctx.event_span(event) else {
+            return;
+        };
+        match *event.metadata().level() {
+            Level::ERROR => self.errors.lock().unwrap().push(span.name().to_string()),
+            Level::INFO => {
+                let mut v = EventVisitor::default();
+                event.record(&mut v);
+                self.infos.lock().unwrap().push(InfoRec {
+                    span: span.name().to_string(),
+                    message: v.message,
+                    kind: v.kind,
+                });
             }
+            _ => {}
         }
     }
 }
@@ -105,6 +149,7 @@ impl Recorder {
     /// 記録を取り出して空にする（1 リクエストずつ数える）。
     fn take(&self) -> (Vec<SpanRec>, Vec<String>) {
         self.batch_counts.lock().unwrap().clear();
+        self.infos.lock().unwrap().clear();
         (
             std::mem::take(&mut *self.spans.lock().unwrap()),
             std::mem::take(&mut *self.errors.lock().unwrap()),
@@ -370,7 +415,7 @@ async fn list_and_download_emit_bounded_child_spans() {
         "読み取りにも認可の子 span が出る"
     );
 
-    // --- 拒否はエラーとして span に記録される ---
+    // --- 拒否は span に INFO で記録され、ERROR（障害）にはならない ---
     let mallory = make_ctx(&org, "mallory");
     let err = service
         .issue_download_url(&mallory, file_id, None)
@@ -382,9 +427,16 @@ async fn list_and_download_emit_bounded_child_spans() {
         matches!(err, StorageError::Forbidden | StorageError::NotFound),
         "{err:?}"
     );
+    let infos = std::mem::take(&mut *rec.infos.lock().unwrap());
     let (_, errors) = rec.take();
     assert!(
-        errors.iter().any(|n| n == "storage.issue_download_url"),
-        "拒否が storage span の ERROR イベントにならない: {errors:?}"
+        infos.iter().any(|r| r.span == "storage.issue_download_url"
+            && r.message == "ストレージ操作が利用者の操作により失敗"
+            && (r.kind == "forbidden" || r.kind == "not_found")),
+        "拒否が storage span に種別付きの INFO として残らない: {infos:?}"
+    );
+    assert!(
+        errors.is_empty(),
+        "利用者の操作が原因の拒否が ERROR になった: {errors:?}"
     );
 }
