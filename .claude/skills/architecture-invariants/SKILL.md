@@ -19,7 +19,12 @@ docs/design.md を正本とする実装時の遵守事項。ここはチェッ�
 - 全データアクセスは AuthContext { principal, org, tenant_id } を受け取っているか。アンビエント権限（暗黙のグローバル権限）に依存していないか。
 - tenant_id を day-1 から保持しているか（SaaS マルチテナント前提）。tenant_id スコープの隔離境界を壊していないか。
   テナント表を読み書きする SQL は tenant 条件を持つこと（`scripts/check-tenant-sql.py` が quality ジョブで落とす）。
-  全テナント横断の保守処理など正当な例外は `// tenant-sql: allow(<理由>)` で明示し、理由を書けないなら条件を足す。
+  条件は `tenant_id = <パラメータ>` を `AND` の等式で書く（`OR` の下・サブクエリだけ・`IS NOT NULL`・列側のキャストは
+  条件にならない）。JOIN 先にも `AND o.tenant_id = u.tenant_id` を明示する（外部キーを根拠にしない）。org 列を持つ表
+  （`tenant` 台帳を除く）は `org = <パラメータ>` も同じく必須（PIT-45）。これは sql-scope gate（`tools/sql-scope-lint`）が
+  構文木で検査する（既存分は `ci/sql-scope-baseline.json`・直し方は `pr` スキルの `references/gates.md`）。
+  全テナント横断の保守処理など正当な例外は `// tenant-sql: allow(<理由>)`（org なら `// org-sql: allow(<理由>)`）で
+  呼び出しの直前に明示し、理由を書けないなら条件を足す。
   新しいテナント表には migration で RLS（`ENABLE`・`FORCE`・`shiki_tenant_isolation`・0114 と同じ式）を付ける。テナントの行を
   触る新しい経路は `storage::db_tenant::begin_tenant_tx`、横断は `begin_cross_tenant_tx` を使う（docs/guides/db-maintenance.md §5）。
 

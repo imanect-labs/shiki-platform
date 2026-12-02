@@ -72,11 +72,15 @@ impl<'a> Ctx<'a> {
 /// 1 つの問い合わせ階層。
 pub(crate) struct Level<'p> {
     pub(crate) rels: Vec<Rel>,
-    /// 参照ごとに、スコープ列が束縛済みか（実表のスコープ表についてだけ意味を持つ）。
-    pub(crate) anchored: Vec<bool>,
+    /// 参照ごとに、束縛済みのスコープ列（実表のスコープ表についてだけ意味を持つ）。スコープ列を 2 つ
+    /// 持つ表（`tenant_id` と `tenant_int`）で片方だけ束縛したとき、もう片方は束縛済みとみなさない
+    /// （2 列の一致を保証する制約が無いため）。
+    pub(crate) anchored: Vec<Vec<String>>,
     pub(crate) parent: Option<&'p Level<'p>>,
     /// INNER JOIN の USING で合流した列（修飾なしの参照が曖昧にならない）。
     pub(crate) using_cols: BTreeSet<String>,
+    /// JOIN ... USING がある（`*` の列順が表の列順と変わるので、`*` を展開しない）。
+    pub(crate) has_using: bool,
 }
 
 enum Found {
@@ -92,6 +96,7 @@ impl<'p> Level<'p> {
             anchored: Vec::new(),
             parent,
             using_cols: BTreeSet::new(),
+            has_using: false,
         }
     }
 
@@ -134,7 +139,10 @@ impl<'p> Level<'p> {
         match &self.rels[i].kind {
             RelKind::Base { table } => {
                 ctx.scope_cols(table).contains(&col)
-                    && self.anchored.get(i).copied().unwrap_or(false)
+                    && self
+                        .anchored
+                        .get(i)
+                        .is_some_and(|a| a.iter().any(|c| c == col))
             }
             RelKind::Derived { cols } => cols
                 .as_ref()
@@ -172,7 +180,11 @@ impl<'p> Level<'p> {
         let (kind, body) = node(expr)?;
         match kind {
             "ParamRef" => Some(Key::Anchor),
-            "TypeCast" | "CollateClause" => self.term(field(body, "arg")?, ctx),
+            // キャストは束縛済みの値（`$1::uuid`）の側だけ剥がす。列側のキャスト（`tenant_id::varchar(1)`）は
+            // 値を丸めて複数スコープに一致し得るので、条件とみなさない。
+            "TypeCast" | "CollateClause" => {
+                is_bound_value(field(body, "arg")?, ctx).then_some(Key::Anchor)
+            }
             "FuncCall" => {
                 let name = svals(list(body, "funcname"))?;
                 let last = (*name.last()?).to_string();
@@ -249,6 +261,23 @@ impl<'p> Level<'p> {
             [i] => Some(Key::Col(*i, col.to_string())),
             _ => None,
         }
+    }
+}
+
+/// パラメータ・束縛関数（と、そのキャスト）か。列（外側の階層の列を含む）は含めない。
+fn is_bound_value(expr: &Value, ctx: &Ctx<'_>) -> bool {
+    match node(expr) {
+        Some(("ParamRef", _)) => true,
+        Some(("TypeCast" | "CollateClause", body)) => {
+            field(body, "arg").is_some_and(|a| is_bound_value(a, ctx))
+        }
+        Some(("FuncCall", body)) => {
+            list(body, "args").is_empty()
+                && svals(list(body, "funcname"))
+                    .and_then(|n| n.last().map(|l| (*l).to_string()))
+                    .is_some_and(|l| ctx.scope.anchor_functions.contains(&l))
+        }
+        _ => false,
     }
 }
 

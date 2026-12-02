@@ -35,6 +35,8 @@ pub struct SqlSite {
     pub call_line: usize,
     /// SQL のリテラルが始まる行（1 始まり）。`const` を指すときは `const` の行。
     pub sql_line: usize,
+    /// `const` を指しているか（`sql_line` は呼び出しから離れた定義の行）。
+    pub via_const: bool,
     pub sql: String,
 }
 
@@ -52,11 +54,13 @@ pub fn extract(src: &str) -> Result<Extracted, String> {
     let mut pre = Prepass::default();
     pre.visit_file(&file);
     let mut v = Calls {
-        consts: pre.consts,
+        scopes: Vec::new(),
         imported: pre.imported,
         out: Extracted::default(),
     };
     v.visit_file(&file);
+    v.out.sites.sort_by_key(|s| s.call_line);
+    v.out.dynamic.sort_unstable();
     Ok(v.out)
 }
 
@@ -72,21 +76,28 @@ fn is_test_attr(attrs: &[Attribute]) -> bool {
     })
 }
 
-/// 1 周目: `const` の SQL と `use sqlx::...` で取り込んだ名前を集める。
+/// 1 周目: `use sqlx::...` で取り込んだ名前を集める。
 #[derive(Default)]
 struct Prepass {
-    consts: HashMap<String, (String, usize)>,
     imported: HashSet<String>,
 }
 
-impl<'ast> Visit<'ast> for Prepass {
-    fn visit_item_const(&mut self, c: &'ast syn::ItemConst) {
-        if let Some(sql) = literal_sql(&c.expr, &HashMap::new()) {
-            self.consts.insert(c.ident.to_string(), sql);
-        }
-        syn::visit::visit_item_const(self, c);
-    }
+/// 名前 → （SQL, 定義の行）。
+type Consts = HashMap<String, (String, usize)>;
 
+/// 並んだ項目（ファイル・モジュール・ブロック）の中の `const` の SQL。テスト用のものは含めない。
+fn consts_of<'a>(items: impl Iterator<Item = &'a syn::Item>) -> Consts {
+    items
+        .filter_map(|it| match it {
+            syn::Item::Const(c) if !is_test_attr(&c.attrs) => {
+                literal_sql(&c.expr, &[]).map(|sql| (c.ident.to_string(), sql))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+impl<'ast> Visit<'ast> for Prepass {
     fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
         collect_use(&u.tree, false, &mut self.imported);
     }
@@ -110,16 +121,16 @@ fn collect_use(tree: &syn::UseTree, under_sqlx: bool, out: &mut HashSet<String>)
     }
 }
 
-/// 式がリテラル（か、その `concat!`・既知の `const`）なら SQL と開始行。
-fn literal_sql(e: &Expr, consts: &HashMap<String, (String, usize)>) -> Option<(String, usize)> {
+/// 式がリテラル（か、その `concat!`・見えている `const`）なら SQL と開始行。`scopes` は内側が後ろ。
+fn literal_sql(e: &Expr, scopes: &[Consts]) -> Option<(String, usize)> {
     match e {
         Expr::Lit(l) => match &l.lit {
             Lit::Str(s) => Some((s.value(), s.span().start().line)),
             _ => None,
         },
-        Expr::Reference(r) => literal_sql(&r.expr, consts),
-        Expr::Paren(p) => literal_sql(&p.expr, consts),
-        Expr::Group(g) => literal_sql(&g.expr, consts),
+        Expr::Reference(r) => literal_sql(&r.expr, scopes),
+        Expr::Paren(p) => literal_sql(&p.expr, scopes),
+        Expr::Group(g) => literal_sql(&g.expr, scopes),
         Expr::Macro(m) if m.mac.path.is_ident("concat") => {
             let parts = m
                 .mac
@@ -127,13 +138,14 @@ fn literal_sql(e: &Expr, consts: &HashMap<String, (String, usize)>) -> Option<(S
                 .ok()?;
             let mut sql = String::new();
             for p in &parts {
-                sql.push_str(&literal_sql(p, consts)?.0);
+                sql.push_str(&literal_sql(p, scopes)?.0);
             }
             Some((sql, m.span().start().line))
         }
         Expr::Path(p) => {
-            let id = p.path.get_ident()?;
-            consts.get(&id.to_string()).cloned()
+            // 同じ名前は内側の定義が優先（Rust の名前解決と同じ）。
+            let id = p.path.get_ident()?.to_string();
+            scopes.iter().rev().find_map(|c| c.get(&id)).cloned()
         }
         _ => None,
     }
@@ -141,7 +153,8 @@ fn literal_sql(e: &Expr, consts: &HashMap<String, (String, usize)>) -> Option<(S
 
 /// 2 周目: sqlx の呼び出しを集める。
 struct Calls {
-    consts: HashMap<String, (String, usize)>,
+    /// 見えている `const`（ファイル → モジュール → ブロックの順に積む）。
+    scopes: Vec<Consts>,
     imported: HashSet<String>,
     out: Extracted,
 }
@@ -159,10 +172,30 @@ impl Calls {
 }
 
 impl<'ast> Visit<'ast> for Calls {
+    fn visit_file(&mut self, f: &'ast syn::File) {
+        self.scopes.push(consts_of(f.items.iter()));
+        syn::visit::visit_file(self, f);
+        self.scopes.pop();
+    }
+
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        if !is_test_attr(&m.attrs) {
-            syn::visit::visit_item_mod(self, m);
+        if is_test_attr(&m.attrs) {
+            return;
         }
+        let items = m.content.as_ref().map_or(&[][..], |(_, i)| i.as_slice());
+        self.scopes.push(consts_of(items.iter()));
+        syn::visit::visit_item_mod(self, m);
+        self.scopes.pop();
+    }
+
+    fn visit_block(&mut self, b: &'ast syn::Block) {
+        self.scopes
+            .push(consts_of(b.stmts.iter().filter_map(|st| match st {
+                syn::Stmt::Item(it) => Some(it),
+                _ => None,
+            })));
+        syn::visit::visit_block(self, b);
+        self.scopes.pop();
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
@@ -181,10 +214,13 @@ impl<'ast> Visit<'ast> for Calls {
         if let Expr::Path(p) = &*c.func {
             if self.is_sink(&p.path) {
                 let call_line = p.span().start().line;
-                match c.args.first().and_then(|a| literal_sql(a, &self.consts)) {
+                let arg = c.args.first();
+                let via_const = matches!(arg, Some(Expr::Path(_)));
+                match arg.and_then(|a| literal_sql(a, &self.scopes)) {
                     Some((sql, sql_line)) => self.out.sites.push(SqlSite {
                         call_line,
                         sql_line,
+                        via_const,
                         sql,
                     }),
                     None => self.out.dynamic.push(call_line),
@@ -244,6 +280,38 @@ fn h() { sqlx::query("SELECT 1 FROM test_fn"); }
         assert_eq!(x.sites[0].call_line, 5);
         assert_eq!(x.sites[2].sql_line, 3);
         assert_eq!(x.dynamic, vec![10]);
+    }
+
+    #[test]
+    fn consts_resolve_lexically_and_skip_tests() {
+        let src = r#"
+fn a() {
+    const SQL: &str = "DELETE FROM a";
+    sqlx::query(SQL);
+}
+fn b() {
+    const SQL: &str = "DELETE FROM b";
+    sqlx::query(SQL);
+}
+const TOP: &str = "DELETE FROM top";
+fn c() { sqlx::query(TOP); }
+#[cfg(test)]
+mod tests { const TOP: &str = "DELETE FROM test"; }
+"#;
+        let x = extract(src).unwrap();
+        let got: Vec<(&str, bool)> = x
+            .sites
+            .iter()
+            .map(|s| (s.sql.as_str(), s.via_const))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("DELETE FROM a", true),
+                ("DELETE FROM b", true),
+                ("DELETE FROM top", true)
+            ]
+        );
     }
 
     #[test]

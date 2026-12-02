@@ -155,11 +155,18 @@ pub fn scan_file(
         .dynamic
         .extend(x.dynamic.iter().map(|l| (path.to_string(), *l)));
     let lines: Vec<&str> = src.lines().collect();
+    let mut calls: Vec<usize> = x
+        .sites
+        .iter()
+        .map(|s| s.call_line)
+        .chain(x.dynamic.iter().copied())
+        .collect();
+    calls.sort_unstable();
     for site in &x.sites {
         report.sites += 1;
         let fp = fingerprint(&site.sql);
         for f in check(&site.sql, schema, scopes) {
-            if allowed(&lines, site, &f.scope, scopes) {
+            if allowed(&lines, &calls, site, &f.scope, scopes) {
                 report.allowed += 1;
                 continue;
             }
@@ -181,19 +188,40 @@ pub fn scan_file(
     }
 }
 
-/// 呼び出しの直前 3 行から SQL の開始行まで（`const` なら定義の直前 3 行も）に、そのスコープの
-/// 注記があるか。SQL を読めない指摘（スコープ `*`）はどのスコープの注記でも外せる。
-fn allowed(lines: &[&str], site: &SqlSite, scope: &str, scopes: &[ScopeSpec]) -> bool {
+/// その呼び出しの注記があるか。探すのは次の範囲だけ（別の呼び出しに付けた注記を拾わないよう、直前の
+/// 呼び出しの行より上へは遡らない）:
+///
+/// - 呼び出しの直前 3 行から呼び出しの行まで
+/// - リテラルが呼び出しより後の行から始まるなら、呼び出しの行からリテラルの開始行まで
+/// - `const` を指すなら、その定義の直前 3 行から定義の行まで（その SQL 自体への注記）
+///
+/// SQL を読めない指摘（スコープ `*`）はどのスコープの注記でも外せる。
+fn allowed(
+    lines: &[&str],
+    calls: &[usize],
+    site: &SqlSite,
+    scope: &str,
+    scopes: &[ScopeSpec],
+) -> bool {
     let markers: Vec<&str> = scopes
         .iter()
         .filter(|s| scope == "*" || s.name == scope)
         .map(|s| s.allow_marker.as_str())
         .collect();
-    let mut ranges = vec![(site.call_line.saturating_sub(3), site.call_line)];
-    if site.sql_line >= site.call_line {
+    // `line` より上で一番近い呼び出しの次の行（無ければ 1）。
+    let floor = |line: usize| {
+        calls
+            .iter()
+            .rev()
+            .find(|&&c| c < line)
+            .map_or(1, |&c| c + 1)
+    };
+    let above = |line: usize| (line.saturating_sub(3).max(floor(line)), line);
+    let mut ranges = vec![above(site.call_line)];
+    if site.via_const {
+        ranges.push(above(site.sql_line));
+    } else if site.sql_line > site.call_line {
         ranges.push((site.call_line, site.sql_line));
-    } else {
-        ranges.push((site.sql_line.saturating_sub(3), site.sql_line));
     }
     ranges.iter().any(|&(a, b)| {
         (a.max(1)..=b).any(|n| {
@@ -278,6 +306,24 @@ mod tests {
         let v = &r.violations[0];
         assert_eq!(v.line, 3);
         assert_eq!(v.snippet, "FROM t WHERE id = $1");
+    }
+
+    #[test]
+    fn allow_does_not_bleed_into_neighbouring_calls() {
+        // 注記は直後の呼び出しだけに効く。次の呼び出し・下の const を使う呼び出しには効かない。
+        let src = "fn a() { sqlx::query(WIPE); }\nfn g() {\n    // tenant-sql: allow(GC)\n    sqlx::query(\"DELETE FROM t WHERE id = $1\");\n    sqlx::query(\"DELETE FROM t\");\n}\nconst WIPE: &str = \"DELETE FROM t\";\n";
+        let mut r = Report::default();
+        scan_file("x.rs", src, &schema(), &scopes(), &mut r);
+        assert_eq!(r.sites, 3);
+        assert_eq!(r.allowed, 1, "{:?}", r.violations);
+        let lines: Vec<usize> = r.violations.iter().map(|v| v.line).collect();
+        // const の指摘は SQL がある定義の行（7）に出す。
+        assert_eq!(lines, vec![7, 5]);
+        // const の定義に付けた注記はその const を使う呼び出しに効く。
+        let src = "fn a() { sqlx::query(WIPE); }\n// tenant-sql: allow(全テナントの掃除)\nconst WIPE: &str = \"DELETE FROM t\";\n";
+        let mut r = Report::default();
+        scan_file("y.rs", src, &schema(), &scopes(), &mut r);
+        assert_eq!((r.allowed, r.violations.len()), (1, 0));
     }
 
     #[test]

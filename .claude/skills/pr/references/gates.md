@@ -18,7 +18,8 @@ sed -n '/^  <ジョブ ID>:/,/^  [a-z-]*:$/p' .github/workflows/ci.yml | grep -E
 ```
 
 PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.claude/**` のみの変更では changes ジョブが重量ジョブを
-すべて skip し、`changes`・`quality`・`ci-ok` だけが走る（required check の `ci-ok` が pending のまま固着しないため）。
+すべて skip し、`changes`・`quality`・`sql-scope`・`ci-ok` だけが走る（required check の `ci-ok` が pending のまま固着しないため。
+`sql-scope` は変更の選択に依らず毎回回る）。
 **チェックが 0 件なら CI は起動していない**（コンフリクトか未登録）。
 
 **マージは `ci-ok` が緑になってからマージキューに入れる。** PR は変更から選んだテストだけを回し、マージキュー

@@ -65,6 +65,16 @@ impl Analyzer<'_> {
                 None
             }
             "ExplainStmt" => self.statement(field(body, "query")?, parent, ctes),
+            // PL/pgSQL の本体は文字列なので中の SQL を検査できない（fail-closed）。
+            "DoStmt" | "CreateFunctionStmt" => {
+                self.report(
+                    Rule::S0,
+                    "",
+                    None,
+                    "PL/pgSQL の本体（DO・CREATE FUNCTION）の中の SQL は検査できない".into(),
+                );
+                None
+            }
             // それ以外の文（DDL・LOCK・MERGE 等）は解析しない。スコープ表に触れていれば完全性検査が S0 にする。
             _ => None,
         }
@@ -220,7 +230,8 @@ impl Analyzer<'_> {
         } else {
             None
         };
-        let mut ok = self.insert_values(&table, &scope_cols, &cols, outs.as_ref(), location(rv));
+        let mut anchored =
+            self.insert_values(&table, &scope_cols, &cols, outs.as_ref(), location(rv));
         let mut target = Level::new(parent);
         target.rels.push(base_rel(rv, &table));
         target.rels.push(Rel {
@@ -231,20 +242,23 @@ impl Analyzer<'_> {
             location: None,
         });
         if let Some(oc) = field(body, "on_conflict_clause") {
-            ok &= self.on_conflict(oc, &table, &scope_cols, location(rv));
-            target.anchored = vec![ok, ok];
+            if !self.on_conflict(oc, &table, &scope_cols, location(rv)) {
+                anchored.clear();
+            }
+            target.anchored = vec![anchored.clone(), anchored.clone()];
             for key in ["target_list", "where_clause"] {
                 if let Some(v) = field(oc, key) {
                     self.walk(v, &target, &ctes);
                 }
             }
         }
-        target.anchored = vec![ok, ok];
+        target.anchored = vec![anchored.clone(), anchored];
         self.returning(body, &target, &ctes)
     }
 
     /// INSERT がスコープ列に束縛済みの値を入れているか（S2）。表がスコープ列を複数持つなら、列リストに
-    /// どれか 1 つ以上があり、列リストにあるものは全部束縛済みであること。
+    /// どれか 1 つ以上があり、列リストにあるものは全部束縛済みであること。入れた束縛済みのスコープ列を返す
+    /// （違反・スコープ表でないときは空）。
     fn insert_values(
         &mut self,
         table: &str,
@@ -252,9 +266,9 @@ impl Analyzer<'_> {
         cols: &[String],
         outs: Option<&Vec<OutCol>>,
         loc: Option<usize>,
-    ) -> bool {
+    ) -> Vec<String> {
         if scope_cols.is_empty() {
-            return true;
+            return Vec::new();
         }
         let shown = scope_cols.join(" / ");
         if cols.is_empty() {
@@ -264,7 +278,7 @@ impl Analyzer<'_> {
                 loc,
                 format!("表 `{table}` への INSERT が列リストを省略している（`{shown}` に入れる値を確かめられない）"),
             );
-            return false;
+            return Vec::new();
         }
         let present: Vec<usize> = (0..cols.len())
             .filter(|&i| scope_cols.contains(&cols[i]))
@@ -276,7 +290,7 @@ impl Analyzer<'_> {
                 loc,
                 format!("表 `{table}` への INSERT の列リストに `{shown}` が無い"),
             );
-            return false;
+            return Vec::new();
         }
         let bad: Vec<&str> = present
             .iter()
@@ -284,7 +298,7 @@ impl Analyzer<'_> {
             .map(|&i| cols[i].as_str())
             .collect();
         if bad.is_empty() {
-            return true;
+            return present.iter().map(|&i| cols[i].clone()).collect();
         }
         self.report(
             Rule::S2,
@@ -295,7 +309,7 @@ impl Analyzer<'_> {
                 bad.join(" / ")
             ),
         );
-        false
+        Vec::new()
     }
 
     /// ON CONFLICT DO UPDATE の S3・S4。衝突しても別スコープの行を更新しないなら `true`。
@@ -452,7 +466,7 @@ impl Analyzer<'_> {
             self.add_from_item(item, &mut level, &mut built, parent, ctes);
         }
         let where_conj = conjuncts(where_);
-        let mut anchored = vec![false; level.rels.len()];
+        let mut anchored: Vec<Vec<String>> = vec![Vec::new(); level.rels.len()];
         for (i, slot) in anchored.iter_mut().enumerate() {
             let RelKind::Base { table } = &level.rels[i].kind else {
                 continue;
@@ -484,7 +498,9 @@ impl Analyzer<'_> {
             }
             *slot = cols
                 .iter()
-                .any(|c| uf.connected(&Key::Col(i, (*c).to_string()), &Key::Anchor));
+                .filter(|c| uf.connected(&Key::Col(i, (**c).to_string()), &Key::Anchor))
+                .map(|c| (*c).to_string())
+                .collect();
         }
         level.anchored = anchored;
         // LATERAL は同じ階層の参照（判定済み）を外側として解析する。その出力列は、この階層の判定には
@@ -496,7 +512,7 @@ impl Analyzer<'_> {
             };
         }
         for i in 0..level.rels.len() {
-            if level.anchored[i] {
+            if !level.anchored[i].is_empty() {
                 continue;
             }
             let rel = &level.rels[i];
@@ -656,6 +672,7 @@ impl Analyzer<'_> {
         if jt == ast::JOIN_INNER {
             level.using_cols.extend(using.iter().cloned());
         }
+        level.has_using |= !using.is_empty();
         let quals = field(j, "quals");
         if let Some(q) = quals {
             built.deferred.push(q);
@@ -714,6 +731,8 @@ impl Analyzer<'_> {
             let val = field(rt, "val");
             if let Some(star) = val.and_then(star_of) {
                 let idxs: Vec<usize> = match star {
+                    // USING の合流列は `*` の先頭に来るので、表の列順で並べると位置がずれる。
+                    Star::All if level.has_using => return None,
                     Star::All => (0..level.rels.len()).collect(),
                     Star::Of(q) => (0..level.rels.len())
                         .filter(|&i| level.rels[i].name == q)

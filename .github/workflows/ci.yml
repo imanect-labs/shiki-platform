@@ -3,7 +3,8 @@ name: CI
 on:
   # PR には paths-ignore を付けない。required check（下の ci-ok）は、ワークフローが起動しないと pending のまま
   # 固着して docs だけの PR がマージできなくなるため。docs だけの変更で重量ジョブを回さない判定は
-  # changes ジョブ（scripts/ci-select.py の無視規則）が担い、そのとき動くのは changes・quality・ci-ok だけ。
+  # changes ジョブ（scripts/ci-select.py の無視規則）が担い、そのとき動くのは changes・quality・sql-scope・ci-ok だけ
+  # （sql-scope は変更の選択に依らず毎回回す軽いゲート）。
   pull_request:
   # マージキュー（下の ci-ok を required check にして使う）。PR は変更から選んだテストだけを回して速くし、選択の取りこぼしはマージ前の全量で止める
   # （以前は main に入ってから selection-gap が事後に検知していた）。docs だけの変更はここでも何も回さない。
@@ -380,7 +381,8 @@ jobs:
       - name: cargo deny check (sql-scope-lint)
         run: cargo deny --manifest-path tools/sql-scope-lint/Cargo.toml --all-features check
       - name: sql-scope gate (新しい指摘・消えた指摘で落とす)
-        run: cargo run --manifest-path tools/sql-scope-lint/Cargo.toml --release -- --config ci/sql-scope-lint.toml
+        # cargo test で作った dev ビルドを使い回す（--release を付けると pg_query をもう一度ビルドする）。
+        run: cargo run --manifest-path tools/sql-scope-lint/Cargo.toml -- --config ci/sql-scope-lint.toml
 
   # gVisor 既定ティア（#346）の gated IT。GHA ランナーで runsc（rootless・systrap・KVM 不要）を
   # 実際に回し、rootfs 同梱の numpy/pandas import・shell・メモリ watchdog を検証する。

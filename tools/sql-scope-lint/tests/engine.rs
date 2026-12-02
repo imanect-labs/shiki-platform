@@ -404,3 +404,61 @@ fn findings_carry_locations() {
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].location, sql.find("users"));
 }
+
+// ---- 独立レビューで見つかった見逃し（回帰テスト） ----
+
+#[test]
+fn column_side_cast_is_not_a_condition() {
+    // 情報が落ちるキャスト（先頭 1 文字・真偽値）は複数テナントに一致し得る。列側のキャストは認めない。
+    ng(
+        "SELECT id FROM users WHERE tenant_id::varchar(1) = $1",
+        Rule::S1,
+        "users",
+    );
+    ng(
+        "SELECT 1 FROM users u WHERE u.tenant_id = $1 AND EXISTS (SELECT 1 FROM orders o WHERE o.tenant_id = u.tenant_id::varchar(1))",
+        Rule::S1,
+        "orders",
+    );
+    // パラメータ側のキャストは従来どおり認める。
+    ok("SELECT id FROM users WHERE tenant_id = $1::text");
+}
+
+#[test]
+fn do_blocks_fail_closed() {
+    ng("DO $$ BEGIN DELETE FROM users; END $$", Rule::S0, "");
+}
+
+#[test]
+fn second_scope_column_is_not_implied() {
+    // tenant_int だけで絞った参照の tenant_id は束縛済みではない（2 列の一致を保証する制約が無い）。
+    let mut s = Schema::default();
+    s.add_table("dt", ["tenant_id", "tenant_int", "id"]);
+    s.add_table("secrets", ["tenant_id", "body"]);
+    let sc = [scope("tenant", &["tenant_id", "tenant_int"])];
+    for sql in [
+        "SELECT * FROM dt d WHERE d.tenant_int = $1 AND EXISTS (SELECT 1 FROM secrets s WHERE s.tenant_id = d.tenant_id)",
+        "SELECT s.* FROM (SELECT tenant_id FROM dt WHERE tenant_int = $1) x JOIN secrets s ON s.tenant_id = x.tenant_id",
+        "INSERT INTO secrets (tenant_id, body) SELECT tenant_id, 'x' FROM dt WHERE tenant_int = $1",
+    ] {
+        let f = check(sql, &s, &sc);
+        assert!(f.iter().any(|x| x.table == "secrets"), "secrets を指摘すべき: {sql}\n{f:?}");
+    }
+    // 同じ列で伝播させれば通る。
+    assert!(check(
+        "SELECT * FROM dt d WHERE d.tenant_id = $1 AND EXISTS (SELECT 1 FROM secrets s WHERE s.tenant_id = d.tenant_id)",
+        &s,
+        &sc
+    )
+    .is_empty());
+}
+
+#[test]
+fn star_with_using_is_unknown() {
+    // USING の合流列は * の先頭に来るので、表の列順で並べると位置がずれる（分からない扱いにする）。
+    ng(
+        "INSERT INTO orders (id, tenant_id, org, user_id, amount) SELECT * FROM users u JOIN countries c USING (name) WHERE u.tenant_id = $1",
+        Rule::S2,
+        "orders",
+    );
+}
