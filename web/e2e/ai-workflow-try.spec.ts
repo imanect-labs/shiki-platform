@@ -357,7 +357,9 @@ test("名前の指定・無い版・読めない入力・読み込めないと�
     // JSON として読めない文字列（stub に渡す文にバックスラッシュを入れないよう、引用符の無い壊れた JSON にする）。
     [{ workflow_id: s.workflowId, version: 1, input: "{title" }, "入力が読めない形で渡されているため"],
     [{ workflow_id: s.workflowId, version: "0x2" }, "試運転する版が正しく指定されていないため"],
-    [{ workflow_id: s.workflowId, version: 1, scheduled_at: 3 }, "予定の日時が読めない形で渡されているため"],
+    // 数値の 3 は、呼び出しの修復（agent-core の call_repair・#1408）がスキーマの型に合わせて "3" に読み替えるので、
+    // 読み替えの対象にならない配列で渡す。
+    [{ workflow_id: s.workflowId, version: 1, scheduled_at: [3] }, "予定の日時が読めない形で渡されているため"],
   ];
   for (const [args, text] of unreadable) {
     await askTryRaw(page, args);
