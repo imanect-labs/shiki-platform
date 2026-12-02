@@ -100,13 +100,15 @@ test("承認するとテーブルが作られ、参照カードからデータ�
   await expect(ref).toBeVisible({ timeout: 60_000 });
   await expect(ref).toContainText(name);
   expect(await tableExists(page, name)).toBe(true);
-  if (SHOTS) {
-    await ref.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: `${SHOTS}/data-table-ref-pc.png` });
-  }
   await ref.getByRole("link", { name: "テーブルを開く" }).click();
   await expect(page).toHaveURL(/\/data\/[0-9a-f-]{36}/);
   await expect(page.getByText(name).first()).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText("照会番号").first()).toBeVisible();
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/data-table-opened-pc.png` });
+  // グリッドは canvas で描くので、列の表示名はテーブルの定義で確かめる（内部のキーではなく表示名で作られている）。
+  const id = page.url().match(/\/data\/([0-9a-f-]{36})/)?.[1];
+  const res = await page.request.get(`/api/data/tables/${id}`);
+  expect(res.status(), await res.text()).toBe(200);
+  const table = (await res.json()) as { schema: { fields: { key: string; display_name: string }[]; status_field?: string } };
+  expect(table.schema.fields.map((f) => f.display_name)).toEqual(["照会番号", "取引先", "品番", "数量", "状態"]);
+  expect(table.schema.status_field).toBe("status");
 });
