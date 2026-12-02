@@ -20,7 +20,7 @@ use crate::model::StopReason;
 use crate::provider::{LlmError, CUT_BY_PROVIDER};
 
 /// 読めない引数の呼び出しがあった応答の誤りの文（`{provider}: ` の後ろに付く・誤りの種類だけを言う）。
-pub(super) const BROKEN_TOOL_INPUT: &str = "モデルがツールに渡す値を読める形で返しませんでした";
+pub const BROKEN_TOOL_INPUT: &str = "モデルがツールに渡す値を読める形で返しませんでした";
 
 /// 引数の JSON を読む。読めなければ `None`（中身はログにも残さない。利用者の入力が入りうるため、長さだけを残す）。
 pub(super) fn parse(provider: &str, tool_use_id: &str, raw: &str) -> Option<Value> {

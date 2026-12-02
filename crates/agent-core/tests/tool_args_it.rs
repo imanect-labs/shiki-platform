@@ -331,8 +331,31 @@ async fn unreadable_tool_arguments_never_reach_a_tool() {
         ProviderKind::Anthropic,
         ProviderKind::OpenaiResponses,
     ] {
-        let (reads, writes, out, events) = run(&pool, &tenant, kind, false).await;
+        let r = run_with(
+            &pool,
+            &tenant,
+            kind,
+            false,
+            vec![LlmMessage::text(LlmRole::User, "一覧を出して a1 を消して")],
+        )
+        .await;
+        let (reads, writes, out, events) = (r.reads, r.writes, r.out, r.events);
         assert_eq!((reads, writes), (0, 0), "{kind:?}: {out:?}");
+        if kind == ProviderKind::Openai {
+            // OpenAI 互換は、読めない引数を生の文字列のまま渡し、呼び出しの修復（call_repair・#1408）が
+            // 実行せずに「読めなかった」とモデルへ返す（小さいモデルの末尾のカンマ・フェンスは直して動かす）。
+            let refused = r
+                .messages
+                .iter()
+                .flat_map(|m| &m.content)
+                .filter(|b| matches!(b, llm_gateway::Block::ToolResult { content, is_error: true, .. } if content.contains("実行していません")))
+                .count();
+            assert!(refused >= 2, "{kind:?}: {:?}", r.messages);
+            let (reads, writes, out, _) = run(&pool, &tenant, kind, true).await;
+            assert_eq!((reads, writes), (0, 0), "{kind:?}: {out:?}");
+            assert_eq!(out.unwrap(), AgentStop::Truncated, "{kind:?}");
+            continue;
+        }
         assert!(
             !events
                 .iter()

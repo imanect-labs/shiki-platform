@@ -315,6 +315,8 @@ pub(crate) async fn llm_invoke(
         let mut deltas = deltas;
         let mut text_acc = String::new();
         let mut done_usage = None;
+        // 引数の JSON が読めない呼び出しを断ったか（以降はアプリへ渡さず、会計のために Done まで読む）。
+        let mut refused = false;
         while let Some(delta) = deltas.next().await {
             match delta {
                 Ok(d) => {
@@ -323,6 +325,22 @@ pub(crate) async fn llm_invoke(
                     }
                     if let StreamDelta::Done { usage, .. } = &d {
                         done_usage = Some(*usage);
+                    }
+                    if refused {
+                        continue;
+                    }
+                    // OpenAI 互換のアダプタは、読めない引数を生の文字列のまま渡す（エージェントの呼び出しの修復が
+                    // 読むため・#1408）。アプリは空の引数と壊れた引数を見分けられないので、壊れた呼び出しは渡さずに
+                    // error で終える（BUG-225）。
+                    if matches!(&d, StreamDelta::ToolUseStop { input, .. } if !input.is_object()) {
+                        refused = true;
+                        let _ = tx
+                            .send(AiEvent {
+                                event: "error".into(),
+                                data: json!({ "error": llm_gateway::providers::BROKEN_TOOL_INPUT }),
+                            })
+                            .await;
+                        continue;
                     }
                     if let Some(ev) = delta_event(&d) {
                         let _ = tx.send(ev).await;

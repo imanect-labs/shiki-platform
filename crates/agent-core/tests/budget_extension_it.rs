@@ -277,12 +277,18 @@ async fn resumed_runs_keep_the_extended_budget() {
     assert_eq!(
         keys,
         [
+            "archive_seq",
             "citations",
+            "compactions",
             "context_overhead_tokens",
+            "final_tool_done",
+            "final_tool_nudged",
             "help_citations",
             "loop_detector",
             "messages",
             "plan",
+            "recalls",
+            "repeats",
             "spent",
             "step"
         ],

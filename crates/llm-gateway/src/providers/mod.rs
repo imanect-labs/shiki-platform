@@ -36,6 +36,7 @@ mod think_tags;
 mod timeouts;
 /// ツールの引数の JSON の読み取り（全アダプタ共通・BUG-225）。
 mod tool_args;
+pub use tool_args::BROKEN_TOOL_INPUT;
 /// ツール名の wire 写像（全アダプタ共通・#582）。
 mod tool_names;
 /// TypeSafe System One 互換の決定器（FEAT-1 の T9・実験的・既定は無効）。

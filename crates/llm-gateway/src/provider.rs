@@ -88,13 +88,40 @@ const DISTINGUISHED_KINDS: &[&str] = &[PLAN_NOT_ELIGIBLE];
 /// 文や数、数字を含む識別子（`org-abc123`・`req_011…`）は拾わない。呼ぶ側が見分ける語（[`DISTINGUISHED_KINDS`]・
 /// ChatGPT プランの対象外の判定など）は、本文のどこにあっても先に載せる。
 pub(crate) fn rejection(provider: &str, status: reqwest::StatusCode, body: &str) -> LlmError {
-    let kinds = error_kinds(body);
+    let mut kinds = error_kinds(body);
+    // 窓あふれは、呼ぶ側（agent-core の圧縮・出力上限の引き上げの取り下げ）が文言で見分ける。本文の message を
+    // 出さない代わりに、窓あふれと分かる種類の語を先頭に載せる（vLLM は message にしか書かない）。
+    if is_context_overflow_body(body) && !kinds.iter().any(|k| k == CONTEXT_OVERFLOW_KIND) {
+        kinds.insert(0, CONTEXT_OVERFLOW_KIND.to_string());
+        kinds.truncate(MAX_ERROR_KINDS);
+    }
     tracing::warn!(provider, %status, kinds = ?kinds, body = %body, "プロバイダが要求を受け付けなかった");
     LlmError::BadRequest(format!(
         "{provider} {}: {REJECTED_BY_PROVIDER}{}",
         status_line(status),
         kinds_tail(&kinds)
     ))
+}
+
+/// 窓あふれを表す誤りの種類の語（OpenAI の `code` と同じ語）。
+const CONTEXT_OVERFLOW_KIND: &str = "context_length_exceeded";
+
+/// 本文が窓あふれ（prompt＋出力上限が窓を超えた）を言っているか。
+fn is_context_overflow_body(body: &str) -> bool {
+    let b = body.to_ascii_lowercase();
+    [
+        "maximum context length",
+        "context_length_exceeded",
+        "context length",
+        "context window",
+        "prompt is too long",
+        "input is too long",
+        "too many tokens",
+        "exceeds the context",
+        "input token count",
+    ]
+    .iter()
+    .any(|p| b.contains(p))
 }
 
 /// プロバイダが一時的に応答できなかったことを表す [`LlmError::Unavailable`] の定型文（本文の代わりに入れる）。
@@ -254,7 +281,7 @@ mod tests {
         }
         assert_eq!(
             msg,
-            "anthropic 400 Bad Request: プロバイダが要求を受け付けませんでした（invalid_request_error）"
+            "anthropic 400 Bad Request: プロバイダが要求を受け付けませんでした（context_length_exceeded, invalid_request_error）"
         );
 
         let openai = r#"{"error":{"message":"This model's maximum context length is 8192 tokens (org org-xyz)","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#;
@@ -267,6 +294,20 @@ mod tests {
         assert!(!msg.contains("8192"), "{msg}");
         assert!(msg.contains("context_length_exceeded"), "{msg}");
         assert!(msg.contains("invalid_request_error"), "{msg}");
+    }
+
+    /// 窓あふれは message にしか書かれなくても（vLLM）、本文を出さずに種類の語で分かるようにする。
+    #[test]
+    fn rejection_names_context_overflow_without_the_message() {
+        let vllm = r#"{"error":{"message":"This model's maximum context length is 10000 tokens. However, you requested 2000 output tokens"}}"#;
+        let LlmError::BadRequest(msg) = rejection("openai", reqwest::StatusCode::BAD_REQUEST, vllm)
+        else {
+            panic!("BadRequest になる");
+        };
+        assert_eq!(
+            msg,
+            "openai 400 Bad Request: プロバイダが要求を受け付けませんでした（context_length_exceeded）"
+        );
     }
 
     /// 本文が JSON でない・種類の語が無いときは定型文だけ。語は空白を含む文や数を拾わない。
