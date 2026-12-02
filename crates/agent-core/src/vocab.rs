@@ -152,6 +152,10 @@ vocab_enum! {
         DataSchema => "data_schema",
         /// テーブルのレコードの作成・更新（editor ＋書込述語・承認必須・Task 15.7）。
         DataRecordWrite => "data_record_write",
+        /// 業務データのテーブル（台帳）を作る（列・状態の進め方つき・本人が持ち主・承認必須・T05）。
+        DataTableCreate => "data_table_create",
+        /// 既存のテーブルに列を足す・状態の進め方を設定し直す（持ち主だけ・承認必須・T05）。
+        DataTableUpdate => "data_table_update",
         /// ドライブのファイル・フォルダを名前で探す（本人に見える範囲・読み取りのみ・#942）。
         /// 保存先・移動先のフォルダ id を解決する入口。
         DriveFind => "drive.find",
@@ -267,6 +271,9 @@ impl ToolName {
             | Self::CsvPatch
             | Self::CsvWrite
             | Self::DataRecordWrite
+            // 台帳を作る・直すときだけ使う（承認カードを出す）。
+            | Self::DataTableCreate
+            | Self::DataTableUpdate
             | Self::DriveFind
             | Self::DriveMove
             | Self::DriveCopy
@@ -364,6 +371,14 @@ impl ToolName {
             Self::CsvWrite => "csv table create write save 表 作成 保存",
             Self::DataRecordWrite => {
                 "data table record row create update write insert テーブル レコード 行 追加 登録 更新 書き込み"
+            }
+            Self::DataTableCreate => {
+                "data table create ledger schema column field status approval workflow app \
+                 テーブル 台帳 表 作成 作る 列 項目 状態 承認 申請 業務データ アプリ"
+            }
+            Self::DataTableUpdate => {
+                "data table update add column field status transition approval \
+                 テーブル 台帳 列 項目 追加 足す 状態 進め方 承認 変更"
             }
             Self::DriveFind => {
                 "drive folder file find search locate lookup path data csv excel ドライブ フォルダ ファイル 探す 検索 場所 保存先 データ 元データ 集計"

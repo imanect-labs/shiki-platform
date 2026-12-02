@@ -399,7 +399,8 @@ impl ChatWorker {
         }
     }
 
-    /// 構造化データのツール（data_query / data_schema / data_record_write・Task 15.7）。
+    /// 構造化データのツール（data_query / data_schema / data_record_write・Task 15.7）と、テーブルを作る・直す道具
+    /// （data_table_create / data_table_update・T05）。
     ///
     /// DataStore が配線され、**発話ユーザーに見えるテーブルが 1 つ以上ある**ときだけ提示する
     /// （見えるテーブルが無ければ使い道が無い・description の一覧は有界。一覧が上限で切れて 0 件のときも提示する）。一覧の取得失敗は run を
@@ -411,6 +412,21 @@ impl ChatWorker {
         let Some(data) = &self.data else {
             return;
         };
+        // テーブルを作る・直す道具は、見えるテーブルが 0 件でも出す（初めての台帳を作れるように・T05）。認可は
+        // 各呼び出しで data が本人の権限で判定する（作成は本人が持ち主・改訂は持ち主だけ）。
+        if let Some(fsm) = &self.data_fsm {
+            let deps = crate::data_table_tool::TableToolDeps {
+                data: data.clone(),
+                fsm: Arc::clone(fsm),
+                roles: self.role_directory.clone(),
+            };
+            tools.push(Arc::new(crate::data_table_tool::DataTableCreateTool::new(
+                deps.clone(),
+            )));
+            tools.push(Arc::new(crate::data_table_tool::DataTableUpdateTool::new(
+                deps,
+            )));
+        }
         let catalog = match DataTableCatalog::load(data, ctx).await {
             Ok(c) if !c.is_empty() => Arc::new(c),
             Ok(_) => return,

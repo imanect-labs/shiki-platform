@@ -275,6 +275,13 @@ pub(crate) const DATA_RECORD: ObjectArg = ObjectArg {
     sql_arg: None,
 };
 
+/// data_table_create / data_table_update の `status`（状態の進め方）。
+pub(crate) const TABLE_STATUS: ObjectArg = ObjectArg {
+    key: "status",
+    shape: "field・states・transitions を持つオブジェクト",
+    sql_arg: None,
+};
+
 /// save_skill の `knowledge_scope` と `model`。
 pub(crate) const SKILL_DRAFT: [ObjectArg; 2] = [
     ObjectArg {

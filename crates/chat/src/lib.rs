@@ -33,6 +33,7 @@ pub mod builder_obs;
 pub mod compact;
 pub mod csv_tool;
 pub mod custom_instructions;
+pub mod data_table_tool;
 pub mod data_tool;
 mod data_tool_sql;
 pub mod diagnose_generation;

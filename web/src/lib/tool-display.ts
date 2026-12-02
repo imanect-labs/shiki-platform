@@ -563,6 +563,23 @@ const TOOL_DISPLAY: Record<ToolName, ToolDisplay> = {
     suru: true,
     target: named("table"),
   },
+  // テーブル（台帳）を作る・直す（T05）。名前・table はテーブル名か id。
+  data_table_create: {
+    icon: Table2,
+    category: "write",
+    lead: (t) => (t ? `テーブル「${t}」を` : "テーブルを"),
+    verb: "作成",
+    suru: true,
+    target: named(),
+  },
+  data_table_update: {
+    icon: Table2,
+    category: "write",
+    lead: (t) => (t ? `テーブル「${t}」の列・状態の進め方を` : "テーブルの列・状態の進め方を"),
+    verb: "変更",
+    suru: true,
+    target: named("table"),
+  },
   // ドライブのファイル・フォルダ（種別を問わない・#942）。
   "drive.find": {
     icon: FolderSearch,

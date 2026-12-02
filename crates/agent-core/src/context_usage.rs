@@ -262,6 +262,8 @@ fn reads_material(name: &str) -> bool {
         | ToolName::CsvWrite
         | ToolName::DataSchema
         | ToolName::DataRecordWrite
+        | ToolName::DataTableCreate
+        | ToolName::DataTableUpdate
         | ToolName::DriveMove
         | ToolName::DriveCopy => false,
     }

@@ -412,7 +412,8 @@ pub(crate) async fn wire_chat(
     tabular: &Arc<tabular::TabularService>,
     office_runtime: Option<&api::state::OfficeRuntime>,
     skill_installs: &Arc<app_platform::SkillInstallService>,
-    data: &Arc<data::DataStore>,
+    // 構造化データ（data ツール）と状態の進め方（テーブルを作る道具・T05）。API と同じものを共有する。
+    (data, fsms): (&Arc<data::DataStore>, &Arc<data::FsmStore>),
     egress_proxy: Option<&sandbox_client::egress_proxy::EgressProxy>,
     // 会話の AI の試運転（try_workflow・T04）の起動の入口と run の要約（`workflow.enabled=false` なら両方 None）。
     tries: (
@@ -580,6 +581,12 @@ pub(crate) async fn wire_chat(
     .with_bug_report(bug_report)
     // 構造化データは API・ワークフローと同じチョークポイントを共有する。
     .with_data((**data).clone())
+    // テーブルを作る・直す道具（data_table_create / data_table_update・T05）。状態の進め方は API と同じ FsmStore、
+    // 「部署」の名前は共有ダイアログと同じディレクトリ（テナント＋組織の範囲）で引く。
+    .with_data_tables(
+        Arc::clone(fsms),
+        Some(Arc::new(storage::DirectoryStore::new(db.clone())) as _),
+    )
     // 本人に見えるワークフローの検索（search_workflows）。一覧 API と同じ所有∪共有の認可で、
     // 図のボタンの `-> workflow 名前` に実在する名前を書かせる。
     .with_workflow_directory(workflow_directory(skill_artifacts, db));
