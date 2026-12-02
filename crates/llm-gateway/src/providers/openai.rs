@@ -18,6 +18,9 @@ use super::tool_names::ToolNameMap;
 use crate::config::LlmTimeouts;
 use crate::model::{Block, GenerateRequest, Message, Role, StopReason, StreamDelta, Usage};
 use crate::provider::{DeltaStream, LlmError, LlmProvider};
+use crate::structured::{
+    openai_response_format, schema_rejection, with_json_body, OPENAI_SCHEMA_AT,
+};
 use crate::tool_loading::{context_tools, with_loaded_note};
 
 /// OpenAI 互換アダプタ。
@@ -108,6 +111,11 @@ impl OpenAiProvider {
         // 載せない（カタログの supports_effort で落とす）ので、ここに来たら素直に写す。
         if let Some(effort) = req.effort {
             body["reasoning_effort"] = json!(effort.as_str());
+        }
+        // 構造化出力。ここに来るのはカタログで json_schema / json_object を有効にしたモデルだけ
+        // （既定の prompt モードでは gateway が system の指示に落として外す）。
+        if let Some(format) = &req.response_format {
+            body["response_format"] = openai_response_format(format);
         }
         // 遅延ツールは読み込まれた分だけ載せる（OpenAI 互換に参照の展開は無い・tool_loading）。
         let tools = context_tools(&req.tools, &req.messages);
@@ -247,6 +255,8 @@ struct ToolAcc {
     calls: BTreeMap<i64, (String, String, String)>,
     /// 枠（index）→ プロバイダ固有の `extra_content`（届いたものだけ。ID は取り出すときに引く）。
     extras: BTreeMap<i64, Value>,
+    /// `ToolUseStart` を出した呼び出しの ID（1 回だけ出す）。
+    started: std::collections::BTreeSet<String>,
 }
 
 impl ToolAcc {
@@ -325,7 +335,8 @@ impl ToolAcc {
             .collect()
     }
 
-    /// 完了イベント（ToolUseStop 列）へ落とす。
+    /// 完了イベント（ToolUseStop 列）へ落とす。引数の JSON が読めない呼び出しは `{}` に潰さず、生の文字列の
+    /// まま渡す（agent-core が直すか、直し方の分かるエラーでモデルに返す・BUG-225 を #1408 の修復に寄せた）。
     fn drain_stops(&mut self) -> Vec<StreamDelta> {
         std::mem::take(&mut self.calls)
             .into_values()
@@ -346,15 +357,19 @@ impl ToolAcc {
             .collect()
     }
 
-    fn starts(&self) -> Vec<StreamDelta> {
-        self.calls
-            .values()
-            .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
-            .map(|(id, name, _)| StreamDelta::ToolUseStart {
-                id: id.clone(),
-                name: name.clone(),
-            })
-            .collect()
+    /// 新しく ID と名前の揃った呼び出しの `ToolUseStart`（呼び出しごとに 1 回）。wire 名（サニタイズ済み）は元の
+    /// ローカル名へ逆写しする。
+    fn new_starts(&mut self, names: &ToolNameMap) -> Vec<StreamDelta> {
+        let mut out = Vec::new();
+        for (id, name, _) in self.calls.values() {
+            if !id.is_empty() && !name.is_empty() && self.started.insert(id.clone()) {
+                out.push(StreamDelta::ToolUseStart {
+                    id: id.clone(),
+                    name: names.local(name),
+                });
+            }
+        }
+        out
     }
 }
 
@@ -384,6 +399,7 @@ fn map_finish_reason(fr: Option<&str>) -> StopReason {
     match fr {
         Some("tool_calls") => StopReason::ToolUse,
         Some("length") => StopReason::MaxTokens,
+        Some("content_filter") => StopReason::Refusal,
         Some("stop") => StopReason::EndTurn,
         _ => StopReason::Other,
     }
@@ -402,7 +418,7 @@ impl LlmProvider for OpenAiProvider {
         let think_tags = body["model"]
             .as_str()
             .is_some_and(|m| self.think_tag_models.contains(m));
-        let mut builder = self.http.post(&url).json(&body);
+        let mut builder = with_json_body(self.http.post(&url), &body, req, &OPENAI_SCHEMA_AT);
         if let Some(key) = &self.api_key {
             builder = builder.bearer_auth(key);
         }
@@ -412,18 +428,8 @@ impl LlmProvider for OpenAiProvider {
         let status = resp.status();
         if !status.is_success() {
             let text = clock.error_text(resp).await?;
-            // 429 は 4xx だが**こちらの組み立てが悪いわけではない**（プロバイダ側の枠）。
-            // BadRequest に落とすと「直せば通る」と誤解され、リトライ方針も表示も間違える。
-            // `LlmError::Unavailable` の doc どおり一時障害として扱う。
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                return Err(LlmError::RateLimited(crate::provider::rate_limit_message(
-                    &text,
-                )));
-            }
-            if status.is_client_error() {
-                return Err(LlmError::BadRequest(format!("openai {status}: {text}")));
-            }
-            return Err(LlmError::Unavailable(format!("openai {status}: {text}")));
+            let structured = body.get("response_format").is_some();
+            return Err(status_error(status, &text, structured));
         }
 
         let (tx, rx) = mpsc::unbounded::<Result<StreamDelta, LlmError>>();
@@ -431,11 +437,11 @@ impl LlmProvider for OpenAiProvider {
             let mut byte_stream = resp.bytes_stream();
             let mut buf: Vec<u8> = Vec::new();
             let mut acc = ToolAcc::default();
-            let mut started: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             let mut usage = Usage::default();
             let mut stop = StopReason::EndTurn;
-            // 最後に受け取った finish_reason が "stop" か（終端が欠けたストリームは昇格させない）。
-            let mut said_stop = false;
+            // 最後に受け取った finish_reason が "stop" か（終端が欠けたストリームは昇格させない）・
+            // モデルが拒否を返したか（`delta.refusal`。本文として流し、停止理由を拒否にする）。
+            let (mut said_stop, mut refused) = (false, false);
             // 終わりの合図（`[DONE]` か finish_reason）を受け取ったか・SSE でない行（[`cut_short`]）。
             let (mut completed, mut stray) = (false, String::new());
             // 本文先頭の `<think>…</think>` は思考として流す（対象モデルだけ・#584）。
@@ -478,6 +484,10 @@ impl LlmProvider for OpenAiProvider {
                                 let _ = tx.unbounded_send(Ok(piece_delta(piece)));
                             }
                         }
+                        if let Some(d) = refusal_delta(delta) {
+                            refused = true;
+                            let _ = tx.unbounded_send(Ok(d));
+                        }
                         if let Some(think) = delta_thinking(delta) {
                             if !think.is_empty() {
                                 let _ = tx.unbounded_send(Ok(StreamDelta::ThinkingDelta {
@@ -488,16 +498,8 @@ impl LlmProvider for OpenAiProvider {
                         if let Some(tc) = delta.get("tool_calls") {
                             acc.ingest(tc);
                             // 新規に name/id が確定したツールへ Start を 1 回出す。
-                            // wire 名（サニタイズ済み）を元のローカル名へ逆写しして返す。
-                            for s in acc.starts() {
-                                if let StreamDelta::ToolUseStart { id, name } = s {
-                                    if started.insert(id.clone()) {
-                                        let _ = tx.unbounded_send(Ok(StreamDelta::ToolUseStart {
-                                            id,
-                                            name: names.local(&name),
-                                        }));
-                                    }
-                                }
+                            for s in acc.new_starts(&names) {
+                                let _ = tx.unbounded_send(Ok(s));
                             }
                         }
                     }
@@ -529,6 +531,9 @@ impl LlmProvider for OpenAiProvider {
             if !stops.is_empty() && said_stop {
                 stop = StopReason::ToolUse;
             }
+            if refused {
+                stop = StopReason::Refusal;
+            }
             for s in stops {
                 let _ = tx.unbounded_send(Ok(s));
             }
@@ -540,6 +545,39 @@ impl LlmProvider for OpenAiProvider {
 
         Ok(rx.boxed())
     }
+}
+
+/// 成功でない応答の誤り（本文 `text` は読み終えたもの）。`structured` は構造化出力を求めた要求か。
+fn status_error(status: reqwest::StatusCode, text: &str, structured: bool) -> LlmError {
+    // 429 は 4xx だが**こちらの組み立てが悪いわけではない**（プロバイダ側の枠）。
+    // BadRequest に落とすと「直せば通る」と誤解され、リトライ方針も表示も間違える。
+    // `LlmError::Unavailable` の doc どおり一時障害として扱う。
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return LlmError::RateLimited(crate::provider::rate_limit_message(text));
+    }
+    if status.is_client_error() {
+        // 構造化出力のスキーマを拒んだもの（vLLM の guided decoding 等）は定型文にする。
+        if let Some(e) = structured
+            .then(|| schema_rejection("openai", status, text))
+            .flatten()
+        {
+            return e;
+        }
+        return crate::provider::rejection("openai", status, text);
+    }
+    crate::provider::unavailable("openai", status, text)
+}
+
+/// モデルの拒否（`delta.refusal`）を本文の差分にする。通常の応答でも `"refusal": null`
+/// （実装によっては `""`）が来るので、中身のあるものだけを拒否とみなす。
+fn refusal_delta(delta: &Value) -> Option<StreamDelta> {
+    let r = delta
+        .get("refusal")
+        .and_then(Value::as_str)
+        .filter(|r| !r.is_empty())?;
+    Some(StreamDelta::TextDelta {
+        text: r.to_string(),
+    })
 }
 
 /// 429 の指示どおりに待つ上限（これより長い待ちは、利用者へ「上限に達した」と返す）。
@@ -610,13 +648,14 @@ fn cut_short(completed: bool, stray: &str) -> Option<LlmError> {
     if completed {
         return None;
     }
+    // SSE でない行はプロバイダの誤りの本文なので、文言には誤りの種類の語だけを載せる（本文はログだけ・BUG-210）。
     let why = if stray.is_empty() {
-        "stream ended before completion".to_string()
+        "openai stream ended before completion".to_string()
     } else {
-        format!("stream ended with: {stray}")
+        crate::provider::midstream_failure("openai", stray)
     };
     Some(LlmError::Unavailable(format!(
-        "{}openai {why}",
+        "{}{why}",
         crate::provider::CUT_BY_PROVIDER
     )))
 }
@@ -761,6 +800,37 @@ mod tests {
                 assert_eq!(input["query"], "経費");
             }
             _ => panic!("expected ToolUseStop"),
+        }
+    }
+
+    /// 引数の JSON が読めない呼び出しは `{}` に潰さず、生の文字列のまま渡す（BUG-225・#1408）。引数の無い
+    /// 呼び出しは `{}` で渡す。
+    #[test]
+    fn tool_acc_hands_over_unreadable_arguments_as_raw_text() {
+        {
+            let mut acc = ToolAcc::default();
+            acc.ingest(&json!([
+                {"index":0,"id":"t1","function":{"name":"list_items","arguments":"{\"filter\":"}},
+                {"index":1,"id":"t2","function":{"name":"list_items","arguments":""}}
+            ]));
+            let mut stops = acc.drain_stops();
+            stops.sort_by_key(|d| match d {
+                StreamDelta::ToolUseStop { id, .. } => id.clone(),
+                _ => String::new(),
+            });
+            assert_eq!(
+                stops,
+                [
+                    StreamDelta::ToolUseStop {
+                        id: "t1".into(),
+                        input: Value::String("{\"filter\":".into())
+                    },
+                    StreamDelta::ToolUseStop {
+                        id: "t2".into(),
+                        input: json!({})
+                    }
+                ]
+            );
         }
     }
 

@@ -28,7 +28,11 @@ pub mod agent;
 pub(crate) mod agent_archive;
 /// 圧縮の実行（会計・イベント）。
 mod agent_compact;
+/// 自律版の作業の作法と、最後の操作・未完了の計画の確かめ。
+mod agent_completion;
 pub(crate) mod agent_gate;
+/// 予算超過でループを畳む直前の着地。
+mod agent_land;
 /// ステップ境界でモデルへ渡す観測（残り予算・空応答の催促）の組み立て。
 mod agent_observation;
 /// ツール呼び出しの回収・修復の配線と、結果への注記。
@@ -72,7 +76,7 @@ pub mod workspace;
 pub use agent::{run_agent, AgentStop, RunContext};
 pub use approval::{ApprovalDecision, ApprovalPolicy, Approver};
 pub use archive::{ArchiveKind, ArchivedItem, ContextArchive, InMemoryArchive};
-pub use budget::{Budget, BudgetCheck, BudgetKind, Spent};
+pub use budget::{Budget, BudgetCheck, BudgetExtension, BudgetKind, Spent};
 pub use checkpoint::Checkpoint;
 pub use cite::CitationLedger;
 pub use compaction::CompactionOptions;
@@ -105,6 +109,7 @@ pub use vocab::{MetaToolName, ToolLoading, ToolName, USER_SELECTABLE_TOOLS};
 pub use workspace::{WorkspaceEntry, WorkspaceStore, WorkspaceWrite};
 // サンドボックス契約を再輸出（chat は agent-core 経由で code_interpreter を配線する）。
 // `SandboxBackend` は admin ポリシーで隔離ティアを選ぶ導線で chat 側が渡す。
+pub use sandbox_client::egress_proxy::EgressProxy;
 pub use sandbox_client::{Sandbox, SandboxBackend};
 
 pub use tools::HelpSearchTool;

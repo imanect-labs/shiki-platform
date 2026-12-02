@@ -14,11 +14,22 @@ use llm_gateway::{Block, Message as LlmMessage, StopReason};
 use crate::budget::{Budget, Spent};
 
 /// run 内で変化しない上限と計画の作法。残量はツール結果で更新し、system のキャッシュを保つ。
+///
+/// `extensible` は、この run の上限が途中で 1 回だけ広がりうるか（[`crate::BudgetExtension`]・D-204）。
+/// 広がった後は [予算] の残量が広げた上限で数えられるので、ここに書いた上限より残量を正とさせる
+/// （system は run 内で変えない。どの道具で広がるかは書かない＝広げるために道具を呼ばせない）。
 pub(crate) fn budget_system_prompt(
     system: Option<&str>,
     budget: &Budget,
     has_tools: bool,
+    extensible: bool,
 ) -> String {
+    let extension_note = if extensible {
+        "作業の内容によっては、この上限が途中で広がることがあります。\
+         そのときはツール結果の [予算] の残量を正としてください。"
+    } else {
+        ""
+    };
     let tool_plan = if has_tools {
         "複数工程の依頼では、何をどの順で調べ、何を実行して\
          どう結果を確かめるかを、利用者に見える本文として最初に 1〜3 文で伝えてください。\
@@ -30,7 +41,7 @@ pub(crate) fn budget_system_prompt(
     };
     format!(
         "{}\n\n[実行予算と計画]\n\
-         この run の上限は {} ステップです。LLM の生成 1 回が 1 ステップで、\
+         この run の上限は {} ステップです。{extension_note}LLM の生成 1 回が 1 ステップで、\
          ツール結果を受けた後の生成・計画ツールの呼び出し・最終回答も数えます。\
          同じ生成で複数ツールを呼んでもステップ数は 1 ですが、依存する操作は結果を見てから進めてください。\n\
          最初に、依頼の完了条件と、必要な調査・操作・結果確認・最終回答までを上限内に収める\
@@ -93,14 +104,14 @@ const TRUNCATED_CALL_MARK: &str = "[出力上限] この呼び出しは";
 /// （毎回同じ大きさで書いて切れ続けるモデルで、ステップ予算を空費させない）。
 const MAX_TRUNCATED_RETRIES: usize = 3;
 
-/// **出力上限（`max_tokens`）で切れたツール呼び出し**へ返す結果を組む。上限回数を超えたら `None`。
-///
-/// 切れた呼び出しの引数は途中までしか無く、プロバイダは解釈できない引数を `{}` にして返す
-/// （openai.rs / anthropic.rs）。それを実行すると空の編集・既定値での操作になるので**実行しない**。
-/// 黙って run を畳むと、画面ではツールカードが出たまま止まり、利用者には何が起きたか分からない
-/// （実測: エージェントモードで大きな表の編集・委譲の指示文が切れ、そのまま終わっていた）。
-/// 「切れた・小さく分けて呼び直せ」をツール結果として返し、次の生成で書き直させる。
-/// tool_use と対の tool_result にするのは、両プロバイダが確実に受け付ける形だから（冒頭の注記）。
+/// 出力の上限（`max_tokens`）で止まった応答のツール呼び出し（[`truncated_call_results`] の入力・(id, 名前)）。
+pub(crate) struct TruncatedCalls<'a> {
+    /// 引数の途中で切れた呼び出し（始まりだけ届き、引数の届かなかったもの・BUG-225）。
+    pub(crate) cut: &'a [(String, String)],
+    /// 同じ応答の、引数まで届いた呼び出し（応答が上限で止まったので、これも実行しない）。
+    pub(crate) whole: &'a [(String, String)],
+}
+
 /// 出力上限で切れた呼び出しへ返す本文（実行していない・小さく分けて呼び直す）。
 pub(crate) fn truncated_call_message(name: &str, max_tokens: Option<u32>) -> String {
     let limit = max_tokens.map_or_else(String::new, |n| format!("（{n} トークン）"));
@@ -112,10 +123,25 @@ pub(crate) fn truncated_call_message(name: &str, max_tokens: Option<u32>) -> Str
     )
 }
 
+/// **出力上限（`max_tokens`）で止まった応答のツール呼び出し**へ返す結果を組む。上限回数を超えたら `None`。
+///
+/// 切れた呼び出しの引数は途中までしか無く、アダプタは読めない引数の呼び出しを渡さない（BUG-225）。
+/// ループは始まりだけ届いた呼び出しを `{}` で履歴に積み、ここで閉じる。**実行しない**（空の編集・既定値での
+/// 操作になる）。黙って run を畳むと、画面ではツールカードが出たまま止まり、利用者には何が起きたか分からない
+/// （実測: エージェントモードで大きな表の編集・委譲の指示文が切れ、そのまま終わっていた）。
+/// 「切れた・小さく分けて呼び直せ」をツール結果として返し、次の生成で書き直させる。
+/// tool_use と対の tool_result にするのは、両プロバイダが確実に受け付ける形だから（冒頭の注記）。
+///
+/// 同じ応答の、引数まで届いた呼び出し（`whole`）も実行しない（応答が途中で止まっているので、モデルが続けて
+/// 出すはずだった呼び出しとの順や組を保てない）。それには「切れた」とは言わず、同じ呼び出しを送り直させる。
+///
+/// `widened_to` は、この切れた呼び出しで次の応答の出力上限が広がったとき（作成系の道具・D-204）の新しい上限。
+/// そのときは分けて呼ばせず、同じ呼び出しを書き直させる（分けると版や編集が余分に増える）。
 pub(crate) fn truncated_call_results(
     messages: &[LlmMessage],
-    call_ids: &[(String, String)],
+    calls: &TruncatedCalls<'_>,
     max_tokens: Option<u32>,
+    widened_to: Option<u32>,
 ) -> Option<Vec<Block>> {
     // 回数は**切れた応答（ステップ）単位**で数える（1 応答に複数の呼び出しがあっても 1 回）。
     let retried = messages
@@ -129,14 +155,39 @@ pub(crate) fn truncated_call_results(
     if retried >= MAX_TRUNCATED_RETRIES {
         return None;
     }
-    Some(
-        call_ids
-            .iter()
-            .map(|(id, name)| {
-                Block::tool_result(id.clone(), truncated_call_message(name, max_tokens), true)
-            })
-            .collect(),
-    )
+    let limit = max_tokens.map_or_else(String::new, |n| format!("（{n} トークン）"));
+    let widened = widened_to.filter(|n| max_tokens.is_some_and(|m| *n > m));
+    let retry = match widened {
+        Some(n) => format!(
+            "次の応答からは出力上限を {n} トークンに広げたので、思考を短くして同じ呼び出しを\
+             書き直してください。"
+        ),
+        None => "1 回の呼び出しを小さく分けて呼び直してください（例: 編集する範囲・操作を\
+                 数回に分ける、長い本文は複数回に分けて書く）。思考は短くしてください。"
+            .to_string(),
+    };
+    let whole = calls.whole.iter().map(|(id, name)| {
+        Block::tool_result(
+            id.clone(),
+            format!(
+                "{TRUNCATED_CALL_MARK}、応答が出力上限{limit}で止まったため実行していません\
+                 （{name} は何も変更していません）。引数は届いているので、同じ呼び出しをもう一度\
+                 送ってください。"
+            ),
+            true,
+        )
+    });
+    let cut = calls.cut.iter().map(|(id, name)| {
+        Block::tool_result(
+            id.clone(),
+            format!(
+                "{TRUNCATED_CALL_MARK}応答の出力上限{limit}に達して引数の途中で切れたため、\
+                 実行していません（{name} は何も変更していません）。{retry}"
+            ),
+            true,
+        )
+    });
+    Some(whole.chain(cut).collect())
 }
 
 /// 1 run で「本文の続き」を書かせる回数の上限（1 回の上限 × (この回数 + 1) までの本文を書ける）。
@@ -341,127 +392,10 @@ fn block_text(b: &Block) -> Option<&str> {
     }
 }
 
-/// 自律版の作業の作法（小さいモデル向け・docs/agent/small-model-harness.md）。
-///
-/// 実測で見えた崩れに対応する: 呼び出しを予告だけして終える、古い結果が畳まれ・要約されて
-/// 値を失う、数十個の数値を暗算でまとめて誤る、日付の差を数え違える、変わらない呼び出しを
-/// 繰り返す、確かめずに完了と言う。
-pub(crate) const DISCIPLINE_PROMPT: &str = "\n\n## 作業の作法\n\
-- ツールを使うと書いたら、その応答で実際に呼ぶ。予告だけで応答を終えない。\n\
-- 長いツール結果から後で使う値（数値・ID・パス・判断の根拠）は、読んだ直後に本文へ短く書き留める。\
-古い結果は文脈を空けるために省かれ、要約に置き換わることがある。思考（考え）に書いた内容は\
-次の応答では見えないので、残す値は必ず本文に書く。\n\
-- 多くの数値の合計・比較は、暗算で一度に済ませず、項目ごとに途中の値を書きながら計算する。\
-日付の差も、月ごとの日数を数えて確かめる。\n\
-- 同じ呼び出しを同じ引数で繰り返しても結果は変わらない。失敗や停滞したら、原因を調べてやり方を変える。\n\
-- 完了と報告する前に、依頼の項目をすべて満たしたかを結果で確かめる。";
-
-/// 未完了の計画を確かめさせる注記の目印（1 run で 1 度だけ・冪等判定）。
-const UNFINISHED_PLAN_MARK: &str = "［自動確認: 計画に未完了の項目が残っています］";
-
-/// 計画に未完了（todo / doing）が残ったまま本文で終えたら、利用者発話として 1 度だけ確かめさせる。
-/// 仕込んだら `true`（ループは続ける）。
-///
-/// 実測（Gemma 4 31B）: 集計の表まで本文に書いたところで終え、依頼された `submit_answer` を
-/// 呼ばなかった。計画を更新しないまま正しく終えるモデルも多いので、「終わっているなら最終回答を
-/// 書くだけでよい」と明記し、2 度目は止める（余分な手は 1 ステップに留める）。
-pub(crate) fn nudge_unfinished_plan(
-    messages: &mut Vec<LlmMessage>,
-    plan: &crate::plan::Plan,
-) -> bool {
-    use crate::plan::SubtaskStatus;
-    let open: Vec<&str> = plan
-        .subtasks
-        .iter()
-        .filter(|t| matches!(t.status, SubtaskStatus::Todo | SubtaskStatus::Doing))
-        .map(|t| t.title.as_str())
-        .collect();
-    let already = messages.iter().any(|m| {
-        m.content
-            .iter()
-            .any(|b| matches!(b, Block::Text { text } if text.starts_with(UNFINISHED_PLAN_MARK)))
-    });
-    if open.is_empty() || already {
-        return false;
-    }
-    messages.push(LlmMessage::text(
-        llm_gateway::Role::User,
-        format!(
-            "{UNFINISHED_PLAN_MARK}\n未完了: {}\n依頼された作業（提出・保存・処理などの操作を含む）で\
-             まだ実行していないものがあれば、今すぐツールで実行してください。すべて終わっているなら、\
-             計画は更新せずに最終回答だけを書いてください。",
-            open.join(" / ")
-        ),
-    ));
-    true
-}
-
-/// 最後に呼ぶべきツール（[`crate::profile::AgentOptions::final_tool`]）を呼ばずに本文で終えたときの目印。
-const MISSING_FINAL_MARK: &str = "［自動確認: 最後の操作がまだです］";
-
-/// 最後に呼ぶべきツールを成功させないまま本文で終えたら、1 度だけ呼ぶよう促す。仕込んだら `true`。
-///
-/// 実測（Gemma 4 31B・Claude Haiku 5.5）: 答えを本文に書いて終え、依頼された提出ツールを
-/// 呼ばなかった。計画を使わない run では [`nudge_unfinished_plan`] が効かないので、ツール名で見る。
-///
-/// 成否と催促の済みはチェックポイントにも残す（圧縮で呼び出しや催促の文が履歴から消えても、
-/// 提出済みのものを二重に提出させない・2 度目を出さない）。
-pub(crate) fn nudge_missing_final_tool(
-    state: &mut crate::checkpoint::Checkpoint,
-    final_tool: &str,
-) -> bool {
-    if state.final_tool_done || state.final_tool_nudged {
-        return false;
-    }
-    let messages = &mut state.messages;
-    let mut ids: Vec<&str> = Vec::new();
-    for b in messages.iter().flat_map(|m| m.content.iter()) {
-        if let Block::ToolUse { id, name, .. } = b {
-            if name == final_tool {
-                ids.push(id.as_str());
-            }
-        }
-    }
-    let succeeded = messages.iter().flat_map(|m| m.content.iter()).any(|b| {
-        matches!(b, Block::ToolResult { tool_use_id, is_error: false, .. }
-            if ids.contains(&tool_use_id.as_str()))
-    });
-    let already = messages.iter().any(|m| {
-        m.content
-            .iter()
-            .any(|b| matches!(b, Block::Text { text } if text.starts_with(MISSING_FINAL_MARK)))
-    });
-    if succeeded || already {
-        return false;
-    }
-    messages.push(LlmMessage::text(
-        llm_gateway::Role::User,
-        format!(
-            "{MISSING_FINAL_MARK}\n依頼では、結果を `{final_tool}` ツールで提出することになっていますが、\
-             まだ成功していません。本文に書いただけでは提出されません。作業が終わっているなら、今すぐ \
-             `{final_tool}` を呼んでください。まだ終わっていないなら、残りの作業を続けてから呼んでください。"
-        ),
-    ));
-    state.final_tool_nudged = true;
-    true
-}
-
-/// このステップの結果に、最後に呼ぶツールの成功があれば記録する（`call_info` = (ID, 名前, …)）。
-pub(crate) fn note_final_tool(
-    state: &mut crate::checkpoint::Checkpoint,
-    final_tool: Option<&str>,
-    blocks: &[Block],
-    call_info: &[(String, String, serde_json::Value, bool)],
-) {
-    let Some(t) = final_tool else { return };
-    let succeeded = blocks.iter().any(|b| {
-        matches!(b, Block::ToolResult { tool_use_id, is_error: false, .. }
-            if call_info.iter().any(|c| c.0 == *tool_use_id && c.1 == t))
-    });
-    if succeeded {
-        state.final_tool_done = true;
-    }
-}
+pub(crate) use crate::agent_completion::{
+    note_final_tool, nudge_missing_final_tool, nudge_unfinished_plan, DISCIPLINE_PROMPT,
+};
+use crate::agent_completion::{MISSING_FINAL_MARK, UNFINISHED_PLAN_MARK};
 
 /// ハーネスが利用者発話の位置に足す連絡の目印（[`nudge_unfinished_plan`]・
 /// [`nudge_missing_final_tool`]・本文の続きの催促）。これで始まる user の本文は利用者の発言では
@@ -589,84 +523,6 @@ mod tests {
         // 窓を知らないモデルでは引き上げない。
         let unknown = crate::context::ContextLimits::resolve(24_000, 6, None, Some(4_096));
         assert!(boosted_options(&opts, &cut, &unknown, &gauge).is_none());
-    }
-
-    #[test]
-    fn missing_final_tool_is_nudged_once_until_it_succeeds() {
-        let call = |id: &str| LlmMessage {
-            role: LlmRole::Assistant,
-            content: vec![Block::ToolUse {
-                id: id.into(),
-                name: "submit_answer".into(),
-                input: serde_json::json!({}),
-            }],
-        };
-        let result = |id: &str, err: bool| LlmMessage {
-            role: LlmRole::Tool,
-            content: vec![Block::tool_result(id, "r", err)],
-        };
-        // 失敗した提出だけでは、まだ提出していない。
-        let mut state = crate::checkpoint::Checkpoint::start(vec![
-            LlmMessage::text(LlmRole::User, "集計して submit_answer で提出"),
-            call("a"),
-            result("a", true),
-            LlmMessage::text(LlmRole::Assistant, "答えは 42 です"),
-        ]);
-        assert!(nudge_missing_final_tool(&mut state, "submit_answer"));
-        assert!(matches!(&state.messages.last().unwrap().content[0],
-            Block::Text { text } if text.contains("`submit_answer` を呼んで")));
-        // 2 度目は促さない（催促の文が圧縮で消えても）。
-        state.messages.pop();
-        assert!(!nudge_missing_final_tool(&mut state, "submit_answer"));
-        // 成功していれば促さない。
-        let mut done = crate::checkpoint::Checkpoint::start(vec![call("b"), result("b", false)]);
-        assert!(!nudge_missing_final_tool(&mut done, "submit_answer"));
-        // 成功の記録が圧縮で履歴から消えても、チェックポイントに残っていれば促さない。
-        let mut compacted = crate::checkpoint::Checkpoint::start(vec![]);
-        let info = vec![(
-            "c".to_string(),
-            "submit_answer".to_string(),
-            serde_json::json!({}),
-            false,
-        )];
-        note_final_tool(
-            &mut compacted,
-            Some("submit_answer"),
-            &[Block::tool_result("c", "ok", false)],
-            &info,
-        );
-        assert!(compacted.final_tool_done);
-        compacted
-            .messages
-            .push(LlmMessage::text(LlmRole::User, "要約だけが残った履歴"));
-        assert!(!nudge_missing_final_tool(&mut compacted, "submit_answer"));
-    }
-
-    #[test]
-    fn unfinished_plan_is_checked_only_once() {
-        let mut plan = crate::plan::Plan::default();
-        plan.revise(vec![
-            crate::plan::SubtaskInput {
-                title: "読む".into(),
-                status: Some("done".into()),
-            },
-            crate::plan::SubtaskInput {
-                title: "提出する".into(),
-                status: Some("todo".into()),
-            },
-        ]);
-        let mut messages = vec![LlmMessage::text(LlmRole::User, "依頼")];
-        assert!(nudge_unfinished_plan(&mut messages, &plan));
-        let last = format!("{:?}", messages.last().unwrap());
-        assert!(last.contains("提出する") && !last.contains("読む /"));
-        // 2 度目は確かめない（余分な手は 1 ステップに留める）。
-        assert!(!nudge_unfinished_plan(&mut messages, &plan));
-        // 未完了が無ければ何もしない。
-        let mut fresh = vec![LlmMessage::text(LlmRole::User, "依頼")];
-        assert!(!nudge_unfinished_plan(
-            &mut fresh,
-            &crate::plan::Plan::default()
-        ));
     }
 
     #[test]
@@ -838,6 +694,62 @@ mod tests {
         assert!(!nudge_empty_response(&mut messages));
     }
 
+    /// 全部が引数の途中で切れた呼び出しの組。
+    fn cut(ids: &[(String, String)]) -> TruncatedCalls<'_> {
+        TruncatedCalls {
+            cut: ids,
+            whole: &[],
+        }
+    }
+
+    /// 同じ応答に引数まで届いた呼び出しと切れた呼び出しが混ざったら、届いた方を「切れた」と言わず、
+    /// 切れた方にだけ「切れた」と返す（どちらも実行しない・届いた順に返す）。
+    #[test]
+    fn whole_and_cut_calls_in_one_truncated_answer_get_their_own_results() {
+        let whole = vec![("w1".to_string(), "doc_search".to_string())];
+        let cut = vec![("c1".to_string(), "emit_workflow".to_string())];
+        let calls = TruncatedCalls {
+            cut: &cut,
+            whole: &whole,
+        };
+        let messages = vec![LlmMessage::text(LlmRole::User, "作って")];
+        let blocks = truncated_call_results(&messages, &calls, Some(8192), Some(32768)).unwrap();
+        let results: Vec<(&str, &str)> = blocks
+            .iter()
+            .map(|b| match b {
+                Block::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error: true,
+                    ..
+                } => (tool_use_id.as_str(), content.as_str()),
+                other => panic!("形が違う: {other:?}"),
+            })
+            .collect();
+        assert_eq!(results.len(), 2, "{results:?}");
+        let (id, whole_text) = results[0];
+        assert_eq!(id, "w1");
+        assert!(whole_text.starts_with(TRUNCATED_CALL_MARK), "{whole_text}");
+        assert!(!whole_text.contains("切れた"), "{whole_text}");
+        assert!(whole_text.contains("引数は届いている"), "{whole_text}");
+        assert!(whole_text.contains("実行していません"), "{whole_text}");
+        let (id, cut_text) = results[1];
+        assert_eq!(id, "c1");
+        assert!(cut_text.contains("引数の途中で切れた"), "{cut_text}");
+        assert!(cut_text.contains("32768 トークンに広げた"), "{cut_text}");
+        // 2 つの呼び出しがあっても、書き直させた回数は応答単位で 1 回。
+        let mut messages = messages;
+        messages.push(LlmMessage {
+            role: LlmRole::Tool,
+            content: blocks,
+        });
+        for _ in 1..MAX_TRUNCATED_RETRIES {
+            assert!(truncated_call_results(&messages, &calls, Some(8192), None).is_some());
+            messages.push(messages[1].clone());
+        }
+        assert!(truncated_call_results(&messages, &calls, Some(8192), None).is_none());
+    }
+
     /// 切れた呼び出しは失敗の結果で閉じ、上限回数を超えたら諦める。
     #[test]
     fn truncated_calls_are_closed_and_retried_a_bounded_number_of_times() {
@@ -848,7 +760,7 @@ mod tests {
         ];
         let mut messages = vec![LlmMessage::text(LlmRole::User, "埋めて")];
         for _ in 0..MAX_TRUNCATED_RETRIES {
-            let blocks = truncated_call_results(&messages, &ids, Some(8192)).unwrap();
+            let blocks = truncated_call_results(&messages, &cut(&ids), Some(8192), None).unwrap();
             let Block::ToolResult {
                 tool_use_id,
                 content,
@@ -862,15 +774,54 @@ mod tests {
             assert!(*is_error);
             assert!(content.contains("8192 トークン"), "{content}");
             assert!(content.contains("実行していません"), "{content}");
+            assert!(content.contains("小さく分けて"), "{content}");
             messages.push(LlmMessage {
                 role: LlmRole::Tool,
                 content: blocks,
             });
         }
         assert!(
-            truncated_call_results(&messages, &ids, Some(8192)).is_none(),
+            truncated_call_results(&messages, &cut(&ids), Some(8192), None).is_none(),
             "上限回数を超えたら書き直させない"
         );
+    }
+
+    /// 切れた呼び出しで次の応答の上限が広がったとき（D-204）は、分けさせず同じ呼び出しを書き直させる。
+    #[test]
+    fn truncated_call_with_a_widened_limit_asks_to_rewrite_the_same_call() {
+        let ids = vec![("c1".to_string(), "emit_workflow".to_string())];
+        let messages = vec![LlmMessage::text(LlmRole::User, "作って")];
+        let blocks =
+            truncated_call_results(&messages, &cut(&ids), Some(8192), Some(32768)).unwrap();
+        let Block::ToolResult { content, .. } = &blocks[0] else {
+            panic!("形が違う");
+        };
+        assert!(content.contains("8192 トークン"), "{content}");
+        assert!(content.contains("32768 トークンに広げた"), "{content}");
+        assert!(content.contains("同じ呼び出しを"), "{content}");
+        assert!(!content.contains("小さく分けて"), "{content}");
+        // 広がっていない（同じ値）なら従来の文。
+        let same = truncated_call_results(&messages, &cut(&ids), Some(8192), Some(8192)).unwrap();
+        let Block::ToolResult { content, .. } = &same[0] else {
+            panic!("形が違う");
+        };
+        assert!(content.contains("小さく分けて"), "{content}");
+    }
+
+    /// 上限が途中で広がりうる run（D-204）だけ、system の上限より [予算] の残量を正とさせる。
+    /// どの道具で広がるかは書かない（広げるために道具を呼ばせない）。
+    #[test]
+    fn system_prompt_mentions_the_extension_only_when_it_can_happen() {
+        let budget = Budget::chat(6);
+        let plain = budget_system_prompt(Some("前置き"), &budget, true, false);
+        assert!(plain.starts_with("前置き\n\n[実行予算と計画]"), "{plain}");
+        assert!(plain.contains("上限は 6 ステップです。"), "{plain}");
+        assert!(!plain.contains("広がる"), "{plain}");
+        let wide = budget_system_prompt(Some("前置き"), &budget, true, true);
+        assert!(wide.contains("上限は 6 ステップです。"), "{wide}");
+        assert!(wide.contains("上限が途中で広がることがあります"), "{wide}");
+        assert!(wide.contains("[予算] の残量を正としてください"), "{wide}");
+        assert!(!wide.contains("emit_workflow"), "{wide}");
     }
 
     /// 予算超過の着地指示は「ツールはもう使えない・いま書け」と伝える。

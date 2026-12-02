@@ -91,6 +91,7 @@ async fn summarize_once(
             max_tokens: Some(max_tokens),
             temperature: None,
             session_id,
+            response_format: None,
         },
     );
     let Some(stream) = crate::event::await_unless_cancelled(connect, sink).await else {

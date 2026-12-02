@@ -25,6 +25,7 @@ const KIND_LABEL: Record<string, string> = {
   openai_responses: "OpenAI Responses API",
   chatgpt_plan: "ChatGPT プラン",
   stub: "スタブ（開発・テスト用）",
+  typesafe_systemone: "TypeSafe System One 互換（判定用・実験的）",
 };
 
 /// 状態の更新間隔（サーバの書き出しは 15 秒ごと）。
