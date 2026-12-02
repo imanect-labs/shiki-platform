@@ -312,6 +312,14 @@ skillex 境界（§4.1.1, PIT-26〜29。2026-09-29 に共有プレーン廃止�
 - **2026-09-29 更新**: **skillex 分は解消**（skillex は自前の専用 Keycloak・realm `shiki` は shiki ユーザー専用）。
   ただし realm `shiki` は全テナント共用の単一 realm（SAAS.2）なので、**shiki 単体の Keycloak の blast radius リスクとして残る**
   （脅威モデル・侵害時の影響範囲の文書化は引き続き必要）。
+- **2026-12 更新（#1418・SQL の構造的強制）**: 「`tenant_id` を持たない SQL を書けなくする」の SQL 側を、
+  字句検査（`scripts/check-tenant-sql.py`）に加えて**構文木の検査**（`tools/sql-scope-lint`・CI の sql-scope ジョブ）で
+  強制する。pg_query で SQL を読み、tenant 表・org 表の参照ごとに `tenant_id = <パラメータ>`・`org = <パラメータ>` が
+  `AND` の等式として成り立つかを判定する（`OR` の下・サブクエリだけの条件・`IS NOT NULL`・外部キー頼みの JOIN は不可）。
+  org も見るので PIT-45 の「org＝テナント内の隔離境界」を SQL で強制する初の仕組みになる（`tenant` 台帳は対象外）。
+  既存の指摘（導入時 576 件・tenant 111／org 465）は `ci/sql-scope-baseline.json` に載せて新規分だけで落とし、
+  順に減らす。**限界**: ①`format!`・`QueryBuilder` で組む動的 SQL は見えない、②`$1` に何をバインドしたかは
+  見ない（RLS の厳格化〔#1415〕と実行時の検査が担う）、③DB 以外の経路（Qdrant・Redis 等）は対象外（#1414）。
 
 ## 🔴 PIT-27: トークンの aud/scope 厳密束縛とサービスアクセス権の参照点
 

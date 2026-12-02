@@ -25,3 +25,7 @@ anchor_functions = ["shiki_rls_tenant"]
 name = "org"
 columns = ["org"]
 allow_marker = "org-sql"
+
+[scope.exclude_tables]
+# テナント台帳（migration 0007）。org 列はそのテナントの代表 org の記録で、行の帰属先（隔離境界）ではない。
+tenant = "テナント台帳。org 列は代表 org の記録で隔離境界ではない"

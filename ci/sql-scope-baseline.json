@@ -65,27 +65,6 @@
       "fingerprint": "9a1bd5dab1802baa"
     },
     {
-      "path": "crates/api/src/bin/shiki-admin.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "29beb376c6b2a53d"
-    },
-    {
-      "path": "crates/api/src/bin/shiki-admin.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "dd399283df3c8e86"
-    },
-    {
-      "path": "crates/api/src/bin/shiki_admin/org_groups.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "38b2f77e0e431c29"
-    },
-    {
       "path": "crates/api/src/bin/shiki_admin/org_groups.rs",
       "scope": "tenant",
       "rule": "S1",
@@ -499,27 +478,6 @@
       "fingerprint": "399781293018f0a3"
     },
     {
-      "path": "crates/bug-report/src/delivery.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "399781293018f0a3"
-    },
-    {
-      "path": "crates/bug-report/src/delivery.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "bfdb5521a7d5f3bc"
-    },
-    {
-      "path": "crates/bug-report/src/delivery.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "f98ffe9544043a21"
-    },
-    {
       "path": "crates/bug-report/src/help_case.rs",
       "scope": "tenant",
       "rule": "S1",
@@ -733,13 +691,6 @@
       "path": "crates/chat/src/store/autonomous.rs",
       "scope": "org",
       "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "30dc6b05c125a491"
-    },
-    {
-      "path": "crates/chat/src/store/autonomous.rs",
-      "scope": "org",
-      "rule": "S1",
       "table": "thread",
       "fingerprint": "350950f5597643fc"
     },
@@ -821,6 +772,55 @@
       "fingerprint": "c2b1ed63e63a18d4"
     },
     {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "8c6375daf24b4b63"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "generation_run",
+      "fingerprint": "b69285911162a3a4"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "8c6375daf24b4b63"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "1314c70a6c5d8d1b"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "68c974f020c896f1"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread",
+      "fingerprint": "6eca14cab6fb4fde"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "thread_compaction",
+      "fingerprint": "ff4daf1ab0244008"
+    },
+    {
       "path": "crates/chat/src/store/context_snapshot.rs",
       "scope": "org",
       "rule": "S1",
@@ -893,6 +893,13 @@
     {
       "path": "crates/chat/src/store/feedback.rs",
       "scope": "org",
+      "rule": "S1",
+      "table": "message_feedback_expected",
+      "fingerprint": "8766be3b0d721a52"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
       "rule": "S4",
       "table": "message_feedback",
       "fingerprint": "c0ed96bafdb47e9b"
@@ -903,6 +910,34 @@
       "rule": "S1",
       "table": "generation_run",
       "fingerprint": "3d5f1a1969a1751b"
+    },
+    {
+      "path": "crates/chat/src/store/feedback_expected.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "526f45a7dff21099"
+    },
+    {
+      "path": "crates/chat/src/store/feedback_expected.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message_feedback",
+      "fingerprint": "d42ad9558c7bbe05"
+    },
+    {
+      "path": "crates/chat/src/store/feedback_expected.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message_feedback_expected",
+      "fingerprint": "8766be3b0d721a52"
+    },
+    {
+      "path": "crates/chat/src/store/feedback_expected.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message_feedback_expected",
+      "fingerprint": "d42ad9558c7bbe05"
     },
     {
       "path": "crates/chat/src/store/message_view.rs",
@@ -966,13 +1001,6 @@
       "rule": "S1",
       "table": "thread_skill_pin",
       "fingerprint": "129481770929511f"
-    },
-    {
-      "path": "crates/chat/src/store/preferences.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "30dc6b05c125a491"
     },
     {
       "path": "crates/chat/src/store/reaper.rs",
@@ -1043,6 +1071,20 @@
       "rule": "S1",
       "table": "thread",
       "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/retrieval_signal.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "4284f414f668a3bb"
+    },
+    {
+      "path": "crates/chat/src/store/retrieval_signal.rs",
+      "scope": "tenant",
+      "rule": "S1",
+      "table": "message",
+      "fingerprint": "4284f414f668a3bb"
     },
     {
       "path": "crates/chat/src/store/runs.rs",
@@ -2312,6 +2354,13 @@
       "fingerprint": "2568d3737d8bcd5a"
     },
     {
+      "path": "crates/rag/src/search/expected.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "storage_event_outbox",
+      "fingerprint": "ae34178f4f71db52"
+    },
+    {
       "path": "crates/rag/src/search/hydrate.rs",
       "scope": "org",
       "rule": "S1",
@@ -2366,20 +2415,6 @@
       "rule": "S1",
       "table": "rag_search_log",
       "fingerprint": "dda81bbc2acb4ec3"
-    },
-    {
-      "path": "crates/rag/src/search_log.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "6e77649525b6a64f"
-    },
-    {
-      "path": "crates/rag/src/search_log.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "f98ffe9544043a21"
     },
     {
       "path": "crates/rag/src/search_log.rs",
@@ -2464,6 +2499,13 @@
       "rule": "S1",
       "table": "rag_chunk",
       "fingerprint": "3b252378dc5002d2"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "S1",
+      "table": "rag_chunk",
+      "fingerprint": "43cb08e2cb207305"
     },
     {
       "path": "crates/rag/src/store.rs",
@@ -2593,27 +2635,6 @@
     },
     {
       "path": "crates/storage/src/audit_retention.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "277f4e9d0c9253d5"
-    },
-    {
-      "path": "crates/storage/src/audit_retention.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "4e3a2263db5b2837"
-    },
-    {
-      "path": "crates/storage/src/audit_retention.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "b595162a11bdc0b1"
-    },
-    {
-      "path": "crates/storage/src/audit_retention.rs",
       "scope": "tenant",
       "rule": "S1",
       "table": "audit_log",
@@ -2646,20 +2667,6 @@
       "rule": "S1",
       "table": "blob",
       "fingerprint": "fee4bc09b2144dd1"
-    },
-    {
-      "path": "crates/storage/src/blob_storage/backfill.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "fee4bc09b2144dd1"
-    },
-    {
-      "path": "crates/storage/src/blob_storage/mod.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "b93f6e8e062ea922"
     },
     {
       "path": "crates/storage/src/blob_storage/namespace.rs",
@@ -2729,20 +2736,6 @@
       "scope": "org",
       "rule": "S1",
       "table": "blob_storage_scope",
-      "fingerprint": "2c08ea482f1873e5"
-    },
-    {
-      "path": "crates/storage/src/blob_storage/worker.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "2c08ea482f1873e5"
-    },
-    {
-      "path": "crates/storage/src/blob_storage/worker.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
       "fingerprint": "2c08ea482f1873e5"
     },
     {
@@ -3080,13 +3073,6 @@
       "rule": "S1",
       "table": "node_closure",
       "fingerprint": "d4c4cca513af2e53"
-    },
-    {
-      "path": "crates/storage/src/indexing.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "296e9341c0455faa"
     },
     {
       "path": "crates/storage/src/indexing.rs",
@@ -3461,13 +3447,6 @@
     },
     {
       "path": "crates/storage/src/service/upload_gc.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "782d908102887dc1"
-    },
-    {
-      "path": "crates/storage/src/service/upload_gc.rs",
       "scope": "tenant",
       "rule": "S1",
       "table": "node",
@@ -3500,55 +3479,6 @@
       "rule": "S1",
       "table": "tenant",
       "fingerprint": "782d908102887dc1"
-    },
-    {
-      "path": "crates/storage/src/tenant.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "29ebcfca1c859f90"
-    },
-    {
-      "path": "crates/storage/src/tenant.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "50a68ab8a9650ad9"
-    },
-    {
-      "path": "crates/storage/src/tenant.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "9bee9a19e2e1e393"
-    },
-    {
-      "path": "crates/storage/src/tenant.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "da3d845e4ca93bc9"
-    },
-    {
-      "path": "crates/storage/src/tenant.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "f118fa9d99c93229"
-    },
-    {
-      "path": "crates/storage/src/tenant.rs",
-      "scope": "org",
-      "rule": "S3",
-      "table": "tenant",
-      "fingerprint": "da2e97c356648baf"
-    },
-    {
-      "path": "crates/storage/src/tenant.rs",
-      "scope": "org",
-      "rule": "S4",
-      "table": "tenant",
-      "fingerprint": "da2e97c356648baf"
     },
     {
       "path": "crates/storage/src/tenant.rs",
@@ -3773,13 +3703,6 @@
       "rule": "S1",
       "table": "workflow_run",
       "fingerprint": "f947f4d4ce0094ab"
-    },
-    {
-      "path": "crates/workflow-engine/src/run/store/gc.rs",
-      "scope": "org",
-      "rule": "S1",
-      "table": "tenant",
-      "fingerprint": "58148508c59370ff"
     },
     {
       "path": "crates/workflow-engine/src/run/store/gc.rs",

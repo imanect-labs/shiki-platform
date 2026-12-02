@@ -54,7 +54,8 @@ git switch -c <branch-name> origin/main   # 作業中のブランチは git reba
 - 新規 migration は既存の最大番号 +1。番号重複は新規 DB でだけ壊れるため CI で弾いている。
 - E2E spec・ページ・クレートを足したら `ci/scenarios.toml`（PR の CI が回す E2E を選ぶ表）に載せる。載せ忘れは `python3 scripts/ci-select.py check` が落とす（直し方は `pr` スキルの `references/gates.md`）。
 - `vendor/` は所有フォーク。品質ゲート（1000 行 / カバレッジ / clippy / machete）の対象外で、`docs/sandbox/fork-policy.md`（secure-exec）／`docs/jtd/fork-policy.md`（openjtd）に従う。サンドボックス由来の入力・アップロードされた文書バイナリは敵対的として扱う。
-- workspace 外のクレート（`vendor/secure-exec`・`vendor/openjtd/rjtd`・`crates/script-runtime/{guest,fuzz}`・`crates/tabular/runner`）はワークスペースのコマンドでは検査されない。`--manifest-path` で個別に回す。
+- workspace 外のクレート（`vendor/secure-exec`・`vendor/openjtd/rjtd`・`crates/script-runtime/{guest,fuzz}`・`crates/tabular/runner`・`tools/sql-scope-lint`）はワークスペースのコマンドでは検査されない。`--manifest-path` で個別に回す。
+- tenant・org の表を読み書きする SQL は `tenant_id = <パラメータ>`（org の表なら `org = <パラメータ>` も）を AND の等式で書く。JOIN 先にも明示する。CI の sql-scope gate（`tools/sql-scope-lint`）が構文木で検査し、既存分は `ci/sql-scope-baseline.json` で見逃している。直し方は `pr` スキルの `references/gates.md`。
 
 ## 検証コマンド（`.github/workflows/ci.yml` が正）
 
@@ -63,7 +64,7 @@ git switch -c <branch-name> origin/main   # 作業中のブランチは git reba
 | 対象 | コマンド |
 | --- | --- |
 | Rust | `cargo fmt --all --check` ／ `cargo clippy --all-targets --all-features -- -D warnings` ／ `cargo nextest run --workspace --all-features`（絞るなら `-p <crate>`） |
-| 品質ゲート | `bash scripts/check-file-size.sh` ／ `bash scripts/check-migration-versions.sh` ／ `cargo machete crates` ／ `cargo deny --all-features check` |
+| 品質ゲート | `bash scripts/check-file-size.sh` ／ `bash scripts/check-migration-versions.sh` ／ `cargo machete crates` ／ `cargo deny --all-features check` ／ `cargo run --manifest-path tools/sql-scope-lint/Cargo.toml --release -- --config ci/sql-scope-lint.toml` |
 | カバレッジ | `cargo llvm-cov --all`（CI は PR で変更行の 80%・main で総計の 80% 未満なら fail。PR の変更行の判定手順は `pr` スキルの `references/gates.md`、除外パターンは ci.yml 参照） |
 | Web | `cd web && pnpm install --frozen-lockfile && pnpm gen:api && pnpm lint && pnpm build`（E2E は `pnpm e2e`） |
 | Python | `cd ingestion-worker && uv sync --frozen && uv run ruff check . && uv run pytest -m "not slow" -q` |

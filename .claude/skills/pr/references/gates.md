@@ -37,6 +37,7 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 | Web | `pnpm install --frozen-lockfile`<br>`pnpm gen:api`<br>`pnpm lint`<br>`pnpm build` | `web/` 差分 |
 | Python | `cd ingestion-worker && uv sync --frozen`<br>`uv run ruff check .`<br>`uv run pytest -m "not slow" -q` | `ingestion-worker/` 差分 |
 | Tabular runner | `cargo fmt --manifest-path crates/tabular/runner/Cargo.toml --check`<br>`cargo clippy --manifest-path crates/tabular/runner/Cargo.toml --release -- -D warnings`<br>`cargo build --manifest-path crates/tabular/runner/Cargo.toml --release`<br>→ `SHIKI_TABULAR_RUNNER=crates/tabular/runner/target/release/shiki-tabular-runner cargo test -p shiki-tabular --test runner_adversarial_it` | `crates/tabular/` 差分 |
+| SQL scope lint | `cargo run --manifest-path tools/sql-scope-lint/Cargo.toml --release -- --config ci/sql-scope-lint.toml`<br>（ツール自体を変えたら `cargo fmt`/`clippy -D warnings`/`test`/`deny check` を `--manifest-path tools/sql-scope-lint/Cargo.toml` で） | 常に（CI は変更の選択に依らず毎回回す）。下記「SQL のスコープ検査」節 |
 | compose smoke | `bash deploy/compose/smoke-bff.sh` | 認証・起動経路・compose 定義の変更時 |
 | Keycloak User Profile smoke | `bash deploy/compose/smoke-keycloak-user-profile.sh`（compose の Keycloak 相手。`KC=` で URL 指定可） | `deploy/keycloak/` 差分・Keycloak admin REST 経路（`crates/api/src/keycloak_admin.rs`）の変更時 |
 | Web E2E | `references/verify.md` 参照 | `web/` 差分（CI は下記「テストの選択」の spec だけを回す） |
@@ -50,6 +51,22 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 - **`cargo build --all` は不要**。CI では廃止済み（`clippy --all-targets` が全ターゲットの型検査を兼ねる）。
 - **rust ジョブは compose 非依存** = env ゲートされた結合テストはスキップされ、実質ユニットのみ走る。結合テストは coverage ジョブと compose ジョブが担保する。ローカルで IT も回すなら下記「結合テスト」節の env を与える。
 - **doctest は nextest が実行しない**。coverage 側（`cargo llvm-cov --all`）で走るため、doctest を書いたら `cargo test --doc` を別途回す。
+
+## SQL のスコープ検査（sql-scope gate・#1418）
+
+`tools/sql-scope-lint`（workspace 外の独立クレート）が、sqlx に渡した SQL を PostgreSQL のパーサで読み、
+tenant 表・org 表の参照ごとに `tenant_id = <パラメータ>`・`org = <パラメータ>` が **AND の等式として**あるかを見る
+（`OR` の下・サブクエリだけにある条件・`IS NOT NULL` は条件とみなさない）。字句の tenant-sql gate より厳しく、
+org も見る。規則と限界は `tools/sql-scope-lint/README.md`、設定は `ci/sql-scope-lint.toml`。
+
+既存の指摘は `ci/sql-scope-baseline.json` に載っていて、**新しい指摘**と**直したのにベースラインに残る指摘**で落ちる。
+
+- **新しい指摘が出た**: 条件を足す。JOIN 先も `AND o.tenant_id = u.tenant_id` のように明示する（外部キーを根拠には
+  通さない）。全テナント横断の保守処理など正当な例外は、呼び出しの直前 3 行以内に `// tenant-sql: allow(<理由>)`
+  （org なら `// org-sql: allow(<理由>)`）。理由は必須。
+- **既存の指摘を直した**（stale と出る）: `cargo run --manifest-path tools/sql-scope-lint/Cargo.toml --release -- --config ci/sql-scope-lint.toml --update-baseline`
+  でベースラインから消してコミットする。**新しい指摘をベースラインに足して通すのは禁止**（レビューで差分を見る）。
+- 全指摘を見る: `--all`。静的に見えない動的 SQL（`format!` 等）の位置: `--list-dynamic`。
 
 ## テストの選択と対応表（CI が回すものを決める表）
 

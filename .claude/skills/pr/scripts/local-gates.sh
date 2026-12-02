@@ -140,6 +140,23 @@ if [ "$FAST" = 0 ] && touches '^crates/tabular/'; then
        cargo test -p shiki-tabular --test runner_adversarial_it'
 fi
 
+# ---------- SQL のスコープ検査（tools/sql-scope-lint・workspace 外・#1418） ----------
+# CI の sql-scope ジョブと同じ。SQL（crates/）・スキーマ（migrations/）・ツール・設定のどれが変わっても回す。
+# 落ちたら: 条件（tenant_id / org = パラメータ）を足すか、正当な例外は直前 3 行以内に
+# `// tenant-sql: allow(<理由>)` / `// org-sql: allow(<理由>)`。既存の指摘を直したら --update-baseline。
+SQL_SCOPE_M=tools/sql-scope-lint/Cargo.toml
+if touches '^(crates/|migrations/|tools/sql-scope-lint/|ci/sql-scope-)'; then
+  run_gate "sql-scope gate (tenant・org の条件)" \
+    cargo run -q --manifest-path "$SQL_SCOPE_M" --release -- --config ci/sql-scope-lint.toml
+fi
+if [ "$FAST" = 0 ] && touches '^tools/sql-scope-lint/'; then
+  run_gate "sql-scope-lint fmt/clippy/test/deny" sh_c \
+    "cargo fmt --manifest-path $SQL_SCOPE_M --check \
+     && cargo clippy --manifest-path $SQL_SCOPE_M --all-targets --all-features -- -D warnings \
+     && cargo test --manifest-path $SQL_SCOPE_M \
+     && cargo deny --manifest-path $SQL_SCOPE_M --all-features check"
+fi
+
 # ---------- Web ----------
 # CI の web ジョブは docs（docs/** ・ **.md ・ .claude/**）以外の変更を含む PR なら、changes ジョブの選択で
 # ほぼ**無条件に** gen:api → lint → build を回す（Rust・deploy・scripts の変更でも回る）。ここも同じ述語にする。
