@@ -82,15 +82,15 @@ struct Prepass {
     imported: HashSet<String>,
 }
 
-/// 名前 → （SQL, 定義の行）。
-type Consts = HashMap<String, (String, usize)>;
+/// 名前 → （SQL, 定義の行）。SQL を復元できない定義も `None` で持つ（外側の同名の定義を隠すため）。
+type Consts = HashMap<String, Option<(String, usize)>>;
 
 /// 並んだ項目（ファイル・モジュール・ブロック）の中の `const` の SQL。テスト用のものは含めない。
 fn consts_of<'a>(items: impl Iterator<Item = &'a syn::Item>) -> Consts {
     items
         .filter_map(|it| match it {
             syn::Item::Const(c) if !is_test_attr(&c.attrs) => {
-                literal_sql(&c.expr, &[]).map(|sql| (c.ident.to_string(), sql))
+                Some((c.ident.to_string(), literal_sql(&c.expr, &[])))
             }
             _ => None,
         })
@@ -143,9 +143,15 @@ fn literal_sql(e: &Expr, scopes: &[Consts]) -> Option<(String, usize)> {
             Some((sql, m.span().start().line))
         }
         Expr::Path(p) => {
-            // 同じ名前は内側の定義が優先（Rust の名前解決と同じ）。
+            // 同じ名前は内側の定義が優先（Rust の名前解決と同じ）。内側の定義を復元できなければ、
+            // 外側の別の SQL に落ちずに「分からない」（動的）にする。
             let id = p.path.get_ident()?.to_string();
-            scopes.iter().rev().find_map(|c| c.get(&id)).cloned()
+            scopes
+                .iter()
+                .rev()
+                .find_map(|c| c.get(&id))
+                .cloned()
+                .flatten()
         }
         _ => None,
     }
@@ -231,6 +237,97 @@ impl<'ast> Visit<'ast> for Calls {
     }
 }
 
+/// ソースの行コメント（`//` から行末まで）を、行番号（1 始まり）ごとに返す。文字列リテラル・文字リテラル・
+/// ブロックコメントの中の `//` は数えない（注記を文字列に書いて検査を外せないようにする）。
+pub fn line_comments(src: &str) -> HashMap<usize, String> {
+    let cs: Vec<char> = src.chars().collect();
+    let n = cs.len();
+    let mut out = HashMap::new();
+    let (mut i, mut line) = (0, 1);
+    let ident = |k: usize| k > 0 && (cs[k - 1].is_alphanumeric() || cs[k - 1] == '_');
+    while i < n {
+        let c = cs[i];
+        let next = cs.get(i + 1).copied();
+        if c == '\n' {
+            line += 1;
+            i += 1;
+        } else if c == '/' && next == Some('/') {
+            let start = i;
+            while i < n && cs[i] != '\n' {
+                i += 1;
+            }
+            out.insert(line, cs[start..i].iter().collect());
+        } else if c == '/' && next == Some('*') {
+            let mut depth = 0usize;
+            while i < n {
+                if cs[i] == '/' && cs.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if cs[i] == '*' && cs.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    line += usize::from(cs[i] == '\n');
+                    i += 1;
+                }
+            }
+        } else if c == 'r' && !ident(i) && matches!(next, Some('"' | '#')) {
+            // 生文字列 r"..." / r#"..."#（br"..." の b は識別子文字なので、r の前が b でも通す）。
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while cs.get(j) == Some(&'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if cs.get(j) != Some(&'"') {
+                i += 1;
+                continue;
+            }
+            j += 1;
+            while j < n {
+                if cs[j] == '"' && (1..=hashes).all(|h| cs.get(j + h) == Some(&'#')) {
+                    j += 1 + hashes;
+                    break;
+                }
+                line += usize::from(cs[j] == '\n');
+                j += 1;
+            }
+            i = j;
+        } else if c == '"' {
+            i += 1;
+            while i < n && cs[i] != '"' {
+                if cs[i] == '\\' {
+                    i += 1;
+                }
+                if i < n && cs[i] == '\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            i += 1;
+        } else if c == '\'' {
+            // 文字リテラル（'x'・'\''）とライフタイム（'a）を分ける。
+            if next == Some('\\') {
+                i += 2;
+                while i < n && cs[i] != '\'' {
+                    i += 1;
+                }
+                i += 1;
+            } else if cs.get(i + 2) == Some(&'\'') {
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// 行に `// <marker>: allow(<理由>)` があれば理由（空でないもの）。
 pub fn allow_reason<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
     let comment = &line[line.find("//")?..];
@@ -312,6 +409,33 @@ mod tests { const TOP: &str = "DELETE FROM test"; }
                 ("DELETE FROM top", true)
             ]
         );
+    }
+
+    #[test]
+    fn unresolvable_inner_const_shadows_outer() {
+        let src = r#"
+const SQL: &str = "SELECT 1 FROM t WHERE tenant_id = $1";
+fn f() {
+    const SQL: &str = concat!("SELECT tenant_id FROM ", stringify!(t));
+    sqlx::query(SQL);
+}
+"#;
+        let x = extract(src).unwrap();
+        assert!(x.sites.is_empty(), "{:?}", x.sites);
+        assert_eq!(x.dynamic, vec![5]);
+    }
+
+    #[test]
+    fn comments_ignore_string_contents() {
+        let src = "let a = \"x // tenant-sql: allow(no)\"; // tenant-sql: allow(yes)\nlet b = r#\"// tenant-sql: allow(raw)\"#;\n/* // tenant-sql: allow(block) */\nlet c = '\\''; let d: &'static str = \"//\"; // ok\n";
+        let c = line_comments(src);
+        assert_eq!(
+            c.get(&1).map(String::as_str),
+            Some("// tenant-sql: allow(yes)")
+        );
+        assert!(!c.contains_key(&2));
+        assert!(!c.contains_key(&3));
+        assert_eq!(c.get(&4).map(String::as_str), Some("// ok"));
     }
 
     #[test]

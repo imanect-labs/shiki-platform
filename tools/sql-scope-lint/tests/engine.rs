@@ -462,3 +462,13 @@ fn star_with_using_is_unknown() {
         "orders",
     );
 }
+
+#[test]
+fn base_table_column_aliases_fail_closed() {
+    // 実表の列エイリアスは列の対応を変える（p.tenant_id が別の列を指し得る）ので解析しない。
+    ng(
+        "SELECT * FROM users AS p(a, b, tenant_id) WHERE p.tenant_id = $1",
+        Rule::S0,
+        "users",
+    );
+}

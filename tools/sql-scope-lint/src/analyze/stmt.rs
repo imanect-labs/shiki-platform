@@ -563,7 +563,21 @@ impl Analyzer<'_> {
                         },
                         location: location(rv),
                     },
-                    _ if schema.is_empty() || schema == "public" => base_rel(rv, &table),
+                    _ if schema.is_empty() || schema == "public" => {
+                        // 実表の列エイリアス（`AS p(a, b, tenant_id)`）は列の対応を変える。p.tenant_id が別の
+                        // 列を指し得るので、スコープ表なら解析しない（fail-closed）。
+                        let renamed =
+                            field(rv, "alias").is_some_and(|a| !list(a, "colnames").is_empty());
+                        if renamed && !self.ctx.scope_cols(&table).is_empty() {
+                            self.report(
+                                Rule::S0,
+                                &table,
+                                location(rv),
+                                format!("表 `{table}` に列エイリアスを付けている（スコープ列の対応を確かめられない）"),
+                            );
+                        }
+                        base_rel(rv, &table)
+                    }
                     _ => Rel {
                         name: alias_name(rv).unwrap_or(table),
                         kind: RelKind::Derived { cols: None },

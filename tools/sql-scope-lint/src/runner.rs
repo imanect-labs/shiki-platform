@@ -1,11 +1,12 @@
 //! 設定を読み、migration からスキーマを作り、ソースの SQL を全部検査する。
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
 use crate::analyze::{check, Finding};
 use crate::baseline::{fingerprint, Entry};
-use crate::extract::{allow_reason, extract, SqlSite};
+use crate::extract::{allow_reason, extract, line_comments, SqlSite};
 use crate::schema::{Schema, ScopeSpec};
 
 /// 設定ファイル（TOML）。パスはリポジトリのルートからの相対。
@@ -154,7 +155,7 @@ pub fn scan_file(
     report
         .dynamic
         .extend(x.dynamic.iter().map(|l| (path.to_string(), *l)));
-    let lines: Vec<&str> = src.lines().collect();
+    let comments = line_comments(src);
     let mut calls: Vec<usize> = x
         .sites
         .iter()
@@ -166,7 +167,7 @@ pub fn scan_file(
         report.sites += 1;
         let fp = fingerprint(&site.sql);
         for f in check(&site.sql, schema, scopes) {
-            if allowed(&lines, &calls, site, &f.scope, scopes) {
+            if allowed(&comments, &calls, site, &f.scope, scopes) {
                 report.allowed += 1;
                 continue;
             }
@@ -197,7 +198,7 @@ pub fn scan_file(
 ///
 /// SQL を読めない指摘（スコープ `*`）はどのスコープの注記でも外せる。
 fn allowed(
-    lines: &[&str],
+    comments: &HashMap<usize, String>,
     calls: &[usize],
     site: &SqlSite,
     scope: &str,
@@ -225,8 +226,8 @@ fn allowed(
     }
     ranges.iter().any(|&(a, b)| {
         (a.max(1)..=b).any(|n| {
-            lines
-                .get(n - 1)
+            comments
+                .get(&n)
                 .is_some_and(|l| markers.iter().any(|m| allow_reason(l, m).is_some()))
         })
     })
@@ -324,6 +325,14 @@ mod tests {
         let mut r = Report::default();
         scan_file("y.rs", src, &schema(), &scopes(), &mut r);
         assert_eq!((r.allowed, r.violations.len()), (1, 0));
+    }
+
+    #[test]
+    fn allow_inside_a_string_does_not_count() {
+        let src = "fn f() {\n    sqlx::query(\"SELECT tenant_id, '// tenant-sql: allow(example)' FROM t\");\n}\n";
+        let mut r = Report::default();
+        scan_file("z.rs", src, &schema(), &scopes(), &mut r);
+        assert_eq!((r.allowed, r.violations.len()), (0, 1));
     }
 
     #[test]
