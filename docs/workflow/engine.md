@@ -723,9 +723,14 @@ step を `waiting_timer` にし `wake_at` を書いてワーカーを解放す�
 
 ### 9.3 キャンセル
 
-キャンセルは API（本人 or 管理者・ReBAC）→ `workflow_run.cancel_requested = true` ＋ Redis pub/sub 通知で伝播する。ワーカーは **step 境界**および **長時間オペ内部**（LLM ストリーム読取・sandbox 実行・http）で検知する。sandbox は sandbox-client 経由で kill する。
+キャンセルは API（本人 or 管理者・ReBAC）→ `workflow_run.cancel_requested = true` で伝播する。
 
-猶予（初期値 10s）後にリースを放棄し、当該 step を `failed(cancelled)`、未実行 step を `skipped`、run を `cancelled` にする。ドレイン完了で run terminal（§3.1）。
+**今の実装（v1 = step 境界での検知）**: スケジューラの tick（§5.1）がドレイン（`drain_cancel_requested`）を回し、実行していない step（pending・ready・waiting_*）と、リースが失効した running の step を `cancelled` にし、wait 購読を消し込む。
+**リースが有効な running の step は、終わるまで待つ**（ワーカーの heartbeat は `cancel_requested` を見ない）。終わった時点の確定処理で `cancelled` になり、すべて終わったら run を `cancelled` にする（§3.1）。
+そのため、取消が確定するまでの時間は、実行中の step の残り時間で決まる（`agent.invoke` なら最大 3600s・§9.4）。
+
+**設計の目標（未実装）**: Redis pub/sub での通知と、**長時間オペ内部**（LLM ストリーム読取・sandbox 実行・http）での検知（sandbox は sandbox-client 経由で kill）、猶予（初期値 10s）後のリース放棄。
+実装は #1382 で追う。SLO での扱いは [slo/async.md](../slo/async.md) の WF-6。
 
 ### 9.4 タイムアウト階層
 

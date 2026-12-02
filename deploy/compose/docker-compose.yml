@@ -674,7 +674,8 @@ services:
       # gvisor（既定・#346。rootfs は numpy/pandas 同梱・orchestrator イメージに焼き込み済み）/
       # wasm / firecracker。runsc の動かない環境（KVM 不要だが非特権 userns が必要）では
       # `SHIKI__CHAT__SANDBOX_BACKEND=wasm` で明示的に退避する（自動降格はしない・design §4.6）。
-      # web_fetch は egress 限定の短命 sandbox なので常に wasm（この設定の対象外）。
+      # web_fetch はサンドボックスを使わずホスト側で取得する（#348・URL 検証と解決後 IP の固定で egress を
+      # 封じる・design §4.6）ので、この設定の対象外。
       SHIKI__CHAT__SANDBOX_BACKEND: ${SHIKI__CHAT__SANDBOX_BACKEND:-gvisor}
       # Office 統合（Collabora＋WOPI ホスト・Task 11.5/11.6・`--profile office` とセットで
       # SHIKI__OFFICE__ENABLED=true にする）。無効時は /wopi も /office/sessions も配線されない。
