@@ -112,3 +112,86 @@ fn partial_keeps_the_reference_and_says_how_to_continue() {
     assert!(o.content.contains("data_table_update"), "{}", o.content);
     assert_eq!(o.builder_refs.len(), 1);
 }
+
+#[test]
+fn who_and_type_labels_cover_every_case() {
+    let fields = vec![data::FieldDef::new("approver", FieldType::UserRef)];
+    let roles = ResolvedRoles::new();
+    assert_eq!(
+        who_text(&PolicyExpr::Public, &fields, &roles),
+        "編集できる人みんな"
+    );
+    assert_eq!(
+        who_text(&PolicyExpr::All(vec![]), &fields, &roles),
+        "条件に合う人"
+    );
+    // 引けなかった部署は id のまま言う。
+    assert_eq!(
+        who_text(
+            &PolicyExpr::HasRole {
+                role: "r1".into(),
+                subtree: true
+            },
+            &fields,
+            &roles
+        ),
+        "部署「r1」の人"
+    );
+    assert_eq!(
+        who_text(
+            &PolicyExpr::FieldCmp {
+                field: "gone".into(),
+                op: data::CmpOp::Eq,
+                value: data::PolicyOperand::UserId
+            },
+            &fields,
+            &roles
+        ),
+        "列「gone」に入っている人"
+    );
+    for (t, l) in [
+        (FieldType::Date, "日付"),
+        (FieldType::DateTime, "日時"),
+        (FieldType::MultiSelect, "複数選択"),
+        (FieldType::UserRef, "ユーザー"),
+        (FieldType::RoleRef, "部署"),
+        (FieldType::FileRef, "ファイル"),
+        (FieldType::RecordRef, "リンク"),
+        (FieldType::Formula, "計算"),
+        (FieldType::CreatedBy, "作成者"),
+    ] {
+        assert_eq!(type_label(t), l);
+    }
+}
+
+#[tokio::test]
+async fn roles_need_a_directory_only_when_named() {
+    let ctx = AuthContext::new(
+        authz::Principal {
+            kind: authz::PrincipalKind::User,
+            id: "alice".into(),
+            email: None,
+            groups: vec![],
+            roles: vec![],
+            tenant_id: Some("t1".into()),
+        },
+        "acme".into(),
+        authz::TenantId::parse("t1").unwrap(),
+    );
+    assert!(resolve_roles(None, &ctx, &[]).await.unwrap().is_empty());
+    let e = resolve_roles(None, &ctx, &["営業部".into()])
+        .await
+        .unwrap_err();
+    assert!(e.contains("部署の列"), "{e}");
+}
+
+#[test]
+fn schemas_name_every_argument() {
+    let c = columns_schema();
+    assert_eq!(c["type"], "array");
+    assert_eq!(c["items"]["required"], json!(["name", "type"]));
+    let s = status_schema();
+    assert_eq!(s["required"], json!(["field", "transitions"]));
+    assert!(CREATE_DESCRIPTION.contains("data_table_update"));
+    assert!(UPDATE_DESCRIPTION.contains("持ち主だけ"));
+}

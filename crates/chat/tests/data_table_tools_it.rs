@@ -163,8 +163,18 @@ async fn creates_the_inquiry_ledger_with_a_working_status_flow() {
     let tenant = format!("t-{}", Uuid::new_v4());
     let alice = ctx(&tenant, "alice");
     let create = DataTableCreateTool::new(env.deps.clone());
+    let update = DataTableUpdateTool::new(env.deps.clone());
     assert!(create.requires_confirmation());
-    assert!(DataTableUpdateTool::new(env.deps.clone()).requires_confirmation());
+    assert!(update.requires_confirmation());
+    assert_eq!(create.name(), "data_table_create");
+    assert_eq!(update.name(), "data_table_update");
+    assert!(create.description().contains("承認"));
+    assert!(update.description().contains("持ち主"));
+    assert_eq!(
+        create.input_schema()["required"],
+        json!(["name", "columns"])
+    );
+    assert_eq!(update.input_schema()["required"], json!(["table"]));
 
     let o = create
         .call(&alice, inquiry_input("見積照会台帳"), None)
@@ -360,6 +370,56 @@ async fn only_the_owner_can_add_columns_or_change_the_flow() {
     assert!(
         o.content
             .contains("部署「営業部」の人・列「担当者」に入っている人"),
+        "{}",
+        o.content
+    );
+}
+
+/// 部署は共有ダイアログと同じディレクトリ（テナント＋組織）で名前から引く（本物の DirectoryStore）。
+#[tokio::test]
+async fn resolves_departments_through_the_real_directory() {
+    let Some(env) = setup().await else { return };
+    let tenant = format!("t-{}", Uuid::new_v4());
+    let alice = ctx(&tenant, "alice");
+    let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let pool = PgPoolOptions::new().connect(&db_url).await.unwrap();
+    let dir = storage::DirectoryStore::new(pool);
+    dir.upsert_role("sales", &tenant, "acme", "営業部")
+        .await
+        .unwrap();
+    dir.upsert_role("sales-1", &tenant, "acme", "営業部第一課")
+        .await
+        .unwrap();
+    let deps = TableToolDeps {
+        roles: Some(Arc::new(dir)),
+        ..env.deps.clone()
+    };
+    let o = DataTableCreateTool::new(deps.clone())
+        .call(&alice, inquiry_input("部署の台帳"), None)
+        .await
+        .unwrap();
+    assert!(!o.is_error, "{}", o.content);
+    let fsm = env
+        .fsm
+        .table_fsm(&alice, table_id_of(&o), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fsm.fsm.unwrap().body.transitions[0].actor,
+        data::PolicyExpr::HasRole {
+            role: "sales".into(),
+            subtree: true
+        }
+    );
+    // 部分一致しか無ければ作らずに候補を返す。
+    let mut input = inquiry_input("部署の台帳2");
+    input["status"]["transitions"][0]["who"] = json!([{ "role": "営業" }]);
+    let o = DataTableCreateTool::new(deps)
+        .call(&alice, input, None)
+        .await
+        .unwrap();
+    assert!(
+        o.is_error && o.content.contains("営業部第一課"),
         "{}",
         o.content
     );

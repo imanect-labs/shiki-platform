@@ -264,3 +264,83 @@ fn rejects_invalid_flows() {
     }))
     .is_err());
 }
+
+#[test]
+fn every_column_type_has_a_label_and_a_data_type() {
+    for (t, label, ft) in [
+        (ColumnType::Text, "文字", FieldType::Text),
+        (ColumnType::Number, "数値", FieldType::Number),
+        (ColumnType::Date, "日付", FieldType::Date),
+        (ColumnType::Datetime, "日時", FieldType::DateTime),
+        (ColumnType::Select, "単一選択", FieldType::Select),
+        (ColumnType::MultiSelect, "複数選択", FieldType::MultiSelect),
+        (ColumnType::User, "ユーザー", FieldType::UserRef),
+        (ColumnType::Role, "部署", FieldType::RoleRef),
+        (ColumnType::CreatedBy, "作成者", FieldType::CreatedBy),
+    ] {
+        assert_eq!(t.label(), label);
+        assert_eq!(t.field_type(), ft);
+    }
+    // 別名（data の型名）でも受ける。
+    let c: Vec<ColumnSpec> =
+        cols(json!([{ "name": "a", "type": "user_ref" }, { "name": "b", "type": "role_ref" }]));
+    assert_eq!(c[0].column_type, ColumnType::User);
+    assert_eq!(c[1].column_type, ColumnType::Role);
+}
+
+#[test]
+fn rejects_empty_long_and_too_many_values() {
+    assert!(
+        build_columns(&cols(json!([{ "name": "  ", "type": "text" }])), &[])
+            .unwrap_err()
+            .contains("空")
+    );
+    let long = "あ".repeat(101);
+    assert!(
+        build_columns(&cols(json!([{ "name": long, "type": "text" }])), &[])
+            .unwrap_err()
+            .contains("長すぎ")
+    );
+    let opts: Vec<String> = (0..=100).map(|i| format!("o{i}")).collect();
+    assert!(build_columns(
+        &cols(json!([{ "name": "区分", "type": "select", "options": opts }])),
+        &[]
+    )
+    .unwrap_err()
+    .contains("多すぎ"));
+
+    let fields = build_columns(
+        &cols(json!([
+            { "name": "空の状態", "type": "select", "options": ["x"] },
+            { "name": "状態", "type": "select", "options": ["a", "b"] }
+        ])),
+        &[],
+    )
+    .unwrap();
+    let roles = ResolvedRoles::new();
+    let states: Vec<String> = (0..=MAX_STATES).map(|i| format!("s{i}")).collect();
+    let e = build_fsm(
+        &status(json!({ "field": "状態", "states": states, "transitions": [{ "from": "s0", "to": "s1", "who": ["editors"] }] })),
+        &fields,
+        &roles,
+    )
+    .unwrap_err();
+    assert!(e.contains("状態が多すぎ"), "{e}");
+    let many: Vec<_> = (0..=MAX_TRANSITIONS)
+        .map(|_| json!({ "from": "a", "to": "b", "who": ["editors"] }))
+        .collect();
+    let e = build_fsm(
+        &status(json!({ "field": "状態", "transitions": many })),
+        &fields,
+        &roles,
+    )
+    .unwrap_err();
+    assert!(e.contains("進め方が多すぎ"), "{e}");
+    let e = build_fsm(
+        &status(json!({ "field": "状態", "transitions": [{ "from": "a", "to": "b", "who": [{ "field": "承認者" }] }] })),
+        &fields,
+        &roles,
+    )
+    .unwrap_err();
+    assert!(e.contains("承認者"), "{e}");
+}
