@@ -69,6 +69,8 @@ jobs:
       web: ${{ steps.select.outputs.web }}
       python: ${{ steps.select.outputs.python }}
       compose: ${{ steps.select.outputs.compose }}
+      # 依存の定義（Cargo.lock・Cargo.toml・deny.toml）を変えたか。cargo-deny-advisories を回すか。
+      deps: ${{ steps.select.outputs.deps }}
       nextest_filter: ${{ steps.select.outputs.nextest_filter }}
       cargo_packages: ${{ steps.select.outputs.cargo_packages }}
       always_run_tests: ${{ steps.select.outputs.always_run_tests }}
@@ -284,8 +286,12 @@ jobs:
         # 所有フォーク vendor/ は独自ワークスペースで machete が解決できないため、自作の crates/ のみ対象にする。
         run: cargo machete crates
 
+  # licenses / bans / sources は、コードを変えない限り結果が変わらないので、Rust の変更があればいつでもゲートにする。
+  # advisories（脆弱性・yanked）は advisory DB と crates.io の yank という日々変わる外の情報で判定し、関係ない PR や
+  # main を落としてマージの列を止める（RUSTSEC の公開・pin-project-lite の yank で実績あり）。そのため、依存を変えた
+  # PR では下の cargo-deny-advisories で、main は定期実行（deps-advisories.yml）で見る。
   cargo-deny:
-    name: cargo-deny (advisories / licenses / bans / sources)
+    name: cargo-deny (licenses / bans / sources)
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -309,15 +315,48 @@ jobs:
       - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
         with:
           tool: cargo-deny
-      - name: cargo deny check (advisories / licenses / bans / sources)
-        run: cargo deny --all-features check
+      - name: cargo deny check (licenses / bans / sources)
+        run: cargo deny --all-features check licenses bans sources
       # shiki script のゲスト（crates/script-runtime/guest）はワークスペースの外で、自分の Cargo.lock を持つ（CI では
       # ビルドしない）。サンドボックスで動く JS エンジン（javy）の依存も、ルートの deny.toml で検査する（GAP-85）。
       # ワークスペースの検査が落ちても、こちらの結果も出す。設定は作業の場所（リポジトリの根）の deny.toml を使う
       # （--config は 0.20 で check の引数から全体の引数に移り、どちらかの版でしか通らないので書かない）。
       - name: cargo deny check (script-runtime guest の Cargo.lock)
         if: ${{ !cancelled() }}
-        run: cargo deny --manifest-path crates/script-runtime/guest/Cargo.toml --all-features check
+        run: cargo deny --manifest-path crates/script-runtime/guest/Cargo.toml --all-features check licenses bans sources
+
+  # 依存の定義を変えた PR（とそれを積んだマージキュー）だけ advisories を回してゲートにする（ci-ok に入る）。
+  # 依存を上げ下げする PR は、入れる版の脆弱性・yank をその場で止める。対象の Cargo.lock は cargo-deny ジョブと
+  # tabular-runner ジョブの 3 つ。main の push では回さない（定期実行の deps-advisories.yml が見る）。
+  cargo-deny-advisories:
+    name: cargo-deny (advisories・依存を変えた PR)
+    needs: [changes]
+    if: needs.changes.outputs.deps == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.96.0"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-targets: "false"
+          save-if: "false"
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-deny
+      # 1 つが落ちても残りの結果も出す。設定は作業の場所（リポジトリの根）の deny.toml（cargo-deny ジョブと同じ理由）。
+      - name: cargo deny check advisories (ワークスペースの Cargo.lock)
+        run: cargo deny --all-features check advisories
+      - name: cargo deny check advisories (script-runtime guest の Cargo.lock)
+        if: ${{ !cancelled() }}
+        run: cargo deny --manifest-path crates/script-runtime/guest/Cargo.toml --all-features check advisories
+      - name: cargo deny check advisories (tabular runner の Cargo.lock)
+        if: ${{ !cancelled() }}
+        run: cargo deny --manifest-path crates/tabular/runner/Cargo.toml --all-features check advisories
 
   # CSV クエリサービスの隔離 DuckDB ランナー（Task 11P.7・PIT-39）。DuckDB（bundled C++）を
   # 含む workspace 除外クレートを専用ジョブでビルドし、外部パス/URL 参照・DML/DDL・
@@ -349,11 +388,12 @@ jobs:
       # ランナーは自分の Cargo.lock を持ち、ワークスペースの cargo-deny ジョブは検査しない。敵対的なファイルを読む依存
       # （DuckDB・calamine・zip・quick-xml）も、ルートの deny.toml で検査する（GAP-85）。ビルドしないので先に流す。
       # 設定は作業の場所（リポジトリの根）の deny.toml を使う（--config を書かない理由は cargo-deny ジョブのゲストの検査）。
+      # advisories は依存を変えた PR の cargo-deny-advisories ジョブと定期実行が見る（cargo-deny ジョブの説明）。
       - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
         with:
           tool: cargo-deny
-      - name: cargo deny check (runner の Cargo.lock)
-        run: cargo deny --manifest-path crates/tabular/runner/Cargo.toml --all-features check
+      - name: cargo deny check (runner の Cargo.lock・licenses / bans / sources)
+        run: cargo deny --manifest-path crates/tabular/runner/Cargo.toml --all-features check licenses bans sources
       # ランナーが組むワークスペースのクレートは、共有のプロトコルのクレート（crates/tabular/protocol）だけにする。api 側の
       # lib（shiki-tabular）を依存に戻すと、ストレージ・認可・HTTP・DB のクレートがランナーの lock とビルドに入る（GAP-95）。
       - name: runner の依存にワークスペースのサービスのクレートが無いこと
@@ -1309,8 +1349,8 @@ jobs:
   # 非ブロッキングの sandbox-gvisor と、main 専用の selection-gap は含めない。
   ci-ok:
     name: ci-ok
-    needs: [changes, rust, build-server, quality, cargo-deny, tabular-runner, python, coverage, data-strategies,
-            gen-api, web, sdk, eval-app-builder, compose-smoke, web-e2e]
+    needs: [changes, rust, build-server, quality, cargo-deny, cargo-deny-advisories, tabular-runner, python, coverage,
+            data-strategies, gen-api, web, sdk, eval-app-builder, compose-smoke, web-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1332,8 +1372,8 @@ jobs:
   # （同じテストの Issue が開いていればコメントを足す）。main は止めない（全量なので落ちたこと自体は見えている）。
   selection-gap:
     name: 選択漏れの検知（main）
-    needs: [changes, rust, coverage, data-strategies, cargo-deny, build-server, compose-smoke, web-e2e,
-            tabular-runner, gen-api, web, python]
+    needs: [changes, rust, coverage, data-strategies, cargo-deny, cargo-deny-advisories, build-server, compose-smoke,
+            web-e2e, tabular-runner, gen-api, web, python]
     if: always() && github.event_name != 'pull_request' && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 5

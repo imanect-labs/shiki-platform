@@ -1,0 +1,118 @@
+name: cargo-deny advisories（main・定期）
+
+# cargo-deny の advisories（脆弱性・yanked）は advisory DB と crates.io の yank という日々変わる外の情報で判定するので、
+# PR と main の push のゲート（ci.yml の ci-ok）からは外し、main をここで毎日見る（依存を変えた PR は ci.yml の
+# cargo-deny-advisories がゲートにする）。落ちたら Issue を立てる（同じ題の Issue が開いていればコメントを足す）。
+# このワークフローは ci-ok に入らないので、ここが落ちても PR・マージキューは止まらない。
+on:
+  schedule:
+    # 毎日 1 回（09:23 JST）。毎時 0 分は GitHub の定期実行が混んで遅れるので外す。
+    - cron: "23 0 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Issue を立てず、本文を Job Summary に出すだけにする"
+        type: boolean
+        default: false
+  # このワークフロー自身と Issue の本文を作るスクリプトを変えた PR では、Issue を立てずに（dry-run で）回して確かめる。
+  pull_request:
+    paths:
+      - ".github/workflows/deps-advisories.yml"
+      - "scripts/deny-advisories-report.py"
+
+concurrency:
+  group: deps-advisories-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
+jobs:
+  advisories:
+    name: cargo deny check advisories（3 つの Cargo.lock）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.96.0"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-targets: "false"
+          save-if: "false"
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-deny
+      # ci.yml の cargo-deny-advisories と同じ 3 つの Cargo.lock。1 つが落ちても残りも回し、全部の結果で Issue を作る。
+      # 診断は JSON（1 行 1 件・stderr）で残し、次の段で advisory の ID・crate・版を取り出す。
+      - name: cargo deny check advisories
+        id: deny
+        run: |
+          mkdir -p deny-out
+          status=0
+          for target in workspace:Cargo.toml guest:crates/script-runtime/guest/Cargo.toml \
+                        tabular-runner:crates/tabular/runner/Cargo.toml; do
+            name=${target%%:*}
+            manifest=${target#*:}
+            echo "::group::${name}（${manifest}）"
+            code=0
+            cargo deny --manifest-path "$manifest" --format json --all-features check advisories \
+              2> "deny-out/${name}.jsonl" || code=$?
+            echo "$manifest" > "deny-out/${name}.manifest"
+            echo "$code" > "deny-out/${name}.code"
+            python3 scripts/deny-advisories-report.py --dir deny-out --only "$name" --text
+            echo "::endgroup::"
+            if [ "$code" != 0 ]; then
+              echo "::error::cargo deny check advisories が落ちた: ${manifest}（exit ${code}）"
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Issue の本文を作る
+        if: failure() && steps.deny.outcome == 'failure'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref_name }}
+        run: |
+          python3 scripts/deny-advisories-report.py --dir deny-out --output body.md \
+            --run-url "$RUN_URL" --sha "$SHA" --ref "$REF"
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
+      # 定期実行と（dry_run でない）手動実行だけ Issue を立てる。PR と dry_run は本文を Job Summary に出すだけ。
+      - name: Issue を起票（同じ題の Issue が開いていればコメント）
+        if: >-
+          failure() && steps.deny.outcome == 'failure' &&
+          (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "deps: cargo-deny advisories が main で落ちた"
+          LABEL: "area:deps"
+        run: |
+          # ラベルが無ければ作る（あれば何もしない）。
+          if ! gh label list --repo "$GITHUB_REPOSITORY" --search "$LABEL" --json name --jq '.[].name' \
+              | grep -qxF "$LABEL"; then
+            gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color 0e8a16 \
+              --description "依存（Cargo.lock・cargo-deny の advisories）"
+          fi
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" \
+            --json number,title --jq "map(select(.title == env.TITLE)) | .[0].number // empty")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file body.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file body.md --label "$LABEL"
+          fi
+      - name: Issue を立てない（dry-run）
+        if: >-
+          failure() && steps.deny.outcome == 'failure' &&
+          !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+        run: echo "::notice::dry-run（${{ github.event_name }}）なので Issue は立てない。本文は Job Summary を見る"

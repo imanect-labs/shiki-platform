@@ -51,6 +51,14 @@ FULL_TRIGGERS = (
     "deploy/compose/",
 )
 
+# 依存の定義。これを変えた PR では cargo-deny の advisories（脆弱性・yanked）も回してゲートにする。
+# advisories は advisory DB・crates.io の yank という日々変わる外の情報で判定するので、依存を変えない PR と
+# main の push では回さない（関係ない変更でマージの列を止めないため）。main は定期実行
+# （.github/workflows/deps-advisories.yml）が見る。名前で当てるので、ワークスペース外の lock
+# （crates/script-runtime/guest・crates/tabular/runner）・vendor/ のマニフェストも含む。
+DEPS_FILE_NAMES = ("Cargo.lock", "Cargo.toml")
+DEPS_FILES = ("deny.toml",)
+
 # CI の起動条件（ci.yml の paths-ignore）と同じ。選択の判断に使わない。最上位の *.md だけを外し、
 # crates/ の下の .md はそのクレートの変更として扱う（include_str! でコンパイルに入るものがある・
 # 例 crates/chat/src/worker/yui_guide.md）。
@@ -456,6 +464,11 @@ def tracked_files(root: Path) -> list[str]:
     return [f for f in out.split("\0") if f]
 
 
+def deps_changed(files: list[str]) -> bool:
+    """依存の定義（Cargo.lock・Cargo.toml・deny.toml）を変えたか。cargo-deny の advisories を回すかの判定。"""
+    return any(f in DEPS_FILES or f.rsplit("/", 1)[-1] in DEPS_FILE_NAMES for f in files)
+
+
 def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
     """マージキュー用: 選択規則の対象になる変更が 1 つでもあれば全量、docs だけなら何も回さない。
 
@@ -471,6 +484,8 @@ def cmd_select(args: argparse.Namespace) -> int:
     root = Path(args.root)
     members = workspace_packages(root)
     files = [] if args.full else changed_files(args.base, args.head)
+    # main の push（--full）は差分を見ないので false。マージキューは全量に倒す前の差分で判定する。
+    deps = deps_changed(files)
     if args.full_if_changed and not args.full:
         args.full, files = full_if_changed(files)
     lock = None
@@ -482,11 +497,12 @@ def cmd_select(args: argparse.Namespace) -> int:
     scenarios = ci_scenarios.Scenarios.from_repo(root, tracked_files(root))
     sel = select(members, files, full_run=args.full, lock=lock, scenarios=scenarios)
     sel["files"] = [f for f in files if not is_ignored(f)]
+    sel["deps"] = deps
     for reason in sel["reasons"] + sel["e2e_reasons"]:
         print(f"# {reason}", file=sys.stderr)
     write_outputs(
         args.github_output,
-        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "nextest_filter", "cargo_packages",
+        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "nextest_filter", "cargo_packages",
                              "always_run_tests", "e2e_args")},
     )
     if args.json:
@@ -500,7 +516,7 @@ def cmd_select(args: argparse.Namespace) -> int:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write("### テストの選択（scripts/ci-select.py）\n\n")
             fh.write(f"- 全量: {sel['full']}\n")
-            for key in ("rust", "web", "python", "compose"):
+            for key in ("rust", "web", "python", "compose", "deps"):
                 fh.write(f"- {key}: {sel[key]}\n")
             if not sel["full"]:
                 fh.write(f"- Rust の対象パッケージ（{len(sel['packages'])}）: {', '.join(sel['packages']) or 'なし'}\n")
@@ -761,6 +777,7 @@ def cmd_flaky(args: argparse.Namespace) -> int:
 # ジョブ → それを回すかを決める選択結果のキー（ci.yml の各ジョブの if: と同じ）。
 JOB_FLAGS = {
     "rust": "rust", "coverage": "rust", "data-strategies": "rust", "cargo-deny": "rust",
+    "cargo-deny-advisories": "deps",
     "build-server": "compose", "compose-smoke": "compose", "web-e2e": "compose",
     "tabular-runner": ("rust", "compose"), "gen-api": ("web", "compose"),
     "web": "web", "python": "python",
