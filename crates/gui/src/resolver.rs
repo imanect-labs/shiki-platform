@@ -24,6 +24,9 @@ impl WorkflowResolver {
 
     /// ワークフローを名前で解決して current の版に固定する。
     ///
+    /// 名前は内部名（`artifact.name`）か、現行版の表示名（`display_name`）。内部名が優先で、表示名は回答した主体に
+    /// 見えるもの（持ち主のもの → 新しいもの）を選ぶ（[`ArtifactStore::get_by_display_name`]）。
+    ///
     /// 不在・権限なし・他種のアーティファクトは区別せず `None`（存在秘匿）。
     pub async fn resolve_workflow_name(
         &self,
@@ -31,11 +34,20 @@ impl WorkflowResolver {
         name: &str,
         trace_id: Option<&str>,
     ) -> Option<WorkflowPin> {
-        let meta = match self
+        // 内部名（`flow-…`）を先に引き、無ければ表示名で引く（AI も利用者も表示名で書くことが多い・shiki-test#110）。
+        let found = match self
             .artifacts
             .get_by_name(ctx, ArtifactKind::Workflow, name.trim(), trace_id)
             .await
         {
+            Err(ArtifactError::NotFound | ArtifactError::Forbidden) => {
+                self.artifacts
+                    .get_by_display_name(ctx, ArtifactKind::Workflow, name, trace_id)
+                    .await
+            }
+            other => other,
+        };
+        let meta = match found {
             Ok(meta) => meta,
             Err(ArtifactError::NotFound | ArtifactError::Forbidden) => return None,
             Err(e) => {

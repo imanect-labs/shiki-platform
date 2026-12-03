@@ -226,11 +226,22 @@ export function useYuiActions(
       runs: host.uiRuns.filter((r) => r.action_id.startsWith(prefix)),
     };
   }
+  // 会話の図で、実行先のワークフローを回答の確定時に解決できなかったボタン（名前の誤り・見えない）。押す前に理由を出し、
+  // 「アプリとして保存」も出さない（保存しても実行先が無いと断られる・shiki-test#110）。
+  const workflowOnly = figure?.kind === "app" && actions.every((a) => a.target.kind === "workflow");
+  const unbound = save
+    ? actions.flatMap((a) =>
+        a.target.kind === "workflow" && !host.isBound(`${prefix}${a.id}`)
+          ? [{ label: a.label, reason: unboundReason(a.target.name, workflowOnly) }]
+          : [],
+      )
+    : [];
+  const notes = [...blocked.map(({ label, reason }) => ({ label, reason })), ...unbound];
   // 「開き直さずに押せます」は、共有してもらえば押せるボタンがあるときだけ添える（見つからないワークフローは、共有しても
   // 直らない・付録 C の P7）。
   return {
     onAction,
-    ...(blocked.length > 0 ? { blockedNotes: blocked.map(({ label, reason }) => ({ label, reason })) } : {}),
+    ...(notes.length > 0 ? { blockedNotes: notes } : {}),
     ...(blocked.some((b) => b.fixable) && host.recheckBlocked ? { blockedHint: BLOCKED_HINT } : {}),
     invokedActions: host.invokedActions.filter((a) => a.startsWith(prefix)).map((a) => a.slice(prefix.length)),
     runs: host.uiRuns.filter((r) => r.action_id.startsWith(prefix)),
@@ -239,10 +250,16 @@ export function useYuiActions(
     onFigureButton,
     follow,
     // 会話に送るボタン（-> chat）を持つ図は、会話の無いアプリにできない（保存時に弾かれる）。
-    ...(save && figure?.kind === "app" && figureActions(figure).every((a) => a.target.kind === "workflow")
+    ...(save && figure?.kind === "app" && workflowOnly && unbound.length === 0
       ? { saveAsApp: () => save(hash, figure.title) }
       : {}),
   };
+}
+
+/// 実行先のワークフローを解決できなかったボタンの理由（会話の図の下に出す）。保存できる形の図なら、保存できない理由も言う。
+function unboundReason(name: string, saveable: boolean): string {
+  const base = `実行先のワークフロー「${name}」が見つからないか、使う権限がありません。`;
+  return saveable ? `${base}このため、この図はアプリとして保存できません。` : base;
 }
 
 /// 本文に ```ui（Yui）のブロックがあるか。生成の後にメッセージを読み直す（ボタンの束縛と id を得る）かの判断に使う。

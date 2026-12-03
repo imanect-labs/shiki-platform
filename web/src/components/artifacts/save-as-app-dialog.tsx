@@ -23,6 +23,9 @@ import { Input } from "@/components/ui/input";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { toast } from "@/components/ui/use-toast";
 import { saveYuiBlockAsApp } from "@/lib/artifact-api";
+import type { components } from "@/generated/api";
+
+type GuiValidationError = components["schemas"]["GuiValidationError"];
 
 /// 保存する図（回答のメッセージと図のブロックの識別子・見出し）。
 export type SaveAsAppTarget = { threadId: string; messageId: string; block: string; title: string };
@@ -70,7 +73,7 @@ export function SaveAsAppDialog({
       onOpenChange(false);
       router.push(`/apps/${app.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "保存に失敗しました");
+      setError(saveFailureText(err));
     } finally {
       setBusy(false);
     }
@@ -131,4 +134,30 @@ export function SaveAsAppDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+/// 実行先のワークフローを束ねられなかった誤りの code（ボタンの実行先が解決できていない）。
+const WORKFLOW_NOT_BUNDLED = "miniapp.workflow_not_bundled";
+
+/// 保存に失敗した理由を、利用者の言葉で 1 件 1 行にする（文言の無い誤りも「保存に失敗しました」と言う）。
+///
+/// 実行先のワークフローが見つからない誤り（`miniapp.workflow_not_bundled`）は、作る人向けの「束ねたワークフロー」の
+/// 言い方をやめ、どのボタンのどのワークフローかと、どうすればよいかを言う（shiki-test#110）。
+export function saveFailureText(err: unknown): string {
+  const errors = (err as { errors?: GuiValidationError[] } | null)?.errors ?? [];
+  if (errors.length > 0) {
+    const lines = errors.map((e) =>
+      e.code === WORKFLOW_NOT_BUNDLED ? workflowNotFoundText(e.message) : e.message,
+    );
+    return [...new Set(lines)].join("\n");
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return "保存に失敗しました。時間をおいてもう一度お試しください。";
+}
+
+function workflowNotFoundText(message: string): string {
+  // 文言は「ボタン「…」の実行先「…」が、束ねたワークフローにありません」（crates/gui/src/miniapp.rs）。
+  const m = /^ボタン「(.+?)」の実行先「(.+)」が、/.exec(message);
+  const what = m ? `ボタン「${m[1]}」で動かすワークフロー「${m[2]}」` : "ボタンで動かすワークフロー";
+  return `${what}が見つからないか、使う権限がないため、アプリとして保存できません。ワークフローの名前を確かめて、図を作り直してください。`;
 }

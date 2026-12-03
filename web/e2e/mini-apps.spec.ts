@@ -47,12 +47,12 @@ async function apiPost(page: Page, path: string, body: unknown): Promise<{ id: s
 }
 
 /// 手動実行のワークフロー（最小の IR）を作る。
-async function createFlow(page: Page, name: string) {
+async function createFlow(page: Page, name: string, displayName = name) {
   await apiPost(page, "/workflows", {
     ir: {
       ir_version: 1,
       name,
-      display_name: name,
+      display_name: displayName,
       triggers: [{ kind: "interactive" }],
       nodes: [
         {
@@ -302,6 +302,75 @@ test.describe("ミニアプリ（画面の作成・実行・バンドル権限�
     await dialog.getByRole("button", { name: "保存" }).click();
 
     // 保存したアプリの画面へ移り、同じ図のボタンで起動できる。
+    await page.waitForURL(/\/apps\/[0-9a-f-]+/i, { timeout: 30_000 });
+    await apply(page, "500");
+    await expect(page.getByTestId("yui-runs").locator("li").first()).toHaveAttribute(
+      "data-status",
+      "succeeded",
+      { timeout: 60_000 },
+    );
+  });
+
+  test("ボタンの実行先をワークフローの表示名で書いた図も「アプリとして保存」でき、解決できない図は理由を出す", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await loginViaKeycloak(page);
+    // AI が保存するワークフローと同じく、内部名（flow-…）と表示名を分ける（shiki-test#110）。
+    const flow = uniqueName("flow");
+    const shown = `見積照会の受付 ${uniqueName("試し")}`;
+    await createFlow(page, flow, shown);
+
+    // 実行先を解決できないボタンの図: 保存のボタンを出さず、理由を図の下に出す。
+    await page.goto("/");
+    await page.getByLabel("メッセージを入力").fill(`yui:form ${uniqueName("無い受付")}`);
+    await page.getByRole("button", { name: "送信" }).click();
+    await page.waitForURL(/\/c\/[0-9a-f-]+/i, { timeout: 30_000 });
+    const missing = page.getByTestId("ui-figure");
+    await expect(missing.getByTestId("ui-figure-blocked")).toContainText("アプリとして保存できません", {
+      timeout: 30_000,
+    });
+    await expect(missing.getByRole("button", { name: "アプリとして保存" })).toHaveCount(0);
+
+    // 表示名で書いた図は保存でき、保存したアプリでそのワークフローを起動できる。
+    await page.goto("/");
+    await page.getByLabel("メッセージを入力").fill(`yui:form ${shown}`);
+    await page.getByRole("button", { name: "送信" }).click();
+    await page.waitForURL(/\/c\/[0-9a-f-]+/i, { timeout: 30_000 });
+    const figure = page.getByTestId("ui-figure");
+    const save = figure.getByRole("button", { name: "アプリとして保存" });
+    await expect(save).toBeVisible({ timeout: 30_000 });
+    await expect(figure.getByTestId("ui-figure-blocked")).toHaveCount(0);
+
+    // 保存に失敗したら、ダイアログに理由を利用者の言葉で出す（1 回目だけ断られたことにする）。
+    let failed = false;
+    await page.route("**/save-as-app", async (route) => {
+      if (failed) return route.fallback();
+      failed = true;
+      await route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({
+          errors: [
+            {
+              code: "miniapp.workflow_not_bundled",
+              message: `ボタン「申請する」の実行先「${shown}」が、束ねたワークフローにありません`,
+              path: "screen",
+            },
+          ],
+        }),
+      });
+    });
+    await save.click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel(/名前/).fill(uniqueName("saved-app"));
+    await dialog.getByRole("button", { name: "保存" }).click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      `ボタン「申請する」で動かすワークフロー「${shown}」が見つからないか、使う権限がないため、アプリとして保存できません。`,
+    );
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole("button", { name: "保存" }).click();
     await page.waitForURL(/\/apps\/[0-9a-f-]+/i, { timeout: 30_000 });
     await apply(page, "500");
     await expect(page.getByTestId("yui-runs").locator("li").first()).toHaveAttribute(

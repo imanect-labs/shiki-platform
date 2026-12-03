@@ -33,7 +33,7 @@ use sqlx::{postgres::PgPoolOptions, PgPool};
 use uuid::Uuid;
 use workflow_engine::{Catalog, DelegationStore, RunStore, WorkflowRunLauncher, WorkflowStore};
 
-/// 認可: bob はどのオブジェクトの editor でもない（閲覧者）。それ以外は全て許す。
+/// 認可: bob はどのオブジェクトの editor でもない（閲覧者）。dave は何も見えない。それ以外は全て許す。
 struct Policy;
 
 #[async_trait]
@@ -45,7 +45,8 @@ impl AuthzClient for Policy {
         _o: &FgaObject,
         _c: Consistency,
     ) -> Result<bool, AuthzError> {
-        Ok(!(r == Relation::Editor && format!("{s:?}").contains("bob")))
+        let who = format!("{s:?}");
+        Ok(!(r == Relation::Editor && who.contains("bob")) && !who.contains("dave"))
     }
     async fn write_tuple(
         &self,
@@ -649,6 +650,157 @@ async fn unresolved_workflows_and_questions() {
     assert!(all.iter().any(|x| x.role == Role::User
         && matches!(x.content.first(), Some(ContentBlock::Text { text })
             if text == "対象の地域は\n→ 関東\n\n重視する点\n→ 費用、サポート体制")));
+}
+
+/// 内部名と表示名を分けたワークフロー（AI が保存するものと同じ形・内部名は `flow-…`）。
+fn named_ir(name: &str, display_name: &str) -> Value {
+    let mut ir = expense_ir(name);
+    ir["display_name"] = json!(display_name);
+    ir
+}
+
+/// ボタンの実行先を表示名で書いた図も束縛され、「アプリとして保存」の材料にそのワークフローが入る
+/// （shiki-test#110）。内部名が優先し、同じ表示名は自分のものを選び、見えないものは解決しない。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_buttons_resolve_by_display_name() {
+    let Some(pool) = setup().await else { return };
+    let e = env(pool).await;
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let alice = ctx(&tenant, "alice");
+    let bob = ctx(&tenant, "bob");
+    let dave = ctx(&tenant, "dave");
+    let tag = &Uuid::new_v4().simple().to_string()[..8];
+    let shown = format!("見積照会の受付（試し {tag}）");
+    let (own, _) = e
+        .workflows
+        .create(
+            &alice,
+            &named_ir(&format!("flow-{tag}a"), &shown),
+            &Catalog::default(),
+            None,
+        )
+        .await
+        .expect("ワークフローを保存");
+    // 同じ表示名の他人のもの（新しい）よりも、自分のものを選ぶ。
+    e.workflows
+        .create(
+            &bob,
+            &named_ir(&format!("flow-{tag}b"), &shown),
+            &Catalog::default(),
+            None,
+        )
+        .await
+        .expect("bob のワークフロー");
+    let thread = e
+        .store
+        .create_thread(&alice, "t", false, None, None)
+        .await
+        .unwrap();
+
+    // ① 同じ会話で作ったワークフローを表示名で書いたボタン: 束縛され、保存の材料に入る。
+    let m = answer(&e.store, &alice, thread.id, &format!("yui:form {shown}")).await;
+    let hash = block_hash(&m);
+    assert_eq!(m.bound_actions, vec![format!("{hash}:a1")]);
+    let draft = e
+        .store
+        .yui_app_for_saving(&alice, thread.id, m.id, &hash, None)
+        .await
+        .unwrap()
+        .expect("図");
+    assert_eq!(
+        draft.workflows,
+        vec![(shown.clone(), own, 1)],
+        "別名はボタンに書いた表示名・実行先は自分のワークフロー"
+    );
+    // 押すと束縛したワークフローが起動する。
+    let out = e
+        .store
+        .invoke_yui_action(
+            &alice,
+            &e.dispatcher,
+            thread.id,
+            m.id,
+            req(
+                &format!("{hash}:a1"),
+                json!({ "amount": 10, "category": "交通費" }),
+                Some("key-display-01"),
+            ),
+            None,
+        )
+        .await
+        .expect("起動");
+    assert!(out["run_id"].is_string(), "{out}");
+
+    // ② 既存の（共有された）ワークフローを表示名で書いたボタンも束縛される。
+    let shared = format!("共有の受付 {tag}");
+    let (theirs, _) = e
+        .workflows
+        .create(
+            &bob,
+            &named_ir(&format!("flow-{tag}c"), &shared),
+            &Catalog::default(),
+            None,
+        )
+        .await
+        .expect("bob のワークフロー");
+    let m = answer(&e.store, &alice, thread.id, &format!("yui:form {shared}")).await;
+    let hash = block_hash(&m);
+    let draft = e
+        .store
+        .yui_app_for_saving(&alice, thread.id, m.id, &hash, None)
+        .await
+        .unwrap()
+        .expect("図");
+    assert_eq!(draft.workflows, vec![(shared.clone(), theirs, 1)]);
+
+    // ③ 内部名が表示名より優先する。
+    let clash = format!("flow-{tag}a");
+    let (_, _) = e
+        .workflows
+        .create(
+            &alice,
+            &named_ir(&format!("flow-{tag}d"), &clash),
+            &Catalog::default(),
+            None,
+        )
+        .await
+        .expect("表示名が他の内部名と同じワークフロー");
+    let resolver = gui::WorkflowResolver::new(Arc::new(artifact::ArtifactStore::new(
+        e.pool.clone(),
+        Arc::new(Policy),
+    )));
+    let pin = resolver
+        .resolve_workflow_name(&alice, &clash, None)
+        .await
+        .expect("内部名で解決");
+    assert_eq!(pin.artifact_id, Some(own));
+    // 前後の空白は無視する。
+    let pin = resolver
+        .resolve_workflow_name(&alice, &format!("  {shown} "), None)
+        .await
+        .expect("表示名で解決");
+    assert_eq!(pin.artifact_id, Some(own));
+
+    // ④ 見えないワークフローは表示名でも解決しない（存在を明かさない）。
+    assert!(resolver
+        .resolve_workflow_name(&dave, &shared, None)
+        .await
+        .is_none());
+    // 一部だけの一致・存在しない表示名は解決しない。
+    assert!(resolver
+        .resolve_workflow_name(&alice, "見積照会の受付", None)
+        .await
+        .is_none());
+    let m = answer(&e.store, &alice, thread.id, "yui:form 無い受付").await;
+    assert!(m.bound_actions.is_empty());
+    let hash = block_hash(&m);
+    let draft = e
+        .store
+        .yui_app_for_saving(&alice, thread.id, m.id, &hash, None)
+        .await
+        .unwrap()
+        .expect("図");
+    assert!(draft.workflows.is_empty());
 }
 
 /// 画面に返す結果のワークフロー（入力の契約は expense_ir と同じ・結果を返すだけ）。
