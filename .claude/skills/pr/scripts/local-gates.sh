@@ -151,7 +151,7 @@ if touches '^(crates/|migrations/|ci/querylint)'; then
   if command -v querylint >/dev/null 2>&1; then
     run_gate "querylint gate (tenant・org・事故・正しさ)" querylint --config ci/querylint.toml
   else
-    echo "   ⚠️  querylint が未インストール: cargo install --locked --git https://github.com/imanect-labs/querylint --tag v0.1.0 querylint"
+    echo "   ⚠️  querylint が未インストール: cargo install --locked --git https://github.com/imanect-labs/querylint --tag v0.2.0 querylint"
     RESULTS="${RESULTS}⚠️  querylint 未実行（未インストール）\n"
     SKIPPED=1
   fi

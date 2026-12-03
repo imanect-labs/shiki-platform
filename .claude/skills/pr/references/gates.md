@@ -38,7 +38,7 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 | Web | `pnpm install --frozen-lockfile`<br>`pnpm gen:api`<br>`pnpm lint`<br>`pnpm build` | `web/` 差分 |
 | Python | `cd ingestion-worker && uv sync --frozen`<br>`uv run ruff check .`<br>`uv run pytest -m "not slow" -q` | `ingestion-worker/` 差分 |
 | Tabular runner | `cargo fmt --manifest-path crates/tabular/runner/Cargo.toml --check`<br>`cargo clippy --manifest-path crates/tabular/runner/Cargo.toml --release -- -D warnings`<br>`cargo build --manifest-path crates/tabular/runner/Cargo.toml --release`<br>→ `SHIKI_TABULAR_RUNNER=crates/tabular/runner/target/release/shiki-tabular-runner cargo test -p shiki-tabular --test runner_adversarial_it` | `crates/tabular/` 差分 |
-| querylint | `querylint --config ci/querylint.toml`（入れ方: `cargo install --locked --git https://github.com/imanect-labs/querylint --tag v0.1.0 querylint`。版は ci.yml の `QUERYLINT_TAG`） | 常に（CI は変更の選択に依らず毎回回す）。下記「querylint」節 |
+| querylint | `querylint --config ci/querylint.toml`（入れ方: `cargo install --locked --git https://github.com/imanect-labs/querylint --tag v0.2.0 querylint`。版は ci.yml の `QUERYLINT_TAG`） | 常に（CI は変更の選択に依らず毎回回す）。下記「querylint」節 |
 | compose smoke | `bash deploy/compose/smoke-bff.sh` | 認証・起動経路・compose 定義の変更時 |
 | Keycloak User Profile smoke | `bash deploy/compose/smoke-keycloak-user-profile.sh`（compose の Keycloak 相手。`KC=` で URL 指定可） | `deploy/keycloak/` 差分・Keycloak admin REST 経路（`crates/api/src/keycloak_admin.rs`）の変更時 |
 | Web E2E | `references/verify.md` 参照 | `web/` 差分（CI は下記「テストの選択」の spec だけを回す） |
@@ -62,6 +62,11 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
   あるか（`OR` の下・サブクエリだけにある条件・`IS NOT NULL` は条件とみなさない）。字句の tenant-sql gate より厳しく、org も見る。
 - `safety/*`: WHERE の無い UPDATE / DELETE、アプリのコードの TRUNCATE / DROP。
 - `correctness/*`: `= NULL` 等（error）、NULL を含み得る列への `NOT IN (SELECT …)`・ORDER BY の無い LIMIT（warn・落とさない）。
+- `schema/*`: migration に無い表・列、既定値の無い `NOT NULL` 列を省いた INSERT（error）。
+- `performance/*`: 先頭が `%` の LIKE、索引列を関数で包んだ条件、索引の先頭列を使わない絞り込み（warn・落とさない）。
+- `injection/*`: 値を埋め込む `format!` で組み立てた SQL（error）、その他の実行時組み立て（warn）。
+  `const` とリテラルだけの `format!`（`let` 経由も含む）は SQL に復元して他の検査にかける。
+  識別子だけを埋め込む正当な `format!` は、理由を添えて `// querylint: allow(injection/format-sql) <理由>`。
 
 既存の指摘は `ci/querylint-baseline.json` に載っていて、**新しい指摘**と**直したのにベースラインに残る指摘**で落ちる。
 
