@@ -618,12 +618,20 @@ impl Tool for DataTableUpdateTool {
             Err(o) => return Ok(o),
         };
         // 持ち主でなければ、ここ（状態の進め方の読み取り）で断られる（閲覧だけの人は直せない）。
-        let lock = match self.deps.fsm.table_fsm(ctx, table_id, trace_id).await {
-            Ok(f) => f.applicant_write_lock,
+        // 申請者の決まりは、それを読んだときのスキーマの版と組で扱う（間に別の更新が入ったら、古い決まりで上書き
+        // しないよう競合として断る）。
+        let (lock, read_version) = match self.deps.fsm.table_fsm(ctx, table_id, trace_id).await {
+            Ok(f) => (f.applicant_write_lock, f.schema_version),
             Err(e) => return Ok(denied(&e)),
         };
         let table = match self.deps.data.get_table(ctx, table_id, trace_id).await {
-            Ok(t) => t,
+            Ok(t) if t.schema_version == read_version => t,
+            Ok(t) => {
+                return Ok(denied(&DataError::Conflict(format!(
+                    "テーブルが読んでいる間に変更されました（版 {read_version} → {}）",
+                    t.schema_version
+                ))))
+            }
             Err(e) => return Ok(denied(&e)),
         };
         let added = if input.add_columns.is_empty() {
