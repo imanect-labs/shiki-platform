@@ -98,6 +98,23 @@ function feedbackSaved(
   );
 }
 
+/// 入力欄（Tiptap）のチャンクを止めたまま会話を開く。返す関数を呼ぶとチャンクを流し、入力欄が出る。
+/// ルートを張るとブラウザのキャッシュは使われないので、開き直したときにチャンクを取り直す。
+/// 入力欄のチャンクは、入力欄に付けるクラス名（composer-editor）で見分ける。
+async function openWithComposerHeld(page: Page, url: string): Promise<() => void> {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/_next\/static\/chunks\/.+\.js$/, async (route) => {
+    const res = await route.fetch();
+    const body = await res.text();
+    if (body.includes("composer-editor")) await released;
+    await route.fulfill({ response: res, body });
+  });
+  // 止めたチャンクを読み込みの完了（load）まで待つことがあるので、goto は応答が返ったところで抜ける。
+  await page.goto(url, { waitUntil: "commit" });
+  return release;
+}
+
 test.describe("回答の評価", () => {
   test("👍/👎 を付け直せて、👎 には理由を選べ、再読込しても残る", async ({ page }) => {
     await loginViaKeycloak(page);
@@ -134,6 +151,28 @@ test.describe("回答の評価", () => {
       "false",
     );
   });
+  test("入力欄を待つ間に、利用者でなくプログラムがフォーカスを動かしても、入力欄は自動でフォーカスを取る", async ({
+    page,
+  }) => {
+    // 外での操作として数えるのは利用者の入力（押す・キー）だけ。画面の切り替えでルーターが移すフォーカス
+    // などで自動フォーカスを止めないことを確かめる。
+    await loginViaKeycloak(page);
+    await page.getByLabel("メッセージを入力").fill("自動フォーカスの E2E");
+    await page.getByRole("button", { name: "送信" }).click();
+    await page.waitForURL(/\/c\//);
+    const down = page.getByRole("button", { name: "役に立たなかった" }).last();
+    await expect(down).toBeVisible({ timeout: 30_000 });
+
+    const release = await openWithComposerHeld(page, page.url());
+    const composer = page.getByLabel("メッセージを入力");
+    await expect(down).toBeVisible({ timeout: 30_000 });
+    await expect(composer).toHaveCount(0);
+    await down.evaluate((el: HTMLElement) => el.focus());
+    await expect(down).toBeFocused();
+    release();
+    await expect(composer).toBeFocused();
+  });
+
   test("会話を開いてすぐ 👎 を押しても、後から出る入力欄に理由の吹き出しを閉じられない", async ({ page }) => {
     // 入力欄（Tiptap）は別チャンクで後から出て、出たときに自動でフォーカスを取る。回答が先に出て
     // 👎 を押した後に入力欄が出ると、フォーカスが移った吹き出しが「外へ出た」とみなして閉じ、理由を
@@ -148,18 +187,7 @@ test.describe("回答の評価", () => {
     });
     const threadUrl = page.url();
 
-    // ルートを張るとブラウザのキャッシュは使われないので、開き直したときにチャンクを取り直す。
-    // 入力欄のチャンクは、入力欄に付けるクラス名（composer-editor）で見分ける。
-    let release = () => {};
-    const released = new Promise<void>((resolve) => (release = resolve));
-    await page.route(/\/_next\/static\/chunks\/.+\.js$/, async (route) => {
-      const res = await route.fetch();
-      const body = await res.text();
-      if (body.includes("composer-editor")) await released;
-      await route.fulfill({ response: res, body });
-    });
-    // 止めたチャンクを読み込みの完了（load）まで待つことがあるので、goto は応答が返ったところで抜ける。
-    await page.goto(threadUrl, { waitUntil: "commit" });
+    const release = await openWithComposerHeld(page, threadUrl);
     const composer = page.getByLabel("メッセージを入力");
     const down = page.getByRole("button", { name: "役に立たなかった" }).last();
     await expect(down).toBeVisible({ timeout: 30_000 });
