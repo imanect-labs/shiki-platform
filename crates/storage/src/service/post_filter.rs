@@ -15,7 +15,7 @@ use crate::error::StorageError;
 const MIN_CHUNK: usize = authz::fga_http::MAX_CHECKS_PER_BATCH;
 
 /// `targets`（ノード種別, ID）の `relation` を 1 回の `batch_check` で判定する。結果は同じ順。
-async fn batch_decisions(
+pub(super) async fn batch_decisions(
     authz: &dyn AuthzClient,
     ctx: &AuthContext,
     relation: Relation,

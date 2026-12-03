@@ -174,3 +174,81 @@ export async function withdrawInstallRequest(id: string): Promise<AppInstallRequ
   notifyStoreRequestsChanged();
   return out;
 }
+
+// --- 組織のテンプレート（ドライブの Office ファイルを「テンプレートにする」） ---
+
+export type OrgTemplate = S["OrgTemplate"];
+export type OrgTemplateKind = S["OrgTemplateKind"];
+
+/// 組織のテンプレートの種類の呼び名。
+export const ORG_TEMPLATE_KIND_LABEL: Record<OrgTemplateKind, string> = {
+  document: "Word",
+  spreadsheet: "Excel",
+  presentation: "PowerPoint",
+};
+
+/// 題・説明の長さの上限（文字数・サーバの `MAX_TEMPLATE_TITLE`・`MAX_TEMPLATE_DESCRIPTION` と同じ）。
+export const ORG_TEMPLATE_TITLE_MAX = 100;
+export const ORG_TEMPLATE_DESCRIPTION_MAX = 500;
+
+/// テンプレートにできるファイルか（Word・Excel・PowerPoint。サーバも同じ規則で断る）。
+export function canBeOrgTemplate(name: string): boolean {
+  return /\.(docx|xlsx|pptx)$/i.test(name);
+}
+
+/// 組織のテンプレートが増えた・減ったとき、ストアの一覧に読み直しを知らせるイベント。
+export const ORG_TEMPLATES_CHANGED_EVENT = "shiki:org-templates-changed";
+
+function notifyOrgTemplatesChanged(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(ORG_TEMPLATES_CHANGED_EVENT));
+}
+
+export async function listOrgTemplates(q?: string): Promise<OrgTemplate[]> {
+  const res = await apiFetch(`/store/org-templates${qs({ q })}`);
+  return (await ok<{ items: OrgTemplate[] }>(res, "組織のテンプレートの読み込み")).items;
+}
+
+export async function getOrgTemplate(id: string): Promise<OrgTemplate> {
+  const res = await apiFetch(`/store/org-templates/${encodeURIComponent(id)}`);
+  return ok<OrgTemplate>(res, "テンプレートの読み込み");
+}
+
+/// ドライブのファイルを組織のテンプレートにする（同じファイルを出し直すと置き換わる）。
+export async function publishOrgTemplate(input: {
+  fileId: string;
+  title: string;
+  description: string;
+}): Promise<OrgTemplate> {
+  const res = await apiFetch("/store/org-templates", {
+    method: "POST",
+    body: JSON.stringify({ file_id: input.fileId, title: input.title, description: input.description }),
+  });
+  if (res.status === 403) {
+    throw new StoreApiError(403, null, "テンプレートにできるのは、ファイルの持ち主だけです。");
+  }
+  if (res.status === 400) {
+    // 題・説明の長さは画面で先に確かめる。ここに来るのは形式が合わないとき（ほかの画面から形式を変えた等）。
+    throw new StoreApiError(400, null, "テンプレートにできるのは Word・Excel・PowerPoint のファイルです。");
+  }
+  const out = await ok<OrgTemplate>(res, "テンプレートにする操作");
+  notifyOrgTemplatesChanged();
+  return out;
+}
+
+/// テンプレートから自分のドライブ（`parentId` が無ければマイドライブ）にファイルを作る。
+export async function createFromOrgTemplate(
+  id: string,
+  parentId?: string | null,
+): Promise<{ file_id: string; name: string }> {
+  const res = await apiFetch(`/store/org-templates/${encodeURIComponent(id)}/use`, {
+    method: "POST",
+    body: JSON.stringify({ parent_id: parentId ?? null }),
+  });
+  return ok<{ file_id: string; name: string }>(res, "作成");
+}
+
+export async function withdrawOrgTemplate(id: string): Promise<void> {
+  const res = await apiFetch(`/store/org-templates/${encodeURIComponent(id)}/withdraw`, { method: "POST" });
+  if (!res.ok) await ok<never>(res, "取り下げ");
+  notifyOrgTemplatesChanged();
+}

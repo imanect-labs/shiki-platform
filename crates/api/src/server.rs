@@ -700,6 +700,7 @@ pub fn route_table() -> Vec<RouteDecl> {
     table.extend(routes::app_install::app_install_route_decls());
     table.extend(routes::app_install::trusted_key_route_decls());
     table.extend(routes::store::store_route_decls());
+    table.extend(routes::store_org_templates::org_template_route_decls());
     table.extend(routes::office::office_route_decls());
     table.extend(routes::llm_models::llm_model_route_decls());
     table.extend(routes::bug_reports::route_decls());

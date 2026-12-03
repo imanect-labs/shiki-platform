@@ -69,6 +69,7 @@ pub mod skills_catalog;
 pub mod skills_registry;
 pub(crate) mod sse_util;
 pub mod store;
+pub mod store_org_templates;
 pub mod tabular;
 pub mod ui_actions;
 pub mod workflows;

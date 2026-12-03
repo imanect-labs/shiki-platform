@@ -321,7 +321,10 @@ audit_actions! {
     SkillPublish = "skill.publish", "スキルを公開", App;
     SkillPublishSignature = "skill.publish.signature", "公開するスキルの署名を検証", App;
     SkillUninstall = "skill.uninstall", "スキルをアンインストール", App;
-    StorageTrashRetentionPurge = "storage.trash_retention.purge", "保持期間を過ぎたゴミ箱の中身を完全に削除", System;
+    StoreTemplatePublish = "store.template.publish", "ファイルを組織のテンプレートにする", Share;
+    StoreTemplateUse = "store.template.use", "組織のテンプレートから作成", File;
+    StoreTemplateWithdraw = "store.template.withdraw", "組織のテンプレートを取り下げ", Share;
+    StorageTrashRetentionPurge ="storage.trash_retention.purge", "保持期間を過ぎたゴミ箱の中身を完全に削除", System;
     StorageUploadGcExpire = "storage.upload_gc.expire", "未完了のアップロードを破棄", System;
     StorageUploadGcOrphanDelete = "storage.upload_gc.orphan_delete", "孤立したアップロードを削除", System;
     TenantProvision = "tenant.provision", "テナントを作成", Admin;

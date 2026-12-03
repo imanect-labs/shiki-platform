@@ -34,7 +34,7 @@ pub const SHARED_SCAN_MAX_CHECKS: usize = 1_000;
 pub fn shared_scan_sql() -> String {
     format!(
         "SELECT {NODE_COLS} FROM node \
-         WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NULL AND created_by <> $3 \
+         WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NULL AND created_by <> $3 AND system = false \
            AND ($4::timestamptz IS NULL OR (updated_at, id) < ($4::timestamptz, $5)) \
          ORDER BY updated_at DESC, id DESC LIMIT $6"
     )
@@ -42,6 +42,8 @@ pub fn shared_scan_sql() -> String {
 
 impl StorageService {
     /// 自分に共有されたノード一覧（自分が作成したものを除く・org+tenant スコープ・新しい順）。
+    ///
+    /// システム領域のノード（作業領域・ストアのテンプレートの写し #1482）は出さない（ドライブ一覧と同じ）。
     ///
     /// `after` は前のページの [`SharedPage::next`]。全件取得はせず、`next` で無限スクロールする。
     #[tracing::instrument(
@@ -125,7 +127,7 @@ impl StorageService {
         let sql = format!(
             "SELECT {NODE_COLS} FROM node \
              WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 \
-               AND deleted_at IS NULL AND created_by <> $4 \
+               AND deleted_at IS NULL AND created_by <> $4 AND system = false \
                AND ($5::timestamptz IS NULL OR (updated_at, id) < ($5::timestamptz, $6)) \
              ORDER BY updated_at DESC, id DESC LIMIT $7"
         );
