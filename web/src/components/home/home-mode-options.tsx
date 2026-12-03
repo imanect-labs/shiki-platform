@@ -11,6 +11,8 @@ import { CREATE_KINDS, type CreateKind, type HomeMode } from "@/lib/home-modes";
 import { APPROVAL_MODES, approvalModeDef } from "@/components/chat/approval-mode-select";
 import { FolderPicker } from "@/components/artifacts/folder-picker";
 import { SkillPicker } from "@/components/home/skill-picker";
+import { TemplateStrip } from "@/components/home/template-strip";
+import type { TemplateSummary } from "@/lib/store-api";
 import { HOME_MODE_PANEL_ID, homeModeTabId } from "./home-mode-tabs";
 import { useRovingSelect } from "./use-roving-select";
 
@@ -24,7 +26,7 @@ const CREATE_KEYS = CREATE_KINDS.map((k) => k.key);
 /// - チャット: スキル（無ければ一言の説明）
 /// - 社内検索: 探すフォルダ（未指定は見られる社内文書すべて）と、検索画面への導線
 /// - エージェント: 作業フォルダ（ワークスペース）と承認モード
-/// - 作成: 作るものの種類
+/// - 作成: 作るものの種類と、その種類のテンプレート（#1482）
 ///
 /// どのモードの段も全部描いておき、選んでいないものは隠す（切り替えるたびにスキル一覧を読み直さない）。
 export function HomeModeOptions({
@@ -39,6 +41,9 @@ export function HomeModeOptions({
   onCreateKindChange,
   searchFolder,
   onSearchFolderChange,
+  templates = [],
+  template = null,
+  onTemplateChange = () => undefined,
 }: {
   mode: HomeMode;
   skill: ArtifactMeta | null;
@@ -52,6 +57,10 @@ export function HomeModeOptions({
   /// 社内検索で探すフォルダ（null は見られる社内文書すべて・#965）。
   searchFolder: SearchFolder | null;
   onSearchFolderChange: (f: SearchFolder | null) => void;
+  /// 作成モードで選べるテンプレート（選んでいる種類のもの）。
+  templates?: TemplateSummary[];
+  template?: TemplateSummary | null;
+  onTemplateChange?: (t: TemplateSummary | null) => void;
 }) {
   const [wsPickerOpen, setWsPickerOpen] = React.useState(false);
   const [searchPickerOpen, setSearchPickerOpen] = React.useState(false);
@@ -199,40 +208,42 @@ export function HomeModeOptions({
         </p>
       </div>
 
-      <Row
-        hidden={mode !== "create"}
-        role="radiogroup"
-        aria-label="作るもの"
-        // スマホは折り返さずに横へ流す（2 段に積まない）。
-        className="max-sm:w-full max-sm:flex-nowrap max-sm:justify-start max-sm:overflow-x-auto max-sm:px-1 max-sm:[scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_right,black_85%,transparent)]"
-      >
-        {CREATE_KINDS.map((k, i) => {
-          const active = k.key === createKind;
-          const Icon = k.icon;
-          return (
-            <button
-              key={k.key}
-              ref={createRoving.ref(i)}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              tabIndex={createRoving.tabIndex(i)}
-              data-testid={`home-create-${k.key}`}
-              onClick={() => onCreateKindChange(k.key)}
-              onKeyDown={createRoving.onKeyDown(i)}
-              className={cn(
-                OPTION,
-                active
-                  ? "border-[var(--season-autumn)]/60 bg-[var(--season-autumn)]/[0.08] text-foreground"
-                  : "text-foreground/70",
-              )}
-            >
-              <Icon className="size-3.5 shrink-0" aria-hidden />
-              {k.label}
-            </button>
-          );
-        })}
-      </Row>
+      <div hidden={mode !== "create"} className="flex w-full flex-col items-center gap-3">
+        <Row
+          role="radiogroup"
+          aria-label="作るもの"
+          // スマホは折り返さずに横へ流す（2 段に積まない）。
+          className="max-sm:w-full max-sm:flex-nowrap max-sm:justify-start max-sm:overflow-x-auto max-sm:px-1 max-sm:[scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_right,black_85%,transparent)]"
+        >
+          {CREATE_KINDS.map((k, i) => {
+            const active = k.key === createKind;
+            const Icon = k.icon;
+            return (
+              <button
+                key={k.key}
+                ref={createRoving.ref(i)}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                tabIndex={createRoving.tabIndex(i)}
+                data-testid={`home-create-${k.key}`}
+                onClick={() => onCreateKindChange(k.key)}
+                onKeyDown={createRoving.onKeyDown(i)}
+                className={cn(
+                  OPTION,
+                  active
+                    ? "border-[var(--season-autumn)]/60 bg-[var(--season-autumn)]/[0.08] text-foreground"
+                    : "text-foreground/70",
+                )}
+              >
+                <Icon className="size-3.5 shrink-0" aria-hidden />
+                {k.label}
+              </button>
+            );
+          })}
+        </Row>
+        <TemplateStrip templates={templates} selected={template} onSelect={onTemplateChange} />
+      </div>
 
       <FolderPicker
         open={wsPickerOpen}

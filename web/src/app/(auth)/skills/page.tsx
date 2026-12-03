@@ -10,6 +10,7 @@ import { History, Loader2, MessageSquareText, Pencil, Share2, Sparkles, Store, T
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageContainer } from "@/components/shell/page-container";
+import { StoreLinkButton } from "@/components/store/store-link";
 import { ConfirmDialog } from "@/components/drive/dialogs";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { toast } from "@/components/ui/use-toast";
@@ -102,10 +103,13 @@ export default function SkillsPage() {
       description="指示文・知識スコープ・使うツールをまとめて、チャットに適用できます。"
       className="max-w-4xl"
       actions={
-        <Button onClick={() => router.push("/skills/new")}>
-          <Sparkles className="size-4" aria-hidden />
-          スキルを作成
-        </Button>
+        <>
+          <StoreLinkButton kind="skills" />
+          <Button onClick={() => router.push("/skills/new")}>
+            <Sparkles className="size-4" aria-hidden />
+            スキルを作成
+          </Button>
+        </>
       }
     >
       {items === null ? (

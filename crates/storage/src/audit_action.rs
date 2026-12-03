@@ -176,6 +176,8 @@ audit_actions! {
     AppBundlePut = "app.bundle.put", "アプリの部品を登録", App;
     AppImport = "app.import", "アプリを取り込み", App;
     AppInstall = "app.install", "アプリをインストール", App;
+    AppInstallRequest = "app.install_request", "アプリの導入を申請", App;
+    AppInstallRequestDecide = "app.install_request.decide", "アプリの導入の申請を判断", App;
     AppInstallSignature = "app.install.signature", "アプリの署名を検証", App;
     AppRegistryPublish = "app.registry.publish", "アプリをレジストリに公開", App;
     AppTableRolesUpdate = "app.table_roles.update", "アプリのテーブルを使える部署・グループを変更", App;

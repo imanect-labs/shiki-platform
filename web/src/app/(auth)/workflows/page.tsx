@@ -29,6 +29,7 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { ListLoadFailed, ListMore } from "@/components/artifacts/shared-more";
 import { PageContainer } from "@/components/shell/page-container";
+import { StoreLinkButton } from "@/components/store/store-link";
 import { useOwnedSharedList } from "@/hooks/use-owned-shared-list";
 import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/use-toast";
@@ -159,7 +160,12 @@ export default function WorkflowsPage() {
       title="ワークフロー"
       description="ブロックをつないで、定型作業を自動で動く流れにできます。"
       className="max-w-4xl"
-      actions={createButton}
+      actions={
+        <>
+          <StoreLinkButton kind="workflows" />
+          {createButton}
+        </>
+      }
     >
       {items === null ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
@@ -175,12 +181,15 @@ export default function WorkflowsPage() {
           seasonal
           icon={Workflow}
           title="まだワークフローがありません"
-          description="作成すると、ブロックを順に足して流れを組み立てられます。"
+          description="作成すると、ブロックを順に足して流れを組み立てられます。ストアのひな形をコピーして始めることもできます。"
           action={
-            <Button variant="outline" onClick={create} disabled={creating}>
-              <Plus className="size-4" aria-hidden />
-              ワークフローを作成
-            </Button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="outline" onClick={create} disabled={creating}>
+                <Plus className="size-4" aria-hidden />
+                ワークフローを作成
+              </Button>
+              <StoreLinkButton kind="workflows" />
+            </div>
           }
         />
       ) : (

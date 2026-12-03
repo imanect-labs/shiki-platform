@@ -1,0 +1,92 @@
+[
+  {
+    "name": "minutes",
+    "title": "議事録まとめ",
+    "summary": "会議のメモや文字起こしから、決まったこと・宿題（担当と期限）を先頭にした議事録を書きます。",
+    "category": "書く",
+    "examples": [
+      "/minutes さっきの定例のメモを議事録にして",
+      "/minutes この文字起こしから、宿題だけ担当ごとに抜き出して",
+      "/minutes 欠席した人向けに、決まったことを 3 行で"
+    ],
+    "reads": ["渡したメモ・ファイル（読める範囲だけ）"],
+    "sends": []
+  },
+  {
+    "name": "business-mail",
+    "title": "ビジネスメール",
+    "summary": "伝えたいことから、件名つきのメールの下書きを作ります。お詫び・日程調整・英文にも対応。送信はしません。",
+    "category": "書く",
+    "examples": [
+      "/mail 〇〇商事の田中さんに、見積の提出が 1/20 に遅れるお詫び",
+      "/mail 来週の打ち合わせの候補日を 3 つ出す社外向けのメール",
+      "/mail このメールをもう少し柔らかくして"
+    ],
+    "reads": ["会話の中で渡した文面・ファイル（読める範囲だけ）"],
+    "sends": []
+  },
+  {
+    "name": "contract-review",
+    "title": "契約書の確認",
+    "summary": "契約書から、相手に確認したほうがよい条項を、理由・重要度・確認の文例つきで一覧にします。",
+    "category": "確かめる",
+    "examples": [
+      "/contract-review 〇〇社との業務委託契約書（当社は受託側）",
+      "/contract-review この NDA で気をつける点を教えて",
+      "/contract-review 損害賠償と解約の条項だけ見て"
+    ],
+    "reads": ["渡した契約書のファイル（読める範囲だけ）"],
+    "sends": []
+  },
+  {
+    "name": "deep-research",
+    "title": "ディープリサーチ",
+    "summary": "Web と社内文書を何十回も調べ、出典つきのレポートにまとめます。調べる前に計画を確かめます。",
+    "category": "調べる",
+    "examples": [
+      "/deep-research 国内の中小企業での生成 AI の導入事例と効果",
+      "/deep-research 競合 3 社の料金体系を比べて",
+      "/deep-research auto 来年施行される法改正で、うちの業務に関係するもの"
+    ],
+    "reads": ["Web ページ", "社内文書（読める範囲だけ）"],
+    "sends": ["Web 検索のキーワード"]
+  },
+  {
+    "name": "translate",
+    "title": "翻訳",
+    "summary": "Web ページや文章を、見出し・表・リンクの位置を保ったまま訳します。訳語や訳調も指定できます。",
+    "category": "書く",
+    "examples": [
+      "/translate https://example.com/blog/post",
+      "/translate この段落を英語に（です・ます調ではなく簡潔に）",
+      "/translate この記事を中国語に。「ワークフロー」は訳さないで"
+    ],
+    "reads": ["指定した Web ページ"],
+    "sends": ["訳すページの URL"]
+  },
+  {
+    "name": "grilling",
+    "title": "壁打ち（質問攻め）",
+    "summary": "計画やアイデアを、決めるべきことの木に分けて、1 つずつ質問しながら詰めていきます。",
+    "category": "考える",
+    "examples": [
+      "/grill 来期の採用計画",
+      "/grill 新しい問い合わせ窓口の進め方",
+      "/grill quick 社内勉強会の企画"
+    ],
+    "reads": ["社内文書（読める範囲だけ）", "Web ページ"],
+    "sends": ["Web 検索のキーワード"]
+  },
+  {
+    "name": "slack-notify",
+    "title": "Slack へ通知",
+    "summary": "ワークフローから Slack のチャンネルへ通知を送ります。管理者がトークンを登録すると使えます。",
+    "category": "つなぐ",
+    "examples": [
+      "ワークフローの最後に「Slack へ通知」を足して、結果を #営業 に送る",
+      "承認が終わったら Slack に知らせるワークフローを作って"
+    ],
+    "reads": [],
+    "sends": ["Slack（slack.com）へのメッセージ"]
+  }
+]

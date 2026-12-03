@@ -9,6 +9,7 @@ import { History, LayoutGrid, Loader2, Play, Share2, Trash2 } from "lucide-react
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageContainer } from "@/components/shell/page-container";
+import { StoreLinkButton } from "@/components/store/store-link";
 import { ConfirmDialog } from "@/components/drive/dialogs";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { toast } from "@/components/ui/use-toast";
@@ -73,7 +74,12 @@ export default function AppsPage() {
       title="アプリ"
       description="画面とワークフローを束ねたアプリを作り、公開して共有した人に使ってもらえます。"
       className="max-w-4xl"
-      actions={createButton}
+      actions={
+        <>
+          <StoreLinkButton kind="apps" />
+          {createButton}
+        </>
+      }
     >
       {items === null ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
@@ -88,8 +94,13 @@ export default function AppsPage() {
         <EmptyState
           icon={LayoutGrid}
           title="アプリはまだありません"
-          description="UI スペックとワークフローを束ねて、繰り返し使える画面にしましょう。"
-          action={createButton}
+          description="UI スペックとワークフローを束ねて、繰り返し使える画面にしましょう。社内で公開されたアプリはストアから申請できます。"
+          action={
+            <div className="flex flex-wrap justify-center gap-2">
+              {createButton}
+              <StoreLinkButton kind="apps" />
+            </div>
+          }
         />
       ) : (
         <ul className="grid gap-3 sm:grid-cols-2">
