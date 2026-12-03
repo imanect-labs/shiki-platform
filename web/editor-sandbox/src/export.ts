@@ -117,13 +117,14 @@ const BLOCK_DISPLAYS = new Set(["block", "flex", "grid", "list-item", "table", "
 
 /// 子にブロック要素を含むか（含まなければ要素全体を 1 つのテキストボックスにできる）。
 function hasBlockChild(el: HTMLElement): boolean {
-  for (const child of Array.from(el.children)) {
-    if (!(child instanceof HTMLElement)) continue;
-    if (child.tagName === "BR") continue;
-    const d = getComputedStyle(child).display;
-    if (BLOCK_DISPLAYS.has(d) || child.tagName === "IMG" || child.tagName.toLowerCase() === "svg") return true;
-  }
-  return false;
+  return Array.from(el.children).some((c) => c instanceof HTMLElement && isBlockLike(c));
+}
+
+/// 独立した矩形として扱う子か（ブロック・インラインブロック・画像・SVG）。
+function isBlockLike(child: HTMLElement): boolean {
+  if (child.tagName === "BR") return false;
+  if (child.tagName === "IMG" || child.tagName.toLowerCase() === "svg") return true;
+  return BLOCK_DISPLAYS.has(getComputedStyle(child).display);
 }
 
 function hasText(el: Element): boolean {
@@ -149,6 +150,16 @@ type Slide = ReturnType<PptxGenJS["addSlide"]>;
 
 /// インライン要素の入れ子をランへ展開する（色・太字・斜体・下線・取り消し線・大きさ・リンク）。
 function textRuns(
+  el: HTMLElement,
+  ctx: Ctx,
+  skip?: (child: HTMLElement) => boolean,
+): PptxGenJS.TextProps[] {
+  return inlineRuns([el], el, ctx, skip);
+}
+
+/// 兄弟ノードの並び（テキストとインライン要素）をランへ展開する。
+function inlineRuns(
+  nodes: Node[],
   el: HTMLElement,
   ctx: Ctx,
   skip?: (child: HTMLElement) => boolean,
@@ -180,6 +191,7 @@ function textRuns(
     }
     if (!(node instanceof HTMLElement)) return;
     if (node !== el && skip?.(node)) return;
+    if (getComputedStyle(node).display === "none") return;
     if (node.tagName === "BR") {
       runs.push({ text: "", options: { breakLine: true } });
       return;
@@ -188,7 +200,10 @@ function textRuns(
     const link = a && /^(https?:|mailto:)/i.test(a) ? a : href;
     node.childNodes.forEach((child) => walk(child, link));
   };
-  walk(el, null);
+  // 祖先のリンクも引き継ぐ（a の中の一部だけを並びとして渡されたとき）。
+  const inherited = el.closest("a")?.getAttribute("href") ?? null;
+  const base = inherited && /^(https?:|mailto:)/i.test(inherited) ? inherited : null;
+  for (const node of nodes) walk(node, base);
   // 先頭・末尾の空白を整える（HTML の整形用の改行が pptx の行頭に残らないように）。
   if (runs.length > 0) {
     const first = runs[0];
@@ -271,9 +286,12 @@ function addBoxShape(el: HTMLElement, ctx: Ctx): boolean {
 
 /// テキストを内容領域に置く（背景・枠は addBoxShape が別に敷く）。
 function addTextBlock(el: HTMLElement, ctx: Ctx) {
-  const runs = textRuns(el, ctx);
+  placeText(textRuns(el, ctx), contentRect(el, ctx.stage), el, ctx);
+}
+
+/// ランを矩形 `r` に置く（揃え・行間は段落の要素 `el` の計算済みスタイルに従う）。
+function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: Ctx) {
   if (runs.length === 0) return;
-  const r = contentRect(el, ctx.stage);
   const cs = getComputedStyle(el);
   const fontSize = parseFloat(cs.fontSize) || 16;
   const lh = cs.lineHeight === "normal" ? fontSize * 1.2 : parseFloat(cs.lineHeight);
@@ -313,28 +331,42 @@ function addTextBlock(el: HTMLElement, ctx: Ctx) {
 const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 const BULLET_SIZE = '<a:buSzPct val="100000"/>';
 
+/// 段落の途中に紛れた `<a:pPr>` を取り除く。
+///
+/// pptxgenjs は段落内の 2 つ目以降のランの前にも `<a:pPr indent="0" marL="0"><a:buNone/></a:pPr>`
+/// を書く（OOXML では pPr は段落の先頭にだけ置ける）。PowerPoint は読み飛ばすが LibreOffice などは
+/// 段落の設定として適用し、太字を含む項目・項目内の改行で箇条書きの記号と字下げが消える。
+export function stripStrayParagraphProps(xml: string): string {
+  return xml.replace(/<a:pPr\b[^>]*?(?:\/>|>.*?<\/a:pPr>)/gs, (m, offset: number, all: string) =>
+    all.endsWith("<a:p>", offset) ? m : "",
+  );
+}
+
 /// 箇条書きの記号に色を付ける（pptxgenjs は記号の色を指定できず本文の色になる）。
 ///
 /// 各スライドの XML で記号の宣言（`<a:buSzPct>`）は段落を足した順に並ぶので、その手前に
 /// `<a:buClr>`（OOXML の並び順で buSzPct より前）を順に差し込む。数が合わないスライドは
 /// 触らない（色が本文色に戻るだけで、壊れたファイルは作らない）。
-async function colorBullets(raw: ArrayBuffer, colors: string[][]): Promise<Blob> {
-  if (colors.every((c) => c.length === 0)) return new Blob([raw], { type: PPTX_MIME });
+function colorBullets(xml: string, colors: string[]): string {
+  const parts = xml.split(BULLET_SIZE);
+  if (colors.length === 0 || parts.length - 1 !== colors.length) return xml;
+  return parts.reduce(
+    (acc, part, j) =>
+      j === 0 ? part : `${acc}<a:buClr><a:srgbClr val="${colors[j - 1]}"/></a:buClr>${BULLET_SIZE}${part}`,
+    "",
+  );
+}
+
+/// pptxgenjs の書き出しをスライドの XML 単位で整える（段落途中の pPr の除去・記号の色）。
+async function fixupSlides(raw: ArrayBuffer, colors: string[][]): Promise<Blob> {
   const zip = await JSZip.loadAsync(raw);
   for (const [i, list] of colors.entries()) {
-    if (list.length === 0) continue;
     const path = `ppt/slides/slide${i + 1}.xml`;
     const file = zip.file(path);
     if (!file) continue;
     const xml = await file.async("string");
-    const parts = xml.split(BULLET_SIZE);
-    if (parts.length - 1 !== list.length) continue;
-    const colored = parts.reduce(
-      (acc, part, j) =>
-        j === 0 ? part : `${acc}<a:buClr><a:srgbClr val="${list[j - 1]}"/></a:buClr>${BULLET_SIZE}${part}`,
-      "",
-    );
-    zip.file(path, colored);
+    const fixed = colorBullets(stripStrayParagraphProps(xml), list);
+    if (fixed !== xml) zip.file(path, fixed);
   }
   return zip.generateAsync({ type: "blob", mimeType: PPTX_MIME, compression: "DEFLATE" });
 }
@@ -361,7 +393,18 @@ function addListBlock(el: HTMLElement, ctx: Ctx) {
         paraSpaceAfter: px2pt(parseFloat(cs.marginBottom) || 0),
         ...paragraphOptions(li),
       };
-      const text = runs.length > 0 ? runs : [{ text: " ", options: {} }];
+      // li の中の <br> は段落を分けず（記号と字下げを保つ）同じ項目内の改行にする。
+      const inline: PptxGenJS.TextProps[] = [];
+      let soft = false;
+      for (const run of runs) {
+        if (run.options?.breakLine && (run.text ?? "") === "") {
+          soft = inline.length > 0;
+          continue;
+        }
+        inline.push({ text: run.text, options: { ...run.options, softBreakBefore: soft || undefined } });
+        soft = false;
+      }
+      const text = inline.length > 0 ? inline : [{ text: " ", options: {} }];
       text.forEach((run, i) => {
         paragraphs.push({
           text: run.text,
@@ -486,9 +529,38 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
     if (hasText(el)) addTextBlock(el, ctx);
     return;
   }
-  for (const child of Array.from(el.children)) {
-    if (child instanceof HTMLElement) await walkElement(child, ctx);
+  await walkChildren(el, ctx);
+}
+
+/// ブロックの子は再帰し、その間に挟まるテキスト・インライン要素の並び（例: インラインブロックの
+/// タグに続く本文）は並びごとに 1 つのテキストボックスにする（再帰だけだと地の文が落ちる）。
+async function walkChildren(el: HTMLElement, ctx: Ctx): Promise<void> {
+  let group: Node[] = [];
+  const flush = () => {
+    if (group.some((n) => (n.textContent ?? "").trim().length > 0)) addInlineGroup(group, el, ctx);
+    group = [];
+  };
+  for (const child of Array.from(el.childNodes)) {
+    if (child instanceof HTMLElement && isBlockLike(child)) {
+      flush();
+      await walkElement(child, ctx);
+    } else if (child.nodeType === Node.TEXT_NODE || child instanceof HTMLElement) {
+      group.push(child);
+    }
   }
+  flush();
+}
+
+/// 兄弟のインライン並びを、その並びが占める矩形にテキストボックスとして置く。
+function addInlineGroup(nodes: Node[], parent: HTMLElement, ctx: Ctx) {
+  const range = document.createRange();
+  range.setStartBefore(nodes[0]);
+  range.setEndAfter(nodes[nodes.length - 1]);
+  const b = range.getBoundingClientRect();
+  const s = ctx.stage.getBoundingClientRect();
+  if (b.width <= 0 || b.height <= 0) return;
+  const r = { x: b.left - s.left, y: b.top - s.top, w: b.width, h: b.height };
+  placeText(inlineRuns(nodes, parent, ctx), r, parent, ctx);
 }
 
 /// デッキ全体を pptx（Blob）へ変換する。
@@ -540,14 +612,12 @@ export async function exportPptx(
         // 本文が素のテキストだけのスライド。
         addTextBlock(stage, ctx);
       } else {
-        for (const child of Array.from(stage.children)) {
-          if (child instanceof HTMLElement) await walkElement(child, ctx);
-        }
+        await walkChildren(stage, ctx);
       }
       if (s.notes.trim().length > 0) slide.addNotes(s.notes);
     }
     const raw = (await pptx.write({ outputType: "arraybuffer" })) as ArrayBuffer;
-    const blob = await colorBullets(raw, bulletColors);
+    const blob = await fixupSlides(raw, bulletColors);
     return { blob, report };
   } finally {
     stage.remove();

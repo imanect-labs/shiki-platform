@@ -90,7 +90,17 @@ export function PresentMode({
   onClose: (index: number) => void;
 }) {
   const last = Math.max(slides.length - 1, 0);
-  const [index, setIndex] = React.useState(() => Math.min(Math.max(initialIndex, 0), last));
+  // 表示中のスライドは id で持つ（発表中に共同編集で前に足されたり消されたりしても同じ
+  // スライドに留まる）。表示中のものが消えたら、同じ位置（末尾を超えれば末尾）へ寄せる。
+  const [currentId, setCurrentId] = React.useState<string | null>(
+    () => slides[Math.min(Math.max(initialIndex, 0), last)]?.id ?? null,
+  );
+  const lastIndexRef = React.useRef(Math.min(Math.max(initialIndex, 0), last));
+  const found = slides.findIndex((s) => s.id === currentId);
+  const index = found >= 0 ? found : Math.min(lastIndexRef.current, last);
+  lastIndexRef.current = index;
+  const slidesRef = React.useRef(slides);
+  slidesRef.current = slides;
   const [blank, setBlank] = React.useState<null | "black" | "white">(null);
   const [grid, setGrid] = React.useState(false);
   const [presenter, setPresenter] = React.useState(false);
@@ -107,30 +117,26 @@ export function PresentMode({
   // 操作バーの「全画面を解除」での退出（プレゼンは続ける）。
   const manualExitRef = React.useRef(false);
 
-  // スライドが減った（共同編集で削除された）ら範囲へ寄せる。
+  // 表示中のスライドが消えたら、寄せた先のスライドを新しい現在地にする。
+  const fallbackId = found < 0 ? (slides[index]?.id ?? null) : null;
   React.useEffect(() => {
-    setIndex((i) => Math.min(i, last));
-  }, [last]);
+    if (fallbackId) setCurrentId(fallbackId);
+  }, [fallbackId]);
 
   const close = React.useCallback(() => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     onCloseRef.current(indexRef.current);
   }, []);
 
-  const step = React.useCallback(
-    (delta: number) => {
-      setBlank(null);
-      setIndex((prev) => Math.min(Math.max(prev + delta, 0), last));
-    },
-    [last],
-  );
-  const goto = React.useCallback(
-    (i: number) => {
-      setBlank(null);
-      setIndex(Math.min(Math.max(i, 0), last));
-    },
-    [last],
-  );
+  const goto = React.useCallback((i: number) => {
+    setBlank(null);
+    const list = slidesRef.current;
+    const target = list[Math.min(Math.max(i, 0), Math.max(list.length - 1, 0))];
+    if (!target) return;
+    indexRef.current = list.indexOf(target);
+    setCurrentId(target.id);
+  }, []);
+  const step = React.useCallback((delta: number) => goto(indexRef.current + delta), [goto]);
 
   // 全画面: 開始時に入り、ユーザーが抜けたら（Esc 等）プレゼンも終える。
   React.useEffect(() => {
@@ -191,6 +197,17 @@ export function PresentMode({
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key;
+      // キーボードでボタン（操作バー・一覧のサムネイル）にフォーカスしているときの Enter/Space は
+      // そのボタンの押下に譲る。マウスで押した後のフォーカス（:focus-visible でない）では送りのまま。
+      if (
+        (key === "Enter" || key === " ") &&
+        !typed &&
+        e.target instanceof HTMLElement &&
+        e.target.closest("button,a[href],[role='button']") !== null &&
+        e.target.matches(":focus-visible")
+      ) {
+        return;
+      }
       if (/^[0-9]$/.test(key)) {
         setTyped((t) => (t + key).slice(-4));
         return;

@@ -94,6 +94,25 @@ test("レイアウト追加・複製・削除の取り消し・テーマ・挿�
   await expect(page.getByTestId("slide-notes-input")).toHaveValue(note, { timeout: 20_000 });
 });
 
+test("編集中（未確定）の文字も複製に写る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const title = uniqueName("編集中");
+  // 見出しをダブルクリックで編集し、確定させずにそのまま複製する。
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type(title);
+  await thumbs(page).nth(0).hover();
+  await page.getByTestId("slide-thumb-menu").nth(0).click();
+  await page.getByTestId("slide-duplicate").click();
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(canvas.locator("h1").first()).toHaveText(title, { timeout: 15_000 });
+  // 元のスライドにも同じ内容が確定している。
+  await thumbs(page).nth(0).click();
+  await expect(canvas.locator("h1").first()).toHaveText(title, { timeout: 15_000 });
+});
+
 test("プレゼンモード: 送り・一覧・発表者ビュー・終了", async ({ page }) => {
   await newDeck(page);
   await page.getByTestId("slide-add").click();
@@ -122,6 +141,16 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await grid.getByRole("button").nth(2).click();
   await expect(grid).toBeHidden();
   await expect(counter).toHaveText("3 / 3");
+
+  // 一覧はキーボードでも選べる（Tab でサムネイルへ移り Enter は送りではなくそのボタンの押下）。
+  await page.keyboard.press("g");
+  await expect(grid).toBeVisible();
+  await grid.getByRole("button").nth(1).focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await expect(grid).toBeHidden();
+  await expect(counter).toHaveText("2 / 3");
 
   // 発表者ビュー（P）: 次のスライドとノート欄が出る。
   await page.keyboard.press("p");

@@ -82,7 +82,13 @@ export type SandboxMessage =
 
 const shortString = (v: unknown, max = 64): v is string => typeof v === "string" && v.length <= max;
 
-/// 書式状態を検証する（型・長さが合わなければ破棄＝null）。
+/// 砂箱が報告する計算済みの色（getComputedStyle の rgb()/rgba()・hex）。アプリのページの
+/// style へ渡すので、url() などの資源参照を含み得る値は受け付けない（砂箱発は敵対的入力・PIT-23）。
+const CSS_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([0-9.,%\s/]+\)|transparent)$/i;
+const TEXT_ALIGNS = new Set(["left", "right", "center", "justify", "start", "end"]);
+const safeColor = (v: string) => (CSS_COLOR.test(v) ? v : "transparent");
+
+/// 書式状態を検証する（型・長さが合わなければ破棄＝null。色・揃えは許した書式だけを通す）。
 function parseState(value: unknown): EditorState | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
@@ -108,9 +114,10 @@ function parseState(value: unknown): EditorState | null {
       isLayout: s.isLayout as boolean,
       editingText: s.editingText as boolean,
       fontSize: s.fontSize,
-      color: s.color as string,
-      backgroundColor: s.backgroundColor as string,
-      textAlign: s.textAlign as string,
+      // 書式外の色は捨てて透明扱いにする（oklch() 等の無害な値でもツールバー全体は止めない）。
+      color: safeColor(s.color as string),
+      backgroundColor: safeColor(s.backgroundColor as string),
+      textAlign: TEXT_ALIGNS.has(s.textAlign as string) ? (s.textAlign as string) : "left",
       bold: s.bold as boolean,
       italic: s.italic as boolean,
       underline: s.underline as boolean,

@@ -440,7 +440,7 @@ export function SlideToolbar({
                   <Baseline className="size-[17px]" aria-hidden />
                   <span
                     className="absolute bottom-1 left-2 right-2 h-[3px] rounded-full"
-                    style={{ background: text ? sel?.color : "transparent" }}
+                    style={{ backgroundColor: text ? sel?.color : "transparent" }}
                   />
                 </Button>
               </PopoverTrigger>

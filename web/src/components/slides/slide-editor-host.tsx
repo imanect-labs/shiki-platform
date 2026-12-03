@@ -37,7 +37,12 @@ export interface EditorController {
   format: (name: FormatName) => void;
   style: (prop: "font-size" | "color" | "text-align" | "background-color", value: string | null) => void;
   textKind: (tag: TextKind) => void;
+  /// 編集中（RTE 未確定）の内容を確定して Yjs へ書き込み終えるまで待つ（複製・削除の前）。
+  flush: () => Promise<void>;
 }
+
+/// flush の応答（slide:changed）を待つ上限。砂箱が応えなくても操作は止めない。
+const FLUSH_TIMEOUT_MS = 400;
 
 /// スライドの背景色（bg JSON 文字列の color）を読む。
 function readSlideBg(doc: Y.Doc, id: string): string | null {
@@ -95,6 +100,12 @@ export function SlideEditorHost({
   onUnavailableRef.current = onUnavailable;
 
   const send = React.useCallback((msg: HostMessage) => bridgeRef.current?.send(msg), []);
+  const flushWaitersRef = React.useRef<(() => void)[]>([]);
+  const settleFlushes = () => {
+    const waiters = flushWaitersRef.current;
+    flushWaitersRef.current = [];
+    for (const done of waiters) done();
+  };
 
   const loadCurrent = React.useCallback(() => {
     const bridge = bridgeRef.current;
@@ -143,6 +154,7 @@ export function SlideEditorHost({
             if (readSlideHtml(doc, msg.id) === null) return;
             lastHtmlRef.current.set(msg.id, msg.html);
             updateSlideHtml(doc, msg.id, msg.html);
+            settleFlushes();
             break;
           }
           default:
@@ -205,11 +217,18 @@ export function SlideEditorHost({
       format: (name) => send({ type: "format", name }),
       style: (prop, value) => send({ type: "style", prop, value }),
       textKind: (tag) => send({ type: "text-kind", tag }),
+      flush: () =>
+        new Promise<void>((resolve) => {
+          if (!bridgeRef.current || !ready) return resolve();
+          flushWaitersRef.current.push(resolve);
+          window.setTimeout(resolve, FLUSH_TIMEOUT_MS);
+          send({ type: "flush" });
+        }),
     };
     return () => {
       controllerRef.current = null;
     };
-  }, [controllerRef, send]);
+  }, [controllerRef, send, ready]);
 
   return (
     <div className="relative h-full min-h-0 w-full overflow-hidden">

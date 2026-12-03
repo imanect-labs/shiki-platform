@@ -38,11 +38,11 @@ export function useSlideOverlays() {
   return { presenting, setPresenting, exporting, setExporting, onPresent, onExport };
 }
 
-/// 親要素に収まる最大の 16:9 の幅（px）。
-function useFitWidth(ref: React.RefObject<HTMLElement | null>, padding: number): number {
+/// 親要素に収まる最大の 16:9 の幅（px）。要素は後から現れる（エディタ不可への切替・
+/// 0 → 1 枚・モバイルの編集/閲覧切替）ため、ref オブジェクトではなく要素そのものを見る。
+function useFitWidth(el: HTMLElement | null, padding: number): number {
   const [width, setWidth] = React.useState(0);
   React.useEffect(() => {
-    const el = ref.current;
     if (!el) return;
     const observer = new ResizeObserver(([entry]) => {
       const w = entry.contentRect.width - padding * 2;
@@ -51,7 +51,7 @@ function useFitWidth(ref: React.RefObject<HTMLElement | null>, padding: number):
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [ref, padding]);
+  }, [el, padding]);
   return width;
 }
 
@@ -98,9 +98,9 @@ export function SlideWorkspace({
   const [forceEdit, setForceEdit] = React.useState(false);
   const [editorState, setEditorState] = React.useState<EditorState | null>(null);
   const controllerRef = React.useRef<EditorController | null>(null);
-  const viewerRef = React.useRef<HTMLDivElement>(null);
+  const [viewerEl, setViewerEl] = React.useState<HTMLDivElement | null>(null);
   const narrow = useMediaQuery("(max-width: 767.98px)");
-  const fitWidth = useFitWidth(viewerRef, narrow ? 12 : 32);
+  const fitWidth = useFitWidth(viewerEl, narrow ? 12 : 32);
 
   // 選択の解決: 未選択/消滅時は先頭スライドへ寄せる。
   const selected = slides.find((s) => s.id === selectedId) ?? slides[0] ?? null;
@@ -161,6 +161,7 @@ export function SlideWorkspace({
         onSelect={setSelectedId}
         editable={editing}
         theme={theme}
+        onFlush={() => controllerRef.current?.flush() ?? Promise.resolve()}
       />
 
       {/* 作業面 */}
@@ -229,7 +230,7 @@ export function SlideWorkspace({
               controllerRef={controllerRef}
             />
           ) : (
-            <div ref={viewerRef} className="absolute inset-0 flex items-center justify-center max-md:static max-md:h-full">
+            <div ref={setViewerEl} className="absolute inset-0 flex items-center justify-center max-md:static max-md:h-full">
               {selected && fitWidth > 0 ? (
                 <div style={{ width: fitWidth }}>
                   <SlideFrame

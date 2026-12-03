@@ -38,6 +38,7 @@ import {
   addSlide,
   duplicateSlide,
   moveSlideTo,
+  readSlideHtml,
   removeSlide,
   restoreSlide,
 } from "@/lib/slides-doc";
@@ -83,6 +84,7 @@ export function SlideFilmstrip({
   onSelect,
   editable,
   theme,
+  onFlush,
 }: {
   doc: Y.Doc;
   slides: SlideData[];
@@ -90,6 +92,8 @@ export function SlideFilmstrip({
   onSelect: (id: string) => void;
   editable: boolean;
   theme: SlideTheme;
+  /// 編集中のスライドの未確定の編集を確定させる（複製・削除がその内容を写すため）。
+  onFlush?: () => Promise<void>;
 }) {
   const modKey = useModKeyLabel();
   const stripRef = React.useRef<HTMLDivElement>(null);
@@ -125,10 +129,17 @@ export function SlideFilmstrip({
     onSelect(id);
   };
 
-  const remove = (id: string) => {
+  /// 編集中のスライドに触る操作の前に、エディタの未確定分を Yjs へ確定させる。
+  const settle = async (id: string) => {
+    if (id === selectedId) await onFlush?.();
+  };
+
+  const remove = async (id: string) => {
     const index = slides.findIndex((s) => s.id === id);
-    const slide = slides[index];
-    if (!slide) return;
+    if (index < 0) return;
+    await settle(id);
+    // 元に戻す用の控えは確定後の本文で取る（React の slides は確定前の値を持っている）。
+    const slide = { ...slides[index], html: readSlideHtml(doc, id) ?? slides[index].html };
     // 消したら隣（次、無ければ前）を選ぶ。
     const neighbor = slides[index + 1] ?? slides[index - 1];
     removeSlide(doc, id);
@@ -154,7 +165,8 @@ export function SlideFilmstrip({
     });
   };
 
-  const duplicate = (id: string) => {
+  const duplicate = async (id: string) => {
+    await settle(id);
     const next = duplicateSlide(doc, id);
     if (next) onSelect(next);
   };
@@ -194,14 +206,14 @@ export function SlideFilmstrip({
     if (!editable) return;
     if ((e.key === "Delete" || e.key === "Backspace") && slides.length > 0) {
       e.preventDefault();
-      remove(slide.id);
+      void remove(slide.id);
       const neighbor = slides[index + 1] ?? slides[index - 1];
       if (neighbor) focusThumb(neighbor.id);
       return;
     }
     if (mod && e.key.toLowerCase() === "d") {
       e.preventDefault();
-      duplicate(slide.id);
+      void duplicate(slide.id);
       return;
     }
     if (e.key === "Enter" && mod) {
@@ -335,7 +347,7 @@ export function SlideFilmstrip({
                         <Plus aria-hidden />
                         下に新しいスライド
                       </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => duplicate(slide.id)} data-testid="slide-duplicate">
+                      <DropdownMenuItem onSelect={() => void duplicate(slide.id)} data-testid="slide-duplicate">
                         <Copy aria-hidden />
                         複製
                         <span className="ml-auto text-xs text-muted-foreground">{shortcutLabel("⌘D", modKey)}</span>
@@ -355,7 +367,7 @@ export function SlideFilmstrip({
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
                         variant="destructive"
-                        onSelect={() => remove(slide.id)}
+                        onSelect={() => void remove(slide.id)}
                         data-testid="slide-remove"
                       >
                         <Trash2 aria-hidden />
