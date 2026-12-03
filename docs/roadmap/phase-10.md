@@ -317,3 +317,16 @@
   - [x] 対話系の公式 skill も同じ経路で配れる（`sdk/first-party-skills/grilling`・
         設計ツリーを質問カードのラウンドで詰め切る面接プリミティブ・`/grill`・#428。
         上流 [mattpocock/skills](https://github.com/mattpocock/skills) の MIT 派生）
+
+### Task 10.16: Webhook の受信のトリガ（`webhook.received`・GAP-21・#1474）
+- **area**: gateway / **path**: `crates/workflow-engine`, `crates/app-gateway`, `crates/secrets`, `web/`
+- **仕様**: 予約済みの event source `webhook.received` を使えるようにし、外部のシステムからの POST で run を**非同期に**
+  起こす。受け口は app-gateway の hooks リスナ、受付の単一チョークポイントは `WebhookIntake`。推測できない URL と
+  HMAC-SHA256 の署名（時刻つき）の両方を必須にし、冪等・3 段の分散レート制限・監査を受け口に置く。正本は
+  [workflow/engine.md](../workflow/engine.md) §5.7・[workflow/ir.md](../workflow/ir.md) §6.5、落とし穴は PIT-92。
+  **依存**: 10.3（イベントトリガの発火）・10.4（委譲）・10.9（secrets の envelope 暗号）。
+  **後送り**: 結果を応答で返す形（#1475）・途中で呼び出しを待つ形（#1476）・署名形式のプリセット（#1477）。
+- **受け入れ条件**:
+  - [ ] engine.md §5.7.9 の受け入れ条件を結合テスト（実 Postgres・Redis・OpenFGA）で満たす
+  - [ ] エディタで URL の発行・鍵の作り直し・最近の受信を扱え、E2E（`ci/scenarios.toml` に載せる）で、発行した URL へ
+        署名した POST を送ると run ができる

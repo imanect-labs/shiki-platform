@@ -349,8 +349,8 @@ skip 伝播の**実行アルゴリズム**（どの TX でどう dead を伝播�
 
 ### 6.2 `event`
 
-- **`source`** は閉じた集合 `storage.write` / `data.record.created` / `data.record.updated` / `data.transition`（既存 outbox イベント種に対応）。将来追加は codegen 語彙で行う。加えて `event.custom`（`event.publish` ノードが発行するカスタムイベント）と `webhook.received`（外部システムからの webhook 受信・署名検証とレート制限は受信エンドポイント側で設計）を**予約済み**（§7.8・Stage A では保存不可）。
-- **`scope`** で対象（テーブル・フォルダ）を**必須束縛**する。全イベント購読を許さない。フォルダ / テーブル id は保存時に存在検証する（§8 V4）。形は source ごとに決まる（§8 V3）:
+- **`source`** は閉じた集合 `storage.write` / `data.record.created` / `data.record.updated` / `data.transition`（既存 outbox イベント種に対応）。将来追加は codegen 語彙で行う。加えて `webhook.received`（外部システムからの Webhook の受信・§6.5）を使える。`event.custom`（`event.publish` ノードが発行するカスタムイベント）は**予約済み**（§7.8・Stage A では保存不可）。
+- **`scope`** で対象（テーブル・フォルダ）を**必須束縛**する。全イベント購読を許さない（`webhook.received` だけは例外で、URL そのものが束縛になる・§6.5）。フォルダ / テーブル id は保存時に存在検証する（§8 V4）。形は source ごとに決まる（§8 V3）:
   - `storage.write`: `{ "folder": "<uuid>" }`（祖先束縛・配下のフォルダの保存でも起きる）。
   - データ変更の 3 種: `{ "table": "<uuid リテラル（小文字・ハイフンつき）>" }` だけ。`$from`・空・他のキーは拒否する。保存ビュー単位の scope は v1 では入れない（同じ絞り込みは `filter` で書く）。
 - データ変更のトリガは `declared_scopes` に `data.read` が要る（保存の入口で補う）。有効化者はトリガのフォルダ・テーブルの viewer であること（有効化時に確かめる）。
@@ -375,6 +375,27 @@ skip 伝播の**実行アルゴリズム**（どの TX でどう dead を伝播�
 |---|---|
 | `interactive` | トリガした本人 |
 | `schedule` / `event` | workflow プリンシパル（`workflow:<tenant>|<id>`）＋有効化時の明示委譲 |
+
+`event` の `webhook.received`（§6.5）も同じ workflow プリンシパル＋委譲で動く。Webhook の送り手の身元は、実行主体にも委譲元にもしない。
+
+### 6.5 `webhook.received`（外部からの呼び出し・GAP-21・#1474）
+
+```jsonc
+{ "id": "t_hook", "kind": "event", "source": "webhook.received",
+  "filter": { "cmp": { "left": { "$from": "trigger", "path": "/body/action" }, "op": "eq", "right": "opened" } } }
+```
+
+- 外部のシステムが HTTPS で POST すると run が起きる。**非同期**で、受け口は受け付けた時点で 202 を返し、run の終わりを待たない。受け口・署名・冪等・レート制限の正は [engine.md](./engine.md) §5.7。run の結果を応答で返す形（#1475）と、実行の途中で呼び出しを待つ形（#1476）はまだ無い。
+- **`scope` は書かない**（省略か空のオブジェクト `{}`）。束縛するのは URL そのもの（トリガごとに発行する推測できない URL と署名の鍵）で、テーブル・フォルダの束縛は無い。ほかのキーを書けば `ir.bad_event_scope`。
+- **URL と鍵は IR に書かない**。サーバーが、ワークフローとトリガの `id` の組ごとに 1 つ発行して持つ（engine.md §2 の `workflow_webhook`）。版を作り直しても、トリガの `id` が同じなら同じ URL のまま受ける。`id` を変えたトリガは別の受け口になり、URL を発行し直す。1 つの IR に `webhook.received` を複数置いてよい（それぞれ別の URL と鍵）。
+- `filter` はほかの event と同じ条件木（§3.3）。合わない受信は記録だけして run を作らない。
+- **ペイロード**（run 入力・`$from trigger`）は `{ delivery_id, received_at, body, query, headers }`（正は `EVENT_CATALOG` の `payload_fields`）:
+  - `body`: 本文を JSON として読んだ値（v1 は `Content-Type: application/json` だけを受け付ける）。
+  - `query`: URL のクエリ（名前 → 文字。同じ名前が並べば最後の値）。
+  - `headers`: 小文字のヘッダー名 → 値。認証・cookie・署名・転送経路のヘッダー（`authorization`・`cookie`・`shiki-signature`・`forwarded`・`x-forwarded-*`・`x-real-ip`）は載せない。
+  - `delivery_id`: 受け口が付けた受信の id（同じ受信の送り直しでは同じ値）。`received_at`: 受け付けた時刻（RFC 3339）。
+- **ペイロードは外部の第三者が書いた値として扱う**。署名が保証するのは「鍵を持つ送り手から、改ざんされずに届いた」ことだけで、中身の正しさではない。`llm.invoke`・`agent.invoke` に渡す値は指示ではなくデータとして扱い、`http.request` の宛先や `data.*` の id に、確かめずにそのまま使わない。
+- 受け取るだけでは能力を使わないので、`declared_scopes` に足すスコープは無い（run が使う能力はほかのノードの宣言のとおり）。有効化の同意画面には「外部から呼び出されて起動する」ことを出す（engine.md §10.1）。
 
 ---
 

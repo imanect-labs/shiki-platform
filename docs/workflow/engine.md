@@ -54,6 +54,8 @@ chat run と workflow run は「同じ run 抽象」（design §4.4.1・miniapp-
 | `workflow_trigger` | IR から実体化したトリガ | PK(tenant_id, trigger_id) |
 | `schedule_occurrence` | スケジュール発火の冪等記録 | UNIQUE(tenant_id, workflow_id, trigger_id, scheduled_at) |
 | `trigger_firing` | イベント発火の冪等記録 | UNIQUE(tenant_id, trigger_id, event_id) |
+| `workflow_webhook` | Webhook の受け口（URL と署名の鍵・§5.7） | PK(tenant_id, webhook_id)・UNIQUE(tenant_id, workflow_id, trigger_key)・UNIQUE(token_hash) |
+| `webhook_delivery` | Webhook の受信の冪等記録（§5.7） | PK(tenant_id, id)・UNIQUE(tenant_id, webhook_id, dedupe_key) |
 | `workflow_run` | run の正 | PK(tenant_id, run_id) |
 | `step_execution` | step の正＝チェックポイント | PK(tenant_id, run_id, step_path) |
 | `run_event` | 追記ログ（UI/SSE/監査の材料） | PK(tenant_id, run_id, seq) |
@@ -141,6 +143,49 @@ create table trigger_firing (
     coalesce_since  timestamptz,                -- まとめ始めた保存の時刻（上限の起点）
     created_at timestamptz not null default now(),
     unique (tenant_id, trigger_id, event_id)
+);
+
+-- Webhook の受け口（§5.7）。ワークフローと IR のトリガの id の組ごとに 1 行。版を作り直しても同じ URL で受ける。
+-- 暗号の列は crates/secrets と同じ envelope（KeyProvider で包んだ DEK・AEAD の AAD は行に束縛）。
+create table workflow_webhook (
+    tenant_id       text        not null,
+    org             text        not null,
+    webhook_id      uuid        not null,
+    workflow_id     uuid        not null,
+    trigger_key     text        not null,       -- IR のトリガの id（workflow_trigger.trigger_id は版ごとに変わるので使わない）
+    token_hash      bytea       not null,       -- sha256(URL のトークン)。受信の引き当てはこれだけで行う
+    token_sealed    bytea       not null,       -- URL のトークンの暗号文（editor が URL をもう一度見るため）
+    secret_sealed   bytea       not null,       -- 署名の鍵の暗号文（見せるのは発行と作り直しの 1 回だけ）
+    prev_secret_sealed     bytea,               -- 作り直す前の鍵（猶予の間だけ受け付ける）
+    prev_secret_expires_at timestamptz,
+    encrypted_dek   bytea       not null,
+    dek_nonce       bytea       not null,
+    key_provider    text        not null,
+    enc_version     smallint    not null,
+    created_by      text        not null,
+    created_at      timestamptz not null default now(),
+    rotated_at      timestamptz,
+    primary key (tenant_id, webhook_id),
+    unique (tenant_id, workflow_id, trigger_key)
+);
+-- 受信の引き当て（テナントの分からない要求から引く・§5.7.4 の 3.）。RLS の下では SECURITY DEFINER の関数
+-- `shiki_webhook_route(token_hash) → (tenant_id, webhook_id)` だけがこの索引を使う。
+create unique index workflow_webhook_token_idx on workflow_webhook (token_hash);
+
+-- Webhook の受信の冪等記録（§5.7.4 の 6.）。id を trigger_firing.event_id に渡す（webhook.received のトリガは
+-- outbox のイベントを受けないので、同じトリガの中で outbox の id と重ならない）。本文は持たない（発火の材料は
+-- trigger_firing.payload が持ち、起動したら消す）。
+create table webhook_delivery (
+    tenant_id    text        not null,
+    id           bigint      generated always as identity,
+    delivery_id  uuid        not null,          -- 送り手に返す受信の id
+    webhook_id   uuid        not null,
+    dedupe_key   text        not null,          -- Idempotency-Key か、合った署名（§5.7.4 の 6.）
+    body_bytes   int         not null,
+    outcome      text,                          -- 発火の結果（trigger_firing.outcome の写し・最近の受信の表示用）
+    received_at  timestamptz not null default now(),
+    primary key (tenant_id, id),
+    unique (tenant_id, webhook_id, dedupe_key)
 );
 
 -- run の正。
@@ -715,6 +760,144 @@ run を推しはからない（利用者の要求の trace_id も run の trace_
 ### 5.6 filter 評価エラーは fail-closed
 
 トリガ filter・wait filter の評価が `expr_type_error`（型不一致等・ir.md §3）になった場合は、**発火しない＋監査記録**とする（黙って発火するのは正しくないため fail-closed）。評価エラーは `run_event` ではなく監査ログ（該当トリガ id 付き）へ残す。
+
+### 5.7 Webhook の受信（`webhook.received`・GAP-21・#1474）
+
+外部のシステムからの HTTPS の POST で event トリガを起こす（IR の形は [ir.md](./ir.md) §6.5）。**認証の無い面から run を
+起こす初めての経路**なので、匿名の書き込み面（PIT-58）と同じ決まりで作る（[design-caveats](../design-caveats.md) PIT-92）。
+範囲は非同期の起動だけで、run の結果を応答で返す形（#1475）・実行の途中で呼び出しを待つ形（#1476）・GitHub などの
+署名形式のプリセット（#1477）は後で足す。
+
+#### 5.7.1 置き場所と単一チョークポイント
+
+- 受け口は **app-gateway の新しいリスナ（hooks オリジン・設定 `gateway.hooks_port` と `gateway.hooks_base_url`）**に
+  置く。メイン API の `route_table()` にも公開 API ゲートウェイ（第2リスナ）にも足さない（`AccessPolicy::Public` を
+  増やすと、認証のあるはずの面に匿名の穴が開く・PIT-58 ③）。設定が無ければリスナを立てず、エディタは URL を発行しない
+  （既定はオフ）。
+- リスナは `AuthContext` を作らず、cookie と `Authorization` を読まない。CORS の応答ヘッダーを返さない（ブラウザーからの
+  呼び出しを想定しない）。
+- リスナに置くのは HTTP の作法（メソッド・大きさ・Content-Type・応答の形）だけ。URL の引き当て・署名の確かめ・
+  レート制限・冪等・発火・監査は **`workflow_engine::webhook::WebhookIntake`（受信の単一チョークポイント）**に閉じる
+  （sites の `PublicSiteService` と同じ分担・design §4.13）。
+- テナント・ワークフロー・トリガは **URL のトークンから引いた行だけ**から決める。本文・クエリ・ヘッダーの値は宛先に
+  1 つも使わない（PIT-58 ①）。受け口が運ぶ `WebhookContext { tenant_id, org, workflow_id, webhook_id }` は認可の根拠では
+  なく、監査と多テナントの絞り込みの帰属情報。`AuthContext` に匿名の主体を足すことはしない。
+- URL のトークンはパスに載るので、ingress・リスナのアクセスログと trace の属性に `/w/` 以下を残さない（`/w/***` に伏せる）。
+
+#### 5.7.2 URL と署名の鍵
+
+- **URL**: `<gateway.hooks_base_url>/w/<token>`。`token` は 32 バイトの乱数（base64url・43 字）。引き当てには
+  `sha256(token)` だけを使い、平文は暗号文（`token_sealed`）で持つ（DB の索引からは URL を作れない）。
+- **鍵**: 32 バイトの乱数を `whsec_` ＋ base64url で表した文字列。HMAC の鍵はこの**文字列の UTF-8 のバイト列そのもの**
+  （送り手が復号を取り違えない）。暗号は `crates/secrets` と同じ envelope（`KeyProvider`・AEAD の AAD を行
+  〔`tenant_id`・`org`・`webhook_id`〕に束縛）で、secrets の行に束縛した封と開封を小さな公開の API にして使う
+  （暗号を二重に実装しない。トレイトは足さない）。
+- **鍵を見せるのは発行と作り直しの応答の 1 回だけ**（シークレットの write-only と同じ・miniapp-platform §5）。URL は
+  ワークフローの editor 以上ならいつでも見られる（URL だけでは起動できない）。
+- **発行**: エディタのトリガの設定の「URL を発行」で作る（ワークフローの editor 以上・保存済みの版にその `id` の
+  `webhook.received` があること）。発行は有効化と独立で、送り手に URL と鍵を設定してから有効化してよい。受け付けるのは
+  有効化中の版にそのトリガがあるときだけ。
+- **作り直し**（どちらもワークフローの editor 以上）:
+  - 鍵: 新しい鍵を発行し、前の鍵も **24 時間**は受け付ける（送り手の設定を切り替える間に落とさない）。漏れたときのために
+    「前の鍵をすぐ無効にする」も選べる。
+  - URL: 前の URL はすぐに引けなくなる（404）。鍵はそのまま。
+- **消すとき**: ワークフローの削除（§10.5）と同じ Tx の中で行を消す。版からトリガを外しただけなら行は残す（外した版を
+  有効化している間は 404。同じ `id` を戻せば同じ URL と鍵で受ける）。
+
+#### 5.7.3 署名
+
+- 送り手は `Shiki-Signature: t=<UNIX 秒>,v1=<HMAC の 16 進>` を付ける。`v1` は複数並べてよい（鍵の切り替えの間に
+  新旧の両方で署名できる）。
+- 署名する文字列は `<t>.<本文のバイト列そのまま>`、方式は HMAC-SHA256。
+- `t` が受け口の時刻から **±300 秒**を外れたら断る。比較は定数時間。今の鍵と猶予中の前の鍵のどちらで、どの `v1` が
+  合っても通す。
+- ヘッダーの無い要求・形の読めない要求・合わない要求は、理由を区別せずに同じ 401 で断る。
+
+#### 5.7.4 受付の手順（`WebhookIntake`）
+
+1. **リスナ**: `POST` 以外は 405。`Content-Type` が `application/json` でなければ 415。本文が **256 KiB**（run 入力の
+   上限・§12）を超えたら読み切らずに 413。JSON として読めなければ 400。
+2. **IP のバケット**（§5.7.5）。署名の確かめより前に掛け、トークンと鍵の総当たりと CPU の消費を抑える。
+3. **トークンの引き当て**: `sha256(token)` で `workflow_webhook` を引く。RLS の下でテナントの分からない要求から引くので、
+   `(token_hash) → (tenant_id, webhook_id)` だけを返す SECURITY DEFINER の関数 `shiki_webhook_route` を 1 つ置く
+   （保守処理用の `begin_cross_tenant_tx` は使わない）。以降の読み書きはそのテナントの文脈（`begin_tenant_tx`）で行う。
+   行が無い・ワークフローが削除済み・有効化中の版に同じ `id` の `webhook.received` のトリガが無い（無効化中を含む）は、
+   どれも同じ 404（存在を明かさない）。
+4. **署名の確かめ**（§5.7.3）。合わなければ 401。
+5. **webhook のバケットとテナントのバケット**（§5.7.5）。超えたら 429 と `Retry-After`。
+6. **冪等**: `webhook_delivery` に `(tenant_id, webhook_id, dedupe_key)` の一意で挿入する。`dedupe_key` は、送り手が
+   `Idempotency-Key`（1〜200 字の印字できる ASCII）を付けたら `idem:` ＋ その値、無ければ `sig:` ＋ 合った `v1` の値
+   （同じ時刻と本文の送り直し＝リプレイを潰す。行は時刻の窓の 300 秒より長く持つので、窓の中のリプレイは必ず当たる）。
+   一意に当たったら、前の受信の `delivery_id` を `duplicate: true` で返し、発火しない。
+7. **発火**: 有効化中の `workflow_trigger`（kind = event・source = `webhook.received`・IR のトリガの id が `trigger_key`
+   と同じ）に、イベントトリガと同じ発火（`fire_event_trigger`・§5.4 の `trigger_firing` の占有・pending の再試行・
+   queued の上限・起動口・D-21）を `event_id = webhook_delivery.id` で通す。トリガの `filter` もここで評価する
+   （評価の誤りは §5.6 と同じく発火しない＋監査）。外部の受信は因果の鎖を持たない（鎖は空から始まる）。
+8. **応答**: 202 `{ "delivery_id": "<uuid>", "duplicate": false }`。run の id は返さない（送り手は run を見られない）。
+   起動・filter の不一致・見送り（委譲の不成立など）・再試行待ちで応答を変えない（受け付けたことだけを言う。見送りは
+   作成者に §10.6 で見せる）。ただし queued の上限（`dropped_queue_full`）だけは 429 を返す（送り手が後で送り直せる）。
+
+| 状況 | 応答 |
+|---|---|
+| 受け付けた（初めて） / 同じ受信の送り直し | 202（`duplicate` が false / true） |
+| `POST` 以外 / JSON でない / 大きすぎる / 読めない本文 | 405 / 415 / 413 / 400 |
+| URL が無い・失効・トリガが有効でない | 404（区別しない） |
+| 署名が無い・合わない・時刻が外れた | 401（区別しない） |
+| レート制限・queued の上限 | 429 ＋ `Retry-After` |
+| レート制限の Redis・DB に届かない | 503（fail-closed・受け付けない） |
+
+本文は `{ "error": "<code>" }` だけで、理由の文は返さない。
+
+#### 5.7.5 レート制限
+
+workflow-engine の Redis トークンバケット（§8.2・Lua でアトミック）を使い、名前空間は能力呼び出しの `wf:ratelimit:` と
+分けて `wf:hook:` にする。上限は 3 段で、上から順に掛ける（値はデプロイ設定 `workflow.webhook.rate_limits` で変えられる）。
+
+| 段 | キー | 既定 | 掛ける時点 |
+|---|---|---|---|
+| IP | `wf:hook:ip:<IP の sha256>` | 120 回／分 | 引き当て・署名の確かめの前 |
+| webhook | `wf:hook:wh:<tenant_id>:<webhook_id>` | 60 回／分・バースト 120 | 署名が合った後 |
+| テナント | `wf:hook:tenant:<tenant_id>` | 600 回／分 | 署名が合った後 |
+
+クライアントの IP は sites のリスナと同じ信頼境界の契約（ingress がヘッダーを上書きし、設定した proxy の段からだけ実 IP を
+採る・design §4.13）で決める。Redis に届かないときは受け付けない（503）。プロセス内の limiter（`share_link_ratelimit`）は
+使わない（レプリカの数だけ許容量が増える）。
+
+#### 5.7.6 実行主体と同意
+
+- 実行主体は schedule / event と同じ workflow プリンシパル＋有効化時の委譲（§6）。送り手の身元は実行主体にも委譲元にもしない。
+- 有効化の同意画面（§10.1）に、`webhook.received` のトリガがあることを「外部から呼び出されて起動します（URL と鍵を持つ
+  相手が、委譲した権限でこのワークフローを動かせます）」と出す。新しいスコープは足さない（受け取るだけでは能力を使わない）。
+
+#### 5.7.7 自分を呼ぶ循環
+
+ワークフローの送信（`http.request`・`Shiki.http.request`・agent.invoke の `web.fetch`）は hooks のホストへ送らない
+（送り先の確かめで断る。`workflow.http_internal_hosts` に書いても断る）。外部の中継を挟んだ循環は防げないので、
+レート制限と queued の上限（§5.4）で抑える。
+
+#### 5.7.8 監査・保持・画面
+
+- 受け付けた受信: `workflow.webhook.receive`（actor は合成の主体 `webhook:<tenant>|<webhook_id>`・`delivery_id`・
+  発火の結果・IP の sha256・本文の大きさ）。本文とヘッダーは監査に載せない（中身は run の入力で見る）。
+- 断った受信（401・429）: webhook ごと・理由ごとに **1 分に 1 行**へまとめて `workflow.webhook.reject`（回数つき）。
+  引き当てに失敗した要求（404）はテナントが分からないので監査に残さず、メトリクスだけに数える。
+- 発行・作り直し・消去: `workflow.webhook.issue` / `workflow.webhook.rotate_secret` / `workflow.webhook.rotate_url` /
+  `workflow.webhook.delete`（actor は操作した人。鍵と URL の平文は載せない）。
+- `webhook_delivery` は **7 日**保持して GC する（冪等の窓。§12.2 の GC ジョブに足す）。
+- エディタのトリガの設定に、URL（コピー）・鍵の発行と作り直し・署名の例（curl と Node.js）・最近の受信（直近 50 件の
+  時刻・結果・大きさ。本文は出さない）を出す。試しの実行は、実行のダイアログできっかけの内容を渡す既存の口（D-93）を使う。
+
+#### 5.7.9 受け入れ条件（実装）
+
+- 正しい署名の POST で run が 1 本起き、`$from trigger` の `body`・`query`・`headers` が読める。同じ要求の送り直しと
+  `Idempotency-Key` の同じ送り直しで run が増えない。
+- 時刻の外れ・本文の改ざん・別のワークフローの鍵・猶予の切れた前の鍵が 401 で、run も `webhook_delivery` の行もできない。
+- テナント A の URL とテナント B の鍵、テナント B の要求にテナント A の id を載せた本文が、どちらもテナント B を起こさない
+  （宛先は URL のトークンからだけ決まる）。
+- 無効化・トリガを外した版・削除・URL の作り直しの後は 404。鍵の作り直しの 24 時間は新旧のどちらでも通る。
+- 3 段のレート制限が複数のレプリカをまたいで効く。Redis が落ちたら 503。
+- hooks のホストへの `http.request` が断られる。
+- 鍵と URL のトークンが、ログ・trace・監査・run 履歴・API の応答（発行と作り直しの応答を除く）に出ない。
 
 ---
 
@@ -1307,7 +1490,7 @@ cancel 要求済み run の失効リースは sweeper の対象外とする。cl
 
 有効化時、以下を **単一論理操作**で行う。
 
-1. IR の `declared_scopes` ＋ ノード由来の要求（skill 宣言スコープ・secret の `can_use`・イベント購読 scope）を **同意画面に列挙**する。
+1. IR の `declared_scopes` ＋ ノード由来の要求（skill 宣言スコープ・secret の `can_use`・イベント購読 scope）を **同意画面に列挙**。`webhook.received` のトリガがあれば「外部から呼び出されて起動する」ことも出す（§5.7.6）。
 2. 有効化者が **自分の権限範囲内から**委譲する。範囲外のスコープが 1 つでも混じれば **全体を拒否**（fail-closed・部分委譲しない）。
 3. FGA タプル書込 ＋ `workflow_delegation` 記録 ＋ `workflow_trigger` 実体化 ＋ `workflow_registration`（enabled_version・consented_scopes）更新。
 
@@ -1323,7 +1506,7 @@ cancel 要求済み run の失効リースは sweeper の対象外とする。cl
 
 ### 10.2 disable
 
-トリガを無効化する（`workflow_trigger.enabled = false`）。実行中 run は既定で完走させる（ポリシで即キャンセルも選べる・§9.3 経路）。
+トリガを無効化する（`workflow_trigger.enabled = false`）。実行中 run は既定で完走させる（ポリシで即キャンセルも選べる・§9.3 経路）。Webhook の受け口（§5.7）は 404 を返すようになる（URL と鍵は残し、有効化し直せば同じ URL で受ける）。
 
 委譲は残す（取り消しを選ばなかったときの挙動。run 開始は status で fail-closed に止まる）。「権限も取り消す」（`POST /workflows/{id}/disable` の `revoke_delegations: true`・D-90）は、無効化と同じ Tx で委譲をすべて取り消す。
 
@@ -1351,7 +1534,7 @@ cancel 要求済み run の失効リースは sweeper の対象外とする。cl
 
 ワークフロー（artifact の kind=workflow）を論理削除したら止める（BUG-128・D-105）。消したものが動き続け、承認者の受信箱に依頼が残り、承認すると続きが動く、を作らない。
 
-1. 論理削除の UPDATE に掛けたトリガ（migration 0135）が、削除の経路を問わず同じ Tx の中で、`workflow_registration` を disabled にして `consented_scopes` を空にし、`workflow_trigger` を止め、動いている run（queued・running）に `cancel_requested` を付ける。印の付いた run は claim されず、その承認は受信箱に出ず判断も受け付けない。
+1. 論理削除の UPDATE に掛けたトリガ（migration 0135）が、削除の経路を問わず同じ Tx の中で、`workflow_registration` を disabled にして `consented_scopes` を空にし、`workflow_trigger` を止め、Webhook の受け口（`workflow_webhook`・§5.7）の行を消し、動いている run（queued・running）に `cancel_requested` を付ける。印の付いた run は claim されず、その承認は受信箱に出ず判断も受け付けない。
 2. 削除の API は commit の後に、§10.2 の「権限も取り消す」と同じ経路で委譲を取り消し、run をすべて（人が手で実行したものも）その場でドレインする（承認の依頼も取り下げる）。監査は `workflow.disable` と `workflow.delegation.revoke` に理由 `workflow_deleted` を残す。
 3. API で外せなかった委譲（OpenFGA に届かなかったなど）は、scheduler の掃除（1 分ごと・system の主体で同じ監査）が取り消す。ドレインの取りこぼしは §9.3 の tick が回収する。掃除は、消したワークフローの queued・running で取り消しの印の無い run も拾って取り消す（定義を読んだ後で削除が commit され、run の INSERT がトリガと削除の後の取り消しより後に commit された手動の実行・再開）。掃除の監査は、自動実行の登録があったか run を取り消したなら `workflow.disable`、委譲を取り消したなら `workflow.delegation.revoke` を残す（どちらも理由 `workflow_deleted`）。
 4. 定義が消えたワークフローへの発火（削除と重なった発火）は、一時障害として再試行せず見送る（`skipped`）。
