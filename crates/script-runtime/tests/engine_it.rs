@@ -188,11 +188,14 @@ fn failing_host(
 }
 
 /// 前置き（`Shiki.data.*`）つきで 1 回実行する（ワークフローの script と同じ形）。
+///
+/// エンジンはテストのプロセス内で共有する（[`ScriptEngine::shared`]）。ゲストのコンパイルは最適化なしの
+/// ビルドで 1 回 30〜50 秒かかり、ループで何度も呼ぶテストが毎回作り直すと CI の Rust ジョブの上限を超えた。
 fn run_with_prelude(
     src: &str,
     host: script_runtime::engine::HostFn,
 ) -> script_runtime::engine::ExecOutcome {
-    let engine = ScriptEngine::new().expect("engine");
+    let engine = ScriptEngine::shared().expect("engine");
     let compiled = compile(src).expect("compile");
     let js = format!(
         "{}\n{}",
