@@ -316,17 +316,25 @@ export function PromptInputEditor({
   // マウスの端末だけ開いた瞬間にフォーカスする（タッチではソフトキーボードを出さない）。
   React.useEffect(() => {
     if (!editor || !autoFocus) return;
-    // 利用者が既に別の入力欄で打っているとき（会話を開いた直後にサイドバーで名前を変える等）は
-    // 奪わない（奪うとその欄の blur で入力が確定・破棄される）。
-    const active = document.activeElement;
-    const typing =
-      active instanceof HTMLElement &&
-      active !== editor.view.dom &&
-      (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName));
-    if (typing) return;
-    if (window.matchMedia("(pointer: fine)").matches) {
-      editor.commands.focus("end", { scrollIntoView: false });
-    }
+    if (!window.matchMedia("(pointer: fine)").matches) return;
+    // Tiptap の focus() は次のフレームでフォーカスを移す。ここで判定してから focus() を呼ぶと、
+    // その 1 フレームの間に利用者が別の欄へ移った（スキルの名前を打ち始めた等）ときに奪い、
+    // 打った文字がこちらへ入る。判定と移動を同じフレームの中でまとめて行う。
+    const frame = window.requestAnimationFrame(() => {
+      if (editor.isDestroyed) return;
+      // 利用者が既に別の入力欄で打っているとき（会話を開いた直後にサイドバーで名前を変える等）は
+      // 奪わない（奪うとその欄の blur で入力が確定・破棄される）。
+      const active = document.activeElement;
+      const typing =
+        active instanceof HTMLElement &&
+        active !== editor.view.dom &&
+        (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName));
+      if (typing) return;
+      const { state, view } = editor;
+      view.dispatch(state.tr.setSelection(Selection.atEnd(state.doc)));
+      view.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
     // エディタができたときだけ（スレッドを開いたとき・ホーム）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor]);
