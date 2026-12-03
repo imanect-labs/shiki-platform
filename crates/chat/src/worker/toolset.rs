@@ -402,7 +402,8 @@ impl ChatWorker {
     /// 構造化データのツール（data_query / data_schema / data_record_write・Task 15.7）と、テーブルを作る・直す道具
     /// （data_table_create / data_table_update・T05）。
     ///
-    /// DataStore が配線され、**発話ユーザーに見えるテーブルが 1 つ以上ある**ときだけ提示する
+    /// DataStore が配線され、**発話ユーザーに見えるテーブルが 1 つ以上ある**とき（テーブルを作る道具を出す run では
+    /// 0 件でも）提示する
     /// （見えるテーブルが無ければ使い道が無い・description の一覧は有界。一覧が上限で切れて 0 件のときも提示する）。一覧の取得失敗は run を
     /// 落とさない（warn してツールを出さない）。認可は各呼び出しで data が本人の権限で毎回判定する。
     pub(super) async fn push_data_tools(&self, tools: &mut Vec<Arc<dyn Tool>>, ctx: &AuthContext) {
@@ -419,6 +420,7 @@ impl ChatWorker {
                 data: data.clone(),
                 fsm: Arc::clone(fsm),
                 roles: self.role_directory.clone(),
+                pending: self.pending_approvals.clone(),
             };
             tools.push(Arc::new(crate::data_table_tool::DataTableCreateTool::new(
                 deps.clone(),
@@ -427,8 +429,11 @@ impl ChatWorker {
                 deps,
             )));
         }
+        // テーブルを作れる run では、見えるテーブルが 0 件でも読み書きの道具を出す（この run の中で作った初めての
+        // テーブルに、続けてレコードを足し・読めるように。作ったテーブルは id で指せる）。
+        let can_create = self.data_fsm.is_some();
         let catalog = match DataTableCatalog::load(data, ctx).await {
-            Ok(c) if !c.is_empty() => Arc::new(c),
+            Ok(c) if !c.is_empty() || can_create => Arc::new(c),
             Ok(_) => return,
             Err(e) => {
                 tracing::warn!(error = %e, "テーブル一覧の取得に失敗（data ツールを提示しない）");

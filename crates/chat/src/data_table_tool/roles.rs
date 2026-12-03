@@ -10,8 +10,10 @@ use super::spec::ResolvedRoles;
 
 /// 候補として返す数の上限。
 const MAX_CANDIDATES: usize = 5;
-/// 1 回の検索で引く数。
-const SEARCH_LIMIT: usize = 20;
+/// 1 回の検索で引く数（ディレクトリの上限）。
+const SEARCH_LIMIT: usize = 50;
+/// 読むページの上限（部分一致の数の上限 = SEARCH_LIMIT × MAX_PAGES）。
+const MAX_PAGES: usize = 10;
 
 /// 部署の 1 件（id・表示名）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,21 +30,36 @@ pub trait RoleDirectory: Send + Sync {
 
 #[async_trait::async_trait]
 impl RoleDirectory for storage::DirectoryStore {
+    /// 部分一致を**続きのページまで**読む（先頭のページだけで「完全一致が 1 つ」と決めない）。上限のページを
+    /// 読んでも続きがあれば、一つに決められないとして断る（似た名前の部署へ黙って付けない）。
     async fn search_roles(&self, ctx: &AuthContext, query: &str) -> Result<Vec<RoleEntry>, String> {
-        let page = storage::DirectoryStore::search_roles(self, ctx, query, None, SEARCH_LIMIT)
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let page = storage::DirectoryStore::search_roles(
+                self,
+                ctx,
+                query,
+                cursor.as_deref(),
+                SEARCH_LIMIT,
+            )
             .await
             .map_err(|e| {
                 tracing::warn!(error = %e, "部署の検索に失敗");
                 "部署を引けませんでした。".to_string()
             })?;
-        Ok(page
-            .items
-            .into_iter()
-            .map(|r| RoleEntry {
+            out.extend(page.items.into_iter().map(|r| RoleEntry {
                 id: r.id,
                 display_name: r.display_name,
-            })
-            .collect())
+            }));
+            match page.next_cursor {
+                Some(c) => cursor = Some(c),
+                None => return Ok(out),
+            }
+        }
+        Err(format!(
+            "「{query}」に当たる部署が多すぎて一つに決められません。部署の id で指定してください。"
+        ))
     }
 }
 

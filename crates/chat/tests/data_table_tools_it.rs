@@ -25,7 +25,9 @@ use async_trait::async_trait;
 use authz::client::{OpenFgaClient, OpenFgaConfig};
 use authz::{AuthContext, AuthzClient, Principal, Relation};
 use chat::data_table_tool::roles::{RoleDirectory, RoleEntry};
-use chat::data_table_tool::{DataTableCreateTool, DataTableUpdateTool, TableToolDeps};
+use chat::data_table_tool::{
+    DataTableCreateTool, DataTableUpdateTool, PendingApprovals, PendingMove, TableToolDeps,
+};
 use data::{DataStore, FsmStore, RefResolver};
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -120,6 +122,7 @@ async fn setup() -> Option<Env> {
         data: data.clone(),
         fsm: Arc::clone(&fsm),
         roles: Some(Arc::new(Roles)),
+        pending: None,
     };
     Some(Env {
         fga,
@@ -457,4 +460,132 @@ async fn rejects_bad_input_before_creating_anything() {
         "{}",
         o.content
     );
+}
+
+/// 承認待ちの材料（確認待ち → 回答可 の判断を 2 件待っている）。
+struct Pending;
+#[async_trait]
+impl PendingApprovals for Pending {
+    async fn pending_moves(&self, _: &str, _: Uuid) -> Result<Vec<PendingMove>, String> {
+        Ok(vec![PendingMove {
+            from: "確認待ち".into(),
+            to: "回答可".into(),
+            count: 2,
+        }])
+    }
+}
+
+/// 状態の進め方を直しても、承認待ちの判断を消す変更は断り、「申請者は書き換えられない」決まりは引き継ぐ。
+#[tokio::test]
+async fn updating_the_flow_keeps_pending_decisions_and_the_applicant_lock() {
+    let Some(env) = setup().await else { return };
+    let tenant = format!("t-{}", Uuid::new_v4());
+    let alice = ctx(&tenant, "alice");
+    let mut input = inquiry_input("ロックの台帳");
+    input["columns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "申請者", "key": "applicant", "type": "created_by" }));
+    let o = DataTableCreateTool::new(env.deps.clone())
+        .call(&alice, input, None)
+        .await
+        .unwrap();
+    let table_id = table_id_of(&o);
+    // 画面で「最初の状態を過ぎたら申請者は書き換えられない」を付ける。
+    let f = env.fsm.table_fsm(&alice, table_id, None).await.unwrap();
+    env.fsm
+        .save_for_table(
+            &alice,
+            table_id,
+            &data::SaveTableFsm {
+                status_field: "status".into(),
+                body: f.fsm.unwrap().body,
+                applicant_write_lock: Some("applicant".into()),
+                expected_schema_version: f.schema_version,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let update = DataTableUpdateTool::new(TableToolDeps {
+        pending: Some(Arc::new(Pending)),
+        ..env.deps.clone()
+    });
+    let before = env.data.get_table(&alice, table_id, None).await.unwrap();
+
+    // 確認待ち → 回答可 を消す変更は、列を足す指定があっても何も書かずに断る。
+    let o = update
+        .call(
+            &alice,
+            json!({ "table": table_id.to_string(),
+                "add_columns": [{ "name": "備考", "type": "text" }],
+                "status": { "field": "status", "transitions": [
+                    { "from": "確認待ち", "to": "差し戻し", "who": ["editors"] }
+                ] } }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(o.is_error, "{}", o.content);
+    assert!(
+        o.content.contains("2 件") && o.content.contains("確認待ち → 回答可"),
+        "{}",
+        o.content
+    );
+    let after = env.data.get_table(&alice, table_id, None).await.unwrap();
+    assert_eq!(
+        after.schema_version, before.schema_version,
+        "何も変わっていない"
+    );
+
+    // 残すなら直せて、申請者の決まりは外れない。
+    let o = update
+        .call(
+            &alice,
+            json!({ "table": table_id.to_string(), "status": { "field": "status", "transitions": [
+                { "from": "確認待ち", "to": "回答可", "who": [{ "role": "営業部" }, "creator"] },
+                { "from": "確認待ち", "to": "差し戻し", "who": ["editors"] }
+            ] } }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!o.is_error, "{}", o.content);
+    let f = env.fsm.table_fsm(&alice, table_id, None).await.unwrap();
+    assert_eq!(f.applicant_write_lock.as_deref(), Some("applicant"));
+}
+
+/// 部署の検索が 1 ページに収まらなくても、続きまで読んで同じ名前の部署が 2 つあれば決めない。
+#[tokio::test]
+async fn department_lookup_reads_past_the_first_page() {
+    let Some(_env) = setup().await else { return };
+    let tenant = format!("t-{}", Uuid::new_v4());
+    let alice = ctx(&tenant, "alice");
+    let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let pool = PgPoolOptions::new().connect(&db_url).await.unwrap();
+    let dir = storage::DirectoryStore::new(pool);
+    // 表示名の順で「営業部」より前に並ぶ部分一致を 1 ページ（50 件）より多く置き、同名の 2 つを 2 ページ目に回す。
+    for i in 0..55 {
+        dir.upsert_role(
+            &format!("a{i:02}"),
+            &tenant,
+            "acme",
+            &format!("A営業部{i:02}"),
+        )
+        .await
+        .unwrap();
+    }
+    for id in ["sales-x", "sales-y"] {
+        dir.upsert_role(id, &tenant, "acme", "営業部")
+            .await
+            .unwrap();
+    }
+    let found = chat::data_table_tool::roles::RoleDirectory::search_roles(&dir, &alice, "営業部")
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 57, "続きのページまで読む");
+    let e = chat::data_table_tool::roles::resolve_roles(Some(&dir), &alice, &["営業部".into()])
+        .await
+        .unwrap_err();
+    assert!(e.contains("複数"), "{e}");
 }

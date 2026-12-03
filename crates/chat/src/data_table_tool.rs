@@ -42,6 +42,9 @@ const MAX_NAME_CHARS: usize = 60;
 pub struct TableToolDeps {
     pub data: DataStore,
     pub fsm: Arc<FsmStore>,
+    /// ワークフローの承認待ち（`human.approval`）の材料。状態の進め方を変えて、待っている判断ができなくなるなら
+    /// 保存しない（画面の「状態の進め方」の保存と同じ確かめ・無ければ確かめない＝ワークフローの無い構成）。
+    pub pending: Option<Arc<dyn PendingApprovals>>,
     /// 部署を名前で引く（無ければ部署は列でしか指定できない）。
     pub roles: Option<Arc<dyn RoleDirectory>>,
 }
@@ -268,6 +271,77 @@ fn partial(table: &TableInfo, done_part: &str, err: &DataError) -> ToolOutcome {
     outcome
 }
 
+/// 承認を待っている判断の組（いまの状態 → 判断の行き先）と数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMove {
+    pub from: String,
+    pub to: String,
+    pub count: i64,
+}
+
+/// ワークフローの承認待ち（`human.approval`）を引く口（テナントとテーブルで絞る・数だけ）。
+#[async_trait::async_trait]
+pub trait PendingApprovals: Send + Sync {
+    async fn pending_moves(
+        &self,
+        tenant_id: &str,
+        table_id: Uuid,
+    ) -> Result<Vec<PendingMove>, String>;
+}
+
+#[async_trait::async_trait]
+impl PendingApprovals for workflow_engine::ApprovalStore {
+    async fn pending_moves(
+        &self,
+        tenant_id: &str,
+        table_id: Uuid,
+    ) -> Result<Vec<PendingMove>, String> {
+        workflow_engine::ApprovalStore::pending_moves(self, tenant_id, table_id)
+            .await
+            .map(|v| {
+                v.into_iter()
+                    .map(|m| PendingMove {
+                        from: m.from,
+                        to: m.to,
+                        count: m.count,
+                    })
+                    .collect()
+            })
+            .map_err(|e| {
+                tracing::warn!(error = %e, "承認待ちの数の取得に失敗");
+                "承認を待っているレコードを確かめられませんでした。".to_string()
+            })
+    }
+}
+
+/// 新しい進め方で判断できなくなる承認待ちがあれば、その説明（画面の保存の 409 `fsm_in_use` と同じ判定）。
+async fn lost_pending(
+    p: &dyn PendingApprovals,
+    ctx: &AuthContext,
+    table_id: Uuid,
+    body: &FsmBody,
+) -> Result<Option<String>, String> {
+    let lost: Vec<PendingMove> = p
+        .pending_moves(ctx.tenant_id(), table_id)
+        .await?
+        .into_iter()
+        .filter(|m| body.transition(&m.from, &m.to).is_none())
+        .collect();
+    if lost.is_empty() {
+        return Ok(None);
+    }
+    let n: i64 = lost.iter().map(|m| m.count).sum();
+    let moves = lost
+        .iter()
+        .map(|m| format!("{} → {}（{} 件）", m.from, m.to, m.count))
+        .collect::<Vec<_>>()
+        .join("、");
+    Ok(Some(format!(
+        "ワークフローで承認を待っているレコードが {n} 件あり、この変更では判断できなくなります（{moves}）。\
+         テーブルは変更していません。これらの進め方を残すか、承認が終わってから変えてください。"
+    )))
+}
+
 /// テーブルに状態の進め方を保存する（持ち主だけ）。
 async fn save_fsm(
     deps: &TableToolDeps,
@@ -275,6 +349,7 @@ async fn save_fsm(
     table: &DataTable,
     status_field: String,
     body: FsmBody,
+    applicant_write_lock: Option<String>,
     trace_id: Option<&str>,
 ) -> Result<DataTable, DataError> {
     deps.fsm
@@ -284,7 +359,7 @@ async fn save_fsm(
             &SaveTableFsm {
                 status_field,
                 body,
-                applicant_write_lock: None,
+                applicant_write_lock,
                 expected_schema_version: table.schema_version,
             },
             trace_id,
@@ -464,6 +539,7 @@ impl Tool for DataTableCreateTool {
             &created,
             status_field,
             body.clone(),
+            None,
             trace_id,
         )
         .await
@@ -542,9 +618,10 @@ impl Tool for DataTableUpdateTool {
             Err(o) => return Ok(o),
         };
         // 持ち主でなければ、ここ（状態の進め方の読み取り）で断られる（閲覧だけの人は直せない）。
-        if let Err(e) = self.deps.fsm.table_fsm(ctx, table_id, trace_id).await {
-            return Ok(denied(&e));
-        }
+        let lock = match self.deps.fsm.table_fsm(ctx, table_id, trace_id).await {
+            Ok(f) => f.applicant_write_lock,
+            Err(e) => return Ok(denied(&e)),
+        };
         let table = match self.deps.data.get_table(ctx, table_id, trace_id).await {
             Ok(t) => t,
             Err(e) => return Ok(denied(&e)),
@@ -573,6 +650,14 @@ impl Tool for DataTableUpdateTool {
                 }
             }
         };
+        // 書く前に、承認を待っているレコードが判断できなくなる変更を断る（持ち主だと確かめた後に数だけ言う）。
+        if let (Some((_, body)), Some(p)) = (&fsm, &self.deps.pending) {
+            match lost_pending(p.as_ref(), ctx, table_id, body).await {
+                Ok(None) => {}
+                Ok(Some(msg)) => return Ok(ToolOutcome::error(msg)),
+                Err(m) => return Ok(ToolOutcome::error(m)),
+            }
+        }
         let table = if added.is_empty() {
             table
         } else {
@@ -598,6 +683,8 @@ impl Tool for DataTableUpdateTool {
             &table,
             status_field,
             body.clone(),
+            // 「最初の状態を過ぎたら申請者は書き換えられない」決まりは引き継ぐ（None は「外す」の意味になる）。
+            lock,
             trace_id,
         )
         .await

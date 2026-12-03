@@ -586,6 +586,8 @@ pub(crate) async fn wire_chat(
     .with_data_tables(
         Arc::clone(fsms),
         Some(Arc::new(storage::DirectoryStore::new(db.clone())) as _),
+        // 状態の進め方を変えて、承認を待っているレコードが判断できなくなる変更を断る（画面の保存と同じ材料）。
+        Some(Arc::new(workflow_engine::ApprovalStore::new(db.clone())) as _),
     )
     // 本人に見えるワークフローの検索（search_workflows）。一覧 API と同じ所有∪共有の認可で、
     // 図のボタンの `-> workflow 名前` に実在する名前を書かせる。
