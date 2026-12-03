@@ -222,6 +222,13 @@ pub fn build_columns(specs: &[ColumnSpec], existing: &[FieldDef]) -> Result<Vec<
     let mut next = 1usize;
     for s in specs {
         let name = label(&s.name, "列の名前")?;
+        // 表示名を別の列の参照名と同じにしない（名前で列を引くときにどちらか決まらなくなる）。
+        let own_key = s.key.as_deref().map(str::trim).unwrap_or_default();
+        if name != own_key && keys.contains(&name) {
+            return Err(format!(
+                "列の名前「{name}」は別の列の参照名と同じです。名前か参照名を変えてください。"
+            ));
+        }
         if !names.insert(name.clone()) {
             return Err(format!(
                 "列の名前「{name}」が重なっています。列ごとに別の名前にしてください。"
@@ -232,7 +239,8 @@ pub fn build_columns(specs: &[ColumnSpec], existing: &[FieldDef]) -> Result<Vec<
             None => loop {
                 let k = format!("field_{next}");
                 next += 1;
-                if keys.insert(k.clone()) {
+                // 自動の参照名は、どの列の表示名とも重ねない。
+                if !names.contains(&k) && keys.insert(k.clone()) {
                     break k;
                 }
             },
@@ -293,14 +301,27 @@ fn options(column: &str, opts: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// 列を表示名か参照名で引く。
-#[must_use]
-pub fn find_field<'a>(fields: &'a [FieldDef], name: &str) -> Option<&'a FieldDef> {
+/// 列を表示名か参照名で引く。表示名と参照名で別の列に当たる・同じ表示名の列が複数ある（どれか決まらない）ときは
+/// 断る（ある列の表示名が別の列の参照名と同じだと、参照名を優先すると意図と違う列の人に権限を付けうる）。
+pub fn find_field<'a>(fields: &'a [FieldDef], name: &str) -> Result<Option<&'a FieldDef>, String> {
     let n = name.trim();
-    fields
-        .iter()
-        .find(|f| f.key == n)
-        .or_else(|| fields.iter().find(|f| f.label() == n))
+    let mut hits: Vec<&FieldDef> = Vec::new();
+    for f in fields.iter().filter(|f| f.key == n || f.label() == n) {
+        if !hits.iter().any(|h| h.key == f.key) {
+            hits.push(f);
+        }
+    }
+    match hits.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one)),
+        many => Err(format!(
+            "「{n}」に当たる列が複数あります（{}）。列の参照名で指定してください。",
+            many.iter()
+                .map(|f| format!("{} / {}", f.label(), f.key))
+                .collect::<Vec<_>>()
+                .join("、")
+        )),
+    }
 }
 
 /// 状態の進め方の指定から、状態の列の参照名と data の定義を組む（作る前の検証を兼ねる）。
@@ -312,7 +333,7 @@ pub fn build_fsm(
     fields: &[FieldDef],
     roles: &ResolvedRoles,
 ) -> Result<(String, FsmBody), String> {
-    let field = find_field(fields, &spec.field).ok_or_else(|| {
+    let field = find_field(fields, &spec.field)?.ok_or_else(|| {
         format!(
             "状態の列「{}」がありません。単一選択の列の名前を指定してください。",
             spec.field.trim()
@@ -414,7 +435,7 @@ fn actor(
                 }
             }
             Who::Field(name) => {
-                let f = find_field(fields, name).ok_or_else(|| {
+                let f = find_field(fields, name)?.ok_or_else(|| {
                     format!(
                         "進められる人の列「{}」がありません。ユーザーの列か部署の列の名前を指定してください。",
                         name.trim()

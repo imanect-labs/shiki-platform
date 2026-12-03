@@ -344,3 +344,50 @@ fn rejects_empty_long_and_too_many_values() {
     .unwrap_err();
     assert!(e.contains("承認者"), "{e}");
 }
+
+/// ある列の表示名が別の列の参照名と同じだと、名前で引いたときに別の列の人へ権限を付けうる。作るときに断り、
+/// 既存の列で重なっていたら、名前で引くのを断る。
+#[test]
+fn column_names_that_collide_with_other_keys_are_refused() {
+    let e = build_columns(
+        &cols(json!([
+            { "name": "担当", "key": "approver", "type": "user" },
+            { "name": "approver", "key": "deputy", "type": "user" }
+        ])),
+        &[],
+    )
+    .unwrap_err();
+    assert!(e.contains("別の列の参照名"), "{e}");
+    // 自分の参照名と同じ表示名はよい。
+    assert!(build_columns(
+        &cols(json!([{ "name": "title", "key": "title", "type": "text" }])),
+        &[]
+    )
+    .is_ok());
+
+    // 既存のテーブルで重なっていたら、名前では決めない。
+    let mut a = FieldDef::new("approver", FieldType::UserRef);
+    a.display_name = "担当".into();
+    let mut b = FieldDef::new("deputy", FieldType::UserRef);
+    b.display_name = "approver".into();
+    let mut st = FieldDef::new("status", FieldType::Select);
+    st.options = vec!["a".into(), "b".into()];
+    let fields = vec![a, b, st];
+    let e = build_fsm(
+        &status(json!({ "field": "status", "transitions": [{ "from": "a", "to": "b", "who": [{ "field": "approver" }] }] })),
+        &fields,
+        &ResolvedRoles::new(),
+    )
+    .unwrap_err();
+    assert!(e.contains("複数"), "{e}");
+    // 一つに決まる名前は引ける。
+    assert_eq!(
+        find_field(&fields, "担当").unwrap().unwrap().key,
+        "approver"
+    );
+    assert_eq!(
+        find_field(&fields, "deputy").unwrap().unwrap().key,
+        "deputy"
+    );
+    assert!(find_field(&fields, "無い列").unwrap().is_none());
+}
