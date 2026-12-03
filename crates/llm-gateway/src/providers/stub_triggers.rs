@@ -357,9 +357,9 @@ pub(super) fn note_tool_call(
                 "name": name,
                 "theme_id": "plain",
                 "slides": [
-                    { "html": format!("<div style=\"padding:80px\"><h1>{name}</h1><p>AI が用意した下書きスライド</p></div>"), "notes": "表紙の挨拶" },
-                    { "html": "<div style=\"padding:64px\"><h2>アジェンダ</h2><ul><li>背景</li><li>提案</li><li>次の一歩</li></ul></div>" },
-                    { "html": "<div style=\"padding:64px\"><h2>まとめ</h2><p>ご清聴ありがとうございました。</p></div>" }
+                    { "html": format!("<section class=\"layout-title\"><div class=\"accent-bar\"></div><h1>{name}</h1><p class=\"lead\">AI が用意した下書きスライド</p></section>"), "notes": "表紙の挨拶" },
+                    { "html": "<section class=\"layout-content\"><h2>アジェンダ</h2><ul><li>背景</li><li>提案</li><li>次の一歩</li></ul></section>" },
+                    { "html": "<section class=\"layout-center\"><h1>まとめ</h1><p class=\"lead\">ご清聴ありがとうございました。</p></section>" }
                 ]
             }),
         );
@@ -454,8 +454,8 @@ const MOCK_NOTE_EDIT_MD: &str = "\n## サマリー\n\n- 全社売上は前年同
 
 /// モック AI が表示中スライドへ差し替える決定的な本文 HTML（e2e が `data-ai-edited` で検出）。
 const MOCK_SLIDE_EDIT_HTML: &str =
-    "<div style=\"padding:64px\" data-ai-edited=\"1\"><h2>AI が改訂したスライド</h2>\
-     <p>選択範囲を踏まえて要点を整理しました。</p><ul><li>結論を先頭に</li><li>数値の根拠を明示</li></ul></div>";
+    "<section class=\"layout-content\" data-ai-edited=\"1\"><h2>AI が改訂したスライド</h2>\
+     <p class=\"lead\">選択範囲を踏まえて要点を整理しました。</p><ul><li>結論を先頭に</li><li>数値の根拠を明示</li></ul></section>";
 
 /// ノートの提案モード（#886）: `notesuggest:<node_id>` で、語句の差し替えと節の削除を提案として
 /// 入れる（消す側は削除の提案の印・入れる側は提案の印。承認/棄却を E2E で確かめる）。
