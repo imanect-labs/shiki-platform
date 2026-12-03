@@ -142,21 +142,19 @@ if [ "$FAST" = 0 ] && touches '^crates/tabular/'; then
        cargo test -p shiki-tabular --test runner_adversarial_it'
 fi
 
-# ---------- SQL のスコープ検査（tools/sql-scope-lint・workspace 外・#1418） ----------
-# CI の sql-scope ジョブと同じ。SQL（crates/）・スキーマ（migrations/）・ツール・設定のどれが変わっても回す。
-# 落ちたら: 条件（tenant_id / org = パラメータ）を足すか、正当な例外は直前 3 行以内に
-# `// tenant-sql: allow(<理由>)` / `// org-sql: allow(<理由>)`。既存の指摘を直したら --update-baseline。
-SQL_SCOPE_M=tools/sql-scope-lint/Cargo.toml
-if touches '^(crates/|migrations/|tools/sql-scope-lint/|ci/sql-scope-)'; then
-  run_gate "sql-scope gate (tenant・org の条件)" \
-    cargo run -q --manifest-path "$SQL_SCOPE_M" --release -- --config ci/sql-scope-lint.toml
-fi
-if [ "$FAST" = 0 ] && touches '^tools/sql-scope-lint/'; then
-  run_gate "sql-scope-lint fmt/clippy/test/deny" sh_c \
-    "cargo fmt --manifest-path $SQL_SCOPE_M --check \
-     && cargo clippy --manifest-path $SQL_SCOPE_M --all-targets --all-features -- -D warnings \
-     && cargo test --manifest-path $SQL_SCOPE_M \
-     && cargo deny --manifest-path $SQL_SCOPE_M --all-features check"
+# ---------- querylint（SQL の構文木検査・#1418） ----------
+# CI の querylint ジョブと同じ。SQL（crates/）・スキーマ（migrations/）・設定のどれが変わっても回す。版は ci.yml の
+# QUERYLINT_TAG と揃える（入っていなければ README の手順で cargo install）。落ちたら: 条件（tenant_id / org =
+# パラメータ）を足すか、正当な例外は直前 3 行以内に `// querylint: allow(<規則>) <理由>`（tenant なら
+# `// tenant-sql: allow(<理由>)` も可）。既存の指摘を直したら --update-baseline。
+if touches '^(crates/|migrations/|ci/querylint)'; then
+  if command -v querylint >/dev/null 2>&1; then
+    run_gate "querylint gate (tenant・org・事故・正しさ)" querylint --config ci/querylint.toml
+  else
+    echo "   ⚠️  querylint が未インストール: cargo install --locked --git https://github.com/imanect-labs/querylint --tag v0.1.0 querylint"
+    RESULTS="${RESULTS}⚠️  querylint 未実行（未インストール）\n"
+    SKIPPED=1
+  fi
 fi
 
 # ---------- Web ----------
