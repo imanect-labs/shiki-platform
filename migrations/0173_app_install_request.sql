@@ -44,3 +44,10 @@ create index app_install_request_inbox_idx
 -- 申請した人の一覧（自分の申請を新しい順）。
 create index app_install_request_requester_idx
     on app_install_request (tenant_id, org, requested_by, created_at desc);
+
+-- RLS（0114 と同じポリシー・移行モード）。新しいテナント表は、作る migration で付ける（docs/guides/db-maintenance.md §5）。
+alter table app_install_request enable row level security;
+alter table app_install_request force row level security;
+create policy shiki_tenant_isolation on app_install_request
+    using ((select shiki_rls_tenant()) is null or tenant_id = (select shiki_rls_tenant()))
+    with check ((select shiki_rls_tenant()) is null or tenant_id = (select shiki_rls_tenant()));
