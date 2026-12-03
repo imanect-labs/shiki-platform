@@ -33,7 +33,13 @@ import { toast } from "@/components/ui/use-toast";
 import { getThreadMessages } from "@/lib/chat-api";
 import { createSlide } from "@/lib/slides-api";
 import { parseSlideDraft, slideDraftStore } from "@/lib/slides/draft";
-import { parseSlideDocJson, readSlidesJson, seedSlides } from "@/lib/slides-doc";
+import {
+  parseSlideDocJson,
+  readMetaStrings,
+  readSlidesJson,
+  seedMetaStrings,
+  seedSlides,
+} from "@/lib/slides-doc";
 import { useDefaultSaveFolder } from "@/lib/drafts/save-folder";
 import { useStorageScopeReady } from "@/lib/user-storage";
 
@@ -79,7 +85,9 @@ function DraftSlidePageInner() {
       metaRef.current = parsed?.meta ?? {};
       const next = new Y.Doc();
       seedSlides(next, parsed?.slides ?? []);
-      lastSlidesRef.current = JSON.stringify(readSlidesJson(next));
+      // テーマ等の文字列メタは Y.Doc のメタ Map にも入れる（ツールバーのテーマ切替が効く）。
+      seedMetaStrings(next, metaRef.current);
+      lastSlidesRef.current = JSON.stringify([readSlidesJson(next), readMetaStrings(next)]);
       docRef.current?.destroy();
       docRef.current = next;
       setDoc(next);
@@ -94,9 +102,11 @@ function DraftSlidePageInner() {
   React.useEffect(() => {
     if (!doc || !activeName) return;
     const arr = doc.getArray("slides");
+    const meta = doc.getMap("meta");
     const onChange = () => {
       const slides = readSlidesJson(doc);
-      const key = JSON.stringify(slides);
+      metaRef.current = { ...metaRef.current, ...readMetaStrings(doc) };
+      const key = JSON.stringify([slides, readMetaStrings(doc)]);
       if (key === lastSlidesRef.current) return;
       lastSlidesRef.current = key;
       slideDraftStore.upsert(
@@ -107,7 +117,11 @@ function DraftSlidePageInner() {
       );
     };
     arr.observeDeep(onChange);
-    return () => arr.unobserveDeep(onChange);
+    meta.observe(onChange);
+    return () => {
+      arr.unobserveDeep(onChange);
+      meta.unobserve(onChange);
+    };
   }, [doc, threadId, activeName]);
 
   const scopeReady = useStorageScopeReady();
@@ -173,7 +187,7 @@ function DraftSlidePageInner() {
       setSaving(true);
       const content = {
         version: 1,
-        meta: { ...metaRef.current, title: target.name },
+        meta: { ...metaRef.current, ...readMetaStrings(doc), title: target.name },
         slides: readSlidesJson(doc),
       };
       createSlide({ parentId: target.parentId, name: target.name, content })

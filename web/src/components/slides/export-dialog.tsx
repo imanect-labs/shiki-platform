@@ -5,7 +5,7 @@
 /// 実行 → 変換レポート（何要素をネイティブ変換・何要素を画像化したか）を表示し、
 /// ダウンロード or ドライブ保存（既存アップロード API → Collabora で再編集可能）を選ぶ。
 
-import { Download, FileUp, Loader2 } from "lucide-react";
+import { CircleCheck, Download, FileUp, Loader2, TriangleAlert } from "lucide-react";
 import * as React from "react";
 import type * as Y from "yjs";
 
@@ -35,10 +35,13 @@ type Phase =
 export function ExportDialog({
   doc,
   name,
+  themeId,
   open,
   onClose,
 }: {
   doc: Y.Doc;
+  /// デッキのテーマ（pptx の配色・書体）。
+  themeId: string;
   /// ファイル名（拡張子なし・pptx 名の既定に使う）。
   name: string;
   open: boolean;
@@ -52,7 +55,7 @@ export function ExportDialog({
     let cancelled = false;
     setPhase({ kind: "running" });
     const slides = readSlidesForExport(doc);
-    exportDeckToPptx(slides, name)
+    exportDeckToPptx(slides, name, themeId)
       .then(({ blob, report }) => {
         if (!cancelled) setPhase({ kind: "done", blob, report });
       })
@@ -63,7 +66,7 @@ export function ExportDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, doc, name]);
+  }, [open, doc, name, themeId]);
 
   const fileName = `${name}.pptx`;
 
@@ -110,18 +113,32 @@ export function ExportDialog({
         ) : null}
 
         {phase.kind === "done" ? (
-          <div className="space-y-2 py-2 text-sm" data-testid="slide-export-report">
-            <p>
-              {phase.report.slides} 枚のスライドを変換しました（テキスト {phase.report.texts}・表{" "}
-              {phase.report.tables}・画像 {phase.report.images}・図形 {phase.report.shapes}）。
-            </p>
+          <div className="space-y-3 py-1 text-sm" data-testid="slide-export-report">
+            <div className="grid grid-cols-5 overflow-hidden rounded-lg border bg-muted/40 text-center">
+              {(
+                [
+                  ["スライド", phase.report.slides],
+                  ["テキスト", phase.report.texts],
+                  ["表", phase.report.tables],
+                  ["図形", phase.report.shapes],
+                  ["画像", phase.report.images],
+                ] as const
+              ).map(([label, n]) => (
+                <div key={label} className="border-l px-1 py-2.5 first:border-l-0">
+                  <div className="text-lg font-semibold tabular-nums leading-tight">{n}</div>
+                  <div className="text-[11px] text-muted-foreground">{label}</div>
+                </div>
+              ))}
+            </div>
             {phase.report.rasterized > 0 ? (
-              <p className="text-muted-foreground">
+              <p className="flex items-start gap-2 text-amber-700 dark:text-amber-400">
+                <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
                 {phase.report.rasterized}{" "}
                 個の要素はネイティブ変換できず画像として埋め込みました（パワポでの再編集不可）。
               </p>
             ) : (
-              <p className="text-muted-foreground">
+              <p className="flex items-center gap-2 text-muted-foreground">
+                <CircleCheck className="size-4 shrink-0 text-emerald-600" aria-hidden />
                 すべての要素が編集可能な形式で変換されました。
               </p>
             )}

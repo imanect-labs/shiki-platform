@@ -56,6 +56,7 @@ export function readSlidesForExport(doc: Y.Doc): SlideData[] {
 export function exportDeckToPptx(
   slides: SlideData[],
   title: string,
+  themeId: string,
 ): Promise<{ blob: Blob; report: ExportReport }> {
   return new Promise((resolve, reject) => {
     const iframe = document.createElement("iframe");
@@ -80,7 +81,7 @@ export function exportDeckToPptx(
       bridge = new EditorBridge(iframe, (msg) => {
         switch (msg.type) {
           case "ready":
-            bridge?.send({ type: "export:run", slides, title });
+            bridge?.send({ type: "export:run", slides, title, themeId });
             break;
           case "export:done":
             if (done) return;

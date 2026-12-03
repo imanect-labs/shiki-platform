@@ -2,17 +2,25 @@
 ///
 /// スライド HTML を**実ブラウザで計測**し、変換可能サブセット（テキスト/リスト/表/画像/
 /// 図形ボックス/背景）を pptxgenjs の**ネイティブシェイプ**へ 1:1 変換する（PowerPoint で
-/// 完全に再編集できる）。変換不能な要素（CSS transform・SVG・複雑グラデ等）は**要素単位**で
+/// 完全に再編集できる）。変換不能な要素（CSS transform・SVG・画像背景等）は**要素単位**で
 /// PNG 化して埋め込む — スライド全体のラスタライズは契約違反（PIT-42）なのでしない。
 ///
-/// 計測は 1280×720 の論理キャンバス（ビューア/エディタと同一）で行い、px→inch は /96。
+/// 計測はビューア/エディタと同じ描画 CSS（src/lib/slides/design.ts の slideCss）・同じ
+/// 1280×720 の論理キャンバスで行い、px→inch は /96、px→pt は ×0.75。書式は計算済み
+/// スタイル（getComputedStyle）から読むので、テーマ・クラス・インライン style のどれで
+/// 指定された見た目も同じ経路で写る。
 
 import * as htmlToImage from "html-to-image";
 import PptxGenJS from "pptxgenjs";
 
-/// 論理キャンバス（px）と pptx レイアウト（inch・96dpi 換算）。
-const W_PX = 1280;
-const H_PX = 720;
+import {
+  SLIDE_HEIGHT as H_PX,
+  SLIDE_WIDTH as W_PX,
+  safeBackground,
+  slideCss,
+  type SlideTheme,
+} from "../../src/lib/slides/design";
+
 const PX_PER_IN = 96;
 
 /// エクスポート対象のスライド（親から受け取る形・Yjs 由来）。
@@ -34,270 +42,419 @@ export interface ExportReport {
   rasterized: number;
 }
 
-/// 計測ステージ用 CSS（キャンバス/ビューアの BASE_CSS と揃える・root クラス版）。
-const STAGE_CSS = `
-  .shiki-export-stage, .shiki-export-stage * { box-sizing: border-box; }
-  .shiki-export-stage {
-    position: fixed; left: -100000px; top: 0;
-    width: ${W_PX}px; height: ${H_PX}px; overflow: hidden;
-    font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", system-ui, sans-serif;
-    color: #1a1a1a; background: #ffffff;
-    display: flex; flex-direction: column; justify-content: center;
-    padding: 72px 96px; line-height: 1.5;
-  }
-  .shiki-export-stage h1 { font-size: 64px; font-weight: 700; margin: 0 0 24px; letter-spacing: -0.01em; }
-  .shiki-export-stage h2 { font-size: 44px; font-weight: 700; margin: 0 0 20px; }
-  .shiki-export-stage h3 { font-size: 32px; font-weight: 600; margin: 0 0 16px; }
-  .shiki-export-stage p, .shiki-export-stage li { font-size: 26px; margin: 0 0 12px; }
-  .shiki-export-stage ul, .shiki-export-stage ol { margin: 0 0 12px; padding-left: 1.4em; }
-  .shiki-export-stage table { border-collapse: collapse; font-size: 22px; }
-  .shiki-export-stage td, .shiki-export-stage th { border: 1px solid #d4d4d4; padding: 8px 14px; text-align: left; }
-  .shiki-export-stage th { background: #f5f5f4; }
-  .shiki-export-stage img { max-width: 100%; }
-  .shiki-export-stage blockquote { border-left: 4px solid #d4d4d4; margin: 0 0 12px; padding: 4px 0 4px 20px; color: #555; }
-  .shiki-export-stage pre, .shiki-export-stage code { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: 22px; }
-`;
+const STAGE = "shiki-export-stage";
 
 const px2in = (px: number) => px / PX_PER_IN;
-/// CSS px フォントサイズ → pt（96dpi: 1px = 0.75pt）。
+/// CSS px → pt（96dpi: 1px = 0.75pt）。
 const px2pt = (px: number) => Math.round(px * 0.75 * 10) / 10;
 
-/// rgb()/rgba() → pptxgenjs の hex（"RRGGBB"）。透明は null。
-function cssColorToHex(value: string): string | null {
-  const m = value.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
-  if (!m) return null;
-  if (m[4] !== undefined && Number(m[4]) === 0) return null;
-  const hex = (n: string) => Number(n).toString(16).padStart(2, "0");
-  return `${hex(m[1])}${hex(m[2])}${hex(m[3])}`.toUpperCase();
+/// rgb()/rgba() → pptxgenjs の hex（"RRGGBB"）と透明度（0-100）。完全透明は null。
+function parseColor(value: string): { hex: string; transparency: number } | null {
+  const m = value.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)/);
+  if (!m) {
+    const h = value.trim().match(/^#([0-9a-fA-F]{6})$/);
+    return h ? { hex: h[1].toUpperCase(), transparency: 0 } : null;
+  }
+  let alpha = 1;
+  if (m[4] !== undefined) alpha = m[4].endsWith("%") ? parseFloat(m[4]) / 100 : Number(m[4]);
+  if (alpha <= 0.01) return null;
+  const hex = (n: string) => Math.round(Number(n)).toString(16).padStart(2, "0");
+  return {
+    hex: `${hex(m[1])}${hex(m[2])}${hex(m[3])}`.toUpperCase(),
+    transparency: Math.round((1 - alpha) * 100),
+  };
+}
+
+const cssColorToHex = (value: string) => parseColor(value)?.hex ?? null;
+
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 /// 要素の論理キャンバス内 rect（stage 相対・px）。
-function rectOf(el: Element, stage: Element): { x: number; y: number; w: number; h: number } {
+function rectOf(el: Element, stage: Element): Rect {
   const r = el.getBoundingClientRect();
   const s = stage.getBoundingClientRect();
   return { x: r.left - s.left, y: r.top - s.top, w: r.width, h: r.height };
+}
+
+/// パディング・枠線を除いた内容領域。
+function contentRect(el: HTMLElement, stage: Element): Rect {
+  const r = rectOf(el, stage);
+  const cs = getComputedStyle(el);
+  const l = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.borderLeftWidth) || 0);
+  const t = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.borderTopWidth) || 0);
+  const ri = (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+  const b = (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  return { x: r.x + l, y: r.y + t, w: Math.max(r.w - l - ri, 1), h: Math.max(r.h - t - b, 1) };
+}
+
+const box = (r: Rect) => ({ x: px2in(r.x), y: px2in(r.y), w: px2in(r.w), h: px2in(r.h) });
+
+/// 画面に出ない要素（display:none・大きさ 0）。
+function isHidden(el: HTMLElement): boolean {
+  const cs = getComputedStyle(el);
+  if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) return true;
+  const r = el.getBoundingClientRect();
+  return r.width <= 0 || r.height <= 0;
 }
 
 /// ネイティブ変換できない（＝要素単位ラスタライズに落とす）要素か。
 function needsRaster(el: HTMLElement): boolean {
   const cs = getComputedStyle(el);
   if (cs.transform !== "none") return true;
-  if (cs.backgroundImage !== "none" && !el.matches("img")) return true; // グラデ/画像背景
-  if (el.tagName === "SVG" || el.querySelector(":scope svg")) return true;
+  if (cs.backgroundImage !== "none" && el.tagName !== "IMG") return true; // グラデ/画像背景
+  if (cs.filter !== "none" || cs.clipPath !== "none") return true;
+  if (el.tagName.toLowerCase() === "svg") return true;
   return false;
 }
 
-/// テキストブロックのランを組み立てる（太字/斜体/色の単純な入れ子まで）。
-function textRuns(el: HTMLElement): PptxGenJS.TextProps[] {
-  const runs: PptxGenJS.TextProps[] = [];
-  const walk = (node: Node, inherited: { bold: boolean; italic: boolean }) => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const text = node.textContent ?? "";
-      if (text.trim().length > 0) {
-        runs.push({ text, options: { bold: inherited.bold, italic: inherited.italic } });
-      }
-      return;
-    }
-    if (!(node instanceof HTMLElement)) return;
-    const tag = node.tagName.toLowerCase();
-    const next = {
-      bold: inherited.bold || tag === "b" || tag === "strong",
-      italic: inherited.italic || tag === "i" || tag === "em",
-    };
-    if (tag === "br") {
-      runs.push({ text: "", options: { breakLine: true } });
-      return;
-    }
-    node.childNodes.forEach((child) => walk(child, next));
-  };
-  walk(el, { bold: false, italic: false });
-  return runs.length > 0 ? runs : [{ text: el.textContent ?? "" }];
+const BLOCK_DISPLAYS = new Set(["block", "flex", "grid", "list-item", "table", "flow-root", "inline-block", "inline-flex"]);
+
+/// 子にブロック要素を含むか（含まなければ要素全体を 1 つのテキストボックスにできる）。
+function hasBlockChild(el: HTMLElement): boolean {
+  for (const child of Array.from(el.children)) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (child.tagName === "BR") continue;
+    const d = getComputedStyle(child).display;
+    if (BLOCK_DISPLAYS.has(d) || child.tagName === "IMG" || child.tagName.toLowerCase() === "svg") return true;
+  }
+  return false;
+}
+
+function hasText(el: Element): boolean {
+  return (el.textContent ?? "").trim().length > 0;
+}
+
+/// 計算済みスタイルから見出しか（書体名を見出し用にする）。
+const isHeadingEl = (el: Element) => /^H[1-6]$/.test(el.tagName) || el.closest("h1,h2,h3,h4,h5,h6") !== null;
+
+interface Ctx {
+  pptx: PptxGenJS;
+  slide: Slide;
+  stage: HTMLElement;
+  theme: SlideTheme;
+  report: ExportReport;
+  /// スライド背景の hex（同色の全面ボックスを図形にしない判定）。
+  bgHex: string;
 }
 
 type Slide = ReturnType<PptxGenJS["addSlide"]>;
 
-/// テキスト系ブロックをネイティブテキストとして追加する。
-function addTextBlock(slide: Slide, el: HTMLElement, stage: Element, report: ExportReport) {
-  const { x, y, w, h } = rectOf(el, stage);
-  if (w <= 0 || h <= 0) return;
-  const cs = getComputedStyle(el);
-  const color = cssColorToHex(cs.color) ?? "1A1A1A";
-  const fontSize = px2pt(parseFloat(cs.fontSize));
-  const bold = Number(cs.fontWeight) >= 600;
-  const align = (["left", "center", "right", "justify"] as const).find((a) => a === cs.textAlign);
-  slide.addText(textRuns(el), {
-    x: px2in(x),
-    y: px2in(y),
-    w: px2in(w),
-    h: px2in(h),
-    fontSize,
-    bold,
-    color,
-    align: align ?? "left",
-    valign: "top",
-    margin: 0,
-    fontFace: "Yu Gothic",
-  });
-  report.texts += 1;
-}
-
-/// リスト（ul/ol）を bullet 付きネイティブテキストとして追加する。
-function addListBlock(slide: Slide, el: HTMLElement, stage: Element, report: ExportReport) {
-  const { x, y, w, h } = rectOf(el, stage);
-  if (w <= 0 || h <= 0) return;
-  const ordered = el.tagName.toLowerCase() === "ol";
-  const items = Array.from(el.querySelectorAll(":scope > li"));
-  if (items.length === 0) return;
-  const cs = getComputedStyle(items[0]);
-  const runs: PptxGenJS.TextProps[] = items.map((li, i) => ({
-    text: (li.textContent ?? "").trim(),
-    options: {
-      bullet: ordered ? { type: "number" } : true,
-      breakLine: i < items.length - 1,
-    },
-  }));
-  slide.addText(runs, {
-    x: px2in(x),
-    y: px2in(y),
-    w: px2in(w),
-    h: px2in(h),
-    fontSize: px2pt(parseFloat(cs.fontSize)),
-    color: cssColorToHex(cs.color) ?? "1A1A1A",
-    valign: "top",
-    margin: 0,
-    fontFace: "Yu Gothic",
-  });
-  report.texts += 1;
-}
-
-/// 表をネイティブテーブルとして追加する。
-function addTableBlock(slide: Slide, el: HTMLTableElement, stage: Element, report: ExportReport) {
-  const { x, y, w } = rectOf(el, stage);
-  const rows: PptxGenJS.TableRow[] = [];
-  for (const tr of Array.from(el.querySelectorAll("tr"))) {
-    const cells: PptxGenJS.TableCell[] = [];
-    for (const cell of Array.from(tr.children)) {
-      if (!(cell instanceof HTMLTableCellElement)) continue;
-      const isHeader = cell.tagName.toLowerCase() === "th";
-      cells.push({
-        text: (cell.textContent ?? "").trim(),
+/// インライン要素の入れ子をランへ展開する（色・太字・斜体・下線・取り消し線・大きさ・リンク）。
+function textRuns(
+  el: HTMLElement,
+  ctx: Ctx,
+  skip?: (child: HTMLElement) => boolean,
+): PptxGenJS.TextProps[] {
+  const runs: PptxGenJS.TextProps[] = [];
+  const walk = (node: Node, href: string | null) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const raw = (node.textContent ?? "").replace(/\s+/g, " ");
+      if (raw.trim().length === 0 && runs.length === 0) return;
+      const parent = node.parentElement ?? el;
+      const cs = getComputedStyle(parent);
+      const deco = cs.textDecorationLine;
+      const weight = Number(cs.fontWeight) || 400;
+      const color = parseColor(cs.color);
+      runs.push({
+        text: raw,
         options: {
-          bold: isHeader,
-          fill: isHeader ? { color: "F5F5F4" } : undefined,
-          colspan: cell.colSpan > 1 ? cell.colSpan : undefined,
-          rowspan: cell.rowSpan > 1 ? cell.rowSpan : undefined,
-          border: { type: "solid", color: "D4D4D4", pt: 0.75 },
-          fontSize: 16,
+          bold: weight >= 600,
+          italic: cs.fontStyle === "italic",
+          underline: deco.includes("underline") ? { style: "sng" } : undefined,
+          strike: deco.includes("line-through") ? "sngStrike" : undefined,
+          color: color?.hex,
+          fontSize: px2pt(parseFloat(cs.fontSize)),
+          fontFace: isHeadingEl(parent) ? ctx.theme.pptxHeading : ctx.theme.pptxBody,
+          hyperlink: href ? { url: href } : undefined,
         },
       });
+      return;
     }
-    if (cells.length > 0) rows.push(cells);
+    if (!(node instanceof HTMLElement)) return;
+    if (node !== el && skip?.(node)) return;
+    if (node.tagName === "BR") {
+      runs.push({ text: "", options: { breakLine: true } });
+      return;
+    }
+    const a = node.tagName === "A" ? node.getAttribute("href") : null;
+    const link = a && /^(https?:|mailto:)/i.test(a) ? a : href;
+    node.childNodes.forEach((child) => walk(child, link));
+  };
+  walk(el, null);
+  // 先頭・末尾の空白を整える（HTML の整形用の改行が pptx の行頭に残らないように）。
+  if (runs.length > 0) {
+    const first = runs[0];
+    first.text = (first.text ?? "").replace(/^\s+/, "");
+    const last = runs[runs.length - 1];
+    last.text = (last.text ?? "").replace(/\s+$/, "");
+  }
+  return runs.filter((r) => (r.text ?? "").length > 0 || r.options?.breakLine);
+}
+
+/// 段落の配置系オプション（揃え・行間・字間）。
+function paragraphOptions(el: HTMLElement): PptxGenJS.TextPropsOptions {
+  const cs = getComputedStyle(el);
+  const fontSize = parseFloat(cs.fontSize) || 16;
+  const lh = cs.lineHeight === "normal" ? fontSize * 1.2 : parseFloat(cs.lineHeight);
+  const align = (["left", "center", "right", "justify"] as const).find((a) => a === cs.textAlign);
+  const letter = parseFloat(cs.letterSpacing);
+  return {
+    align: align ?? (cs.textAlign === "start" ? "left" : cs.textAlign === "end" ? "right" : "left"),
+    lineSpacingMultiple: Math.min(Math.max(lh / fontSize, 0.8), 3) * 0.95,
+    charSpacing: Number.isFinite(letter) && letter !== 0 ? px2pt(letter) : undefined,
+  };
+}
+
+/// 背景・枠線・角丸を図形として敷く。描いたら true。
+function addBoxShape(el: HTMLElement, ctx: Ctx): boolean {
+  const cs = getComputedStyle(el);
+  const fill = parseColor(cs.backgroundColor);
+  const r = rectOf(el, ctx.stage);
+  if (r.w <= 0 || r.h <= 0) return false;
+  const radius = parseFloat(cs.borderTopLeftRadius) || 0;
+  const widths = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth].map(
+    (v) => parseFloat(v) || 0,
+  );
+  const colors = [cs.borderTopColor, cs.borderRightColor, cs.borderBottomColor, cs.borderLeftColor].map(parseColor);
+  const uniform = widths.every((w) => w === widths[0]) && colors.every((c) => c?.hex === colors[0]?.hex);
+  // スライド背景と同色で全面を覆うだけのボックス（レイアウトの地）は図形にしない（PowerPoint で
+  // 背景の上に掴める板ができて編集の邪魔になる）。
+  const fullBleed = r.x <= 1 && r.y <= 1 && r.w >= W_PX - 2 && r.h >= H_PX - 2;
+  const drawFill = fill && !(fullBleed && fill.hex === ctx.bgHex && fill.transparency === 0);
+  let drew = false;
+  if (drawFill || (uniform && widths[0] > 0 && colors[0])) {
+    const line =
+      uniform && widths[0] > 0 && colors[0]
+        ? { color: colors[0].hex, width: px2pt(widths[0]) }
+        : { type: "none" as const };
+    if (drawFill || line.color) {
+      ctx.slide.addShape(radius > 0 ? ctx.pptx.ShapeType.roundRect : ctx.pptx.ShapeType.rect, {
+        ...box(r),
+        fill: drawFill && fill ? { color: fill.hex, transparency: fill.transparency } : { color: "FFFFFF", transparency: 100 },
+        line: "color" in line ? line : { type: "none" },
+        rectRadius: radius > 0 ? Math.min(px2in(radius), px2in(Math.min(r.w, r.h)) / 2) : undefined,
+      });
+      ctx.report.shapes += 1;
+      drew = true;
+    }
+  }
+  // 辺ごとに違う枠線（引用の左線・表の下罫など）は細い矩形で描く。
+  if (!uniform) {
+    const sides: [number, Rect][] = [
+      [0, { x: r.x, y: r.y, w: r.w, h: widths[0] }],
+      [1, { x: r.x + r.w - widths[1], y: r.y, w: widths[1], h: r.h }],
+      [2, { x: r.x, y: r.y + r.h - widths[2], w: r.w, h: widths[2] }],
+      [3, { x: r.x, y: r.y, w: widths[3], h: r.h }],
+    ];
+    for (const [i, rect] of sides) {
+      const c = colors[i];
+      if (widths[i] <= 0 || !c) continue;
+      ctx.slide.addShape(ctx.pptx.ShapeType.rect, {
+        ...box(rect),
+        fill: { color: c.hex, transparency: c.transparency },
+        line: { type: "none" },
+      });
+      ctx.report.shapes += 1;
+      drew = true;
+    }
+  }
+  return drew;
+}
+
+/// テキストを内容領域に置く（背景・枠は addBoxShape が別に敷く）。
+function addTextBlock(el: HTMLElement, ctx: Ctx) {
+  const runs = textRuns(el, ctx);
+  if (runs.length === 0) return;
+  const r = contentRect(el, ctx.stage);
+  const cs = getComputedStyle(el);
+  const fontSize = parseFloat(cs.fontSize) || 16;
+  const lh = cs.lineHeight === "normal" ? fontSize * 1.2 : parseFloat(cs.lineHeight);
+  if (r.h <= lh * 1.3) {
+    // 1 行だけの要素: 行送りを指定せず（PowerPoint の行送りは行の上に足されて文字が下へずれる）、
+    // 枠を CSS の行ボックスの中の字面の高さに合わせて上揃えで置く。書体差で折り返しても下へ
+    // 伸びるだけで上の要素に重ならない。横幅は書体差の分だけ余裕を持たせ、揃えの側へ広げる。
+    const natural = fontSize * 1.2;
+    const y = r.y + Math.max(0, (r.h - natural) / 2);
+    const align = paragraphOptions(el).align;
+    const slack = Math.min(r.w * 0.08, 48);
+    const x = align === "center" ? r.x - slack / 2 : align === "right" ? r.x - slack : r.x;
+    const left = Math.max(0, x);
+    const right = Math.min(W_PX, x + r.w + slack);
+    ctx.slide.addText(runs, {
+      ...box({ x: left, y, w: right - left, h: natural }),
+      ...paragraphOptions(el),
+      lineSpacingMultiple: undefined,
+      valign: "top",
+      margin: 0,
+      fit: "none",
+      wrap: true,
+    });
+  } else {
+    ctx.slide.addText(runs, {
+      ...box({ ...r, w: r.w + 2 }),
+      ...paragraphOptions(el),
+      valign: "top",
+      margin: 0,
+      fit: "none",
+      wrap: true,
+    });
+  }
+  ctx.report.texts += 1;
+}
+
+/// リスト（ul/ol・入れ子は字下げレベル）を箇条書きのネイティブテキストとして追加する。
+function addListBlock(el: HTMLElement, ctx: Ctx) {
+  const r = rectOf(el, ctx.stage);
+  if (r.w <= 0 || r.h <= 0) return;
+  const paragraphs: PptxGenJS.TextProps[] = [];
+  const visit = (list: HTMLElement, level: number) => {
+    const ordered = list.tagName === "OL";
+    for (const li of Array.from(list.children)) {
+      if (!(li instanceof HTMLElement) || li.tagName !== "LI") continue;
+      const nested = Array.from(li.children).filter(
+        (c): c is HTMLElement => c instanceof HTMLElement && (c.tagName === "UL" || c.tagName === "OL"),
+      );
+      // 入れ子のリストを除いた li 本文だけをランにする（入れ子は次のレベルの段落になる）。
+      const runs = textRuns(li, ctx, (c) => c.tagName === "UL" || c.tagName === "OL");
+      const cs = getComputedStyle(li);
+      const first = {
+        bullet: ordered ? { type: "number" as const, indent: 30 } : { indent: 24, characterCode: "25CF" },
+        indentLevel: level,
+        paraSpaceAfter: px2pt(parseFloat(cs.marginBottom) || 0),
+        ...paragraphOptions(li),
+      };
+      const text = runs.length > 0 ? runs : [{ text: " ", options: {} }];
+      text.forEach((run, i) => {
+        paragraphs.push({
+          text: run.text,
+          options: { ...run.options, ...(i === 0 ? first : {}), breakLine: i === text.length - 1 },
+        });
+      });
+      for (const n of nested) visit(n, level + 1);
+    }
+  };
+  visit(el, 0);
+  if (paragraphs.length === 0) return;
+  const last = paragraphs[paragraphs.length - 1];
+  if (last.options) last.options.breakLine = false;
+  ctx.slide.addText(paragraphs, { ...box({ ...r, w: r.w + 2 }), valign: "top", margin: 0, fit: "none" });
+  ctx.report.texts += 1;
+}
+
+/// 表をネイティブテーブルとして追加する（列幅・行高・セルごとの地色/文字色/太さ/罫線）。
+function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
+  const r = rectOf(el, ctx.stage);
+  const rows: PptxGenJS.TableRow[] = [];
+  const rowH: number[] = [];
+  let colW: number[] = [];
+  for (const tr of Array.from(el.rows)) {
+    const cells: PptxGenJS.TableCell[] = [];
+    const widths: number[] = [];
+    for (const cell of Array.from(tr.cells)) {
+      const cs = getComputedStyle(cell);
+      const fill = parseColor(cs.backgroundColor);
+      const bottom = parseFloat(cs.borderBottomWidth) || 0;
+      const bc = parseColor(cs.borderBottomColor);
+      const pad = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map((v) => px2pt(parseFloat(v) || 0));
+      const runs = textRuns(cell, ctx);
+      cells.push({
+        text: runs.length > 0 ? runs : "",
+        options: {
+          fill: fill ? { color: fill.hex, transparency: fill.transparency } : undefined,
+          colspan: cell.colSpan > 1 ? cell.colSpan : undefined,
+          rowspan: cell.rowSpan > 1 ? cell.rowSpan : undefined,
+          border: [
+            { type: "none" },
+            { type: "none" },
+            bottom > 0 && bc ? { type: "solid", color: bc.hex, pt: px2pt(bottom) } : { type: "none" },
+            { type: "none" },
+          ],
+          margin: pad as [number, number, number, number],
+          valign: cs.verticalAlign === "middle" ? "middle" : "top",
+          ...paragraphOptions(cell),
+        },
+      });
+      if (cell.colSpan === 1) widths.push(px2in(cell.getBoundingClientRect().width));
+    }
+    if (cells.length > 0) {
+      rows.push(cells);
+      rowH.push(px2in(tr.getBoundingClientRect().height));
+      if (widths.length > colW.length) colW = widths;
+    }
   }
   if (rows.length === 0) return;
-  slide.addTable(rows, { x: px2in(x), y: px2in(y), w: px2in(w), fontFace: "Yu Gothic" });
-  report.tables += 1;
+  ctx.slide.addTable(rows, {
+    x: px2in(r.x),
+    y: px2in(r.y),
+    w: px2in(r.w),
+    colW: colW.length > 0 ? colW : undefined,
+    rowH,
+    fontFace: ctx.theme.pptxBody,
+  });
+  ctx.report.tables += 1;
 }
 
 /// data: URL 画像をネイティブ画像として追加する。
-function addImageBlock(slide: Slide, el: HTMLImageElement, stage: Element, report: ExportReport) {
+function addImageBlock(el: HTMLImageElement, ctx: Ctx) {
   const src = el.getAttribute("src") ?? "";
   if (!src.startsWith("data:image/")) return; // ドライブ参照は親側で data 化されている前提
-  const { x, y, w, h } = rectOf(el, stage);
-  slide.addImage({ data: src, x: px2in(x), y: px2in(y), w: px2in(w), h: px2in(h) });
-  report.images += 1;
-}
-
-/// 装飾ボックス（背景色/枠線/角丸を持つコンテナ）を図形として追加する。
-function addBoxShape(slide: Slide, el: HTMLElement, stage: Element, report: ExportReport): boolean {
-  const cs = getComputedStyle(el);
-  const fill = cssColorToHex(cs.backgroundColor);
-  const borderW = parseFloat(cs.borderTopWidth) || 0;
-  const line = borderW > 0 ? cssColorToHex(cs.borderTopColor) : null;
-  if (!fill && !line) return false;
-  const { x, y, w, h } = rectOf(el, stage);
-  if (w <= 0 || h <= 0) return false;
-  const radius = parseFloat(cs.borderTopLeftRadius) || 0;
-  const pptx = slide as unknown as { _slideLayout?: unknown };
-  void pptx;
-  slide.addShape(radius > 0 ? "roundRect" : "rect", {
-    x: px2in(x),
-    y: px2in(y),
-    w: px2in(w),
-    h: px2in(h),
-    fill: fill ? { color: fill } : { transparency: 100, color: "FFFFFF" },
-    line: line ? { color: line, width: borderW * 0.75 } : { type: "none" },
-    rectRadius: radius > 0 ? Math.min(px2in(radius), px2in(Math.min(w, h)) / 2) : undefined,
+  const r = rectOf(el, ctx.stage);
+  const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
+  ctx.slide.addImage({
+    data: src,
+    ...box(r),
+    rounding: radius >= Math.min(r.w, r.h) / 2,
   });
-  report.shapes += 1;
-  return true;
+  ctx.report.images += 1;
 }
 
 /// 要素単位のラスタライズ（変換不能フォールバック・全体画像化はしない）。
-async function addRasterized(
-  slide: Slide,
-  el: HTMLElement,
-  stage: Element,
-  report: ExportReport,
-) {
-  const { x, y, w, h } = rectOf(el, stage);
-  if (w <= 0 || h <= 0) return;
+async function addRasterized(el: HTMLElement, ctx: Ctx) {
+  const r = rectOf(el, ctx.stage);
+  if (r.w <= 0 || r.h <= 0) return;
   try {
     const dataUrl = await htmlToImage.toPng(el, { pixelRatio: 2 });
-    slide.addImage({ data: dataUrl, x: px2in(x), y: px2in(y), w: px2in(w), h: px2in(h) });
-    report.rasterized += 1;
+    ctx.slide.addImage({ data: dataUrl, ...box(r) });
+    ctx.report.rasterized += 1;
   } catch {
-    // 画像化も失敗した要素は落とす（テキストがあれば最後の手段でテキスト化）。
-    const text = (el.textContent ?? "").trim();
-    if (text) {
-      addTextBlock(slide, el, stage, report);
-    }
+    // 画像化も失敗した要素は、テキストがあれば最後の手段でテキスト化する。
+    if (hasText(el)) addTextBlock(el, ctx);
   }
 }
 
-const TEXT_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "pre"]);
-const CONTAINER_TAGS = new Set(["div", "section", "article", "main", "header", "footer", "figure"]);
-
-/// 要素を分類して pptx シェイプへ落とす（コンテナは再帰）。
-async function walkElement(
-  slide: Slide,
-  el: HTMLElement,
-  stage: Element,
-  report: ExportReport,
-): Promise<void> {
+/// 要素を分類して pptx シェイプへ落とす（ブロックを含むコンテナは地を敷いてから再帰）。
+async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
+  if (isHidden(el)) return;
   const tag = el.tagName.toLowerCase();
   if (needsRaster(el)) {
-    await addRasterized(slide, el, stage, report);
-    return;
-  }
-  if (TEXT_TAGS.has(tag)) {
-    addTextBlock(slide, el, stage, report);
-    return;
-  }
-  if (tag === "ul" || tag === "ol") {
-    addListBlock(slide, el, stage, report);
+    await addRasterized(el, ctx);
     return;
   }
   if (tag === "table") {
-    addTableBlock(slide, el as unknown as HTMLTableElement, stage, report);
+    addTableBlock(el as HTMLTableElement, ctx);
     return;
   }
   if (tag === "img") {
-    addImageBlock(slide, el as unknown as HTMLImageElement, stage, report);
+    addImageBlock(el as HTMLImageElement, ctx);
     return;
   }
-  if (CONTAINER_TAGS.has(tag)) {
-    // 装飾（背景/枠線）は図形として敷き、子は個別に変換する。
-    addBoxShape(slide, el, stage, report);
-    for (const child of Array.from(el.children)) {
-      if (child instanceof HTMLElement) {
-        await walkElement(slide, child, stage, report);
-      }
-    }
+  if (tag === "br") return;
+  addBoxShape(el, ctx);
+  if (tag === "ul" || tag === "ol") {
+    addListBlock(el, ctx);
     return;
   }
-  // 未知タグ: テキストがあればテキストとして保全。
-  if ((el.textContent ?? "").trim().length > 0) {
-    addTextBlock(slide, el, stage, report);
+  if (!hasBlockChild(el)) {
+    if (hasText(el)) addTextBlock(el, ctx);
+    return;
+  }
+  for (const child of Array.from(el.children)) {
+    if (child instanceof HTMLElement) await walkElement(child, ctx);
   }
 }
 
@@ -305,18 +462,19 @@ async function walkElement(
 export async function exportPptx(
   slides: ExportSlide[],
   title: string,
+  theme: SlideTheme,
   sanitize: (html: string) => string,
 ): Promise<{ blob: Blob; report: ExportReport }> {
   const pptx = new PptxGenJS();
   pptx.defineLayout({ name: "SHIKI_16x9", width: px2in(W_PX), height: px2in(H_PX) });
   pptx.layout = "SHIKI_16x9";
   pptx.title = title;
+  pptx.theme = { headFontFace: theme.pptxHeading, bodyFontFace: theme.pptxBody };
 
   const style = document.createElement("style");
-  style.textContent = STAGE_CSS;
   document.head.appendChild(style);
   const stage = document.createElement("div");
-  stage.className = "shiki-export-stage";
+  stage.className = STAGE;
   document.body.appendChild(stage);
 
   const report: ExportReport = {
@@ -328,30 +486,30 @@ export async function exportPptx(
     rasterized: 0,
   };
   try {
-    await document.fonts.ready;
     for (const s of slides) {
+      const bgCss = safeBackground(s.bg);
+      // 計測ステージは画面外に固定する（描画 CSS は 3 面共通・位置だけ上書き）。
+      style.textContent = `${slideCss(`.${STAGE}`, theme, bgCss)}
+        .${STAGE} { position: fixed !important; left: -100000px; top: 0; }`;
       stage.innerHTML = sanitize(s.html);
+      await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(
-        Array.from(stage.querySelectorAll("img")).map((img) =>
-          img.decode().catch(() => undefined),
-        ),
+        Array.from(stage.querySelectorAll("img")).map((img) => img.decode().catch(() => undefined)),
       );
       const slide = pptx.addSlide();
-      const bgColor = typeof s.bg?.color === "string" ? cssColorToHex(String(s.bg.color)) : null;
-      const bgHex =
-        bgColor ?? (typeof s.bg?.color === "string" ? String(s.bg.color).replace("#", "") : null);
-      if (bgHex && /^[0-9a-fA-F]{6}$/.test(bgHex)) {
-        slide.background = { color: bgHex.toUpperCase() };
-      }
-      for (const child of Array.from(stage.children)) {
-        if (child instanceof HTMLElement) {
-          await walkElement(slide, child, stage, report);
+      const bgHex = cssColorToHex(getComputedStyle(stage).backgroundColor) ?? theme.bg.replace("#", "").toUpperCase();
+      slide.background = { color: bgHex };
+      const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex };
+      if (!hasBlockChild(stage) && hasText(stage)) {
+        // 本文が素のテキストだけのスライド。
+        addTextBlock(stage, ctx);
+      } else {
+        for (const child of Array.from(stage.children)) {
+          if (child instanceof HTMLElement) await walkElement(child, ctx);
         }
       }
-      if (s.notes.trim().length > 0) {
-        slide.addNotes(s.notes);
-      }
+      if (s.notes.trim().length > 0) slide.addNotes(s.notes);
     }
     const blob = (await pptx.write({ outputType: "blob" })) as Blob;
     return { blob, report };

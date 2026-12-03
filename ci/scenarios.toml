@@ -170,6 +170,7 @@ e2e = [
     "slide-ai-edit.spec.ts",
     "slides-editor.spec.ts",
     "slides-export.spec.ts",
+    "slides-workspace.spec.ts",
     "slides.spec.ts",
     "visual-editors.spec.ts",
     "workflow-csv-query-join.spec.ts",
@@ -232,6 +233,7 @@ e2e = [
     "slide-conversation-drafts.spec.ts",
     "slides-editor.spec.ts",
     "slides-export.spec.ts",
+    "slides-workspace.spec.ts",
     "slides.spec.ts",
 ]
 

@@ -35,15 +35,37 @@ const faCss =
   readFileSync(join(faDir, "css/font-awesome.min.css"), "utf8") +
   `\n@font-face{font-family:'FontAwesome';src:url(data:font/woff2;base64,${faWoff2}) format('woff2');font-weight:normal;font-style:normal}`;
 
-// エディタ chrome の最小スタイル（GrapesJS の UI を全画面に敷く）。
+// エディタ chrome のスタイル。GrapesJS 既定のパネルは使わない（操作はアプリ側のツールバー）ので、
+// キャンバスを全面に敷き、選択枠・要素ツールバー・ドロップ位置をアプリの配色に合わせる。
+// 背景は透明にしてホスト（アプリ）の作業面の地をそのまま見せる。
 const SHELL_CSS = `
-  html, body { margin: 0; height: 100%; overflow: hidden;
+  :root {
+    --gjs-left-width: 0px; --gjs-canvas-top: 0px;
+    --gjs-color-blue: #3b6cf6; --gjs-main-color: #ffffff; --gjs-primary-color: #1f2937;
+    --gjs-secondary-color: #374151; --gjs-tertiary-color: #3b6cf6; --gjs-quaternary-color: #3b6cf6;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
     font-family: "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif; }
   #gjs { height: 100%; border: 0; }
-  .gjs-one-bg { background-color: #fafaf9; }
-  .gjs-two-color { color: #44403c; }
-  .gjs-three-bg { background-color: #1c1917; color: #fafaf9; }
-  .gjs-four-color, .gjs-four-color-h:hover { color: #16a34a; }
+  .gjs-editor, .gjs-editor-cont { background: transparent; }
+  .gjs-cv-canvas { width: 100%; height: 100%; top: 0; left: 0; background: transparent; }
+  .gjs-frame-wrapper {
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.06), 0 2px 4px rgba(15, 23, 42, 0.04), 0 12px 32px -8px rgba(15, 23, 42, 0.18);
+    border-radius: 4px; overflow: hidden;
+  }
+  .gjs-highlighter { outline: 1.5px dashed rgba(59, 108, 246, 0.7); outline-offset: 1px; }
+  .gjs-cv-canvas .gjs-highlighter-sel, .gjs-highlighter-sel { outline: 2px solid #3b6cf6; outline-offset: 1px; }
+  .gjs-badge { background: #3b6cf6; color: #fff; border-radius: 4px; font-size: 11px; font-weight: 600;
+    padding: 2px 7px; letter-spacing: 0.02em; box-shadow: 0 1px 3px rgba(0,0,0,.18); }
+  .gjs-badge__icon { display: none; }
+  .gjs-toolbar { background: #1f2937; border-radius: 7px; padding: 2px; box-shadow: 0 4px 14px -4px rgba(0,0,0,.35); }
+  .gjs-toolbar-item { width: 26px; height: 26px; padding: 5px; border-radius: 5px; box-sizing: border-box;
+    display: inline-flex; align-items: center; justify-content: center; }
+  .gjs-toolbar-item:hover { background: rgba(255, 255, 255, 0.14); }
+  .gjs-placeholder { border-color: transparent #3b6cf6 !important; }
+  .gjs-placeholder-int { background-color: #3b6cf6 !important; }
+  .gjs-rte-toolbar { display: none !important; }
+  .gjs-resizer-h { border-color: #3b6cf6; border-radius: 2px; }
 `;
 
 const html = `<!doctype html>

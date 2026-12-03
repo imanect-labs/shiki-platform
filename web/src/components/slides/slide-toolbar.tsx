@@ -1,0 +1,550 @@
+"use client";
+
+/// スライドエディタのツールバー（アプリ側・砂箱エディタをコマンドで操作する）。
+///
+/// GrapesJS 既定のパネル UI は使わず、アプリのデザインシステムで操作面を作る。砂箱から届く
+/// 選択・書式の状態（[`EditorState`]）で各ボタンの有効/押下を出し分ける。
+///
+/// 並び: 元に戻す/やり直す ｜ 挿入 ｜ テキストの種類・文字サイズ ｜ 太字/斜体/下線/取り消し線 ｜
+/// 文字色・揃え・塗り ｜ 要素の複製/削除 … 右端にスライドの背景とデッキのテーマ。
+
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Baseline,
+  Bold,
+  ChevronDown,
+  Columns2,
+  Copy,
+  Hash,
+  Heading1,
+  Heading2,
+  Heading3,
+  Italic,
+  List,
+  ListOrdered,
+  Minus,
+  PaintBucket,
+  Palette,
+  Plus,
+  Quote,
+  Redo2,
+  Square,
+  Strikethrough,
+  Table2,
+  Tag,
+  Trash2,
+  Type,
+  Underline,
+  Undo2,
+  type LucideIcon,
+} from "lucide-react";
+import * as React from "react";
+
+import type { EditorController } from "@/components/slides/slide-editor-host";
+import type { EditorState, TextKind } from "@/components/slides/editor-bridge";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { SLIDE_THEMES, type SlideTheme } from "@/lib/slides/design";
+import { INSERT_BLOCKS } from "@/lib/slides/layouts";
+import { cn } from "@/lib/utils";
+
+const INSERT_ICONS: Record<string, LucideIcon> = {
+  heading: Heading2,
+  subheading: Heading3,
+  text: Type,
+  list: List,
+  numbered: ListOrdered,
+  card: Square,
+  stat: Hash,
+  columns: Columns2,
+  table: Table2,
+  quote: Quote,
+  tag: Tag,
+  divider: Minus,
+};
+
+const TEXT_KINDS: { tag: TextKind; label: string; icon: LucideIcon }[] = [
+  { tag: "h1", label: "タイトル", icon: Heading1 },
+  { tag: "h2", label: "見出し", icon: Heading2 },
+  { tag: "h3", label: "小見出し", icon: Heading3 },
+  { tag: "p", label: "本文", icon: Type },
+];
+
+const FONT_SIZES = [14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 44, 48, 56, 64, 72, 88, 96, 120];
+
+/// 色の候補（テーマの色は CSS 変数で指定し、テーマを替えると追従する）。
+function themeSwatches(theme: SlideTheme): { label: string; value: string; display: string }[] {
+  return [
+    { label: "見出しの色", value: "var(--slide-heading)", display: theme.heading },
+    { label: "本文の色", value: "var(--slide-fg)", display: theme.fg },
+    { label: "アクセント", value: "var(--slide-accent)", display: theme.accent },
+    { label: "補助の色", value: "var(--slide-muted)", display: theme.muted },
+    { label: "淡いアクセント", value: "var(--slide-accent-soft)", display: theme.accentSoft },
+    { label: "面の色", value: "var(--slide-surface)", display: theme.surface },
+  ];
+}
+
+const STANDARD_COLORS = [
+  "#ffffff",
+  "#0f172a",
+  "#dc2626",
+  "#ea580c",
+  "#ca8a04",
+  "#16a34a",
+  "#0891b2",
+  "#2563eb",
+  "#db2777",
+  "#78716c",
+];
+
+function ToolButton({
+  label,
+  shortcut,
+  icon: Icon,
+  onClick,
+  disabled,
+  active,
+  testId,
+  className,
+}: {
+  label: string;
+  shortcut?: string;
+  icon: LucideIcon;
+  onClick: () => void;
+  disabled?: boolean;
+  active?: boolean;
+  testId?: string;
+  className?: string;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={label}
+          aria-pressed={active === undefined ? undefined : active}
+          disabled={disabled}
+          // ツールバーを押してもキャンバスのテキスト選択（RTE）を失わない。
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onClick}
+          data-testid={testId}
+          className={cn(
+            "size-8 shrink-0 text-foreground/75 hover:text-foreground",
+            active && "bg-accent text-foreground",
+            className,
+          )}
+        >
+          <Icon className="size-[17px]" aria-hidden />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        {label}
+        {shortcut ? <span className="ml-2 opacity-60">{shortcut}</span> : null}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+const Divider = () => <div className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />;
+
+/// 色見本のグリッド（テーマ色＋標準色＋なし）。
+function ColorGrid({
+  theme,
+  onPick,
+  noneLabel,
+  testId,
+}: {
+  theme: SlideTheme;
+  onPick: (value: string | null) => void;
+  noneLabel?: string;
+  testId?: string;
+}) {
+  return (
+    <div className="space-y-3" data-testid={testId}>
+      <div>
+        <div className="mb-1.5 text-xs font-medium text-muted-foreground">テーマ</div>
+        <div className="grid grid-cols-6 gap-1.5">
+          {themeSwatches(theme).map((s) => (
+            <Swatch key={s.value} label={s.label} color={s.display} onClick={() => onPick(s.value)} />
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="mb-1.5 text-xs font-medium text-muted-foreground">標準</div>
+        <div className="grid grid-cols-5 gap-1.5">
+          {STANDARD_COLORS.map((c) => (
+            <Swatch key={c} label={c} color={c} onClick={() => onPick(c)} />
+          ))}
+        </div>
+      </div>
+      {noneLabel ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="w-full"
+          onClick={() => onPick(null)}
+        >
+          {noneLabel}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function Swatch({ label, color, onClick }: { label: string; color: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClick}
+      className="size-7 rounded-md border border-black/10 shadow-xs transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      style={{ background: color }}
+    />
+  );
+}
+
+/// テーマの見本（ミニプレビュー）。
+export function ThemePreview({ theme, className }: { theme: SlideTheme; className?: string }) {
+  return (
+    <div
+      className={cn("relative aspect-video w-full overflow-hidden rounded-md border border-black/10", className)}
+      style={{ background: theme.bg }}
+      aria-hidden
+    >
+      <div className="absolute left-[10%] top-[24%] h-[5%] w-[16%] rounded-full" style={{ background: theme.accent }} />
+      <div
+        className="absolute left-[10%] top-[38%] text-[11px] font-bold leading-none"
+        style={{ color: theme.heading, fontFamily: theme.fontHeading }}
+      >
+        タイトル
+      </div>
+      <div className="absolute left-[10%] top-[60%] h-[5%] w-[55%] rounded-full" style={{ background: theme.muted, opacity: 0.5 }} />
+      <div className="absolute left-[10%] top-[72%] h-[5%] w-[40%] rounded-full" style={{ background: theme.muted, opacity: 0.35 }} />
+      <div className="absolute inset-y-0 right-0 w-[26%]" style={{ background: theme.panel ?? theme.accent }} />
+      <div
+        className="absolute right-[7%] top-[40%] h-[5%] w-[12%] rounded-full"
+        style={{ background: theme.panelFg ?? theme.accentFg, opacity: 0.85 }}
+      />
+    </div>
+  );
+}
+
+/// テーマ選択（デッキ全体）。
+export function ThemePicker({
+  theme,
+  onChange,
+  trigger,
+}: {
+  theme: SlideTheme;
+  onChange: (id: string) => void;
+  trigger: React.ReactNode;
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent align="end" className="w-[22rem] p-3" data-testid="slide-theme-picker">
+        <div className="mb-2 text-sm font-medium">テーマ</div>
+        <div className="grid grid-cols-3 gap-2">
+          {SLIDE_THEMES.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onChange(t.id)}
+              aria-pressed={t.id === theme.id}
+              data-testid={`slide-theme-${t.id}`}
+              className={cn(
+                "rounded-lg p-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                t.id === theme.id && "bg-accent ring-2 ring-primary/70",
+              )}
+            >
+              <ThemePreview theme={t} />
+              <div className="mt-1 truncate px-0.5 text-xs text-foreground/80">{t.name}</div>
+            </button>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function SlideToolbar({
+  state,
+  controller,
+  theme,
+  onThemeChange,
+  slideBg,
+  onSlideBgChange,
+}: {
+  state: EditorState | null;
+  controller: React.MutableRefObject<EditorController | null>;
+  theme: SlideTheme;
+  onThemeChange: (id: string) => void;
+  /// 選択中スライドの背景色（null=テーマの背景）。
+  slideBg: string | null;
+  onSlideBgChange: (color: string | null) => void;
+}) {
+  const sel = state?.selection ?? null;
+  const c = () => controller.current;
+  const text = Boolean(sel?.isText);
+  const kind = TEXT_KINDS.find((k) => k.tag === sel?.tag);
+  const [fillOpen, setFillOpen] = React.useState(false);
+  const [colorOpen, setColorOpen] = React.useState(false);
+  const [bgOpen, setBgOpen] = React.useState(false);
+
+  return (
+    <TooltipProvider delayDuration={400}>
+      <div
+        role="toolbar"
+        aria-label="スライドの編集"
+        className="flex h-11 shrink-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden border-b border-border/60 bg-background/80 px-2 [scrollbar-width:none]"
+        data-testid="slide-toolbar"
+      >
+        <ToolButton label="元に戻す" shortcut="⌘Z" icon={Undo2} disabled={!state?.canUndo} onClick={() => c()?.command("undo")} testId="slide-undo" />
+        <ToolButton label="やり直す" shortcut="⇧⌘Z" icon={Redo2} disabled={!state?.canRedo} onClick={() => c()?.command("redo")} testId="slide-redo" />
+        <Divider />
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 shrink-0 gap-1 px-2.5 text-[13px] font-medium"
+              onMouseDown={(e) => e.preventDefault()}
+              data-testid="slide-insert"
+            >
+              <Plus className="size-4" aria-hidden />
+              挿入
+              <ChevronDown className="size-3.5 opacity-60" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-52" onCloseAutoFocus={(e) => e.preventDefault()}>
+            {INSERT_BLOCKS.map((b, i) => {
+              const Icon = INSERT_ICONS[b.id] ?? Square;
+              return (
+                <React.Fragment key={b.id}>
+                  {i === 5 || i === 8 ? <DropdownMenuSeparator /> : null}
+                  <DropdownMenuItem onSelect={() => c()?.insert(b.id)} data-testid={`slide-insert-${b.id}`}>
+                    <Icon aria-hidden />
+                    {b.label}
+                  </DropdownMenuItem>
+                </React.Fragment>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Divider />
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!sel?.retaggable}
+              className="h-8 w-[6.5rem] shrink-0 justify-between gap-1 px-2.5 text-[13px]"
+              onMouseDown={(e) => e.preventDefault()}
+              aria-label="テキストの種類"
+              data-testid="slide-text-kind"
+            >
+              <span className="truncate">{kind?.label ?? sel?.label ?? "テキスト"}</span>
+              <ChevronDown className="size-3.5 opacity-60" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
+            {TEXT_KINDS.map((k) => (
+              <DropdownMenuItem key={k.tag} onSelect={() => c()?.textKind(k.tag)}>
+                <k.icon aria-hidden />
+                {k.label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!sel}
+              className="h-8 w-[4.25rem] shrink-0 justify-between gap-1 px-2.5 text-[13px] tabular-nums"
+              onMouseDown={(e) => e.preventDefault()}
+              aria-label="文字サイズ"
+              data-testid="slide-font-size"
+            >
+              {sel ? sel.fontSize : "–"}
+              <ChevronDown className="size-3.5 opacity-60" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            className="max-h-72 w-24 min-w-0 overflow-y-auto"
+            onCloseAutoFocus={(e) => e.preventDefault()}
+          >
+            <DropdownMenuLabel className="text-xs">px</DropdownMenuLabel>
+            {FONT_SIZES.map((size) => (
+              <DropdownMenuItem
+                key={size}
+                className={cn("tabular-nums", sel?.fontSize === size && "font-semibold text-primary")}
+                onSelect={() => c()?.style("font-size", `${size}px`)}
+              >
+                {size}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Divider />
+
+        <ToolButton label="太字" shortcut="⌘B" icon={Bold} disabled={!text} active={text && sel?.bold} onClick={() => c()?.format("bold")} testId="slide-bold" />
+        <ToolButton label="斜体" shortcut="⌘I" icon={Italic} disabled={!text} active={text && sel?.italic} onClick={() => c()?.format("italic")} />
+        <ToolButton label="下線" shortcut="⌘U" icon={Underline} disabled={!text} active={text && sel?.underline} onClick={() => c()?.format("underline")} />
+        <ToolButton label="取り消し線" icon={Strikethrough} disabled={!text} active={text && sel?.strike} onClick={() => c()?.format("strike")} />
+
+        <Popover open={colorOpen} onOpenChange={setColorOpen}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={!text}
+                  aria-label="文字の色"
+                  onMouseDown={(e) => e.preventDefault()}
+                  className="relative size-8 shrink-0 text-foreground/75 hover:text-foreground"
+                  data-testid="slide-text-color"
+                >
+                  <Baseline className="size-[17px]" aria-hidden />
+                  <span
+                    className="absolute bottom-1 left-2 right-2 h-[3px] rounded-full"
+                    style={{ background: text ? sel?.color : "transparent" }}
+                  />
+                </Button>
+              </PopoverTrigger>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">文字の色</TooltipContent>
+          </Tooltip>
+          <PopoverContent align="start" className="w-60" onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
+            <ColorGrid
+              theme={theme}
+              noneLabel="既定の色に戻す"
+              onPick={(v) => {
+                c()?.style("color", v);
+                setColorOpen(false);
+              }}
+            />
+          </PopoverContent>
+        </Popover>
+        <Divider />
+
+        <ToolButton label="左揃え" icon={AlignLeft} disabled={!text} active={text && ["left", "start"].includes(sel?.textAlign ?? "")} onClick={() => c()?.style("text-align", "left")} />
+        <ToolButton label="中央揃え" icon={AlignCenter} disabled={!text} active={text && sel?.textAlign === "center"} onClick={() => c()?.style("text-align", "center")} />
+        <ToolButton label="右揃え" icon={AlignRight} disabled={!text} active={text && ["right", "end"].includes(sel?.textAlign ?? "")} onClick={() => c()?.style("text-align", "right")} />
+
+        <Popover open={fillOpen} onOpenChange={setFillOpen}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={!sel || sel.isLayout}
+                  aria-label="塗りつぶし"
+                  onMouseDown={(e) => e.preventDefault()}
+                  className="size-8 shrink-0 text-foreground/75 hover:text-foreground"
+                  data-testid="slide-fill"
+                >
+                  <PaintBucket className="size-[17px]" aria-hidden />
+                </Button>
+              </PopoverTrigger>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">塗りつぶし</TooltipContent>
+          </Tooltip>
+          <PopoverContent align="start" className="w-60" onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
+            <ColorGrid
+              theme={theme}
+              noneLabel="塗りなし"
+              onPick={(v) => {
+                c()?.style("background-color", v);
+                setFillOpen(false);
+              }}
+            />
+          </PopoverContent>
+        </Popover>
+        <Divider />
+
+        <ToolButton label="要素を複製" icon={Copy} disabled={!sel || sel.isLayout} onClick={() => c()?.command("duplicate")} />
+        <ToolButton
+          label="要素を削除"
+          shortcut="Delete"
+          icon={Trash2}
+          disabled={!sel || sel.isLayout}
+          onClick={() => c()?.command("delete")}
+          testId="slide-element-delete"
+        />
+
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-2">
+          <Popover open={bgOpen} onOpenChange={setBgOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]"
+                data-testid="slide-background"
+              >
+                <span
+                  className="size-3.5 rounded-full shadow-[inset_0_0_0_1px_rgba(0,0,0,0.18)]"
+                  style={{ background: slideBg ?? theme.bg }}
+                  aria-hidden
+                />
+                背景
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-60">
+              <ColorGrid
+                theme={theme}
+                noneLabel="テーマの背景に戻す"
+                onPick={(v) => {
+                  // 背景は bg.color（スライド単位の JSON）に入るため、テーマ変数ではなく実色で持つ。
+                  const swatch = themeSwatches(theme).find((s) => s.value === v);
+                  onSlideBgChange(swatch ? swatch.display : v);
+                  setBgOpen(false);
+                }}
+              />
+            </PopoverContent>
+          </Popover>
+          <ThemePicker
+            theme={theme}
+            onChange={onThemeChange}
+            trigger={
+              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]" data-testid="slide-theme">
+                <Palette className="size-4" aria-hidden />
+                テーマ
+              </Button>
+            }
+          />
+        </div>
+      </div>
+    </TooltipProvider>
+  );
+}
+

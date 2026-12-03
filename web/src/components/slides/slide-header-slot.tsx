@@ -8,13 +8,17 @@
 ///
 /// 読み込み中・notfound でも戻るを出すため、ページ最上位（早期 return より前）で呼ぶ。
 
-import { Eye, FileDown, Presentation } from "lucide-react";
+import { Eye, FileDown, Play, Presentation } from "lucide-react";
 import * as React from "react";
 
 import { PresenceAvatars } from "@/components/notes/presence";
 import { SyncPill } from "@/components/notes/note-status";
 import { EditorStatusBadge, useEditorBack } from "@/components/shell/editor-loading";
-import { usePageChrome, type ChromeMenuItem } from "@/components/shell/page-header-context";
+import {
+  ChromePrimaryButton,
+  usePageChrome,
+  type ChromeMenuItem,
+} from "@/components/shell/page-header-context";
 import { Button } from "@/components/ui/button";
 import type { CollabProvider, CollabStatus } from "@/lib/collab";
 
@@ -42,7 +46,12 @@ export function slideMenuItems({ onExport, onPresent }: SlideActions): ChromeMen
 }
 
 /// PC のバーに出すエクスポート・プレゼン（文字ボタン・幅に余裕があるため外に出す）。
-export function SlideDesktopActions({ onExport, onPresent }: SlideActions) {
+/// `primary` はプレゼンをこの画面の主操作として塗りのボタンにする（保存ボタンが主の下書きでは付けない）。
+export function SlideDesktopActions({
+  onExport,
+  onPresent,
+  primary = false,
+}: SlideActions & { primary?: boolean }) {
   return (
     <>
       <Button
@@ -56,17 +65,24 @@ export function SlideDesktopActions({ onExport, onPresent }: SlideActions) {
         <FileDown className="size-4" aria-hidden />
         エクスポート
       </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={onPresent}
-        data-testid="slide-present"
-        className="gap-1.5 text-sm text-foreground/70 hover:text-foreground"
-      >
-        <Presentation className="size-4" aria-hidden />
-        プレゼン
-      </Button>
+      {primary ? (
+        <ChromePrimaryButton onClick={onPresent} data-testid="slide-present" className="ml-1">
+          <Play className="fill-current" aria-hidden />
+          プレゼン
+        </ChromePrimaryButton>
+      ) : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={onPresent}
+          data-testid="slide-present"
+          className="gap-1.5 text-sm text-foreground/70 hover:text-foreground"
+        >
+          <Presentation className="size-4" aria-hidden />
+          プレゼン
+        </Button>
+      )}
     </>
   );
 }
@@ -117,7 +133,7 @@ export function useSlideChrome(state: SlideChromeState | null): void {
               <PresenceAvatars provider={provider} />
             </span>
           ) : null}
-          <SlideDesktopActions onExport={onExport} onPresent={onPresent} />
+          <SlideDesktopActions onExport={onExport} onPresent={onPresent} primary />
         </>
       ),
       assistant: { active: chatOpen, onToggle: onToggleChat, testId: "slide-ask-ai" },

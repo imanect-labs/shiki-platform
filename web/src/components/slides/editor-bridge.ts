@@ -2,7 +2,7 @@
 
 /// 砂箱エディタ ⇄ 親のブリッジ（親側・Task 11.2・PIT-23 と同型の信頼境界）。
 ///
-/// **砂箱発のメッセージは敵対的入力として扱う**: opaque origin の iframe から届く
+/// **砂箱発のメッセージは敵対的入力として扱う**: 別オリジンの iframe から届く
 /// データは型・サイズを検証してからのみ使う（fail-closed・未知メッセージは黙って破棄）。
 /// 通信は MessageChannel（handshake で port を iframe へ移譲・第三者へ渡らない）。
 
@@ -18,11 +18,57 @@ export interface ExportReport {
   rasterized: number;
 }
 
+/// 選択要素の書式（砂箱 editor-sandbox/src/bridge.ts と対）。
+export interface SelectionState {
+  tag: string;
+  label: string;
+  isText: boolean;
+  retaggable: boolean;
+  isLayout: boolean;
+  editingText: boolean;
+  fontSize: number;
+  color: string;
+  backgroundColor: string;
+  textAlign: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+}
+
+export interface EditorState {
+  canUndo: boolean;
+  canRedo: boolean;
+  editable: boolean;
+  selection: SelectionState | null;
+}
+
+export type EditorCommand =
+  | "undo"
+  | "redo"
+  | "delete"
+  | "duplicate"
+  | "move-up"
+  | "move-down"
+  | "select-parent"
+  | "deselect";
+
+export type FormatName = "bold" | "italic" | "underline" | "strike";
+export type TextKind = "h1" | "h2" | "h3" | "p";
+
 /// 親 → 砂箱。
 export type HostMessage =
-  | { type: "slide:load"; id: string; html: string; editable: boolean }
+  | { type: "slide:load"; id: string; html: string; editable: boolean; bg: string | null }
+  | { type: "slide:bg"; id: string; bg: string | null }
+  | { type: "deck:theme"; themeId: string }
   | { type: "deck:empty" }
-  | { type: "export:run"; slides: SlideData[]; title: string };
+  | { type: "cmd"; name: EditorCommand }
+  | { type: "insert"; block: string }
+  | { type: "format"; name: FormatName }
+  | { type: "style"; prop: "font-size" | "color" | "text-align" | "background-color"; value: string | null }
+  | { type: "text-kind"; tag: TextKind }
+  | { type: "flush" }
+  | { type: "export:run"; slides: SlideData[]; title: string; themeId: string };
 
 /// 砂箱 → 親（検証済み）。
 export type SandboxMessage =
@@ -30,8 +76,49 @@ export type SandboxMessage =
   | { type: "slide:changed"; id: string; html: string }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
+  | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   | { type: "export:error"; message: string };
+
+const shortString = (v: unknown, max = 64): v is string => typeof v === "string" && v.length <= max;
+
+/// 書式状態を検証する（型・長さが合わなければ破棄＝null）。
+function parseState(value: unknown): EditorState | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.canUndo !== "boolean" || typeof v.canRedo !== "boolean" || typeof v.editable !== "boolean") {
+    return null;
+  }
+  let selection: SelectionState | null = null;
+  if (v.selection !== null) {
+    if (typeof v.selection !== "object") return null;
+    const s = v.selection as Record<string, unknown>;
+    const bools = ["isText", "retaggable", "isLayout", "editingText", "bold", "italic", "underline", "strike"] as const;
+    const strings = ["tag", "label", "color", "backgroundColor", "textAlign"] as const;
+    if (!bools.every((k) => typeof s[k] === "boolean")) return null;
+    if (!strings.every((k) => shortString(s[k]))) return null;
+    if (typeof s.fontSize !== "number" || !Number.isFinite(s.fontSize) || s.fontSize < 0 || s.fontSize > 1000) {
+      return null;
+    }
+    selection = {
+      tag: s.tag as string,
+      label: s.label as string,
+      isText: s.isText as boolean,
+      retaggable: s.retaggable as boolean,
+      isLayout: s.isLayout as boolean,
+      editingText: s.editingText as boolean,
+      fontSize: s.fontSize,
+      color: s.color as string,
+      backgroundColor: s.backgroundColor as string,
+      textAlign: s.textAlign as string,
+      bold: s.bold as boolean,
+      italic: s.italic as boolean,
+      underline: s.underline as boolean,
+      strike: s.strike as boolean,
+    };
+  }
+  return { canUndo: v.canUndo, canRedo: v.canRedo, editable: v.editable, selection };
+}
 
 /// HTML ペイロードの上限（暴走・メモリ圧迫の遮断。1 スライドとして十分大きい）。
 const MAX_HTML_BYTES = 1_000_000;
@@ -87,6 +174,10 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
     }
     case "selection:clear":
       return { type: "selection:clear" };
+    case "state": {
+      const state = parseState(record.state);
+      return state ? { type: "state", state } : null;
+    }
     case "export:done": {
       const { blob } = record;
       const report = parseReport(record.report);

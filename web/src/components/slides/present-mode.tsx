@@ -1,60 +1,269 @@
 "use client";
 
-/// プレゼンテーションモード（Task 11.1）。全画面オーバーレイでスライドを 1 枚ずつ表示する。
-/// 操作: ←/→（PageUp/PageDown）で移動・Escape で終了。クリック/タップは左 1/3 で戻る・
-/// それ以外で次へ。タッチでは横スワイプでも前後へ送る。
+/// プレゼンテーションモード（Task 11.1）。全画面でスライドを 1 枚ずつ表示する。
+///
+/// 操作:
+/// - 送る: → ↓ Space PageDown・クリック（左 1/3 は戻る）・横スワイプ / 戻る: ← ↑ PageUp
+/// - Home/End で先頭/末尾、数字＋Enter でその番号へ
+/// - B（黒）/ W（白）で画面を消す、G で一覧、P で発表者ビュー（ノート・次のスライド・経過時間）、
+///   F で全画面の切替、Esc で一覧/消灯を閉じる → 終了
+///
+/// 開始時にブラウザの全画面へ入り、全画面を抜けたら終了する（全画面に入れない端末では
+/// 画面いっぱいのオーバーレイのまま）。前後のスライドは先に描画しておき、送った瞬間に
+/// 白い読み込み画面が挟まらないようにする。操作バーとカーソルは操作が止まると隠れる。
 
-import { X } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  LayoutGrid,
+  Maximize,
+  Minimize,
+  NotebookText,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import * as React from "react";
 
 import { SlideFrame } from "@/components/slides/slide-frame";
 import type { SlideData } from "@/lib/slides-api";
+import type { SlideTheme } from "@/lib/slides/design";
+import { cn } from "@/lib/utils";
+
+const IDLE_MS = 2500;
+
+function formatElapsed(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function ControlButton({
+  label,
+  onClick,
+  children,
+  active,
+  testId,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+  active?: boolean;
+  testId?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      aria-label={label}
+      title={label}
+      aria-pressed={active}
+      data-testid={testId}
+      className={cn(
+        "flex size-10 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 md:size-9",
+        active && "bg-white/15 text-white",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
 
 export function PresentMode({
   slides,
+  theme,
+  title,
   initialIndex,
   onClose,
 }: {
   slides: SlideData[];
+  theme: SlideTheme;
+  title: string;
   initialIndex: number;
-  onClose: () => void;
+  /// 終了（最後に表示していた index を返す・作業面の選択をそこへ合わせる）。
+  onClose: (index: number) => void;
 }) {
-  const [index, setIndex] = React.useState(() =>
-    Math.min(Math.max(initialIndex, 0), Math.max(slides.length - 1, 0)),
-  );
+  const last = Math.max(slides.length - 1, 0);
+  const [index, setIndex] = React.useState(() => Math.min(Math.max(initialIndex, 0), last));
+  const [blank, setBlank] = React.useState<null | "black" | "white">(null);
+  const [grid, setGrid] = React.useState(false);
+  const [presenter, setPresenter] = React.useState(false);
+  const [idle, setIdle] = React.useState(false);
+  const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const [typed, setTyped] = React.useState("");
+  const [startedAt, setStartedAt] = React.useState(() => Date.now());
+  const [now, setNow] = React.useState(() => Date.now());
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  const indexRef = React.useRef(index);
+  indexRef.current = index;
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+  // 操作バーの「全画面を解除」での退出（プレゼンは続ける）。
+  const manualExitRef = React.useRef(false);
+
+  // スライドが減った（共同編集で削除された）ら範囲へ寄せる。
+  React.useEffect(() => {
+    setIndex((i) => Math.min(i, last));
+  }, [last]);
+
+  const close = React.useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    onCloseRef.current(indexRef.current);
+  }, []);
 
   const step = React.useCallback(
     (delta: number) => {
-      setIndex((prev) => Math.min(Math.max(prev + delta, 0), Math.max(slides.length - 1, 0)));
+      setBlank(null);
+      setIndex((prev) => Math.min(Math.max(prev + delta, 0), last));
     },
-    [slides.length],
+    [last],
   );
+  const goto = React.useCallback(
+    (i: number) => {
+      setBlank(null);
+      setIndex(Math.min(Math.max(i, 0), last));
+    },
+    [last],
+  );
+
+  // 全画面: 開始時に入り、ユーザーが抜けたら（Esc 等）プレゼンも終える。
+  React.useEffect(() => {
+    const el = rootRef.current;
+    let entered = false;
+    const onChange = () => {
+      const fs = document.fullscreenElement === el;
+      setIsFullscreen(fs);
+      if (fs) entered = true;
+      else if (manualExitRef.current) manualExitRef.current = false;
+      else if (entered) onCloseRef.current(indexRef.current);
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    if (el?.requestFullscreen) void el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange);
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    };
+  }, []);
+
+  const toggleFullscreen = () => {
+    const el = rootRef.current;
+    if (document.fullscreenElement) {
+      // 明示の切替では終了させない（onChange の「抜けたら終了」を一度だけ外す）。
+      manualExitRef.current = true;
+      void document.exitFullscreen().catch(() => undefined);
+    } else if (el?.requestFullscreen) {
+      void el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
+    }
+  };
+
+  // 経過時間（発表者ビュー）。
+  React.useEffect(() => {
+    if (!presenter) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [presenter]);
+
+  // 操作が止まったら操作バーとカーソルを隠す。
+  React.useEffect(() => {
+    let t: number | null = null;
+    const wake = () => {
+      setIdle(false);
+      if (t !== null) window.clearTimeout(t);
+      t = window.setTimeout(() => setIdle(true), IDLE_MS);
+    };
+    wake();
+    window.addEventListener("mousemove", wake);
+    window.addEventListener("touchstart", wake);
+    return () => {
+      if (t !== null) window.clearTimeout(t);
+      window.removeEventListener("mousemove", wake);
+      window.removeEventListener("touchstart", wake);
+    };
+  }, []);
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      switch (e.key) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key;
+      if (/^[0-9]$/.test(key)) {
+        setTyped((t) => (t + key).slice(-4));
+        return;
+      }
+      if (key === "Enter" && typed) {
+        e.preventDefault();
+        goto(Number(typed) - 1);
+        setTyped("");
+        return;
+      }
+      setTyped("");
+      switch (key) {
         case "Escape":
-          onClose();
+          e.preventDefault();
+          if (grid) setGrid(false);
+          else if (blank) setBlank(null);
+          else close();
           break;
         case "ArrowRight":
         case "ArrowDown":
         case "PageDown":
         case " ":
+        case "Enter":
           e.preventDefault();
+          if (grid) return;
           step(1);
           break;
         case "ArrowLeft":
         case "ArrowUp":
         case "PageUp":
+        case "Backspace":
           e.preventDefault();
+          if (grid) return;
           step(-1);
+          break;
+        case "Home":
+          e.preventDefault();
+          goto(0);
+          break;
+        case "End":
+          e.preventDefault();
+          goto(last);
+          break;
+        case "b":
+        case "B":
+        case ".":
+          setBlank((b) => (b === "black" ? null : "black"));
+          break;
+        case "w":
+        case "W":
+        case ",":
+          setBlank((b) => (b === "white" ? null : "white"));
+          break;
+        case "g":
+        case "G":
+          setGrid((g) => !g);
+          break;
+        case "p":
+        case "P":
+        case "s":
+        case "S":
+          setPresenter((p) => !p);
+          break;
+        case "f":
+        case "F":
+          toggleFullscreen();
           break;
         default:
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, step]);
+  }, [blank, close, goto, grid, last, step, typed]);
 
   // 横スワイプ（タッチ）。縦方向が勝つ動き・短い動きはタップとして扱う。
   const swipe = React.useRef<{ x: number; y: number } | null>(null);
@@ -75,10 +284,14 @@ export function PresentMode({
       step(dx < 0 ? 1 : -1);
     }
   };
-  const onClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const onStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     // スワイプ直後の click は無視（二重送り防止）。
     if (swiped.current) {
       swiped.current = false;
+      return;
+    }
+    if (blank) {
+      setBlank(null);
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
@@ -87,41 +300,183 @@ export function PresentMode({
 
   const slide = slides[index];
   if (!slide) return null;
+  const next = slides[index + 1];
+  // 前後 1 枚を先に描画しておく（送った瞬間に読み込み画面を挟まない）。
+  const mounted = [index - 1, index, index + 1].filter((i) => i >= 0 && i <= last);
 
   return (
     <div
+      ref={rootRef}
       role="dialog"
-      aria-label="プレゼンテーション"
+      aria-modal="true"
+      aria-label={`プレゼンテーション: ${title}`}
       data-testid="present-mode"
-      className="fixed inset-0 z-50 flex h-dvh flex-col overscroll-none bg-black pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]"
+      className={cn(
+        "fixed inset-0 z-50 flex h-dvh select-none overscroll-none bg-black",
+        "pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]",
+        idle && !grid && "cursor-none",
+      )}
     >
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label="プレゼンテーションを終了"
-        className="absolute right-[max(1rem,env(safe-area-inset-right))] top-[max(1rem,env(safe-area-inset-top))] z-10 flex size-11 items-center justify-center rounded-full bg-white/10 text-white/80 transition-colors hover:bg-white/20 hover:text-white md:size-9"
-      >
-        <X className="size-5" aria-hidden />
-      </button>
-      {/* 左 1/3 のクリック/タップで戻る・それ以外で次へ（終端では終了しない・誤タップで閉じない）。 */}
-      <div
-        className="flex min-h-0 flex-1 cursor-pointer touch-pan-y select-none items-center justify-center p-6 max-md:p-2"
-        onClick={onClick}
-        onPointerDown={onPointerDown}
-        onPointerUp={onPointerUp}
-        onPointerCancel={() => (swipe.current = null)}
-      >
-        <div className="w-full max-w-[min(100%,calc((100dvh-8rem)*16/9))]">
-          <SlideFrame
-            slide={slide}
-            title={`スライド ${index + 1}`}
-            className="rounded-none border-0 shadow-none"
+      {/* 舞台（スライド） */}
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        <div
+          className="flex min-h-0 flex-1 cursor-pointer touch-pan-y items-center justify-center p-4 max-md:p-1"
+          onClick={onStageClick}
+          onPointerDown={onPointerDown}
+          onPointerUp={onPointerUp}
+          onPointerCancel={() => (swipe.current = null)}
+        >
+          <div
+            className="relative w-full"
+            style={{ maxWidth: presenter ? "100%" : "min(100%, calc((100dvh - 2rem) * 16 / 9))" }}
+          >
+            {/* 寸法の基準（先読みのフレームはこの上に重ねる）。 */}
+            <div className="aspect-video w-full" />
+            {mounted.map((i) => (
+              <div
+                key={slides[i].id}
+                className={cn(
+                  "absolute inset-0 transition-opacity duration-300 ease-out",
+                  i === index ? "opacity-100" : "pointer-events-none opacity-0",
+                )}
+                aria-hidden={i !== index}
+              >
+                <SlideFrame
+                  slide={slides[i]}
+                  theme={theme}
+                  title={`スライド ${i + 1}`}
+                  className="rounded-none border-0 shadow-none"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {blank ? (
+          <div
+            className={cn("absolute inset-0 z-10", blank === "black" ? "bg-black" : "bg-white")}
+            onClick={() => setBlank(null)}
+            data-testid="present-blank"
+          />
+        ) : null}
+
+        {/* 進捗 */}
+        <div className="absolute inset-x-0 bottom-0 z-20 h-[3px] bg-white/10" aria-hidden>
+          <div
+            className="h-full bg-white/70 transition-[width] duration-300 ease-out"
+            style={{ width: `${((index + 1) / slides.length) * 100}%` }}
           />
         </div>
+
+        {/* 操作バー（止まると隠れる） */}
+        <div
+          className={cn(
+            "absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-neutral-900/85 px-1.5 py-1 shadow-lg ring-1 ring-white/10 backdrop-blur transition-opacity duration-300",
+            idle && !grid ? "pointer-events-none opacity-0" : "opacity-100",
+          )}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <ControlButton label="前のスライド" onClick={() => step(-1)}>
+            <ChevronLeft className="size-5" aria-hidden />
+          </ControlButton>
+          <span className="min-w-[4.5rem] text-center text-sm tabular-nums text-white/80" data-testid="present-counter">
+            {typed ? `${typed}…` : `${index + 1} / ${slides.length}`}
+          </span>
+          <ControlButton label="次のスライド" onClick={() => step(1)}>
+            <ChevronRight className="size-5" aria-hidden />
+          </ControlButton>
+          <div className="mx-1 h-5 w-px bg-white/15" aria-hidden />
+          <ControlButton label="スライド一覧 (G)" onClick={() => setGrid((g) => !g)} active={grid} testId="present-grid">
+            <LayoutGrid className="size-[18px]" aria-hidden />
+          </ControlButton>
+          <ControlButton
+            label="発表者ビュー (P)"
+            onClick={() => setPresenter((p) => !p)}
+            active={presenter}
+            testId="present-presenter"
+          >
+            <NotebookText className="size-[18px]" aria-hidden />
+          </ControlButton>
+          <ControlButton label={isFullscreen ? "全画面を解除 (F)" : "全画面 (F)"} onClick={toggleFullscreen}>
+            {isFullscreen ? <Minimize className="size-[18px]" aria-hidden /> : <Maximize className="size-[18px]" aria-hidden />}
+          </ControlButton>
+          <ControlButton label="プレゼンテーションを終了 (Esc)" onClick={close} testId="present-close">
+            <X className="size-5" aria-hidden />
+          </ControlButton>
+        </div>
+
+        {/* 一覧 */}
+        {grid ? (
+          <div
+            className="absolute inset-0 z-30 overflow-y-auto bg-neutral-950/95 p-8 backdrop-blur max-md:p-4"
+            data-testid="present-grid-view"
+          >
+            <div className="mx-auto grid max-w-6xl grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-5 max-md:grid-cols-2 max-md:gap-3">
+              {slides.map((s, i) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => {
+                    goto(i);
+                    setGrid(false);
+                  }}
+                  className={cn(
+                    "rounded-lg p-1 text-left ring-2 transition focus-visible:outline-none focus-visible:ring-white",
+                    i === index ? "ring-[#6b8cff]" : "ring-transparent hover:ring-white/40",
+                  )}
+                >
+                  <SlideFrame slide={s} theme={theme} title={`スライド ${i + 1}`} className="rounded-md border-0" />
+                  <div className="mt-1.5 px-0.5 text-xs tabular-nums text-white/70">{i + 1}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
-      <div className="pb-4 text-center text-sm tabular-nums text-white/60">
-        {index + 1} / {slides.length}
-      </div>
+
+      {/* 発表者ビュー（ノート・次のスライド・経過時間） */}
+      {presenter ? (
+        <aside
+          className="flex w-[min(26rem,36vw)] shrink-0 flex-col gap-4 border-l border-white/10 bg-neutral-950 p-5 text-white max-md:hidden"
+          data-testid="present-presenter-view"
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-[11px] font-medium uppercase tracking-wider text-white/45">経過時間</div>
+              <div className="text-3xl font-semibold tabular-nums">{formatElapsed(now - startedAt)}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setStartedAt(Date.now());
+                setNow(Date.now());
+              }}
+              className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-white/60 hover:bg-white/10 hover:text-white"
+            >
+              <RotateCcw className="size-3.5" aria-hidden />
+              リセット
+            </button>
+          </div>
+          <div>
+            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-white/45">
+              {next ? `次のスライド（${index + 2}）` : "最後のスライドです"}
+            </div>
+            {next ? (
+              <SlideFrame slide={next} theme={theme} title="次のスライド" className="rounded-md border-white/10" />
+            ) : (
+              <div className="flex aspect-video items-center justify-center rounded-md border border-dashed border-white/15 text-sm text-white/40">
+                おわり
+              </div>
+            )}
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-white/45">ノート</div>
+            <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-lg leading-relaxed text-white/90">
+              {slide.notes.trim() || <span className="text-white/35">このスライドにノートはありません</span>}
+            </div>
+          </div>
+        </aside>
+      ) : null}
     </div>
   );
 }
