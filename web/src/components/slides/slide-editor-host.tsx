@@ -101,6 +101,7 @@ export function SlideEditorHost({
 
   const send = React.useCallback((msg: HostMessage) => bridgeRef.current?.send(msg), []);
   const flushWaitersRef = React.useRef<(() => void)[]>([]);
+  const lastStateRef = React.useRef<string | null>(null);
   const settleFlushes = () => {
     const waiters = flushWaitersRef.current;
     flushWaitersRef.current = [];
@@ -145,9 +146,14 @@ export function SlideEditorHost({
           case "selection:clear":
             onSelectionRef.current?.(null);
             break;
-          case "state":
+          case "state": {
+            // 砂箱は編集中に数十 ms ごとに状態を送る。中身が同じなら親を描き直させない。
+            const key = JSON.stringify(msg.state);
+            if (key === lastStateRef.current) break;
+            lastStateRef.current = key;
             onStateRef.current?.(msg.state);
             break;
+          }
           case "slide:changed": {
             // スライド切替時は「前のスライドの確定分」が選択変更後に届く（正当）。
             // 実在しない id への書き込みは updateSlideHtml が no-op（fail-closed）。

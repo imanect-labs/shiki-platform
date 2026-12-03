@@ -77,7 +77,11 @@ export function LayoutGallery({
   );
 }
 
-export function SlideFilmstrip({
+/// スライドの一覧（サムネイル列）。エディタの書式状態の更新で作業面が描き直されても、
+/// 一覧の props（slides・選択・テーマ）が変わらない限り描き直さない。
+export const SlideFilmstrip = React.memo(SlideFilmstripImpl);
+
+function SlideFilmstripImpl({
   doc,
   slides,
   selectedId,

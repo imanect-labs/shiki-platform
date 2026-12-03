@@ -101,6 +101,7 @@ export function SlideWorkspace({
   const [viewerEl, setViewerEl] = React.useState<HTMLDivElement | null>(null);
   const narrow = useMediaQuery("(max-width: 767.98px)");
   const fitWidth = useFitWidth(viewerEl, narrow ? 12 : 32);
+  const flushEditor = React.useCallback(() => controllerRef.current?.flush() ?? Promise.resolve(), []);
 
   // 選択の解決: 未選択/消滅時は先頭スライドへ寄せる。
   const selected = slides.find((s) => s.id === selectedId) ?? slides[0] ?? null;
@@ -161,7 +162,7 @@ export function SlideWorkspace({
         onSelect={setSelectedId}
         editable={editing}
         theme={theme}
-        onFlush={() => controllerRef.current?.flush() ?? Promise.resolve()}
+        onFlush={flushEditor}
       />
 
       {/* 作業面 */}
