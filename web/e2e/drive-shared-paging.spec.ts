@@ -104,6 +104,13 @@ function node(n: number) {
   };
 }
 
+/// ログイン直後に着地したホーム（`/`）を離れる。ホームのフィードも「共有されたもの」を先頭から読む
+/// （`sharedWithMeUpTo`）ので、その頼みが `serveList` を張った後に出ると、頼まれた位置の記録に余分な `""` が入る
+/// （BUG-162 の E2E の flaky・shiki-platform#1452/#1453）。何も読まないページへ移ってから張る。
+async function leaveHome(page: Page) {
+  await page.goto("about:blank");
+}
+
 /// 一覧の頼みに、続きの位置ごとの応答を返す（`cursor` が無い頼みは `""`）。頼まれた位置を順に残す。
 async function serveList(page: Page, pages: Record<string, { items: unknown[]; next_cursor: string | null }>) {
   const asked: string[] = [];
@@ -131,6 +138,7 @@ test("「共有済み」: 0 件のページでも続きをたどり、見つか�
   for (let i = 0; i < 5; i += 1) pages[i === 0 ? "" : `c${i}`] = { items: [], next_cursor: `c${i + 1}` };
   pages.c5 = { items: [node(1)], next_cursor: "c6" };
   pages.c6 = { items: [node(2)], next_cursor: null };
+  await leaveHome(page);
   const served = await serveList(page, pages);
   try {
     await page.goto("/drive/shared");
@@ -187,6 +195,7 @@ test("「共有済み」: 見つかった後も、何も見つからない読み
   };
   for (let i = 1; i < 10; i += 1) pages[`c${i}`] = { items: [], next_cursor: `c${i + 1}` };
   pages.c10 = { items: [node(2)], next_cursor: null };
+  await leaveHome(page);
   const served = await serveList(page, pages);
   try {
     await page.goto("/drive/shared");
