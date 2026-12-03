@@ -292,6 +292,7 @@ export function SlideToolbar({
   onThemeChange,
   slideBg,
   onSlideBgChange,
+  hasSlide = true,
 }: {
   state: EditorState | null;
   controller: React.MutableRefObject<EditorController | null>;
@@ -300,6 +301,8 @@ export function SlideToolbar({
   /// 選択中スライドの背景色（null=テーマの背景）。
   slideBg: string | null;
   onSlideBgChange: (color: string | null) => void;
+  /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
+  hasSlide?: boolean;
 }) {
   const sel = state?.selection ?? null;
   const c = () => controller.current;
@@ -329,6 +332,7 @@ export function SlideToolbar({
               size="sm"
               className="h-8 shrink-0 gap-1 px-2.5 text-[13px] font-medium"
               onMouseDown={(e) => e.preventDefault()}
+              disabled={!hasSlide}
               data-testid="slide-insert"
             >
               <Plus className="size-4" aria-hidden />
@@ -511,6 +515,7 @@ export function SlideToolbar({
                 variant="ghost"
                 size="sm"
                 className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]"
+                disabled={!hasSlide}
                 data-testid="slide-background"
               >
                 <span

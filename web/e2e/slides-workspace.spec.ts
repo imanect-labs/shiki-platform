@@ -134,3 +134,23 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await page.getByTestId("present-close").click();
   await expect(page.getByTestId("present-mode")).toBeHidden();
 });
+
+test("スライドが 0 枚のときはプレゼン・エクスポート・挿入を押せず、レイアウト選択から始められる", async ({
+  page,
+}) => {
+  await newDeck(page);
+  await thumbs(page).nth(0).hover();
+  await page.getByTestId("slide-thumb-menu").nth(0).click();
+  await page.getByTestId("slide-remove").click();
+  await expect(thumbs(page)).toHaveCount(0);
+
+  await expect(page.getByTestId("slide-layout-gallery")).toBeVisible();
+  await expect(page.getByTestId("slide-present")).toBeDisabled();
+  await expect(page.getByTestId("slide-export")).toBeDisabled();
+  await expect(page.getByTestId("slide-insert")).toBeDisabled();
+
+  await page.getByTestId("slide-layout-quote").click();
+  await expect(thumbs(page)).toHaveCount(1);
+  await expect(page.getByTestId("slide-present")).toBeEnabled();
+  await expect(page.getByTestId("slide-insert")).toBeEnabled();
+});

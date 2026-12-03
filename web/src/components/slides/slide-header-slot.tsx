@@ -23,16 +23,22 @@ import { Button } from "@/components/ui/button";
 import type { CollabProvider, CollabStatus } from "@/lib/collab";
 
 /// エクスポート・プレゼンの開始（ワークスペースの状態を親が持つ）。
-export type SlideActions = { onExport: () => void; onPresent: () => void };
+export type SlideActions = {
+  onExport: () => void;
+  onPresent: () => void;
+  /// スライドが 1 枚も無い（プレゼン・エクスポートするものが無いので押せなくする）。
+  empty?: boolean;
+};
 
 /// ⋯ メニューのエクスポート・プレゼン項目（詳細・下書きで共用）。
-export function slideMenuItems({ onExport, onPresent }: SlideActions): ChromeMenuItem[] {
+export function slideMenuItems({ onExport, onPresent, empty = false }: SlideActions): ChromeMenuItem[] {
   return [
     {
       key: "present",
       label: "プレゼンする",
       icon: Presentation,
       onSelect: onPresent,
+      disabled: empty,
       testId: "slide-menu-present",
     },
     {
@@ -40,6 +46,7 @@ export function slideMenuItems({ onExport, onPresent }: SlideActions): ChromeMen
       label: "PowerPoint へエクスポート",
       icon: FileDown,
       onSelect: onExport,
+      disabled: empty,
       testId: "slide-menu-export",
     },
   ];
@@ -50,6 +57,7 @@ export function slideMenuItems({ onExport, onPresent }: SlideActions): ChromeMen
 export function SlideDesktopActions({
   onExport,
   onPresent,
+  empty = false,
   primary = false,
 }: SlideActions & { primary?: boolean }) {
   return (
@@ -59,6 +67,7 @@ export function SlideDesktopActions({
         variant="ghost"
         size="sm"
         onClick={onExport}
+        disabled={empty}
         data-testid="slide-export"
         className="gap-1.5 text-sm text-foreground/70 hover:text-foreground"
       >
@@ -66,7 +75,7 @@ export function SlideDesktopActions({
         エクスポート
       </Button>
       {primary ? (
-        <ChromePrimaryButton onClick={onPresent} data-testid="slide-present" className="ml-1">
+        <ChromePrimaryButton onClick={onPresent} disabled={empty} data-testid="slide-present" className="ml-1">
           <Play className="fill-current" aria-hidden />
           プレゼン
         </ChromePrimaryButton>
@@ -76,6 +85,7 @@ export function SlideDesktopActions({
           variant="ghost"
           size="sm"
           onClick={onPresent}
+          disabled={empty}
           data-testid="slide-present"
           className="gap-1.5 text-sm text-foreground/70 hover:text-foreground"
         >
@@ -109,6 +119,7 @@ export function useSlideChrome(state: SlideChromeState | null): void {
   const onToggleChat = state?.onToggleChat;
   const onExport = state?.onExport;
   const onPresent = state?.onPresent;
+  const empty = state?.empty ?? false;
 
   usePageChrome(() => {
     if (!status || !onToggleChat || !onExport || !onPresent) return { back };
@@ -133,11 +144,11 @@ export function useSlideChrome(state: SlideChromeState | null): void {
               <PresenceAvatars provider={provider} />
             </span>
           ) : null}
-          <SlideDesktopActions onExport={onExport} onPresent={onPresent} primary />
+          <SlideDesktopActions onExport={onExport} onPresent={onPresent} empty={empty} primary />
         </>
       ),
       assistant: { active: chatOpen, onToggle: onToggleChat, testId: "slide-ask-ai" },
-      menu: slideMenuItems({ onExport, onPresent }),
+      menu: slideMenuItems({ onExport, onPresent, empty }),
     };
-  }, [back, name, editable, status, synced, provider, chatOpen, onToggleChat, onExport, onPresent]);
+  }, [back, name, editable, status, synced, provider, chatOpen, onToggleChat, onExport, onPresent, empty]);
 }

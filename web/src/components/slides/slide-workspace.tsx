@@ -197,6 +197,7 @@ export function SlideWorkspace({
             onThemeChange={(id) => setDeckTheme(doc, id)}
             slideBg={slideBg}
             onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
+            hasSlide={Boolean(selected)}
           />
         ) : null}
 

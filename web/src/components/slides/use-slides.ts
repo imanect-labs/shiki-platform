@@ -90,3 +90,21 @@ export function useSlideTheme(doc: Y.Doc): SlideTheme {
   const getSnapshot = React.useCallback(() => resolveTheme(meta.get("theme_id")), [meta]);
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
+
+/// スライドの枚数（doc がまだ無い間は 0）。ヘッダの「プレゼン」「エクスポート」の可否に使う。
+export function useSlideCount(doc: Y.Doc | null): number {
+  const subscribe = React.useCallback(
+    (onChange: () => void) => {
+      if (!doc) return () => {};
+      const array = doc.getArray("slides");
+      array.observe(onChange);
+      return () => array.unobserve(onChange);
+    },
+    [doc],
+  );
+  return React.useSyncExternalStore(
+    subscribe,
+    () => (doc ? doc.getArray("slides").length : 0),
+    () => 0,
+  );
+}

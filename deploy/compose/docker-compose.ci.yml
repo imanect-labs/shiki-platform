@@ -22,3 +22,8 @@ services:
       # figment は env の [...] を配列、{...} を表として読む（crates/api/src/config/decision_tests.rs が
       # この行をそのまま読んで確かめる。書き換えたら合わせて流す）。
       SHIKI__LLM__MODELS: '[{id="shiki-default"},{id="decide-stub",modality="decision"},{id="decide-llm-stub",modality="decision",decision_via="shiki-default"}]'
+    # スライドエディタ砂箱（第3リスナの /builtin/）。runtime-only イメージには同梱しないので、web-e2e ジョブが
+    # ビルドした dist を読ませる（配信はリクエストごとにファイルを読む）。無い間は /builtin が 404 になり、
+    # エディタを使う E2E（slides-editor・slides-export・slides-workspace・slide-ai-edit）は skip する。
+    volumes:
+      - ../../web/editor-sandbox/dist:/opt/shiki/builtin:ro

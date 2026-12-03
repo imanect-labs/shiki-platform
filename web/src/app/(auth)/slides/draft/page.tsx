@@ -29,6 +29,7 @@ import { EditorMobileHeading, useEditorBack } from "@/components/shell/editor-lo
 import { usePageChrome } from "@/components/shell/page-header-context";
 import { SlideDesktopActions, slideMenuItems } from "@/components/slides/slide-header-slot";
 import { SlideWorkspace, useSlideOverlays } from "@/components/slides/slide-workspace";
+import { useSlideCount } from "@/components/slides/use-slides";
 import { toast } from "@/components/ui/use-toast";
 import { getThreadMessages } from "@/lib/chat-api";
 import { createSlide } from "@/lib/slides-api";
@@ -209,6 +210,7 @@ function DraftSlidePageInner() {
   const overlays = useSlideOverlays();
   const { onExport, onPresent } = overlays;
   const hasDoc = Boolean(doc && activeName);
+  const empty = useSlideCount(doc ?? null) === 0;
   usePageChrome(
     () =>
       draftChrome({
@@ -219,12 +221,12 @@ function DraftSlidePageInner() {
         onSave: () => setSaveOpen(true),
         chatOpen,
         onToggleChat: () => setChatOpen((v) => !v),
-        extraMenu: hasDoc ? slideMenuItems({ onExport, onPresent }) : [],
+        extraMenu: hasDoc ? slideMenuItems({ onExport, onPresent, empty }) : [],
         desktopExtra: hasDoc ? (
-          <SlideDesktopActions onExport={onExport} onPresent={onPresent} />
+          <SlideDesktopActions onExport={onExport} onPresent={onPresent} empty={empty} />
         ) : undefined,
       }),
-    [back, threadId, activeName, chatOpen, hasDoc, onExport, onPresent],
+    [back, threadId, activeName, chatOpen, hasDoc, onExport, onPresent, empty],
   );
 
   if (!threadId) {
