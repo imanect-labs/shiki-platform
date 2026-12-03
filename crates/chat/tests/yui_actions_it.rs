@@ -46,7 +46,10 @@ impl AuthzClient for Policy {
         _c: Consistency,
     ) -> Result<bool, AuthzError> {
         let who = format!("{s:?}");
-        Ok(!(r == Relation::Editor && who.contains("bob")) && !who.contains("dave"))
+        if who.contains("dave") {
+            return Ok(false);
+        }
+        Ok(!(r == Relation::Editor && who.contains("bob")))
     }
     async fn write_tuple(
         &self,
