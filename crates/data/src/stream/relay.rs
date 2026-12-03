@@ -37,8 +37,8 @@ const RELAY_BATCH: i64 = RELAY_BATCH_LEN as i64;
 const DERIVED_FANOUT_CAP: usize = 1_000;
 /// スナップショット読取の前に同期で回す採番のバッチ数の上限（[`DataStore::catch_up_stream`]）。
 const CATCH_UP_BATCHES: usize = 4;
-/// スナップショット読取の前の採番で、他の Tx が掴んでいる行・採番行を待つ上限（ミリ秒）。
-const CATCH_UP_LOCK_TIMEOUT_MS: u64 = 2_000;
+/// スナップショット読取の前の採番にかける時間の上限（ミリ秒・ロック待ちを含む全体）。
+const CATCH_UP_DEADLINE_MS: u64 = 2_000;
 
 /// テーブルのストリーム名（購読ストリームの consumer・台帳 consumer の名前空間の下）。
 pub(crate) fn stream_key(ledger: &str, table_id: Uuid) -> String {
@@ -106,11 +106,23 @@ impl DataStore {
     /// - 通常の claim（`SKIP LOCKED`・下限のヒント）は他のコンシューマが掴んでいる行や後からコミットした
     ///   小さい id の行を飛ばすので、テーブルで絞ってロック待ちで取る（[`storage::event::claim_table_undelivered`]）。
     /// - 台帳 consumer が未登録のプロセスでは回さない（未登録の claim はバックログ全件を拾う）。
-    /// - 量は [`CATCH_UP_BATCHES`] バッチ・ロック待ちは [`CATCH_UP_LOCK_TIMEOUT_MS`] まで。失敗・上限超えは
-    ///   読取を止めない（基準位置が古いだけで、ページ間の一貫性は変わらない）。
+    /// - 未採番が無いテーブルでは何もロックしない。
+    /// - 量は [`CATCH_UP_BATCHES`] バッチ・時間は [`CATCH_UP_DEADLINE_MS`] まで（ロック待ちを含む全体）。
+    ///   失敗・時間切れは読取を止めない（その Tx の採番は巻き戻り、基準位置が古いだけで、ページ間の一貫性は
+    ///   変わらない）。バッチ数の上限に達したときは採番できた分だけ基準位置に入り、残りは従来どおり
+    ///   「基準位置より後」になる。
     pub(crate) async fn catch_up_stream(&self, tenant_id: &str, table_id: Uuid) {
-        if let Err(e) = self.try_catch_up_stream(tenant_id, table_id).await {
-            tracing::warn!(error = %e, %table_id, "スナップショット読取の前の採番に失敗（基準位置は古いまま読む）");
+        // 全体の上限（`lock_timeout` はロック 1 回ごとの上限なので、合計はここで切る）。打ち切った Tx は
+        // 落として巻き戻る（採番は途中まで残らない）。
+        let deadline = std::time::Duration::from_millis(CATCH_UP_DEADLINE_MS);
+        match tokio::time::timeout(deadline, self.try_catch_up_stream(tenant_id, table_id)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, %table_id, "スナップショット読取の前の採番に失敗（基準位置は古いまま読む）");
+            }
+            Err(_) => {
+                tracing::warn!(%table_id, "スナップショット読取の前の採番が時間内に終わらない（基準位置は古いまま読む）");
+            }
         }
     }
 
@@ -129,8 +141,26 @@ impl DataStore {
         if !registered.iter().any(|n| n == ledger) {
             return Ok(());
         }
+        let table = table_id.to_string();
+        // 未採番が無ければ何もロックしない（台帳 consumer の採番行は全テーブル共通で、常駐リレーや
+        // 他のテーブルの読取を待たせる）。
+        let pending = storage::event::undelivered_table_events(
+            &mut tx,
+            ledger,
+            tenant_id,
+            RECORD_CHANGED_EVENT,
+            &table,
+            &[],
+            &[],
+            1,
+        )
+        .await
+        .map_err(st)?;
+        if pending.is_empty() {
+            return Ok(());
+        }
         sqlx::query("SELECT set_config('lock_timeout', $1, true)")
-            .bind(CATCH_UP_LOCK_TIMEOUT_MS.to_string())
+            .bind(CATCH_UP_DEADLINE_MS.to_string())
             .execute(&mut *tx)
             .await
             .map_err(map_db)?;
@@ -138,7 +168,6 @@ impl DataStore {
         storage::event::lock_consumer_seq(&mut tx, ledger, None)
             .await
             .map_err(st)?;
-        let table = table_id.to_string();
         for _ in 0..CATCH_UP_BATCHES {
             let events = storage::event::claim_table_undelivered(
                 &mut tx,

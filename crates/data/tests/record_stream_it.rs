@@ -1814,45 +1814,20 @@ async fn snapshot_read_includes_committed_but_unrelayed_changes() {
     .unwrap()
     .head;
 
-    let page = |cursor: Option<String>| data::DataQuery {
-        limit: Some(2),
+    let page = |limit: u32, cursor: Option<String>| data::DataQuery {
+        limit: Some(limit),
         cursor,
         snapshot: true,
         ..data::DataQuery::default()
     };
-    let first = fx
-        .store
-        .run_query(&fx.bob, fx.table, &page(None), None)
-        .await
-        .unwrap();
-    let s = first.snapshot_seq.expect("snapshot_seq");
-    assert!(
-        s > before,
-        "基準位置が未採番だった変更の後まで進む: {before} → {s}"
-    );
-    let mut seen: Vec<(Uuid, String)> = first
-        .items
-        .unwrap()
-        .into_iter()
-        .map(|r| (r.id, r.data["title"].as_str().unwrap().to_string()))
-        .collect();
-    let mut cursor = first.next_cursor;
-    while let Some(c) = cursor {
-        let r = fx
-            .store
-            .run_query(&fx.bob, fx.table, &page(Some(c)), None)
-            .await
-            .unwrap();
-        assert_eq!(r.snapshot_seq, Some(s), "各ページに同じ基準位置");
-        seen.extend(
-            r.items
-                .unwrap()
-                .into_iter()
-                .map(|r| (r.id, r.data["title"].as_str().unwrap().to_string())),
-        );
-        cursor = r.next_cursor;
-    }
-    seen.sort();
+    let titles = |items: Vec<data::DataRecord>| -> Vec<(Uuid, String)> {
+        let mut v: Vec<(Uuid, String)> = items
+            .into_iter()
+            .map(|r| (r.id, r.data["title"].as_str().unwrap().to_string()))
+            .collect();
+        v.sort();
+        v
+    };
     let mut want = vec![
         (ids[0], "changed-0".to_string()),
         (ids[1], "orig-1".to_string()),
@@ -1860,7 +1835,96 @@ async fn snapshot_read_includes_committed_but_unrelayed_changes() {
         (created.id, "new".to_string()),
     ];
     want.sort();
-    assert_eq!(seen, want, "直前の作成・更新が現在の値で入る");
+    // 1 ページ目そのものに、直前の作成・更新が現在の値で入る。
+    let first = fx
+        .store
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
+        .await
+        .unwrap();
+    let s = first.snapshot_seq.expect("snapshot_seq");
+    assert!(
+        s > before,
+        "基準位置が未採番だった変更の後まで進む: {before} → {s}"
+    );
+    assert!(first.next_cursor.is_none());
+    assert_eq!(
+        titles(first.items.unwrap()),
+        want,
+        "1 ページ目に直前の作成・更新が現在の値で入る"
+    );
+    // ページを分けても、同じ基準位置で同じ集合（採番済みなので基準位置は進まない）。
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let r = fx
+            .store
+            .run_query(&fx.bob, fx.table, &page(2, cursor), None)
+            .await
+            .unwrap();
+        assert_eq!(r.snapshot_seq, Some(s), "未採番が無ければ基準位置は同じ");
+        seen.extend(r.items.unwrap());
+        cursor = r.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(titles(seen), want);
+
+    // 未採番が無いテーブルの読取は台帳 consumer の採番行をロックしない（常駐リレーが掴んでいても待たない）。
+    let ledger = fx.store.stream_config().consumer.clone();
+    let mut holder = fx.pool.begin().await.unwrap();
+    storage::event::lock_consumer_seq(&mut holder, &ledger, None)
+        .await
+        .unwrap();
+    let t0 = Instant::now();
+    let r = fx
+        .store
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
+        .await
+        .unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_millis(1_500),
+        "未採番が無ければ待たない: {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(r.snapshot_seq, Some(s));
+    // 未採番があっても採番行を掴まれたままなら、上限の時間で諦めて従来どおりの基準位置で読む（読取は失敗しない）。
+    fx.store
+        .update_record(
+            &fx.alice,
+            fx.table,
+            ids[1],
+            json!({"title": "changed-1"}),
+            1,
+            None,
+        )
+        .await
+        .unwrap();
+    let t0 = Instant::now();
+    let r = fx
+        .store
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
+        .await
+        .unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    assert_eq!(
+        r.snapshot_seq,
+        Some(s),
+        "採番できなければ基準位置は進まない"
+    );
+    assert!(
+        titles(r.items.unwrap()).contains(&(ids[1], "orig-1".to_string())),
+        "採番できなかった更新は基準位置の値（従来どおり）"
+    );
+    holder.rollback().await.unwrap();
+    // 掴まれていなければ、次の 1 ページ目で入る。
+    let r = fx
+        .store
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
+        .await
+        .unwrap();
+    assert!(r.snapshot_seq.unwrap() > s);
+    assert!(titles(r.items.unwrap()).contains(&(ids[1], "changed-1".to_string())));
 
     // 台帳 consumer が未登録のプロセスは採番を回さない（未登録の claim はバックログ全件を拾う）。
     // 基準位置は進まないので、未採番の変更は従来どおり「基準位置より後」として扱われる。
@@ -1871,7 +1935,7 @@ async fn snapshot_read_includes_committed_but_unrelayed_changes() {
             ..manual()
         });
     let r = other
-        .run_query(&fx.bob, fx.table, &page(None), None)
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
         .await
         .unwrap();
     assert_eq!(r.snapshot_seq, Some(0));
