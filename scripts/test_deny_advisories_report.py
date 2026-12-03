@@ -90,6 +90,17 @@ class ReportTest(unittest.TestCase):
         write(self.dir, "workspace", "Cargo.toml", 1, [diag(fields)])
         self.assertIn("a \\| b c", report.render_markdown(report.load(self.dir)))
 
+    def test_body_fits_github_limit(self):
+        # 診断が多くても、Issue の本文の上限（65536 文字）を超えない。
+        fields = json.loads(VULN)["fields"]
+        fields["notes"] = [f"Solution: {'y' * 250} {i}" for i in range(500)]
+        write(self.dir, "workspace", "Cargo.toml", 1, [diag(fields)] * 300)
+        write(self.dir, "guest", "crates/script-runtime/guest/Cargo.toml", 2, ["z" * 290] * 500)
+        body = report.render_markdown(report.load(self.dir), run_url="https://example.invalid/run/1")
+        self.assertLessEqual(len(body), report.BODY_LIMIT)
+        self.assertIn("https://example.invalid/run/1", body)
+        self.assertIn("途中で切った", body)
+
     def test_cli_writes_body(self):
         write(self.dir, "workspace", "Cargo.toml", 1, [YANKED])
         out = self.dir / "body.md"

@@ -20,6 +20,8 @@ from pathlib import Path
 RAW_TAIL_LINES = 40
 MESSAGE_LIMIT = 300
 TABLE_LIMIT = 100
+# Issue の本文・コメントは GitHub の上限が 65536 文字。余裕を見てここで切る（起票の失敗で通知が消えないように）。
+BODY_LIMIT = 60000
 
 
 def parse_lines(text: str) -> tuple[list[dict], list[str]]:
@@ -173,7 +175,11 @@ def render_markdown(results: list[dict], run_url: str = "", sha: str = "", ref: 
         "このワークフロー（`.github/workflows/deps-advisories.yml`）は PR のゲート（ci-ok）に入らない。"
         "直す PR は Cargo.lock を変えるので、その PR の `cargo-deny (advisories・依存を変えた PR)` で直ったか確かめられる。",
     ]
-    return "\n".join(out) + "\n"
+    body = "\n".join(out) + "\n"
+    if len(body) > BODY_LIMIT:
+        note = "\n\n（本文が長いので途中で切った。続きは実行のログを見る）\n"
+        body = body[: BODY_LIMIT - len(note)] + note
+    return body
 
 
 def main(argv: list[str] | None = None) -> int:

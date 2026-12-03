@@ -41,7 +41,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      failed: ${{ steps.deny.outputs.failed }}
+      failed: ${{ steps.result.outputs.failed }}
     steps:
       # 定期実行・手動実行は、起動したブランチに関係なく main の Cargo.lock を検査する（Issue の題も「main で落ちた」）。
       # PR の dry-run は PR の先端（このワークフローと本文のスクリプトの変更を確かめるため）。
@@ -79,23 +79,38 @@ jobs:
               2> "deny-out/${name}.jsonl" || code=$?
             echo "$manifest" > "deny-out/${name}.manifest"
             echo "$code" > "deny-out/${name}.code"
-            python3 scripts/deny-advisories-report.py --dir deny-out --only "$name" --text
+            # 一覧はログの読みやすさのためだけ。整形に失敗しても、残りの lock の検査と Issue の起票は止めない。
+            python3 scripts/deny-advisories-report.py --dir deny-out --only "$name" --text \
+              || echo "::warning::${name} の一覧を整形できなかった（JSON はそのまま残す）"
             echo "::endgroup::"
             if [ "$code" != 0 ]; then
               echo "::error::cargo deny check advisories が落ちた: ${manifest}（exit ${code}）"
               status=1
             fi
           done
-          if [ "$status" != 0 ]; then echo "failed=true" >> "$GITHUB_OUTPUT"; fi
           exit "$status"
+      # 検査の段がどう落ちても（途中で止まった場合も含め）、落ちたことを起票のジョブに渡す。
+      - name: 結果を渡す
+        id: result
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.deny.outcome }}
+        run: |
+          if [ "$OUTCOME" = failure ]; then echo "failed=true" >> "$GITHUB_OUTPUT"; fi
       - name: Issue の本文を作る
         if: ${{ !cancelled() && steps.deny.outcome == 'failure' }}
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REF_LABEL: ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
         run: |
-          python3 scripts/deny-advisories-report.py --dir deny-out --output body.md \
-            --run-url "$RUN_URL" --sha "$(git rev-parse HEAD)" --ref "$REF_LABEL"
+          sha=$(git rev-parse HEAD)
+          if ! python3 scripts/deny-advisories-report.py --dir deny-out --output body.md \
+              --run-url "$RUN_URL" --sha "$sha" --ref "$REF_LABEL"; then
+            # 本文を作れなくても、落ちたことは Issue にする（中身は実行のログで見る）。
+            printf '%s\n\n- 実行: %s\n- コミット: `%s@%s`\n\n%s\n' \
+              "main の定期実行で \`cargo deny check advisories\` が落ちた。" "$RUN_URL" "$REF_LABEL" "$sha" \
+              "本文を作るスクリプトが失敗したので、落ちた advisory は実行のログを見る。" > body.md
+          fi
           cat body.md >> "$GITHUB_STEP_SUMMARY"
       - name: upload Issue の本文
         if: ${{ !cancelled() && steps.deny.outcome == 'failure' }}
