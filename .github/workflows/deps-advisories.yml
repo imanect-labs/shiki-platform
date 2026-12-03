@@ -32,16 +32,22 @@ env:
   CARGO_HTTP_MULTIPLEXING: "false"
 
 jobs:
+  # 検査のジョブは読み取りの権限だけで回す（PR の起動もここだけ）。Issue を書く権限は下の report ジョブにだけ渡し、
+  # そのジョブは定期実行と（dry_run でない）手動実行でしか動かさない。
   advisories:
     name: cargo deny check advisories（3 つの Cargo.lock）
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
-      issues: write
+    outputs:
+      failed: ${{ steps.deny.outputs.failed }}
     steps:
+      # 定期実行・手動実行は、起動したブランチに関係なく main の Cargo.lock を検査する（Issue の題も「main で落ちた」）。
+      # PR の dry-run は PR の先端（このワークフローと本文のスクリプトの変更を確かめるため）。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'main' }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -80,22 +86,47 @@ jobs:
               status=1
             fi
           done
+          if [ "$status" != 0 ]; then echo "failed=true" >> "$GITHUB_OUTPUT"; fi
           exit "$status"
       - name: Issue の本文を作る
         if: ${{ !cancelled() && steps.deny.outcome == 'failure' }}
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          SHA: ${{ github.sha }}
-          REF: ${{ github.ref_name }}
+          REF_LABEL: ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
         run: |
           python3 scripts/deny-advisories-report.py --dir deny-out --output body.md \
-            --run-url "$RUN_URL" --sha "$SHA" --ref "$REF"
+            --run-url "$RUN_URL" --sha "$(git rev-parse HEAD)" --ref "$REF_LABEL"
           cat body.md >> "$GITHUB_STEP_SUMMARY"
-      # 定期実行と（dry_run でない）手動実行だけ Issue を立てる。PR と dry_run は本文を Job Summary に出すだけ。
-      - name: Issue を起票（同じ題の Issue が開いていればコメント）
+      - name: upload Issue の本文
+        if: ${{ !cancelled() && steps.deny.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deny-advisories-body
+          path: body.md
+          if-no-files-found: error
+          retention-days: 7
+      - name: Issue を立てない（dry-run）
         if: >-
           !cancelled() && steps.deny.outcome == 'failure' &&
-          (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+          !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+        run: echo "::notice::dry-run（${{ github.event_name }}）なので Issue は立てない。本文は Job Summary を見る"
+
+  # 落ちたときだけ Issue を立てる（同じ題の Issue が開いていればコメントを足す。ci.yml の flaky-report と同じやり方）。
+  report:
+    name: Issue を起票（同じ題の Issue が開いていればコメント）
+    needs: [advisories]
+    if: >-
+      always() && needs.advisories.outputs.failed == 'true' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deny-advisories-body
+      - name: Issue を起票
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: "deps: cargo-deny advisories が main で落ちた"
@@ -114,8 +145,3 @@ jobs:
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file body.md --label "$LABEL"
           fi
-      - name: Issue を立てない（dry-run）
-        if: >-
-          !cancelled() && steps.deny.outcome == 'failure' &&
-          !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
-        run: echo "::notice::dry-run（${{ github.event_name }}）なので Issue は立てない。本文は Job Summary を見る"

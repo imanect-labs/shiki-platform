@@ -169,7 +169,6 @@ def render_markdown(results: list[dict], run_url: str = "", sha: str = "", ref: 
         "`cargo update -p <crate> --precise <版>` で上げる（推移依存で届かなければ親の crate を上げる）",
         "- yanked: `cargo update -p <crate> --precise <未 yank の版>` で lock の 1 件だけ上げる",
         "- Cargo.lock が 3 つある（ルート・`crates/script-runtime/guest`・`crates/tabular/runner`）。全部で直す",
-        "- `deny.toml` の ignore に足すのは、届かない経路だと説明できるときだけ（理由と外す条件を書く）",
         "",
         "このワークフロー（`.github/workflows/deps-advisories.yml`）は PR のゲート（ci-ok）に入らない。"
         "直す PR は Cargo.lock を変えるので、その PR の `cargo-deny (advisories・依存を変えた PR)` で直ったか確かめられる。",

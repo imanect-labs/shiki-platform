@@ -56,8 +56,10 @@ FULL_TRIGGERS = (
 # main の push では回さない（関係ない変更でマージの列を止めないため）。main は定期実行
 # （.github/workflows/deps-advisories.yml）が見る。名前で当てるので、ワークスペース外の lock
 # （crates/script-runtime/guest・crates/tabular/runner）・vendor/ のマニフェストも含む。
+# Cargo の設定（.cargo/config.toml の [patch]・[source] の差し替え・paths）も、依存の解決を変えるので含める。
 DEPS_FILE_NAMES = ("Cargo.lock", "Cargo.toml")
 DEPS_FILES = ("deny.toml",)
+DEPS_PREFIXES = (".cargo/",)
 
 # CI の起動条件（ci.yml の paths-ignore）と同じ。選択の判断に使わない。最上位の *.md だけを外し、
 # crates/ の下の .md はそのクレートの変更として扱う（include_str! でコンパイルに入るものがある・
@@ -465,8 +467,9 @@ def tracked_files(root: Path) -> list[str]:
 
 
 def deps_changed(files: list[str]) -> bool:
-    """依存の定義（Cargo.lock・Cargo.toml・deny.toml）を変えたか。cargo-deny の advisories を回すかの判定。"""
-    return any(f in DEPS_FILES or f.rsplit("/", 1)[-1] in DEPS_FILE_NAMES for f in files)
+    """依存の定義（Cargo.lock・Cargo.toml・deny.toml・.cargo/ の設定）を変えたか。cargo-deny の advisories を回すかの判定。"""
+    return any(f in DEPS_FILES or f.startswith(DEPS_PREFIXES) or f.rsplit("/", 1)[-1] in DEPS_FILE_NAMES
+               for f in files)
 
 
 def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:

@@ -408,9 +408,19 @@ class DepsTest(unittest.TestCase):
     def test_dependency_definitions_turn_on_advisories(self):
         for f in ["Cargo.lock", "Cargo.toml", "deny.toml", "crates/data/Cargo.toml",
                   "crates/tabular/runner/Cargo.lock", "crates/script-runtime/guest/Cargo.lock",
-                  "vendor/secure-exec/Cargo.toml"]:
+                  "vendor/secure-exec/Cargo.toml", ".cargo/config.toml", ".cargo/config"]:
             with self.subTest(f=f):
                 self.assertTrue(ci.deps_changed(["crates/yui/src/lib.rs", f]))
+
+    def test_dependency_changes_also_run_licenses_bans_sources(self):
+        # licenses / bans / sources（cargo-deny ジョブ）は rust のときに回る。依存の定義の変更で結果が変わり得るので、
+        # deps になる変更は必ず rust も立てる（依存を変えない PR では結果が変わらないので回らなくてよい）。
+        members = ci.workspace_packages(REPO)
+        for f in ["Cargo.toml", "deny.toml", "crates/data/Cargo.toml", "crates/script-runtime/guest/Cargo.lock",
+                  "crates/tabular/runner/Cargo.lock", "vendor/secure-exec/Cargo.toml", ".cargo/config.toml"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.deps_changed([f]))
+                self.assertTrue(ci.select(members, [f])["rust"])
 
     def test_other_changes_do_not(self):
         for files in [[], ["crates/yui/src/lib.rs"], [".github/workflows/ci.yml", "scripts/ci-select.py"],
