@@ -55,8 +55,11 @@ jobs:
           tool: cargo-deny
       # ci.yml の cargo-deny-advisories と同じ 3 つの Cargo.lock。1 つが落ちても残りも回し、全部の結果で Issue を作る。
       # 診断は JSON（1 行 1 件・stderr）で残し、次の段で advisory の ID・crate・版を取り出す。
+      # PR の dry-run は、落ちても check を赤にしない（main の状態で落ちるので、PR の差分の良し悪しを表さない。
+      # 結果は本文の段が Job Summary に出す）。定期実行と手動実行は落ちたら run を赤にする。
       - name: cargo deny check advisories
         id: deny
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         run: |
           mkdir -p deny-out
           status=0
@@ -79,7 +82,7 @@ jobs:
           done
           exit "$status"
       - name: Issue の本文を作る
-        if: failure() && steps.deny.outcome == 'failure'
+        if: ${{ !cancelled() && steps.deny.outcome == 'failure' }}
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
@@ -91,7 +94,7 @@ jobs:
       # 定期実行と（dry_run でない）手動実行だけ Issue を立てる。PR と dry_run は本文を Job Summary に出すだけ。
       - name: Issue を起票（同じ題の Issue が開いていればコメント）
         if: >-
-          failure() && steps.deny.outcome == 'failure' &&
+          !cancelled() && steps.deny.outcome == 'failure' &&
           (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
         env:
           GH_TOKEN: ${{ github.token }}
@@ -113,6 +116,6 @@ jobs:
           fi
       - name: Issue を立てない（dry-run）
         if: >-
-          failure() && steps.deny.outcome == 'failure' &&
+          !cancelled() && steps.deny.outcome == 'failure' &&
           !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
         run: echo "::notice::dry-run（${{ github.event_name }}）なので Issue は立てない。本文は Job Summary を見る"
