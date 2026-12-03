@@ -90,7 +90,7 @@ tokens = math.min(capacity, tokens + elapsed * refill)
 local allowed = 0
 local wait = 0
 if tokens >= need then
-  tokens = math.max(0, tokens - cost)
+  tokens = math.min(capacity, math.max(0, tokens - cost))
   allowed = 1
 else
   wait = math.ceil((need - tokens) / math.max(refill, 0.001))
@@ -136,7 +136,7 @@ impl TokenBucket {
     }
 
     /// 名前空間を指定して、残りが `need` 以上なら `cost` を消費する（能力の呼び出しの `wf:ratelimit:` と分ける
-    /// ・Webhook の受信は `wf:hook:`）。
+    /// ・Webhook の受信は `wf:hook:`）。`cost` が負なら返す（上限は `capacity`・`need` は 0 にする）。
     ///
     /// # Errors
     /// Redis に届かないとき（呼び出し側は fail-closed にする）。
@@ -146,7 +146,7 @@ impl TokenBucket {
         key: &str,
         cfg: BucketConfig,
         need: u32,
-        cost: u32,
+        cost: i32,
     ) -> Result<Take, RateLimitError> {
         let mut conn = self.conn.clone();
         let redis_key = format!("{namespace}{key}");

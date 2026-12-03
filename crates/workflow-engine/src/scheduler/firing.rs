@@ -457,7 +457,7 @@ impl SchedulerStore {
     /// 再試行の 1 件（行ロック → まだ待っているか → 起こしてよいか → 起動と記録）。起動を試みたら結果とワークフロー。
     async fn retry_one(
         &self,
-        row: PendingRow,
+        mut row: PendingRow,
         launcher: &dyn RunLauncher,
     ) -> Result<Option<(FireOutcome, Uuid)>, SchedulerStoreError> {
         let mut tx = self.db.begin().await.map_err(map_db)?;
@@ -476,7 +476,7 @@ impl SchedulerStore {
             tx.rollback().await.map_err(map_db)?;
             return Ok(None);
         };
-        let payload = row.payload.as_ref().map_or(Value::Null, |j| j.0.clone());
+        let payload = row.payload.take().map_or(Value::Null, |j| j.0);
         let workflow_id = match row.workflow_id {
             Some(w) if outcome == "pending" && row.live && row.webhook_still_admits(&payload) => w,
             _ => {

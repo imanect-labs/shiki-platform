@@ -250,7 +250,11 @@ struct Hook {
 async fn hook(env: &Env, filter: Option<Value>) -> Hook {
     let tenant = env.tenant(true).await;
     let workflow_id = env.workflow(&tenant).await;
-    let issued = env.store.issue(&tenant, workflow_id, "alice").await.unwrap();
+    let issued = env
+        .store
+        .issue(&tenant, workflow_id, "alice")
+        .await
+        .unwrap();
     let trigger_id = env
         .enable(&tenant, workflow_id, 1, issued.webhook_id, filter)
         .await;
@@ -284,6 +288,8 @@ fn signed_headers(t: i64, idem: Option<&str>, macs: &[String]) -> Vec<(String, S
     h
 }
 
+type Headers = Vec<(String, String)>;
+
 fn incoming<'a>(
     token: &'a str,
     ip: &'a str,
@@ -292,7 +298,7 @@ fn incoming<'a>(
 ) -> IncomingWebhook<'a> {
     IncomingWebhook {
         token,
-        client_ip: ip,
+        client_ip: ip.parse().expect("IP"),
         body,
         json: serde_json::from_slice(body).unwrap(),
         query: vec![("source".into(), "a".into()), ("source".into(), "b".into())],
@@ -326,8 +332,9 @@ fn accepted(o: &IntakeOutcome) -> (Uuid, bool) {
     }
 }
 
+/// テストごとに別の IP（Redis の数え口を他のテストと分ける）。
 fn ip() -> String {
-    format!("ip-{}", Uuid::new_v4())
+    std::net::Ipv6Addr::from(Uuid::new_v4().as_u128()).to_string()
 }
 
 #[tokio::test]
@@ -341,7 +348,12 @@ async fn a_signed_post_starts_one_run_and_resends_do_not_add_runs() {
     let t = Utc::now().timestamp();
     let mac = sign(&h.secret, t, None, body);
     let first = intake
-        .receive(incoming(&h.token, &ip, body, signed_headers(t, None, &[mac.clone()])))
+        .receive(incoming(
+            &h.token,
+            &ip,
+            body,
+            signed_headers(t, None, std::slice::from_ref(&mac)),
+        ))
         .await;
     let (delivery_id, duplicate) = accepted(&first);
     assert!(!duplicate);
@@ -365,7 +377,12 @@ async fn a_signed_post_starts_one_run_and_resends_do_not_add_runs() {
         vec![mac.clone(), other],
     ] {
         let again = intake
-            .receive(incoming(&h.token, &ip, body, signed_headers(t, None, &macs)))
+            .receive(incoming(
+                &h.token,
+                &ip,
+                body,
+                signed_headers(t, None, &macs),
+            ))
             .await;
         assert_eq!(accepted(&again), (delivery_id, true));
     }
@@ -373,7 +390,15 @@ async fn a_signed_post_starts_one_run_and_resends_do_not_add_runs() {
     let first_k = send(&intake, &h.token, &ip, &h.secret, body, Some("evt-1")).await;
     let (k_id, dup) = accepted(&first_k);
     assert!(!dup);
-    let again = send(&intake, &h.token, &ip, &h.secret, br#"{"x":1}"#, Some("evt-1")).await;
+    let again = send(
+        &intake,
+        &h.token,
+        &ip,
+        &h.secret,
+        br#"{"x":1}"#,
+        Some("evt-1"),
+    )
+    .await;
     assert_eq!(accepted(&again), (k_id, true));
     assert_eq!(launcher.started(), 2);
     assert_eq!(env.deliveries(&h.tenant).await, 2);
@@ -394,7 +419,10 @@ async fn a_signed_post_starts_one_run_and_resends_do_not_add_runs() {
     .await
     .unwrap();
     assert_eq!(audits.len(), 2);
-    assert_eq!(audits[0].0, format!("webhook:{}|{}", h.tenant.as_str(), h.webhook_id));
+    assert_eq!(
+        audits[0].0,
+        format!("webhook:{}|{}", h.tenant.as_str(), h.webhook_id)
+    );
     let text = audits[0].1.to_string();
     assert!(!text.contains("opened") && !text.contains(&h.token) && !text.contains(&ip));
     // 最近の受信（新しい順・結果つき・本文なし）。
@@ -418,7 +446,7 @@ async fn bad_signatures_are_refused_without_a_record() {
     let ip = ip();
     let body = br#"{"a":1}"#;
     let now = Utc::now().timestamp();
-    let cases: Vec<(&str, Vec<(String, String)>)> = vec![
+    let cases: Vec<(&str, Headers)> = vec![
         (
             "本文の改ざん",
             signed_headers(now, None, &[sign(&h.secret, now, None, br#"{"a":2}"#)]),
@@ -456,7 +484,12 @@ async fn bad_signatures_are_refused_without_a_record() {
     let mac = sign(&h.secret, now, Some("k"), b"1.2");
     let shifted = IncomingWebhook {
         json: json!(2),
-        ..incoming(&h.token, &ip, b"2", signed_headers(now, Some("k.1"), &[mac]))
+        ..incoming(
+            &h.token,
+            &ip,
+            b"2",
+            signed_headers(now, Some("k.1"), &[mac]),
+        )
     };
     assert_eq!(intake.receive(shifted).await, IntakeOutcome::Unauthorized);
     assert_eq!(env.deliveries(&h.tenant).await, 0);
@@ -522,8 +555,16 @@ async fn unreachable_states_are_one_404_and_restoring_keeps_the_url() {
     accepted(&send_ok(h.token.clone()).await);
 
     // テナントの停止スイッチ。
-    assert!(env.store.set_tenant_enabled(&h.tenant, false).await.unwrap());
-    assert!(!env.store.set_tenant_enabled(&h.tenant, false).await.unwrap());
+    assert!(env
+        .store
+        .set_tenant_enabled(&h.tenant, false)
+        .await
+        .unwrap());
+    assert!(!env
+        .store
+        .set_tenant_enabled(&h.tenant, false)
+        .await
+        .unwrap());
     assert_eq!(send_ok(h.token.clone()).await, IntakeOutcome::NotFound);
     assert!(matches!(
         env.store.issue(&h.tenant, h.workflow_id, "alice").await,
@@ -546,11 +587,16 @@ async fn unreachable_states_are_one_404_and_restoring_keeps_the_url() {
         .unwrap();
     assert_eq!(send_ok(h.token.clone()).await, IntakeOutcome::NotFound);
     // 受け口を指さない版を有効化。
-    let elsewhere = env.store.issue(&h.tenant, h.workflow_id, "alice").await.unwrap();
+    let elsewhere = env
+        .store
+        .issue(&h.tenant, h.workflow_id, "alice")
+        .await
+        .unwrap();
     env.enable(&h.tenant, h.workflow_id, 2, elsewhere.webhook_id, None)
         .await;
     assert_eq!(send_ok(h.token.clone()).await, IntakeOutcome::NotFound);
-    env.enable(&h.tenant, h.workflow_id, 3, h.webhook_id, None).await;
+    env.enable(&h.tenant, h.workflow_id, 3, h.webhook_id, None)
+        .await;
     accepted(&send_ok(h.token.clone()).await);
 
     // 論理削除（0146 のトリガが無効化する）→ 戻して有効化すれば同じ URL。
@@ -568,7 +614,8 @@ async fn unreachable_states_are_one_404_and_restoring_keeps_the_url() {
         .await
         .unwrap();
     assert_eq!(send_ok(h.token.clone()).await, IntakeOutcome::NotFound);
-    env.enable(&h.tenant, h.workflow_id, 3, h.webhook_id, None).await;
+    env.enable(&h.tenant, h.workflow_id, 3, h.webhook_id, None)
+        .await;
     accepted(&send_ok(h.token.clone()).await);
 
     // URL の作り直し: 前の URL はすぐ 404・鍵はそのまま・作り直した後も URL を見られる。
@@ -724,7 +771,15 @@ async fn filtered_deliveries_are_recorded_without_firing() {
     let launcher = Arc::new(Launcher::default());
     let intake = env.intake(launcher.clone(), WebhookLimits::default());
     let ip = ip();
-    let out = send(&intake, &h.token, &ip, &h.secret, br#"{"action":"closed"}"#, None).await;
+    let out = send(
+        &intake,
+        &h.token,
+        &ip,
+        &h.secret,
+        br#"{"action":"closed"}"#,
+        None,
+    )
+    .await;
     let (id, _) = accepted(&out);
     assert_eq!(env.firings(&h.tenant).await, 0);
     assert_eq!(launcher.started(), 0);
@@ -736,7 +791,17 @@ async fn filtered_deliveries_are_recorded_without_firing() {
         .unwrap();
     assert_eq!(recent[0].delivery_id, id);
     assert_eq!(recent[0].outcome, "filtered");
-    accepted(&send(&intake, &h.token, &ip, &h.secret, br#"{"action":"opened"}"#, None).await);
+    accepted(
+        &send(
+            &intake,
+            &h.token,
+            &ip,
+            &h.secret,
+            br#"{"action":"opened"}"#,
+            None,
+        )
+        .await,
+    );
     assert_eq!(launcher.started(), 1);
 }
 
@@ -750,13 +815,12 @@ async fn pending_firings_retry_once_and_skip_when_the_trigger_moved() {
     let ip = ip();
     accepted(&send(&intake, &h.token, &ip, &h.secret, br#"{"n":1}"#, None).await);
     assert_eq!(launcher.started(), 0);
-    let state: (String, i32) = sqlx::query_as(
-        "SELECT outcome, attempts FROM trigger_firing WHERE tenant_id = $1",
-    )
-    .bind(h.tenant.as_str())
-    .fetch_one(&env.pool)
-    .await
-    .unwrap();
+    let state: (String, i32) =
+        sqlx::query_as("SELECT outcome, attempts FROM trigger_firing WHERE tenant_id = $1")
+            .bind(h.tenant.as_str())
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
     assert_eq!(state, ("pending".to_string(), 1));
     let scheduler = SchedulerStore::new(env.pool.clone());
     let later = Utc::now() + chrono::TimeDelta::hours(1);
@@ -773,7 +837,11 @@ async fn pending_firings_retry_once_and_skip_when_the_trigger_moved() {
     let failing = Launcher::failing(usize::MAX);
     let intake2 = env.intake(failing, WebhookLimits::default());
     accepted(&send(&intake2, &h.token, &ip, &h.secret, br#"{"n":2}"#, None).await);
-    let elsewhere = env.store.issue(&h.tenant, h.workflow_id, "alice").await.unwrap();
+    let elsewhere = env
+        .store
+        .issue(&h.tenant, h.workflow_id, "alice")
+        .await
+        .unwrap();
     env.enable(&h.tenant, h.workflow_id, 2, elsewhere.webhook_id, None)
         .await;
     scheduler
@@ -793,7 +861,17 @@ async fn pending_firings_retry_once_and_skip_when_the_trigger_moved() {
     // filter が後から合わなくなった pending も skipped（版が替わって filter が付いた）。
     let k = hook(&env, None).await;
     let intake3 = env.intake(Launcher::failing(usize::MAX), WebhookLimits::default());
-    accepted(&send(&intake3, &k.token, &ip, &k.secret, br#"{"action":"closed"}"#, None).await);
+    accepted(
+        &send(
+            &intake3,
+            &k.token,
+            &ip,
+            &k.secret,
+            br#"{"action":"closed"}"#,
+            None,
+        )
+        .await,
+    );
     let filter = json!({ "cmp": { "left": { "$from": "trigger", "path": "/body/action" }, "op": "eq", "right": "opened" } });
     env.enable(&k.tenant, k.workflow_id, 2, k.webhook_id, Some(filter))
         .await;
@@ -915,11 +993,36 @@ async fn rate_limits_apply_per_webhook_and_tenant_and_count_only_failures_per_ip
         let out = send(&intake, &"B".repeat(43), &shared, &h.secret, &body(), None).await;
         assert_eq!(out, IntakeOutcome::NotFound);
     }
-    let blocked = send(&intake, &others[0].token, &shared, &others[0].secret, &body(), None).await;
+    let blocked = send(
+        &intake,
+        &others[0].token,
+        &shared,
+        &others[0].secret,
+        &body(),
+        None,
+    )
+    .await;
     assert_eq!(blocked.status(), 429, "IP の失敗の段");
     let fresh = self::ip();
     let t = hook(&env, None).await;
     accepted(&send(&intake, &t.token, &fresh, &t.secret, &body(), None).await);
+
+    // 同時に来た失敗も上限を越えない（先に 1 つ取ってから引き当てる）。
+    let burst = self::ip();
+    let bodies: Vec<Vec<u8>> = (0..20).map(|_| body()).collect();
+    let wrong = "C".repeat(43);
+    let outs = futures::future::join_all(
+        bodies
+            .iter()
+            .map(|b| send(&intake, &wrong, &burst, &h.secret, b, None)),
+    )
+    .await;
+    let not_found = outs
+        .iter()
+        .filter(|o| **o == IntakeOutcome::NotFound)
+        .count();
+    assert_eq!(not_found, 2, "引き当てまで進んだのは上限の数だけ: {outs:?}");
+    assert!(outs.iter().all(|o| o.status() == 404 || o.status() == 429));
 
     // テナントの段（同じテナントの 2 つの受け口で分け合う）。
     let tenant_tight = WebhookLimits {
@@ -933,7 +1036,17 @@ async fn rate_limits_apply_per_webhook_and_tenant_and_count_only_failures_per_ip
     env.enable(&u.tenant, w2, 1, issued2.webhook_id, None).await;
     let ip3 = self::ip();
     accepted(&send(&intake, &u.token, &ip3, &u.secret, &body(), None).await);
-    accepted(&send(&intake, &issued2.token, &ip3, &issued2.secret, &body(), None).await);
+    accepted(
+        &send(
+            &intake,
+            &issued2.token,
+            &ip3,
+            &issued2.secret,
+            &body(),
+            None,
+        )
+        .await,
+    );
     let over = send(&intake, &u.token, &ip3, &u.secret, &body(), None).await;
     assert_eq!(over.status(), 429, "テナントの段");
 }
@@ -1017,7 +1130,10 @@ async fn store_reports_ids_and_refuses_missing_workflows() {
         .ids_of_workflow(&h.tenant, h.workflow_id)
         .await
         .unwrap();
-    assert_eq!(ids.into_iter().collect::<Vec<_>>(), vec![h.webhook_id.to_string()]);
+    assert_eq!(
+        ids.into_iter().collect::<Vec<_>>(),
+        vec![h.webhook_id.to_string()]
+    );
     // 削除済み・無いワークフローには発行できない。
     assert!(matches!(
         env.store.issue(&h.tenant, Uuid::new_v4(), "alice").await,
@@ -1062,10 +1178,11 @@ async fn deliveries_are_purged_after_seven_days() {
     .execute(&env.pool)
     .await
     .unwrap();
-    let report = workflow_engine::RunStore::new(env.pool.clone(), workflow_engine::DEFAULT_LEASE_SECS)
-        .purge_tenant_history(h.tenant.as_str())
-        .await
-        .unwrap();
+    let report =
+        workflow_engine::RunStore::new(env.pool.clone(), workflow_engine::DEFAULT_LEASE_SECS)
+            .purge_tenant_history(h.tenant.as_str())
+            .await
+            .unwrap();
     assert_eq!(report.webhook_deliveries_deleted, 1);
     assert_eq!(env.deliveries(&h.tenant).await, 1);
 }

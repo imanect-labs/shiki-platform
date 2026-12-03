@@ -231,6 +231,20 @@ pub struct WebhookPayload {
     pub headers: Map<String, Value>,
 }
 
+impl WebhookPayload {
+    /// JSON にする（本文の木を複製せずに移す・最大 256 KiB の本文を 2 度作らない）。
+    #[must_use]
+    pub fn into_value(self) -> Value {
+        let mut m = Map::new();
+        m.insert("delivery_id".into(), Value::String(self.delivery_id));
+        m.insert("received_at".into(), Value::String(self.received_at));
+        m.insert("body".into(), self.body);
+        m.insert("query".into(), Value::Object(self.query));
+        m.insert("headers".into(), Value::Object(self.headers));
+        Value::Object(m)
+    }
+}
+
 /// データ変更のペイロード（`$from trigger` と wait(event) の出力）。値は委譲元（トリガ）・実行主体（wait）の
 /// 見え方で作る（data の `change_event_view`）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -328,14 +342,15 @@ mod tests {
         ] {
             assert_eq!(keys(&data), names(payload_fields(s)), "{}", s.as_str());
         }
-        let hook = serde_json::to_value(WebhookPayload {
+        let payload = WebhookPayload {
             delivery_id: "d".into(),
             received_at: "2026-12-03T00:00:00Z".into(),
-            body: json!({}),
+            body: json!({ "a": [1] }),
             query: Map::new(),
             headers: Map::new(),
-        })
-        .unwrap();
+        };
+        let hook = serde_json::to_value(&payload).unwrap();
+        assert_eq!(payload.into_value(), hook, "手で組む JSON と型の形が同じ");
         assert_eq!(
             keys(&hook),
             names(payload_fields(EventSource::WebhookReceived))

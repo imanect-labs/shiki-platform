@@ -7,7 +7,7 @@
 //!    欠けても同じ 404）。
 //! 4. 署名を確かめる（合わなければ 401）。
 //! 5. 受け口とテナントのバケット（超えたら 429）。
-//! 6. 1 つの Tx で、重複の判定 → queued の上限 → filter の評価 → 受信の記録 → 発火の行（pending）→ 受信の監査。
+//! 6. 1 つの Tx で、queued の上限 → 重複の判定 → filter の評価 → 受信の記録 → 発火の行（pending）→ 受信の監査。
 //! 7. commit の後、その発火の行を再試行と同じ経路でその場で起こす（落ちても scheduler の再試行が拾う）。
 //!
 //! Redis・DB に届かないときは何も記録せずに 503（fail-closed）。
@@ -31,13 +31,18 @@ use super::{token_hash, valid_token, WebhookContext, MAX_BODY_BYTES};
 use crate::ratelimit::{BucketConfig, TokenBucket};
 use crate::scheduler::firing::MAX_QUEUED_RUNS;
 use crate::scheduler::{RunLauncher, SchedulerStore};
-use crate::vocab::{EventSource, WebhookPayload};
+use crate::vocab::WebhookPayload;
 
 /// Webhook のレート制限の Redis の名前空間（能力の呼び出しの `wf:ratelimit:` と分ける）。
 pub const HOOK_NAMESPACE: &str = "wf:hook:";
 
 /// レート制限の Redis を待つ上限。届かない Redis を待ち続けず、503 にする（fail-closed）。
 const REDIS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// 受信の直後にその場で起こす発火の同時の数の上限。発火は firing の行をロックした接続を持ったまま起動口が別の
+/// 接続を取るので、上限なしだと受信の集中で DB のプールを使い切る。枠が無ければ起こさずに返し、pending の行を
+/// scheduler の再試行（次の tick）が拾う。
+const FIRE_NOW_CONCURRENCY: usize = 4;
 
 /// queued の上限で断ったときの `Retry-After`（秒）。
 const QUEUE_FULL_RETRY_SECS: u64 = 60;
@@ -51,6 +56,29 @@ const HIDDEN_HEADERS: &[&str] = &[
     "forwarded",
     "x-real-ip",
 ];
+
+/// 手順の 3. の引き当て（`$1`=tenant_id・`$2`=webhook_id）。source はリテラルで書く（部分索引
+/// `workflow_trigger_webhook_idx` の述語を汎用プランでも満たすため。値は語彙の `webhook.received` と同じ）。
+const LOOKUP_SQL: &str = "SELECT w.workflow_id, t.trigger_id, t.spec->'filter' AS filter, \
+                    w.org, w.token_sealed, w.token_nonce, w.secret_sealed, w.secret_nonce, \
+                    w.prev_secret_sealed, w.prev_secret_nonce, w.prev_secret_expires_at, \
+                    w.encrypted_dek, w.dek_nonce, w.key_provider, w.enc_version \
+               FROM workflow_webhook w \
+               JOIN tenant tn \
+                 ON tn.tenant_id = w.tenant_id AND tn.status = 'active' \
+                AND tn.workflow_webhook_enabled \
+               JOIN artifact a \
+                 ON a.tenant_id = w.tenant_id AND a.id = w.workflow_id AND a.kind = 'workflow' \
+                AND a.deleted_at IS NULL \
+               JOIN workflow_registration r \
+                 ON r.tenant_id = w.tenant_id AND r.workflow_id = w.workflow_id \
+                AND r.status = 'enabled' \
+               JOIN workflow_trigger t \
+                 ON t.tenant_id = w.tenant_id AND t.workflow_id = w.workflow_id \
+                AND t.enabled AND t.kind = 'event' AND t.source = 'webhook.received' \
+                AND t.scope_webhook = w.webhook_id::text AND t.version = r.enabled_version \
+              WHERE w.tenant_id = $1 AND w.webhook_id = $2 \
+              ORDER BY t.trigger_id LIMIT 1";
 
 /// 3 段のレート制限（engine.md §5.7.5・デプロイ設定 `workflow.webhook.rate_limits` で変えられる）。
 #[derive(Debug, Clone, Copy)]
@@ -86,8 +114,9 @@ impl Default for WebhookLimits {
 pub struct IncomingWebhook<'a> {
     /// URL の `/w/<token>` のトークン。
     pub token: &'a str,
-    /// 信頼境界の契約で決めたクライアントの IP（分からなければ空）。
-    pub client_ip: &'a str,
+    /// 信頼境界の契約で決めたクライアントの IP。リスナは接続の相手の番地を必ず持つので、分からない値は作らない
+    /// （分からない要求を 1 つの数え口にまとめると、テナントをまたいで締め出せてしまう）。
+    pub client_ip: std::net::IpAddr,
     /// 本文のバイト列そのまま（署名の材料）。
     pub body: &'a [u8],
     /// 本文を JSON として読んだ値。
@@ -239,8 +268,12 @@ fn query_map(query: &[(String, String)]) -> Map<String, Value> {
 }
 
 /// IP の失敗のバケットの鍵（IP は sha256 にして Redis にも残さない）。
-fn ip_key(ip: &str) -> String {
-    format!("ipfail:{}", hex::encode(Sha256::digest(ip.as_bytes())))
+fn ip_key(ip: std::net::IpAddr) -> String {
+    let ip = ip.to_canonical();
+    format!(
+        "ipfail:{}",
+        hex::encode(Sha256::digest(ip.to_string().as_bytes()))
+    )
 }
 
 /// 受信の単一チョークポイント。
@@ -253,6 +286,7 @@ pub struct WebhookIntake {
     scheduler: SchedulerStore,
     launcher: Arc<dyn RunLauncher>,
     rejects: Arc<RejectAudit>,
+    fire_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl WebhookIntake {
@@ -273,6 +307,7 @@ impl WebhookIntake {
             limits,
             launcher,
             rejects,
+            fire_slots: Arc::new(tokio::sync::Semaphore::new(FIRE_NOW_CONCURRENCY)),
         }
     }
 
@@ -298,7 +333,7 @@ impl WebhookIntake {
         key: &str,
         cfg: BucketConfig,
         need: u32,
-        cost: u32,
+        cost: i32,
     ) -> Result<crate::ratelimit::Take, IntakeError> {
         let Some(bucket) = &self.bucket else {
             return Err(IntakeError::Redis("レート制限の Redis が無い".into()));
@@ -312,13 +347,17 @@ impl WebhookIntake {
         .map_err(|e| IntakeError::Redis(e.to_string()))
     }
 
-    async fn receive_inner(&self, req: IncomingWebhook<'_>) -> Result<IntakeOutcome, IntakeError> {
+    async fn receive_inner(
+        &self,
+        mut req: IncomingWebhook<'_>,
+    ) -> Result<IntakeOutcome, IntakeError> {
         if req.body.len() > MAX_BODY_BYTES {
             return Ok(IntakeOutcome::TooLarge);
         }
-        // 2. IP の失敗のバケット（残りを見るだけ）。
+        // 2. IP の失敗のバケット。先に 1 つ取っておき、署名が合ったら返す（見るだけにすると、同時に来た要求が
+        //    みな残りを見て通り、失敗の上限が効かない）。
         let ip_key = ip_key(req.client_ip);
-        let ip = self.take(&ip_key, self.limits.ip_fail, 1, 0).await?;
+        let ip = self.take(&ip_key, self.limits.ip_fail, 1, 1).await?;
         if !ip.allowed {
             return Ok(IntakeOutcome::RateLimited {
                 retry_after_secs: ip.retry_after_secs,
@@ -331,17 +370,17 @@ impl WebhookIntake {
             None
         };
         let Some(found) = found else {
-            self.take(&ip_key, self.limits.ip_fail, 0, 1).await?;
             return Ok(IntakeOutcome::NotFound);
         };
         // 4. 署名。
         let now = Utc::now();
         let verified = self.verify(&found, &req, now.timestamp()).await?;
         let Some((t, idempotency_key)) = verified else {
-            self.take(&ip_key, self.limits.ip_fail, 0, 1).await?;
             self.rejects.note(&found.ctx, RejectReason::Signature);
             return Ok(IntakeOutcome::Unauthorized);
         };
+        // 署名が合ったので、先に取った IP の失敗の 1 つを返す。
+        self.take(&ip_key, self.limits.ip_fail, 0, -1).await?;
         // 5. 受け口とテナントのバケット。
         let ctx = &found.ctx;
         let wh = self
@@ -374,7 +413,10 @@ impl WebhookIntake {
         }
         // 6. 記録と発火の行。
         let dedupe = signature::dedupe_key(t, idempotency_key.as_deref(), req.body);
-        let recorded = self.record(&found, &req, &dedupe, now, &ip_key).await?;
+        let body = std::mem::take(&mut req.json);
+        let recorded = self
+            .record(&found, &req, body, &dedupe, now, &ip_key)
+            .await?;
         match recorded {
             Recorded::Duplicate(delivery_id) => Ok(IntakeOutcome::Accepted {
                 delivery_id,
@@ -391,7 +433,9 @@ impl WebhookIntake {
                 firing,
             } => {
                 // 7. その場で起こす（失敗しても受け付けは済んでいる。pending の行を scheduler の再試行が拾う）。
-                if let Some(event_id) = firing {
+                let slot = firing
+                    .zip(firing.and_then(|_| self.fire_slots.clone().try_acquire_owned().ok()));
+                if let Some((event_id, _slot)) = slot {
                     if let Err(e) = self
                         .scheduler
                         .fire_pending_now(
@@ -439,33 +483,11 @@ impl WebhookIntake {
         }
         let mut tx = self.db.begin().await?;
         storage::db_tenant::set_tenant(&mut tx, &tenant).await?;
-        let row: Option<Row> = sqlx::query_as(
-            "SELECT w.workflow_id, t.trigger_id, t.spec->'filter' AS filter, \
-                    w.org, w.token_sealed, w.token_nonce, w.secret_sealed, w.secret_nonce, \
-                    w.prev_secret_sealed, w.prev_secret_nonce, w.prev_secret_expires_at, \
-                    w.encrypted_dek, w.dek_nonce, w.key_provider, w.enc_version \
-               FROM workflow_webhook w \
-               JOIN tenant tn \
-                 ON tn.tenant_id = w.tenant_id AND tn.status = 'active' \
-                AND tn.workflow_webhook_enabled \
-               JOIN artifact a \
-                 ON a.tenant_id = w.tenant_id AND a.id = w.workflow_id AND a.kind = 'workflow' \
-                AND a.deleted_at IS NULL \
-               JOIN workflow_registration r \
-                 ON r.tenant_id = w.tenant_id AND r.workflow_id = w.workflow_id \
-                AND r.status = 'enabled' \
-               JOIN workflow_trigger t \
-                 ON t.tenant_id = w.tenant_id AND t.workflow_id = w.workflow_id \
-                AND t.enabled AND t.kind = 'event' AND t.source = $3 \
-                AND t.scope_webhook = w.webhook_id::text AND t.version = r.enabled_version \
-              WHERE w.tenant_id = $1 AND w.webhook_id = $2 \
-              ORDER BY t.trigger_id LIMIT 1",
-        )
-        .bind(&tenant_id)
-        .bind(webhook_id)
-        .bind(EventSource::WebhookReceived.as_str())
-        .fetch_optional(&mut *tx)
-        .await?;
+        let row: Option<Row> = sqlx::query_as(LOOKUP_SQL)
+            .bind(&tenant_id)
+            .bind(webhook_id)
+            .fetch_optional(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(row.map(|r| Found {
             ctx: WebhookContext {
@@ -536,6 +558,7 @@ impl WebhookIntake {
         &self,
         found: &Found,
         req: &IncomingWebhook<'_>,
+        body: Value,
         dedupe: &str,
         now: DateTime<Utc>,
         ip_key: &str,
@@ -545,6 +568,19 @@ impl WebhookIntake {
             .map_err(|e| IntakeError::Audit(e.to_string()))?;
         let mut tx = self.db.begin().await?;
         storage::db_tenant::set_tenant(&mut tx, &tenant).await?;
+        // queued の上限なら何も書かない（送り手は後で同じ要求を送り直せる）。
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM workflow_run \
+             WHERE tenant_id = $1 AND workflow_id = $2 AND status = 'queued'",
+        )
+        .bind(&ctx.tenant_id)
+        .bind(ctx.workflow_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if queued >= MAX_QUEUED_RUNS {
+            tx.rollback().await?;
+            return Ok(Recorded::QueueFull);
+        }
         // 同じ受信の送り直し（署名で守った値だけから作った鍵）。
         let existing: Option<Uuid> = sqlx::query_scalar(
             "SELECT delivery_id FROM webhook_delivery \
@@ -559,34 +595,22 @@ impl WebhookIntake {
             tx.commit().await?;
             return Ok(Recorded::Duplicate(id));
         }
-        // queued の上限なら何も書かない（送り手は後で同じ要求を送り直せる）。
-        let queued: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM workflow_run \
-             WHERE tenant_id = $1 AND workflow_id = $2 AND status = 'queued'",
-        )
-        .bind(&ctx.tenant_id)
-        .bind(ctx.workflow_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if queued >= MAX_QUEUED_RUNS {
-            tx.rollback().await?;
-            return Ok(Recorded::QueueFull);
-        }
         let delivery_id = Uuid::new_v4();
-        let payload = serde_json::to_value(WebhookPayload {
+        let payload = WebhookPayload {
             delivery_id: delivery_id.to_string(),
             received_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
-            body: req.json.clone(),
+            body,
             query: query_map(&req.query),
             headers: visible_headers(&req.headers),
-        })
-        .unwrap_or(Value::Null);
-        let admits = crate::scheduler::store::trigger_filter_admits(
+        }
+        .into_value();
+        let eval = crate::scheduler::store::trigger_filter_eval(
             found.filter.as_ref(),
             &payload,
             &ctx.tenant_id,
             &found.trigger_id,
         );
+        let admits = eval == crate::scheduler::store::FilterEval::Match;
         let body_bytes = i32::try_from(req.body.len()).unwrap_or(i32::MAX);
         let id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO webhook_delivery \
@@ -652,7 +676,10 @@ impl WebhookIntake {
                     "workflow_id": ctx.workflow_id,
                     "ip_sha256": ip_key.trim_start_matches("ipfail:"),
                     "body_bytes": body_bytes,
+                    "trigger_id": found.trigger_id,
                     "filtered": !admits,
+                    // filter の評価の誤り（型の不一致など）は、ただの不一致と言い分けて残す（engine.md §5.6）。
+                    "filter_error": eval == crate::scheduler::store::FilterEval::Error,
                 }),
             },
             Chain::No,
@@ -720,10 +747,13 @@ mod tests {
 
     #[test]
     fn ip_keys_hide_the_address() {
-        let k = ip_key("203.0.113.9");
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let k = ip_key(ip("203.0.113.9"));
         assert!(k.starts_with("ipfail:") && !k.contains("203"));
-        assert_eq!(k, ip_key("203.0.113.9"));
-        assert_ne!(k, ip_key("203.0.113.10"));
+        assert_eq!(k, ip_key(ip("203.0.113.9")));
+        assert_ne!(k, ip_key(ip("203.0.113.10")));
+        // IPv4 を写した IPv6 は同じ数え口。
+        assert_eq!(k, ip_key(ip("::ffff:203.0.113.9")));
     }
 
     #[test]
@@ -758,6 +788,15 @@ mod tests {
             }
             assert_eq!(o.retry_after_secs(), (status == 429).then_some(7));
         }
+    }
+
+    #[test]
+    fn the_lookup_names_the_vocabulary_source() {
+        let literal = format!(
+            "t.source = '{}'",
+            crate::vocab::EventSource::WebhookReceived.as_str()
+        );
+        assert!(LOOKUP_SQL.contains(&literal));
     }
 
     #[test]
