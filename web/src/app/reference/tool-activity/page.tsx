@@ -218,6 +218,8 @@ const ALL_VOCAB: ToolActivityItem[] = [
   { name: "data_query", input: { table: "経費" } },
   { name: "data_schema", input: { table: "経費" } },
   { name: "data_record_write", input: { table: "経費", op: "update" } },
+  { name: "data_table_create", input: { name: "見積照会台帳" } },
+  { name: "data_table_update", input: { table: "見積照会台帳" } },
   { name: "drive.find", input: { query: "経理", kind: "folder" } },
   { name: "drive.move", input: { destination_folder_id: "root" } },
   { name: "drive.move", input: { new_name: "2026年度" } },

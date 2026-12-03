@@ -115,6 +115,13 @@ pub struct ChatWorker {
     office_engine: Option<Arc<office::engine::OfficeEngine>>,
     /// 構造化データ（data_query / data_schema / data_record_write・Task 15.7）。未配線なら提示しない。
     data: Option<data::DataStore>,
+    /// テーブルを作る・直す道具（data_table_create / data_table_update・T05）の状態の進め方のストア。
+    /// `data` と揃ったときだけ提示する。
+    data_fsm: Option<Arc<data::FsmStore>>,
+    /// 状態の進め方の「部署」を名前で引くディレクトリ（無ければ部署は列でしか指定できない）。
+    role_directory: Option<Arc<dyn crate::data_table_tool::roles::RoleDirectory>>,
+    /// ワークフローの承認待ち（状態の進め方を変えて判断できなくなる変更を断る材料）。
+    pending_approvals: Option<Arc<dyn crate::data_table_tool::PendingApprovals>>,
     /// 試運転（try_workflow・T04）の起動の入口。`workflow_store` と `try_runs` が揃ったときだけ提示する。
     try_launcher: Option<Arc<workflow_engine::WorkflowRunLauncher>>,
     /// 試運転の run の要約（try_workflow・T04）。
@@ -167,6 +174,9 @@ impl ChatWorker {
             office_creator,
             office_engine,
             data: None,
+            data_fsm: None,
+            role_directory: None,
+            pending_approvals: None,
             try_launcher: None,
             try_runs: None,
             bug_report: None,
@@ -197,6 +207,21 @@ impl ChatWorker {
     #[must_use]
     pub fn with_data(mut self, data: data::DataStore) -> Self {
         self.data = Some(data);
+        self
+    }
+
+    /// テーブルを作る・直す道具（data_table_create / data_table_update・T05）を配線する。`with_data` と揃ったときだけ
+    /// 提示する。`roles` は状態の進め方の「部署」を名前で引くディレクトリ、`pending` はワークフローの承認待ち。
+    #[must_use]
+    pub fn with_data_tables(
+        mut self,
+        fsm: Arc<data::FsmStore>,
+        roles: Option<Arc<dyn crate::data_table_tool::roles::RoleDirectory>>,
+        pending: Option<Arc<dyn crate::data_table_tool::PendingApprovals>>,
+    ) -> Self {
+        self.data_fsm = Some(fsm);
+        self.role_directory = roles;
+        self.pending_approvals = pending;
         self
     }
 
