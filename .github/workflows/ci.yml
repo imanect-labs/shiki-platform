@@ -124,7 +124,8 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 全量（main）で通常 28 分前後かかり、遅いランナーで 30 分を超えて打ち切られた（2026-12）。
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # フルワークスペースの target + rust-cache 復元でランナー既定 14GB を使い切る実績
