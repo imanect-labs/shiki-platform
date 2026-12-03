@@ -19,9 +19,14 @@ async function post(page: Page, path: string, data: unknown): Promise<{ id: stri
 
 /// 参照一覧・拒否の候補のボタンは、値を置き換えてから次のフレームで入力欄へフォーカスを戻す（sql-console.tsx の
 /// replaceRange）。戻る前に次の fill を始めると、fill の全選択の後に遅れたフォーカスが CodeMirror の選択（末尾）を
-/// 書き戻し、全選択が解けて末尾に追記される（中身が二重になる・#1075）。押した後はフォーカスが戻ったのを待つ。
+/// 書き戻し、全選択が解けて末尾に追記される（中身が二重になる・#1075）。押した後は、押したときに予約された
+/// フレームの処理が済んだ（その後のフレームまで進んだ）ことと、フォーカスが入力欄に戻ったことの両方を待つ
+/// （押してもフォーカスが入力欄に残る環境でも、予約されたフォーカスの前に次の入力を始めない）。
 async function clickAndRefocus(button: Locator, editor: Locator): Promise<void> {
   await button.click();
+  await button.page().evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
   await expect(editor).toBeFocused();
 }
 
@@ -149,6 +154,8 @@ test("SQL の画面で結合・集計・続きの読み込みができ、拒否�
   await page.mouse.wheel(0, 4000);
   const moreError = page.getByTestId("sql-more-error");
   await expect(moreError).toBeVisible();
+  // 「同じ位置を繰り返し読みに行かない」は起きないことの確かめなので、待つべき状態が無い。読み込みの失敗を
+  // 出した後の一定の間に、続きの読み込みが 1 回より増えないことを見る（この待ちは結果を待つためのものではない）。
   await page.waitForTimeout(800);
   expect(failedMore).toBe(1);
   await expect(result).toHaveAttribute("data-rows", "50");
