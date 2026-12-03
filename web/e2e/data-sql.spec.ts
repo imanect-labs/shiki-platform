@@ -199,19 +199,33 @@ test("SQL の画面で結合・集計・続きの読み込みができ、拒否�
   await expect(err).toContainText("使えない書き方です");
 
   // 見えないテーブル（bob のもの）と存在しないテーブルは、名前以外が同じ表示。候補（見えるテーブル）も
-  // 同じ集合（並びは書いた名前に近い順なので比べない）。
+  // 同じ集合。画面は候補を書いた名前に近い順に 40 件までしか出さないので（sql-result.tsx）、見えるテーブルが
+  // 40 を超えると（先に走った spec・同じ DB での繰り返しのテーブルが積み上がる）画面の候補は名前で変わる。
+  // 候補の集合はサーバの拒否（全件）で比べ、画面ではその一部であることと伏せた名前が無いことを確かめる。
   const shown = async (name: string) => {
     await editor.fill(`SELECT name FROM "${name}"`);
+    const responded = page.waitForResponse(
+      (r) => r.url().endsWith("/api/data/sql") && r.request().method() === "POST" && r.request().postDataJSON()?.sql?.includes(name),
+    );
     await page.getByTestId("sql-run").click();
+    const rejection = (await (await responded).json()) as { expected?: string[] } & Record<string, unknown>;
     await expect(err).toContainText(name);
     const message = (await err.locator("p").allInnerTexts()).join("\n").replaceAll(name, "X");
-    const candidates = (await err.getByTestId("sql-error-expected").getByRole("button").allInnerTexts()).sort();
-    return { message, candidates };
+    const buttons = await err.getByTestId("sql-error-expected").getByRole("button").allInnerTexts();
+    const expected = [...(rejection.expected ?? [])].sort();
+    expect(expected.length).toBeGreaterThan(0);
+    expect(expected).not.toContain(name);
+    for (const b of buttons) expect(expected).toContain(b);
+    expect(buttons).toHaveLength(Math.min(expected.length, 40));
+    const server = JSON.stringify({ ...rejection, expected }).replaceAll(name, "X");
+    return { message, server, buttons };
   };
   const hidden = await shown(secret);
   const absent = uniqueName("e2e_存在しない");
-  expect(await shown(absent)).toEqual(hidden);
-  expect(hidden.candidates).not.toContain(secret);
+  const missing = await shown(absent);
+  expect(missing.message).toEqual(hidden.message);
+  expect(missing.server).toEqual(hidden.server);
+  expect(hidden.buttons).not.toContain(secret);
 
   // 書きかけは再読込しても残る（ユーザー単位の保存）。保存（打ち終えて少し後）が済んだのを確かめてから読み直す。
   const draft = `SELECT name FROM "${absent}"`;
