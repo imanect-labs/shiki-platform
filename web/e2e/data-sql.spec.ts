@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { loginAs, loginViaKeycloak, uniqueName } from "./helpers";
 
@@ -15,6 +15,14 @@ async function post(page: Page, path: string, data: unknown): Promise<{ id: stri
   const res = await page.request.post(path, { headers: { "X-CSRF-Token": await csrf(page) }, data });
   expect(res.status(), await res.text()).toBe(201);
   return (await res.json()) as { id: string };
+}
+
+/// 参照一覧・拒否の候補のボタンは、値を置き換えてから次のフレームで入力欄へフォーカスを戻す（sql-console.tsx の
+/// replaceRange）。戻る前に次の fill を始めると、fill の全選択の後に遅れたフォーカスが CodeMirror の選択（末尾）を
+/// 書き戻し、全選択が解けて末尾に追記される（中身が二重になる・#1075）。押した後はフォーカスが戻ったのを待つ。
+async function clickAndRefocus(button: Locator, editor: Locator): Promise<void> {
+  await button.click();
+  await expect(editor).toBeFocused();
 }
 
 test("SQL の画面で結合・集計・続きの読み込みができ、拒否は理由と位置と候補を出す", async ({ page, browser }) => {
@@ -91,7 +99,7 @@ test("SQL の画面で結合・集計・続きの読み込みができ、拒否�
   await editor.fill("SELECT ");
   const ref = page.getByTestId("sql-reference");
   await ref.getByPlaceholder("テーブル・列を探す").fill(deal);
-  await ref.getByRole("button", { name: /^title/ }).click();
+  await clickAndRefocus(ref.getByRole("button", { name: /^title/ }), editor);
   await expect(editor).toHaveText("SELECT title");
 
   // テーブル名は補完できる。日本語で打っても候補が出て、記号を含む名前は引用符で囲んで入る。
@@ -170,7 +178,7 @@ test("SQL の画面で結合・集計・続きの読み込みができ、拒否�
   await expect(err.getByTestId("sql-error-location")).toContainText("SELECT titel");
   const first = err.getByTestId("sql-error-expected").getByRole("button").first();
   await expect(first).toHaveText("title");
-  await first.click();
+  await clickAndRefocus(first, editor);
   await expect(editor).toHaveText(`SELECT title FROM "${deal}"`);
 
   // 結合では候補が `別名.列` になる。列の誤りは修飾名ごと、別名の誤りは別名だけを置き換える。
@@ -178,11 +186,11 @@ test("SQL の画面で結合・集計・続きの読み込みができ、拒否�
   await editor.fill(`SELECT d.titel ${join}`);
   await page.getByTestId("sql-run").click();
   await expect(err.getByTestId("sql-error-expected").getByRole("button").first()).toHaveText("d.title");
-  await err.getByTestId("sql-error-expected").getByRole("button").first().click();
+  await clickAndRefocus(err.getByTestId("sql-error-expected").getByRole("button").first(), editor);
   await expect(editor).toHaveText(`SELECT d.title ${join}`);
   await editor.fill(`SELECT x.title ${join}`);
   await page.getByTestId("sql-run").click();
-  await err.getByTestId("sql-error-expected").getByRole("button", { name: "d", exact: true }).click();
+  await clickAndRefocus(err.getByTestId("sql-error-expected").getByRole("button", { name: "d", exact: true }), editor);
   await expect(editor).toHaveText(`SELECT d.title ${join}`);
 
   // 部分集合外（DML）: 理由。
@@ -205,8 +213,13 @@ test("SQL の画面で結合・集計・続きの読み込みができ、拒否�
   expect(await shown(absent)).toEqual(hidden);
   expect(hidden.candidates).not.toContain(secret);
 
-  // 書きかけは再読込しても残る（ユーザー単位の保存）。
-  await page.waitForTimeout(600);
+  // 書きかけは再読込しても残る（ユーザー単位の保存）。保存（打ち終えて少し後）が済んだのを確かめてから読み直す。
+  const draft = `SELECT name FROM "${absent}"`;
+  await expect
+    .poll(() =>
+      page.evaluate(() => Object.entries(window.localStorage).find(([k]) => k.startsWith("shiki.sql-drafts.v1@"))?.[1] ?? null),
+    )
+    .toBe(draft);
   await page.reload();
-  await expect(editor).toHaveText(`SELECT name FROM "${absent}"`);
+  await expect(editor).toHaveText(draft);
 });
