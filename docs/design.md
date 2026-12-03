@@ -1414,7 +1414,7 @@ flowchart TB
 - **Webhook の受信（ワークフローの `webhook.received`・#1474）**: 外部のシステムからの POST でワークフローを起こす受け口を、
   app-gateway の**hooks リスナ**（第2〜第4リスナと別のポート・オリジン）に置く。§4.13 の sites リスナと同じく
   `AuthContext` を作らず、宛先は URL のトークンから引いた行だけで決め、署名（HMAC）・レート制限・冪等・監査は
-  workflow-engine の `WebhookIntake`（単一チョークポイント）に閉じる。正本は [workflow/engine.md](./workflow/engine.md) §5.7、
+  workflow-engine の `WebhookIntake`（単一チョークポイント）に閉じる。テナントの管理者がテナント設定で許可するまで開かない（既定オフ）。正本は [workflow/engine.md](./workflow/engine.md) §5.7、
   落とし穴は PIT-92。
 - **配布**: マニフェストartifact→内部レジストリへ不変publish→同意インストール（所有テーブル自動プロビジョン＋ReBAC付与）。
   信頼ティア（first-party署名/in-house同意/将来marketplace審査）、オンプレ署名バンドル（ネット不要）、SDK＋CLI（`shiki app init/dev/publish`）。

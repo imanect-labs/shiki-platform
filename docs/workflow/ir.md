@@ -388,7 +388,7 @@ skip 伝播の**実行アルゴリズム**（どの TX でどう dead を伝播�
 ```
 
 - 外部のシステムが HTTPS で POST すると run が起きる。**非同期**で、受け口は受け付けた時点で 202 を返し、run の終わりを待たない。受け口・署名・冪等・レート制限の正は [engine.md](./engine.md) §5.7。run の結果を応答で返す形（#1475）と、実行の途中で呼び出しを待つ形（#1476）はまだ無い。`control.wait` の `kind: event` ではこの source を使えない（V3 の `ir.unknown_event_source`）。
-- **`scope` は `{ "webhook": "<uuid リテラル（小文字・ハイフンつき）>" }` だけ**（データ変更の `table` と同じ形の束縛）。uuid はサーバーが発行した受け口（engine.md §2 の `workflow_webhook`）の id で、URL と署名の鍵はそちらが持ち、**IR には書かない**。`$from`・空・ほかのキーは `ir.bad_event_scope`。受け口は、エディタのトリガの設定で「URL を発行」したときにワークフローに 1 つ作られ、エディタが id を `scope.webhook` に書く（engine.md §5.7.2）。
+- **`scope` は `{ "webhook": "<uuid リテラル（小文字・ハイフンつき）>" }` だけ**（データ変更の `table` と同じ形の束縛）。uuid はサーバーが発行した受け口（engine.md §2 の `workflow_webhook`）の id で、URL と署名の鍵はそちらが持ち、**IR には書かない**。`$from`・空・ほかのキーは `ir.bad_event_scope`。受け口は、エディタのトリガの設定で「URL を発行」したときにワークフローに 1 つ作られ、エディタが id を `scope.webhook` に書く（engine.md §5.7.2）。テナントの管理者が Webhook を許可していない（既定）テナントでは発行できない（engine.md §5.7.1）。
 - 保存時に、`scope.webhook` がこのワークフローの受け口であることを照合する（V4。無い id・ほかのワークフローの id・削除した受け口は `ir.unknown_webhook`）。同じ id を 2 つのトリガに書けば `ir.duplicate_webhook`（1 つの受け口は 1 つのトリガだけを起こす）。ワークフローを複製したときは受け口を引き継がないので、複製先で URL を発行し直す。
 - 版を作り直しても、`scope.webhook` が同じなら同じ URL のまま受ける。1 つの IR に `webhook.received` を複数置いてよい（それぞれ別の受け口）。
 - `filter` はほかの event と同じ条件木（§3.3）。合わない受信は記録だけして run を作らない。
