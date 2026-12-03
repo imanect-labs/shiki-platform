@@ -1807,7 +1807,7 @@ async fn snapshot_read_includes_committed_but_unrelayed_changes() {
         .await
         .unwrap();
     let before = storage::event::stream_bounds(
-        &mut *fx.pool.acquire().await.unwrap(),
+        &mut fx.pool.acquire().await.unwrap(),
         &format!("{}:{}", fx.store.stream_config().consumer, fx.table),
     )
     .await
