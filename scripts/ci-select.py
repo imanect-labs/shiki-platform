@@ -711,11 +711,12 @@ def cargo_failures(log: str) -> list[dict]:
 def retry_args(failure: dict, full: bool) -> str:
     """落ちたバイナリだけを回し直す cargo の引数。
 
-    全量の run は `--workspace` で計装ビルドしているので、結合テスト（--test）は `--workspace` のまま絞る
-    （`-p` にするとフィーチャ集合が変わって計装ビルドがやり直しになる）。lib・doc は名前で絞れないので `-p` にする。
+    全量の run は `--workspace` で計装ビルドしているので、結合テスト（--test）とバイナリ（--bin）は `--workspace` のまま
+    名前で絞る（`-p` にするとフィーチャ集合が変わって計装ビルドがやり直しになり、coverage の shard 1 で 4 分かかった）。
+    lib・doc は名前で絞れないので `-p` にする。
     """
-    if failure["kind"] == "test" and full:
-        return f"--workspace --test {failure['name']}"
+    if failure["kind"] in ("test", "bin") and full and failure["name"]:
+        return f"--workspace --{failure['kind']} {failure['name']}"
     args = f"-p {failure['package']}"
     if failure["kind"]:
         args += f" --{failure['kind']}"

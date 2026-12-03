@@ -333,6 +333,9 @@ class SelectionGapTest(unittest.TestCase):
         self.assertEqual(ci.retry_args(it, True), "--workspace --test storage_it")
         self.assertEqual(ci.retry_args(it, False), "-p shiki-storage --test storage_it")
         self.assertEqual(ci.retry_args(lib, True), "-p shiki-yui --lib")
+        binary = {"package": "shiki-api", "kind": "bin", "name": "shiki-server", "tests": []}
+        self.assertEqual(ci.retry_args(binary, True), "--workspace --bin shiki-server")
+        self.assertEqual(ci.retry_args(binary, False), "-p shiki-api --bin shiki-server")
 
     def test_coverage_retry_writes_targets_and_flaky_names(self):
         with tempfile.TemporaryDirectory() as tmp:
