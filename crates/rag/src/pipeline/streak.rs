@@ -2,13 +2,27 @@
 //!
 //! relay・consumer・まとめての取り込みのループは、失敗しても次の周期でやり直す（Tx はロールバックされ、
 //! outbox・ジョブは未処理のまま残る）。DB 接続の一瞬の途切れのような一時的な失敗が 1 回起きただけで
-//! ERROR を出すと、運用の障害通知に載ってしまう。そこで一時的な失敗は連続回数を数え、
-//! [`ESCALATE_AFTER`] 回続いたときだけ ERROR にする。再試行しても直らない恒久エラーは 1 回目から ERROR。
+//! ERROR を出すと、運用の障害通知に載ってしまう。そこで一時的な失敗は WARN に留め、次のどちらかで ERROR にする。
+//!
+//! - [`ESCALATE_AFTER`] 回続けて失敗した（成功を挟まない障害）。
+//! - 成功を挟んでいても、直近 [`WINDOW`] の間に [`WINDOW_LIMIT`] 回失敗した（断続的に続く障害）。
+//!
+//! 再試行しても直らない恒久エラーは 1 回目から ERROR。
+//!
+//! ログの target はループを置いた `pipeline` のモジュール（[`super::LOG_TARGET`]）にそろえる。
+//! この部品のモジュール名（`…::streak`）で出すと、target で絞る障害通知や名寄せから外れる。
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use crate::error::RagError;
 
 /// 一時的な失敗がこの回数続いたら ERROR にする。
 pub(super) const ESCALATE_AFTER: u32 = 5;
+/// 断続的な失敗を数える期間。
+pub(super) const WINDOW: Duration = Duration::from_mins(10);
+/// [`WINDOW`] の間の失敗がこの回数に達したら、成功を挟んでいても ERROR にする。
+pub(super) const WINDOW_LIMIT: usize = 10;
 
 /// ログの水準。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,52 +33,86 @@ pub(super) enum Severity {
     Error,
 }
 
-/// 1 つのループの連続失敗の回数。成功で 0 に戻る。
-#[derive(Debug, Default)]
+/// 1 つのループの失敗の数え方とログの文言。
+#[derive(Debug)]
 pub(super) struct FailureStreak {
-    count: u32,
+    /// ERROR のときの文言（障害通知の名寄せに使われるので、変えない）。
+    error_message: &'static str,
+    /// WARN のときの文言。
+    warn_message: &'static str,
+    /// 連続失敗の回数（成功で 0 に戻る）。
+    consecutive: u32,
+    /// 直近の失敗の時刻（[`WINDOW`] より古いものは捨てる・最大 [`WINDOW_LIMIT`] 件）。
+    recent: VecDeque<Instant>,
 }
 
 impl FailureStreak {
-    /// 成功した（連続回数を 0 に戻す）。
-    pub(super) fn succeeded(&mut self) {
-        self.count = 0;
-    }
-
-    /// 失敗した。連続回数を進め、出すべき水準を返す。
-    pub(super) fn failed(&mut self, error: &RagError) -> Severity {
-        self.count = self.count.saturating_add(1);
-        if !error.is_transient() || self.count >= ESCALATE_AFTER {
-            Severity::Error
-        } else {
-            Severity::Warn
+    pub(super) fn new(error_message: &'static str, warn_message: &'static str) -> Self {
+        Self {
+            error_message,
+            warn_message,
+            consecutive: 0,
+            recent: VecDeque::with_capacity(WINDOW_LIMIT),
         }
     }
 
-    /// いまの連続失敗の回数。
-    #[cfg(test)]
-    fn count(&self) -> u32 {
-        self.count
+    /// ループの 1 周の結果を受け取り、失敗ならログを 1 行出す。各ループは 1 周に 1 回だけこれを呼ぶ。
+    pub(super) fn observe<T>(&mut self, result: &Result<T, RagError>) {
+        self.observe_at(result, Instant::now());
     }
 
-    /// 失敗を数えて、水準に応じたログを出す（`what` はループの名前・固定文字列）。
-    pub(super) fn log_failure(&mut self, what: &'static str, error: &RagError) {
-        let severity = self.failed(error);
-        let streak = self.count;
+    fn observe_at<T>(&mut self, result: &Result<T, RagError>, now: Instant) {
+        let Err(error) = result else {
+            self.consecutive = 0;
+            return;
+        };
+        let severity = self.failed_at(error, now);
+        let streak = self.consecutive;
+        let recent = self.recent.len();
         let kind = error.kind();
         match severity {
             Severity::Warn => tracing::warn!(
+                target: super::LOG_TARGET,
                 error = %error,
                 kind,
                 streak,
-                "{what}に失敗（一時的な失敗とみて次周期で再試行）"
+                recent,
+                "{}",
+                self.warn_message
             ),
             Severity::Error => tracing::error!(
+                target: super::LOG_TARGET,
                 error = %error,
                 kind,
                 streak,
-                "{what}に失敗（次周期で再試行）"
+                recent,
+                "{}",
+                self.error_message
             ),
+        }
+    }
+
+    /// 失敗を数え、出すべき水準を返す。
+    fn failed_at(&mut self, error: &RagError, now: Instant) -> Severity {
+        self.consecutive = self.consecutive.saturating_add(1);
+        while self
+            .recent
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= WINDOW_LIMIT {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(now);
+        if !error.is_transient()
+            || self.consecutive >= ESCALATE_AFTER
+            || self.recent.len() >= WINDOW_LIMIT
+        {
+            Severity::Error
+        } else {
+            Severity::Warn
         }
     }
 }
@@ -78,40 +126,86 @@ mod tests {
 
     use super::*;
 
-    fn transient() -> RagError {
-        RagError::Db(sqlx::Error::PoolTimedOut)
+    const RELAY_ERROR: &str = "outbox relay に失敗（次周期で再試行）";
+    const RELAY_WARN: &str = "outbox relay に失敗（一時的な失敗とみて次周期で再試行）";
+
+    fn relay() -> FailureStreak {
+        FailureStreak::new(RELAY_ERROR, RELAY_WARN)
     }
 
-    fn permanent() -> RagError {
-        RagError::Config("壊れた設定".into())
+    fn transient() -> Result<(), RagError> {
+        Err(RagError::Db(sqlx::Error::PoolTimedOut))
+    }
+
+    fn permanent() -> Result<(), RagError> {
+        Err(RagError::Config("壊れた設定".into()))
+    }
+
+    fn severity(s: &mut FailureStreak, r: &Result<(), RagError>, now: Instant) -> Severity {
+        s.failed_at(r.as_ref().unwrap_err(), now)
     }
 
     #[test]
     fn 一時的な失敗は続くまで_warn_で_続いたら_error() {
-        let mut s = FailureStreak::default();
+        let mut s = relay();
+        let t = Instant::now();
         for i in 1..ESCALATE_AFTER {
-            assert_eq!(s.failed(&transient()), Severity::Warn, "{i} 回目");
+            assert_eq!(
+                severity(&mut s, &transient(), t),
+                Severity::Warn,
+                "{i} 回目"
+            );
         }
-        assert_eq!(s.failed(&transient()), Severity::Error);
-        assert_eq!(s.failed(&transient()), Severity::Error);
-        assert_eq!(s.count(), ESCALATE_AFTER + 1);
+        assert_eq!(severity(&mut s, &transient(), t), Severity::Error);
+        assert_eq!(severity(&mut s, &transient(), t), Severity::Error);
     }
 
     #[test]
-    fn 成功を挟むと連続回数が戻る() {
-        let mut s = FailureStreak::default();
+    fn 成功を挟むと連続回数は戻る() {
+        let mut s = relay();
+        let t = Instant::now();
         for _ in 1..ESCALATE_AFTER {
-            s.failed(&transient());
+            s.observe_at(&transient(), t);
         }
-        s.succeeded();
-        assert_eq!(s.count(), 0);
-        assert_eq!(s.failed(&transient()), Severity::Warn);
+        s.observe_at(&Ok(()), t);
+        assert_eq!(s.consecutive, 0);
+        assert_eq!(severity(&mut s, &transient(), t), Severity::Warn);
+    }
+
+    #[test]
+    fn 成功を挟む断続的な失敗も_期間内に重なれば_error() {
+        let mut s = relay();
+        let t = Instant::now();
+        let step = WINDOW / (WINDOW_LIMIT as u32 * 2);
+        for i in 0..WINDOW_LIMIT - 1 {
+            let now = t + step * i as u32;
+            assert_eq!(severity(&mut s, &transient(), now), Severity::Warn, "{i}");
+            s.observe_at(&Ok(()), now);
+        }
+        let now = t + step * (WINDOW_LIMIT as u32 - 1);
+        assert_eq!(severity(&mut s, &transient(), now), Severity::Error);
+    }
+
+    #[test]
+    fn 期間より古い失敗は数えない() {
+        let mut s = relay();
+        let t = Instant::now();
+        for _ in 0..WINDOW_LIMIT - 1 {
+            s.observe_at(&transient(), t);
+            s.observe_at(&Ok(()), t);
+        }
+        let later = t + WINDOW;
+        assert_eq!(severity(&mut s, &transient(), later), Severity::Warn);
+        assert_eq!(s.recent.len(), 1);
     }
 
     #[test]
     fn 恒久エラーは1回目から_error() {
-        let mut s = FailureStreak::default();
-        assert_eq!(s.failed(&permanent()), Severity::Error);
+        let mut s = relay();
+        assert_eq!(
+            severity(&mut s, &permanent(), Instant::now()),
+            Severity::Error
+        );
     }
 
     /// 出力されたログ行を溜める書き込み先。
@@ -148,32 +242,44 @@ mod tests {
 
     #[test]
     fn relay_の1回きりの_db_の失敗は_error_で出さない() {
-        let log = captured(|| {
-            FailureStreak::default().log_failure("outbox relay の処理", &transient());
-        });
+        let log = captured(|| relay().observe(&transient()));
+        assert_eq!(log.lines().count(), 1, "{log}");
         assert!(log.contains(" WARN "), "{log}");
         assert!(!log.contains("ERROR"), "{log}");
-        assert!(log.contains("outbox relay の処理に失敗"), "{log}");
+        assert!(log.contains(RELAY_WARN), "{log}");
         assert!(log.contains("kind=\"db\""), "{log}");
     }
 
     #[test]
-    fn relay_の失敗が続くと_error_で出す() {
+    fn relay_の失敗が続くと_error_を1周に1行だけ出す() {
         let log = captured(|| {
-            let mut s = FailureStreak::default();
+            let mut s = relay();
             for _ in 0..ESCALATE_AFTER {
-                s.log_failure("outbox relay の処理", &transient());
+                s.observe(&transient());
             }
         });
+        // 1 周に 1 行（ERROR と WARN の二重出力をしない）。
+        assert_eq!(log.lines().count(), ESCALATE_AFTER as usize, "{log}");
         let errors: Vec<&str> = log.lines().filter(|l| l.contains("ERROR")).collect();
         assert_eq!(errors.len(), 1, "{log}");
         assert!(
             errors[0].contains(&format!("streak={ESCALATE_AFTER}")),
             "{log}"
         );
-        assert!(
-            errors[0].contains("outbox relay の処理に失敗（次周期で再試行）"),
-            "{log}"
-        );
+        assert!(errors[0].contains(RELAY_ERROR), "{log}");
+    }
+
+    #[test]
+    fn 成功はログを出さない() {
+        let log = captured(|| relay().observe(&Ok::<usize, RagError>(3)));
+        assert!(log.is_empty(), "{log}");
+    }
+
+    #[test]
+    fn ログの_target_はループのモジュールにそろえる() {
+        assert_eq!(super::super::LOG_TARGET, "rag::pipeline");
+        let log = captured(|| relay().observe(&permanent()));
+        assert!(log.contains(" rag::pipeline: "), "{log}");
+        assert!(!log.contains("pipeline::streak"), "{log}");
     }
 }

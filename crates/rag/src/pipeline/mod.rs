@@ -32,6 +32,9 @@ use crate::fulltext::FulltextIndex;
 use crate::parser::DocumentParser;
 use crate::vector_store::VectorStore;
 
+/// パイプラインの常駐ループのログの target（障害通知はこの target とメッセージで名寄せする）。
+const LOG_TARGET: &str = module_path!();
+
 /// RAG インジェストのキュー名。
 pub const RAG_INGEST_QUEUE: &str = "rag_ingest";
 
@@ -129,30 +132,27 @@ async fn run_as_leader(deps: &Arc<PipelineDeps>) -> Result<(), crate::error::Rag
     let consume_deps = Arc::clone(deps);
     let relay_loop = async move {
         let interval = std::time::Duration::from_millis(relay_deps.config.relay_poll_ms);
-        let mut streak = streak::FailureStreak::default();
+        let mut streak = streak::FailureStreak::new(
+            "outbox relay に失敗（次周期で再試行）",
+            "outbox relay に失敗（一時的な失敗とみて次周期で再試行）",
+        );
         loop {
-            match relay::relay_once(&relay_deps.pool, &relay_deps.config).await {
-                Ok(_) => streak.succeeded(),
-                Err(e) => streak.log_failure("outbox relay の処理", &e),
-            }
+            streak.observe(&relay::relay_once(&relay_deps.pool, &relay_deps.config).await);
             tokio::time::sleep(interval).await;
         }
     };
     let consume_loop = async move {
         let idle = std::time::Duration::from_millis(consume_deps.config.relay_poll_ms);
-        let mut streak = streak::FailureStreak::default();
+        let mut streak = streak::FailureStreak::new(
+            "consumer ループに失敗（次周期で再試行）",
+            "consumer ループに失敗（一時的な失敗とみて次周期で再試行）",
+        );
         loop {
-            match consumer::consume_once(&consume_deps).await {
-                // バッチが満杯だった場合は待たずに続けて取りに行く。
-                Ok(n) if n >= consume_deps.config.consumer_concurrency => streak.succeeded(),
-                Ok(_) => {
-                    streak.succeeded();
-                    tokio::time::sleep(idle).await;
-                }
-                Err(e) => {
-                    streak.log_failure("consumer ループ", &e);
-                    tokio::time::sleep(idle).await;
-                }
+            let result = consumer::consume_once(&consume_deps).await;
+            streak.observe(&result);
+            // バッチが満杯だった場合は待たずに続けて取りに行く。
+            if !matches!(result, Ok(n) if n >= consume_deps.config.consumer_concurrency) {
+                tokio::time::sleep(idle).await;
             }
         }
     };
@@ -160,21 +160,16 @@ async fn run_as_leader(deps: &Arc<PipelineDeps>) -> Result<(), crate::error::Rag
     // 取り込みの記録が無いファイルのまとめての取り込み（D-126）。リーダーだけが少しずつ outbox へ積む。
     let backfill_deps = Arc::clone(deps);
     let backfill_loop = async move {
-        let mut streak = streak::FailureStreak::default();
+        let mut streak = streak::FailureStreak::new(
+            "取り込みのまとめての取り込みに失敗（次周期で再試行）",
+            "取り込みのまとめての取り込みに失敗（一時的な失敗とみて次周期で再試行）",
+        );
         loop {
-            let pause = match backfill::step_once(&backfill_deps).await {
-                Ok(outcome) => {
-                    streak.succeeded();
-                    if matches!(outcome, backfill::StepOutcome::Advanced { done: false, .. }) {
-                        backfill::BUSY
-                    } else {
-                        backfill::IDLE
-                    }
-                }
-                Err(e) => {
-                    streak.log_failure("取り込みのまとめての取り込み", &e);
-                    backfill::IDLE
-                }
+            let result = backfill::step_once(&backfill_deps).await;
+            streak.observe(&result);
+            let pause = match result {
+                Ok(backfill::StepOutcome::Advanced { done: false, .. }) => backfill::BUSY,
+                _ => backfill::IDLE,
             };
             tokio::time::sleep(pause).await;
         }
