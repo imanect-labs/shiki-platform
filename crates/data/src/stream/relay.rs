@@ -108,9 +108,9 @@ impl DataStore {
     /// - 台帳 consumer が未登録のプロセスでは回さない（未登録の claim はバックログ全件を拾う）。
     /// - 未採番が無いテーブルでは何もロックしない。
     /// - 量は [`CATCH_UP_BATCHES`] バッチ・時間は [`CATCH_UP_DEADLINE_MS`] まで（ロック待ちを含む全体）。
-    ///   失敗・時間切れは読取を止めない（その Tx の採番は巻き戻り、基準位置が古いだけで、ページ間の一貫性は
-    ///   変わらない）。バッチ数の上限に達したときは採番できた分だけ基準位置に入り、残りは従来どおり
-    ///   「基準位置より後」になる。
+    ///   1 バッチごとに Tx を分け、全テーブル共通の採番行のロックをバッチの間で離す。失敗・時間切れは
+    ///   読取を止めない（途中のバッチは巻き戻り、それまでのバッチの採番だけが残る）。採番しきれなかった
+    ///   変更は修正前と同じく「基準位置より後」になる（基準位置が古いだけで、ページ間の一貫性は変わらない）。
     pub(crate) async fn catch_up_stream(&self, tenant_id: &str, table_id: Uuid) {
         // 全体の上限（`lock_timeout` はロック 1 回ごとの上限なので、合計はここで切る）。打ち切った Tx は
         // 落として巻き戻る（採番は途中まで残らない）。
@@ -129,13 +129,9 @@ impl DataStore {
     async fn try_catch_up_stream(&self, tenant_id: &str, table_id: Uuid) -> Result<(), DataError> {
         let st = |e: storage::StorageError| DataError::Internal(format!("outbox: {e}"));
         let ledger = self.stream_config.consumer.as_str();
-        let mut tx = self
-            .pools
-            .for_tenant(tenant_id)
-            .begin()
-            .await
-            .map_err(map_db)?;
-        let registered = storage::event::registered_consumers(&mut tx)
+        let pool = self.pools.for_tenant(tenant_id);
+        let mut conn = pool.acquire().await.map_err(map_db)?;
+        let registered = storage::event::registered_consumers(&mut conn)
             .await
             .map_err(st)?;
         if !registered.iter().any(|n| n == ledger) {
@@ -145,7 +141,7 @@ impl DataStore {
         // 未採番が無ければ何もロックしない（台帳 consumer の採番行は全テーブル共通で、常駐リレーや
         // 他のテーブルの読取を待たせる）。
         let pending = storage::event::undelivered_table_events(
-            &mut tx,
+            &mut conn,
             ledger,
             tenant_id,
             RECORD_CHANGED_EVENT,
@@ -156,19 +152,23 @@ impl DataStore {
         )
         .await
         .map_err(st)?;
+        drop(conn);
         if pending.is_empty() {
             return Ok(());
         }
-        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
-            .bind(CATCH_UP_DEADLINE_MS.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(map_db)?;
-        // 常駐リレーと同じ順（台帳 consumer の採番行 → outbox の行）でロックする。
-        storage::event::lock_consumer_seq(&mut tx, ledger, None)
-            .await
-            .map_err(st)?;
+        // 1 バッチ = 1 Tx（常駐リレーと同じ）。採番行のロックはバッチごとに離し、常駐リレーや他の
+        // テーブルの読取を何バッチも続けて待たせない。
         for _ in 0..CATCH_UP_BATCHES {
+            let mut tx = pool.begin().await.map_err(map_db)?;
+            sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                .bind(CATCH_UP_DEADLINE_MS.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(map_db)?;
+            // 常駐リレーと同じ順（台帳 consumer の採番行 → outbox の行）でロックする。
+            storage::event::lock_consumer_seq(&mut tx, ledger, None)
+                .await
+                .map_err(st)?;
             let events = storage::event::claim_table_undelivered(
                 &mut tx,
                 ledger,
@@ -181,11 +181,11 @@ impl DataStore {
             .map_err(st)?;
             let n = events.len();
             self.relay_events(&mut tx, events).await?;
+            tx.commit().await.map_err(map_db)?;
             if n < RELAY_BATCH_LEN {
                 break;
             }
         }
-        tx.commit().await.map_err(map_db)?;
         Ok(())
     }
 
