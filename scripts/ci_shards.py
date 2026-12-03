@@ -6,7 +6,7 @@ Playwright の `--shard` はファイル名の順にテストの数で区切る�
 （足したばかりの spec・テスト）は既定の見積もりで入れるので、表が古くても**回すものの集合は変わらない**（偏るだけ）。
 
   E2E       選んだ spec を shard に分け、shard ごとの Playwright の引数（spec のパスの正規表現）を出す。
-            shard の数は見積もりの合計から決める（1 shard の目安 E2E_SHARD_TARGET 秒・上限 E2E_MAX_SHARDS）。
+            shard の数は見積もりの合計から決める（1 shard の目安 E2E_SHARD_TARGET 秒・上限 E2E_MAX_SHARDS。上限は同時に動くジョブの数（組織の上限で待たされる）との釣り合い）。
   coverage  全量のときだけ COVERAGE_SHARDS に分ける。全 shard が同じ `--workspace` で計装ビルドし（フィーチャの
             集合を揃えて関数の識別子を一致させ、profdata を合算できるようにする）、`--test` で自分の結合テストだけを
             回す。lib / bin のユニットテストは `-p` でしか絞れないので shard 1 がまとめて持つ。shard 1 は合算と
@@ -27,8 +27,8 @@ TIMINGS = "ci/test-timings.json"
 E2E_DIR = "web/e2e/"
 # Playwright の既定の testMatch（`**/*.@(spec|test).?(c|m)[jt]s?(x)`）。testDir（web/e2e）の下を深さに関係なく拾う。
 E2E_TEST_FILE = re.compile(r"\.(spec|test)\.[cm]?[jt]sx?$")
-E2E_SHARD_TARGET = 420.0
-E2E_MAX_SHARDS = 8
+E2E_SHARD_TARGET = 600.0
+E2E_MAX_SHARDS = 6
 # 表に無い spec の見積もり（秒）。表の中央値に近い値。
 E2E_DEFAULT = 15.0
 

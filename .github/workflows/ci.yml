@@ -387,6 +387,7 @@ jobs:
   # 含む workspace 除外クレートを専用ジョブでビルドし、外部パス/URL 参照・DML/DDL・
   # クォータ超過の adversarial テストを走らせる（メイン rust ジョブに DuckDB を混ぜない）。
   tabular-runner:
+    # coverage ジョブがこの名前の前方一致（"Tabular runner ("）で完了を待つ（scripts/ci-wait-jobs.sh）。変えるなら両方を直す。
     name: Tabular runner (隔離 DuckDB・PIT-39 adversarial)
     # compose（smoke / E2E）のイメージにランナーを焼くので、compose を回すときも要る。
     needs: [changes]
@@ -538,7 +539,10 @@ jobs:
     name: "Coverage (cargo-llvm-cov, gate 80%) ${{ matrix.shard }}/${{ matrix.total }}"
     # tabular の結合テスト（tabular_http_it / workflow_nodes_it の csv.*）は隔離ランナーが無いと
     # 黙ってスキップされ、CSV クエリ経路が計測にも検証にも入らない。tabular-runner の成果物を使う。
-    needs: [changes, tabular-runner]
+    # needs には入れず、計装ビルドを先に進めてから、テストの直前に tabular-runner の完了を待つ（下の
+    # 「tabular-runner の完了を待つ」）。needs にすると coverage の開始が 4〜5 分遅れ、CI の 1 周を決めていた。
+    # tabular-runner は rust の変更で必ず回る（if の条件が rust を含む）ので、待つ相手が無いことは無い。
+    needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     # 全量の 1 shard は準備＋計装ビルド＋テストで 15〜20 分（shard 1 は他の shard を待つ分が乗る）。その 2 倍程度。
@@ -584,14 +588,6 @@ jobs:
       - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
         with:
           tool: cargo-llvm-cov
-      # 隔離 DuckDB ランナー（tabular-runner の成果物）。artifact は実行ビットを落とすので付け直す。
-      - name: download tabular runner binary (tabular-runner の成果物)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: shiki-tabular-runner-bin
-          path: ${{ runner.temp }}/tabular-runner
-      - name: make tabular runner executable
-        run: chmod +x "$RUNNER_TEMP/tabular-runner/shiki-tabular-runner"
       # live 依存（OpenFGA / Redis）を起動し、結合テストのカバレッジも算入する。
       # これにより fga_http / client（OpenFGA 経路）と redis_store（Redis 経路）も
       # 単体テストでは届かない実経路をカバーした上で全体カバレッジを評価する。
@@ -620,6 +616,42 @@ jobs:
       # 過去の profraw/profdata が混入し得る。計測前に明示的に掃除して当該 run のみを反映させる。
       - name: clean stale coverage artifacts
         run: cargo llvm-cov clean --workspace
+      # 全量: 計装ビルドを、tabular-runner・compose を待つ前に済ませる。どのテストにも当たらない名前で絞って
+      # バイナリを起こすだけにする（計測は 0 回の分しか増えない）。shard 1 は report に計装した全テストバイナリを
+      # 使うので全部を、ほかの shard は担当の target だけをビルドする（どちらも同じ `--workspace` なので、下の
+      # テストで作り直さない）。選択実行（PR）はビルドとテストを今までどおり下で続けて行う。
+      - name: "計装ビルド（全量・テストの前に）"
+        if: needs.changes.outputs.full == 'true'
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ matrix.total }}
+          SHARD_ARGS: ${{ matrix.args }}
+        run: |
+          args=$SHARD_ARGS
+          if [ "$SHARD" = "1" ] && [ "$SHARD_TOTAL" -gt 1 ]; then args=""; fi
+          # 0 件のテストの行がバイナリの数だけ並ぶので、ログはファイルに置き、落ちたときだけ末尾を出す。
+          # shellcheck disable=SC2086
+          if ! cargo llvm-cov --no-report --workspace $args -- --exact __ci_coverage_build_only__ > cargo-build-only.log 2>&1; then
+            tail -n 200 cargo-build-only.log
+            exit 1
+          fi
+          grep -E 'Finished|^warning' cargo-build-only.log | tail -n 5
+          echo "起こしたテストバイナリ: $(grep -c 'Running ' cargo-build-only.log)"
+      - name: tabular-runner の完了を待つ
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash scripts/ci-wait-jobs.sh "Tabular runner (" 1
+      # 隔離 DuckDB ランナー（tabular-runner の成果物）。artifact は実行ビットを落とすので付け直す。
+      - name: download tabular runner binary (tabular-runner の成果物)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shiki-tabular-runner-bin
+          path: ${{ runner.temp }}/tabular-runner
+      - name: make tabular runner executable
+        run: chmod +x "$RUNNER_TEMP/tabular-runner/shiki-tabular-runner"
       - name: wait for services healthy
         wait: compose-up
       # 単体＋結合テストをまとめて計測（各 *_TEST_* env を見て結合テストが実走する）。
@@ -664,14 +696,8 @@ jobs:
             cargo llvm-cov --no-report --no-fail-fast "$@" 2>&1 | tee "$log" || failed_logs+=("$log")
           }
           if [ "$FULL" = "true" ]; then
-            if [ "$SHARD" = "1" ] && [ "$SHARD_TOTAL" -gt 1 ]; then
-              # report は計装した全テストバイナリを使うので、shard 1 は他の shard の担当もビルドしておく。どのテストにも
-              # 当たらない名前で絞って全バイナリを起こすだけにする（計測は 0 回の分しか増えない）。
-              echo "::group::全テストバイナリの計装ビルド（report 用）"
-              cargo llvm-cov --no-report --workspace -- --exact __ci_coverage_build_only__ 2>&1 | tee cargo-build-all.log
-              echo "::endgroup::"
-            fi
-            # 担当の target だけを回す（matrix.args・語分割させる）。ビルドは上と同じ `--workspace` なので作り直さない。
+            # 担当の target だけを回す（matrix.args・語分割させる）。ビルドは上の計装ビルドと同じ `--workspace` なので
+            # 作り直さない。
             # shellcheck disable=SC2086
             run_stage cargo-test-all.log --workspace $SHARD_ARGS
           else
@@ -789,22 +815,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           TOTAL: ${{ matrix.total }}
           PREFIX: "Coverage (cargo-llvm-cov, gate 80%) "
-        run: |
-          while :; do
-            # filter=latest: 失敗したジョブだけを再実行したときは、各ジョブの最新の試行を見る。
-            others=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
-              --jq "[.jobs[] | select((.name | startswith(env.PREFIX)) and .name != (env.PREFIX + \"1/\" + env.TOTAL))]")
-            n=$(jq length <<< "$others")
-            done_n=$(jq '[.[] | select(.status == "completed")] | length' <<< "$others")
-            bad=$(jq -r '[.[] | select(.status == "completed" and .conclusion != "success") | "\(.name)=\(.conclusion)"] | join(", ")' <<< "$others")
-            echo "他の shard: ${done_n}/${n} 完了"
-            if [ -n "$bad" ]; then
-              echo "::error::他の shard が成功しなかったので合算できない: $bad"
-              exit 1
-            fi
-            if [ "$n" -eq $((TOTAL - 1)) ] && [ "$done_n" -eq "$n" ]; then break; fi
-            sleep 15
-          done
+        run: bash scripts/ci-wait-jobs.sh "$PREFIX" $((TOTAL - 1)) "${PREFIX}1/${TOTAL}"
       - name: "download profdata（shard 1）"
         if: matrix.shard == 1 && matrix.total > 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1340,8 +1351,8 @@ jobs:
   web-e2e:
     name: "Web E2E (Playwright: ログイン→保護ページ→ログアウト) ${{ matrix.shard }}/${{ matrix.total }}"
     runs-on: ubuntu-latest
-    # 1 shard は準備 4 分＋テスト 7 分前後（下の割り当ての目安）。流し直しが入っても収まるよう 2 倍強にする。
-    timeout-minutes: 25
+    # 1 shard は準備 4 分＋テスト 10 分前後（下の割り当ての目安）。流し直しが入っても収まるよう 2 倍程度にする。
+    timeout-minutes: 30
     # 1 ジョブ（1 worker）では 30 分に収まらないので、spec を shard に分けて並べる（各ジョブが自分の compose を立てる
     # ので、前の spec の残したデータも分かれる）。Playwright の --shard はファイル名の順にテストの数で区切り、長く待つ
     # serial の spec（キャンペーンの APP・cron の発火待ちなど）が 1 つの shard に固まって、その shard だけ 25 分を

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# 同じ workflow run の別のジョブが終わるのを待つ（ci.yml の coverage ジョブが使う）。
+#
+# needs で待つとジョブの開始そのものが遅れる。coverage は計装ビルド（7〜10 分）を先に進めておき、
+# 成果物が要るところでだけ、そのジョブの完了をここで待つ。名前が PREFIX で始まるジョブ（EXCLUDE と同名のものを除く）が
+# EXPECT 個そろって完了するまで待ち、どれかが成功以外（失敗・中断・skip）で終わったら 1 で抜ける。
+# 失敗したジョブだけを再実行したときは、各ジョブの最新の試行（filter=latest）を見る。
+#
+# 使い方: GH_TOKEN=… REPO=owner/name RUN_ID=… bash scripts/ci-wait-jobs.sh <PREFIX> <EXPECT> [EXCLUDE]
+# 待つ上限はステップの timeout-minutes で切る。
+set -euo pipefail
+
+PREFIX=$1
+EXPECT=$2
+EXCLUDE=${3:-}
+export PREFIX EXCLUDE
+
+while :; do
+  jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+    --jq '[.jobs[] | select((.name | startswith(env.PREFIX)) and .name != env.EXCLUDE)]')
+  n=$(jq length <<< "$jobs")
+  done_n=$(jq '[.[] | select(.status == "completed")] | length' <<< "$jobs")
+  bad=$(jq -r '[.[] | select(.status == "completed" and .conclusion != "success") | "\(.name)=\(.conclusion)"] | join(", ")' <<< "$jobs")
+  echo "「${PREFIX}」: ${done_n}/${n} 完了（待つ数 ${EXPECT}）"
+  if [ -n "$bad" ]; then
+    echo "::error::待っていたジョブが成功しなかった: $bad"
+    exit 1
+  fi
+  if [ "$n" -eq "$EXPECT" ] && [ "$done_n" -eq "$n" ]; then
+    exit 0
+  fi
+  sleep 15
+done
