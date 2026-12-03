@@ -809,7 +809,8 @@ jobs:
           if-no-files-found: error
           # 失敗したジョブだけの再実行で、前の試行の同じ名前を置き換える。
           overwrite: true
-          retention-days: 1
+          # shard 1 だけを後から再実行しても合算できるよう、ほかの CI の記録（7 日）と同じだけ残す。
+          retention-days: 7
       # shard 1: 他の shard が終わるのを待つ（needs で分けると report のために計装ビルドをもう 1 回することになり、
       # CI の 1 周に 10 分足される）。どれかが失敗・中断したら待たずに落とす（合算できない）。
       - name: "他の shard の完了を待つ（shard 1）"
