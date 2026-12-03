@@ -382,6 +382,11 @@ impl DataStore {
             .read_gate
             .admit(ctx.tenant_id(), crate::query::admission::BASE_TOKENS)
             .await?;
+        // スナップショット読取の 1 ページ目は、コミット済みの未採番の変更を基準位置に含める（直前の取込・
+        // 編集が書き出しから抜けない）。2 ページ目以降はカーソルの基準位置に束縛されるので回さない。
+        if query.snapshot && query.cursor.is_none() {
+            self.catch_up_stream().await;
+        }
         let db = self.pools.for_tenant(ctx.tenant_id());
         let mut tx = db.begin().await.map_err(map_db)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")

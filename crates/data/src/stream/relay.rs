@@ -35,6 +35,8 @@ pub(crate) const RELAY_BATCH_LEN: usize = 2_000;
 const RELAY_BATCH: i64 = RELAY_BATCH_LEN as i64;
 /// 1 つの参照元テーブルへ個別に積む派生イベントの上限（超えたらテーブル単位の refresh に畳む）。
 const DERIVED_FANOUT_CAP: usize = 1_000;
+/// スナップショット読取の前に同期で回す採番のバッチ数の上限（[`DataStore::catch_up_stream`]）。
+const CATCH_UP_BATCHES: usize = 4;
 
 /// テーブルのストリーム名（購読ストリームの consumer・台帳 consumer の名前空間の下）。
 pub(crate) fn stream_key(ledger: &str, table_id: Uuid) -> String {
@@ -85,11 +87,59 @@ impl DataStore {
     pub async fn relay_record_changes_once(&self) -> Result<usize, DataError> {
         let mut total = 0;
         for (pool_id, pool) in self.pools.all() {
-            let mut tx = pool.begin().await.map_err(map_db)?;
-            total += self.relay_batch(&mut tx, pool_id).await?;
-            tx.commit().await.map_err(map_db)?;
+            total += self.relay_pool_once(pool_id, pool).await?;
         }
         Ok(total)
+    }
+
+    /// スナップショット読取の基準位置を取る前に、コミット済みの未採番の変更を採番する（data-platform §3.3）。
+    ///
+    /// 基準位置 `S` はストリームの先頭なので、まだ採番されていない変更は「`S` より後」として扱われ、作成は
+    /// 出ず・更新は前の値に戻る。常駐リレーは周期で回るため、取込・編集の直後に書き出すと自分が書いた行が
+    /// 抜ける。読取を始める時点でコミット済みの変更を先に採番し、`S` に含める。
+    ///
+    /// - 台帳 consumer が未登録のプロセスでは回さない（未登録の claim はバックログ全件を拾う）。
+    /// - 回す量は [`CATCH_UP_BATCHES`] バッチまで。失敗・上限超えは読取を止めない（基準位置が古いだけで、
+    ///   ページ間の一貫性は変わらない）。
+    pub(crate) async fn catch_up_stream(&self) {
+        let ledger = self.stream_config.consumer.as_str();
+        for (pool_id, pool) in self.pools.all() {
+            let registered = match pool.acquire().await {
+                Ok(mut conn) => storage::event::registered_consumers(&mut conn)
+                    .await
+                    .map(|names| names.iter().any(|n| n == ledger)),
+                Err(e) => Err(e.into()),
+            };
+            match registered {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    tracing::warn!(error = %e, pool_id, "スナップショット読取の前の採番を飛ばす");
+                    continue;
+                }
+            }
+            for _ in 0..CATCH_UP_BATCHES {
+                match self.relay_pool_once(pool_id, pool).await {
+                    Ok(n) if n < RELAY_BATCH_LEN => break,
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(error = %e, pool_id, "スナップショット読取の前の採番に失敗");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn relay_pool_once(
+        &self,
+        pool_id: &str,
+        pool: &sqlx::PgPool,
+    ) -> Result<usize, DataError> {
+        let mut tx = pool.begin().await.map_err(map_db)?;
+        let n = self.relay_batch(&mut tx, pool_id).await?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(n)
     }
 
     async fn relay_batch(&self, tx: &mut PgConnection, pool_id: &str) -> Result<usize, DataError> {
