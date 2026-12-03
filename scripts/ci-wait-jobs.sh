@@ -16,8 +16,16 @@ EXCLUDE=${3:-}
 export PREFIX EXCLUDE
 
 while :; do
-  jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
-    --jq '[.jobs[] | select((.name | startswith(env.PREFIX)) and .name != env.EXCLUDE)]')
+  # ジョブは 1 ページ 100 件まで。全部のページを読む（--paginate は黙って 1 ページで止まることがあるので自分でめくる）。
+  jobs='[]'
+  page=1
+  while :; do
+    got=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100&page=$page" \
+      --jq '{n: (.jobs | length), hit: [.jobs[] | select((.name | startswith(env.PREFIX)) and .name != env.EXCLUDE)]}')
+    jobs=$(jq -c --argjson add "$(jq -c .hit <<< "$got")" '. + $add' <<< "$jobs")
+    [ "$(jq .n <<< "$got")" -lt 100 ] && break
+    page=$((page + 1))
+  done
   n=$(jq length <<< "$jobs")
   done_n=$(jq '[.[] | select(.status == "completed")] | length' <<< "$jobs")
   bad=$(jq -r '[.[] | select(.status == "completed" and .conclusion != "success") | "\(.name)=\(.conclusion)"] | join(", ")' <<< "$jobs")

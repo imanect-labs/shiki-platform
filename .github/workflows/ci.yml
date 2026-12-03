@@ -142,7 +142,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # フルワークスペースの target + rust-cache 復元でランナー既定 14GB を使い切る実績
       # （No space left on device で突然死）があるため、不要プリインストールを先に消す。
-      - name: free disk space (不要プリインストール削除)
+      # 削除に 1〜3 分かかり、partition の所要に直に乗っていたので、ツールチェーン・キャッシュの復元・ビルドと重ねる
+      # （空きが要るのはテストのビルドの後半で、削除はそれより先に終わる。終わりはテストの後で待つ）。
+      - name: free disk space (不要プリインストール削除・background)
+        id: free-disk
+        background: true
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
@@ -181,6 +185,9 @@ jobs:
         # --no-fail-fast: 落ちたテストをすべて JUnit に残す（main の selection-gap が突き合わせる）。
         # --partition は選んだテスト（-E）をさらに 3 つに分ける。3 つの和が選んだテストの全部になる。
         run: cargo nextest run --workspace --all-features --no-tests=warn --no-fail-fast -E "$FILTER" --partition "$PARTITION"
+      - name: wait for free disk space
+        if: ${{ !cancelled() }}
+        wait: free-disk
       # main で落ちたテストを selection-gap ジョブへ渡す（JUnit は .config/nextest.toml で出す）。
       - name: upload failed tests (main)
         if: failure() && github.event_name != 'pull_request'
@@ -637,7 +644,6 @@ jobs:
             exit 1
           fi
           grep -E 'Finished|^warning' cargo-build-only.log | tail -n 5
-          echo "起こしたテストバイナリ: $(grep -c 'Running ' cargo-build-only.log)"
       - name: tabular-runner の完了を待つ
         timeout-minutes: 30
         env:
