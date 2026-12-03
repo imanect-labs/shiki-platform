@@ -73,6 +73,7 @@ e2e = [
     "chat-compact.spec.ts",
     "chat-approval-banner.spec.ts",
     "chat-approval-summary.spec.ts",
+    "chat-data-table-tool.spec.ts",
     "chat-mobile.spec.ts",
     "chat-answer-export.spec.ts",
     "chat-thread-export.spec.ts",

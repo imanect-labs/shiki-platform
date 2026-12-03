@@ -122,7 +122,7 @@ impl DataTableCatalog {
     /// テーブルの指定（id か一覧の名前）を id へ。名前は一覧の中だけで引く（ハルシネーション境界）。
     ///
     /// id は一覧外でも受ける（一覧は有界なので）。認可は実行時に data が本人の権限で判定する。
-    fn resolve(&self, table: &str) -> Result<Uuid, String> {
+    pub(crate) fn resolve(&self, table: &str) -> Result<Uuid, String> {
         let t = table.trim();
         if let Ok(id) = Uuid::parse_str(t) {
             return Ok(id);

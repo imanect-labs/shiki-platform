@@ -23,7 +23,7 @@ duckdb = { version = "1", features = ["bundled"] }
 serde_json = "1"
 # Excel（.xlsx）の読み取り（CSV を集計だけ・D-17）。数式は計算せず、保存されている値を読む。展開の前に zip の中身の
 # 大きさと数を確かめる（zip 爆弾）。zip は calamine と同じ版を使い、deflate だけを有効にする。
-calamine = { version = "0.38", default-features = false }
+calamine = { version = "0.39", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # プロセスのアドレス空間の上限（RLIMIT_AS・PIT-39）。DuckDB の memory_limit は Rust 側の確保に効かない。
 rustix = { version = "1", default-features = false, features = ["std", "process"] }

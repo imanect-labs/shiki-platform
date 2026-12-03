@@ -23,7 +23,7 @@ type WriteInput = {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-async function resolveTable(ref: string): Promise<DataTable | null> {
+export async function resolveTable(ref: string): Promise<DataTable | null> {
   if (UUID_RE.test(ref)) return getTable(ref).catch(() => null);
   // 名前で探す（先頭の一覧だけを見ると、見られるテーブルが多い人で、あるテーブルが見つからない）。
   const hit = await findTableByName(ref).catch(() => null);
