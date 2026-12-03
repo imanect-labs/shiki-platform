@@ -32,3 +32,9 @@ allow_marker = "org-sql"
 [scope.exclude_tables]
 # テナント台帳（migration 0007）。org 列はそのテナントの代表 org の記録で、行の帰属先（隔離境界）ではない。
 tenant = "テナント台帳。org 列は代表 org の記録で隔離境界ではない"
+
+# テナント文脈（`app.tenant_id`・RLS の判定に使う）を書いてよいのは db_tenant.rs だけ。
+# 他の場所で set_config / SET すると、別テナントの行が見える文脈を作れてしまう（privilege/tenant-context-forge）。
+[policy.tenant_context]
+settings = ["app.tenant_id"]
+allowed = ["crates/storage/src/db_tenant.rs"]

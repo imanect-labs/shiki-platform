@@ -388,13 +388,13 @@ jobs:
   # （字句の tenant-sql gate が通す `tenant_id = $1 OR …`・サブクエリだけにある条件・org の書き忘れ）に加え、
   # WHERE の無い UPDATE/DELETE 等の事故と、`= NULL` 等の正しさの罠を見る。既存の指摘は ci/querylint-baseline.json に
   # 載せ、新しい指摘と、直したのにベースラインに残る指摘で落とす（直したら `--update-baseline`）。どのクレートの SQL の
-  # 変更も対象なので変更の選択には依らず毎回回す。版は QUERYLINT_TAG で固定し、上げるときはベースラインも作り直す。
+  # 変更も対象なので変更の選択には依らず毎回回す。版は QUERYLINT_REV（main のマージコミット。タグは未作成）で固定し、上げるときはベースラインも作り直す。
   querylint:
     name: querylint (SQL の tenant・org 条件・事故・正しさを構文木で検査)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      QUERYLINT_TAG: v0.2.0
+      QUERYLINT_REV: 086913fd69fb612596c29f3f0ffbde26c3d0f38c  # 0.3.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -405,13 +405,13 @@ jobs:
       # ビルドした querylint（~/.cargo/bin）だけをキャッシュする。版ごとに別キー。
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: querylint-${{ env.QUERYLINT_TAG }}
+          key: querylint-${{ env.QUERYLINT_REV }}
           cache-targets: "false"
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: install querylint
         run: |
           if [ ! -x ~/.cargo/bin/querylint ]; then
-            cargo install --locked --git https://github.com/imanect-labs/querylint --tag "$QUERYLINT_TAG" querylint
+            cargo install --locked --git https://github.com/imanect-labs/querylint --rev "$QUERYLINT_REV" querylint
           fi
       - name: querylint gate (新しい指摘・消えた指摘で落とす)
         run: querylint --config ci/querylint.toml

@@ -38,7 +38,7 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 | Web | `pnpm install --frozen-lockfile`<br>`pnpm gen:api`<br>`pnpm lint`<br>`pnpm build` | `web/` 差分 |
 | Python | `cd ingestion-worker && uv sync --frozen`<br>`uv run ruff check .`<br>`uv run pytest -m "not slow" -q` | `ingestion-worker/` 差分 |
 | Tabular runner | `cargo fmt --manifest-path crates/tabular/runner/Cargo.toml --check`<br>`cargo clippy --manifest-path crates/tabular/runner/Cargo.toml --release -- -D warnings`<br>`cargo build --manifest-path crates/tabular/runner/Cargo.toml --release`<br>→ `SHIKI_TABULAR_RUNNER=crates/tabular/runner/target/release/shiki-tabular-runner cargo test -p shiki-tabular --test runner_adversarial_it` | `crates/tabular/` 差分 |
-| querylint | `querylint --config ci/querylint.toml`（入れ方: `cargo install --locked --git https://github.com/imanect-labs/querylint --tag v0.2.0 querylint`。版は ci.yml の `QUERYLINT_TAG`） | 常に（CI は変更の選択に依らず毎回回す）。下記「querylint」節 |
+| querylint | `querylint --config ci/querylint.toml`（入れ方: `cargo install --locked --git https://github.com/imanect-labs/querylint --rev 086913fd69fb612596c29f3f0ffbde26c3d0f38c querylint`。版は ci.yml の `QUERYLINT_REV`） | 常に（CI は変更の選択に依らず毎回回す）。下記「querylint」節 |
 | compose smoke | `bash deploy/compose/smoke-bff.sh` | 認証・起動経路・compose 定義の変更時 |
 | Keycloak User Profile smoke | `bash deploy/compose/smoke-keycloak-user-profile.sh`（compose の Keycloak 相手。`KC=` で URL 指定可） | `deploy/keycloak/` 差分・Keycloak admin REST 経路（`crates/api/src/keycloak_admin.rs`）の変更時 |
 | Web E2E | `references/verify.md` 参照 | `web/` 差分（CI は下記「テストの選択」の spec だけを回す） |
@@ -76,7 +76,7 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 - **既存の指摘を直した**（stale と出る）: `querylint --config ci/querylint.toml --update-baseline`
   でベースラインから消してコミットする。**新しい指摘をベースラインに足して通すのは禁止**（レビューで差分を見る）。
 - 全指摘を見る: `--all`。静的に見えない動的 SQL（`format!` 等）の位置: `--list-dynamic`。
-- **版を上げる**: ci.yml の `QUERYLINT_TAG` と上の入れ方を揃えて上げ、新しい規則の指摘を見てからベースラインを作り直す。
+- **版を上げる**: ci.yml の `QUERYLINT_REV` と上の入れ方を揃えて上げ、新しい規則の指摘を見てからベースラインを作り直す。
 
 ## テストの選択と対応表（CI が回すものを決める表）
 

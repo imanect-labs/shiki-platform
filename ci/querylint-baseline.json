@@ -3,6 +3,13 @@
   "entries": [
     {
       "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "",
+      "rule": "injection/like-wildcard",
+      "table": "",
+      "fingerprint": "c82877bef69db9ad"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "audit_log",
@@ -1876,6 +1883,13 @@
       "rule": "scope/missing-predicate",
       "table": "ui_action_run",
       "fingerprint": "df2145633dd6d471"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "",
+      "rule": "injection/like-wildcard",
+      "table": "",
+      "fingerprint": "2034423e94fa9d95"
     },
     {
       "path": "crates/chat/src/store/yui_actions.rs",
