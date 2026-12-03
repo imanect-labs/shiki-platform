@@ -138,6 +138,31 @@ const DATA_CHANGE_FIELDS: &[EventPayloadField] = &[
     ),
 ];
 
+/// 外部からの呼び出し（`webhook.received`）のペイロードの項目（GAP-21・ir.md §6.5）。
+const WEBHOOK_FIELDS: &[EventPayloadField] = &[
+    field(
+        "delivery_id",
+        "string",
+        "受け口が付けた受信の ID（同じ受信の送り直しでは同じ値）",
+    ),
+    field("received_at", "string", "受け付けた日時（RFC 3339）"),
+    field(
+        "body",
+        "unknown",
+        "送られてきた本文（JSON）。外部の相手が書いた値なので、確かめてから使う",
+    ),
+    field(
+        "query",
+        "{ [名前]: string }",
+        "URL のクエリ（署名で守られていない）",
+    ),
+    field(
+        "headers",
+        "{ [小文字の名前]: string }",
+        "要求のヘッダー（署名で守られていない・認証と転送経路のヘッダーは除く）",
+    ),
+];
+
 /// イベント source のカタログ全量（[`EventSource::ALL`] と同順・exhaustive）。
 #[must_use]
 pub fn event_catalog() -> Vec<EventCatalogEntry> {
@@ -165,7 +190,11 @@ fn entry(source: EventSource) -> EventCatalogEntry {
             DATA_CHANGE_FIELDS,
         ),
         EventSource::EventCustom => ("ほかのフローからの知らせ", "", &[]),
-        EventSource::WebhookReceived => ("外部からの呼び出し（Webhook）", "", &[]),
+        EventSource::WebhookReceived => (
+            "外部から呼び出されたとき（Webhook）",
+            "webhook",
+            WEBHOOK_FIELDS,
+        ),
     };
     EventCatalogEntry {
         source,
@@ -188,6 +217,18 @@ pub struct StorageWritePayload {
     pub size: Value,
     pub actor: String,
     pub blob_sha256: Value,
+}
+
+/// 外部からの呼び出し（`webhook.received`）のペイロード（`$from trigger`・ir.md §6.5）。
+///
+/// 受け口（`crate::webhook`）だけが組む。`query` と `headers` は署名の外の値（engine.md §5.7.3）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WebhookPayload {
+    pub delivery_id: String,
+    pub received_at: String,
+    pub body: Value,
+    pub query: Map<String, Value>,
+    pub headers: Map<String, Value>,
 }
 
 /// データ変更のペイロード（`$from trigger` と wait(event) の出力）。値は委譲元（トリガ）・実行主体（wait）の
@@ -287,6 +328,18 @@ mod tests {
         ] {
             assert_eq!(keys(&data), names(payload_fields(s)), "{}", s.as_str());
         }
+        let hook = serde_json::to_value(WebhookPayload {
+            delivery_id: "d".into(),
+            received_at: "2026-12-03T00:00:00Z".into(),
+            body: json!({}),
+            query: Map::new(),
+            headers: Map::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            keys(&hook),
+            names(payload_fields(EventSource::WebhookReceived))
+        );
     }
 
     /// 使える source はすべて項目と scope のキーを持つ（予約語彙は持たない）。

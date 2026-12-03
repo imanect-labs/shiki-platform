@@ -13,6 +13,7 @@
 //! | `step_execution` / `run_event` / `wait_subscription` | FK の `ON DELETE CASCADE` |
 //! | `effect_journal` | run に FK で紐づかないので TTL で別途 DELETE（§7.3） |
 //! | `llm_decision_cache` | ai.decide の決定キャッシュ。期限切れ・保持期間より前に書いた行・ワークフローが無い行を DELETE |
+//! | `webhook_delivery` | Webhook の受信の冪等記録。テナントの保持日数によらず 7 日で DELETE（engine.md §5.7.8） |
 //!
 //! 決定キャッシュ（llm-gateway が読み書きする・ir.md §7.11）は判定の答え（確率込み）を持つので、run の step の
 //! 出力と同じく保持期間を超えて残さない（D-52 の H5）。ワークフローの論理削除ではトリガが同じ TX で消す
@@ -64,6 +65,9 @@ pub struct GcReport {
     /// 削除した決定キャッシュ（llm_decision_cache）の行数。
     #[serde(default)]
     pub decision_cache_deleted: u64,
+    /// 削除した Webhook の受信の記録（webhook_delivery）の行数。
+    #[serde(default)]
+    pub webhook_deliveries_deleted: u64,
     /// バッチ上限に当たって消し残した場合 true（次回の日次ジョブが続きを消す）。
     pub truncated: bool,
     /// 失敗して飛ばしたテナント数。1 件でもあればジョブ全体を Err にして jobq に再試行させる。
@@ -168,6 +172,23 @@ const PURGE_DECISION_CACHE_SQL: &str = "\
 /// 1 バッチで消す決定キャッシュの行数（1 行が小さく CASCADE も無い）。
 const DECISION_CACHE_BATCH: i64 = 2_000;
 
+/// Webhook の受信の記録を持つ日数（冪等の窓・engine.md §5.7.8）。テナントの実行履歴の保持日数とは別に固定する
+/// （署名の時刻の窓 300 秒より十分長く、送り手の送り直しの間隔を覆う）。
+pub(crate) const WEBHOOK_DELIVERY_RETENTION_DAYS: i32 = 7;
+
+/// Webhook の受信の記録の掃除（1 バッチ）。`$1`=tenant_id・`$2`=保持日数・`$3`=件数。発火の行（trigger_firing）は
+/// 別の表なので、記録を消しても再試行待ちの発火は残る。
+const PURGE_WEBHOOK_DELIVERY_SQL: &str = "\
+    DELETE FROM webhook_delivery WHERE (tenant_id, id) IN ( \
+        SELECT d.tenant_id, d.id FROM webhook_delivery d \
+         WHERE d.tenant_id = $1 \
+           AND d.received_at < now() - make_interval(days => $2) \
+         ORDER BY d.received_at \
+         LIMIT $3)";
+
+/// 1 バッチで消す受信の記録の行数（1 行が小さく CASCADE も無い）。
+const WEBHOOK_DELIVERY_BATCH: i64 = 2_000;
+
 impl RunStore {
     /// **1 テナント分**の保持期間 GC を実行する（外部から呼べる唯一の入口）。
     ///
@@ -208,11 +229,12 @@ impl RunStore {
         let mut last_error = None;
         for (tenant_id, days) in tenants {
             match self.purge_one_tenant(&tenant_id, days).await {
-                Ok((runs, journal, decisions, left)) => {
-                    report.runs_deleted += runs;
-                    report.journal_deleted += journal;
-                    report.decision_cache_deleted += decisions;
-                    report.truncated |= left;
+                Ok(one) => {
+                    report.runs_deleted += one.runs_deleted;
+                    report.journal_deleted += one.journal_deleted;
+                    report.decision_cache_deleted += one.decision_cache_deleted;
+                    report.webhook_deliveries_deleted += one.webhook_deliveries_deleted;
+                    report.truncated |= one.truncated;
                 }
                 Err(e) => {
                     tracing::error!(tenant = %tenant_id, error = %e, "テナントの履歴 GC に失敗（他テナントは継続）");
@@ -230,12 +252,12 @@ impl RunStore {
         Ok(report)
     }
 
-    /// 1 テナント分を消す。戻り値は (run 削除数, journal 削除数, 決定キャッシュの削除数, 消し残しの有無)。
+    /// 1 テナント分を消す（`failed_tenants` は使わない）。
     async fn purge_one_tenant(
         &self,
         tenant_id: &str,
         days: i32,
-    ) -> Result<(u64, u64, u64, bool), RunStoreError> {
+    ) -> Result<GcReport, RunStoreError> {
         // run を先に消す。journal はその結果（run 行の消滅）を見て消せるようになる。
         let (runs, runs_left) = self
             .purge_in_batches(PURGE_RUNS_SQL, tenant_id, days, RUN_BATCH)
@@ -249,12 +271,22 @@ impl RunStore {
                 DECISION_CACHE_BATCH,
             )
             .await?;
-        Ok((
-            runs,
-            journal,
-            decisions,
-            runs_left || journal_left || decisions_left,
-        ))
+        let (deliveries, deliveries_left) = self
+            .purge_in_batches(
+                PURGE_WEBHOOK_DELIVERY_SQL,
+                tenant_id,
+                WEBHOOK_DELIVERY_RETENTION_DAYS,
+                WEBHOOK_DELIVERY_BATCH,
+            )
+            .await?;
+        Ok(GcReport {
+            runs_deleted: runs,
+            journal_deleted: journal,
+            decision_cache_deleted: decisions,
+            webhook_deliveries_deleted: deliveries,
+            truncated: runs_left || journal_left || decisions_left || deliveries_left,
+            failed_tenants: 0,
+        })
     }
 
     /// 1 テナント分を「消えなくなるまで」バッチ削除する。戻り値は (削除数, 消し残しの有無)。
