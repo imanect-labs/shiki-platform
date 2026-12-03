@@ -178,6 +178,7 @@ audit_actions! {
     AppInstall = "app.install", "アプリをインストール", App;
     AppInstallRequest = "app.install_request", "アプリの導入を申請", App;
     AppInstallRequestDecide = "app.install_request.decide", "アプリの導入の申請を判断", App;
+    AppInstallRequestWithdraw = "app.install_request.withdraw", "アプリの導入の申請を取り下げ", App;
     AppInstallSignature = "app.install.signature", "アプリの署名を検証", App;
     AppRegistryPublish = "app.registry.publish", "アプリをレジストリに公開", App;
     AppTableRolesUpdate = "app.table_roles.update", "アプリのテーブルを使える部署・グループを変更", App;

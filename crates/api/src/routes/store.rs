@@ -439,10 +439,14 @@ pub async fn decide_install_request(
 pub async fn withdraw_install_request(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
+    trace: TraceIdExt,
     Path(id): Path<Uuid>,
 ) -> Result<Json<AppInstallRequest>, ApiError> {
     Ok(Json(
-        state.installs.withdraw_install_request(&ctx, id).await?,
+        state
+            .installs
+            .withdraw_install_request(&ctx, id, trace.as_deref())
+            .await?,
     ))
 }
 

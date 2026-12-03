@@ -226,7 +226,10 @@ async fn after_approval(env: &Env, bob: &AuthContext, carol: &AuthContext, req_i
         matches!(&installed_again, Err(AppPlatformError::Conflict(m)) if m == ALREADY_INSTALLED),
         "{installed_again:?}"
     );
-    let late = env.installs.withdraw_install_request(bob, req_id).await;
+    let late = env
+        .installs
+        .withdraw_install_request(bob, req_id, None)
+        .await;
     assert!(
         matches!(&late, Err(AppPlatformError::Conflict(m)) if m == ALREADY_DECIDED),
         "{late:?}"
@@ -426,7 +429,7 @@ async fn reject_withdraw_and_refusals() {
         assert_ne!(retry.id, req.id);
         let not_mine = env
             .installs
-            .withdraw_install_request(&carol, retry.id)
+            .withdraw_install_request(&carol, retry.id, None)
             .await;
         assert!(
             matches!(not_mine, Err(AppPlatformError::NotFound)),
@@ -434,7 +437,7 @@ async fn reject_withdraw_and_refusals() {
         );
         let withdrawn = env
             .installs
-            .withdraw_install_request(&bob, retry.id)
+            .withdraw_install_request(&bob, retry.id, None)
             .await
             .unwrap();
         assert_eq!(withdrawn.status, InstallRequestStatus::Withdrawn);
@@ -456,7 +459,7 @@ async fn reject_withdraw_and_refusals() {
         );
         let peek = env
             .installs
-            .withdraw_install_request(&other_org, req.id)
+            .withdraw_install_request(&other_org, req.id, None)
             .await;
         assert!(matches!(peek, Err(AppPlatformError::NotFound)), "{peek:?}");
         let decide_elsewhere = env
@@ -512,6 +515,129 @@ async fn reject_withdraw_and_refusals() {
             .await
             .expect("ほかの組織")
             .is_empty());
+    };
+    run_then_purge(&env.pool, &tenant, body).await;
+}
+
+/// 承認は同じアプリのほかの申請中もまとめて閉じる・取り下げは監査に残る・決まった申請でも持ち主でない人には 403・
+/// 承認と取り下げが重なっても「入ったのに取り下げ」「取り下げたのに入った」にならない。
+#[tokio::test]
+async fn approval_closes_siblings_and_races_with_withdraw() {
+    let Some(env) = setup().await else { return };
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let alice = ctx(&tenant, "acme", "alice");
+    let bob = ctx(&tenant, "acme", "bob");
+    let carol = ctx(&tenant, "acme", "carol");
+    let body = async {
+        for c in [&alice, &bob, &carol] {
+            join(&env, c).await;
+        }
+        let (app, _) = publish(&env, &alice, "shared-app").await;
+        let by_bob = env
+            .installs
+            .request_install(&bob, "shared-app", "1.0.0", "", None)
+            .await
+            .unwrap();
+        let by_carol = env
+            .installs
+            .request_install(&carol, "shared-app", "1.0.0", "", None)
+            .await
+            .unwrap();
+        assert_eq!(by_bob.artifact_version, 1);
+        assert_eq!(
+            env.installs
+                .install_request_inbox(&alice)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // bob の申請を承認すると、carol の申請も承認に閉じ、受信箱が空になり、carol にも結果が届く。
+        env.installs
+            .decide_install_request(&alice, by_bob.id, approve(&["data.read"]), "", None)
+            .await
+            .expect("承認");
+        assert!(env
+            .installs
+            .install_request_inbox(&alice)
+            .await
+            .unwrap()
+            .is_empty());
+        let carols = env.installs.my_install_requests(&carol).await.unwrap();
+        assert_eq!(carols[0].id, by_carol.id);
+        assert_eq!(carols[0].status, InstallRequestStatus::Approved);
+        assert_eq!(
+            env.installs
+                .install_request_counts(&carol)
+                .await
+                .unwrap()
+                .mine_unseen,
+            1
+        );
+
+        // 決まった申請でも、持ち主でない人には 409 ではなく 403（判断できる人かを先に確かめる）。
+        let refused = env
+            .installs
+            .decide_install_request(&carol, by_carol.id, InstallDecision::Reject, "", None)
+            .await;
+        assert!(
+            matches!(refused, Err(AppPlatformError::Forbidden)),
+            "{refused:?}"
+        );
+
+        // 承認と取り下げを同時に走らせる: どちらか片方だけが決まり、入ったかどうかと状態が食い違わない。
+        let (other, _) = publish(&env, &alice, "race-app").await;
+        let req = env
+            .installs
+            .request_install(&bob, "race-app", "1.0.0", "", None)
+            .await
+            .unwrap();
+        let (decided, withdrawn) = tokio::join!(
+            env.installs
+                .decide_install_request(&alice, req.id, approve(&["data.read"]), "", None),
+            env.installs.withdraw_install_request(&bob, req.id, None),
+        );
+        assert!(
+            decided.is_ok() != withdrawn.is_ok(),
+            "{decided:?} {withdrawn:?}"
+        );
+        let installed = env
+            .installs
+            .installations()
+            .resolve_active_by_app(&tenant, other)
+            .await
+            .unwrap()
+            .is_some();
+        let status = env.installs.my_install_requests(&bob).await.unwrap()[0].status;
+        assert_eq!(
+            installed,
+            status == InstallRequestStatus::Approved,
+            "installed={installed} status={status:?}"
+        );
+
+        // 監査: 申請 2 件・承認 2 件（carol の分は bob の申請と一緒に閉じた）・carol の deny。取り下げは別の行。
+        let rows = audit(&env.pool, &tenant).await;
+        let app_id = app.to_string();
+        assert_eq!(
+            rows.iter()
+                .filter(|(a, _, d, o)| a == "app.install_request.decide"
+                    && d == "allow"
+                    && *o == app_id)
+                .count(),
+            2,
+            "{rows:?}"
+        );
+        assert!(rows
+            .iter()
+            .any(|(a, who, d, _)| a == "app.install_request.decide"
+                && who == "carol"
+                && d == "deny"));
+        if withdrawn.is_ok() {
+            assert!(rows
+                .iter()
+                .any(|(a, who, _, _)| a == "app.install_request.withdraw" && who == "bob"));
+        }
     };
     run_then_purge(&env.pool, &tenant, body).await;
 }

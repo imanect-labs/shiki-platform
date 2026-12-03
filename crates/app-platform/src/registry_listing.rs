@@ -84,17 +84,18 @@ const MAX_LISTINGS: i64 = 200;
 impl InstallService {
     /// 呼ぶ人の組織に publish され、取り下げていないアプリの掲載情報（新しい順）。
     ///
-    /// 見える範囲はレジストリの一覧と同じ（テナント＋組織で絞る・組織の人なら誰でも読める）。掲載情報の無い古い
-    /// 行は返さない。
+    /// 見える範囲はインストールできるレジストリの一覧（[`crate::Registry::list_installable`]）と同じ（テナント＋組織で
+    /// 絞り、取り下げたものと実体の artifact を消したものを除く）。掲載情報の無い古い行は返さない。
     pub async fn app_listings(
         &self,
         ctx: &AuthContext,
     ) -> Result<Vec<AppListing>, AppPlatformError> {
         let rows: Vec<(Uuid, sqlx::types::Json<ListingBody>)> = sqlx::query_as(
-            "SELECT id, listing FROM registry_entry \
-             WHERE tenant_id = $1 AND org = $2 AND artifact_kind = 'mini_app_code' \
-               AND NOT yanked AND listing IS NOT NULL \
-             ORDER BY created_at DESC LIMIT $3",
+            "SELECT r.id, r.listing FROM registry_entry r \
+             JOIN artifact a ON a.tenant_id = r.tenant_id AND a.id = r.artifact_id \
+             WHERE r.tenant_id = $1 AND r.org = $2 AND r.artifact_kind = 'mini_app_code' \
+               AND NOT r.yanked AND r.listing IS NOT NULL AND a.deleted_at IS NULL \
+             ORDER BY r.created_at DESC LIMIT $3",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())

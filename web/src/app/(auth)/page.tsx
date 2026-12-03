@@ -11,6 +11,7 @@ import { useHomeFeed } from "@/hooks/use-home-feed";
 import { useApprovalCount } from "@/hooks/use-approval-count";
 import { useStoreRequestCounts } from "@/hooks/use-store-request-counts";
 import { listStoreTemplates, type TemplateSummary } from "@/lib/store-api";
+import { deleteFile } from "@/lib/storage";
 import { createFromTemplate, templateDraftPrompt, templateFormatOf } from "@/lib/store-create";
 import {
   createThread,
@@ -178,6 +179,11 @@ export default function HomePage() {
     }
     setStarting(true);
     const startedAt = storageScopeGeneration();
+    // テンプレートから作ったファイル。会話を始められなかったら片付ける（残ると、頼んでいないファイルがドライブに増える）。
+    let fromTemplate: string | null = null;
+    const discardTemplateFile = () => {
+      if (fromTemplate) void deleteFile(fromTemplate).catch(() => undefined);
+    };
     try {
       // スラッシュコマンドは skill を確実にピンし、長ホライズン（エージェントモード）で開始する。
       // 通常チャットは max_steps=6 で、質問→計画→調査のような多段の作法が途中で切れるため。
@@ -189,6 +195,7 @@ export default function HomePage() {
       let files = attachments;
       if (mode === "create" && !commanded && template) {
         const created = await createFromTemplate(template.id, { theme: templateTheme });
+        fromTemplate = created.id;
         files = [...files, { node_id: created.id, name: created.name }];
         body = templateDraftPrompt(created.name, text);
       }
@@ -220,6 +227,7 @@ export default function HomePage() {
               .catch(() => false));
           if (!reset) {
             void deleteThread(thread.id).catch(() => undefined);
+            discardTemplateFile();
             toast({
               description: "承認モードを確かめられなかったため、開始を取りやめました。もう一度お試しください。",
             });
@@ -257,6 +265,7 @@ export default function HomePage() {
       }
       if (mounted.current) router.push(`/c/${thread.id}`);
     } catch {
+      discardTemplateFile();
       if (context && mounted.current) restorePendingSelection(context, context.kind === "pdf_selection" ? HOME_SCOPE : undefined, startedAt);
       toast({ description: "チャットを開始できませんでした。ログイン状態をご確認ください。" });
       setStarting(false);

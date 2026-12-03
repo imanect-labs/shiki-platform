@@ -145,7 +145,26 @@ function ApprovalsInner() {
         ) : null
       }
     >
-      <div role="tablist" aria-label="承認の種類" className="mb-5 flex gap-1 border-b">
+      {/* タブは左右の矢印・Home・End で移り、Tab キーでは選ばれているタブだけに止まる（WAI-ARIA のタブの作法）。 */}
+      <div
+        role="tablist"
+        aria-label="承認の種類"
+        className="mb-5 flex gap-1 border-b"
+        onKeyDown={(e) => {
+          const i = TABS.findIndex((t) => t.value === tab);
+          const next =
+            e.key === "ArrowRight" ? (i + 1) % TABS.length
+            : e.key === "ArrowLeft" ? (i - 1 + TABS.length) % TABS.length
+            : e.key === "Home" ? 0
+            : e.key === "End" ? TABS.length - 1
+            : -1;
+          if (next < 0) return;
+          e.preventDefault();
+          const v = TABS[next].value;
+          router.replace(v === "store" ? "/approvals?tab=store" : "/approvals", { scroll: false });
+          document.getElementById(`approvals-tab-${v}`)?.focus();
+        }}
+      >
         {TABS.map((t) => {
           const selected = t.value === tab;
           const n =
@@ -157,7 +176,10 @@ function ApprovalsInner() {
               key={t.value}
               type="button"
               role="tab"
+              id={`approvals-tab-${t.value}`}
               aria-selected={selected}
+              aria-controls="approvals-panel"
+              tabIndex={selected ? 0 : -1}
               data-testid={`approvals-tab-${t.value}`}
               onClick={() => router.replace(t.value === "store" ? "/approvals?tab=store" : "/approvals", { scroll: false })}
               className={cn(
@@ -175,55 +197,57 @@ function ApprovalsInner() {
           );
         })}
       </div>
-      {tab === "store" ? (
-        <StoreRequests />
-      ) : error && items && items.length === 0 ? (
-        <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-destructive/30 px-6 py-12 text-center">
-          <AlertTriangle className="size-6 text-destructive" aria-hidden />
-          <p className="text-sm">承認待ちを読み込めませんでした。</p>
-          <Button variant="outline" size="sm" onClick={() => void load()}>
-            もう一度読み込む
-          </Button>
-        </div>
-      ) : items === null ? (
-        <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" aria-hidden />
-          読み込み中…
-        </div>
-      ) : items.length === 0 && !cursor ? (
-        <EmptyState
-          seasonal
-          icon={ClipboardCheck}
-          title="承認待ちはありません"
-          description="ワークフローがあなたの判断を待つと、ここに出ます。"
-        />
-      ) : (
-        <>
-          {items.length ? (
-            <ul className="flex flex-col gap-2" aria-label="承認待ちの一覧" data-testid="approval-list">
-              {items.map((item) => (
-                <li key={item.approval_id}>
-                  <ApprovalRow item={item} onOpen={() => setOpen(item)} />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            // サーバは見えない承認を読み飛ばすが、1 回に読む台帳の行には上限があるので、見える承認が 1 件も無い
-            // まま続きの位置だけが返ることがある（その先に見える承認があるかもしれない）。
-            <p className="rounded-xl border px-4 py-6 text-center text-sm text-muted-foreground" data-testid="approval-list-pending">
-              ここまでの分に、あなたが見られる承認待ちはありませんでした。古い分を続けて読み込めます。
-            </p>
-          )}
-          {cursor ? (
-            <div className="mt-4 flex justify-center">
-              <Button variant="outline" size="sm" onClick={() => void more()} disabled={loadingMore}>
-                {loadingMore ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
-                さらに読み込む
-              </Button>
-            </div>
-          ) : null}
-        </>
-      )}
+      <div role="tabpanel" id="approvals-panel" aria-labelledby={`approvals-tab-${tab}`}>
+        {tab === "store" ? (
+          <StoreRequests />
+        ) : error && items && items.length === 0 ? (
+          <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-destructive/30 px-6 py-12 text-center">
+            <AlertTriangle className="size-6 text-destructive" aria-hidden />
+            <p className="text-sm">承認待ちを読み込めませんでした。</p>
+            <Button variant="outline" size="sm" onClick={() => void load()}>
+              もう一度読み込む
+            </Button>
+          </div>
+        ) : items === null ? (
+          <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" aria-hidden />
+            読み込み中…
+          </div>
+        ) : items.length === 0 && !cursor ? (
+          <EmptyState
+            seasonal
+            icon={ClipboardCheck}
+            title="承認待ちはありません"
+            description="ワークフローがあなたの判断を待つと、ここに出ます。"
+          />
+        ) : (
+          <>
+            {items.length ? (
+              <ul className="flex flex-col gap-2" aria-label="承認待ちの一覧" data-testid="approval-list">
+                {items.map((item) => (
+                  <li key={item.approval_id}>
+                    <ApprovalRow item={item} onOpen={() => setOpen(item)} />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              // サーバは見えない承認を読み飛ばすが、1 回に読む台帳の行には上限があるので、見える承認が 1 件も無い
+              // まま続きの位置だけが返ることがある（その先に見える承認があるかもしれない）。
+              <p className="rounded-xl border px-4 py-6 text-center text-sm text-muted-foreground" data-testid="approval-list-pending">
+                ここまでの分に、あなたが見られる承認待ちはありませんでした。古い分を続けて読み込めます。
+              </p>
+            )}
+            {cursor ? (
+              <div className="mt-4 flex justify-center">
+                <Button variant="outline" size="sm" onClick={() => void more()} disabled={loadingMore}>
+                  {loadingMore ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+                  さらに読み込む
+                </Button>
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
       <ApprovalSheet item={open} onClose={() => setOpen(null)} onDecided={onDecided} onGone={onGone} />
     </PageContainer>
   );

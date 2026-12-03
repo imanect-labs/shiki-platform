@@ -27,7 +27,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/use-toast";
 import { relativeTime } from "@/lib/format";
-import { fetchManifest, listRegistry } from "@/lib/miniapp-b1-api";
+import { InstallConsentExtras } from "@/components/miniapp/install-consent-extras";
+import { fetchManifest } from "@/lib/miniapp-b1-api";
 import { scopeLabel } from "@/lib/workflow-scopes";
 import {
   STORE_REQUESTS_CHANGED_EVENT,
@@ -228,6 +229,9 @@ function DecideDialog({
   const [comment, setComment] = React.useState("");
   const [scopes, setScopes] = React.useState<string[] | null>(null);
   const [granted, setGranted] = React.useState<Set<string>>(new Set());
+  // 申請した版のテーブルとコードの有無（同意の画面の下に、渡る ID とレコードを追加するだけの部署・グループを出す）。
+  const [extras, setExtras] = React.useState<{ tables: string[]; runsCode: boolean }>({ tables: [], runsCode: false });
+  const [submitters, setSubmitters] = React.useState<string[]>([]);
   const [manifestError, setManifestError] = React.useState(false);
   const [sending, setSending] = React.useState(false);
 
@@ -236,19 +240,19 @@ function DecideDialog({
     setShown(state);
     setComment("");
     setScopes(null);
+    setExtras({ tables: [], runsCode: false });
+    setSubmitters([]);
     setManifestError(false);
     if (state.mode !== "approve") return;
     let alive = true;
-    // 申請した版のマニフェスト（要求する権限）を読む。版の行が見つからなければ最新の版で読む。
-    listRegistry()
-      .then((entries) => entries.find((e) => e.name === state.req.app_name && e.version === state.req.app_version))
-      .catch(() => undefined)
-      .then((entry) => fetchManifest(state.req.app_id, entry?.artifact_version))
+    // 申請した版のマニフェスト（要求する権限・テーブル）を、申請が指す成果物の版で読む（最新の版に取り違えない）。
+    fetchManifest(state.req.app_id, state.req.artifact_version)
       .then((m) => {
         if (!alive) return;
         const req = m.requested_scopes ?? [];
         setScopes(req);
         setGranted(new Set(req));
+        setExtras({ tables: (m.tables ?? []).map((t) => t.name), runsCode: Boolean(m.frontend || m.server) });
       })
       .catch(() => alive && setManifestError(true));
     return () => {
@@ -265,6 +269,7 @@ function DecideDialog({
           decision: "approve",
           comment: comment.trim(),
           granted_scopes: [...granted],
+          submitter_roles: submitters,
         });
         toast({ title: `「${shown.req.app_name}」を組織に入れました`, description: "申請した人にお知らせします。" });
       } else {
@@ -286,7 +291,7 @@ function DecideDialog({
     <Dialog open={state !== null} onOpenChange={(o) => !o && onClose()}>
       {/* 承認では権限の一覧を開いてから読み込むので、ひとことの欄に先に入らないよう、開いたときは枠そのものに置く。 */}
       <DialogContent
-        className="max-w-md"
+        className="max-h-[calc(100dvh-2rem)] max-w-md overflow-y-auto"
         ref={contentRef}
         onOpenAutoFocus={(e) => {
           if (!approving) return;
@@ -344,6 +349,15 @@ function DecideDialog({
               ))}
             </ul>
           )
+        ) : null}
+        {approving && scopes !== null && !manifestError ? (
+          <InstallConsentExtras
+            requested={scopes}
+            runsCode={extras.runsCode}
+            tables={extras.tables}
+            submitters={submitters}
+            onSubmittersChange={setSubmitters}
+          />
         ) : null}
         <label className="block space-y-1.5">
           <span className="text-[13px] font-medium">{approving ? "ひとこと（任意）" : "見送る理由（任意）"}</span>

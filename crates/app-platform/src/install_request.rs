@@ -26,6 +26,8 @@ use crate::{map_db, AppPlatformError, InstallRequest, InstallService, RegistryEn
 const KIND: &str = "mini_app_code";
 /// 受信箱・自分の申請の一覧で読む上限（新しい順）。
 const LIST_LIMIT: i64 = 200;
+/// 受信箱で owner かを確かめる、申請中のアプリの数の上限（batch_check 1 回の大きさ）。
+const MAX_PENDING_APPS: i64 = 500;
 /// 申請の理由・判断のコメントの長さの上限（文字数）。
 pub const MAX_REQUEST_TEXT: usize = 1000;
 
@@ -59,8 +61,10 @@ pub struct AppInstallRequest {
     pub id: Uuid,
     pub app_name: String,
     pub app_version: String,
-    /// アプリ（mini_app_code の artifact）の ID。同意の内容は `GET /apps/manifests/{id}` で読む。
+    /// アプリ（mini_app_code の artifact）の ID。同意の内容は `GET /apps/manifests/{id}?version=` で読む。
     pub app_id: Uuid,
+    /// 申請した版のマニフェストの版（artifact の版）。承認の画面はこの版の権限を見せる。
+    pub artifact_version: i64,
     pub requested_by: String,
     pub reason: String,
     pub status: InstallRequestStatus,
@@ -78,6 +82,7 @@ struct Row {
     app_name: String,
     app_version: String,
     app_id: Uuid,
+    artifact_version: i64,
     requested_by: String,
     reason: String,
     status: String,
@@ -97,6 +102,7 @@ impl TryFrom<Row> for AppInstallRequest {
             app_name: r.app_name,
             app_version: r.app_version,
             app_id: r.app_id,
+            artifact_version: r.artifact_version,
             requested_by: r.requested_by,
             reason: r.reason,
             status: InstallRequestStatus::parse(&r.status)?,
@@ -111,7 +117,7 @@ impl TryFrom<Row> for AppInstallRequest {
 
 /// 申請の列（registry_entry と結んで app_id を引く）。
 const COLS: &str =
-    "r.id, r.app_name, r.app_version, e.artifact_id AS app_id, r.requested_by, r.reason, \
+    "r.id, r.app_name, r.app_version, e.artifact_id AS app_id, e.artifact_version, r.requested_by, r.reason, \
      r.status, r.decided_by, r.decided_at, r.decision_comment, r.requester_seen_at, r.created_at";
 
 /// 承認か却下か。
@@ -246,34 +252,46 @@ impl InstallService {
 
     /// 呼ぶ人が判断できる申請中の申請（アプリの owner であるもの・新しい順）。
     ///
-    /// 組織の申請中を読み、アプリごとに owner かを batch_check でまとめて引いて絞る（同じアプリの申請は 1 問）。
-    /// 表示のための判定なので `MinimizeLatency` で引き、判断の口（[`Self::decide_install_request`]）が確かめ直す。
+    /// 先に組織の申請中のアプリを重ねずに読み、owner かを batch_check でまとめて引いてから、そのアプリの申請だけを
+    /// 新しい順に読む（ほかの人のアプリの申請が多くても、自分の判断待ちが件数の上限で切れないように）。表示のための
+    /// 判定なので `MinimizeLatency` で引き、判断の口（[`Self::decide_install_request`]）が確かめ直す。
     pub async fn install_request_inbox(
         &self,
         ctx: &AuthContext,
     ) -> Result<Vec<AppInstallRequest>, AppPlatformError> {
+        let apps: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT DISTINCT e.artifact_id FROM app_install_request r \
+             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.id = r.registry_entry_id \
+             WHERE r.tenant_id = $1 AND r.org = $2 AND r.status = 'pending' LIMIT $3",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(MAX_PENDING_APPS)
+        .fetch_all(&self.db)
+        .await
+        .map_err(map_db)?;
+        let owned = self
+            .owned_apps(ctx, apps.into_iter().map(|(id,)| id).collect())
+            .await?;
+        if owned.is_empty() {
+            return Ok(Vec::new());
+        }
         let sql = format!(
             "SELECT {COLS} FROM app_install_request r \
              JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.id = r.registry_entry_id \
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.status = 'pending' \
-             ORDER BY r.created_at DESC LIMIT $3"
+               AND e.artifact_id = ANY($3) \
+             ORDER BY r.created_at DESC LIMIT $4"
         );
         let rows: Vec<Row> = sqlx::query_as(&sql)
             .bind(ctx.tenant_id())
             .bind(ctx.org())
+            .bind(&owned)
             .bind(LIST_LIMIT)
             .fetch_all(&self.db)
             .await
             .map_err(map_db)?;
-        let items: Vec<AppInstallRequest> = rows
-            .into_iter()
-            .map(TryFrom::try_from)
-            .collect::<Result<_, _>>()?;
-        let owned = self.owned_apps(ctx, &items).await?;
-        Ok(items
-            .into_iter()
-            .filter(|r| owned.contains(&r.app_id))
-            .collect())
+        rows.into_iter().map(TryFrom::try_from).collect()
     }
 
     /// ベルの数え（判断できる申請中の数と、自分の申請の未読の結果の数）。
@@ -319,6 +337,11 @@ impl InstallService {
     }
 
     /// 申請を承認（同意インストール）か却下する（アプリの owner だけ）。
+    ///
+    /// 判断は 1 つの Tx で行を押さえてから行う: 組織とアプリごとの advisory lock（同じアプリの承認を並べない）と、
+    /// 申請の行の `FOR UPDATE`（判断中の取り下げ・別の判断は、この Tx が終わってから「もう決まっている」になる）。
+    /// 承認では押さえたままインストールし、失敗したら Tx を捨てて申請中に戻す。承認したら、同じアプリのほかの
+    /// 申請中の申請も同じ Tx で承認に閉じる（組織に入ったので、もう判断は要らない）。
     pub async fn decide_install_request(
         &self,
         ctx: &AuthContext,
@@ -332,9 +355,7 @@ impl InstallService {
             .request_by_id(ctx, request_id)
             .await?
             .ok_or(AppPlatformError::NotFound)?;
-        if request.status != InstallRequestStatus::Pending {
-            return Err(AppPlatformError::Conflict(ALREADY_DECIDED.into()));
-        }
+        // 判断できる人かを先に確かめる（決まった申請でも、持ち主でない人には 403 と deny を返す）。
         if let Err(e) = self.require_artifact_owner(ctx, request.app_id).await {
             if matches!(e, AppPlatformError::Forbidden) {
                 self.audit_deny(
@@ -346,6 +367,30 @@ impl InstallService {
                 .await;
             }
             return Err(e);
+        }
+        let mut tx = self.db.begin().await.map_err(map_db)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "app_install_request:{}:{}:{}",
+                ctx.tenant_id(),
+                ctx.org(),
+                request.app_name
+            ))
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db)?;
+        let locked: Option<(String,)> = sqlx::query_as(
+            "SELECT status FROM app_install_request \
+             WHERE tenant_id = $1 AND org = $2 AND id = $3 FOR UPDATE",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(request_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        if locked.as_ref().map(|(s,)| s.as_str()) != Some("pending") {
+            return Err(AppPlatformError::Conflict(ALREADY_DECIDED.into()));
         }
         let status = match decision {
             InstallDecision::Approve {
@@ -373,18 +418,19 @@ impl InstallService {
             }
             InstallDecision::Reject => "rejected",
         };
-        self.close_request(ctx, &request, status, &comment, trace_id)
-            .await?;
+        close_requests_on(&mut tx, ctx, &request, status, &comment, trace_id).await?;
+        tx.commit().await.map_err(map_db)?;
         self.request_by_id(ctx, request_id)
             .await?
             .ok_or(AppPlatformError::NotFound)
     }
 
-    /// 自分の申請中の申請を取り下げる（申請した本人だけ）。
+    /// 自分の申請中の申請を取り下げる（申請した本人だけ）。取り下げは監査に残す。
     pub async fn withdraw_install_request(
         &self,
         ctx: &AuthContext,
         request_id: Uuid,
+        trace_id: Option<&str>,
     ) -> Result<AppInstallRequest, AppPlatformError> {
         let request = self
             .request_by_id(ctx, request_id)
@@ -394,6 +440,7 @@ impl InstallService {
             // 他人の申請は、在ることも明かさない。
             return Err(AppPlatformError::NotFound);
         }
+        let mut tx = self.db.begin().await.map_err(map_db)?;
         let changed = sqlx::query(
             "UPDATE app_install_request SET status = 'withdrawn', decided_at = now() \
              WHERE tenant_id = $1 AND org = $2 AND id = $3 AND status = 'pending'",
@@ -401,39 +448,6 @@ impl InstallService {
         .bind(ctx.tenant_id())
         .bind(ctx.org())
         .bind(request_id)
-        .execute(&self.db)
-        .await
-        .map_err(map_db)?
-        .rows_affected();
-        if changed == 0 {
-            return Err(AppPlatformError::Conflict(ALREADY_DECIDED.into()));
-        }
-        self.request_by_id(ctx, request_id)
-            .await?
-            .ok_or(AppPlatformError::NotFound)
-    }
-
-    /// 申請中の行を 1 回だけ決める（承認・却下）。監査を同じ Tx でチェーンにつなぐ。
-    async fn close_request(
-        &self,
-        ctx: &AuthContext,
-        request: &AppInstallRequest,
-        status: &str,
-        comment: &str,
-        trace_id: Option<&str>,
-    ) -> Result<(), AppPlatformError> {
-        let mut tx = self.db.begin().await.map_err(map_db)?;
-        let changed = sqlx::query(
-            "UPDATE app_install_request \
-             SET status = $4, decided_by = $5, decided_at = now(), decision_comment = $6 \
-             WHERE tenant_id = $1 AND org = $2 AND id = $3 AND status = 'pending'",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(request.id)
-        .bind(status)
-        .bind(&ctx.principal().id)
-        .bind(comment)
         .execute(&mut *tx)
         .await
         .map_err(map_db)?
@@ -445,7 +459,7 @@ impl InstallService {
             &mut tx,
             ctx,
             AuditEntry {
-                action: AuditAction::AppInstallRequestDecide,
+                action: AuditAction::AppInstallRequestWithdraw,
                 object_type: "miniapp",
                 object_id: &request.app_id.to_string(),
                 decision: Decision::Allow,
@@ -454,15 +468,16 @@ impl InstallService {
                     "request_id": request.id,
                     "name": request.app_name,
                     "version": request.app_version,
-                    "requested_by": request.requested_by,
-                    "status": status,
                 }),
             },
             Chain::Yes,
         )
         .await
         .map_err(|e| AppPlatformError::Internal(format!("audit: {e}")))?;
-        tx.commit().await.map_err(map_db)
+        tx.commit().await.map_err(map_db)?;
+        self.request_by_id(ctx, request_id)
+            .await?
+            .ok_or(AppPlatformError::NotFound)
     }
 
     /// 呼ぶ人の組織の申請を ID で引く。
@@ -509,7 +524,7 @@ impl InstallService {
         row.map(TryFrom::try_from).transpose()
     }
 
-    /// 呼ぶ人の組織のレジストリにある、コードアプリの版。
+    /// 呼ぶ人の組織のレジストリにある、コードアプリの版（実体の artifact を消したものは無いことにする）。
     async fn entry_in_org(
         &self,
         ctx: &AuthContext,
@@ -517,10 +532,12 @@ impl InstallService {
         version: &str,
     ) -> Result<RegistryEntry, AppPlatformError> {
         sqlx::query_as(
-            "SELECT id, artifact_kind, name, version, artifact_id, artifact_version, \
-                    manifest_digest, publisher, trust_tier, yanked, created_at \
-             FROM registry_entry \
-             WHERE tenant_id = $1 AND org = $2 AND artifact_kind = $3 AND name = $4 AND version = $5",
+            "SELECT r.id, r.artifact_kind, r.name, r.version, r.artifact_id, r.artifact_version, \
+                    r.manifest_digest, r.publisher, r.trust_tier, r.yanked, r.created_at \
+             FROM registry_entry r \
+             JOIN artifact a ON a.tenant_id = r.tenant_id AND a.id = r.artifact_id \
+             WHERE r.tenant_id = $1 AND r.org = $2 AND r.artifact_kind = $3 AND r.name = $4 \
+               AND r.version = $5 AND a.deleted_at IS NULL",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
@@ -556,11 +573,10 @@ impl InstallService {
     async fn owned_apps(
         &self,
         ctx: &AuthContext,
-        items: &[AppInstallRequest],
-    ) -> Result<std::collections::HashSet<Uuid>, AppPlatformError> {
-        let apps = distinct_apps(items);
+        apps: Vec<Uuid>,
+    ) -> Result<Vec<Uuid>, AppPlatformError> {
         if apps.is_empty() {
-            return Ok(std::collections::HashSet::new());
+            return Ok(Vec::new());
         }
         let checks: Vec<CheckTuple> = apps
             .iter()
@@ -588,35 +604,67 @@ pub const ALREADY_INSTALLED: &str = "このアプリはもう組織に入って�
 /// 決まった申請をもう一度決めようとした（409 の文言・利用者に見せる）。
 pub const ALREADY_DECIDED: &str = "この申請はもう決まっています。";
 
-/// 申請のアプリ（重ねない・順は最初に出た順）。
-fn distinct_apps(items: &[AppInstallRequest]) -> Vec<Uuid> {
-    let mut seen = std::collections::HashSet::new();
-    items
-        .iter()
-        .filter_map(|r| seen.insert(r.app_id).then_some(r.app_id))
-        .collect()
+/// 押さえた申請を決め（承認・却下）、承認なら同じアプリのほかの申請中の申請も承認に閉じる。決めた申請ごとに監査を
+/// 同じ Tx でチェーンにつなぐ（[`InstallService::decide_install_request`]）。
+async fn close_requests_on(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ctx: &AuthContext,
+    request: &AppInstallRequest,
+    status: &str,
+    comment: &str,
+    trace_id: Option<&str>,
+) -> Result<(), AppPlatformError> {
+    // 承認は同じアプリの申請中をまとめて閉じる（ほかの人の申請には、判断した本人のコメントだけを付ける）。
+    let closed: Vec<(Uuid, String)> = sqlx::query_as(
+        "UPDATE app_install_request \
+         SET status = $4, decided_by = $5, decided_at = now(), decision_comment = $6 \
+         WHERE tenant_id = $1 AND org = $2 AND status = 'pending' \
+           AND (id = $3 OR ($4 = 'approved' AND app_name = $7)) \
+         RETURNING id, requested_by",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(request.id)
+    .bind(status)
+    .bind(&ctx.principal().id)
+    .bind(comment)
+    .bind(&request.app_name)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db)?;
+    if !closed.iter().any(|(id, _)| *id == request.id) {
+        return Err(AppPlatformError::Conflict(ALREADY_DECIDED.into()));
+    }
+    for (id, requested_by) in &closed {
+        record_on(
+            tx,
+            ctx,
+            AuditEntry {
+                action: AuditAction::AppInstallRequestDecide,
+                object_type: "miniapp",
+                object_id: &request.app_id.to_string(),
+                decision: Decision::Allow,
+                trace_id,
+                metadata: serde_json::json!({
+                    "request_id": id,
+                    "name": request.app_name,
+                    "version": request.app_version,
+                    "requested_by": requested_by,
+                    "status": status,
+                    "decided_with": (*id != request.id).then_some(request.id),
+                }),
+            },
+            Chain::Yes,
+        )
+        .await
+        .map_err(|e| AppPlatformError::Internal(format!("audit: {e}")))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn request(app_id: Uuid) -> AppInstallRequest {
-        AppInstallRequest {
-            id: Uuid::new_v4(),
-            app_name: "expense".into(),
-            app_version: "1.0.0".into(),
-            app_id,
-            requested_by: "u".into(),
-            reason: String::new(),
-            status: InstallRequestStatus::Pending,
-            decided_by: None,
-            decided_at: None,
-            decision_comment: String::new(),
-            seen: false,
-            created_at: Utc::now(),
-        }
-    }
 
     #[test]
     fn status_round_trips_and_rejects_unknown() {
@@ -652,21 +700,13 @@ mod tests {
     }
 
     #[test]
-    fn distinct_apps_keeps_first_order() {
-        let a = Uuid::new_v4();
-        let b = Uuid::new_v4();
-        let items = vec![request(a), request(b), request(a)];
-        assert_eq!(distinct_apps(&items), vec![a, b]);
-        assert!(distinct_apps(&[]).is_empty());
-    }
-
-    #[test]
     fn row_maps_seen_and_status() {
         let row = Row {
             id: Uuid::new_v4(),
             app_name: "n".into(),
             app_version: "1.0.0".into(),
             app_id: Uuid::new_v4(),
+            artifact_version: 3,
             requested_by: "u".into(),
             reason: "r".into(),
             status: "rejected".into(),
@@ -678,6 +718,7 @@ mod tests {
         };
         let r = AppInstallRequest::try_from(row).unwrap();
         assert_eq!(r.status, InstallRequestStatus::Rejected);
+        assert_eq!(r.artifact_version, 3);
         assert!(!r.seen);
     }
 }

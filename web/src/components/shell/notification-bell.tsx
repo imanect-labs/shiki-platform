@@ -230,7 +230,9 @@ export function NotificationBell({
                       </span>
                     </span>
                     {!r.seen && r.status !== "pending" ? (
-                      <span className="mt-1.5 size-2 shrink-0 rounded-full bg-[var(--season-autumn)]" aria-label="未読" />
+                      <span className="mt-1.5 size-2 shrink-0 rounded-full bg-[var(--season-autumn)]">
+                        <span className="sr-only">未読</span>
+                      </span>
                     ) : null}
                   </Link>
                 </li>

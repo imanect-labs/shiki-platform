@@ -123,14 +123,14 @@ test("アプリ: 申請 → 持ち主のベルと受信箱 → 権限に同意�
     .replace(/[^a-z0-9-]/g, "-");
   let app: { appId: string; entryId: string } | null = null;
   try {
-    // bob がアプリを公開する（テーブルは持たない・権限は 2 つ）。
+    // bob がアプリを公開する（テーブルを 1 つ持つ・権限は 2 つ）。
     const manifest = {
       name,
       version: "1.0.0",
       description: "ストアの申請を確かめるアプリ",
       requested_scopes: ["data.read", "data.write"],
       tools: [],
-      tables: [],
+      tables: [{ name: "受付", schema: { fields: [{ key: "title", display_name: "件名", type: "text" }] } }],
       workflows: [],
       budget: {},
       frontend: null,
@@ -175,6 +175,10 @@ test("アプリ: 申請 → 持ち主のベルと受信箱 → 権限に同意�
     await expect(dialog.getByRole("checkbox")).toHaveCount(2, {
       timeout: 15_000,
     });
+    // 申請した版のテーブルが出て、レコードを追加するだけの部署・グループを選べる（直接のインストールと同じ同意）。
+    await expect(dialog.getByTestId("install-submitters")).toContainText("「受付」");
+    await expect(dialog.getByTestId("install-identity-note")).toHaveCount(0);
+    if (SHOTS) await bob.screenshot({ path: `${SHOTS}/store-approve-dialog.png` });
     await dialog.getByTestId("store-request-decide").click();
     await expect(item).toHaveCount(0, { timeout: 15_000 });
 
