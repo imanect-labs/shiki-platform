@@ -27,6 +27,41 @@ function metrics(page: Page): Promise<Metrics> {
   });
 }
 
+
+/// 【一時的な計測・flaky の調査用】生成中の位置の推移を記録し、止まり位置の待ちが落ちたら時系列を出す。
+async function startRecorder(page: Page) {
+  await page.getByTestId("conversation-scroller").evaluate((el) => {
+    const w = window as unknown as { rec: string[] };
+    w.rec = [];
+    const t0 = performance.now();
+    const snap = (tag: string) => {
+      const row = el.querySelector('[data-testid="streaming-row"]');
+      const inset = parseFloat(getComputedStyle(el.firstElementChild!).paddingTop) || 0;
+      const off = row ? Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top - inset) : "-";
+      const gen = document.querySelector('button[aria-label="生成を停止"]') ? "G" : "-";
+      w.rec.push(
+        `${Math.round(performance.now() - t0)} ${tag} top=${Math.round(el.scrollTop)} sh=${el.scrollHeight} ch=${el.clientHeight} off=${off} ${gen} rowH=${row ? Math.round(row.getBoundingClientRect().height) : "-"}`,
+      );
+    };
+    el.addEventListener("scroll", () => snap("S"), { passive: true });
+    for (const ev of ["wheel", "keydown", "pointerdown", "touchstart"]) {
+      document.addEventListener(ev, (e) => w.rec.push(`${Math.round(performance.now() - t0)} ${ev} ${(e.target as HTMLElement)?.tagName}:${(e.target as HTMLElement)?.textContent?.slice(0, 12)}`), true);
+    }
+    new MutationObserver((ms) => {
+      for (const m of ms) {
+        for (const n of Array.from(m.addedNodes)) if (n instanceof HTMLElement) w.rec.push(`${Math.round(performance.now() - t0)} +${n.dataset.testid ?? n.tagName}`);
+        for (const n of Array.from(m.removedNodes)) if (n instanceof HTMLElement) w.rec.push(`${Math.round(performance.now() - t0)} -${n.dataset.testid ?? n.tagName}`);
+      }
+    }).observe(el.firstElementChild!, { childList: true });
+    const id = setInterval(() => snap("T"), 250);
+    setTimeout(() => clearInterval(id), 25_000);
+  });
+}
+
+async function dumpRecorder(page: Page): Promise<string> {
+  return page.evaluate(() => (window as unknown as { rec: string[] }).rec.join("\n")).catch((e) => String(e));
+}
+
 const generating = (page: Page) => page.getByRole("button", { name: "生成を停止" });
 
 /// 1 往復済みの会話にする（2 通目の回答は画面の下の方から始まり、上端まで追う区間ができる）。
@@ -118,7 +153,7 @@ const phoneSend = (page: Page) => async (text: string) => {
   await page.getByRole("button", { name: "送信" }).click();
 };
 
-test.describe("生成中のスクロール", () => {
+for (let round = 1; round <= 6; round += 1) test.describe(`生成中のスクロール ${round}`, () => {
   test.setTimeout(120_000);
 
   test("PC: 回答の先頭が上端に来るまで追ってそこで止まり、「最新へ」は追わない", async ({ page }) => {
@@ -165,11 +200,16 @@ test.describe("生成中のスクロール", () => {
     await loginViaKeycloak(page);
     await page.goto("/");
     await startConversation(page, pcSend(page));
+    await startRecorder(page);
     await sendLongAnswer(page, pcSend(page), "longthink:25");
     // 思考が流れている間に、思考パネルと詳細な思考を開く。
     await page.getByRole("button", { name: /考えています/ }).click();
     await page.getByRole("button", { name: "詳細な思考を表示" }).click();
-    await expectStoppedAtAnswerStart(page);
+    try {
+      await expectStoppedAtAnswerStart(page);
+    } catch (e) {
+      throw new Error(`${String(e)}\n--- 記録 ---\n${await dumpRecorder(page)}`);
+    }
 
     // 読んでいる詳細な思考の位置（画面上の y）。
     const detail = page.getByText(/^思考1。/);
