@@ -334,7 +334,9 @@ export function PromptInputEditor({
         (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName));
       if (typing) return;
       const { state, view } = editor;
-      view.dispatch(state.tr.setSelection(Selection.atEnd(state.doc)));
+      // 既に末尾なら選択を置き直さない（置き直すと、次の入力に当てる予定の書式が消える）。
+      const end = Selection.atEnd(state.doc);
+      if (!state.selection.eq(end)) view.dispatch(state.tr.setSelection(end));
       view.focus();
     });
     return () => window.cancelAnimationFrame(frame);
