@@ -496,7 +496,7 @@ export function SlideToolbar({
         </Popover>
         <Divider />
 
-        <ToolButton label="要素を複製" icon={Copy} disabled={!sel || sel.isLayout} onClick={() => c()?.command("duplicate")} />
+        <ToolButton label="要素を複製" icon={Copy} disabled={!sel || sel.isLayout} onClick={() => c()?.command("duplicate")} testId="slide-element-duplicate" />
         <ToolButton
           label="要素を削除"
           shortcut="Delete"

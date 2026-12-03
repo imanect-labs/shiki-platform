@@ -54,15 +54,16 @@ const SHELL_CSS = `
     box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.06), 0 2px 4px rgba(15, 23, 42, 0.04), 0 12px 32px -8px rgba(15, 23, 42, 0.18);
     border-radius: 4px; overflow: hidden;
   }
-  .gjs-highlighter { outline: 1.5px dashed rgba(59, 108, 246, 0.7); outline-offset: 1px; }
-  .gjs-cv-canvas .gjs-highlighter-sel, .gjs-highlighter-sel { outline: 2px solid #3b6cf6; outline-offset: 1px; }
-  .gjs-badge { background: #3b6cf6; color: #fff; border-radius: 4px; font-size: 11px; font-weight: 600;
-    padding: 2px 7px; letter-spacing: 0.02em; box-shadow: 0 1px 3px rgba(0,0,0,.18); }
-  .gjs-badge__icon { display: none; }
+  .gjs-highlighter { outline: 1.5px dashed rgba(59, 108, 246, 0.7); outline-offset: 3px; }
+  .gjs-cv-canvas .gjs-highlighter-sel, .gjs-highlighter-sel { outline: 2px solid #3b6cf6; outline-offset: 3px; }
+  /* 要素名のバッジは上の要素に重なり、種類はツールバーの「テキストの種類」が示すので出さない。 */
+  .gjs-badge { display: none !important; }
   .gjs-toolbar { background: #1f2937; border-radius: 7px; padding: 2px; box-shadow: 0 4px 14px -4px rgba(0,0,0,.35); }
   .gjs-toolbar-item { width: 26px; height: 26px; padding: 5px; border-radius: 5px; box-sizing: border-box;
     display: inline-flex; align-items: center; justify-content: center; }
   .gjs-toolbar-item:hover { background: rgba(255, 255, 255, 0.14); }
+  /* 項目の無いツールバー（複数選択用など）は地と余白だけが点として残るので出さない。 */
+  .gjs-toolbar:not(:has(.gjs-toolbar-item)) { display: none !important; }
   .gjs-placeholder { border-color: transparent #3b6cf6 !important; }
   .gjs-placeholder-int { background-color: #3b6cf6 !important; }
   .gjs-rte-toolbar { display: none !important; }

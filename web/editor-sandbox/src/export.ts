@@ -117,7 +117,9 @@ const BLOCK_DISPLAYS = new Set(["block", "flex", "grid", "list-item", "table", "
 
 /// 子にブロック要素を含むか（含まなければ要素全体を 1 つのテキストボックスにできる）。
 function hasBlockChild(el: HTMLElement): boolean {
-  return Array.from(el.children).some((c) => c instanceof HTMLElement && isBlockLike(c));
+  return Array.from(el.children).some(
+    (c) => c instanceof SVGSVGElement || (c instanceof HTMLElement && isBlockLike(c)),
+  );
 }
 
 /// 独立した矩形として扱う子か（ブロック・インラインブロック・画像・SVG）。
@@ -199,6 +201,20 @@ function splitByLines(
   return { parts, lastTop };
 }
 
+/// 等幅の書体（コード）。pptx では Office 標準の等幅書体にする。
+const MONO_FONT = /monospace|mono\b|courier|consolas|menlo/i;
+
+const PRE_WHITE_SPACE = new Set(["pre", "pre-wrap", "pre-line", "break-spaces"]);
+
+/// 整形済みテキストを行に分ける（2 行目以降は行内改行）。タブは 4 字の空白にする
+/// （PowerPoint のタブ位置は CSS の tab-size と一致しない）。pre-line は行内の空白だけ詰める。
+function preLines(text: string, whiteSpace: string): { text: string; newLine: boolean }[] {
+  return text.split("\n").map((line, i) => ({
+    text: whiteSpace === "pre-line" ? line.replace(/[ \t]+/g, " ") : line.replace(/\t/g, "    "),
+    newLine: i > 0,
+  }));
+}
+
 /// 兄弟ノードの並び（テキストとインライン要素）をランへ展開する。
 function inlineRuns(
   nodes: Node[],
@@ -207,6 +223,8 @@ function inlineRuns(
   skip?: (child: HTMLElement) => boolean,
 ): PptxGenJS.TextProps[] {
   const runs: PptxGenJS.TextProps[] = [];
+  // 整形済み（white-space: pre 系）のテキストから作ったラン。空白を詰めず、空行も残す。
+  const preserved = new Set<PptxGenJS.TextProps>();
   // 折り返しを揃える要素（見出しの text-wrap: balance）は、ブラウザが折り返した位置で改行を
   // 入れる（文節で割る word-break: auto-phrase を PowerPoint は再現できず語の途中で割る）。
   const keepLines = isBalanced(el);
@@ -214,17 +232,20 @@ function inlineRuns(
   const lineTol = (parseFloat(getComputedStyle(el).fontSize) || 16) * 0.5;
   const walk = (node: Node, href: string | null) => {
     if (node.nodeType === Node.TEXT_NODE) {
-      const whole = (node.textContent ?? "").replace(/\s+/g, " ");
-      if (whole.trim().length === 0 && runs.length === 0) return;
       const parent = node.parentElement ?? el;
       const cs = getComputedStyle(parent);
+      const pre = PRE_WHITE_SPACE.has(cs.whiteSpace);
+      const raw = node.textContent ?? "";
+      const whole = pre ? raw : raw.replace(/\s+/g, " ");
+      if (whole.trim().length === 0 && runs.length === 0 && !pre) return;
       const deco = cs.textDecorationLine;
       const weight = Number(cs.fontWeight) || 400;
       const color = parseColor(cs.color);
-      const segments = keepLines ? splitByLines(node as Text, lineTol, lineTop) : null;
+      const segments = keepLines && !pre ? splitByLines(node as Text, lineTol, lineTop) : null;
       if (segments) lineTop = segments.lastTop;
-      for (const seg of segments?.parts ?? [{ text: whole, newLine: false }]) {
-        runs.push({
+      const parts = segments?.parts ?? (pre ? preLines(whole, cs.whiteSpace) : [{ text: whole, newLine: false }]);
+      for (const seg of parts) {
+        const run: PptxGenJS.TextProps = {
           text: seg.text,
           options: {
             softBreakBefore: seg.newLine || undefined,
@@ -234,10 +255,16 @@ function inlineRuns(
             strike: deco.includes("line-through") ? "sngStrike" : undefined,
             color: color?.hex,
             fontSize: px2pt(parseFloat(cs.fontSize)),
-            fontFace: isHeadingEl(parent) ? ctx.theme.pptxHeading : ctx.theme.pptxBody,
+            fontFace: MONO_FONT.test(cs.fontFamily)
+              ? "Consolas"
+              : isHeadingEl(parent)
+                ? ctx.theme.pptxHeading
+                : ctx.theme.pptxBody,
             hyperlink: href ? { url: href } : undefined,
           },
-        });
+        };
+        runs.push(run);
+        if (pre) preserved.add(run);
       }
       return;
     }
@@ -257,13 +284,22 @@ function inlineRuns(
   const base = inherited && /^(https?:|mailto:)/i.test(inherited) ? inherited : null;
   for (const node of nodes) walk(node, base);
   // 先頭・末尾の空白を整える（HTML の整形用の改行が pptx の行頭に残らないように）。
+  // 整形済みテキストは字下げが意味を持つので、先頭の改行 1 つ（<pre> 直後の改行は表示されない）と
+  // 末尾の改行だけを落とす。
+  while (runs.length > 0 && preserved.has(runs[0]) && runs[0].text === "") {
+    runs.shift();
+    if (runs[0]) runs[0].options = { ...runs[0].options, softBreakBefore: undefined };
+  }
+  while (runs.length > 0 && preserved.has(runs[runs.length - 1]) && runs[runs.length - 1].text === "") runs.pop();
   if (runs.length > 0) {
     const first = runs[0];
-    first.text = (first.text ?? "").replace(/^\s+/, "");
+    if (!preserved.has(first)) first.text = (first.text ?? "").replace(/^\s+/, "");
     const last = runs[runs.length - 1];
-    last.text = (last.text ?? "").replace(/\s+$/, "");
+    if (!preserved.has(last)) last.text = (last.text ?? "").replace(/\s+$/, "");
   }
-  return runs.filter((r) => (r.text ?? "").length > 0 || r.options?.breakLine);
+  return runs.filter(
+    (r) => (r.text ?? "").length > 0 || r.options?.breakLine || (preserved.has(r) && r.options?.softBreakBefore),
+  );
 }
 
 /// CSS の行の高さ（px）と、行の高さのうち字面（約 1.2em）を超える分の半分（px）。
@@ -567,16 +603,65 @@ function addImageBlock(el: HTMLImageElement, ctx: Ctx) {
 }
 
 /// 要素単位のラスタライズ（変換不能フォールバック・全体画像化はしない）。
-async function addRasterized(el: HTMLElement, ctx: Ctx) {
+/// SVG を PNG にする。html-to-image は SVG 要素そのものを渡すと完了しないため、計算済みの塗り・線を
+/// 書き込んだ複製を画像として読み、canvas に描く。
+const SVG_PAINT = ["fill", "stroke", "stroke-width", "opacity", "fill-opacity", "stroke-opacity"] as const;
+async function svgToPng(svg: SVGSVGElement, w: number, h: number): Promise<string> {
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  const src = [svg, ...Array.from(svg.querySelectorAll("*"))];
+  const dst = [clone, ...Array.from(clone.querySelectorAll("*"))];
+  src.forEach((node, i) => {
+    const cs = getComputedStyle(node);
+    const target = dst[i] as SVGElement;
+    for (const prop of SVG_PAINT) target.style.setProperty(prop, cs.getPropertyValue(prop));
+    target.style.setProperty("color", cs.color);
+  });
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("width", String(w));
+  clone.setAttribute("height", String(h));
+  const img = new Image();
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(clone))}`;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(w * 2);
+  canvas.height = Math.ceil(h * 2);
+  const g = canvas.getContext("2d");
+  if (!g) throw new Error("canvas 2d が使えない");
+  g.scale(2, 2);
+  g.drawImage(img, 0, 0, w, h);
+  return canvas.toDataURL("image/png");
+}
+
+/// 画像化が返らない要素でエクスポート全体を止めない上限。
+const RASTER_TIMEOUT_MS = 10_000;
+function withTimeout<T>(p: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("画像化がタイムアウト")), RASTER_TIMEOUT_MS);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e: unknown) => {
+        clearTimeout(t);
+        reject(e instanceof Error ? e : new Error(String(e)));
+      },
+    );
+  });
+}
+
+async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
   const r = rectOf(el, ctx.stage);
   if (r.w <= 0 || r.h <= 0) return;
   try {
-    const dataUrl = await htmlToImage.toPng(el, { pixelRatio: 2 });
+    const dataUrl = await withTimeout(
+      el instanceof SVGSVGElement ? svgToPng(el, r.w, r.h) : htmlToImage.toPng(el, { pixelRatio: 2 }),
+    );
     ctx.slide.addImage({ data: dataUrl, ...box(r) });
     ctx.report.rasterized += 1;
   } catch {
     // 画像化も失敗した要素は、テキストがあれば最後の手段でテキスト化する。
-    if (hasText(el)) addTextBlock(el, ctx);
+    if (el instanceof HTMLElement && hasText(el)) addTextBlock(el, ctx);
   }
 }
 
@@ -618,7 +703,11 @@ async function walkChildren(el: HTMLElement, ctx: Ctx): Promise<void> {
     group = [];
   };
   for (const child of Array.from(el.childNodes)) {
-    if (child instanceof HTMLElement && isBlockLike(child)) {
+    if (child instanceof SVGSVGElement) {
+      // SVG は HTMLElement ではないので、要素単位で画像化する（テキストにも図形にもできない）。
+      flush();
+      await addRasterized(child, ctx);
+    } else if (child instanceof HTMLElement && isBlockLike(child)) {
       flush();
       await walkElement(child, ctx);
     } else if (child.nodeType === Node.TEXT_NODE || child instanceof HTMLElement) {

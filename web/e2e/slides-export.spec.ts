@@ -72,6 +72,41 @@ test("インラインブロックに続く地の文・項目内の改行も pptx
   expect(xml).toContain("次の項目");
 });
 
+test("SVG は要素単位で画像化され、整形済みテキストは改行と字下げを保つ", async ({ page }) => {
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async () => {
+    const html =
+      '<section class="layout-content"><h2>図とコード</h2>' +
+      '<div><svg width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#2563eb"></rect></svg>' +
+      "<p>図の説明</p></div>" +
+      "<pre><code>fn main() {\n    println!(\"hi\");\n}</code></pre></section>";
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name: `pptx-svg-pre-${Date.now()}`,
+        content: { version: 1, slides: [{ id: crypto.randomUUID(), html }] },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  });
+  await page.goto(`/slides/${id}`);
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 60_000 });
+
+  const xml = await exportSlide1Xml(page);
+  // SVG は画像（p:pic）として残り、隣の地の文もテキストのまま。
+  expect(xml).toContain("<p:pic>");
+  expect(xml).toContain("図の説明");
+  // 整形済みテキストは行内改行で分かれ、行頭の字下げ（空白 4 つ）も残る。
+  expect(xml).toMatch(/fn main\(\) \{<\/a:t><\/a:r><a:br\/><a:r>.*?<a:t>    println!/s);
+  // コードは等幅の書体で出す。
+  expect(xml).toMatch(/typeface="Consolas"[^]*?fn main/);
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");

@@ -47,6 +47,9 @@ function canvasCss(theme: SlideTheme, bg: string | undefined): string {
     border: 2px dashed var(--slide-border); border-radius: 16px; padding: 28px 40px;
   }
   ${WRAPPER} [contenteditable="true"] { outline: none; caret-color: var(--slide-accent); }
+  /* 選択・ホバーの枠は字に密着させず少し離す（キャンバスは縮小表示なので太さ・間隔は表示の約 1.5 倍）。 */
+  .gjs-selected { outline: 3px solid #3b6cf6 !important; outline-offset: 6px !important; }
+  .gjs-hovered { outline: 2px dashed rgba(59, 108, 246, 0.6) !important; outline-offset: 6px !important; }
   `;
 }
 
@@ -395,7 +398,11 @@ function boot() {
       case "duplicate":
         if (selected && selected.get("copyable") !== false && selected.parent()) {
           const parent = selected.parent()!;
-          const [copy] = parent.components().add(selected.clone(), { at: selected.index() + 1 }) as unknown as Component[];
+          // 単一のモデルを渡すと add は配列ではなくそのモデルを返す（GrapesJS 0.23）。
+          const added: Component | Component[] = parent
+            .components()
+            .add(selected.clone(), { at: selected.index() + 1 });
+          const copy = Array.isArray(added) ? added[0] : added;
           if (copy) editor.select(copy);
         }
         break;

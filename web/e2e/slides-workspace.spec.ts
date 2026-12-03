@@ -113,6 +113,26 @@ test("編集中（未確定）の文字も複製に写る", async ({ page }) => 
   await expect(canvas.locator("h1").first()).toHaveText(title, { timeout: 15_000 });
 });
 
+test("要素を複製すると複製した側が選ばれ、続く書式は複製に掛かる", async ({ page }) => {
+  const canvas = await newDeck(page);
+  // 読み込み直後のクリックはエディタの初期化と競合して選択されないことがあるので、選択が
+  // ツールバーに届く（複製が押せる）まで押し直す。
+  const duplicate = page.getByTestId("slide-element-duplicate");
+  await expect(async () => {
+    await canvas.locator("h1").first().click();
+    await expect(duplicate).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await duplicate.click();
+  await expect(canvas.locator("h1")).toHaveCount(2, { timeout: 10_000 });
+  const fontSize = (i: number) =>
+    canvas.locator("h1").nth(i).evaluate((el) => getComputedStyle(el).fontSize);
+  const before = await fontSize(0);
+  await page.getByTestId("slide-font-size").click();
+  await page.getByRole("menuitem", { name: "20", exact: true }).click();
+  await expect.poll(() => fontSize(1), { timeout: 10_000 }).toBe("20px");
+  expect(await fontSize(0)).toBe(before);
+});
+
 test("プレゼンモード: 送り・一覧・発表者ビュー・終了", async ({ page }) => {
   await newDeck(page);
   await page.getByTestId("slide-add").click();
