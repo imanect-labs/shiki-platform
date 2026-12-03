@@ -322,6 +322,9 @@ export function PromptInputEditor({
     // 打った文字がこちらへ入る。判定と移動を同じフレームの中でまとめて行う。
     const frame = window.requestAnimationFrame(() => {
       if (editor.isDestroyed) return;
+      // 既にこの入力欄にフォーカスがある（このフレームまでに利用者が押した等）なら、
+      // カーソルの位置を末尾へ動かさない。
+      if (editor.view.hasFocus()) return;
       // 利用者が既に別の入力欄で打っているとき（会話を開いた直後にサイドバーで名前を変える等）は
       // 奪わない（奪うとその欄の blur で入力が確定・破棄される）。
       const active = document.activeElement;

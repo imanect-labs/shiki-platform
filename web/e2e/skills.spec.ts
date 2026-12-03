@@ -115,20 +115,27 @@ test.describe("skill（作成・共有・チャット適用）", () => {
     // 重なりを確実に作るため、ページのフレーム処理（requestAnimationFrame）を止めておき、名前を
     // 打ってから流す。
     await page.addInitScript(() => {
-      const w = window as unknown as { __heldFrames: FrameRequestCallback[] | null; __releaseFrames: () => void };
-      const original = window.requestAnimationFrame.bind(window);
-      w.__heldFrames = [];
+      const w = window as unknown as { __releaseFrames: () => void };
+      const originalRequest = window.requestAnimationFrame.bind(window);
+      const originalCancel = window.cancelAnimationFrame.bind(window);
+      // 止めている間の予約は id → callback で持ち、取り消し（cancelAnimationFrame）も反映する。
+      // 止めている間の id は負の数にして、本物の id と重ならないようにする。
+      let held: Map<number, FrameRequestCallback> | null = new Map();
+      let nextId = -1;
       window.requestAnimationFrame = (cb) => {
-        if (w.__heldFrames) {
-          w.__heldFrames.push(cb);
-          return 0;
-        }
-        return original(cb);
+        if (!held) return originalRequest(cb);
+        const id = nextId--;
+        held.set(id, cb);
+        return id;
+      };
+      window.cancelAnimationFrame = (id) => {
+        if (id < 0) held?.delete(id);
+        else originalCancel(id);
       };
       w.__releaseFrames = () => {
-        const held = w.__heldFrames ?? [];
-        w.__heldFrames = null;
-        for (const cb of held) original(cb);
+        const pending = held ? [...held.values()] : [];
+        held = null;
+        for (const cb of pending) originalRequest(cb);
       };
     });
     await loginViaKeycloak(page);
