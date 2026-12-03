@@ -16,6 +16,7 @@ pub mod consumer;
 pub mod indexer;
 pub mod job_state;
 pub mod relay;
+mod streak;
 mod text_source;
 
 use std::sync::Arc;
@@ -128,22 +129,28 @@ async fn run_as_leader(deps: &Arc<PipelineDeps>) -> Result<(), crate::error::Rag
     let consume_deps = Arc::clone(deps);
     let relay_loop = async move {
         let interval = std::time::Duration::from_millis(relay_deps.config.relay_poll_ms);
+        let mut streak = streak::FailureStreak::default();
         loop {
-            if let Err(e) = relay::relay_once(&relay_deps.pool, &relay_deps.config).await {
-                tracing::error!(error = %e, "outbox relay に失敗（次周期で再試行）");
+            match relay::relay_once(&relay_deps.pool, &relay_deps.config).await {
+                Ok(_) => streak.succeeded(),
+                Err(e) => streak.log_failure("outbox relay の処理", &e),
             }
             tokio::time::sleep(interval).await;
         }
     };
     let consume_loop = async move {
         let idle = std::time::Duration::from_millis(consume_deps.config.relay_poll_ms);
+        let mut streak = streak::FailureStreak::default();
         loop {
             match consumer::consume_once(&consume_deps).await {
                 // バッチが満杯だった場合は待たずに続けて取りに行く。
-                Ok(n) if n >= consume_deps.config.consumer_concurrency => {}
-                Ok(_) => tokio::time::sleep(idle).await,
+                Ok(n) if n >= consume_deps.config.consumer_concurrency => streak.succeeded(),
+                Ok(_) => {
+                    streak.succeeded();
+                    tokio::time::sleep(idle).await;
+                }
                 Err(e) => {
-                    tracing::error!(error = %e, "consumer ループに失敗（次周期で再試行）");
+                    streak.log_failure("consumer ループ", &e);
                     tokio::time::sleep(idle).await;
                 }
             }
@@ -153,12 +160,19 @@ async fn run_as_leader(deps: &Arc<PipelineDeps>) -> Result<(), crate::error::Rag
     // 取り込みの記録が無いファイルのまとめての取り込み（D-126）。リーダーだけが少しずつ outbox へ積む。
     let backfill_deps = Arc::clone(deps);
     let backfill_loop = async move {
+        let mut streak = streak::FailureStreak::default();
         loop {
             let pause = match backfill::step_once(&backfill_deps).await {
-                Ok(backfill::StepOutcome::Advanced { done: false, .. }) => backfill::BUSY,
-                Ok(_) => backfill::IDLE,
+                Ok(outcome) => {
+                    streak.succeeded();
+                    if matches!(outcome, backfill::StepOutcome::Advanced { done: false, .. }) {
+                        backfill::BUSY
+                    } else {
+                        backfill::IDLE
+                    }
+                }
                 Err(e) => {
-                    tracing::error!(error = %e, "取り込みのまとめての取り込みに失敗（次周期で再試行）");
+                    streak.log_failure("取り込みのまとめての取り込み", &e);
                     backfill::IDLE
                 }
             };
