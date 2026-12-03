@@ -11,6 +11,7 @@
 /// 指定された見た目も同じ経路で写る。
 
 import * as htmlToImage from "html-to-image";
+import JSZip from "jszip";
 import PptxGenJS from "pptxgenjs";
 
 import {
@@ -140,6 +141,8 @@ interface Ctx {
   report: ExportReport;
   /// スライド背景の hex（同色の全面ボックスを図形にしない判定）。
   bgHex: string;
+  /// 箇条書きの記号の色（このスライドで足した段落の順・書き出し後に XML へ焼く）。
+  bullets: string[];
 }
 
 type Slide = ReturnType<PptxGenJS["addSlide"]>;
@@ -307,6 +310,35 @@ function addTextBlock(el: HTMLElement, ctx: Ctx) {
   ctx.report.texts += 1;
 }
 
+const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+const BULLET_SIZE = '<a:buSzPct val="100000"/>';
+
+/// 箇条書きの記号に色を付ける（pptxgenjs は記号の色を指定できず本文の色になる）。
+///
+/// 各スライドの XML で記号の宣言（`<a:buSzPct>`）は段落を足した順に並ぶので、その手前に
+/// `<a:buClr>`（OOXML の並び順で buSzPct より前）を順に差し込む。数が合わないスライドは
+/// 触らない（色が本文色に戻るだけで、壊れたファイルは作らない）。
+async function colorBullets(raw: ArrayBuffer, colors: string[][]): Promise<Blob> {
+  if (colors.every((c) => c.length === 0)) return new Blob([raw], { type: PPTX_MIME });
+  const zip = await JSZip.loadAsync(raw);
+  for (const [i, list] of colors.entries()) {
+    if (list.length === 0) continue;
+    const path = `ppt/slides/slide${i + 1}.xml`;
+    const file = zip.file(path);
+    if (!file) continue;
+    const xml = await file.async("string");
+    const parts = xml.split(BULLET_SIZE);
+    if (parts.length - 1 !== list.length) continue;
+    const colored = parts.reduce(
+      (acc, part, j) =>
+        j === 0 ? part : `${acc}<a:buClr><a:srgbClr val="${list[j - 1]}"/></a:buClr>${BULLET_SIZE}${part}`,
+      "",
+    );
+    zip.file(path, colored);
+  }
+  return zip.generateAsync({ type: "blob", mimeType: PPTX_MIME, compression: "DEFLATE" });
+}
+
 /// リスト（ul/ol・入れ子は字下げレベル）を箇条書きのネイティブテキストとして追加する。
 function addListBlock(el: HTMLElement, ctx: Ctx) {
   const r = rectOf(el, ctx.stage);
@@ -322,6 +354,7 @@ function addListBlock(el: HTMLElement, ctx: Ctx) {
       // 入れ子のリストを除いた li 本文だけをランにする（入れ子は次のレベルの段落になる）。
       const runs = textRuns(li, ctx, (c) => c.tagName === "UL" || c.tagName === "OL");
       const cs = getComputedStyle(li);
+      ctx.bullets.push(cssColorToHex(getComputedStyle(li, "::marker").color) ?? ctx.theme.accent.slice(1).toUpperCase());
       const first = {
         bullet: ordered ? { type: "number" as const, indent: 30 } : { indent: 24, characterCode: "25CF" },
         indentLevel: level,
@@ -485,6 +518,7 @@ export async function exportPptx(
     shapes: 0,
     rasterized: 0,
   };
+  const bulletColors: string[][] = [];
   try {
     for (const s of slides) {
       const bgCss = safeBackground(s.bg);
@@ -500,7 +534,8 @@ export async function exportPptx(
       const slide = pptx.addSlide();
       const bgHex = cssColorToHex(getComputedStyle(stage).backgroundColor) ?? theme.bg.replace("#", "").toUpperCase();
       slide.background = { color: bgHex };
-      const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex };
+      const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex, bullets: [] };
+      bulletColors.push(ctx.bullets);
       if (!hasBlockChild(stage) && hasText(stage)) {
         // 本文が素のテキストだけのスライド。
         addTextBlock(stage, ctx);
@@ -511,7 +546,8 @@ export async function exportPptx(
       }
       if (s.notes.trim().length > 0) slide.addNotes(s.notes);
     }
-    const blob = (await pptx.write({ outputType: "blob" })) as Blob;
+    const raw = (await pptx.write({ outputType: "arraybuffer" })) as ArrayBuffer;
+    const blob = await colorBullets(raw, bulletColors);
     return { blob, report };
   } finally {
     stage.remove();

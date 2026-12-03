@@ -306,7 +306,7 @@ impl Tool for SaveSlideTool {
         DESC.as_str()
     }
     fn input_schema(&self) -> serde_json::Value {
-        let theme_ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
+        let theme_ids: Vec<&str> = THEMES.iter().map(|t| t.id.as_str()).collect();
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -355,7 +355,7 @@ impl Tool for SaveSlideTool {
         // テーマは閉集合で照合する（未知はモデルへ差し戻して自己修正させる・fail-closed）。
         if let Some(theme) = input.theme_id.as_deref() {
             if !is_known_theme(theme) {
-                let ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
+                let ids: Vec<&str> = THEMES.iter().map(|t| t.id.as_str()).collect();
                 return Err(ToolError::Invalid(format!(
                     "未知の theme_id です: {theme}（利用可能: {}）",
                     ids.join(", ")
@@ -615,8 +615,8 @@ mod tests {
     #[test]
     fn ツールdescriptionにテーマ語彙が載る() {
         let save = SaveSlideTool::new();
-        for t in THEMES {
-            assert!(Tool::description(&save).contains(t.id));
+        for t in THEMES.iter() {
+            assert!(Tool::description(&save).contains(&t.id));
         }
         assert!(Tool::description(&save).contains("1280×720"));
         assert!(Tool::description(&save).contains("保存しない"));

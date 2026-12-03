@@ -7,13 +7,15 @@
 ///
 /// - **テーマ**（閉集合・`meta.theme_id`）は CSS 変数（`--slide-*`）の値の組。スライド HTML は
 ///   色を直書きせず `var(--slide-accent)` やクラスで参照するので、テーマを切り替えると
-///   全スライドの配色・書体が一斉に変わる。id の閉集合はサーバ（crates/chat/src/slide_templates.rs）
-///   と一致させる（Rust 側のテストが本ファイルと照合する）。
+///   全スライドの配色・書体が一斉に変わる。テーマの値は themes.json が唯一の定義で、サーバの AI
+///   指針（crates/chat/src/slide_templates.rs）も同じファイルを読む。
 /// - **レイアウト/部品クラス**（閉集合）は AI 生成とエディタの挿入ブロックが共有する語彙。
 ///   pptx へネイティブ変換できる範囲（背景・角丸・枠線・テキスト）だけで組み、擬似要素や
 ///   transform・グラデーションは使わない（PIT-42）。
 ///
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
+
+import themeCatalog from "./themes.json";
 
 /// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
 export const SLIDE_WIDTH = 1280;
@@ -58,131 +60,22 @@ const SANS =
   '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", "YuGothic", Meiryo, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"';
 const SERIF =
   '"Hiragino Mincho ProN", "Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "YuMincho", serif';
+const FONT_STACKS = { sans: SANS, serif: SERIF } as const;
 
-/// テーマの閉集合（先頭が既定）。
-export const SLIDE_THEMES: readonly SlideTheme[] = [
-  {
-    id: "plain",
-    name: "ホワイト",
-    bg: "#ffffff",
-    fg: "#334155",
-    heading: "#0f172a",
-    accent: "#2563eb",
-    accentFg: "#ffffff",
-    accentSoft: "#dbeafe",
-    muted: "#64748b",
-    surface: "#f1f5f9",
-    border: "#e2e8f0",
-    fontHeading: SANS,
-    fontBody: SANS,
-    pptxHeading: "Yu Gothic",
-    pptxBody: "Yu Gothic",
-  },
-  {
-    id: "navy",
-    name: "コーポレート",
-    bg: "#ffffff",
-    fg: "#334155",
-    heading: "#0b2545",
-    accent: "#c8102e",
-    accentFg: "#ffffff",
-    panel: "#0b2545",
-    panelFg: "#ffffff",
-    accentSoft: "#fbe0e4",
-    muted: "#5b6b80",
-    surface: "#eef2f7",
-    border: "#d7dee8",
-    fontHeading: SANS,
-    fontBody: SANS,
-    pptxHeading: "Yu Gothic",
-    pptxBody: "Yu Gothic",
-  },
-  {
-    id: "dark",
-    name: "ダーク",
-    bg: "#0b1120",
-    fg: "#cbd5e1",
-    heading: "#f8fafc",
-    accent: "#38bdf8",
-    accentFg: "#0b1120",
-    accentSoft: "#0c3a52",
-    muted: "#94a3b8",
-    surface: "#172033",
-    border: "#2a3650",
-    fontHeading: SANS,
-    fontBody: SANS,
-    pptxHeading: "Yu Gothic",
-    pptxBody: "Yu Gothic",
-  },
-  {
-    id: "warm",
-    name: "和紙",
-    bg: "#faf6ef",
-    fg: "#44403c",
-    heading: "#1c1917",
-    accent: "#b45309",
-    accentFg: "#ffffff",
-    accentSoft: "#f6e3c6",
-    muted: "#78716c",
-    surface: "#f2e9da",
-    border: "#e5d8c3",
-    fontHeading: SERIF,
-    fontBody: SANS,
-    pptxHeading: "Yu Mincho",
-    pptxBody: "Yu Gothic",
-  },
-  {
-    id: "forest",
-    name: "深緑",
-    bg: "#f5f8f4",
-    fg: "#1f2937",
-    heading: "#14532d",
-    accent: "#15803d",
-    accentFg: "#ffffff",
-    accentSoft: "#d5ecd9",
-    muted: "#4b5563",
-    surface: "#e5efe5",
-    border: "#cfe0d1",
-    fontHeading: SANS,
-    fontBody: SANS,
-    pptxHeading: "Yu Gothic",
-    pptxBody: "Yu Gothic",
-  },
-  {
-    id: "mono",
-    name: "モノクロ",
-    bg: "#fafafa",
-    fg: "#404040",
-    heading: "#0a0a0a",
-    accent: "#0a0a0a",
-    accentFg: "#fafafa",
-    accentSoft: "#e5e5e5",
-    muted: "#737373",
-    surface: "#efefef",
-    border: "#e0e0e0",
-    fontHeading: SANS,
-    fontBody: SANS,
-    pptxHeading: "Yu Gothic",
-    pptxBody: "Yu Gothic",
-  },
-  {
-    id: "ocean",
-    name: "オーシャン",
-    bg: "#ffffff",
-    fg: "#28403f",
-    heading: "#0f3d3e",
-    accent: "#0d9488",
-    accentFg: "#ffffff",
-    accentSoft: "#ccf0eb",
-    muted: "#5b7372",
-    surface: "#e8f4f2",
-    border: "#cfe5e2",
-    fontHeading: SANS,
-    fontBody: SANS,
-    pptxHeading: "Yu Gothic",
-    pptxBody: "Yu Gothic",
-  },
-];
+/// themes.json の 1 件（書体は sans/serif の鍵で持ち、CSS の font-family はここで当てる）。
+type ThemeEntry = Omit<SlideTheme, "fontHeading" | "fontBody"> & {
+  mood: string;
+  fontHeading: keyof typeof FONT_STACKS;
+  fontBody: keyof typeof FONT_STACKS;
+};
+
+/// テーマの閉集合（先頭が既定）。値の正本は themes.json（サーバの AI 指針
+/// crates/chat/src/slide_templates.rs も同じファイルを読む）。
+export const SLIDE_THEMES: readonly SlideTheme[] = (themeCatalog as ThemeEntry[]).map((t) => ({
+  ...t,
+  fontHeading: FONT_STACKS[t.fontHeading],
+  fontBody: FONT_STACKS[t.fontBody],
+}));
 
 export const DEFAULT_THEME_ID = SLIDE_THEMES[0].id;
 

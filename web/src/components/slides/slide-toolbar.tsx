@@ -58,6 +58,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { SLIDE_THEMES, type SlideTheme } from "@/lib/slides/design";
 import { INSERT_BLOCKS } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
+import { shortcutLabel, useModKeyLabel } from "@/hooks/use-mod-key";
 
 const INSERT_ICONS: Record<string, LucideIcon> = {
   heading: Heading2,
@@ -127,6 +128,7 @@ function ToolButton({
   testId?: string;
   className?: string;
 }) {
+  const mod = useModKeyLabel();
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -152,7 +154,7 @@ function ToolButton({
       </TooltipTrigger>
       <TooltipContent side="bottom">
         {label}
-        {shortcut ? <span className="ml-2 opacity-60">{shortcut}</span> : null}
+        {shortcut ? <span className="ml-2 opacity-60">{shortcutLabel(shortcut, mod)}</span> : null}
       </TooltipContent>
     </Tooltip>
   );

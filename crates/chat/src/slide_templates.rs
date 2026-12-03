@@ -1,60 +1,35 @@
 //! スライドのテーマカタログとデザイン指針（Task 11.3・design §4.8.3）。
 //!
 //! テーマとレイアウト語彙は **閉集合**として持ち、ツール定義（save_slide / slide.edit）の
-//! description に「変換可能サブセットの語彙」として焼き込む。見た目（CSS）の正本は
-//! `web/src/lib/slides/design.ts`（ビューア・エディタ・pptx エクスポートが共有する単一定義）で、
-//! ここはモデルに渡す語彙とプロンプト文字列だけを持つ。両者の id・クラス語彙が一致することは
-//! 下のテストが design.ts を読んで検査する（片方だけ足すと落ちる）。
+//! description に「変換可能サブセットの語彙」として焼き込む。テーマの値の正本は
+//! `web/src/lib/slides/themes.json` で、ビューア・エディタ・pptx エクスポート（design.ts）と
+//! ここが同じファイルを読む。見た目（CSS）は design.ts が持ち、ここはモデルに渡す語彙と
+//! プロンプト文字列だけを持つ。指針に載せたクラスが CSS に実在することは下のテストが検査する。
 
 use std::sync::LazyLock;
 
 /// スライドテーマ（閉集合）。`theme_id` はメタデータ（`meta.extra` の `theme_id` キー）に載り、
 /// 配色・書体はレンダラがテーマ単位で当てる（モデルは色をインライン style で書かない）。
+#[derive(Debug, serde::Deserialize)]
 pub struct Theme {
-    pub id: &'static str,
-    pub name: &'static str,
+    pub id: String,
+    pub name: String,
     /// どんな資料に向くか（モデルがテーマを選ぶ手がかり）。
-    pub mood: &'static str,
+    pub mood: String,
 }
 
+/// テーマカタログの正本（web の描画 CSS と共有する単一定義。配色などの残りの項目はここでは読まない）。
+const THEME_CATALOG: &str = include_str!("../../../web/src/lib/slides/themes.json");
+
 /// 利用可能テーマの閉集合（先頭が既定・未知の theme_id は fail-closed で拒否する）。
-pub const THEMES: &[Theme] = &[
-    Theme {
-        id: "plain",
-        name: "ホワイト",
-        mood: "白地に青のアクセント。汎用・社内報告",
-    },
-    Theme {
-        id: "navy",
-        name: "コーポレート",
-        mood: "紺の色面と赤のアクセント。経営・社外提案",
-    },
-    Theme {
-        id: "dark",
-        name: "ダーク",
-        mood: "濃紺の地に水色。技術発表・製品紹介",
-    },
-    Theme {
-        id: "warm",
-        name: "和紙",
-        mood: "生成りの地に明朝の見出し。ブランド・ストーリー",
-    },
-    Theme {
-        id: "forest",
-        name: "深緑",
-        mood: "淡い緑の地。サステナビリティ・人事・教育",
-    },
-    Theme {
-        id: "mono",
-        name: "モノクロ",
-        mood: "白黒のみ。デザイン・ミニマルな提案",
-    },
-    Theme {
-        id: "ocean",
-        name: "オーシャン",
-        mood: "白地にティール。医療・金融・データ報告",
-    },
-];
+pub static THEMES: LazyLock<Vec<Theme>> = LazyLock::new(|| {
+    // ビルドに同梱した定数なので、壊れていればテスト（下）が落ちる。万一読めなければ空にして
+    // すべての theme_id を拒否する（fail-closed）。
+    serde_json::from_str(THEME_CATALOG).unwrap_or_else(|e| {
+        tracing::error!(error = %e, "スライドのテーマカタログ（themes.json）を読めない");
+        Vec::new()
+    })
+});
 
 /// スライド全体の型（各スライドの最上位 `<section class="…">`）。
 pub const LAYOUT_CLASSES: &[(&str, &str)] = &[
@@ -191,8 +166,8 @@ mod tests {
 
     #[test]
     fn テーマは閉集合で照合できる() {
-        for t in THEMES {
-            assert!(is_known_theme(t.id));
+        for t in THEMES.iter() {
+            assert!(is_known_theme(&t.id));
         }
         assert!(!is_known_theme("bogus"));
         assert!(!is_known_theme(""));
@@ -201,8 +176,8 @@ mod tests {
     #[test]
     fn 指針に全テーマと語彙とキャンバス前提が載る() {
         let g = design_guidance();
-        for t in THEMES {
-            assert!(g.contains(t.id), "theme_id {} が指針に載る", t.id);
+        for t in THEMES.iter() {
+            assert!(g.contains(&t.id), "theme_id {} が指針に載る", t.id);
         }
         for (class, _) in LAYOUT_CLASSES.iter().chain(COMPONENT_CLASSES) {
             assert!(g.contains(class), "クラス {class} が指針に載る");
@@ -211,26 +186,18 @@ mod tests {
         assert!(g.contains("箇条書きは 5 点以内"));
     }
 
-    /// テーマの id・表示名・順序がフロントの正本（design.ts の SLIDE_THEMES）と一致する。
+    /// テーマの正本（themes.json）が読め、id が一意で空でない。
     #[test]
-    fn テーマはフロントの定義と一致する() {
-        let ids: Vec<&str> = DESIGN_TS
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("id: \""))
-            .filter_map(|rest| rest.split('"').next())
-            .collect();
-        let names: Vec<&str> = DESIGN_TS
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("name: \""))
-            .filter_map(|rest| rest.split('"').next())
-            .collect();
-        let expect_ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
-        let expect_names: Vec<&str> = THEMES.iter().map(|t| t.name).collect();
-        assert_eq!(
-            ids, expect_ids,
-            "design.ts の SLIDE_THEMES と THEMES の id を揃える"
-        );
-        assert_eq!(names, expect_names, "表示名も揃える");
+    fn テーマカタログが読める() {
+        assert!(!THEMES.is_empty());
+        let mut ids: Vec<&str> = THEMES.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids[0], "plain", "先頭が既定テーマ");
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), THEMES.len(), "id が重複しない");
+        assert!(THEMES
+            .iter()
+            .all(|t| !t.name.is_empty() && !t.mood.is_empty()));
     }
 
     /// 指針に載せたクラスは、すべて design.ts の CSS が実際に当てている（存在しない語彙を

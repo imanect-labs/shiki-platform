@@ -30,9 +30,10 @@ const grapesCss = readFileSync(join(here, "../node_modules/grapesjs/dist/css/gra
 // 遮断されるため、woff2 を data URL に焼き込んで同梱する（エアギャップ配布可）。
 const faDir = join(here, "../node_modules/font-awesome");
 const faWoff2 = readFileSync(join(faDir, "fonts/fontawesome-webfont.woff2")).toString("base64");
-// 後勝ちの @font-face で外部フォント参照を data URL に差し替える（元 CSS には触らない）。
+// 元 CSS の @font-face（相対 URL のフォント参照）は外して data URL のものに置き換える
+// （残すと CSP で遮断された取得がコンソールにエラーとして並ぶ）。
 const faCss =
-  readFileSync(join(faDir, "css/font-awesome.min.css"), "utf8") +
+  readFileSync(join(faDir, "css/font-awesome.min.css"), "utf8").replace(/@font-face\{[^}]*\}/g, "") +
   `\n@font-face{font-family:'FontAwesome';src:url(data:font/woff2;base64,${faWoff2}) format('woff2');font-weight:normal;font-style:normal}`;
 
 // エディタ chrome のスタイル。GrapesJS 既定のパネルは使わない（操作はアプリ側のツールバー）ので、

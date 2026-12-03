@@ -18,3 +18,11 @@ export function useModKeyLabel(): "⌘" | "Ctrl" {
     () => "Ctrl",
   );
 }
+
+/// ショートカット表記（Mac 表記で書く）を利用者の OS に合わせる（⇧⌘Z → Ctrl+Shift+Z）。
+export function shortcutLabel(mac: string, mod: "⌘" | "Ctrl"): string {
+  if (mod === "⌘") return mac;
+  const shift = mac.includes("⇧");
+  const key = mac.replace(/[⇧⌘]/g, "");
+  return ["Ctrl", shift ? "Shift" : null, key].filter(Boolean).join("+");
+}

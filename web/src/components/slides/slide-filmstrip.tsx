@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { toast } from "@/components/ui/use-toast";
+import { shortcutLabel, useModKeyLabel } from "@/hooks/use-mod-key";
 import type { SlideData } from "@/lib/slides-api";
 import {
   addSlide,
@@ -90,6 +91,7 @@ export function SlideFilmstrip({
   editable: boolean;
   theme: SlideTheme;
 }) {
+  const modKey = useModKeyLabel();
   const stripRef = React.useRef<HTMLDivElement>(null);
   const [dragId, setDragId] = React.useState<string | null>(null);
   /// ドロップ先（移動後の index ではなく「この index の手前」）。
@@ -336,7 +338,7 @@ export function SlideFilmstrip({
                       <DropdownMenuItem onSelect={() => duplicate(slide.id)} data-testid="slide-duplicate">
                         <Copy aria-hidden />
                         複製
-                        <span className="ml-auto text-xs text-muted-foreground">⌘D</span>
+                        <span className="ml-auto text-xs text-muted-foreground">{shortcutLabel("⌘D", modKey)}</span>
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem disabled={i === 0} onSelect={() => move(slide.id, i - 1)}>
