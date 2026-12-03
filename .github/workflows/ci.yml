@@ -186,7 +186,6 @@ jobs:
         # --partition は選んだテスト（-E）をさらに 3 つに分ける。3 つの和が選んだテストの全部になる。
         run: cargo nextest run --workspace --all-features --no-tests=warn --no-fail-fast -E "$FILTER" --partition "$PARTITION"
       - name: wait for free disk space
-        if: ${{ !cancelled() }}
         wait: free-disk
       # main で落ちたテストを selection-gap ジョブへ渡す（JUnit は .config/nextest.toml で出す）。
       - name: upload failed tests (main)
