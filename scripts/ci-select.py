@@ -13,6 +13,9 @@
                  （選ばれていなければ選択漏れか flaky。ci.yml の selection-gap ジョブが Issue にする・#922）。
   coverage-retry coverage ジョブ（cargo test）で落ちたテストバイナリを 1 回回し直す準備（#1355）。
   flaky          再試行で通ったテストを Issue 候補にする（main の flaky-report ジョブ）。
+  timings        main の全量 run の結果から、shard の割り当てに使う所要時間の表（ci/test-timings.json）を作り直す。
+
+select は、E2E と coverage を shard に分ける matrix（e2e_matrix・coverage_matrix）も出す（scripts/ci_shards.py）。
 
 依存は標準ライブラリのみ（changes ジョブに Rust ツールチェーンを入れない）。Cargo.toml は tomllib で読む。
 ロジックの検査は scripts/test_ci_select.py（quality ジョブで回す）。
@@ -32,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_scenarios  # noqa: E402  (scripts/ 直下の兄弟モジュール)
+import ci_shards  # noqa: E402
 
 # 変更されたら全量にするパス。依存グラフ・ツールチェーン・CI 自体・全テストが共有する入力
 # （migrations は Postgres を使う全テストが流す）・compose（結合テストの実行環境）。
@@ -46,6 +50,7 @@ FULL_TRIGGERS = (
     ".github/workflows/ci.yml",
     "scripts/ci-select.py",
     "scripts/ci_scenarios.py",
+    "scripts/ci_shards.py",
     "vendor/",
     "migrations/",
     "deploy/compose/",
@@ -498,10 +503,12 @@ def cmd_select(args: argparse.Namespace) -> int:
             lock = (git_show(args.base, "Cargo.lock"), git_show(args.head, "Cargo.lock"))
         except subprocess.CalledProcessError:
             lock = None  # 片側に無い（追加・削除）: select が全量に倒す
-    scenarios = ci_scenarios.Scenarios.from_repo(root, tracked_files(root))
+    tracked = tracked_files(root)
+    scenarios = ci_scenarios.Scenarios.from_repo(root, tracked)
     sel = select(members, files, full_run=args.full, lock=lock, scenarios=scenarios)
     sel["files"] = [f for f in files if not is_ignored(f)]
     sel["deps"] = deps
+    sel.update(shard_matrices(root, members, tracked, sel))
     for reason in sel["reasons"] + sel["e2e_reasons"]:
         print(f"# {reason}", file=sys.stderr)
     write_outputs(
@@ -509,6 +516,9 @@ def cmd_select(args: argparse.Namespace) -> int:
         {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "nextest_filter", "cargo_packages",
                              "always_run_tests", "e2e_args")},
     )
+    # matrix は JSON 1 行で出す（ci.yml が fromJSON で strategy.matrix.include に渡す）。
+    write_outputs(args.github_output, {k: json.dumps(sel[k], ensure_ascii=False, separators=(",", ":"))
+                                       for k in ("e2e_matrix", "coverage_matrix")})
     if args.json:
         Path(args.json).write_text(json.dumps(sel, ensure_ascii=False, indent=1), encoding="utf-8")
     if args.github_output:
@@ -526,15 +536,32 @@ def cmd_select(args: argparse.Namespace) -> int:
                 fh.write(f"- Rust の対象パッケージ（{len(sel['packages'])}）: {', '.join(sel['packages']) or 'なし'}\n")
             for reason in sel["reasons"][:20]:
                 fh.write(f"- {reason}\n")
+            fh.write(f"- coverage の shard: {len(sel['coverage_matrix'])}\n")
             if sel["compose"]:
                 spec_list = "全部" if sel["e2e_all"] else f"{len(sel['e2e'])} 本: {', '.join(sel['e2e'])}"
                 fh.write(f"\n#### E2E（{ci_scenarios.TABLE}）\n\n- 回す spec: {spec_list}\n")
+                fh.write(f"- shard: {len(sel['e2e_matrix'])}（{ci_shards.TIMINGS} の所要で割り当て）\n")
                 for reason in sel["e2e_reasons"][:20]:
                     fh.write(f"- {reason}\n")
                 if sel["unmapped"]:
                     fh.write("\n**対応表に無いため E2E を全部回した**（載せると必要な spec だけになる）:\n\n")
                     fh.write("".join(f"- {md_code(h)}\n" for h in sel["unmapped"][:20]))
     return 0
+
+
+def shard_matrices(root: Path, members: dict[str, dict], tracked: list[str], sel: dict) -> dict:
+    """E2E と coverage を shard に分ける matrix（scripts/ci_shards.py）。回さないジョブにも 1 shard を出す
+    （ジョブの if より先に strategy の fromJSON が評価されても壊れないように）。"""
+    timings = ci_shards.load_timings(root)
+    specs: list[str] = []
+    if sel["compose"]:
+        # 選んだ spec が無い（e2e_args が空）ときは、今までどおり全部回す（空の引数の playwright test と同じ）。
+        specs = list(sel["e2e"]) if not sel["e2e_all"] and sel["e2e"] else ci_shards.e2e_specs(tracked)
+    return {
+        "e2e_matrix": ci_shards.e2e_matrix(specs, timings["e2e"]),
+        "coverage_matrix": ci_shards.coverage_matrix(sel["full"], ci_shards.integration_tests(root, members),
+                                                     timings["coverage"]),
+    }
 
 
 def always_run_errors(root: Path, members: dict[str, dict]) -> list[str]:
@@ -906,6 +933,31 @@ def cmd_diff_coverage(args: argparse.Namespace) -> int:
     return 0 if result["percent"] >= args.min else 1
 
 
+def cmd_timings(args: argparse.Namespace) -> int:
+    """main の全量 run の結果（coverage の cargo test のログ・E2E の e2e-results.json）から所要時間の表を作り直す。
+
+    渡した結果に無い区分（coverage か e2e）は今の表の値を残す。"""
+    base = Path(args.dir)
+    path = Path(args.output)
+    current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    coverage: dict[str, float] = {}
+    for log in sorted(base.rglob("*.log")):
+        for name, sec in ci_shards.coverage_timings(log.read_text(encoding="utf-8", errors="replace")).items():
+            coverage[name] = round(coverage.get(name, 0.0) + sec, 1)
+    e2e: dict[str, float] = {}
+    for report in sorted(base.rglob("e2e-results.json")):
+        for name, sec in ci_shards.e2e_timings(json.loads(report.read_text(encoding="utf-8"))).items():
+            e2e[name] = round(e2e.get(name, 0.0) + sec, 1)
+    out = {
+        "_comment": "shard の割り当てに使う所要時間（秒）。scripts/ci-select.py timings で main の全量 run の結果から作り直す",
+        "coverage": dict(sorted((coverage or current.get("coverage", {})).items())),
+        "e2e": dict(sorted((e2e or current.get("e2e", {})).items())),
+    }
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(f"coverage: {len(out['coverage'])} 件・e2e: {len(out['e2e'])} 件 → {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -915,6 +967,12 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--output", required=True, help="Issue 候補 [{title, body}] の書き出し先")
     f.add_argument("--limit", type=int, default=20, help="1 回の run で記録する上限")
     f.set_defaults(func=cmd_flaky)
+
+    t = sub.add_parser("timings", help="main の全量 run の結果から shard の所要時間の表を作り直す")
+    t.add_argument("--dir", required=True,
+                   help="結果（coverage の cargo-test*.log・E2E の e2e-results.json。gh run download で落としたもの）")
+    t.add_argument("--output", default=ci_shards.TIMINGS)
+    t.set_defaults(func=cmd_timings)
 
     r = sub.add_parser("coverage-retry", help="coverage ジョブで落ちたテストバイナリを 1 回回し直す準備")
     r.add_argument("--log", required=True, action="append",
