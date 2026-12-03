@@ -27,8 +27,8 @@ TIMINGS = "ci/test-timings.json"
 E2E_DIR = "web/e2e/"
 # Playwright の既定の testMatch（`**/*.@(spec|test).?(c|m)[jt]s?(x)`）。testDir（web/e2e）の下を深さに関係なく拾う。
 E2E_TEST_FILE = re.compile(r"\.(spec|test)\.[cm]?[jt]sx?$")
-E2E_SHARD_TARGET = 600.0
-E2E_MAX_SHARDS = 6
+E2E_SHARD_TARGET = 420.0
+E2E_MAX_SHARDS = 8
 # 表に無い spec の見積もり（秒）。表の中央値に近い値。
 E2E_DEFAULT = 15.0
 

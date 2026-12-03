@@ -214,6 +214,7 @@ jobs:
   # エフェメラルランナーではキャッシュが効かず（`RUN --mount=type=cache` が毎回空）、
   # 各 10 分超＋crates.io ダウンロード flake の源だった。
   build-server:
+    # web-e2e ジョブがこの名前の前方一致（"Build shiki-server ("）で完了を待つ（scripts/ci-wait-jobs.sh）。変えるなら両方を直す。
     name: Build shiki-server (release・compose ジョブ共有)
     needs: [changes]
     if: needs.changes.outputs.compose == 'true'
@@ -1351,8 +1352,8 @@ jobs:
   web-e2e:
     name: "Web E2E (Playwright: ログイン→保護ページ→ログアウト) ${{ matrix.shard }}/${{ matrix.total }}"
     runs-on: ubuntu-latest
-    # 1 shard は準備 4 分＋テスト 10 分前後（下の割り当ての目安）。流し直しが入っても収まるよう 2 倍程度にする。
-    timeout-minutes: 30
+    # Build shiki-server を待つ間（キャッシュが外れると 18 分）＋テスト 7〜8 分（下の割り当ての目安）。その 2 倍程度。
+    timeout-minutes: 45
     # 1 ジョブ（1 worker）では 30 分に収まらないので、spec を shard に分けて並べる（各ジョブが自分の compose を立てる
     # ので、前の spec の残したデータも分かれる）。Playwright の --shard はファイル名の順にテストの数で区切り、長く待つ
     # serial の spec（キャンペーンの APP・cron の発火待ちなど）が 1 つの shard に固まって、その shard だけ 25 分を
@@ -1363,18 +1364,20 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.e2e_matrix) }}
     # gen:api の生成物は gen-api ジョブから受け取る（Rust ツールチェーンも rust-cache も要らない）。
-    needs: [changes, build-server, tabular-runner, gen-api]
+    # build-server は needs に入れない: web のビルド・Playwright の準備・依存サービスの起動を、shiki-server の release
+    # ビルド（キャッシュがあれば 8 分・外れると 18 分）と重ねるため。バイナリは下の compose up の中で、build-server の
+    # 完了を待ってから受け取る（scripts/ci-wait-jobs.sh）。build-server は compose の変更で必ず回る（if が同じ）。
+    needs: [changes, tabular-runner, gen-api]
     if: needs.changes.outputs.compose == 'true'
+    # build-server の完了を jobs API で見て、その成果物を受け取るため actions:read を付ける。
+    permissions:
+      contents: read
+      actions: read
     env:
       # shiki-server はビルド済みバイナリの runtime-only イメージ（CI override）を使う。
       COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: download shiki-server binary (build-server の成果物)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: shiki-server-bin
-          path: deploy/compose/prebuilt
       # CSV クエリの隔離 DuckDB ランナー（Dockerfile.ci が /usr/local/bin へ焼く）。
       - name: download tabular runner binary (tabular-runner の成果物)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1395,7 +1398,8 @@ jobs:
       # （compose-smoke は web 無しで :8080 を使うが、E2E はブラウザが :3000 を見る）
       # compose 起動チェーンは web ビルド（install / build / Playwright）と独立
       # なので background step で並列化する（2026-06 の parallel steps 機能）。
-      - name: compose up (keycloak + shiki-server → healthy 待ち)
+      # shiki-server の依存サービスを先に起こし、build-server の完了を待ってバイナリを受け取ってから shiki-server を起こす。
+      - name: compose up (依存 → build-server を待つ → shiki-server → healthy 待ち)
         id: compose-up
         background: true
         working-directory: deploy/compose
@@ -1404,8 +1408,17 @@ jobs:
           SHIKI__AUTH__POST_LOGOUT_REDIRECT_URI: http://localhost:3000/
           # E2E は検索ページの表示スモークのみ（実インジェストは compose 検証で担保）。
           SHIKI__RAG__ENABLED: "false"
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           cp .env.example .env
+          deps=$(docker compose config --format json | jq -r '.services["shiki-server"].depends_on // {} | keys[]')
+          echo "先に起こす依存: $(echo $deps)"
+          # shellcheck disable=SC2086
+          docker compose up -d $deps
+          timeout 1800 bash ../../scripts/ci-wait-jobs.sh "Build shiki-server (" 1
+          gh run download "$RUN_ID" -R "$REPO" -n shiki-server-bin -D prebuilt
           docker compose up -d --build shiki-server
           for i in $(seq 1 60); do
             s=$(docker compose ps shiki-server --format '{{.Health}}' || true)
