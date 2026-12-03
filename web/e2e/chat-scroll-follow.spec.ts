@@ -36,6 +36,7 @@ function metrics(page: Page): Promise<Metrics> {
 /// から、その座標をマウスで押す（スクロールさせない）。
 async function pressInPlace(page: Page, button: Locator) {
   await expect(button).toBeVisible();
+  const before = (await metrics(page)).top;
   const scroller = await page.getByTestId("conversation-scroller").elementHandle();
   let point: { x: number; y: number } | null = null;
   await expect
@@ -55,7 +56,7 @@ async function pressInPlace(page: Page, button: Locator) {
       { timeout: 10_000 },
     )
     .toBe(true);
-  const before = (await metrics(page)).top;
+  // 座標を取ってから押すまでの間に他の await を挟まない（その間にボタンが動くと別の場所を押す）。
   await page.mouse.click(point!.x, point!.y);
   // 押しただけで会話の領域は動かない（動けば追従が止まり、このテストの前提が崩れる）。
   expect((await metrics(page)).top).toBeGreaterThanOrEqual(before);
