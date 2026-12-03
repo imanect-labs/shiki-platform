@@ -459,7 +459,7 @@ export function PresentMode({
         {/* 一覧 */}
         {grid ? (
           <div
-            className="absolute inset-0 z-30 overflow-y-auto bg-neutral-950/95 p-8 backdrop-blur max-md:p-4"
+            className="absolute inset-0 z-30 overflow-y-auto bg-neutral-950 p-8 max-md:p-4"
             data-testid="present-grid-view"
           >
             <div

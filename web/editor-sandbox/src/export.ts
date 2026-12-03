@@ -157,6 +157,48 @@ function textRuns(
   return inlineRuns([el], el, ctx, skip);
 }
 
+/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。
+function isBalanced(el: HTMLElement): boolean {
+  const cs = getComputedStyle(el) as CSSStyleDeclaration & { textWrap?: string; textWrapStyle?: string };
+  return cs.textWrapStyle === "balance" || (cs.textWrap ?? "").includes("balance");
+}
+
+/// テキストノードをブラウザの表示上の行ごとに分ける（`top` は直前のノードの最後の行の上端）。
+function splitByLines(
+  node: Text,
+  tolerance: number,
+  top: number | null,
+): { parts: { text: string; newLine: boolean }[]; lastTop: number | null } {
+  const text = node.data;
+  const range = document.createRange();
+  const parts: { text: string; newLine: boolean }[] = [];
+  let current = "";
+  let newLine = false;
+  let lastTop = top;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (!/\s/.test(ch)) {
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const rect = range.getClientRects()[0];
+      if (rect) {
+        if (lastTop !== null && rect.top > lastTop + tolerance) {
+          if (current.length > 0) parts.push({ text: current.replace(/\s+/g, " ").trimEnd(), newLine });
+          current = "";
+          newLine = true;
+        }
+        lastTop = rect.top;
+      }
+    }
+    current += ch;
+  }
+  if (current.length > 0) {
+    const collapsed = current.replace(/\s+/g, " ");
+    parts.push({ text: newLine ? collapsed.trimStart() : collapsed, newLine });
+  }
+  return { parts, lastTop };
+}
+
 /// 兄弟ノードの並び（テキストとインライン要素）をランへ展開する。
 function inlineRuns(
   nodes: Node[],
@@ -165,28 +207,38 @@ function inlineRuns(
   skip?: (child: HTMLElement) => boolean,
 ): PptxGenJS.TextProps[] {
   const runs: PptxGenJS.TextProps[] = [];
+  // 折り返しを揃える要素（見出しの text-wrap: balance）は、ブラウザが折り返した位置で改行を
+  // 入れる（文節で割る word-break: auto-phrase を PowerPoint は再現できず語の途中で割る）。
+  const keepLines = isBalanced(el);
+  let lineTop: number | null = null;
+  const lineTol = (parseFloat(getComputedStyle(el).fontSize) || 16) * 0.5;
   const walk = (node: Node, href: string | null) => {
     if (node.nodeType === Node.TEXT_NODE) {
-      const raw = (node.textContent ?? "").replace(/\s+/g, " ");
-      if (raw.trim().length === 0 && runs.length === 0) return;
+      const whole = (node.textContent ?? "").replace(/\s+/g, " ");
+      if (whole.trim().length === 0 && runs.length === 0) return;
       const parent = node.parentElement ?? el;
       const cs = getComputedStyle(parent);
       const deco = cs.textDecorationLine;
       const weight = Number(cs.fontWeight) || 400;
       const color = parseColor(cs.color);
-      runs.push({
-        text: raw,
-        options: {
-          bold: weight >= 600,
-          italic: cs.fontStyle === "italic",
-          underline: deco.includes("underline") ? { style: "sng" } : undefined,
-          strike: deco.includes("line-through") ? "sngStrike" : undefined,
-          color: color?.hex,
-          fontSize: px2pt(parseFloat(cs.fontSize)),
-          fontFace: isHeadingEl(parent) ? ctx.theme.pptxHeading : ctx.theme.pptxBody,
-          hyperlink: href ? { url: href } : undefined,
-        },
-      });
+      const segments = keepLines ? splitByLines(node as Text, lineTol, lineTop) : null;
+      if (segments) lineTop = segments.lastTop;
+      for (const seg of segments?.parts ?? [{ text: whole, newLine: false }]) {
+        runs.push({
+          text: seg.text,
+          options: {
+            softBreakBefore: seg.newLine || undefined,
+            bold: weight >= 600,
+            italic: cs.fontStyle === "italic",
+            underline: deco.includes("underline") ? { style: "sng" } : undefined,
+            strike: deco.includes("line-through") ? "sngStrike" : undefined,
+            color: color?.hex,
+            fontSize: px2pt(parseFloat(cs.fontSize)),
+            fontFace: isHeadingEl(parent) ? ctx.theme.pptxHeading : ctx.theme.pptxBody,
+            hyperlink: href ? { url: href } : undefined,
+          },
+        });
+      }
       return;
     }
     if (!(node instanceof HTMLElement)) return;
@@ -214,16 +266,27 @@ function inlineRuns(
   return runs.filter((r) => (r.text ?? "").length > 0 || r.options?.breakLine);
 }
 
-/// 段落の配置系オプション（揃え・行間・字間）。
-function paragraphOptions(el: HTMLElement): PptxGenJS.TextPropsOptions {
+/// CSS の行の高さ（px）と、行の高さのうち字面（約 1.2em）を超える分の半分（px）。
+///
+/// pptx の行間は「固定（pt）」で CSS の line-height と同じ値にする（倍率指定は書体ごとの既定の
+/// 行の高さに掛かるため、和文書体では CSS より 1 割以上広がる）。固定の行間は余白を行の上に
+/// まとめて置き、CSS は上下に半分ずつ置くので、枠をこの半分だけ上へずらすと字の位置が揃う。
+function lineMetrics(el: HTMLElement): { lh: number; lead: number } {
   const cs = getComputedStyle(el);
   const fontSize = parseFloat(cs.fontSize) || 16;
   const lh = cs.lineHeight === "normal" ? fontSize * 1.2 : parseFloat(cs.lineHeight);
+  return { lh, lead: Math.max(0, (lh - fontSize * 1.2) / 2) };
+}
+
+/// 段落の配置系オプション（揃え・行間・字間）。
+function paragraphOptions(el: HTMLElement): PptxGenJS.TextPropsOptions {
+  const cs = getComputedStyle(el);
+  const { lh } = lineMetrics(el);
   const align = (["left", "center", "right", "justify"] as const).find((a) => a === cs.textAlign);
   const letter = parseFloat(cs.letterSpacing);
   return {
     align: align ?? (cs.textAlign === "start" ? "left" : cs.textAlign === "end" ? "right" : "left"),
-    lineSpacingMultiple: Math.min(Math.max(lh / fontSize, 0.8), 3) * 0.95,
+    lineSpacing: px2pt(lh),
     charSpacing: Number.isFinite(letter) && letter !== 0 ? px2pt(letter) : undefined,
   };
 }
@@ -309,15 +372,16 @@ function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: C
     ctx.slide.addText(runs, {
       ...box({ x: left, y, w: right - left, h: natural }),
       ...paragraphOptions(el),
-      lineSpacingMultiple: undefined,
+      lineSpacing: undefined,
       valign: "top",
       margin: 0,
       fit: "none",
       wrap: true,
     });
   } else {
+    const { lead } = lineMetrics(el);
     ctx.slide.addText(runs, {
-      ...box({ ...r, w: r.w + 2 }),
+      ...box({ x: r.x, y: r.y - lead, w: r.w + 2, h: r.h + lead }),
       ...paragraphOptions(el),
       valign: "top",
       margin: 0,
@@ -365,7 +429,11 @@ async function fixupSlides(raw: ArrayBuffer, colors: string[][]): Promise<Blob> 
     const file = zip.file(path);
     if (!file) continue;
     const xml = await file.async("string");
-    const fixed = colorBullets(stripStrayParagraphProps(xml), list);
+    // 黒丸は本文と同じ大きさだと CSS の記号（小さめの丸）より目立つので縮める。
+    const fixed = colorBullets(stripStrayParagraphProps(xml), list).replaceAll(
+      `${BULLET_SIZE}<a:buChar char="&#x25CF;"/>`,
+      '<a:buSzPct val="65000"/><a:buChar char="&#x25CF;"/>',
+    );
     if (fixed !== xml) zip.file(path, fixed);
   }
   return zip.generateAsync({ type: "blob", mimeType: PPTX_MIME, compression: "DEFLATE" });
@@ -418,7 +486,13 @@ function addListBlock(el: HTMLElement, ctx: Ctx) {
   if (paragraphs.length === 0) return;
   const last = paragraphs[paragraphs.length - 1];
   if (last.options) last.options.breakLine = false;
-  ctx.slide.addText(paragraphs, { ...box({ ...r, w: r.w + 2 }), valign: "top", margin: 0, fit: "none" });
+  const { lead } = lineMetrics(el);
+  ctx.slide.addText(paragraphs, {
+    ...box({ x: r.x, y: r.y - lead, w: r.w + 2, h: r.h + lead }),
+    valign: "top",
+    margin: 0,
+    fit: "none",
+  });
   ctx.report.texts += 1;
 }
 
