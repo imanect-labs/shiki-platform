@@ -1185,4 +1185,28 @@ async fn deliveries_are_purged_after_seven_days() {
             .unwrap();
     assert_eq!(report.webhook_deliveries_deleted, 1);
     assert_eq!(env.deliveries(&h.tenant).await, 1);
+
+    // 再試行待ちの発火がある受信は、古くても消さない（scheduler が止まっていた間の受信を失わない）。
+    sqlx::query(
+        "UPDATE trigger_firing SET outcome = 'pending' \
+         WHERE tenant_id = $1 AND event_id = -(SELECT min(id) FROM webhook_delivery WHERE tenant_id = $1)",
+    )
+    .bind(h.tenant.as_str())
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE webhook_delivery SET received_at = now() - interval '8 days' WHERE tenant_id = $1",
+    )
+    .bind(h.tenant.as_str())
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let report =
+        workflow_engine::RunStore::new(env.pool.clone(), workflow_engine::DEFAULT_LEASE_SECS)
+            .purge_tenant_history(h.tenant.as_str())
+            .await
+            .unwrap();
+    assert_eq!(report.webhook_deliveries_deleted, 0, "pending の受信は残す");
+    assert_eq!(env.deliveries(&h.tenant).await, 1);
 }

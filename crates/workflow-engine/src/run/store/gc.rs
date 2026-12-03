@@ -176,13 +176,18 @@ const DECISION_CACHE_BATCH: i64 = 2_000;
 /// （署名の時刻の窓 300 秒より十分長く、送り手の送り直しの間隔を覆う）。
 pub(crate) const WEBHOOK_DELIVERY_RETENTION_DAYS: i32 = 7;
 
-/// Webhook の受信の記録の掃除（1 バッチ）。`$1`=tenant_id・`$2`=保持日数・`$3`=件数。発火の行（trigger_firing）は
-/// 別の表なので、記録を消しても再試行待ちの発火は残る。
+/// Webhook の受信の記録の掃除（1 バッチ）。`$1`=tenant_id・`$2`=保持日数・`$3`=件数。再試行待ち（pending）の発火が
+/// ある受信は消さない（再試行は受信の記録から受け口を照らし合わせるので、消すと受け付けた受信を `skipped` にしてしまう）。
+/// 照らし合わせは trigger_firing の主キー（tenant_id, trigger_id, event_id）で引く。
 const PURGE_WEBHOOK_DELIVERY_SQL: &str = "\
     DELETE FROM webhook_delivery WHERE (tenant_id, id) IN ( \
         SELECT d.tenant_id, d.id FROM webhook_delivery d \
          WHERE d.tenant_id = $1 \
            AND d.received_at < now() - make_interval(days => $2) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM trigger_firing f \
+                WHERE f.tenant_id = d.tenant_id AND f.trigger_id = d.trigger_id \
+                  AND f.event_id = -d.id AND f.outcome = 'pending') \
          ORDER BY d.received_at \
          LIMIT $3)";
 

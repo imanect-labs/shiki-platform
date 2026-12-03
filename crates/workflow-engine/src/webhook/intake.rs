@@ -347,6 +347,29 @@ impl WebhookIntake {
         .map_err(|e| IntakeError::Redis(e.to_string()))
     }
 
+    /// URL を引き当て、署名を確かめる（引き当てられなければ `None`・署名が合わなければ `(found, None)`）。
+    async fn find_and_verify(
+        &self,
+        req: &IncomingWebhook<'_>,
+        now: i64,
+    ) -> Result<Option<(Found, Option<(i64, Option<String>)>)>, IntakeError> {
+        if !valid_token(req.token) {
+            return Ok(None);
+        }
+        let Some(found) = self.lookup(req.token).await? else {
+            return Ok(None);
+        };
+        let verified = self.verify(&found, req, now).await?;
+        Ok(Some((found, verified)))
+    }
+
+    /// 先に取った IP の失敗の 1 つを返す（返せなくても受信は止めない・上限の側に倒れるだけ）。
+    async fn refund_ip(&self, ip_key: &str) {
+        if let Err(e) = self.take(ip_key, self.limits.ip_fail, 0, -1).await {
+            tracing::warn!(error = %e, "Webhook の IP の失敗のバケットを返せない");
+        }
+    }
+
     async fn receive_inner(
         &self,
         mut req: IncomingWebhook<'_>,
@@ -363,24 +386,23 @@ impl WebhookIntake {
                 retry_after_secs: ip.retry_after_secs,
             });
         }
-        // 3. 引き当て。
-        let found = if valid_token(req.token) {
-            self.lookup(req.token).await?
-        } else {
-            None
-        };
-        let Some(found) = found else {
-            return Ok(IntakeOutcome::NotFound);
-        };
-        // 4. 署名。
+        // 3. 引き当てと 4. 署名。内部の誤り（DB・鍵の復号）は送り手の失敗ではないので、取った 1 つを返す。
         let now = Utc::now();
-        let verified = self.verify(&found, &req, now.timestamp()).await?;
+        let checked = self.find_and_verify(&req, now.timestamp()).await;
+        let (found, verified) = match checked {
+            Ok(Some(v)) => v,
+            Ok(None) => return Ok(IntakeOutcome::NotFound),
+            Err(e) => {
+                self.refund_ip(&ip_key).await;
+                return Err(e);
+            }
+        };
         let Some((t, idempotency_key)) = verified else {
             self.rejects.note(&found.ctx, RejectReason::Signature);
             return Ok(IntakeOutcome::Unauthorized);
         };
         // 署名が合ったので、先に取った IP の失敗の 1 つを返す。
-        self.take(&ip_key, self.limits.ip_fail, 0, -1).await?;
+        self.refund_ip(&ip_key).await;
         // 5. 受け口とテナントのバケット。
         let ctx = &found.ctx;
         let wh = self
