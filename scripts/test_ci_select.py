@@ -5,6 +5,7 @@
 
 import importlib.util
 import json
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -399,6 +400,56 @@ class SelectionGapTest(unittest.TestCase):
     def test_full_selection_has_no_gap(self):
         sel = {"full": True, "packages": [], "e2e_all": True, "e2e": []}
         self.assertEqual(ci.selection_gap(sel, {("x", "y")}, {"z.spec.ts"})["missed"], [])
+
+
+class DepsTest(unittest.TestCase):
+    """cargo-deny の advisories を回すか（依存の定義を変えた PR だけ）。外の情報で落ちる検査を関係ない PR に出さない。"""
+
+    def test_dependency_definitions_turn_on_advisories(self):
+        for f in ["Cargo.lock", "Cargo.toml", "deny.toml", "crates/data/Cargo.toml",
+                  "crates/tabular/runner/Cargo.lock", "crates/script-runtime/guest/Cargo.lock",
+                  "vendor/secure-exec/Cargo.toml", ".cargo/config.toml", ".cargo/config"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.deps_changed(["crates/yui/src/lib.rs", f]))
+
+    def test_dependency_changes_also_run_licenses_bans_sources(self):
+        # licenses / bans / sources（cargo-deny ジョブ）は rust のときに回る。依存の定義の変更で結果が変わり得るので、
+        # deps になる変更は必ず rust も立てる（依存を変えない PR では結果が変わらないので回らなくてよい）。
+        members = ci.workspace_packages(REPO)
+        for f in ["Cargo.toml", "deny.toml", "crates/data/Cargo.toml", "crates/script-runtime/guest/Cargo.lock",
+                  "crates/tabular/runner/Cargo.lock", "vendor/secure-exec/Cargo.toml", ".cargo/config.toml"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.deps_changed([f]))
+                self.assertTrue(ci.select(members, [f])["rust"])
+
+    def test_other_changes_do_not(self):
+        for files in [[], ["crates/yui/src/lib.rs"], [".github/workflows/ci.yml", "scripts/ci-select.py"],
+                      ["web/package.json", "web/pnpm-lock.yaml"], ["crates/data/deny.toml.md"], ["docs/Cargo.toml.md"]]:
+            with self.subTest(files=files):
+                self.assertFalse(ci.deps_changed(files))
+
+    def test_ci_yml_runs_advisories_only_on_deps(self):
+        # licenses / bans / sources は常に回すゲート、advisories は deps のときだけ回すゲート（ci-ok に入る）。
+        text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", text))
+        self.assertIn("deps: ${{ steps.select.outputs.deps }}", jobs["changes"])
+        advisories = jobs["cargo-deny-advisories"]
+        self.assertIn("if: needs.changes.outputs.deps == 'true'", advisories)
+        for manifest in ["", "--manifest-path crates/script-runtime/guest/Cargo.toml ",
+                         "--manifest-path crates/tabular/runner/Cargo.toml "]:
+            with self.subTest(manifest=manifest):
+                self.assertIn(f"cargo deny {manifest}--all-features check advisories", advisories)
+        for job in ["cargo-deny", "tabular-runner"]:
+            with self.subTest(job=job):
+                checks = re.findall(r"run: (cargo deny [^\n]*)", jobs[job])
+                self.assertTrue(checks)
+                for c in checks:
+                    self.assertTrue(c.endswith("check licenses bans sources"), c)
+        # マージキューで base を取れないときの全量は advisories も回す（main の push の全量は回さない）。
+        self.assertIn("select --full --deps", jobs["changes"])
+        ci_ok_needs = re.search(r"needs: \[([^\]]*)\]", jobs["ci-ok"]).group(1)
+        self.assertIn("cargo-deny-advisories", ci_ok_needs)
+        self.assertIn("cargo-deny-advisories", ci.JOB_FLAGS)
 
 
 class RealWorkspaceTest(unittest.TestCase):
