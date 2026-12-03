@@ -134,6 +134,10 @@ export function SlideFilmstrip({
     if (id === selectedId) await onFlush?.();
   };
 
+  // 削除の通知は 1 つだけ出す（続けて消すと同じ文言の通知が積み上がるため、前のものは閉じる。
+  // 元に戻せるのは直近の削除）。
+  const removeToastRef = React.useRef<{ dismiss: () => void } | null>(null);
+
   const remove = async (id: string) => {
     const index = slides.findIndex((s) => s.id === id);
     if (index < 0) return;
@@ -144,6 +148,7 @@ export function SlideFilmstrip({
     const neighbor = slides[index + 1] ?? slides[index - 1];
     removeSlide(doc, id);
     if (neighbor) onSelect(neighbor.id);
+    removeToastRef.current?.dismiss();
     const t = toast({
       description: (
         <span className="flex items-center gap-3">
@@ -163,6 +168,7 @@ export function SlideFilmstrip({
         </span>
       ),
     });
+    removeToastRef.current = t;
   };
 
   const duplicate = async (id: string) => {
