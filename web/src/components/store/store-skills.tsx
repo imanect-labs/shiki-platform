@@ -1,17 +1,18 @@
 "use client";
 
-/// ストアのスキルの欄（#1482）。「チャットでこう頼めます」の例文で並べる。
+/// ストアのスキルの欄（#1482）。罫線の一覧で、題・概要・分類・提供元と、追加の操作を並べる。押すと詳細のページへ。
 ///
-/// - 公式スキル（imanect）: 案内（例文・読むもの・外へ送るもの）をストアのカタログから読む。管理者が署名つきで
-///   組織に取り込んだ公式スキルは、その時点でみんなのチャットに載る（追加は要らない・#387）ので「使えます」と出す。
-///   まだ取り込んでいない公式スキルは、案内だけ出す。
+/// - 公式スキル（imanect）: 案内（例・読むもの・外へ送るもの）をストアのカタログから読む。管理者が署名つきで
+///   組織に取り込んだ公式スキルは、その時点でみんなのチャットに載る（追加は要らない・#387）。
+///   まだ取り込んでいない公式スキルは「未導入」とだけ出す。
 /// - 社内で公開したスキル: レジストリにあって案内が無いもの。追加すると自分のカタログに載る（外すのは確かめてから）。
 
 import * as React from "react";
-import Link from "next/link";
-import { Check, Loader2, Plus } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/drive/dialogs";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { toast } from "@/components/ui/use-toast";
 import {
   installSkill,
@@ -23,16 +24,17 @@ import {
 } from "@/lib/skill-registry-api";
 import { listSkillGuides, type SkillGuide } from "@/lib/store-api";
 import {
-  FilterChips,
   SectionEmpty,
   SectionFailed,
   SectionHead,
   SectionLoading,
+  StoreList,
+  StoreRow,
   matchesQuery,
   useLoad,
 } from "./store-shared";
 
-type SkillItem = {
+export type SkillItem = {
   name: string;
   guide: SkillGuide | null;
   /// 組織のレジストリの最新版（無ければ追加できない）。
@@ -67,55 +69,40 @@ export function joinSkills(
   return [...official, ...inHouse];
 }
 
-const CATEGORY_ALL = "すべて";
+export async function loadSkills(): Promise<SkillItem[]> {
+  const [g, r, i] = await Promise.all([listSkillGuides(), listSkillRegistry(), listSkillInstallations()]);
+  return joinSkills(g, r, i);
+}
 
-export function StoreSkills({
-  query,
-  limit,
-  onMore,
-}: {
-  query: string;
-  limit?: number;
-  onMore?: () => void;
-}) {
-  const { data, error, reload } = useLoad(
-    () =>
-      Promise.all([listSkillGuides(), listSkillRegistry(), listSkillInstallations()]).then(([g, r, i]) =>
-        joinSkills(g, r, i),
-      ),
-    [],
-  );
-  const [items, setItems] = React.useState<SkillItem[] | null>(null);
-  React.useEffect(() => setItems(data), [data]);
-  const [category, setCategory] = React.useState(CATEGORY_ALL);
+/// スキルの状態（公式で組織に入っている・追加済み・追加できる・未導入）。
+export type SkillState = "available" | "installed" | "addable" | "missing";
+
+export function skillState(s: SkillItem): SkillState {
+  if (s.entry?.trustTier === "first_party") return "available";
+  if (s.entry && s.installed) return "installed";
+  if (s.entry) return "addable";
+  return "missing";
+}
+
+export const SKILL_STATE_LABEL: Record<SkillState, string> = {
+  available: "利用可",
+  installed: "追加済み",
+  addable: "",
+  missing: "未導入",
+};
+
+/// 追加・外すの操作（一覧と詳細で共用）。
+export function useSkillActions(onChanged: (name: string, installed: boolean) => void) {
   const [busy, setBusy] = React.useState<string | null>(null);
-
-  const categories = React.useMemo(() => {
-    const seen = new Set<string>();
-    for (const s of items ?? []) seen.add(s.guide?.category ?? "社内");
-    return [CATEGORY_ALL, ...seen].map((c) => ({ value: c, label: c }));
-  }, [items]);
-
-  const shown = (items ?? []).filter(
-    (s) =>
-      (category === CATEGORY_ALL || (s.guide?.category ?? "社内") === category) &&
-      matchesQuery(query, s.name, s.guide?.title, s.guide?.summary, ...(s.guide?.examples ?? [])),
-  );
-  const visible = limit ? shown.slice(0, limit) : shown;
-
-  const setInstalled = (name: string, installed: boolean) =>
-    setItems((prev) => (prev ?? []).map((x) => (x.name === name ? { ...x, installed } : x)));
+  const [removing, setRemoving] = React.useState<SkillItem | null>(null);
 
   const install = async (s: SkillItem) => {
     if (!s.entry) return;
     setBusy(s.name);
     try {
       await installSkill(s.name, s.entry.version);
-      setInstalled(s.name, true);
-      toast({
-        title: `「${s.guide?.title ?? s.name}」を追加しました`,
-        description: "チャットで頼むと、AI がこのスキルを使います。",
-      });
+      onChanged(s.name, true);
+      toast({ title: `「${s.guide?.title ?? s.name}」を追加しました` });
     } catch (e) {
       toast({
         variant: "destructive",
@@ -127,158 +114,166 @@ export function StoreSkills({
     }
   };
 
-  // 外すのは確かめてから（「追加済み」の表示を押しただけで外れる事故を作らない・スキルの一覧と同じ）。
-  const [removing, setRemoving] = React.useState<SkillItem | null>(null);
-
-  return (
-    <section aria-labelledby="store-skills" data-testid="store-skills">
-      <SectionHead
-        id="store-skills"
-        title="スキル"
-        note="チャットでこう頼むと、AI が使います。公式スキルは組織に入っていればそのまま使えます"
-        onMore={onMore}
-      >
-        {onMore || categories.length <= 2 ? null : (
-          <FilterChips label="目的" options={categories} value={category} onChange={setCategory} />
-        )}
-      </SectionHead>
-      {error && !items ? (
-        <SectionFailed what="スキル" onRetry={reload} />
-      ) : items === null ? (
-        <SectionLoading rows={2} />
-      ) : visible.length === 0 ? (
-        <SectionEmpty>{query ? `「${query}」に合うスキルはありません。` : "スキルはまだありません。"}</SectionEmpty>
-      ) : (
-        <ul className="grid grid-cols-1 gap-3 md:grid-cols-2" aria-label="スキル">
-          {visible.map((s) => (
-            <li key={s.name}>
-              <SkillCard
-                s={s}
-                busy={busy === s.name}
-                onInstall={() => void install(s)}
-                onRemove={() => setRemoving(s)}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
-      <ConfirmDialog
-        open={removing !== null}
-        onOpenChange={(open) => !open && setRemoving(null)}
-        title="スキルを外しますか？"
-        description={
-          removing
-            ? `「${removing.guide?.title ?? removing.name}」を外します。チャットのスキル一覧とワークフローから使えなくなります（ストアからいつでも入れ直せます）。`
-            : undefined
-        }
-        confirmLabel="外す"
-        destructive
-        onConfirm={async () => {
-          if (!removing) return;
-          await uninstallSkill(removing.name);
-          setInstalled(removing.name, false);
-          toast({ title: `「${removing.guide?.title ?? removing.name}」を外しました` });
-        }}
-      />
-    </section>
+  const confirm = (
+    <ConfirmDialog
+      open={removing !== null}
+      onOpenChange={(open) => !open && setRemoving(null)}
+      title="スキルを外しますか？"
+      description={
+        removing
+          ? `「${removing.guide?.title ?? removing.name}」は、チャットとワークフローで使えなくなります。ストアからまた追加できます。`
+          : undefined
+      }
+      confirmLabel="外す"
+      destructive
+      onConfirm={async () => {
+        if (!removing) return;
+        await uninstallSkill(removing.name);
+        onChanged(removing.name, false);
+        toast({ title: `「${removing.guide?.title ?? removing.name}」を外しました` });
+      }}
+    />
   );
+  return { busy, install, remove: setRemoving, confirm };
 }
 
-function SkillCard({
+/// 状態に応じた右端の表示（追加のボタン・追加済みと外す・状態の文字）。
+export function SkillAction({
   s,
   busy,
   onInstall,
   onRemove,
+  size = "sm",
 }: {
   s: SkillItem;
   busy: boolean;
   onInstall: () => void;
   onRemove: () => void;
+  size?: "sm" | "default";
 }) {
   const title = s.guide?.title ?? s.name;
-  const official = s.guide !== null;
+  const state = skillState(s);
+  if (state === "addable") {
+    return (
+      <Button
+        size={size}
+        variant={size === "sm" ? "outline" : "default"}
+        onClick={onInstall}
+        disabled={busy}
+        aria-label={`「${title}」を追加`}
+        data-testid="store-skill-add"
+      >
+        {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+        追加
+      </Button>
+    );
+  }
+  if (state === "installed") {
+    return (
+      <>
+        <span className="text-[12.5px] text-muted-foreground" data-testid="store-skill-installed">
+          追加済み
+        </span>
+        <Button size={size} variant="ghost" onClick={onRemove} aria-label={`「${title}」を外す`}>
+          外す
+        </Button>
+      </>
+    );
+  }
   return (
-    <div
-      data-testid="store-skill-card"
-      className="flex h-full flex-col gap-2.5 rounded-xl border bg-card p-4"
+    <span
+      className="text-[12.5px] text-muted-foreground"
+      data-testid={state === "available" ? "store-skill-available" : undefined}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="truncate text-[15px] font-semibold">{title}</p>
-          <p className="mt-0.5 text-[12px] text-muted-foreground">
-            {official ? "imanect 公式" : "社内"}
-            {s.entry ? `・v${s.entry.version}` : ""}
-            {s.guide?.category ? `・${s.guide.category}` : ""}
-          </p>
-        </div>
-        {s.entry?.trustTier === "first_party" ? (
-          // 署名つきの公式スキルは、組織に取り込まれた時点でみんなのチャットに載る（追加は要らない・#387）。
-          <span
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--season-summer)_35%,transparent)] bg-[color-mix(in_oklab,var(--season-summer)_10%,transparent)] px-3 text-[12.5px] font-medium text-[var(--season-summer)]"
-            data-testid="store-skill-available"
-          >
-            <Check className="size-3.5" aria-hidden />
-            使えます
-          </span>
-        ) : s.entry && s.installed ? (
-          <span className="flex shrink-0 items-center gap-1">
-            <span
-              className="inline-flex h-8 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--season-summer)_35%,transparent)] bg-[color-mix(in_oklab,var(--season-summer)_10%,transparent)] px-3 text-[12.5px] font-medium text-[var(--season-summer)]"
-              data-testid="store-skill-installed"
-            >
-              <Check className="size-3.5" aria-hidden />
-              追加済み
-            </span>
-            <button
-              type="button"
-              onClick={onRemove}
-              aria-label={`「${title}」を外す`}
-              className="h-8 rounded-full px-2 text-[12px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              外す
-            </button>
-          </span>
-        ) : s.entry ? (
-          <button
-            type="button"
-            onClick={onInstall}
-            disabled={busy}
-            aria-label={`「${title}」を追加`}
-            data-testid="store-skill-add"
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-primary px-3 text-[12.5px] font-medium text-primary-foreground outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-          >
-            {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Plus className="size-3.5" aria-hidden />}
-            追加
-          </button>
-        ) : null}
-      </div>
-      {s.guide ? <p className="text-[13px] leading-relaxed text-foreground/85">{s.guide.summary}</p> : null}
-      {s.guide && s.guide.examples.length > 0 ? (
-        <div>
-          <p className="mb-1 text-[11.5px] font-semibold text-muted-foreground">こう頼めます</p>
-          <ul className="flex flex-col gap-1">
-            {s.guide.examples.slice(0, 2).map((ex) => (
-              <li key={ex} className="rounded-lg bg-muted/60 px-2.5 py-1.5 text-[12.5px] leading-snug">
-                「{ex}」
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      <div className="mt-auto flex flex-wrap gap-x-3 gap-y-1 pt-1 text-[11.5px] text-muted-foreground">
-        {s.guide?.reads?.length ? <span>読むもの: {s.guide.reads.join("・")}</span> : null}
-        {s.guide ? <span>外へ送るもの: {s.guide.sends?.length ? s.guide.sends.join("・") : "なし"}</span> : null}
-        {!s.entry ? (
-          <span className="text-foreground/70">
-            この組織ではまだ使えません（管理者が公式スキルを取り込むと追加できます）
-          </span>
-        ) : null}
-        {!official ? (
-          <Link href="/skills" className="text-primary hover:underline">
-            スキルの一覧で見る
-          </Link>
-        ) : null}
-      </div>
-    </div>
+      {SKILL_STATE_LABEL[state]}
+    </span>
+  );
+}
+
+const CATEGORY_ALL = "すべて";
+
+export function StoreSkills({
+  query,
+  limit,
+  onMore,
+  onCount,
+}: {
+  query: string;
+  limit?: number;
+  onMore?: () => void;
+  onCount?: (n: number) => void;
+}) {
+  const { data, error, reload } = useLoad(loadSkills, []);
+  const [items, setItems] = React.useState<SkillItem[] | null>(null);
+  React.useEffect(() => setItems(data), [data]);
+  const [category, setCategory] = React.useState(CATEGORY_ALL);
+  const actions = useSkillActions((name, installed) =>
+    setItems((prev) => (prev ?? []).map((x) => (x.name === name ? { ...x, installed } : x))),
+  );
+
+  const categories = React.useMemo(() => {
+    const seen = new Set<string>();
+    for (const s of items ?? []) seen.add(s.guide?.category ?? "社内");
+    return [CATEGORY_ALL, ...seen].map((c) => ({ value: c, label: c }));
+  }, [items]);
+
+  const matched = (items ?? []).filter((s) =>
+    matchesQuery(query, s.name, s.guide?.title, s.guide?.summary, ...(s.guide?.examples ?? [])),
+  );
+  React.useEffect(() => {
+    if (items) onCount?.(matched.length);
+  }, [items, matched.length, onCount, query]);
+  if (query && items && matched.length === 0 && onMore) return null;
+  const shown = matched.filter((s) => category === CATEGORY_ALL || (s.guide?.category ?? "社内") === category);
+  const visible = limit ? shown.slice(0, limit) : shown;
+
+  return (
+    <section aria-labelledby="store-skills" data-testid="store-skills">
+      <SectionHead id="store-skills" title="スキル" count={query ? matched.length : undefined} onMore={onMore}>
+        {onMore || categories.length <= 2 ? null : (
+          <SegmentedControl
+            size="sm"
+            aria-label="分類"
+            options={categories}
+            value={category}
+            onValueChange={setCategory}
+          />
+        )}
+      </SectionHead>
+      {error && !items ? (
+        <SectionFailed what="スキル" onRetry={reload} />
+      ) : items === null ? (
+        <SectionLoading />
+      ) : visible.length === 0 ? (
+        <SectionEmpty>{query ? `「${query}」に合うスキルはありません。` : "スキルはありません。"}</SectionEmpty>
+      ) : (
+        <StoreList label="スキル">
+          {visible.map((s) => (
+            <StoreRow
+              key={s.name}
+              href={`/store/skills/${encodeURIComponent(s.name)}`}
+              title={s.guide?.title ?? s.name}
+              description={s.guide?.summary}
+              testId="store-skill-card"
+              facts={
+                <>
+                  {s.guide?.category ? <span>{s.guide.category}</span> : null}
+                  <span>{s.guide ? "公式" : "社内"}</span>
+                </>
+              }
+              action={
+                <SkillAction
+                  s={s}
+                  busy={actions.busy === s.name}
+                  onInstall={() => void actions.install(s)}
+                  onRemove={() => actions.remove(s)}
+                />
+              }
+            />
+          ))}
+        </StoreList>
+      )}
+      {actions.confirm}
+    </section>
   );
 }

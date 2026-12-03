@@ -4,8 +4,8 @@ import { cleanupAll, loginAs, loginViaKeycloak, removeWorkflowApi, trashFileApi,
 
 /// ストア（#1482）の E2E。
 /// - テンプレート: 一覧に実物の見た目が並び、詳細で配色を替えて作ると、自分のスライドとして開く（配色を当てた中身）。
-/// - ワークフロー: ひな形を自分用にコピーすると、無効のワークフローとして開く。
-/// - スキル: 公式スキルの案内（こう頼めます）が並ぶ。
+/// - ワークフロー: 一覧から詳細（流れ・同意する権限）を開き、自分用にコピーすると、無効のワークフローとして開く。
+/// - スキル: 公式スキルが並び、詳細に頼み方の例が出る。
 /// - アプリ: bob が公開したアプリを alice が申請 → bob のベルと承認の受信箱に届き、権限に同意して承認すると組織に
 ///   入る → alice のベルに結果が届く。
 /// 作ったものは最後に消す。`E2E_SHOTS_DIR` があれば画面を撮る。
@@ -43,7 +43,7 @@ test("テンプレート: 一覧の見た目から開き、配色を替えて作
 
     // 検索で絞ると、合うものだけになる。
     await page.getByTestId("store-search").fill("提案");
-    await expect(page.getByText("「提案」 の検索結果")).toBeVisible();
+    await expect(page.getByTestId("store-result-count")).toContainText("「提案」");
     await expect(cards.filter({ hasText: "提案書" })).toBeVisible();
     await expect(cards.filter({ hasText: "議事録" })).toHaveCount(0);
 
@@ -80,10 +80,11 @@ test("ワークフロー: ひな形を自分用にコピーすると無効のま
     const row = page.getByTestId("store-workflow-row").filter({ hasText: "週報の下書きを毎週つくる" });
     await expect(row).toBeVisible({ timeout: 20_000 });
     await expect(row).toContainText("毎週金曜 17:00");
-    await row.click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog.getByText("有効にするときに同意する権限")).toBeVisible();
-    await dialog.getByTestId("store-workflow-copy").click();
+    await row.getByRole("link").click();
+    await page.waitForURL(/\/store\/workflows\/[^/]+$/);
+    await expect(page.getByRole("heading", { name: "有効にするときに同意する権限" })).toBeVisible();
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/store-workflow.png`, fullPage: true });
+    await page.getByTestId("store-workflow-copy").click();
     await page.waitForURL(/\/workflows\/[0-9a-f-]+$/, { timeout: 20_000 });
     workflowId = page.url().split("/").pop()!;
     const wf = (await (await page.request.get(`/api/workflows/${workflowId}`)).json()) as {
@@ -93,16 +94,11 @@ test("ワークフロー: ひな形を自分用にコピーすると無効のま
     expect(wf.ir.display_name).toContain("週報の下書きを毎週つくる");
 
     await page.goto("/store?kind=skills");
-    const skills = page.getByTestId("store-skill-card");
-    await expect(
-      skills
-        .filter({ hasText: "議事録をまとめる" })
-        .or(skills.filter({ hasText: "議事録" }))
-        .first(),
-    ).toBeVisible({
-      timeout: 20_000,
-    });
-    await expect(skills.first()).toContainText("こう頼めます");
+    const skill = page.getByTestId("store-skill-card").filter({ hasText: "議事録" }).first();
+    await expect(skill).toBeVisible({ timeout: 20_000 });
+    await skill.getByRole("link").click();
+    await page.waitForURL(/\/store\/skills\/[^/]+$/);
+    await expect(page.getByRole("heading", { name: "頼み方の例" })).toBeVisible();
   } finally {
     if (workflowId) await cleanupAll(() => removeWorkflowApi(page, workflowId!));
   }
@@ -182,9 +178,9 @@ test("アプリ: 申請 → 持ち主のベルと受信箱 → 権限に同意�
     await dialog.getByTestId("store-request-decide").click();
     await expect(item).toHaveCount(0, { timeout: 15_000 });
 
-    // alice のベルに結果が届き、ストアのカードは「組織に入っています」になる。
+    // alice のベルに結果が届き、ストアの行は「導入済み」になる。
     await page.reload();
-    await expect(card).toContainText("組織に入っています", { timeout: 20_000 });
+    await expect(card).toContainText("導入済み", { timeout: 20_000 });
     await page.getByTestId("notification-bell").click();
     await expect(page.getByTestId("notification-panel")).toContainText(`「${name}」の導入が承認され`);
   } finally {

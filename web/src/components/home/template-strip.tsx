@@ -7,7 +7,6 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowRight, Check, FilePlus2 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { TemplateSummary } from "@/lib/store-api";
@@ -32,10 +31,9 @@ export function TemplateStrip({
         </span>
         <Link
           href="/store?kind=templates"
-          className="inline-flex items-center gap-0.5 rounded text-xs text-foreground/70 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded text-xs text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
         >
           ストアで探す
-          <ArrowRight className="size-3" aria-hidden />
         </Link>
       </div>
       <div
@@ -44,9 +42,7 @@ export function TemplateStrip({
         className="flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none]"
       >
         <Choice selected={selected === null} onClick={() => onSelect(null)} label="白紙" testId="home-template-blank">
-          <div className="flex aspect-video w-full items-center justify-center rounded-md border border-dashed bg-card text-muted-foreground">
-            <FilePlus2 className="size-5" aria-hidden />
-          </div>
+          <div className="aspect-video w-full rounded-[3px] border border-dashed bg-background" aria-hidden />
         </Choice>
         {templates.map((t) => (
           <Choice
@@ -56,7 +52,7 @@ export function TemplateStrip({
             label={t.title}
             testId={`home-template-${t.id}`}
           >
-            <div className="overflow-hidden rounded-md ring-1 ring-black/10">
+            <div className="overflow-hidden rounded-[3px] border">
               <TemplateThumb id={t.id} title={t.title} preview={t.preview} className="rounded-none border-0 shadow-none" />
             </div>
           </Choice>
@@ -88,14 +84,14 @@ function Choice({
       onClick={onClick}
       data-testid={testId}
       className={cn(
-        "group relative w-[120px] shrink-0 rounded-lg p-1 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-        selected ? "bg-[var(--season-autumn)]/[0.1] ring-1 ring-[var(--season-autumn)]/60" : "hover:bg-accent/60",
+        "group relative w-[116px] shrink-0 rounded-md p-1 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+        "[&>div]:transition-colors",
+        selected ? "[&>div]:border-foreground [&>div]:ring-1 [&>div]:ring-foreground" : "hover:[&>div]:border-foreground/40",
       )}
     >
       {children}
       <span className="mt-1 flex items-center gap-1 px-0.5 text-[11.5px]">
-        {selected ? <Check className="size-3 shrink-0 text-[var(--season-autumn)]" aria-hidden /> : null}
-        <span className={cn("truncate", selected ? "font-medium text-foreground" : "text-foreground/75")}>{label}</span>
+        <span className={cn("truncate", selected ? "font-medium text-foreground" : "text-muted-foreground")}>{label}</span>
       </span>
     </button>
   );

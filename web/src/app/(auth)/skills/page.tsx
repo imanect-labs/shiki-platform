@@ -22,7 +22,6 @@ import { useArtifactList } from "@/hooks/use-artifact-list";
 import { createThread } from "@/lib/chat-api";
 import { useMe } from "@/hooks/use-me";
 import { publishSkill } from "@/lib/skill-registry-api";
-import { SkillStoreSection } from "@/components/artifacts/skill-store-section";
 
 type DialogState =
   | { kind: "closed" }
@@ -199,7 +198,6 @@ export default function SkillsPage() {
       )}
       {items && items.length > 0 ? <ListMore noun="スキル" found list={list} /> : null}
 
-      <SkillStoreSection />
 
       <ArtifactShareDialog
         open={dialog.kind === "share"}

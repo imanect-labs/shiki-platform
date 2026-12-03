@@ -1,9 +1,15 @@
 "use client";
 
-/// ストアの各欄で共用する部品（#1482）: 欄の見出し・絞り込みのチップ・言葉の一致・読み込みの状態。
+/// ストアの各欄・詳細で共用する部品（#1482）: 欄の見出し・一覧の行・読み込みの状態・言葉の一致・詳細の枠。
+///
+/// 見た目は既存の一覧（ドライブの表）に合わせる: 外枠の箱で囲まず、罫線で行を区切る。行の左に色の付いた
+/// アイコンを置かない。状態は素の文字か小さなボタンで出す。
 
 import * as React from "react";
-import { ArrowRight, Loader2 } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { ChevronLeft, Loader2 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
@@ -20,18 +26,21 @@ export function matchesQuery(query: string, ...fields: (string | null | undefine
   return terms.every((t) => hay.includes(t));
 }
 
-/// 欄の見出し（題・ひとこと・右に絞り込み）と、「すべて」の一覧で欄の続きへ移るリンク。
+/// 提供元の表示（imanect が同梱したものは「公式」）。
+export function publisherLabel(publisher: string): string {
+  return publisher === "imanect" ? "公式" : publisher;
+}
+
+/// 欄の見出し（題・件数・右に絞り込みか「すべて表示」）。
 export function SectionHead({
   id,
   title,
-  note,
   count,
   onMore,
   children,
 }: {
   id: string;
   title: string;
-  note: string;
   count?: number;
   /// 「すべて」の一覧で、その種類だけの一覧へ移る。
   onMore?: () => void;
@@ -39,102 +48,103 @@ export function SectionHead({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
-      <div className="min-w-0">
-        <h2 id={id} className="flex items-baseline gap-2 text-[17px] font-semibold tracking-tight">
-          {title}
-          {count !== undefined ? (
-            <span className="text-[13px] font-normal tabular-nums text-muted-foreground">{count} 件</span>
-          ) : null}
-        </h2>
-        <p className="mt-0.5 text-[13px] text-muted-foreground">{note}</p>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {children}
-        {onMore ? (
-          <button
-            type="button"
-            onClick={onMore}
-            className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[13px] font-medium text-primary outline-none hover:bg-primary/5 focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            すべて見る
-            <ArrowRight className="size-3.5" aria-hidden />
-          </button>
+    <div className="mb-2 flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <h2 id={id} className="flex items-baseline gap-2 text-[15px] font-semibold">
+        {title}
+        {count !== undefined ? (
+          <span className="text-[13px] font-normal tabular-nums text-muted-foreground">{count}</span>
         ) : null}
-      </div>
+      </h2>
+      {children}
+      {onMore ? (
+        <button
+          type="button"
+          onClick={onMore}
+          className="rounded-md px-1.5 py-1 text-[13px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          すべて表示
+        </button>
+      ) : null}
     </div>
   );
 }
 
-/// 絞り込みのチップ（1 つ選ぶ）。
-export function FilterChips<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
+/// 罫線で区切った一覧（外枠なし・先頭にも罫線）。
+export function StoreList({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
+  return (
+    <ul aria-label={label} data-testid={testId} className="divide-y border-y">
+      {children}
+    </ul>
+  );
+}
+
+/// 一覧の 1 行。左に題と 1 行の説明、右に事実（muted）と操作。行全体が詳細へのリンク。
+/// 操作（ボタン）は行のリンクの外に置く（リンクの中にボタンを入れない）。
+export function StoreRow({
+  href,
+  title,
+  description,
+  facts,
+  action,
+  testId,
 }: {
-  label: string;
-  options: readonly { value: T; label: string }[];
-  value: T;
-  onChange: (v: T) => void;
+  href: string;
+  title: string;
+  description?: string | null;
+  /// 右に寄せる事実（起動・提供元など）。狭い幅では説明の下に回る。
+  facts?: React.ReactNode;
+  /// 右端の操作（追加・申請など）。
+  action?: React.ReactNode;
+  testId?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1.5">
-      {options.map((o) => {
-        const selected = o.value === value;
-        return (
-          <button
-            key={o.value}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            onClick={() => onChange(o.value)}
-            className={cn(
-              "h-8 rounded-full border px-3 text-[12.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-              selected
-                ? "border-primary/25 bg-primary/10 font-semibold text-primary"
-                : "border-border bg-card text-foreground/80 hover:bg-accent",
-            )}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
+    <li data-testid={testId} className="group/row relative flex items-center gap-3">
+      <Link
+        href={href}
+        className="flex min-w-0 flex-1 flex-col gap-0.5 py-3 pr-2 outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring md:flex-row md:items-center md:gap-6"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium group-hover/row:underline group-hover/row:decoration-muted-foreground/50 group-hover/row:underline-offset-4">
+            {title}
+          </span>
+          {description ? (
+            <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">{description}</span>
+          ) : null}
+        </span>
+        {facts ? (
+          <span className="flex shrink-0 flex-wrap items-center gap-x-3 text-[12.5px] text-muted-foreground md:justify-end">
+            {facts}
+          </span>
+        ) : null}
+      </Link>
+      {action ? <span className="relative z-10 flex shrink-0 items-center gap-1">{action}</span> : null}
+    </li>
   );
 }
 
 /// 欄の読み込み中。
-export function SectionLoading({ rows = 1 }: { rows?: number }) {
+export function SectionLoading() {
   return (
-    <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed text-sm text-muted-foreground" style={{ minHeight: rows * 72 }}>
+    <p className="flex items-center gap-2 border-y py-6 text-[13px] text-muted-foreground">
       <Loader2 className="size-4 animate-spin" aria-hidden />
       読み込み中…
-    </div>
+    </p>
   );
 }
 
 /// 欄に何も無い・合うものが無い。
 export function SectionEmpty({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">
-      {children}
-    </p>
-  );
+  return <p className="border-y py-6 text-[13px] text-muted-foreground">{children}</p>;
 }
 
 /// 欄を読めなかった（空に見せない）。
 export function SectionFailed({ what, onRetry }: { what: string; onRetry: () => void }) {
   return (
-    <div role="alert" className="flex flex-wrap items-center justify-center gap-3 rounded-xl border border-destructive/30 px-4 py-5 text-[13px]">
+    <div role="alert" data-testid="list-load-failed" className="flex flex-wrap items-center gap-3 border-y py-4 text-[13px]">
       <span>{what}を読み込めませんでした。</span>
-      <button
-        type="button"
-        onClick={onRetry}
-        className="rounded-md px-2 py-1 font-medium text-primary outline-none hover:bg-primary/5 focus-visible:ring-2 focus-visible:ring-ring"
-      >
+      <Button variant="outline" size="sm" onClick={onRetry}>
         もう一度読み込む
-      </button>
+      </Button>
     </div>
   );
 }
@@ -155,4 +165,79 @@ export function useLoad<T>(load: () => Promise<T>, deps: React.DependencyList) {
   }, [...deps, tick]);
   const reload = React.useCallback(() => setTick((t) => t + 1), []);
   return { ...state, reload };
+}
+
+/// 詳細ページの枠: 戻るリンク・題・事実の 1 行・説明・右上の主操作。中身は children（節を並べる）。
+export function DetailShell({
+  backHref,
+  title,
+  facts,
+  description,
+  actions,
+  children,
+  className,
+}: {
+  backHref: string;
+  title: string;
+  facts?: React.ReactNode;
+  description?: React.ReactNode;
+  actions?: React.ReactNode;
+  children?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("mx-auto w-full max-w-3xl px-4 pb-12 pt-1 md:px-8 md:py-8", className)}>
+      <Link
+        href={backHref}
+        className="-ml-1.5 mb-4 inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ChevronLeft className="size-4" aria-hidden />
+        ストア
+      </Link>
+      <div className="flex flex-col gap-4 border-b pb-6 md:flex-row md:items-start md:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-[26px] font-bold leading-tight tracking-tight md:text-xl md:font-semibold">{title}</h1>
+          {facts ? <p className="mt-1 text-[13px] text-muted-foreground">{facts}</p> : null}
+          {description ? <div className="mt-3 max-w-prose text-sm leading-relaxed">{description}</div> : null}
+        </div>
+        {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+      </div>
+      {children ? <div className="flex flex-col gap-8 pt-6">{children}</div> : null}
+    </div>
+  );
+}
+
+/// 詳細ページの節（小見出し＋中身）。
+export function DetailSection({ title, children }: { title: string; children: React.ReactNode }) {
+  const id = React.useId();
+  return (
+    <section aria-labelledby={id}>
+      <h2 id={id} className="mb-2 text-[13px] font-semibold text-muted-foreground">
+        {title}
+      </h2>
+      <div className="text-sm leading-relaxed">{children}</div>
+    </section>
+  );
+}
+
+/// 詳細ページの読み込み中・失敗。
+export function DetailLoading() {
+  return (
+    <div className="flex items-center justify-center gap-2 py-24 text-sm text-muted-foreground">
+      <Loader2 className="size-4 animate-spin" aria-hidden />
+      読み込み中…
+    </div>
+  );
+}
+
+export function DetailMissing({ what, backHref }: { what: string; backHref: string }) {
+  return (
+    <div className="mx-auto max-w-3xl px-4 py-16 text-center md:px-8">
+      <p className="text-sm font-medium">{what}を開けませんでした</p>
+      <p className="mt-1 text-[13px] text-muted-foreground">見つからないか、読み込みに失敗しました。</p>
+      <Link href={backHref} className="mt-4 inline-block text-[13px] font-medium text-primary hover:underline">
+        ストアに戻る
+      </Link>
+    </div>
+  );
 }

@@ -2,18 +2,17 @@
 
 /// 承認の受信箱の「ストアの申請」（#1482）。
 ///
-/// - あなたの判断待ち: 自分が持ち主のアプリへの導入の申請。承認は、使う権限を確かめて同意するインストールそのもの
+/// - 判断待ち: 自分が持ち主のアプリへの導入の申請。承認は、使う権限を確かめて同意するインストールそのもの
 ///   （チェックした権限だけを付与する）。見送りは理由を添えて返せる。
 /// - 自分の申請: 出した申請の状態と、判断を待っている申請の取り下げ。
 ///
 /// 判断の正はサーバ（押したら一覧を読み直して描き直す・PIT-57）。
 
 import * as React from "react";
-import { AppWindow, Check, Clock, Loader2, Store, X } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import Link from "next/link";
 
 import { userLabel, useRefNames } from "@/components/approvals/approval-values";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -23,7 +22,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/use-toast";
 import { relativeTime } from "@/lib/format";
@@ -40,11 +38,11 @@ import {
 
 const MAX_COMMENT = 1000;
 
-const STATUS: Record<AppInstallRequest["status"], { label: string; variant: "muted" | "success" | "warning" }> = {
-  pending: { label: "判断待ち", variant: "warning" },
-  approved: { label: "承認", variant: "success" },
-  rejected: { label: "見送り", variant: "muted" },
-  withdrawn: { label: "取り下げ", variant: "muted" },
+const STATUS_LABEL: Record<AppInstallRequest["status"], string> = {
+  pending: "判断待ち",
+  approved: "承認済み",
+  rejected: "見送り",
+  withdrawn: "取り下げ済み",
 };
 
 export function StoreRequests() {
@@ -92,53 +90,45 @@ export function StoreRequests() {
   }
 
   return (
-    <div className="flex flex-col gap-8" data-testid="store-requests">
+    <div className="flex flex-col gap-10" data-testid="store-requests">
       {error ? (
-        <div role="alert" className="flex flex-wrap items-center justify-center gap-3 rounded-xl border border-destructive/30 px-4 py-4 text-sm">
+        <p role="alert" className="flex flex-wrap items-center gap-3 border-y py-3 text-sm">
           ストアの申請を読み込めませんでした。
           <Button variant="outline" size="sm" onClick={() => void load()}>
-            もう一度読み込む
+            再読み込み
           </Button>
-        </div>
+        </p>
       ) : null}
       <section aria-labelledby="store-inbox">
-        <h2 id="store-inbox" className="mb-2 text-[15px] font-semibold">
-          あなたの判断待ち
+        <h2 id="store-inbox" className="mb-3 text-[15px] font-semibold">
+          判断待ち
+          {inbox.length > 0 ? <span className="ml-2 font-normal tabular-nums text-muted-foreground">{inbox.length}</span> : null}
         </h2>
         {inbox.length === 0 ? (
-          <EmptyState
-            icon={Store}
-            title="判断を待っている申請はありません"
-            description="あなたのアプリをストアで見た人が導入を申請すると、ここに出ます。"
-          />
+          <p className="border-y py-6 text-sm text-muted-foreground">
+            判断待ちの申請はありません。
+          </p>
         ) : (
-          <ul className="flex flex-col gap-2" aria-label="判断を待っている申請" data-testid="store-inbox">
+          <ul className="divide-y border-y" aria-label="判断待ちの申請" data-testid="store-inbox">
             {inbox.map((r) => (
-              <li key={r.id} className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3" data-testid="store-request-item">
-                <div className="flex min-w-0 items-start gap-3">
-                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-[color-mix(in_oklab,var(--season-winter)_14%,transparent)] text-[var(--season-winter)]">
-                    <AppWindow className="size-4" aria-hidden />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[15px] font-medium">
-                      「{r.app_name}」v{r.app_version} の導入
-                    </p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      申請: {userLabel(r.requested_by)}・{relativeTime(r.created_at, Date.now())}
-                    </p>
-                  </div>
+              <li key={r.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:gap-6" data-testid="store-request-item">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium">
+                    {r.app_name} <span className="font-normal text-muted-foreground">v{r.app_version}</span>
+                  </p>
+                  <p className="mt-0.5 text-[13px] text-muted-foreground">
+                    {userLabel(r.requested_by)} · {relativeTime(r.created_at, Date.now())}
+                  </p>
+                  {r.reason ? (
+                    <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] text-foreground/85">{r.reason}</p>
+                  ) : null}
                 </div>
-                {r.reason ? (
-                  <p className="whitespace-pre-wrap break-words rounded-lg bg-muted/60 px-3 py-2 text-[13px]">{r.reason}</p>
-                ) : null}
-                <div className="flex flex-wrap justify-end gap-2">
-                  <Button size="sm" variant="outline" onClick={() => setDeciding({ req: r, mode: "reject" })}>
-                    <X className="size-4" aria-hidden />
+                <div className="flex shrink-0 gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setDeciding({ req: r, mode: "reject" })}>
                     見送る
                   </Button>
                   <Button size="sm" onClick={() => setDeciding({ req: r, mode: "approve" })} data-testid="store-request-approve">
-                    <Check className="size-4" aria-hidden />
-                    権限を確かめて承認
+                    確認して承認
                   </Button>
                 </div>
               </li>
@@ -148,17 +138,20 @@ export function StoreRequests() {
       </section>
 
       <section aria-labelledby="store-mine">
-        <h2 id="store-mine" className="mb-2 text-[15px] font-semibold">
+        <h2 id="store-mine" className="mb-3 text-[15px] font-semibold">
           自分の申請
         </h2>
         {mine.length === 0 ? (
-          <p className="rounded-xl border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
-            申請はまだありません。<Link href="/store?kind=apps" className="text-primary hover:underline">ストアでアプリを探す</Link>
+          <p className="border-y py-6 text-sm text-muted-foreground">
+            申請はまだありません。
+            <Link href="/store?kind=apps" className="ml-1 text-foreground underline underline-offset-4 hover:no-underline">
+              ストアのアプリ
+            </Link>
           </p>
         ) : (
-          <ul className="rule-soft overflow-hidden rounded-xl border bg-card" aria-label="自分の申請">
-            {mine.map((r, i) => (
-              <MineRow key={r.id} r={r} first={i === 0} />
+          <ul className="divide-y border-y" aria-label="自分の申請">
+            {mine.map((r) => (
+              <MineRow key={r.id} r={r} />
             ))}
           </ul>
         )}
@@ -169,9 +162,8 @@ export function StoreRequests() {
   );
 }
 
-function MineRow({ r, first }: { r: AppInstallRequest; first: boolean }) {
+function MineRow({ r }: { r: AppInstallRequest }) {
   const [busy, setBusy] = React.useState(false);
-  const s = STATUS[r.status];
   const withdraw = async () => {
     setBusy(true);
     try {
@@ -183,30 +175,27 @@ function MineRow({ r, first }: { r: AppInstallRequest; first: boolean }) {
       setBusy(false);
     }
   };
+  const when = relativeTime(r.decided_at ?? r.created_at, Date.now());
+  const who = r.decided_by ? `${userLabel(r.decided_by)} · ` : "";
   return (
-    <li className={first ? "" : "shiki-dash-top"}>
-      <div className="flex items-center gap-3 px-4 py-3">
-        <div className="min-w-0 flex-1">
-          <p className="flex flex-wrap items-center gap-2">
-            <span className="truncate text-sm font-medium">「{r.app_name}」v{r.app_version}</span>
-            <Badge variant={s.variant}>{s.label}</Badge>
-          </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {r.status === "pending" ? (
-              <span className="inline-flex items-center gap-1">
-                <Clock className="size-3" aria-hidden />
-                {relativeTime(r.created_at, Date.now())}に申請
-              </span>
-            ) : (
-              `${r.decided_by ? `${userLabel(r.decided_by)}・` : ""}${relativeTime(r.decided_at ?? r.created_at, Date.now())}`
-            )}
-          </p>
-          {r.decision_comment ? <p className="mt-1 break-words text-[13px] text-foreground/80">{r.decision_comment}</p> : null}
-        </div>
+    <li className="flex items-start gap-6 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium">
+          {r.app_name} <span className="font-normal text-muted-foreground">v{r.app_version}</span>
+        </p>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">
+          {r.status === "pending" ? `${when}に申請` : `${who}${when}`}
+        </p>
+        {r.decision_comment ? <p className="mt-1.5 break-words text-[13px] text-foreground/85">{r.decision_comment}</p> : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-3">
+        <span className={r.status === "approved" ? "text-[13px] text-foreground" : "text-[13px] text-muted-foreground"}>
+          {STATUS_LABEL[r.status]}
+        </span>
         {r.status === "pending" ? (
           <Button size="sm" variant="ghost" onClick={() => void withdraw()} disabled={busy}>
             {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
-            取り下げる
+            取り下げ
           </Button>
         ) : null}
       </div>

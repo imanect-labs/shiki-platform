@@ -3,13 +3,13 @@
 /// サイドバーのベル（#1482）。承認の受信箱への入口と、ストアの申請の結果のお知らせ。
 ///
 /// - 件数のバッジ = ワークフローの承認待ち＋判断できるストアの申請＋見ていない申請の結果。
-/// - 開くと「あなたの判断待ち」（承認・ストアの申請 → 承認の受信箱の該当タブ）と「お知らせ」（自分の申請の結果）。
+/// - 開くと「判断待ち」（承認・ストアの申請 → 承認の受信箱の該当タブ）と「お知らせ」（自分の申請の結果）。
 ///   開いたら申請の結果を見たことにする（バッジから外す）。
 /// - 「承認をすべて見る」で /approvals へ。承認の受信箱そのものの入口はここに集める（サイドバーの行は無い）。
 
 import * as React from "react";
 import Link from "next/link";
-import { Bell, CheckCircle2, ClipboardCheck, Store, XCircle } from "lucide-react";
+import { Bell } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { relativeTime } from "@/lib/format";
@@ -142,9 +142,9 @@ export function NotificationBell({
         <section aria-labelledby="bell-pending" className="p-2">
           <h2
             id="bell-pending"
-            className="px-2 pb-1 pt-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted-foreground"
+            className="px-2 pb-1 pt-1.5 text-[12px] font-medium text-muted-foreground"
           >
-            あなたの判断待ち
+            判断待ち
           </h2>
           {workflowPending === 0 && storePending === 0 && !approvals?.more ? (
             <p className="px-2 py-3 text-[13px] text-muted-foreground">判断を待っているものはありません。</p>
@@ -155,13 +155,10 @@ export function NotificationBell({
                   <Link
                     href="/approvals"
                     onClick={close}
-                    className="flex items-center gap-3 rounded-md px-2 py-2 text-[13.5px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex items-center gap-3 rounded-md px-2 py-2 text-[13px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <span className="flex size-8 items-center justify-center rounded-lg bg-[color-mix(in_oklab,var(--season-summer)_14%,transparent)] text-[var(--season-summer)]">
-                      <ClipboardCheck className="size-4" aria-hidden />
-                    </span>
                     <span className="min-w-0 flex-1">ワークフローの承認</span>
-                    <span className="text-[13px] font-semibold tabular-nums">
+                    <span className="text-[13px] tabular-nums text-muted-foreground">
                       {approvals?.more ? `${approvals.count}+` : workflowPending} 件
                     </span>
                   </Link>
@@ -172,24 +169,21 @@ export function NotificationBell({
                   <Link
                     href="/approvals?tab=store"
                     onClick={close}
-                    className="flex items-center gap-3 rounded-md px-2 py-2 text-[13.5px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex items-center gap-3 rounded-md px-2 py-2 text-[13px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <span className="flex size-8 items-center justify-center rounded-lg bg-[color-mix(in_oklab,var(--season-autumn)_14%,transparent)] text-[var(--season-autumn)]">
-                      <Store className="size-4" aria-hidden />
-                    </span>
                     <span className="min-w-0 flex-1">ストアの導入の申請</span>
-                    <span className="text-[13px] font-semibold tabular-nums">{storePending} 件</span>
+                    <span className="text-[13px] tabular-nums text-muted-foreground">{storePending} 件</span>
                   </Link>
                 </li>
               ) : null}
             </ul>
           )}
         </section>
-        <div className="shiki-dash-top mx-3" aria-hidden />
+        <div className="mx-3 border-t" aria-hidden />
         <section aria-labelledby="bell-notices" className="p-2">
           <h2
             id="bell-notices"
-            className="px-2 pb-1 pt-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted-foreground"
+            className="px-2 pb-1 pt-1.5 text-[12px] font-medium text-muted-foreground"
           >
             お知らせ
           </h2>
@@ -209,17 +203,18 @@ export function NotificationBell({
                   <Link
                     href={r.status === "approved" ? "/apps" : "/store?kind=apps"}
                     onClick={close}
-                    className="flex gap-3 rounded-md px-2 py-2 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                    className="block rounded-md px-2 py-2 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    {r.status === "approved" ? (
-                      <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[var(--season-summer)]" aria-hidden />
-                    ) : r.status === "rejected" ? (
-                      <XCircle className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-                    ) : (
-                      <Store className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-                    )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[13px] leading-snug">{noticeText(r)}</span>
+                    <span className="block min-w-0">
+                      <span
+                        className={cn(
+                          "block text-[13px] leading-snug",
+                          !r.seen && r.status !== "pending" ? "font-medium text-foreground" : "text-foreground/80",
+                        )}
+                      >
+                        {!r.seen && r.status !== "pending" ? <span className="sr-only">未読: </span> : null}
+                        {noticeText(r)}
+                      </span>
                       {r.decision_comment ? (
                         <span className="mt-0.5 block truncate text-[12px] text-muted-foreground">
                           {r.decision_comment}
@@ -229,11 +224,6 @@ export function NotificationBell({
                         {relativeTime(r.decided_at ?? r.created_at, Date.now())}
                       </span>
                     </span>
-                    {!r.seen && r.status !== "pending" ? (
-                      <span className="mt-1.5 size-2 shrink-0 rounded-full bg-[var(--season-autumn)]">
-                        <span className="sr-only">未読</span>
-                      </span>
-                    ) : null}
                   </Link>
                 </li>
               ))}
