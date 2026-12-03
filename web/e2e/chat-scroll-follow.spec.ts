@@ -36,30 +36,42 @@ function metrics(page: Page): Promise<Metrics> {
 /// から、その座標をマウスで押す（スクロールさせない）。
 async function pressInPlace(page: Page, button: Locator) {
   await expect(button).toBeVisible();
-  const before = (await metrics(page)).top;
   const scroller = await page.getByTestId("conversation-scroller").elementHandle();
-  let point: { x: number; y: number } | null = null;
+  type Aim = { x: number; y: number; top: number };
+  let aim: Aim | null = null;
+  // 押す座標と、その時点の位置を 1 回の呼び出しで取る（押す直前の位置と比べられるように）。
+  // 押した pointerdown がボタンに届いたかも、同じ呼び出しで見張り始める。
   await expect
     .poll(
       async () => {
-        point = await button.evaluate((el, s) => {
+        aim = await button.evaluate((el, s): Aim | null => {
           const r = el.getBoundingClientRect();
           const v = s!.getBoundingClientRect();
           const x = r.left + r.width / 2;
           const y = r.top + r.height / 2;
           if (y < v.top || y > v.bottom) return null;
           const hit = document.elementFromPoint(x, y);
-          return hit && el.contains(hit) ? { x, y } : null;
+          if (!hit || !el.contains(hit)) return null;
+          const w = window as unknown as { pressedOn?: boolean };
+          w.pressedOn = undefined;
+          document.addEventListener("pointerdown", (e) => (w.pressedOn = el.contains(e.target as Node)), {
+            capture: true,
+            once: true,
+          });
+          return { x, y, top: s!.scrollTop };
         }, scroller);
-        return point !== null;
+        return aim !== null;
       },
       { timeout: 10_000 },
     )
     .toBe(true);
+  const { x, y, top } = aim!;
   // 座標を取ってから押すまでの間に他の await を挟まない（その間にボタンが動くと別の場所を押す）。
-  await page.mouse.click(point!.x, point!.y);
-  // 押しただけで会話の領域は動かない（動けば追従が止まり、このテストの前提が崩れる）。
-  expect((await metrics(page)).top).toBeGreaterThanOrEqual(before);
+  await page.mouse.click(x, y);
+  // 押したのがそのボタンだった（生成で動いて別の要素を押したなら、ここで分かる形で落とす）。
+  expect(await page.evaluate(() => (window as unknown as { pressedOn?: boolean }).pressedOn)).toBe(true);
+  // 押しただけで会話の領域は上へ動かない（動けば追従が止まり、このテストの前提が崩れる）。
+  expect((await metrics(page)).top).toBeGreaterThanOrEqual(top);
 }
 
 const generating = (page: Page) => page.getByRole("button", { name: "生成を停止" });
