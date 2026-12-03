@@ -109,6 +109,51 @@ test.describe("skill（作成・共有・チャット適用）", () => {
     await expect(page.getByText(/回答/).first()).toBeVisible({ timeout: 30_000 });
   });
 
+  test("新規作成を開いた直後に名前を打っても、アシスタントの入力欄にフォーカスを奪われない", async ({ page }) => {
+    // 新規作成ではアシスタントの入力欄が開いた時点でフォーカスを取りに行く。その移動が名前の入力と
+    // 重なると、名前がアシスタントへ入って空のまま残り、保存できなくなっていた（CI の flaky）。
+    // 重なりを確実に作るため、ページのフレーム処理（requestAnimationFrame）を止めておき、名前を
+    // 打ってから流す。
+    await page.addInitScript(() => {
+      const w = window as unknown as { __releaseFrames: () => void };
+      const originalRequest = window.requestAnimationFrame.bind(window);
+      const originalCancel = window.cancelAnimationFrame.bind(window);
+      // 止めている間の予約は id → callback で持ち、取り消し（cancelAnimationFrame）も反映する。
+      // 止めている間の id は負の数にして、本物の id と重ならないようにする。
+      let held: Map<number, FrameRequestCallback> | null = new Map();
+      let nextId = -1;
+      window.requestAnimationFrame = (cb) => {
+        if (!held) return originalRequest(cb);
+        const id = nextId--;
+        held.set(id, cb);
+        return id;
+      };
+      window.cancelAnimationFrame = (id) => {
+        if (id < 0) held?.delete(id);
+        else originalCancel(id);
+      };
+      w.__releaseFrames = () => {
+        const pending = held ? [...held.values()] : [];
+        held = null;
+        for (const cb of pending) originalRequest(cb);
+      };
+    });
+    await loginViaKeycloak(page);
+    await page.goto("/skills/new");
+    const composer = page.getByTestId("skill-assistant").getByLabel("メッセージを入力");
+    await expect(composer).toBeVisible();
+    const nameInput = page.getByTestId("skill-name-input");
+    const name = uniqueName("e2e-skill-focus");
+    await nameInput.fill(name);
+    await page.evaluate(() => (window as unknown as { __releaseFrames: () => void }).__releaseFrames());
+    // 止めていたフレームが流れ切るのを待つ（次のフレームが来れば、止めていた分は済んでいる）。
+    await page.evaluate(() => new Promise((resolve) => window.requestAnimationFrame(() => resolve(null))));
+    await expect(nameInput).toBeFocused();
+    await expect(nameInput).toHaveValue(name);
+    await expect(composer).toHaveText("");
+    await expect(page.getByTestId("skill-save-button")).toBeEnabled();
+  });
+
   test("保存の誤りは 1 件 1 行で出し、位置（description など）を添えない（BUG-121）", async ({ page }) => {
     await loginViaKeycloak(page);
     // サーバーの検証の誤り（位置つき）を返させる。画面は文言だけを出す（ミニアプリのエディターと同じ扱い）。
