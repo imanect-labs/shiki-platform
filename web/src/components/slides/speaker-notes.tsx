@@ -111,7 +111,7 @@ export function SpeakerNotes({
               focused.current = false;
               flush();
             }}
-            placeholder="発表で話すことをメモ（プレゼン中は発表者ビューに表示されます）"
+            placeholder="発表で話すことをメモ"
             rows={3}
             className={cn(
               "block max-h-48 min-h-[4.5rem] w-full resize-y border-0 bg-transparent px-4 pb-3 text-base leading-relaxed outline-none placeholder:text-muted-foreground/70 md:text-sm max-md:px-3",

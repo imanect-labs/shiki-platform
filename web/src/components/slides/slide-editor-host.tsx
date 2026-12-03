@@ -252,7 +252,9 @@ export function SlideEditorHost({
         // キャンバス iframe に触るために必要（opaque origin では contentDocument が null）。
         // 通信は配信側 CSP（default-src 'none'）で全遮断（PIT-40 第4層・builtin.rs 参照）。
         sandbox="allow-scripts allow-same-origin"
-        className={`h-full w-full border-0 transition-opacity duration-200 ${ready ? "opacity-100" : "opacity-0"}`}
+        // 親がダークでも枠の外（キャンバスの余白）を透かす。iframe 要素と中の文書の color-scheme が
+        // 違うとブラウザは不透明な地（白）を敷くため、砂箱の文書（既定 normal）に合わせる。
+        className={`h-full w-full border-0 [color-scheme:normal] transition-opacity duration-200 ${ready ? "opacity-100" : "opacity-0"}`}
         data-testid="slide-editor-frame"
       />
     </div>

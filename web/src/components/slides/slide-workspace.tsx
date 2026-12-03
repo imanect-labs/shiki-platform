@@ -212,10 +212,7 @@ export function SlideWorkspace({
         >
           {editing && slides.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
-              <div className="text-center">
-                <div className="text-base font-medium">最初のスライドを追加</div>
-                <p className="mt-1 text-sm text-muted-foreground">レイアウトを選ぶと、そのひな形から始められます。</p>
-              </div>
+              <div className="text-center text-base font-medium">最初のスライドを追加</div>
               <div className="w-full max-w-xl">
                 <LayoutGallery theme={theme} onPick={(html) => setSelectedId(addSlide(doc, null, html))} />
               </div>

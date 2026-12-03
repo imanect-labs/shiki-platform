@@ -139,7 +139,18 @@ export function PresentMode({
   }, []);
   const step = React.useCallback((delta: number) => goto(indexRef.current + delta), [goto]);
 
-  // 全画面: 開始時に入り、ユーザーが抜けたら（Esc 等）プレゼンも終える。
+  // 一覧・消灯の表示中か（全画面の Esc はページに届かないため、抜けた時点で判断する）。
+  const overlayRef = React.useRef(false);
+  overlayRef.current = grid || blank !== null;
+
+  // 開いたらフォーカスを移す（起動したボタンに残すと Space/Enter がそのボタンを押してしまう）。
+  React.useEffect(() => {
+    rootRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  // 全画面: 開始時に入り、ユーザーが抜けたら（Esc 等）プレゼンも終える。全画面中の Esc は
+  // ブラウザが全画面の解除に使いページへ届かないので、一覧・消灯の表示中ならそれを閉じるだけにする
+  // （Esc の段階的な挙動を全画面でも保つ。もう一度 Esc で終了）。
   React.useEffect(() => {
     const el = rootRef.current;
     let entered = false;
@@ -148,7 +159,10 @@ export function PresentMode({
       setIsFullscreen(fs);
       if (fs) entered = true;
       else if (manualExitRef.current) manualExitRef.current = false;
-      else if (entered) onCloseRef.current(indexRef.current);
+      else if (entered && overlayRef.current) {
+        setGrid(false);
+        setBlank(null);
+      } else if (entered) onCloseRef.current(indexRef.current);
     };
     document.addEventListener("fullscreenchange", onChange);
     if (el?.requestFullscreen) void el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
@@ -358,12 +372,13 @@ export function PresentMode({
   return (
     <div
       ref={rootRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={`プレゼンテーション: ${title}`}
       data-testid="present-mode"
       className={cn(
-        "fixed inset-0 z-50 flex h-dvh select-none overscroll-none bg-black",
+        "fixed inset-0 z-50 flex h-dvh select-none overscroll-none bg-black outline-none",
         "pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]",
         idle && !grid && "cursor-none",
       )}
@@ -529,7 +544,7 @@ export function PresentMode({
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-white/45">ノート</div>
             <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-lg leading-relaxed text-white/90">
-              {slide.notes.trim() || <span className="text-white/35">このスライドにノートはありません</span>}
+              {slide.notes.trim() || <span className="text-sm text-white/35">ノートなし</span>}
             </div>
           </div>
         </aside>

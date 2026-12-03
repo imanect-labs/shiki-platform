@@ -52,8 +52,12 @@ FULL_TRIGGERS = (
 )
 
 # crates/ の外にあって、クレートが include_str! でコンパイル・テストに取り込むファイル（パス接頭辞 → パッケージ）。
-# web と Rust が同じ定義を読むもの（スライドのテーマカタログ・描画 CSS）は、変えたら Rust 側も回す。
-CROSS_TREE_INPUTS = (("web/src/lib/slides/", "shiki-chat"),)
+# web と Rust が同じ定義を読むもの（スライドのテーマカタログ・描画 CSS・web の依存の版）は、変えたら Rust 側も回す。
+# 新しく include_str! で crates/ の外を読んだら、ここに足す（足さないと web だけの PR でその Rust テストが選ばれない）。
+CROSS_TREE_INPUTS = (
+    ("web/src/lib/slides/", "shiki-chat"),
+    ("web/package.json", "shiki-chat"),
+)
 
 # 依存の定義。これを変えた PR では cargo-deny の advisories（脆弱性・yanked）も回してゲートにする。
 # advisories は advisory DB・crates.io の yank という日々変わる外の情報で判定するので、依存を変えない PR と

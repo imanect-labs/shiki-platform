@@ -225,19 +225,19 @@ function Swatch({ label, color, onClick }: { label: string; color: string; onCli
 export function ThemePreview({ theme, className }: { theme: SlideTheme; className?: string }) {
   return (
     <div
-      className={cn("relative aspect-video w-full overflow-hidden rounded-md border border-black/10", className)}
+      className={cn("relative aspect-video w-full overflow-hidden rounded-md border border-foreground/10", className)}
       style={{ background: theme.bg }}
       aria-hidden
     >
-      <div className="absolute left-[10%] top-[24%] h-[5%] w-[16%] rounded-full" style={{ background: theme.accent }} />
+      <div className="absolute left-[10%] top-[20%] h-[5%] w-[16%] rounded-full" style={{ background: theme.accent }} />
       <div
-        className="absolute left-[10%] top-[38%] text-[11px] font-bold leading-none"
+        className="absolute left-[10%] top-[32%] text-[11px] font-bold leading-none"
         style={{ color: theme.heading, fontFamily: theme.fontHeading }}
       >
         タイトル
       </div>
-      <div className="absolute left-[10%] top-[60%] h-[5%] w-[55%] rounded-full" style={{ background: theme.muted, opacity: 0.5 }} />
-      <div className="absolute left-[10%] top-[72%] h-[5%] w-[40%] rounded-full" style={{ background: theme.muted, opacity: 0.35 }} />
+      <div className="absolute left-[10%] top-[64%] h-[5%] w-[55%] rounded-full" style={{ background: theme.muted, opacity: 0.5 }} />
+      <div className="absolute left-[10%] top-[76%] h-[5%] w-[40%] rounded-full" style={{ background: theme.muted, opacity: 0.35 }} />
       <div className="absolute inset-y-0 right-0 w-[26%]" style={{ background: theme.panel ?? theme.accent }} />
       <div
         className="absolute right-[7%] top-[40%] h-[5%] w-[12%] rounded-full"
@@ -261,7 +261,6 @@ export function ThemePicker({
     <Popover>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent align="end" className="w-[22rem] p-3" data-testid="slide-theme-picker">
-        <div className="mb-2 text-sm font-medium">テーマ</div>
         <div className="grid grid-cols-3 gap-2">
           {SLIDE_THEMES.map((t) => (
             <button
@@ -272,7 +271,7 @@ export function ThemePicker({
               data-testid={`slide-theme-${t.id}`}
               className={cn(
                 "rounded-lg p-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                t.id === theme.id && "bg-accent ring-2 ring-primary/70",
+                t.id === theme.id && "bg-accent",
               )}
             >
               <ThemePreview theme={t} />
@@ -317,7 +316,7 @@ export function SlideToolbar({
       <div
         role="toolbar"
         aria-label="スライドの編集"
-        className="flex h-11 shrink-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden border-b border-border/60 bg-background/80 px-2 [scrollbar-width:none]"
+        className="flex min-h-11 shrink-0 flex-wrap items-center gap-0.5 border-b border-border/60 bg-background/80 px-2 py-1"
         data-testid="slide-toolbar"
       >
         <ToolButton label="元に戻す" shortcut="⌘Z" icon={Undo2} disabled={!state?.canUndo} onClick={() => c()?.command("undo")} testId="slide-undo" />

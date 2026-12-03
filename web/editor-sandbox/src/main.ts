@@ -330,11 +330,24 @@ function boot() {
   // ── 親ツールバーからのコマンド ─────────────────────────────────────────
 
   /// ブロックの挿入先: 選択要素の直後（同じ親）→ 無ければ最上位レイアウトの末尾 → ラッパの末尾。
+  /// ブロックを兄弟として置けない親（リスト・表の内側、段落・見出し・インラインの中）。
+  const NO_BLOCK_CHILD = new Set([
+    "ul", "ol", "li", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
+    "p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "strong", "b", "em", "i", "u", "s", "a",
+  ]);
+
   const insertBlock = (html: string) => {
-    const selected = editor.getSelected();
+    let selected = editor.getSelected();
     const wrapper = editor.getWrapper();
     if (!wrapper) return;
     let added: Component[] = [];
+    // 項目・セル・文字の中を選んでいるときは、それを含むリスト・表・段落の直後に入れる
+    // （<ul> や <tr> の直下・<p> の中に見出しや表を入れると構造が壊れる）。
+    while (selected) {
+      const up = selected.parent();
+      if (!up || up === wrapper || !NO_BLOCK_CHILD.has(tagOf(up))) break;
+      selected = up;
+    }
     const parent = selected?.parent();
     if (selected && parent && parent !== wrapper && !(tagOf(selected) === "section")) {
       added = parent.components().add(sanitizeForCanvas(html), { at: selected.index() + 1 }) as unknown as Component[];

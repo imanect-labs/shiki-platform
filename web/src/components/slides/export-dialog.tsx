@@ -96,7 +96,7 @@ export function ExportDialog({
       <DialogContent className="sm:max-w-md" data-testid="slide-export-dialog">
         <DialogHeader>
           <DialogTitle>PowerPoint へエクスポート</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="sr-only">
             テキスト・表・図形は編集可能なネイティブ要素として変換されます。
           </DialogDescription>
         </DialogHeader>

@@ -511,6 +511,9 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
       const bottom = parseFloat(cs.borderBottomWidth) || 0;
       const bc = parseColor(cs.borderBottomColor);
       const pad = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map((v) => px2pt(parseFloat(v) || 0));
+      // pptxgenjs は先頭の値が 1 未満だと 4 つ全部をインチとして読む（上が 0 の余白で左右が
+      // 何インチにもなる）。先頭を 1pt 以上にして常に pt として読ませる。
+      pad[0] = Math.max(pad[0], 1);
       const runs = textRuns(cell, ctx);
       cells.push({
         text: runs.length > 0 ? runs : "",
