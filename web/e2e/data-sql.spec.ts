@@ -215,8 +215,11 @@ test("SQL の画面で結合・集計・続きの読み込みができ、拒否�
     const expected = [...(rejection.expected ?? [])].sort();
     expect(expected.length).toBeGreaterThan(0);
     expect(expected).not.toContain(name);
+    // 画面の候補は重複なく全件の一部で、件数は min(全件, 40)。全件が 40 以下なら全件と同じ集合になる。
+    expect(new Set(buttons).size).toBe(buttons.length);
     for (const b of buttons) expect(expected).toContain(b);
     expect(buttons).toHaveLength(Math.min(expected.length, 40));
+    if (expected.length <= 40) expect([...buttons].sort()).toEqual(expected);
     const server = JSON.stringify({ ...rejection, expected }).replaceAll(name, "X");
     return { message, server, buttons };
   };
@@ -231,9 +234,12 @@ test("SQL の画面で結合・集計・続きの読み込みができ、拒否�
   const draft = `SELECT name FROM "${absent}"`;
   await expect
     .poll(() =>
-      page.evaluate(() => Object.entries(window.localStorage).find(([k]) => k.startsWith("shiki.sql-drafts.v1@"))?.[1] ?? null),
+      page.evaluate(
+        (want) => Object.entries(window.localStorage).some(([k, v]) => k.startsWith("shiki.sql-drafts.v1@") && v === want),
+        draft,
+      ),
     )
-    .toBe(draft);
+    .toBe(true);
   await page.reload();
   await expect(editor).toHaveText(draft);
 });
