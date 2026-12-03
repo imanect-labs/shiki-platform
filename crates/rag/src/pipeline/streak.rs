@@ -33,6 +33,36 @@ pub(super) enum Severity {
     Error,
 }
 
+/// パイプラインの 3 つのループの失敗の数え方。
+///
+/// プロセスに 1 つ持ち、リーダーの交代（[`super::run_as_leader`] のやり直し）をまたいで使う。
+/// ループごとに数えるのは、ERROR の文言（障害通知の名寄せ）をループごとに分けるため。
+#[derive(Debug)]
+pub(super) struct LoopStreaks {
+    pub(super) relay: FailureStreak,
+    pub(super) consume: FailureStreak,
+    pub(super) backfill: FailureStreak,
+}
+
+impl LoopStreaks {
+    pub(super) fn new() -> Self {
+        Self {
+            relay: FailureStreak::new(
+                "outbox relay に失敗（次周期で再試行）",
+                "outbox relay に失敗（一時的な失敗とみて次周期で再試行）",
+            ),
+            consume: FailureStreak::new(
+                "consumer ループに失敗（次周期で再試行）",
+                "consumer ループに失敗（一時的な失敗とみて次周期で再試行）",
+            ),
+            backfill: FailureStreak::new(
+                "取り込みのまとめての取り込みに失敗（次周期で再試行）",
+                "取り込みのまとめての取り込みに失敗（一時的な失敗とみて次周期で再試行）",
+            ),
+        }
+    }
+}
+
 /// 1 つのループの失敗の数え方とログの文言。
 #[derive(Debug)]
 pub(super) struct FailureStreak {
@@ -130,7 +160,7 @@ mod tests {
     const RELAY_WARN: &str = "outbox relay に失敗（一時的な失敗とみて次周期で再試行）";
 
     fn relay() -> FailureStreak {
-        FailureStreak::new(RELAY_ERROR, RELAY_WARN)
+        LoopStreaks::new().relay
     }
 
     fn transient() -> Result<(), RagError> {
@@ -197,6 +227,30 @@ mod tests {
         let later = t + WINDOW;
         assert_eq!(severity(&mut s, &transient(), later), Severity::Warn);
         assert_eq!(s.recent.len(), 1);
+    }
+
+    #[test]
+    fn 同じ数え方を使い続ければ_やり直しをまたいでも続く障害は_error() {
+        // リーダーの交代では LoopStreaks を作り直さず、同じものを次の run_as_leader に渡す。
+        let mut streaks = LoopStreaks::new();
+        let t = Instant::now();
+        for _ in 0..ESCALATE_AFTER - 1 {
+            assert_eq!(
+                severity(&mut streaks.relay, &transient(), t),
+                Severity::Warn
+            );
+        }
+        // ここでリーダーが交代したとする（同じ streaks を使い続ける）。
+        let streaks = &mut streaks;
+        assert_eq!(
+            severity(&mut streaks.relay, &transient(), t),
+            Severity::Error
+        );
+        // ほかのループの数え方には影響しない。
+        assert_eq!(
+            severity(&mut streaks.consume, &transient(), t),
+            Severity::Warn
+        );
     }
 
     #[test]
