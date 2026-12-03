@@ -110,6 +110,7 @@ export function PresentMode({
   const [startedAt, setStartedAt] = React.useState(() => Date.now());
   const [now, setNow] = React.useState(() => Date.now());
   const rootRef = React.useRef<HTMLDivElement>(null);
+  const gridRef = React.useRef<HTMLDivElement>(null);
   const indexRef = React.useRef(index);
   indexRef.current = index;
   const onCloseRef = React.useRef(onClose);
@@ -167,6 +168,33 @@ export function PresentMode({
       void el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
     }
   };
+
+  // 一覧を開いたら表示中のスライドにフォーカスを置く（キーボードでそこから選べる）。
+  React.useEffect(() => {
+    if (grid) gridRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  }, [grid]);
+
+  /// 一覧の中でフォーカスを動かす（左右は前後・上下は見た目で真上/真下の行の一番近い列）。
+  const moveGridFocus = React.useCallback((key: string) => {
+    const buttons = Array.from(gridRef.current?.querySelectorAll<HTMLElement>("button[data-grid-index]") ?? []);
+    if (buttons.length === 0) return;
+    const at = Math.max(buttons.indexOf(document.activeElement as HTMLElement), 0);
+    let target = at;
+    if (key === "ArrowLeft") target = at - 1;
+    else if (key === "ArrowRight") target = at + 1;
+    else {
+      const from = buttons[at].getBoundingClientRect();
+      const down = key === "ArrowDown";
+      const rows = buttons
+        .map((b, i) => ({ i, r: b.getBoundingClientRect() }))
+        .filter(({ r }) => (down ? r.top > from.top + 1 : r.top < from.top - 1));
+      if (rows.length === 0) return;
+      const rowTop = down ? Math.min(...rows.map(({ r }) => r.top)) : Math.max(...rows.map(({ r }) => r.top));
+      const row = rows.filter(({ r }) => Math.abs(r.top - rowTop) < 1);
+      target = row.reduce((best, c) => (Math.abs(c.r.left - from.left) < Math.abs(best.r.left - from.left) ? c : best)).i;
+    }
+    buttons[Math.min(Math.max(target, 0), buttons.length - 1)].focus();
+  }, []);
 
   // 経過時間（発表者ビュー）。
   React.useEffect(() => {
@@ -232,7 +260,10 @@ export function PresentMode({
         case " ":
         case "Enter":
           e.preventDefault();
-          if (grid) return;
+          if (grid) {
+            if (key.startsWith("Arrow")) moveGridFocus(key);
+            return;
+          }
           step(1);
           break;
         case "ArrowLeft":
@@ -240,7 +271,10 @@ export function PresentMode({
         case "PageUp":
         case "Backspace":
           e.preventDefault();
-          if (grid) return;
+          if (grid) {
+            if (key.startsWith("Arrow")) moveGridFocus(key);
+            return;
+          }
           step(-1);
           break;
         case "Home":
@@ -280,7 +314,7 @@ export function PresentMode({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [blank, close, goto, grid, last, step, typed]);
+  }, [blank, close, goto, grid, last, moveGridFocus, step, typed]);
 
   // 横スワイプ（タッチ）。縦方向が勝つ動き・短い動きはタップとして扱う。
   const swipe = React.useRef<{ x: number; y: number } | null>(null);
@@ -428,17 +462,23 @@ export function PresentMode({
             className="absolute inset-0 z-30 overflow-y-auto bg-neutral-950/95 p-8 backdrop-blur max-md:p-4"
             data-testid="present-grid-view"
           >
-            <div className="mx-auto grid max-w-6xl grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-5 max-md:grid-cols-2 max-md:gap-3">
+            <div
+              ref={gridRef}
+              className="mx-auto grid max-w-6xl grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-5 max-md:grid-cols-2 max-md:gap-3"
+            >
               {slides.map((s, i) => (
                 <button
                   key={s.id}
                   type="button"
+                  data-grid-index={i}
+                  aria-current={i === index ? "true" : undefined}
+                  aria-label={`スライド ${i + 1}`}
                   onClick={() => {
                     goto(i);
                     setGrid(false);
                   }}
                   className={cn(
-                    "rounded-lg p-1 text-left ring-2 transition focus-visible:outline-none focus-visible:ring-white",
+                    "rounded-lg p-1 text-left ring-2 transition focus-visible:outline-none focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950",
                     i === index ? "ring-[#6b8cff]" : "ring-transparent hover:ring-white/40",
                   )}
                 >

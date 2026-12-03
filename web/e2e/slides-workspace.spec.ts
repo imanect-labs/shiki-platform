@@ -142,12 +142,13 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await expect(grid).toBeHidden();
   await expect(counter).toHaveText("3 / 3");
 
-  // 一覧はキーボードでも選べる（Tab でサムネイルへ移り Enter は送りではなくそのボタンの押下）。
+  // 一覧はキーボードでも選べる（開くと表示中のスライドにフォーカスがあり、矢印で動かして
+  // Enter は送りではなくそのサムネイルの押下になる）。
   await page.keyboard.press("g");
   await expect(grid).toBeVisible();
-  await grid.getByRole("button").nth(1).focus();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Shift+Tab");
+  await expect(grid.getByRole("button", { name: "スライド 3" })).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(grid.getByRole("button", { name: "スライド 2" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(grid).toBeHidden();
   await expect(counter).toHaveText("2 / 3");
