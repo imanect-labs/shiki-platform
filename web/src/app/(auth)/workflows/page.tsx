@@ -30,6 +30,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ListLoadFailed, ListMore } from "@/components/artifacts/shared-more";
 import { PageContainer } from "@/components/shell/page-container";
 import { StoreLinkButton } from "@/components/store/store-link";
+import { CreateMenu } from "@/components/store/create-menu";
 import { useOwnedSharedList } from "@/hooks/use-owned-shared-list";
 import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/use-toast";
@@ -144,7 +145,7 @@ export default function WorkflowsPage() {
   };
 
   const createButton = (
-    <Button onClick={create} disabled={creating}>
+    <CreateMenu kind="workflows" onBlank={() => void create()} disabled={creating}>
       {creating ? (
         <Loader2 className="size-4 animate-spin" aria-hidden />
       ) : (
@@ -152,7 +153,7 @@ export default function WorkflowsPage() {
       )}
       <span className="sm:hidden">新規作成</span>
       <span className="hidden sm:inline">新しいワークフロー</span>
-    </Button>
+    </CreateMenu>
   );
 
   return (
@@ -160,12 +161,7 @@ export default function WorkflowsPage() {
       title="ワークフロー"
       description="ブロックをつないで、定型作業を自動で動く流れにできます。"
       className="max-w-4xl"
-      actions={
-        <>
-          <StoreLinkButton kind="workflows" />
-          {createButton}
-        </>
-      }
+      actions={createButton}
     >
       {items === null ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">

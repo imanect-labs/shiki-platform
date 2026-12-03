@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageContainer } from "@/components/shell/page-container";
 import { StoreLinkButton } from "@/components/store/store-link";
+import { CreateMenu } from "@/components/store/create-menu";
 import { ConfirmDialog } from "@/components/drive/dialogs";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { toast } from "@/components/ui/use-toast";
@@ -63,10 +64,10 @@ export default function AppsPage() {
   };
 
   const createButton = (
-    <Button onClick={() => setDialog({ kind: "create" })}>
+    <CreateMenu kind="apps" onBlank={() => setDialog({ kind: "create" })}>
       <LayoutGrid className="size-4" aria-hidden />
       アプリを作成
-    </Button>
+    </CreateMenu>
   );
 
   return (
@@ -74,12 +75,7 @@ export default function AppsPage() {
       title="アプリ"
       description="画面とワークフローを束ねたアプリを作り、公開して共有した人に使ってもらえます。"
       className="max-w-4xl"
-      actions={
-        <>
-          <StoreLinkButton kind="apps" />
-          {createButton}
-        </>
-      }
+      actions={createButton}
     >
       {items === null ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">

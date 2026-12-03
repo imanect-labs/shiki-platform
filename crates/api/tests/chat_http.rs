@@ -1389,6 +1389,115 @@ async fn send_json(
     (status, body_json(resp).await)
 }
 
+/// 声掛け（#1482）: `opening: true` で声掛けを持つスキルを付けて作ったスレッドは、声掛けがアシスタントの最初の
+/// メッセージ（親なし・モデルを呼ばない）で始まる。`opening` を付けない・声掛けを持たないスキルでは何も置かない。
+#[tokio::test]
+async fn threads_can_start_with_the_skill_opening() {
+    let Some((state, sessions)) = build_state(true).await else {
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-opening").await;
+    let app = build_router(state);
+    let auth = (cookie.as_str(), csrf);
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let opening = "どんなスキルを作りますか。\n- 何に使うか\n- 使う人";
+
+    let create_skill = |name: String, body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let (st, skill) = send_json(
+                &app,
+                "POST",
+                "/skills",
+                auth,
+                Some(serde_json::json!({ "name": name, "body": body })),
+            )
+            .await;
+            assert!(st.is_success(), "{st}: {skill}");
+            skill["id"].as_str().unwrap().to_string()
+        }
+    };
+    let with_opening = create_skill(
+        format!("opening-skill-{suffix}"),
+        serde_json::json!({ "description": "スキルを作る", "instructions": "聞いてから作る。", "opening": opening }),
+    )
+    .await;
+    let without = create_skill(
+        format!("plain-skill-{suffix}"),
+        serde_json::json!({ "description": "答える", "instructions": "答える。" }),
+    )
+    .await;
+
+    let messages = |tid: String| {
+        let app = app.clone();
+        async move {
+            let (st, body) =
+                send_json(&app, "GET", &format!("/threads/{tid}/messages"), auth, None).await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+            body.as_array()
+                .cloned()
+                .unwrap_or_else(|| body["messages"].as_array().cloned().unwrap_or_default())
+        }
+    };
+    let mut threads = Vec::new();
+
+    // 声掛けを持つスキル（声掛けを持たないスキルが先にあっても、持つものの文を使う）。
+    let (st, thread) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        auth,
+        Some(serde_json::json!({
+            "title": "スキルを作る",
+            "skills": [{ "artifact_id": without }, { "artifact_id": with_opening }],
+            "opening": true,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{thread}");
+    let tid = thread["id"].as_str().unwrap().to_string();
+    threads.push(tid.clone());
+    let msgs = messages(tid.clone()).await;
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert_eq!(msgs[0]["role"], "assistant");
+    assert!(msgs[0]["parent_id"].is_null(), "{msgs:?}");
+    assert_eq!(msgs[0]["content"][0]["text"], opening, "{msgs:?}");
+
+    // 声掛けの後に送った発話は、声掛けに続く（同じ枝）。
+    let (st, posted) = send_json(
+        &app,
+        "POST",
+        &format!("/threads/{tid}/messages"),
+        auth,
+        Some(serde_json::json!({ "text": "週報を書くスキル" })),
+    )
+    .await;
+    assert!(st.is_success(), "{st}: {posted}");
+    let msgs = messages(tid).await;
+    assert!(msgs.len() >= 2, "{msgs:?}");
+    assert_eq!(msgs[1]["role"], "user");
+    assert_eq!(msgs[1]["parent_id"], msgs[0]["id"], "{msgs:?}");
+
+    // opening を付けない・声掛けを持たないスキルだけ: 何も置かない。
+    for body in [
+        serde_json::json!({ "skills": [{ "artifact_id": with_opening }] }),
+        serde_json::json!({ "skills": [{ "artifact_id": without }], "opening": true }),
+    ] {
+        let (st, thread) = send_json(&app, "POST", "/threads", auth, Some(body)).await;
+        assert_eq!(st, StatusCode::OK, "{thread}");
+        let tid = thread["id"].as_str().unwrap().to_string();
+        threads.push(tid.clone());
+        assert!(messages(tid).await.is_empty());
+    }
+
+    for tid in threads {
+        send_json(&app, "DELETE", &format!("/threads/{tid}"), auth, None).await;
+    }
+    for id in [with_opening, without] {
+        send_json(&app, "DELETE", &format!("/artifacts/{id}"), auth, None).await;
+    }
+}
+
 /// 束ねた skill が使えない（削除された）ミニアプリを指定したスレッドは作らない（BUG-17）。アプリ自体は開けるように
 /// なったが、スレッドに壊れた skill のピンを載せると発話のたびに run が失敗するので、作成の時点で理由つきで断る。
 #[tokio::test]

@@ -254,3 +254,41 @@ fn translate_routes_urls_to_web_translate() {
         );
     }
 }
+
+/// 作るスキル（#1482）は、新規作成の「AI と作る」で始めたときに AI 側から声を掛けるので、声掛けを必ず持つ。
+/// 声掛けは聞くことを箇条書きにする（利用者が何を答えればよいか分かる）。宣言したツールは作るのに使うものだけ。
+#[test]
+fn makers_open_with_questions_and_declare_their_tools() {
+    let found = bundles();
+    for (name, command, tool) in [
+        ("skill-maker", "make-skill", "save_skill"),
+        ("workflow-maker", "make-workflow", "emit_workflow"),
+        ("app-maker", "make-app", "data_table_create"),
+    ] {
+        let (_, raw) = found
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name} のバンドルが無い"));
+        let skill = gui::validate_skill_body(raw).expect("検証を通る");
+        let opening = skill
+            .opening
+            .as_deref()
+            .unwrap_or_else(|| panic!("{name}: 声掛けが無い"));
+        assert!(
+            opening.lines().filter(|l| l.starts_with("- ")).count() >= 3,
+            "{name}: 声掛けに聞くことの箇条書きが無い"
+        );
+        assert_eq!(
+            skill.command.as_ref().map(|c| c.name.as_str()),
+            Some(command)
+        );
+        let tools: Vec<&str> = skill
+            .allowed_tools
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|t| t.as_str())
+            .collect();
+        assert!(tools.contains(&tool), "{name}: {tool} が宣言に無い");
+    }
+}
