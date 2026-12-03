@@ -152,7 +152,7 @@ const phoneSend = (page: Page) => async (text: string) => {
   await page.getByRole("button", { name: "送信" }).click();
 };
 
-test.describe("生成中のスクロール", () => {
+for (let round = 1; round <= 6; round += 1) test.describe(`生成中のスクロール ${round}`, () => {
   test.setTimeout(120_000);
 
   test("PC: 回答の先頭が上端に来るまで追ってそこで止まり、「最新へ」は追わない", async ({ page }) => {
