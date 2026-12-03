@@ -66,8 +66,10 @@ pub use record_source::{
 };
 pub use rerank::{HttpReranker, Reranker};
 pub use search::{
-    Cursor, DiagnoseOutcome, DocRead, DocReadPage, FileDiagnosis, MissStage, ReadFrom, ReadSource,
-    Reread, SearchOutput, SearchService, DEFAULT_READ_CHARS, MAX_DIAGNOSE_FILES, MAX_READ_CHARS,
+    BackfillState, BackfillStatus, Cursor, DiagnoseOutcome, DocRead, DocReadPage, FileDiagnosis,
+    IndexState, MissStage, NotIndexable, ReadFrom, ReadSource, ReindexOutcome, Reread,
+    SearchIngestStatus, SearchOutput, SearchService, DEFAULT_READ_CHARS, MAX_DIAGNOSE_FILES,
+    MAX_READ_CHARS, MAX_TEXT_CHARS, WAITING_COUNT_CAP,
 };
 pub use search_log::{SearchCaller, SearchLog, SearchLogEntry, SearchLogRow, ZeroReason};
 pub use search_log_marks::AnswerMarks;

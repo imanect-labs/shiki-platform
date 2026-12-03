@@ -19,6 +19,7 @@ fn storage_kind(e: &StorageError) -> &'static str {
         StorageError::Forbidden => "forbidden",
         StorageError::NotFound => "not_found",
         StorageError::Conflict => "conflict",
+        StorageError::IdempotencyConflict => "idempotency_conflict",
         StorageError::VersionConflict { .. } => "version_conflict",
         StorageError::Locked => "locked",
         StorageError::Invalid(_) => "invalid",
@@ -42,6 +43,7 @@ fn is_client_error(e: &StorageError) -> bool {
         StorageError::Forbidden
         | StorageError::NotFound
         | StorageError::Conflict
+        | StorageError::IdempotencyConflict
         | StorageError::VersionConflict { .. }
         | StorageError::Locked
         | StorageError::Invalid(_) => true,

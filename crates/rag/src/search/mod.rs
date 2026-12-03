@@ -38,14 +38,22 @@ mod chunks;
 mod diagnose;
 mod expected;
 mod hydrate;
+pub(crate) mod index_state;
 mod narrow;
 mod read;
+pub(crate) mod reingest;
 mod reread;
 
 pub use blocks::MAX_BLOCKS_PER_PAGE;
 pub use expected::{DiagnoseOutcome, FileDiagnosis, MissStage, MAX_DIAGNOSE_FILES};
+pub use index_state::IndexState;
 pub use read::{
     Cursor, DocRead, DocReadPage, ReadFrom, ReadSource, DEFAULT_READ_CHARS, MAX_READ_CHARS,
+    MAX_TEXT_CHARS,
+};
+pub use reingest::{
+    BackfillState, BackfillStatus, NotIndexable, ReindexOutcome, SearchIngestStatus,
+    WAITING_COUNT_CAP,
 };
 pub use reread::Reread;
 

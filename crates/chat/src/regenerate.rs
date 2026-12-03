@@ -292,6 +292,7 @@ impl Regenerator<'_> {
             max_tokens: self.max_tokens,
             temperature: None,
             session_id: None,
+            response_format: None,
         };
         let started_at = chrono::Utc::now();
         let mut stream = self

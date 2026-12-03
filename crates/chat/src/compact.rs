@@ -54,7 +54,9 @@ async fn run(
     trace_id: Option<&str>,
     input: crate::store::CompactionInput,
 ) -> Result<CompactOutcome, ChatError> {
-    let messages = to_llm(&input.messages);
+    // 共有の相手がいる会話では、作業記録に結果の本文を載せない（要約は後のターンの履歴になる・PIT-84・D-214）。
+    let with_results = !store.thread_audience(ctx, thread_id).await.is_shared();
+    let messages = to_llm(&input.messages, with_results);
     let mut before: Vec<LlmMessage> = Vec::with_capacity(messages.len() + 1);
     if let Some(p) = &input.previous {
         before.push(LlmMessage::text(LlmRole::User, p.clone()));
@@ -143,7 +145,8 @@ async fn run(
 /// 回答本文に書かれていない ID・集計値・実行結果は作業記録にしか無く、圧縮後は通常の履歴にも
 /// 残らない（`build_history` は要約が覆う分を飛ばす）ので、要約係に渡さないと失われる。作業記録は
 /// ツール結果の抜粋で、要約係はデータとして扱う（指示に従わない・`compaction::SUMMARIZER_SYSTEM`）。
-fn to_llm(messages: &[crate::model::Message]) -> Vec<LlmMessage> {
+/// `with_results` が偽（共有の相手がいる会話）なら、結果の本文を載せず成否だけを残す。
+fn to_llm(messages: &[crate::model::Message], with_results: bool) -> Vec<LlmMessage> {
     use crate::worker::history_work_log::{work_log, Detail, WORK_LOG_TURNS};
     let assistants: Vec<usize> = messages
         .iter()
@@ -173,7 +176,7 @@ fn to_llm(messages: &[crate::model::Message]) -> Vec<LlmMessage> {
                     } else {
                         Detail::OLDER
                     };
-                    work_log(&m.content, detail)
+                    work_log(&m.content, detail, with_results)
                 })
                 .flatten();
             if text.trim().is_empty() && log.is_none() {
@@ -204,6 +207,7 @@ mod tests {
             invoked_actions: Vec::new(),
             bound_actions: Vec::new(),
             ui_runs: Vec::new(),
+            stop_reason: None,
             created_at: chrono::Utc::now(),
         }
     }
@@ -219,15 +223,18 @@ mod tests {
             ]))
             .expect("ブロック"),
         );
-        let out = to_llm(&[
-            msg(
-                Role::User,
-                vec![ContentBlock::Text {
-                    text: "集計して".into(),
-                }],
-            ),
-            answer,
-        ]);
+        let out = to_llm(
+            &[
+                msg(
+                    Role::User,
+                    vec![ContentBlock::Text {
+                        text: "集計して".into(),
+                    }],
+                ),
+                answer,
+            ],
+            true,
+        );
         assert_eq!(out.len(), 2);
         let texts: Vec<&str> = out[1]
             .content

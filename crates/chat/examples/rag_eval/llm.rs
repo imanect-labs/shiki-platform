@@ -102,6 +102,7 @@ pub(crate) async fn generate(
         max_tokens,
         temperature,
         session_id: None,
+        response_format: None,
     };
     let mut stream = gateway.stream(&env.ctx, req).await?;
     let mut text = String::new();

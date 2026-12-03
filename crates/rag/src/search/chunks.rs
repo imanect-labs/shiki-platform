@@ -78,6 +78,7 @@ impl SearchService {
             .await?;
         let skipped = crate::pipeline::indexer::ingest_skip(
             node.content_type.as_deref(),
+            &node.name,
             node.size_bytes,
             self.config.max_parse_bytes,
         );

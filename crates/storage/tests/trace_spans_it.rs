@@ -327,9 +327,10 @@ async fn list_and_download_emit_bounded_child_spans() {
         .await
         .expect("一覧");
     assert_eq!(page.items.len(), 50);
-    // ページ（50 件）に入り得る行だけを判定し、ページ確定後の 10 行は判定しない。
+    // ページ（50 件）に入り得る行と、続きがあるかを決める 1 行だけを判定し、残りの 9 行は判定しない
+    // （node_scan.rs の `scan_nodes` は `limit` + 1 件目が見えたら続きの位置を返す）。
     let checked: u64 = rec.batch_counts.lock().unwrap().iter().sum();
-    assert_eq!(checked, 50, "ページ外の行まで認可していないこと");
+    assert_eq!(checked, 51, "ページ外の行まで認可していないこと");
     let (spans, errors) = rec.take();
     let names = names_under_request(&spans);
     println!("ファイル一覧の span 数: {} {names:?}", names.len());

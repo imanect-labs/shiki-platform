@@ -1,7 +1,8 @@
 //! インジェスト・パイプライン（Task 2.8/2.9）。
 //!
 //! storage の outbox（Task 1.8）→ jobq（`rag_ingest` キュー）→ consumer
-//! （parse → chunk → embed → Qdrant/Tantivy/rag_chunk）の配線。
+//! （parse → chunk → embed → Qdrant/Tantivy/rag_chunk）の配線。取り込みの記録が無いファイルのまとめての
+//! 取り込み（[`backfill`]・D-126）も、リーダーが outbox へ少しずつ積む。
 //!
 //! # リーダー選出（advisory lock）
 //!
@@ -10,10 +11,13 @@
 //! ライタ二重起動が構造的に起きない。ロック接続が切れたら自動で再獲得を試みる
 //! （その間、待機プロセスが昇格する）。
 
+pub mod backfill;
 pub mod consumer;
 pub mod indexer;
 pub mod job_state;
 pub mod relay;
+mod streak;
+mod text_source;
 
 use std::sync::Arc;
 
@@ -27,6 +31,9 @@ use crate::embedding::EmbeddingProvider;
 use crate::fulltext::FulltextIndex;
 use crate::parser::DocumentParser;
 use crate::vector_store::VectorStore;
+
+/// パイプラインの常駐ループのログの target（障害通知はこの target とメッセージで名寄せする）。
+const LOG_TARGET: &str = module_path!();
 
 /// RAG インジェストのキュー名。
 pub const RAG_INGEST_QUEUE: &str = "rag_ingest";
@@ -69,8 +76,11 @@ pub fn spawn_pipeline(deps: PipelineDeps) -> tokio::task::JoinHandle<()> {
         // コンシューマが登録されているときだけ processed_at を待つ（RAG 無効の配備で outbox を
         // 無制限に増やさない）。relay が claim を始める前に登録する。GC の初回は起動の 1 分後。
         register_ack_consumer(&deps.pool).await;
+        // 失敗の数え方はリーダーの交代（ロック接続の切断からの再選出）をまたいで持ち越す。交代のたびに
+        // 数え直すと、交代をまたいで続く障害が WARN に留まる。
+        let mut streaks = streak::LoopStreaks::new();
         loop {
-            match run_as_leader(&deps).await {
+            match run_as_leader(&deps, &mut streaks).await {
                 Ok(()) => {
                     // run_as_leader はエラー時のみ返る想定。念のため小休止して再試行。
                 }
@@ -108,7 +118,10 @@ async fn register_ack_consumer(pool: &sqlx::PgPool) {
 
 /// advisory lock を獲得できたら relay/consumer ループを回す（リーダー）。
 /// 獲得できなければ待機（スタンバイ）として戻る。
-async fn run_as_leader(deps: &Arc<PipelineDeps>) -> Result<(), crate::error::RagError> {
+async fn run_as_leader(
+    deps: &Arc<PipelineDeps>,
+    streaks: &mut streak::LoopStreaks,
+) -> Result<(), crate::error::RagError> {
     // ロックは専用接続に紐づく（接続が生きている間だけ保持される）。
     let mut lock_conn = deps.pool.acquire().await?;
     let acquired: bool = sqlx::query_scalar("select pg_try_advisory_lock($1)")
@@ -121,33 +134,47 @@ async fn run_as_leader(deps: &Arc<PipelineDeps>) -> Result<(), crate::error::Rag
     }
     tracing::info!("RAG パイプライン: リーダーとして relay/consumer を開始");
 
+    let streak::LoopStreaks {
+        relay: relay_streak,
+        consume: consume_streak,
+        backfill: backfill_streak,
+    } = streaks;
     let relay_deps = Arc::clone(deps);
     let consume_deps = Arc::clone(deps);
     let relay_loop = async move {
         let interval = std::time::Duration::from_millis(relay_deps.config.relay_poll_ms);
         loop {
-            if let Err(e) = relay::relay_once(&relay_deps.pool, &relay_deps.config).await {
-                tracing::error!(error = %e, "outbox relay に失敗（次周期で再試行）");
-            }
+            relay_streak.observe(&relay::relay_once(&relay_deps.pool, &relay_deps.config).await);
             tokio::time::sleep(interval).await;
         }
     };
     let consume_loop = async move {
         let idle = std::time::Duration::from_millis(consume_deps.config.relay_poll_ms);
         loop {
-            match consumer::consume_once(&consume_deps).await {
-                // バッチが満杯だった場合は待たずに続けて取りに行く。
-                Ok(n) if n >= consume_deps.config.consumer_concurrency => {}
-                Ok(_) => tokio::time::sleep(idle).await,
-                Err(e) => {
-                    tracing::error!(error = %e, "consumer ループに失敗（次周期で再試行）");
-                    tokio::time::sleep(idle).await;
-                }
+            let result = consumer::consume_once(&consume_deps).await;
+            consume_streak.observe(&result);
+            // バッチが満杯だった場合は待たずに続けて取りに行く。
+            if !matches!(result, Ok(n) if n >= consume_deps.config.consumer_concurrency) {
+                tokio::time::sleep(idle).await;
             }
         }
     };
 
-    // どちらも無限ループ。ロック接続の死活を監視し、切れたら返ってリーダー再選出へ。
+    // 取り込みの記録が無いファイルのまとめての取り込み（D-126）。リーダーだけが少しずつ outbox へ積む。
+    let backfill_deps = Arc::clone(deps);
+    let backfill_loop = async move {
+        loop {
+            let result = backfill::step_once(&backfill_deps).await;
+            backfill_streak.observe(&result);
+            let pause = match result {
+                Ok(backfill::StepOutcome::Advanced { done: false, .. }) => backfill::BUSY,
+                _ => backfill::IDLE,
+            };
+            tokio::time::sleep(pause).await;
+        }
+    };
+
+    // どれも無限ループ。ロック接続の死活を監視し、切れたら返ってリーダー再選出へ。
     // 接続が生きたまま抜ける経路（select の他アーム完了）ではロック解放のため接続を返す。
     let health_loop = async move {
         loop {
@@ -168,6 +195,7 @@ async fn run_as_leader(deps: &Arc<PipelineDeps>) -> Result<(), crate::error::Rag
     let mut lock_conn = tokio::select! {
         () = relay_loop => None,
         () = consume_loop => None,
+        () = backfill_loop => None,
         conn = health_loop => conn,
     };
     // 接続がまだ生きている経路では advisory lock を明示解放する（sqlx は pool 返却時に

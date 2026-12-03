@@ -83,6 +83,7 @@ const fn stop_reason_str(r: StopReason) -> &'static str {
         StopReason::EndTurn => "end_turn",
         StopReason::ToolUse => "tool_use",
         StopReason::MaxTokens => "max_tokens",
+        StopReason::Refusal => "content_filter",
         StopReason::Other => "other",
     }
 }

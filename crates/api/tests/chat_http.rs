@@ -255,6 +255,8 @@ fn base_config(db_url: &str) -> AppConfig {
         tabular: api::config::TabularConfig::default(),
         office: api::config::OfficeConfig::default(),
         insights: api::insights::InsightsConfig::default(),
+        membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
+        egress: Default::default(),
     }
 }
 
@@ -391,6 +393,7 @@ async fn build_state_with(
     let audit_rec = Arc::new(storage::audit::AuditRecorder::new(pool.clone()));
     let workflow_summaries = Arc::new(workflow_engine::WorkflowSummaryStore::new(pool.clone()));
     let workflow_layout = Arc::new(workflow_engine::EditorLayoutStore::new(pool.clone()));
+    let workflow_approvals = Arc::new(workflow_engine::ApprovalStore::new(pool.clone()));
     let collab_hub = Arc::new(collab::CollabHub::new(
         pool.clone(),
         Arc::new(AllowAll),
@@ -432,6 +435,7 @@ async fn build_state_with(
         workflow_registration,
         workflow_summaries,
         workflow_layout,
+        workflow_approvals,
         audit: audit_rec,
         workflow_runs: None,
         directory,
@@ -441,6 +445,7 @@ async fn build_state_with(
         llm: None,
         rag_admin,
         office: None,
+        egress_proxy: None,
         docx_composer: std::sync::Arc::new(office::DocxComposer::new(
             reqwest::Client::new(),
             "http://127.0.0.1:1",
@@ -1358,6 +1363,112 @@ async fn custom_instructions_round_trip_over_http() {
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// JSON の本文で要求を送り、状態コードと本文を返す（作成・削除の補助）。
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    (cookie, csrf): (&str, &str),
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(COOKIE, cookie)
+                .header("x-csrf-token", csrf)
+                .header("content-type", "application/json")
+                .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+/// 束ねた skill が使えない（削除された）ミニアプリを指定したスレッドは作らない（BUG-17）。アプリ自体は開けるように
+/// なったが、スレッドに壊れた skill のピンを載せると発話のたびに run が失敗するので、作成の時点で理由つきで断る。
+#[tokio::test]
+async fn threads_are_not_created_for_a_mini_app_whose_skill_is_unavailable() {
+    let Some((state, sessions)) = build_state(true).await else {
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-miniapp-skill").await;
+    let app = build_router(state);
+    let auth = (cookie.as_str(), csrf);
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+
+    let (st, skill) = send_json(
+        &app,
+        "POST",
+        "/skills",
+        auth,
+        Some(serde_json::json!({
+            "name": format!("chat-skill-{suffix}"),
+            "body": { "description": "経費規程の案内", "instructions": "経費規程に沿って答える。" },
+        })),
+    )
+    .await;
+    assert!(st.is_success(), "{st}: {skill}");
+    let skill_id = skill["id"].as_str().unwrap().to_string();
+    let (st, mini_app) = send_json(
+        &app,
+        "POST",
+        "/mini-apps",
+        auth,
+        Some(serde_json::json!({
+            "name": format!("chat-app-{suffix}"),
+            "body": {
+                "description": "経費の案内",
+                "screen": "経費の申請の案内です。\n",
+                "skill": { "artifact_id": skill_id, "version": 1 },
+                "workflows": [],
+            },
+        })),
+    )
+    .await;
+    assert!(st.is_success(), "{st}: {mini_app}");
+    let app_id = mini_app["id"].as_str().unwrap().to_string();
+    let pin = serde_json::json!({ "mini_app": { "artifact_id": app_id, "version": 1 } });
+
+    // skill が読めるうちはスレッドを作れる。
+    let (st, thread) = send_json(&app, "POST", "/threads", auth, Some(pin.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{thread}");
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let (st, _) = send_json(&app, "DELETE", &format!("/threads/{tid}"), auth, None).await;
+    assert!(st.is_success(), "{st}");
+
+    // skill を消すと、そのアプリでのスレッドの作成は理由つきで断る（スレッドは作らない）。
+    let (st, _) = send_json(
+        &app,
+        "DELETE",
+        &format!("/artifacts/{skill_id}"),
+        auth,
+        None,
+    )
+    .await;
+    assert!(st.is_success(), "{st}");
+    let (st, body) = send_json(&app, "POST", "/threads", auth, Some(pin)).await;
+    if st.is_success() {
+        // 直しが外れていたときに作られたスレッドも残さない。
+        if let Some(tid) = body["id"].as_str() {
+            send_json(&app, "DELETE", &format!("/threads/{tid}"), auth, None).await;
+        }
+    }
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["errors"][0]["code"], "miniapp.pin_unresolved",
+        "{body}"
+    );
+    assert_eq!(body["errors"][0]["path"], "skill", "{body}");
+
+    let (st, _) = send_json(&app, "DELETE", &format!("/artifacts/{app_id}"), auth, None).await;
+    assert!(st.is_success(), "{st}");
+}
+
 /// ユーザー設定（#952）: 本人の分の読み書き・欠けた項目は既定値・不正なモデル ID の 400（画面へ出す
 /// `detail` 付き）・未知の値の拒否・未認証 401・CSRF 無しの書き込み拒否・chat 無効の 503。
 ///
@@ -2004,7 +2115,7 @@ fn fake_search(pool: sqlx::PgPool) -> Arc<rag::SearchService> {
     ))
 }
 
-async fn send_json(
+async fn send_json_body(
     app: &axum::Router,
     method: &str,
     uri: &str,
@@ -2046,7 +2157,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     let (cookie, csrf) = login(&sessions, "sid-expected-1").await;
     let app = build_router(state);
 
-    let (st, thread) = send_json(
+    let (st, thread) = send_json_body(
         &app,
         "POST",
         "/threads",
@@ -2057,7 +2168,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     .await;
     assert_eq!(st, StatusCode::OK);
     let tid = thread["id"].as_str().unwrap().to_string();
-    let (st, posted) = send_json(
+    let (st, posted) = send_json_body(
         &app,
         "POST",
         &format!("/threads/{tid}/messages"),
@@ -2109,7 +2220,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     let uri = format!("/threads/{tid}/messages/{mid}/feedback/expected");
 
     // 「見つからなかった」の評価が無いうちは 400。
-    let (st, _) = send_json(
+    let (st, _) = send_json_body(
         &app,
         "POST",
         &uri,
@@ -2120,7 +2231,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    let (st, _) = send_json(
+    let (st, _) = send_json_body(
         &app,
         "PUT",
         &format!("/threads/{tid}/messages/{mid}/feedback"),
@@ -2134,7 +2245,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     // 件数の範囲外は 400。
     // 大量の ID は重複を除く前に 400（重複除去に時間を使わない）。
     let many: Vec<uuid::Uuid> = (0..10_000).map(|_| mine).collect();
-    let (st, _) = send_json(
+    let (st, _) = send_json_body(
         &app,
         "POST",
         &uri,
@@ -2145,7 +2256,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let six: Vec<uuid::Uuid> = (0..6).map(|_| uuid::Uuid::new_v4()).collect();
-    let (st, _) = send_json(
+    let (st, _) = send_json_body(
         &app,
         "POST",
         &uri,
@@ -2155,7 +2266,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = send_json(
+    let (st, _) = send_json_body(
         &app,
         "POST",
         &uri,
@@ -2168,7 +2279,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
 
     // 読めない（別組織・存在しない）文書が混ざれば 404。何も保存しない。
     for bad in [other_org, uuid::Uuid::new_v4()] {
-        let (st, _) = send_json(
+        let (st, _) = send_json_body(
             &app,
             "POST",
             &uri,
@@ -2189,7 +2300,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     assert_eq!(saved, 0);
 
     // 読める文書なら診断して保存する（索引が無いので未索引）。
-    let (st, body) = send_json(
+    let (st, body) = send_json_body(
         &app,
         "POST",
         &uri,
@@ -2230,7 +2341,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     assert_eq!(fb["items"][0]["expected"][0]["stage"], "not_indexed");
 
     // 理由を変えたら期待した文書の記録も消える。
-    let (st, _) = send_json(
+    let (st, _) = send_json_body(
         &app,
         "PUT",
         &format!("/threads/{tid}/messages/{mid}/feedback"),
@@ -2260,7 +2371,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     .execute(&pool)
     .await
     .unwrap();
-    let (st, _) = send_json(
+    let (st, _) = send_json_body(
         &app,
         "PUT",
         &format!("/threads/{tid}/messages/{mid}/feedback"),
@@ -2270,7 +2381,7 @@ async fn expected_docs_diagnose_and_persist_only_metadata() {
     )
     .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    let (st, _) = send_json(
+    let (st, _) = send_json_body(
         &app,
         "POST",
         &uri,

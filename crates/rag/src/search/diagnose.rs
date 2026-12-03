@@ -338,7 +338,7 @@ impl SearchService {
         trace_id: Option<&str>,
     ) -> Result<Option<SearchDiagnosis>, RagError> {
         let top_k = self.effective_top_k(top_k);
-        let (index, file_tags) = self.index_state(ctx, file_id).await?;
+        let (index, file_tags) = self.diagnose_index_state(ctx, file_id).await?;
         let mut diagnosis = SearchDiagnosis {
             file_id,
             mode,
@@ -497,7 +497,7 @@ impl SearchService {
     }
 
     /// 索引の状態と、検索対象チャンクの構造タグ（pre-filter の判定に使う）。
-    async fn index_state(
+    async fn diagnose_index_state(
         &self,
         ctx: &AuthContext,
         file_id: Uuid,
