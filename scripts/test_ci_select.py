@@ -445,6 +445,8 @@ class DepsTest(unittest.TestCase):
                 self.assertTrue(checks)
                 for c in checks:
                     self.assertTrue(c.endswith("check licenses bans sources"), c)
+        # マージキューで base を取れないときの全量は advisories も回す（main の push の全量は回さない）。
+        self.assertIn("select --full --deps", jobs["changes"])
         ci_ok_needs = re.search(r"needs: \[([^\]]*)\]", jobs["ci-ok"]).group(1)
         self.assertIn("cargo-deny-advisories", ci_ok_needs)
         self.assertIn("cargo-deny-advisories", ci.JOB_FLAGS)

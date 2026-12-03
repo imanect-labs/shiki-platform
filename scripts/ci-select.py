@@ -487,8 +487,9 @@ def cmd_select(args: argparse.Namespace) -> int:
     root = Path(args.root)
     members = workspace_packages(root)
     files = [] if args.full else changed_files(args.base, args.head)
-    # main の push（--full）は差分を見ないので false。マージキューは全量に倒す前の差分で判定する。
-    deps = deps_changed(files)
+    # main の push（--full）は差分を見ないので false。マージキューは全量に倒す前の差分で判定し、base を取れずに
+    # 差分を見られないとき（--full --deps）は、依存を変えたかを判断できないので回す。
+    deps = args.deps or deps_changed(files)
     if args.full_if_changed and not args.full:
         args.full, files = full_if_changed(files)
     lock = None
@@ -927,6 +928,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--base", default="HEAD^1")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--full", action="store_true", help="変更に関係なく全量（main への push）")
+    p.add_argument("--deps", action="store_true",
+                   help="差分に関係なく cargo-deny の advisories も回す（差分を取れないマージキューの全量）")
     p.add_argument("--full-if-changed", action="store_true",
                    help="docs 以外の変更があれば全量、docs だけなら何も回さない（マージキュー）")
     p.add_argument("--root", default=".")

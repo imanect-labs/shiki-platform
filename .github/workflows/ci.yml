@@ -100,7 +100,8 @@ jobs:
                 --json pr-selection.json \
                 || echo "::warning::PR としての選択を出せなかった（selection-gap は突き合わせない）"
             else
-              python3 scripts/ci-select.py select --full
+              # 差分を見られないので、依存を変えたかも判断できない。advisories も回す（--deps）。
+              python3 scripts/ci-select.py select --full --deps
             fi
           else
             python3 scripts/ci-select.py select --full
