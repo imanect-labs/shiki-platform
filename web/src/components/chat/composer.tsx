@@ -64,6 +64,7 @@ import {
 import { toast } from "@/components/ui/use-toast";
 import { usePreferences } from "@/lib/preferences";
 import { useModKeyLabel } from "@/hooks/use-mod-key";
+import { useInteractedOutside } from "@/hooks/use-interacted-outside";
 import { DrivePicker } from "./drive-picker";
 
 /// Markdown の入力欄（TipTap）は重いので、出すときに読み込む（テキストの設定では読み込まない）。
@@ -578,12 +579,17 @@ const ScopedComposer = React.memo(function ScopedComposer({
   }
   const [tokensWidth, setTokensWidth] = React.useState(0);
   const [textScroll, setTextScroll] = React.useState(0);
+  // 入力欄（Tiptap）は別チャンクで後から出る。それを待つ間に利用者が入力欄の外で操作を始めたら
+  // （会話を開いてすぐ 👎 を押した等）、出てきた入力欄の自動フォーカスでその操作から奪わない。
+  const rootRef = React.useRef<HTMLDivElement | null>(null);
+  const interactedOutside = useInteractedOutside(rootRef, autoFocus);
+  const focusOnMount = autoFocus && !interactedOutside;
 
   return (
     // @container: 操作の段の並べ方はビューポートではなく**コンポーザ自身の幅**で決める。
     // 文書のアシスタントパネル（PC でも幅 28rem）ではビューポート基準の md: だと PC 用の
     // 横並びになり、エージェントモードとモデル選択が重なる。
-    <div className={cn("@container flex flex-col gap-2", className)}>
+    <div ref={rootRef} className={cn("@container flex flex-col gap-2", className)}>
       {/* 選択コンテキストチップ（選択→AI 指示・Task 11.10） */}
       {selection ? (
         <div
@@ -736,7 +742,7 @@ const ScopedComposer = React.memo(function ScopedComposer({
           {inputFormat === "markdown" ? (
             <PromptInputEditor
               placeholder={effectivePlaceholder}
-              autoFocus={autoFocus}
+              autoFocus={focusOnMount}
               focusFirstLineKey={focusFirstLineKey}
               attributes={{
                 "aria-label": "メッセージを入力",
@@ -761,7 +767,7 @@ const ScopedComposer = React.memo(function ScopedComposer({
           ) : (
             <PromptInputTextarea
               placeholder={effectivePlaceholder}
-              autoFocus={autoFocus}
+              autoFocus={focusOnMount}
               aria-label="メッセージを入力"
               role={slashOpen ? "combobox" : undefined}
               aria-expanded={slashOpen || undefined}
