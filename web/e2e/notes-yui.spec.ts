@@ -82,6 +82,9 @@ test("```ui ブロックを図として描き、ソースと切り替えられ�
   await block.getByRole("button", { name: "図の記述（ソース）を編集" }).click();
   await expect(block).toHaveAttribute("data-mode", "source");
   await expect(block.getByTestId("note-yui-source")).toBeVisible();
+  // ボタンは mousedown でフォーカスを奪わず（題名の入力欄のまま）、Tiptap の focus() は
+  // 次のフレームでエディタへフォーカスを移す。移る前に打つと題名の入力欄へ入るので、待ってから打つ。
+  await expect(editor).toBeFocused();
   await page.keyboard.press("Enter");
   await page.keyboard.type("4月 | 130");
   await expect(block.getByTestId("note-yui-source")).toContainText("4月 | 130");
@@ -94,6 +97,8 @@ test("```ui ブロックを図として描き、ソースと切り替えられ�
   await expect(toggle).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(block).toHaveAttribute("data-mode", "source");
+  // フォーカスが「ソース」からエディタへ移る（次のフレーム）のを待ってから打つ。
+  await expect(editor).toBeFocused();
   await page.keyboard.type("0");
   await expect(block.getByTestId("note-yui-source")).toContainText("4月 | 1300");
   await page.keyboard.press("Backspace");
