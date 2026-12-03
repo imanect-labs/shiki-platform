@@ -540,5 +540,7 @@ crates/
 
 - ✅ IR＋dnd＋AI 編集・script ノード・skill・スケジュール/イベント/対話トリガ・委譲モデル・
   リトライ/fan-out/concurrency/rate limit・実行履歴 UI・シークレット（宛先束縛込み）
-- 後送り: code view（IR→script）・外部 webhook 受信の公開エンドポイント硬化・skill marketplace（第三者公開）・
+- Webhook の受信のトリガ（非同期の起動・推測できない URL と HMAC 署名・[workflow/engine.md](./workflow/engine.md) §5.7・#1474）
+- 後送り: code view（IR→script）・Webhook で起動した run の結果を応答で返す形（#1475）・実行の途中で外部の呼び出しを待つ形（#1476）・
+  Webhook の署名形式のプリセット（#1477）・skill marketplace（第三者公開）・
   ワークフローのテナント間／プール間移行ツール（データプレーンはフルプールが既定・design §4.1）
