@@ -201,6 +201,7 @@ create table webhook_delivery (
     trigger_id   text        not null,          -- 発火した workflow_trigger.trigger_id（結果を引くため）
     dedupe_key   text        not null,          -- 署名で守った冪等キーか、時刻と本文のハッシュ（§5.7.4 の 6.）
     body_bytes   int         not null,
+    filtered     boolean     not null default false,  -- トリガの filter に合わず、発火の行を作らなかった
     received_at  timestamptz not null default now(),
     primary key (tenant_id, id),
     unique (tenant_id, webhook_id, dedupe_key)
@@ -810,6 +811,8 @@ run を推しはからない（利用者の要求の trace_id も run の trace_
   `webhook_id` をトリガの `scope.webhook` に書き（ir.md §6.5）、次の保存で版に入る。保存の V4 が、指す受け口がこの
   ワークフローのものであることを確かめる。発行は有効化と独立で、送り手に URL と鍵を設定してから有効化してよい。
   受け付けるのは、**有効化中の版のトリガがその受け口を指している**ときだけ。どの版からも指されない受け口は残るが、引けば 404。
+  有効化（§10.1）のときも、指す受け口がこのワークフローに在ることを確かめ、無ければ 409 `not_ready` で止める
+  （保存の後に消えた受け口を指す版を、黙って有効にしない）。
 - **URL**: `<gateway.hooks_base_url>/w/<token>`。`token` は 32 バイトの乱数（base64url・43 字）。引き当ては `sha256(token)` を
   `workflow_webhook_route`（RLS の対象外の経路の表・§2.2）で引き、平文は暗号文（`token_sealed`）で持つ。
 - **鍵**: 32 バイトの乱数を `whsec_` ＋ base64url で表した文字列。HMAC の鍵はこの**文字列の UTF-8 のバイト列そのもの**
@@ -822,9 +825,12 @@ run を推しはからない（利用者の要求の trace_id も run の trace_
   ワークフローの editor 以上ならいつでも見られる（URL だけでは起動できない）。
 - **作り直し**（どちらもワークフローの editor 以上）:
   - 鍵: 新しい鍵を発行し、前の鍵も **24 時間**は受け付ける（送り手の設定を切り替える間に落とさない）。漏れたときのために
-    「前の鍵をすぐ無効にする」も選べる。
+    「前の鍵をすぐ無効にする」も選べる。前の鍵の枠は 1 つなので、猶予の間にもう一度作り直すと、その時点の今の鍵が
+    前の鍵になり、さらに前の鍵はすぐに無効になる（画面はそれを言ってから作り直す）。
   - URL: 前の URL はすぐに引けなくなる（404）。鍵はそのまま。
-- **消すとき**: ワークフローの削除（§10.5）と同じ Tx の中で `workflow_webhook` と `workflow_webhook_route` の行を消す。
+- **消すとき**: ワークフローの論理削除（§10.5）では行を残す（削除済みのワークフローは §5.7.4 の 3. の引き当てで 404。
+  ゴミ箱から戻して有効化すれば同じ URL で受ける）。行を消すのは、ワークフローを完全に消したとき（ゴミ箱の消去・
+  テナントの消去）。
 
 #### 5.7.3 署名
 
@@ -835,12 +841,17 @@ run を推しはからない（利用者の要求の trace_id も run の trace_
 - `t` が受け口の時刻から **±300 秒**を外れたら断る。`v1` は 16 進を小文字に揃えてからバイト列にし、定数時間で比べる。
   今の鍵と猶予中の前の鍵のどちらで、どの `v1` が合っても通す。
 - ヘッダーの無い要求・形の読めない要求・合わない要求は、理由を区別せずに同じ 401 で断る。
+- **送り手には冪等キーを付けるよう案内する**（署名の例もキーつきで出す）。キーが無いと、重複の判定は時刻と本文だけで
+  行うので、時刻を変えて署名し直した送り直しは別の受信になり（run が 2 本起きる）、同じ秒に同じ本文で送った別の事象は
+  同じ受信とみなされる（2 件目は `duplicate: true` で起きない）。
 
 #### 5.7.4 受付の手順（`WebhookIntake`）
 
 1. **リスナ**: `POST` 以外は 405。`Content-Type` が `application/json` でなければ 415。本文が **256 KiB**（受け口の上限。
    run の入力の持ち方は §12 のとおり）を超えたら読み切らずに 413。JSON として読めなければ 400。
-2. **IP のバケット**（§5.7.5）。署名の確かめより前に掛け、トークンと鍵の総当たりと CPU の消費を抑える。
+2. **IP の失敗のバケット**（§5.7.5）。残りが無ければ、引き当ての前に 429 で断る（トークンと鍵の総当たりと CPU の消費を
+   抑える）。3. の 404 と 4. の 401 になった要求だけがこのバケットを減らす（通った要求は減らさないので、送り元の IP を
+   共有する別テナントの正当な受信を締め出さない）。
 3. **引き当て**: `sha256(token)` で `workflow_webhook_route` を引き、`(tenant_id, webhook_id)` を得る。以降の読み書きは
    そのテナントの文脈（`begin_tenant_tx`）で行う。`workflow_webhook` の行と、有効化中の `workflow_trigger`（kind = event・
    source = `webhook.received`・`scope_webhook` がこの受け口）を引く。経路が無い・ワークフローが削除済み・有効化中の
@@ -850,18 +861,25 @@ run を推しはからない（利用者の要求の trace_id も run の trace_
 6. **受信の記録と発火の行を 1 つの Tx で入れる**:
    - ワークフローの queued の run が上限（`MAX_QUEUED_RUNS`・§5.4）以上なら、何も書かずに 429 と `Retry-After` を返す
      （受信を記録しないので、送り手は同じ要求を後で送り直せる）。
+   - トリガの `filter` をここ（記録の前）で評価する。評価の誤りは §5.6 と同じく発火しない＋監査。
    - `webhook_delivery` に `(tenant_id, webhook_id, dedupe_key)` の一意で挿入する。`dedupe_key` は、
      `Shiki-Idempotency-Key` があれば `idem:` ＋ その値、無ければ `body:` ＋ `sha256(<t>.<本文>)`。どちらも署名で
      守った値だけから作るので、`v1` の並べ方・選び方や署名の外のヘッダーを変えても同じ鍵になる（リプレイを潰す。行は
      時刻の窓の 300 秒より長く持つので、窓の中のリプレイは必ず当たる）。一意に当たったら Tx を閉じ、前の受信の
      `delivery_id` を `duplicate: true` で返す（発火しない）。
-   - 同じ Tx で `trigger_firing` に発火の行を **pending**（`next_attempt_at = now()`・ペイロードつき・`event_id = -id`）で入れる。
+   - `filter` に合わない（評価の誤りを含む）受信は、`webhook_delivery` の行だけを `filtered = true` で入れ、発火の行を
+     作らない（送り直しも同じ受信として扱う）。
+   - 合う受信は、同じ Tx で `trigger_firing` に発火の行を **pending**（`next_attempt_at = now()`・ペイロードつき・
+     `event_id = -id`）で入れる。
    - commit した時点で受け付けたことになる。commit の前に落ちれば何も残らず（送り手の送り直しが通る）、後に落ちても
      pending の行を scheduler の再試行（`retry_pending_firings`）が拾う。
-7. **発火**: commit の後、その pending の行を再試行と同じ経路（§5.4 の起動・`filter` の評価・pending の再試行・打ち切り・
-   起動口・D-21）でその場で起こす。scheduler の再試行と同じ行を取り合っても、発火の行の行ロックと run の部分一意
-   （`(trigger_id, trigger_event_id)`）で run は 1 本になる。`filter` の評価の誤りは §5.6 と同じく発火しない＋監査。外部の受信は因果の鎖を
-   持たない（鎖は空から始まる）。
+7. **発火**: commit の後、その pending の行を再試行と同じ経路（§5.4 の起動・pending の再試行・打ち切り・起動口・D-21）で
+   その場で起こす。scheduler の再試行と同じ行を取り合っても、発火の行の行ロックと run の部分一意
+   （`(trigger_id, trigger_event_id)`）で run は 1 本になる。外部の受信は因果の鎖を持たない（鎖は空から始まる）。
+   **再試行の経路は、Webhook の発火（`event_id` が負）を起こす前に**、その `trigger_id` の有効化中のトリガが今も
+   `webhook.received` で同じ受け口を指し、ペイロードが今の `filter` に合うことを確かめ直す。違えば起動せず `skipped` で
+   閉じる（pending の間に版を替えて、同じ番号のトリガがほかの受け口・ほかの種類になったときに、古い受信で起こさない。
+   データ変更の作り直し〔BUG-75〕と同じ考え方）。
 8. **応答**: 202 `{ "delivery_id": "<uuid>", "duplicate": false }`。run の id は返さない（送り手は run を見られない）。
    起動・`filter` の不一致・見送り（委譲の不成立など）・再試行待ちで応答を変えない（受け付けたことだけを言う。見送りは
    作成者に §10.6 で見せる）。
@@ -870,9 +888,10 @@ run を推しはからない（利用者の要求の trace_id も run の trace_
 |---|---|
 | 受け付けた（初めて） / 同じ受信の送り直し | 202（`duplicate` が false / true） |
 | `POST` 以外 / JSON でない / 大きすぎる / 読めない本文 | 405 / 415 / 413 / 400 |
-| URL が無い・失効・トリガが有効でない | 404（区別しない） |
+| URL が無い・失効・トリガが有効でない・ワークフローが削除済み | 404（区別しない） |
 | 署名が無い・合わない・時刻が外れた | 401（区別しない） |
-| レート制限・queued の上限（どちらも記録しない） | 429 ＋ `Retry-After` |
+| IP の失敗のバケットの枯渇・webhook とテナントのレート制限・queued の上限（どれも記録しない） | 429 ＋ `Retry-After` |
+| `filter` に合わない | 202（記録だけして起動しない） |
 | レート制限の Redis・DB に届かない（6. の commit の前） | 503（fail-closed・何も記録しない） |
 
 本文は `{ "error": "<code>" }` だけで、理由の文は返さない。
@@ -884,7 +903,7 @@ workflow-engine の Redis トークンバケット（§8.2・Lua でアトミッ
 
 | 段 | キー | 既定 | 掛ける時点 |
 |---|---|---|---|
-| IP | `wf:hook:ip:<IP の sha256>` | 120 回／分 | 引き当て・署名の確かめの前 |
+| IP の失敗 | `wf:hook:ipfail:<IP の sha256>` | 失敗 30 回／分 | 引き当ての前に残りを見て、404・401 のときだけ減らす |
 | webhook | `wf:hook:wh:<tenant_id>:<webhook_id>` | 60 回／分・バースト 120 | 署名が合った後 |
 | テナント | `wf:hook:tenant:<tenant_id>` | 600 回／分 | 署名が合った後 |
 
@@ -916,7 +935,7 @@ Redis に届かないときは受け付けない（503）。プロセス内の l
   `workflow.webhook.delete`（actor は操作した人。鍵と URL の平文は載せない）。
 - `webhook_delivery` は **7 日**保持して GC する（冪等の窓。§12.2 の GC ジョブに足す）。
 - エディタのトリガの設定に、URL（コピー）・鍵の発行と作り直し・署名の例（curl と Node.js）・最近の受信（直近 50 件の
-  時刻・結果・大きさ。結果は `trigger_firing` を引く。本文は出さない）を出す。試しの実行は、実行のダイアログで
+  時刻・結果・大きさ。結果は `filtered` と `trigger_firing` を引く。本文は出さない）を出す。試しの実行は、実行のダイアログで
   きっかけの内容を渡す既存の口（D-93）を使う。
 
 #### 5.7.9 受け入れ条件（実装）
@@ -931,8 +950,12 @@ Redis に届かないときは受け付けない（503）。プロセス内の l
   同じ要求を送り直すと、空いていれば受け付けられる。
 - 同じトリガの番号（`<workflow_id>:<index>`）で outbox のイベントに発火したことのある版から Webhook のトリガに替えても、
   受信が古い発火の行・古い run に当たらない。
-- 無効化・受け口を指さない版・削除・URL の作り直しの後は 404。鍵の作り直しの 24 時間は新旧のどちらでも通る。
-  作り直しの後も URL をもう一度見られる。
+- 無効化・受け口を指さない版・削除・URL の作り直しの後は 404。ゴミ箱から戻して有効化すれば同じ URL で受ける。
+  鍵の作り直しの 24 時間は新旧のどちらでも通る。作り直しの後も URL をもう一度見られる。消えた受け口を指す版の
+  有効化は 409 `not_ready`。
+- `filter` に合わない受信は、記録の後・発火の前に落ちても、再試行でも run を起こさない。pending の間に版を替えて同じ
+  番号のトリガがほかの受け口を指すようになったら、古い受信は `skipped` で閉じる。
+- 同じ送り元の IP から別テナントの受信が上限の内で届き続けても、互いを 429 にしない。
 - `control.wait` に `webhook.received` を書いた IR は保存で断られる。
 - 3 段のレート制限が複数のレプリカをまたいで効く。Redis が落ちたら 503。
 - hooks のホストへの `http.request` が断られる。
@@ -1573,7 +1596,7 @@ cancel 要求済み run の失効リースは sweeper の対象外とする。cl
 
 ワークフロー（artifact の kind=workflow）を論理削除したら止める（BUG-128・D-105）。消したものが動き続け、承認者の受信箱に依頼が残り、承認すると続きが動く、を作らない。
 
-1. 論理削除の UPDATE に掛けたトリガ（migration 0146）が、削除の経路を問わず同じ Tx の中で、`workflow_registration` を disabled にして `consented_scopes` を空にし、`workflow_trigger` を止め、Webhook の受け口（`workflow_webhook` と `workflow_webhook_route`・§5.7。新しい migration で 0146 の関数を置き換えて足す）の行を消し、動いている run（queued・running）に `cancel_requested` を付ける。印の付いた run は claim されず、その承認は受信箱に出ず判断も受け付けない。
+1. 論理削除の UPDATE に掛けたトリガ（migration 0146）が、削除の経路を問わず同じ Tx の中で、`workflow_registration` を disabled にして `consented_scopes` を空にし、`workflow_trigger` を止め（Webhook の受け口〔§5.7〕の行は残す。削除済みのワークフローは引き当てで 404 になり、戻せば同じ URL で受ける）、動いている run（queued・running）に `cancel_requested` を付ける。印の付いた run は claim されず、その承認は受信箱に出ず判断も受け付けない。
 2. 削除の API は commit の後に、§10.2 の「権限も取り消す」と同じ経路で委譲を取り消し、run をすべて（人が手で実行したものも）その場でドレインする（承認の依頼も取り下げる）。監査は `workflow.disable` と `workflow.delegation.revoke` に理由 `workflow_deleted` を残す。
 3. API で外せなかった委譲（OpenFGA に届かなかったなど）は、scheduler の掃除（1 分ごと・system の主体で同じ監査）が取り消す。ドレインの取りこぼしは §9.3 の tick が回収する。掃除は、消したワークフローの queued・running で取り消しの印の無い run も拾って取り消す（定義を読んだ後で削除が commit され、run の INSERT がトリガと削除の後の取り消しより後に commit された手動の実行・再開）。掃除の監査は、自動実行の登録があったか run を取り消したなら `workflow.disable`、委譲を取り消したなら `workflow.delegation.revoke` を残す（どちらも理由 `workflow_deleted`）。
 4. 定義が消えたワークフローへの発火（削除と重なった発火）は、一時障害として再試行せず見送る（`skipped`）。
