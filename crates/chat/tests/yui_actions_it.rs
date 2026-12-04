@@ -734,13 +734,13 @@ async fn workflow_buttons_resolve_by_display_name() {
         .expect("起動");
     assert!(out["run_id"].is_string(), "{out}");
 
-    // ② 既存の（共有された）ワークフローを表示名で書いたボタンも束縛される。
+    // ② 既存の（共有された）ワークフローを表示名で書いたボタンも束縛される（保存した表示名の前後の全角空白・タブは無視）。
     let shared = format!("共有の受付 {tag}");
     let (theirs, _) = e
         .workflows
         .create(
             &bob,
-            &named_ir(&format!("flow-{tag}c"), &shared),
+            &named_ir(&format!("flow-{tag}c"), &format!("\u{3000}{shared}\t")),
             &Catalog::default(),
             None,
         )

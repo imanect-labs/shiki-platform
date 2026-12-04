@@ -151,7 +151,11 @@ export function saveFailureText(err: unknown): string {
     );
     return [...new Set(lines)].join("\n");
   }
-  if (err instanceof Error && err.message) return err.message;
+  // 1 件だけの誤り（{code, message}）も同じ言い方にする。
+  const code = (err as { code?: unknown } | null)?.code;
+  if (err instanceof Error && err.message) {
+    return code === WORKFLOW_NOT_BUNDLED ? workflowNotFoundText(err.message) : err.message;
+  }
   return "保存に失敗しました。時間をおいてもう一度お試しください。";
 }
 

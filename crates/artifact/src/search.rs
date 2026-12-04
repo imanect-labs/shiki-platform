@@ -149,7 +149,7 @@ impl ArtifactStore {
     /// 現行版の表示名（`display_name`）が `display_name` と一致する、見える 1 件を引く（会話の図のボタンが
     /// ワークフローを表示名で書いたときの解決・shiki-test#110）。
     ///
-    /// 前後の空白は無視して完全一致で比べる。候補は SQL でテナント・組織・種類・表示名まで絞り（全件取得→フィルタ
+    /// 前後の空白（半角・全角・タブ・改行）は無視して完全一致で比べる。候補は SQL でテナント・組織・種類・表示名まで絞り（全件取得→フィルタ
     /// をしない）、見えるか（持ち主の列か OpenFGA の viewer）で絞る。同じ表示名が複数見えるときは、自分が持ち主の
     /// もの → 新しいもの の順で選ぶ。最後に [`Self::get`]（viewer の確認・`artifact.read` の監査）を通す。
     /// 見つからない・見えないものは区別せず [`ArtifactError::NotFound`]（存在秘匿）。
@@ -170,7 +170,7 @@ impl ArtifactStore {
              JOIN artifact_version v \
                ON v.tenant_id = a.tenant_id AND v.artifact_id = a.id AND v.version = a.current_version \
              WHERE a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL \
-               AND btrim(v.body->>'display_name') = $4 \
+               AND btrim(v.body->>'display_name', E' \\t\\r\\n\\u3000') = $4 \
              ORDER BY (a.owner = $5) DESC, a.updated_at DESC, a.id DESC LIMIT $6",
         )
         .bind(ctx.tenant_id())

@@ -342,24 +342,18 @@ test.describe("ミニアプリ（画面の作成・実行・バンドル権限�
     await expect(save).toBeVisible({ timeout: 30_000 });
     await expect(figure.getByTestId("ui-figure-blocked")).toHaveCount(0);
 
-    // 保存に失敗したら、ダイアログに理由を利用者の言葉で出す（1 回目だけ断られたことにする）。
-    let failed = false;
+    // 保存に失敗したら、ダイアログに理由を利用者の言葉で出す（1 回目は検証エラーの一覧、2 回目は 1 件だけの誤りの
+    // 形で断られたことにする）。
+    const notBundled = {
+      code: "miniapp.workflow_not_bundled",
+      message: `ボタン「申請する」の実行先「${shown}」が、束ねたワークフローにありません`,
+    };
+    let failures = 0;
     await page.route("**/save-as-app", async (route) => {
-      if (failed) return route.fallback();
-      failed = true;
-      await route.fulfill({
-        status: 400,
-        contentType: "application/json",
-        body: JSON.stringify({
-          errors: [
-            {
-              code: "miniapp.workflow_not_bundled",
-              message: `ボタン「申請する」の実行先「${shown}」が、束ねたワークフローにありません`,
-              path: "screen",
-            },
-          ],
-        }),
-      });
+      if (failures >= 2) return route.fallback();
+      failures += 1;
+      const body = failures === 1 ? { errors: [{ ...notBundled, path: "screen" }] } : notBundled;
+      await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify(body) });
     });
     await save.click();
     const dialog = page.getByRole("dialog");
@@ -369,6 +363,14 @@ test.describe("ミニアプリ（画面の作成・実行・バンドル権限�
       `ボタン「申請する」で動かすワークフロー「${shown}」が見つからないか、使う権限がないため、アプリとして保存できません。`,
     );
     await expect(dialog).toBeVisible();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith("/save-as-app") && r.status() === 400),
+      dialog.getByRole("button", { name: "保存" }).click(),
+    ]);
+    await expect(dialog.getByRole("alert")).toContainText(
+      `ボタン「申請する」で動かすワークフロー「${shown}」が見つからないか、使う権限がないため、アプリとして保存できません。`,
+    );
+    await expect(dialog.getByRole("alert")).not.toContainText("束ねたワークフロー");
 
     await dialog.getByRole("button", { name: "保存" }).click();
     await page.waitForURL(/\/apps\/[0-9a-f-]+/i, { timeout: 30_000 });

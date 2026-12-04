@@ -393,7 +393,11 @@ impl ChatStore {
             }) else {
                 continue;
             };
-            match workflows.iter().find(|(n, w, _)| *n == name || *w == id) {
+            // そろえるのは同じワークフローの同じ版だけ（版が違えば束ねずに、保存の検証で断る＝別の版を黙って動かさない）。
+            match workflows
+                .iter()
+                .find(|(n, w, v)| *n == name || (*w == id && *v == version))
+            {
                 None => workflows.push((name, id, version)),
                 Some((first, _, _)) if *first != name => {
                     renames.insert(name, first.clone());
