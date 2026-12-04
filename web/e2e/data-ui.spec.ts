@@ -485,6 +485,73 @@ test("状態のメニューはサーバの今の状態と版で進め、進め�
   await expect(menu).toBeHidden();
 });
 
+test("読み込み済みのスキーマの改訂が購読に遅れて届いても、グリッドは読み直さず選択を外さない（#1167）", async ({ page }) => {
+  await loginViaKeycloak(page);
+  const { tableId, recordId } = await fsmTable(page);
+  // 採番の遅れを作る: ライブページングの基準位置（snapshot_seq）は読取の時点で採番済みの位置で、直前の
+  // スキーマの改訂（fsm_ref の付与）がまだ採番されていなければ、購読を始めた後に schema.changed として届く。
+  // 1 ページ目の基準位置を 0 にして、この状態を毎回作る。
+  let firstPages = 0;
+  await page.route(new RegExp(`/api/data/tables/${tableId}/query$`), async (route) => {
+    const body = route.request().postDataJSON() as { cursor?: string; with_count?: boolean };
+    const res = await route.fetch();
+    if (body.cursor || body.with_count) return route.fulfill({ response: res });
+    firstPages += 1;
+    return route.fulfill({ response: res, json: { ...((await res.json()) as object), snapshot_seq: 0 } });
+  });
+  // 購読の開始は、セルを選んでから通す（改訂が届く前の読込の回数と選択を確かめておく）。
+  let openStream: () => void = () => {};
+  const streamGate = new Promise<void>((resolve) => (openStream = resolve));
+  await page.route(new RegExp(`/api/data/tables/${tableId}/stream`), async (route) => {
+    await streamGate;
+    await route.continue();
+  });
+  await page.goto(`/data/${tableId}`);
+  const grid = page.getByTestId("data-grid");
+  await expect(grid).toHaveAttribute("data-loaded", "1");
+  // 状態のセルを選んでおく（読み直すと選択が外れる）。
+  const box = (await grid.boundingBox())!;
+  await page.mouse.click(box.x + ROW_MARKER + COL_WIDTH + COL_WIDTH / 2, box.y + HEADER + ROW / 2);
+  const cells = page.getByRole("grid");
+  await expect(cells.getByRole("gridcell", { name: "下書き" })).toHaveAttribute("aria-selected", "true");
+  const loads = firstPages;
+  openStream();
+  // 読込の後の変更が届くまで待つ（購読は番号順に届くので、先に採番された改訂はこの前に処理済み）。
+  const patched = await page.request.patch(`/api/data/tables/${tableId}/records/${recordId}`, {
+    headers: { "X-CSRF-Token": await csrf(page) },
+    data: { patch: { name: "申請（改）" }, expected_rev: 1 },
+  });
+  expect(patched.status(), await patched.text()).toBe(200);
+  await expect(cells.getByRole("gridcell", { name: "申請（改）" })).toHaveCount(1);
+  // 読み込み済みの改訂では読み直さない（1 ページ目を読み直さない）・選択も残り、そのまま Enter でメニューが開く。
+  expect(firstPages).toBe(loads);
+  await expect(cells.getByRole("gridcell", { name: "下書き" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  const menu = page.getByTestId("transition-editor");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("option")).toHaveText(["承認待ち"]);
+  await page.keyboard.press("Escape");
+
+  // 読み込んだ後の改訂（新しい版）は今までどおり読み直す。
+  const t = (await (await page.request.get(`/api/data/tables/${tableId}`)).json()) as {
+    schema: { fields: Record<string, unknown>[] } & Record<string, unknown>;
+    schema_version: number;
+  };
+  const put = await page.request.put(`/api/data/tables/${tableId}/schema`, {
+    headers: { "X-CSRF-Token": await csrf(page) },
+    data: {
+      schema: { ...t.schema, fields: [...t.schema.fields, { key: "memo", display_name: "メモ", type: "text" }] },
+      expected_schema_version: t.schema_version,
+    },
+  });
+  expect(put.status(), await put.text()).toBe(200);
+  await expect(cells.getByRole("columnheader", { name: "メモ" })).toHaveCount(1);
+  await expect.poll(() => firstPages).toBeGreaterThan(loads);
+  await expect(grid).toHaveAttribute("data-loaded", "1");
+  // 片付けの間に届く読込を書き換えない（閉じたページの応答を読まない）。
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("見えないテーブル・削除したテーブル・存在しないテーブルは同じ「見つかりません」になる（404）", async ({ page }) => {
   await loginViaKeycloak(page);
   const headers = { "X-CSRF-Token": await csrf(page) };

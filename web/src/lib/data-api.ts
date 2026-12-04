@@ -614,7 +614,11 @@ export type RecordStreamHandlers = {
   onRemoved: (e: RecordRemovedEvent) => void;
   /// 手元を捨てて読み直す（保持期間外・権限の変更・溢れ・スキーマ改訂）。接続はサーバが閉じる。
   /// `authz_changed` / `table_deleted` は**直前の行を見せ続けてはいけない**（呼び出し側が即時に消す）。
-  onReset: (reason: StreamResetReason | "schema_changed") => void;
+  /// `schema_changed` には改訂後の版（`schemaVersion`）とその番号（`lastEventId`・続きから繋ぐ `since`）を添える。
+  onReset: (
+    reason: StreamResetReason | "schema_changed",
+    schema?: { schemaVersion: number | null; lastEventId: number | null },
+  ) => void;
   /// 他ユーザーのカーソル位置（データを含まない）。
   onAwareness?: (e: AwarenessEvent) => void;
   /// 一括取込などでまとめて作られた行（1 件ずつのイベントの代わりに届く）。件数は含まない（見える件数は
@@ -726,9 +730,11 @@ export function subscribeRecords(
     close();
     h.onReset(d?.reason ?? "refresh");
   });
-  es.addEventListener("schema.changed", () => {
+  es.addEventListener("schema.changed", (ev) => {
+    seen(ev);
+    const d = parse<SchemaChangedEvent>(ev as MessageEvent);
     close();
-    h.onReset("schema_changed");
+    h.onReset("schema_changed", { schemaVersion: d?.schema_version ?? null, lastEventId: lastId });
   });
   es.onerror = () => {
     if (closed) return;

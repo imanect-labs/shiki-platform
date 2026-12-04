@@ -788,6 +788,7 @@ export function TableWorkspace({
               fields={readableFields}
               fsm={fsm}
               onSchemaChanged={onSchemaStale}
+              schemaVersion={table.schema_version}
             />
           )
         ) : spec.kind === "kanban" ? (
