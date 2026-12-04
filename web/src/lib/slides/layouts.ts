@@ -52,7 +52,7 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
   {
     id: "pillars",
     label: "見出し帯の 3 段",
-    html: '<section class="layout-content"><h2>結論を 1 文で言い切る見出し</h2><p class="lead">3 つの柱に共通する考え方を 1〜2 文で書きます。</p><div class="cols"><div><p class="heading-bar">柱 1</p><p>この柱で取り組むことを 1〜2 文で書きます。</p><ul><li>裏づける数値</li><li>具体的な取り組み</li></ul></div><div><p class="heading-bar">柱 2</p><p>この柱で取り組むことを 1〜2 文で書きます。</p><ul><li>裏づける数値</li><li>具体的な取り組み</li></ul></div><div><p class="heading-bar">柱 3</p><p>この柱で取り組むことを 1〜2 文で書きます。</p><ul><li>裏づける数値</li><li>具体的な取り組み</li></ul></div></div></section>',
+    html: '<section class="layout-content"><h2>結論を 1 文で言い切る見出し</h2><p class="lead">3 つの柱に共通する考え方を 1〜2 文で書きます。</p><div class="cols"><div><p class="heading-bar">柱 1</p><p>この柱で取り組むことを 1〜2 文で書きます。</p><ul><li>裏づける数値</li><li>具体的な取り組み</li></ul></div><div><p class="heading-bar">柱 2</p><p>この柱で取り組むことを 1〜2 文で書きます。</p><ul><li>裏づける数値</li><li>具体的な取り組み</li></ul></div><div><p class="heading-bar">柱 3</p><p>この柱で取り組むことを 1〜2 文で書きます。</p><ul><li>裏づける数値</li><li>具体的な取り組み</li></ul></div></div><p class="takeaway">3 つの柱から言えることを、1 文で書きます。</p></section>',
   },
   {
     id: "stats",

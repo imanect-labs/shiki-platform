@@ -440,6 +440,8 @@ ${r} .agenda-num {
 ${r} .tag { display: inline-block; font-size: 13px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
 ${r} .quote-by { font-size: 16px; color: var(--slide-muted); margin: 0; }
 ${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 12px; line-height: 1.6; color: var(--slide-muted); margin: 0; }
+/* 注記は下端に置くので、本文はその上で止める（グラフが伸びて結論の帯が注記に接していた）。 */
+${r} .layout-content:has(> .footnote) { padding-bottom: 104px; }
 ${r} .center { text-align: center; }
 ${r} .grow { flex: 1 1 auto; }
 ${chartCss(r)}
@@ -463,11 +465,12 @@ function chartCss(r: string): string {
    （subgrid）、1 列だけラベルが 2 行に折り返しても軸と棒の下端は揃ったままにする。値は棒の真上に置く
    （棒の高さを列の変数に写し、その分だけ値を持ち上げる）。 */
 ${r} .chart {
+  --chart-max: ${CHART_BAR_MAX}px;
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto;
   margin: 0 0 16px;
 }
 ${r} .chart-col {
-  --chart-bar: ${CHART_BAR_MAX / 2}px;
+  --chart-bar: calc(var(--chart-max) / 2);
   grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
   justify-items: center; min-width: 0;
 }
@@ -476,14 +479,16 @@ ${r} .chart-value {
   margin: 0 0 calc(var(--chart-bar) + 8px); font-family: var(--slide-font-heading); font-size: 22px;
   font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
 }
-${r} .chart-bar { width: 56%; max-width: 120px; height: ${CHART_BAR_MAX / 2}px; margin: 0; background: var(--slide-accent); }
+${r} .chart-bar { width: 56%; max-width: 120px; height: calc(var(--chart-max) / 2); margin: 0; background: var(--slide-accent); }
 ${r} .chart-col > .chart-label {
   grid-row: 2; grid-column: 1; align-self: stretch; justify-self: stretch; margin: 0; padding-top: 10px;
   border-top: 2px solid var(--slide-border); font-size: 14px; line-height: 1.5; text-align: center;
   color: var(--slide-muted);
 }
-${each(CHART_STEPS, (n) => `${r} .chart-bar.h-${n} { height: ${(CHART_BAR_MAX * n) / 100}px; }`)}
-${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-bar: ${(CHART_BAR_MAX * n) / 100}px; }`)}
+${each(CHART_STEPS, (n) => `${r} .chart-bar.h-${n} { height: calc(var(--chart-max) * ${n / 100}); }`)}
+${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-bar: calc(var(--chart-max) * ${n / 100}); }`)}
+/* 見出しの下にリード文があるときは棒を低くし、結論の帯と注記の分を残す（帯が下余白まで押し出されていた）。 */
+${r} .layout-content > .lead ~ .chart { --chart-max: ${CHART_BAR_MAX - 48}px; }
 /* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。ラベルと値の列幅は全行で共有し
    （subgrid）、中身の幅に合わせる。固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた。 */
 ${r} .hbars {
