@@ -189,23 +189,29 @@ async fn event_tick_matches_subscription_and_acks() {
 /// 回数ではなく「この行が処理された」状態を待つ。ほかの試験の tick が先に処理しても結果は同じ。
 async fn tick_until_processed(pool: &PgPool, sched_id: Uuid, due: chrono::DateTime<chrono::Utc>) {
     let tick = deps(pool.clone());
-    // 打ち切りは試験が止まらないための上限で、通常は 1〜数回の tick で抜ける。
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while tokio::time::Instant::now() < deadline {
-        cron_tick(&tick).await.unwrap();
-        let (at,): (chrono::DateTime<chrono::Utc>,) =
-            sqlx::query_as("SELECT next_run_at FROM app_function_schedule WHERE id = $1")
-                .bind(sched_id)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-        if at != due {
-            return;
+    let wait = async {
+        loop {
+            cron_tick(&tick).await.unwrap();
+            let (at,): (chrono::DateTime<chrono::Utc>,) =
+                sqlx::query_as("SELECT next_run_at FROM app_function_schedule WHERE id = $1")
+                    .bind(sched_id)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            if at != due {
+                return;
+            }
+            // ほかのリーダーの tx が終わるのを待ってから取り直す。
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        // ほかのリーダーの tx が終わるのを待ってから取り直す。
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("30 秒 tick しても schedule {sched_id} が処理されない（next_run_at = {due} のまま）");
+    };
+    // 打ち切りは試験が止まらないための上限で、通常は 1〜数回の tick で抜ける。tick や照会そのものが滞っても
+    // 上限で打ち切るよう、ループ全体を timeout で包む。
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .unwrap_or_else(|_| {
+            panic!("30 秒以内に schedule {sched_id} が処理されない（next_run_at = {due} のまま）")
+        });
 }
 
 /// cron_tick: due スケジュールを実行台帳へ一意記録し、next_run_at を前進させる。
