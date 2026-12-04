@@ -314,13 +314,19 @@ pub async fn get_messages(
     Path(id): Path<Uuid>,
 ) -> Result<Json<MessagesResponse>, ApiError> {
     let store = chat_store(&state)?;
-    let messages = store.get_messages(&ctx, id, trace.as_deref()).await?;
     // 進行中（非端末）の run があれば id と自律フラグを返す（再訪時の承認送信・進捗復元・
     // 自律 UI（モードセレクタ）の復元に使う・#350）。
+    //
+    // **run をメッセージより先に読む。** run の確定（回答の本文と端末 status）は単一 TX なので、
+    // この順なら「run は終わった」と読んだときメッセージには本文が必ず入っている。逆順だと、
+    // 2 つの読み取りの間に run が終わったとき「本文は空・進行中の run も無し」と読めてしまい、
+    // クライアントは購読も読み直しもせず、その回答（下書きスキル等）を取りこぼす。この順で
+    // 間に終わったときは「進行中」と返り、クライアントは SSE のリプレイで回答を組み直す。
     let active = store
         .current_run(id, ctx.tenant_id())
         .await?
         .filter(|r| !r.status.is_terminal());
+    let messages = store.get_messages(&ctx, id, trace.as_deref()).await?;
     // 順番待ちの発話（生成が始まっていない run の発話）。認可は上の get_messages が済ませている。
     // 進行中 run が無ければ順番待ちも存在し得ない（先頭が走り出しているはず）ので引かない。
     let queued_runs = if let Some(current) = active {

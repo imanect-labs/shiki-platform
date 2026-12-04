@@ -1105,8 +1105,12 @@ export function Conversation({
         // 描画するものが無く、順番待ちがあると末尾以外にも現れるので一律に落とす。ただし途中で
         // 止まった理由のある回答（出力の上限で本文の前に切れた等・GAP-106）は注記を出すので残す
         // （理由は確定のときにだけ付くので、プレースホルダには付かない）。
+        // 進行中の run の回答も落とす: サーバは run をメッセージより先に読むので、その間に run が
+        // 終わると本文入りで返る。回答はこの後の購読のリプレイで組み直すので、残すと二重に出る。
         const shown = msgs.filter(
-          (m) => !(m.role === "assistant" && isEmptyContent(m.content) && !m.stopReason),
+          (m) =>
+            !(m.role === "assistant" && isEmptyContent(m.content) && !m.stopReason) &&
+            !(activeRunId !== null && m.id === activeAssistantMessageId),
         );
         // 順番待ちの発話はストリーム行の下へ回す（会話の並びとして「AI が答えている最中に
         // 積んだ次の発話」が後ろに来るのが自然）。
