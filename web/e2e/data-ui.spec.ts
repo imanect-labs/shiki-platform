@@ -187,10 +187,11 @@ test("表示中の行とセルを読み上げソフトに公開し、追加・�
 
   // 一部だけ消せなかったときは、残った行があることも読み上げる（toast と同じ文言・#116 [S2]）。
   let deletes = 0;
+  let allFail = false;
   await page.route(/\/api\/data\/tables\/[^/]+\/records\/[^/?]+(\?.*)?$/, async (route) => {
     if (route.request().method() !== "DELETE") return route.fallback();
     const n = (deletes += 1);
-    if (n === 1) return route.fallback();
+    if (n === 1 && !allFail) return route.fallback();
     return route.fulfill({
       status: 409,
       contentType: "application/problem+json",
@@ -205,6 +206,18 @@ test("表示中の行とセルを読み上げソフトに公開し、追加・�
   await page.getByTestId("data-grid-delete-rows").click();
   await page.getByRole("button", { name: "削除する" }).click();
   await expect(announce).toHaveText("1 件を削除し、1 件は削除できませんでした。他の人が先に更新した行があります");
+  // 消せなかった行は残る（競合なので読み直した後も見出し＋1 行）。
+  await expect(table.getByRole("row")).toHaveCount(2);
+
+  // 1 件も消せなかったときも、失敗を読み上げ、行は残る。
+  allFail = true;
+  await page.mouse.click(box.x + ROW_MARKER / 2, box.y + HEADER + ROW / 2);
+  await expect(page.getByTestId("data-grid-selection")).toContainText("1 件を選択中");
+  await page.getByTestId("data-grid-delete-rows").click();
+  await page.getByRole("button", { name: "削除する" }).click();
+  await expect(announce).toHaveText("削除できませんでした。他の人が先に更新した行があります");
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(page.getByTestId("data-count")).toHaveText("1 件");
 });
 
 test("表以外の表示形式でも、レコードを追加した結果を読み上げる（#116 [D2]）", async ({ page }) => {
