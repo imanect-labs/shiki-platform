@@ -147,8 +147,17 @@ impl ArtifactStore {
     }
 }
 
+/// 表示名の照合の式（`v` は artifact_version）。migration `0174_artifact_display_name_idx.sql` の索引と同じ式・同じ定数
+/// （Unicode の空白・[`UNICODE_WHITESPACE`]）にする（違うと索引が使われない）。
+macro_rules! display_key {
+    () => {
+        "btrim(v.body ->> 'display_name', '\u{9}\u{a}\u{b}\u{c}\u{d}\u{20}\u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}')"
+    };
+}
+
 /// Unicode の White_Space の文字すべて（`char::is_whitespace` と同じ集合）。SQL の `btrim` に渡し、保存した表示名の
 /// 前後から探す名前の側（`str::trim`）と同じ空白を除く。
+#[cfg(test)]
 const UNICODE_WHITESPACE: &str = "\u{9}\u{a}\u{b}\u{c}\u{d}\u{20}\u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
 
 impl ArtifactStore {
@@ -173,21 +182,23 @@ impl ArtifactStore {
             return Err(ArtifactError::NotFound);
         }
         // 1. 自分が持ち主のもの（新しいもの）。持ち主の列で見えるので OpenFGA に問わない。
-        let own: Option<Uuid> = sqlx::query_scalar(
+        // 版の表を表示名の索引（`artifact_version_display_name_idx`）から引き、現行の版だけを残す。
+        let own: Option<Uuid> = sqlx::query_scalar(concat!(
             "SELECT a.id \
-             FROM artifact a \
-             JOIN artifact_version v \
-               ON v.tenant_id = a.tenant_id AND v.artifact_id = a.id AND v.version = a.current_version \
-             WHERE a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL \
-               AND a.owner = $5 AND btrim(v.body->>'display_name', $6) = $4 \
-             ORDER BY a.updated_at DESC, a.id DESC LIMIT 1",
-        )
+             FROM artifact_version v \
+             JOIN artifact a \
+               ON a.tenant_id = v.tenant_id AND a.id = v.artifact_id AND a.current_version = v.version \
+             WHERE v.tenant_id = $1 AND v.body ? 'display_name' AND ",
+            display_key!(),
+            " = $4 \
+               AND a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL AND a.owner = $5 \
+             ORDER BY a.updated_at DESC, a.id DESC LIMIT 1"
+        ))
         .bind(ctx.tenant_id())
         .bind(ctx.org())
         .bind(kind.as_str())
         .bind(wanted)
         .bind(&ctx.principal().id)
-        .bind(UNICODE_WHITESPACE)
         .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
@@ -198,22 +209,23 @@ impl ArtifactStore {
         //    見える古いものを取りこぼさない）。
         let mut after: Option<(DateTime<Utc>, Uuid)> = None;
         loop {
-            let page: Vec<Candidate> = sqlx::query_as(
+            let page: Vec<Candidate> = sqlx::query_as(concat!(
                 "SELECT a.id, a.owner, a.updated_at \
-                 FROM artifact a \
-                 JOIN artifact_version v \
-                   ON v.tenant_id = a.tenant_id AND v.artifact_id = a.id AND v.version = a.current_version \
-                 WHERE a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL \
-                   AND a.owner <> $5 AND btrim(v.body->>'display_name', $6) = $4 \
-                   AND ($7::timestamptz IS NULL OR (a.updated_at, a.id) < ($7, $8)) \
-                 ORDER BY a.updated_at DESC, a.id DESC LIMIT $9",
-            )
+                 FROM artifact_version v \
+                 JOIN artifact a \
+                   ON a.tenant_id = v.tenant_id AND a.id = v.artifact_id AND a.current_version = v.version \
+                 WHERE v.tenant_id = $1 AND v.body ? 'display_name' AND ",
+                display_key!(),
+                " = $4 \
+                   AND a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL AND a.owner <> $5 \
+                   AND ($6::timestamptz IS NULL OR (a.updated_at, a.id) < ($6, $7)) \
+                 ORDER BY a.updated_at DESC, a.id DESC LIMIT $8"
+            ))
             .bind(ctx.tenant_id())
             .bind(ctx.org())
             .bind(kind.as_str())
             .bind(wanted)
             .bind(&ctx.principal().id)
-            .bind(UNICODE_WHITESPACE)
             .bind(after.map(|(t, _)| t))
             .bind(after.map(|(_, id)| id))
             .bind(i64::try_from(CHUNK).unwrap_or(200))
@@ -247,6 +259,21 @@ fn escape_like(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_key_uses_the_indexed_whitespace_set() {
+        // 照合の式の定数は、Rust の空白の集合（探す名前の側）と同じ。migration 0174 の索引も同じ集合で作る。
+        assert!(display_key!().contains(&format!("'{UNICODE_WHITESPACE}'")));
+        let migration = include_str!("../../../migrations/0174_artifact_display_name_idx.sql");
+        let escaped = UNICODE_WHITESPACE
+            .chars()
+            .fold(String::new(), |mut out, c| {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+                out
+            });
+        assert!(migration.contains(&format!("E'{escaped}'")), "{escaped}");
+    }
 
     #[test]
     fn whitespace_set_matches_rust_trim() {
