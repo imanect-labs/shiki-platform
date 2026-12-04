@@ -1,0 +1,157 @@
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
+
+import { cleanupQueue, loginViaKeycloak, removeWorkflowApi, uniqueName } from "./helpers";
+
+/// スマホ幅の「ブロックを追加」シートの一覧がスクロールできる（一覧の外枠が中身の高さまで伸びてシートに切られない）。
+/// - 一覧はシートの中に収まり、指で上へ払うと一覧の中がスクロールして、最後のブロックまで届く。検索欄は上に残る。
+/// - PC のキャンバスの＋から開くメニューは今までどおり高さの上限（384px）の中でスクロールする。
+/// 前提: shiki-server が SHIKI__WORKFLOW__ENABLED=true。作ったワークフローは最後に消す。
+/// `E2E_SHOTS_DIR` を渡すとスクリーンショットを撮る。
+
+const SHOTS = process.env.E2E_SHOTS_DIR;
+
+const cleanup = cleanupQueue();
+test.afterEach(() => cleanup.run());
+
+async function createFlow(page: Page): Promise<string> {
+  const csrf = (await page.context().cookies()).find((c) => c.name === "shiki_csrf")?.value ?? "";
+  const name = uniqueName("wf-add-sheet");
+  const res = await page.request.post("/api/workflows", {
+    headers: { "x-csrf-token": csrf, "content-type": "application/json" },
+    data: {
+      ir: {
+        ir_version: 1,
+        name,
+        display_name: name,
+        triggers: [{ kind: "interactive" }],
+        nodes: [{ id: "day", type: "transform.date", label: "予定の日", params: {} }],
+        edges: [],
+      },
+    },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  const id = ((await res.json()) as { id: string }).id;
+  cleanup.add(() => removeWorkflowApi(page, id));
+  return id;
+}
+
+/// ログインは PC の画面で済ませ、そのセッションをタッチ端末の文脈へ持ち込む（workflows-editor.spec と同じ）。
+async function phonePage(browser: Browser, page: Page): Promise<Page> {
+  const ctx = await browser.newContext({
+    storageState: await page.context().storageState(),
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    ignoreHTTPSErrors: true,
+  });
+  return ctx.newPage();
+}
+
+/// 要素の下の方から指で上へ払う（CDP のタッチ入力。シートの下スワイプで閉じる処理と同じ経路を通す）。
+async function swipeUp(page: Page, target: Locator, distance: number): Promise<void> {
+  const box = await target.boundingBox();
+  if (!box) throw new Error("払う対象が描かれていない");
+  const cdp = await page.context().newCDPSession(page);
+  const x = box.x + box.width / 2;
+  const y0 = box.y + box.height - 30;
+  const steps = 10;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: y0 }] });
+  for (let i = 1; i <= steps; i++) {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x, y: y0 - (distance * i) / steps }],
+    });
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
+/// 一覧（検索欄の下のスクロール領域）の寸法。
+function listMetrics(list: Locator) {
+  return list.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+    scrollTop: el.scrollTop,
+  }));
+}
+
+test("スマホ幅のブロック追加シートの一覧は、シートの中でスクロールして最後まで届く", async ({ page, browser }) => {
+  test.setTimeout(120_000);
+  await loginViaKeycloak(page);
+  const id = await createFlow(page);
+  const phone = await phonePage(browser, page);
+  try {
+    await phone.goto(`/workflows/${id}`);
+    const flow = phone.getByTestId("workflow-mobile-flow");
+    await expect(flow).toBeVisible({ timeout: 30_000 });
+    await flow.getByRole("button", { name: "「予定の日」の後ろにブロックを追加" }).click();
+
+    const sheet = phone.getByRole("dialog", { name: "ブロックを追加" });
+    const menu = sheet.getByTestId("add-node-menu");
+    await expect(menu).toBeVisible();
+    const list = menu.locator("> div").last();
+    const search = menu.getByRole("searchbox", { name: "ブロックを検索" });
+
+    // 一覧の外枠がシートの中に収まり、一覧はスクロール要素になっている（中身の方が高い）。
+    const [sheetBox, menuBox] = await Promise.all([sheet.boundingBox(), menu.boundingBox()]);
+    if (!sheetBox || !menuBox) throw new Error("シートが描かれていない");
+    expect(menuBox.y + menuBox.height, "一覧はシートの下端の中で終わる").toBeLessThanOrEqual(
+      sheetBox.y + sheetBox.height + 1,
+    );
+    const before = await listMetrics(list);
+    expect(before.scrollHeight, "ブロックが一覧の高さより多い").toBeGreaterThan(before.clientHeight + 100);
+    if (SHOTS) await phone.screenshot({ path: `${SHOTS}/add-sheet-phone-top.png` });
+
+    // 指で上へ払うと一覧の中がスクロールし、シートは開いたまま・検索欄は上に残る。
+    await swipeUp(phone, list, 300);
+    await expect.poll(async () => (await listMetrics(list)).scrollTop).toBeGreaterThan(100);
+    await expect(sheet).toBeVisible();
+    await expect(search).toBeInViewport();
+
+    // 払い続けると最後まで届き、最後の項目がシートの中に見える。
+    for (let i = 0; i < 12; i++) {
+      const m = await listMetrics(list);
+      if (m.scrollTop + m.clientHeight >= m.scrollHeight - 2) break;
+      await swipeUp(phone, list, 400);
+    }
+    const end = await listMetrics(list);
+    expect(end.scrollTop + end.clientHeight, "一覧の最後まで届く").toBeGreaterThanOrEqual(end.scrollHeight - 2);
+    const lastItem = list.locator("li, summary").last();
+    const lastBox = await lastItem.boundingBox();
+    if (!lastBox) throw new Error("最後の項目が描かれていない");
+    expect(lastBox.y + lastBox.height, "最後の項目はシートの下端より上に見える").toBeLessThanOrEqual(
+      sheetBox.y + sheetBox.height + 1,
+    );
+    if (SHOTS) await phone.screenshot({ path: `${SHOTS}/add-sheet-phone-bottom.png` });
+
+    // 一覧のブロックを選べる（シートが閉じ、ブロックが流れに入る）。
+    await list.evaluate((el) => el.scrollTo({ top: 0 }));
+    await sheet.getByRole("button", { name: /^条件分岐/ }).click();
+    await expect(sheet).toBeHidden();
+    await expect(flow.getByRole("button").filter({ hasText: "条件分岐" }).first()).toBeVisible();
+  } finally {
+    await phone.context().close();
+  }
+});
+
+test("PC のキャンバスの＋から開くブロックの一覧は、高さの上限の中でスクロールする", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginViaKeycloak(page);
+  const id = await createFlow(page);
+  await page.goto(`/workflows/${id}`);
+  const canvas = page.locator(".react-flow");
+  await expect(canvas).toBeVisible({ timeout: 30_000 });
+  await canvas.getByLabel("次のブロックを追加").first().click();
+  const menu = page.getByTestId("add-node-menu");
+  await expect(menu).toBeVisible();
+  const box = await menu.boundingBox();
+  if (!box) throw new Error("メニューが描かれていない");
+  expect(box.height, "メニューは 384px の上限に収まる").toBeLessThanOrEqual(385);
+  const list = menu.locator("> div").last();
+  const m = await listMetrics(list);
+  expect(m.scrollHeight).toBeGreaterThan(m.clientHeight + 100);
+  await list.hover();
+  await page.mouse.wheel(0, 400);
+  await expect.poll(async () => (await listMetrics(list)).scrollTop).toBeGreaterThan(100);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/add-menu-pc.png` });
+});
