@@ -6,7 +6,8 @@
 ///   次の実行をサーバーで数えて出す（発火と同じ読み方・BUG-95）。上級者向けに raw cron 欄も残す。
 /// - できごと: source（ファイル保存・テーブルの行の追加／更新／状態の変更）。ファイル保存は対象フォルダ（既存の
 ///   FolderPicker 再利用）、データ変更は対象テーブル（業務データのブロックと同じ選択欄）を必ず決める。状態の
-///   変更は「この状態になったとき」で絞れる（filter の `/to`・GAP-07）。
+///   変更は「この状態になったとき」で絞れる（filter の `/to`・GAP-07）。外部からの呼び出し（Webhook）は受け口の URL を
+///   発行して `scope.webhook` に書く（webhook-trigger-fields.tsx・engine.md §5.7）。
 /// - 手動: ボタンから実行。実行するときに入れてもらう入力項目（IR の `input_schema`・GAP-12）を編集する
 ///   （input_schema はワークフローに 1 つで、手動の実行・ミニアプリのボタン・チャットからの実行で共通）。
 
@@ -33,6 +34,7 @@ import { MISSING, useDriveItem } from "./forms-files";
 import type { InputRefUsage } from "./input-schema-editor";
 import { InputsSection } from "./inputs-section";
 import { triggerErrorView } from "../validation";
+import { WebhookEventFields } from "./webhook-trigger-fields";
 
 /// きっかけの中の位置（`scope/folder`・`cron` など）→ 保存時の誤りの文言。
 type FieldErrors = Map<string, string>;
@@ -359,16 +361,20 @@ function transitionTarget(filter: Condition | undefined): string | null {
 }
 
 function EventEditor({
+  workflowId,
   trigger,
   onChange,
   fieldErrors,
+  otherTriggerHooks,
 }: {
+  workflowId: string;
   trigger: EventTrigger;
   onChange: (next: Trigger) => void;
   fieldErrors: FieldErrors;
+  otherTriggerHooks: string[];
 }) {
   const source = EVENT_SOURCES.find((e) => e.source === trigger.source);
-  const isTable = source?.scope_key === "table";
+  const scopeKey = source?.scope_key;
   return (
     <div className="space-y-3">
       <Field label="できごと">
@@ -376,7 +382,7 @@ function EventEditor({
           value={trigger.source}
           onValueChange={(v) => {
             if (v === trigger.source) return;
-            // 束縛の種類（フォルダ／テーブル）が変わるので、範囲と条件は選び直してもらう。
+            // 束縛の種類（フォルダ／テーブル／受け口）が変わるので、範囲と条件は選び直してもらう。
             onChange({ kind: "event", source: v, scope: {} } as unknown as Trigger);
           }}
         >
@@ -392,7 +398,15 @@ function EventEditor({
           </SelectContent>
         </Select>
       </Field>
-      {isTable ? (
+      {scopeKey === "webhook" ? (
+        <WebhookEventFields
+          workflowId={workflowId}
+          trigger={trigger}
+          onChange={onChange}
+          error={fieldErrors.get("scope/webhook")}
+          otherTriggerHooks={otherTriggerHooks}
+        />
+      ) : scopeKey === "table" ? (
         <TableEventFields trigger={trigger} onChange={onChange} error={fieldErrors.get("scope/table")} />
       ) : (
         <FolderEventFields trigger={trigger} onChange={onChange} error={fieldErrors.get("scope/folder")} />
@@ -555,6 +569,7 @@ function TableEventFields({
 }
 
 export function TriggerPanel({
+  workflowId,
   triggers,
   index,
   onChange,
@@ -564,6 +579,8 @@ export function TriggerPanel({
   errors = [],
   inputSchemaErrors = [],
 }: {
+  /// Webhook の受け口を発行・一覧するワークフロー。
+  workflowId: string;
   triggers: Trigger[];
   index: number;
   onChange: (next: Trigger[]) => void;
@@ -625,7 +642,16 @@ export function TriggerPanel({
         <ScheduleEditor trigger={trigger} onChange={replace} fieldErrors={view.fields} />
       ) : null}
       {trigger.kind === "event" ? (
-        <EventEditor trigger={trigger} onChange={replace} fieldErrors={view.fields} />
+        <EventEditor
+          workflowId={workflowId}
+          trigger={trigger}
+          onChange={replace}
+          fieldErrors={view.fields}
+          otherTriggerHooks={triggers.flatMap((t, i) => {
+            const hook = i !== index && t.kind === "event" ? (t.scope as { webhook?: unknown } | null)?.webhook : null;
+            return typeof hook === "string" ? [hook] : [];
+          })}
+        />
       ) : null}
       {trigger.kind === "interactive" ? (
         <>

@@ -160,10 +160,11 @@ pub struct GatewayConfig {
     pub builtin_dir: Option<String>,
     /// Webhook の受け口（hooks リスナ・hooks オリジン）のポート（engine.md §5.7.1）。未設定ならリスナを立てず、
     /// エディタは URL を発行しない（既定はオフ）。`enabled`（ミニアプリの第2リスナ）とは独立。
-    #[serde(default)]
+    /// 空文字は未設定（compose の `${VAR:-}`）。
+    #[serde(default, deserialize_with = "empty_as_none_u16")]
     pub hooks_port: Option<u16>,
     /// 送り手から見た hooks リスナのオリジン（URL は `<hooks_base_url>/w/<token>`）。`hooks_port` を書いたら必須。
-    #[serde(default)]
+    #[serde(default, deserialize_with = "empty_str_as_none")]
     pub hooks_base_url: Option<String>,
     /// 匿名の面（hooks リスナ）の前段の proxy の段（CIDR か IP）。ここから来た要求だけ `X-Forwarded-For` を読む
     /// （クライアントの IP の信頼境界・engine.md §5.7.5・roadmap Task 13.6）。空なら読まない。
@@ -209,8 +210,8 @@ impl Default for GatewayConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SecretsConfig {
     /// マスターキーファイルのパス（32 バイト生 or base64）。未設定なら secrets 無効。
-    /// クラウド KMS 実装（KeyProvider）は Stage B/Phase 8 で追加する。
-    #[serde(default)]
+    /// クラウド KMS 実装（KeyProvider）は Stage B/Phase 8 で追加する。空文字は未設定（compose の `${VAR:-}`）。
+    #[serde(default, deserialize_with = "empty_str_as_none")]
     pub master_key_file: Option<String>,
 }
 
@@ -268,6 +269,15 @@ fn empty_as_none_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u6
         Some(NumOrStr::Str(s)) if s.trim().is_empty() => Ok(None),
         Some(NumOrStr::Str(s)) => s.trim().parse().map(Some).map_err(serde::de::Error::custom),
     }
+}
+
+/// ポートの設定を [`empty_as_none_u64`] と同じく読み、u16 に収まるかを確かめる。
+fn empty_as_none_u16<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    empty_as_none_u64(d)?
+        .map(|n| {
+            u16::try_from(n).map_err(|_| serde::de::Error::custom(format!("ポートの範囲外: {n}")))
+        })
+        .transpose()
 }
 
 /// 認可材料の TTL の範囲（ミリ秒）。

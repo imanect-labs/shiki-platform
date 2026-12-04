@@ -322,6 +322,9 @@ fn description_explains_the_notation_the_engine_implements() {
     // 演算子の一覧とイベント source は型・語彙から生成する。
     assert!(d.contains("\"starts_with\""), "{d}");
     assert!(d.contains("EventSource = \"storage.write\""), "{d}");
+    // Webhook の受け口は利用者がエディタで発行する（AI は id を作れない・GAP-21）。
+    assert!(d.contains("\"source\":\"webhook.received\""), "{d}");
+    assert!(d.contains("\"webhook.received\""), "{d}");
     // ファイル保存トリガは新しい版の保存でも起き、続く保存は 1 回にまとめる（BUG-28・D-38）。
     assert!(d.contains("既存のファイルの新しい版（op \"update\""), "{d}");
     assert!(

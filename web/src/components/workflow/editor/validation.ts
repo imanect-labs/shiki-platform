@@ -64,7 +64,7 @@ export function triggerErrorsOf(map: ErrorMap, trigger: Trigger, index: number):
 }
 
 /// きっかけの設定にある欄（誤りを欄の下に出せる位置）。
-const FIELD_KEYS = new Set(["scope/folder", "scope/table", "cron", "tz"]);
+const FIELD_KEYS = new Set(["scope/folder", "scope/table", "scope/webhook", "cron", "tz"]);
 
 /// きっかけの誤りの文言の頭（どのきっかけかは場所の名前で別に言うので、画面では外す）。
 const TRIGGER_PREFIX = "きっかけ: ";
