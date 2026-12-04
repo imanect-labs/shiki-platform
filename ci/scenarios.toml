@@ -395,6 +395,7 @@ e2e = [
     "create-with-ai.spec.ts",
     "list-load-failed.spec.ts",
     "org-template.spec.ts",
+    "store-skill-update.spec.ts",
     "store.spec.ts",
 ]
 

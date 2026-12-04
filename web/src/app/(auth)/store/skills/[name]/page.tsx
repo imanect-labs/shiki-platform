@@ -20,6 +20,7 @@ import {
   SkillAction,
   loadSkills,
   skillState,
+  withInstalled,
   useSkillActions,
   type SkillItem,
 } from "@/components/store/store-skills";
@@ -32,7 +33,7 @@ export default function StoreSkillPage() {
   const { data, error } = useLoad(loadSkills, []);
   const [item, setItem] = React.useState<SkillItem | null>(null);
   React.useEffect(() => setItem(data?.find((s) => s.name === name) ?? null), [data, name]);
-  const actions = useSkillActions((_, installed) => setItem((s) => (s ? { ...s, installed } : s)));
+  const actions = useSkillActions((_, installed) => setItem((s) => (s ? withInstalled(s, installed) : s)));
   const [starting, setStarting] = React.useState(false);
 
   if ((error && !data) || (data && !data.some((s) => s.name === name))) {
@@ -42,7 +43,7 @@ export default function StoreSkillPage() {
 
   const title = item.guide?.title ?? item.name;
   const state = skillState(item);
-  const usable = state === "available" || state === "installed";
+  const usable = state === "available" || state === "installed" || state === "updatable";
 
   const startChat = async () => {
     if (!item.entry) return;

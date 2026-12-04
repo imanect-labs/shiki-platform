@@ -73,13 +73,17 @@ export async function loadApps(): Promise<AppsData> {
 
 /// 1 つのアプリについて、利用者から見た状態。
 export type AppStatus =
-  | { kind: "installed" }
+  /// 入っている版が `entry` より古ければ、`installedVersion` が入っている版（更新は持ち主がアプリの画面で同意して行う）。
+  | { kind: "installed"; installedVersion: string | null }
   | { kind: "requested"; request: AppInstallRequest }
   | { kind: "mine" }
   | { kind: "requestable" };
 
 export function appStatus(data: AppsData, entry: RegistryEntry, meId: string | null): AppStatus {
-  if (data.installed.some((i) => i.app_name === entry.name)) return { kind: "installed" };
+  const inst = data.installed.find((i) => i.app_name === entry.name);
+  if (inst) {
+    return { kind: "installed", installedVersion: inst.installed_version !== entry.version ? inst.installed_version : null };
+  }
   const request = data.requests.find((q) => q.app_name === entry.name && q.status === "pending");
   if (request) return { kind: "requested", request };
   if (meId !== null && meId === entry.publisher) return { kind: "mine" };
@@ -124,7 +128,11 @@ function AppAction({
 }) {
   switch (status.kind) {
     case "installed":
-      return <span className="text-[12.5px] text-muted-foreground">導入済み</span>;
+      return (
+        <span className="text-[12.5px] tabular-nums text-muted-foreground" data-testid="store-app-installed">
+          {status.installedVersion ? `v${status.installedVersion} を導入済み · v${entry.version} があります` : "導入済み"}
+        </span>
+      );
     case "requested":
       return (
         <>

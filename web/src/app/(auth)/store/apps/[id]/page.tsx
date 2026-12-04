@@ -46,7 +46,11 @@ export default function StoreAppPage() {
       case "installed":
         return (
           <>
-            <span className="text-[13px] text-muted-foreground">導入済み</span>
+            <span className="text-[13px] tabular-nums text-muted-foreground" data-testid="store-app-installed">
+              {status.installedVersion
+                ? `v${status.installedVersion} を導入済み · 更新は持ち主がアプリの画面で行います`
+                : "導入済み"}
+            </span>
             <Button variant="outline" asChild>
               <Link href="/apps">アプリを開く</Link>
             </Button>

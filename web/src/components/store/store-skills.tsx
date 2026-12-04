@@ -40,6 +40,8 @@ export type SkillItem = {
   /// 組織のレジストリの最新版（無ければ追加できない）。
   entry: SkillRegistryEntry | null;
   installed: boolean;
+  /// 追加した版（追加していなければ null）。組織の最新版より古ければ更新できる。
+  installedVersion: string | null;
 };
 
 /// 案内・レジストリ・追加済みを 1 つの一覧にする（公式の案内の順 → 社内の名前順）。
@@ -54,18 +56,25 @@ export function joinSkills(
     const prev = latest.get(e.name);
     if (!prev || prev.createdAt < e.createdAt) latest.set(e.name, e);
   }
-  const installed = new Set(installations.map((i) => i.name));
+  const installedAt = new Map(installations.map((i) => [i.name, i.registryVersion]));
   const guided = new Set(guides.map((g) => g.name));
   const official = guides.map((g) => ({
     name: g.name,
     guide: g,
     entry: latest.get(g.name) ?? null,
-    installed: installed.has(g.name),
+    installed: installedAt.has(g.name),
+    installedVersion: installedAt.get(g.name) ?? null,
   }));
   const inHouse = [...latest.values()]
     .filter((e) => !guided.has(e.name))
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((e) => ({ name: e.name, guide: null, entry: e, installed: installed.has(e.name) }));
+    .map((e) => ({
+      name: e.name,
+      guide: null,
+      entry: e,
+      installed: installedAt.has(e.name),
+      installedVersion: installedAt.get(e.name) ?? null,
+    }));
   return [...official, ...inHouse];
 }
 
@@ -74,11 +83,12 @@ export async function loadSkills(): Promise<SkillItem[]> {
   return joinSkills(g, r, i);
 }
 
-/// スキルの状態（公式で組織に入っている・追加済み・追加できる・未導入）。
-export type SkillState = "available" | "installed" | "addable" | "missing";
+/// スキルの状態（公式で組織に入っている・追加済み・新しい版がある・追加できる・未導入）。
+export type SkillState = "available" | "installed" | "updatable" | "addable" | "missing";
 
 export function skillState(s: SkillItem): SkillState {
   if (s.entry?.trustTier === "first_party") return "available";
+  if (s.entry && s.installed && s.installedVersion && s.installedVersion !== s.entry.version) return "updatable";
   if (s.entry && s.installed) return "installed";
   if (s.entry) return "addable";
   return "missing";
@@ -87,26 +97,37 @@ export function skillState(s: SkillItem): SkillState {
 export const SKILL_STATE_LABEL: Record<SkillState, string> = {
   available: "利用可",
   installed: "追加済み",
+  updatable: "新しい版があります",
   addable: "",
   missing: "未導入",
 };
 
-/// 追加・外すの操作（一覧と詳細で共用）。
+/// 追加（更新）・外したあとの項目（追加すると組織の最新版を使う）。
+export function withInstalled(s: SkillItem, installed: boolean): SkillItem {
+  return { ...s, installed, installedVersion: installed ? (s.entry?.version ?? null) : null };
+}
+
+/// 追加・更新・外すの操作（一覧と詳細で共用）。更新は最新版で追加し直す（同じ名前は置き換わる）。
 export function useSkillActions(onChanged: (name: string, installed: boolean) => void) {
   const [busy, setBusy] = React.useState<string | null>(null);
   const [removing, setRemoving] = React.useState<SkillItem | null>(null);
 
   const install = async (s: SkillItem) => {
     if (!s.entry) return;
+    const updating = skillState(s) === "updatable";
     setBusy(s.name);
     try {
       await installSkill(s.name, s.entry.version);
       onChanged(s.name, true);
-      toast({ title: `「${s.guide?.title ?? s.name}」を追加しました` });
+      toast({
+        title: updating
+          ? `「${s.guide?.title ?? s.name}」を v${s.entry.version} に更新しました`
+          : `「${s.guide?.title ?? s.name}」を追加しました`,
+      });
     } catch (e) {
       toast({
         variant: "destructive",
-        title: "追加できませんでした",
+        title: updating ? "更新できませんでした" : "追加できませんでした",
         description: e instanceof Error ? e.message : String(e),
       });
     } finally {
@@ -168,6 +189,29 @@ export function SkillAction({
       </Button>
     );
   }
+  if (state === "updatable") {
+    return (
+      <>
+        <span className="text-[12.5px] tabular-nums text-muted-foreground" data-testid="store-skill-updatable">
+          v{s.installedVersion} → v{s.entry?.version}
+        </span>
+        <Button
+          size={size}
+          variant="outline"
+          onClick={onInstall}
+          disabled={busy}
+          aria-label={`「${title}」を v${s.entry?.version} に更新`}
+          data-testid="store-skill-update"
+        >
+          {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+          更新
+        </Button>
+        <Button size={size} variant="ghost" onClick={onRemove} aria-label={`「${title}」を外す`}>
+          外す
+        </Button>
+      </>
+    );
+  }
   if (state === "installed") {
     return (
       <>
@@ -208,7 +252,7 @@ export function StoreSkills({
   React.useEffect(() => setItems(data), [data]);
   const [category, setCategory] = React.useState(CATEGORY_ALL);
   const actions = useSkillActions((name, installed) =>
-    setItems((prev) => (prev ?? []).map((x) => (x.name === name ? { ...x, installed } : x))),
+    setItems((prev) => (prev ?? []).map((x) => (x.name === name ? withInstalled(x, installed) : x))),
   );
 
   const categories = React.useMemo(() => {
