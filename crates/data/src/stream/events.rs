@@ -151,7 +151,9 @@ impl StreamEvent {
         v.unwrap_or(serde_json::Value::Null)
     }
 
-    /// これを送ったら接続を閉じる（クライアントは取り直してから再接続する）。
+    /// これを送ったら接続を閉じる。取り直すかと再開位置はイベントごとの契約に従う（`stream.reset` は取り直してから
+    /// 再接続する。`schema.changed` は手元より新しい版なら取り直し、それ以下ならこのイベントの id から再接続する・
+    /// data-platform §9.3）。
     pub fn is_terminal(&self) -> bool {
         matches!(self, StreamEvent::SchemaChanged(_) | StreamEvent::Reset(_))
     }
