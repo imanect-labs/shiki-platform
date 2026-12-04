@@ -98,6 +98,12 @@ export function PdfRegionLayer({
       ? undefined
       : (unitsError ?? (kind === "cell" ? cellsError : undefined));
   const visibleError = errorFor(precision);
+  // 行・セルの候補は、表示幅の変化で文字座標を測り直す間（units が空になる）も前回の候補を出したままにする
+  // （外すとフォーカスが落ち、矢印がページ送りに渡る）。座標は PDF 座標なので今の viewport で描ける。
+  // 測り直しの間は unitsReady=false なので、押しても確定しない。
+  const lastUnits = React.useRef<FineUnit[]>([]);
+  if (unitsReady) lastUnits.current = units;
+  const shownUnits = unitsReady ? units : lastUnits.current;
   const unavailable = (kind: SelectionPrecision) => {
     if (kind === "area") return false;
     const error = errorFor(kind);
@@ -410,7 +416,7 @@ export function PdfRegionLayer({
       )}
       {enabled &&
         precision !== "area" &&
-        units
+        shownUnits
           .filter((u) => u.kind === precision)
           .map((unit, i) => {
             const r = boxToViewport(unit.bbox, false, viewport);
@@ -430,11 +436,16 @@ export function PdfRegionLayer({
                 onPointerDown={(e) => begin(e)}
                 {...pointerEvents}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    commit(unit.bbox);
-                  }
+                  const select = e.key === "Enter" || e.key === " ";
+                  // 矢印も候補で受け止め、ビューアのページ送りへ渡さない（範囲選択の層と同じ）。
+                  const arrow =
+                    e.key.startsWith("Arrow") &&
+                    !(e.metaKey || e.ctrlKey || e.altKey);
+                  if (!select && !arrow) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  // 回転の反映待ちは確定しない（文字座標の計測待ちは commit が止める）。
+                  if (select && oriented) commit(unit.bbox);
                 }}
               />
             );

@@ -1337,6 +1337,41 @@ test("文字座標の計測待ちでも、行の範囲の矢印はページ送�
   await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
 });
 
+test("行の候補にフォーカスしたまま表示幅が変わっても、フォーカスを保ち矢印をページ送りに渡さない", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  await page.getByRole("button", { name: "行", exact: true }).click();
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await expect(layer).toHaveAttribute("aria-busy", "false");
+  const unit = page.getByRole("button", {
+    name: "行を選択: Quarterly results are ready for review.",
+    exact: true,
+  });
+  await unit.focus();
+  const canvas = page.locator(
+    '[data-testid="pdf-viewer"] [data-page="1"] canvas',
+  );
+  const canvasWidth = await canvas.evaluate(
+    (el) => (el as HTMLCanvasElement).width,
+  );
+  // 表示幅が変わると行の文字座標を測り直す。その間も候補を外さない（外すとフォーカスが body に落ちる）。
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await page.keyboard.press("ArrowRight");
+  await expect
+    .poll(() => canvas.evaluate((el) => (el as HTMLCanvasElement).width))
+    .toBeLessThan(canvasWidth);
+  await expect(layer).toHaveAttribute("aria-busy", "false");
+  await expect(unit).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+});
+
 test("別タブのログアウトで表示済みPDFを破棄する", async ({ page }) => {
   await setup(page);
   await expect(page.getByTestId("pdf-viewer")).toBeVisible();
