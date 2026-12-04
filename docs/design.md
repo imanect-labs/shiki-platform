@@ -1411,6 +1411,11 @@ flowchart TB
 - **ランタイム**: B1=別オリジン+CSP（connect-srcゲートウェイ限定・ホスト無権限）／B2=既存サンドボックス（Firecracker/gVisor）+egress allowlist。
   B1 の「匿名・cookieless・content-address 検証つきで別オリジンに静的バンドルを配る」構造は、
   §4.13 のサイト公開リスナがそのまま雛形として継ぐ（差分はマニフェストによる複数アセット対応とホスト名解決）。
+- **Webhook の受信（ワークフローの `webhook.received`・#1474）**: 外部のシステムからの POST でワークフローを起こす受け口を、
+  app-gateway の**hooks リスナ**（第2〜第4リスナと別のポート・オリジン）に置く。§4.13 の sites リスナと同じく
+  `AuthContext` を作らず、宛先は URL のトークンから引いた行だけで決め、署名（HMAC）・レート制限・冪等・監査は
+  workflow-engine の `WebhookIntake`（単一チョークポイント）に閉じる。テナントの管理者がテナント設定で許可するまで開かない（既定オフ）。正本は [workflow/engine.md](./workflow/engine.md) §5.7、
+  落とし穴は PIT-92。
 - **配布**: マニフェストartifact→内部レジストリへ不変publish→同意インストール（所有テーブル自動プロビジョン＋ReBAC付与）。
   信頼ティア（first-party署名/in-house同意/将来marketplace審査）、オンプレ署名バンドル（ネット不要）、SDK＋CLI（`shiki app init/dev/publish`）。
 
@@ -1848,7 +1853,7 @@ crates/
   sandbox-wasm/    # agentos フォーク（wasm ティア・非特権別プロセス）
   fuse/            # StorageService の FUSE 表現（gVisor/FC ティア用）
   data/            # 構造化データサービス・record/schema・行authz述語・FSMガード
-  app-gateway/     # 公開APIゲートウェイ(BFF)・OAuth2/スコープ・能力面・B1配信・sites 匿名配信リスナ
+  app-gateway/     # 公開APIゲートウェイ(BFF)・OAuth2/スコープ・能力面・B1配信・sites 匿名配信リスナ・Webhook 受信リスナ
   app-platform/    # ミニアプリ artifact・マニフェスト・レジストリ・skill
   workflow-engine/ # ワークフロー IR・Durable Execution・スケジューラ・トリガ
   script-runtime/  # shiki script 実行（swc＋wasmtime/QuickJS・非特権別プロセス）
