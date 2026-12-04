@@ -106,10 +106,17 @@ export function PdfRegionLayer({
   // （外すとフォーカスが落ち、矢印がページ送りに渡る）。座標は PDF 座標なので今の viewport で描ける。
   // 測り直しの間は unitsReady=false なので、押しても確定しない。
   // 保つのはページが画面の近くにあり、選択モードの間だけ（離れたら・選択モードを抜けたら捨てる）。
+  // ref は描画が確定した後（effect）でだけ書き換える（中断された描画の候補を残さない）。
   const lastUnits = React.useRef<FineUnit[]>([]);
-  if (!retainUnits || !enabled) lastUnits.current = [];
-  else if (unitsReady) lastUnits.current = units;
-  const shownUnits = unitsReady ? units : lastUnits.current;
+  React.useEffect(() => {
+    if (!retainUnits || !enabled) lastUnits.current = [];
+    else if (unitsReady) lastUnits.current = units;
+  }, [retainUnits, enabled, unitsReady, units]);
+  const shownUnits = unitsReady
+    ? units
+    : retainUnits && enabled
+      ? lastUnits.current
+      : [];
   const unavailable = (kind: SelectionPrecision) => {
     if (kind === "area") return false;
     const error = errorFor(kind);
@@ -121,11 +128,13 @@ export function PdfRegionLayer({
     keyboard.current = null;
     setPreview(null);
   };
-  // ドラッグだけを終える。ドラッグが始まっていない指の操作（寸法の同期待ちで begin が
+  // ドラッグを終える。ドラッグが始まっていない指の操作（寸法の同期待ちで begin が
   // 何もしなかった場合など）では、キーボードで調整中の範囲を消さない。
+  // ドラッグ中に矢印で作った範囲は、そのドラッグと一緒に捨てる（見えない範囲を Enter で確定させない）。
   const endDrag = () => {
     if (!drag.current) return;
     drag.current = null;
+    keyboard.current = null;
     setPreview(null);
   };
   React.useEffect(() => {
@@ -133,12 +142,8 @@ export function PdfRegionLayer({
     keyboard.current = null;
     setPreview(null);
   }, [enabled, precision]);
-  // 画面座標で持っているドラッグだけを捨てる。キーボードの範囲は PDF 座標なので残す。
-  React.useEffect(() => {
-    if (!drag.current) return;
-    drag.current = null;
-    setPreview(null);
-  }, [viewport, synced]);
+  // 画面座標で持っているドラッグを捨てる。ドラッグしていなければ、キーボードの範囲は PDF 座標なので残す。
+  React.useEffect(() => endDrag(), [viewport, synced]);
   React.useEffect(() => {
     setNote("");
   }, [viewport, precision, unitsError, cellsError]);

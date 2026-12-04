@@ -1372,6 +1372,36 @@ test("行の候補にフォーカスしたまま表示幅が変わっても、�
   await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
 });
 
+test("ドラッグ中に矢印で作った範囲は、ドラッグを終えたら残さない", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await expect(layer).toHaveAttribute("data-synced", "true");
+  const box = (await layer.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect(layer).toBeFocused();
+  // ドラッグ中に矢印を押すと、キーボードの範囲が作られる。
+  await page.keyboard.press("ArrowRight");
+  const preview = page.getByTestId("pdf-region-preview");
+  const hidden = (await preview.getAttribute("data-bbox"))!;
+  // 動かさずに離すと、ドラッグは何も追加せずに終わり、範囲の表示も消える。
+  await page.mouse.up();
+  await expect(preview).toHaveCount(0);
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(0);
+  // 続けて Enter を押しても、見えていない範囲（ドラッグ中に矢印で作った範囲）は確定しない。
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+  await expect(page.getByTestId("pdf-region-box")).not.toHaveAttribute(
+    "data-bbox",
+    hidden,
+  );
+});
+
 test("別タブのログアウトで表示済みPDFを破棄する", async ({ page }) => {
   await setup(page);
   await expect(page.getByTestId("pdf-viewer")).toBeVisible();
