@@ -756,6 +756,35 @@ async fn workflow_buttons_resolve_by_display_name() {
         .expect("図");
     assert_eq!(draft.workflows, vec![(shared.clone(), theirs, 1)]);
 
+    // ②' 同じワークフローを内部名と表示名の両方で指す図: 束ねるのは 1 件で、本文のボタンは最初の名前にそろう
+    // （ミニアプリは 1 つのワークフローを 1 つの別名で束ねる）。
+    let internal = format!("flow-{tag}a");
+    let m = answer(
+        &e.store,
+        &alice,
+        thread.id,
+        &format!("yui:form2 {internal} | {shown}"),
+    )
+    .await;
+    let hash = block_hash(&m);
+    assert_eq!(m.bound_actions.len(), 2);
+    let draft = e
+        .store
+        .yui_app_for_saving(&alice, thread.id, m.id, &hash, None)
+        .await
+        .unwrap()
+        .expect("図");
+    assert_eq!(draft.workflows, vec![(internal.clone(), own, 1)]);
+    let both = draft
+        .source
+        .matches(&format!("-> workflow {internal}\n"))
+        .count();
+    assert!(
+        both == 2 && !draft.source.contains(&shown),
+        "{}",
+        draft.source
+    );
+
     // ③ 内部名が表示名より優先する。
     let clash = format!("flow-{tag}a");
     let (_, _) = e

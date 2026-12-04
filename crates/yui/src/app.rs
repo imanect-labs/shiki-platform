@@ -544,6 +544,57 @@ fn read_field(
     Some(field)
 }
 
+/// 図のワークフローのボタンの実行先の名前を付け替えた本文を返す（ホストの都合で、同じワークフローを指す別の名前を
+/// 1 つにそろえるとき・shiki-test#110）。`renames` は「今の名前 → 新しい名前」。
+///
+/// ボタンの行（`button 文言 -> workflow 名前`、末尾の `confirm` も含む）だけを読み、実行先の部分だけを
+/// `workflow 新しい名前` に書き換える（文言・確認の指定・行頭の箇条書きの印・ほかの行はそのまま）。名前の比べ方は
+/// 解析と同じ（前後の空白を除いた完全一致）。
+pub fn retarget_workflow_buttons<S: std::hash::BuildHasher>(
+    source: &str,
+    renames: &std::collections::HashMap<String, String, S>,
+) -> String {
+    if renames.is_empty() {
+        return source.to_string();
+    }
+    source
+        .split('\n')
+        .map(|line| retarget_line(line, renames).unwrap_or_else(|| line.to_string()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn retarget_line<S: std::hash::BuildHasher>(
+    line: &str,
+    renames: &std::collections::HashMap<String, String, S>,
+) -> Option<String> {
+    let trimmed = line.trim();
+    let (raw, _) = strip_list_marker(trimmed);
+    let c = caps(&BUTTON, &raw)?;
+    let target = c.get(2)?;
+    let mut t = target.as_str().trim_end();
+    let mut suffix = "";
+    if let Some(m) = CONFIRM.as_ref().and_then(|r| r.find(t)) {
+        suffix = &t[m.start()..];
+        t = t[..m.start()].trim_end();
+    }
+    if is_match(&CHAT, t) {
+        return None;
+    }
+    // 解析と同じく、`workflow` の語の無い実行先も名前として読む。
+    let name = caps(&WORKFLOW, t).map_or_else(|| t.to_string(), |c| cap(&c, 1));
+    let to = renames.get(name.trim())?;
+    // raw は trimmed の末尾の部分で、trimmed は line の中にある。実行先の位置を line の位置に直す。
+    let start =
+        (line.len() - line.trim_start().len()) + (trimmed.len() - raw.len()) + target.start();
+    let end = (line.len() - line.trim_start().len()) + trimmed.len();
+    Some(format!(
+        "{}workflow {to}{suffix}{}",
+        &line[..start],
+        &line[end..]
+    ))
+}
+
 #[cfg(test)]
 mod pattern_tests {
     use super::*;
@@ -579,5 +630,42 @@ mod pattern_tests {
         ] {
             assert!(r.is_some());
         }
+    }
+
+    #[test]
+    fn retargets_only_matching_workflow_buttons() {
+        let renames: std::collections::HashMap<String, String> =
+            [("見積照会の受付".to_string(), "flow-abc".to_string())].into();
+        let src = "app 受付\n品番 = text\nbutton 受付する -> workflow 見積照会の受付\n- ボタン 急ぎ → ワークフロー: 見積照会の受付 確認\nbutton 別 -> workflow ほかの受付\nbutton 相談 -> chat\nbutton 名前だけ => 見積照会の受付 ";
+        let out = super::retarget_workflow_buttons(src, &renames);
+        assert_eq!(
+            out,
+            "app 受付\n品番 = text\nbutton 受付する -> workflow flow-abc\n- ボタン 急ぎ → workflow flow-abc 確認\nbutton 別 -> workflow ほかの受付\nbutton 相談 -> chat\nbutton 名前だけ => workflow flow-abc "
+        );
+        // 書き換えた後も、解析した実行先は新しい名前になる（確認の指定も残る）。
+        let parsed = crate::parse_block(&out, None);
+        let fig = parsed.figure.expect("図");
+        let targets: Vec<(String, bool)> = crate::figure_actions(&fig)
+            .into_iter()
+            .map(|a| {
+                (
+                    match a.target {
+                        crate::ActionTarget::Workflow { name } => name,
+                        crate::ActionTarget::Chat => "chat".into(),
+                    },
+                    a.confirm,
+                )
+            })
+            .collect();
+        assert_eq!(targets[0].0, "flow-abc");
+        assert_eq!(targets[1], ("flow-abc".to_string(), true));
+        assert_eq!(targets[2].0, "ほかの受付");
+        assert_eq!(
+            super::retarget_workflow_buttons(
+                src,
+                &std::collections::HashMap::<String, String>::default()
+            ),
+            src
+        );
     }
 }

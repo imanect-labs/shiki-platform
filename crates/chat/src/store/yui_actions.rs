@@ -378,6 +378,9 @@ impl ChatStore {
         // 表示名で、画面の参照と一致するとは限らない。
         let actions = yui::figure_actions(&block.figure);
         let mut workflows: Vec<(String, Uuid, i64)> = Vec::new();
+        // 同じワークフローを別の名前（内部名と表示名など）で指すボタンは、最初の名前にそろえる（ミニアプリは 1 つの
+        // ワークフローを 1 つの別名で束ねる・shiki-test#110）。
+        let mut renames: HashMap<String, String> = HashMap::new();
         for (action_id, id, version) in rows {
             let Some(name) = action_id.split_once(':').and_then(|(_, a)| {
                 actions
@@ -390,8 +393,12 @@ impl ChatStore {
             }) else {
                 continue;
             };
-            if !workflows.iter().any(|(n, _, _)| *n == name) {
-                workflows.push((name, id, version));
+            match workflows.iter().find(|(n, w, _)| *n == name || *w == id) {
+                None => workflows.push((name, id, version)),
+                Some((first, _, _)) if *first != name => {
+                    renames.insert(name, first.clone());
+                }
+                Some(_) => {}
             }
         }
         let title = match &block.figure {
@@ -400,7 +407,7 @@ impl ChatStore {
             | yui::Figure::Plan { base, .. } => base.title.clone(),
         };
         Ok(Some(YuiAppDraft {
-            source: block.source,
+            source: yui::retarget_workflow_buttons(&block.source, &renames),
             title,
             workflows,
         }))
