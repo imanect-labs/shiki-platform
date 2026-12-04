@@ -492,11 +492,13 @@ test("読み込み済みのスキーマの改訂が購読に遅れて届いて�
   // スキーマの改訂（fsm_ref の付与）がまだ採番されていなければ、購読を始めた後に schema.changed として届く。
   // 1 ページ目の基準位置を 0 にして、この状態を毎回作る。
   let firstPages = 0;
+  let staleSnapshot = true;
   await page.route(new RegExp(`/api/data/tables/${tableId}/query$`), async (route) => {
     const body = route.request().postDataJSON() as { cursor?: string; with_count?: boolean };
     const res = await route.fetch();
     if (body.cursor || body.with_count) return route.fulfill({ response: res });
     firstPages += 1;
+    if (!staleSnapshot) return route.fulfill({ response: res });
     return route.fulfill({ response: res, json: { ...((await res.json()) as object), snapshot_seq: 0 } });
   });
   // 購読の開始は、セルを選んでから通す（改訂が届く前の読込の回数と選択を確かめておく）。
@@ -537,8 +539,9 @@ test("読み込み済みのスキーマの改訂が購読に遅れて届いて�
     schema: { fields: Record<string, unknown>[] } & Record<string, unknown>;
     schema_version: number;
   };
-  // 画面のスキーマの取り直しが 1 回失敗しても、同じ改訂がもう一度届いたときに読み飛ばさず取り直す（版を取り直しの
-  // 完了前に進めない）。基準位置は 0 のままなので、読み直した後の購読は同じ改訂をもう一度受ける。
+  // 読み込んだ後の改訂は、本来の基準位置で確かめる（読み直した後の購読は改訂より後から始まり、同じ改訂はもう届かない）。
+  // 画面のスキーマの取り直しが一時的に 1 回失敗しても、画面が自分で取り直して新しい列に追いつく。
+  staleSnapshot = false;
   let failTableOnce = true;
   await page.route(new RegExp(`/api/data/tables/${tableId}$`), async (route) => {
     if (route.request().method() === "GET" && failTableOnce) {
