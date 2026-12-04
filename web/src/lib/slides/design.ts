@@ -199,7 +199,7 @@ ${el} {
   ${themeVars(theme)};
   position: absolute; left: 96px; right: 96px; bottom: 24px; z-index: 3; margin: 0;
   display: flex; align-items: baseline; gap: 24px; pointer-events: none; user-select: none;
-  font-family: var(--slide-font-body); font-size: 14px; line-height: 1.2; color: var(--slide-muted);
+  font-family: var(--slide-font-body); font-size: 12px; line-height: 1.2; color: var(--slide-muted);
 }
 ${el} .slide-footer { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 ${el} .slide-page { flex: none; margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -233,7 +233,7 @@ ${r} {
   display: flex; flex-direction: column; justify-content: center;
   padding: 72px 96px;
   font-family: var(--slide-font-body); color: var(--slide-fg); background: ${bg};
-  font-size: 26px; line-height: 1.55;
+  font-size: 18px; line-height: 1.8;
   line-break: strict; word-break: auto-phrase; overflow-wrap: anywhere;
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
 }
@@ -241,15 +241,15 @@ ${r} h1, ${r} h2, ${r} h3, ${r} h4 {
   font-family: var(--slide-font-heading); color: var(--slide-heading);
   margin: 0; text-wrap: balance;
 }
-${r} h1 { font-size: 64px; font-weight: 800; line-height: 1.2; letter-spacing: -0.01em; margin-bottom: 24px; }
-${r} h2 { font-size: 44px; font-weight: 700; line-height: 1.25; margin-bottom: 28px; }
-${r} h3 { font-size: 30px; font-weight: 700; line-height: 1.35; margin-bottom: 12px; }
-${r} h4 { font-size: 24px; font-weight: 700; line-height: 1.4; margin-bottom: 8px; }
-${r} p { margin: 0 0 14px; }
+${r} h1 { font-size: 48px; font-weight: 800; line-height: 1.25; letter-spacing: -0.01em; margin-bottom: 24px; }
+${r} h2 { font-size: 32px; font-weight: 700; line-height: 1.4; margin-bottom: 20px; }
+${r} h3 { font-size: 22px; font-weight: 700; line-height: 1.45; margin-bottom: 8px; }
+${r} h4 { font-size: 18px; font-weight: 700; line-height: 1.5; margin-bottom: 6px; }
+${r} p { margin: 0 0 10px; }
 /* 最後の行が 1 語だけ残る組みを避ける（和文は特に目立つ）。 */
 ${r} p, ${r} li { text-wrap: pretty; }
-${r} ul, ${r} ol { margin: 0 0 14px; padding-left: 1.3em; }
-${r} li { margin: 0 0 12px; padding-left: 0.2em; }
+${r} ul, ${r} ol { margin: 0 0 10px; padding-left: 1.3em; }
+${r} li { margin: 0 0 6px; padding-left: 0.2em; }
 ${r} li::marker { color: var(--slide-accent); font-weight: 700; }
 ${r} a { color: var(--slide-accent); text-decoration: underline; text-underline-offset: 0.15em; }
 ${r} strong, ${r} b { font-weight: 700; color: var(--slide-heading); }
@@ -262,12 +262,12 @@ ${r} blockquote {
 }
 ${r} pre, ${r} code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
 ${r} code { font-size: 0.9em; background: var(--slide-surface); border-radius: 6px; padding: 0.1em 0.35em; }
-${r} pre { font-size: 20px; line-height: 1.5; background: var(--slide-surface); border-radius: 14px; padding: 20px 24px; margin: 0 0 16px; overflow: hidden; }
+${r} pre { font-size: 15px; line-height: 1.6; background: var(--slide-surface); border-radius: 10px; padding: 16px 20px; margin: 0 0 16px; overflow: hidden; }
 ${r} pre code { background: none; padding: 0; font-size: inherit; }
 /* 表は地を敷かない罫線だけの組み（角の無い形なので、角丸のカードと並べても不揃いにならない）。
    見出し行はアクセントの太い下罫、先頭列は行の見出しとして太字・狭めの固定幅にする。 */
-${r} table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 22px; line-height: 1.45; margin: 0 0 16px; }
-${r} th, ${r} td { padding: 16px 20px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--slide-border); }
+${r} table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 16px; line-height: 1.6; margin: 0 0 16px; }
+${r} th, ${r} td { padding: 12px 16px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--slide-border); }
 ${r} th { color: var(--slide-heading); font-weight: 700; padding-top: 0; border-bottom: 3px solid var(--slide-accent); }
 ${r} tr > :first-child { width: 26%; padding-left: 0; }
 /* 左端と同じく右端も表の罫線の端に揃える（右寄せの数値の列が、罫線の端から浮かない）。 */
@@ -288,10 +288,10 @@ ${r} .layout-title, ${r} .layout-section {
 }
 ${r} :is(.layout-title, .layout-section) :is(h1, h2, h3, .eyebrow, .lead, strong) { color: var(--slide-panel-fg); }
 ${r} :is(.layout-title, .layout-section) .lead { opacity: 0.86; }
-${r} .layout-title h1 { font-size: 76px; margin-bottom: 24px; }
-${r} .layout-section h1 { font-size: 68px; margin-bottom: 20px; }
+${r} .layout-title h1 { font-size: 60px; margin-bottom: 20px; }
+${r} .layout-section h1 { font-size: 52px; margin-bottom: 16px; }
 ${r} .section-num {
-  font-family: var(--slide-font-heading); font-size: 120px; font-weight: 800; line-height: 1;
+  font-family: var(--slide-font-heading); font-size: 96px; font-weight: 800; line-height: 1;
   letter-spacing: -0.03em; color: var(--slide-accent); margin: 0 0 24px;
 }
 /* 章扉の番号は右上に大きく細く置き、章の区切りを遠目にも分かる目印にする。 */
@@ -302,7 +302,11 @@ ${r} .layout-section .section-num {
 ${r} :is(.layout-title, .layout-section) .accent-bar { background: var(--slide-panel-fg); }
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
-${r} .layout-content > h2 { margin-bottom: 48px; }
+${r} .layout-content > h2 { margin-bottom: 32px; }
+/* 見出しの直後の導入文は見出しを補う地の文として本文の色で置き、本文との間を空ける（淡い色では注記に見えた）。 */
+${r} .layout-content > h2 + .lead { margin: -12px 0 32px; max-width: 62em; color: var(--slide-fg); font-size: 18px; line-height: 1.8; }
+/* 段落や箇条の後に続く小見出しは、前の項目との間を空けて項目の区切りを示す。 */
+${r} :is(p, ul, ol) + :is(h3, h4) { margin-top: 24px; }
 /* 見出しの上のラベルは見出しの位置を動かさない（ラベルの有無で見出しが上下しない）。 */
 ${r} .layout-message { justify-content: center; }
 /* 見出しの後ろに書かれたラベルも、同じ左上の章ラベルとして扱う（書く順でラベルの位置が変わらない）。 */
@@ -312,13 +316,13 @@ ${r} .layout-content > .eyebrow:is(:first-child, h2 + *), ${r} .layout-message >
 }
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
 /* 締めの補足は下の段ほど弱く（リードの後ろの地の文がリードより明るく見えていた）。 */
-${r} .layout-center > .lead ~ p:not([class]) { font-size: 22px; color: var(--slide-muted); }
+${r} .layout-center > .lead ~ p:not([class]) { font-size: 16px; color: var(--slide-muted); }
 ${r} .layout-message > .cols { gap: 64px; align-items: center; }
 /* 言い切りと補足は 3:2（補足が 1 行 10 字ほどの細い段になっていた）。 */
 ${r} .layout-message > .cols > .grow { flex: 3 1 0; }
 ${r} .layout-message > .cols > :not(.grow) { flex: 2 1 0; }
 ${r} .layout-quote { justify-content: center; }
-${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 46px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
+${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 36px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
 ${r} .layout-split { flex-direction: row; padding: 0; }
 ${r} .layout-split > * { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
 ${r} .layout-split > * > .footnote { left: 72px; right: 72px; }
@@ -329,14 +333,16 @@ ${r} .layout-split > .panel:first-child { padding-left: 96px; }
 ${r} .layout-split > .panel { background: var(--slide-panel); color: var(--slide-panel-fg); flex: 0 0 42%; }
 ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-split > .panel h3,
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
+/* 色面の言い切りは本文の見出しより一段大きく（本文側の段落と同じ大きさに見えていた）。 */
+${r} .layout-split > .panel h2 { font-size: 40px; line-height: 1.4; }
 
 /* ── 部品 ── */
 /* 字間は和文のラベルが間延びしない幅に留める（英字の大文字ラベルとも兼ねる）。 */
-${r} .eyebrow { font-size: 20px; font-weight: 700; letter-spacing: 0.08em; color: var(--slide-accent); margin: 0 0 16px; }
-${r} .lead { font-size: 30px; line-height: 1.55; color: var(--slide-muted); margin: 0 0 16px; }
+${r} .eyebrow { font-size: 14px; font-weight: 700; letter-spacing: 0.06em; color: var(--slide-accent); margin: 0 0 16px; }
+${r} .lead { font-size: 20px; line-height: 1.7; color: var(--slide-muted); margin: 0 0 16px; }
 ${r} .muted { color: var(--slide-muted); }
 ${r} .accent { color: var(--slide-accent); }
-${r} .small { font-size: 20px; }
+${r} .small { font-size: 14px; }
 ${r} .accent-bar { width: 96px; height: 8px; border-radius: 4px; background: var(--slide-accent); margin: 0 0 32px; flex: none; }
 ${r} .cols { display: flex; gap: 40px; align-items: stretch; margin: 0 0 16px; }
 ${r} .cols > * { flex: 1 1 0; min-width: 0; }
@@ -345,57 +351,57 @@ ${r} .cols > div:not(.card):not(.card-accent):has(> h3:first-child) { border-top
 ${r} .cols > .grow { flex: 2 1 0; }
 /* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
-${r} .cols:has(> :nth-child(3)) > * > p:not([class]), ${r} .cols:has(> :nth-child(3)) > * li { font-size: 22px; line-height: 1.6; }
+${r} .cols:has(> :nth-child(3)) > * > p:not([class]), ${r} .cols:has(> :nth-child(3)) > * li { font-size: 16px; line-height: 1.75; }
 ${r} .cols > * > ul, ${r} .cols > * > ol { padding-left: 1.1em; }
 /* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
-${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 20px; padding: 32px 36px; }
+${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px; padding: 24px 28px; }
 ${r} .card > :last-child { margin-bottom: 0; }
-${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 20px; padding: 32px 36px; }
+${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 12px; padding: 24px 28px; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
-${r} .stat-value { font-family: var(--slide-font-heading); font-size: 72px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
+${r} .stat-value { font-family: var(--slide-font-heading); font-size: 56px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
 /* カードの中の数値はカードの幅に応じて下げる。単位は途中で折り返さず、収まらなければ単位ごと次の行へ送る
    （3〜4 枚並びで「万円」が「万」と「円」に割れていた）。 */
 ${r} .card, ${r} .card-accent { container-type: inline-size; }
-${r} .card .stat-value, ${r} .card-accent .stat-value { font-size: min(72px, 24cqi); }
+${r} .card .stat-value, ${r} .card-accent .stat-value { font-size: min(56px, 24cqi); }
 ${r} .stat-value .unit { white-space: nowrap; }
 ${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
-${r} .stat-label { font-size: 22px; color: var(--slide-muted); margin: 0; }
+${r} .stat-label { font-size: 16px; color: var(--slide-muted); margin: 0; }
 /* 数値のカードは、何の数かを上の札で先に示し、数そのものは大きく細く置いて中央に揃える
    （太く小さい数の下に淡い説明が付く組みは、数が並んでも何の数かが目に入りにくかった）。 */
 ${r} :is(.card, .card-accent):has(> .stat-value) { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 28px; }
 /* 札が 2 行に折り返したカードがあっても、数値の高さが列ごとに揃うよう数値以下を下端に寄せる。 */
-${r} :is(.card, .card-accent) > .stat-value { order: 1; font-size: min(112px, 30cqi); font-weight: 300; line-height: 1; letter-spacing: -0.03em; margin: auto 0 4px; padding-top: 20px; }
+${r} :is(.card, .card-accent) > .stat-value { order: 1; font-size: min(96px, 30cqi); font-weight: 300; line-height: 1; letter-spacing: -0.03em; margin: auto 0 4px; padding-top: 20px; }
 ${r} :is(.card, .card-accent) > .stat-value .unit { font-size: 0.3em; font-weight: 800; color: var(--slide-heading); margin-left: 0.12em; }
 ${r} .card-accent > .stat-value .unit { color: var(--slide-panel-fg); }
 ${r} :is(.card, .card-accent) > .stat-label {
   order: 0; align-self: stretch; padding: 8px 16px; border-radius: 10px; background: var(--slide-panel);
-  color: var(--slide-panel-fg); font-size: 20px; font-weight: 700; line-height: 1.4;
+  color: var(--slide-panel-fg); font-size: 15px; font-weight: 700; line-height: 1.5;
 }
 ${r} .card-accent > .stat-label { background: var(--slide-panel-fg); color: var(--slide-panel); }
-${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 20px; }
+${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 14px; }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
 ${r} .steps.row { flex-direction: row; gap: 0; }
 ${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
 /* 横並びの手順は番号の円を 1 本の線でつなぐ（各段の上罫を円の中心の高さに通す。擬似要素は pptx に
    変換できないので罫線で描く）。最後の段は線を持たず、線は最後の円で終わる。 */
-${r} .steps.row > .step { border-top: 3px solid var(--slide-border); margin-top: 28px; padding-right: 32px; }
+${r} .steps.row > .step { border-top: 3px solid var(--slide-border); margin-top: 22px; padding-right: 32px; }
 ${r} .steps.row > .step:last-child { border-top: 0; padding-top: 3px; padding-right: 0; }
-${r} .steps.row > .step > .step-num { margin-top: -29.5px; }
+${r} .steps.row > .step > .step-num { margin-top: -23.5px; }
 ${r} .step { display: flex; gap: 24px; align-items: flex-start; }
 ${r} .steps.row .step { flex-direction: column; gap: 16px; }
-${r} .step p { margin: 0; color: var(--slide-muted); font-size: 22px; }
+${r} .step p { margin: 0; color: var(--slide-muted); font-size: 16px; }
 ${r} .step .step-num {
-  flex: none; width: 56px; height: 56px; border-radius: 28px; background: var(--slide-accent); color: var(--slide-accent-fg);
-  font-size: 26px; font-weight: 800; line-height: 56px; text-align: center; margin: 0;
+  flex: none; width: 44px; height: 44px; border-radius: 22px; background: var(--slide-accent); color: var(--slide-accent-fg);
+  font-size: 20px; font-weight: 800; line-height: 44px; text-align: center; margin: 0;
 }
 ${r} .step h3 { margin-bottom: 6px; }
 /* 段・カードの先頭に置く色帯の見出し。 */
 ${r} .heading-bar {
-  background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 26px; font-weight: 700; line-height: 1.4;
-  text-align: center; border-radius: 4px; padding: 12px 20px; margin: 0 0 20px;
+  background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 18px; font-weight: 700; line-height: 1.5;
+  text-align: center; border-radius: 4px; padding: 10px 16px; margin: 0 0 16px;
 }
 /* 見出しは本文より小さくしない（3 列以上は本文が 22px に下がるので、帯も 1 段下げる）。 */
-${r} .cols:has(> :nth-child(3)) > * > .heading-bar { font-size: 24px; }
+${r} .cols:has(> :nth-child(3)) > * > .heading-bar { font-size: 16px; }
 /* 地の無い段の先頭に置いた見出し帯は、段ごと淡い箱にして帯をその見出しにする（段が伸びても列の輪郭が残る）。
    pptx で角の丸みがずれないよう、箱と帯は角を立てる。 */
 ${r} .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child) {
@@ -411,12 +417,12 @@ ${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(-
    段を帯まで伸ばすと、カードの中が空いたり、数値や手順の位置が中身の量で揺れたりした）。 */
 ${r} .takeaway {
   margin: auto 0 28px; padding: 18px 28px; background: var(--slide-surface); border-left: 6px solid var(--slide-accent);
-  font-family: var(--slide-font-heading); font-size: 24px; font-weight: 700; line-height: 1.5; color: var(--slide-heading);
+  font-family: var(--slide-font-heading); font-size: 18px; font-weight: 700; line-height: 1.6; color: var(--slide-heading);
 }
 ${r} .layout-content > :has(+ .takeaway) { margin-bottom: 32px; }
 /* 結論を大きく言い切る一文（メッセージスライドの左など）。 */
 ${r} .statement {
-  font-family: var(--slide-font-heading); font-size: 44px; font-weight: 800; line-height: 1.4;
+  font-family: var(--slide-font-heading); font-size: 36px; font-weight: 800; line-height: 1.45;
   color: var(--slide-heading); margin: 0 0 16px; text-wrap: balance;
 }
 /* 目次。番号は span.agenda-num に書く（擬似要素の連番は pptx に変換できない）。 */
@@ -424,16 +430,16 @@ ${r} .agenda { list-style: none; padding: 0; margin: 0; }
 ${r} .agenda > li {
   display: flex; align-items: baseline; gap: 32px; margin: 0; padding: 18px 0 18px;
   border-bottom: 1px solid var(--slide-border); font-family: var(--slide-font-heading);
-  font-size: 30px; font-weight: 700; line-height: 1.4; color: var(--slide-heading);
+  font-size: 26px; font-weight: 700; line-height: 1.5; color: var(--slide-heading);
 }
 ${r} .agenda > li:first-child { padding-top: 0; }
 ${r} .agenda-num {
   flex: none; width: 2.2em; font-size: 36px; font-weight: 800; line-height: 1; color: var(--slide-accent);
   letter-spacing: -0.02em;
 }
-${r} .tag { display: inline-block; font-size: 18px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
-${r} .quote-by { font-size: 24px; color: var(--slide-muted); margin: 0; }
-${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 16px; color: var(--slide-muted); margin: 0; }
+${r} .tag { display: inline-block; font-size: 13px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
+${r} .quote-by { font-size: 16px; color: var(--slide-muted); margin: 0; }
+${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 12px; line-height: 1.6; color: var(--slide-muted); margin: 0; }
 ${r} .center { text-align: center; }
 ${r} .grow { flex: 1 1 auto; }
 ${chartCss(r)}
@@ -467,13 +473,13 @@ ${r} .chart-col {
 }
 ${r} .chart-col > * { grid-row: 1; grid-column: 1; align-self: end; }
 ${r} .chart-value {
-  margin: 0 0 calc(var(--chart-bar) + 8px); font-family: var(--slide-font-heading); font-size: 28px;
+  margin: 0 0 calc(var(--chart-bar) + 8px); font-family: var(--slide-font-heading); font-size: 22px;
   font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
 }
 ${r} .chart-bar { width: 56%; max-width: 120px; height: ${CHART_BAR_MAX / 2}px; margin: 0; background: var(--slide-accent); }
 ${r} .chart-col > .chart-label {
   grid-row: 2; grid-column: 1; align-self: stretch; justify-self: stretch; margin: 0; padding-top: 10px;
-  border-top: 2px solid var(--slide-border); font-size: 20px; line-height: 1.4; text-align: center;
+  border-top: 2px solid var(--slide-border); font-size: 14px; line-height: 1.5; text-align: center;
   color: var(--slide-muted);
 }
 ${each(CHART_STEPS, (n) => `${r} .chart-bar.h-${n} { height: ${(CHART_BAR_MAX * n) / 100}px; }`)}
@@ -487,10 +493,10 @@ ${r} .hbars {
 ${r} .hbars > * { grid-column: 1 / -1; }
 ${r} .hbar { display: grid; grid-template-columns: subgrid; align-items: center; }
 ${r} .hbar > * { margin: 0; }
-${r} .hbar-label { min-width: 4em; font-size: 24px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
+${r} .hbar-label { min-width: 4em; font-size: 16px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
 ${r} .hbar-fill { height: 40px; width: 50%; background: var(--slide-accent); }
 ${r} .hbar-value {
-  font-family: var(--slide-font-heading); font-size: 30px; font-weight: 800; line-height: 1.2;
+  font-family: var(--slide-font-heading); font-size: 22px; font-weight: 800; line-height: 1.2;
   color: var(--slide-heading); text-align: right; white-space: nowrap;
 }
 ${each(CHART_STEPS, (n) => `${r} .hbar-fill.w-${n} { width: ${n}%; }`)}
@@ -505,14 +511,14 @@ ${r} .gantt-row {
   min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--slide-border);
 }
 ${r} .gantt-row > * { grid-row: 1; margin: 0; }
-${r} .gantt-label { grid-column: 1; padding-right: 16px; font-size: 22px; font-weight: 700; line-height: 1.35; color: var(--slide-heading); }
+${r} .gantt-label { grid-column: 1; padding-right: 16px; font-size: 15px; font-weight: 700; line-height: 1.35; color: var(--slide-heading); }
 ${r} .gantt-bar {
   grid-column-end: span 1; padding: 8px 12px; background: var(--slide-accent); color: var(--slide-accent-fg);
-  font-size: 18px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 13px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-heading); }
 ${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid var(--slide-accent); }
-${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 18px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
+${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 13px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .from-${n} { grid-column-start: ${n + 1}; }`)}
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span ${n}; }`)}
 /* 内訳表。数値の列は右に揃え、合計行は直前の行の太い下罫と太字で区切る（地を塗ると、塗りの内側に字下げが要って
