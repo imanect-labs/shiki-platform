@@ -10,14 +10,18 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/use-toast";
 import {
+  AsideNote,
   DetailLoading,
   DetailMissing,
   DetailSection,
   DetailShell,
+  FactList,
   useLoad,
 } from "@/components/store/store-shared";
 import {
+  ExampleText,
   SkillAction,
+  splitExample,
   loadSkills,
   skillState,
   withInstalled,
@@ -61,14 +65,10 @@ export default function StoreSkillPage() {
     }
   };
 
-  const facts = [
-    "スキル",
-    item.guide ? "公式" : "社内",
-    item.entry ? `v${item.entry.version}` : null,
-    item.guide?.category ?? null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const facts = ["スキル", item.guide ? "公式" : "社内", item.guide?.category ?? null].filter(Boolean).join(" · ");
+  const command = item.guide?.examples.map((e) => splitExample(e).command).find(Boolean) ?? null;
+  const reads = item.guide?.reads ?? [];
+  const sends = item.guide?.sends ?? [];
 
   return (
     <DetailShell
@@ -78,55 +78,93 @@ export default function StoreSkillPage() {
       description={item.guide ? <p>{item.guide.summary}</p> : null}
       actions={
         <>
-          <SkillAction
-            s={item}
-            size="default"
-            busy={actions.busy === item.name}
-            onInstall={() => void actions.install(item)}
-            onRemove={() => actions.remove(item)}
-          />
           {usable ? (
             <Button variant={state === "available" ? "default" : "outline"} onClick={() => void startChat()} disabled={starting}>
               {starting ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
               チャットで使う
             </Button>
           ) : null}
+          {state === "available" ? null : (
+            <SkillAction
+              s={item}
+              size="default"
+              busy={actions.busy === item.name}
+              onInstall={() => void actions.install(item)}
+              onRemove={() => actions.remove(item)}
+            />
+          )}
+        </>
+      }
+      aside={
+        <>
+          <FactList
+            items={[
+              ...(command ? ([["呼び出し", <span key="c" className="font-mono">{command}</span>]] as [string, React.ReactNode][]) : []),
+              ...(item.entry ? ([["版", `v${item.entry.version}`]] as [string, string][]) : []),
+              ["提供元", item.guide ? "公式" : "社内"],
+              ...(state === "available"
+                ? ([["状態", <span key="s" data-testid="store-skill-available">組織に入っていて、だれでも使えます</span>]] as [
+                    string,
+                    React.ReactNode,
+                  ][])
+                : []),
+              ["名前", <span key="n" className="font-mono">{item.name}</span>],
+            ]}
+          />
+          {state === "missing" ? (
+            <AsideNote>この組織には未導入です。管理者が公式スキルを取り込むと使えるようになります。</AsideNote>
+          ) : null}
         </>
       }
     >
       {item.guide && item.guide.examples.length > 0 ? (
         <DetailSection title="頼み方の例">
-          <ul className="divide-y border-y">
-            {item.guide.examples.map((ex) => (
-              <li key={ex} className="py-2">
-                {ex}
-              </li>
-            ))}
-          </ul>
+          <div className="rounded-xl border bg-muted/40 px-4 py-6 md:px-10 md:py-10">
+            <ul className="flex flex-col items-end gap-3" aria-label="頼み方の例">
+              {item.guide.examples.map((ex) => (
+                <li
+                  key={ex}
+                  className="max-w-[88%] rounded-2xl bg-secondary px-4 py-2.5 text-[15px] leading-relaxed text-secondary-foreground [overflow-wrap:anywhere]"
+                >
+                  <ExampleText text={ex} />
+                </li>
+              ))}
+            </ul>
+          </div>
+          {command ? (
+            <p className="mt-2 text-[12.5px] text-muted-foreground">
+              チャットの入力欄で <span className="font-mono text-foreground">{command}</span> に続けて頼みます。
+            </p>
+          ) : null}
         </DetailSection>
       ) : null}
 
       {item.guide ? (
         <DetailSection title="扱うデータ">
-          <dl className="divide-y border-y">
-            <div className="grid grid-cols-[8rem_minmax(0,1fr)] gap-3 py-2">
-              <dt className="text-muted-foreground">読むもの</dt>
-              <dd>{item.guide.reads?.length ? item.guide.reads.join("、") : "なし"}</dd>
-            </div>
-            <div className="grid grid-cols-[8rem_minmax(0,1fr)] gap-3 py-2">
-              <dt className="text-muted-foreground">外部に送るもの</dt>
-              <dd>{item.guide.sends?.length ? item.guide.sends.join("、") : "なし"}</dd>
-            </div>
-          </dl>
+          <div className="grid gap-x-8 gap-y-5 border-y py-4 md:grid-cols-2">
+            <DataList label="読むもの" items={reads} />
+            <DataList label="外部に送るもの" items={sends} />
+          </div>
         </DetailSection>
-      ) : null}
-
-      {state === "missing" ? (
-        <p className="text-[13px] text-muted-foreground">
-          この組織には未導入です。管理者が公式スキルを取り込むと使えるようになります。
-        </p>
       ) : null}
       {actions.confirm}
     </DetailShell>
+  );
+}
+
+function DataList({ label, items }: { label: string; items: string[] }) {
+  return (
+    <div>
+      <h3 className="text-[12.5px] text-muted-foreground">{label}</h3>
+      {items.length === 0 ? (
+        <p className="mt-1">なし</p>
+      ) : (
+        <ul className="mt-1 flex flex-col gap-1">
+          {items.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

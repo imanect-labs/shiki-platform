@@ -10,14 +10,17 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/use-toast";
 import {
+  AsideNote,
   DetailLoading,
   DetailMissing,
   DetailSection,
   DetailShell,
+  FactList,
   publisherLabel,
   useLoad,
 } from "@/components/store/store-shared";
 import { TRIGGER_KIND_LABEL } from "@/components/store/store-workflows";
+import { FlowRail } from "@/components/store/workflow-flow";
 import { getStoreWorkflow } from "@/lib/store-api";
 import { copyStoreWorkflow } from "@/lib/store-create";
 import { scopeLabel } from "@/lib/workflow-scopes";
@@ -60,24 +63,36 @@ export default function StoreWorkflowPage() {
           コピーして編集
         </Button>
       }
+      aside={
+        <>
+          <FactList
+            items={[
+              ["起動", data.trigger.label],
+              ["手順", `${data.steps.length} つ`],
+              ...(data.connections.length > 0 ? ([["使うもの", data.connections.join("、")]] as [string, string][]) : []),
+              ["作成先", "自分のワークフロー（無効）"],
+            ]}
+          />
+          <AsideNote>
+            コピーは無効の状態で作成されます。有効にすると、同意した権限の範囲で、あなたの権限で動きます。
+          </AsideNote>
+        </>
+      }
     >
       <DetailSection title="流れ">
-        <ol className="flex flex-col">
-          <FlowStep n="起動" text={data.trigger.label} />
-          {data.steps.map((s, i) => (
-            <FlowStep key={s} n={String(i + 1)} text={s} />
-          ))}
-          <FlowStep n="結果" text={data.result} strong />
-        </ol>
+        <FlowRail trigger={data.trigger.label} steps={data.steps} result={data.result} />
       </DetailSection>
 
       {data.setup.length > 0 ? (
         <DetailSection title="コピー後に設定すること">
-          <ul className="list-disc space-y-1 pl-5 marker:text-muted-foreground">
-            {data.setup.map((s) => (
-              <li key={s}>{s}</li>
+          <ol className="divide-y border-y">
+            {data.setup.map((s, i) => (
+              <li key={s} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-4 py-2.5">
+                <span className="text-right text-[12.5px] tabular-nums text-muted-foreground">{i + 1}</span>
+                <span>{s}</span>
+              </li>
             ))}
-          </ul>
+          </ol>
         </DetailSection>
       ) : null}
 
@@ -87,7 +102,7 @@ export default function StoreWorkflowPage() {
         ) : (
           <dl className="divide-y border-y">
             {data.declared_scopes.map((s) => (
-              <div key={s} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
+              <div key={s} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2.5">
                 <dt>{scopeLabel(s)}</dt>
                 <dd className="font-mono text-[12px] text-muted-foreground">{s}</dd>
               </div>
@@ -95,25 +110,6 @@ export default function StoreWorkflowPage() {
           </dl>
         )}
       </DetailSection>
-
-      {data.connections.length > 0 ? (
-        <DetailSection title="使うもの">
-          <p>{data.connections.join("、")}</p>
-        </DetailSection>
-      ) : null}
-
-      <p className="text-[13px] text-muted-foreground">
-        コピーは無効の状態で作成されます。有効にすると、同意した権限の範囲で、あなたの権限で動きます。
-      </p>
     </DetailShell>
-  );
-}
-
-function FlowStep({ n, text, strong }: { n: string; text: string; strong?: boolean }) {
-  return (
-    <li className="grid grid-cols-[3rem_minmax(0,1fr)] gap-3 border-b py-2 first:border-t">
-      <span className="text-[12.5px] tabular-nums text-muted-foreground">{n}</span>
-      <span className={strong ? "font-medium" : undefined}>{text}</span>
-    </li>
   );
 }

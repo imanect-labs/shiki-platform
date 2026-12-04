@@ -10,6 +10,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -49,6 +50,7 @@ import {
   matchesQuery,
   useLoad,
 } from "./store-shared";
+import { startMakerChat } from "./create-menu";
 
 /// 申請の理由の上限（サーバの `MAX_REQUEST_TEXT` と同じ）。
 const MAX_REASON = 1000;
@@ -211,9 +213,11 @@ export function StoreApps({
       ) : data === null ? (
         <SectionLoading />
       ) : visible.length === 0 ? (
-        <SectionEmpty>
-          {query ? `「${query}」に合うアプリはありません。` : "公開されているアプリはありません。"}
-        </SectionEmpty>
+        query ? (
+          <SectionEmpty>{`「${query}」に合うアプリはありません。`}</SectionEmpty>
+        ) : (
+          <AppsEmpty />
+        )
       ) : (
         <StoreList label="アプリ">
           {visible.map((r) => {
@@ -245,6 +249,56 @@ export function StoreApps({
       )}
       <RequestDialog entry={asking} onClose={() => setAsking(null)} />
     </section>
+  );
+}
+
+/// 組織にまだアプリが公開されていない: どうすればここに並ぶかと、作る口を出す。
+function AppsEmpty() {
+  const router = useRouter();
+  const [busy, setBusy] = React.useState(false);
+  const make = async () => {
+    setBusy(true);
+    try {
+      const href = await startMakerChat("apps");
+      if (href) {
+        router.push(href);
+        return;
+      }
+      toast({
+        variant: "destructive",
+        title: "アプリを作るスキルがこの組織にありません",
+        description: "管理者が公式スキルを取り込むと使えるようになります。",
+      });
+    } catch (e) {
+      toast({
+        variant: "destructive",
+        title: "チャットを開始できませんでした",
+        description: e instanceof Error ? e.message : String(e),
+      });
+    }
+    setBusy(false);
+  };
+  return (
+    <div
+      data-testid="store-apps-empty"
+      className="flex flex-col gap-4 border-y py-6 md:flex-row md:items-center md:justify-between"
+    >
+      <div className="max-w-prose">
+        <p className="text-sm font-medium">組織に公開されたアプリはまだありません</p>
+        <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+          アプリの画面で公開すると、ここに並びます。ほかのメンバーは中身と要求する権限を確かめて、導入を申請できます。
+        </p>
+      </div>
+      <div className="flex shrink-0 gap-2">
+        <Button variant="outline" onClick={() => void make()} disabled={busy}>
+          {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+          AI と作る
+        </Button>
+        <Button variant="ghost" asChild>
+          <Link href="/apps">アプリの一覧</Link>
+        </Button>
+      </div>
+    </div>
   );
 }
 

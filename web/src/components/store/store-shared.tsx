@@ -78,12 +78,13 @@ export function StoreList({ label, children, testId }: { label: string; children
   );
 }
 
-/// 一覧の 1 行。左に題と 1 行の説明、右に事実（muted）と操作。行全体が詳細へのリンク。
+/// 一覧の 1 行。左に題と 1 行の説明（と中身の抜き出し）、右に事実（muted）と操作。行全体が詳細へのリンク。
 /// 操作（ボタン）は行のリンクの外に置く（リンクの中にボタンを入れない）。
 export function StoreRow({
   href,
   title,
   description,
+  detail,
   facts,
   action,
   testId,
@@ -91,6 +92,8 @@ export function StoreRow({
   href: string;
   title: string;
   description?: string | null;
+  /// 説明の下に置く中身の抜き出し（ワークフローの流れ・スキルの頼み方など）。
+  detail?: React.ReactNode;
   /// 右に寄せる事実（起動・提供元など）。狭い幅では説明の下に回る。
   facts?: React.ReactNode;
   /// 右端の操作（追加・申請など）。
@@ -98,26 +101,37 @@ export function StoreRow({
   testId?: string;
 }) {
   return (
-    <li data-testid={testId} className="group/row relative flex items-center gap-3">
+    <li data-testid={testId} className={cn("group/row relative flex gap-3", detail ? "items-start" : "items-center")}>
       <Link
         href={href}
-        className="flex min-w-0 flex-1 flex-col gap-0.5 py-3 pr-2 outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring md:flex-row md:items-center md:gap-6"
+        className={cn(
+          "flex min-w-0 flex-1 flex-col gap-0.5 pr-2 outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring md:flex-row md:gap-6",
+          detail ? "py-4 md:items-start" : "py-3 md:items-center",
+        )}
       >
-        <span className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium group-hover/row:underline group-hover/row:decoration-muted-foreground/50 group-hover/row:underline-offset-4">
             {title}
           </span>
           {description ? (
             <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">{description}</span>
           ) : null}
-        </span>
+          {detail ? <div className="mt-2.5">{detail}</div> : null}
+        </div>
         {facts ? (
-          <span className="flex shrink-0 flex-wrap items-center gap-x-3 text-[12.5px] text-muted-foreground md:justify-end">
+          <span
+            className={cn(
+              "flex shrink-0 flex-wrap items-center gap-x-3 text-[12.5px] text-muted-foreground md:justify-end",
+              detail && "md:pt-0.5",
+            )}
+          >
             {facts}
           </span>
         ) : null}
       </Link>
-      {action ? <span className="relative z-10 flex shrink-0 items-center gap-1">{action}</span> : null}
+      {action ? (
+        <span className={cn("relative z-10 flex shrink-0 items-center gap-1", detail && "pt-4")}>{action}</span>
+      ) : null}
     </li>
   );
 }
@@ -167,26 +181,28 @@ export function useLoad<T>(load: () => Promise<T>, deps: React.DependencyList) {
   return { ...state, reload };
 }
 
-/// 詳細ページの枠: 戻るリンク・題・事実の 1 行・説明・右上の主操作。中身は children（節を並べる）。
+/// 詳細ページの枠（テンプレートの詳細と同じ 2 列）: 左に中身（見本・流れ・節）、右に題・事実の 1 行・説明・
+/// 主操作・事実の表。狭い幅では題と操作が先に来る。
 export function DetailShell({
   backHref,
   title,
   facts,
   description,
   actions,
+  aside,
   children,
-  className,
 }: {
   backHref: string;
   title: string;
   facts?: React.ReactNode;
   description?: React.ReactNode;
   actions?: React.ReactNode;
+  /// 主操作の下に置くもの（事実の表・注意書き）。
+  aside?: React.ReactNode;
   children?: React.ReactNode;
-  className?: string;
 }) {
   return (
-    <div className={cn("mx-auto w-full max-w-3xl px-4 pb-12 pt-1 md:px-8 md:py-8", className)}>
+    <div className="mx-auto w-full max-w-6xl px-4 pb-12 pt-1 md:px-8 md:py-8">
       <Link
         href={backHref}
         className="-ml-1.5 mb-4 inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
@@ -194,17 +210,40 @@ export function DetailShell({
         <ChevronLeft className="size-4" aria-hidden />
         ストア
       </Link>
-      <div className="flex flex-col gap-4 border-b pb-6 md:flex-row md:items-start md:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-[26px] font-bold leading-tight tracking-tight md:text-xl md:font-semibold">{title}</h1>
-          {facts ? <p className="mt-1 text-[13px] text-muted-foreground">{facts}</p> : null}
-          {description ? <div className="mt-3 max-w-prose text-sm leading-relaxed">{description}</div> : null}
+      {/* PC は左に中身・右に題と操作と事実。狭い幅は題と操作 → 中身 → 事実の順に縦に並べる。 */}
+      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[auto_1fr] lg:gap-x-12 lg:gap-y-6">
+        <div className="flex flex-col gap-6 lg:col-start-2 lg:row-start-1">
+          <div>
+            <h1 className="text-[26px] font-bold leading-tight tracking-tight md:text-xl md:font-semibold">{title}</h1>
+            {facts ? <p className="mt-1 text-[13px] text-muted-foreground">{facts}</p> : null}
+            {description ? <div className="mt-3 text-sm leading-relaxed">{description}</div> : null}
+          </div>
+          {actions ? <div className="flex flex-wrap items-center gap-2 [&>a]:flex-1 [&>button]:flex-1">{actions}</div> : null}
         </div>
-        {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+        <div className="flex min-w-0 flex-col gap-10 lg:col-start-1 lg:row-span-2 lg:row-start-1">{children}</div>
+        {aside ? <div className="flex flex-col gap-6 lg:col-start-2 lg:row-start-2 lg:self-start">{aside}</div> : null}
       </div>
-      {children ? <div className="flex flex-col gap-8 pt-6">{children}</div> : null}
     </div>
   );
+}
+
+/// 詳細の右の列の事実の表（項目と値）。
+export function FactList({ items }: { items: [string, React.ReactNode][] }) {
+  return (
+    <dl className="divide-y border-y text-[13px]">
+      {items.map(([k, v]) => (
+        <div key={k} className="flex justify-between gap-4 py-2">
+          <dt className="shrink-0 text-muted-foreground">{k}</dt>
+          <dd className="min-w-0 text-right">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/// 右の列の注意書き。
+export function AsideNote({ children }: { children: React.ReactNode }) {
+  return <p className="text-[12.5px] leading-relaxed text-muted-foreground">{children}</p>;
 }
 
 /// 詳細ページの節（小見出し＋中身）。
@@ -212,7 +251,7 @@ export function DetailSection({ title, children }: { title: string; children: Re
   const id = React.useId();
   return (
     <section aria-labelledby={id}>
-      <h2 id={id} className="mb-2 text-[13px] font-semibold text-muted-foreground">
+      <h2 id={id} className="mb-3 text-[13px] font-semibold text-muted-foreground">
         {title}
       </h2>
       <div className="text-sm leading-relaxed">{children}</div>

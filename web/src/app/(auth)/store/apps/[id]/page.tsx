@@ -10,13 +10,16 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/hooks/use-me";
 import { formatDateTime } from "@/lib/format";
+import { userLabel, useRefNames } from "@/components/approvals/approval-values";
 import { STORE_REQUESTS_CHANGED_EVENT } from "@/lib/store-api";
 import { scopeLabel } from "@/lib/workflow-scopes";
 import {
+  AsideNote,
   DetailLoading,
   DetailMissing,
   DetailSection,
   DetailShell,
+  FactList,
   useLoad,
 } from "@/components/store/store-shared";
 import { RequestDialog, appStatus, loadApps, useWithdraw } from "@/components/store/store-apps";
@@ -35,6 +38,7 @@ export default function StoreAppPage() {
   }, [reload]);
 
   const entry = data?.registry.find((r) => r.id === id) ?? null;
+  useRefNames(entry ? [entry.publisher] : [], []);
   if ((error && !data) || (data && !entry)) return <DetailMissing what="アプリ" backHref="/store?kind=apps" />;
   if (!data || !entry) return <DetailLoading />;
 
@@ -88,7 +92,47 @@ export default function StoreAppPage() {
       facts={`アプリ · v${entry.version} · ${entry.trust_tier === "first_party" ? "署名済み" : "社内"}`}
       description={listing?.description ? <p>{listing.description}</p> : null}
       actions={actions}
+      aside={
+        <>
+          <FactList
+            items={[
+              ["公開した人", status.kind === "mine" ? "自分" : userLabel(entry.publisher)],
+              ["公開日", new Date(entry.created_at).toLocaleDateString("ja-JP")],
+              ...(listing
+                ? ([
+                    ["要求する権限", `${listing.requested_scopes.length} つ`],
+                    ["作成されるテーブル", `${listing.tables.length} つ`],
+                  ] as [string, string][])
+                : []),
+            ]}
+          />
+          <AsideNote>
+            導入はアプリの持ち主が権限を確認して承認します。承認されると、組織のメンバーが使えるようになります。
+          </AsideNote>
+        </>
+      }
     >
+      {status.kind === "requested" ? (
+        <DetailSection title="あなたの申請">
+          <div className="border-y py-3">
+            <p className="text-[13px] text-muted-foreground">{formatDateTime(status.request.created_at)} に申請 · 判断待ち</p>
+            {status.request.reason ? <p className="mt-1 whitespace-pre-wrap">{status.request.reason}</p> : null}
+          </div>
+        </DetailSection>
+      ) : null}
+
+      {listing && listing.tables.length > 0 ? (
+        <DetailSection title="作成されるテーブル">
+          <ul className="grid gap-4 sm:grid-cols-2" aria-label="作成されるテーブル">
+            {listing.tables.map((t) => (
+              <li key={t}>
+                <TableSketch name={t} />
+              </li>
+            ))}
+          </ul>
+        </DetailSection>
+      ) : null}
+
       {listing ? (
         <DetailSection title="要求する権限">
           {listing.requested_scopes.length === 0 ? (
@@ -96,7 +140,7 @@ export default function StoreAppPage() {
           ) : (
             <dl className="divide-y border-y">
               {listing.requested_scopes.map((s) => (
-                <div key={s} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
+                <div key={s} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2.5">
                   <dt>{scopeLabel(s)}</dt>
                   <dd className="font-mono text-[12px] text-muted-foreground">{s}</dd>
                 </div>
@@ -104,30 +148,10 @@ export default function StoreAppPage() {
             </dl>
           )}
         </DetailSection>
-      ) : null}
+      ) : (
+        <p className="text-[13px] text-muted-foreground">このアプリには説明がありません（古い公開のため）。</p>
+      )}
 
-      {listing && listing.tables.length > 0 ? (
-        <DetailSection title="作成されるテーブル">
-          <ul className="divide-y border-y">
-            {listing.tables.map((t) => (
-              <li key={t} className="py-2">
-                {t}
-              </li>
-            ))}
-          </ul>
-        </DetailSection>
-      ) : null}
-
-      {status.kind === "requested" ? (
-        <DetailSection title="あなたの申請">
-          <p className="text-muted-foreground">{formatDateTime(status.request.created_at)}</p>
-          {status.request.reason ? <p className="mt-1 whitespace-pre-wrap">{status.request.reason}</p> : null}
-        </DetailSection>
-      ) : null}
-
-      <p className="text-[13px] text-muted-foreground">
-        導入はアプリの持ち主が権限を確認して承認します。承認されると、組織のメンバーが使えるようになります。
-      </p>
       <RequestDialog
         entry={asking ? entry : null}
         onClose={() => {
@@ -136,5 +160,28 @@ export default function StoreAppPage() {
         }}
       />
     </DetailShell>
+  );
+}
+
+/// テーブルの見取り図（名前と罫線だけ。列はアプリが入ったときに決まるので描かない）。
+function TableSketch({ name }: { name: string }) {
+  return (
+    <div className="overflow-hidden rounded-md border bg-background" aria-label={`テーブル「${name}」`}>
+      <div className="border-b bg-muted/50 px-3 py-2 text-[13px] font-medium">{name}</div>
+      <div aria-hidden className="grid grid-cols-[1.5rem_repeat(3,minmax(0,1fr))]">
+        {Array.from({ length: 4 }).map((_, r) => (
+          <React.Fragment key={r}>
+            <span className="h-6 border-b border-r text-center text-[10.5px] leading-6 tabular-nums text-muted-foreground/70 last:border-b-0">
+              {r + 1}
+            </span>
+            {Array.from({ length: 3 }).map((__, c) => (
+              <span key={c} className={`h-6 border-b ${c < 2 ? "border-r" : ""} ${r === 3 ? "border-b-0" : ""}`}>
+                {r === 0 ? <span className="mx-2 mt-2.5 block h-1 w-2/3 rounded-full bg-muted-foreground/20" /> : null}
+              </span>
+            ))}
+          </React.Fragment>
+        ))}
+      </div>
+    </div>
   );
 }

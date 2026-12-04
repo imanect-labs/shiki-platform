@@ -1,7 +1,7 @@
 "use client";
 
-/// ストアのワークフローの欄（#1482）。題・概要・起動のしかたを罫線の一覧で並べ、押すと詳細のページへ移る
-/// （流れ・コピー後に設定すること・有効にするときに同意する権限は詳細で見せる）。
+/// ストアのワークフローの欄（#1482）。題・概要と、起動から手順・できるものまでの流れを罫線の一覧で並べ、押すと
+/// 詳細のページへ移る（コピー後に設定すること・有効にするときに同意する権限は詳細で見せる）。
 
 import * as React from "react";
 
@@ -17,6 +17,7 @@ import {
   publisherLabel,
   useLoad,
 } from "./store-shared";
+import { FlowLine } from "./workflow-flow";
 
 /// 起動のしかたの呼び名（ワークフローの一覧と同じ言葉）。
 export const TRIGGER_KIND_LABEL: Record<WorkflowTemplateSummary["trigger"]["kind"], string> = {
@@ -80,9 +81,10 @@ export function StoreWorkflows({
               title={w.title}
               description={w.summary}
               testId="store-workflow-row"
+              detail={<FlowLine trigger={w.trigger.label} steps={w.steps} result={w.result} />}
               facts={
                 <>
-                  <span>{w.trigger.label}</span>
+                  <span>{TRIGGER_KIND_LABEL[w.trigger.kind]}</span>
                   <span>{publisherLabel(w.publisher)}</span>
                 </>
               }
