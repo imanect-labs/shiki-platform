@@ -181,10 +181,10 @@ impl WebhookStore {
         Ok(tx)
     }
 
-    /// テナントが Webhook を許可しているか（停止スイッチ・既定 false）。
+    /// テナントが Webhook を許可しているか（停止スイッチ・行が無ければ既定の false）。
     pub async fn tenant_enabled(&self, tenant: &TenantId) -> Result<bool, WebhookError> {
         let on: Option<bool> =
-            sqlx::query_scalar("SELECT workflow_webhook_enabled FROM tenant WHERE tenant_id = $1")
+            sqlx::query_scalar("SELECT enabled FROM tenant_workflow_webhook WHERE tenant_id = $1")
                 .bind(tenant.as_str())
                 .fetch_optional(&self.db)
                 .await
@@ -193,22 +193,47 @@ impl WebhookStore {
     }
 
     /// テナントの停止スイッチを切り替える。変わったら true（監査は呼び出し側が変わったときだけ残す）。
+    ///
+    /// 行が無いテナント（single テナンシー・tenant の行を作っていないテナント）でも書ける（upsert・migration 0174）。
     pub async fn set_tenant_enabled(
         &self,
         tenant: &TenantId,
         enabled: bool,
+        actor: &str,
     ) -> Result<bool, WebhookError> {
-        let changed = sqlx::query(
-            "UPDATE tenant SET workflow_webhook_enabled = $2, updated_at = now() \
-             WHERE tenant_id = $1 AND workflow_webhook_enabled <> $2",
+        let mut tx = self.tenant_tx(tenant).await?;
+        // 行が無いと FOR UPDATE が何も鎖さず、同時の 2 回の切り替えが両方「変わった」と答えて監査が 2 行残る。
+        // 先にオフの行を置いて（既定の値なので意味は変わらない）、行の鎖で切り替えを 1 本ずつにする。
+        sqlx::query(
+            "INSERT INTO tenant_workflow_webhook (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO NOTHING",
+        )
+        .bind(tenant.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        let before: bool = sqlx::query_scalar(
+            "SELECT enabled FROM tenant_workflow_webhook WHERE tenant_id = $1 FOR UPDATE",
+        )
+        .bind(tenant.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        if before == enabled {
+            tx.commit().await.map_err(map_db)?;
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE tenant_workflow_webhook SET enabled = $2, updated_by = $3, updated_at = now() \
+             WHERE tenant_id = $1",
         )
         .bind(tenant.as_str())
         .bind(enabled)
-        .execute(&self.db)
+        .bind(actor)
+        .execute(&mut *tx)
         .await
-        .map_err(map_db)?
-        .rows_affected();
-        Ok(changed > 0)
+        .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(true)
     }
 
     /// ワークフローに受け口を 1 つ発行する。テナントが許可していなければ [`WebhookError::Disabled`]、ワークフローが

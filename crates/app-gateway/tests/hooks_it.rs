@@ -116,14 +116,11 @@ impl Env {
     /// テナント・ワークフロー・有効化中のトリガ・受け口を 1 つずつ作る。
     async fn hook(&self) -> Hook {
         let tenant = format!("hk-{}", Uuid::new_v4().simple());
-        sqlx::query(
-            "INSERT INTO tenant (tenant_id, org, display_name, workflow_webhook_enabled) \
-             VALUES ($1, 'acme', 'hooks it', true)",
-        )
-        .bind(&tenant)
-        .execute(&self.pool)
-        .await
-        .unwrap();
+        sqlx::query("INSERT INTO tenant_workflow_webhook (tenant_id, enabled) VALUES ($1, true)")
+            .bind(&tenant)
+            .execute(&self.pool)
+            .await
+            .unwrap();
         let workflow_id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO artifact (tenant_id, id, org, kind, name, owner) \

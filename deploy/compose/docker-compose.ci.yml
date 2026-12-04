@@ -22,3 +22,8 @@ services:
       # figment は env の [...] を配列、{...} を表として読む（crates/api/src/config/decision_tests.rs が
       # この行をそのまま読んで確かめる。書き換えたら合わせて流す）。
       SHIKI__LLM__MODELS: '[{id="shiki-default"},{id="decide-stub",modality="decision"},{id="decide-llm-stub",modality="decision",decision_via="shiki-default"}]'
+      # Webhook の受け口（hooks リスナ・engine.md §5.7）。workflow-webhook の E2E が署名した POST を送る。
+      # 鍵ファイルは Dockerfile.ci がイメージのビルドごとに乱数で作る（CI 専用・リポジトリに鍵を置かない）。
+      SHIKI__GATEWAY__HOOKS_PORT: "8092"
+      SHIKI__GATEWAY__HOOKS_BASE_URL: http://localhost:8092
+      SHIKI__SECRETS__MASTER_KEY_FILE: /etc/shiki/ci-master-key
