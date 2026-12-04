@@ -6000,7 +6000,10 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "futures",
+ "hex",
+ "hmac 0.12.1",
  "proptest",
+ "rand 0.8.6",
  "redis",
  "regex",
  "reqwest 0.12.28",
@@ -6028,6 +6031,7 @@ dependencies = [
  "url",
  "utoipa",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -5696,13 +5696,6 @@
       "path": "crates/workflow-engine/src/scheduler/firing.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
-      "table": "workflow_registration",
-      "fingerprint": "b3f057b707737ad7"
-    },
-    {
-      "path": "crates/workflow-engine/src/scheduler/firing.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
       "table": "workflow_run",
       "fingerprint": "3951f42fa0f2a6c3"
     },
@@ -5719,27 +5712,6 @@
       "rule": "scope/missing-predicate",
       "table": "workflow_run",
       "fingerprint": "7e1f5c55e7f32ef9"
-    },
-    {
-      "path": "crates/workflow-engine/src/scheduler/firing.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "trigger_firing",
-      "fingerprint": "b3f057b707737ad7"
-    },
-    {
-      "path": "crates/workflow-engine/src/scheduler/firing.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "workflow_registration",
-      "fingerprint": "b3f057b707737ad7"
-    },
-    {
-      "path": "crates/workflow-engine/src/scheduler/firing.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "workflow_trigger",
-      "fingerprint": "b3f057b707737ad7"
     },
     {
       "path": "crates/workflow-engine/src/scheduler/store.rs",
