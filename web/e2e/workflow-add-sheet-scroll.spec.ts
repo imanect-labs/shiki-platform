@@ -61,6 +61,8 @@ async function swipeUp(page: Page, target: Locator, distance: number): Promise<v
       type: "touchMove",
       touchPoints: [{ x, y: y0 - (distance * i) / steps }],
     });
+    // 指の動きらしく間を空ける（一度に送ると、ブラウザがスクロールに変換しないことがある）。
+    await page.waitForTimeout(16);
   }
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 }
@@ -88,6 +90,16 @@ test("スマホ幅のブロック追加シートの一覧は、シートの中�
     const sheet = phone.getByRole("dialog", { name: "ブロックを追加" });
     const menu = sheet.getByTestId("add-node-menu");
     await expect(menu).toBeVisible();
+    // 下から出てくるアニメーションが終わってから測る（途中の位置で払うと的を外す）。
+    let lastY = -1;
+    await expect
+      .poll(async () => {
+        const y = (await sheet.boundingBox())?.y ?? -1;
+        const settled = y === lastY;
+        lastY = y;
+        return settled;
+      }, { intervals: [150] })
+      .toBe(true);
     const list = menu.locator("> div").last();
     const search = menu.getByRole("searchbox", { name: "ブロックを検索" });
 
@@ -115,7 +127,8 @@ test("スマホ幅のブロック追加シートの一覧は、シートの中�
     }
     const end = await listMetrics(list);
     expect(end.scrollTop + end.clientHeight, "一覧の最後まで届く").toBeGreaterThanOrEqual(end.scrollHeight - 2);
-    const lastItem = list.locator("li, summary").last();
+    // 準備中の折りたたみ（閉じた details の中）は除き、画面に出ている最後の項目を見る。
+    const lastItem = list.locator("li:visible, summary:visible").last();
     const lastBox = await lastItem.boundingBox();
     if (!lastBox) throw new Error("最後の項目が描かれていない");
     expect(lastBox.y + lastBox.height, "最後の項目はシートの下端より上に見える").toBeLessThanOrEqual(
@@ -127,7 +140,8 @@ test("スマホ幅のブロック追加シートの一覧は、シートの中�
     await list.evaluate((el) => el.scrollTo({ top: 0 }));
     await sheet.getByRole("button", { name: /^条件分岐/ }).click();
     await expect(sheet).toBeHidden();
-    await expect(flow.getByRole("button").filter({ hasText: "条件分岐" }).first()).toBeVisible();
+    // 足したブロックは流れに並ぶ（設定のパネルが上に開くので、役割でなく文字で探す）。
+    await expect(flow.getByText("条件分岐", { exact: true })).toBeVisible();
   } finally {
     await phone.context().close();
   }
