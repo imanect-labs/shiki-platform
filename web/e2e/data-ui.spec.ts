@@ -165,6 +165,11 @@ test("表示中の行とセルを読み上げソフトに公開し、追加・�
   await expect(table.getByRole("gridcell", { selected: true })).toHaveText("3,400");
   await page.keyboard.press("ArrowUp");
   await expect(page.getByTestId("data-grid-cell-announce")).toHaveText("金額: 空欄（1 行目）");
+  // 選択を外すと消え、同じセルを選び直すと改めて読み上げる。
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("data-grid-cell-announce")).toHaveText("");
+  await page.mouse.click(box.x + ROW_MARKER + COL_WIDTH * 1.5, box.y + HEADER + ROW / 2);
+  await expect(page.getByTestId("data-grid-cell-announce")).toHaveText("金額: 空欄（1 行目）");
   await page.keyboard.press("Enter");
   const editor = page.locator("#portal textarea");
   await expect(editor).toBeVisible();

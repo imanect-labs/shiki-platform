@@ -122,8 +122,9 @@ const ROW_HEIGHTS = { short: 34, medium: 56, tall: 88 } as const;
 const GRID_KEYBINDINGS = { activateCell: " |Enter|shift+Enter|F2", delete: "Backspace|Delete" } as const;
 /// glide が canvas の中に置く読み上げ用の表は止め、canvas の外の GridA11yTable で公開する（#116）。
 const GLIDE_EXPERIMENTAL = { disableAccessibilityTree: true } as const;
-/// 読み上げ用の表に出す行数の上限（見えている範囲が分かる前・極端に背の高い画面でも描きすぎない）。
-const A11Y_MAX_ROWS = 100;
+/// 読み上げ用の表に出す行数の上限。見えている行は全部出す（行の高さ 34px で 17,000px の画面まで）。
+/// 範囲の情報が壊れたときに全件を描かないための安全弁。
+const A11Y_MAX_ROWS = 500;
 
 /// glide は window の click を MouseEvent か TouchEvent だと決めつけて座標を読む。Radix の Switch・Checkbox が
 /// フォームへの反映に送る合成の click（素の Event）で `changedTouches[0]` が無く TypeError になっていた
@@ -1428,7 +1429,11 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
   // 選んだセルを読み上げる（glide の表を止めたので、フォーカスの移動では読まれない・矢印キーでの移動も含む）。
   const [cellAnnouncement, setCellAnnouncement] = React.useState("");
   React.useEffect(() => {
-    if (!selectedCell || initial !== "ready") return;
+    if (!selectedCell || initial !== "ready") {
+      // 選択を外したら消す（同じセルを選び直したとき、同じ文言でも改めて読み上げる）。
+      setCellAnnouncement("");
+      return;
+    }
     const [col, row] = selectedCell;
     const d = display[row];
     const c = columns[col];
