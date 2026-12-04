@@ -101,6 +101,16 @@ export const SLIDE_PURIFY_CONFIG = {
   USE_PROFILES: { html: true, svg: true },
 };
 
+/// 2 色（`#rrggbb`）を比 w（0〜1・b の割合）で混ぜる。読めなければ a を返す。
+/// （CSS の color-mix は pptx の書き出しが読む計算値の形が違うので、ここで混ぜて渡す）
+function mixHex(a: string, b: string, w: number): string {
+  const rgb = (h: string) => (/^#[0-9a-f]{6}$/i.test(h) ? [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) : null);
+  const x = rgb(a);
+  const y = rgb(b);
+  if (!x || !y) return a;
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * w).toString(16).padStart(2, "0")).join("")}`;
+}
+
 /// テーマの CSS 変数宣言（`--slide-*`）。
 function themeVars(t: SlideTheme): string {
   return [
@@ -115,6 +125,8 @@ function themeVars(t: SlideTheme): string {
     `--slide-muted:${t.muted}`,
     `--slide-surface:${t.surface}`,
     `--slide-border:${t.border}`,
+    // 比較の相手（dim）の棒。罫線の色では地に溶けて形が見えないので、文字の淡色へ寄せる。
+    `--slide-dim:${mixHex(t.border, t.muted, 0.3)}`,
     `--slide-font-heading:${t.fontHeading}`,
     `--slide-font-body:${t.fontBody}`,
   ].join(";");
@@ -236,6 +248,8 @@ ${r} table { width: 100%; border-collapse: collapse; table-layout: fixed; font-s
 ${r} th, ${r} td { padding: 16px 20px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--slide-border); }
 ${r} th { color: var(--slide-heading); font-weight: 700; padding-top: 0; border-bottom: 3px solid var(--slide-accent); }
 ${r} tr > :first-child { width: 26%; padding-left: 0; }
+/* 左端と同じく右端も表の罫線の端に揃える（右寄せの数値の列が、罫線の端から浮かない）。 */
+${r} tr > :last-child { padding-right: 0; }
 ${r} td:first-child { color: var(--slide-heading); font-weight: 700; }
 /* 値の列の強調は行見出しの太字と見分けがつくようアクセント色にする。 */
 ${r} td:not(:first-child) strong, ${r} td:not(:first-child) b { color: var(--slide-accent); }
@@ -355,7 +369,7 @@ ${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(-
 /* 本文スライドの結論の帯。本文の下端（注記 1 行分の上）に置き、面を閉じる（上の段は中身の高さのまま、見出しの下から始める。
    段を帯まで伸ばすと、カードの中が空いたり、数値や手順の位置が中身の量で揺れたりした）。 */
 ${r} .takeaway {
-  margin: auto 0 28px; padding: 18px 28px; background: var(--slide-accent-soft); border-left: 6px solid var(--slide-accent);
+  margin: auto 0 28px; padding: 18px 28px; background: var(--slide-surface); border-left: 6px solid var(--slide-accent);
   font-family: var(--slide-font-heading); font-size: 24px; font-weight: 700; line-height: 1.5; color: var(--slide-heading);
 }
 ${r} .layout-content > :has(+ .takeaway) { margin-bottom: 32px; }
@@ -422,11 +436,16 @@ ${r} .chart-col > .chart-label {
 }
 ${each(CHART_STEPS, (n) => `${r} .chart-bar.h-${n} { height: ${(CHART_BAR_MAX * n) / 100}px; }`)}
 ${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-bar: ${(CHART_BAR_MAX * n) / 100}px; }`)}
-/* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。 */
-${r} .hbars { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
-${r} .hbar { display: grid; grid-template-columns: 24% minmax(0, 1fr) 150px; column-gap: 24px; align-items: center; }
+/* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。ラベルと値の列幅は全行で共有し
+   （subgrid）、中身の幅に合わせる。固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた。 */
+${r} .hbars {
+  display: grid; grid-template-columns: fit-content(34%) minmax(0, 1fr) max-content;
+  row-gap: 24px; column-gap: 24px; margin: 0 0 16px;
+}
+${r} .hbars > * { grid-column: 1 / -1; }
+${r} .hbar { display: grid; grid-template-columns: subgrid; align-items: center; }
 ${r} .hbar > * { margin: 0; }
-${r} .hbar-label { font-size: 24px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
+${r} .hbar-label { min-width: 4em; font-size: 24px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
 ${r} .hbar-fill { height: 40px; width: 50%; background: var(--slide-accent); }
 ${r} .hbar-value {
   font-family: var(--slide-font-heading); font-size: 30px; font-weight: 800; line-height: 1.2;
@@ -435,7 +454,7 @@ ${r} .hbar-value {
 ${each(CHART_STEPS, (n) => `${r} .hbar-fill.w-${n} { width: ${n}%; }`)}
 ${r} :is(.chart-value, .hbar-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
-${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-border); }
+${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
 ${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-muted); }
 /* 工程表。期間を 12 等分した列に、開始（from-N）と長さ（span-N）で棒を置く。目盛りの行も同じクラスで書く。 */
 ${r} .gantt { margin: 0 0 16px; }
@@ -454,13 +473,16 @@ ${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid va
 ${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 18px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .from-${n} { grid-column-start: ${n + 1}; }`)}
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span ${n}; }`)}
-/* 内訳表。数値の列は右に揃え、合計行は淡い地と太字で区切る（pptx の表は下罫しか写せないので、上罫に頼らない）。 */
+/* 内訳表。数値の列は右に揃え、合計行は直前の行の太い下罫と太字で区切る（地を塗ると、塗りの内側に字下げが要って
+   項目の左端が合計行だけずれる。pptx の表は下罫しか写せないので、合計行の上罫ではなく直前の行の下罫で引く）。 */
 ${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* 項目と金額だけの内訳表は、項目の列を広く取る（既定の 26% では項目名が細かく折り返し、金額の列が空く）。 */
 ${r} table:has(tr > :first-child + .num:last-child) tr > :first-child { width: 68%; }
+/* 途中の数値の列は狭く取る（残りの列と等分すると、右寄せの数値が項目名から離れて浮く）。 */
+${r} tr > .num:not(:first-child):not(:last-child) { width: 16%; }
 /* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
-${r} tr.total > * { background: var(--slide-accent-soft); color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
-${r} tr.total > :first-child { padding-left: 16px; }
+${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
+${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
 `;
 }
