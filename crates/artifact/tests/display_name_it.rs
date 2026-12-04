@@ -194,16 +194,28 @@ async fn display_name_lookup_uses_the_index_under_rls() {
     let store = ArtifactStore::new(pool.clone(), Arc::clone(&authz) as Arc<dyn AuthzClient>);
     let tenant = format!("t-{}", uuid::Uuid::new_v4().simple());
     let bob = ctx(&tenant, "bob");
-    for i in 0..20 {
-        store
-            .create(
-                &bob,
-                wf(&format!("flow-plan-{i}"), &format!("受付 {i}")),
-                None,
-            )
-            .await
-            .unwrap();
-    }
+    // 実際に近い形（テナントに多くのワークフロー・表示名はほぼ一意）にして統計を取る。行が少ないと、テナントの
+    // 全件を読む経路と区別が付かず、計画が揺れる。行は SQL で入れる（トリガーが display_key を埋める）。
+    store
+        .create(&bob, wf("flow-plan-0", "受付 0"), None)
+        .await
+        .unwrap();
+    sqlx::query(
+        "WITH a AS ( \
+           INSERT INTO artifact (tenant_id, org, kind, name, owner, current_version) \
+           SELECT $1, 'acme', 'workflow', 'flow-bulk-' || g, 'bob', 1 FROM generate_series(1, 400) g \
+           RETURNING tenant_id, id, name) \
+         INSERT INTO artifact_version (tenant_id, artifact_id, version, body, created_by) \
+         SELECT tenant_id, id, 1, jsonb_build_object('display_name', '大量 ' || name), 'bob' FROM a",
+    )
+    .bind(&tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE artifact, artifact_version")
+        .execute(&pool)
+        .await
+        .unwrap();
     for (sql, extra) in [
         (artifact::DISPLAY_NAME_OWN_SQL, false),
         (artifact::DISPLAY_NAME_OTHERS_SQL, true),
@@ -227,7 +239,7 @@ async fn display_name_lookup_uses_the_index_under_rls() {
             .bind(&tenant)
             .bind("acme")
             .bind("workflow")
-            .bind("受付 3")
+            .bind("受付 0")
             .bind("alice");
         if extra {
             q = q

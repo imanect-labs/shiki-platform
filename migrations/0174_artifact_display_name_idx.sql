@@ -10,24 +10,21 @@
 -- - 式（`->>`・`btrim`）の索引にしない: leakproof でない関数を含む式の索引は、テナントの RLS
 --   （shiki_tenant_isolation・FORCE）の下で索引の条件に使えない（crates/storage/tests/rls_it.rs）。列の等号は使える。
 -- - STORED の生成列にしない: 追加すると artifact_version の全履歴の行を書き換え、その間は読み書きが止まる。
---   代わりに、
---   1. 既定値の無い nullable の列を足す（表は書き換えない・メタデータだけ）
---   2. 新しい版・本文の更新はトリガーが埋める
---   3. 既存の行は**現行版だけ**埋める（照合は現行版しか見ないので、過去の版は NULL のまま）
---   4. 埋まった行だけの部分索引を張る
---   の 4 段にする。どれも何度流しても同じ結果になる（IF NOT EXISTS・CREATE OR REPLACE・NULL の行だけ埋める）。
+--   代わりに次の 4 段にする（1 列 → 2 トリガー → 3 現行版の埋め戻し → 4 部分索引）。過去の版は照合に使わないので
+--   NULL のまま。
 --
--- ## 大規模な既存 DB への適用
+-- ## 大規模な既存 DB への適用（事前に流せば起動時は何もしない）
 --
--- 3 の UPDATE（現行版の数だけ）と 4 の CREATE INDEX（表を 1 回読む・その間は書き込みが待たされる）は起動時
--- migration の中で走る。大きな DB では **デプロイ前に手で先に流す**（docs/guides/db-maintenance.md の §8・
--- 3 は分割して、4 は CONCURRENTLY で）。そうすれば、この migration の 3・4 はほぼ何もしない。
--- 0062 と同じ理由で CONCURRENTLY はここに書かない（並列に起動した sqlx の migrator と deadlock する）。
+-- 大きな DB では docs/guides/db-maintenance.md の §8 の手順で、デプロイ前に 1〜4 を手で流す（3 は分割して、
+-- 4 は CONCURRENTLY で、**4 を最後に**）。この migration は表に触る前に**カタログだけを見て**、済んでいる段を
+-- 飛ばす:
+-- - 1・2: 列・トリガーがあれば何もしない（`ALTER TABLE`・`CREATE TRIGGER` の表のロックを取らない）。
+-- - 3・4: 索引 `artifact_version_display_key_idx` があれば、埋め戻しは済んでいる（§8 は索引を最後に作る）とみなして
+--   何もしない（表を読まない）。
+-- 0062 と同じ理由で CONCURRENTLY はここに書かない（並列に起動した sqlx の migrator と deadlock する）。新規 DB・
+-- 小さい DB・テストでは、この migration がそのまま 1〜4 を作る。
 
--- 1. 列（書き換えなし）
-alter table artifact_version add column if not exists display_key text;
-
--- 2. 新しい行・本文の更新を埋める
+-- 列を埋める関数（表のロックを取らない）
 create or replace function artifact_version_display_key() returns trigger
 language plpgsql as $$
 begin
@@ -36,22 +33,40 @@ begin
 end
 $$;
 
-drop trigger if exists artifact_version_display_key on artifact_version;
-create trigger artifact_version_display_key
-    before insert or update of body on artifact_version
-    for each row execute function artifact_version_display_key();
+do $$
+begin
+    -- 1. 列（既定値の無い nullable・表は書き換えない）
+    if not exists (
+        select from pg_attribute
+         where attrelid = 'artifact_version'::regclass and attname = 'display_key' and not attisdropped
+    ) then
+        alter table artifact_version add column display_key text;
+    end if;
 
--- 3. 既存の現行版だけ埋める（まだ埋まっていない行だけ）
-update artifact_version v
-   set display_key = btrim(v.body ->> 'display_name', E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')
-  from artifact a
- where a.tenant_id = v.tenant_id
-   and a.id = v.artifact_id
-   and a.current_version = v.version
-   and v.display_key is null
-   and v.body ? 'display_name';
+    -- 2. 新しい行・本文の更新を埋めるトリガー
+    if not exists (
+        select from pg_trigger
+         where tgrelid = 'artifact_version'::regclass and tgname = 'artifact_version_display_key'
+    ) then
+        create trigger artifact_version_display_key
+            before insert or update of body on artifact_version
+            for each row execute function artifact_version_display_key();
+    end if;
 
--- 4. 埋まった行だけの索引
-create index if not exists artifact_version_display_key_idx
-    on artifact_version (tenant_id, display_key)
-    where display_key is not null;
+    -- 3・4. 索引がまだ無いとき（＝事前に流していない DB）だけ、現行版を埋めて索引を作る
+    if to_regclass('artifact_version_display_key_idx') is null then
+        update artifact_version v
+           set display_key = btrim(v.body ->> 'display_name', E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')
+          from artifact a
+         where a.tenant_id = v.tenant_id
+           and a.id = v.artifact_id
+           and a.current_version = v.version
+           and v.display_key is null
+           and v.body ? 'display_name';
+
+        create index artifact_version_display_key_idx
+            on artifact_version (tenant_id, display_key)
+            where display_key is not null;
+    end if;
+end
+$$;

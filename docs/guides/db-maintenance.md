@@ -362,37 +362,50 @@ RLS の付いた表では、leakproof でない演算子（jsonb の `->>`・`?`
 
 ## 8. ワークフローの表示名の照合の列と索引（migration 0174・shiki-test#110）
 
-`artifact_version` に `display_key` 列・それを埋めるトリガー・現行版の埋め戻し・部分索引を足す。列の追加は
-メタデータだけで表を書き換えないが、**埋め戻しの UPDATE（現行版の数だけ）と CREATE INDEX（表を 1 回読む・その間は
-書き込みが待たされる）** は起動時 migration の中で走る。大きな DB ではデプロイ前に下を流しておく（migration の
-3・4 はほぼ何もしなくなる）。どの段も何度流してもよい。
+`artifact_version` に `display_key` 列・それを埋めるトリガー・現行版の埋め戻し・部分索引を足す。新規 DB・小さい DB
+では起動時の migration がそのまま作る。大きな DB では**デプロイ前に下を順に流す**。migration は表に触る前にカタログを
+見て、列とトリガーがあれば作らず、索引 `artifact_version_display_key_idx` があれば埋め戻しも索引作りもしない
+（表のロックを取らず、表も読まない）。**索引は最後に作る**（索引があることを「埋め戻しが済んだ」印として使うため）。
+どの段も何度流してもよい。
 
 ```sql
--- 1. 列とトリガー（短い・すぐ終わる）: migration 0174 の 1・2 をそのまま流す
---    （ファイルの「1. 列」から「2. 新しい行・本文の更新を埋める」の終わりまで）。
+-- 1. 列・関数・トリガー（短い。列の追加は表を書き換えないが、一瞬だけ表のロックを取る）
+ALTER TABLE artifact_version ADD COLUMN IF NOT EXISTS display_key text;
+CREATE OR REPLACE FUNCTION artifact_version_display_key() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.display_key := btrim(NEW.body ->> 'display_name', E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000');
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER artifact_version_display_key
+    BEFORE INSERT OR UPDATE OF body ON artifact_version
+    FOR EACH ROW EXECUTE FUNCTION artifact_version_display_key();
+-- （トリガーが既にあると CREATE TRIGGER は失敗する。そのときは飛ばしてよい）
 
--- 2. 既存の現行版を分割して埋める（埋まるまで繰り返す。1 回 5,000 行）
+-- 2. 既存の現行版を分割して埋める（0 行になるまで繰り返す。1 回 5,000 行）
 UPDATE artifact_version v
    SET display_key = btrim(v.body ->> 'display_name', E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')
-  FROM (SELECT v2.tenant_id, v2.artifact_id, v2.version
-          FROM artifact_version v2
-          JOIN artifact a ON a.tenant_id = v2.tenant_id AND a.id = v2.artifact_id AND a.current_version = v2.version
+  FROM (SELECT a.tenant_id, a.id, a.current_version
+          FROM artifact a
+          JOIN artifact_version v2
+            ON v2.tenant_id = a.tenant_id AND v2.artifact_id = a.id AND v2.version = a.current_version
          WHERE v2.display_key IS NULL AND v2.body ? 'display_name'
          LIMIT 5000) t
- WHERE v.tenant_id = t.tenant_id AND v.artifact_id = t.artifact_id AND v.version = t.version;
+ WHERE v.tenant_id = t.tenant_id AND v.artifact_id = t.id AND v.version = t.current_version;
 
--- 3. 索引をアプリを止めずに作る（psql から・単独セッションで）
+-- 3. 埋め残しが 0 なのを確かめてから、索引をアプリを止めずに作る（psql から・単独セッションで）
+SELECT count(*) FROM artifact a
+  JOIN artifact_version v ON v.tenant_id = a.tenant_id AND v.artifact_id = a.id AND v.version = a.current_version
+ WHERE v.display_key IS NULL AND v.body ? 'display_name';
 CREATE INDEX CONCURRENTLY IF NOT EXISTS artifact_version_display_key_idx
     ON artifact_version (tenant_id, display_key)
     WHERE display_key IS NOT NULL;
--- 途中で失敗すると無効な索引が残る。その場合は落としてからやり直す:
+-- 途中で失敗すると無効な索引が残る（無効でも migration は「済み」とみなすので、必ず作り直す）:
 SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
 DROP INDEX CONCURRENTLY artifact_version_display_key_idx;
 ```
 
-確かめ方: 埋め残しが無いこと（`SELECT count(*) FROM artifact_version v JOIN artifact a ON a.tenant_id = v.tenant_id
-AND a.id = v.artifact_id AND a.current_version = v.version WHERE v.display_key IS NULL AND v.body ? 'display_name'`
-が 0）と、索引が有効なこと（`pg_index.indisvalid`）。埋め残しがあっても照合で見つからないだけで、壊れはしない
-（内部名での解決は従来どおり）。戻すときは `DROP TRIGGER artifact_version_display_key ON artifact_version;
-DROP INDEX CONCURRENTLY artifact_version_display_key_idx; ALTER TABLE artifact_version DROP COLUMN display_key;`。
-
+確かめ方: 上の埋め残しの数が 0、索引が有効（`pg_index.indisvalid`）。そのうえでデプロイすると、migration 0174 は
+カタログを読むだけで終わる。埋め残しがあっても照合で見つからないだけで、壊れはしない（内部名での解決は従来どおり）。
+戻すときは `DROP TRIGGER artifact_version_display_key ON artifact_version; DROP INDEX CONCURRENTLY
+artifact_version_display_key_idx; ALTER TABLE artifact_version DROP COLUMN display_key;`。

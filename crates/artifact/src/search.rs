@@ -152,6 +152,7 @@ impl ArtifactStore {
 /// 公開している（それ以外から使わない）。
 /// `$1` テナント・`$2` 組織・`$3` 種類・`$4` 表示名（前後の空白を除いたもの）・`$5` 本人。
 #[doc(hidden)]
+// querylint: allow(schema/unknown-column) display_key は migration 0174 の DO の中で足す（事前に流した DB で表のロックを取らないため）
 pub const DISPLAY_NAME_OWN_SQL: &str = "SELECT a.id \
              FROM artifact_version v \
              JOIN artifact a \
@@ -163,6 +164,7 @@ pub const DISPLAY_NAME_OWN_SQL: &str = "SELECT a.id \
 /// 表示名の照合（ほかの人のもの・新しい順の 1 ページ）。[`DISPLAY_NAME_OWN_SQL`] と同じく索引から引く。
 /// `$6`・`$7` は続きの位置（`updated_at`・`id`・最初のページは NULL）、`$8` は件数。
 #[doc(hidden)]
+// querylint: allow(schema/unknown-column) display_key は migration 0174 の DO の中で足す（事前に流した DB で表のロックを取らないため）
 pub const DISPLAY_NAME_OTHERS_SQL: &str = "SELECT a.id, a.owner, a.updated_at \
                  FROM artifact_version v \
                  JOIN artifact a \
