@@ -271,10 +271,18 @@ export function PdfRegionLayer({
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const chosen = selections.find((s) => s.id === id);
     const kind = chosen ? (chosen.precision ?? "area") : precision;
-    if (unavailable(kind)) return;
-    if (e.key.startsWith("Arrow")) {
-      e.preventDefault();
-      e.stopPropagation();
+    const arrow = e.key.startsWith("Arrow");
+    if (!arrow && e.key !== "Enter" && e.key !== " ") return;
+    // 層が扱うキーは、文字座標の計測待ちでも先に消費する（ビューアのページ送りへ渡さない）。
+    e.preventDefault();
+    e.stopPropagation();
+    if (arrow) {
+      // 位置・大きさの調整は PDF 座標で持つので計測待ちでも受け付ける。取得の失敗だけは知らせて止める。
+      const error = errorFor(kind);
+      if (error) {
+        setNote(error);
+        return;
+      }
       const selected = selections.find((s) => s.id === id);
       const bounds =
         keyboard.current && keyboard.current.id === id
@@ -307,8 +315,8 @@ export function PdfRegionLayer({
       setPreview({ bbox, id });
     }
     if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      e.stopPropagation();
+      // 確定は細かい文字座標が揃ってから（調整中の範囲は捨てずに残す）。
+      if (unavailable(kind)) return;
       const selected = selections.find((s) => s.id === id);
       const bbox =
         keyboard.current && keyboard.current.id === id

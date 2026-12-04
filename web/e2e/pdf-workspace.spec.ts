@@ -1221,6 +1221,55 @@ test("表示幅が変わってもキーボードで調整中の範囲とフォ�
   expect(await bboxOf(page.getByTestId("pdf-region-box"))).toEqual(shrunk);
 });
 
+test("文字座標の計測待ちでも、行の範囲の矢印はページ送りに渡さない", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  await page.getByRole("button", { name: "行", exact: true }).click();
+  await page
+    .getByRole("button", {
+      name: "行を選択: Quarterly results are ready for review.",
+      exact: true,
+    })
+    .click();
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await expect(layer).toHaveAttribute("aria-busy", "false");
+  // 解析結果の応答を止めておき、行の文字座標を測り直している間（unitsReady=false）を保つ。
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(
+    (url) => url.pathname.endsWith("/blocks"),
+    async (route) => {
+      await held;
+      await route.fallback();
+    },
+  );
+  await page.getByRole("button", { name: "文字情報を再読み込み" }).click();
+  const box = page.getByTestId("pdf-region-box");
+  const before = (await box.getAttribute("data-bbox"))!;
+  const move = box.locator("[data-region-move]");
+  await move.focus();
+  // 測り直しの最中に表示幅も変える（パネルの開閉・窓の大きさ）。
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await expect(layer).toHaveAttribute("aria-busy", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(move).toBeFocused();
+  await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+  // 矢印での調整は PDF 座標で受け付ける（確定は文字座標が揃うまで待つ）。
+  await expect(box).not.toHaveAttribute("data-bbox", before);
+  const moved = (await box.getAttribute("data-bbox"))!;
+  await page.keyboard.press("Enter");
+  await expect(layer).toHaveAttribute("aria-busy", "true");
+  await expect(box).toHaveAttribute("data-bbox", moved);
+  release();
+  await expect(layer).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+});
+
 test("別タブのログアウトで表示済みPDFを破棄する", async ({ page }) => {
   await setup(page);
   await expect(page.getByTestId("pdf-viewer")).toBeVisible();
