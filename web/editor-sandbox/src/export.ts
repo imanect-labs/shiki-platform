@@ -107,10 +107,11 @@ function isHidden(el: HTMLElement): boolean {
 }
 
 /// ネイティブ変換できない（＝要素単位ラスタライズに落とす）要素か。
-function needsRaster(el: HTMLElement): boolean {
+function needsRaster(el: HTMLElement, gradientAsBackground = false): boolean {
   const cs = getComputedStyle(el);
   if (cs.transform !== "none") return true;
-  if (cs.backgroundImage !== "none" && el.tagName !== "IMG") return true; // グラデ/画像背景
+  // グラデ/画像背景（スライド背景に写せた最上位の線形グラデーションは除く）。
+  if (cs.backgroundImage !== "none" && el.tagName !== "IMG" && !gradientAsBackground) return true;
   if (cs.filter !== "none" || cs.clipPath !== "none") return true;
   if (el.tagName.toLowerCase() === "svg") return true;
   return false;
@@ -149,6 +150,41 @@ interface Ctx {
   bgHex: string;
   /// 箇条書きの記号の色（このスライドで足した段落の順・書き出し後に XML へ焼く）。
   bullets: string[];
+  /// スライド背景に写すグラデーション（表紙・章扉の地・書き出し後に XML へ焼く）。
+  gradient: LinearGradient | null;
+}
+
+/// 線形グラデーション（CSS の角度と、位置 0〜100 の色の段）。
+export interface LinearGradient {
+  angle: number;
+  stops: { pos: number; hex: string }[];
+}
+
+/// 計算値の `linear-gradient(118deg, rgb(…) 0%, rgb(…) 50%, …)` を読む。角度と各段の色・位置が
+/// すべて読めるものだけ（それ以外は null＝従来どおり要素の画像化に回す）。
+export function parseLinearGradient(value: string): LinearGradient | null {
+  const m = /^linear-gradient\(\s*(-?[\d.]+)deg\s*,(.*)\)$/.exec(value.trim());
+  if (!m) return null;
+  const stops: LinearGradient["stops"] = [];
+  const re = /(rgba?\([^)]*\))\s+([\d.]+)%/g;
+  let rest = m[2];
+  for (let g = re.exec(m[2]); g; g = re.exec(m[2])) {
+    const c = parseColor(g[1]);
+    if (!c || c.transparency > 0) return null;
+    stops.push({ pos: Math.min(100, Math.max(0, Number(g[2]))), hex: c.hex });
+    rest = rest.replace(g[0], "");
+  }
+  // 段として読めなかった中身（別の関数・色名など）が残っていれば読まない。
+  if (stops.length < 2 || rest.replace(/[\s,]/g, "") !== "") return null;
+  return { angle: Number(m[1]), stops };
+}
+
+/// グラデーションを OOXML のスライド背景（`<p:bg>`）にする。CSS の角度は「上向きが 0・時計回り」、
+/// OOXML は「右向きが 0・時計回り」（6 万分の 1 度）なので 90 度ずらす。
+export function gradientBackgroundXml(g: LinearGradient): string {
+  const ang = Math.round((((g.angle - 90) % 360) + 360) % 360) * 60000;
+  const gs = g.stops.map((s) => `<a:gs pos="${Math.round(s.pos * 1000)}"><a:srgbClr val="${s.hex}"/></a:gs>`).join("");
+  return `<p:bg><p:bgPr><a:gradFill rotWithShape="1"><a:gsLst>${gs}</a:gsLst><a:lin ang="${ang}" scaled="0"/></a:gradFill><a:effectLst/></p:bgPr></p:bg>`;
 }
 
 type Slide = ReturnType<PptxGenJS["addSlide"]>;
@@ -461,7 +497,7 @@ function colorBullets(xml: string, colors: string[]): string {
 }
 
 /// pptxgenjs の書き出しをスライドの XML 単位で整える（段落途中の pPr の除去・記号の色）。
-async function fixupSlides(raw: ArrayBuffer, colors: string[][]): Promise<Blob> {
+async function fixupSlides(raw: ArrayBuffer, colors: string[][], gradients: (LinearGradient | null)[]): Promise<Blob> {
   const zip = await JSZip.loadAsync(raw);
   for (const [i, list] of colors.entries()) {
     const path = `ppt/slides/slide${i + 1}.xml`;
@@ -473,7 +509,9 @@ async function fixupSlides(raw: ArrayBuffer, colors: string[][]): Promise<Blob> 
       `${BULLET_SIZE}<a:buChar char="&#x25CF;"/>`,
       '<a:buSzPct val="65000"/><a:buChar char="&#x25CF;"/>',
     );
-    if (fixed !== xml) zip.file(path, fixed);
+    const gradient = gradients[i];
+    const out = gradient ? fixed.replace(/<p:bg>[\s\S]*?<\/p:bg>/, gradientBackgroundXml(gradient)) : fixed;
+    if (out !== xml) zip.file(path, out);
   }
   return zip.generateAsync({ type: "blob", mimeType: PPTX_MIME, compression: "DEFLATE" });
 }
@@ -672,7 +710,13 @@ async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
 async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   if (isHidden(el)) return;
   const tag = el.tagName.toLowerCase();
-  if (needsRaster(el)) {
+  // 最上位のレイアウト（表紙・章扉）の線形グラデーションの地は、スライド背景のネイティブな
+  // グラデーションに写し、中身は通常どおりテキスト・図形にする（地のために題まで画像化しない）。
+  if (el.parentElement === ctx.stage && ctx.gradient === null) {
+    const g = parseLinearGradient(getComputedStyle(el).backgroundImage);
+    if (g) ctx.gradient = g;
+  }
+  if (needsRaster(el, el.parentElement === ctx.stage && ctx.gradient !== null)) {
     await addRasterized(el, ctx);
     return;
   }
@@ -816,6 +860,7 @@ export async function exportPptx(
     rasterized: 0,
   };
   const bulletColors: string[][] = [];
+  const gradients: (LinearGradient | null)[] = [];
   try {
     for (const [i, s] of slides.entries()) {
       const bgCss = safeBackground(s.bg);
@@ -833,7 +878,7 @@ export async function exportPptx(
       const slide = pptx.addSlide();
       const bgHex = cssColorToHex(getComputedStyle(stage).backgroundColor) ?? theme.bg.replace("#", "").toUpperCase();
       slide.background = { color: bgHex };
-      const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex, bullets: [] };
+      const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex, bullets: [], gradient: null };
       bulletColors.push(ctx.bullets);
       addSlideNumber(stage, ctx);
       if (!hasBlockChild(stage) && hasText(stage)) {
@@ -843,9 +888,10 @@ export async function exportPptx(
         await walkChildren(stage, ctx);
       }
       if (s.notes.trim().length > 0) slide.addNotes(s.notes);
+      gradients.push(ctx.gradient);
     }
     const raw = (await pptx.write({ outputType: "arraybuffer" })) as ArrayBuffer;
-    const blob = await fixupSlides(raw, bulletColors);
+    const blob = await fixupSlides(raw, bulletColors, gradients);
     return { blob, report };
   } finally {
     stage.remove();

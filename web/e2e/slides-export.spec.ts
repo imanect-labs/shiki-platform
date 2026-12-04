@@ -175,6 +175,9 @@ test("エクスポートした pptx にネイティブテキストが入る", as
   // 新規スライドの初期タイトル「無題のスライド」が <a:t> ラン（編集可能テキスト）として存在。
   expect(xml).toContain("無題のスライド");
   expect(xml).toContain("<a:t>");
+  // 表紙のグラデーションの地は、題を画像化せずスライド背景のネイティブなグラデーションに写る。
+  expect(xml).toMatch(/<p:bg><p:bgPr><a:gradFill[^>]*><a:gsLst>(<a:gs pos="\d+"><a:srgbClr val="[0-9A-F]{6}"\/><\/a:gs>){3}<\/a:gsLst><a:lin ang="\d+"/);
+  expect(xml).not.toContain("<p:pic>");
 });
 
 test("フッターとページ番号は表紙を除く全描画面と pptx に出て、目次は自動番号にならない", async ({ page }) => {

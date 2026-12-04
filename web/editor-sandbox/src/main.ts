@@ -238,7 +238,10 @@ function boot() {
     for (const el of root.querySelectorAll<HTMLElement>("*")) {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) continue;
-      if (r.bottom > box.bottom + 1 || r.right > box.right + 1) return true;
+      // 上下左右のどちらにはみ出しても切れる（題を下に寄せる表紙・章扉では、増えた分が上へはみ出す）。
+      if (r.bottom > box.bottom + 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.left < box.left - 1) {
+        return true;
+      }
     }
     return false;
   };

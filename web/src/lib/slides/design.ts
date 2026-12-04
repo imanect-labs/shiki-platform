@@ -11,7 +11,8 @@
 ///   指針（crates/chat/src/slide_templates.rs）も同じファイルを読む。
 /// - **レイアウト/部品クラス**（閉集合）は AI 生成とエディタの挿入ブロックが共有する語彙。
 ///   pptx へネイティブ変換できる範囲（背景・角丸・枠線・テキスト）だけで組み、擬似要素や
-///   transform・グラデーションは使わない（PIT-42）。
+///   transform は使わない（PIT-42）。グラデーションは表紙・章扉の地（スライド背景のネイティブな
+///   グラデーションに写す）に限る。
 ///
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
@@ -47,6 +48,8 @@ export interface SlideTheme {
   surface: string;
   /// 罫線。
   border: string;
+  /// 表紙・章扉のグラデーションの 3 色（左下の締め → 中央 → 右上の抜け）。省略時は色面の色から作る。
+  hero?: [string, string, string];
   /// 見出しの書体（CSS font-family）。
   fontHeading: string;
   /// 本文の書体。
@@ -111,6 +114,16 @@ function mixHex(a: string, b: string, w: number): string {
   return `#${x.map((v, i) => Math.round(v + (y[i] - v) * w).toString(16).padStart(2, "0")).join("")}`;
 }
 
+/// 表紙・章扉の地。左下を締めて右上へ抜く斜めの 3 色のグラデーション（単色の面は平板で、表紙が本文と
+/// 同じ温度に見えていた）。文字は左下の暗い側に乗せる。pptx でもスライド背景のネイティブなグラデーションに
+/// 写せる形（線形・3 色）に限る（要素の画像化にしない・PIT-42）。
+export const HERO_ANGLE = 118;
+function heroGradient(t: SlideTheme): string {
+  const base = t.panel ?? t.accent;
+  const [deep, mid, lift] = t.hero ?? [mixHex(base, "#000000", 0.28), base, mixHex(base, "#ffffff", 0.32)];
+  return `linear-gradient(${HERO_ANGLE}deg, ${deep} 0%, ${mid} 50%, ${lift} 100%)`;
+}
+
 /// テーマの CSS 変数宣言（`--slide-*`）。
 function themeVars(t: SlideTheme): string {
   return [
@@ -127,6 +140,7 @@ function themeVars(t: SlideTheme): string {
     `--slide-border:${t.border}`,
     // 比較の相手（dim）の棒。罫線の色では地に溶けて形が見えないので、文字の淡色へ寄せる。
     `--slide-dim:${mixHex(t.border, t.muted, 0.3)}`,
+    `--slide-hero:${heroGradient(t)}`,
     `--slide-font-heading:${t.fontHeading}`,
     `--slide-font-body:${t.fontBody}`,
   ].join(";");
@@ -203,6 +217,14 @@ ${el}[data-variant="split"] .slide-footer { color: var(--slide-panel-fg); max-wi
 export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): string {
   const r = root;
   const bg = bgOverride ?? "var(--slide-bg)";
+  // 地を指定した表紙は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
+  const coverOverride = bgOverride
+    ? `${root} .layout-title { background: ${bgOverride}; color: var(--slide-fg); }
+${root} .layout-title :is(h1, h2, h3, .lead, strong) { color: var(--slide-heading); }
+${root} .layout-title .eyebrow { color: var(--slide-accent); }
+${root} .layout-title .lead { color: var(--slide-muted); opacity: 1; }
+${root} .layout-title .accent-bar { background: var(--slide-accent); }`
+    : "";
   return `
 ${r} { ${themeVars(theme)}; }
 ${r}, ${r} *, ${r} *::before, ${r} *::after { box-sizing: border-box; }
@@ -260,18 +282,24 @@ ${r} > [class*="layout-"] {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   padding: 72px 96px; background: ${bg};
 }
-${r} .layout-title { justify-content: center; }
-${r} .layout-title h1 { font-size: 80px; margin-bottom: 28px; }
-${r} .layout-section { justify-content: center; background: var(--slide-panel); color: var(--slide-panel-fg); }
-${r} .layout-section h1, ${r} .layout-section h2, ${r} .layout-section h3,
-${r} .layout-section .eyebrow, ${r} .layout-section .lead, ${r} .layout-section strong { color: var(--slide-panel-fg); }
-${r} .layout-section h1 { font-size: 72px; }
+/* 表紙と章扉は全面をグラデーションの色面にし、題を左下に置く（右上は地の光と章番号に空ける）。 */
+${r} .layout-title, ${r} .layout-section {
+  justify-content: flex-end; padding-bottom: 112px; background: var(--slide-hero); color: var(--slide-panel-fg);
+}
+${r} :is(.layout-title, .layout-section) :is(h1, h2, h3, .eyebrow, .lead, strong) { color: var(--slide-panel-fg); }
+${r} :is(.layout-title, .layout-section) .lead { opacity: 0.86; }
+${r} .layout-title h1 { font-size: 76px; margin-bottom: 24px; }
+${r} .layout-section h1 { font-size: 68px; margin-bottom: 20px; }
 ${r} .section-num {
   font-family: var(--slide-font-heading); font-size: 120px; font-weight: 800; line-height: 1;
   letter-spacing: -0.03em; color: var(--slide-accent); margin: 0 0 24px;
 }
-${r} .layout-section .section-num { color: var(--slide-panel-fg); }
-${r} .layout-section .accent-bar { background: var(--slide-panel-fg); }
+/* 章扉の番号は右上に大きく細く置き、章の区切りを遠目にも分かる目印にする。 */
+${r} .layout-section .section-num {
+  position: absolute; top: 40px; right: 96px; margin: 0;
+  font-size: 220px; font-weight: 300; letter-spacing: -0.04em; color: var(--slide-panel-fg);
+}
+${r} :is(.layout-title, .layout-section) .accent-bar { background: var(--slide-panel-fg); }
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 48px; }
@@ -395,7 +423,8 @@ ${r} .quote-by { font-size: 24px; color: var(--slide-muted); margin: 0; }
 ${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 16px; color: var(--slide-muted); margin: 0; }
 ${r} .center { text-align: center; }
 ${r} .grow { flex: 1 1 auto; }
-${chartCss(r)}`;
+${chartCss(r)}
+${coverOverride}`;
 }
 
 /// 図の値の刻み（棒の長さ・高さは最大値を 100 とした 5 刻みの割合）。

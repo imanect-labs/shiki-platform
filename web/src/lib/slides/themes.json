@@ -15,7 +15,8 @@
     "fontHeading": "sans",
     "fontBody": "sans",
     "pptxHeading": "Yu Gothic",
-    "pptxBody": "Yu Gothic"
+    "pptxBody": "Yu Gothic",
+    "hero": ["#173ea8", "#2563eb", "#5b9cf5"]
   },
   {
     "id": "navy",
@@ -35,7 +36,8 @@
     "fontHeading": "sans",
     "fontBody": "sans",
     "pptxHeading": "Yu Gothic",
-    "pptxBody": "Yu Gothic"
+    "pptxBody": "Yu Gothic",
+    "hero": ["#06152b", "#0b2545", "#1d4d86"]
   },
   {
     "id": "dark",
@@ -55,7 +57,8 @@
     "fontHeading": "sans",
     "fontBody": "sans",
     "pptxHeading": "Yu Gothic",
-    "pptxBody": "Yu Gothic"
+    "pptxBody": "Yu Gothic",
+    "hero": ["#070d1c", "#142a55", "#1f5f96"]
   },
   {
     "id": "warm",
@@ -73,7 +76,8 @@
     "fontHeading": "serif",
     "fontBody": "sans",
     "pptxHeading": "Yu Mincho",
-    "pptxBody": "Yu Gothic"
+    "pptxBody": "Yu Gothic",
+    "hero": ["#6b2a0c", "#a84a0b", "#d98a3a"]
   },
   {
     "id": "forest",
@@ -91,7 +95,8 @@
     "fontHeading": "sans",
     "fontBody": "sans",
     "pptxHeading": "Yu Gothic",
-    "pptxBody": "Yu Gothic"
+    "pptxBody": "Yu Gothic",
+    "hero": ["#0a3a22", "#15703a", "#4ea56c"]
   },
   {
     "id": "mono",
@@ -109,7 +114,8 @@
     "fontHeading": "sans",
     "fontBody": "sans",
     "pptxHeading": "Yu Gothic",
-    "pptxBody": "Yu Gothic"
+    "pptxBody": "Yu Gothic",
+    "hero": ["#0a0a0a", "#262626", "#5a5a5a"]
   },
   {
     "id": "ocean",
@@ -127,7 +133,8 @@
     "fontHeading": "sans",
     "fontBody": "sans",
     "pptxHeading": "Yu Gothic",
-    "pptxBody": "Yu Gothic"
+    "pptxBody": "Yu Gothic",
+    "hero": ["#083a39", "#0f6b64", "#3fa59a"]
   },
   {
     "id": "mist",
@@ -147,6 +154,7 @@
     "fontHeading": "sans",
     "fontBody": "sans",
     "pptxHeading": "Yu Gothic",
-    "pptxBody": "Yu Gothic"
+    "pptxBody": "Yu Gothic",
+    "hero": ["#122f80", "#2457d6", "#6f9cf2"]
   }
 ]
