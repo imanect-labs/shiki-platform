@@ -39,6 +39,7 @@ import { flushSync } from "react-dom";
 import { resolveColor, useGlideTheme } from "@/components/csv/glide-theme";
 import { type A11yRow, GridA11yTable } from "@/components/data/grid-a11y-table";
 import { makeGridTextEditor, useGridTypeAhead } from "@/components/data/grid-text-editor";
+import { useLiveAnnouncer } from "@/components/data/live-announcer";
 import { isRefField, refCellEditor, type RefCellPayload } from "@/components/data/ref-picker";
 import {
   transitionCellEditor,
@@ -152,8 +153,6 @@ type DisplayRow =
 export type DataGridHandle = {
   /// 手元を捨てて先頭から読み直す。
   reload: () => void;
-  /// 読み上げソフトに結果を知らせる（表の外で行を足したときなど・行・セルは canvas に描くため）。
-  announce: (message: string) => void;
 };
 
 export type DataGridStatus = {
@@ -753,11 +752,9 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
   }, [embedded, tableId]);
 
   resetRef.current = () => reset();
-  // 書いた結果を読み上げソフトに知らせる（canvas の描画は読めず、通知の toast は数秒で消える・WCAG 4.1.3）。
-  // 同じ文言が続いても読み上げられるよう、回数で末尾の空白を切り替えて中身を変える。
-  const [announcement, setAnnouncement] = React.useState<{ text: string; n: number }>({ text: "", n: 0 });
-  const announce = React.useCallback((text: string) => setAnnouncement((a) => ({ text, n: a.n + 1 })), []);
-  React.useImperativeHandle(ref, () => ({ reload: () => reset(), announce }), [reset, announce]);
+  // セルの保存・行の削除の結果を読み上げソフトに知らせる（追加の結果は表示形式によらず TableWorkspace が知らせる）。
+  const [announcer, announce] = useLiveAnnouncer("data-grid-announce");
+  React.useImperativeHandle(ref, () => ({ reload: () => reset() }), [reset]);
 
   // ---- 表示行（グループ見出しを挟む） ----
   const colByKey = React.useMemo(() => new Map(columns.map((c) => [c.key, c])), [columns]);
@@ -1018,6 +1015,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         if (gen !== generation.current) return;
         applySaved(base.rev, saved);
         toast({ title: `「${c.label}」を書き込みました` });
+        announce(`「${c.label}」を書き込みました`);
       } catch (e) {
         if (gen !== generation.current) return;
         if (e instanceof DataApiError && e.revConflict) await refetchRow(base.id);
@@ -1045,6 +1043,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         const saved = await transitionRecord(tableId, rowRef.id, to, rev);
         if (gen !== generation.current) return;
         applySaved(rev, saved);
+        announce(`「${label}」を「${to}」に進めました`);
       } catch (e) {
         if (gen !== generation.current) return;
         if (e instanceof DataApiError && e.revConflict) await refetchRow(rowRef.id);
@@ -1305,9 +1304,12 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       bump();
     }
     if (conflicts || firstError) {
+      const title = gone.size ? `${gone.size} 件を削除し、${targets.length - gone.size} 件は削除できませんでした` : "削除できませんでした";
+      // 読み上げにも、残った行があることを伝える（成功件数だけだと全件消えたように聞こえる）。
+      announce(conflicts ? `${title}。他の人が先に更新した行があります` : title);
       toast({
         variant: "destructive",
-        title: gone.size ? `${gone.size} 件を削除し、${targets.length - gone.size} 件は削除できませんでした` : "削除できませんでした",
+        title,
         description: conflicts
           ? "他の人が先に更新した行があります。内容を確かめてからもう一度削除してください。"
           : (firstError ?? undefined),
@@ -1315,8 +1317,8 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       if (conflicts) resetRef.current?.();
     } else {
       toast({ title: `${gone.size.toLocaleString("ja-JP")} 件のレコードを削除しました` });
+      announce(`${gone.size.toLocaleString("ja-JP")} 件のレコードを削除しました`);
     }
-    if (gone.size) announce(`${gone.size.toLocaleString("ja-JP")} 件のレコードを削除しました`);
   };
   /// Delete キー: 行を選んでいるときはセルを空にせず、行の削除を確かめる（行ごと空にしない）。
   const onDelete = React.useCallback(
@@ -1561,9 +1563,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         rowCount={done.current ? display.length + 1 : -1}
         selected={selectedCell ? [selectedCell[0], selectedCell[1]] : undefined}
       />
-      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="data-grid-announce">
-        {announcement.text ? announcement.text + (announcement.n % 2 ? "" : "\u00a0") : ""}
-      </p>
+      {announcer}
       <p className="sr-only" aria-live="polite" aria-atomic="true" data-testid="data-grid-cell-announce">
         {cellAnnouncement}
       </p>

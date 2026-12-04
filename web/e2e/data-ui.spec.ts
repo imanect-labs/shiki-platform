@@ -149,7 +149,7 @@ test("表示中の行とセルを読み上げソフトに公開し、追加・�
   await dialog.getByLabel("件名").fill("名古屋工業");
   await page.getByTestId("record-dialog-submit").click();
   await expect(dialog).toBeHidden();
-  await expect(announce).toHaveText("レコードを 1 件追加しました");
+  await expect(page.getByTestId("data-workspace-announce")).toHaveText("レコードを 1 件追加しました");
   await expect(table.getByRole("row")).toHaveCount(4);
   await expect(table.getByRole("gridcell", { name: "名古屋工業" })).toHaveCount(1);
 
@@ -184,6 +184,42 @@ test("表示中の行とセルを読み上げソフトに公開し、追加・�
   await page.getByRole("button", { name: "削除する" }).click();
   await expect(announce).toHaveText("1 件のレコードを削除しました");
   await expect(table.getByRole("row")).toHaveCount(3);
+
+  // 一部だけ消せなかったときは、残った行があることも読み上げる（toast と同じ文言・#116 [S2]）。
+  let deletes = 0;
+  await page.route(/\/api\/data\/tables\/[^/]+\/records\/[^/?]+(\?.*)?$/, async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    const n = (deletes += 1);
+    if (n === 1) return route.fallback();
+    return route.fulfill({
+      status: 409,
+      contentType: "application/problem+json",
+      body: JSON.stringify({ status: 409, title: "Conflict", code: "rev_conflict" }),
+    });
+  });
+  await page.mouse.click(box.x + ROW_MARKER / 2, box.y + HEADER + ROW / 2);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(box.x + ROW_MARKER / 2, box.y + HEADER + ROW + ROW / 2);
+  await page.keyboard.up("Shift");
+  await expect(page.getByTestId("data-grid-selection")).toContainText("2 件を選択中");
+  await page.getByTestId("data-grid-delete-rows").click();
+  await page.getByRole("button", { name: "削除する" }).click();
+  await expect(announce).toHaveText("1 件を削除し、1 件は削除できませんでした。他の人が先に更新した行があります");
+});
+
+test("表以外の表示形式でも、レコードを追加した結果を読み上げる（#116 [D2]）", async ({ page }) => {
+  await loginViaKeycloak(page);
+  const tableId = await seedTable(page, uniqueName("e2e-読み上げカード"), [{ name: "東京商事" }]);
+  await page.goto(`/data/${tableId}`);
+  await page.getByRole("tablist", { name: "表示形式" }).getByRole("tab", { name: "カード" }).click();
+  await expect(page.getByTestId("gallery-grid")).toBeVisible();
+  await expect(page.getByTestId("data-grid")).toHaveCount(0);
+  await page.getByTestId("add-record").click();
+  const dialog = page.getByTestId("record-dialog");
+  await dialog.getByLabel("件名").fill("名古屋工業");
+  await page.getByTestId("record-dialog-submit").click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId("data-workspace-announce")).toHaveText("レコードを 1 件追加しました");
 });
 
 test("テーブル: 同じ名前は名前の欄に理由を出し、空のテーブルは追加の導線を出し、一覧から削除できる（A-2・D-13・A-4）", async ({ page }) => {
@@ -325,6 +361,8 @@ test("FSM のテーブルの状態のセルは進める先のメニューで開�
   await expect
     .poll(async () => ((await (await page.request.get(`/api/data/tables/${table.id}/records/${recordId}`)).json()) as { data: { status: string } }).data.status)
     .toBe("承認待ち");
+  // 状態を進めた結果も読み上げる（#116 [D1]）。
+  await expect(page.getByTestId("data-grid-announce")).toHaveText("「状態」を「承認待ち」に進めました");
   // 状態の列は Delete でも PATCH を送らない。
   let patched = false;
   page.on("request", (r) => {
