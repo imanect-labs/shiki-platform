@@ -181,6 +181,33 @@ async fn event_tick_matches_subscription_and_acks() {
     );
 }
 
+/// `sched_id` の行が処理される（`next_run_at` が `due` から動く）まで `cron_tick` を回す。
+///
+/// 1 回の tick で自分の行が処理されるとは限らない。tick は advisory lock でリーダーを 1 つに絞り、取れなければ
+/// 何もせず戻る（並べて走るほかの試験の tick が lock を持っている間）。また 1 回に期限の古い順で 20 件までしか
+/// 拾わない（共有の DB にほかの試験の期限の来た行がある間）。どちらも次の tick かほかのリーダーが処理する設計なので、
+/// 回数ではなく「この行が処理された」状態を待つ。ほかの試験の tick が先に処理しても結果は同じ。
+async fn tick_until_processed(pool: &PgPool, sched_id: Uuid, due: chrono::DateTime<chrono::Utc>) {
+    let tick = deps(pool.clone());
+    // 打ち切りは試験が止まらないための上限で、通常は 1〜数回の tick で抜ける。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < deadline {
+        cron_tick(&tick).await.unwrap();
+        let (at,): (chrono::DateTime<chrono::Utc>,) =
+            sqlx::query_as("SELECT next_run_at FROM app_function_schedule WHERE id = $1")
+                .bind(sched_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        if at != due {
+            return;
+        }
+        // ほかのリーダーの tx が終わるのを待ってから取り直す。
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("30 秒 tick しても schedule {sched_id} が処理されない（next_run_at = {due} のまま）");
+}
+
 /// cron_tick: due スケジュールを実行台帳へ一意記録し、next_run_at を前進させる。
 #[tokio::test]
 async fn cron_tick_records_run_and_advances_next() {
@@ -209,21 +236,7 @@ async fn cron_tick_records_run_and_advances_next() {
     .await
     .unwrap();
 
-    // 1 回の tick は期限の古い順に 20 件まで。共有の DB にほかの試験の期限の来た行があると、この行は後の tick に
-    // 回るので、この行を処理するまで回す（762f7bf2 と同じ・並べて走る試験の tick が先に処理しても同じ結果になる）。
-    let tick = deps(pool.clone());
-    for _ in 0..50 {
-        cron_tick(&tick).await.unwrap();
-        let (at,): (chrono::DateTime<chrono::Utc>,) =
-            sqlx::query_as("SELECT next_run_at FROM app_function_schedule WHERE id = $1")
-                .bind(sched_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        if at != due {
-            break;
-        }
-    }
+    tick_until_processed(&pool, sched_id, due).await;
 
     let (runs,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM app_function_run WHERE schedule_id = $1")
@@ -326,21 +339,7 @@ async fn cron_tick_does_not_run_a_time_the_expression_does_not_hit() {
     .await
     .unwrap();
 
-    // 1 回の tick は期限の古い順に 20 件まで。共有の DB にほかの試験の期限の来た行があると、この行は後の tick に
-    // 回るので、この行を処理するまで回す（並べて走る試験の tick が先に処理しても同じ結果になる）。
-    let tick = deps(pool.clone());
-    for _ in 0..50 {
-        cron_tick(&tick).await.unwrap();
-        let (at,): (chrono::DateTime<chrono::Utc>,) =
-            sqlx::query_as("SELECT next_run_at FROM app_function_schedule WHERE id = $1")
-                .bind(sched_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        if at != sunday {
-            break;
-        }
-    }
+    tick_until_processed(&pool, sched_id, sunday).await;
 
     let (runs,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM app_function_run WHERE schedule_id = $1")
@@ -373,17 +372,21 @@ async fn cron_tick_does_not_run_a_time_the_expression_does_not_hit() {
 async fn cron_tick_skips_unreadable_expressions() {
     let Some(pool) = pool().await else { return };
     let tenant = format!("t-{}", Uuid::new_v4());
+    // DB は µs 精度なので、読み戻した値と比べられるよう秒に切り捨てる。
+    let due =
+        chrono::SubsecRound::trunc_subsecs(chrono::Utc::now() - chrono::Duration::minutes(1), 0);
     let (sched_id,): (Uuid,) = sqlx::query_as(
         "INSERT INTO app_function_schedule (tenant_id, org, app_id, function, expr, next_run_at) \
-         VALUES ($1, 'acme', $2, 'nightly', '0 9 * * 5-1', now() - interval '1 minute') RETURNING id",
+         VALUES ($1, 'acme', $2, 'nightly', '0 9 * * 5-1', $3) RETURNING id",
     )
     .bind(&tenant)
     .bind(Uuid::new_v4())
+    .bind(due)
     .fetch_one(&pool)
     .await
     .unwrap();
 
-    cron_tick(&deps(pool.clone())).await.unwrap();
+    tick_until_processed(&pool, sched_id, due).await;
 
     let (runs,): (i64,) =
         sqlx::query_as("SELECT count(*) FROM app_function_run WHERE schedule_id = $1")
