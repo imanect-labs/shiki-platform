@@ -349,7 +349,7 @@ async fn run() -> anyhow::Result<()> {
     })
     .await?;
     // Webhook の受け口（hooks リスナ・`gateway.hooks_port` のときだけ・engine.md §5.7.1）。
-    wiring_hooks::spawn_hooks_listener(wiring_hooks::HooksDeps {
+    let hooks_listener = wiring_hooks::spawn_hooks_listener(wiring_hooks::HooksDeps {
         config: &config,
         db: &db,
         keys: key_provider.as_ref(),
@@ -451,6 +451,8 @@ async fn run() -> anyhow::Result<()> {
     )
     .await
     .context("サーバ実行中のエラー")?;
+    // hooks リスナは主のリスナと同じ合図で止まる。最後の監査を書き終えるまで待ってからランタイムを止める。
+    wiring_hooks::wait_hooks_listener(hooks_listener).await;
     tracing::info!("shiki-server を停止しました");
     Ok(())
 }
