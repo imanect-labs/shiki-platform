@@ -437,7 +437,8 @@ export function SlideToolbar({
       <div
         role="toolbar"
         aria-label="スライドの編集"
-        className="flex min-h-11 shrink-0 flex-wrap items-center gap-0.5 border-b border-border/60 bg-background/80 px-2 py-1"
+        // 狭い幅でも折り返さず 1 行で横に流す（折り返すと行末に区切り線だけが残り、縦も 3 行ぶん取っていた）。
+        className="flex min-h-11 shrink-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain border-b border-border/60 bg-background/80 px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0"
         data-testid="slide-toolbar"
       >
         <ToolButton label="元に戻す" shortcut="⌘Z" icon={Undo2} disabled={!state?.canUndo} onClick={() => c()?.command("undo")} testId="slide-undo" />

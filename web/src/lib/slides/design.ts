@@ -471,10 +471,11 @@ ${r} .statement {
   font-family: var(--slide-font-heading); font-size: 36px; font-weight: 800; line-height: 1.45;
   color: var(--slide-heading); margin: 0 0 16px; text-wrap: balance;
 }
-/* 目次。番号は span.agenda-num に書く（擬似要素の連番は pptx に変換できない）。 */
+/* 目次。番号は span.agenda-num に書く（擬似要素の連番は pptx に変換できない）。
+   番号と章名は縦の中央で揃える（ベースライン揃えでは、数字が和文より上に浮いて見えた）。 */
 ${r} .agenda { list-style: none; padding: 0; margin: 0; }
 ${r} .agenda > li {
-  display: flex; align-items: baseline; gap: 32px; margin: 0; padding: 22px 0 22px;
+  display: flex; align-items: center; gap: 32px; margin: 0; padding: 22px 0 22px;
   border-bottom: 1px solid var(--slide-border); font-family: var(--slide-font-heading);
   font-size: 26px; font-weight: 700; line-height: 1.5; color: var(--slide-heading);
 }
