@@ -1210,6 +1210,10 @@ test("表示幅が変わってもキーボードで調整中の範囲とフォ�
   await page.keyboard.press("Shift+ArrowLeft");
   await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
   // その範囲から右端だけを縮める（新しい既定の範囲から作り直さない）。
+  await expect(preview).not.toHaveAttribute(
+    "data-bbox",
+    JSON.stringify(moved),
+  );
   const shrunk = await bboxOf(preview);
   expect(shrunk[0]).toBeCloseTo(moved[0], 3);
   expect(shrunk[1]).toBeCloseTo(moved[1], 3);
