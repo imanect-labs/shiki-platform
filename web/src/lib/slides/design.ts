@@ -270,7 +270,10 @@ ${r} .layout-message > .cols { gap: 64px; align-items: center; }
 ${r} .layout-quote { justify-content: center; }
 ${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 46px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
 ${r} .layout-split { flex-direction: row; padding: 0; }
-${r} .layout-split > * { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
+${r} .layout-split > * { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
+${r} .layout-split > * > .footnote { left: 72px; right: 72px; }
+${r} .layout-split > .panel:first-child > .footnote { left: 96px; }
+${r} .layout-split > .panel .footnote { color: var(--slide-panel-fg); }
 /* 色面の文字は他のスライドの左余白（96px）に揃える。 */
 ${r} .layout-split > .panel:first-child { padding-left: 96px; }
 ${r} .layout-split > .panel { background: var(--slide-panel); color: var(--slide-panel-fg); flex: 0 0 42%; }
