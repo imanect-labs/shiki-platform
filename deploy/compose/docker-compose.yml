@@ -591,6 +591,12 @@ services:
       SHIKI__GATEWAY__B1_PORT: "8091"
       SHIKI__GATEWAY__PUBLIC_ORIGIN: ${SHIKI__GATEWAY__PUBLIC_ORIGIN:-http://localhost:8090}
       SHIKI__GATEWAY__WEB_ORIGIN: ${SHIKI__GATEWAY__WEB_ORIGIN:-http://localhost:3000}
+      # Webhook の受け口（hooks リスナ 8092・engine.md §5.7）。既定はオフ（空）。オンにするには 3 つとも書く:
+      # HOOKS_PORT=8092・HOOKS_BASE_URL=送り手から見たオリジン・SECRETS__MASTER_KEY_FILE=鍵ファイル（URL と署名の鍵を
+      # 暗号化して持つ）。ingress の背後に置くなら TRUSTED_PROXIES にその番地を書く（'["10.0.0.0/8"]'）。
+      SHIKI__GATEWAY__HOOKS_PORT: ${SHIKI__GATEWAY__HOOKS_PORT:-}
+      SHIKI__GATEWAY__HOOKS_BASE_URL: ${SHIKI__GATEWAY__HOOKS_BASE_URL:-}
+      SHIKI__SECRETS__MASTER_KEY_FILE: ${SHIKI__SECRETS__MASTER_KEY_FILE:-}
       # 監視は observability profile のオプトイン。空 = OTel エクスポート無効。
       SHIKI__TELEMETRY__OTLP_ENDPOINT: ${OTLP_ENDPOINT:-}
       SHIKI__TELEMETRY__SERVICE_NAME: shiki-server
@@ -733,6 +739,8 @@ services:
       # 第2リスナ（ゲートウェイ・別オリジン）と第3リスナ（B1 配信）。
       - "8090:8090"
       - "8091:8091"
+      # Webhook の受け口（hooks リスナ・既定はオフで、オフの間は何も応答しない）。
+      - "8092:8092"
       # ブラウザ ↔ Collabora の中継（office.relay_port・PIT-68）。ブラウザはここから Collabora を開く
       # （Collabora 自体はポートを公開しない）。office 無効時は中継が起動しないので何も応答しない。
       - "127.0.0.1:9980:9980"

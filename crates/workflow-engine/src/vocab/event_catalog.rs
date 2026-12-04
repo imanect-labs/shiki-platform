@@ -190,11 +190,7 @@ fn entry(source: EventSource) -> EventCatalogEntry {
             DATA_CHANGE_FIELDS,
         ),
         EventSource::EventCustom => ("ほかのフローからの知らせ", "", &[]),
-        EventSource::WebhookReceived => (
-            "外部から呼び出されたとき（Webhook）",
-            "webhook",
-            WEBHOOK_FIELDS,
-        ),
+        EventSource::WebhookReceived => ("Webhook を受けたとき", "webhook", WEBHOOK_FIELDS),
     };
     EventCatalogEntry {
         source,
