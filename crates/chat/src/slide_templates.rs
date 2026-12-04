@@ -33,18 +33,24 @@ pub static THEMES: LazyLock<Vec<Theme>> = LazyLock::new(|| {
 
 /// スライド全体の型（各スライドの最上位 `<section class="…">`）。
 pub const LAYOUT_CLASSES: &[(&str, &str)] = &[
-    ("layout-title", "表紙（左寄せ・縦中央）"),
-    ("layout-section", "章扉（全面がテーマの色面）"),
+    (
+        "layout-title",
+        "表紙（グラデーションの色面・題と副題は左下）",
+    ),
+    (
+        "layout-section",
+        "章扉（グラデーションの色面・右上に章番号）",
+    ),
     (
         "layout-content",
         "本文（上に見出し・下に本文。本文はどの部品でも見出しの下から同じ間隔で始まる）",
     ),
     ("layout-split", "左右分割（左 div.panel が色面・右が本文）"),
     ("layout-quote", "引用（大きな blockquote＋.quote-by）"),
-    ("layout-center", "締め・メッセージ（すべて中央揃え）"),
+    ("layout-center", "締め（色面・すべて中央揃え）"),
     (
         "layout-message",
-        "メッセージ（縦中央。cols の左 div.grow に statement、右に補足）",
+        "メッセージ（色面・縦中央。cols の左 div.grow に statement、右に補足）",
     ),
 ];
 
@@ -207,7 +213,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "数値",
-        r#"<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>今期の成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>年 2 回の調査・回答 1,200 件</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>前年比・1 件あたりの平均</p></div></div><p class="takeaway">満足度を保ったまま、処理を 3 倍速くできた。</p></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">02 今期の成果</p><h2>満足度を保ったまま処理を 3 倍速くした</h2><p class="lead">問い合わせの一次回答を AI に任せ、担当者は判断の要る案件に集中できるようになった。</p><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>年 2 回の調査・回答 1,200 件</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>前年比・1 件あたりの平均</p></div></div><p class="takeaway">満足度を保ったまま、処理を 3 倍速くできた。</p></section>"#,
     ),
     (
         "ステップ",

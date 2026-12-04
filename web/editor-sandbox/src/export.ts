@@ -150,7 +150,7 @@ interface Ctx {
   bgHex: string;
   /// 箇条書きの記号の色（このスライドで足した段落の順・書き出し後に XML へ焼く）。
   bullets: string[];
-  /// スライド背景に写すグラデーション（表紙・章扉の地・書き出し後に XML へ焼く）。
+  /// スライド背景に写すグラデーション（表紙・章扉・締め・メッセージの地・書き出し後に XML へ焼く）。
   gradient: LinearGradient | null;
 }
 
@@ -422,10 +422,17 @@ function addBoxShape(el: HTMLElement, ctx: Ctx): boolean {
   return drew;
 }
 
-/// 要素かその中に折り返さない指定（white-space: nowrap）があるか。
+/// 要素か、その行の中の要素（インラインの子孫）に折り返さない指定（white-space: nowrap）があるか。
+/// 段落の外のブロック（同じ親の別の段落など）は見ない（無関係な 1 行まで折り返さなくなる）。
 function keepsOneLine(el: HTMLElement): boolean {
   if (getComputedStyle(el).whiteSpace === "nowrap") return true;
-  return Array.from(el.querySelectorAll<HTMLElement>("*")).some((c) => getComputedStyle(c).whiteSpace === "nowrap");
+  const inLine = (parent: Element): boolean =>
+    Array.from(parent.children).some((c) => {
+      const cs = getComputedStyle(c);
+      if (!cs.display.startsWith("inline")) return false;
+      return cs.whiteSpace === "nowrap" || inLine(c);
+    });
+  return inLine(el);
 }
 
 /// テキストを内容領域に置く（背景・枠は addBoxShape が別に敷く）。
@@ -718,7 +725,7 @@ async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
 async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   if (isHidden(el)) return;
   const tag = el.tagName.toLowerCase();
-  // 最上位のレイアウト（表紙・章扉）の線形グラデーションの地は、スライド背景のネイティブな
+  // 最上位のレイアウト（表紙・章扉・締め・メッセージ）の線形グラデーションの地は、スライド背景のネイティブな
   // グラデーションに写し、中身は通常どおりテキスト・図形にする（地のために題まで画像化しない）。
   if (el.parentElement === ctx.stage && ctx.gradient === null) {
     const g = parseLinearGradient(getComputedStyle(el).backgroundImage);
@@ -877,7 +884,7 @@ export async function exportPptx(
         .${STAGE} { position: fixed !important; left: -100000px; top: 0; }`;
       const html = sanitize(s.html);
       // デッキの枠も同じ CSS で組んで計測する（閲覧・編集と同じ位置に出す）。
-      stage.innerHTML = html + (chrome ? slideChromeHtml(html, { ...chrome, page: i + 1 }) : "");
+      stage.innerHTML = html + (chrome ? slideChromeHtml(html, { ...chrome, page: i + 1 }, Boolean(bgCss)) : "");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(

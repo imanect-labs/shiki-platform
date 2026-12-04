@@ -48,7 +48,8 @@ export interface SlideTheme {
   surface: string;
   /// 罫線。
   border: string;
-  /// 表紙・章扉のグラデーションの 3 色（左下の締め → 中央 → 右上の抜け）。省略時は色面の色から作る。
+  /// 色面（表紙・章扉・締め・メッセージ）のグラデーションの 3 色（左下の締め → 中央 → 右上の抜け）。
+  /// 締め・メッセージは文字が面の全体に載るので、締めと中央の 2 色だけを使う。省略時は色面の色から作る。
   hero?: [string, string, string];
   /// 見出しの書体（CSS font-family）。
   fontHeading: string;
@@ -114,10 +115,11 @@ function mixHex(a: string, b: string, w: number): string {
   return `#${x.map((v, i) => Math.round(v + (y[i] - v) * w).toString(16).padStart(2, "0")).join("")}`;
 }
 
-/// 表紙・章扉の地。左下を締めて右上へ抜く斜めの 3 色のグラデーション（単色の面は平板で、表紙が本文と
-/// 同じ温度に見えていた）。文字は左下の暗い側に乗せる。pptx でもスライド背景のネイティブなグラデーションに
-/// 写せる形（線形・3 色）に限る（要素の画像化にしない・PIT-42）。
-export const HERO_ANGLE = 118;
+/// 表紙・章扉の地（締め・メッセージは暗い 2 色の `heroCalmGradient`）。左下を締めて右上へ抜く斜めの 3 色のグラデーション（単色の面は平板で、表紙が本文と
+/// 同じ温度に見えていた）。文字は左下の暗い側に、枠（フッター・ページ番号）は下端の暗い側に乗る。
+/// pptx でもスライド背景のネイティブなグラデーションに写せる形（線形・3 色）に限る（要素の画像化にしない・PIT-42）。
+/// 62° は左下から右上へ向かう向き（118° では右下が最も明るく、ページ番号が読めなかった）。
+export const HERO_ANGLE = 62;
 function heroStops(t: SlideTheme): [string, string, string] {
   const base = t.panel ?? t.accent;
   return t.hero ?? [mixHex(base, "#000000", 0.28), base, mixHex(base, "#ffffff", 0.32)];
@@ -151,6 +153,9 @@ function themeVars(t: SlideTheme): string {
     `--slide-dim:${mixHex(t.border, t.muted, 0.3)}`,
     `--slide-hero:${heroGradient(t)}`,
     `--slide-hero-calm:${heroCalmGradient(t)}`,
+    // 色面の上の弱めの文字。透明度は pptx に写らないので、地の中間色と混ぜた色で弱める。
+    `--slide-hero-soft:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.14)}`,
+    `--slide-hero-faint:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.32)}`,
     `--slide-font-heading:${t.fontHeading}`,
     `--slide-font-body:${t.fontBody}`,
   ].join(";");
@@ -178,11 +183,14 @@ export function deckChrome(meta: Record<string, unknown> | null | undefined): Om
 }
 
 /// 枠の出し方（スライドの最上位のレイアウトで決まる）。表紙には出さない。色面の上では色面の文字色にする。
-export function chromeVariant(html: string): "none" | "panel" | "split" | "plain" {
+/// スライドに地（背景色）を指定したときは色面にならないので、本文と同じ色にする（`hasBg`）。
+export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "split" | "plain" {
   const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
   const classes = (m?.[1] ?? "").split(/\s+/);
   if (classes.includes("layout-title")) return "none";
-  if (["layout-section", "layout-center", "layout-message"].some((c) => classes.includes(c))) return "panel";
+  if (["layout-section", "layout-center", "layout-message"].some((c) => classes.includes(c))) {
+    return hasBg ? "plain" : "panel";
+  }
   if (classes.includes("layout-split")) return "split";
   return "plain";
 }
@@ -191,9 +199,9 @@ const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /// スライド 1 枚の枠の HTML（出すものが無ければ空文字）。スライド本文の後ろ（重なり順で上）に置く。
-export function slideChromeHtml(html: string, chrome: SlideChrome | undefined): string {
+export function slideChromeHtml(html: string, chrome: SlideChrome | undefined, hasBg = false): string {
   if (!chrome || (!chrome.footer?.trim() && !chrome.pageNumbers)) return "";
-  const variant = chromeVariant(html);
+  const variant = chromeVariant(html, hasBg);
   if (variant === "none") return "";
   const text = chrome.footer?.trim();
   const footer = text ? `<span class="slide-footer">${escapeHtml(text)}</span>` : "";
@@ -233,9 +241,9 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
     ? `${root} ${hero} { background: ${bgOverride}; color: var(--slide-fg); }
 ${root} ${hero} :is(h1, h2, h3, .lead, .statement, .section-num, strong) { color: var(--slide-heading); }
 ${root} ${hero} .eyebrow, ${root} ${hero} > .eyebrow:first-child { color: var(--slide-accent); border-left-color: var(--slide-accent); }
-${root} ${hero} :is(.lead, p:not([class])) { color: var(--slide-muted); opacity: 1; }
+${root} ${hero} :is(.lead, p:not([class])), ${root} ${hero} > .lead ~ p:not([class]) { color: var(--slide-muted); }
 ${root} ${hero} .accent-bar { background: var(--slide-accent); }
-${root} ${hero} .footnote { color: var(--slide-muted); opacity: 1; }`
+${root} ${hero} .footnote { color: var(--slide-muted); }`
     : "";
   return `
 ${r} { ${themeVars(theme)}; }
@@ -303,9 +311,15 @@ ${r} .layout-title, ${r} .layout-section {
 /* 締めとメッセージも同じ色面にし、章の区切り・言い切りが本文の淡い地と見分けられるようにする。 */
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) { background: var(--slide-hero); color: var(--slide-panel-fg); }
 ${r} :is(.layout-center, .layout-message) { background: var(--slide-hero-calm); }
-${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .footnote { color: var(--slide-panel-fg); opacity: 0.72; }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .footnote { color: var(--slide-hero-faint); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(h1, h2, h3, .eyebrow, .lead, .statement, strong) { color: var(--slide-panel-fg); }
-${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { opacity: 0.86; }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { color: var(--slide-hero-soft); }
+/* 色面の中に置いたカード・表は、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。 */
+${r} :is(.layout-center, .layout-message) :is(.card, table) { color: var(--slide-fg); }
+${r} :is(.layout-center, .layout-message) .card :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
+${r} :is(.layout-center, .layout-message) .card :is(.lead, p:not([class])) { color: var(--slide-fg); }
+${r} :is(.layout-center, .layout-message) .stat-value { color: var(--slide-panel-fg); }
+${r} :is(.layout-center, .layout-message) .card .stat-value { color: var(--slide-accent); }
 ${r} .layout-title h1 { font-size: 72px; line-height: 1.3; margin-bottom: 24px; }
 ${r} .layout-title .lead { font-size: 22px; }
 ${r} .layout-section h1 { font-size: 52px; margin-bottom: 16px; }
@@ -337,7 +351,7 @@ ${r} .layout-content > .eyebrow:is(:first-child, h2 + *), ${r} .layout-message >
 ${r} :is(.layout-center, .layout-message) .eyebrow, ${r} .layout-message > .eyebrow:first-child { border-left-color: var(--slide-panel-fg); }
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
 /* 締めの補足は下の段ほど弱く（リードの後ろの地の文がリードより明るく見えていた）。 */
-${r} .layout-center > .lead ~ p:not([class]) { font-size: 16px; opacity: 0.72; }
+${r} .layout-center > .lead ~ p:not([class]) { font-size: 16px; color: var(--slide-hero-faint); }
 ${r} .layout-message > .cols { gap: 64px; align-items: center; }
 /* 言い切りと補足は 3:2（補足が 1 行 10 字ほどの細い段になっていた）。 */
 ${r} .layout-message > .cols > .grow { flex: 3 1 0; }
@@ -402,6 +416,7 @@ ${r} .card-accent > .stat-label { background: var(--slide-panel-fg); color: var(
 ${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 14px; }
 /* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする。 */
 ${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; }
+${r} .card-accent > .stat-value ~ :not(.stat-label) { color: var(--slide-panel-fg); }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
 ${r} .steps.row { flex-direction: row; gap: 0; }
 ${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
@@ -423,7 +438,7 @@ ${r} .heading-bar {
   background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 18px; font-weight: 700; line-height: 1.5;
   text-align: center; border-radius: 4px; padding: 10px 16px; margin: 0 0 16px;
 }
-/* 見出しは本文より小さくしない（3 列以上は本文が 22px に下がるので、帯も 1 段下げる）。 */
+/* 見出しは本文より小さくしない（3 列以上は本文が 16px に下がるので、帯も 1 段下げる）。 */
 ${r} .cols:has(> :nth-child(3)) > * > .heading-bar { font-size: 16px; }
 /* 地の無い段の先頭に置いた見出し帯は、段ごと淡い箱にして帯をその見出しにする（段が伸びても列の輪郭が残る）。
    pptx で角の丸みがずれないよう、箱と帯は角を立てる。 */
@@ -436,9 +451,8 @@ ${r} .cols > div:has(> .heading-bar:first-child) > .heading-bar { margin: -1px -
 ${r} .cols > .card-accent:has(> .heading-bar:first-child) > .heading-bar { margin: 0 -24px 20px; }
 /* 色面のカードの中では地と同じ色になって帯が消えるので、反転させる。 */
 ${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(--slide-panel); }
-/* 本文スライドの結論の帯。本文の下端（注記 1 行分の上）に置き、面を閉じる（上の段は中身の高さのまま、見出しの下から始める。
-   段を帯まで伸ばすと、カードの中が空いたり、数値や手順の位置が中身の量で揺れたりした）。 */
-/* 結論の帯は本文の直後に続けて置く（下端に寄せると、本文の短いスライドで本文と帯の間が大きく空いた）。 */
+/* 本文スライドの結論の帯。本文の直後に続けて置く（下端に寄せると、本文の短いスライドで本文と帯の間が大きく空いた。
+   上の段は中身の高さのまま、見出しの下から始める）。 */
 ${r} .takeaway {
   margin: 0 0 28px; padding: 18px 28px; background: var(--slide-surface); border-left: 6px solid var(--slide-accent);
   font-family: var(--slide-font-heading); font-size: 18px; font-weight: 700; line-height: 1.6; color: var(--slide-heading);

@@ -27,7 +27,7 @@ import * as React from "react";
 import { SlideFrame } from "@/components/slides/slide-frame";
 import type { DeckChrome } from "@/components/slides/use-slides";
 import type { SlideData } from "@/lib/slides-api";
-import { chromeVariant, type SlideTheme } from "@/lib/slides/design";
+import { chromeVariant, safeBackground, type SlideTheme } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
 
 const IDLE_MS = 2500;
@@ -103,7 +103,8 @@ export function PresentMode({
   const found = slides.findIndex((s) => s.id === currentId);
   const index = found >= 0 ? found : Math.min(lastIndexRef.current, last);
   lastIndexRef.current = index;
-  const progressOnPanel = chromeVariant(slides[index]?.html ?? "") === "panel";
+  const progressOnPanel =
+    chromeVariant(slides[index]?.html ?? "", Boolean(safeBackground(slides[index]?.bg))) === "panel";
   const progressColor = progressOnPanel ? (theme.panelFg ?? theme.accentFg) : theme.accent;
   const slidesRef = React.useRef(slides);
   slidesRef.current = slides;

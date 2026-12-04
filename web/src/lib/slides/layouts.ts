@@ -57,7 +57,7 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
   {
     id: "stats",
     label: "数値",
-    html: '<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>数字で見る成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>数値の根拠や内訳</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>数値の根拠や内訳</p></div><div class="card"><p class="stat-value">120<span class="unit">社</span></p><p class="stat-label">導入企業</p><p>数値の根拠や内訳</p></div></div><p class="takeaway">数字から言えることを、1 文で書きます。</p></section>',
+    html: '<section class="layout-content"><p class="eyebrow">02 成果</p><h2>数字で見る成果を 1 文で言い切る</h2><p class="lead">数値が何を示しているのかを、ここに 1〜2 文で説明します。</p><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>数値の根拠や内訳</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>数値の根拠や内訳</p></div><div class="card"><p class="stat-value">120<span class="unit">社</span></p><p class="stat-label">導入企業</p><p>数値の根拠や内訳</p></div></div><p class="takeaway">数字から言えることを、1 文で書きます。</p></section>',
   },
   {
     id: "steps",
