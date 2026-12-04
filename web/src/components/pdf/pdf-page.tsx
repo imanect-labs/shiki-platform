@@ -420,6 +420,7 @@ export function PdfPage({
           precision={regionSelection.precision}
           units={fineUnits?.viewport === size.viewport ? fineUnits.values : []}
           unitsReady={fineUnits?.viewport === size.viewport}
+          retainUnits={near}
           unitsError={
             fineUnits?.viewport === size.viewport ? fineUnits.error : undefined
           }

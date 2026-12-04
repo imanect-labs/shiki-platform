@@ -50,6 +50,7 @@ export function PdfRegionLayer({
   precision = "area",
   units = [],
   unitsReady = true,
+  retainUnits = false,
   unitsError,
   cellsError,
 }: {
@@ -67,6 +68,9 @@ export function PdfRegionLayer({
   precision?: SelectionPrecision;
   units?: FineUnit[];
   unitsReady?: boolean;
+  /// 文字座標の測り直しの間（unitsReady=false）に、前回の行・セル候補を出したままにしてよいか。
+  /// ページが画面の近くにある間だけ true にする（離れたページの候補を持ち続けない）。
+  retainUnits?: boolean;
   unitsError?: string;
   cellsError?: string;
   onSelect: (
@@ -101,8 +105,10 @@ export function PdfRegionLayer({
   // 行・セルの候補は、表示幅の変化で文字座標を測り直す間（units が空になる）も前回の候補を出したままにする
   // （外すとフォーカスが落ち、矢印がページ送りに渡る）。座標は PDF 座標なので今の viewport で描ける。
   // 測り直しの間は unitsReady=false なので、押しても確定しない。
+  // 保つのはページが画面の近くにあり、選択モードの間だけ（離れたら・選択モードを抜けたら捨てる）。
   const lastUnits = React.useRef<FineUnit[]>([]);
-  if (unitsReady) lastUnits.current = units;
+  if (!retainUnits || !enabled) lastUnits.current = [];
+  else if (unitsReady) lastUnits.current = units;
   const shownUnits = unitsReady ? units : lastUnits.current;
   const unavailable = (kind: SelectionPrecision) => {
     if (kind === "area") return false;
