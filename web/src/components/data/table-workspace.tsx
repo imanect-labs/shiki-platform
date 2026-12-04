@@ -153,7 +153,7 @@ export function TableWorkspace({
   views: DataViewSummary[];
   onTableChanged: (t: DataTable) => void;
   onViewsChanged: () => void;
-  /// 他の人がスキーマを改訂した（購読の `schema.changed`）: テーブルと閲覧者の文脈を取り直す。
+  /// 他の人がスキーマを改訂した（購読の新しい版の `schema.changed`）: テーブルと閲覧者の文脈を取り直す。
   onSchemaStale?: () => void;
 }) {
   const me = useMe();

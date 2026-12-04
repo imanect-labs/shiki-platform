@@ -209,7 +209,7 @@ type Props = {
   fields?: readonly FieldDef[];
   /// FSM の状態の列（セルは「進める先」のメニューで開き、遷移 API を呼ぶ・2-C-P2-4）。
   fsm?: FsmInfo | null;
-  /// 購読で `schema.changed` を受けた（呼び出し側がテーブルのスキーマ・閲覧者の文脈を取り直す・§9.3）。
+  /// 購読で新しい版の `schema.changed` を受けた（読み込み済みの版以下では呼ばない・呼び出し側がテーブルのスキーマ・閲覧者の文脈を取り直す・§9.3）。
   onSchemaChanged?: () => void;
   /// 画面が持っているテーブルのスキーマの版（`schema_version`）。読み始めた時点の版以下の `schema.changed`
   /// （読取の時点でまだ採番されていなかった、読み込み済みの改訂）では読み直さない。
