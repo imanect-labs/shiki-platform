@@ -42,6 +42,10 @@ pub const LAYOUT_CLASSES: &[(&str, &str)] = &[
     ("layout-split", "左右分割（左 div.panel が色面・右が本文）"),
     ("layout-quote", "引用（大きな blockquote＋.quote-by）"),
     ("layout-center", "締め・メッセージ（すべて中央揃え）"),
+    (
+        "layout-message",
+        "メッセージ（縦中央。cols の左 div.grow に statement、右に補足）",
+    ),
 ];
 
 /// スライド内の部品クラス（レイアウトの中で組み合わせる）。
@@ -49,6 +53,17 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     (
         "eyebrow",
         "見出し上の小さなラベル（例 SECTION 01・KEY METRICS）",
+    ),
+    ("section-num", "章扉の大きな章番号（例 01）"),
+    (
+        "agenda",
+        "目次（ol。各 li の先頭に span.agenda-num を置き、続けて章名を書く）",
+    ),
+    ("agenda-num", "目次の番号（01・02…）"),
+    ("statement", "結論やミッションを言い切る大きな一文"),
+    (
+        "heading-bar",
+        "段・カードの先頭に置く色帯の見出し（p・並列の柱や事業を並べるとき）",
     ),
     ("lead", "大きめのリード文"),
     ("accent-bar", "見出し上の短いアクセント線（空の div）"),
@@ -71,6 +86,7 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ("muted", "文字を補助色に"),
     ("small", "小さい文字"),
     ("center", "中央揃え"),
+    ("grow", "cols の中でこの段を広く取る"),
 ];
 
 /// id がカタログにあるか（閉集合の照合・fail-closed）。
@@ -86,7 +102,19 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "章扉",
-        r#"<section class="layout-section"><p class="eyebrow">SECTION 01</p><h1>現状と課題</h1></section>"#,
+        r#"<section class="layout-section"><p class="section-num">01</p><h1>現状と課題</h1><p class="lead">なぜいま変える必要があるのか</p></section>"#,
+    ),
+    (
+        "目次",
+        r#"<section class="layout-content"><h2>目次</h2><ol class="agenda"><li><span class="agenda-num">01</span>現状と課題</li><li><span class="agenda-num">02</span>解決の方針</li><li><span class="agenda-num">03</span>進め方</li></ol></section>"#,
+    ),
+    (
+        "メッセージ",
+        r#"<section class="layout-message"><p class="eyebrow">MISSION</p><div class="cols"><div class="grow"><p class="statement">すべての判断を、根拠のあるものにする。</p></div><div><p>判断に必要な情報が散らばり、集めるだけで時間が過ぎている。</p><p>情報を一か所に集め、同じ根拠で素早く決められる状態をつくる。</p></div></div></section>"#,
+    ),
+    (
+        "見出し帯の段",
+        r#"<section class="layout-content"><h2>3 つの柱で業務を支える</h2><div class="cols"><div><p class="heading-bar">集める</p><p>文書とデータを一か所に集める</p></div><div><p class="heading-bar">任せる</p><p>定型業務を AI に任せる</p></div><div><p class="heading-bar">決める</p><p>根拠を揃えて論点を整理する</p></div></div></section>"#,
     ),
     (
         "箇条書き",
@@ -142,8 +170,10 @@ pub fn design_guidance() -> &'static str {
             let _ = write!(s, "[{label}] {html}");
         }
         s.push_str(
-            " 【構成の指針】表紙（layout-title）で始め、章の区切りに layout-section、最後は \
-             layout-center で締める。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
+            " 【構成の指針】表紙（layout-title）で始め、6 枚以上なら次に目次（agenda）を置く。章の区切りは \
+             layout-section に section-num で章番号を大きく出し、最後は layout-center で締める。\
+             ミッションや結論は statement で大きく言い切り、並列の柱や事業は heading-bar の段で並べる。\
+             本文スライドの eyebrow には章名を書くと、いまどこにいるかが伝わる。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
              比較は table か cols、結論は layout-split で見せる。1 スライド 1 メッセージ・見出しは\
              結論を 25 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
              以内で 1 列目を行の見出し（項目名）にする。出典は footnote に書く。話す内容はスピーカーノート（notes）に書き、スライドには\

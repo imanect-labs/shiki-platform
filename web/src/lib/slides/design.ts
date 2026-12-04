@@ -187,13 +187,23 @@ ${r} .layout-section { justify-content: center; background: var(--slide-panel); 
 ${r} .layout-section h1, ${r} .layout-section h2, ${r} .layout-section h3,
 ${r} .layout-section .eyebrow, ${r} .layout-section .lead, ${r} .layout-section strong { color: var(--slide-panel-fg); }
 ${r} .layout-section h1 { font-size: 72px; }
+${r} .section-num {
+  font-family: var(--slide-font-heading); font-size: 120px; font-weight: 800; line-height: 1;
+  letter-spacing: -0.03em; color: var(--slide-accent); margin: 0 0 24px;
+}
+${r} .layout-section .section-num { color: var(--slide-panel-fg); }
 ${r} .layout-section .accent-bar { background: var(--slide-panel-fg); }
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 48px; }
 /* 見出しの上のラベルは見出しの位置を動かさない（ラベルの有無で見出しが上下しない）。 */
-${r} .layout-content > .eyebrow:first-child { position: absolute; top: 40px; left: 96px; right: 96px; margin: 0; }
+${r} .layout-message { justify-content: center; }
+${r} .layout-content > .eyebrow:first-child, ${r} .layout-message > .eyebrow:first-child {
+  position: absolute; top: 40px; left: 96px; right: 96px; margin: 0;
+  border-left: 4px solid var(--slide-accent); padding-left: 12px; line-height: 1.2;
+}
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
+${r} .layout-message > .cols { gap: 64px; align-items: center; }
 ${r} .layout-quote { justify-content: center; }
 ${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 46px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
 ${r} .layout-split { flex-direction: row; padding: 0; }
@@ -213,8 +223,9 @@ ${r} .small { font-size: 20px; }
 ${r} .accent-bar { width: 96px; height: 8px; border-radius: 4px; background: var(--slide-accent); margin: 0 0 32px; flex: none; }
 ${r} .cols { display: flex; gap: 40px; align-items: stretch; margin: 0 0 16px; }
 ${r} .cols > * { flex: 1 1 0; min-width: 0; }
-/* 地の無い段は上罫で段の始まりを示す（カードの段には付けない）。 */
-${r} .cols > div:not(.card):not(.card-accent) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
+/* 見出しで始まる地の無い段は、上罫で段の始まりを示す（カードの段には付けない）。 */
+${r} .cols > div:not(.card):not(.card-accent):has(> h3:first-child) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
+${r} .cols > .grow { flex: 2 1 0; }
 /* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
 ${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 20px; padding: 32px 36px; }
 ${r} .card > :last-child { margin-bottom: 0; }
@@ -239,6 +250,28 @@ ${r} .step .step-num {
   font-size: 26px; font-weight: 800; line-height: 56px; text-align: center; margin: 0;
 }
 ${r} .step h3 { margin-bottom: 6px; }
+/* 段・カードの先頭に置く色帯の見出し。 */
+${r} .heading-bar {
+  background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 22px; font-weight: 700; line-height: 1.4;
+  text-align: center; border-radius: 10px; padding: 12px 20px; margin: 0 0 20px;
+}
+/* 結論を大きく言い切る一文（メッセージスライドの左など）。 */
+${r} .statement {
+  font-family: var(--slide-font-heading); font-size: 44px; font-weight: 800; line-height: 1.4;
+  color: var(--slide-heading); margin: 0 0 16px; text-wrap: balance;
+}
+/* 目次。番号は span.agenda-num に書く（擬似要素の連番は pptx に変換できない）。 */
+${r} .agenda { list-style: none; padding: 0; margin: 0; }
+${r} .agenda > li {
+  display: flex; align-items: baseline; gap: 32px; margin: 0; padding: 18px 0 18px;
+  border-bottom: 1px solid var(--slide-border); font-family: var(--slide-font-heading);
+  font-size: 30px; font-weight: 700; line-height: 1.4; color: var(--slide-heading);
+}
+${r} .agenda > li:first-child { padding-top: 0; }
+${r} .agenda-num {
+  flex: none; width: 2.2em; font-size: 36px; font-weight: 800; line-height: 1; color: var(--slide-accent);
+  letter-spacing: -0.02em;
+}
 ${r} .tag { display: inline-block; font-size: 18px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
 ${r} .quote-by { font-size: 24px; color: var(--slide-muted); margin: 0; }
 ${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 36px; font-size: 16px; color: var(--slide-muted); margin: 0; }

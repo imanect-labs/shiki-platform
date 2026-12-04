@@ -684,6 +684,12 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   if (tag === "br") return;
   addBoxShape(el, ctx);
   if (tag === "ul" || tag === "ol") {
+    // 記号の無いリスト（目次など・番号は本文の span で書く）は箇条書きではなく行の並びなので、
+    // 各行を地・罫線・テキストとして写す（箇条書きにすると自動番号が付き、罫線と行間が落ちる）。
+    if (getComputedStyle(el).listStyleType === "none") {
+      await walkChildren(el, ctx);
+      return;
+    }
     addListBlock(el, ctx);
     return;
   }

@@ -22,7 +22,17 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
   {
     id: "section",
     label: "セクション",
-    html: '<section class="layout-section"><p class="eyebrow">SECTION 01</p><h1>セクションの見出し</h1></section>',
+    html: '<section class="layout-section"><p class="section-num">01</p><h1>セクションの見出し</h1><p class="lead">この章で伝えること</p></section>',
+  },
+  {
+    id: "agenda",
+    label: "目次",
+    html: '<section class="layout-content"><h2>目次</h2><ol class="agenda"><li><span class="agenda-num">01</span>現状と課題</li><li><span class="agenda-num">02</span>解決の方針</li><li><span class="agenda-num">03</span>進め方と体制</li><li><span class="agenda-num">04</span>今後の予定</li></ol></section>',
+  },
+  {
+    id: "message",
+    label: "メッセージ",
+    html: '<section class="layout-message"><p class="eyebrow">MISSION</p><div class="cols"><div class="grow"><p class="statement">伝えたいことを一文で大きく言い切る</p></div><div><p>その一文を支える背景や理由を、ここに 2〜3 文で書きます。</p><p>具体的な数字や事例があれば添えます。</p></div></div></section>',
   },
   {
     id: "content",
@@ -38,6 +48,11 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
     id: "cards",
     label: "3 つのカード",
     html: '<section class="layout-content"><h2>見出し</h2><div class="cols"><div class="card"><h3>ポイント 1</h3><p>短い説明</p></div><div class="card"><h3>ポイント 2</h3><p>短い説明</p></div><div class="card"><h3>ポイント 3</h3><p>短い説明</p></div></div></section>',
+  },
+  {
+    id: "pillars",
+    label: "見出し帯の 3 段",
+    html: '<section class="layout-content"><h2>見出し</h2><div class="cols"><div><p class="heading-bar">柱 1</p><p>この柱で取り組むことを短く書きます。</p></div><div><p class="heading-bar">柱 2</p><p>この柱で取り組むことを短く書きます。</p></div><div><p class="heading-bar">柱 3</p><p>この柱で取り組むことを短く書きます。</p></div></div></section>',
   },
   {
     id: "stats",
@@ -80,7 +95,9 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
 export const DEFAULT_LAYOUT_ID = "content";
 
 export function layoutHtml(id: string): string {
-  return (SLIDE_LAYOUTS.find((l) => l.id === id) ?? SLIDE_LAYOUTS[2]).html;
+  const layout =
+    SLIDE_LAYOUTS.find((l) => l.id === id) ?? SLIDE_LAYOUTS.find((l) => l.id === DEFAULT_LAYOUT_ID);
+  return layout?.html ?? "";
 }
 
 /// エディタの「挿入」メニューのブロック（選択位置の直後、無ければレイアウトの末尾に入る）。
@@ -109,6 +126,8 @@ export const INSERT_BLOCKS: readonly InsertBlock[] = [
     html: "<table><thead><tr><th>項目</th><th>値</th></tr></thead><tbody><tr><td>A</td><td>1</td></tr><tr><td>B</td><td>2</td></tr></tbody></table>",
   },
   { id: "quote", label: "引用", html: "<blockquote>引用文</blockquote>" },
+  { id: "heading-bar", label: "見出し帯", html: '<p class="heading-bar">見出し帯</p>' },
+  { id: "statement", label: "メッセージ文", html: '<p class="statement">結論を一文で言い切る</p>' },
   { id: "tag", label: "タグ", html: '<p><span class="tag">タグ</span></p>' },
   { id: "divider", label: "区切り線", html: "<hr>" },
 ];
