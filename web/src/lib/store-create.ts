@@ -7,13 +7,18 @@ import { createNote } from "@/lib/notes-api";
 import { createSlide } from "@/lib/slides-api";
 import { createTable, type TableSchema } from "@/lib/data-api";
 import { createWorkflow, type WorkflowIr } from "@/lib/workflow-api";
-import { getStoreTemplate, getStoreWorkflow, type TemplateDetail } from "@/lib/store-api";
+import { getStoreTemplate, getStoreWorkflow, type OrgTemplate, type TemplateDetail } from "@/lib/store-api";
 
 import type { CreateKind } from "@/lib/home-modes";
 
 /// ホームの作成モードの種類で選べるテンプレートの形式（ノートとスライドだけ・ほかは白紙だけ）。
 export function templateFormatOf(kind: CreateKind): TemplateDetail["format"] | null {
   return kind === "note" ? "note" : kind === "slide" ? "slide" : null;
+}
+
+/// 社内のテンプレートを出す作成の種類（Word はドキュメント・Excel は表。PowerPoint を作る種類は無い）。
+export function orgTemplateKindOf(kind: CreateKind): OrgTemplate["kind"] | null {
+  return kind === "document" ? "document" : kind === "sheet" ? "spreadsheet" : null;
 }
 
 /// テンプレートから作ったファイルを添付して、AI に中身を書き換えてもらう発話（会話にもそのまま出る文）。

@@ -88,6 +88,35 @@ test("ドライブの Word をテンプレートにし、ストアから作成�
   expect(node.name.startsWith(title)).toBeTruthy();
   expect(node.parent_id).toBeNull();
 
+  // ホームの作成（ドキュメント）でも選べ、送るとテンプレートから作ったファイルを添付して頼む。
+  await page.goto("/");
+  await page.getByTestId("home-mode-create").click();
+  await page.getByTestId("home-create-document").click();
+  const homeChoice = page.getByRole("radio", { name: title, exact: true });
+  await expect(homeChoice).toBeVisible({ timeout: 20_000 });
+  await homeChoice.click();
+  await expect(homeChoice).toHaveAttribute("aria-checked", "true");
+  const input = page.getByLabel("メッセージを入力");
+  await expect(input).toHaveAttribute("placeholder", `「${title}」に入れる内容を書いてください`);
+  if (process.env.E2E_SHOTS_DIR) await page.screenshot({ path: `${process.env.E2E_SHOTS_DIR}/home-org-template.png` });
+  const posted = page.waitForRequest((r) => r.method() === "POST" && /\/api\/threads\/[^/]+\/messages$/.test(r.url()));
+  await input.fill("今週は新規 3 件を受注");
+  await page.getByRole("button", { name: "送信" }).click();
+  const sent = JSON.parse((await posted).postData() ?? "{}") as {
+    text?: string;
+    attachments?: { node_id: string; name: string }[];
+  };
+  expect(sent.text).toContain("テンプレートから作ったものです");
+  expect(sent.attachments?.length).toBe(1);
+  const attached = sent.attachments![0];
+  expect(attached.name.startsWith(title)).toBeTruthy();
+  cleanup.add(() => trashFileApi(page, attached.node_id));
+  await page.waitForURL(/\/c\/[0-9a-f-]+/i, { timeout: 20_000 });
+  const threadId = new URL(page.url()).pathname.split("/").pop()!;
+  cleanup.add(async () => {
+    await page.request.delete(`/api/threads/${threadId}`, { headers: { "x-csrf-token": await csrf(page) } });
+  });
+
   // 出した人は取り下げられ、取り下げるとストアから消える。
   await page.goto(detailUrl);
   await page.getByTestId("org-template-withdraw").click();

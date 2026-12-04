@@ -10,9 +10,15 @@ import { useMediaQuery } from "@/hooks/use-media-query";
 import { useHomeFeed } from "@/hooks/use-home-feed";
 import { useApprovalCount } from "@/hooks/use-approval-count";
 import { useStoreRequestCounts } from "@/hooks/use-store-request-counts";
-import { listStoreTemplates, type TemplateSummary } from "@/lib/store-api";
+import {
+  createFromOrgTemplate,
+  listOrgTemplates,
+  listStoreTemplates,
+  type OrgTemplate,
+  type TemplateSummary,
+} from "@/lib/store-api";
 import { deleteFile } from "@/lib/storage";
-import { createFromTemplate, templateDraftPrompt, templateFormatOf } from "@/lib/store-create";
+import { createFromTemplate, orgTemplateKindOf, templateDraftPrompt, templateFormatOf } from "@/lib/store-create";
 import {
   createThread,
   deleteThread,
@@ -75,6 +81,9 @@ export default function HomePage() {
   const [template, setTemplate] = React.useState<TemplateSummary | null>(null);
   const [templateTheme, setTemplateTheme] = React.useState<string | null>(null);
   const [templates, setTemplates] = React.useState<TemplateSummary[]>([]);
+  // 社内のテンプレート（ドライブの Word・Excel から出したもの・ドキュメントと表の種類で選べる）。
+  const [orgTemplate, setOrgTemplate] = React.useState<OrgTemplate | null>(null);
+  const [orgTemplates, setOrgTemplates] = React.useState<OrgTemplate[]>([]);
   // 社内検索で探すフォルダ（#965・null は見られる社内文書すべて）。
   const [searchFolder, setSearchFolder] = React.useState<SearchFolder | null>(null);
   // 新しいチャットの既定（ユーザー設定・#952）。ホームを開いたときに 1 回だけ初期値にする:
@@ -120,11 +129,19 @@ export default function HomePage() {
   };
   const setCreateKind = (next: CreateKind) => {
     if (template && templateFormatOf(next) !== template.format) pickTemplate(null);
+    if (orgTemplate && orgTemplateKindOf(next) !== orgTemplate.kind) setOrgTemplate(null);
     setCreateKindState(next);
   };
+  // 公式と社内のテンプレートはどちらか 1 つだけを選ぶ（白紙はどちらも外す）。
   const pickTemplate = (t: TemplateSummary | null, theme: string | null = null) => {
     setTemplate(t);
     setTemplateTheme(t ? theme : null);
+    setOrgTemplate(null);
+  };
+  const pickOrgTemplate = (t: OrgTemplate) => {
+    setTemplate(null);
+    setTemplateTheme(null);
+    setOrgTemplate(t);
   };
 
   // ストアのテンプレート（作成モードの列）。読めなければ列を出さない（白紙で作れる）。
@@ -151,13 +168,27 @@ export default function HomePage() {
       alive = false;
     };
   }, []);
+  React.useEffect(() => {
+    let alive = true;
+    listOrgTemplates()
+      .then((items) => alive && setOrgTemplates(items))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
   const kindTemplates = React.useMemo(
     () => templates.filter((t) => t.format === templateFormatOf(createKind)),
     [templates, createKind],
   );
+  const kindOrgTemplates = React.useMemo(
+    () => orgTemplates.filter((t) => t.kind === orgTemplateKindOf(createKind)),
+    [orgTemplates, createKind],
+  );
 
   // テンプレートを選んでいたら、そのテンプレートでの頼み方を候補にする（押すとテンプレートから作って頼む）。
   const usingTemplate = mode === "create" && template !== null;
+  const chosenTitle = mode === "create" ? (template?.title ?? orgTemplate?.title ?? null) : null;
   const suggestions = React.useMemo(
     () =>
       usingTemplate && template
@@ -197,6 +228,11 @@ export default function HomePage() {
         const created = await createFromTemplate(template.id, { theme: templateTheme });
         fromTemplate = created.id;
         files = [...files, { node_id: created.id, name: created.name }];
+        body = templateDraftPrompt(created.name, text);
+      } else if (mode === "create" && !commanded && orgTemplate) {
+        const created = await createFromOrgTemplate(orgTemplate.id);
+        fromTemplate = created.file_id;
+        files = [...files, { node_id: created.file_id, name: created.name }];
         body = templateDraftPrompt(created.name, text);
       }
       // スキルピッカー（チャットモード）の選択は**ピン**（このスレッドで最初からロード済み）。
@@ -276,7 +312,7 @@ export default function HomePage() {
   const def = mode === "create" ? createKindDef(createKind) : homeModeDef(mode);
   const placeholder = desktop ? def.placeholder : def.short;
   const pick = (s: Suggestion) => startChat(s.text, s.attachment ? [s.attachment] : []);
-  const placeholderText = usingTemplate && template ? `「${template.title}」に入れる内容を書いてください` : placeholder;
+  const placeholderText = chosenTitle ? `「${chosenTitle}」に入れる内容を書いてください` : placeholder;
 
   // スマホは上寄せ（モードを切り替えて設定の段の高さが変わっても、あいさつ・切替が上下に動かない）。
   return (
@@ -315,6 +351,9 @@ export default function HomePage() {
             templates={kindTemplates}
             template={template}
             onTemplateChange={(t) => pickTemplate(t)}
+            orgTemplates={kindOrgTemplates}
+            orgTemplate={orgTemplate}
+            onOrgTemplateChange={pickOrgTemplate}
           />
           <div className="relative mt-1 w-full max-w-2xl">
             {/* 入力欄の右外から、手描き風の点線矢印で「ここから話しかけてね」を演出（文字に重ねない）。 */}

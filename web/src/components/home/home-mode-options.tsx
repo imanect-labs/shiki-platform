@@ -12,7 +12,7 @@ import { APPROVAL_MODES, approvalModeDef } from "@/components/chat/approval-mode
 import { FolderPicker } from "@/components/artifacts/folder-picker";
 import { SkillPicker } from "@/components/home/skill-picker";
 import { TemplateStrip } from "@/components/home/template-strip";
-import type { TemplateSummary } from "@/lib/store-api";
+import type { OrgTemplate, TemplateSummary } from "@/lib/store-api";
 import { HOME_MODE_PANEL_ID, homeModeTabId } from "./home-mode-tabs";
 import { useRovingSelect } from "./use-roving-select";
 
@@ -44,6 +44,9 @@ export function HomeModeOptions({
   templates = [],
   template = null,
   onTemplateChange = () => undefined,
+  orgTemplates = [],
+  orgTemplate = null,
+  onOrgTemplateChange = () => undefined,
 }: {
   mode: HomeMode;
   skill: ArtifactMeta | null;
@@ -61,6 +64,10 @@ export function HomeModeOptions({
   templates?: TemplateSummary[];
   template?: TemplateSummary | null;
   onTemplateChange?: (t: TemplateSummary | null) => void;
+  /// この種類の社内のテンプレート（ドライブの Word・Excel から出したもの）。
+  orgTemplates?: OrgTemplate[];
+  orgTemplate?: OrgTemplate | null;
+  onOrgTemplateChange?: (t: OrgTemplate) => void;
 }) {
   const [wsPickerOpen, setWsPickerOpen] = React.useState(false);
   const [searchPickerOpen, setSearchPickerOpen] = React.useState(false);
@@ -242,7 +249,14 @@ export function HomeModeOptions({
             );
           })}
         </Row>
-        <TemplateStrip templates={templates} selected={template} onSelect={onTemplateChange} />
+        <TemplateStrip
+          templates={templates}
+          selected={template}
+          onSelect={onTemplateChange}
+          orgTemplates={orgTemplates}
+          selectedOrg={orgTemplate}
+          onSelectOrg={onOrgTemplateChange}
+        />
       </div>
 
       <FolderPicker
