@@ -37,6 +37,10 @@ export interface EditorController {
   format: (name: FormatName) => void;
   style: (prop: "font-size" | "color" | "text-align" | "background-color", value: string | null) => void;
   textKind: (tag: TextKind) => void;
+  /// 図の値（棒の長さ・工程表の帯の開始/期間）を変える。
+  figure: (change: { bar?: number; from?: number; span?: number }) => void;
+  /// グラフの棒の長さを各列の数値の比に合わせる。
+  fitFigure: () => void;
   /// 編集中（RTE 未確定）の内容を確定して Yjs へ書き込み終えるまで待つ（複製・削除の前）。
   flush: () => Promise<void>;
 }
@@ -238,6 +242,8 @@ export function SlideEditorHost({
       format: (name) => send({ type: "format", name }),
       style: (prop, value) => send({ type: "style", prop, value }),
       textKind: (tag) => send({ type: "text-kind", tag }),
+      figure: (change) => send({ type: "figure", ...change }),
+      fitFigure: () => send({ type: "figure:fit" }),
       flush: () =>
         new Promise<void>((resolve) => {
           if (!bridgeRef.current || !ready) return resolve();

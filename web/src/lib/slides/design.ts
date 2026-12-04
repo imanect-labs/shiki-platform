@@ -379,5 +379,86 @@ ${r} .quote-by { font-size: 24px; color: var(--slide-muted); margin: 0; }
 ${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 16px; color: var(--slide-muted); margin: 0; }
 ${r} .center { text-align: center; }
 ${r} .grow { flex: 1 1 auto; }
+${chartCss(r)}`;
+}
+
+/// 図の値の刻み（棒の長さ・高さは最大値を 100 とした 5 刻みの割合）。
+const CHART_STEPS = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
+/// 工程表の目盛り（期間を 12 等分した列）。
+const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
+/// 縦棒の 100% の高さ（px）。
+const CHART_BAR_MAX = 240;
+
+/// 図の部品（縦棒・横棒・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
+/// 方針・テーマ追従・編集キャンバスで崩れない）。棒は地だけの要素なので、pptx でもそのまま図形になる。
+/// 角は立てる（pptx の角丸は 4 隅一律で、片側だけの丸みを再現できない）。
+function chartCss(r: string): string {
+  const each = (ns: number[], rule: (n: number) => string) => ns.map(rule).join("\n");
+  return `
+/* 縦棒（推移）。各列は 値・棒・ラベル の順で、ラベルの上罫が軸になる。ラベルの段は全列で共有し
+   （subgrid）、1 列だけラベルが 2 行に折り返しても軸と棒の下端は揃ったままにする。値は棒の真上に置く
+   （棒の高さを列の変数に写し、その分だけ値を持ち上げる）。 */
+${r} .chart {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto;
+  margin: 0 0 16px;
+}
+${r} .chart-col {
+  --chart-bar: ${CHART_BAR_MAX / 2}px;
+  grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
+  justify-items: center; min-width: 0;
+}
+${r} .chart-col > * { grid-row: 1; grid-column: 1; align-self: end; }
+${r} .chart-value {
+  margin: 0 0 calc(var(--chart-bar) + 8px); font-family: var(--slide-font-heading); font-size: 28px;
+  font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
+}
+${r} .chart-bar { width: 56%; max-width: 120px; height: ${CHART_BAR_MAX / 2}px; margin: 0; background: var(--slide-accent); }
+${r} .chart-col > .chart-label {
+  grid-row: 2; grid-column: 1; align-self: stretch; justify-self: stretch; margin: 0; padding-top: 10px;
+  border-top: 2px solid var(--slide-border); font-size: 20px; line-height: 1.4; text-align: center;
+  color: var(--slide-muted);
+}
+${each(CHART_STEPS, (n) => `${r} .chart-bar.h-${n} { height: ${(CHART_BAR_MAX * n) / 100}px; }`)}
+${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-bar: ${(CHART_BAR_MAX * n) / 100}px; }`)}
+/* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。 */
+${r} .hbars { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
+${r} .hbar { display: grid; grid-template-columns: 24% minmax(0, 1fr) 150px; column-gap: 24px; align-items: center; }
+${r} .hbar > * { margin: 0; }
+${r} .hbar-label { font-size: 24px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
+${r} .hbar-fill { height: 40px; width: 50%; background: var(--slide-accent); }
+${r} .hbar-value {
+  font-family: var(--slide-font-heading); font-size: 30px; font-weight: 800; line-height: 1.2;
+  color: var(--slide-heading); text-align: right; white-space: nowrap;
+}
+${each(CHART_STEPS, (n) => `${r} .hbar-fill.w-${n} { width: ${n}%; }`)}
+${r} :is(.chart-value, .hbar-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
+/* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
+${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-border); }
+${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-muted); }
+/* 工程表。期間を 12 等分した列に、開始（from-N）と長さ（span-N）で棒を置く。目盛りの行も同じクラスで書く。 */
+${r} .gantt { margin: 0 0 16px; }
+${r} .gantt-row {
+  display: grid; grid-template-columns: 22% repeat(12, minmax(0, 1fr)); align-items: center;
+  min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--slide-border);
+}
+${r} .gantt-row > * { grid-row: 1; margin: 0; }
+${r} .gantt-label { grid-column: 1; padding-right: 16px; font-size: 22px; font-weight: 700; line-height: 1.35; color: var(--slide-heading); }
+${r} .gantt-bar {
+  grid-column-end: span 1; padding: 8px 12px; background: var(--slide-accent); color: var(--slide-accent-fg);
+  font-size: 18px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-heading); }
+${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid var(--slide-accent); }
+${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 18px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
+${each(GANTT_COLS, (n) => `${r} .gantt-row > .from-${n} { grid-column-start: ${n + 1}; }`)}
+${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span ${n}; }`)}
+/* 内訳表。数値の列は右に揃え、合計行は淡い地と太字で区切る（pptx の表は下罫しか写せないので、上罫に頼らない）。 */
+${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* 項目と金額だけの内訳表は、項目の列を広く取る（既定の 26% では項目名が細かく折り返し、金額の列が空く）。 */
+${r} table:has(tr > :first-child + .num:last-child) tr > :first-child { width: 68%; }
+/* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
+${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
+${r} tr.total > * { background: var(--slide-accent-soft); color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
+${r} tr.total > :first-child { padding-left: 16px; }
 `;
 }

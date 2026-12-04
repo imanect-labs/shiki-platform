@@ -65,6 +65,26 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
     html: '<section class="layout-content"><h2>進め方</h2><div class="steps row"><div class="step"><p class="step-num">1</p><div><h3>調査</h3><p>現状と課題を整理する</p></div></div><div class="step"><p class="step-num">2</p><div><h3>設計</h3><p>解決策を具体化する</p></div></div><div class="step"><p class="step-num">3</p><div><h3>実行</h3><p>小さく始めて改善する</p></div></div></div></section>',
   },
   {
+    id: "chart",
+    label: "縦棒グラフ",
+    html: '<section class="layout-content"><h2>数字の推移を見出しで言い切る</h2><div class="chart"><div class="chart-col dim"><p class="chart-value">40<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年</p></div><div class="chart-col dim"><p class="chart-value">65<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年</p></div><div class="chart-col"><p class="chart-value">100<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年</p></div></div><p class="takeaway">推移から言えることを、1 文で書きます。</p></section>',
+  },
+  {
+    id: "hbars",
+    label: "横棒グラフ",
+    html: '<section class="layout-content"><h2>項目どうしの差を見出しで言い切る</h2><div class="hbars"><div class="hbar"><p class="hbar-label">項目 A</p><div class="hbar-fill w-100"></div><p class="hbar-value">80<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目 B</p><div class="hbar-fill w-60"></div><p class="hbar-value">48<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目 C</p><div class="hbar-fill w-35"></div><p class="hbar-value">28<span class="unit">%</span></p></div></div><p class="takeaway">差から言えることを、1 文で書きます。</p></section>',
+  },
+  {
+    id: "gantt",
+    label: "工程表",
+    html: '<section class="layout-content"><h2>スケジュール</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">1〜3月</p><p class="from-4 span-3">4〜6月</p><p class="from-7 span-3">7〜9月</p><p class="from-10 span-3">10〜12月</p></div><div class="gantt-row"><p class="gantt-label">工程 1</p><p class="gantt-bar from-1 span-3">3か月</p></div><div class="gantt-row"><p class="gantt-label">工程 2</p><p class="gantt-bar from-4 span-4">4か月</p></div><div class="gantt-row"><p class="gantt-label">工程 3</p><p class="gantt-bar from-8 span-5">5か月</p></div></div><p class="takeaway">進め方の要点を、1 文で書きます。</p></section>',
+  },
+  {
+    id: "breakdown",
+    label: "内訳表",
+    html: '<section class="layout-content"><h2>費用の内訳</h2><table><thead><tr><th>項目</th><th class="num">金額</th></tr></thead><tbody><tr><td>項目 A</td><td class="num">1,000万円</td></tr><tr><td>項目 B</td><td class="num">500万円</td></tr><tr class="total"><td>合計</td><td class="num">1,500万円</td></tr></tbody></table></section>',
+  },
+  {
     id: "table",
     label: "表",
     html: '<section class="layout-content"><h2>比較</h2><table><thead><tr><th>項目</th><th>案 A</th><th>案 B</th></tr></thead><tbody><tr><td>費用</td><td>低</td><td>中</td></tr><tr><td>期間</td><td>3 か月</td><td>1 か月</td></tr><tr><td>拡張性</td><td>高</td><td>中</td></tr></tbody></table></section>',
@@ -128,6 +148,10 @@ export const INSERT_BLOCKS: readonly InsertBlock[] = [
   { id: "quote", label: "引用", html: "<blockquote>引用文</blockquote>" },
   { id: "heading-bar", label: "見出し帯", html: '<p class="heading-bar">見出し帯</p>' },
   { id: "statement", label: "メッセージ文", html: '<p class="statement">結論を一文で言い切る</p>' },
+  { id: "chart", label: "縦棒グラフ", html: '<div class="chart"><div class="chart-col dim"><p class="chart-value">40<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年</p></div><div class="chart-col dim"><p class="chart-value">65<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年</p></div><div class="chart-col"><p class="chart-value">100<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年</p></div></div>' },
+  { id: "hbars", label: "横棒グラフ", html: '<div class="hbars"><div class="hbar"><p class="hbar-label">項目 A</p><div class="hbar-fill w-100"></div><p class="hbar-value">80<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目 B</p><div class="hbar-fill w-60"></div><p class="hbar-value">48<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目 C</p><div class="hbar-fill w-35"></div><p class="hbar-value">28<span class="unit">%</span></p></div></div>' },
+  { id: "gantt", label: "工程表", html: '<div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">1〜3月</p><p class="from-4 span-3">4〜6月</p><p class="from-7 span-3">7〜9月</p><p class="from-10 span-3">10〜12月</p></div><div class="gantt-row"><p class="gantt-label">工程 1</p><p class="gantt-bar from-1 span-3">3か月</p></div><div class="gantt-row"><p class="gantt-label">工程 2</p><p class="gantt-bar from-4 span-4">4か月</p></div><div class="gantt-row"><p class="gantt-label">工程 3</p><p class="gantt-bar from-8 span-5">5か月</p></div></div>' },
+  { id: "breakdown", label: "内訳表", html: '<table><thead><tr><th>項目</th><th class="num">金額</th></tr></thead><tbody><tr><td>項目 A</td><td class="num">1,000万円</td></tr><tr><td>項目 B</td><td class="num">500万円</td></tr><tr class="total"><td>合計</td><td class="num">1,500万円</td></tr></tbody></table>' },
   { id: "takeaway", label: "結論の帯", html: '<p class="takeaway">このスライドから言えることを 1 文で</p>' },
   { id: "tag", label: "タグ", html: '<p><span class="tag">タグ</span></p>' },
   { id: "divider", label: "区切り線", html: "<hr>" },

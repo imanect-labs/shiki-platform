@@ -133,6 +133,62 @@ test("要素を複製すると複製した側が選ばれ、続く書式は複�
   expect(await fontSize(0)).toBe(before);
 });
 
+test("図の値: 棒の長さを変えて保存され、数値の比に戻せる。工程表の帯は 12 列に収まる", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-chart").click();
+  // 閉じかけの一覧の上をクリックすると別のレイアウトを足してしまう。
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const bar = canvas.locator(".chart-bar").first();
+  await expect(bar).toHaveClass(/\bh-40\b/, { timeout: 10_000 });
+  // 図の外（見出し）を選んでいる間は押せない。
+  await canvas.locator("h2").first().click();
+  await expect(figure).toBeDisabled();
+  await expect(async () => {
+    await bar.click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await expect(page.getByTestId("slide-figure-bar-value")).toHaveText("40%");
+  await page.getByTestId("slide-figure-bar-up").click();
+  await expect(bar).toHaveClass(/\bh-45\b/);
+  await expect(page.getByTestId("slide-figure-bar-value")).toHaveText("45%");
+
+  // 再読込後も残る（クラスとして保存される）。
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 20_000 });
+  await thumbs(page).nth(1).click();
+  await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-45\b/, { timeout: 20_000 });
+
+  // 数値（40・65・100）の比に戻す。
+  await expect(async () => {
+    await canvas.locator(".chart-bar").first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-fit").click();
+  await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-40\b/);
+  await page.keyboard.press("Escape");
+
+  // 工程表: 8 列目から 5 列の帯を 1 列後ろへ → 12 列に収まるよう期間が詰まる。
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-gantt").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const last = canvas.locator(".gantt-bar").nth(2);
+  await expect(last).toHaveClass(/\bfrom-8\b/, { timeout: 10_000 });
+  await expect(async () => {
+    await last.click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-from-up").click();
+  await expect(last).toHaveClass(/\bfrom-9\b/);
+  await expect(last).toHaveClass(/\bspan-4\b/);
+  await expect(page.getByTestId("slide-figure-span-up")).toBeDisabled();
+});
+
 test("プレゼンモード: 送り・一覧・発表者ビュー・終了", async ({ page }) => {
   await newDeck(page);
   await page.getByTestId("slide-add").click();

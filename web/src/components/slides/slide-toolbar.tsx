@@ -14,6 +14,9 @@ import {
   AlignRight,
   Baseline,
   Bold,
+  ChartBarBig,
+  ChartColumn,
+  ChartGantt,
   ChevronDown,
   Columns2,
   Copy,
@@ -24,16 +27,20 @@ import {
   Italic,
   List,
   ListOrdered,
+  MessageSquareText,
   Minus,
   PaintBucket,
   Palette,
+  PanelTop,
   Plus,
   Quote,
   Redo2,
+  Sigma,
   Square,
   Strikethrough,
   Table2,
   Tag,
+  TextQuote,
   Trash2,
   Type,
   Underline,
@@ -44,6 +51,7 @@ import * as React from "react";
 
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import type { EditorState, TextKind } from "@/components/slides/editor-bridge";
+import { FigureControl } from "@/components/slides/slide-figure-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import {
@@ -74,9 +82,19 @@ const INSERT_ICONS: Record<string, LucideIcon> = {
   columns: Columns2,
   table: Table2,
   quote: Quote,
+  "heading-bar": PanelTop,
+  statement: MessageSquareText,
+  chart: ChartColumn,
+  hbars: ChartBarBig,
+  gantt: ChartGantt,
+  breakdown: Sigma,
+  takeaway: TextQuote,
   tag: Tag,
   divider: Minus,
 };
+
+/// 挿入メニューで区切り線を引く位置（この id の直前）。文字 / 箱 / 強調 / 図 / 装飾の 5 群に分ける。
+const INSERT_GROUP_STARTS = new Set(["card", "heading-bar", "chart", "takeaway"]);
 
 const TEXT_KINDS: { tag: TextKind; label: string; icon: LucideIcon }[] = [
   { tag: "h1", label: "タイトル", icon: Heading1 },
@@ -416,12 +434,12 @@ export function SlideToolbar({
               <ChevronDown className="size-3.5 opacity-60" aria-hidden />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-52" onCloseAutoFocus={(e) => e.preventDefault()}>
-            {INSERT_BLOCKS.map((b, i) => {
+          <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-52 overflow-y-auto" onCloseAutoFocus={(e) => e.preventDefault()}>
+            {INSERT_BLOCKS.map((b) => {
               const Icon = INSERT_ICONS[b.id] ?? Square;
               return (
                 <React.Fragment key={b.id}>
-                  {i === 5 || i === 8 ? <DropdownMenuSeparator /> : null}
+                  {INSERT_GROUP_STARTS.has(b.id) ? <DropdownMenuSeparator /> : null}
                   <DropdownMenuItem onSelect={() => c()?.insert(b.id)} data-testid={`slide-insert-${b.id}`}>
                     <Icon aria-hidden />
                     {b.label}
@@ -571,6 +589,7 @@ export function SlideToolbar({
             />
           </PopoverContent>
         </Popover>
+        <FigureControl figure={sel?.figure ?? null} controller={controller} />
         <Divider />
 
         <ToolButton label="要素を複製" icon={Copy} disabled={!sel || sel.isLayout} onClick={() => c()?.command("duplicate")} testId="slide-element-duplicate" />

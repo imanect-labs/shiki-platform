@@ -28,6 +28,7 @@ import {
 } from "../../src/lib/slides/design";
 import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
+import { fitFigure, readFigure, stepFigure } from "./figure";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
 /// サーバの書込サニタイズを通らないため、描画面へ入れる前にここでも落とす）。
@@ -258,6 +259,7 @@ function boot() {
         italic: q("italic", cs.fontStyle === "italic"),
         underline: q("underline", cs.textDecorationLine.includes("underline")),
         strike: q("strikeThrough", cs.textDecorationLine.includes("line-through")),
+        figure: readFigure(cmp),
       },
     };
   };
@@ -272,11 +274,12 @@ function boot() {
   };
 
   // コンポーネント/スタイルの全変更を 1 本のフックで拾う（rte:disable = テキスト編集の確定）。
-  editor.on("component:add component:remove component:update style:change rte:disable", () => {
+  // 元に戻す/やり直しは component:update を出さない変更（図の値のクラス）も戻すので、ここで確定する。
+  editor.on("component:add component:remove component:update style:change rte:disable undo redo", () => {
     scheduleChange();
     pushState();
   });
-  editor.on("component:toggled rte:enable undo redo update", pushState);
+  editor.on("component:toggled rte:enable update", pushState);
 
   // テキスト編集中のキャレット移動・文字選択でも書式表示を追う。
   editor.on("canvas:frame:load", () => {
@@ -611,6 +614,25 @@ function boot() {
         await commitRte();
         retag(msg.tag);
         break;
+      case "figure": {
+        const selected = editor.getSelected();
+        if (selected && editable) {
+          stepFigure(selected, msg);
+          // クラスの差し替えは component:update を出さないので、確定は明示する。
+          scheduleChange();
+        }
+        pushState();
+        break;
+      }
+      case "figure:fit": {
+        const selected = editor.getSelected();
+        if (selected && editable) {
+          await commitRte();
+          if (fitFigure(selected)) scheduleChange();
+        }
+        pushState();
+        break;
+      }
       case "flush":
         await flushCurrent();
         break;
