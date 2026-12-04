@@ -142,7 +142,7 @@ export function deckChrome(meta: Record<string, unknown> | null | undefined): Om
 }
 
 /// 枠の出し方（スライドの最上位のレイアウトで決まる）。表紙には出さない。色面の上では色面の文字色にする。
-function chromeVariant(html: string): "none" | "panel" | "split" | "plain" {
+export function chromeVariant(html: string): "none" | "panel" | "split" | "plain" {
   const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
   const classes = (m?.[1] ?? "").split(/\s+/);
   if (classes.includes("layout-title")) return "none";
