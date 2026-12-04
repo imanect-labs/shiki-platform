@@ -182,6 +182,34 @@ impl ChatStore {
         .map_err(map_db)
     }
 
+    /// 生成に失敗したワーカーが、自分のリースを手放す（再試行で取り直せるようにする）。
+    ///
+    /// 状態は変えず、`lease_until` だけを今にする。再試行で再配信されたジョブの `claim_run` は
+    /// リース失効の running として取り直す（fencing +1）。手放さないと、再配信がリースの残り
+    /// （`lease_secs`）より早いとき `claim_run` が取れず、ジョブは ack されて run は誰にも続けられない
+    /// （同じスレッドの後続の発話も、孤児回収まで順番待ちのまま止まる）。fencing 不一致（既に別の
+    /// ワーカーが取り直した）なら何もしない。手放したら true。
+    pub async fn release_run_lease(
+        &self,
+        run_id: Uuid,
+        fencing_token: i64,
+    ) -> Result<bool, ChatError> {
+        let n = sqlx::query(
+            // tenant-sql: allow(fencing 付きの内部 run_id でリースを手放す)
+            // org-sql: allow(fencing 付きの内部 run_id でリースを手放す)
+            "UPDATE generation_run SET lease_until = now(), updated_at = now() \
+             WHERE run_id = $1 AND fencing_token = $2 \
+               AND status IN ('running', 'waiting_approval')",
+        )
+        .bind(run_id)
+        .bind(fencing_token)
+        .execute(&self.db)
+        .await
+        .map_err(map_db)?
+        .rows_affected();
+        Ok(n > 0)
+    }
+
     /// リースを延長し、最新の cancel_requested を返す（ハートビート・ゾンビは fencing で弾く）。
     /// 戻り値 `None` = fencing 不一致 or 非 running（リースを失った＝停止すべき）。
     pub async fn heartbeat(

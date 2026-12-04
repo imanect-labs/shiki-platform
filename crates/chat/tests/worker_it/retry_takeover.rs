@@ -1,0 +1,154 @@
+//! 一時障害で失敗した生成の再試行が、本当に取り直されること（#1401）。
+//!
+//! 失敗したワーカーは確定せずにジョブを backoff 後へ回す（`jobq::fail`）。このとき run のリースを
+//! 握ったままだと、backoff（初回 30 秒）がリース（ここでは 120 秒）より短いので、再配信された
+//! ジョブの `claim_run` が取れずに ack され、run は `running` のまま誰にも続けられなかった。同じ
+//! スレッドの後続の発話も先行 run 待ちで止まり、孤児回収（リースの 4 倍の猶予）まで動かない。
+//! `messages_sent_during_generation_are_queued_and_run_in_order` が Coverage ジョブで 3 分待って
+//! 落ちていたのはこの形（1 本目の生成が一時的に失敗すると、3 本ともそろわない）。
+//!
+//! 時間では待たない: backoff の経過は、ジョブの可視期限を今に戻して再現する。
+
+use super::*;
+
+/// どの要求にも 503 を返す OpenAI 互換のエンドポイント（再試行する一時障害を再現する）。
+async fn unavailable_provider() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 16384];
+                let _ = sock.read(&mut buf).await;
+                let body =
+                    r#"{"error":{"message":"temporarily unavailable","type":"server_error"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}/v1")
+}
+
+/// 一時障害の失敗は、試行のたびに run を取り直し（fencing +1）、上限で失敗を確定する。
+///
+/// 失敗したワーカーはリースを手放してからジョブを backoff へ回す。手放さないと、再配信された
+/// ジョブが ack されて消え、run は `running` のまま残る（下のループが「ジョブが消えた」で落ちる）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transient_failure_is_retried_by_reclaiming_the_run() {
+    let Some(pool) = isolated_setup("chat_retry_takeover").await else {
+        return;
+    };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+        .await
+        .unwrap();
+    let workers = ChatWorker::new(
+        pool.clone(),
+        store.clone(),
+        test_deps(rejecting_gateway(
+            pool.clone(),
+            unavailable_provider().await,
+        )),
+        WorkerConfig {
+            system_prompt: "あなたはアシスタントです。".into(),
+            model: Some("m".into()),
+            // 初回の backoff（30 秒）より長いリース。取り直しがリースの失効に頼っていると取れない。
+            lease_secs: 120,
+            max_steps: 4,
+            ..Default::default()
+        },
+    )
+    .spawn(1);
+    let _workers = AbortOnDrop(workers);
+
+    let c = ctx(&tenant);
+    let thread = store
+        .create_thread(&c, "t", false, None, None)
+        .await
+        .unwrap();
+    let res = store
+        .post_message(
+            &c,
+            thread.id,
+            "hi",
+            &[],
+            None,
+            Some(false),
+            false,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 状態を見て進める。backoff 中のジョブは可視期限を今に戻す（時間の経過の代わり）。
+    // 処理中のジョブの可視期限はリースの 2 倍（240 秒）先、backoff は 30 秒・120 秒先なので、
+    // 残りが 200 秒未満なら backoff 中と分かる。
+    let mut fast_forwarded = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        let (status, lease_released): (String, bool) = sqlx::query_as(
+            "SELECT status, coalesce(lease_until <= now(), true) FROM generation_run \
+             WHERE run_id = $1 AND tenant_id = $2",
+        )
+        .bind(res.run_id)
+        .bind(&tenant)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if status == "failed" {
+            break;
+        }
+        let job: Option<(i64, f64)> = sqlx::query_as(
+            "SELECT id, extract(epoch FROM visible_at - now())::float8 FROM job_queue \
+             WHERE queue = $1 AND payload->>'run_id' = $2",
+        )
+        .bind(chat::CHAT_GENERATION_QUEUE)
+        .bind(res.run_id.to_string())
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        match job {
+            None => panic!(
+                "run が終わる前にジョブが消えた（再試行が run を取り直せずに ack された）: \
+                 status={status}, 早送り {fast_forwarded} 回"
+            ),
+            Some((id, wait)) if wait > 5.0 && wait < 200.0 => {
+                assert!(
+                    lease_released,
+                    "backoff へ回す前に、失敗したワーカーがリースを手放していること"
+                );
+                sqlx::query("UPDATE job_queue SET visible_at = now() WHERE id = $1")
+                    .bind(id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                fast_forwarded += 1;
+            }
+            Some(_) => {}
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "失敗の確定まで進まない: status={status}, 早送り {fast_forwarded} 回"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 3 回とも run を取り直して生成し（fencing が試行ごとに進む）、最後の試行で失敗を確定した。
+    let (attempt, fencing): (i32, i64) = sqlx::query_as(
+        "SELECT attempt, fencing_token FROM generation_run WHERE run_id = $1 AND tenant_id = $2",
+    )
+    .bind(res.run_id)
+    .bind(&tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(fast_forwarded, 2, "backoff を挟んだ再試行が 2 回あること");
+    assert_eq!(attempt, 3, "試行の上限（3 回）まで生成したこと");
+    assert_eq!(fencing, 3, "試行のたびに run を取り直したこと");
+}

@@ -421,6 +421,11 @@ impl ChatWorker {
     }
 
     /// 1 run を生成する（claim→モード分岐→確定）。
+    ///
+    /// claim の後で失敗したら、確定せずに**リースを手放して**から返す。呼び出し側はジョブを
+    /// backoff 後に再配信する（[`jobq::fail`]）が、そのときリースが残っていると `claim_run` が
+    /// 取れずにジョブが ack され、run は `running` のまま誰にも続けられない。同じスレッドの後続の
+    /// 発話も先行 run 待ちで止まり、孤児回収（リースの数倍の猶予）まで動かない。
     async fn process_run(
         &self,
         run_id: Uuid,
@@ -435,6 +440,26 @@ impl ChatWorker {
             // 既に done/cancelled、または有効リース保持中。ack 相当（何もしない）。
             return Ok(());
         };
+        let fencing = run.fencing_token;
+        let result = self.process_claimed(run, slot).await;
+        if let Err(e) = &result {
+            // 手放せなくても（DB 障害）リースは延長が止まって期限で切れる。再試行の取り直しが
+            // 遅れるだけなので、元の失敗を返す。
+            if let Err(release) = self.store.release_run_lease(run_id, fencing).await {
+                tracing::warn!(run_id = %run_id, error = %release, cause = %e,
+                    "失敗した run のリースを手放せなかった（期限切れまで再試行が取り直せない）");
+            }
+        }
+        result
+    }
+
+    /// claim 済みの run を生成して確定する（失敗時のリースの扱いは [`Self::process_run`]）。
+    async fn process_claimed(
+        &self,
+        run: ClaimedRun,
+        slot: &Arc<slot::RunSlot>,
+    ) -> Result<(), ChatError> {
+        let run_id = run.run_id;
         let fencing = run.fencing_token;
         // run 行の tenant_id が文字ポリシーに反するなら、文脈を組まずに失敗で確定する
         // （再試行しても直らない・リース切れで同じ run を取り直し続けない）。
