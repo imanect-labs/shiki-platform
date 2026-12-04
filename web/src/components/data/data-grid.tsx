@@ -311,7 +311,8 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
   onSchemaChangedRef.current = onSchemaChanged;
   const schemaVersionRef = React.useRef(schemaVersion);
   schemaVersionRef.current = schemaVersion;
-  /// 今の行を読み始めた時点のスキーマの版（読取はそれ以降に始まるので、行はこの版以上のスキーマで読んである）。
+  /// 今の行を読み始めた時点で画面が持っていたスキーマの版（読取はそれ以降に始まるので、行はこの版以上のスキーマで
+  /// 読んである）。画面の取り直しが終わる前に届いた版へは進めない（取り直しに失敗したまま同じ改訂を読み飛ばさない）。
   const loadedSchemaVersion = React.useRef<number | undefined>(undefined);
   /// 自分の取込が終わった時刻（終わった直後に遅れて届く取込の通知を「新しいレコード」と数えない）。
   const importEndedAt = React.useRef(0);
@@ -625,8 +626,6 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         if (reason === "schema_changed" || reason === "authz_changed") onSchemaChangedRef.current?.();
         // 権限が変わった・テーブルが消えた: 見えなくなったかもしれない行を一瞬でも残さない。
         reset({ dropStale: reason === "authz_changed" || reason === "table_deleted" });
-        // 読み直しはこの改訂の後に始まるので、行はこの版以上で読む（画面の版が取り直しで追いつく前でも）。
-        if (v != null && (loadedSchemaVersion.current ?? -1) < v) loadedSchemaVersion.current = v;
       },
       onBulk: () => {
         if (gen !== generation.current) return;

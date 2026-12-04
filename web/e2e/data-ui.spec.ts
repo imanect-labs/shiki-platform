@@ -537,6 +537,16 @@ test("読み込み済みのスキーマの改訂が購読に遅れて届いて�
     schema: { fields: Record<string, unknown>[] } & Record<string, unknown>;
     schema_version: number;
   };
+  // 画面のスキーマの取り直しが 1 回失敗しても、同じ改訂がもう一度届いたときに読み飛ばさず取り直す（版を取り直しの
+  // 完了前に進めない）。基準位置は 0 のままなので、読み直した後の購読は同じ改訂をもう一度受ける。
+  let failTableOnce = true;
+  await page.route(new RegExp(`/api/data/tables/${tableId}$`), async (route) => {
+    if (route.request().method() === "GET" && failTableOnce) {
+      failTableOnce = false;
+      return route.fulfill({ status: 503, json: { error: "unavailable" } });
+    }
+    return route.fallback();
+  });
   const put = await page.request.put(`/api/data/tables/${tableId}/schema`, {
     headers: { "X-CSRF-Token": await csrf(page) },
     data: {
@@ -545,6 +555,7 @@ test("読み込み済みのスキーマの改訂が購読に遅れて届いて�
     },
   });
   expect(put.status(), await put.text()).toBe(200);
+  await expect.poll(() => failTableOnce).toBe(false);
   await expect(cells.getByRole("columnheader", { name: "メモ" })).toHaveCount(1);
   await expect.poll(() => firstPages).toBeGreaterThan(loads);
   await expect(grid).toHaveAttribute("data-loaded", "1");
