@@ -120,6 +120,69 @@ function themeVars(t: SlideTheme): string {
   ].join(";");
 }
 
+/// デッキの枠（全スライドに共通のフッターとページ番号）。値は `meta.footer` /
+/// `meta.page_numbers`（"off" で消す）から [`deckChrome`] で読む。
+export interface SlideChrome {
+  /// 1 始まりのページ番号。
+  page: number;
+  /// フッターの文言（資料名・著作権表記など）。空なら出さない。
+  footer?: string;
+  /// ページ番号を出すか。
+  pageNumbers: boolean;
+}
+
+/// フッターの文字数の上限（1 行に収める）。
+export const FOOTER_MAX_CHARS = 80;
+
+/// デッキのメタデータから枠の設定を読む（不正な値は出さない側に倒す）。
+export function deckChrome(meta: Record<string, unknown> | null | undefined): Omit<SlideChrome, "page"> {
+  // 入力欄にもこの値を出すので前後の空白は残し（打っている途中の空白を消さない）、描くときに落とす。
+  const footer = typeof meta?.footer === "string" ? meta.footer.slice(0, FOOTER_MAX_CHARS) : "";
+  return { footer: footer.trim() ? footer : undefined, pageNumbers: meta?.page_numbers !== "off" };
+}
+
+/// 枠の出し方（スライドの最上位のレイアウトで決まる）。表紙には出さない。色面の上では色面の文字色にする。
+function chromeVariant(html: string): "none" | "panel" | "split" | "plain" {
+  const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
+  const classes = (m?.[1] ?? "").split(/\s+/);
+  if (classes.includes("layout-title")) return "none";
+  if (classes.includes("layout-section")) return "panel";
+  if (classes.includes("layout-split")) return "split";
+  return "plain";
+}
+
+const escapeHtml = (s: string): string =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/// スライド 1 枚の枠の HTML（出すものが無ければ空文字）。スライド本文の後ろ（重なり順で上）に置く。
+export function slideChromeHtml(html: string, chrome: SlideChrome | undefined): string {
+  if (!chrome || (!chrome.footer?.trim() && !chrome.pageNumbers)) return "";
+  const variant = chromeVariant(html);
+  if (variant === "none") return "";
+  const text = chrome.footer?.trim();
+  const footer = text ? `<span class="slide-footer">${escapeHtml(text)}</span>` : "";
+  const page = chrome.pageNumbers ? `<span class="slide-page">${chrome.page}</span>` : "";
+  return `<div class="slide-chrome" data-variant="${variant}" aria-hidden="true">${footer}${page}</div>`;
+}
+
+/// 枠の CSS（`el` = 枠の要素のセレクタ）。編集キャンバスでは枠を本文の外に置くため、テーマの変数も
+/// ここで当てる。
+export function slideChromeCss(el: string, theme: SlideTheme): string {
+  return `
+${el} {
+  ${themeVars(theme)};
+  position: absolute; left: 96px; right: 96px; bottom: 24px; z-index: 3; margin: 0;
+  display: flex; align-items: baseline; gap: 24px; pointer-events: none; user-select: none;
+  font-family: var(--slide-font-body); font-size: 14px; line-height: 1.2; color: var(--slide-muted);
+}
+${el} .slide-footer { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+${el} .slide-page { flex: none; margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
+${el}[data-variant="panel"] { color: var(--slide-panel-fg); }
+/* 左右分割ではフッターが左の色面（幅 42%）の上に載るので、色面の中に収める。 */
+${el}[data-variant="split"] .slide-footer { color: var(--slide-panel-fg); max-width: 400px; }
+`;
+}
+
 /// スライドの描画 CSS（`root` = スライド 1 枚を表す要素のセレクタ）。
 ///
 /// root はキャンバス 1280×720 に固定し、既定は「余白つき・縦中央寄せ」の流し込み
@@ -274,7 +337,7 @@ ${r} .agenda-num {
 }
 ${r} .tag { display: inline-block; font-size: 18px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
 ${r} .quote-by { font-size: 24px; color: var(--slide-muted); margin: 0; }
-${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 36px; font-size: 16px; color: var(--slide-muted); margin: 0; }
+${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 16px; color: var(--slide-muted); margin: 0; }
 ${r} .center { text-align: center; }
 ${r} .grow { flex: 1 1 auto; }
 `;

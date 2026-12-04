@@ -25,6 +25,7 @@ import {
 import * as React from "react";
 
 import { SlideFrame } from "@/components/slides/slide-frame";
+import type { DeckChrome } from "@/components/slides/use-slides";
 import type { SlideData } from "@/lib/slides-api";
 import type { SlideTheme } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
@@ -78,12 +79,15 @@ function ControlButton({
 export function PresentMode({
   slides,
   theme,
+  chrome,
   title,
   initialIndex,
   onClose,
 }: {
   slides: SlideData[];
   theme: SlideTheme;
+  /// デッキの枠（ページ番号・フッター）。
+  chrome?: DeckChrome;
   title: string;
   initialIndex: number;
   /// 終了（最後に表示していた index を返す・作業面の選択をそこへ合わせる）。
@@ -414,6 +418,7 @@ export function PresentMode({
                 <SlideFrame
                   slide={slides[i]}
                   theme={theme}
+                  chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
                   title={`スライド ${i + 1}`}
                   className="rounded-none border-0 shadow-none"
                 />
@@ -504,6 +509,7 @@ export function PresentMode({
                   <SlideFrame
                     slide={s}
                     theme={theme}
+                    chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
                     title={`スライド ${i + 1}`}
                     className="rounded-md border-0 ring-1 ring-white/10"
                   />
@@ -543,7 +549,13 @@ export function PresentMode({
               {next ? `次のスライド（${index + 2}）` : "最後のスライドです"}
             </div>
             {next ? (
-              <SlideFrame slide={next} theme={theme} title="次のスライド" className="rounded-md border-white/10" />
+              <SlideFrame
+                slide={next}
+                theme={theme}
+                chrome={chrome ? { ...chrome, page: index + 2 } : undefined}
+                title="次のスライド"
+                className="rounded-md border-white/10"
+              />
             ) : (
               <div className="flex aspect-video items-center justify-center rounded-md border border-dashed border-white/15 text-sm text-white/40">
                 おわり

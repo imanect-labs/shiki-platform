@@ -22,6 +22,7 @@ import * as React from "react";
 import type * as Y from "yjs";
 
 import { SlideFrame } from "@/components/slides/slide-frame";
+import type { DeckChrome } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -88,6 +89,7 @@ function SlideFilmstripImpl({
   onSelect,
   editable,
   theme,
+  chrome,
   onFlush,
 }: {
   doc: Y.Doc;
@@ -96,6 +98,8 @@ function SlideFilmstripImpl({
   onSelect: (id: string) => void;
   editable: boolean;
   theme: SlideTheme;
+  /// デッキの枠（サムネイルにもページ番号・フッターを出す）。
+  chrome?: DeckChrome;
   /// 編集中のスライドの未確定の編集を確定させる（複製・削除がその内容を写すため）。
   onFlush?: () => Promise<void>;
 }) {
@@ -330,6 +334,7 @@ function SlideFilmstripImpl({
                   <SlideFrame
                     slide={slide}
                     theme={theme}
+                    chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
                     title={`スライド ${i + 1} サムネイル`}
                     className="rounded-[6px] border-black/[0.08] shadow-none"
                   />

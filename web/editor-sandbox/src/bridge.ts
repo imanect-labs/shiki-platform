@@ -37,6 +37,7 @@ export type HostMessage =
   | { type: "slide:load"; id: string; html: string; editable: boolean; bg: string | null }
   | { type: "slide:bg"; id: string; bg: string | null }
   | { type: "deck:theme"; themeId: string }
+  | { type: "deck:chrome"; page: number; footer: string | null; pageNumbers: boolean }
   | { type: "deck:empty" }
   | {
       type: "cmd";
@@ -47,7 +48,13 @@ export type HostMessage =
   | { type: "style"; prop: string; value: string | null }
   | { type: "text-kind"; tag: "h1" | "h2" | "h3" | "p" }
   | { type: "flush" }
-  | { type: "export:run"; slides: ExportSlide[]; title: string; themeId: string };
+  | {
+      type: "export:run";
+      slides: ExportSlide[];
+      title: string;
+      themeId: string;
+      chrome: { footer: string | null; pageNumbers: boolean };
+    };
 
 /// 砂箱 → 親。
 export type SandboxMessage =

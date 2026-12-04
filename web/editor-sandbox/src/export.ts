@@ -18,7 +18,10 @@ import {
   SLIDE_HEIGHT as H_PX,
   SLIDE_WIDTH as W_PX,
   safeBackground,
+  slideChromeCss,
+  slideChromeHtml,
   slideCss,
+  type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
 
@@ -735,12 +738,39 @@ function addInlineGroup(nodes: Node[], parent: HTMLElement, ctx: Ctx) {
   placeText(inlineRuns(nodes, parent, ctx), r, parent, ctx);
 }
 
+/// 枠のページ番号は、PowerPoint のスライド番号（フィールド）として置く（並べ替え・追加で番号が
+/// 追従する）。計測した位置・書式で置き、テキストとしては写さないようステージから外す。
+function addSlideNumber(stage: HTMLElement, ctx: Ctx) {
+  const el = stage.querySelector<HTMLElement>(":scope > .slide-chrome > .slide-page");
+  if (!el) return;
+  const r = rectOf(el, stage);
+  const cs = getComputedStyle(el);
+  const color = parseColor(cs.color);
+  const { lead } = lineMetrics(el);
+  ctx.slide.slideNumber = {
+    // 右端に揃えるので、桁が増えても右へはみ出さないよう左へ幅を取る。
+    x: px2in(r.x + r.w - 120),
+    y: px2in(r.y - lead),
+    w: px2in(120),
+    h: px2in(r.h + lead * 2),
+    fontFace: ctx.theme.pptxBody,
+    fontSize: px2pt(parseFloat(cs.fontSize) || 14),
+    color: color?.hex,
+    bold: (parseInt(cs.fontWeight, 10) || 400) >= 600,
+    align: "right",
+    valign: "top",
+    margin: 0,
+  };
+  el.remove();
+}
+
 /// デッキ全体を pptx（Blob）へ変換する。
 export async function exportPptx(
   slides: ExportSlide[],
   title: string,
   theme: SlideTheme,
   sanitize: (html: string) => string,
+  chrome?: Omit<SlideChrome, "page">,
 ): Promise<{ blob: Blob; report: ExportReport }> {
   const pptx = new PptxGenJS();
   pptx.defineLayout({ name: "SHIKI_16x9", width: px2in(W_PX), height: px2in(H_PX) });
@@ -764,12 +794,14 @@ export async function exportPptx(
   };
   const bulletColors: string[][] = [];
   try {
-    for (const s of slides) {
+    for (const [i, s] of slides.entries()) {
       const bgCss = safeBackground(s.bg);
       // 計測ステージは画面外に固定する（描画 CSS は 3 面共通・位置だけ上書き）。
-      style.textContent = `${slideCss(`.${STAGE}`, theme, bgCss)}
+      style.textContent = `${slideCss(`.${STAGE}`, theme, bgCss)}${slideChromeCss(`.${STAGE} > .slide-chrome`, theme)}
         .${STAGE} { position: fixed !important; left: -100000px; top: 0; }`;
-      stage.innerHTML = sanitize(s.html);
+      const html = sanitize(s.html);
+      // デッキの枠も同じ CSS で組んで計測する（閲覧・編集と同じ位置に出す）。
+      stage.innerHTML = html + (chrome ? slideChromeHtml(html, { ...chrome, page: i + 1 }) : "");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(
@@ -780,6 +812,7 @@ export async function exportPptx(
       slide.background = { color: bgHex };
       const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex, bullets: [] };
       bulletColors.push(ctx.bullets);
+      addSlideNumber(stage, ctx);
       if (!hasBlockChild(stage) && hasText(stage)) {
         // 本文が素のテキストだけのスライド。
         addTextBlock(stage, ctx);

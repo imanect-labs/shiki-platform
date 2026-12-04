@@ -44,6 +44,7 @@ import * as React from "react";
 
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import type { EditorState, TextKind } from "@/components/slides/editor-bridge";
+import type { DeckChrome } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -53,9 +54,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { SLIDE_THEMES, type SlideTheme } from "@/lib/slides/design";
+import { FOOTER_MAX_CHARS, SLIDE_THEMES, type SlideTheme } from "@/lib/slides/design";
 import { INSERT_BLOCKS } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
 import { shortcutLabel, useModKeyLabel } from "@/hooks/use-mod-key";
@@ -247,15 +250,19 @@ export function ThemePreview({ theme, className }: { theme: SlideTheme; classNam
   );
 }
 
-/// テーマ選択（デッキ全体）。
+/// テーマ選択（デッキ全体）。枠（ページ番号・フッター）の設定も同じ場所に置く。
 export function ThemePicker({
   theme,
   onChange,
   trigger,
+  chrome,
+  onChromeChange,
 }: {
   theme: SlideTheme;
   onChange: (id: string) => void;
   trigger: React.ReactNode;
+  chrome?: DeckChrome;
+  onChromeChange?: (patch: { footer?: string; pageNumbers?: boolean }) => void;
 }) {
   return (
     <Popover>
@@ -279,6 +286,27 @@ export function ThemePicker({
             </button>
           ))}
         </div>
+        {chrome && onChromeChange ? (
+          <div className="mt-3 space-y-2.5 border-t border-border/70 pt-3">
+            <label className="flex items-center justify-between gap-3 text-sm">
+              ページ番号
+              <Switch
+                checked={chrome.pageNumbers}
+                onCheckedChange={(on) => onChromeChange({ pageNumbers: on })}
+                data-testid="slide-page-numbers"
+              />
+            </label>
+            <Input
+              value={chrome.footer ?? ""}
+              onChange={(e) => onChromeChange({ footer: e.target.value })}
+              maxLength={FOOTER_MAX_CHARS}
+              placeholder="フッター（資料名・著作権表記など）"
+              aria-label="フッター"
+              className="h-8 text-sm"
+              data-testid="slide-footer-input"
+            />
+          </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   );
@@ -289,6 +317,8 @@ export function SlideToolbar({
   controller,
   theme,
   onThemeChange,
+  chrome,
+  onChromeChange,
   slideBg,
   onSlideBgChange,
   hasSlide = true,
@@ -297,6 +327,9 @@ export function SlideToolbar({
   controller: React.MutableRefObject<EditorController | null>;
   theme: SlideTheme;
   onThemeChange: (id: string) => void;
+  /// デッキの枠（ページ番号・フッター）とその変更。
+  chrome?: DeckChrome;
+  onChromeChange?: (patch: { footer?: string; pageNumbers?: boolean }) => void;
   /// 選択中スライドの背景色（null=テーマの背景）。
   slideBg: string | null;
   onSlideBgChange: (color: string | null) => void;
@@ -541,6 +574,8 @@ export function SlideToolbar({
           <ThemePicker
             theme={theme}
             onChange={onThemeChange}
+            chrome={chrome}
+            onChromeChange={onChromeChange}
             trigger={
               <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]" data-testid="slide-theme">
                 <Palette className="size-4" aria-hidden />
