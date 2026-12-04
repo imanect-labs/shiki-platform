@@ -43,6 +43,7 @@ export function PdfRegionLayer({
   viewport,
   page,
   enabled,
+  synced = true,
   selections,
   onSelect,
   precision = "area",
@@ -54,6 +55,10 @@ export function PdfRegionLayer({
   viewport: PageViewport;
   page: number;
   enabled: boolean;
+  /// viewport が表示中の幅・回転に追いついているか。追いつくまでの間もこの層は外さない
+  /// （外すとフォーカスが落ち、キーボードで調整中の範囲が消え、矢印がページ送りに渡る）。
+  /// 画面座標から PDF 座標へ写す指の操作だけを止める。
+  synced?: boolean;
   selections: PdfExcerpt[];
   precision?: SelectionPrecision;
   units?: FineUnit[];
@@ -76,9 +81,8 @@ export function PdfRegionLayer({
     id?: string;
     viewport: PageViewport;
   } | null>(null);
-  const keyboard = React.useRef<{ bounds: ScreenRect; id?: string } | null>(
-    null,
-  );
+  // キーボードで調整中の範囲は PDF 座標で持つ（表示幅が変わって viewport を取り直しても保てる）。
+  const keyboard = React.useRef<{ bbox: PdfRect; id?: string } | null>(null);
   const [preview, setPreview] = React.useState<{
     bbox: PdfRect;
     id?: string;
@@ -105,7 +109,13 @@ export function PdfRegionLayer({
     drag.current = null;
     keyboard.current = null;
     setPreview(null);
-  }, [viewport, enabled, precision]);
+  }, [enabled, precision]);
+  // 画面座標で持っているドラッグだけを捨てる。キーボードの範囲は PDF 座標なので残す。
+  React.useEffect(() => {
+    if (!drag.current) return;
+    drag.current = null;
+    setPreview(null);
+  }, [viewport, synced]);
   React.useEffect(() => {
     setNote("");
   }, [viewport, precision, unitsError, cellsError]);
@@ -133,7 +143,7 @@ export function PdfRegionLayer({
     id?: string,
     handle: RegionHandle = "move",
   ) => {
-    if (!enabled || e.button !== 0 || !e.isPrimary) return;
+    if (!enabled || !synced || e.button !== 0 || !e.isPrimary) return;
     const chosen = selections.find((s) => s.id === id);
     const kind = chosen ? (chosen.precision ?? "area") : precision;
     if (unavailable(kind)) return;
@@ -177,7 +187,13 @@ export function PdfRegionLayer({
   };
   const moved = (e: React.PointerEvent) => {
     const d = drag.current;
-    if (!enabled || !d || d.pointer !== e.pointerId || d.viewport !== viewport)
+    if (
+      !enabled ||
+      !synced ||
+      !d ||
+      d.pointer !== e.pointerId ||
+      d.viewport !== viewport
+    )
       return;
     const p = point(e);
     return {
@@ -262,7 +278,7 @@ export function PdfRegionLayer({
       const selected = selections.find((s) => s.id === id);
       const bounds =
         keyboard.current && keyboard.current.id === id
-          ? keyboard.current.bounds
+          ? screenRect(keyboard.current.bbox, viewport)
           : selected
             ? screenRect(selected.bbox, viewport)
             : ([
@@ -286,20 +302,21 @@ export function PdfRegionLayer({
         viewport.width,
         viewport.height,
       );
-      keyboard.current = { bounds: next, id };
-      setPreview({ bbox: pdfRect(next, viewport), id });
+      const bbox = pdfRect(next, viewport);
+      keyboard.current = { bbox, id };
+      setPreview({ bbox, id });
     }
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       e.stopPropagation();
       const selected = selections.find((s) => s.id === id);
-      const bounds =
+      const bbox =
         keyboard.current && keyboard.current.id === id
-          ? keyboard.current.bounds
+          ? keyboard.current.bbox
           : selected
-            ? screenRect(selected.bbox, viewport)
-            : ([0, 0, viewport.width, viewport.height] as ScreenRect);
-      commit(pdfRect(bounds, viewport), id);
+            ? selected.bbox
+            : pdfRect([0, 0, viewport.width, viewport.height], viewport);
+      commit(bbox, id);
       cancel();
     }
   };

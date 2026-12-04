@@ -1177,6 +1177,38 @@ test("キーボードだけで部分範囲を移動・縮小して追加でき�
   await page.screenshot({ path: "test-results/pdf-keyboard-partial.png" });
 });
 
+test("表示幅が変わってもキーボードで調整中の範囲とフォーカスを保つ", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await layer.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("pdf-region-preview")).toBeVisible();
+  const pageBox = page.locator('[data-testid="pdf-viewer"] [data-page="1"]');
+  const width = (await pageBox.boundingBox())!.width;
+  // パネルの開閉・窓の大きさで表示幅が変わり、ページの寸法を取り直している間も、
+  // 選択の層を作り直さない（作り直すとフォーカスが外れ、矢印がページ送りに渡る）。
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await expect
+    .poll(async () => (await pageBox.boundingBox())!.width)
+    .toBeLessThan(width);
+  await expect(layer).toBeFocused();
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+  const selected = (await page.getByTestId("pdf-region-box").boundingBox())!;
+  const whole = (await layer.boundingBox())!;
+  // 矢印で作った部分範囲（ページの半分以下）が残っていて、ページ全体にはならない。
+  expect(selected.width * selected.height).toBeLessThan(
+    (whole.width * whole.height) / 2,
+  );
+});
+
 test("別タブのログアウトで表示済みPDFを破棄する", async ({ page }) => {
   await setup(page);
   await expect(page.getByTestId("pdf-viewer")).toBeVisible();

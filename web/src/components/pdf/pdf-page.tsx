@@ -413,11 +413,8 @@ export function PdfPage({
         <PdfRegionLayer
           viewport={size.viewport}
           page={pageNumber}
-          enabled={
-            regionSelection.enabled &&
-            size.w === width &&
-            size.rotation === rotation
-          }
+          enabled={regionSelection.enabled}
+          synced={size.w === width && size.rotation === rotation}
           selections={regionSelection.selections}
           precision={regionSelection.precision}
           units={fineUnits?.viewport === size.viewport ? fineUnits.values : []}
