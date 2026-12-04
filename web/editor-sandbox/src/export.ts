@@ -741,6 +741,7 @@ function addInlineGroup(nodes: Node[], parent: HTMLElement, ctx: Ctx) {
 /// 枠のページ番号は、PowerPoint のスライド番号（フィールド）として置く（並べ替え・追加で番号が
 /// 追従する）。計測した位置・書式で置き、テキストとしては写さないようステージから外す。
 function addSlideNumber(stage: HTMLElement, ctx: Ctx) {
+  fitFooter(stage);
   const el = stage.querySelector<HTMLElement>(":scope > .slide-chrome > .slide-page");
   if (!el) return;
   const r = rectOf(el, stage);
@@ -761,7 +762,25 @@ function addSlideNumber(stage: HTMLElement, ctx: Ctx) {
     valign: "top",
     margin: 0,
   };
-  el.remove();
+  // 場所は残したまま（フッターの幅が変わらないよう）、図形としては出さない。
+  el.style.visibility = "hidden";
+}
+
+/// 画面ではフッターが 1 行に収まらない分を「…」で切っているので、pptx にも見えている分だけを書く
+/// （全文を書くとテキスト枠の中で折り返し、スライドの下端からはみ出す）。
+function fitFooter(stage: HTMLElement) {
+  const el = stage.querySelector<HTMLElement>(":scope > .slide-chrome > .slide-footer");
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  const text = el.textContent ?? "";
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    el.textContent = `${text.slice(0, mid).trimEnd()}…`;
+    if (el.scrollWidth <= el.clientWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  el.textContent = `${text.slice(0, lo).trimEnd()}…`;
 }
 
 /// デッキ全体を pptx（Blob）へ変換する。
