@@ -367,13 +367,13 @@ impl ChatStore {
         };
         let rows: Vec<(String, Uuid, i64)> = sqlx::query_as(
             "SELECT action_id, workflow_id, workflow_version FROM ui_action_binding \
-             WHERE tenant_id = $1 AND thread_id = $2 AND message_id = $3 AND action_id LIKE $4 \
+             WHERE tenant_id = $1 AND thread_id = $2 AND message_id = $3 AND starts_with(action_id, $4) \
              ORDER BY action_id",
         )
         .bind(ctx.tenant_id())
         .bind(thread_id)
         .bind(message_id)
-        .bind(format!("{block_hash}:%"))
+        .bind(format!("{block_hash}:"))
         .fetch_all(&self.db)
         .await
         .map_err(|e| map_db(&e))?;

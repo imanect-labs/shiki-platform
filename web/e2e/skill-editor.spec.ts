@@ -229,6 +229,8 @@ test("AI に直してもらっても、AI が触れなかった項目（script�
     scripts: [{ path: "scripts/report.shiki", kind: "shiki", source: "return 1;" }],
   });
   await page.goto(`/skills/${id}`);
+  // スキルを読み終えてから頼む（人も中身を見てから頼む。読み込みは届いた下書きを置き換える）。
+  await expect(page.getByText("保存済み v1").first()).toBeVisible();
   await page.getByTestId("skill-chat-toggle").first().click();
   const assistant = page.getByTestId("skill-assistant");
   await assistant.getByLabel("メッセージを入力").fill(`saveskill:${name}`);

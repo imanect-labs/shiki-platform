@@ -436,6 +436,7 @@ async fn build_state_with(
         workflow_summaries,
         workflow_layout,
         workflow_approvals,
+        webhooks: None,
         audit: audit_rec,
         workflow_runs: None,
         directory,
@@ -2777,4 +2778,215 @@ async fn chat_compact_over_http() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+/// 読み込み（`GET /threads/{id}/messages`）は、run が終わるまでは進行中の run とその回答の id を返し、
+/// 終わった後は進行中の run を返さず、回答の本文を返す。クライアントはこの 2 つのどちらかで回答を
+/// 受け取る（進行中なら購読のリプレイ、終わっていれば本文）。ハンドラは run をメッセージより先に
+/// 読むので、間に run が終わっても「本文は空・進行中の run も無し」の組にはならない（取りこぼしの防止）。
+#[tokio::test]
+async fn messages_report_active_run_until_its_answer_is_final() {
+    let Some((state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-active-run").await;
+    let store = state.chat.clone().unwrap();
+    let app = build_router(state);
+    let auth = (cookie.as_str(), csrf);
+    let (status, thread) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        auth,
+        Some(serde_json::json!({ "title": "読み込み" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let (status, posted) = send_json(
+        &app,
+        "POST",
+        &format!("/threads/{tid}/messages"),
+        auth,
+        Some(serde_json::json!({ "text": "saveskill:demo" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let run_id: uuid::Uuid = posted["run_id"].as_str().unwrap().parse().unwrap();
+    let answer_id = posted["assistant_message_id"].as_str().unwrap().to_string();
+    let read = || async {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/threads/{tid}/messages"))
+                    .header(COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        body_json(resp).await
+    };
+
+    // 生成中: 進行中の run と、その回答の id を返す（回答はまだ空）。
+    let before = read().await;
+    assert_eq!(before["active_run_id"], run_id.to_string());
+    assert_eq!(before["active_assistant_message_id"], answer_id.as_str());
+
+    // 確定後: 進行中の run は無く、回答の本文が入っている。
+    let run = store
+        .claim_run(run_id, "it-worker", 60)
+        .await
+        .unwrap()
+        .expect("claim");
+    assert!(store
+        .finalize_run(
+            run.run_id,
+            run.fencing_token,
+            chat::RunStatus::Done,
+            &[chat::ContentBlock::Text {
+                text: "確定した回答".into()
+            }],
+            None,
+            None,
+        )
+        .await
+        .unwrap());
+    let after = read().await;
+    assert!(after["active_run_id"].is_null(), "{after}");
+    let answer = after["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == answer_id.as_str())
+        .expect("回答のメッセージ");
+    assert_eq!(answer["content"][0]["text"], "確定した回答");
+}
+
+/// `GET /threads/{id}/stream?run_id=` は、指定した run を購読する（読み込みが指した run の回答を、
+/// 次の run が順番待ちでもリプレイで受け取れる）。スレッドに属さない run は 404。
+#[tokio::test]
+async fn stream_replays_the_requested_run() {
+    let Some((state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-stream-run").await;
+    let store = state.chat.clone().unwrap();
+    let app = build_router(state);
+    let auth = (cookie.as_str(), csrf);
+    let (_, thread) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        auth,
+        Some(serde_json::json!({ "title": "購読" })),
+    )
+    .await;
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let post = |text: &'static str| {
+        let app = app.clone();
+        let uri = format!("/threads/{tid}/messages");
+        async move {
+            let (status, posted) = send_json(
+                &app,
+                "POST",
+                &uri,
+                auth,
+                Some(serde_json::json!({ "text": text })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::ACCEPTED);
+            posted
+        }
+    };
+    let first = post("1 つ目").await;
+    let first_run: uuid::Uuid = first["run_id"].as_str().unwrap().parse().unwrap();
+    let first_answer: uuid::Uuid = first["assistant_message_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let run = store
+        .claim_run(first_run, "it-worker", 60)
+        .await
+        .unwrap()
+        .expect("claim");
+    assert!(store
+        .finalize_run(
+            run.run_id,
+            run.fencing_token,
+            chat::RunStatus::Done,
+            &[chat::ContentBlock::Text {
+                text: "1 つ目の回答".into()
+            }],
+            None,
+            Some(&chat::StreamEventKind::Done {
+                message_id: first_answer,
+                stop_reason: None,
+            }),
+        )
+        .await
+        .unwrap());
+    let stream = |query: String| {
+        let app = app.clone();
+        let uri = format!("/threads/{tid}/stream{query}");
+        let cookie = cookie.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let replay = |resp: axum::response::Response| async move {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = tokio::time::timeout(Duration::from_secs(10), resp.into_body().collect())
+            .await
+            .expect("終わった run のリプレイは閉じる")
+            .unwrap()
+            .to_bytes();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains(&first_answer.to_string()), "{body}");
+        assert!(body.contains("\"done\""), "{body}");
+    };
+    // 指定が無ければいま映すべき run（ここでは直前に終わった 1 つ目）をリプレイする。
+    replay(stream(String::new()).await).await;
+
+    // 次の run が順番待ちでも（指定が無ければこちらを購読する）、指定した run をリプレイする。
+    post("2 つ目").await;
+    replay(stream(format!("?run_id={first_run}")).await).await;
+
+    // スレッドに属さない run は購読できない（存在しない run も、閲覧できる別スレッドの実在の run も）。
+    let resp = stream(format!("?run_id={}", uuid::Uuid::new_v4())).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let (_, other) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        auth,
+        Some(serde_json::json!({ "title": "別のスレッド" })),
+    )
+    .await;
+    let other_tid = other["id"].as_str().unwrap().to_string();
+    let (status, other_posted) = send_json(
+        &app,
+        "POST",
+        &format!("/threads/{other_tid}/messages"),
+        auth,
+        Some(serde_json::json!({ "text": "別の発話" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let other_run = other_posted["run_id"].as_str().unwrap();
+    let resp = stream(format!("?run_id={other_run}")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }

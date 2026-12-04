@@ -238,6 +238,7 @@ migration 0114 は、`tenant_id` を持つテナント表に RLS を付ける（
 | --- | --- |
 | `data_*` | `tenant_int`・パーティション・プール分割の上にある。別の段で扱う |
 | `outbox_delivery_seq` | `tenant_id` が NULL を取り得る（consumer 単位の採番） |
+| `workflow_webhook_route` | Webhook の URL のトークンの sha256 からテナントを引く経路の表（migration 0173）。テナントの分からない要求から引くので対象外（[engine.md](../workflow/engine.md) §5.7.4）。鍵も URL の平文も持たない |
 
 `audit_log`・`storage_event_outbox` は 0114 では対象外にし、migration 0115（#1074）で対象に入れた（§6）。
 

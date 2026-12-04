@@ -50,6 +50,21 @@ async fn workflow_buttons_are_bound_validated_deduplicated_and_recorded() {
         vec![submit.clone()],
         "ワークフローのボタンだけが束縛を持つ"
     );
+    // 「アプリとして保存」の材料は、このブロックの束縛（`{hash}:` で始まる action_id）だけを集める。
+    let draft = e
+        .store
+        .yui_app_for_saving(&alice, thread.id, m.id, &hash, None)
+        .await
+        .unwrap()
+        .expect("アプリの図");
+    assert_eq!(
+        draft
+            .workflows
+            .iter()
+            .map(|w| w.0.as_str())
+            .collect::<Vec<_>>(),
+        vec![wf.as_str()]
+    );
     let call = |c: AuthContext, r: YuiActionRequest| {
         let e = &e;
         async move {

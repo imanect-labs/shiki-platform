@@ -449,6 +449,7 @@ async fn build_state(with_office: bool) -> Option<(AppState, Arc<dyn SessionStor
         workflow_summaries,
         workflow_layout,
         workflow_approvals,
+        webhooks: None,
         audit: audit_rec,
         workflow_runs: None,
         directory,
