@@ -103,15 +103,16 @@ pub async fn claim_table_undelivered(
     table_id: &str,
     limit: i64,
 ) -> Result<Vec<OutboxEvent>, StorageError> {
+    // org-sql: allow(表の id で絞るテナント内の配送の取り出し・表は 1 つの org に属し、配送先が org で権限を確かめる)
     let rows: Vec<OutboxRow> = sqlx::query_as(
         "SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id, \
                 o.payload, o.created_at, coalesce(n.system, false) AS system \
          FROM storage_event_outbox o \
-         LEFT JOIN node n ON n.id = o.node_id \
+         LEFT JOIN node n ON n.tenant_id = o.tenant_id AND n.id = o.node_id \
          WHERE o.tenant_id = $2 AND o.payload_event_type = $3 AND o.payload_table_id = $4 \
            AND NOT EXISTS ( \
                SELECT 1 FROM outbox_delivery d \
-               WHERE d.consumer = $1 AND d.event_id = o.id \
+               WHERE d.consumer = $1 AND d.tenant_id = o.tenant_id AND d.event_id = o.id \
            ) \
          ORDER BY o.id \
          FOR UPDATE OF o \

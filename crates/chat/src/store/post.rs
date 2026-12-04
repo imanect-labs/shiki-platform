@@ -306,8 +306,10 @@ impl ChatStore {
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO message (thread_id, org, tenant_id, role, content, agent_mode, parent_id) \
              SELECT $1, $2, $3, 'assistant', $4, agent_mode, NULL FROM thread \
-             WHERE id = $1 AND tenant_id = $3 \
-               AND NOT EXISTS (SELECT 1 FROM message m WHERE m.thread_id = $1 AND m.tenant_id = $3) \
+             WHERE id = $1 AND tenant_id = $3 AND org = $2 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM message m WHERE m.thread_id = $1 AND m.tenant_id = $3 AND m.org = $2 \
+               ) \
              RETURNING id",
         )
         .bind(thread_id)

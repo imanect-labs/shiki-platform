@@ -131,6 +131,7 @@ impl StorageService {
                AND ($5::timestamptz IS NULL OR (updated_at, id) < ($5::timestamptz, $6)) \
              ORDER BY updated_at DESC, id DESC LIMIT $7"
         );
+        // querylint: allow(injection/format-sql) 埋め込むのは列の一覧の定数 NODE_COLS だけ（値はすべてバインド）
         let rows: Vec<NodeRow> = sqlx::query_as(&sql)
             .bind(ids)
             .bind(ctx.org())

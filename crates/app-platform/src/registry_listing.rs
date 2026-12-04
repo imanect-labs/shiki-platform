@@ -68,13 +68,16 @@ pub(crate) async fn set_listing_on(
 ) -> Result<(), AppPlatformError> {
     let value = serde_json::to_value(body)
         .map_err(|e| AppPlatformError::Internal(format!("listing: {e}")))?;
-    sqlx::query("UPDATE registry_entry SET listing = $3 WHERE tenant_id = $1 AND id = $2")
-        .bind(ctx.tenant_id())
-        .bind(entry_id)
-        .bind(value)
-        .execute(conn)
-        .await
-        .map_err(map_db)?;
+    sqlx::query(
+        "UPDATE registry_entry SET listing = $4 WHERE tenant_id = $1 AND org = $2 AND id = $3",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(entry_id)
+    .bind(value)
+    .execute(conn)
+    .await
+    .map_err(map_db)?;
     Ok(())
 }
 
@@ -92,7 +95,7 @@ impl InstallService {
     ) -> Result<Vec<AppListing>, AppPlatformError> {
         let rows: Vec<(Uuid, sqlx::types::Json<ListingBody>)> = sqlx::query_as(
             "SELECT r.id, r.listing FROM registry_entry r \
-             JOIN artifact a ON a.tenant_id = r.tenant_id AND a.id = r.artifact_id \
+             JOIN artifact a ON a.tenant_id = r.tenant_id AND a.org = r.org AND a.id = r.artifact_id \
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.artifact_kind = 'mini_app_code' \
                AND NOT r.yanked AND r.listing IS NOT NULL AND a.deleted_at IS NULL \
              ORDER BY r.created_at DESC LIMIT $3",

@@ -2025,7 +2025,9 @@ async fn org_templates_over_http() {
             &ctx,
             None,
             &format!("{}.docx", unique("週報")),
-            b"docx-bytes",
+            // 中身のハッシュで blob を重ねるので、走らせるたびに違う中身にする（前の実行の blob 行が残る DB でも
+            // テストごとに新しい FakeStore へ書かせる）。
+            unique("docx-bytes").as_bytes(),
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             None,
         )

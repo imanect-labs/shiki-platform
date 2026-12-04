@@ -235,7 +235,7 @@ impl InstallService {
     ) -> Result<Vec<AppInstallRequest>, AppPlatformError> {
         let sql = format!(
             "SELECT {COLS} FROM app_install_request r \
-             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.id = r.registry_entry_id \
+             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.org = r.org AND e.id = r.registry_entry_id \
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.requested_by = $3 \
              ORDER BY r.created_at DESC LIMIT $4"
         );
@@ -261,7 +261,7 @@ impl InstallService {
     ) -> Result<Vec<AppInstallRequest>, AppPlatformError> {
         let apps: Vec<(Uuid,)> = sqlx::query_as(
             "SELECT DISTINCT e.artifact_id FROM app_install_request r \
-             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.id = r.registry_entry_id \
+             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.org = r.org AND e.id = r.registry_entry_id \
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.status = 'pending' LIMIT $3",
         )
         .bind(ctx.tenant_id())
@@ -278,7 +278,7 @@ impl InstallService {
         }
         let sql = format!(
             "SELECT {COLS} FROM app_install_request r \
-             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.id = r.registry_entry_id \
+             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.org = r.org AND e.id = r.registry_entry_id \
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.status = 'pending' \
                AND e.artifact_id = ANY($3) \
              ORDER BY r.created_at DESC LIMIT $4"
@@ -488,7 +488,7 @@ impl InstallService {
     ) -> Result<Option<AppInstallRequest>, AppPlatformError> {
         let sql = format!(
             "SELECT {COLS} FROM app_install_request r \
-             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.id = r.registry_entry_id \
+             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.org = r.org AND e.id = r.registry_entry_id \
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.id = $3"
         );
         let row: Option<Row> = sqlx::query_as(&sql)
@@ -509,7 +509,7 @@ impl InstallService {
     ) -> Result<Option<AppInstallRequest>, AppPlatformError> {
         let sql = format!(
             "SELECT {COLS} FROM app_install_request r \
-             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.id = r.registry_entry_id \
+             JOIN registry_entry e ON e.tenant_id = r.tenant_id AND e.org = r.org AND e.id = r.registry_entry_id \
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.requested_by = $3 AND r.app_name = $4 \
                AND r.status = 'pending'"
         );
@@ -535,7 +535,7 @@ impl InstallService {
             "SELECT r.id, r.artifact_kind, r.name, r.version, r.artifact_id, r.artifact_version, \
                     r.manifest_digest, r.publisher, r.trust_tier, r.yanked, r.created_at \
              FROM registry_entry r \
-             JOIN artifact a ON a.tenant_id = r.tenant_id AND a.id = r.artifact_id \
+             JOIN artifact a ON a.tenant_id = r.tenant_id AND a.org = r.org AND a.id = r.artifact_id \
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.artifact_kind = $3 AND r.name = $4 \
                AND r.version = $5 AND a.deleted_at IS NULL",
         )
