@@ -11,8 +11,8 @@
 ///   指針（crates/chat/src/slide_templates.rs）も同じファイルを読む。
 /// - **レイアウト/部品クラス**（閉集合）は AI 生成とエディタの挿入ブロックが共有する語彙。
 ///   pptx へネイティブ変換できる範囲（背景・角丸・枠線・テキスト）だけで組み、擬似要素や
-///   transform は使わない（PIT-42）。グラデーションは表紙・章扉の地（スライド背景のネイティブな
-///   グラデーションに写す）に限る。
+///   transform は使わない（PIT-42）。グラデーションは表紙・章扉・締め・メッセージの地（スライド背景の
+///   ネイティブなグラデーションに写す）に限る。
 ///
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
@@ -227,7 +227,7 @@ ${el}[data-variant="split"] .slide-footer { color: var(--slide-panel-fg); max-wi
 export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): string {
   const r = root;
   const bg = bgOverride ?? "var(--slide-bg)";
-  // 地を指定した表紙は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
+  // 地を指定した色面のスライド（表紙・章扉・締め・メッセージ）は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
   const coverOverride = bgOverride
     ? `${root} ${hero} { background: ${bgOverride}; color: var(--slide-fg); }
