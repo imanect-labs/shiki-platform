@@ -123,6 +123,64 @@ test("行番号で選んだレコードを確かめてから削除し、件数�
   expect(items.map((i) => i.data.name)).toEqual(["残す"]);
 });
 
+test("表示中の行とセルを読み上げソフトに公開し、追加・保存・削除の結果を知らせる（#116）", async ({ page }) => {
+  await loginViaKeycloak(page);
+  const tableId = await seedTable(page, uniqueName("e2e-読み上げ"), [
+    { name: "東京商事", amount: 1200 },
+    { name: "大阪物産", amount: 3400 },
+  ]);
+  await page.goto(`/data/${tableId}`);
+  const grid = page.getByTestId("data-grid");
+  await expect(grid).toHaveAttribute("data-loaded", "2");
+  // 行・セルは canvas に描くので、glide-data-grid が canvas の中に置く読み上げ用の表（role=grid）で読む。
+  // 見出しの行＋表示中の 2 行。値はセルの名前（読み上げる文字）として取れる。
+  const table = page.getByRole("grid");
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(table.getByRole("columnheader", { name: "件名" })).toHaveCount(1);
+  await expect(table.getByRole("gridcell", { name: "東京商事" })).toHaveCount(1);
+  await expect(table.getByRole("gridcell", { name: "大阪物産" })).toHaveCount(1);
+  const announce = page.getByTestId("data-grid-announce");
+  await expect(announce).toHaveAttribute("role", "status");
+  await expect(announce).toHaveText("");
+
+  // 表の外（レコードの追加の画面）で足した行も、知らせと読み上げ用の表に出る。
+  await page.getByTestId("add-record").click();
+  const dialog = page.getByTestId("record-dialog");
+  await dialog.getByLabel("件名").fill("名古屋工業");
+  await page.getByTestId("record-dialog-submit").click();
+  await expect(dialog).toBeHidden();
+  await expect(announce).toHaveText("レコードを 1 件追加しました");
+  await expect(table.getByRole("row")).toHaveCount(4);
+  await expect(table.getByRole("gridcell", { name: "名古屋工業" })).toHaveCount(1);
+
+  // セルの保存も知らせる（既定の並びは更新の新しい順なので、先頭の行は今足した「名古屋工業」）。
+  const box = (await grid.boundingBox())!;
+  await page.mouse.click(box.x + ROW_MARKER + COL_WIDTH * 1.5, box.y + HEADER + ROW / 2);
+  // 選んだセルは列名・値・行で読み上げる（canvas の中のフォーカスでは読まれないため）。
+  await expect(page.getByTestId("data-grid-cell-announce")).toHaveText("金額: 空欄（1 行目）");
+  await expect(table.getByRole("gridcell", { selected: true })).toHaveCount(1);
+  // 矢印キーで移ったセルも読み上げる（更新の新しい順なので 2 行目は「大阪物産」の行）。
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByTestId("data-grid-cell-announce")).toHaveText("金額: 3,400（2 行目）");
+  await expect(table.getByRole("gridcell", { selected: true })).toHaveText("3,400");
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByTestId("data-grid-cell-announce")).toHaveText("金額: 空欄（1 行目）");
+  await page.keyboard.press("Enter");
+  const editor = page.locator("#portal textarea");
+  await expect(editor).toBeVisible();
+  await editor.fill("5600");
+  await page.keyboard.press("Enter");
+  await expect(announce).toHaveText("「金額」を保存しました");
+
+  // 削除の結果も知らせる。
+  await page.mouse.click(box.x + ROW_MARKER / 2, box.y + HEADER + ROW / 2);
+  await expect(page.getByTestId("data-grid-selection")).toContainText("1 件を選択中");
+  await page.getByTestId("data-grid-delete-rows").click();
+  await page.getByRole("button", { name: "削除する" }).click();
+  await expect(announce).toHaveText("1 件のレコードを削除しました");
+  await expect(table.getByRole("row")).toHaveCount(3);
+});
+
 test("テーブル: 同じ名前は名前の欄に理由を出し、空のテーブルは追加の導線を出し、一覧から削除できる（A-2・D-13・A-4）", async ({ page }) => {
   await loginViaKeycloak(page);
   const name = uniqueName("e2e-同名");

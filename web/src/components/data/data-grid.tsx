@@ -37,6 +37,7 @@ import * as React from "react";
 import { flushSync } from "react-dom";
 
 import { resolveColor, useGlideTheme } from "@/components/csv/glide-theme";
+import { type A11yRow, GridA11yTable } from "@/components/data/grid-a11y-table";
 import { makeGridTextEditor, useGridTypeAhead } from "@/components/data/grid-text-editor";
 import { isRefField, refCellEditor, type RefCellPayload } from "@/components/data/ref-picker";
 import {
@@ -119,6 +120,10 @@ const LOADING_ROWS = 20;
 const ROW_HEIGHTS = { short: 34, medium: 56, tall: 88 } as const;
 
 const GRID_KEYBINDINGS = { activateCell: " |Enter|shift+Enter|F2", delete: "Backspace|Delete" } as const;
+/// glide が canvas の中に置く読み上げ用の表は止め、canvas の外の GridA11yTable で公開する（#116）。
+const GLIDE_EXPERIMENTAL = { disableAccessibilityTree: true } as const;
+/// 読み上げ用の表に出す行数の上限（見えている範囲が分かる前・極端に背の高い画面でも描きすぎない）。
+const A11Y_MAX_ROWS = 100;
 
 /// glide は window の click を MouseEvent か TouchEvent だと決めつけて座標を読む。Radix の Switch・Checkbox が
 /// フォームへの反映に送る合成の click（素の Event）で `changedTouches[0]` が無く TypeError になっていた
@@ -146,6 +151,8 @@ type DisplayRow =
 export type DataGridHandle = {
   /// 手元を捨てて先頭から読み直す。
   reload: () => void;
+  /// 読み上げソフトに結果を知らせる（表の外で行を足したときなど・行・セルは canvas に描くため）。
+  announce: (message: string) => void;
 };
 
 export type DataGridStatus = {
@@ -745,7 +752,11 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
   }, [embedded, tableId]);
 
   resetRef.current = () => reset();
-  React.useImperativeHandle(ref, () => ({ reload: () => reset() }), [reset]);
+  // 書いた結果を読み上げソフトに知らせる（canvas の描画は読めず、通知の toast は数秒で消える・WCAG 4.1.3）。
+  // 同じ文言が続いても読み上げられるよう、回数で末尾の空白を切り替えて中身を変える。
+  const [announcement, setAnnouncement] = React.useState<{ text: string; n: number }>({ text: "", n: 0 });
+  const announce = React.useCallback((text: string) => setAnnouncement((a) => ({ text, n: a.n + 1 })), []);
+  React.useImperativeHandle(ref, () => ({ reload: () => reset(), announce }), [reset, announce]);
 
   // ---- 表示行（グループ見出しを挟む） ----
   const colByKey = React.useMemo(() => new Map(columns.map((c) => [c.key, c])), [columns]);
@@ -1108,6 +1119,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
           ownAdvance.current.set(id, adv);
           const j = indexById.current.get(saved.id);
           if (j !== undefined && saved.rev >= rows.current[j].rev) rows.current[j] = saved;
+          announce(`「${c.label}」を保存しました`);
         })
         .catch(async (e: unknown) => {
           if (gen !== generation.current) return;
@@ -1204,7 +1216,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         });
       saveChain.current.set(id, run);
     },
-    [display, columns, tableId, bump],
+    [display, columns, tableId, bump, announce],
   );
 
   /// 編集欄を開く（glide は開くときだけ呼ぶ）。確定の値を入力欄から読む編集欄を使い、開いた行を覚える
@@ -1303,6 +1315,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
     } else {
       toast({ title: `${gone.size.toLocaleString("ja-JP")} 件のレコードを削除しました` });
     }
+    if (gone.size) announce(`${gone.size.toLocaleString("ja-JP")} 件のレコードを削除しました`);
   };
   /// Delete キー: 行を選んでいるときはセルを空にせず、行の削除を確かめる（行ごと空にしない）。
   const onDelete = React.useCallback(
@@ -1317,9 +1330,12 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
   );
 
   fetchNextRef.current = fetchNext;
+  // 読み上げ用の表に出す範囲（見えている行・行の境目を越えたときだけ描き直す）。
+  const [a11yWindow, setA11yWindow] = React.useState({ y: 0, height: 40 });
   const onVisibleRegionChanged = React.useCallback(
     (r: Rectangle) => {
       visibleRegion.current = r;
+      setA11yWindow((w) => (w.y === r.y && w.height === r.height ? w : { y: r.y, height: r.height }));
       if (r.y + r.height + PREFETCH_ROWS >= display.length) void fetchNext();
       if (hasFileColumns) {
         const from = Math.max(0, Math.floor((r.y - FILE_NAME_OVERSCAN) / FILE_NAME_STEP) * FILE_NAME_STEP);
@@ -1385,6 +1401,44 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
     return { record_id: r.id, field: c.field ? c.key : null };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [embedded, selectedCell?.[0], selectedCell?.[1], display, columns, initial]);
+  // ---- 読み上げ用の表（canvas の外・#116） ----
+  const a11yRows = React.useMemo((): A11yRow[] => {
+    if (initial !== "ready" && !showingStale) return [];
+    const from = Math.max(0, a11yWindow.y);
+    const to = Math.min(display.length, from + Math.min(A11Y_MAX_ROWS, Math.max(1, a11yWindow.height)));
+    const out: A11yRow[] = [];
+    for (let y = from; y < to; y++) {
+      const d = display[y];
+      if (d.kind === "group") {
+        const cell = getCellContent([0, y]);
+        out.push({ kind: "group", index: y, label: cell.kind === GridCellKind.Text ? cell.displayData.trim() : d.label });
+      } else {
+        out.push({
+          kind: "row",
+          index: y,
+          cells: columns.map((_, x) => {
+            const cell = getCellContent([x, y]);
+            return cell.kind === GridCellKind.Text ? cell.displayData : "";
+          }),
+        });
+      }
+    }
+    return out;
+  }, [a11yWindow, display, columns, getCellContent, initial, showingStale]);
+  // 選んだセルを読み上げる（glide の表を止めたので、フォーカスの移動では読まれない・矢印キーでの移動も含む）。
+  const [cellAnnouncement, setCellAnnouncement] = React.useState("");
+  React.useEffect(() => {
+    if (!selectedCell || initial !== "ready") return;
+    const [col, row] = selectedCell;
+    const d = display[row];
+    const c = columns[col];
+    if (!d || !c) return;
+    const cell = getCellContentRef.current([col, row]);
+    const text = cell.kind === GridCellKind.Text ? cell.displayData.trim() : "";
+    setCellAnnouncement(d.kind === "group" ? text : `${c.label}: ${text || "空欄"}（${(row + 1).toLocaleString("ja-JP")} 行目）`);
+    // 値の更新では読み直さない（選び直したときだけ・保存の結果は announce が知らせる）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCell?.[0], selectedCell?.[1], initial]);
   const positionKey = myPosition ? `${myPosition.record_id}\u0001${myPosition.field ?? ""}` : "";
   const sentPosition = React.useRef("");
   React.useEffect(() => {
@@ -1495,6 +1549,19 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       data-loaded={status.current.loaded}
       data-first-render-ms={status.current.firstRenderMs ?? undefined}
     >
+      <GridA11yTable
+        label="レコードの一覧"
+        headers={columns.map((c) => c.label)}
+        rows={a11yRows}
+        rowCount={done.current ? display.length + 1 : -1}
+        selected={selectedCell ? [selectedCell[0], selectedCell[1]] : undefined}
+      />
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="data-grid-announce">
+        {announcement.text ? announcement.text + (announcement.n % 2 ? "" : "\u00a0") : ""}
+      </p>
+      <p className="sr-only" aria-live="polite" aria-atomic="true" data-testid="data-grid-cell-announce">
+        {cellAnnouncement}
+      </p>
       {initial === "loading" && !showingStale ? (
         <div
           className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-card/70 text-sm text-muted-foreground"
@@ -1729,6 +1796,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         width="100%"
         height="100%"
         getCellsForSelection
+        experimental={GLIDE_EXPERIMENTAL}
       />
       {moreRight ? (
         <div

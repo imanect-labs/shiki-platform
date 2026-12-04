@@ -836,7 +836,10 @@ export function TableWorkspace({
         table={table}
         masked={masked}
         fsm={fsm}
-        onCreated={() => gridRef.current?.reload()}
+        onCreated={() => {
+          gridRef.current?.reload();
+          gridRef.current?.announce("レコードを 1 件追加しました");
+        }}
       />
     </div>
   );
