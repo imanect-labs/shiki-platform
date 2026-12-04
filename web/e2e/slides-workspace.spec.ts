@@ -202,6 +202,27 @@ test("図の値: 棒の長さを変えて保存され、数値の比に戻せる
   await expect(page.getByTestId("slide-figure-span-up")).toBeDisabled();
 });
 
+test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
+  await newDeck(page);
+  const warning = page.getByTestId("slide-overflow-warning");
+  await expect(page.getByTestId("slide-insert")).toBeEnabled({ timeout: 20_000 });
+  await expect(warning).toBeHidden();
+  // 箇条書き（3 項目）を重ねて、表紙の下端を越えさせる。
+  for (let i = 0; i < 6; i++) {
+    await page.getByTestId("slide-insert").click();
+    await page.getByTestId("slide-insert-list").click();
+    await expect(page.getByTestId("slide-insert-list")).toBeHidden();
+  }
+  await expect(warning).toBeVisible({ timeout: 10_000 });
+  // 元に戻して収めると消える。
+  const undo = page.getByTestId("slide-undo");
+  for (let i = 0; i < 6 && (await warning.isVisible()); i++) {
+    await undo.click();
+    await page.waitForTimeout(300);
+  }
+  await expect(warning).toBeHidden({ timeout: 10_000 });
+});
+
 test("プレゼンモード: 送り・一覧・発表者ビュー・終了", async ({ page }) => {
   await newDeck(page);
   await page.getByTestId("slide-add").click();

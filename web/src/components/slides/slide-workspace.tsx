@@ -9,7 +9,7 @@
 ///   タッチかつ狭い画面では GrapesJS 編集を既定にせず閲覧表示にする（「それでも編集する」で切替）。
 /// - エクスポート・プレゼンの開始はページのクローム（⋯ / PC のバー）が持ち、状態だけ受け取る。
 
-import { ChevronLeft, ChevronRight, Eye, Pencil } from "lucide-react";
+import { ChevronLeft, ChevronRight, Eye, Pencil, TriangleAlert } from "lucide-react";
 import * as React from "react";
 import type * as Y from "yjs";
 
@@ -286,6 +286,21 @@ export function SlideWorkspace({
             >
               <ChevronRight className="size-5" aria-hidden />
             </Button>
+          </div>
+        ) : null}
+
+        {/* はみ出した分は閲覧・発表・pptx のどれでも切れて見えないので、編集中に知らせる。 */}
+        {editing && selected && editorState?.overflow ? (
+          <div
+            role="status"
+            className="flex shrink-0 items-center gap-2 border-t border-amber-200 bg-amber-50 px-4 py-2 text-[13px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            data-testid="slide-overflow-warning"
+          >
+            <TriangleAlert className="size-4 shrink-0" aria-hidden />
+            <span>
+              <span className="font-medium">スライドの外にはみ出しています。</span>
+              はみ出した部分は発表や書き出しで切れるので、文を削るかスライドを分けてください。
+            </span>
           </div>
         ) : null}
 

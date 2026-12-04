@@ -43,6 +43,8 @@ export interface EditorState {
   canUndo: boolean;
   canRedo: boolean;
   editable: boolean;
+  /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
+  overflow: boolean;
   selection: SelectionState | null;
 }
 

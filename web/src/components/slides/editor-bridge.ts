@@ -54,6 +54,8 @@ export interface EditorState {
   canUndo: boolean;
   canRedo: boolean;
   editable: boolean;
+  /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
+  overflow: boolean;
   selection: SelectionState | null;
 }
 
@@ -167,7 +169,9 @@ function parseState(value: unknown): EditorState | null {
       figure: parseFigure(s.figure),
     };
   }
-  return { canUndo: v.canUndo, canRedo: v.canRedo, editable: v.editable, selection };
+  // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
+  const overflow = v.overflow === true;
+  return { canUndo: v.canUndo, canRedo: v.canRedo, editable: v.editable, overflow, selection };
 }
 
 /// HTML ペイロードの上限（暴走・メモリ圧迫の遮断。1 スライドとして十分大きい）。

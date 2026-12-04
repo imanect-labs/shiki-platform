@@ -227,10 +227,26 @@ function boot() {
   const tagOf = (cmp: Component | undefined | null): string =>
     String(cmp?.get("tagName") ?? "").toLowerCase();
 
+  /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか。スライドの地（wrapper）は
+  /// overflow: hidden なので、はみ出した分は閲覧・発表・pptx のどれでも切れて見えない。
+  /// 子孫の矩形が地の外（1px の誤差は許す）に出ているかで測る。
+  const measureOverflow = (): boolean => {
+    const root = editor.Canvas.getBody();
+    if (!root || !currentId) return false;
+    const box = root.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return false;
+    for (const el of root.querySelectorAll<HTMLElement>("*")) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      if (r.bottom > box.bottom + 1 || r.right > box.right + 1) return true;
+    }
+    return false;
+  };
+
   /// 選択要素の計算済みスタイルから、ツールバーに出す書式の状態を読む。
   const readState = (): EditorState => {
     const um = editor.UndoManager;
-    const base = { canUndo: um.hasUndo(), canRedo: um.hasRedo(), editable };
+    const base = { canUndo: um.hasUndo(), canRedo: um.hasRedo(), editable, overflow: measureOverflow() };
     const cmp = editor.getSelected();
     const el = cmp?.getEl() as HTMLElement | undefined;
     if (!cmp || !el || !el.ownerDocument?.defaultView) return { ...base, selection: null };
