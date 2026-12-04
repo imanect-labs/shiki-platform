@@ -29,6 +29,10 @@ const UNKNOWN_TABLE: &str = "ir.unknown_table";
 pub const UNKNOWN_FOLDER: &str = "ir.unknown_folder";
 /// 誤りのコード: 見つからない（見えない）ファイル（GAP-91）。
 pub const UNKNOWN_FILE: &str = "ir.unknown_file";
+/// 誤りのコード: このワークフローの受け口でない Webhook（無い・ほかのワークフローの・削除した・ir.md §6.5）。
+pub const UNKNOWN_WEBHOOK: &str = "ir.unknown_webhook";
+/// 誤りのコード: 同じ受け口を 2 つのきっかけが指している（1 つの受け口は 1 つのトリガだけを起こす・ir.md §6.5）。
+pub const DUPLICATE_WEBHOOK: &str = "ir.duplicate_webhook";
 
 /// 名指しの種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +40,8 @@ enum Kind {
     Table,
     Folder,
     File,
+    /// Webhook の受け口（きっかけの scope.webhook だけ・ir.md §6.5）。
+    Webhook,
 }
 
 /// 名指しを照らすところ。
@@ -168,6 +174,7 @@ fn sites<'a>(ir: &'a WorkflowIr) -> Vec<Site<'a>> {
             Some(EventSource::DataTransition) => (Kind::Table, Owner::Elsewhere, "table"),
             Some(s) if s.is_data() => (Kind::Table, Owner::Here, "table"),
             Some(EventSource::StorageWrite) => (Kind::Folder, Owner::Here, "folder"),
+            Some(EventSource::WebhookReceived) => (Kind::Webhook, Owner::Here, "webhook"),
             _ => continue,
         };
         if let Some(raw) = literal(e.scope.get(key)) {
@@ -196,6 +203,12 @@ pub fn referenced_folders(ir: &WorkflowIr) -> BTreeSet<Uuid> {
     ids_of(ir, Kind::Folder)
 }
 
+/// IR のきっかけが指す Webhook の受け口（V4 の材料として API 層がこのワークフローの受け口を引く・ir.md §6.5）。
+#[must_use]
+pub fn referenced_webhooks(ir: &WorkflowIr) -> BTreeSet<Uuid> {
+    ids_of(ir, Kind::Webhook)
+}
+
 /// IR が名指しするファイル（V4 の材料として API 層が保存者の権限で引く・GAP-91）。
 #[must_use]
 pub fn referenced_files(ir: &WorkflowIr) -> BTreeSet<Uuid> {
@@ -217,13 +230,16 @@ fn key_of(raw: &str) -> Option<String> {
         .map(|u| u.hyphenated().to_string())
 }
 
-/// V4: 名指ししたテーブル・フォルダー・ファイルが保存者に見えるか。
+/// V4: 名指ししたテーブル・フォルダー・ファイルが保存者に見えるか。Webhook の受け口はこのワークフローのものか、
+/// きっかけごとに別か。
 pub(super) fn v4(ir: &WorkflowIr, catalog: &Catalog, errors: &mut Vec<ValidationError>) {
+    duplicate_webhooks(ir, errors);
     for site in sites(ir).into_iter().filter(|s| s.owner == Owner::Here) {
-        let (known, code, what) = match site.kind {
-            Kind::Table => (catalog.table_ids.as_ref(), UNKNOWN_TABLE, "テーブル"),
-            Kind::Folder => (catalog.folder_ids.as_ref(), UNKNOWN_FOLDER, "フォルダー"),
-            Kind::File => (catalog.file_ids.as_ref(), UNKNOWN_FILE, "ファイル"),
+        let (known, code) = match site.kind {
+            Kind::Table => (catalog.table_ids.as_ref(), UNKNOWN_TABLE),
+            Kind::Folder => (catalog.folder_ids.as_ref(), UNKNOWN_FOLDER),
+            Kind::File => (catalog.file_ids.as_ref(), UNKNOWN_FILE),
+            Kind::Webhook => (catalog.webhook_ids.as_ref(), UNKNOWN_WEBHOOK),
         };
         let Some(known) = known else { continue };
         match key_of(site.raw) {
@@ -232,22 +248,42 @@ pub(super) fn v4(ir: &WorkflowIr, catalog: &Catalog, errors: &mut Vec<Validation
             None if site.shaped => continue,
             _ => {}
         }
-        let head = if site.node.is_some() {
-            ""
-        } else {
-            "きっかけ: "
+        let message = match site.kind {
+            Kind::Table => missing("テーブル", site.node.is_none()),
+            Kind::Folder => missing("フォルダー", site.node.is_none()),
+            Kind::File => missing("ファイル", site.node.is_none()),
+            Kind::Webhook => "きっかけ: このワークフローの Webhook の受け口が見つかりません。削除されたか、ほかのワークフローの受け口です。URL を発行し直してください。".to_string(),
         };
-        let err = ValidationError::new(
-            code,
-            format!(
-                "{head}選んだ{what}が見つかりません。削除されたか、見る権限がありません。{what}を選び直してください。"
-            ),
-        )
-        .at_path(site.path);
+        let err = ValidationError::new(code, message).at_path(site.path);
         errors.push(match site.node {
             Some(id) => err.at_node(id),
             None => err,
         });
+    }
+}
+
+/// 見つからない（見えない）テーブル・フォルダー・ファイルの文言（無いと見えないを同じ文言にする）。
+fn missing(what: &str, trigger: bool) -> String {
+    let head = if trigger { "きっかけ: " } else { "" };
+    format!(
+        "{head}選んだ{what}が見つかりません。削除されたか、見る権限がありません。{what}を選び直してください。"
+    )
+}
+
+/// 同じ受け口を指す 2 つ目以降のきっかけ（材料が無くても照らす・IR だけで決まる）。
+fn duplicate_webhooks(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
+    let mut seen = BTreeSet::new();
+    for site in sites(ir).into_iter().filter(|s| s.kind == Kind::Webhook) {
+        let Some(k) = key_of(site.raw) else { continue };
+        if !seen.insert(k) {
+            errors.push(
+                ValidationError::new(
+                    DUPLICATE_WEBHOOK,
+                    "きっかけ: 同じ Webhook の受け口をほかのきっかけも使っています。1 つの受け口は 1 つのきっかけだけを起こします。URL を発行し直してください。",
+                )
+                .at_path(site.path),
+            );
+        }
     }
 }
 
@@ -410,5 +446,48 @@ mod tests {
             referenced_files(&ir()),
             [parse(DOC), parse(TRASHED)].into_iter().collect()
         );
+    }
+
+    /// きっかけの受け口は、このワークフローのものだけ・きっかけごとに別（ir.md §6.5）。
+    #[test]
+    fn webhooks_must_be_this_workflows_and_distinct() {
+        let hooks = WorkflowIr::from_json(&json!({
+            "ir_version": 1, "name": "wf",
+            "triggers": [
+                { "kind": "event", "source": "webhook.received", "scope": { "webhook": SEEN } },
+                { "kind": "event", "source": "webhook.received", "scope": { "webhook": GONE } },
+                { "kind": "event", "source": "webhook.received", "scope": { "webhook": SEEN.to_uppercase() } },
+                { "kind": "event", "source": "webhook.received", "scope": { "webhook": "hook" } }
+            ],
+            "nodes": [], "edges": []
+        }))
+        .unwrap();
+        let referenced: Vec<String> = referenced_webhooks(&hooks)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(referenced, vec![SEEN.to_string(), GONE.to_string()]);
+        let catalog = Catalog {
+            webhook_ids: Some([SEEN.to_string()].into_iter().collect()),
+            ..Catalog::default()
+        };
+        let mut errors = Vec::new();
+        v4(&hooks, &catalog, &mut errors);
+        let got: Vec<(&str, Option<&str>)> = errors
+            .iter()
+            .map(|e| (e.code.as_str(), e.path.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (DUPLICATE_WEBHOOK, Some("/triggers/2/scope/webhook")),
+                (UNKNOWN_WEBHOOK, Some("/triggers/1/scope/webhook")),
+            ]
+        );
+        // 材料が無い（新しいワークフローの保存・AI 編集の検査）ときも、重複だけは IR から言える。
+        let mut errors = Vec::new();
+        v4(&hooks, &Catalog::default(), &mut errors);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, DUPLICATE_WEBHOOK);
     }
 }
