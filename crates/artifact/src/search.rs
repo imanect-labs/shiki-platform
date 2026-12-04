@@ -6,10 +6,12 @@
 //! BUG-149・[`crate::visible`]）。
 
 use authz::{AuthContext, Consistency, Relation};
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
 use crate::model::{Artifact, ArtifactKind};
 use crate::store::{artifact_columns, ArtifactRow, ArtifactStore};
-use crate::visible::{in_order, Candidate, MAX_CHECKS};
+use crate::visible::{in_order, Candidate, CHUNK, MAX_CHECKS};
 use crate::{map_db, ArtifactError};
 
 /// 名前で絞る候補の上限（これより多く当たったら、自分のもの以外を新しい順に打ち切る）。
@@ -156,7 +158,8 @@ impl ArtifactStore {
     /// 前後の空白は無視して完全一致で比べる。除く空白は Rust の `str::trim`（Unicode の White_Space）と同じ集合
     /// （[`UNICODE_WHITESPACE`]・全角空白・ノーブレークスペース・タブ・改行など）で、探す名前の側と保存した表示名の側で同じ。候補は SQL でテナント・組織・種類・表示名まで絞り（全件取得→フィルタ
     /// をしない）、見えるか（持ち主の列か OpenFGA の viewer）で絞る。同じ表示名が複数見えるときは、自分が持ち主の
-    /// もの → 新しいもの の順で選ぶ。最後に [`Self::get`]（viewer の確認・`artifact.read` の監査）を通す。
+    /// もの → 新しいもの の順で選ぶ。ほかの人のものは新しい順に少しずつ読み、見えるものが見つかるまで続ける（件数で
+    /// 打ち切らない）。最後に [`Self::get`]（viewer の確認・`artifact.read` の監査）を通す。
     /// 見つからない・見えないものは区別せず [`ArtifactError::NotFound`]（存在秘匿）。
     pub async fn get_by_display_name(
         &self,
@@ -169,29 +172,63 @@ impl ArtifactStore {
         if wanted.is_empty() || wanted.chars().count() > MAX_SEARCH_QUERY_CHARS {
             return Err(ArtifactError::NotFound);
         }
-        let candidates: Vec<Candidate> = sqlx::query_as(
-            "SELECT a.id, a.owner, a.updated_at \
+        // 1. 自分が持ち主のもの（新しいもの）。持ち主の列で見えるので OpenFGA に問わない。
+        let own: Option<Uuid> = sqlx::query_scalar(
+            "SELECT a.id \
              FROM artifact a \
              JOIN artifact_version v \
                ON v.tenant_id = a.tenant_id AND v.artifact_id = a.id AND v.version = a.current_version \
              WHERE a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL \
-               AND btrim(v.body->>'display_name', $7) = $4 \
-             ORDER BY (a.owner = $5) DESC, a.updated_at DESC, a.id DESC LIMIT $6",
+               AND a.owner = $5 AND btrim(v.body->>'display_name', $6) = $4 \
+             ORDER BY a.updated_at DESC, a.id DESC LIMIT 1",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
         .bind(kind.as_str())
         .bind(wanted)
         .bind(&ctx.principal().id)
-        .bind(MAX_CANDIDATES)
         .bind(UNICODE_WHITESPACE)
-        .fetch_all(&self.db)
+        .fetch_optional(&self.db)
         .await
         .map_err(map_db)?;
-        // 並びは SQL のまま（自分のもの → 新しいもの）。最初に見えた 1 件を使う。
-        let picked = self.pick_visible(ctx, &candidates, 1).await?;
-        let id = picked.ids.first().copied().ok_or(ArtifactError::NotFound)?;
-        self.get(ctx, id, trace_id).await
+        if let Some(id) = own {
+            return self.get(ctx, id, trace_id).await;
+        }
+        // 2. ほかの人のもの（新しい順）を [`CHUNK`] 件ずつ読み、見える 1 件が見つかるまで続ける（件数で打ち切って、
+        //    見える古いものを取りこぼさない）。
+        let mut after: Option<(DateTime<Utc>, Uuid)> = None;
+        loop {
+            let page: Vec<Candidate> = sqlx::query_as(
+                "SELECT a.id, a.owner, a.updated_at \
+                 FROM artifact a \
+                 JOIN artifact_version v \
+                   ON v.tenant_id = a.tenant_id AND v.artifact_id = a.id AND v.version = a.current_version \
+                 WHERE a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL \
+                   AND a.owner <> $5 AND btrim(v.body->>'display_name', $6) = $4 \
+                   AND ($7::timestamptz IS NULL OR (a.updated_at, a.id) < ($7, $8)) \
+                 ORDER BY a.updated_at DESC, a.id DESC LIMIT $9",
+            )
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(kind.as_str())
+            .bind(wanted)
+            .bind(&ctx.principal().id)
+            .bind(UNICODE_WHITESPACE)
+            .bind(after.map(|(t, _)| t))
+            .bind(after.map(|(_, id)| id))
+            .bind(i64::try_from(CHUNK).unwrap_or(200))
+            .fetch_all(&self.db)
+            .await
+            .map_err(map_db)?;
+            let picked = self.pick_visible(ctx, &page, 1).await?;
+            if let Some(id) = picked.ids.first().copied() {
+                return self.get(ctx, id, trace_id).await;
+            }
+            match page.last() {
+                Some(last) if page.len() >= CHUNK => after = Some((last.updated_at, last.id)),
+                _ => return Err(ArtifactError::NotFound),
+            }
+        }
     }
 }
 

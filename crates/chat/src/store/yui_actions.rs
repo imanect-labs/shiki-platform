@@ -393,16 +393,23 @@ impl ChatStore {
             }) else {
                 continue;
             };
+            // 同じ名前のボタンが別々のワークフローに結び付いていたら、黙ってどちらかに寄せずに断る（保存したアプリでは
+            // 名前 1 つが実行先 1 つになるため）。
+            if let Some((_, w, v)) = workflows.iter().find(|(n, _, _)| *n == name) {
+                if *w != id || *v != version {
+                    return Err(ChatError::Invalid(format!(
+                        "実行先「{name}」のボタンが、ボタンごとに別のワークフローに結び付いています。\
+                         同じ実行先のボタンは同じワークフローにしてください"
+                    )));
+                }
+                continue;
+            }
             // そろえるのは同じワークフローの同じ版だけ（版が違えば束ねずに、保存の検証で断る＝別の版を黙って動かさない）。
-            match workflows
-                .iter()
-                .find(|(n, w, v)| *n == name || (*w == id && *v == version))
-            {
-                None => workflows.push((name, id, version)),
-                Some((first, _, _)) if *first != name => {
+            match workflows.iter().find(|(_, w, v)| *w == id && *v == version) {
+                Some((first, _, _)) => {
                     renames.insert(name, first.clone());
                 }
-                Some(_) => {}
+                None => workflows.push((name, id, version)),
             }
         }
         let title = match &block.figure {
@@ -450,14 +457,14 @@ impl ChatStore {
         let found = (message.role == Role::Assistant)
             .then(|| ya::find_action(&message.content, action_id))
             .flatten();
-        let Some((_, action)) = found else {
+        let Some((block, action)) = found else {
             return Err(ChatError::NotFound);
         };
-        if !matches!(action.target, ActionTarget::Workflow { .. }) {
+        let ActionTarget::Workflow { name: target } = &action.target else {
             return Err(ChatError::Invalid(
                 "会話に送るボタンには実行先を選べません".into(),
             ));
-        }
+        };
         if self
             .ui_binding(ctx, thread_id, message_id, action_id)
             .await?
@@ -467,6 +474,13 @@ impl ChatStore {
                 "このボタンの実行先はもう決まっています".into(),
             ));
         }
+        // 同じ図で同じ実行先の名前を書いたボタンは、まとめて同じワークフローに結び付ける（保存したアプリでは名前 1 つが
+        // 実行先 1 つになるので、ボタンごとに別のワークフローにしない）。
+        let siblings: Vec<String> = yui::figure_actions(&block.figure)
+            .into_iter()
+            .filter(|a| matches!(&a.target, ActionTarget::Workflow { name } if name == target))
+            .map(|a| format!("{}:{}", block.hash, a.id))
+            .collect();
         let pin = resolver
             .pin_workflow_id(ctx, workflow_id, trace_id)
             .await
@@ -474,18 +488,35 @@ impl ChatStore {
         let (Some(id), Some(version), Some(name)) = (pin.artifact_id, pin.version, pin.name) else {
             return Err(ChatError::NotFound);
         };
+        // 同じ名前のボタンのうち、すでに別のワークフローに結び付いたものがあれば断る（どちらが正しいか決めない）。
+        let bound: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT workflow_id, workflow_version FROM ui_action_binding \
+             WHERE tenant_id = $1 AND thread_id = $2 AND message_id = $3 AND action_id = ANY($4)",
+        )
+        .bind(ctx.tenant_id())
+        .bind(thread_id)
+        .bind(message_id)
+        .bind(&siblings)
+        .fetch_all(&self.db)
+        .await
+        .map_err(|e| map_db(&e))?;
+        if bound.iter().any(|b| *b != (id, version)) {
+            return Err(ChatError::Invalid(format!(
+                "同じ実行先「{target}」のボタンが、すでに別のワークフローに結び付いています"
+            )));
+        }
         let done = sqlx::query(
             "INSERT INTO ui_action_binding \
                  (tenant_id, thread_id, message_id, action_id, workflow_id, workflow_version, workflow_name) \
-             SELECT m.tenant_id, m.thread_id, m.id, $4, $5, $6, $7 \
-             FROM message m \
+             SELECT m.tenant_id, m.thread_id, m.id, x.action_id, $5, $6, $7 \
+             FROM message m, unnest($4::text[]) AS x(action_id) \
              WHERE m.id = $3 AND m.thread_id = $2 AND m.tenant_id = $1 AND m.org = $8 \
              ON CONFLICT DO NOTHING",
         )
         .bind(ctx.tenant_id())
         .bind(thread_id)
         .bind(message_id)
-        .bind(action_id)
+        .bind(&siblings)
         .bind(id)
         .bind(version)
         .bind(&name)

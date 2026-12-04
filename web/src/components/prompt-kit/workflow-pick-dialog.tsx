@@ -9,7 +9,7 @@
 import * as React from "react";
 import { Loader2 } from "lucide-react";
 
-import { ListLoadFailed } from "@/components/artifacts/shared-more";
+import { ListLoadFailed, ListMore } from "@/components/artifacts/shared-more";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -144,7 +144,12 @@ export function WorkflowPickDialog({
                 onRetry={list.reload}
               />
             ) : null}
-            {!loading && !list.error && items.length === 0 ? (
+            {!loading && !list.error ? (
+              // 1 ページ（100 件）より後ろのワークフローも選べるよう、続きを選択肢に足す（ワークフローの編集の
+              // 「別のワークフローを実行」と同じ）。
+              <ListMore noun="ワークフロー" found={items.length > 0} list={list} compact />
+            ) : null}
+            {!loading && !list.error && items.length === 0 && !list.hasMore ? (
               <p className="text-xs text-muted-foreground">
                 使えるワークフローがありません。先にワークフローを作ってください。
               </p>

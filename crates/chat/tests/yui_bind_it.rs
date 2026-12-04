@@ -294,3 +294,111 @@ async fn editors_bind_unresolved_buttons_to_a_chosen_workflow() {
         .expect("図");
     assert_eq!(draft.workflows, vec![(missing, wf, 1)]);
 }
+
+/// 同じ図で同じ実行先の名前を書いたボタンは、まとめて同じワークフローに結び付く。別々のワークフローに結び付いた
+/// 同名のボタンがあれば、結び付けも「アプリとして保存」も黙ってどちらかに寄せずに断る（shiki-test#110）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_named_buttons_share_one_target() {
+    let Some(pool) = setup().await else { return };
+    let e = env(pool).await;
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let alice = ctx(&tenant, "alice");
+    let tag = &Uuid::new_v4().simple().to_string()[..8];
+    let mut ids = Vec::new();
+    for n in ["a", "b"] {
+        let (id, _) = e
+            .workflows
+            .create(
+                &alice,
+                &expense_ir(&format!("flow-{tag}{n}")),
+                &Catalog::default(),
+                None,
+            )
+            .await
+            .expect("ワークフロー");
+        ids.push(id);
+    }
+    let resolver = gui::WorkflowResolver::new(Arc::new(artifact::ArtifactStore::new(
+        e.pool.clone(),
+        Arc::new(Policy),
+    )));
+    let thread = e
+        .store
+        .create_thread(&alice, "t", false, None, None)
+        .await
+        .unwrap();
+    let name = format!("同じ名前 {tag}");
+    let form2 = format!("yui:form2 {name} | {name}");
+
+    // ① 1 つ選ぶと、同じ名前のもう 1 つも同じワークフローに結び付く。
+    let m = answer(&e.store, &alice, thread.id, &form2).await;
+    let hash = block_hash(&m);
+    e.store
+        .bind_yui_workflow(
+            &alice,
+            &resolver,
+            thread.id,
+            m.id,
+            &format!("{hash}:a1"),
+            ids[0],
+            None,
+        )
+        .await
+        .expect("結び付ける");
+    let m = message(&e.store, &alice, thread.id, m.id).await;
+    assert_eq!(m.bound_actions.len(), 2, "{:?}", m.bound_actions);
+    let draft = e
+        .store
+        .yui_app_for_saving(&alice, thread.id, m.id, &hash, None)
+        .await
+        .unwrap()
+        .expect("図");
+    assert_eq!(draft.workflows, vec![(name.clone(), ids[0], 1)]);
+
+    // ② 同名のボタンが別のワークフローに結び付いていたら、結び付けを断り、保存も断る。
+    let m = answer(&e.store, &alice, thread.id, &form2).await;
+    let hash = block_hash(&m);
+    let put = |action: String, wf: Uuid| {
+        let (pool, tenant) = (e.pool.clone(), tenant.clone());
+        async move {
+            sqlx::query(
+                "INSERT INTO ui_action_binding \
+                     (tenant_id, thread_id, message_id, action_id, workflow_id, workflow_version, workflow_name) \
+                 VALUES ($1, $2, $3, $4, $5, 1, 'x')",
+            )
+            .bind(&tenant)
+            .bind(thread.id)
+            .bind(m.id)
+            .bind(action)
+            .bind(wf)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    put(format!("{hash}:a2"), ids[1]).await;
+    let err = e
+        .store
+        .bind_yui_workflow(
+            &alice,
+            &resolver,
+            thread.id,
+            m.id,
+            &format!("{hash}:a1"),
+            ids[0],
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, chat::ChatError::Invalid(_)), "{err:?}");
+    put(format!("{hash}:a1"), ids[0]).await;
+    let err = e
+        .store
+        .yui_app_for_saving(&alice, thread.id, m.id, &hash, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, chat::ChatError::Invalid(ref msg) if msg.contains(&name)),
+        "{err:?}"
+    );
+}

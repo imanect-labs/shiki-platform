@@ -412,9 +412,27 @@ test.describe("ミニアプリ（画面の作成・実行・バンドル権限�
     await expect(notes).toBeVisible({ timeout: 30_000 });
     await expect(figure.getByRole("button", { name: "アプリとして保存" })).toHaveCount(0);
 
+    // 選ぶワークフローが一覧の 2 ページ目にあることにする（1 ページ目から外し、続きの位置を付ける）。
+    // 続きを読み込めば選べること（1 ページの 100 件より後ろのワークフローも選べる）を確かめる。
+    type Listed = { display_name?: string | null };
+    let target: Listed | null = null;
+    await page.route(/\/api\/workflows(\?|$)/, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      if (!new URL(route.request().url()).searchParams.has("before_updated_at")) {
+        const res = await route.fetch();
+        const body = (await res.json()) as { items: Listed[]; owned_next?: unknown };
+        target = body.items.find((w) => w.display_name === shown) ?? null;
+        body.items = body.items.filter((w) => w !== target);
+        body.owned_next = { before_updated_at: "2000-01-01T00:00:00Z", before_id: "00000000-0000-0000-0000-000000000000" };
+        return route.fulfill({ response: res, json: body });
+      }
+      return route.fulfill({ json: { items: target ? [target] : [], owned_next: null, shared_next_cursor: null } });
+    });
+
     // 「実行先を選ぶ」→ 使えるワークフローの一覧から選んで結び付ける。
     await notes.getByRole("button", { name: "実行先を選ぶ" }).click();
     const picker = page.getByRole("dialog", { name: "実行先のワークフローを選ぶ" });
+    await picker.getByRole("button", { name: "さらに読み込む" }).click();
     await picker.getByTestId("yui-workflow-pick").click();
     await page.getByRole("option", { name: shown }).click();
     await picker.getByRole("button", { name: "結び付ける" }).click();
