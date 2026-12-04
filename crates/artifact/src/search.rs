@@ -147,15 +147,7 @@ impl ArtifactStore {
     }
 }
 
-/// 表示名の照合の式（`v` は artifact_version）。migration `0174_artifact_display_name_idx.sql` の索引と同じ式・同じ定数
-/// （Unicode の空白・[`UNICODE_WHITESPACE`]）にする（違うと索引が使われない）。
-macro_rules! display_key {
-    () => {
-        "btrim(v.body ->> 'display_name', '\u{9}\u{a}\u{b}\u{c}\u{d}\u{20}\u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}')"
-    };
-}
-
-/// Unicode の White_Space の文字すべて（`char::is_whitespace` と同じ集合）。SQL の `btrim` に渡し、保存した表示名の
+/// Unicode の White_Space の文字すべて（`char::is_whitespace` と同じ集合）。migration 0174 の生成列 `display_key` が、保存した表示名の
 /// 前後から探す名前の側（`str::trim`）と同じ空白を除く。
 #[cfg(test)]
 const UNICODE_WHITESPACE: &str = "\u{9}\u{a}\u{b}\u{c}\u{d}\u{20}\u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
@@ -165,7 +157,7 @@ impl ArtifactStore {
     /// ワークフローを表示名で書いたときの解決・shiki-test#110）。
     ///
     /// 前後の空白は無視して完全一致で比べる。除く空白は Rust の `str::trim`（Unicode の White_Space）と同じ集合
-    /// （[`UNICODE_WHITESPACE`]・全角空白・ノーブレークスペース・タブ・改行など）で、探す名前の側と保存した表示名の側で同じ。候補は SQL でテナント・組織・種類・表示名まで絞り（全件取得→フィルタ
+    /// （全角空白・ノーブレークスペース・タブ・改行など）で、探す名前の側と保存した表示名の側で同じ。候補は SQL でテナント・組織・種類・表示名まで絞り（全件取得→フィルタ
     /// をしない）、見えるか（持ち主の列か OpenFGA の viewer）で絞る。同じ表示名が複数見えるときは、自分が持ち主の
     /// もの → 新しいもの の順で選ぶ。ほかの人のものは新しい順に少しずつ読み、見えるものが見つかるまで続ける（件数で
     /// 打ち切らない）。最後に [`Self::get`]（viewer の確認・`artifact.read` の監査）を通す。
@@ -182,18 +174,16 @@ impl ArtifactStore {
             return Err(ArtifactError::NotFound);
         }
         // 1. 自分が持ち主のもの（新しいもの）。持ち主の列で見えるので OpenFGA に問わない。
-        // 版の表を表示名の索引（`artifact_version_display_name_idx`）から引き、現行の版だけを残す。
-        let own: Option<Uuid> = sqlx::query_scalar(concat!(
+        // 版の表を表示名の列の索引（`artifact_version_display_key_idx`・migration 0174）から引き、現行の版だけを残す。
+        let own: Option<Uuid> = sqlx::query_scalar(
             "SELECT a.id \
              FROM artifact_version v \
              JOIN artifact a \
                ON a.tenant_id = v.tenant_id AND a.id = v.artifact_id AND a.current_version = v.version \
-             WHERE v.tenant_id = $1 AND v.body ? 'display_name' AND ",
-            display_key!(),
-            " = $4 \
+             WHERE v.tenant_id = $1 AND v.display_key = $4 \
                AND a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL AND a.owner = $5 \
              ORDER BY a.updated_at DESC, a.id DESC LIMIT 1"
-        ))
+        )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
         .bind(kind.as_str())
@@ -209,18 +199,16 @@ impl ArtifactStore {
         //    見える古いものを取りこぼさない）。
         let mut after: Option<(DateTime<Utc>, Uuid)> = None;
         loop {
-            let page: Vec<Candidate> = sqlx::query_as(concat!(
+            let page: Vec<Candidate> = sqlx::query_as(
                 "SELECT a.id, a.owner, a.updated_at \
                  FROM artifact_version v \
                  JOIN artifact a \
                    ON a.tenant_id = v.tenant_id AND a.id = v.artifact_id AND a.current_version = v.version \
-                 WHERE v.tenant_id = $1 AND v.body ? 'display_name' AND ",
-                display_key!(),
-                " = $4 \
+                 WHERE v.tenant_id = $1 AND v.display_key = $4 \
                    AND a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL AND a.owner <> $5 \
                    AND ($6::timestamptz IS NULL OR (a.updated_at, a.id) < ($6, $7)) \
                  ORDER BY a.updated_at DESC, a.id DESC LIMIT $8"
-            ))
+            )
             .bind(ctx.tenant_id())
             .bind(ctx.org())
             .bind(kind.as_str())
@@ -261,9 +249,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn display_key_uses_the_indexed_whitespace_set() {
-        // 照合の式の定数は、Rust の空白の集合（探す名前の側）と同じ。migration 0174 の索引も同じ集合で作る。
-        assert!(display_key!().contains(&format!("'{UNICODE_WHITESPACE}'")));
+    fn display_key_column_trims_the_same_whitespace() {
+        // 生成列 display_key（migration 0174）が除く空白は、Rust の空白の集合（探す名前の側・`str::trim`）と同じ。
         let migration = include_str!("../../../migrations/0174_artifact_display_name_idx.sql");
         let escaped = UNICODE_WHITESPACE
             .chars()
