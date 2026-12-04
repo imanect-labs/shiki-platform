@@ -23,6 +23,7 @@ pub mod scheduler;
 pub mod store;
 pub mod summary;
 pub mod vocab;
+pub mod webhook;
 
 pub use approval::{
     approval_id_for, AcceptedDecision, ApprovalChoiceSpec, ApprovalKey, ApprovalResolution,
@@ -43,15 +44,16 @@ pub use find::{FindWorkflows, FoundWorkflow, FoundWorkflows};
 pub use ir::scopes::complete_declared_scopes;
 pub use ir::validate::{
     empty_regions, empty_values, enable_blockers, node_ports, pattern_within, query_link_tables,
-    referenced_files, referenced_folders, referenced_tables, required_text_empty, run_blockers,
-    save_warnings, semantics_warnings, unattended_run_blockers, user_model_blockers,
-    valid_host_pattern, validate, Catalog, CatalogTable, ValidationError,
+    referenced_files, referenced_folders, referenced_tables, referenced_webhooks,
+    required_text_empty, run_blockers, save_warnings, semantics_warnings, unattended_run_blockers,
+    user_model_blockers, valid_host_pattern, validate, Catalog, CatalogTable, ValidationError,
     APPROVAL_STATUS_FIELD_SHOWN, APPROVAL_TIMEOUTS_EXCEED_RUN, DECIDE_LOW_CONFIDENCE,
-    DECIDE_MANY_PORTS, DECIDE_UNPINNED_MODEL, EFFORT_IGNORED, EMPTY_REGION, EMPTY_VALUES,
-    FIELD_NOT_INDEXED, FIELD_NOT_USABLE, LIST_FOLDER_REQUIRED, MODEL_UNAVAILABLE_FOR_USER,
-    OUTPUT_SCHEMA_FEW_TOKENS, PLAIN_KEY_HEADER, REPLY_WITHOUT_INTERACTIVE, REQUIRED_TEXT_EMPTY,
-    SAVE_WARNING_CODES, SEMANTICS_CHANGED, STATUS_NOT_WRITABLE, TEMPLATE_ESCAPED_VAR,
-    TEMPLATE_UNCLOSED_BRACE, UNKNOWN_FILE, UNKNOWN_FOLDER, UNKNOWN_INPUT, WRITE_FOLDER_REQUIRED,
+    DECIDE_MANY_PORTS, DECIDE_UNPINNED_MODEL, DUPLICATE_WEBHOOK, EFFORT_IGNORED, EMPTY_REGION,
+    EMPTY_VALUES, FIELD_NOT_INDEXED, FIELD_NOT_USABLE, LIST_FOLDER_REQUIRED,
+    MODEL_UNAVAILABLE_FOR_USER, OUTPUT_SCHEMA_FEW_TOKENS, PLAIN_KEY_HEADER,
+    REPLY_WITHOUT_INTERACTIVE, REQUIRED_TEXT_EMPTY, SAVE_WARNING_CODES, SEMANTICS_CHANGED,
+    STATUS_NOT_WRITABLE, TEMPLATE_ESCAPED_VAR, TEMPLATE_UNCLOSED_BRACE, UNKNOWN_FILE,
+    UNKNOWN_FOLDER, UNKNOWN_INPUT, UNKNOWN_WEBHOOK, WRITE_FOLDER_REQUIRED,
 };
 pub use ir::WorkflowIr;
 pub use layout::{EditorLayoutStore, LayoutError};
@@ -65,7 +67,7 @@ pub use nodes::{
     LlmRepair, NodePorts, PortError, ResolvedSecretView, ResolvedSkillView, StorageListReq,
     StorageWriteReq, WebFetchReq, BULK_FAILED_ROWS,
 };
-pub use ratelimit::{BucketConfig, TokenBucket};
+pub use ratelimit::{BucketConfig, Take, TokenBucket};
 pub use registration::{
     AccessGap, AccessKind, AccessNeed, AccessObject, AccessUnchecked, DelegationView, EnableError,
     RegistrationService, RegistrationView, RetiredWorkflow, Revocation, SuggestedGrant,

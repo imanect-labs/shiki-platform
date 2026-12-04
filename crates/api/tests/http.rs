@@ -530,6 +530,7 @@ fn state_with(sessions: Arc<dyn SessionStore>, internal_base_url: Option<String>
         workflow_summaries,
         workflow_layout,
         workflow_approvals,
+        webhooks: None,
         audit: audit_rec,
         workflow_runs: None,
         directory,

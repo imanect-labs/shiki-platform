@@ -181,7 +181,7 @@ fn object_kind_of(ns: &authz::Namespace<'_>, object_ref: &str) -> Option<(String
 }
 
 /// enable/disable は artifact **editor** 必須。viewer 以下は存在秘匿の 404。
-async fn require_editor(
+pub(super) async fn require_editor(
     state: &AppState,
     ctx: &authz::AuthContext,
     workflow_id: Uuid,
@@ -342,7 +342,7 @@ pub async fn consent_plan(
             g.needs_user_pick = g.object_id.is_none();
         }
     }
-    let blockers = enable_blockers_for(&state, &ctx, &ir).await?;
+    let blockers = enable_blockers_for(&state, &ctx, id, &ir).await?;
     Ok(Json(ConsentPlanResponse {
         declared_scopes: ir.declared_scopes.clone(),
         grants,
@@ -356,9 +356,12 @@ pub async fn consent_plan(
 async fn enable_blockers_for(
     state: &AppState,
     ctx: &authz::AuthContext,
+    workflow_id: Uuid,
     ir: &WorkflowIr,
 ) -> Result<Vec<workflow_engine::ValidationError>, ApiError> {
     let mut blockers = workflow_engine::enable_blockers(ir);
+    // Webhook のトリガ（受け口の実在・テナントの停止スイッチ・この環境が受けるか・engine.md §5.7）。
+    blockers.extend(super::webhook::webhook_blockers(state, ctx, workflow_id, ir).await?);
     let models = super::save::workflow_models(state);
     blockers.extend(
         crate::workflow_catalog::enable_model_blockers(
@@ -399,7 +402,7 @@ pub async fn enable_workflow(
     let ir = fetch_ir(&state, &ctx, id, req.version, trace.as_deref()).await?;
     // 動かせない設定と、有効化する人のアカウントでは使えないモデル（D-196）は、委譲のタプルに触る前に止める。
     // 同意し直しも軽量切替（`consent: false` を API から直接呼んだとき）も同じ。
-    let blockers = enable_blockers_for(&state, &ctx, &ir).await?;
+    let blockers = enable_blockers_for(&state, &ctx, id, &ir).await?;
     if !blockers.is_empty() {
         return Err(map_enable_err(EnableError::NotReady(blockers)));
     }

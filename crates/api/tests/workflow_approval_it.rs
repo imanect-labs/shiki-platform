@@ -419,6 +419,8 @@ async fn setup() -> Option<Env> {
         cors_allowed_origins: vec![],
     };
     let object_store: Arc<dyn storage::ObjectStore> = Arc::new(storage::S3ObjectStore::new(&s3));
+    // 後片付け（purge_tenant）がバケットを列挙する。バケットを作る別のテストが先に走る前提にしない（単独・shard で回すと落ちる）。
+    object_store.ensure_bucket().await.expect("bucket");
     let storage = Arc::new(storage::StorageService::new(
         pool.clone(),
         object_store,
@@ -639,6 +641,7 @@ fn build_app(
         workflow_summaries: Arc::new(workflow_engine::WorkflowSummaryStore::new(pool.clone())),
         workflow_layout: Arc::new(workflow_engine::EditorLayoutStore::new(pool.clone())),
         workflow_approvals: Arc::new(workflow_engine::ApprovalStore::new(pool.clone())),
+        webhooks: None,
         audit: Arc::new(storage::audit::AuditRecorder::new(pool.clone())),
         directory,
         tenants: Arc::new(storage::TenantStore::new(pool.clone())),

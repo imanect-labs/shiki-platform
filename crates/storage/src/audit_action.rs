@@ -326,6 +326,8 @@ audit_actions! {
     TenantPurge = "tenant.purge", "テナントを撤去", Admin;
     TenantRetenant = "tenant.retenant", "テナント ID を変更", Admin;
     TenantTrashRetentionSet = "tenant.trash_retention.set", "ゴミ箱の保持期間を変更", Admin;
+    TenantWorkflowWebhookDisable = "tenant.workflow_webhook.disable", "ワークフローの Webhook の受信を止める", Admin;
+    TenantWorkflowWebhookEnable = "tenant.workflow_webhook.enable", "ワークフローの Webhook の受信を許可", Admin;
     ThreadCompact = "thread.compact", "会話を圧縮", Chat;
     ThreadCreate = "thread.create", "スレッドを作成", Chat;
     ThreadDelete = "thread.delete", "スレッドを削除", Chat;
@@ -363,6 +365,12 @@ audit_actions! {
     WorkflowEnable = "workflow.enable", "ワークフローを有効化", Workflow;
     WorkflowTriggerSuppressed = "workflow.trigger.suppressed", "イベントトリガの発火を抑止", Workflow;
     WorkflowTryRun = "workflow.try_run", "AI がワークフローを試運転", Workflow;
+    WorkflowWebhookDelete = "workflow.webhook.delete", "Webhook の受け口を削除", Workflow;
+    WorkflowWebhookIssue = "workflow.webhook.issue", "Webhook の URL を発行", Workflow;
+    WorkflowWebhookReceive = "workflow.webhook.receive", "Webhook を受信", Workflow;
+    WorkflowWebhookReject = "workflow.webhook.reject", "Webhook の受信を拒否", Workflow;
+    WorkflowWebhookRotateSecret = "workflow.webhook.rotate_secret", "Webhook の署名の鍵を作り直す", Workflow;
+    WorkflowWebhookRotateUrl = "workflow.webhook.rotate_url", "Webhook の URL を作り直す", Workflow;
     WorkspaceSelect = "workspace.select", "作業フォルダを選択", Folder;
 }
 
