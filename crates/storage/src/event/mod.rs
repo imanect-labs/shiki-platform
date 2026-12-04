@@ -28,10 +28,10 @@ mod stream;
 
 pub use ack::{ack_consumers, register_ack_consumer, unregister_ack_consumer, RAG_ACK_CONSUMER};
 pub use delivery::{
-    claim_probe, claim_undelivered, claim_undelivered_after, claim_undelivered_hinted,
-    mark_delivered, register_consumer, register_consumer_on_pool, registered_consumers,
-    unregister_consumer, ClaimHints, ClaimPlan, ClaimProbe, CLAIM_FULL_SWEEP_INTERVAL,
-    CLAIM_SWEEP_INTERVAL,
+    claim_probe, claim_table_undelivered, claim_undelivered, claim_undelivered_after,
+    claim_undelivered_hinted, mark_delivered, register_consumer, register_consumer_on_pool,
+    registered_consumers, unregister_consumer, ClaimHints, ClaimPlan, ClaimProbe,
+    CLAIM_FULL_SWEEP_INTERVAL, CLAIM_SWEEP_INTERVAL,
 };
 pub use gc::{
     gc_delivered, gc_delivered_registered, outbox_backlog, ConsumerLag, HeadBlocker, OutboxBacklog,
