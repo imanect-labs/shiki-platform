@@ -47,6 +47,8 @@ pub(super) struct ExecutorAgentGateway {
     pub(super) ceiling: BTreeSet<String>,
     /// web.fetch が読んでよいサイト（`egress_allowlist ∩ web の天井`）。
     pub(super) web_hosts: Vec<String>,
+    /// この環境の Webhook の受け口のホスト（読まない・engine.md §5.7.7）。
+    pub(super) self_hosts: Arc<[String]>,
     pub(super) cancel: CancelSignal,
 }
 
@@ -194,6 +196,10 @@ impl ExecutorAgentGateway {
             );
         };
         match check_destination(url, &binding) {
+            Ok(host) if super::http::is_self_host(&host, &self.self_hosts) => {
+                denied("self_host", &host);
+                Err(PortError::forbidden(super::http::SELF_HOST_DENIED))
+            }
             Ok(_) => Ok(url.to_string()),
             Err(HttpDenied::HostNotAllowed(h)) => {
                 denied("host_not_allowed", &h);

@@ -686,6 +686,7 @@ pub(crate) async fn wire_workflow(
         skill_artifacts: Some(Arc::clone(artifacts)),
         redis_url: Some(config.session.redis_url.clone()),
         config: config.workflow.clone(),
+        self_hosts: config.hooks_host().into_iter().collect(),
         // data ノード・`Shiki.data.*`（Task 15.7）は API と同じ DataStore / FsmStore を共有する。
         data: Arc::clone(data.0),
         fsms: Arc::clone(data.1),

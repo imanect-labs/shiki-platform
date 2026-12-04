@@ -12,6 +12,7 @@
 //! 使わない・PIT-58 ①）。[`WebhookContext`] は認可の根拠ではなく、監査と多テナントの絞り込みの帰属情報。
 
 mod intake;
+mod readiness;
 mod reject;
 pub mod signature;
 mod store;
@@ -23,6 +24,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub use intake::{IncomingWebhook, IntakeOutcome, WebhookIntake, WebhookLimits, HOOK_NAMESPACE};
+pub use readiness::{
+    webhook_enable_blockers, WebhookReadiness, WEBHOOK_DISABLED, WEBHOOK_UNAVAILABLE,
+};
 pub use reject::{RejectAudit, RejectReason};
 pub use store::{
     DeliveryView, IssuedWebhook, WebhookError, WebhookStore, WebhookView, PREV_SECRET_GRACE,

@@ -23,6 +23,7 @@ mod wiring;
 mod wiring_egress;
 mod wiring_gateway;
 mod wiring_gui;
+mod wiring_hooks;
 mod wiring_office;
 mod wiring_websearch;
 /// ランタイムを組んで `run` を走らせ、停止は有限時間で打ち切る（shutdown.rs・B-OPS-1）。
@@ -174,19 +175,24 @@ async fn run() -> anyhow::Result<()> {
     let workflows = Arc::new(workflow_engine::WorkflowStore::new(Arc::clone(&artifacts)));
 
     // シークレット管理（Task 10.9）: マスターキーファイルが設定されていれば配線する。
-    let secrets = match &config.secrets.master_key_file {
+    // 鍵の提供者は Webhook の受け口（URL と署名の鍵の封）とも分け合う（engine.md §5.7.2）。
+    let key_provider: Option<Arc<dyn secrets::KeyProvider>> = match &config.secrets.master_key_file
+    {
         Some(path) => {
             let provider = secrets::LocalKeyFileProvider::from_file(std::path::Path::new(path))
                 .context("secrets マスターキーの読み込みに失敗")?;
-            tracing::info!("シークレット管理を配線しました（local-key-file）");
-            Some(Arc::new(secrets::SecretStore::new(
-                db.clone(),
-                authz.clone(),
-                Arc::new(provider),
-            )))
+            Some(Arc::new(provider))
         }
         None => None,
     };
+    let secrets = key_provider.as_ref().map(|provider| {
+        tracing::info!("シークレット管理を配線しました（local-key-file）");
+        Arc::new(secrets::SecretStore::new(
+            db.clone(),
+            authz.clone(),
+            Arc::clone(provider),
+        ))
+    });
 
     // 同意インストール（Task 9.13b）: Keycloak admin（provisioner）があれば client 登録も行う。
     let installs = Arc::new(wiring_gateway::wire_installs(
@@ -342,6 +348,15 @@ async fn run() -> anyhow::Result<()> {
         egress_proxy: egress_proxy.as_ref(),
     })
     .await?;
+    // Webhook の受け口（hooks リスナ・`gateway.hooks_port` のときだけ・engine.md §5.7.1）。
+    let hooks_listener = wiring_hooks::spawn_hooks_listener(wiring_hooks::HooksDeps {
+        config: &config,
+        db: &db,
+        keys: key_provider.as_ref(),
+        launcher: workflow_launcher.as_ref(),
+        shutdown: &shutdown,
+    })
+    .await?;
     // 管理コンソール・モデル一覧・チャットのモデル解決が使うゲートウェイ（同一設定から構築）。
     // 未実装 backend 等で組めない構成でも、AI 以外の API は動かす（該当 API だけ 503）。
     let llm = match wiring::build_gateway(&config, &http, &db) {
@@ -367,6 +382,13 @@ async fn run() -> anyhow::Result<()> {
         },
         &config.membership_reconcile,
     );
+    // Webhook の受け口の行（発行・作り直し・保存と有効化の確かめ・engine.md §5.7.2）。鍵の提供者があるときだけ。
+    let webhooks = key_provider.as_ref().map(|keys| {
+        Arc::new(workflow_engine::webhook::WebhookStore::new(
+            db.clone(),
+            Arc::clone(keys),
+        ))
+    });
     let state = AppState {
         bug_report,
         insights: Arc::new(api::insights::InsightsService::new(db.clone())),
@@ -401,6 +423,7 @@ async fn run() -> anyhow::Result<()> {
         workflow_summaries,
         workflow_layout,
         workflow_approvals,
+        webhooks,
         audit,
         directory,
         tenants,
@@ -428,6 +451,8 @@ async fn run() -> anyhow::Result<()> {
     )
     .await
     .context("サーバ実行中のエラー")?;
+    // hooks リスナは主のリスナと同じ合図で止まる。最後の監査を書き終えるまで待ってからランタイムを止める。
+    wiring_hooks::wait_hooks_listener(hooks_listener).await;
     tracing::info!("shiki-server を停止しました");
     Ok(())
 }

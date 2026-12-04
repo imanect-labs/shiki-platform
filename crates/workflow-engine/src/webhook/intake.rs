@@ -281,8 +281,8 @@ fn ip_key(ip: std::net::IpAddr) -> String {
 pub struct WebhookIntake {
     db: PgPool,
     keys: Arc<dyn KeyProvider>,
-    /// `None` は Redis が無い構成（受け付けない・503）。
-    bucket: Option<TokenBucket>,
+    /// 空の間は Redis に届いていない（受け付けない・503）。起動の後に届いたら [`WebhookIntake::set_bucket`] で埋める。
+    bucket: std::sync::OnceLock<TokenBucket>,
     limits: WebhookLimits,
     scheduler: SchedulerStore,
     launcher: Arc<dyn RunLauncher>,
@@ -304,12 +304,17 @@ impl WebhookIntake {
             scheduler: SchedulerStore::new(db.clone()),
             db,
             keys,
-            bucket,
+            bucket: bucket.map(std::sync::OnceLock::from).unwrap_or_default(),
             limits,
             launcher,
             rejects,
             fire_slots: Arc::new(tokio::sync::Semaphore::new(FIRE_NOW_CONCURRENCY)),
         }
+    }
+
+    /// 起動の時に Redis に届かなかったとき、後から届いたバケットを入れる（入れた後は受け付ける。既にあれば何もしない）。
+    pub fn set_bucket(&self, bucket: TokenBucket) {
+        let _ = self.bucket.set(bucket);
     }
 
     /// 断った受信のまとめ（1 分に 1 回 [`RejectAudit::flush`] を呼ぶ）。
@@ -336,7 +341,7 @@ impl WebhookIntake {
         need: u32,
         cost: i32,
     ) -> Result<crate::ratelimit::Take, IntakeError> {
-        let Some(bucket) = &self.bucket else {
+        let Some(bucket) = self.bucket.get() else {
             return Err(IntakeError::Redis("レート制限の Redis が無い".into()));
         };
         tokio::time::timeout(

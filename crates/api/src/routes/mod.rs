@@ -57,6 +57,7 @@ pub mod org_admin_ai;
 pub mod org_admin_ai_health;
 pub mod org_admin_data;
 pub mod org_admin_insights;
+pub mod org_admin_webhook;
 pub mod org_audit;
 pub mod org_audit_verify;
 pub mod search;
