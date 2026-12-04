@@ -396,7 +396,7 @@ export function SlideToolbar({
   onThemeChange,
   chrome,
   onChromeChange,
-  slideBg,
+  bgSwatch,
   onSlideBgChange,
   hasSlide = true,
 }: {
@@ -408,7 +408,8 @@ export function SlideToolbar({
   chrome?: DeckChrome;
   onChromeChange?: (patch: { footer?: string; pageNumbers?: boolean }) => void;
   /// 選択中スライドの背景色（null=テーマの背景）。
-  slideBg: string | null;
+  /// 背景の見本（いまのスライドの地として見えるもの・CSS の background 値）。
+  bgSwatch: string;
   onSlideBgChange: (color: string | null) => void;
   /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
   hasSlide?: boolean;
@@ -647,8 +648,8 @@ export function SlideToolbar({
                 data-testid="slide-background"
               >
                 <span
-                  className="size-3.5 rounded-full shadow-[inset_0_0_0_1px_rgba(0,0,0,0.18)]"
-                  style={{ background: slideBg ?? theme.bg }}
+                  className="size-3.5 rounded-[3px] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.18)]"
+                  style={{ background: bgSwatch }}
                   aria-hidden
                 />
                 背景
