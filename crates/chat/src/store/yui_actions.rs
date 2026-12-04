@@ -14,7 +14,10 @@
 //!    履歴には状態の語だけを渡す（GAP-09・`ui_runs.rs`）。
 //!
 //! 束縛（どのワークフローのどの版か）は回答の確定時に**回答した主体**の権限で解決して
-//! `ui_action_binding` に残したものだけを使う。画面から束縛は送れない。
+//! `ui_action_binding` に残したものだけを使う。ボタンを押すときに画面から束縛は送れない。
+//! 例外は、回答の確定時に解決できなかったボタンに、会話の**編集者**が実行先を選んで結び付ける経路だけ
+//! （[`ChatStore::bind_yui_workflow`]・shiki-test#110）: 選んだ人の viewer 権限でワークフローを読み、まだ束縛の無い
+//! ボタン（同じ図の同じ実行先名のボタンをまとめて）にだけ書く。すでにある束縛は変えない。
 
 use std::collections::HashMap;
 use storage::audit::AuditAction;
@@ -488,6 +491,23 @@ impl ChatStore {
         let (Some(id), Some(version), Some(name)) = (pin.artifact_id, pin.version, pin.name) else {
             return Err(ChatError::NotFound);
         };
+        // 同じメッセージの結び付けを直列にする（同時に別々のワークフローを選んだ 2 人が、同名のボタンを半分ずつ
+        // 結び付けないように）。メッセージの行を先に押さえ、その中で確かめてまとめて書く。
+        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
+        let locked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM message \
+             WHERE id = $3 AND thread_id = $2 AND tenant_id = $1 AND org = $4 FOR UPDATE",
+        )
+        .bind(ctx.tenant_id())
+        .bind(thread_id)
+        .bind(message_id)
+        .bind(ctx.org())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_db(&e))?;
+        if locked.is_none() {
+            return Err(ChatError::NotFound);
+        }
         // 同じ名前のボタンのうち、すでに別のワークフローに結び付いたものがあれば断る（どちらが正しいか決めない）。
         let bound: Vec<(Uuid, i64)> = sqlx::query_as(
             "SELECT workflow_id, workflow_version FROM ui_action_binding \
@@ -497,7 +517,7 @@ impl ChatStore {
         .bind(thread_id)
         .bind(message_id)
         .bind(&siblings)
-        .fetch_all(&self.db)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| map_db(&e))?;
         if bound.iter().any(|b| *b != (id, version)) {
@@ -521,15 +541,16 @@ impl ChatStore {
         .bind(version)
         .bind(&name)
         .bind(ctx.org())
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await
         .map_err(|e| map_db(&e))?;
         if done.rows_affected() == 0 {
-            // 同時に別の人が選んだ（先の束縛を残す）。
+            // 先に同じワークフローへ結び付いていた（先の束縛を残す）。
             return Err(ChatError::Invalid(
                 "このボタンの実行先はもう決まっています".into(),
             ));
         }
+        tx.commit().await.map_err(|e| map_db(&e))?;
         Ok(())
     }
 

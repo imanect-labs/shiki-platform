@@ -402,3 +402,67 @@ async fn same_named_buttons_share_one_target() {
         "{err:?}"
     );
 }
+
+/// 同じ図の同名のボタンに、2 人が同時に別々のワークフローを選んでも、同名のボタンが別々の実行先に分かれない
+/// （片方だけが通り、もう片方は断られる。メッセージの行で結び付けを直列にする・shiki-test#110）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_binds_do_not_split_same_named_buttons() {
+    let Some(pool) = setup().await else { return };
+    let e = env(pool).await;
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let alice = ctx(&tenant, "alice");
+    let carol = ctx(&tenant, "carol");
+    let tag = &Uuid::new_v4().simple().to_string()[..8];
+    let mut ids = Vec::new();
+    for n in ["a", "b"] {
+        let (id, _) = e
+            .workflows
+            .create(
+                &alice,
+                &expense_ir(&format!("flow-{tag}{n}")),
+                &Catalog::default(),
+                None,
+            )
+            .await
+            .expect("ワークフロー");
+        ids.push(id);
+    }
+    let resolver = gui::WorkflowResolver::new(Arc::new(artifact::ArtifactStore::new(
+        e.pool.clone(),
+        Arc::new(Policy),
+    )));
+    let thread = e
+        .store
+        .create_thread(&alice, "t", false, None, None)
+        .await
+        .unwrap();
+    let name = format!("同時 {tag}");
+    for _ in 0..5 {
+        let m = answer(
+            &e.store,
+            &alice,
+            thread.id,
+            &format!("yui:form2 {name} | {name}"),
+        )
+        .await;
+        let hash = block_hash(&m);
+        let (a1, a2) = (format!("{hash}:a1"), format!("{hash}:a2"));
+        let (r1, r2) = tokio::join!(
+            e.store
+                .bind_yui_workflow(&alice, &resolver, thread.id, m.id, &a1, ids[0], None),
+            e.store
+                .bind_yui_workflow(&carol, &resolver, thread.id, m.id, &a2, ids[1], None),
+        );
+        assert!(r1.is_ok() != r2.is_ok(), "片方だけが通る: {r1:?} {r2:?}");
+        let bound: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT workflow_id FROM ui_action_binding WHERE tenant_id = $1 AND message_id = $2",
+        )
+        .bind(&tenant)
+        .bind(m.id)
+        .fetch_all(&e.pool)
+        .await
+        .unwrap();
+        let winner = if r1.is_ok() { ids[0] } else { ids[1] };
+        assert_eq!(bound, vec![winner, winner], "同名のボタンは同じ実行先");
+    }
+}
