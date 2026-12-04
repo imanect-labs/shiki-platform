@@ -159,7 +159,7 @@ function SlideFilmstripImpl({
           <span>スライド {index + 1} を削除しました</span>
           <button
             type="button"
-            className="ml-auto shrink-0 rounded-md px-2 py-1 text-sm font-semibold text-primary hover:bg-accent"
+            className="-my-1 ml-auto shrink-0 rounded-md px-2 py-1 text-sm font-semibold text-primary hover:bg-accent"
             onClick={() => {
               restoreSlide(doc, index, slide);
               onSelect(slide.id);
