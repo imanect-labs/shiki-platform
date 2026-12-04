@@ -185,7 +185,9 @@ impl ChatStore {
     /// 生成に失敗したワーカーが、自分のリースを手放す（再試行で取り直せるようにする）。
     ///
     /// 状態は変えず、`lease_until` だけを今にする。再試行で再配信されたジョブの `claim_run` は
-    /// リース失効の running として取り直す（fencing +1）。手放さないと、再配信がリースの残り
+    /// リース失効の running として取り直す（fencing +1）。止めたハートビートの送信済みの延長が
+    /// 解放の後に届いてリースが延び直しても、再配信されたジョブは捨てられずにその期限まで先送り
+    /// される（[`Self::held_lease_remaining`]）ので、取り直しが最大リース 1 本分遅れるだけで済む。手放さないと、再配信がリースの残り
     /// （`lease_secs`）より早いとき `claim_run` が取れず、ジョブは ack されて run は誰にも続けられない
     /// （同じスレッドの後続の発話も、孤児回収まで順番待ちのまま止まる）。fencing 不一致（既に別の
     /// ワーカーが取り直した）なら何もしない。手放したら true。
@@ -210,20 +212,23 @@ impl ChatStore {
         Ok(n > 0)
     }
 
-    /// run がまだ終わっていない（queued・running・waiting_approval）か。
+    /// run がまだ終わっていなければ（queued・running・waiting_approval）、持ち主のリースの残り秒数。
     ///
-    /// `claim_run` が取れなかったジョブを、捨てて（ack）よいか判定する。終わっていれば捨ててよい。
-    /// 終わっていない＝別のワーカーが有効なリースを持っている。持ち主が落ちていても（失敗時の
-    /// 解放に失敗した・プロセスが死んだ）リースは期限で切れるので、ジョブは捨てずに先送りする。
-    pub async fn run_is_unfinished(&self, run_id: Uuid) -> Result<bool, ChatError> {
-        sqlx::query_scalar::<_, bool>(
+    /// `claim_run` が取れなかったジョブを、捨てて（ack）よいか・いつまで先送りするかの判定に使う。
+    /// `None`＝終わっている（捨ててよい）。`Some(残り)`＝別のワーカーが有効なリースを持っている。
+    /// 持ち主が落ちていても（失敗時の解放に失敗した・プロセスが死んだ）リースは期限で切れるので、
+    /// ジョブは捨てずにその期限まで先送りする（承認待ちで持ち主が生きている間は、延長のたびに
+    /// 先が延びるので、リースの長さごとに 1 回見るだけになる）。
+    pub async fn held_lease_remaining(&self, run_id: Uuid) -> Result<Option<f64>, ChatError> {
+        sqlx::query_scalar::<_, f64>(
             // tenant-sql: allow(ワーカーが claim できなかった内部 run_id の状態確認)
             // org-sql: allow(ワーカーが claim できなかった内部 run_id の状態確認)
-            "SELECT EXISTS (SELECT 1 FROM generation_run WHERE run_id = $1 \
-               AND status IN ('queued', 'running', 'waiting_approval'))",
+            "SELECT greatest(coalesce(extract(epoch FROM lease_until - now()), 0), 0)::float8 \
+             FROM generation_run WHERE run_id = $1 \
+               AND status IN ('queued', 'running', 'waiting_approval')",
         )
         .bind(run_id)
-        .fetch_one(&self.db)
+        .fetch_optional(&self.db)
         .await
         .map_err(map_db)
     }

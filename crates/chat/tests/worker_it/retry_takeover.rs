@@ -235,11 +235,17 @@ async fn job_for_run_held_by_another_lease_is_deferred_not_dropped() {
             job_id.is_some(),
             "run が終わる前にジョブが消えた（別のリースで取れない run のジョブを ack した）: status={status}"
         );
-        // 先送り（2 秒）された＝見えるまでの時間が正で短い。処理中なら 240 秒先になる。
-        if !lease_expired && wait.is_some_and(|w| w > 0.0 && w < 10.0) {
-            // 持ち主が消えたままリースが切れた状態にする（時間の経過の代わり）。
+        // 持ち主のリースが切れる頃（残り約 120 秒＋1 秒）まで先送りされた。処理中なら 240 秒先、
+        // 数秒ごとの見直しなら 2 秒先になる。
+        if !lease_expired && wait.is_some_and(|w| w > 100.0 && w < 200.0) {
+            // 持ち主が消えたままリースが切れ、先送りの期限が来た状態にする（時間の経過の代わり）。
             sqlx::query("UPDATE generation_run SET lease_until = now() WHERE run_id = $1")
                 .bind(res.run_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE job_queue SET visible_at = now() WHERE id = $1")
+                .bind(job_id)
                 .execute(&pool)
                 .await
                 .unwrap();

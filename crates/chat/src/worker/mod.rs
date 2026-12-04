@@ -368,14 +368,19 @@ impl ChatWorker {
             .await;
         drop(lease);
         match result {
-            Ok(RunOutcome::HeldElsewhere) => {
+            Ok(RunOutcome::HeldElsewhere { lease_left }) => {
                 // 別のワーカーが有効なリースを持つ未完了の run。ack すると、持ち主が失敗して
                 // リースの解放にも失敗していたとき、run を続ける者がいなくなる（後続の発話も止まる）。
-                // 先送りし、持ち主が終えればその後の配信で ack、リースが切れれば取り直す。
+                // 持ち主のリースが切れるまで先送りし、持ち主が終えていればその後の配信で ack、
+                // 切れていれば取り直す。数秒ごとに見直さない（承認待ちは 30 分続き得る）。
                 let mut conn = self.jobq_conn().await?;
-                jobq::defer(&mut conn, job.id, QUEUE_WAIT_POLL)
-                    .await
-                    .map_err(|e| ChatError::Internal(format!("jobq defer: {e}")))?;
+                jobq::defer(
+                    &mut conn,
+                    job.id,
+                    held_lease_defer(lease_left, self.config.lease_secs),
+                )
+                .await
+                .map_err(|e| ChatError::Internal(format!("jobq defer: {e}")))?;
             }
             Ok(RunOutcome::Settled) => {
                 let mut conn = self.jobq_conn().await?;
@@ -450,10 +455,9 @@ impl ChatWorker {
             .await?
         else {
             // 既に終わっている（ack してよい）か、別のワーカーが有効なリースを持っている（先送り）。
-            return Ok(if self.store.run_is_unfinished(run_id).await? {
-                RunOutcome::HeldElsewhere
-            } else {
-                RunOutcome::Settled
+            return Ok(match self.store.held_lease_remaining(run_id).await? {
+                Some(lease_left) => RunOutcome::HeldElsewhere { lease_left },
+                None => RunOutcome::Settled,
             });
         };
         let fencing = run.fencing_token;
@@ -675,12 +679,23 @@ fn build_ctx(run: &ClaimedRun) -> Option<AuthContext> {
 }
 
 /// [`ChatWorker::process_run`] の結果（ジョブを ack するか先送りするか）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum RunOutcome {
     /// 確定した・既に終わっていた（ジョブは ack）。
     Settled,
     /// 別のワーカーが有効なリースを持つ未完了の run（ジョブは先送り・リースが切れたら取り直す）。
-    HeldElsewhere,
+    /// `lease_left` は持ち主のリースの残り秒数。
+    HeldElsewhere { lease_left: f64 },
+}
+
+/// 別のワーカーがリースを持つ run のジョブを、どれだけ先送りするか。
+///
+/// 持ち主のリースが切れる少し後（＋1 秒）。短すぎる見直し（順番待ちの間隔）を下限に、リースの
+/// 長さを上限にする（時計のずれや異常な値で長く寝かせない）。
+fn held_lease_defer(lease_left: f64, lease_secs: i64) -> Duration {
+    let upper = Duration::from_secs(u64::try_from(lease_secs).unwrap_or(0)).max(QUEUE_WAIT_POLL);
+    let wanted = Duration::try_from_secs_f64(lease_left.max(0.0) + 1.0).unwrap_or(upper);
+    wanted.clamp(QUEUE_WAIT_POLL, upper)
 }
 
 /// ハートビートを、持ち主が抜けるときに止める。
@@ -720,4 +735,23 @@ fn spawn_heartbeat(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod held_lease_tests {
+    use super::*;
+
+    #[test]
+    fn held_lease_is_deferred_until_the_lease_ends_within_bounds() {
+        // 残りの少し後まで寝かせる（数秒ごとに見直さない）。
+        assert_eq!(held_lease_defer(20.0, 30), Duration::from_secs(21));
+        // 切れかけ・切れている・負の値は、順番待ちの間隔を下限にする。
+        assert_eq!(held_lease_defer(0.0, 30), QUEUE_WAIT_POLL);
+        assert_eq!(held_lease_defer(-5.0, 30), QUEUE_WAIT_POLL);
+        // リースの長さを上限にする（時計のずれ・異常な値で長く寝かせない）。
+        assert_eq!(held_lease_defer(3_600.0, 30), Duration::from_secs(30));
+        // 読めない値は切れているとみなし、すぐ見直す（長く寝かせない側に倒す）。
+        assert_eq!(held_lease_defer(f64::NAN, 30), QUEUE_WAIT_POLL);
+        assert_eq!(held_lease_defer(10.0, 0), QUEUE_WAIT_POLL);
+    }
 }
