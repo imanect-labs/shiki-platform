@@ -645,6 +645,8 @@ const STREAM_IDLE_MS = 45_000;
 ///
 /// 到達は at-least-once。冪等な適用（`(record_id, rev)`）は呼び出し側の責務。`stream.reset` /
 /// `schema.changed` を受けたら購読を閉じて `onReset` を呼ぶ（以後の再接続は呼び出し側が読み直してから行う）。
+/// ただし `schema.changed` の版が、行を読み始める前に読んだテーブルの版以下なら反映済みの改訂なので、読み直さずに
+/// 渡した `lastEventId` から再接続してよい（data-platform §9.3）。
 /// 購読の後始末（呼ぶと閉じる）と、最後に受け取ったイベントの番号（一時停止から `since` で再開するため）。
 export type RecordSubscription = (() => void) & { lastEventId: () => number | null };
 

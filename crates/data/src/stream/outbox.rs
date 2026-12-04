@@ -220,7 +220,8 @@ pub(crate) async fn emit_record_changes_as(
         .map_err(|e| DataError::Internal(format!("outbox: {e}")))
 }
 
-/// スキーマの改訂を発行する（購読者は `schema.changed` を受けて取り直す・ストリームを閉じる）。
+/// スキーマの改訂を発行する（購読者は `schema.changed` を受け、手元より新しい版なら取り直す・ストリームを閉じる・
+/// data-platform §9.3）。
 pub(crate) async fn emit_schema_changed(
     conn: &mut PgConnection,
     ctx: &AuthContext,

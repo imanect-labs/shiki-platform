@@ -5,7 +5,7 @@
 //! event: stream.ready      id=<delivery_seq>   data={position}              接続直後の再開位置
 //! event: record.upserted   id=<delivery_seq>   data={record, derived}       マスク・派生値は購読者本人の権限
 //! event: record.removed    id=<delivery_seq>   data={record_id}             値を含まない（PIT-73）
-//! event: schema.changed    id=<delivery_seq>   data={table_id, schema_version} 受けたら取り直す（接続は閉じる）
+//! event: schema.changed    id=<delivery_seq>   data={table_id, schema_version} 新しい版なら取り直す（接続は閉じる）
 //! event: stream.reset      id=<delivery_seq>   data={reason}                手元を捨てて再取得（接続は閉じる）
 //! event: awareness                              data={principal, record_id, field, at}  データを含まない
 //! event: records.bulk_applied id=<delivery_seq> data={table_id}            一括取込で行が作られた（取り直す）
@@ -51,7 +51,9 @@ pub struct RecordRemovedEvent {
     pub record_id: Uuid,
 }
 
-/// スキーマが改訂された（クライアントはスキーマと行を取り直し、`Last-Event-ID` から再接続する）。
+/// スキーマが改訂された（接続は閉じる）。クライアントは、行を読み始める前に読んだ版より `schema_version` が新しければ
+/// スキーマと行を取り直す。それ以下なら反映済みの改訂（ライブページングの `snapshot_seq` は未採番の改訂を含まない）
+/// なので取り直さず、このイベントの id から再接続する（data-platform §9.3）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SchemaChangedEvent {
     pub table_id: Uuid,
