@@ -336,9 +336,11 @@ ${r} .step .step-num {
 ${r} .step h3 { margin-bottom: 6px; }
 /* 段・カードの先頭に置く色帯の見出し。 */
 ${r} .heading-bar {
-  background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 22px; font-weight: 700; line-height: 1.4;
+  background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 26px; font-weight: 700; line-height: 1.4;
   text-align: center; border-radius: 4px; padding: 12px 20px; margin: 0 0 20px;
 }
+/* 見出しは本文より小さくしない（3 列以上は本文が 22px に下がるので、帯も 1 段下げる）。 */
+${r} .cols:has(> :nth-child(3)) > * > .heading-bar { font-size: 24px; }
 /* 地の無い段の先頭に置いた見出し帯は、段ごと淡い箱にして帯をその見出しにする（段が伸びても列の輪郭が残る）。
    pptx で角の丸みがずれないよう、箱と帯は角を立てる。 */
 ${r} .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child) {
