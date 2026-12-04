@@ -100,7 +100,7 @@ pub async fn update_workflow_webhook(
     Json(req): Json<UpdateWorkflowWebhookRequest>,
 ) -> Result<Json<WorkflowWebhookSettings>, ApiError> {
     let changed = store(&state)?
-        .set_tenant_enabled(ctx.tenant(), req.enabled)
+        .set_tenant_enabled(ctx.tenant(), req.enabled, &ctx.principal().id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if changed {

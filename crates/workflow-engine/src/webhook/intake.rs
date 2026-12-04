@@ -59,15 +59,16 @@ const HIDDEN_HEADERS: &[&str] = &[
 
 /// 手順の 3. の引き当て（`$1`=tenant_id・`$2`=webhook_id）。source はリテラルで書く（部分索引
 /// `workflow_trigger_webhook_idx` の述語を汎用プランでも満たすため。値は語彙の `webhook.received` と同じ）。
+/// テナントの停止スイッチは `tenant_workflow_webhook`（行が無ければオフ）。tenant の行は、あるときだけ状態を見る
+/// （撤去中・削除済みは断る。single テナンシーには行が無い・migration 0174）。
 // org-sql: allow(匿名の受信はトークンから引くので org は受け口の行から決まる。行の org を返し、run はその org で起こす)
 const LOOKUP_SQL: &str = "SELECT w.workflow_id, t.trigger_id, t.spec->'filter' AS filter, \
                     w.org, w.token_sealed, w.token_nonce, w.secret_sealed, w.secret_nonce, \
                     w.prev_secret_sealed, w.prev_secret_nonce, w.prev_secret_expires_at, \
                     w.encrypted_dek, w.dek_nonce, w.key_provider, w.enc_version \
                FROM workflow_webhook w \
-               JOIN tenant tn \
-                 ON tn.tenant_id = w.tenant_id AND tn.status = 'active' \
-                AND tn.workflow_webhook_enabled \
+               JOIN tenant_workflow_webhook s \
+                 ON s.tenant_id = w.tenant_id AND s.enabled \
                JOIN artifact a \
                  ON a.tenant_id = w.tenant_id AND a.id = w.workflow_id AND a.kind = 'workflow' \
                 AND a.deleted_at IS NULL \
@@ -79,6 +80,8 @@ const LOOKUP_SQL: &str = "SELECT w.workflow_id, t.trigger_id, t.spec->'filter' A
                 AND t.enabled AND t.kind = 'event' AND t.source = 'webhook.received' \
                 AND t.scope_webhook = w.webhook_id::text AND t.version = r.enabled_version \
               WHERE w.tenant_id = $1 AND w.webhook_id = $2 \
+                AND NOT EXISTS (SELECT 1 FROM tenant tn \
+                                 WHERE tn.tenant_id = $1 AND tn.status <> 'active') \
               ORDER BY t.trigger_id LIMIT 1";
 
 /// 3 段のレート制限（engine.md §5.7.5・デプロイ設定 `workflow.webhook.rate_limits` で変えられる）。

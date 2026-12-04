@@ -73,3 +73,36 @@ fn trusted_proxies_must_be_readable() {
     c.gateway.trusted_proxies.push("proxy.internal".into());
     assert!(invalid(&c).contains("trusted_proxies"));
 }
+
+/// compose の `${VAR:-}` が渡す空文字は未設定（受けない構成）として読み、数字の文字列のポートは読む。
+#[test]
+fn compose_placeholders_read_as_unset() {
+    use figment::providers::{Format, Serialized, Toml};
+    let read = |toml: &str| {
+        figment::Figment::new()
+            .merge(Serialized::defaults(super::tests::valid_config()))
+            .merge(Toml::string(toml))
+            .extract::<AppConfig>()
+            .map_err(Box::new)
+    };
+    let c = read(
+        "[gateway]\nhooks_port = \"\"\nhooks_base_url = \" \"\n[secrets]\nmaster_key_file = \"\"\n",
+    )
+    .unwrap();
+    assert!(c.gateway.hooks_port.is_none());
+    assert!(c.gateway.hooks_base_url.is_none());
+    assert!(c.secrets.master_key_file.is_none());
+    c.validate().unwrap();
+
+    let c = read(
+        "[gateway]\nhooks_port = \"8092\"\nhooks_base_url = \"http://localhost:8092\"\n\
+         [secrets]\nmaster_key_file = \"/run/secrets/master.key\"\n[workflow]\nenabled = true\n",
+    )
+    .unwrap();
+    assert_eq!(c.gateway.hooks_port, Some(8092));
+    c.validate().unwrap();
+    assert_eq!(c.hooks_host().as_deref(), Some("localhost"));
+
+    assert!(read("[gateway]\nhooks_port = \"70000\"\n").is_err());
+    assert!(read("[gateway]\nhooks_port = \"port\"\n").is_err());
+}

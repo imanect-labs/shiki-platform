@@ -2156,14 +2156,7 @@ async fn webhook_endpoints_follow_the_tenant_switch() {
     let Some(env) = setup_with(true, "default").await else {
         return;
     };
-    // 停止スイッチはテナントの行に持つ（このテストの環境の default テナントには行が無いことがある）。
-    sqlx::query(
-        "INSERT INTO tenant (tenant_id, org, display_name, status) \
-         VALUES ('default', 'acme', 'default', 'active') ON CONFLICT (tenant_id) DO NOTHING",
-    )
-    .execute(&env.pool)
-    .await
-    .unwrap();
+    // 停止スイッチは tenant の行が無くても切り替えられる（single テナンシー・migration 0174）。
     let suffix = Uuid::new_v4().simple().to_string();
     let (st, body) = req(
         &env,
