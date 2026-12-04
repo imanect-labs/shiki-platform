@@ -368,7 +368,16 @@ impl ChatWorker {
             .await;
         drop(lease);
         match result {
-            Ok(()) => {
+            Ok(RunOutcome::HeldElsewhere) => {
+                // 別のワーカーが有効なリースを持つ未完了の run。ack すると、持ち主が失敗して
+                // リースの解放にも失敗していたとき、run を続ける者がいなくなる（後続の発話も止まる）。
+                // 先送りし、持ち主が終えればその後の配信で ack、リースが切れれば取り直す。
+                let mut conn = self.jobq_conn().await?;
+                jobq::defer(&mut conn, job.id, QUEUE_WAIT_POLL)
+                    .await
+                    .map_err(|e| ChatError::Internal(format!("jobq defer: {e}")))?;
+            }
+            Ok(RunOutcome::Settled) => {
                 let mut conn = self.jobq_conn().await?;
                 jobq::ack(&mut conn, job.id)
                     .await
@@ -422,6 +431,9 @@ impl ChatWorker {
 
     /// 1 run を生成する（claim→モード分岐→確定）。
     ///
+    /// claim できなかったとき、run が終わっていれば [`RunOutcome::Settled`]（ジョブは ack）、
+    /// 別のワーカーが有効なリースを持つ未完了の run なら [`RunOutcome::HeldElsewhere`]（ジョブは先送り）。
+    ///
     /// claim の後で失敗したら、確定せずに**リースを手放して**から返す。呼び出し側はジョブを
     /// backoff 後に再配信する（[`jobq::fail`]）が、そのときリースが残っていると `claim_run` が
     /// 取れずにジョブが ack され、run は `running` のまま誰にも続けられない。同じスレッドの後続の
@@ -431,14 +443,18 @@ impl ChatWorker {
         run_id: Uuid,
         worker_id: &str,
         slot: &Arc<slot::RunSlot>,
-    ) -> Result<(), ChatError> {
+    ) -> Result<RunOutcome, ChatError> {
         let Some(run) = self
             .store
             .claim_run(run_id, worker_id, self.config.lease_secs)
             .await?
         else {
-            // 既に done/cancelled、または有効リース保持中。ack 相当（何もしない）。
-            return Ok(());
+            // 既に終わっている（ack してよい）か、別のワーカーが有効なリースを持っている（先送り）。
+            return Ok(if self.store.run_is_unfinished(run_id).await? {
+                RunOutcome::HeldElsewhere
+            } else {
+                RunOutcome::Settled
+            });
         };
         let fencing = run.fencing_token;
         let result = self.process_claimed(run, slot).await;
@@ -447,10 +463,10 @@ impl ChatWorker {
             // 遅れるだけなので、元の失敗を返す。
             if let Err(release) = self.store.release_run_lease(run_id, fencing).await {
                 tracing::warn!(run_id = %run_id, error = %release, cause = %e,
-                    "失敗した run のリースを手放せなかった（期限切れまで再試行が取り直せない）");
+                    "失敗した run のリースを手放せなかった（再配信は先送りされ、期限切れで取り直す）");
             }
         }
-        result
+        result.map(|()| RunOutcome::Settled)
     }
 
     /// claim 済みの run を生成して確定する（失敗時のリースの扱いは [`Self::process_run`]）。
@@ -656,6 +672,15 @@ fn build_ctx(run: &ClaimedRun) -> Option<AuthContext> {
         run.org.clone(),
         tenant,
     ))
+}
+
+/// [`ChatWorker::process_run`] の結果（ジョブを ack するか先送りするか）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunOutcome {
+    /// 確定した・既に終わっていた（ジョブは ack）。
+    Settled,
+    /// 別のワーカーが有効なリースを持つ未完了の run（ジョブは先送り・リースが切れたら取り直す）。
+    HeldElsewhere,
 }
 
 /// ハートビートを、持ち主が抜けるときに止める。

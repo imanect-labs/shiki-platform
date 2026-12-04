@@ -210,6 +210,24 @@ impl ChatStore {
         Ok(n > 0)
     }
 
+    /// run がまだ終わっていない（queued・running・waiting_approval）か。
+    ///
+    /// `claim_run` が取れなかったジョブを、捨てて（ack）よいか判定する。終わっていれば捨ててよい。
+    /// 終わっていない＝別のワーカーが有効なリースを持っている。持ち主が落ちていても（失敗時の
+    /// 解放に失敗した・プロセスが死んだ）リースは期限で切れるので、ジョブは捨てずに先送りする。
+    pub async fn run_is_unfinished(&self, run_id: Uuid) -> Result<bool, ChatError> {
+        sqlx::query_scalar::<_, bool>(
+            // tenant-sql: allow(ワーカーが claim できなかった内部 run_id の状態確認)
+            // org-sql: allow(ワーカーが claim できなかった内部 run_id の状態確認)
+            "SELECT EXISTS (SELECT 1 FROM generation_run WHERE run_id = $1 \
+               AND status IN ('queued', 'running', 'waiting_approval'))",
+        )
+        .bind(run_id)
+        .fetch_one(&self.db)
+        .await
+        .map_err(map_db)
+    }
+
     /// リースを延長し、最新の cancel_requested を返す（ハートビート・ゾンビは fencing で弾く）。
     /// 戻り値 `None` = fencing 不一致 or 非 running（リースを失った＝停止すべき）。
     pub async fn heartbeat(

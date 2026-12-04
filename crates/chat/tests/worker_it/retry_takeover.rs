@@ -8,6 +8,7 @@
 //! 落ちていたのはこの形（1 本目の生成が一時的に失敗すると、3 本ともそろわない）。
 //!
 //! 時間では待たない: backoff の経過は、ジョブの可視期限を今に戻して再現する。
+//! 解放にも失敗した（または落ちた）ワーカーのリースが残っていても、ジョブは捨てずに先送りする。
 
 use super::*;
 
@@ -152,4 +153,102 @@ async fn transient_failure_is_retried_by_reclaiming_the_run() {
     assert_eq!(fast_forwarded, 2, "backoff を挟んだ再試行が 2 回あること");
     assert_eq!(attempt, 3, "試行の上限（3 回）まで生成したこと");
     assert_eq!(fencing, 3, "試行のたびに run を取り直したこと");
+}
+
+/// 有効なリースを持つ別のワーカーがいて取れない run のジョブは、捨てずに先送りする。
+///
+/// 失敗したワーカーがリースの解放にも失敗した（DB 障害など）・プロセスごと落ちた場合が該当する。
+/// ack すると run を続ける者がいなくなり、同じスレッドの後続も止まる。ここでは「解放できずに
+/// 消えたワーカー」を、テストが直接 `claim_run` して有効なリースを残すことで作る。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn job_for_run_held_by_another_lease_is_deferred_not_dropped() {
+    let Some(pool) = isolated_setup("chat_held_lease").await else {
+        return;
+    };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+        .await
+        .unwrap();
+    let c = ctx(&tenant);
+    let thread = store
+        .create_thread(&c, "t", false, None, None)
+        .await
+        .unwrap();
+    let res = store
+        .post_message(
+            &c,
+            thread.id,
+            "hi",
+            &[],
+            None,
+            Some(false),
+            false,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    // 失敗してリースを手放せずに消えたワーカー（有効なリースが 120 秒残る）。
+    store
+        .claim_run(res.run_id, "ghost", 120)
+        .await
+        .unwrap()
+        .expect("queued の run は取れる");
+
+    let workers = ChatWorker::new(
+        pool.clone(),
+        store.clone(),
+        test_deps(stub_gateway(pool.clone())),
+        WorkerConfig {
+            system_prompt: "あなたはアシスタントです。".into(),
+            model: Some("m".into()),
+            lease_secs: 120,
+            max_steps: 4,
+            ..Default::default()
+        },
+    )
+    .spawn(1);
+    let _workers = AbortOnDrop(workers);
+
+    // ワーカーがジョブを取り、取れない run なので先送りした（ジョブが残り、少し先に見える）ことを待つ。
+    let mut lease_expired = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        let (status, _released, job_id, wait): Snapshot = sqlx::query_as(
+            "SELECT r.status, coalesce(r.lease_until <= now(), true), j.id, \
+                    extract(epoch FROM j.visible_at - now())::float8 \
+             FROM generation_run r \
+             LEFT JOIN job_queue j ON j.queue = $3 AND j.payload->>'run_id' = r.run_id::text \
+             WHERE r.run_id = $1 AND r.tenant_id = $2",
+        )
+        .bind(res.run_id)
+        .bind(&tenant)
+        .bind(chat::CHAT_GENERATION_QUEUE)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if status == "done" {
+            assert!(lease_expired, "持ち主のリースが切れる前に生成しないこと");
+            break;
+        }
+        assert!(
+            job_id.is_some(),
+            "run が終わる前にジョブが消えた（別のリースで取れない run のジョブを ack した）: status={status}"
+        );
+        // 先送り（2 秒）された＝見えるまでの時間が正で短い。処理中なら 240 秒先になる。
+        if !lease_expired && wait.is_some_and(|w| w > 0.0 && w < 10.0) {
+            // 持ち主が消えたままリースが切れた状態にする（時間の経過の代わり）。
+            sqlx::query("UPDATE generation_run SET lease_until = now() WHERE run_id = $1")
+                .bind(res.run_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            lease_expired = true;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "生成まで進まない: status={status}, リース失効済み={lease_expired}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
