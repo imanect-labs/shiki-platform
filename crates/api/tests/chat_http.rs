@@ -2964,7 +2964,28 @@ async fn stream_replays_the_requested_run() {
     post("2 つ目").await;
     replay(stream(format!("?run_id={first_run}")).await).await;
 
-    // スレッドに属さない run は購読できない。
+    // スレッドに属さない run は購読できない（存在しない run も、閲覧できる別スレッドの実在の run も）。
     let resp = stream(format!("?run_id={}", uuid::Uuid::new_v4())).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let (_, other) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        auth,
+        Some(serde_json::json!({ "title": "別のスレッド" })),
+    )
+    .await;
+    let other_tid = other["id"].as_str().unwrap().to_string();
+    let (status, other_posted) = send_json(
+        &app,
+        "POST",
+        &format!("/threads/{other_tid}/messages"),
+        auth,
+        Some(serde_json::json!({ "text": "別の発話" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let other_run = other_posted["run_id"].as_str().unwrap();
+    let resp = stream(format!("?run_id={other_run}")).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }

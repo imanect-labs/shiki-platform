@@ -295,6 +295,9 @@ pub async fn get_thread(
     ))
 }
 
+/// [`get_messages`] が、読んでいる間に別の run が始まったときに読み直す上限。
+const MESSAGES_READ_ATTEMPTS: u32 = 3;
+
 /// 表示中の枝のメッセージを線形取得する（viewer 認可・引用は閲覧者権限で再評価・枝の切り替え先つき）。
 #[utoipa::path(
     get, path = "/threads/{id}/messages",
@@ -322,11 +325,21 @@ pub async fn get_messages(
     // 2 つの読み取りの間に run が終わったとき「本文は空・進行中の run も無し」と読めてしまい、
     // クライアントは購読も読み直しもせず、その回答（下書きスキル等）を取りこぼす。この順で
     // 間に終わったときは「進行中」と返り、クライアントは SSE のリプレイで回答を組み直す。
-    let active = store
-        .current_run(id, ctx.tenant_id())
-        .await?
-        .filter(|r| !r.status.is_terminal());
-    let messages = store.get_messages(&ctx, id, trace.as_deref()).await?;
+    //
+    // 読んだ後にもう一度 run を見て、間に**別の run** が始まっていたら読み直す（別タブの送信など。
+    // そのままだと新しい発話だけが見え、進行中の run は返らず、クライアントが購読しない）。
+    // 同じ run が終わっただけなら読み直さない（上のとおりリプレイで受け取れる）。
+    let mut attempt = 0;
+    let (active, messages) = loop {
+        attempt += 1;
+        let before = store.current_run(id, ctx.tenant_id()).await?;
+        let messages = store.get_messages(&ctx, id, trace.as_deref()).await?;
+        let after = store.current_run(id, ctx.tenant_id()).await?;
+        if after.map(|r| r.run_id) == before.map(|r| r.run_id) || attempt >= MESSAGES_READ_ATTEMPTS
+        {
+            break (before.filter(|r| !r.status.is_terminal()), messages);
+        }
+    };
     // 順番待ちの発話（生成が始まっていない run の発話）。認可は上の get_messages が済ませている。
     // 進行中 run が無ければ順番待ちも存在し得ない（先頭が走り出しているはず）ので引かない。
     let queued_runs = if let Some(current) = active {
