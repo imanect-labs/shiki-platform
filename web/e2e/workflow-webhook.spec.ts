@@ -44,7 +44,9 @@ async function setWebhookEnabled(page: Page, enabled: boolean): Promise<void> {
 function runExample(kind: "curl" | "node", url: string, secret: string): string {
   const dir = mkdtempSync(path.join(tmpdir(), "shiki-webhook-"));
   try {
-    const env = { ...process.env, [SECRET_ENV]: secret };
+    // 色付けを切る（Playwright が FORCE_COLOR を渡すと、Node の console.log が値に色の制御文字を混ぜる）。
+    const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1", [SECRET_ENV]: secret };
+    delete env.FORCE_COLOR;
     if (kind === "curl") {
       const file = path.join(dir, "send.sh");
       writeFileSync(file, `set -euo pipefail\n${curlExample(url)} -sS -w '\\n%{http_code}'\n`);
