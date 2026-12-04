@@ -522,6 +522,7 @@ fn state_with(pool: PgPool, sessions: Arc<dyn SessionStore>) -> AppState {
         workflow_summaries,
         workflow_layout,
         workflow_approvals,
+        webhooks: None,
         audit,
         directory,
         tenants,

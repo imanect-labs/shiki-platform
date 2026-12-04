@@ -44,6 +44,8 @@ use workflow_engine::{
 struct AllowAll {
     owned: std::sync::Mutex<Vec<String>>,
     padding: std::sync::atomic::AtomicUsize,
+    /// 立てると `check` を全部拒否する（editor でない・組織管理者でない人の負のテスト）。
+    deny: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -55,7 +57,7 @@ impl AuthzClient for AllowAll {
         _o: &FgaObject,
         _c: Consistency,
     ) -> Result<bool, AuthzError> {
-        Ok(true)
+        Ok(!self.deny.load(std::sync::atomic::Ordering::Relaxed))
     }
     async fn write_tuple(
         &self,
@@ -232,6 +234,11 @@ struct Env {
 }
 
 async fn setup() -> Option<Env> {
+    setup_with(false).await
+}
+
+/// `webhooks` を立てると、hooks の配線（`gateway.hooks_port`・`hooks_base_url`）と受け口のストアを持つ環境にする。
+async fn setup_with(webhooks: bool) -> Option<Env> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
@@ -361,9 +368,18 @@ async fn setup() -> Option<Env> {
         pool.clone(),
         Arc::new(AllowAll::default()),
     ));
+    let mut app_config = config(&db_url);
+    let webhook_store = webhooks.then(|| {
+        app_config.gateway.hooks_port = Some(8090);
+        app_config.gateway.hooks_base_url = Some("https://hooks.example.com/".into());
+        Arc::new(workflow_engine::webhook::WebhookStore::new(
+            pool.clone(),
+            Arc::new(secrets::LocalKeyFileProvider::from_bytes([7u8; 32])),
+        ))
+    });
     let state = AppState {
         bug_report: None,
-        config: Arc::new(config(&db_url)),
+        config: Arc::new(app_config),
         insights: std::sync::Arc::new(api::insights::InsightsService::new(pool.clone())),
         db: api::state::ReadinessProbe::new(pool.clone()),
         authz: Arc::clone(&authz),
@@ -408,6 +424,7 @@ async fn setup() -> Option<Env> {
         workflow_summaries: Arc::new(workflow_engine::WorkflowSummaryStore::new(pool.clone())),
         workflow_layout: Arc::new(workflow_engine::EditorLayoutStore::new(pool.clone())),
         workflow_approvals: Arc::new(workflow_engine::ApprovalStore::new(pool.clone())),
+        webhooks: webhook_store,
         audit: Arc::new(storage::audit::AuditRecorder::new(pool.clone())),
         workflow_runs: Some(Arc::new(runs)),
         directory: Arc::new(storage::DirectoryStore::new(pool.clone())),
@@ -2092,4 +2109,245 @@ async fn registration_reports_skipped_automatic_runs() {
     .await
     .unwrap();
     delete_flow_and_runs(&env, &id).await;
+}
+
+/// 監査に `action` がこのワークフローについて何件あるか。
+async fn audit_count(env: &Env, action: &str, object_id: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = 'default' AND action = $1 \
+         AND object_id = $2",
+    )
+    .bind(action)
+    .bind(object_id)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap()
+}
+
+/// 受け口の API（GAP-21・engine.md §5.7.1）: テナントの停止スイッチ → 発行 → 一覧 → 鍵と URL の作り直し →
+/// 最近の受信。スイッチが切れている間は発行と作り直しを 409 `webhook_disabled` で止め、受け口は残す。
+#[tokio::test]
+async fn webhook_endpoints_follow_the_tenant_switch() {
+    let Some(env) = setup_with(true).await else {
+        return;
+    };
+    // 停止スイッチはテナントの行に持つ（このテストの環境の default テナントには行が無いことがある）。
+    sqlx::query(
+        "INSERT INTO tenant (tenant_id, org, display_name, status) \
+         VALUES ('default', 'acme', 'default', 'active') ON CONFLICT (tenant_id) DO NOTHING",
+    )
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let (st, body) = req(
+        &env,
+        "POST",
+        "/workflows",
+        Some(json!({ "ir": simple_ir(&format!("wh-{}", &suffix[..12]), "b") })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let wf = body["id"].as_str().unwrap().to_string();
+    let base = format!("/workflows/{wf}/webhooks");
+
+    // スイッチを切った状態から始める（既定はオフ。前の実行が残した値に依らない）。
+    let off = json!({ "enabled": false });
+    let (st, body) = req(
+        &env,
+        "PUT",
+        "/org-admin/workflow-webhook",
+        Some(off.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "enabled": false, "available": true }));
+    let (st, body) = req(&env, "POST", &base, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "webhook_disabled");
+
+    // 組織管理者がオンにする（変わったときだけ監査に残す）。
+    let before = audit_count(&env, "tenant.workflow_webhook.enable", "default").await;
+    let on = json!({ "enabled": true });
+    let (st, body) = req(&env, "PUT", "/org-admin/workflow-webhook", Some(on.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (st, _) = req(&env, "PUT", "/org-admin/workflow-webhook", Some(on)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        audit_count(&env, "tenant.workflow_webhook.enable", "default").await,
+        before + 1
+    );
+    let (st, body) = req(&env, "GET", "/org-admin/workflow-webhook", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body, json!({ "enabled": true, "available": true }));
+
+    // 発行: URL は hooks オリジンの下（末尾の / を重ねない）、鍵はこの応答でだけ見せる。
+    let (st, issued) = req(&env, "POST", &base, None).await;
+    assert_eq!(st, StatusCode::CREATED, "{issued}");
+    let hook = issued["webhook_id"].as_str().unwrap().to_string();
+    let url = issued["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with("https://hooks.example.com/w/"), "{url}");
+    let secret = issued["secret"].as_str().unwrap().to_string();
+    assert!(!secret.is_empty());
+    assert_eq!(audit_count(&env, "workflow.webhook.issue", &hook).await, 1);
+
+    let (st, list) = req(&env, "GET", &base, None).await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    assert_eq!(list["available"], true);
+    assert_eq!(list["tenant_enabled"], true);
+    assert_eq!(list["webhooks"].as_array().unwrap().len(), 1);
+    assert_eq!(list["webhooks"][0]["webhook_id"], hook.as_str());
+    assert_eq!(list["webhooks"][0]["url"], url.as_str());
+    assert!(list["webhooks"][0].get("secret").is_none(), "{list}");
+
+    // 鍵の作り直し: 前の鍵は猶予の間だけ受ける。
+    let (st, body) = req(
+        &env,
+        "POST",
+        &format!("{base}/{hook}/rotate-secret"),
+        Some(json!({ "revoke_previous": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_ne!(body["secret"].as_str().unwrap(), secret);
+    let (_, list) = req(&env, "GET", &base, None).await;
+    assert!(
+        list["webhooks"][0]["prev_secret_expires_at"].is_string(),
+        "{list}"
+    );
+    assert_eq!(
+        audit_count(&env, "workflow.webhook.rotate_secret", &hook).await,
+        1
+    );
+
+    // URL の作り直し: 新しい URL だけが一覧に載る。
+    let (st, body) = req(&env, "POST", &format!("{base}/{hook}/rotate-url"), None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let new_url = body["url"].as_str().unwrap().to_string();
+    assert_ne!(new_url, url);
+    let (_, list) = req(&env, "GET", &base, None).await;
+    assert_eq!(list["webhooks"][0]["url"], new_url.as_str());
+    assert_eq!(
+        audit_count(&env, "workflow.webhook.rotate_url", &hook).await,
+        1
+    );
+
+    let (st, body) = req(&env, "GET", &format!("{base}/{hook}/deliveries"), None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["deliveries"], json!([]));
+
+    // 受け口を持つワークフローの保存し直しは、このワークフローの受け口に照らして通る（V4）。
+    let (st, body) = req(
+        &env,
+        "PUT",
+        &format!("/workflows/{wf}"),
+        Some(json!({ "ir": simple_ir(&format!("wh-{}", &suffix[..12]), "c"), "expected_version": 1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    // 他のワークフローの受け口・無い受け口は 404。
+    let other = Uuid::new_v4();
+    let (st, _) = req(&env, "POST", &format!("{base}/{other}/rotate-url"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = req(
+        &env,
+        "POST",
+        &format!("/workflows/{other}/webhooks/{hook}/rotate-secret"),
+        Some(json!({ "revoke_previous": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 切ると作り直しは止まるが、受け口は残る（オンに戻せば同じ URL で受ける）。
+    let (st, _) = req(&env, "PUT", "/org-admin/workflow-webhook", Some(off)).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = req(&env, "POST", &format!("{base}/{hook}/rotate-url"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "webhook_disabled");
+    let (_, list) = req(&env, "GET", &base, None).await;
+    assert_eq!(list["tenant_enabled"], false);
+    assert_eq!(list["webhooks"][0]["url"], new_url.as_str());
+
+    delete_flow_and_runs(&env, &wf).await;
+}
+
+/// hooks の配線が無い環境では、受け口の API は「受けない」と答える（発行と管理者のスイッチは 409、一覧は空）。
+#[tokio::test]
+async fn webhook_endpoints_without_the_hooks_listener() {
+    let Some(env) = setup().await else { return };
+    let suffix = Uuid::new_v4().simple().to_string();
+    let (st, body) = req(
+        &env,
+        "POST",
+        "/workflows",
+        Some(json!({ "ir": simple_ir(&format!("wh-off-{}", &suffix[..12]), "b") })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let wf = body["id"].as_str().unwrap().to_string();
+    let base = format!("/workflows/{wf}/webhooks");
+
+    let (st, body) = req(&env, "GET", &base, None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "available": false, "tenant_enabled": false, "webhooks": [] })
+    );
+    let (st, body) = req(&env, "POST", &base, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "webhook_unavailable");
+    let hook = Uuid::new_v4();
+    let (st, _) = req(&env, "GET", &format!("{base}/{hook}/deliveries"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, body) = req(&env, "GET", "/org-admin/workflow-webhook", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body, json!({ "enabled": false, "available": false }));
+    let (st, body) = req(
+        &env,
+        "PUT",
+        "/org-admin/workflow-webhook",
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "webhook_unavailable");
+
+    // editor でない人には受け口の有無も見せない（404）。組織管理者でない人はスイッチに触れない（403）。
+    env.stub
+        .deny
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    for (method, uri) in [
+        ("GET", base.clone()),
+        ("POST", base.clone()),
+        ("POST", format!("{base}/{hook}/rotate-url")),
+        ("GET", format!("{base}/{hook}/deliveries")),
+    ] {
+        let (st, _) = req(&env, method, &uri, None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+    let (st, _) = req(
+        &env,
+        "POST",
+        &format!("{base}/{hook}/rotate-secret"),
+        Some(json!({ "revoke_previous": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = req(&env, "GET", "/org-admin/workflow-webhook", None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = req(
+        &env,
+        "PUT",
+        "/org-admin/workflow-webhook",
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    env.stub
+        .deny
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+
+    delete_flow_and_runs(&env, &wf).await;
 }

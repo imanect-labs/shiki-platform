@@ -16,6 +16,8 @@
 
 mod b1;
 mod builtin;
+mod client_ip;
+mod hooks;
 mod installation;
 mod notification;
 mod oauth;
@@ -31,6 +33,10 @@ mod usage;
 
 pub use b1::{build_b1_router, bundle_csp, B1State};
 pub use builtin::{build_builtin_router, builtin_csp, BuiltinState};
+pub use client_ip::{TrustedProxies, TrustedProxiesError};
+pub use hooks::{
+    build_hooks_router, HooksState, BODY_READ_TIMEOUT, MAX_IN_FLIGHT, MAX_IN_FLIGHT_PER_IP,
+};
 pub use installation::{
     AiPin, AppInstallation, AppInstallationStore, ClientMarks, ClientsToRepair, InstallStatus,
     NewAppInstallation, ResolvedInstallation, INSTALLED_IN_OTHER_ORG,
