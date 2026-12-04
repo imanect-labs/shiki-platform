@@ -295,9 +295,6 @@ pub async fn get_thread(
     ))
 }
 
-/// [`get_messages`] が、読んでいる間に別の run が始まったときに読み直す上限。
-const MESSAGES_READ_ATTEMPTS: u32 = 3;
-
 /// 表示中の枝のメッセージを線形取得する（viewer 認可・引用は閲覧者権限で再評価・枝の切り替え先つき）。
 #[utoipa::path(
     get, path = "/threads/{id}/messages",
@@ -318,28 +315,16 @@ pub async fn get_messages(
 ) -> Result<Json<MessagesResponse>, ApiError> {
     let store = chat_store(&state)?;
     // 進行中（非端末）の run があれば id と自律フラグを返す（再訪時の承認送信・進捗復元・
-    // 自律 UI（モードセレクタ）の復元に使う・#350）。
-    //
-    // **run をメッセージより先に読む。** run の確定（回答の本文と端末 status）は単一 TX なので、
-    // この順なら「run は終わった」と読んだときメッセージには本文が必ず入っている。逆順だと、
-    // 2 つの読み取りの間に run が終わったとき「本文は空・進行中の run も無し」と読めてしまい、
-    // クライアントは購読も読み直しもせず、その回答（下書きスキル等）を取りこぼす。この順で
-    // 間に終わったときは「進行中」と返り、クライアントは SSE のリプレイで回答を組み直す。
-    //
-    // 読んだ後にもう一度 run を見て、間に**別の run** が始まっていたら読み直す（別タブの送信など。
-    // そのままだと新しい発話だけが見え、進行中の run は返らず、クライアントが購読しない）。
-    // 同じ run が終わっただけなら読み直さない（上のとおりリプレイで受け取れる）。
-    let mut attempt = 0;
-    let (active, messages) = loop {
-        attempt += 1;
-        let before = store.current_run(id, ctx.tenant_id()).await?;
-        let messages = store.get_messages(&ctx, id, trace.as_deref()).await?;
-        let after = store.current_run(id, ctx.tenant_id()).await?;
-        if after.map(|r| r.run_id) == before.map(|r| r.run_id) || attempt >= MESSAGES_READ_ATTEMPTS
-        {
-            break (before.filter(|r| !r.status.is_terminal()), messages);
-        }
-    };
+    // 自律 UI（モードセレクタ）の復元に使う・#350）。run とメッセージは食い違わない組で読む
+    // （読み取り順と読み直しの理由は chat_read を参照）。
+    let (active, messages) = super::chat_read::read_consistent(
+        || store.current_run(id, ctx.tenant_id()),
+        || store.get_messages(&ctx, id, trace.as_deref()),
+    )
+    .await?
+    .ok_or_else(|| {
+        ApiError::ServiceUnavailable("会話が更新され続けているため読み込めませんでした".into())
+    })?;
     // 順番待ちの発話（生成が始まっていない run の発話）。認可は上の get_messages が済ませている。
     // 進行中 run が無ければ順番待ちも存在し得ない（先頭が走り出しているはず）ので引かない。
     let queued_runs = if let Some(current) = active {
