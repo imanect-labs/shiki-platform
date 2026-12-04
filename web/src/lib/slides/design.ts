@@ -118,10 +118,19 @@ function mixHex(a: string, b: string, w: number): string {
 /// 同じ温度に見えていた）。文字は左下の暗い側に乗せる。pptx でもスライド背景のネイティブなグラデーションに
 /// 写せる形（線形・3 色）に限る（要素の画像化にしない・PIT-42）。
 export const HERO_ANGLE = 118;
-function heroGradient(t: SlideTheme): string {
+function heroStops(t: SlideTheme): [string, string, string] {
   const base = t.panel ?? t.accent;
-  const [deep, mid, lift] = t.hero ?? [mixHex(base, "#000000", 0.28), base, mixHex(base, "#ffffff", 0.32)];
+  return t.hero ?? [mixHex(base, "#000000", 0.28), base, mixHex(base, "#ffffff", 0.32)];
+}
+function heroGradient(t: SlideTheme): string {
+  const [deep, mid, lift] = heroStops(t);
   return `linear-gradient(${HERO_ANGLE}deg, ${deep} 0%, ${mid} 50%, ${lift} 100%)`;
+}
+/// 締めとメッセージの地。文字が面の全体（右側・中央）に乗るので、明るい端を使わず暗い 2 色で組む
+/// （明るい端の上では白い小さな文字が読めなかった）。
+function heroCalmGradient(t: SlideTheme): string {
+  const [deep, mid] = heroStops(t);
+  return `linear-gradient(${HERO_ANGLE}deg, ${deep} 0%, ${mid} 100%)`;
 }
 
 /// テーマの CSS 変数宣言（`--slide-*`）。
@@ -141,6 +150,7 @@ function themeVars(t: SlideTheme): string {
     // 比較の相手（dim）の棒。罫線の色では地に溶けて形が見えないので、文字の淡色へ寄せる。
     `--slide-dim:${mixHex(t.border, t.muted, 0.3)}`,
     `--slide-hero:${heroGradient(t)}`,
+    `--slide-hero-calm:${heroCalmGradient(t)}`,
     `--slide-font-heading:${t.fontHeading}`,
     `--slide-font-body:${t.fontBody}`,
   ].join(";");
@@ -172,7 +182,7 @@ export function chromeVariant(html: string): "none" | "panel" | "split" | "plain
   const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
   const classes = (m?.[1] ?? "").split(/\s+/);
   if (classes.includes("layout-title")) return "none";
-  if (classes.includes("layout-section")) return "panel";
+  if (["layout-section", "layout-center", "layout-message"].some((c) => classes.includes(c))) return "panel";
   if (classes.includes("layout-split")) return "split";
   return "plain";
 }
@@ -218,12 +228,14 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const r = root;
   const bg = bgOverride ?? "var(--slide-bg)";
   // 地を指定した表紙は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
+  const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
   const coverOverride = bgOverride
-    ? `${root} .layout-title { background: ${bgOverride}; color: var(--slide-fg); }
-${root} .layout-title :is(h1, h2, h3, .lead, strong) { color: var(--slide-heading); }
-${root} .layout-title .eyebrow { color: var(--slide-accent); }
-${root} .layout-title .lead { color: var(--slide-muted); opacity: 1; }
-${root} .layout-title .accent-bar { background: var(--slide-accent); }`
+    ? `${root} ${hero} { background: ${bgOverride}; color: var(--slide-fg); }
+${root} ${hero} :is(h1, h2, h3, .lead, .statement, .section-num, strong) { color: var(--slide-heading); }
+${root} ${hero} .eyebrow, ${root} ${hero} > .eyebrow:first-child { color: var(--slide-accent); border-left-color: var(--slide-accent); }
+${root} ${hero} :is(.lead, p:not([class])) { color: var(--slide-muted); opacity: 1; }
+${root} ${hero} .accent-bar { background: var(--slide-accent); }
+${root} ${hero} .footnote { color: var(--slide-muted); opacity: 1; }`
     : "";
   return `
 ${r} { ${themeVars(theme)}; }
@@ -244,6 +256,8 @@ ${r} h1, ${r} h2, ${r} h3, ${r} h4 {
 ${r} h1 { font-size: 48px; font-weight: 800; line-height: 1.25; letter-spacing: -0.01em; margin-bottom: 24px; }
 ${r} h2 { font-size: 32px; font-weight: 700; line-height: 1.4; margin-bottom: 20px; }
 ${r} h3 { font-size: 22px; font-weight: 700; line-height: 1.45; margin-bottom: 8px; }
+/* 本文の小見出しはアクセント色にし、見出し・小見出し・本文の段差を色でも付ける（同じ濃紺では本文に埋もれた）。 */
+${r} :is(.layout-content, .layout-split) h3 { color: var(--slide-accent); }
 ${r} h4 { font-size: 18px; font-weight: 700; line-height: 1.5; margin-bottom: 6px; }
 ${r} p { margin: 0 0 10px; }
 /* 最後の行が 1 語だけ残る組みを避ける（和文は特に目立つ）。 */
@@ -284,11 +298,16 @@ ${r} > [class*="layout-"] {
 }
 /* 表紙と章扉は全面をグラデーションの色面にし、題を左下に置く（右上は地の光と章番号に空ける）。 */
 ${r} .layout-title, ${r} .layout-section {
-  justify-content: flex-end; padding-bottom: 112px; background: var(--slide-hero); color: var(--slide-panel-fg);
+  justify-content: flex-end; padding-bottom: 112px;
 }
-${r} :is(.layout-title, .layout-section) :is(h1, h2, h3, .eyebrow, .lead, strong) { color: var(--slide-panel-fg); }
-${r} :is(.layout-title, .layout-section) .lead { opacity: 0.86; }
-${r} .layout-title h1 { font-size: 60px; margin-bottom: 20px; }
+/* 締めとメッセージも同じ色面にし、章の区切り・言い切りが本文の淡い地と見分けられるようにする。 */
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) { background: var(--slide-hero); color: var(--slide-panel-fg); }
+${r} :is(.layout-center, .layout-message) { background: var(--slide-hero-calm); }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .footnote { color: var(--slide-panel-fg); opacity: 0.72; }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(h1, h2, h3, .eyebrow, .lead, .statement, strong) { color: var(--slide-panel-fg); }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { opacity: 0.86; }
+${r} .layout-title h1 { font-size: 72px; line-height: 1.3; margin-bottom: 24px; }
+${r} .layout-title .lead { font-size: 22px; }
 ${r} .layout-section h1 { font-size: 52px; margin-bottom: 16px; }
 ${r} .section-num {
   font-family: var(--slide-font-heading); font-size: 96px; font-weight: 800; line-height: 1;
@@ -299,7 +318,7 @@ ${r} .layout-section .section-num {
   position: absolute; top: 40px; right: 96px; margin: 0;
   font-size: 220px; font-weight: 300; letter-spacing: -0.04em; color: var(--slide-panel-fg);
 }
-${r} :is(.layout-title, .layout-section) .accent-bar { background: var(--slide-panel-fg); }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .accent-bar { background: var(--slide-panel-fg); }
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 32px; }
@@ -314,9 +333,11 @@ ${r} .layout-content > .eyebrow:is(:first-child, h2 + *), ${r} .layout-message >
   position: absolute; top: 40px; left: 96px; right: 96px; margin: 0;
   border-left: 4px solid var(--slide-accent); padding-left: 12px; line-height: 1.2;
 }
+/* 色面の上のラベルは、縦棒も色面の文字色にする（アクセント色では地に沈んだ）。 */
+${r} :is(.layout-center, .layout-message) .eyebrow, ${r} .layout-message > .eyebrow:first-child { border-left-color: var(--slide-panel-fg); }
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
 /* 締めの補足は下の段ほど弱く（リードの後ろの地の文がリードより明るく見えていた）。 */
-${r} .layout-center > .lead ~ p:not([class]) { font-size: 16px; color: var(--slide-muted); }
+${r} .layout-center > .lead ~ p:not([class]) { font-size: 16px; opacity: 0.72; }
 ${r} .layout-message > .cols { gap: 64px; align-items: center; }
 /* 言い切りと補足は 3:2（補足が 1 行 10 字ほどの細い段になっていた）。 */
 ${r} .layout-message > .cols > .grow { flex: 3 1 0; }
@@ -371,14 +392,16 @@ ${r} .stat-label { font-size: 16px; color: var(--slide-muted); margin: 0; }
 ${r} :is(.card, .card-accent):has(> .stat-value) { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 28px; }
 /* 札が 2 行に折り返したカードがあっても、数値の高さが列ごとに揃うよう数値以下を下端に寄せる。 */
 ${r} :is(.card, .card-accent) > .stat-value { order: 1; font-size: min(96px, 30cqi); font-weight: 300; line-height: 1; letter-spacing: -0.03em; margin: auto 0 4px; padding-top: 20px; }
-${r} :is(.card, .card-accent) > .stat-value .unit { font-size: 0.3em; font-weight: 800; color: var(--slide-heading); margin-left: 0.12em; }
+${r} :is(.card, .card-accent) > .stat-value .unit { font-size: 0.3em; font-weight: 800; margin-left: 0.12em; }
 ${r} .card-accent > .stat-value .unit { color: var(--slide-panel-fg); }
 ${r} :is(.card, .card-accent) > .stat-label {
-  order: 0; align-self: stretch; padding: 8px 16px; border-radius: 10px; background: var(--slide-panel);
-  color: var(--slide-panel-fg); font-size: 15px; font-weight: 700; line-height: 1.5;
+  order: 0; align-self: stretch; padding: 8px 16px; border-radius: 10px; background: var(--slide-accent-soft);
+  color: var(--slide-accent); font-size: 15px; font-weight: 700; line-height: 1.5;
 }
 ${r} .card-accent > .stat-label { background: var(--slide-panel-fg); color: var(--slide-panel); }
 ${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 14px; }
+/* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする。 */
+${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
 ${r} .steps.row { flex-direction: row; gap: 0; }
 ${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
@@ -428,13 +451,13 @@ ${r} .statement {
 /* 目次。番号は span.agenda-num に書く（擬似要素の連番は pptx に変換できない）。 */
 ${r} .agenda { list-style: none; padding: 0; margin: 0; }
 ${r} .agenda > li {
-  display: flex; align-items: baseline; gap: 32px; margin: 0; padding: 18px 0 18px;
+  display: flex; align-items: baseline; gap: 32px; margin: 0; padding: 22px 0 22px;
   border-bottom: 1px solid var(--slide-border); font-family: var(--slide-font-heading);
   font-size: 26px; font-weight: 700; line-height: 1.5; color: var(--slide-heading);
 }
 ${r} .agenda > li:first-child { padding-top: 0; }
 ${r} .agenda-num {
-  flex: none; width: 2.2em; font-size: 36px; font-weight: 800; line-height: 1; color: var(--slide-accent);
+  flex: none; width: 2.2em; font-size: 40px; font-weight: 800; line-height: 1; color: var(--slide-accent);
   letter-spacing: -0.02em;
 }
 ${r} .tag { display: inline-block; font-size: 13px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
