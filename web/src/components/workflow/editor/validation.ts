@@ -76,7 +76,8 @@ export function withoutTriggerPrefix(message: string): string {
 
 /// きっかけ 1 つの誤りを、欄の下に出すもの（`scope/folder`・`scope/table`・`cron`・`tz` など、きっかけの中の
 /// 位置 → 文言）と、上の帯に出すもの（欄に写せないもの）に分ける。`scopeKey` はできごとのきっかけの束縛の欄
-/// （`folder`・`table`・`webhook`）で、`scope` 全体の誤り（束縛が無いなど）をその欄の下に出す。
+/// （`folder`・`table`・`webhook`）。それがあるときは `scope` 全体の誤り（束縛が無いなど）を `scope` に入れ、
+/// 束縛の欄の下に出す（受け口の欄は、発行済みなら古い誤りとして出さない）。
 export function triggerErrorView(
   errors: ValidationError[],
   scopeKey?: string,
@@ -90,9 +91,8 @@ export function triggerErrorView(
     const message = withoutTriggerPrefix(e.message);
     const rest = (e.path ?? "").replace(TRIGGER_PATH, "");
     const [head, sub] = rest.split("/");
-    const scopeField = sub ?? scopeKey;
-    const field = head === "scope" && scopeField ? `scope/${scopeField}` : head || null;
-    if (field && FIELD_KEYS.has(field)) {
+    const field = head === "scope" ? (sub ? `scope/${sub}` : scopeKey ? "scope" : null) : head || null;
+    if (field && (field === "scope" || FIELD_KEYS.has(field))) {
       if (!fields.has(field)) fields.set(field, message);
     } else if (!banner.includes(message)) {
       banner.push(message);

@@ -1,6 +1,6 @@
 "use client";
 
-/// 「外部から呼び出されたとき（Webhook）」のきっかけの欄（engine.md §5.7.2・§5.7.8）。
+/// 「Webhook を受けたとき」のきっかけの欄（engine.md §5.7.2・§5.7.8）。
 ///
 /// - URL を発行すると、返った受け口の id をきっかけの `scope.webhook` に書く（次の保存で版に入る・ir.md §6.5）。
 /// - 鍵（`whsec_…`）を見せるのは発行と作り直しの応答の 1 回だけ。一覧からは読めない。
@@ -9,7 +9,7 @@
 /// - 受けない環境（`available` が偽）と、管理者が止めているテナント（`tenant_enabled` が偽）は理由を出して発行させない。
 
 import * as React from "react";
-import { AlertCircle, Check, Copy, KeyRound, Loader2, RefreshCw } from "lucide-react";
+import { AlertCircle, Check, ChevronRight, Copy, KeyRound, Loader2, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { DateTime } from "@/components/ui/date-time";
@@ -83,11 +83,22 @@ function CopyButton({ value, label, testId }: { value: string; label: string; te
   );
 }
 
+/// URL の欄の下に出す誤り（保存時の誤りの文言が無いとき）。発行して受け口を指したら、ライブ検証が追いつく前の
+/// 「受け口が無い」は古いので出さない。
+function fieldError(current: string, found: boolean, unbound: boolean, writable: boolean): string | undefined {
+  if (current) return found ? undefined : "この受け口は見つかりません。URL を発行し直してください";
+  if (!unbound) return undefined;
+  return writable
+    ? "URL を発行してください（発行するまで保存できません）"
+    : "Webhook が使えるようになるまで、このきっかけでは保存できません";
+}
+
 export function WebhookEventFields({
   workflowId,
   trigger,
   onChange,
   error,
+  unbound = false,
   otherTriggerHooks,
 }: {
   workflowId: string;
@@ -95,6 +106,8 @@ export function WebhookEventFields({
   onChange: (next: Trigger) => void;
   /// 保存時の誤り（受け口が見つからない・ほかのきっかけと同じ受け口など）。
   error?: string;
+  /// 保存時に、きっかけがどの受け口も指していないと言われた（サーバーの文言は出さず、ここの言葉で言う）。
+  unbound?: boolean;
   /// ほかのきっかけが指している受け口（同じ受け口を 2 つのきっかけで指せない）。
   otherTriggerHooks: string[];
 }) {
@@ -210,7 +223,7 @@ export function WebhookEventFields({
       <Field
         label="URL"
         hint={hook ? "外部のシステムから、この URL へ署名した POST を送ると動きます（保存して自動実行をオンにした後）" : undefined}
-        error={error ?? (current && !hook ? "この受け口は見つかりません。URL を発行し直してください" : undefined)}
+        error={error ?? fieldError(current, hook !== null, unbound, writable)}
       >
         {hook ? (
           <div className="flex items-start gap-1.5">
@@ -283,7 +296,7 @@ export function WebhookEventFields({
             <div
               role="alertdialog"
               aria-labelledby="webhook-confirm-title"
-              className="space-y-2 rounded-md border p-3 text-xs"
+              className="space-y-2 rounded-md border border-border/60 bg-card/40 p-3 text-xs"
               data-testid="webhook-rotate-confirm"
             >
               <p id="webhook-confirm-title" className="text-sm font-medium">
@@ -305,7 +318,7 @@ export function WebhookEventFields({
                       onChange={(e) => setRevokePrevious(e.target.checked)}
                       className="mt-0.5 size-4 shrink-0 accent-[var(--primary)]"
                     />
-                    <span>今の鍵をすぐに無効にする（鍵が漏れたとき）</span>
+                    <span>今の鍵をすぐ無効にする（漏れたとき）</span>
                   </label>
                 </>
               ) : (
@@ -379,12 +392,21 @@ function Notice({ children, testId }: { children: React.ReactNode; testId: strin
   );
 }
 
+/// 畳める欄（署名の付け方・最近の受信）の見た目（ブラウザの三角ではなく、ほかの畳める欄と同じ山形）。
+const DISCLOSURE = "group rounded-md border border-border/60 bg-card/40 px-3 py-2 text-xs";
+const DISCLOSURE_SUMMARY =
+  "flex cursor-pointer list-none select-none items-center gap-1.5 rounded-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden";
+const DISCLOSURE_CHEVRON = "size-3.5 shrink-0 text-muted-foreground transition-transform duration-fast group-open:rotate-90";
+
 /// 署名の付け方の例（curl と Node.js・鍵は環境変数から読む形で出す）。
 function SignatureExamples({ url }: { url: string }) {
   const [lang, setLang] = React.useState<"curl" | "node">("curl");
   return (
-    <details className="group rounded-md border px-3 py-2 text-xs" data-testid="webhook-examples">
-      <summary className="cursor-pointer select-none font-medium">署名の付け方</summary>
+    <details className={DISCLOSURE} data-testid="webhook-examples">
+      <summary className={DISCLOSURE_SUMMARY}>
+        <ChevronRight className={DISCLOSURE_CHEVRON} aria-hidden />
+        署名の付け方
+      </summary>
       <div className="mt-2 space-y-2">
         <p className="leading-relaxed text-muted-foreground">
           <code>Shiki-Signature</code> に、時刻・冪等キー・本文を鍵で署名した値を付けます。冪等キー（
@@ -428,27 +450,33 @@ function RecentDeliveries({ workflowId, webhookId }: { workflowId: string; webho
 
   return (
     <details
-      className="rounded-md border px-3 py-2 text-xs"
+      className={DISCLOSURE}
       data-testid="webhook-deliveries"
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >
-      <summary className="cursor-pointer select-none font-medium">最近の受信</summary>
+      <summary className={DISCLOSURE_SUMMARY}>
+        <ChevronRight className={DISCLOSURE_CHEVRON} aria-hidden />
+        最近の受信
+      </summary>
       <div className="mt-2 space-y-2">
-        <div className="flex justify-end">
-          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={load} disabled={loading}>
+        <div className="flex min-h-7 items-center justify-between gap-2">
+          {error ? (
+            <p role="alert" className="min-w-0 text-destructive">
+              受信を読み込めませんでした（{error}）
+            </p>
+          ) : items === null ? (
+            <Skeleton className="h-4 w-32" />
+          ) : items.length === 0 ? (
+            <p className="text-muted-foreground">まだ受信していません</p>
+          ) : (
+            <span />
+          )}
+          <Button variant="ghost" size="sm" className="h-7 shrink-0 text-xs" onClick={load} disabled={loading}>
             <RefreshCw className={loading ? "size-3.5 animate-spin" : "size-3.5"} aria-hidden />
             読み直す
           </Button>
         </div>
-        {error ? (
-          <p role="alert" className="text-destructive">
-            受信を読み込めませんでした（{error}）
-          </p>
-        ) : items === null ? (
-          <Skeleton className="h-6" />
-        ) : items.length === 0 ? (
-          <p className="text-muted-foreground">まだ受信していません</p>
-        ) : (
+        {error || items === null || items.length === 0 ? null : (
           <ul className="divide-y" data-testid="webhook-delivery-list">
             {items.map((d) => (
               <li key={d.delivery_id} className="flex items-center gap-2 py-1.5">

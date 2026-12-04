@@ -96,7 +96,7 @@ test("Webhook: 停止スイッチ → URL の発行 → 同意 → 署名の例�
   const id = ((await created.json()) as { id: string }).id;
   cleanup.add(() => removeWorkflowApi(page, id));
 
-  // きっかけを「外部から呼び出されたとき（Webhook）」にする。テナントが止めている間は発行できない。
+  // きっかけを「Webhook を受けたとき」にする。テナントが止めている間は発行できない。
   await page.goto(`/workflows/${id}`);
   const canvas = page.locator(".react-flow");
   await canvas.getByText("手動で実行").first().click();
@@ -104,7 +104,7 @@ test("Webhook: 停止スイッチ → URL の発行 → 同意 → 署名の例�
   await panel.getByRole("combobox", { name: "きっかけの種類" }).click();
   await page.getByRole("option", { name: "できごとが起きたとき" }).click();
   await panel.getByRole("combobox", { name: "できごと" }).click();
-  await page.getByRole("option", { name: "外部から呼び出されたとき（Webhook）" }).click();
+  await page.getByRole("option", { name: "Webhook を受けたとき" }).click();
   await expect(panel.getByTestId("webhook-disabled")).toContainText("管理者が Webhook を止めています");
   await expect(panel.getByRole("button", { name: "URL を発行" })).toBeDisabled();
 
@@ -121,7 +121,7 @@ test("Webhook: 停止スイッチ → URL の発行 → 同意 → 署名の例�
 
   // きっかけの設定を開き直すと発行できる。鍵は今だけ見せる。
   await canvas.getByText("受信を受け取る").first().click();
-  await canvas.getByText("外部から呼び出されたとき（Webhook）").first().click();
+  await canvas.getByText("Webhook を受けたとき").first().click();
   await expect(panel.getByTestId("webhook-disabled")).toHaveCount(0);
   await panel.getByRole("button", { name: "URL を発行" }).click();
   const url = await panel.getByTestId("webhook-url").inputValue();
@@ -142,7 +142,7 @@ test("Webhook: 停止スイッチ → URL の発行 → 同意 → 署名の例�
 
   // 開き直すと鍵は見えない（発行と作り直しのときだけ）。
   await page.reload();
-  await canvas.getByText("外部から呼び出されたとき（Webhook）").first().click();
+  await canvas.getByText("Webhook を受けたとき").first().click();
   await expect(panel.getByTestId("webhook-url")).toHaveValue(url);
   await expect(panel.getByTestId("webhook-secret")).toHaveCount(0);
 
@@ -161,7 +161,8 @@ test("Webhook: 停止スイッチ → URL の発行 → 同意 → 署名の例�
   const nodeOut = runExample("node", url, secret);
   expect(nodeOut).toContain("202");
   expect(nodeOut).toContain(first.delivery_id);
-  expect(nodeOut).toContain("duplicate: true");
+  // Node の console.log はオブジェクトを複数行に整形することがある。
+  expect(nodeOut).toMatch(/duplicate:\s*true/);
 
   let runId = "";
   await expect
@@ -221,7 +222,7 @@ test("Webhook: 停止スイッチ → URL の発行 → 同意 → 署名の例�
   // 管理者が止めると、エディタは理由を出して作り直しをさせない。
   await setWebhookEnabled(page, false);
   await page.reload();
-  await canvas.getByText("外部から呼び出されたとき（Webhook）").first().click();
+  await canvas.getByText("Webhook を受けたとき").first().click();
   await expect(panel.getByTestId("webhook-disabled")).toBeVisible();
   await expect(panel.getByRole("button", { name: "鍵を作り直す" })).toBeDisabled();
 });

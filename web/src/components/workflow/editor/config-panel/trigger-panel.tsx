@@ -404,12 +404,13 @@ function EventEditor({
           trigger={trigger}
           onChange={onChange}
           error={fieldErrors.get("scope/webhook")}
+          unbound={fieldErrors.has("scope")}
           otherTriggerHooks={otherTriggerHooks}
         />
       ) : scopeKey === "table" ? (
-        <TableEventFields trigger={trigger} onChange={onChange} error={fieldErrors.get("scope/table")} />
+        <TableEventFields trigger={trigger} onChange={onChange} error={fieldErrors.get("scope/table") ?? fieldErrors.get("scope")} />
       ) : (
-        <FolderEventFields trigger={trigger} onChange={onChange} error={fieldErrors.get("scope/folder")} />
+        <FolderEventFields trigger={trigger} onChange={onChange} error={fieldErrors.get("scope/folder") ?? fieldErrors.get("scope")} />
       )}
     </div>
   );
