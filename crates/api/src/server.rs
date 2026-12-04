@@ -415,6 +415,31 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/workflows/{id}/disable", &["POST"], Session, || {
             post(routes::workflows::disable_workflow)
         }),
+        // Webhook の受け口（editor 以上・engine.md §5.7.2）。受信そのものは hooks リスナ（別ポート）が受ける。
+        r(
+            "/workflows/{id}/webhooks",
+            &["GET", "POST"],
+            Session,
+            || get(routes::workflows::list_webhooks).post(routes::workflows::issue_webhook),
+        ),
+        r(
+            "/workflows/{id}/webhooks/{webhook_id}/rotate-secret",
+            &["POST"],
+            Session,
+            || post(routes::workflows::rotate_webhook_secret),
+        ),
+        r(
+            "/workflows/{id}/webhooks/{webhook_id}/rotate-url",
+            &["POST"],
+            Session,
+            || post(routes::workflows::rotate_webhook_url),
+        ),
+        r(
+            "/workflows/{id}/webhooks/{webhook_id}/deliveries",
+            &["GET"],
+            Session,
+            || get(routes::workflows::list_webhook_deliveries),
+        ),
         r("/workflows/{id}/layout", &["GET", "PUT"], Session, || {
             get(routes::workflows::get_workflow_layout).put(routes::workflows::put_workflow_layout)
         }),
@@ -706,6 +731,7 @@ pub fn route_table() -> Vec<RouteDecl> {
     table.extend(routes::org_admin_bug_reports::route_decls());
     table.extend(routes::org_admin_ai::org_admin_ai_route_decls());
     table.extend(routes::org_admin_data::org_admin_data_route_decls());
+    table.extend(routes::org_admin_webhook::org_admin_webhook_route_decls());
     table.extend(routes::org_admin_insights::org_admin_insights_route_decls());
     table.extend(routes::org_audit::org_audit_route_decls());
     table

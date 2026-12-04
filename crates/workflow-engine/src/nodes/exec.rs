@@ -48,6 +48,8 @@ pub struct CapabilityNodeExecutor {
     /// http.request の egress allowlist（secret 宛先束縛と AND・空なら secret 必須）。
     pub(super) http_allowlist: Vec<String>,
     pub(super) http_timeout_ms: u64,
+    /// この環境の Webhook の受け口のホスト（送らない・engine.md §5.7.7）。
+    pub(super) self_hosts: Arc<[String]>,
     /// agent.invoke の上限と天井（デプロイ設定・BUG-6）。
     pub(super) agent_limits: AgentLimits,
     /// agent.invoke の同時実行の枠（プロセス内・`agent_limits.max_concurrent`）。
@@ -75,6 +77,7 @@ impl CapabilityNodeExecutor {
             script_limits: Limits::default(),
             http_allowlist: Vec::new(),
             http_timeout_ms: 30_000,
+            self_hosts: Arc::from(Vec::new()),
             agent_slots: Arc::new(tokio::sync::Semaphore::new(
                 AgentLimits::default().max_concurrent,
             )),
@@ -112,6 +115,19 @@ impl CapabilityNodeExecutor {
     pub fn with_http_allowlist(mut self, hosts: Vec<String>, timeout_ms: u64) -> Self {
         self.http_allowlist = hosts;
         self.http_timeout_ms = timeout_ms;
+        self
+    }
+
+    /// この環境の Webhook の受け口のホストを設定する（http.request・`Shiki.http.request`・web.fetch はここへ送らない・
+    /// engine.md §5.7.7）。
+    #[must_use]
+    pub fn with_self_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.self_hosts = Arc::from(
+            hosts
+                .into_iter()
+                .map(|h| h.to_ascii_lowercase())
+                .collect::<Vec<_>>(),
+        );
         self
     }
 

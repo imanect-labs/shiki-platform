@@ -291,7 +291,17 @@ pub async fn update_workflow(
     Path(id): Path<Uuid>,
     Json(req): Json<SaveWorkflowRequest>,
 ) -> Result<Json<SaveWorkflowResponse>, ApiError> {
-    let catalog = build_catalog_for(&state, &ctx, &req.ir).await?;
+    let mut catalog = build_catalog_for(&state, &ctx, &req.ir).await?;
+    // Webhook のトリガが指す受け口はこのワークフローのものだけ（V4・ir.md §6.5）。新規の保存と AI の編集は
+    // 照らさない（受け口はまだ無い・有効化の確かめで止める）。
+    if let Some(store) = state.webhooks.as_deref() {
+        catalog.webhook_ids = Some(
+            store
+                .ids_of_workflow(ctx.tenant(), ctx.org(), id)
+                .await
+                .map_err(|e| ApiError::Internal(format!("webhook ids: {e}")))?,
+        );
+    }
     let (version, ir) = state
         .workflows
         .update(
