@@ -401,8 +401,10 @@ const DISCLOSURE_CHEVRON = "size-3.5 shrink-0 text-muted-foreground transition-t
 /// 署名の付け方の例（curl と Node.js・鍵は環境変数から読む形で出す）。
 function SignatureExamples({ url }: { url: string }) {
   const [lang, setLang] = React.useState<"curl" | "node">("curl");
+  // 開くまで例を描かない（コードの色付けは shiki を読み込むので、開かない人に払わせない）。
+  const [open, setOpen] = React.useState(false);
   return (
-    <details className={DISCLOSURE} data-testid="webhook-examples">
+    <details className={DISCLOSURE} data-testid="webhook-examples" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className={DISCLOSURE_SUMMARY}>
         <ChevronRight className={DISCLOSURE_CHEVRON} aria-hidden />
         署名の付け方
@@ -422,7 +424,9 @@ function SignatureExamples({ url }: { url: string }) {
             { value: "node", label: "Node.js" },
           ]}
         />
-        <CodeBlock code={lang === "curl" ? curlExample(url) : nodeExample(url)} lang={lang === "curl" ? "bash" : "js"} />
+        {open ? (
+          <CodeBlock code={lang === "curl" ? curlExample(url) : nodeExample(url)} lang={lang === "curl" ? "bash" : "js"} />
+        ) : null}
       </div>
     </details>
   );
