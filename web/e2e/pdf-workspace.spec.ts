@@ -1177,6 +1177,231 @@ test("キーボードだけで部分範囲を移動・縮小して追加でき�
   await page.screenshot({ path: "test-results/pdf-keyboard-partial.png" });
 });
 
+test("表示幅が変わってもキーボードで調整中の範囲とフォーカスを保つ", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await layer.focus();
+  await page.keyboard.press("ArrowRight");
+  const preview = page.getByTestId("pdf-region-preview");
+  const bboxOf = async (locator: typeof preview) =>
+    JSON.parse((await locator.getAttribute("data-bbox"))!) as number[];
+  const moved = await bboxOf(preview);
+  const canvas = page.locator(
+    '[data-testid="pdf-viewer"] [data-page="1"] canvas',
+  );
+  const canvasWidth = await canvas.evaluate(
+    (el) => (el as HTMLCanvasElement).width,
+  );
+  // パネルの開閉・窓の大きさで表示幅が変わり、ページの寸法を取り直している間も、
+  // 選択の層を作り直さない（作り直すとフォーカスが外れ、矢印がページ送りに渡る）。
+  await page.setViewportSize({ width: 1000, height: 720 });
+  // 寸法の取り直し（viewport の差し替えと描き直し）が終わるまで待つ。
+  await expect
+    .poll(() => canvas.evaluate((el) => (el as HTMLCanvasElement).width))
+    .toBeLessThan(canvasWidth);
+  await expect(layer).toBeFocused();
+  // 次のキーを押す前に、矢印で動かした範囲が PDF 座標のまま残っている。
+  await expect(preview).toHaveAttribute("data-bbox", JSON.stringify(moved));
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+  // その範囲から右端だけを縮める（新しい既定の範囲から作り直さない）。
+  await expect(preview).not.toHaveAttribute("data-bbox", JSON.stringify(moved));
+  const shrunk = await bboxOf(preview);
+  expect(shrunk[0]).toBeCloseTo(moved[0], 3);
+  expect(shrunk[1]).toBeCloseTo(moved[1], 3);
+  expect(shrunk[3]).toBeCloseTo(moved[3], 3);
+  expect(shrunk[2]).toBeLessThan(moved[2]);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+  expect(await bboxOf(page.getByTestId("pdf-region-box"))).toEqual(shrunk);
+});
+
+test("寸法の同期待ちに層を押しても、キーボードで調整中の範囲を消さない", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await expect(layer).toHaveAttribute("data-synced", "true");
+  await layer.focus();
+  await page.keyboard.press("ArrowRight");
+  const preview = page.getByTestId("pdf-region-preview");
+  const moved = (await preview.getAttribute("data-bbox"))!;
+  // 表示幅が変わって寸法を取り直している間（synced=false）になった瞬間に、層を押して離す。
+  // 時間では待たず、属性の変化を見てその場で押す。
+  await layer.evaluate((el) => {
+    (
+      window as unknown as { pressedWhileSyncing: Promise<string> }
+    ).pressedWhileSyncing = new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        const layerEl = el as HTMLElement;
+        if (layerEl.dataset.synced !== "false") return;
+        observer.disconnect();
+        const r = layerEl.getBoundingClientRect();
+        const init = {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          isPrimary: true,
+          button: 0,
+          clientX: r.left + r.width / 2,
+          clientY: r.top + r.height / 2,
+        };
+        layerEl.dispatchEvent(new PointerEvent("pointerdown", init));
+        layerEl.dispatchEvent(new PointerEvent("pointerup", init));
+        resolve(layerEl.dataset.synced ?? "");
+      });
+      observer.observe(el, { attributes: true });
+    });
+  });
+  await page.setViewportSize({ width: 1000, height: 720 });
+  // 押した時点で、まだ同期待ちだったこと（テストが窓を外していないこと）を確かめる。
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { pressedWhileSyncing: Promise<string> })
+          .pressedWhileSyncing,
+    ),
+  ).toBe("false");
+  await expect(layer).toHaveAttribute("data-synced", "true");
+  await expect(layer).toBeFocused();
+  await expect(preview).toHaveAttribute("data-bbox", moved);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+  await expect(page.getByTestId("pdf-region-box")).toHaveAttribute(
+    "data-bbox",
+    moved,
+  );
+});
+
+test("文字座標の計測待ちでも、行の範囲の矢印はページ送りに渡さない", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  await page.getByRole("button", { name: "行", exact: true }).click();
+  await page
+    .getByRole("button", {
+      name: "行を選択: Quarterly results are ready for review.",
+      exact: true,
+    })
+    .click();
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await expect(layer).toHaveAttribute("aria-busy", "false");
+  // 解析結果の応答を止めておき、行の文字座標を測り直している間（unitsReady=false）を保つ。
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(
+    (url) => url.pathname.endsWith("/blocks"),
+    async (route) => {
+      await held;
+      await route.fallback();
+    },
+  );
+  const box = page.getByTestId("pdf-region-box");
+  const before = (await box.getAttribute("data-bbox"))!;
+  const move = box.locator("[data-region-move]");
+  // 文字座標が揃っている間に、矢印で範囲を調整しておく（まだ確定しない）。
+  await move.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(box).not.toHaveAttribute("data-bbox", before);
+  const moved = (await box.getAttribute("data-bbox"))!;
+  await page.getByRole("button", { name: "文字情報を再読み込み" }).click();
+  await move.focus();
+  // 測り直しの最中に表示幅も変える（パネルの開閉・窓の大きさ）。
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await expect(layer).toHaveAttribute("aria-busy", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(move).toBeFocused();
+  await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+  // 計測待ちの間は、キーを受けるだけで調整も確定もしない（調整中の範囲は残る）。
+  await expect(box).toHaveAttribute("data-bbox", moved);
+  await page.keyboard.press("Enter");
+  await expect(box).toHaveAttribute("data-bbox", moved);
+  release();
+  await expect(layer).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+  // Escape で調整を捨てると元の範囲に戻る（計測待ちの Enter で確定していれば、動かした範囲のまま残る）。
+  await page.keyboard.press("Escape");
+  await expect(box).toHaveAttribute("data-bbox", before);
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+});
+
+test("行の候補にフォーカスしたまま表示幅が変わっても、フォーカスを保ち矢印をページ送りに渡さない", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  await page.getByRole("button", { name: "行", exact: true }).click();
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await expect(layer).toHaveAttribute("aria-busy", "false");
+  const unit = page.getByRole("button", {
+    name: "行を選択: Quarterly results are ready for review.",
+    exact: true,
+  });
+  await unit.focus();
+  const canvas = page.locator(
+    '[data-testid="pdf-viewer"] [data-page="1"] canvas',
+  );
+  const canvasWidth = await canvas.evaluate(
+    (el) => (el as HTMLCanvasElement).width,
+  );
+  // 表示幅が変わると行の文字座標を測り直す。その間も候補を外さない（外すとフォーカスが body に落ちる）。
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await page.keyboard.press("ArrowRight");
+  await expect
+    .poll(() => canvas.evaluate((el) => (el as HTMLCanvasElement).width))
+    .toBeLessThan(canvasWidth);
+  await expect(layer).toHaveAttribute("aria-busy", "false");
+  await expect(unit).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+});
+
+test("ドラッグ中に矢印で作った範囲は、ドラッグを終えたら残さない", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await expect(layer).toHaveAttribute("data-synced", "true");
+  const box = (await layer.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect(layer).toBeFocused();
+  // ドラッグ中に矢印を押すと、キーボードの範囲が作られる。
+  await page.keyboard.press("ArrowRight");
+  const preview = page.getByTestId("pdf-region-preview");
+  const hidden = (await preview.getAttribute("data-bbox"))!;
+  // 動かさずに離すと、ドラッグは何も追加せずに終わり、範囲の表示も消える。
+  await page.mouse.up();
+  await expect(preview).toHaveCount(0);
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(0);
+  // 続けて Enter を押しても、見えていない範囲（ドラッグ中に矢印で作った範囲）は確定しない。
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+  await expect(page.getByTestId("pdf-region-box")).not.toHaveAttribute(
+    "data-bbox",
+    hidden,
+  );
+});
+
 test("別タブのログアウトで表示済みPDFを破棄する", async ({ page }) => {
   await setup(page);
   await expect(page.getByTestId("pdf-viewer")).toBeVisible();

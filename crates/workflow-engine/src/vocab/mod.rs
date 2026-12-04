@@ -103,7 +103,7 @@ vocab_enum! {
 }
 
 impl EventSource {
-    /// Stage A で有効な source（storage.write とデータ変更の 3 種・GAP-07 を前倒し・D-1）。
+    /// Stage A で有効な source（storage.write とデータ変更の 3 種・GAP-07 を前倒し・D-1。外部からの呼び出し・GAP-21）。
     pub fn available_stage_a(self) -> bool {
         matches!(
             self,
@@ -111,6 +111,7 @@ impl EventSource {
                 | EventSource::DataRecordCreated
                 | EventSource::DataRecordUpdated
                 | EventSource::DataTransition
+                | EventSource::WebhookReceived
         )
     }
 
@@ -206,7 +207,7 @@ mod tests {
         assert!(EventSource::DataTransition.is_data());
         assert!(!EventSource::StorageWrite.is_data());
         assert!(!EventSource::EventCustom.available_stage_a());
-        assert!(!EventSource::WebhookReceived.available_stage_a());
+        assert!(EventSource::WebhookReceived.available_stage_a());
         assert!(!EventSource::WebhookReceived.waitable());
         assert!(EventSource::StorageWrite.waitable());
         assert!(EventSource::DataTransition.waitable());
