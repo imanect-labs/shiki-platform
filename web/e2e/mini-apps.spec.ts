@@ -67,6 +67,15 @@ async function createFlow(page: Page, name: string, displayName = name) {
   });
 }
 
+/// 会話の図を保存した直後に開くエディターを確かめて閉じる（印 `?edit=1` は消え、読み直しても開かない）。
+async function closeEditorAfterSave(page: Page) {
+  const editor = page.getByRole("dialog", { name: "アプリを編集" });
+  await expect(editor).toBeVisible({ timeout: 30_000 });
+  await expect(page).not.toHaveURL(/edit=1/);
+  await editor.getByRole("button", { name: "キャンセル" }).click();
+  await expect(editor).toHaveCount(0);
+}
+
 /// 画面の図に入力して「申請する」→ 確認 → 起動し、記録が成功になるまで待つ。
 async function apply(page: Page, amount: string) {
   const figure = page.getByTestId("ui-figure");
@@ -301,8 +310,9 @@ test.describe("ミニアプリ（画面の作成・実行・バンドル権限�
     await dialog.getByLabel(/名前/).fill(appName);
     await dialog.getByRole("button", { name: "保存" }).click();
 
-    // 保存したアプリの画面へ移り、同じ図のボタンで起動できる。
+    // 保存したアプリのエディターが開く（ノートと同じく、作ったらすぐ直せる）。閉じると、同じ図のボタンで起動できる。
     await page.waitForURL(/\/apps\/[0-9a-f-]+/i, { timeout: 30_000 });
+    await closeEditorAfterSave(page);
     await apply(page, "500");
     await expect(page.getByTestId("yui-runs").locator("li").first()).toHaveAttribute(
       "data-status",
@@ -374,6 +384,7 @@ test.describe("ミニアプリ（画面の作成・実行・バンドル権限�
 
     await dialog.getByRole("button", { name: "保存" }).click();
     await page.waitForURL(/\/apps\/[0-9a-f-]+/i, { timeout: 30_000 });
+    await closeEditorAfterSave(page);
     await apply(page, "500");
     await expect(page.getByTestId("yui-runs").locator("li").first()).toHaveAttribute(
       "data-status",

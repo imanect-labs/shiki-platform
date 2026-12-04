@@ -18,7 +18,7 @@ const KINDS: Record<BuilderKind, { label: string; open: string; icon: LucideIcon
   workflow: { label: "ワークフロー", open: "エディタで開く", icon: Workflow },
   data_table: { label: "テーブル", open: "テーブルを開く", icon: Database },
   data_view: { label: "保存ビュー", open: "ビューを開く", icon: Table2 },
-  mini_app: { label: "ミニアプリ", open: "アプリを開く", icon: AppWindow },
+  mini_app: { label: "ミニアプリ", open: "エディタで開く", icon: AppWindow },
 };
 
 /// 参照 JSON を防御的に読む（形が崩れていたら描かない。値は JSON のまま保存されている）。
@@ -41,7 +41,8 @@ function hrefOf(ref: BuilderRef): string | null {
     case "data_table":
       return `/data/${id}`;
     case "mini_app":
-      return `/apps/${id}`;
+      // ワークフローと同じくエディタで開く（編集できない人には実行の画面のまま）。
+      return `/apps/${id}?edit=1`;
     case "data_view":
       return null;
   }

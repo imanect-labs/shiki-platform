@@ -71,7 +71,8 @@ export function SaveAsAppDialog({
       );
       toast({ title: "アプリとして保存しました" });
       onOpenChange(false);
-      router.push(`/apps/${app.id}`);
+      // 保存したらエディターで開く（画面とボタンの実行先をそのまま直せる・ノートと同じ）。
+      router.push(`/apps/${app.id}?edit=1`);
     } catch (err) {
       setError(saveFailureText(err));
     } finally {
