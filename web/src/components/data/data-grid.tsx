@@ -1443,9 +1443,10 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
     const cell = getCellContentRef.current([col, row]);
     const text = cell.kind === GridCellKind.Text ? cell.displayData.trim() : "";
     setCellAnnouncement(d.kind === "group" ? text : `${c.label}: ${text || "空欄"}（${(row + 1).toLocaleString("ja-JP")} 行目）`);
-    // 値の更新では読み直さない（選び直したときだけ・保存の結果は announce が知らせる）。
+    // 値の更新では読み直さない（選び直したときだけ・保存の結果は announce が知らせる）。列が変わったら同じ座標でも
+    // 中身が違うので読み直す。並べ替え・絞り込みは読み直し（initial が ready を外れる）で一度消え、整ったら読み直す。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCell?.[0], selectedCell?.[1], initial]);
+  }, [selectedCell?.[0], selectedCell?.[1], initial, columns]);
   const positionKey = myPosition ? `${myPosition.record_id}\u0001${myPosition.field ?? ""}` : "";
   const sentPosition = React.useRef("");
   React.useEffect(() => {
