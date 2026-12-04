@@ -3799,13 +3799,6 @@
       "path": "crates/storage/src/event/delivery.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
-      "table": "node",
-      "fingerprint": "c1387003afcd1559"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
       "table": "storage_event_outbox",
       "fingerprint": "2c0b164547651c44"
     },
@@ -3832,13 +3825,6 @@
     },
     {
       "path": "crates/storage/src/event/delivery.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "storage_event_outbox",
-      "fingerprint": "c1387003afcd1559"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
       "scope": "tenant",
       "rule": "scope/missing-predicate",
       "table": "node",
@@ -3855,13 +3841,6 @@
       "path": "crates/storage/src/event/delivery.rs",
       "scope": "tenant",
       "rule": "scope/missing-predicate",
-      "table": "node",
-      "fingerprint": "c1387003afcd1559"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
       "table": "outbox_delivery",
       "fingerprint": "2c0b164547651c44"
     },
@@ -3871,13 +3850,6 @@
       "rule": "scope/missing-predicate",
       "table": "outbox_delivery",
       "fingerprint": "5029cae2df451b08"
-    },
-    {
-      "path": "crates/storage/src/event/delivery.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "outbox_delivery",
-      "fingerprint": "c1387003afcd1559"
     },
     {
       "path": "crates/storage/src/event/delivery.rs",
