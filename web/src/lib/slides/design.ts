@@ -212,6 +212,8 @@ ${r} h2 { font-size: 44px; font-weight: 700; line-height: 1.25; margin-bottom: 2
 ${r} h3 { font-size: 30px; font-weight: 700; line-height: 1.35; margin-bottom: 12px; }
 ${r} h4 { font-size: 24px; font-weight: 700; line-height: 1.4; margin-bottom: 8px; }
 ${r} p { margin: 0 0 14px; }
+/* 最後の行が 1 語だけ残る組みを避ける（和文は特に目立つ）。 */
+${r} p, ${r} li { text-wrap: pretty; }
 ${r} ul, ${r} ol { margin: 0 0 14px; padding-left: 1.3em; }
 ${r} li { margin: 0 0 12px; padding-left: 0.2em; }
 ${r} li::marker { color: var(--slide-accent); font-weight: 700; }
@@ -261,11 +263,14 @@ ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 ${r} .layout-content > h2 { margin-bottom: 48px; }
 /* 見出しの上のラベルは見出しの位置を動かさない（ラベルの有無で見出しが上下しない）。 */
 ${r} .layout-message { justify-content: center; }
-${r} .layout-content > .eyebrow:first-child, ${r} .layout-message > .eyebrow:first-child {
+/* 見出しの後ろに書かれたラベルも、同じ左上の章ラベルとして扱う（書く順でラベルの位置が変わらない）。 */
+${r} .layout-content > .eyebrow:is(:first-child, h2 + *), ${r} .layout-message > .eyebrow:first-child {
   position: absolute; top: 40px; left: 96px; right: 96px; margin: 0;
   border-left: 4px solid var(--slide-accent); padding-left: 12px; line-height: 1.2;
 }
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
+/* 締めの補足は下の段ほど弱く（リードの後ろの地の文がリードより明るく見えていた）。 */
+${r} .layout-center > .lead ~ p:not([class]) { font-size: 22px; color: var(--slide-muted); }
 ${r} .layout-message > .cols { gap: 64px; align-items: center; }
 ${r} .layout-quote { justify-content: center; }
 ${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 46px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
@@ -281,7 +286,8 @@ ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-spl
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
 
 /* ── 部品 ── */
-${r} .eyebrow { font-size: 20px; font-weight: 700; letter-spacing: 0.14em; color: var(--slide-accent); margin: 0 0 16px; }
+/* 字間は和文のラベルが間延びしない幅に留める（英字の大文字ラベルとも兼ねる）。 */
+${r} .eyebrow { font-size: 20px; font-weight: 700; letter-spacing: 0.08em; color: var(--slide-accent); margin: 0 0 16px; }
 ${r} .lead { font-size: 30px; line-height: 1.55; color: var(--slide-muted); margin: 0 0 16px; }
 ${r} .muted { color: var(--slide-muted); }
 ${r} .accent { color: var(--slide-accent); }
@@ -292,10 +298,16 @@ ${r} .cols > * { flex: 1 1 0; min-width: 0; }
 /* 見出しで始まる地の無い段は、上罫で段の始まりを示す（カードの段には付けない）。 */
 ${r} .cols > div:not(.card):not(.card-accent):has(> h3:first-child) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
 ${r} .cols > .grow { flex: 2 1 0; }
+/* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
+   （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
+${r} .cols:has(> :nth-child(3)) > * > p:not([class]), ${r} .cols:has(> :nth-child(3)) > * li { font-size: 22px; line-height: 1.6; }
+${r} .cols > * > ul, ${r} .cols > * > ol { padding-left: 1.1em; }
 /* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
 ${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 20px; padding: 32px 36px; }
 ${r} .card > :last-child { margin-bottom: 0; }
 ${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 20px; padding: 32px 36px; }
+/* 数値だけのカードは、段が伸びたときも数値をカードの縦中央に置く。 */
+${r} :is(.card, .card-accent):has(> .stat-value) { display: flex; flex-direction: column; justify-content: center; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
 ${r} .stat-value { font-family: var(--slide-font-heading); font-size: 72px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
 /* カードの中の数値はカードの幅に応じて下げる。単位は途中で折り返さず、収まらなければ単位ごと次の行へ送る
@@ -324,8 +336,30 @@ ${r} .step h3 { margin-bottom: 6px; }
 /* 段・カードの先頭に置く色帯の見出し。 */
 ${r} .heading-bar {
   background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 22px; font-weight: 700; line-height: 1.4;
-  text-align: center; border-radius: 10px; padding: 12px 20px; margin: 0 0 20px;
+  text-align: center; border-radius: 4px; padding: 12px 20px; margin: 0 0 20px;
 }
+/* 地の無い段の先頭に置いた見出し帯は、段ごと淡い箱にして帯をその見出しにする（段が伸びても列の輪郭が残る）。
+   pptx で角の丸みがずれないよう、箱と帯は角を立てる。 */
+${r} .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child) {
+  background: var(--slide-surface); border: 1px solid var(--slide-border); padding: 0 24px 24px;
+}
+/* カードの先頭に置いた場合も同じ箱にそろえる（角丸のカードの内側に帯が浮く形と混ざらないように）。 */
+${r} :is(.card, .card-accent):has(> .heading-bar:first-child) { border-radius: 0; padding: 0 24px 24px; }
+${r} .cols > div:has(> .heading-bar:first-child) > .heading-bar { margin: -1px -25px 20px; border-radius: 0; }
+${r} .cols > .card-accent:has(> .heading-bar:first-child) > .heading-bar { margin: 0 -24px 20px; }
+/* 色面のカードの中では地と同じ色になって帯が消えるので、反転させる。 */
+${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(--slide-panel); }
+/* 本文スライドの結論の帯。本文の下端に置き、上の段（カード・見出し帯の段・手順）は帯まで伸ばす。
+   中身の少ないスライドでも下半分が空かず、1 枚の結論が最後に残る。 */
+${r} .takeaway {
+  margin: auto 0 0; padding: 18px 28px; background: var(--slide-accent-soft); border-left: 6px solid var(--slide-accent);
+  font-family: var(--slide-font-heading); font-size: 24px; font-weight: 700; line-height: 1.5; color: var(--slide-heading);
+}
+${r} .layout-content:has(> .footnote) > .takeaway { margin-bottom: 28px; }
+${r} .layout-content > :is(.cols, .steps):has(+ .takeaway) { flex: 1 1 auto; max-height: 360px; margin-bottom: 32px; }
+/* 伸びた手順は、その高さの中で縦中央に置く（線と番号の図として見せる）。段どうしは上端で揃えたまま
+   行ごと中央へ寄せる（説明の行数が違う段で番号の円が上下にずれないように）。 */
+${r} .layout-content > .steps.row:has(+ .takeaway) { flex-wrap: wrap; align-content: center; align-items: flex-start; }
 /* 結論を大きく言い切る一文（メッセージスライドの左など）。 */
 ${r} .statement {
   font-family: var(--slide-font-heading); font-size: 44px; font-weight: 800; line-height: 1.4;

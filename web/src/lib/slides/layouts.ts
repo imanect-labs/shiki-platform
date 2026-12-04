@@ -52,12 +52,12 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
   {
     id: "pillars",
     label: "見出し帯の 3 段",
-    html: '<section class="layout-content"><h2>見出し</h2><div class="cols"><div><p class="heading-bar">柱 1</p><p>この柱で取り組むことを短く書きます。</p></div><div><p class="heading-bar">柱 2</p><p>この柱で取り組むことを短く書きます。</p></div><div><p class="heading-bar">柱 3</p><p>この柱で取り組むことを短く書きます。</p></div></div></section>',
+    html: '<section class="layout-content"><h2>見出し</h2><div class="cols"><div><p class="heading-bar">柱 1</p><p>この柱で取り組むことを短く書きます。</p></div><div><p class="heading-bar">柱 2</p><p>この柱で取り組むことを短く書きます。</p></div><div><p class="heading-bar">柱 3</p><p>この柱で取り組むことを短く書きます。</p></div></div><p class="takeaway">3 つの柱から言えることを、1 文で書きます。</p></section>',
   },
   {
     id: "stats",
     label: "数値",
-    html: '<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>数字で見る成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div><div class="card"><p class="stat-value">120<span class="unit">社</span></p><p class="stat-label">導入企業</p></div></div></section>',
+    html: '<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>数字で見る成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div><div class="card"><p class="stat-value">120<span class="unit">社</span></p><p class="stat-label">導入企業</p></div></div><p class="takeaway">数字から言えることを、1 文で書きます。</p></section>',
   },
   {
     id: "steps",
@@ -128,6 +128,7 @@ export const INSERT_BLOCKS: readonly InsertBlock[] = [
   { id: "quote", label: "引用", html: "<blockquote>引用文</blockquote>" },
   { id: "heading-bar", label: "見出し帯", html: '<p class="heading-bar">見出し帯</p>' },
   { id: "statement", label: "メッセージ文", html: '<p class="statement">結論を一文で言い切る</p>' },
+  { id: "takeaway", label: "結論の帯", html: '<p class="takeaway">このスライドから言えることを 1 文で</p>' },
   { id: "tag", label: "タグ", html: '<p><span class="tag">タグ</span></p>' },
   { id: "divider", label: "区切り線", html: "<hr>" },
 ];

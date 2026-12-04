@@ -65,6 +65,10 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
         "heading-bar",
         "段・カードの先頭に置く色帯の見出し（p・並列の柱や事業を並べるとき）",
     ),
+    (
+        "takeaway",
+        "本文スライド下端の結論の帯（p・1 文。上の段は帯まで伸びる）",
+    ),
     ("lead", "大きめのリード文"),
     ("accent-bar", "見出し上の短いアクセント線（空の div）"),
     ("cols", "子要素を等幅の横並びに（2〜4 列）"),
@@ -114,7 +118,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "見出し帯の段",
-        r#"<section class="layout-content"><h2>3 つの柱で業務を支える</h2><div class="cols"><div><p class="heading-bar">集める</p><p>文書とデータを一か所に集める</p></div><div><p class="heading-bar">任せる</p><p>定型業務を AI に任せる</p></div><div><p class="heading-bar">決める</p><p>根拠を揃えて論点を整理する</p></div></div></section>"#,
+        r#"<section class="layout-content"><h2>3 つの柱で業務を支える</h2><div class="cols"><div><p class="heading-bar">集める</p><p>文書とデータを一か所に集める</p></div><div><p class="heading-bar">任せる</p><p>定型業務を AI に任せる</p></div><div><p class="heading-bar">決める</p><p>根拠を揃えて論点を整理する</p></div></div><p class="takeaway">集めて任せた分だけ、人は決めることに時間を使える。</p></section>"#,
     ),
     (
         "箇条書き",
@@ -122,7 +126,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "数値",
-        r#"<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>今期の成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div></div></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>今期の成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div></div><p class="takeaway">満足度を保ったまま、処理を 3 倍速くできた。</p></section>"#,
     ),
     (
         "ステップ",
@@ -170,17 +174,22 @@ pub fn design_guidance() -> &'static str {
             let _ = write!(s, "[{label}] {html}");
         }
         s.push_str(
-            " 【構成の指針】表紙（layout-title）で始め、6 枚以上なら次に目次（agenda）を置く。章の区切りは \
+            " 【構成の指針】表紙（layout-title）で始め、lead に提出先・作成者・日付を書く。6 枚以上なら次に目次（agenda）を置く。章の区切りは \
              layout-section に section-num で章番号を大きく出し、最後は layout-center で締める。\
              ミッションや結論は statement で大きく言い切り、並列の柱や事業は heading-bar の段で並べる。\
-             本文スライドの eyebrow には章名を書くと、いまどこにいるかが伝わる。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
+             カード・heading-bar の段・数値・手順を並べた本文スライドは、最後に takeaway を 1 つ置き、並べたものから言える示唆か次の行動を\
+             1 文（40 字以内）で書く（見出しの言葉や数値を繰り返さない。下半分が空いたスライドにしない）。\
+             本文スライドの eyebrow には目次の番号と章名をそのまま書く（例 01 現状と課題）と、いまどこにいるかが伝わる。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
              比較は table か cols、結論は layout-split で見せる。1 スライド 1 メッセージ・見出しは\
              結論を 25 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
              以内で 1 列目を行の見出し（項目名）にする。【分量】スライドは 1280×720 で、はみ出した分は切れる。\
              見出しの下に置く部品の段は 1 つにする（カードの行の下に見出し帯の段や表を重ねない。載り切らなければスライドを分ける）。\
              stat-value は数字と unit だけ（「約」「最大」などは stat-label へ）で、数字は 4 桁以内に収まる単位を選ぶ。\
-             unit は 2 字以内にし、「/年」のような期間は stat-label に書く。\
-             カードと段の説明は 2 行（全角 40 字）以内。heading-bar の段の本文は 2〜3 文か箇条書き 2〜3 点にし、段の高さを揃える。\
+             unit は 2 字以内にし、「/年」のような期間は stat-label に書く。stat-value には必ず unit を付ける（件・社・名・% など）。\
+             合計・差・倍率・回収期間など数値どうしの関係を書くときは、書く前に検算して本文の数値と合わせる。\
+             「仮置き」「TBD」のような作業用の言葉はスライドに書かない。\
+             3〜4 列のカードと heading-bar の段は 1 行 12 字ほどで、要点を 1 文と、それを裏づける数値か具体例を箇条書き 2 点で書く（全体で 4〜6 行・段の高さを揃える）。\
+             文の途中に <br> を入れない（折り返しは幅に合わせて自動で決まる）。目次のスライドの見出しは「目次」にする。layout-center の言い切りは 1 文だけにする。\
              出典は footnote に 1 行で書く。仮定・架空といった断り書きは毎枚に書かず、必要なら最後に 1 回だけ書く。ページ番号と全スライド共通のフッター（社名・資料名）はデッキの枠として\
              表紙以外に自動で付くので、スライドの HTML には書かない。話す内容はスピーカーノート（notes）に書き、スライドには\
              詰め込まない。【テーマ】資料の目的に合う theme_id を選ぶ（この閉集合以外は指定不可）: ",
