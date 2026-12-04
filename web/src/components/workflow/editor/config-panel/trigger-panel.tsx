@@ -594,8 +594,10 @@ export function TriggerPanel({
   /// 入力項目の保存時の誤り（入力項目の編集の下に出す）。
   inputSchemaErrors?: ValidationError[];
 }) {
-  const view = React.useMemo(() => triggerErrorView(errors), [errors]);
   const trigger = triggers[index];
+  const scopeKey =
+    trigger.kind === "event" ? EVENT_SOURCES.find((e) => e.source === trigger.source)?.scope_key : undefined;
+  const view = React.useMemo(() => triggerErrorView(errors, scopeKey), [errors, scopeKey]);
   if (!trigger) return null;
   const replace = (next: Trigger) =>
     onChange(triggers.map((t, i) => (i === index ? next : t)));

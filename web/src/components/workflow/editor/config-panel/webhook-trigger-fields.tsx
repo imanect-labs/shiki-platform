@@ -28,7 +28,7 @@ import {
   type WebhookDelivery,
   type WebhookList,
 } from "@/lib/workflow-webhook-api";
-import { Field, FieldInput } from "./common";
+import { Field, FieldTextarea } from "./common";
 import { curlExample, nodeExample } from "./webhook-examples";
 
 type EventTrigger = Extract<Trigger, { kind: "event" }>;
@@ -213,11 +213,15 @@ export function WebhookEventFields({
         error={error ?? (current && !hook ? "この受け口は見つかりません。URL を発行し直してください" : undefined)}
       >
         {hook ? (
-          <div className="flex items-center gap-1.5">
-            <FieldInput
+          <div className="flex items-start gap-1.5">
+            {/* 1 行の欄だと頭（ホスト）しか見えず、作り直しても見た目が変わらないので、折り返して全部見せる
+                （高さは中身に合わせる。field-sizing の無いブラウザは 3 行）。 */}
+            <FieldTextarea
               value={hook.url}
               readOnly
-              className="h-8 flex-1 font-mono text-xs max-md:text-base"
+              rows={3}
+              spellCheck={false}
+              className="min-h-0 flex-1 resize-none break-all [field-sizing:content] px-2.5 py-1.5 font-mono text-xs leading-5 md:text-xs max-md:text-base"
               data-testid="webhook-url"
               onFocus={(e) => e.currentTarget.select()}
             />
@@ -246,11 +250,13 @@ export function WebhookEventFields({
                 className="space-y-1.5 rounded-md border border-[var(--season-autumn)]/50 bg-[var(--season-autumn)]/5 p-2"
                 data-testid="webhook-secret-revealed"
               >
-                <div className="flex items-center gap-1.5">
-                  <FieldInput
+                <div className="flex items-start gap-1.5">
+                  <FieldTextarea
                     value={secret}
                     readOnly
-                    className="h-8 flex-1 font-mono text-xs max-md:text-base"
+                    rows={3}
+                    spellCheck={false}
+                    className="min-h-0 flex-1 resize-none break-all [field-sizing:content] px-2.5 py-1.5 font-mono text-xs leading-5 md:text-xs max-md:text-base"
                     data-testid="webhook-secret"
                     onFocus={(e) => e.currentTarget.select()}
                   />
