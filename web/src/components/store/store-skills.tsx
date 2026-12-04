@@ -1,7 +1,8 @@
 "use client";
 
-/// ストアのスキルの欄（#1482）。罫線の一覧で、題・概要・頼み方の例・提供元と、追加の操作を並べる。押すと詳細のページへ。
-/// スキルの一覧（「すべて」の分類・検索なし）は、分類ごとに見出しを付けて分ける。
+/// ストアのスキルの欄（#1482）。見本（呼び出しのコマンドと頼み方の例）・題・概要・分類と、追加の操作をタイルで
+/// 並べる。押すと詳細のページへ。種類のページでは左で分類・提供元・状態（件数つき）で絞り、名前順・新しい順に
+/// 並べ替えられる。スキルが増えても 24 件ずつ足して出す。
 ///
 /// - 公式スキル（imanect）: 案内（例・読むもの・外へ送るもの）をストアのカタログから読む。管理者が署名つきで
 ///   組織に取り込んだ公式スキルは、その時点でみんなのチャットに載る（追加は要らない・#387）。
@@ -13,7 +14,6 @@ import { Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/drive/dialogs";
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import { toast } from "@/components/ui/use-toast";
 import {
   installSkill,
@@ -25,15 +25,23 @@ import {
 } from "@/lib/skill-registry-api";
 import { listSkillGuides, type SkillGuide } from "@/lib/store-api";
 import {
+  KindSection,
   SectionEmpty,
   SectionFailed,
-  SectionHead,
   SectionLoading,
-  StoreList,
-  StoreRow,
+  ShowMore,
+  SortSelect,
+  StoreGrid,
+  StoreTile,
+  facetOptions,
+  type FacetGroup,
   matchesQuery,
   useLoad,
+  usePaged,
 } from "./store-shared";
+import { SkillThumb, splitExample } from "./store-thumbs";
+
+export { splitExample };
 
 export type SkillItem = {
   name: string;
@@ -235,16 +243,8 @@ export function SkillAction({
   );
 }
 
-const CATEGORY_ALL = "すべて";
-
-/// 社内で公開したスキル（案内が無い）の分類の呼び名。
+/// 社内で公開したスキル（案内が無い）の分類・提供元の呼び名。
 const IN_HOUSE = "社内";
-
-/// 頼み方の例を「/コマンド」と本文に分ける（コマンドが無ければ本文だけ）。
-export function splitExample(text: string): { command: string | null; body: string } {
-  const m = /^(\/[^\s]+)\s*(.*)$/s.exec(text.trim());
-  return m ? { command: m[1], body: m[2] } : { command: null, body: text.trim() };
-}
 
 /// 頼み方の例を入力欄に打つ文のように見せる（コマンドは等幅）。
 export function ExampleText({ text, className }: { text: string; className?: string }) {
@@ -256,6 +256,26 @@ export function ExampleText({ text, className }: { text: string; className?: str
     </span>
   );
 }
+
+/// 状態の絞り込みの呼び名（追加の要らない公式スキルは「利用可」）。
+const STATE_FACET_LABEL: Record<SkillState, string> = {
+  available: "利用可",
+  installed: "追加済み",
+  updatable: "新しい版あり",
+  addable: "追加できる",
+  missing: "未導入",
+};
+
+type Sort = "recommended" | "name" | "new";
+const SORTS: { value: Sort; label: string }[] = [
+  { value: "recommended", label: "おすすめ順" },
+  { value: "name", label: "名前順" },
+  { value: "new", label: "新しい順" },
+];
+
+const categoryOf = (s: SkillItem) => s.guide?.category ?? IN_HOUSE;
+const sourceOf = (s: SkillItem) => (s.guide ? "公式" : IN_HOUSE);
+const titleOf = (s: SkillItem) => s.guide?.title ?? s.name;
 
 export function StoreSkills({
   query,
@@ -271,102 +291,108 @@ export function StoreSkills({
   const { data, error, reload } = useLoad(loadSkills, []);
   const [items, setItems] = React.useState<SkillItem[] | null>(null);
   React.useEffect(() => setItems(data), [data]);
-  const [category, setCategory] = React.useState(CATEGORY_ALL);
+  const [category, setCategory] = React.useState("all");
+  const [source, setSource] = React.useState("all");
+  const [state, setState] = React.useState("all");
+  const [sort, setSort] = React.useState<Sort>("recommended");
   const actions = useSkillActions((name, installed) =>
     setItems((prev) => (prev ?? []).map((x) => (x.name === name ? withInstalled(x, installed) : x))),
   );
 
-  const categories = React.useMemo(() => {
-    const seen = new Set<string>();
-    for (const s of items ?? []) seen.add(s.guide?.category ?? IN_HOUSE);
-    return [CATEGORY_ALL, ...seen].map((c) => ({ value: c, label: c }));
-  }, [items]);
-
   const matched = (items ?? []).filter((s) =>
-    matchesQuery(query, s.name, s.guide?.title, s.guide?.summary, ...(s.guide?.examples ?? [])),
+    matchesQuery(query, s.name, s.guide?.title, s.guide?.summary, s.guide?.category, ...(s.guide?.examples ?? [])),
   );
   React.useEffect(() => {
     if (items) onCount?.(matched.length);
   }, [items, matched.length, onCount, query]);
+
+  // 絞り込みの数は、ほかの見出しで絞った後の数（選ぶと何件になるかがそのまま分かる）。
+  const byCategory = (s: SkillItem) => category === "all" || categoryOf(s) === category;
+  const bySource = (s: SkillItem) => source === "all" || sourceOf(s) === source;
+  const byState = (s: SkillItem) => state === "all" || skillState(s) === state;
+  const filtered = matched.filter((s) => byCategory(s) && bySource(s) && byState(s));
+  const sorted =
+    sort === "name"
+      ? [...filtered].sort((a, b) => titleOf(a).localeCompare(titleOf(b), "ja"))
+      : sort === "new"
+        ? [...filtered].sort((a, b) => (b.entry?.createdAt ?? "").localeCompare(a.entry?.createdAt ?? ""))
+        : filtered;
+  const { visible, rest, more } = usePaged(sorted, `${query}|${category}|${source}|${state}|${sort}`);
   if (query && items && matched.length === 0 && onMore) return null;
-  const shown = matched.filter((s) => category === CATEGORY_ALL || (s.guide?.category ?? IN_HOUSE) === category);
-  const visible = limit ? shown.slice(0, limit) : shown;
-  // 分類ごとの見出しは、そのページで全部を並べるときだけ（「すべて」の欄の先頭だけ・検索中・分類で絞ったときは 1 列）。
-  const grouped = !limit && !query && category === CATEGORY_ALL;
-  const groups: { name: string; items: SkillItem[] }[] = [];
-  for (const s of visible) {
-    const name = s.guide?.category ?? IN_HOUSE;
-    const g = groups.find((x) => x.name === name);
-    if (g) g.items.push(s);
-    else groups.push({ name, items: [s] });
-  }
-  const row = (s: SkillItem) => (
-    <StoreRow
-      key={s.name}
-      href={`/store/skills/${encodeURIComponent(s.name)}`}
-      title={s.guide?.title ?? s.name}
-      description={s.guide?.summary}
-      testId="store-skill-card"
-      detail={
-        s.guide?.examples[0] ? (
-          <ExampleText
-            text={s.guide.examples[0]}
-            className="block truncate border-l-2 pl-2.5 text-[12.5px] leading-5 text-muted-foreground"
-          />
-        ) : null
-      }
-      facts={
-        <>
-          {grouped || !s.guide?.category ? null : <span>{s.guide.category}</span>}
-          <span>{s.guide ? "公式" : IN_HOUSE}</span>
-        </>
-      }
-      action={
-        <SkillAction
-          s={s}
-          busy={actions.busy === s.name}
-          onInstall={() => void actions.install(s)}
-          onRemove={() => actions.remove(s)}
-        />
-      }
-    />
-  );
+  const overview = Boolean(onMore);
+  const shown = overview ? matched.slice(0, limit) : visible;
+
+  const facets: FacetGroup[] = [
+    {
+      title: "分類",
+      options: facetOptions(matched.filter((s) => bySource(s) && byState(s)), categoryOf, category),
+      value: category,
+      onChange: setCategory,
+    },
+    {
+      title: "提供元",
+      options: facetOptions(matched.filter((s) => byCategory(s) && byState(s)), sourceOf, source),
+      value: source,
+      onChange: setSource,
+    },
+    {
+      title: "状態",
+      options: facetOptions(
+        matched.filter((s) => byCategory(s) && bySource(s)),
+        skillState,
+        state,
+        (k) => STATE_FACET_LABEL[k as SkillState] ?? k,
+      ),
+      value: state,
+      onChange: setState,
+    },
+  ];
 
   return (
-    <section aria-labelledby="store-skills" data-testid="store-skills">
-      <SectionHead id="store-skills" title="スキル" count={query ? matched.length : undefined} onMore={onMore}>
-        {onMore || categories.length <= 2 ? null : (
-          <SegmentedControl
-            size="sm"
-            aria-label="分類"
-            options={categories}
-            value={category}
-            onValueChange={setCategory}
-          />
-        )}
-      </SectionHead>
+    <KindSection
+      id="store-skills"
+      title="スキル"
+      testId="store-skills"
+      overview={overview}
+      count={query ? matched.length : undefined}
+      onMore={onMore}
+      facets={facets}
+      total={items ? filtered.length : null}
+      sort={<SortSelect value={sort} options={SORTS} onChange={setSort} />}
+    >
       {error && !items ? (
         <SectionFailed what="スキル" onRetry={reload} />
       ) : items === null ? (
         <SectionLoading />
-      ) : visible.length === 0 ? (
-        <SectionEmpty>{query ? `「${query}」に合うスキルはありません。` : "スキルはありません。"}</SectionEmpty>
-      ) : grouped ? (
-        <div className="flex flex-col gap-8">
-          {groups.map((g) => (
-            <div key={g.name} className="md:grid md:grid-cols-[6rem_minmax(0,1fr)] md:gap-6">
-              <h3 className="mb-2 flex items-baseline gap-2 text-[13px] font-medium md:sticky md:top-4 md:mb-0 md:flex-col md:gap-0.5 md:self-start md:pt-4">
-                {g.name}
-                <span className="text-[12px] font-normal tabular-nums text-muted-foreground">{g.items.length}</span>
-              </h3>
-              <StoreList label={`スキル（${g.name}）`}>{g.items.map(row)}</StoreList>
-            </div>
-          ))}
-        </div>
+      ) : shown.length === 0 ? (
+        <SectionEmpty>{query ? `「${query}」に合うスキルはありません。` : "合うスキルはありません。"}</SectionEmpty>
       ) : (
-        <StoreList label="スキル">{visible.map(row)}</StoreList>
+        <>
+          <StoreGrid label="スキル">
+            {shown.map((s) => (
+              <StoreTile
+                key={s.name}
+                href={`/store/skills/${encodeURIComponent(s.name)}`}
+                testId="store-skill-card"
+                thumb={<SkillThumb name={s.name} examples={s.guide?.examples ?? []} />}
+                title={titleOf(s)}
+                description={s.guide?.summary ?? `社内で公開された v${s.entry?.version ?? ""}`}
+                meta={s.guide ? `${s.guide.category} · 公式` : IN_HOUSE}
+                action={
+                  <SkillAction
+                    s={s}
+                    busy={actions.busy === s.name}
+                    onInstall={() => void actions.install(s)}
+                    onRemove={() => actions.remove(s)}
+                  />
+                }
+              />
+            ))}
+          </StoreGrid>
+          {overview ? null : <ShowMore rest={rest} onMore={more} />}
+        </>
       )}
       {actions.confirm}
-    </section>
+    </KindSection>
   );
 }

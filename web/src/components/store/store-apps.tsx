@@ -1,6 +1,7 @@
 "use client";
 
-/// ストアのアプリの欄（#1482）。組織のレジストリに公開されたアプリを罫線の一覧で並べ、押すと詳細のページへ。
+/// ストアのアプリの欄（#1482）。組織のレジストリに公開されたアプリを、画面の見取り図（テーブルと最初のテーブルの
+/// 列）つきのタイルで並べ、押すと詳細のページへ。種類のページでは左で状態を絞り、新しい順・名前順に並べ替える。
 ///
 /// - 入っている: 「導入済み」。
 /// - 自分の申請が判断待ち: 「申請中」と取り下げ。
@@ -41,15 +42,21 @@ import {
   type AppListing,
 } from "@/lib/store-api";
 import {
+  KindSection,
   SectionEmpty,
   SectionFailed,
-  SectionHead,
   SectionLoading,
-  StoreList,
-  StoreRow,
+  ShowMore,
+  SortSelect,
+  StoreGrid,
+  StoreTile,
+  facetOptions,
+  type FacetGroup,
   matchesQuery,
   useLoad,
+  usePaged,
 } from "./store-shared";
+import { AppThumb } from "./store-thumbs";
 import { startMakerChat } from "./create-menu";
 
 /// 申請の理由の上限（サーバの `MAX_REQUEST_TEXT` と同じ）。
@@ -166,15 +173,31 @@ function AppAction({
   }
 }
 
-/// 一覧の事実（版・権限の数・テーブルの数）。
+/// 一覧の事実（版・テーブル・AI・権限の数）。
 export function appFacts(entry: RegistryEntry, listing: AppListing | null): string[] {
   const out = [`v${entry.version}`];
   if (listing) {
-    out.push(`権限 ${listing.requested_scopes.length}`);
     if (listing.tables.length > 0) out.push(`テーブル ${listing.tables.length}`);
+    if (listing.tools?.length) out.push("AI");
+    if (listing.workflow_count) out.push(`ワークフロー ${listing.workflow_count}`);
+    out.push(`権限 ${listing.requested_scopes.length}`);
   }
   return out;
 }
+
+/// 状態の絞り込みの呼び名。
+const STATUS_FACET_LABEL: Record<AppStatus["kind"], string> = {
+  installed: "導入済み",
+  requested: "申請中",
+  mine: "自分が公開",
+  requestable: "申請できる",
+};
+
+type Sort = "new" | "name";
+const SORTS: { value: Sort; label: string }[] = [
+  { value: "new", label: "新しい順" },
+  { value: "name", label: "名前順" },
+];
 
 export function StoreApps({
   query,
@@ -191,6 +214,8 @@ export function StoreApps({
   const me = useMe().data;
   const [asking, setAsking] = React.useState<RegistryEntry | null>(null);
   const { busy, withdraw } = useWithdraw(reload);
+  const [status, setStatus] = React.useState("all");
+  const [sort, setSort] = React.useState<Sort>("new");
 
   // 申請を出した・取り下げた・決まったら読み直す（ベルと同じ合図）。
   React.useEffect(() => {
@@ -198,57 +223,94 @@ export function StoreApps({
     return () => window.removeEventListener(STORE_REQUESTS_CHANGED_EVENT, reload);
   }, [reload]);
 
-  const items = (data?.registry ?? []).filter((r) => matchesQuery(query, r.name, data?.listings.get(r.id)?.description));
+  const items = (data?.registry ?? []).filter((r) => {
+    const l = data?.listings.get(r.id);
+    return matchesQuery(query, r.name, l?.description, ...(l?.tables ?? []));
+  });
   React.useEffect(() => {
     if (data) onCount?.(items.length);
   }, [data, items.length, onCount, query]);
+  const statusOf = (r: RegistryEntry) => (data ? appStatus(data, r, me?.id ?? null) : ({ kind: "requestable" } as AppStatus));
+  const filtered = items.filter((r) => status === "all" || statusOf(r).kind === status);
+  const sorted = [...filtered].sort((a, b) =>
+    sort === "name" ? a.name.localeCompare(b.name, "ja") : b.created_at.localeCompare(a.created_at),
+  );
+  const { visible, rest, more } = usePaged(sorted, `${query}|${status}|${sort}`);
   if (query && data && items.length === 0 && onMore) return null;
-  const visible = limit ? items.slice(0, limit) : items;
+  const overview = Boolean(onMore);
+  const shown = overview ? sorted.slice(0, limit) : visible;
+
+  const facets: FacetGroup[] = [
+    {
+      title: "状態",
+      options: facetOptions(
+        items,
+        (r) => statusOf(r).kind,
+        status,
+        (k) => STATUS_FACET_LABEL[k as AppStatus["kind"]] ?? k,
+      ),
+      value: status,
+      onChange: setStatus,
+    },
+  ];
 
   return (
-    <section aria-labelledby="store-apps" data-testid="store-apps">
-      <SectionHead id="store-apps" title="アプリ" count={query ? items.length : undefined} onMore={onMore} />
+    <KindSection
+      id="store-apps"
+      title="アプリ"
+      testId="store-apps"
+      overview={overview}
+      count={query ? items.length : undefined}
+      onMore={onMore}
+      facets={facets}
+      total={data ? filtered.length : null}
+      sort={<SortSelect value={sort} options={SORTS} onChange={setSort} />}
+    >
       {error && !data ? (
         <SectionFailed what="アプリ" onRetry={reload} />
       ) : data === null ? (
         <SectionLoading />
-      ) : visible.length === 0 ? (
+      ) : shown.length === 0 ? (
         query ? (
           <SectionEmpty>{`「${query}」に合うアプリはありません。`}</SectionEmpty>
+        ) : items.length > 0 ? (
+          <SectionEmpty>合うアプリはありません。</SectionEmpty>
         ) : (
           <AppsEmpty />
         )
       ) : (
-        <StoreList label="アプリ">
-          {visible.map((r) => {
-            const listing = data.listings.get(r.id) ?? null;
-            const status = appStatus(data, r, me?.id ?? null);
-            return (
-              <StoreRow
-                key={r.id}
-                href={`/store/apps/${encodeURIComponent(r.id)}`}
-                title={r.name}
-                description={listing?.description}
-                testId="store-app-card"
-                facts={appFacts(r, listing).map((f) => (
-                  <span key={f}>{f}</span>
-                ))}
-                action={
-                  <AppAction
-                    entry={r}
-                    status={status}
-                    onAsk={() => setAsking(r)}
-                    onWithdraw={() => status.kind === "requested" && void withdraw(r, status.request)}
-                    withdrawing={busy}
-                  />
-                }
-              />
-            );
-          })}
-        </StoreList>
+        <>
+          <StoreGrid label="アプリ">
+            {shown.map((r) => {
+              const listing = data.listings.get(r.id) ?? null;
+              const st = statusOf(r);
+              return (
+                <StoreTile
+                  key={r.id}
+                  href={`/store/apps/${encodeURIComponent(r.id)}`}
+                  testId="store-app-card"
+                  thumb={<AppThumb name={r.name} listing={listing} />}
+                  title={r.name}
+                  description={listing?.description}
+                  meta={appFacts(r, listing).join(" · ")}
+                  action={
+                    <AppAction
+                      entry={r}
+                      status={st}
+                      onAsk={() => setAsking(r)}
+                      onWithdraw={() => st.kind === "requested" && void withdraw(r, st.request)}
+                      withdrawing={busy}
+                    />
+                  }
+                />
+              );
+            })}
+          </StoreGrid>
+          {overview ? null : <ShowMore rest={rest} onMore={more} />}
+        </>
       )}
       <RequestDialog entry={asking} onClose={() => setAsking(null)} />
-    </section>
+    </KindSection>
   );
 }
 

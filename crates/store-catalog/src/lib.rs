@@ -68,6 +68,7 @@ const TEMPLATES: &[(&str, &str)] = &[
 /// 同梱のワークフローのひな形（表示順）。
 const WORKFLOWS: &[&str] = &[
     include_str!("../content/workflows/weekly-report-draft.json"),
+    include_str!("../content/workflows/contract-batch-review.json"),
     include_str!("../content/workflows/inquiry-reply-draft.json"),
     include_str!("../content/workflows/contract-check.json"),
     include_str!("../content/workflows/minutes-summary.json"),

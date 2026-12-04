@@ -3,7 +3,8 @@
 /// ストア（#1482）。テンプレート・ワークフロー・スキル・アプリを探して、自分の環境に取り込む。
 ///
 /// - 上: 見出しと検索（`/` で入る）。種類のタブ（`?kind=`）: すべて／テンプレート／ワークフロー／スキル／アプリ。
-///   「すべて」は各欄の先頭だけを出し、検索中は合うものが無い欄を出さない。
+///   「すべて」は各欄の先頭だけを見本つきのタイルで出し、検索中は合うものが無い欄を出さない。
+/// - 種類のタブは左に絞り込み（分類・状態など・件数つき）、上に件数と並べ替え、24 件ずつ足して出す。
 /// - 検索して何も無いときだけ、その言葉でチャットに相談する口を出す（AI が組み合わせを考える）。
 ///
 /// ストアは中身を渡すだけで、作る・コピーする・追加する・申請するのは既存の口を呼ぶ人の権限で行う。
@@ -121,7 +122,7 @@ function StoreInner() {
     <PageContainer
       title="ストア"
       description="公式と社内で公開されたテンプレート・ワークフロー・スキル・アプリ"
-      className="max-w-5xl"
+      className="max-w-6xl"
     >
       {/* 検索は 1 つ。PC は種類のタブの右、スマホはタブの上に置く。 */}
       <div className="mb-6 flex flex-col gap-3 md:flex-row md:items-end md:gap-6 md:border-b">
@@ -168,7 +169,7 @@ function StoreInner() {
 
       <div
         className={cn(
-          "flex flex-col gap-12",
+          "flex flex-col gap-14",
           searching && counted && total === 0 && "hidden",
         )}
         role="tabpanel"
@@ -184,7 +185,7 @@ function StoreInner() {
         {all || kind === "workflows" ? (
           <StoreWorkflows
             query={query}
-            limit={all ? 4 : undefined}
+            limit={all ? 2 : undefined}
             onMore={all ? () => setKind("workflows") : undefined}
             onCount={counters.workflows}
           />
@@ -192,7 +193,7 @@ function StoreInner() {
         {all || kind === "skills" ? (
           <StoreSkills
             query={query}
-            limit={all ? 5 : undefined}
+            limit={all ? 6 : undefined}
             onMore={all ? () => setKind("skills") : undefined}
             onCount={counters.skills}
           />
@@ -200,7 +201,7 @@ function StoreInner() {
         {all || kind === "apps" ? (
           <StoreApps
             query={query}
-            limit={all ? 5 : undefined}
+            limit={all ? 3 : undefined}
             onMore={all ? () => setKind("apps") : undefined}
             onCount={counters.apps}
           />

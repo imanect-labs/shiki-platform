@@ -45,7 +45,9 @@ pub use manifest::{
     Budget, CronEntry, FrontendBundle, ManifestTable, MiniAppManifest, ServerSpec, TrustTier,
 };
 pub use registry::{NewRegistryEntry, Registry, RegistryEntry};
-pub use registry_listing::{AppListing, ListingBody};
+pub use registry_listing::{
+    AppListing, ListingBody, ListingBudget, ListingField, ListingSchedule, ListingTable,
+};
 pub use sign::{sign_digest, sign_manifest, verify_digest_signature, verify_manifest_signature};
 pub use skill_install::{InstalledSkillSummary, SkillInstallService, SkillInstallation};
 pub use store::{manifest_digest, registry_signing_digest, value_digest, MiniAppCodeStore};

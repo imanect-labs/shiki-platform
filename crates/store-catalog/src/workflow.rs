@@ -76,6 +76,9 @@ pub struct WorkflowTemplateSummary {
     pub declared_scopes: Vec<String>,
     /// コピーした後に自分で決めること。
     pub setup: Vec<String>,
+    /// `POST /workflows` の `ir` にそのまま渡す IR（一覧の見本もこれを描く）。
+    #[schema(value_type = Object)]
+    pub ir: serde_json::Value,
 }
 
 /// 詳細（IR つき）。
@@ -84,9 +87,6 @@ pub struct WorkflowTemplateDetail {
     #[serde(flatten)]
     pub summary: WorkflowTemplateSummary,
     pub description: String,
-    /// `POST /workflows` の `ir` にそのまま渡す IR。
-    #[schema(value_type = Object)]
-    pub ir: serde_json::Value,
 }
 
 impl WorkflowTemplate {
@@ -156,6 +156,7 @@ impl WorkflowTemplate {
                 })
                 .unwrap_or_default(),
             setup: m.setup.clone(),
+            ir: m.ir.clone(),
         }
     }
 
@@ -163,7 +164,6 @@ impl WorkflowTemplate {
         WorkflowTemplateDetail {
             summary: self.summary(),
             description: self.meta.description.clone(),
-            ir: self.meta.ir.clone(),
         }
     }
 }
@@ -183,7 +183,7 @@ mod tests {
         let s = w.summary();
         assert_eq!(s.declared_scopes, vec!["storage.read", "llm.invoke"]);
         assert_eq!(s.trigger.kind, FlowTriggerKind::Schedule);
-        assert_eq!(w.detail().ir["declared_scopes"][0], "storage.read");
+        assert_eq!(w.detail().summary.ir["declared_scopes"][0], "storage.read");
         assert!(w.matches("月曜"));
         assert!(w.matches("ドライブ 下書き"));
         assert!(!w.matches("契約"));

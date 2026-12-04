@@ -506,9 +506,12 @@ async fn reject_withdraw_and_refusals() {
         // なくてよい）。取り下げた版は出さず、ほかの組織には見えない。
         let listings = env.installs.app_listings(&bob).await.expect("掲載情報");
         assert_eq!(listings.len(), 1, "{listings:?}");
-        assert_eq!(listings[0].description, "申請のテスト");
-        assert_eq!(listings[0].requested_scopes, ["data.read", "data.write"]);
-        assert!(listings[0].tables.is_empty());
+        assert_eq!(listings[0].body.description, "申請のテスト");
+        assert_eq!(
+            listings[0].body.requested_scopes,
+            ["data.read", "data.write"]
+        );
+        assert!(listings[0].body.tables.is_empty());
         assert!(env
             .installs
             .app_listings(&other_org)

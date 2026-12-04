@@ -136,6 +136,301 @@ export function StoreRow({
   );
 }
 
+/// 見本つきのタイル（テンプレートと同じ並び: 見本・題・説明 2 行・事実と操作）。見本に細い枠だけを付け、タイルは
+/// 箱で囲まない。題と見本がリンク、操作（追加・申請）はリンクの外に置く。
+export function StoreTile({
+  href,
+  thumb,
+  title,
+  description,
+  meta,
+  action,
+  testId,
+  wide = false,
+}: {
+  href: string;
+  thumb: React.ReactNode;
+  title: string;
+  description?: string | null;
+  meta?: React.ReactNode;
+  action?: React.ReactNode;
+  testId?: string;
+  /// 見本の縦横比（横に長い流れを描くワークフローは 2:1）。
+  wide?: boolean;
+}) {
+  return (
+    <li data-testid={testId} className="group/tile flex min-w-0 flex-col">
+      <Link
+        href={href}
+        className="block rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
+      >
+        <div
+          className={cn(
+            "overflow-hidden rounded-md border bg-muted/30 transition-colors duration-fast group-hover/tile:border-foreground/25",
+            wide ? "aspect-[2/1]" : "aspect-[16/10]",
+          )}
+        >
+          {thumb}
+        </div>
+        <p className="mt-3 truncate text-[15px] font-semibold leading-snug group-hover/tile:underline group-hover/tile:decoration-muted-foreground/50 group-hover/tile:underline-offset-4">
+          {title}
+        </p>
+        {description ? (
+          <p className="mt-1 line-clamp-2 min-h-[2lh] text-[13px] leading-relaxed text-muted-foreground">{description}</p>
+        ) : null}
+      </Link>
+      {meta || action ? (
+        <div className="mt-2 flex min-h-8 items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-[12.5px] text-muted-foreground">{meta}</span>
+          {action ? <span className="flex shrink-0 items-center gap-1">{action}</span> : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/// タイルの並び（PC は 3 列・狭い幅は 2 列 → 1 列。`wide` は横に長い見本のため 2 列まで）。
+export function StoreGrid({
+  label,
+  children,
+  testId,
+  wide = false,
+}: {
+  label: string;
+  children: React.ReactNode;
+  testId?: string;
+  wide?: boolean;
+}) {
+  return (
+    <ul
+      aria-label={label}
+      data-testid={testId}
+      className={cn("grid gap-x-6 gap-y-9 pt-2 sm:grid-cols-2", !wide && "xl:grid-cols-3")}
+    >
+      {children}
+    </ul>
+  );
+}
+
+export type FacetOption = { value: string; label: string; count?: number };
+export type FacetGroup = {
+  /// 見出し（読み上げにも使う）。
+  title: string;
+  options: FacetOption[];
+  value: string;
+  onChange: (v: string) => void;
+};
+
+/// 種類のページの左の絞り込み（分類・状態など・件数つき）。狭い幅は横に流れる選択肢の列にする。
+/// 数が増えても見出しと件数で全体が見え、選ぶと右の並びが絞られる。
+/// 出す見出し（「すべて」のほかに選べる値が 1 つしか無い見出しは、絞っても変わらないので出さない）。
+function shownGroups(groups: FacetGroup[]): FacetGroup[] {
+  return groups.filter((g) => g.options.length > 2 || g.value !== "all");
+}
+
+export function FacetRail({ groups }: { groups: FacetGroup[] }) {
+  const shown = shownGroups(groups);
+  if (shown.length === 0) return null;
+  return (
+    <nav aria-label="絞り込み" className="flex flex-col gap-3 md:sticky md:top-4 md:gap-7 md:self-start">
+      {shown.map((g) => (
+        <div key={g.title} role="radiogroup" aria-label={g.title}>
+          <p className="mb-1.5 hidden px-2.5 text-[12px] font-medium text-muted-foreground md:block">{g.title}</p>
+          <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 scrollbar-none md:mx-0 md:flex-col md:gap-0.5 md:overflow-visible md:px-0">
+            <span aria-hidden className="flex shrink-0 items-center pr-1 text-[12px] text-muted-foreground md:hidden">
+              {g.title}
+            </span>
+            {g.options.map((o) => {
+              const on = o.value === g.value;
+              return (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => g.onChange(o.value)}
+                  className={cn(
+                    "flex h-8 shrink-0 items-center justify-between gap-3 rounded-full border px-3 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring md:h-8 md:w-full md:rounded-md md:border-0 md:px-2.5",
+                    on
+                      ? "border-foreground bg-foreground text-background md:bg-accent md:font-medium md:text-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  <span className="truncate">{o.label}</span>
+                  {o.count !== undefined ? (
+                    <span className={cn("text-[12px] tabular-nums", on ? "md:text-foreground" : "text-muted-foreground")}>
+                      {o.count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+/// 絞り込みの選択肢（先頭に「すべて」・値ごとの件数・出てきた順）。選んでいる値が今の件数で 0 になっても
+/// 選択肢から消さない（何で絞っているかが見えなくならないように）。
+export function facetOptions<T>(
+  items: T[],
+  key: (t: T) => string,
+  selected: string,
+  label: (k: string) => string = (k) => k,
+): FacetOption[] {
+  const counts = new Map<string, number>();
+  for (const it of items) {
+    const k = key(it);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  if (selected !== "all" && !counts.has(selected)) counts.set(selected, 0);
+  return [
+    { value: "all", label: "すべて", count: items.length },
+    ...[...counts].map(([k, n]) => ({ value: k, label: label(k), count: n })),
+  ];
+}
+
+/// 「すべて」の一覧の 1 欄（見出し・すべて表示・先頭のいくつか）か、種類のページ（左の絞り込み・件数と並べ替え・
+/// 並びとさらに表示）。どちらでも欄は `section` で、見出しは種類のページでは読み上げにだけ出す。
+export function KindSection({
+  id,
+  title,
+  testId,
+  overview,
+  count,
+  onMore,
+  facets,
+  total,
+  sort,
+  children,
+}: {
+  id: string;
+  title: string;
+  testId: string;
+  /// 「すべて」の一覧の 1 欄として出すか。
+  overview: boolean;
+  /// 検索中に見出しに添える数。
+  count?: number;
+  onMore?: () => void;
+  /// 種類のページの左の絞り込み。
+  facets: FacetGroup[];
+  total: number | null;
+  sort?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  if (overview) {
+    return (
+      <section aria-labelledby={id} data-testid={testId}>
+        <SectionHead id={id} title={title} count={count} onMore={onMore} />
+        {children}
+      </section>
+    );
+  }
+  return (
+    <section aria-labelledby={id} data-testid={testId}>
+      <h2 id={id} className="sr-only">
+        {title}
+      </h2>
+      <FacetLayout facets={facets} total={total} sort={sort}>
+        {children}
+      </FacetLayout>
+    </section>
+  );
+}
+
+/// 種類のページの枠: 左に絞り込み、右に件数・並べ替えと並び。絞り込める見出しが無ければ並びを全幅にする。
+export function FacetLayout({
+  facets,
+  total,
+  sort,
+  children,
+}: {
+  facets: FacetGroup[];
+  /// 絞り込んだ後の件数。
+  total: number | null;
+  sort?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex flex-col gap-5",
+        shownGroups(facets).length > 0 && "md:grid md:grid-cols-[12rem_minmax(0,1fr)] md:gap-10",
+      )}
+    >
+      <FacetRail groups={facets} />
+      <div className="min-w-0">
+        <div className="mb-3 flex min-h-9 items-center justify-between gap-3 border-b pb-3">
+          <p className="text-[13px] tabular-nums text-muted-foreground" role="status">
+            {total === null ? "" : `${total} 件`}
+          </p>
+          {sort}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/// 並べ替えの選択（小さな select）。
+export function SortSelect<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-[13px] text-muted-foreground">
+      <span className="sr-only md:not-sr-only">並び順</span>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value as T)}
+        className="h-8 rounded-md border bg-background px-2 text-[13px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/// 一度に並べる数（「さらに表示」で足す）。
+export const PAGE_SIZE = 24;
+
+/// 先頭から `shown` 件を並べ、残りがあれば「さらに表示」で足す。絞り込みが変わったら先頭に戻す。
+export function usePaged<T>(items: T[], resetKey: string): { visible: T[]; rest: number; more: () => void } {
+  const [shown, setShown] = React.useState(PAGE_SIZE);
+  const [key, setKey] = React.useState(resetKey);
+  if (key !== resetKey) {
+    setKey(resetKey);
+    setShown(PAGE_SIZE);
+  }
+  return {
+    visible: items.slice(0, shown),
+    rest: Math.max(0, items.length - shown),
+    more: () => setShown((n) => n + PAGE_SIZE),
+  };
+}
+
+export function ShowMore({ rest, onMore }: { rest: number; onMore: () => void }) {
+  if (rest <= 0) return null;
+  return (
+    <div className="mt-10 flex justify-center">
+      <Button variant="outline" onClick={onMore} data-testid="store-show-more">
+        さらに表示（残り {rest} 件）
+      </Button>
+    </div>
+  );
+}
+
 /// 欄の読み込み中。
 export function SectionLoading() {
   return (

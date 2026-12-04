@@ -1,6 +1,7 @@
 "use client";
 
-/// ストアのワークフローの詳細（#1482）。流れ・コピー後に設定すること・有効にするときに同意する権限を見て、
+/// ストアのワークフローの詳細（#1482）。エディタと同じブロックの見本・流れ・コピー後に設定すること・有効にする
+/// ときに同意する権限を見て、
 /// 自分用にコピーする（無効のまま作る。有効にするのはワークフローの画面の同意から）。
 
 import * as React from "react";
@@ -21,6 +22,7 @@ import {
 } from "@/components/store/store-shared";
 import { TRIGGER_KIND_LABEL } from "@/components/store/store-workflows";
 import { FlowRail } from "@/components/store/workflow-flow";
+import { WorkflowPreview } from "@/components/store/workflow-preview";
 import { getStoreWorkflow } from "@/lib/store-api";
 import { copyStoreWorkflow } from "@/lib/store-create";
 import { scopeLabel } from "@/lib/workflow-scopes";
@@ -79,6 +81,15 @@ export default function StoreWorkflowPage() {
         </>
       }
     >
+      {/* エディタで開いたときと同じブロック（繰り返しの枠・分かれ道・合流）。ドラッグで動かし、ボタンで拡大できる。 */}
+      <section aria-label="ブロック" className="-mx-4 md:mx-0">
+        <WorkflowPreview
+          ir={data.ir}
+          interactive
+          className="h-[340px] border-y bg-muted/30 md:h-[460px] md:rounded-md md:border"
+        />
+      </section>
+
       <DetailSection title="流れ">
         <FlowRail trigger={data.trigger.label} steps={data.steps} result={data.result} />
       </DetailSection>

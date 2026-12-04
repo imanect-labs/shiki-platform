@@ -1,6 +1,7 @@
 "use client";
 
-/// ストアのテンプレートの欄（#1482）。中身の見た目（1 ページ目）を並べ、押すと詳細へ移る。形式で絞れる。
+/// ストアのテンプレートの欄（#1482）。中身の見た目（1 ページ目）を並べ、押すと詳細へ移る。種類のページでは左で
+/// 提供元（公式・社内）と形式で絞り、名前順に並べ替えられる。
 ///
 /// 見た目そのものが中身なので、縮小した 1 ページ目に細い枠だけを付け、題と事実の 1 行を下に置く（箱で囲まない）。
 /// 社内のテンプレート（ドライブの Office ファイルから出したもの）を先に、公式のものを後に並べる。
@@ -8,7 +9,6 @@
 import * as React from "react";
 import Link from "next/link";
 
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import { cn } from "@/lib/utils";
 import { userLabel, useRefNames } from "@/components/approvals/approval-values";
 import {
@@ -21,7 +21,19 @@ import {
   type TemplateSummary,
 } from "@/lib/store-api";
 import { NoteThumb, TemplateThumb } from "./template-thumb";
-import { SectionEmpty, SectionFailed, SectionHead, SectionLoading, publisherLabel, useLoad } from "./store-shared";
+import {
+  KindSection,
+  SectionEmpty,
+  SectionFailed,
+  SectionLoading,
+  ShowMore,
+  SortSelect,
+  facetOptions,
+  type FacetGroup,
+  publisherLabel,
+  useLoad,
+  usePaged,
+} from "./store-shared";
 
 export const FORMAT_LABEL: Record<TemplateFormat, string> = {
   slide: "スライド",
@@ -29,19 +41,24 @@ export const FORMAT_LABEL: Record<TemplateFormat, string> = {
   table: "テーブル",
 };
 
-const FORMAT_OPTIONS = [
-  { value: "all", label: "すべて" },
-  { value: "org", label: "社内" },
-  { value: "slide", label: "スライド" },
-  { value: "note", label: "ノート" },
-  { value: "table", label: "テーブル" },
-];
-
 /// 題の下の 1 行（形式・枚数・提供元）。
 export function templateMeta(t: TemplateSummary): string {
   const size = t.format === "slide" ? `スライド ${t.page_count} 枚` : FORMAT_LABEL[t.format];
   return `${size} · ${publisherLabel(t.publisher)}`;
 }
+
+type Sort = "recommended" | "name";
+const SORTS: { value: Sort; label: string }[] = [
+  { value: "recommended", label: "おすすめ順" },
+  { value: "name", label: "名前順" },
+];
+
+const sourceOf = (t: Tile) => (t.org ? "org" : "official");
+const formatOf = (t: Tile) => (t.org ? t.org.kind : t.catalog.format);
+const titleOf = (t: Tile) => (t.org ? t.org.title : t.catalog.title);
+const SOURCE_LABEL: Record<string, string> = { org: "社内", official: "公式" };
+const formatLabel = (k: string) =>
+  (FORMAT_LABEL as Record<string, string>)[k] ?? (ORG_TEMPLATE_KIND_LABEL as Record<string, string>)[k] ?? k;
 
 export function StoreTemplates({
   query,
@@ -56,17 +73,14 @@ export function StoreTemplates({
   /// 検索に合った数（ページの「N 件」に足す）。
   onCount?: (n: number) => void;
 }) {
+  const [source, setSource] = React.useState("all");
   const [format, setFormat] = React.useState("all");
-  const official = format !== "org";
+  const [sort, setSort] = React.useState<Sort>("recommended");
   const { data: catalog, error: catalogError, reload: reloadCatalog } = useLoad(
-    () =>
-      official
-        ? listStoreTemplates({ format: format === "all" ? null : (format as TemplateFormat), q: query })
-        : Promise.resolve([]),
-    [format, query],
+    () => listStoreTemplates({ format: null, q: query }),
+    [query],
   );
-  const showOrg = format === "all" || format === "org";
-  const org = useLoad(() => (showOrg ? listOrgTemplates(query) : Promise.resolve([])), [showOrg, query]);
+  const org = useLoad(() => listOrgTemplates(query), [query]);
   const reloadOrg = org.reload;
   React.useEffect(() => {
     window.addEventListener(ORG_TEMPLATES_CHANGED_EVENT, reloadOrg);
@@ -78,7 +92,7 @@ export function StoreTemplates({
     catalog && orgItems
       ? [...orgItems.map((t) => ({ org: t }) as Tile), ...catalog.map((t) => ({ catalog: t }) as Tile)]
       : null;
-  const error = format === "org" ? org.error && !org.data : catalogError && !catalog;
+  const error = source === "org" ? org.error && !org.data : catalogError && !catalog;
   const reload = () => {
     reloadCatalog();
     reloadOrg();
@@ -90,27 +104,44 @@ export function StoreTemplates({
   React.useEffect(() => {
     if (data) onCount?.(data.length);
   }, [data?.length, onCount]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const all = data ?? [];
+  const bySource = (t: Tile) => source === "all" || sourceOf(t) === source;
+  const byFormat = (t: Tile) => format === "all" || formatOf(t) === format;
+  const filtered = all.filter((t) => bySource(t) && byFormat(t));
+  const sorted = sort === "name" ? [...filtered].sort((a, b) => titleOf(a).localeCompare(titleOf(b), "ja")) : filtered;
+  const { visible, rest, more } = usePaged(sorted, `${query}|${source}|${format}|${sort}`);
   if (query && data && data.length === 0 && onMore) return null;
-  const items = data && limit ? data.slice(0, limit) : data;
+  const overview = Boolean(onMore);
+  const items = data === null ? null : overview ? all.slice(0, limit) : visible;
+
+  const facets: FacetGroup[] = [
+    {
+      title: "提供元",
+      options: facetOptions(all.filter(byFormat), sourceOf, source, (k) => SOURCE_LABEL[k] ?? k),
+      value: source,
+      onChange: setSource,
+    },
+    {
+      title: "形式",
+      options: facetOptions(all.filter(bySource), formatOf, format, formatLabel),
+      value: format,
+      onChange: setFormat,
+    },
+  ];
 
   return (
-    <section aria-labelledby="store-templates" data-testid="store-templates">
-      <SectionHead
-        id="store-templates"
-        title="テンプレート"
-        count={query ? data?.length : undefined}
-        onMore={onMore}
-      >
-        {onMore ? null : (
-          <SegmentedControl
-            size="sm"
-            aria-label="形式"
-            options={FORMAT_OPTIONS}
-            value={format}
-            onValueChange={setFormat}
-          />
-        )}
-      </SectionHead>
+    <KindSection
+      id="store-templates"
+      title="テンプレート"
+      testId="store-templates"
+      overview={overview}
+      count={query ? data?.length : undefined}
+      onMore={onMore}
+      facets={facets}
+      total={data ? filtered.length : null}
+      sort={<SortSelect value={sort} options={SORTS} onChange={setSort} />}
+    >
       {error ? (
         <SectionFailed what="テンプレート" onRetry={reload} />
       ) : items === null ? (
@@ -119,26 +150,32 @@ export function StoreTemplates({
         <SectionEmpty>
           {query
             ? `「${query}」に合うテンプレートはありません。`
-            : format === "org"
+            : source === "org"
               ? "社内のテンプレートはまだありません。ドライブの Word・Excel・PowerPoint のファイルのメニューから「テンプレートにする」で出せます。"
-              : "テンプレートはありません。"}
+              : "合うテンプレートはありません。"}
         </SectionEmpty>
       ) : (
-        <ul className="grid grid-cols-2 gap-x-3 gap-y-5 pt-2 sm:gap-x-5 sm:gap-y-6 lg:grid-cols-3" aria-label="テンプレート">
-          {items.map((t) =>
-            t.org ? (
-              <li key={`org-${t.org.id}`}>
-                <OrgTemplateTile t={t.org} />
-              </li>
-            ) : (
-              <li key={t.catalog.id}>
-                <TemplateTile t={t.catalog} />
-              </li>
-            ),
-          )}
-        </ul>
+        <>
+          <ul
+            className="grid grid-cols-2 gap-x-4 gap-y-7 pt-2 sm:gap-x-6 sm:gap-y-9 xl:grid-cols-3"
+            aria-label="テンプレート"
+          >
+            {items.map((t) =>
+              t.org ? (
+                <li key={`org-${t.org.id}`}>
+                  <OrgTemplateTile t={t.org} />
+                </li>
+              ) : (
+                <li key={t.catalog.id}>
+                  <TemplateTile t={t.catalog} />
+                </li>
+              ),
+            )}
+          </ul>
+          {overview ? null : <ShowMore rest={rest} onMore={more} />}
+        </>
       )}
-    </section>
+    </KindSection>
   );
 }
 
@@ -184,10 +221,10 @@ export function OrgTemplateTile({ t }: { t: OrgTemplate }) {
       <div className="overflow-hidden rounded-md border transition-colors duration-fast group-hover:border-foreground/25">
         <OrgTemplateThumb t={t} />
       </div>
-      <p className="mt-2.5 truncate text-sm font-medium group-hover:underline group-hover:decoration-muted-foreground/50 group-hover:underline-offset-4">
+      <p className="mt-3 truncate text-[15px] font-semibold leading-snug group-hover:underline group-hover:decoration-muted-foreground/50 group-hover:underline-offset-4">
         {t.title}
       </p>
-      <p className="mt-0.5 truncate text-[12.5px] text-muted-foreground">{orgTemplateMeta(t)}</p>
+      <p className="mt-1 truncate text-[13px] text-muted-foreground">{orgTemplateMeta(t)}</p>
     </Link>
   );
 }
@@ -202,10 +239,10 @@ export function TemplateTile({ t }: { t: TemplateSummary }) {
       <div className="overflow-hidden rounded-md border transition-colors duration-fast group-hover:border-foreground/25">
         <TemplateThumb id={t.id} title={t.title} preview={t.preview} className="rounded-none border-0 shadow-none" />
       </div>
-      <p className="mt-2.5 truncate text-sm font-medium group-hover:underline group-hover:decoration-muted-foreground/50 group-hover:underline-offset-4">
+      <p className="mt-3 truncate text-[15px] font-semibold leading-snug group-hover:underline group-hover:decoration-muted-foreground/50 group-hover:underline-offset-4">
         {t.title}
       </p>
-      <p className="mt-0.5 truncate text-[12.5px] text-muted-foreground">{templateMeta(t)}</p>
+      <p className="mt-1 truncate text-[13px] text-muted-foreground">{templateMeta(t)}</p>
     </Link>
   );
 }

@@ -80,6 +80,11 @@ test("ワークフロー: ひな形を自分用にコピーすると無効のま
     const row = page.getByTestId("store-workflow-row").filter({ hasText: "週報の下書きを毎週つくる" });
     await expect(row).toBeVisible({ timeout: 20_000 });
     await expect(row).toContainText("毎週金曜 17:00");
+    // 見本はエディタと同じブロックで描く: 繰り返しのあるひな形は、繰り返しの枠と分かれ道のブロックが見える。
+    const looped = page.getByTestId("store-workflow-row").filter({ hasText: "フォルダの契約書をまとめて確認する" });
+    await looped.scrollIntoViewIfNeeded();
+    await expect(looped.locator(".react-flow__node-mapFrame")).toHaveCount(1, { timeout: 15_000 });
+    await expect(looped.locator(".react-flow__node").filter({ hasText: "注意が要るか" })).toHaveCount(1);
     await row.getByRole("link").click();
     await page.waitForURL(/\/store\/workflows\/[^/]+$/);
     await expect(page.getByRole("heading", { name: "有効にするときに同意する権限" })).toBeVisible();

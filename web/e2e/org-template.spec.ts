@@ -65,7 +65,7 @@ test("ドライブの Word をテンプレートにし、ストアから作成�
 
   // ストアの「社内」に並ぶ。
   await page.goto("/store?kind=templates");
-  await page.getByRole("tab", { name: "社内" }).click();
+  await page.getByRole("radiogroup", { name: "提供元" }).getByRole("radio", { name: /^社内/ }).click();
   const tile = page.getByTestId("store-org-template-card").filter({ hasText: title });
   await expect(tile).toBeVisible({ timeout: 20_000 });
   await expect(tile).toContainText("Word · 自分");
@@ -122,7 +122,8 @@ test("ドライブの Word をテンプレートにし、ストアから作成�
   await page.getByTestId("org-template-withdraw").click();
   await page.getByRole("button", { name: "取り下げる" }).click();
   await page.waitForURL(/\/store\?kind=templates$/, { timeout: 20_000 });
-  await page.getByRole("tab", { name: "社内" }).click();
+  // 社内のものが 1 つも無くなると提供元の絞り込みは消える（すべての並びから消えたことを確かめる）。
+  await expect(page.getByTestId("store-template-card").first()).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("store-org-template-card").filter({ hasText: title })).toHaveCount(0);
   expect(await findTemplate(page, title)).toBeNull();
 });
