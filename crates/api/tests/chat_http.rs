@@ -2930,12 +2930,9 @@ async fn stream_replays_the_requested_run() {
         )
         .await
         .unwrap());
-    // 次の run は順番待ちのまま（指定が無ければこちらを購読する）。
-    post("2 つ目").await;
-
-    let stream = |run_id: String| {
+    let stream = |query: String| {
         let app = app.clone();
-        let uri = format!("/threads/{tid}/stream?run_id={run_id}");
+        let uri = format!("/threads/{tid}/stream{query}");
         let cookie = cookie.clone();
         async move {
             app.oneshot(
@@ -2949,18 +2946,25 @@ async fn stream_replays_the_requested_run() {
             .unwrap()
         }
     };
-    let resp = stream(first_run.to_string()).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = tokio::time::timeout(Duration::from_secs(10), resp.into_body().collect())
-        .await
-        .expect("終わった run のリプレイは閉じる")
-        .unwrap()
-        .to_bytes();
-    let body = String::from_utf8(body.to_vec()).unwrap();
-    assert!(body.contains(&first_answer.to_string()), "{body}");
-    assert!(body.contains("\"done\""), "{body}");
+    let replay = |resp: axum::response::Response| async move {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = tokio::time::timeout(Duration::from_secs(10), resp.into_body().collect())
+            .await
+            .expect("終わった run のリプレイは閉じる")
+            .unwrap()
+            .to_bytes();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains(&first_answer.to_string()), "{body}");
+        assert!(body.contains("\"done\""), "{body}");
+    };
+    // 指定が無ければいま映すべき run（ここでは直前に終わった 1 つ目）をリプレイする。
+    replay(stream(String::new()).await).await;
+
+    // 次の run が順番待ちでも（指定が無ければこちらを購読する）、指定した run をリプレイする。
+    post("2 つ目").await;
+    replay(stream(format!("?run_id={first_run}")).await).await;
 
     // スレッドに属さない run は購読できない。
-    let resp = stream(uuid::Uuid::new_v4().to_string()).await;
+    let resp = stream(format!("?run_id={}", uuid::Uuid::new_v4())).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
