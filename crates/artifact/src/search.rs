@@ -148,11 +148,11 @@ impl ArtifactStore {
 }
 
 /// 表示名の照合（自分が持ち主のもの・新しい 1 件）。版の表を表示名の列の索引（`artifact_version_display_key_idx`・
-/// migration 0174）から引き、現行の版だけを残す。結合テストが RLS の下でこの索引を使うことを実行計画で確かめるので
+/// migration 0175）から引き、現行の版だけを残す。結合テストが RLS の下でこの索引を使うことを実行計画で確かめるので
 /// 公開している（それ以外から使わない）。
 /// `$1` テナント・`$2` 組織・`$3` 種類・`$4` 表示名（前後の空白を除いたもの）・`$5` 本人。
 #[doc(hidden)]
-// querylint: allow(schema/unknown-column) display_key は migration 0174 の DO の中で足す（事前に流した DB で表のロックを取らないため）
+// querylint: allow(schema/unknown-column) display_key は migration 0175 の DO の中で足す（事前に流した DB で表のロックを取らないため）
 pub const DISPLAY_NAME_OWN_SQL: &str = "SELECT a.id \
              FROM artifact_version v \
              JOIN artifact a \
@@ -164,7 +164,7 @@ pub const DISPLAY_NAME_OWN_SQL: &str = "SELECT a.id \
 /// 表示名の照合（ほかの人のもの・新しい順の 1 ページ）。[`DISPLAY_NAME_OWN_SQL`] と同じく索引から引く。
 /// `$6`・`$7` は続きの位置（`updated_at`・`id`・最初のページは NULL）、`$8` は件数。
 #[doc(hidden)]
-// querylint: allow(schema/unknown-column) display_key は migration 0174 の DO の中で足す（事前に流した DB で表のロックを取らないため）
+// querylint: allow(schema/unknown-column) display_key は migration 0175 の DO の中で足す（事前に流した DB で表のロックを取らないため）
 pub const DISPLAY_NAME_OTHERS_SQL: &str = "SELECT a.id, a.owner, a.updated_at \
                  FROM artifact_version v \
                  JOIN artifact a \
@@ -174,7 +174,7 @@ pub const DISPLAY_NAME_OTHERS_SQL: &str = "SELECT a.id, a.owner, a.updated_at \
                    AND ($6::timestamptz IS NULL OR (a.updated_at, a.id) < ($6, $7)) \
                  ORDER BY a.updated_at DESC, a.id DESC LIMIT $8";
 
-/// Unicode の White_Space の文字すべて（`char::is_whitespace` と同じ集合）。migration 0174 の列 `display_key`（トリガーで埋める）が、保存した表示名の
+/// Unicode の White_Space の文字すべて（`char::is_whitespace` と同じ集合）。migration 0175 の列 `display_key`（トリガーで埋める）が、保存した表示名の
 /// 前後から探す名前の側（`str::trim`）と同じ空白を除く。
 #[cfg(test)]
 const UNICODE_WHITESPACE: &str = "\u{9}\u{a}\u{b}\u{c}\u{d}\u{20}\u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
@@ -259,8 +259,8 @@ mod tests {
 
     #[test]
     fn display_key_column_trims_the_same_whitespace() {
-        // 列 display_key（migration 0174 のトリガー・埋め戻し）が除く空白は、Rust の空白の集合（探す名前の側・`str::trim`）と同じ。
-        let migration = include_str!("../../../migrations/0174_artifact_display_name_idx.sql");
+        // 列 display_key（migration 0175 のトリガー・埋め戻し）が除く空白は、Rust の空白の集合（探す名前の側・`str::trim`）と同じ。
+        let migration = include_str!("../../../migrations/0175_artifact_display_name_idx.sql");
         let escaped = UNICODE_WHITESPACE
             .chars()
             .fold(String::new(), |mut out, c| {

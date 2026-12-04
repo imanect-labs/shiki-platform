@@ -184,7 +184,7 @@ async fn display_name_finds_visible_match_behind_many_hidden_ones() {
 }
 
 /// 表示名の照合の SQL（`get_by_display_name` と同じもの）が、テナントの RLS の下（実行時ロール `shiki_runtime`・
-/// 非 superuser・NOBYPASSRLS・テナントの文脈つき）で、migration 0174 の索引 `artifact_version_display_key_idx` を
+/// 非 superuser・NOBYPASSRLS・テナントの文脈つき）で、migration 0175 の索引 `artifact_version_display_key_idx` を
 /// 使えること（式の索引のように RLS の下で使えない形に戻したら落ちる）。小さい表でも索引の可否を確かめるため、
 /// Seq Scan を選ばせない設定で実行計画を読む。
 #[tokio::test]

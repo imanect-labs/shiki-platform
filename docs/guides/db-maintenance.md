@@ -5,7 +5,7 @@ migration に**書けない**、あるいは**書くと危険な** DB 作業を�
 
 対象は「既に大きく育った本番 DB」だけである。**新規 DB・CI・小規模環境では何もしなくてよい。**
 
-§1 は migration 0062（#438）、§2 は migration 0063（#440）、§8 は migration 0174 を前提にする。どちらも未マージなら
+§1 は migration 0062（#438）、§2 は migration 0063（#440）、§8 は migration 0175 を前提にする。どちらも未マージなら
 その節はまだ効かない（対象の index / 設定が存在しない）。
 
 関連: `docs/guides/db-observability.md`（何が遅いかを見つける側・#442。**未マージ**なので、
@@ -360,7 +360,7 @@ RLS の付いた表では、leakproof でない演算子（jsonb の `->>`・`?`
 
 ---
 
-## 8. ワークフローの表示名の照合の列と索引（migration 0174・shiki-test#110）
+## 8. ワークフローの表示名の照合の列と索引（migration 0175・shiki-test#110）
 
 `artifact_version` に `display_key` 列・それを埋めるトリガー・現行版の埋め戻し・部分索引を足す。新規 DB・小さい DB
 では起動時の migration がそのまま作る。大きな DB では**デプロイ前に下を順に流す**。migration は表に触る前にカタログを
@@ -405,7 +405,7 @@ SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
 DROP INDEX CONCURRENTLY artifact_version_display_key_idx;
 ```
 
-確かめ方: 上の埋め残しの数が 0、索引が有効（`pg_index.indisvalid`）。そのうえでデプロイすると、migration 0174 は
+確かめ方: 上の埋め残しの数が 0、索引が有効（`pg_index.indisvalid`）。そのうえでデプロイすると、migration 0175 は
 カタログを読むだけで終わる。埋め残しがあっても照合で見つからないだけで、壊れはしない（内部名での解決は従来どおり）。
 戻すときは `DROP TRIGGER artifact_version_display_key ON artifact_version; DROP INDEX CONCURRENTLY
 artifact_version_display_key_idx; ALTER TABLE artifact_version DROP COLUMN display_key;`。
