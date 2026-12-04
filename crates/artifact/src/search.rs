@@ -147,7 +147,32 @@ impl ArtifactStore {
     }
 }
 
-/// Unicode の White_Space の文字すべて（`char::is_whitespace` と同じ集合）。migration 0174 の生成列 `display_key` が、保存した表示名の
+/// 表示名の照合（自分が持ち主のもの・新しい 1 件）。版の表を表示名の列の索引（`artifact_version_display_key_idx`・
+/// migration 0174）から引き、現行の版だけを残す。結合テストが RLS の下でこの索引を使うことを実行計画で確かめるので
+/// 公開している（それ以外から使わない）。
+/// `$1` テナント・`$2` 組織・`$3` 種類・`$4` 表示名（前後の空白を除いたもの）・`$5` 本人。
+#[doc(hidden)]
+pub const DISPLAY_NAME_OWN_SQL: &str = "SELECT a.id \
+             FROM artifact_version v \
+             JOIN artifact a \
+               ON a.tenant_id = v.tenant_id AND a.id = v.artifact_id AND a.current_version = v.version \
+             WHERE v.tenant_id = $1 AND v.display_key = $4 \
+               AND a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL AND a.owner = $5 \
+             ORDER BY a.updated_at DESC, a.id DESC LIMIT 1";
+
+/// 表示名の照合（ほかの人のもの・新しい順の 1 ページ）。[`DISPLAY_NAME_OWN_SQL`] と同じく索引から引く。
+/// `$6`・`$7` は続きの位置（`updated_at`・`id`・最初のページは NULL）、`$8` は件数。
+#[doc(hidden)]
+pub const DISPLAY_NAME_OTHERS_SQL: &str = "SELECT a.id, a.owner, a.updated_at \
+                 FROM artifact_version v \
+                 JOIN artifact a \
+                   ON a.tenant_id = v.tenant_id AND a.id = v.artifact_id AND a.current_version = v.version \
+                 WHERE v.tenant_id = $1 AND v.display_key = $4 \
+                   AND a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL AND a.owner <> $5 \
+                   AND ($6::timestamptz IS NULL OR (a.updated_at, a.id) < ($6, $7)) \
+                 ORDER BY a.updated_at DESC, a.id DESC LIMIT $8";
+
+/// Unicode の White_Space の文字すべて（`char::is_whitespace` と同じ集合）。migration 0174 の列 `display_key`（トリガーで埋める）が、保存した表示名の
 /// 前後から探す名前の側（`str::trim`）と同じ空白を除く。
 #[cfg(test)]
 const UNICODE_WHITESPACE: &str = "\u{9}\u{a}\u{b}\u{c}\u{d}\u{20}\u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
@@ -174,24 +199,15 @@ impl ArtifactStore {
             return Err(ArtifactError::NotFound);
         }
         // 1. 自分が持ち主のもの（新しいもの）。持ち主の列で見えるので OpenFGA に問わない。
-        // 版の表を表示名の列の索引（`artifact_version_display_key_idx`・migration 0174）から引き、現行の版だけを残す。
-        let own: Option<Uuid> = sqlx::query_scalar(
-            "SELECT a.id \
-             FROM artifact_version v \
-             JOIN artifact a \
-               ON a.tenant_id = v.tenant_id AND a.id = v.artifact_id AND a.current_version = v.version \
-             WHERE v.tenant_id = $1 AND v.display_key = $4 \
-               AND a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL AND a.owner = $5 \
-             ORDER BY a.updated_at DESC, a.id DESC LIMIT 1"
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(kind.as_str())
-        .bind(wanted)
-        .bind(&ctx.principal().id)
-        .fetch_optional(&self.db)
-        .await
-        .map_err(map_db)?;
+        let own: Option<Uuid> = sqlx::query_scalar(DISPLAY_NAME_OWN_SQL)
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(kind.as_str())
+            .bind(wanted)
+            .bind(&ctx.principal().id)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(map_db)?;
         if let Some(id) = own {
             return self.get(ctx, id, trace_id).await;
         }
@@ -199,27 +215,18 @@ impl ArtifactStore {
         //    見える古いものを取りこぼさない）。
         let mut after: Option<(DateTime<Utc>, Uuid)> = None;
         loop {
-            let page: Vec<Candidate> = sqlx::query_as(
-                "SELECT a.id, a.owner, a.updated_at \
-                 FROM artifact_version v \
-                 JOIN artifact a \
-                   ON a.tenant_id = v.tenant_id AND a.id = v.artifact_id AND a.current_version = v.version \
-                 WHERE v.tenant_id = $1 AND v.display_key = $4 \
-                   AND a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL AND a.owner <> $5 \
-                   AND ($6::timestamptz IS NULL OR (a.updated_at, a.id) < ($6, $7)) \
-                 ORDER BY a.updated_at DESC, a.id DESC LIMIT $8"
-            )
-            .bind(ctx.tenant_id())
-            .bind(ctx.org())
-            .bind(kind.as_str())
-            .bind(wanted)
-            .bind(&ctx.principal().id)
-            .bind(after.map(|(t, _)| t))
-            .bind(after.map(|(_, id)| id))
-            .bind(i64::try_from(CHUNK).unwrap_or(200))
-            .fetch_all(&self.db)
-            .await
-            .map_err(map_db)?;
+            let page: Vec<Candidate> = sqlx::query_as(DISPLAY_NAME_OTHERS_SQL)
+                .bind(ctx.tenant_id())
+                .bind(ctx.org())
+                .bind(kind.as_str())
+                .bind(wanted)
+                .bind(&ctx.principal().id)
+                .bind(after.map(|(t, _)| t))
+                .bind(after.map(|(_, id)| id))
+                .bind(i64::try_from(CHUNK).unwrap_or(200))
+                .fetch_all(&self.db)
+                .await
+                .map_err(map_db)?;
             let picked = self.pick_visible(ctx, &page, 1).await?;
             if let Some(id) = picked.ids.first().copied() {
                 return self.get(ctx, id, trace_id).await;
@@ -250,7 +257,7 @@ mod tests {
 
     #[test]
     fn display_key_column_trims_the_same_whitespace() {
-        // 生成列 display_key（migration 0174）が除く空白は、Rust の空白の集合（探す名前の側・`str::trim`）と同じ。
+        // 列 display_key（migration 0174 のトリガー・埋め戻し）が除く空白は、Rust の空白の集合（探す名前の側・`str::trim`）と同じ。
         let migration = include_str!("../../../migrations/0174_artifact_display_name_idx.sql");
         let escaped = UNICODE_WHITESPACE
             .chars()

@@ -5,7 +5,7 @@ migration に**書けない**、あるいは**書くと危険な** DB 作業を�
 
 対象は「既に大きく育った本番 DB」だけである。**新規 DB・CI・小規模環境では何もしなくてよい。**
 
-§1 は migration 0062（#438）、§2 は migration 0063（#440）を前提にする。どちらも未マージなら
+§1 は migration 0062（#438）、§2 は migration 0063（#440）、§8 は migration 0174 を前提にする。どちらも未マージなら
 その節はまだ効かない（対象の index / 設定が存在しない）。
 
 関連: `docs/guides/db-observability.md`（何が遅いかを見つける側・#442。**未マージ**なので、
@@ -357,3 +357,42 @@ RLS の付いた表では、leakproof でない演算子（jsonb の `->>`・`?`
 保存生成列の追加は既存行の計算と表の書き直しを伴う。索引作成も通常の `CREATE INDEX` で、
 `doc_block` のロックを migration のコミットまで保持する。大量のブロックがある環境では、保守時間帯に
 適用する。ロックの取得待ちは5秒で打ち切るが、取得後の実行時間はデータ量と環境に依存する。
+
+---
+
+## 8. ワークフローの表示名の照合の列と索引（migration 0174・shiki-test#110）
+
+`artifact_version` に `display_key` 列・それを埋めるトリガー・現行版の埋め戻し・部分索引を足す。列の追加は
+メタデータだけで表を書き換えないが、**埋め戻しの UPDATE（現行版の数だけ）と CREATE INDEX（表を 1 回読む・その間は
+書き込みが待たされる）** は起動時 migration の中で走る。大きな DB ではデプロイ前に下を流しておく（migration の
+3・4 はほぼ何もしなくなる）。どの段も何度流してもよい。
+
+```sql
+-- 1. 列とトリガー（短い・すぐ終わる）: migration 0174 の 1・2 をそのまま流す
+--    （ファイルの「1. 列」から「2. 新しい行・本文の更新を埋める」の終わりまで）。
+
+-- 2. 既存の現行版を分割して埋める（埋まるまで繰り返す。1 回 5,000 行）
+UPDATE artifact_version v
+   SET display_key = btrim(v.body ->> 'display_name', E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')
+  FROM (SELECT v2.tenant_id, v2.artifact_id, v2.version
+          FROM artifact_version v2
+          JOIN artifact a ON a.tenant_id = v2.tenant_id AND a.id = v2.artifact_id AND a.current_version = v2.version
+         WHERE v2.display_key IS NULL AND v2.body ? 'display_name'
+         LIMIT 5000) t
+ WHERE v.tenant_id = t.tenant_id AND v.artifact_id = t.artifact_id AND v.version = t.version;
+
+-- 3. 索引をアプリを止めずに作る（psql から・単独セッションで）
+CREATE INDEX CONCURRENTLY IF NOT EXISTS artifact_version_display_key_idx
+    ON artifact_version (tenant_id, display_key)
+    WHERE display_key IS NOT NULL;
+-- 途中で失敗すると無効な索引が残る。その場合は落としてからやり直す:
+SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+DROP INDEX CONCURRENTLY artifact_version_display_key_idx;
+```
+
+確かめ方: 埋め残しが無いこと（`SELECT count(*) FROM artifact_version v JOIN artifact a ON a.tenant_id = v.tenant_id
+AND a.id = v.artifact_id AND a.current_version = v.version WHERE v.display_key IS NULL AND v.body ? 'display_name'`
+が 0）と、索引が有効なこと（`pg_index.indisvalid`）。埋め残しがあっても照合で見つからないだけで、壊れはしない
+（内部名での解決は従来どおり）。戻すときは `DROP TRIGGER artifact_version_display_key ON artifact_version;
+DROP INDEX CONCURRENTLY artifact_version_display_key_idx; ALTER TABLE artifact_version DROP COLUMN display_key;`。
+

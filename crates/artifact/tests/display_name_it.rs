@@ -182,3 +182,64 @@ async fn display_name_finds_visible_match_behind_many_hidden_ones() {
         .unwrap();
     assert_eq!(found.id, own.id);
 }
+
+/// 表示名の照合の SQL（`get_by_display_name` と同じもの）が、テナントの RLS の下（実行時ロール `shiki_runtime`・
+/// 非 superuser・NOBYPASSRLS・テナントの文脈つき）で、migration 0174 の索引 `artifact_version_display_key_idx` を
+/// 使えること（式の索引のように RLS の下で使えない形に戻したら落ちる）。小さい表でも索引の可否を確かめるため、
+/// Seq Scan を選ばせない設定で実行計画を読む。
+#[tokio::test]
+async fn display_name_lookup_uses_the_index_under_rls() {
+    let Some(pool) = setup().await else { return };
+    let authz = Arc::new(Shown::default());
+    let store = ArtifactStore::new(pool.clone(), Arc::clone(&authz) as Arc<dyn AuthzClient>);
+    let tenant = format!("t-{}", uuid::Uuid::new_v4().simple());
+    let bob = ctx(&tenant, "bob");
+    for i in 0..20 {
+        store
+            .create(
+                &bob,
+                wf(&format!("flow-plan-{i}"), &format!("受付 {i}")),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    for (sql, extra) in [
+        (artifact::DISPLAY_NAME_OWN_SQL, false),
+        (artifact::DISPLAY_NAME_OTHERS_SQL, true),
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE shiki_runtime")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(&tenant)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let explain = format!("EXPLAIN {sql}");
+        let mut q = sqlx::query_scalar::<_, String>(&explain)
+            .bind(&tenant)
+            .bind("acme")
+            .bind("workflow")
+            .bind("受付 3")
+            .bind("alice");
+        if extra {
+            q = q
+                .bind(None::<chrono::DateTime<chrono::Utc>>)
+                .bind(None::<uuid::Uuid>)
+                .bind(200_i64);
+        }
+        let plan = q.fetch_all(&mut *tx).await.unwrap().join("\n");
+        tx.rollback().await.unwrap();
+        assert!(
+            plan.contains("artifact_version_display_key_idx"),
+            "RLS の下で表示名の索引を使っていない:\n{plan}"
+        );
+    }
+}

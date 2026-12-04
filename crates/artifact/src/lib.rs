@@ -29,7 +29,10 @@ pub use model::{
     Artifact, ArtifactKind, ArtifactRole, ArtifactVersion, ConflictReason, VersionMeta,
 };
 pub use publish::Publication;
-pub use search::{SearchPage, SearchRequest, MAX_SEARCH_QUERY_CHARS};
+pub use search::{
+    SearchPage, SearchRequest, DISPLAY_NAME_OTHERS_SQL, DISPLAY_NAME_OWN_SQL,
+    MAX_SEARCH_QUERY_CHARS,
+};
 pub use store::{ArtifactPage, ArtifactPosition, ArtifactStore, NewArtifact, SkillSummary};
 
 /// アーティファクト操作のエラー。
