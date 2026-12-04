@@ -154,7 +154,7 @@ const PENDING_SELECT: &str = "\
       LEFT JOIN workflow_trigger t \
         ON t.tenant_id = f.tenant_id AND t.trigger_id = f.trigger_id \
       LEFT JOIN workflow_registration r \
-        ON r.tenant_id = t.tenant_id AND r.workflow_id = t.workflow_id \
+        ON r.tenant_id = f.tenant_id AND r.workflow_id = t.workflow_id \
       LEFT JOIN webhook_delivery d \
         ON f.event_id < 0 AND d.tenant_id = f.tenant_id AND d.id = -f.event_id \
      WHERE f.outcome = 'pending' ";
@@ -401,6 +401,8 @@ impl SchedulerStore {
         tenant_scope: Option<&str>,
         launcher: &dyn RunLauncher,
     ) -> Result<RetryReport, SchedulerStoreError> {
+        // querylint: allow(scope) scheduler の再試行は全テナントの pending を走査する（`tenant_scope` で絞れる）。
+        // 1 件ずつの起動は行の tenant と、トリガの workflow_id から引いた org で行う
         let rows: Vec<PendingRow> = sqlx::query_as(&format!(
             "{PENDING_SELECT} AND f.next_attempt_at <= $1 \
                AND (($2::text IS NULL) OR (f.tenant_id = $2)) \
@@ -441,6 +443,7 @@ impl SchedulerStore {
         event_id: i64,
         launcher: &dyn RunLauncher,
     ) -> Result<Option<FireOutcome>, SchedulerStoreError> {
+        // org-sql: allow(発火の行は tenant と trigger_id で決まり、org はトリガの workflow_id から決まる)
         let row: Option<PendingRow> = sqlx::query_as(&format!(
             "{PENDING_SELECT} AND f.tenant_id = $1 AND f.trigger_id = $2 AND f.event_id = $3"
         ))

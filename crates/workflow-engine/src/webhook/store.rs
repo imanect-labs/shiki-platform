@@ -216,6 +216,7 @@ impl WebhookStore {
     pub async fn issue(
         &self,
         tenant: &TenantId,
+        org: &str,
         workflow_id: Uuid,
         created_by: &str,
     ) -> Result<IssuedWebhook, WebhookError> {
@@ -223,9 +224,10 @@ impl WebhookStore {
             return Err(WebhookError::Disabled);
         }
         let mut tx = self.tenant_tx(tenant).await?;
-        let org = live_workflow_org(&mut tx, tenant.as_str(), workflow_id)
-            .await?
-            .ok_or(WebhookError::NotFound)?;
+        if !live_workflow_in_org(&mut tx, tenant.as_str(), org, workflow_id).await? {
+            return Err(WebhookError::NotFound);
+        }
+        let org = org.to_string();
         let webhook_id = Uuid::new_v4();
         let token = new_token();
         let secret = new_secret();
@@ -271,16 +273,18 @@ impl WebhookStore {
     async fn lock_row(
         tx: &mut PgConnection,
         tenant_id: &str,
+        org: &str,
         workflow_id: Uuid,
         webhook_id: Uuid,
     ) -> Result<SealedRow, WebhookError> {
         sqlx::query_as::<_, SealedRow>(&format!(
             "SELECT {SEALED_COLUMNS} FROM workflow_webhook \
-             WHERE tenant_id = $1 AND webhook_id = $2 AND workflow_id = $3 FOR UPDATE"
+             WHERE tenant_id = $1 AND org = $4 AND webhook_id = $2 AND workflow_id = $3 FOR UPDATE"
         ))
         .bind(tenant_id)
         .bind(webhook_id)
         .bind(workflow_id)
+        .bind(org)
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_db)?
@@ -292,6 +296,7 @@ impl WebhookStore {
     pub async fn rotate_secret(
         &self,
         tenant: &TenantId,
+        org: &str,
         workflow_id: Uuid,
         webhook_id: Uuid,
         revoke_previous: bool,
@@ -300,7 +305,7 @@ impl WebhookStore {
             return Err(WebhookError::Disabled);
         }
         let mut tx = self.tenant_tx(tenant).await?;
-        let row = Self::lock_row(&mut tx, tenant.as_str(), workflow_id, webhook_id).await?;
+        let row = Self::lock_row(&mut tx, tenant.as_str(), org, workflow_id, webhook_id).await?;
         let dek = unwrap_dek(self.keys.as_ref(), &row).await?;
         let seal = row_seal(tenant.as_str(), &row.org, webhook_id);
         let secret = new_secret();
@@ -323,7 +328,7 @@ impl WebhookStore {
                  prev_secret_sealed = $5, prev_secret_nonce = $6, \
                  prev_secret_expires_at = CASE WHEN $5::bytea IS NULL THEN NULL ELSE now() + $7 END, \
                  enc_version = $8, rotated_at = now() \
-             WHERE tenant_id = $1 AND webhook_id = $2",
+             WHERE tenant_id = $1 AND org = $9 AND webhook_id = $2",
         )
         .bind(tenant.as_str())
         .bind(webhook_id)
@@ -333,6 +338,7 @@ impl WebhookStore {
         .bind(prev.as_ref().map(|p| p.nonce.clone()))
         .bind(PREV_SECRET_GRACE)
         .bind(ROW_SEAL_ENC_VERSION)
+        .bind(org)
         .execute(&mut *tx)
         .await
         .map_err(map_db)?;
@@ -344,6 +350,7 @@ impl WebhookStore {
     pub async fn rotate_url(
         &self,
         tenant: &TenantId,
+        org: &str,
         workflow_id: Uuid,
         webhook_id: Uuid,
     ) -> Result<String, WebhookError> {
@@ -351,7 +358,7 @@ impl WebhookStore {
             return Err(WebhookError::Disabled);
         }
         let mut tx = self.tenant_tx(tenant).await?;
-        let row = Self::lock_row(&mut tx, tenant.as_str(), workflow_id, webhook_id).await?;
+        let row = Self::lock_row(&mut tx, tenant.as_str(), org, workflow_id, webhook_id).await?;
         let dek = unwrap_dek(self.keys.as_ref(), &row).await?;
         let seal = row_seal(tenant.as_str(), &row.org, webhook_id);
         let token = new_token();
@@ -360,13 +367,14 @@ impl WebhookStore {
         sqlx::query(
             "UPDATE workflow_webhook SET token_hash = $3, token_sealed = $4, token_nonce = $5, \
                  rotated_at = now() \
-             WHERE tenant_id = $1 AND webhook_id = $2",
+             WHERE tenant_id = $1 AND org = $6 AND webhook_id = $2",
         )
         .bind(tenant.as_str())
         .bind(webhook_id)
         .bind(&hash[..])
         .bind(&token_s.ciphertext)
         .bind(&token_s.nonce)
+        .bind(org)
         .execute(&mut *tx)
         .await
         .map_err(map_db)?;
@@ -385,16 +393,19 @@ impl WebhookStore {
     pub async fn delete(
         &self,
         tenant: &TenantId,
+        org: &str,
         workflow_id: Uuid,
         webhook_id: Uuid,
     ) -> Result<(), WebhookError> {
         let mut tx = self.tenant_tx(tenant).await?;
         let n = sqlx::query(
-            "DELETE FROM workflow_webhook WHERE tenant_id = $1 AND webhook_id = $2 AND workflow_id = $3",
+            "DELETE FROM workflow_webhook \
+             WHERE tenant_id = $1 AND org = $4 AND webhook_id = $2 AND workflow_id = $3",
         )
         .bind(tenant.as_str())
         .bind(webhook_id)
         .bind(workflow_id)
+        .bind(org)
         .execute(&mut *tx)
         .await
         .map_err(map_db)?
@@ -410,6 +421,7 @@ impl WebhookStore {
     pub async fn list(
         &self,
         tenant: &TenantId,
+        org: &str,
         workflow_id: Uuid,
     ) -> Result<Vec<WebhookView>, WebhookError> {
         #[derive(sqlx::FromRow)]
@@ -423,10 +435,11 @@ impl WebhookStore {
         let mut tx = self.tenant_tx(tenant).await?;
         let rows: Vec<Row> = sqlx::query_as(&format!(
             "SELECT webhook_id, created_at, rotated_at, {SEALED_COLUMNS} FROM workflow_webhook \
-             WHERE tenant_id = $1 AND workflow_id = $2 ORDER BY created_at, webhook_id"
+             WHERE tenant_id = $1 AND org = $3 AND workflow_id = $2 ORDER BY created_at, webhook_id"
         ))
         .bind(tenant.as_str())
         .bind(workflow_id)
+        .bind(org)
         .fetch_all(&mut *tx)
         .await
         .map_err(map_db)?;
@@ -460,14 +473,17 @@ impl WebhookStore {
     pub async fn ids_of_workflow(
         &self,
         tenant: &TenantId,
+        org: &str,
         workflow_id: Uuid,
     ) -> Result<BTreeSet<String>, WebhookError> {
         let mut tx = self.tenant_tx(tenant).await?;
         let ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT webhook_id FROM workflow_webhook WHERE tenant_id = $1 AND workflow_id = $2",
+            "SELECT webhook_id FROM workflow_webhook \
+             WHERE tenant_id = $1 AND org = $3 AND workflow_id = $2",
         )
         .bind(tenant.as_str())
         .bind(workflow_id)
+        .bind(org)
         .fetch_all(&mut *tx)
         .await
         .map_err(map_db)?;
@@ -482,16 +498,19 @@ impl WebhookStore {
     pub async fn recent_deliveries(
         &self,
         tenant: &TenantId,
+        org: &str,
         workflow_id: Uuid,
         webhook_id: Uuid,
     ) -> Result<Vec<DeliveryView>, WebhookError> {
         let mut tx = self.tenant_tx(tenant).await?;
         let owned: Option<i32> = sqlx::query_scalar(
-            "SELECT 1 FROM workflow_webhook WHERE tenant_id = $1 AND webhook_id = $2 AND workflow_id = $3",
+            "SELECT 1 FROM workflow_webhook \
+             WHERE tenant_id = $1 AND org = $4 AND webhook_id = $2 AND workflow_id = $3",
         )
         .bind(tenant.as_str())
         .bind(webhook_id)
         .bind(workflow_id)
+        .bind(org)
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_db)?;
@@ -518,21 +537,24 @@ impl WebhookStore {
     }
 }
 
-/// 削除されていないワークフローの org（無ければ `None`）。
-async fn live_workflow_org(
+/// 削除されていないワークフローがこの org にあるか。
+async fn live_workflow_in_org(
     conn: &mut PgConnection,
     tenant_id: &str,
+    org: &str,
     workflow_id: Uuid,
-) -> Result<Option<String>, WebhookError> {
-    sqlx::query_scalar(
-        "SELECT org FROM artifact \
-         WHERE tenant_id = $1 AND id = $2 AND kind = 'workflow' AND deleted_at IS NULL",
+) -> Result<bool, WebhookError> {
+    let found: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM artifact \
+         WHERE tenant_id = $1 AND org = $3 AND id = $2 AND kind = 'workflow' AND deleted_at IS NULL",
     )
     .bind(tenant_id)
     .bind(workflow_id)
+    .bind(org)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(map_db)
+    .map_err(map_db)?;
+    Ok(found.is_some())
 }
 
 async fn insert_route(

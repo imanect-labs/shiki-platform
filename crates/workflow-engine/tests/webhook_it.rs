@@ -39,6 +39,9 @@ use workflow_engine::webhook::{
 };
 use workflow_engine::{BucketConfig, LaunchOutcome, RunLauncher, SchedulerStore, TokenBucket};
 
+/// このテストのワークフローの org（テナント・artifact・登録の行と同じ）。
+const ORG: &str = "acme";
+
 /// 起動を数え、ペイロードを控える launcher。`fail_first` 回までは一時失敗を返す。
 #[derive(Default)]
 struct Launcher {
@@ -252,7 +255,7 @@ async fn hook(env: &Env, filter: Option<Value>) -> Hook {
     let workflow_id = env.workflow(&tenant).await;
     let issued = env
         .store
-        .issue(&tenant, workflow_id, "alice")
+        .issue(&tenant, ORG, workflow_id, "alice")
         .await
         .unwrap();
     let trigger_id = env
@@ -428,7 +431,7 @@ async fn a_signed_post_starts_one_run_and_resends_do_not_add_runs() {
     // 最近の受信（新しい順・結果つき・本文なし）。
     let recent = env
         .store
-        .recent_deliveries(&h.tenant, h.workflow_id, h.webhook_id)
+        .recent_deliveries(&h.tenant, ORG, h.workflow_id, h.webhook_id)
         .await
         .unwrap();
     assert_eq!(recent.len(), 2);
@@ -567,12 +570,14 @@ async fn unreachable_states_are_one_404_and_restoring_keeps_the_url() {
         .unwrap());
     assert_eq!(send_ok(h.token.clone()).await, IntakeOutcome::NotFound);
     assert!(matches!(
-        env.store.issue(&h.tenant, h.workflow_id, "alice").await,
+        env.store
+            .issue(&h.tenant, ORG, h.workflow_id, "alice")
+            .await,
         Err(WebhookError::Disabled)
     ));
     assert!(matches!(
         env.store
-            .rotate_url(&h.tenant, h.workflow_id, h.webhook_id)
+            .rotate_url(&h.tenant, ORG, h.workflow_id, h.webhook_id)
             .await,
         Err(WebhookError::Disabled)
     ));
@@ -589,7 +594,7 @@ async fn unreachable_states_are_one_404_and_restoring_keeps_the_url() {
     // 受け口を指さない版を有効化。
     let elsewhere = env
         .store
-        .issue(&h.tenant, h.workflow_id, "alice")
+        .issue(&h.tenant, ORG, h.workflow_id, "alice")
         .await
         .unwrap();
     env.enable(&h.tenant, h.workflow_id, 2, elsewhere.webhook_id, None)
@@ -621,18 +626,18 @@ async fn unreachable_states_are_one_404_and_restoring_keeps_the_url() {
     // URL の作り直し: 前の URL はすぐ 404・鍵はそのまま・作り直した後も URL を見られる。
     let new_token = env
         .store
-        .rotate_url(&h.tenant, h.workflow_id, h.webhook_id)
+        .rotate_url(&h.tenant, ORG, h.workflow_id, h.webhook_id)
         .await
         .unwrap();
     assert_eq!(send_ok(h.token.clone()).await, IntakeOutcome::NotFound);
     accepted(&send_ok(new_token.clone()).await);
-    let views = env.store.list(&h.tenant, h.workflow_id).await.unwrap();
+    let views = env.store.list(&h.tenant, ORG, h.workflow_id).await.unwrap();
     let view = views.iter().find(|v| v.webhook_id == h.webhook_id).unwrap();
     assert_eq!(view.token, new_token);
 
     // 消去: 経路と受信の記録も消え、404。
     env.store
-        .delete(&h.tenant, h.workflow_id, h.webhook_id)
+        .delete(&h.tenant, ORG, h.workflow_id, h.webhook_id)
         .await
         .unwrap();
     assert_eq!(send_ok(new_token).await, IntakeOutcome::NotFound);
@@ -669,18 +674,18 @@ async fn secret_rotation_keeps_the_previous_key_for_the_grace_only() {
     };
     let second = env
         .store
-        .rotate_secret(&h.tenant, h.workflow_id, h.webhook_id, false)
+        .rotate_secret(&h.tenant, ORG, h.workflow_id, h.webhook_id, false)
         .await
         .unwrap();
     assert_ne!(second, h.secret);
     accepted(&send(&intake, &h.token, &ip, &h.secret, &body(), None).await);
     accepted(&send(&intake, &h.token, &ip, &second, &body(), None).await);
-    let views = env.store.list(&h.tenant, h.workflow_id).await.unwrap();
+    let views = env.store.list(&h.tenant, ORG, h.workflow_id).await.unwrap();
     assert!(views[0].prev_secret_expires_at.is_some());
     // 猶予中にもう一度作り直すと、最初の鍵はすぐに無効（前の鍵の枠は 1 つ）。
     let third = env
         .store
-        .rotate_secret(&h.tenant, h.workflow_id, h.webhook_id, false)
+        .rotate_secret(&h.tenant, ORG, h.workflow_id, h.webhook_id, false)
         .await
         .unwrap();
     assert_eq!(
@@ -705,7 +710,7 @@ async fn secret_rotation_keeps_the_previous_key_for_the_grace_only() {
     // 前の鍵をすぐ無効にする作り直し。
     let fourth = env
         .store
-        .rotate_secret(&h.tenant, h.workflow_id, h.webhook_id, true)
+        .rotate_secret(&h.tenant, ORG, h.workflow_id, h.webhook_id, true)
         .await
         .unwrap();
     assert_eq!(
@@ -717,12 +722,14 @@ async fn secret_rotation_keeps_the_previous_key_for_the_grace_only() {
     let stranger = env.workflow(&h.tenant).await;
     assert!(matches!(
         env.store
-            .rotate_secret(&h.tenant, stranger, h.webhook_id, true)
+            .rotate_secret(&h.tenant, ORG, stranger, h.webhook_id, true)
             .await,
         Err(WebhookError::NotFound)
     ));
     assert!(matches!(
-        env.store.delete(&h.tenant, stranger, h.webhook_id).await,
+        env.store
+            .delete(&h.tenant, ORG, stranger, h.webhook_id)
+            .await,
         Err(WebhookError::NotFound)
     ));
 }
@@ -742,7 +749,7 @@ async fn sealed_columns_are_bound_to_their_row_and_purpose() {
     .await
     .unwrap();
     assert!(matches!(
-        env.store.list(&h.tenant, h.workflow_id).await,
+        env.store.list(&h.tenant, ORG, h.workflow_id).await,
         Err(WebhookError::Crypto(_))
     ));
     // 別の行（別テナント）の暗号素材をまるごと写しても開けない。
@@ -758,7 +765,7 @@ async fn sealed_columns_are_bound_to_their_row_and_purpose() {
     .await
     .unwrap();
     assert!(matches!(
-        env.store.list(&g.tenant, g.workflow_id).await,
+        env.store.list(&g.tenant, ORG, g.workflow_id).await,
         Err(WebhookError::Crypto(_))
     ));
 }
@@ -786,7 +793,7 @@ async fn filtered_deliveries_are_recorded_without_firing() {
     // 送り直しも同じ受信。
     let recent = env
         .store
-        .recent_deliveries(&h.tenant, h.workflow_id, h.webhook_id)
+        .recent_deliveries(&h.tenant, ORG, h.workflow_id, h.webhook_id)
         .await
         .unwrap();
     assert_eq!(recent[0].delivery_id, id);
@@ -839,7 +846,7 @@ async fn pending_firings_retry_once_and_skip_when_the_trigger_moved() {
     accepted(&send(&intake2, &h.token, &ip, &h.secret, br#"{"n":2}"#, None).await);
     let elsewhere = env
         .store
-        .issue(&h.tenant, h.workflow_id, "alice")
+        .issue(&h.tenant, ORG, h.workflow_id, "alice")
         .await
         .unwrap();
     env.enable(&h.tenant, h.workflow_id, 2, elsewhere.webhook_id, None)
@@ -1032,7 +1039,7 @@ async fn rate_limits_apply_per_webhook_and_tenant_and_count_only_failures_per_ip
     let intake = env.intake(Arc::new(Launcher::default()), tenant_tight);
     let u = hook(&env, None).await;
     let w2 = env.workflow(&u.tenant).await;
-    let issued2 = env.store.issue(&u.tenant, w2, "alice").await.unwrap();
+    let issued2 = env.store.issue(&u.tenant, ORG, w2, "alice").await.unwrap();
     env.enable(&u.tenant, w2, 1, issued2.webhook_id, None).await;
     let ip3 = self::ip();
     accepted(&send(&intake, &u.token, &ip3, &u.secret, &body(), None).await);
@@ -1127,7 +1134,7 @@ async fn store_reports_ids_and_refuses_missing_workflows() {
     let h = hook(&env, None).await;
     let ids = env
         .store
-        .ids_of_workflow(&h.tenant, h.workflow_id)
+        .ids_of_workflow(&h.tenant, ORG, h.workflow_id)
         .await
         .unwrap();
     assert_eq!(
@@ -1136,17 +1143,66 @@ async fn store_reports_ids_and_refuses_missing_workflows() {
     );
     // 削除済み・無いワークフローには発行できない。
     assert!(matches!(
-        env.store.issue(&h.tenant, Uuid::new_v4(), "alice").await,
+        env.store
+            .issue(&h.tenant, ORG, Uuid::new_v4(), "alice")
+            .await,
         Err(WebhookError::NotFound)
     ));
     // ほかのワークフローの受け口の最近の受信は見えない。
     let stranger = env.workflow(&h.tenant).await;
     assert!(matches!(
         env.store
-            .recent_deliveries(&h.tenant, stranger, h.webhook_id)
+            .recent_deliveries(&h.tenant, ORG, stranger, h.webhook_id)
             .await,
         Err(WebhookError::NotFound)
     ));
+    // 別の org からは、同じテナントでも受け口を見られず、発行も作り直しもできない（org は隔離境界・PIT-45）。
+    let other = "other-org";
+    assert!(env
+        .store
+        .list(&h.tenant, other, h.workflow_id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(env
+        .store
+        .ids_of_workflow(&h.tenant, other, h.workflow_id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(matches!(
+        env.store
+            .issue(&h.tenant, other, h.workflow_id, "mallory")
+            .await,
+        Err(WebhookError::NotFound)
+    ));
+    for res in [
+        env.store
+            .rotate_url(&h.tenant, other, h.workflow_id, h.webhook_id)
+            .await
+            .map(|_| ()),
+        env.store
+            .rotate_secret(&h.tenant, other, h.workflow_id, h.webhook_id, true)
+            .await
+            .map(|_| ()),
+        env.store
+            .recent_deliveries(&h.tenant, other, h.workflow_id, h.webhook_id)
+            .await
+            .map(|_| ()),
+        env.store
+            .delete(&h.tenant, other, h.workflow_id, h.webhook_id)
+            .await,
+    ] {
+        assert!(matches!(res, Err(WebhookError::NotFound)), "{res:?}");
+    }
+    assert_eq!(
+        env.store
+            .list(&h.tenant, ORG, h.workflow_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     // 停止スイッチの既定はオフ。
     let fresh = env.tenant(false).await;
     sqlx::query("UPDATE tenant SET workflow_webhook_enabled = DEFAULT WHERE tenant_id = $1")
@@ -1157,7 +1213,7 @@ async fn store_reports_ids_and_refuses_missing_workflows() {
     assert!(!env.store.tenant_enabled(&fresh).await.unwrap());
     let w = env.workflow(&fresh).await;
     assert!(matches!(
-        env.store.issue(&fresh, w, "alice").await,
+        env.store.issue(&fresh, ORG, w, "alice").await,
         Err(WebhookError::Disabled)
     ));
 }

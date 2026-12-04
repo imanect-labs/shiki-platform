@@ -59,6 +59,7 @@ const HIDDEN_HEADERS: &[&str] = &[
 
 /// 手順の 3. の引き当て（`$1`=tenant_id・`$2`=webhook_id）。source はリテラルで書く（部分索引
 /// `workflow_trigger_webhook_idx` の述語を汎用プランでも満たすため。値は語彙の `webhook.received` と同じ）。
+// org-sql: allow(匿名の受信はトークンから引くので org は受け口の行から決まる。行の org を返し、run はその org で起こす)
 const LOOKUP_SQL: &str = "SELECT w.workflow_id, t.trigger_id, t.spec->'filter' AS filter, \
                     w.org, w.token_sealed, w.token_nonce, w.secret_sealed, w.secret_nonce, \
                     w.prev_secret_sealed, w.prev_secret_nonce, w.prev_secret_expires_at, \
@@ -483,6 +484,7 @@ impl WebhookIntake {
     async fn lookup(&self, token: &str) -> Result<Option<Found>, IntakeError> {
         let hash = token_hash(token);
         // 経路の表は RLS の対象外（テナントの分からない要求から引く）。
+        // tenant-sql: allow(トークンの sha256 からテナントを引く表。テナントはこの結果で決まる)
         let route: Option<(String, Uuid)> = sqlx::query_as(
             "SELECT tenant_id, webhook_id FROM workflow_webhook_route WHERE token_hash = $1",
         )
@@ -591,6 +593,7 @@ impl WebhookIntake {
         let mut tx = self.db.begin().await?;
         storage::db_tenant::set_tenant(&mut tx, &tenant).await?;
         // queued の上限なら何も書かない（送り手は後で同じ要求を送り直せる）。
+        // org-sql: allow(上限はワークフローごと。workflow_id がワークフローの org を決めるので org で数を割らない)
         let queued: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM workflow_run \
              WHERE tenant_id = $1 AND workflow_id = $2 AND status = 'queued'",
