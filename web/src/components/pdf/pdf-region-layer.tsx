@@ -44,6 +44,7 @@ export function PdfRegionLayer({
   page,
   enabled,
   synced = true,
+  oriented = true,
   selections,
   onSelect,
   precision = "area",
@@ -59,6 +60,9 @@ export function PdfRegionLayer({
   /// （外すとフォーカスが落ち、キーボードで調整中の範囲が消え、矢印がページ送りに渡る）。
   /// 画面座標から PDF 座標へ写す指の操作だけを止める。
   synced?: boolean;
+  /// viewport の回転が表示中の回転に追いついているか。追いつくまではキーを受けるだけで何もしない
+  /// （古い回転の座標系で動かすと、押した方向と画面上の動きがずれる）。
+  oriented?: boolean;
   selections: PdfExcerpt[];
   precision?: SelectionPrecision;
   units?: FineUnit[];
@@ -276,13 +280,9 @@ export function PdfRegionLayer({
     // 層が扱うキーは、文字座標の計測待ちでも先に消費する（ビューアのページ送りへ渡さない）。
     e.preventDefault();
     e.stopPropagation();
+    // 回転の反映待ち・細かい文字座標の計測待ちは、調整も確定もしない（調整中の範囲は残す）。
+    if (!oriented || unavailable(kind)) return;
     if (arrow) {
-      // 位置・大きさの調整は PDF 座標で持つので計測待ちでも受け付ける。取得の失敗だけは知らせて止める。
-      const error = errorFor(kind);
-      if (error) {
-        setNote(error);
-        return;
-      }
       const selected = selections.find((s) => s.id === id);
       const bounds =
         keyboard.current && keyboard.current.id === id
@@ -315,8 +315,6 @@ export function PdfRegionLayer({
       setPreview({ bbox, id });
     }
     if (e.key === "Enter" || e.key === " ") {
-      // 確定は細かい文字座標が揃ってから（調整中の範囲は捨てずに残す）。
-      if (unavailable(kind)) return;
       const selected = selections.find((s) => s.id === id);
       const bbox =
         keyboard.current && keyboard.current.id === id

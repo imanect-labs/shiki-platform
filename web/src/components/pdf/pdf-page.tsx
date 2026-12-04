@@ -415,6 +415,7 @@ export function PdfPage({
           page={pageNumber}
           enabled={regionSelection.enabled}
           synced={size.w === width && size.rotation === rotation}
+          oriented={size.rotation === rotation}
           selections={regionSelection.selections}
           precision={regionSelection.precision}
           units={fineUnits?.viewport === size.viewport ? fineUnits.values : []}

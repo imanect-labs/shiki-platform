@@ -1248,10 +1248,15 @@ test("文字座標の計測待ちでも、行の範囲の矢印はページ送�
       await route.fallback();
     },
   );
-  await page.getByRole("button", { name: "文字情報を再読み込み" }).click();
   const box = page.getByTestId("pdf-region-box");
   const before = (await box.getAttribute("data-bbox"))!;
   const move = box.locator("[data-region-move]");
+  // 文字座標が揃っている間に、矢印で範囲を調整しておく（まだ確定しない）。
+  await move.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(box).not.toHaveAttribute("data-bbox", before);
+  const moved = (await box.getAttribute("data-bbox"))!;
+  await page.getByRole("button", { name: "文字情報を再読み込み" }).click();
   await move.focus();
   // 測り直しの最中に表示幅も変える（パネルの開閉・窓の大きさ）。
   await page.setViewportSize({ width: 1000, height: 720 });
@@ -1259,15 +1264,17 @@ test("文字座標の計測待ちでも、行の範囲の矢印はページ送�
   await page.keyboard.press("ArrowRight");
   await expect(move).toBeFocused();
   await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
-  // 矢印での調整は PDF 座標で受け付ける（確定は文字座標が揃うまで待つ）。
-  await expect(box).not.toHaveAttribute("data-bbox", before);
-  const moved = (await box.getAttribute("data-bbox"))!;
+  // 計測待ちの間は、キーを受けるだけで調整も確定もしない（調整中の範囲は残る）。
+  await expect(box).toHaveAttribute("data-bbox", moved);
   await page.keyboard.press("Enter");
-  await expect(layer).toHaveAttribute("aria-busy", "true");
   await expect(box).toHaveAttribute("data-bbox", moved);
   release();
   await expect(layer).toHaveAttribute("aria-busy", "false");
   await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+  // Escape で調整を捨てると元の範囲に戻る（計測待ちの Enter で確定していれば、動かした範囲のまま残る）。
+  await page.keyboard.press("Escape");
+  await expect(box).toHaveAttribute("data-bbox", before);
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
 });
 
 test("別タブのログアウトで表示済みPDFを破棄する", async ({ page }) => {
