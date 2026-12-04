@@ -196,6 +196,9 @@ test("図の値: 棒の長さを変えて保存され、数値の比に戻せる
     await expect(figure).toBeEnabled({ timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
   await figure.click();
+  // 列番号だけでは期間が分からないので、帯の両端の上にある目盛りの文字を添える。
+  await expect(page.getByTestId("slide-figure-from-hint")).toHaveText("7〜9月");
+  await expect(page.getByTestId("slide-figure-span-hint")).toHaveText("10〜12月 まで");
   await page.getByTestId("slide-figure-from-up").click();
   await expect(last).toHaveClass(/\bfrom-9\b/);
   await expect(last).toHaveClass(/\bspan-4\b/);

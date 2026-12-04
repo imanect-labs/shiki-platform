@@ -25,6 +25,10 @@ export interface FigureState {
   /// 工程表の帯の開始列・列数（from- / span-・1〜12）。帯を選んでいなければ null。
   from: number | null;
   span: number | null;
+  /// 帯の開始列・終わりの列の上にある目盛りの文字（`4〜6月` など）。目盛りの行が無い・その列に
+  /// 目盛りが無ければ null。
+  fromLabel: string | null;
+  endLabel: string | null;
   /// グラフ（chart / hbars）の中を選んでいるか。
   fit: boolean;
   /// そのグラフの値がすべて読めて単位が揃い、棒を数値の比に合わせられるか。
@@ -118,6 +122,9 @@ const safeColor = (v: string) => (CSS_COLOR.test(v) ? v : "transparent");
 const intIn = (v: unknown, min: number, max: number): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 
+/// 目盛りの文字の上限（砂箱が切り詰めて送る長さ）。
+const FIGURE_LABEL_MAX = 24;
+
 /// 図の選択状態を検証する。形や値域が崩れていれば「図ではない」（null）として扱い、
 /// 書式状態の残り（取り消し・太字など）は捨てない。
 function parseFigure(value: unknown): FigureState | null {
@@ -129,7 +136,11 @@ function parseFigure(value: unknown): FigureState | null {
   const span = opt(f.span, 1, 12);
   if (bar === undefined || from === undefined || span === undefined) return null;
   if (typeof f.fit !== "boolean" || typeof f.fittable !== "boolean") return null;
-  return { bar, from, span, fit: f.fit, fittable: f.fittable };
+  const label = (v: unknown) => (v === null ? null : typeof v === "string" && v.length <= FIGURE_LABEL_MAX ? v : undefined);
+  const fromLabel = label(f.fromLabel);
+  const endLabel = label(f.endLabel);
+  if (fromLabel === undefined || endLabel === undefined) return null;
+  return { bar, from, span, fromLabel, endLabel, fit: f.fit, fittable: f.fittable };
 }
 
 /// 書式状態を検証する（型・長さが合わなければ破棄＝null。色・揃えは許した書式だけを通す）。

@@ -73,6 +73,26 @@ function drawnCell(cmp: Component): { from: number; span: number } {
   return { from: inCols(classValue(cmp, "from")), span: inCols(classValue(cmp, "span")) };
 }
 
+/// 目盛りの文字の上限（親の検証と同じ。長い文字は末尾を「…」にする）。
+const LABEL_MAX = 24;
+
+/// 工程表の目盛りの行（gantt-scale）のうち、列 col を覆うセルの文字。無ければ null。
+function scaleLabel(cell: Component, col: number): string | null {
+  const row = cell.parent();
+  const gantt = row?.parent();
+  const scale = gantt ? firstChild(gantt, "gantt-scale") : null;
+  if (!scale || scale === row) return null;
+  for (const c of scale.components().models) {
+    if (hasClass(c, "gantt-label")) continue;
+    const { from, span } = drawnCell(c);
+    if (col < from || col >= from + span) continue;
+    const text = (c.getEl()?.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (!text) return null;
+    return text.length > LABEL_MAX ? `${text.slice(0, LABEL_MAX - 1)}…` : text;
+  }
+  return null;
+}
+
 const clampInt = (v: number, min: number, max: number) => Math.min(max, Math.max(min, Math.round(v)));
 
 /// グラフの値の文字（chart-value / hbar-value）か。
@@ -89,6 +109,8 @@ export function readFigure(cmp: Component): FigureState | null {
     bar: bar ? drawnBar(bar.bar, bar.prefix) : null,
     from: drawn ? drawn.from : null,
     span: drawn ? drawn.span : null,
+    fromLabel: cell && drawn ? scaleLabel(cell, drawn.from) : null,
+    endLabel: cell && drawn ? scaleLabel(cell, Math.min(GANTT_COLS, drawn.from + drawn.span - 1)) : null,
     fit: chart !== null,
     fittable: chart !== null && fitPlan(chart) !== null,
   };

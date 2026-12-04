@@ -18,8 +18,11 @@ function Stepper({
   max,
   onStep,
   testId,
+  hint,
 }: {
   label: string;
+  /// 名前の下に淡く添える文字（工程表の目盛りなど）。
+  hint?: string | null;
   value: number;
   display: string;
   min: number;
@@ -30,7 +33,14 @@ function Stepper({
   const keep = (e: React.MouseEvent) => e.preventDefault();
   return (
     <div className="flex items-center justify-between gap-3" data-testid={testId}>
-      <span className="text-[13px]">{label}</span>
+      <span className="min-w-0">
+        <span className="block text-[13px]">{label}</span>
+        {hint ? (
+          <span className="block truncate text-xs text-muted-foreground" data-testid={`${testId}-hint`}>
+            {hint}
+          </span>
+        ) : null}
+      </span>
       <div className="flex items-center gap-0.5">
         <Button
           type="button"
@@ -132,6 +142,7 @@ export function FigureControl({
               max={12}
               onStep={(d) => c()?.figure({ from: d })}
               testId="slide-figure-from"
+              hint={figure?.fromLabel}
             />
             <Stepper
               label="期間"
@@ -141,6 +152,7 @@ export function FigureControl({
               max={13 - from}
               onStep={(d) => c()?.figure({ span: d })}
               testId="slide-figure-span"
+              hint={figure?.endLabel ? `${figure.endLabel} まで` : null}
             />
           </>
         ) : null}

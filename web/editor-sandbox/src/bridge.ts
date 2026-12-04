@@ -14,6 +14,10 @@ export interface FigureState {
   /// 工程表の帯の開始列・列数（from- / span-・1〜12）。帯を選んでいなければ null。
   from: number | null;
   span: number | null;
+  /// 帯の開始列・終わりの列の上にある目盛りの文字（`4〜6月` など）。目盛りの行が無い・その列に
+  /// 目盛りが無ければ null。
+  fromLabel: string | null;
+  endLabel: string | null;
   /// グラフ（chart / hbars）の中を選んでいるか。
   fit: boolean;
   /// そのグラフの値がすべて読めて単位が揃い、棒を数値の比に合わせられるか。
