@@ -69,7 +69,7 @@
   SetMeta/SetBackground）を `apply_ai_slide_edit`（既存 `apply_ai_edit` 同型・editor relation・
   HigherConsistency）で適用。vocab に `slide.read`/`slide.edit`（要確認）/`save_slide`（下書き・確認不要）。
   `save_slide` は note_drafts と同型の**下書き確定型**（slide_drafts→カード→`/slides/draft`→「ドライブに保存」）。
-  テーマカタログ＋レイアウトパターンを閉集合で持ちプロンプトへ焼き込み。変換可能性 lint の警告を EditReport で返す。
+  テーマカタログ＋レイアウトパターンを閉集合で持ちプロンプトへ焼き込み。変換可能性 lint の警告を EditReport で返す（未実装・#1498）。
 - **受け入れ条件**:
   - [ ] 人間の編集中に AI が同時編集しても収束し、AI 名義で表示される（排他なし）
   - [ ] editor 権限のない実行主体の slide.edit が拒否される
@@ -77,7 +77,7 @@
 
 ### Task 11.4: pptx エクスポート
 - **area**: frontend / **path**: `web/editor-sandbox/`, `web/`
-- **仕様**: 砂箱内で DOM 計測（1280×720・テーマ同梱フォント）→ pptxgenjs でテキスト/画像/図形/背景/表/
+- **仕様**: 砂箱内で DOM 計測（1280×720・テーマのフォント対・フォントは同梱しない）→ pptxgenjs でテキスト/画像/図形/背景/表/
   チャートをネイティブシェイプへ変換。変換不能要素のみ**要素単位**で画像化（全体ラスタライズ禁止・PIT-42）。
   変換レポートを保存ダイアログに表示。bytes は親へ返し既存アップロード API で `.pptx` 保存。
 - **受け入れ条件**:
