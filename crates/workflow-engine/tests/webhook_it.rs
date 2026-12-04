@@ -1286,6 +1286,16 @@ async fn store_reports_ids_and_refuses_missing_workflows() {
         .unwrap());
     let w = env.workflow(&single).await;
     env.store.issue(&single, ORG, w, "alice").await.unwrap();
+    // 行の無いテナントで同時に 2 回オンにしても、「変わった」は 1 回だけ（監査が 2 行残らない）。
+    for _ in 0..5 {
+        let race = env.tenant_without_row(false).await;
+        let (a, b) = tokio::join!(
+            env.store.set_tenant_enabled(&race, true, "admin"),
+            env.store.set_tenant_enabled(&race, true, "admin"),
+        );
+        assert_eq!([a.unwrap(), b.unwrap()].iter().filter(|c| **c).count(), 1);
+        assert!(env.store.tenant_enabled(&race).await.unwrap());
+    }
 }
 
 #[tokio::test]

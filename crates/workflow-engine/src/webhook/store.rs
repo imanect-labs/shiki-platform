@@ -202,20 +202,29 @@ impl WebhookStore {
         actor: &str,
     ) -> Result<bool, WebhookError> {
         let mut tx = self.tenant_tx(tenant).await?;
-        let before: Option<bool> = sqlx::query_scalar(
+        // 行が無いと FOR UPDATE が何も鎖さず、同時の 2 回の切り替えが両方「変わった」と答えて監査が 2 行残る。
+        // 先にオフの行を置いて（既定の値なので意味は変わらない）、行の鎖で切り替えを 1 本ずつにする。
+        sqlx::query(
+            "INSERT INTO tenant_workflow_webhook (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO NOTHING",
+        )
+        .bind(tenant.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        let before: bool = sqlx::query_scalar(
             "SELECT enabled FROM tenant_workflow_webhook WHERE tenant_id = $1 FOR UPDATE",
         )
         .bind(tenant.as_str())
-        .fetch_optional(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .map_err(map_db)?;
-        if before.unwrap_or(false) == enabled {
+        if before == enabled {
+            tx.commit().await.map_err(map_db)?;
             return Ok(false);
         }
         sqlx::query(
-            "INSERT INTO tenant_workflow_webhook (tenant_id, enabled, updated_by) VALUES ($1, $2, $3) \
-             ON CONFLICT (tenant_id) DO UPDATE \
-               SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = now()",
+            "UPDATE tenant_workflow_webhook SET enabled = $2, updated_by = $3, updated_at = now() \
+             WHERE tenant_id = $1",
         )
         .bind(tenant.as_str())
         .bind(enabled)

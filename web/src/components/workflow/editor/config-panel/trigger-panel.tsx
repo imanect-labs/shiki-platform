@@ -595,9 +595,10 @@ export function TriggerPanel({
   /// 入力項目の保存時の誤り（入力項目の編集の下に出す）。
   inputSchemaErrors?: ValidationError[];
 }) {
-  const trigger = triggers[index];
+  // 選択中のきっかけを消した直後・取り消した直後は、index が一覧の外を指すことがある（下で何も描かない）。
+  const trigger = triggers[index] as Trigger | undefined;
   const scopeKey =
-    trigger.kind === "event" ? EVENT_SOURCES.find((e) => e.source === trigger.source)?.scope_key : undefined;
+    trigger?.kind === "event" ? EVENT_SOURCES.find((e) => e.source === trigger.source)?.scope_key : undefined;
   const view = React.useMemo(() => triggerErrorView(errors, scopeKey), [errors, scopeKey]);
   if (!trigger) return null;
   const replace = (next: Trigger) =>
