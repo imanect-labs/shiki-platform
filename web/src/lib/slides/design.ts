@@ -438,11 +438,12 @@ ${r} .cols > .card-accent:has(> .heading-bar:first-child) > .heading-bar { margi
 ${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(--slide-panel); }
 /* 本文スライドの結論の帯。本文の下端（注記 1 行分の上）に置き、面を閉じる（上の段は中身の高さのまま、見出しの下から始める。
    段を帯まで伸ばすと、カードの中が空いたり、数値や手順の位置が中身の量で揺れたりした）。 */
+/* 結論の帯は本文の直後に続けて置く（下端に寄せると、本文の短いスライドで本文と帯の間が大きく空いた）。 */
 ${r} .takeaway {
-  margin: auto 0 28px; padding: 18px 28px; background: var(--slide-surface); border-left: 6px solid var(--slide-accent);
+  margin: 0 0 28px; padding: 18px 28px; background: var(--slide-surface); border-left: 6px solid var(--slide-accent);
   font-family: var(--slide-font-heading); font-size: 18px; font-weight: 700; line-height: 1.6; color: var(--slide-heading);
 }
-${r} .layout-content > :has(+ .takeaway) { margin-bottom: 32px; }
+${r} .layout-content > :has(+ .takeaway) { margin-bottom: 48px; }
 /* 結論を大きく言い切る一文（メッセージスライドの左など）。 */
 ${r} .statement {
   font-family: var(--slide-font-heading); font-size: 36px; font-weight: 800; line-height: 1.45;

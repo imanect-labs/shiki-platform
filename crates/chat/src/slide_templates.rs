@@ -67,7 +67,7 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ),
     (
         "takeaway",
-        "本文スライド下端の結論の帯（p・1 文。section の最後に置く）",
+        "本文スライドの結論の帯（p・1 文。section の最後に置き、本文の直後に続く）",
     ),
     (
         "lead",
