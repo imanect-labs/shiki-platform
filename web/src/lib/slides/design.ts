@@ -298,6 +298,11 @@ ${r} .card > :last-child { margin-bottom: 0; }
 ${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 20px; padding: 32px 36px; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
 ${r} .stat-value { font-family: var(--slide-font-heading); font-size: 72px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
+/* カードの中の数値はカードの幅に応じて下げる。単位は途中で折り返さず、収まらなければ単位ごと次の行へ送る
+   （3〜4 枚並びで「万円」が「万」と「円」に割れていた）。 */
+${r} .card, ${r} .card-accent { container-type: inline-size; }
+${r} .card .stat-value, ${r} .card-accent .stat-value { font-size: min(72px, 24cqi); }
+${r} .stat-value .unit { white-space: nowrap; }
 ${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
 ${r} .stat-label { font-size: 22px; color: var(--slide-muted); margin: 0; }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
