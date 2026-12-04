@@ -118,6 +118,11 @@ export function WebhookEventFields({
   const [revealed, setRevealed] = React.useState<{ webhookId: string; secret: string } | null>(null);
   const [confirm, setConfirm] = React.useState<"secret" | "url" | null>(null);
   const [revokePrevious, setRevokePrevious] = React.useState(false);
+  // 発行の応答を待つ間に、きっかけ（ほかのきっかけを含む）が編集されることがある。応答は最新の状態に当てる。
+  const latest = React.useRef({ trigger, onChange });
+  React.useEffect(() => {
+    latest.current = { trigger, onChange };
+  });
 
   const load = React.useCallback(() => {
     setLoadError(null);
@@ -165,6 +170,7 @@ export function WebhookEventFields({
 
   const issue = () =>
     run(async () => {
+      const before = trigger;
       const issued = await issueWebhook(workflowId);
       setRevealed({ webhookId: issued.webhook_id, secret: issued.secret });
       // 読み直しの前に一覧へ足す（きっかけが指す受け口が「見つからない」と一瞬出ないように）。
@@ -185,7 +191,12 @@ export function WebhookEventFields({
             }
           : l,
       );
-      use(issued.webhook_id);
+      // このきっかけが待つ間に変わった（種類を変えた・消した・別のきっかけを選んだ）なら書かない。発行した
+      // 受け口は「発行済みの URL を使う」で選べる。
+      const now = latest.current;
+      if (now.trigger === before) {
+        now.onChange({ ...now.trigger, scope: { webhook: issued.webhook_id } } as unknown as Trigger);
+      }
       load();
     });
 
