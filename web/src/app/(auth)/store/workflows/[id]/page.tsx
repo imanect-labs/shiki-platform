@@ -16,6 +16,8 @@ import {
   DetailSection,
   DetailShell,
   FactList,
+  SURFACE_ROW,
+  SurfaceRow,
   publisherLabel,
   useLoad,
 } from "@/components/store/store-shared";
@@ -24,6 +26,7 @@ import { WorkflowPreview } from "@/components/store/workflow-preview";
 import { getStoreWorkflow } from "@/lib/store-api";
 import { copyStoreWorkflow } from "@/lib/store-create";
 import { scopeLabel } from "@/lib/workflow-scopes";
+import { cn } from "@/lib/utils";
 
 export default function StoreWorkflowPage() {
   const params = useParams<{ id: string }>();
@@ -80,11 +83,11 @@ export default function StoreWorkflowPage() {
       }
     >
       {/* エディタで開いたときと同じブロック（繰り返しの枠・分かれ道・合流）。ドラッグで動かし、ボタンで拡大できる。 */}
-      <section aria-label="ブロック" className="-mx-4 md:mx-0">
+      <section aria-label="ブロック">
         <WorkflowPreview
           ir={data.ir}
           interactive
-          className="h-[320px] border-y bg-muted/20 md:h-[380px] md:rounded-md md:border"
+          className="h-[320px] rounded-2xl border bg-background shadow-xs md:h-[380px]"
         />
       </section>
 
@@ -100,16 +103,13 @@ export default function StoreWorkflowPage() {
 
       <DetailSection title="有効にするときに同意する権限">
         {data.declared_scopes.length === 0 ? (
-          <p className="text-muted-foreground">なし</p>
+          <SurfaceRow label={<span className="text-muted-foreground">なし</span>} />
         ) : (
-          <dl className="divide-y border-y">
-            {data.declared_scopes.map((s) => (
-              <div key={s} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2.5">
-                <dt>{scopeLabel(s)}</dt>
-                <dd className="font-mono text-[12px] text-muted-foreground">{s}</dd>
-              </div>
-            ))}
-          </dl>
+          data.declared_scopes.map((s) => (
+            <SurfaceRow key={s} label={scopeLabel(s)}>
+              <span className="font-mono">{s}</span>
+            </SurfaceRow>
+          ))
         )}
       </DetailSection>
     </DetailShell>
@@ -119,9 +119,9 @@ export default function StoreWorkflowPage() {
 /// 番号つきの行（手順・設定すること）。
 function NumberedList({ items }: { items: string[] }) {
   return (
-    <ol className="divide-y border-y">
+    <ol>
       {items.map((s, i) => (
-        <li key={`${i}-${s}`} className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-3 py-2.5">
+        <li key={`${i}-${s}`} className={cn(SURFACE_ROW, "grid grid-cols-[1.5rem_minmax(0,1fr)] gap-3 px-5 py-3")}>
           <span className="text-[12.5px] tabular-nums leading-6 text-muted-foreground">{i + 1}</span>
           <span>{s}</span>
         </li>

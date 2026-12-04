@@ -16,8 +16,10 @@ import {
   DetailSection,
   DetailShell,
   FactList,
+  SURFACE_ROW,
   useLoad,
 } from "@/components/store/store-shared";
+import { cn } from "@/lib/utils";
 import {
   ExampleText,
   SkillAction,
@@ -117,9 +119,9 @@ export default function StoreSkillPage() {
     >
       {item.guide && item.guide.examples.length > 0 ? (
         <DetailSection title="頼み方の例">
-          <ul className="divide-y border-y" aria-label="頼み方の例">
+          <ul aria-label="頼み方の例">
             {item.guide.examples.map((ex) => (
-              <li key={ex} className="py-3 text-[15px] leading-relaxed [overflow-wrap:anywhere]">
+              <li key={ex} className={cn(SURFACE_ROW, "px-5 py-3.5 text-[14px] leading-relaxed [overflow-wrap:anywhere]")}>
                 <ExampleText text={ex} />
               </li>
             ))}
@@ -129,7 +131,7 @@ export default function StoreSkillPage() {
 
       {item.guide ? (
         <DetailSection title="扱うデータ">
-          <div className="grid gap-x-8 gap-y-5 border-y py-4 md:grid-cols-2">
+          <div className="grid gap-x-8 gap-y-4 px-5 py-4 md:grid-cols-2">
             <DataList label="読むもの" items={reads} />
             <DataList label="外部に送るもの" items={sends} />
           </div>
@@ -143,7 +145,7 @@ export default function StoreSkillPage() {
 function DataList({ label, items }: { label: string; items: string[] }) {
   return (
     <div>
-      <h3 className="text-[12.5px] text-muted-foreground">{label}</h3>
+      <h3 className="text-xs text-muted-foreground">{label}</h3>
       {items.length === 0 ? (
         <p className="mt-1">なし</p>
       ) : (

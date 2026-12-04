@@ -18,7 +18,7 @@ import { Markdown } from "@/components/prompt-kit/markdown";
 import { SlideFrame } from "@/components/slides/slide-frame";
 import { TableThumb } from "@/components/store/template-thumb";
 import { FORMAT_LABEL } from "@/components/store/store-templates";
-import { DetailLoading, DetailMissing, publisherLabel } from "@/components/store/store-shared";
+import { DetailLoading, DetailMissing, SURFACE, SURFACE_ROW, publisherLabel } from "@/components/store/store-shared";
 import { toast } from "@/components/ui/use-toast";
 import { cn } from "@/lib/utils";
 import { getStoreTemplate, type TemplateDetail } from "@/lib/store-api";
@@ -199,12 +199,12 @@ export default function TemplateDetailPage() {
             ) : null}
           </div>
 
-          <dl className="divide-y border-y text-[13px]">
-            <div className="flex justify-between gap-4 py-2">
+          <dl className={cn(SURFACE, "text-[13px]")}>
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
               <dt className="text-muted-foreground">作成先</dt>
               <dd>{detail.format === "table" ? "データ" : "マイドライブ"}</dd>
             </div>
-            <div className="flex justify-between gap-4 py-2">
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
               <dt className="text-muted-foreground">ファイル名</dt>
               <dd className="truncate">{detail.file_name}</dd>
             </div>

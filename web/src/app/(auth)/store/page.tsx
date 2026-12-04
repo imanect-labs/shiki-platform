@@ -11,7 +11,7 @@
 
 import * as React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Loader2, Search, X } from "lucide-react";
+import { FileText, LayoutGrid, Loader2, Search, Sparkles, Store, Workflow, X, type LucideIcon } from "lucide-react";
 
 import { PageContainer } from "@/components/shell/page-container";
 import { toast } from "@/components/ui/use-toast";
@@ -25,12 +25,12 @@ import { StoreApps } from "@/components/store/store-apps";
 type StoreKind = "all" | "templates" | "workflows" | "skills" | "apps";
 type SectionKind = Exclude<StoreKind, "all">;
 
-const KINDS: { value: StoreKind; label: string }[] = [
-  { value: "all", label: "すべて" },
-  { value: "templates", label: "テンプレート" },
-  { value: "workflows", label: "ワークフロー" },
-  { value: "skills", label: "スキル" },
-  { value: "apps", label: "アプリ" },
+const KINDS: { value: StoreKind; label: string; icon: LucideIcon }[] = [
+  { value: "all", label: "すべて", icon: Store },
+  { value: "templates", label: "テンプレート", icon: FileText },
+  { value: "workflows", label: "ワークフロー", icon: Workflow },
+  { value: "skills", label: "スキル", icon: Sparkles },
+  { value: "apps", label: "アプリ", icon: LayoutGrid },
 ];
 
 function parseKind(v: string | null): StoreKind {
@@ -121,45 +121,50 @@ function StoreInner() {
   return (
     <PageContainer
       title="ストア"
+      description="公式と社内で公開されたものを、自分の作業にコピー・追加できます。"
       className="max-w-6xl"
     >
-      {/* 検索は 1 つ。PC は種類のタブの右、スマホはタブの上に置く。 */}
-      <div className="mb-6 flex flex-col gap-3 md:flex-row md:items-end md:gap-6 md:border-b">
-        <div role="search" className="relative md:order-2 md:mb-1.5 md:w-64">
+      {/* 検索は 1 つ。PC は種類の切替（ホームと同じ丸いピル）の右、スマホは切替の上に置く。 */}
+      <div className="mb-8 flex flex-col gap-3 md:flex-row md:items-center md:justify-between md:gap-6">
+        <div role="search" className="relative md:order-2 md:w-72">
           <SearchInput ref={searchRef} value={input} onChange={setInput} />
         </div>
 
-        <div
-          role="tablist"
-          aria-label="種類"
-          className="flex min-w-0 gap-1 overflow-x-auto border-b scrollbar-none md:flex-1 md:border-b-0"
-        >
-          {KINDS.map((k) => {
-            const selected = k.value === kind;
-            return (
-              <button
-                key={k.value}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => setKind(k.value)}
-                data-testid={`store-tab-${k.value}`}
-                className={cn(
-                  "-mb-px inline-flex h-10 shrink-0 items-center border-b-2 px-3 text-[13.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  selected
-                    ? "border-foreground font-semibold text-foreground"
-                    : "border-transparent text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {k.label}
-              </button>
-            );
-          })}
+        <div className="-mx-4 overflow-x-auto px-4 scrollbar-none md:mx-0 md:px-0">
+          <div
+            role="tablist"
+            aria-label="種類"
+            className="inline-flex rounded-full border border-border bg-muted p-[3px] sm:gap-0.5"
+          >
+            {KINDS.map((k) => {
+              const selected = k.value === kind;
+              const Icon = k.icon;
+              return (
+                <button
+                  key={k.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setKind(k.value)}
+                  data-testid={`store-tab-${k.value}`}
+                  className={cn(
+                    "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[12.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring sm:px-3.5 sm:text-[13px]",
+                    selected
+                      ? "bg-card text-foreground shadow-xs ring-1 ring-border"
+                      : "text-foreground/65 hover:text-foreground",
+                  )}
+                >
+                  <Icon className="hidden size-[15px] sm:block" aria-hidden />
+                  {k.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
       {searching && counted ? (
-        <p role="status" data-testid="store-result-count" className="mb-5 text-[13px] text-muted-foreground">
+        <p role="status" data-testid="store-result-count" className="mb-5 px-1 text-[12.5px] text-muted-foreground">
           「{query}」{total} 件
         </p>
       ) : null}
@@ -168,7 +173,7 @@ function StoreInner() {
 
       <div
         className={cn(
-          "flex flex-col gap-14",
+          "flex flex-col gap-12",
           searching && counted && total === 0 && "hidden",
         )}
         role="tabpanel"
@@ -239,7 +244,7 @@ const SearchInput = React.forwardRef<
         aria-label="ストアを検索"
         placeholder="ストアを検索"
         data-testid="store-search"
-        className="h-9 w-full rounded-lg border bg-background pl-9 pr-9 text-sm outline-none transition-shadow placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-search-cancel-button]:hidden"
+        className="h-9 w-full rounded-full border bg-card pl-9 pr-9 text-[13px] shadow-xs outline-none transition-shadow placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-search-cancel-button]:hidden"
       />
       {value ? (
         <button
@@ -280,7 +285,7 @@ function NoResults({ query }: { query: string }) {
     }
   };
   return (
-    <div className="border-y py-10 text-center">
+    <div className="rounded-2xl border border-dashed px-6 py-12 text-center">
       <p className="text-sm">「{query}」に合うものはありません。</p>
       <p className="mt-1 text-[13px] text-muted-foreground">
         別の言葉で探すか、やりたいことをチャットで相談してください。

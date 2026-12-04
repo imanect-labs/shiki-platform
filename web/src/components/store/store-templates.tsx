@@ -155,7 +155,7 @@ export function StoreTemplates({
       ) : (
         <>
           <ul
-            className="grid grid-cols-2 gap-x-4 gap-y-7 pt-2 sm:gap-x-6 sm:gap-y-9 xl:grid-cols-3"
+            className="grid grid-cols-2 gap-x-4 gap-y-6 sm:gap-x-5 sm:gap-y-7 xl:grid-cols-3"
             aria-label="テンプレート"
           >
             {items.map((t) =>
@@ -214,15 +214,15 @@ export function OrgTemplateTile({ t }: { t: OrgTemplate }) {
     <Link
       href={`/store/org-templates/${encodeURIComponent(t.id)}`}
       data-testid="store-org-template-card"
-      className="group block rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
+      className="group block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
     >
-      <div className="overflow-hidden rounded-md border transition-colors duration-fast group-hover:border-foreground/25">
+      <div className="overflow-hidden rounded-xl border bg-card shadow-xs transition-colors duration-fast group-hover:border-foreground/25">
         <OrgTemplateThumb t={t} />
       </div>
-      <p className="mt-3 truncate text-[15px] font-semibold leading-snug group-hover:underline group-hover:decoration-muted-foreground/50 group-hover:underline-offset-4">
+      <p className="mt-2.5 truncate px-0.5 text-[13.5px] font-medium leading-snug">
         {t.title}
       </p>
-      <p className="mt-1 truncate text-[13px] text-muted-foreground">{orgTemplateMeta(t)}</p>
+      <p className="mt-0.5 truncate px-0.5 text-xs text-muted-foreground">{orgTemplateMeta(t)}</p>
     </Link>
   );
 }
@@ -232,15 +232,15 @@ export function TemplateTile({ t }: { t: TemplateSummary }) {
     <Link
       href={`/store/templates/${encodeURIComponent(t.id)}`}
       data-testid="store-template-card"
-      className="group block rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
+      className="group block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
     >
-      <div className="overflow-hidden rounded-md border transition-colors duration-fast group-hover:border-foreground/25">
+      <div className="overflow-hidden rounded-xl border bg-card shadow-xs transition-colors duration-fast group-hover:border-foreground/25">
         <TemplateThumb id={t.id} title={t.title} preview={t.preview} className="rounded-none border-0 shadow-none" />
       </div>
-      <p className="mt-3 truncate text-[15px] font-semibold leading-snug group-hover:underline group-hover:decoration-muted-foreground/50 group-hover:underline-offset-4">
+      <p className="mt-2.5 truncate px-0.5 text-[13.5px] font-medium leading-snug">
         {t.title}
       </p>
-      <p className="mt-1 truncate text-[13px] text-muted-foreground">{templateMeta(t)}</p>
+      <p className="mt-0.5 truncate px-0.5 text-xs text-muted-foreground">{templateMeta(t)}</p>
     </Link>
   );
 }

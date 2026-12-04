@@ -10,7 +10,7 @@
 /// - 社内で公開したスキル: レジストリにあって案内が無いもの。追加すると自分のカタログに載る（外すのは確かめてから）。
 
 import * as React from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/drive/dialogs";
@@ -24,6 +24,7 @@ import {
   type SkillRegistryEntry,
 } from "@/lib/skill-registry-api";
 import { listSkillGuides, type SkillGuide } from "@/lib/store-api";
+import { StatusDot } from "@/components/settings/settings-ui";
 import {
   KindSection,
   SectionEmpty,
@@ -224,8 +225,8 @@ export function SkillAction({
   if (state === "installed") {
     return (
       <>
-        <span className="text-[12.5px] text-muted-foreground" data-testid="store-skill-installed">
-          追加済み
+        <span data-testid="store-skill-installed">
+          <StatusDot>追加済み</StatusDot>
         </span>
         <Button size={size} variant="ghost" onClick={onRemove} aria-label={`「${title}」を外す`}>
           外す
@@ -363,17 +364,19 @@ export function StoreSkills({
         <SectionEmpty>{query ? `「${query}」に合うスキルはありません。` : "合うスキルはありません。"}</SectionEmpty>
       ) : (
         <>
-          <EntryList label="スキル" columns={2}>
-            {shown.map((s) => (
+          <EntryList label="スキル">
+            {shown.map((s, i) => (
               <StoreEntry
                 key={s.name}
                 href={`/store/skills/${encodeURIComponent(s.name)}`}
+                icon={Sparkles}
+                season={i}
                 testId="store-skill-card"
                 title={titleOf(s)}
                 aside={
                   <>
                     <span className="font-mono">/{s.name}</span>
-                    {s.guide ? null : <span className="ml-2">社内 · v{s.entry?.version}</span>}
+                    {s.guide ? ` · ${s.guide.category}` : ` · 社内 · v${s.entry?.version}`}
                   </>
                 }
                 description={s.guide?.summary ?? null}
@@ -403,9 +406,9 @@ function FirstExample({ examples }: { examples: string[] }) {
   const body = examples.length > 0 ? splitExample(examples[0]).body : "";
   if (!body) return null;
   return (
-    <p className="flex gap-3 text-[12.5px]">
+    <p className="flex gap-3 text-xs">
       <span className="shrink-0 text-muted-foreground">例</span>
-      <span className="min-w-0 truncate">{body}</span>
+      <span className="min-w-0 truncate text-foreground/80">{body}</span>
     </p>
   );
 }

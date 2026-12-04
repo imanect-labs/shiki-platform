@@ -13,9 +13,10 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import { LayoutGrid, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   Dialog,
   DialogContent,
@@ -59,6 +60,7 @@ import {
   usePaged,
 } from "./store-shared";
 import { cronLabel } from "./store-format";
+import { StatusDot } from "@/components/settings/settings-ui";
 import { describeTool } from "@/lib/tool-display";
 import { scopeLabel } from "@/lib/workflow-scopes";
 import { startMakerChat } from "./create-menu";
@@ -142,14 +144,16 @@ function AppAction({
   switch (status.kind) {
     case "installed":
       return (
-        <span className="text-[12.5px] tabular-nums text-muted-foreground" data-testid="store-app-installed">
-          {status.installedVersion ? `v${status.installedVersion} を導入済み · v${entry.version} があります` : "導入済み"}
+        <span data-testid="store-app-installed">
+          <StatusDot>
+            {status.installedVersion ? `v${status.installedVersion} を導入済み · v${entry.version} があります` : "導入済み"}
+          </StatusDot>
         </span>
       );
     case "requested":
       return (
         <>
-          <span className="text-[12.5px] text-muted-foreground">申請中</span>
+          <StatusDot on={false}>申請中</StatusDot>
           <Button size="sm" variant="ghost" onClick={onWithdraw} disabled={withdrawing}>
             {withdrawing ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
             取り下げ
@@ -304,13 +308,15 @@ export function StoreApps({
       ) : (
         <>
           <EntryList label="アプリ">
-            {shown.map((r) => {
+            {shown.map((r, i) => {
               const listing = data.listings.get(r.id) ?? null;
               const st = statusOf(r);
               return (
                 <StoreEntry
                   key={r.id}
                   href={`/store/apps/${encodeURIComponent(r.id)}`}
+                  icon={LayoutGrid}
+                  season={i}
                   testId="store-app-card"
                   title={r.name}
                   aside={`v${r.version}${st.kind === "mine" ? " · 自分が公開" : ""}`}
@@ -365,26 +371,24 @@ function AppsEmpty() {
     setBusy(false);
   };
   return (
-    <div
+    <EmptyState
       data-testid="store-apps-empty"
-      className="flex flex-col gap-4 border-y py-6 md:flex-row md:items-center md:justify-between"
-    >
-      <div className="max-w-prose">
-        <p className="text-sm font-medium">組織に公開されたアプリはまだありません</p>
-        <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
-          アプリの画面で公開すると、ここに並びます。ほかのメンバーは中身と要求する権限を確かめて、導入を申請できます。
-        </p>
-      </div>
-      <div className="flex shrink-0 gap-2">
-        <Button variant="outline" onClick={() => void make()} disabled={busy}>
-          {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
-          AI と作る
-        </Button>
-        <Button variant="ghost" asChild>
-          <Link href="/apps">アプリの一覧</Link>
-        </Button>
-      </div>
-    </div>
+      seasonal
+      icon={LayoutGrid}
+      title="組織に公開されたアプリはまだありません"
+      description="アプリの画面で公開すると、ここに並びます。ほかのメンバーは中身と要求する権限を確かめて、導入を申請できます。"
+      action={
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button variant="outline" onClick={() => void make()} disabled={busy}>
+            {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+            AI と作る
+          </Button>
+          <Button variant="ghost" asChild>
+            <Link href="/apps">アプリの一覧</Link>
+          </Button>
+        </div>
+      }
+    />
   );
 }
 

@@ -10,9 +10,10 @@ import * as React from "react";
 
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
-import { ChevronLeft, Loader2 } from "lucide-react";
+import { ChevronLeft, Loader2, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { seasonAccentStyle } from "@/lib/season";
 
 /// 検索語に合うか（空白で区切った語をすべて含む・大文字小文字と全角空白を区別しない）。サーバの
 /// `store_catalog::matches_query` と同じ規則（クライアントで絞るスキルとアプリに使う）。
@@ -49,11 +50,11 @@ export function SectionHead({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="mb-2 flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <h2 id={id} className="flex items-baseline gap-2 text-[15px] font-semibold">
+    <div className="mb-3 flex flex-wrap items-end justify-between gap-x-3 gap-y-2 px-1">
+      <h2 id={id} className="flex items-baseline gap-2 text-[15px] font-semibold tracking-[-0.01em]">
         {title}
         {count !== undefined ? (
-          <span className="text-[13px] font-normal tabular-nums text-muted-foreground">{count}</span>
+          <span className="text-[12.5px] font-normal tabular-nums text-muted-foreground">{count} 件</span>
         ) : null}
       </h2>
       {children}
@@ -61,7 +62,7 @@ export function SectionHead({
         <button
           type="button"
           onClick={onMore}
-          className="rounded-md px-1.5 py-1 text-[13px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded text-xs text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
         >
           すべて表示
         </button>
@@ -70,34 +71,28 @@ export function SectionHead({
   );
 }
 
-/// ワークフロー・スキル・アプリの並び（罫線で区切った行・外枠なし）。`columns` が 2 なら PC で 2 列に流す
-/// （短い行のスキル）。テンプレートだけは見た目が中身なので、別の格子（見本の縮小）で並べる。
-export function EntryList({
-  label,
-  children,
-  testId,
-  columns = 1,
-}: {
-  label: string;
-  children: React.ReactNode;
-  testId?: string;
-  columns?: 1 | 2;
-}) {
+/// シキの面（設定・ホームと同じ角の大きい面・行の間は控えめな荒い破線）。
+export const SURFACE = "rule-soft overflow-hidden rounded-2xl border bg-card shadow-xs";
+/// 面の中の 1 行の区切り（先頭の行には線を引かない）。
+export const SURFACE_ROW = "shiki-dash-top first:bg-none";
+
+/// ワークフロー・スキル・アプリの並び（面の中に行を並べる）。テンプレートだけは見た目が中身なので、
+/// 別の格子（見本の縮小）で並べる。
+export function EntryList({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
   return (
-    <ul
-      aria-label={label}
-      data-testid={testId}
-      className={cn("grid border-b", columns === 2 && "md:grid-cols-2 md:gap-x-12")}
-    >
+    <ul aria-label={label} data-testid={testId} className={SURFACE}>
       {children}
     </ul>
   );
 }
 
-/// 並びの 1 行。題（と横に添える短い事実）・説明・中身の事実、右端に操作、PC では右に見本（ワークフローの
-/// ブロック）。行のどこを押しても詳細へ移る（題のリンクを行に広げる）。操作はリンクの外に置く。
+/// 並びの 1 行（設定の一覧の行と同じ形）: 左にアイコンの台（触れると四季の差し色で灯る）、題と短い事実・説明・
+/// 中身の事実、右端に操作。PC では右に見本（ワークフローのブロック）を置き、狭い幅では説明の下に回す。行の
+/// どこを押しても詳細へ移る（題のリンクを行に広げる）。操作はリンクの外に置く。
 export function StoreEntry({
   href,
+  icon: Icon,
+  season,
   title,
   aside,
   description,
@@ -107,6 +102,9 @@ export function StoreEntry({
   testId,
 }: {
   href: string;
+  icon: LucideIcon;
+  /// 差し色の季節（並びの順で巡回させる）。
+  season: number;
   title: string;
   /// 題の横に添える短い事実（呼び出しのコマンド・版など）。
   aside?: React.ReactNode;
@@ -114,36 +112,45 @@ export function StoreEntry({
   /// 説明の下の中身（`EntryFacts` など）。
   children?: React.ReactNode;
   action?: React.ReactNode;
-  /// 右に置く見本。狭い幅では説明の下に回る。
   media?: React.ReactNode;
   testId?: string;
 }) {
   return (
     <li
       data-testid={testId}
-      className="group/row relative flex min-w-0 flex-col gap-4 border-t py-5 lg:flex-row lg:items-start lg:gap-10"
+      style={seasonAccentStyle(season)}
+      className={cn(
+        SURFACE_ROW,
+        "group/row relative flex min-w-0 flex-col gap-4 px-4 py-4 transition-colors duration-fast hover:bg-accent/40 sm:px-5 lg:flex-row lg:items-start lg:gap-8",
+      )}
     >
-      <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-3">
-          <p className="min-w-0 leading-snug">
-            <Link
-              href={href}
-              className="text-[15px] font-semibold outline-none after:absolute after:inset-0 after:content-[''] group-hover/row:underline group-hover/row:decoration-muted-foreground/50 group-hover/row:underline-offset-4 focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
-            >
-              {title}
-            </Link>
-            {aside ? <span className="ml-2.5 inline-block whitespace-nowrap text-[12.5px] text-muted-foreground">{aside}</span> : null}
-          </p>
-          {action ? <div className="relative z-10 -my-1 flex shrink-0 items-center gap-1">{action}</div> : null}
+      <div className="flex min-w-0 flex-1 gap-3.5">
+        <span
+          aria-hidden
+          className="flex size-10 shrink-0 items-center justify-center rounded-xl border bg-background text-foreground/70 transition-colors duration-fast group-hover/row:border-[var(--season)]/45 group-hover/row:bg-[var(--season)]/[0.08] group-hover/row:text-[var(--season)]"
+        >
+          <Icon className="size-[18px]" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-3">
+            <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 pt-0.5">
+              <Link
+                href={href}
+                className="text-[13.5px] font-medium outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+              >
+                {title}
+              </Link>
+              {aside ? <span className="text-xs text-muted-foreground">{aside}</span> : null}
+            </p>
+            {action ? <div className="relative z-10 flex shrink-0 items-center gap-2">{action}</div> : null}
+          </div>
+          {description ? (
+            <p className="mt-0.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">{description}</p>
+          ) : null}
+          {children ? <div className="mt-2.5">{children}</div> : null}
         </div>
-        {description ? (
-          <p className="mt-1.5 line-clamp-2 max-w-prose text-[13px] leading-relaxed text-muted-foreground">
-            {description}
-          </p>
-        ) : null}
-        {children ? <div className="mt-3.5">{children}</div> : null}
       </div>
-      {media ? <div className="min-w-0 shrink-0 lg:w-[54%]">{media}</div> : null}
+      {media ? <div className="min-w-0 shrink-0 lg:w-[44%]">{media}</div> : null}
     </li>
   );
 }
@@ -152,11 +159,11 @@ export function StoreEntry({
 export function EntryFacts({ items }: { items: [string, React.ReactNode][] }) {
   if (items.length === 0) return null;
   return (
-    <dl className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12.5px]">
+    <dl className="grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
       {items.map(([k, v]) => (
         <React.Fragment key={k}>
           <dt className="text-muted-foreground">{k}</dt>
-          <dd className="min-w-0 truncate">{v}</dd>
+          <dd className="min-w-0 truncate text-foreground/80">{v}</dd>
         </React.Fragment>
       ))}
     </dl>
@@ -186,7 +193,9 @@ export function FacetRail({ groups }: { groups: FacetGroup[] }) {
     <nav aria-label="絞り込み" className="flex flex-col gap-3 md:sticky md:top-4 md:gap-7 md:self-start">
       {shown.map((g) => (
         <div key={g.title} role="radiogroup" aria-label={g.title}>
-          <p className="mb-1.5 hidden px-2.5 text-[12px] font-medium text-muted-foreground md:block">{g.title}</p>
+          <p className="mb-1.5 hidden px-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/70 md:block">
+            {g.title}
+          </p>
           <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 scrollbar-none md:mx-0 md:flex-col md:gap-0.5 md:overflow-visible md:px-0">
             <span aria-hidden className="flex shrink-0 items-center pr-1 text-[12px] text-muted-foreground md:hidden">
               {g.title}
@@ -201,15 +210,15 @@ export function FacetRail({ groups }: { groups: FacetGroup[] }) {
                   aria-checked={on}
                   onClick={() => g.onChange(o.value)}
                   className={cn(
-                    "flex h-8 shrink-0 items-center justify-between gap-3 rounded-full border px-3 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring md:h-8 md:w-full md:rounded-md md:border-0 md:px-2.5",
+                    "flex h-8 shrink-0 items-center justify-between gap-3 rounded-full px-3 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring md:w-full md:rounded-lg md:px-2.5",
                     on
-                      ? "border-foreground bg-foreground text-background md:bg-accent md:font-medium md:text-foreground"
-                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                      ? "bg-card font-medium text-foreground shadow-xs ring-1 ring-border"
+                      : "bg-muted text-foreground/65 hover:text-foreground md:bg-transparent md:hover:bg-accent/60",
                   )}
                 >
                   <span className="truncate">{o.label}</span>
                   {o.count !== undefined ? (
-                    <span className={cn("text-[12px] tabular-nums", on ? "md:text-foreground" : "text-muted-foreground")}>
+                    <span className="text-[11.5px] tabular-nums text-muted-foreground">
                       {o.count}
                     </span>
                   ) : null}
@@ -313,8 +322,8 @@ export function FacetLayout({
     >
       <FacetRail groups={facets} />
       <div className="min-w-0">
-        <div className="mb-3 flex min-h-9 items-center justify-between gap-3">
-          <p className="text-[13px] tabular-nums text-muted-foreground" role="status">
+        <div className="mb-3 flex min-h-8 items-center justify-between gap-3 px-1">
+          <p className="text-[12.5px] tabular-nums text-muted-foreground" role="status">
             {total === null ? "" : `${total} 件`}
           </p>
           {sort}
@@ -336,12 +345,12 @@ export function SortSelect<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <label className="flex items-center gap-2 text-[13px] text-muted-foreground">
+    <label className="flex items-center gap-2 text-xs text-muted-foreground">
       <span className="sr-only md:not-sr-only">並び順</span>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value as T)}
-        className="h-8 rounded-md border bg-background px-2 text-[13px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="h-8 rounded-lg border bg-card px-2 text-[13px] text-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -385,7 +394,7 @@ export function ShowMore({ rest, onMore }: { rest: number; onMore: () => void })
 /// 欄の読み込み中。
 export function SectionLoading() {
   return (
-    <p className="flex items-center gap-2 border-y py-6 text-[13px] text-muted-foreground">
+    <p className={cn(SURFACE, "flex items-center justify-center gap-2 px-5 py-7 text-[13px] text-muted-foreground")}>
       <Loader2 className="size-4 animate-spin" aria-hidden />
       読み込み中…
     </p>
@@ -394,13 +403,17 @@ export function SectionLoading() {
 
 /// 欄に何も無い・合うものが無い。
 export function SectionEmpty({ children }: { children: React.ReactNode }) {
-  return <p className="border-y py-6 text-[13px] text-muted-foreground">{children}</p>;
+  return <p className={cn(SURFACE, "px-5 py-7 text-center text-[13px] text-muted-foreground")}>{children}</p>;
 }
 
 /// 欄を読めなかった（空に見せない）。
 export function SectionFailed({ what, onRetry }: { what: string; onRetry: () => void }) {
   return (
-    <div role="alert" data-testid="list-load-failed" className="flex flex-wrap items-center gap-3 border-y py-4 text-[13px]">
+    <div
+      role="alert"
+      data-testid="list-load-failed"
+      className={cn(SURFACE, "flex flex-wrap items-center justify-between gap-3 px-5 py-4 text-[13px]")}
+    >
       <span>{what}を読み込めませんでした。</span>
       <Button variant="outline" size="sm" onClick={onRetry}>
         もう一度読み込む
@@ -460,13 +473,13 @@ export function DetailShell({
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[auto_1fr] lg:gap-x-12 lg:gap-y-6">
         <div className="flex flex-col gap-6 lg:col-start-2 lg:row-start-1">
           <div>
-            <h1 className="text-[26px] font-bold leading-tight tracking-tight md:text-xl md:font-semibold">{title}</h1>
-            {facts ? <p className="mt-1 text-[13px] text-muted-foreground">{facts}</p> : null}
-            {description ? <div className="mt-3 text-sm leading-relaxed">{description}</div> : null}
+            <h1 className="text-[26px] font-bold leading-tight tracking-[-0.02em]">{title}</h1>
+            {facts ? <p className="mt-1 text-[12.5px] text-muted-foreground">{facts}</p> : null}
+            {description ? <div className="mt-3 text-[13.5px] leading-relaxed text-foreground/85">{description}</div> : null}
           </div>
           {actions ? <div className="flex flex-wrap items-center gap-2 [&>a]:flex-1 [&>button]:flex-1">{actions}</div> : null}
         </div>
-        <div className="flex min-w-0 flex-col gap-10 lg:col-start-1 lg:row-span-2 lg:row-start-1">{children}</div>
+        <div className="flex min-w-0 flex-col gap-9 lg:col-start-1 lg:row-span-2 lg:row-start-1">{children}</div>
         {aside ? <div className="flex flex-col gap-6 lg:col-start-2 lg:row-start-2 lg:self-start">{aside}</div> : null}
       </div>
     </div>
@@ -476,9 +489,9 @@ export function DetailShell({
 /// 詳細の右の列の事実の表（項目と値）。
 export function FactList({ items }: { items: [string, React.ReactNode][] }) {
   return (
-    <dl className="divide-y border-y text-[13px]">
+    <dl className={cn(SURFACE, "text-[13px]")}>
       {items.map(([k, v]) => (
-        <div key={k} className="flex justify-between gap-4 py-2">
+        <div key={k} className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
           <dt className="shrink-0 text-muted-foreground">{k}</dt>
           <dd className="min-w-0 text-right">{v}</dd>
         </div>
@@ -489,19 +502,46 @@ export function FactList({ items }: { items: [string, React.ReactNode][] }) {
 
 /// 右の列の注意書き。
 export function AsideNote({ children }: { children: React.ReactNode }) {
-  return <p className="text-[12.5px] leading-relaxed text-muted-foreground">{children}</p>;
+  return <p className="px-1 text-[12.5px] leading-relaxed text-muted-foreground">{children}</p>;
 }
 
 /// 詳細ページの節（小見出し＋中身）。
-export function DetailSection({ title, children }: { title: string; children: React.ReactNode }) {
+/// 見出しは面の外に置き、面の中は行だけにする（設定の画面と同じ）。`bare` は面に入れない中身（見本の
+/// キャンバスなど、それ自体が枠を持つもの）。
+export function DetailSection({
+  title,
+  description,
+  bare = false,
+  children,
+}: {
+  title: string;
+  description?: React.ReactNode;
+  bare?: boolean;
+  children: React.ReactNode;
+}) {
   const id = React.useId();
   return (
-    <section aria-labelledby={id}>
-      <h2 id={id} className="mb-3 text-[13px] font-semibold text-muted-foreground">
-        {title}
-      </h2>
-      <div className="text-sm leading-relaxed">{children}</div>
+    <section aria-labelledby={id} className="flex flex-col gap-3">
+      <div className="px-1">
+        <h2 id={id} className="text-[15px] font-semibold tracking-[-0.01em]">
+          {title}
+        </h2>
+        {description ? (
+          <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted-foreground">{description}</p>
+        ) : null}
+      </div>
+      <div className={cn("text-[13.5px] leading-relaxed", !bare && SURFACE)}>{children}</div>
     </section>
+  );
+}
+
+/// 面の中の 1 行（左に項目・右に値。`mono` の値は等幅で控えめに）。
+export function SurfaceRow({ label, children }: { label: React.ReactNode; children?: React.ReactNode }) {
+  return (
+    <div className={cn(SURFACE_ROW, "flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-baseline sm:justify-between sm:gap-6")}>
+      <div className="min-w-0">{label}</div>
+      {children !== undefined ? <div className="min-w-0 text-xs text-muted-foreground sm:text-right">{children}</div> : null}
+    </div>
   );
 }
 

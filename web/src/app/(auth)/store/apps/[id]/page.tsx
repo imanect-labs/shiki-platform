@@ -22,8 +22,11 @@ import {
   DetailSection,
   DetailShell,
   FactList,
+  SURFACE_ROW,
+  SurfaceRow,
   useLoad,
 } from "@/components/store/store-shared";
+import { cn } from "@/lib/utils";
 import { RequestDialog, appStatus, loadApps, useWithdraw } from "@/components/store/store-apps";
 import { cronLabel, fieldTypeLabel } from "@/components/store/store-format";
 import { describeTool } from "@/lib/tool-display";
@@ -116,8 +119,8 @@ export default function StoreAppPage() {
     >
       {status.kind === "requested" ? (
         <DetailSection title="あなたの申請">
-          <div className="border-y py-3">
-            <p className="text-[13px] text-muted-foreground">{formatDateTime(status.request.created_at)} に申請 · 判断待ち</p>
+          <div className="px-5 py-3.5">
+            <p className="text-xs text-muted-foreground">{formatDateTime(status.request.created_at)} に申請 · 判断待ち</p>
             {status.request.reason ? <p className="mt-1 whitespace-pre-wrap">{status.request.reason}</p> : null}
           </div>
         </DetailSection>
@@ -128,20 +131,17 @@ export default function StoreAppPage() {
       {listing ? (
         <DetailSection title="要求する権限">
           {listing.requested_scopes.length === 0 ? (
-            <p className="text-muted-foreground">なし</p>
+            <SurfaceRow label={<span className="text-muted-foreground">なし</span>} />
           ) : (
-            <dl className="divide-y border-y">
-              {listing.requested_scopes.map((s) => (
-                <div key={s} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2.5">
-                  <dt>{scopeLabel(s)}</dt>
-                  <dd className="font-mono text-[12px] text-muted-foreground">{s}</dd>
-                </div>
-              ))}
-            </dl>
+            listing.requested_scopes.map((s) => (
+              <SurfaceRow key={s} label={scopeLabel(s)}>
+                <span className="font-mono">{s}</span>
+              </SurfaceRow>
+            ))
           )}
         </DetailSection>
       ) : (
-        <p className="text-[13px] text-muted-foreground">このアプリには説明がありません（古い公開のため）。</p>
+        <p className="px-1 text-[13px] text-muted-foreground">このアプリには説明がありません（古い公開のため）。</p>
       )}
 
       <RequestDialog
@@ -177,17 +177,15 @@ function AppContents({ listing }: { listing: AppListing }) {
     <>
       {tables.length > 0 ? (
         <DetailSection title="作成されるテーブル">
-          <div className="flex flex-col gap-6">
-            {tables.map((t) => (
-              <TableColumns key={t.name} name={t.name} fields={t.fields} />
-            ))}
-          </div>
+          {tables.map((t) => (
+            <TableColumns key={t.name} name={t.name} fields={t.fields} />
+          ))}
         </DetailSection>
       ) : null}
 
       {tools.length > 0 || models.length > 0 || daily !== null ? (
         <DetailSection title="AI">
-          <dl className="divide-y border-y">
+          <dl>
             {tools.length > 0 ? (
               <Row label="使うツール">
                 <ul className="flex flex-col gap-1">
@@ -211,7 +209,7 @@ function AppContents({ listing }: { listing: AppListing }) {
 
       {runCount(listing) > 0 || functions.length > 0 ? (
         <DetailSection title="自動で動く処理">
-          <dl className="divide-y border-y">
+          <dl>
             {schedules.length > 0 ? (
               <Row label="定期実行">
                 <ul className="flex flex-col gap-1">
@@ -241,15 +239,9 @@ function AppContents({ listing }: { listing: AppListing }) {
 
       <DetailSection title="外部への通信">
         {egress.length === 0 ? (
-          <p className="text-muted-foreground">しません</p>
+          <SurfaceRow label={<span className="text-muted-foreground">しません</span>} />
         ) : (
-          <ul className="divide-y border-y">
-            {egress.map((h) => (
-              <li key={h} className="py-2.5 font-mono text-[13px]">
-                {h}
-              </li>
-            ))}
-          </ul>
+          egress.map((h) => <SurfaceRow key={h} label={<span className="font-mono text-[13px]">{h}</span>} />)
         )}
       </DetailSection>
     </>
@@ -258,7 +250,7 @@ function AppContents({ listing }: { listing: AppListing }) {
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="grid gap-1 py-2.5 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-4">
+    <div className={cn(SURFACE_ROW, "grid gap-1 px-5 py-3 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-4")}>
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="min-w-0">{children}</dd>
     </div>
@@ -268,17 +260,17 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 /// テーブルの列（名前・型・必須）。
 function TableColumns({ name, fields }: { name: string; fields: ListingField[] }) {
   return (
-    <div>
-      <h3 className="mb-2 flex items-baseline gap-2 text-sm font-medium">
+    <div className={cn(SURFACE_ROW, "px-5 py-4")}>
+      <h3 className="mb-2 flex items-baseline gap-2 text-[13.5px] font-medium">
         {name}
         {fields.length > 0 ? (
-          <span className="text-[12px] font-normal tabular-nums text-muted-foreground">{fields.length} 列</span>
+          <span className="text-xs font-normal tabular-nums text-muted-foreground">{fields.length} 列</span>
         ) : null}
       </h3>
       {fields.length === 0 ? (
-        <p className="border-y py-2.5 text-[13px] text-muted-foreground">列は入れたときに作られます。</p>
+        <p className="text-[13px] text-muted-foreground">列は入れたときに作られます。</p>
       ) : (
-        <table className="w-full border-y text-[13px]" aria-label={`テーブル「${name}」の列`}>
+        <table className="w-full text-[13px]" aria-label={`テーブル「${name}」の列`}>
           <thead className="sr-only">
             <tr>
               <th>列</th>
@@ -286,12 +278,12 @@ function TableColumns({ name, fields }: { name: string; fields: ListingField[] }
               <th>必須</th>
             </tr>
           </thead>
-          <tbody className="divide-y">
+          <tbody>
             {fields.map((f) => (
-              <tr key={f.name}>
-                <td className="py-2 pr-4">{f.name}</td>
-                <td className="py-2 pr-4 text-muted-foreground">{fieldTypeLabel(f.type)}</td>
-                <td className="w-12 py-2 text-right text-[12px] text-muted-foreground">{f.required ? "必須" : ""}</td>
+              <tr key={f.name} className="border-t border-dashed first:border-t-0">
+                <td className="py-1.5 pr-4">{f.name}</td>
+                <td className="py-1.5 pr-4 text-muted-foreground">{fieldTypeLabel(f.type)}</td>
+                <td className="w-12 py-1.5 text-right text-xs text-muted-foreground">{f.required ? "必須" : ""}</td>
               </tr>
             ))}
           </tbody>

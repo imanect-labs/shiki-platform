@@ -7,6 +7,7 @@
 /// 種類のページでは、左で起動のしかたと分類で絞り、名前順に並べ替えられる。数が多ければ 24 件ずつ足して出す。
 
 import * as React from "react";
+import { Workflow } from "lucide-react";
 
 import { listStoreWorkflows, type WorkflowTemplateSummary } from "@/lib/store-api";
 import {
@@ -109,8 +110,8 @@ export function StoreWorkflows({
       ) : (
         <>
           <EntryList label="ワークフロー">
-            {items.map((w) => (
-              <WorkflowEntry key={w.id} w={w} />
+            {items.map((w, i) => (
+              <WorkflowEntry key={w.id} w={w} season={i} />
             ))}
           </EntryList>
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
@@ -120,10 +121,12 @@ export function StoreWorkflows({
   );
 }
 
-function WorkflowEntry({ w }: { w: WorkflowTemplateSummary }) {
+function WorkflowEntry({ w, season }: { w: WorkflowTemplateSummary; season: number }) {
   return (
     <StoreEntry
       href={`/store/workflows/${encodeURIComponent(w.id)}`}
+      icon={Workflow}
+      season={season}
       testId="store-workflow-row"
       title={w.title}
       aside={w.category}
@@ -131,7 +134,7 @@ function WorkflowEntry({ w }: { w: WorkflowTemplateSummary }) {
       media={
         <WorkflowPreview
           ir={w.ir}
-          className="h-48 rounded-md border bg-muted/20 transition-colors duration-fast group-hover/row:border-foreground/25"
+          className="h-44 rounded-xl border bg-background transition-colors duration-fast group-hover/row:border-[var(--season)]/45"
         />
       }
     >

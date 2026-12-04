@@ -16,7 +16,8 @@ import { Markdown } from "@/components/prompt-kit/markdown";
 import { ConfirmDialog } from "@/components/drive/dialogs";
 import { userLabel, useRefNames } from "@/components/approvals/approval-values";
 import { OrgTemplateThumb } from "@/components/store/store-templates";
-import { DetailLoading, DetailMissing } from "@/components/store/store-shared";
+import { DetailLoading, DetailMissing, SURFACE, SURFACE_ROW } from "@/components/store/store-shared";
+import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/use-toast";
 import { formatBytes } from "@/lib/format";
 import { resourcePath } from "@/lib/resource-link";
@@ -125,16 +126,16 @@ export default function OrgTemplateDetailPage() {
             </Button>
           </div>
 
-          <dl className="divide-y border-y text-[13px]">
-            <div className="flex justify-between gap-4 py-2">
+          <dl className={cn(SURFACE, "text-[13px]")}>
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
               <dt className="text-muted-foreground">作成先</dt>
               <dd>マイドライブ</dd>
             </div>
-            <div className="flex justify-between gap-4 py-2">
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
               <dt className="shrink-0 text-muted-foreground">ファイル名</dt>
               <dd className="truncate">{detail.file_name}</dd>
             </div>
-            <div className="flex justify-between gap-4 py-2">
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
               <dt className="text-muted-foreground">大きさ</dt>
               <dd className="tabular-nums">{formatBytes(detail.size_bytes)}</dd>
             </div>
