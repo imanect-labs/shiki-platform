@@ -157,10 +157,11 @@ test("アプリ: 申請 → 持ち主のベルと受信箱 → 権限に同意�
       timeout: 20_000,
     });
     await bell.click();
-    await bob
-      .getByTestId("notification-panel")
-      .getByRole("link", { name: /ストアの導入の申請/ })
-      .click();
+    // 申請は 1 件ずつ並ぶ（新しい順なので、いま出した申請が先頭）。
+    const row = bob.getByTestId("notification-panel").getByTestId("bell-store-request").filter({ hasText: name });
+    await expect(row).toContainText(`「${name}」の導入の申請`, { timeout: 15_000 });
+    if (SHOTS) await bob.screenshot({ path: `${SHOTS}/bell-store-request.png` });
+    await row.click();
     await bob.waitForURL(/\/approvals\?tab=store$/);
     const item = bob.getByTestId("store-request-item").filter({ hasText: name });
     await expect(item).toBeVisible({ timeout: 15_000 });

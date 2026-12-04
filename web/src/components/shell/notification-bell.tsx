@@ -17,6 +17,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useApprovalCount, type ApprovalCount } from "@/hooks/use-approval-count";
 import { useStoreRequestCounts } from "@/hooks/use-store-request-counts";
+import { userLabel, useRefNames } from "@/components/approvals/approval-values";
 import {
   listInstallRequests,
   markInstallRequestsSeen,
@@ -26,6 +27,8 @@ import {
 
 /// お知らせに出す件数の上限（新しい順）。
 const NOTICE_LIMIT = 5;
+/// 判断待ちのストアの申請を 1 件ずつ出す上限（超えた分は「ほか N 件」）。
+const INBOX_LIMIT = 3;
 
 /// バッジに出す合計（読めた分だけ足す・数え切れなかった承認は「+」）。
 export function bellBadge(
@@ -61,6 +64,24 @@ export function NotificationBell({
   const [open, setOpen] = React.useState(false);
   const [notices, setNotices] = React.useState<AppInstallRequest[] | null>(null);
   const [noticeError, setNoticeError] = React.useState(false);
+  // 判断待ちのストアの申請（開いたときに読む・読めなければ件数の行だけを出す）。
+  const [inbox, setInbox] = React.useState<AppInstallRequest[] | null>(null);
+  const storePendingCount = store?.inbox_pending ?? 0;
+
+  React.useEffect(() => {
+    if (!open || storePendingCount === 0) return;
+    let alive = true;
+    listInstallRequests("inbox")
+      .then((items) => alive && setInbox(items.filter((r) => r.status === "pending")))
+      .catch(() => alive && setInbox(null));
+    return () => {
+      alive = false;
+    };
+  }, [open, storePendingCount]);
+  useRefNames(
+    React.useMemo(() => [...new Set((inbox ?? []).slice(0, INBOX_LIMIT).map((r) => r.requested_by))].sort(), [inbox]),
+    [],
+  );
 
   React.useEffect(() => {
     if (!open) return;
@@ -164,7 +185,36 @@ export function NotificationBell({
                   </Link>
                 </li>
               ) : null}
-              {storePending > 0 ? (
+              {storePending > 0 && inbox && inbox.length > 0 ? (
+                <>
+                  {inbox.slice(0, INBOX_LIMIT).map((r) => (
+                    <li key={r.id}>
+                      <Link
+                        href="/approvals?tab=store"
+                        onClick={close}
+                        data-testid="bell-store-request"
+                        className="flex flex-col rounded-md px-2 py-2 text-[13px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <span className="truncate">「{r.app_name}」の導入の申請</span>
+                        <span className="truncate text-[12px] text-muted-foreground">
+                          {userLabel(r.requested_by)} · {relativeTime(r.created_at, Date.now())}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                  {inbox.length > INBOX_LIMIT ? (
+                    <li>
+                      <Link
+                        href="/approvals?tab=store"
+                        onClick={close}
+                        className="block rounded-md px-2 py-1.5 text-[12.5px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        ほか {inbox.length - INBOX_LIMIT} 件の申請
+                      </Link>
+                    </li>
+                  ) : null}
+                </>
+              ) : storePending > 0 ? (
                 <li>
                   <Link
                     href="/approvals?tab=store"
