@@ -11,7 +11,7 @@
 
 import * as React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FileText, LayoutGrid, Loader2, Search, Sparkles, Store, Workflow, X, type LucideIcon } from "lucide-react";
+import { Loader2, Search, X } from "lucide-react";
 
 import { PageContainer } from "@/components/shell/page-container";
 import { toast } from "@/components/ui/use-toast";
@@ -25,12 +25,12 @@ import { StoreApps } from "@/components/store/store-apps";
 type StoreKind = "all" | "templates" | "workflows" | "skills" | "apps";
 type SectionKind = Exclude<StoreKind, "all">;
 
-const KINDS: { value: StoreKind; label: string; icon: LucideIcon }[] = [
-  { value: "all", label: "すべて", icon: Store },
-  { value: "templates", label: "テンプレート", icon: FileText },
-  { value: "workflows", label: "ワークフロー", icon: Workflow },
-  { value: "skills", label: "スキル", icon: Sparkles },
-  { value: "apps", label: "アプリ", icon: LayoutGrid },
+const KINDS: { value: StoreKind; label: string }[] = [
+  { value: "all", label: "すべて" },
+  { value: "templates", label: "テンプレート" },
+  { value: "workflows", label: "ワークフロー" },
+  { value: "skills", label: "スキル" },
+  { value: "apps", label: "アプリ" },
 ];
 
 function parseKind(v: string | null): StoreKind {
@@ -138,7 +138,6 @@ function StoreInner() {
           >
             {KINDS.map((k) => {
               const selected = k.value === kind;
-              const Icon = k.icon;
               return (
                 <button
                   key={k.value}
@@ -148,13 +147,12 @@ function StoreInner() {
                   onClick={() => setKind(k.value)}
                   data-testid={`store-tab-${k.value}`}
                   className={cn(
-                    "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[12.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring sm:px-3.5 sm:text-[13px]",
+                    "inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-[12.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring sm:px-3.5 sm:text-[13px]",
                     selected
                       ? "bg-card text-foreground shadow-xs ring-1 ring-border"
                       : "text-foreground/65 hover:text-foreground",
                   )}
                 >
-                  <Icon className="hidden size-[15px] sm:block" aria-hidden />
                   {k.label}
                 </button>
               );

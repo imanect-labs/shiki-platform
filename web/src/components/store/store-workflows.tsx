@@ -26,6 +26,7 @@ import {
   usePaged,
 } from "./store-shared";
 import { WorkflowPreview } from "./workflow-preview";
+import { StoreCollection, WorkflowThumb, useStoreLayout } from "./store-layouts";
 
 /// 起動のしかたの呼び名（ワークフローの一覧と同じ言葉）。
 export const TRIGGER_KIND_LABEL: Record<WorkflowTemplateSummary["trigger"]["kind"], string> = {
@@ -54,6 +55,7 @@ export function StoreWorkflows({
   const [trigger, setTrigger] = React.useState("all");
   const [category, setCategory] = React.useState("all");
   const [sort, setSort] = React.useState<Sort>("recommended");
+  const layout = useStoreLayout();
   const { data, error, reload } = useLoad(() => listStoreWorkflows(query), [query]);
   React.useEffect(() => {
     if (data) onCount?.(data.length);
@@ -109,11 +111,28 @@ export function StoreWorkflows({
         <SectionEmpty>{query ? `「${query}」に合うワークフローはありません。` : "合うワークフローはありません。"}</SectionEmpty>
       ) : (
         <>
-          <EntryList label="ワークフロー">
-            {items.map((w, i) => (
-              <WorkflowEntry key={w.id} w={w} season={i} />
-            ))}
-          </EntryList>
+          {layout === "current" ? (
+            <EntryList label="ワークフロー">
+              {items.map((w, i) => (
+                <WorkflowEntry key={w.id} w={w} season={i} />
+              ))}
+            </EntryList>
+          ) : (
+            <StoreCollection
+              layout={layout}
+              label="ワークフロー"
+              items={items.map((w) => ({
+                key: w.id,
+                href: `/store/workflows/${encodeURIComponent(w.id)}`,
+                title: w.title,
+                meta: `${w.trigger.label} · ${w.category}`,
+                summary: w.summary,
+                thumb: <WorkflowThumb ir={w.ir} />,
+                group: w.category,
+                testId: "store-workflow-row",
+              }))}
+            />
+          )}
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}

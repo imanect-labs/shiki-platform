@@ -41,6 +41,7 @@ import {
   usePaged,
 } from "./store-shared";
 import { splitExample } from "./store-format";
+import { SkillThumb, StoreCollection, useStoreLayout } from "./store-layouts";
 
 export { splitExample };
 
@@ -291,6 +292,7 @@ export function StoreSkills({
   const [source, setSource] = React.useState("all");
   const [state, setState] = React.useState("all");
   const [sort, setSort] = React.useState<Sort>("recommended");
+  const layout = useStoreLayout();
   const actions = useSkillActions((name, installed) =>
     setItems((prev) => (prev ?? []).map((x) => (x.name === name ? withInstalled(x, installed) : x))),
   );
@@ -364,6 +366,30 @@ export function StoreSkills({
         <SectionEmpty>{query ? `「${query}」に合うスキルはありません。` : "合うスキルはありません。"}</SectionEmpty>
       ) : (
         <>
+          {layout !== "current" ? (
+            <StoreCollection
+              layout={layout}
+              label="スキル"
+              items={shown.map((s) => ({
+                key: s.name,
+                href: `/store/skills/${encodeURIComponent(s.name)}`,
+                title: titleOf(s),
+                meta: s.guide ? `/${s.name} · ${s.guide.category}` : `/${s.name} · 社内 · v${s.entry?.version}`,
+                summary: s.guide?.summary,
+                thumb: <SkillThumb name={s.name} example={s.guide?.examples[0]} />,
+                group: categoryOf(s),
+                testId: "store-skill-card",
+                action: (
+                  <SkillAction
+                    s={s}
+                    busy={actions.busy === s.name}
+                    onInstall={() => void actions.install(s)}
+                    onRemove={() => actions.remove(s)}
+                  />
+                ),
+              }))}
+            />
+          ) : (
           <EntryList label="スキル">
             {shown.map((s, i) => (
               <StoreEntry
@@ -393,6 +419,7 @@ export function StoreSkills({
               </StoreEntry>
             ))}
           </EntryList>
+          )}
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}
