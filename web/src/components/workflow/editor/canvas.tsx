@@ -38,6 +38,7 @@ import type { Edge as IrEdge, Node as IrNode, Trigger, ValidationError, Workflow
 import { toast } from "@/components/ui/use-toast";
 import type { EditorLayout } from "@/lib/workflow-api";
 import { edgeKey, type EditorAction, type Selection } from "./ir-state";
+import { ReadOnlyViewport } from "./read-only-viewport";
 import { mapErrors, triggerErrorsOf } from "./validation";
 import { resolvePositions, nextPosition, triggerKeys, NODE_W } from "./auto-layout";
 import { addAction, regionEndTarget } from "./add-target";
@@ -97,7 +98,7 @@ type Props = {
   interactive?: boolean;
   /// 見るだけのとき、最初に画面に収めるブロックの id（省略は全体）。幅の広い流れの一部を読める大きさで見せる。
   focus?: readonly string[];
-  /// 見るだけのとき、最初の表示の最小の倍率（全体を収めると小さすぎるときは、この倍率で中央を見せる）。
+  /// 見るだけのとき、最初の表示の最小の倍率（収めると小さすぎるときは、この倍率で流れの始まりを左にそろえて見せる）。
   minFitZoom?: number;
 };
 
@@ -646,13 +647,6 @@ export function Canvas({
           zoomOnPinch={interactive}
           zoomOnDoubleClick={interactive}
           preventScrolling={false}
-          fitView
-          fitViewOptions={{
-            padding: 0.12,
-            maxZoom: 1,
-            minZoom: minFitZoom,
-            nodes: focus && focus.length > 0 ? focus.map((id) => ({ id })) : undefined,
-          }}
           minZoom={0.05}
           maxZoom={1.75}
           proOptions={{ hideAttribution: true }}
@@ -664,6 +658,7 @@ export function Canvas({
             size={1.6}
             color="color-mix(in oklch, var(--muted-foreground) 35%, transparent)"
           />
+          <ReadOnlyViewport focus={focus} minZoom={minFitZoom} />
           {interactive ? (
             <Controls
               position="bottom-right"

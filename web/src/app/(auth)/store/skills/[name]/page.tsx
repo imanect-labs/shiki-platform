@@ -99,16 +99,14 @@ export default function StoreSkillPage() {
         <>
           <FactList
             items={[
-              ...(command ? ([["呼び出し", <span key="c" className="font-mono">{command}</span>]] as [string, React.ReactNode][]) : []),
+              ["呼び出し", <span key="c" className="font-mono">{command ?? `/${item.name}`}</span>],
               ...(item.entry ? ([["版", `v${item.entry.version}`]] as [string, string][]) : []),
-              ["提供元", item.guide ? "公式" : "社内"],
               ...(state === "available"
                 ? ([["状態", <span key="s" data-testid="store-skill-available">組織に入っていて、だれでも使えます</span>]] as [
                     string,
                     React.ReactNode,
                   ][])
                 : []),
-              ["名前", <span key="n" className="font-mono">{item.name}</span>],
             ]}
           />
           {state === "missing" ? (
@@ -119,23 +117,13 @@ export default function StoreSkillPage() {
     >
       {item.guide && item.guide.examples.length > 0 ? (
         <DetailSection title="頼み方の例">
-          <div className="rounded-xl border bg-muted/40 px-4 py-6 md:px-10 md:py-10">
-            <ul className="flex flex-col items-end gap-3" aria-label="頼み方の例">
-              {item.guide.examples.map((ex) => (
-                <li
-                  key={ex}
-                  className="max-w-[88%] rounded-2xl bg-secondary px-4 py-2.5 text-[15px] leading-relaxed text-secondary-foreground [overflow-wrap:anywhere]"
-                >
-                  <ExampleText text={ex} />
-                </li>
-              ))}
-            </ul>
-          </div>
-          {command ? (
-            <p className="mt-2 text-[12.5px] text-muted-foreground">
-              チャットの入力欄で <span className="font-mono text-foreground">{command}</span> に続けて頼みます。
-            </p>
-          ) : null}
+          <ul className="divide-y border-y" aria-label="頼み方の例">
+            {item.guide.examples.map((ex) => (
+              <li key={ex} className="py-3 text-[15px] leading-relaxed [overflow-wrap:anywhere]">
+                <ExampleText text={ex} />
+              </li>
+            ))}
+          </ul>
         </DetailSection>
       ) : null}
 

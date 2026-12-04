@@ -1,9 +1,10 @@
 "use client";
 
-/// ストアの各欄・詳細で共用する部品（#1482）: 欄の見出し・一覧の行・読み込みの状態・言葉の一致・詳細の枠。
+/// ストアの各欄・詳細で共用する部品（#1482）: 欄の見出し・並びの行・読み込みの状態・言葉の一致・詳細の枠。
 ///
 /// 見た目は既存の一覧（ドライブの表）に合わせる: 外枠の箱で囲まず、罫線で行を区切る。行の左に色の付いた
-/// アイコンを置かない。状態は素の文字か小さなボタンで出す。
+/// アイコンを置かない。状態は素の文字か小さなボタンで出す。作り物の見本（灰色の棒で埋めた画面など）は描かず、
+/// 中身の事実（列・定期実行・使うツール）を文字で見せる。どの行にも同じ言葉（「公式」「利用可」）は繰り返さない。
 
 import * as React from "react";
 
@@ -69,146 +70,96 @@ export function SectionHead({
   );
 }
 
-/// 罫線で区切った一覧（外枠なし・先頭にも罫線）。
-export function StoreList({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
-  return (
-    <ul aria-label={label} data-testid={testId} className="divide-y border-y">
-      {children}
-    </ul>
-  );
-}
-
-/// 一覧の 1 行。左に題と 1 行の説明（と中身の抜き出し）、右に事実（muted）と操作。行全体が詳細へのリンク。
-/// 操作（ボタン）は行のリンクの外に置く（リンクの中にボタンを入れない）。
-export function StoreRow({
-  href,
-  title,
-  description,
-  detail,
-  facts,
-  action,
-  testId,
-}: {
-  href: string;
-  title: string;
-  description?: string | null;
-  /// 説明の下に置く中身の抜き出し（ワークフローの流れ・スキルの頼み方など）。
-  detail?: React.ReactNode;
-  /// 右に寄せる事実（起動・提供元など）。狭い幅では説明の下に回る。
-  facts?: React.ReactNode;
-  /// 右端の操作（追加・申請など）。
-  action?: React.ReactNode;
-  testId?: string;
-}) {
-  return (
-    <li data-testid={testId} className={cn("group/row relative flex gap-3", detail ? "items-start" : "items-center")}>
-      <Link
-        href={href}
-        className={cn(
-          "flex min-w-0 flex-1 flex-col gap-0.5 pr-2 outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring md:flex-row md:gap-6",
-          detail ? "py-4 md:items-start" : "py-3 md:items-center",
-        )}
-      >
-        <div className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium group-hover/row:underline group-hover/row:decoration-muted-foreground/50 group-hover/row:underline-offset-4">
-            {title}
-          </span>
-          {description ? (
-            <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">{description}</span>
-          ) : null}
-          {detail ? <div className="mt-2.5">{detail}</div> : null}
-        </div>
-        {facts ? (
-          <span
-            className={cn(
-              "flex shrink-0 flex-wrap items-center gap-x-3 text-[12.5px] text-muted-foreground md:justify-end",
-              detail && "md:pt-0.5",
-            )}
-          >
-            {facts}
-          </span>
-        ) : null}
-      </Link>
-      {action ? (
-        <span className={cn("relative z-10 flex shrink-0 items-center gap-1", detail && "pt-4")}>{action}</span>
-      ) : null}
-    </li>
-  );
-}
-
-/// 見本つきのタイル（テンプレートと同じ並び: 見本・題・説明 2 行・事実と操作）。見本に細い枠だけを付け、タイルは
-/// 箱で囲まない。題と見本がリンク、操作（追加・申請）はリンクの外に置く。
-export function StoreTile({
-  href,
-  thumb,
-  title,
-  description,
-  meta,
-  action,
-  testId,
-  wide = false,
-}: {
-  href: string;
-  thumb: React.ReactNode;
-  title: string;
-  description?: string | null;
-  meta?: React.ReactNode;
-  action?: React.ReactNode;
-  testId?: string;
-  /// 見本の縦横比（横に長い流れを描くワークフローは 2:1）。
-  wide?: boolean;
-}) {
-  return (
-    <li data-testid={testId} className="group/tile flex min-w-0 flex-col">
-      <Link
-        href={href}
-        className="block rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
-      >
-        <div
-          className={cn(
-            "overflow-hidden rounded-md border bg-muted/30 transition-colors duration-fast group-hover/tile:border-foreground/25",
-            wide ? "aspect-[2/1]" : "aspect-[16/10]",
-          )}
-        >
-          {thumb}
-        </div>
-        <p className="mt-3 truncate text-[15px] font-semibold leading-snug group-hover/tile:underline group-hover/tile:decoration-muted-foreground/50 group-hover/tile:underline-offset-4">
-          {title}
-        </p>
-        {description ? (
-          <p className="mt-1 line-clamp-2 min-h-[2lh] text-[13px] leading-relaxed text-muted-foreground">{description}</p>
-        ) : null}
-      </Link>
-      {meta || action ? (
-        <div className="mt-2 flex min-h-8 items-center justify-between gap-2">
-          <span className="min-w-0 truncate text-[12.5px] text-muted-foreground">{meta}</span>
-          {action ? <span className="flex shrink-0 items-center gap-1">{action}</span> : null}
-        </div>
-      ) : null}
-    </li>
-  );
-}
-
-/// タイルの並び（PC は 3 列・狭い幅は 2 列 → 1 列。`wide` は横に長い見本のため 2 列まで）。
-export function StoreGrid({
+/// ワークフロー・スキル・アプリの並び（罫線で区切った行・外枠なし）。`columns` が 2 なら PC で 2 列に流す
+/// （短い行のスキル）。テンプレートだけは見た目が中身なので、別の格子（見本の縮小）で並べる。
+export function EntryList({
   label,
   children,
   testId,
-  wide = false,
+  columns = 1,
 }: {
   label: string;
   children: React.ReactNode;
   testId?: string;
-  wide?: boolean;
+  columns?: 1 | 2;
 }) {
   return (
     <ul
       aria-label={label}
       data-testid={testId}
-      className={cn("grid gap-x-6 gap-y-9 pt-2 sm:grid-cols-2", !wide && "xl:grid-cols-3")}
+      className={cn("grid border-b", columns === 2 && "md:grid-cols-2 md:gap-x-12")}
     >
       {children}
     </ul>
+  );
+}
+
+/// 並びの 1 行。題（と横に添える短い事実）・説明・中身の事実、右端に操作、PC では右に見本（ワークフローの
+/// ブロック）。行のどこを押しても詳細へ移る（題のリンクを行に広げる）。操作はリンクの外に置く。
+export function StoreEntry({
+  href,
+  title,
+  aside,
+  description,
+  children,
+  action,
+  media,
+  testId,
+}: {
+  href: string;
+  title: string;
+  /// 題の横に添える短い事実（呼び出しのコマンド・版など）。
+  aside?: React.ReactNode;
+  description?: string | null;
+  /// 説明の下の中身（`EntryFacts` など）。
+  children?: React.ReactNode;
+  action?: React.ReactNode;
+  /// 右に置く見本。狭い幅では説明の下に回る。
+  media?: React.ReactNode;
+  testId?: string;
+}) {
+  return (
+    <li
+      data-testid={testId}
+      className="group/row relative flex min-w-0 flex-col gap-4 border-t py-5 lg:flex-row lg:items-start lg:gap-10"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-3">
+          <p className="min-w-0 leading-snug">
+            <Link
+              href={href}
+              className="text-[15px] font-semibold outline-none after:absolute after:inset-0 after:content-[''] group-hover/row:underline group-hover/row:decoration-muted-foreground/50 group-hover/row:underline-offset-4 focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+            >
+              {title}
+            </Link>
+            {aside ? <span className="ml-2.5 inline-block whitespace-nowrap text-[12.5px] text-muted-foreground">{aside}</span> : null}
+          </p>
+          {action ? <div className="relative z-10 -my-1 flex shrink-0 items-center gap-1">{action}</div> : null}
+        </div>
+        {description ? (
+          <p className="mt-1.5 line-clamp-2 max-w-prose text-[13px] leading-relaxed text-muted-foreground">
+            {description}
+          </p>
+        ) : null}
+        {children ? <div className="mt-3.5">{children}</div> : null}
+      </div>
+      {media ? <div className="min-w-0 shrink-0 lg:w-[54%]">{media}</div> : null}
+    </li>
+  );
+}
+
+/// 行の中身の事実（項目と値の小さな表）。値は 1 行で切る（全部は詳細で見る）。
+export function EntryFacts({ items }: { items: [string, React.ReactNode][] }) {
+  if (items.length === 0) return null;
+  return (
+    <dl className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12.5px]">
+      {items.map(([k, v]) => (
+        <React.Fragment key={k}>
+          <dt className="text-muted-foreground">{k}</dt>
+          <dd className="min-w-0 truncate">{v}</dd>
+        </React.Fragment>
+      ))}
+    </dl>
   );
 }
 
@@ -362,7 +313,7 @@ export function FacetLayout({
     >
       <FacetRail groups={facets} />
       <div className="min-w-0">
-        <div className="mb-3 flex min-h-9 items-center justify-between gap-3 border-b pb-3">
+        <div className="mb-3 flex min-h-9 items-center justify-between gap-3">
           <p className="text-[13px] tabular-nums text-muted-foreground" role="status">
             {total === null ? "" : `${total} 件`}
           </p>

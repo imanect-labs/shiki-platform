@@ -1,7 +1,8 @@
 "use client";
 
-/// ストアのワークフローの欄（#1482）。見本はエディタと同じキャンバスで描いたひな形そのもの（繰り返しの枠・分かれ道・
-/// 合流もエディタで開いたときと同じ形）。題・概要・起動を下に置き、押すと詳細のページへ移る。
+/// ストアのワークフローの欄（#1482）。1 行に 1 つ: 左に題・概要と、いつ動き・何を使い・何ができるか、右にエディタと
+/// 同じキャンバスで描いたひな形のブロック（繰り返しの枠・分かれ道・合流もエディタで開いたときと同じ形）を読める
+/// 大きさで置く。押すと詳細のページへ移る。
 ///
 /// 種類のページでは、左で起動のしかたと分類で絞り、名前順に並べ替えられる。数が多ければ 24 件ずつ足して出す。
 
@@ -15,11 +16,11 @@ import {
   SectionLoading,
   ShowMore,
   SortSelect,
-  StoreGrid,
-  StoreTile,
+  EntryFacts,
+  EntryList,
+  StoreEntry,
   facetOptions,
   type FacetGroup,
-  publisherLabel,
   useLoad,
   usePaged,
 } from "./store-shared";
@@ -107,11 +108,11 @@ export function StoreWorkflows({
         <SectionEmpty>{query ? `「${query}」に合うワークフローはありません。` : "合うワークフローはありません。"}</SectionEmpty>
       ) : (
         <>
-          <StoreGrid label="ワークフロー" wide>
+          <EntryList label="ワークフロー">
             {items.map((w) => (
-              <WorkflowTile key={w.id} w={w} />
+              <WorkflowEntry key={w.id} w={w} />
             ))}
-          </StoreGrid>
+          </EntryList>
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}
@@ -119,16 +120,28 @@ export function StoreWorkflows({
   );
 }
 
-function WorkflowTile({ w }: { w: WorkflowTemplateSummary }) {
+function WorkflowEntry({ w }: { w: WorkflowTemplateSummary }) {
   return (
-    <StoreTile
+    <StoreEntry
       href={`/store/workflows/${encodeURIComponent(w.id)}`}
       testId="store-workflow-row"
-      wide
-      thumb={<WorkflowPreview ir={w.ir} className="size-full" />}
       title={w.title}
+      aside={w.category}
       description={w.summary}
-      meta={`${w.trigger.label} · ${w.steps.length} 手順 · ${publisherLabel(w.publisher)}`}
-    />
+      media={
+        <WorkflowPreview
+          ir={w.ir}
+          className="h-48 rounded-md border bg-muted/20 transition-colors duration-fast group-hover/row:border-foreground/25"
+        />
+      }
+    >
+      <EntryFacts
+        items={[
+          ["起動", w.trigger.label],
+          ["使うもの", w.connections.join("・")],
+          ["できるもの", w.result],
+        ]}
+      />
+    </StoreEntry>
   );
 }

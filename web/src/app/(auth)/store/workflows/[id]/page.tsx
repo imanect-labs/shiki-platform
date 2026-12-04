@@ -1,8 +1,7 @@
 "use client";
 
-/// ストアのワークフローの詳細（#1482）。エディタと同じブロックの見本・流れ・コピー後に設定すること・有効にする
-/// ときに同意する権限を見て、
-/// 自分用にコピーする（無効のまま作る。有効にするのはワークフローの画面の同意から）。
+/// ストアのワークフローの詳細（#1482）。エディタと同じブロックの見本・手順・コピー後に設定すること・有効にする
+/// ときに同意する権限を見て、自分用にコピーする（無効のまま作る。有効にするのはワークフローの画面の同意から）。
 
 import * as React from "react";
 import { useParams, useRouter } from "next/navigation";
@@ -21,7 +20,6 @@ import {
   useLoad,
 } from "@/components/store/store-shared";
 import { TRIGGER_KIND_LABEL } from "@/components/store/store-workflows";
-import { FlowRail } from "@/components/store/workflow-flow";
 import { WorkflowPreview } from "@/components/store/workflow-preview";
 import { getStoreWorkflow } from "@/lib/store-api";
 import { copyStoreWorkflow } from "@/lib/store-create";
@@ -57,7 +55,7 @@ export default function StoreWorkflowPage() {
     <DetailShell
       backHref="/store?kind=workflows"
       title={data.title}
-      facts={`ワークフロー · ${publisherLabel(data.publisher)} · ${TRIGGER_KIND_LABEL[data.trigger.kind]}`}
+      facts={`ワークフロー · ${data.category} · ${publisherLabel(data.publisher)}`}
       description={<p>{data.description}</p>}
       actions={
         <Button onClick={() => void copy()} disabled={copying} data-testid="store-workflow-copy">
@@ -69,9 +67,9 @@ export default function StoreWorkflowPage() {
         <>
           <FactList
             items={[
-              ["起動", data.trigger.label],
-              ["手順", `${data.steps.length} つ`],
+              ["起動", `${data.trigger.label}（${TRIGGER_KIND_LABEL[data.trigger.kind]}）`],
               ...(data.connections.length > 0 ? ([["使うもの", data.connections.join("、")]] as [string, string][]) : []),
+              ["できるもの", data.result],
               ["作成先", "自分のワークフロー（無効）"],
             ]}
           />
@@ -86,24 +84,17 @@ export default function StoreWorkflowPage() {
         <WorkflowPreview
           ir={data.ir}
           interactive
-          className="h-[340px] border-y bg-muted/30 md:h-[460px] md:rounded-md md:border"
+          className="h-[320px] border-y bg-muted/20 md:h-[380px] md:rounded-md md:border"
         />
       </section>
 
-      <DetailSection title="流れ">
-        <FlowRail trigger={data.trigger.label} steps={data.steps} result={data.result} />
+      <DetailSection title="手順">
+        <NumberedList items={data.steps} />
       </DetailSection>
 
       {data.setup.length > 0 ? (
         <DetailSection title="コピー後に設定すること">
-          <ol className="divide-y border-y">
-            {data.setup.map((s, i) => (
-              <li key={s} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-4 py-2.5">
-                <span className="text-right text-[12.5px] tabular-nums text-muted-foreground">{i + 1}</span>
-                <span>{s}</span>
-              </li>
-            ))}
-          </ol>
+          <NumberedList items={data.setup} />
         </DetailSection>
       ) : null}
 
@@ -122,5 +113,19 @@ export default function StoreWorkflowPage() {
         )}
       </DetailSection>
     </DetailShell>
+  );
+}
+
+/// 番号つきの行（手順・設定すること）。
+function NumberedList({ items }: { items: string[] }) {
+  return (
+    <ol className="divide-y border-y">
+      {items.map((s, i) => (
+        <li key={`${i}-${s}`} className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-3 py-2.5">
+          <span className="text-[12.5px] tabular-nums leading-6 text-muted-foreground">{i + 1}</span>
+          <span>{s}</span>
+        </li>
+      ))}
+    </ol>
   );
 }

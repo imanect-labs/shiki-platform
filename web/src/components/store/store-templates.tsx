@@ -30,7 +30,6 @@ import {
   SortSelect,
   facetOptions,
   type FacetGroup,
-  publisherLabel,
   useLoad,
   usePaged,
 } from "./store-shared";
@@ -41,10 +40,9 @@ export const FORMAT_LABEL: Record<TemplateFormat, string> = {
   table: "テーブル",
 };
 
-/// 題の下の 1 行（形式・枚数・提供元）。
+/// 題の下の 1 行（形式・枚数）。公式のものに「公式」とは添えない（社内のものにだけ部署を添える）。
 export function templateMeta(t: TemplateSummary): string {
-  const size = t.format === "slide" ? `スライド ${t.page_count} 枚` : FORMAT_LABEL[t.format];
-  return `${size} · ${publisherLabel(t.publisher)}`;
+  return t.format === "slide" ? `スライド ${t.page_count} 枚` : FORMAT_LABEL[t.format];
 }
 
 type Sort = "recommended" | "name";

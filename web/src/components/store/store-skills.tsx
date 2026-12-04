@@ -1,8 +1,8 @@
 "use client";
 
-/// ストアのスキルの欄（#1482）。見本（呼び出しのコマンドと頼み方の例）・題・概要・分類と、追加の操作をタイルで
-/// 並べる。押すと詳細のページへ。種類のページでは左で分類・提供元・状態（件数つき）で絞り、名前順・新しい順に
-/// 並べ替えられる。スキルが増えても 24 件ずつ足して出す。
+/// ストアのスキルの欄（#1482）。スキルは文章で頼むものなので絵の見本は描かず、短い行を PC で 2 列に流す: 題と
+/// 呼び出しのコマンド・概要・頼み方の例を 1 つ、右端に追加の操作。押すと詳細のページへ。種類のページでは左で
+/// 分類・提供元・状態（件数つき）で絞り、名前順・新しい順に並べ替えられる。スキルが増えても 24 件ずつ足して出す。
 ///
 /// - 公式スキル（imanect）: 案内（例・読むもの・外へ送るもの）をストアのカタログから読む。管理者が署名つきで
 ///   組織に取り込んだ公式スキルは、その時点でみんなのチャットに載る（追加は要らない・#387）。
@@ -31,15 +31,15 @@ import {
   SectionLoading,
   ShowMore,
   SortSelect,
-  StoreGrid,
-  StoreTile,
+  EntryList,
+  StoreEntry,
   facetOptions,
   type FacetGroup,
   matchesQuery,
   useLoad,
   usePaged,
 } from "./store-shared";
-import { SkillThumb, splitExample } from "./store-thumbs";
+import { splitExample } from "./store-format";
 
 export { splitExample };
 
@@ -233,14 +233,9 @@ export function SkillAction({
       </>
     );
   }
-  return (
-    <span
-      className="text-[12.5px] text-muted-foreground"
-      data-testid={state === "available" ? "store-skill-available" : undefined}
-    >
-      {SKILL_STATE_LABEL[state]}
-    </span>
-  );
+  // 追加の要らない公式スキル（組織に入っている）は何も出さない（どの行にも「利用可」と並べない）。
+  if (state === "available") return null;
+  return <span className="text-[12.5px] text-muted-foreground">{SKILL_STATE_LABEL[state]}</span>;
 }
 
 /// 社内で公開したスキル（案内が無い）の分類・提供元の呼び名。
@@ -251,7 +246,7 @@ export function ExampleText({ text, className }: { text: string; className?: str
   const { command, body } = splitExample(text);
   return (
     <span className={className}>
-      {command ? <span className="mr-1.5 font-mono text-[0.92em] font-medium text-foreground">{command}</span> : null}
+      {command ? <span className="mr-2 font-mono text-[0.9em] text-muted-foreground">{command}</span> : null}
       {body}
     </span>
   );
@@ -368,16 +363,20 @@ export function StoreSkills({
         <SectionEmpty>{query ? `「${query}」に合うスキルはありません。` : "合うスキルはありません。"}</SectionEmpty>
       ) : (
         <>
-          <StoreGrid label="スキル">
+          <EntryList label="スキル" columns={2}>
             {shown.map((s) => (
-              <StoreTile
+              <StoreEntry
                 key={s.name}
                 href={`/store/skills/${encodeURIComponent(s.name)}`}
                 testId="store-skill-card"
-                thumb={<SkillThumb name={s.name} examples={s.guide?.examples ?? []} />}
                 title={titleOf(s)}
-                description={s.guide?.summary ?? `社内で公開された v${s.entry?.version ?? ""}`}
-                meta={s.guide ? `${s.guide.category} · 公式` : IN_HOUSE}
+                aside={
+                  <>
+                    <span className="font-mono">/{s.name}</span>
+                    {s.guide ? null : <span className="ml-2">社内 · v{s.entry?.version}</span>}
+                  </>
+                }
+                description={s.guide?.summary ?? null}
                 action={
                   <SkillAction
                     s={s}
@@ -386,13 +385,27 @@ export function StoreSkills({
                     onRemove={() => actions.remove(s)}
                   />
                 }
-              />
+              >
+                <FirstExample examples={s.guide?.examples ?? []} />
+              </StoreEntry>
             ))}
-          </StoreGrid>
+          </EntryList>
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}
       {actions.confirm}
     </KindSection>
+  );
+}
+
+/// 頼み方の例を 1 つ（コマンドを除いた本文）。例が無ければ出さない。
+function FirstExample({ examples }: { examples: string[] }) {
+  const body = examples.length > 0 ? splitExample(examples[0]).body : "";
+  if (!body) return null;
+  return (
+    <p className="flex gap-3 text-[12.5px]">
+      <span className="shrink-0 text-muted-foreground">例</span>
+      <span className="min-w-0 truncate">{body}</span>
+    </p>
   );
 }

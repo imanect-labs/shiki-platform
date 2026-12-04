@@ -121,7 +121,6 @@ function StoreInner() {
   return (
     <PageContainer
       title="ストア"
-      description="公式と社内で公開されたテンプレート・ワークフロー・スキル・アプリ"
       className="max-w-6xl"
     >
       {/* 検索は 1 つ。PC は種類のタブの右、スマホはタブの上に置く。 */}
@@ -185,7 +184,7 @@ function StoreInner() {
         {all || kind === "workflows" ? (
           <StoreWorkflows
             query={query}
-            limit={all ? 2 : undefined}
+            limit={all ? 3 : undefined}
             onMore={all ? () => setKind("workflows") : undefined}
             onCount={counters.workflows}
           />

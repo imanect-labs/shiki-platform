@@ -1,7 +1,8 @@
 "use client";
 
-/// ストアのアプリの欄（#1482）。組織のレジストリに公開されたアプリを、画面の見取り図（テーブルと最初のテーブルの
-/// 列）つきのタイルで並べ、押すと詳細のページへ。種類のページでは左で状態を絞り、新しい順・名前順に並べ替える。
+/// ストアのアプリの欄（#1482）。組織のレジストリに公開されたアプリを 1 行に 1 つ並べ、中身（作られるテーブルと列・
+/// 自動で動く処理・AI のツール・外部への通信・要求する権限）を文字で見せる。押すと詳細のページへ。種類のページでは
+/// 左で状態を絞り、新しい順・名前順に並べ替える。
 ///
 /// - 入っている: 「導入済み」。
 /// - 自分の申請が判断待ち: 「申請中」と取り下げ。
@@ -48,15 +49,18 @@ import {
   SectionLoading,
   ShowMore,
   SortSelect,
-  StoreGrid,
-  StoreTile,
+  EntryFacts,
+  EntryList,
+  StoreEntry,
   facetOptions,
   type FacetGroup,
   matchesQuery,
   useLoad,
   usePaged,
 } from "./store-shared";
-import { AppThumb } from "./store-thumbs";
+import { cronLabel } from "./store-format";
+import { describeTool } from "@/lib/tool-display";
+import { scopeLabel } from "@/lib/workflow-scopes";
 import { startMakerChat } from "./create-menu";
 
 /// 申請の理由の上限（サーバの `MAX_REQUEST_TEXT` と同じ）。
@@ -173,15 +177,34 @@ function AppAction({
   }
 }
 
-/// 一覧の事実（版・テーブル・AI・権限の数）。
-export function appFacts(entry: RegistryEntry, listing: AppListing | null): string[] {
-  const out = [`v${entry.version}`];
-  if (listing) {
-    if (listing.tables.length > 0) out.push(`テーブル ${listing.tables.length}`);
-    if (listing.tools?.length) out.push("AI");
-    if (listing.workflow_count) out.push(`ワークフロー ${listing.workflow_count}`);
-    out.push(`権限 ${listing.requested_scopes.length}`);
+/// 行の中身の事実（テーブルと列・自動で動く処理・AI のツール・外部への通信・要求する権限）。無いものは出さない。
+export function appContentFacts(listing: AppListing): [string, string][] {
+  const out: [string, string][] = [];
+  const tables = listing.table_schemas?.length
+    ? listing.table_schemas.map((t) =>
+        t.fields.length > 0 ? `${t.name}（${t.fields.map((f) => f.name).join("・")}）` : t.name,
+      )
+    : listing.tables;
+  if (tables.length > 0) out.push(["テーブル", tables.join("　")]);
+  const runs = [
+    ...(listing.schedules ?? []).map((s) => cronLabel(s.expr)),
+    ...((listing.events?.length ?? 0) > 0 ? [`イベント ${listing.events?.length} 種`] : []),
+    ...(listing.workflow_count ? [`ワークフロー ${listing.workflow_count} つ`] : []),
+  ];
+  if (runs.length > 0) out.push(["自動", runs.join("・")]);
+  if (listing.tools?.length) {
+    out.push([
+      "AI",
+      listing.tools
+        .map((t) => {
+          const d = describeTool({ name: t });
+          return `${d.lead}${d.verb}`;
+        })
+        .join("・"),
+    ]);
   }
+  if (listing.egress?.length) out.push(["外部", listing.egress.join("・")]);
+  out.push(["権限", listing.requested_scopes.length > 0 ? listing.requested_scopes.map(scopeLabel).join("・") : "なし"]);
   return out;
 }
 
@@ -280,19 +303,18 @@ export function StoreApps({
         )
       ) : (
         <>
-          <StoreGrid label="アプリ">
+          <EntryList label="アプリ">
             {shown.map((r) => {
               const listing = data.listings.get(r.id) ?? null;
               const st = statusOf(r);
               return (
-                <StoreTile
+                <StoreEntry
                   key={r.id}
                   href={`/store/apps/${encodeURIComponent(r.id)}`}
                   testId="store-app-card"
-                  thumb={<AppThumb name={r.name} listing={listing} />}
                   title={r.name}
+                  aside={`v${r.version}${st.kind === "mine" ? " · 自分が公開" : ""}`}
                   description={listing?.description}
-                  meta={appFacts(r, listing).join(" · ")}
                   action={
                     <AppAction
                       entry={r}
@@ -302,10 +324,12 @@ export function StoreApps({
                       withdrawing={busy}
                     />
                   }
-                />
+                >
+                  {listing ? <EntryFacts items={appContentFacts(listing)} /> : null}
+                </StoreEntry>
               );
             })}
-          </StoreGrid>
+          </EntryList>
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}

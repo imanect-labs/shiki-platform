@@ -3,10 +3,11 @@
 /// ワークフローの見本（#1482）: エディタと同じキャンバスで、ひな形の IR を見るだけの状態で描く。
 ///
 /// 繰り返し（枠）・判定の分かれ道・合流も、エディタで開いたときと同じ形で見える。エディタの並びは左から右へ
-/// 長く伸びるので、全体を小さな枠に収めると文字が読めない。一覧の小さな見本は、その流れの形が分かる所
-/// （繰り返しの枠、無ければ分かれ道から合流まで、どちらも無ければ最初のブロック）を中心に、ブロックの形が分かる
-/// 倍率で見せ（はみ出す所は切れる）、動かせない（押すと詳細へ移る）。画面に入ってから描く（並んだ見本を一度に
-/// 描かない）。詳細の見本は読める倍率で中央を見せ、ドラッグで動かし、右下のボタンで拡大・全体表示ができる。
+/// 長く伸びるので、全体を小さな枠に収めると文字が読めない。一覧の見本は、その流れの形が分かる所（分かれ道から
+/// 合流まで、無ければ繰り返しの枠、どちらも無ければ最初のブロック）を、ブロックの文字が読める倍率で、先頭を左に
+/// そろえて見せ（右にはみ出す所は切れる）、動かせない（押すと詳細へ移る）。画面に入ってから描く（並んだ見本を
+/// 一度に描かない）。詳細の見本は全体を読める倍率で始まりから見せ、ドラッグで動かし、右下のボタンで拡大・全体
+/// 表示ができる。
 
 import * as React from "react";
 import { ReactFlowProvider } from "@xyflow/react";
@@ -22,20 +23,20 @@ const NO_SELECTION = { kind: "none" } as const;
 const NO_ERRORS: never[] = [];
 const noop = () => {};
 
-/// 一覧の見本で収めるブロック。繰り返しがあれば最初の繰り返しの枠とその前後、分かれ道があれば分かれ道・
-/// その行き先・合流、どちらも無ければ本体の最初の 3 つ。
+/// 一覧の見本で見せるブロック。分かれ道があれば分かれ道・その行き先・合流（繰り返しの中でも）、無ければ最初の
+/// 繰り返しの枠とその前後、どちらも無ければ本体の最初の 3 つ。収まらなければ先頭を左にそろえて見せる。
 export function previewFocus(ir: WorkflowIr): string[] {
   const top = ir.nodes.filter((n) => !n.parent);
   const next = (id: string) => ir.edges.filter((e) => e.from === id).map((e) => e.to);
   const prev = (id: string) => ir.edges.filter((e) => e.to === id).map((e) => e.from);
-  const map = top.find((n) => n.type === "control.map");
-  if (map) return [...prev(map.id), map.id, ...next(map.id)];
   const branch = ir.nodes.find((n) => n.type === "control.branch" || n.type === "control.switch");
   if (branch) {
     const arms = next(branch.id);
     const joins = arms.flatMap(next).filter((id) => ir.nodes.some((n) => n.id === id && n.type === "control.join"));
     return [branch.id, ...arms, ...new Set(joins)];
   }
+  const map = top.find((n) => n.type === "control.map");
+  if (map) return [...prev(map.id), map.id, ...next(map.id)];
   return top.slice(0, 3).map((n) => n.id);
 }
 
@@ -82,7 +83,7 @@ export function WorkflowPreview({
             readOnly
             interactive={interactive}
             focus={focus}
-            minFitZoom={interactive ? 0.6 : 0.5}
+            minFitZoom={interactive ? 0.6 : 0.75}
           />
         </ReactFlowProvider>
       ) : null}

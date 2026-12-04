@@ -1,8 +1,8 @@
 "use client";
 
-/// ストアのアプリの詳細（#1482）。画面の見取り図・作成されるテーブルと列・AI（ツール・モデル・予算）・自動で動く
-/// 処理（定期実行・イベント・ワークフロー・サーバの処理）・外部への通信・要求する権限を見て、導入を申請する
-/// （持ち主は自分で入れる）。
+/// ストアのアプリの詳細（#1482）。作成されるテーブルと列・AI（ツール・モデル・予算）・自動で動く処理（定期実行・
+/// イベント・ワークフロー・サーバの処理）・外部への通信・要求する権限を見て、導入を申請する（持ち主は自分で入れる）。
+/// 作り物の画面の絵は描かない（掲載情報にある事実だけを見せる）。
 
 import * as React from "react";
 import Link from "next/link";
@@ -25,7 +25,7 @@ import {
   useLoad,
 } from "@/components/store/store-shared";
 import { RequestDialog, appStatus, loadApps, useWithdraw } from "@/components/store/store-apps";
-import { AppThumb, fieldTypeLabel } from "@/components/store/store-thumbs";
+import { cronLabel, fieldTypeLabel } from "@/components/store/store-format";
 import { describeTool } from "@/lib/tool-display";
 import type { AppListing } from "@/lib/store-api";
 
@@ -105,16 +105,7 @@ export default function StoreAppPage() {
             items={[
               ["公開した人", status.kind === "mine" ? "自分" : userLabel(entry.publisher)],
               ["公開日", new Date(entry.created_at).toLocaleDateString("ja-JP")],
-              ...(listing
-                ? ([
-                    ["画面", listing.has_screen ? "あり" : "なし"],
-                    ["テーブル", `${listing.tables.length} つ`],
-                    ["AI", listing.tools?.length ? `ツール ${listing.tools.length} つ` : "使わない"],
-                    ["自動で動く処理", `${runCount(listing)} つ`],
-                    ["外部への通信", listing.egress?.length ? `${listing.egress.length} 件の宛先` : "しない"],
-                    ["要求する権限", `${listing.requested_scopes.length} つ`],
-                  ] as [string, string][])
-                : []),
+              ...(listing ? ([["画面", listing.has_screen ? "あり" : "なし"]] as [string, string][]) : []),
             ]}
           />
           <AsideNote>
@@ -131,11 +122,6 @@ export default function StoreAppPage() {
           </div>
         </DetailSection>
       ) : null}
-
-      {/* 画面の見取り図（テーブルの切り替えと、最初のテーブルの実際の列）。 */}
-      <div className="-mx-4 aspect-[16/9] overflow-hidden border-y md:mx-0 md:rounded-md md:border">
-        <AppThumb name={entry.name} listing={listing} large />
-      </div>
 
       {listing ? <AppContents listing={listing} /> : null}
 
@@ -313,40 +299,4 @@ function TableColumns({ name, fields }: { name: string; fields: ListingField[] }
       )}
     </div>
   );
-}
-
-const WEEKDAYS: Record<string, string> = {
-  "0": "日",
-  "7": "日",
-  "1": "月",
-  "2": "火",
-  "3": "水",
-  "4": "木",
-  "5": "金",
-  "6": "土",
-  SUN: "日",
-  MON: "月",
-  TUE: "火",
-  WED: "水",
-  THU: "木",
-  FRI: "金",
-  SAT: "土",
-};
-
-/// cron 式（5 フィールド）のよくある形を言葉にする（毎時・毎日・平日・毎週・毎月）。それ以外は式のまま。
-function cronLabel(expr: string): string {
-  const f = expr.trim().split(/\s+/);
-  if (f.length !== 5) return expr;
-  const [mi, h, dom, mon, dow] = f;
-  const num = (v: string) => /^\d+$/.test(v);
-  if (!num(mi) || mon !== "*") return expr;
-  if (h === "*" && dom === "*" && dow === "*") return `毎時 ${mi} 分`;
-  if (!num(h)) return expr;
-  const at = `${h}:${mi.padStart(2, "0")}`;
-  const wd = WEEKDAYS[dow.toUpperCase()];
-  if (dom === "*" && dow === "*") return `毎日 ${at}`;
-  if (dom === "*" && (dow === "1-5" || dow.toUpperCase() === "MON-FRI")) return `平日 ${at}`;
-  if (dom === "*" && wd) return `毎週${wd}曜 ${at}`;
-  if (num(dom) && dow === "*") return `毎月 ${dom} 日 ${at}`;
-  return expr;
 }
