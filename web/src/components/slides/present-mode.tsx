@@ -386,7 +386,11 @@ export function PresentMode({
       {/* 舞台（スライド） */}
       <div className="relative flex min-w-0 flex-1 flex-col">
         <div
-          className="flex min-h-0 flex-1 cursor-pointer touch-pan-y items-center justify-center p-4 max-md:p-1"
+          className={cn(
+            "flex min-h-0 flex-1 cursor-pointer touch-pan-y items-center justify-center",
+            // 発表中は画面いっぱいに映す（余白は縦横比の差の帯だけ）。発表者ビューは隣の欄と離す。
+            presenter ? "p-4 max-md:p-1" : "p-0",
+          )}
           onClick={onStageClick}
           onPointerDown={onPointerDown}
           onPointerUp={onPointerUp}
@@ -394,7 +398,7 @@ export function PresentMode({
         >
           <div
             className="relative w-full"
-            style={{ maxWidth: presenter ? "100%" : "min(100%, calc((100dvh - 2rem) * 16 / 9))" }}
+            style={{ maxWidth: presenter ? "100%" : "min(100%, calc(100dvh * 16 / 9))" }}
           >
             {/* 寸法の基準（先読みのフレームはこの上に重ねる）。 */}
             <div className="aspect-video w-full" />
@@ -437,7 +441,7 @@ export function PresentMode({
         {/* 操作バー（止まると隠れる） */}
         <div
           className={cn(
-            "absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-neutral-900/85 px-1.5 py-1 shadow-lg ring-1 ring-white/10 backdrop-blur transition-opacity duration-300",
+            "absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-neutral-900/90 px-1.5 py-1 shadow-lg ring-1 ring-white/10 transition-opacity duration-300",
             idle && !grid ? "pointer-events-none opacity-0" : "opacity-100",
           )}
           onClick={(e) => e.stopPropagation()}
@@ -497,7 +501,12 @@ export function PresentMode({
                     i === index ? "ring-[#6b8cff]" : "ring-transparent hover:ring-white/40",
                   )}
                 >
-                  <SlideFrame slide={s} theme={theme} title={`スライド ${i + 1}`} className="rounded-md border-0" />
+                  <SlideFrame
+                    slide={s}
+                    theme={theme}
+                    title={`スライド ${i + 1}`}
+                    className="rounded-md border-0 ring-1 ring-white/10"
+                  />
                   <div className="mt-1.5 px-0.5 text-xs tabular-nums text-white/70">{i + 1}</div>
                 </button>
               ))}

@@ -37,7 +37,7 @@ pub const LAYOUT_CLASSES: &[(&str, &str)] = &[
     ("layout-section", "章扉（全面がテーマの色面）"),
     (
         "layout-content",
-        "本文（上に見出し・下に本文。カード列/ステップ/表は残りの高さの中央に置かれる）",
+        "本文（上に見出し・下に本文。本文はどの部品でも見出しの下から同じ間隔で始まる）",
     ),
     ("layout-split", "左右分割（左 div.panel が色面・右が本文）"),
     ("layout-quote", "引用（大きな blockquote＋.quote-by）"),
@@ -56,6 +56,10 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ("card", "淡い地の角丸カード"),
     ("card-accent", "色面のカード（1 枚だけ強調したいとき）"),
     ("stat-value", "大きな数値（card の中）"),
+    (
+        "unit",
+        "数値の単位（stat-value の中の span・例 98<span class=\"unit\">%</span>）",
+    ),
     ("stat-label", "数値の説明"),
     ("steps", "手順の縦並び（row を併記すると横並び）"),
     ("step", "手順 1 つ（p.step-num と div の組）"),
@@ -90,7 +94,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "数値",
-        r#"<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>今期の成果</h2><div class="cols"><div class="card"><p class="stat-value">98%</p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2倍</p><p class="stat-label">処理速度</p></div></div></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>今期の成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div></div></section>"#,
     ),
     (
         "ステップ",

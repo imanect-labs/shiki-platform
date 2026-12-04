@@ -42,7 +42,7 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
   {
     id: "stats",
     label: "数値",
-    html: '<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>数字で見る成果</h2><div class="cols"><div class="card"><p class="stat-value">98%</p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2倍</p><p class="stat-label">処理速度</p></div><div class="card"><p class="stat-value">120社</p><p class="stat-label">導入企業</p></div></div></section>',
+    html: '<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>数字で見る成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div><div class="card"><p class="stat-value">120<span class="unit">社</span></p><p class="stat-label">導入企業</p></div></div></section>',
   },
   {
     id: "steps",

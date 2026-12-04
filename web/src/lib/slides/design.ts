@@ -176,20 +176,24 @@ ${r} > [class*="layout-"] {
   padding: 72px 96px; background: ${bg};
 }
 ${r} .layout-title { justify-content: center; }
-${r} .layout-title h1 { font-size: 72px; margin-bottom: 28px; }
+${r} .layout-title h1 { font-size: 80px; margin-bottom: 28px; }
 ${r} .layout-section { justify-content: center; background: var(--slide-panel); color: var(--slide-panel-fg); }
 ${r} .layout-section h1, ${r} .layout-section h2, ${r} .layout-section h3,
 ${r} .layout-section .eyebrow, ${r} .layout-section .lead, ${r} .layout-section strong { color: var(--slide-panel-fg); }
 ${r} .layout-section h1 { font-size: 72px; }
 ${r} .layout-section .accent-bar { background: var(--slide-panel-fg); }
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
-/* 見出しの下の主役（カード列・ステップ・表）は残りの高さの中央に置く（上に詰めて下が空かない）。 */
-${r} .layout-content > .cols, ${r} .layout-content > .steps, ${r} .layout-content > table { margin-top: auto; margin-bottom: auto; }
+/* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
+${r} .layout-content > h2 { margin-bottom: 48px; }
+/* 見出しの上のラベルは見出しの位置を動かさない（ラベルの有無で見出しが上下しない）。 */
+${r} .layout-content > .eyebrow:first-child { position: absolute; top: 40px; left: 96px; right: 96px; margin: 0; }
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
-${r} .layout-quote { justify-content: center; padding-left: 140px; padding-right: 140px; }
-${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 46px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; }
+${r} .layout-quote { justify-content: center; }
+${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 46px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
 ${r} .layout-split { flex-direction: row; padding: 0; }
 ${r} .layout-split > * { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
+/* 色面の文字は他のスライドの左余白（96px）に揃える。 */
+${r} .layout-split > .panel:first-child { padding-left: 96px; }
 ${r} .layout-split > .panel { background: var(--slide-panel); color: var(--slide-panel-fg); flex: 0 0 42%; }
 ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-split > .panel h3,
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
@@ -208,6 +212,7 @@ ${r} .card > :last-child { margin-bottom: 0; }
 ${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 20px; padding: 32px 36px; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
 ${r} .stat-value { font-family: var(--slide-font-heading); font-size: 72px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
+${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
 ${r} .stat-label { font-size: 22px; color: var(--slide-muted); margin: 0; }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
 ${r} .steps.row { flex-direction: row; gap: 32px; }

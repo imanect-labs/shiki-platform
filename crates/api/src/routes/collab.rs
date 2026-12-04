@@ -215,7 +215,7 @@ pub async fn create_slide(
     Ok(Json(NodeResponse::from(node)))
 }
 
-/// 新規スライドの初期内容（タイトル 1 枚）。
+/// 新規スライドの初期内容（表紙のレイアウトのタイトル 1 枚）。
 fn default_slide_json(name: &str) -> String {
     let title = name.trim_end_matches(".slide").trim_end_matches(".SLIDE");
     serde_json::json!({
@@ -223,7 +223,10 @@ fn default_slide_json(name: &str) -> String {
         "meta": { "title": title },
         "slides": [{
             "id": Uuid::new_v4().to_string(),
-            "html": format!("<h1>{}</h1>", html_escape(title)),
+            "html": format!(
+                r#"<section class="layout-title"><div class="accent-bar"></div><h1>{}</h1></section>"#,
+                html_escape(title)
+            ),
             "notes": "",
         }],
     })

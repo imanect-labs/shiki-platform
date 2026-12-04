@@ -40,7 +40,7 @@ export function slideSrcDoc(slide: SlideData, theme: SlideTheme): string {
   // サニタイズを抜けた参照があっても外へ取りに行かせない（サーバの許可と同じく画像は data: のみ。
   // 共同編集の WebSocket 経由の編集はサーバのサニタイザを通らない・PIT-40）。
   const csp = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>html{margin:0;overflow:hidden}${css}</style></head><body>${body}</body></html>`;
+  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>html{margin:0;overflow:hidden}${css}</style></head><body>${body}</body></html>`;
 }
 
 /// スライド 1 枚を 16:9 で描画する（親要素の幅に自動フィット）。

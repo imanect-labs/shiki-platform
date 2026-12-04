@@ -258,7 +258,11 @@ function boot() {
 
   // テキスト編集中のキャレット移動・文字選択でも書式表示を追う。
   editor.on("canvas:frame:load", () => {
-    editor.Canvas.getDocument()?.addEventListener("selectionchange", () => {
+    // 文節での折り返し（word-break: auto-phrase）は lang="ja" の文書でしか効かない。閲覧（srcdoc）・
+    // pptx 計測と同じ折り返しにするため、キャンバス文書にも付ける。
+    const doc = editor.Canvas.getDocument();
+    if (doc) doc.documentElement.lang = "ja";
+    doc?.addEventListener("selectionchange", () => {
       if (rteEditing()) pushState();
     });
   });
