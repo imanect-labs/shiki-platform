@@ -235,7 +235,9 @@ async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, serde_json
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-struct FakeStore;
+/// 書いたオブジェクトをメモリに持つだけのオブジェクトストア（組織のテンプレートの写しを読み戻すため）。
+#[derive(Default)]
+struct FakeStore(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
 
 #[async_trait]
 impl storage::object_store::ObjectStore for FakeStore {
@@ -271,17 +273,23 @@ impl storage::object_store::ObjectStore for FakeStore {
     }
     async fn put_object(
         &self,
-        _k: &str,
-        _b: Vec<u8>,
+        k: &str,
+        b: Vec<u8>,
         _c: &str,
     ) -> Result<(), storage::ObjectStoreError> {
+        self.0.lock().unwrap().insert(k.to_owned(), b);
         Ok(())
     }
-    async fn get_object(&self, _k: &str) -> Result<Vec<u8>, storage::ObjectStoreError> {
-        Err(storage::ObjectStoreError::NotFound("test".into()))
+    async fn get_object(&self, k: &str) -> Result<Vec<u8>, storage::ObjectStoreError> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(k)
+            .cloned()
+            .ok_or_else(|| storage::ObjectStoreError::NotFound(k.to_owned()))
     }
-    async fn exists(&self, _k: &str) -> Result<bool, storage::ObjectStoreError> {
-        Ok(false)
+    async fn exists(&self, k: &str) -> Result<bool, storage::ObjectStoreError> {
+        Ok(self.0.lock().unwrap().contains_key(k))
     }
     async fn copy(&self, _s: &str, _d: &str) -> Result<(), storage::ObjectStoreError> {
         Ok(())
@@ -411,7 +419,7 @@ fn state_with(pool: PgPool, sessions: Arc<dyn SessionStore>) -> AppState {
     ));
     let storage = Arc::new(storage::StorageService::new(
         db.clone(),
-        Arc::new(FakeStore),
+        Arc::new(FakeStore::default()),
         Arc::new(AllowAll),
         Duration::from_secs(120),
         Duration::from_secs(900),
@@ -464,7 +472,7 @@ fn state_with(pool: PgPool, sessions: Arc<dyn SessionStore>) -> AppState {
         Arc::new(AllowAll),
     ));
     let bundles = Arc::new(app_platform::BundleStore::new(
-        Arc::new(FakeStore),
+        Arc::new(FakeStore::default()),
         Arc::new(AllowAll),
         storage::audit::AuditRecorder::new(db.clone()),
     ));
@@ -1993,6 +2001,165 @@ async fn store_catalog_and_install_requests_over_http() {
 }
 
 /// クエリ文字列に載せるための最小のパーセントエンコード（UTF-8 のバイトをすべて %XX にする）。
+/// 組織のテンプレート（#1482）: Word を出す → 一覧・詳細 → 作る → 取り下げる、と断る場面を HTTP で通す。
+/// 認可は AllowAll（だれが見られ・出せ・取り下げられるかは storage の org_template_it が実 OpenFGA で固定する）。
+#[tokio::test]
+async fn org_templates_over_http() {
+    let Some(pool) = setup().await else { return };
+    let sessions = Arc::new(MemorySessionStore::new());
+    let mut alice = session_record("csrf");
+    alice.principal.id = format!("tpl-{}", uuid::Uuid::new_v4());
+    sessions
+        .put("default", "sid-tpl-a", &alice, Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let state = state_with(pool.clone(), sessions);
+    let ctx = authz::AuthContext::new(
+        alice.principal.clone(),
+        "acme".into(),
+        authz::TenantId::parse("default").unwrap(),
+    );
+    let docx = state
+        .storage
+        .write_file_internal(
+            &ctx,
+            None,
+            &format!("{}.docx", unique("週報")),
+            b"docx-bytes",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            None,
+        )
+        .await
+        .unwrap();
+    let txt = state
+        .storage
+        .write_file_internal(
+            &ctx,
+            None,
+            &format!("{}.txt", unique("メモ")),
+            b"x",
+            "text/plain",
+            None,
+        )
+        .await
+        .unwrap();
+    let app = build_router(state);
+    let a = "shiki_session=sid-tpl-a.default; shiki_csrf=csrf";
+    let publish = |file: uuid::Uuid, title: &str| {
+        store_req(
+            "POST",
+            "/store/org-templates",
+            a,
+            Some(
+                serde_json::json!({ "file_id": file, "title": title, "description": "毎週の報告" }),
+            ),
+        )
+    };
+
+    // Office でない・題が空なら 400。
+    let (s, _) = send(&app, publish(txt.id, "メモ")).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = send(&app, publish(docx.id, "  ")).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let title = unique("週報テンプレート");
+    let (s, t) = send(&app, publish(docx.id, &title)).await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    assert_eq!(t["kind"], "document");
+    assert_eq!(t["mine"], true);
+    let id = t["id"].as_str().unwrap().to_string();
+
+    // 一覧（語で絞る）・詳細・長すぎる語は 400・無いものは 404。
+    let (s, body) = send(
+        &app,
+        store_req(
+            "GET",
+            &format!("/store/org-templates?q={}", urlencode(&title)),
+            a,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 1, "{body}");
+    let (s, _) = send(
+        &app,
+        store_req(
+            "GET",
+            &format!("/store/org-templates?q={}", "あ".repeat(201)),
+            a,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, body) = send(
+        &app,
+        store_req("GET", &format!("/store/org-templates/{id}"), a, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["title"], title.as_str());
+    assert_eq!(body["can_withdraw"], true);
+    let missing = uuid::Uuid::new_v4();
+    let (s, _) = send(
+        &app,
+        store_req("GET", &format!("/store/org-templates/{missing}"), a, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // 作ると、写しと同じ中身のファイルがマイドライブにできる。
+    let (s, made) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/org-templates/{id}/use"),
+            a,
+            Some(serde_json::json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let made_id: uuid::Uuid = made["file_id"].as_str().unwrap().parse().unwrap();
+    assert_ne!(made_id, docx.id);
+
+    // 取り下げると 204、もう一度は 404、取り下げたものからは作れない。
+    let (s, _) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/org-templates/{id}/withdraw"),
+            a,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/org-templates/{id}/withdraw"),
+            a,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/org-templates/{id}/use"),
+            a,
+            Some(serde_json::json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
 fn urlencode(s: &str) -> String {
     s.bytes().map(|b| format!("%{b:02X}")).collect()
 }
