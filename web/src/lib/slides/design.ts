@@ -360,6 +360,19 @@ ${r} .card .stat-value, ${r} .card-accent .stat-value { font-size: min(72px, 24c
 ${r} .stat-value .unit { white-space: nowrap; }
 ${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
 ${r} .stat-label { font-size: 22px; color: var(--slide-muted); margin: 0; }
+/* 数値のカードは、何の数かを上の札で先に示し、数そのものは大きく細く置いて中央に揃える
+   （太く小さい数の下に淡い説明が付く組みは、数が並んでも何の数かが目に入りにくかった）。 */
+${r} :is(.card, .card-accent):has(> .stat-value) { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 28px; }
+/* 札が 2 行に折り返したカードがあっても、数値の高さが列ごとに揃うよう数値以下を下端に寄せる。 */
+${r} :is(.card, .card-accent) > .stat-value { order: 1; font-size: min(112px, 30cqi); font-weight: 300; line-height: 1; letter-spacing: -0.03em; margin: auto 0 4px; padding-top: 20px; }
+${r} :is(.card, .card-accent) > .stat-value .unit { font-size: 0.3em; font-weight: 800; color: var(--slide-heading); margin-left: 0.12em; }
+${r} .card-accent > .stat-value .unit { color: var(--slide-panel-fg); }
+${r} :is(.card, .card-accent) > .stat-label {
+  order: 0; align-self: stretch; padding: 8px 16px; border-radius: 10px; background: var(--slide-panel);
+  color: var(--slide-panel-fg); font-size: 20px; font-weight: 700; line-height: 1.4;
+}
+${r} .card-accent > .stat-label { background: var(--slide-panel-fg); color: var(--slide-panel); }
+${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 20px; }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
 ${r} .steps.row { flex-direction: row; gap: 0; }
 ${r} .steps.row > * { flex: 1 1 0; min-width: 0; }

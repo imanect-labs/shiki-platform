@@ -422,6 +422,12 @@ function addBoxShape(el: HTMLElement, ctx: Ctx): boolean {
   return drew;
 }
 
+/// 要素かその中に折り返さない指定（white-space: nowrap）があるか。
+function keepsOneLine(el: HTMLElement): boolean {
+  if (getComputedStyle(el).whiteSpace === "nowrap") return true;
+  return Array.from(el.querySelectorAll<HTMLElement>("*")).some((c) => getComputedStyle(c).whiteSpace === "nowrap");
+}
+
 /// テキストを内容領域に置く（背景・枠は addBoxShape が別に敷く）。
 function addTextBlock(el: HTMLElement, ctx: Ctx) {
   placeText(textRuns(el, ctx), contentRect(el, ctx.stage), el, ctx);
@@ -451,7 +457,9 @@ function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: C
       valign: "top",
       margin: 0,
       fit: "none",
-      wrap: true,
+      // 折り返さない指定（数値の単位など）を含む 1 行は、書体差で幅が足りなくても PowerPoint でも
+      // 折り返さない（「万円」が「万」と「円」に割れていた）。
+      wrap: !keepsOneLine(el),
     });
   } else {
     const { lead } = lineMetrics(el);

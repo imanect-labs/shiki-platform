@@ -79,7 +79,10 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
         "unit",
         "数値の単位（stat-value の中の span・例 98<span class=\"unit\">%</span>）",
     ),
-    ("stat-label", "数値の説明"),
+    (
+        "stat-label",
+        "何の数値か（数値の上の札・12 字以内の名詞。内訳や根拠は stat-label の後ろの p に書く）",
+    ),
     ("steps", "手順の縦並び（row を併記すると横並び）"),
     ("step", "手順 1 つ（p.step-num と div の組）"),
     ("step-num", "丸数字"),
@@ -197,7 +200,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "数値",
-        r#"<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>今期の成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div></div><p class="takeaway">満足度を保ったまま、処理を 3 倍速くできた。</p></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>今期の成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>前年比・1 件あたりの平均</p></div></div><p class="takeaway">満足度を保ったまま、処理を 3 倍速くできた。</p></section>"#,
     ),
     (
         "ステップ",
