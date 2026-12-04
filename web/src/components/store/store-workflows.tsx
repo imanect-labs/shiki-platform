@@ -16,17 +16,14 @@ import {
   SectionLoading,
   ShowMore,
   SortSelect,
-  ENTRY_MEDIA,
-  EntryFacts,
-  EntryList,
-  StoreEntry,
+  MediaGrid,
+  MediaTile,
   facetOptions,
   type FacetGroup,
   useLoad,
   usePaged,
 } from "./store-shared";
 import { WorkflowPreview } from "./workflow-preview";
-import { cn } from "@/lib/utils";
 
 /// 起動のしかたの呼び名（ワークフローの一覧と同じ言葉）。
 export const TRIGGER_KIND_LABEL: Record<WorkflowTemplateSummary["trigger"]["kind"], string> = {
@@ -110,11 +107,11 @@ export function StoreWorkflows({
         <SectionEmpty>{query ? `「${query}」に合うワークフローはありません。` : "合うワークフローはありません。"}</SectionEmpty>
       ) : (
         <>
-          <EntryList label="ワークフロー">
+          <MediaGrid label="ワークフロー">
             {items.map((w) => (
               <WorkflowEntry key={w.id} w={w} />
             ))}
-          </EntryList>
+          </MediaGrid>
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}
@@ -124,26 +121,13 @@ export function StoreWorkflows({
 
 function WorkflowEntry({ w }: { w: WorkflowTemplateSummary }) {
   return (
-    <StoreEntry
+    <MediaTile
       href={`/store/workflows/${encodeURIComponent(w.id)}`}
       testId="store-workflow-row"
       title={w.title}
-      aside={w.category}
       description={w.summary}
-      media={
-        <WorkflowPreview
-          ir={w.ir}
-          className={cn(ENTRY_MEDIA, "h-44")}
-        />
-      }
-    >
-      <EntryFacts
-        items={[
-          ["起動", w.trigger.label],
-          ["使うもの", w.connections.join("・")],
-          ["できるもの", w.result],
-        ]}
-      />
-    </StoreEntry>
+      meta={`${w.trigger.label} · ${w.category}`}
+      media={<WorkflowPreview ir={w.ir} className="h-full w-full bg-background" />}
+    />
   );
 }

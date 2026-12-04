@@ -12,7 +12,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { LayoutGrid, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -50,10 +50,8 @@ import {
   SectionLoading,
   ShowMore,
   SortSelect,
-  ENTRY_MEDIA,
-  EntryFacts,
-  EntryList,
-  StoreEntry,
+  MediaGrid,
+  MediaTile,
   facetOptions,
   type FacetGroup,
   matchesQuery,
@@ -65,8 +63,7 @@ import { StatusDot } from "@/components/settings/settings-ui";
 import { describeTool } from "@/lib/tool-display";
 import { scopeLabel } from "@/lib/workflow-scopes";
 import { startMakerChat } from "./create-menu";
-import { cn } from "@/lib/utils";
-import { AppThumb } from "./store-thumbs";
+import { AppMapThumb, AppWindowThumb } from "./store-thumbs";
 
 /// 申請の理由の上限（サーバの `MAX_REQUEST_TEXT` と同じ）。
 const MAX_REASON = 1000;
@@ -246,6 +243,8 @@ export function StoreApps({
   const { busy, withdraw } = useWithdraw(reload);
   const [status, setStatus] = React.useState("all");
   const [sort, setSort] = React.useState<Sort>("new");
+  // 見本の見比べ中（?pv=alt で画面の枠の形）。
+  const preview = useSearchParams().get("pv") === "alt" ? "window" : "map";
 
   // 申請を出した・取り下げた・決まったら読み直す（ベルと同じ合図）。
   React.useEffect(() => {
@@ -310,18 +309,18 @@ export function StoreApps({
         )
       ) : (
         <>
-          <EntryList label="アプリ">
+          <MediaGrid label="アプリ">
             {shown.map((r) => {
               const listing = data.listings.get(r.id) ?? null;
               const st = statusOf(r);
               return (
-                <StoreEntry
+                <MediaTile
                   key={r.id}
                   href={`/store/apps/${encodeURIComponent(r.id)}`}
                   testId="store-app-card"
                   title={r.name}
-                  aside={`v${r.version}${st.kind === "mine" ? " · 自分が公開" : ""}`}
                   description={listing?.description}
+                  meta={`v${r.version}${st.kind === "mine" ? " · 自分が公開" : ""}`}
                   action={
                     <AppAction
                       entry={r}
@@ -332,19 +331,16 @@ export function StoreApps({
                     />
                   }
                   media={
-                    listing?.table_schemas?.length ? (
-                      <div className={cn(ENTRY_MEDIA, "h-28")}>
-                        <AppThumb listing={listing} name={r.name} />
-                      </div>
-                    ) : null
+                    preview === "window" ? (
+                      <AppWindowThumb listing={listing} name={r.name} />
+                    ) : (
+                      <AppMapThumb listing={listing} name={r.name} />
+                    )
                   }
-                >
-                  {/* テーブルは右の見本で見せるので、事実は自動・AI・外部・権限だけ。 */}
-                  {listing ? <EntryFacts items={appContentFacts(listing).filter(([k]) => k !== "テーブル")} /> : null}
-                </StoreEntry>
+                />
               );
             })}
-          </EntryList>
+          </MediaGrid>
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}

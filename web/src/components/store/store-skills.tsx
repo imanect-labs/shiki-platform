@@ -32,9 +32,8 @@ import {
   SectionLoading,
   ShowMore,
   SortSelect,
-  EntryList,
-  StoreEntry,
-  ENTRY_MEDIA,
+  MediaGrid,
+  MediaTile,
   facetOptions,
   type FacetGroup,
   matchesQuery,
@@ -42,8 +41,8 @@ import {
   usePaged,
 } from "./store-shared";
 import { splitExample } from "./store-format";
-import { cn } from "@/lib/utils";
-import { SkillThumb } from "./store-thumbs";
+import { SkillChatThumb, SkillComposerThumb } from "./store-thumbs";
+import { useSearchParams } from "next/navigation";
 
 export { splitExample };
 
@@ -294,6 +293,8 @@ export function StoreSkills({
   const [source, setSource] = React.useState("all");
   const [state, setState] = React.useState("all");
   const [sort, setSort] = React.useState<Sort>("recommended");
+  // 見本の見比べ中（?pv=alt で入力欄の形）。
+  const preview = useSearchParams().get("pv") === "alt" ? "composer" : "chat";
   const actions = useSkillActions((name, installed) =>
     setItems((prev) => (prev ?? []).map((x) => (x.name === name ? withInstalled(x, installed) : x))),
   );
@@ -367,20 +368,20 @@ export function StoreSkills({
         <SectionEmpty>{query ? `「${query}」に合うスキルはありません。` : "合うスキルはありません。"}</SectionEmpty>
       ) : (
         <>
-          <EntryList label="スキル">
+          <MediaGrid label="スキル">
             {shown.map((s) => (
-              <StoreEntry
+              <MediaTile
                 key={s.name}
                 href={`/store/skills/${encodeURIComponent(s.name)}`}
                 testId="store-skill-card"
                 title={titleOf(s)}
-                aside={
+                description={s.guide?.summary ?? null}
+                meta={
                   <>
                     <span className="font-mono">/{s.name}</span>
                     {s.guide ? ` · ${s.guide.category}` : ` · 社内 · v${s.entry?.version}`}
                   </>
                 }
-                description={s.guide?.summary ?? null}
                 action={
                   <SkillAction
                     s={s}
@@ -390,15 +391,15 @@ export function StoreSkills({
                   />
                 }
                 media={
-                  s.guide?.examples[0] ? (
-                    <div className={cn(ENTRY_MEDIA, "h-28")}>
-                      <SkillThumb name={s.name} example={s.guide.examples[0]} />
-                    </div>
-                  ) : null
+                  preview === "composer" ? (
+                    <SkillComposerThumb name={s.name} guide={s.guide} />
+                  ) : (
+                    <SkillChatThumb name={s.name} guide={s.guide} />
+                  )
                 }
               />
             ))}
-          </EntryList>
+          </MediaGrid>
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}

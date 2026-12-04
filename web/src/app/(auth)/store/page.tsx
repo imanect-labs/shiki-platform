@@ -187,7 +187,7 @@ function StoreInner() {
         {all || kind === "workflows" ? (
           <StoreWorkflows
             query={query}
-            limit={all ? 3 : undefined}
+            limit={all ? 4 : undefined}
             onMore={all ? () => setKind("workflows") : undefined}
             onCount={counters.workflows}
           />
@@ -203,7 +203,7 @@ function StoreInner() {
         {all || kind === "apps" ? (
           <StoreApps
             query={query}
-            limit={all ? 3 : undefined}
+            limit={all ? 4 : undefined}
             onMore={all ? () => setKind("apps") : undefined}
             onCount={counters.apps}
           />

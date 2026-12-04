@@ -75,87 +75,52 @@ export const SURFACE = "rule-soft overflow-hidden rounded-2xl border bg-card sha
 /// 面の中の 1 行の区切り（先頭の行には線を引かない）。
 export const SURFACE_ROW = "shiki-dash-top first:bg-none";
 
-/// ワークフロー・スキル・アプリの並び（面の中に行を並べる）。テンプレートだけは見た目が中身なので、
-/// 別の格子（見本の縮小）で並べる。
-export function EntryList({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
+/// ワークフロー・スキル・アプリの並び（PC で 2 列）。箱で囲まず、見本の台の下に題・説明・事実を地のまま置く。
+export function MediaGrid({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
   return (
-    <ul aria-label={label} data-testid={testId} className={SURFACE}>
+    <ul aria-label={label} data-testid={testId} className="grid gap-x-8 gap-y-10 md:grid-cols-2">
       {children}
     </ul>
   );
 }
 
-/// 並びの 1 行（設定の一覧の行と同じ面と破線）: 左に題と短い事実・説明・中身の事実、右端に操作。PC では右に
-/// 見本（ワークフローのブロック・スキルの頼み方・アプリのテーブル）を置き、狭い幅では説明の下に回す。行の
-/// どこを押しても詳細へ移る（題のリンクを行に広げる）。操作はリンクの外に置く。
-export function StoreEntry({
+/// 並びの 1 件: 上に大きな見本、下に題（右端に操作）・説明 1 行・短い事実。どこを押しても詳細へ移る（題の
+/// リンクを広げる）。操作はリンクの上に重ねる。
+export function MediaTile({
   href,
   title,
-  aside,
   description,
-  children,
+  meta,
   action,
   media,
   testId,
 }: {
   href: string;
   title: string;
-  /// 題の横に添える短い事実（呼び出しのコマンド・版など）。
-  aside?: React.ReactNode;
   description?: string | null;
-  /// 説明の下の中身（`EntryFacts` など）。
-  children?: React.ReactNode;
+  /// 説明の下の短い事実（起動・分類・呼び出しのコマンド・版など）。
+  meta?: React.ReactNode;
   action?: React.ReactNode;
-  media?: React.ReactNode;
+  media: React.ReactNode;
   testId?: string;
 }) {
   return (
-    <li
-      data-testid={testId}
-      className={cn(
-        SURFACE_ROW,
-        "group/row relative flex min-w-0 flex-col gap-4 px-4 py-4 transition-colors duration-fast hover:bg-accent/40 sm:px-5 lg:flex-row lg:items-start lg:gap-8",
-      )}
-    >
-      <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-3">
-          <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 pt-0.5">
-            <Link
-              href={href}
-              className="text-[14px] font-medium outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
-            >
-              {title}
-            </Link>
-            {aside ? <span className="text-xs text-muted-foreground">{aside}</span> : null}
-          </p>
-          {action ? <div className="relative z-10 flex shrink-0 items-center gap-2">{action}</div> : null}
-        </div>
-        {description ? (
-          <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">{description}</p>
-        ) : null}
-        {children ? <div className="mt-3">{children}</div> : null}
+    <li data-testid={testId} className="group/tile relative min-w-0">
+      <div className="aspect-[16/9] overflow-hidden rounded-2xl border border-border/70 transition-colors duration-fast group-hover/tile:border-foreground/25">
+        {media}
       </div>
-      {media ? <div className="min-w-0 shrink-0 lg:w-[44%]">{media}</div> : null}
+      <div className="mt-3 flex items-start justify-between gap-3 px-0.5">
+        <Link
+          href={href}
+          className="min-w-0 truncate pt-0.5 text-[15px] font-medium outline-none after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-offset-4 focus-visible:after:ring-offset-background"
+        >
+          {title}
+        </Link>
+        {action ? <div className="relative z-10 flex shrink-0 items-center gap-2">{action}</div> : null}
+      </div>
+      {description ? <p className="mt-0.5 line-clamp-1 px-0.5 text-[13px] text-muted-foreground">{description}</p> : null}
+      {meta ? <p className="mt-1 truncate px-0.5 text-xs text-muted-foreground/80">{meta}</p> : null}
     </li>
-  );
-}
-
-/// 行の右の見本の枠（触れると線が濃くなる）。
-export const ENTRY_MEDIA =
-  "overflow-hidden rounded-xl border bg-background transition-colors duration-fast group-hover/row:border-foreground/25";
-
-/// 行の中身の事実（項目と値の小さな表）。値は 1 行で切る（全部は詳細で見る）。
-export function EntryFacts({ items }: { items: [string, React.ReactNode][] }) {
-  if (items.length === 0) return null;
-  return (
-    <dl className="grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-      {items.map(([k, v]) => (
-        <React.Fragment key={k}>
-          <dt className="text-muted-foreground">{k}</dt>
-          <dd className="min-w-0 truncate text-foreground/80">{v}</dd>
-        </React.Fragment>
-      ))}
-    </dl>
   );
 }
 
