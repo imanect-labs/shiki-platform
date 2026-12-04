@@ -264,6 +264,7 @@ fn makers_open_with_questions_and_declare_their_tools() {
         ("skill-maker", "make-skill", "save_skill"),
         ("workflow-maker", "make-workflow", "emit_workflow"),
         ("app-maker", "make-app", "data_table_create"),
+        ("template-maker", "make-template", "save_document"),
     ] {
         let (_, raw) = found
             .iter()
