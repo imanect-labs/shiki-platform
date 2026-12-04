@@ -484,6 +484,9 @@ export function Conversation({
   );
   // onDone は makeHandlers の中で閉じ込められるため、最新の件数を ref で見る。
   const queuedCountRef = React.useRef(0);
+  // 読み込みが指した run を購読しているか（送信の購読では false）。その run が終わったとき、
+  // 後ろの run がもう走り出していることがあるので、読み直して次へ購読を張り直す。
+  const resumedRunRef = React.useRef(false);
   React.useEffect(() => {
     queuedCountRef.current = queued.length;
   }, [queued]);
@@ -788,7 +791,10 @@ export function Conversation({
         notifyThreadsChanged();
         // 順番待ちがあるなら読み直す: サーバは次の run を「いま映すべき run」として返すので、
         // 再ロードがそのまま次への購読の張り直しになる（クライアントで順序を持たない）。
-        if (hadUi || queuedCountRef.current > 0) setReloadKey((k) => k + 1);
+        // 読み込みが指した run を購読していたなら、その間に始まった次の run を拾うために読み直す。
+        const resumed = resumedRunRef.current;
+        resumedRunRef.current = false;
+        if (hadUi || resumed || queuedCountRef.current > 0) setReloadKey((k) => k + 1);
         // 作成した文書は run が終わってから開く（途中で遷移すると SSE が切れる・#381）。
         const href = pendingOpenRef.current;
         pendingOpenRef.current = null;
@@ -906,6 +912,7 @@ export function Conversation({
       streamRef.current = { ...EMPTY_STREAM };
       setStream(streamRef.current);
       const handlers = makeHandlers();
+      resumedRunRef.current = false;
       cancelRef.current = streamMessage(
         threadId,
         text,
@@ -1106,7 +1113,8 @@ export function Conversation({
         // 止まった理由のある回答（出力の上限で本文の前に切れた等・GAP-106）は注記を出すので残す
         // （理由は確定のときにだけ付くので、プレースホルダには付かない）。
         // 進行中の run の回答も落とす: サーバは run をメッセージより先に読むので、その間に run が
-        // 終わると本文入りで返る。回答はこの後の購読のリプレイで組み直すので、残すと二重に出る。
+        // 終わると本文入りで返る。回答はこの後その run を指定した購読のリプレイで組み直すので、
+        // 残すと二重に出る。
         const shown = msgs.filter(
           (m) =>
             !(m.role === "assistant" && isEmptyContent(m.content) && !m.stopReason) &&
@@ -1164,7 +1172,9 @@ export function Conversation({
             collapsePast: readThreadScroll(threadId)?.atBottom !== false,
           };
           setStream(streamRef.current);
-          cancelRef.current = resumeMessage(threadId, makeHandlers());
+          // 読み込みが指した run を購読する（一覧から外したその回答を、次の run が始まっていても受け取る）。
+          resumedRunRef.current = true;
+          cancelRef.current = resumeMessage(threadId, makeHandlers(), activeRunId);
           if (streamRef.current.restoreUntil !== null) {
             // 何も届かないまま待ち続けない（送り直しが始まらない・すべて落とされた）。
             clearTimeout(restoreTimer.current);

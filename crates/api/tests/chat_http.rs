@@ -2864,3 +2864,103 @@ async fn messages_report_active_run_until_its_answer_is_final() {
         .expect("回答のメッセージ");
     assert_eq!(answer["content"][0]["text"], "確定した回答");
 }
+
+/// `GET /threads/{id}/stream?run_id=` は、指定した run を購読する（読み込みが指した run の回答を、
+/// 次の run が順番待ちでもリプレイで受け取れる）。スレッドに属さない run は 404。
+#[tokio::test]
+async fn stream_replays_the_requested_run() {
+    let Some((state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-stream-run").await;
+    let store = state.chat.clone().unwrap();
+    let app = build_router(state);
+    let auth = (cookie.as_str(), csrf);
+    let (_, thread) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        auth,
+        Some(serde_json::json!({ "title": "購読" })),
+    )
+    .await;
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let post = |text: &'static str| {
+        let app = app.clone();
+        let uri = format!("/threads/{tid}/messages");
+        async move {
+            let (status, posted) = send_json(
+                &app,
+                "POST",
+                &uri,
+                auth,
+                Some(serde_json::json!({ "text": text })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::ACCEPTED);
+            posted
+        }
+    };
+    let first = post("1 つ目").await;
+    let first_run: uuid::Uuid = first["run_id"].as_str().unwrap().parse().unwrap();
+    let first_answer: uuid::Uuid = first["assistant_message_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let run = store
+        .claim_run(first_run, "it-worker", 60)
+        .await
+        .unwrap()
+        .expect("claim");
+    assert!(store
+        .finalize_run(
+            run.run_id,
+            run.fencing_token,
+            chat::RunStatus::Done,
+            &[chat::ContentBlock::Text {
+                text: "1 つ目の回答".into()
+            }],
+            None,
+            Some(&chat::StreamEventKind::Done {
+                message_id: first_answer,
+                stop_reason: None,
+            }),
+        )
+        .await
+        .unwrap());
+    // 次の run は順番待ちのまま（指定が無ければこちらを購読する）。
+    post("2 つ目").await;
+
+    let stream = |run_id: String| {
+        let app = app.clone();
+        let uri = format!("/threads/{tid}/stream?run_id={run_id}");
+        let cookie = cookie.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let resp = stream(first_run.to_string()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = tokio::time::timeout(Duration::from_secs(10), resp.into_body().collect())
+        .await
+        .expect("終わった run のリプレイは閉じる")
+        .unwrap()
+        .to_bytes();
+    let body = String::from_utf8(body.to_vec()).unwrap();
+    assert!(body.contains(&first_answer.to_string()), "{body}");
+    assert!(body.contains("\"done\""), "{body}");
+
+    // スレッドに属さない run は購読できない。
+    let resp = stream(uuid::Uuid::new_v4().to_string()).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}

@@ -525,7 +525,10 @@ pub(super) async fn resolve_run_model(
 /// 各イベントは `id: <seq>` を付けて `StreamEventKind` の JSON を data に載せる。
 #[utoipa::path(
     get, path = "/threads/{id}/stream",
-    params(("id" = Uuid, Path, description = "スレッド ID")),
+    params(
+        ("id" = Uuid, Path, description = "スレッド ID"),
+        ("run_id" = Option<Uuid>, Query, description = "購読する run（省略時はいま映すべき run）"),
+    ),
     responses(
         (status = 200, description = "SSE イベントストリーム（text/event-stream）"),
         (status = 403, description = "認可されていない"),
@@ -549,9 +552,17 @@ pub async fn stream_thread(
     let from_seq = last_event_id(&headers, &q);
     // いま映すべき run（＝最も古い未完了 run）を購読する。run が無ければ即終了の空ストリーム。
     // 順番待ちの run を購読した場合はイベント 0 件で待機し、ワーカーが着手した時点で流れ出す。
-    let stream: SseEventStream = match chat.current_run(id, ctx.tenant_id()).await? {
-        Some(current) => chat
-            .viewer_event_stream(&ctx, id, current.run_id, from_seq, trace.as_deref())
+    // 読み込みが指した run を渡されたらそれを購読する（スレッドに属するかは viewer_event_stream が見る）。
+    let run_id = match q.run_id {
+        Some(run_id) => Some(run_id),
+        None => chat
+            .current_run(id, ctx.tenant_id())
+            .await?
+            .map(|current| current.run_id),
+    };
+    let stream: SseEventStream = match run_id {
+        Some(run_id) => chat
+            .viewer_event_stream(&ctx, id, run_id, from_seq, trace.as_deref())
             .await?
             .map(|ev| {
                 let data = serde_json::to_string(&ev.event).unwrap_or_else(|_| "{}".to_string());
