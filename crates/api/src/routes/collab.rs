@@ -308,3 +308,47 @@ pub async fn collab_ws(
         }
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::default_slide_json;
+
+    fn parse(name: &str) -> serde_json::Value {
+        serde_json::from_str(&default_slide_json(name)).expect("初期内容は JSON")
+    }
+
+    #[test]
+    fn 新規スライドは拡張子を除いた名前を表紙レイアウトのタイトルにする() {
+        let v = parse("提案.slide");
+        assert_eq!(v["meta"]["title"], "提案");
+        let slides = v["slides"].as_array().expect("slides は配列");
+        assert_eq!(slides.len(), 1);
+        assert_eq!(
+            slides[0]["html"],
+            r#"<section class="layout-title"><div class="accent-bar"></div><h1>提案</h1></section>"#
+        );
+        assert_eq!(slides[0]["notes"], "");
+        assert!(slides[0]["id"].as_str().is_some_and(|id| !id.is_empty()));
+    }
+
+    #[test]
+    fn 新規スライドのタイトルは_html_エスケープする() {
+        let v = parse("<b>A&B</b>.SLIDE");
+        assert_eq!(v["meta"]["title"], "<b>A&B</b>");
+        assert_eq!(
+            v["slides"][0]["html"],
+            r#"<section class="layout-title"><div class="accent-bar"></div><h1>&lt;b&gt;A&amp;B&lt;/b&gt;</h1></section>"#
+        );
+    }
+
+    #[test]
+    fn 初期内容は正規化を通っても表紙レイアウトを保つ() {
+        let raw = default_slide_json("提案.slide");
+        let normalized = collab::slide::normalize_slide_json(&raw).expect("初期内容は正規化できる");
+        let v: serde_json::Value = serde_json::from_str(&normalized).expect("正規形は JSON");
+        let html = v["slides"][0]["html"].as_str().expect("html は文字列");
+        assert!(html.contains(r#"<section class="layout-title">"#), "{html}");
+        assert!(html.contains(r#"<div class="accent-bar"></div>"#), "{html}");
+        assert!(html.contains("<h1>提案</h1>"), "{html}");
+    }
+}
