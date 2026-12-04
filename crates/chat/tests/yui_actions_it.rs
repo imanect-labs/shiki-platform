@@ -740,7 +740,10 @@ async fn workflow_buttons_resolve_by_display_name() {
         .workflows
         .create(
             &bob,
-            &named_ir(&format!("flow-{tag}c"), &format!("\u{3000}{shared}\t")),
+            &named_ir(
+                &format!("flow-{tag}c"),
+                &format!("\u{3000}\u{a0}{shared}\t\u{a0}"),
+            ),
             &Catalog::default(),
             None,
         )

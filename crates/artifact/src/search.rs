@@ -145,11 +145,16 @@ impl ArtifactStore {
     }
 }
 
+/// Unicode の White_Space の文字すべて（`char::is_whitespace` と同じ集合）。SQL の `btrim` に渡し、保存した表示名の
+/// 前後から探す名前の側（`str::trim`）と同じ空白を除く。
+const UNICODE_WHITESPACE: &str = "\u{9}\u{a}\u{b}\u{c}\u{d}\u{20}\u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+
 impl ArtifactStore {
     /// 現行版の表示名（`display_name`）が `display_name` と一致する、見える 1 件を引く（会話の図のボタンが
     /// ワークフローを表示名で書いたときの解決・shiki-test#110）。
     ///
-    /// 前後の空白（半角・全角・タブ・改行）は無視して完全一致で比べる。候補は SQL でテナント・組織・種類・表示名まで絞り（全件取得→フィルタ
+    /// 前後の空白は無視して完全一致で比べる。除く空白は Rust の `str::trim`（Unicode の White_Space）と同じ集合
+    /// （[`UNICODE_WHITESPACE`]・全角空白・ノーブレークスペース・タブ・改行など）で、探す名前の側と保存した表示名の側で同じ。候補は SQL でテナント・組織・種類・表示名まで絞り（全件取得→フィルタ
     /// をしない）、見えるか（持ち主の列か OpenFGA の viewer）で絞る。同じ表示名が複数見えるときは、自分が持ち主の
     /// もの → 新しいもの の順で選ぶ。最後に [`Self::get`]（viewer の確認・`artifact.read` の監査）を通す。
     /// 見つからない・見えないものは区別せず [`ArtifactError::NotFound`]（存在秘匿）。
@@ -170,7 +175,7 @@ impl ArtifactStore {
              JOIN artifact_version v \
                ON v.tenant_id = a.tenant_id AND v.artifact_id = a.id AND v.version = a.current_version \
              WHERE a.tenant_id = $1 AND a.org = $2 AND a.kind = $3 AND a.deleted_at IS NULL \
-               AND btrim(v.body->>'display_name', E' \\t\\r\\n\\u3000') = $4 \
+               AND btrim(v.body->>'display_name', $7) = $4 \
              ORDER BY (a.owner = $5) DESC, a.updated_at DESC, a.id DESC LIMIT $6",
         )
         .bind(ctx.tenant_id())
@@ -179,6 +184,7 @@ impl ArtifactStore {
         .bind(wanted)
         .bind(&ctx.principal().id)
         .bind(MAX_CANDIDATES)
+        .bind(UNICODE_WHITESPACE)
         .fetch_all(&self.db)
         .await
         .map_err(map_db)?;
@@ -204,6 +210,15 @@ fn escape_like(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whitespace_set_matches_rust_trim() {
+        let expected: String = (0..=0x0010_FFFF_u32)
+            .filter_map(char::from_u32)
+            .filter(|c| c.is_whitespace())
+            .collect();
+        assert_eq!(UNICODE_WHITESPACE, expected);
+    }
 
     #[test]
     fn like_wildcards_are_matched_literally() {
