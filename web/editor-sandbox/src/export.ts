@@ -721,17 +721,34 @@ async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
   }
 }
 
+/// 要素がキャンバス全面を覆うか（位置と大きさが 1px 以内で一致する）。
+function coversStage(el: HTMLElement, stage: HTMLElement): boolean {
+  const a = el.getBoundingClientRect();
+  const s = stage.getBoundingClientRect();
+  return (
+    Math.abs(a.left - s.left) <= 1 &&
+    Math.abs(a.top - s.top) <= 1 &&
+    Math.abs(a.width - s.width) <= 1 &&
+    Math.abs(a.height - s.height) <= 1
+  );
+}
+
 /// 要素を分類して pptx シェイプへ落とす（ブロックを含むコンテナは地を敷いてから再帰）。
 async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   if (isHidden(el)) return;
   const tag = el.tagName.toLowerCase();
   // 最上位のレイアウト（表紙・章扉・締め・メッセージ）の線形グラデーションの地は、スライド背景のネイティブな
   // グラデーションに写し、中身は通常どおりテキスト・図形にする（地のために題まで画像化しない）。
-  if (el.parentElement === ctx.stage && ctx.gradient === null) {
+  // 背景にするのはキャンバス全面を覆う要素だけ（小さな箱のグラデーションを全面に広げない）。
+  let gradientAsBackground = false;
+  if (el.parentElement === ctx.stage && ctx.gradient === null && coversStage(el, ctx.stage)) {
     const g = parseLinearGradient(getComputedStyle(el).backgroundImage);
-    if (g) ctx.gradient = g;
+    if (g) {
+      ctx.gradient = g;
+      gradientAsBackground = true;
+    }
   }
-  if (needsRaster(el, el.parentElement === ctx.stage && ctx.gradient !== null)) {
+  if (needsRaster(el, gradientAsBackground)) {
     await addRasterized(el, ctx);
     return;
   }

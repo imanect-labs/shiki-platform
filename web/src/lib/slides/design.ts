@@ -237,6 +237,14 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const bg = bgOverride ?? "var(--slide-bg)";
   // 地を指定した色面のスライド（表紙・章扉・締め・メッセージ）は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
+  // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
+  // 地を指定したスライドは色面にならないので、本文の表のままにする。
+  const heroTable = bgOverride
+    ? ""
+    : `
+${r} ${hero} :is(th, td, td strong, td b) { color: var(--slide-panel-fg); }
+${r} ${hero} :is(th, td) { border-bottom-color: var(--slide-hero-faint); }
+${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }`;
   const coverOverride = bgOverride
     ? `${root} ${hero} { background: ${bgOverride}; color: var(--slide-fg); }
 ${root} ${hero} :is(h1, h2, h3, .lead, .statement, .section-num, strong) { color: var(--slide-heading); }
@@ -314,8 +322,8 @@ ${r} :is(.layout-center, .layout-message) { background: var(--slide-hero-calm); 
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .footnote { color: var(--slide-hero-faint); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(h1, h2, h3, .eyebrow, .lead, .statement, strong) { color: var(--slide-panel-fg); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { color: var(--slide-hero-soft); }
-/* 色面の中に置いたカード・表は、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。 */
-${r} :is(.layout-center, .layout-message) :is(.card, table) { color: var(--slide-fg); }
+/* 色面の中に置いたカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。 */
+${r} :is(.layout-center, .layout-message) .card { color: var(--slide-fg); }${heroTable}
 ${r} :is(.layout-center, .layout-message) .card :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
 ${r} :is(.layout-center, .layout-message) .card :is(.lead, p:not([class])) { color: var(--slide-fg); }
 ${r} :is(.layout-center, .layout-message) .stat-value { color: var(--slide-panel-fg); }
