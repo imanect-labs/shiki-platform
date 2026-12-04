@@ -83,6 +83,7 @@ fn compose_placeholders_read_as_unset() {
             .merge(Serialized::defaults(super::tests::valid_config()))
             .merge(Toml::string(toml))
             .extract::<AppConfig>()
+            .map_err(Box::new)
     };
     let c = read(
         "[gateway]\nhooks_port = \"\"\nhooks_base_url = \" \"\n[secrets]\nmaster_key_file = \"\"\n",
