@@ -3,13 +3,6 @@
   "entries": [
     {
       "path": "crates/api/src/bin/shiki-admin.rs",
-      "scope": "",
-      "rule": "injection/like-wildcard",
-      "table": "",
-      "fingerprint": "c82877bef69db9ad"
-    },
-    {
-      "path": "crates/api/src/bin/shiki-admin.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "audit_log",
@@ -27,21 +20,21 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "blob",
+      "fingerprint": "0ca9d55471fb5a38"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob",
+      "fingerprint": "12a2162947b26153"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob",
       "fingerprint": "40780baa85da4249"
-    },
-    {
-      "path": "crates/api/src/bin/shiki-admin.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "blob",
-      "fingerprint": "c82877bef69db9ad"
-    },
-    {
-      "path": "crates/api/src/bin/shiki-admin.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "blob",
-      "fingerprint": "d67e2487a61839e3"
     },
     {
       "path": "crates/api/src/bin/shiki-admin.rs",
@@ -1883,13 +1876,6 @@
       "rule": "scope/missing-predicate",
       "table": "ui_action_run",
       "fingerprint": "df2145633dd6d471"
-    },
-    {
-      "path": "crates/chat/src/store/yui_actions.rs",
-      "scope": "",
-      "rule": "injection/like-wildcard",
-      "table": "",
-      "fingerprint": "2034423e94fa9d95"
     },
     {
       "path": "crates/chat/src/store/yui_actions.rs",
@@ -5661,13 +5647,6 @@
       "path": "crates/workflow-engine/src/scheduler/firing.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
-      "table": "workflow_registration",
-      "fingerprint": "b3f057b707737ad7"
-    },
-    {
-      "path": "crates/workflow-engine/src/scheduler/firing.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
       "table": "workflow_run",
       "fingerprint": "3951f42fa0f2a6c3"
     },
@@ -5684,27 +5663,6 @@
       "rule": "scope/missing-predicate",
       "table": "workflow_run",
       "fingerprint": "7e1f5c55e7f32ef9"
-    },
-    {
-      "path": "crates/workflow-engine/src/scheduler/firing.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "trigger_firing",
-      "fingerprint": "b3f057b707737ad7"
-    },
-    {
-      "path": "crates/workflow-engine/src/scheduler/firing.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "workflow_registration",
-      "fingerprint": "b3f057b707737ad7"
-    },
-    {
-      "path": "crates/workflow-engine/src/scheduler/firing.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "workflow_trigger",
-      "fingerprint": "b3f057b707737ad7"
     },
     {
       "path": "crates/workflow-engine/src/scheduler/store.rs",

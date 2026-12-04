@@ -56,6 +56,15 @@ export const NOTE_PROSE_CLASS = cn(
   "max-md:[&_.tableWrapper_td]:min-w-28 max-md:[&_.tableWrapper_th]:min-w-28",
 );
 
+/// 本文（contenteditable）の役割と名前（WCAG 2.2 の 4.1.2）。読み上げソフトや
+/// `getByRole("textbox", { name: "本文" })` が本文を入力欄として見つけられるようにする。
+/// ノートの編集画面と下書き画面で共有する。
+export const NOTE_BODY_A11Y_ATTRIBUTES = {
+  role: "textbox",
+  "aria-multiline": "true",
+  "aria-label": "本文",
+} as const;
+
 /// スマホでのツールバーボタンの大きさ（タップ 40px）。PC は従来の 32px。
 const TB = "shrink-0 max-md:size-10 max-md:[&_svg]:size-[18px]";
 

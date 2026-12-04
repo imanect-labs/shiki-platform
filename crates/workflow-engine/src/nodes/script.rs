@@ -126,6 +126,7 @@ impl CapabilityNodeExecutor {
             attempt: ctx.attempt,
             http_allowlist: self.http_allowlist.clone(),
             http_timeout_ms: self.http_timeout_ms,
+            self_hosts: Arc::clone(&self.self_hosts),
             cancel: ctx.cancel.clone(),
             halted: Arc::clone(&halted),
         };
@@ -209,6 +210,8 @@ struct HostBridge {
     /// http.request（Shiki.http.request）の egress allowlist（executor と同一値・#344）。
     http_allowlist: Vec<String>,
     http_timeout_ms: u64,
+    /// この環境の Webhook の受け口のホスト（送らない・engine.md §5.7.7）。
+    self_hosts: Arc<[String]>,
     /// step の止める合図（時間の上限・run の取り消し・リースの喪失でワーカーが立てる）。
     cancel: CancelSignal,
     /// 前の実行の予約が結果の無いまま残っていた呼び出しの誤り（[`EFFECT_IN_PROGRESS`]・最初の 1 つ）。
@@ -601,6 +604,10 @@ impl HostBridge {
         let primary =
             resolved.map_or_else(|| self.http_allowlist.clone(), |s| s.allowed_hosts.clone());
         let host = check_destination(url, &DestinationBinding::new(primary)).map_err(map_denied)?;
+        if super::http::is_self_host(&host, &self.self_hosts) {
+            audit_denied("self_host", &host);
+            return Err(PortError::forbidden(super::http::SELF_HOST_DENIED));
+        }
         if resolved.is_some() && !self.http_allowlist.is_empty() {
             let global = DestinationBinding::new(self.http_allowlist.clone());
             if !global.allows(&host) {

@@ -657,8 +657,9 @@ export type StreamHandlers = {
 type StreamEventKind = components["schemas"]["StreamEventKind"];
 
 /// SSE 購読を開始し、イベントを handlers へ振り分ける。返り値でストリームを閉じる。
-function subscribe(threadId: string, handlers: StreamHandlers): () => void {
-  const es = new EventSource(`/api/threads/${threadId}/stream`, { withCredentials: true });
+function subscribe(threadId: string, handlers: StreamHandlers, runId?: string): () => void {
+  const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+  const es = new EventSource(`/api/threads/${threadId}/stream${query}`, { withCredentials: true });
   let closed = false;
   const finish = () => {
     if (closed) return;
@@ -991,8 +992,13 @@ export async function forkThread(threadId: string, messageId: string): Promise<T
 }
 
 /// 既存 run の生成イベントを購読して復元表示する（ページ再訪・POST しない）。
-export function resumeMessage(threadId: string, handlers: StreamHandlers): () => void {
-  return subscribe(threadId, handlers);
+/// `runId` を渡すとその run を購読する（読み込みが返した進行中の run。省略時はいま映すべき run）。
+export function resumeMessage(
+  threadId: string,
+  handlers: StreamHandlers,
+  runId?: string,
+): () => void {
+  return subscribe(threadId, handlers, runId);
 }
 
 /// 生成をユーザー明示停止する（サーバ側キャンセル）。
