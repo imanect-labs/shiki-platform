@@ -591,7 +591,22 @@ async fn messages_sent_during_generation_are_queued_and_run_in_order() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(completed, "積んだ 3 本すべてが生成されること");
+    if !completed {
+        // 落ちたときに、どの run がどこで止まったかを残す（状態・試行・リース・ジョブの有無）。
+        let runs: Vec<String> = sqlx::query_scalar(
+            "SELECT format('%s attempt=%s fencing=%s lease_valid=%s job=%s', r.status, r.attempt, \
+                    r.fencing_token, r.lease_until > now(), \
+                    EXISTS (SELECT 1 FROM job_queue j WHERE j.payload->>'run_id' = r.run_id::text)) \
+             FROM generation_run r WHERE r.thread_id = $1 AND r.tenant_id = $2 \
+             ORDER BY r.created_at, r.run_id",
+        )
+        .bind(thread.id)
+        .bind(&tenant)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        panic!("積んだ 3 本すべてが生成されること: {runs:?}");
+    }
 
     // 3 本とも完走し、発話順どおりに終わっている。
     let order: Vec<uuid::Uuid> = sqlx::query_scalar(
@@ -1152,3 +1167,5 @@ mod compaction;
 mod context_snapshot;
 #[path = "worker_it/retrieval_signal.rs"]
 mod retrieval_signal;
+#[path = "worker_it/retry_takeover.rs"]
+mod retry_takeover;
