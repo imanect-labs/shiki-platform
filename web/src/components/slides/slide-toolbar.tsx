@@ -250,6 +250,58 @@ export function ThemePreview({ theme, className }: { theme: SlideTheme; classNam
   );
 }
 
+/// フッターの入力。打鍵ごとにデッキへ書くと全サムネイルが描き直されるので、手元で持ち、
+/// 打ち終えて少し経つか、フォーカスを外したときに確定する。
+function FooterInput({ value, onCommit }: { value: string; onCommit: (footer: string) => void }) {
+  const [draft, setDraft] = React.useState(value);
+  const editing = React.useRef(false);
+  const timer = React.useRef<number | null>(null);
+  const commitRef = React.useRef(onCommit);
+  commitRef.current = onCommit;
+  // 他の人の変更は、入力中でなければ取り込む。
+  React.useEffect(() => {
+    if (!editing.current) setDraft(value);
+  }, [value]);
+  const flush = React.useCallback((next: string) => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+    commitRef.current(next);
+  }, []);
+  // 閉じる・アンマウントの前に、確定していない入力を書く。
+  const draftRef = React.useRef(draft);
+  draftRef.current = draft;
+  React.useEffect(
+    () => () => {
+      if (timer.current !== null) flush(draftRef.current);
+    },
+    [flush],
+  );
+  return (
+    <Input
+      value={draft}
+      onFocus={() => (editing.current = true)}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        if (timer.current !== null) window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => flush(next), 400);
+      }}
+      onBlur={() => {
+        editing.current = false;
+        if (timer.current !== null) flush(draftRef.current);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") flush(draftRef.current);
+      }}
+      maxLength={FOOTER_MAX_CHARS}
+      placeholder="フッター（資料名・著作権表記など）"
+      aria-label="フッター"
+      className="h-8 text-sm"
+      data-testid="slide-footer-input"
+    />
+  );
+}
+
 /// テーマ選択（デッキ全体）。枠（ページ番号・フッター）の設定も同じ場所に置く。
 export function ThemePicker({
   theme,
@@ -296,15 +348,7 @@ export function ThemePicker({
                 data-testid="slide-page-numbers"
               />
             </label>
-            <Input
-              value={chrome.footer ?? ""}
-              onChange={(e) => onChromeChange({ footer: e.target.value })}
-              maxLength={FOOTER_MAX_CHARS}
-              placeholder="フッター（資料名・著作権表記など）"
-              aria-label="フッター"
-              className="h-8 text-sm"
-              data-testid="slide-footer-input"
-            />
+            <FooterInput value={chrome.footer ?? ""} onCommit={(footer) => onChromeChange({ footer })} />
           </div>
         ) : null}
       </PopoverContent>

@@ -198,11 +198,13 @@ test("フッターとページ番号は表紙を除く全描画面と pptx に�
   await expect(thumb(1).locator(".slide-chrome .slide-page")).toHaveText("2");
   await expect(thumb(0).locator(".slide-chrome")).toHaveCount(0);
 
-  // 編集キャンバス: 2 枚目を開くと同じ枠が出る。
-  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  // 編集キャンバス: 表紙には枠が無く、2 枚目を開くと同じ枠が出る。
   const canvas = page
     .frameLocator('[data-testid="slide-editor-frame"]')
     .frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h1")).toHaveText("枠の確認", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-chrome")).toHaveCount(0);
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
   await expect(canvas.locator("h2")).toHaveText("目次", { timeout: 20_000 });
   await expect(canvas.locator(".slide-chrome .slide-footer")).toHaveText("© 2026 Example");
   await expect(canvas.locator(".slide-chrome .slide-page")).toHaveText("2");

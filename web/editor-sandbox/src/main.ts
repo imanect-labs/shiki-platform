@@ -181,8 +181,11 @@ function boot() {
     const doc = editor.Canvas.getDocument();
     if (!doc?.documentElement) return;
     doc.documentElement.querySelector(":scope > .slide-chrome")?.remove();
-    const first = doc.body?.firstElementChild?.outerHTML.slice(0, 500) ?? "";
-    const html = currentId ? slideChromeHtml(first, chrome) : "";
+    // 枠の出し方はスライドの最上位の要素のタグとクラスだけで決まる（本文全体を文字列にしない）。
+    // キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
+    const top = editor.getWrapper()?.components().at(0)?.getEl();
+    const head = top ? `<${top.tagName.toLowerCase()} class="${top.getAttribute("class") ?? ""}">` : "";
+    const html = currentId ? slideChromeHtml(head, chrome) : "";
     if (html) doc.documentElement.insertAdjacentHTML("beforeend", html);
   };
   editor.on("canvas:frame:load", applyChrome);
