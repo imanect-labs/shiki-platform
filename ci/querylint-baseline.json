@@ -1,0 +1,5843 @@
+{
+  "version": 2,
+  "entries": [
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "",
+      "rule": "injection/like-wildcard",
+      "table": "",
+      "fingerprint": "c82877bef69db9ad"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "dd399283df3c8e86"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob",
+      "fingerprint": "02cced596f1e5e3a"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob",
+      "fingerprint": "40780baa85da4249"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob",
+      "fingerprint": "c82877bef69db9ad"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob",
+      "fingerprint": "d67e2487a61839e3"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_role",
+      "fingerprint": "078345413ba66e31"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_user",
+      "fingerprint": "29beb376c6b2a53d"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "29beb376c6b2a53d"
+    },
+    {
+      "path": "crates/api/src/bin/shiki-admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "9a1bd5dab1802baa"
+    },
+    {
+      "path": "crates/api/src/bin/shiki_admin/org_groups.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "tenant",
+      "fingerprint": "c41020b129e66e62"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "b41a90596a9b3a25"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread_insight",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "thread_insight",
+      "fingerprint": "c5d738b690b5769c"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/classify.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "5ebaeddc8c424a4b"
+    },
+    {
+      "path": "crates/api/src/insights/report/adoption.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:71207b4b10d0cac0"
+    },
+    {
+      "path": "crates/api/src/insights/report/adoption.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:7126932a77087bb7"
+    },
+    {
+      "path": "crates/api/src/insights/report/adoption.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:a310c862b80aa57c"
+    },
+    {
+      "path": "crates/api/src/insights/report/adoption.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:c17f65ada70ec8aa"
+    },
+    {
+      "path": "crates/api/src/insights/report/impact.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:374b126b3fe198e7"
+    },
+    {
+      "path": "crates/api/src/insights/report/impact.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:56602323bb4ec5bb"
+    },
+    {
+      "path": "crates/api/src/insights/report/impact.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:a8354cecb5c6fc79"
+    },
+    {
+      "path": "crates/api/src/insights/report/impact.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:f296cbe7f693e819"
+    },
+    {
+      "path": "crates/api/src/insights/report/impact.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:f2a7afd2f6af5085"
+    },
+    {
+      "path": "crates/api/src/insights/report/misses.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:18838fbc32e4dca1"
+    },
+    {
+      "path": "crates/api/src/insights/report/misses.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:2b277adcc063c9bb"
+    },
+    {
+      "path": "crates/api/src/insights/report/misses.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:6ef819245016bc16"
+    },
+    {
+      "path": "crates/api/src/insights/report/misses.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:8060080e05ce2fba"
+    },
+    {
+      "path": "crates/api/src/insights/report/misses.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:c86e66a56bbefd0f"
+    },
+    {
+      "path": "crates/api/src/insights/report/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_role",
+      "fingerprint": "249f0615fd5f6ec0"
+    },
+    {
+      "path": "crates/api/src/insights/report/overview.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:3220ead965b4dc08"
+    },
+    {
+      "path": "crates/api/src/insights/report/overview.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:b0d31422ddeb4b46"
+    },
+    {
+      "path": "crates/api/src/insights/report/overview.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:d6cc0f55d9cdc06d"
+    },
+    {
+      "path": "crates/api/src/insights/report/usecases.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:0dcdb548a197e445"
+    },
+    {
+      "path": "crates/api/src/insights/report/usecases.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:1adf3d96aca820dc"
+    },
+    {
+      "path": "crates/api/src/insights/report/usecases.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:207c55e9083f09e3"
+    },
+    {
+      "path": "crates/api/src/insights/report/usecases.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:2e41676ed40ab571"
+    },
+    {
+      "path": "crates/api/src/insights/report/usecases.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:7927fca2372afbb8"
+    },
+    {
+      "path": "crates/api/src/insights/report/usecases.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:8ac5c22ff5bcf3ca"
+    },
+    {
+      "path": "crates/api/src/insights/rollup.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_user",
+      "fingerprint": "f8d9436a86ff0188"
+    },
+    {
+      "path": "crates/api/src/insights/rollup.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "980f2b29eb210338"
+    },
+    {
+      "path": "crates/api/src/insights/rollup.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "directory_user",
+      "fingerprint": "f8d9436a86ff0188"
+    },
+    {
+      "path": "crates/api/src/insights/rollup.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "980f2b29eb210338"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_event_subscription",
+      "fingerprint": "f622e66d5a65814b"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_function_schedule",
+      "fingerprint": "17a70663c72c6c82"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_function_schedule",
+      "fingerprint": "90689c2840bcd764"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_function_schedule",
+      "fingerprint": "90689c2840bcd764"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_function_schedule",
+      "fingerprint": "96557e980e282bea"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_function_schedule",
+      "fingerprint": "d4d45fcab25725e9"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_function_schedule",
+      "fingerprint": "dbe53260d504892f"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "8633c536aa5161d8"
+    },
+    {
+      "path": "crates/api/src/miniapp_triggers.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "app_function_schedule",
+      "fingerprint": "96557e980e282bea"
+    },
+    {
+      "path": "crates/api/src/workflow_runtime/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "671cc86a8807cdb1"
+    },
+    {
+      "path": "crates/api/src/workflow_runtime/ports.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "0478ee065a199124"
+    },
+    {
+      "path": "crates/api/src/workflow_runtime/relay.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "329f843904b298f4"
+    },
+    {
+      "path": "crates/api/src/workflow_runtime/relay.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "f4bf4d3418daedad"
+    },
+    {
+      "path": "crates/api/src/workflow_runtime/relay_origin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d2df71524cc3bb0f"
+    },
+    {
+      "path": "crates/api/src/workflow_runtime/relay_origin.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d2df71524cc3bb0f"
+    },
+    {
+      "path": "crates/api/src/workflow_semantics_audit.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "f747ab27202d6863"
+    },
+    {
+      "path": "crates/api/src/workflow_semantics_audit.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "f747ab27202d6863"
+    },
+    {
+      "path": "crates/api/src/workflow_semantics_audit.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "artifact_version",
+      "fingerprint": "f747ab27202d6863"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:5654c5399e937cc6"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:d48788fb76313b6e"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "28003f63eeac3299"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "504ccf46cdca7fe6"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "5d1628669837383e"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "8ab8e7fe534b959d"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "bac3302b3aac1137"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "e4d5eb73441ef8ee"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "eb1f2ca2e0446e51"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "f5697e08ca8c1bf8"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/column-write",
+      "table": "app_installation",
+      "fingerprint": "11342a958097e739"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "app_installation",
+      "fingerprint": "11342a958097e739"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "28003f63eeac3299"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "5d1628669837383e"
+    },
+    {
+      "path": "crates/app-gateway/src/installation.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "8ab8e7fe534b959d"
+    },
+    {
+      "path": "crates/app-gateway/src/notification.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_notification",
+      "fingerprint": "40211280f4cdebe0"
+    },
+    {
+      "path": "crates/app-gateway/src/usage.rs",
+      "scope": "org",
+      "rule": "scope/column-write",
+      "table": "app_capability_usage",
+      "fingerprint": "33957cff85458373"
+    },
+    {
+      "path": "crates/app-gateway/src/usage.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "app_capability_usage",
+      "fingerprint": "33957cff85458373"
+    },
+    {
+      "path": "crates/app-platform/src/client_repair.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "4e71da430cd12a56"
+    },
+    {
+      "path": "crates/app-platform/src/client_repair.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "4e71da430cd12a56"
+    },
+    {
+      "path": "crates/app-platform/src/client_repair.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "334030e3472edc23"
+    },
+    {
+      "path": "crates/app-platform/src/client_repair.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "app_installation",
+      "fingerprint": "4e71da430cd12a56"
+    },
+    {
+      "path": "crates/app-platform/src/client_repair.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "4e71da430cd12a56"
+    },
+    {
+      "path": "crates/app-platform/src/function_status.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_function_failure",
+      "fingerprint": "dc6c12989fb68cf3"
+    },
+    {
+      "path": "crates/app-platform/src/function_status.rs",
+      "scope": "org",
+      "rule": "scope/column-write",
+      "table": "app_function_failure",
+      "fingerprint": "02ac1338db6099a3"
+    },
+    {
+      "path": "crates/app-platform/src/function_status.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "app_function_failure",
+      "fingerprint": "02ac1338db6099a3"
+    },
+    {
+      "path": "crates/app-platform/src/install_ops.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:e059e66b7bed4be0"
+    },
+    {
+      "path": "crates/app-platform/src/install_ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "8947f16efc34aad9"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "8dfad1f7008e66a1"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "registry_entry",
+      "fingerprint": "0f61075080ce94e6"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "registry_entry",
+      "fingerprint": "5f83ac4e8b9a006c"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "registry_entry",
+      "fingerprint": "73492e144836119b"
+    },
+    {
+      "path": "crates/app-platform/src/registry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "registry_entry",
+      "fingerprint": "a9c52e9f7bf8b95d"
+    },
+    {
+      "path": "crates/app-platform/src/skill_catalog_queries.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "1723639156371e24"
+    },
+    {
+      "path": "crates/app-platform/src/skill_catalog_queries.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "f3504212a987b1da"
+    },
+    {
+      "path": "crates/app-platform/src/skill_catalog_queries.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "skill_installation",
+      "fingerprint": "f3504212a987b1da"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "0755b7db280cb964"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "a50ff2028074fbae"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "skill_installation",
+      "fingerprint": "0755b7db280cb964"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "skill_installation",
+      "fingerprint": "463a25191e89c64b"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "skill_installation",
+      "fingerprint": "6e88282ba303a599"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "skill_installation",
+      "fingerprint": "a50ff2028074fbae"
+    },
+    {
+      "path": "crates/app-platform/src/skill_install.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "skill_installation",
+      "fingerprint": "9dd29f80b6505114"
+    },
+    {
+      "path": "crates/app-platform/src/trusted_key.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_trusted_key",
+      "fingerprint": "244accff16130272"
+    },
+    {
+      "path": "crates/app-platform/src/trusted_key.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_trusted_key",
+      "fingerprint": "bda90f8a8062696d"
+    },
+    {
+      "path": "crates/app-platform/src/trusted_key.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_trusted_key",
+      "fingerprint": "d4b6eddc56ea90c0"
+    },
+    {
+      "path": "crates/app-platform/src/trusted_key.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "app_trusted_key",
+      "fingerprint": "fe62e8d79ebe6547"
+    },
+    {
+      "path": "crates/artifact/src/bundle.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "4d623547dc074e8b"
+    },
+    {
+      "path": "crates/artifact/src/publish.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "3c4cd07b7b97039a"
+    },
+    {
+      "path": "crates/artifact/src/publish.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "b2e250477475b4fb"
+    },
+    {
+      "path": "crates/artifact/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "0478ee065a199124"
+    },
+    {
+      "path": "crates/artifact/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "81eed58c12092107"
+    },
+    {
+      "path": "crates/artifact/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "b7ec8c4bda8e2db9"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "40220af883d152a5"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "918f185fb7a3bdea"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "b8e960dad93eaf99"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "cc646604da322b00"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "ee25205b72d1ac18"
+    },
+    {
+      "path": "crates/artifact/src/versions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "fed8dad856c86443"
+    },
+    {
+      "path": "crates/bug-report/src/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report_delivery",
+      "fingerprint": "399781293018f0a3"
+    },
+    {
+      "path": "crates/bug-report/src/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report_submission",
+      "fingerprint": "399781293018f0a3"
+    },
+    {
+      "path": "crates/bug-report/src/help_case.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_event",
+      "fingerprint": "85d9f1cad6f7604a"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report",
+      "fingerprint": "3653f10ffb83d217"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report_command",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report_delivery",
+      "fingerprint": "3653f10ffb83d217"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report_delivery",
+      "fingerprint": "3653f10ffb83d217"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report_delivery",
+      "fingerprint": "3653f10ffb83d217"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report_submission",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "bug_report_submission",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/bug-report/src/retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "help_resolution_case",
+      "fingerprint": "8697b131cd6b0ec9"
+    },
+    {
+      "path": "crates/chat/src/store/answer_images.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "6c48c089501fd7e6"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "03e6ed898589bc65"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "7955614d9b0b68dc"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "84415409747dcb0e"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "8fbf4254ae418429"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "cd8089a7c2717485"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "e785f9fa8acfd29b"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "fa8be4abefa9358d"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "d61d17c36236a682"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "d61d17c36236a682"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "d61d17c36236a682"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "run_approval",
+      "fingerprint": "9e569aaddde7cd0f"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "run_approval",
+      "fingerprint": "a24842195d81fe4d"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "5db4754656fddd8e"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "7e08dc7f9e8e9481"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "80afe3c100d7a10c"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "c905daa7d6aca959"
+    },
+    {
+      "path": "crates/chat/src/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/insert-unbound",
+      "table": "run_approval",
+      "fingerprint": "8fbf4254ae418429"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "45cb8d1ca17bc8f4"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "86025c9d2a975603"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "350950f5597643fc"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "8e9aa519fccb83ec"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_event",
+      "fingerprint": "45cb8d1ca17bc8f4"
+    },
+    {
+      "path": "crates/chat/src/store/autonomous.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "45cb8d1ca17bc8f4"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "b69285911162a3a4"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "555c6388fb014741"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "6da5f39fa6f7e618"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "046e60e5859075d2"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "25f83a37ed30b98f"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "6da5f39fa6f7e618"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "6eca14cab6fb4fde"
+    },
+    {
+      "path": "crates/chat/src/store/branches.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "c2b1ed63e63a18d4"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "8c6375daf24b4b63"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "b69285911162a3a4"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "8c6375daf24b4b63"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "1314c70a6c5d8d1b"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "68c974f020c896f1"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "6eca14cab6fb4fde"
+    },
+    {
+      "path": "crates/chat/src/store/compaction.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread_compaction",
+      "fingerprint": "ff4daf1ab0244008"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "27dc9b4a496891c0"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "org",
+      "rule": "scope/insert-unbound",
+      "table": "answer_context_snapshot",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "answer_context_snapshot",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "tenant",
+      "rule": "scope/insert-unbound",
+      "table": "answer_context_snapshot",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/context_snapshot.rs",
+      "scope": "tenant",
+      "rule": "scope/conflict-target",
+      "table": "answer_context_snapshot",
+      "fingerprint": "edd404510c78db26"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "3d5f1a1969a1751b"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message_feedback",
+      "fingerprint": "3d32dfb1282965ed"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message_feedback",
+      "fingerprint": "5495e0f7c40d137e"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message_feedback_expected",
+      "fingerprint": "8766be3b0d721a52"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "message_feedback",
+      "fingerprint": "c0ed96bafdb47e9b"
+    },
+    {
+      "path": "crates/chat/src/store/feedback.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "3d5f1a1969a1751b"
+    },
+    {
+      "path": "crates/chat/src/store/feedback_expected.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "526f45a7dff21099"
+    },
+    {
+      "path": "crates/chat/src/store/feedback_expected.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message_feedback",
+      "fingerprint": "d42ad9558c7bbe05"
+    },
+    {
+      "path": "crates/chat/src/store/feedback_expected.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message_feedback_expected",
+      "fingerprint": "8766be3b0d721a52"
+    },
+    {
+      "path": "crates/chat/src/store/feedback_expected.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message_feedback_expected",
+      "fingerprint": "d42ad9558c7bbe05"
+    },
+    {
+      "path": "crates/chat/src/store/message_view.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "4ee920c13faa08a1"
+    },
+    {
+      "path": "crates/chat/src/store/message_view.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "d0d4a79d8bd940ef"
+    },
+    {
+      "path": "crates/chat/src/store/pending_approvals.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "5af1b175298f2810"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "7b8553ae6633dd48"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "e3e4836b6016a1d8"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "e3e4836b6016a1d8"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "129481770929511f"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "d333b861d13a008d"
+    },
+    {
+      "path": "crates/chat/src/store/post.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "thread_skill_pin",
+      "fingerprint": "129481770929511f"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "0113f053047c552d"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "1fc9dd152a725346"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "461a24f55489a230"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "76f847bea4aec527"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "76f847bea4aec527"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "job_queue",
+      "fingerprint": "76f847bea4aec527"
+    },
+    {
+      "path": "crates/chat/src/store/reaper.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/retrieval_signal.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "4284f414f668a3bb"
+    },
+    {
+      "path": "crates/chat/src/store/retrieval_signal.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "4284f414f668a3bb"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "05f1f9e2205a9a10"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "2442a641ac45633b"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "2442a641ac45633b"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "3e0424990ddaaf58"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "46fb18e082878f1f"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "7a1985644eaa59f4"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "92f11edb8ab211e3"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "b5e607d4fedb2386"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "c63853f6a0c24746"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "e81237a4ba71eed5"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "e81237a4ba71eed5"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "ef870faf38009b6e"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "2442a641ac45633b"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "2442a641ac45633b"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "e81237a4ba71eed5"
+    },
+    {
+      "path": "crates/chat/src/store/runs.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "2aba4620d3f1cf67"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:31db5d35b5a628e1"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "2d73a21b650ae977"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "4cf131fc8b8293a1"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "4cf131fc8b8293a1"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "4cf131fc8b8293a1"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "516834f5828b5963"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "5f58b129074ed841"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "9567fa0b15dc4075"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "bae82e7c0353767d"
+    },
+    {
+      "path": "crates/chat/src/store/thread_manage.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "cfd5ac66a4eae94a"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "37706802d56ccdcc"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "64190c0698749649"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "c1004035bf11b3ff"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "da1004c16459d676"
+    },
+    {
+      "path": "crates/chat/src/store/thread_pins.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "e502127b1011e2ed"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "09b46e2b5a20eb2d"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "85b8ee60bd39bb7d"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "generation_run",
+      "fingerprint": "eefbc6aab154f62d"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "ecc2f598c2943be0"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "ecc2f598c2943be0"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "1b5b8bfaf4ab74a5"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "9567fa0b15dc4075"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "c2b1ed63e63a18d4"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "eefbc6aab154f62d"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "thread_skill_pin",
+      "fingerprint": "85b8ee60bd39bb7d"
+    },
+    {
+      "path": "crates/chat/src/store/threads.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "thread_skill_pin",
+      "fingerprint": "eefbc6aab154f62d"
+    },
+    {
+      "path": "crates/chat/src/store/trial_runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_trial_run",
+      "fingerprint": "1d38be39adb7582e"
+    },
+    {
+      "path": "crates/chat/src/store/trial_runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_trial_run",
+      "fingerprint": "5f291cd428098c56"
+    },
+    {
+      "path": "crates/chat/src/store/trial_runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_trial_run",
+      "fingerprint": "6f6580919c9dcc23"
+    },
+    {
+      "path": "crates/chat/src/store/trial_runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_trial_run",
+      "fingerprint": "6f6580919c9dcc23"
+    },
+    {
+      "path": "crates/chat/src/store/trial_runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_trial_run",
+      "fingerprint": "f4b580e3b445d4e2"
+    },
+    {
+      "path": "crates/chat/src/store/trial_runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_trial_run",
+      "fingerprint": "f8423707102fdb89"
+    },
+    {
+      "path": "crates/chat/src/store/trial_runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_trial_run",
+      "fingerprint": "fae0463a6f48379e"
+    },
+    {
+      "path": "crates/chat/src/store/ui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "a96061d0ca086a80"
+    },
+    {
+      "path": "crates/chat/src/store/ui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "ui_action_invocation",
+      "fingerprint": "36f1a7775d20948f"
+    },
+    {
+      "path": "crates/chat/src/store/ui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "ui_action_invocation",
+      "fingerprint": "715fc17987ea4268"
+    },
+    {
+      "path": "crates/chat/src/store/ui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "ui_action_invocation",
+      "fingerprint": "cbef8552bc636b79"
+    },
+    {
+      "path": "crates/chat/src/store/ui_runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "ui_action_run",
+      "fingerprint": "df2145633dd6d471"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "",
+      "rule": "injection/like-wildcard",
+      "table": "",
+      "fingerprint": "2034423e94fa9d95"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "4136b73f0434e80e"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "5da1b8cc1017a951"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "ui_action_run",
+      "fingerprint": "23bedcaab9ba9b7f"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "ui_action_run",
+      "fingerprint": "6acbf202da8a7acf"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "ui_action_run",
+      "fingerprint": "ac5a3a5892930715"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "ui_action_run",
+      "fingerprint": "c780a10da770ebdb"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "message",
+      "fingerprint": "4136b73f0434e80e"
+    },
+    {
+      "path": "crates/chat/src/store/yui_actions.rs",
+      "scope": "tenant",
+      "rule": "scope/insert-unbound",
+      "table": "ui_action_binding",
+      "fingerprint": "4136b73f0434e80e"
+    },
+    {
+      "path": "crates/chat/src/worker/generate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "83ab36e854448e28"
+    },
+    {
+      "path": "crates/chat/src/workflow_tool/list.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "524d72d270185d5b"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "collab_doc",
+      "fingerprint": "3c7644a1a8eb71cd"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "collab_doc",
+      "fingerprint": "48c5a94c494293a6"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "collab_doc",
+      "fingerprint": "59454b1c73778a86"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "collab_doc",
+      "fingerprint": "9ab8a8b5368f142d"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "collab_doc",
+      "fingerprint": "c7ce4e1b7670791b"
+    },
+    {
+      "path": "crates/collab/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "collab_doc",
+      "fingerprint": "dabc04955a72bfc0"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "16c681ebd38668cc"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "7fbefcd6e635835f"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "aaaa8be56c329efb"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "aaaa8be56c329efb"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "72d135e3c0e0dbd3"
+    },
+    {
+      "path": "crates/data/src/bulk/apply.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "a346dc6237a49dcc"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "2e4803738b72301b"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "3580e7ac4ca0f3d6"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "f560046c890cfbc8"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "2e4803738b72301b"
+    },
+    {
+      "path": "crates/data/src/bulk/job.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "3580e7ac4ca0f3d6"
+    },
+    {
+      "path": "crates/data/src/bulk/mod.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:cc4fa53c79747900"
+    },
+    {
+      "path": "crates/data/src/bulk/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "3516290f02b0bab1"
+    },
+    {
+      "path": "crates/data/src/bulk/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "7d62db94f2bf2e9c"
+    },
+    {
+      "path": "crates/data/src/bulk/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "a2df3bd21672fa4e"
+    },
+    {
+      "path": "crates/data/src/bulk/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "ac58d23dc0bad69d"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "07de32d3025986f8"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "97b7739db9a95eaf"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "c194ef10d089ba39"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "c6bff8a3b7c18c08"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "b1213c5683369bf1"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "f1932d822129cbb9"
+    },
+    {
+      "path": "crates/data/src/bulk/validate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "dcc7e3123360551d"
+    },
+    {
+      "path": "crates/data/src/derived/links.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "da6f9fe15a8a64bf"
+    },
+    {
+      "path": "crates/data/src/derived/links.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "591ef653710d9c89"
+    },
+    {
+      "path": "crates/data/src/derived/links.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "75a8e918d41574b8"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:18351a8e0acabace"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:b8ce1fc1ade543cf"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "856e3f7d3f97840f"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "c0e7baebae145613"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "f050113e53c377af"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "c46a6716941dd578"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "ceefa015c5a272e0"
+    },
+    {
+      "path": "crates/data/src/derived/materialize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "eb8bf0ecd30d2830"
+    },
+    {
+      "path": "crates/data/src/derived/mod.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:6c120a27091a6385"
+    },
+    {
+      "path": "crates/data/src/derived/schema.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:bb3ae4b47d282fb5"
+    },
+    {
+      "path": "crates/data/src/fsm_table.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "693057d83a07b219"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "29654a525216ebc0"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "3bd14c3863343089"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "50aaaf7609b8873b"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "b5dbf3f4a9c566b9"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "11990a853d298ce6"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "11990a853d298ce6"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "35c3142c0b3cbeaa"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "3b1a9cd9ad5bd44c"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "83748f255eb2c8b9"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "99042efb4cccb277"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "be8be3bfe18dc9fd"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "fe754a5c6436c9ef"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_index_backfill",
+      "fingerprint": "f956696344e9e684"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_link_value_migration",
+      "fingerprint": "a7d7d14657d72e16"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "35c3142c0b3cbeaa"
+    },
+    {
+      "path": "crates/data/src/index/backfill.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "be8be3bfe18dc9fd"
+    },
+    {
+      "path": "crates/data/src/index/composite.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "34bfc2ea6a5496ba"
+    },
+    {
+      "path": "crates/data/src/index/composite.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "8dfda0faf149b346"
+    },
+    {
+      "path": "crates/data/src/index/composite.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "18484e50a3f6c7ec"
+    },
+    {
+      "path": "crates/data/src/index/composite.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "ca224de49043602f"
+    },
+    {
+      "path": "crates/data/src/index/link.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "52aa3f1cc52e17e5"
+    },
+    {
+      "path": "crates/data/src/index/link.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "dcc7e3123360551d"
+    },
+    {
+      "path": "crates/data/src/index/parity.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "57b42d3dad039e51"
+    },
+    {
+      "path": "crates/data/src/index/parity.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "57b42d3dad039e51"
+    },
+    {
+      "path": "crates/data/src/index/parity.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "57b42d3dad039e51"
+    },
+    {
+      "path": "crates/data/src/index/parity.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "57b42d3dad039e51"
+    },
+    {
+      "path": "crates/data/src/index/parity.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "57b42d3dad039e51"
+    },
+    {
+      "path": "crates/data/src/index/parity.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "ca224de49043602f"
+    },
+    {
+      "path": "crates/data/src/index/parity.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "dcc7e3123360551d"
+    },
+    {
+      "path": "crates/data/src/index/partition.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:4fbdcb97603b8949"
+    },
+    {
+      "path": "crates/data/src/index/partition.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:7e0336221ef0d7ad"
+    },
+    {
+      "path": "crates/data/src/index/partition.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "8a024491253c35f8"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_bulk_import",
+      "fingerprint": "26d387de1b691d83"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "34bfc2ea6a5496ba"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "f1932d822129cbb9"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "410e2e85b7ea2552"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "86a1bbe7a8b6a55d"
+    },
+    {
+      "path": "crates/data/src/index/promote.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "ceefa015c5a272e0"
+    },
+    {
+      "path": "crates/data/src/index/scan.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:e9f63ab144165df3"
+    },
+    {
+      "path": "crates/data/src/index/scan.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "b324509266bb38f3"
+    },
+    {
+      "path": "crates/data/src/index/state.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "54d0d035dac217f3"
+    },
+    {
+      "path": "crates/data/src/index/write.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:4b51f595a8c0e9d2"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "85f5bfaca4b0f6a8"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "3a8d63c715cb6099"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "658caebd2b00d07f"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "70cda65bd47295c9"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "bb61bedbe179455a"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "e38689ed26b6c372"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "3a8d63c715cb6099"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "658caebd2b00d07f"
+    },
+    {
+      "path": "crates/data/src/key_migration.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "e38689ed26b6c372"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "121954e10c8157e8"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "4a53b2fdc9f25a6e"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "6a084ddca10ce641"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "76455bb0b6a22eb6"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "8b19f381af8d9c17"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "315d9d6efef45d52"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "439dd796163f5ff8"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "ad8569534075a600"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "d3039213df3b53ec"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "d7c9feae83251e47"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_link_value_migration",
+      "fingerprint": "d7c9feae83251e47"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "439dd796163f5ff8"
+    },
+    {
+      "path": "crates/data/src/link_values.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "d7c9feae83251e47"
+    },
+    {
+      "path": "crates/data/src/query/executor.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:3217364bebc4457b"
+    },
+    {
+      "path": "crates/data/src/query/executor.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:53386e329b25c9a0"
+    },
+    {
+      "path": "crates/data/src/query/executor.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:64be5d69991b2b3f"
+    },
+    {
+      "path": "crates/data/src/query/executor.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:9d260ec433b64c2e"
+    },
+    {
+      "path": "crates/data/src/query/executor.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:bbb9bf63fb765a73"
+    },
+    {
+      "path": "crates/data/src/query/executor.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:bbb9bf63fb765a73"
+    },
+    {
+      "path": "crates/data/src/query/executor.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "fa559b7a31b4f527"
+    },
+    {
+      "path": "crates/data/src/query/optimizer_ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "2c0697917e40f140"
+    },
+    {
+      "path": "crates/data/src/query/run.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "11990a853d298ce6"
+    },
+    {
+      "path": "crates/data/src/query/snapshot.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:b886d7bd0228554a"
+    },
+    {
+      "path": "crates/data/src/query/snapshot.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:de5d984755a5c3ae"
+    },
+    {
+      "path": "crates/data/src/query/snapshot.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:df85cdf4d53abf18"
+    },
+    {
+      "path": "crates/data/src/rag/indexer.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:d216896f86f7f7e5"
+    },
+    {
+      "path": "crates/data/src/record.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "ba58047db893916d"
+    },
+    {
+      "path": "crates/data/src/record_share.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "3dc46b9139c9b2f2"
+    },
+    {
+      "path": "crates/data/src/record_update.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:1208c4daa4c3fda0"
+    },
+    {
+      "path": "crates/data/src/revision.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "092ab5e3d5840ed8"
+    },
+    {
+      "path": "crates/data/src/schema_data_check.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:fd563eff186c2666"
+    },
+    {
+      "path": "crates/data/src/sql/mod.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:bbeb426819bf7263"
+    },
+    {
+      "path": "crates/data/src/stats/analyze.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:0d169768b402afe3"
+    },
+    {
+      "path": "crates/data/src/stats/analyze.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "be9d29e1d04a979a"
+    },
+    {
+      "path": "crates/data/src/stats/analyze.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "5913d7c161e22e73"
+    },
+    {
+      "path": "crates/data/src/stats/analyze.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "fb24b4cd266b2676"
+    },
+    {
+      "path": "crates/data/src/stats/analyze.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "outbox_delivery",
+      "fingerprint": "fb24b4cd266b2676"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:7fd3c8926ae70e17"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:95ef0556c29d41b3"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "12c556aed0da9082"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "44a3052776b2405d"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "52281610eeeceda4"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "c0aeeafab9e216d1"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "c9dd7d94bc0cd6cd"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "e0ea412d65ed2343"
+    },
+    {
+      "path": "crates/data/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "f499f039294178ee"
+    },
+    {
+      "path": "crates/data/src/stream/auth.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "5dd0e7d2a1b3a545"
+    },
+    {
+      "path": "crates/data/src/stream/batch.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:eff3d0b76c65dfa9"
+    },
+    {
+      "path": "crates/data/src/stream/invalidate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "f314e6e447de64c1"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:5e89a631a7add90e"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:79750ec988ffe8f7"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:e24b7bca9ae90ca2"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "649800200e44ee0a"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_record",
+      "fingerprint": "b2c9b96bf61db43b"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "17c82a07ec765195"
+    },
+    {
+      "path": "crates/data/src/stream/relay.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "d9883b76516f4589"
+    },
+    {
+      "path": "crates/data/src/stream/visibility.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:a6730d1ae70cda72"
+    },
+    {
+      "path": "crates/data/src/table_list.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:c5e558ee8a123bd3"
+    },
+    {
+      "path": "crates/data/src/table_list.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:f86682ec332e2e6e"
+    },
+    {
+      "path": "crates/data/src/table_list.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "025a32e143362c7d"
+    },
+    {
+      "path": "crates/data/src/table_purge.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "07a8097d1071c173"
+    },
+    {
+      "path": "crates/data/src/table_purge.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "4395be66e861573d"
+    },
+    {
+      "path": "crates/data/src/table_purge.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "b00edff623cd242d"
+    },
+    {
+      "path": "crates/data/src/table_purge.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "data_table",
+      "fingerprint": "b00edff623cd242d"
+    },
+    {
+      "path": "crates/data/src/transition.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:78b2d95a61761932"
+    },
+    {
+      "path": "crates/gui/src/miniapp_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "miniapp_action_run",
+      "fingerprint": "584f9c71cf5c81f5"
+    },
+    {
+      "path": "crates/gui/src/miniapp_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "miniapp_action_run",
+      "fingerprint": "62922dc7474f236a"
+    },
+    {
+      "path": "crates/gui/src/miniapp_actions.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "miniapp_action_run",
+      "fingerprint": "f0a12f4b57b98d27"
+    },
+    {
+      "path": "crates/gui/src/miniapp_runs.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "miniapp_action_run",
+      "fingerprint": "ae245b280476ff88"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "job_queue",
+      "fingerprint": "2f9e6d892de55c6d"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "job_queue",
+      "fingerprint": "7bfa39d0a6986b1e"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "job_queue",
+      "fingerprint": "7f1f0a33388892bc"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "job_queue",
+      "fingerprint": "7f1f0a33388892bc"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "job_queue_dead",
+      "fingerprint": "24278fdf78fed63c"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "scope/insert-unbound",
+      "table": "job_queue_dead",
+      "fingerprint": "2f9e6d892de55c6d"
+    },
+    {
+      "path": "crates/jobq/src/lib.rs",
+      "scope": "tenant",
+      "rule": "scope/insert-unbound",
+      "table": "job_queue_dead",
+      "fingerprint": "7bfa39d0a6986b1e"
+    },
+    {
+      "path": "crates/llm-gateway/src/accounting.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "llm_usage",
+      "fingerprint": "1201ffedf307f035"
+    },
+    {
+      "path": "crates/llm-gateway/src/decision/cache.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "llm_decision_cache",
+      "fingerprint": "88b57eb778b1b9de"
+    },
+    {
+      "path": "crates/llm-gateway/src/decision/cache.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "llm_decision_cache",
+      "fingerprint": "88b57eb778b1b9de"
+    },
+    {
+      "path": "crates/llm-gateway/src/decision/cache.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "llm_decision_cache",
+      "fingerprint": "88b57eb778b1b9de"
+    },
+    {
+      "path": "crates/llm-gateway/src/limits.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "llm_usage",
+      "fingerprint": "ac94985dc8a3c0ab"
+    },
+    {
+      "path": "crates/llm-gateway/src/limits.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "llm_usage",
+      "fingerprint": "aed131820f1bcf7b"
+    },
+    {
+      "path": "crates/llm-gateway/src/limits.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "llm_usage",
+      "fingerprint": "f67ec03050a8a05d"
+    },
+    {
+      "path": "crates/llm-gateway/src/usage_report.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:29af387d09f59b5b"
+    },
+    {
+      "path": "crates/rag/src/pipeline/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_backfill",
+      "fingerprint": "8b2b7adbd889c1bf"
+    },
+    {
+      "path": "crates/rag/src/pipeline/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_backfill",
+      "fingerprint": "e43f85a91e5686bb"
+    },
+    {
+      "path": "crates/rag/src/pipeline/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_backfill",
+      "fingerprint": "feb29c07b11b401a"
+    },
+    {
+      "path": "crates/rag/src/pipeline/backfill.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "rag_backfill",
+      "fingerprint": "e43f85a91e5686bb"
+    },
+    {
+      "path": "crates/rag/src/pipeline/job_state.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_ingest_job",
+      "fingerprint": "23da790d884c0ce0"
+    },
+    {
+      "path": "crates/rag/src/pipeline/job_state.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_ingest_job",
+      "fingerprint": "23da790d884c0ce0"
+    },
+    {
+      "path": "crates/rag/src/pipeline/job_state.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "rag_ingest_job",
+      "fingerprint": "66804f71dacb9bef"
+    },
+    {
+      "path": "crates/rag/src/search/blocks.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:ea51fb46744f405b"
+    },
+    {
+      "path": "crates/rag/src/search/expected.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "ae34178f4f71db52"
+    },
+    {
+      "path": "crates/rag/src/search/hydrate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "162c521e013dd4b3"
+    },
+    {
+      "path": "crates/rag/src/search/hydrate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "67eb9cb8c3296604"
+    },
+    {
+      "path": "crates/rag/src/search/hydrate.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "6e9046e17f13f14a"
+    },
+    {
+      "path": "crates/rag/src/search/narrow.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "216c0c3bd48541b8"
+    },
+    {
+      "path": "crates/rag/src/search/narrow.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "811a478e5747835a"
+    },
+    {
+      "path": "crates/rag/src/search/read.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:2fceeca5ce3bbbbd"
+    },
+    {
+      "path": "crates/rag/src/search/read.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:5b4eedf0df22ec1f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_search_log",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_search_log",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_search_log",
+      "fingerprint": "dda81bbc2acb4ec3"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "rag_search_log",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "rag_search_log",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/search_log.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "tenant",
+      "fingerprint": "6e77649525b6a64f"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "doc_block",
+      "fingerprint": "9de7d31724fcdb16"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "doc_block",
+      "fingerprint": "a4ad9a4709e2726d"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "doc_block",
+      "fingerprint": "c46a61c37ec71479"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "doc_block",
+      "fingerprint": "c46a61c37ec71479"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "doc_block",
+      "fingerprint": "de0baac8480ccf9a"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_backfill",
+      "fingerprint": "b4b9abcf09745d1a"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "25603e3848069596"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "2c5195c8115091cb"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "3b252378dc5002d2"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "3b252378dc5002d2"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "43cb08e2cb207305"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "b2acdde3c65cc57a"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "cb0215565172d6d7"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "rag_ingest_job",
+      "fingerprint": "e173ac2f307473f9"
+    },
+    {
+      "path": "crates/rag/src/store.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "rag_chunk",
+      "fingerprint": "b2acdde3c65cc57a"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "086d38e99be6ae5c"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "6bca83cb02674eaf"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "c5862f100f0f2ae5"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "d238b888c559c8fd"
+    },
+    {
+      "path": "crates/secrets/src/store/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "d238b888c559c8fd"
+    },
+    {
+      "path": "crates/secrets/src/store/reencrypt.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "5bc7a96c43329393"
+    },
+    {
+      "path": "crates/secrets/src/store/reencrypt.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "ed0248ce0f256234"
+    },
+    {
+      "path": "crates/secrets/src/store/reencrypt.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "5bc7a96c43329393"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "12718ac6c8b43488"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "3dfd154d3edfa01e"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "3dfd154d3edfa01e"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "64bfae45e349e259"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "76ecb51de1633d9c"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "76ecb51de1633d9c"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "12718ac6c8b43488"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "3dfd154d3edfa01e"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "3dfd154d3edfa01e"
+    },
+    {
+      "path": "crates/storage/src/audit_retention.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "audit_log",
+      "fingerprint": "64bfae45e349e259"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/backfill.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob",
+      "fingerprint": "fee4bc09b2144dd1"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/mod.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:67490b7b52a129a7"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob",
+      "fingerprint": "ba4548332c6046b1"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob_storage_hold",
+      "fingerprint": "8238a04459f0b5d7"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob_storage_object",
+      "fingerprint": "24775ce4c0535be4"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob_storage_object",
+      "fingerprint": "ba4548332c6046b1"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/namespace.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "blob_storage_hold",
+      "fingerprint": "8238a04459f0b5d7"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/purge.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob_storage_hold",
+      "fingerprint": "8238a04459f0b5d7"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob_storage_hold",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob_storage_hold",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob_storage_scope",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/blob_storage/worker.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "blob_storage_scope",
+      "fingerprint": "2c08ea482f1873e5"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_role",
+      "fingerprint": "2e08e1012c9ae9e1"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_user_role",
+      "fingerprint": "7a8e4639b9ef56df"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/column-write",
+      "table": "directory_role",
+      "fingerprint": "0b9fc884ec313e2f"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/column-write",
+      "table": "directory_role",
+      "fingerprint": "3030b0f4b8c3c6bb"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/column-write",
+      "table": "directory_user",
+      "fingerprint": "4a9115cc1f94e04b"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/column-write",
+      "table": "directory_user",
+      "fingerprint": "5eaf22c266c81015"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "directory_role",
+      "fingerprint": "0b9fc884ec313e2f"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "directory_role",
+      "fingerprint": "3030b0f4b8c3c6bb"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "directory_user",
+      "fingerprint": "4a9115cc1f94e04b"
+    },
+    {
+      "path": "crates/storage/src/directory.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "directory_user",
+      "fingerprint": "5eaf22c266c81015"
+    },
+    {
+      "path": "crates/storage/src/directory/membership.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_user",
+      "fingerprint": "5584c3c1fdbd8d50"
+    },
+    {
+      "path": "crates/storage/src/directory/membership.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_user_role",
+      "fingerprint": "059a39f8087c7530"
+    },
+    {
+      "path": "crates/storage/src/directory/membership.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_user_role",
+      "fingerprint": "ae939bfa5a540e56"
+    },
+    {
+      "path": "crates/storage/src/directory/membership.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "directory_user",
+      "fingerprint": "5584c3c1fdbd8d50"
+    },
+    {
+      "path": "crates/storage/src/directory/membership.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "directory_user_role",
+      "fingerprint": "059a39f8087c7530"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "c1387003afcd1559"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "4ac8ab759c9e08f0"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "76cf502556c0f2bb"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "c1387003afcd1559"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "c1387003afcd1559"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "outbox_delivery",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "outbox_delivery",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "outbox_delivery",
+      "fingerprint": "c1387003afcd1559"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "2c0b164547651c44"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "4ac8ab759c9e08f0"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "5029cae2df451b08"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "76cf502556c0f2bb"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/insert-unbound",
+      "table": "outbox_delivery",
+      "fingerprint": "4ac8ab759c9e08f0"
+    },
+    {
+      "path": "crates/storage/src/event/delivery.rs",
+      "scope": "tenant",
+      "rule": "scope/insert-unbound",
+      "table": "outbox_delivery",
+      "fingerprint": "76cf502556c0f2bb"
+    },
+    {
+      "path": "crates/storage/src/event/gc.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "7ccb16630266a91a"
+    },
+    {
+      "path": "crates/storage/src/event/gc.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "9a2d95c991a0150e"
+    },
+    {
+      "path": "crates/storage/src/event/gc.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "9a2d95c991a0150e"
+    },
+    {
+      "path": "crates/storage/src/event/gc.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "ef4b50276f84149d"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "9a8063b16c98d639"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "34cad714ef348c0f"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "908a30aeeb348c6a"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "9a8063b16c98d639"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "f1d7e433d9218eb6"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "f1d7e433d9218eb6"
+    },
+    {
+      "path": "crates/storage/src/event/mod.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "9a8063b16c98d639"
+    },
+    {
+      "path": "crates/storage/src/event/origin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "52bff6176b95995f"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "50de530e439cf768"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "74ab359dee7e1c80"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "d48802e39652024e"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "e7a41631c1280046"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "outbox_delivery",
+      "fingerprint": "74ab359dee7e1c80"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "outbox_delivery",
+      "fingerprint": "e7a41631c1280046"
+    },
+    {
+      "path": "crates/storage/src/event/stream.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "74ab359dee7e1c80"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "2979bbf257c395f4"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "8b9e8811e412b931"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "d4c4cca513af2e53"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "2979bbf257c395f4"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "d4c4cca513af2e53"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_version",
+      "fingerprint": "8b9e8811e412b931"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "2979bbf257c395f4"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "d4c4cca513af2e53"
+    },
+    {
+      "path": "crates/storage/src/indexing.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node_version",
+      "fingerprint": "8b9e8811e412b931"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:3eabdba65008198c"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "6082572ce0099c73"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "directory_role",
+      "fingerprint": "078345413ba66e31"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "3f2d5af30df6c162"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "secret",
+      "fingerprint": "a2a7e32d74342d2f"
+    },
+    {
+      "path": "crates/storage/src/service/admin.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "thread",
+      "fingerprint": "fad7df0674e40961"
+    },
+    {
+      "path": "crates/storage/src/service/content_update.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:6b849ff4e2dd0e6c"
+    },
+    {
+      "path": "crates/storage/src/service/finalize.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:6b849ff4e2dd0e6c"
+    },
+    {
+      "path": "crates/storage/src/service/finalize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "pending_upload",
+      "fingerprint": "80a756be9036e330"
+    },
+    {
+      "path": "crates/storage/src/service/finalize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "pending_upload",
+      "fingerprint": "80a756be9036e330"
+    },
+    {
+      "path": "crates/storage/src/service/finalize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "pending_upload",
+      "fingerprint": "80a756be9036e330"
+    },
+    {
+      "path": "crates/storage/src/service/finalize.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "pending_upload",
+      "fingerprint": "80a756be9036e330"
+    },
+    {
+      "path": "crates/storage/src/service/folder.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:58cd22673d54589a"
+    },
+    {
+      "path": "crates/storage/src/service/folder.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "41a36481377d9e14"
+    },
+    {
+      "path": "crates/storage/src/service/folder.rs",
+      "scope": "org",
+      "rule": "scope/insert-unbound",
+      "table": "node_closure",
+      "fingerprint": "41a36481377d9e14"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:49b0bac3438bf4d2"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:5e5748080d0e191b"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "4e0a4229447743eb"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "4e0a4229447743eb"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "4e0a4229447743eb"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "e7aaa7eef0a2ee72"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "e97be0d848ba2d79"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "e97be0d848ba2d79"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "eb099da612b0c3d9"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "eb099da612b0c3d9"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "eb099da612b0c3d9"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "org",
+      "rule": "scope/insert-unbound",
+      "table": "node_closure",
+      "fingerprint": "e97be0d848ba2d79"
+    },
+    {
+      "path": "crates/storage/src/service/move_rename.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "4e0a4229447743eb"
+    },
+    {
+      "path": "crates/storage/src/service/node_scan.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:410c8493bed33e18"
+    },
+    {
+      "path": "crates/storage/src/service/node_scan.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:50bcc452b16c6052"
+    },
+    {
+      "path": "crates/storage/src/service/proposal.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:30f52b59b66ddd89"
+    },
+    {
+      "path": "crates/storage/src/service/proposal.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_version",
+      "fingerprint": "f115c4b39cf664cb"
+    },
+    {
+      "path": "crates/storage/src/service/proposal.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node_version",
+      "fingerprint": "f115c4b39cf664cb"
+    },
+    {
+      "path": "crates/storage/src/service/purge.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "75a0806cc1149bc4"
+    },
+    {
+      "path": "crates/storage/src/service/purge.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "aed8268aa335297c"
+    },
+    {
+      "path": "crates/storage/src/service/purge.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_purge_pending",
+      "fingerprint": "5bda42856798619e"
+    },
+    {
+      "path": "crates/storage/src/service/purge.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_purge_pending",
+      "fingerprint": "e177cc900b4dd503"
+    },
+    {
+      "path": "crates/storage/src/service/purge_empty.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "2f30f6cfc6781e91"
+    },
+    {
+      "path": "crates/storage/src/service/purge_empty.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "7a415236fb7768c8"
+    },
+    {
+      "path": "crates/storage/src/service/purge_pending.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_purge_pending",
+      "fingerprint": "431b8d5f7263445b"
+    },
+    {
+      "path": "crates/storage/src/service/purge_pending.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_purge_pending",
+      "fingerprint": "5bda42856798619e"
+    },
+    {
+      "path": "crates/storage/src/service/purge_pending.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_purge_pending",
+      "fingerprint": "bc59ae4021da3747"
+    },
+    {
+      "path": "crates/storage/src/service/read.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:6cbb57285a7238e9"
+    },
+    {
+      "path": "crates/storage/src/service/read.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "03e8b7c40c73885c"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:863a850a3f5510f7"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:e372ef671b29c164"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "be16714573c1cef9"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "be16714573c1cef9"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "51dc336127370135"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "be16714573c1cef9"
+    },
+    {
+      "path": "crates/storage/src/service/restore.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "be16714573c1cef9"
+    },
+    {
+      "path": "crates/storage/src/service/share_link.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "0475529a1f2ebbb5"
+    },
+    {
+      "path": "crates/storage/src/service/share_link.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "068568c861b02a74"
+    },
+    {
+      "path": "crates/storage/src/service/share_link.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "72ea26fb21c9ff6d"
+    },
+    {
+      "path": "crates/storage/src/service/share_link.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "c1a0429e4b8bbdc7"
+    },
+    {
+      "path": "crates/storage/src/service/share_link.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "e886db10aa2295d6"
+    },
+    {
+      "path": "crates/storage/src/service/share_link.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link_grant",
+      "fingerprint": "068568c861b02a74"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "02a20eec2fc09a97"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "3b6264e10c57fd4e"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "3d5a09713ccd5e06"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "a6c89a325f9589b9"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "a6c89a325f9589b9"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_expiry.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "3b6264e10c57fd4e"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_grant.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "1a6412982766f5f0"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_grant.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "4e2cc20bc194bcb2"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_grant.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "1a6412982766f5f0"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_grant.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "4e2cc20bc194bcb2"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_reconcile.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_share_link",
+      "fingerprint": "0128b343a938b4c1"
+    },
+    {
+      "path": "crates/storage/src/service/share_link_redeem.rs",
+      "scope": "tenant",
+      "rule": "scope/conflict-target",
+      "table": "node_share_link_grant",
+      "fingerprint": "d9108a2a2fc84386"
+    },
+    {
+      "path": "crates/storage/src/service/shared_list.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:d47b3128839d93f1"
+    },
+    {
+      "path": "crates/storage/src/service/trash.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:6aec0a2fb2246194"
+    },
+    {
+      "path": "crates/storage/src/service/trash.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "126d724f0be63a75"
+    },
+    {
+      "path": "crates/storage/src/service/trash.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "9f709b69352b3b1c"
+    },
+    {
+      "path": "crates/storage/src/service/upload.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:795d1b5c135fe511"
+    },
+    {
+      "path": "crates/storage/src/service/upload.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "41a36481377d9e14"
+    },
+    {
+      "path": "crates/storage/src/service/upload.rs",
+      "scope": "org",
+      "rule": "scope/insert-unbound",
+      "table": "node_closure",
+      "fingerprint": "41a36481377d9e14"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "pending_upload",
+      "fingerprint": "ab38eaa9caafb18a"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "pending_upload",
+      "fingerprint": "ab38eaa9caafb18a"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "pending_upload",
+      "fingerprint": "ab38eaa9caafb18a"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "pending_upload",
+      "fingerprint": "ab38eaa9caafb18a"
+    },
+    {
+      "path": "crates/storage/src/service/upload_gc.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "tenant",
+      "fingerprint": "782d908102887dc1"
+    },
+    {
+      "path": "crates/storage/src/service/workspace_io.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:863a850a3f5510f7"
+    },
+    {
+      "path": "crates/storage/src/tenant.rs",
+      "scope": "tenant",
+      "rule": "scope/insert-unbound",
+      "table": "tenant_placement",
+      "fingerprint": "fd739963391dea25"
+    },
+    {
+      "path": "crates/storage/src/tenant_scope.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:1445db5fc47da9fa"
+    },
+    {
+      "path": "crates/storage/src/tenant_scope.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:3173474658d4cf05"
+    },
+    {
+      "path": "crates/storage/src/tenant_scope.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:b6938fb09fb8ab4b"
+    },
+    {
+      "path": "crates/storage/src/tenant_scope.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:dd4cf9307f2b996f"
+    },
+    {
+      "path": "crates/storage/src/trash_retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "b661424470b49065"
+    },
+    {
+      "path": "crates/storage/src/trash_retention.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node",
+      "fingerprint": "b661424470b49065"
+    },
+    {
+      "path": "crates/workflow-engine/src/approval/inbox.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:c1052a12a6b9fbaa"
+    },
+    {
+      "path": "crates/workflow-engine/src/approval/inbox.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:dca93c793dd62029"
+    },
+    {
+      "path": "crates/workflow-engine/src/approval/inbox.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "40bd3e997b5ad1b0"
+    },
+    {
+      "path": "crates/workflow-engine/src/approval/inbox.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "b521c53004014304"
+    },
+    {
+      "path": "crates/workflow-engine/src/approval/inbox.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "b62a00d1781ebda6"
+    },
+    {
+      "path": "crates/workflow-engine/src/approval/inbox.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "e2450320d393ec69"
+    },
+    {
+      "path": "crates/workflow-engine/src/approval/inbox.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "40bd3e997b5ad1b0"
+    },
+    {
+      "path": "crates/workflow-engine/src/approval/inbox.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "67b3cf0c2d495e8b"
+    },
+    {
+      "path": "crates/workflow-engine/src/approval/inbox.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "b521c53004014304"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "concurrency_counter",
+      "fingerprint": "613a3369e80ec7d0"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "concurrency_counter",
+      "fingerprint": "613a3369e80ec7d0"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "concurrency_counter",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "concurrency_counter",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "concurrency_counter",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "concurrency_counter",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "step_execution",
+      "fingerprint": "613a3369e80ec7d0"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "step_execution",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "step_execution",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "85592459daa3e14a"
+    },
+    {
+      "path": "crates/workflow-engine/src/concurrency.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d20c299ff0c8d228"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "6143dc0a21fe4ddf"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "7201be1c4704435f"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "90a340e87507d909"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "f4bf4d3418daedad"
+    },
+    {
+      "path": "crates/workflow-engine/src/delegation.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "workflow_registration",
+      "fingerprint": "10ffcbed501e658d"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "20218d73b7cfa853"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "f1bc11f390b1e2ae"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "16dfaa773143795a"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "20218d73b7cfa853"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "b20fff7579087c63"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "b3b6931d23da6d79"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "eec0fa35c7e54ff6"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "f1bc11f390b1e2ae"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "20218d73b7cfa853"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "f1bc11f390b1e2ae"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_delegation",
+      "fingerprint": "20218d73b7cfa853"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "20218d73b7cfa853"
+    },
+    {
+      "path": "crates/workflow-engine/src/registration.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "f1bc11f390b1e2ae"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/launch_skip.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "537ae852fa77474d"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/launch_skip.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "7c6b30ff85b875b2"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "761cb6fc73a3f5a7"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "7ea2ac2561c894c1"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "b6378c7b15212f78"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "bc2d65eb94159489"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "cba67ae018693543"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d7543da80716e59b"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "f45ddd270ee791e2"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:25885683c5b20ed9"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "7aa59698f9c4fbc3"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/advance.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "f947f4d4ce0094ab"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "1a5a0587fc8d4365"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "1ee067d8309074f3"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "b71b69d7f070cfa0"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "c5c4ce071980d82c"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "cbc363012ebc7099"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "ef042e55894f98ee"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "f33b3698a374ede4"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "1f128bc86dacc2ec"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "b02e2116c1f6a731"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "b71b69d7f070cfa0"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "c5c4ce071980d82c"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "f33b3698a374ede4"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "workflow_approval",
+      "fingerprint": "63b5ac5a7559247c"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "step_execution",
+      "fingerprint": "b71b69d7f070cfa0"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "step_execution",
+      "fingerprint": "f33b3698a374ede4"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "wait_subscription",
+      "fingerprint": "b02e2116c1f6a731"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "wait_subscription",
+      "fingerprint": "b71b69d7f070cfa0"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "wait_subscription",
+      "fingerprint": "f33b3698a374ede4"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "b71b69d7f070cfa0"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "f33b3698a374ede4"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval_assignee",
+      "fingerprint": "b71b69d7f070cfa0"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval_assignee",
+      "fingerprint": "f33b3698a374ede4"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "b02e2116c1f6a731"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "b71b69d7f070cfa0"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "f33b3698a374ede4"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/claim.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:2e0854149566c23d"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/claim.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:9d71630168025dd0"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/claim.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "14489b4c1c4397e5"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/claim.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/digest.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:b5ebe200eff557e6"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/gc.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "7fb28994b2ef446c"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/gc.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "tenant",
+      "fingerprint": "58148508c59370ff"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:4481f2808f619bdf"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:dde9f3e19d722f39"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "8356b67a8c2e98ed"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "7ed5831a5c2d2817"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "8356b67a8c2e98ed"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/history.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "db571541f6a0047c"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:3bd3150c0f34e7f4"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "5b04c4e32decb13e"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "9d23920a7b9a7ff1"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "c628e627ba8fbf78"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "ca1171250430f791"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "fc73d4f4bf942a6e"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "5b04c4e32decb13e"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/limits.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "fc73d4f4bf942a6e"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:5a233f36eb14d6e8"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "226a441a046ca612"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "270165717aa7fd7f"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "569e7e250f7a2db2"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "644ea54f00d3b320"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "89082882f0d4a444"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "98effb24fbed164a"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "9c0b5ec0568e5a3b"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "b9f9f8c72f88e132"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "ba62de8eafa62622"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/ops.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "ba62de8eafa62622"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/outcome.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_approval",
+      "fingerprint": "c4e7b69327c7ec88"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/outcome.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "c4e7b69327c7ec88"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "781c0580f0389693"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "storage_event_outbox",
+      "fingerprint": "ef4b50276f84149d"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "46f70bbebd7612b0"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "4d6a1cf96a0c8849"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "781c0580f0389693"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "d5772660c3ee6231"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "de822aedae6e20f2"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "f947f4d4ce0094ab"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "step_execution",
+      "fingerprint": "4d6a1cf96a0c8849"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "wait_subscription",
+      "fingerprint": "de822aedae6e20f2"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "4d6a1cf96a0c8849"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "de822aedae6e20f2"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait_data.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "1f128bc86dacc2ec"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait_data.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "63953153f24294a8"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait_data.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "aba0ecd5109b737d"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait_data.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "wait_subscription",
+      "fingerprint": "63953153f24294a8"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/wait_data.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "63953153f24294a8"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/firing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "b3f057b707737ad7"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/firing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "3951f42fa0f2a6c3"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/firing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "500ec0409fb5b167"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/firing.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "7e1f5c55e7f32ef9"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/firing.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "trigger_firing",
+      "fingerprint": "b3f057b707737ad7"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/firing.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "b3f057b707737ad7"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/firing.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_trigger",
+      "fingerprint": "b3f057b707737ad7"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "node_closure",
+      "fingerprint": "a1a653beae8243d2"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "a1a653beae8243d2"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "c10ebd5b8b66a7ed"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "de9f87901b89b138"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "de9f87901b89b138"
+    },
+    {
+      "path": "crates/workflow-engine/src/scheduler/store.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_trigger",
+      "fingerprint": "de9f87901b89b138"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "",
+      "rule": "injection/format-sql",
+      "table": "",
+      "fingerprint": "src:cecfccf53a50876e"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "9b938bbf6832bc09"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "b0dea3cf6db8803f"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "artifact",
+      "fingerprint": "ee1899d372663212"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_registration",
+      "fingerprint": "9b938bbf6832bc09"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "0416f0feba8af382"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "org",
+      "rule": "scope/missing-predicate",
+      "table": "workflow_run",
+      "fingerprint": "ee1899d372663212"
+    },
+    {
+      "path": "crates/workflow-engine/src/summary.rs",
+      "scope": "tenant",
+      "rule": "scope/missing-predicate",
+      "table": "artifact_version",
+      "fingerprint": "ee1899d372663212"
+    }
+  ]
+}

@@ -222,6 +222,13 @@ class SelectTest(unittest.TestCase):
         sel = ci.select(self.members, ["ci/scenarios.toml"])
         self.assertFalse(sel["full"] or sel["rust"] or sel["compose"])
 
+    def test_querylint_config_is_its_own_job(self):
+        # querylint の設定とベースラインは専用ジョブが回すので、workspace のテストを選ばない。
+        sel = ci.select(self.members, ["ci/querylint.toml", "ci/querylint-baseline.json"])
+        self.assertFalse(sel["full"] or sel["rust"] or sel["compose"], sel["reasons"])
+        # ci/ の別ファイルは従来どおり全量に倒す。
+        self.assertTrue(ci.select(self.members, ["ci/other.toml"])["full"])
+
     def test_always_run_errors(self):
         root = Path(self._tmp.name)
         tests = root / "crates" / "data" / "tests"
@@ -333,6 +340,9 @@ class SelectionGapTest(unittest.TestCase):
         self.assertEqual(ci.retry_args(it, True), "--workspace --test storage_it")
         self.assertEqual(ci.retry_args(it, False), "-p shiki-storage --test storage_it")
         self.assertEqual(ci.retry_args(lib, True), "-p shiki-yui --lib")
+        binary = {"package": "shiki-api", "kind": "bin", "name": "shiki-server", "tests": []}
+        self.assertEqual(ci.retry_args(binary, True), "--workspace --bin shiki-server")
+        self.assertEqual(ci.retry_args(binary, False), "-p shiki-api --bin shiki-server")
 
     def test_coverage_retry_writes_targets_and_flaky_names(self):
         with tempfile.TemporaryDirectory() as tmp:
