@@ -109,6 +109,13 @@ export function PdfRegionLayer({
     keyboard.current = null;
     setPreview(null);
   };
+  // ドラッグだけを終える。ドラッグが始まっていない指の操作（寸法の同期待ちで begin が
+  // 何もしなかった場合など）では、キーボードで調整中の範囲を消さない。
+  const endDrag = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    setPreview(null);
+  };
   React.useEffect(() => {
     drag.current = null;
     keyboard.current = null;
@@ -224,8 +231,9 @@ export function PdfRegionLayer({
       if (value) setPreview({ bbox: value.bbox, id: value.d.id });
     },
     onPointerUp: (e: React.PointerEvent) => {
+      if (drag.current?.pointer !== e.pointerId) return;
       const value = moved(e);
-      cancel();
+      endDrag();
       if (!value) return;
       const r = screenRect(value.bbox, viewport);
       if (
@@ -258,8 +266,8 @@ export function PdfRegionLayer({
           );
       }
     },
-    onPointerCancel: () => cancel(),
-    onLostPointerCapture: () => cancel(),
+    onPointerCancel: () => endDrag(),
+    onLostPointerCapture: () => endDrag(),
   };
   const keys = (
     e: React.KeyboardEvent,
@@ -393,6 +401,7 @@ export function PdfRegionLayer({
           aria-label={`p.${page} の範囲を選択。ドラッグまたは矢印で位置、Shiftと矢印でサイズ、Enterで追加、Escapeで中止`}
           data-testid="pdf-region-layer"
           aria-busy={precision !== "area" && !unitsReady}
+          data-synced={synced}
           className="pointer-events-auto absolute inset-0 cursor-crosshair touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
           onPointerDown={(e) => begin(e)}
           onKeyDown={(e) => keys(e)}

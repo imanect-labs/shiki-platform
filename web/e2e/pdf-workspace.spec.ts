@@ -1221,6 +1221,66 @@ test("表示幅が変わってもキーボードで調整中の範囲とフォ�
   expect(await bboxOf(page.getByTestId("pdf-region-box"))).toEqual(shrunk);
 });
 
+test("寸法の同期待ちに層を押しても、キーボードで調整中の範囲を消さない", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.getByTestId("pdf-mode-select").click();
+  const layer = page.locator(
+    '[data-page="1"] [data-testid="pdf-region-layer"]',
+  );
+  await expect(layer).toHaveAttribute("data-synced", "true");
+  await layer.focus();
+  await page.keyboard.press("ArrowRight");
+  const preview = page.getByTestId("pdf-region-preview");
+  const moved = (await preview.getAttribute("data-bbox"))!;
+  // 表示幅が変わって寸法を取り直している間（synced=false）になった瞬間に、層を押して離す。
+  // 時間では待たず、属性の変化を見てその場で押す。
+  await layer.evaluate((el) => {
+    (
+      window as unknown as { pressedWhileSyncing: Promise<string> }
+    ).pressedWhileSyncing = new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        const layerEl = el as HTMLElement;
+        if (layerEl.dataset.synced !== "false") return;
+        observer.disconnect();
+        const r = layerEl.getBoundingClientRect();
+        const init = {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          isPrimary: true,
+          button: 0,
+          clientX: r.left + r.width / 2,
+          clientY: r.top + r.height / 2,
+        };
+        layerEl.dispatchEvent(new PointerEvent("pointerdown", init));
+        layerEl.dispatchEvent(new PointerEvent("pointerup", init));
+        resolve(layerEl.dataset.synced ?? "");
+      });
+      observer.observe(el, { attributes: true });
+    });
+  });
+  await page.setViewportSize({ width: 1000, height: 720 });
+  // 押した時点で、まだ同期待ちだったこと（テストが窓を外していないこと）を確かめる。
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { pressedWhileSyncing: Promise<string> })
+          .pressedWhileSyncing,
+    ),
+  ).toBe("false");
+  await expect(layer).toHaveAttribute("data-synced", "true");
+  await expect(layer).toBeFocused();
+  await expect(preview).toHaveAttribute("data-bbox", moved);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
+  await expect(page.getByTestId("pdf-region-box")).toHaveAttribute(
+    "data-bbox",
+    moved,
+  );
+});
+
 test("文字座標の計測待ちでも、行の範囲の矢印はページ送りに渡さない", async ({
   page,
 }) => {
