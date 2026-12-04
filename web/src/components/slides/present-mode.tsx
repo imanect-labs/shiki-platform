@@ -430,11 +430,11 @@ export function PresentMode({
           />
         ) : null}
 
-        {/* 進捗 */}
-        <div className="absolute inset-x-0 bottom-0 z-20 h-[3px] bg-white/10" aria-hidden>
+        {/* 進捗（スライドの上に重なるので、白い地でも暗い地でも見えるテーマのアクセント色で描く）。 */}
+        <div className="absolute inset-x-0 bottom-0 z-20 h-[3px] bg-neutral-500/20" aria-hidden>
           <div
-            className="h-full bg-white/70 transition-[width] duration-300 ease-out"
-            style={{ width: `${((index + 1) / slides.length) * 100}%` }}
+            className="h-full transition-[width] duration-300 ease-out"
+            style={{ width: `${((index + 1) / slides.length) * 100}%`, background: theme.accent }}
           />
         </div>
 

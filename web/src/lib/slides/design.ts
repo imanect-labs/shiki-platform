@@ -172,6 +172,8 @@ ${r} th, ${r} td { padding: 16px 20px; text-align: left; vertical-align: top; bo
 ${r} th { color: var(--slide-heading); font-weight: 700; padding-top: 0; border-bottom: 3px solid var(--slide-accent); }
 ${r} tr > :first-child { width: 26%; padding-left: 0; }
 ${r} td:first-child { color: var(--slide-heading); font-weight: 700; }
+/* 値の列の強調は行見出しの太字と見分けがつくようアクセント色にする。 */
+${r} td:not(:first-child) strong, ${r} td:not(:first-child) b { color: var(--slide-accent); }
 ${r} svg { max-width: 100%; }
 
 /* ── レイアウト（最上位・キャンバス全面） ── */
