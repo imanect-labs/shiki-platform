@@ -7,7 +7,6 @@
 /// 種類のページでは、左で起動のしかたと分類で絞り、名前順に並べ替えられる。数が多ければ 24 件ずつ足して出す。
 
 import * as React from "react";
-import { Workflow } from "lucide-react";
 
 import { listStoreWorkflows, type WorkflowTemplateSummary } from "@/lib/store-api";
 import {
@@ -17,6 +16,7 @@ import {
   SectionLoading,
   ShowMore,
   SortSelect,
+  ENTRY_MEDIA,
   EntryFacts,
   EntryList,
   StoreEntry,
@@ -26,7 +26,7 @@ import {
   usePaged,
 } from "./store-shared";
 import { WorkflowPreview } from "./workflow-preview";
-import { StoreCollection, WorkflowThumb, useStoreLayout } from "./store-layouts";
+import { cn } from "@/lib/utils";
 
 /// 起動のしかたの呼び名（ワークフローの一覧と同じ言葉）。
 export const TRIGGER_KIND_LABEL: Record<WorkflowTemplateSummary["trigger"]["kind"], string> = {
@@ -55,7 +55,6 @@ export function StoreWorkflows({
   const [trigger, setTrigger] = React.useState("all");
   const [category, setCategory] = React.useState("all");
   const [sort, setSort] = React.useState<Sort>("recommended");
-  const layout = useStoreLayout();
   const { data, error, reload } = useLoad(() => listStoreWorkflows(query), [query]);
   React.useEffect(() => {
     if (data) onCount?.(data.length);
@@ -111,28 +110,11 @@ export function StoreWorkflows({
         <SectionEmpty>{query ? `「${query}」に合うワークフローはありません。` : "合うワークフローはありません。"}</SectionEmpty>
       ) : (
         <>
-          {layout === "current" ? (
-            <EntryList label="ワークフロー">
-              {items.map((w, i) => (
-                <WorkflowEntry key={w.id} w={w} season={i} />
-              ))}
-            </EntryList>
-          ) : (
-            <StoreCollection
-              layout={layout}
-              label="ワークフロー"
-              items={items.map((w) => ({
-                key: w.id,
-                href: `/store/workflows/${encodeURIComponent(w.id)}`,
-                title: w.title,
-                meta: `${w.trigger.label} · ${w.category}`,
-                summary: w.summary,
-                thumb: <WorkflowThumb ir={w.ir} />,
-                group: w.category,
-                testId: "store-workflow-row",
-              }))}
-            />
-          )}
+          <EntryList label="ワークフロー">
+            {items.map((w) => (
+              <WorkflowEntry key={w.id} w={w} />
+            ))}
+          </EntryList>
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}
@@ -140,12 +122,10 @@ export function StoreWorkflows({
   );
 }
 
-function WorkflowEntry({ w, season }: { w: WorkflowTemplateSummary; season: number }) {
+function WorkflowEntry({ w }: { w: WorkflowTemplateSummary }) {
   return (
     <StoreEntry
       href={`/store/workflows/${encodeURIComponent(w.id)}`}
-      icon={Workflow}
-      season={season}
       testId="store-workflow-row"
       title={w.title}
       aside={w.category}
@@ -153,7 +133,7 @@ function WorkflowEntry({ w, season }: { w: WorkflowTemplateSummary; season: numb
       media={
         <WorkflowPreview
           ir={w.ir}
-          className="h-44 rounded-xl border bg-background transition-colors duration-fast group-hover/row:border-[var(--season)]/45"
+          className={cn(ENTRY_MEDIA, "h-44")}
         />
       }
     >

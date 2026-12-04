@@ -10,7 +10,7 @@
 /// - 社内で公開したスキル: レジストリにあって案内が無いもの。追加すると自分のカタログに載る（外すのは確かめてから）。
 
 import * as React from "react";
-import { Loader2, Sparkles } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/drive/dialogs";
@@ -34,6 +34,7 @@ import {
   SortSelect,
   EntryList,
   StoreEntry,
+  ENTRY_MEDIA,
   facetOptions,
   type FacetGroup,
   matchesQuery,
@@ -41,7 +42,8 @@ import {
   usePaged,
 } from "./store-shared";
 import { splitExample } from "./store-format";
-import { SkillThumb, StoreCollection, useStoreLayout } from "./store-layouts";
+import { cn } from "@/lib/utils";
+import { SkillThumb } from "./store-thumbs";
 
 export { splitExample };
 
@@ -292,7 +294,6 @@ export function StoreSkills({
   const [source, setSource] = React.useState("all");
   const [state, setState] = React.useState("all");
   const [sort, setSort] = React.useState<Sort>("recommended");
-  const layout = useStoreLayout();
   const actions = useSkillActions((name, installed) =>
     setItems((prev) => (prev ?? []).map((x) => (x.name === name ? withInstalled(x, installed) : x))),
   );
@@ -366,37 +367,11 @@ export function StoreSkills({
         <SectionEmpty>{query ? `「${query}」に合うスキルはありません。` : "合うスキルはありません。"}</SectionEmpty>
       ) : (
         <>
-          {layout !== "current" ? (
-            <StoreCollection
-              layout={layout}
-              label="スキル"
-              items={shown.map((s) => ({
-                key: s.name,
-                href: `/store/skills/${encodeURIComponent(s.name)}`,
-                title: titleOf(s),
-                meta: s.guide ? `/${s.name} · ${s.guide.category}` : `/${s.name} · 社内 · v${s.entry?.version}`,
-                summary: s.guide?.summary,
-                thumb: <SkillThumb name={s.name} example={s.guide?.examples[0]} />,
-                group: categoryOf(s),
-                testId: "store-skill-card",
-                action: (
-                  <SkillAction
-                    s={s}
-                    busy={actions.busy === s.name}
-                    onInstall={() => void actions.install(s)}
-                    onRemove={() => actions.remove(s)}
-                  />
-                ),
-              }))}
-            />
-          ) : (
           <EntryList label="スキル">
-            {shown.map((s, i) => (
+            {shown.map((s) => (
               <StoreEntry
                 key={s.name}
                 href={`/store/skills/${encodeURIComponent(s.name)}`}
-                icon={Sparkles}
-                season={i}
                 testId="store-skill-card"
                 title={titleOf(s)}
                 aside={
@@ -414,28 +389,20 @@ export function StoreSkills({
                     onRemove={() => actions.remove(s)}
                   />
                 }
-              >
-                <FirstExample examples={s.guide?.examples ?? []} />
-              </StoreEntry>
+                media={
+                  s.guide?.examples[0] ? (
+                    <div className={cn(ENTRY_MEDIA, "h-28")}>
+                      <SkillThumb name={s.name} example={s.guide.examples[0]} />
+                    </div>
+                  ) : null
+                }
+              />
             ))}
           </EntryList>
-          )}
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}
       {actions.confirm}
     </KindSection>
-  );
-}
-
-/// 頼み方の例を 1 つ（コマンドを除いた本文）。例が無ければ出さない。
-function FirstExample({ examples }: { examples: string[] }) {
-  const body = examples.length > 0 ? splitExample(examples[0]).body : "";
-  if (!body) return null;
-  return (
-    <p className="flex gap-3 text-xs">
-      <span className="shrink-0 text-muted-foreground">例</span>
-      <span className="min-w-0 truncate text-foreground/80">{body}</span>
-    </p>
   );
 }

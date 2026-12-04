@@ -10,10 +10,9 @@ import * as React from "react";
 
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
-import { ChevronLeft, Loader2, type LucideIcon } from "lucide-react";
+import { ChevronLeft, Loader2 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import { seasonAccentStyle } from "@/lib/season";
 
 /// 検索語に合うか（空白で区切った語をすべて含む・大文字小文字と全角空白を区別しない）。サーバの
 /// `store_catalog::matches_query` と同じ規則（クライアントで絞るスキルとアプリに使う）。
@@ -86,13 +85,11 @@ export function EntryList({ label, children, testId }: { label: string; children
   );
 }
 
-/// 並びの 1 行（設定の一覧の行と同じ形）: 左にアイコンの台（触れると四季の差し色で灯る）、題と短い事実・説明・
-/// 中身の事実、右端に操作。PC では右に見本（ワークフローのブロック）を置き、狭い幅では説明の下に回す。行の
+/// 並びの 1 行（設定の一覧の行と同じ面と破線）: 左に題と短い事実・説明・中身の事実、右端に操作。PC では右に
+/// 見本（ワークフローのブロック・スキルの頼み方・アプリのテーブル）を置き、狭い幅では説明の下に回す。行の
 /// どこを押しても詳細へ移る（題のリンクを行に広げる）。操作はリンクの外に置く。
 export function StoreEntry({
   href,
-  icon: Icon,
-  season,
   title,
   aside,
   description,
@@ -102,9 +99,6 @@ export function StoreEntry({
   testId,
 }: {
   href: string;
-  icon: LucideIcon;
-  /// 差し色の季節（並びの順で巡回させる）。
-  season: number;
   title: string;
   /// 題の横に添える短い事実（呼び出しのコマンド・版など）。
   aside?: React.ReactNode;
@@ -118,42 +112,37 @@ export function StoreEntry({
   return (
     <li
       data-testid={testId}
-      style={seasonAccentStyle(season)}
       className={cn(
         SURFACE_ROW,
         "group/row relative flex min-w-0 flex-col gap-4 px-4 py-4 transition-colors duration-fast hover:bg-accent/40 sm:px-5 lg:flex-row lg:items-start lg:gap-8",
       )}
     >
-      <div className="flex min-w-0 flex-1 gap-3.5">
-        <span
-          aria-hidden
-          className="flex size-10 shrink-0 items-center justify-center rounded-xl border bg-background text-foreground/70 transition-colors duration-fast group-hover/row:border-[var(--season)]/45 group-hover/row:bg-[var(--season)]/[0.08] group-hover/row:text-[var(--season)]"
-        >
-          <Icon className="size-[18px]" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 pt-0.5">
-              <Link
-                href={href}
-                className="text-[13.5px] font-medium outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
-              >
-                {title}
-              </Link>
-              {aside ? <span className="text-xs text-muted-foreground">{aside}</span> : null}
-            </p>
-            {action ? <div className="relative z-10 flex shrink-0 items-center gap-2">{action}</div> : null}
-          </div>
-          {description ? (
-            <p className="mt-0.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">{description}</p>
-          ) : null}
-          {children ? <div className="mt-2.5">{children}</div> : null}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-3">
+          <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 pt-0.5">
+            <Link
+              href={href}
+              className="text-[14px] font-medium outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+            >
+              {title}
+            </Link>
+            {aside ? <span className="text-xs text-muted-foreground">{aside}</span> : null}
+          </p>
+          {action ? <div className="relative z-10 flex shrink-0 items-center gap-2">{action}</div> : null}
         </div>
+        {description ? (
+          <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">{description}</p>
+        ) : null}
+        {children ? <div className="mt-3">{children}</div> : null}
       </div>
       {media ? <div className="min-w-0 shrink-0 lg:w-[44%]">{media}</div> : null}
     </li>
   );
 }
+
+/// 行の右の見本の枠（触れると線が濃くなる）。
+export const ENTRY_MEDIA =
+  "overflow-hidden rounded-xl border bg-background transition-colors duration-fast group-hover/row:border-foreground/25";
 
 /// 行の中身の事実（項目と値の小さな表）。値は 1 行で切る（全部は詳細で見る）。
 export function EntryFacts({ items }: { items: [string, React.ReactNode][] }) {

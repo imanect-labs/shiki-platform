@@ -43,11 +43,8 @@ export function previewFocus(ir: WorkflowIr): string[] {
 export function WorkflowPreview({
   ir,
   interactive = false,
-  zoom,
   className,
 }: {
-  /// 一覧の見本の倍率（未指定ならブロックの文字が読める倍率）。
-  zoom?: number;
   /// ひな形の IR（ストアのカタログの `ir`）。
   ir: unknown;
   interactive?: boolean;
@@ -86,7 +83,7 @@ export function WorkflowPreview({
             readOnly
             interactive={interactive}
             focus={focus}
-            minFitZoom={interactive ? 0.6 : (zoom ?? 0.75)}
+            minFitZoom={interactive ? 0.6 : 0.75}
           />
         </ReactFlowProvider>
       ) : null}

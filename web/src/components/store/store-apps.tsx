@@ -50,6 +50,7 @@ import {
   SectionLoading,
   ShowMore,
   SortSelect,
+  ENTRY_MEDIA,
   EntryFacts,
   EntryList,
   StoreEntry,
@@ -64,7 +65,8 @@ import { StatusDot } from "@/components/settings/settings-ui";
 import { describeTool } from "@/lib/tool-display";
 import { scopeLabel } from "@/lib/workflow-scopes";
 import { startMakerChat } from "./create-menu";
-import { AppThumb, StoreCollection, useStoreLayout } from "./store-layouts";
+import { cn } from "@/lib/utils";
+import { AppThumb } from "./store-thumbs";
 
 /// 申請の理由の上限（サーバの `MAX_REQUEST_TEXT` と同じ）。
 const MAX_REASON = 1000;
@@ -244,7 +246,6 @@ export function StoreApps({
   const { busy, withdraw } = useWithdraw(reload);
   const [status, setStatus] = React.useState("all");
   const [sort, setSort] = React.useState<Sort>("new");
-  const layout = useStoreLayout();
 
   // 申請を出した・取り下げた・決まったら読み直す（ベルと同じ合図）。
   React.useEffect(() => {
@@ -309,45 +310,14 @@ export function StoreApps({
         )
       ) : (
         <>
-          {layout !== "current" ? (
-            <StoreCollection
-              layout={layout}
-              label="アプリ"
-              items={shown.map((r) => {
-                const listing = data.listings.get(r.id) ?? null;
-                const st = statusOf(r);
-                return {
-                  key: r.id,
-                  href: `/store/apps/${encodeURIComponent(r.id)}`,
-                  title: r.name,
-                  meta: `v${r.version}${listing?.table_schemas?.length ? ` · テーブル ${listing.table_schemas.length}` : ""}`,
-                  summary: listing?.description,
-                  thumb: <AppThumb listing={listing} name={r.name} />,
-                  group: STATUS_FACET_LABEL[st.kind],
-                  testId: "store-app-card",
-                  action: (
-                    <AppAction
-                      entry={r}
-                      status={st}
-                      onAsk={() => setAsking(r)}
-                      onWithdraw={() => st.kind === "requested" && void withdraw(r, st.request)}
-                      withdrawing={busy}
-                    />
-                  ),
-                };
-              })}
-            />
-          ) : (
           <EntryList label="アプリ">
-            {shown.map((r, i) => {
+            {shown.map((r) => {
               const listing = data.listings.get(r.id) ?? null;
               const st = statusOf(r);
               return (
                 <StoreEntry
                   key={r.id}
                   href={`/store/apps/${encodeURIComponent(r.id)}`}
-                  icon={LayoutGrid}
-                  season={i}
                   testId="store-app-card"
                   title={r.name}
                   aside={`v${r.version}${st.kind === "mine" ? " · 自分が公開" : ""}`}
@@ -361,13 +331,20 @@ export function StoreApps({
                       withdrawing={busy}
                     />
                   }
+                  media={
+                    listing?.table_schemas?.length ? (
+                      <div className={cn(ENTRY_MEDIA, "h-28")}>
+                        <AppThumb listing={listing} name={r.name} />
+                      </div>
+                    ) : null
+                  }
                 >
-                  {listing ? <EntryFacts items={appContentFacts(listing)} /> : null}
+                  {/* テーブルは右の見本で見せるので、事実は自動・AI・外部・権限だけ。 */}
+                  {listing ? <EntryFacts items={appContentFacts(listing).filter(([k]) => k !== "テーブル")} /> : null}
                 </StoreEntry>
               );
             })}
           </EntryList>
-          )}
           {overview ? null : <ShowMore rest={rest} onMore={more} />}
         </>
       )}
