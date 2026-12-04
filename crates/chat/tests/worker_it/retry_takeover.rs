@@ -34,6 +34,9 @@ async fn unavailable_provider() -> String {
     format!("http://{addr}/v1")
 }
 
+/// run の状態・リースを手放したか・ジョブの id・ジョブが見えるまでの秒数（1 文で読んだもの）。
+type Snapshot = (String, bool, Option<i64>, Option<f64>);
+
 /// 一時障害の失敗は、試行のたびに run を取り直し（fencing +1）、上限で失敗を確定する。
 ///
 /// 失敗したワーカーはリースを手放してからジョブを backoff へ回す。手放さないと、再配信された
@@ -92,27 +95,25 @@ async fn transient_failure_is_retried_by_reclaiming_the_run() {
     let mut fast_forwarded = 0;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
     loop {
-        let (status, lease_released): (String, bool) = sqlx::query_as(
-            "SELECT status, coalesce(lease_until <= now(), true) FROM generation_run \
-             WHERE run_id = $1 AND tenant_id = $2",
+        // run とジョブは 1 文で読む（同じスナップショット）。2 文に分けると、間にワーカーが
+        // リースの解放→backoff や失敗の確定→DLQ を済ませたとき、正常な再試行でも誤って落ちる。
+        let (status, lease_released, job_id, wait): Snapshot = sqlx::query_as(
+            "SELECT r.status, coalesce(r.lease_until <= now(), true), j.id, \
+                    extract(epoch FROM j.visible_at - now())::float8 \
+             FROM generation_run r \
+             LEFT JOIN job_queue j ON j.queue = $3 AND j.payload->>'run_id' = r.run_id::text \
+             WHERE r.run_id = $1 AND r.tenant_id = $2",
         )
         .bind(res.run_id)
         .bind(&tenant)
+        .bind(chat::CHAT_GENERATION_QUEUE)
         .fetch_one(&pool)
         .await
         .unwrap();
         if status == "failed" {
             break;
         }
-        let job: Option<(i64, f64)> = sqlx::query_as(
-            "SELECT id, extract(epoch FROM visible_at - now())::float8 FROM job_queue \
-             WHERE queue = $1 AND payload->>'run_id' = $2",
-        )
-        .bind(chat::CHAT_GENERATION_QUEUE)
-        .bind(res.run_id.to_string())
-        .fetch_optional(&pool)
-        .await
-        .unwrap();
+        let job = job_id.zip(wait);
         match job {
             None => panic!(
                 "run が終わる前にジョブが消えた（再試行が run を取り直せずに ack された）: \
