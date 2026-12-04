@@ -311,6 +311,7 @@ e2e = [
     "share-export.spec.ts",
     "share-owner-only.spec.ts",
     "visual.spec.ts",
+    "workflow-add-sheet-scroll.spec.ts",
     "workflow-approval-assignees.spec.ts",
     "workflow-blank-required.spec.ts",
     "workflow-consent-revoke.spec.ts",
