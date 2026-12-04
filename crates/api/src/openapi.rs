@@ -207,6 +207,7 @@ use utoipa::{
         crate::routes::workflows::registration::disable_workflow,
         crate::routes::workflows::try_preview::try_preview,
         crate::routes::ui_actions::invoke_chat_ui_action,
+        crate::routes::ui_actions::bind_chat_ui_workflow,
         crate::routes::ui_actions::get_chat_ui_run,
         crate::routes::skills::create_skill,
         crate::routes::skills::update_skill,
@@ -591,6 +592,7 @@ use utoipa::{
         // generative UI DTO（Phase 6）。スペック本文は Object（正本 JSON・型は ts-rs 生成）。
         crate::routes::gui_errors::GuiValidationErrorResponse,
         crate::routes::ui_actions::UiActionRequest,
+        crate::routes::ui_actions::UiBindingRequest,
         crate::routes::ui_actions::UiActionResponse,
         crate::routes::ui_actions::UiActionResult,
         crate::routes::skills::CreateSkillRequest,

@@ -417,6 +417,91 @@ impl ChatStore {
         }))
     }
 
+    /// 回答の確定時に実行先を解決できなかった図のワークフローのボタンに、利用者が選んだワークフローを結び付ける
+    /// （shiki-test#110）。
+    ///
+    /// - 結び付けられるのは会話の**編集者**だけ（押せる人と同じ）。
+    /// - ボタンは保存済みの本文から読み直す（ワークフローのボタンだけ・本文に無いボタンは NotFound）。
+    /// - すでに束縛のあるボタンは変えない（回答の確定時の束縛や、先に選んだ人の束縛を上書きしない）。
+    /// - ワークフローは選んだ人の viewer 権限で読み、current の版に固定する（回答の確定時の束縛と同じ扱い）。読めない・
+    ///   ワークフローでないものは存在を区別せず NotFound。押したときの起動は、従来どおり押した人の権限で確かめる。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn bind_yui_workflow(
+        &self,
+        ctx: &AuthContext,
+        resolver: &gui::WorkflowResolver,
+        thread_id: Uuid,
+        message_id: Uuid,
+        action_id: &str,
+        workflow_id: Uuid,
+        trace_id: Option<&str>,
+    ) -> Result<(), ChatError> {
+        self.require_thread(
+            ctx,
+            thread_id,
+            Relation::Editor,
+            AuditAction::ThreadUiAction,
+            trace_id,
+        )
+        .await?;
+        let message = self
+            .get_message(ctx, thread_id, message_id, trace_id)
+            .await?;
+        let found = (message.role == Role::Assistant)
+            .then(|| ya::find_action(&message.content, action_id))
+            .flatten();
+        let Some((_, action)) = found else {
+            return Err(ChatError::NotFound);
+        };
+        if !matches!(action.target, ActionTarget::Workflow { .. }) {
+            return Err(ChatError::Invalid(
+                "会話に送るボタンには実行先を選べません".into(),
+            ));
+        }
+        if self
+            .ui_binding(ctx, thread_id, message_id, action_id)
+            .await?
+            .is_some()
+        {
+            return Err(ChatError::Invalid(
+                "このボタンの実行先はもう決まっています".into(),
+            ));
+        }
+        let pin = resolver
+            .pin_workflow_id(ctx, workflow_id, trace_id)
+            .await
+            .ok_or(ChatError::NotFound)?;
+        let (Some(id), Some(version), Some(name)) = (pin.artifact_id, pin.version, pin.name) else {
+            return Err(ChatError::NotFound);
+        };
+        let done = sqlx::query(
+            "INSERT INTO ui_action_binding \
+                 (tenant_id, thread_id, message_id, action_id, workflow_id, workflow_version, workflow_name) \
+             SELECT m.tenant_id, m.thread_id, m.id, $4, $5, $6, $7 \
+             FROM message m \
+             WHERE m.id = $3 AND m.thread_id = $2 AND m.tenant_id = $1 AND m.org = $8 \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(ctx.tenant_id())
+        .bind(thread_id)
+        .bind(message_id)
+        .bind(action_id)
+        .bind(id)
+        .bind(version)
+        .bind(&name)
+        .bind(ctx.org())
+        .execute(&self.db)
+        .await
+        .map_err(|e| map_db(&e))?;
+        if done.rows_affected() == 0 {
+            // 同時に別の人が選んだ（先の束縛を残す）。
+            return Err(ChatError::Invalid(
+                "このボタンの実行先はもう決まっています".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn ui_binding(
         &self,
         ctx: &AuthContext,

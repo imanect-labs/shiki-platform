@@ -62,7 +62,7 @@ import type { ActiveCommand } from "@/lib/slash-command";
 import { Message, MessageContent } from "@/components/prompt-kit/message";
 import { Markdown } from "@/components/prompt-kit/markdown";
 import { usePreferences } from "@/lib/preferences";
-import { invokeChatYuiAction } from "@/lib/artifact-api";
+import { bindChatYuiWorkflow, invokeChatYuiAction } from "@/lib/artifact-api";
 import { SaveAsAppDialog, type SaveAsAppTarget } from "@/components/artifacts/save-as-app-dialog";
 import { Loader } from "@/components/prompt-kit/loader";
 import {
@@ -1856,6 +1856,11 @@ const AssistantRow = React.memo(function AssistantRow({
       // 結果が付いていない古い記録は、開いたときに 1 件だけ読む（押した本人の分だけ返る・GAP-09）。
       loadRun: (runId) => getChatUiRun(threadId, runId),
       saveAsApp: (block, title) => onSaveAsApp({ threadId, messageId, block, title }),
+      // 実行先を解決できなかったボタンに、選んだワークフローを結び付けて読み直す（shiki-test#110）。
+      bindWorkflow: async (key, workflowId) => {
+        await bindChatYuiWorkflow(threadId, messageId, key, workflowId);
+        onChanged();
+      },
     }),
     [threadId, messageId, boundActions, invokedActions, uiRuns, provisional, onChanged, onSaveAsApp],
   );

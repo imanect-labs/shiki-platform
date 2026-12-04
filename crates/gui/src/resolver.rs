@@ -64,4 +64,30 @@ impl WorkflowResolver {
             version: Some(meta.current_version),
         })
     }
+
+    /// ワークフローを id で読んで current の版に固定する（会話の図で解決できなかったボタンに、利用者が実行先を選んだとき・
+    /// shiki-test#110）。
+    ///
+    /// 選んだ人の viewer 権限で読む（[`ArtifactStore::get`]・監査あり）。不在・権限なし・他種のアーティファクトは
+    /// 区別せず `None`（存在秘匿）。
+    pub async fn pin_workflow_id(
+        &self,
+        ctx: &AuthContext,
+        id: uuid::Uuid,
+        trace_id: Option<&str>,
+    ) -> Option<WorkflowPin> {
+        let meta = match self.artifacts.get(ctx, id, trace_id).await {
+            Ok(meta) => meta,
+            Err(ArtifactError::NotFound | ArtifactError::Forbidden) => return None,
+            Err(e) => {
+                tracing::warn!(error = %e, "会話の図の実行先に選んだワークフローを読めない");
+                return None;
+            }
+        };
+        (meta.kind == ArtifactKind::Workflow).then_some(WorkflowPin {
+            name: Some(meta.name),
+            artifact_id: Some(meta.id),
+            version: Some(meta.current_version),
+        })
+    }
 }
