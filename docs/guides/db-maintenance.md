@@ -409,3 +409,19 @@ DROP INDEX CONCURRENTLY artifact_version_display_key_idx;
 カタログを読むだけで終わる。埋め残しがあっても照合で見つからないだけで、壊れはしない（内部名での解決は従来どおり）。
 戻すときは `DROP TRIGGER artifact_version_display_key ON artifact_version; DROP INDEX CONCURRENTLY
 artifact_version_display_key_idx; ALTER TABLE artifact_version DROP COLUMN display_key;`。
+
+### 開発用の DB で旧 0174 を当てていたとき（PR #1497 のブランチを動かした DB だけ）
+
+この migration は PR #1497 のブランチでは一時 `0174_artifact_display_name_idx.sql` の名前で、main の
+`0174_tenant_workflow_webhook.sql` と番号が重なったため 0175 に付け直した。preview・本番（main だけが載る）には
+当たっていないが、そのブランチを手元で動かした DB には `_sqlx_migrations` の version 174 に旧ファイルの行が残り、
+起動時に `VersionMismatch(174)`（main の 0174 と checksum が違う）で止まる。旧の行を消せば直る（列・トリガー・索引は
+残り、0175 はカタログを見て何もしない。main の 0174 は次の起動で当たる）。何度流してもよい:
+
+```sql
+DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact display name idx';
+```
+
+確かめ方: `SELECT version, description FROM _sqlx_migrations WHERE version IN (174, 175);` が
+`174 | tenant workflow webhook`・`175 | artifact display name idx` になる。開発用の DB は作り直してもよい
+（`.claude/skills/pr/scripts/dev-up.sh --reset-db`）。
