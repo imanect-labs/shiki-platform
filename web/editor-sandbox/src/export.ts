@@ -675,8 +675,24 @@ async function svgToPng(svg: SVGSVGElement, w: number, h: number): Promise<strin
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   clone.setAttribute("width", String(w));
   clone.setAttribute("height", String(h));
+  return svgUrlToPng(
+    `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(clone))}`,
+    w,
+    h,
+  );
+}
+
+/// HTML 要素を PNG にする。html-to-image の `toPng` は画像の読み込み後に `requestAnimationFrame` を待つが、
+/// 書き出しの iframe は画面外の別オリジンなのでブラウザがフレームを止め、二度と返らなかった。
+/// 複製と計算済みスタイルの埋め込み（`toSvg`）だけを使い、ラスタライズはフレームを待たずに行う。
+async function htmlToPng(el: HTMLElement, w: number, h: number): Promise<string> {
+  return svgUrlToPng(await htmlToImage.toSvg(el, { width: w, height: h }), w, h);
+}
+
+/// SVG の data URL を 2 倍の解像度の PNG にする。
+async function svgUrlToPng(url: string, w: number, h: number): Promise<string> {
   const img = new Image();
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(clone))}`;
+  img.src = url;
   await img.decode();
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(w * 2);
@@ -711,7 +727,7 @@ async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
   if (r.w <= 0 || r.h <= 0) return;
   try {
     const dataUrl = await withTimeout(
-      el instanceof SVGSVGElement ? svgToPng(el, r.w, r.h) : htmlToImage.toPng(el, { pixelRatio: 2 }),
+      el instanceof SVGSVGElement ? svgToPng(el, r.w, r.h) : htmlToPng(el, r.w, r.h),
     );
     ctx.slide.addImage({ data: dataUrl, ...box(r) });
     ctx.report.rasterized += 1;
