@@ -1187,26 +1187,37 @@ test("表示幅が変わってもキーボードで調整中の範囲とフォ�
   );
   await layer.focus();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByTestId("pdf-region-preview")).toBeVisible();
-  const pageBox = page.locator('[data-testid="pdf-viewer"] [data-page="1"]');
-  const width = (await pageBox.boundingBox())!.width;
+  const preview = page.getByTestId("pdf-region-preview");
+  const bboxOf = async (locator: typeof preview) =>
+    JSON.parse((await locator.getAttribute("data-bbox"))!) as number[];
+  const moved = await bboxOf(preview);
+  const canvas = page.locator(
+    '[data-testid="pdf-viewer"] [data-page="1"] canvas',
+  );
+  const canvasWidth = await canvas.evaluate(
+    (el) => (el as HTMLCanvasElement).width,
+  );
   // パネルの開閉・窓の大きさで表示幅が変わり、ページの寸法を取り直している間も、
   // 選択の層を作り直さない（作り直すとフォーカスが外れ、矢印がページ送りに渡る）。
   await page.setViewportSize({ width: 1000, height: 720 });
+  // 寸法の取り直し（viewport の差し替えと描き直し）が終わるまで待つ。
   await expect
-    .poll(async () => (await pageBox.boundingBox())!.width)
-    .toBeLessThan(width);
+    .poll(() => canvas.evaluate((el) => (el as HTMLCanvasElement).width))
+    .toBeLessThan(canvasWidth);
   await expect(layer).toBeFocused();
+  // 次のキーを押す前に、矢印で動かした範囲が PDF 座標のまま残っている。
+  await expect(preview).toHaveAttribute("data-bbox", JSON.stringify(moved));
   await page.keyboard.press("Shift+ArrowLeft");
   await expect(page.getByTestId("pdf-page-input").first()).toHaveValue("1");
+  // その範囲から右端だけを縮める（新しい既定の範囲から作り直さない）。
+  const shrunk = await bboxOf(preview);
+  expect(shrunk[0]).toBeCloseTo(moved[0], 3);
+  expect(shrunk[1]).toBeCloseTo(moved[1], 3);
+  expect(shrunk[3]).toBeCloseTo(moved[3], 3);
+  expect(shrunk[2]).toBeLessThan(moved[2]);
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("pdf-excerpt-card")).toHaveCount(1);
-  const selected = (await page.getByTestId("pdf-region-box").boundingBox())!;
-  const whole = (await layer.boundingBox())!;
-  // 矢印で作った部分範囲（ページの半分以下）が残っていて、ページ全体にはならない。
-  expect(selected.width * selected.height).toBeLessThan(
-    (whole.width * whole.height) / 2,
-  );
+  expect(await bboxOf(page.getByTestId("pdf-region-box"))).toEqual(shrunk);
 });
 
 test("別タブのログアウトで表示済みPDFを破棄する", async ({ page }) => {
