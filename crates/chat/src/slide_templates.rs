@@ -67,7 +67,7 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ),
     (
         "takeaway",
-        "本文スライド下端の結論の帯（p・1 文。上の段は帯まで伸びる）",
+        "本文スライド下端の結論の帯（p・1 文。section の最後に置く）",
     ),
     ("lead", "大きめのリード文"),
     ("accent-bar", "見出し上の短いアクセント線（空の div）"),

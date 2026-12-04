@@ -272,6 +272,9 @@ ${r} .layout-center { justify-content: center; align-items: center; text-align: 
 /* 締めの補足は下の段ほど弱く（リードの後ろの地の文がリードより明るく見えていた）。 */
 ${r} .layout-center > .lead ~ p:not([class]) { font-size: 22px; color: var(--slide-muted); }
 ${r} .layout-message > .cols { gap: 64px; align-items: center; }
+/* 言い切りと補足は 3:2（補足が 1 行 10 字ほどの細い段になっていた）。 */
+${r} .layout-message > .cols > .grow { flex: 3 1 0; }
+${r} .layout-message > .cols > :not(.grow) { flex: 2 1 0; }
 ${r} .layout-quote { justify-content: center; }
 ${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 46px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
 ${r} .layout-split { flex-direction: row; padding: 0; }
@@ -306,8 +309,6 @@ ${r} .cols > * > ul, ${r} .cols > * > ol { padding-left: 1.1em; }
 ${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 20px; padding: 32px 36px; }
 ${r} .card > :last-child { margin-bottom: 0; }
 ${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 20px; padding: 32px 36px; }
-/* 数値だけのカードは、段が伸びたときも数値をカードの縦中央に置く。 */
-${r} :is(.card, .card-accent):has(> .stat-value) { display: flex; flex-direction: column; justify-content: center; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
 ${r} .stat-value { font-family: var(--slide-font-heading); font-size: 72px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
 /* カードの中の数値はカードの幅に応じて下げる。単位は途中で折り返さず、収まらなければ単位ごと次の行へ送る
@@ -349,17 +350,13 @@ ${r} .cols > div:has(> .heading-bar:first-child) > .heading-bar { margin: -1px -
 ${r} .cols > .card-accent:has(> .heading-bar:first-child) > .heading-bar { margin: 0 -24px 20px; }
 /* 色面のカードの中では地と同じ色になって帯が消えるので、反転させる。 */
 ${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(--slide-panel); }
-/* 本文スライドの結論の帯。本文の下端に置き、上の段（カード・見出し帯の段・手順）は帯まで伸ばす。
-   中身の少ないスライドでも下半分が空かず、1 枚の結論が最後に残る。 */
+/* 本文スライドの結論の帯。本文の下端（注記 1 行分の上）に置き、面を閉じる（上の段は中身の高さのまま、見出しの下から始める。
+   段を帯まで伸ばすと、カードの中が空いたり、数値や手順の位置が中身の量で揺れたりした）。 */
 ${r} .takeaway {
-  margin: auto 0 0; padding: 18px 28px; background: var(--slide-accent-soft); border-left: 6px solid var(--slide-accent);
+  margin: auto 0 28px; padding: 18px 28px; background: var(--slide-accent-soft); border-left: 6px solid var(--slide-accent);
   font-family: var(--slide-font-heading); font-size: 24px; font-weight: 700; line-height: 1.5; color: var(--slide-heading);
 }
-${r} .layout-content:has(> .footnote) > .takeaway { margin-bottom: 28px; }
-${r} .layout-content > :is(.cols, .steps):has(+ .takeaway) { flex: 1 1 auto; max-height: 360px; margin-bottom: 32px; }
-/* 伸びた手順は、その高さの中で縦中央に置く（線と番号の図として見せる）。段どうしは上端で揃えたまま
-   行ごと中央へ寄せる（説明の行数が違う段で番号の円が上下にずれないように）。 */
-${r} .layout-content > .steps.row:has(+ .takeaway) { flex-wrap: wrap; align-content: center; align-items: flex-start; }
+${r} .layout-content > :has(+ .takeaway) { margin-bottom: 32px; }
 /* 結論を大きく言い切る一文（メッセージスライドの左など）。 */
 ${r} .statement {
   font-family: var(--slide-font-heading); font-size: 44px; font-weight: 800; line-height: 1.4;
