@@ -165,9 +165,13 @@ ${r} pre, ${r} code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consol
 ${r} code { font-size: 0.9em; background: var(--slide-surface); border-radius: 6px; padding: 0.1em 0.35em; }
 ${r} pre { font-size: 20px; line-height: 1.5; background: var(--slide-surface); border-radius: 14px; padding: 20px 24px; margin: 0 0 16px; overflow: hidden; }
 ${r} pre code { background: none; padding: 0; font-size: inherit; }
-${r} table { width: 100%; border-collapse: collapse; font-size: 22px; line-height: 1.45; margin: 0 0 16px; }
-${r} th, ${r} td { padding: 14px 18px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--slide-border); }
-${r} th { background: var(--slide-surface); color: var(--slide-heading); font-weight: 700; }
+/* 表は地を敷かない罫線だけの組み（角の無い形なので、角丸のカードと並べても不揃いにならない）。
+   見出し行はアクセントの太い下罫、先頭列は行の見出しとして太字・狭めの固定幅にする。 */
+${r} table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 22px; line-height: 1.45; margin: 0 0 16px; }
+${r} th, ${r} td { padding: 16px 20px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--slide-border); }
+${r} th { color: var(--slide-heading); font-weight: 700; padding-top: 0; border-bottom: 3px solid var(--slide-accent); }
+${r} tr > :first-child { width: 26%; padding-left: 0; }
+${r} td:first-child { color: var(--slide-heading); font-weight: 700; }
 ${r} svg { max-width: 100%; }
 
 /* ── レイアウト（最上位・キャンバス全面） ── */
@@ -207,7 +211,10 @@ ${r} .small { font-size: 20px; }
 ${r} .accent-bar { width: 96px; height: 8px; border-radius: 4px; background: var(--slide-accent); margin: 0 0 32px; flex: none; }
 ${r} .cols { display: flex; gap: 40px; align-items: stretch; margin: 0 0 16px; }
 ${r} .cols > * { flex: 1 1 0; min-width: 0; }
-${r} .card { background: var(--slide-surface); border-radius: 20px; padding: 32px 36px; }
+/* 地の無い段は上罫で段の始まりを示す（カードの段には付けない）。 */
+${r} .cols > div:not(.card):not(.card-accent) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
+/* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
+${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 20px; padding: 32px 36px; }
 ${r} .card > :last-child { margin-bottom: 0; }
 ${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 20px; padding: 32px 36px; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
@@ -215,8 +222,13 @@ ${r} .stat-value { font-family: var(--slide-font-heading); font-size: 72px; font
 ${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
 ${r} .stat-label { font-size: 22px; color: var(--slide-muted); margin: 0; }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
-${r} .steps.row { flex-direction: row; gap: 32px; }
+${r} .steps.row { flex-direction: row; gap: 0; }
 ${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
+/* 横並びの手順は番号の円を 1 本の線でつなぐ（各段の上罫を円の中心の高さに通す。擬似要素は pptx に
+   変換できないので罫線で描く）。最後の段は線を持たず、線は最後の円で終わる。 */
+${r} .steps.row > .step { border-top: 3px solid var(--slide-border); margin-top: 28px; padding-right: 32px; }
+${r} .steps.row > .step:last-child { border-top: 0; padding-top: 3px; padding-right: 0; }
+${r} .steps.row > .step > .step-num { margin-top: -29.5px; }
 ${r} .step { display: flex; gap: 24px; align-items: flex-start; }
 ${r} .steps.row .step { flex-direction: column; gap: 16px; }
 ${r} .step p { margin: 0; color: var(--slide-muted); font-size: 22px; }

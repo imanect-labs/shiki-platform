@@ -146,7 +146,7 @@ pub fn design_guidance() -> &'static str {
              layout-center で締める。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
              比較は table か cols、結論は layout-split で見せる。1 スライド 1 メッセージ・見出しは\
              結論を 25 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
-             以内。出典は footnote に書く。話す内容はスピーカーノート（notes）に書き、スライドには\
+             以内で 1 列目を行の見出し（項目名）にする。出典は footnote に書く。話す内容はスピーカーノート（notes）に書き、スライドには\
              詰め込まない。【テーマ】資料の目的に合う theme_id を選ぶ（この閉集合以外は指定不可）: ",
         );
         for (i, t) in THEMES.iter().enumerate() {
