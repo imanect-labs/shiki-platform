@@ -137,7 +137,7 @@ impl StorageService {
             } else {
                 authz.delete_tuple(&subject, Relation::Viewer, &obj).await?
             };
-            let recorded = recorder
+            let audit_result = recorder
                 .record_chained(
                     &ctx,
                     AuditEntry {
@@ -159,7 +159,7 @@ impl StorageService {
                     },
                 )
                 .await;
-            if let Err(e) = recorded {
+            if let Err(e) = audit_result {
                 if changed {
                     let _ = if grant {
                         authz.delete_tuple(&subject, Relation::Viewer, &obj).await

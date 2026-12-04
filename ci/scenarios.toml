@@ -394,6 +394,7 @@ e2e = [
     "approvals.spec.ts",
     "create-with-ai.spec.ts",
     "list-load-failed.spec.ts",
+    "org-template.spec.ts",
     "store.spec.ts",
 ]
 

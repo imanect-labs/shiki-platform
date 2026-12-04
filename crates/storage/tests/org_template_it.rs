@@ -7,6 +7,14 @@
 //!
 //! `STORAGE_TEST_DATABASE_URL` と `OPENFGA_TEST_URL` が無ければスキップ（`SHIKI_REQUIRE_IT=1` なら失敗）。
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::pedantic
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

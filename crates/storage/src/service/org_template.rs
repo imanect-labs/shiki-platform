@@ -141,7 +141,7 @@ fn clip(s: &str, max: usize) -> String {
 }
 
 /// 題と説明を確かめて整える（題は空にできない・長すぎるものは 400）。
-fn checked_draft(draft: OrgTemplateDraft) -> Result<OrgTemplateDraft, StorageError> {
+fn checked_draft(draft: &OrgTemplateDraft) -> Result<OrgTemplateDraft, StorageError> {
     let title = draft.title.trim().to_owned();
     if title.is_empty() {
         return Err(StorageError::Invalid("題を入力してください".into()));
@@ -188,7 +188,7 @@ impl StorageService {
         draft: OrgTemplateDraft,
         trace_id: Option<&str>,
     ) -> Result<OrgTemplate, StorageError> {
-        let draft = checked_draft(draft)?;
+        let draft = checked_draft(&draft)?;
         let mut kind = None;
         let (snapshot, source) = self
             .publish_org_snapshot(
@@ -554,21 +554,21 @@ mod tests {
             description: description.into(),
             preview_text: preview.into(),
         };
-        let ok = checked_draft(d("  週報  ", " 毎週の ", &"あ".repeat(3000))).unwrap();
+        let ok = checked_draft(&d("  週報  ", " 毎週の ", &"あ".repeat(3000))).unwrap();
         assert_eq!(ok.title, "週報");
         assert_eq!(ok.description, "毎週の");
         assert_eq!(ok.preview_text.chars().count(), MAX_TEMPLATE_PREVIEW);
         assert!(matches!(
-            checked_draft(d(" ", "", "")),
+            checked_draft(&d(" ", "", "")),
             Err(StorageError::Invalid(_))
         ));
-        assert!(checked_draft(d(&"題".repeat(MAX_TEMPLATE_TITLE), "", "")).is_ok());
+        assert!(checked_draft(&d(&"題".repeat(MAX_TEMPLATE_TITLE), "", "")).is_ok());
         assert!(matches!(
-            checked_draft(d(&"題".repeat(MAX_TEMPLATE_TITLE + 1), "", "")),
+            checked_draft(&d(&"題".repeat(MAX_TEMPLATE_TITLE + 1), "", "")),
             Err(StorageError::Invalid(_))
         ));
         assert!(matches!(
-            checked_draft(d("題", &"説".repeat(MAX_TEMPLATE_DESCRIPTION + 1), "")),
+            checked_draft(&d("題", &"説".repeat(MAX_TEMPLATE_DESCRIPTION + 1), "")),
             Err(StorageError::Invalid(_))
         ));
     }
