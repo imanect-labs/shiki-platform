@@ -60,6 +60,9 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -93,8 +96,20 @@ const INSERT_ICONS: Record<string, LucideIcon> = {
   divider: Minus,
 };
 
-/// 挿入メニューで区切り線を引く位置（この id の直前）。文字 / 箱 / 強調 / 図 / 装飾の 5 群に分ける。
-const INSERT_GROUP_STARTS = new Set(["card", "heading-bar", "chart", "takeaway"]);
+/// 挿入メニューの並び。文字 / 箱 / 強調・図（サブメニュー）/ 装飾の群に分け、項目が多い強調と図は
+/// サブメニューに畳んでメニューの丈をスライドの上に被らない高さに抑える。
+const INSERT_GROUPS: readonly (readonly string[])[] = [
+  ["heading", "subheading", "text", "list", "numbered"],
+  ["card", "stat", "columns", "table", "quote"],
+];
+const INSERT_SUBMENUS: readonly { label: string; icon: LucideIcon; ids: readonly string[]; testId: string }[] = [
+  { label: "強調", icon: PanelTop, ids: ["heading-bar", "statement", "takeaway"], testId: "slide-insert-emphasis" },
+  { label: "図", icon: ChartColumn, ids: ["chart", "hbars", "gantt", "breakdown"], testId: "slide-insert-figures" },
+];
+/// 上のどれにも入れていないブロック（タグ・区切り線など）。新しいブロックがメニューから漏れないよう残りを並べる。
+const INSERT_TAIL: readonly string[] = INSERT_BLOCKS.map((b) => b.id).filter(
+  (id) => !INSERT_GROUPS.some((g) => g.includes(id)) && !INSERT_SUBMENUS.some((m) => m.ids.includes(id)),
+);
 
 const TEXT_KINDS: { tag: TextKind; label: string; icon: LucideIcon }[] = [
   { tag: "h1", label: "タイトル", icon: Heading1 },
@@ -400,6 +415,17 @@ export function SlideToolbar({
 }) {
   const sel = state?.selection ?? null;
   const c = () => controller.current;
+  const insertItem = (id: string) => {
+    const b = INSERT_BLOCKS.find((x) => x.id === id);
+    if (!b) return null;
+    const Icon = INSERT_ICONS[b.id] ?? Square;
+    return (
+      <DropdownMenuItem key={b.id} onSelect={() => c()?.insert(b.id)} data-testid={`slide-insert-${b.id}`}>
+        <Icon aria-hidden />
+        {b.label}
+      </DropdownMenuItem>
+    );
+  };
   const text = Boolean(sel?.isText);
   const kind = TEXT_KINDS.find((k) => k.tag === sel?.tag);
   const [fillOpen, setFillOpen] = React.useState(false);
@@ -435,18 +461,24 @@ export function SlideToolbar({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-52 overflow-y-auto" onCloseAutoFocus={(e) => e.preventDefault()}>
-            {INSERT_BLOCKS.map((b) => {
-              const Icon = INSERT_ICONS[b.id] ?? Square;
-              return (
-                <React.Fragment key={b.id}>
-                  {INSERT_GROUP_STARTS.has(b.id) ? <DropdownMenuSeparator /> : null}
-                  <DropdownMenuItem onSelect={() => c()?.insert(b.id)} data-testid={`slide-insert-${b.id}`}>
-                    <Icon aria-hidden />
-                    {b.label}
-                  </DropdownMenuItem>
-                </React.Fragment>
-              );
-            })}
+            {INSERT_GROUPS.map((ids, g) => (
+              <React.Fragment key={g}>
+                {g > 0 ? <DropdownMenuSeparator /> : null}
+                {ids.map((id) => insertItem(id))}
+              </React.Fragment>
+            ))}
+            <DropdownMenuSeparator />
+            {INSERT_SUBMENUS.map((m) => (
+              <DropdownMenuSub key={m.label}>
+                <DropdownMenuSubTrigger data-testid={m.testId}>
+                  <m.icon aria-hidden />
+                  {m.label}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-44">{m.ids.map((id) => insertItem(id))}</DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ))}
+            <DropdownMenuSeparator />
+            {INSERT_TAIL.map((id) => insertItem(id))}
           </DropdownMenuContent>
         </DropdownMenu>
         <Divider />

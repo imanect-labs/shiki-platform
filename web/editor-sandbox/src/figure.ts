@@ -75,6 +75,10 @@ function drawnCell(cmp: Component): { from: number; span: number } {
 
 const clampInt = (v: number, min: number, max: number) => Math.min(max, Math.max(min, Math.round(v)));
 
+/// グラフの値の文字（chart-value / hbar-value）か。
+export const isFigureValue = (cmp: Component): boolean =>
+  (hasClass(cmp, "chart-value") || hasClass(cmp, "hbar-value")) && chartOf(cmp) !== null;
+
 export function readFigure(cmp: Component): FigureState | null {
   const bar = barOf(cmp);
   const cell = ganttCellOf(cmp);

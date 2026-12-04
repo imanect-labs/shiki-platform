@@ -172,6 +172,19 @@ test("図の値: 棒の長さを変えて保存され、数値の比に戻せる
   await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-40\b/);
   await page.keyboard.press("Escape");
 
+  // 値を書き換えると、棒は数値の比に合わせ直される（40 → 100 で最大と並ぶ）。
+  const value = canvas.locator(".chart-value").first();
+  // テキスト編集（contenteditable）に入ってから打つ（入る前の打鍵は捨てられる）。
+  await expect(async () => {
+    await value.dblclick();
+    await expect(value).toHaveAttribute("contenteditable", "true", { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("100社");
+  await canvas.locator("h2").first().click();
+  await expect(value).toHaveText("100社");
+  await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-100\b/);
+
   // 工程表: 8 列目から 5 列の帯を 1 列後ろへ → 12 列に収まるよう期間が詰まる。
   await page.getByTestId("slide-add-layout").click();
   await page.getByTestId("slide-layout-gantt").click();
