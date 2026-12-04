@@ -20,7 +20,8 @@ pub use decide::{DECIDE_LOW_CONFIDENCE, DECIDE_MANY_PORTS, DECIDE_UNPINNED_MODEL
 mod exists;
 mod http_keys;
 pub use exists::{
-    referenced_files, referenced_folders, referenced_tables, UNKNOWN_FILE, UNKNOWN_FOLDER,
+    referenced_files, referenced_folders, referenced_tables, referenced_webhooks,
+    DUPLICATE_WEBHOOK, UNKNOWN_FILE, UNKNOWN_FOLDER, UNKNOWN_WEBHOOK,
 };
 pub use http_keys::PLAIN_KEY_HEADER;
 mod input_refs;
@@ -197,6 +198,13 @@ pub struct Catalog {
     /// IR が名指しするファイル（ファイルを読む・CSV を集計・CSV を編集の file）のうち、保存者に見えるもの（閲覧・V4・
     /// GAP-91）。API 層が [`referenced_files`] を保存者の権限で引いて詰める。`None` は照合しない。
     pub file_ids: Option<std::collections::BTreeSet<String>>,
+    /// IR のきっかけが指す Webhook の受け口のうち、このワークフローのもの（小文字のハイフンつきの UUID・V4・
+    /// ir.md §6.5）。
+    ///
+    /// API 層が [`referenced_webhooks`] をこのワークフローの受け口から引いて詰める（無い・ほかのワークフローの・
+    /// 削除した受け口は入れない＝どれも同じ誤り）。`None` は照合しない（新しいワークフローの保存・AI 編集の説明文の
+    /// 検査など。受け付けるのは有効化中の版のトリガが指す受け口だけなので、有効化の確かめと受付が最後に守る）。
+    pub webhook_ids: Option<std::collections::BTreeSet<String>>,
     /// 別のワークフローを実行（workflow.start）が名前で指す相手のうち、保存者に見えるもの（V4・BUG-107）。
     ///
     /// API 層が IR の workflow.start の名前（リテラル）だけを保存者の権限で引いて詰める（見えない・無い名前は

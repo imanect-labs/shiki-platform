@@ -45,8 +45,14 @@ redis = { workspace = true }
 # effect_journal の op_digest（sha256）と http.request の URL ホスト部リテラル抽出。
 sha2 = { workspace = true }
 url = "2"
-# ノード params の content バイト解決（base64 デコード）。
+# ノード params の content バイト解決（base64 デコード）。Webhook の URL のトークンと鍵の表記（base64url）。
 base64 = { workspace = true }
+# Webhook の署名（HMAC-SHA256・16 進）と、URL のトークン・鍵の乱数（engine.md §5.7）。
+hmac.workspace = true
+hex.workspace = true
+rand.workspace = true
+# 開いた署名の鍵をメモリに残さない。
+zeroize = "1"
 sqlx.workspace = true
 shiki-durable.workspace = true
 async-trait.workspace = true
