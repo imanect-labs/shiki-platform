@@ -66,6 +66,17 @@ test("中断（AbortError）は置き換えずにそのまま投げる（呼び�
   expect(err).toBe(abort);
 });
 
+test("中断の理由が TypeError でも、中断された回は置き換えずに理由をそのまま投げる", async () => {
+  const controller = new AbortController();
+  const reason = new TypeError("呼び出し側の中断の理由");
+  controller.abort(reason);
+  stubFetch(() => Promise.reject(reason));
+  const err = await apiFetch("/search", { method: "POST", signal: controller.signal, readOnly: true }).catch(
+    (e: unknown) => e,
+  );
+  expect(err).toBe(reason);
+});
+
 test("応答が返れば（エラーの状態でも）そのまま返す", async () => {
   stubFetch(() => Promise.resolve(new Response("nope", { status: 503 })));
   const res = await apiFetch("/me");

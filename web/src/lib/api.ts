@@ -75,6 +75,8 @@ export async function apiFetch(path: string, init?: ApiFetchInit): Promise<Respo
   try {
     return await fetch(apiUrl(path), { ...requestInit, headers, credentials: "include" });
   } catch (e) {
+    // 中断された回は、理由（`abort(reason)` の値・TypeError のこともある）をそのまま返し、呼び出し側が中断を見分けられるようにする。
+    if (requestInit.signal?.aborted) throw e;
     throw toNetworkError(e, readOnly ?? safeMethod);
   }
 }
