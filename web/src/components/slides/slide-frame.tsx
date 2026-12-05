@@ -40,8 +40,9 @@ function sanitize(html: string): string {
 export function slideSrcDoc(slide: SlideData, theme: SlideTheme, chrome?: SlideChrome): string {
   const html = sanitize(slide.html);
   // 枠は自前で組んだ HTML（文言はエスケープ済み）なので、サニタイズの後ろに足す。
-  const body = html + slideChromeHtml(html, chrome);
-  const css = slideCss("body", theme, safeBackground(slide.bg)) + slideChromeCss("body > .slide-chrome", theme);
+  const bg = safeBackground(slide.bg);
+  const body = html + slideChromeHtml(html, chrome, Boolean(bg));
+  const css = slideCss("body", theme, bg) + slideChromeCss("body > .slide-chrome", theme);
   // サニタイズを抜けた参照があっても外へ取りに行かせない（サーバの許可と同じく画像は data: のみ。
   // 共同編集の WebSocket 経由の編集はサーバのサニタイザを通らない・PIT-40）。
   const csp = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:";
