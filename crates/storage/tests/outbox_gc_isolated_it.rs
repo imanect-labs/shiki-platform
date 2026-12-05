@@ -28,7 +28,7 @@
 
 use std::time::{Duration, Instant};
 
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgPool};
 use storage::event::{
     claim_undelivered, gc_delivered_registered, mark_delivered, mark_delivered_seq, mark_processed,
@@ -59,10 +59,11 @@ impl IsolatedDb {
             .execute(&admin)
             .await
             .expect("create database");
-        let url = format!("{}/{name}", base.rsplit_once('/').expect("db url").0);
+        // 接続先・認証・TLS などの設定は元の URL のまま、DB 名だけを差し替える。
+        let options: PgConnectOptions = base.parse().expect("db url");
         let pool = PgPoolOptions::new()
             .max_connections(6)
-            .connect(&url)
+            .connect_with(options.database(&name))
             .await
             .expect("connect isolated");
         sqlx::migrate!("../../migrations")
@@ -622,6 +623,12 @@ async fn hinted_claim_skips_scans_when_idle_and_still_sees_late_commits() {
 ///
 /// 掴んだ Tx の xid は空振りの材料（前回の `ClaimProbe`）より後に振られるので、xid の推論だけでは確定して
 /// しまっていた（record_stream_it の「outbox の採番が収束しない」・#1540）。
+///
+/// xid の推論が「確定してよい」と言う状態を、ロックを握っている間に必ず作る。同じ PostgreSQL の別の DB で
+/// 古い Tx が走っていると `pg_snapshot_xmin` が進まず、実際の材料だけでは確定の条件に届かないまま
+/// 成功し得る（確かめたいロックなしの未配送の確認を一度も通らない）。そこで、この `seq` の最初の材料を
+/// 「とうに終わった Tx しか無かった時点」（xmin = xmax = 0）として先に与える。以後の実際の材料は必ず
+/// `xmin ≥ 0` かつ最初の材料と異なるので、空振りのたびに確定の条件を満たす。
 #[tokio::test]
 async fn hinted_claim_does_not_settle_past_a_row_another_consumer_holds() {
     let Some(db) = IsolatedDb::create().await else {
@@ -638,61 +645,54 @@ async fn hinted_claim_does_not_settle_past_a_row_another_consumer_holds() {
     }
     let hints = storage::event::ClaimHints::default();
     let e1 = insert_event(&pool, &tenant).await;
-    let hold = |pool: PgPool| async move {
-        let mut tx = pool.begin().await.unwrap();
-        let got: Vec<i64> = claim_undelivered(&mut tx, other, 100)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| e.id)
-            .collect();
-        assert_eq!(got, vec![e1], "もう一方のコンシューマが行を掴む");
-        tx
+    let probe_now = || async {
+        let mut conn = pool.acquire().await.unwrap();
+        storage::event::claim_probe(&mut conn).await.unwrap()
     };
-    // 1 つ目の Tx が掴んでいる間に、この採番の値での最初の材料を取らせる。
-    let first = hold(pool.clone()).await;
-    assert!(hinted(&pool, &hints, consumer).await.is_empty());
-    first.rollback().await.unwrap();
-    // 材料より後に xid を得た Tx が同じ行を掴む（実行中の他の Tx が全て材料より新しくなる）。
-    let mut second = hold(pool.clone()).await;
-    for _ in 0..20 {
+    // もう一方のコンシューマが行を掴む（claim 中の Tx）。
+    let mut holder = pool.begin().await.unwrap();
+    let got: Vec<i64> = claim_undelivered(&mut holder, other, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(got, vec![e1], "もう一方のコンシューマが行を掴む");
+    let first = storage::event::ClaimProbe {
+        seq: e1,
+        xmin: 0,
+        xmax: 0,
+    };
+    hints.observe(consumer, first, 0, &[], 100);
+    for _ in 0..5 {
+        let p = probe_now().await;
+        assert_eq!(p.seq, e1);
+        assert!(p.xmin >= first.xmax && p != first, "確定の条件を満たす");
         assert!(
             hinted(&pool, &hints, consumer).await.is_empty(),
             "掴まれている間は飛ばす"
         );
-        let probe = {
-            let mut conn = pool.acquire().await.unwrap();
-            storage::event::claim_probe(&mut conn).await.unwrap()
-        };
-        assert_eq!(probe.seq, e1);
         assert_ne!(
-            hints.plan(consumer, probe),
+            hints.plan(consumer, probe_now().await),
             storage::event::ClaimPlan::Skip,
             "飛ばした行が未配送のまま「全て配送済み」と確定しない"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    mark_delivered(&mut second, other, &[e1]).await.unwrap();
-    second.commit().await.unwrap();
+    mark_delivered(&mut holder, other, &[e1]).await.unwrap();
+    holder.commit().await.unwrap();
     assert_eq!(
         hinted(&pool, &hints, consumer).await,
         vec![e1],
         "掴んでいた Tx が終われば次の claim で届く"
     );
-    // 届いた後は従来どおりアイドルとして確定し、走査を止められる。
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        assert!(hinted(&pool, &hints, consumer).await.is_empty());
-        let probe = {
-            let mut conn = pool.acquire().await.unwrap();
-            storage::event::claim_probe(&mut conn).await.unwrap()
-        };
-        if hints.plan(consumer, probe) == storage::event::ClaimPlan::Skip {
-            break;
-        }
-        assert!(Instant::now() < deadline, "配送し終えたら確定する");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // 届いた後は確定の条件を満たす空振りで確定し、走査を止める。
+    assert!(hinted(&pool, &hints, consumer).await.is_empty());
+    assert!(hinted(&pool, &hints, consumer).await.is_empty());
+    assert_eq!(
+        hints.plan(consumer, probe_now().await),
+        storage::event::ClaimPlan::Skip,
+        "配送し終えたら確定する"
+    );
     drop(pool);
     db.drop_db().await;
 }

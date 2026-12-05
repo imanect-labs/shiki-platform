@@ -265,27 +265,34 @@ impl ClaimHints {
         events: &[OutboxEvent],
         limit: i64,
     ) {
-        self.observe_scan(key, probe, after, events, limit, false);
+        // 呼び出し側が「飛ばした行は無い」ことを保証する（`SKIP LOCKED` を使わない走査・テスト）。
+        self.observe_scan(key, probe, after, events, limit, true);
     }
 
-    /// 空振りの走査が `floor` を確定させる条件を満たすか（[`Self::observe`] の確定の判定と同じ）。
+    /// 空振りの走査が `floor` を新しい値に確定させ得るなら、未配送の有無を確かめる範囲の下限を返す
+    /// （[`Self::observe`] の確定の判定と同じ条件）。
     ///
-    /// 満たすときだけ、[`claim_undelivered_hinted`] が `SKIP LOCKED` で飛ばした行の有無を確かめる
-    /// （確定しない空振りでは余分な読取をしない）。
-    fn would_settle(&self, key: &str, probe: ClaimProbe, after: i64) -> bool {
+    /// 確定し得るときだけ、[`claim_undelivered_hinted`] が `SKIP LOCKED` で飛ばした行の有無を確かめる。
+    /// 確定し得ない空振り（材料が揃わない・`floor` が既にこの `seq`＝定期の全走査の空振り）では余分な
+    /// 読取をしない。範囲は確定済みの `floor` より後だけ（それ以下は既に確かめてある）。
+    fn settle_check_from(&self, key: &str, probe: ClaimProbe, after: i64) -> Option<i64> {
         let Ok(m) = self.inner.lock() else {
-            return false;
+            return None;
         };
-        m.get(key).is_some_and(|e| {
-            after <= e.floor.unwrap_or(0)
-                && e.first_at_seq
-                    .is_some_and(|c| c.seq == probe.seq && probe.xmin >= c.xmax && c != probe)
-        })
+        let e = m.get(key)?;
+        let floor = e.floor.unwrap_or(0);
+        let can_settle = after <= floor
+            && e.floor.is_none_or(|f| f < probe.seq)
+            && e.first_at_seq
+                .is_some_and(|c| c.seq == probe.seq && probe.xmin >= c.xmax && c != probe);
+        can_settle.then_some(after.max(floor))
     }
 
-    /// [`Self::observe`] の本体。`skipped_locked` は「走査が空でも、他の Tx が掴んでいて飛ばした未配送の
-    /// 行が下限から `seq` までにある」こと。そのときは `floor` を確定しない（確定すると、その行は
-    /// 掴んでいた Tx が終わった後も [`ClaimPlan::Skip`] の陰に隠れ、下限 0 の全走査まで届かない）。
+    /// [`Self::observe`] の本体。`verified_empty` は「下限から `seq` までに、他の Tx が掴んでいて飛ばした
+    /// 未配送の行が無い」ことを**この呼び出しが**確かめたこと。確かめていない空振りでは `floor` を確定
+    /// しない（確定すると、飛ばした行は掴んでいた Tx が終わった後も [`ClaimPlan::Skip`] の陰に隠れ、下限 0
+    /// の全走査まで届かない）。確かめるかどうかの判定（[`Self::settle_check_from`]）とこの反映の間に、同じ
+    /// キーの並行の呼び出しが材料を変えても、確かめていない呼び出しが確定することは無い。
     fn observe_scan(
         &self,
         key: &str,
@@ -293,7 +300,7 @@ impl ClaimHints {
         after: i64,
         events: &[OutboxEvent],
         limit: i64,
-        skipped_locked: bool,
+        verified_empty: bool,
     ) {
         let full = i64::try_from(events.len()).unwrap_or(i64::MAX) >= limit;
         let Ok(mut m) = self.inner.lock() else {
@@ -314,7 +321,7 @@ impl ClaimHints {
         let settled = e
             .first_at_seq
             .is_some_and(|c| c.seq == probe.seq && probe.xmin >= c.xmax && c != probe);
-        if events.is_empty() && !skipped_locked && after <= e.floor.unwrap_or(0) && settled {
+        if events.is_empty() && verified_empty && after <= e.floor.unwrap_or(0) && settled {
             e.floor = Some(probe.seq);
         }
     }
@@ -341,10 +348,13 @@ pub async fn claim_undelivered_hinted(
     // `SKIP LOCKED` の空振りは「未配送が無い」を意味しない。他のコンシューマの claim（outbox の行を
     // `FOR UPDATE` で掴む）や GC が掴んでいる行は飛ばされる。それを見ずに `floor` を確定すると、その行は
     // 相手の Tx が終わった後も走査されず、下限 0 の全走査（[`CLAIM_FULL_SWEEP_INTERVAL`]）まで届かない。
-    let skipped_locked = events.is_empty()
-        && hints.would_settle(key, probe, after)
-        && has_undelivered_between(conn, consumer, after, probe.seq).await?;
-    hints.observe_scan(key, probe, after, &events, limit, skipped_locked);
+    let verified_empty = match hints.settle_check_from(key, probe, after) {
+        Some(from) if events.is_empty() => {
+            !has_undelivered_between(conn, consumer, from, probe.seq).await?
+        }
+        _ => false,
+    };
+    hints.observe_scan(key, probe, after, &events, limit, verified_empty);
     Ok(events)
 }
 
@@ -625,21 +635,46 @@ mod tests {
     fn idle_is_not_settled_while_a_skipped_locked_row_is_undelivered() {
         let h = ClaimHints::default();
         h.observe("k", probe(50, 100, 100), 0, &[], 10);
-        assert!(h.would_settle("k", probe(50, 100, 101), 0));
+        assert_eq!(h.settle_check_from("k", probe(50, 100, 101), 0), Some(0));
         // 他のコンシューマの claim が掴んでいた行を `SKIP LOCKED` で飛ばした空振り（その Tx の xid は
         // 前回の xmax 以降に振られるので、xid の推論だけでは確定してしまう）。
-        h.observe_scan("k", probe(50, 100, 101), 0, &[], 10, true);
+        h.observe_scan("k", probe(50, 100, 101), 0, &[], 10, false);
         assert_eq!(
             after(h.plan("k", probe(50, 101, 101))),
             0,
             "確定せず、掴んでいた Tx の後に走査し直す"
         );
-        h.observe_scan("k", probe(50, 101, 101), 0, &[], 10, false);
+        h.observe_scan("k", probe(50, 101, 101), 0, &[], 10, true);
         assert_eq!(h.plan("k", probe(50, 101, 102)), ClaimPlan::Skip);
-        assert!(
-            !h.would_settle("other", probe(50, 101, 102), 0),
+        assert_eq!(
+            h.settle_check_from("other", probe(50, 101, 102), 0),
+            None,
             "材料の無いキーは確定しない"
         );
+    }
+
+    #[test]
+    fn a_scan_that_did_not_verify_never_settles_even_if_a_concurrent_call_completed_the_material() {
+        // 判定の時点では材料が無く（確かめない）、反映までに同じキーの並行の呼び出しが同じ `seq` の
+        // 材料を登録した順序。確かめていない空振りは確定しない。
+        let h = ClaimHints::default();
+        assert_eq!(h.settle_check_from("k", probe(50, 100, 101), 0), None);
+        h.observe("k", probe(50, 90, 100), 0, &[ev(49)], 10);
+        h.observe_scan("k", probe(50, 100, 101), 0, &[], 10, false);
+        assert_ne!(h.plan("k", probe(50, 101, 102)), ClaimPlan::Skip);
+    }
+
+    #[test]
+    fn periodic_full_sweep_on_a_settled_floor_does_not_recheck() {
+        let h = ClaimHints::default();
+        h.observe("k", probe(50, 100, 100), 0, &[], 10);
+        h.observe("k", probe(50, 100, 101), 0, &[], 10);
+        assert_eq!(h.plan("k", probe(50, 101, 101)), ClaimPlan::Skip);
+        // 定期の全走査（下限 0）の空振りでも、`floor` は既にこの `seq` なので確かめない。
+        assert_eq!(h.settle_check_from("k", probe(50, 101, 102), 0), None);
+        // 採番が進めば、確定済みの `floor` より後だけを確かめる。
+        h.observe("k", probe(60, 102, 103), 50, &[], 10);
+        assert_eq!(h.settle_check_from("k", probe(60, 103, 104), 0), Some(50));
     }
 
     #[test]

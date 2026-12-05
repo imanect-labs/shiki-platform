@@ -30,7 +30,7 @@ use data::{
     StreamMessage, StreamResetReason, TableSchema,
 };
 use serde_json::{json, Value};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -55,13 +55,14 @@ async fn setup() -> Option<(PgPool, Arc<dyn AuthzClient>)> {
         return None;
     };
     let authz = openfga().await?;
-    Some((connect_migrated(&db_url).await, authz))
+    let options: PgConnectOptions = db_url.parse().expect("db url");
+    Some((connect_migrated(options).await, authz))
 }
 
-async fn connect_migrated(db_url: &str) -> PgPool {
+async fn connect_migrated(options: PgConnectOptions) -> PgPool {
     let pool = PgPoolOptions::new()
         .max_connections(10)
-        .connect(db_url)
+        .connect_with(options)
         .await
         .expect("Postgres へ接続できること");
     sqlx::migrate!("../../migrations")
@@ -118,8 +119,9 @@ impl IsolatedDb {
             .execute(&admin)
             .await
             .expect("create database");
-        let url = format!("{}/{name}", base.rsplit_once('/').expect("db url").0);
-        let pool = connect_migrated(&url).await;
+        // 接続先・認証・TLS などの設定は元の URL のまま、DB 名だけを差し替える。
+        let options: PgConnectOptions = base.parse().expect("db url");
+        let pool = connect_migrated(options.database(&name)).await;
         Some((pool, authz, Self { admin, name }))
     }
 
