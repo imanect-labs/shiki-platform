@@ -4,11 +4,13 @@
 //! 名前空間衝突を防ぐ。状態遷移は active → deleting → deleted の一方向で、
 //! 全操作は冪等（プロビジョニング/撤去の再実行で収束する）。
 
+use authz::TenantId;
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 
 use crate::audit::{record_on, AuditAction, AuditEntry, Chain, Decision};
+use crate::db_tenant::{begin_tenant_tx, TenantTx};
 use crate::error::StorageError;
 use crate::service::system_ctx;
 
@@ -223,10 +225,10 @@ impl TenantStore {
         allow: bool,
         actor: &str,
     ) -> Result<Option<bool>, StorageError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.begin_setting_tx(tenant_id).await?;
         let Some((org, previous)): Option<(String, bool)> = sqlx::query_as(
             "SELECT org, allow_autonomous_bypass FROM tenant \
-             WHERE tenant_id = $1 AND status = 'active' FOR UPDATE",
+             WHERE tenant_id = $1 AND status = 'active' FOR NO KEY UPDATE",
         )
         .bind(tenant_id)
         .fetch_optional(&mut *tx)
@@ -274,10 +276,10 @@ impl TenantStore {
         actor: &str,
     ) -> Result<Option<i32>, StorageError> {
         validate_workflow_retention_days(days)?;
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.begin_setting_tx(tenant_id).await?;
         let Some((org, previous)): Option<(String, i32)> = sqlx::query_as(
             "SELECT org, workflow_retention_days FROM tenant \
-             WHERE tenant_id = $1 AND status = 'active' FOR UPDATE",
+             WHERE tenant_id = $1 AND status = 'active' FOR NO KEY UPDATE",
         )
         .bind(tenant_id)
         .fetch_optional(&mut *tx)
@@ -304,6 +306,17 @@ impl TenantStore {
         .await?;
         tx.commit().await?;
         Ok(Some(previous))
+    }
+
+    /// 設定の変更（行の読み直し・UPDATE・監査）を入れるトランザクションを、対象テナントの文脈付きで開く
+    /// （RLS がそのテナントの行だけに絞る・`db_tenant`）。
+    ///
+    /// 行は `FOR NO KEY UPDATE` で押さえる（呼び出し側）。同じ設定の同時変更とは直列化し、ゴミ箱の掃除が
+    /// 完全削除の終わりまで持つ `FOR KEY SHARE`（`trash_retention::due_on`）とは待ち合わない。
+    async fn begin_setting_tx(&self, tenant_id: &str) -> Result<TenantTx, StorageError> {
+        let tenant = TenantId::parse(tenant_id)
+            .map_err(|e| StorageError::Invalid(format!("tenant_id が不正です: {e}")))?;
+        Ok(begin_tenant_tx(&self.db, &tenant).await?)
     }
 
     /// テナントを取得する（tombstone 含む。無ければ `None`）。

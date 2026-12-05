@@ -4,7 +4,8 @@
 //! - 既定は 90 日（migration 0064）で、設定が `get` から読み戻せる
 //! - **active なテナントにしか効かない**（撤去中/tombstone は更新しない = 戻り値 None）
 //! - 範囲検証が境界を正しく弾く
-//! - 設定の変更（保持期間・自律ポリシ）が同じ TX で監査に残る（actor・旧値・新値・チェーン連結・#460）
+//! - 設定の変更（保持期間・自律ポリシ）が同じ TX で監査に残る（actor・旧値・新値・チェーン連結・#460）。
+//!   監査が失敗したら設定も確定しない
 //!
 //! `STORAGE_TEST_DATABASE_URL` 未設定ならスキップ（他の結合テストと同じ env ゲート）。
 
@@ -231,4 +232,106 @@ async fn setting_changes_are_audited_in_the_same_tx() {
         (object_type.as_str(), object_id.as_str()),
         ("organization", org.as_str())
     );
+}
+
+/// 監査行は直前のチェーン行の `entry_hash` を `prev_hash` に持つ（チェーンに実際に連結している）。
+#[tokio::test]
+async fn setting_audit_rows_link_to_the_previous_hash() {
+    let Some(pool) = setup().await else { return };
+    let store = TenantStore::new(pool.clone());
+    let tenant = format!("t{}", Uuid::new_v4().simple());
+    let org = format!("o{}", Uuid::new_v4().simple());
+    store
+        .upsert_active(&tenant, &org, "chain test")
+        .await
+        .unwrap();
+    store
+        .set_workflow_retention_days(&tenant, 30, "provisioner:test")
+        .await
+        .unwrap();
+    store
+        .set_autonomous_bypass(&tenant, false, "provisioner:test")
+        .await
+        .unwrap();
+    let rows: Vec<(Option<String>, String)> = sqlx::query_as(
+        "SELECT prev_hash, entry_hash FROM audit_log \
+         WHERE tenant_id = $1 AND org = $2 AND chained ORDER BY id",
+    )
+    .bind(&tenant)
+    .bind(&org)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "設定の変更 2 件がチェーンに入る: {rows:?}");
+    assert_eq!(rows[0].0, None, "新しい org のチェーンの先頭");
+    assert_eq!(
+        rows[1].0.as_deref(),
+        Some(rows[0].1.as_str()),
+        "2 件目は 1 件目のハッシュに連結する"
+    );
+}
+
+/// 監査の INSERT が失敗したら設定も確定しない（書込と監査が同じ TX）。
+///
+/// このテストのテナントの監査行だけを拒む一時トリガで INSERT を落とす（他のテストには効かない）。
+#[tokio::test]
+async fn setting_rolls_back_when_audit_insert_fails() {
+    let Some(pool) = setup().await else { return };
+    let store = TenantStore::new(pool.clone());
+    let tenant = format!("t{}", Uuid::new_v4().simple());
+    store
+        .upsert_active(&tenant, "org", "rollback test")
+        .await
+        .unwrap();
+    let name = format!("reject_audit_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'audit rejected by test'; END $$"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "CREATE TRIGGER {name} BEFORE INSERT ON audit_log FOR EACH ROW \
+         WHEN (NEW.tenant_id = '{tenant}') EXECUTE FUNCTION {name}()"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let retention = store
+        .set_workflow_retention_days(&tenant, 7, "provisioner:test")
+        .await;
+    let bypass_before: bool =
+        sqlx::query_scalar("SELECT allow_autonomous_bypass FROM tenant WHERE tenant_id = $1")
+            .bind(&tenant)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let bypass = store
+        .set_autonomous_bypass(&tenant, !bypass_before, "provisioner:test")
+        .await;
+
+    // 後片付けを先に済ませる（アサーションで抜けてもトリガを残さない）。
+    sqlx::query(&format!("DROP TRIGGER {name} ON audit_log"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(&format!("DROP FUNCTION {name}()"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert!(retention.is_err(), "監査が失敗したら Err: {retention:?}");
+    assert!(bypass.is_err(), "監査が失敗したら Err: {bypass:?}");
+    let (days, bypass_after): (i32, bool) = sqlx::query_as(
+        "SELECT workflow_retention_days, allow_autonomous_bypass FROM tenant WHERE tenant_id = $1",
+    )
+    .bind(&tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(days, 90, "保持期間は元のまま");
+    assert_eq!(bypass_after, bypass_before, "自律ポリシは元のまま");
+    assert_eq!(audit_rows(&pool, &tenant).await, vec![]);
 }
