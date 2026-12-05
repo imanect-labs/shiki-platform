@@ -23,18 +23,30 @@ export function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
-/// サーバーに届かなかった（通信が切れた等）ときに画面へ出す決まった文（#1225）。
+/// サーバーに届かなかった（通信が切れた等）ときに画面へ出す決まった文（#1225）。読み取り（GET・HEAD）用。
 export const NETWORK_ERROR_MESSAGE =
   "サーバーにつながりませんでした。通信の状態を確かめて、もう一度お試しください。";
 
-/// fetch 自体の失敗（`TypeError`）を [`NETWORK_ERROR_MESSAGE`] の Error に置き換える（#1225）。
+/// 更新の操作（GET・HEAD 以外）で通信が切れたときの文（#1225）。
+///
+/// サーバーが要求を受け取った後、応答が返る前に切れても fetch は同じ TypeError になり、
+/// 反映されたかどうかが分からない。冪等でない作成 API もあるため、押し直しで二重に登録しないよう、
+/// やり直す前に反映を確かめるよう伝える。
+export const NETWORK_ERROR_MESSAGE_UNCERTAIN =
+  "サーバーとの通信が切れたため、操作が反映されたか確かめられませんでした。反映を確かめてから、もう一度お試しください。";
+
+/// fetch 自体の失敗（`TypeError`）を決まった日本語の文の Error に置き換える（#1225）。
 ///
 /// fetch の TypeError の文は「Failed to fetch」（Chrome）「NetworkError when attempting to fetch
 /// resource.」（Firefox）のようにブラウザーごとに違う英語で、画面は `e.message` をそのまま出すため
-/// 利用者に意味が通じない。元の例外は `cause` に残す。中断（`AbortError`）などそれ以外はそのまま返す。
-export function toNetworkError(e: unknown): unknown {
-  if (e instanceof TypeError) return new Error(NETWORK_ERROR_MESSAGE, { cause: e });
-  return e;
+/// 利用者に意味が通じない。読み取りは [`NETWORK_ERROR_MESSAGE`]、更新は
+/// [`NETWORK_ERROR_MESSAGE_UNCERTAIN`] にする。元の例外は `cause` に残す。
+/// 中断（`AbortError`）などそれ以外はそのまま返す。
+export function toNetworkError(e: unknown, method = "GET"): unknown {
+  if (!(e instanceof TypeError)) return e;
+  const m = method.toUpperCase();
+  const message = m === "GET" || m === "HEAD" ? NETWORK_ERROR_MESSAGE : NETWORK_ERROR_MESSAGE_UNCERTAIN;
+  return new Error(message, { cause: e });
 }
 
 /// セッション Cookie を送る fetch ラッパ（Authorization ヘッダは使わない）。
@@ -55,7 +67,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   try {
     return await fetch(apiUrl(path), { ...init, headers, credentials: "include" });
   } catch (e) {
-    throw toNetworkError(e);
+    throw toNetworkError(e, method);
   }
 }
 
