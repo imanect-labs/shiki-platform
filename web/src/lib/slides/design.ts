@@ -406,6 +406,8 @@ ${r} .cols > .grow { flex: 2 1 0; }
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
 ${r} .cols:has(> :nth-child(3)) > * > p:not([class]), ${r} .cols:has(> :nth-child(3)) > * li { font-size: 16px; line-height: 1.75; }
 ${r} .cols > * > ul, ${r} .cols > * > ol { padding-left: 1.1em; }
+/* 見出し帯のすぐ下の 1 行は、その段の要約として箇条より強く置く（同じ太さ・色だと箇条と区別が付かなかった）。 */
+${r} .cols > * > .heading-bar + p:not([class]) { font-weight: 700; color: var(--slide-heading); }
 /* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
 ${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px; padding: 24px 28px; }
 ${r} .card > :last-child { margin-bottom: 0; }
@@ -426,11 +428,13 @@ ${r} :is(.card, .card-accent):has(> .stat-value) { display: flex; flex-direction
 ${r} :is(.card, .card-accent) > .stat-value { order: 1; font-size: min(96px, 30cqi); font-weight: 300; line-height: 1; letter-spacing: -0.03em; margin: auto 0 4px; padding-top: 20px; }
 ${r} :is(.card, .card-accent) > .stat-value .unit { font-size: 0.3em; font-weight: 800; margin-left: 0.12em; }
 ${r} .card-accent > .stat-value .unit { color: var(--slide-panel-fg); }
+/* 札は地の色を敷かず、細い罫で数値と分ける。差し色は数値だけに使う（札まで差し色の地にすると、
+   1 枚に差し色が札・数値・結論の帯と重なり、どこを見るかがぼやけていた）。 */
 ${r} :is(.card, .card-accent) > .stat-label {
-  order: 0; align-self: stretch; padding: 8px 16px; border-radius: 10px; background: var(--slide-accent-soft);
-  color: var(--slide-accent); font-size: 15px; font-weight: 700; line-height: 1.5;
+  order: 0; align-self: stretch; padding: 0 0 12px; border-bottom: 1px solid var(--slide-border);
+  color: var(--slide-heading); font-size: 15px; font-weight: 700; line-height: 1.5;
 }
-${r} .card-accent > .stat-label { background: var(--slide-panel-fg); color: var(--slide-panel); }
+${r} .card-accent > .stat-label { color: var(--slide-panel-fg); border-bottom-color: var(--slide-hero-faint); }
 ${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 14px; }
 /* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする。 */
 ${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; }
@@ -450,7 +454,9 @@ ${r} .step .step-num {
   flex: none; width: 44px; height: 44px; border-radius: 22px; background: var(--slide-accent); color: var(--slide-accent-fg);
   font-size: 20px; font-weight: 800; line-height: 44px; text-align: center; margin: 0;
 }
-${r} .step h3 { margin-bottom: 6px; }
+/* 工程の名前は見出しの色にし、差し色は番号の丸だけに使う（名前まで差し色だと、工程が並ぶほど
+   差し色が面を占めていた）。 */
+${r} .step h3 { margin-bottom: 6px; color: var(--slide-heading); }
 /* 段・カードの先頭に置く色帯の見出し。 */
 ${r} .heading-bar {
   background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 18px; font-weight: 700; line-height: 1.5;
