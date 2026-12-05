@@ -9,10 +9,20 @@
 import { b1Origin } from "@/lib/miniapp-b1-api";
 import type { SlideData } from "@/lib/slides-api";
 
-/// 砂箱エディタを配信するオリジン（apps オリジン）。iframe の src と同じ `b1Origin()` から
-/// 正規化して得る（末尾スラッシュ等があっても postMessage の targetOrigin として有効な形にする）。
-export function editorOrigin(): string {
-  return new URL(b1Origin()).origin;
+/// 砂箱エディタを配信するオリジン（apps オリジン）を、親のオリジンと別のときだけ返す。
+///
+/// 砂箱は `allow-scripts allow-same-origin` で動くため、親と同じオリジンから配信されると
+/// 同一オリジンポリシーによる DOM・cookie の隔離が無くなる（design.md §4.8.3 の前提が崩れる）。
+/// その設定では null を返し、呼び出し側は砂箱を起動しない（fail-closed）。
+/// 値は postMessage の targetOrigin に使えるよう正規化する（末尾スラッシュ等を落とす）。
+export function isolatedEditorOrigin(b1: string, parentOrigin: string): string | null {
+  const origin = new URL(b1).origin;
+  return origin === parentOrigin ? null : origin;
+}
+
+/// 現在の設定（`b1Origin()`）と親のオリジンから {@link isolatedEditorOrigin} を求める。
+export function editorOrigin(): string | null {
+  return isolatedEditorOrigin(b1Origin(), window.location.origin);
 }
 
 /// pptx 変換レポート（砂箱の export.ts と対・PIT-42 の可視化）。

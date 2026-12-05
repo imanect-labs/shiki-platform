@@ -143,10 +143,16 @@ export function SlideEditorHost({
   React.useEffect(() => {
     const iframe = iframeRef.current;
     if (!iframe) return;
+    const origin = editorOrigin();
+    if (origin === null) {
+      // 砂箱が親と同一オリジンになる設定（隔離が成立しない）→ 起動せず閲覧へ（fail-closed）。
+      onUnavailableRef.current();
+      return;
+    }
     let bridge: EditorBridge | null = null;
     let readyTimer: number | null = null;
     const onLoad = () => {
-      bridge = new EditorBridge(iframe, editorOrigin(), (msg) => {
+      bridge = new EditorBridge(iframe, origin, (msg) => {
         switch (msg.type) {
           case "ready":
             if (readyTimer !== null) window.clearTimeout(readyTimer);

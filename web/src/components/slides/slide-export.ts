@@ -61,6 +61,12 @@ export function exportDeckToPptx(
   chrome: { footer: string | null; pageNumbers: boolean },
 ): Promise<{ blob: Blob; report: ExportReport }> {
   return new Promise((resolve, reject) => {
+    const origin = editorOrigin();
+    if (origin === null) {
+      // 砂箱が親と同一オリジンになる設定では隔離が成立しないため変換しない（fail-closed）。
+      reject(new Error("エクスポート用の砂箱を安全に起動できない設定です（配信オリジンが画面と同じ）"));
+      return;
+    }
     const iframe = document.createElement("iframe");
     iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
     iframe.style.cssText = "position:fixed;left:-99999px;width:1400px;height:900px;border:0;";
@@ -80,7 +86,7 @@ export function exportDeckToPptx(
     }, EXPORT_TIMEOUT_MS);
 
     iframe.addEventListener("load", () => {
-      bridge = new EditorBridge(iframe, editorOrigin(), (msg) => {
+      bridge = new EditorBridge(iframe, origin, (msg) => {
         switch (msg.type) {
           case "ready":
             bridge?.send({ type: "export:run", slides, title, themeId, chrome });
