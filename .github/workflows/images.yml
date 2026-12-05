@@ -488,6 +488,15 @@ jobs:
           # Next.js が実際にレンダリングしたか（静的アセットの参照があるか）。
           grep -q '/_next/static' /tmp/body || { echo "描画されていない"; head -c 400 /tmp/body; exit 1; }
           echo "  /login が 200 で _next/static を含む"
+          # 画像最適化 API（/_next/image）は閉じていること（next.config.mjs の images.unoptimized）。
+          # 画面は画像最適化を使わないので、設定が外れても画面のテストでは気付けない。15.1 系には
+          # 画像最適化の RCE 勧告（GHSA-2xp9-vwfh-vxw4・GHSA-2464-fhr4-w9xw）の修正版が無い。
+          # 閉じていれば url の種類によらず 404。開いていると検証や取得まで進んで 400 などになる。
+          for q in 'url=%2Fx.png&w=64&q=75' 'url=https%3A%2F%2Fexample.com%2Fa.png&w=64&q=75'; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:13000/_next/image?${q}")
+            echo "GET /_next/image?${q} => $code"
+            [ "$code" = "404" ] || { echo "画像最適化 API が開いている"; docker logs web-smoke; exit 1; }
+          done
           # 非 root で動いていること。
           u=$(docker exec web-smoke id -u)
           echo "  uid=$u"
