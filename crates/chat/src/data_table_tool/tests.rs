@@ -193,5 +193,7 @@ fn schemas_name_every_argument() {
     let s = status_schema();
     assert_eq!(s["required"], json!(["field", "transitions"]));
     assert!(CREATE_DESCRIPTION.contains("data_table_update"));
+    // 承認カードがあるので、文章での確認を重ねない（shiki-test#110）。
+    assert!(CREATE_DESCRIPTION.contains("聞き返さない"));
     assert!(UPDATE_DESCRIPTION.contains("持ち主だけ"));
 }

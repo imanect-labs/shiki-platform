@@ -5,7 +5,7 @@ migration に**書けない**、あるいは**書くと危険な** DB 作業を�
 
 対象は「既に大きく育った本番 DB」だけである。**新規 DB・CI・小規模環境では何もしなくてよい。**
 
-§1 は migration 0062（#438）、§2 は migration 0063（#440）を前提にする。どちらも未マージなら
+§1 は migration 0062（#438）、§2 は migration 0063（#440）、§8 は migration 0175 を前提にする。どちらも未マージなら
 その節はまだ効かない（対象の index / 設定が存在しない）。
 
 関連: `docs/guides/db-observability.md`（何が遅いかを見つける側・#442。**未マージ**なので、
@@ -357,3 +357,71 @@ RLS の付いた表では、leakproof でない演算子（jsonb の `->>`・`?`
 保存生成列の追加は既存行の計算と表の書き直しを伴う。索引作成も通常の `CREATE INDEX` で、
 `doc_block` のロックを migration のコミットまで保持する。大量のブロックがある環境では、保守時間帯に
 適用する。ロックの取得待ちは5秒で打ち切るが、取得後の実行時間はデータ量と環境に依存する。
+
+---
+
+## 8. ワークフローの表示名の照合の列と索引（migration 0175・shiki-test#110）
+
+`artifact_version` に `display_key` 列・それを埋めるトリガー・現行版の埋め戻し・部分索引を足す。新規 DB・小さい DB
+では起動時の migration がそのまま作る。大きな DB では**デプロイ前に下を順に流す**。migration は表に触る前にカタログを
+見て、列とトリガーがあれば作らず、索引 `artifact_version_display_key_idx` があれば埋め戻しも索引作りもしない
+（表のロックを取らず、表も読まない）。**索引は最後に作る**（索引があることを「埋め戻しが済んだ」印として使うため）。
+どの段も何度流してもよい。
+
+```sql
+-- 1. 列・関数・トリガー（短い。列の追加は表を書き換えないが、一瞬だけ表のロックを取る）
+ALTER TABLE artifact_version ADD COLUMN IF NOT EXISTS display_key text;
+CREATE OR REPLACE FUNCTION artifact_version_display_key() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.display_key := btrim(NEW.body ->> 'display_name', E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000');
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER artifact_version_display_key
+    BEFORE INSERT OR UPDATE OF body ON artifact_version
+    FOR EACH ROW EXECUTE FUNCTION artifact_version_display_key();
+-- （トリガーが既にあると CREATE TRIGGER は失敗する。そのときは飛ばしてよい）
+
+-- 2. 既存の現行版を分割して埋める（0 行になるまで繰り返す。1 回 5,000 行）
+UPDATE artifact_version v
+   SET display_key = btrim(v.body ->> 'display_name', E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')
+  FROM (SELECT a.tenant_id, a.id, a.current_version
+          FROM artifact a
+          JOIN artifact_version v2
+            ON v2.tenant_id = a.tenant_id AND v2.artifact_id = a.id AND v2.version = a.current_version
+         WHERE v2.display_key IS NULL AND v2.body ? 'display_name'
+         LIMIT 5000) t
+ WHERE v.tenant_id = t.tenant_id AND v.artifact_id = t.id AND v.version = t.current_version;
+
+-- 3. 埋め残しが 0 なのを確かめてから、索引をアプリを止めずに作る（psql から・単独セッションで）
+SELECT count(*) FROM artifact a
+  JOIN artifact_version v ON v.tenant_id = a.tenant_id AND v.artifact_id = a.id AND v.version = a.current_version
+ WHERE v.display_key IS NULL AND v.body ? 'display_name';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS artifact_version_display_key_idx
+    ON artifact_version (tenant_id, display_key)
+    WHERE display_key IS NOT NULL;
+-- 途中で失敗すると無効な索引が残る（無効でも migration は「済み」とみなすので、必ず作り直す）:
+SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+DROP INDEX CONCURRENTLY artifact_version_display_key_idx;
+```
+
+確かめ方: 上の埋め残しの数が 0、索引が有効（`pg_index.indisvalid`）。そのうえでデプロイすると、migration 0175 は
+カタログを読むだけで終わる。埋め残しがあっても照合で見つからないだけで、壊れはしない（内部名での解決は従来どおり）。
+戻すときは `DROP TRIGGER artifact_version_display_key ON artifact_version; DROP INDEX CONCURRENTLY
+artifact_version_display_key_idx; ALTER TABLE artifact_version DROP COLUMN display_key;`。
+
+### 開発用の DB で旧 0174 を当てていたとき（PR #1497 のブランチを動かした DB だけ）
+
+この migration は PR #1497 のブランチでは一時 `0174_artifact_display_name_idx.sql` の名前で、main の
+`0174_tenant_workflow_webhook.sql` と番号が重なったため 0175 に付け直した。preview・本番（main だけが載る）には
+当たっていないが、そのブランチを手元で動かした DB には `_sqlx_migrations` の version 174 に旧ファイルの行が残り、
+起動時に `VersionMismatch(174)`（main の 0174 と checksum が違う）で止まる。旧の行を消せば直る（列・トリガー・索引は
+残り、0175 はカタログを見て何もしない。main の 0174 は次の起動で当たる）。何度流してもよい:
+
+```sql
+DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact display name idx';
+```
+
+確かめ方: `SELECT version, description FROM _sqlx_migrations WHERE version IN (174, 175);` が
+`174 | tenant workflow webhook`・`175 | artifact display name idx` になる。開発用の DB は作り直してもよい
+（`.claude/skills/pr/scripts/dev-up.sh --reset-db`）。
