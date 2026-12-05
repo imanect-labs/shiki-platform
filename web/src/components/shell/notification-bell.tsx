@@ -90,11 +90,12 @@ export function NotificationBell({
     listInstallRequests("mine")
       .then((items) => {
         if (!alive) return;
-        setNotices(items.filter((r) => r.status !== "withdrawn").slice(0, NOTICE_LIMIT));
-        // 開いて見たので、結果をバッジから外す（失敗しても次に開いたときに外す）。
-        if (items.some((r) => !r.seen && (r.status === "approved" || r.status === "rejected"))) {
-          markInstallRequestsSeen().catch(() => undefined);
-        }
+        const shown = items.filter((r) => r.status !== "withdrawn").slice(0, NOTICE_LIMIT);
+        setNotices(shown);
+        // 見せた結果だけをバッジから外す（出し切れなかった結果・読んだあとに決まった結果は未読のまま。
+        // 失敗しても次に開いたときに外す）。
+        const seen = shown.filter((r) => !r.seen && (r.status === "approved" || r.status === "rejected"));
+        if (seen.length > 0) markInstallRequestsSeen(seen.map((r) => r.id)).catch(() => undefined);
       })
       .catch(() => alive && setNoticeError(true));
     return () => {

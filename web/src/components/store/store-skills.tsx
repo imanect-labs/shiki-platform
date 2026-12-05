@@ -49,36 +49,56 @@ export { splitExample };
 export type SkillItem = {
   name: string;
   guide: SkillGuide | null;
-  /// 組織のレジストリの最新版（無ければ追加できない）。
+  /// 組織のレジストリの最新版（無ければ追加できない）。公式の案内には署名済みの公式版（first_party）だけを結ぶ。
   entry: SkillRegistryEntry | null;
   installed: boolean;
   /// 追加した版（追加していなければ null）。組織の最新版より古ければ更新できる。
   installedVersion: string | null;
+  /// 公式の案内と同じ名前で社内に公開されたもの（公式とは別の項目として出し、詳細へは `?source=in_house` で移る）。
+  shadowsOfficial?: boolean;
 };
 
+/// 一覧の項目の鍵（公式と同じ名前の社内版を公式と分ける）。
+export function skillKey(s: SkillItem): string {
+  return s.shadowsOfficial ? `in_house:${s.name}` : s.name;
+}
+
+/// 詳細のページへの道（公式と同じ名前の社内版は `?source=in_house` で区別する）。
+export function skillHref(s: SkillItem): string {
+  return `/store/skills/${encodeURIComponent(s.name)}${s.shadowsOfficial ? "?source=in_house" : ""}`;
+}
+
 /// 案内・レジストリ・追加済みを 1 つの一覧にする（公式の案内の順 → 社内の名前順）。
+///
+/// 案内（公式の説明）は名前が同じでも **署名済みの公式版（first_party）にだけ**結ぶ。社内（in_house）の公開は署名が
+/// 要らないので、同じ名前で出されたものに公式の説明を付けたり、公式版を置き換えたりしない（公式と見誤って追加させない）。
 export function joinSkills(
   guides: SkillGuide[],
   registry: SkillRegistryEntry[],
   installations: SkillInstallation[],
 ): SkillItem[] {
-  const latest = new Map<string, SkillRegistryEntry>();
+  const firstParty = new Map<string, SkillRegistryEntry>();
+  const inHouseLatest = new Map<string, SkillRegistryEntry>();
   for (const e of registry) {
     if (e.yanked) continue;
-    const prev = latest.get(e.name);
-    if (!prev || prev.createdAt < e.createdAt) latest.set(e.name, e);
+    const into = e.trustTier === "first_party" ? firstParty : inHouseLatest;
+    const prev = into.get(e.name);
+    if (!prev || prev.createdAt < e.createdAt) into.set(e.name, e);
   }
   const installedAt = new Map(installations.map((i) => [i.name, i.registryVersion]));
   const guided = new Set(guides.map((g) => g.name));
   const official = guides.map((g) => ({
     name: g.name,
     guide: g,
-    entry: latest.get(g.name) ?? null,
+    entry: firstParty.get(g.name) ?? null,
     installed: installedAt.has(g.name),
     installedVersion: installedAt.get(g.name) ?? null,
   }));
-  const inHouse = [...latest.values()]
-    .filter((e) => !guided.has(e.name))
+  // 案内の無い公式版（カタログより新しい公式スキル）も、社内版も、案内なしの項目として名前順に並べる。
+  const unguided = [
+    ...[...firstParty.values()].filter((e) => !guided.has(e.name)),
+    ...inHouseLatest.values(),
+  ]
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((e) => ({
       name: e.name,
@@ -86,8 +106,9 @@ export function joinSkills(
       entry: e,
       installed: installedAt.has(e.name),
       installedVersion: installedAt.get(e.name) ?? null,
+      shadowsOfficial: e.trustTier !== "first_party" && (guided.has(e.name) || firstParty.has(e.name)),
     }));
-  return [...official, ...inHouse];
+  return [...official, ...unguided];
 }
 
 export async function loadSkills(): Promise<SkillItem[]> {
@@ -371,8 +392,8 @@ export function StoreSkills({
           <MediaGrid label="スキル">
             {shown.map((s) => (
               <MediaTile
-                key={s.name}
-                href={`/store/skills/${encodeURIComponent(s.name)}`}
+                key={skillKey(s)}
+                href={skillHref(s)}
                 testId="store-skill-card"
                 title={titleOf(s)}
                 description={s.guide?.summary ?? null}

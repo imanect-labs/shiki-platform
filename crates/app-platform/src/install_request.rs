@@ -317,19 +317,27 @@ impl InstallService {
         })
     }
 
-    /// 自分の申請の結果を見たことにする（ベルを開いたとき）。変えた数を返す。
+    /// 自分の申請の結果のうち、見せた分（`ids`）だけを見たことにする（ベルを開いたとき）。変えた数を返す。
+    ///
+    /// 全部ではなく見せた ID に絞る: ベルに出し切れなかった結果や、一覧を読んだあとに決まった結果は未読のまま残す。
+    /// 自分の申請でない ID・まだ決まっていない申請は何も変えない。
     pub async fn mark_install_requests_seen(
         &self,
         ctx: &AuthContext,
+        ids: &[Uuid],
     ) -> Result<u64, AppPlatformError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
         let done = sqlx::query(
             "UPDATE app_install_request SET requester_seen_at = now() \
-             WHERE tenant_id = $1 AND org = $2 AND requested_by = $3 \
+             WHERE tenant_id = $1 AND org = $2 AND requested_by = $3 AND id = ANY($4) \
                AND status IN ('approved', 'rejected') AND requester_seen_at IS NULL",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
         .bind(&ctx.principal().id)
+        .bind(ids)
         .execute(&self.db)
         .await
         .map_err(map_db)?;

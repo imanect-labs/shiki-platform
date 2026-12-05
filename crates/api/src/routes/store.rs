@@ -333,12 +333,23 @@ pub struct MarkSeenResponse {
     pub updated: u64,
 }
 
-/// 自分の申請の結果を見たことにする（ベルを開いたとき）。
+/// 見たことにする申請（ベルに出した分の ID）。
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MarkSeenBody {
+    pub ids: Vec<Uuid>,
+}
+
+/// 一度に見たことにできる申請の数の上限（一覧の上限と同じ）。
+const MARK_SEEN_MAX: usize = 200;
+
+/// 自分の申請の結果のうち、ベルに出した分だけを見たことにする。
 #[utoipa::path(
     post,
     path = "/store/requests/seen",
+    request_body = MarkSeenBody,
     responses(
         (status = 200, description = "見たことにした数", body = MarkSeenResponse),
+        (status = 400, description = "ID が多すぎる"),
         (status = 401, description = "未認証"),
     ),
     security(("session" = [])),
@@ -346,8 +357,17 @@ pub struct MarkSeenResponse {
 pub async fn mark_install_requests_seen(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
+    Json(body): Json<MarkSeenBody>,
 ) -> Result<Json<MarkSeenResponse>, ApiError> {
-    let updated = state.installs.mark_install_requests_seen(&ctx).await?;
+    if body.ids.len() > MARK_SEEN_MAX {
+        return Err(ApiError::BadRequest(format!(
+            "一度に見たことにできるのは {MARK_SEEN_MAX} 件までです"
+        )));
+    }
+    let updated = state
+        .installs
+        .mark_install_requests_seen(&ctx, &body.ids)
+        .await?;
     Ok(Json(MarkSeenResponse { updated }))
 }
 

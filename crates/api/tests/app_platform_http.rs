@@ -1975,7 +1975,28 @@ async fn store_catalog_and_install_requests_over_http() {
     )
     .await;
     assert_eq!(s, StatusCode::CONFLICT, "{again}");
-    let (s, body) = send(&app, store_req("POST", "/store/requests/seen", bob, None)).await;
+    let too_many: Vec<String> = (0..201).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let (s, body) = send(
+        &app,
+        store_req(
+            "POST",
+            "/store/requests/seen",
+            bob,
+            Some(serde_json::json!({ "ids": too_many })),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    let (s, body) = send(
+        &app,
+        store_req(
+            "POST",
+            "/store/requests/seen",
+            bob,
+            Some(serde_json::json!({ "ids": [req_id] })),
+        ),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{body}");
     assert_eq!(body["updated"], 1);
 

@@ -870,6 +870,7 @@ use utoipa::{
         app_platform::ListingTable,
         crate::routes::store::CreateInstallRequestBody,
         crate::routes::store::InstallRequestListResponse,
+        crate::routes::store::MarkSeenBody,
         crate::routes::store::MarkSeenResponse,
         crate::routes::store::InstallRequestVerdict,
         crate::routes::store::DecideInstallRequestBody,

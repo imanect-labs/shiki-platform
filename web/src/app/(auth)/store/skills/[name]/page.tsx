@@ -4,7 +4,7 @@
 /// 付けたチャットを始める。
 
 import * as React from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -33,16 +33,30 @@ import {
 import { createThread } from "@/lib/chat-api";
 
 export default function StoreSkillPage() {
+  return (
+    <React.Suspense fallback={<DetailLoading />}>
+      <StoreSkillInner />
+    </React.Suspense>
+  );
+}
+
+function StoreSkillInner() {
   const params = useParams<{ name: string }>();
   const name = decodeURIComponent(params.name);
+  // 公式と同じ名前の社内版は `?source=in_house` で開く（公式の項目と取り違えない）。
+  const inHouse = useSearchParams().get("source") === "in_house";
   const router = useRouter();
   const { data, error } = useLoad(loadSkills, []);
   const [item, setItem] = React.useState<SkillItem | null>(null);
-  React.useEffect(() => setItem(data?.find((s) => s.name === name) ?? null), [data, name]);
+  const matches = React.useCallback(
+    (s: SkillItem) => s.name === name && Boolean(s.shadowsOfficial) === inHouse,
+    [name, inHouse],
+  );
+  React.useEffect(() => setItem(data?.find(matches) ?? null), [data, matches]);
   const actions = useSkillActions((_, installed) => setItem((s) => (s ? withInstalled(s, installed) : s)));
   const [starting, setStarting] = React.useState(false);
 
-  if ((error && !data) || (data && !data.some((s) => s.name === name))) {
+  if ((error && !data) || (data && !data.some(matches))) {
     return <DetailMissing what="スキル" backHref="/store?kind=skills" />;
   }
   if (!data || !item) return <DetailLoading />;

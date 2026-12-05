@@ -199,12 +199,41 @@ async fn after_approval(env: &Env, bob: &AuthContext, carol: &AuthContext, req_i
     // 申請した人の未読になり、見たら外れる（2 回目は何も変えない）。
     let counts = env.installs.install_request_counts(bob).await.unwrap();
     assert_eq!(counts.mine_unseen, 1);
+    // 見せていない ID（ほかの申請）を渡しても外れない。
     assert_eq!(
-        env.installs.mark_install_requests_seen(bob).await.unwrap(),
+        env.installs
+            .mark_install_requests_seen(bob, &[Uuid::new_v4()])
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        env.installs
+            .mark_install_requests_seen(bob, &[])
+            .await
+            .unwrap(),
+        0
+    );
+    // 申請した本人でない人が ID を渡しても外れない。
+    assert_eq!(
+        env.installs
+            .mark_install_requests_seen(carol, &[req_id])
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        env.installs
+            .mark_install_requests_seen(bob, &[req_id])
+            .await
+            .unwrap(),
         1
     );
     assert_eq!(
-        env.installs.mark_install_requests_seen(bob).await.unwrap(),
+        env.installs
+            .mark_install_requests_seen(bob, &[req_id])
+            .await
+            .unwrap(),
         0
     );
     assert_eq!(

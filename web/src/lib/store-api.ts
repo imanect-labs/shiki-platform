@@ -140,8 +140,13 @@ export async function countInstallRequests(): Promise<InstallRequestCounts> {
   return ok<InstallRequestCounts>(res, "申請の数の読み込み");
 }
 
-export async function markInstallRequestsSeen(): Promise<void> {
-  const res = await apiFetch("/store/requests/seen", { method: "POST" });
+/// 自分の申請の結果のうち、見せた分（`ids`）だけを見たことにする。
+export async function markInstallRequestsSeen(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const res = await apiFetch("/store/requests/seen", {
+    method: "POST",
+    body: JSON.stringify({ ids }),
+  });
   await ok<unknown>(res, "既読にする");
   notifyStoreRequestsChanged();
 }
