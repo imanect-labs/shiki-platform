@@ -779,6 +779,42 @@ async fn isolated_setup(prefix: &str) -> Option<(PgPool, IsolatedDb)> {
     Some((pool, db))
 }
 
+/// 専用 DB の持ち主は、接続を握ったままテストが panic しても DB を消す（#990 の回帰）。
+/// 片付けが `Drop` から外れると、ほかのテストは通ったまま DB だけが溜まるので、ここで直接確かめる。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn isolated_db_is_dropped_even_when_the_test_panics_holding_a_connection() {
+    let Ok(admin_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let outcome = tokio::spawn(async move {
+        let (pool, db) = isolated_setup("chat_drop_on_panic")
+            .await
+            .expect("専用 DB を作れること");
+        tx.send(db.name().to_string()).unwrap();
+        let _held = pool.acquire().await.expect("接続を借りられること");
+        panic!("わざと落とす（片付けの確認）");
+    })
+    .await;
+    assert!(
+        outcome.expect_err("本体は panic する").is_panic(),
+        "本体は panic で終わる"
+    );
+    let name = rx.await.expect("専用 DB の名前");
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&admin_url)
+        .await
+        .expect("Postgres へ接続できること");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_database WHERE datname = $1")
+        .bind(&name)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    assert_eq!(left, 0, "panic のあとも専用 DB {name} が消えていること");
+}
+
 /// どの要求にも 400 を返す OpenAI 互換のエンドポイント（プロバイダの拒否を再現する）。
 async fn rejecting_provider() -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

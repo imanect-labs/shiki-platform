@@ -60,16 +60,46 @@ impl RefResolver for AllowRefs {
 }
 
 /// テストごとの OpenFGA のストア。持ち主が抜けるときに（成功でも panic でも）消す（#990）。
+///
+/// OpenFGA の DELETE は論理削除で、API からは見えなくなるが、OpenFGA の永続化先には削除印付きの
+/// 行が残る（容量の回収は OpenFGA 側の運用の範囲）。
 struct FgaStore {
+    /// 末尾の `/` を除いた接続先（`OpenFgaClient` と同じ正規化。`//stores/…` にしない）。
     base_url: String,
     store_id: String,
+}
+
+impl FgaStore {
+    /// ストアを作り、すぐ持ち主を返す。認可モデルの登録は、この持ち主を握ったまま
+    /// `OpenFgaClient::connect`（同じ名前のストアを見つけて使う）に任せる。モデルの登録で落ちても
+    /// ストアが残らないように、ストア作成とモデル登録を分けている。
+    async fn create(base_url: &str, name: &str) -> FgaStore {
+        let base_url = base_url.trim_end_matches('/').to_string();
+        let resp = reqwest::Client::new()
+            .post(format!("{base_url}/stores"))
+            .json(&serde_json::json!({ "name": name }))
+            .send()
+            .await
+            .expect("OpenFGA のストアを作れること");
+        assert!(
+            resp.status().is_success(),
+            "OpenFGA のストア作成: {}",
+            resp.status()
+        );
+        let body: serde_json::Value = resp.json().await.expect("ストア作成の応答");
+        let store_id = body["id"].as_str().expect("ストアの id").to_string();
+        FgaStore { base_url, store_id }
+    }
 }
 
 impl Drop for FgaStore {
     fn drop(&mut self) {
         let url = format!("{}/stores/{}", self.base_url, self.store_id);
         let deleted = isolated_db::run_detached(async move {
-            let resp = reqwest::Client::new()
+            let resp = reqwest::Client::builder()
+                .timeout(isolated_db::CLEANUP_TIMEOUT)
+                .build()
+                .map_err(|e| e.to_string())?
                 .delete(url)
                 .send()
                 .await
@@ -85,10 +115,11 @@ impl Drop for FgaStore {
 }
 
 /// テストの間だけ生きる後片付けの持ち主（落とすと DB と OpenFGA のストアを消す）。
-/// テストの終わりまで束縛しておくこと。
+/// テストの終わりまで束縛しておくこと。片付けはそれぞれ期限付きで、片方が失敗・期限切れでも
+/// もう片方を試す（DB を先に消す）。
 struct Cleanup {
-    _fga: FgaStore,
     _db: IsolatedDb,
+    _fga: FgaStore,
 }
 
 /// テスト専用 DB（生成ジョブの待ち行列を他のテストのワーカーと共有しない）と、
@@ -110,22 +141,22 @@ async fn setup() -> Option<(PgPool, PgPool, Arc<dyn AuthzClient>, Cleanup)> {
         .connect(db.url())
         .await
         .expect("小さいプール");
+    let store_name = format!("shiki-chat-approval-pool-{}", Uuid::new_v4());
+    let store = FgaStore::create(&fga_url, &store_name).await;
     let fga = OpenFgaClient::connect(
         reqwest::Client::new(),
         &OpenFgaConfig {
-            base_url: fga_url.clone(),
-            store_name: format!("shiki-chat-approval-pool-{}", Uuid::new_v4()),
+            base_url: fga_url,
+            store_name,
         },
         &authz::model::default_model(),
     )
     .await
     .expect("OpenFGA 接続");
+    assert_eq!(fga.store_id(), store.store_id, "作ったストアを使う");
     let cleanup = Cleanup {
-        _fga: FgaStore {
-            base_url: fga_url,
-            store_id: fga.store_id().to_string(),
-        },
         _db: db,
+        _fga: store,
     };
     Some((pool, observe, Arc::new(fga), cleanup))
 }

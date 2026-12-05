@@ -4,8 +4,13 @@
 //! assert で落ちても消えるよう、片付けは [`IsolatedDb`] の `Drop` で行う。
 
 use std::future::Future;
+use std::time::Duration;
 
 use sqlx::postgres::PgPoolOptions;
+
+/// 片付け 1 つにかける時間の上限。Postgres や OpenFGA が応答しなくても、テストの結果の報告と
+/// ほかの片付けを止めない。
+pub(crate) const CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// テスト専用 DB の持ち主。落とすと（成功でも panic でも）DB を `DROP ... WITH (FORCE)` で消す。
 ///
@@ -60,6 +65,12 @@ impl IsolatedDb {
     pub(crate) fn url(&self) -> &str {
         &self.url
     }
+
+    /// テスト専用 DB の名前（片付けの回帰テストが `pg_database` を引くのに使う）。
+    #[allow(dead_code)] // worker_it の回帰テストだけが使う（approval_pool_it では使わない）
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl Drop for IsolatedDb {
@@ -69,6 +80,7 @@ impl Drop for IsolatedDb {
         let dropped = run_detached(async move {
             let admin = PgPoolOptions::new()
                 .max_connections(1)
+                .acquire_timeout(CLEANUP_TIMEOUT)
                 .connect(&admin_url)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -81,7 +93,8 @@ impl Drop for IsolatedDb {
 }
 
 /// `Drop` から非同期の片付けを走らせる。別のスレッドに小さなランタイムを立てて待つ
-/// （テストのランタイムの中では `block_on` できないため）。
+/// （テストのランタイムの中では `block_on` できないため）。[`CLEANUP_TIMEOUT`] を過ぎたら諦めて
+/// `Err` を返す。
 pub(crate) fn run_detached<F>(fut: F) -> Result<(), String>
 where
     F: Future<Output = Result<(), String>> + Send + 'static,
@@ -91,7 +104,11 @@ where
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?
-            .block_on(fut)
+            .block_on(async {
+                tokio::time::timeout(CLEANUP_TIMEOUT, fut)
+                    .await
+                    .unwrap_or_else(|_| Err(format!("{CLEANUP_TIMEOUT:?} 待っても終わらない")))
+            })
     })
     .join()
     .unwrap_or_else(|_| Err("片付けのスレッドが panic した".into()))
