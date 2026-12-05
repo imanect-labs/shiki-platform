@@ -373,6 +373,54 @@ test("スクリプトを含む版のカードは中でできることを出し�
   await summary.getByRole("button", { name: "畳む" }).click();
   await expect(title).not.toHaveText(longName);
   await page.unrouteAll({ behavior: "ignoreErrors" });
+  await decline(page);
+
+  // 表示名に文字方向の制御（隔離の終わり＋右から左への上書き）があっても、見出しの版番号は「v1」の順に並ぶ。
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = "経費\u2069\u202Eの申請";
+    await route.fulfill({ response: res, json: body });
+  });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  await expect(title).toHaveText("経費の申請");
+  const order = await summary.locator("p", { hasText: "を試運転します" }).first().evaluate((p) => {
+    // 見出しの中の「v1」の v と 1 の左端を比べる（描画の順）。React は「の v」と版番号を別のテキストに分ける。
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+    const left = (n: Text, k: number) => {
+      const r = document.createRange();
+      r.setStart(n, k);
+      r.setEnd(n, k + 1);
+      return r.getBoundingClientRect().left;
+    };
+    for (let i = 0; i + 1 < nodes.length; i++) {
+      const a = nodes[i];
+      const b = nodes[i + 1];
+      if (a.data.endsWith("v") && b.data.startsWith("1")) {
+        return left(a, a.data.length - 1) < left(b, 0) ? "v1" : "1v";
+      }
+    }
+    return "missing";
+  });
+  expect(order).toBe("v1");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await decline(page);
+
+  // 見えない文字・方向の制御だけの表示名は無いものとして扱い、参照名を出す（見出しを空欄に見せない）。
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = "\u200B\u2069\uFEFF ";
+    await route.fulfill({ response: res, json: body });
+  });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  await expect(title).toHaveText(name);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveCount(0);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   await page.setViewportSize({ width: 1440, height: 900 });
   await decline(page);
   expect(await runsOf(page, id)).toHaveLength(0);

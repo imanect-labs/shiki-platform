@@ -279,7 +279,7 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
   if (state.kind !== "ready") return null;
   const { preview, places } = state;
   // 一覧・エディタで見える表示名を主に出す（無い版は参照名）。
-  const displayName = preview.display_name?.trim() || null;
+  const displayName = visibleDisplayName(preview.display_name);
   const title = displayName ?? preview.name;
   const person = (id: string, mine: boolean) => (mine ? "自分" : (cachedUserName(id) ?? id));
   // 読めない入力・きっかけは上の `blocked` で返している。
@@ -582,6 +582,17 @@ function WorkflowTitle({ name, clamp, quoted = false }: { name: string; clamp: b
       ) : null}
     </>
   );
+}
+
+/// 見えない文字（Default_Ignorable_Code_Point）と文字方向の制御（Bidi_Control）。
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Bidi_Control}]/gu;
+
+/// カードに出す表示名。作成者が書いた見えない文字・文字方向の制御を除いて前後の空白を落とし、何も残らなければ null
+/// （参照名を出す）。方向の制御は bdi で隔離しても、名前の中の隔離の終わり（U+2069）が隔離を閉じて、後ろの上書きが
+/// 版番号の並びまで変えてしまうので除く。見えない文字だけの名前は見出しが空欄に見えるので、無いものとして扱う。
+function visibleDisplayName(name: string | null | undefined): string | null {
+  const s = (name ?? "").replace(INVISIBLE, "").trim();
+  return s === "" ? null : s;
 }
 
 /// 先頭から最大 `n` 文字（コードポイント）。
