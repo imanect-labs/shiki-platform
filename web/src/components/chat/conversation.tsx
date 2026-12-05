@@ -1059,9 +1059,12 @@ export function Conversation({
         toolName: name,
         approved,
       }).catch((e) => {
+        // 決定はサーバに残っていない（run は承認待ちのまま）。同じ承認要求をまだ出しているときだけ
+        // エラーを出して送信中を解き、同じカードから送り直せるようにする。次のカードへ進んだ後や
+        // 生成が終わった後に届いた古い失敗は、今の表示（別の承認・生成のエラー）を上書きしない。
+        const cur = streamRef.current;
+        if (!cur || cur.runId !== runId || cur.approval?.tool_call_id !== tool_call_id) return;
         setError(e instanceof Error ? e.message : "承認の送信に失敗しました");
-        // 決定はサーバに残っていない（run は承認待ちのまま）。同じ承認要求をまだ出しているなら
-        // 送信中を解いて、同じカードから送り直せるようにする。
         updateStream((prev) =>
           prev && prev.runId === runId && prev.approval?.tool_call_id === tool_call_id
             ? { ...prev, approvalPending: false }

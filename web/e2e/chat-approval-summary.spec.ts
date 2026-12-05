@@ -145,3 +145,37 @@ test("承認の送信が失敗したら、エラーを出して同じカード�
   await expect(card).toHaveCount(0, { timeout: 30_000 });
   expect(failed).toBe(1);
 });
+
+test("承認要求が片付いた後に届いた古い送信の失敗は、エラーとして出さない", async ({ page }) => {
+  test.setTimeout(120_000);
+  await loginViaKeycloak(page);
+  const folderId = await createFolder(page, uniqueName("遅れた失敗"));
+
+  await page.goto("/");
+  await ask(
+    page,
+    `calltool:csv.write ${JSON.stringify({ name: uniqueName("遅れた失敗の表"), csv: "key,value\na,1\n", parent_id: folderId })}`,
+  );
+  const card = page.getByTestId("approval-card");
+  await expect(card).toBeVisible({ timeout: 30_000 });
+
+  // 決定はサーバに届けて受理させ、画面への応答だけを、カードが閉じた後に 500 で返す
+  // （別タブで先に決まった・応答が遅れて届いた、と同じ順序）。
+  let releaseResponse: () => void = () => {};
+  const cardClosed = new Promise<void>((resolve) => (releaseResponse = resolve));
+  let responded = false;
+  await page.route("**/runs/*/approvals", async (route) => {
+    await route.fetch();
+    await cardClosed;
+    await route.fulfill({ status: 500, body: "internal" });
+    responded = true;
+  });
+
+  await card.getByRole("button", { name: "却下" }).click();
+  await expect(card).toHaveCount(0, { timeout: 30_000 });
+  releaseResponse();
+  await expect.poll(() => responded).toBe(true);
+  // 片付いた承認要求の失敗は表示しない。
+  await page.waitForTimeout(500);
+  await expect(page.getByText("承認の送信に失敗しました")).toHaveCount(0);
+});
