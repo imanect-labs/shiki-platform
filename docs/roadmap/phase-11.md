@@ -55,7 +55,8 @@
   （apps オリジン＝アプリ本体と別オリジン）の `/builtin/` から配信。隔離は「**別オリジン＋通信全遮断 CSP**
   （`default-src 'none'`・`builtin_csp`）」— GrapesJS はキャンバス iframe へ同一オリジンで触る必要があり
   **opaque origin にはしない**（design §4.8.3 の確定判断。ユーザー供給の B1 バンドルは従来どおり opaque origin）。
-  親が Yjs doc/CollabProvider を保持し MessagePort でスライド HTML の入出力のみ（zod 検証・PIT-23 同型）。
+  親が Yjs doc/CollabProvider を保持し、MessagePort ではスライド HTML の入出力と、編集コマンド・デッキの枠の
+  表示設定（ページ番号・フッター）・書式状態・エクスポートの依頼/結果のみを運ぶ（砂箱発の値は親で検証・PIT-23 同型。範囲は design §4.8.3）。
   エコー抑制は origin タグ＋デバウンス＋diff。viewer は読み取り専用。
 - **受け入れ条件**:
   - [x] 2ユーザーの同時編集が収束する（e2e 2コンテキスト）

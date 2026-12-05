@@ -1,105 +1,116 @@
 /// GrapesJS スライドエディタ（砂箱バンドル本体・Task 11.2・design §4.8.3）。
 ///
-/// 役割は「選択中の 1 枚の HTML を編集する」ことに限定する。スライド一覧・並べ替え・
-/// Yjs 同期・保存はすべて親（アプリオリジン）の責務。編集結果はデバウンスして
-/// `slide:changed` で親へ返し、親が Yjs へ差分適用する。
+/// 役割は「選択中の 1 枚の HTML をキャンバス上で編集する」ことに限定する。スライド一覧・
+/// 並べ替え・Yjs 同期・保存・ツールバー（挿入・書式・元に戻す）はすべて親（アプリオリジン）の
+/// 責務。GrapesJS 既定のパネル UI は出さず、親のツールバーからのコマンド（`cmd`/`insert`/
+/// `format`/`style`/`text-kind`）を実行し、選択と書式の状態（`state`）を親へ返す。
+/// 編集結果はデバウンスして `slide:changed` で親へ返し、親が Yjs へ差分適用する。
 ///
 /// 設定方針:
 /// - `avoidInlineStyle: false` — スタイルはインライン style 属性に書く（スライド HTML の
 ///   自己完結性・サニタイズ・pptx 変換のため。CSS ルールの別持ちをしない）
-/// - キャンバスは 1280×720 固定（ビューア/pptx 計測と同一の論理キャンバス）
+/// - キャンバスは 1280×720 固定。描画 CSS はデザインシステム（src/lib/slides/design.ts）の
+///   単一定義をビューア・pptx 計測と共有する（WYSIWYG）
 /// - スクリプト実行はしない（GrapesJS 既定で component script は無効・allowScripts 未設定）
 
 import createDOMPurify from "dompurify";
-import grapesjs, { type Editor } from "grapesjs";
-import { acceptPort, type SandboxMessage } from "./bridge";
+import grapesjs, { type Component, type Editor } from "grapesjs";
+
+import {
+  SLIDE_PURIFY_CONFIG,
+  resolveTheme,
+  safeBackground,
+  slideChromeCss,
+  slideChromeHtml,
+  slideCss,
+  type SlideChrome,
+  type SlideTheme,
+} from "../../src/lib/slides/design";
+import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
+import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
+import { fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
 /// サーバの書込サニタイズを通らないため、描画面へ入れる前にここでも落とす）。
 const purify = createDOMPurify(window);
 const sanitizeForCanvas = (html: string): string =>
-  purify.sanitize(html, {
-    FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input", "style", "link", "meta"],
-    FORBID_ATTR: ["srcset", "formaction", "xlink:href"],
-    USE_PROFILES: { html: true, svg: true },
-  });
+  purify.sanitize(html, SLIDE_PURIFY_CONFIG) as unknown as string;
 
-/// ビューア（slide-frame.tsx）と揃えた基本タイポグラフィ。キャンバス内にのみ適用される。
-const CANVAS_CSS = `
-  *, *::before, *::after { box-sizing: border-box; }
-  html, body { margin: 0; width: 1280px; height: 720px; overflow: hidden; }
-  body {
-    font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", system-ui, sans-serif;
-    color: #1a1a1a; background: #ffffff; padding: 0; line-height: 1.5;
-  }
-  /* GrapesJS はコンテンツを wrapper 要素に入れる。ビューア（body 直下）と同じ
-     レイアウト（余白＋垂直センタリング）を wrapper 側に適用して WYSIWYG を揃える。 */
-  [data-gjs-type="wrapper"] {
-    width: 100%; height: 720px;
-    display: flex; flex-direction: column; justify-content: center;
-    padding: 72px 96px;
-  }
-  h1 { font-size: 64px; font-weight: 700; margin: 0 0 24px; letter-spacing: -0.01em; }
-  h2 { font-size: 44px; font-weight: 700; margin: 0 0 20px; }
-  h3 { font-size: 32px; font-weight: 600; margin: 0 0 16px; }
-  p, li { font-size: 26px; margin: 0 0 12px; }
-  ul, ol { margin: 0 0 12px; padding-left: 1.4em; }
-  table { border-collapse: collapse; font-size: 22px; }
-  td, th { border: 1px solid #d4d4d4; padding: 8px 14px; text-align: left; }
-  th { background: #f5f5f4; }
-  img { max-width: 100%; }
-  blockquote { border-left: 4px solid #d4d4d4; margin: 0 0 12px; padding: 4px 0 4px 20px; color: #555; }
-  pre, code { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: 22px; }
-`;
+const WRAPPER = '[data-gjs-type="wrapper"]';
+/// デッキの枠（ページ番号・フッター）。GrapesJS の管理外に置くため、本文（body）ではなく
+/// html 直下に置く（編集の対象にも、保存する HTML にも入らない）。
+const CHROME = "html > .slide-chrome";
 
-/// 変換可能サブセット（pptx エクスポート・design §4.8.3）に寄せた基本ブロック。
-const BLOCKS: { id: string; label: string; content: string }[] = [
-  { id: "heading", label: "見出し", content: "<h2>見出し</h2>" },
-  { id: "text", label: "テキスト", content: "<p>テキストを入力</p>" },
-  { id: "list", label: "箇条書き", content: "<ul><li>項目 1</li><li>項目 2</li></ul>" },
-  {
-    id: "two-col",
-    label: "2 カラム",
-    content:
-      '<div style="display:flex; gap:48px"><div style="flex:1"><h3>左</h3><p>内容</p></div><div style="flex:1"><h3>右</h3><p>内容</p></div></div>',
-  },
-  {
-    id: "box",
-    label: "ボックス",
-    content:
-      '<div style="background:#f5f5f4; border-radius:16px; padding:32px"><p>強調したい内容</p></div>',
-  },
-  {
-    id: "table",
-    label: "表",
-    content:
-      "<table><thead><tr><th>項目</th><th>値</th></tr></thead><tbody><tr><td>A</td><td>1</td></tr><tr><td>B</td><td>2</td></tr></tbody></table>",
-  },
-];
+/// キャンバス文書の CSS（テーマ・背景で作り直す）。編集時だけの補助表示もここに足す。
+function canvasCss(theme: SlideTheme, bg: string | undefined): string {
+  return `
+  html { margin: 0; width: 1280px; height: 720px; overflow: hidden; background: transparent; }
+  body { margin: 0; }
+  ${slideCss(WRAPPER, theme, bg)}
+  /* 空のレイアウト（白紙）には追加の手がかりを出す（編集キャンバスだけ・書き出しには出ない）。 */
+  ${WRAPPER} > [class*="layout-"]:empty { align-items: center; justify-content: center; }
+  ${WRAPPER} > [class*="layout-"]:empty::after {
+    content: "ツールバーの「挿入」から要素を追加"; font-size: 22px; color: var(--slide-muted);
+    border: 2px dashed var(--slide-border); border-radius: 16px; padding: 28px 40px;
+  }
+  ${WRAPPER} [contenteditable="true"] { outline: none; caret-color: var(--slide-accent); }
+  /* 選択・ホバーの枠は字に密着させず少し離す（キャンバスは縮小表示なので太さ・間隔は表示の約 1.5 倍）。 */
+  .gjs-selected { outline: 3px solid #3b6cf6 !important; outline-offset: 6px !important; }
+  .gjs-hovered { outline: 2px dashed rgba(59, 108, 246, 0.6) !important; outline-offset: 6px !important; }
+  ${slideChromeCss(CHROME, theme)}
+  `;
+}
 
 /// 編集結果の親への通知デバウンス（タイプ中の全キーで送らない）。
 const CHANGE_DEBOUNCE_MS = 300;
 
 /// GrapesJS の UI 文言（core に ja ロケールが無いため、露出する文言を自前で供給する）。
 const JA_MESSAGES = {
-  styleManager: { empty: "要素を選択するとスタイルを編集できます" },
-  traitManager: { empty: "要素を選択すると設定を編集できます", label: "コンポーネント設定" },
-  selectorManager: { label: "クラス", selected: "選択中", emptyState: "- 状態 -", states: { hover: "ホバー" } },
-  panels: {
-    buttons: {
-      titles: {
-        preview: "プレビュー",
-        fullscreen: "全画面",
-        "sw-visibility": "枠線を表示",
-        "export-template": "コードを表示",
-        "open-sm": "スタイル",
-        "open-tm": "設定",
-        "open-layers": "レイヤー",
-        "open-blocks": "ブロック",
-      },
+  domComponents: {
+    names: {
+      "": "ボックス",
+      wrapper: "スライド",
+      text: "テキスト",
+      comment: "コメント",
+      image: "画像",
+      video: "動画",
+      label: "ラベル",
+      link: "リンク",
+      map: "地図",
+      tfoot: "表のフッター",
+      tbody: "表の本体",
+      thead: "表のヘッダー",
+      table: "表",
+      row: "行",
+      cell: "セル",
     },
   },
 } as const;
+
+/// 要素の表示名（選択バッジ・親のツールバー表示）。
+const TAG_LABELS: Record<string, string> = {
+  h1: "タイトル",
+  h2: "見出し",
+  h3: "小見出し",
+  h4: "小見出し",
+  p: "テキスト",
+  ul: "箇条書き",
+  ol: "番号付きリスト",
+  li: "リスト項目",
+  table: "表",
+  td: "セル",
+  th: "見出しセル",
+  blockquote: "引用",
+  img: "画像",
+  hr: "区切り線",
+  section: "レイアウト",
+  a: "リンク",
+  span: "テキスト",
+};
+
+const TEXT_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "span", "td", "th", "a", "pre"]);
+/// テキストの種類の切替（タイトル/見出し/小見出し/本文）を許す要素。
+const RETAGGABLE = new Set(["h1", "h2", "h3", "h4", "p"]);
 
 function boot() {
   const editor: Editor = grapesjs.init({
@@ -108,54 +119,57 @@ function boot() {
     width: "auto",
     fromElement: false,
     storageManager: false,
+    // 既定パネル（ブロック・スタイル・レイヤー等）は出さない。操作は親のツールバーが持つ。
+    panels: { defaults: [] },
     undoManager: { trackSelection: false },
     avoidInlineStyle: false,
     // アイコン CSS はバンドルへ同梱済み（CDN 読み込みを発生させない・CSP で遮断される）。
     cssIcons: "",
     canvas: { styles: [], scripts: [] },
-    blockManager: { blocks: BLOCKS.map((b) => ({ ...b, select: true })) },
     deviceManager: { devices: [{ id: "slide", name: "スライド", width: "1280px", height: "720px" }] },
     // detectLocale は "ja-JP" を拾って messages["ja"] にヒットしない（実測）ため固定する。
     i18n: { locale: "ja", detectLocale: false, localeFallback: "en", messages: { ja: JA_MESSAGES } },
   });
   editor.setDevice("slide");
 
-  // スライドに不要な既定 UI を落とす（デバイス行=スライドで無意味・全画面=iframe 内で混乱・
-  // コード表示=英語ダイアログで体験を割る。エクスポート等は親ワークスペース側のツールバーが持つ）。
-  editor.on("load", () => {
-    editor.Panels.removePanel("devices-c");
-    editor.Panels.removeButton("options", "fullscreen");
-    editor.Panels.removeButton("options", "export-template");
-  });
+  let theme: SlideTheme = resolveTheme(null);
+  let bgOverride: string | undefined;
 
-  // キャンバス（スライド内）へ基本タイポグラフィを注入する。フレームは device 切替等で
-  // 再生成され得るため、load 系イベントごとに冪等に差し込む。
-  const injectCanvasCss = () => {
+  // キャンバス（スライド内）へ描画 CSS を注入する。フレームは device 切替等で再生成され得る
+  // ため、load 系イベントごとに冪等に差し込み、テーマ・背景の変更で中身を差し替える。
+  /// キャンバス文書へのイベント登録（定義は状態通知の節。applyCanvasCss がフレームの差し替え後にも呼ぶ）。
+  let watchCanvasDoc: () => void = () => undefined;
+  const applyCanvasCss = () => {
     const doc = editor.Canvas.getDocument();
-    if (!doc || doc.getElementById("shiki-slide-base")) return;
-    const style = doc.createElement("style");
-    style.id = "shiki-slide-base";
-    style.textContent = CANVAS_CSS;
-    doc.head.appendChild(style);
+    if (!doc?.head) return;
+    // 文節での折り返し（word-break: auto-phrase）は lang="ja" の文書でしか効かない。閲覧（srcdoc）・
+    // pptx 計測と同じ折り返しにするため、キャンバス文書にも付ける（フレームの読込の前後どちらでも付くよう、
+    // CSS を当てるたびに確かめる）。
+    if (doc.documentElement.lang !== "ja") doc.documentElement.lang = "ja";
+    watchCanvasDoc();
+    let style = doc.getElementById("shiki-slide-base");
+    if (!style) {
+      style = doc.createElement("style");
+      style.id = "shiki-slide-base";
+      doc.head.appendChild(style);
+    }
+    style.textContent = canvasCss(theme, bgOverride);
   };
-  editor.on("load canvas:frame:load", injectCanvasCss);
+  editor.on("load canvas:frame:load", applyCanvasCss);
 
   // キャンバスを表示領域へフィットさせる（1280×720 の論理キャンバスを等倍縮尺＋中央寄せ）。
   // パネルの増減で Canvas 要素の実寸が確定するのはレイアウト後のため、rAF で 1 拍置いてから
-  // 計測し、フレーム再生成（canvas:frame:load）でも取り直す。fitViewport がズームと座標を
-  // 一括調整する（手計算 setZoom だけでは水平位置が左に寄る）。
+  // 計測し、フレーム再生成（canvas:frame:load）でも取り直す。
   const fitCanvas = () => {
     requestAnimationFrame(() => {
       const canvas = editor.Canvas;
       if (typeof canvas.fitViewport === "function") {
-        canvas.fitViewport({ gap: 24 });
+        canvas.fitViewport({ gap: 28 });
       } else {
         const container = canvas.getElement();
         if (!container) return;
-        const scale = Math.min(container.clientWidth / 1280, container.clientHeight / 720) * 0.96;
-        if (scale > 0 && Number.isFinite(scale)) {
-          canvas.setZoom(scale * 100);
-        }
+        const scale = Math.min(container.clientWidth / 1280, container.clientHeight / 720) * 0.94;
+        if (scale > 0 && Number.isFinite(scale)) canvas.setZoom(scale * 100);
       }
     });
   };
@@ -167,6 +181,22 @@ function boot() {
 
   let port: MessagePort | null = null;
   let currentId: string | null = null;
+  let editable = true;
+
+  // デッキの枠を描き直す（枠の出し方はスライドの最上位のレイアウトで決まる）。
+  let chrome: SlideChrome | undefined;
+  const applyChrome = () => {
+    const doc = editor.Canvas.getDocument();
+    if (!doc?.documentElement) return;
+    doc.documentElement.querySelector(":scope > .slide-chrome")?.remove();
+    // 枠の出し方はスライドの最上位の要素のタグとクラスだけで決まる（本文全体を文字列にしない）。
+    // キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
+    const top = editor.getWrapper()?.components().at(0)?.getEl();
+    const head = top ? `<${top.tagName.toLowerCase()} class="${top.getAttribute("class") ?? ""}">` : "";
+    const html = currentId ? slideChromeHtml(head, chrome) : "";
+    if (html) doc.documentElement.insertAdjacentHTML("beforeend", html);
+  };
+  editor.on("canvas:frame:load", applyChrome);
   // 親からのロード適用中は change を親へ返さない（エコー抑制の砂箱側半分）。
   let applyingRemote = false;
   let pending: number | null = null;
@@ -190,8 +220,138 @@ function boot() {
     }, CHANGE_DEBOUNCE_MS);
   };
 
+  // ── 状態（選択・書式・元に戻す）の親への通知 ──────────────────────────────
+
+  const rteEditing = (): boolean => Boolean(editor.getEditing());
+
+  const tagOf = (cmp: Component | undefined | null): string =>
+    String(cmp?.get("tagName") ?? "").toLowerCase();
+
+  /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか。スライドの地（wrapper）は
+  /// overflow: hidden なので、はみ出した分は閲覧・発表・pptx のどれでも切れて見えない。
+  /// 子孫の矩形が地の外（1px の誤差は許す）に出ているかで測る。
+  const measureOverflow = (): boolean => {
+    const root = editor.Canvas.getBody();
+    if (!root || !currentId) return false;
+    const box = root.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return false;
+    for (const el of root.querySelectorAll<HTMLElement>("*")) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      if (r.bottom > box.bottom + 1 || r.right > box.right + 1) return true;
+    }
+    return false;
+  };
+
+  /// 選択要素の計算済みスタイルから、ツールバーに出す書式の状態を読む。
+  const readState = (): EditorState => {
+    const um = editor.UndoManager;
+    const base = { canUndo: um.hasUndo(), canRedo: um.hasRedo(), editable, overflow: measureOverflow() };
+    const cmp = editor.getSelected();
+    const el = cmp?.getEl() as HTMLElement | undefined;
+    if (!cmp || !el || !el.ownerDocument?.defaultView) return { ...base, selection: null };
+    const cs = el.ownerDocument.defaultView.getComputedStyle(el);
+    const tag = tagOf(cmp);
+    const isText = TEXT_TAGS.has(tag) || cmp.get("type") === "text";
+    const editing = rteEditing();
+    // RTE 中は文字選択位置の書式（queryCommandState）を優先する。
+    const doc = el.ownerDocument;
+    const q = (name: string, fallback: boolean) => {
+      if (!editing) return fallback;
+      try {
+        return doc.queryCommandState(name);
+      } catch {
+        return fallback;
+      }
+    };
+    const weight = Number(cs.fontWeight) || 400;
+    return {
+      ...base,
+      selection: {
+        tag,
+        label: TAG_LABELS[tag] ?? (isText ? "テキスト" : "ボックス"),
+        isText,
+        retaggable: RETAGGABLE.has(tag),
+        isLayout: tag === "section" && cmp.parent()?.get("type") === "wrapper",
+        editingText: editing,
+        fontSize: Math.round(parseFloat(cs.fontSize) || 0),
+        color: cs.color,
+        backgroundColor: cs.backgroundColor,
+        textAlign: cs.textAlign,
+        bold: q("bold", weight >= 600),
+        italic: q("italic", cs.fontStyle === "italic"),
+        underline: q("underline", cs.textDecorationLine.includes("underline")),
+        strike: q("strikeThrough", cs.textDecorationLine.includes("line-through")),
+        figure: readFigure(cmp),
+      },
+    };
+  };
+
+  let stateTimer: number | null = null;
+  const pushState = () => {
+    if (stateTimer !== null) return;
+    stateTimer = window.setTimeout(() => {
+      stateTimer = null;
+      if (port) send({ type: "state", state: readState() });
+    }, 30);
+  };
+
   // コンポーネント/スタイルの全変更を 1 本のフックで拾う（rte:disable = テキスト編集の確定）。
-  editor.on("component:add component:remove component:update style:change rte:disable", scheduleChange);
+  // 元に戻す/やり直しは component:update を出さない変更（図の値のクラス）も戻すので、ここで確定する。
+  editor.on("component:add component:remove component:update style:change rte:disable undo redo", () => {
+    scheduleChange();
+    pushState();
+  });
+  editor.on("component:toggled rte:enable update", pushState);
+
+  // 選択要素の操作バー（上へ・移動・複製・削除）は既定では要素の真上に出る。棒グラフの棒のような
+  // 細い要素では真上の値の文字に被り、その文字を押せなくなるので、要素より狭い幅しか取れない
+  // ときは要素の右（右端なら左）の横に逃がす。
+  editor.on("canvas:tools:update", (opts: { type?: string }) => {
+    if (opts?.type !== "global") return;
+    const bar = editor.Canvas.getToolbarEl();
+    const tools = bar?.parentElement;
+    if (!bar || !tools) return;
+    const w = tools.offsetWidth;
+    const bw = bar.offsetWidth;
+    if (bw === 0 || w >= bw + 24) return;
+    const canvasW = editor.Canvas.getElement()?.clientWidth ?? 0;
+    const roomRight = canvasW - (tools.offsetLeft + w);
+    bar.style.top = "0px";
+    bar.style.left = roomRight >= bw + 8 ? `${w + 6}px` : `${-bw - 6}px`;
+  });
+
+  // グラフの値（chart-value / hbar-value）を書き換えたら、棒の長さを数値の比に合わせ直す
+  // （数字と棒が食い違ったまま残らないように。値が読めない・単位が揃わないときは触らない）。
+  let editingFigureValue: { cmp: Component; text: string } | null = null;
+  editor.on("rte:enable", () => {
+    const cmp = editor.getSelected();
+    editingFigureValue =
+      cmp && isFigureValue(cmp) ? { cmp, text: cmp.getEl()?.textContent ?? "" } : null;
+  });
+  editor.on("rte:disable", () => {
+    const edited = editingFigureValue;
+    editingFigureValue = null;
+    if (!edited || !editable || (edited.cmp.getEl()?.textContent ?? "") === edited.text) return;
+    if (fitFigure(edited.cmp)) {
+      scheduleChange();
+      pushState();
+    }
+  });
+
+  // テキスト編集中のキャレット移動・文字選択でも書式表示を追う。キャンバス文書ごとに 1 度だけ付ける
+  // （canvas:frame:load はこの登録より先に済んでいることがあるので、スライドの読込でも確かめる）。
+  const watchedDocs = new WeakSet<Document>();
+  watchCanvasDoc = () => {
+    const doc = editor.Canvas.getDocument();
+    if (!doc || watchedDocs.has(doc)) return;
+    watchedDocs.add(doc);
+    doc.addEventListener("selectionchange", () => {
+      if (rteEditing()) pushState();
+    });
+  };
+  editor.on("canvas:frame:load", watchCanvasDoc);
+  watchCanvasDoc();
 
   // 要素選択（選択→AI 指示・Task 11.10）。選択要素の HTML 抜粋を親へ通知する。
   editor.on("component:selected", (cmp: { toHTML?: () => string }) => {
@@ -201,54 +361,238 @@ function boot() {
   });
   editor.on("component:deselected", () => send({ type: "selection:clear" }));
 
+  /// ロード直後の構造へ編集上の保護を付ける（最上位レイアウトは移動・削除・複製させない。
+  /// ラッパは選べないようにし、余白クリックで選択解除になる）。
+  const protectStructure = () => {
+    const wrapper = editor.getWrapper();
+    wrapper?.set({ selectable: false, hoverable: false, droppable: true });
+    wrapper?.components().forEach((child: Component) => {
+      const cls = String(child.getAttributes().class ?? "");
+      if (tagOf(child) === "section" && cls.includes("layout-")) {
+        child.set({ removable: false, draggable: false, copyable: false, name: "レイアウト" });
+      }
+    });
+    wrapper?.forEachChild((cmp: Component) => nameComponent(cmp));
+  };
+
+  /// 選択枠のバッジに要素の種類（タイトル・見出し・カード…）を出す。
+  const nameComponent = (cmp: Component) => {
+    const tag = tagOf(cmp);
+    const cls = String(cmp.getAttributes().class ?? "");
+    const byClass = cls.includes("card")
+      ? "カード"
+      : cls.includes("stat-value")
+        ? "数値"
+        : cls.includes("cols")
+          ? "カラム"
+          : cls.includes("step")
+            ? "ステップ"
+            : null;
+    const label = byClass ?? TAG_LABELS[tag];
+    if (label && !cmp.get("name")) cmp.set("name", label);
+  };
+  editor.on("component:add", (cmp: Component) => {
+    nameComponent(cmp);
+    cmp.forEachChild?.((c: Component) => nameComponent(c));
+  });
+
   /// 未確定の編集を確定して親へ送る（スライド切替時のデータ喪失防止）。
-  /// RTE（テキスト編集中）はコンポーネントモデルへの反映が select 解除後の tick で
-  /// 走るため、解除 → 1 tick 待ち → 読み出しの順にする（非同期）。
+  /// RTE（テキスト編集中）はコンポーネントモデルへの反映が view.disableEditing() 経由でのみ
+  /// 確定する（blur や select 解除では確定しない・実測）。
+  const commitRte = async () => {
+    const editing = editor.getEditing() as unknown as {
+      view?: { disableEditing?: () => Promise<void> | void };
+      getView?: () => { disableEditing?: () => Promise<void> | void } | undefined;
+    } | undefined;
+    const view = editing?.getView?.() ?? editing?.view;
+    if (view?.disableEditing) await view.disableEditing();
+  };
+
   const flushCurrent = async () => {
     if (pending !== null) {
       window.clearTimeout(pending);
       pending = null;
     }
     if (!currentId || applyingRemote) return;
-    // RTE（テキスト編集中）はモデル反映が view.disableEditing() 経由でのみ確定する
-    // （blur や select 解除では確定しない・実測）。
-    const em = editor.getModel() as unknown as {
-      getEditing?: () => { view?: { disableEditing?: () => Promise<void> } } | null;
-    };
-    const editing = em.getEditing?.();
-    if (editing?.view?.disableEditing) {
-      await editing.view.disableEditing();
-    }
+    await commitRte();
     editor.select(undefined);
     await new Promise((r) => window.setTimeout(r, 30));
     if (currentId) send({ type: "slide:changed", id: currentId, html: currentHtml() });
   };
 
+  // ── 親ツールバーからのコマンド ─────────────────────────────────────────
+
+  /// ブロックの挿入先: 選択要素の直後（同じ親）→ 無ければ最上位レイアウトの末尾 → ラッパの末尾。
+  /// ブロックを兄弟として置けない親（リスト・表の内側、段落・見出し・インラインの中）。
+  const NO_BLOCK_CHILD = new Set([
+    "ul", "ol", "li", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
+    "p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "strong", "b", "em", "i", "u", "s", "a",
+  ]);
+
+  const insertBlock = (html: string) => {
+    let selected = editor.getSelected();
+    const wrapper = editor.getWrapper();
+    if (!wrapper) return;
+    let added: Component[] = [];
+    // 項目・セル・文字の中を選んでいるときは、それを含むリスト・表・段落の直後に入れる
+    // （<ul> や <tr> の直下・<p> の中に見出しや表を入れると構造が壊れる）。
+    while (selected) {
+      const up = selected.parent();
+      if (!up || up === wrapper || !NO_BLOCK_CHILD.has(tagOf(up))) break;
+      selected = up;
+    }
+    const parent = selected?.parent();
+    if (selected && parent && parent !== wrapper && !(tagOf(selected) === "section")) {
+      added = parent.components().add(sanitizeForCanvas(html), { at: selected.index() + 1 }) as unknown as Component[];
+    } else {
+      const layout =
+        (selected && tagOf(selected) === "section" ? selected : null) ??
+        wrapper.components().find((c: Component) => String(c.getAttributes().class ?? "").includes("layout-"));
+      const target = layout ?? wrapper;
+      added = target.components().add(sanitizeForCanvas(html)) as unknown as Component[];
+    }
+    const first = Array.isArray(added) ? added[0] : (added as unknown as Component);
+    if (first) editor.select(first);
+  };
+
+  /// テキストの種類（h1/h2/h3/p）を切り替える。中身・class・style は引き継ぐ。
+  const retag = (to: "h1" | "h2" | "h3" | "p") => {
+    const cmp = editor.getSelected();
+    if (!cmp || !RETAGGABLE.has(tagOf(cmp)) || tagOf(cmp) === to) return;
+    const el = cmp.getEl() as HTMLElement | undefined;
+    if (!el) return;
+    const attrs = cmp.getAttributes();
+    const cls = typeof attrs.class === "string" && attrs.class ? ` class="${attrs.class}"` : "";
+    const styleText = el.getAttribute("style");
+    const style = styleText ? ` style="${styleText.replace(/"/g, "&quot;")}"` : "";
+    const [next] = cmp.replaceWith(sanitizeForCanvas(`<${to}${cls}${style}>${cmp.getInnerHTML()}</${to}>`));
+    if (next) editor.select(next);
+  };
+
+  const runCommand = (name: string) => {
+    const um = editor.UndoManager;
+    const selected = editor.getSelected();
+    switch (name) {
+      case "undo":
+        if (!rteEditing()) um.undo();
+        break;
+      case "redo":
+        if (!rteEditing()) um.redo();
+        break;
+      case "delete":
+        if (selected && selected.get("removable") !== false) {
+          selected.remove();
+          editor.select(undefined);
+        }
+        break;
+      case "duplicate":
+        if (selected && selected.get("copyable") !== false && selected.parent()) {
+          const parent = selected.parent()!;
+          // 単一のモデルを渡すと add は配列ではなくそのモデルを返す（GrapesJS 0.23）。
+          const added: Component | Component[] = parent
+            .components()
+            .add(selected.clone(), { at: selected.index() + 1 });
+          const copy = Array.isArray(added) ? added[0] : added;
+          if (copy) editor.select(copy);
+        }
+        break;
+      case "move-up":
+      case "move-down": {
+        const parent = selected?.parent();
+        if (!selected || !parent || selected.get("draggable") === false) break;
+        const at = selected.index();
+        const to = name === "move-up" ? at - 1 : at + 1;
+        if (to < 0 || to >= parent.components().length) break;
+        selected.move(parent, { at: name === "move-up" ? to : to + 1 });
+        editor.select(selected);
+        break;
+      }
+      case "select-parent": {
+        const parent = selected?.parent();
+        if (parent && parent.get("selectable") !== false) editor.select(parent);
+        break;
+      }
+      case "deselect":
+        void commitRte().then(() => editor.select(undefined));
+        break;
+      default:
+    }
+    pushState();
+  };
+
+  /// 書式の切替（太字・斜体・下線・取り消し線）。テキスト編集中は選択範囲へ、要素選択中は要素全体へ。
+  const toggleFormat = (name: "bold" | "italic" | "underline" | "strike") => {
+    const selected = editor.getSelected();
+    if (!selected) return;
+    if (rteEditing()) {
+      const doc = editor.Canvas.getDocument();
+      if (!doc) return;
+      const cmd = name === "strike" ? "strikeThrough" : name;
+      doc.execCommand("styleWithCSS", false, "true");
+      doc.execCommand(cmd);
+      pushState();
+      return;
+    }
+    const st = readState().selection;
+    if (!st) return;
+    const style: Record<string, string> = {};
+    if (name === "bold") style["font-weight"] = st.bold ? "400" : "700";
+    if (name === "italic") style["font-style"] = st.italic ? "normal" : "italic";
+    if (name === "underline" || name === "strike") {
+      const want = name === "underline" ? !st.underline : !st.strike;
+      const other = name === "underline" ? st.strike : st.underline;
+      const parts = [
+        ...(name === "underline" ? (want ? ["underline"] : []) : other ? ["underline"] : []),
+        ...(name === "strike" ? (want ? ["line-through"] : []) : other ? ["line-through"] : []),
+      ];
+      style["text-decoration"] = parts.length ? parts.join(" ") : "none";
+    }
+    selected.addStyle(style);
+    pushState();
+  };
+
+  /// 単一の CSS プロパティを選択要素へ設定する（null で解除）。テキスト編集中の色は選択範囲へ。
+  const ALLOWED_STYLE = new Set(["font-size", "color", "text-align", "background-color"]);
+  const applyStyle = (prop: string, value: string | null) => {
+    const selected = editor.getSelected();
+    if (!selected || !ALLOWED_STYLE.has(prop)) return;
+    if (value !== null && !/^[#a-zA-Z0-9(),.%\s-]{1,40}$/.test(value)) return;
+    if (prop === "color" && value && rteEditing()) {
+      const doc = editor.Canvas.getDocument();
+      const sel = doc?.getSelection();
+      if (doc && sel && !sel.isCollapsed) {
+        doc.execCommand("styleWithCSS", false, "true");
+        doc.execCommand("foreColor", false, value);
+        pushState();
+        return;
+      }
+    }
+    if (value === null) selected.removeStyle(prop);
+    else selected.addStyle({ [prop]: value });
+    pushState();
+  };
+
   // メッセージは到着順に直列処理する（flush の await 中に次の load を混ぜない）。
   let queue: Promise<void> = Promise.resolve();
   void acceptPort((msg) => {
-    queue = queue.then(() => handle(msg));
+    queue = queue.then(() => handle(msg)).catch(() => undefined);
   }).then((p) => {
     port = p;
     send({ type: "ready" });
   });
 
-  /// テキスト編集（RTE）がアクティブか。
-  const rteActive = () => {
-    const em = editor.getModel() as unknown as { getEditing?: () => unknown };
-    return Boolean(em.getEditing?.());
-  };
-
-  async function handle(msg: Parameters<Parameters<typeof acceptPort>[0]>[0]) {
+  async function handle(msg: HostMessage) {
     switch (msg.type) {
       case "slide:load": {
         // 同一スライドの再ロード（リモート/AI の並行編集）中にローカル編集が進行中なら
         // 再ロードしない — タイプ中のキャンバス差し替え（編集消失）を防ぐ。
         // このスライドはローカルの確定時に上書きされる（同一スライドの並行編集は
         // last-writer-wins・PIT-41 の契約）。
-        if (currentId === msg.id && (pending !== null || rteActive())) {
+        if (currentId === msg.id && (pending !== null || rteEditing())) {
           break;
         }
+        const sameSlide = currentId === msg.id;
+        const keepSelection = sameSlide ? editor.getSelected()?.getId() : undefined;
         // 別スライドへの切替なら、直前のスライドの未確定編集を先に確定・送信する。
         if (currentId && currentId !== msg.id) await flushCurrent();
         applyingRemote = true;
@@ -258,29 +602,115 @@ function boot() {
             pending = null;
           }
           currentId = msg.id;
+          editable = msg.editable;
+          bgOverride = safeBackground(msg.bg ? { color: msg.bg } : null);
+          applyCanvasCss();
           editor.setComponents(sanitizeForCanvas(msg.html));
-          // 閲覧のみでは編集ジェスチャを無効化する（強制はサーバ側の viewer 拒否）。
-          editor.getModel().set("editing", false);
+          protectStructure();
+          // スライド切替・リモート反映で元に戻す履歴を跨がせない（別スライドの操作を戻さない）。
+          editor.UndoManager.clear();
+          if (keepSelection) {
+            const again = editor.getWrapper()?.find(`#${CSS.escape(keepSelection)}`)[0];
+            if (again) editor.select(again);
+          }
           const body = editor.Canvas.getBody();
-          if (body) body.setAttribute("contenteditable", msg.editable ? "true" : "false");
+          if (body) body.setAttribute("contenteditable", "false");
+          applyChrome();
         } finally {
           // setComponents 由来の change イベントが同期で流れ終わってから解除する。
           window.setTimeout(() => {
             applyingRemote = false;
+            pushState();
           }, 0);
         }
+        break;
+      }
+      case "deck:theme": {
+        theme = resolveTheme(msg.themeId);
+        applyCanvasCss();
+        pushState();
+        break;
+      }
+      case "deck:chrome": {
+        chrome = {
+          page: Number.isInteger(msg.page) && msg.page > 0 ? msg.page : 1,
+          footer: typeof msg.footer === "string" ? msg.footer : undefined,
+          pageNumbers: msg.pageNumbers === true,
+        };
+        applyChrome();
+        break;
+      }
+      case "slide:bg": {
+        if (msg.id !== currentId) break;
+        bgOverride = safeBackground(msg.bg ? { color: msg.bg } : null);
+        applyCanvasCss();
         break;
       }
       case "deck:empty": {
         currentId = null;
         editor.setComponents("");
+        applyChrome();
+        editor.UndoManager.clear();
+        pushState();
         break;
       }
+      case "cmd":
+        runCommand(msg.name);
+        break;
+      case "insert": {
+        const block = INSERT_BLOCKS.find((b) => b.id === msg.block);
+        if (block) {
+          await commitRte();
+          insertBlock(block.html);
+        }
+        break;
+      }
+      case "format":
+        toggleFormat(msg.name);
+        break;
+      case "style":
+        applyStyle(msg.prop, msg.value);
+        break;
+      case "text-kind":
+        await commitRte();
+        retag(msg.tag);
+        break;
+      case "figure": {
+        const selected = editor.getSelected();
+        if (selected && editable) {
+          stepFigure(selected, msg);
+          // クラスの差し替えは component:update を出さないので、確定は明示する。
+          scheduleChange();
+        }
+        pushState();
+        break;
+      }
+      case "figure:fit": {
+        const selected = editor.getSelected();
+        if (selected && editable) {
+          await commitRte();
+          if (fitFigure(selected)) scheduleChange();
+        }
+        pushState();
+        break;
+      }
+      case "flush":
+        await flushCurrent();
+        break;
       case "export:run": {
         // pptx エクスポート（Task 11.4）。計測・変換は砂箱内で完結し、bytes だけ親へ返す。
         try {
           const { exportPptx } = await import("./export");
-          const { blob, report } = await exportPptx(msg.slides, msg.title, sanitizeForCanvas);
+          const { blob, report } = await exportPptx(
+            msg.slides,
+            msg.title,
+            resolveTheme(msg.themeId),
+            sanitizeForCanvas,
+            {
+              footer: typeof msg.chrome?.footer === "string" ? msg.chrome.footer : undefined,
+              pageNumbers: msg.chrome?.pageNumbers === true,
+            },
+          );
           send({ type: "export:done", blob, report });
         } catch (e) {
           send({

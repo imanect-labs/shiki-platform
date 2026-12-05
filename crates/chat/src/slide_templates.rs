@@ -1,50 +1,227 @@
 //! スライドのテーマカタログとデザイン指針（Task 11.3・design §4.8.3）。
 //!
-//! テーマは **Rust 定数の閉集合**として持ち、ツール定義（save_slide / slide.edit）の
-//! description に「変換可能サブセットの語彙」として焼き込む。レンダラ側の適用は既存の
-//! bg／インライン style の範囲であり、ここはカタログ定数とプロンプト文字列のみを提供する
-//! （エンジン化しない・過剰実装しない）。
+//! テーマとレイアウト語彙は **閉集合**として持ち、ツール定義（save_slide / slide.edit）の
+//! description に「変換可能サブセットの語彙」として焼き込む。テーマの値の正本は
+//! `web/src/lib/slides/themes.json` で、ビューア・エディタ・pptx エクスポート（design.ts）と
+//! ここが同じファイルを読む。見た目（CSS）は design.ts が持ち、ここはモデルに渡す語彙と
+//! プロンプト文字列だけを持つ。指針に載せたクラスが CSS に実在することは下のテストが検査する。
 
 use std::sync::LazyLock;
 
 /// スライドテーマ（閉集合）。`theme_id` はメタデータ（`meta.extra` の `theme_id` キー）に載り、
-/// `css_hint` はモデルがインライン style で配色を再現するための指針。
+/// 配色・書体はレンダラがテーマ単位で当てる（モデルは色をインライン style で書かない）。
+#[derive(Debug, serde::Deserialize)]
 pub struct Theme {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub css_hint: &'static str,
+    pub id: String,
+    pub name: String,
+    /// どんな資料に向くか（モデルがテーマを選ぶ手がかり）。
+    pub mood: String,
 }
 
-/// 利用可能テーマの閉集合（未知の theme_id は fail-closed で拒否する）。
-pub const THEMES: &[Theme] = &[
-    Theme {
-        id: "plain",
-        name: "白基調",
-        css_hint: "背景 #ffffff・本文 #1f2937・見出し #111827・アクセント #2563eb",
-    },
-    Theme {
-        id: "dark",
-        name: "ダーク",
-        css_hint: "背景 #0f172a・本文 #e2e8f0・見出し #f8fafc・アクセント #38bdf8",
-    },
-    Theme {
-        id: "warm",
-        name: "和紙（暖色）",
-        css_hint: "背景 #faf6ef・本文 #44403c・見出し #1c1917・アクセント #b45309",
-    },
-    Theme {
-        id: "forest",
-        name: "深緑",
-        css_hint: "背景 #f4f9f4・本文 #1f2937・見出し #14532d・アクセント #15803d",
-    },
+/// テーマカタログの正本（web の描画 CSS と共有する単一定義。配色などの残りの項目はここでは読まない）。
+const THEME_CATALOG: &str = include_str!("../../../web/src/lib/slides/themes.json");
+
+/// 利用可能テーマの閉集合（先頭が既定・未知の theme_id は fail-closed で拒否する）。
+pub static THEMES: LazyLock<Vec<Theme>> = LazyLock::new(|| {
+    // ビルドに同梱した定数なので、壊れていればテスト（下）が落ちる。万一読めなければ空にして
+    // すべての theme_id を拒否する（fail-closed）。
+    serde_json::from_str(THEME_CATALOG).unwrap_or_else(|e| {
+        tracing::error!(error = %e, "スライドのテーマカタログ（themes.json）を読めない");
+        Vec::new()
+    })
+});
+
+/// スライド全体の型（各スライドの最上位 `<section class="…">`）。
+pub const LAYOUT_CLASSES: &[(&str, &str)] = &[
+    ("layout-title", "表紙（左寄せ・縦中央）"),
+    ("layout-section", "章扉（全面がテーマの色面）"),
+    (
+        "layout-content",
+        "本文（上に見出し・下に本文。本文はどの部品でも見出しの下から同じ間隔で始まる）",
+    ),
+    ("layout-split", "左右分割（左 div.panel が色面・右が本文）"),
+    ("layout-quote", "引用（大きな blockquote＋.quote-by）"),
+    ("layout-center", "締め・メッセージ（すべて中央揃え）"),
+    (
+        "layout-message",
+        "メッセージ（縦中央。cols の左 div.grow に statement、右に補足）",
+    ),
 ];
+
+/// スライド内の部品クラス（レイアウトの中で組み合わせる）。
+pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
+    (
+        "eyebrow",
+        "見出し上の小さなラベル（例 SECTION 01・KEY METRICS）",
+    ),
+    ("section-num", "章扉の大きな章番号（例 01）"),
+    (
+        "agenda",
+        "目次（ol。各 li の先頭に span.agenda-num を置き、続けて章名を書く）",
+    ),
+    ("agenda-num", "目次の番号（01・02…）"),
+    ("statement", "結論やミッションを言い切る大きな一文"),
+    (
+        "heading-bar",
+        "段・カードの先頭に置く色帯の見出し（p・並列の柱や事業を並べるとき）",
+    ),
+    (
+        "takeaway",
+        "本文スライド下端の結論の帯（p・1 文。section の最後に置く）",
+    ),
+    ("lead", "大きめのリード文"),
+    ("accent-bar", "見出し上の短いアクセント線（空の div）"),
+    ("cols", "子要素を等幅の横並びに（2〜4 列）"),
+    ("card", "淡い地の角丸カード"),
+    ("card-accent", "色面のカード（1 枚だけ強調したいとき）"),
+    ("stat-value", "大きな数値（card の中）"),
+    (
+        "unit",
+        "数値の単位（stat-value の中の span・例 98<span class=\"unit\">%</span>）",
+    ),
+    ("stat-label", "数値の説明"),
+    ("steps", "手順の縦並び（row を併記すると横並び）"),
+    ("step", "手順 1 つ（p.step-num と div の組）"),
+    ("step-num", "丸数字"),
+    ("tag", "小さなラベル（span）"),
+    ("quote-by", "引用の発言者"),
+    ("footnote", "スライド下端の出典・注記"),
+    ("accent", "文字をアクセント色に"),
+    ("muted", "文字を補助色に"),
+    ("small", "小さい文字"),
+    ("center", "中央揃え"),
+    ("grow", "cols の中でこの段を広く取る"),
+    (
+        "chart",
+        "縦棒グラフ（推移・4〜8 列）。div.chart-col を並べる",
+    ),
+    (
+        "chart-col",
+        "縦棒の 1 列（p.chart-value・div.chart-bar・p.chart-label の順）",
+    ),
+    ("chart-value", "棒の上の数値（unit 可）"),
+    ("chart-bar", "縦棒（h-N で高さ）"),
+    ("chart-label", "棒の下のラベル（年度など）"),
+    (
+        "hbars",
+        "横棒グラフ（項目の比較・3〜6 行）。div.hbar を並べる",
+    ),
+    (
+        "hbar",
+        "横棒の 1 行（p.hbar-label・div.hbar-fill・p.hbar-value の順）",
+    ),
+    ("hbar-label", "横棒の項目名"),
+    ("hbar-fill", "横棒（w-N で長さ）"),
+    ("hbar-value", "横棒の数値（unit 可）"),
+    (
+        "dim",
+        "chart-col・hbar・gantt-bar に付けて強調しない（比較の基準・過去の値）",
+    ),
+    (
+        "gantt",
+        "工程表（期間を 12 等分した列に棒を置く）。div.gantt-row を並べる",
+    ),
+    ("gantt-row", "工程表の 1 行（p.gantt-label と p.gantt-bar）"),
+    (
+        "gantt-scale",
+        "gantt-row に併記する目盛りの行（空の p.gantt-label と、from/span 付きの p で期間名）",
+    ),
+    ("gantt-label", "工程名"),
+    (
+        "gantt-bar",
+        "工程の棒（from-N・span-N で位置と長さ。中は期間など 8 字以内）",
+    ),
+    ("num", "表の数値の列（th・td に付けて右揃え）"),
+    ("total", "表の合計行（tr に付ける）"),
+];
+
+/// 値を刻んだクラスの族（接頭辞・最大値・説明）。棒の長さや工程の位置を style を使わずに渡す。
+pub const SCALE_CLASSES: &[(&str, u32, u32, &str)] = &[
+    (
+        "h-",
+        5,
+        100,
+        "chart-bar の高さ（最大値を 100 とした割合を 5 刻み: h-5〜h-100）",
+    ),
+    (
+        "w-",
+        5,
+        100,
+        "hbar-fill の長さ（最大値を 100 とした割合を 5 刻み: w-5〜w-100）",
+    ),
+    ("from-", 1, 12, "gantt の開始列（from-1〜from-12）"),
+    ("span-", 1, 12, "gantt の長さ（span-1〜span-12・既定 1）"),
+];
+
+/// クラスが値の族に入るか（接頭辞の後が刻みに合う数で、範囲に収まる）。見本の検査に使う。
+#[cfg(test)]
+fn is_scale_class(class: &str) -> bool {
+    SCALE_CLASSES.iter().any(|(prefix, step, max, _)| {
+        class
+            .strip_prefix(prefix)
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n >= *step && n <= *max && n % step == 0)
+    })
+}
 
 /// id がカタログにあるか（閉集合の照合・fail-closed）。
 pub fn is_known_theme(id: &str) -> bool {
     THEMES.iter().any(|t| t.id == id)
 }
 
-/// テーマ一覧＋見栄えの指針のプロンプト断片（ツール description に焼き込む）。
+/// 型の見本（クラス語彙だけで組んだ HTML）。モデルはこれを写して中身を差し替える。
+const EXAMPLES: &[(&str, &str)] = &[
+    (
+        "表紙",
+        r#"<section class="layout-title"><div class="accent-bar"></div><h1>2027年度 事業計画</h1><p class="lead">AI で現場の意思決定を 10 倍速くする<br>経営企画部 / 2026年12月</p></section>"#,
+    ),
+    (
+        "章扉",
+        r#"<section class="layout-section"><p class="section-num">01</p><h1>現状と課題</h1><p class="lead">なぜいま変える必要があるのか</p></section>"#,
+    ),
+    (
+        "目次",
+        r#"<section class="layout-content"><h2>目次</h2><ol class="agenda"><li><span class="agenda-num">01</span>現状と課題</li><li><span class="agenda-num">02</span>解決の方針</li><li><span class="agenda-num">03</span>進め方</li></ol></section>"#,
+    ),
+    (
+        "メッセージ",
+        r#"<section class="layout-message"><p class="eyebrow">MISSION</p><div class="cols"><div class="grow"><p class="statement">すべての判断を、根拠のあるものにする。</p></div><div><p>判断に必要な情報が散らばり、集めるだけで時間が過ぎている。</p><p>情報を一か所に集め、同じ根拠で素早く決められる状態をつくる。</p></div></div></section>"#,
+    ),
+    (
+        "見出し帯の段",
+        r#"<section class="layout-content"><h2>3 つの柱で業務を支える</h2><div class="cols"><div><p class="heading-bar">集める</p><p>文書とデータを一か所に集める</p></div><div><p class="heading-bar">任せる</p><p>定型業務を AI に任せる</p></div><div><p class="heading-bar">決める</p><p>根拠を揃えて論点を整理する</p></div></div><p class="takeaway">集めて任せた分だけ、人は決めることに時間を使える。</p></section>"#,
+    ),
+    (
+        "箇条書き",
+        r#"<section class="layout-content"><h2>探す時間が 1 日 1.5 時間ある</h2><ul><li>情報が部署ごとに散らばっている</li><li>数字が揃うまで平均 3 営業日</li></ul><p class="footnote">出典: 社内調査（2026年10月）</p></section>"#,
+    ),
+    (
+        "数値",
+        r#"<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>今期の成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div></div><p class="takeaway">満足度を保ったまま、処理を 3 倍速くできた。</p></section>"#,
+    ),
+    (
+        "ステップ",
+        r#"<section class="layout-content"><h2>進め方</h2><div class="steps row"><div class="step"><p class="step-num">1</p><div><h3>可視化</h3><p>情報を一か所に集める</p></div></div><div class="step"><p class="step-num">2</p><div><h3>自動化</h3><p>定型業務を AI に任せる</p></div></div></div></section>"#,
+    ),
+    (
+        "縦棒",
+        r#"<section class="layout-content"><h2>導入社数は 3 年で 2.4 倍に</h2><div class="chart"><div class="chart-col dim"><p class="chart-value">750<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年度</p></div><div class="chart-col dim"><p class="chart-value">1,200<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年度</p></div><div class="chart-col"><p class="chart-value">1,800<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年度</p></div></div><p class="takeaway">紹介経由の導入が増え、営業の人数を増やさずに伸びている。</p></section>"#,
+    ),
+    (
+        "工程表",
+        r#"<section class="layout-content"><h2>6 か月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-6">上期</p><p class="from-7 span-6">下期</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-4">2か月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-5 span-4">2か月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-9 span-4">2か月</p></div></div></section>"#,
+    ),
+    (
+        "内訳表",
+        r#"<section class="layout-content"><h2>初期 3,000 万円を 2 年で回収する</h2><table><thead><tr><th>項目</th><th class="num">金額（年）</th></tr></thead><tbody><tr><td>削減効果</td><td class="num">2,000万円</td></tr><tr><td>運用費</td><td class="num">▲500万円</td></tr><tr class="total"><td>純効果</td><td class="num">1,500万円</td></tr></tbody></table></section>"#,
+    ),
+    (
+        "左右分割",
+        r#"<section class="layout-split"><div class="panel"><p class="eyebrow">結論</p><h2>案 B で全社展開</h2></div><div><ul><li>初期費用を 75% 抑える</li><li>立ち上げが 6 か月早い</li></ul></div></section>"#,
+    ),
+];
+
+/// テーマ一覧＋レイアウト語彙＋見栄えの指針のプロンプト断片（ツール description に焼き込む）。
 ///
 /// design §4.8.3「テーマカタログとレイアウトパターンを閉集合で持ち、ツール定義に
 /// 変換可能サブセットの語彙として焼き込む」の実装。1280×720 の 16:9 キャンバス・
@@ -53,17 +230,68 @@ pub fn design_guidance() -> &'static str {
     static GUIDANCE: LazyLock<String> = LazyLock::new(|| {
         use std::fmt::Write as _;
         let mut s = String::from(
-            "本文 HTML は 1280×720（16:9）キャンバス前提で、h1/h2/h3/p/ul/li/table/div（イン\
-             ライン style）の基本要素だけで構成する（script 等は自動除去される）。見栄えの指針: \
-             1 スライド 1 メッセージ・大きな見出し（表紙 h1 は 64px 級、本文スライドは h2 40px \
-             級）・箇条書きは 5 点以内・十分な余白（div の padding で確保）・配色はテーマに合わ\
-             せてインライン style で指定する。利用可能な theme_id（この閉集合以外は指定不可）: ",
+            "【スライド HTML の書き方】1280×720（16:9）キャンバス。各スライドの html は最上位を 1 つの \
+             <section class=\"layout-…\"> にし、中は h1/h2/h3/p/ul/ol/li/table/blockquote/div/span/\
+             strong だけで組む（script 等は自動除去される）。配色・書体・文字サイズ・余白はテーマが\
+             当てるので **style 属性で色やフォントサイズを書かない**（テーマを切り替えても崩れず、\
+             pptx でもそのまま再現される）。見た目は次のクラスだけで作る。レイアウト: ",
+        );
+        for (i, (class, desc)) in LAYOUT_CLASSES.iter().enumerate() {
+            if i > 0 {
+                s.push_str(" / ");
+            }
+            let _ = write!(s, "{class}（{desc}）");
+        }
+        s.push_str("。部品: ");
+        for (i, (class, desc)) in COMPONENT_CLASSES.iter().enumerate() {
+            if i > 0 {
+                s.push_str(" / ");
+            }
+            let _ = write!(s, "{class}（{desc}）");
+        }
+        s.push_str("。値のクラス: ");
+        for (i, (_, _, _, desc)) in SCALE_CLASSES.iter().enumerate() {
+            if i > 0 {
+                s.push_str(" / ");
+            }
+            s.push_str(desc);
+        }
+        s.push_str("。見本: ");
+        for (i, (label, html)) in EXAMPLES.iter().enumerate() {
+            if i > 0 {
+                s.push(' ');
+            }
+            let _ = write!(s, "[{label}] {html}");
+        }
+        s.push_str(
+            " 【構成の指針】表紙（layout-title）で始め、lead に提出先・作成者・日付を書く。6 枚以上なら次に目次（agenda）を置く。章の区切りは \
+             layout-section に section-num で章番号を大きく出し、最後は layout-center で締める。\
+             ミッションや結論は statement で大きく言い切り、並列の柱や事業は heading-bar の段で並べる。\
+             カード・heading-bar の段・数値・手順を並べた本文スライドは、最後に takeaway を 1 つ置き、並べたものから言える示唆か次の行動を\
+             1 文（40 字以内）で書く（見出しの言葉や数値を繰り返さない。下半分が空いたスライドにしない）。\
+             本文スライドの eyebrow には目次の番号と章名をそのまま書く（例 01 現状と課題）と、いまどこにいるかが伝わる。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
+             比較は table か cols、結論は layout-split で見せる。数値の推移（年度・月）は chart の縦棒、項目どうしの比較は hbars の横棒、\
+             期間の長さや重なりがあるスケジュールは gantt、費用や効果の内訳は table（数値の列に num・最後に total の行）で図にする。\
+             h-/w- は最大値を 100 とした割合を 5 刻みに丸める（例 1,250 ÷ 1,800 ≒ 69 → h-70）。数値そのものは chart-value・hbar-value に書き、1 つのグラフの値は同じ単位・0 以上でそろえる（負の値や単位の違う値は表で示す）。\
+             gantt は期間全体を 12 列に割り振り（半年なら 1 か月 = 2 列、1 年なら 1 か月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で 12 列を埋める。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\
+             結論を 25 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
+             以内で 1 列目を行の見出し（項目名）にする。【分量】スライドは 1280×720 で、はみ出した分は切れる。\
+             見出しの下に置く部品の段は 1 つにする（カードの行の下に見出し帯の段や表を重ねない。載り切らなければスライドを分ける）。\
+             stat-value は数字と unit だけ（「約」「最大」などは stat-label へ）で、数字は 4 桁以内に収まる単位を選ぶ。\
+             unit は 2 字以内にし、「/年」のような期間は stat-label に書く。stat-value には必ず unit を付ける（件・社・名・% など）。\
+             合計・差・倍率・回収期間など数値どうしの関係を書くときは、書く前に検算して本文の数値と合わせる。「N 年で」は始点と終点の年度の差で数える（2022 年度→2026 年度は 4 年）。金額の単位は 1 つのデッキで万円・億円のどちらかにそろえ、「百」「千」だけの単位は使わない。\
+             「仮置き」「TBD」のような作業用の言葉はスライドに書かない。\
+             3〜4 列のカードと heading-bar の段は 1 行 12 字ほどで、要点を 1 文と、それを裏づける数値か具体例を箇条書き 2 点で書く（全体で 4〜6 行・段の高さを揃える）。\
+             文の途中に <br> を入れない（折り返しは幅に合わせて自動で決まる）。目次のスライドの見出しは「目次」にする。layout-center の言い切りは 1 文だけにする。\
+             出典は footnote に 1 行で書く。仮定・架空といった断り書きは毎枚に書かず、必要なら最後に 1 回だけ書く。ページ番号と全スライド共通のフッター（社名・資料名）はデッキの枠として\
+             表紙以外に自動で付くので、スライドの HTML には書かない。話す内容はスピーカーノート（notes）に書き、スライドには\
+             詰め込まない。【テーマ】資料の目的に合う theme_id を選ぶ（この閉集合以外は指定不可）: ",
         );
         for (i, t) in THEMES.iter().enumerate() {
             if i > 0 {
                 s.push_str(" / ");
             }
-            let _ = write!(s, "{}（{}: {}）", t.id, t.name, t.css_hint);
+            let _ = write!(s, "{}（{}: {}）", t.id, t.name, t.mood);
         }
         s.push('。');
         s
@@ -75,22 +303,93 @@ pub fn design_guidance() -> &'static str {
 mod tests {
     use super::*;
 
+    /// 見た目の正本（ビューア・エディタ・pptx が共有する CSS とテーマ）。
+    const DESIGN_TS: &str = include_str!("../../../web/src/lib/slides/design.ts");
+
     #[test]
     fn テーマは閉集合で照合できる() {
-        for t in THEMES {
-            assert!(is_known_theme(t.id));
+        for t in THEMES.iter() {
+            assert!(is_known_theme(&t.id));
         }
         assert!(!is_known_theme("bogus"));
         assert!(!is_known_theme(""));
     }
 
     #[test]
-    fn 指針に全テーマとキャンバス前提が載る() {
+    fn 指針に全テーマと語彙とキャンバス前提が載る() {
         let g = design_guidance();
-        for t in THEMES {
-            assert!(g.contains(t.id), "theme_id {} が指針に載る", t.id);
+        for t in THEMES.iter() {
+            assert!(g.contains(&t.id), "theme_id {} が指針に載る", t.id);
+        }
+        for (class, _) in LAYOUT_CLASSES.iter().chain(COMPONENT_CLASSES) {
+            assert!(g.contains(class), "クラス {class} が指針に載る");
         }
         assert!(g.contains("1280×720"));
         assert!(g.contains("箇条書きは 5 点以内"));
+    }
+
+    /// テーマの正本（themes.json）が読め、id が一意で空でない。
+    #[test]
+    fn テーマカタログが読める() {
+        assert!(!THEMES.is_empty());
+        let mut ids: Vec<&str> = THEMES.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids[0], "plain", "先頭が既定テーマ");
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), THEMES.len(), "id が重複しない");
+        assert!(THEMES
+            .iter()
+            .all(|t| !t.name.is_empty() && !t.mood.is_empty()));
+    }
+
+    /// 指針に載せたクラスは、すべて design.ts の CSS が実際に当てている（存在しない語彙を
+    /// モデルに教えない）。
+    #[test]
+    fn 指針のクラスはすべてcssに定義がある() {
+        for (class, _) in LAYOUT_CLASSES.iter().chain(COMPONENT_CLASSES) {
+            assert!(
+                DESIGN_TS.contains(&format!(".{class} "))
+                    || DESIGN_TS.contains(&format!(".{class},")),
+                "クラス .{class} の CSS が design.ts に無い"
+            );
+        }
+    }
+
+    /// 値のクラスの族は、design.ts が刻みごとに CSS を生成している（族の接頭辞の規則がある）。
+    #[test]
+    fn 値のクラスはcssに生成規則がある() {
+        for (prefix, _, _, _) in SCALE_CLASSES {
+            assert!(
+                DESIGN_TS.contains(&format!(".{prefix}${{n}}")),
+                "値のクラス .{prefix}N の CSS が design.ts に無い"
+            );
+        }
+        assert!(is_scale_class("h-5") && is_scale_class("w-100") && is_scale_class("from-12"));
+        assert!(!is_scale_class("h-7") && !is_scale_class("w-105") && !is_scale_class("from-0"));
+        assert!(!is_scale_class("span-13") && !is_scale_class("h-") && !is_scale_class("x-5"));
+    }
+
+    /// 見本は 1 つの layout section で、語彙外のクラスと style 属性を使わない。
+    #[test]
+    fn 見本は語彙の内側で書かれている() {
+        let known: Vec<&str> = LAYOUT_CLASSES
+            .iter()
+            .chain(COMPONENT_CLASSES)
+            .map(|(c, _)| *c)
+            .chain(["row", "panel"])
+            .collect();
+        for (label, html) in EXAMPLES {
+            assert!(html.starts_with("<section class=\"layout-"), "{label}");
+            assert!(!html.contains("style="), "{label}");
+            for attr in html.split("class=\"").skip(1) {
+                let classes = attr.split('"').next().unwrap_or_default();
+                for c in classes.split_whitespace() {
+                    assert!(
+                        known.contains(&c) || is_scale_class(c),
+                        "{label}: 語彙外のクラス {c}"
+                    );
+                }
+            }
+        }
     }
 }

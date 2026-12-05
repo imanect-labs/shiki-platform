@@ -2,7 +2,7 @@
 
 /// 砂箱エディタ ⇄ 親のブリッジ（親側・Task 11.2・PIT-23 と同型の信頼境界）。
 ///
-/// **砂箱発のメッセージは敵対的入力として扱う**: opaque origin の iframe から届く
+/// **砂箱発のメッセージは敵対的入力として扱う**: 別オリジンの iframe から届く
 /// データは型・サイズを検証してからのみ使う（fail-closed・未知メッセージは黙って破棄）。
 /// 通信は MessageChannel（handshake で port を iframe へ移譲・第三者へ渡らない）。
 
@@ -18,11 +18,87 @@ export interface ExportReport {
   rasterized: number;
 }
 
+/// 図の部品（棒グラフ・工程表）の選択状態。値はクラス（h-/w-/from-/span-）が持つ。
+export interface FigureState {
+  /// 棒の長さ（chart-bar の h- / hbar-fill の w-・5〜100）。棒を選んでいなければ null。
+  bar: number | null;
+  /// 工程表の帯の開始列・列数（from- / span-・1〜12）。帯を選んでいなければ null。
+  from: number | null;
+  span: number | null;
+  /// 帯の開始列・終わりの列の上にある目盛りの文字（`4〜6月` など）。目盛りの行が無い・その列に
+  /// 目盛りが無ければ null。
+  fromLabel: string | null;
+  endLabel: string | null;
+  /// グラフ（chart / hbars）の中を選んでいるか。
+  fit: boolean;
+  /// そのグラフの値がすべて読めて単位が揃い、棒を数値の比に合わせられるか。
+  fittable: boolean;
+}
+
+/// 選択要素の書式（砂箱 editor-sandbox/src/bridge.ts と対）。
+export interface SelectionState {
+  tag: string;
+  label: string;
+  isText: boolean;
+  retaggable: boolean;
+  isLayout: boolean;
+  editingText: boolean;
+  fontSize: number;
+  color: string;
+  backgroundColor: string;
+  textAlign: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+  figure: FigureState | null;
+}
+
+export interface EditorState {
+  canUndo: boolean;
+  canRedo: boolean;
+  editable: boolean;
+  /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
+  overflow: boolean;
+  selection: SelectionState | null;
+}
+
+export type EditorCommand =
+  | "undo"
+  | "redo"
+  | "delete"
+  | "duplicate"
+  | "move-up"
+  | "move-down"
+  | "select-parent"
+  | "deselect";
+
+export type FormatName = "bold" | "italic" | "underline" | "strike";
+export type TextKind = "h1" | "h2" | "h3" | "p";
+
 /// 親 → 砂箱。
 export type HostMessage =
-  | { type: "slide:load"; id: string; html: string; editable: boolean }
+  | { type: "slide:load"; id: string; html: string; editable: boolean; bg: string | null }
+  | { type: "slide:bg"; id: string; bg: string | null }
+  | { type: "deck:theme"; themeId: string }
+  | { type: "deck:chrome"; page: number; footer: string | null; pageNumbers: boolean }
   | { type: "deck:empty" }
-  | { type: "export:run"; slides: SlideData[]; title: string };
+  | { type: "cmd"; name: EditorCommand }
+  | { type: "insert"; block: string }
+  | { type: "format"; name: FormatName }
+  | { type: "style"; prop: "font-size" | "color" | "text-align" | "background-color"; value: string | null }
+  | { type: "text-kind"; tag: TextKind }
+  /// 図の値の増減（棒は 5% 単位の段数、帯は列数）。連打でも古い値を基準に上書きしないよう増減で送る。
+  | { type: "figure"; bar?: number; from?: number; span?: number }
+  | { type: "figure:fit" }
+  | { type: "flush" }
+  | {
+      type: "export:run";
+      slides: SlideData[];
+      title: string;
+      themeId: string;
+      chrome: { footer: string | null; pageNumbers: boolean };
+    };
 
 /// 砂箱 → 親（検証済み）。
 export type SandboxMessage =
@@ -30,8 +106,84 @@ export type SandboxMessage =
   | { type: "slide:changed"; id: string; html: string }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
+  | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   | { type: "export:error"; message: string };
+
+const shortString = (v: unknown, max = 64): v is string => typeof v === "string" && v.length <= max;
+
+/// 砂箱が報告する計算済みの色（getComputedStyle の rgb()/rgba()・hex）。アプリのページの
+/// style へ渡すので、url() などの資源参照を含み得る値は受け付けない（砂箱発は敵対的入力・PIT-23）。
+const CSS_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([0-9.,%\s/]+\)|transparent)$/i;
+const TEXT_ALIGNS = new Set(["left", "right", "center", "justify", "start", "end"]);
+const safeColor = (v: string) => (CSS_COLOR.test(v) ? v : "transparent");
+
+/// 範囲内の整数か（図のクラス値の検証）。
+const intIn = (v: unknown, min: number, max: number): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+
+/// 目盛りの文字の上限（砂箱が切り詰めて送る長さ）。
+const FIGURE_LABEL_MAX = 24;
+
+/// 図の選択状態を検証する。形や値域が崩れていれば「図ではない」（null）として扱い、
+/// 書式状態の残り（取り消し・太字など）は捨てない。
+function parseFigure(value: unknown): FigureState | null {
+  if (typeof value !== "object" || value === null) return null;
+  const f = value as Record<string, unknown>;
+  const opt = (v: unknown, min: number, max: number) => (v === null ? null : intIn(v, min, max) ? v : undefined);
+  const bar = opt(f.bar, 5, 100);
+  const from = opt(f.from, 1, 12);
+  const span = opt(f.span, 1, 12);
+  if (bar === undefined || from === undefined || span === undefined) return null;
+  if (typeof f.fit !== "boolean" || typeof f.fittable !== "boolean") return null;
+  const label = (v: unknown) => (v === null ? null : typeof v === "string" && v.length <= FIGURE_LABEL_MAX ? v : undefined);
+  const fromLabel = label(f.fromLabel);
+  const endLabel = label(f.endLabel);
+  if (fromLabel === undefined || endLabel === undefined) return null;
+  return { bar, from, span, fromLabel, endLabel, fit: f.fit, fittable: f.fittable };
+}
+
+/// 書式状態を検証する（型・長さが合わなければ破棄＝null。色・揃えは許した書式だけを通す）。
+function parseState(value: unknown): EditorState | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.canUndo !== "boolean" || typeof v.canRedo !== "boolean" || typeof v.editable !== "boolean") {
+    return null;
+  }
+  let selection: SelectionState | null = null;
+  if (v.selection !== null) {
+    if (typeof v.selection !== "object") return null;
+    const s = v.selection as Record<string, unknown>;
+    const bools = ["isText", "retaggable", "isLayout", "editingText", "bold", "italic", "underline", "strike"] as const;
+    const strings = ["tag", "label", "color", "backgroundColor", "textAlign"] as const;
+    if (!bools.every((k) => typeof s[k] === "boolean")) return null;
+    if (!strings.every((k) => shortString(s[k]))) return null;
+    if (typeof s.fontSize !== "number" || !Number.isFinite(s.fontSize) || s.fontSize < 0 || s.fontSize > 1000) {
+      return null;
+    }
+    selection = {
+      tag: s.tag as string,
+      label: s.label as string,
+      isText: s.isText as boolean,
+      retaggable: s.retaggable as boolean,
+      isLayout: s.isLayout as boolean,
+      editingText: s.editingText as boolean,
+      fontSize: s.fontSize,
+      // 書式外の色は捨てて透明扱いにする（oklch() 等の無害な値でもツールバー全体は止めない）。
+      color: safeColor(s.color as string),
+      backgroundColor: safeColor(s.backgroundColor as string),
+      textAlign: TEXT_ALIGNS.has(s.textAlign as string) ? (s.textAlign as string) : "left",
+      bold: s.bold as boolean,
+      italic: s.italic as boolean,
+      underline: s.underline as boolean,
+      strike: s.strike as boolean,
+      figure: parseFigure(s.figure),
+    };
+  }
+  // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
+  const overflow = v.overflow === true;
+  return { canUndo: v.canUndo, canRedo: v.canRedo, editable: v.editable, overflow, selection };
+}
 
 /// HTML ペイロードの上限（暴走・メモリ圧迫の遮断。1 スライドとして十分大きい）。
 const MAX_HTML_BYTES = 1_000_000;
@@ -87,6 +239,10 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
     }
     case "selection:clear":
       return { type: "selection:clear" };
+    case "state": {
+      const state = parseState(record.state);
+      return state ? { type: "state", state } : null;
+    }
     case "export:done": {
       const { blob } = record;
       const report = parseReport(record.report);

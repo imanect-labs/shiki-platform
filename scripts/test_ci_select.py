@@ -11,6 +11,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location("ci_select", Path(__file__).with_name("ci-select.py"))
 ci = importlib.util.module_from_spec(_spec)
@@ -75,6 +76,14 @@ class SelectTest(unittest.TestCase):
         self.assertFalse(sel["full"] or sel["rust"] or sel["python"])
         self.assertTrue(sel["web"] and sel["compose"])
         self.assertEqual(sel["packages"], [])
+
+    def test_web_file_read_by_a_crate_selects_that_crate(self):
+        # crates の外でもクレートが include_str! で読むファイル（スライドのテーマ定義）は、そのクレートを回す。
+        with mock.patch.object(ci, "CROSS_TREE_INPUTS", (("web/src/lib/slides/", "shiki-yui"),)):
+            sel = ci.select(self.members, ["web/src/lib/slides/themes.json"])
+        self.assertFalse(sel["full"])
+        self.assertTrue(sel["rust"] and sel["web"])
+        self.assertEqual(sel["packages"], ["shiki-yui"])
 
     def test_python_only(self):
         sel = ci.select(self.members, ["ingestion-worker/app/main.py"])

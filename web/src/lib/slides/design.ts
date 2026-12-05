@@ -1,0 +1,488 @@
+/// スライドのデザインシステム（テーマ × レイアウト）の単一定義（design §4.8.3）。
+///
+/// スライド HTML を描画する 3 面 — 閲覧フレーム（slide-frame.tsx）・編集キャンバス
+/// （editor-sandbox/src/main.ts）・pptx 計測ステージ（editor-sandbox/src/export.ts）— は
+/// すべて本モジュールの [`slideCss`] を使う。面ごとに CSS を書き分けると WYSIWYG と
+/// エクスポートの忠実度が崩れるため、ここ以外に描画用 CSS を持たない。
+///
+/// - **テーマ**（閉集合・`meta.theme_id`）は CSS 変数（`--slide-*`）の値の組。スライド HTML は
+///   色を直書きせず `var(--slide-accent)` やクラスで参照するので、テーマを切り替えると
+///   全スライドの配色・書体が一斉に変わる。テーマの値は themes.json が唯一の定義で、サーバの AI
+///   指針（crates/chat/src/slide_templates.rs）も同じファイルを読む。
+/// - **レイアウト/部品クラス**（閉集合）は AI 生成とエディタの挿入ブロックが共有する語彙。
+///   pptx へネイティブ変換できる範囲（背景・角丸・枠線・テキスト）だけで組み、擬似要素や
+///   transform・グラデーションは使わない（PIT-42）。
+///
+/// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
+
+import themeCatalog from "./themes.json";
+
+/// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
+export const SLIDE_WIDTH = 1280;
+export const SLIDE_HEIGHT = 720;
+
+export interface SlideTheme {
+  id: string;
+  /// 表示名（テーマ選択の UI）。
+  name: string;
+  /// 背景。
+  bg: string;
+  /// 本文の文字色。
+  fg: string;
+  /// 見出しの文字色。
+  heading: string;
+  /// アクセント（強調・図形・リストの記号）。
+  accent: string;
+  /// アクセント上の文字色。
+  accentFg: string;
+  /// 色面（セクション扉・左右分割の左・強調カード）。省略時はアクセント。
+  panel?: string;
+  /// 色面上の文字色。省略時は accentFg。
+  panelFg?: string;
+  /// アクセントの淡色（マーカー・タグの地）。不透明色で持つ（color-mix は pptx で解釈できない）。
+  accentSoft: string;
+  /// 補助テキスト。
+  muted: string;
+  /// カード・表見出しの地。
+  surface: string;
+  /// 罫線。
+  border: string;
+  /// 見出しの書体（CSS font-family）。
+  fontHeading: string;
+  /// 本文の書体。
+  fontBody: string;
+  /// pptx に書く書体名（PowerPoint で解決できる名前・見出し/本文）。
+  pptxHeading: string;
+  pptxBody: string;
+}
+
+const SANS =
+  '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", "YuGothic", Meiryo, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"';
+const SERIF =
+  '"Hiragino Mincho ProN", "Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "YuMincho", serif';
+const FONT_STACKS = { sans: SANS, serif: SERIF } as const;
+
+/// themes.json の 1 件（書体は sans/serif の鍵で持ち、CSS の font-family はここで当てる）。
+type ThemeEntry = Omit<SlideTheme, "fontHeading" | "fontBody"> & {
+  mood: string;
+  fontHeading: keyof typeof FONT_STACKS;
+  fontBody: keyof typeof FONT_STACKS;
+};
+
+/// テーマの閉集合（先頭が既定）。値の正本は themes.json（サーバの AI 指針
+/// crates/chat/src/slide_templates.rs も同じファイルを読む）。
+export const SLIDE_THEMES: readonly SlideTheme[] = (themeCatalog as ThemeEntry[]).map((t) => ({
+  ...t,
+  fontHeading: FONT_STACKS[t.fontHeading],
+  fontBody: FONT_STACKS[t.fontBody],
+}));
+
+export const DEFAULT_THEME_ID = SLIDE_THEMES[0].id;
+
+/// theme_id を解決する（未知・未指定は既定テーマ・fail-closed）。
+export function resolveTheme(id: unknown): SlideTheme {
+  return SLIDE_THEMES.find((t) => t.id === id) ?? SLIDE_THEMES[0];
+}
+
+/// 背景指定（`bg.color`）を安全な CSS 色として解釈する（url() 等の混入は拒否）。
+export function safeBackground(bg: Record<string, unknown> | null | undefined): string | undefined {
+  const color = bg?.color;
+  if (typeof color !== "string") return undefined;
+  const v = color.trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(v) || /^(rgb|rgba|hsl|hsla)\([\d\s.,%/]+\)$/.test(v)
+    ? v
+    : undefined;
+}
+
+/// 描画面ごとに共通のサニタイズ設定（DOMPurify・サーバ ammonia と同方針・PIT-40 第2層）。
+export const SLIDE_PURIFY_CONFIG = {
+  FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input", "style", "link", "meta"],
+  FORBID_ATTR: ["srcset", "formaction", "xlink:href"],
+  USE_PROFILES: { html: true, svg: true },
+};
+
+/// 2 色（`#rrggbb`）を比 w（0〜1・b の割合）で混ぜる。読めなければ a を返す。
+/// （CSS の color-mix は pptx の書き出しが読む計算値の形が違うので、ここで混ぜて渡す）
+function mixHex(a: string, b: string, w: number): string {
+  const rgb = (h: string) => (/^#[0-9a-f]{6}$/i.test(h) ? [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) : null);
+  const x = rgb(a);
+  const y = rgb(b);
+  if (!x || !y) return a;
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * w).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/// テーマの CSS 変数宣言（`--slide-*`）。
+function themeVars(t: SlideTheme): string {
+  return [
+    `--slide-bg:${t.bg}`,
+    `--slide-fg:${t.fg}`,
+    `--slide-heading:${t.heading}`,
+    `--slide-accent:${t.accent}`,
+    `--slide-accent-fg:${t.accentFg}`,
+    `--slide-accent-soft:${t.accentSoft}`,
+    `--slide-panel:${t.panel ?? t.accent}`,
+    `--slide-panel-fg:${t.panelFg ?? t.accentFg}`,
+    `--slide-muted:${t.muted}`,
+    `--slide-surface:${t.surface}`,
+    `--slide-border:${t.border}`,
+    // 比較の相手（dim）の棒。罫線の色では地に溶けて形が見えないので、文字の淡色へ寄せる。
+    `--slide-dim:${mixHex(t.border, t.muted, 0.3)}`,
+    `--slide-font-heading:${t.fontHeading}`,
+    `--slide-font-body:${t.fontBody}`,
+  ].join(";");
+}
+
+/// デッキの枠（全スライドに共通のフッターとページ番号）。値は `meta.footer` /
+/// `meta.page_numbers`（"off" で消す）から [`deckChrome`] で読む。
+export interface SlideChrome {
+  /// 1 始まりのページ番号。
+  page: number;
+  /// フッターの文言（資料名・著作権表記など）。空なら出さない。
+  footer?: string;
+  /// ページ番号を出すか。
+  pageNumbers: boolean;
+}
+
+/// フッターの文字数の上限（1 行に収める）。
+export const FOOTER_MAX_CHARS = 80;
+
+/// デッキのメタデータから枠の設定を読む（不正な値は出さない側に倒す）。
+export function deckChrome(meta: Record<string, unknown> | null | undefined): Omit<SlideChrome, "page"> {
+  // 入力欄にもこの値を出すので前後の空白は残し（打っている途中の空白を消さない）、描くときに落とす。
+  const footer = typeof meta?.footer === "string" ? meta.footer.slice(0, FOOTER_MAX_CHARS) : "";
+  return { footer: footer.trim() ? footer : undefined, pageNumbers: meta?.page_numbers !== "off" };
+}
+
+/// 枠の出し方（スライドの最上位のレイアウトで決まる）。表紙には出さない。色面の上では色面の文字色にする。
+export function chromeVariant(html: string): "none" | "panel" | "split" | "plain" {
+  const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
+  const classes = (m?.[1] ?? "").split(/\s+/);
+  if (classes.includes("layout-title")) return "none";
+  if (classes.includes("layout-section")) return "panel";
+  if (classes.includes("layout-split")) return "split";
+  return "plain";
+}
+
+const escapeHtml = (s: string): string =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/// スライド 1 枚の枠の HTML（出すものが無ければ空文字）。スライド本文の後ろ（重なり順で上）に置く。
+export function slideChromeHtml(html: string, chrome: SlideChrome | undefined): string {
+  if (!chrome || (!chrome.footer?.trim() && !chrome.pageNumbers)) return "";
+  const variant = chromeVariant(html);
+  if (variant === "none") return "";
+  const text = chrome.footer?.trim();
+  const footer = text ? `<span class="slide-footer">${escapeHtml(text)}</span>` : "";
+  const page = chrome.pageNumbers ? `<span class="slide-page">${chrome.page}</span>` : "";
+  return `<div class="slide-chrome" data-variant="${variant}" aria-hidden="true">${footer}${page}</div>`;
+}
+
+/// 枠の CSS（`el` = 枠の要素のセレクタ）。編集キャンバスでは枠を本文の外に置くため、テーマの変数も
+/// ここで当てる。
+export function slideChromeCss(el: string, theme: SlideTheme): string {
+  return `
+${el} {
+  ${themeVars(theme)};
+  position: absolute; left: 96px; right: 96px; bottom: 24px; z-index: 3; margin: 0;
+  display: flex; align-items: baseline; gap: 24px; pointer-events: none; user-select: none;
+  font-family: var(--slide-font-body); font-size: 14px; line-height: 1.2; color: var(--slide-muted);
+}
+${el} .slide-footer { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+${el} .slide-page { flex: none; margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
+${el}[data-variant="panel"] { color: var(--slide-panel-fg); }
+/* 左右分割ではフッターが左の色面（幅 42%）の上に載るので、色面の中に収める。 */
+${el}[data-variant="split"] .slide-footer { color: var(--slide-panel-fg); max-width: 400px; }
+`;
+}
+
+/// スライドの描画 CSS（`root` = スライド 1 枚を表す要素のセレクタ）。
+///
+/// root はキャンバス 1280×720 に固定し、既定は「余白つき・縦中央寄せ」の流し込み
+/// （レイアウトクラスを使わない素の HTML でも整って見える）。`.layout-*` を持つ最上位要素は
+/// キャンバス全面を占めて独自の配置をとる。
+export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): string {
+  const r = root;
+  const bg = bgOverride ?? "var(--slide-bg)";
+  return `
+${r} { ${themeVars(theme)}; }
+${r}, ${r} *, ${r} *::before, ${r} *::after { box-sizing: border-box; }
+${r} {
+  position: relative; width: ${SLIDE_WIDTH}px; height: ${SLIDE_HEIGHT}px; overflow: hidden; margin: 0;
+  display: flex; flex-direction: column; justify-content: center;
+  padding: 72px 96px;
+  font-family: var(--slide-font-body); color: var(--slide-fg); background: ${bg};
+  font-size: 26px; line-height: 1.55;
+  line-break: strict; word-break: auto-phrase; overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+${r} h1, ${r} h2, ${r} h3, ${r} h4 {
+  font-family: var(--slide-font-heading); color: var(--slide-heading);
+  margin: 0; text-wrap: balance;
+}
+${r} h1 { font-size: 64px; font-weight: 800; line-height: 1.2; letter-spacing: -0.01em; margin-bottom: 24px; }
+${r} h2 { font-size: 44px; font-weight: 700; line-height: 1.25; margin-bottom: 28px; }
+${r} h3 { font-size: 30px; font-weight: 700; line-height: 1.35; margin-bottom: 12px; }
+${r} h4 { font-size: 24px; font-weight: 700; line-height: 1.4; margin-bottom: 8px; }
+${r} p { margin: 0 0 14px; }
+/* 最後の行が 1 語だけ残る組みを避ける（和文は特に目立つ）。 */
+${r} p, ${r} li { text-wrap: pretty; }
+${r} ul, ${r} ol { margin: 0 0 14px; padding-left: 1.3em; }
+${r} li { margin: 0 0 12px; padding-left: 0.2em; }
+${r} li::marker { color: var(--slide-accent); font-weight: 700; }
+${r} a { color: var(--slide-accent); text-decoration: underline; text-underline-offset: 0.15em; }
+${r} strong, ${r} b { font-weight: 700; color: var(--slide-heading); }
+${r} mark { background: var(--slide-accent-soft); color: inherit; padding: 0 0.15em; border-radius: 4px; }
+${r} img { max-width: 100%; height: auto; border-radius: 12px; }
+${r} hr { border: 0; height: 2px; background: var(--slide-border); margin: 24px 0; }
+${r} blockquote {
+  margin: 0 0 16px; padding: 4px 0 4px 28px; border-left: 6px solid var(--slide-accent);
+  font-family: var(--slide-font-heading); color: var(--slide-heading);
+}
+${r} pre, ${r} code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+${r} code { font-size: 0.9em; background: var(--slide-surface); border-radius: 6px; padding: 0.1em 0.35em; }
+${r} pre { font-size: 20px; line-height: 1.5; background: var(--slide-surface); border-radius: 14px; padding: 20px 24px; margin: 0 0 16px; overflow: hidden; }
+${r} pre code { background: none; padding: 0; font-size: inherit; }
+/* 表は地を敷かない罫線だけの組み（角の無い形なので、角丸のカードと並べても不揃いにならない）。
+   見出し行はアクセントの太い下罫、先頭列は行の見出しとして太字・狭めの固定幅にする。 */
+${r} table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 22px; line-height: 1.45; margin: 0 0 16px; }
+${r} th, ${r} td { padding: 16px 20px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--slide-border); }
+${r} th { color: var(--slide-heading); font-weight: 700; padding-top: 0; border-bottom: 3px solid var(--slide-accent); }
+${r} tr > :first-child { width: 26%; padding-left: 0; }
+/* 左端と同じく右端も表の罫線の端に揃える（右寄せの数値の列が、罫線の端から浮かない）。 */
+${r} tr > :last-child { padding-right: 0; }
+${r} td:first-child { color: var(--slide-heading); font-weight: 700; }
+/* 値の列の強調は行見出しの太字と見分けがつくようアクセント色にする。 */
+${r} td:not(:first-child) strong, ${r} td:not(:first-child) b { color: var(--slide-accent); }
+${r} svg { max-width: 100%; }
+
+/* ── レイアウト（最上位・キャンバス全面） ── */
+${r} > [class*="layout-"] {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  padding: 72px 96px; background: ${bg};
+}
+${r} .layout-title { justify-content: center; }
+${r} .layout-title h1 { font-size: 80px; margin-bottom: 28px; }
+${r} .layout-section { justify-content: center; background: var(--slide-panel); color: var(--slide-panel-fg); }
+${r} .layout-section h1, ${r} .layout-section h2, ${r} .layout-section h3,
+${r} .layout-section .eyebrow, ${r} .layout-section .lead, ${r} .layout-section strong { color: var(--slide-panel-fg); }
+${r} .layout-section h1 { font-size: 72px; }
+${r} .section-num {
+  font-family: var(--slide-font-heading); font-size: 120px; font-weight: 800; line-height: 1;
+  letter-spacing: -0.03em; color: var(--slide-accent); margin: 0 0 24px;
+}
+${r} .layout-section .section-num { color: var(--slide-panel-fg); }
+${r} .layout-section .accent-bar { background: var(--slide-panel-fg); }
+${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
+/* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
+${r} .layout-content > h2 { margin-bottom: 48px; }
+/* 見出しの上のラベルは見出しの位置を動かさない（ラベルの有無で見出しが上下しない）。 */
+${r} .layout-message { justify-content: center; }
+/* 見出しの後ろに書かれたラベルも、同じ左上の章ラベルとして扱う（書く順でラベルの位置が変わらない）。 */
+${r} .layout-content > .eyebrow:is(:first-child, h2 + *), ${r} .layout-message > .eyebrow:first-child {
+  position: absolute; top: 40px; left: 96px; right: 96px; margin: 0;
+  border-left: 4px solid var(--slide-accent); padding-left: 12px; line-height: 1.2;
+}
+${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
+/* 締めの補足は下の段ほど弱く（リードの後ろの地の文がリードより明るく見えていた）。 */
+${r} .layout-center > .lead ~ p:not([class]) { font-size: 22px; color: var(--slide-muted); }
+${r} .layout-message > .cols { gap: 64px; align-items: center; }
+/* 言い切りと補足は 3:2（補足が 1 行 10 字ほどの細い段になっていた）。 */
+${r} .layout-message > .cols > .grow { flex: 3 1 0; }
+${r} .layout-message > .cols > :not(.grow) { flex: 2 1 0; }
+${r} .layout-quote { justify-content: center; }
+${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 46px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
+${r} .layout-split { flex-direction: row; padding: 0; }
+${r} .layout-split > * { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
+${r} .layout-split > * > .footnote { left: 72px; right: 72px; }
+${r} .layout-split > .panel:first-child > .footnote { left: 96px; }
+${r} .layout-split > .panel .footnote { color: var(--slide-panel-fg); }
+/* 色面の文字は他のスライドの左余白（96px）に揃える。 */
+${r} .layout-split > .panel:first-child { padding-left: 96px; }
+${r} .layout-split > .panel { background: var(--slide-panel); color: var(--slide-panel-fg); flex: 0 0 42%; }
+${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-split > .panel h3,
+${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
+
+/* ── 部品 ── */
+/* 字間は和文のラベルが間延びしない幅に留める（英字の大文字ラベルとも兼ねる）。 */
+${r} .eyebrow { font-size: 20px; font-weight: 700; letter-spacing: 0.08em; color: var(--slide-accent); margin: 0 0 16px; }
+${r} .lead { font-size: 30px; line-height: 1.55; color: var(--slide-muted); margin: 0 0 16px; }
+${r} .muted { color: var(--slide-muted); }
+${r} .accent { color: var(--slide-accent); }
+${r} .small { font-size: 20px; }
+${r} .accent-bar { width: 96px; height: 8px; border-radius: 4px; background: var(--slide-accent); margin: 0 0 32px; flex: none; }
+${r} .cols { display: flex; gap: 40px; align-items: stretch; margin: 0 0 16px; }
+${r} .cols > * { flex: 1 1 0; min-width: 0; }
+/* 見出しで始まる地の無い段は、上罫で段の始まりを示す（カードの段には付けない）。 */
+${r} .cols > div:not(.card):not(.card-accent):has(> h3:first-child) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
+${r} .cols > .grow { flex: 2 1 0; }
+/* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
+   （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
+${r} .cols:has(> :nth-child(3)) > * > p:not([class]), ${r} .cols:has(> :nth-child(3)) > * li { font-size: 22px; line-height: 1.6; }
+${r} .cols > * > ul, ${r} .cols > * > ol { padding-left: 1.1em; }
+/* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
+${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 20px; padding: 32px 36px; }
+${r} .card > :last-child { margin-bottom: 0; }
+${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 20px; padding: 32px 36px; }
+${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
+${r} .stat-value { font-family: var(--slide-font-heading); font-size: 72px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
+/* カードの中の数値はカードの幅に応じて下げる。単位は途中で折り返さず、収まらなければ単位ごと次の行へ送る
+   （3〜4 枚並びで「万円」が「万」と「円」に割れていた）。 */
+${r} .card, ${r} .card-accent { container-type: inline-size; }
+${r} .card .stat-value, ${r} .card-accent .stat-value { font-size: min(72px, 24cqi); }
+${r} .stat-value .unit { white-space: nowrap; }
+${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
+${r} .stat-label { font-size: 22px; color: var(--slide-muted); margin: 0; }
+${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
+${r} .steps.row { flex-direction: row; gap: 0; }
+${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
+/* 横並びの手順は番号の円を 1 本の線でつなぐ（各段の上罫を円の中心の高さに通す。擬似要素は pptx に
+   変換できないので罫線で描く）。最後の段は線を持たず、線は最後の円で終わる。 */
+${r} .steps.row > .step { border-top: 3px solid var(--slide-border); margin-top: 28px; padding-right: 32px; }
+${r} .steps.row > .step:last-child { border-top: 0; padding-top: 3px; padding-right: 0; }
+${r} .steps.row > .step > .step-num { margin-top: -29.5px; }
+${r} .step { display: flex; gap: 24px; align-items: flex-start; }
+${r} .steps.row .step { flex-direction: column; gap: 16px; }
+${r} .step p { margin: 0; color: var(--slide-muted); font-size: 22px; }
+${r} .step .step-num {
+  flex: none; width: 56px; height: 56px; border-radius: 28px; background: var(--slide-accent); color: var(--slide-accent-fg);
+  font-size: 26px; font-weight: 800; line-height: 56px; text-align: center; margin: 0;
+}
+${r} .step h3 { margin-bottom: 6px; }
+/* 段・カードの先頭に置く色帯の見出し。 */
+${r} .heading-bar {
+  background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 26px; font-weight: 700; line-height: 1.4;
+  text-align: center; border-radius: 4px; padding: 12px 20px; margin: 0 0 20px;
+}
+/* 見出しは本文より小さくしない（3 列以上は本文が 22px に下がるので、帯も 1 段下げる）。 */
+${r} .cols:has(> :nth-child(3)) > * > .heading-bar { font-size: 24px; }
+/* 地の無い段の先頭に置いた見出し帯は、段ごと淡い箱にして帯をその見出しにする（段が伸びても列の輪郭が残る）。
+   pptx で角の丸みがずれないよう、箱と帯は角を立てる。 */
+${r} .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child) {
+  background: var(--slide-surface); border: 1px solid var(--slide-border); padding: 0 24px 24px;
+}
+/* カードの先頭に置いた場合も同じ箱にそろえる（角丸のカードの内側に帯が浮く形と混ざらないように）。 */
+${r} :is(.card, .card-accent):has(> .heading-bar:first-child) { border-radius: 0; padding: 0 24px 24px; }
+${r} .cols > div:has(> .heading-bar:first-child) > .heading-bar { margin: -1px -25px 20px; border-radius: 0; }
+${r} .cols > .card-accent:has(> .heading-bar:first-child) > .heading-bar { margin: 0 -24px 20px; }
+/* 色面のカードの中では地と同じ色になって帯が消えるので、反転させる。 */
+${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(--slide-panel); }
+/* 本文スライドの結論の帯。本文の下端（注記 1 行分の上）に置き、面を閉じる（上の段は中身の高さのまま、見出しの下から始める。
+   段を帯まで伸ばすと、カードの中が空いたり、数値や手順の位置が中身の量で揺れたりした）。 */
+${r} .takeaway {
+  margin: auto 0 28px; padding: 18px 28px; background: var(--slide-surface); border-left: 6px solid var(--slide-accent);
+  font-family: var(--slide-font-heading); font-size: 24px; font-weight: 700; line-height: 1.5; color: var(--slide-heading);
+}
+${r} .layout-content > :has(+ .takeaway) { margin-bottom: 32px; }
+/* 結論を大きく言い切る一文（メッセージスライドの左など）。 */
+${r} .statement {
+  font-family: var(--slide-font-heading); font-size: 44px; font-weight: 800; line-height: 1.4;
+  color: var(--slide-heading); margin: 0 0 16px; text-wrap: balance;
+}
+/* 目次。番号は span.agenda-num に書く（擬似要素の連番は pptx に変換できない）。 */
+${r} .agenda { list-style: none; padding: 0; margin: 0; }
+${r} .agenda > li {
+  display: flex; align-items: baseline; gap: 32px; margin: 0; padding: 18px 0 18px;
+  border-bottom: 1px solid var(--slide-border); font-family: var(--slide-font-heading);
+  font-size: 30px; font-weight: 700; line-height: 1.4; color: var(--slide-heading);
+}
+${r} .agenda > li:first-child { padding-top: 0; }
+${r} .agenda-num {
+  flex: none; width: 2.2em; font-size: 36px; font-weight: 800; line-height: 1; color: var(--slide-accent);
+  letter-spacing: -0.02em;
+}
+${r} .tag { display: inline-block; font-size: 18px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
+${r} .quote-by { font-size: 24px; color: var(--slide-muted); margin: 0; }
+${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 16px; color: var(--slide-muted); margin: 0; }
+${r} .center { text-align: center; }
+${r} .grow { flex: 1 1 auto; }
+${chartCss(r)}`;
+}
+
+/// 図の値の刻み（棒の長さ・高さは最大値を 100 とした 5 刻みの割合）。
+const CHART_STEPS = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
+/// 工程表の目盛り（期間を 12 等分した列）。
+const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
+/// 縦棒の 100% の高さ（px）。
+const CHART_BAR_MAX = 240;
+
+/// 図の部品（縦棒・横棒・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
+/// 方針・テーマ追従・編集キャンバスで崩れない）。棒は地だけの要素なので、pptx でもそのまま図形になる。
+/// 角は立てる（pptx の角丸は 4 隅一律で、片側だけの丸みを再現できない）。
+function chartCss(r: string): string {
+  const each = (ns: number[], rule: (n: number) => string) => ns.map(rule).join("\n");
+  return `
+/* 縦棒（推移）。各列は 値・棒・ラベル の順で、ラベルの上罫が軸になる。ラベルの段は全列で共有し
+   （subgrid）、1 列だけラベルが 2 行に折り返しても軸と棒の下端は揃ったままにする。値は棒の真上に置く
+   （棒の高さを列の変数に写し、その分だけ値を持ち上げる）。 */
+${r} .chart {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto;
+  margin: 0 0 16px;
+}
+${r} .chart-col {
+  --chart-bar: ${CHART_BAR_MAX / 2}px;
+  grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
+  justify-items: center; min-width: 0;
+}
+${r} .chart-col > * { grid-row: 1; grid-column: 1; align-self: end; }
+${r} .chart-value {
+  margin: 0 0 calc(var(--chart-bar) + 8px); font-family: var(--slide-font-heading); font-size: 28px;
+  font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
+}
+${r} .chart-bar { width: 56%; max-width: 120px; height: ${CHART_BAR_MAX / 2}px; margin: 0; background: var(--slide-accent); }
+${r} .chart-col > .chart-label {
+  grid-row: 2; grid-column: 1; align-self: stretch; justify-self: stretch; margin: 0; padding-top: 10px;
+  border-top: 2px solid var(--slide-border); font-size: 20px; line-height: 1.4; text-align: center;
+  color: var(--slide-muted);
+}
+${each(CHART_STEPS, (n) => `${r} .chart-bar.h-${n} { height: ${(CHART_BAR_MAX * n) / 100}px; }`)}
+${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-bar: ${(CHART_BAR_MAX * n) / 100}px; }`)}
+/* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。ラベルと値の列幅は全行で共有し
+   （subgrid）、中身の幅に合わせる。固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた。 */
+${r} .hbars {
+  display: grid; grid-template-columns: fit-content(34%) minmax(0, 1fr) max-content;
+  row-gap: 24px; column-gap: 24px; margin: 0 0 16px;
+}
+${r} .hbars > * { grid-column: 1 / -1; }
+${r} .hbar { display: grid; grid-template-columns: subgrid; align-items: center; }
+${r} .hbar > * { margin: 0; }
+${r} .hbar-label { min-width: 4em; font-size: 24px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
+${r} .hbar-fill { height: 40px; width: 50%; background: var(--slide-accent); }
+${r} .hbar-value {
+  font-family: var(--slide-font-heading); font-size: 30px; font-weight: 800; line-height: 1.2;
+  color: var(--slide-heading); text-align: right; white-space: nowrap;
+}
+${each(CHART_STEPS, (n) => `${r} .hbar-fill.w-${n} { width: ${n}%; }`)}
+${r} :is(.chart-value, .hbar-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
+/* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
+${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
+${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-muted); }
+/* 工程表。期間を 12 等分した列に、開始（from-N）と長さ（span-N）で棒を置く。目盛りの行も同じクラスで書く。 */
+${r} .gantt { margin: 0 0 16px; }
+${r} .gantt-row {
+  display: grid; grid-template-columns: 22% repeat(12, minmax(0, 1fr)); align-items: center;
+  min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--slide-border);
+}
+${r} .gantt-row > * { grid-row: 1; margin: 0; }
+${r} .gantt-label { grid-column: 1; padding-right: 16px; font-size: 22px; font-weight: 700; line-height: 1.35; color: var(--slide-heading); }
+${r} .gantt-bar {
+  grid-column-end: span 1; padding: 8px 12px; background: var(--slide-accent); color: var(--slide-accent-fg);
+  font-size: 18px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-heading); }
+${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid var(--slide-accent); }
+${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 18px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
+${each(GANTT_COLS, (n) => `${r} .gantt-row > .from-${n} { grid-column-start: ${n + 1}; }`)}
+${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span ${n}; }`)}
+/* 内訳表。数値の列は右に揃え、合計行は直前の行の太い下罫と太字で区切る（地を塗ると、塗りの内側に字下げが要って
+   項目の左端が合計行だけずれる。pptx の表は下罫しか写せないので、合計行の上罫ではなく直前の行の下罫で引く）。 */
+${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* 項目と金額だけの内訳表は、項目の列を広く取る（既定の 26% では項目名が細かく折り返し、金額の列が空く）。 */
+${r} table:has(tr > :first-child + .num:last-child) tr > :first-child { width: 68%; }
+/* 途中の数値の列は狭く取る（残りの列と等分すると、右寄せの数値が項目名から離れて浮く）。 */
+${r} tr > .num:not(:first-child):not(:last-child) { width: 16%; }
+/* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
+${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
+${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
+${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
+`;
+}
