@@ -293,7 +293,7 @@ test("アシスタントパネルは左端のつまみで幅を変えられ、�
   // 開くと入力欄が遅れて（別チャンクの読み込み後に）自動でフォーカスを取る。下の handle.focus() は
   // プログラムのフォーカスなので、入力欄はそれを「利用者の操作」とみなさず奪い返す（useInteractedOutside）。
   // 奪われた後に → を押すと入力欄へ入って幅が変わらないので、自動フォーカスが済むのを待ってから移す。
-  await expect(panel.getByLabel("メッセージを入力")).toBeFocused({ timeout: 20_000 });
+  await expect(panel.getByLabel("メッセージを入力")).toBeFocused();
 
   // キーボード（→ で狭める）とダブルクリック（既定幅へ戻す）。
   await handle.focus();
