@@ -20,6 +20,11 @@ export function isolatedEditorOrigin(b1: string, parentOrigin: string): string |
   return origin === parentOrigin ? null : origin;
 }
 
+/// 砂箱エディタを使えない理由（閲覧へ切り替えるときの表示の出し分け）。
+/// - `not-deployed`: 砂箱から ready が来ない（バンドル未配備・読み込み失敗）
+/// - `same-origin`: 砂箱の配信オリジンが画面と同じ設定で、隔離が成立しないため起動しない
+export type EditorUnavailableReason = "not-deployed" | "same-origin";
+
 /// 現在の設定（`b1Origin()`）と親のオリジンから {@link isolatedEditorOrigin} を求める。
 export function editorOrigin(): string | null {
   return isolatedEditorOrigin(b1Origin(), window.location.origin);
