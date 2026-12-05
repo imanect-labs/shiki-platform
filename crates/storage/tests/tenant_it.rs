@@ -273,10 +273,14 @@ async fn setting_audit_rows_link_to_the_previous_hash() {
 
 /// 監査の INSERT が失敗したら設定も確定しない（書込と監査が同じ TX）。
 ///
-/// このテストのテナントの監査行だけを拒む一時トリガで INSERT を落とす（他のテストには効かない）。
+/// 監査行を拒むトリガで INSERT を落とす。`audit_log` への DDL は表全体のロックを取り、並行する他テストの
+/// 読み書きを待たせるので、**このテスト専用のデータベース**で行う（`outbox_gc_isolated_it` と同じ形）。
 #[tokio::test]
 async fn setting_rolls_back_when_audit_insert_fails() {
-    let Some(pool) = setup().await else { return };
+    let Some(db) = IsolatedDb::create().await else {
+        return;
+    };
+    let pool = db.pool.clone();
     let store = TenantStore::new(pool.clone());
     let tenant = format!("t{}", Uuid::new_v4().simple());
     store
@@ -312,16 +316,6 @@ async fn setting_rolls_back_when_audit_insert_fails() {
         .set_autonomous_bypass(&tenant, !bypass_before, "provisioner:test")
         .await;
 
-    // 後片付けを先に済ませる（アサーションで抜けてもトリガを残さない）。
-    sqlx::query(&format!("DROP TRIGGER {name} ON audit_log"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(&format!("DROP FUNCTION {name}()"))
-        .execute(&pool)
-        .await
-        .unwrap();
-
     assert!(retention.is_err(), "監査が失敗したら Err: {retention:?}");
     assert!(bypass.is_err(), "監査が失敗したら Err: {bypass:?}");
     let (days, bypass_after): (i32, bool) = sqlx::query_as(
@@ -334,4 +328,52 @@ async fn setting_rolls_back_when_audit_insert_fails() {
     assert_eq!(days, 90, "保持期間は元のまま");
     assert_eq!(bypass_after, bypass_before, "自律ポリシは元のまま");
     assert_eq!(audit_rows(&pool, &tenant).await, vec![]);
+    drop(store);
+    db.drop_db().await;
+}
+
+/// テスト専用のデータベース（マイグレーション済み）。最後に [`IsolatedDb::drop_db`] で消す。
+/// アサーションで抜けたときは残るが、名前に UUID を含むので次の実行と衝突しない（前例と同じ扱い）。
+struct IsolatedDb {
+    admin: PgPool,
+    name: String,
+    pool: PgPool,
+}
+
+impl IsolatedDb {
+    async fn create() -> Option<Self> {
+        let Ok(base) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+            eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+            return None;
+        };
+        let admin = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&base)
+            .await
+            .expect("connect");
+        let name = format!("shiki_tenant_audit_{}", Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&admin)
+            .await
+            .expect("create database");
+        let url = format!("{}/{name}", base.rsplit_once('/').expect("db url").0);
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .connect(&url)
+            .await
+            .expect("connect isolated");
+        sqlx::migrate!("../../migrations")
+            .run(&pool)
+            .await
+            .expect("migrate");
+        Some(Self { admin, name, pool })
+    }
+
+    async fn drop_db(self) {
+        self.pool.close().await;
+        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
+            .execute(&self.admin)
+            .await
+            .expect("drop database");
+    }
 }
