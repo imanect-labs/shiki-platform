@@ -23,23 +23,31 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
-/// 何もしない global default の subscriber を、プロセスで 1 回だけ置く。
+/// 何もしない global default の subscriber（フィルタなしの `Registry`）を、プロセスで 1 回だけ置く。
 ///
-/// tracing-core は、プロセスでまだ一度も dispatcher が登録されていない間（`has_just_one`）、
-/// callsite の interest を**ロックを取らずに**「最初に踏んだスレッドの default」だけで決める。
+/// tracing-core（0.1.36）は、登録済みの dispatcher が 1 つ以下の間（`has_just_one`）、callsite の
+/// interest を**ロックを取らずに**「その callsite を踏んだスレッドの default」だけで決める。
 /// `cargo test`（Coverage ジョブ）は 1 プロセスで並行にテストを回すので、subscriber の無い
-/// 別テストのスレッドが `rag.rerank` などを初めて踏んでいる最中に、このスレッドが最初の
-/// `set_default` をすると、別テストが計算した never が `set_default` 側の引き直しの後に書かれ、
-/// その callsite が never のまま固まる（span が作られず「span rag.rerank が無い」で落ちる）。
+/// 別テストのスレッドが `rag.rerank` などを初めて踏み、default（`NoSubscriber`）から never を
+/// 計算している最中に、こちらのスレッドが `set_default` して引き直すと、never が引き直しの後に
+/// 書かれ、その callsite が never のまま固まる（span が作られず「span rag.rerank が無い」で落ちる）。
 /// nextest はテストごとに別プロセスなので出ない。
 ///
-/// 先に global default を置けば `has_just_one` が外れ、以後の interest の計算と引き直しは
-/// dispatcher 一覧のロックで直列になるので、never で固まらない。**同じバイナリの全テストが
-/// 対象の callsite を踏む前に**呼ぶ必要がある（各テストの setup の冒頭で呼ぶ）。
+/// global default を置いても、それ 1 つの間は `has_just_one` のまま（ロックなしの経路が残る）。
+/// 効くのは、捕捉しないスレッドの default がこのフィルタなし `Registry` になり、その
+/// `register_callsite` が常に `Interest::always()` を返すから。ロックなしで計算しても never には
+/// ならないので、捕捉側の引き直しを never で上書きしない。フィルタ付きの subscriber では
+/// この性質が崩れるので、置くのはフィルタなしの `Registry` に限る。
+///
+/// global default を置く瞬間そのものは、subscriber の無いスレッドとまだ競合し得る。
+/// **同じバイナリで対象の callsite を踏むすべてのテスト（捕捉しないテストも含む）が、
+/// その callsite を踏む前に**呼ぶ必要がある（各テストの setup の冒頭で呼ぶ）。
+/// [`Captured::guard`] からは呼ばない（そこで初めて置くと、そのバイナリの他のテストとの
+/// 新しい競合点になる）。
 pub fn install_noop_global_subscriber() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        // 既に別の global default があっても has_just_one は外れているので、失敗は無視する。
+        // 既に別の global default があれば、それが default になる。置けなくても失敗は無視する。
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
     });
 }
@@ -79,10 +87,9 @@ pub struct Captured(Arc<Mutex<State>>);
 impl Captured {
     /// このスレッドの既定 subscriber にする（async テストは current-thread ランタイムで使う）。
     ///
-    /// 同じバイナリの他のテストが捕まえたい span を先に踏む場合は、それより前（各テストの
-    /// setup の冒頭）で [`install_noop_global_subscriber`] を呼んでおくこと。
+    /// 同じバイナリの他のテストが捕まえたい span を並行して踏み得るなら、その全テストの
+    /// setup の冒頭で [`install_noop_global_subscriber`] を呼んでおくこと（理由はその doc）。
     pub fn guard(&self) -> tracing::subscriber::DefaultGuard {
-        install_noop_global_subscriber();
         let sub = tracing_subscriber::registry().with(CaptureLayer(self.clone()));
         tracing::subscriber::set_default(sub)
     }
