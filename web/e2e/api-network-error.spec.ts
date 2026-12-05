@@ -1,5 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { apiFetch, toNetworkError } from "../src/lib/api";
+import { createRecord, runSql } from "../src/lib/data-api";
+import { runQuery as runCsvQuery } from "../src/lib/tabular-api";
 
 // 通信の失敗の文（#1225・純粋関数／fetch の差し替えだけ・ブラウザは使わない）。
 // サーバーに届かなかったとき、画面の誤りの文にブラウザーの英語（Failed to fetch など）を
@@ -24,10 +26,11 @@ test.afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-async function failWith(browserText: string, method?: string) {
+async function failWith(browserText: string, method?: string, readOnly?: boolean) {
   const original = new TypeError(browserText);
   stubFetch(() => Promise.reject(original));
-  const err = await apiFetch("/apps/x", method ? { method } : undefined).catch((e: unknown) => e);
+  const init = { ...(method ? { method } : {}), ...(readOnly === undefined ? {} : { readOnly }) };
+  const err = await apiFetch("/apps/x", init).catch((e: unknown) => e);
   return { err, original };
 }
 
@@ -69,9 +72,38 @@ test("応答が返れば（エラーの状態でも）そのまま返す", async
   expect(res.status).toBe(503);
 });
 
+test("データを変えない POST（readOnly: true）は読み取りの文、変える POST（readOnly: false・省略）は更新の文になる", async () => {
+  expect(((await failWith("Failed to fetch", "POST", true)).err as Error).message).toBe(READ_MESSAGE);
+  expect(((await failWith("Failed to fetch", "POST", false)).err as Error).message).toBe(UPDATE_MESSAGE);
+  expect(((await failWith("Failed to fetch", "POST")).err as Error).message).toBe(UPDATE_MESSAGE);
+});
+
+test("readOnly は fetch に渡さず、CSRF ヘッダの判定（method による）を変えない", async () => {
+  let seen: RequestInit | undefined;
+  globalThis.fetch = ((_url: string, init?: RequestInit) => {
+    seen = init;
+    return Promise.resolve(new Response("{}", { status: 200 }));
+  }) as typeof fetch;
+  await apiFetch("/search", { method: "POST", body: "{}", readOnly: true });
+  expect(seen).toBeDefined();
+  expect("readOnly" in (seen as object)).toBe(false);
+  expect(seen?.method).toBe("POST");
+  expect(seen?.credentials).toBe("include");
+});
+
+test("呼び出し元: 読むだけの POST（データの SQL・CSV の照会）は読み取りの文、行の追加は更新の文になる", async () => {
+  stubFetch(() => Promise.reject(new TypeError("Failed to fetch")));
+  const sqlErr = await runSql({ sql: "SELECT 1" } as Parameters<typeof runSql>[0]).catch((e: unknown) => e);
+  expect((sqlErr as Error).message).toBe(READ_MESSAGE);
+  const csvErr = await runCsvQuery("node-1", "SELECT 1").catch((e: unknown) => e);
+  expect((csvErr as Error).message).toBe(READ_MESSAGE);
+  const createErr = await createRecord("table-1", { name: "x" }).catch((e: unknown) => e);
+  expect((createErr as Error).message).toBe(UPDATE_MESSAGE);
+});
+
 test("toNetworkError は TypeError 以外（Error・文字列）を変えない", () => {
   const e = new Error("サーバーの誤り");
-  expect(toNetworkError(e)).toBe(e);
-  expect(toNetworkError(e, "POST")).toBe(e);
-  expect(toNetworkError("x")).toBe("x");
+  expect(toNetworkError(e, true)).toBe(e);
+  expect(toNetworkError(e, false)).toBe(e);
+  expect(toNetworkError("x", true)).toBe("x");
 });
