@@ -406,8 +406,9 @@ ${r} .cols > .grow { flex: 2 1 0; }
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
 ${r} .cols:has(> :nth-child(3)) > * > p:not([class]), ${r} .cols:has(> :nth-child(3)) > * li { font-size: 16px; line-height: 1.75; }
 ${r} .cols > * > ul, ${r} .cols > * > ol { padding-left: 1.1em; }
-/* 見出し帯のすぐ下の 1 行は、その段の要約として箇条より強く置く（同じ太さ・色だと箇条と区別が付かなかった）。 */
-${r} .cols > * > .heading-bar + p:not([class]) { font-weight: 700; color: var(--slide-heading); }
+/* 見出し帯のすぐ下の 1 行は、その段の要約として箇条より強く太く置く（同じ太さだと箇条と区別が
+   付かなかった）。色は段から継がせる（見出し色を当てると、色面のカードや帯の上で地と同色になる）。 */
+${r} .cols > * > .heading-bar + p:not([class]) { font-weight: 700; }
 /* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
 ${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px; padding: 24px 28px; }
 ${r} .card > :last-child { margin-bottom: 0; }
@@ -456,7 +457,10 @@ ${r} .step .step-num {
 }
 /* 工程の名前は見出しの色にし、差し色は番号の丸だけに使う（名前まで差し色だと、工程が並ぶほど
    差し色が面を占めていた）。 */
-${r} .step h3 { margin-bottom: 6px; color: var(--slide-heading); }
+${r} .step h3 { margin-bottom: 6px; }
+${r} :is(.layout-content, .layout-split) .step h3 { color: var(--slide-heading); }
+/* 色面（強調カード・分割の色帯）の上では、見出し色だと地と同色になるので色面の文字色にする。 */
+${r} :is(.card-accent, .layout-split > .panel) .step h3 { color: var(--slide-panel-fg); }
 /* 段・カードの先頭に置く色帯の見出し。 */
 ${r} .heading-bar {
   background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 18px; font-weight: 700; line-height: 1.5;
