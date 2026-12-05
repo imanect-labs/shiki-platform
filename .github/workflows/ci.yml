@@ -6,7 +6,8 @@ on:
   # changes ジョブ（scripts/ci-select.py の無視規則）が担い、そのとき動くのは changes・quality・ci-ok と、
   # 選択を持たない軽いジョブ（sdk・eval-app-builder・querylint）だけ。
   pull_request:
-  # マージキュー（下の ci-ok を required check にして使う）。PR は変更から選んだテストだけを回して速くし、選択の取りこぼしはマージ前の全量で止める
+  # マージキュー（下の ci-ok を required check にして使う）。PR は変更から選んだテストを回して速くし（Coverage を shard に
+  # 分けたときは workspace 全体のユニットテストも回す）、選択の取りこぼしはマージ前の全量で止める
   # （以前は main に入ってから selection-gap が事後に検知していた）。docs だけの変更はここでも何も回さない。
   merge_group:
     types: [checks_requested]
@@ -565,8 +566,8 @@ jobs:
     uses: ./.github/workflows/eval-app-builder.yml
 
   # main は全テストを計測して全体の行カバレッジ 80% で判定する。PR は changes ジョブが選んだテスト（shard に分けたときは
-  # workspace 全体のユニットテストも）を計測し、**変更した行**のカバレッジ 80% で判定する（全体の数値は選んだテストだけの値になり意味が無いため・
-  # #921 の human 決定）。
+  # workspace 全体のユニットテストも）を計測し、**変更した行**のカバレッジ 80% で判定する（全体の数値は全テストの値に
+  # ならず意味が無いため・#921 の human 決定）。
   #
   # 全量は 1 ジョブで 26〜41 分かかり CI の 1 周を決めていたので、changes ジョブが出す matrix（scripts/ci_shards.py）で
   # 4 つに分ける。全 shard が同じ `--workspace` で計装ビルドし（フィーチャの集合が揃うので関数の識別子が一致する）、
@@ -574,7 +575,7 @@ jobs:
   # 計測（profraw）を 1 つの profdata にまとめて上げ、shard 1 が全 target をビルドしたうえで、他の shard の完了を待って
   # それを受け取り、自分の計測と一緒に `cargo llvm-cov report` に渡す。判定（全体 80%・変更行 80%）と集計のしかたは
   # 1 ジョブのときと同じ。選択実行（PR）は、選んだテストの見積もりが 900 秒以下なら 1 shard で、今までどおり選んだ
-  # パッケージと脅威テストを `-p` で回す。超えたら全量と同じ形で、選んだパッケージの結合テストと脅威テストを分け、
+  # パッケージを `-p` で、脅威テストを `--workspace --test` で回す。超えたら全量と同じ形で、選んだパッケージの結合テストと脅威テストを分け、
   # shard 1 が workspace 全体のユニットテストを持つ（scripts/ci_shards.py の coverage_matrix）。
   coverage:
     name: "Coverage (cargo-llvm-cov, gate 80%) ${{ matrix.shard }}/${{ matrix.total }}"
@@ -909,6 +910,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
           FULL: ${{ needs.changes.outputs.full }}
+          SHARD_TOTAL: ${{ matrix.total }}
         run: |
           [ -f coverage-summary.txt ] || { echo "サマリ未生成のためスキップ"; exit 0; }
           marker='<!-- coverage-report -->'
@@ -923,7 +925,7 @@ jobs:
             if [ -f diff-coverage.md ]; then cat diff-coverage.md; else echo '変更行カバレッジは未計測です。'; fi
             echo
             if [ -n "$total_line" ]; then
-              if [ "$FULL" = "true" ]; then echo '全体（全テスト）:'; else echo '全体（参考・選んだテストだけの値）:'; fi
+              if [ "$FULL" = "true" ]; then echo '全体（全テスト）:'; elif [ "$SHARD_TOTAL" -gt 1 ]; then echo '全体（参考・選んだ結合テストと全ユニットテストの値）:'; else echo '全体（参考・選んだテストだけの値）:'; fi
               echo '```'
               echo "$total_line"
               echo '```'

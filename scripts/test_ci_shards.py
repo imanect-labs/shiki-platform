@@ -144,6 +144,24 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("x_it（a, b）", errors[0])
 
+    def test_explicit_test_targets_are_listed_and_checked_for_duplicates(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "crates/a/tests").mkdir(parents=True)
+            (root / "crates/b/tests").mkdir(parents=True)
+            (root / "crates/a/tests/x_it.rs").write_text("")
+            (root / "crates/b/tests/other.rs").write_text("")
+            (root / "crates/a/Cargo.toml").write_text('[package]\nname = "a"\n')
+            (root / "crates/b/Cargo.toml").write_text(
+                '[package]\nname = "b"\nautotests = false\n\n[[test]]\nname = "x_it"\npath = "tests/other.rs"\n')
+            members = {"a": {"dir": "crates/a"}, "b": {"dir": "crates/b"}}
+            # b は autotests = false なので tests/other.rs は名前にならず、[[test]] の x_it が入る。
+            self.assertEqual(ci_shards.crate_test_targets(root, "crates/b"), ["x_it"])
+            self.assertEqual(ci_shards.integration_tests(root, members), ["x_it"])
+            errors = ci.duplicate_test_target_errors(root, members)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("x_it（a, b）", errors[0])
+
     def test_integration_tests_follow_cargo_auto_discovery(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

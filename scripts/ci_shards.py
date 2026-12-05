@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import tomllib
 from pathlib import Path
 
 TIMINGS = "ci/test-timings.json"
@@ -101,12 +102,23 @@ def e2e_matrix(specs: list[str], timings: dict[str, float]) -> list[dict]:
 
 
 def integration_tests(root: Path, members: dict[str, dict]) -> list[str]:
-    """workspace の結合テストの target 名（Cargo の自動検出: tests/*.rs と tests/<名前>/main.rs）。
+    """workspace の結合テストの target 名。Cargo の自動検出（tests/*.rs と tests/<名前>/main.rs・`autotests = false`
+    なら無し）と、Cargo.toml の `[[test]]` で明示した名前。
 
     同じ名前の target が複数のクレートにあれば 1 つにまとめる（`--workspace --test X` は両方を回す）。"""
     names: set[str] = set()
     for info in members.values():
-        tests = root / info["dir"] / "tests"
+        names |= set(crate_test_targets(root, info["dir"]))
+    return sorted(names)
+
+
+def crate_test_targets(root: Path, crate_dir: str) -> list[str]:
+    """1 つのクレートの結合テストの target 名（重複なし・順は名前）。"""
+    manifest = root / crate_dir / "Cargo.toml"
+    data = tomllib.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
+    names = {t["name"] for t in data.get("test", []) if "name" in t}
+    if data.get("package", {}).get("autotests", True):
+        tests = root / crate_dir / "tests"
         names |= {p.stem for p in tests.glob("*.rs")}
         names |= {p.parent.name for p in tests.glob("*/main.rs")}
     return sorted(names)
