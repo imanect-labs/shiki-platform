@@ -373,9 +373,13 @@ fn memory_limit_alone_rejects_what_a_larger_limit_allows() {
     };
     let (out, _) = run_shared(src, tight, Duration::from_mins(2));
     assert!(!out.ok, "低い上限では成功しない: {:?}", out.value);
+    // 上限で線形メモリを伸ばせないと、QuickJS の確保が失敗して JS の "out of memory" 例外になる。
+    // 別の失敗（fuel・epoch・トラップ・他のスクリプトの誤り）を合格にしないよう、この形だけを認める。
+    let message = out.error.as_ref().map(|e| e.0.as_str()).unwrap_or_default();
     assert!(
-        !matches!(out.termination, Termination::Fuel | Termination::Epoch),
-        "fuel・epoch ではなくメモリ上限で止まる: {:?} {:?}",
+        message.contains("out of memory")
+            && !matches!(out.termination, Termination::Fuel | Termination::Epoch),
+        "メモリ上限で止まる（out of memory）: {:?} {:?}",
         out.termination,
         out.error
     );
