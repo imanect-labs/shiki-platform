@@ -32,6 +32,9 @@ import { cn } from "@/lib/utils";
 
 const IDLE_MS = 2500;
 
+/// 発表者ビューの欄見出し（黒地で読める濃さにする）。
+const PANEL_LABEL = "text-xs font-medium tracking-wider text-white/60";
+
 function formatElapsed(ms: number): string {
   const total = Math.floor(ms / 1000);
   const h = Math.floor(total / 3600);
@@ -48,12 +51,14 @@ function ControlButton({
   children,
   active,
   testId,
+  className,
 }: {
   label: string;
   onClick: () => void;
   children: React.ReactNode;
   active?: boolean;
   testId?: string;
+  className?: string;
 }) {
   return (
     <button
@@ -69,6 +74,7 @@ function ControlButton({
       className={cn(
         "flex size-10 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 md:size-9",
         active && "bg-white/15 text-white",
+        className,
       )}
     >
       {children}
@@ -503,6 +509,8 @@ export function PresentMode({
             onClick={() => setPresenter((p) => !p)}
             active={presenter}
             testId="present-presenter"
+            // 発表者ビューは狭い画面では出さない（隣に欄を置く幅が無い）ので、押せる形にもしない。
+            className="max-md:hidden"
           >
             <NotebookText className="size-[18px]" aria-hidden />
           </ControlButton>
@@ -561,25 +569,37 @@ export function PresentMode({
           className="flex w-[min(26rem,36vw)] shrink-0 flex-col gap-4 border-l border-white/10 bg-neutral-950 p-5 text-white max-md:hidden"
           data-testid="present-presenter-view"
         >
-          <div className="flex items-center justify-between">
+          {/* 発表者が手元で一番見るのは「いま何枚目か」と「何分経ったか」。操作バーは止まると隠れるので、
+              位置はここに常に大きく出す。 */}
+          <div className="flex items-start justify-between gap-4">
             <div>
-              <div className="text-[11px] font-medium uppercase tracking-wider text-white/45">経過時間</div>
-              <div className="text-3xl font-semibold tabular-nums">{formatElapsed(now - startedAt)}</div>
+              <div className={PANEL_LABEL}>経過時間</div>
+              <div className="flex items-center gap-1">
+                <div className="text-3xl font-semibold tabular-nums">{formatElapsed(now - startedAt)}</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartedAt(Date.now());
+                    setNow(Date.now());
+                  }}
+                  aria-label="経過時間をリセット"
+                  title="経過時間をリセット"
+                  className="rounded-md p-1.5 text-white/55 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  <RotateCcw className="size-4" aria-hidden />
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setStartedAt(Date.now());
-                setNow(Date.now());
-              }}
-              className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-white/60 hover:bg-white/10 hover:text-white"
-            >
-              <RotateCcw className="size-3.5" aria-hidden />
-              リセット
-            </button>
+            <div className="text-right">
+              <div className={PANEL_LABEL}>スライド</div>
+              <div className="text-3xl font-semibold tabular-nums" data-testid="present-presenter-counter">
+                {index + 1}
+                <span className="text-xl font-medium text-white/50"> / {slides.length}</span>
+              </div>
+            </div>
           </div>
           <div>
-            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-white/45">
+            <div className={cn(PANEL_LABEL, "mb-1.5")}>
               {next ? `次のスライド（${index + 2}）` : "最後のスライドです"}
             </div>
             {next ? (
@@ -597,9 +617,9 @@ export function PresentMode({
             )}
           </div>
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-white/45">ノート</div>
-            <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-lg leading-relaxed text-white/90">
-              {slide.notes.trim() || <span className="text-sm text-white/35">ノートなし</span>}
+            <div className={cn(PANEL_LABEL, "mb-1.5")}>ノート</div>
+            <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-xl leading-relaxed text-white/90">
+              {slide.notes.trim() || <span className="text-sm text-white/45">ノートなし</span>}
             </div>
           </div>
         </aside>

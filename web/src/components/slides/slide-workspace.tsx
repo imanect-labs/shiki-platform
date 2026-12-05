@@ -9,7 +9,7 @@
 ///   タッチかつ狭い画面では GrapesJS 編集を既定にせず閲覧表示にする（「それでも編集する」で切替）。
 /// - エクスポート・プレゼンの開始はページのクローム（⋯ / PC のバー）が持ち、状態だけ受け取る。
 
-import { ChevronLeft, ChevronRight, Eye, Pencil, TriangleAlert } from "lucide-react";
+import { ChevronLeft, ChevronRight, Eye, Pencil, Play, TriangleAlert } from "lucide-react";
 import * as React from "react";
 import type * as Y from "yjs";
 
@@ -254,9 +254,10 @@ export function SlideWorkspace({
           )}
         </div>
 
-        {/* スマホ（閲覧）: ストリップを指で送らなくても前後へ移れるように。 */}
+        {/* スマホ（閲覧）: ストリップを指で送らなくても前後へ移れるように。閲覧の次にすることは
+            見せること（発表）なので、⋯ を開かなくても始められるよう右端に置く。 */}
         {!editing ? (
-          <div className="flex items-center justify-center gap-3 py-1 md:hidden">
+          <div className="relative flex items-center justify-center gap-3 py-1 md:hidden">
             <Button
               type="button"
               variant="ghost"
@@ -282,6 +283,19 @@ export function SlideWorkspace({
             >
               <ChevronRight className="size-5" aria-hidden />
             </Button>
+            {slides.length > 0 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="absolute right-2 h-11 gap-1.5 px-3 text-foreground/80"
+                onClick={() => onPresentingChange(true)}
+                data-testid="slide-present-mobile"
+              >
+                <Play className="size-4 fill-current" aria-hidden />
+                プレゼン
+              </Button>
+            ) : null}
           </div>
         ) : null}
 

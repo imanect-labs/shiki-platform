@@ -266,9 +266,10 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await expect(grid).toBeHidden();
   await expect(counter).toHaveText("2 / 3");
 
-  // 発表者ビュー（P）: 次のスライドとノート欄が出る。
+  // 発表者ビュー（P）: 次のスライドとノート欄が出て、操作バーが隠れていても位置が読める。
   await page.keyboard.press("p");
   await expect(page.getByTestId("present-presenter-view")).toBeVisible();
+  await expect(page.getByTestId("present-presenter-counter")).toHaveText("2 / 3");
   await page.keyboard.press("p");
   await expect(page.getByTestId("present-presenter-view")).toBeHidden();
 
@@ -296,4 +297,38 @@ test("スライドが 0 枚のときはプレゼン・エクスポート・挿�
   await expect(thumbs(page)).toHaveCount(1);
   await expect(page.getByTestId("slide-present")).toBeEnabled();
   await expect(page.getByTestId("slide-insert")).toBeEnabled();
+});
+
+test.describe("スマホ", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("閲覧表示からそのままプレゼンを始められ、発表者ビューの切替は出さない", async ({ page }) => {
+    await loginViaKeycloak(page);
+    await page.goto("/drive");
+    const id = await page.evaluate(async (name) => {
+      const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+      const res = await fetch("/api/slides", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({
+          parent_id: null,
+          name,
+          content: {
+            version: 1,
+            slides: ["<h1>一枚目</h1>", "<h1>二枚目</h1>"].map((html) => ({ id: crypto.randomUUID(), html })),
+          },
+        }),
+      });
+      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+      return ((await res.json()) as { id: string }).id;
+    }, `${uniqueName("slides-mobile")}.slide`);
+    await page.goto(`/slides/${id}`);
+
+    await page.getByTestId("slide-present-mobile").click();
+    await expect(page.getByTestId("present-mode")).toBeVisible();
+    await expect(page.getByTestId("present-counter")).toHaveText("1 / 2");
+    await expect(page.getByTestId("present-presenter")).toBeHidden();
+    await page.getByTestId("present-close").click();
+    await expect(page.getByTestId("present-mode")).toBeHidden();
+  });
 });
