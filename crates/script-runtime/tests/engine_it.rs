@@ -373,13 +373,19 @@ fn memory_limit_alone_rejects_what_a_larger_limit_allows() {
     };
     let (out, _) = run_shared(src, tight, Duration::from_mins(2));
     assert!(!out.ok, "低い上限では成功しない: {:?}", out.value);
-    // 上限で線形メモリを伸ばせないと、QuickJS の確保が失敗して JS の "out of memory" 例外になる。
-    // 別の失敗（fuel・epoch・トラップ・他のスクリプトの誤り）を合格にしないよう、この形だけを認める。
-    let message = out.error.as_ref().map(|e| e.0.as_str()).unwrap_or_default();
+    // 上限で線形メモリを伸ばせないと、QuickJS の確保が失敗して JS の "out of memory" 例外になる
+    // （wasm のトラップではなく、ゲストが正常に返す script_error）。トラップ・fuel・epoch・他の
+    // スクリプトの誤りを合格にしないよう、この形だけを認める。
+    let (message, code) = out
+        .error
+        .as_ref()
+        .map(|e| (e.0.as_str(), e.1.as_str()))
+        .unwrap_or_default();
     assert!(
-        message.contains("out of memory")
-            && !matches!(out.termination, Termination::Fuel | Termination::Epoch),
-        "メモリ上限で止まる（out of memory）: {:?} {:?}",
+        out.termination == Termination::Completed
+            && code == "script_error"
+            && message.starts_with("Error: out of memory"),
+        "メモリ上限で止まる（JS の out of memory 例外）: {:?} {:?}",
         out.termination,
         out.error
     );
