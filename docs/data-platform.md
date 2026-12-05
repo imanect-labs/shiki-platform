@@ -1572,7 +1572,7 @@ GET /data/tables/{table_id}/stream?since=<delivery_seq>     (SSE)
 > event: stream.ready      id=<delivery_seq>   data={position}                  接続直後の再開位置
 > event: record.upserted   id=<delivery_seq>   data={record, derived}           record はマスク・派生値を購読者本人の権限で適用
 > event: record.removed    id=<delivery_seq>   data={record_id}                 値を含まない（PIT-73）
-> event: schema.changed    id=<delivery_seq>   data={table_id, schema_version}  受けたら取り直す（接続は閉じる）
+> event: schema.changed    id=<delivery_seq>   data={table_id, schema_version}  新しい版なら取り直す（接続は閉じる・下記）
 > event: stream.reset      id=<delivery_seq>   data={reason}                    手元を捨てて再取得（reason = retention / authz_changed / refresh / overflow / table_deleted。接続は閉じる）
 > event: awareness                              data={principal, record_id, field, at}  データを含まない（§9.5）
 > event: records.bulk_applied id=<delivery_seq> data={table_id}                一括取込で行が作られた（件数を含まない・取り直す・検証 D-11）
@@ -1586,6 +1586,13 @@ GET /data/tables/{table_id}/stream?since=<delivery_seq>     (SSE)
 >   （ミニアプリのトリガ・RAG は従来どおり 1 件ずつ受ける。ワークフローのデータ変更トリガは一括取込の行では発火しない・wait は起こす）。
 >   要約にまとめるのは作成行だけで、一括 upsert の更新行は 1 件の更新と同じく行ごとに配る。consumer は 1 回の claim を 500 件にして
 >   取込の直後の滞留を短くした（検証 D-14）
+> - **`schema.changed` の版で取り直すかを決める（#1167）**: ライブページングの `snapshot_seq`（§3.3）は読取の時点で
+>   **採番済み**の位置で、コミット済みでもリレーがまだ採番していない改訂を含まない（読取前の採番の追いつきはスナップショット
+>   読取の 1 ページ目だけ）。そのため、読取より前にコミットされた改訂が購読を始めた後に `schema.changed` として届くことがある。
+>   クライアントは、行を読み始める前に読んだテーブルの `schema_version` を覚えておき、届いた `schema_version` が**それ以下**
+>   なら反映済みの改訂として取り直さず、そのイベントの `id`（`delivery_seq`）を `since` にして購読を続ける（行はその版以上の
+>   スキーマで読んである）。**より新しい版、または版を読めない**ときだけスキーマ・閲覧者の文脈・行を取り直す。権限の変更・
+>   テーブルの削除は `stream.reset`（`authz_changed` / `table_deleted`）で届くので、この比較の対象にしない
 > - `keepalive` はコメント行の keep-alive に加えて送る名前つきのイベント（ブラウザの EventSource はコメント行を読めない）
 > - **配信の経路は HTTP/2 を前提にする（運用）**: 購読は表示中のタブごとに 1 本の長い接続を持つ。HTTP/1.1 では
 >   ブラウザが同じオリジンへの接続を 6 本までに制限するため、購読中のタブが 6 つあると 7 つ目のタブの REST・購読が
