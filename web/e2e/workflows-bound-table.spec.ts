@@ -153,6 +153,38 @@ async function hideFromList(page: Page, hidden: string): Promise<{ hits: () => n
   return { hits: () => hits };
 }
 
+/// キャンバスの表示位置（fitView のアニメーション）が落ち着くまで待つ（workflow-llm-form.spec と同じ）。
+/// 200 ミリ秒をおいた 2 回の読みが同じになるまで。
+async function settleViewport(page: Page) {
+  const read = () => page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
+  let prev = await read();
+  await expect
+    .poll(
+      async () => {
+        const cur = await read();
+        const still = cur === prev;
+        prev = cur;
+        return still;
+      },
+      { intervals: [200] },
+    )
+    .toBe(true);
+}
+
+/// キャンバスのブロック（きっかけを含む）を押して設定を開く。
+/// ブロックを押すとエディタはそのブロックへズームインする（canvas.tsx の onNodeClick）ため、直前に押したブロックの
+/// 寄り方しだいで次のブロックが画面の外に出る（transform なのでスクロールでは入らない・BUG-68 の flaky）。
+/// 押す前に「全体を表示」で全ブロックを画面に入れ、表示位置が止まってから押す。
+async function openOnCanvas(page: Page, label: string) {
+  await settleViewport(page);
+  await page.locator(".react-flow__controls-fitview").click();
+  await settleViewport(page);
+  const node = page.locator(".react-flow").getByText(label).first();
+  await expect(node).toBeInViewport();
+  await node.click();
+  await settleViewport(page);
+}
+
 test("束縛済みのテーブルが一覧に無くても、承認・data.*・きっかけの欄に名前と状態・列の選択肢が出る（BUG-68）", async ({
   page,
 }) => {
@@ -165,7 +197,7 @@ test("束縛済みのテーブルが一覧に無くても、承認・data.*・�
   await expect(canvas.getByText("上長の承認").first()).toBeVisible({ timeout: 15_000 });
 
   // データ変更のきっかけ（キャンバスの先頭にあるので最初に開く）: テーブルと「この状態になったとき」。
-  await canvas.getByText("テーブルの行の状態が変わったとき").first().click();
+  await openOnCanvas(page, "テーブルの行の状態が変わったとき");
   const triggerPanel = page.getByRole("complementary", { name: "きっかけの設定" });
   await expect(triggerPanel.getByRole("combobox", { name: "対象のテーブル" })).toContainText(s.tableName);
   expect(hidden.hits()).toBeGreaterThan(0);
@@ -174,7 +206,7 @@ test("束縛済みのテーブルが一覧に無くても、承認・data.*・�
   await expect(toState).toBeEnabled();
 
   // 承認を待つブロック: テーブル・進める状態・相手の列・受信箱に出す列。
-  await canvas.getByText("上長の承認").first().click();
+  await openOnCanvas(page, "上長の承認");
   const panel = page.getByRole("complementary", { name: "ブロックの設定" });
   await expect(panel.getByRole("combobox", { name: "承認するテーブル" })).toContainText(s.tableName);
   const approveTo = panel.getByRole("combobox", { name: "承認したときに進める状態" });
@@ -198,7 +230,7 @@ test("束縛済みのテーブルが一覧に無くても、承認・data.*・�
   await page.keyboard.press("Escape");
 
   // data.transition: テーブルと次の状態の選択肢。
-  await canvas.getByText("受け付ける").first().click();
+  await openOnCanvas(page, "受け付ける");
   await expect(panel.getByRole("combobox", { name: "対象のテーブル" })).toContainText(s.tableName);
   const nextState = panel.getByRole("combobox", { name: "次の状態" });
   await expect(nextState).toContainText("受付");
@@ -207,7 +239,7 @@ test("束縛済みのテーブルが一覧に無くても、承認・data.*・�
   await page.keyboard.press("Escape");
 
   // data.record.update: テーブルと列の参照名・変更する値の例。
-  await canvas.getByText("件名を書き換える").first().click();
+  await openOnCanvas(page, "件名を書き換える");
   await expect(panel.getByRole("combobox", { name: "対象のテーブル" })).toContainText(s.tableName);
   await expect(panel.getByText(/列の参照名:/)).toContainText("approver（承認者）");
   await expect(panel.getByTestId("workflow-status-field-hint")).toContainText("「状態」");
@@ -257,13 +289,13 @@ test("束縛済みのテーブルを読めない（無い・削除された）�
   const NOTE = "このテーブルを読めません（または削除されました）";
 
   // データ変更のきっかけ（キャンバスの先頭にあるので最初に開く）。
-  await canvas.getByText("テーブルの行の状態が変わったとき").first().click();
+  await openOnCanvas(page, "テーブルの行の状態が変わったとき");
   const triggerPanel = page.getByRole("complementary", { name: "きっかけの設定" });
   await expect(triggerPanel.getByRole("combobox", { name: "対象のテーブル" })).toContainText("読めないテーブル");
   await expect(triggerPanel.getByTestId("workflow-table-note")).toHaveText(NOTE);
 
   // 承認を待つブロック: テーブルの欄が読めないと言い、依存する欄は「先にテーブルを選んでください」と言わない。
-  await canvas.getByText("上長の承認").first().click();
+  await openOnCanvas(page, "上長の承認");
   const panel = page.getByRole("complementary", { name: "ブロックの設定" });
   await expect(panel.getByRole("combobox", { name: "承認するテーブル" })).toContainText("読めないテーブル");
   await expect(panel.getByTestId("workflow-table-note")).toHaveText(NOTE);
@@ -273,7 +305,7 @@ test("束縛済みのテーブルを読めない（無い・削除された）�
   await expect(panel.getByText("テーブルを読めないため選べません")).toHaveCount(3);
 
   // data.* のブロックも同じ。一覧から選び直せば注記は消え、状態の選択肢が出る。
-  await canvas.getByText("受け付ける").first().click();
+  await openOnCanvas(page, "受け付ける");
   const tableField = panel.getByRole("combobox", { name: "対象のテーブル" });
   await expect(tableField).toContainText("読めないテーブル");
   await expect(panel.getByTestId("workflow-table-note")).toHaveText(NOTE);
@@ -295,8 +327,7 @@ test("テーブル ID を手で打つ途中では 1 件ずつ取りに行かず�
     if (r.method() === "GET" && m && m[1] !== s.tableId) single.push(m[1]);
   });
   await page.goto(`/workflows/${s.workflowId}`);
-  const canvas = page.locator(".react-flow");
-  await canvas.getByText("受け付ける").first().click();
+  await openOnCanvas(page, "受け付ける");
   const panel = page.getByRole("complementary", { name: "ブロックの設定" });
   await panel.getByRole("button", { name: "前の結果から指定する" }).click();
   const input = panel.getByRole("textbox", { name: "対象のテーブル", exact: true });
