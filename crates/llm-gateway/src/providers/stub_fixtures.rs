@@ -25,6 +25,16 @@ pub(super) fn yui_reply(kind: &str) -> String {
                 "```ui\napp 経費の申請\n## 申請\n金額 = number 必須 円 as amount\n区分 = choice 交通費 | 交際費 as category\nbutton 申請する -> workflow {name}\n## 相談\n内容 = textarea 必須\nbutton 相談する -> chat\n```"
             )
         }
+        // 2 つのワークフローのボタンだけの app（`form2 名前1 | 名前2`・同じワークフローを別の名前で指す図の保存の検証用）。
+        k if k.starts_with("form2 ") => {
+            let rest = k.strip_prefix("form2").unwrap_or("");
+            let (a, b) = rest.split_once('|').unwrap_or((rest, rest));
+            format!(
+                "```ui\napp 経費の申請\n金額 = number 必須 円 as amount\n区分 = choice 交通費 | 交際費 as category\nbutton 申請する -> workflow {}\nbutton 急ぎで申請する -> workflow {}\n```",
+                a.trim(),
+                b.trim()
+            )
+        }
         // ワークフローを起動するボタンだけの app（「アプリとして保存」の e2e 用・#604）。
         k if k.starts_with("form ") => {
             let name = k.strip_prefix("form").unwrap_or("").trim();
