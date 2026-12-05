@@ -3,6 +3,7 @@
 //! `service.rs`（親）が持つ struct/フィールド/自由関数を `use super::*` で参照する。
 
 // 分割した impl ブロック。親 `service.rs` の struct/フィールド/自由関数/型 import を総取りする。
+use super::lock_set::{lock_nodes, LockMode, LockSpec};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::audit::AuditAction;
@@ -499,29 +500,21 @@ pub(crate) async fn lock_parent_for_create(
     ctx: &AuthContext,
     parent_id: Uuid,
 ) -> Result<(), StorageError> {
-    let mut ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT ancestor FROM node_closure WHERE tenant_id = $1 AND org = $2 AND descendant = $3",
+    // 祖先の集合は押さえた後に読み直して確かめる（押さえる前に親が移動すると、新しい祖先を押さえないまま
+    // closure の挿入の外部キーの検査で取りに行き、昇順を外れる・#1205）。
+    let locked = lock_nodes(
+        conn,
+        ctx,
+        LockSpec {
+            ancestors_of: Some(parent_id),
+            ..LockSpec::default()
+        },
+        LockMode::Share,
     )
-    .bind(ctx.tenant_id())
-    .bind(ctx.org())
-    .bind(parent_id)
-    .fetch_all(&mut *conn)
     .await?;
-    if !ids.contains(&parent_id) {
-        ids.push(parent_id);
-    }
-    let live: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, kind FROM node \
-         WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 AND deleted_at IS NULL \
-         ORDER BY id FOR SHARE",
-    )
-    .bind(&ids)
-    .bind(ctx.org())
-    .bind(ctx.tenant_id())
-    .fetch_all(&mut *conn)
-    .await?;
-    match live.iter().find(|(id, _)| *id == parent_id) {
-        Some((_, kind)) if kind == "folder" => Ok(()),
+    match locked.row(parent_id) {
+        Some(n) if n.deleted_at.is_some() => Err(StorageError::NotFound),
+        Some(n) if n.kind == "folder" => Ok(()),
         Some(_) => Err(StorageError::Invalid("親がフォルダではありません".into())),
         None => Err(StorageError::NotFound),
     }

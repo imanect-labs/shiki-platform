@@ -389,21 +389,7 @@ async fn create_folder_and_move_into_it_do_not_deadlock() {
     let moved = new_folder(&c, &ctx, None, "m").await;
 
     // 作成と同じ名前の行を、別の接続で commit せずに入れておく（作成の node の挿入が一意索引で待つ）。
-    let mut holder = c.pool.begin().await.unwrap();
-    sqlx::query(
-        "INSERT INTO node (org, tenant_id, kind, name, parent_id, created_by, updated_by) \
-         VALUES ($1, $2, 'folder', 'late', $3, 'holder', 'holder')",
-    )
-    .bind(ctx.org())
-    .bind(ctx.tenant_id())
-    .bind(p)
-    .execute(&mut *holder)
-    .await
-    .unwrap();
-    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *holder)
-        .await
-        .unwrap();
+    let (holder, holder_pid) = hold_same_name(&c, &ctx, p, "late").await;
 
     let create = {
         let svc = c.service.clone();
@@ -439,6 +425,39 @@ async fn create_folder_and_move_into_it_do_not_deadlock() {
     assert!(linked, "作ったフォルダの closure が祖先 a に張られている");
 }
 
+/// `parent` の下に `name` の行を別の接続で入れ、commit せずに握る（同じ名前の作成の node の挿入が一意索引で待つ）。
+///
+/// 親への外部キーの検査は commit まで遅らせる。遅らせないと、この INSERT が親に `FOR KEY SHARE` を取り、親を
+/// `FOR UPDATE` で押さえる修正前の作成が一意索引の検査より前（親のロック）で止まり、狙った順にならない。
+async fn hold_same_name(
+    c: &Ctx,
+    ctx: &AuthContext,
+    parent: Uuid,
+    name: &str,
+) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut holder = c.pool.begin().await.unwrap();
+    sqlx::query("SET CONSTRAINTS node_tenant_id_parent_id_fkey DEFERRED")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO node (org, tenant_id, kind, name, parent_id, created_by, updated_by) \
+         VALUES ($1, $2, 'folder', $3, $4, 'holder', 'holder')",
+    )
+    .bind(ctx.org())
+    .bind(ctx.tenant_id())
+    .bind(name)
+    .bind(parent)
+    .execute(&mut *holder)
+    .await
+    .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+    (holder, pid)
+}
+
 /// `holder_pid` の接続を待っている接続が現れるまで待ち、その pid を返す。
 async fn await_blocked_pid(pool: &PgPool, holder_pid: i32) -> i32 {
     for _ in 0..600 {
@@ -455,4 +474,202 @@ async fn await_blocked_pid(pool: &PgPool, holder_pid: i32) -> i32 {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("行ロックを待つ接続が現れませんでした");
+}
+
+/// ルート直下に 2 つのフォルダを作り、id が `lo < hi` の組になるまで作り直す（1 回で当たる確率は 1/2）。
+async fn ordered_roots(c: &Ctx, ctx: &AuthContext, tag: &str) -> (Uuid, Uuid) {
+    for i in 0..20 {
+        let x = new_folder(c, ctx, None, &format!("{tag}x{i}")).await;
+        let y = new_folder(c, ctx, None, &format!("{tag}y{i}")).await;
+        if x < y {
+            return (x, y);
+        }
+    }
+    panic!("id の大小がそろう組が 20 回のうちに作れませんでした");
+}
+
+/// (5) 作成が親のロックを待つ間に、親がより小さい id の祖先 `n` の下へ移動しても、作成は新しい祖先を
+/// 押さえ直すので、続けて `n` を押さえて親を待つ移動とデッドロックにならない（#1205 のレビュー D1）。
+#[tokio::test]
+async fn create_survives_parent_moved_under_lower_ancestor() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c).await;
+    let (n, p) = ordered_roots(&c, &ctx, "d1").await;
+    let moved = new_folder(&c, &ctx, None, "m").await;
+
+    // 作成を、親を押さえた後の node の挿入（一意索引）で止められるようにしておく。
+    let (holder, holder_pid) = hold_same_name(&c, &ctx, p, "late").await;
+    // 1 本目の移動（p を n の下へ）を、行を押さえた後の監査のチェーンで止める。
+    let (chain, key) = hold_advisory(
+        &c.pool,
+        "audit_chain:",
+        &format!("{}|{}", ctx.tenant_id(), ctx.org()),
+    )
+    .await;
+    let mv1 = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.move_folder(&ctx, p, Some(n), None).await })
+    };
+    let mover_pid = await_advisory_waiter(&c.pool, key).await;
+    // 作成は、移動前の祖先の集合（p だけ）を読んで、p のロックで移動を待つ。
+    let create = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.create_folder(&ctx, Some(p), "late", None).await })
+    };
+    await_blocked_by(&c.pool, mover_pid).await;
+    chain.rollback().await.unwrap();
+    mv1.await.unwrap().expect("1 本目の移動");
+    // 作成は押さえ直した後、node の挿入で握った行を待つ。
+    let creator_pid = await_blocked_pid(&c.pool, holder_pid).await;
+    // 2 本目の移動（m を p の下へ）は、新しい祖先 n と p を昇順に押さえに行き、作成を待つ。
+    let mv2 = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.move_folder(&ctx, moved, Some(p), None).await })
+    };
+    await_blocked_by(&c.pool, creator_pid).await;
+
+    holder.rollback().await.unwrap();
+    let created = create.await.unwrap().expect("作成はデッドロックで落ちない");
+    mv2.await
+        .unwrap()
+        .expect("2 本目の移動はデッドロックで落ちない");
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM node_closure \
+         WHERE tenant_id = $1 AND ancestor = $2 AND descendant = $3 AND depth = 2)",
+    )
+    .bind(ctx.tenant_id())
+    .bind(n)
+    .bind(created.id)
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert!(
+        linked,
+        "作ったフォルダの closure が新しい祖先 n に張られている"
+    );
+}
+
+/// 論理削除を、配下を押さえた後の監査のチェーンで止めて始める。返すのは (握った Tx, 論理削除の pid, タスク)。
+async fn soft_delete_paused(
+    c: &Ctx,
+    ctx: &AuthContext,
+    folder: Uuid,
+) -> (
+    sqlx::Transaction<'static, sqlx::Postgres>,
+    i32,
+    tokio::task::JoinHandle<Result<(), StorageError>>,
+) {
+    let (chain, key) = hold_advisory(
+        &c.pool,
+        "audit_chain:",
+        &format!("{}|{}", ctx.tenant_id(), ctx.org()),
+    )
+    .await;
+    let task = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.soft_delete_folder(&ctx, folder, None).await })
+    };
+    let pid = await_advisory_waiter(&c.pool, key).await;
+    (chain, pid, task)
+}
+
+/// (6) 復元が始まった時点で論理削除がまだ commit していなくても、復元は論理削除の押さえた行を待ち、commit の後の
+/// 値（新しい削除バッチ）で配下ごと戻す（#1205 のレビュー D2）。
+#[tokio::test]
+async fn restore_waits_for_uncommitted_soft_delete() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c).await;
+    let folder = new_folder(&c, &ctx, None, "f").await;
+    let child = new_folder(&c, &ctx, Some(folder), "g").await;
+
+    let (chain, deleter_pid, delete) = soft_delete_paused(&c, &ctx, folder).await;
+    let restore = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.restore_folder(&ctx, folder, None).await })
+    };
+    await_blocked_by(&c.pool, deleter_pid).await;
+    chain.rollback().await.unwrap();
+    delete.await.unwrap().expect("論理削除");
+    restore
+        .await
+        .unwrap()
+        .expect("論理削除の commit の後の値で復元する");
+    assert!(!is_deleted(&c, &ctx, folder).await, "フォルダが戻る");
+    assert!(!is_deleted(&c, &ctx, child).await, "同じバッチの配下も戻る");
+}
+
+/// (7) 子のフォルダの復元が祖先を押さえている間に祖先の論理削除を始めると、論理削除は復元の commit を待ち、
+/// 戻した子にも印を付ける（#1205 のレビュー S1）。
+#[tokio::test]
+async fn ancestor_soft_delete_waits_for_child_restore() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c).await;
+    let a = new_folder(&c, &ctx, None, "a").await;
+    let b = new_folder(&c, &ctx, Some(a), "b").await;
+    c.service.soft_delete_folder(&ctx, b, None).await.unwrap();
+
+    // 復元を、行を押さえた後の監査のチェーンで止める。
+    let (chain, key) = hold_advisory(
+        &c.pool,
+        "audit_chain:",
+        &format!("{}|{}", ctx.tenant_id(), ctx.org()),
+    )
+    .await;
+    let restore = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.restore_folder(&ctx, b, None).await })
+    };
+    let restorer_pid = await_advisory_waiter(&c.pool, key).await;
+    let delete = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.soft_delete_folder(&ctx, a, None).await })
+    };
+    await_blocked_by(&c.pool, restorer_pid).await;
+    chain.rollback().await.unwrap();
+    restore.await.unwrap().expect("復元");
+    delete.await.unwrap().expect("論理削除");
+    assert!(is_deleted(&c, &ctx, a).await);
+    assert!(
+        is_deleted(&c, &ctx, b).await,
+        "削除した祖先の下に生きたフォルダが残らない"
+    );
+}
+
+/// (8) 祖先の論理削除が祖先を押さえている間に子のフォルダの復元を始めると、復元は論理削除の commit を待ち、
+/// 押さえた後の値で祖先の削除に気づいて拒む（#1205 のレビュー S1）。
+#[tokio::test]
+async fn child_restore_after_ancestor_soft_delete_is_refused() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c).await;
+    let a = new_folder(&c, &ctx, None, "a").await;
+    let b = new_folder(&c, &ctx, Some(a), "b").await;
+    c.service.soft_delete_folder(&ctx, b, None).await.unwrap();
+
+    let (chain, deleter_pid, delete) = soft_delete_paused(&c, &ctx, a).await;
+    // 復元は Tx の外の確かめ（祖先は commit 済みの行では生きている）を通り、祖先のロックで待つ。
+    let restore = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.restore_folder(&ctx, b, None).await })
+    };
+    await_blocked_by(&c.pool, deleter_pid).await;
+    chain.rollback().await.unwrap();
+    delete.await.unwrap().expect("論理削除");
+    let restored = restore.await.unwrap();
+    assert!(
+        matches!(restored, Err(StorageError::Invalid(_))),
+        "祖先の削除の commit の後の値で拒む: {restored:?}"
+    );
+    assert!(is_deleted(&c, &ctx, a).await);
+    assert!(
+        is_deleted(&c, &ctx, b).await,
+        "削除した祖先の下に生きたフォルダが残らない"
+    );
 }
