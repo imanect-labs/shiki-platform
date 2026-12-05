@@ -2044,3 +2044,92 @@ async fn approval_decision_audit_carries_run_trace_id() {
         vec![Some("post-trace-666".to_string())]
     );
 }
+
+/// 承認台帳と監査は同じトランザクションで確定する（監査だけ失敗したら決定も残さない）。
+#[tokio::test]
+async fn approval_decision_rolls_back_when_audit_fails() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    let thread = store
+        .create_thread(&c, "承認の監査失敗", true, None, None)
+        .await
+        .unwrap();
+    let res = store
+        .post_message(
+            &c,
+            thread.id,
+            "do danger",
+            &[],
+            None,
+            None,
+            false,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    let claimed = store
+        .claim_run(res.run_id, "w1", 30)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store
+        .set_pending_approval(res.run_id, claimed.fencing_token, "tc-x", "shell")
+        .await
+        .unwrap());
+
+    // このテナントの承認判定の監査だけを失敗させる（他のテストのテナントには効かない）。
+    let suffix = tenant.replace('-', "_");
+    let func = format!("fail_approval_audit_{suffix}");
+    sqlx::query(&format!(
+        "CREATE FUNCTION {func}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF NEW.tenant_id = '{tenant}' AND NEW.action = 'agent.approval.decision' THEN \
+             RAISE EXCEPTION 'injected audit failure'; END IF; RETURN NEW; END $$"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "CREATE TRIGGER {func} BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION {func}()"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let r = store
+        .submit_approval(&c, thread.id, res.run_id, "tc-x", "shell", true, None)
+        .await;
+
+    sqlx::query(&format!("DROP TRIGGER {func} ON audit_log"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(&format!("DROP FUNCTION {func}()"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert!(r.is_err(), "監査の失敗は承認 API の失敗になる: {r:?}");
+    assert_eq!(
+        store.poll_approval(res.run_id, "tc-x").await.unwrap(),
+        None,
+        "監査が書けなかった決定は台帳に残らない（ワーカーが再開しない）"
+    );
+    // 再送すれば決定と監査がそろって記録される。
+    assert!(store
+        .submit_approval(&c, thread.id, res.run_id, "tc-x", "shell", true, None)
+        .await
+        .unwrap());
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 \
+         AND action = 'agent.approval.decision' AND object_id = $2",
+    )
+    .bind(&tenant)
+    .bind(res.run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+}

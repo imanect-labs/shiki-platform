@@ -10,7 +10,7 @@ use storage::audit::AuditAction;
 
 use authz::{AuthContext, Relation};
 use serde_json::json;
-use storage::audit::{AuditEntry, Decision};
+use storage::audit::{record_on, AuditEntry, Chain, Decision};
 use uuid::Uuid;
 
 use crate::model::RunStatus;
@@ -116,6 +116,9 @@ impl ChatStore {
         }
         let tool_name = tool_name.as_str();
         let decision = if approved { "approved" } else { "rejected" };
+        // 台帳の INSERT と監査を**同じトランザクション**で確定する。別々だと監査だけ失敗したときに
+        // 決定だけが残り（ワーカーは台帳を読んで再開する）、再送は既決扱いで監査を補えない。
+        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
         let inserted = sqlx::query(
             "INSERT INTO run_approval \
                  (run_id, org, tenant_id, tool_call_id, tool_name, decision, decided_by) \
@@ -130,29 +133,31 @@ impl ChatStore {
         .bind(decision)
         .bind(&ctx.principal().id)
         .bind(ctx.tenant_id())
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await
         .map_err(|e| map_db(&e))?;
         // 承認/却下は誰が・何を許可したかを必ず監査へ（NFR-6・trace_id 相関）。
-        self.audit
-            .record(
-                ctx,
-                AuditEntry {
-                    action: AuditAction::AgentApprovalDecision,
-                    object_type: "generation_run",
-                    object_id: &run_id.to_string(),
-                    decision: Decision::Allow,
-                    trace_id: audit_trace_id,
-                    metadata: json!({
-                        "tool_call_id": tool_call_id,
-                        "tool_name": tool_name,
-                        "decision": decision,
-                        "accepted": inserted.rows_affected() == 1,
-                    }),
-                },
-            )
-            .await
-            .map_err(|e| ChatError::Internal(format!("approval audit: {e}")))?;
+        record_on(
+            &mut tx,
+            ctx,
+            AuditEntry {
+                action: AuditAction::AgentApprovalDecision,
+                object_type: "generation_run",
+                object_id: &run_id.to_string(),
+                decision: Decision::Allow,
+                trace_id: audit_trace_id,
+                metadata: json!({
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                    "decision": decision,
+                    "accepted": inserted.rows_affected() == 1,
+                }),
+            },
+            Chain::No,
+        )
+        .await
+        .map_err(|e| ChatError::Internal(format!("approval audit: {e}")))?;
+        tx.commit().await.map_err(|e| map_db(&e))?;
         Ok(inserted.rows_affected() == 1)
     }
 
