@@ -486,7 +486,9 @@ export function PresentMode({
           ref={barRef}
           style={{ bottom: barBottom }}
           className={cn(
-            "absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-neutral-900/90 px-1.5 py-1 shadow-lg ring-1 ring-white/10 transition-opacity duration-300",
+            "absolute left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-neutral-900/90 px-1.5 py-1 shadow-lg ring-1 ring-white/10 transition-opacity duration-300",
+            // 一覧の上にも出す（一覧から戻る・終了する手段が Esc だけにならないように）。
+            grid ? "z-40" : "z-20",
             idle && !grid ? "pointer-events-none opacity-0" : "opacity-100",
           )}
           onClick={(e) => e.stopPropagation()}
@@ -525,12 +527,13 @@ export function PresentMode({
         {/* 一覧 */}
         {grid ? (
           <div
-            className="absolute inset-0 z-30 overflow-y-auto bg-neutral-950 p-8 max-md:p-4"
+            className="absolute inset-0 z-30 overflow-y-auto bg-neutral-950 px-8 pb-24 pt-8 max-md:px-4 max-md:pt-4"
             data-testid="present-grid-view"
           >
+            {/* 文字が読める大きさのサムネイルにする（広い画面で 3 列）。下は操作バーの分を空ける。 */}
             <div
               ref={gridRef}
-              className="mx-auto grid max-w-6xl grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-5 max-md:grid-cols-2 max-md:gap-3"
+              className="mx-auto grid max-w-6xl grid-cols-[repeat(auto-fill,minmax(19rem,1fr))] gap-6 max-md:grid-cols-2 max-md:gap-3"
             >
               {slides.map((s, i) => (
                 <button

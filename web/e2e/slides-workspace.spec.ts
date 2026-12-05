@@ -255,6 +255,12 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await expect(grid).toBeHidden();
   await expect(counter).toHaveText("3 / 3");
 
+  // 一覧の上にも操作バーが出ていて、そこから一覧を閉じられる（Esc だけにしない）。
+  await page.keyboard.press("g");
+  await expect(grid).toBeVisible();
+  await page.getByTestId("present-grid").click();
+  await expect(grid).toBeHidden();
+
   // 一覧はキーボードでも選べる（開くと表示中のスライドにフォーカスがあり、矢印で動かして
   // Enter は送りではなくそのサムネイルの押下になる）。
   await page.keyboard.press("g");
