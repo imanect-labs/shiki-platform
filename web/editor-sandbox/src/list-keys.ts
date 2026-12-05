@@ -1,0 +1,234 @@
+/// 箇条書きの項目を書いている最中のキー操作（スライドエディタの砂箱）。
+///
+/// GrapesJS は項目（li）を 1 つずつ別のテキスト部品として編集するので、既定のままだと Enter は
+/// 項目の中の改行（<br>）になり、次の項目を作れない。スライドのツールと同じく:
+/// - Enter: キャレットの位置で項目を分け、後ろ半分を次の項目にして続けて書く
+///   （Shift+Enter は従来どおり項目の中の改行。IME の変換確定の Enter には触らない）
+/// - 空の項目で Enter: その項目を消して書くのを終える（空の黒丸を残さない）
+/// - 項目の先頭で Backspace: 前の項目の末尾へつなげる
+///
+/// 文字の移動とキャレットの移動はキー操作の中で同期的に済ませる。GrapesJS の編集の切り替え
+/// （確定・次の項目での編集開始）は非同期なので、その完了を待ってからキャレットを動かすと、
+/// 続けて打った文字が前の項目に入ったり、打った後でキャレットが先頭へ戻ったりする（実測）。
+/// 編集の切り替えは後から順番に追いかけ、DOM に入った文字は確定の時に部品へ読み込まれる。
+///
+/// ここでの部品の追加・削除・確定には `noCount` を付ける。GrapesJS は部品が変わるたびに
+/// 次のタスクで「書いている部品の中身を DOM から読み直す」（子の描き直し）ので、付けないと
+/// 置いたキャレットが先頭へ飛ぶ（実測）。親への変更通知は部品のイベントで別に届く。
+/// （`avoidStore` でも読み直しは止まるが、元に戻すの履歴からも外れるので使わない。）
+import type { Component, ComponentView, Editor } from "grapesjs";
+
+type Deps = {
+  /// 書き込みできるか（閲覧のみのときは何もしない）。
+  editable: () => boolean;
+  /// 項目の中身（HTML）をキャンバスへ入れる前に通すサニタイズ。
+  sanitize: (html: string) => string;
+};
+
+/// 要素に対応する部品（GrapesJS は描画した要素にビューを結び付けている）。
+const componentOf = (el: Element | null | undefined): Component | undefined =>
+  (el as (Element & { __gjsv?: ComponentView }) | null | undefined)?.__gjsv?.model;
+
+const isListItem = (cmp: Component | undefined | null): cmp is Component =>
+  String(cmp?.get("tagName") ?? "").toLowerCase() === "li";
+
+/// 部品の変更を GrapesJS の変更数に数えない（上の説明）。
+/// GrapesJS の型は部品の操作の options に noCount を持たないので、広い型で渡す。
+const QUIET = { noCount: true } as Record<string, unknown>;
+
+const TRAILING_BR = /(<br\s*\/?>\s*)+$/i;
+/// 文字も画像も無いか（GrapesJS が描いた <br> は属性付きなので、HTML の文字列ではなく DOM で見る）。
+const isBlank = (node: ParentNode) =>
+  (node.textContent ?? "").trim() === "" && !node.querySelector("img, svg, video");
+/// 入れ子のリストを持つ項目は扱わない（外側の項目がリストごと 1 つのテキスト部品になっていて、
+/// 分ける・つなぐの位置が入れ子の中と外で食い違う）。既定の動きに任せる。
+const hasNestedList = (el: Element) => el.querySelector("ul, ol") !== null;
+
+/// キャンバスの DOM から取り出した断片には GrapesJS が描画のために付けた属性（部品の id・
+/// draggable・data-gjs-*・選択枠のクラス）が付いている。そのまま部品にすると保存される HTML に
+/// 残るので剥がす。
+const CANVAS_ATTR = /^(id|draggable|contenteditable|data-gjs-.*)$/i;
+function stripCanvasAttrs(root: ParentNode) {
+  for (const node of root.querySelectorAll("*")) {
+    for (const { name } of [...node.attributes]) {
+      if (CANVAS_ATTR.test(name)) node.removeAttribute(name);
+    }
+    for (const cls of [...node.classList]) {
+      if (cls.startsWith("gjs-")) node.classList.remove(cls);
+    }
+    if (node.getAttribute("class") === "") node.removeAttribute("class");
+  }
+}
+
+/// 要素の中の文字数 offset の位置へキャレットを置く。
+export function placeCaret(el: HTMLElement, offset: number) {
+  const doc = el.ownerDocument;
+  const sel = doc.getSelection();
+  if (!sel) return;
+  const range = doc.createRange();
+  const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let left = offset;
+  let placed = false;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const len = node.textContent?.length ?? 0;
+    if (left <= len) {
+      range.setStart(node, left);
+      placed = true;
+      break;
+    }
+    left -= len;
+  }
+  if (!placed) {
+    range.selectNodeContents(el);
+    if (offset > 0) range.collapse(false);
+  }
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/// 要素を書ける状態にして、キャレットを置く（GrapesJS の編集開始を待たない）。
+function focusAt(el: HTMLElement, offset: number) {
+  el.contentEditable = "true";
+  el.focus();
+  placeCaret(el, offset);
+}
+
+const htmlOf = (doc: Document, frag: DocumentFragment): string => {
+  const holder = doc.createElement("div");
+  holder.appendChild(frag);
+  return holder.innerHTML;
+};
+
+/// キャンバス文書へキー操作を付ける（文書ごとに 1 度だけ呼ぶ）。
+export function watchListKeys(doc: Document, editor: Editor, deps: Deps) {
+  /// GrapesJS の編集の切り替えを、キー操作の順に 1 本ずつ追いかける。
+  let chain: Promise<void> = Promise.resolve();
+  const later = (step: () => Promise<void> | void) => {
+    chain = chain.then(step).catch((e: unknown) => console.error("list-keys", e));
+  };
+  /// 書いている途中の文字を部品へ確定させる（その部品を書いている最中のときだけ）。
+  const commit = async (cmp: Component) => {
+    if (editor.getEditing() !== cmp) return;
+    const view = cmp.getView() as unknown as { disableEditing?: (opts: object) => Promise<void> } | undefined;
+    await view?.disableEditing?.(QUIET);
+  };
+  /// 部品で編集を始める（消された部品・書き込めない状態なら何もしない）。
+  const activate = (cmp: Component) => {
+    if (!cmp.parent() || !deps.editable()) return;
+    editor.select(cmp);
+    cmp.trigger("active");
+  };
+
+  /// Enter: 項目を分けて次の項目へ。空の項目なら消して終える。
+  const split = (cmp: Component, el: HTMLElement, range: Range) => {
+    const list = cmp.parent();
+    if (!list) return;
+    if (isBlank(el)) {
+      if (cmp.get("removable") === false) return;
+      el.contentEditable = "false";
+      el.style.display = "none";
+      later(async () => {
+        await commit(cmp);
+        cmp.remove(QUIET);
+        // 項目が 1 つも無くなったリストは見えないまま残るので、リストごと消す。
+        const host = list.parent();
+        if (list.components().length === 0 && list.get("removable") !== false && host) {
+          list.remove(QUIET);
+          editor.select(host.get("selectable") === false ? undefined : host);
+        } else {
+          editor.select(list);
+        }
+      });
+      return;
+    }
+    range.deleteContents();
+    const tail = doc.createRange();
+    tail.setStart(range.endContainer, range.endOffset);
+    tail.setEnd(el, el.childNodes.length);
+    const restFrag = tail.extractContents();
+    const restBlank = isBlank(restFrag);
+    stripCanvasAttrs(restFrag);
+    const rest = htmlOf(doc, restFrag);
+    // 分けた前半の末尾に残る改行は、次の項目へ移ったので要らない。
+    while (el.lastChild?.nodeName === "BR") el.lastChild.remove();
+    // 色・クラスなど項目の見た目は引き継ぐ（複製して中身だけ入れ替える）。
+    const next = cmp.clone();
+    next.components(restBlank ? "" : deps.sanitize(rest), QUIET);
+    const added: Component | Component[] = list.components().add(next, { at: cmp.index() + 1, ...QUIET });
+    const item = Array.isArray(added) ? added[0] : added;
+    const nextEl = item?.getEl() as HTMLElement | undefined;
+    if (!item || !nextEl) return;
+    focusAt(nextEl, 0);
+    later(async () => {
+      // 分けた前半を部品へ確定する（DOM はもう前半だけになっている）。
+      await commit(cmp);
+      activate(item);
+    });
+  };
+
+  /// Backspace（項目の先頭）: 前の項目の末尾へつなげる。前の項目の文字をいま書いている項目の
+  /// 頭へ移し、前の項目を消す（書いている項目のまま続けられるので、編集の切り替えが要らない。
+  /// 別の部品で編集を始め直すと、開始直後の描き直しでキャレットが先頭へ飛ぶ・実測）。
+  const join = (cmp: Component, el: HTMLElement, prev: Component) => {
+    const prevEl = prev.getEl() as HTMLElement | undefined;
+    if (!prevEl || prev.get("removable") === false) return;
+    // 前の項目の中身は部品から取る（描画用の属性が付かない）。
+    const head = prev.getInnerHTML().replace(TRAILING_BR, "");
+    const joinAt = isBlank(prevEl) ? 0 : (prevEl.textContent?.length ?? 0);
+    if (joinAt > 0) el.insertAdjacentHTML("afterbegin", deps.sanitize(head));
+    prevEl.style.display = "none";
+    placeCaret(el, joinAt);
+    later(async () => {
+      // つないだ中身を部品へ写してから前の項目を消す（同じタスクの中で両方を済ませ、保存・元に戻すで
+      // 前の項目だけが消えた状態を作らない）。写すと子が描き直されるので、キャレットを置き直す
+      // （このキー操作のタスクの中なので、その間に打たれた文字は無い）。
+      const view = cmp.getView() as unknown as { syncContent?: (opts: object) => Promise<void> } | undefined;
+      await view?.syncContent?.({ force: true, ...QUIET });
+      placeCaret(el, joinAt);
+      prev.remove(QUIET);
+      // 書いている項目は選んだまま（消した前の項目が選ばれていた場合に備えて選び直す）。
+      if (cmp.parent()) editor.select(cmp);
+    });
+  };
+
+  doc.addEventListener(
+    "keydown",
+    (ev) => {
+      // IME の変換確定（日本語入力の Enter）は文字の確定であって改行ではない。
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key !== "Enter" && ev.key !== "Backspace") return;
+      if (ev.shiftKey || ev.altKey || ev.metaKey || ev.ctrlKey || !deps.editable()) return;
+      const sel = doc.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      const at = range.startContainer;
+      const el = (at.nodeType === Node.ELEMENT_NODE ? (at as Element) : at.parentElement)?.closest("li");
+      // 書いている最中の項目だけを扱う（GrapesJS の編集の切り替えを待たずに DOM で判定する）。
+      if (!(el instanceof HTMLElement) || el.contentEditable !== "true" || !el.contains(range.endContainer)) return;
+      const cmp = componentOf(el);
+      if (!isListItem(cmp) || hasNestedList(el)) return;
+
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        split(cmp, el, range);
+        return;
+      }
+      // Backspace は、文字を選んでおらず、キャレットが項目の先頭にあるときだけ扱う。
+      if (!range.collapsed) return;
+      const before = doc.createRange();
+      before.setStart(el, 0);
+      before.setEnd(range.startContainer, range.startOffset);
+      // 字下げの空白（整形された HTML）は見えないので先頭とみなす。改行・画像が前にあれば先頭ではない。
+      if (before.toString().trim() !== "" || before.cloneContents().querySelector("img, br")) return;
+      const prev = cmp.index() > 0 ? cmp.parent()?.components().at(cmp.index() - 1) : undefined;
+      const prevEl = prev?.getEl();
+      if (!isListItem(prev) || !prevEl || hasNestedList(prevEl)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      join(cmp, el, prev);
+    },
+    true,
+  );
+}

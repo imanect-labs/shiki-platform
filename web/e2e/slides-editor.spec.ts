@@ -92,3 +92,63 @@ test("スライドの追加が反映され、切替時に未確定編集が失�
     page.frameLocator('[data-testid="slide-frame"] iframe').first().getByText(typed),
   ).toBeVisible({ timeout: 20_000 });
 });
+
+test("箇条書きは Enter で次の項目になり、先頭の Backspace で前の項目へつながる", async ({ page }) => {
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [
+            {
+              id: crypto.randomUUID(),
+              html: '<section class="layout-content"><h2>論点</h2><ul><li>一つ目</li><li>二つ目</li></ul></section>',
+            },
+          ],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-list")}.slide`);
+  await page.goto(`/slides/${id}`);
+
+  const canvas = page
+    .frameLocator('[data-testid="slide-editor-frame"]')
+    .frameLocator("iframe.gjs-frame");
+  const items = canvas.locator("ul > li");
+  await expect(items).toHaveCount(2, { timeout: 20_000 });
+
+  // 末尾で Enter → 次の項目に続けて書ける。空の項目で Enter → 空の黒丸を残さずに終わる。
+  await items.nth(1).dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("三つ目");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(items).toHaveText(["一つ目", "二つ目", "三つ目"]);
+
+  // 途中で Enter → そこで分かれる。続けて先頭で Backspace → 元どおりつながり、継ぎ目から書ける。
+  await items.nth(0).dblclick();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await expect(items).toHaveText(["一", "つ目", "二つ目", "三つ目"]);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("・");
+  await expect(items).toHaveText(["一・つ目", "二つ目", "三つ目"]);
+
+  // 確定するとフィルムストリップ（保存された内容）にも出る。
+  await canvas.locator("body").click({ position: { x: 10, y: 10 } });
+  await expect(
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("ul > li"),
+  ).toHaveText(["一・つ目", "二つ目", "三つ目"], { timeout: 20_000 });
+});
