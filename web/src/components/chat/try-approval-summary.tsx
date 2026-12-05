@@ -584,15 +584,18 @@ function WorkflowTitle({ name, clamp, quoted = false }: { name: string; clamp: b
   );
 }
 
-/// 見えない文字（Default_Ignorable_Code_Point）と文字方向の制御（Bidi_Control）。
-const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Bidi_Control}]/gu;
+/// 文字方向の制御（Bidi_Control）。表示から除く: bdi で隔離しても、名前の中の隔離の終わり（U+2069）が隔離を閉じて、
+/// 後ろの上書きが同じ文の版番号の並びまで変えてしまうため。
+const BIDI_CONTROLS = /\p{Bidi_Control}/gu;
+/// 見えない文字（Default_Ignorable_Code_Point）。空欄かの判定にだけ使い、表示からは除かない（結合子 ZWJ・非結合子
+/// ZWNJ・異体字セレクタは字形の指定に要る）。
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/gu;
 
-/// カードに出す表示名。作成者が書いた見えない文字・文字方向の制御を除いて前後の空白を落とし、何も残らなければ null
-/// （参照名を出す）。方向の制御は bdi で隔離しても、名前の中の隔離の終わり（U+2069）が隔離を閉じて、後ろの上書きが
-/// 版番号の並びまで変えてしまうので除く。見えない文字だけの名前は見出しが空欄に見えるので、無いものとして扱う。
+/// カードに出す表示名。文字方向の制御を除いて前後の空白を落とす。見えない文字と空白しか無ければ null（参照名を出す・
+/// 見出しを空欄に見せない）。
 function visibleDisplayName(name: string | null | undefined): string | null {
-  const s = (name ?? "").replace(INVISIBLE, "").trim();
-  return s === "" ? null : s;
+  const s = (name ?? "").replace(BIDI_CONTROLS, "").trim();
+  return s.replace(INVISIBLE, "").trim() === "" ? null : s;
 }
 
 /// 先頭から最大 `n` 文字（コードポイント）。

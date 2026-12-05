@@ -421,6 +421,20 @@ test("スクリプトを含む版のカードは中でできることを出し�
   await expect(title).toHaveText(name);
   await expect(summary.getByTestId("try-workflow-ref-name")).toHaveCount(0);
   await page.unrouteAll({ behavior: "ignoreErrors" });
+  await decline(page);
+
+  // 字形の指定に要る結合子（ZWJ）・非結合子（ZWNJ）・異体字セレクタは残す（一覧・エディタと同じ字形で出す）。
+  const shaped = "👩\u200D💻 申請\u200C 葛\uDB40\uDD00";
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = shaped;
+    await route.fulfill({ response: res, json: body });
+  });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  expect(await title.evaluate((e) => e.textContent)).toBe(shaped);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   await page.setViewportSize({ width: 1440, height: 900 });
   await decline(page);
   expect(await runsOf(page, id)).toHaveLength(0);
