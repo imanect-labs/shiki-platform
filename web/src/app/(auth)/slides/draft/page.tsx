@@ -245,7 +245,9 @@ function DraftSlidePageInner() {
         <div className="min-h-0 flex-1">
           {doc && activeName ? (
             <SlideWorkspace
-              key={activeName}
+              // 同じ名前への流し込み（append・呼び直し）でも Y.Doc は作り直すので、ドキュメントごとに
+              // 組み直す（名前で key にすると、エディタと一覧が前のドキュメントのまま残っていた）。
+              key={doc.guid}
               doc={doc}
               editable
               name={activeName}
