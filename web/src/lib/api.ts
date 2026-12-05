@@ -23,10 +23,25 @@ export function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
+/// サーバーに届かなかった（通信が切れた等）ときに画面へ出す決まった文（#1225）。
+export const NETWORK_ERROR_MESSAGE =
+  "サーバーにつながりませんでした。通信の状態を確かめて、もう一度お試しください。";
+
+/// fetch 自体の失敗（`TypeError`）を [`NETWORK_ERROR_MESSAGE`] の Error に置き換える（#1225）。
+///
+/// fetch の TypeError の文は「Failed to fetch」（Chrome）「NetworkError when attempting to fetch
+/// resource.」（Firefox）のようにブラウザーごとに違う英語で、画面は `e.message` をそのまま出すため
+/// 利用者に意味が通じない。元の例外は `cause` に残す。中断（`AbortError`）などそれ以外はそのまま返す。
+export function toNetworkError(e: unknown): unknown {
+  if (e instanceof TypeError) return new Error(NETWORK_ERROR_MESSAGE, { cause: e });
+  return e;
+}
+
 /// セッション Cookie を送る fetch ラッパ（Authorization ヘッダは使わない）。
 /// 状態変更系メソッドには CSRF ヘッダを自動付与する。
 /// 文字列の本文で Content-Type 未指定なら application/json を既定にする（fetch の既定
 /// text/plain だと JSON を受けるハンドラが 415 を返す・#1135）。CSV などは呼び出し側で明示する。
+/// 通信の失敗は [`toNetworkError`] で決まった日本語の文の Error にして投げる（#1225）。
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   const method = (init?.method ?? "GET").toUpperCase();
@@ -37,7 +52,11 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     const token = csrfToken();
     if (token) headers.set("X-CSRF-Token", token);
   }
-  return fetch(apiUrl(path), { ...init, headers, credentials: "include" });
+  try {
+    return await fetch(apiUrl(path), { ...init, headers, credentials: "include" });
+  } catch (e) {
+    throw toNetworkError(e);
+  }
 }
 
 /// 現在のユーザー情報を取得する（未ログインなら 401）。
