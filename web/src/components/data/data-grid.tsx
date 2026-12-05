@@ -614,11 +614,13 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         if (gen !== generation.current) return;
         // 読み込み済みの改訂: ライブページングの `snapshot_seq` は読取の時点で採番済みの位置で、コミット済みでも
         // 未採番の改訂は購読を始めた後に届く。行はその版以上のスキーマで読んであるので、読み直さず（選択・
-        // 開きかけの編集を外さず）続きから購読する。
+        // 開きかけの編集を外さず）続きから購読する。続きの位置（このイベントの番号）が分からなければ、行の変更を
+        // 取りこぼさないよう今までどおり読み直す。
         const v = schema?.schemaVersion;
         const base = loadedSchemaVersion.current;
-        if (reason === "schema_changed" && v != null && base != null && v <= base) {
-          subscribe(schema?.lastEventId ?? null, gen);
+        const resumeAt = schema?.lastEventId;
+        if (reason === "schema_changed" && v != null && base != null && v <= base && resumeAt != null) {
+          subscribe(resumeAt, gen);
           return;
         }
         // スキーマが変わった: 列（追加・削除・読めない列）も取り直してもらう（行だけ読み直すと古い列のまま）。
