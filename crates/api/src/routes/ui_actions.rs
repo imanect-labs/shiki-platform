@@ -194,6 +194,66 @@ pub async fn invoke_chat_ui_action(
     Ok(Json(UiActionResponse { result }))
 }
 
+/// 図のボタンに実行先のワークフローを結び付ける頼み（shiki-test#110）。
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UiBindingRequest {
+    /// ボタンの id（`{ブロックの識別子}:{ボタンの id}`）。
+    pub action_id: String,
+    /// 実行先にするワークフローの id（自分が読めるもの）。
+    pub workflow_id: Uuid,
+}
+
+/// 回答の確定時に実行先を解決できなかった図のワークフローのボタンに、選んだワークフローを結び付ける。
+///
+/// 会話の編集者だけが使える。ワークフローは選んだ人の権限で読み、最新の版に固定する。すでに実行先のあるボタンは
+/// 変えない（400）。押したときの起動は、従来どおり押した人の権限で確かめる。
+#[utoipa::path(
+    post,
+    path = "/threads/{thread_id}/messages/{message_id}/ui-bindings",
+    params(
+        ("thread_id" = Uuid, Path, description = "スレッド ID"),
+        ("message_id" = Uuid, Path, description = "メッセージ ID"),
+    ),
+    request_body = UiBindingRequest,
+    responses(
+        (status = 204, description = "結び付けた"),
+        (status = 400, description = "会話に送るボタン・すでに実行先のあるボタン"),
+        (status = 401, description = "未認証"),
+        (status = 403, description = "会話の編集者ではない"),
+        (status = 404, description = "ボタンかワークフローが見つからない（読めないワークフローを含む）"),
+        (status = 503, description = "チャットが無効"),
+    ),
+    security(("session" = [])),
+)]
+pub async fn bind_chat_ui_workflow(
+    State(state): State<AppState>,
+    AuthContextExt(ctx): AuthContextExt,
+    trace: TraceIdExt,
+    Path((thread_id, message_id)): Path<(Uuid, Uuid)>,
+    Json(req): Json<UiBindingRequest>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let chat = state
+        .chat
+        .as_ref()
+        .ok_or_else(|| ApiError::ServiceUnavailable("チャットが無効です".into()))?;
+    if !is_yui_action(&req.action_id) {
+        return Err(ApiError::NotFound);
+    }
+    let resolver = gui::WorkflowResolver::new(std::sync::Arc::clone(&state.artifacts));
+    chat.bind_yui_workflow(
+        &ctx,
+        &resolver,
+        thread_id,
+        message_id,
+        &req.action_id,
+        req.workflow_id,
+        trace.as_deref(),
+    )
+    .await
+    .map_err(ApiError::from)?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 /// 本人が会話の図のボタンで起動した 1 件（ワークフローが画面に返した結果を必ず付ける・GAP-09）。
 ///
 /// スレッドの取得は、結果を未確定の run とメッセージごとの最新の終わった 1 件にだけ付ける。古い行を開いたときは

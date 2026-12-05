@@ -16,6 +16,7 @@ mod shown;
 mod text;
 mod values;
 
+pub use app::retarget_workflow_buttons;
 pub use inputs::{check_inputs, InputHint, InputProblem, WorkflowInputs};
 pub use ir::{
     ActionTarget, AppAction, AppField, AppSection, AskOption, AskQuestion, Base, ChoiceOption,
