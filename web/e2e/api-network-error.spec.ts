@@ -79,16 +79,33 @@ test("データを変えない POST（readOnly: true）は読み取りの文、�
 });
 
 test("readOnly は fetch に渡さず、CSRF ヘッダの判定（method による）を変えない", async () => {
-  let seen: RequestInit | undefined;
+  // csrfToken() は document.cookie を読む。ブラウザを使わないので、テスト用の Cookie だけを持つ document を置く。
+  const g = globalThis as { document?: unknown };
+  const hadDocument = "document" in g;
+  const realDocument = g.document;
+  g.document = { cookie: "other=1; shiki_csrf=test-csrf-token" };
+  const seen: RequestInit[] = [];
   globalThis.fetch = ((_url: string, init?: RequestInit) => {
-    seen = init;
+    seen.push(init ?? {});
     return Promise.resolve(new Response("{}", { status: 200 }));
   }) as typeof fetch;
-  await apiFetch("/search", { method: "POST", body: "{}", readOnly: true });
-  expect(seen).toBeDefined();
-  expect("readOnly" in (seen as object)).toBe(false);
-  expect(seen?.method).toBe("POST");
-  expect(seen?.credentials).toBe("include");
+  try {
+    await apiFetch("/search", { method: "POST", body: "{}", readOnly: true });
+    await apiFetch("/data/tables/t/records", { method: "POST", body: "{}" });
+    await apiFetch("/me", { readOnly: true });
+  } finally {
+    if (hadDocument) g.document = realDocument;
+    else delete g.document;
+  }
+  const [readPost, updatePost, get] = seen;
+  // 読むだけの POST も、サーバーは CSRF ヘッダの無い POST を 403 で断るので、更新の POST と同じく付く。
+  expect(new Headers(readPost.headers).get("X-CSRF-Token")).toBe("test-csrf-token");
+  expect(new Headers(updatePost.headers).get("X-CSRF-Token")).toBe("test-csrf-token");
+  // GET には付けない（readOnly を付けても変わらない）。
+  expect(new Headers(get.headers).get("X-CSRF-Token")).toBeNull();
+  expect("readOnly" in readPost).toBe(false);
+  expect(readPost.method).toBe("POST");
+  expect(readPost.credentials).toBe("include");
 });
 
 test("呼び出し元: 読むだけの POST（データの SQL・CSV の照会）は読み取りの文、行の追加は更新の文になる", async () => {
