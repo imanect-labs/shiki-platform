@@ -37,32 +37,32 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
   {
     id: "content",
     label: "見出しと箇条書き",
-    html: '<section class="layout-content"><h2>見出し</h2><ul><li>伝えたいポイントを短く書きます</li><li>1 枚のスライドに 1 つのメッセージ</li><li>箇条書きは 3〜5 点に絞ります</li></ul></section>',
+    html: '<section class="layout-content"><h2>結論を 1 文で言い切る見出し</h2><p class="lead">見出しを補う説明を 1〜2 文で書きます。読み手が前提をそろえられるよう、背景や対象を添えます。</p><ul><li>伝えたいポイントを 1〜2 行で書きます</li><li>数値や具体例を添えると説得力が増します</li><li>箇条書きは 3〜5 点に絞ります</li></ul></section>',
   },
   {
     id: "two-col",
     label: "2 カラム",
-    html: '<section class="layout-content"><h2>見出し</h2><div class="cols"><div><h3>左の見出し</h3><p>説明文をここに書きます。</p></div><div><h3>右の見出し</h3><p>説明文をここに書きます。</p></div></div></section>',
+    html: '<section class="layout-content"><h2>結論を 1 文で言い切る見出し</h2><p class="lead">並べる論点の前提を 1〜2 文で書きます。</p><div class="cols"><div><h3>論点 1</h3><p>要点と、それを裏づける数値や具体例を 2〜3 行で書きます。</p><h3>論点 2</h3><p>要点と、それを裏づける数値や具体例を 2〜3 行で書きます。</p></div><div><h3>論点 3</h3><p>要点と、それを裏づける数値や具体例を 2〜3 行で書きます。</p><h3>論点 4</h3><p>要点と、それを裏づける数値や具体例を 2〜3 行で書きます。</p></div></div></section>',
   },
   {
     id: "cards",
     label: "3 つのカード",
-    html: '<section class="layout-content"><h2>見出し</h2><div class="cols"><div class="card"><h3>ポイント 1</h3><p>短い説明</p></div><div class="card"><h3>ポイント 2</h3><p>短い説明</p></div><div class="card"><h3>ポイント 3</h3><p>短い説明</p></div></div></section>',
+    html: '<section class="layout-content"><h2>結論を 1 文で言い切る見出し</h2><p class="lead">3 つのポイントに共通する前提を 1〜2 文で書きます。</p><div class="cols"><div class="card"><h3>ポイント 1</h3><p>要点を 1〜2 文で書き、数値や具体例を添えます。</p></div><div class="card"><h3>ポイント 2</h3><p>要点を 1〜2 文で書き、数値や具体例を添えます。</p></div><div class="card"><h3>ポイント 3</h3><p>要点を 1〜2 文で書き、数値や具体例を添えます。</p></div></div></section>',
   },
   {
     id: "pillars",
     label: "見出し帯の 3 段",
-    html: '<section class="layout-content"><h2>見出し</h2><div class="cols"><div><p class="heading-bar">柱 1</p><p>この柱で取り組むことを短く書きます。</p></div><div><p class="heading-bar">柱 2</p><p>この柱で取り組むことを短く書きます。</p></div><div><p class="heading-bar">柱 3</p><p>この柱で取り組むことを短く書きます。</p></div></div><p class="takeaway">3 つの柱から言えることを、1 文で書きます。</p></section>',
+    html: '<section class="layout-content"><h2>結論を 1 文で言い切る見出し</h2><p class="lead">3 つの柱に共通する考え方を 1〜2 文で書きます。</p><div class="cols"><div><p class="heading-bar">柱 1</p><p>この柱で取り組むことを 1〜2 文で書きます。</p><ul><li>裏づける数値</li><li>具体的な取り組み</li></ul></div><div><p class="heading-bar">柱 2</p><p>この柱で取り組むことを 1〜2 文で書きます。</p><ul><li>裏づける数値</li><li>具体的な取り組み</li></ul></div><div><p class="heading-bar">柱 3</p><p>この柱で取り組むことを 1〜2 文で書きます。</p><ul><li>裏づける数値</li><li>具体的な取り組み</li></ul></div></div><p class="takeaway">3 つの柱から言えることを、1 文で書きます。</p></section>',
   },
   {
     id: "stats",
     label: "数値",
-    html: '<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>数字で見る成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div><div class="card"><p class="stat-value">120<span class="unit">社</span></p><p class="stat-label">導入企業</p></div></div><p class="takeaway">数字から言えることを、1 文で書きます。</p></section>',
+    html: '<section class="layout-content"><p class="eyebrow">02 成果</p><h2>数字で見る成果を 1 文で言い切る</h2><p class="lead">数値が何を示しているのかを、ここに 1〜2 文で説明します。</p><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>数値の根拠や内訳</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>数値の根拠や内訳</p></div><div class="card"><p class="stat-value">120<span class="unit">社</span></p><p class="stat-label">導入企業</p><p>数値の根拠や内訳</p></div></div><p class="takeaway">数字から言えることを、1 文で書きます。</p></section>',
   },
   {
     id: "steps",
     label: "ステップ",
-    html: '<section class="layout-content"><h2>進め方</h2><div class="steps row"><div class="step"><p class="step-num">1</p><div><h3>調査</h3><p>現状と課題を整理する</p></div></div><div class="step"><p class="step-num">2</p><div><h3>設計</h3><p>解決策を具体化する</p></div></div><div class="step"><p class="step-num">3</p><div><h3>実行</h3><p>小さく始めて改善する</p></div></div></div></section>',
+    html: '<section class="layout-content"><h2>進め方</h2><div class="steps row"><div class="step"><p class="step-num">1</p><div><h3>調査</h3><p>現状の業務と課題を聞き取り、数字で整理する</p></div></div><div class="step"><p class="step-num">2</p><div><h3>設計</h3><p>解決策の範囲と効果を見積もり、優先順位を決める</p></div></div><div class="step"><p class="step-num">3</p><div><h3>実行</h3><p>1 部署で小さく始め、効果を見て広げる</p></div></div></div></section>',
   },
   {
     id: "chart",
@@ -72,27 +72,27 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
   {
     id: "hbars",
     label: "横棒グラフ",
-    html: '<section class="layout-content"><h2>項目どうしの差を見出しで言い切る</h2><div class="hbars"><div class="hbar"><p class="hbar-label">項目 A</p><div class="hbar-fill w-100"></div><p class="hbar-value">80<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目 B</p><div class="hbar-fill w-60"></div><p class="hbar-value">48<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目 C</p><div class="hbar-fill w-35"></div><p class="hbar-value">28<span class="unit">%</span></p></div></div><p class="takeaway">差から言えることを、1 文で書きます。</p></section>',
+    html: '<section class="layout-content"><h2>項目どうしの差を見出しで言い切る</h2><p class="lead">何を、どの条件で比べたかを 1 文で書きます。</p><div class="hbars"><div class="hbar"><p class="hbar-label">項目 A</p><div class="hbar-fill w-100"></div><p class="hbar-value">80<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目 B</p><div class="hbar-fill w-60"></div><p class="hbar-value">48<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目 C</p><div class="hbar-fill w-35"></div><p class="hbar-value">28<span class="unit">%</span></p></div></div><p class="takeaway">差から言えることを、1 文で書きます。</p></section>',
   },
   {
     id: "gantt",
     label: "工程表",
-    html: '<section class="layout-content"><h2>スケジュール</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">1〜3月</p><p class="from-4 span-3">4〜6月</p><p class="from-7 span-3">7〜9月</p><p class="from-10 span-3">10〜12月</p></div><div class="gantt-row"><p class="gantt-label">工程 1</p><p class="gantt-bar from-1 span-3">3か月</p></div><div class="gantt-row"><p class="gantt-label">工程 2</p><p class="gantt-bar from-4 span-4">4か月</p></div><div class="gantt-row"><p class="gantt-label">工程 3</p><p class="gantt-bar from-8 span-5">5か月</p></div></div><p class="takeaway">進め方の要点を、1 文で書きます。</p></section>',
+    html: '<section class="layout-content"><h2>スケジュール</h2><p class="lead">全体の期間と、節目になる時期を 1 文で書きます。</p><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">1〜3月</p><p class="from-4 span-3">4〜6月</p><p class="from-7 span-3">7〜9月</p><p class="from-10 span-3">10〜12月</p></div><div class="gantt-row"><p class="gantt-label">工程 1</p><p class="gantt-bar from-1 span-3">3か月</p></div><div class="gantt-row"><p class="gantt-label">工程 2</p><p class="gantt-bar from-4 span-4">4か月</p></div><div class="gantt-row"><p class="gantt-label">工程 3</p><p class="gantt-bar from-8 span-5">5か月</p></div></div><p class="takeaway">進め方の要点を、1 文で書きます。</p></section>',
   },
   {
     id: "breakdown",
     label: "内訳表",
-    html: '<section class="layout-content"><h2>費用の内訳</h2><table><thead><tr><th>項目</th><th class="num">金額</th></tr></thead><tbody><tr><td>項目 A</td><td class="num">1,000万円</td></tr><tr><td>項目 B</td><td class="num">500万円</td></tr><tr class="total"><td>合計</td><td class="num">1,500万円</td></tr></tbody></table></section>',
+    html: '<section class="layout-content"><h2>費用の内訳</h2><p class="lead">何の費用を、どの期間で集計したかを 1 文で書きます。</p><table><thead><tr><th>項目</th><th class="num">金額</th></tr></thead><tbody><tr><td>項目 A</td><td class="num">1,000万円</td></tr><tr><td>項目 B</td><td class="num">500万円</td></tr><tr class="total"><td>合計</td><td class="num">1,500万円</td></tr></tbody></table></section>',
   },
   {
     id: "table",
     label: "表",
-    html: '<section class="layout-content"><h2>比較</h2><table><thead><tr><th>項目</th><th>案 A</th><th>案 B</th></tr></thead><tbody><tr><td>費用</td><td>低</td><td>中</td></tr><tr><td>期間</td><td>3 か月</td><td>1 か月</td></tr><tr><td>拡張性</td><td>高</td><td>中</td></tr></tbody></table></section>',
+    html: '<section class="layout-content"><h2>比較</h2><p class="lead">何を、どの観点で比べたかを 1 文で書きます。</p><table><thead><tr><th>項目</th><th>案 A</th><th>案 B</th></tr></thead><tbody><tr><td>費用</td><td>低</td><td>中</td></tr><tr><td>期間</td><td>3 か月</td><td>1 か月</td></tr><tr><td>拡張性</td><td>高</td><td>中</td></tr></tbody></table></section>',
   },
   {
     id: "split",
     label: "左右分割",
-    html: '<section class="layout-split"><div class="panel"><p class="eyebrow">POINT</p><h2>強調したいメッセージ</h2></div><div><ul><li>根拠や詳細を右側に並べます</li><li>左の色面が視線を集めます</li><li>結論を先に、理由を後に</li></ul></div></section>',
+    html: '<section class="layout-split"><div class="panel"><p class="eyebrow">POINT</p><h2>強調したいメッセージ</h2></div><div><ul><li>根拠や詳細を右側に並べます。数値や具体例があれば添えます</li><li>左の色面が視線を集めます</li><li>結論を先に、理由を後に書きます</li></ul></div></section>',
   },
   {
     id: "quote",

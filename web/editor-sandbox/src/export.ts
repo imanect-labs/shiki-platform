@@ -107,10 +107,11 @@ function isHidden(el: HTMLElement): boolean {
 }
 
 /// ネイティブ変換できない（＝要素単位ラスタライズに落とす）要素か。
-function needsRaster(el: HTMLElement): boolean {
+function needsRaster(el: HTMLElement, gradientAsBackground = false): boolean {
   const cs = getComputedStyle(el);
   if (cs.transform !== "none") return true;
-  if (cs.backgroundImage !== "none" && el.tagName !== "IMG") return true; // グラデ/画像背景
+  // グラデ/画像背景（スライド背景に写せた最上位の線形グラデーションは除く）。
+  if (cs.backgroundImage !== "none" && el.tagName !== "IMG" && !gradientAsBackground) return true;
   if (cs.filter !== "none" || cs.clipPath !== "none") return true;
   if (el.tagName.toLowerCase() === "svg") return true;
   return false;
@@ -149,6 +150,41 @@ interface Ctx {
   bgHex: string;
   /// 箇条書きの記号の色（このスライドで足した段落の順・書き出し後に XML へ焼く）。
   bullets: string[];
+  /// スライド背景に写すグラデーション（表紙・章扉・締め・メッセージの地・書き出し後に XML へ焼く）。
+  gradient: LinearGradient | null;
+}
+
+/// 線形グラデーション（CSS の角度と、位置 0〜100 の色の段）。
+export interface LinearGradient {
+  angle: number;
+  stops: { pos: number; hex: string }[];
+}
+
+/// 計算値の `linear-gradient(118deg, rgb(…) 0%, rgb(…) 50%, …)` を読む。角度と各段の色・位置が
+/// すべて読めるものだけ（それ以外は null＝従来どおり要素の画像化に回す）。
+export function parseLinearGradient(value: string): LinearGradient | null {
+  const m = /^linear-gradient\(\s*(-?[\d.]+)deg\s*,(.*)\)$/.exec(value.trim());
+  if (!m) return null;
+  const stops: LinearGradient["stops"] = [];
+  const re = /(rgba?\([^)]*\))\s+([\d.]+)%/g;
+  let rest = m[2];
+  for (let g = re.exec(m[2]); g; g = re.exec(m[2])) {
+    const c = parseColor(g[1]);
+    if (!c || c.transparency > 0) return null;
+    stops.push({ pos: Math.min(100, Math.max(0, Number(g[2]))), hex: c.hex });
+    rest = rest.replace(g[0], "");
+  }
+  // 段として読めなかった中身（別の関数・色名など）が残っていれば読まない。
+  if (stops.length < 2 || rest.replace(/[\s,]/g, "") !== "") return null;
+  return { angle: Number(m[1]), stops };
+}
+
+/// グラデーションを OOXML のスライド背景（`<p:bg>`）にする。CSS の角度は「上向きが 0・時計回り」、
+/// OOXML は「右向きが 0・時計回り」（6 万分の 1 度）なので 90 度ずらす。
+export function gradientBackgroundXml(g: LinearGradient): string {
+  const ang = Math.round((((g.angle - 90) % 360) + 360) % 360) * 60000;
+  const gs = g.stops.map((s) => `<a:gs pos="${Math.round(s.pos * 1000)}"><a:srgbClr val="${s.hex}"/></a:gs>`).join("");
+  return `<p:bg><p:bgPr><a:gradFill rotWithShape="1"><a:gsLst>${gs}</a:gsLst><a:lin ang="${ang}" scaled="0"/></a:gradFill><a:effectLst/></p:bgPr></p:bg>`;
 }
 
 type Slide = ReturnType<PptxGenJS["addSlide"]>;
@@ -386,6 +422,19 @@ function addBoxShape(el: HTMLElement, ctx: Ctx): boolean {
   return drew;
 }
 
+/// 要素か、その行の中の要素（インラインの子孫）に折り返さない指定（white-space: nowrap）があるか。
+/// 段落の外のブロック（同じ親の別の段落など）は見ない（無関係な 1 行まで折り返さなくなる）。
+function keepsOneLine(el: HTMLElement): boolean {
+  if (getComputedStyle(el).whiteSpace === "nowrap") return true;
+  const inLine = (parent: Element): boolean =>
+    Array.from(parent.children).some((c) => {
+      const cs = getComputedStyle(c);
+      if (!cs.display.startsWith("inline")) return false;
+      return cs.whiteSpace === "nowrap" || inLine(c);
+    });
+  return inLine(el);
+}
+
 /// テキストを内容領域に置く（背景・枠は addBoxShape が別に敷く）。
 function addTextBlock(el: HTMLElement, ctx: Ctx) {
   placeText(textRuns(el, ctx), contentRect(el, ctx.stage), el, ctx);
@@ -415,7 +464,9 @@ function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: C
       valign: "top",
       margin: 0,
       fit: "none",
-      wrap: true,
+      // 折り返さない指定（数値の単位など）を含む 1 行は、書体差で幅が足りなくても PowerPoint でも
+      // 折り返さない（「万円」が「万」と「円」に割れていた）。
+      wrap: !keepsOneLine(el),
     });
   } else {
     const { lead } = lineMetrics(el);
@@ -461,7 +512,7 @@ function colorBullets(xml: string, colors: string[]): string {
 }
 
 /// pptxgenjs の書き出しをスライドの XML 単位で整える（段落途中の pPr の除去・記号の色）。
-async function fixupSlides(raw: ArrayBuffer, colors: string[][]): Promise<Blob> {
+async function fixupSlides(raw: ArrayBuffer, colors: string[][], gradients: (LinearGradient | null)[]): Promise<Blob> {
   const zip = await JSZip.loadAsync(raw);
   for (const [i, list] of colors.entries()) {
     const path = `ppt/slides/slide${i + 1}.xml`;
@@ -473,7 +524,9 @@ async function fixupSlides(raw: ArrayBuffer, colors: string[][]): Promise<Blob> 
       `${BULLET_SIZE}<a:buChar char="&#x25CF;"/>`,
       '<a:buSzPct val="65000"/><a:buChar char="&#x25CF;"/>',
     );
-    if (fixed !== xml) zip.file(path, fixed);
+    const gradient = gradients[i];
+    const out = gradient ? fixed.replace(/<p:bg>[\s\S]*?<\/p:bg>/, gradientBackgroundXml(gradient)) : fixed;
+    if (out !== xml) zip.file(path, out);
   }
   return zip.generateAsync({ type: "blob", mimeType: PPTX_MIME, compression: "DEFLATE" });
 }
@@ -622,8 +675,24 @@ async function svgToPng(svg: SVGSVGElement, w: number, h: number): Promise<strin
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   clone.setAttribute("width", String(w));
   clone.setAttribute("height", String(h));
+  return svgUrlToPng(
+    `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(clone))}`,
+    w,
+    h,
+  );
+}
+
+/// HTML 要素を PNG にする。html-to-image の `toPng` は画像の読み込み後に `requestAnimationFrame` を待つが、
+/// 書き出しの iframe は画面外の別オリジンなのでブラウザがフレームを止め、二度と返らなかった。
+/// 複製と計算済みスタイルの埋め込み（`toSvg`）だけを使い、ラスタライズはフレームを待たずに行う。
+async function htmlToPng(el: HTMLElement, w: number, h: number): Promise<string> {
+  return svgUrlToPng(await htmlToImage.toSvg(el, { width: w, height: h }), w, h);
+}
+
+/// SVG の data URL を 2 倍の解像度の PNG にする。
+async function svgUrlToPng(url: string, w: number, h: number): Promise<string> {
   const img = new Image();
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(clone))}`;
+  img.src = url;
   await img.decode();
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(w * 2);
@@ -658,7 +727,7 @@ async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
   if (r.w <= 0 || r.h <= 0) return;
   try {
     const dataUrl = await withTimeout(
-      el instanceof SVGSVGElement ? svgToPng(el, r.w, r.h) : htmlToImage.toPng(el, { pixelRatio: 2 }),
+      el instanceof SVGSVGElement ? svgToPng(el, r.w, r.h) : htmlToPng(el, r.w, r.h),
     );
     ctx.slide.addImage({ data: dataUrl, ...box(r) });
     ctx.report.rasterized += 1;
@@ -668,11 +737,34 @@ async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
   }
 }
 
+/// 要素がキャンバス全面を覆うか（位置と大きさが 1px 以内で一致する）。
+function coversStage(el: HTMLElement, stage: HTMLElement): boolean {
+  const a = el.getBoundingClientRect();
+  const s = stage.getBoundingClientRect();
+  return (
+    Math.abs(a.left - s.left) <= 1 &&
+    Math.abs(a.top - s.top) <= 1 &&
+    Math.abs(a.width - s.width) <= 1 &&
+    Math.abs(a.height - s.height) <= 1
+  );
+}
+
 /// 要素を分類して pptx シェイプへ落とす（ブロックを含むコンテナは地を敷いてから再帰）。
 async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   if (isHidden(el)) return;
   const tag = el.tagName.toLowerCase();
-  if (needsRaster(el)) {
+  // 最上位のレイアウト（表紙・章扉・締め・メッセージ）の線形グラデーションの地は、スライド背景のネイティブな
+  // グラデーションに写し、中身は通常どおりテキスト・図形にする（地のために題まで画像化しない）。
+  // 背景にするのはキャンバス全面を覆う要素だけ（小さな箱のグラデーションを全面に広げない）。
+  let gradientAsBackground = false;
+  if (el.parentElement === ctx.stage && ctx.gradient === null && coversStage(el, ctx.stage)) {
+    const g = parseLinearGradient(getComputedStyle(el).backgroundImage);
+    if (g) {
+      ctx.gradient = g;
+      gradientAsBackground = true;
+    }
+  }
+  if (needsRaster(el, gradientAsBackground)) {
     await addRasterized(el, ctx);
     return;
   }
@@ -816,6 +908,7 @@ export async function exportPptx(
     rasterized: 0,
   };
   const bulletColors: string[][] = [];
+  const gradients: (LinearGradient | null)[] = [];
   try {
     for (const [i, s] of slides.entries()) {
       const bgCss = safeBackground(s.bg);
@@ -824,7 +917,7 @@ export async function exportPptx(
         .${STAGE} { position: fixed !important; left: -100000px; top: 0; }`;
       const html = sanitize(s.html);
       // デッキの枠も同じ CSS で組んで計測する（閲覧・編集と同じ位置に出す）。
-      stage.innerHTML = html + (chrome ? slideChromeHtml(html, { ...chrome, page: i + 1 }) : "");
+      stage.innerHTML = html + (chrome ? slideChromeHtml(html, { ...chrome, page: i + 1 }, Boolean(bgCss)) : "");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(
@@ -833,7 +926,7 @@ export async function exportPptx(
       const slide = pptx.addSlide();
       const bgHex = cssColorToHex(getComputedStyle(stage).backgroundColor) ?? theme.bg.replace("#", "").toUpperCase();
       slide.background = { color: bgHex };
-      const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex, bullets: [] };
+      const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex, bullets: [], gradient: null };
       bulletColors.push(ctx.bullets);
       addSlideNumber(stage, ctx);
       if (!hasBlockChild(stage) && hasText(stage)) {
@@ -843,9 +936,10 @@ export async function exportPptx(
         await walkChildren(stage, ctx);
       }
       if (s.notes.trim().length > 0) slide.addNotes(s.notes);
+      gradients.push(ctx.gradient);
     }
     const raw = (await pptx.write({ outputType: "arraybuffer" })) as ArrayBuffer;
-    const blob = await fixupSlides(raw, bulletColors);
+    const blob = await fixupSlides(raw, bulletColors, gradients);
     return { blob, report };
   } finally {
     stage.remove();

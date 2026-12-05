@@ -396,7 +396,7 @@ export function SlideToolbar({
   onThemeChange,
   chrome,
   onChromeChange,
-  slideBg,
+  bgSwatch,
   onSlideBgChange,
   hasSlide = true,
 }: {
@@ -408,7 +408,8 @@ export function SlideToolbar({
   chrome?: DeckChrome;
   onChromeChange?: (patch: { footer?: string; pageNumbers?: boolean }) => void;
   /// 選択中スライドの背景色（null=テーマの背景）。
-  slideBg: string | null;
+  /// 背景の見本（いまのスライドの地として見えるもの・CSS の background 値）。
+  bgSwatch: string;
   onSlideBgChange: (color: string | null) => void;
   /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
   hasSlide?: boolean;
@@ -437,7 +438,8 @@ export function SlideToolbar({
       <div
         role="toolbar"
         aria-label="スライドの編集"
-        className="flex min-h-11 shrink-0 flex-wrap items-center gap-0.5 border-b border-border/60 bg-background/80 px-2 py-1"
+        // 狭い幅でも折り返さず 1 行で横に流す（折り返すと行末に区切り線だけが残り、縦も 3 行ぶん取っていた）。
+        className="flex min-h-11 shrink-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain border-b border-border/60 bg-background/80 px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0"
         data-testid="slide-toolbar"
       >
         <ToolButton label="元に戻す" shortcut="⌘Z" icon={Undo2} disabled={!state?.canUndo} onClick={() => c()?.command("undo")} testId="slide-undo" />
@@ -646,8 +648,8 @@ export function SlideToolbar({
                 data-testid="slide-background"
               >
                 <span
-                  className="size-3.5 rounded-full shadow-[inset_0_0_0_1px_rgba(0,0,0,0.18)]"
-                  style={{ background: slideBg ?? theme.bg }}
+                  className="size-3.5 rounded-[3px] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.18)]"
+                  style={{ background: bgSwatch }}
                   aria-hidden
                 />
                 背景

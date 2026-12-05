@@ -114,17 +114,18 @@ test("下書き: 開いている下書きへ同じ名前で流し直すと、画
   const slideName = uniqueName("流し直し");
   await sendFromHome(page, `saveslide:${slideName}`);
   await page.waitForURL(/\/slides\/draft/, { timeout: 25_000 });
-  const thumbs = page.getByTestId("slide-filmstrip").getByRole("option");
-  await expect(thumbs).toHaveCount(3, { timeout: 20_000 });
+  const options = page.getByTestId("slide-filmstrip").getByRole("option");
+  await expect(options).toHaveCount(3, { timeout: 20_000 });
 
-  // 手で 1 枚消してから（選択中の先頭が消える）、同じ名前で作り直させる（append で足す・呼び直すのと同じ流し込み）。
-  await page.getByTestId("slide-thumb-menu").nth(0).click();
+  // 手で 1 枚消してから、同じ名前で作り直させる（append で足す・呼び直すのと同じ流し込み）。
+  await options.nth(2).hover();
+  await page.getByTestId("slide-thumb-menu").nth(2).click();
   await page.getByTestId("slide-remove").click();
-  await expect(thumbs).toHaveCount(2);
+  await expect(options).toHaveCount(2);
 
   await page.getByLabel("メッセージを入力").fill(`saveslide:${slideName}`);
   await page.getByRole("button", { name: "送信" }).click();
   // 流し込んだ 3 枚に入れ替わる（前のドキュメントの 2 枚のまま止まらない）。
-  await expect(thumbs).toHaveCount(3, { timeout: 20_000 });
+  await expect(options).toHaveCount(3, { timeout: 20_000 });
   await expect(page.getByTestId("draft-tabs")).toHaveCount(0);
 });
