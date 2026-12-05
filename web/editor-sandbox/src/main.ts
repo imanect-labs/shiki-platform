@@ -43,6 +43,24 @@ const WRAPPER = '[data-gjs-type="wrapper"]';
 /// html 直下に置く（編集の対象にも、保存する HTML にも入らない）。
 const CHROME = "html > .slide-chrome";
 
+/// 選択枠（outline）の太さと要素からの距離（キャンバス座標の px）。操作バーはこの枠の外に置く。
+const SELECT_RING_WIDTH = 3;
+const SELECT_RING_OFFSET = 6;
+
+/// 選んだ要素（とその祖先）以外の文字の矩形（キャンバス文書の座標）。操作バーの置き場所を選ぶのに使う。
+function textRectsOutside(el: HTMLElement): DOMRect[] {
+  const doc = el.ownerDocument;
+  const rects: DOMRect[] = [];
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const range = doc.createRange();
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.nodeValue?.trim() || el.contains(node)) continue;
+    range.selectNodeContents(node);
+    for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0) rects.push(r);
+  }
+  return rects;
+}
+
 /// キャンバス文書の CSS（テーマ・背景で作り直す）。編集時だけの補助表示もここに足す。
 function canvasCss(theme: SlideTheme, bg: string | undefined): string {
   return `
@@ -57,8 +75,21 @@ function canvasCss(theme: SlideTheme, bg: string | undefined): string {
   }
   ${WRAPPER} [contenteditable="true"] { outline: none; caret-color: var(--slide-accent); }
   /* 選択・ホバーの枠は字に密着させず少し離す（キャンバスは縮小表示なので太さ・間隔は表示の約 1.5 倍）。 */
-  .gjs-selected { outline: 3px solid #3b6cf6 !important; outline-offset: 6px !important; }
-  .gjs-hovered { outline: 2px dashed rgba(59, 108, 246, 0.6) !important; outline-offset: 6px !important; }
+  /* 青い枠は色面（表紙・章扉・パネル・濃い背景）では地に溶けるので、要素の縁に白い細線を添えて
+     どの地でも見えるようにする（白い地では白線は見えず、青い枠だけになる）。 */
+  .gjs-selected {
+    outline: ${SELECT_RING_WIDTH}px solid #3b6cf6 !important; outline-offset: ${SELECT_RING_OFFSET}px !important;
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
+  }
+  /* 文字を編集中は枠の内側を薄く塗り、選んだだけの状態（移動・複製・削除の対象）と見分けられるようにする。 */
+  .gjs-selected[contenteditable="true"] {
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), inset 0 0 0 9999px rgba(59, 108, 246, 0.07),
+      0 0 0 ${SELECT_RING_OFFSET}px rgba(59, 108, 246, 0.07);
+  }
+  .gjs-hovered {
+    outline: 2px dashed rgba(59, 108, 246, 0.6) !important; outline-offset: ${SELECT_RING_OFFSET}px !important;
+  }
+  .gjs-hovered:not(.gjs-selected) { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.6); }
   ${slideChromeCss(CHROME, theme)}
   `;
 }
@@ -337,21 +368,52 @@ function boot() {
   });
   editor.on("component:toggled rte:enable update", pushState);
 
-  // 選択要素の操作バー（上へ・移動・複製・削除）は既定では要素の真上に出る。棒グラフの棒のような
-  // 細い要素では真上の値の文字に被り、その文字を押せなくなるので、要素より狭い幅しか取れない
-  // ときは要素の右（右端なら左）の横に逃がす。
-  editor.on("canvas:tools:update", (opts: { type?: string }) => {
+  // 選択要素の操作バー（上へ・移動・複製・削除）は、既定では要素の上端に接して置かれ、要素の外に描く
+  // 選択枠と重なる（枠の線とその上の文字を隠す）。枠の外へ離して置き、置き場所は上 → 下 → 右 → 左の
+  // 順に、ほかの文字に被らない最初の場所を選ぶ（数字の上の見出し・棒の上の値などを隠すと、その文字を
+  // 読むことも押すこともできなくなる）。どこも被るなら、キャンバスに収まる最初の場所に置く。
+  editor.on("canvas:tools:update", (opts: { type?: string; component?: Component }) => {
     if (opts?.type !== "global") return;
     const bar = editor.Canvas.getToolbarEl();
     const tools = bar?.parentElement;
-    if (!bar || !tools) return;
+    const el = (opts.component ?? editor.getSelected())?.getEl();
+    if (!bar || !tools || !el) return;
     const w = tools.offsetWidth;
+    const h = tools.offsetHeight;
     const bw = bar.offsetWidth;
-    if (bw === 0 || w >= bw + 24) return;
-    const canvasW = editor.Canvas.getElement()?.clientWidth ?? 0;
-    const roomRight = canvasW - (tools.offsetLeft + w);
-    bar.style.top = "0px";
-    bar.style.left = roomRight >= bw + 8 ? `${w + 6}px` : `${-bw - 6}px`;
+    const bh = bar.offsetHeight;
+    if (bw === 0) return;
+    const canvasEl = editor.Canvas.getElement();
+    const canvasW = canvasEl?.clientWidth ?? 0;
+    const canvasH = canvasEl?.clientHeight ?? 0;
+    const zoom = editor.Canvas.getZoom() / 100 || 1;
+    const ring = Math.ceil((SELECT_RING_WIDTH + SELECT_RING_OFFSET) * zoom);
+    const gap = ring + 4;
+    const right = w - bw + ring;
+    const candidates: [number, number][] = [
+      [right, -bh - gap],
+      [right, h + gap],
+      [w + gap, -ring],
+      [-bw - gap, -ring],
+    ];
+    const fits = ([x, y]: [number, number]) =>
+      tools.offsetLeft + x >= 0 &&
+      tools.offsetTop + y >= 0 &&
+      tools.offsetLeft + x + bw <= canvasW &&
+      tools.offsetTop + y + bh <= canvasH;
+    const texts = textRectsOutside(el);
+    const origin = el.getBoundingClientRect();
+    const coversText = ([x, y]: [number, number]) => {
+      const l = origin.left + x / zoom;
+      const t = origin.top + y / zoom;
+      const r = l + bw / zoom;
+      const b = t + bh / zoom;
+      return texts.some((q) => q.left < r && q.right > l && q.top < b && q.bottom > t);
+    };
+    const inCanvas = candidates.filter(fits);
+    const [x, y] = inCanvas.find((c) => !coversText(c)) ?? inCanvas[0] ?? [right, 4];
+    bar.style.left = `${x}px`;
+    bar.style.top = `${y}px`;
   });
 
   // グラフの値（chart-value / hbar-value）を書き換えたら、棒の長さを数値の比に合わせ直す
