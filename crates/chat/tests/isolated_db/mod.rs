@@ -1,0 +1,109 @@
+//! テスト専用の Postgres DB を作り、持ち主が抜けるときに**必ず**消す（#990）。
+//!
+//! 専用 DB は 1 つ約 110 MB あり、消し忘れると共有の Postgres に流すたびに溜まる。テストの途中の
+//! assert で落ちても消えるよう、片付けは [`IsolatedDb`] の `Drop` で行う。
+
+use std::future::Future;
+
+use sqlx::postgres::PgPoolOptions;
+
+/// テスト専用 DB の持ち主。落とすと（成功でも panic でも）DB を `DROP ... WITH (FORCE)` で消す。
+///
+/// ワーカーのタスクが接続を握ったままでも、FORCE がそれを切ってから消す。
+pub(crate) struct IsolatedDb {
+    admin_url: String,
+    name: String,
+    url: String,
+}
+
+impl IsolatedDb {
+    /// `<prefix>_<uuid>` の DB を作り、マイグレーションを当てて返す。
+    /// `STORAGE_TEST_DATABASE_URL` が無ければ `None`（スキップ）。
+    pub(crate) async fn create(prefix: &str) -> Option<IsolatedDb> {
+        let Ok(admin_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+            eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+            return None;
+        };
+        let admin = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&admin_url)
+            .await
+            .expect("Postgres へ接続できること");
+        let name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&admin)
+            .await
+            .expect("テスト用 DB を作れること");
+        admin.close().await;
+        let mut url = reqwest::Url::parse(&admin_url).expect("DB URL");
+        url.set_path(&name);
+        // ここから先で落ちても消えるよう、作った直後に持ち主を作る。
+        let db = IsolatedDb {
+            admin_url,
+            name,
+            url: url.to_string(),
+        };
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(db.url())
+            .await
+            .expect("テスト用 DB へ接続できること");
+        sqlx::migrate!("../../migrations")
+            .run(&pool)
+            .await
+            .expect("マイグレーション適用");
+        pool.close().await;
+        Some(db)
+    }
+
+    /// テスト専用 DB の接続先。
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl Drop for IsolatedDb {
+    fn drop(&mut self) {
+        let admin_url = self.admin_url.clone();
+        let sql = format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name);
+        let dropped = run_detached(async move {
+            let admin = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&admin_url)
+                .await
+                .map_err(|e| e.to_string())?;
+            let res = sqlx::query(&sql).execute(&admin).await;
+            admin.close().await;
+            res.map(|_| ()).map_err(|e| e.to_string())
+        });
+        report_cleanup(&format!("テスト用 DB {}", self.name), dropped);
+    }
+}
+
+/// `Drop` から非同期の片付けを走らせる。別のスレッドに小さなランタイムを立てて待つ
+/// （テストのランタイムの中では `block_on` できないため）。
+pub(crate) fn run_detached<F>(fut: F) -> Result<(), String>
+where
+    F: Future<Output = Result<(), String>> + Send + 'static,
+{
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?
+            .block_on(fut)
+    })
+    .join()
+    .unwrap_or_else(|_| Err("片付けのスレッドが panic した".into()))
+}
+
+/// 片付けの失敗を知らせる。テスト本体が既に落ちているときは、元の失敗を隠さないよう panic せずに
+/// 書き出すだけにする（`Drop` 中の二重 panic はプロセスを abort させる）。
+pub(crate) fn report_cleanup(what: &str, result: Result<(), String>) {
+    let Err(e) = result else { return };
+    if std::thread::panicking() {
+        eprintln!("{what} を消せなかった: {e}");
+    } else {
+        panic!("{what} を消せなかった: {e}");
+    }
+}

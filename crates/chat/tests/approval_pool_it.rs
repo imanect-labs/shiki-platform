@@ -35,6 +35,9 @@ use llm_gateway::{
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use uuid::Uuid;
 
+mod isolated_db;
+use isolated_db::IsolatedDb;
+
 /// ワーカー・ストア・データが共有するプールの大きさ（承認待ちの件数より小さく）。
 const POOL: u32 = 3;
 /// 承認待ちにする run の数（> POOL）。
@@ -56,55 +59,75 @@ impl RefResolver for AllowRefs {
     }
 }
 
+/// テストごとの OpenFGA のストア。持ち主が抜けるときに（成功でも panic でも）消す（#990）。
+struct FgaStore {
+    base_url: String,
+    store_id: String,
+}
+
+impl Drop for FgaStore {
+    fn drop(&mut self) {
+        let url = format!("{}/stores/{}", self.base_url, self.store_id);
+        let deleted = isolated_db::run_detached(async move {
+            let resp = reqwest::Client::new()
+                .delete(url)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if resp.status().is_success() {
+                Ok(())
+            } else {
+                Err(format!("status {}", resp.status()))
+            }
+        });
+        isolated_db::report_cleanup(&format!("OpenFGA のストア {}", self.store_id), deleted);
+    }
+}
+
+/// テストの間だけ生きる後片付けの持ち主（落とすと DB と OpenFGA のストアを消す）。
+/// テストの終わりまで束縛しておくこと。
+struct Cleanup {
+    _fga: FgaStore,
+    _db: IsolatedDb,
+}
+
 /// テスト専用 DB（生成ジョブの待ち行列を他のテストのワーカーと共有しない）と、
 /// 小さいプール（ワーカー用）・観測用プールを返す。
-async fn setup() -> Option<(PgPool, PgPool, Arc<dyn AuthzClient>)> {
-    let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
-        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
-        return None;
-    };
+async fn setup() -> Option<(PgPool, PgPool, Arc<dyn AuthzClient>, Cleanup)> {
     let Ok(fga_url) = shiki_testenv::var("OPENFGA_TEST_URL") else {
         eprintln!("OPENFGA_TEST_URL 未設定のためスキップ");
         return None;
     };
-    let admin = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Postgres へ接続できること");
-    let name = format!("chat_approval_pool_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .expect("テスト用 DB を作れること");
-    let mut url = reqwest::Url::parse(&db_url).expect("DB URL");
-    url.set_path(&name);
+    let db = IsolatedDb::create("chat_approval_pool").await?;
     let observe = PgPoolOptions::new()
         .max_connections(2)
-        .connect(url.as_str())
+        .connect(db.url())
         .await
         .expect("テスト用 DB へ接続できること");
-    sqlx::migrate!("../../migrations")
-        .run(&observe)
-        .await
-        .expect("マイグレーション適用");
     let pool = PgPoolOptions::new()
         .max_connections(POOL)
         .acquire_timeout(Duration::from_secs(10))
-        .connect(url.as_str())
+        .connect(db.url())
         .await
         .expect("小さいプール");
     let fga = OpenFgaClient::connect(
         reqwest::Client::new(),
         &OpenFgaConfig {
-            base_url: fga_url,
+            base_url: fga_url.clone(),
             store_name: format!("shiki-chat-approval-pool-{}", Uuid::new_v4()),
         },
         &authz::model::default_model(),
     )
     .await
     .expect("OpenFGA 接続");
-    Some((pool, observe, Arc::new(fga)))
+    let cleanup = Cleanup {
+        _fga: FgaStore {
+            base_url: fga_url,
+            store_id: fga.store_id().to_string(),
+        },
+        _db: db,
+    };
+    Some((pool, observe, Arc::new(fga), cleanup))
 }
 
 fn ctx(tenant: &str, user: &str) -> AuthContext {
@@ -309,7 +332,7 @@ async fn jobs_of(observe: &PgPool, runs: &[Uuid]) -> Vec<i32> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parked_approvals_beyond_pool_size_do_not_starve_the_server() {
-    let Some((pool, observe, fga)) = setup().await else {
+    let Some((pool, observe, fga, _cleanup)) = setup().await else {
         return;
     };
     let tenant = format!("t-{}", Uuid::new_v4());
@@ -460,7 +483,7 @@ async fn parked_approvals_beyond_pool_size_do_not_starve_the_server() {
 async fn sweeper_recovers_approval_runs_that_lost_their_job() {
     use chat::RunStatus;
 
-    let Some((pool, observe, fga)) = setup().await else {
+    let Some((pool, observe, fga, _cleanup)) = setup().await else {
         return;
     };
     let tenant = format!("t-{}", Uuid::new_v4());
