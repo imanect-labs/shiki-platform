@@ -1276,6 +1276,7 @@ async fn record_int_never_leaks_to_responses_audit_outbox_or_errors() {
     );
     outputs.extend(outbox);
 
+    let revs_seen = [a.rev, a2.rev, b.rev, t.rev];
     for out in &outputs {
         for name in ["record_int", "tenant_int", "table_int"] {
             assert!(!out.contains(name), "{name} が外部に出ている: {out}");
@@ -1286,11 +1287,125 @@ async fn record_int_never_leaks_to_responses_audit_outbox_or_errors() {
                 "record_int {i} が外部に出ている: {out}"
             );
         }
+        let leaks = int_leaks(out, table_int, &revs_seen);
         assert!(
-            !out.contains(&format!("\"{table_int}\"")) && !out.contains(&format!(":{table_int},")),
-            "table_int が外部に出ている: {out}"
+            leaks.is_empty(),
+            "table_int {table_int} が外部に出ている（{leaks:?}）: {out}"
         );
         let _ = tenant_int;
+    }
+}
+
+/// 値が小さな整数になりうる正当な列（表示順・rev・スキーマ版・配信の連番。フィールド ID は
+/// `fields` の中の `id` だけ）。table_int はグローバル連番で、テーブルの少ない DB では 16 から
+/// 振られるフィールド ID などと偶然同じ値になる（#1516）。これらの列に同じ値があっても漏洩と
+/// みなさない。
+const SMALL_COUNTER_KEYS: [&str; 4] = ["order", "rev", "schema_version", "snapshot_seq"];
+
+/// `out` の中で `needle`（内部整数キー）と同じ値が出ている箇所を返す（空なら漏れていない）。
+///
+/// - JSON の数値: `SMALL_COUNTER_KEYS`・フィールド ID 以外の列に同じ値があれば漏洩。
+/// - JSON の文字列・JSON 以外の文（エラー文言・監査の見出し）: 独立した数字列が同じなら漏洩。
+///   ただし文の中の数字がテストで観測した rev（`explained`）と一致するときは区別できないので除く。
+///   UUID・時刻の一部（英数字・`-`・`:`・`.` に隣接する数字列）は数とみなさない。
+fn int_leaks(out: &str, needle: i64, explained: &[i64]) -> Vec<String> {
+    // `key` は値の列名、`parent` はその列を持つオブジェクトの列名（配列の要素は配列の列名）。
+    fn walk(
+        v: &Value,
+        key: Option<&str>,
+        parent: Option<&str>,
+        needle: i64,
+        hits: &mut Vec<String>,
+    ) {
+        match v {
+            Value::Number(n) if n.as_i64() == Some(needle) => {
+                let counter = key.is_some_and(|k| SMALL_COUNTER_KEYS.contains(&k))
+                    || (key == Some("id") && parent == Some("fields"));
+                if !counter {
+                    hits.push(format!("数値 {}: {n}", key.unwrap_or("-")));
+                }
+            }
+            Value::String(s) if number_tokens(s).contains(&needle) => {
+                hits.push(format!("文字列 {}: {s}", key.unwrap_or("-")));
+            }
+            Value::Array(items) => items
+                .iter()
+                .for_each(|i| walk(i, key, parent, needle, hits)),
+            Value::Object(map) => map
+                .iter()
+                .for_each(|(k, v)| walk(v, Some(k.as_str()), key, needle, hits)),
+            _ => {}
+        }
+    }
+    let mut hits = Vec::new();
+    // 監査の行は「見出し（文）＋ metadata（JSON）」の形なので、JSON の部分を分けて読む。
+    let (text, json) = match serde_json::from_str::<Value>(out) {
+        Ok(v) => ("", Some(v)),
+        Err(_) => match out.find('{') {
+            Some(i) => match serde_json::from_str::<Value>(&out[i..]) {
+                Ok(v) => (&out[..i], Some(v)),
+                Err(_) => (out, None),
+            },
+            None => (out, None),
+        },
+    };
+    if let Some(v) = json {
+        walk(&v, None, None, needle, &mut hits);
+    }
+    if number_tokens(text).contains(&needle) && !explained.contains(&needle) {
+        hits.push(format!("文: {text}"));
+    }
+    hits
+}
+
+/// 文の中の独立した数字列（前後が英数字・`-`・`:`・`.` でないもの）。
+fn number_tokens(s: &str) -> Vec<i64> {
+    let glued = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || "-:.".contains(c));
+    let chars: Vec<char> = s.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let before = start.checked_sub(1).map(|j| chars[j]);
+        if !glued(before) && !glued(chars.get(i).copied()) {
+            let digits: String = chars[start..i].iter().collect();
+            if let Ok(n) = digits.parse() {
+                tokens.push(n);
+            }
+        }
+    }
+    tokens
+}
+
+#[test]
+fn int_leak_check_ignores_coincidences_and_catches_leaks() {
+    // 正当な小さな数（フィールド ID・表示順・rev）と同じ値でも漏洩とみなさない（#1516 の誤検知）。
+    let table = r#"{"id":"72d3c46b-17ba-407e-9e4f-0b77eda3fb01","schema":{"fields":[{"id":16,"order":0},{"id":17,"order":1}]},"schema_version":1,"created_at":"2026-12-04T10:36:54.478595Z"}"#;
+    for n in [0, 1, 4, 12, 16, 17, 36, 2026] {
+        assert!(int_leaks(table, n, &[]).is_empty(), "{n}");
+    }
+    let audit = r#"data.record.update data_record 2b502a57-3d24-4637-9d2c-81153a4851d2 {"rev": 2, "table_id": "f0996d54-060e-428e-9cdc-c5d137988b28"}"#;
+    assert!(int_leaks(audit, 2, &[]).is_empty());
+    assert!(int_leaks("競合しています: rev が一致しません（現在 1）", 1, &[1]).is_empty());
+    // 漏洩は列名・位置・形を問わず拾う。
+    for leak in [
+        r#"{"fields":[{"id":16}],"t":17}"#,
+        r#"{"table":{"id":17}}"#,
+        r#"{"cursor":"17"}"#,
+        r#"{"next":"t 17 r 3"}"#,
+        r#"[{"rev":1,"partition":17}]"#,
+        r#"data.record.create data_record 17 {"table_id": "x"}"#,
+        r#"data.record.create data_record x {"meta": {"k": 17}}"#,
+        "対象が見つかりません（17）",
+    ] {
+        assert!(!int_leaks(leak, 17, &[1]).is_empty(), "{leak}");
     }
 }
 
