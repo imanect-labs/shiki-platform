@@ -153,16 +153,17 @@ async function hideFromList(page: Page, hidden: string): Promise<{ hits: () => n
   return { hits: () => hits };
 }
 
-/// キャンバスの表示位置（fitView のアニメーション）が落ち着くまで待つ（workflow-llm-form.spec と同じ）。
-/// 200 ミリ秒をおいた 2 回の読みが同じになるまで。
+/// キャンバスの表示位置（fitView のアニメーション）が落ち着くまで待つ。200 ミリ秒をおいた 2 回の読みが同じになるまで。
+/// `expect.poll` は 1 回目をすぐ呼ぶので、1 回目は基準を記録するだけにして、200 ミリ秒後の 2 回目から比べる
+/// （直前に読んだ値と同じ描画フレームで比べると、ズームの途中でも止まったと見てしまう）。
 async function settleViewport(page: Page) {
   const read = () => page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
-  let prev = await read();
+  let prev: string | undefined;
   await expect
     .poll(
       async () => {
         const cur = await read();
-        const still = cur === prev;
+        const still = prev !== undefined && cur === prev;
         prev = cur;
         return still;
       },
