@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import JSZip from "jszip";
 
 import { cleanupQueue, loginViaKeycloak, trackCreatedResources } from "./helpers";
@@ -20,6 +20,140 @@ const BUILTIN_URL = process.env.E2E_B1_ORIGIN
 test.beforeAll(async () => {
   const res = await fetch(BUILTIN_URL).catch(() => null);
   test.skip(!res?.ok, `エディタバンドル未配備のためスキップ（${BUILTIN_URL}）`);
+});
+
+/// エクスポートしてダウンロードした pptx の、n 枚目（1 始まり）のスライド XML の一覧。
+async function exportSlideXmls(page: Page): Promise<string[]> {
+  await page.getByTestId("slide-export").click();
+  await expect(page.getByTestId("slide-export-report")).toBeVisible({ timeout: 60_000 });
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByTestId("slide-export-download").click();
+  const download = await downloadPromise;
+  const stream = await download.createReadStream();
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(chunk as Buffer);
+  const zip = await JSZip.loadAsync(Buffer.concat(chunks));
+  const xmls: string[] = [];
+  for (let n = 1; zip.file(`ppt/slides/slide${n}.xml`); n++) {
+    xmls.push(await zip.file(`ppt/slides/slide${n}.xml`)!.async("string"));
+  }
+  return xmls;
+}
+
+/// エクスポートしてダウンロードした pptx の 1 枚目のスライド XML。
+async function exportSlide1Xml(page: Page): Promise<string> {
+  return (await exportSlideXmls(page))[0];
+}
+
+/// API でスライドを用意して開く（画面の操作では作りにくい形をそのまま置く）。
+async function openDeck(page: Page, name: string, htmls: string[]): Promise<void> {
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(
+    async ({ name, htmls }) => {
+      const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+      const res = await fetch("/api/slides", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({
+          parent_id: null,
+          name: `${name}-${Date.now()}`,
+          content: { version: 1, slides: htmls.map((html) => ({ id: crypto.randomUUID(), html })) },
+        }),
+      });
+      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+      return ((await res.json()) as { id: string }).id;
+    },
+    { name, htmls },
+  );
+  await page.goto(`/slides/${id}`);
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 60_000 });
+}
+
+test("インラインブロックに続く地の文・項目内の改行も pptx に残る", async ({ page }) => {
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  // 画面の操作では作りにくい混在した段落（AI 生成が出す形）を API で用意する。
+  const id = await page.evaluate(async () => {
+    const html =
+      '<section class="layout-content"><h2>混在した段落</h2>' +
+      '<p><span class="tag">新規</span> 2027年に開始</p>' +
+      "<ul><li>一行目<br>二行目</li><li>次の項目</li></ul></section>";
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name: `pptx-inline-${Date.now()}`,
+        content: { version: 1, slides: [{ id: crypto.randomUUID(), html }] },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  });
+  await page.goto(`/slides/${id}`);
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 60_000 });
+
+  const xml = await exportSlide1Xml(page);
+  // タグ（インラインブロック）は独立した図形・テキストになり、続く地の文も落ちない。
+  expect(xml).toContain("新規");
+  expect(xml).toContain("2027年に開始");
+  // li の中の <br> は段落を分けず同じ項目内の改行（a:br）になる。
+  expect(xml).toMatch(/一行目<\/a:t><\/a:r><a:br\/><a:r>.*?二行目/s);
+  // 段落の設定（pPr）は段落の先頭にだけある（途中にあると記号・字下げが消えるビューアがある）。
+  expect(xml.split("<a:pPr").length).toBe(xml.split("<a:p><a:pPr").length);
+  expect(xml).toContain("次の項目");
+});
+
+test("SVG は要素単位で画像化され、整形済みテキストは改行と字下げを保つ", async ({ page }) => {
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async () => {
+    const html =
+      '<section class="layout-content"><h2>図とコード</h2>' +
+      '<div><svg width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#2563eb"></rect></svg>' +
+      "<p>図の説明</p></div>" +
+      "<pre><code>fn main() {\n    println!(\"hi\");\n}</code></pre></section>";
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name: `pptx-svg-pre-${Date.now()}`,
+        content: { version: 1, slides: [{ id: crypto.randomUUID(), html }] },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  });
+  await page.goto(`/slides/${id}`);
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 60_000 });
+
+  const xml = await exportSlide1Xml(page);
+  // SVG は画像（p:pic）として残り、隣の地の文もテキストのまま。
+  expect(xml).toContain("<p:pic>");
+  expect(xml).toContain("図の説明");
+  // 整形済みテキストは行内改行で分かれ、行頭の字下げ（空白 4 つ）も残る。
+  expect(xml).toMatch(/fn main\(\) \{<\/a:t><\/a:r><a:br\/><a:r>.*?<a:t>    println!/s);
+  // コードは等幅の書体で出す。
+  expect(xml).toMatch(/typeface="Consolas"[^]*?fn main/);
+});
+
+test("変換できない HTML 要素は画像として残り、全面でないグラデーションは背景にしない", async ({ page }) => {
+  await openDeck(page, "pptx-raster", [
+    '<section class="layout-content"><h2>画像化の確認</h2>' +
+      '<div style="width:200px;height:80px;background:linear-gradient(90deg,#ff0000,#0000ff)"></div>' +
+      "<p>箱の説明</p></section>",
+  ]);
+  const xml = await exportSlide1Xml(page);
+  // 書き出しの iframe は画面外にあり、フレームを待つ画像化は返らずに要素ごと落ちていた。
+  await expect(page.getByTestId("slide-export-report")).toContainText("1 個の要素はネイティブ変換できず");
+  expect(xml).toContain("<p:pic>");
+  expect(xml).toContain("箱の説明");
+  // 小さな箱のグラデーションは、スライド全面の背景に広げない。
+  expect(xml).not.toContain("<a:gradFill");
 });
 
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
@@ -56,4 +190,60 @@ test("エクスポートした pptx にネイティブテキストが入る", as
   // 新規スライドの初期タイトル「無題のスライド」が <a:t> ラン（編集可能テキスト）として存在。
   expect(xml).toContain("無題のスライド");
   expect(xml).toContain("<a:t>");
+  // 表紙のグラデーションの地は、題を画像化せずスライド背景のネイティブなグラデーションに写る。
+  expect(xml).toMatch(/<p:bg><p:bgPr><a:gradFill[^>]*><a:gsLst>(<a:gs pos="\d+"><a:srgbClr val="[0-9A-F]{6}"\/><\/a:gs>){3}<\/a:gsLst><a:lin ang="\d+"/);
+  expect(xml).not.toContain("<p:pic>");
+});
+
+test("フッターとページ番号は表紙を除く全描画面と pptx に出て、目次は自動番号にならない", async ({ page }) => {
+  await openDeck(page, "pptx-chrome", [
+    '<section class="layout-title"><h1>枠の確認</h1></section>',
+    '<section class="layout-content"><h2>目次</h2><ol class="agenda">' +
+      '<li><span class="agenda-num">01</span>現状と課題</li>' +
+      '<li><span class="agenda-num">02</span>解決の方針</li></ol></section>',
+  ]);
+
+  // テーマのメニューでフッターを入れる（ページ番号は既定で出る）。
+  await page.getByTestId("slide-theme").click();
+  await expect(page.getByTestId("slide-page-numbers")).toBeChecked();
+  await page.getByTestId("slide-footer-input").fill("© 2026 Example");
+  await page.keyboard.press("Escape");
+
+  // サムネイル: 表紙には枠が無く、2 枚目にはフッターとページ番号が出る。
+  const thumb = (i: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(i);
+  await expect(thumb(1).locator(".slide-chrome .slide-footer")).toHaveText("© 2026 Example");
+  await expect(thumb(1).locator(".slide-chrome .slide-page")).toHaveText("2");
+  await expect(thumb(0).locator(".slide-chrome")).toHaveCount(0);
+
+  // 編集キャンバス: 表紙には枠が無く、2 枚目を開くと同じ枠が出る。
+  const canvas = page
+    .frameLocator('[data-testid="slide-editor-frame"]')
+    .frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h1")).toHaveText("枠の確認", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-chrome")).toHaveCount(0);
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator("h2")).toHaveText("目次", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-chrome .slide-footer")).toHaveText("© 2026 Example");
+  await expect(canvas.locator(".slide-chrome .slide-page")).toHaveText("2");
+
+  const [cover, agenda] = await exportSlideXmls(page);
+  // 表紙には枠を出さない。
+  expect(cover).not.toContain("© 2026 Example");
+  expect(cover).not.toContain('type="slidenum"');
+  // 本文のスライドはフッターがテキストで、ページ番号は PowerPoint のスライド番号フィールドで出る
+  // （並べ替えても番号が追従する）。
+  expect(agenda).toContain("© 2026 Example");
+  expect(agenda).toContain('type="slidenum"');
+  // 目次の番号は自前の文字で、箇条書きの自動番号（buAutoNum）は付かない。
+  expect(agenda).toContain(">01</a:t>");
+  expect(agenda).not.toContain("buAutoNum");
+
+  // ページ番号を切ると、サムネイルからも消える。
+  await page.keyboard.press("Escape");
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-page-numbers").click();
+  await page.keyboard.press("Escape");
+  await expect(thumb(1).locator(".slide-chrome .slide-page")).toHaveCount(0);
+  await expect(thumb(1).locator(".slide-chrome .slide-footer")).toHaveText("© 2026 Example");
 });

@@ -131,6 +131,19 @@ export default function MiniAppRunPage({ params }: { params: Promise<{ id: strin
     }
   }, [app, latest]);
 
+  // `?edit=1` で開いたとき（会話で作ったアプリを保存した直後など）は、編集できる人にはすぐエディターを開く（ノートを
+  // 会話から開くと編集の画面になるのと同じ）。開いたら印を消し、読み直しや戻るでまた開かない。
+  const wantsEditor = React.useRef<boolean | null>(null);
+  React.useEffect(() => {
+    if (wantsEditor.current === null) {
+      wantsEditor.current = new URLSearchParams(window.location.search).get("edit") === "1";
+    }
+    if (!wantsEditor.current || !app) return;
+    wantsEditor.current = false;
+    router.replace(`/apps/${encodeURIComponent(app.id)}`, { scroll: false });
+    if (canEdit) void openEditor();
+  }, [app, canEdit, openEditor, router]);
+
   /// ほかの人が先に保存したとき、最新のバージョン（下書き）を読み直してエディターに入れ直す（付録 C の §3.5）。
   const reloadLatestIntoEditor = React.useCallback(async () => {
     if (!app) return;

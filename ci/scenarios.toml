@@ -170,6 +170,7 @@ e2e = [
     "slide-ai-edit.spec.ts",
     "slides-editor.spec.ts",
     "slides-export.spec.ts",
+    "slides-workspace.spec.ts",
     "slides.spec.ts",
     "visual-editors.spec.ts",
     "workflow-csv-query-join.spec.ts",
@@ -232,6 +233,7 @@ e2e = [
     "slide-conversation-drafts.spec.ts",
     "slides-editor.spec.ts",
     "slides-export.spec.ts",
+    "slides-workspace.spec.ts",
     "slides.spec.ts",
 ]
 
@@ -365,6 +367,7 @@ e2e = [
     "workflow-transition-table.spec.ts",
     "workflow-value-compose.spec.ts",
     "workflow-wait-timeout.spec.ts",
+    "workflow-webhook.spec.ts",
     "workflows-agent.spec.ts",
     "workflows-bound-table.spec.ts",
     "workflows-data-trigger.spec.ts",
@@ -423,6 +426,7 @@ e2e = [
     "ai-insights.spec.ts",
     "audit-log.spec.ts",
     "drive-reindex.spec.ts",
+    "workflow-webhook.spec.ts",
 ]
 
 [scenario.settings]

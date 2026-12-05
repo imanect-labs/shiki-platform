@@ -81,12 +81,15 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 ## テストの選択と対応表（CI が回すものを決める表）
 
 PR の CI は変更ファイルから回すジョブ・テストを選ぶ（`scripts/ci-select.py`・#921/#922。結果は Job Summary の「テストの選択」）。
-Rust はクレートの依存グラフから自動で決まる。手で保つ表は 2 つで、**載せ忘れは quality ジョブの
+Rust はクレートの依存グラフから自動で決まる。手で保つ表は 3 つで、うち 2 つの**載せ忘れは quality ジョブの
 `python3 scripts/ci-select.py check` が落とす**（エラー文言がどこに何を足すかを示す）:
 
 - **`ci/scenarios.toml`（E2E の担当シナリオ対応表）**: E2E spec を足した → その spec が開くページのシナリオの `e2e` へ。
   ページ（`page.tsx`）を足した → そのページを開く spec のシナリオの `pages` へ。クレートを足した → どこからも依存されない
   なら `crates`・`[all]`・`[none]` のどれかへ。部品・lib は import から自動で辿るので載せない。
+- **`scripts/ci-select.py` の `CROSS_TREE_INPUTS`**: クレートが `include_str!` で `crates/` の外（`web/` など）のファイルを
+  読むようにした → そのパス接頭辞とパッケージを足す（`check` は検査しない。足し忘れると、そのファイルだけを変えた PR で
+  Rust のテストが選ばれない）。
 - **`scripts/ci-select.py` の `ALWAYS_RUN`**: 名前が脅威テストらしい結合テスト（`threat`・`tenant`・`authz`・`scope` 等）を
   足した → 毎回回すなら `ALWAYS_RUN`、回さなくてよいなら理由を付けて `ALWAYS_RUN_EXEMPT` へ。
 

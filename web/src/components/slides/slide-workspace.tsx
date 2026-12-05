@@ -1,36 +1,32 @@
 "use client";
 
-/// スライドワークスペース（Task 11.1/11.2）。フィルムストリップ＋メイン領域を一元ホストし、
-/// editor 権限なら GrapesJS 砂箱エディタ、viewer なら安全な閲覧フレームを出す。
-/// スライドの追加/削除/並べ替え・ノート編集は親（ここ）が Yjs へ書く。
+/// スライドワークスペース（Task 11.1/11.2）。フィルムストリップ＋作業面を一元ホストし、
+/// editor 権限なら GrapesJS 砂箱エディタ＋ツールバー、viewer なら安全な閲覧フレームを出す。
+/// スライドの追加/削除/並べ替え・ノート・背景・テーマは親（ここ）が Yjs へ書く。
 ///
-/// - PC（md 以上）: 左に縦のフィルムストリップ、右にメイン。
+/// - PC（md 以上）: 左に縦のフィルムストリップ、右に ツールバー / キャンバス / スピーカーノート。
 /// - スマホ（md 未満）: メインを全幅にし、ストリップはスライドの下に横スクロール（‹ › で前後）。
 ///   タッチかつ狭い画面では GrapesJS 編集を既定にせず閲覧表示にする（「それでも編集する」で切替）。
 /// - エクスポート・プレゼンの開始はページのクローム（⋯ / PC のバー）が持ち、状態だけ受け取る。
 
-import {
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-  Eye,
-  Pencil,
-  Plus,
-  Trash2,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Eye, Pencil, TriangleAlert } from "lucide-react";
 import * as React from "react";
 import type * as Y from "yjs";
 
+import type { EditorState } from "@/components/slides/editor-bridge";
 import { ExportDialog } from "@/components/slides/export-dialog";
 import { PresentMode } from "@/components/slides/present-mode";
-import { SlideEditorHost } from "@/components/slides/slide-editor-host";
+import { SlideEditorHost, type EditorController } from "@/components/slides/slide-editor-host";
+import { LayoutGallery, SlideFilmstrip } from "@/components/slides/slide-filmstrip";
 import { SlideFrame } from "@/components/slides/slide-frame";
-import { useSlides } from "@/components/slides/use-slides";
+import { SlideToolbar } from "@/components/slides/slide-toolbar";
+import { SpeakerNotes } from "@/components/slides/speaker-notes";
+import { useDeckChrome, useSlides, useSlideTheme } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { addSlide, moveSlide, removeSlide, updateSlideNotes } from "@/lib/slides-doc";
+import { addSlide, setDeckFooter, setDeckPageNumbers, setDeckTheme, setSlideBackground } from "@/lib/slides-doc";
+import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
 
 /// プレゼン・エクスポートの開閉（クロームから開くため親が持つ）。
@@ -40,6 +36,33 @@ export function useSlideOverlays() {
   const onPresent = React.useCallback(() => setPresenting(true), []);
   const onExport = React.useCallback(() => setExporting(true), []);
   return { presenting, setPresenting, exporting, setExporting, onPresent, onExport };
+}
+
+/// 親要素に収まる最大の 16:9 の幅（px）。要素は後から現れる（エディタ不可への切替・
+/// 0 → 1 枚・モバイルの編集/閲覧切替）ため、ref オブジェクトではなく要素そのものを見る。
+function useFitWidth(el: HTMLElement | null, padding: number): number {
+  const [width, setWidth] = React.useState(0);
+  React.useEffect(() => {
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const w = entry.contentRect.width - padding * 2;
+      const h = entry.contentRect.height - padding * 2;
+      setWidth(Math.max(Math.min(w, (h * SLIDE_WIDTH) / SLIDE_HEIGHT), 0));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [el, padding]);
+  return width;
+}
+
+/// 入力欄・編集面にフォーカスがあるか（作業面のキー操作を横取りしない）。
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.isContentEditable ||
+    ["INPUT", "TEXTAREA", "SELECT", "IFRAME"].includes(target.tagName) ||
+    target.closest('[role="menu"],[role="dialog"],[role="listbox"]') !== null
+  );
 }
 
 export function SlideWorkspace({
@@ -66,19 +89,20 @@ export function SlideWorkspace({
   onExportingChange: (open: boolean) => void;
 }) {
   const slides = useSlides(doc);
+  const theme = useSlideTheme(doc);
+  const chrome = useDeckChrome(doc);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
-  // キャンバスの要素選択（選択→AI 指示・Task 11.10）。値は親（アシスタント）が扱うため
-  // ここでは保持せず通知だけする。
-  const setCanvasSelection = React.useCallback(
-    (sel: { slideId: string; html: string } | null) => onSelectionChange?.(sel),
-    [onSelectionChange],
-  );
   // エディタバンドル未配備（/builtin 404）時の閲覧フォールバック。
   const [editorUnavailable, setEditorUnavailable] = React.useState(false);
   // タッチかつ狭い画面では GrapesJS（マウス前提の砂箱エディタ）を既定にしない。
   const narrowTouch = useMediaQuery("(pointer: coarse) and (max-width: 767.98px)");
   const [forceEdit, setForceEdit] = React.useState(false);
-  const stripRef = React.useRef<HTMLDivElement>(null);
+  const [editorState, setEditorState] = React.useState<EditorState | null>(null);
+  const controllerRef = React.useRef<EditorController | null>(null);
+  const [viewerEl, setViewerEl] = React.useState<HTMLDivElement | null>(null);
+  const narrow = useMediaQuery("(max-width: 767.98px)");
+  const fitWidth = useFitWidth(viewerEl, narrow ? 12 : 32);
+  const flushEditor = React.useCallback(() => controllerRef.current?.flush() ?? Promise.resolve(), []);
 
   // 選択の解決: 未選択/消滅時は先頭スライドへ寄せる。
   const selected = slides.find((s) => s.id === selectedId) ?? slides[0] ?? null;
@@ -87,29 +111,38 @@ export function SlideWorkspace({
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
 
-  // スライドが無いのにプレゼン/エクスポートを開いた場合は閉じる（空表示で固まらない）。
+  // スライドが無いのにプレゼンを開いた場合は閉じる（空表示で固まらない）。
   React.useEffect(() => {
     if (slides.length === 0 && presenting) onPresentingChange(false);
   }, [slides.length, presenting, onPresentingChange]);
 
-  // 選択中のサムネイルをストリップ内に見せる（‹ › で送ったとき・横スクロールのスマホ）。
-  // scrollIntoView は外側（スマホの縦スクロール）まで動かすため、ストリップだけを動かす。
-  React.useEffect(() => {
-    const strip = stripRef.current;
-    const el = strip?.querySelector<HTMLElement>('[aria-current="true"]');
-    if (!strip || !el) return;
-    const s = strip.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    if (r.left < s.left) strip.scrollLeft += r.left - s.left - 8;
-    else if (r.right > s.right) strip.scrollLeft += r.right - s.right + 8;
-    if (r.top < s.top) strip.scrollTop += r.top - s.top - 8;
-    else if (r.bottom > s.bottom) strip.scrollTop += r.bottom - s.bottom + 8;
-  }, [selected?.id]);
+  const go = React.useCallback(
+    (delta: number) => {
+      const next = slides[selectedIndex + delta];
+      if (next) setSelectedId(next.id);
+    },
+    [slides, selectedIndex],
+  );
 
-  const go = (delta: number) => {
-    const next = slides[selectedIndex + delta];
-    if (next) setSelectedId(next.id);
-  };
+  // 作業面のキー操作: 閲覧中は ←/→、編集中も PageUp/PageDown でスライドを送る。
+  React.useEffect(() => {
+    if (presenting) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
+      const back = e.key === "PageUp" || (!editing && e.key === "ArrowLeft");
+      const fwd = e.key === "PageDown" || (!editing && e.key === "ArrowRight");
+      if (back || fwd) {
+        e.preventDefault();
+        go(back ? -1 : 1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editing, go, presenting]);
+
+  const slideBg = selected ? (safeBackground(selected.bg) ?? null) : null;
+  // ツールバーの背景の見本は、いま見えている地（色面ならグラデーション）を映す。
+  const bgSwatch = slideBg ?? (selected ? slideSurface(selected.html, theme) : theme.bg);
 
   if (slides.length === 0 && !editing) {
     return (
@@ -125,97 +158,18 @@ export function SlideWorkspace({
     // スマホは全体を 1 本の縦スクロールにする（アシスタントのシートで高さが縮んでも、
     // スライドが潰れずにスクロールで見られる）。ストリップは余白があれば下端に寄せる。
     <div className="flex h-full min-h-0 max-md:flex-col max-md:overflow-y-auto max-md:overscroll-y-contain">
-      {/* フィルムストリップ（選択=塗り bg-accent）。スマホではスライドの下に横並び。 */}
-      <div
-        className={cn(
-          "flex w-48 shrink-0 flex-col border-r border-border/60",
-          "max-md:order-last max-md:mt-auto max-md:w-full max-md:border-r-0 max-md:border-t",
-        )}
-        data-testid="slide-filmstrip"
-      >
-        <div
-          ref={stripRef}
-          className={cn(
-            "min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-y-contain p-3",
-            "max-md:flex max-md:flex-none max-md:gap-2 max-md:space-y-0 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:overscroll-x-contain max-md:px-3 max-md:py-2",
-          )}
-        >
-          {slides.map((slide, i) => (
-            <button
-              key={slide.id}
-              type="button"
-              onClick={() => setSelectedId(slide.id)}
-              aria-label={`スライド ${i + 1} を表示`}
-              aria-current={slide.id === selected?.id ? "true" : undefined}
-              className={cn(
-                "relative block w-full rounded-lg p-1.5 text-left transition-colors max-md:w-28 max-md:shrink-0 max-md:p-1",
-                slide.id === selected?.id ? "bg-accent" : "hover:bg-accent/50",
-              )}
-            >
-              <SlideFrame slide={slide} title={`スライド ${i + 1} サムネイル`} />
-              <div className="mt-1 px-1 text-xs tabular-nums text-muted-foreground max-md:hidden">
-                {i + 1}
-              </div>
-              <span className="absolute bottom-1.5 left-1.5 rounded bg-background/85 px-1 text-[10.5px] font-medium tabular-nums text-muted-foreground md:hidden">
-                {i + 1}
-              </span>
-            </button>
-          ))}
-        </div>
-        {editing ? (
-          <div className="flex items-center gap-1 border-t border-border/60 p-2 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="flex-1 max-md:h-10"
-              onClick={() => setSelectedId(addSlide(doc, selected?.id ?? null))}
-              data-testid="slide-add"
-            >
-              <Plus className="size-4" aria-hidden />
-              追加
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 max-md:size-10"
-              disabled={!selected || selectedIndex <= 0}
-              onClick={() => selected && moveSlide(doc, selected.id, -1)}
-              aria-label="スライドを前へ移動"
-            >
-              <ChevronUp className="size-4 max-md:hidden" aria-hidden />
-              <ChevronLeft className="size-4 md:hidden" aria-hidden />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 max-md:size-10"
-              disabled={!selected || selectedIndex >= slides.length - 1}
-              onClick={() => selected && moveSlide(doc, selected.id, 1)}
-              aria-label="スライドを後ろへ移動"
-            >
-              <ChevronDown className="size-4 max-md:hidden" aria-hidden />
-              <ChevronRight className="size-4 md:hidden" aria-hidden />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 text-destructive hover:text-destructive max-md:size-10"
-              disabled={!selected}
-              onClick={() => selected && removeSlide(doc, selected.id)}
-              aria-label="スライドを削除"
-              data-testid="slide-remove"
-            >
-              <Trash2 className="size-4" aria-hidden />
-            </Button>
-          </div>
-        ) : null}
-      </div>
+      <SlideFilmstrip
+        doc={doc}
+        slides={slides}
+        selectedId={selected?.id ?? null}
+        onSelect={setSelectedId}
+        editable={editing}
+        theme={theme}
+        chrome={chrome}
+        onFlush={flushEditor}
+      />
 
-      {/* メイン領域 */}
+      {/* 作業面 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col max-md:flex-none">
         {editorUnavailable ? (
           <p className="px-4 pt-3 text-xs text-muted-foreground">
@@ -242,89 +196,134 @@ export function SlideWorkspace({
         ) : null}
 
         {editing ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-3 p-4 max-md:flex-none max-md:p-3">
-            <div className="min-h-0 flex-1 max-md:h-[min(60dvh,26rem)] max-md:flex-none">
-              <SlideEditorHost
-                doc={doc}
-                slideId={selected?.id ?? null}
-                onUnavailable={() => setEditorUnavailable(true)}
-                onSelection={setCanvasSelection}
-              />
-            </div>
-            {selected ? (
-              <textarea
-                key={selected.id}
-                defaultValue={selected.notes}
-                onBlur={(e) => updateSlideNotes(doc, selected.id, e.target.value)}
-                placeholder="スピーカーノート（発表者だけに見えるメモ）"
-                rows={2}
-                className="w-full resize-none rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-base outline-none transition-colors focus:border-primary/40 md:text-sm"
-                data-testid="slide-notes-input"
-              />
-            ) : null}
-          </div>
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col items-center gap-4 overflow-y-auto overscroll-y-contain px-6 py-4 max-md:flex-none max-md:overflow-visible max-md:px-3 max-md:py-3 md:justify-center">
-            <div className="w-full max-w-[min(72rem,calc((100dvh-14rem)*16/9))]">
-              {selected ? (
-                <SlideFrame
-                  slide={selected}
-                  title={`スライド ${selectedIndex + 1}`}
-                  className="shadow-md"
-                />
-              ) : null}
-              {/* スマホ: ストリップを指で送らなくても前後へ移れるように。 */}
-              <div className="mt-2 flex items-center justify-center gap-3 md:hidden">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-11"
-                  disabled={selectedIndex <= 0}
-                  onClick={() => go(-1)}
-                  aria-label="前のスライド"
-                >
-                  <ChevronLeft className="size-5" aria-hidden />
-                </Button>
-                <span className="min-w-14 text-center text-sm tabular-nums text-muted-foreground">
-                  {selectedIndex + 1} / {slides.length}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-11"
-                  disabled={selectedIndex >= slides.length - 1}
-                  onClick={() => go(1)}
-                  aria-label="次のスライド"
-                >
-                  <ChevronRight className="size-5" aria-hidden />
-                </Button>
+          <SlideToolbar
+            state={editorState}
+            controller={controllerRef}
+            theme={theme}
+            onThemeChange={(id) => setDeckTheme(doc, id)}
+            chrome={chrome}
+            onChromeChange={(patch) => {
+              if (patch.footer !== undefined) setDeckFooter(doc, patch.footer);
+              if (patch.pageNumbers !== undefined) setDeckPageNumbers(doc, patch.pageNumbers);
+            }}
+            bgSwatch={bgSwatch}
+            onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
+            hasSlide={Boolean(selected)}
+          />
+        ) : null}
+
+        <div
+          className={cn(
+            "relative min-h-0 flex-1 bg-muted/60",
+            "max-md:flex-none",
+            editing ? "max-md:h-[min(60dvh,26rem)]" : "max-md:aspect-video max-md:bg-transparent",
+          )}
+        >
+          {editing && slides.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
+              <div className="text-center text-base font-medium">最初のスライドを追加</div>
+              <div className="w-full max-w-xl">
+                <LayoutGallery theme={theme} onPick={(html) => setSelectedId(addSlide(doc, null, html))} />
               </div>
-              {selected?.notes ? (
-                <div className="mt-4 rounded-lg border border-border/60 bg-card/40 p-4 max-md:mt-2 max-md:p-3">
-                  <div className="mb-1 text-xs font-medium text-muted-foreground">
-                    スピーカーノート
-                  </div>
-                  <p className="whitespace-pre-wrap text-sm text-foreground">{selected.notes}</p>
+            </div>
+          ) : editing ? (
+            <SlideEditorHost
+              doc={doc}
+              slideId={selected?.id ?? null}
+              themeId={theme.id}
+              chrome={{ ...chrome, page: selectedIndex + 1 }}
+              onUnavailable={() => setEditorUnavailable(true)}
+              onSelection={onSelectionChange}
+              onState={setEditorState}
+              controllerRef={controllerRef}
+            />
+          ) : (
+            <div ref={setViewerEl} className="absolute inset-0 flex items-center justify-center max-md:static max-md:h-full">
+              {selected && fitWidth > 0 ? (
+                <div style={{ width: fitWidth }}>
+                  <SlideFrame
+                    slide={selected}
+                    theme={theme}
+                    chrome={{ ...chrome, page: selectedIndex + 1 }}
+                    title={`スライド ${selectedIndex + 1}`}
+                    className="rounded-md border-black/[0.06] shadow-[0_0_0_1px_rgba(15,23,42,0.04),0_12px_32px_-8px_rgba(15,23,42,0.18)]"
+                  />
                 </div>
               ) : null}
             </div>
+          )}
+        </div>
+
+        {/* スマホ（閲覧）: ストリップを指で送らなくても前後へ移れるように。 */}
+        {!editing ? (
+          <div className="flex items-center justify-center gap-3 py-1 md:hidden">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-11"
+              disabled={selectedIndex <= 0}
+              onClick={() => go(-1)}
+              aria-label="前のスライド"
+            >
+              <ChevronLeft className="size-5" aria-hidden />
+            </Button>
+            <span className="min-w-14 text-center text-sm tabular-nums text-muted-foreground">
+              {selectedIndex + 1} / {slides.length}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-11"
+              disabled={selectedIndex >= slides.length - 1}
+              onClick={() => go(1)}
+              aria-label="次のスライド"
+            >
+              <ChevronRight className="size-5" aria-hidden />
+            </Button>
           </div>
-        )}
+        ) : null}
+
+        {/* はみ出した分は閲覧・発表・pptx のどれでも切れて見えないので、編集中に知らせる。 */}
+        {editing && selected && editorState?.overflow ? (
+          <div
+            role="status"
+            className="flex shrink-0 items-center gap-2 border-t border-amber-200 bg-amber-50 px-4 py-2 text-[13px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            data-testid="slide-overflow-warning"
+          >
+            <TriangleAlert className="size-4 shrink-0" aria-hidden />
+            <span>
+              <span className="font-medium">スライドの外にはみ出しています。</span>
+              はみ出した部分は発表や書き出しで切れるので、文を削るかスライドを分けてください。
+            </span>
+          </div>
+        ) : null}
+
+        {selected && (editing || selected.notes.trim()) ? (
+          <SpeakerNotes doc={doc} slideId={selected.id} notes={selected.notes} editable={editing} />
+        ) : null}
       </div>
 
       {presenting && slides.length > 0 ? (
         <PresentMode
           slides={slides}
+          theme={theme}
+          chrome={chrome}
+          title={name}
           initialIndex={Math.max(selectedIndex, 0)}
-          onClose={() => onPresentingChange(false)}
+          onClose={(index) => {
+            const s = slides[index];
+            if (s) setSelectedId(s.id);
+            onPresentingChange(false);
+          }}
         />
       ) : null}
       {exporting ? (
         <ExportDialog
           doc={doc}
           name={name}
+          themeId={theme.id}
           open={exporting}
           onClose={() => onExportingChange(false)}
         />
@@ -332,3 +331,4 @@ export function SlideWorkspace({
     </div>
   );
 }
+

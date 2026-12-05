@@ -25,6 +25,8 @@ RUN npm install -g pnpm@9
 COPY web/package.json web/pnpm-lock.yaml web/.npmrc ./
 RUN pnpm install --frozen-lockfile
 COPY web/editor-sandbox ./editor-sandbox
+# 描画 CSS・テーマ・レイアウトはビューア（web 本体）と単一定義を共有する（相対 import）。
+COPY web/src/lib/slides ./src/lib/slides
 RUN node editor-sandbox/build.mjs
 
 # 本文は CI で準備する。ローカル build は空ディレクトリでも起動できる。

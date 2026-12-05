@@ -23,6 +23,7 @@ import {
 } from "@/components/shell/editor-loading";
 import { useSlideChrome } from "@/components/slides/slide-header-slot";
 import { SlideWorkspace, useSlideOverlays } from "@/components/slides/slide-workspace";
+import { useSlideCount } from "@/components/slides/use-slides";
 import { ShareLinkUnlock, unlockTokenFromUrl } from "@/components/share/share-link-unlock";
 import { CollabProvider, type CollabStatus } from "@/lib/collab";
 import { getCollabAccess, type CollabAccess } from "@/lib/notes-api";
@@ -108,6 +109,7 @@ export default function SlidePage() {
   }, [nodeId, typeof access === "string" ? access : "ready"]);
 
   const overlays = useSlideOverlays();
+  const slideCount = useSlideCount(session?.doc ?? null);
   const ready = typeof access === "object" && access !== null;
   const displayName = ready ? access.name.replace(/\.slide$/i, "") : "";
   const editable = ready && access.mode === "editor";
@@ -124,6 +126,7 @@ export default function SlidePage() {
           onToggleChat: openAssistant,
           onExport: overlays.onExport,
           onPresent: overlays.onPresent,
+          empty: slideCount === 0,
         }
       : null,
   );

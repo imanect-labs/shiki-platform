@@ -24,6 +24,7 @@ import { ChartInsertError, figureToChartInsert, insertChart, officeTargetKind } 
 import { cn } from "@/lib/utils";
 import { CodeBlock } from "./code-block";
 import { useYuiActions } from "./yui-actions";
+import { WorkflowPickDialog, type WorkflowPickTarget } from "./workflow-pick-dialog";
 import { YuiRunList } from "./yui-run-result";
 
 /// SVG ではなく HTML の部品で描く種類（@imanect/yui/react の YuiFigure と同じ分け方）。
@@ -114,6 +115,8 @@ export const UiFigure = React.memo(function UiFigure({
   const [copied, setCopied] = React.useState(false);
   // 操作を持つ図（app・ask・plan）のボタン。確定した回答の中でだけ押せる（#604）。
   const actions_ = useYuiActions(failed ? null : figure, source, complete, closed ?? complete);
+  // 実行先を選んでいるボタン（解決できなかったワークフローのボタン・shiki-test#110）。
+  const [pickingWorkflow, setPickingWorkflow] = React.useState<WorkflowPickTarget | null>(null);
   // 棒・折れ線・円の図は、Excel・Word へグラフとして入れられる（#731）。Office の画面のチャットでは
   // 開いている文書へ、それ以外（通常のチャット・ノート）ではドライブから選んだ文書へ入れる。
   const office = useOfficeTarget();
@@ -253,10 +256,26 @@ export const UiFigure = React.memo(function UiFigure({
           {actions_.blockedNotes.map((n, i) => (
             <li key={i} className="[overflow-wrap:anywhere]">
               「{n.label}」はいまは使えません。{n.reason}
+              {n.pick && actions_.bindWorkflow ? (
+                <button
+                  type="button"
+                  className="ml-1 rounded font-medium text-primary underline underline-offset-2 hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => n.pick && setPickingWorkflow({ actionId: n.pick.actionId, label: n.label, name: n.pick.name })}
+                >
+                  実行先を選ぶ
+                </button>
+              ) : null}
             </li>
           ))}
           {actions_.blockedHint ? <li className="text-muted-foreground">{actions_.blockedHint}</li> : null}
         </ul>
+      ) : null}
+      {actions_?.bindWorkflow ? (
+        <WorkflowPickDialog
+          target={pickingWorkflow}
+          onOpenChange={(open) => !open && setPickingWorkflow(null)}
+          onPick={actions_.bindWorkflow}
+        />
       ) : null}
       {actions_?.sentNote ? (
         // 文があるときだけ置く（図の中の状態の欄と並ぶので、空の欄を増やさない）。結果の読み上げは記録の一覧が受け持つ。
