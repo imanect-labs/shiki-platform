@@ -141,6 +141,21 @@ test("SVG は要素単位で画像化され、整形済みテキストは改行�
   expect(xml).toMatch(/typeface="Consolas"[^]*?fn main/);
 });
 
+test("変換できない HTML 要素は画像として残り、全面でないグラデーションは背景にしない", async ({ page }) => {
+  await openDeck(page, "pptx-raster", [
+    '<section class="layout-content"><h2>画像化の確認</h2>' +
+      '<div style="width:200px;height:80px;background:linear-gradient(90deg,#ff0000,#0000ff)"></div>' +
+      "<p>箱の説明</p></section>",
+  ]);
+  const xml = await exportSlide1Xml(page);
+  // 書き出しの iframe は画面外にあり、フレームを待つ画像化は返らずに要素ごと落ちていた。
+  await expect(page.getByTestId("slide-export-report")).toContainText("1 個の要素はネイティブ変換できず");
+  expect(xml).toContain("<p:pic>");
+  expect(xml).toContain("箱の説明");
+  // 小さな箱のグラデーションは、スライド全面の背景に広げない。
+  expect(xml).not.toContain("<a:gradFill");
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");
@@ -175,6 +190,9 @@ test("エクスポートした pptx にネイティブテキストが入る", as
   // 新規スライドの初期タイトル「無題のスライド」が <a:t> ラン（編集可能テキスト）として存在。
   expect(xml).toContain("無題のスライド");
   expect(xml).toContain("<a:t>");
+  // 表紙のグラデーションの地は、題を画像化せずスライド背景のネイティブなグラデーションに写る。
+  expect(xml).toMatch(/<p:bg><p:bgPr><a:gradFill[^>]*><a:gsLst>(<a:gs pos="\d+"><a:srgbClr val="[0-9A-F]{6}"\/><\/a:gs>){3}<\/a:gsLst><a:lin ang="\d+"/);
+  expect(xml).not.toContain("<p:pic>");
 });
 
 test("フッターとページ番号は表紙を除く全描画面と pptx に出て、目次は自動番号にならない", async ({ page }) => {

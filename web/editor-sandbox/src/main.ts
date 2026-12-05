@@ -193,7 +193,7 @@ function boot() {
     // キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
     const top = editor.getWrapper()?.components().at(0)?.getEl();
     const head = top ? `<${top.tagName.toLowerCase()} class="${top.getAttribute("class") ?? ""}">` : "";
-    const html = currentId ? slideChromeHtml(head, chrome) : "";
+    const html = currentId ? slideChromeHtml(head, chrome, Boolean(bgOverride)) : "";
     if (html) doc.documentElement.insertAdjacentHTML("beforeend", html);
   };
   editor.on("canvas:frame:load", applyChrome);
@@ -238,7 +238,10 @@ function boot() {
     for (const el of root.querySelectorAll<HTMLElement>("*")) {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) continue;
-      if (r.bottom > box.bottom + 1 || r.right > box.right + 1) return true;
+      // 上下左右のどちらにはみ出しても切れる（題を下に寄せる表紙・章扉では、増えた分が上へはみ出す）。
+      if (r.bottom > box.bottom + 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.left < box.left - 1) {
+        return true;
+      }
     }
     return false;
   };
