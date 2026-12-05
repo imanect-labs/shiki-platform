@@ -5,9 +5,12 @@
 //! 全操作は冪等（プロビジョニング/撤去の再実行で収束する）。
 
 use chrono::{DateTime, Utc};
+use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 
+use crate::audit::{record_on, AuditAction, AuditEntry, Chain, Decision};
 use crate::error::StorageError;
+use crate::service::system_ctx;
 
 /// テナントのライフサイクル状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,30 +211,57 @@ impl TenantStore {
         Ok(())
     }
 
-    /// org 管理者キャップ: 自律エージェントの全自動（bypass）承認モードの許可/禁止を設定する（#350）。
+    /// org 管理者キャップ: 自律エージェントの全自動（bypass）承認モードの許可/禁止を設定し、
+    /// 変更を監査に残す（`tenant.autonomous_policy.set`・ハッシュチェーンに連結・#460）。
     ///
     /// `false` にすると当該テナントでは bypass を選べない（チャット API が明示エラーで弾き、
-    /// 実行中の残存 bypass は承認必須へクランプされる）。戻り `false` = active なテナントが無い。
+    /// 実行中の残存 bypass は承認必須へクランプされる）。戻りは変更前の値（active なテナントが
+    /// 無ければ `None`）。`actor` は監査の記録者（運用者 API なら `provisioner:<client>`）。
     pub async fn set_autonomous_bypass(
         &self,
         tenant_id: &str,
         allow: bool,
-    ) -> Result<bool, StorageError> {
-        let updated = sqlx::query(
+        actor: &str,
+    ) -> Result<Option<bool>, StorageError> {
+        let mut tx = self.db.begin().await?;
+        let Some((org, previous)): Option<(String, bool)> = sqlx::query_as(
+            "SELECT org, allow_autonomous_bypass FROM tenant \
+             WHERE tenant_id = $1 AND status = 'active' FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(None);
+        };
+        sqlx::query(
             "UPDATE tenant SET allow_autonomous_bypass = $2, updated_at = now() \
-             WHERE tenant_id = $1 AND status = 'active'",
+             WHERE tenant_id = $1",
         )
         .bind(tenant_id)
         .bind(allow)
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await?;
-        Ok(updated.rows_affected() == 1)
+        record_setting(
+            &mut tx,
+            tenant_id,
+            &org,
+            actor,
+            AuditAction::TenantAutonomousPolicySet,
+            json!({ "allow_bypass": allow, "previous": previous }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some(previous))
     }
 
-    /// ワークフロー実行履歴の保持日数を設定する（#448）。戻り `false` = active なテナントが無い。
+    /// ワークフロー実行履歴の保持日数を設定し（#448）、変更を監査に残す
+    /// （`tenant.workflow_retention.set`・ハッシュチェーンに連結・#460）。
     ///
     /// 期限を過ぎた terminal run とその `step_execution` / `run_event` / `effect_journal` が
-    /// 日次 GC で消える（`workflow-engine` の `HistoryGcWorker`）。
+    /// 日次 GC で消える（`workflow-engine` の `HistoryGcWorker`）。縮めると次回の GC で戻せない
+    /// 削除が走るため、誰がいつ何日から何日にしたかを残す。戻りは変更前の日数（active な
+    /// テナントが無ければ `None`）。`actor` は監査の記録者（運用者 API なら `provisioner:<client>`）。
     ///
     /// **範囲検証はここで行う**（呼び出し側の約束にしない）。DB の CHECK は `> 0` しか見ないため、
     /// 検証を呼び出し側に委ねると 2 番目の呼び出し元が忘れた瞬間に `2_000_000_000` のような値が
@@ -241,17 +271,39 @@ impl TenantStore {
         &self,
         tenant_id: &str,
         days: i32,
-    ) -> Result<bool, StorageError> {
+        actor: &str,
+    ) -> Result<Option<i32>, StorageError> {
         validate_workflow_retention_days(days)?;
-        let updated = sqlx::query(
+        let mut tx = self.db.begin().await?;
+        let Some((org, previous)): Option<(String, i32)> = sqlx::query_as(
+            "SELECT org, workflow_retention_days FROM tenant \
+             WHERE tenant_id = $1 AND status = 'active' FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(None);
+        };
+        sqlx::query(
             "UPDATE tenant SET workflow_retention_days = $2, updated_at = now() \
-             WHERE tenant_id = $1 AND status = 'active'",
+             WHERE tenant_id = $1",
         )
         .bind(tenant_id)
         .bind(days)
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await?;
-        Ok(updated.rows_affected() == 1)
+        record_setting(
+            &mut tx,
+            tenant_id,
+            &org,
+            actor,
+            AuditAction::TenantWorkflowRetentionSet,
+            json!({ "retention_days": days, "previous": previous }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some(previous))
     }
 
     /// テナントを取得する（tombstone 含む。無ければ `None`）。
@@ -266,6 +318,34 @@ impl TenantStore {
         .await?;
         row.map(TryInto::try_into).transpose()
     }
+}
+
+/// テナント設定の変更を、書込と同じ TX で監査に刻む（実データを変える操作なのでチェーンに連結する）。
+///
+/// 対象は前例（`tenant.trash_retention.set` / `tenant.audit_retention.set`）と同じく org。
+async fn record_setting(
+    tx: &mut PgConnection,
+    tenant_id: &str,
+    org: &str,
+    actor: &str,
+    action: AuditAction,
+    metadata: serde_json::Value,
+) -> Result<(), StorageError> {
+    let ctx = system_ctx(tenant_id, org, actor)?;
+    record_on(
+        tx,
+        &ctx,
+        AuditEntry {
+            action,
+            object_type: "organization",
+            object_id: org,
+            decision: Decision::Allow,
+            trace_id: None,
+            metadata,
+        },
+        Chain::Yes,
+    )
+    .await
 }
 
 /// テナントの配置（内部整数キーと所属プール・data-platform §3.2 / §12 第 2 段）。
