@@ -283,6 +283,16 @@ class SelectionGapTest(unittest.TestCase):
         # 常に回す脅威テストと、選ばれていたものは「PR でも選ばれる」側。
         self.assertEqual(r["caught"], ["shiki-chat::threads_it", "shiki-data::policy_threat_it", "E2E auth.spec.ts"])
 
+    def test_unit_tests_are_selected_when_the_pr_coverage_is_split(self):
+        # coverage を shard に分けた選択実行は shard 1 が workspace 全体の `--lib --bins` を回すので、選んでいない
+        # クレートのユニットテスト（lib・bin）は PR でも回る。結合テストは選んだパッケージのものだけ。
+        failed = {("shiki-jobq", ""), ("shiki-jobq", "bin/jobq-worker"), ("shiki-jobq", "jobq_trace_it")}
+        one = {"full": False, "packages": ["shiki-chat"], "e2e_all": False, "e2e": [],
+               "coverage_matrix": [{"shard": 1, "total": 1, "args": ""}]}
+        split = {**one, "coverage_matrix": [{"shard": i, "total": 3, "args": ""} for i in (1, 2, 3)]}
+        self.assertEqual(len(ci.selection_gap(one, failed, set())["missed"]), 3)
+        self.assertEqual(ci.selection_gap(split, failed, set())["missed"], ["shiki-jobq::jobq_trace_it"])
+
     def test_failed_job_the_pr_would_skip_is_a_gap(self):
         sel = {"full": False, "rust": False, "web": True, "compose": True, "python": False,
                "packages": [], "e2e_all": False, "e2e": []}

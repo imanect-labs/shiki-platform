@@ -616,10 +616,23 @@ def cmd_check(args: argparse.Namespace) -> int:
     scenarios = ci_scenarios.Scenarios.from_repo(root, tracked_files(root))
     errors = scenarios.check(members, lambda crate: reverse_closure(members, {crate}))
     errors += always_run_errors(root, members)
+    errors += duplicate_test_target_errors(root, members)
     for e in errors:
         print(f"::error title=テスト選択の表の更新漏れ::{e}")
     print(f"{len(errors)} 件の問題" if errors else "対応表・ALWAYS_RUN: 問題なし")
     return 1 if errors else 0
+
+
+def duplicate_test_target_errors(root: Path, members: dict[str, dict]) -> list[str]:
+    """結合テストの target 名の重複。coverage は `--workspace --test <名前>` で絞るので、同じ名前が 2 つのクレートに
+    あると、選んでいないクレートのテストまで回る（shard に分けた選択実行・回し直し）。"""
+    owners: dict[str, list[str]] = {}
+    for name, info in sorted(members.items()):
+        for test in ci_shards.integration_tests(root, {name: info}):
+            owners.setdefault(test, []).append(name)
+    return [f"結合テストの target 名が workspace 内で重複している: {test}（{', '.join(pkgs)}）。"
+            "coverage の `--workspace --test` が選んでいないクレートの分まで回すので、どちらかを改名する"
+            for test, pkgs in sorted(owners.items()) if len(pkgs) > 1]
 
 
 RERUN = re.compile(r"to rerun pass `-p (\S+)(?: --(test|lib|bin|doc|bench|example)(?: (\S+))?)?`")
@@ -738,8 +751,8 @@ def cargo_failures(log: str) -> list[dict]:
 def retry_args(failure: dict, full: bool) -> str:
     """落ちたバイナリだけを回し直す cargo の引数。
 
-    全量の run は `--workspace` で計装ビルドしているので、結合テスト（--test）とバイナリ（--bin）は `--workspace` のまま
-    名前で絞る（`-p` にするとフィーチャ集合が変わって計装ビルドがやり直しになり、coverage の shard 1 で 4 分かかった）。
+    full は `--workspace` で計装ビルドした run（全量と、coverage を shard に分けた選択実行）。その run では
+    結合テスト（--test）とバイナリ（--bin）を `--workspace` のまま名前で絞る（`-p` にするとフィーチャ集合が変わって計装ビルドがやり直しになり、coverage の shard 1 で 4 分かかった）。
     lib・doc は名前で絞れないので `-p` にする。
     """
     if failure["kind"] in ("test", "bin") and full and failure["name"]:
@@ -860,8 +873,13 @@ def selection_gap(sel: dict, rust_failed: set[tuple[str, str]], e2e_failed: set[
                   failed_jobs: list[str] = ()) -> dict:
     """落ちたテスト・ジョブのうち、sel（その変更を PR として選んだ結果）で選ばれていなかったもの。"""
 
+    # coverage を shard に分けた選択実行では、shard 1 が workspace 全体のユニットテスト（`--workspace --lib --bins`）を
+    # 回す（scripts/ci_shards.py の coverage_matrix）。lib・bin のテストは選んでいないクレートの分も PR で回る。
+    all_units = len(sel.get("coverage_matrix", [])) > 1
+
     def rust_selected(pkg: str, binary: str) -> bool:
-        return sel["full"] or pkg in sel["packages"] or (pkg, binary) in ALWAYS_RUN
+        unit = binary == "" or binary.startswith("bin/")
+        return sel["full"] or pkg in sel["packages"] or (pkg, binary) in ALWAYS_RUN or (all_units and unit)
 
     def e2e_selected(spec: str) -> bool:
         return sel["full"] or sel.get("e2e_all", False) or spec in sel.get("e2e", [])
@@ -1005,7 +1023,8 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("coverage-retry", help="coverage ジョブで落ちたテストバイナリを 1 回回し直す準備")
     r.add_argument("--log", required=True, action="append",
                    help="落ちた cargo test（cargo llvm-cov）呼出しのログ（呼出しごとに 1 つ・複数可）")
-    r.add_argument("--full", action="store_true", help="全量の run（--workspace で計装ビルドしている）")
+    r.add_argument("--full", action="store_true",
+                   help="--workspace で計装ビルドした run（全量・coverage を shard に分けた選択実行）")
     r.add_argument("--targets", required=True,
                    help="1 行 1 バイナリで「回し直す cargo の引数<TAB>通ったら flaky とするテスト<TAB>…」の書き出し先")
     r.set_defaults(func=cmd_coverage_retry)

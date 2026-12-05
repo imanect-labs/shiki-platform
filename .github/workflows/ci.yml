@@ -564,8 +564,8 @@ jobs:
     name: eval-app-builder
     uses: ./.github/workflows/eval-app-builder.yml
 
-  # main は全テストを計測して全体の行カバレッジ 80% で判定する。PR は changes ジョブが選んだテストだけを
-  # 計測し、**変更した行**のカバレッジ 80% で判定する（全体の数値は選んだテストだけの値になり意味が無いため・
+  # main は全テストを計測して全体の行カバレッジ 80% で判定する。PR は changes ジョブが選んだテスト（shard に分けたときは
+  # workspace 全体のユニットテストも）を計測し、**変更した行**のカバレッジ 80% で判定する（全体の数値は選んだテストだけの値になり意味が無いため・
   # #921 の human 決定）。
   #
   # 全量は 1 ジョブで 26〜41 分かかり CI の 1 周を決めていたので、changes ジョブが出す matrix（scripts/ci_shards.py）で
@@ -573,7 +573,9 @@ jobs:
   # 担当の target（shard 1 は lib / bin のユニットテスト＋結合テストの一部、他は結合テスト）だけを回す。shard 2 以降は
   # 計測（profraw）を 1 つの profdata にまとめて上げ、shard 1 が全 target をビルドしたうえで、他の shard の完了を待って
   # それを受け取り、自分の計測と一緒に `cargo llvm-cov report` に渡す。判定（全体 80%・変更行 80%）と集計のしかたは
-  # 1 ジョブのときと同じ。選択実行（PR）は 1 shard で、今までどおり選んだパッケージと脅威テストを回す。
+  # 1 ジョブのときと同じ。選択実行（PR）は、選んだテストの見積もりが 900 秒以下なら 1 shard で、今までどおり選んだ
+  # パッケージと脅威テストを `-p` で回す。超えたら全量と同じ形で、選んだパッケージの結合テストと脅威テストを分け、
+  # shard 1 が workspace 全体のユニットテストを持つ（scripts/ci_shards.py の coverage_matrix）。
   coverage:
     name: "Coverage (cargo-llvm-cov, gate 80%) ${{ matrix.shard }}/${{ matrix.total }}"
     # tabular の結合テスト（tabular_http_it / workflow_nodes_it の csv.*）は隔離ランナーが無いと
@@ -911,7 +913,8 @@ jobs:
           [ -f coverage-summary.txt ] || { echo "サマリ未生成のためスキップ"; exit 0; }
           marker='<!-- coverage-report -->'
           total_line=$(grep '^TOTAL' coverage-summary.txt || true)
-          # PR の判定は変更行カバレッジ。全体の数値は、テストを選んだ run では選んだテストだけの値なので参考にとどめる。
+          # PR の判定は変更行カバレッジ。全体の数値は、テストを選んだ run では選んだテスト（shard に分けたときは
+          # workspace 全体のユニットテストも）だけの値なので参考にとどめる。
           header() {
             echo "$marker"
             echo '## 📊 Rust test coverage'

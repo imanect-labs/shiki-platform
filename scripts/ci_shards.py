@@ -7,7 +7,7 @@ Playwright の `--shard` はファイル名の順にテストの数で区切る�
 
   E2E       選んだ spec を shard に分け、shard ごとの Playwright の引数（spec のパスの正規表現）を出す。
             shard の数は見積もりの合計から決める（1 shard の目安 E2E_SHARD_TARGET 秒・上限 E2E_MAX_SHARDS。上限は同時に動くジョブの数（組織の上限で待たされる）との釣り合い）。
-  coverage  全量のときだけ COVERAGE_SHARDS に分ける。全 shard が同じ `--workspace` で計装ビルドし（フィーチャの
+  coverage  全量は COVERAGE_SHARDS に分ける（選択実行は下のとおり見積もりが大きいときだけ）。全 shard が同じ `--workspace` で計装ビルドし（フィーチャの
             集合を揃えて関数の識別子を一致させ、profdata を合算できるようにする）、`--test` で自分の結合テストだけを
             回す。lib / bin のユニットテストは `-p` でしか絞れないので shard 1 がまとめて持つ。shard 1 は合算と
             report も担うので、その分を見積もりに足してから割り当てる。
@@ -15,6 +15,9 @@ Playwright の `--shard` はファイル名の順にテストの数で区切る�
             （`-p` で選んだパッケージだけをビルドする軽い経路）。超えたら（storage・data など多くのクレートに
             依存される所を変えた PR）全量と同じ形で、選んだ target だけを shard に分ける（1 shard の目安
             COVERAGE_SHARD_TARGET 秒・上限 COVERAGE_SHARDS）。1 ジョブのままだと 45 分の上限で打ち切られていた。
+            分けたときの shard 1 は workspace 全体のユニットテストを回す（`-p` で絞るとフィーチャ集合が変わり
+            計装ビルドがやり直しになる）。`--test <名前>` は workspace の同名の target を全部回すので、結合テストの
+            target 名は workspace 内で一意にする（`ci-select.py check` が検査する）。
 
 依存は標準ライブラリのみ。検査は scripts/test_ci_shards.py。
 """

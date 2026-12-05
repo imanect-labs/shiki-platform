@@ -133,6 +133,17 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(len(matrix), ci_shards.COVERAGE_SHARDS)
         self.assertEqual(sorted(tests_of(matrix)), sorted(tests))
 
+    def test_duplicate_test_target_names_are_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for f in ("crates/a/tests/x_it.rs", "crates/b/tests/x_it.rs", "crates/b/tests/y_it.rs"):
+                (root / f).parent.mkdir(parents=True, exist_ok=True)
+                (root / f).write_text("")
+            members = {"a": {"dir": "crates/a"}, "b": {"dir": "crates/b"}}
+            errors = ci.duplicate_test_target_errors(root, members)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("x_it（a, b）", errors[0])
+
     def test_integration_tests_follow_cargo_auto_discovery(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -236,8 +247,11 @@ class RepoTest(unittest.TestCase):
         targets = ci.coverage_targets(REPO, self.members, sel)
         self.assertIn("storage_it", targets)
         self.assertTrue({t for _, t in ci.ALWAYS_RUN} <= set(targets))
-        matrix = ci_shards.coverage_matrix(False, targets, self.timings["coverage"])
+        # changes ジョブが ci.yml へ渡す matrix（shard_matrices の出力）で確かめる。
+        matrix = ci.shard_matrices(REPO, self.members, self.tracked, {**sel, "compose": False})["coverage_matrix"]
         self.assertGreater(len(matrix), 1)
+        self.assertTrue(all(m["total"] == len(matrix) for m in matrix))
+        self.assertTrue(matrix[0]["args"].startswith("--lib --bins"))
         self.assertLessEqual(len(matrix), ci_shards.COVERAGE_SHARDS)
         self.assertEqual(sorted(tests_of(matrix)), targets)
         # 葉に近いクレート 1 つの PR は今までどおり 1 shard（`-p` の軽い経路）。
@@ -245,6 +259,10 @@ class RepoTest(unittest.TestCase):
         sel = ci.select(self.members, [f"{jtd}/src/lib.rs"])
         mats = ci.shard_matrices(REPO, self.members, self.tracked, {**sel, "compose": False})
         self.assertEqual(mats["coverage_matrix"], [{"shard": 1, "total": 1, "args": ""}])
+
+    def test_integration_test_target_names_are_unique_in_the_workspace(self):
+        # coverage の `--workspace --test <名前>` が選んでいないクレートの同名 target まで回さないように。
+        self.assertEqual(ci.duplicate_test_target_errors(REPO, self.members), [])
 
     def test_selected_specs_are_split_and_empty_selection_runs_everything(self):
         sel = {"compose": True, "e2e_all": False, "e2e": ["a.spec.ts", "b.spec.ts"], "full": False}
