@@ -361,6 +361,8 @@ test("スクリプトを含む版のカードは中でできることを出し�
   const title = summary.getByTestId("try-workflow-title");
   await expect(title).toHaveText(`${Array.from(longName).slice(0, 60).join("")}…`);
   await expect(title).toHaveAttribute("title", longName);
+  // 作成者が書いた名前の文字方向は、同じ文の版番号に及ばないよう隔離する（bdi）。
+  expect(await title.evaluate((e) => e.tagName)).toBe("BDI");
   await expect(summary.getByTestId("try-workflow-ref-name")).toHaveText(name);
   await expect(summary.getByTestId("try-workflow-ref-name")).toBeInViewport();
   if (SHOTS) await page.getByTestId("approval-card").screenshot({ path: `${SHOTS}/try-approval-card-long-name-390.png` });

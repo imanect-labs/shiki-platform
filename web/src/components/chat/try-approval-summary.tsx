@@ -557,13 +557,15 @@ function Effects({ preview, places }: { preview: TryPreview; places: Map<string,
 /// 表示名が無い版で代わりに出す参照名（64 文字まで）は、末尾だけ違うものを取り違えないよう畳まずに全文を出す。
 function WorkflowTitle({ name, clamp, quoted = false }: { name: string; clamp: boolean; quoted?: boolean }) {
   const [open, setOpen] = React.useState(false);
-  const chars = Array.from(name);
-  const long = clamp && chars.length > DISPLAY_NAME_CHARS;
-  const text = long && !open ? `${chars.slice(0, DISPLAY_NAME_CHARS).join("")}…` : name;
+  // 先頭の上限＋1 文字だけを数える（長い名前の全体を配列にしない）。
+  const head = clamp ? headChars(name, DISPLAY_NAME_CHARS + 1) : [];
+  const long = head.length > DISPLAY_NAME_CHARS;
+  const text = long && !open ? `${head.slice(0, DISPLAY_NAME_CHARS).join("")}…` : name;
+  // 作成者が書いた名前の文字方向（Unicode の方向制御を含む）を、同じ文の版番号や固定の文言に及ぼさないよう隔離する。
   const label = (
-    <span data-testid="try-workflow-title" title={long ? name : undefined} className={quoted ? "font-bold" : undefined}>
+    <bdi data-testid="try-workflow-title" title={long ? name : undefined} className={quoted ? "font-bold" : undefined}>
       {text}
-    </span>
+    </bdi>
   );
   return (
     <>
@@ -580,6 +582,16 @@ function WorkflowTitle({ name, clamp, quoted = false }: { name: string; clamp: b
       ) : null}
     </>
   );
+}
+
+/// 先頭から最大 `n` 文字（コードポイント）。
+function headChars(s: string, n: number): string[] {
+  const out: string[] = [];
+  for (const c of s) {
+    if (out.length >= n) break;
+    out.push(c);
+  }
+  return out;
 }
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
