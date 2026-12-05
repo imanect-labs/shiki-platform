@@ -275,6 +275,9 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
   // 名前・読めない版は上の `blocked` で返している。
   if (state.kind !== "ready") return null;
   const { preview, places } = state;
+  // 一覧・エディタで見える表示名を主に出す（無い版は参照名）。
+  const displayName = preview.display_name?.trim() || null;
+  const title = displayName ?? preview.name;
   const person = (id: string, mine: boolean) => (mine ? "自分" : (cachedUserName(id) ?? id));
   // 読めない入力・きっかけは上の `blocked` で返している。
   const inputEntries = Object.entries(runInput ?? {});
@@ -282,7 +285,7 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
     <div className="mb-2 space-y-2.5 text-[13px]" data-testid="try-workflow-summary" data-state="ready">
       {preview.can_try ? (
         <p className="text-foreground [overflow-wrap:anywhere]">
-          ワークフロー「<b>{preview.name}</b>」の v{preview.version} を試運転します。
+          ワークフロー「<b>{title}</b>」の v{preview.version} を試運転します。
         </p>
       ) : (
         // 閲覧のみは起動の入口が断る。決め手なので先頭で言う（下は何を頼まれたかの記録として残す）。入口は承認の時点の
@@ -297,9 +300,17 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
       <dl className="divide-y rounded-lg border bg-card/60 text-[12px]">
         {preview.can_try ? null : (
           <Row label="ワークフロー">
-            <span className="font-medium text-foreground">{preview.name}</span>
+            <span className="font-medium text-foreground">{title}</span>
           </Row>
         )}
+        {/* 表示名は作成者が自由に書けて一意でもないので、取り違えないよう参照名（テナントで一意）を並べて出す。 */}
+        {displayName ? (
+          <Row label="参照名">
+            <span className="font-mono text-[11px] text-foreground/80" data-testid="try-workflow-ref-name">
+              {preview.name}
+            </span>
+          </Row>
+        ) : null}
         <Row label="ID">
           <span className="font-mono text-[11px] text-foreground/80">{preview.workflow_id}</span>
         </Row>

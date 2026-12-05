@@ -40,6 +40,8 @@ async function csrfHeaders(page: Page): Promise<Record<string, string>> {
   return { "x-csrf-token": csrf, "content-type": "application/json" };
 }
 
+const WORKFLOW_DISPLAY_NAME = "試運転の確かめ";
+
 type Setup = { tableId: string; tableName: string; workflowId: string; workflowName: string };
 
 /// テーブルと、そのテーブルに入力の件名でレコードを足すワークフロー（v1）を作る。
@@ -52,7 +54,7 @@ async function setup(page: Page): Promise<Setup> {
   expect(t.status(), await t.text()).toBe(201);
   const tableId = ((await t.json()) as { id: string }).id;
   cleanup.add(() => deleteTableApi(page, tableId));
-  // name は英小文字の参照名（カードはこの名前を出す）。
+  // name は英小文字の参照名、display_name は一覧・エディタで見える表示名（カードは表示名を主に、参照名を並べて出す）。
   const workflowName = uniqueName("e2e-try-flow");
   const w = await page.request.post("/api/workflows", {
     headers: await csrfHeaders(page),
@@ -60,7 +62,7 @@ async function setup(page: Page): Promise<Setup> {
       ir: {
         ir_version: 1,
         name: workflowName,
-        display_name: "試運転の確かめ",
+        display_name: WORKFLOW_DISPLAY_NAME,
         triggers: [{ kind: "interactive" }],
         nodes: [
           {
@@ -138,7 +140,9 @@ test("承認カードに試すものと起きることが出て、承認する�
   const card = page.getByTestId("approval-card");
   const summary = card.getByTestId("try-workflow-summary");
   await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
-  await expect(summary).toContainText(`ワークフロー「${s.workflowName}」の v1 を試運転します。`);
+  // 表示名を主に出し、取り違えないよう参照名を並べる。
+  await expect(summary).toContainText(`ワークフロー「${WORKFLOW_DISPLAY_NAME}」の v1 を試運転します。`);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveText(s.workflowName);
   await expect(summary).toContainText(s.workflowId);
   await expect(summary.getByTestId("try-workflow-owner")).toHaveText("自分");
   // 入力と、書くテーブル（本人が見られるので名前で出す）。
@@ -224,6 +228,9 @@ test("閲覧だけ共有された人のカードは作成者の名前と閲覧�
   // 作成者は自分ではない（表示名が引けなければ id のまま）。
   await expect(summary.getByTestId("try-workflow-owner")).not.toHaveText("自分");
   await expect(summary.getByTestId("try-workflow-owner")).not.toHaveText("");
+  // 閲覧のみでも、どのワークフローかは表示名と参照名で出す。
+  await expect(summary).toContainText(WORKFLOW_DISPLAY_NAME);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveText(s.workflowName);
   // 承認の時点の権限で決まるので、「実行されない」とは言い切らない。実データの注意も出す。
   const viewOnly = summary.getByTestId("try-workflow-view-only");
   await expect(viewOnly).toContainText("今は閲覧のみのため、試運転できません。却下してください。");
@@ -242,7 +249,7 @@ test("閲覧だけ共有された人のカードは作成者の名前と閲覧�
   });
   expect(edit.ok(), await edit.text()).toBeTruthy();
   await expect
-    .poll(async () => (await refocus(bob, summary)).includes(`ワークフロー「${s.workflowName}」の v1 を試運転します。`), {
+    .poll(async () => (await refocus(bob, summary)).includes(`ワークフロー「${WORKFLOW_DISPLAY_NAME}」の v1 を試運転します。`), {
       timeout: 15_000,
     })
     .toBe(true);
@@ -377,7 +384,7 @@ test("名前の指定・無い版・読めない入力・読み込めないと�
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await summary.getByRole("button", { name: "もう一度読み込む" }).click();
   await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
-  await expect(summary).toContainText(`ワークフロー「${s.workflowName}」の v1 を試運転します。`);
+  await expect(summary).toContainText(`ワークフロー「${WORKFLOW_DISPLAY_NAME}」の v1 を試運転します。`);
   await decline(page);
 
   expect(await runsOf(page, s.workflowId)).toHaveLength(0);
