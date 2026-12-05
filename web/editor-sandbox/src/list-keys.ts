@@ -275,9 +275,11 @@ export function watchListKeys(doc: Document, editor: Editor, deps: Deps) {
       if (!sel || sel.rangeCount === 0) return;
       const range = sel.getRangeAt(0);
       const at = range.startContainer;
-      const el = (at.nodeType === Node.ELEMENT_NODE ? (at as Element) : at.parentElement)?.closest("li");
+      // キャンバスの要素は、GrapesJS が作ったものはこの窓の、ブラウザが作ったものはキャンバスの iframe の
+      // HTMLElement になる。instanceof は窓をまたぐと成り立たないので使わない（closest("li") は HTML の li）。
+      const el = (at.nodeType === Node.ELEMENT_NODE ? (at as Element) : at.parentElement)?.closest<HTMLElement>("li");
       // 書いている最中の項目だけを扱う（GrapesJS の編集の切り替えを待たずに DOM で判定する）。
-      if (!(el instanceof HTMLElement) || el.contentEditable !== "true" || !el.contains(range.endContainer)) return;
+      if (!el || el.contentEditable !== "true" || !el.contains(range.endContainer)) return;
       const cmp = componentOf(el);
       if (!isListItem(cmp) || hasNestedList(el)) return;
 
