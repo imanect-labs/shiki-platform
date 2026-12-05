@@ -159,28 +159,44 @@ async fn isolated_setup(prefix: &str) -> Option<(PgPool, PgPool, String)> {
         .await
         .expect("Postgres へ接続できること");
     let name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+    // URL は DB を作る前に組み立てる（ここで失敗しても消すものが残らない）。
+    let mut url = reqwest::Url::parse(&db_url).expect("DB URL");
+    url.set_path(&name);
     sqlx::query(&format!("CREATE DATABASE {name}"))
         .execute(&admin)
         .await
         .expect("テスト用 DB を作れること");
-    let mut url = reqwest::Url::parse(&db_url).expect("DB URL");
-    url.set_path(&name);
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(url.as_str())
-        .await
-        .expect("テスト用 DB へ接続できること");
-    if let Err(e) = sqlx::migrate!("../../migrations").run(&pool).await {
-        drop_isolated(pool, admin, &name).await;
-        panic!("マイグレーション適用: {e}");
+    // 作った後の初期化（接続・マイグレーション）は、どこで失敗しても DB を消してから落ちる。
+    let init = async {
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect(url.as_str())
+            .await
+            .map_err(|e| format!("テスト用 DB へ接続: {e}"))?;
+        if let Err(e) = sqlx::migrate!("../../migrations").run(&pool).await {
+            let _ = tokio::time::timeout(Duration::from_secs(5), pool.close()).await;
+            return Err(format!("マイグレーション適用: {e}"));
+        }
+        Ok(pool)
+    };
+    match init.await {
+        Ok(pool) => Some((pool, admin, name)),
+        Err(e) => {
+            drop_database(admin, &name).await;
+            panic!("{e}");
+        }
     }
-    Some((pool, admin, name))
 }
 
 /// テスト用 DB を消す（共有 Postgres に溜めない）。ワーカーの接続が残っていても FORCE で切る。
 async fn drop_isolated(pool: PgPool, admin: PgPool, name: &str) {
     // ワーカーのタスクが接続を返さないことがあるので、close は長く待たない（残りは FORCE で切る）。
     let _ = tokio::time::timeout(Duration::from_secs(5), pool.close()).await;
+    drop_database(admin, name).await;
+}
+
+/// 管理接続から DB を消して、管理接続も閉じる。
+async fn drop_database(admin: PgPool, name: &str) {
     sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
         .execute(&admin)
         .await
