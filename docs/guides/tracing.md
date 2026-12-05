@@ -111,7 +111,8 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 3. **届いていれば api の完了ログを同じ番号で引く。** `| json | fields_inquiry_id="<番号>"`（完了ログ `request`）。
    そこにある `trace_id` で、Tempo（TraceQL `{ trace:id = "<trace_id>" }`、または `{ span.shiki.inquiry_id = "<番号>" }`）と、
    本文検索なら `rag_search_log`（`trace_id` 列）を引く。Tempo の span は OTLP のエクスポートが有効なときだけある。
-   無効な構成（既定の compose）では Tempo は引けないので、同じ `trace_id` で監査ログ・`llm_usage`・Langfuse を引く。
+   既定の compose（OTLP 無効・Loki も起動しない）では、完了ログは `docker compose logs shiki-server | grep '<番号>'` で探し、
+   そこにある `trace_id` で、その操作で残る記録だけを引く（下の「既定構成での調べ方」）。
 4. **trace_id で監査ログを引く。** どの利用者・どのファイルへの操作だったかは監査ログで確かめる（閲覧権限の範囲で）。
    監査ログの突合には api 発行の trace_id を使い、ブラウザ由来の値（問い合わせ番号を含む）は使わない。
 
@@ -149,7 +150,19 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
   （`OTLP_ENDPOINT` が空。compose の既定）でも、api がリクエストごとに同じ形式（16 進 32 桁）で採番して、完了ログ・
   監査ログ・LLM 会計・Langfuse に同じ値を載せる。
 - span（Tempo の TraceQL での検索・内訳）は OTLP のエクスポートを有効にしたときだけ残る。既定構成で調べるときは、
-  api の完了ログ（`request`）か監査ログの `trace_id` を起点に、監査ログ・`llm_usage`・Langfuse を引く。
+  api の完了ログ（`request`）か監査ログの `trace_id` を起点にする（下の「既定構成での調べ方」）。
+
+### 既定構成での調べ方（OTLP 無効）
+
+完了ログは `docker compose logs shiki-server`（JSON の `fields.trace_id`）で探す（既定では Loki・Tempo は起動しない）。
+その `trace_id` で引ける記録は、操作によって違う。どの操作でも全部が残るわけではない。
+
+| 記録 | 残る操作 |
+| --- | --- |
+| 監査ログ（`audit_log.trace_id`） | 監査対象の操作（ファイル操作・共有・スレッド作成など） |
+| `rag_search_log`（`trace_id` 列） | 本文検索（名前検索では残らない） |
+| `llm_usage`（`trace_id` 列） | LLM を呼ぶ操作（チャットの発話・再生成・手動圧縮・自動タイトルなど）。名前検索・本文検索では残らない |
+| Langfuse の trace（id ＝ trace_id） | LLM を呼ぶ操作のうち、Langfuse への送信に成功したもの（送信は best-effort。失敗・期限切れは server の warn ログに出る） |
 - サンプリングは api 側だけで決める（`OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`、既定は全量）。
 - BFF が発行する問い合わせ番号から、Web の記録・ブラウザの受信時間（名前検索・本文検索）・api の完了ログと span を辿れる。
 

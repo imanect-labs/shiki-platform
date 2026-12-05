@@ -75,6 +75,15 @@ pub struct TraceAnnotation<'a> {
     pub scores: &'a [(&'a str, f64)],
 }
 
+/// 送信・応答の読み取りの失敗を warn に出す。期限切れは [`LangfuseClient::ingest`] の総期限と同じ文言にする。
+fn warn_send_error(e: &reqwest::Error) {
+    if e.is_timeout() {
+        tracing::warn!(error = %e, "langfuse ingestion timed out");
+    } else {
+        tracing::warn!(error = %e, "langfuse ingestion failed");
+    }
+}
+
 /// ingestion の応答ボディ（`{"successes": [...], "errors": [{"id", "status", ...}]}`）から、
 /// 登録に失敗したイベントの id とステータスを取り出す（形が違えば空）。
 #[must_use]
@@ -164,7 +173,14 @@ impl LangfuseClient {
             .await;
         match res {
             Ok(r) if r.status().is_success() => {
-                let body: Value = r.json().await.unwrap_or(Value::Null);
+                // 応答ボディの読み取り中の期限切れ・切断も黙って捨てずに warn に出す（送信自体の失敗と同じ扱い）。
+                let body: Value = match r.json().await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warn_send_error(&e);
+                        Value::Null
+                    }
+                };
                 let failed = failed_events(&body);
                 for (id, status) in &failed {
                     // 文言（message）は載せない（イベントの id とステータスだけ）。
@@ -177,7 +193,7 @@ impl LangfuseClient {
                 Vec::new()
             }
             Err(e) => {
-                tracing::warn!(error = %e, "langfuse ingestion failed");
+                warn_send_error(&e);
                 Vec::new()
             }
         }

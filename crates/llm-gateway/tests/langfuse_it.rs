@@ -308,65 +308,148 @@ fn failed_events_reads_ids_and_statuses() {
     assert!(failed_events(&Value::Null).is_empty());
 }
 
-/// 送り先が接続を受けたまま応答しない（ヘッダを返さない・ボディを途中で止める）ときも、
-/// 送信は期限で打ち切られて戻る（生成・会計の完了を止めない）。
-#[tokio::test]
-async fn ingest_gives_up_when_endpoint_stalls() {
+/// 接続を 1 件受けて要求を読み、`partial_body` なら応答ヘッダと本文の一部だけ返して止まるスタブ。
+/// 返す値は「要求を受け取った」「部分応答を送った」の印（呼び出しごとに 1 つ立てる）。
+async fn stalling_endpoint(
+    partial_body: bool,
+) -> (
+    String,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Receiver<()>,
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    for partial_body in [false, true] {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = sock.read(&mut buf).await;
-            if partial_body {
-                // ヘッダと本文の一部だけ返して止まる。
-                let _ = sock
-                    .write_all(
-                        b"HTTP/1.1 207 Multi-Status\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"succ",
-                    )
-                    .await;
-            }
-            tokio::time::sleep(std::time::Duration::from_mins(1)).await;
-            drop(sock);
-        });
-        let cfg = LangfuseConfig {
-            base_url: format!("http://{addr}"),
-            public_key: "pk".into(),
-            secret_key: "sk".into(),
-        };
-        let client = LangfuseClient::new(reqwest::Client::new(), &cfg)
-            .with_timeout(std::time::Duration::from_millis(200));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (got_req, got_req_rx) = tokio::sync::oneshot::channel();
+    let (sent_partial, sent_partial_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        // 要求ヘッダの終わりまで読む（本文は小さいので同じ読み取りで届くことが多いが、要らない）。
+        let mut req = Vec::new();
+        let mut buf = [0u8; 4096];
+        while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = sock.read(&mut buf).await.unwrap();
+            assert!(n > 0, "要求ヘッダの前に切断された");
+            req.extend_from_slice(&buf[..n]);
+        }
+        assert!(req.starts_with(b"POST /api/public/ingestion "));
+        let _ = got_req.send(());
+        if partial_body {
+            sock.write_all(
+                b"HTTP/1.1 207 Multi-Status\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"succ",
+            )
+            .await
+            .unwrap();
+            sock.flush().await.unwrap();
+            let _ = sent_partial.send(());
+        }
+        tokio::time::sleep(std::time::Duration::from_mins(1)).await;
+        drop(sock);
+    });
+    (format!("http://{addr}"), got_req_rx, sent_partial_rx)
+}
 
-        let tags = vec!["rag:zero".to_string()];
-        let started = std::time::Instant::now();
-        let rejected = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            client.annotate_trace(TraceAnnotation {
-                trace_id: "trace-abc",
-                annotation_id: "msg-stall",
-                tags: &tags,
-                scores: &[],
-            }),
-        )
-        .await
-        .expect("期限で打ち切られて戻る");
-        assert!(rejected.is_empty());
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "partial_body={partial_body}: {:?}",
-            started.elapsed()
-        );
-        // record_generation も同じ ingest を通る。
-        let started = std::time::Instant::now();
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            client.record_generation(trace("gen-stall", true)),
-        )
-        .await
-        .expect("期限で打ち切られて戻る");
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+/// warn 以上のイベントの message を集めるレイヤ。
+#[derive(Clone, Default)]
+struct Warnings(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct V(String);
+        impl tracing::field::Visit for V {
+            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                if f.name() == "message" {
+                    self.0 = format!("{v:?}");
+                }
+            }
+        }
+        if *event.metadata().level() <= tracing::Level::WARN {
+            let mut v = V(String::new());
+            event.record(&mut v);
+            self.0.lock().unwrap().push(v.0);
+        }
+    }
+}
+
+/// 送り先が接続を受けたまま応答しない（ヘッダを返さない・本文の途中で止まる）ときも、生成記録・注釈の
+/// 送信は期限で打ち切られて戻り（生成・会計の完了を止めない）、期限切れを warn に出す。
+///
+/// 期限は本番と同じ二重（reqwest の総期限 ＋ `ingest` の総期限）。どちらが先に切れても同じ扱いになることを、
+/// reqwest 側が先（`reqwest_first`）と `ingest` 側が先の両方で確かめる。呼び出しごとにスタブを立て、
+/// 要求が届いたこと・本文の途中まで返したことを確かめてから期限切れを見る（即座の失敗で通らないように）。
+#[tokio::test]
+async fn ingest_gives_up_when_endpoint_stalls() {
+    use std::time::Duration;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let warnings = Warnings::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+
+    for reqwest_first in [false, true] {
+        for partial_body in [false, true] {
+            for call in ["record_generation", "annotate_trace"] {
+                let (base_url, got_req, sent_partial) = stalling_endpoint(partial_body).await;
+                let cfg = LangfuseConfig {
+                    base_url,
+                    public_key: "pk".into(),
+                    secret_key: "sk".into(),
+                };
+                let (http, ingest_timeout) = if reqwest_first {
+                    let http = reqwest::Client::builder()
+                        .timeout(Duration::from_millis(200))
+                        .build()
+                        .unwrap();
+                    (http, Duration::from_secs(3))
+                } else {
+                    (reqwest::Client::new(), Duration::from_millis(200))
+                };
+                let client = LangfuseClient::new(http, &cfg).with_timeout(ingest_timeout);
+                warnings.0.lock().unwrap().clear();
+
+                let tags = vec!["rag:zero".to_string()];
+                let started = std::time::Instant::now();
+                let send = async {
+                    if call == "record_generation" {
+                        client.record_generation(trace("gen-stall", true)).await;
+                    } else {
+                        let rejected = client
+                            .annotate_trace(TraceAnnotation {
+                                trace_id: "trace-abc",
+                                annotation_id: "msg-stall",
+                                tags: &tags,
+                                scores: &[],
+                            })
+                            .await;
+                        assert!(rejected.is_empty());
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(5), send)
+                    .await
+                    .expect("期限で打ち切られて戻る");
+                let elapsed = started.elapsed();
+                let case =
+                    format!("{call} partial_body={partial_body} reqwest_first={reqwest_first}");
+
+                got_req
+                    .await
+                    .unwrap_or_else(|_| panic!("{case}: 要求が届いていない"));
+                if partial_body {
+                    sent_partial
+                        .await
+                        .unwrap_or_else(|_| panic!("{case}: 部分応答を送れていない"));
+                }
+                assert!(
+                    elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(2),
+                    "{case}: 期限で戻っていない（{elapsed:?}）"
+                );
+                let warned = warnings.0.lock().unwrap().clone();
+                assert!(
+                    warned.iter().any(|m| m == "langfuse ingestion timed out"),
+                    "{case}: 期限切れの warn が無い: {warned:?}"
+                );
+            }
+        }
     }
 }
