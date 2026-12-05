@@ -31,6 +31,11 @@ docker compose --profile observability up -d
   ```
 - Prometheus は `postgres-exporter:9187` を scrape する（`deploy/otel/prometheus.yml`）。
 
+> **例外: CI の結合テスト（Coverage・Data ジョブ）だけは観測機能を外す。** 両ジョブは
+> `deploy/compose/docker-compose.ci-test.yml` を重ね、postgres を `auto_explain` 無し・`fsync` / `synchronous_commit` /
+> `full_page_writes` を off・データは tmpfs で起動する（使い捨ての DB で、テストは観測機能に依存しないため）。
+> ローカル開発・compose-smoke・Web E2E・本番相当の構成は上記のまま常時有効で、本書の手順はそちらが前提。
+
 ## 1. どのクエリが DB を食っているか
 
 ```sql
