@@ -8,7 +8,7 @@ pub struct NamespaceMove {
     storage: BlobStorage,
     from: TenantId,
     to: TenantId,
-    _guard: db_tenant::CrossTenantTx,
+    guard: db_tenant::CrossTenantTx,
     _slot: tokio::sync::SemaphorePermit<'static>,
 }
 
@@ -49,7 +49,7 @@ impl BlobStorage {
             storage: self.clone(),
             from,
             to,
-            _guard: guard,
+            guard,
             _slot: slot,
         })
     }
@@ -78,6 +78,19 @@ impl BlobStorage {
 }
 
 impl NamespaceMove {
+    /// 排他を解いて移行を終える。drop でも解けるが、sqlx は drop した transaction の
+    /// ROLLBACK を接続の返却時に別タスクで流すため、直後の読取/保守は advisory lock を
+    /// 取れずに `NotFound` で弾かれうる。移行先をすぐ使う呼出側はこれを await する。
+    ///
+    /// # Errors
+    ///
+    /// `ROLLBACK` に失敗したとき（接続は捨てられ、lock はサーバ側で解ける）。
+    pub async fn finish(self) -> Result<(), StorageError> {
+        // guard は lock を持つだけで書込みは無い。commit せず rollback で手放す。
+        self.guard.rollback().await?;
+        Ok(())
+    }
+
     /// 現在 manifest が必要とする物理実体だけをコピーする。DB はまだ変更しない。
     pub async fn copy_objects(&self) -> Result<usize, StorageError> {
         let mut after = None;

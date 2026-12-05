@@ -175,6 +175,17 @@ fn envelope_shapes_match_the_ir_types() {
     assert_eq!(edge.from_port, "out");
 }
 
+/// Webhook のきっかけの形を書き、受け口の id は利用者がエディタで発行すると言う（AI は id を作れない・GAP-21）。
+#[test]
+fn description_explains_webhook_triggers() {
+    let d = emit_description(None, None);
+    assert!(d.contains("\"source\":\"webhook.received\""), "{d}");
+    assert!(d.contains("エディタのきっかけの設定で"), "{d}");
+    // EventSource の列挙にも入り、待てないことも言う。
+    assert!(d.contains("| \"webhook.received\""), "{d}");
+    assert!(d.contains("webhook.received は待てない"), "{d}");
+}
+
 #[test]
 fn description_explains_the_notation_the_engine_implements() {
     let d = emit_description(None, None);

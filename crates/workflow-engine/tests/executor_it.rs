@@ -429,6 +429,84 @@ async fn http_destination_binding_allows_and_denies() {
     assert!(!near.ok);
 }
 
+/// この環境の Webhook の受け口へは、許可に書いてあっても送らない（自分を呼ぶ循環・engine.md §5.7.7）。
+#[tokio::test]
+async fn http_request_never_reaches_the_hooks_host() {
+    let ports = Arc::new(FakePorts::with_http_status(200));
+    let exec = CapabilityNodeExecutor::new(
+        Arc::clone(&ports) as Arc<dyn NodePorts>,
+        lazy_journal(),
+        Arc::new(CapturingAudit::default()),
+    )
+    .with_http_allowlist(
+        vec!["api.example.com".into(), "*.example.com".into()],
+        5_000,
+    )
+    .with_self_hosts(vec!["Hooks.Example.com".into()]);
+    let scopes = vec!["http.egress".into()];
+    let denied = exec
+        .execute(
+            "http.request",
+            &json!({ "method": "POST", "url": "https://hooks.example.com/w/abc" }),
+            &ctx(json!({}), scopes.clone()),
+        )
+        .await;
+    assert!(!denied.ok);
+    assert_eq!(denied.error.unwrap().code, "forbidden");
+    assert!(ports.last_http.lock().unwrap().is_none(), "送っていない");
+    let ok = exec
+        .execute(
+            "http.request",
+            &json!({ "method": "GET", "url": "https://api.example.com/x" }),
+            &ctx(json!({}), scopes),
+        )
+        .await;
+    assert!(ok.ok, "{:?}", ok.error);
+}
+
+/// `Shiki.http.request` も受け口へは送らない（宛先束縛に書いてあっても）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_http_never_reaches_the_hooks_host() {
+    const LOOP_SCRIPT: &str = r#"function main(input) {
+  return Shiki.http.request({
+    method: "POST",
+    url: "https://hooks.example.com/w/abc",
+    secret: { name: "slack-bot-token" },
+    body: input,
+  });
+}"#;
+    let ports = Arc::new(FakePorts::default());
+    *ports.secret_hosts.lock().unwrap() = vec!["hooks.example.com".into()];
+    *ports.skill.lock().unwrap() = Some(workflow_engine::nodes::ResolvedSkillView {
+        name: "loop".into(),
+        instructions: String::new(),
+        shiki_script: Some(LOOP_SCRIPT.into()),
+        allowed_scopes: None,
+    });
+    let engine = Arc::new(script_runtime::engine::ScriptEngine::new().expect("script engine"));
+    let audit = Arc::new(CapturingAudit::default());
+    let exec = CapabilityNodeExecutor::new(
+        Arc::clone(&ports) as Arc<dyn NodePorts>,
+        lazy_journal(),
+        Arc::clone(&audit) as Arc<dyn CapabilityAudit>,
+    )
+    .with_script_engine(engine, script_runtime::engine::Limits::default())
+    .with_self_hosts(vec!["hooks.example.com".into()]);
+    let res = exec
+        .execute(
+            "skill.invoke",
+            &json!({ "skill": "skill:loop@1.0.0" }),
+            &ctx(json!({}), vec!["http.egress".into()]),
+        )
+        .await;
+    assert!(!res.ok, "受け口への送信は失敗すべき");
+    assert!(ports.last_http.lock().unwrap().is_none());
+    let records = audit.records.lock().unwrap();
+    assert!(records
+        .iter()
+        .any(|(api, ok, meta)| api == "http.request" && !*ok && meta["reason"] == "self_host"));
+}
+
 #[tokio::test]
 async fn http_redirect_is_denied_by_default() {
     let ports = Arc::new(FakePorts::with_http_status(302));

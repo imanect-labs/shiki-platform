@@ -181,6 +181,7 @@ pub async fn begin_cross_tenant_tx(
 ) -> Result<CrossTenantTx, sqlx::Error> {
     let mut tx = pool.begin().await?;
     // ロールの切り替え（SET LOCAL ROLE と同じ）と application_name を 1 往復で設定する。
+    // querylint: allow(privilege/role-switch) テナント横断はこの関数に限り、保守ロールへの切り替えが目的
     sqlx::query(
         "SELECT pg_catalog.set_config('role', $1, true), \
                 pg_catalog.set_config('application_name', $2, true)",

@@ -158,6 +158,18 @@ pub struct GatewayConfig {
     /// 未設定なら組み込みバンドル配信は off（/builtin/* は 404）。
     #[serde(default)]
     pub builtin_dir: Option<String>,
+    /// Webhook の受け口（hooks リスナ・hooks オリジン）のポート（engine.md §5.7.1）。未設定ならリスナを立てず、
+    /// エディタは URL を発行しない（既定はオフ）。`enabled`（ミニアプリの第2リスナ）とは独立。
+    /// 空文字は未設定（compose の `${VAR:-}`）。
+    #[serde(default, deserialize_with = "empty_as_none_u16")]
+    pub hooks_port: Option<u16>,
+    /// 送り手から見た hooks リスナのオリジン（URL は `<hooks_base_url>/w/<token>`）。`hooks_port` を書いたら必須。
+    #[serde(default, deserialize_with = "empty_str_as_none")]
+    pub hooks_base_url: Option<String>,
+    /// 匿名の面（hooks リスナ）の前段の proxy の段（CIDR か IP）。ここから来た要求だけ `X-Forwarded-For` を読む
+    /// （クライアントの IP の信頼境界・engine.md §5.7.5・roadmap Task 13.6）。空なら読まない。
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
 }
 
 fn default_gateway_port() -> u16 {
@@ -187,6 +199,9 @@ impl Default for GatewayConfig {
             public_origin: None,
             web_origin: None,
             builtin_dir: None,
+            hooks_port: None,
+            hooks_base_url: None,
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -195,8 +210,8 @@ impl Default for GatewayConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SecretsConfig {
     /// マスターキーファイルのパス（32 バイト生 or base64）。未設定なら secrets 無効。
-    /// クラウド KMS 実装（KeyProvider）は Stage B/Phase 8 で追加する。
-    #[serde(default)]
+    /// クラウド KMS 実装（KeyProvider）は Stage B/Phase 8 で追加する。空文字は未設定（compose の `${VAR:-}`）。
+    #[serde(default, deserialize_with = "empty_str_as_none")]
     pub master_key_file: Option<String>,
 }
 
@@ -254,6 +269,15 @@ fn empty_as_none_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u6
         Some(NumOrStr::Str(s)) if s.trim().is_empty() => Ok(None),
         Some(NumOrStr::Str(s)) => s.trim().parse().map(Some).map_err(serde::de::Error::custom),
     }
+}
+
+/// ポートの設定を [`empty_as_none_u64`] と同じく読み、u16 に収まるかを確かめる。
+fn empty_as_none_u16<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    empty_as_none_u64(d)?
+        .map(|n| {
+            u16::try_from(n).map_err(|_| serde::de::Error::custom(format!("ポートの範囲外: {n}")))
+        })
+        .transpose()
 }
 
 /// 認可材料の TTL の範囲（ミリ秒）。
@@ -327,6 +351,10 @@ mod miniapp;
 mod prompt_cache_tests;
 #[cfg(test)]
 mod tests;
+// hooks リスナ（Webhook の受け口）の設定の確かめ。
+#[cfg(test)]
+#[path = "config/tests/hooks_config.rs"]
+mod hooks_config_tests;
 
 pub use auth::{AuthConfig, SessionConfig, Tenancy};
 pub(crate) use backends::chatgpt_model_id;
@@ -396,6 +424,56 @@ impl AppConfig {
         Ok(config)
     }
 
+    /// hooks リスナ（Webhook の受け口）のホスト（小文字・受け口が無ければ `None`）。ワークフローの送信はここへ
+    /// 送らない（engine.md §5.7.7）。
+    #[must_use]
+    pub fn hooks_host(&self) -> Option<String> {
+        self.gateway.hooks_port?;
+        let base = self.gateway.hooks_base_url.as_deref()?;
+        let url = reqwest::Url::parse(base).ok()?;
+        url.host_str().map(str::to_ascii_lowercase)
+    }
+
+    /// hooks リスナ（Webhook の受け口）の設定の整合（engine.md §5.7.1）。書いたのに使えない構成は起動を止める
+    /// （黙って受けない構成にしない）。
+    fn check_hooks(&self) -> Result<(), ConfigError> {
+        let g = &self.gateway;
+        app_gateway::TrustedProxies::parse(&g.trusted_proxies)
+            .map_err(|e| ConfigError::Invalid(format!("gateway.trusted_proxies: {e}")))?;
+        if g.hooks_port.is_none() {
+            return Ok(());
+        }
+        let Some(base) = g.hooks_base_url.as_deref() else {
+            return Err(ConfigError::Invalid(
+                "gateway.hooks_port を書いたら gateway.hooks_base_url も書いてください".into(),
+            ));
+        };
+        let ok = reqwest::Url::parse(base).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.host_str().is_some()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+        });
+        if !ok {
+            return Err(ConfigError::Invalid(format!(
+                "gateway.hooks_base_url が URL として不正です: {base}"
+            )));
+        }
+        if self.secrets.master_key_file.is_none() {
+            return Err(ConfigError::Invalid(
+                "Webhook の受け口には secrets.master_key_file が必要です（URL と鍵を暗号化して持つ）".into(),
+            ));
+        }
+        if !self.workflow.enabled {
+            return Err(ConfigError::Invalid(
+                "Webhook の受け口には workflow.enabled が必要です（受信で run を起こす）".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// 値の整合性を検証する（必須 URL のパース可否など）。
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.bug_report
@@ -443,6 +521,7 @@ impl AppConfig {
             .map_err(ConfigError::Invalid)?;
         // 外への送信の中継の書き方（資格情報を URL に書かない・GAP-72）。パスワードのファイルは配線で読む。
         self.egress.check()?;
+        self.check_hooks()?;
         // 必須 URL。
         let mut urls: Vec<(&str, &str)> = vec![
             ("auth.issuer", self.auth.issuer.as_str()),
