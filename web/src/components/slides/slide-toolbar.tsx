@@ -696,7 +696,7 @@ export function SlideToolbar({
                 背景
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-60">
+            <PopoverContent align="end" className="w-60" onCloseAutoFocus={keepCanvasFocus}>
               <ColorGrid
                 theme={theme}
                 noneLabel="テーマの背景に戻す"

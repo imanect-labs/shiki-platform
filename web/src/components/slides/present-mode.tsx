@@ -691,7 +691,8 @@ export function PresentMode({
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => step(-1)}
+              // 端では押せない表示にする（押しても消灯を解くなどの副作用を起こさない）。
+              onClick={() => index > 0 && step(-1)}
               aria-disabled={index === 0}
               className={PRESENTER_NAV}
               data-testid="present-presenter-prev"
@@ -701,7 +702,7 @@ export function PresentMode({
             </button>
             <button
               type="button"
-              onClick={() => step(1)}
+              onClick={() => index < last && step(1)}
               aria-disabled={index === last}
               className={PRESENTER_NAV}
               data-testid="present-presenter-next"
