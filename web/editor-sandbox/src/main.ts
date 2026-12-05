@@ -47,16 +47,20 @@ const CHROME = "html > .slide-chrome";
 const SELECT_RING_WIDTH = 3;
 const SELECT_RING_OFFSET = 6;
 
-/// 選んだ要素（とその祖先）以外の文字の矩形（キャンバス文書の座標）。操作バーの置き場所を選ぶのに使う。
+/// 選んだ要素の外にある文字の矩形（キャンバス文書の座標）。本文と、本文の外に置くデッキの枠
+/// （ページ番号・フッター）を見る。操作バーの置き場所を選ぶのに使う。
 function textRectsOutside(el: HTMLElement): DOMRect[] {
   const doc = el.ownerDocument;
   const rects: DOMRect[] = [];
-  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
   const range = doc.createRange();
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!node.nodeValue?.trim() || el.contains(node)) continue;
-    range.selectNodeContents(node);
-    for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0) rects.push(r);
+  for (const root of [doc.body, doc.querySelector(CHROME)]) {
+    if (!root) continue;
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.nodeValue?.trim() || el.contains(node)) continue;
+      range.selectNodeContents(node);
+      for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0) rects.push(r);
+    }
   }
   return rects;
 }
@@ -372,6 +376,7 @@ function boot() {
   // 選択枠と重なる（枠の線とその上の文字を隠す）。枠の外へ離して置き、置き場所は上 → 下 → 右 → 左の
   // 順に、ほかの文字に被らない最初の場所を選ぶ（数字の上の見出し・棒の上の値などを隠すと、その文字を
   // 読むことも押すこともできなくなる）。どこも被るなら、キャンバスに収まる最初の場所に置く。
+  let toolbarSide: { el: HTMLElement; index: number } | null = null;
   editor.on("canvas:tools:update", (opts: { type?: string; component?: Component }) => {
     if (opts?.type !== "global") return;
     const bar = editor.Canvas.getToolbarEl();
@@ -401,17 +406,23 @@ function boot() {
       tools.offsetTop + y >= 0 &&
       tools.offsetLeft + x + bw <= canvasW &&
       tools.offsetTop + y + bh <= canvasH;
-    const texts = textRectsOutside(el);
+    let texts: DOMRect[] | null = null;
     const origin = el.getBoundingClientRect();
     const coversText = ([x, y]: [number, number]) => {
+      texts ??= textRectsOutside(el);
       const l = origin.left + x / zoom;
       const t = origin.top + y / zoom;
       const r = l + bw / zoom;
       const b = t + bh / zoom;
       return texts.some((q) => q.left < r && q.right > l && q.top < b && q.bottom > t);
     };
+    // 文字を編集中は、打つたびに要素の幅が変わっても置き場所（上・下・右・左）を変えない
+    // （打っている最中に操作バーが飛び回らないように。重なりの判定も打鍵ごとには行わない）。
+    const kept = toolbarSide && toolbarSide.el === el && rteEditing() ? candidates[toolbarSide.index] : undefined;
     const inCanvas = candidates.filter(fits);
-    const [x, y] = inCanvas.find((c) => !coversText(c)) ?? inCanvas[0] ?? [right, 4];
+    const chosen = kept && fits(kept) ? kept : (inCanvas.find((c) => !coversText(c)) ?? inCanvas[0] ?? [right, 4]);
+    toolbarSide = { el, index: candidates.indexOf(chosen) };
+    const [x, y] = chosen;
     bar.style.left = `${x}px`;
     bar.style.top = `${y}px`;
   });
