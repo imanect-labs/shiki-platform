@@ -328,6 +328,8 @@ test.describe("スマホ", () => {
     await expect(page.getByTestId("present-mode")).toBeVisible();
     await expect(page.getByTestId("present-counter")).toHaveText("1 / 2");
     await expect(page.getByTestId("present-presenter")).toBeHidden();
+    // 操作バーは止まると隠れるので、触れて出してから閉じる。
+    await page.mouse.move(200, 400);
     await page.getByTestId("present-close").click();
     await expect(page.getByTestId("present-mode")).toBeHidden();
   });
