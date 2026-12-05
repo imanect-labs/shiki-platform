@@ -53,6 +53,11 @@ function cellOf(cmp: Component | undefined | null): Component | null {
 /// 行のセル（行の子のうちセルだけ。セルの間の空白などの文字の部品は数えない）。
 const cellsOf = (row: Component | undefined | null): Component[] => (row ? row.components().filter(isCell) : []);
 
+/// 結合の指定があるか。1 以外はすべて結合とみなす（rowspan="0" は行グループの残り全行にまたがる。
+/// 読めない値も、位置がずれるより操作を出さない方を選ぶ）。
+const spanned = (value: unknown): boolean =>
+  value !== undefined && value !== null && String(value).trim() !== "" && Number(value) !== 1;
+
 interface Grid {
   table: Component;
   /// 表の行（thead・tbody・tfoot の順。入れ子の表の行は含めない）。
@@ -89,7 +94,7 @@ function gridOf(cell: Component): Grid | null {
   const spans = rows.some((r) =>
     r.components().some((c: Component) => {
       const a = c.getAttributes();
-      return Number(a.colspan ?? 1) > 1 || Number(a.rowspan ?? 1) > 1;
+      return spanned(a.colspan) || spanned(a.rowspan);
     }),
   );
   const cols = Math.max(...rows.map((r) => cellsOf(r).length));
