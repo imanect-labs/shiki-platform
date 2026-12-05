@@ -153,7 +153,7 @@ impl Tool for SlideEditTool {
                                           "remove_slide", "set_notes", "set_background", "set_meta"]
                             },
                             "slide_id": { "type": "string", "description": "対象スライド id（append_slide/set_meta 以外で必須）" },
-                            "html": { "type": "string", "description": "スライド本文 HTML（append_slide/insert_slide_after/replace_slide）" },
+                            "html": { "type": "string", "description": "スライド本文 HTML（append_slide/insert_slide_after/replace_slide・最上位は <section class=\"layout-…\">）" },
                             "notes": { "type": "string", "description": "スピーカーノート（set_notes・追加系では任意）" },
                             "bg": { "type": "object", "description": "背景指定（set_background・例 {\"color\":\"#ffffff\"}）" },
                             "key": { "type": "string", "description": "プロパティ名（set_meta・title/theme_id/tags/任意）" },
@@ -306,7 +306,7 @@ impl Tool for SaveSlideTool {
         DESC.as_str()
     }
     fn input_schema(&self) -> serde_json::Value {
-        let theme_ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
+        let theme_ids: Vec<&str> = THEMES.iter().map(|t| t.id.as_str()).collect();
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -317,7 +317,7 @@ impl Tool for SaveSlideTool {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "html": { "type": "string", "description": "スライド本文 HTML（1280×720 前提・基本要素サブセット）" },
+                            "html": { "type": "string", "description": "スライド本文 HTML（1280×720 前提・最上位は <section class=\"layout-…\">・指針のクラス語彙だけで組み style で色を書かない）" },
                             "notes": { "type": "string", "description": "スピーカーノート（任意）" }
                         },
                         "required": ["html"]
@@ -355,7 +355,7 @@ impl Tool for SaveSlideTool {
         // テーマは閉集合で照合する（未知はモデルへ差し戻して自己修正させる・fail-closed）。
         if let Some(theme) = input.theme_id.as_deref() {
             if !is_known_theme(theme) {
-                let ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
+                let ids: Vec<&str> = THEMES.iter().map(|t| t.id.as_str()).collect();
                 return Err(ToolError::Invalid(format!(
                     "未知の theme_id です: {theme}（利用可能: {}）",
                     ids.join(", ")
@@ -615,8 +615,8 @@ mod tests {
     #[test]
     fn ツールdescriptionにテーマ語彙が載る() {
         let save = SaveSlideTool::new();
-        for t in THEMES {
-            assert!(Tool::description(&save).contains(t.id));
+        for t in THEMES.iter() {
+            assert!(Tool::description(&save).contains(&t.id));
         }
         assert!(Tool::description(&save).contains("1280×720"));
         assert!(Tool::description(&save).contains("保存しない"));

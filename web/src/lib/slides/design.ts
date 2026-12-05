@@ -1,0 +1,248 @@
+/// スライドのデザインシステム（テーマ × レイアウト）の単一定義（design §4.8.3）。
+///
+/// スライド HTML を描画する 3 面 — 閲覧フレーム（slide-frame.tsx）・編集キャンバス
+/// （editor-sandbox/src/main.ts）・pptx 計測ステージ（editor-sandbox/src/export.ts）— は
+/// すべて本モジュールの [`slideCss`] を使う。面ごとに CSS を書き分けると WYSIWYG と
+/// エクスポートの忠実度が崩れるため、ここ以外に描画用 CSS を持たない。
+///
+/// - **テーマ**（閉集合・`meta.theme_id`）は CSS 変数（`--slide-*`）の値の組。スライド HTML は
+///   色を直書きせず `var(--slide-accent)` やクラスで参照するので、テーマを切り替えると
+///   全スライドの配色・書体が一斉に変わる。テーマの値は themes.json が唯一の定義で、サーバの AI
+///   指針（crates/chat/src/slide_templates.rs）も同じファイルを読む。
+/// - **レイアウト/部品クラス**（閉集合）は AI 生成とエディタの挿入ブロックが共有する語彙。
+///   pptx へネイティブ変換できる範囲（背景・角丸・枠線・テキスト）だけで組み、擬似要素や
+///   transform・グラデーションは使わない（PIT-42）。
+///
+/// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
+
+import themeCatalog from "./themes.json";
+
+/// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
+export const SLIDE_WIDTH = 1280;
+export const SLIDE_HEIGHT = 720;
+
+export interface SlideTheme {
+  id: string;
+  /// 表示名（テーマ選択の UI）。
+  name: string;
+  /// 背景。
+  bg: string;
+  /// 本文の文字色。
+  fg: string;
+  /// 見出しの文字色。
+  heading: string;
+  /// アクセント（強調・図形・リストの記号）。
+  accent: string;
+  /// アクセント上の文字色。
+  accentFg: string;
+  /// 色面（セクション扉・左右分割の左・強調カード）。省略時はアクセント。
+  panel?: string;
+  /// 色面上の文字色。省略時は accentFg。
+  panelFg?: string;
+  /// アクセントの淡色（マーカー・タグの地）。不透明色で持つ（color-mix は pptx で解釈できない）。
+  accentSoft: string;
+  /// 補助テキスト。
+  muted: string;
+  /// カード・表見出しの地。
+  surface: string;
+  /// 罫線。
+  border: string;
+  /// 見出しの書体（CSS font-family）。
+  fontHeading: string;
+  /// 本文の書体。
+  fontBody: string;
+  /// pptx に書く書体名（PowerPoint で解決できる名前・見出し/本文）。
+  pptxHeading: string;
+  pptxBody: string;
+}
+
+const SANS =
+  '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", "YuGothic", Meiryo, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"';
+const SERIF =
+  '"Hiragino Mincho ProN", "Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "YuMincho", serif';
+const FONT_STACKS = { sans: SANS, serif: SERIF } as const;
+
+/// themes.json の 1 件（書体は sans/serif の鍵で持ち、CSS の font-family はここで当てる）。
+type ThemeEntry = Omit<SlideTheme, "fontHeading" | "fontBody"> & {
+  mood: string;
+  fontHeading: keyof typeof FONT_STACKS;
+  fontBody: keyof typeof FONT_STACKS;
+};
+
+/// テーマの閉集合（先頭が既定）。値の正本は themes.json（サーバの AI 指針
+/// crates/chat/src/slide_templates.rs も同じファイルを読む）。
+export const SLIDE_THEMES: readonly SlideTheme[] = (themeCatalog as ThemeEntry[]).map((t) => ({
+  ...t,
+  fontHeading: FONT_STACKS[t.fontHeading],
+  fontBody: FONT_STACKS[t.fontBody],
+}));
+
+export const DEFAULT_THEME_ID = SLIDE_THEMES[0].id;
+
+/// theme_id を解決する（未知・未指定は既定テーマ・fail-closed）。
+export function resolveTheme(id: unknown): SlideTheme {
+  return SLIDE_THEMES.find((t) => t.id === id) ?? SLIDE_THEMES[0];
+}
+
+/// 背景指定（`bg.color`）を安全な CSS 色として解釈する（url() 等の混入は拒否）。
+export function safeBackground(bg: Record<string, unknown> | null | undefined): string | undefined {
+  const color = bg?.color;
+  if (typeof color !== "string") return undefined;
+  const v = color.trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(v) || /^(rgb|rgba|hsl|hsla)\([\d\s.,%/]+\)$/.test(v)
+    ? v
+    : undefined;
+}
+
+/// 描画面ごとに共通のサニタイズ設定（DOMPurify・サーバ ammonia と同方針・PIT-40 第2層）。
+export const SLIDE_PURIFY_CONFIG = {
+  FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input", "style", "link", "meta"],
+  FORBID_ATTR: ["srcset", "formaction", "xlink:href"],
+  USE_PROFILES: { html: true, svg: true },
+};
+
+/// テーマの CSS 変数宣言（`--slide-*`）。
+function themeVars(t: SlideTheme): string {
+  return [
+    `--slide-bg:${t.bg}`,
+    `--slide-fg:${t.fg}`,
+    `--slide-heading:${t.heading}`,
+    `--slide-accent:${t.accent}`,
+    `--slide-accent-fg:${t.accentFg}`,
+    `--slide-accent-soft:${t.accentSoft}`,
+    `--slide-panel:${t.panel ?? t.accent}`,
+    `--slide-panel-fg:${t.panelFg ?? t.accentFg}`,
+    `--slide-muted:${t.muted}`,
+    `--slide-surface:${t.surface}`,
+    `--slide-border:${t.border}`,
+    `--slide-font-heading:${t.fontHeading}`,
+    `--slide-font-body:${t.fontBody}`,
+  ].join(";");
+}
+
+/// スライドの描画 CSS（`root` = スライド 1 枚を表す要素のセレクタ）。
+///
+/// root はキャンバス 1280×720 に固定し、既定は「余白つき・縦中央寄せ」の流し込み
+/// （レイアウトクラスを使わない素の HTML でも整って見える）。`.layout-*` を持つ最上位要素は
+/// キャンバス全面を占めて独自の配置をとる。
+export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): string {
+  const r = root;
+  const bg = bgOverride ?? "var(--slide-bg)";
+  return `
+${r} { ${themeVars(theme)}; }
+${r}, ${r} *, ${r} *::before, ${r} *::after { box-sizing: border-box; }
+${r} {
+  position: relative; width: ${SLIDE_WIDTH}px; height: ${SLIDE_HEIGHT}px; overflow: hidden; margin: 0;
+  display: flex; flex-direction: column; justify-content: center;
+  padding: 72px 96px;
+  font-family: var(--slide-font-body); color: var(--slide-fg); background: ${bg};
+  font-size: 26px; line-height: 1.55;
+  line-break: strict; word-break: auto-phrase; overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+${r} h1, ${r} h2, ${r} h3, ${r} h4 {
+  font-family: var(--slide-font-heading); color: var(--slide-heading);
+  margin: 0; text-wrap: balance;
+}
+${r} h1 { font-size: 64px; font-weight: 800; line-height: 1.2; letter-spacing: -0.01em; margin-bottom: 24px; }
+${r} h2 { font-size: 44px; font-weight: 700; line-height: 1.25; margin-bottom: 28px; }
+${r} h3 { font-size: 30px; font-weight: 700; line-height: 1.35; margin-bottom: 12px; }
+${r} h4 { font-size: 24px; font-weight: 700; line-height: 1.4; margin-bottom: 8px; }
+${r} p { margin: 0 0 14px; }
+${r} ul, ${r} ol { margin: 0 0 14px; padding-left: 1.3em; }
+${r} li { margin: 0 0 12px; padding-left: 0.2em; }
+${r} li::marker { color: var(--slide-accent); font-weight: 700; }
+${r} a { color: var(--slide-accent); text-decoration: underline; text-underline-offset: 0.15em; }
+${r} strong, ${r} b { font-weight: 700; color: var(--slide-heading); }
+${r} mark { background: var(--slide-accent-soft); color: inherit; padding: 0 0.15em; border-radius: 4px; }
+${r} img { max-width: 100%; height: auto; border-radius: 12px; }
+${r} hr { border: 0; height: 2px; background: var(--slide-border); margin: 24px 0; }
+${r} blockquote {
+  margin: 0 0 16px; padding: 4px 0 4px 28px; border-left: 6px solid var(--slide-accent);
+  font-family: var(--slide-font-heading); color: var(--slide-heading);
+}
+${r} pre, ${r} code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+${r} code { font-size: 0.9em; background: var(--slide-surface); border-radius: 6px; padding: 0.1em 0.35em; }
+${r} pre { font-size: 20px; line-height: 1.5; background: var(--slide-surface); border-radius: 14px; padding: 20px 24px; margin: 0 0 16px; overflow: hidden; }
+${r} pre code { background: none; padding: 0; font-size: inherit; }
+/* 表は地を敷かない罫線だけの組み（角の無い形なので、角丸のカードと並べても不揃いにならない）。
+   見出し行はアクセントの太い下罫、先頭列は行の見出しとして太字・狭めの固定幅にする。 */
+${r} table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 22px; line-height: 1.45; margin: 0 0 16px; }
+${r} th, ${r} td { padding: 16px 20px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--slide-border); }
+${r} th { color: var(--slide-heading); font-weight: 700; padding-top: 0; border-bottom: 3px solid var(--slide-accent); }
+${r} tr > :first-child { width: 26%; padding-left: 0; }
+${r} td:first-child { color: var(--slide-heading); font-weight: 700; }
+/* 値の列の強調は行見出しの太字と見分けがつくようアクセント色にする。 */
+${r} td:not(:first-child) strong, ${r} td:not(:first-child) b { color: var(--slide-accent); }
+${r} svg { max-width: 100%; }
+
+/* ── レイアウト（最上位・キャンバス全面） ── */
+${r} > [class*="layout-"] {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  padding: 72px 96px; background: ${bg};
+}
+${r} .layout-title { justify-content: center; }
+${r} .layout-title h1 { font-size: 80px; margin-bottom: 28px; }
+${r} .layout-section { justify-content: center; background: var(--slide-panel); color: var(--slide-panel-fg); }
+${r} .layout-section h1, ${r} .layout-section h2, ${r} .layout-section h3,
+${r} .layout-section .eyebrow, ${r} .layout-section .lead, ${r} .layout-section strong { color: var(--slide-panel-fg); }
+${r} .layout-section h1 { font-size: 72px; }
+${r} .layout-section .accent-bar { background: var(--slide-panel-fg); }
+${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
+/* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
+${r} .layout-content > h2 { margin-bottom: 48px; }
+/* 見出しの上のラベルは見出しの位置を動かさない（ラベルの有無で見出しが上下しない）。 */
+${r} .layout-content > .eyebrow:first-child { position: absolute; top: 40px; left: 96px; right: 96px; margin: 0; }
+${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
+${r} .layout-quote { justify-content: center; }
+${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 46px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
+${r} .layout-split { flex-direction: row; padding: 0; }
+${r} .layout-split > * { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
+/* 色面の文字は他のスライドの左余白（96px）に揃える。 */
+${r} .layout-split > .panel:first-child { padding-left: 96px; }
+${r} .layout-split > .panel { background: var(--slide-panel); color: var(--slide-panel-fg); flex: 0 0 42%; }
+${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-split > .panel h3,
+${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
+
+/* ── 部品 ── */
+${r} .eyebrow { font-size: 20px; font-weight: 700; letter-spacing: 0.14em; color: var(--slide-accent); margin: 0 0 16px; }
+${r} .lead { font-size: 30px; line-height: 1.55; color: var(--slide-muted); margin: 0 0 16px; }
+${r} .muted { color: var(--slide-muted); }
+${r} .accent { color: var(--slide-accent); }
+${r} .small { font-size: 20px; }
+${r} .accent-bar { width: 96px; height: 8px; border-radius: 4px; background: var(--slide-accent); margin: 0 0 32px; flex: none; }
+${r} .cols { display: flex; gap: 40px; align-items: stretch; margin: 0 0 16px; }
+${r} .cols > * { flex: 1 1 0; min-width: 0; }
+/* 地の無い段は上罫で段の始まりを示す（カードの段には付けない）。 */
+${r} .cols > div:not(.card):not(.card-accent) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
+/* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
+${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 20px; padding: 32px 36px; }
+${r} .card > :last-child { margin-bottom: 0; }
+${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 20px; padding: 32px 36px; }
+${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
+${r} .stat-value { font-family: var(--slide-font-heading); font-size: 72px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
+${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
+${r} .stat-label { font-size: 22px; color: var(--slide-muted); margin: 0; }
+${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
+${r} .steps.row { flex-direction: row; gap: 0; }
+${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
+/* 横並びの手順は番号の円を 1 本の線でつなぐ（各段の上罫を円の中心の高さに通す。擬似要素は pptx に
+   変換できないので罫線で描く）。最後の段は線を持たず、線は最後の円で終わる。 */
+${r} .steps.row > .step { border-top: 3px solid var(--slide-border); margin-top: 28px; padding-right: 32px; }
+${r} .steps.row > .step:last-child { border-top: 0; padding-top: 3px; padding-right: 0; }
+${r} .steps.row > .step > .step-num { margin-top: -29.5px; }
+${r} .step { display: flex; gap: 24px; align-items: flex-start; }
+${r} .steps.row .step { flex-direction: column; gap: 16px; }
+${r} .step p { margin: 0; color: var(--slide-muted); font-size: 22px; }
+${r} .step .step-num {
+  flex: none; width: 56px; height: 56px; border-radius: 28px; background: var(--slide-accent); color: var(--slide-accent-fg);
+  font-size: 26px; font-weight: 800; line-height: 56px; text-align: center; margin: 0;
+}
+${r} .step h3 { margin-bottom: 6px; }
+${r} .tag { display: inline-block; font-size: 18px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
+${r} .quote-by { font-size: 24px; color: var(--slide-muted); margin: 0; }
+${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 36px; font-size: 16px; color: var(--slide-muted); margin: 0; }
+${r} .center { text-align: center; }
+${r} .grow { flex: 1 1 auto; }
+`;
+}

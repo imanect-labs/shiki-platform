@@ -9,6 +9,7 @@ import * as React from "react";
 import * as Y from "yjs";
 
 import type { SlideData } from "@/lib/slides-api";
+import { resolveTheme, type SlideTheme } from "@/lib/slides/design";
 
 /// Y.Map のスライド 1 枚を素の JS へ読む（クライアント実装差に寛容・壊れた要素は落とす）。
 function readSlide(entry: unknown): SlideData | null {
@@ -78,4 +79,36 @@ export function useSlides(doc: Y.Doc): SlideData[] {
     return cache.current.slides;
   }, [array]);
   return React.useSyncExternalStore(subscribeWithBump, getSnapshot, getSnapshot);
+}
+
+/// デッキのテーマ（`meta.theme_id`）を購読する（未知・未指定は既定テーマ）。
+export function useSlideTheme(doc: Y.Doc): SlideTheme {
+  const meta = React.useMemo(() => doc.getMap("meta"), [doc]);
+  const subscribe = React.useCallback(
+    (onChange: () => void) => {
+      meta.observe(onChange);
+      return () => meta.unobserve(onChange);
+    },
+    [meta],
+  );
+  const getSnapshot = React.useCallback(() => resolveTheme(meta.get("theme_id")), [meta]);
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/// スライドの枚数（doc がまだ無い間は 0）。ヘッダの「プレゼン」「エクスポート」の可否に使う。
+export function useSlideCount(doc: Y.Doc | null): number {
+  const subscribe = React.useCallback(
+    (onChange: () => void) => {
+      if (!doc) return () => {};
+      const array = doc.getArray("slides");
+      array.observe(onChange);
+      return () => array.unobserve(onChange);
+    },
+    [doc],
+  );
+  return React.useSyncExternalStore(
+    subscribe,
+    () => (doc ? doc.getArray("slides").length : 0),
+    () => 0,
+  );
 }

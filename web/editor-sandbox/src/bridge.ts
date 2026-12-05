@@ -1,16 +1,53 @@
 /// 砂箱エディタ ⇄ 親（アプリオリジン）の MessagePort ブリッジ（砂箱側・Task 11.2）。
 ///
-/// 信頼境界: 砂箱は opaque origin で動き、親の DOM/cookie/API に到達できない。
+/// 信頼境界: 砂箱はアプリ本体と別オリジンで動き、親の DOM/cookie/API に到達できない。
 /// 通信は初回 handshake で親から移譲された MessagePort のみ。**親から見て砂箱発の
 /// メッセージは敵対的入力**（PIT-23 と同型）— 検証は親側（editor-bridge.ts）が行う。
+/// 型は親側（web/src/components/slides/editor-bridge.ts）と対で保つ。
 
 import type { ExportReport, ExportSlide } from "./export";
 
+/// 選択要素の書式（親ツールバーの表示に使う）。
+export interface SelectionState {
+  tag: string;
+  label: string;
+  isText: boolean;
+  retaggable: boolean;
+  isLayout: boolean;
+  editingText: boolean;
+  fontSize: number;
+  color: string;
+  backgroundColor: string;
+  textAlign: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+}
+
+export interface EditorState {
+  canUndo: boolean;
+  canRedo: boolean;
+  editable: boolean;
+  selection: SelectionState | null;
+}
+
 /// 親 → 砂箱。
 export type HostMessage =
-  | { type: "slide:load"; id: string; html: string; editable: boolean }
+  | { type: "slide:load"; id: string; html: string; editable: boolean; bg: string | null }
+  | { type: "slide:bg"; id: string; bg: string | null }
+  | { type: "deck:theme"; themeId: string }
   | { type: "deck:empty" }
-  | { type: "export:run"; slides: ExportSlide[]; title: string };
+  | {
+      type: "cmd";
+      name: "undo" | "redo" | "delete" | "duplicate" | "move-up" | "move-down" | "select-parent" | "deselect";
+    }
+  | { type: "insert"; block: string }
+  | { type: "format"; name: "bold" | "italic" | "underline" | "strike" }
+  | { type: "style"; prop: string; value: string | null }
+  | { type: "text-kind"; tag: "h1" | "h2" | "h3" | "p" }
+  | { type: "flush" }
+  | { type: "export:run"; slides: ExportSlide[]; title: string; themeId: string };
 
 /// 砂箱 → 親。
 export type SandboxMessage =
@@ -18,6 +55,7 @@ export type SandboxMessage =
   | { type: "slide:changed"; id: string; html: string }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
+  | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   | { type: "export:error"; message: string };
 

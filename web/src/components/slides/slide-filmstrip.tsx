@@ -1,0 +1,450 @@
+"use client";
+
+/// スライドのフィルムストリップ（一覧・選択・並べ替え・追加/複製/削除）。
+///
+/// - PC は縦一列（番号＋サムネイル）、スマホは横スクロール。
+/// - 編集可能なら: ドラッグで並べ替え（挿入位置に線を出す）・各サムネイルの ⋯ メニュー
+///   （下に追加・複製・前後へ移動・削除）・下端の「新しいスライド」（レイアウトを選んで追加）。
+/// - キーボード（サムネイルにフォーカス）: ↑↓ で選択、⌥↑↓ で移動、⌘D で複製、Delete で削除。
+///   削除はトーストの「元に戻す」で戻せる。
+
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  Copy,
+  LayoutTemplate,
+  MoreHorizontal,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import * as React from "react";
+import type * as Y from "yjs";
+
+import { SlideFrame } from "@/components/slides/slide-frame";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { toast } from "@/components/ui/use-toast";
+import { shortcutLabel, useModKeyLabel } from "@/hooks/use-mod-key";
+import type { SlideData } from "@/lib/slides-api";
+import {
+  addSlide,
+  duplicateSlide,
+  moveSlideTo,
+  readSlideHtml,
+  removeSlide,
+  restoreSlide,
+} from "@/lib/slides-doc";
+import type { SlideTheme } from "@/lib/slides/design";
+import { SLIDE_LAYOUTS } from "@/lib/slides/layouts";
+import { cn } from "@/lib/utils";
+
+/// レイアウトを選んで新しいスライドを足すギャラリー。
+export function LayoutGallery({
+  theme,
+  onPick,
+}: {
+  theme: SlideTheme;
+  onPick: (html: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-3 gap-2" data-testid="slide-layout-gallery">
+      {SLIDE_LAYOUTS.map((l) => (
+        <button
+          key={l.id}
+          type="button"
+          onClick={() => onPick(l.html)}
+          className="group rounded-lg p-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          data-testid={`slide-layout-${l.id}`}
+        >
+          <SlideFrame
+            slide={{ id: l.id, html: l.html, notes: "", bg: null }}
+            title={`${l.label} のレイアウト`}
+            theme={theme}
+            className="rounded-md shadow-none transition-shadow group-hover:shadow-sm"
+          />
+          <div className="mt-1 truncate px-0.5 text-xs text-foreground/80">{l.label}</div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/// スライドの一覧（サムネイル列）。エディタの書式状態の更新で作業面が描き直されても、
+/// 一覧の props（slides・選択・テーマ）が変わらない限り描き直さない。
+export const SlideFilmstrip = React.memo(SlideFilmstripImpl);
+
+function SlideFilmstripImpl({
+  doc,
+  slides,
+  selectedId,
+  onSelect,
+  editable,
+  theme,
+  onFlush,
+}: {
+  doc: Y.Doc;
+  slides: SlideData[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  editable: boolean;
+  theme: SlideTheme;
+  /// 編集中のスライドの未確定の編集を確定させる（複製・削除がその内容を写すため）。
+  onFlush?: () => Promise<void>;
+}) {
+  const modKey = useModKeyLabel();
+  const stripRef = React.useRef<HTMLDivElement>(null);
+  const [dragId, setDragId] = React.useState<string | null>(null);
+  /// ドロップ先（移動後の index ではなく「この index の手前」）。
+  const [dropBefore, setDropBefore] = React.useState<number | null>(null);
+  const [layoutOpen, setLayoutOpen] = React.useState(false);
+
+  const selectedIndex = slides.findIndex((s) => s.id === selectedId);
+
+  // 選択中のサムネイルをストリップ内に見せる。scrollIntoView は外側（スマホの縦スクロール）
+  // まで動かすため、ストリップだけを動かす。
+  React.useEffect(() => {
+    const strip = stripRef.current;
+    const el = strip?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!strip || !el) return;
+    const s = strip.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.left < s.left) strip.scrollLeft += r.left - s.left - 8;
+    else if (r.right > s.right) strip.scrollLeft += r.right - s.right + 8;
+    if (r.top < s.top) strip.scrollTop += r.top - s.top - 8;
+    else if (r.bottom > s.bottom) strip.scrollTop += r.bottom - s.bottom + 8;
+  }, [selectedId]);
+
+  const focusThumb = (id: string) => {
+    requestAnimationFrame(() =>
+      stripRef.current?.querySelector<HTMLElement>(`[data-slide-id="${CSS.escape(id)}"]`)?.focus(),
+    );
+  };
+
+  const add = (afterId: string | null, html?: string) => {
+    const id = addSlide(doc, afterId, html);
+    onSelect(id);
+  };
+
+  /// 編集中のスライドに触る操作の前に、エディタの未確定分を Yjs へ確定させる。
+  const settle = async (id: string) => {
+    if (id === selectedId) await onFlush?.();
+  };
+
+  // 削除の通知は 1 つだけ出す（続けて消すと同じ文言の通知が積み上がるため、前のものは閉じる。
+  // 元に戻せるのは直近の削除）。
+  const removeToastRef = React.useRef<{ dismiss: () => void } | null>(null);
+
+  const remove = async (id: string) => {
+    const index = slides.findIndex((s) => s.id === id);
+    if (index < 0) return;
+    await settle(id);
+    // 元に戻す用の控えは確定後の本文で取る（React の slides は確定前の値を持っている）。
+    const slide = { ...slides[index], html: readSlideHtml(doc, id) ?? slides[index].html };
+    // 消したら隣（次、無ければ前）を選ぶ。
+    const neighbor = slides[index + 1] ?? slides[index - 1];
+    removeSlide(doc, id);
+    if (neighbor) onSelect(neighbor.id);
+    removeToastRef.current?.dismiss();
+    const t = toast({
+      description: (
+        <span className="flex items-center gap-3">
+          <span>スライド {index + 1} を削除しました</span>
+          <button
+            type="button"
+            className="-my-1 ml-auto shrink-0 rounded-md px-2 py-1 text-sm font-semibold text-primary hover:bg-accent"
+            onClick={() => {
+              restoreSlide(doc, index, slide);
+              onSelect(slide.id);
+              t.dismiss();
+            }}
+            data-testid="slide-undo-remove"
+          >
+            元に戻す
+          </button>
+        </span>
+      ),
+    });
+    removeToastRef.current = t;
+  };
+
+  const duplicate = async (id: string) => {
+    await settle(id);
+    const next = duplicateSlide(doc, id);
+    if (next) onSelect(next);
+  };
+
+  const move = (id: string, to: number) => {
+    moveSlideTo(doc, id, to);
+    focusThumb(id);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent, slide: SlideData, index: number) => {
+    const mod = e.metaKey || e.ctrlKey;
+    const prevKey = e.key === "ArrowUp" || e.key === "ArrowLeft";
+    const nextKey = e.key === "ArrowDown" || e.key === "ArrowRight";
+    if ((prevKey || nextKey) && e.altKey && editable) {
+      e.preventDefault();
+      move(slide.id, index + (prevKey ? -1 : 1));
+      return;
+    }
+    if (prevKey || nextKey) {
+      e.preventDefault();
+      const target = slides[index + (prevKey ? -1 : 1)];
+      if (target) {
+        onSelect(target.id);
+        focusThumb(target.id);
+      }
+      return;
+    }
+    if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      const target = e.key === "Home" ? slides[0] : slides[slides.length - 1];
+      if (target) {
+        onSelect(target.id);
+        focusThumb(target.id);
+      }
+      return;
+    }
+    if (!editable) return;
+    if ((e.key === "Delete" || e.key === "Backspace") && slides.length > 0) {
+      e.preventDefault();
+      void remove(slide.id);
+      const neighbor = slides[index + 1] ?? slides[index - 1];
+      if (neighbor) focusThumb(neighbor.id);
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      void duplicate(slide.id);
+      return;
+    }
+    if (e.key === "Enter" && mod) {
+      e.preventDefault();
+      add(slide.id);
+    }
+  };
+
+  // ── ドラッグで並べ替え（HTML5 DnD・サムネイルの上下半分で挿入位置を決める） ──
+  const onDragOver = (e: React.DragEvent, index: number) => {
+    if (!dragId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const vertical = rect.height > rect.width * 0.4 && window.matchMedia("(min-width: 768px)").matches;
+    const after = vertical ? e.clientY > rect.top + rect.height / 2 : e.clientX > rect.left + rect.width / 2;
+    setDropBefore(after ? index + 1 : index);
+  };
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    if (dragId !== null && dropBefore !== null) {
+      const from = slides.findIndex((s) => s.id === dragId);
+      // 「before 位置」→ 移動後の index（自分より後ろへ動かす時は自分が抜けた分 1 つ詰める）。
+      const to = dropBefore > from ? dropBefore - 1 : dropBefore;
+      if (from >= 0 && to !== from) move(dragId, to);
+    }
+    setDragId(null);
+    setDropBefore(null);
+  };
+
+  return (
+    <div
+      className={cn(
+        "flex w-[13.5rem] shrink-0 flex-col border-r border-border/60 bg-sidebar/40",
+        "max-md:order-last max-md:mt-auto max-md:w-full max-md:border-r-0 max-md:border-t",
+      )}
+      data-testid="slide-filmstrip"
+    >
+      <div
+        ref={stripRef}
+        role="listbox"
+        aria-label="スライド一覧"
+        aria-orientation="vertical"
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-3 pl-1.5 pr-3",
+          "max-md:flex max-md:flex-none max-md:gap-2 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:overscroll-x-contain max-md:px-3 max-md:py-2",
+        )}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropBefore(null);
+        }}
+      >
+        {slides.map((slide, i) => {
+          const selected = slide.id === selectedId;
+          return (
+            <div
+              key={slide.id}
+              className="relative max-md:shrink-0"
+              onDragOver={(e) => onDragOver(e, i)}
+              onDrop={onDrop}
+            >
+              {dropBefore === i ? <DropLine /> : null}
+              <div
+                className={cn(
+                  "group relative flex items-start gap-1.5 py-1.5 max-md:w-28 max-md:py-0",
+                  dragId === slide.id && "opacity-40",
+                )}
+              >
+                <span
+                  className={cn(
+                    "w-5 shrink-0 pt-0.5 text-right text-[11px] font-medium tabular-nums text-muted-foreground max-md:hidden",
+                    selected && "text-foreground",
+                  )}
+                  aria-hidden
+                >
+                  {i + 1}
+                </span>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  onClick={() => onSelect(slide.id)}
+                  onKeyDown={(e) => onKeyDown(e, slide, i)}
+                  draggable={editable}
+                  onDragStart={(e) => {
+                    setDragId(slide.id);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", slide.id);
+                  }}
+                  onDragEnd={() => {
+                    setDragId(null);
+                    setDropBefore(null);
+                  }}
+                  tabIndex={selected || (selectedIndex < 0 && i === 0) ? 0 : -1}
+                  data-slide-id={slide.id}
+                  aria-label={`スライド ${i + 1}`}
+                  aria-current={selected ? "true" : undefined}
+                  className={cn(
+                    "relative block min-w-0 flex-1 rounded-[9px] p-[3px] text-left outline-none transition-[box-shadow,background-color]",
+                    "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+                    selected ? "bg-[#3b6cf6] shadow-sm" : "hover:bg-foreground/10",
+                    editable && "cursor-grab active:cursor-grabbing",
+                  )}
+                >
+                  <SlideFrame
+                    slide={slide}
+                    theme={theme}
+                    title={`スライド ${i + 1} サムネイル`}
+                    className="rounded-[6px] border-black/[0.08] shadow-none"
+                  />
+                  <span className="absolute bottom-1.5 left-1.5 rounded bg-background/90 px-1 text-[10.5px] font-medium tabular-nums text-muted-foreground md:hidden">
+                    {i + 1}
+                  </span>
+                </button>
+                {editable ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={`スライド ${i + 1} の操作`}
+                        className={cn(
+                          "absolute right-1.5 top-[0.6rem] flex size-6 items-center justify-center rounded-md bg-background/95 text-foreground/70 opacity-0 shadow-sm ring-1 ring-black/5 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100",
+                          "max-md:hidden",
+                        )}
+                        data-testid="slide-thumb-menu"
+                      >
+                        <MoreHorizontal className="size-4" aria-hidden />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-52">
+                      <DropdownMenuItem onSelect={() => add(slide.id)}>
+                        <Plus aria-hidden />
+                        下に新しいスライド
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => void duplicate(slide.id)} data-testid="slide-duplicate">
+                        <Copy aria-hidden />
+                        複製
+                        <span className="ml-auto text-xs text-muted-foreground">{shortcutLabel("⌘D", modKey)}</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem disabled={i === 0} onSelect={() => move(slide.id, i - 1)}>
+                        <ArrowUp aria-hidden />
+                        前へ移動
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={i === slides.length - 1}
+                        onSelect={() => move(slide.id, i + 1)}
+                      >
+                        <ArrowDown aria-hidden />
+                        後ろへ移動
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onSelect={() => void remove(slide.id)}
+                        data-testid="slide-remove"
+                      >
+                        <Trash2 aria-hidden />
+                        削除
+                        <span className="ml-auto text-xs opacity-70">Delete</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : null}
+              </div>
+              {dropBefore === slides.length && i === slides.length - 1 ? <DropLine after /> : null}
+            </div>
+          );
+        })}
+      </div>
+      {editable ? (
+        <div className="flex items-center gap-1 border-t border-border/60 p-2 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-9 flex-1 justify-start gap-2 px-2.5 text-[13px] font-medium max-md:h-10"
+            onClick={() => add(selectedId)}
+            data-testid="slide-add"
+          >
+            <Plus className="size-4" aria-hidden />
+            新しいスライド
+          </Button>
+          <Popover open={layoutOpen} onOpenChange={setLayoutOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-9 max-md:size-10"
+                aria-label="レイアウトを選んで追加"
+                data-testid="slide-add-layout"
+              >
+                <LayoutTemplate className="size-4" aria-hidden />
+                <ChevronDown className="-ml-1.5 size-3 opacity-60" aria-hidden />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent side="right" align="end" className="w-[30rem] p-3 max-md:w-[calc(100vw-1.5rem)]">
+              <div className="mb-2 text-sm font-medium">レイアウトを選んで追加</div>
+              <LayoutGallery
+                theme={theme}
+                onPick={(html) => {
+                  add(selectedId, html);
+                  setLayoutOpen(false);
+                }}
+              />
+            </PopoverContent>
+          </Popover>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DropLine({ after }: { after?: boolean }) {
+  return (
+    <div
+      className={cn(
+        "pointer-events-none absolute left-6 right-0 z-10 h-[3px] rounded-full bg-[#3b6cf6] max-md:bottom-0 max-md:left-auto max-md:top-0 max-md:h-auto max-md:w-[3px]",
+        after ? "-bottom-[2px] max-md:-right-[5px]" : "-top-[2px] max-md:-left-[5px]",
+      )}
+      aria-hidden
+    />
+  );
+}

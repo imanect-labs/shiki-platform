@@ -2,44 +2,111 @@
 
 /// GrapesJS 砂箱エディタのホスト（Task 11.2・design §4.8.3）。
 ///
-/// - エディタは apps オリジンの opaque origin iframe（`allow-same-origin` なし・PIT-40 第4層）。
+/// - エディタは apps オリジン（アプリ本体と別オリジン）の iframe（PIT-40 第4層）。
 ///   認証情報は渡さない。Yjs doc・CollabProvider は本コンポーネント（アプリオリジン）が保持する。
 /// - エディタからの `slide:changed` を Yjs へ**単一スプライス差分**で適用（origin=grapes-local）。
 /// - リモート（他ユーザー/AI）の変更は origin タグで見分け、表示中スライドなら再ロードする。
+/// - ツールバー（slide-toolbar.tsx）の操作は [`EditorController`] 経由でコマンドとして送り、
+///   砂箱が返す書式状態（`state`）を `onState` で上へ渡す。
 /// - バンドル未配備（/builtin 404）は ready が来ないことで検出し、閲覧フォールバックする。
 
 import { Loader2 } from "lucide-react";
 import * as React from "react";
 import * as Y from "yjs";
 
-import { EditorBridge } from "@/components/slides/editor-bridge";
+import {
+  EditorBridge,
+  type EditorCommand,
+  type EditorState,
+  type FormatName,
+  type HostMessage,
+  type TextKind,
+} from "@/components/slides/editor-bridge";
 import { b1Origin } from "@/lib/miniapp-b1-api";
-import { LOCAL_ORIGIN, readSlideHtml, updateSlideHtml } from "@/lib/slides-doc";
+import { LOCAL_ORIGIN, readSlideHtml } from "@/lib/slides-doc";
+import { updateSlideHtml } from "@/lib/slides-doc";
+import { safeBackground } from "@/lib/slides/design";
 
 /// ready 待ちのタイムアウト（未配備検出）。
 const READY_TIMEOUT_MS = 8_000;
 
+/// ツールバーから砂箱エディタを操作する口。
+export interface EditorController {
+  command: (name: EditorCommand) => void;
+  insert: (block: string) => void;
+  format: (name: FormatName) => void;
+  style: (prop: "font-size" | "color" | "text-align" | "background-color", value: string | null) => void;
+  textKind: (tag: TextKind) => void;
+  /// 編集中（RTE 未確定）の内容を確定して Yjs へ書き込み終えるまで待つ（複製・削除の前）。
+  flush: () => Promise<void>;
+}
+
+/// flush の応答（slide:changed）を待つ上限。砂箱が応えなくても操作は止めない。
+const FLUSH_TIMEOUT_MS = 400;
+
+/// スライドの背景色（bg JSON 文字列の color）を読む。
+function readSlideBg(doc: Y.Doc, id: string): string | null {
+  for (const entry of doc.getArray("slides")) {
+    if (!(entry instanceof Y.Map) || entry.get("id") !== id) continue;
+    const raw = entry.get("bg");
+    if (typeof raw !== "string") return null;
+    try {
+      return safeBackground(JSON.parse(raw) as Record<string, unknown>) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function SlideEditorHost({
   doc,
   slideId,
+  themeId,
   onUnavailable,
   onSelection,
+  onState,
+  controllerRef,
 }: {
   doc: Y.Doc;
   /// 編集対象のスライド id（フィルムストリップの選択・null はデッキ空）。
   slideId: string | null;
+  /// デッキのテーマ（キャンバスの描画 CSS に効く）。
+  themeId: string;
   /// エディタバンドル未配備時に呼ぶ（親が閲覧フォールバックへ切り替える）。
   onUnavailable: () => void;
   /// キャンバスの要素選択の通知（選択→AI 指示・Task 11.10。null=選択解除）。
   onSelection?: (selection: { slideId: string; html: string } | null) => void;
+  /// 選択・書式・元に戻すの状態（ツールバーの表示）。
+  onState?: (state: EditorState) => void;
+  controllerRef?: React.MutableRefObject<EditorController | null>;
 }) {
   const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
   const bridgeRef = React.useRef<EditorBridge | null>(null);
   const [ready, setReady] = React.useState(false);
-  // エディタに最後に渡した/エディタから最後に受けた HTML（再ロード判定のエコー抑制）。
+  // エディタに最後に渡した/エディタから最後に受けた HTML・背景（再ロード判定のエコー抑制）。
   const lastHtmlRef = React.useRef<Map<string, string>>(new Map());
+  const lastBgRef = React.useRef<Map<string, string | null>>(new Map());
   const slideIdRef = React.useRef<string | null>(slideId);
   slideIdRef.current = slideId;
+  const themeRef = React.useRef(themeId);
+  themeRef.current = themeId;
+  // コールバックは ref 経由で最新を呼ぶ（ブリッジは doc ごとに 1 回だけ張る）。
+  const onSelectionRef = React.useRef(onSelection);
+  onSelectionRef.current = onSelection;
+  const onStateRef = React.useRef(onState);
+  onStateRef.current = onState;
+  const onUnavailableRef = React.useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
+
+  const send = React.useCallback((msg: HostMessage) => bridgeRef.current?.send(msg), []);
+  const flushWaitersRef = React.useRef<(() => void)[]>([]);
+  const lastStateRef = React.useRef<string | null>(null);
+  const settleFlushes = () => {
+    const waiters = flushWaitersRef.current;
+    flushWaitersRef.current = [];
+    for (const done of waiters) done();
+  };
 
   const loadCurrent = React.useCallback(() => {
     const bridge = bridgeRef.current;
@@ -50,8 +117,10 @@ export function SlideEditorHost({
       return;
     }
     const html = readSlideHtml(doc, id) ?? "";
+    const bg = readSlideBg(doc, id);
     lastHtmlRef.current.set(id, html);
-    bridge.send({ type: "slide:load", id, html, editable: true });
+    lastBgRef.current.set(id, bg);
+    bridge.send({ type: "slide:load", id, html, editable: true, bg });
   }, [doc]);
 
   // ブリッジの確立（iframe ロード後に port を移譲）。
@@ -67,21 +136,31 @@ export function SlideEditorHost({
         switch (msg.type) {
           case "ready":
             if (readyTimer !== null) window.clearTimeout(readyTimer);
+            bridge?.send({ type: "deck:theme", themeId: themeRef.current });
             setReady(true);
             loadCurrent();
             break;
           case "selection":
-            onSelection?.({ slideId: msg.id, html: msg.html });
+            onSelectionRef.current?.({ slideId: msg.id, html: msg.html });
             break;
           case "selection:clear":
-            onSelection?.(null);
+            onSelectionRef.current?.(null);
             break;
+          case "state": {
+            // 砂箱は編集中に数十 ms ごとに状態を送る。中身が同じなら親を描き直させない。
+            const key = JSON.stringify(msg.state);
+            if (key === lastStateRef.current) break;
+            lastStateRef.current = key;
+            onStateRef.current?.(msg.state);
+            break;
+          }
           case "slide:changed": {
             // スライド切替時は「前のスライドの確定分」が選択変更後に届く（正当）。
             // 実在しない id への書き込みは updateSlideHtml が no-op（fail-closed）。
             if (readSlideHtml(doc, msg.id) === null) return;
             lastHtmlRef.current.set(msg.id, msg.html);
             updateSlideHtml(doc, msg.id, msg.html);
+            settleFlushes();
             break;
           }
           default:
@@ -90,7 +169,7 @@ export function SlideEditorHost({
       bridgeRef.current = bridge;
       readyTimer = window.setTimeout(() => {
         // ready が来ない＝バンドル未配備 or 読み込み失敗（fail-closed で閲覧へ）。
-        onUnavailable();
+        onUnavailableRef.current();
       }, READY_TIMEOUT_MS);
     };
     iframe.addEventListener("load", onLoad);
@@ -109,27 +188,58 @@ export function SlideEditorHost({
     if (ready) loadCurrent();
   }, [ready, slideId, loadCurrent]);
 
-  // リモート変更（他ユーザー/AI/インポート）の反映。自分の書き込み（grapes-local）は無視。
+  // テーマの変更 → キャンバスの描画 CSS を差し替える。
+  React.useEffect(() => {
+    if (ready) send({ type: "deck:theme", themeId });
+  }, [ready, themeId, send]);
+
+  // リモート変更（他ユーザー/AI/インポート）と背景の変更の反映。自分の本文書き込み
+  // （grapes-local の html）は再ロードしない。
   React.useEffect(() => {
     const array = doc.getArray("slides");
     const onDeep = (_events: unknown, txn: Y.Transaction) => {
-      if (txn.origin === LOCAL_ORIGIN) return;
       const id = slideIdRef.current;
       if (!id || !ready) return;
+      const bg = readSlideBg(doc, id);
+      if (lastBgRef.current.get(id) !== bg) {
+        lastBgRef.current.set(id, bg);
+        send({ type: "slide:bg", id, bg });
+      }
+      if (txn.origin === LOCAL_ORIGIN) return;
       const current = readSlideHtml(doc, id);
       if (current === null) return;
-      if (lastHtmlRef.current.get(id) !== current) {
-        loadCurrent();
-      }
+      if (lastHtmlRef.current.get(id) !== current) loadCurrent();
     };
     array.observeDeep(onDeep);
     return () => array.unobserveDeep(onDeep);
-  }, [doc, ready, loadCurrent]);
+  }, [doc, ready, loadCurrent, send]);
+
+  // ツールバー向けの操作口。
+  React.useEffect(() => {
+    if (!controllerRef) return;
+    controllerRef.current = {
+      command: (name) => send({ type: "cmd", name }),
+      insert: (block) => send({ type: "insert", block }),
+      format: (name) => send({ type: "format", name }),
+      style: (prop, value) => send({ type: "style", prop, value }),
+      textKind: (tag) => send({ type: "text-kind", tag }),
+      flush: () =>
+        new Promise<void>((resolve) => {
+          if (!bridgeRef.current || !ready) return resolve();
+          flushWaitersRef.current.push(resolve);
+          window.setTimeout(resolve, FLUSH_TIMEOUT_MS);
+          send({ type: "flush" });
+        }),
+    };
+    return () => {
+      controllerRef.current = null;
+    };
+  }, [controllerRef, send, ready]);
 
   return (
-    <div className="relative h-full min-h-0 w-full overflow-hidden rounded-lg border border-border/60 bg-card/40">
+    <div className="relative h-full min-h-0 w-full overflow-hidden">
       {!ready ? (
-        <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-background/70 text-sm text-muted-foreground">
+        <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="size-4 animate-spin" aria-hidden />
           エディタを読み込んでいます…
         </div>
@@ -142,7 +252,9 @@ export function SlideEditorHost({
         // キャンバス iframe に触るために必要（opaque origin では contentDocument が null）。
         // 通信は配信側 CSP（default-src 'none'）で全遮断（PIT-40 第4層・builtin.rs 参照）。
         sandbox="allow-scripts allow-same-origin"
-        className="h-full w-full border-0"
+        // 親がダークでも枠の外（キャンバスの余白）を透かす。iframe 要素と中の文書の color-scheme が
+        // 違うとブラウザは不透明な地（白）を敷くため、砂箱の文書（既定 normal）に合わせる。
+        className={`h-full w-full border-0 [color-scheme:normal] transition-opacity duration-200 ${ready ? "opacity-100" : "opacity-0"}`}
         data-testid="slide-editor-frame"
       />
     </div>

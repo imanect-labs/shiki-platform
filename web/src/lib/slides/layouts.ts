@@ -1,0 +1,114 @@
+/// スライドのレイアウトひな形と挿入ブロック（design.ts のクラス語彙だけで組む）。
+///
+/// 「スライドを追加」のレイアウト選択と、エディタの「挿入」メニューの中身。AI 生成の
+/// 指針（crates/chat/src/slide_templates.rs）と同じクラス語彙を使うので、人が足した
+/// スライドと AI が作ったスライドが同じ見た目の系に乗り、テーマ切替にも一斉に追従する。
+///
+/// React/DOM に依存しない（砂箱バンドルからも相対 import する）。
+
+export interface SlideLayout {
+  id: string;
+  /// メニューの表示名。
+  label: string;
+  html: string;
+}
+
+export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
+  {
+    id: "title",
+    label: "タイトル",
+    html: '<section class="layout-title"><div class="accent-bar"></div><h1>プレゼンテーションのタイトル</h1><p class="lead">サブタイトルや発表者名</p></section>',
+  },
+  {
+    id: "section",
+    label: "セクション",
+    html: '<section class="layout-section"><p class="eyebrow">SECTION 01</p><h1>セクションの見出し</h1></section>',
+  },
+  {
+    id: "content",
+    label: "見出しと箇条書き",
+    html: '<section class="layout-content"><h2>見出し</h2><ul><li>伝えたいポイントを短く書きます</li><li>1 枚のスライドに 1 つのメッセージ</li><li>箇条書きは 3〜5 点に絞ります</li></ul></section>',
+  },
+  {
+    id: "two-col",
+    label: "2 カラム",
+    html: '<section class="layout-content"><h2>見出し</h2><div class="cols"><div><h3>左の見出し</h3><p>説明文をここに書きます。</p></div><div><h3>右の見出し</h3><p>説明文をここに書きます。</p></div></div></section>',
+  },
+  {
+    id: "cards",
+    label: "3 つのカード",
+    html: '<section class="layout-content"><h2>見出し</h2><div class="cols"><div class="card"><h3>ポイント 1</h3><p>短い説明</p></div><div class="card"><h3>ポイント 2</h3><p>短い説明</p></div><div class="card"><h3>ポイント 3</h3><p>短い説明</p></div></div></section>',
+  },
+  {
+    id: "stats",
+    label: "数値",
+    html: '<section class="layout-content"><p class="eyebrow">KEY METRICS</p><h2>数字で見る成果</h2><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p></div><div class="card"><p class="stat-value">120<span class="unit">社</span></p><p class="stat-label">導入企業</p></div></div></section>',
+  },
+  {
+    id: "steps",
+    label: "ステップ",
+    html: '<section class="layout-content"><h2>進め方</h2><div class="steps row"><div class="step"><p class="step-num">1</p><div><h3>調査</h3><p>現状と課題を整理する</p></div></div><div class="step"><p class="step-num">2</p><div><h3>設計</h3><p>解決策を具体化する</p></div></div><div class="step"><p class="step-num">3</p><div><h3>実行</h3><p>小さく始めて改善する</p></div></div></div></section>',
+  },
+  {
+    id: "table",
+    label: "表",
+    html: '<section class="layout-content"><h2>比較</h2><table><thead><tr><th>項目</th><th>案 A</th><th>案 B</th></tr></thead><tbody><tr><td>費用</td><td>低</td><td>中</td></tr><tr><td>期間</td><td>3 か月</td><td>1 か月</td></tr><tr><td>拡張性</td><td>高</td><td>中</td></tr></tbody></table></section>',
+  },
+  {
+    id: "split",
+    label: "左右分割",
+    html: '<section class="layout-split"><div class="panel"><p class="eyebrow">POINT</p><h2>強調したいメッセージ</h2></div><div><ul><li>根拠や詳細を右側に並べます</li><li>左の色面が視線を集めます</li><li>結論を先に、理由を後に</li></ul></div></section>',
+  },
+  {
+    id: "quote",
+    label: "引用",
+    html: '<section class="layout-quote"><blockquote>「印象に残る一言や、お客様の声をここに大きく掲げます。」</blockquote><p class="quote-by">— 発言者の名前</p></section>',
+  },
+  {
+    id: "closing",
+    label: "まとめ",
+    html: '<section class="layout-center"><div class="accent-bar"></div><h1>ありがとうございました</h1><p class="lead">お問い合わせ・次のアクション</p></section>',
+  },
+  {
+    id: "blank",
+    label: "白紙",
+    html: '<section class="layout-content"></section>',
+  },
+];
+
+/// 新規スライドの既定レイアウト（「＋」を押しただけの時）。
+export const DEFAULT_LAYOUT_ID = "content";
+
+export function layoutHtml(id: string): string {
+  return (SLIDE_LAYOUTS.find((l) => l.id === id) ?? SLIDE_LAYOUTS[2]).html;
+}
+
+/// エディタの「挿入」メニューのブロック（選択位置の直後、無ければレイアウトの末尾に入る）。
+export interface InsertBlock {
+  id: string;
+  label: string;
+  html: string;
+}
+
+export const INSERT_BLOCKS: readonly InsertBlock[] = [
+  { id: "heading", label: "見出し", html: "<h2>見出し</h2>" },
+  { id: "subheading", label: "小見出し", html: "<h3>小見出し</h3>" },
+  { id: "text", label: "テキスト", html: "<p>テキストを入力</p>" },
+  { id: "list", label: "箇条書き", html: "<ul><li>項目 1</li><li>項目 2</li><li>項目 3</li></ul>" },
+  { id: "numbered", label: "番号付きリスト", html: "<ol><li>項目 1</li><li>項目 2</li><li>項目 3</li></ol>" },
+  { id: "card", label: "カード", html: '<div class="card"><h3>カードの見出し</h3><p>短い説明</p></div>' },
+  { id: "stat", label: "数値", html: '<div class="card"><p class="stat-value">100%</p><p class="stat-label">指標の説明</p></div>' },
+  {
+    id: "columns",
+    label: "2 カラム",
+    html: '<div class="cols"><div><h3>左</h3><p>内容</p></div><div><h3>右</h3><p>内容</p></div></div>',
+  },
+  {
+    id: "table",
+    label: "表",
+    html: "<table><thead><tr><th>項目</th><th>値</th></tr></thead><tbody><tr><td>A</td><td>1</td></tr><tr><td>B</td><td>2</td></tr></tbody></table>",
+  },
+  { id: "quote", label: "引用", html: "<blockquote>引用文</blockquote>" },
+  { id: "tag", label: "タグ", html: '<p><span class="tag">タグ</span></p>' },
+  { id: "divider", label: "区切り線", html: "<hr>" },
+];

@@ -36,7 +36,7 @@ test("下書き: チャット→下書きスライド画面→ドライブに保
   const filmstrip = page.getByTestId("slide-filmstrip");
   await expect(filmstrip).toBeVisible({ timeout: 20_000 });
   // stub が入れた 3 枚がフィルムストリップに並ぶ。
-  await expect(filmstrip.getByRole("button", { name: /スライド 3/ })).toBeVisible({
+  await expect(filmstrip.getByRole("option", { name: "スライド 3", exact: true })).toBeVisible({
     timeout: 15_000,
   });
 
@@ -52,7 +52,7 @@ test("下書き: チャット→下書きスライド画面→ドライブに保
   await page.waitForURL(/\/slides\/[0-9a-f-]{36}/i, { timeout: 25_000 });
   await expect(page.getByTestId("slide-filmstrip")).toBeVisible({ timeout: 20_000 });
   await expect(
-    page.getByTestId("slide-filmstrip").getByRole("button", { name: /スライド 3/ }),
+    page.getByTestId("slide-filmstrip").getByRole("option", { name: "スライド 3", exact: true }),
   ).toBeVisible({ timeout: 15_000 });
 });
 
@@ -114,12 +114,11 @@ test("下書き: 開いている下書きへ同じ名前で流し直すと、画
   const slideName = uniqueName("流し直し");
   await sendFromHome(page, `saveslide:${slideName}`);
   await page.waitForURL(/\/slides\/draft/, { timeout: 25_000 });
-  const thumbs = page
-    .getByTestId("slide-filmstrip")
-    .getByRole("button", { name: /^スライド \d+ を表示$/ });
+  const thumbs = page.getByTestId("slide-filmstrip").getByRole("option");
   await expect(thumbs).toHaveCount(3, { timeout: 20_000 });
 
   // 手で 1 枚消してから（選択中の先頭が消える）、同じ名前で作り直させる（append で足す・呼び直すのと同じ流し込み）。
+  await page.getByTestId("slide-thumb-menu").nth(0).click();
   await page.getByTestId("slide-remove").click();
   await expect(thumbs).toHaveCount(2);
 
