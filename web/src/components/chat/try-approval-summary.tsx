@@ -288,7 +288,7 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
     <div className="mb-2 space-y-2.5 text-[13px]" data-testid="try-workflow-summary" data-state="ready">
       {preview.can_try ? (
         <p className="text-foreground [overflow-wrap:anywhere]">
-          ワークフロー<WorkflowTitle name={title} quoted />の v{preview.version} を試運転します。
+          ワークフロー<WorkflowTitle name={title} clamp={displayName !== null} quoted />の v{preview.version} を試運転します。
         </p>
       ) : (
         // 閲覧のみは起動の入口が断る。決め手なので先頭で言う（下は何を頼まれたかの記録として残す）。入口は承認の時点の
@@ -304,7 +304,7 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
         {preview.can_try ? null : (
           <Row label="ワークフロー">
             <span className="font-medium text-foreground [overflow-wrap:anywhere]">
-              <WorkflowTitle name={title} />
+              <WorkflowTitle name={title} clamp={displayName !== null} />
             </span>
           </Row>
         )}
@@ -553,11 +553,12 @@ function Effects({ preview, places }: { preview: TryPreview; places: Map<string,
 // ── 部品 ───────────────────────────────────────────────────
 
 /// ワークフローの名前（表示名）。長いものは先頭だけ出して畳み、「全文を表示」で開く（全文は title にも入れる）。
-/// `quoted` は見出しの文の中で「」で括って太字にする（ボタンは括弧の外に置く）。
-function WorkflowTitle({ name, quoted = false }: { name: string; quoted?: boolean }) {
+/// `quoted` は見出しの文の中で「」で括って太字にする（ボタンは括弧の外に置く）。`clamp` は表示名のときだけ付ける:
+/// 表示名が無い版で代わりに出す参照名（64 文字まで）は、末尾だけ違うものを取り違えないよう畳まずに全文を出す。
+function WorkflowTitle({ name, clamp, quoted = false }: { name: string; clamp: boolean; quoted?: boolean }) {
   const [open, setOpen] = React.useState(false);
   const chars = Array.from(name);
-  const long = chars.length > DISPLAY_NAME_CHARS;
+  const long = clamp && chars.length > DISPLAY_NAME_CHARS;
   const text = long && !open ? `${chars.slice(0, DISPLAY_NAME_CHARS).join("")}…` : name;
   const label = (
     <span data-testid="try-workflow-title" title={long ? name : undefined} className={quoted ? "font-bold" : undefined}>

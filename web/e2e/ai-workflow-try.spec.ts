@@ -327,16 +327,22 @@ test("スクリプトを含む版のカードは中でできることを出し�
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await decline(page);
 
-  // 表示名の無い版は参照名を主に出し、参照名の行は重ねて出さない。
+  // 表示名の無い版は参照名を主に出し、参照名の行は重ねて出さない。参照名（64 文字まで）は畳まずに全文を出す
+  // （末尾だけ違う参照名を取り違えない）。
+  const longRef = `e2e-${"a".repeat(55)}-tail`;
+  expect(longRef).toHaveLength(64);
   await page.route("**/workflows/try-preview**", async (route) => {
     const res = await route.fetch();
     const body = (await res.json()) as Record<string, unknown>;
     body.display_name = null;
+    body.name = longRef;
     await route.fulfill({ response: res, json: body });
   });
   await askTryRaw(page, { workflow_id: id, version: 1 });
   await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
-  await expect(summary).toContainText(`ワークフロー「${name}」の v1 を試運転します。`);
+  await expect(summary).toContainText(`ワークフロー「${longRef}」の v1 を試運転します。`);
+  await expect(summary.getByTestId("try-workflow-title")).toHaveText(longRef);
+  await expect(summary.getByRole("button", { name: "全文を表示" })).toHaveCount(0);
   await expect(summary.getByTestId("try-workflow-ref-name")).toHaveCount(0);
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await decline(page);
