@@ -19,6 +19,8 @@ import {
   Maximize,
   Minimize,
   NotebookText,
+  Pause,
+  Play,
   RotateCcw,
   X,
 } from "lucide-react";
@@ -34,6 +36,18 @@ const IDLE_MS = 2500;
 
 /// 発表者ビューの欄見出し（黒地で読める濃さにする）。
 const PANEL_LABEL = "text-xs font-medium tracking-wider text-white/60";
+/// 発表者ビューの前へ・次へ。
+const PRESENTER_NAV =
+  "flex h-12 items-center justify-center gap-1.5 rounded-lg bg-white/[0.07] text-base font-medium text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 disabled:pointer-events-none disabled:opacity-35";
+/// 経過時間の横の小さな操作（止める・再開・リセット）。
+const TIMER_BUTTON =
+  "rounded-md p-1.5 text-white/55 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+
+/// いまの時刻（時:分）。発表の残り時間を手元の時計で見るため。
+function formatClock(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
 function formatElapsed(ms: number): string {
   const total = Math.floor(ms / 1000);
@@ -126,6 +140,8 @@ export function PresentMode({
   const [typed, setTyped] = React.useState("");
   const [startedAt, setStartedAt] = React.useState(() => Date.now());
   const [now, setNow] = React.useState(() => Date.now());
+  /// 経過時間を止めた時刻（null=計測中）。再開時に止めていた分だけ開始時刻を後ろへずらす。
+  const [pausedAt, setPausedAt] = React.useState<number | null>(null);
   const rootRef = React.useRef<HTMLDivElement>(null);
   const gridRef = React.useRef<HTMLDivElement>(null);
   const indexRef = React.useRef(index);
@@ -547,8 +563,11 @@ export function PresentMode({
                     setGrid(false);
                   }}
                   className={cn(
-                    "rounded-lg p-1 text-left ring-2 transition focus-visible:outline-none focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950",
-                    i === index ? "ring-[#6b8cff]" : "ring-transparent hover:ring-white/40",
+                    "rounded-lg p-1 text-left ring-2 transition focus-visible:outline-none focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950",
+                    // いまのスライドは色の枠で示し、フォーカス・ホバー（白）と見分けられるようにする。
+                    i === index
+                      ? "ring-[#6b8cff] focus-visible:ring-[#6b8cff]"
+                      : "ring-transparent hover:ring-white/25 focus-visible:ring-white",
                   )}
                 >
                   <SlideFrame
@@ -558,7 +577,14 @@ export function PresentMode({
                     title={`スライド ${i + 1}`}
                     className="rounded-md border-0 ring-1 ring-white/10"
                   />
-                  <div className="mt-1.5 px-0.5 text-xs tabular-nums text-white/70">{i + 1}</div>
+                  <div
+                    className={cn(
+                      "mt-1.5 px-0.5 text-xs tabular-nums",
+                      i === index ? "font-semibold text-[#8fa8ff]" : "text-white/70",
+                    )}
+                  >
+                    {i + 1}
+                  </div>
                 </button>
               ))}
             </div>
@@ -577,20 +603,52 @@ export function PresentMode({
           <div className="flex items-start justify-between gap-4">
             <div>
               <div className={PANEL_LABEL}>経過時間</div>
-              <div className="flex items-center gap-1">
-                <div className="text-3xl font-semibold tabular-nums">{formatElapsed(now - startedAt)}</div>
+              <div className="flex items-center gap-0.5">
+                <div
+                  className={cn("text-3xl font-semibold tabular-nums", pausedAt !== null && "text-white/45")}
+                  data-testid="present-elapsed"
+                >
+                  {formatElapsed((pausedAt ?? now) - startedAt)}
+                </div>
                 <button
                   type="button"
                   onClick={() => {
-                    setStartedAt(Date.now());
-                    setNow(Date.now());
+                    const t = Date.now();
+                    if (pausedAt === null) {
+                      setPausedAt(t);
+                    } else {
+                      setStartedAt((s) => s + (t - pausedAt));
+                      setPausedAt(null);
+                    }
+                    setNow(t);
+                  }}
+                  aria-label={pausedAt === null ? "経過時間を止める" : "経過時間を再開"}
+                  title={pausedAt === null ? "経過時間を止める" : "経過時間を再開"}
+                  className={TIMER_BUTTON}
+                  data-testid="present-timer-toggle"
+                >
+                  {pausedAt === null ? <Pause className="size-4" aria-hidden /> : <Play className="size-4" aria-hidden />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const t = Date.now();
+                    setStartedAt(t);
+                    setNow(t);
+                    if (pausedAt !== null) setPausedAt(t);
                   }}
                   aria-label="経過時間をリセット"
                   title="経過時間をリセット"
-                  className="rounded-md p-1.5 text-white/55 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                  className={TIMER_BUTTON}
                 >
                   <RotateCcw className="size-4" aria-hidden />
                 </button>
+              </div>
+            </div>
+            <div className="text-center">
+              <div className={PANEL_LABEL}>時刻</div>
+              <div className="text-3xl font-semibold tabular-nums text-white/80" data-testid="present-clock">
+                {formatClock(now)}
               </div>
             </div>
             <div className="text-right">
@@ -624,6 +682,29 @@ export function PresentMode({
             <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-xl leading-relaxed text-white/90">
               {slide.notes.trim() || <span className="text-sm text-white/45">ノートなし</span>}
             </div>
+          </div>
+          {/* 手元の画面でもマウスで送れるようにする（操作バーは止まると隠れる）。 */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => step(-1)}
+              disabled={index === 0}
+              className={PRESENTER_NAV}
+              data-testid="present-presenter-prev"
+            >
+              <ChevronLeft className="size-5" aria-hidden />
+              前へ
+            </button>
+            <button
+              type="button"
+              onClick={() => step(1)}
+              disabled={index === last}
+              className={PRESENTER_NAV}
+              data-testid="present-presenter-next"
+            >
+              次へ
+              <ChevronRight className="size-5" aria-hidden />
+            </button>
           </div>
         </aside>
       ) : null}

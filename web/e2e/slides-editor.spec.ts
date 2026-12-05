@@ -146,6 +146,18 @@ test("箇条書きは Enter で次の項目になり、先頭の Backspace で�
   await page.keyboard.type("・");
   await expect(items).toHaveText(["一・つ目", "二つ目", "三つ目"]);
 
+  // ツールバーのポップオーバーは、キャンバスでの Escape・クリックでも閉じる（iframe の中の操作は
+  // 外側の操作として届かない）。
+  const colors = page.getByRole("dialog").filter({ hasText: "既定の色に戻す" });
+  await page.getByTestId("slide-text-color").click();
+  await expect(colors).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(colors).toBeHidden();
+  await page.getByTestId("slide-text-color").click();
+  await expect(colors).toBeVisible();
+  await items.nth(2).click();
+  await expect(colors).toBeHidden();
+
   // 確定するとフィルムストリップ（保存された内容）にも出る。
   await canvas.locator("body").click({ position: { x: 10, y: 10 } });
   await expect(

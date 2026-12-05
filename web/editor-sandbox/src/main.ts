@@ -366,6 +366,15 @@ function boot() {
       if (rteEditing()) pushState();
     });
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
+    // キャンバスの中のクリック・Escape は親の文書に届かない。親のツールバーのポップオーバーを閉じさせる。
+    doc.addEventListener("pointerdown", () => send({ type: "canvas:dismiss" }), true);
+    doc.addEventListener(
+      "keydown",
+      (ev) => {
+        if (ev.key === "Escape" && !ev.isComposing) send({ type: "canvas:dismiss" });
+      },
+      true,
+    );
     watchTableKeys(doc, editor, { editable: () => editable });
   };
   editor.on("canvas:frame:load", watchCanvasDoc);

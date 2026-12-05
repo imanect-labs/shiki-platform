@@ -119,6 +119,7 @@ export type SandboxMessage =
   | { type: "slide:changed"; id: string; html: string }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
+  | { type: "canvas:dismiss" }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   | { type: "export:error"; message: string };
@@ -268,6 +269,8 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
     }
     case "selection:clear":
       return { type: "selection:clear" };
+    case "canvas:dismiss":
+      return { type: "canvas:dismiss" };
     case "state": {
       const state = parseState(record.state);
       return state ? { type: "state", state } : null;

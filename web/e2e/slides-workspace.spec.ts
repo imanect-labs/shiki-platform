@@ -276,6 +276,16 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await page.keyboard.press("p");
   await expect(page.getByTestId("present-presenter-view")).toBeVisible();
   await expect(page.getByTestId("present-presenter-counter")).toHaveText("2 / 3");
+  // 手元の画面のボタンでも送れる（最後では次へを押せない）。経過時間は止めると進まない。
+  await page.getByTestId("present-presenter-next").click();
+  await expect(page.getByTestId("present-presenter-counter")).toHaveText("3 / 3");
+  await expect(page.getByTestId("present-presenter-next")).toBeDisabled();
+  await page.getByTestId("present-presenter-prev").click();
+  await expect(page.getByTestId("present-presenter-counter")).toHaveText("2 / 3");
+  await page.getByTestId("present-timer-toggle").click();
+  const paused = await page.getByTestId("present-elapsed").textContent();
+  await page.waitForTimeout(1_500);
+  await expect(page.getByTestId("present-elapsed")).toHaveText(paused ?? "");
   await page.keyboard.press("p");
   await expect(page.getByTestId("present-presenter-view")).toBeHidden();
 
