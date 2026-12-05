@@ -640,7 +640,8 @@ async fn restore_and_purge_race_has_one_winner() {
             other => panic!("片方だけが勝つこと: {other:?}"),
         }
     }
-    for round in 0..3 {
+    // 復元も完全削除も配下を id の昇順に押さえるので、デッドロック（Db エラー）で片方が落ちる形は無い（#1205）。
+    for round in 0..8 {
         let dir = folder(&c, &o.alice, None, &format!("rd{round}")).await;
         let mut children = Vec::new();
         for i in 0..3 {
@@ -675,9 +676,6 @@ async fn restore_and_purge_race_has_one_winner() {
         match (&restored, &purge) {
             (Ok(_), Ok(PurgeOutcome::NotInTrash)) => assert!(alive),
             (Err(StorageError::NotFound), Ok(PurgeOutcome::Purged(_))) => assert!(!alive),
-            // 復元の UPDATE は配下を id の順に押さえないので、デッドロックで片方が落ちることがある（勝つのは残る方）。
-            (Err(StorageError::Db(_)), Ok(PurgeOutcome::Purged(_))) => assert!(!alive),
-            (Ok(_), Err(StorageError::Db(_))) => assert!(alive),
             other => panic!("片方だけが勝つこと: {other:?}"),
         }
     }
