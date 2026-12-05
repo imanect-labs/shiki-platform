@@ -142,9 +142,11 @@ services:
         max-size: 50m
         max-file: "3"
     ports:
-      - "8082:8080" # HTTP API
-      - "8083:8081" # gRPC
-      - "3003:3000" # playground
+      # 認証の無い API（タプルの参照・改変ができる）なので、ホスト公開はローカルに限る（redis と同じ）。
+      # コンテナ間は compose 網内の openfga:8080 で届き、結合テスト・E2E は localhost で繋ぐ。
+      - "127.0.0.1:8082:8080" # HTTP API
+      - "127.0.0.1:8083:8081" # gRPC
+      - "127.0.0.1:3003:3000" # playground
     depends_on:
       postgres:
         condition: service_healthy
