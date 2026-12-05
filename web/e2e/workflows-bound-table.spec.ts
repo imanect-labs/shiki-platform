@@ -186,17 +186,33 @@ async function openOnCanvas(page: Page, label: string) {
   await settleViewport(page);
   const canvas = page.locator(".react-flow");
   const node = canvas.getByText(label).first();
-  // 一部でも画面の外にあると、クリックのときに Playwright がまたスクロールし得る。ブロックの四辺がすべてキャンバスの
-  // 内側に入るまで待つ（許すのはズームの拡大率による 1px 未満の端数だけ。比率の判定は 1 にならず使えない）。
+  // 一部でも見えていないと、クリックのときに Playwright がまたスクロールし得る。ラベルを含むブロック（カード）全体が、
+  // ブラウザーと祖先（キャンバスの overflow など）に切られずに見えるまで待つ。IntersectionObserver の可視矩形と
+  // 要素の矩形の四辺を比べる（可視矩形は要素の内側にしかならないので、許すのは内側への 0.5px 未満の端数だけ）。
+  const card = canvas.locator(".react-flow__node").filter({ has: page.getByText(label) }).first();
   await expect
-    .poll(async () => {
-      const [b, c] = await Promise.all([node.boundingBox(), canvas.boundingBox()]);
-      if (!b || !c) return false;
-      const eps = 1;
-      return (
-        b.x >= c.x - eps && b.y >= c.y - eps && b.x + b.width <= c.x + c.width + eps && b.y + b.height <= c.y + c.height + eps
-      );
-    })
+    .poll(() =>
+      card.evaluate(
+        (el) =>
+          new Promise<boolean>((resolve) => {
+            const io = new IntersectionObserver((entries) => {
+              io.disconnect();
+              const e = entries[0];
+              const b = e.boundingClientRect;
+              const v = e.intersectionRect;
+              const tol = 0.5;
+              resolve(
+                e.isIntersecting &&
+                  v.left - b.left < tol &&
+                  v.top - b.top < tol &&
+                  b.right - v.right < tol &&
+                  b.bottom - v.bottom < tol,
+              );
+            });
+            io.observe(el);
+          }),
+      ),
+    )
     .toBe(true);
   await node.click();
   await settleViewport(page);
