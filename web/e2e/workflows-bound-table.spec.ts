@@ -172,9 +172,10 @@ async function settleViewport(page: Page) {
 }
 
 /// キャンバスのブロック（きっかけを含む）を押して設定を開く。
-/// ブロックを押すとエディタはそのブロックへズームインする（canvas.tsx の onNodeClick）ため、直前に押したブロックの
-/// 寄り方しだいで次のブロックが画面の外に出る（transform なのでスクロールでは入らない・BUG-68 の flaky）。
-/// 押す前に「全体を表示」で全ブロックを画面に入れ、表示位置が止まってから押す。
+/// ブロックを押すとエディタはそのブロックへズームインする（canvas.tsx の onNodeClick）ため、次に押すブロックは
+/// 画面の外に出る。Playwright は `.react-flow`（overflow:hidden）をスクロールして押そうとするが、React Flow が
+/// そのスクロールをすぐ 0 に戻すので、戻るのがクリックより先だと「画面の外」が続いて落ちていた（#1531 の flaky）。
+/// 押す前に「全体を表示」で全ブロックを画面に入れ、表示位置が止まってから押す（スクロールに頼らない）。
 async function openOnCanvas(page: Page, label: string) {
   await settleViewport(page);
   await page.locator(".react-flow__controls-fitview").click();
