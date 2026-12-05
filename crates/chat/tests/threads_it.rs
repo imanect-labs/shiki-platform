@@ -2046,9 +2046,31 @@ async fn approval_decision_audit_carries_run_trace_id() {
 }
 
 /// 承認台帳と監査は同じトランザクションで確定する（監査だけ失敗したら決定も残さない）。
+///
+/// `audit_log` にトリガを足す DDL は表全体のロックを取り、並行テストの監査書き込みを待たせるので、
+/// 専用の DB で回す。
 #[tokio::test]
 async fn approval_decision_rolls_back_when_audit_fails() {
-    let Some(pool) = setup().await else { return };
+    let Some((pool, admin, db_name)) = isolated_setup("threads_it_audit_fail").await else {
+        return;
+    };
+    // アサーションが落ちてもテスト用 DB は消す（共有 Postgres に溜めない）。
+    let outcome = std::panic::AssertUnwindSafe(approval_audit_fail_scenario(pool.clone()))
+        .catch_unwind()
+        .await;
+    let dropped = drop_isolated(pool, admin, &db_name).await;
+    if let Err(panic) = outcome {
+        if let Err(e) = &dropped {
+            eprintln!("テスト用 DB {db_name} を消せなかった: {e}");
+        }
+        std::panic::resume_unwind(panic);
+    }
+    if let Err(e) = dropped {
+        panic!("テスト用 DB {db_name} を消せなかった: {e}");
+    }
+}
+
+async fn approval_audit_fail_scenario(pool: PgPool) {
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
     let store = store(&pool, Arc::new(AllowAll::new())).await;
     let c = ctx(&tenant);

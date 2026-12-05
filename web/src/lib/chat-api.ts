@@ -1009,7 +1009,7 @@ export async function submitApproval(
   runId: string,
   decision: { toolCallId: string; toolName: string; approved: boolean },
 ): Promise<void> {
-  await apiFetch(`/threads/${threadId}/runs/${runId}/approvals`, {
+  const res = await apiFetch(`/threads/${threadId}/runs/${runId}/approvals`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1018,6 +1018,9 @@ export async function submitApproval(
       approved: decision.approved,
     }),
   });
+  // 失敗（監査の書き込みに失敗して決定ごと取り消された 500 など）は呼び出し側へ伝える。
+  // 既決の二重送信は 204（no-op）なので、ここでは失敗にならない。
+  if (!res.ok) throw new Error(`承認の送信に失敗しました (${res.status})`);
 }
 
 // ── 共有（ReBAC）───────────────────────────────────────────────────────

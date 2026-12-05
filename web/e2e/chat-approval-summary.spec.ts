@@ -106,3 +106,42 @@ test("新しい CSV の承認カードに、ファイル名・保存先・行数
   await card.getByRole("button", { name: "却下" }).click();
   await expect(card).toHaveCount(0, { timeout: 30_000 });
 });
+
+test("承認の送信が失敗したら、エラーを出して同じカードから送り直せる", async ({ page }) => {
+  test.setTimeout(120_000);
+  await loginViaKeycloak(page);
+  const folderName = uniqueName("承認の送り直し");
+  const folderId = await createFolder(page, folderName);
+  const csvName = uniqueName("送り直しの表");
+
+  await page.goto("/");
+  await ask(
+    page,
+    `calltool:csv.write ${JSON.stringify({ name: csvName, csv: "key,value\na,1\n", parent_id: folderId })}`,
+  );
+  const card = page.getByTestId("approval-card");
+  await expect(card).toBeVisible({ timeout: 30_000 });
+
+  // 1 回目だけ、監査の書き込みに失敗して決定ごと取り消されたときと同じ 500 を返す。
+  let failed = 0;
+  await page.route("**/runs/*/approvals", async (route) => {
+    if (failed === 0) {
+      failed += 1;
+      await route.fulfill({ status: 500, body: "internal" });
+      return;
+    }
+    await route.continue();
+  });
+
+  const reject = card.getByRole("button", { name: "却下" });
+  await reject.click();
+  await expect(page.getByRole("alert").filter({ hasText: "承認の送信に失敗しました (500)" })).toBeVisible();
+  // 送信中のまま固まらない（承認・却下とも押せる）。
+  await expect(reject).toBeEnabled();
+  await expect(card.getByRole("button", { name: "承認して続行" })).toBeEnabled();
+
+  // 同じカードから送り直すと通り、カードが閉じる。
+  await reject.click();
+  await expect(card).toHaveCount(0, { timeout: 30_000 });
+  expect(failed).toBe(1);
+});

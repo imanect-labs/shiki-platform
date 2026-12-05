@@ -1051,12 +1051,23 @@ export function Conversation({
       const s = streamRef.current;
       if (!s?.approval || !s.runId) return;
       const { tool_call_id, name } = s.approval;
+      const runId = s.runId;
+      setError(null);
       updateStream((prev) => (prev ? { ...prev, approvalPending: true } : prev));
-      void submitApproval(threadId, s.runId, {
+      void submitApproval(threadId, runId, {
         toolCallId: tool_call_id,
         toolName: name,
         approved,
-      }).catch((e) => setError(e instanceof Error ? e.message : "承認の送信に失敗しました"));
+      }).catch((e) => {
+        setError(e instanceof Error ? e.message : "承認の送信に失敗しました");
+        // 決定はサーバに残っていない（run は承認待ちのまま）。同じ承認要求をまだ出しているなら
+        // 送信中を解いて、同じカードから送り直せるようにする。
+        updateStream((prev) =>
+          prev && prev.runId === runId && prev.approval?.tool_call_id === tool_call_id
+            ? { ...prev, approvalPending: false }
+            : prev,
+        );
+      });
     },
     [threadId, updateStream],
   );
