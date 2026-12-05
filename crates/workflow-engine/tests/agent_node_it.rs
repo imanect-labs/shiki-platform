@@ -409,6 +409,36 @@ async fn web_fetch_stays_inside_the_ceiling() {
         && meta["detail"] == "evil.test"));
 }
 
+/// web.fetch も、この環境の Webhook の受け口は天井に入っていても読まない（engine.md §5.7.7）。
+#[tokio::test]
+async fn web_fetch_never_reaches_the_hooks_host() {
+    let ports = Arc::new(AgentPorts::default());
+    *ports.calls.lock().unwrap() = vec![(
+        AgentTool::WebFetch,
+        json!({ "url": "https://hooks.example.com/w/abc" }),
+    )];
+    let audit = Arc::new(CapturingAudit::default());
+    let exec = executor(
+        Arc::clone(&ports),
+        Arc::clone(&audit),
+        web_limits(&["*.example.com"]),
+    )
+    .with_self_hosts(vec!["hooks.example.com".into()]);
+    let params = json!({ "instruction": "x", "allowed_tools": ["web.fetch"],
+        "egress_allowlist": ["*.example.com"] });
+    let res = exec
+        .execute("agent.invoke", &params, &ctx(&["http.egress"]))
+        .await;
+    assert!(res.ok, "{:?}", res.error);
+    assert_eq!(res.output["results"][0]["code"], "forbidden");
+    assert!(ports.fetched.lock().unwrap().is_empty());
+    let records = audit.records.lock().unwrap();
+    assert!(records.iter().any(|(api, ok, meta)| api == "web.fetch"
+        && !*ok
+        && meta["reason"] == "self_host"
+        && meta["detail"] == "hooks.example.com"));
+}
+
 /// 天井の完全一致のホストは、そのサブドメインのワイルドカードを含まない（ノードの `*.H` は外す）。
 #[tokio::test]
 async fn an_exact_ceiling_host_does_not_admit_its_subdomains() {

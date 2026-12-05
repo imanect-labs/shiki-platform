@@ -89,6 +89,8 @@ pub struct AppState {
     pub workflow_layout: Arc<workflow_engine::EditorLayoutStore>,
     /// 承認の受信箱の台帳（human.approval・GAP-08）。行は承認者本人の権限で data から読み直す。
     pub workflow_approvals: Arc<workflow_engine::ApprovalStore>,
+    /// Webhook の受け口（鍵の提供者があるときだけ・engine.md §5.7.2）。受けるかはデプロイ設定 `gateway.hooks_port`。
+    pub webhooks: Option<Arc<workflow_engine::webhook::WebhookStore>>,
     /// API 層の監査レコーダ（有効化/無効化等の管理操作を 1 操作 1 行で記録）。
     pub audit: Arc<storage::audit::AuditRecorder>,
     /// ユーザーディレクトリ（共有相手検索。tenant_id スコープ）。

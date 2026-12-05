@@ -182,6 +182,16 @@ export function deckChrome(meta: Record<string, unknown> | null | undefined): Om
   return { footer: footer.trim() ? footer : undefined, pageNumbers: meta?.page_numbers !== "off" };
 }
 
+/// スライドの地として見えるもの（ツールバーの背景の見本用・CSS の background 値）。
+/// 色面のレイアウトはそのグラデーション、それ以外はテーマの地。
+export function slideSurface(html: string, theme: SlideTheme): string {
+  const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
+  const classes = (m?.[1] ?? "").split(/\s+/);
+  if (classes.includes("layout-center") || classes.includes("layout-message")) return heroCalmGradient(theme);
+  if (classes.includes("layout-title") || classes.includes("layout-section")) return heroGradient(theme);
+  return theme.bg;
+}
+
 /// 枠の出し方（スライドの最上位のレイアウトで決まる）。表紙には出さない。色面の上では色面の文字色にする。
 /// スライドに地（背景色）を指定したときは色面にならないので、本文と同じ色にする（`hasBg`）。
 export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "split" | "plain" {
@@ -471,10 +481,11 @@ ${r} .statement {
   font-family: var(--slide-font-heading); font-size: 36px; font-weight: 800; line-height: 1.45;
   color: var(--slide-heading); margin: 0 0 16px; text-wrap: balance;
 }
-/* 目次。番号は span.agenda-num に書く（擬似要素の連番は pptx に変換できない）。 */
+/* 目次。番号は span.agenda-num に書く（擬似要素の連番は pptx に変換できない）。
+   番号と章名は縦の中央で揃える（ベースライン揃えでは、数字が和文より上に浮いて見えた）。 */
 ${r} .agenda { list-style: none; padding: 0; margin: 0; }
 ${r} .agenda > li {
-  display: flex; align-items: baseline; gap: 32px; margin: 0; padding: 22px 0 22px;
+  display: flex; align-items: center; gap: 32px; margin: 0; padding: 22px 0 22px;
   border-bottom: 1px solid var(--slide-border); font-family: var(--slide-font-heading);
   font-size: 26px; font-weight: 700; line-height: 1.5; color: var(--slide-heading);
 }

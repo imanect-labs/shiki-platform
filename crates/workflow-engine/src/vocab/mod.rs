@@ -30,7 +30,7 @@ pub use catalog::{
 pub(crate) use catalog::{label_ja, output_port_rule};
 pub use event_catalog::{
     event_catalog, payload_fields, DataChangePayload, EventCatalogEntry, EventPayloadField,
-    StorageWritePayload, MAX_DATA_PAYLOAD_BYTES,
+    StorageWritePayload, WebhookPayload, MAX_DATA_PAYLOAD_BYTES,
 };
 pub use node_type::NodeType;
 pub use run_info::{run_info, started_by, RunInfoField, RUN_INFO_FIELDS, RUN_INFO_TIMEZONE};
@@ -97,13 +97,13 @@ vocab_enum! {
         // ---- 将来予約（issue #180）----
         /// event.publish ノードが発行するカスタムイベントの購読。
         EventCustom => "event.custom",
-        /// 外部システムからの webhook 受信（署名検証・レート制限は受信側で設計）。
+        /// 外部システムからの webhook 受信（受け口・署名・冪等の正は engine.md §5.7・GAP-21）。
         WebhookReceived => "webhook.received",
     }
 }
 
 impl EventSource {
-    /// Stage A で有効な source（storage.write とデータ変更の 3 種・GAP-07 を前倒し・D-1）。
+    /// Stage A で有効な source（storage.write とデータ変更の 3 種・GAP-07 を前倒し・D-1。外部からの呼び出し・GAP-21）。
     pub fn available_stage_a(self) -> bool {
         matches!(
             self,
@@ -111,7 +111,16 @@ impl EventSource {
                 | EventSource::DataRecordCreated
                 | EventSource::DataRecordUpdated
                 | EventSource::DataTransition
+                | EventSource::WebhookReceived
         )
+    }
+
+    /// wait(event) で待てる source か（トリガで使える source のうち、外部からの呼び出しを除く）。
+    ///
+    /// 実行の途中で外部の呼び出しを待つ形はまだ無い（#1476）。`webhook.received` は受け口がトリガを起こすだけで、
+    /// 待っている run へは届けない（ir.md §6.5）。
+    pub fn waitable(self) -> bool {
+        self.available_stage_a() && self != EventSource::WebhookReceived
     }
 
     /// データ変更の source か（scope は `{ "table": "<uuid>" }`・見え方は data の `change_event_view`）。
@@ -198,7 +207,10 @@ mod tests {
         assert!(EventSource::DataTransition.is_data());
         assert!(!EventSource::StorageWrite.is_data());
         assert!(!EventSource::EventCustom.available_stage_a());
-        assert!(!EventSource::WebhookReceived.available_stage_a());
+        assert!(EventSource::WebhookReceived.available_stage_a());
+        assert!(!EventSource::WebhookReceived.waitable());
+        assert!(EventSource::StorageWrite.waitable());
+        assert!(EventSource::DataTransition.waitable());
     }
 
     #[test]

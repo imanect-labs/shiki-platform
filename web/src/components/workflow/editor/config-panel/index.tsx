@@ -479,6 +479,7 @@ export function ConfigPanel({ ctx }: { ctx: EditorContext }) {
         <PlainHeader sheet={sheet} title="きっかけ" description="いつ・何をきっかけに動かすかを設定します。" onClose={close} />
         <div className={cn("flex-1 overflow-y-auto overscroll-y-contain px-4 py-4 scrollbar-subtle", sheet && SHEET_BOTTOM_SPACE)}>
           <TriggerPanel
+            workflowId={ctx.workflowId}
             triggers={ir.triggers as Trigger[]}
             index={selection.index}
             onChange={(triggers) => ctx.dispatch({ type: "set_triggers", triggers })}

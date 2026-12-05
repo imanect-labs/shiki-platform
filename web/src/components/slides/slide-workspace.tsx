@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { addSlide, setDeckFooter, setDeckPageNumbers, setDeckTheme, setSlideBackground } from "@/lib/slides-doc";
-import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH } from "@/lib/slides/design";
+import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
 
 /// プレゼン・エクスポートの開閉（クロームから開くため親が持つ）。
@@ -141,6 +141,8 @@ export function SlideWorkspace({
   }, [editing, go, presenting]);
 
   const slideBg = selected ? (safeBackground(selected.bg) ?? null) : null;
+  // ツールバーの背景の見本は、いま見えている地（色面ならグラデーション）を映す。
+  const bgSwatch = slideBg ?? (selected ? slideSurface(selected.html, theme) : theme.bg);
 
   if (slides.length === 0 && !editing) {
     return (
@@ -204,7 +206,7 @@ export function SlideWorkspace({
               if (patch.footer !== undefined) setDeckFooter(doc, patch.footer);
               if (patch.pageNumbers !== undefined) setDeckPageNumbers(doc, patch.pageNumbers);
             }}
-            slideBg={slideBg}
+            bgSwatch={bgSwatch}
             onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
             hasSlide={Boolean(selected)}
           />
@@ -250,12 +252,6 @@ export function SlideWorkspace({
               ) : null}
             </div>
           )}
-          {/* 現在位置（PC）。 */}
-          {slides.length > 0 ? (
-            <div className="pointer-events-none absolute bottom-2 left-3 text-[11px] tabular-nums text-muted-foreground max-md:hidden">
-              {selectedIndex + 1} / {slides.length}
-            </div>
-          ) : null}
         </div>
 
         {/* スマホ（閲覧）: ストリップを指で送らなくても前後へ移れるように。 */}

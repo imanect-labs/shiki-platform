@@ -23,6 +23,7 @@ mod relay_data;
 mod relay_origin;
 mod skill_port;
 mod text_file;
+mod webhook_config;
 
 use std::sync::Arc;
 
@@ -39,6 +40,7 @@ pub use relay::{relay_events, retry_event_firings, RelayDeps};
 pub use relay_approval::{
     expire_due_approvals, expire_due_approvals_within, DueApprovalSweep, DueSweepLimits,
 };
+pub use webhook_config::{WebhookConfig, WebhookRateLimits};
 
 /// ワークフロー実行時の設定（既定は無効・compose/e2e で有効化）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +91,9 @@ pub struct WorkflowConfig {
     /// AI エージェント（agent.invoke）の上限と web の天井（BUG-6・D-29）。
     #[serde(default)]
     pub agent: AgentConfig,
+    /// Webhook の受信（レート制限・engine.md §5.7.5）。
+    #[serde(default)]
+    pub webhook: WebhookConfig,
 }
 
 /// AI エージェント（agent.invoke）の設定。ノードの設定はこれを天井に縮めるだけ。
@@ -179,6 +184,7 @@ impl Default for WorkflowConfig {
             rate_capacity: default_rate_capacity(),
             rate_refill_per_sec: default_rate_refill(),
             agent: AgentConfig::default(),
+            webhook: WebhookConfig::default(),
         }
     }
 }
@@ -300,6 +306,8 @@ pub struct RuntimeDeps {
     pub skill_artifacts: Option<Arc<artifact::ArtifactStore>>,
     pub redis_url: Option<String>,
     pub config: WorkflowConfig,
+    /// この環境の Webhook の受け口のホスト（ワークフローの送信はここへ送らない・engine.md §5.7.7）。
+    pub self_hosts: Vec<String>,
     /// 構造化データ（data ノード・`Shiki.data.*`・Task 15.7）。
     pub data: Arc<data::DataStore>,
     /// data.transition の FSM 定義の解決。
@@ -346,7 +354,8 @@ async fn build_prod_executor(
             deps.config.http_allowlist.clone(),
             deps.config.http_timeout_ms,
         )
-        .with_agent_limits(deps.config.agent_limits());
+        .with_agent_limits(deps.config.agent_limits())
+        .with_self_hosts(deps.self_hosts.clone());
 
     // レート制御（Redis があれば・無ければ制限なしで続行）。
     if deps.config.rate_capacity > 0 {
@@ -684,7 +693,11 @@ async fn promote_queued(runs: &RunStore) {
     }
 }
 
-async fn build_bucket(redis_url: &str) -> Result<TokenBucket, anyhow::Error> {
+/// Redis のトークンバケット（能力呼び出しのレート制限と Webhook の受信が使う）。
+///
+/// # Errors
+/// Redis に届かないとき。
+pub async fn build_bucket(redis_url: &str) -> Result<TokenBucket, anyhow::Error> {
     let client = redis::Client::open(redis_url)?;
     let conn = client.get_connection_manager().await?;
     Ok(TokenBucket::new(conn))

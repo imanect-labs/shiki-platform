@@ -160,11 +160,17 @@ test.describe("```ui の図のボタン", () => {
     await expect(figure).toHaveAttribute("data-ui-kind", "app", { timeout: 30_000 });
     const apply = figure.getByRole("button", { name: "申請する" });
     await expect(apply).toBeEnabled({ timeout: 30_000 });
+    // 押す前から、図の下に理由が出る（会話の図・shiki-test#110）。
+    await expect(figure.getByTestId("ui-figure-blocked")).toContainText(
+      `「申請する」はいまは使えません。実行先のワークフロー「${name}」が見つからないか、使う権限がありません。`,
+    );
     await figure.getByLabel("金額").fill("500");
     await apply.click();
     const confirm = figure.getByRole("group", { name: "実行の確認" });
     if (await confirm.isVisible().catch(() => false)) await confirm.getByRole("button", { name: "実行する" }).click();
-    await expect(figure.getByText(`ワークフロー「${name}」が見つからないか、使う権限がありません`)).toBeVisible();
+    await expect(
+      figure.getByText(`ワークフロー「${name}」が見つからないか、使う権限がありません`, { exact: true }),
+    ).toBeVisible();
     await expect(page.getByTestId("yui-runs")).toHaveCount(0);
   });
 });

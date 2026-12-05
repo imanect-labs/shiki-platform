@@ -112,6 +112,10 @@ export function PresentMode({
   const [grid, setGrid] = React.useState(false);
   const [presenter, setPresenter] = React.useState(false);
   const [idle, setIdle] = React.useState(false);
+  const stageRef = React.useRef<HTMLDivElement>(null);
+  const slideBoxRef = React.useRef<HTMLDivElement>(null);
+  const barRef = React.useRef<HTMLDivElement>(null);
+  const [barBottom, setBarBottom] = React.useState(20);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [typed, setTyped] = React.useState("");
   const [startedAt, setStartedAt] = React.useState(() => Date.now());
@@ -218,6 +222,25 @@ export function PresentMode({
   }, []);
 
   // 経過時間（発表者ビュー）。
+  // 操作バーはスライドの縁にまたがらせない。下の黒い帯に収まるなら帯の中央に、
+  // 収まらなければスライドの上（縁から 20px 上）に置く（縦横比で帯の高さが変わる）。
+  React.useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const box = slideBoxRef.current;
+    const bar = barRef.current;
+    if (!stage || !box || !bar) return;
+    const place = () => {
+      const gap = stage.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom;
+      const h = bar.offsetHeight;
+      setBarBottom(Math.round(gap >= h + 16 ? (gap - h) / 2 : gap + 20));
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(stage);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, []);
+
   React.useEffect(() => {
     if (!presenter) return;
     const t = window.setInterval(() => setNow(Date.now()), 1000);
@@ -391,7 +414,7 @@ export function PresentMode({
       )}
     >
       {/* 舞台（スライド） */}
-      <div className="relative flex min-w-0 flex-1 flex-col">
+      <div ref={stageRef} className="relative flex min-w-0 flex-1 flex-col">
         <div
           className={cn(
             "flex min-h-0 flex-1 cursor-pointer touch-pan-y items-center justify-center",
@@ -404,6 +427,7 @@ export function PresentMode({
           onPointerCancel={() => (swipe.current = null)}
         >
           <div
+            ref={slideBoxRef}
             className="relative w-full"
             style={{ maxWidth: presenter ? "100%" : "min(100%, calc(100dvh * 16 / 9))" }}
           >
@@ -453,8 +477,10 @@ export function PresentMode({
 
         {/* 操作バー（止まると隠れる） */}
         <div
+          ref={barRef}
+          style={{ bottom: barBottom }}
           className={cn(
-            "absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-neutral-900/90 px-1.5 py-1 shadow-lg ring-1 ring-white/10 transition-opacity duration-300",
+            "absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-neutral-900/90 px-1.5 py-1 shadow-lg ring-1 ring-white/10 transition-opacity duration-300",
             idle && !grid ? "pointer-events-none opacity-0" : "opacity-100",
           )}
           onClick={(e) => e.stopPropagation()}

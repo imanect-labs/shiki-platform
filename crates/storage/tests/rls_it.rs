@@ -36,7 +36,11 @@ const PERMISSION_DENIED: &str = "42501";
 
 /// RLS の対象外にしているテナント表（migration 0114 の明示リストと一致させる）。`data_*` は別の段で扱う。
 /// audit_log・storage_event_outbox は 0115 で対象に入れた（#1074）。
-const EXCLUDED: &[&str] = &["outbox_delivery_seq"];
+///
+/// `workflow_webhook_route`（migration 0173）は Webhook の URL のトークンの sha256 からテナントを引く経路の表で、
+/// テナントの分からない要求から引くので対象外にする（FORCE は所有者にも効き、厳格モードでは引けなくなる・
+/// engine.md §5.7.4）。持つのはトークンの sha256 と行の在りかだけで、鍵も URL の平文も持たない。
+const EXCLUDED: &[&str] = &["outbox_delivery_seq", "workflow_webhook_route"];
 
 struct Env {
     /// 所有者（superuser）の接続。RLS を迂回するので、行の準備と後片付けに使う。

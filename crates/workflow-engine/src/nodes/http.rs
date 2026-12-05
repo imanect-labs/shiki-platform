@@ -52,6 +52,20 @@ pub fn check_destination(url: &str, binding: &DestinationBinding) -> Result<Stri
     }
 }
 
+/// この環境の Webhook の受け口（hooks リスナ）のホストか（engine.md §5.7.7）。ワークフローの送信（http.request・
+/// `Shiki.http.request`・agent.invoke の web.fetch）は、許可や内部の送り先に書いてあっても、ここへは送らない
+/// （自分を呼ぶ循環を作らない）。`host` は [`check_destination`] が返した小文字のホスト。
+#[must_use]
+pub fn is_self_host(host: &str, self_hosts: &[String]) -> bool {
+    let host = host.trim_end_matches('.');
+    self_hosts
+        .iter()
+        .any(|h| h.trim_end_matches('.').eq_ignore_ascii_case(host))
+}
+
+/// この環境の受け口へ送ろうとしたときの誤り（permanent）。
+pub const SELF_HOST_DENIED: &str = "この環境の Webhook の受け口へは送れません";
+
 /// レスポンス要約（run 履歴・effect journal に載せる・**本文は redact**）。
 #[must_use]
 pub fn summarize_response(status: u16, host: &str) -> Value {
@@ -228,5 +242,16 @@ mod tests {
         // 本文やヘッダのキーが無いこと。
         assert!(s.get("body").is_none());
         assert!(s.get("headers").is_none());
+    }
+
+    #[test]
+    fn the_hooks_host_is_never_a_destination() {
+        let hooks = vec!["hooks.example.com".to_string()];
+        assert!(is_self_host("hooks.example.com", &hooks));
+        assert!(is_self_host("hooks.example.com.", &hooks));
+        assert!(is_self_host("HOOKS.example.com", &hooks));
+        assert!(!is_self_host("api.example.com", &hooks));
+        assert!(!is_self_host("hooks.example.com.evil.com", &hooks));
+        assert!(!is_self_host("hooks.example.com", &[]));
     }
 }
