@@ -284,3 +284,97 @@ fn cold_start_is_sub_second() {
         "1 実行が遅すぎる: {elapsed:?}"
     );
 }
+
+/// 上限の個別検証用: プロセス内共有のエンジンで実行する（ゲストのコンパイルは 1 テスト 1 回）。
+///
+/// エンジンの準備（ゲスト wasm のコンパイル）とスクリプトの変換は計測の前に済ませ、`engine.run` だけを
+/// 別スレッドで `watchdog` の期限まで待つ。上限が効かなくなって実行が返らなくても、期限でテストを
+/// 落とす（返らないスレッドはテストのプロセスの終了で消える）。戻り値は実行結果と `run` の所要。
+fn run_shared(
+    src: &str,
+    limits: Limits,
+    watchdog: Duration,
+) -> (script_runtime::engine::ExecOutcome, Duration) {
+    let engine = ScriptEngine::shared().expect("engine");
+    let compiled = compile(src).expect("compile");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let out = engine.run("e-limit", &compiled.compiled_js, "{}", limits, echo_host());
+        let _ = tx.send(out);
+    });
+    let out = rx.recv_timeout(watchdog).unwrap_or_else(|e| {
+        panic!("{watchdog:?} 以内に実行が止まらなかった（上限が効いていない）: {e}")
+    });
+    (out, started.elapsed())
+}
+
+/// fuel・epoch のテストの期限。正常なら数秒で止まる（準備は計測に入らない）。
+const LIMIT_WATCHDOG: Duration = Duration::from_secs(30);
+
+#[test]
+fn fuel_alone_stops_infinite_loop() {
+    // epoch は十分長く、fuel だけが先に尽きる設定。fuel が効かなくなると期限（30 秒）で落ちる。
+    let limits = Limits {
+        fuel: 50_000_000,
+        epoch_deadline: Duration::from_mins(10),
+        ..Limits::default()
+    };
+    let (out, _) = run_shared(
+        "function main() { while (true) {} }",
+        limits,
+        LIMIT_WATCHDOG,
+    );
+    assert!(!out.ok);
+    assert_eq!(out.termination, Termination::Fuel, "{:?}", out.error);
+}
+
+#[test]
+fn epoch_alone_stops_infinite_loop() {
+    // fuel は事実上無限で、wall-clock（epoch）だけが中断できる設定。epoch が効かなくなると期限で落ちる。
+    let limits = Limits {
+        fuel: 1 << 62,
+        epoch_deadline: Duration::from_secs(1),
+        ..Limits::default()
+    };
+    let (out, elapsed) = run_shared(
+        "function main() { while (true) {} }",
+        limits,
+        LIMIT_WATCHDOG,
+    );
+    assert!(!out.ok);
+    assert_eq!(out.termination, Termination::Epoch, "{:?}", out.error);
+    assert!(
+        elapsed >= Duration::from_secs(1),
+        "epoch の期限（1 秒）より前には止まらない: {elapsed:?}"
+    );
+}
+
+#[test]
+fn memory_limit_alone_rejects_what_a_larger_limit_allows() {
+    // 約 32MB を確保する同じ処理を、十分な上限では成功させ、低い上限では拒否させる。
+    // fuel・epoch は十分に取り、中断理由がそれらでないことも確かめる。
+    let src = "function main() { var a = new Array(2000000).fill(1); return a.length; }";
+    let roomy = Limits {
+        memory_bytes: 256 * 1024 * 1024,
+        fuel: 1 << 40,
+        epoch_deadline: Duration::from_mins(2),
+        ..Limits::default()
+    };
+    let (ok, _) = run_shared(src, roomy, Duration::from_mins(2));
+    assert!(ok.ok, "十分な上限では成功する: {:?}", ok.error);
+    assert_eq!(ok.value, Some(serde_json::json!(2_000_000)));
+
+    let tight = Limits {
+        memory_bytes: 16 * 1024 * 1024,
+        ..roomy
+    };
+    let (out, _) = run_shared(src, tight, Duration::from_mins(2));
+    assert!(!out.ok, "低い上限では成功しない: {:?}", out.value);
+    assert!(
+        !matches!(out.termination, Termination::Fuel | Termination::Epoch),
+        "fuel・epoch ではなくメモリ上限で止まる: {:?} {:?}",
+        out.termination,
+        out.error
+    );
+}
