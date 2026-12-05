@@ -6,7 +6,14 @@
 /// データは型・サイズを検証してからのみ使う（fail-closed・未知メッセージは黙って破棄）。
 /// 通信は MessageChannel（handshake で port を iframe へ移譲・第三者へ渡らない）。
 
+import { b1Origin } from "@/lib/miniapp-b1-api";
 import type { SlideData } from "@/lib/slides-api";
+
+/// 砂箱エディタを配信するオリジン（apps オリジン）。iframe の src と同じ `b1Origin()` から
+/// 正規化して得る（末尾スラッシュ等があっても postMessage の targetOrigin として有効な形にする）。
+export function editorOrigin(): string {
+  return new URL(b1Origin()).origin;
+}
 
 /// pptx 変換レポート（砂箱の export.ts と対・PIT-42 の可視化）。
 export interface ExportReport {
@@ -268,8 +275,10 @@ export class EditorBridge {
   private channel: MessageChannel;
   private closed = false;
 
+  /// `targetOrigin` は iframe を配信しているオリジン（apps オリジン）。port を渡す先をそこに固定する。
   constructor(
     iframe: HTMLIFrameElement,
+    targetOrigin: string,
     private onMessage: (msg: SandboxMessage) => void,
   ) {
     this.channel = new MessageChannel();
@@ -278,9 +287,12 @@ export class EditorBridge {
       const msg = parseSandboxMessage(ev.data);
       if (msg) this.onMessage(msg);
     };
-    // opaque origin のため targetOrigin は "*" だが、**iframe の contentWindow へ直接**
-    // port を送るため第三者には渡らない（miniapp-frame.tsx と同じ方針）。
-    iframe.contentWindow?.postMessage({ type: "shiki:editor-port" }, "*", [this.channel.port2]);
+    // 砂箱は allow-same-origin 付きで apps オリジン（アプリ本体とは別オリジン）として動くため、
+    // targetOrigin をそのオリジンに固定する。iframe が別オリジンへ遷移していればブラウザが
+    // 配送を破棄し、port は第三者に渡らない。
+    iframe.contentWindow?.postMessage({ type: "shiki:editor-port" }, targetOrigin, [
+      this.channel.port2,
+    ]);
   }
 
   send(msg: HostMessage) {

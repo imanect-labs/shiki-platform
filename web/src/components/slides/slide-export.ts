@@ -11,6 +11,7 @@ import type * as Y from "yjs";
 
 import {
   EditorBridge,
+  editorOrigin,
   type ExportReport,
 } from "@/components/slides/editor-bridge";
 import { b1Origin } from "@/lib/miniapp-b1-api";
@@ -79,7 +80,7 @@ export function exportDeckToPptx(
     }, EXPORT_TIMEOUT_MS);
 
     iframe.addEventListener("load", () => {
-      bridge = new EditorBridge(iframe, (msg) => {
+      bridge = new EditorBridge(iframe, editorOrigin(), (msg) => {
         switch (msg.type) {
           case "ready":
             bridge?.send({ type: "export:run", slides, title, themeId, chrome });

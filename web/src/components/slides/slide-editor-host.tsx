@@ -16,6 +16,7 @@ import * as Y from "yjs";
 
 import {
   EditorBridge,
+  editorOrigin,
   type EditorCommand,
   type EditorState,
   type FormatName,
@@ -145,7 +146,7 @@ export function SlideEditorHost({
     let bridge: EditorBridge | null = null;
     let readyTimer: number | null = null;
     const onLoad = () => {
-      bridge = new EditorBridge(iframe, (msg) => {
+      bridge = new EditorBridge(iframe, editorOrigin(), (msg) => {
         switch (msg.type) {
           case "ready":
             if (readyTimer !== null) window.clearTimeout(readyTimer);
