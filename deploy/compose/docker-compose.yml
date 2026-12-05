@@ -52,7 +52,9 @@ services:
       - postgres-data:/var/lib/postgresql/data
       - ./postgres/init-multiple-dbs.sh:/docker-entrypoint-initdb.d/init-multiple-dbs.sh:ro
     ports:
-      - "5432:5432"
+      # 既定の資格情報で OpenFGA の認可データ・アプリのデータを直接読み書きできるので、ホスト公開は
+      # ローカルに限る（redis・openfga と同じ）。コンテナ間は postgres:5432、結合テストは localhost で繋ぐ。
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
       interval: 5s
