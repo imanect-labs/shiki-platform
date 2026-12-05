@@ -24,7 +24,10 @@ swc_ecma_transforms_typescript = "51"
 swc_ecma_transforms_base = "45"
 
 # wasmtime 上で QuickJS ゲスト wasm を駆動（fuel/メモリ/epoch 上限）。
-wasmtime = "49"
+# LTS の 48 系に置く（2026-12-04 公表の RUSTSEC-2026-0633〜0648 は 49 系に修正版が無い）。
+# 修正版の 50.0.4 / 51.0.1 以上は Rust 1.97 を要求し、rust-toolchain.toml の 1.96 では使えない。
+# ツールチェーンを 1.97 以上に上げたら最新の系へ移してよい。
+wasmtime = "48.0.11"
 
 # gRPC over UDS（双方向ストリーム・server/client 両スタブ）。
 tonic = { workspace = true }
