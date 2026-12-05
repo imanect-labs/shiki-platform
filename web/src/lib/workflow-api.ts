@@ -182,7 +182,7 @@ export async function updateWorkflow(
 
 /// 保存せず検証のみ（dnd のライブ検証・600ms debounce で呼ぶ）。
 export async function validateWorkflow(ir: WorkflowIr): Promise<ValidateResult> {
-  const res = await apiFetch("/workflows/validate", json("POST", { ir }));
+  const res = await apiFetch("/workflows/validate", { ...json("POST", { ir }), readOnly: true });
   const body = await ok<
     Omit<Schemas["ValidateWorkflowResponse"], "errors" | "warnings"> & {
       errors: ValidationError[];
@@ -223,7 +223,7 @@ export type SchedulePreview = Schemas["SchedulePreviewResponse"];
 /// スケジュールの式が次に実行する時刻を、サーバーの発火と同じ読み方で数える（ブラウザーで cron を読まない。
 /// 曜日の読み方がサーバーとずれるため）。
 export async function previewSchedule(cron: string, tz: string): Promise<SchedulePreview> {
-  const res = await apiFetch("/workflows/schedule-preview", json("POST", { cron, tz }));
+  const res = await apiFetch("/workflows/schedule-preview", { ...json("POST", { cron, tz }), readOnly: true });
   return ok<SchedulePreview>(res);
 }
 

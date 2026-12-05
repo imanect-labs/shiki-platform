@@ -308,7 +308,7 @@ export async function getMiniAppPinUpdates(pins: {
   data_views: { artifact_id: string; version: number }[];
   skill?: { artifact_id: string; version: number } | null;
 }): Promise<components["schemas"]["PinUpdatesResponse"]> {
-  return ok<components["schemas"]["PinUpdatesResponse"]>(await apiFetch("/mini-apps/pin-updates", json(pins)));
+  return ok<components["schemas"]["PinUpdatesResponse"]>(await apiFetch("/mini-apps/pin-updates", { ...json(pins), readOnly: true }));
 }
 
 /// 束ねるワークフローの版の入力の手がかり（読めたか・入力項目の並びの順・codegen）。
@@ -320,7 +320,7 @@ export async function getMiniAppWorkflowInputs(
   workflows: { artifact_id: string; version: number }[],
 ): Promise<PinnedWorkflowInputs[]> {
   const res = await ok<components["schemas"]["WorkflowInputsResponse"]>(
-    await apiFetch("/mini-apps/workflow-inputs", json({ workflows })),
+    await apiFetch("/mini-apps/workflow-inputs", { ...json({ workflows }), readOnly: true }),
   );
   return res.items;
 }
@@ -337,7 +337,7 @@ export async function checkScreenInputs(
   signal?: AbortSignal,
 ): Promise<string[]> {
   const res = await ok<components["schemas"]["ScreenInputCheckResponse"]>(
-    await apiFetch("/mini-apps/input-check", { ...json({ screen, workflows }), signal }),
+    await apiFetch("/mini-apps/input-check", { ...json({ screen, workflows }), signal, readOnly: true }),
   );
   return res.input_warnings.map((w) => w.message);
 }
@@ -386,7 +386,7 @@ export async function checkMiniAppAccess(
   id: string,
   opts: { version?: number; subjects?: ShareTarget[] } = {},
 ): Promise<AccessReport> {
-  return ok<AccessReport>(await apiFetch(`/mini-apps/${id}/access-check`, json(opts)));
+  return ok<AccessReport>(await apiFetch(`/mini-apps/${id}/access-check`, { ...json(opts), readOnly: true }));
 }
 
 /// ワークフローを使う人の権限を確かめる（作る人だけ・最新のバージョン）。
@@ -394,7 +394,7 @@ export async function checkWorkflowAccess(
   id: string,
   opts: { subjects?: ShareTarget[] } = {},
 ): Promise<AccessReport> {
-  return ok<AccessReport>(await apiFetch(`/workflows/${id}/access-check`, json(opts)));
+  return ok<AccessReport>(await apiFetch(`/workflows/${id}/access-check`, { ...json(opts), readOnly: true }));
 }
 
 /// アプリを使う人自身に足りない権限（開いているバージョン）。
