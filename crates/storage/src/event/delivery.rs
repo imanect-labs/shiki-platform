@@ -359,6 +359,7 @@ async fn has_undelivered_between(
     upto: i64,
 ) -> Result<bool, StorageError> {
     // tenant-sql: allow(台帳コンシューマの claim は全テナント横断。claim_undelivered_after と同じ範囲)
+    // org-sql: allow(台帳コンシューマの claim は org を跨ぐ。claim_undelivered_after と同じ範囲)
     let found: bool = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM storage_event_outbox o \
