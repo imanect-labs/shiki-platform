@@ -142,6 +142,39 @@ async fn setup() -> Option<PgPool> {
     Some(pool)
 }
 
+/// 専用の DB を作ってマイグレーションを当てる（生成ワーカーを spawn するテスト用）。
+///
+/// ワーカーが共有 DB のキューから他テストの run を横取りしないよう、ワーカーが見るキューを
+/// そのテストの run だけに閉じる（`worker_it.rs` の同名関数と同じ方式）。
+async fn isolated_setup(prefix: &str) -> Option<PgPool> {
+    let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return None;
+    };
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db_url)
+        .await
+        .expect("Postgres へ接続できること");
+    let name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .expect("テスト用 DB を作れること");
+    let mut url = reqwest::Url::parse(&db_url).expect("DB URL");
+    url.set_path(&name);
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(url.as_str())
+        .await
+        .expect("テスト用 DB へ接続できること");
+    sqlx::migrate!("../../migrations")
+        .run(&pool)
+        .await
+        .expect("マイグレーション適用");
+    Some(pool)
+}
+
 fn ctx(tenant: &str) -> AuthContext {
     AuthContext::new(
         Principal {
@@ -812,9 +845,16 @@ async fn event_stream_replays_appended_events() {
 /// エージェントモードのスレッドで生成ワーカーを回し、agent-core の run_agent 経路を通す。
 ///
 /// search=None なのでツールは無いが、エージェントループ自体は実行される。
+///
+/// **このテストだけ専用の DB で走らせる。** ワーカーは jobq の `chat_generation` キューから
+/// テナントを問わずジョブを取るので、共有 DB だと並行に走る他テストが `post_message` で積んだ
+/// run を先に claim してしまい、そのテストが手で行う `claim_run` が `None` を返して落ちる
+/// （db_approver_* などの flaky の原因）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_mode_worker_runs_to_done() {
-    let Some(pool) = setup().await else { return };
+    let Some(pool) = isolated_setup("threads_it_worker").await else {
+        return;
+    };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
     let store = store(&pool, Arc::new(AllowAll::new())).await;
     let gateway = stub_gateway(pool.clone());
