@@ -50,7 +50,7 @@ import {
 import * as React from "react";
 
 import type { EditorController } from "@/components/slides/slide-editor-host";
-import type { EditorState, TextKind } from "@/components/slides/editor-bridge";
+import { keepCanvasFocus, type EditorState, type TextKind } from "@/components/slides/editor-bridge";
 import { FigureControl } from "@/components/slides/slide-figure-control";
 import { TableControl } from "@/components/slides/slide-table-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
@@ -358,7 +358,12 @@ export function ThemePicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align="end" className="w-[22rem] p-3" data-testid="slide-theme-picker">
+      <PopoverContent
+        align="end"
+        className="w-[22rem] p-3"
+        onCloseAutoFocus={keepCanvasFocus}
+        data-testid="slide-theme-picker"
+      >
         <div className="grid grid-cols-3 gap-2">
           {SLIDE_THEMES.map((t) => (
             <button

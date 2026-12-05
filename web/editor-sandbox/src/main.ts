@@ -214,6 +214,23 @@ function boot() {
   let pending: number | null = null;
 
   const send = (msg: SandboxMessage) => port?.postMessage(msg);
+  // 砂箱の文書（スライドの外の余白・GrapesJS の操作バー）のクリック・Escape も親へ知らせる。
+  // スライドの中（キャンバスの文書）は watchCanvasDoc で付ける。
+  // 1 回の操作で両方の文書から届くことがあるので、続けて来た合図は 1 通にまとめる。
+  let dismissQueued = false;
+  const dismiss = () => {
+    if (dismissQueued) return;
+    dismissQueued = true;
+    setTimeout(() => {
+      dismissQueued = false;
+      send({ type: "canvas:dismiss" });
+    }, 0);
+  };
+  const dismissOnEscape = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape" && !ev.isComposing) dismiss();
+  };
+  document.addEventListener("pointerdown", dismiss, true);
+  document.addEventListener("keydown", dismissOnEscape, true);
 
   /// getHtml はラッパ（body タグ）込みで返るため剥がす（スライド HTML は body 直下の断片）。
   const currentHtml = () =>
@@ -367,14 +384,8 @@ function boot() {
     });
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
     // キャンバスの中のクリック・Escape は親の文書に届かない。親のツールバーのポップオーバーを閉じさせる。
-    doc.addEventListener("pointerdown", () => send({ type: "canvas:dismiss" }), true);
-    doc.addEventListener(
-      "keydown",
-      (ev) => {
-        if (ev.key === "Escape" && !ev.isComposing) send({ type: "canvas:dismiss" });
-      },
-      true,
-    );
+    doc.addEventListener("pointerdown", dismiss, true);
+    doc.addEventListener("keydown", dismissOnEscape, true);
     watchTableKeys(doc, editor, { editable: () => editable });
   };
   editor.on("canvas:frame:load", watchCanvasDoc);

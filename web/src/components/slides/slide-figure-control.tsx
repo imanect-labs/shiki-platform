@@ -3,7 +3,7 @@
 import { ChartColumn, Minus, Plus } from "lucide-react";
 import * as React from "react";
 
-import type { FigureState } from "@/components/slides/editor-bridge";
+import { keepCanvasFocus, type FigureState } from "@/components/slides/editor-bridge";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -119,6 +119,7 @@ export function FigureControl({
       <PopoverContent
         align="start"
         className="w-60 space-y-2 p-3"
+        onCloseAutoFocus={keepCanvasFocus}
         data-testid="slide-figure-panel"
       >
         {figure?.bar != null ? (

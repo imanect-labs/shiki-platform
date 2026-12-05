@@ -15,6 +15,7 @@
 import {
   ChevronLeft,
   ChevronRight,
+  Clock3,
   LayoutGrid,
   Maximize,
   Minimize,
@@ -38,7 +39,8 @@ const IDLE_MS = 2500;
 const PANEL_LABEL = "text-xs font-medium tracking-wider text-white/60";
 /// 発表者ビューの前へ・次へ。
 const PRESENTER_NAV =
-  "flex h-12 items-center justify-center gap-1.5 rounded-lg bg-white/[0.07] text-base font-medium text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 disabled:pointer-events-none disabled:opacity-35";
+  "flex h-12 items-center justify-center gap-1.5 rounded-lg bg-white/[0.07] text-base font-medium text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 aria-disabled:cursor-default aria-disabled:opacity-35 aria-disabled:hover:bg-white/[0.07]";
+// 端で押せない間も disabled にはしない（押した直後に押せなくなるとフォーカスが外れる。送りは端で止まる）。
 /// 経過時間の横の小さな操作（止める・再開・リセット）。
 const TIMER_BUTTON =
   "rounded-md p-1.5 text-white/55 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
@@ -265,6 +267,8 @@ export function PresentMode({
 
   React.useEffect(() => {
     if (!presenter) return;
+    // 開き直した直後に、閉じていた間の古い時刻を出さない。
+    setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [presenter]);
@@ -563,11 +567,12 @@ export function PresentMode({
                     setGrid(false);
                   }}
                   className={cn(
-                    "rounded-lg p-1 text-left ring-2 transition focus-visible:outline-none focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950",
+                    "rounded-lg p-1 text-left ring-2 transition focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950",
                     // いまのスライドは色の枠で示し、フォーカス・ホバー（白）と見分けられるようにする。
+                    // フォーカス中は色の枠の外に白い線を足す。
                     i === index
-                      ? "ring-[#6b8cff] focus-visible:ring-[#6b8cff]"
-                      : "ring-transparent hover:ring-white/25 focus-visible:ring-white",
+                      ? "ring-[#6b8cff] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[5px] focus-visible:outline-white"
+                      : "ring-transparent hover:ring-white/25 focus-visible:outline-none focus-visible:ring-white",
                   )}
                 >
                   <SlideFrame
@@ -601,7 +606,7 @@ export function PresentMode({
           {/* 発表者が手元で一番見るのは「いま何枚目か」と「何分経ったか」。操作バーは止まると隠れるので、
               位置はここに常に大きく出す。 */}
           <div className="flex items-start justify-between gap-4">
-            <div>
+            <div className="min-w-0">
               <div className={PANEL_LABEL}>経過時間</div>
               <div className="flex items-center gap-0.5">
                 <div
@@ -644,10 +649,9 @@ export function PresentMode({
                   <RotateCcw className="size-4" aria-hidden />
                 </button>
               </div>
-            </div>
-            <div className="text-center">
-              <div className={PANEL_LABEL}>時刻</div>
-              <div className="text-3xl font-semibold tabular-nums text-white/80" data-testid="present-clock">
+              {/* 手元の時計（発表の持ち時間を見る）。数字の形で分かるので見出しは付けない。 */}
+              <div className="mt-1 flex items-center gap-1.5 text-sm tabular-nums text-white/60" data-testid="present-clock">
+                <Clock3 className="size-3.5" aria-hidden />
                 {formatClock(now)}
               </div>
             </div>
@@ -688,7 +692,7 @@ export function PresentMode({
             <button
               type="button"
               onClick={() => step(-1)}
-              disabled={index === 0}
+              aria-disabled={index === 0}
               className={PRESENTER_NAV}
               data-testid="present-presenter-prev"
             >
@@ -698,7 +702,7 @@ export function PresentMode({
             <button
               type="button"
               onClick={() => step(1)}
-              disabled={index === last}
+              aria-disabled={index === last}
               className={PRESENTER_NAV}
               data-testid="present-presenter-next"
             >
