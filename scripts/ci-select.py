@@ -574,9 +574,21 @@ def shard_matrices(root: Path, members: dict[str, dict], tracked: list[str], sel
         specs = list(sel["e2e"]) if not sel["e2e_all"] and sel["e2e"] else ci_shards.e2e_specs(tracked)
     return {
         "e2e_matrix": ci_shards.e2e_matrix(specs, timings["e2e"]),
-        "coverage_matrix": ci_shards.coverage_matrix(sel["full"], ci_shards.integration_tests(root, members),
+        "coverage_matrix": ci_shards.coverage_matrix(sel["full"], coverage_targets(root, members, sel),
                                                      timings["coverage"]),
     }
+
+
+def coverage_targets(root: Path, members: dict[str, dict], sel: dict) -> list[str]:
+    """coverage ジョブが回す結合テストの target。全量は workspace の全部、選択実行は選んだパッケージの結合テストと
+    常に回す脅威テスト（ci.yml の 1 shard の経路が `-p …` と `--workspace --test …` で回すものと同じ集合）。"""
+    if sel["full"]:
+        return ci_shards.integration_tests(root, members)
+    packages = [p for p in sel.get("packages", []) if p in members]
+    if not packages:
+        return []
+    picked = set(ci_shards.integration_tests(root, {p: members[p] for p in packages}))
+    return sorted(picked | {t for _, t in ALWAYS_RUN})
 
 
 def always_run_errors(root: Path, members: dict[str, dict]) -> list[str]:

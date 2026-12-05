@@ -6,6 +6,7 @@ shard の割り当てを誤ると、テストが黙ってどの shard でも回�
 
 import importlib.util
 import json
+import math
 import re
 import subprocess
 import sys
@@ -110,6 +111,28 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(sorted(tests_of(matrix)), sorted(tests))
         self.assertEqual(len(tests_of(matrix)), len(set(tests_of(matrix))))
 
+    def test_small_selected_run_stays_one_shard(self):
+        timings = {ci_shards.COVERAGE_UNIT: 140.0, "a_it": 200.0, "b_it": 300.0}
+        self.assertEqual(ci_shards.coverage_matrix(False, ["a_it", "b_it"], timings),
+                         [{"shard": 1, "total": 1, "args": ""}])
+
+    def test_large_selected_run_is_split_like_a_full_run(self):
+        tests = [f"t{i}_it" for i in range(40)]
+        timings = {ci_shards.COVERAGE_UNIT: 140.0, **{t: 30.0 for t in tests}}  # 合計 1340 秒
+        matrix = ci_shards.coverage_matrix(False, tests, timings)
+        self.assertEqual(len(matrix), math.ceil(1340 / ci_shards.COVERAGE_SHARD_TARGET))
+        self.assertTrue(all(m["total"] == len(matrix) for m in matrix))
+        self.assertTrue(matrix[0]["args"].startswith("--lib --bins"))
+        self.assertTrue(all("--lib" not in m["args"] for m in matrix[1:]))
+        self.assertEqual(sorted(tests_of(matrix)), sorted(tests))
+        self.assertEqual(len(tests_of(matrix)), len(set(tests_of(matrix))))
+
+    def test_selected_split_is_capped(self):
+        tests = [f"t{i}_it" for i in range(100)]
+        matrix = ci_shards.coverage_matrix(False, tests, {t: 100.0 for t in tests})
+        self.assertEqual(len(matrix), ci_shards.COVERAGE_SHARDS)
+        self.assertEqual(sorted(tests_of(matrix)), sorted(tests))
+
     def test_integration_tests_follow_cargo_auto_discovery(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -205,6 +228,23 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(sorted(specs_of(mats["e2e_matrix"])), ci_shards.e2e_specs(self.tracked))
         self.assertEqual(len(mats["coverage_matrix"]), ci_shards.COVERAGE_SHARDS)
         json.dumps(mats)
+
+    def test_selected_coverage_targets_follow_the_selected_packages(self):
+        # storage を変えた PR: 依存するクレートが多く選ばれ、coverage は shard に分かれる（1 ジョブだと 45 分に当たっていた）。
+        storage = self.members["shiki-storage"]["dir"]
+        sel = ci.select(self.members, [f"{storage}/src/lib.rs"])
+        targets = ci.coverage_targets(REPO, self.members, sel)
+        self.assertIn("storage_it", targets)
+        self.assertTrue({t for _, t in ci.ALWAYS_RUN} <= set(targets))
+        matrix = ci_shards.coverage_matrix(False, targets, self.timings["coverage"])
+        self.assertGreater(len(matrix), 1)
+        self.assertLessEqual(len(matrix), ci_shards.COVERAGE_SHARDS)
+        self.assertEqual(sorted(tests_of(matrix)), targets)
+        # 葉に近いクレート 1 つの PR は今までどおり 1 shard（`-p` の軽い経路）。
+        jtd = self.members["shiki-jtd"]["dir"]
+        sel = ci.select(self.members, [f"{jtd}/src/lib.rs"])
+        mats = ci.shard_matrices(REPO, self.members, self.tracked, {**sel, "compose": False})
+        self.assertEqual(mats["coverage_matrix"], [{"shard": 1, "total": 1, "args": ""}])
 
     def test_selected_specs_are_split_and_empty_selection_runs_everything(self):
         sel = {"compose": True, "e2e_all": False, "e2e": ["a.spec.ts", "b.spec.ts"], "full": False}

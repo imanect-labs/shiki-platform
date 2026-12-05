@@ -10,7 +10,11 @@ Playwright の `--shard` はファイル名の順にテストの数で区切る�
   coverage  全量のときだけ COVERAGE_SHARDS に分ける。全 shard が同じ `--workspace` で計装ビルドし（フィーチャの
             集合を揃えて関数の識別子を一致させ、profdata を合算できるようにする）、`--test` で自分の結合テストだけを
             回す。lib / bin のユニットテストは `-p` でしか絞れないので shard 1 がまとめて持つ。shard 1 は合算と
-            report も担うので、その分を見積もりに足してから割り当てる。選択実行（PR）は今までどおり 1 ジョブ。
+            report も担うので、その分を見積もりに足してから割り当てる。
+            選択実行（PR）は、選んだ target の見積もりの合計が COVERAGE_SPLIT_AT 以下なら今までどおり 1 ジョブ
+            （`-p` で選んだパッケージだけをビルドする軽い経路）。超えたら（storage・data など多くのクレートに
+            依存される所を変えた PR）全量と同じ形で、選んだ target だけを shard に分ける（1 shard の目安
+            COVERAGE_SHARD_TARGET 秒・上限 COVERAGE_SHARDS）。1 ジョブのままだと 45 分の上限で打ち切られていた。
 
 依存は標準ライブラリのみ。検査は scripts/test_ci_shards.py。
 """
@@ -37,6 +41,11 @@ COVERAGE_SHARDS = 4
 COVERAGE_UNIT = "__unit__"
 # 表に無い結合テストの見積もり（秒）。
 COVERAGE_DEFAULT = 5.0
+# 選択実行で shard に分け始める見積もり（秒・ユニットテストを含む）。直近の PR の実測で、見積もりが 700 秒前後
+# （選んだパッケージ 1〜3 個）の 1 ジョブは 14〜29 分、1200 秒以上（9 個以上）は 29〜44 分で 45 分の上限に当たっていた。
+COVERAGE_SPLIT_AT = 900.0
+# 選択実行で分けるときの 1 shard の目安（秒）。main の全量の 1 shard（約 380 秒・12〜21 分）に近い重さにする。
+COVERAGE_SHARD_TARGET = 450.0
 # shard 1 が担う、全 target のビルド・他 shard の待ち合わせ・合算・report の見積もり（秒）。
 COVERAGE_REPORT_OVERHEAD = 120.0
 
@@ -104,11 +113,18 @@ def coverage_matrix(full: bool, tests: list[str], timings: dict[str, float],
                     shards: int = COVERAGE_SHARDS) -> list[dict]:
     """coverage の shard ごとの {shard, total, args}。args は `cargo llvm-cov --workspace` に足す target の絞り込み。
 
-    選択実行（full でない）は 1 shard で args は空（ci.yml が今までどおり選んだパッケージを回す）。"""
-    if not full:
-        return [{"shard": 1, "total": 1, "args": ""}]
+    full なら tests（workspace の全結合テスト）を shards に分ける。選択実行では tests は選んだ target（選んだ
+    パッケージの結合テスト＋常に回す脅威テスト）で、ユニットテストと合わせた見積もりが COVERAGE_SPLIT_AT 以下なら
+    1 shard で args は空（ci.yml が今までどおり選んだパッケージを `-p` で回す）。超えたら見積もりから shard の数を
+    決め、全量と同じ形（shard 1 が `--lib --bins`）で分ける。"""
     est = {t: float(timings.get(t, COVERAGE_DEFAULT)) for t in tests}
-    preload = [float(timings.get(COVERAGE_UNIT, 0.0)) + COVERAGE_REPORT_OVERHEAD] + [0.0] * (shards - 1)
+    unit = float(timings.get(COVERAGE_UNIT, 0.0))
+    if not full:
+        total = unit + sum(est.values())
+        if total <= COVERAGE_SPLIT_AT:
+            return [{"shard": 1, "total": 1, "args": ""}]
+        shards = max(2, min(shards, math.ceil(total / COVERAGE_SHARD_TARGET)))
+    preload = [unit + COVERAGE_REPORT_OVERHEAD] + [0.0] * (shards - 1)
     groups = lpt(est, shards, preload)
     out = []
     for i, g in enumerate(groups):
