@@ -46,12 +46,19 @@ const hasNestedList = (el: Element) => el.querySelector("ul, ol") !== null;
 
 /// キャンバスの DOM から取り出した断片には GrapesJS が描画のために付けた属性（部品の id・
 /// draggable・data-gjs-*・選択枠のクラス）が付いている。そのまま部品にすると保存される HTML に
-/// 残るので剥がす。
-const CANVAS_ATTR = /^(id|draggable|contenteditable|data-gjs-.*)$/i;
-function stripCanvasAttrs(root: ParentNode) {
+/// 残るので剥がす。ただし元の HTML に書かれていた id（SVG のグラデーションの参照先など）は残す
+/// （部品の attributes に id があるものが元の HTML の id。描画用の id は attributes に無い）。
+/// 途中で分けた要素の複製は、元の要素が前半に残って同じ id になるので、元の id でも外す。
+const CANVAS_ATTR = /^(draggable|contenteditable|data-gjs-.*)$/i;
+function stripCanvasAttrs(root: ParentNode, doc: Document) {
   for (const node of root.querySelectorAll("*")) {
     for (const { name } of [...node.attributes]) {
       if (CANVAS_ATTR.test(name)) node.removeAttribute(name);
+    }
+    if (node.id) {
+      const own = componentOf(node);
+      const keep = own !== undefined && own.get("attributes")?.id === node.id && !doc.getElementById(node.id);
+      if (!keep) node.removeAttribute("id");
     }
     for (const cls of [...node.classList]) {
       if (cls.startsWith("gjs-")) node.classList.remove(cls);
@@ -60,25 +67,62 @@ function stripCanvasAttrs(root: ParentNode) {
   }
 }
 
-/// 要素の中の文字数 offset の位置へキャレットを置く。
+/// キャレット位置の単位: 文字は 1 字ずつ、画像などの埋め込みは 1 つで 1（文字を持たないので）。
+const ATOMIC = "img, svg, video";
+const isAtomic = (node: Node): node is Element =>
+  node.nodeType === Node.ELEMENT_NODE && (node as Element).matches(ATOMIC);
+
+/// 要素の中身の長さ（上の単位）。
+function caretUnits(el: Element): number {
+  let units = 0;
+  const walk = (node: Node) => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) units += child.textContent?.length ?? 0;
+      else if (isAtomic(child)) units += 1;
+      else walk(child);
+    }
+  };
+  walk(el);
+  return units;
+}
+
+/// 要素の中の offset（caretUnits の単位）の位置へキャレットを置く。
 export function placeCaret(el: HTMLElement, offset: number) {
   const doc = el.ownerDocument;
   const sel = doc.getSelection();
   if (!sel) return;
   const range = doc.createRange();
-  const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   let left = offset;
-  let placed = false;
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const len = node.textContent?.length ?? 0;
-    if (left <= len) {
-      range.setStart(node, left);
-      placed = true;
-      break;
+  const find = (node: Node): boolean => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        const len = child.textContent?.length ?? 0;
+        if (left <= len) {
+          range.setStart(child, left);
+          return true;
+        }
+        left -= len;
+      } else if (isAtomic(child)) {
+        if (left === 0) {
+          range.setStartBefore(child);
+          return true;
+        }
+        left -= 1;
+        if (left === 0) {
+          // 直後に文字があれば文字の頭に置く（画像の要素は描画の後で差し替わることがあり、
+          // 要素の直後という位置だと画像の前へずれる・実測）。
+          const after = child.nextSibling;
+          if (after?.nodeType === Node.TEXT_NODE) range.setStart(after, 0);
+          else range.setStartAfter(child);
+          return true;
+        }
+      } else if (find(child)) {
+        return true;
+      }
     }
-    left -= len;
-  }
-  if (!placed) {
+    return false;
+  };
+  if (!find(el)) {
     range.selectNodeContents(el);
     if (offset > 0) range.collapse(false);
   }
@@ -148,21 +192,31 @@ export function watchListKeys(doc: Document, editor: Editor, deps: Deps) {
     tail.setEnd(el, el.childNodes.length);
     const restFrag = tail.extractContents();
     const restBlank = isBlank(restFrag);
-    stripCanvasAttrs(restFrag);
+    stripCanvasAttrs(restFrag, doc);
     const rest = htmlOf(doc, restFrag);
     // 分けた前半の末尾に残る改行は、次の項目へ移ったので要らない。
     while (el.lastChild?.nodeName === "BR") el.lastChild.remove();
-    // 色・クラスなど項目の見た目は引き継ぐ（複製して中身だけ入れ替える）。
+    // 色・クラスなど項目の見た目は引き継ぐ（複製して中身を空にする）。後ろ半分はまず DOM にだけ入れ、
+    // 前半の確定の後で部品へ読み込む（前半の部品が持っている元の id と重なって改名されないように）。
     const next = cmp.clone();
-    next.components(restBlank ? "" : deps.sanitize(rest), QUIET);
+    next.components("", QUIET);
     const added: Component | Component[] = list.components().add(next, { at: cmp.index() + 1, ...QUIET });
     const item = Array.isArray(added) ? added[0] : added;
     const nextEl = item?.getEl() as HTMLElement | undefined;
     if (!item || !nextEl) return;
+    if (!restBlank) nextEl.innerHTML = deps.sanitize(rest);
     focusAt(nextEl, 0);
     later(async () => {
       // 分けた前半を部品へ確定する（DOM はもう前半だけになっている）。
       await commit(cmp);
+      if (!restBlank) {
+        // 読み込むと子が描き直されるので、キャレットを置き直す（このキー操作のタスクの中なので、
+        // その間に打たれた文字は無い）。
+        const view = item.getView() as unknown as { syncContent?: (opts: object) => Promise<void> } | undefined;
+        await view?.syncContent?.({ force: true, ...QUIET });
+        const el2 = item.getEl() as HTMLElement | undefined;
+        if (el2) placeCaret(el2, 0);
+      }
       activate(item);
     });
   };
@@ -175,8 +229,9 @@ export function watchListKeys(doc: Document, editor: Editor, deps: Deps) {
     if (!prevEl || prev.get("removable") === false) return;
     // 前の項目の中身は部品から取る（描画用の属性が付かない）。
     const head = prev.getInnerHTML().replace(TRAILING_BR, "");
-    const joinAt = isBlank(prevEl) ? 0 : (prevEl.textContent?.length ?? 0);
-    if (joinAt > 0) el.insertAdjacentHTML("afterbegin", deps.sanitize(head));
+    // 移すかどうかは中身の有無で決める（画像だけの項目は文字数 0 でも中身がある）。
+    const joinAt = isBlank(prevEl) ? 0 : caretUnits(prevEl);
+    if (!isBlank(prevEl)) el.insertAdjacentHTML("afterbegin", deps.sanitize(head));
     prevEl.style.display = "none";
     placeCaret(el, joinAt);
     later(async () => {
@@ -189,6 +244,12 @@ export function watchListKeys(doc: Document, editor: Editor, deps: Deps) {
       prev.remove(QUIET);
       // 書いている項目は選んだまま（消した前の項目が選ばれていた場合に備えて選び直す）。
       if (cmp.parent()) editor.select(cmp);
+      // 画像を含む中身は、GrapesJS が次のタスクでもう一度描き直し、キャレットが頭へ戻る（実測）。
+      // その後でも、まだ何も打たれていなければ継ぎ目へ置き直す。
+      const settled = el.textContent;
+      window.setTimeout(() => {
+        if (el.isConnected && el.textContent === settled) placeCaret(el, joinAt);
+      }, 0);
     });
   };
 
