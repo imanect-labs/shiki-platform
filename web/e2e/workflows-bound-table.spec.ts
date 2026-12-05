@@ -185,7 +185,8 @@ async function openOnCanvas(page: Page, label: string) {
   await page.locator(".react-flow__controls-fitview").click();
   await settleViewport(page);
   const node = page.locator(".react-flow").getByText(label).first();
-  await expect(node).toBeInViewport();
+  // 一部だけ見えている状態では、クリックのときに Playwright がまたスクロールする。全体が見えるまで待つ。
+  await expect(node).toBeInViewport({ ratio: 1 });
   await node.click();
   await settleViewport(page);
 }
