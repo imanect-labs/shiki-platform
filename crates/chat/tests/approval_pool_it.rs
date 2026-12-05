@@ -96,30 +96,46 @@ impl FgaStore {
     /// 作ったストアが名前の一覧に見えるまで待つ。`OpenFgaClient::connect` は名前で引いて、見つから
     /// なければ同名のストアをもう 1 つ作るため、一覧への反映が遅れると持ち主の知らないストアが残る。
     async fn wait_listed(&self, name: &str) {
-        let http = reqwest::Client::new();
         let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let listed: serde_json::Value = http
-                .get(format!("{}/stores", self.base_url))
-                .query(&[("name", name), ("page_size", "100")])
-                .send()
-                .await
-                .expect("OpenFGA のストア一覧")
-                .json()
-                .await
-                .expect("ストア一覧の応答");
-            let seen = listed["stores"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|s| s["id"] == self.store_id.as_str()));
-            if seen {
-                return;
-            }
+        while !self.listed(name).await {
             assert!(
                 Instant::now() < deadline,
                 "作ったストア {} が名前の一覧に出てこない",
                 self.store_id
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// 名前の一覧（全ページ）に自分のストアが見えるか。`name` で絞れない OpenFGA は全ストアを返すので、
+    /// `find_store` と同じく continuation_token で最後のページまで見る（共有の OpenFGA は 100 件を超える）。
+    async fn listed(&self, name: &str) -> bool {
+        let http = reqwest::Client::new();
+        let mut continuation = String::new();
+        loop {
+            let mut query = vec![("name", name), ("page_size", "100")];
+            if !continuation.is_empty() {
+                query.push(("continuation_token", continuation.as_str()));
+            }
+            let page: serde_json::Value = http
+                .get(format!("{}/stores", self.base_url))
+                .query(&query)
+                .send()
+                .await
+                .expect("OpenFGA のストア一覧")
+                .json()
+                .await
+                .expect("ストア一覧の応答");
+            if page["stores"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|s| s["id"] == self.store_id.as_str()))
+            {
+                return true;
+            }
+            match page["continuation_token"].as_str() {
+                Some(t) if !t.is_empty() => continuation = t.to_string(),
+                _ => return false,
+            }
         }
     }
 }
