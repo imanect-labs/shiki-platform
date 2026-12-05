@@ -61,22 +61,42 @@ impl RefResolver for AllowRefs {
 
 /// テストごとの OpenFGA のストア。持ち主が抜けるときに（成功でも panic でも）消す（#990）。
 ///
+/// ストアの名前は UUID 付きで、このテストだけのもの。消すときは、知っている ID に加えて**同じ名前の
+/// ストアを全部**消す。作成の応答を失って ID を知らないストアや、`OpenFgaClient::connect` が名前で
+/// 引き損ねて作り直したストア（その ID は connect の外に出てこない）も回収するため。
+///
 /// OpenFGA の DELETE は論理削除で、API からは見えなくなるが、OpenFGA の永続化先には削除印付きの
 /// 行が残る（容量の回収は OpenFGA 側の運用の範囲）。
 struct FgaStore {
     /// 末尾の `/` を除いた接続先（`OpenFgaClient` と同じ正規化。`//stores/…` にしない）。
     base_url: String,
-    store_id: String,
+    name: String,
+    /// 作成の応答から得た ID（応答を失ったときは `None`。名前で回収する）。
+    store_id: Option<String>,
+}
+
+/// 一覧・作成・削除の 1 回の HTTP にかける上限（全体は `CLEANUP_TIMEOUT` と一覧待ちの 10 秒で縛る）。
+const FGA_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn fga_http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(FGA_REQUEST_TIMEOUT)
+        .build()
+        .expect("HTTP クライアント")
 }
 
 impl FgaStore {
-    /// ストアを作り、すぐ持ち主を返す。認可モデルの登録は、この持ち主を握ったまま
-    /// `OpenFgaClient::connect`（同じ名前のストアを見つけて使う）に任せる。モデルの登録で落ちても
-    /// ストアが残らないように、ストア作成とモデル登録を分けている。
+    /// 持ち主を先に作ってからストアを作る（作成の応答を失っても、持ち主が名前で回収する）。
+    /// 認可モデルの登録は、この持ち主を握ったまま `OpenFgaClient::connect`（同じ名前のストアを
+    /// 見つけて使う）に任せる。
     async fn create(base_url: &str, name: &str) -> FgaStore {
-        let base_url = base_url.trim_end_matches('/').to_string();
-        let resp = reqwest::Client::new()
-            .post(format!("{base_url}/stores"))
+        let mut store = FgaStore {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            name: name.to_string(),
+            store_id: None,
+        };
+        let resp = fga_http()
+            .post(format!("{}/stores", store.base_url))
             .json(&serde_json::json!({ "name": name }))
             .send()
             .await
@@ -87,83 +107,126 @@ impl FgaStore {
             resp.status()
         );
         let body: serde_json::Value = resp.json().await.expect("ストア作成の応答");
-        let store_id = body["id"].as_str().expect("ストアの id").to_string();
-        let store = FgaStore { base_url, store_id };
-        store.wait_listed(name).await;
+        store.store_id = Some(body["id"].as_str().expect("ストアの id").to_string());
+        store.wait_listed().await;
         store
     }
 
     /// 作ったストアが名前の一覧に見えるまで待つ。`OpenFgaClient::connect` は名前で引いて、見つから
-    /// なければ同名のストアをもう 1 つ作るため、一覧への反映が遅れると持ち主の知らないストアが残る。
+    /// なければ同名のストアをもう 1 つ作るため、一覧への反映が遅れるとストアが 2 つになる。
     ///
     /// 応答の保留・全ページの走査・再試行を含む待ち全体に 10 秒の期限を付ける（期限切れで panic し、
     /// 持ち主がストアを消す）。
-    async fn wait_listed(&self, name: &str) {
+    async fn wait_listed(&self) {
+        let http = fga_http();
         let waited = tokio::time::timeout(Duration::from_secs(10), async {
-            while !self.listed(name).await {
+            loop {
+                if let Ok(ids) = ids_named(&http, &self.base_url, &self.name).await {
+                    if ids.iter().any(|id| Some(id) == self.store_id.as_ref()) {
+                        return;
+                    }
+                }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         })
         .await;
         assert!(
             waited.is_ok(),
-            "作ったストア {} が 10 秒のうちに名前の一覧に出てこない",
+            "作ったストア {:?} が 10 秒のうちに名前の一覧に出てこない",
             self.store_id
         );
     }
+}
 
-    /// 名前の一覧（全ページ）に自分のストアが見えるか。`name` で絞れない OpenFGA は全ストアを返すので、
-    /// `find_store` と同じく continuation_token で最後のページまで見る（共有の OpenFGA は 100 件を超える）。
-    async fn listed(&self, name: &str) -> bool {
-        let http = reqwest::Client::new();
-        let mut continuation = String::new();
-        loop {
-            let mut query = vec![("name", name), ("page_size", "100")];
-            if !continuation.is_empty() {
-                query.push(("continuation_token", continuation.as_str()));
+/// 名前が `name` のストアの ID を全部返す。`name` で絞れない OpenFGA（v1.8.0）は全ストアを返すので、
+/// `find_store` と同じく continuation_token で最後のページまで見る（共有の OpenFGA は 100 件を超える）。
+async fn ids_named(
+    http: &reqwest::Client,
+    base_url: &str,
+    name: &str,
+) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
+    let mut continuation = String::new();
+    loop {
+        let mut query = vec![("name", name), ("page_size", "100")];
+        if !continuation.is_empty() {
+            query.push(("continuation_token", continuation.as_str()));
+        }
+        let page: serde_json::Value = http
+            .get(format!("{base_url}/stores"))
+            .query(&query)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+        for s in page["stores"].as_array().into_iter().flatten() {
+            if s["name"] == name {
+                if let Some(id) = s["id"].as_str() {
+                    ids.push(id.to_string());
+                }
             }
-            let page: serde_json::Value = http
-                .get(format!("{}/stores", self.base_url))
-                .query(&query)
-                .send()
-                .await
-                .expect("OpenFGA のストア一覧")
-                .json()
-                .await
-                .expect("ストア一覧の応答");
-            if page["stores"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|s| s["id"] == self.store_id.as_str()))
-            {
-                return true;
-            }
-            match page["continuation_token"].as_str() {
-                Some(t) if !t.is_empty() => continuation = t.to_string(),
-                _ => return false,
-            }
+        }
+        match page["continuation_token"].as_str() {
+            Some(t) if !t.is_empty() => continuation = t.to_string(),
+            _ => return Ok(ids),
         }
     }
 }
 
+/// ストアを消す。一時的な失敗（応答なし・5xx）に備えて 3 回まで試す。
+async fn delete_store(http: &reqwest::Client, base_url: &str, id: &str) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..3 {
+        match http.delete(format!("{base_url}/stores/{id}")).send().await {
+            Ok(r) if r.status().is_success() => return Ok(()),
+            Ok(r) => last = format!("status {}", r.status()),
+            Err(e) => last = e.to_string(),
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err(format!("{id}: {last}"))
+}
+
 impl Drop for FgaStore {
     fn drop(&mut self) {
-        let url = format!("{}/stores/{}", self.base_url, self.store_id);
+        let (base_url, name, known) = (
+            self.base_url.clone(),
+            self.name.clone(),
+            self.store_id.clone(),
+        );
         let deleted = isolated_db::run_detached(async move {
-            let resp = reqwest::Client::builder()
-                .timeout(isolated_db::CLEANUP_TIMEOUT)
-                .build()
-                .map_err(|e| e.to_string())?
-                .delete(url)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
-            if resp.status().is_success() {
+            let http = fga_http();
+            let mut ids: Vec<String> = known.into_iter().collect();
+            let mut errors = Vec::new();
+            // 同じ名前のストア（ID を知らないもの・作り直されたもの）も消す。
+            match ids_named(&http, &base_url, &name).await {
+                Ok(found) => ids.extend(
+                    found
+                        .into_iter()
+                        .filter(|id| !ids.contains(id))
+                        .collect::<Vec<_>>(),
+                ),
+                Err(e) => errors.push(format!("名前の一覧: {e}")),
+            }
+            for id in &ids {
+                if let Err(e) = delete_store(&http, &base_url, id).await {
+                    errors.push(e);
+                }
+            }
+            if errors.is_empty() {
                 Ok(())
             } else {
-                Err(format!("status {}", resp.status()))
+                Err(errors.join(" / "))
             }
         });
-        isolated_db::report_cleanup(&format!("OpenFGA のストア {}", self.store_id), deleted);
+        isolated_db::report_cleanup(
+            &format!("OpenFGA のストア {}（{:?}）", self.name, self.store_id),
+            deleted,
+        );
     }
 }
 
@@ -206,12 +269,12 @@ async fn setup() -> Option<(PgPool, PgPool, Arc<dyn AuthzClient>, Cleanup)> {
     )
     .await
     .expect("OpenFGA 接続");
-    // 一覧を待っても別のストアを作られたときは、それも持ち主に握らせてから落とす（どちらも消える）。
-    let _other = (fga.store_id() != store.store_id).then(|| FgaStore {
-        base_url: store.base_url.clone(),
-        store_id: fga.store_id().to_string(),
-    });
-    assert_eq!(fga.store_id(), store.store_id, "作ったストアを使う");
+    // 接続が別のストアを作っていても（成功でも失敗でも）、持ち主が同じ名前のストアを全部消す。
+    assert_eq!(
+        Some(fga.store_id()),
+        store.store_id.as_deref(),
+        "作ったストアを使う"
+    );
     let cleanup = Cleanup {
         _db: db,
         _fga: store,

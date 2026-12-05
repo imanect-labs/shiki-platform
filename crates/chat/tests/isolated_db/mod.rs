@@ -77,7 +77,7 @@ impl IsolatedDb {
 impl Drop for IsolatedDb {
     fn drop(&mut self) {
         let admin_url = self.admin_url.clone();
-        let sql = format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name);
+        let name = self.name.clone();
         let dropped = run_detached(async move {
             let admin = PgPoolOptions::new()
                 .max_connections(1)
@@ -85,12 +85,40 @@ impl Drop for IsolatedDb {
                 .connect(&admin_url)
                 .await
                 .map_err(|e| e.to_string())?;
-            let res = sqlx::query(&sql).execute(&admin).await;
+            let res = drop_after_create_settles(&admin, &name).await;
             admin.close().await;
-            res.map(|_| ()).map_err(|e| e.to_string())
+            res
         });
         report_cleanup(&format!("テスト用 DB {}", self.name), dropped);
     }
+}
+
+/// 同じ名前の `CREATE DATABASE` がまだ走っていれば終わるのを待ってから消す。
+///
+/// 持ち主は CREATE の前に作るので、CREATE の送信後・完了前にテストがキャンセルされると、サーバ側では
+/// CREATE が続いている。そのまま DROP すると空振りし、あとから DB が現れる。待ちは
+/// [`CLEANUP_TIMEOUT`]（`run_detached`）で打ち切られ、そのときは消せなかったと報告する。
+async fn drop_after_create_settles(admin: &sqlx::PgPool, name: &str) -> Result<(), String> {
+    let creating = format!("CREATE DATABASE {name}");
+    loop {
+        let busy: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE pid <> pg_backend_pid() AND state <> 'idle' AND query = $1",
+        )
+        .bind(&creating)
+        .fetch_one(admin)
+        .await
+        .map_err(|e| e.to_string())?;
+        if busy == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        .execute(admin)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// `Drop` から非同期の片付けを走らせる。別のスレッドに小さなランタイムを立てて待つ
