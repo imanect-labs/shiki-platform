@@ -361,7 +361,8 @@ pub async fn claim_undelivered_hinted(
 /// `consumer` が未配送の、`after` < id ≤ `upto` のコミット済みの行があるか（ロックを取らずに読む）。
 ///
 /// 行ロックで飛ばさないので、他の Tx が掴んでいる行も数える（[`claim_undelivered_hinted`] の
-/// `floor` の確定の前の確かめ）。
+/// `floor` の確定の前の確かめ）。未配送の行は他のコンシューマが掴んでいる末尾に集まるので、id の大きい
+/// 側から探して最初の 1 行で止める（配送済みの行を範囲の頭から読み直さない）。
 async fn has_undelivered_between(
     conn: &mut PgConnection,
     consumer: &str,
@@ -370,21 +371,21 @@ async fn has_undelivered_between(
 ) -> Result<bool, StorageError> {
     // tenant-sql: allow(台帳コンシューマの claim は全テナント横断。claim_undelivered_after と同じ範囲)
     // org-sql: allow(台帳コンシューマの claim は org を跨ぐ。claim_undelivered_after と同じ範囲)
-    let found: bool = sqlx::query_scalar(
-        "SELECT EXISTS ( \
-             SELECT 1 FROM storage_event_outbox o \
-             WHERE o.id > $2 AND o.id <= $3 AND NOT EXISTS ( \
-                 SELECT 1 FROM outbox_delivery d \
-                 WHERE d.consumer = $1 AND d.event_id = o.id \
-             ) \
-         )",
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT o.id FROM storage_event_outbox o \
+         WHERE o.id > $2 AND o.id <= $3 AND NOT EXISTS ( \
+             SELECT 1 FROM outbox_delivery d \
+             WHERE d.consumer = $1 AND d.event_id = o.id \
+         ) \
+         ORDER BY o.id DESC \
+         LIMIT 1",
     )
     .bind(consumer)
     .bind(after)
     .bind(upto)
-    .fetch_one(conn)
+    .fetch_optional(conn)
     .await?;
-    Ok(found)
+    Ok(found.is_some())
 }
 
 /// 指定コンシューマへの配送を台帳に記録する（[`claim_undelivered`] と同一 txn 内で呼ぶ）。
