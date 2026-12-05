@@ -184,10 +184,20 @@ async function openOnCanvas(page: Page, label: string) {
   await settleViewport(page);
   await page.locator(".react-flow__controls-fitview").click();
   await settleViewport(page);
-  const node = page.locator(".react-flow").getByText(label).first();
-  // 一部だけ見えている状態では、クリックのときに Playwright がまたスクロールし得る。ほぼ全体が見えるまで待つ
-  // （ズームの拡大率のため、全体が見えていても比率は 0.9999995 のような浮動小数の誤差になり、1 にはならない）。
-  await expect(node).toBeInViewport({ ratio: 0.99 });
+  const canvas = page.locator(".react-flow");
+  const node = canvas.getByText(label).first();
+  // 一部でも画面の外にあると、クリックのときに Playwright がまたスクロールし得る。ブロックの四辺がすべてキャンバスの
+  // 内側に入るまで待つ（許すのはズームの拡大率による 1px 未満の端数だけ。比率の判定は 1 にならず使えない）。
+  await expect
+    .poll(async () => {
+      const [b, c] = await Promise.all([node.boundingBox(), canvas.boundingBox()]);
+      if (!b || !c) return false;
+      const eps = 1;
+      return (
+        b.x >= c.x - eps && b.y >= c.y - eps && b.x + b.width <= c.x + c.width + eps && b.y + b.height <= c.y + c.height + eps
+      );
+    })
+    .toBe(true);
   await node.click();
   await settleViewport(page);
 }
