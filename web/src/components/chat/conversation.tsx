@@ -86,7 +86,7 @@ import { CitationSources } from "./citations/citation-sources";
 import { EvidenceTable, EvidenceToggle } from "./citations/evidence-table";
 import { SourcePanelAside, SourcePanelSheet } from "./citations/source-panel";
 import { type ToolActivityItem } from "./tool-activity";
-import { AttachmentThumb, isImageAttachment, isNodeId } from "./attachment-thumb";
+import { AttachmentThumb, isImageAttachment, normalizeNodeId } from "./attachment-thumb";
 import { StreamWaitingLine, useStreamWaiting } from "./stream-waiting";
 import { PastWorkLoading } from "./past-work-toggle";
 import {
@@ -970,9 +970,12 @@ export function Conversation({
       const attachments = m.content
         .filter((b): b is Extract<ContentBlock, { type: "file_ref" }> => b.type === "file_ref")
         // UUID でない添付（検証の導入前に API で直接書かれた値）はファイルを指せず、付け直すと
-        // サーバが 400 で断って本文も直せなくなるので外す（有効な添付は残す・#896）。
-        .filter((b) => isNodeId(b.node_id))
-        .map((b) => ({ node_id: b.node_id, name: b.name }));
+        // サーバが 400 で断って本文も直せなくなるので外す。旧表記の UUID（ハイフンなし・波括弧・
+        // urn）はサーバと同じ規則で正規形に揃えて残す（#896）。
+        .flatMap((b) => {
+          const nodeId = normalizeNodeId(b.node_id);
+          return nodeId ? [{ node_id: nodeId, name: b.name }] : [];
+        });
       const context = m.content.find(
         (b): b is Extract<ContentBlock, { type: "selection_context" }> => b.type === "selection_context",
       )?.context;
