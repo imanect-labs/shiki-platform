@@ -181,27 +181,32 @@ async fn isolated_setup(prefix: &str) -> Option<(PgPool, PgPool, String)> {
     };
     match init.await {
         Ok(pool) => Some((pool, admin, name)),
-        Err(e) => {
-            drop_database(admin, &name).await;
-            panic!("{e}");
-        }
+        Err(e) => match drop_database(admin, &name).await {
+            Ok(()) => panic!("{e}"),
+            // 元の失敗を隠さない（消せなかったことは後ろに添える）。
+            Err(drop) => panic!("{e}（テスト用 DB {name} も消せなかった: {drop}）"),
+        },
     }
 }
 
 /// テスト用 DB を消す（共有 Postgres に溜めない）。ワーカーの接続が残っていても FORCE で切る。
-async fn drop_isolated(pool: PgPool, admin: PgPool, name: &str) {
+///
+/// 消せなかったときは panic せずに返す（呼び出し側が、テスト本体の失敗を優先して報告できるように）。
+async fn drop_isolated(pool: PgPool, admin: PgPool, name: &str) -> Result<(), String> {
     // ワーカーのタスクが接続を返さないことがあるので、close は長く待たない（残りは FORCE で切る）。
     let _ = tokio::time::timeout(Duration::from_secs(5), pool.close()).await;
-    drop_database(admin, name).await;
+    drop_database(admin, name).await
 }
 
 /// 管理接続から DB を消して、管理接続も閉じる。
-async fn drop_database(admin: PgPool, name: &str) {
-    sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+async fn drop_database(admin: PgPool, name: &str) -> Result<(), String> {
+    let dropped = sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
         .execute(&admin)
         .await
-        .expect("テスト用 DB を消せること");
+        .map(|_| ())
+        .map_err(|e| e.to_string());
     admin.close().await;
+    dropped
 }
 
 /// spawn したワーカーのタスクを、成功でも panic でも抜けるときに止める。
@@ -899,9 +904,16 @@ async fn agent_mode_worker_runs_to_done() {
     let outcome = std::panic::AssertUnwindSafe(agent_mode_worker_scenario(pool.clone()))
         .catch_unwind()
         .await;
-    drop_isolated(pool, admin, &db_name).await;
+    let dropped = drop_isolated(pool, admin, &db_name).await;
     if let Err(panic) = outcome {
+        // テスト本体の失敗を優先して再送出する（DB を消せなかったことは隠さずに出力だけする）。
+        if let Err(e) = &dropped {
+            eprintln!("テスト用 DB {db_name} を消せなかった: {e}");
+        }
         std::panic::resume_unwind(panic);
+    }
+    if let Err(e) = dropped {
+        panic!("テスト用 DB {db_name} を消せなかった: {e}");
     }
 }
 
