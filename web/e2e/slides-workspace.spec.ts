@@ -133,6 +133,99 @@ test("要素を複製すると複製した側が選ばれ、続く書式は複�
   expect(await fontSize(0)).toBe(before);
 });
 
+test("図の値: 棒の長さを変えて保存され、数値の比に戻せる。工程表の帯は 12 列に収まる", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-chart").click();
+  // 閉じかけの一覧の上をクリックすると別のレイアウトを足してしまう。
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const bar = canvas.locator(".chart-bar").first();
+  await expect(bar).toHaveClass(/\bh-40\b/, { timeout: 10_000 });
+  // 図の外（見出し）を選んでいる間は押せない。
+  await canvas.locator("h2").first().click();
+  await expect(figure).toBeDisabled();
+  await expect(async () => {
+    await bar.click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await expect(page.getByTestId("slide-figure-bar-value")).toHaveText("40%");
+  await page.getByTestId("slide-figure-bar-up").click();
+  await expect(bar).toHaveClass(/\bh-45\b/);
+  await expect(page.getByTestId("slide-figure-bar-value")).toHaveText("45%");
+
+  // 再読込後も残る（クラスとして保存される）。
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 20_000 });
+  await thumbs(page).nth(1).click();
+  await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-45\b/, { timeout: 20_000 });
+
+  // 数値（40・65・100）の比に戻す。
+  await expect(async () => {
+    await canvas.locator(".chart-bar").first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-fit").click();
+  await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-40\b/);
+  await page.keyboard.press("Escape");
+
+  // 値を書き換えると、棒は数値の比に合わせ直される（40 → 100 で最大と並ぶ）。
+  const value = canvas.locator(".chart-value").first();
+  // テキスト編集（contenteditable）に入ってから打つ（入る前の打鍵は捨てられる）。
+  await expect(async () => {
+    await value.dblclick();
+    await expect(value).toHaveAttribute("contenteditable", "true", { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("100社");
+  await canvas.locator("h2").first().click();
+  await expect(value).toHaveText("100社");
+  await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-100\b/);
+
+  // 工程表: 8 列目から 5 列の帯を 1 列後ろへ → 12 列に収まるよう期間が詰まる。
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-gantt").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const last = canvas.locator(".gantt-bar").nth(2);
+  await expect(last).toHaveClass(/\bfrom-8\b/, { timeout: 10_000 });
+  await expect(async () => {
+    await last.click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  // 列番号だけでは期間が分からないので、帯の両端の上にある目盛りの文字を添える。
+  await expect(page.getByTestId("slide-figure-from-hint")).toHaveText("7〜9月");
+  await expect(page.getByTestId("slide-figure-span-hint")).toHaveText("10〜12月 まで");
+  await page.getByTestId("slide-figure-from-up").click();
+  await expect(last).toHaveClass(/\bfrom-9\b/);
+  await expect(last).toHaveClass(/\bspan-4\b/);
+  await expect(page.getByTestId("slide-figure-span-up")).toBeDisabled();
+});
+
+test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
+  await newDeck(page);
+  const warning = page.getByTestId("slide-overflow-warning");
+  await expect(page.getByTestId("slide-insert")).toBeEnabled({ timeout: 20_000 });
+  await expect(warning).toBeHidden();
+  // 箇条書き（3 項目）を重ねて、表紙の下端を越えさせる。
+  for (let i = 0; i < 6; i++) {
+    await page.getByTestId("slide-insert").click();
+    await page.getByTestId("slide-insert-list").click();
+    await expect(page.getByTestId("slide-insert-list")).toBeHidden();
+  }
+  await expect(warning).toBeVisible({ timeout: 10_000 });
+  // 元に戻して収めると消える。
+  const undo = page.getByTestId("slide-undo");
+  for (let i = 0; i < 6 && (await warning.isVisible()); i++) {
+    await undo.click();
+    await page.waitForTimeout(300);
+  }
+  await expect(warning).toBeHidden({ timeout: 10_000 });
+});
+
 test("プレゼンモード: 送り・一覧・発表者ビュー・終了", async ({ page }) => {
   await newDeck(page);
   await page.getByTestId("slide-add").click();

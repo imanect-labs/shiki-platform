@@ -91,7 +91,78 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ("small", "小さい文字"),
     ("center", "中央揃え"),
     ("grow", "cols の中でこの段を広く取る"),
+    (
+        "chart",
+        "縦棒グラフ（推移・4〜8 列）。div.chart-col を並べる",
+    ),
+    (
+        "chart-col",
+        "縦棒の 1 列（p.chart-value・div.chart-bar・p.chart-label の順）",
+    ),
+    ("chart-value", "棒の上の数値（unit 可）"),
+    ("chart-bar", "縦棒（h-N で高さ）"),
+    ("chart-label", "棒の下のラベル（年度など）"),
+    (
+        "hbars",
+        "横棒グラフ（項目の比較・3〜6 行）。div.hbar を並べる",
+    ),
+    (
+        "hbar",
+        "横棒の 1 行（p.hbar-label・div.hbar-fill・p.hbar-value の順）",
+    ),
+    ("hbar-label", "横棒の項目名"),
+    ("hbar-fill", "横棒（w-N で長さ）"),
+    ("hbar-value", "横棒の数値（unit 可）"),
+    (
+        "dim",
+        "chart-col・hbar・gantt-bar に付けて強調しない（比較の基準・過去の値）",
+    ),
+    (
+        "gantt",
+        "工程表（期間を 12 等分した列に棒を置く）。div.gantt-row を並べる",
+    ),
+    ("gantt-row", "工程表の 1 行（p.gantt-label と p.gantt-bar）"),
+    (
+        "gantt-scale",
+        "gantt-row に併記する目盛りの行（空の p.gantt-label と、from/span 付きの p で期間名）",
+    ),
+    ("gantt-label", "工程名"),
+    (
+        "gantt-bar",
+        "工程の棒（from-N・span-N で位置と長さ。中は期間など 8 字以内）",
+    ),
+    ("num", "表の数値の列（th・td に付けて右揃え）"),
+    ("total", "表の合計行（tr に付ける）"),
 ];
+
+/// 値を刻んだクラスの族（接頭辞・最大値・説明）。棒の長さや工程の位置を style を使わずに渡す。
+pub const SCALE_CLASSES: &[(&str, u32, u32, &str)] = &[
+    (
+        "h-",
+        5,
+        100,
+        "chart-bar の高さ（最大値を 100 とした割合を 5 刻み: h-5〜h-100）",
+    ),
+    (
+        "w-",
+        5,
+        100,
+        "hbar-fill の長さ（最大値を 100 とした割合を 5 刻み: w-5〜w-100）",
+    ),
+    ("from-", 1, 12, "gantt の開始列（from-1〜from-12）"),
+    ("span-", 1, 12, "gantt の長さ（span-1〜span-12・既定 1）"),
+];
+
+/// クラスが値の族に入るか（接頭辞の後が刻みに合う数で、範囲に収まる）。見本の検査に使う。
+#[cfg(test)]
+fn is_scale_class(class: &str) -> bool {
+    SCALE_CLASSES.iter().any(|(prefix, step, max, _)| {
+        class
+            .strip_prefix(prefix)
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n >= *step && n <= *max && n % step == 0)
+    })
+}
 
 /// id がカタログにあるか（閉集合の照合・fail-closed）。
 pub fn is_known_theme(id: &str) -> bool {
@@ -133,6 +204,18 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"<section class="layout-content"><h2>進め方</h2><div class="steps row"><div class="step"><p class="step-num">1</p><div><h3>可視化</h3><p>情報を一か所に集める</p></div></div><div class="step"><p class="step-num">2</p><div><h3>自動化</h3><p>定型業務を AI に任せる</p></div></div></div></section>"#,
     ),
     (
+        "縦棒",
+        r#"<section class="layout-content"><h2>導入社数は 3 年で 2.4 倍に</h2><div class="chart"><div class="chart-col dim"><p class="chart-value">750<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年度</p></div><div class="chart-col dim"><p class="chart-value">1,200<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年度</p></div><div class="chart-col"><p class="chart-value">1,800<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年度</p></div></div><p class="takeaway">紹介経由の導入が増え、営業の人数を増やさずに伸びている。</p></section>"#,
+    ),
+    (
+        "工程表",
+        r#"<section class="layout-content"><h2>6 か月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-6">上期</p><p class="from-7 span-6">下期</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-4">2か月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-5 span-4">2か月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-9 span-4">2か月</p></div></div></section>"#,
+    ),
+    (
+        "内訳表",
+        r#"<section class="layout-content"><h2>初期 3,000 万円を 2 年で回収する</h2><table><thead><tr><th>項目</th><th class="num">金額（年）</th></tr></thead><tbody><tr><td>削減効果</td><td class="num">2,000万円</td></tr><tr><td>運用費</td><td class="num">▲500万円</td></tr><tr class="total"><td>純効果</td><td class="num">1,500万円</td></tr></tbody></table></section>"#,
+    ),
+    (
         "左右分割",
         r#"<section class="layout-split"><div class="panel"><p class="eyebrow">結論</p><h2>案 B で全社展開</h2></div><div><ul><li>初期費用を 75% 抑える</li><li>立ち上げが 6 か月早い</li></ul></div></section>"#,
     ),
@@ -166,6 +249,13 @@ pub fn design_guidance() -> &'static str {
             }
             let _ = write!(s, "{class}（{desc}）");
         }
+        s.push_str("。値のクラス: ");
+        for (i, (_, _, _, desc)) in SCALE_CLASSES.iter().enumerate() {
+            if i > 0 {
+                s.push_str(" / ");
+            }
+            s.push_str(desc);
+        }
         s.push_str("。見本: ");
         for (i, (label, html)) in EXAMPLES.iter().enumerate() {
             if i > 0 {
@@ -180,13 +270,16 @@ pub fn design_guidance() -> &'static str {
              カード・heading-bar の段・数値・手順を並べた本文スライドは、最後に takeaway を 1 つ置き、並べたものから言える示唆か次の行動を\
              1 文（40 字以内）で書く（見出しの言葉や数値を繰り返さない。下半分が空いたスライドにしない）。\
              本文スライドの eyebrow には目次の番号と章名をそのまま書く（例 01 現状と課題）と、いまどこにいるかが伝わる。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
-             比較は table か cols、結論は layout-split で見せる。1 スライド 1 メッセージ・見出しは\
+             比較は table か cols、結論は layout-split で見せる。数値の推移（年度・月）は chart の縦棒、項目どうしの比較は hbars の横棒、\
+             期間の長さや重なりがあるスケジュールは gantt、費用や効果の内訳は table（数値の列に num・最後に total の行）で図にする。\
+             h-/w- は最大値を 100 とした割合を 5 刻みに丸める（例 1,250 ÷ 1,800 ≒ 69 → h-70）。数値そのものは chart-value・hbar-value に書き、1 つのグラフの値は同じ単位・0 以上でそろえる（負の値や単位の違う値は表で示す）。\
+             gantt は期間全体を 12 列に割り振り（半年なら 1 か月 = 2 列、1 年なら 1 か月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で 12 列を埋める。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\
              結論を 25 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
              以内で 1 列目を行の見出し（項目名）にする。【分量】スライドは 1280×720 で、はみ出した分は切れる。\
              見出しの下に置く部品の段は 1 つにする（カードの行の下に見出し帯の段や表を重ねない。載り切らなければスライドを分ける）。\
              stat-value は数字と unit だけ（「約」「最大」などは stat-label へ）で、数字は 4 桁以内に収まる単位を選ぶ。\
              unit は 2 字以内にし、「/年」のような期間は stat-label に書く。stat-value には必ず unit を付ける（件・社・名・% など）。\
-             合計・差・倍率・回収期間など数値どうしの関係を書くときは、書く前に検算して本文の数値と合わせる。\
+             合計・差・倍率・回収期間など数値どうしの関係を書くときは、書く前に検算して本文の数値と合わせる。「N 年で」は始点と終点の年度の差で数える（2022 年度→2026 年度は 4 年）。金額の単位は 1 つのデッキで万円・億円のどちらかにそろえ、「百」「千」だけの単位は使わない。\
              「仮置き」「TBD」のような作業用の言葉はスライドに書かない。\
              3〜4 列のカードと heading-bar の段は 1 行 12 字ほどで、要点を 1 文と、それを裏づける数値か具体例を箇条書き 2 点で書く（全体で 4〜6 行・段の高さを揃える）。\
              文の途中に <br> を入れない（折り返しは幅に合わせて自動で決まる）。目次のスライドの見出しは「目次」にする。layout-center の言い切りは 1 文だけにする。\
@@ -262,6 +355,20 @@ mod tests {
         }
     }
 
+    /// 値のクラスの族は、design.ts が刻みごとに CSS を生成している（族の接頭辞の規則がある）。
+    #[test]
+    fn 値のクラスはcssに生成規則がある() {
+        for (prefix, _, _, _) in SCALE_CLASSES {
+            assert!(
+                DESIGN_TS.contains(&format!(".{prefix}${{n}}")),
+                "値のクラス .{prefix}N の CSS が design.ts に無い"
+            );
+        }
+        assert!(is_scale_class("h-5") && is_scale_class("w-100") && is_scale_class("from-12"));
+        assert!(!is_scale_class("h-7") && !is_scale_class("w-105") && !is_scale_class("from-0"));
+        assert!(!is_scale_class("span-13") && !is_scale_class("h-") && !is_scale_class("x-5"));
+    }
+
     /// 見本は 1 つの layout section で、語彙外のクラスと style 属性を使わない。
     #[test]
     fn 見本は語彙の内側で書かれている() {
@@ -277,7 +384,10 @@ mod tests {
             for attr in html.split("class=\"").skip(1) {
                 let classes = attr.split('"').next().unwrap_or_default();
                 for c in classes.split_whitespace() {
-                    assert!(known.contains(&c), "{label}: 語彙外のクラス {c}");
+                    assert!(
+                        known.contains(&c) || is_scale_class(c),
+                        "{label}: 語彙外のクラス {c}"
+                    );
                 }
             }
         }

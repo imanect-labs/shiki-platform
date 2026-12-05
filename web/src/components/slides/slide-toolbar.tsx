@@ -14,6 +14,9 @@ import {
   AlignRight,
   Baseline,
   Bold,
+  ChartBarBig,
+  ChartColumn,
+  ChartGantt,
   ChevronDown,
   Columns2,
   Copy,
@@ -24,16 +27,20 @@ import {
   Italic,
   List,
   ListOrdered,
+  MessageSquareText,
   Minus,
   PaintBucket,
   Palette,
+  PanelTop,
   Plus,
   Quote,
   Redo2,
+  Sigma,
   Square,
   Strikethrough,
   Table2,
   Tag,
+  TextQuote,
   Trash2,
   Type,
   Underline,
@@ -44,6 +51,7 @@ import * as React from "react";
 
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import type { EditorState, TextKind } from "@/components/slides/editor-bridge";
+import { FigureControl } from "@/components/slides/slide-figure-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,6 +60,9 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -74,9 +85,31 @@ const INSERT_ICONS: Record<string, LucideIcon> = {
   columns: Columns2,
   table: Table2,
   quote: Quote,
+  "heading-bar": PanelTop,
+  statement: MessageSquareText,
+  chart: ChartColumn,
+  hbars: ChartBarBig,
+  gantt: ChartGantt,
+  breakdown: Sigma,
+  takeaway: TextQuote,
   tag: Tag,
   divider: Minus,
 };
+
+/// 挿入メニューの並び。文字 / 箱 / 強調・図（サブメニュー）/ 装飾の群に分け、項目が多い強調と図は
+/// サブメニューに畳んでメニューの丈をスライドの上に被らない高さに抑える。
+const INSERT_GROUPS: readonly (readonly string[])[] = [
+  ["heading", "subheading", "text", "list", "numbered"],
+  ["card", "stat", "columns", "table", "quote"],
+];
+const INSERT_SUBMENUS: readonly { label: string; icon: LucideIcon; ids: readonly string[]; testId: string }[] = [
+  { label: "強調", icon: PanelTop, ids: ["heading-bar", "statement", "takeaway"], testId: "slide-insert-emphasis" },
+  { label: "図", icon: ChartColumn, ids: ["chart", "hbars", "gantt", "breakdown"], testId: "slide-insert-figures" },
+];
+/// 上のどれにも入れていないブロック（タグ・区切り線など）。新しいブロックがメニューから漏れないよう残りを並べる。
+const INSERT_TAIL: readonly string[] = INSERT_BLOCKS.map((b) => b.id).filter(
+  (id) => !INSERT_GROUPS.some((g) => g.includes(id)) && !INSERT_SUBMENUS.some((m) => m.ids.includes(id)),
+);
 
 const TEXT_KINDS: { tag: TextKind; label: string; icon: LucideIcon }[] = [
   { tag: "h1", label: "タイトル", icon: Heading1 },
@@ -382,6 +415,17 @@ export function SlideToolbar({
 }) {
   const sel = state?.selection ?? null;
   const c = () => controller.current;
+  const insertItem = (id: string) => {
+    const b = INSERT_BLOCKS.find((x) => x.id === id);
+    if (!b) return null;
+    const Icon = INSERT_ICONS[b.id] ?? Square;
+    return (
+      <DropdownMenuItem key={b.id} onSelect={() => c()?.insert(b.id)} data-testid={`slide-insert-${b.id}`}>
+        <Icon aria-hidden />
+        {b.label}
+      </DropdownMenuItem>
+    );
+  };
   const text = Boolean(sel?.isText);
   const kind = TEXT_KINDS.find((k) => k.tag === sel?.tag);
   const [fillOpen, setFillOpen] = React.useState(false);
@@ -416,19 +460,25 @@ export function SlideToolbar({
               <ChevronDown className="size-3.5 opacity-60" aria-hidden />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-52" onCloseAutoFocus={(e) => e.preventDefault()}>
-            {INSERT_BLOCKS.map((b, i) => {
-              const Icon = INSERT_ICONS[b.id] ?? Square;
-              return (
-                <React.Fragment key={b.id}>
-                  {i === 5 || i === 8 ? <DropdownMenuSeparator /> : null}
-                  <DropdownMenuItem onSelect={() => c()?.insert(b.id)} data-testid={`slide-insert-${b.id}`}>
-                    <Icon aria-hidden />
-                    {b.label}
-                  </DropdownMenuItem>
-                </React.Fragment>
-              );
-            })}
+          <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-52 overflow-y-auto" onCloseAutoFocus={(e) => e.preventDefault()}>
+            {INSERT_GROUPS.map((ids, g) => (
+              <React.Fragment key={g}>
+                {g > 0 ? <DropdownMenuSeparator /> : null}
+                {ids.map((id) => insertItem(id))}
+              </React.Fragment>
+            ))}
+            <DropdownMenuSeparator />
+            {INSERT_SUBMENUS.map((m) => (
+              <DropdownMenuSub key={m.label}>
+                <DropdownMenuSubTrigger data-testid={m.testId}>
+                  <m.icon aria-hidden />
+                  {m.label}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-44">{m.ids.map((id) => insertItem(id))}</DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ))}
+            <DropdownMenuSeparator />
+            {INSERT_TAIL.map((id) => insertItem(id))}
           </DropdownMenuContent>
         </DropdownMenu>
         <Divider />
@@ -571,6 +621,7 @@ export function SlideToolbar({
             />
           </PopoverContent>
         </Popover>
+        <FigureControl figure={sel?.figure ?? null} controller={controller} />
         <Divider />
 
         <ToolButton label="要素を複製" icon={Copy} disabled={!sel || sel.isLayout} onClick={() => c()?.command("duplicate")} testId="slide-element-duplicate" />

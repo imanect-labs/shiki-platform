@@ -28,6 +28,7 @@ import {
 } from "../../src/lib/slides/design";
 import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
+import { fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
 /// サーバの書込サニタイズを通らないため、描画面へ入れる前にここでも落とす）。
@@ -136,9 +137,16 @@ function boot() {
 
   // キャンバス（スライド内）へ描画 CSS を注入する。フレームは device 切替等で再生成され得る
   // ため、load 系イベントごとに冪等に差し込み、テーマ・背景の変更で中身を差し替える。
+  /// キャンバス文書へのイベント登録（定義は状態通知の節。applyCanvasCss がフレームの差し替え後にも呼ぶ）。
+  let watchCanvasDoc: () => void = () => undefined;
   const applyCanvasCss = () => {
     const doc = editor.Canvas.getDocument();
     if (!doc?.head) return;
+    // 文節での折り返し（word-break: auto-phrase）は lang="ja" の文書でしか効かない。閲覧（srcdoc）・
+    // pptx 計測と同じ折り返しにするため、キャンバス文書にも付ける（フレームの読込の前後どちらでも付くよう、
+    // CSS を当てるたびに確かめる）。
+    if (doc.documentElement.lang !== "ja") doc.documentElement.lang = "ja";
+    watchCanvasDoc();
     let style = doc.getElementById("shiki-slide-base");
     if (!style) {
       style = doc.createElement("style");
@@ -219,10 +227,26 @@ function boot() {
   const tagOf = (cmp: Component | undefined | null): string =>
     String(cmp?.get("tagName") ?? "").toLowerCase();
 
+  /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか。スライドの地（wrapper）は
+  /// overflow: hidden なので、はみ出した分は閲覧・発表・pptx のどれでも切れて見えない。
+  /// 子孫の矩形が地の外（1px の誤差は許す）に出ているかで測る。
+  const measureOverflow = (): boolean => {
+    const root = editor.Canvas.getBody();
+    if (!root || !currentId) return false;
+    const box = root.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return false;
+    for (const el of root.querySelectorAll<HTMLElement>("*")) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      if (r.bottom > box.bottom + 1 || r.right > box.right + 1) return true;
+    }
+    return false;
+  };
+
   /// 選択要素の計算済みスタイルから、ツールバーに出す書式の状態を読む。
   const readState = (): EditorState => {
     const um = editor.UndoManager;
-    const base = { canUndo: um.hasUndo(), canRedo: um.hasRedo(), editable };
+    const base = { canUndo: um.hasUndo(), canRedo: um.hasRedo(), editable, overflow: measureOverflow() };
     const cmp = editor.getSelected();
     const el = cmp?.getEl() as HTMLElement | undefined;
     if (!cmp || !el || !el.ownerDocument?.defaultView) return { ...base, selection: null };
@@ -258,6 +282,7 @@ function boot() {
         italic: q("italic", cs.fontStyle === "italic"),
         underline: q("underline", cs.textDecorationLine.includes("underline")),
         strike: q("strikeThrough", cs.textDecorationLine.includes("line-through")),
+        figure: readFigure(cmp),
       },
     };
   };
@@ -272,22 +297,61 @@ function boot() {
   };
 
   // コンポーネント/スタイルの全変更を 1 本のフックで拾う（rte:disable = テキスト編集の確定）。
-  editor.on("component:add component:remove component:update style:change rte:disable", () => {
+  // 元に戻す/やり直しは component:update を出さない変更（図の値のクラス）も戻すので、ここで確定する。
+  editor.on("component:add component:remove component:update style:change rte:disable undo redo", () => {
     scheduleChange();
     pushState();
   });
-  editor.on("component:toggled rte:enable undo redo update", pushState);
+  editor.on("component:toggled rte:enable update", pushState);
 
-  // テキスト編集中のキャレット移動・文字選択でも書式表示を追う。
-  editor.on("canvas:frame:load", () => {
-    // 文節での折り返し（word-break: auto-phrase）は lang="ja" の文書でしか効かない。閲覧（srcdoc）・
-    // pptx 計測と同じ折り返しにするため、キャンバス文書にも付ける。
+  // 選択要素の操作バー（上へ・移動・複製・削除）は既定では要素の真上に出る。棒グラフの棒のような
+  // 細い要素では真上の値の文字に被り、その文字を押せなくなるので、要素より狭い幅しか取れない
+  // ときは要素の右（右端なら左）の横に逃がす。
+  editor.on("canvas:tools:update", (opts: { type?: string }) => {
+    if (opts?.type !== "global") return;
+    const bar = editor.Canvas.getToolbarEl();
+    const tools = bar?.parentElement;
+    if (!bar || !tools) return;
+    const w = tools.offsetWidth;
+    const bw = bar.offsetWidth;
+    if (bw === 0 || w >= bw + 24) return;
+    const canvasW = editor.Canvas.getElement()?.clientWidth ?? 0;
+    const roomRight = canvasW - (tools.offsetLeft + w);
+    bar.style.top = "0px";
+    bar.style.left = roomRight >= bw + 8 ? `${w + 6}px` : `${-bw - 6}px`;
+  });
+
+  // グラフの値（chart-value / hbar-value）を書き換えたら、棒の長さを数値の比に合わせ直す
+  // （数字と棒が食い違ったまま残らないように。値が読めない・単位が揃わないときは触らない）。
+  let editingFigureValue: { cmp: Component; text: string } | null = null;
+  editor.on("rte:enable", () => {
+    const cmp = editor.getSelected();
+    editingFigureValue =
+      cmp && isFigureValue(cmp) ? { cmp, text: cmp.getEl()?.textContent ?? "" } : null;
+  });
+  editor.on("rte:disable", () => {
+    const edited = editingFigureValue;
+    editingFigureValue = null;
+    if (!edited || !editable || (edited.cmp.getEl()?.textContent ?? "") === edited.text) return;
+    if (fitFigure(edited.cmp)) {
+      scheduleChange();
+      pushState();
+    }
+  });
+
+  // テキスト編集中のキャレット移動・文字選択でも書式表示を追う。キャンバス文書ごとに 1 度だけ付ける
+  // （canvas:frame:load はこの登録より先に済んでいることがあるので、スライドの読込でも確かめる）。
+  const watchedDocs = new WeakSet<Document>();
+  watchCanvasDoc = () => {
     const doc = editor.Canvas.getDocument();
-    if (doc) doc.documentElement.lang = "ja";
-    doc?.addEventListener("selectionchange", () => {
+    if (!doc || watchedDocs.has(doc)) return;
+    watchedDocs.add(doc);
+    doc.addEventListener("selectionchange", () => {
       if (rteEditing()) pushState();
     });
-  });
+  };
+  editor.on("canvas:frame:load", watchCanvasDoc);
+  watchCanvasDoc();
 
   // 要素選択（選択→AI 指示・Task 11.10）。選択要素の HTML 抜粋を親へ通知する。
   editor.on("component:selected", (cmp: { toHTML?: () => string }) => {
@@ -611,6 +675,25 @@ function boot() {
         await commitRte();
         retag(msg.tag);
         break;
+      case "figure": {
+        const selected = editor.getSelected();
+        if (selected && editable) {
+          stepFigure(selected, msg);
+          // クラスの差し替えは component:update を出さないので、確定は明示する。
+          scheduleChange();
+        }
+        pushState();
+        break;
+      }
+      case "figure:fit": {
+        const selected = editor.getSelected();
+        if (selected && editable) {
+          await commitRte();
+          if (fitFigure(selected)) scheduleChange();
+        }
+        pushState();
+        break;
+      }
       case "flush":
         await flushCurrent();
         break;

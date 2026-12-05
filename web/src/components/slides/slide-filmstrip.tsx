@@ -56,7 +56,7 @@ export function LayoutGallery({
   onPick: (html: string) => void;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-2" data-testid="slide-layout-gallery">
+    <div className="grid grid-cols-3 gap-2 md:grid-cols-4" data-testid="slide-layout-gallery">
       {SLIDE_LAYOUTS.map((l) => (
         <button
           key={l.id}
@@ -425,7 +425,7 @@ function SlideFilmstripImpl({
                 <ChevronDown className="-ml-1.5 size-3 opacity-60" aria-hidden />
               </Button>
             </PopoverTrigger>
-            <PopoverContent side="right" align="end" className="w-[30rem] p-3 max-md:w-[calc(100vw-1.5rem)]">
+            <PopoverContent side="right" align="end" className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]">
               <div className="mb-2 text-sm font-medium">レイアウトを選んで追加</div>
               <LayoutGallery
                 theme={theme}

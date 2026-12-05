@@ -18,6 +18,23 @@ export interface ExportReport {
   rasterized: number;
 }
 
+/// 図の部品（棒グラフ・工程表）の選択状態。値はクラス（h-/w-/from-/span-）が持つ。
+export interface FigureState {
+  /// 棒の長さ（chart-bar の h- / hbar-fill の w-・5〜100）。棒を選んでいなければ null。
+  bar: number | null;
+  /// 工程表の帯の開始列・列数（from- / span-・1〜12）。帯を選んでいなければ null。
+  from: number | null;
+  span: number | null;
+  /// 帯の開始列・終わりの列の上にある目盛りの文字（`4〜6月` など）。目盛りの行が無い・その列に
+  /// 目盛りが無ければ null。
+  fromLabel: string | null;
+  endLabel: string | null;
+  /// グラフ（chart / hbars）の中を選んでいるか。
+  fit: boolean;
+  /// そのグラフの値がすべて読めて単位が揃い、棒を数値の比に合わせられるか。
+  fittable: boolean;
+}
+
 /// 選択要素の書式（砂箱 editor-sandbox/src/bridge.ts と対）。
 export interface SelectionState {
   tag: string;
@@ -34,12 +51,15 @@ export interface SelectionState {
   italic: boolean;
   underline: boolean;
   strike: boolean;
+  figure: FigureState | null;
 }
 
 export interface EditorState {
   canUndo: boolean;
   canRedo: boolean;
   editable: boolean;
+  /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
+  overflow: boolean;
   selection: SelectionState | null;
 }
 
@@ -68,6 +88,9 @@ export type HostMessage =
   | { type: "format"; name: FormatName }
   | { type: "style"; prop: "font-size" | "color" | "text-align" | "background-color"; value: string | null }
   | { type: "text-kind"; tag: TextKind }
+  /// 図の値の増減（棒は 5% 単位の段数、帯は列数）。連打でも古い値を基準に上書きしないよう増減で送る。
+  | { type: "figure"; bar?: number; from?: number; span?: number }
+  | { type: "figure:fit" }
   | { type: "flush" }
   | {
       type: "export:run";
@@ -94,6 +117,31 @@ const shortString = (v: unknown, max = 64): v is string => typeof v === "string"
 const CSS_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([0-9.,%\s/]+\)|transparent)$/i;
 const TEXT_ALIGNS = new Set(["left", "right", "center", "justify", "start", "end"]);
 const safeColor = (v: string) => (CSS_COLOR.test(v) ? v : "transparent");
+
+/// 範囲内の整数か（図のクラス値の検証）。
+const intIn = (v: unknown, min: number, max: number): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+
+/// 目盛りの文字の上限（砂箱が切り詰めて送る長さ）。
+const FIGURE_LABEL_MAX = 24;
+
+/// 図の選択状態を検証する。形や値域が崩れていれば「図ではない」（null）として扱い、
+/// 書式状態の残り（取り消し・太字など）は捨てない。
+function parseFigure(value: unknown): FigureState | null {
+  if (typeof value !== "object" || value === null) return null;
+  const f = value as Record<string, unknown>;
+  const opt = (v: unknown, min: number, max: number) => (v === null ? null : intIn(v, min, max) ? v : undefined);
+  const bar = opt(f.bar, 5, 100);
+  const from = opt(f.from, 1, 12);
+  const span = opt(f.span, 1, 12);
+  if (bar === undefined || from === undefined || span === undefined) return null;
+  if (typeof f.fit !== "boolean" || typeof f.fittable !== "boolean") return null;
+  const label = (v: unknown) => (v === null ? null : typeof v === "string" && v.length <= FIGURE_LABEL_MAX ? v : undefined);
+  const fromLabel = label(f.fromLabel);
+  const endLabel = label(f.endLabel);
+  if (fromLabel === undefined || endLabel === undefined) return null;
+  return { bar, from, span, fromLabel, endLabel, fit: f.fit, fittable: f.fittable };
+}
 
 /// 書式状態を検証する（型・長さが合わなければ破棄＝null。色・揃えは許した書式だけを通す）。
 function parseState(value: unknown): EditorState | null {
@@ -129,9 +177,12 @@ function parseState(value: unknown): EditorState | null {
       italic: s.italic as boolean,
       underline: s.underline as boolean,
       strike: s.strike as boolean,
+      figure: parseFigure(s.figure),
     };
   }
-  return { canUndo: v.canUndo, canRedo: v.canRedo, editable: v.editable, selection };
+  // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
+  const overflow = v.overflow === true;
+  return { canUndo: v.canUndo, canRedo: v.canRedo, editable: v.editable, overflow, selection };
 }
 
 /// HTML ペイロードの上限（暴走・メモリ圧迫の遮断。1 スライドとして十分大きい）。
