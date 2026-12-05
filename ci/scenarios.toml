@@ -231,6 +231,7 @@ e2e = [
     "composer-create.spec.ts",
     "slide-ai-edit.spec.ts",
     "slide-conversation-drafts.spec.ts",
+    "slides-editor-bridge-origin.spec.ts",
     "slides-editor.spec.ts",
     "slides-export.spec.ts",
     "slides-workspace.spec.ts",
