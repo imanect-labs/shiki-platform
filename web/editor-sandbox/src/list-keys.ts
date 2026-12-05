@@ -281,8 +281,8 @@ export function watchListKeys(doc: Document, editor: Editor, deps: Deps) {
       const before = doc.createRange();
       before.setStart(el, 0);
       before.setEnd(range.startContainer, range.startOffset);
-      // 字下げの空白（整形された HTML）は見えないので先頭とみなす。改行・画像が前にあれば先頭ではない。
-      if (before.toString().trim() !== "" || before.cloneContents().querySelector("img, br")) return;
+      // 字下げの空白（整形された HTML）は見えないので先頭とみなす。改行・画像・図・動画が前にあれば先頭ではない。
+      if (before.toString().trim() !== "" || before.cloneContents().querySelector(`${ATOMIC}, br`)) return;
       const prev = cmp.index() > 0 ? cmp.parent()?.components().at(cmp.index() - 1) : undefined;
       const prevEl = prev?.getEl();
       if (!isListItem(prev) || !prevEl || hasNestedList(prevEl)) return;
