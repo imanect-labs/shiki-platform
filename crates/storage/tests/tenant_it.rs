@@ -19,7 +19,7 @@
 )]
 
 use serde_json::{json, Value};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use storage::tenant::{
     validate_workflow_retention_days, TenantStore, MAX_WORKFLOW_RETENTION_DAYS,
@@ -356,10 +356,11 @@ impl IsolatedDb {
             .execute(&admin)
             .await
             .expect("create database");
-        let url = format!("{}/{name}", base.rsplit_once('/').expect("db url").0);
+        // DB 名だけを差し替える（URL の文字列加工だと、クエリにあるポート・認証・TLS の指定が落ちる）。
+        let options: PgConnectOptions = base.parse().expect("db url");
         let pool = PgPoolOptions::new()
             .max_connections(4)
-            .connect(&url)
+            .connect_with(options.database(&name))
             .await
             .expect("connect isolated");
         sqlx::migrate!("../../migrations")
