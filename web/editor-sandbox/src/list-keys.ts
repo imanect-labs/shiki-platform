@@ -235,13 +235,24 @@ export function watchListKeys(doc: Document, editor: Editor, deps: Deps) {
     prevEl.style.display = "none";
     placeCaret(el, joinAt);
     later(async () => {
-      // つないだ中身を部品へ写してから前の項目を消す（同じタスクの中で両方を済ませ、保存・元に戻すで
-      // 前の項目だけが消えた状態を作らない）。写すと子が描き直されるので、キャレットを置き直す
-      // （このキー操作のタスクの中なので、その間に打たれた文字は無い）。
+      // 部品も同じように、前の項目の子を書いている項目の頭へ移す（HTML から読み直さず、部品そのものを
+      // 移す）。読み直すと、前の項目の部品が持つ元の id と重なって GrapesJS に改名され、SVG の
+      // url(#id) などの参照が切れる。移した子は書いている項目の id として数えられるので、下の写しでも
+      // 改名されず同じ部品が使い回される（元に戻すでも同じ部品が前の項目へ戻る）。
+      const html = el.innerHTML;
+      const kids = isBlank(prevEl) ? [] : prev.components().models.slice();
+      if (kids.length) {
+        prev.components().remove(kids, { temporary: true, ...QUIET } as never);
+        cmp.components().add(kids, { at: 0, ...QUIET });
+      }
+      // 部品を移すと GrapesJS が子を描き直すので、キー操作の時点の中身（その後に打たれた文字を含む）へ戻す。
+      if (el.innerHTML !== html) el.innerHTML = html;
+      // 前の項目を消し、つないだ中身を部品へ写す（同じタスクの中で両方を済ませ、保存・元に戻すで
+      // 前の項目だけが消えた状態を作らない）。写すと子が描き直されるので、キャレットを置き直す。
+      prev.remove(QUIET);
       const view = cmp.getView() as unknown as { syncContent?: (opts: object) => Promise<void> } | undefined;
       await view?.syncContent?.({ force: true, ...QUIET });
       placeCaret(el, joinAt);
-      prev.remove(QUIET);
       // 書いている項目は選んだまま（消した前の項目が選ばれていた場合に備えて選び直す）。
       if (cmp.parent()) editor.select(cmp);
       // 画像を含む中身は、GrapesJS が次のタスクでもう一度描き直し、キャレットが頭へ戻る（実測）。
@@ -285,7 +296,9 @@ export function watchListKeys(doc: Document, editor: Editor, deps: Deps) {
       if (before.toString().trim() !== "" || before.cloneContents().querySelector(`${ATOMIC}, br`)) return;
       const prev = cmp.index() > 0 ? cmp.parent()?.components().at(cmp.index() - 1) : undefined;
       const prevEl = prev?.getEl();
-      if (!isListItem(prev) || !prevEl || hasNestedList(prevEl)) return;
+      // 図（SVG）・動画を含む項目へはつながない。その部品は描画用の属性を持つ作りで、書いている
+      // 項目へ移すと保存結果に混ざる（GrapesJS もそうした項目を文字の部品にしない）。
+      if (!isListItem(prev) || !prevEl || hasNestedList(prevEl) || prevEl.querySelector("svg, video")) return;
       ev.preventDefault();
       ev.stopPropagation();
       join(cmp, el, prev);
