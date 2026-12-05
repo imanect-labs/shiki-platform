@@ -156,8 +156,11 @@ async function hideFromList(page: Page, hidden: string): Promise<{ hits: () => n
 /// キャンバスの表示位置（fitView のアニメーション）が落ち着くまで待つ。200 ミリ秒をおいた 2 回の読みが同じになるまで。
 /// `expect.poll` は 1 回目をすぐ呼ぶので、1 回目は基準を記録するだけにして、200 ミリ秒後の 2 回目から比べる
 /// （直前に読んだ値と同じ描画フレームで比べると、ズームの途中でも止まったと見てしまう）。
+/// キャンバスの初回描画（ワークフローとレイアウトの取得）は poll の外で待つ（poll の既定 5 秒に描画まで含めない）。
 async function settleViewport(page: Page) {
-  const read = () => page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
+  const viewport = page.locator(".react-flow__viewport");
+  await viewport.waitFor({ state: "attached" });
+  const read = () => viewport.evaluate((el) => (el as HTMLElement).style.transform);
   let prev: string | undefined;
   await expect
     .poll(
