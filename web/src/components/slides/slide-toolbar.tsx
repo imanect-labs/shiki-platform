@@ -52,6 +52,7 @@ import * as React from "react";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import type { EditorState, TextKind } from "@/components/slides/editor-bridge";
 import { FigureControl } from "@/components/slides/slide-figure-control";
+import { TableControl } from "@/components/slides/slide-table-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import {
@@ -428,6 +429,7 @@ export function SlideToolbar({
     );
   };
   const text = Boolean(sel?.isText);
+  const cell = sel?.tag === "td" || sel?.tag === "th";
   const kind = TEXT_KINDS.find((k) => k.tag === sel?.tag);
   const [fillOpen, setFillOpen] = React.useState(false);
   const [colorOpen, setColorOpen] = React.useState(false);
@@ -629,14 +631,16 @@ export function SlideToolbar({
             </PopoverContent>
           </Popover>
           <FigureControl figure={sel?.figure ?? null} controller={controller} />
+          <TableControl table={sel?.table ?? null} controller={controller} />
           <Divider />
 
-          <ToolButton label="要素を複製" icon={Copy} disabled={!sel || sel.isLayout} onClick={() => c()?.command("duplicate")} testId="slide-element-duplicate" />
+          {/* 表のセルは単独で複製・削除しない（行・列の単位で表メニューから行う）。 */}
+          <ToolButton label="要素を複製" icon={Copy} disabled={!sel || sel.isLayout || cell} onClick={() => c()?.command("duplicate")} testId="slide-element-duplicate" />
           <ToolButton
             label="要素を削除"
             shortcut="Delete"
             icon={Trash2}
-            disabled={!sel || sel.isLayout}
+            disabled={!sel || sel.isLayout || cell}
             onClick={() => c()?.command("delete")}
             testId="slide-element-delete"
           />

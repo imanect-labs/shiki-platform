@@ -152,3 +152,76 @@ test("箇条書きは Enter で次の項目になり、先頭の Backspace で�
     page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("ul > li"),
   ).toHaveText(["一・つ目", "二つ目", "三つ目"], { timeout: 20_000 });
 });
+
+test("表のセルを直接直せ、Tab でセルを移り、行と列を足して消せる", async ({ page }) => {
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [
+            {
+              id: crypto.randomUUID(),
+              html:
+                '<section class="layout-content"><h2>比較</h2><table><thead><tr><th>項目</th><th>案 A</th></tr></thead>' +
+                "<tbody><tr><td>費用</td><td>100</td></tr></tbody></table></section>",
+            },
+          ],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-table")}.slide`);
+  await page.goto(`/slides/${id}`);
+
+  const canvas = page
+    .frameLocator('[data-testid="slide-editor-frame"]')
+    .frameLocator("iframe.gjs-frame");
+  const rows = canvas.locator("tbody tr");
+  await expect(rows).toHaveCount(1, { timeout: 20_000 });
+
+  // セルをダブルクリックして書き足し、Tab で次のセルへ。最後のセルの Tab は行を足して移る。
+  await canvas.locator("td").nth(1).dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" 万円");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("期間");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("3 か月");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).locator("td")).toHaveText(["費用", "100 万円"]);
+  await expect(rows.nth(1).locator("td")).toHaveText(["期間", "3 か月"]);
+
+  // ツールバーの表メニューで、選んだセルの右に列を足し、その列を消す。見出しの行の上には足せない。
+  await canvas.locator("th").nth(0).click();
+  await page.getByTestId("slide-table").click();
+  await expect(page.getByTestId("slide-table-row-above")).toBeDisabled();
+  await page.getByTestId("slide-table-col-right").click();
+  await expect(canvas.locator("thead th")).toHaveCount(3);
+  await expect(rows.nth(1).locator("td")).toHaveText(["期間", "", "3 か月"]);
+  // 閉じる途中（アニメーション中）のメニューは押しても開き直さないので、閉じ切ってから開く。
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.getByTestId("slide-table").click();
+  await page.getByTestId("slide-table-col-delete").click();
+  await expect(canvas.locator("thead th")).toHaveCount(2);
+
+  // 本文の行を消すと残りの行が詰まり、フィルムストリップ（保存された内容）にも出る。
+  await rows.nth(0).locator("td").nth(0).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.getByTestId("slide-table").click();
+  await page.getByTestId("slide-table-row-delete").click();
+  await expect(rows).toHaveCount(1);
+  await canvas.locator("body").click({ position: { x: 10, y: 10 } });
+  await expect(
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("tbody td"),
+  ).toHaveText(["期間", "3 か月"], { timeout: 20_000 });
+});
