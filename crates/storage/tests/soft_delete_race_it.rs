@@ -374,15 +374,18 @@ async fn create_after_soft_delete_holds_the_folder_is_not_found() {
 async fn create_folder_and_move_into_it_do_not_deadlock() {
     let Some(c) = setup().await else { return };
     let ctx = new_member(&c).await;
-    // 祖先 a の id < 親 p の id になるまで作り直す（移動が a を先に押さえる並び）。
-    let a = new_folder(&c, &ctx, None, "a").await;
-    let mut p = new_folder(&c, &ctx, Some(a), "p0").await;
-    for i in 1.. {
+    // 祖先 a の id < 親 p の id の組を用意する（移動が a を先に押さえる並び）。a と p を組で作り直すので、
+    // 1 回で当たる確率は 1/2 で、試行の回数は a の値によらない（20 回外れる確率は 2^-20）。
+    let mut pair = None;
+    for i in 0..20 {
+        let a = new_folder(&c, &ctx, None, &format!("a{i}")).await;
+        let p = new_folder(&c, &ctx, Some(a), "p").await;
         if a < p {
+            pair = Some((a, p));
             break;
         }
-        p = new_folder(&c, &ctx, Some(a), &format!("p{i}")).await;
     }
+    let (a, p) = pair.expect("a < p の組が 20 回のうちに作れること");
     let moved = new_folder(&c, &ctx, None, "m").await;
 
     // 作成と同じ名前の行を、別の接続で commit せずに入れておく（作成の node の挿入が一意索引で待つ）。
