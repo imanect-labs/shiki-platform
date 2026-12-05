@@ -307,3 +307,66 @@ fn failed_events_reads_ids_and_statuses() {
     assert!(failed_events(&serde_json::json!({ "successes": [] })).is_empty());
     assert!(failed_events(&Value::Null).is_empty());
 }
+
+/// 送り先が接続を受けたまま応答しない（ヘッダを返さない・ボディを途中で止める）ときも、
+/// 送信は期限で打ち切られて戻る（生成・会計の完了を止めない）。
+#[tokio::test]
+async fn ingest_gives_up_when_endpoint_stalls() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for partial_body in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            if partial_body {
+                // ヘッダと本文の一部だけ返して止まる。
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 207 Multi-Status\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"succ",
+                    )
+                    .await;
+            }
+            tokio::time::sleep(std::time::Duration::from_mins(1)).await;
+            drop(sock);
+        });
+        let cfg = LangfuseConfig {
+            base_url: format!("http://{addr}"),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+        };
+        let client = LangfuseClient::new(reqwest::Client::new(), &cfg)
+            .with_timeout(std::time::Duration::from_millis(200));
+
+        let tags = vec!["rag:zero".to_string()];
+        let started = std::time::Instant::now();
+        let rejected = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.annotate_trace(TraceAnnotation {
+                trace_id: "trace-abc",
+                annotation_id: "msg-stall",
+                tags: &tags,
+                scores: &[],
+            }),
+        )
+        .await
+        .expect("期限で打ち切られて戻る");
+        assert!(rejected.is_empty());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "partial_body={partial_body}: {:?}",
+            started.elapsed()
+        );
+        // record_generation も同じ ingest を通る。
+        let started = std::time::Instant::now();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.record_generation(trace("gen-stall", true)),
+        )
+        .await
+        .expect("期限で打ち切られて戻る");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+}

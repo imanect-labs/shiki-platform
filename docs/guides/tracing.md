@@ -110,7 +110,8 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
    ので、**必ず次の手順で api の完了ログを同じ番号で引き**、あれば届いた・無ければ届かなかったと判断する。
 3. **届いていれば api の完了ログを同じ番号で引く。** `| json | fields_inquiry_id="<番号>"`（完了ログ `request`）。
    そこにある `trace_id` で、Tempo（TraceQL `{ trace:id = "<trace_id>" }`、または `{ span.shiki.inquiry_id = "<番号>" }`）と、
-   本文検索なら `rag_search_log`（`trace_id` 列）を引く。
+   本文検索なら `rag_search_log`（`trace_id` 列）を引く。Tempo の span は OTLP のエクスポートが有効なときだけある。
+   無効な構成（既定の compose）では Tempo は引けないので、同じ `trace_id` で監査ログ・`llm_usage`・Langfuse を引く。
 4. **trace_id で監査ログを引く。** どの利用者・どのファイルへの操作だったかは監査ログで確かめる（閲覧権限の範囲で）。
    監査ログの突合には api 発行の trace_id を使い、ブラウザ由来の値（問い合わせ番号を含む）は使わない。
 
@@ -144,7 +145,11 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 ## できる範囲
 
 - api の入口の span（`http_request`）で、ルート別の所要時間・status・5xx が見える。
-- trace_id は常に api が発行し、監査ログ・Langfuse と突合できる。
+- trace_id は常に api が発行し、監査ログ・LLM 会計（`llm_usage`）・Langfuse と突合できる。OTel を無効にした構成
+  （`OTLP_ENDPOINT` が空。compose の既定）でも、api がリクエストごとに同じ形式（16 進 32 桁）で採番して、完了ログ・
+  監査ログ・LLM 会計・Langfuse に同じ値を載せる。
+- span（Tempo の TraceQL での検索・内訳）は OTLP のエクスポートを有効にしたときだけ残る。既定構成で調べるときは、
+  api の完了ログ（`request`）か監査ログの `trace_id` を起点に、監査ログ・`llm_usage`・Langfuse を引く。
 - サンプリングは api 側だけで決める（`OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`、既定は全量）。
 - BFF が発行する問い合わせ番号から、Web の記録・ブラウザの受信時間（名前検索・本文検索）・api の完了ログと span を辿れる。
 
