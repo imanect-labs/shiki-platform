@@ -779,28 +779,34 @@ async fn isolated_setup(prefix: &str) -> Option<(PgPool, IsolatedDb)> {
     Some((pool, db))
 }
 
-/// 専用 DB の持ち主は、接続を握ったままテストが panic しても DB を消す（#990 の回帰）。
+/// 専用 DB の持ち主は、接続が握られたままテストが panic しても DB を消す（#990 の回帰）。
 /// 片付けが `Drop` から外れると、ほかのテストは通ったまま DB だけが溜まるので、ここで直接確かめる。
+///
+/// 接続は親タスクが握り続ける（持ち主より先に返らないようにする）。子タスクは持ち主だけを持って
+/// わざと panic し、その panic の内容まで確かめる（ほかの理由の panic で通らないように）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn isolated_db_is_dropped_even_when_the_test_panics_holding_a_connection() {
+    const MESSAGE: &str = "わざと落とす（片付けの確認）";
     let Ok(admin_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         return;
     };
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (pool, db) = isolated_setup("chat_drop_on_panic")
+        .await
+        .expect("専用 DB を作れること");
+    let name = db.name().to_string();
+    let held = pool.acquire().await.expect("接続を借りられること");
     let outcome = tokio::spawn(async move {
-        let (pool, db) = isolated_setup("chat_drop_on_panic")
-            .await
-            .expect("専用 DB を作れること");
-        tx.send(db.name().to_string()).unwrap();
-        let _held = pool.acquire().await.expect("接続を借りられること");
-        panic!("わざと落とす（片付けの確認）");
+        let _db = db;
+        panic!("{MESSAGE}");
     })
     .await;
-    assert!(
-        outcome.expect_err("本体は panic する").is_panic(),
-        "本体は panic で終わる"
-    );
-    let name = rx.await.expect("専用 DB の名前");
+    let payload = outcome.expect_err("子タスクは panic する").into_panic();
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied());
+    assert_eq!(message, Some(MESSAGE), "わざと起こした panic で終わる");
+
     let admin = PgPoolOptions::new()
         .max_connections(1)
         .connect(&admin_url)
@@ -812,7 +818,12 @@ async fn isolated_db_is_dropped_even_when_the_test_panics_holding_a_connection()
         .await
         .unwrap();
     admin.close().await;
-    assert_eq!(left, 0, "panic のあとも専用 DB {name} が消えていること");
+    assert_eq!(
+        left, 0,
+        "接続が握られたままでも、panic のあと専用 DB {name} が消えていること"
+    );
+    // 接続は持ち主が消えるまで握っていた（FORCE で切られている）。
+    drop(held);
 }
 
 /// どの要求にも 400 を返す OpenAI 互換のエンドポイント（プロバイダの拒否を再現する）。

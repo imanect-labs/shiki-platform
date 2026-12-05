@@ -95,23 +95,43 @@ impl Drop for IsolatedDb {
 /// `Drop` から非同期の片付けを走らせる。別のスレッドに小さなランタイムを立てて待つ
 /// （テストのランタイムの中では `block_on` できないため）。[`CLEANUP_TIMEOUT`] を過ぎたら諦めて
 /// `Err` を返す。
+///
+/// 期限は 2 段で守る。ランタイムの中では `timeout` で Future を打ち切り、ランタイムは
+/// `shutdown_background` で、DNS の解決などのブロッキング処理の終わりを待たずに捨てる。呼び出し側は
+/// スレッドを `join` せず、結果を期限付きで受け取る（それでも戻らないスレッドは置いていく）。
 pub(crate) fn run_detached<F>(fut: F) -> Result<(), String>
 where
     F: Future<Output = Result<(), String>> + Send + 'static,
 {
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
+        let result = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|e| e.to_string())?
-            .block_on(async {
-                tokio::time::timeout(CLEANUP_TIMEOUT, fut)
-                    .await
-                    .unwrap_or_else(|_| Err(format!("{CLEANUP_TIMEOUT:?} 待っても終わらない")))
-            })
-    })
-    .join()
-    .unwrap_or_else(|_| Err("片付けのスレッドが panic した".into()))
+        {
+            Ok(rt) => {
+                let result = rt.block_on(async {
+                    tokio::time::timeout(CLEANUP_TIMEOUT, fut)
+                        .await
+                        .unwrap_or_else(|_| Err(format!("{CLEANUP_TIMEOUT:?} 待っても終わらない")))
+                });
+                rt.shutdown_background();
+                result
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = tx.send(result);
+    });
+    // ランタイム内の期限に、立ち上げと後始末のぶんの余裕を足して待つ。
+    match rx.recv_timeout(CLEANUP_TIMEOUT + Duration::from_secs(5)) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "{CLEANUP_TIMEOUT:?} 待っても片付けのスレッドが戻らない"
+        )),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("片付けのスレッドが panic した".into())
+        }
+    }
 }
 
 /// 片付けの失敗を知らせる。テスト本体が既に落ちているときは、元の失敗を隠さないよう panic せずに
