@@ -397,13 +397,18 @@ async fn ingest_gives_up_when_endpoint_stalls() {
                     secret_key: "sk".into(),
                 };
                 let (http, ingest_timeout) = if reqwest_first {
+                    // ループバックのスタブに直接届くよう、環境のプロキシ設定は使わない。
                     let http = reqwest::Client::builder()
+                        .no_proxy()
                         .timeout(Duration::from_millis(200))
                         .build()
                         .unwrap();
                     (http, Duration::from_secs(3))
                 } else {
-                    (reqwest::Client::new(), Duration::from_millis(200))
+                    (
+                        reqwest::Client::builder().no_proxy().build().unwrap(),
+                        Duration::from_millis(200),
+                    )
                 };
                 let client = LangfuseClient::new(http, &cfg).with_timeout(ingest_timeout);
                 warnings.0.lock().unwrap().clear();
@@ -432,12 +437,15 @@ async fn ingest_gives_up_when_endpoint_stalls() {
                 let case =
                     format!("{call} partial_body={partial_body} reqwest_first={reqwest_first}");
 
-                got_req
+                // 印の待ちにも期限を掛ける（要求がスタブに届かないときもテストを止めずに落とす）。
+                tokio::time::timeout(Duration::from_secs(2), got_req)
                     .await
+                    .unwrap_or_else(|_| panic!("{case}: 要求が期限内に届かない"))
                     .unwrap_or_else(|_| panic!("{case}: 要求が届いていない"));
                 if partial_body {
-                    sent_partial
+                    tokio::time::timeout(Duration::from_secs(2), sent_partial)
                         .await
+                        .unwrap_or_else(|_| panic!("{case}: 部分応答を期限内に送れない"))
                         .unwrap_or_else(|_| panic!("{case}: 部分応答を送れていない"));
                 }
                 assert!(

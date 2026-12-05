@@ -54,7 +54,9 @@ services:
     ports:
       # LLM の会話プレビュー（Langfuse の保存先 DB）や業務データを持ち、既定の資格情報は dev 用の固定値なので、
       # ホスト公開はローカルに限る（#812 と同じ）。コンテナ間は compose 網内で届き、結合テストは localhost で繋ぐ。
-      # 別の端末から繋ぐ配備では POSTGRES_BIND を変え、接続元の制限と配備固有の POSTGRES_PASSWORD を設定する。
+      # 別の端末から繋ぐ配備では POSTGRES_BIND を変える前に、接続元の制限と配備固有のパスワードを設定する。
+      # POSTGRES_PASSWORD は初回の初期化時にしか効かない（既存の postgres-data ではロールのパスワードは変わらない）ので、
+      # 既存の DB では `ALTER ROLE ... PASSWORD` で変え、依存サービスの接続設定を揃え、新しいパスワードで繋がることを確かめてから公開する。
       - "${POSTGRES_BIND:-127.0.0.1}:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
@@ -518,15 +520,7 @@ services:
   langfuse:
     restart: unless-stopped
     image: langfuse/langfuse:2
-    # ホストの外へ公開する配備（LANGFUSE_BIND がループバック以外）で dev 用の固定資格情報のまま
-    # 起動しないよう、ガードを挟んでから本来の entrypoint を呼ぶ（entrypoint を上書きすると image の
-    # CMD が消えるので command も明示する）。
-    entrypoint: ["dumb-init", "--", "/shiki/guard-remote-bind.sh", "./web/entrypoint.sh"]
-    command: ["node", "./web/server.js", "--keepAliveTimeout", "110000"]
-    volumes:
-      - ./langfuse/guard-remote-bind.sh:/shiki/guard-remote-bind.sh:ro
     environment:
-      SHIKI_LANGFUSE_BIND: ${LANGFUSE_BIND:-127.0.0.1}
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/langfuse
       NEXTAUTH_URL: ${LANGFUSE_NEXTAUTH_URL:-http://localhost:3002}
       NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-langfuse-dev-secret}
@@ -541,8 +535,9 @@ services:
     ports:
       # チャットの入力・応答のプレビューが保存され、既定の資格情報は dev 用の固定値なので、ホスト公開は
       # ローカルに限る（#812 と同じ）。gateway はコンテナ間（langfuse:3000）で送る。別の端末から見る配備では
-      # LANGFUSE_BIND を変え、接続元の制限（FW・VPN 等）と配備固有の LANGFUSE_INIT_* / NEXTAUTH_SECRET / SALT を必ず設定する
-      # （資格情報が dev の既定値のままなら guard-remote-bind.sh が起動を止める）。
+      # LANGFUSE_BIND を変える前に、接続元の制限（FW・VPN 等）と配備固有の LANGFUSE_INIT_* / NEXTAUTH_SECRET / SALT を
+      # 設定する。LANGFUSE_INIT_* は初回起動時にしか効かない（既存の DB では管理者パスワード・API キーは変わらない）ので、
+      # 既存の DB を使うなら Langfuse の画面で管理者パスワードを変え、旧 API キーを失効させ、新しいキーを gateway に渡してから公開する。
       - "${LANGFUSE_BIND:-127.0.0.1}:3002:3000"
     depends_on:
       postgres:
