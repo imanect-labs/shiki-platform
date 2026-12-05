@@ -45,6 +45,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const LIST_LIMIT = 6;
 /// 入力の値 1 つを出す長さの上限。
 const VALUE_CHARS = 160;
+/// 表示名を出す長さの上限（文字）。表示名は作成者が自由に書けて長さの上限が無いので、超えた分は畳み、参照名・版・
+/// 実データの注意を押し下げない（全文は「全文を表示」で開く）。
+const DISPLAY_NAME_CHARS = 60;
 /// 画面に戻ってきたときに読み直す間隔の下限（ミリ秒）。
 const RELOAD_GAP_MS = 1_000;
 
@@ -285,7 +288,7 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
     <div className="mb-2 space-y-2.5 text-[13px]" data-testid="try-workflow-summary" data-state="ready">
       {preview.can_try ? (
         <p className="text-foreground [overflow-wrap:anywhere]">
-          ワークフロー「<b>{title}</b>」の v{preview.version} を試運転します。
+          ワークフロー<WorkflowTitle name={title} quoted />の v{preview.version} を試運転します。
         </p>
       ) : (
         // 閲覧のみは起動の入口が断る。決め手なので先頭で言う（下は何を頼まれたかの記録として残す）。入口は承認の時点の
@@ -300,7 +303,9 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
       <dl className="divide-y rounded-lg border bg-card/60 text-[12px]">
         {preview.can_try ? null : (
           <Row label="ワークフロー">
-            <span className="font-medium text-foreground">{title}</span>
+            <span className="font-medium text-foreground [overflow-wrap:anywhere]">
+              <WorkflowTitle name={title} />
+            </span>
           </Row>
         )}
         {/* 表示名は作成者が自由に書けて一意でもないので、取り違えないよう参照名（テナントで一意）を並べて出す。 */}
@@ -546,6 +551,35 @@ function Effects({ preview, places }: { preview: TryPreview; places: Map<string,
 }
 
 // ── 部品 ───────────────────────────────────────────────────
+
+/// ワークフローの名前（表示名）。長いものは先頭だけ出して畳み、「全文を表示」で開く（全文は title にも入れる）。
+/// `quoted` は見出しの文の中で「」で括って太字にする（ボタンは括弧の外に置く）。
+function WorkflowTitle({ name, quoted = false }: { name: string; quoted?: boolean }) {
+  const [open, setOpen] = React.useState(false);
+  const chars = Array.from(name);
+  const long = chars.length > DISPLAY_NAME_CHARS;
+  const text = long && !open ? `${chars.slice(0, DISPLAY_NAME_CHARS).join("")}…` : name;
+  const label = (
+    <span data-testid="try-workflow-title" title={long ? name : undefined} className={quoted ? "font-bold" : undefined}>
+      {text}
+    </span>
+  );
+  return (
+    <>
+      {quoted ? <>「{label}」</> : label}
+      {long ? (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="mx-1 rounded text-[12px] font-normal text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {open ? "畳む" : "全文を表示"}
+        </button>
+      ) : null}
+    </>
+  );
+}
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (

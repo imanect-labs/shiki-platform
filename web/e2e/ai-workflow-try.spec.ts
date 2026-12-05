@@ -326,6 +326,47 @@ test("スクリプトを含む版のカードは中でできることを出し�
   await expect(scopes).toContainText("スキルは、この中でスキルが決めた範囲だけ");
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await decline(page);
+
+  // 表示名の無い版は参照名を主に出し、参照名の行は重ねて出さない。
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = null;
+    await route.fulfill({ response: res, json: body });
+  });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  await expect(summary).toContainText(`ワークフロー「${name}」の v1 を試運転します。`);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveCount(0);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await decline(page);
+
+  // 長い表示名は先頭だけ出して畳み、参照名・版・実データの注意を押し下げない。全文は開いて読める。
+  const longName = `経費の申請${"とても長い表示名".repeat(100)}`;
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = longName;
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  const title = summary.getByTestId("try-workflow-title");
+  await expect(title).toHaveText(`${Array.from(longName).slice(0, 60).join("")}…`);
+  await expect(title).toHaveAttribute("title", longName);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveText(name);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toBeInViewport();
+  if (SHOTS) await page.getByTestId("approval-card").screenshot({ path: `${SHOTS}/try-approval-card-long-name-390.png` });
+  const more = summary.getByRole("button", { name: "全文を表示" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveText(longName);
+  await summary.getByRole("button", { name: "畳む" }).click();
+  await expect(title).not.toHaveText(longName);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await decline(page);
   expect(await runsOf(page, id)).toHaveLength(0);
 });
 
