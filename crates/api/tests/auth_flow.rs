@@ -498,6 +498,7 @@ fn state_with_store(config: AppConfig, store: Arc<dyn api::session::SessionStore
         workflow_summaries,
         workflow_layout,
         workflow_approvals,
+        webhooks: None,
         audit: audit_rec,
         workflow_runs: None,
         directory,

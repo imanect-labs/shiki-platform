@@ -18,7 +18,8 @@ sed -n '/^  <ジョブ ID>:/,/^  [a-z-]*:$/p' .github/workflows/ci.yml | grep -E
 ```
 
 PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.claude/**` のみの変更では changes ジョブが重量ジョブを
-すべて skip し、`changes`・`quality`・`ci-ok` だけが走る（required check の `ci-ok` が pending のまま固着しないため）。
+すべて skip し、`changes`・`quality`・`ci-ok` と、選択を持たない軽いジョブ（`sdk`・`eval-app-builder`・`querylint`）だけが走る
+（required check の `ci-ok` が pending のまま固着しないため）。
 **チェックが 0 件なら CI は起動していない**（コンフリクトか未登録）。
 
 **マージは `ci-ok` が緑になってからマージキューに入れる。** PR は変更から選んだテストだけを回し、マージキュー
@@ -37,6 +38,7 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 | Web | `pnpm install --frozen-lockfile`<br>`pnpm gen:api`<br>`pnpm lint`<br>`pnpm build` | `web/` 差分 |
 | Python | `cd ingestion-worker && uv sync --frozen`<br>`uv run ruff check .`<br>`uv run pytest -m "not slow" -q` | `ingestion-worker/` 差分 |
 | Tabular runner | `cargo fmt --manifest-path crates/tabular/runner/Cargo.toml --check`<br>`cargo clippy --manifest-path crates/tabular/runner/Cargo.toml --release -- -D warnings`<br>`cargo build --manifest-path crates/tabular/runner/Cargo.toml --release`<br>→ `SHIKI_TABULAR_RUNNER=crates/tabular/runner/target/release/shiki-tabular-runner cargo test -p shiki-tabular --test runner_adversarial_it` | `crates/tabular/` 差分 |
+| querylint | `querylint --config ci/querylint.toml`（入れ方: `cargo install --locked --git https://github.com/imanect-labs/querylint --rev 086913fd69fb612596c29f3f0ffbde26c3d0f38c querylint`。版は ci.yml の `QUERYLINT_REV`） | 常に（CI は変更の選択に依らず毎回回す）。下記「querylint」節 |
 | compose smoke | `bash deploy/compose/smoke-bff.sh` | 認証・起動経路・compose 定義の変更時 |
 | Keycloak User Profile smoke | `bash deploy/compose/smoke-keycloak-user-profile.sh`（compose の Keycloak 相手。`KC=` で URL 指定可） | `deploy/keycloak/` 差分・Keycloak admin REST 経路（`crates/api/src/keycloak_admin.rs`）の変更時 |
 | Web E2E | `references/verify.md` 参照 | `web/` 差分（CI は下記「テストの選択」の spec だけを回す） |
@@ -50,6 +52,31 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 - **`cargo build --all` は不要**。CI では廃止済み（`clippy --all-targets` が全ターゲットの型検査を兼ねる）。
 - **rust ジョブは compose 非依存** = env ゲートされた結合テストはスキップされ、実質ユニットのみ走る。結合テストは coverage ジョブと compose ジョブが担保する。ローカルで IT も回すなら下記「結合テスト」節の env を与える。
 - **doctest は nextest が実行しない**。coverage 側（`cargo llvm-cov --all`）で走るため、doctest を書いたら `cargo test --doc` を別途回す。
+
+## querylint（SQL の構文木検査・#1418）
+
+[querylint](https://github.com/imanect-labs/querylint)（社内発の OSS）が、sqlx に渡した SQL を PostgreSQL のパーサで読み、
+次を検査する。規則と限界は querylint の README、shiki の設定は `ci/querylint.toml`（出力は日本語）。
+
+- `scope/*`: tenant 表・org 表の参照ごとに `tenant_id = <パラメータ>`・`org = <パラメータ>` が **AND の等式として**
+  あるか（`OR` の下・サブクエリだけにある条件・`IS NOT NULL` は条件とみなさない）。字句の tenant-sql gate より厳しく、org も見る。
+- `safety/*`: WHERE の無い UPDATE / DELETE、アプリのコードの TRUNCATE / DROP。
+- `correctness/*`: `= NULL` 等（error）、NULL を含み得る列への `NOT IN (SELECT …)`・ORDER BY の無い LIMIT（warn・落とさない）。
+- `schema/*`: migration に無い表・列、既定値の無い `NOT NULL` 列を省いた INSERT（error）。
+- `performance/*`: 先頭が `%` の LIKE、索引列を関数で包んだ条件、索引の先頭列を使わない絞り込み（warn・落とさない）。
+- `injection/*`: 値を埋め込む `format!` で組み立てた SQL（error）、その他の実行時組み立て（warn）。
+  `const` とリテラルだけの `format!`（`let` 経由も含む）は SQL に復元して他の検査にかける。
+  識別子だけを埋め込む正当な `format!` は、理由を添えて `// querylint: allow(injection/format-sql) <理由>`。
+
+既存の指摘は `ci/querylint-baseline.json` に載っていて、**新しい指摘**と**直したのにベースラインに残る指摘**で落ちる。
+
+- **新しい指摘が出た**: 条件を足す。JOIN 先も `AND o.tenant_id = u.tenant_id` のように明示する（外部キーを根拠には
+  通さない）。正当な例外は、呼び出しの直前 3 行以内に `// querylint: allow(<規則 ID かパック名>) <理由>`
+  （tenant・org なら従来の `// tenant-sql: allow(<理由>)`・`// org-sql: allow(<理由>)` も可）。理由は必須。
+- **既存の指摘を直した**（stale と出る）: `querylint --config ci/querylint.toml --update-baseline`
+  でベースラインから消してコミットする。**新しい指摘をベースラインに足して通すのは禁止**（レビューで差分を見る）。
+- 全指摘を見る: `--all`。静的に見えない動的 SQL（`format!` 等）の位置: `--list-dynamic`。
+- **版を上げる**: ci.yml の `QUERYLINT_REV` と上の入れ方を揃えて上げ、新しい規則の指摘を見てからベースラインを作り直す。
 
 ## テストの選択と対応表（CI が回すものを決める表）
 

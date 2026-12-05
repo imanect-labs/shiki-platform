@@ -387,6 +387,9 @@ impl CapabilityNodeExecutor {
             .unwrap_or_else(|| self.http_allowlist.clone());
         let binding = DestinationBinding::new(primary);
         let host = check_destination(url, &binding).map_err(map_denied)?;
+        if super::http::is_self_host(&host, &self.self_hosts) {
+            return Err(PortError::forbidden(super::http::SELF_HOST_DENIED));
+        }
         // 二段目: secret 利用時は global allowlist も AND（設定時のみ・空なら secret 束縛で十分）。
         if secret_hosts.is_some() && !self.http_allowlist.is_empty() {
             let global = DestinationBinding::new(self.http_allowlist.clone());

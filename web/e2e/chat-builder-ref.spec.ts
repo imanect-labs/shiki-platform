@@ -68,7 +68,7 @@ test.describe("作ったものの参照カード", () => {
       { label: "ワークフロー", open: "エディタで開く", href: `/workflows/${REFS[0].id}` },
       { label: "テーブル", open: "テーブルを開く", href: `/data/${REFS[1].id}` },
       { label: "保存ビュー", open: "ビューを開く", href: null },
-      { label: "ミニアプリ", open: "アプリを開く", href: `/apps/${REFS[3].id}` },
+      { label: "ミニアプリ", open: "エディタで開く", href: `/apps/${REFS[3].id}?edit=1` },
     ];
     for (const [i, want] of expected.entries()) {
       const card = cards.nth(i);

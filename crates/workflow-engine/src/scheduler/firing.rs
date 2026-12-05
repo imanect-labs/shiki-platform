@@ -114,7 +114,50 @@ struct PendingRow {
     cause_run_id: Option<Uuid>,
     workflow_id: Option<Uuid>,
     live: bool,
+    /// 今のトリガの source・受け口の束縛・filter（Webhook の発火の確かめ直しに使う）。
+    source: Option<String>,
+    scope_webhook: Option<String>,
+    filter: Option<Json<Value>>,
+    /// Webhook の発火（`event_id` が負）のときの受信の受け口。
+    delivery_webhook: Option<String>,
 }
+
+impl PendingRow {
+    /// Webhook の受信の発火（`event_id = -webhook_delivery.id`・engine.md §5.7.4 の 6.）を、今のトリガでまだ起こして
+    /// よいか: トリガが今も `webhook.received` で同じ受け口を指し、ペイロードが今の filter に合う。pending の間に版を
+    /// 替えて、同じ番号のトリガがほかの受け口・ほかの種類になったときに、古い受信で起こさない（BUG-75 と同じ考え方）。
+    /// Webhook でない発火は常に true。
+    fn webhook_still_admits(&self, payload: &Value) -> bool {
+        if self.event_id >= 0 {
+            return true;
+        }
+        self.source.as_deref() == Some(crate::vocab::EventSource::WebhookReceived.as_str())
+            && self.scope_webhook.is_some()
+            && self.scope_webhook == self.delivery_webhook
+            && super::store::trigger_filter_admits(
+                self.filter.as_ref().map(|j| &j.0),
+                payload,
+                &self.tenant_id,
+                &self.trigger_id,
+            )
+    }
+}
+
+/// 再試行の候補を読む SQL（後ろに WHERE の条件と並びを足す）。Webhook の発火は受信の記録（`-event_id`）を引く。
+const PENDING_SELECT: &str = "\
+    SELECT f.tenant_id, f.trigger_id, f.event_id, f.payload, f.cause_run_id, t.workflow_id, \
+           coalesce(t.enabled AND r.status = 'enabled' AND t.version = r.enabled_version, \
+                    false) AS live, \
+           t.source, t.scope_webhook, t.spec->'filter' AS filter, \
+           d.webhook_id::text AS delivery_webhook \
+      FROM trigger_firing f \
+      LEFT JOIN workflow_trigger t \
+        ON t.tenant_id = f.tenant_id AND t.trigger_id = f.trigger_id \
+      LEFT JOIN workflow_registration r \
+        ON r.tenant_id = f.tenant_id AND r.workflow_id = t.workflow_id \
+      LEFT JOIN webhook_delivery d \
+        ON f.event_id < 0 AND d.tenant_id = f.tenant_id AND d.id = -f.event_id \
+     WHERE f.outcome = 'pending' ";
 
 /// 由来の run から引いた鎖（由来の run を含めた祖先ワークフロー）と、由来の run。
 pub(super) struct Cause {
@@ -350,26 +393,21 @@ impl SchedulerStore {
 
     /// 起動に一時失敗した firing のうち時刻の来たものを再試行する（スケジューラの tick から呼ぶ）。
     ///
-    /// トリガが無効化・削除された firing は `skipped` にする（無効化したワークフローを再試行で起こさない）。
+    /// トリガが無効化・削除された firing は `skipped` にする（無効化したワークフローを再試行で起こさない）。Webhook の
+    /// 受信の発火は、トリガが今も同じ受け口を指し、ペイロードが今の filter に合うことも確かめ直す。
     pub async fn retry_pending_firings(
         &self,
         now: DateTime<Utc>,
         tenant_scope: Option<&str>,
         launcher: &dyn RunLauncher,
     ) -> Result<RetryReport, SchedulerStoreError> {
-        let rows: Vec<PendingRow> = sqlx::query_as(
-            "SELECT f.tenant_id, f.trigger_id, f.event_id, f.payload, f.cause_run_id, t.workflow_id, \
-                    coalesce(t.enabled AND r.status = 'enabled' AND t.version = r.enabled_version, \
-                             false) AS live \
-             FROM trigger_firing f \
-             LEFT JOIN workflow_trigger t \
-               ON t.tenant_id = f.tenant_id AND t.trigger_id = f.trigger_id \
-             LEFT JOIN workflow_registration r \
-               ON r.tenant_id = t.tenant_id AND r.workflow_id = t.workflow_id \
-             WHERE f.outcome = 'pending' AND f.next_attempt_at <= $1 \
+        // querylint: allow(scope) scheduler の再試行は全テナントの pending を走査する（`tenant_scope` で絞れる）。
+        // 1 件ずつの起動は行の tenant と、トリガの workflow_id から引いた org で行う
+        let rows: Vec<PendingRow> = sqlx::query_as(&format!(
+            "{PENDING_SELECT} AND f.next_attempt_at <= $1 \
                AND (($2::text IS NULL) OR (f.tenant_id = $2)) \
-             ORDER BY f.next_attempt_at LIMIT $3",
-        )
+             ORDER BY f.next_attempt_at LIMIT $3"
+        ))
         .bind(now)
         .bind(tenant_scope)
         .bind(RETRY_BATCH)
@@ -378,72 +416,108 @@ impl SchedulerStore {
         .map_err(map_db)?;
         let mut report = RetryReport::default();
         for row in rows {
-            let mut tx = self.db.begin().await.map_err(map_db)?;
-            // 並行 tick と直列化し、まだ再試行を待っているかを読み直す。
-            let state: Option<(String, i32)> = sqlx::query_as(
-                "SELECT outcome, attempts FROM trigger_firing \
-                 WHERE tenant_id = $1 AND trigger_id = $2 AND event_id = $3 FOR UPDATE",
-            )
-            .bind(&row.tenant_id)
-            .bind(&row.trigger_id)
-            .bind(row.event_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(map_db)?;
-            let Some((outcome, attempts)) = state else {
-                tx.rollback().await.map_err(map_db)?;
-                continue;
-            };
-            let workflow_id = match row.workflow_id {
-                Some(w) if outcome == "pending" && row.live => w,
-                _ => {
-                    if outcome == "pending" {
-                        sqlx::query(
-                            "UPDATE trigger_firing SET outcome = 'skipped', payload = NULL, \
-                                 next_attempt_at = NULL \
-                             WHERE tenant_id = $1 AND trigger_id = $2 AND event_id = $3",
-                        )
-                        .bind(&row.tenant_id)
-                        .bind(&row.trigger_id)
-                        .bind(row.event_id)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(map_db)?;
-                    }
-                    tx.commit().await.map_err(map_db)?;
-                    continue;
-                }
-            };
-            let t = EventTriggerRef {
-                tenant_id: row.tenant_id.clone(),
-                trigger_id: row.trigger_id.clone(),
-                workflow_id,
-            };
-            let payload = row.payload.map_or(Value::Null, |j| j.0);
-            let out = self
-                .launch_and_record(
-                    &mut tx,
-                    &t,
-                    row.event_id,
-                    &payload,
-                    row.cause_run_id,
-                    attempts,
-                    launcher,
-                )
-                .await?;
-            tx.commit().await.map_err(map_db)?;
-            match out {
-                FireOutcome::Fired(_) => report.fired += 1,
-                FireOutcome::GaveUp => report.gave_up.push(GaveUpFiring {
-                    tenant_id: t.tenant_id,
-                    trigger_id: t.trigger_id,
+            let (tenant_id, trigger_id, event_id) =
+                (row.tenant_id.clone(), row.trigger_id.clone(), row.event_id);
+            match self.retry_one(row, launcher).await? {
+                Some((FireOutcome::Fired(_), _)) => report.fired += 1,
+                Some((FireOutcome::GaveUp, workflow_id)) => report.gave_up.push(GaveUpFiring {
+                    tenant_id,
+                    trigger_id,
                     workflow_id,
-                    event_id: row.event_id,
+                    event_id,
                 }),
                 _ => {}
             }
         }
         Ok(report)
+    }
+
+    /// pending の firing 1 件を、時刻を待たずに再試行と同じ経路で起こす（Webhook の受信の commit の直後・
+    /// engine.md §5.7.4 の 7.）。scheduler の再試行と同じ行を取り合っても、行ロックで 1 回だけ起動する。
+    ///
+    /// 起こさなかった（もう処理済み・行が無い・トリガが無効など）なら `None`。
+    pub async fn fire_pending_now(
+        &self,
+        tenant_id: &str,
+        trigger_id: &str,
+        event_id: i64,
+        launcher: &dyn RunLauncher,
+    ) -> Result<Option<FireOutcome>, SchedulerStoreError> {
+        // org-sql: allow(発火の行は tenant と trigger_id で決まり、org はトリガの workflow_id から決まる)
+        let row: Option<PendingRow> = sqlx::query_as(&format!(
+            "{PENDING_SELECT} AND f.tenant_id = $1 AND f.trigger_id = $2 AND f.event_id = $3"
+        ))
+        .bind(tenant_id)
+        .bind(trigger_id)
+        .bind(event_id)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(map_db)?;
+        let Some(row) = row else { return Ok(None) };
+        Ok(self.retry_one(row, launcher).await?.map(|(out, _)| out))
+    }
+
+    /// 再試行の 1 件（行ロック → まだ待っているか → 起こしてよいか → 起動と記録）。起動を試みたら結果とワークフロー。
+    async fn retry_one(
+        &self,
+        mut row: PendingRow,
+        launcher: &dyn RunLauncher,
+    ) -> Result<Option<(FireOutcome, Uuid)>, SchedulerStoreError> {
+        let mut tx = self.db.begin().await.map_err(map_db)?;
+        // 並行 tick と直列化し、まだ再試行を待っているかを読み直す。
+        let state: Option<(String, i32)> = sqlx::query_as(
+            "SELECT outcome, attempts FROM trigger_firing \
+             WHERE tenant_id = $1 AND trigger_id = $2 AND event_id = $3 FOR UPDATE",
+        )
+        .bind(&row.tenant_id)
+        .bind(&row.trigger_id)
+        .bind(row.event_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        let Some((outcome, attempts)) = state else {
+            tx.rollback().await.map_err(map_db)?;
+            return Ok(None);
+        };
+        let payload = row.payload.take().map_or(Value::Null, |j| j.0);
+        let workflow_id = match row.workflow_id {
+            Some(w) if outcome == "pending" && row.live && row.webhook_still_admits(&payload) => w,
+            _ => {
+                if outcome == "pending" {
+                    sqlx::query(
+                        "UPDATE trigger_firing SET outcome = 'skipped', payload = NULL, \
+                             next_attempt_at = NULL \
+                         WHERE tenant_id = $1 AND trigger_id = $2 AND event_id = $3",
+                    )
+                    .bind(&row.tenant_id)
+                    .bind(&row.trigger_id)
+                    .bind(row.event_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_db)?;
+                }
+                tx.commit().await.map_err(map_db)?;
+                return Ok(None);
+            }
+        };
+        let t = EventTriggerRef {
+            tenant_id: row.tenant_id,
+            trigger_id: row.trigger_id,
+            workflow_id,
+        };
+        let out = self
+            .launch_and_record(
+                &mut tx,
+                &t,
+                row.event_id,
+                &payload,
+                row.cause_run_id,
+                attempts,
+                launcher,
+            )
+            .await?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(Some((out, workflow_id)))
     }
 }
 

@@ -30,6 +30,7 @@ import * as React from "react";
 import { CalendarMonth, GalleryGrid, KanbanBoard } from "@/components/data/card-views";
 import { DataGrid, type DataGridHandle, type DataGridStatus } from "@/components/data/data-grid";
 import { ExportButton } from "@/components/data/export-button";
+import { useLiveAnnouncer } from "@/components/data/live-announcer";
 import { ImportDialog, importProgress, useImportJob } from "@/components/data/import-dialog";
 import { RecordDialog } from "@/components/data/record-dialog";
 import { useFsm } from "@/components/data/transition-editor";
@@ -190,6 +191,7 @@ export function TableWorkspace({
   // 状態の進め方（GAP-44）。ワークフローのエディターの案内（`?panel=states`）から開いて来たら、最初から開く。
   const [statesOpen, setStatesOpen] = React.useState(() => params.get("panel") === "states");
   const [recordOpen, setRecordOpen] = React.useState(false);
+  const [addedAnnouncer, announceAdded] = useLiveAnnouncer("data-workspace-announce");
   const [viewLoading, setViewLoading] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
   const [shareOpen, setShareOpen] = React.useState(false);
@@ -830,13 +832,18 @@ export function TableWorkspace({
         onOpenSchema={() => setSchemaOpen(true)}
         onOpenShare={canShare ? () => setShareOpen(true) : undefined}
       />
+      {addedAnnouncer}
       <RecordDialog
         open={recordOpen}
         onOpenChange={setRecordOpen}
         table={table}
         masked={masked}
         fsm={fsm}
-        onCreated={() => gridRef.current?.reload()}
+        onCreated={() => {
+          gridRef.current?.reload();
+          // 表示形式（表・カンバン・カード・カレンダー）と表の有無によらず知らせる。
+          announceAdded("レコードを 1 件追加しました");
+        }}
       />
     </div>
   );

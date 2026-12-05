@@ -422,6 +422,24 @@ export class UiActionAlreadyInvoked extends Error {
   }
 }
 
+/// 回答の確定時に実行先を解決できなかった図のワークフローのボタンに、選んだワークフローを結び付ける（会話の編集者だけ・
+/// shiki-test#110）。失敗は理由の文で投げる（読めないワークフローと無いワークフローは区別しない）。
+export async function bindChatYuiWorkflow(
+  threadId: string,
+  messageId: string,
+  actionId: string,
+  workflowId: string,
+): Promise<void> {
+  const body: components["schemas"]["UiBindingRequest"] = { action_id: actionId, workflow_id: workflowId };
+  const res = await apiFetch(`/threads/${threadId}/messages/${messageId}/ui-bindings`, json(body));
+  if (!res.ok) {
+    await throwFailure(res, {
+      403: "この会話を編集できる人だけが実行先を選べます",
+      404: "そのワークフローは見つからないか、使う権限がありません",
+    });
+  }
+}
+
 /// 本文の図（```ui）のボタンの実行（#604）。`actionId` は `{ブロックの識別子}:{a1}`。
 ///
 /// ワークフローのボタンは送信ごとの `idempotencyKey` が要る（同じキーの再送は前の起動の結果を返す）。
