@@ -45,6 +45,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const LIST_LIMIT = 6;
 /// 入力の値 1 つを出す長さの上限。
 const VALUE_CHARS = 160;
+/// 表示名を出す長さの上限（文字）。表示名は作成者が自由に書けて長さの上限が無いので、超えた分は畳み、参照名・版・
+/// 実データの注意を押し下げない（全文は「全文を表示」で開く）。
+const DISPLAY_NAME_CHARS = 60;
 /// 画面に戻ってきたときに読み直す間隔の下限（ミリ秒）。
 const RELOAD_GAP_MS = 1_000;
 
@@ -275,6 +278,9 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
   // 名前・読めない版は上の `blocked` で返している。
   if (state.kind !== "ready") return null;
   const { preview, places } = state;
+  // 一覧・エディタで見える表示名を主に出す（無い版は参照名）。
+  const displayName = visibleDisplayName(preview.display_name);
+  const title = displayName ?? preview.name;
   const person = (id: string, mine: boolean) => (mine ? "自分" : (cachedUserName(id) ?? id));
   // 読めない入力・きっかけは上の `blocked` で返している。
   const inputEntries = Object.entries(runInput ?? {});
@@ -282,7 +288,7 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
     <div className="mb-2 space-y-2.5 text-[13px]" data-testid="try-workflow-summary" data-state="ready">
       {preview.can_try ? (
         <p className="text-foreground [overflow-wrap:anywhere]">
-          ワークフロー「<b>{preview.name}</b>」の v{preview.version} を試運転します。
+          ワークフロー<WorkflowTitle name={title} clamp={displayName !== null} quoted />の v{preview.version} を試運転します。
         </p>
       ) : (
         // 閲覧のみは起動の入口が断る。決め手なので先頭で言う（下は何を頼まれたかの記録として残す）。入口は承認の時点の
@@ -297,9 +303,19 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
       <dl className="divide-y rounded-lg border bg-card/60 text-[12px]">
         {preview.can_try ? null : (
           <Row label="ワークフロー">
-            <span className="font-medium text-foreground">{preview.name}</span>
+            <span className="font-medium text-foreground [overflow-wrap:anywhere]">
+              <WorkflowTitle name={title} clamp={displayName !== null} />
+            </span>
           </Row>
         )}
+        {/* 表示名は作成者が自由に書けて一意でもないので、取り違えないよう参照名（テナントで一意）を並べて出す。 */}
+        {displayName ? (
+          <Row label="参照名">
+            <span className="font-mono text-[11px] text-foreground/80" data-testid="try-workflow-ref-name">
+              {preview.name}
+            </span>
+          </Row>
+        ) : null}
         <Row label="ID">
           <span className="font-mono text-[11px] text-foreground/80">{preview.workflow_id}</span>
         </Row>
@@ -535,6 +551,59 @@ function Effects({ preview, places }: { preview: TryPreview; places: Map<string,
 }
 
 // ── 部品 ───────────────────────────────────────────────────
+
+/// ワークフローの名前（表示名）。長いものは先頭だけ出して畳み、「全文を表示」で開く（全文は title にも入れる）。
+/// `quoted` は見出しの文の中で「」で括って太字にする（ボタンは括弧の外に置く）。`clamp` は表示名のときだけ付ける:
+/// 表示名が無い版で代わりに出す参照名（64 文字まで）は、末尾だけ違うものを取り違えないよう畳まずに全文を出す。
+function WorkflowTitle({ name, clamp, quoted = false }: { name: string; clamp: boolean; quoted?: boolean }) {
+  const [open, setOpen] = React.useState(false);
+  // 先頭の上限＋1 文字だけを数える（長い名前の全体を配列にしない）。
+  const head = clamp ? headChars(name, DISPLAY_NAME_CHARS + 1) : [];
+  const long = head.length > DISPLAY_NAME_CHARS;
+  const text = long && !open ? `${head.slice(0, DISPLAY_NAME_CHARS).join("")}…` : name;
+  // 作成者が書いた名前の文字方向（Unicode の方向制御を含む）を、同じ文の版番号や固定の文言に及ぼさないよう隔離する。
+  const label = (
+    <bdi data-testid="try-workflow-title" title={long ? name : undefined} className={quoted ? "font-bold" : undefined}>
+      {text}
+    </bdi>
+  );
+  return (
+    <>
+      {quoted ? <>「{label}」</> : label}
+      {long ? (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="mx-1 rounded text-[12px] font-normal text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {open ? "畳む" : "全文を表示"}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+/// 見えない文字（Default_Ignorable_Code_Point）と文字方向の制御（Bidi_Control）。
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Bidi_Control}]/gu;
+
+/// カードに出す表示名。作成者が書いた見えない文字・文字方向の制御を除いて前後の空白を落とし、何も残らなければ null
+/// （参照名を出す）。方向の制御は bdi で隔離しても、名前の中の隔離の終わり（U+2069）が隔離を閉じて、後ろの上書きが
+/// 版番号の並びまで変えてしまうので除く。見えない文字だけの名前は見出しが空欄に見えるので、無いものとして扱う。
+function visibleDisplayName(name: string | null | undefined): string | null {
+  const s = (name ?? "").replace(INVISIBLE, "").trim();
+  return s === "" ? null : s;
+}
+
+/// 先頭から最大 `n` 文字（コードポイント）。
+function headChars(s: string, n: number): string[] {
+  const out: string[] = [];
+  for (const c of s) {
+    if (out.length >= n) break;
+    out.push(c);
+  }
+  return out;
+}
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (

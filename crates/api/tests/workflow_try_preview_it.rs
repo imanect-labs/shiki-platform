@@ -833,6 +833,41 @@ async fn a_version_saved_by_a_coeditor_names_the_coeditor() {
     assert_eq!(b["saved_by_me"], true);
 }
 
+/// 表示名は指定した版の IR から返す: 表示名の無い版は null、後で改名しても前の版の下見は前の版の表示名のまま
+/// （承認カードに、走らない最新版の名前を出さない）。前後の空白は除き、空白だけは null。
+#[tokio::test]
+async fn the_display_name_comes_from_the_requested_version() {
+    let Some(env) = setup().await else { return };
+    let f = fixture(&env).await;
+    let alice = ctx("alice");
+    for (i, display_name) in [" 経費の申請 ", "経費の申請（新）", "   "]
+        .into_iter()
+        .enumerate()
+    {
+        let mut body = f.body.clone();
+        body["display_name"] = json!(display_name);
+        let saved = env
+            .artifacts
+            .append_version(&alice, f.id, body, Some(i as i64 + 1), None)
+            .await
+            .unwrap();
+        assert_eq!(saved.version, i as i64 + 2);
+    }
+    for (version, expected) in [
+        ("1", Value::Null),
+        ("2", json!("経費の申請")),
+        ("3", json!("経費の申請（新）")),
+        ("4", Value::Null),
+    ] {
+        let (s, b) = get(&env, "alice", &preview_path(&f.id.to_string(), version)).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["version"], version.parse::<i64>().unwrap());
+        assert_eq!(b["latest_version"], 4);
+        assert_eq!(b["name"], f.name.as_str());
+        assert_eq!(b["display_name"], expected, "v{version}");
+    }
+}
+
 /// カードは id に結び付く（名前を引き直さない・TOCTOU を作らない）。持ち主が消した後に、別の人が同じ名前で
 /// 作り直しても、前の id の下見は 404 のままで、新しいワークフローの下見は別の id・別の持ち主として出る。
 #[tokio::test]
