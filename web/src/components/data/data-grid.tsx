@@ -37,7 +37,9 @@ import * as React from "react";
 import { flushSync } from "react-dom";
 
 import { resolveColor, useGlideTheme } from "@/components/csv/glide-theme";
+import { type A11yRow, GridA11yTable } from "@/components/data/grid-a11y-table";
 import { makeGridTextEditor, useGridTypeAhead } from "@/components/data/grid-text-editor";
+import { useLiveAnnouncer } from "@/components/data/live-announcer";
 import { isRefField, refCellEditor, type RefCellPayload } from "@/components/data/ref-picker";
 import {
   transitionCellEditor,
@@ -119,6 +121,11 @@ const LOADING_ROWS = 20;
 const ROW_HEIGHTS = { short: 34, medium: 56, tall: 88 } as const;
 
 const GRID_KEYBINDINGS = { activateCell: " |Enter|shift+Enter|F2", delete: "Backspace|Delete" } as const;
+/// glide が canvas の中に置く読み上げ用の表は止め、canvas の外の GridA11yTable で公開する（#116）。
+const GLIDE_EXPERIMENTAL = { disableAccessibilityTree: true } as const;
+/// 読み上げ用の表に出す行数の上限。見えている行は全部出す（行の高さ 34px で 17,000px の画面まで）。
+/// 範囲の情報が壊れたときに全件を描かないための安全弁。
+const A11Y_MAX_ROWS = 500;
 
 /// glide は window の click を MouseEvent か TouchEvent だと決めつけて座標を読む。Radix の Switch・Checkbox が
 /// フォームへの反映に送る合成の click（素の Event）で `changedTouches[0]` が無く TypeError になっていた
@@ -745,6 +752,8 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
   }, [embedded, tableId]);
 
   resetRef.current = () => reset();
+  // セルの保存・行の削除の結果を読み上げソフトに知らせる（追加の結果は表示形式によらず TableWorkspace が知らせる）。
+  const [announcer, announce] = useLiveAnnouncer("data-grid-announce");
   React.useImperativeHandle(ref, () => ({ reload: () => reset() }), [reset]);
 
   // ---- 表示行（グループ見出しを挟む） ----
@@ -1006,6 +1015,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         if (gen !== generation.current) return;
         applySaved(base.rev, saved);
         toast({ title: `「${c.label}」を書き込みました` });
+        announce(`「${c.label}」を書き込みました`);
       } catch (e) {
         if (gen !== generation.current) return;
         if (e instanceof DataApiError && e.revConflict) await refetchRow(base.id);
@@ -1033,6 +1043,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         const saved = await transitionRecord(tableId, rowRef.id, to, rev);
         if (gen !== generation.current) return;
         applySaved(rev, saved);
+        announce(`「${label}」を「${to}」に進めました`);
       } catch (e) {
         if (gen !== generation.current) return;
         if (e instanceof DataApiError && e.revConflict) await refetchRow(rowRef.id);
@@ -1108,6 +1119,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
           ownAdvance.current.set(id, adv);
           const j = indexById.current.get(saved.id);
           if (j !== undefined && saved.rev >= rows.current[j].rev) rows.current[j] = saved;
+          announce(`「${c.label}」を保存しました`);
         })
         .catch(async (e: unknown) => {
           if (gen !== generation.current) return;
@@ -1204,7 +1216,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         });
       saveChain.current.set(id, run);
     },
-    [display, columns, tableId, bump],
+    [display, columns, tableId, bump, announce],
   );
 
   /// 編集欄を開く（glide は開くときだけ呼ぶ）。確定の値を入力欄から読む編集欄を使い、開いた行を覚える
@@ -1292,9 +1304,12 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       bump();
     }
     if (conflicts || firstError) {
+      const title = gone.size ? `${gone.size} 件を削除し、${targets.length - gone.size} 件は削除できませんでした` : "削除できませんでした";
+      // 読み上げにも、残った行があることを伝える（成功件数だけだと全件消えたように聞こえる）。
+      announce(conflicts ? `${title}。他の人が先に更新した行があります` : title);
       toast({
         variant: "destructive",
-        title: gone.size ? `${gone.size} 件を削除し、${targets.length - gone.size} 件は削除できませんでした` : "削除できませんでした",
+        title,
         description: conflicts
           ? "他の人が先に更新した行があります。内容を確かめてからもう一度削除してください。"
           : (firstError ?? undefined),
@@ -1302,6 +1317,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       if (conflicts) resetRef.current?.();
     } else {
       toast({ title: `${gone.size.toLocaleString("ja-JP")} 件のレコードを削除しました` });
+      announce(`${gone.size.toLocaleString("ja-JP")} 件のレコードを削除しました`);
     }
   };
   /// Delete キー: 行を選んでいるときはセルを空にせず、行の削除を確かめる（行ごと空にしない）。
@@ -1317,9 +1333,12 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
   );
 
   fetchNextRef.current = fetchNext;
+  // 読み上げ用の表に出す範囲（見えている行・行の境目を越えたときだけ描き直す）。
+  const [a11yWindow, setA11yWindow] = React.useState({ y: 0, height: 40 });
   const onVisibleRegionChanged = React.useCallback(
     (r: Rectangle) => {
       visibleRegion.current = r;
+      setA11yWindow((w) => (w.y === r.y && w.height === r.height ? w : { y: r.y, height: r.height }));
       if (r.y + r.height + PREFETCH_ROWS >= display.length) void fetchNext();
       if (hasFileColumns) {
         const from = Math.max(0, Math.floor((r.y - FILE_NAME_OVERSCAN) / FILE_NAME_STEP) * FILE_NAME_STEP);
@@ -1385,6 +1404,49 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
     return { record_id: r.id, field: c.field ? c.key : null };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [embedded, selectedCell?.[0], selectedCell?.[1], display, columns, initial]);
+  // ---- 読み上げ用の表（canvas の外・#116） ----
+  const a11yRows = React.useMemo((): A11yRow[] => {
+    if (initial !== "ready" && !showingStale) return [];
+    const from = Math.max(0, a11yWindow.y);
+    const to = Math.min(display.length, from + Math.min(A11Y_MAX_ROWS, Math.max(1, a11yWindow.height)));
+    const out: A11yRow[] = [];
+    for (let y = from; y < to; y++) {
+      const d = display[y];
+      if (d.kind === "group") {
+        const cell = getCellContent([0, y]);
+        out.push({ kind: "group", index: y, label: cell.kind === GridCellKind.Text ? cell.displayData.trim() : d.label });
+      } else {
+        out.push({
+          kind: "row",
+          index: y,
+          cells: columns.map((_, x) => {
+            const cell = getCellContent([x, y]);
+            return cell.kind === GridCellKind.Text ? cell.displayData : "";
+          }),
+        });
+      }
+    }
+    return out;
+  }, [a11yWindow, display, columns, getCellContent, initial, showingStale]);
+  // 選んだセルを読み上げる（glide の表を止めたので、フォーカスの移動では読まれない・矢印キーでの移動も含む）。
+  const [cellAnnouncement, setCellAnnouncement] = React.useState("");
+  React.useEffect(() => {
+    if (!selectedCell || initial !== "ready") {
+      // 選択を外したら消す（同じセルを選び直したとき、同じ文言でも改めて読み上げる）。
+      setCellAnnouncement("");
+      return;
+    }
+    const [col, row] = selectedCell;
+    const d = display[row];
+    const c = columns[col];
+    if (!d || !c) return;
+    const cell = getCellContentRef.current([col, row]);
+    const text = cell.kind === GridCellKind.Text ? cell.displayData.trim() : "";
+    setCellAnnouncement(d.kind === "group" ? text : `${c.label}: ${text || "空欄"}（${(row + 1).toLocaleString("ja-JP")} 行目）`);
+    // 値の更新では読み直さない（選び直したときだけ・保存の結果は announce が知らせる）。列が変わったら同じ座標でも
+    // 中身が違うので読み直す。並べ替え・絞り込みは読み直し（initial が ready を外れる）で一度消え、整ったら読み直す。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCell?.[0], selectedCell?.[1], initial, columns]);
   const positionKey = myPosition ? `${myPosition.record_id}\u0001${myPosition.field ?? ""}` : "";
   const sentPosition = React.useRef("");
   React.useEffect(() => {
@@ -1495,6 +1557,17 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       data-loaded={status.current.loaded}
       data-first-render-ms={status.current.firstRenderMs ?? undefined}
     >
+      <GridA11yTable
+        label="レコードの一覧"
+        headers={columns.map((c) => c.label)}
+        rows={a11yRows}
+        rowCount={done.current ? display.length + 1 : -1}
+        selected={selectedCell ? [selectedCell[0], selectedCell[1]] : undefined}
+      />
+      {announcer}
+      <p className="sr-only" aria-live="polite" aria-atomic="true" data-testid="data-grid-cell-announce">
+        {cellAnnouncement}
+      </p>
       {initial === "loading" && !showingStale ? (
         <div
           className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-card/70 text-sm text-muted-foreground"
@@ -1729,6 +1802,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         width="100%"
         height="100%"
         getCellsForSelection
+        experimental={GLIDE_EXPERIMENTAL}
       />
       {moreRight ? (
         <div

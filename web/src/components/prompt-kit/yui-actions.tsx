@@ -46,6 +46,9 @@ export type YuiActionHost = {
   loadRun?: (runId: string) => Promise<YuiRun>;
   /// `app` の図を「アプリとして保存」する（会話の回答の図だけ）。
   saveAsApp?: (block: string, title: string) => void;
+  /// 実行先を解決できなかったワークフローのボタンに、選んだワークフローを結び付ける（会話の回答の図だけ・
+  /// `key` は `{ブロックの識別子}:{a1}`・shiki-test#110）。失敗は理由の文で投げる。
+  bindWorkflow?: (key: string, workflowId: string) => Promise<void>;
   /// 押す前に分かる、ワークフローのボタンを使えない理由（使う人に足りない権限・GAP-37）。使えるなら null。
   /// 判定はサーバー（`GET /mini-apps/{id}/access`）が決め、押されたときもサーバーが本人の権限で改めて確かめる。
   blockedReason?: (workflowName: string) => string | null;
@@ -91,7 +94,9 @@ export type YuiActionProps = {
   saveAsApp?: () => void;
   /// 図の一部のボタンだけを使えないときの、ボタンの文言と理由（図の下に出す・GAP-37）。図のボタンがすべて使えない
   /// ときは `actionDisabledReason` で図ごと止める。
-  blockedNotes?: { label: string; reason: string }[];
+  blockedNotes?: { label: string; reason: string; pick?: { actionId: string; name: string } }[];
+  /// 実行先を選んでボタンに結び付ける（`blockedNotes` の `pick` の actionId を渡す・shiki-test#110）。
+  bindWorkflow?: (actionId: string, workflowId: string) => Promise<void>;
   /// 止めたボタンの理由の後に添える一言（押されたら確かめ直せる置き場所だけ・BUG-217）。
   blockedHint?: string;
   /// 図の描き直しの鍵。ワークフローを起動できたら変わり、入力を空にする（同じ申請を二度出させない・GAP-151）。
@@ -226,11 +231,30 @@ export function useYuiActions(
       runs: host.uiRuns.filter((r) => r.action_id.startsWith(prefix)),
     };
   }
+  // 会話の図で、実行先のワークフローを回答の確定時に解決できなかったボタン（名前の誤り・見えない）。押す前に理由を出し、
+  // 「アプリとして保存」も出さない（保存しても実行先が無いと断られる・shiki-test#110）。
+  const workflowOnly = figure?.kind === "app" && actions.every((a) => a.target.kind === "workflow");
+  const unbound = save
+    ? actions.flatMap((a) =>
+        a.target.kind === "workflow" && !host.isBound(`${prefix}${a.id}`)
+          ? [
+              {
+                label: a.label,
+                reason: unboundReason(a.target.name, workflowOnly, host.bindWorkflow != null),
+                ...(host.bindWorkflow ? { pick: { actionId: a.id, name: a.target.name } } : {}),
+              },
+            ]
+          : [],
+      )
+    : [];
+  const notes = [...blocked.map(({ label, reason }) => ({ label, reason })), ...unbound];
+  const bind = host.bindWorkflow;
   // 「開き直さずに押せます」は、共有してもらえば押せるボタンがあるときだけ添える（見つからないワークフローは、共有しても
   // 直らない・付録 C の P7）。
   return {
     onAction,
-    ...(blocked.length > 0 ? { blockedNotes: blocked.map(({ label, reason }) => ({ label, reason })) } : {}),
+    ...(notes.length > 0 ? { blockedNotes: notes } : {}),
+    ...(bind ? { bindWorkflow: (actionId: string, workflowId: string) => bind(`${prefix}${actionId}`, workflowId) } : {}),
     ...(blocked.some((b) => b.fixable) && host.recheckBlocked ? { blockedHint: BLOCKED_HINT } : {}),
     invokedActions: host.invokedActions.filter((a) => a.startsWith(prefix)).map((a) => a.slice(prefix.length)),
     runs: host.uiRuns.filter((r) => r.action_id.startsWith(prefix)),
@@ -239,10 +263,22 @@ export function useYuiActions(
     onFigureButton,
     follow,
     // 会話に送るボタン（-> chat）を持つ図は、会話の無いアプリにできない（保存時に弾かれる）。
-    ...(save && figure?.kind === "app" && figureActions(figure).every((a) => a.target.kind === "workflow")
+    ...(save && figure?.kind === "app" && workflowOnly && unbound.length === 0
       ? { saveAsApp: () => save(hash, figure.title) }
       : {}),
   };
+}
+
+/// 実行先のワークフローを解決できなかったボタンの理由（会話の図の下に出す）。保存できる形の図なら、保存できない理由も言う。
+/// 選べる置き場所（会話の回答の図）では、実行先を選べば押せる・保存できることも言う（shiki-test#110）。
+function unboundReason(name: string, saveable: boolean, pickable: boolean): string {
+  const base = `実行先のワークフロー「${name}」が見つからないか、使う権限がありません。`;
+  if (pickable) {
+    return saveable
+      ? `${base}実行先を選ぶと押せるようになり、アプリとして保存もできます。`
+      : `${base}実行先を選ぶと押せるようになります。`;
+  }
+  return saveable ? `${base}このため、この図はアプリとして保存できません。` : base;
 }
 
 /// 本文に ```ui（Yui）のブロックがあるか。生成の後にメッセージを読み直す（ボタンの束縛と id を得る）かの判断に使う。

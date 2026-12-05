@@ -138,18 +138,31 @@ impl Env {
         )
     }
 
-    /// テナントを 1 つ作る（停止スイッチの値つき）。
+    /// テナントを 1 つ作る（tenant の行と、停止スイッチの値つき）。
     async fn tenant(&self, enabled: bool) -> TenantId {
-        let id = format!("wh-{}", Uuid::new_v4().simple());
+        let id = self.tenant_without_row(enabled).await;
         sqlx::query(
-            "INSERT INTO tenant (tenant_id, org, display_name, workflow_webhook_enabled) \
-             VALUES ($1, 'acme', 'webhook it', $2)",
+            "INSERT INTO tenant (tenant_id, org, display_name) VALUES ($1, 'acme', 'webhook it')",
         )
-        .bind(&id)
-        .bind(enabled)
+        .bind(id.as_str())
         .execute(&self.pool)
         .await
         .unwrap();
+        id
+    }
+
+    /// tenant の行を作らないテナント（single テナンシー・登録していないテナント）。停止スイッチの値だけ書く。
+    async fn tenant_without_row(&self, enabled: bool) -> TenantId {
+        let id = format!("wh-{}", Uuid::new_v4().simple());
+        if enabled {
+            sqlx::query(
+                "INSERT INTO tenant_workflow_webhook (tenant_id, enabled) VALUES ($1, true)",
+            )
+            .bind(&id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        }
         TenantId::parse(id).unwrap()
     }
 
@@ -252,6 +265,11 @@ struct Hook {
 
 async fn hook(env: &Env, filter: Option<Value>) -> Hook {
     let tenant = env.tenant(true).await;
+    hook_in(env, tenant, filter).await
+}
+
+/// 決まったテナントに受け口を発行し、それを指すトリガを有効にする。
+async fn hook_in(env: &Env, tenant: TenantId, filter: Option<Value>) -> Hook {
     let workflow_id = env.workflow(&tenant).await;
     let issued = env
         .store
@@ -542,6 +560,25 @@ async fn the_destination_comes_only_from_the_url_tenant_isolation() {
     }
 }
 
+/// tenant の行の無いテナント（single テナンシー・migration 0174）でも、許可すれば受け付ける。
+#[tokio::test]
+async fn a_tenant_without_a_registry_row_receives_once_allowed() {
+    let Some(env) = env().await else { return };
+    let tenant = env.tenant_without_row(true).await;
+    let h = hook_in(&env, tenant, None).await;
+    let launcher = Arc::new(Launcher::default());
+    let intake = env.intake(launcher.clone(), WebhookLimits::default());
+    let ip = ip();
+    accepted(&send(&intake, &h.token, &ip, &h.secret, b"{}", None).await);
+    assert_eq!(launcher.started(), 1);
+    env.store
+        .set_tenant_enabled(&h.tenant, false, "admin")
+        .await
+        .unwrap();
+    let out = send(&intake, &h.token, &ip, &h.secret, br#"{"n":2}"#, None).await;
+    assert_eq!(out, IntakeOutcome::NotFound);
+}
+
 #[tokio::test]
 async fn unreachable_states_are_one_404_and_restoring_keeps_the_url() {
     let Some(env) = env().await else { return };
@@ -560,12 +597,12 @@ async fn unreachable_states_are_one_404_and_restoring_keeps_the_url() {
     // テナントの停止スイッチ。
     assert!(env
         .store
-        .set_tenant_enabled(&h.tenant, false)
+        .set_tenant_enabled(&h.tenant, false, "admin")
         .await
         .unwrap());
     assert!(!env
         .store
-        .set_tenant_enabled(&h.tenant, false)
+        .set_tenant_enabled(&h.tenant, false, "admin")
         .await
         .unwrap());
     assert_eq!(send_ok(h.token.clone()).await, IntakeOutcome::NotFound);
@@ -581,8 +618,26 @@ async fn unreachable_states_are_one_404_and_restoring_keeps_the_url() {
             .await,
         Err(WebhookError::Disabled)
     ));
-    env.store.set_tenant_enabled(&h.tenant, true).await.unwrap();
+    env.store
+        .set_tenant_enabled(&h.tenant, true, "admin")
+        .await
+        .unwrap();
     accepted(&send_ok(h.token.clone()).await);
+
+    // テナントの撤去中（tenant の行があるときだけ状態を見る）。
+    for status in ["deleting", "active"] {
+        sqlx::query("UPDATE tenant SET status = $2 WHERE tenant_id = $1")
+            .bind(h.tenant.as_str())
+            .bind(status)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        if status == "deleting" {
+            assert_eq!(send_ok(h.token.clone()).await, IntakeOutcome::NotFound);
+        } else {
+            accepted(&send_ok(h.token.clone()).await);
+        }
+    }
 
     // 無効化中。
     sqlx::query("UPDATE workflow_registration SET status = 'disabled' WHERE tenant_id = $1")
@@ -1205,17 +1260,42 @@ async fn store_reports_ids_and_refuses_missing_workflows() {
     );
     // 停止スイッチの既定はオフ。
     let fresh = env.tenant(false).await;
-    sqlx::query("UPDATE tenant SET workflow_webhook_enabled = DEFAULT WHERE tenant_id = $1")
-        .bind(fresh.as_str())
-        .execute(&env.pool)
-        .await
-        .unwrap();
     assert!(!env.store.tenant_enabled(&fresh).await.unwrap());
     let w = env.workflow(&fresh).await;
     assert!(matches!(
         env.store.issue(&fresh, ORG, w, "alice").await,
         Err(WebhookError::Disabled)
     ));
+    // tenant の行が無いテナント（single テナンシー）でも切り替えられる（migration 0174）。オフのままは変わらない。
+    let single = env.tenant_without_row(false).await;
+    assert!(!env
+        .store
+        .set_tenant_enabled(&single, false, "admin")
+        .await
+        .unwrap());
+    assert!(env
+        .store
+        .set_tenant_enabled(&single, true, "admin")
+        .await
+        .unwrap());
+    assert!(env.store.tenant_enabled(&single).await.unwrap());
+    assert!(!env
+        .store
+        .set_tenant_enabled(&single, true, "admin")
+        .await
+        .unwrap());
+    let w = env.workflow(&single).await;
+    env.store.issue(&single, ORG, w, "alice").await.unwrap();
+    // 行の無いテナントで同時に 2 回オンにしても、「変わった」は 1 回だけ（監査が 2 行残らない）。
+    for _ in 0..5 {
+        let race = env.tenant_without_row(false).await;
+        let (a, b) = tokio::join!(
+            env.store.set_tenant_enabled(&race, true, "admin"),
+            env.store.set_tenant_enabled(&race, true, "admin"),
+        );
+        assert_eq!([a.unwrap(), b.unwrap()].iter().filter(|c| **c).count(), 1);
+        assert!(env.store.tenant_enabled(&race).await.unwrap());
+    }
 }
 
 #[tokio::test]

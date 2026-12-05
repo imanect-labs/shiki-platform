@@ -365,6 +365,7 @@ e2e = [
     "workflow-transition-table.spec.ts",
     "workflow-value-compose.spec.ts",
     "workflow-wait-timeout.spec.ts",
+    "workflow-webhook.spec.ts",
     "workflows-agent.spec.ts",
     "workflows-bound-table.spec.ts",
     "workflows-data-trigger.spec.ts",
@@ -435,6 +436,7 @@ e2e = [
     "ai-insights.spec.ts",
     "audit-log.spec.ts",
     "drive-reindex.spec.ts",
+    "workflow-webhook.spec.ts",
 ]
 
 [scenario.settings]

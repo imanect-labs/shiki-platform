@@ -280,6 +280,12 @@ pub fn route_table() -> Vec<RouteDecl> {
             || post(routes::ui_actions::invoke_chat_ui_action),
         ),
         r(
+            "/threads/{thread_id}/messages/{message_id}/ui-bindings",
+            &["POST"],
+            Session,
+            || post(routes::ui_actions::bind_chat_ui_workflow),
+        ),
+        r(
             "/threads/{thread_id}/ui-runs/{run_id}",
             &["GET"],
             Session,
