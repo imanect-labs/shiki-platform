@@ -16,7 +16,7 @@ async fn skipped_backfill_rows_do_not_count_as_progress() {
         .await
         .unwrap();
     assert_eq!(storage.backfill(codec::MAX_BYTES).await.unwrap(), 0);
-    drop(guard);
+    guard.finish().await.unwrap();
     let mut guard = crate::db_tenant::begin_tenant_tx(&storage.pool, &tenant)
         .await
         .unwrap();

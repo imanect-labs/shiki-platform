@@ -6,6 +6,7 @@ import {
   ScrollText,
   Sparkles,
   Users,
+  Workflow,
 } from "lucide-react";
 
 import type { MeResponse } from "@/lib/api";
@@ -154,6 +155,20 @@ export const ADMIN_SECTIONS: AdminSection[] = [
       {
         label: "社内文書の検索",
         items: [{ label: "取り込み", href: "/admin/data/search" }],
+      },
+    ],
+  },
+  {
+    key: "workflows",
+    label: "ワークフロー",
+    icon: Workflow,
+    href: "/admin/workflows/settings",
+    prefix: "/admin/workflows",
+    access: "admin",
+    menu: [
+      {
+        label: "ワークフロー",
+        items: [{ label: "設定", href: "/admin/workflows/settings" }],
       },
     ],
   },

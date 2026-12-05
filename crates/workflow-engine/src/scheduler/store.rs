@@ -117,20 +117,40 @@ pub(crate) fn trigger_filter_admits(
     tenant_id: &str,
     trigger_id: &str,
 ) -> bool {
+    trigger_filter_eval(filter, payload, tenant_id, trigger_id) == FilterEval::Match
+}
+
+/// filter の評価の結果（評価の誤りを一致しないと言い分けて監査に残すため）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilterEval {
+    Match,
+    NoMatch,
+    /// 不正な filter・型不一致などの評価の誤り（一致しないとして扱う・fail-closed）。
+    Error,
+}
+
+/// filter を評価する（filter が無ければ一致）。評価の誤りは警告に残して [`FilterEval::Error`]。
+pub(crate) fn trigger_filter_eval(
+    filter: Option<&serde_json::Value>,
+    payload: &serde_json::Value,
+    tenant_id: &str,
+    trigger_id: &str,
+) -> FilterEval {
     let Some(filter_json) = filter.filter(|v| !v.is_null()) else {
-        return true;
+        return FilterEval::Match;
     };
     match serde_json::from_value::<crate::ir::expr::Condition>(filter_json.clone()) {
         Ok(cond) => match crate::control::event_filter_matches(&cond, payload) {
-            Ok(matched) => matched,
+            Ok(true) => FilterEval::Match,
+            Ok(false) => FilterEval::NoMatch,
             Err(e) => {
                 tracing::warn!(code = e.code, error = %e.message, tenant = tenant_id, trigger = %trigger_id, "トリガ filter の評価に失敗（fail-closed）");
-                false
+                FilterEval::Error
             }
         },
         Err(e) => {
             tracing::warn!(error = %e, tenant = tenant_id, trigger = %trigger_id, "トリガ filter が不正（fail-closed）");
-            false
+            FilterEval::Error
         }
     }
 }

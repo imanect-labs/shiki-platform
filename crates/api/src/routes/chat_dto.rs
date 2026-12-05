@@ -295,6 +295,11 @@ pub struct ListThreadsQuery {
 pub struct StreamQuery {
     #[serde(default)]
     pub last_event_id: Option<i64>,
+    /// 購読する run（省略時は「いま映すべき run」）。読み込み（`GET /threads/{id}/messages`）が
+    /// 返した `active_run_id` を渡すと、その間に run が終わって次の run が始まっていても、
+    /// 読み込みが指した run の回答をリプレイで受け取れる。スレッドに属さない run は 404。
+    #[serde(default)]
+    pub run_id: Option<Uuid>,
 }
 
 #[cfg(test)]
