@@ -75,8 +75,10 @@ export async function apiFetch(path: string, init?: ApiFetchInit): Promise<Respo
   try {
     return await fetch(apiUrl(path), { ...requestInit, headers, credentials: "include" });
   } catch (e) {
-    // 中断された回は、理由（`abort(reason)` の値・TypeError のこともある）をそのまま返し、呼び出し側が中断を見分けられるようにする。
-    if (requestInit.signal?.aborted) throw e;
+    // 中断で拒否された回は、理由（`abort(reason)` の値・TypeError のこともある）をそのまま返し、呼び出し側が中断を
+    // 見分けられるようにする。通信の失敗で拒否された直後に中断された回（e が理由と別）は、通信の失敗として包む。
+    const signal = requestInit.signal;
+    if (signal?.aborted && e === signal.reason) throw e;
     throw toNetworkError(e, readOnly ?? safeMethod);
   }
 }

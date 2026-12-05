@@ -77,6 +77,21 @@ test("中断の理由が TypeError でも、中断された回は置き換えず
   expect(err).toBe(reason);
 });
 
+test("通信の失敗で拒否された直後に中断されても、ブラウザーの英語を出さず通信の失敗の文にする", async () => {
+  const controller = new AbortController();
+  globalThis.fetch = (() => {
+    const failed = Promise.reject(new TypeError("Failed to fetch"));
+    // 拒否が呼び出し元の catch に届く前に中断する（同じターンで通信の失敗と中断が重なる）。
+    controller.abort();
+    return failed;
+  }) as typeof fetch;
+  const err = await apiFetch("/search", { method: "POST", signal: controller.signal, readOnly: true }).catch(
+    (e: unknown) => e,
+  );
+  expect(controller.signal.aborted).toBe(true);
+  expect((err as Error).message).toBe(READ_MESSAGE);
+});
+
 test("応答が返れば（エラーの状態でも）そのまま返す", async () => {
   stubFetch(() => Promise.resolve(new Response("nope", { status: 503 })));
   const res = await apiFetch("/me");
