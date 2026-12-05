@@ -1945,3 +1945,102 @@ async fn approval_over_the_parking_cap_is_rejected_without_waiting() {
     );
     third.park(c.tenant_id(), "someone-else").await.unwrap();
 }
+
+/// #666: 承認判定の監査には承認 POST ではなく run の trace_id を載せる（run が NULL ならリクエストの値）。
+#[tokio::test]
+async fn approval_decision_audit_carries_run_trace_id() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    let thread = store
+        .create_thread(&c, "承認の trace", true, None, None)
+        .await
+        .unwrap();
+
+    // run を作り、承認待ちのツール呼び出しを記録する（ワーカーが承認要求を出す前と同じ状態）。
+    let waiting_run = |tool_call_id: &'static str, run_trace: Option<&'static str>| {
+        let store = store.clone();
+        let c = c.clone();
+        async move {
+            let res = store
+                .post_message(
+                    &c,
+                    thread.id,
+                    "do danger",
+                    &[],
+                    None,
+                    None,
+                    false,
+                    &[],
+                    run_trace,
+                )
+                .await
+                .unwrap();
+            let claimed = store
+                .claim_run(res.run_id, "w1", 30)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(store
+                .set_pending_approval(res.run_id, claimed.fencing_token, tool_call_id, "shell")
+                .await
+                .unwrap());
+            res.run_id
+        }
+    };
+    let decision_trace = |run_id: uuid::Uuid| {
+        let pool = pool.clone();
+        let tenant = tenant.clone();
+        async move {
+            let t: Vec<Option<String>> = sqlx::query_scalar(
+                "SELECT trace_id FROM audit_log WHERE tenant_id = $1 \
+                 AND action = 'agent.approval.decision' AND object_id = $2",
+            )
+            .bind(&tenant)
+            .bind(run_id.to_string())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            t
+        }
+    };
+
+    // run に trace_id がある → 承認 POST の trace_id ではなく run の trace_id が載る。
+    let r1 = waiting_run("tc-a", Some("run-trace-666")).await;
+    assert!(store
+        .submit_approval(
+            &c,
+            thread.id,
+            r1,
+            "tc-a",
+            "shell",
+            true,
+            Some("post-trace-666")
+        )
+        .await
+        .unwrap());
+    assert_eq!(
+        decision_trace(r1).await,
+        vec![Some("run-trace-666".to_string())]
+    );
+
+    // run の trace_id が NULL → 承認 POST の trace_id で補う。
+    let r2 = waiting_run("tc-b", None).await;
+    assert!(store
+        .submit_approval(
+            &c,
+            thread.id,
+            r2,
+            "tc-b",
+            "shell",
+            false,
+            Some("post-trace-666")
+        )
+        .await
+        .unwrap());
+    assert_eq!(
+        decision_trace(r2).await,
+        vec![Some("post-trace-666".to_string())]
+    );
+}
