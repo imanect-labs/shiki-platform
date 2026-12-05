@@ -363,3 +363,93 @@ async fn create_after_soft_delete_holds_the_folder_is_not_found() {
     .unwrap();
     assert_eq!(live_children, 0, "削除したフォルダの下に生きたノードが無い");
 }
+
+/// (4) フォルダの作成と、その作成先への移動を並べても、デッドロックにならず両方通る（#1205）。
+///
+/// 作成は親と祖先を id の昇順に `FOR SHARE` で押さえ、移動は移動先の祖先を id の昇順に `FOR UPDATE` で押さえる。
+/// 祖先 `a` の id が親 `p` より小さいとき、作成が親だけを押さえて closure の挿入で `a` を取りに行く形だと、
+/// 先に `a` を押さえて `p` を待つ移動と互いに待ち合う。順は、作成と同じ名前の行を別の接続で入れて commit せずに
+/// 握り、作成の node の挿入を一意索引の待ちで止めて作る（時間に頼らない）。
+#[tokio::test]
+async fn create_folder_and_move_into_it_do_not_deadlock() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c).await;
+    // 祖先 a の id < 親 p の id になるまで作り直す（移動が a を先に押さえる並び）。
+    let a = new_folder(&c, &ctx, None, "a").await;
+    let mut p = new_folder(&c, &ctx, Some(a), "p0").await;
+    for i in 1.. {
+        if a < p {
+            break;
+        }
+        p = new_folder(&c, &ctx, Some(a), &format!("p{i}")).await;
+    }
+    let moved = new_folder(&c, &ctx, None, "m").await;
+
+    // 作成と同じ名前の行を、別の接続で commit せずに入れておく（作成の node の挿入が一意索引で待つ）。
+    let mut holder = c.pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO node (org, tenant_id, kind, name, parent_id, created_by, updated_by) \
+         VALUES ($1, $2, 'folder', 'late', $3, 'holder', 'holder')",
+    )
+    .bind(ctx.org())
+    .bind(ctx.tenant_id())
+    .bind(p)
+    .execute(&mut *holder)
+    .await
+    .unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+
+    let create = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.create_folder(&ctx, Some(p), "late", None).await })
+    };
+    let creator_pid = await_blocked_pid(&c.pool, holder_pid).await;
+
+    let mv = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.move_folder(&ctx, moved, Some(p), None).await })
+    };
+    // 移動が、作成の押さえている祖先を待っている。
+    await_blocked_by(&c.pool, creator_pid).await;
+
+    holder.rollback().await.unwrap();
+    let created = create.await.unwrap().expect("作成はデッドロックで落ちない");
+    let moved_node = mv.await.unwrap().expect("移動はデッドロックで落ちない");
+    assert_eq!(created.parent_id, Some(p));
+    assert_eq!(moved_node.parent_id, Some(p));
+    // 作ったフォルダの祖先リンクが a まで張られている。
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM node_closure \
+         WHERE tenant_id = $1 AND ancestor = $2 AND descendant = $3 AND depth = 2)",
+    )
+    .bind(ctx.tenant_id())
+    .bind(a)
+    .bind(created.id)
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert!(linked, "作ったフォルダの closure が祖先 a に張られている");
+}
+
+/// `holder_pid` の接続を待っている接続が現れるまで待ち、その pid を返す。
+async fn await_blocked_pid(pool: &PgPool, holder_pid: i32) -> i32 {
+    for _ in 0..600 {
+        let pid: Option<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
+        )
+        .bind(holder_pid)
+        .fetch_optional(pool)
+        .await
+        .expect("pg_blocking_pids");
+        if let Some(pid) = pid {
+            return pid;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("行ロックを待つ接続が現れませんでした");
+}

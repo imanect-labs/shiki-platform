@@ -151,6 +151,20 @@ impl StorageService {
                     .into(),
             ));
         }
+        // 戻す候補（自身と削除済みの配下）を、先に別の文で id の昇順に押さえる（論理削除・完全削除と同じ順）。
+        // UPDATE の中で押さえるだけだと行の順が決まらず、配下を id の昇順に押さえる完全削除と互いに待ち合って
+        // デッドロックになりうる。押さえた後の文で削除バッチを読むので、先に完全削除が済んでいれば NotFound になる。
+        sqlx::query(
+            "SELECT id FROM node \
+             WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NOT NULL \
+               AND id IN (SELECT descendant FROM node_closure WHERE tenant_id = $2 AND ancestor = $3) \
+             ORDER BY id FOR NO KEY UPDATE OF node",
+        )
+        .bind(ctx.org())
+        .bind(ctx.tenant_id())
+        .bind(folder_id)
+        .fetch_all(&mut *tx)
+        .await?;
         // 削除バッチの識別子＝フォルダ自身の deleted_at（同一 txn の now() で配下と一致）。
         let batch: Option<DateTime<Utc>> = sqlx::query_scalar(
             "SELECT deleted_at FROM node \
