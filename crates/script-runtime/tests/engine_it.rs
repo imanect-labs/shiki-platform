@@ -289,7 +289,8 @@ fn cold_start_is_sub_second() {
 ///
 /// エンジンの準備（ゲスト wasm のコンパイル）とスクリプトの変換は計測の前に済ませ、`engine.run` だけを
 /// 別スレッドで `watchdog` の期限まで待つ。上限が効かなくなって実行が返らなくても、期限でテストを
-/// 落とす（返らないスレッドはテストのプロセスの終了で消える）。戻り値は実行結果と `run` の所要。
+/// 落とす（返らないスレッドはテストのプロセスの終了で消える）。戻り値は実行結果と、実行スレッドの中で
+/// `engine.run` の直前と直後で測った所要（スレッドの起動や受信の待ちを含めない）。
 fn run_shared(
     src: &str,
     limits: Limits,
@@ -298,15 +299,14 @@ fn run_shared(
     let engine = ScriptEngine::shared().expect("engine");
     let compiled = compile(src).expect("compile");
     let (tx, rx) = std::sync::mpsc::channel();
-    let started = Instant::now();
     std::thread::spawn(move || {
+        let started = Instant::now();
         let out = engine.run("e-limit", &compiled.compiled_js, "{}", limits, echo_host());
-        let _ = tx.send(out);
+        let _ = tx.send((out, started.elapsed()));
     });
-    let out = rx.recv_timeout(watchdog).unwrap_or_else(|e| {
+    rx.recv_timeout(watchdog).unwrap_or_else(|e| {
         panic!("{watchdog:?} 以内に実行が止まらなかった（上限が効いていない）: {e}")
-    });
-    (out, started.elapsed())
+    })
 }
 
 /// fuel・epoch のテストの期限。正常なら数秒で止まる（準備は計測に入らない）。
@@ -344,9 +344,11 @@ fn epoch_alone_stops_infinite_loop() {
     );
     assert!(!out.ok);
     assert_eq!(out.termination, Termination::Epoch, "{:?}", out.error);
+    // 期限は共有ティッカの「次のティック」から数えるため、壁時計で厳密に 1 秒以上とは限らない。
+    // 期限を無視してすぐ止まる回帰だけを捕まえる下限（期限の半分）にする。
     assert!(
-        elapsed >= Duration::from_secs(1),
-        "epoch の期限（1 秒）より前には止まらない: {elapsed:?}"
+        elapsed >= Duration::from_millis(500),
+        "epoch の期限（1 秒）よりずっと前には止まらない: {elapsed:?}"
     );
 }
 
