@@ -123,10 +123,15 @@ impl ChatWorker {
             // ターンで読み直せる方が自然で、上限は seed 側が持つ（#379）。
             for block in &m.content {
                 if let crate::model::ContentBlock::FileRef { node_id, name } = block {
+                    // UUID でない node_id（受理検証より前に保存された値）はツールへ渡さない。
+                    // 配置に失敗したときの注記に元の値が載り、ツール結果として LLM に戻るため（#896）。
+                    let Some(node_id) = super::history::file_ref_node_id(node_id) else {
+                        continue;
+                    };
                     // 同名の添付は**新しい方**を残す（guest のファイル名が衝突するため）。
                     attachments.retain(|a: &agent_core::AttachmentRef| a.name != *name);
                     attachments.push(agent_core::AttachmentRef {
-                        node_id: node_id.clone(),
+                        node_id,
                         name: name.clone(),
                     });
                 }

@@ -18,7 +18,12 @@ const NODE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /// 発話の file_ref は他人が書いた値でもあるので、node id が UUID の形のときだけ URL に入れる
 /// （任意の文字列を `/files/{id}/download-url` に混ぜて、閲覧者の権限で別のパスを叩かせない）。
 export function isImageAttachment(a: { node_id: string; name: string }): boolean {
-  return NODE_ID.test(a.node_id) && previewKind({ name: a.name }) === "image";
+  return isNodeId(a.node_id) && previewKind({ name: a.name }) === "image";
+}
+
+/// 添付の node id が UUID の形か（サーバは UUID でない添付を 400 で断る・#896）。
+export function isNodeId(nodeId: string): boolean {
+  return NODE_ID.test(nodeId);
 }
 
 export function AttachmentThumb({
