@@ -4398,41 +4398,6 @@
       "fingerprint": "src:e372ef671b29c164"
     },
     {
-      "path": "crates/storage/src/service/restore.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node",
-      "fingerprint": "be16714573c1cef9"
-    },
-    {
-      "path": "crates/storage/src/service/restore.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node",
-      "fingerprint": "be16714573c1cef9"
-    },
-    {
-      "path": "crates/storage/src/service/restore.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node_closure",
-      "fingerprint": "51dc336127370135"
-    },
-    {
-      "path": "crates/storage/src/service/restore.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node_closure",
-      "fingerprint": "be16714573c1cef9"
-    },
-    {
-      "path": "crates/storage/src/service/restore.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "node_closure",
-      "fingerprint": "be16714573c1cef9"
-    },
-    {
       "path": "crates/storage/src/service/share_link.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",

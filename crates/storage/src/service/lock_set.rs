@@ -32,11 +32,21 @@ pub(crate) enum LockMode {
 }
 
 impl LockMode {
-    fn clause(self) -> &'static str {
+    /// 押さえる文（モードごとに固定の文。値はバインド引数で渡す）。
+    fn lock_sql(self) -> &'static str {
         match self {
-            Self::Share => "FOR SHARE",
-            Self::NoKeyUpdate => "FOR NO KEY UPDATE",
-            Self::Update => "FOR UPDATE",
+            Self::Share => {
+                "SELECT id, kind, deleted_at FROM node \
+                 WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 ORDER BY id FOR SHARE"
+            }
+            Self::NoKeyUpdate => {
+                "SELECT id, kind, deleted_at FROM node \
+                 WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 ORDER BY id FOR NO KEY UPDATE"
+            }
+            Self::Update => {
+                "SELECT id, kind, deleted_at FROM node \
+                 WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 ORDER BY id FOR UPDATE"
+            }
         }
     }
 }
@@ -83,17 +93,25 @@ async fn closure_ids(
     let Some(node) = node else {
         return Ok(BTreeSet::new());
     };
-    let sql = if ancestors {
-        "SELECT ancestor FROM node_closure WHERE tenant_id = $1 AND org = $2 AND descendant = $3"
-    } else {
-        "SELECT descendant FROM node_closure WHERE tenant_id = $1 AND org = $2 AND ancestor = $3"
-    };
-    let ids: Vec<Uuid> = sqlx::query_scalar(sql)
+    let ids: Vec<Uuid> = if ancestors {
+        sqlx::query_scalar(
+            "SELECT ancestor FROM node_closure WHERE tenant_id = $1 AND org = $2 AND descendant = $3",
+        )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
         .bind(node)
         .fetch_all(&mut *conn)
-        .await?;
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT descendant FROM node_closure WHERE tenant_id = $1 AND org = $2 AND ancestor = $3",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(node)
+        .fetch_all(&mut *conn)
+        .await?
+    };
     let mut set: BTreeSet<Uuid> = ids.into_iter().collect();
     // closure の行が無いノード（壊れた行）でも、自身は押さえる。
     set.insert(node);
@@ -110,11 +128,6 @@ pub(crate) async fn lock_nodes(
     spec: LockSpec,
     mode: LockMode,
 ) -> Result<LockedSet, StorageError> {
-    let lock_sql = format!(
-        "SELECT id, kind, deleted_at FROM node \
-         WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 ORDER BY id {}",
-        mode.clause()
-    );
     for _ in 0..MAX_ATTEMPTS {
         sqlx::query("SAVEPOINT shiki_lock_nodes")
             .execute(&mut *conn)
@@ -124,7 +137,7 @@ pub(crate) async fn lock_nodes(
         let mut ids: BTreeSet<Uuid> = ancestors.union(&subtree).copied().collect();
         ids.extend(spec.extra);
         let id_list: Vec<Uuid> = ids.into_iter().collect();
-        let rows: Vec<LockedNode> = sqlx::query_as(&lock_sql)
+        let rows: Vec<LockedNode> = sqlx::query_as(mode.lock_sql())
             .bind(&id_list)
             .bind(ctx.org())
             .bind(ctx.tenant_id())
