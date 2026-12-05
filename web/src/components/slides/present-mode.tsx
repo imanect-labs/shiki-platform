@@ -25,8 +25,9 @@ import {
 import * as React from "react";
 
 import { SlideFrame } from "@/components/slides/slide-frame";
+import type { DeckChrome } from "@/components/slides/use-slides";
 import type { SlideData } from "@/lib/slides-api";
-import type { SlideTheme } from "@/lib/slides/design";
+import { chromeVariant, type SlideTheme } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
 
 const IDLE_MS = 2500;
@@ -78,12 +79,15 @@ function ControlButton({
 export function PresentMode({
   slides,
   theme,
+  chrome,
   title,
   initialIndex,
   onClose,
 }: {
   slides: SlideData[];
   theme: SlideTheme;
+  /// デッキの枠（ページ番号・フッター）。
+  chrome?: DeckChrome;
   title: string;
   initialIndex: number;
   /// 終了（最後に表示していた index を返す・作業面の選択をそこへ合わせる）。
@@ -99,6 +103,8 @@ export function PresentMode({
   const found = slides.findIndex((s) => s.id === currentId);
   const index = found >= 0 ? found : Math.min(lastIndexRef.current, last);
   lastIndexRef.current = index;
+  const progressOnPanel = chromeVariant(slides[index]?.html ?? "") === "panel";
+  const progressColor = progressOnPanel ? (theme.panelFg ?? theme.accentFg) : theme.accent;
   const slidesRef = React.useRef(slides);
   slidesRef.current = slides;
   const [blank, setBlank] = React.useState<null | "black" | "white">(null);
@@ -414,6 +420,7 @@ export function PresentMode({
                 <SlideFrame
                   slide={slides[i]}
                   theme={theme}
+                  chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
                   title={`スライド ${i + 1}`}
                   className="rounded-none border-0 shadow-none"
                 />
@@ -430,11 +437,16 @@ export function PresentMode({
           />
         ) : null}
 
-        {/* 進捗（スライドの上に重なるので、白い地でも暗い地でも見えるテーマのアクセント色で描く）。 */}
-        <div className="absolute inset-x-0 bottom-0 z-20 h-[3px] bg-neutral-500/20" aria-hidden>
+        {/* 進捗（スライドの上に重なるので、白い地でも暗い地でも見えるテーマのアクセント色で描く。
+            章扉の色面はアクセントと同じ色のことがあるので、色面の上では色面の文字色にする）。 */}
+        <div
+          className="absolute inset-x-0 bottom-0 z-20 h-[3px] bg-neutral-500/20"
+          style={progressOnPanel ? { background: `color-mix(in srgb, ${progressColor} 25%, transparent)` } : undefined}
+          aria-hidden
+        >
           <div
             className="h-full transition-[width] duration-300 ease-out"
-            style={{ width: `${((index + 1) / slides.length) * 100}%`, background: theme.accent }}
+            style={{ width: `${((index + 1) / slides.length) * 100}%`, background: progressColor }}
           />
         </div>
 
@@ -504,6 +516,7 @@ export function PresentMode({
                   <SlideFrame
                     slide={s}
                     theme={theme}
+                    chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
                     title={`スライド ${i + 1}`}
                     className="rounded-md border-0 ring-1 ring-white/10"
                   />
@@ -543,7 +556,13 @@ export function PresentMode({
               {next ? `次のスライド（${index + 2}）` : "最後のスライドです"}
             </div>
             {next ? (
-              <SlideFrame slide={next} theme={theme} title="次のスライド" className="rounded-md border-white/10" />
+              <SlideFrame
+                slide={next}
+                theme={theme}
+                chrome={chrome ? { ...chrome, page: index + 2 } : undefined}
+                title="次のスライド"
+                className="rounded-md border-white/10"
+              />
             ) : (
               <div className="flex aspect-video items-center justify-center rounded-md border border-dashed border-white/15 text-sm text-white/40">
                 おわり

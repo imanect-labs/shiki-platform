@@ -7,6 +7,7 @@
 
 import * as Y from "yjs";
 
+import { FOOTER_MAX_CHARS } from "@/lib/slides/design";
 import { DEFAULT_LAYOUT_ID, layoutHtml } from "@/lib/slides/layouts";
 
 /// 人間のローカル編集トランザクションの origin タグ。
@@ -199,6 +200,25 @@ export function setSlideBackground(doc: Y.Doc, id: string, color: string | null)
 export function setDeckTheme(doc: Y.Doc, themeId: string) {
   doc.transact(() => {
     doc.getMap("meta").set("theme_id", themeId);
+  }, LOCAL_ORIGIN);
+}
+
+/// デッキのフッター（全スライド共通・空なら消す）。
+export function setDeckFooter(doc: Y.Doc, footer: string) {
+  doc.transact(() => {
+    const meta = doc.getMap("meta");
+    const v = footer.slice(0, FOOTER_MAX_CHARS);
+    if (v.trim()) meta.set("footer", v);
+    else meta.delete("footer");
+  }, LOCAL_ORIGIN);
+}
+
+/// ページ番号の表示（既定は出す・消すときだけ "off" を持つ）。
+export function setDeckPageNumbers(doc: Y.Doc, on: boolean) {
+  doc.transact(() => {
+    const meta = doc.getMap("meta");
+    if (on) meta.delete("page_numbers");
+    else meta.set("page_numbers", "off");
   }, LOCAL_ORIGIN);
 }
 

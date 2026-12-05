@@ -20,7 +20,10 @@ import {
   SLIDE_PURIFY_CONFIG,
   resolveTheme,
   safeBackground,
+  slideChromeCss,
+  slideChromeHtml,
   slideCss,
+  type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
 import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
@@ -33,6 +36,9 @@ const sanitizeForCanvas = (html: string): string =>
   purify.sanitize(html, SLIDE_PURIFY_CONFIG) as unknown as string;
 
 const WRAPPER = '[data-gjs-type="wrapper"]';
+/// デッキの枠（ページ番号・フッター）。GrapesJS の管理外に置くため、本文（body）ではなく
+/// html 直下に置く（編集の対象にも、保存する HTML にも入らない）。
+const CHROME = "html > .slide-chrome";
 
 /// キャンバス文書の CSS（テーマ・背景で作り直す）。編集時だけの補助表示もここに足す。
 function canvasCss(theme: SlideTheme, bg: string | undefined): string {
@@ -50,6 +56,7 @@ function canvasCss(theme: SlideTheme, bg: string | undefined): string {
   /* 選択・ホバーの枠は字に密着させず少し離す（キャンバスは縮小表示なので太さ・間隔は表示の約 1.5 倍）。 */
   .gjs-selected { outline: 3px solid #3b6cf6 !important; outline-offset: 6px !important; }
   .gjs-hovered { outline: 2px dashed rgba(59, 108, 246, 0.6) !important; outline-offset: 6px !important; }
+  ${slideChromeCss(CHROME, theme)}
   `;
 }
 
@@ -167,6 +174,21 @@ function boot() {
   let port: MessagePort | null = null;
   let currentId: string | null = null;
   let editable = true;
+
+  // デッキの枠を描き直す（枠の出し方はスライドの最上位のレイアウトで決まる）。
+  let chrome: SlideChrome | undefined;
+  const applyChrome = () => {
+    const doc = editor.Canvas.getDocument();
+    if (!doc?.documentElement) return;
+    doc.documentElement.querySelector(":scope > .slide-chrome")?.remove();
+    // 枠の出し方はスライドの最上位の要素のタグとクラスだけで決まる（本文全体を文字列にしない）。
+    // キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
+    const top = editor.getWrapper()?.components().at(0)?.getEl();
+    const head = top ? `<${top.tagName.toLowerCase()} class="${top.getAttribute("class") ?? ""}">` : "";
+    const html = currentId ? slideChromeHtml(head, chrome) : "";
+    if (html) doc.documentElement.insertAdjacentHTML("beforeend", html);
+  };
+  editor.on("canvas:frame:load", applyChrome);
   // 親からのロード適用中は change を親へ返さない（エコー抑制の砂箱側半分）。
   let applyingRemote = false;
   let pending: number | null = null;
@@ -529,6 +551,7 @@ function boot() {
           }
           const body = editor.Canvas.getBody();
           if (body) body.setAttribute("contenteditable", "false");
+          applyChrome();
         } finally {
           // setComponents 由来の change イベントが同期で流れ終わってから解除する。
           window.setTimeout(() => {
@@ -544,6 +567,15 @@ function boot() {
         pushState();
         break;
       }
+      case "deck:chrome": {
+        chrome = {
+          page: Number.isInteger(msg.page) && msg.page > 0 ? msg.page : 1,
+          footer: typeof msg.footer === "string" ? msg.footer : undefined,
+          pageNumbers: msg.pageNumbers === true,
+        };
+        applyChrome();
+        break;
+      }
       case "slide:bg": {
         if (msg.id !== currentId) break;
         bgOverride = safeBackground(msg.bg ? { color: msg.bg } : null);
@@ -553,6 +585,7 @@ function boot() {
       case "deck:empty": {
         currentId = null;
         editor.setComponents("");
+        applyChrome();
         editor.UndoManager.clear();
         pushState();
         break;
@@ -590,6 +623,10 @@ function boot() {
             msg.title,
             resolveTheme(msg.themeId),
             sanitizeForCanvas,
+            {
+              footer: typeof msg.chrome?.footer === "string" ? msg.chrome.footer : undefined,
+              pageNumbers: msg.chrome?.pageNumbers === true,
+            },
           );
           send({ type: "export:done", blob, report });
         } catch (e) {

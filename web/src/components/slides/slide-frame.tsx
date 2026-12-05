@@ -19,7 +19,10 @@ import {
   SLIDE_WIDTH,
   resolveTheme,
   safeBackground,
+  slideChromeCss,
+  slideChromeHtml,
   slideCss,
+  type SlideChrome,
   type SlideTheme,
 } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
@@ -33,10 +36,12 @@ function sanitize(html: string): string {
   return purify.sanitize(html, SLIDE_PURIFY_CONFIG) as unknown as string;
 }
 
-/// srcdoc の全文（テーマ・背景・本文）。同じ入力には同じ文字列を返す（iframe の再読込を避ける）。
-export function slideSrcDoc(slide: SlideData, theme: SlideTheme): string {
-  const body = sanitize(slide.html);
-  const css = slideCss("body", theme, safeBackground(slide.bg));
+/// srcdoc の全文（テーマ・背景・本文・デッキの枠）。同じ入力には同じ文字列を返す（iframe の再読込を避ける）。
+export function slideSrcDoc(slide: SlideData, theme: SlideTheme, chrome?: SlideChrome): string {
+  const html = sanitize(slide.html);
+  // 枠は自前で組んだ HTML（文言はエスケープ済み）なので、サニタイズの後ろに足す。
+  const body = html + slideChromeHtml(html, chrome);
+  const css = slideCss("body", theme, safeBackground(slide.bg)) + slideChromeCss("body > .slide-chrome", theme);
   // サニタイズを抜けた参照があっても外へ取りに行かせない（サーバの許可と同じく画像は data: のみ。
   // 共同編集の WebSocket 経由の編集はサーバのサニタイザを通らない・PIT-40）。
   const csp = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:";
@@ -49,12 +54,15 @@ export function SlideFrame({
   className,
   title,
   theme,
+  chrome,
 }: {
   slide: SlideData;
   className?: string;
   title: string;
   /// デッキのテーマ（`meta.theme_id` を解決したもの・省略時は既定）。
   theme?: SlideTheme;
+  /// デッキの枠（ページ番号・フッター）。省略時は出さない。
+  chrome?: SlideChrome;
 }) {
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = React.useState(0);
@@ -72,10 +80,10 @@ export function SlideFrame({
 
   const resolved = theme ?? resolveTheme(null);
   const srcDoc = React.useMemo(
-    () => slideSrcDoc(slide, resolved),
+    () => slideSrcDoc(slide, resolved, chrome),
     // slide の参照は Yjs 変更で毎回変わるため、実際に描画へ効く値だけで比較する。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [slide.html, JSON.stringify(slide.bg), resolved],
+    [slide.html, JSON.stringify(slide.bg), resolved, chrome?.page, chrome?.footer, chrome?.pageNumbers],
   );
 
   return (

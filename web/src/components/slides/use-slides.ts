@@ -9,7 +9,7 @@ import * as React from "react";
 import * as Y from "yjs";
 
 import type { SlideData } from "@/lib/slides-api";
-import { resolveTheme, type SlideTheme } from "@/lib/slides/design";
+import { deckChrome, resolveTheme, type SlideChrome, type SlideTheme } from "@/lib/slides/design";
 
 /// Y.Map のスライド 1 枚を素の JS へ読む（クライアント実装差に寛容・壊れた要素は落とす）。
 function readSlide(entry: unknown): SlideData | null {
@@ -92,6 +92,30 @@ export function useSlideTheme(doc: Y.Doc): SlideTheme {
     [meta],
   );
   const getSnapshot = React.useCallback(() => resolveTheme(meta.get("theme_id")), [meta]);
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/// デッキの枠の設定（`meta.footer` / `meta.page_numbers`）を購読する。
+export type DeckChrome = Omit<SlideChrome, "page">;
+
+export function useDeckChrome(doc: Y.Doc): DeckChrome {
+  const meta = React.useMemo(() => doc.getMap("meta"), [doc]);
+  const cache = React.useRef<DeckChrome | null>(null);
+  const subscribe = React.useCallback(
+    (onChange: () => void) => {
+      meta.observe(onChange);
+      return () => meta.unobserve(onChange);
+    },
+    [meta],
+  );
+  const getSnapshot = React.useCallback(() => {
+    const next = deckChrome({ footer: meta.get("footer"), page_numbers: meta.get("page_numbers") });
+    const prev = cache.current;
+    // 値が同じなら同じ参照を返す（useSyncExternalStore の再描画ループを避ける）。
+    if (prev && prev.footer === next.footer && prev.pageNumbers === next.pageNumbers) return prev;
+    cache.current = next;
+    return next;
+  }, [meta]);
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 

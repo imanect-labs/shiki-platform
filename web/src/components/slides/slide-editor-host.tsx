@@ -25,7 +25,7 @@ import {
 import { b1Origin } from "@/lib/miniapp-b1-api";
 import { LOCAL_ORIGIN, readSlideHtml } from "@/lib/slides-doc";
 import { updateSlideHtml } from "@/lib/slides-doc";
-import { safeBackground } from "@/lib/slides/design";
+import { safeBackground, type SlideChrome } from "@/lib/slides/design";
 
 /// ready 待ちのタイムアウト（未配備検出）。
 const READY_TIMEOUT_MS = 8_000;
@@ -59,10 +59,15 @@ function readSlideBg(doc: Y.Doc, id: string): string | null {
   return null;
 }
 
+function chromeMessage(chrome: SlideChrome): HostMessage {
+  return { type: "deck:chrome", page: chrome.page, footer: chrome.footer ?? null, pageNumbers: chrome.pageNumbers };
+}
+
 export function SlideEditorHost({
   doc,
   slideId,
   themeId,
+  chrome,
   onUnavailable,
   onSelection,
   onState,
@@ -73,6 +78,8 @@ export function SlideEditorHost({
   slideId: string | null;
   /// デッキのテーマ（キャンバスの描画 CSS に効く）。
   themeId: string;
+  /// デッキの枠（キャンバスにもページ番号・フッターを出す）。
+  chrome: SlideChrome;
   /// エディタバンドル未配備時に呼ぶ（親が閲覧フォールバックへ切り替える）。
   onUnavailable: () => void;
   /// キャンバスの要素選択の通知（選択→AI 指示・Task 11.10。null=選択解除）。
@@ -91,6 +98,8 @@ export function SlideEditorHost({
   slideIdRef.current = slideId;
   const themeRef = React.useRef(themeId);
   themeRef.current = themeId;
+  const chromeRef = React.useRef(chrome);
+  chromeRef.current = chrome;
   // コールバックは ref 経由で最新を呼ぶ（ブリッジは doc ごとに 1 回だけ張る）。
   const onSelectionRef = React.useRef(onSelection);
   onSelectionRef.current = onSelection;
@@ -137,6 +146,7 @@ export function SlideEditorHost({
           case "ready":
             if (readyTimer !== null) window.clearTimeout(readyTimer);
             bridge?.send({ type: "deck:theme", themeId: themeRef.current });
+            bridge?.send(chromeMessage(chromeRef.current));
             setReady(true);
             loadCurrent();
             break;
@@ -192,6 +202,11 @@ export function SlideEditorHost({
   React.useEffect(() => {
     if (ready) send({ type: "deck:theme", themeId });
   }, [ready, themeId, send]);
+
+  // 枠（ページ番号・フッター）の変更 → キャンバスの枠を描き直す。
+  React.useEffect(() => {
+    if (ready) send(chromeMessage({ page: chrome.page, footer: chrome.footer, pageNumbers: chrome.pageNumbers }));
+  }, [ready, chrome.page, chrome.footer, chrome.pageNumbers, send]);
 
   // リモート変更（他ユーザー/AI/インポート）と背景の変更の反映。自分の本文書き込み
   // （grapes-local の html）は再ロードしない。

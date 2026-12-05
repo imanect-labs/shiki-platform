@@ -25,6 +25,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/use-toast";
+import { deckChrome } from "@/lib/slides/design";
 import { uploadNewFile } from "@/lib/storage";
 
 type Phase =
@@ -55,7 +56,9 @@ export function ExportDialog({
     let cancelled = false;
     setPhase({ kind: "running" });
     const slides = readSlidesForExport(doc);
-    exportDeckToPptx(slides, name, themeId)
+    const meta = doc.getMap("meta");
+    const chrome = deckChrome({ footer: meta.get("footer"), page_numbers: meta.get("page_numbers") });
+    exportDeckToPptx(slides, name, themeId, { footer: chrome.footer ?? null, pageNumbers: chrome.pageNumbers })
       .then(({ blob, report }) => {
         if (!cancelled) setPhase({ kind: "done", blob, report });
       })

@@ -130,7 +130,8 @@ impl Tool for SlideEditTool {
                  同時編集できる（CRDT で収束）。操作: append_slide（末尾に追加）/ insert_slide_after\
                  （指定 id の直後に挿入）/ replace_slide（本文 HTML 置換）/ remove_slide / set_notes\
                  （スピーカーノート）/ set_background（{{\"color\":\"#rrggbb\"}}）/ set_meta（title・\
-                 theme_id 等）。編集前に slide.read で構成と id を確認すること。{}",
+                 theme_id・footer（全スライド共通のフッター文言）・page_numbers（\"off\" で\
+                 ページ番号を消す）等）。編集前に slide.read で構成と id を確認すること。{}",
                 design_guidance()
             )
         });

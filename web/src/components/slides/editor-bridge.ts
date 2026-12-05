@@ -61,6 +61,7 @@ export type HostMessage =
   | { type: "slide:load"; id: string; html: string; editable: boolean; bg: string | null }
   | { type: "slide:bg"; id: string; bg: string | null }
   | { type: "deck:theme"; themeId: string }
+  | { type: "deck:chrome"; page: number; footer: string | null; pageNumbers: boolean }
   | { type: "deck:empty" }
   | { type: "cmd"; name: EditorCommand }
   | { type: "insert"; block: string }
@@ -68,7 +69,13 @@ export type HostMessage =
   | { type: "style"; prop: "font-size" | "color" | "text-align" | "background-color"; value: string | null }
   | { type: "text-kind"; tag: TextKind }
   | { type: "flush" }
-  | { type: "export:run"; slides: SlideData[]; title: string; themeId: string };
+  | {
+      type: "export:run";
+      slides: SlideData[];
+      title: string;
+      themeId: string;
+      chrome: { footer: string | null; pageNumbers: boolean };
+    };
 
 /// 砂箱 → 親（検証済み）。
 export type SandboxMessage =

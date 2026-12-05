@@ -21,11 +21,11 @@ import { LayoutGallery, SlideFilmstrip } from "@/components/slides/slide-filmstr
 import { SlideFrame } from "@/components/slides/slide-frame";
 import { SlideToolbar } from "@/components/slides/slide-toolbar";
 import { SpeakerNotes } from "@/components/slides/speaker-notes";
-import { useSlides, useSlideTheme } from "@/components/slides/use-slides";
+import { useDeckChrome, useSlides, useSlideTheme } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { addSlide, setDeckTheme, setSlideBackground } from "@/lib/slides-doc";
+import { addSlide, setDeckFooter, setDeckPageNumbers, setDeckTheme, setSlideBackground } from "@/lib/slides-doc";
 import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
 
@@ -90,6 +90,7 @@ export function SlideWorkspace({
 }) {
   const slides = useSlides(doc);
   const theme = useSlideTheme(doc);
+  const chrome = useDeckChrome(doc);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   // エディタバンドル未配備（/builtin 404）時の閲覧フォールバック。
   const [editorUnavailable, setEditorUnavailable] = React.useState(false);
@@ -162,6 +163,7 @@ export function SlideWorkspace({
         onSelect={setSelectedId}
         editable={editing}
         theme={theme}
+        chrome={chrome}
         onFlush={flushEditor}
       />
 
@@ -197,6 +199,11 @@ export function SlideWorkspace({
             controller={controllerRef}
             theme={theme}
             onThemeChange={(id) => setDeckTheme(doc, id)}
+            chrome={chrome}
+            onChromeChange={(patch) => {
+              if (patch.footer !== undefined) setDeckFooter(doc, patch.footer);
+              if (patch.pageNumbers !== undefined) setDeckPageNumbers(doc, patch.pageNumbers);
+            }}
             slideBg={slideBg}
             onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
             hasSlide={Boolean(selected)}
@@ -222,6 +229,7 @@ export function SlideWorkspace({
               doc={doc}
               slideId={selected?.id ?? null}
               themeId={theme.id}
+              chrome={{ ...chrome, page: selectedIndex + 1 }}
               onUnavailable={() => setEditorUnavailable(true)}
               onSelection={onSelectionChange}
               onState={setEditorState}
@@ -234,6 +242,7 @@ export function SlideWorkspace({
                   <SlideFrame
                     slide={selected}
                     theme={theme}
+                    chrome={{ ...chrome, page: selectedIndex + 1 }}
                     title={`スライド ${selectedIndex + 1}`}
                     className="rounded-md border-black/[0.06] shadow-[0_0_0_1px_rgba(15,23,42,0.04),0_12px_32px_-8px_rgba(15,23,42,0.18)]"
                   />
@@ -289,6 +298,7 @@ export function SlideWorkspace({
         <PresentMode
           slides={slides}
           theme={theme}
+          chrome={chrome}
           title={name}
           initialIndex={Math.max(selectedIndex, 0)}
           onClose={(index) => {
