@@ -1,0 +1,146 @@
+//! テスト専用の Postgres DB を作り、持ち主が抜けるときに**必ず**消す（#990）。
+//!
+//! 専用 DB は 1 つ約 110 MB あり、消し忘れると共有の Postgres に流すたびに溜まる。テストの途中の
+//! assert で落ちても消えるよう、片付けは [`IsolatedDb`] の `Drop` で行う。
+
+use std::future::Future;
+use std::time::Duration;
+
+use sqlx::postgres::PgPoolOptions;
+
+/// 片付け 1 つにかける時間の上限。Postgres や OpenFGA が応答しなくても、テストの結果の報告と
+/// ほかの片付けを止めない。
+pub(crate) const CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// テスト専用 DB の持ち主。落とすと（成功でも panic でも）DB を `DROP ... WITH (FORCE)` で消す。
+///
+/// ワーカーのタスクが接続を握ったままでも、FORCE がそれを切ってから消す。
+pub(crate) struct IsolatedDb {
+    admin_url: String,
+    name: String,
+    url: String,
+}
+
+impl IsolatedDb {
+    /// `<prefix>_<uuid>` の DB を作り、マイグレーションを当てて返す。
+    /// `STORAGE_TEST_DATABASE_URL` が無ければ `None`（スキップ）。
+    pub(crate) async fn create(prefix: &str) -> Option<IsolatedDb> {
+        let Ok(admin_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+            eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+            return None;
+        };
+        let admin = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&admin_url)
+            .await
+            .expect("Postgres へ接続できること");
+        let name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&admin)
+            .await
+            .expect("テスト用 DB を作れること");
+        admin.close().await;
+        let mut url = reqwest::Url::parse(&admin_url).expect("DB URL");
+        url.set_path(&name);
+        // ここから先で落ちても消えるよう、作った直後に持ち主を作る。
+        let db = IsolatedDb {
+            admin_url,
+            name,
+            url: url.to_string(),
+        };
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(db.url())
+            .await
+            .expect("テスト用 DB へ接続できること");
+        sqlx::migrate!("../../migrations")
+            .run(&pool)
+            .await
+            .expect("マイグレーション適用");
+        pool.close().await;
+        Some(db)
+    }
+
+    /// テスト専用 DB の接続先。
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// テスト専用 DB の名前（片付けの回帰テストが `pg_database` を引くのに使う）。
+    #[allow(dead_code)] // worker_it の回帰テストだけが使う（approval_pool_it では使わない）
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for IsolatedDb {
+    fn drop(&mut self) {
+        let admin_url = self.admin_url.clone();
+        let sql = format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name);
+        let dropped = run_detached(async move {
+            let admin = PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(CLEANUP_TIMEOUT)
+                .connect(&admin_url)
+                .await
+                .map_err(|e| e.to_string())?;
+            let res = sqlx::query(&sql).execute(&admin).await;
+            admin.close().await;
+            res.map(|_| ()).map_err(|e| e.to_string())
+        });
+        report_cleanup(&format!("テスト用 DB {}", self.name), dropped);
+    }
+}
+
+/// `Drop` から非同期の片付けを走らせる。別のスレッドに小さなランタイムを立てて待つ
+/// （テストのランタイムの中では `block_on` できないため）。[`CLEANUP_TIMEOUT`] を過ぎたら諦めて
+/// `Err` を返す。
+///
+/// 期限は 2 段で守る。ランタイムの中では `timeout` で Future を打ち切り、ランタイムは
+/// `shutdown_background` で、DNS の解決などのブロッキング処理の終わりを待たずに捨てる。呼び出し側は
+/// スレッドを `join` せず、結果を期限付きで受け取る（それでも戻らないスレッドは置いていく）。
+pub(crate) fn run_detached<F>(fut: F) -> Result<(), String>
+where
+    F: Future<Output = Result<(), String>> + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => {
+                let result = rt.block_on(async {
+                    tokio::time::timeout(CLEANUP_TIMEOUT, fut)
+                        .await
+                        .unwrap_or_else(|_| Err(format!("{CLEANUP_TIMEOUT:?} 待っても終わらない")))
+                });
+                rt.shutdown_background();
+                result
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = tx.send(result);
+    });
+    // ランタイム内の期限に、立ち上げと後始末のぶんの余裕を足して待つ。
+    match rx.recv_timeout(CLEANUP_TIMEOUT + Duration::from_secs(5)) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "{CLEANUP_TIMEOUT:?} 待っても片付けのスレッドが戻らない"
+        )),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("片付けのスレッドが panic した".into())
+        }
+    }
+}
+
+/// 片付けの失敗を知らせる。テスト本体が既に落ちているときは、元の失敗を隠さないよう panic せずに
+/// 書き出すだけにする（`Drop` 中の二重 panic はプロセスを abort させる）。
+pub(crate) fn report_cleanup(what: &str, result: Result<(), String>) {
+    let Err(e) = result else { return };
+    if std::thread::panicking() {
+        eprintln!("{what} を消せなかった: {e}");
+    } else {
+        panic!("{what} を消せなかった: {e}");
+    }
+}
