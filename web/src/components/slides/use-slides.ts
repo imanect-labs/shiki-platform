@@ -49,7 +49,10 @@ export function useSlides(doc: Y.Doc): SlideData[] {
     [array],
   );
   // スナップショットはキャッシュし、変更通知のたびに読み直す（useSyncExternalStore 規約）。
-  const cache = React.useRef<{ version: number; slides: SlideData[] }>({
+  // 版は購読中の配列ごとに数えるので、ドキュメントが差し替わったら（下書きへの AI の流し込み）
+  // 版が同じでも読み直す（前のドキュメントの枚数のまま表示が止まっていた）。
+  const cache = React.useRef<{ array: Y.Array<unknown> | null; version: number; slides: SlideData[] }>({
+    array: null,
     version: -1,
     slides: [],
   });
@@ -63,8 +66,9 @@ export function useSlides(doc: Y.Doc): SlideData[] {
     [subscribe],
   );
   const getSnapshot = React.useCallback(() => {
-    if (cache.current.version !== versionRef.current) {
+    if (cache.current.array !== array || cache.current.version !== versionRef.current) {
       cache.current = {
+        array,
         version: versionRef.current,
         slides: array
           .toArray()

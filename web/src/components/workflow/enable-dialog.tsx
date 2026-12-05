@@ -150,6 +150,8 @@ export function EnableDialog({
   const [schedule, setSchedule] = React.useState(false);
   /// データ変更で起動するか・承認を待つか（有効化の前に、値の残り方と受信箱を説明する・GAP-07・GAP-08）。
   const [dataTrigger, setDataTrigger] = React.useState(false);
+  // 外部からの呼び出し（Webhook）で起動するか（同意の画面で言う・engine.md §5.7.6）。
+  const [webhookTrigger, setWebhookTrigger] = React.useState(false);
   const [approval, setApproval] = React.useState(false);
   /// ワークフローのブロック（AI の送り先の提供元を言う・D-99）。
   const [nodes, setNodes] = React.useState<IrNode[]>([]);
@@ -213,6 +215,9 @@ export function EnableDialog({
         setSchedule(Boolean(wf?.ir.triggers.some((t) => t.kind === "schedule")));
         setDataTrigger(
           Boolean(wf?.ir.triggers.some((t) => t.kind === "event" && String(t.source).startsWith("data."))),
+        );
+        setWebhookTrigger(
+          Boolean(wf?.ir.triggers.some((t) => t.kind === "event" && t.source === "webhook.received")),
         );
         setApproval(Boolean(wf?.ir.nodes.some((n) => n.type === "human.approval")));
         setNodes(wf?.ir.nodes ?? []);
@@ -377,6 +382,11 @@ export function EnableDialog({
               <p className="text-xs leading-relaxed text-muted-foreground" data-testid="enable-data-trigger-note">
                 テーブルの行が変わったときに動きます。あなたに見える行・列の変更だけで動き、変更された行の、あなたに
                 見える値が実行履歴に残ります（実行履歴はこのワークフローを見られる人が読めます）。
+              </p>
+            ) : null}
+            {webhookTrigger ? (
+              <p className="text-xs leading-relaxed text-muted-foreground" data-testid="enable-webhook-note">
+                外部から呼び出されて起動します（URL と鍵を持つ相手が、委譲した権限でこのワークフローを動かせます）。
               </p>
             ) : null}
             {approval ? (

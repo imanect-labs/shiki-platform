@@ -44,6 +44,8 @@ use workflow_engine::{
 struct AllowAll {
     owned: std::sync::Mutex<Vec<String>>,
     padding: std::sync::atomic::AtomicUsize,
+    /// 立てると `check` を全部拒否する（editor でない・組織管理者でない人の負のテスト）。
+    deny: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -55,7 +57,7 @@ impl AuthzClient for AllowAll {
         _o: &FgaObject,
         _c: Consistency,
     ) -> Result<bool, AuthzError> {
-        Ok(true)
+        Ok(!self.deny.load(std::sync::atomic::Ordering::Relaxed))
     }
     async fn write_tuple(
         &self,
@@ -138,7 +140,7 @@ fn test_principal() -> Principal {
     }
 }
 
-fn config(db_url: &str) -> AppConfig {
+fn config(db_url: &str, tenant: &str) -> AppConfig {
     AppConfig {
         bug_report: Default::default(),
         server: ServerConfig {
@@ -163,7 +165,7 @@ fn config(db_url: &str) -> AppConfig {
             post_logout_redirect_uri: "http://localhost:3000/".into(),
             scopes: "openid profile".into(),
             tenancy: Tenancy::Single,
-            tenant_id: Some("default".into()),
+            tenant_id: Some(tenant.into()),
             provisioner_client_id: None,
             provisioner_client_secret: None,
             admin_base_url: None,
@@ -227,11 +229,28 @@ struct Env {
     app: axum::Router,
     stub: Arc<AllowAll>,
     pool: sqlx::PgPool,
-    cookie: &'static str,
+    /// この環境のテナント（設定の固定テナント・セッション・cookie が揃う）。
+    tenant: String,
+    cookie: String,
     csrf: &'static str,
 }
 
 async fn setup() -> Option<Env> {
+    setup_with(false, "default").await
+}
+
+/// この試験だけのテナントの環境（`t-<uuid>`）。ワーカーを回す試験はこれを使う。
+///
+/// 同じバイナリの試験はスレッドで並んで走り、同じ DB を使う。テナントを共有すると、ほかの試験のワーカー（executor が
+/// 違う）が自分の step を取り、自分のワーカーの手が空いた時点で run がまだ running だったり、結果が変わったりする
+/// （#1488）。ワーカーはテナントで絞れるので、テナントを分ければ自分の run は自分のワーカーだけが進める。
+async fn setup_own_tenant() -> Option<Env> {
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    setup_with(false, &tenant).await
+}
+
+/// `webhooks` を立てると、hooks の配線（`gateway.hooks_port`・`hooks_base_url`）と受け口のストアを持つ環境にする。
+async fn setup_with(webhooks: bool, tenant: &str) -> Option<Env> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
@@ -246,15 +265,15 @@ async fn setup() -> Option<Env> {
         .await
         .expect("migrate");
 
-    // セッション（tenant=default・csrf 供給）。
+    // セッション（tenant・csrf 供給）。
     let sessions = Arc::new(MemorySessionStore::new());
     sessions
         .put(
-            "default",
+            tenant,
             "sid-wf",
             &SessionRecord {
                 principal: test_principal(),
-                tenant_id: "default".into(),
+                tenant_id: tenant.into(),
                 access_token: "access".into(),
                 refresh_token: None,
                 id_token: None,
@@ -361,9 +380,18 @@ async fn setup() -> Option<Env> {
         pool.clone(),
         Arc::new(AllowAll::default()),
     ));
+    let mut app_config = config(&db_url, tenant);
+    let webhook_store = webhooks.then(|| {
+        app_config.gateway.hooks_port = Some(8090);
+        app_config.gateway.hooks_base_url = Some("https://hooks.example.com/".into());
+        Arc::new(workflow_engine::webhook::WebhookStore::new(
+            pool.clone(),
+            Arc::new(secrets::LocalKeyFileProvider::from_bytes([7u8; 32])),
+        ))
+    });
     let state = AppState {
         bug_report: None,
-        config: Arc::new(config(&db_url)),
+        config: Arc::new(app_config),
         insights: std::sync::Arc::new(api::insights::InsightsService::new(pool.clone())),
         db: api::state::ReadinessProbe::new(pool.clone()),
         authz: Arc::clone(&authz),
@@ -408,6 +436,7 @@ async fn setup() -> Option<Env> {
         workflow_summaries: Arc::new(workflow_engine::WorkflowSummaryStore::new(pool.clone())),
         workflow_layout: Arc::new(workflow_engine::EditorLayoutStore::new(pool.clone())),
         workflow_approvals: Arc::new(workflow_engine::ApprovalStore::new(pool.clone())),
+        webhooks: webhook_store,
         audit: Arc::new(storage::audit::AuditRecorder::new(pool.clone())),
         workflow_runs: Some(Arc::new(runs)),
         directory: Arc::new(storage::DirectoryStore::new(pool.clone())),
@@ -427,7 +456,8 @@ async fn setup() -> Option<Env> {
         app: build_router(state),
         stub,
         pool,
-        cookie: "shiki_session=sid-wf.default; shiki_csrf=csrf-wf",
+        tenant: tenant.to_owned(),
+        cookie: format!("shiki_session=sid-wf.{tenant}; shiki_csrf=csrf-wf"),
         csrf: "csrf-wf",
     })
 }
@@ -503,7 +533,7 @@ async fn req(env: &Env, method: &str, uri: &str, body: Option<Value>) -> (Status
     let mut b = Request::builder()
         .method(method)
         .uri(uri)
-        .header(COOKIE, env.cookie)
+        .header(COOKIE, &env.cookie)
         .header("x-csrf-token", env.csrf);
     let body = match body {
         Some(v) => {
@@ -545,7 +575,9 @@ fn simple_ir(name: &str, second_node: &str) -> Value {
 
 #[tokio::test]
 async fn workflow_http_end_to_end() {
-    let Some(env) = setup().await else { return };
+    let Some(env) = setup_own_tenant().await else {
+        return;
+    };
     let suffix = Uuid::new_v4().simple().to_string();
     let name_ok = format!("http-ok-{}", &suffix[..12]);
     let name_fail = format!("http-fail-{}", &suffix[..12]);
@@ -554,7 +586,7 @@ async fn workflow_http_end_to_end() {
         Arc::new(PassExecutor),
         WorkerConfig::default(),
     )
-    .scoped_to_tenant("default");
+    .scoped_to_tenant(env.tenant.clone());
 
     // --- 保存（V1〜V7 を通る IR）。
     let (st, body) = req(
@@ -674,7 +706,7 @@ async fn workflow_http_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/workflows/{wf_ok}/runs/{run_ok}/events/stream"))
-                .header(COOKIE, env.cookie)
+                .header(COOKIE, &env.cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -707,12 +739,12 @@ async fn workflow_http_end_to_end() {
     assert_eq!(body["status"], json!("failed"));
 
     // --- ホームの「今日のこと」: 直近 24 時間の成功・失敗の件数と、失敗の明細（#965）。
-    // tenant は他のテストと共有なので件数は下限で見て、明細はこの run が載ることを確かめる。
+    // tenant はこの試験の専有なので、件数はこの試験の run（成功 1・失敗 1）そのもの。
     let (st, body) = req(&env, "GET", "/me/workflow-runs", None).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["window_hours"], json!(24));
-    assert!(body["succeeded"].as_i64().unwrap() >= 1, "{body}");
-    assert!(body["failed"].as_i64().unwrap() >= 1, "{body}");
+    assert_eq!(body["succeeded"], json!(1), "{body}");
+    assert_eq!(body["failed"], json!(1), "{body}");
     let failures = body["recent_failures"].as_array().unwrap();
     let mine = failures
         .iter()
@@ -731,7 +763,7 @@ async fn workflow_http_end_to_end() {
         .padding
         .store(0, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(body["failed"].as_i64().unwrap() >= 1, "{body}");
+    assert_eq!(body["failed"], json!(1), "{body}");
     assert!(
         body["recent_failures"]
             .as_array()
@@ -804,14 +836,16 @@ async fn workflow_http_end_to_end() {
 /// 詳細の `resume` と同じ単一定義）を返す。断った run は失敗のまま残り、同じ入力でもう一度実行はできる（D-116・BUG-138）。
 #[tokio::test]
 async fn resume_refuses_failures_that_would_repeat() {
-    let Some(env) = setup().await else { return };
+    let Some(env) = setup_own_tenant().await else {
+        return;
+    };
     let suffix = Uuid::new_v4().simple().to_string();
     let worker = WorkflowWorker::new(
         RunStore::new(env.pool.clone(), workflow_engine::DEFAULT_LEASE_SECS),
         Arc::new(PassExecutor),
         WorkerConfig::default(),
     )
-    .scoped_to_tenant("default");
+    .scoped_to_tenant(env.tenant.clone());
     let (wf_same, run_same) = failed_run(&env, &worker, &suffix, "bad_ref").await;
     let (wf_late, run_late) = failed_run(&env, &worker, &suffix, "boom").await;
     let flows = [wf_same.clone(), wf_late.clone()];
@@ -823,8 +857,11 @@ async fn resume_refuses_failures_that_would_repeat() {
     let rerun = retry(&env, &wf_same, &run_same, "new").await;
 
     // 実行の期限で止めた run（step の code は再開できる失敗でも、再開は期限を延ばさない）。
-    sqlx::query("UPDATE workflow_run SET fail_reason = 'run_timeout' WHERE run_id = $1::uuid")
-        .bind(&run_late)
+    sqlx::query(
+        "UPDATE workflow_run SET fail_reason = 'run_timeout' WHERE tenant_id = $1 AND run_id = $2::uuid",
+    )
+    .bind(&env.tenant)
+    .bind(&run_late)
         .execute(&env.pool)
         .await
         .unwrap();
@@ -1649,7 +1686,8 @@ async fn create_amount_flow(env: &Env, prefix: &str) -> String {
 
 /// 試験で作った run とワークフローを消す。
 async fn delete_flow_and_runs(env: &Env, id: &str) {
-    sqlx::query("DELETE FROM workflow_run WHERE tenant_id = 'default' AND workflow_id = $1::uuid")
+    sqlx::query("DELETE FROM workflow_run WHERE tenant_id = $1 AND workflow_id = $2::uuid")
+        .bind(&env.tenant)
         .bind(id)
         .execute(&env.pool)
         .await
@@ -1685,8 +1723,9 @@ async fn manual_run_reports_input_errors_by_field() {
         "{body}"
     );
     let runs: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM workflow_run WHERE tenant_id = 'default' AND workflow_id = $1::uuid",
+        "SELECT count(*) FROM workflow_run WHERE tenant_id = $1 AND workflow_id = $2::uuid",
     )
+    .bind(&env.tenant)
     .bind(&id)
     .fetch_one(&env.pool)
     .await
@@ -1696,8 +1735,7 @@ async fn manual_run_reports_input_errors_by_field() {
 }
 
 /// きっかけの内容と入力と予定の日時を、ブロックの結果としてそのまま返す（`$from trigger` と `$from run` の
-/// `scheduled_at` の源を確かめる・D-93・GAP-88）。同じテナントで並んで走る試験のワーカーが互いの step を取っても
-/// 同じ結果になるよう、試す値の試験はこの 1 つを使う。
+/// `scheduled_at` の源を確かめる・D-93・GAP-88）。
 struct ContextEcho;
 
 #[async_trait]
@@ -1711,24 +1749,22 @@ impl NodeExecutor for ContextEcho {
     }
 }
 
-/// 終わった step の結果。試す値の試験は同じテナントで並んで走り、ほかの試験のワーカーが自分の step を取ることがある
-/// ので、自分のワーカーの手が空いた後も、step が終わるまで待ってから読む（取ったワーカーが書き終える前に読まない）。
+/// 終わった step の結果。試験のテナントは専有（[`setup_own_tenant`]）なので、自分のワーカーの手が空いた時点で step は
+/// 終わっている（ほかの試験のワーカーが取って書きかけ、ということは無い）。終わっていなければそれ自体を落とす。
 async fn settled_output(env: &Env, id: &str, run: &str, path: &str) -> Value {
-    for _ in 0..200 {
-        let (st, body) = req(
-            env,
-            "GET",
-            &format!("/workflows/{id}/runs/{run}/steps?path={path}"),
-            None,
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{body}");
-        if body["status"] == "succeeded" || body["status"] == "failed" {
-            return body["output"].clone();
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("step {path} of run {run} did not finish");
+    let (st, body) = req(
+        env,
+        "GET",
+        &format!("/workflows/{id}/runs/{run}/steps?path={path}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["status"], "succeeded",
+        "step {path} of run {run}: {body}"
+    );
+    body["output"].clone()
 }
 
 /// D-93: 実行のダイアログは、手動の実行にきっかけの内容を入力と別に渡せる（`$from trigger` の源）。渡さなければ
@@ -1736,13 +1772,15 @@ async fn settled_output(env: &Env, id: &str, run: &str, path: &str) -> Value {
 /// 実行履歴の「新しく実行し直す」は、入力と一緒に試したきっかけの内容も引き継ぐ。
 #[tokio::test]
 async fn manual_run_takes_trial_trigger() {
-    let Some(env) = setup().await else { return };
+    let Some(env) = setup_own_tenant().await else {
+        return;
+    };
     let worker = WorkflowWorker::new(
         RunStore::new(env.pool.clone(), workflow_engine::DEFAULT_LEASE_SECS),
         Arc::new(ContextEcho),
         WorkerConfig::default(),
     )
-    .scoped_to_tenant("default");
+    .scoped_to_tenant(env.tenant.clone());
     let id = create_amount_flow(&env, "trial-trigger").await;
     let start = |body: Value| {
         let env = &env;
@@ -1831,13 +1869,15 @@ async fn manual_run_takes_trial_trigger() {
 /// （specified）を返し、渡さない run は null。「新しく実行し直す」は試した予定の日時も引き継ぐ。
 #[tokio::test]
 async fn manual_run_takes_trial_scheduled_at() {
-    let Some(env) = setup().await else { return };
+    let Some(env) = setup_own_tenant().await else {
+        return;
+    };
     let worker = WorkflowWorker::new(
         RunStore::new(env.pool.clone(), workflow_engine::DEFAULT_LEASE_SECS),
         Arc::new(ContextEcho),
         WorkerConfig::default(),
     )
-    .scoped_to_tenant("default");
+    .scoped_to_tenant(env.tenant.clone());
     let id = create_amount_flow(&env, "trial-scheduled").await;
     // 途中の確かめが落ちても、作ったワークフローと run を片付ける。
     let body = async {
@@ -1861,8 +1901,9 @@ async fn manual_run_takes_trial_scheduled_at() {
         let (st, body) = start(json!({ "input": { "amount": 3 }, "scheduled_at": 20261109 })).await;
         assert!(st.is_client_error(), "数は日時の文字でない: {st} {body}");
         let made: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM workflow_run WHERE tenant_id = 'default' AND workflow_id = $1::uuid",
+            "SELECT count(*) FROM workflow_run WHERE tenant_id = $1 AND workflow_id = $2::uuid",
         )
+        .bind(&env.tenant)
         .bind(&id)
         .fetch_one(&env.pool)
         .await
@@ -1969,8 +2010,9 @@ async fn manual_run_takes_trial_scheduled_at() {
             "予定の日時が無ければ由来も無い"
         );
         let rerun_of: Option<Uuid> = sqlx::query_scalar(
-            "SELECT rerun_of FROM workflow_run WHERE tenant_id = 'default' AND run_id = $1::uuid",
+            "SELECT rerun_of FROM workflow_run WHERE tenant_id = $1 AND run_id = $2::uuid",
         )
+        .bind(&env.tenant)
         .bind(&again)
         .fetch_one(&env.pool)
         .await
@@ -2092,4 +2134,238 @@ async fn registration_reports_skipped_automatic_runs() {
     .await
     .unwrap();
     delete_flow_and_runs(&env, &id).await;
+}
+
+/// 監査に `action` がこのワークフローについて何件あるか。
+async fn audit_count(env: &Env, action: &str, object_id: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = 'default' AND action = $1 \
+         AND object_id = $2",
+    )
+    .bind(action)
+    .bind(object_id)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap()
+}
+
+/// 受け口の API（GAP-21・engine.md §5.7.1）: テナントの停止スイッチ → 発行 → 一覧 → 鍵と URL の作り直し →
+/// 最近の受信。スイッチが切れている間は発行と作り直しを 409 `webhook_disabled` で止め、受け口は残す。
+#[tokio::test]
+async fn webhook_endpoints_follow_the_tenant_switch() {
+    let Some(env) = setup_with(true, "default").await else {
+        return;
+    };
+    // 停止スイッチは tenant の行が無くても切り替えられる（single テナンシー・migration 0174）。
+    let suffix = Uuid::new_v4().simple().to_string();
+    let (st, body) = req(
+        &env,
+        "POST",
+        "/workflows",
+        Some(json!({ "ir": simple_ir(&format!("wh-{}", &suffix[..12]), "b") })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let wf = body["id"].as_str().unwrap().to_string();
+    let base = format!("/workflows/{wf}/webhooks");
+
+    // スイッチを切った状態から始める（既定はオフ。前の実行が残した値に依らない）。
+    let off = json!({ "enabled": false });
+    let (st, body) = req(
+        &env,
+        "PUT",
+        "/org-admin/workflow-webhook",
+        Some(off.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "enabled": false, "available": true }));
+    let (st, body) = req(&env, "POST", &base, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "webhook_disabled");
+
+    // 組織管理者がオンにする（変わったときだけ監査に残す）。
+    let before = audit_count(&env, "tenant.workflow_webhook.enable", "default").await;
+    let on = json!({ "enabled": true });
+    let (st, body) = req(&env, "PUT", "/org-admin/workflow-webhook", Some(on.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (st, _) = req(&env, "PUT", "/org-admin/workflow-webhook", Some(on)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        audit_count(&env, "tenant.workflow_webhook.enable", "default").await,
+        before + 1
+    );
+    let (st, body) = req(&env, "GET", "/org-admin/workflow-webhook", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body, json!({ "enabled": true, "available": true }));
+
+    // 発行: URL は hooks オリジンの下（末尾の / を重ねない）、鍵はこの応答でだけ見せる。
+    let (st, issued) = req(&env, "POST", &base, None).await;
+    assert_eq!(st, StatusCode::CREATED, "{issued}");
+    let hook = issued["webhook_id"].as_str().unwrap().to_string();
+    let url = issued["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with("https://hooks.example.com/w/"), "{url}");
+    let secret = issued["secret"].as_str().unwrap().to_string();
+    assert!(!secret.is_empty());
+    assert_eq!(audit_count(&env, "workflow.webhook.issue", &hook).await, 1);
+
+    let (st, list) = req(&env, "GET", &base, None).await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    assert_eq!(list["available"], true);
+    assert_eq!(list["tenant_enabled"], true);
+    assert_eq!(list["webhooks"].as_array().unwrap().len(), 1);
+    assert_eq!(list["webhooks"][0]["webhook_id"], hook.as_str());
+    assert_eq!(list["webhooks"][0]["url"], url.as_str());
+    assert!(list["webhooks"][0].get("secret").is_none(), "{list}");
+
+    // 鍵の作り直し: 前の鍵は猶予の間だけ受ける。
+    let (st, body) = req(
+        &env,
+        "POST",
+        &format!("{base}/{hook}/rotate-secret"),
+        Some(json!({ "revoke_previous": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_ne!(body["secret"].as_str().unwrap(), secret);
+    let (_, list) = req(&env, "GET", &base, None).await;
+    assert!(
+        list["webhooks"][0]["prev_secret_expires_at"].is_string(),
+        "{list}"
+    );
+    assert_eq!(
+        audit_count(&env, "workflow.webhook.rotate_secret", &hook).await,
+        1
+    );
+
+    // URL の作り直し: 新しい URL だけが一覧に載る。
+    let (st, body) = req(&env, "POST", &format!("{base}/{hook}/rotate-url"), None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let new_url = body["url"].as_str().unwrap().to_string();
+    assert_ne!(new_url, url);
+    let (_, list) = req(&env, "GET", &base, None).await;
+    assert_eq!(list["webhooks"][0]["url"], new_url.as_str());
+    assert_eq!(
+        audit_count(&env, "workflow.webhook.rotate_url", &hook).await,
+        1
+    );
+
+    let (st, body) = req(&env, "GET", &format!("{base}/{hook}/deliveries"), None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["deliveries"], json!([]));
+
+    // 受け口を持つワークフローの保存し直しは、このワークフローの受け口に照らして通る（V4）。
+    let (st, body) = req(
+        &env,
+        "PUT",
+        &format!("/workflows/{wf}"),
+        Some(json!({ "ir": simple_ir(&format!("wh-{}", &suffix[..12]), "c"), "expected_version": 1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    // 他のワークフローの受け口・無い受け口は 404。
+    let other = Uuid::new_v4();
+    let (st, _) = req(&env, "POST", &format!("{base}/{other}/rotate-url"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = req(
+        &env,
+        "POST",
+        &format!("/workflows/{other}/webhooks/{hook}/rotate-secret"),
+        Some(json!({ "revoke_previous": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 切ると作り直しは止まるが、受け口は残る（オンに戻せば同じ URL で受ける）。
+    let (st, _) = req(&env, "PUT", "/org-admin/workflow-webhook", Some(off)).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = req(&env, "POST", &format!("{base}/{hook}/rotate-url"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "webhook_disabled");
+    let (_, list) = req(&env, "GET", &base, None).await;
+    assert_eq!(list["tenant_enabled"], false);
+    assert_eq!(list["webhooks"][0]["url"], new_url.as_str());
+
+    delete_flow_and_runs(&env, &wf).await;
+}
+
+/// hooks の配線が無い環境では、受け口の API は「受けない」と答える（発行と管理者のスイッチは 409、一覧は空）。
+#[tokio::test]
+async fn webhook_endpoints_without_the_hooks_listener() {
+    let Some(env) = setup().await else { return };
+    let suffix = Uuid::new_v4().simple().to_string();
+    let (st, body) = req(
+        &env,
+        "POST",
+        "/workflows",
+        Some(json!({ "ir": simple_ir(&format!("wh-off-{}", &suffix[..12]), "b") })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let wf = body["id"].as_str().unwrap().to_string();
+    let base = format!("/workflows/{wf}/webhooks");
+
+    let (st, body) = req(&env, "GET", &base, None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "available": false, "tenant_enabled": false, "webhooks": [] })
+    );
+    let (st, body) = req(&env, "POST", &base, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "webhook_unavailable");
+    let hook = Uuid::new_v4();
+    let (st, _) = req(&env, "GET", &format!("{base}/{hook}/deliveries"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, body) = req(&env, "GET", "/org-admin/workflow-webhook", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body, json!({ "enabled": false, "available": false }));
+    let (st, body) = req(
+        &env,
+        "PUT",
+        "/org-admin/workflow-webhook",
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "webhook_unavailable");
+
+    // editor でない人には受け口の有無も見せない（404）。組織管理者でない人はスイッチに触れない（403）。
+    env.stub
+        .deny
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    for (method, uri) in [
+        ("GET", base.clone()),
+        ("POST", base.clone()),
+        ("POST", format!("{base}/{hook}/rotate-url")),
+        ("GET", format!("{base}/{hook}/deliveries")),
+    ] {
+        let (st, _) = req(&env, method, &uri, None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+    let (st, _) = req(
+        &env,
+        "POST",
+        &format!("{base}/{hook}/rotate-secret"),
+        Some(json!({ "revoke_previous": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = req(&env, "GET", "/org-admin/workflow-webhook", None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = req(
+        &env,
+        "PUT",
+        "/org-admin/workflow-webhook",
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    env.stub
+        .deny
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+
+    delete_flow_and_runs(&env, &wf).await;
 }

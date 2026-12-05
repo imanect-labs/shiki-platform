@@ -360,10 +360,11 @@ async fn retenant(args: &[String]) -> anyhow::Result<()> {
         let mut db_rows: u64 = 0;
         match &from {
             FromNs::Legacy => {
-                // 行は既に tenant_id=to。object_key だけ新形式へ。
+                // 行は既に tenant_id=to。object_key だけ新形式へ。前方一致は starts_with で見る
+                // （LIKE だと tenant_id の `_`・`%` がワイルドカードになる・#1490）。
                 sqlx::query(
                     "UPDATE blob SET object_key = $1 || '/' || object_key \
-                     WHERE tenant_id = $1 AND object_key NOT LIKE $1 || '/%'",
+                     WHERE tenant_id = $1 AND NOT starts_with(object_key, $1 || '/')",
                 )
                 .bind(&to)
                 .execute(&mut *tx)
@@ -373,7 +374,7 @@ async fn retenant(args: &[String]) -> anyhow::Result<()> {
                 // object_key の prefix 差し替え → 各テーブルの tenant_id リネーム。
                 sqlx::query(
                     "UPDATE blob SET object_key = $2 || substring(object_key FROM length($1) + 1) \
-                     WHERE tenant_id = $1 AND object_key LIKE $1 || '/%'",
+                     WHERE tenant_id = $1 AND starts_with(object_key, $1 || '/')",
                 )
                 .bind(f)
                 .bind(&to)

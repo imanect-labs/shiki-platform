@@ -14,6 +14,7 @@ pub mod runs;
 pub mod save;
 pub mod schedule;
 pub mod try_preview;
+pub mod webhook;
 
 pub use agent_settings::{get_agent_settings, AgentSettingsResponse};
 pub use list::{
@@ -41,3 +42,9 @@ pub use save::{
 };
 pub use schedule::{preview_schedule, SchedulePreviewRequest, SchedulePreviewResponse};
 pub use try_preview::{try_preview, TryPreviewResponse, TryPreviewStart};
+pub use webhook::{
+    issue_webhook, list_webhook_deliveries, list_webhooks, rotate_webhook_secret,
+    rotate_webhook_url, IssuedWebhookResponse, RotateSecretRequest, RotatedSecretResponse,
+    RotatedUrlResponse, WebhookDeliveriesResponse, WebhookDeliveryItem, WebhookListResponse,
+    WebhookSummary,
+};

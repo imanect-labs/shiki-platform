@@ -154,6 +154,7 @@ pub(super) fn canonical_uuid(v: &serde_json::Value) -> bool {
 ///
 /// - storage.write: `{ "folder": "<uuid>" }`（マッチャは folder キー以外を fail-closed で不一致にする）
 /// - データ変更: `{ "table": "<uuid>" }`（正規形のリテラル・保存ビュー単位は v1 では入れない・GAP-07）
+/// - 外部からの呼び出し: `{ "webhook": "<uuid>" }`（サーバーが発行した受け口の id・正規形のリテラル・ir.md §6.5）
 fn trigger_scope_error(
     source: Option<EventSource>,
     scope: &serde_json::Value,
@@ -176,6 +177,15 @@ fn trigger_scope_error(
                 "ir.bad_event_scope",
                 format!(
                     "イベントトリガ（source {}）の scope は {{ \"table\": \"<テーブルの uuid（小文字）>\" }} が必要です（全購読は禁止）",
+                    s.as_str()
+                ),
+            )
+        }),
+        Some(s @ EventSource::WebhookReceived) => (!only("webhook", true)).then(|| {
+            ValidationError::new(
+                "ir.bad_event_scope",
+                format!(
+                    "イベントトリガ（source {}）の scope は {{ \"webhook\": \"<受け口の uuid（小文字）>\" }} が必要です（エディタで URL を発行してください）",
                     s.as_str()
                 ),
             )
@@ -211,7 +221,7 @@ fn wait_event_errors(
         return Vec::new(); // source の欠落は V1b（params の契約）が報告する。
     };
     let source = match EventSource::parse(raw) {
-        Some(s) if s.available_stage_a() => s,
+        Some(s) if s.waitable() => s,
         _ => {
             return vec![ValidationError::new(
                 "ir.unknown_event_source",
@@ -830,6 +840,35 @@ mod tests {
         assert!(wait_errors(&unknown, &[])
             .iter()
             .any(|e| e.code == "ir.unknown_event_source"));
+        // 受け口の形の scope でも、実行の途中で外部の呼び出しは待てない（#1476・ir.md §6.5）。
+        let hook =
+            json!({ "kind": "event", "source": "webhook.received", "scope": { "webhook": TABLE } });
+        assert!(wait_errors(&hook, &["data.read"])
+            .iter()
+            .any(|e| e.code == "ir.unknown_event_source"));
+    }
+
+    /// 外部からの呼び出しのきっかけの scope は、受け口の uuid（正規形）1 つだけ（ir.md §6.5）。
+    #[test]
+    fn webhook_trigger_scope_is_one_canonical_uuid() {
+        let src = Some(crate::vocab::EventSource::WebhookReceived);
+        assert!(super::trigger_scope_error(src, &json!({ "webhook": TABLE })).is_none());
+        for scope in [
+            json!({}),
+            json!({ "webhook": TABLE.to_uppercase() }),
+            json!({ "webhook": "hook-1" }),
+            json!({ "webhook": { "$from": "input", "path": "/w" } }),
+            json!({ "webhook": TABLE, "folder": TABLE }),
+            json!({ "folder": TABLE }),
+            json!({ "table": TABLE }),
+        ] {
+            let err = super::trigger_scope_error(src, &scope);
+            assert_eq!(
+                err.map(|e| e.code),
+                Some("ir.bad_event_scope".to_string()),
+                "{scope}"
+            );
+        }
     }
 
     /// 同じテーブルの updated と transition の組は警告する（保存は止めない）。

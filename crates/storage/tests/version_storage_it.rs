@@ -920,7 +920,8 @@ async fn namespace_move_preserves_archived_versions_and_rejects_early_cleanup() 
     for (_, old) in &raw {
         env.store.delete(old).await.unwrap();
     }
-    drop(movement);
+    // drop だと lock の解放が非同期で、直後の presign が NotFound になる（#1409）。
+    movement.finish().await.unwrap();
     let index = IndexerStorage::new(env.pool.clone(), env.store.clone());
     for body in &versions {
         let url = index

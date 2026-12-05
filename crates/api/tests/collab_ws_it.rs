@@ -500,6 +500,7 @@ async fn setup() -> Option<Harness> {
         workflow_summaries,
         workflow_layout,
         workflow_approvals,
+        webhooks: None,
         audit: audit_rec,
         workflow_runs: None,
         directory,

@@ -88,6 +88,47 @@ pub async fn claim_undelivered_after(
     Ok(rows.into_iter().map(OutboxRow::into_event).collect())
 }
 
+/// 1 つのテーブルの未配送のイベントを、**ロック待ちをして**（`SKIP LOCKED` を使わず）id 順に取り出す。
+///
+/// 通常の claim は他のコンシューマが掴んでいる行を飛ばし（`SKIP LOCKED`）、[`ClaimHints`] の下限で
+/// 後からコミットした小さい id の行を遅れて拾う。それでは「呼んだ時点でコミット済みの、このテーブルの
+/// イベントを全部」を約束できない。スナップショット読取の前の採番（data の `catch_up_stream`）はそれが
+/// 要るので、テーブルで絞り、他の Tx が掴んでいる行はその Tx の終わりを待って取る。待ちの上限は呼び出し側の
+/// `lock_timeout` で決める。
+pub async fn claim_table_undelivered(
+    conn: &mut PgConnection,
+    consumer: &str,
+    tenant_id: &str,
+    event_type: &str,
+    table_id: &str,
+    limit: i64,
+) -> Result<Vec<OutboxEvent>, StorageError> {
+    // tenant は JOIN 先も o.tenant_id に揃える（node・outbox_delivery の複合 FK で同じ値なので結果は変わらない）。
+    // org-sql: allow(テーブル単位の採番は org を跨ぐ。行は o.tenant_id で絞り、配送先の権限は購読側が見る)
+    let rows: Vec<OutboxRow> = sqlx::query_as(
+        "SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id, \
+                o.payload, o.created_at, coalesce(n.system, false) AS system \
+         FROM storage_event_outbox o \
+         LEFT JOIN node n ON n.tenant_id = o.tenant_id AND n.id = o.node_id \
+         WHERE o.tenant_id = $2 AND o.payload_event_type = $3 AND o.payload_table_id = $4 \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM outbox_delivery d \
+               WHERE d.tenant_id = o.tenant_id AND d.consumer = $1 AND d.event_id = o.id \
+           ) \
+         ORDER BY o.id \
+         FOR UPDATE OF o \
+         LIMIT $5",
+    )
+    .bind(consumer)
+    .bind(tenant_id)
+    .bind(event_type)
+    .bind(table_id)
+    .bind(limit.max(0))
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().map(OutboxRow::into_event).collect())
+}
+
 /// 溜まっている間の下限からの走査の間隔。後からコミットした小さい id の行はこの間隔以内に配送される。
 pub const CLAIM_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 

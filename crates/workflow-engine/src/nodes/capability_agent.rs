@@ -94,6 +94,7 @@ impl CapabilityNodeExecutor {
             offered: offered.clone(),
             ceiling,
             web_hosts: self.web_hosts(&p),
+            self_hosts: Arc::clone(&self.self_hosts),
             cancel: ctx.cancel.clone(),
         };
         let requested_model = req.model.clone();

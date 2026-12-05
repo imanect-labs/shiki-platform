@@ -43,21 +43,34 @@ export function PdfRegionLayer({
   viewport,
   page,
   enabled,
+  synced = true,
+  oriented = true,
   selections,
   onSelect,
   precision = "area",
   units = [],
   unitsReady = true,
+  retainUnits = false,
   unitsError,
   cellsError,
 }: {
   viewport: PageViewport;
   page: number;
   enabled: boolean;
+  /// viewport が表示中の幅・回転に追いついているか。追いつくまでの間もこの層は外さない
+  /// （外すとフォーカスが落ち、キーボードで調整中の範囲が消え、矢印がページ送りに渡る）。
+  /// 画面座標から PDF 座標へ写す指の操作だけを止める。
+  synced?: boolean;
+  /// viewport の回転が表示中の回転に追いついているか。追いつくまではキーを受けるだけで何もしない
+  /// （古い回転の座標系で動かすと、押した方向と画面上の動きがずれる）。
+  oriented?: boolean;
   selections: PdfExcerpt[];
   precision?: SelectionPrecision;
   units?: FineUnit[];
   unitsReady?: boolean;
+  /// 文字座標の測り直しの間（unitsReady=false）に、前回の行・セル候補を出したままにしてよいか。
+  /// ページが画面の近くにある間だけ true にする（離れたページの候補を持ち続けない）。
+  retainUnits?: boolean;
   unitsError?: string;
   cellsError?: string;
   onSelect: (
@@ -76,9 +89,8 @@ export function PdfRegionLayer({
     id?: string;
     viewport: PageViewport;
   } | null>(null);
-  const keyboard = React.useRef<{ bounds: ScreenRect; id?: string } | null>(
-    null,
-  );
+  // キーボードで調整中の範囲は PDF 座標で持つ（表示幅が変わって viewport を取り直しても保てる）。
+  const keyboard = React.useRef<{ bbox: PdfRect; id?: string } | null>(null);
   const [preview, setPreview] = React.useState<{
     bbox: PdfRect;
     id?: string;
@@ -90,6 +102,21 @@ export function PdfRegionLayer({
       ? undefined
       : (unitsError ?? (kind === "cell" ? cellsError : undefined));
   const visibleError = errorFor(precision);
+  // 行・セルの候補は、表示幅の変化で文字座標を測り直す間（units が空になる）も前回の候補を出したままにする
+  // （外すとフォーカスが落ち、矢印がページ送りに渡る）。座標は PDF 座標なので今の viewport で描ける。
+  // 測り直しの間は unitsReady=false なので、押しても確定しない。
+  // 保つのはページが画面の近くにあり、選択モードの間だけ（離れたら・選択モードを抜けたら捨てる）。
+  // ref は描画が確定した後（effect）でだけ書き換える（中断された描画の候補を残さない）。
+  const lastUnits = React.useRef<FineUnit[]>([]);
+  React.useEffect(() => {
+    if (!retainUnits || !enabled) lastUnits.current = [];
+    else if (unitsReady) lastUnits.current = units;
+  }, [retainUnits, enabled, unitsReady, units]);
+  const shownUnits = unitsReady
+    ? units
+    : retainUnits && enabled
+      ? lastUnits.current
+      : [];
   const unavailable = (kind: SelectionPrecision) => {
     if (kind === "area") return false;
     const error = errorFor(kind);
@@ -101,11 +128,22 @@ export function PdfRegionLayer({
     keyboard.current = null;
     setPreview(null);
   };
+  // ドラッグを終える。ドラッグが始まっていない指の操作（寸法の同期待ちで begin が
+  // 何もしなかった場合など）では、キーボードで調整中の範囲を消さない。
+  // ドラッグ中に矢印で作った範囲は、そのドラッグと一緒に捨てる（見えない範囲を Enter で確定させない）。
+  const endDrag = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    keyboard.current = null;
+    setPreview(null);
+  };
   React.useEffect(() => {
     drag.current = null;
     keyboard.current = null;
     setPreview(null);
-  }, [viewport, enabled, precision]);
+  }, [enabled, precision]);
+  // 画面座標で持っているドラッグを捨てる。ドラッグしていなければ、キーボードの範囲は PDF 座標なので残す。
+  React.useEffect(() => endDrag(), [viewport, synced]);
   React.useEffect(() => {
     setNote("");
   }, [viewport, precision, unitsError, cellsError]);
@@ -133,7 +171,7 @@ export function PdfRegionLayer({
     id?: string,
     handle: RegionHandle = "move",
   ) => {
-    if (!enabled || e.button !== 0 || !e.isPrimary) return;
+    if (!enabled || !synced || e.button !== 0 || !e.isPrimary) return;
     const chosen = selections.find((s) => s.id === id);
     const kind = chosen ? (chosen.precision ?? "area") : precision;
     if (unavailable(kind)) return;
@@ -177,7 +215,13 @@ export function PdfRegionLayer({
   };
   const moved = (e: React.PointerEvent) => {
     const d = drag.current;
-    if (!enabled || !d || d.pointer !== e.pointerId || d.viewport !== viewport)
+    if (
+      !enabled ||
+      !synced ||
+      !d ||
+      d.pointer !== e.pointerId ||
+      d.viewport !== viewport
+    )
       return;
     const p = point(e);
     return {
@@ -204,8 +248,9 @@ export function PdfRegionLayer({
       if (value) setPreview({ bbox: value.bbox, id: value.d.id });
     },
     onPointerUp: (e: React.PointerEvent) => {
+      if (drag.current?.pointer !== e.pointerId) return;
       const value = moved(e);
-      cancel();
+      endDrag();
       if (!value) return;
       const r = screenRect(value.bbox, viewport);
       if (
@@ -238,8 +283,8 @@ export function PdfRegionLayer({
           );
       }
     },
-    onPointerCancel: () => cancel(),
-    onLostPointerCapture: () => cancel(),
+    onPointerCancel: () => endDrag(),
+    onLostPointerCapture: () => endDrag(),
   };
   const keys = (
     e: React.KeyboardEvent,
@@ -255,14 +300,18 @@ export function PdfRegionLayer({
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const chosen = selections.find((s) => s.id === id);
     const kind = chosen ? (chosen.precision ?? "area") : precision;
-    if (unavailable(kind)) return;
-    if (e.key.startsWith("Arrow")) {
-      e.preventDefault();
-      e.stopPropagation();
+    const arrow = e.key.startsWith("Arrow");
+    if (!arrow && e.key !== "Enter" && e.key !== " ") return;
+    // 層が扱うキーは、文字座標の計測待ちでも先に消費する（ビューアのページ送りへ渡さない）。
+    e.preventDefault();
+    e.stopPropagation();
+    // 回転の反映待ち・細かい文字座標の計測待ちは、調整も確定もしない（調整中の範囲は残す）。
+    if (!oriented || unavailable(kind)) return;
+    if (arrow) {
       const selected = selections.find((s) => s.id === id);
       const bounds =
         keyboard.current && keyboard.current.id === id
-          ? keyboard.current.bounds
+          ? screenRect(keyboard.current.bbox, viewport)
           : selected
             ? screenRect(selected.bbox, viewport)
             : ([
@@ -286,20 +335,19 @@ export function PdfRegionLayer({
         viewport.width,
         viewport.height,
       );
-      keyboard.current = { bounds: next, id };
-      setPreview({ bbox: pdfRect(next, viewport), id });
+      const bbox = pdfRect(next, viewport);
+      keyboard.current = { bbox, id };
+      setPreview({ bbox, id });
     }
     if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      e.stopPropagation();
       const selected = selections.find((s) => s.id === id);
-      const bounds =
+      const bbox =
         keyboard.current && keyboard.current.id === id
-          ? keyboard.current.bounds
+          ? keyboard.current.bbox
           : selected
-            ? screenRect(selected.bbox, viewport)
-            : ([0, 0, viewport.width, viewport.height] as ScreenRect);
-      commit(pdfRect(bounds, viewport), id);
+            ? selected.bbox
+            : pdfRect([0, 0, viewport.width, viewport.height], viewport);
+      commit(bbox, id);
       cancel();
     }
   };
@@ -370,6 +418,7 @@ export function PdfRegionLayer({
           aria-label={`p.${page} の範囲を選択。ドラッグまたは矢印で位置、Shiftと矢印でサイズ、Enterで追加、Escapeで中止`}
           data-testid="pdf-region-layer"
           aria-busy={precision !== "area" && !unitsReady}
+          data-synced={synced}
           className="pointer-events-auto absolute inset-0 cursor-crosshair touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
           onPointerDown={(e) => begin(e)}
           onKeyDown={(e) => keys(e)}
@@ -378,7 +427,7 @@ export function PdfRegionLayer({
       )}
       {enabled &&
         precision !== "area" &&
-        units
+        shownUnits
           .filter((u) => u.kind === precision)
           .map((unit, i) => {
             const r = boxToViewport(unit.bbox, false, viewport);
@@ -398,11 +447,16 @@ export function PdfRegionLayer({
                 onPointerDown={(e) => begin(e)}
                 {...pointerEvents}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    commit(unit.bbox);
-                  }
+                  const select = e.key === "Enter" || e.key === " ";
+                  // 矢印も候補で受け止め、ビューアのページ送りへ渡さない（範囲選択の層と同じ）。
+                  const arrow =
+                    e.key.startsWith("Arrow") &&
+                    !(e.metaKey || e.ctrlKey || e.altKey);
+                  if (!select && !arrow) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  // 回転の反映待ちは確定しない（文字座標の計測待ちは commit が止める）。
+                  if (select && oriented) commit(unit.bbox);
                 }}
               />
             );

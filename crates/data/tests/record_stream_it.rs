@@ -1760,6 +1760,195 @@ async fn snapshot_read_is_stable_across_concurrent_changes() {
     );
 }
 
+/// スナップショット読取の 1 ページ目は、読取を始めた時点でコミット済みの変更を基準位置に含める
+/// （data-platform §3.3）。リレーが周期で回る前に書き出しても、直前に作った行が抜けず、直前に直した行が
+/// 前の値に戻らない（CSV の取込の直後の書き出しが見出しだけになった不具合）。
+#[tokio::test]
+async fn snapshot_read_includes_committed_but_unrelayed_changes() {
+    let Some((pool, authz)) = setup().await else {
+        return;
+    };
+    let fx = fixture(pool, authz, manual()).await;
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let r = fx
+            .store
+            .create_record(
+                &fx.alice,
+                fx.table,
+                json!({"applicant": "bob", "title": format!("orig-{i}")}),
+                None,
+            )
+            .await
+            .unwrap();
+        ids.push(r.id);
+    }
+    relay_all(&fx).await;
+    // ここから先は未採番のまま読む（常駐リレーは無い）。
+    fx.store
+        .update_record(
+            &fx.alice,
+            fx.table,
+            ids[0],
+            json!({"title": "changed-0"}),
+            1,
+            None,
+        )
+        .await
+        .unwrap();
+    let created = fx
+        .store
+        .create_record(
+            &fx.alice,
+            fx.table,
+            json!({"applicant": "bob", "title": "new"}),
+            None,
+        )
+        .await
+        .unwrap();
+    let before = storage::event::stream_bounds(
+        &mut fx.pool.acquire().await.unwrap(),
+        &format!("{}:{}", fx.store.stream_config().consumer, fx.table),
+    )
+    .await
+    .unwrap()
+    .head;
+
+    let page = |limit: u32, cursor: Option<String>| data::DataQuery {
+        limit: Some(limit),
+        cursor,
+        snapshot: true,
+        ..data::DataQuery::default()
+    };
+    let titles = |items: Vec<data::DataRecord>| -> Vec<(Uuid, String)> {
+        let mut v: Vec<(Uuid, String)> = items
+            .into_iter()
+            .map(|r| (r.id, r.data["title"].as_str().unwrap().to_string()))
+            .collect();
+        v.sort();
+        v
+    };
+    let mut want = vec![
+        (ids[0], "changed-0".to_string()),
+        (ids[1], "orig-1".to_string()),
+        (ids[2], "orig-2".to_string()),
+        (created.id, "new".to_string()),
+    ];
+    want.sort();
+    // 1 ページ目そのものに、直前の作成・更新が現在の値で入る。
+    let first = fx
+        .store
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
+        .await
+        .unwrap();
+    let s = first.snapshot_seq.expect("snapshot_seq");
+    assert!(
+        s > before,
+        "基準位置が未採番だった変更の後まで進む: {before} → {s}"
+    );
+    assert!(first.next_cursor.is_none());
+    assert_eq!(
+        titles(first.items.unwrap()),
+        want,
+        "1 ページ目に直前の作成・更新が現在の値で入る"
+    );
+    // ページを分けても、同じ基準位置で同じ集合（採番済みなので基準位置は進まない）。
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let r = fx
+            .store
+            .run_query(&fx.bob, fx.table, &page(2, cursor), None)
+            .await
+            .unwrap();
+        assert_eq!(r.snapshot_seq, Some(s), "未採番が無ければ基準位置は同じ");
+        seen.extend(r.items.unwrap());
+        cursor = r.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(titles(seen), want);
+
+    // 未採番が無いテーブルの読取は台帳 consumer の採番行をロックしない（常駐リレーが掴んでいても待たない）。
+    let ledger = fx.store.stream_config().consumer.clone();
+    let mut holder = fx.pool.begin().await.unwrap();
+    storage::event::lock_consumer_seq(&mut holder, &ledger, None)
+        .await
+        .unwrap();
+    let t0 = Instant::now();
+    let r = fx
+        .store
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
+        .await
+        .unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_millis(1_500),
+        "未採番が無ければ待たない: {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(r.snapshot_seq, Some(s));
+    // 未採番があっても採番行を掴まれたままなら、上限の時間で諦めて従来どおりの基準位置で読む（読取は失敗しない）。
+    fx.store
+        .update_record(
+            &fx.alice,
+            fx.table,
+            ids[1],
+            json!({"title": "changed-1"}),
+            1,
+            None,
+        )
+        .await
+        .unwrap();
+    let t0 = Instant::now();
+    let r = fx
+        .store
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
+        .await
+        .unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    assert_eq!(
+        r.snapshot_seq,
+        Some(s),
+        "採番できなければ基準位置は進まない"
+    );
+    assert!(
+        titles(r.items.unwrap()).contains(&(ids[1], "orig-1".to_string())),
+        "採番できなかった更新は基準位置の値（従来どおり）"
+    );
+    holder.rollback().await.unwrap();
+    // 掴まれていなければ、次の 1 ページ目で入る。
+    let r = fx
+        .store
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
+        .await
+        .unwrap();
+    assert!(r.snapshot_seq.unwrap() > s);
+    assert!(titles(r.items.unwrap()).contains(&(ids[1], "changed-1".to_string())));
+
+    // 台帳 consumer が未登録のプロセスは採番を回さない（未登録の claim はバックログ全件を拾う）。
+    // 基準位置は進まないので、未採番の変更は従来どおり「基準位置より後」として扱われる。
+    let unregistered = format!("data-stream-it-unreg-{}", Uuid::new_v4().simple());
+    let other = DataStore::new(fx.pool.clone(), Arc::clone(&fx.authz), Arc::new(AllowRefs))
+        .with_stream_config(StreamConfig {
+            consumer: unregistered.clone(),
+            ..manual()
+        });
+    let r = other
+        .run_query(&fx.bob, fx.table, &page(10, None), None)
+        .await
+        .unwrap();
+    assert_eq!(r.snapshot_seq, Some(0));
+    assert!(r.items.unwrap().is_empty());
+    let claimed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM outbox_delivery WHERE consumer = $1")
+            .bind(&unregistered)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(claimed, 0, "未登録の consumer では claim しない");
+}
+
 #[tokio::test]
 async fn snapshot_cursor_beyond_retention_is_gone() {
     let Some((pool, authz)) = setup().await else {
