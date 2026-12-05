@@ -95,16 +95,21 @@ impl FgaStore {
 
     /// 作ったストアが名前の一覧に見えるまで待つ。`OpenFgaClient::connect` は名前で引いて、見つから
     /// なければ同名のストアをもう 1 つ作るため、一覧への反映が遅れると持ち主の知らないストアが残る。
+    ///
+    /// 応答の保留・全ページの走査・再試行を含む待ち全体に 10 秒の期限を付ける（期限切れで panic し、
+    /// 持ち主がストアを消す）。
     async fn wait_listed(&self, name: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !self.listed(name).await {
-            assert!(
-                Instant::now() < deadline,
-                "作ったストア {} が名前の一覧に出てこない",
-                self.store_id
-            );
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        let waited = tokio::time::timeout(Duration::from_secs(10), async {
+            while !self.listed(name).await {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+        assert!(
+            waited.is_ok(),
+            "作ったストア {} が 10 秒のうちに名前の一覧に出てこない",
+            self.store_id
+        );
     }
 
     /// 名前の一覧（全ページ）に自分のストアが見えるか。`name` で絞れない OpenFGA は全ストアを返すので、
