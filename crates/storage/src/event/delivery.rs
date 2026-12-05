@@ -186,9 +186,13 @@ pub enum ClaimPlan {
 /// 以下は全て配送済み（＝新しい `floor`）。行を取ったバッチでは確定しない（そのバッチが巻き戻っても
 /// 取りこぼさない）。
 ///
-/// 推論の外れる稀な場合（採番から行の挿入までの一瞬に xid を得た Tx、別プロセスが claim 中で
-/// `SKIP LOCKED` で飛ばした行がその後巻き戻った場合）は、[`CLAIM_FULL_SWEEP_INTERVAL`] ごとの下限 0 の
-/// 全走査で拾う（取りこぼさない・遅れて届くだけ）。キーはプールとコンシューマ（id の空間はプールごと）。
+/// 空振りでも、他の Tx（別のコンシューマの claim・GC）が掴んでいて `SKIP LOCKED` で飛ばした未配送の行が
+/// あれば確定しない（[`claim_undelivered_hinted`] がロックを取らずに確かめる）。掴んだ Tx の xid は材料の
+/// 後に振られ得るので、xid の推論だけでは見分けられない。
+///
+/// 推論の外れる稀な場合（採番から行の挿入までの一瞬に xid を得た Tx）は、[`CLAIM_FULL_SWEEP_INTERVAL`]
+/// ごとの下限 0 の全走査で拾う（取りこぼさない・遅れて届くだけ）。キーはプールとコンシューマ（id の空間は
+/// プールごと）。
 #[derive(Debug, Default)]
 pub struct ClaimHints {
     inner: std::sync::Mutex<std::collections::HashMap<String, HintState>>,
@@ -261,6 +265,36 @@ impl ClaimHints {
         events: &[OutboxEvent],
         limit: i64,
     ) {
+        self.observe_scan(key, probe, after, events, limit, false);
+    }
+
+    /// 空振りの走査が `floor` を確定させる条件を満たすか（[`Self::observe`] の確定の判定と同じ）。
+    ///
+    /// 満たすときだけ、[`claim_undelivered_hinted`] が `SKIP LOCKED` で飛ばした行の有無を確かめる
+    /// （確定しない空振りでは余分な読取をしない）。
+    fn would_settle(&self, key: &str, probe: ClaimProbe, after: i64) -> bool {
+        let Ok(m) = self.inner.lock() else {
+            return false;
+        };
+        m.get(key).is_some_and(|e| {
+            after <= e.floor.unwrap_or(0)
+                && e.first_at_seq
+                    .is_some_and(|c| c.seq == probe.seq && probe.xmin >= c.xmax && c != probe)
+        })
+    }
+
+    /// [`Self::observe`] の本体。`skipped_locked` は「走査が空でも、他の Tx が掴んでいて飛ばした未配送の
+    /// 行が下限から `seq` までにある」こと。そのときは `floor` を確定しない（確定すると、その行は
+    /// 掴んでいた Tx が終わった後も [`ClaimPlan::Skip`] の陰に隠れ、下限 0 の全走査まで届かない）。
+    fn observe_scan(
+        &self,
+        key: &str,
+        probe: ClaimProbe,
+        after: i64,
+        events: &[OutboxEvent],
+        limit: i64,
+        skipped_locked: bool,
+    ) {
         let full = i64::try_from(events.len()).unwrap_or(i64::MAX) >= limit;
         let Ok(mut m) = self.inner.lock() else {
             return;
@@ -280,7 +314,7 @@ impl ClaimHints {
         let settled = e
             .first_at_seq
             .is_some_and(|c| c.seq == probe.seq && probe.xmin >= c.xmax && c != probe);
-        if events.is_empty() && after <= e.floor.unwrap_or(0) && settled {
+        if events.is_empty() && !skipped_locked && after <= e.floor.unwrap_or(0) && settled {
             e.floor = Some(probe.seq);
         }
     }
@@ -303,9 +337,43 @@ pub async fn claim_undelivered_hinted(
         ClaimPlan::Skip => return Ok(Vec::new()),
         ClaimPlan::Scan { after } => after,
     };
-    let events = claim_undelivered_after(conn, consumer, after, limit).await?;
-    hints.observe(key, probe, after, &events, limit);
+    let events = claim_undelivered_after(&mut *conn, consumer, after, limit).await?;
+    // `SKIP LOCKED` の空振りは「未配送が無い」を意味しない。他のコンシューマの claim（outbox の行を
+    // `FOR UPDATE` で掴む）や GC が掴んでいる行は飛ばされる。それを見ずに `floor` を確定すると、その行は
+    // 相手の Tx が終わった後も走査されず、下限 0 の全走査（[`CLAIM_FULL_SWEEP_INTERVAL`]）まで届かない。
+    let skipped_locked = events.is_empty()
+        && hints.would_settle(key, probe, after)
+        && has_undelivered_between(conn, consumer, after, probe.seq).await?;
+    hints.observe_scan(key, probe, after, &events, limit, skipped_locked);
     Ok(events)
+}
+
+/// `consumer` が未配送の、`after` < id ≤ `upto` のコミット済みの行があるか（ロックを取らずに読む）。
+///
+/// 行ロックで飛ばさないので、他の Tx が掴んでいる行も数える（[`claim_undelivered_hinted`] の
+/// `floor` の確定の前の確かめ）。
+async fn has_undelivered_between(
+    conn: &mut PgConnection,
+    consumer: &str,
+    after: i64,
+    upto: i64,
+) -> Result<bool, StorageError> {
+    // tenant-sql: allow(台帳コンシューマの claim は全テナント横断。claim_undelivered_after と同じ範囲)
+    let found: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM storage_event_outbox o \
+             WHERE o.id > $2 AND o.id <= $3 AND NOT EXISTS ( \
+                 SELECT 1 FROM outbox_delivery d \
+                 WHERE d.consumer = $1 AND d.event_id = o.id \
+             ) \
+         )",
+    )
+    .bind(consumer)
+    .bind(after)
+    .bind(upto)
+    .fetch_one(conn)
+    .await?;
+    Ok(found)
 }
 
 /// 指定コンシューマへの配送を台帳に記録する（[`claim_undelivered`] と同一 txn 内で呼ぶ）。
@@ -550,6 +618,27 @@ mod tests {
         h.observe("k", probe(10, 1, 2), 0, &[ev(1), ev(2)], 2);
         h.observe("k", probe(10, 2, 2), 2, &[], 2);
         assert_ne!(h.plan("k", probe(10, 2, 2)), ClaimPlan::Skip);
+    }
+
+    #[test]
+    fn idle_is_not_settled_while_a_skipped_locked_row_is_undelivered() {
+        let h = ClaimHints::default();
+        h.observe("k", probe(50, 100, 100), 0, &[], 10);
+        assert!(h.would_settle("k", probe(50, 100, 101), 0));
+        // 他のコンシューマの claim が掴んでいた行を `SKIP LOCKED` で飛ばした空振り（その Tx の xid は
+        // 前回の xmax 以降に振られるので、xid の推論だけでは確定してしまう）。
+        h.observe_scan("k", probe(50, 100, 101), 0, &[], 10, true);
+        assert_eq!(
+            after(h.plan("k", probe(50, 101, 101))),
+            0,
+            "確定せず、掴んでいた Tx の後に走査し直す"
+        );
+        h.observe_scan("k", probe(50, 101, 101), 0, &[], 10, false);
+        assert_eq!(h.plan("k", probe(50, 101, 102)), ClaimPlan::Skip);
+        assert!(
+            !h.would_settle("other", probe(50, 101, 102), 0),
+            "材料の無いキーは確定しない"
+        );
     }
 
     #[test]

@@ -617,6 +617,86 @@ async fn hinted_claim_skips_scans_when_idle_and_still_sees_late_commits() {
     db.drop_db().await;
 }
 
+/// 別のコンシューマの claim が掴んでいる行を `SKIP LOCKED` で飛ばした空振りでは「全て配送済み」と確定せず、
+/// 掴んでいた Tx が終われば次の claim で届く（下限 0 の全走査を待たない）。
+///
+/// 掴んだ Tx の xid は空振りの材料（前回の `ClaimProbe`）より後に振られるので、xid の推論だけでは確定して
+/// しまっていた（record_stream_it の「outbox の採番が収束しない」・#1540）。
+#[tokio::test]
+async fn hinted_claim_does_not_settle_past_a_row_another_consumer_holds() {
+    let Some(db) = IsolatedDb::create().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let (other, consumer) = ("holder", "hinted");
+    {
+        let mut tx = pool.begin().await.unwrap();
+        register_consumer(&mut tx, other).await.unwrap();
+        register_consumer(&mut tx, consumer).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let hints = storage::event::ClaimHints::default();
+    let e1 = insert_event(&pool, &tenant).await;
+    let hold = |pool: PgPool| async move {
+        let mut tx = pool.begin().await.unwrap();
+        let got: Vec<i64> = claim_undelivered(&mut tx, other, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(got, vec![e1], "もう一方のコンシューマが行を掴む");
+        tx
+    };
+    // 1 つ目の Tx が掴んでいる間に、この採番の値での最初の材料を取らせる。
+    let first = hold(pool.clone()).await;
+    assert!(hinted(&pool, &hints, consumer).await.is_empty());
+    first.rollback().await.unwrap();
+    // 材料より後に xid を得た Tx が同じ行を掴む（実行中の他の Tx が全て材料より新しくなる）。
+    let mut second = hold(pool.clone()).await;
+    for _ in 0..20 {
+        assert!(
+            hinted(&pool, &hints, consumer).await.is_empty(),
+            "掴まれている間は飛ばす"
+        );
+        let probe = {
+            let mut conn = pool.acquire().await.unwrap();
+            storage::event::claim_probe(&mut conn).await.unwrap()
+        };
+        assert_eq!(probe.seq, e1);
+        assert_ne!(
+            hints.plan(consumer, probe),
+            storage::event::ClaimPlan::Skip,
+            "飛ばした行が未配送のまま「全て配送済み」と確定しない"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    mark_delivered(&mut second, other, &[e1]).await.unwrap();
+    second.commit().await.unwrap();
+    assert_eq!(
+        hinted(&pool, &hints, consumer).await,
+        vec![e1],
+        "掴んでいた Tx が終われば次の claim で届く"
+    );
+    // 届いた後は従来どおりアイドルとして確定し、走査を止められる。
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(hinted(&pool, &hints, consumer).await.is_empty());
+        let probe = {
+            let mut conn = pool.acquire().await.unwrap();
+            storage::event::claim_probe(&mut conn).await.unwrap()
+        };
+        if hints.plan(consumer, probe) == storage::event::ClaimPlan::Skip {
+            break;
+        }
+        assert!(Instant::now() < deadline, "配送し終えたら確定する");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(pool);
+    db.drop_db().await;
+}
+
 /// Task 15.6: 購読ストリームの配信位置は consumer ごとに穴のない連番で、並行の採番でも重複・欠落しない。
 ///
 /// 専用のデータベースで流す。共有のデータベースでは、ほかのテストの consumer の登録（outbox の全行を配送済みに
