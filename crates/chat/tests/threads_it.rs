@@ -24,6 +24,7 @@ use chat::{
     ThreadOrigin, ThreadRole, WorkerConfig,
 };
 use futures::stream::StreamExt;
+use futures::FutureExt;
 use llm_gateway::{
     GatewayConfig, LlmGateway, ModelCatalog, ModelEntry, ProviderConfig, ProviderKind,
 };
@@ -145,8 +146,9 @@ async fn setup() -> Option<PgPool> {
 /// 専用の DB を作ってマイグレーションを当てる（生成ワーカーを spawn するテスト用）。
 ///
 /// ワーカーが共有 DB のキューから他テストの run を横取りしないよう、ワーカーが見るキューを
-/// そのテストの run だけに閉じる（`worker_it.rs` の同名関数と同じ方式）。
-async fn isolated_setup(prefix: &str) -> Option<PgPool> {
+/// そのテストの run だけに閉じる（`trace_it.rs` の同名関数と同じ方式）。
+/// 返り値: (テスト用 DB のプール, 消すための管理接続, DB 名)。使い終えたら [`drop_isolated`] で消す。
+async fn isolated_setup(prefix: &str) -> Option<(PgPool, PgPool, String)> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
@@ -168,11 +170,33 @@ async fn isolated_setup(prefix: &str) -> Option<PgPool> {
         .connect(url.as_str())
         .await
         .expect("テスト用 DB へ接続できること");
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
+    if let Err(e) = sqlx::migrate!("../../migrations").run(&pool).await {
+        drop_isolated(pool, admin, &name).await;
+        panic!("マイグレーション適用: {e}");
+    }
+    Some((pool, admin, name))
+}
+
+/// テスト用 DB を消す（共有 Postgres に溜めない）。ワーカーの接続が残っていても FORCE で切る。
+async fn drop_isolated(pool: PgPool, admin: PgPool, name: &str) {
+    // ワーカーのタスクが接続を返さないことがあるので、close は長く待たない（残りは FORCE で切る）。
+    let _ = tokio::time::timeout(Duration::from_secs(5), pool.close()).await;
+    sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        .execute(&admin)
         .await
-        .expect("マイグレーション適用");
-    Some(pool)
+        .expect("テスト用 DB を消せること");
+    admin.close().await;
+}
+
+/// spawn したワーカーのタスクを、成功でも panic でも抜けるときに止める。
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
+        }
+    }
 }
 
 fn ctx(tenant: &str) -> AuthContext {
@@ -852,9 +876,20 @@ async fn event_stream_replays_appended_events() {
 /// （db_approver_* などの flaky の原因）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_mode_worker_runs_to_done() {
-    let Some(pool) = isolated_setup("threads_it_worker").await else {
+    let Some((pool, admin, db_name)) = isolated_setup("threads_it_worker").await else {
         return;
     };
+    // アサーションが落ちてもテスト用 DB は消す（共有 Postgres に溜めない）。
+    let outcome = std::panic::AssertUnwindSafe(agent_mode_worker_scenario(pool.clone()))
+        .catch_unwind()
+        .await;
+    drop_isolated(pool, admin, &db_name).await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn agent_mode_worker_scenario(pool: PgPool) {
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
     let store = store(&pool, Arc::new(AllowAll::new())).await;
     let gateway = stub_gateway(pool.clone());
@@ -891,7 +926,7 @@ async fn agent_mode_worker_runs_to_done() {
             ..Default::default()
         },
     );
-    worker.spawn(1);
+    let _worker = AbortOnDrop(worker.spawn(1));
 
     let c = ctx(&tenant);
     // agent_mode=true のスレッド → post_message は既定でエージェントモード。
