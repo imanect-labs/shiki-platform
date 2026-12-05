@@ -1,0 +1,30 @@
+[package]
+name = "shiki-store-catalog"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+version = "0.0.0"
+
+# ストアの imanect 提供のカタログ（#1482）。テンプレート（スライド・ノート・テーブル）・ワークフローのひな形・
+# 公式スキルの「こう頼めます」をバイナリに同梱する（テナント非依存の読み取り専用・実行時に外から取らない・PIT-33）。
+# 作るのは呼ぶ人の権限で既存の作成の口（ノート・スライド・テーブル・ワークフロー）が行う。ここは中身を出すだけ。
+[lib]
+name = "store_catalog"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+
+[dev-dependencies]
+# 同梱のテーブルの形とワークフローの IR が、保存の口の検証を通ることをテストで固定する。
+shiki-data.workspace = true
+shiki-workflow-engine.workspace = true
+# スライドの HTML がサーバのサニタイザで崩れないこと。
+shiki-collab.workspace = true
+
+[lints]
+workspace = true

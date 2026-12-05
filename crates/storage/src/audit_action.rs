@@ -176,6 +176,9 @@ audit_actions! {
     AppBundlePut = "app.bundle.put", "アプリの部品を登録", App;
     AppImport = "app.import", "アプリを取り込み", App;
     AppInstall = "app.install", "アプリをインストール", App;
+    AppInstallRequest = "app.install_request", "アプリの導入を申請", App;
+    AppInstallRequestDecide = "app.install_request.decide", "アプリの導入の申請を判断", App;
+    AppInstallRequestWithdraw = "app.install_request.withdraw", "アプリの導入の申請を取り下げ", App;
     AppInstallSignature = "app.install.signature", "アプリの署名を検証", App;
     AppRegistryPublish = "app.registry.publish", "アプリをレジストリに公開", App;
     AppTableRolesUpdate = "app.table_roles.update", "アプリのテーブルを使える部署・グループを変更", App;
@@ -318,7 +321,10 @@ audit_actions! {
     SkillPublish = "skill.publish", "スキルを公開", App;
     SkillPublishSignature = "skill.publish.signature", "公開するスキルの署名を検証", App;
     SkillUninstall = "skill.uninstall", "スキルをアンインストール", App;
-    StorageTrashRetentionPurge = "storage.trash_retention.purge", "保持期間を過ぎたゴミ箱の中身を完全に削除", System;
+    StoreTemplatePublish = "store.template.publish", "ファイルを組織のテンプレートにする", Share;
+    StoreTemplateUse = "store.template.use", "組織のテンプレートから作成", File;
+    StoreTemplateWithdraw = "store.template.withdraw", "組織のテンプレートを取り下げ", Share;
+    StorageTrashRetentionPurge ="storage.trash_retention.purge", "保持期間を過ぎたゴミ箱の中身を完全に削除", System;
     StorageUploadGcExpire = "storage.upload_gc.expire", "未完了のアップロードを破棄", System;
     StorageUploadGcOrphanDelete = "storage.upload_gc.orphan_delete", "孤立したアップロードを削除", System;
     TenantProvision = "tenant.provision", "テナントを作成", Admin;

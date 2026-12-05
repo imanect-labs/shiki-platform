@@ -14,6 +14,7 @@ import {
   Share2,
   Sparkles,
   Star,
+  Store,
   Trash2,
   Workflow,
 } from "lucide-react";
@@ -60,7 +61,11 @@ export const WORKFLOWS_NAV: NavLeaf = {
 /// 業務データ（Phase 15・構造化データのテーブル・ビュー）。
 export const DATA_NAV: NavLeaf = { key: "data", label: "データ", href: "/data", icon: Database };
 
-/// 承認の受信箱（ワークフローの承認待ち・GAP-08）。件数バッジを添える。
+/// ストア（#1482）。テンプレート・ワークフロー・スキル・アプリを探して使い始める。サイドバーではナビのタイルの下の
+/// 1 行（承認の受信箱の入口はベルへ移した）。
+export const STORE_NAV: NavLeaf = { key: "store", label: "ストア", href: "/store", icon: Store };
+
+/// 承認の受信箱（ワークフローの承認待ち・GAP-08）。サイドバーではベル（新しいチャットの横）から入る。
 export const APPROVALS_NAV: NavLeaf = {
   key: "approvals",
   label: "承認",
@@ -97,6 +102,7 @@ export function resolvePageTitle(pathname: string): string {
   if (isActivePath(WORKFLOWS_NAV.href, pathname)) return "ワークフロー";
   if (isActivePath(DATA_NAV.href, pathname)) return "データ";
   if (isActivePath(APPROVALS_NAV.href, pathname)) return "承認";
+  if (isActivePath(STORE_NAV.href, pathname)) return "ストア";
   const child = DRIVE_CHILDREN.find((c) => c.href === pathname);
   // ドライブのルート（home child）は単に「ドライブ」。下位ページのみ親付きで示す。
   if (child) return child.key === "home" ? "ドライブ" : `ドライブ・${child.label}`;
@@ -117,6 +123,7 @@ export function resolvePageIcon(pathname: string): LucideIcon {
   if (isActivePath(WORKFLOWS_NAV.href, pathname)) return WORKFLOWS_NAV.icon;
   if (isActivePath(DATA_NAV.href, pathname)) return DATA_NAV.icon;
   if (isActivePath(APPROVALS_NAV.href, pathname)) return APPROVALS_NAV.icon;
+  if (isActivePath(STORE_NAV.href, pathname)) return STORE_NAV.icon;
   const child = DRIVE_CHILDREN.find((c) => c.href === pathname);
   if (child) return child.icon;
   return DRIVE_ICON;

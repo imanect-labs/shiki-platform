@@ -17,6 +17,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import type { Edge as IrEdge } from "@/generated/workflow-ir";
 import { AddNodeMenu } from "./add-node-menu";
+import { useCanvasReadOnly } from "./read-only";
 import { portLabel } from "../port-labels";
 
 export type PlusEdgeData = {
@@ -66,6 +67,7 @@ export function PlusEdge({
     targetPosition,
   });
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const readOnly = useCanvasReadOnly();
   const hasError = data.errorMessages.length > 0;
   const port = data.irEdge.from_port ?? "out";
   // 「{A}」と「{B}」の間（＋の読み上げとメニューの文脈の文・付録 D の N2.10）。
@@ -101,34 +103,36 @@ export function PlusEdge({
                 {portText}
               </span>
             ) : null}
-            <Popover open={menuOpen} onOpenChange={setMenuOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={between ? `${between}にブロックを追加` : "この線の間にブロックを追加"}
-                  className={cn(
-                    "flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm pointer-coarse:size-7",
-                    "transition-opacity duration-fast pointer-fine:opacity-0 pointer-fine:group-hover/edge:opacity-100 focus-visible:opacity-100",
-                    "hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    // 開いている間・選択中は常に出す（`pointer-fine:` 付きで上書きしないと hover 前の透明が勝つ）。
-                    (menuOpen || selected) && "pointer-fine:opacity-100",
-                  )}
-                >
-                  <Plus className="size-3.5" aria-hidden />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent side="bottom" align="center" className="w-auto p-3">
-                <AddNodeMenu
-                  contextLabel={between ? `${between}に追加` : "この線の間に追加"}
-                  refused={data.refusedTypes}
-                  onPick={(nodeType) => {
-                    setMenuOpen(false);
-                    data.onInsert(nodeType, { x: labelX, y: labelY });
-                  }}
-                />
-              </PopoverContent>
-            </Popover>
-            {selected ? (
+            {readOnly ? null : (
+              <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={between ? `${between}にブロックを追加` : "この線の間にブロックを追加"}
+                    className={cn(
+                      "flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm pointer-coarse:size-7",
+                      "transition-opacity duration-fast pointer-fine:opacity-0 pointer-fine:group-hover/edge:opacity-100 focus-visible:opacity-100",
+                      "hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      // 開いている間・選択中は常に出す（`pointer-fine:` 付きで上書きしないと hover 前の透明が勝つ）。
+                      (menuOpen || selected) && "pointer-fine:opacity-100",
+                    )}
+                  >
+                    <Plus className="size-3.5" aria-hidden />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent side="bottom" align="center" className="w-auto p-3">
+                  <AddNodeMenu
+                    contextLabel={between ? `${between}に追加` : "この線の間に追加"}
+                    refused={data.refusedTypes}
+                    onPick={(nodeType) => {
+                      setMenuOpen(false);
+                      data.onInsert(nodeType, { x: labelX, y: labelY });
+                    }}
+                  />
+                </PopoverContent>
+              </Popover>
+            )}
+            {selected && !readOnly ? (
               // ＋の位置を動かさないよう、＋の右隣に重ねて置く。
               <button
                 type="button"

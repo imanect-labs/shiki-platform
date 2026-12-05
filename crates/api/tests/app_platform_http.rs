@@ -235,7 +235,9 @@ async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, serde_json
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-struct FakeStore;
+/// 書いたオブジェクトをメモリに持つだけのオブジェクトストア（組織のテンプレートの写しを読み戻すため）。
+#[derive(Default)]
+struct FakeStore(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
 
 #[async_trait]
 impl storage::object_store::ObjectStore for FakeStore {
@@ -271,17 +273,23 @@ impl storage::object_store::ObjectStore for FakeStore {
     }
     async fn put_object(
         &self,
-        _k: &str,
-        _b: Vec<u8>,
+        k: &str,
+        b: Vec<u8>,
         _c: &str,
     ) -> Result<(), storage::ObjectStoreError> {
+        self.0.lock().unwrap().insert(k.to_owned(), b);
         Ok(())
     }
-    async fn get_object(&self, _k: &str) -> Result<Vec<u8>, storage::ObjectStoreError> {
-        Err(storage::ObjectStoreError::NotFound("test".into()))
+    async fn get_object(&self, k: &str) -> Result<Vec<u8>, storage::ObjectStoreError> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(k)
+            .cloned()
+            .ok_or_else(|| storage::ObjectStoreError::NotFound(k.to_owned()))
     }
-    async fn exists(&self, _k: &str) -> Result<bool, storage::ObjectStoreError> {
-        Ok(false)
+    async fn exists(&self, k: &str) -> Result<bool, storage::ObjectStoreError> {
+        Ok(self.0.lock().unwrap().contains_key(k))
     }
     async fn copy(&self, _s: &str, _d: &str) -> Result<(), storage::ObjectStoreError> {
         Ok(())
@@ -411,7 +419,7 @@ fn state_with(pool: PgPool, sessions: Arc<dyn SessionStore>) -> AppState {
     ));
     let storage = Arc::new(storage::StorageService::new(
         db.clone(),
-        Arc::new(FakeStore),
+        Arc::new(FakeStore::default()),
         Arc::new(AllowAll),
         Duration::from_secs(120),
         Duration::from_secs(900),
@@ -464,7 +472,7 @@ fn state_with(pool: PgPool, sessions: Arc<dyn SessionStore>) -> AppState {
         Arc::new(AllowAll),
     ));
     let bundles = Arc::new(app_platform::BundleStore::new(
-        Arc::new(FakeStore),
+        Arc::new(FakeStore::default()),
         Arc::new(AllowAll),
         storage::audit::AuditRecorder::new(db.clone()),
     ));
@@ -1727,4 +1735,455 @@ async fn futures_catch<F: std::future::Future<Output = ()>>(
 ) -> Result<(), Box<dyn std::any::Any + Send>> {
     use futures::FutureExt as _;
     std::panic::AssertUnwindSafe(body).catch_unwind().await
+}
+
+/// ストアの要求を 1 つ組み立てる（POST は CSRF 二重送信と JSON 本文つき）。
+fn store_req(
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    body: Option<serde_json::Value>,
+) -> Request<Body> {
+    let b = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(COOKIE, cookie);
+    match body {
+        Some(v) => b
+            .header("x-csrf-token", "csrf")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&v).unwrap()))
+            .unwrap(),
+        None if method == "POST" => b
+            .header("x-csrf-token", "csrf")
+            .body(Body::empty())
+            .unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    }
+}
+
+/// ストア（#1482）: 同梱のカタログ（テンプレート・ワークフローのひな形・スキルの案内）を読み、公開したアプリの
+/// 掲載情報が組織の人に見え、導入の申請 → 受信箱 → 却下 → 既読 → 申請し直して取り下げ、までを HTTP で通す。
+/// 認可は AllowAll（判断できる人の絞り込みは `app-platform` の install_request_it が実 OpenFGA で固定する）。
+#[tokio::test]
+async fn store_catalog_and_install_requests_over_http() {
+    let Some(pool) = setup().await else { return };
+    let sessions = Arc::new(MemorySessionStore::new());
+    sessions
+        .put(
+            "default",
+            "sid-store-a",
+            &session_record("csrf"),
+            Duration::from_secs(3600),
+        )
+        .await
+        .unwrap();
+    let mut bob = session_record("csrf");
+    bob.principal.id = "00000000-0000-0000-0000-0000000000b2".into();
+    bob.principal.email = Some("bob@acme.example".into());
+    sessions
+        .put("default", "sid-store-b", &bob, Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let app = build_router(state_with(pool.clone(), sessions));
+    let alice = "shiki_session=sid-store-a.default; shiki_csrf=csrf";
+    let bob = "shiki_session=sid-store-b.default; shiki_csrf=csrf";
+
+    // テンプレート: 一覧・形式と語で絞る・詳細・無いものは 404・知らない形式と長すぎる語は 400。
+    let (s, body) = send(&app, store_req("GET", "/store/templates", alice, None)).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert!(body["items"].as_array().unwrap().len() >= 6, "{body}");
+    let (s, body) = send(
+        &app,
+        store_req("GET", "/store/templates?format=slide", alice, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["format"] == "slide"));
+    let (s, body) = send(
+        &app,
+        store_req("GET", "/store/templates/proposal-deck", alice, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], "proposal-deck");
+    let (s, _) = send(
+        &app,
+        store_req("GET", "/store/templates/no-such", alice, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = send(
+        &app,
+        store_req("GET", "/store/templates?format=video", alice, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let long = "あ".repeat(201);
+    let (s, _) = send(
+        &app,
+        store_req(
+            "GET",
+            &format!("/store/templates?q={}", urlencode(&long)),
+            alice,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // ワークフローのひな形・スキルの案内。
+    let (s, body) = send(&app, store_req("GET", "/store/workflows", alice, None)).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let wf = body["items"][0]["id"].as_str().unwrap().to_string();
+    let (s, body) = send(
+        &app,
+        store_req("GET", &format!("/store/workflows/{wf}"), alice, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, _) = send(
+        &app,
+        store_req("GET", "/store/workflows/no-such", alice, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, body) = send(&app, store_req("GET", "/store/skill-guides", alice, None)).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert!(!body["items"].as_array().unwrap().is_empty());
+
+    // alice がアプリを公開すると、掲載情報（説明・権限）が組織の人（bob）に見える。
+    let name = unique("store-http");
+    let (s, created) = send(
+        &app,
+        store_req(
+            "POST",
+            "/apps/manifests",
+            alice,
+            Some(serde_json::json!({ "manifest": manifest_json(&name, "1.0.0") })),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let app_id = created["id"].as_str().unwrap().to_string();
+    let (s, entry) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/apps/manifests/{app_id}/publish"),
+            alice,
+            Some(serde_json::json!({})),
+        ),
+    )
+    .await;
+    assert!(s.is_success(), "{s} {entry}");
+    let entry_id = entry["id"].as_str().unwrap().to_string();
+    let (s, body) = send(&app, store_req("GET", "/store/app-listings", bob, None)).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let listing = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["entry_id"] == entry_id.as_str())
+        .unwrap_or_else(|| panic!("掲載情報が無い: {body}"))
+        .clone();
+    assert_eq!(listing["description"], "経費申請");
+    assert_eq!(
+        listing["requested_scopes"],
+        serde_json::json!(["data.read", "data.write"])
+    );
+
+    // bob が申請 → 自分の申請に出る・知らない箱は 400・長すぎる理由は 400。
+    let ask =
+        |reason: &str| serde_json::json!({ "name": name, "version": "1.0.0", "reason": reason });
+    let (s, _) = send(
+        &app,
+        store_req(
+            "POST",
+            "/store/requests",
+            bob,
+            Some(ask(&"長".repeat(1001))),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, req) = send(
+        &app,
+        store_req("POST", "/store/requests", bob, Some(ask("経理で使いたい"))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{req}");
+    let req_id = req["id"].as_str().unwrap().to_string();
+    let (s, body) = send(
+        &app,
+        store_req("GET", "/store/requests?box=mine", bob, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == req_id.as_str()));
+    let (s, _) = send(
+        &app,
+        store_req("GET", "/store/requests?box=other", bob, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // 受信箱と数え → 却下（コメントつき）→ bob の未読 → 見たことにする。
+    let (s, body) = send(
+        &app,
+        store_req("GET", "/store/requests?box=inbox", alice, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == req_id.as_str()));
+    let (s, body) = send(&app, store_req("GET", "/store/requests/count", alice, None)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body["inbox_pending"].as_u64().unwrap() >= 1, "{body}");
+    let (s, decided) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/requests/{req_id}/decision"),
+            alice,
+            Some(serde_json::json!({ "decision": "reject", "comment": "今期は見送ります" })),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{decided}");
+    assert_eq!(decided["status"], "rejected");
+    assert_eq!(decided["decision_comment"], "今期は見送ります");
+    let (s, again) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/requests/{req_id}/decision"),
+            alice,
+            Some(serde_json::json!({ "decision": "approve", "granted_scopes": ["data.read"] })),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{again}");
+    let too_many: Vec<String> = (0..201).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let (s, body) = send(
+        &app,
+        store_req(
+            "POST",
+            "/store/requests/seen",
+            bob,
+            Some(serde_json::json!({ "ids": too_many })),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    let (s, body) = send(
+        &app,
+        store_req(
+            "POST",
+            "/store/requests/seen",
+            bob,
+            Some(serde_json::json!({ "ids": [req_id] })),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["updated"], 1);
+
+    // 申請し直して、本人が取り下げる。
+    let (s, req) = send(
+        &app,
+        store_req("POST", "/store/requests", bob, Some(ask(""))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{req}");
+    let req_id = req["id"].as_str().unwrap();
+    let (s, withdrawn) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/requests/{req_id}/withdraw"),
+            bob,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{withdrawn}");
+    assert_eq!(withdrawn["status"], "withdrawn");
+}
+
+/// クエリ文字列に載せるための最小のパーセントエンコード（UTF-8 のバイトをすべて %XX にする）。
+/// 組織のテンプレート（#1482）: Word を出す → 一覧・詳細 → 作る → 取り下げる、と断る場面を HTTP で通す。
+/// 認可は AllowAll（だれが見られ・出せ・取り下げられるかは storage の org_template_it が実 OpenFGA で固定する）。
+#[tokio::test]
+async fn org_templates_over_http() {
+    let Some(pool) = setup().await else { return };
+    let sessions = Arc::new(MemorySessionStore::new());
+    let mut alice = session_record("csrf");
+    alice.principal.id = format!("tpl-{}", uuid::Uuid::new_v4());
+    sessions
+        .put("default", "sid-tpl-a", &alice, Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let state = state_with(pool.clone(), sessions);
+    let ctx = authz::AuthContext::new(
+        alice.principal.clone(),
+        "acme".into(),
+        authz::TenantId::parse("default").unwrap(),
+    );
+    let docx = state
+        .storage
+        .write_file_internal(
+            &ctx,
+            None,
+            &format!("{}.docx", unique("週報")),
+            // 中身のハッシュで blob を重ねるので、走らせるたびに違う中身にする（前の実行の blob 行が残る DB でも
+            // テストごとに新しい FakeStore へ書かせる）。
+            unique("docx-bytes").as_bytes(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            None,
+        )
+        .await
+        .unwrap();
+    let txt = state
+        .storage
+        .write_file_internal(
+            &ctx,
+            None,
+            &format!("{}.txt", unique("メモ")),
+            b"x",
+            "text/plain",
+            None,
+        )
+        .await
+        .unwrap();
+    let app = build_router(state);
+    let a = "shiki_session=sid-tpl-a.default; shiki_csrf=csrf";
+    let publish = |file: uuid::Uuid, title: &str| {
+        store_req(
+            "POST",
+            "/store/org-templates",
+            a,
+            Some(
+                serde_json::json!({ "file_id": file, "title": title, "description": "毎週の報告" }),
+            ),
+        )
+    };
+
+    // Office でない・題が空なら 400。
+    let (s, _) = send(&app, publish(txt.id, "メモ")).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = send(&app, publish(docx.id, "  ")).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let title = unique("週報テンプレート");
+    let (s, t) = send(&app, publish(docx.id, &title)).await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    assert_eq!(t["kind"], "document");
+    assert_eq!(t["mine"], true);
+    let id = t["id"].as_str().unwrap().to_string();
+
+    // 一覧（語で絞る）・詳細・長すぎる語は 400・無いものは 404。
+    let (s, body) = send(
+        &app,
+        store_req(
+            "GET",
+            &format!("/store/org-templates?q={}", urlencode(&title)),
+            a,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 1, "{body}");
+    let (s, _) = send(
+        &app,
+        store_req(
+            "GET",
+            &format!("/store/org-templates?q={}", "あ".repeat(201)),
+            a,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, body) = send(
+        &app,
+        store_req("GET", &format!("/store/org-templates/{id}"), a, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["title"], title.as_str());
+    assert_eq!(body["can_withdraw"], true);
+    let missing = uuid::Uuid::new_v4();
+    let (s, _) = send(
+        &app,
+        store_req("GET", &format!("/store/org-templates/{missing}"), a, None),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // 作ると、写しと同じ中身のファイルがマイドライブにできる。
+    let (s, made) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/org-templates/{id}/use"),
+            a,
+            Some(serde_json::json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let made_id: uuid::Uuid = made["file_id"].as_str().unwrap().parse().unwrap();
+    assert_ne!(made_id, docx.id);
+
+    // 取り下げると 204、もう一度は 404、取り下げたものからは作れない。
+    let (s, _) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/org-templates/{id}/withdraw"),
+            a,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/org-templates/{id}/withdraw"),
+            a,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = send(
+        &app,
+        store_req(
+            "POST",
+            &format!("/store/org-templates/{id}/use"),
+            a,
+            Some(serde_json::json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes().map(|b| format!("%{b:02X}")).collect()
 }

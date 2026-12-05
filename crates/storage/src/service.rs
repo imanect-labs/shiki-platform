@@ -189,6 +189,8 @@ mod internal_io;
 mod labels;
 mod move_rename;
 mod node_scan;
+mod org_snapshot;
+mod org_template;
 mod post_filter;
 mod proposal;
 mod purge;
@@ -214,6 +216,10 @@ mod workspace_io;
 
 pub use labels::{NodeLabel, MAX_NODE_LABELS};
 pub use node_scan::{named_scan_sql, NODE_SCAN_MAX_CHECKS};
+pub use org_template::{
+    OrgTemplate, OrgTemplateDraft, OrgTemplateKind, MAX_TEMPLATE_DESCRIPTION, MAX_TEMPLATE_PREVIEW,
+    MAX_TEMPLATE_TITLE,
+};
 use post_filter::{ancestor_decisions, post_filter_front};
 pub use purge::{PurgeOutcome, PurgeReport};
 pub use purge_empty::{

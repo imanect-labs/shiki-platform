@@ -389,6 +389,18 @@ e2e = [
     "workflow-delete-stops.spec.ts",
 ]
 
+[scenario.store]
+pages = ["web/src/app/(auth)/store/**"]
+crates = ["shiki-store-catalog", "shiki-app-platform"]
+e2e = [
+    "approvals.spec.ts",
+    "create-with-ai.spec.ts",
+    "list-load-failed.spec.ts",
+    "org-template.spec.ts",
+    "store-skill-update.spec.ts",
+    "store.spec.ts",
+]
+
 [scenario.apps]
 pages = ["web/src/app/(auth)/apps/**"]
 crates = ["shiki-app-platform", "shiki-app-gateway", "shiki-chat"]

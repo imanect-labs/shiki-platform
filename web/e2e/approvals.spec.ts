@@ -20,7 +20,7 @@ test.afterEach(() => cleanup.run());
 /// 承認待ち（human.approval・GAP-08）の e2e:
 /// - 申請（テーブルの行を申請へ進める）→ ワークフローが受け付けて承認を待つ → 承認者が /approvals の受信箱から
 ///   承認する → run が approved の出口へ進む（裏取りは run の step の出口と、表の行の状態）。
-/// - サイドバーの「承認」に件数が出る。スマホ幅でも受信箱が横にはみ出さず、全画面のシートで判断できる。
+/// - サイドバーのベルに件数が出る。スマホ幅でも受信箱が横にはみ出さず、全画面のシートで判断できる。
 /// 前提: shiki-server が SHIKI__WORKFLOW__ENABLED=true・LLM は stub。承認者は申請者と同じ alice
 /// （テーブルの共有は e2e の外・状態の遷移の規則は「承認者の列の人」）。
 
@@ -41,13 +41,15 @@ test("承認待ち: 申請 → 受信箱で承認 → ワークフローが「�
   await home.click();
   await page.waitForURL(/\/approvals$/, { timeout: 15_000 });
 
-  // サイドバーの「承認」に件数が出る（読み上げのラベルに件数を含める）。100 件以上は「99+」と出る。
-  // ほかのナビと同じくリンクで、中クリック・Ctrl+クリックで新しいタブに開ける（href が受信箱を指す）。
+  // サイドバーのベルに件数が出る（読み上げのラベルに件数を含める・100 件以上は「99+」）。開くと「ワークフローの承認」から
+  // 受信箱へ移れる。ほかのナビと同じくリンクで、中クリック・Ctrl+クリックで新しいタブに開ける（#1482）。
   await page.goto("/approvals");
-  const badge = /承認（\d+\+? 件）/;
-  const approvalsNav = page.getByRole("navigation", { name: "メインナビゲーション" }).getByRole("link", { name: badge });
-  await expect(approvalsNav).toBeVisible({ timeout: 15_000 });
-  await expect(approvalsNav).toHaveAttribute("href", "/approvals");
+  const bell = page.getByTestId("notification-bell");
+  await expect(bell).toHaveAccessibleName(/お知らせと承認（\d+\+? 件）/, { timeout: 15_000 });
+  await bell.click();
+  const toInbox = page.getByTestId("notification-panel").getByRole("link", { name: /ワークフローの承認/ });
+  await expect(toInbox).toHaveAttribute("href", "/approvals");
+  await page.keyboard.press("Escape");
   const item = page.getByTestId("approval-item").filter({ hasText: s.tableName });
   await expect(item).toBeVisible();
   await expect(item).toContainText("経費申請の承認");
@@ -262,10 +264,9 @@ test("承認待ち: スマホ幅の受信箱は横にはみ出さず、全画面
     )
     .toBe("rejected");
 
-  // スマホのドロワのナビにも「承認」が出る。
+  // スマホのドロワにもベル（承認の受信箱への入口）が出る。
   await page.getByRole("button", { name: "メニューを開く" }).click();
-  const nav = page.getByRole("navigation", { name: "メインナビゲーション" });
-  await expect(nav.getByRole("link", { name: /^承認/ })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "ナビゲーション" }).getByTestId("notification-bell")).toBeVisible();
   const drawerWidth = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(drawerWidth).toBeLessThanOrEqual(390);
 });
@@ -832,34 +833,37 @@ test("承認を待つブロック: 状態の列を読めないテーブルでは
   expect(saved.ir.nodes.find((n) => n.id === "ok")?.params.record.table).toBe(ownId);
 });
 
-test("承認の件数のバッジ: 数え切れずに数えた分が 0 件なら「…」、1 件以上なら「N+」（PC・レール・スマホ・GAP-08）", async ({
+test("ベルの件数のバッジ: 数え切れずに数えた分が 0 件なら「…」、1 件以上なら「N+」（PC・レール・スマホ・GAP-08・#1482）", async ({
   browser,
   page,
 }) => {
   test.setTimeout(120_000);
   await loginViaKeycloak(page);
-  // 見えない承認が多くてサーバが数えるのを打ち切った形（数えられた分は 0 件）。読み直しは画面を開き直して起こす。
+  // 見えない承認が多くてサーバが数えるのを打ち切った形（数えられた分は 0 件）。ストアの申請は 0 件に固定する。
+  // 読み直しは画面を開き直して起こす。
   let count = { count: 0, more: true };
-  const fake = (p: Page) =>
-    p.route(
+  const fake = async (p: Page) => {
+    await p.route(
       (url) => url.pathname === "/api/approvals/count",
       (route) => route.fulfill({ json: count }),
     );
+    await p.route(
+      (url) => url.pathname === "/api/store/requests/count",
+      (route) => route.fulfill({ json: { inbox_pending: 0, mine_unseen: 0 } }),
+    );
+  };
   await fake(page);
-  const MAYBE = "承認（承認待ちがあるかもしれません）";
+  const MAYBE = "お知らせと承認（お知らせがあるかもしれません）";
   await page.goto("/drive");
-  const nav = page.getByRole("navigation", { name: "メインナビゲーション" });
-  // PC の広げた表示: 数の代わりに「…」。「0+」は出さない。ほかのナビと同じくリンク（新しいタブで開ける）。
-  const wide = nav.getByRole("link", { name: MAYBE, exact: true });
+  // PC の広げた表示: 数の代わりに「…」。「0+」は出さない。
+  const wide = page.getByRole("button", { name: MAYBE, exact: true });
   await expect(wide).toBeVisible({ timeout: 15_000 });
-  await expect(wide).toHaveAttribute("href", "/approvals");
-  await expect(wide).toHaveText(/^承認…$/);
-  await expect(nav).not.toContainText("0+");
+  await expect(wide).toHaveText(/^…$/);
+  await expect(page.getByTestId("notification-bell")).not.toContainText("0+");
   // レール（折りたたみ）: 点を出し、読み上げ・ツールチップにも同じ語。
   await page.getByRole("button", { name: "サイドバーを折りたたむ" }).click();
-  const rail = nav.getByRole("link", { name: MAYBE, exact: true });
+  const rail = page.getByRole("button", { name: MAYBE, exact: true });
   await expect(rail).toBeVisible();
-  await expect(rail).toHaveAttribute("href", "/approvals");
   await expect(rail.locator("span.rounded-full")).toHaveCount(1);
   await rail.hover();
   await expect(page.getByRole("tooltip")).toHaveText(MAYBE);
@@ -867,11 +871,12 @@ test("承認の件数のバッジ: 数え切れずに数えた分が 0 件なら
   // 1 件以上を数えたうえで打ち切ったら、今までどおり「N+」。
   count = { count: 3, more: true };
   await page.reload();
-  await expect(nav.getByRole("link", { name: "承認（3+ 件）", exact: true })).toBeVisible({ timeout: 15_000 });
+  const three = page.getByRole("button", { name: "お知らせと承認（3+ 件）", exact: true });
+  await expect(three).toBeVisible({ timeout: 15_000 });
   await page.getByRole("button", { name: "サイドバーを開く" }).click();
-  await expect(nav.getByRole("link", { name: "承認（3+ 件）", exact: true })).toHaveText(/^承認3\+$/);
+  await expect(three).toHaveText(/^3\+$/);
 
-  // スマホのドロワのナビも同じ。
+  // スマホのドロワのベルも同じ。
   count = { count: 0, more: true };
   const ctx = await browser.newContext({
     storageState: await page.context().storageState(),
@@ -883,15 +888,14 @@ test("承認の件数のバッジ: 数え切れずに数えた分が 0 件なら
   await fake(phone);
   await phone.goto("/drive");
   await phone.getByRole("button", { name: "メニューを開く", exact: true }).tap();
-  const drawer = phone.getByRole("dialog", { name: "ナビゲーション" }).getByRole("navigation", { name: "メインナビゲーション" });
-  const tile = drawer.getByRole("link", { name: MAYBE, exact: true });
-  await expect(tile).toBeVisible({ timeout: 15_000 });
-  await expect(tile).toHaveText(/^…承認$/);
-  await expect(drawer).not.toContainText("0+");
+  const drawer = phone.getByRole("dialog", { name: "ナビゲーション" });
+  const drawerBell = drawer.getByRole("button", { name: MAYBE, exact: true });
+  await expect(drawerBell).toBeVisible({ timeout: 15_000 });
+  await expect(drawerBell).toHaveText(/^…$/);
   count = { count: 3, more: true };
   await phone.reload();
   await phone.getByRole("button", { name: "メニューを開く", exact: true }).tap();
-  await expect(drawer.getByRole("link", { name: "承認（3+ 件）", exact: true })).toHaveText(/^3\+承認$/, {
+  await expect(drawer.getByRole("button", { name: "お知らせと承認（3+ 件）", exact: true })).toHaveText(/^3\+$/, {
     timeout: 15_000,
   });
   await ctx.close();
@@ -925,12 +929,9 @@ test("承認待ち: 見える承認が無いまま続きがあるページでも
   await expect(page.getByTestId("approval-list-pending")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("承認待ちはありません", { exact: true })).toHaveCount(0);
   // 数え切れなかった件数は 0 として隠さない（数えられた分が 0 件なら数は出さない）。
-  await expect(
-    page
-      .getByRole("button", { name: "承認（承認待ちがあるかもしれません）" })
-      .or(page.getByRole("link", { name: "承認（承認待ちがあるかもしれません）" }))
-      .first(),
-  ).toBeVisible();
+  await expect(page.getByTestId("notification-bell").first()).toHaveAccessibleName(
+    "お知らせと承認（お知らせがあるかもしれません）",
+  );
 
   await page.getByRole("button", { name: "さらに読み込む" }).click();
   await expect(page.getByTestId("approval-item").filter({ hasText: s.tableName })).toBeVisible();

@@ -5282,6 +5282,7 @@ dependencies = [
  "shiki-script-runtime",
  "shiki-secrets",
  "shiki-storage",
+ "shiki-store-catalog",
  "shiki-tabular",
  "shiki-testenv",
  "shiki-textenc",
@@ -5925,6 +5926,20 @@ dependencies = [
  "utoipa",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "shiki-store-catalog"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shiki-collab",
+ "shiki-data",
+ "shiki-workflow-engine",
+ "thiserror 2.0.18",
+ "tracing",
+ "utoipa",
 ]
 
 [[package]]

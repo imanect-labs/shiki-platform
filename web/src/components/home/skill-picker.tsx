@@ -8,7 +8,8 @@
 /// 見せない（BUG-189）。
 
 import * as React from "react";
-import { Check, Search, Sparkles, X } from "lucide-react";
+import Link from "next/link";
+import { Check, Plus, Search, Sparkles, X } from "lucide-react";
 
 import { ListLoadFailed, ListMore } from "@/components/artifacts/shared-more";
 import {
@@ -194,6 +195,16 @@ function SkillSearchDialog({
           ) : null}
         </ul>
         <ListMore noun="スキル" found={skills.length > 0} list={list} compact />
+        {/* 手元に無いスキルはストアで探して追加する（#1482）。 */}
+        <Link
+          href="/store?kind=skills"
+          onClick={() => onOpenChange(false)}
+          data-testid="skill-picker-store"
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-dashed text-sm text-foreground/80 outline-none transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Plus className="size-4" aria-hidden />
+          ストアでスキルを探す
+        </Link>
       </DialogContent>
     </Dialog>
   );

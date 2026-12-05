@@ -13,7 +13,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { AlertTriangle, Download, EyeOff, Info, Loader2, Package, Play, Trash2, Users, X } from "lucide-react";
+import { AlertTriangle, Download, EyeOff, Info, Loader2, Package, Play, Trash2, Users } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -27,11 +27,8 @@ import {
 import { toast } from "@/components/ui/use-toast";
 import { ConfirmDialog } from "@/components/drive/dialogs";
 import { ListLoadFailed } from "@/components/artifacts/shared-more";
-import { RefPicker } from "@/components/data/ref-picker";
 import { AppTableRolesDialog } from "@/components/miniapp/app-table-roles-dialog";
-import type { CapabilityScope } from "@/generated/authz-vocab";
-import type { FieldDef } from "@/lib/data-api";
-import { cachedRoleName, rememberRoleName } from "@/lib/role-names";
+import { InstallConsentExtras } from "@/components/miniapp/install-consent-extras";
 import { formatDateTime } from "@/lib/format";
 import {
   fetchManifest,
@@ -44,12 +41,6 @@ import {
   type AppInstallation,
   type RegistryEntry,
 } from "@/lib/miniapp-b1-api";
-
-/// 部署・グループを探して選ぶ（ディレクトリの部署・`role_ref` の列と同じ探し方）。
-/// 使う人の所属を読む権限（ゲートウェイが所属するロールを返すのは、これを付けたときだけ・D-130）。
-const IDENTITY_SCOPE: CapabilityScope = "identity.read";
-
-const ROLE_FIELD: FieldDef = { key: "role", display_name: "部署・グループ", type: "role_ref" } as FieldDef;
 
 /// 自動実行のきっかけの呼び名（サーバーの `trigger`）。
 const TRIGGER_LABEL: Record<string, string> = {
@@ -468,57 +459,14 @@ export function InstalledAppsSection() {
               </li>
             ))}
           </ul>
-          {/* アプリのトークンはアプリのコードに渡る。載るのは使う人（sub）と契約全体（tenant）の ID だけで、所属グループは
-              載せない（ゲートウェイは組織をインストールから決める・D-130）。所属するロールは identity.read を付けたときだけ
-              ゲートウェイが返す。権限は上の一覧と同じ名前で言う（一覧に表示名が付くまで・FEAT-3 の §9-21）。 */}
-          {consent?.runsCode ? (
-            <p className="text-[11px] leading-relaxed text-muted-foreground" data-testid="install-identity-note">
-              選んだ権限にかかわらず、使う人を見分ける ID と、契約全体を見分ける ID は、このアプリに渡ります。
-              {consent.requested.includes(IDENTITY_SCOPE)
-                ? `所属する部署・グループは、${IDENTITY_SCOPE} を付けたときだけ渡ります。`
-                : "所属する部署・グループは渡りません。"}
-            </p>
-          ) : null}
-          {consent && consent.tables.length > 0 ? (
-            <div className="space-y-1.5" data-testid="install-submitters">
-              <p className="text-sm font-medium">レコードを追加するだけの部署・グループ</p>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                選んだ部署・グループの人は、このアプリのテーブル（{consent.tables.map((n) => `「${n}」`).join("、")}）にレコードを追加できます。見られるのは、自分が追加したレコードと、個別に共有されたレコードだけです。
-              </p>
-              {/* アプリのテーブルはテーブルの共有では渡せない。インストールの後は、カードの「使える部署・グループ」で足す・
-                  外す（GAP-68・PATCH /apps/installations/{app_id}/roles）。 */}
-              <p className="text-[11px] leading-relaxed text-muted-foreground" data-testid="install-submitters-later">
-                インストールの後も、アプリの「使える部署・グループ」で足したり外したりできます。
-              </p>
-              {consent.submitters.length > 0 ? (
-                <ul className="flex flex-wrap gap-1" aria-label="レコードを追加するだけの部署・グループ">
-                  {consent.submitters.map((id) => (
-                    <li key={id} className="inline-flex max-w-full items-center gap-1 rounded-full border bg-card py-0.5 pl-2 pr-0.5 text-xs">
-                      <span className="truncate">{cachedRoleName(id) || id}</span>
-                      <button
-                        type="button"
-                        aria-label={`「${cachedRoleName(id) || id}」を外す`}
-                        onClick={() => setConsent({ ...consent, submitters: consent.submitters.filter((x) => x !== id) })}
-                        className="rounded-full p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:p-2"
-                      >
-                        <X className="size-3" aria-hidden />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-              <RefPicker
-                field={ROLE_FIELD}
-                value={[]}
-                ariaLabel="レコードを追加するだけの部署・グループを探す"
-                onChange={(ids, labels) => {
-                  const id = ids[0];
-                  if (!id || consent.submitters.includes(id)) return;
-                  if (labels[id]) rememberRoleName(id, labels[id]);
-                  setConsent({ ...consent, submitters: [...consent.submitters, id] });
-                }}
-              />
-            </div>
+          {consent ? (
+            <InstallConsentExtras
+              requested={consent.requested}
+              runsCode={consent.runsCode}
+              tables={consent.tables}
+              submitters={consent.submitters}
+              onSubmittersChange={(submitters) => setConsent({ ...consent, submitters })}
+            />
           ) : null}
           <DialogFooter>
             <Button variant="outline" onClick={() => setConsent(null)}>
