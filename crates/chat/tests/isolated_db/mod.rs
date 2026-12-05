@@ -34,20 +34,21 @@ impl IsolatedDb {
             .connect(&admin_url)
             .await
             .expect("Postgres へ接続できること");
+        // 持ち主は CREATE の前に作る（消すのは `DROP DATABASE IF EXISTS` なので、作れなかったときも
+        // 害は無い）。CREATE の途中で panic・キャンセルされても DB が残らない。
         let name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE DATABASE {name}"))
-            .execute(&admin)
-            .await
-            .expect("テスト用 DB を作れること");
-        admin.close().await;
         let mut url = reqwest::Url::parse(&admin_url).expect("DB URL");
         url.set_path(&name);
-        // ここから先で落ちても消えるよう、作った直後に持ち主を作る。
         let db = IsolatedDb {
             admin_url,
             name,
             url: url.to_string(),
         };
+        sqlx::query(&format!("CREATE DATABASE {}", db.name))
+            .execute(&admin)
+            .await
+            .expect("テスト用 DB を作れること");
+        admin.close().await;
         let pool = PgPoolOptions::new()
             .max_connections(1)
             .connect(db.url())
@@ -104,7 +105,8 @@ where
     F: Future<Output = Result<(), String>> + Send + 'static,
 {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    // スレッドを作れなくても panic しない（panic 中の `Drop` から呼ばれると二重 panic で abort する）。
+    let spawned = std::thread::Builder::new().spawn(move || {
         let result = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -122,6 +124,9 @@ where
         };
         let _ = tx.send(result);
     });
+    if let Err(e) = spawned {
+        return Err(format!("片付けのスレッドを作れない: {e}"));
+    }
     // ランタイム内の期限に、立ち上げと後始末のぶんの余裕を足して待つ。
     match rx.recv_timeout(CLEANUP_TIMEOUT + Duration::from_secs(5)) {
         Ok(result) => result,
