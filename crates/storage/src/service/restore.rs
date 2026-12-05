@@ -157,7 +157,7 @@ impl StorageService {
         sqlx::query(
             "SELECT id FROM node \
              WHERE org = $1 AND tenant_id = $2 AND deleted_at IS NOT NULL \
-               AND id IN (SELECT descendant FROM node_closure WHERE tenant_id = $2 AND ancestor = $3) \
+               AND id IN (SELECT descendant FROM node_closure WHERE tenant_id = $2 AND org = $1 AND ancestor = $3) \
              ORDER BY id FOR NO KEY UPDATE OF node",
         )
         .bind(ctx.org())
