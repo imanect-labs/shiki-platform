@@ -93,9 +93,11 @@ export function cleanPastedHtml(html: string, singleLine: boolean): string {
       const raw = node.textContent ?? "";
       const text = pre ? raw : raw.replace(/[\s ]+/g, " ");
       if (pre) {
+        // 整形済みの文字は、行頭の字下げを詰めないよう改行しない空白にする（タブは 4 つ分）。
         raw.split("\n").forEach((line, i) => {
           if (i > 0) runs.push("\n");
-          if (line) runs.push({ text: line, marks });
+          const kept = line.replace(/^[ \t]+/, (w) => w.replace(/\t/g, "    ").replace(/ /g, "\u00a0"));
+          if (kept) runs.push({ text: kept, marks });
         });
       } else if (text) {
         runs.push({ text, marks });
@@ -113,6 +115,13 @@ export function cleanPastedHtml(html: string, singleLine: boolean): string {
     if (tag === "IMG") return;
     const block = BLOCKS.has(tag);
     if (block) runs.push("\n");
+    // 番号付きの箇条書きは、番号を文字として残す（行に平らにしても順序が読めるように）。
+    const list = el.parentElement;
+    if (tag === "LI" && list?.tagName.toUpperCase() === "OL") {
+      const items = Array.from(list.children).filter((c) => c.tagName.toUpperCase() === "LI");
+      const start = Number.parseInt(list.getAttribute("start") ?? "1", 10);
+      runs.push({ text: `${(Number.isFinite(start) ? start : 1) + items.indexOf(el)}. `, marks: [] });
+    }
     const { add, remove } = styleMarks(el);
     const own = MARK_TAGS[tag] ? [MARK_TAGS[tag]] : [];
     const next = Array.from(new Set([...marks, ...own, ...add])).filter((m) => !remove.includes(m));
