@@ -41,6 +41,7 @@ import { relayout } from "../../src/lib/slides/relayout";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
 import { readTable, registerTableCells, runTableOp, watchTableKeys } from "./table";
 import { chartOfSelection, fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
+import { watchImageFiles } from "./image-files";
 import { watchPaste } from "./paste";
 import { liveHtml, liveMark } from "./live-html";
 import { watchListKeys } from "./list-keys";
@@ -310,6 +311,24 @@ function boot() {
     if (ev.key === "Escape" && !ev.isComposing) dismiss();
   };
   document.addEventListener("pointerdown", dismiss, true);
+  // 画像ファイルの貼り付け・ドロップ（#1624）。ファイルは読まずに親へ渡し、親がドライブへ上げてから
+  // 参照で入れる。ドロップは落とした位置の要素を選んでおき、その後ろに入る。
+  const takeImageFiles = (files: File[], at: Element | null) => {
+    if (!editable || !currentId) return;
+    const wrapper = editor.getWrapper();
+    let el = at;
+    while (el) {
+      const cmp = (el as Element & { __gjsv?: { model?: Component } }).__gjsv?.model;
+      if (cmp && cmp !== wrapper) {
+        editor.select(cmp);
+        break;
+      }
+      el = el.parentElement;
+    }
+    for (const file of files) send({ type: "image:file", file, name: file.name.slice(0, 200) });
+  };
+  // スライドの外の余白へ落としたファイルも受ける（受けないとブラウザが砂箱の画面でファイルを開く）。
+  watchImageFiles(document, { editable: () => editable, images: takeImageFiles });
   document.addEventListener("keydown", dismissOnEscape, true);
 
   /// getHtml はラッパ（body タグ）込みで返るため剥がす（スライド HTML は body 直下の断片）。
@@ -522,6 +541,7 @@ function boot() {
       true,
     );
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
+    watchImageFiles(doc, { editable: () => editable, images: takeImageFiles });
     watchPaste(doc, { editable: () => editable, editingEl: () => editor.getEditing()?.getEl() ?? null });
     doc.addEventListener("compositionstart", () => (composing = true));
     doc.addEventListener("compositionend", () => {

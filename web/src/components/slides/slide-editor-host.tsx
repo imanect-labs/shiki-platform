@@ -97,6 +97,7 @@ export function SlideEditorHost({
   onState,
   onCanvasDismiss,
   onCanvasPage,
+  onImageFile,
   controllerRef,
 }: {
   doc: Y.Doc;
@@ -117,6 +118,8 @@ export function SlideEditorHost({
   onCanvasDismiss?: () => void;
   /// キャンバスで PageUp / PageDown を押した（前・次のスライドへ送る）。
   onCanvasPage?: (delta: -1 | 1) => void;
+  /// キャンバスへ画像ファイルを貼り付けた・ドロップした（中身は未検証。受け手が確かめてから上げる）。
+  onImageFile?: (file: Blob, name: string) => void;
   controllerRef?: React.MutableRefObject<EditorController | null>;
 }) {
   const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
@@ -140,6 +143,8 @@ export function SlideEditorHost({
   onCanvasDismissRef.current = onCanvasDismiss;
   const onCanvasPageRef = React.useRef(onCanvasPage);
   onCanvasPageRef.current = onCanvasPage;
+  const onImageFileRef = React.useRef(onImageFile);
+  onImageFileRef.current = onImageFile;
   const onUnavailableRef = React.useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
 
@@ -227,6 +232,9 @@ export function SlideEditorHost({
             settleFlushes();
             break;
           }
+          case "image:file":
+            onImageFileRef.current?.(msg.file, msg.name);
+            break;
           case "flushed":
             // 変更が無く slide:changed が来なかった flush も、タイムアウトを待たずに終える。
             settleFlushes();

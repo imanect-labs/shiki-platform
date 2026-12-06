@@ -11,6 +11,7 @@ import * as React from "react";
 
 import { DrivePicker } from "@/components/chat/drive-picker";
 import { toast } from "@/components/ui/use-toast";
+import { sniffImageType } from "@/lib/slides/drive-image-load";
 import { isDriveImageId } from "@/lib/slides/drive-images";
 import { StorageApiError, uploadNewFile, type NodeResponse } from "@/lib/storage";
 
@@ -20,6 +21,34 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "imag
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 const isImageNode = (n: NodeResponse) => IMAGE_TYPES.includes((n.content_type ?? "").toLowerCase());
+
+const EXTENSIONS: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+};
+
+/// 貼り付け・ドロップで届いたファイル（砂箱から来る未検証の中身）を、アップロードする画像にする。形式は
+/// 先頭のバイトで決め、名前の拡張子もそれに合わせる。スクリーンショットのような名前の無い画像
+/// （image.png）には日時の名前を付ける（ドライブに image (12).png が並ばないように）。画像でなければ null。
+export async function droppedImageFile(blob: Blob, name: string, now = new Date()): Promise<File | null> {
+  if (blob.size === 0 || blob.size > MAX_UPLOAD_BYTES) return null;
+  const mime = sniffImageType(new Uint8Array(await blob.slice(0, 4096).arrayBuffer()));
+  if (!mime) return null;
+  const ext = EXTENSIONS[mime];
+  // パスの区切り・制御文字を外す（名前は利用者のファイル名として表示されるだけだが、崩れた名前を残さない）。
+  const base = name
+    .replace(/[\p{Cc}/\\]/gu, "")
+    .replace(/\.[a-z0-9]{1,5}$/i, "")
+    .trim()
+    .slice(0, 120);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}.${pad(now.getMinutes())}.${pad(now.getSeconds())}`;
+  const named = base && base.toLowerCase() !== "image" ? base : `貼り付けた画像 ${stamp}`;
+  return new File([blob], `${named}.${ext}`, { type: mime });
+}
 
 /// 選んだ画像の使い道。差し替えは、選ぶ操作を始めたときに選んでいた画像に掛ける（`target` はその画像の
 /// 参照、`token` はエディタがその部品を覚えた合札。同じ画像を 2 か所に入れていても選んだ方だけを替える）。
@@ -61,7 +90,7 @@ export function useSlideImageInsert({
   );
 
   const upload = React.useCallback(
-    async (file: File) => {
+    async (file: File, as: ImagePickMode) => {
       if (!IMAGE_TYPES.includes(file.type)) {
         toast({ variant: "destructive", title: "この形式の画像は入れられません", description: "PNG・JPEG・GIF・WebP・SVG の画像を選んでください。" });
         return;
@@ -72,7 +101,6 @@ export function useSlideImageInsert({
       }
       setUploading(true);
       const progress = toast({ title: "画像をアップロードしています…", duration: Number.POSITIVE_INFINITY });
-      const as = modeRef.current;
       const slide = currentSlide?.() ?? null;
       try {
         const parentId = folder ? await folder().catch(() => undefined) : undefined;
@@ -108,6 +136,25 @@ export function useSlideImageInsert({
     [folder, currentSlide, put],
   );
 
+  // 貼り付け・ドロップした画像は 1 枚ずつ順に上げて入れる（並べた順に入り、アップロード中の表示も崩れない）。
+  const dropQueue = React.useRef<Promise<void>>(Promise.resolve());
+  /// 貼り付け・ドロップした画像（中身は未検証）を、ドライブへ上げてから選択の位置に入れる。
+  const uploadDropped = React.useCallback(
+    (blob: Blob, name: string) => {
+      const next = dropQueue.current.then(async () => {
+        const file = await droppedImageFile(blob, name);
+        if (!file) {
+          toast({ variant: "destructive", title: "この形式の画像は入れられません", description: "PNG・JPEG・GIF・WebP・SVG の画像を選んでください。" });
+          return;
+        }
+        await upload(file, INSERT);
+      });
+      dropQueue.current = next.catch(() => undefined);
+      return next;
+    },
+    [upload],
+  );
+
   const elements = (
     <>
       <DrivePicker
@@ -133,7 +180,7 @@ export function useSlideImageInsert({
           const file = e.currentTarget.files?.[0];
           // 同じファイルを続けて選んでも change が来るよう空にする。
           e.currentTarget.value = "";
-          if (file) void upload(file);
+          if (file) void upload(file, modeRef.current);
         }}
       />
     </>
@@ -142,6 +189,7 @@ export function useSlideImageInsert({
   return {
     elements,
     uploading,
+    uploadDropped,
     pickFromDrive: (as: ImagePickMode = INSERT) => {
       setMode(as);
       setPickerOpen(true);

@@ -151,6 +151,8 @@ export type SandboxMessage =
   | { type: "canvas:page"; delta: -1 | 1 }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
+  /// キャンバスへ貼り付け・ドロップした画像ファイル。中身は検証していない（受け手が先頭のバイトで確かめる）。
+  | { type: "image:file"; file: Blob; name: string }
   | { type: "export:error"; message: string }
   | { type: "print:open" }
   | { type: "print:done" }
@@ -262,6 +264,8 @@ function parseState(value: unknown): EditorState | null {
 const MAX_HTML_BYTES = 1_000_000;
 /// pptx バイナリの上限（100MB・暴走遮断）。
 const MAX_PPTX_BYTES = 100_000_000;
+/// 貼り付け・ドロップした画像の上限（アップロードの上限と同じ 25MB）。
+const MAX_IMAGE_FILE_BYTES = 25 * 1024 * 1024;
 
 /// レポートの数値フィールドを検証する（非数・負値・異常値は拒否）。
 function parseReport(value: unknown): ExportReport | null {
@@ -334,6 +338,13 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
       const report = parseReport(record.report);
       if (blob instanceof Blob && blob.size > 0 && blob.size <= MAX_PPTX_BYTES && report) {
         return { type: "export:done", blob, report };
+      }
+      return null;
+    }
+    case "image:file": {
+      const { file, name } = record;
+      if (file instanceof Blob && file.size > 0 && file.size <= MAX_IMAGE_FILE_BYTES && shortString(name, 200)) {
+        return { type: "image:file", file, name };
       }
       return null;
     }

@@ -448,3 +448,103 @@ test("画像はドライブのファイルを参照して入り、保存する H
     page.frameLocator('[data-testid="slide-frame"] iframe').nth(1).locator("img[data-shiki-node]"),
   ).toHaveAttribute("src", /^data:image\/svg\+xml/);
 });
+
+test("キャンバスへ画像を貼り付け・ドロップすると、ドライブへ上げてから参照で入る", async ({ page }) => {
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [{ id: crypto.randomUUID(), html: '<section class="layout-content"><h2>見出し</h2><p>説明</p></section>' }],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-paste")}.slide`);
+  await page.goto(`/slides/${id}`);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("p")).toHaveText("説明", { timeout: 20_000 });
+  await canvas.locator("p").click();
+
+  // キャンバスの文書へ、画像ファイルを持つ貼り付け・ドロップを送る（OS のクリップボード・ドラッグの代わり）。
+  const canvasFrame = async () => {
+    for (const f of page.frames()) {
+      if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
+        return f;
+      }
+    }
+    throw new Error("キャンバスが見つかりません");
+  };
+  const send = async (kind: "paste" | "drop", bytes: Buffer, name: string, at = "") =>
+    (await canvasFrame()).evaluate(
+      ({ kind, b64, name, at }) => {
+        const bin = atob(b64);
+        const u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const dt = new DataTransfer();
+        dt.items.add(new File([u], name, { type: "image/png" }));
+        if (kind === "paste") {
+          (document.activeElement ?? document.body).dispatchEvent(
+            new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+          );
+          return;
+        }
+        const el = document.querySelector(at);
+        if (!el) throw new Error(at);
+        const r = el.getBoundingClientRect();
+        const init = { dataTransfer: dt, bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + r.height / 2 };
+        el.dispatchEvent(new DragEvent("dragover", init));
+        el.dispatchEvent(new DragEvent("drop", init));
+      },
+      { kind, b64: bytes.toString("base64"), name, at },
+    );
+
+  // 貼り付け: 選んでいる段落の後ろに入る。名前の無いスクリーンショット（image.png）には日時の名前を付ける。
+  await send("paste", RED_PNG, "image.png");
+  const imgs = canvas.locator("img[data-shiki-node]");
+  await expect(imgs).toHaveCount(1, { timeout: 20_000 });
+  await expect(imgs.first()).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  await expect(canvas.locator("section > *")).toHaveCount(3);
+  await expect(canvas.locator("section > p + img[data-shiki-node]")).toHaveCount(1);
+  const pasted = await imgs.first().getAttribute("data-shiki-node");
+  const pastedName = await page.evaluate(async (fid) => ((await (await fetch(`/api/files/${fid}`)).json()) as { name: string }).name, pasted);
+  expect(pastedName).toMatch(/^貼り付けた画像 \d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}\.png$/);
+
+  // ドロップ: 落とした位置の要素（見出し）の後ろに入る。名前はファイルの名前のまま。
+  await send("drop", BLUE_PNG, "現場の写真.png", "h2");
+  await expect(imgs).toHaveCount(2, { timeout: 20_000 });
+  await expect(canvas.locator("section > h2 + img[data-shiki-node]")).toHaveCount(1);
+  const dropped = await canvas.locator("section > h2 + img[data-shiki-node]").getAttribute("data-shiki-node");
+  const droppedName = await page.evaluate(async (fid) => ((await (await fetch(`/api/files/${fid}`)).json()) as { name: string }).name, dropped);
+  expect(droppedName).toBe("現場の写真.png");
+
+  // キャンバスの外（スライドの一覧）へ落としても、タブで開かずに表示中のスライドへ入る。
+  await page.getByTestId("slide-filmstrip").evaluate((el, b64) => {
+    const bin = atob(b64);
+    const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([u], "一覧へ.png", { type: "image/png" }));
+    const init = { dataTransfer: dt, bubbles: true, cancelable: true };
+    el.dispatchEvent(new DragEvent("dragover", init));
+    const drop = new DragEvent("drop", init);
+    el.dispatchEvent(drop);
+    // 既定の動作（タブでファイルを開く）を止めていること。
+    if (!drop.defaultPrevented) throw new Error("ドロップが受けられていない");
+  }, RED_PNG.toString("base64"));
+  await expect(imgs).toHaveCount(3, { timeout: 20_000 });
+
+  // 画像でない中身は、画像を名乗っていても入れない。
+  await send("paste", Buffer.from("<html>not an image</html>"), "fake.png");
+  await expect(page.getByText("この形式の画像は入れられません")).toBeVisible();
+  await expect(imgs).toHaveCount(3);
+});
