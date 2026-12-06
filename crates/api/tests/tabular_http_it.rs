@@ -1174,6 +1174,67 @@ async fn tabular_patch_keeps_the_tab_delimiter_of_excel_unicode_text() {
     );
 }
 
+/// 同じ base_rev の patch を同時に 2 件送ると、ちょうど 1 件だけが保存され、もう 1 件は 409（rev_conflict・今の版
+/// つき）になる（#628）。以前は版の確認と書き込みの間に窓があり、両方が確認を通って後の方が先の編集を黙って上書き
+/// していた。保存された中身は勝った方の編集だけで、版は 1 つだけ進む。窓に当たるかは時の運なので何周か回す。
+#[tokio::test]
+async fn tabular_concurrent_patches_with_the_same_base_rev_conflict() {
+    let Some(env) = setup().await else { return };
+    for round in 0..5 {
+        // 中身は周ごとに変える（同じ中身は blob を共有するので、DB を使い回すと別バケットに実体が無い）。
+        let tag = Uuid::new_v4().simple().to_string();
+        let node = env
+            .storage
+            .write_file_internal(
+                &env.ctx,
+                None,
+                &format!("同時-{}.csv", Uuid::new_v4()),
+                format!("name,qty\n{tag},1\n").as_bytes(),
+                "text/csv",
+                None,
+            )
+            .await
+            .expect("create csv");
+        let id = node.id;
+        let send = |value: &'static str| {
+            let app = env.app.clone();
+            let req = post(
+                &format!("/files/{id}/tabular/patch"),
+                json!({"base_rev": node.version, "ops": [
+                    {"op": "cell_update", "row": 0, "col": 1, "value": value}
+                ]}),
+            );
+            async move { json_body(app.oneshot(req).await.unwrap()).await }
+        };
+        let (a, b) = tokio::join!(send("111"), send("222"));
+        let (_, saved) = env
+            .storage
+            .read_file_internal(&env.ctx, id, None)
+            .await
+            .unwrap();
+        let after = env.storage.get_metadata(&env.ctx, id, None).await.unwrap();
+        env.storage
+            .soft_delete_file(&env.ctx, id, None)
+            .await
+            .unwrap();
+
+        let (won, lost, value) = match (a.0, b.0) {
+            (StatusCode::OK, StatusCode::CONFLICT) => (a, b, "111"),
+            (StatusCode::CONFLICT, StatusCode::OK) => (b, a, "222"),
+            _ => panic!("周 {round}: ちょうど 1 件だけが保存されるはず: {a:?} / {b:?}"),
+        };
+        assert_eq!(lost.1["base_rev"], json!(node.version), "{:?}", lost.1);
+        assert_eq!(lost.1["current_rev"], won.1["version"], "{:?}", lost.1);
+        assert_eq!(won.1["version"], json!(node.version + 1), "{:?}", won.1);
+        assert_eq!(after.version, node.version + 1, "版は 1 つだけ進む");
+        assert_eq!(
+            String::from_utf8(saved).unwrap(),
+            format!("name,qty\n{tag},{value}\n"),
+            "勝った方の編集だけが残る"
+        );
+    }
+}
+
 /// 新規 CSV の保存で同じ名前があるとき: 省略は今のまま 409（code は name_taken・BUG-150）で、`add_number` はノートと
 /// 同じ規則（`名前 (2).csv`）で空いている名前に保存する（ドライブの新規作成・D-112）。(50) まで埋まれば 409 の
 /// name_taken。

@@ -323,9 +323,11 @@ audit_actions! {
     StorageUploadGcOrphanDelete = "storage.upload_gc.orphan_delete", "孤立したアップロードを削除", System;
     TenantProvision = "tenant.provision", "テナントを作成", Admin;
     TenantAuditRetentionSet = "tenant.audit_retention.set", "監査ログの保持期間を変更", Admin;
+    TenantAutonomousPolicySet = "tenant.autonomous_policy.set", "自律エージェントの全自動の許可を変更", Admin;
     TenantPurge = "tenant.purge", "テナントを撤去", Admin;
     TenantRetenant = "tenant.retenant", "テナント ID を変更", Admin;
     TenantTrashRetentionSet = "tenant.trash_retention.set", "ゴミ箱の保持期間を変更", Admin;
+    TenantWorkflowRetentionSet = "tenant.workflow_retention.set", "ワークフローの実行履歴の保持期間を変更", Admin;
     TenantWorkflowWebhookDisable = "tenant.workflow_webhook.disable", "ワークフローの Webhook の受信を止める", Admin;
     TenantWorkflowWebhookEnable = "tenant.workflow_webhook.enable", "ワークフローの Webhook の受信を許可", Admin;
     ThreadCompact = "thread.compact", "会話を圧縮", Chat;
