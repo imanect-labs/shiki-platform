@@ -272,7 +272,8 @@ export type SlideJsonItem = {
   html?: string;
   notes?: string;
   bg?: Record<string, unknown> | null;
-  hidden?: boolean;
+  /// true だけを真とする（型違いは false として読む・サーバと同じ）。
+  hidden?: unknown;
 };
 
 /// slides 配列の 1 要素として妥当か（オブジェクトかつ既知フィールドが正しい型）。
@@ -285,8 +286,7 @@ function isSlideJsonItem(value: unknown): value is SlideJsonItem {
     (item.notes === undefined || typeof item.notes === "string") &&
     (item.bg === undefined ||
       item.bg === null ||
-      (typeof item.bg === "object" && !Array.isArray(item.bg))) &&
-    (item.hidden === undefined || typeof item.hidden === "boolean")
+      (typeof item.bg === "object" && !Array.isArray(item.bg)))
   );
 }
 

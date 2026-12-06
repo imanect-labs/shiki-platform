@@ -39,8 +39,23 @@ pub struct Slide {
     pub bg: Option<serde_json::Value>,
     /// 発表で飛ばす（非表示スライド）。編集・一覧には残り、プレゼンでは送らず、
     /// pptx では非表示スライドになる。既定 false は書き出さない（既存ファイルと同じ形のまま）。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// 真偽値以外（null・文字列など）は false として読む（このキーが無かった頃のファイルは
+    /// 未知キーとして読めていたので、型違いで文書ごと拒否しない）。
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_true"
+    )]
     pub hidden: bool,
+}
+
+/// `true` だけを真とし、それ以外の値は false として読む。
+fn lenient_true<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    use serde::Deserialize;
+    Ok(matches!(
+        serde_json::Value::deserialize(de)?,
+        serde_json::Value::Bool(true)
+    ))
 }
 
 /// スライド文書全体（メタ＋スライド列）。
@@ -218,6 +233,9 @@ mod tests {
             "false は書き出さない: {json}"
         );
         assert_eq!(SlideDoc::from_json(&json).expect("reparse"), doc);
+        let odd = r#"{"version":1,"slides":[{"id":"a","html":"","hidden":null},{"id":"b","html":"","hidden":"true"},{"id":"c","html":"","hidden":1}]}"#;
+        let doc = SlideDoc::from_json(odd).expect("型違いの hidden でも文書は読める");
+        assert!(doc.slides.iter().all(|s| !s.hidden));
     }
 
     #[test]

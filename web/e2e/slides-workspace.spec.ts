@@ -332,6 +332,14 @@ test("発表でスキップしたスライドは一覧で薄く示し、プレ�
   await expect(counter).toHaveText("1 / 2");
   await page.keyboard.press("ArrowRight");
   await expect(counter).toHaveText("2 / 2");
+  // 打った番号はスライドに出るページ番号で読む（飛ばした 2 を打てば、次に発表する 3 へ）。
+  for (const typed of ["3", "2"]) {
+    await page.keyboard.press("Home");
+    await expect(counter).toHaveText("1 / 2");
+    await page.keyboard.type(typed);
+    await page.keyboard.press("Enter");
+    await expect(counter).toHaveText("2 / 2");
+  }
   // 終えると、最後に映していたスライド（デッキの 3 枚目）が選ばれている。
   await page.mouse.move(400, 400);
   await page.getByTestId("present-close").click();

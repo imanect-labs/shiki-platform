@@ -98,6 +98,12 @@ function ControlButton({
   );
 }
 
+/// デッキ上の位置 `from` 以降で最初に発表するスライドの、発表する列の中の位置（無ければ最後）。
+function shownAtOrAfter(slides: SlideData[], deck: SlideData[], from: number): number {
+  const at = slides.findIndex((s) => deck.indexOf(s) >= Math.max(from, 0));
+  return at >= 0 ? at : Math.max(slides.length - 1, 0);
+}
+
 export function PresentMode({
   slides: deck,
   theme,
@@ -131,11 +137,7 @@ export function PresentMode({
   }, []);
   const last = Math.max(slides.length - 1, 0);
   // 開始位置（デッキの位置）が非表示なら、その後ろで最初に発表するスライドから（無ければ最後）。
-  const startIndex = (() => {
-    const from = Math.max(initialIndex, 0);
-    const at = slides.findIndex((s) => deck.indexOf(s) >= from);
-    return at >= 0 ? at : last;
-  })();
+  const startIndex = shownAtOrAfter(slides, deck, initialIndex);
   // 表示中のスライドは id で持つ（発表中に共同編集で前に足されたり消されたりしても同じ
   // スライドに留まる）。表示中のものが消えたら、同じ位置（末尾を超えれば末尾）へ寄せる。
   const [currentId, setCurrentId] = React.useState<string | null>(
@@ -332,7 +334,8 @@ export function PresentMode({
       }
       if (key === "Enter" && typed) {
         e.preventDefault();
-        goto(Number(typed) - 1);
+        // 打った番号はスライドに出ているページ番号（デッキ上の番号）として読む。
+        goto(shownAtOrAfter(slidesRef.current, deckRef.current, Number(typed) - 1));
         setTyped("");
         return;
       }
@@ -581,7 +584,7 @@ export function PresentMode({
                   type="button"
                   data-grid-index={i}
                   aria-current={i === index ? "true" : undefined}
-                  aria-label={`スライド ${i + 1}`}
+                  aria-label={`スライド ${pageOf(s)}`}
                   onClick={() => {
                     goto(i);
                     setGrid(false);
@@ -599,7 +602,7 @@ export function PresentMode({
                     slide={s}
                     theme={theme}
                     chrome={chrome ? { ...chrome, page: pageOf(s) } : undefined}
-                    title={`スライド ${i + 1}`}
+                    title={`スライド ${pageOf(s)}`}
                     className="rounded-md border-0 ring-1 ring-white/10"
                   />
                   <div
@@ -608,7 +611,7 @@ export function PresentMode({
                       i === index ? "font-semibold text-[#8fa8ff]" : "text-white/70",
                     )}
                   >
-                    {i + 1}
+                    {pageOf(s)}
                   </div>
                 </button>
               ))}
@@ -685,7 +688,7 @@ export function PresentMode({
           </div>
           <div>
             <div className={cn(PANEL_LABEL, "mb-1.5")}>
-              {next ? `次のスライド（${index + 2}）` : "最後のスライドです"}
+              {next ? `次のスライド（${pageOf(next)}）` : "最後のスライドです"}
             </div>
             {next ? (
               <SlideFrame
