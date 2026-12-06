@@ -30,6 +30,7 @@ import {
 import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
 import { fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
+import { watchListKeys } from "./list-keys";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
 /// サーバの書込サニタイズを通らないため、描画面へ入れる前にここでも落とす）。
@@ -356,6 +357,7 @@ function boot() {
     doc.addEventListener("selectionchange", () => {
       if (rteEditing()) pushState();
     });
+    watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
   };
   editor.on("canvas:frame:load", watchCanvasDoc);
   watchCanvasDoc();

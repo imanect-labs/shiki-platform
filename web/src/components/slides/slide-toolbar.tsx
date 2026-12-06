@@ -497,7 +497,7 @@ export function SlideToolbar({
                 variant="ghost"
                 size="sm"
                 disabled={!sel?.retaggable}
-                className="h-8 w-[6.5rem] shrink-0 justify-between gap-1 px-2.5 text-[13px]"
+                className="h-8 w-[8.25rem] shrink-0 justify-between gap-1 px-2.5 text-[13px]"
                 onMouseDown={(e) => e.preventDefault()}
                 aria-label="テキストの種類"
                 data-testid="slide-text-kind"
