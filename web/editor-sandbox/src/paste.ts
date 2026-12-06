@@ -201,18 +201,53 @@ function cleaned(data: DataTransfer, host: Element): string {
   return (html && cleanPastedHtml(html, single)) || cleanPastedText(data.getData("text/plain"), single);
 }
 
-/// 整えた中身をキャレットへ入れる（execCommand なので ⌘Z の履歴に乗る）。強調の無い中身は文字として
+/// 整えた中身をキャレットへ入れる（execCommand なので ⌘Z の履歴に乗る）。強調の無い行は文字として
 /// 入れる（insertHTML はキャレットのある太字・色の外へ出してしまうが、insertText はその書式を引き継ぐ）。
-function insert(doc: Document, out: string) {
-  if (/<(strong|em|u|s)>/.test(out)) {
-    doc.execCommand("insertHTML", false, out);
+function insertLine(doc: Document, line: string) {
+  if (!line) return;
+  const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  if (/<(strong|em|u|s)>/.test(line)) doc.execCommand("insertHTML", false, line);
+  else doc.execCommand("insertText", false, decode(line));
+}
+
+/// 次の描画フレームまで待つ。
+const frame = (doc: Document) =>
+  new Promise<void>((resolve) => (doc.defaultView ?? window).requestAnimationFrame(() => resolve()));
+
+/// 行ごとに強調を閉じて書き出しているので、<br> で分けても強調のタグは行をまたがない。
+async function insert(doc: Document, out: string, host: Element, deps: Deps) {
+  const lines = out.split("<br>");
+  if (host.tagName.toUpperCase() !== "LI" || lines.length === 1) {
+    if (/<(strong|em|u|s)>/.test(out)) doc.execCommand("insertHTML", false, out);
+    else
+      lines.forEach((line, i) => {
+        if (i > 0) doc.execCommand("insertLineBreak");
+        insertLine(doc, line);
+      });
     return;
   }
-  const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-  out.split("<br>").forEach((line, i) => {
-    if (i > 0) doc.execCommand("insertLineBreak");
-    if (line) doc.execCommand("insertText", false, decode(line));
-  });
+  // 箇条書きの項目へ複数行を入れるときは、行ごとに項目を分ける（項目の中の改行にしない）。分けるのは
+  // 項目の Enter と同じ処理（list-keys）に任せ、次の項目で編集が始まってから次の行を入れる（始まる前に
+  // 入れた文字は、編集の切り替えで部品に読み込まれない・実測）。
+  let item = host;
+  for (const [i, line] of lines.entries()) {
+    if (i > 0) {
+      const Key = doc.defaultView?.KeyboardEvent ?? KeyboardEvent;
+      const at = doc.getSelection()?.anchorNode ?? item;
+      at.dispatchEvent(new Key("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      const prev = item;
+      for (let n = 0; n < 30; n++) {
+        await frame(doc);
+        const editing = deps.editingEl();
+        if (editing && editing !== prev && editing.tagName.toUpperCase() === "LI") {
+          item = editing;
+          break;
+        }
+      }
+      if (item === prev) return;
+    }
+    insertLine(doc, line);
+  }
 }
 
 /// 書いている要素（contenteditable）。キャンバスは別の iframe なので、そこの要素はこのバンドルの
@@ -226,7 +261,13 @@ const editingHost = (target: EventTarget | null): Element | null => {
 /// キャンバス文書の貼り付けと、外からのドロップを受け持つ（文書ごとに 1 度だけ呼ぶ）。文字を書いている
 /// 要素の中だけを扱い、それ以外（要素の選択中の貼り付けなど）はブラウザ・GrapesJS に任せる。文字以外の
 /// 場所への外からのドロップは GrapesJS の設定（allowExternalDrop: false）で受けない。
-export function watchPaste(doc: Document, deps: { editable: () => boolean }) {
+type Deps = {
+  editable: () => boolean;
+  /// いま文字を書いている要素（GrapesJS の編集中の部品の要素）。
+  editingEl: () => Element | null;
+};
+
+export function watchPaste(doc: Document, deps: Deps) {
   doc.addEventListener(
     "paste",
     (e) => {
@@ -238,7 +279,17 @@ export function watchPaste(doc: Document, deps: { editable: () => boolean }) {
       e.stopImmediatePropagation();
       if (!deps.editable()) return;
       const out = cleaned(e.clipboardData, host);
-      if (out) insert(doc, out);
+      if (!out) return;
+      // 選択が書いている要素の外へ及ぶとき（編集の始まる前の ⌘A は文書全体を選ぶ）は、その要素の中身に
+      // 絞る（貼り付けでほかの要素を消さない）。
+      const sel = doc.getSelection();
+      if (sel?.rangeCount && !host.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        const range = doc.createRange();
+        range.selectNodeContents(host);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      void insert(doc, out, host, deps);
     },
     true,
   );
@@ -264,7 +315,7 @@ export function watchPaste(doc: Document, deps: { editable: () => boolean }) {
       const sel = doc.getSelection();
       sel?.removeAllRanges();
       sel?.addRange(range);
-      insert(doc, out);
+      void insert(doc, out, host, deps);
     },
     true,
   );

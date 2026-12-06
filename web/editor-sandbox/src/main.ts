@@ -481,7 +481,7 @@ function boot() {
       if (rteEditing()) pushState();
     });
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
-    watchPaste(doc, { editable: () => editable });
+    watchPaste(doc, { editable: () => editable, editingEl: () => editor.getEditing()?.getEl() ?? null });
     doc.addEventListener("compositionstart", () => (composing = true));
     doc.addEventListener("compositionend", () => {
       composing = false;

@@ -247,6 +247,34 @@ test("外から貼り付けた文字は強調と改行だけを残し、元の�
   await expect(h1.locator("img")).toHaveCount(0);
 });
 
+test("箇条書きの項目へ複数行を貼り付けると、行ごとの項目に分かれて保存される", async ({ page }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const canvas = await newDeck(page);
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-content").click();
+  const items = canvas.locator("ul > li");
+  await expect(items.first()).toBeVisible({ timeout: 15_000 });
+  const before = await items.count();
+  await page.evaluate(async () => {
+    await navigator.clipboard.write([
+      new ClipboardItem({ "text/plain": new Blob(["行その1\n行その2\n行その3"], { type: "text/plain" }) }),
+    ]);
+  });
+  await items.first().dblclick();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(items).toHaveCount(before + 2);
+  await expect(items.nth(0)).toHaveText("行その1");
+  await expect(items.nth(1)).toHaveText("行その2");
+  await expect(items.nth(2)).toHaveText("行その3");
+  // 確定せずに再読込しても、分かれた項目のまま残る。
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await thumbs(page).nth(1).click();
+  await expect(canvas.locator("ul > li").nth(2)).toHaveText("行その3", { timeout: 20_000 });
+  await expect(canvas.locator("ul > li").nth(1)).toHaveText("行その2");
+});
+
 test("外からのドロップは部品にせず、書いている文字の中へは書式を落として入れる", async ({ page }) => {
   const canvas = await newDeck(page);
   const drop = (target: string, editing: boolean) =>
