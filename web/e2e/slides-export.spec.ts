@@ -25,6 +25,7 @@ test.beforeAll(async () => {
 /// エクスポートしてダウンロードした pptx の、n 枚目（1 始まり）のスライド XML の一覧。
 async function exportSlideXmls(page: Page): Promise<string[]> {
   await page.getByTestId("slide-export").click();
+  await page.getByTestId("slide-export-pptx").click();
   await expect(page.getByTestId("slide-export-report")).toBeVisible({ timeout: 60_000 });
   const downloadPromise = page.waitForEvent("download");
   await page.getByTestId("slide-export-download").click();
@@ -46,7 +47,11 @@ async function exportSlide1Xml(page: Page): Promise<string> {
 }
 
 /// API でスライドを用意して開く（画面の操作では作りにくい形をそのまま置く）。
-async function openDeck(page: Page, name: string, htmls: string[]): Promise<void> {
+async function openDeck(
+  page: Page,
+  name: string,
+  htmls: Array<string | { html: string; hidden: boolean }>,
+): Promise<void> {
   await loginViaKeycloak(page);
   await page.goto("/drive");
   const id = await page.evaluate(
@@ -58,7 +63,10 @@ async function openDeck(page: Page, name: string, htmls: string[]): Promise<void
         body: JSON.stringify({
           parent_id: null,
           name: `${name}-${Date.now()}`,
-          content: { version: 1, slides: htmls.map((html) => ({ id: crypto.randomUUID(), html })) },
+          content: {
+            version: 1,
+            slides: htmls.map((h) => ({ id: crypto.randomUUID(), ...(typeof h === "string" ? { html: h } : h) })),
+          },
         }),
       });
       if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
@@ -167,6 +175,7 @@ test("エクスポートした pptx にネイティブテキストが入る", as
 
   // エクスポート実行 → レポート表示 → ダウンロード。
   await page.getByTestId("slide-export").click();
+  await page.getByTestId("slide-export-pptx").click();
   await expect(page.getByTestId("slide-export-report")).toBeVisible({ timeout: 60_000 });
   // 既定スライド（タイトル 1 枚）は全要素ネイティブ変換＝ラスタライズ 0。
   await expect(page.getByTestId("slide-export-report")).toContainText(
@@ -246,4 +255,63 @@ test("フッターとページ番号は表紙を除く全描画面と pptx に�
   await page.keyboard.press("Escape");
   await expect(thumb(1).locator(".slide-chrome .slide-page")).toHaveCount(0);
   await expect(thumb(1).locator(".slide-chrome .slide-footer")).toHaveText("© 2026 Example");
+});
+
+test("PDF: 発表する分だけを 1 枚 1 ページで印刷に渡し、ページ番号はデッキの番号のまま", async ({ page }) => {
+  const content = (title: string) => `<section class="layout-content"><h2>${title}</h2><p>本文</p></section>`;
+  await openDeck(page, "pdf", [content("一枚目"), { html: content("飛ばす"), hidden: true }, content("三枚目")]);
+
+  // 印刷に渡した文書を捕まえる（印刷の直前に読む。ヘッドレスでは印刷ダイアログは出ない）。
+  await page.evaluate(() => {
+    const w = window as unknown as { __printed: string[] };
+    w.__printed = [];
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const n of r.addedNodes) {
+          if (!(n instanceof HTMLIFrameElement) || n.dataset.testid !== "slide-print-frame") continue;
+          n.addEventListener("load", () =>
+            n.contentWindow?.addEventListener("beforeprint", () =>
+              w.__printed.push(n.contentDocument?.documentElement.outerHTML ?? ""),
+            ),
+          );
+        }
+    }).observe(document.body, { childList: true });
+  });
+  await page.getByTestId("slide-export").click();
+  await page.getByTestId("slide-export-pdf").click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __printed: string[] }).__printed.length))
+    .toBe(1);
+  // 印刷が終われば印刷用の iframe は片付く。メニューも閉じ終える（閉じかけのメニューは押しても開かない）。
+  await expect(page.getByTestId("slide-print-frame")).toHaveCount(0);
+  await expect(page.getByTestId("slide-export-pdf")).toHaveCount(0);
+
+  const printed = await page.evaluate(() => {
+    const html = (window as unknown as { __printed: string[] }).__printed[0];
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    return {
+      title: doc.title,
+      csp: doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",
+      scripts: doc.querySelectorAll("script").length,
+      pages: Array.from(doc.querySelectorAll("section.page"), (p) => ({
+        heading: p.querySelector("h2")?.textContent,
+        number: p.querySelector(".slide-page")?.textContent,
+      })),
+      css: doc.querySelector("style")?.textContent ?? "",
+    };
+  });
+  expect(printed.title).toMatch(/^pdf-\d+$/);
+  expect(printed.csp).toContain("default-src 'none'");
+  expect(printed.scripts).toBe(0);
+  expect(printed.pages).toEqual([
+    { heading: "一枚目", number: "1" },
+    { heading: "三枚目", number: "3" },
+  ]);
+  expect(printed.css).toContain("@page { size: 1280px 720px; margin: 0; }");
+
+  // pptx では飛ばすスライドも残し、非表示スライドとして書き出す。
+  const xmls = await exportSlideXmls(page);
+  expect(xmls).toHaveLength(3);
+  expect(xmls[1]).toMatch(/<p:sld [^>]*show="0"/);
+  expect(xmls[0]).not.toContain('show="0"');
 });

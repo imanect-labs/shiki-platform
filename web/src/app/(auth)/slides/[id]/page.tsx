@@ -125,6 +125,7 @@ export default function SlidePage() {
           chatOpen,
           onToggleChat: openAssistant,
           onExport: overlays.onExport,
+          onPrint: overlays.onPrint,
           onPresent: overlays.onPresent,
           empty: slideCount === 0,
         }
@@ -192,6 +193,8 @@ export default function SlidePage() {
               onPresentingChange={overlays.setPresenting}
               exporting={overlays.exporting}
               onExportingChange={overlays.setExporting}
+              printing={overlays.printing}
+              onPrintingChange={overlays.setPrinting}
             />
           ) : (
             <EditorLoading kind="slide" message="同期しています…" />

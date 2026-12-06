@@ -18,12 +18,15 @@ import { ExportDialog } from "@/components/slides/export-dialog";
 import { PresentMode } from "@/components/slides/present-mode";
 import { SlideEditorHost, type EditorController } from "@/components/slides/slide-editor-host";
 import { LayoutGallery, SlideFilmstrip } from "@/components/slides/slide-filmstrip";
+import { readSlidesForExport } from "@/components/slides/slide-export";
 import { SlideFrame } from "@/components/slides/slide-frame";
+import { deckPrintDoc, printDeck } from "@/components/slides/slide-print";
 import { SlideToolbar } from "@/components/slides/slide-toolbar";
 import { SpeakerNotes } from "@/components/slides/speaker-notes";
 import { useDeckChrome, useSlides, useSlideTheme } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { toast } from "@/components/ui/use-toast";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { addSlide, setDeckFooter, setDeckPageNumbers, setDeckTheme, setSlideBackground } from "@/lib/slides-doc";
 import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
@@ -34,8 +37,10 @@ export function useSlideOverlays() {
   const [presenting, setPresenting] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
   const onPresent = React.useCallback(() => setPresenting(true), []);
+  const [printing, setPrinting] = React.useState(false);
   const onExport = React.useCallback(() => setExporting(true), []);
-  return { presenting, setPresenting, exporting, setExporting, onPresent, onExport };
+  const onPrint = React.useCallback(() => setPrinting(true), []);
+  return { presenting, setPresenting, exporting, setExporting, printing, setPrinting, onPresent, onExport, onPrint };
 }
 
 /// 親要素に収まる最大の 16:9 の幅（px）。要素は後から現れる（エディタ不可への切替・
@@ -74,6 +79,8 @@ export function SlideWorkspace({
   onPresentingChange,
   exporting,
   onExportingChange,
+  printing = false,
+  onPrintingChange,
 }: {
   doc: Y.Doc;
   editable: boolean;
@@ -87,6 +94,9 @@ export function SlideWorkspace({
   /// エクスポートダイアログの表示。
   exporting: boolean;
   onExportingChange: (open: boolean) => void;
+  /// PDF の書き出し（印刷ダイアログ）を始める合図。始めたら `onPrintingChange(false)` で戻す。
+  printing?: boolean;
+  onPrintingChange?: (printing: boolean) => void;
 }) {
   const slides = useSlides(doc);
   const theme = useSlideTheme(doc);
@@ -112,6 +122,27 @@ export function SlideWorkspace({
 
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
+
+  // PDF の書き出し: 編集中の文字を確定させてから、Yjs の最新から印刷用の文書を組む。
+  const printSource = React.useRef({ theme, chrome, name, flushEditor });
+  React.useLayoutEffect(() => {
+    printSource.current = { theme, chrome, name, flushEditor };
+  });
+  React.useEffect(() => {
+    if (!printing) return;
+    const src = printSource.current;
+    src
+      .flushEditor()
+      .then(() => printDeck(deckPrintDoc(readSlidesForExport(doc), src.theme, src.chrome, src.name), src.name))
+      .catch((e: unknown) =>
+        toast({
+          variant: "destructive",
+          title: "PDF を書き出せませんでした",
+          description: e instanceof Error ? e.message : String(e),
+        }),
+      )
+      .finally(() => onPrintingChange?.(false));
+  }, [printing, doc, onPrintingChange]);
 
   // スライドが無いのにプレゼンを開いた場合は閉じる（空表示で固まらない）。
   React.useEffect(() => {

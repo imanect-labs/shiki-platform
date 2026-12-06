@@ -2,13 +2,13 @@
 
 /// スライド詳細のクローム（ノートの useNoteChrome と同型・Task 11.1）。
 ///
-/// - 左: 戻る。右: AI に依頼（✦）→ ⋯（エクスポート・プレゼン）。
+/// - 左: 戻る。右: AI に依頼（✦）→ ⋯（エクスポート（PowerPoint・PDF）・プレゼン）。
 /// - PC のバー: 名前＋状態（閲覧のみ・同期中/オフライン）、補助にプレゼンスとエクスポート/プレゼン。
 /// - スマホ: 名前と状態は本文先頭（ページ側の EditorMobileHeading）に出す。
 ///
 /// 読み込み中・notfound でも戻るを出すため、ページ最上位（早期 return より前）で呼ぶ。
 
-import { Eye, FileDown, Play, Presentation } from "lucide-react";
+import { ChevronDown, Eye, FileDown, FileText, Play, Presentation } from "lucide-react";
 import * as React from "react";
 
 import { PresenceAvatars } from "@/components/notes/presence";
@@ -20,18 +20,26 @@ import {
   type ChromeMenuItem,
 } from "@/components/shell/page-header-context";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type { CollabProvider, CollabStatus } from "@/lib/collab";
 
 /// エクスポート・プレゼンの開始（ワークスペースの状態を親が持つ）。
 export type SlideActions = {
   onExport: () => void;
+  /// PDF の書き出し（ブラウザの印刷ダイアログを開く）。
+  onPrint: () => void;
   onPresent: () => void;
   /// スライドが 1 枚も無い（プレゼン・エクスポートするものが無いので押せなくする）。
   empty?: boolean;
 };
 
 /// ⋯ メニューのエクスポート・プレゼン項目（詳細・下書きで共用）。
-export function slideMenuItems({ onExport, onPresent, empty = false }: SlideActions): ChromeMenuItem[] {
+export function slideMenuItems({ onExport, onPrint, onPresent, empty = false }: SlideActions): ChromeMenuItem[] {
   return [
     {
       key: "present",
@@ -49,6 +57,14 @@ export function slideMenuItems({ onExport, onPresent, empty = false }: SlideActi
       disabled: empty,
       testId: "slide-menu-export",
     },
+    {
+      key: "pdf",
+      label: "PDF へエクスポート",
+      icon: FileText,
+      onSelect: onPrint,
+      disabled: empty,
+      testId: "slide-menu-pdf",
+    },
   ];
 }
 
@@ -56,24 +72,39 @@ export function slideMenuItems({ onExport, onPresent, empty = false }: SlideActi
 /// `primary` はプレゼンをこの画面の主操作として塗りのボタンにする（保存ボタンが主の下書きでは付けない）。
 export function SlideDesktopActions({
   onExport,
+  onPrint,
   onPresent,
   empty = false,
   primary = false,
 }: SlideActions & { primary?: boolean }) {
   return (
     <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={onExport}
-        disabled={empty}
-        data-testid="slide-export"
-        className="gap-1.5 text-sm text-foreground/70 hover:text-foreground"
-      >
-        <FileDown className="size-4" aria-hidden />
-        エクスポート
-      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={empty}
+            data-testid="slide-export"
+            className="gap-1.5 text-sm text-foreground/70 hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
+          >
+            <FileDown className="size-4" aria-hidden />
+            エクスポート
+            <ChevronDown className="-ml-0.5 size-3.5 opacity-60" aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-44">
+          <DropdownMenuItem onSelect={onExport} data-testid="slide-export-pptx">
+            <Presentation aria-hidden />
+            PowerPoint
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={onPrint} data-testid="slide-export-pdf">
+            <FileText aria-hidden />
+            PDF
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       {primary ? (
         <ChromePrimaryButton onClick={onPresent} disabled={empty} data-testid="slide-present" className="ml-1">
           <Play className="fill-current" aria-hidden />
@@ -118,11 +149,12 @@ export function useSlideChrome(state: SlideChromeState | null): void {
   const chatOpen = state?.chatOpen ?? false;
   const onToggleChat = state?.onToggleChat;
   const onExport = state?.onExport;
+  const onPrint = state?.onPrint;
   const onPresent = state?.onPresent;
   const empty = state?.empty ?? false;
 
   usePageChrome(() => {
-    if (!status || !onToggleChat || !onExport || !onPresent) return { back };
+    if (!status || !onToggleChat || !onExport || !onPrint || !onPresent) return { back };
     return {
       title: name,
       menuTitle: name,
@@ -144,11 +176,11 @@ export function useSlideChrome(state: SlideChromeState | null): void {
               <PresenceAvatars provider={provider} />
             </span>
           ) : null}
-          <SlideDesktopActions onExport={onExport} onPresent={onPresent} empty={empty} primary />
+          <SlideDesktopActions onExport={onExport} onPrint={onPrint} onPresent={onPresent} empty={empty} primary />
         </>
       ),
       assistant: { active: chatOpen, onToggle: onToggleChat, testId: "slide-ask-ai" },
-      menu: slideMenuItems({ onExport, onPresent, empty }),
+      menu: slideMenuItems({ onExport, onPrint, onPresent, empty }),
     };
-  }, [back, name, editable, status, synced, provider, chatOpen, onToggleChat, onExport, onPresent, empty]);
+  }, [back, name, editable, status, synced, provider, chatOpen, onToggleChat, onExport, onPrint, onPresent, empty]);
 }
