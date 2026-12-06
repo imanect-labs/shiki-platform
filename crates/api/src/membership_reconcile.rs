@@ -346,6 +346,11 @@ pub(crate) async fn reconcile_page(
                 report.audit_failed += audit_failed;
             }
             UserOutcome::NotFound => report.not_found += 1,
+            UserOutcome::DirectoryFailed(e) => {
+                report.failed += 1;
+                tracing::warn!(error = %e, "照合: AD対応表を読めません（この回を止め、所属は外さない）");
+                return Ok(done);
+            }
             UserOutcome::Failed(e) => {
                 report.failed += 1;
                 if matches!(e, KeycloakAdminError::Status { status: 403, .. }) {
@@ -389,6 +394,8 @@ enum UserOutcome {
     },
     /// Keycloak にいない（外さない）。
     NotFound,
+    /// AD対応表を読めない（外さず、その回を止める）。
+    DirectoryFailed(StorageError),
     /// Keycloak を読めない（外さない）。
     Failed(KeycloakAdminError),
 }
@@ -437,9 +444,25 @@ async fn reconcile_user(
         Err(e) => return UserOutcome::Failed(e),
     };
     let by_groups = role_member::desired_roles(&[], &groups, tenant_id, layout);
+    let ctx = AuthContext::new(
+        Principal {
+            kind: PrincipalKind::User,
+            id: entry.user_id.clone(),
+            email: None,
+            groups: groups.clone(),
+            roles: vec![],
+            tenant_id: Some(entry.tenant_id.clone()),
+        },
+        by_groups.org.clone(),
+        tenant.clone(),
+    );
+    let mapped = match deps.directory.admin().mapped_roles(&ctx, &groups).await {
+        Ok(mapped) => mapped,
+        Err(error) => return UserOutcome::DirectoryFailed(error),
+    };
     let mut stale_roles: Vec<String> = candidates
         .into_iter()
-        .filter(|role| !by_groups.contains(role))
+        .filter(|role| !by_groups.contains(role) && !mapped.contains(role))
         .collect();
     if !stale_roles.is_empty() {
         let roles = match kc.user_attribute(&entry.user_id, ROLES_ATTRIBUTE).await {
