@@ -6,6 +6,7 @@
 /// データは型・サイズを検証してからのみ使う（fail-closed・未知メッセージは黙って破棄）。
 /// 通信は MessageChannel（handshake で port を iframe へ移譲・第三者へ渡らない）。
 
+import { b1Origin } from "@/lib/miniapp-b1-api";
 import { type ChartData, type ChartRow, parseChartData } from "@/lib/slides/chart-data";
 import type { SlideData } from "@/lib/slides-api";
 
@@ -336,6 +337,11 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
   }
 }
 
+/// 砂箱（エディタ・書き出し・印刷）を配るオリジン。
+function sandboxOrigin(): string {
+  return new URL(b1Origin()).origin;
+}
+
 /// iframe へ MessagePort を移譲し、検証済みメッセージを購読するブリッジ。
 export class EditorBridge {
   private channel: MessageChannel;
@@ -351,9 +357,9 @@ export class EditorBridge {
       const msg = parseSandboxMessage(ev.data);
       if (msg) this.onMessage(msg);
     };
-    // opaque origin のため targetOrigin は "*" だが、**iframe の contentWindow へ直接**
-    // port を送るため第三者には渡らない（miniapp-frame.tsx と同じ方針）。
-    iframe.contentWindow?.postMessage({ type: "shiki:editor-port" }, "*", [this.channel.port2]);
+    // 砂箱は apps オリジン（allow-same-origin 付きで、opaque origin ではない）。宛先をそのオリジンに
+    // 固定し、iframe が別のオリジンへ移っていたら port を渡さない（ブラウザが配送しない）。
+    iframe.contentWindow?.postMessage({ type: "shiki:editor-port" }, sandboxOrigin(), [this.channel.port2]);
   }
 
   send(msg: HostMessage) {
