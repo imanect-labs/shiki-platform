@@ -9,7 +9,8 @@
 
 import type { Component, Editor } from "grapesjs";
 
-const ATTR = "data-shiki-node";
+export const DRIVE_IMAGE_ATTR = "data-shiki-node";
+const ATTR = DRIVE_IMAGE_ATTR;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /// 1 枚の data URL の上限（親は長辺 1920px に縮めて送る・SVG は 2MB まで）。
 const MAX_URL_CHARS = 12_000_000;

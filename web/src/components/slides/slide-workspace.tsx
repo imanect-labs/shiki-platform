@@ -125,6 +125,7 @@ export function SlideWorkspace({
   selectedRef.current = selected?.id ?? null;
   const imageInsert = useSlideImageInsert({
     insert: React.useCallback((node: string, alt: string) => controllerRef.current?.insertImage(node, alt), []),
+    replace: React.useCallback((node: string) => controllerRef.current?.replaceImage(node), []),
     folder: imageFolder,
     currentSlide: React.useCallback(() => selectedRef.current, []),
   });
@@ -274,8 +275,10 @@ export function SlideWorkspace({
             onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
             hasSlide={Boolean(selected)}
             image={{
-              fromDrive: imageInsert.pickFromDrive,
-              fromComputer: imageInsert.pickFromComputer,
+              fromDrive: () => imageInsert.pickFromDrive("insert"),
+              fromComputer: () => imageInsert.pickFromComputer("insert"),
+              replaceFromDrive: () => imageInsert.pickFromDrive("replace"),
+              replaceFromComputer: () => imageInsert.pickFromComputer("replace"),
               busy: imageInsert.uploading,
             }}
           />

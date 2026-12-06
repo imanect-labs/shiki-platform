@@ -44,7 +44,7 @@ import { chartOfSelection, fitFigure, isFigureValue, readFigure, stepFigure } fr
 import { watchPaste } from "./paste";
 import { liveHtml, liveMark } from "./live-html";
 import { watchListKeys } from "./list-keys";
-import { canvasImages, driveImageId, imageBlockHtml, stripImageSrc } from "./images";
+import { canvasImages, DRIVE_IMAGE_ATTR, driveImageId, imageBlockHtml, stripImageSrc } from "./images";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
 /// サーバの書込サニタイズを通らないため、描画面へ入れる前にここでも落とす）。
@@ -959,6 +959,22 @@ function boot() {
           scheduleChange();
         }
         pushState();
+        break;
+      }
+      case "image:replace": {
+        const html = imageBlockHtml(msg.node, "");
+        if (!html || !editable || !currentId) break;
+        const selected = editor.getSelected();
+        if (selected && driveImageId(selected)) {
+          // 別の画像の説明は合わなくなるので、代替テキストも外す（大きさ・位置の指定はそのまま）。
+          selected.addAttributes({ [DRIVE_IMAGE_ATTR]: String(msg.node).toLowerCase(), alt: "" });
+          images.apply(selected);
+          scheduleChange();
+          pushState();
+        } else {
+          await commitRte();
+          insertBlock(html);
+        }
         break;
       }
       case "relayout":

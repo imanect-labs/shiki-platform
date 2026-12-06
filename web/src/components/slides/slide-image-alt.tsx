@@ -1,16 +1,22 @@
 "use client";
 
-/// 選んでいる画像（ドライブ参照）の代替テキスト（#1605）。
+/// 選んでいる画像（ドライブ参照）の代替テキストと差し替え（#1605）。
 ///
 /// 代替テキストは保存する HTML に入り、デッキを見られる人には画像を読めなくても見える。そのため挿入時に
 /// ファイル名から作らず空で入れ、説明は利用者がここで書く（書いたものだけが共有される）。
 
-import { Captions } from "lucide-react";
+import { Captions, HardDrive, ImageUp, Upload } from "lucide-react";
 import * as React from "react";
 
 import { IMAGE_ALT_MAX, keepCanvasFocus } from "@/components/slides/editor-bridge";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -104,5 +110,49 @@ export function ImageAltControl({
         </form>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/// 選んでいる画像を別の画像に差し替える（大きさ・位置はそのまま。代替テキストは外れる）。
+export function ImageReplaceControl({
+  fromDrive,
+  fromComputer,
+  busy,
+}: {
+  fromDrive: () => void;
+  fromComputer: () => void;
+  busy: boolean;
+}) {
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="画像を差し替え"
+              onMouseDown={(e) => e.preventDefault()}
+              className="size-8 shrink-0 text-foreground/75 hover:text-foreground"
+              data-testid="slide-image-replace"
+            >
+              <ImageUp className="size-[17px]" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">画像を差し替え</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="start" className="w-52" onCloseAutoFocus={keepCanvasFocus}>
+        <DropdownMenuItem onSelect={fromDrive} data-testid="slide-image-replace-drive">
+          <HardDrive aria-hidden />
+          ドライブから選ぶ…
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={fromComputer} disabled={busy} data-testid="slide-image-replace-upload">
+          <Upload aria-hidden />
+          コンピュータから…
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

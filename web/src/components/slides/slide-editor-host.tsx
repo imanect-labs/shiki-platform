@@ -43,6 +43,8 @@ export interface EditorController {
   insertImage: (node: string, alt: string) => void;
   /// 選んでいる画像の代替テキストを書き換える。
   imageAlt: (alt: string) => void;
+  /// 選んでいる画像を別のファイルに差し替える（画像を選んでいなければ、選択位置に入れる）。
+  replaceImage: (node: string) => void;
   /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
   relayout: (layout: string) => void;
   format: (name: FormatName) => void;
@@ -299,6 +301,10 @@ export function SlideEditorHost({
         send({ type: "insert:image", node, alt });
       },
       imageAlt: (alt) => send({ type: "image:alt", alt }),
+      replaceImage: (node) => {
+        setImageSource((h) => `${h}<img ${DRIVE_IMAGE_ATTR}="${node}">`);
+        send({ type: "image:replace", node });
+      },
       relayout: (layout) => send({ type: "relayout", layout }),
       format: (name) => send({ type: "format", name }),
       style: (prop, value) => send({ type: "style", prop, value }),

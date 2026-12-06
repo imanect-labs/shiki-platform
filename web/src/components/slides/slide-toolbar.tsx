@@ -59,7 +59,7 @@ import * as React from "react";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { keepCanvasFocus, type EditorState, type TextKind } from "@/components/slides/editor-bridge";
 import { FigureControl } from "@/components/slides/slide-figure-control";
-import { ImageAltControl } from "@/components/slides/slide-image-alt";
+import { ImageAltControl, ImageReplaceControl } from "@/components/slides/slide-image-alt";
 import { LayoutGallery } from "@/components/slides/slide-filmstrip";
 import { TableControl } from "@/components/slides/slide-table-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
@@ -701,7 +701,14 @@ export function SlideToolbar({
   /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
   hasSlide?: boolean;
   /// 画像の挿入（ドライブから選ぶ・コンピュータから上げる）。無ければメニューに出さない。
-  image?: { fromDrive: () => void; fromComputer: () => void; busy: boolean };
+  image?: {
+    fromDrive: () => void;
+    fromComputer: () => void;
+    /// 選んでいる画像を差し替える。
+    replaceFromDrive: () => void;
+    replaceFromComputer: () => void;
+    busy: boolean;
+  };
 }) {
   const sel = state?.selection ?? null;
   const c = () => controller.current;
@@ -1001,6 +1008,13 @@ export function SlideToolbar({
             </Popover>
             <FigureControl figure={sel?.figure ?? null} controller={controller} />
             <TableControl table={sel?.table ?? null} controller={controller} />
+            {sel?.image && image ? (
+              <ImageReplaceControl
+                fromDrive={image.replaceFromDrive}
+                fromComputer={image.replaceFromComputer}
+                busy={image.busy}
+              />
+            ) : null}
             {sel?.image ? <ImageAltControl image={sel.image} controller={controller} /> : null}
             <Divider />
 

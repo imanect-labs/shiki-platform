@@ -382,6 +382,24 @@ test("画像はドライブのファイルを参照して入り、保存する H
   await expect.poll(() => sent.some((s) => s.includes(node!)), { timeout: 20_000 }).toBe(true);
   expect(sent.some((s) => s.includes("data:image"))).toBe(false);
 
+  // 選んだ画像を差し替える: 同じ位置の画像が新しいファイルを参照し、前の画像の説明は外れる。
+  await img.click();
+  await page.getByTestId("slide-image-alt").click();
+  await page.getByTestId("slide-image-alt-input").fill("前の画像の説明");
+  await page.getByTestId("slide-image-alt-input").press("Enter");
+  await expect(img).toHaveAttribute("alt", "前の画像の説明");
+  await page.getByTestId("slide-image-replace").click();
+  const replacing = page.waitForEvent("filechooser");
+  await page.getByTestId("slide-image-replace-upload").click();
+  await (await replacing).setFiles({ name: "差し替え.png", mimeType: "image/png", buffer: RED_PNG });
+  await expect(img).not.toHaveAttribute("data-shiki-node", node!, { timeout: 20_000 });
+  await expect(img).toHaveCount(1);
+  await expect(img).toHaveAttribute("alt", "");
+  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  const replaced = await img.getAttribute("data-shiki-node");
+  await expect.poll(() => sent.some((s) => s.includes(replaced!)), { timeout: 20_000 }).toBe(true);
+  expect(sent.some((s) => s.includes("data:image"))).toBe(false);
+
   // 読めない画像は、保存に紛れた src ではなく「表示できません」の印で出る（キャンバス・一覧とも）。
   await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
   const blocked = canvas.locator("img[data-shiki-node]");
