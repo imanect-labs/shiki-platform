@@ -29,6 +29,7 @@ import {
 } from "../../src/lib/slides/design";
 import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
+import { readTable, registerTableCells, runTableOp, watchTableKeys } from "./table";
 import { fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
 import { watchListKeys } from "./list-keys";
 
@@ -136,6 +137,12 @@ function boot() {
     i18n: { locale: "ja", detectLocale: false, localeFallback: "en", messages: { ja: JA_MESSAGES } },
   });
   editor.setDevice("slide");
+  // 保存は親が slide:changed で行う。GrapesJS は storageManager: false でも autosave が有効のままで、
+  // 変更数が増えるたびに store() が編集中の文字を部品へ読み直す（sync:content）。そのたびに編集中の
+  // 要素の中身が描き直されてキャレットが先頭へ飛び、打った文字の順が入れ替わる（実測）ので止める。
+  editor.Storage.setAutosave(false);
+  // 表のセルを文字の部品として読む（スライドの読み込みより前に）。
+  registerTableCells(editor);
 
   let theme: SlideTheme = resolveTheme(null);
   let bgOverride: string | undefined;
@@ -176,6 +183,10 @@ function boot() {
         const scale = Math.min(container.clientWidth / 1280, container.clientHeight / 720) * 0.94;
         if (scale > 0 && Number.isFinite(scale)) canvas.setZoom(scale * 100);
       }
+      // GrapesJS は拡縮・移動のたびにクリックでの選択（既定コマンド）を止め、300ms 後に戻す（連続ズーム
+      // 中のちらつき防止）。ここで合わせた直後はその間クリックしても選べない（開いた直後の操作が効かない）
+      // ので、すぐ戻す。
+      (editor.getModel() as unknown as { runDefault?: (opts: object) => void }).runDefault?.({ preserveSelected: 1 });
     });
   };
   editor.on("load canvas:frame:load", fitCanvas);
@@ -291,6 +302,7 @@ function boot() {
         underline: q("underline", cs.textDecorationLine.includes("underline")),
         strike: q("strikeThrough", cs.textDecorationLine.includes("line-through")),
         figure: readFigure(cmp),
+        table: readTable(cmp),
       },
     };
   };
@@ -358,6 +370,7 @@ function boot() {
       if (rteEditing()) pushState();
     });
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
+    watchTableKeys(doc, editor, { editable: () => editable });
   };
   editor.on("canvas:frame:load", watchCanvasDoc);
   watchCanvasDoc();
@@ -699,6 +712,15 @@ function boot() {
         if (selected && editable) {
           await commitRte();
           if (fitFigure(selected)) scheduleChange();
+        }
+        pushState();
+        break;
+      }
+      case "table": {
+        if (editable) {
+          await commitRte();
+          const target = runTableOp(editor.getSelected(), msg.op);
+          if (target) editor.select(target);
         }
         pushState();
         break;

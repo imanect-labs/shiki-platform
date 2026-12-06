@@ -24,6 +24,15 @@ export interface FigureState {
   fittable: boolean;
 }
 
+/// 選択中のセルで行える表の操作（表の外なら選択状態の table は null）。
+export interface TableState {
+  rowAbove: boolean;
+  rowBelow: boolean;
+  colInsert: boolean;
+  rowDelete: boolean;
+  colDelete: boolean;
+}
+
 /// 選択要素の書式（親ツールバーの表示に使う）。
 export interface SelectionState {
   tag: string;
@@ -41,6 +50,7 @@ export interface SelectionState {
   underline: boolean;
   strike: boolean;
   figure: FigureState | null;
+  table: TableState | null;
 }
 
 export interface EditorState {
@@ -70,6 +80,8 @@ export type HostMessage =
   /// 図の値の増減（棒は 5% 単位の段数、帯は列数）。連打でも古い値を基準に上書きしないよう増減で送る。
   | { type: "figure"; bar?: number; from?: number; span?: number }
   | { type: "figure:fit" }
+  /// 表の行・列の追加と削除（選択中のセルの位置で）。
+  | { type: "table"; op: "row-above" | "row-below" | "col-left" | "col-right" | "row-delete" | "col-delete" }
   | { type: "flush" }
   | {
       type: "export:run";

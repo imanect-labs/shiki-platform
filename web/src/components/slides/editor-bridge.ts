@@ -35,6 +35,17 @@ export interface FigureState {
   fittable: boolean;
 }
 
+/// 選択中のセルで行える表の操作（砂箱 editor-sandbox/src/bridge.ts と対）。
+export interface TableState {
+  rowAbove: boolean;
+  rowBelow: boolean;
+  colInsert: boolean;
+  rowDelete: boolean;
+  colDelete: boolean;
+}
+
+export type TableOp = "row-above" | "row-below" | "col-left" | "col-right" | "row-delete" | "col-delete";
+
 /// 選択要素の書式（砂箱 editor-sandbox/src/bridge.ts と対）。
 export interface SelectionState {
   tag: string;
@@ -52,6 +63,7 @@ export interface SelectionState {
   underline: boolean;
   strike: boolean;
   figure: FigureState | null;
+  table: TableState | null;
 }
 
 export interface EditorState {
@@ -91,6 +103,7 @@ export type HostMessage =
   /// 図の値の増減（棒は 5% 単位の段数、帯は列数）。連打でも古い値を基準に上書きしないよう増減で送る。
   | { type: "figure"; bar?: number; from?: number; span?: number }
   | { type: "figure:fit" }
+  | { type: "table"; op: TableOp }
   | { type: "flush" }
   | {
       type: "export:run";
@@ -143,6 +156,21 @@ function parseFigure(value: unknown): FigureState | null {
   return { bar, from, span, fromLabel, endLabel, fit: f.fit, fittable: f.fittable };
 }
 
+/// 表の操作の可否を検証する。形が崩れていれば「表の外」（null）として扱う。
+function parseTable(value: unknown): TableState | null {
+  if (typeof value !== "object" || value === null) return null;
+  const t = value as Record<string, unknown>;
+  const keys = ["rowAbove", "rowBelow", "colInsert", "rowDelete", "colDelete"] as const;
+  if (!keys.every((k) => typeof t[k] === "boolean")) return null;
+  return {
+    rowAbove: t.rowAbove as boolean,
+    rowBelow: t.rowBelow as boolean,
+    colInsert: t.colInsert as boolean,
+    rowDelete: t.rowDelete as boolean,
+    colDelete: t.colDelete as boolean,
+  };
+}
+
 /// 書式状態を検証する（型・長さが合わなければ破棄＝null。色・揃えは許した書式だけを通す）。
 function parseState(value: unknown): EditorState | null {
   if (typeof value !== "object" || value === null) return null;
@@ -178,6 +206,7 @@ function parseState(value: unknown): EditorState | null {
       underline: s.underline as boolean,
       strike: s.strike as boolean,
       figure: parseFigure(s.figure),
+      table: parseTable(s.table),
     };
   }
   // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
