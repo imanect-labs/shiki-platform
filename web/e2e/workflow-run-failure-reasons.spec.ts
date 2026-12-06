@@ -19,7 +19,6 @@ import { cleanupQueue, loginViaKeycloak, removeWorkflowApi, uniqueName } from ".
 const SHOTS = process.env.E2E_SHOTS_DIR;
 
 const cleanup = cleanupQueue();
-test.afterEach(() => cleanup.run());
 
 /// 開いているスマホの画面（テストごとに高々 1 つ）。
 let openPhone: BrowserContext | null = null;
@@ -35,9 +34,12 @@ async function closePhone() {
 }
 
 // 遷移の失敗やテスト全体のタイムアウトで本文の finally に届かなくても、画面を閉じる前に差し替えを外す。
+// 差し替えを外してからワークフローを消す（消している途中の読み直しが、steps の無い 404 を差し替えに渡さない）。
+// 順序を hook の登録順に頼らないよう、1 つの afterEach にまとめる。
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await closePhone();
+  await cleanup.run();
 });
 
 async function csrfHeaders(page: Page): Promise<Record<string, string>> {
