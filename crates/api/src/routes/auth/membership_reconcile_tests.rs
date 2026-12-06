@@ -26,7 +26,7 @@
 )]
 
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -581,15 +581,22 @@ async fn reconcile_revokes_members_who_left_their_groups_without_logging_in() {
 /// グループ無し。
 /// token は `token_ok` が false のあいだ 503。base の URL を返す。
 async fn mock_keycloak(token_ok: Arc<AtomicBool>) -> String {
-    use axum::{extract::Path, http::StatusCode, routing, Json, Router};
+    use axum::{
+        extract::Path,
+        http::{HeaderMap, StatusCode},
+        routing, Json, Router,
+    };
+    let tokens = Arc::new(AtomicUsize::new(0));
+    let rejected_token: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let app = Router::new()
         .route(
             "/realms/shiki/protocol/openid-connect/token",
             routing::post(move || {
                 let ok = token_ok.load(Ordering::SeqCst);
+                let token = tokens.fetch_add(1, Ordering::SeqCst);
                 async move {
                     if ok {
-                        (StatusCode::OK, Json(json!({ "access_token": "t" })))
+                        (StatusCode::OK, Json(json!({ "access_token": format!("t-{token}"), "expires_in": 300 })))
                     } else {
                         (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
                     }
@@ -602,8 +609,19 @@ async fn mock_keycloak(token_ok: Arc<AtomicBool>) -> String {
         )
         .route(
             "/admin/realms/shiki/users/{id}/groups",
-            routing::get(|Path(id): Path<String>| async move {
-                if id.starts_with("bad-") {
+            routing::get(move |Path(id): Path<String>, headers: HeaderMap| {
+                let rejected_token = rejected_token.clone();
+                async move {
+                if id.starts_with("refresh-") {
+                    let token = headers.get("authorization").unwrap().to_str().unwrap().to_string();
+                    let mut first = rejected_token.lock().unwrap();
+                    if first.is_none() { *first = Some(token.clone()); }
+                    if first.as_deref() == Some(token.as_str()) {
+                        (StatusCode::UNAUTHORIZED, Json(json!({})))
+                    } else {
+                        (StatusCode::OK, Json(json!([])))
+                    }
+                } else if id.starts_with("bad-") {
                     (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})))
                 } else if id.starts_with("forbidden-") {
                     (StatusCode::FORBIDDEN, Json(json!({})))
@@ -611,11 +629,12 @@ async fn mock_keycloak(token_ok: Arc<AtomicBool>) -> String {
                     (StatusCode::NOT_FOUND, Json(json!({})))
                 } else if id.starts_with("mapped-") {
                     (StatusCode::OK, Json(json!([
-                        {"id":"org", "path":format!("/tenants/{TENANT}/{TENANT}")},
-                        {"id":"ad", "path":format!("/tenants/{TENANT}/{TENANT}/ad-guid-v1/regression")}
+                        {"id":"org", "name":"Organization", "path":format!("/tenants/{TENANT}/{TENANT}")},
+                        {"id":"ad", "name":"Regression", "path":format!("/tenants/{TENANT}/{TENANT}/ad-guid-v1/regression")}
                     ])))
                 } else {
                     (StatusCode::OK, Json(json!([])))
+                }
                 }
             }),
         );
@@ -836,7 +855,16 @@ async fn keycloak_failures_neither_revoke_nor_stall_the_sweep() {
                 .unwrap(),
             1
         );
+        assert_eq!(report.checked, 2, "{report:?}");
+        assert_eq!(report.revoked_roles, 1, "{report:?}");
         assert!(!has(&*authz, &ns, &user, Relation::Member, &ns.role(&role)).await);
+
+        // キャッシュされた管理トークンが401で拒否されたら、新しいトークンで再取得する。
+        let mut refreshed = admin.session().await.unwrap();
+        assert_eq!(
+            refreshed.user_group_paths("refresh-1").await.unwrap(),
+            Some(vec![])
+        );
 
         // 3. Keycloak に届かなくなったら（トークンも取れない）その回を止め、1 人も終えたことにしない。後ろの人も外さない。
         authz

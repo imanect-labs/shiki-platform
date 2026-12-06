@@ -110,7 +110,9 @@ async fn mock_keycloak(other_reads: Arc<AtomicUsize>) -> String {
     let app = Router::new()
         .route(
             "/realms/shiki/protocol/openid-connect/token",
-            routing::post(|| async { Json(serde_json::json!({ "access_token": "t" })) }),
+            routing::post(|| async {
+                Json(serde_json::json!({ "access_token": "t", "expires_in": 300 }))
+            }),
         )
         .fallback(move || {
             other_reads.fetch_add(1, Ordering::SeqCst);

@@ -585,7 +585,7 @@ async fn mock_keycloak() -> String {
     let app = Router::new()
         .route(
             "/realms/shiki/protocol/openid-connect/token",
-            routing::post(|| async { Json(json!({ "access_token": "t" })) }),
+            routing::post(|| async { Json(json!({ "access_token": "t", "expires_in": 300 })) }),
         )
         .route(
             "/admin/realms/shiki/users/{id}/groups",
