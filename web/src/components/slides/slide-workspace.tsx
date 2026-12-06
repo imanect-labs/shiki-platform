@@ -9,7 +9,7 @@
 ///   タッチかつ狭い画面では GrapesJS 編集を既定にせず閲覧表示にする（「それでも編集する」で切替）。
 /// - エクスポート・プレゼンの開始はページのクローム（⋯ / PC のバー）が持ち、状態だけ受け取る。
 
-import { ChevronLeft, ChevronRight, Eye, Pencil, TriangleAlert } from "lucide-react";
+import { ChevronLeft, ChevronRight, Eye, Pencil, Play, TriangleAlert } from "lucide-react";
 import * as React from "react";
 import type * as Y from "yjs";
 
@@ -254,34 +254,52 @@ export function SlideWorkspace({
           )}
         </div>
 
-        {/* スマホ（閲覧）: ストリップを指で送らなくても前後へ移れるように。 */}
+        {/* スマホ（閲覧）: ストリップを指で送らなくても前後へ移れるように。閲覧の次にすることは
+            見せること（発表）なので、⋯ を開かなくても始められるよう右端に置く。送りは中央のまま、
+            両脇を同じ幅の列にして重ならないようにする（幅の狭い端末では文字を畳んでアイコンだけにする）。 */}
         {!editing ? (
-          <div className="flex items-center justify-center gap-3 py-1 md:hidden">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-11"
-              disabled={selectedIndex <= 0}
-              onClick={() => go(-1)}
-              aria-label="前のスライド"
-            >
-              <ChevronLeft className="size-5" aria-hidden />
-            </Button>
-            <span className="min-w-14 text-center text-sm tabular-nums text-muted-foreground">
-              {selectedIndex + 1} / {slides.length}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-11"
-              disabled={selectedIndex >= slides.length - 1}
-              onClick={() => go(1)}
-              aria-label="次のスライド"
-            >
-              <ChevronRight className="size-5" aria-hidden />
-            </Button>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-2 py-1 md:hidden">
+            <span aria-hidden />
+            <div className="flex items-center gap-3">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-11"
+                disabled={selectedIndex <= 0}
+                onClick={() => go(-1)}
+                aria-label="前のスライド"
+              >
+                <ChevronLeft className="size-5" aria-hidden />
+              </Button>
+              <span className="min-w-14 text-center text-sm tabular-nums text-muted-foreground">
+                {selectedIndex + 1} / {slides.length}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-11"
+                disabled={selectedIndex >= slides.length - 1}
+                onClick={() => go(1)}
+                aria-label="次のスライド"
+              >
+                <ChevronRight className="size-5" aria-hidden />
+              </Button>
+            </div>
+            {slides.length > 0 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-11 min-w-11 gap-1.5 justify-self-end px-3 text-foreground/80 max-[389.98px]:px-0"
+                onClick={() => onPresentingChange(true)}
+                data-testid="slide-present-mobile"
+              >
+                <Play className="size-4 fill-current" aria-hidden />
+                <span className="max-[389.98px]:sr-only">プレゼン</span>
+              </Button>
+            ) : null}
           </div>
         ) : null}
 
