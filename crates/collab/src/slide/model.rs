@@ -7,7 +7,7 @@
 //! {
 //!   "version": 1,
 //!   "meta": { "title": "...", "icon": "...", "tags": ["a"], "thread_id": "...", "任意kv": "..." },
-//!   "slides": [ { "id": "...", "html": "<div>…</div>", "notes": "...", "bg": { "color": "#fff" } } ]
+//!   "slides": [ { "id": "...", "html": "<div>…</div>", "notes": "...", "bg": { "color": "#fff" }, "hidden": true } ]
 //! }
 //! ```
 //!
@@ -37,6 +37,10 @@ pub struct Slide {
     /// CSS へ流す際に値を検証する — HTML としては扱わない）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg: Option<serde_json::Value>,
+    /// 発表で飛ばす（非表示スライド）。編集・一覧には残り、プレゼンでは送らず、
+    /// pptx では非表示スライドになる。既定 false は書き出さない（既存ファイルと同じ形のまま）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// スライド文書全体（メタ＋スライド列）。
@@ -183,6 +187,7 @@ mod tests {
                 html: "<h1>タイトル</h1>".into(),
                 notes: "最初に挨拶".into(),
                 bg: Some(serde_json::json!({"color": "#ffffff"})),
+                hidden: false,
             }],
         };
         let json = doc.to_json();
@@ -198,6 +203,21 @@ mod tests {
         assert_eq!(doc.slides.len(), 1);
         assert_eq!(doc.slides[0].html, "");
         assert!(doc.meta.is_empty());
+    }
+
+    #[test]
+    fn 非表示はtrueの時だけ書き出され往復する() {
+        let src = r#"{"version":1,"slides":[{"id":"a","html":"<p>1</p>","hidden":true},{"id":"b","html":"<p>2</p>"}]}"#;
+        let doc = SlideDoc::from_json(src).expect("parse");
+        assert!(doc.slides[0].hidden);
+        assert!(!doc.slides[1].hidden);
+        let json = doc.to_json();
+        assert_eq!(
+            json.matches("\"hidden\"").count(),
+            1,
+            "false は書き出さない: {json}"
+        );
+        assert_eq!(SlideDoc::from_json(&json).expect("reparse"), doc);
     }
 
     #[test]

@@ -1266,12 +1266,14 @@ FR-8。スライドは Collabora に委任せず**自前の第一級ドキュメ
 
 - **ファイル種**: `.slide`・MIME `application/vnd.shiki.slide+json`。真実は **Yjs ドキュメント**
   （`DocKind::Slide`・§4.8.1 の collab 基盤を共有）。保存時に正規化 JSON
-  `{version, meta, slides[{id, html, notes, bg}]}` へシリアライズし StorageService へ
+  `{version, meta, slides[{id, html, notes, bg, hidden}]}` へシリアライズし StorageService へ
   （→書込イベント→RAG 再索引。RAG はスライド順の HTML 連結を既存 html パスでパース）。
+  `hidden` は発表で飛ばすスライド（プレゼンでは送らず、pptx では非表示スライド。ページ番号は数える）。
+  既定 false は書き出さない（既存ファイルの形は変わらず version も据え置き）。
   外部書込（fs_write 等）はノートと同じ**単方向インポート**規約。
 - **Yjs 構造**: `Map "meta"`（title/theme_id/thread_id/任意 kv・**ノートと同一マップ名/型を共用** —
   メタデータパネル・アシスタントパネルのフロント実装を共通化するため）＋ `Array "slides"`
-  （要素= `Map {id, html: Y.Text, notes: Y.Text, bg}`）。スライドの増減・並べ替えは Y.Array で収束し、
+  （要素= `Map {id, html: Y.Text, notes: Y.Text, bg, hidden}`・`hidden` は true の時だけ置く）。スライドの増減・並べ替えは Y.Array で収束し、
   同一スライド内の並行編集は Y.Text の文字粒度マージ＋取り込み時 DOMParser 正規化で自己修復（PIT-41）。
 - **エディタ = GrapesJS core を別オリジン砂箱で**: コンテンツモデルは**自由 HTML 許可**。
   そのため「生 HTML をアプリオリジンでレンダリングしない」不変条件を守る配置にする —

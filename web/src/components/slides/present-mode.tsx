@@ -99,7 +99,7 @@ function ControlButton({
 }
 
 export function PresentMode({
-  slides,
+  slides: deck,
   theme,
   chrome,
   title,
@@ -115,13 +115,33 @@ export function PresentMode({
   /// 終了（最後に表示していた index を返す・作業面の選択をそこへ合わせる）。
   onClose: (index: number) => void;
 }) {
+  // 発表で飛ばす（非表示の）スライドは送らない。index はこの発表する列の中の位置で持ち、
+  // ページ番号・開始位置・終了時の選択はデッキ全体の位置に読み替える（非表示も番号を取る）。
+  // 全部が非表示なら、何も映らないより全部を出す。
+  const slides = React.useMemo(() => {
+    const shown = deck.filter((s) => !s.hidden);
+    return shown.length > 0 ? shown : deck;
+  }, [deck]);
+  const deckRef = React.useRef(deck);
+  deckRef.current = deck;
+  const pageOf = (s: SlideData | undefined) => (s ? deck.indexOf(s) + 1 : 0);
+  const toDeckIndex = React.useCallback((i: number) => {
+    const s = slidesRef.current[i];
+    return s ? deckRef.current.indexOf(s) : i;
+  }, []);
   const last = Math.max(slides.length - 1, 0);
+  // 開始位置（デッキの位置）が非表示なら、その後ろで最初に発表するスライドから（無ければ最後）。
+  const startIndex = (() => {
+    const from = Math.max(initialIndex, 0);
+    const at = slides.findIndex((s) => deck.indexOf(s) >= from);
+    return at >= 0 ? at : last;
+  })();
   // 表示中のスライドは id で持つ（発表中に共同編集で前に足されたり消されたりしても同じ
   // スライドに留まる）。表示中のものが消えたら、同じ位置（末尾を超えれば末尾）へ寄せる。
   const [currentId, setCurrentId] = React.useState<string | null>(
-    () => slides[Math.min(Math.max(initialIndex, 0), last)]?.id ?? null,
+    () => slides[startIndex]?.id ?? null,
   );
-  const lastIndexRef = React.useRef(Math.min(Math.max(initialIndex, 0), last));
+  const lastIndexRef = React.useRef(startIndex);
   const found = slides.findIndex((s) => s.id === currentId);
   const index = found >= 0 ? found : Math.min(lastIndexRef.current, last);
   lastIndexRef.current = index;
@@ -161,8 +181,8 @@ export function PresentMode({
 
   const close = React.useCallback(() => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-    onCloseRef.current(indexRef.current);
-  }, []);
+    onCloseRef.current(toDeckIndex(indexRef.current));
+  }, [toDeckIndex]);
 
   const goto = React.useCallback((i: number) => {
     setBlank(null);
@@ -197,7 +217,7 @@ export function PresentMode({
       else if (entered && overlayRef.current) {
         setGrid(false);
         setBlank(null);
-      } else if (entered) onCloseRef.current(indexRef.current);
+      } else if (entered) onCloseRef.current(toDeckIndex(indexRef.current));
     };
     document.addEventListener("fullscreenchange", onChange);
     if (el?.requestFullscreen) void el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
@@ -205,7 +225,7 @@ export function PresentMode({
       document.removeEventListener("fullscreenchange", onChange);
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     };
-  }, []);
+  }, [toDeckIndex]);
 
   const toggleFullscreen = () => {
     const el = rootRef.current;
@@ -471,7 +491,7 @@ export function PresentMode({
                 <SlideFrame
                   slide={slides[i]}
                   theme={theme}
-                  chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
+                  chrome={chrome ? { ...chrome, page: pageOf(slides[i]) } : undefined}
                   title={`スライド ${i + 1}`}
                   className="rounded-none border-0 shadow-none"
                 />
@@ -578,7 +598,7 @@ export function PresentMode({
                   <SlideFrame
                     slide={s}
                     theme={theme}
-                    chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
+                    chrome={chrome ? { ...chrome, page: pageOf(s) } : undefined}
                     title={`スライド ${i + 1}`}
                     className="rounded-md border-0 ring-1 ring-white/10"
                   />
@@ -671,7 +691,7 @@ export function PresentMode({
               <SlideFrame
                 slide={next}
                 theme={theme}
-                chrome={chrome ? { ...chrome, page: index + 2 } : undefined}
+                chrome={chrome ? { ...chrome, page: pageOf(next) } : undefined}
                 title="次のスライド"
                 className="rounded-md border-white/10"
               />

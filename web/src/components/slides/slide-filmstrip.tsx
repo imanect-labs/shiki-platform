@@ -13,6 +13,8 @@ import {
   ArrowUp,
   ChevronDown,
   Copy,
+  Eye,
+  EyeOff,
   LayoutTemplate,
   MoreHorizontal,
   Plus,
@@ -42,6 +44,7 @@ import {
   readSlideHtml,
   removeSlide,
   restoreSlide,
+  setSlideHidden,
 } from "@/lib/slides-doc";
 import type { SlideTheme } from "@/lib/slides/design";
 import { SLIDE_LAYOUTS } from "@/lib/slides/layouts";
@@ -66,7 +69,7 @@ export function LayoutGallery({
           data-testid={`slide-layout-${l.id}`}
         >
           <SlideFrame
-            slide={{ id: l.id, html: l.html, notes: "", bg: null }}
+            slide={{ id: l.id, html: l.html, notes: "", bg: null, hidden: false }}
             title={`${l.label} のレイアウト`}
             theme={theme}
             className="rounded-md shadow-none transition-shadow group-hover:shadow-sm"
@@ -183,6 +186,11 @@ function SlideFilmstripImpl({
     await settle(id);
     const next = duplicateSlide(doc, id);
     if (next) onSelect(next);
+  };
+
+  const toggleHidden = (slide: SlideData) => {
+    setSlideHidden(doc, slide.id, !slide.hidden);
+    focusThumb(slide.id);
   };
 
   const move = (id: string, to: number) => {
@@ -322,7 +330,7 @@ function SlideFilmstripImpl({
                   }}
                   tabIndex={selected || (selectedIndex < 0 && i === 0) ? 0 : -1}
                   data-slide-id={slide.id}
-                  aria-label={`スライド ${i + 1}`}
+                  aria-label={slide.hidden ? `スライド ${i + 1}（発表でスキップ）` : `スライド ${i + 1}`}
                   aria-current={selected ? "true" : undefined}
                   className={cn(
                     "relative block min-w-0 flex-1 rounded-[9px] p-[3px] text-left outline-none transition-[box-shadow,background-color]",
@@ -336,8 +344,17 @@ function SlideFilmstripImpl({
                     theme={theme}
                     chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
                     title={`スライド ${i + 1} サムネイル`}
-                    className="rounded-[6px] border-black/[0.08] shadow-none"
+                    className={cn("rounded-[6px] border-black/[0.08] shadow-none", slide.hidden && "opacity-40")}
                   />
+                  {slide.hidden ? (
+                    <span
+                      className="absolute bottom-1.5 right-1.5 flex size-5 items-center justify-center rounded bg-background/95 text-foreground/75 shadow-sm ring-1 ring-black/5"
+                      data-testid="slide-thumb-hidden"
+                      aria-hidden
+                    >
+                      <EyeOff className="size-3.5" />
+                    </span>
+                  ) : null}
                   <span className="absolute bottom-1.5 left-1.5 rounded bg-background/90 px-1 text-[10.5px] font-medium tabular-nums text-muted-foreground md:hidden">
                     {i + 1}
                   </span>
@@ -366,6 +383,10 @@ function SlideFilmstripImpl({
                         <Copy aria-hidden />
                         複製
                         <span className="ml-auto text-xs text-muted-foreground">{shortcutLabel("⌘D", modKey)}</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => toggleHidden(slide)} data-testid="slide-toggle-hidden">
+                        {slide.hidden ? <Eye aria-hidden /> : <EyeOff aria-hidden />}
+                        {slide.hidden ? "発表で表示する" : "発表でスキップ"}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem disabled={i === 0} onSelect={() => move(slide.id, i - 1)}>

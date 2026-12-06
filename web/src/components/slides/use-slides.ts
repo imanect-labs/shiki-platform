@@ -3,7 +3,7 @@
 /// Yjs ドキュメント（Array "slides"）をリアクティブに読むフック（Task 11.1）。
 ///
 /// Yjs 側の構造はサーバ（crates/collab/src/slide/yjs_doc.rs）と対:
-/// Array "slides" の要素 = Map { id: string, html: Y.Text, notes: Y.Text, bg: JSON 文字列 }。
+/// Array "slides" の要素 = Map { id: string, html: Y.Text, notes: Y.Text, bg: JSON 文字列, hidden?: true }。
 
 import * as React from "react";
 import * as Y from "yjs";
@@ -35,6 +35,7 @@ function readSlide(entry: unknown): SlideData | null {
     html: html instanceof Y.Text ? html.toString() : typeof html === "string" ? html : "",
     notes: notes instanceof Y.Text ? notes.toString() : typeof notes === "string" ? notes : "",
     bg,
+    hidden: entry.get("hidden") === true,
   };
 }
 
