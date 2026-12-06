@@ -280,3 +280,48 @@ async fn non_uuid_refs_do_not_use_image_slots() {
         .iter()
         .any(|b| matches!(b, Block::Text { text } if text.contains("枚数上限"))));
 }
+
+/// 旧表記（#896 より前）の source_id を持つチェックポイントも、正規形で読み直した画像で復元する。
+/// 現在の権限で読めなかった画像は復元しない。
+#[tokio::test]
+async fn checkpoint_restores_legacy_uuid_spelling_only_when_readable() {
+    let legacy = "{7B0C5F3E-2A41-4C1E-9D55-0F3A1B2C4D5E}";
+    let saved = llm_gateway::Message {
+        role: llm_gateway::Role::User,
+        content: vec![Block::Image {
+            media_type: "image/png".into(),
+            source_id: legacy.into(),
+            data: ImageData("OLD".into()),
+        }],
+    };
+    let checkpoint = agent_core::Checkpoint::start(vec![saved]);
+    let json = serde_json::to_string(&checkpoint).unwrap();
+    let messages = vec![message_raw(Role::User, &[(legacy, "a.png")])];
+
+    // 読める: 正規形で読み直した画像に差し替わる。
+    let store = reader(Some(png()));
+    let loaded = load_images(&ctx(), &messages, Some(&store)).await;
+    let history = vec![llm_gateway::Message {
+        role: llm_gateway::Role::User,
+        content: loaded[&messages[0].id].clone(),
+    }];
+    let mut restored: agent_core::Checkpoint = serde_json::from_str(&json).unwrap();
+    refresh_checkpoint_images(&mut restored, &history);
+    assert!(matches!(
+        &restored.messages[0].content[0],
+        Block::Image { source_id, .. } if source_id == "7b0c5f3e-2a41-4c1e-9d55-0f3a1b2c4d5e"
+    ));
+
+    // 読めない: 画像は戻らず、推測しない旨の注記になる。
+    let store = reader(None);
+    let loaded = load_images(&ctx(), &messages, Some(&store)).await;
+    let history = vec![llm_gateway::Message {
+        role: llm_gateway::Role::User,
+        content: loaded[&messages[0].id].clone(),
+    }];
+    let mut restored: agent_core::Checkpoint = serde_json::from_str(&json).unwrap();
+    refresh_checkpoint_images(&mut restored, &history);
+    assert!(
+        matches!(&restored.messages[0].content[0], Block::Text { text } if text.contains("推測しない"))
+    );
+}

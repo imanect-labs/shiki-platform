@@ -115,23 +115,30 @@ test.describe("会話の分岐", () => {
     await page.reload();
     await expect(page.getByText(q, { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
-    // 編集して送り直す。送信の本文を捕まえる。
-    const posted = page.waitForRequest(
-      (r) => r.method() === "POST" && /\/api\/threads\/[^/]+\/messages$/.test(new URL(r.url()).pathname),
+    // 編集して送り直す。送信の本文と、サーバの応答を捕まえる。
+    const posted = page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" && /\/api\/threads\/[^/]+\/messages$/.test(new URL(r.url()).pathname),
     );
     await page.getByText(q, { exact: true }).first().hover();
     await page.getByTestId("edit-message").first().click();
     const area = page.getByTestId("message-editor").getByRole("textbox", { name: "発話を編集" });
     await area.fill(`${q} 直した`);
     await page.getByTestId("message-editor-submit").click();
-    const body = (await posted).postDataJSON() as { attachments: { node_id: string; name: string }[] };
+    const res = await posted;
+    // サーバが受理した（400 で断られていない）。画面の「2 / 2」は応答前の仮の枝でも出るので、応答で確かめる。
+    expect(res.status()).toBe(202);
+    const body = res.request().postDataJSON() as { attachments: { node_id: string; name: string }[] };
     expect(body.attachments).toEqual([
       { node_id: "7b0c5f3e-2a41-4c1e-9d55-0f3a1b2c4d5e", name: "hyphen.pdf" },
       { node_id: "7b0c5f3e-2a41-4c1e-9d55-0f3a1b2c4d5f", name: "simple.pdf" },
       { node_id: "7b0c5f3e-2a41-4c1e-9d55-0f3a1b2c4d60", name: "braced.pdf" },
       { node_id: "7b0c5f3e-2a41-4c1e-9d55-0f3a1b2c4d61", name: "urn.pdf" },
     ]);
-    // サーバも受理し、新しい枝ができる（400 で止まらない）。
+    // 生成の完了を待ち、読み直しても編集後の発話と枝が残る（サーバに保存された）。
+    await expect(page.getByRole("button", { name: "生成を停止" })).toHaveCount(0, { timeout: 60_000 });
+    await page.reload();
     await expect(page.getByTestId("branch-position")).toHaveText("2 / 2", { timeout: 20_000 });
+    await expect(page.getByText(`${q} 直した`, { exact: true }).first()).toBeVisible();
   });
 });

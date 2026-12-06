@@ -119,12 +119,15 @@ pub(super) fn refresh_checkpoint_images(
     checkpoint: &mut agent_core::Checkpoint,
     history: &[llm_gateway::Message],
 ) {
+    // source_id は UUID として照合する（#896 より前のチェックポイントは投稿時の表記のまま、
+    // 読み直した画像は正規形のため）。UUID でない値は文字列のまま照合する。
+    let key = |id: &str| super::history::file_ref_node_id(id).unwrap_or_else(|| id.to_owned());
     let images: HashMap<_, _> = history
         .iter()
         .flat_map(|m| &m.content)
         .filter_map(|b| {
             if let Block::Image { source_id, .. } = b {
-                Some((source_id.as_str(), b))
+                Some((key(source_id), b))
             } else {
                 None
             }
@@ -132,7 +135,7 @@ pub(super) fn refresh_checkpoint_images(
         .collect();
     for block in checkpoint.messages.iter_mut().flat_map(|m| &mut m.content) {
         if let Block::Image { source_id, .. } = block {
-            *block = images.get(source_id.as_str()).map_or_else(
+            *block = images.get(&key(source_id)).map_or_else(
                 || Block::Text {
                     text: "[以前の画像添付を再読込できません。画像内容は推測しないでください。]"
                         .into(),
