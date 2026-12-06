@@ -407,7 +407,7 @@ pub(crate) async fn provision_roles(
         Ok(mapped) => {
             for id in mapped {
                 if !sourced.iter().any(|(existing, _)| existing == &id) {
-                    sourced.push((id, true));
+                    sourced.push((id, false));
                 }
             }
         }

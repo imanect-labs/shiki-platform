@@ -12,8 +12,8 @@ use sqlx::PgPool;
 
 use crate::{error::StorageError, model::ShareTarget};
 
-mod membership;
 pub mod admin;
+mod membership;
 mod share_profiles;
 
 pub use membership::DirectoryEntry;
@@ -404,20 +404,25 @@ impl DirectoryStore {
             .execute(&mut *tx)
             .await
             .map_err(StorageError::Db)?;
-        for (role_id, from_group) in roles {
-            sqlx::query(
-                "INSERT INTO directory_user_role (tenant_id, org, user_id, role_id, source) \
-                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, user_id, role_id) DO NOTHING",
-            )
-            .bind(tenant_id)
-            .bind(org)
-            .bind(user_id)
-            .bind(role_id)
-            .bind(if *from_group { "group" } else { "role" })
-            .execute(&mut *tx)
-            .await
-            .map_err(StorageError::Db)?;
-        }
+        let role_ids: Vec<&str> = roles.iter().map(|(id, _)| id.as_str()).collect();
+        let sources: Vec<&str> = roles
+            .iter()
+            .map(|(_, group)| if *group { "group" } else { "role" })
+            .collect();
+        sqlx::query(
+            "INSERT INTO directory_user_role (tenant_id, org, user_id, role_id, source) \
+             SELECT $1, $2, $3, r.role_id, r.source \
+             FROM unnest($4::text[], $5::text[]) AS r(role_id, source) \
+             ON CONFLICT (tenant_id, user_id, role_id) DO NOTHING",
+        )
+        .bind(tenant_id)
+        .bind(org)
+        .bind(user_id)
+        .bind(role_ids)
+        .bind(sources)
+        .execute(&mut *tx)
+        .await
+        .map_err(StorageError::Db)?;
         tx.commit().await.map_err(StorageError::Db)
     }
 

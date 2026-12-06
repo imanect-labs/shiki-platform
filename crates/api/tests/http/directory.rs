@@ -906,7 +906,8 @@ async fn directory_mapping_follows_authenticated_claims_and_revokes_on_refresh()
     api::directory_admin::process(&state, &ctx, operation.id)
         .await
         .unwrap();
-    for (include_source, keep_mapping) in [(true, true), (false, true), (true, false)] {
+    for (include_source, keep_mapping) in [(true, true), (false, true), (true, true), (true, false)]
+    {
         if !keep_mapping {
             let clear = serde_json::from_value(json!({"idempotency_key":uuid::Uuid::new_v4(),"roles":[],"mappings":[{"group_id":source.id,"role_ids":[],"expected_version":1}]})).unwrap();
             let op = api::directory_admin::submit(&state, &ctx, &clear, None)
@@ -957,5 +958,13 @@ async fn directory_mapping_follows_authenticated_claims_and_revokes_on_refresh()
             observed,
             "AD mapping membership did not converge: include={include_source}"
         );
+        let definitions = state
+            .directory
+            .admin()
+            .role_definitions(&ctx, std::slice::from_ref(&role_id))
+            .await
+            .unwrap();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].label, "Mapped role");
     }
 }

@@ -124,6 +124,7 @@ async fn mock_keycloak(other_reads: Arc<AtomicUsize>) -> String {
 
 fn auth(base: &str) -> AuthConfig {
     AuthConfig {
+        directory_ldap_allowed_hosts: vec![],
         issuer: format!("{base}/realms/shiki"),
         internal_base_url: None,
         jwks_uri: None,

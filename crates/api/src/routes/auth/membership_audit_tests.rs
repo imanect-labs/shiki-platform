@@ -604,6 +604,7 @@ async fn mock_keycloak() -> String {
 /// Keycloak の管理 API を試しの Keycloak に向けた認証の設定（multi テナント）。
 fn mock_auth(base: &str) -> AuthConfig {
     AuthConfig {
+        directory_ldap_allowed_hosts: vec![],
         issuer: format!("{base}/realms/shiki"),
         internal_base_url: None,
         jwks_uri: None,

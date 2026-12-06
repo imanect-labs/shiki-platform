@@ -16,8 +16,8 @@ use crate::config::AuthConfig;
 
 mod directory;
 mod groups;
-mod membership;
 pub mod ldap;
+mod membership;
 pub mod org_group_migration;
 pub use groups::{GroupPathReferences, KcGroup, RenameOutcome};
 pub use membership::AdminSession;

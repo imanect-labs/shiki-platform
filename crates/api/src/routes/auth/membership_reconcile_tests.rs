@@ -65,6 +65,7 @@ fn auth_config(realm: &TestRealm, secret: &str) -> AuthConfig {
 /// Keycloak の管理 API を呼ぶ認証の設定（multi テナント）。
 fn auth_for(issuer: String, admin_base: String, client: &str, secret: &str) -> AuthConfig {
     AuthConfig {
+        directory_ldap_allowed_hosts: vec![],
         issuer,
         internal_base_url: None,
         jwks_uri: None,
@@ -596,6 +597,10 @@ async fn mock_keycloak(token_ok: Arc<AtomicBool>) -> String {
             }),
         )
         .route(
+            "/admin/realms/shiki/users/{id}",
+            routing::get(|| async { Json(json!({"attributes": {"roles": []}})) }),
+        )
+        .route(
             "/admin/realms/shiki/users/{id}/groups",
             routing::get(|Path(id): Path<String>| async move {
                 if id.starts_with("bad-") {
@@ -604,6 +609,11 @@ async fn mock_keycloak(token_ok: Arc<AtomicBool>) -> String {
                     (StatusCode::FORBIDDEN, Json(json!({})))
                 } else if id.starts_with("gone-") {
                     (StatusCode::NOT_FOUND, Json(json!({})))
+                } else if id.starts_with("mapped-") {
+                    (StatusCode::OK, Json(json!([
+                        {"id":"org", "path":format!("/tenants/{TENANT}/{TENANT}")},
+                        {"id":"ad", "path":format!("/tenants/{TENANT}/{TENANT}/ad-guid-v1/regression")}
+                    ])))
                 } else {
                     (StatusCode::OK, Json(json!([])))
                 }
@@ -751,6 +761,82 @@ async fn keycloak_failures_neither_revoke_nor_stall_the_sweep() {
                 "{user}"
             );
         }
+
+        // AD対応表で付与した所属は、定期照合でも維持し、対応解除後にだけ外す。
+        let user = format!("mapped-{}", Uuid::new_v4());
+        let ctx = authz::AuthContext::new(
+            Principal {
+                kind: PrincipalKind::User,
+                id: user.clone(),
+                email: None,
+                groups: vec![],
+                roles: vec![],
+                tenant_id: Some(TENANT.into()),
+            },
+            TENANT.into(),
+            authz::TenantId::parse(TENANT).unwrap(),
+        );
+        let role = format!(
+            "{}regression",
+            storage::directory::admin::role_id_prefix(&ctx)
+        );
+        deps.directory
+            .upsert_role(&role, TENANT, TENANT, "Mapped role")
+            .await
+            .unwrap();
+        let group = storage::directory::admin::AdGroup {
+            id: "reconcile-regression".into(),
+            name: "Regression".into(),
+            claim_path: format!("/tenants/{TENANT}/{TENANT}/ad-guid-v1/regression"),
+            distinguished_name: None,
+            ou_path: vec![],
+            parent_ids: vec![],
+            role_ids: vec![],
+            mapping_version: 0,
+        };
+        deps.directory
+            .admin()
+            .cache_group(&ctx, &group)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO directory_ad_mapping (tenant_id, org, group_id, role_id) VALUES ($1,$1,$2,$3) ON CONFLICT DO NOTHING")
+            .bind(TENANT).bind(&group.id).bind(&role).execute(&pool).await.unwrap();
+        deps.directory
+            .replace_user_roles(TENANT, TENANT, &user, &[(role.clone(), false)])
+            .await
+            .unwrap();
+        authz
+            .write_tuple(&ns.user(&user), Relation::Member, &ns.role(&role))
+            .await
+            .unwrap();
+        let entry = DirectoryEntry {
+            tenant_id: TENANT.into(),
+            user_id: user.clone(),
+        };
+        let mut report = ReconcileReport::default();
+        assert_eq!(
+            reconcile_page(&deps, &mut kc, std::slice::from_ref(&entry), &mut report)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(has(&*authz, &ns, &user, Relation::Member, &ns.role(&role)).await);
+        sqlx::query(
+            "DELETE FROM directory_ad_mapping WHERE tenant_id=$1 AND org=$1 AND group_id=$2",
+        )
+        .bind(TENANT)
+        .bind(&group.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // stale roleがあると属性rolesも確認するため、試しのKeycloakにも空の属性応答を用意する。
+        assert_eq!(
+            reconcile_page(&deps, &mut kc, &[entry], &mut report)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(!has(&*authz, &ns, &user, Relation::Member, &ns.role(&role)).await);
 
         // 3. Keycloak に届かなくなったら（トークンも取れない）その回を止め、1 人も終えたことにしない。後ろの人も外さない。
         authz

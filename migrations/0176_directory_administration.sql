@@ -35,6 +35,7 @@ CREATE TABLE directory_ad_group (
     PRIMARY KEY (tenant_id, org, group_id),
     UNIQUE (tenant_id, org, claim_path) DEFERRABLE INITIALLY DEFERRED
 );
+CREATE INDEX directory_ad_group_active ON directory_ad_group (tenant_id, org, group_id) WHERE active;
 CREATE TABLE directory_ad_mapping (
     tenant_id text NOT NULL,
     org text NOT NULL,

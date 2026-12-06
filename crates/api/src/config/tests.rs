@@ -1,7 +1,6 @@
 //! `config` モジュールのユニットテスト（本体から分離・巨大ファイル回避）。
 
 use super::*;
-
 #[path = "tests/version_storage.rs"]
 mod version_storage;
 
