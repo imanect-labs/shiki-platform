@@ -25,15 +25,16 @@ let openPhone: BrowserContext | null = null;
 
 /// 詳細の画面は実行の詳細を読み直し続ける。差し替えの途中（route.fetch）の読み直しが閉じた画面に当たって落ちない
 /// よう、差し替えを外してから閉じる（途中のものは待たずに捨てる）。
-/// 差し替えを外すのに失敗しても閉じる。参照は閉じ終えてから消す（閉じられなければ afterEach で閉じ直す）。
+/// 差し替えを外すのに失敗しても閉じる。close() は 2 回目を呼んでもすぐ返る（閉じ直せない）ので、参照は先に消す。
+/// 閉じるのに失敗した誤りは、そのまま呼び出し元（afterEach の cleanupAll）が報告する。
 async function closePhone() {
   const ctx = openPhone;
+  openPhone = null;
   if (!ctx) return;
   try {
     await cleanupAll(...ctx.pages().map((p) => () => p.unrouteAll({ behavior: "ignoreErrors" })));
   } finally {
     await ctx.close();
-    openPhone = null;
   }
 }
 
