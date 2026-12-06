@@ -62,6 +62,19 @@ test("レイアウト追加・複製・削除の取り消し・テーマ・挿�
   await page.getByTestId("slide-undo-remove").click();
   await expect(thumbs(page)).toHaveCount(3);
 
+  // ツールバーの中は ←→（端で折り返す）と Home / End でボタン間を移れる。
+  await page.getByTestId("slide-relayout").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("slide-background")).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(page.getByTestId("slide-theme")).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(
+    page.getByTestId("slide-toolbar").locator("button:not(:disabled):not([tabindex='-1'])").first(),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByTestId("slide-theme")).toBeFocused();
+
   // テーマ切替 → サムネイル（閲覧用の描画）の地がテーマ色になる。
   await page.getByTestId("slide-theme").click();
   await page.getByTestId("slide-theme-dark").click();

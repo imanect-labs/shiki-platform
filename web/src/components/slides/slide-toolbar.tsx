@@ -305,6 +305,25 @@ function useOverflow(ref: React.RefObject<HTMLDivElement | null>) {
   return edges;
 }
 
+/// ツールバーの中を ←→（端で折り返す）と Home / End でボタン間を移る（ARIA の toolbar の作法）。
+/// Tab の順はそのまま。ポータルで外に出したポップオーバーの中のキーは React の木を伝って届くので、
+/// DOM の上でツールバーの中にあるボタンからのキーだけを扱う。
+function moveToolbarFocus(e: React.KeyboardEvent<HTMLDivElement>) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  const from = e.target;
+  if (!(from instanceof HTMLButtonElement) || !e.currentTarget.contains(from)) return;
+  const items = Array.from(
+    e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled):not([tabindex='-1'])"),
+  );
+  const at = items.indexOf(from);
+  if (at < 0 || items.length === 0) return;
+  const n = items.length;
+  const to = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (at + (e.key === "ArrowRight" ? 1 : -1) + n) % n;
+  e.preventDefault();
+  items[to].focus();
+}
+
 /// 流れて隠れた側へ送るボタン（列の端に重ねる）。キーボードでは各ボタンへの移動で列が送られるので、
 /// タブ順には入れない。
 function ScrollNudge({ side, onClick }: { side: "left" | "right"; onClick: () => void }) {
@@ -676,6 +695,7 @@ export function SlideToolbar({
         ref={rootRef}
         role="toolbar"
         aria-label="スライドの編集"
+        onKeyDown={moveToolbarFocus}
         className="flex min-h-11 shrink-0 items-center border-b border-border/60 bg-background/80 px-2 py-1"
         data-testid="slide-toolbar"
       >
