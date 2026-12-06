@@ -255,6 +255,7 @@ export function SlideWorkspace({
               if (patch.pageNumbers !== undefined) setDeckPageNumbers(doc, patch.pageNumbers);
             }}
             bgSwatch={bgSwatch}
+            slideBg={slideBg}
             onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
             hasSlide={Boolean(selected)}
           />

@@ -284,12 +284,15 @@ function ColorGrid({
   noneLabel,
   testId,
   current,
+  noneActive,
 }: {
   theme: SlideTheme;
   onPick: (value: string | null) => void;
   noneLabel?: string;
   testId?: string;
   current?: string | null;
+  /// 「なし」（既定に戻す）がいまの状態か。そうなら押しても変わらないので押せなくする。
+  noneActive?: boolean;
 }) {
   const key = colorKey(current);
   const swatches = themeSwatches(theme);
@@ -320,6 +323,7 @@ function ColorGrid({
           variant="outline"
           size="sm"
           className="w-full"
+          disabled={noneActive}
           onClick={() => onPick(null)}
         >
           {noneLabel}
@@ -350,7 +354,7 @@ function Swatch({
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       className={cn(
-        "grid size-7 place-items-center rounded-md border border-black/10 shadow-xs transition-transform dark:border-white/25 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "grid size-7 place-items-center rounded-md border border-black/15 shadow-xs transition-transform dark:border-white/40 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         selected && "ring-2 ring-primary ring-offset-2 ring-offset-popover",
       )}
       style={{ background: color }}
@@ -530,6 +534,7 @@ export function SlideToolbar({
   chrome,
   onChromeChange,
   bgSwatch,
+  slideBg = null,
   onSlideBgChange,
   hasSlide = true,
 }: {
@@ -542,9 +547,10 @@ export function SlideToolbar({
   /// デッキの枠（ページ番号・フッター）とその変更。
   chrome?: DeckChrome;
   onChromeChange?: (patch: { footer?: string; pageNumbers?: boolean }) => void;
-  /// 選択中スライドの背景色（null=テーマの背景）。
   /// 背景の見本（いまのスライドの地として見えるもの・CSS の background 値）。
   bgSwatch: string;
+  /// スライドに指定した背景色（null = テーマの背景のまま）。色見本の印と「戻す」の可否に使う。
+  slideBg?: string | null;
   onSlideBgChange: (color: string | null) => void;
   /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
   hasSlide?: boolean;
@@ -882,7 +888,8 @@ export function SlideToolbar({
               <ColorGrid
                 theme={theme}
                 noneLabel="テーマの背景に戻す"
-                current={bgSwatch}
+                current={slideBg}
+                noneActive={!slideBg}
                 onPick={(v) => {
                   // 背景は bg.color（スライド単位の JSON）に入るため、テーマ変数ではなく実色で持つ。
                   const swatch = themeSwatches(theme).find((s) => s.value === v);
