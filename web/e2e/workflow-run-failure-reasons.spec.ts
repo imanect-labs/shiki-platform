@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
 import { cleanupQueue, loginViaKeycloak, removeWorkflowApi, uniqueName } from "./helpers";
 
@@ -20,6 +20,25 @@ const SHOTS = process.env.E2E_SHOTS_DIR;
 
 const cleanup = cleanupQueue();
 test.afterEach(() => cleanup.run());
+
+/// 開いているスマホの画面（テストごとに高々 1 つ）。
+let openPhone: BrowserContext | null = null;
+
+/// 詳細の画面は実行の詳細を読み直し続ける。差し替えの途中（route.fetch）の読み直しが閉じた画面に当たって落ちない
+/// よう、差し替えを外してから閉じる（途中のものは待たずに捨てる）。
+async function closePhone() {
+  const ctx = openPhone;
+  openPhone = null;
+  if (!ctx) return;
+  for (const p of ctx.pages()) await p.unrouteAll({ behavior: "ignoreErrors" });
+  await ctx.close();
+}
+
+// 遷移の失敗やテスト全体のタイムアウトで本文の finally に届かなくても、画面を閉じる前に差し替えを外す。
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await closePhone();
+});
 
 async function csrfHeaders(page: Page): Promise<Record<string, string>> {
   const csrf = (await page.context().cookies()).find((c) => c.name === "shiki_csrf")?.value ?? "";
@@ -88,10 +107,11 @@ async function openOnPhone(browser: Browser, page: Page, url: string, prepare?: 
     deviceScaleFactor: 3,
     ignoreHTTPSErrors: true,
   });
+  openPhone = ctx;
   const phone = await ctx.newPage();
   if (prepare) await prepare(phone);
   await phone.goto(url);
-  return { ctx, phone };
+  return { phone };
 }
 
 test("script の誤りは原因どおりに言い、再開しても同じ結果になる失敗は API でも再開を断る（D-121・D-116）", async ({
@@ -153,7 +173,7 @@ test("script の誤りは原因どおりに言い、再開しても同じ結果�
   await expect(sheet.getByTestId("step-error-code")).toHaveText("（script_error）");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/run-failure-script-throw-pc.png` });
 
-  const { ctx, phone } = await openOnPhone(browser, page, url);
+  const { phone } = await openOnPhone(browser, page, url);
   try {
     const phoneSheet = phone.getByRole("dialog");
     await expect(phoneSheet.getByTestId("run-failure")).toBeVisible({ timeout: 30_000 });
@@ -162,7 +182,7 @@ test("script の誤りは原因どおりに言い、再開しても同じ結果�
     expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     if (SHOTS) await phone.screenshot({ path: `${SHOTS}/run-failure-script-throw-phone.png` });
   } finally {
-    await ctx.close();
+    await closePhone();
   }
 });
 
@@ -197,32 +217,25 @@ test("PDF の取り込みを待っているブロックは、取り込みを待�
       route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: ": keep\n\n" }),
     );
   };
-  // 差し替えた詳細は実行中のままなので、画面は詳細を読み直し続ける。差し替えの途中（route.fetch）の読み直しが
-  // 閉じた画面に当たって落ちないよう、PC もスマホも、閉じる（テストが終わる）前に差し替えを外す。
-  try {
-    await waiting(page);
-    await page.goto(`/workflows/${done.id}/runs?run=${done.runId}`);
-    const sheet = page.getByRole("dialog");
-    await expect(sheet.getByText("ファイルの取り込みを待っています")).toBeVisible({ timeout: 30_000 });
-    await expect(sheet.getByTestId("step-retry-at")).toContainText("にもう一度読みます（最大 30 分待ちます）");
-    // 待つ間は試す回数を使わないので、何回目かの印は出さない。失敗の帯も出さない。
-    await expect(sheet.getByTestId("run-failure")).toHaveCount(0);
-    await expect(sheet.getByText(/回目$/)).toHaveCount(0);
-    if (SHOTS) await page.screenshot({ path: `${SHOTS}/run-index-wait-pc.png` });
+  await waiting(page);
+  await page.goto(`/workflows/${done.id}/runs?run=${done.runId}`);
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByText("ファイルの取り込みを待っています")).toBeVisible({ timeout: 30_000 });
+  await expect(sheet.getByTestId("step-retry-at")).toContainText("にもう一度読みます（最大 30 分待ちます）");
+  // 待つ間は試す回数を使わないので、何回目かの印は出さない。失敗の帯も出さない。
+  await expect(sheet.getByTestId("run-failure")).toHaveCount(0);
+  await expect(sheet.getByText(/回目$/)).toHaveCount(0);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/run-index-wait-pc.png` });
 
-    const { ctx, phone } = await openOnPhone(browser, page, `/workflows/${done.id}/runs?run=${done.runId}`, waiting);
-    try {
-      const phoneSheet = phone.getByRole("dialog");
-      await expect(phoneSheet.getByText("ファイルの取り込みを待っています")).toBeVisible({ timeout: 30_000 });
-      await expect(phoneSheet.getByTestId("step-retry-at")).toBeVisible();
-      expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-      if (SHOTS) await phone.screenshot({ path: `${SHOTS}/run-index-wait-phone.png` });
-    } finally {
-      await phone.unrouteAll({ behavior: "ignoreErrors" });
-      await ctx.close();
-    }
+  const { phone } = await openOnPhone(browser, page, `/workflows/${done.id}/runs?run=${done.runId}`, waiting);
+  try {
+    const phoneSheet = phone.getByRole("dialog");
+    await expect(phoneSheet.getByText("ファイルの取り込みを待っています")).toBeVisible({ timeout: 30_000 });
+    await expect(phoneSheet.getByTestId("step-retry-at")).toBeVisible();
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    if (SHOTS) await phone.screenshot({ path: `${SHOTS}/run-index-wait-phone.png` });
   } finally {
-    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await closePhone();
   }
 });
 
@@ -281,13 +294,13 @@ test("社内文書の検索の無い環境の失敗は、この環境で使え�
   await expect(sheet.getByTestId("step-error-code")).toHaveText("（not_configured）");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/run-failure-not-configured-pc.png` });
 
-  const { ctx, phone } = await openOnPhone(browser, page, url);
+  const { phone } = await openOnPhone(browser, page, url);
   try {
     const phoneSheet = phone.getByRole("dialog");
     await expect(phoneSheet.getByTestId("run-failure")).toContainText("管理者に連絡してください", { timeout: 30_000 });
     expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     if (SHOTS) await phone.screenshot({ path: `${SHOTS}/run-failure-not-configured-phone.png` });
   } finally {
-    await ctx.close();
+    await closePhone();
   }
 });
