@@ -24,6 +24,7 @@ import {
   type TextKind,
 } from "@/components/slides/editor-bridge";
 import { b1Origin } from "@/lib/miniapp-b1-api";
+import type { ChartData, ChartRow } from "@/lib/slides/chart-data";
 import { LOCAL_ORIGIN, readSlideHtml } from "@/lib/slides-doc";
 import { updateSlideHtml } from "@/lib/slides-doc";
 import { safeBackground, type SlideChrome } from "@/lib/slides/design";
@@ -44,6 +45,8 @@ export interface EditorController {
   figure: (change: { bar?: number; from?: number; span?: number }) => void;
   /// グラフの棒の長さを各列の数値の比に合わせる。
   fitFigure: () => void;
+  /// 選択中のグラフを、データシートの行どおりに組み直す。
+  chartData: (rows: ChartRow[], base: ChartData) => void;
   /// 選択中のセルの位置で、表の行・列を足す・消す。
   table: (op: TableOp) => void;
   /// 編集中（RTE 未確定）の内容を確定して Yjs へ書き込み終えるまで待つ（複製・削除の前）。
@@ -259,6 +262,7 @@ export function SlideEditorHost({
       textKind: (tag) => send({ type: "text-kind", tag }),
       figure: (change) => send({ type: "figure", ...change }),
       fitFigure: () => send({ type: "figure:fit" }),
+      chartData: (rows, base) => send({ type: "figure:data", rows, base }),
       table: (op) => send({ type: "table", op }),
       flush: () =>
         new Promise<void>((resolve) => {

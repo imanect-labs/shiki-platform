@@ -6,6 +6,7 @@
 /// データは型・サイズを検証してからのみ使う（fail-closed・未知メッセージは黙って破棄）。
 /// 通信は MessageChannel（handshake で port を iframe へ移譲・第三者へ渡らない）。
 
+import { type ChartData, type ChartRow, parseChartData } from "@/lib/slides/chart-data";
 import type { SlideData } from "@/lib/slides-api";
 
 /// pptx 変換レポート（砂箱の export.ts と対・PIT-42 の可視化）。
@@ -33,6 +34,8 @@ export interface FigureState {
   fit: boolean;
   /// そのグラフの値がすべて読めて単位が揃い、棒を数値の比に合わせられるか。
   fittable: boolean;
+  /// 選択中のグラフの行（項目・値・強調）。グラフの外・工程表なら null。
+  data: ChartData | null;
 }
 
 /// 選択中のセルで行える表の操作（砂箱 editor-sandbox/src/bridge.ts と対）。
@@ -105,6 +108,7 @@ export type HostMessage =
   /// 図の値の増減（棒は 5% 単位の段数、帯は列数）。連打でも古い値を基準に上書きしないよう増減で送る。
   | { type: "figure"; bar?: number; from?: number; span?: number }
   | { type: "figure:fit" }
+  | { type: "figure:data"; rows: ChartRow[]; base: ChartData }
   | { type: "table"; op: TableOp }
   | { type: "flush" }
   | {
@@ -167,7 +171,7 @@ function parseFigure(value: unknown): FigureState | null {
   const fromLabel = label(f.fromLabel);
   const endLabel = label(f.endLabel);
   if (fromLabel === undefined || endLabel === undefined) return null;
-  return { bar, from, span, fromLabel, endLabel, fit: f.fit, fittable: f.fittable };
+  return { bar, from, span, fromLabel, endLabel, fit: f.fit, fittable: f.fittable, data: parseChartData(f.data) };
 }
 
 /// 表の操作の可否を検証する。形が崩れていれば「表の外」（null）として扱う。

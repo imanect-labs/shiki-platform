@@ -256,6 +256,75 @@ test("図の値: 棒の長さを変えて保存され、数値の比に戻せる
   await expect(page.getByTestId("slide-figure-span-up")).toBeDisabled();
 });
 
+test("グラフのデータ: 表で項目・値・強調・順を直すと、棒が値の比で組み直り、取り消し 1 回で戻る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-hbars").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  await expect(canvas.locator(".hbar")).toHaveCount(3, { timeout: 10_000 });
+  await expect(async () => {
+    await canvas.locator(".hbar-fill").first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+
+  const sheet = page.getByTestId("slide-chart-data");
+  await expect(sheet).toBeVisible();
+  const labels = sheet.getByTestId("slide-chart-data-label");
+  const values = sheet.getByTestId("slide-chart-data-value");
+  const strong = sheet.getByTestId("slide-chart-data-strong");
+  // グラフの今の行がそのまま出る（値は単位込みの見えるとおりの文字）。開くと最初の項目名に入る。
+  await expect(labels).toHaveCount(3);
+  await expect(labels.nth(0)).toBeFocused();
+  await expect(labels.nth(0)).toHaveValue("項目A");
+  await expect(values.nth(0)).toHaveValue("80%");
+  await expect(strong.nth(0)).toHaveAttribute("aria-checked", "true");
+  await expect(strong.nth(1)).toHaveAttribute("aria-checked", "false");
+  // 変えるまでは反映できない。
+  await expect(sheet.getByTestId("slide-chart-data-apply")).toBeDisabled();
+
+  // 項目名と値を直し、最後の行で Enter → 行が増えて同じ列に移る（表計算と同じ動き）。
+  await labels.nth(0).fill("東京");
+  await values.nth(2).fill("40%");
+  await values.nth(2).press("Enter");
+  await expect(labels).toHaveCount(4);
+  await expect(values.nth(3)).toBeFocused();
+  await values.nth(3).fill("20%");
+  await labels.nth(3).fill("福岡");
+  await strong.nth(3).click();
+  // 反映前に、値の比で決まる棒の長さを表の中に描く（80 が最大 = 100%、20 は 25%）。
+  await expect(sheet.getByTestId("slide-chart-data-bar").nth(3)).toHaveAttribute("style", /width: 25%/);
+  // 単位が揃わない間は、棒の長さを変えないと伝える。
+  await values.nth(1).fill("48件");
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
+  await values.nth(1).fill("48%");
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeHidden();
+  // Alt+↑ で行を 1 つ上へ（福岡を 3 行目へ）。フォーカスは動かした行に付いていく。
+  await labels.nth(3).press("Alt+ArrowUp");
+  await expect(labels.nth(2)).toHaveValue("福岡");
+  await expect(labels.nth(2)).toBeFocused();
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+
+  // スライドの部品が表どおりの順に組み直り、棒は値の比（80・48・20・40 → 100・60・25・50）になる。
+  await expect(canvas.locator(".hbar-label")).toHaveText(["東京", "項目B", "福岡", "項目C"]);
+  await expect(canvas.locator(".hbar-value").nth(2)).toHaveText("20%");
+  await expect(canvas.locator(".hbar-value").nth(2).locator(".unit")).toHaveText("%");
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-25\b/);
+  await expect(canvas.locator(".hbar-fill").nth(3)).toHaveClass(/\bw-50\b/);
+  await expect(canvas.locator(".hbar").nth(2)).not.toHaveClass(/\bdim\b/);
+  await expect(
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).getByText("福岡"),
+  ).toBeVisible({ timeout: 10_000 });
+
+  // 取り消し 1 回で、組み直す前の 3 行に戻る。
+  await page.getByTestId("slide-undo").click();
+  await expect(canvas.locator(".hbar-label")).toHaveText(["項目A", "項目B", "項目C"]);
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-35\b/);
+});
+
 test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
   await newDeck(page);
   const warning = page.getByTestId("slide-overflow-warning");

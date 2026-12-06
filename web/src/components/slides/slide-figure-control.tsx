@@ -1,9 +1,10 @@
 "use client";
 
-import { ChartColumn, Minus, Plus } from "lucide-react";
+import { ChartColumn, Minus, Plus, Table2 } from "lucide-react";
 import * as React from "react";
 
 import { keepCanvasFocus, type FigureState } from "@/components/slides/editor-bridge";
+import { ChartDataDialog } from "@/components/slides/slide-chart-data";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -86,6 +87,10 @@ export function FigureControl({
   controller: React.RefObject<EditorController | null>;
 }) {
   const [open, setOpen] = React.useState(false);
+  const [sheetOpen, setSheetOpen] = React.useState(false);
+  // データシートへ移るときは、閉じたポップオーバーがボタンへフォーカスを戻さないようにする
+  // （戻すとシートの最初のセルからフォーカスを奪う）。
+  const toSheet = React.useRef(false);
   const c = () => controller.current;
   const inFigure = figure !== null;
   // キャンバス（iframe）でのクリックは外側クリックとして届かないので、図の外を選んだら閉じておく
@@ -96,87 +101,117 @@ export function FigureControl({
   const from = figure?.from ?? null;
   const span = figure?.span ?? null;
   return (
-    <Popover open={open && figure !== null} onOpenChange={setOpen}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
+    <>
+      <Popover open={open && figure !== null} onOpenChange={setOpen}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={figure === null}
+                aria-label="図の値"
+                onMouseDown={(e) => e.preventDefault()}
+                className="size-8 shrink-0 text-foreground/75 hover:text-foreground"
+                data-testid="slide-figure"
+              >
+                <ChartColumn className="size-[17px]" aria-hidden />
+              </Button>
+            </PopoverTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">図の値</TooltipContent>
+        </Tooltip>
+        <PopoverContent
+          align="start"
+          className="w-60 space-y-2 p-3"
+          onCloseAutoFocus={(e) => {
+            if (toSheet.current) {
+              toSheet.current = false;
+              e.preventDefault();
+            } else keepCanvasFocus(e);
+          }}
+          data-testid="slide-figure-panel"
+        >
+          {figure?.data ? (
             <Button
               type="button"
-              variant="ghost"
-              size="icon"
-              disabled={figure === null}
-              aria-label="図の値"
-              onMouseDown={(e) => e.preventDefault()}
-              className="size-8 shrink-0 text-foreground/75 hover:text-foreground"
-              data-testid="slide-figure"
+              variant="outline"
+              size="sm"
+              className="w-full justify-start gap-2"
+              onClick={() => {
+                toSheet.current = true;
+                setOpen(false);
+                setSheetOpen(true);
+              }}
+              data-testid="slide-figure-data"
             >
-              <ChartColumn className="size-[17px]" aria-hidden />
+              <Table2 className="size-3.5" aria-hidden />
+              データを編集
             </Button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">図の値</TooltipContent>
-      </Tooltip>
-      <PopoverContent
-        align="start"
-        className="w-60 space-y-2 p-3"
-        onCloseAutoFocus={keepCanvasFocus}
-        data-testid="slide-figure-panel"
-      >
-        {figure?.bar != null ? (
-          <Stepper
-            label="棒の長さ"
-            value={figure.bar}
-            display={`${figure.bar}%`}
-            min={5}
-            max={100}
-            onStep={(d) => c()?.figure({ bar: d })}
-            testId="slide-figure-bar"
-          />
-        ) : null}
-        {from !== null && span !== null ? (
-          <>
+          ) : null}
+          {figure?.bar != null ? (
             <Stepper
-              label="開始"
-              value={from}
-              display={`${from} 列目`}
-              min={1}
-              max={12}
-              onStep={(d) => c()?.figure({ from: d })}
-              testId="slide-figure-from"
-              hint={figure?.fromLabel}
+              label="棒の長さ"
+              value={figure.bar}
+              display={`${figure.bar}%`}
+              min={5}
+              max={100}
+              onStep={(d) => c()?.figure({ bar: d })}
+              testId="slide-figure-bar"
             />
-            <Stepper
-              label="期間"
-              value={span}
-              display={`${span} 列`}
-              min={1}
-              max={13 - from}
-              onStep={(d) => c()?.figure({ span: d })}
-              testId="slide-figure-span"
-              hint={figure?.endLabel ? `${figure.endLabel} まで` : null}
-            />
-          </>
-        ) : null}
-        {figure?.fit ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="mt-1 w-full"
-            disabled={!figure.fittable}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => c()?.fitFigure()}
-            data-testid="slide-figure-fit"
-          >
-            棒を数値の比に合わせる
-          </Button>
-        ) : null}
-        {figure?.fit && !figure.fittable ? (
-          <p className="text-xs text-pretty text-muted-foreground" data-testid="slide-figure-fit-hint">
-            値が読めない列、負の値、単位の違う列があると合わせられません
-          </p>
-        ) : null}
-      </PopoverContent>
-    </Popover>
+          ) : null}
+          {from !== null && span !== null ? (
+            <>
+              <Stepper
+                label="開始"
+                value={from}
+                display={`${from} 列目`}
+                min={1}
+                max={12}
+                onStep={(d) => c()?.figure({ from: d })}
+                testId="slide-figure-from"
+                hint={figure?.fromLabel}
+              />
+              <Stepper
+                label="期間"
+                value={span}
+                display={`${span} 列`}
+                min={1}
+                max={13 - from}
+                onStep={(d) => c()?.figure({ span: d })}
+                testId="slide-figure-span"
+                hint={figure?.endLabel ? `${figure.endLabel} まで` : null}
+              />
+            </>
+          ) : null}
+          {figure?.fit ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-1 w-full"
+              disabled={!figure.fittable}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => c()?.fitFigure()}
+              data-testid="slide-figure-fit"
+            >
+              棒を数値の比に合わせる
+            </Button>
+          ) : null}
+          {figure?.fit && !figure.fittable ? (
+            <p className="text-xs text-pretty text-muted-foreground" data-testid="slide-figure-fit-hint">
+              値が読めない列、負の値、単位の違う列があると合わせられません
+            </p>
+          ) : null}
+        </PopoverContent>
+      </Popover>
+      <ChartDataDialog
+        data={figure?.data ?? null}
+        open={sheetOpen}
+        onOpenChange={setSheetOpen}
+        onApply={(rows, base) => c()?.chartData(rows, base)}
+      />
+    </>
   );
 }
