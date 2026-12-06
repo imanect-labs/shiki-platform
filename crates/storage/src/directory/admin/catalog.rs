@@ -95,6 +95,7 @@ impl DirectoryAdminStore {
     ) -> Result<(), StorageError> {
         let mut tx = begin_tenant_tx(&self.db, ctx.tenant()).await?;
         // 現在の版をロックし、他の組織の同じロールIDは更新しない。
+        // org-sql: allow(同一tenant内の他org所有のIDを検出する照会。異なる所有者なら更新前に拒否する)
         let exists: Option<String> = sqlx::query_scalar(
             "SELECT org FROM directory_role WHERE tenant_id = $1 AND role_id = $2 FOR UPDATE",
         )
@@ -107,8 +108,8 @@ impl DirectoryAdminStore {
         }
         sqlx::query(
             "INSERT INTO directory_role (tenant_id, org, role_id, display_name) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (tenant_id, role_id) DO UPDATE SET display_name = excluded.display_name, updated_at = now() \
-             WHERE directory_role.org = excluded.org",
+             ON CONFLICT (tenant_id, org, role_id) DO UPDATE SET display_name = excluded.display_name, updated_at = now() \
+             WHERE directory_role.org = $2",
         ).bind(ctx.tenant_id()).bind(ctx.org()).bind(&edit.id).bind(&edit.label).execute(&mut *tx).await?;
         let current: Option<i64> = sqlx::query_scalar(
             "SELECT version FROM directory_managed_role WHERE tenant_id = $1 AND org = $2 AND role_id = $3 FOR UPDATE",

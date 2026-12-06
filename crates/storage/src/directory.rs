@@ -288,13 +288,14 @@ impl DirectoryStore {
         org: &str,
         display_name: &str,
     ) -> Result<(), StorageError> {
+        // querylint: allow(scope/column-write, scope/conflict-target) 検証済みIdP claimsが同一tenant内ロールの所属orgを更新する既存仕様。管理ロールのorg移動は予約行のFKで拒否する。
         sqlx::query(
             "INSERT INTO directory_role (role_id, tenant_id, org, display_name) \
              VALUES ($1, $2, $3, $4) \
              ON CONFLICT (tenant_id, role_id) DO UPDATE \
                SET org = excluded.org, display_name = CASE WHEN EXISTS( \
-               SELECT 1 FROM directory_managed_role m WHERE m.tenant_id = excluded.tenant_id \
-                AND m.org = excluded.org AND m.role_id = excluded.role_id) THEN directory_role.display_name \
+               SELECT 1 FROM directory_managed_role m WHERE m.tenant_id = $2 \
+                AND m.org = $3 AND m.role_id = $1) THEN directory_role.display_name \
                 ELSE excluded.display_name END, updated_at = now()",
         )
         .bind(role_id)

@@ -121,6 +121,7 @@ impl DirectoryAdminStore {
             .filter(|r| r.expected_version == 0)
             .map(|r| &r.id)
             .collect();
+        // org-sql: allow(同一tenant内で他orgの既存IDとの衝突を検出して新規作成を拒否する照会)
         let collision: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM directory_role WHERE tenant_id = $1 AND org <> $2 AND role_id = ANY($3))").bind(ctx.tenant_id()).bind(ctx.org()).bind(fresh).fetch_one(&mut *tx).await?;
         if collision {
             return Err(StorageError::Conflict);

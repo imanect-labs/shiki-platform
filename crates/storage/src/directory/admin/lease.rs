@@ -157,6 +157,7 @@ impl DirectoryAdminStore {
         }
         // 外部で受付済みの遅延書込みは、撤去しても取り消せない。確認済み復旧まで撤去を拒否する。
         let mut tx = begin_tenant_tx(&self.db, tenant).await?;
+        // org-sql: allow(テナント撤去前に当該tenant配下の全orgの未確定書込みを調べる。tenant_idは撤去対象で固定)
         let uncertain: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM directory_connection_guard WHERE tenant_id = $1 AND NOT verified) OR EXISTS (SELECT 1 FROM directory_admin_operation WHERE tenant_id = $1 AND (state = 'running' OR error_code = 'execution_interrupted'))")
             .bind(tenant.as_str()).fetch_one(&mut *tx).await?;
         tx.commit().await?;
@@ -169,6 +170,7 @@ impl DirectoryAdminStore {
     pub async fn pending_operations(&self) -> Result<Vec<PendingDirectoryOperation>, StorageError> {
         let mut tx = begin_cross_tenant_tx(&self.db, "directory-admin-worker").await?;
         // tenant-sql: allow(全テナントの永続化済み管理ジョブを発見する運用ワーカー。処理は組織ロック＋再認可)
+        // org-sql: allow(全orgのジョブを発見するだけの運用入口。詳細の読書きは返したorgのAuthContextと再認可で行う)
         let pending = sqlx::query_as(
             "SELECT tenant_id, org, actor_id, operation_id AS id FROM directory_admin_operation \
              WHERE state = 'pending' OR (state = 'running' AND updated_at < now() - interval '2 minutes') \
