@@ -24,6 +24,7 @@ import * as React from "react";
 import type * as Y from "yjs";
 
 import { SlideFrame } from "@/components/slides/slide-frame";
+import { keepCanvasFocus } from "@/components/slides/editor-bridge";
 import type { DeckChrome } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import {
@@ -404,7 +405,7 @@ function SlideFilmstripImpl({
                         <MoreHorizontal className="size-4" aria-hidden />
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-max min-w-56">
+                    <DropdownMenuContent align="start" className="w-max min-w-56" onCloseAutoFocus={keepCanvasFocus}>
                       <DropdownMenuItem onSelect={() => add(slide.id)}>
                         <Plus aria-hidden />
                         下に新しいスライド
@@ -479,7 +480,13 @@ function SlideFilmstripImpl({
                 <ChevronDown className="-ml-1.5 size-3 opacity-60" aria-hidden />
               </Button>
             </PopoverTrigger>
-            <PopoverContent side="right" align="end" className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]">
+            <PopoverContent
+              side="right"
+              align="end"
+              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
+              // 選んですぐキャンバスの文字を押したとき、閉じる動きの後でボタンへフォーカスを戻して奪わない。
+              onCloseAutoFocus={keepCanvasFocus}
+            >
               <div className="mb-2 text-sm font-medium">レイアウトを選んで追加</div>
               <LayoutGallery
                 theme={theme}

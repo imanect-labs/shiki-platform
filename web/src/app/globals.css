@@ -487,6 +487,16 @@
     }
   }
 
+  /* 閉じる動きの途中のポップオーバー・メニューは、位置決めの枠ごと押せなくする。消えかけの面が、
+     すぐ後の下の要素への操作（選んですぐ本文を押すなど）を吸い込まない。モーダルのメニューは
+     中身に pointer-events: auto をインラインで付けるので、中身は !important で上書きする。 */
+  [data-radix-popper-content-wrapper]:has(> [data-state="closed"]) {
+    pointer-events: none;
+  }
+  [data-radix-popper-content-wrapper] > [data-state="closed"] {
+    pointer-events: none !important;
+  }
+
   html {
     /* iOS のフォントサイズ自動拡大を抑止し、レイアウトの破綻を防ぐ */
     -webkit-text-size-adjust: 100%;
