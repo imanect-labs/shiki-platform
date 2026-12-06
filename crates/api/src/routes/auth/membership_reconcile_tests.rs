@@ -26,7 +26,7 @@
 )]
 
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -65,6 +65,7 @@ fn auth_config(realm: &TestRealm, secret: &str) -> AuthConfig {
 /// Keycloak の管理 API を呼ぶ認証の設定（multi テナント）。
 fn auth_for(issuer: String, admin_base: String, client: &str, secret: &str) -> AuthConfig {
     AuthConfig {
+        directory_ldap_allowed_hosts: vec![],
         issuer,
         internal_base_url: None,
         jwks_uri: None,
@@ -580,15 +581,22 @@ async fn reconcile_revokes_members_who_left_their_groups_without_logging_in() {
 /// グループ無し。
 /// token は `token_ok` が false のあいだ 503。base の URL を返す。
 async fn mock_keycloak(token_ok: Arc<AtomicBool>) -> String {
-    use axum::{extract::Path, http::StatusCode, routing, Json, Router};
+    use axum::{
+        extract::Path,
+        http::{HeaderMap, StatusCode},
+        routing, Json, Router,
+    };
+    let tokens = Arc::new(AtomicUsize::new(0));
+    let rejected_token: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let app = Router::new()
         .route(
             "/realms/shiki/protocol/openid-connect/token",
             routing::post(move || {
                 let ok = token_ok.load(Ordering::SeqCst);
+                let token = tokens.fetch_add(1, Ordering::SeqCst);
                 async move {
                     if ok {
-                        (StatusCode::OK, Json(json!({ "access_token": "t" })))
+                        (StatusCode::OK, Json(json!({ "access_token": format!("t-{token}"), "expires_in": 300 })))
                     } else {
                         (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
                     }
@@ -596,16 +604,37 @@ async fn mock_keycloak(token_ok: Arc<AtomicBool>) -> String {
             }),
         )
         .route(
+            "/admin/realms/shiki/users/{id}",
+            routing::get(|| async { Json(json!({"attributes": {"roles": []}})) }),
+        )
+        .route(
             "/admin/realms/shiki/users/{id}/groups",
-            routing::get(|Path(id): Path<String>| async move {
-                if id.starts_with("bad-") {
+            routing::get(move |Path(id): Path<String>, headers: HeaderMap| {
+                let rejected_token = rejected_token.clone();
+                async move {
+                if id.starts_with("refresh-") {
+                    let token = headers.get("authorization").unwrap().to_str().unwrap().to_string();
+                    let mut first = rejected_token.lock().unwrap();
+                    if first.is_none() { *first = Some(token.clone()); }
+                    if first.as_deref() == Some(token.as_str()) {
+                        (StatusCode::UNAUTHORIZED, Json(json!({})))
+                    } else {
+                        (StatusCode::OK, Json(json!([])))
+                    }
+                } else if id.starts_with("bad-") {
                     (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})))
                 } else if id.starts_with("forbidden-") {
                     (StatusCode::FORBIDDEN, Json(json!({})))
                 } else if id.starts_with("gone-") {
                     (StatusCode::NOT_FOUND, Json(json!({})))
+                } else if id.starts_with("mapped-") {
+                    (StatusCode::OK, Json(json!([
+                        {"id":"org", "name":"Organization", "path":format!("/tenants/{TENANT}/{TENANT}")},
+                        {"id":"ad", "name":"Regression", "path":format!("/tenants/{TENANT}/{TENANT}/ad-guid-v1/regression")}
+                    ])))
                 } else {
                     (StatusCode::OK, Json(json!([])))
+                }
                 }
             }),
         );
@@ -751,6 +780,91 @@ async fn keycloak_failures_neither_revoke_nor_stall_the_sweep() {
                 "{user}"
             );
         }
+
+        // AD対応表で付与した所属は、定期照合でも維持し、対応解除後にだけ外す。
+        let user = format!("mapped-{}", Uuid::new_v4());
+        let ctx = authz::AuthContext::new(
+            Principal {
+                kind: PrincipalKind::User,
+                id: user.clone(),
+                email: None,
+                groups: vec![],
+                roles: vec![],
+                tenant_id: Some(TENANT.into()),
+            },
+            TENANT.into(),
+            authz::TenantId::parse(TENANT).unwrap(),
+        );
+        let role = format!(
+            "{}regression",
+            storage::directory::admin::role_id_prefix(&ctx)
+        );
+        deps.directory
+            .upsert_role(&role, TENANT, TENANT, "Mapped role")
+            .await
+            .unwrap();
+        let group = storage::directory::admin::AdGroup {
+            id: "reconcile-regression".into(),
+            name: "Regression".into(),
+            claim_path: format!("/tenants/{TENANT}/{TENANT}/ad-guid-v1/regression"),
+            distinguished_name: None,
+            ou_path: vec![],
+            parent_ids: vec![],
+            role_ids: vec![],
+            mapping_version: 0,
+        };
+        deps.directory
+            .admin()
+            .cache_group(&ctx, &group)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO directory_ad_mapping (tenant_id, org, group_id, role_id) VALUES ($1,$1,$2,$3) ON CONFLICT DO NOTHING")
+            .bind(TENANT).bind(&group.id).bind(&role).execute(&pool).await.unwrap();
+        deps.directory
+            .replace_user_roles(TENANT, TENANT, &user, &[(role.clone(), false)])
+            .await
+            .unwrap();
+        authz
+            .write_tuple(&ns.user(&user), Relation::Member, &ns.role(&role))
+            .await
+            .unwrap();
+        let entry = DirectoryEntry {
+            tenant_id: TENANT.into(),
+            user_id: user.clone(),
+        };
+        let mut report = ReconcileReport::default();
+        assert_eq!(
+            reconcile_page(&deps, &mut kc, std::slice::from_ref(&entry), &mut report)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(has(&*authz, &ns, &user, Relation::Member, &ns.role(&role)).await);
+        sqlx::query(
+            "DELETE FROM directory_ad_mapping WHERE tenant_id=$1 AND org=$1 AND group_id=$2",
+        )
+        .bind(TENANT)
+        .bind(&group.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // stale roleがあると属性rolesも確認するため、試しのKeycloakにも空の属性応答を用意する。
+        assert_eq!(
+            reconcile_page(&deps, &mut kc, &[entry], &mut report)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(report.checked, 2, "{report:?}");
+        assert_eq!(report.revoked_roles, 1, "{report:?}");
+        assert!(!has(&*authz, &ns, &user, Relation::Member, &ns.role(&role)).await);
+
+        // キャッシュされた管理トークンが401で拒否されたら、新しいトークンで再取得する。
+        let mut refreshed = admin.session().await.unwrap();
+        assert_eq!(
+            refreshed.user_group_paths("refresh-1").await.unwrap(),
+            Some(vec![])
+        );
 
         // 3. Keycloak に届かなくなったら（トークンも取れない）その回を止め、1 人も終えたことにしない。後ろの人も外さない。
         authz
