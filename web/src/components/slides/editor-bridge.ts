@@ -111,6 +111,14 @@ export type HostMessage =
       title: string;
       themeId: string;
       chrome: { footer: string | null; pageNumbers: boolean };
+    }
+  /// PDF の書き出し（砂箱が印刷ダイアログを開く）。
+  | {
+      type: "print:run";
+      slides: SlideData[];
+      title: string;
+      themeId: string;
+      chrome: { footer: string | null; pageNumbers: boolean };
     };
 
 /// 砂箱 → 親（検証済み）。
@@ -122,7 +130,10 @@ export type SandboxMessage =
   | { type: "canvas:dismiss" }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
-  | { type: "export:error"; message: string };
+  | { type: "export:error"; message: string }
+  | { type: "print:open" }
+  | { type: "print:done" }
+  | { type: "print:error"; message: string };
 
 const shortString = (v: unknown, max = 64): v is string => typeof v === "string" && v.length <= max;
 
@@ -294,6 +305,17 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
       const { message } = record;
       if (typeof message === "string" && message.length <= 2000) {
         return { type: "export:error", message };
+      }
+      return null;
+    }
+    case "print:open":
+      return { type: "print:open" };
+    case "print:done":
+      return { type: "print:done" };
+    case "print:error": {
+      const { message } = record;
+      if (typeof message === "string" && message.length <= 2000) {
+        return { type: "print:error", message };
       }
       return null;
     }

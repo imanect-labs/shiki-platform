@@ -89,6 +89,14 @@ export type HostMessage =
       title: string;
       themeId: string;
       chrome: { footer: string | null; pageNumbers: boolean };
+    }
+  /// PDF の書き出し（印刷ダイアログを開く）。
+  | {
+      type: "print:run";
+      slides: ExportSlide[];
+      title: string;
+      themeId: string;
+      chrome: { footer: string | null; pageNumbers: boolean };
     };
 
 /// 砂箱 → 親。
@@ -102,7 +110,11 @@ export type SandboxMessage =
   | { type: "canvas:dismiss" }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
-  | { type: "export:error"; message: string };
+  | { type: "export:error"; message: string }
+  /// 印刷ダイアログを開いた（以後は利用者の操作待ち）・閉じた・開けなかった。
+  | { type: "print:open" }
+  | { type: "print:done" }
+  | { type: "print:error"; message: string };
 
 /// handshake: 親が `{type:"shiki:editor-port"}` と共に port を postMessage してくる。
 export function acceptPort(onMessage: (msg: HostMessage) => void): Promise<MessagePort> {

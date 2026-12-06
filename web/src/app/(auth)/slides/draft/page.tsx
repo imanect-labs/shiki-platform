@@ -208,7 +208,7 @@ function DraftSlidePageInner() {
   // クローム（戻る → 保存 → アシスタント → ⋯）。エクスポート・プレゼンは ⋯（PC はバーにも）。
   const back = useEditorBack();
   const overlays = useSlideOverlays();
-  const { onExport, onPresent } = overlays;
+  const { onExport, onPrint, onPresent } = overlays;
   const hasDoc = Boolean(doc && activeName);
   const empty = useSlideCount(doc ?? null) === 0;
   usePageChrome(
@@ -221,12 +221,12 @@ function DraftSlidePageInner() {
         onSave: () => setSaveOpen(true),
         chatOpen,
         onToggleChat: () => setChatOpen((v) => !v),
-        extraMenu: hasDoc ? slideMenuItems({ onExport, onPresent, empty }) : [],
+        extraMenu: hasDoc ? slideMenuItems({ onExport, onPrint, onPresent, empty }) : [],
         desktopExtra: hasDoc ? (
-          <SlideDesktopActions onExport={onExport} onPresent={onPresent} empty={empty} />
+          <SlideDesktopActions onExport={onExport} onPrint={onPrint} onPresent={onPresent} empty={empty} />
         ) : undefined,
       }),
-    [back, threadId, activeName, chatOpen, hasDoc, onExport, onPresent, empty],
+    [back, threadId, activeName, chatOpen, hasDoc, onExport, onPrint, onPresent, empty],
   );
 
   if (!threadId) {
@@ -271,6 +271,8 @@ function DraftSlidePageInner() {
               onPresentingChange={overlays.setPresenting}
               exporting={overlays.exporting}
               onExportingChange={overlays.setExporting}
+              printing={overlays.printing}
+              onPrintingChange={overlays.setPrinting}
             />
           ) : (
             <DraftLoading />
