@@ -27,10 +27,19 @@ import {
   type SlideTheme,
 } from "../../src/lib/slides/design";
 import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
+import {
+  type ChartData,
+  type ChartRow,
+  parseChartData,
+  parseChartRows,
+  readChart,
+  sameChart,
+  writeChart,
+} from "../../src/lib/slides/chart-data";
 import { relayout } from "../../src/lib/slides/relayout";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
 import { readTable, registerTableCells, runTableOp, watchTableKeys } from "./table";
-import { fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
+import { chartOfSelection, fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
 import { watchListKeys } from "./list-keys";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
@@ -585,6 +594,40 @@ function boot() {
     protectStructure();
   };
 
+  /// 選択中のグラフを、データシートの行どおりに組み直す。部品を 1 つずつ書き換えると取り消しが
+  /// 行の数だけ刻まれるので、組み直した HTML で丸ごと置き換える（取り消し 1 回で戻る）。
+  const writeChartData = (rows: ChartRow[], base: ChartData) => {
+    const selected = editor.getSelected();
+    const chart = selected ? chartOfSelection(selected) : null;
+    if (!chart) return;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = chart.toHTML();
+    const root = tpl.content.firstElementChild;
+    // 表を開いてから他の人がこのグラフを直していたら、古い表で上書きしない。
+    if (!root || !sameChart(readChart(root), base) || !writeChart(root, rows)) return;
+    const [next] = chart.replaceWith(sanitizeForCanvas(root.outerHTML));
+    protectStructure();
+    if (next) editor.select(next);
+    scheduleChange();
+  };
+
+  /// 要素の位置（本文の根からの子の番号の並び）と種類。リモート反映の後に選択を引き継ぐのに使う。
+  const pathOf = (cmp: Component): { path: number[]; tag: string } | null => {
+    const path: number[] = [];
+    const wrapper = editor.getWrapper();
+    let at: Component | undefined = cmp;
+    while (at && at !== wrapper) {
+      path.unshift(at.index());
+      at = at.parent();
+    }
+    return at === wrapper ? { path, tag: tagOf(cmp) } : null;
+  };
+  const atPath = (keep: { path: number[]; tag: string }): Component | undefined => {
+    let at: Component | undefined = editor.getWrapper();
+    for (const i of keep.path) at = at?.components().at(i);
+    return at && tagOf(at) === keep.tag ? at : undefined;
+  };
+
   /// テキストの種類（h1/h2/h3/p）を切り替える。中身・class・style は引き継ぐ。
   const retag = (to: "h1" | "h2" | "h3" | "p") => {
     const cmp = editor.getSelected();
@@ -725,7 +768,9 @@ function boot() {
           break;
         }
         const sameSlide = currentId === msg.id;
-        const keepSelection = sameSlide ? editor.getSelected()?.getId() : undefined;
+        const selectedBefore = sameSlide ? editor.getSelected() : undefined;
+        const keepSelection = selectedBefore?.getId();
+        const keepPath = selectedBefore ? pathOf(selectedBefore) : null;
         // 別スライドへの切替なら、直前のスライドの未確定編集を先に確定・送信する。
         if (currentId && currentId !== msg.id) await flushCurrent();
         applyingRemote = true;
@@ -742,10 +787,12 @@ function boot() {
           protectStructure();
           // スライド切替・リモート反映で元に戻す履歴を跨がせない（別スライドの操作を戻さない）。
           editor.UndoManager.clear();
-          if (keepSelection) {
-            const again = editor.getWrapper()?.find(`#${CSS.escape(keepSelection)}`)[0];
-            if (again) editor.select(again);
-          }
+          // 選択を引き継ぐ。id を持たない要素（ほとんどの部品）は、同じ位置に同じ種類の要素が
+          // あればそれを選び直す（共同編集の反映で、開いているグラフの表などが選択を見失わない）。
+          const again =
+            (keepSelection ? editor.getWrapper()?.find(`#${CSS.escape(keepSelection)}`)[0] : undefined) ??
+            (keepPath ? atPath(keepPath) : undefined);
+          if (again) editor.select(again);
           const body = editor.Canvas.getBody();
           if (body) body.setAttribute("contenteditable", "false");
           applyChrome();
@@ -831,6 +878,16 @@ function boot() {
         if (selected && editable) {
           await commitRte();
           if (fitFigure(selected)) scheduleChange();
+        }
+        pushState();
+        break;
+      }
+      case "figure:data": {
+        const rows = parseChartRows(msg.rows);
+        const base = parseChartData(msg.base);
+        if (rows?.length && base && editable) {
+          await commitRte();
+          writeChartData(rows, base);
         }
         pushState();
         break;

@@ -5,6 +5,7 @@
 /// メッセージは敵対的入力**（PIT-23 と同型）— 検証は親側（editor-bridge.ts）が行う。
 /// 型は親側（web/src/components/slides/editor-bridge.ts）と対で保つ。
 
+import type { ChartData, ChartRow } from "../../src/lib/slides/chart-data";
 import type { ExportReport, ExportSlide } from "./export";
 
 /// 図の部品（棒グラフ・工程表）の選択状態。値はクラス（h-/w-/from-/span-）が持つ。
@@ -22,6 +23,8 @@ export interface FigureState {
   fit: boolean;
   /// そのグラフの値がすべて読めて単位が揃い、棒を数値の比に合わせられるか。
   fittable: boolean;
+  /// 選択中のグラフの行（項目・値・強調）。グラフの外・工程表なら null。
+  data: ChartData | null;
 }
 
 /// 選択中のセルで行える表の操作（表の外なら選択状態の table は null）。
@@ -82,6 +85,9 @@ export type HostMessage =
   /// 図の値の増減（棒は 5% 単位の段数、帯は列数）。連打でも古い値を基準に上書きしないよう増減で送る。
   | { type: "figure"; bar?: number; from?: number; span?: number }
   | { type: "figure:fit" }
+  /// 選択中のグラフを、データシートで編集した行どおりに組み直す（1 回の取り消し単位）。
+  /// base は表を開いた時点の読み出し。グラフが他で変わっていれば組み直さない（上書きしない）。
+  | { type: "figure:data"; rows: ChartRow[]; base: ChartData }
   /// 表の行・列の追加と削除（選択中のセルの位置で）。
   | { type: "table"; op: "row-above" | "row-below" | "col-left" | "col-right" | "row-delete" | "col-delete" }
   | { type: "flush" }

@@ -1,0 +1,228 @@
+/// 棒グラフ（縦棒 chart・横棒 hbars）の値を表として読み書きする（砂箱のデータシート用）。
+///
+/// グラフの値は HTML の部品（列ごとの ラベル・値・棒）が持つ。ここではその部品を
+/// 「項目・値・強調」の行に読み出し、編集後の行から部品を組み直す。DOM だけを扱い、
+/// 文字は textContent で入れる（マークアップとして解釈させない）。
+
+export interface ChartRow {
+  /// 項目名（chart-label / hbar-label の文字）。
+  label: string;
+  /// 値の文字（`40社`・`1,200万円` など。数と単位をまとめた見えるとおりの文字）。
+  value: string;
+  /// 強調する列か（dim でない）。
+  strong: boolean;
+  /// 元になった列の位置（読み出した順の番号）。表で足した行は null。並べ替えても、その列の
+  /// 部品（棒の長さ・書式）が行と一緒に動くようにするための印。
+  source: number | null;
+}
+
+export type ChartKind = "chart" | "hbars";
+
+export interface ChartData {
+  kind: ChartKind;
+  rows: ChartRow[];
+}
+
+/// 行数の上限。縦棒は 1280px 幅に、横棒は本文の高さに収まる数に抑える。
+export const CHART_ROWS_MAX = 8;
+/// 文字の上限。これを超える文字を持つグラフは表に出さない（切り詰めて書き戻すと黙って文字を失う）。
+export const CHART_LABEL_MAX = 80;
+export const CHART_VALUE_MAX = 32;
+
+const PARTS = {
+  chart: {
+    item: "chart-col",
+    label: "chart-label",
+    value: "chart-value",
+    bar: "chart-bar",
+    prefix: "h",
+  },
+  hbars: {
+    item: "hbar",
+    label: "hbar-label",
+    value: "hbar-value",
+    bar: "hbar-fill",
+    prefix: "w",
+  },
+} as const;
+
+const BAR_MIN = 5;
+const BAR_MAX = 100;
+const BAR_STEP = 5;
+/// 比が決められないときに新しい棒へ与える長さ（規則の無い既定と同じ）。
+const BAR_DEFAULT = 50;
+
+const kindOf = (el: Element): ChartKind | null =>
+  el.classList.contains("chart") ? "chart" : el.classList.contains("hbars") ? "hbars" : null;
+
+const items = (el: Element, kind: ChartKind): Element[] =>
+  Array.from(el.children).filter((c) => c.classList.contains(PARTS[kind].item));
+
+const child = (item: Element, cls: string): Element | null =>
+  Array.from(item.children).find((c) => c.classList.contains(cls)) ?? null;
+
+const text = (el: Element | null): string => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+/// 値の文字列を、比べられる数と単位に分ける（全角数字・桁区切りを読む）。負の値（`-`・`▲`・`△`・`−`）
+/// と数の無い文字列は null（棒の長さで表せない）。
+export function parseFigureValue(value: string): { n: number; unit: string } | null {
+  const half = value.replace(/[０-９．，]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)).trim();
+  const m = /^([^\d]*?)(\d[\d,]*(?:\.\d+)?)(.*)$/.exec(half);
+  if (!m || /[-▲△−]/.test(m[1])) return null;
+  const n = Number(m[2].replace(/,/g, ""));
+  return Number.isFinite(n) ? { n, unit: `${m[1]}|${m[3]}`.replace(/\s+/g, "") } : null;
+}
+
+/// 各行の棒の長さ（最大 = 100・5% 刻み）。値が読めない・負・単位が揃わない行が 1 つでもあれば null
+/// （一部だけ揃えて誤った比を描かない）。
+export function barsFor(values: string[]): number[] | null {
+  const parsed = values.map(parseFigureValue);
+  if (!parsed.length || parsed.some((p) => p === null)) return null;
+  if (new Set(parsed.map((p) => p?.unit)).size > 1) return null;
+  const max = Math.max(...parsed.map((p) => p?.n ?? 0));
+  if (!(max > 0)) return null;
+  return parsed.map((p) => {
+    const steps = Math.round((((p?.n ?? 0) / max) * BAR_MAX) / BAR_STEP);
+    return Math.min(BAR_MAX / BAR_STEP, Math.max(BAR_MIN / BAR_STEP, steps)) * BAR_STEP;
+  });
+}
+
+/// グラフ要素の行を読む。グラフでない、行が多すぎる、上限を超える文字を持つ列があれば null。
+export function readChart(el: Element): ChartData | null {
+  const kind = kindOf(el);
+  if (!kind) return null;
+  const p = PARTS[kind];
+  const cols = items(el, kind);
+  if (cols.length > CHART_ROWS_MAX) return null;
+  const rows = cols.map((item, i) => ({
+    label: text(child(item, p.label)),
+    value: text(child(item, p.value)),
+    strong: !item.classList.contains("dim"),
+    source: i,
+  }));
+  if (rows.some((r) => r.label.length > CHART_LABEL_MAX || r.value.length > CHART_VALUE_MAX)) return null;
+  return { kind, rows };
+}
+
+/// 2 つの読み出し結果が同じか（表を開いてから、グラフが他で変わっていないかを確かめる）。
+export function sameChart(a: ChartData | null, b: ChartData | null): boolean {
+  if (!a || !b || a.kind !== b.kind || a.rows.length !== b.rows.length) return false;
+  return a.rows.every(
+    (r, i) => r.label === b.rows[i].label && r.value === b.rows[i].value && r.strong === b.rows[i].strong,
+  );
+}
+
+/// 値の文字を、最後の数字までの本体と、後ろに続く単位（`.unit` の小さな文字）に分けて入れる。
+/// 数字で終わる値（`80`・`1.5`・`Q1 80`）は単位を持たない。
+function setValue(el: Element, value: string) {
+  const m = /^(.*[0-9０-９])([^0-9０-９]+)$/.exec(value);
+  const unit = m ? m[2].trim() : "";
+  el.textContent = m && unit ? m[1] : value;
+  if (m && unit) {
+    const span = el.ownerDocument.createElement("span");
+    span.className = "unit";
+    span.textContent = unit;
+    el.append(span);
+  }
+}
+
+function setBar(bar: Element, prefix: string, value: number) {
+  for (const cls of Array.from(bar.classList)) {
+    if (new RegExp(`^${prefix}-\\d{1,3}$`).test(cls)) bar.classList.remove(cls);
+  }
+  bar.classList.add(`${prefix}-${value}`);
+}
+
+/// 1 列（1 行）の部品を新しく作る（並びは見本と同じ。縦棒は 値・棒・ラベル、横棒は ラベル・棒・値）。
+function newItem(doc: Document, kind: ChartKind): Element {
+  const p = PARTS[kind];
+  const item = doc.createElement("div");
+  item.className = p.item;
+  const order = kind === "chart" ? [p.value, p.bar, p.label] : [p.label, p.bar, p.value];
+  for (const cls of order) {
+    const el = doc.createElement(cls === p.bar ? "div" : "p");
+    el.className = cls;
+    item.append(el);
+  }
+  return item;
+}
+
+/// 行の並びどおりにグラフの部品を組み直す。元の列（source）は部品ごと行について動き（棒の長さ・
+/// 書式・style を残す）、足した行は新しく作り、どの行にも使われない列は外す。項目名・値は変わった
+/// ものだけ書き換える（太字などの装飾を不要に落とさない）。棒は値の比で決め、比が決められなければ
+/// 元の列の長さを残し、新しい棒は 50%。空の行（項目・値とも空）は捨てる。行が残らなければ false。
+export function writeChart(el: Element, rows: ChartRow[]): boolean {
+  const kind = kindOf(el);
+  if (!kind) return false;
+  const p = PARTS[kind];
+  const kept = rows
+    .map((r) => ({
+      ...r,
+      label: r.label.replace(/\s+/g, " ").trim(),
+      value: r.value.replace(/\s+/g, " ").trim(),
+    }))
+    .filter((r) => r.label || r.value)
+    .slice(0, CHART_ROWS_MAX);
+  if (!kept.length) return false;
+  const doc = el.ownerDocument;
+  const old = items(el, kind);
+  const bars = barsFor(kept.map((r) => r.value));
+  const used = new Set<number>();
+  const built = kept.map((row, i) => {
+    const src = row.source;
+    const reuse = src !== null && src >= 0 && src < old.length && !used.has(src);
+    if (reuse) used.add(src);
+    const item = reuse ? old[src] : newItem(doc, kind);
+    for (const cls of [p.label, p.value, p.bar]) {
+      if (!child(item, cls)) item.append(newItem(doc, kind).querySelector(`.${cls}`) as Element);
+    }
+    const label = child(item, p.label) as Element;
+    const value = child(item, p.value) as Element;
+    if (text(label) !== row.label) label.textContent = row.label;
+    if (text(value) !== row.value) setValue(value, row.value);
+    item.classList.toggle("dim", !row.strong);
+    if (bars) setBar(child(item, p.bar) as Element, p.prefix, bars[i]);
+    else if (!reuse) setBar(child(item, p.bar) as Element, p.prefix, BAR_DEFAULT);
+    return item;
+  });
+  // 列の外の要素（あれば）の位置は保ち、元の先頭の列の場所へ新しい並びを置く。
+  const mark = doc.createComment("");
+  if (old[0]) old[0].before(mark);
+  else el.append(mark);
+  for (const item of old) item.remove();
+  for (const item of built) mark.before(item);
+  mark.remove();
+  return true;
+}
+
+/// 信頼境界を越えて届いた行を検証する（親 → 砂箱の編集結果、砂箱 → 親の読み出しの両方で使う）。
+/// 形・長さ・行数・元の列の番号が崩れていれば null。
+export function parseChartRows(value: unknown): ChartRow[] | null {
+  if (!Array.isArray(value) || value.length > CHART_ROWS_MAX) return null;
+  const rows: ChartRow[] = [];
+  for (const r of value as unknown[]) {
+    if (typeof r !== "object" || r === null) return null;
+    const { label, value: v, strong, source } = r as Record<string, unknown>;
+    if (typeof label !== "string" || label.length > CHART_LABEL_MAX) return null;
+    if (typeof v !== "string" || v.length > CHART_VALUE_MAX) return null;
+    if (typeof strong !== "boolean") return null;
+    const src =
+      source === null
+        ? null
+        : Number.isInteger(source) && (source as number) >= 0 && (source as number) < CHART_ROWS_MAX
+          ? (source as number)
+          : undefined;
+    if (src === undefined) return null;
+    rows.push({ label, value: v, strong, source: src });
+  }
+  return rows;
+}
+
+/// 信頼境界を越えて届いたグラフの読み出し結果を検証する。
+export function parseChartData(value: unknown): ChartData | null {
+  if (typeof value !== "object" || value === null) return null;
+  const d = value as Record<string, unknown>;
+  if (d.kind !== "chart" && d.kind !== "hbars") return null;
+  const rows = parseChartRows(d.rows);
+  return rows ? { kind: d.kind, rows } : null;
+}

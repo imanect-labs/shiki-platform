@@ -4,6 +4,7 @@
 /// 12 列で生成する）。ここでは選択要素から対象の部品を探し、クラスを差し替えるだけにする。
 
 import type { Component } from "grapesjs";
+import { barsFor, type ChartData, readChart } from "../../src/lib/slides/chart-data";
 import type { FigureState } from "./bridge";
 
 const BAR_MIN = 5;
@@ -95,6 +96,15 @@ function scaleLabel(cell: Component, col: number): string | null {
 
 const clampInt = (v: number, min: number, max: number) => Math.min(max, Math.max(min, Math.round(v)));
 
+/// グラフの行（データシートに出す項目・値・強調）。
+function readChartOf(chart: Component): ChartData | null {
+  const el = chart.getEl();
+  return el ? readChart(el) : null;
+}
+
+/// 選択要素を含むグラフ（データシートの書き戻し先）。
+export const chartOfSelection = (cmp: Component): Component | null => chartOf(cmp);
+
 /// グラフの値の文字（chart-value / hbar-value）か。
 export const isFigureValue = (cmp: Component): boolean =>
   (hasClass(cmp, "chart-value") || hasClass(cmp, "hbar-value")) && chartOf(cmp) !== null;
@@ -113,6 +123,7 @@ export function readFigure(cmp: Component): FigureState | null {
     endLabel: cell && drawn ? scaleLabel(cell, Math.min(GANTT_COLS, drawn.from + drawn.span - 1)) : null,
     fit: chart !== null,
     fittable: chart !== null && fitPlan(chart) !== null,
+    data: chart ? readChartOf(chart) : null,
   };
 }
 
@@ -135,38 +146,20 @@ export function stepFigure(cmp: Component, by: { bar?: number; from?: number; sp
   }
 }
 
-/// 値の文字列を、比べられる数と単位に分ける（全角数字・桁区切りを読む）。負の値（`-`・`▲`・`△`・`−`）
-/// と数の無い文字列は null（棒の長さで表せない）。
-export function parseFigureValue(text: string): { n: number; unit: string } | null {
-  const half = text.replace(/[０-９．，]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)).trim();
-  const m = /^([^\d]*?)(\d[\d,]*(?:\.\d+)?)(.*)$/.exec(half);
-  if (!m || /[-▲△−]/.test(m[1])) return null;
-  const n = Number(m[2].replace(/,/g, ""));
-  return Number.isFinite(n) ? { n, unit: `${m[1]}|${m[3]}`.replace(/\s+/g, "") } : null;
-}
-
 /// グラフの各列の棒と、数値の比から決めた長さ。値が読めない・負・単位が揃わない（万円と億円など）
 /// 列が 1 つでもあれば null（一部だけ揃えて誤った比を描かない）。
 function fitPlan(chart: Component): { bar: Component; prefix: "h" | "w"; value: number }[] | null {
   const vertical = hasClass(chart, "chart");
   const prefix = vertical ? "h" : "w";
   const cols = chart.components().filter((c: Component) => hasClass(c, vertical ? "chart-col" : "hbar"));
-  const rows = cols.map((col: Component) => {
-    const value = firstChild(col, vertical ? "chart-value" : "hbar-value");
-    return {
-      bar: firstChild(col, vertical ? "chart-bar" : "hbar-fill"),
-      v: parseFigureValue(value?.getEl()?.textContent ?? ""),
-    };
-  });
-  if (!rows.length || rows.some((r) => !r.bar || !r.v)) return null;
-  if (new Set(rows.map((r) => r.v?.unit)).size > 1) return null;
-  const max = Math.max(...rows.map((r) => r.v?.n ?? 0));
-  if (!(max > 0)) return null;
-  return rows.map((r) => ({
-    bar: r.bar as Component,
-    prefix,
-    value: clampInt((((r.v?.n ?? 0) / max) * BAR_MAX) / BAR_STEP, BAR_MIN / BAR_STEP, BAR_MAX / BAR_STEP) * BAR_STEP,
+  const rows = cols.map((col: Component) => ({
+    bar: firstChild(col, vertical ? "chart-bar" : "hbar-fill"),
+    text: firstChild(col, vertical ? "chart-value" : "hbar-value")?.getEl()?.textContent ?? "",
   }));
+  if (rows.some((r) => !r.bar)) return null;
+  const values = barsFor(rows.map((r) => r.text));
+  if (!values) return null;
+  return rows.map((r, i) => ({ bar: r.bar as Component, prefix, value: values[i] }));
 }
 
 /// グラフの棒の長さを、各列の数値（chart-value / hbar-value）の比に合わせる（最大 = 100・5% 刻み）。
