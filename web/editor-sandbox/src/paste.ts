@@ -1,4 +1,4 @@
-/// 外から貼り付けた文字を、スライドの書式に合わせて入れる。
+/// 外から貼り付けた・ドロップした文字を、スライドの書式に合わせて入れる。
 ///
 /// ブラウザ既定の貼り付けは、元の文書の書式（フォント・大きさ・色・余白の付いた span / div、表、画像）を
 /// そのまま本文へ持ち込み、デッキの見た目を崩す。ここでは強調（太字・斜体・下線・取り消し線）と改行だけを
@@ -61,20 +61,24 @@ const DROP = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "TITLE", "HEAD"
 
 const escapeText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/// style 属性が表す強調（Google ドキュメントなどは太字を span の font-weight で持つ）。
-function styleMarks(el: Element): { add: Mark[]; plain: boolean } {
+/// style 属性が表す強調の付け外し（Google ドキュメントなどは太字を span の font-weight で持つ）。
+/// `<b style="font-weight:normal">`（Google ドキュメントが全体を包む）や、祖先の強調を子で打ち消す
+/// `font-weight:normal`・`text-decoration:none` は外す側に数える。
+function styleMarks(el: Element): { add: Mark[]; remove: Mark[] } {
   const style = (el as HTMLElement).style;
   const add: Mark[] = [];
-  if (!style) return { add, plain: false };
+  const remove: Mark[] = [];
+  if (!style) return { add, remove };
   const weight = style.fontWeight;
   if (weight === "bold" || weight === "bolder" || Number(weight) >= 600) add.push("strong");
+  if (weight === "normal" || weight === "lighter" || (Number(weight) > 0 && Number(weight) < 600)) remove.push("strong");
   if (style.fontStyle === "italic" || style.fontStyle === "oblique") add.push("em");
+  if (style.fontStyle === "normal") remove.push("em");
   const deco = `${style.textDecorationLine} ${style.textDecoration}`;
   if (deco.includes("underline")) add.push("u");
   if (deco.includes("line-through")) add.push("s");
-  // `<b style="font-weight:normal">`（Google ドキュメントが全体を包む）は太字にしない。
-  const plain = weight === "normal" || weight === "400" || weight === "lighter";
-  return { add, plain };
+  if (/(^|\s)none(\s|$)/.test(deco)) remove.push("u", "s");
+  return { add, remove };
 }
 
 /// 貼り付ける HTML を、強調と改行だけの HTML にする。`singleLine` なら改行は空白にする（見出しなど）。
@@ -109,9 +113,9 @@ export function cleanPastedHtml(html: string, singleLine: boolean): string {
     if (tag === "IMG") return;
     const block = BLOCKS.has(tag);
     if (block) runs.push("\n");
-    const { add, plain } = styleMarks(el);
-    const own = MARK_TAGS[tag] && !(plain && MARK_TAGS[tag] === "strong") ? [MARK_TAGS[tag]] : [];
-    const next = Array.from(new Set([...marks, ...own, ...add]));
+    const { add, remove } = styleMarks(el);
+    const own = MARK_TAGS[tag] ? [MARK_TAGS[tag]] : [];
+    const next = Array.from(new Set([...marks, ...own, ...add])).filter((m) => !remove.includes(m));
     const inPre = pre || tag === "PRE";
     el.childNodes.forEach((c) => walk(c, next, inPre));
     // 表のセルは横に並ぶ文字なので、空白で区切る。
@@ -165,24 +169,90 @@ export function cleanPastedText(text: string, singleLine: boolean): string {
 
 const SINGLE_LINE = new Set(["H1", "H2", "H3", "H4", "H5", "H6"]);
 
-/// キャンバス文書の貼り付けを受け持つ（文書ごとに 1 度だけ呼ぶ）。文字を書いている要素の中への
-/// 貼り付けだけを扱い、それ以外（要素の選択中など）はブラウザ・GrapesJS に任せる。
+/// 画面上の位置の文字の間（キャレット）。
+function caretAt(doc: Document, x: number, y: number): Range | null {
+  const d = doc as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+  };
+  if (d.caretRangeFromPoint) return d.caretRangeFromPoint(x, y);
+  const pos = d.caretPositionFromPoint?.(x, y);
+  if (!pos) return null;
+  const range = doc.createRange();
+  range.setStart(pos.offsetNode, pos.offset);
+  range.collapse(true);
+  return range;
+}
+
+/// 貼り付け・ドロップされた中身を、書いている要素に合わせた HTML にする。HTML から文字が残らなければ
+/// （画像・SVG の中の文字だけなど）、文字だけの中身で入れる。
+function cleaned(data: DataTransfer, host: Element): string {
+  const single = SINGLE_LINE.has(host.tagName.toUpperCase());
+  const html = data.getData("text/html");
+  return (html && cleanPastedHtml(html, single)) || cleanPastedText(data.getData("text/plain"), single);
+}
+
+/// 整えた中身をキャレットへ入れる（execCommand なので ⌘Z の履歴に乗る）。強調の無い中身は文字として
+/// 入れる（insertHTML はキャレットのある太字・色の外へ出してしまうが、insertText はその書式を引き継ぐ）。
+function insert(doc: Document, out: string) {
+  if (/<(strong|em|u|s)>/.test(out)) {
+    doc.execCommand("insertHTML", false, out);
+    return;
+  }
+  const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  out.split("<br>").forEach((line, i) => {
+    if (i > 0) doc.execCommand("insertLineBreak");
+    if (line) doc.execCommand("insertText", false, decode(line));
+  });
+}
+
+const editingHost = (target: EventTarget | null): Element | null => {
+  const el = target instanceof Element ? target : ((target as Node | null)?.parentElement ?? null);
+  return el?.closest('[contenteditable="true"]') ?? null;
+};
+
+/// キャンバス文書の貼り付けと、外からのドロップを受け持つ（文書ごとに 1 度だけ呼ぶ）。文字を書いている
+/// 要素の中だけを扱い、それ以外（要素の選択中の貼り付けなど）はブラウザ・GrapesJS に任せる。文字以外の
+/// 場所への外からのドロップは GrapesJS の設定（allowExternalDrop: false）で受けない。
 export function watchPaste(doc: Document, deps: { editable: () => boolean }) {
   doc.addEventListener(
     "paste",
     (e) => {
-      const target = e.target instanceof Element ? e.target : (e.target as Node | null)?.parentElement;
-      const host = target?.closest('[contenteditable="true"]');
+      const host = editingHost(e.target);
       if (!host || !e.clipboardData) return;
+      // GrapesJS の文字編集も同じ文書で貼り付けを受け、文字だけの貼り付けを HTML として入れる（エスケープ
+      // しない）。こちらで引き受けたら、そこへは渡さない。
       e.preventDefault();
+      e.stopImmediatePropagation();
       if (!deps.editable()) return;
-      const single = SINGLE_LINE.has(host.tagName.toUpperCase());
-      const html = e.clipboardData.getData("text/html");
-      const text = e.clipboardData.getData("text/plain");
-      const out = html ? cleanPastedHtml(html, single) : cleanPastedText(text, single);
-      if (!out) return;
-      // execCommand は元に戻す（⌘Z）の履歴に乗る。
-      doc.execCommand("insertHTML", false, out);
+      const out = cleaned(e.clipboardData, host);
+      if (out) insert(doc, out);
+    },
+    true,
+  );
+  // キャンバスの中から始めたドラッグ（書いている文字の移動）はブラウザに任せる。
+  let inside = false;
+  doc.addEventListener("dragstart", () => (inside = true), true);
+  doc.addEventListener("dragend", () => (inside = false), true);
+  doc.addEventListener(
+    "drop",
+    (e) => {
+      if (inside) {
+        inside = false;
+        return;
+      }
+      const host = editingHost(e.target);
+      if (!host || !e.dataTransfer) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!deps.editable()) return;
+      const out = cleaned(e.dataTransfer, host);
+      const range = caretAt(doc, e.clientX, e.clientY);
+      if (!out || !range || !host.contains(range.startContainer)) return;
+      const sel = doc.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      insert(doc, out);
     },
     true,
   );
