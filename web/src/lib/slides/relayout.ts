@@ -20,10 +20,14 @@ interface Piece {
 interface Unit {
   title: string;
   body: Piece[];
+  /// 箇条書きの 1 行から来た（並べ直すときも箇条書きに戻せる）。
+  list?: boolean;
 }
 
 /// スライドから読み取った中身（値は innerHTML / outerHTML）。
 interface Outline {
+  /// 役の要素に直接付いていた見た目（style 属性・色や揃えの指定）。
+  styles: Partial<Record<"eyebrow" | "heading" | "lead" | "takeaway", string>>;
   eyebrow?: string;
   num?: string;
   heading?: string;
@@ -87,7 +91,7 @@ const SLOTS: Record<string, Slots> = {
   steps: { heading: "h2", units: { container: ".steps", kind: "step" } },
   chart: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".chart" },
   hbars: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".hbars" },
-  gantt: { heading: "h2", lead: ".lead", figure: ".gantt" },
+  gantt: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".gantt" },
   breakdown: { heading: "h2", lead: ".lead", figure: "table" },
   table: { heading: "h2", lead: ".lead", figure: "table" },
   split: { heading: ".panel h2", eyebrow: ".panel .eyebrow", units: { container: "ul", kind: "li" }, rest: ":scope > div:last-child" },
@@ -103,49 +107,47 @@ export function canRelayout(layoutId: string): boolean {
 
 const inner = (el: Element | null | undefined) => (el ? el.innerHTML.trim() : undefined);
 const hasText = (html: string | undefined) => Boolean(html && html.replace(/<[^>]*>/g, "").trim());
+/// 文字か、文字の無い中身（画像・図）があるか。
+const hasContent = (html: string | undefined) => hasText(html) || /<(img|svg|picture|video)\b/i.test(html ?? "");
+/// 形のまま運ぶ、文字の無い中身（画像・図）。
+const MEDIA = "img, svg, picture, video";
 
 /// 項目の本文にする（段落・箇条書き以外は段落にする・役のクラスは落とす）。
 function pieceOf(el: Element): Piece | null {
   const tag = el.tagName.toLowerCase();
   const html = el.innerHTML.trim();
-  if (!hasText(html)) return null;
+  if (!hasContent(html)) return null;
   if (tag === "ul" || tag === "ol") return { tag, html };
   return { tag: "p", html };
 }
 
-/// 項目の要素（カード・列・手順）から見出しと本文を読む。
+/// 項目の要素（カード・手順）から見出しと本文を読む（見出しが無ければ本文だけ）。
 function unitOf(el: Element): Unit {
   const titleEl = el.querySelector(UNIT_TITLE);
   const body: Piece[] = [];
   for (const child of Array.from(el.querySelectorAll(":scope > *, :scope > div > *"))) {
     if (child === titleEl || child.tagName === "DIV" || child.classList.contains("step-num")) continue;
-    if (child.contains(titleEl)) continue;
-    const piece = pieceOf(child);
-    if (piece) body.push(piece);
+    if (titleEl && child.contains(titleEl)) continue;
+    if (child.matches(MEDIA)) body.push({ tag: "p", html: child.outerHTML });
+    else {
+      const piece = pieceOf(child);
+      if (piece) body.push(piece);
+    }
   }
   return { title: inner(titleEl) ?? "", body };
 }
 
-/// 列の中の「小見出し＋段落」の並び（2 カラム）を項目に分ける。
-function pairsOf(col: Element): Unit[] {
-  const units: Unit[] = [];
-  for (const child of Array.from(col.children)) {
-    if (child.tagName === "H3") units.push({ title: child.innerHTML.trim(), body: [] });
-    else {
-      const piece = pieceOf(child);
-      if (!piece) continue;
-      if (units.length === 0) units.push({ title: "", body: [] });
-      units[units.length - 1].body.push(piece);
-    }
-  }
-  return units;
-}
-
-/// 箇条書きの 1 行（目次の番号は落とす）。
+/// 箇条書きの 1 行（目次の番号は落とす・入れ子の箇条書きは本文にする）。
 function liUnit(li: Element): Unit {
   const copy = li.cloneNode(true) as Element;
   copy.querySelector(":scope > .agenda-num")?.remove();
-  return { title: copy.innerHTML.trim(), body: [] };
+  const body: Piece[] = [];
+  for (const nested of Array.from(copy.querySelectorAll(":scope > ul, :scope > ol"))) {
+    const piece = pieceOf(nested);
+    if (piece) body.push(piece);
+    nested.remove();
+  }
+  return { title: copy.innerHTML.trim(), body, list: true };
 }
 
 /// スライドの中身を読み取る。
@@ -156,50 +158,62 @@ function outlineOf(root: Element): Outline {
     if (el) used.add(el);
     return el;
   };
-  const out: Outline = { units: [], blocks: [], paras: [], notes: [] };
-  out.eyebrow = inner(take(".eyebrow"));
+  const out: Outline = { styles: {}, units: [], blocks: [], paras: [], notes: [] };
+  const role = (key: keyof Outline["styles"], el: Element | undefined) => {
+    const style = el?.getAttribute("style");
+    if (style) out.styles[key] = style;
+    return inner(el);
+  };
+  out.eyebrow = role("eyebrow", take(".eyebrow"));
   out.num = inner(take(".section-num"));
-  const headingEl = take("h1, h2") ?? take(".statement") ?? (root.classList.contains("layout-quote") ? take("blockquote") : undefined);
-  out.heading = inner(headingEl);
-  out.lead = inner(take(".lead"));
-  out.takeaway = inner(take(".takeaway"));
+  const isQuote = root instanceof Element && root.classList.contains("layout-quote");
+  out.heading = role("heading", take("h1, h2") ?? take(".statement") ?? (isQuote ? take("blockquote") : undefined));
+  out.lead = role("lead", take(".lead"));
+  out.takeaway = role("takeaway", take(".takeaway"));
   out.by = inner(take(".quote-by"));
 
   const walk = (parent: Element) => {
+    // 小見出し（h3）に続く段落・箇条書きは、次の見出しや図までその項目の本文にする。
+    let open: Unit | null = null;
     for (const el of Array.from(parent.children)) {
       if (used.has(el) || [...used].some((u) => u.contains(el))) continue;
       if (el.matches(".footnote")) {
         out.notes.push(el.outerHTML);
         continue;
       }
-      if (el.matches(FIGURE) || el.querySelector(".chart, .hbars, .gantt, table")) {
-        if (el.matches(FIGURE)) out.blocks.push(el.outerHTML);
+      if (el.matches(`${FIGURE}, ${MEDIA}, hr`) || el.querySelector(".chart, .hbars, .gantt, table")) {
+        open = null;
+        if (el.matches(`${FIGURE}, ${MEDIA}, hr`)) out.blocks.push(el.outerHTML);
         else walk(el);
-        continue;
-      }
-      if (el.matches("ul, ol")) {
-        for (const li of Array.from(el.children)) if (li.tagName === "LI") out.units.push(liUnit(li));
-        continue;
-      }
-      if (el.matches(".card, .step, .cols > div, .steps > div")) {
-        if (el.querySelectorAll(":scope > h3").length > 1) out.units.push(...pairsOf(el));
-        else if (el.querySelector(UNIT_TITLE)) out.units.push(unitOf(el));
-        else walk(el);
-        continue;
-      }
-      if (el.matches(".cols, .steps, .panel, div, section")) {
-        walk(el);
         continue;
       }
       if (el.matches("h3")) {
-        out.units.push({ title: el.innerHTML.trim(), body: [] });
+        open = { title: el.innerHTML.trim(), body: [] };
+        out.units.push(open);
         continue;
       }
-      const piece = pieceOf(el);
+      if (el.matches("ul, ol") && !open) {
+        for (const li of Array.from(el.children)) if (li.tagName === "LI") out.units.push(liUnit(li));
+        continue;
+      }
+      if (el.matches(".card, .step")) {
+        open = null;
+        if (el.querySelectorAll(":scope > h3").length > 1) walk(el);
+        else out.units.push(unitOf(el));
+        continue;
+      }
+      if (el.matches("div, section")) {
+        // 列（.cols の子など）は中身を順に読む（カードを積んだ列・小見出しの並んだ列も、項目ごとに分ける）。
+        // 小見出し 1 つと本文だけの列は、その列で 1 項目にする。
+        open = null;
+        const simple = !el.querySelector(".card, .step, table") && el.querySelectorAll(UNIT_TITLE).length === 1;
+        if (simple && el.parentElement?.matches(".cols, .steps")) out.units.push(unitOf(el));
+        else walk(el);
+        continue;
+      }
+      const piece = el.matches(MEDIA) ? { tag: "p" as const, html: el.outerHTML } : pieceOf(el);
       if (!piece) continue;
-      // 小見出しの直後の段落は、その項目の本文にする。
-      const last = out.units.at(-1);
-      if (last && el.previousElementSibling?.tagName === "H3") last.body.push(piece);
+      if (open) open.body.push(piece);
       else out.paras.push(piece);
     }
   };
@@ -208,7 +222,9 @@ function outlineOf(root: Element): Outline {
   // （カードの見出しが文になって太字で並ぶのを避け、項目ごとに見た目がばらつかないようにする）。
   const bare = out.units.filter((u) => u.body.length === 0);
   if (bare.some((u) => u.title.replace(/<[^>]*>/g, "").trim().length > TITLE_MAX_CHARS)) {
-    out.units = out.units.map((u) => (u.body.length === 0 ? { title: "", body: [{ tag: "p", html: u.title }] } : u));
+    out.units = out.units.map((u) =>
+      u.body.length === 0 ? { title: "", body: [{ tag: "p", html: u.title }], list: u.list } : u,
+    );
   }
   return out;
 }
@@ -229,15 +245,18 @@ function fillUnits(doc: Document, container: Element, kind: UnitKind, units: Uni
     const el = proto.cloneNode(true) as Element;
     switch (kind) {
       case "li":
-        el.innerHTML = u.body.length ? `${u.title ? `<strong>${u.title}</strong> ` : ""}${inline(u.body)}` : u.title;
+        el.innerHTML = liInner(u);
         break;
       case "agenda":
-        el.innerHTML = `<span class="agenda-num">${String(i + 1).padStart(2, "0")}</span>${u.title || inline(u.body)}`;
+        el.innerHTML = `<span class="agenda-num">${String(i + 1).padStart(2, "0")}</span>${
+          u.title && u.body.length ? `${u.title}<span class="muted">　${inline(u.body)}</span>` : u.title || inline(u.body)
+        }`;
         break;
       case "stat": {
         set(el.querySelector(".stat-value"), u.title);
         const [label, ...rest] = u.body;
-        set(el.querySelector(".stat-label"), label ? inline([label]) : "");
+        if (label) set(el.querySelector(".stat-label"), inline([label]));
+        else el.querySelector(".stat-label")?.remove();
         el.querySelectorAll(":scope > p:not([class])").forEach((p) => p.remove());
         for (const p of rest) el.insertAdjacentHTML("beforeend", pieceHtml(p));
         break;
@@ -264,10 +283,23 @@ function fillUnits(doc: Document, container: Element, kind: UnitKind, units: Uni
     const cols = Array.from(container.children);
     const per = Math.ceil(units.length / Math.max(cols.length, 1));
     cols.forEach((col, c) => {
-      col.innerHTML = units
-        .slice(c * per, (c + 1) * per)
-        .map((u) => `${u.title ? `<h3>${u.title}</h3>` : ""}${u.body.map(pieceHtml).join("")}`)
-        .join("");
+      // 箇条書きの 1 行・本文の無い項目は小見出しにせず、続くものをまとめて箇条書きにする。
+      let html = "";
+      let list: string[] = [];
+      const flush = () => {
+        if (list.length) html += `<ul>${list.join("")}</ul>`;
+        list = [];
+      };
+      for (const u of units.slice(c * per, (c + 1) * per)) {
+        if (u.list || u.body.length === 0) {
+          list.push(`<li>${liInner(u)}</li>`);
+          continue;
+        }
+        flush();
+        html += `${u.title ? `<h3>${u.title}</h3>` : ""}${u.body.map(pieceHtml).join("")}`;
+      }
+      flush();
+      col.innerHTML = html;
     });
     return;
   }
@@ -275,14 +307,59 @@ function fillUnits(doc: Document, container: Element, kind: UnitKind, units: Uni
   void doc;
 }
 
-/// 役の場所に中身を入れる。中身が無ければ見本を残す（`drop` なら外す）。
-function fill(root: Element, sel: string | undefined, html: string | undefined, drop: boolean): boolean {
+/// 役の場所に中身を入れる。中身が無ければ見本を残す（`drop` なら外す）。`style` は元の要素の見た目。
+function fill(root: Element, sel: string | undefined, html: string | undefined, drop: boolean, style?: string): boolean {
   if (!sel) return false;
   const el = root.querySelector(sel);
   if (!el) return false;
-  if (hasText(html)) el.innerHTML = html ?? "";
-  else if (drop) el.remove();
+  if (hasContent(html)) {
+    el.innerHTML = html ?? "";
+    if (style) el.setAttribute("style", style);
+  } else if (drop) el.remove();
   return true;
+}
+
+/// 役の要素の開始タグ（元の見た目を引き継ぐ）。
+const open = (tag: string, cls: string | null, style: string | undefined) =>
+  `<${tag}${cls ? ` class="${cls}"` : ""}${style ? ` style="${style.replace(/"/g, "&quot;")}"` : ""}>`;
+
+/// 縦棒と横棒のグラフを相互に組み替える（値・名前・長さ・比較相手の印を保つ）。できなければ null。
+function convertFigure(block: Element, to: string, doc: Document): Element | null {
+  const rows =
+    block.matches(".chart")
+      ? Array.from(block.querySelectorAll(":scope > .chart-col"), (c) => ({
+          dim: c.classList.contains("dim"),
+          value: c.querySelector(".chart-value")?.innerHTML ?? "",
+          label: c.querySelector(".chart-label")?.innerHTML ?? "",
+          size: /(?:^|\s)h-(\d+)(?:\s|$)/.exec(c.querySelector(".chart-bar")?.className ?? "")?.[1],
+        }))
+      : block.matches(".hbars")
+        ? Array.from(block.querySelectorAll(":scope > .hbar"), (c) => ({
+            dim: c.classList.contains("dim"),
+            value: c.querySelector(".hbar-value")?.innerHTML ?? "",
+            label: c.querySelector(".hbar-label")?.innerHTML ?? "",
+            size: /(?:^|\s)w-(\d+)(?:\s|$)/.exec(c.querySelector(".hbar-fill")?.className ?? "")?.[1],
+          }))
+        : null;
+  if (!rows || rows.length === 0) return null;
+  const t = doc.createElement("template");
+  const dim = (d: boolean) => (d ? " dim" : "");
+  if (to === ".hbars") {
+    t.innerHTML = `<div class="hbars">${rows
+      .map(
+        (r) =>
+          `<div class="hbar${dim(r.dim)}"><p class="hbar-label">${r.label}</p><div class="hbar-fill${r.size ? ` w-${r.size}` : ""}"></div><p class="hbar-value">${r.value}</p></div>`,
+      )
+      .join("")}</div>`;
+  } else if (to === ".chart") {
+    t.innerHTML = `<div class="chart">${rows
+      .map(
+        (r) =>
+          `<div class="chart-col${dim(r.dim)}"><p class="chart-value">${r.value}</p><div class="chart-bar${r.size ? ` h-${r.size}` : ""}"></div><p class="chart-label">${r.label}</p></div>`,
+      )
+      .join("")}</div>`;
+  } else return null;
+  return t.content.firstElementChild;
 }
 
 /// スライドの HTML を、指定したレイアウトに組み直した HTML。レイアウトが無ければ null。
@@ -293,19 +370,37 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
   const src = doc.createElement("template");
   src.innerHTML = html;
   const top = src.content.firstElementChild;
-  const source = src.content.children.length === 1 && top?.tagName === "SECTION" ? top : src.content;
-  const outline = outlineOf(source as Element);
+  const single = src.content.children.length === 1 && top?.tagName === "SECTION" ? top : null;
+  // 最上位が 1 つの section でなければ（素の HTML）、断片ごと読む。
+  const outline = outlineOf(single ?? (src.content as unknown as Element));
 
   const tpl = doc.createElement("template");
   tpl.innerHTML = layout.html;
   const root = tpl.content.firstElementChild;
   if (!root) return null;
-  // 空のひな形（白紙）には、そのまま積む。
+  // 元のスライド全体に付いていた見た目（style）は引き継ぐ。
+  const sectionStyle = single?.getAttribute("style");
+  if (sectionStyle) root.setAttribute("style", sectionStyle);
   const restEl = (slots.rest ? root.querySelector(slots.rest) : null) ?? root;
   const extra: string[] = [];
+  const { styles } = outline;
+  // 引用のレイアウトへは、持ち込んだ引用を引用の場所に入れ、見出しはその上に添える（引用が 2 つ並ばないように）。
+  const quoteIdx = slots.heading === "blockquote" ? outline.blocks.findIndex((b) => /^<blockquote\b/i.test(b)) : -1;
+  if (quoteIdx >= 0) {
+    const t = doc.createElement("template");
+    t.innerHTML = outline.blocks[quoteIdx];
+    const quoted = t.content.firstElementChild?.innerHTML ?? "";
+    outline.blocks.splice(quoteIdx, 1);
+    if (hasText(outline.heading)) {
+      outline.eyebrow = outline.eyebrow ?? outline.heading;
+      if (!styles.eyebrow && styles.heading) styles.eyebrow = styles.heading;
+    }
+    outline.heading = quoted;
+    delete styles.heading;
+  }
 
-  if (!fill(root, slots.heading, outline.heading, false) && hasText(outline.heading)) {
-    extra.push(`<h2>${outline.heading}</h2>`);
+  if (!fill(root, slots.heading, outline.heading, false, styles.heading) && hasText(outline.heading)) {
+    extra.push(`${open("h2", null, styles.heading)}${outline.heading}</h2>`);
   }
   // 上見出し・番号・リード・結論・発言者は、中身が無ければひな形の見本ごと外す（見本の文言を残さない）。
   // ただし見出ししか無いスライドから選んだときは、形が分かるように見本を残す。
@@ -314,16 +409,21 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
   const headEl = root.querySelector(slots.heading);
   const beside = (where: "beforebegin" | "afterend", h: string) =>
     headEl ? headEl.insertAdjacentHTML(where, h) : root.insertAdjacentHTML(where === "beforebegin" ? "afterbegin" : "beforeend", h);
-  if (!fill(root, slots.eyebrow, outline.eyebrow, true) && hasText(outline.eyebrow)) {
-    beside("beforebegin", `<p class="eyebrow">${outline.eyebrow}</p>`);
+  if (!fill(root, slots.eyebrow, outline.eyebrow, true, styles.eyebrow) && hasText(outline.eyebrow)) {
+    beside("beforebegin", `${open("p", "eyebrow", styles.eyebrow)}${outline.eyebrow}</p>`);
   }
-  if (!fill(root, slots.num, outline.num, false) && hasText(outline.num) && !hasText(outline.eyebrow)) {
+  // 章番号の見本は、上見出しを持ち込んだら外す（番号が 2 つ並ばないように）。
+  if (!fill(root, slots.num, outline.num, hasText(outline.eyebrow)) && hasText(outline.num) && !hasText(outline.eyebrow)) {
     beside("beforebegin", `<p class="eyebrow">${outline.num}</p>`);
   }
   if (slots.samples && !sparse) root.querySelectorAll(slots.samples).forEach((el) => el.remove());
   const paras = [...outline.paras];
-  const lead = outline.lead ?? (slots.lead ? paras.shift()?.html : undefined);
-  if (!fill(root, slots.lead, lead, !sparse) && hasText(lead)) beside("afterend", `<p class="lead">${lead}</p>`);
+  // リードの場所が空なら、最初の素の段落（文字だけ・部品のクラスや画像を含まない）をリードにする。
+  const plain = (q: Piece | undefined) => q?.tag === "p" && hasText(q.html) && !/<(img|svg)\b|class=/i.test(q.html);
+  const lead = outline.lead ?? (slots.lead && plain(paras[0]) ? paras.shift()?.html : undefined);
+  if (!fill(root, slots.lead, lead, !sparse, styles.lead) && hasText(lead)) {
+    beside("afterend", `${open("p", "lead", styles.lead)}${lead}</p>`);
+  }
   if (!fill(root, slots.by, outline.by, !sparse) && hasText(outline.by)) extra.push(`<p>${outline.by}</p>`);
 
   if (slots.units) {
@@ -339,20 +439,32 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
   const blocks = [...outline.blocks];
   if (slots.figure) {
     const figure = root.querySelector(slots.figure);
-    const idx = blocks.findIndex((b) => {
+    const parsed = blocks.map((b) => {
       const t = doc.createElement("template");
       t.innerHTML = b;
-      return t.content.firstElementChild?.matches(slots.figure ?? "") ?? false;
+      return t.content.firstElementChild;
     });
-    if (figure && idx >= 0) {
-      figure.outerHTML = blocks[idx];
-      blocks.splice(idx, 1);
+    // 同じ種類の図表があればそれで差し替え、縦棒と横棒は組み替える。別の種類の図表しか無ければ、
+    // 見本の図（架空の値）は外し、持ち込んだ図表をそのまま残す。図表が無ければ見本を残す（形が分かるように）。
+    const same = parsed.findIndex((el) => el?.matches(slots.figure ?? "") ?? false);
+    const convertible = parsed.findIndex((el) => (el ? convertFigure(el, slots.figure ?? "", doc) !== null : false));
+    if (figure && same >= 0) {
+      figure.outerHTML = blocks[same];
+      blocks.splice(same, 1);
+    } else if (figure && convertible >= 0) {
+      const converted = convertFigure(parsed[convertible] as Element, slots.figure, doc);
+      if (converted) figure.replaceWith(converted);
+      blocks.splice(convertible, 1);
+    } else if (figure && parsed.some((el) => el?.matches(".chart, .hbars, .gantt, table"))) {
+      figure.remove();
     }
   }
   extra.push(...blocks, ...paras.map(pieceHtml));
 
-  const takeawayPlaced = fill(root, slots.takeaway, outline.takeaway, !sparse);
-  if (!takeawayPlaced && hasText(outline.takeaway)) extra.push(`<p class="takeaway">${outline.takeaway}</p>`);
+  const takeawayPlaced = fill(root, slots.takeaway, outline.takeaway, !sparse, styles.takeaway);
+  if (!takeawayPlaced && hasText(outline.takeaway)) {
+    extra.push(`${open("p", "takeaway", styles.takeaway)}${outline.takeaway}</p>`);
+  }
 
   if (extra.length > 0) {
     // 結論の帯は最後に置く決まりなので、帯があればその前に足す。
@@ -367,10 +479,14 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
   return root.outerHTML;
 }
 
+/// 箇条書きの 1 行の中身（見出しと本文。入れ子の箇条書きは入れ子のまま）。
+function liInner(u: Unit): string {
+  const prose = u.body.some((p) => p.tag === "p");
+  const title = u.title ? (prose ? `<strong>${u.title}</strong> ` : u.title) : "";
+  return title + u.body.map((p) => (p.tag === "p" ? p.html : pieceHtml(p))).join(" ");
+}
+
 /// 項目を箇条書きにする（項目を並べる場所が無いレイアウト）。
 function unitsAsList(units: Unit[]): string {
-  const li = units.map((u) =>
-    u.body.length ? `<li>${u.title ? `<strong>${u.title}</strong> ` : ""}${inline(u.body)}</li>` : `<li>${u.title}</li>`,
-  );
-  return `<ul>${li.join("")}</ul>`;
+  return `<ul>${units.map((u) => `<li>${liInner(u)}</li>`).join("")}</ul>`;
 }

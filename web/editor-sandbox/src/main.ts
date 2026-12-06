@@ -605,9 +605,12 @@ function boot() {
     switch (name) {
       case "undo":
         if (!rteEditing()) um.undo();
+        // 戻した結果でレイアウトが変わることがある（レイアウト変更の取り消し）ので、枠の出し方を合わせ直す。
+        applyChrome();
         break;
       case "redo":
         if (!rteEditing()) um.redo();
+        applyChrome();
         break;
       case "delete":
         if (selected && selected.get("removable") !== false) {
@@ -798,6 +801,8 @@ function boot() {
       case "relayout":
         await commitRte();
         relayoutSlide(msg.layout);
+        // 枠（ページ番号・フッター）の出し方はレイアウトで変わる（表紙・章扉では出さない）。
+        applyChrome();
         scheduleChange();
         pushState();
         break;

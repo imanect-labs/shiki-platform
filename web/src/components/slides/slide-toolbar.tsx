@@ -701,8 +701,11 @@ export function SlideToolbar({
               align="end"
               className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
               onCloseAutoFocus={keepCanvasFocus}
+              aria-labelledby="slide-relayout-title"
             >
-              <div className="mb-2 text-sm font-medium">レイアウトを変更</div>
+              <div id="slide-relayout-title" className="mb-2 text-sm font-medium">
+                レイアウトを変更
+              </div>
               <LayoutGallery
                 theme={theme}
                 testId="slide-relayout"
