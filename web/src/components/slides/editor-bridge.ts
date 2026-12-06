@@ -119,6 +119,7 @@ export type SandboxMessage =
   | { type: "slide:changed"; id: string; html: string }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
+  | { type: "canvas:dismiss" }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   | { type: "export:error"; message: string };
@@ -234,6 +235,13 @@ function parseReport(value: unknown): ExportReport | null {
 }
 
 /// 砂箱からの生データを検証する（通らないものは null＝破棄）。
+/// ポップオーバーが閉じるとき、フォーカスがすでにキャンバス（エディタの iframe）へ移っていれば
+/// 開いたボタンへ戻さない。戻すと、閉じた直後にキャンバスで打ち始めた文字がツールバーへ吸われる
+/// （Radix はフォーカスを閉じるアニメーションの後で戻す）。キーボードで閉じたときは従来どおり戻る。
+export function keepCanvasFocus(e: Event) {
+  if (document.activeElement instanceof HTMLIFrameElement) e.preventDefault();
+}
+
 export function parseSandboxMessage(data: unknown): SandboxMessage | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
@@ -268,6 +276,8 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
     }
     case "selection:clear":
       return { type: "selection:clear" };
+    case "canvas:dismiss":
+      return { type: "canvas:dismiss" };
     case "state": {
       const state = parseState(record.state);
       return state ? { type: "state", state } : null;

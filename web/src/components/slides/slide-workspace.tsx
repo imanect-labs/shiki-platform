@@ -98,6 +98,8 @@ export function SlideWorkspace({
   const narrowTouch = useMediaQuery("(pointer: coarse) and (max-width: 767.98px)");
   const [forceEdit, setForceEdit] = React.useState(false);
   const [editorState, setEditorState] = React.useState<EditorState | null>(null);
+  /// キャンバスを押した・Escape を押した回数（ツールバーのポップオーバーを閉じる合図）。
+  const [canvasDismiss, setCanvasDismiss] = React.useState(0);
   const controllerRef = React.useRef<EditorController | null>(null);
   const [viewerEl, setViewerEl] = React.useState<HTMLDivElement | null>(null);
   const narrow = useMediaQuery("(max-width: 767.98px)");
@@ -198,6 +200,7 @@ export function SlideWorkspace({
         {editing ? (
           <SlideToolbar
             state={editorState}
+            dismiss={canvasDismiss}
             controller={controllerRef}
             theme={theme}
             onThemeChange={(id) => setDeckTheme(doc, id)}
@@ -235,6 +238,7 @@ export function SlideWorkspace({
               onUnavailable={() => setEditorUnavailable(true)}
               onSelection={onSelectionChange}
               onState={setEditorState}
+              onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
               controllerRef={controllerRef}
             />
           ) : (

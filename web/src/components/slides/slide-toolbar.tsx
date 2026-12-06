@@ -50,7 +50,7 @@ import {
 import * as React from "react";
 
 import type { EditorController } from "@/components/slides/slide-editor-host";
-import type { EditorState, TextKind } from "@/components/slides/editor-bridge";
+import { keepCanvasFocus, type EditorState, type TextKind } from "@/components/slides/editor-bridge";
 import { FigureControl } from "@/components/slides/slide-figure-control";
 import { TableControl } from "@/components/slides/slide-table-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
@@ -252,7 +252,7 @@ function Swatch({ label, color, onClick }: { label: string; color: string; onCli
       aria-label={label}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      className="size-7 rounded-md border border-black/10 shadow-xs transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="size-7 rounded-md border border-black/10 shadow-xs transition-transform dark:border-white/25 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       style={{ background: color }}
     />
   );
@@ -343,17 +343,27 @@ export function ThemePicker({
   trigger,
   chrome,
   onChromeChange,
+  dismiss,
 }: {
   theme: SlideTheme;
   onChange: (id: string) => void;
   trigger: React.ReactNode;
   chrome?: DeckChrome;
   onChromeChange?: (patch: { footer?: string; pageNumbers?: boolean }) => void;
+  /// 増えたら閉じる（キャンバスを押した・Escape を押した合図）。
+  dismiss?: number;
 }) {
+  const [open, setOpen] = React.useState(false);
+  React.useEffect(() => setOpen(false), [dismiss]);
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align="end" className="w-[22rem] p-3" data-testid="slide-theme-picker">
+      <PopoverContent
+        align="end"
+        className="w-[22rem] p-3"
+        onCloseAutoFocus={keepCanvasFocus}
+        data-testid="slide-theme-picker"
+      >
         <div className="grid grid-cols-3 gap-2">
           {SLIDE_THEMES.map((t) => (
             <button
@@ -392,6 +402,7 @@ export function ThemePicker({
 
 export function SlideToolbar({
   state,
+  dismiss,
   controller,
   theme,
   onThemeChange,
@@ -402,6 +413,8 @@ export function SlideToolbar({
   hasSlide = true,
 }: {
   state: EditorState | null;
+  /// キャンバスを押した・Escape を押した合図（増えたら開いているポップオーバーを閉じる）。
+  dismiss?: number;
   controller: React.MutableRefObject<EditorController | null>;
   theme: SlideTheme;
   onThemeChange: (id: string) => void;
@@ -434,6 +447,23 @@ export function SlideToolbar({
   const [fillOpen, setFillOpen] = React.useState(false);
   const [colorOpen, setColorOpen] = React.useState(false);
   const [bgOpen, setBgOpen] = React.useState(false);
+  // キャンバスの中のクリック・Escape は外側クリックとして届かないので、合図で閉じる。
+  React.useEffect(() => {
+    setFillOpen(false);
+    setColorOpen(false);
+    setBgOpen(false);
+  }, [dismiss]);
+  // 押せなくなった操作のポップオーバーは開いたまま残さない（選択が変わって対象が無くなった）。
+  const fillable = Boolean(sel && !sel.isLayout);
+  React.useEffect(() => {
+    if (!text) setColorOpen(false);
+  }, [text]);
+  React.useEffect(() => {
+    if (!fillable) setFillOpen(false);
+  }, [fillable]);
+  React.useEffect(() => {
+    if (!hasSlide) setBgOpen(false);
+  }, [hasSlide]);
 
   return (
     <TooltipProvider delayDuration={400}>
@@ -657,15 +687,16 @@ export function SlideToolbar({
                 disabled={!hasSlide}
                 data-testid="slide-background"
               >
+                {/* スライドの形（16:9）の見本にする（正方形だとチェックボックスに見える）。 */}
                 <span
-                  className="size-3.5 rounded-[3px] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.18)]"
+                  className="h-2.5 w-[18px] rounded-[2px] ring-1 ring-black/20 dark:ring-white/35"
                   style={{ background: bgSwatch }}
                   aria-hidden
                 />
                 背景
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-60">
+            <PopoverContent align="end" className="w-60" onCloseAutoFocus={keepCanvasFocus}>
               <ColorGrid
                 theme={theme}
                 noneLabel="テーマの背景に戻す"
@@ -681,6 +712,7 @@ export function SlideToolbar({
           <ThemePicker
             theme={theme}
             onChange={onThemeChange}
+            dismiss={dismiss}
             chrome={chrome}
             onChromeChange={onChromeChange}
             trigger={

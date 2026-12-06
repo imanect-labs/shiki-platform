@@ -78,6 +78,7 @@ export function SlideEditorHost({
   onUnavailable,
   onSelection,
   onState,
+  onCanvasDismiss,
   controllerRef,
 }: {
   doc: Y.Doc;
@@ -93,6 +94,9 @@ export function SlideEditorHost({
   onSelection?: (selection: { slideId: string; html: string } | null) => void;
   /// 選択・書式・元に戻すの状態（ツールバーの表示）。
   onState?: (state: EditorState) => void;
+  /// キャンバスを押した・キャンバスで Escape を押した（iframe の中の操作は外側クリック・Escape として
+  /// 届かない。開いているポップオーバーを閉じるのに使う）。
+  onCanvasDismiss?: () => void;
   controllerRef?: React.MutableRefObject<EditorController | null>;
 }) {
   const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
@@ -112,6 +116,8 @@ export function SlideEditorHost({
   onSelectionRef.current = onSelection;
   const onStateRef = React.useRef(onState);
   onStateRef.current = onState;
+  const onCanvasDismissRef = React.useRef(onCanvasDismiss);
+  onCanvasDismissRef.current = onCanvasDismiss;
   const onUnavailableRef = React.useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
 
@@ -162,6 +168,9 @@ export function SlideEditorHost({
             break;
           case "selection:clear":
             onSelectionRef.current?.(null);
+            break;
+          case "canvas:dismiss":
+            onCanvasDismissRef.current?.();
             break;
           case "state": {
             // 砂箱は編集中に数十 ms ごとに状態を送る。中身が同じなら親を描き直させない。

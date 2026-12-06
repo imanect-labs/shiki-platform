@@ -97,6 +97,9 @@ export type SandboxMessage =
   | { type: "slide:changed"; id: string; html: string }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
+  /// キャンバスを押した・Escape を押した（iframe の中の操作は親に届かないので、親のポップオーバーを
+  /// 閉じるのに使う）。
+  | { type: "canvas:dismiss" }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   | { type: "export:error"; message: string };
