@@ -197,25 +197,32 @@ test("PDF の取り込みを待っているブロックは、取り込みを待�
       route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: ": keep\n\n" }),
     );
   };
-  await waiting(page);
-  await page.goto(`/workflows/${done.id}/runs?run=${done.runId}`);
-  const sheet = page.getByRole("dialog");
-  await expect(sheet.getByText("ファイルの取り込みを待っています")).toBeVisible({ timeout: 30_000 });
-  await expect(sheet.getByTestId("step-retry-at")).toContainText("にもう一度読みます（最大 30 分待ちます）");
-  // 待つ間は試す回数を使わないので、何回目かの印は出さない。失敗の帯も出さない。
-  await expect(sheet.getByTestId("run-failure")).toHaveCount(0);
-  await expect(sheet.getByText(/回目$/)).toHaveCount(0);
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/run-index-wait-pc.png` });
-
-  const { ctx, phone } = await openOnPhone(browser, page, `/workflows/${done.id}/runs?run=${done.runId}`, waiting);
+  // 差し替えた詳細は実行中のままなので、画面は詳細を読み直し続ける。差し替えの途中（route.fetch）の読み直しが
+  // 閉じた画面に当たって落ちないよう、PC もスマホも、閉じる（テストが終わる）前に差し替えを外す。
   try {
-    const phoneSheet = phone.getByRole("dialog");
-    await expect(phoneSheet.getByText("ファイルの取り込みを待っています")).toBeVisible({ timeout: 30_000 });
-    await expect(phoneSheet.getByTestId("step-retry-at")).toBeVisible();
-    expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    if (SHOTS) await phone.screenshot({ path: `${SHOTS}/run-index-wait-phone.png` });
+    await waiting(page);
+    await page.goto(`/workflows/${done.id}/runs?run=${done.runId}`);
+    const sheet = page.getByRole("dialog");
+    await expect(sheet.getByText("ファイルの取り込みを待っています")).toBeVisible({ timeout: 30_000 });
+    await expect(sheet.getByTestId("step-retry-at")).toContainText("にもう一度読みます（最大 30 分待ちます）");
+    // 待つ間は試す回数を使わないので、何回目かの印は出さない。失敗の帯も出さない。
+    await expect(sheet.getByTestId("run-failure")).toHaveCount(0);
+    await expect(sheet.getByText(/回目$/)).toHaveCount(0);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/run-index-wait-pc.png` });
+
+    const { ctx, phone } = await openOnPhone(browser, page, `/workflows/${done.id}/runs?run=${done.runId}`, waiting);
+    try {
+      const phoneSheet = phone.getByRole("dialog");
+      await expect(phoneSheet.getByText("ファイルの取り込みを待っています")).toBeVisible({ timeout: 30_000 });
+      await expect(phoneSheet.getByTestId("step-retry-at")).toBeVisible();
+      expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      if (SHOTS) await phone.screenshot({ path: `${SHOTS}/run-index-wait-phone.png` });
+    } finally {
+      await phone.unrouteAll({ behavior: "ignoreErrors" });
+      await ctx.close();
+    }
   } finally {
-    await ctx.close();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 });
 

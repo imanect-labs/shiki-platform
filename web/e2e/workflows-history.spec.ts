@@ -128,14 +128,6 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
   test.setTimeout(180_000);
   await loginViaKeycloak(page);
   const id = await createFailingFlow(page, uniqueName("history-code"));
-  const phoneCtx = await browser.newContext({
-    storageState: await page.context().storageState(),
-    viewport: { width: 390, height: 844 },
-    hasTouch: true,
-    isMobile: true,
-    deviceScaleFactor: 2,
-    ignoreHTTPSErrors: true,
-  });
   try {
     const cookies = await page.context().cookies();
     const csrf = cookies.find((c) => c.name === "shiki_csrf")?.value ?? "";
@@ -165,21 +157,32 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
         await route.fulfill({ response: res, json: body });
       });
 
-    await asActorUnavailable(phoneCtx);
-    const phone = await phoneCtx.newPage();
-    await phone.goto(`/workflows/${id}/runs?run=${runId}`);
-    const sheet = phone.locator('[role="dialog"]');
-    await expect(sheet.getByText(ACTOR_UNAVAILABLE.message)).toBeVisible({ timeout: 30_000 });
-    // コードは語の途中で折り返さず（1 行に収まり）、省略もされない。シートも横にはみ出さない。
-    expect(await linesOf(phone, ACTOR_UNAVAILABLE.code)).toBe(1);
-    const code = sheet.getByTestId("step-error-code");
-    await expect(code).toHaveText(`（${ACTOR_UNAVAILABLE.code}）`);
-    expect(await code.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    if (SHOTS) await phone.screenshot({ path: `${SHOTS}/bug72-step-error-phone.png` });
-    // スマホの確認はここまで。PC の確認の裏で取り直しが走らないよう、差し替えを外して閉じる。
-    await phoneCtx.unrouteAll({ behavior: "ignoreErrors" });
-    await phoneCtx.close();
+    const phoneCtx = await browser.newContext({
+      storageState: await page.context().storageState(),
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2,
+      ignoreHTTPSErrors: true,
+    });
+    try {
+      await asActorUnavailable(phoneCtx);
+      const phone = await phoneCtx.newPage();
+      await phone.goto(`/workflows/${id}/runs?run=${runId}`);
+      const sheet = phone.locator('[role="dialog"]');
+      await expect(sheet.getByText(ACTOR_UNAVAILABLE.message)).toBeVisible({ timeout: 30_000 });
+      // コードは語の途中で折り返さず（1 行に収まり）、省略もされない。シートも横にはみ出さない。
+      expect(await linesOf(phone, ACTOR_UNAVAILABLE.code)).toBe(1);
+      const code = sheet.getByTestId("step-error-code");
+      await expect(code).toHaveText(`（${ACTOR_UNAVAILABLE.code}）`);
+      expect(await code.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      if (SHOTS) await phone.screenshot({ path: `${SHOTS}/bug72-step-error-phone.png` });
+    } finally {
+      // スマホの確認はここまで（成功でも失敗でも）。PC の確認の裏で取り直しが走らないよう、差し替えを外して閉じる。
+      await phoneCtx.unrouteAll({ behavior: "ignoreErrors" });
+      await phoneCtx.close();
+    }
 
     // PC でも同じ。
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -191,8 +194,6 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/bug72-step-error-pc.png` });
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
-    await phoneCtx.unrouteAll({ behavior: "ignoreErrors" }).catch(() => undefined);
-    await phoneCtx.close().catch(() => undefined);
     const cookies = await page.context().cookies();
     const csrf = cookies.find((c) => c.name === "shiki_csrf")?.value ?? "";
     const res = await page.request.delete(`/api/artifacts/${id}`, { headers: { "x-csrf-token": csrf } });

@@ -133,6 +133,8 @@ test("実行履歴: 再開しても同じ結果になる失敗は、エディタ
     await page.waitForURL(new RegExp(`/workflows/${id}$`), { timeout: 20_000 });
     await expect(page.getByRole("button", { name: "実行", exact: true })).toBeVisible({ timeout: 30_000 });
   } finally {
+    // 途中のアサーションで抜けたときも、PC の差し替えを外してから終える（読み直しが閉じた画面に当たらない）。
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await cleanupAll(() => (id ? removeWorkflowApi(page, id) : Promise.resolve()));
   }
 });
