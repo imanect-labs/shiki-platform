@@ -1113,13 +1113,18 @@ async fn record_int_never_leaks_to_responses_audit_outbox_or_errors() {
     let opts = admin.connect_options().as_ref().clone().database(&db);
     // 本体は別タスクで回し、失敗（panic）しても専用 DB を消してから元の失敗を伝える。
     let result = tokio::spawn(leak_check_in_isolated_db(opts, db.clone())).await;
-    sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)"))
+    let dropped = sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)"))
         .execute(&admin)
-        .await
-        .unwrap();
+        .await;
+    // 本体の失敗を先に伝える（削除の失敗で元の原因を隠さない）。削除できなかったときは
+    // 残った DB の名前を出して、手で消せるようにする。
+    if let Err(e) = &dropped {
+        eprintln!("専用 DB {db} を削除できなかった（手で DROP してください）: {e}");
+    }
     if let Err(e) = result {
         std::panic::resume_unwind(e.into_panic());
     }
+    dropped.unwrap();
 }
 
 async fn leak_check_in_isolated_db(opts: PgConnectOptions, db: String) {
