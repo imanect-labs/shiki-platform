@@ -14,6 +14,8 @@ import { SLIDE_LAYOUTS } from "./layouts";
 interface Piece {
   tag: "p" | "ul" | "ol";
   html: string;
+  /// 要素に直接付いていた見た目（ツールバーの色・太字・揃えは style 属性に入る）。
+  style?: string;
 }
 
 /// 項目（カード・手順・箇条書きの 1 行など）。
@@ -112,14 +114,23 @@ const hasContent = (html: string | undefined) => hasText(html) || /<(img|svg|pic
 /// 形のまま運ぶ、文字の無い中身（画像・図）。
 const MEDIA = "img, svg, picture, video";
 
-/// 項目の本文にする（段落・箇条書き以外は段落にする・役のクラスは落とす）。
+/// 項目の本文にする（段落・箇条書き以外は段落にする・役のクラスは落とし、見た目の style は残す）。
 function pieceOf(el: Element): Piece | null {
   const tag = el.tagName.toLowerCase();
   const html = el.innerHTML.trim();
   if (!hasContent(html)) return null;
-  if (tag === "ul" || tag === "ol") return { tag, html };
-  return { tag: "p", html };
+  const style = el.getAttribute("style") ?? undefined;
+  return { tag: tag === "ul" || tag === "ol" ? tag : "p", html, ...(style ? { style } : {}) };
 }
+
+/// 文の中に置く要素（入れ物の直下に文字と並んで書かれたら、文字とまとめて 1 段落にする）。
+const INLINE = new Set(["strong", "b", "em", "i", "u", "s", "span", "a", "br", "code", "mark", "small", "sub", "sup"]);
+const escapeText = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/// 図表の要素（\`<figure>\` などで包まれていれば中の図表）。
+const FIGURE_CORE = ".chart, .hbars, .gantt, table";
+const figureIn = (el: Element | null | undefined): Element | null =>
+  el ? (el.matches(FIGURE_CORE) ? el : el.querySelector(FIGURE_CORE)) : null;
 
 /// 項目の要素（カード・手順）から見出しと本文を読む（見出しが無ければ本文だけ）。
 function unitOf(el: Element): Unit {
@@ -175,8 +186,29 @@ function outlineOf(root: Element): Outline {
   const walk = (parent: Element) => {
     // 小見出し（h3）に続く段落・箇条書きは、次の見出しや図までその項目の本文にする。
     let open: Unit | null = null;
-    for (const el of Array.from(parent.children)) {
+    // 入れ物の直下に書かれた文字（と文中の要素）は、続く分をまとめて 1 段落にする（読み落とさない）。
+    let run = "";
+    const flush = () => {
+      if (hasText(run)) {
+        const piece: Piece = { tag: "p", html: run.trim() };
+        if (open) open.body.push(piece);
+        else out.paras.push(piece);
+      }
+      run = "";
+    };
+    for (const node of Array.from(parent.childNodes)) {
+      if (node.nodeType === 3) {
+        run += escapeText(node.textContent ?? "");
+        continue;
+      }
+      if (node.nodeType !== 1) continue;
+      const el = node as Element;
       if (used.has(el) || [...used].some((u) => u.contains(el))) continue;
+      if (INLINE.has(el.tagName.toLowerCase()) && !el.querySelector(MEDIA)) {
+        run += el.outerHTML;
+        continue;
+      }
+      flush();
       if (el.matches(".footnote")) {
         out.notes.push(el.outerHTML);
         continue;
@@ -216,6 +248,7 @@ function outlineOf(root: Element): Outline {
       if (open) open.body.push(piece);
       else out.paras.push(piece);
     }
+    flush();
   };
   walk(root);
   // 本文の無い項目（箇条書きの 1 行）に長い文があれば、本文の無い項目はそろって見出しではなく本文として運ぶ
@@ -229,10 +262,12 @@ function outlineOf(root: Element): Outline {
   return out;
 }
 
-const pieceHtml = (p: Piece) => `<${p.tag}>${p.html}</${p.tag}>`;
+const pieceHtml = (p: Piece) => `${open(p.tag, null, p.style)}${p.html}</${p.tag}>`;
 /// 本文を 1 行に寄せる（箇条書きの 1 行・数値の説明など）。
 const inline = (body: Piece[]) =>
-  body.map((p) => (p.tag === "p" ? p.html : p.html.replace(/<\/?li[^>]*>/g, " ").trim())).join(" ");
+  body.map((p) => (p.tag === "p" ? styled(p) : p.html.replace(/<\/?li[^>]*>/g, " ").trim())).join(" ");
+/// 段落の中身を文中に置くときも、段落に付いていた見た目は残す。
+const styled = (p: Piece) => (p.style ? `${open("span", null, p.style)}${p.html}</span>` : p.html);
 
 /// ひな形の項目の見本を、読み取った項目で置き換える。
 function fillUnits(doc: Document, container: Element, kind: UnitKind, units: Unit[]) {
@@ -391,9 +426,12 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
     t.innerHTML = outline.blocks[quoteIdx];
     const quoted = t.content.firstElementChild?.innerHTML ?? "";
     outline.blocks.splice(quoteIdx, 1);
-    if (hasText(outline.heading)) {
-      outline.eyebrow = outline.eyebrow ?? outline.heading;
+    if (hasText(outline.heading) && !hasText(outline.eyebrow)) {
+      outline.eyebrow = outline.heading;
       if (!styles.eyebrow && styles.heading) styles.eyebrow = styles.heading;
+    } else if (hasText(outline.heading)) {
+      // 上見出しが既にあれば、元の見出しは本文として残す（引用で上書きして消さない）。
+      extra.push(`${open("p", null, styles.heading)}${outline.heading}</p>`);
     }
     outline.heading = quoted;
     delete styles.heading;
@@ -404,7 +442,8 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
   }
   // 上見出し・番号・リード・結論・発言者は、中身が無ければひな形の見本ごと外す（見本の文言を残さない）。
   // ただし見出ししか無いスライドから選んだときは、形が分かるように見本を残す。
-  const sparse = outline.units.length === 0 && outline.blocks.length === 0 && outline.paras.length === 0;
+  const sparse =
+    quoteIdx < 0 && outline.units.length === 0 && outline.blocks.length === 0 && outline.paras.length === 0;
   // 見出しの前後に置くもの（上見出しは前・リードは後）は、場所が無ければ見出しの隣に足す。
   const headEl = root.querySelector(slots.heading);
   const beside = (where: "beforebegin" | "afterend", h: string) =>
@@ -420,9 +459,11 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
   const paras = [...outline.paras];
   // リードの場所が空なら、最初の素の段落（文字だけ・部品のクラスや画像を含まない）をリードにする。
   const plain = (q: Piece | undefined) => q?.tag === "p" && hasText(q.html) && !/<(img|svg)\b|class=/i.test(q.html);
-  const lead = outline.lead ?? (slots.lead && plain(paras[0]) ? paras.shift()?.html : undefined);
-  if (!fill(root, slots.lead, lead, !sparse, styles.lead) && hasText(lead)) {
-    beside("afterend", `${open("p", "lead", styles.lead)}${lead}</p>`);
+  const leadPiece = outline.lead === undefined && slots.lead && plain(paras[0]) ? paras.shift() : undefined;
+  const lead = outline.lead ?? leadPiece?.html;
+  const leadStyle = styles.lead ?? leadPiece?.style;
+  if (!fill(root, slots.lead, lead, !sparse, leadStyle) && hasText(lead)) {
+    beside("afterend", `${open("p", "lead", leadStyle)}${lead}</p>`);
   }
   if (!fill(root, slots.by, outline.by, !sparse) && hasText(outline.by)) extra.push(`<p>${outline.by}</p>`);
 
@@ -446,16 +487,26 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
     });
     // 同じ種類の図表があればそれで差し替え、縦棒と横棒は組み替える。別の種類の図表しか無ければ、
     // 見本の図（架空の値）は外し、持ち込んだ図表をそのまま残す。図表が無ければ見本を残す（形が分かるように）。
-    const same = parsed.findIndex((el) => el?.matches(slots.figure ?? "") ?? false);
-    const convertible = parsed.findIndex((el) => (el ? convertFigure(el, slots.figure ?? "", doc) !== null : false));
+    // `<figure>` などで包まれた図表は、中の図表で判定する（包みと説明文は保ったまま差し替える）。
+    const cores = parsed.map(figureIn);
+    const same = cores.findIndex((el) => el?.matches(slots.figure ?? "") ?? false);
+    const convertible = cores.findIndex((el) => (el ? convertFigure(el, slots.figure ?? "", doc) !== null : false));
     if (figure && same >= 0) {
       figure.outerHTML = blocks[same];
       blocks.splice(same, 1);
     } else if (figure && convertible >= 0) {
-      const converted = convertFigure(parsed[convertible] as Element, slots.figure, doc);
-      if (converted) figure.replaceWith(converted);
+      const wrapper = parsed[convertible] as Element;
+      const core = cores[convertible] as Element;
+      const converted = convertFigure(core, slots.figure, doc);
+      if (converted) {
+        if (core === wrapper) figure.replaceWith(converted);
+        else {
+          core.replaceWith(converted);
+          figure.replaceWith(wrapper);
+        }
+      }
       blocks.splice(convertible, 1);
-    } else if (figure && parsed.some((el) => el?.matches(".chart, .hbars, .gantt, table"))) {
+    } else if (figure && cores.some((el) => el !== null)) {
       figure.remove();
     }
   }
@@ -483,7 +534,7 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
 function liInner(u: Unit): string {
   const prose = u.body.some((p) => p.tag === "p");
   const title = u.title ? (prose ? `<strong>${u.title}</strong> ` : u.title) : "";
-  return title + u.body.map((p) => (p.tag === "p" ? p.html : pieceHtml(p))).join(" ");
+  return title + u.body.map((p) => (p.tag === "p" ? styled(p) : pieceHtml(p))).join(" ");
 }
 
 /// 項目を箇条書きにする（項目を並べる場所が無いレイアウト）。
