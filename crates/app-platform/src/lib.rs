@@ -13,8 +13,10 @@ mod function_status;
 mod functions;
 mod install;
 mod install_ops;
+mod install_request;
 mod manifest;
 mod registry;
+mod registry_listing;
 mod sign;
 mod skill_catalog_queries;
 mod skill_import;
@@ -35,10 +37,17 @@ pub use functions::{
 };
 pub use install::{InstallRequest, InstallService, Installed};
 pub use install_ops::next_cron_run_after;
+pub use install_request::{
+    normalize_request_text, AppInstallRequest, InstallDecision, InstallRequestCounts,
+    InstallRequestStatus, ALREADY_DECIDED, ALREADY_INSTALLED, MAX_REQUEST_TEXT,
+};
 pub use manifest::{
     Budget, CronEntry, FrontendBundle, ManifestTable, MiniAppManifest, ServerSpec, TrustTier,
 };
 pub use registry::{NewRegistryEntry, Registry, RegistryEntry};
+pub use registry_listing::{
+    AppListing, ListingBody, ListingBudget, ListingField, ListingSchedule, ListingTable,
+};
 pub use sign::{sign_digest, sign_manifest, verify_digest_signature, verify_manifest_signature};
 pub use skill_install::{InstalledSkillSummary, SkillInstallService, SkillInstallation};
 pub use store::{manifest_digest, registry_signing_digest, value_digest, MiniAppCodeStore};

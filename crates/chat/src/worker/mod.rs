@@ -18,6 +18,7 @@ mod gate;
 mod generate;
 pub(crate) mod history;
 mod history_images;
+mod history_opening;
 pub(crate) mod history_work_log;
 /// 生成ジョブの可視期限のハートビート（接続を待ちの間に持たない）。
 mod job_lease;

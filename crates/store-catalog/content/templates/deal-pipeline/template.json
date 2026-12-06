@@ -1,0 +1,41 @@
+{
+  "id": "deal-pipeline",
+  "format": "table",
+  "title": "案件管理",
+  "summary": "案件・お客さま・担当・段階・見込み金額・受注予定日・次の打ち手を 1 つの表で。",
+  "description": "営業の案件をチームで同じ表に載せ、段階ごとの件数や見込み金額を集計できる形です。段階・確度は選択肢なので、絞り込み・並べ替え・集計がそのまま使えます。担当は社内の人を選びます。",
+  "category": "営業",
+  "tags": ["案件", "営業", "パイプライン", "CRM", "見込み"],
+  "file_name": "案件管理",
+  "prompts": [
+    "受注予定日が今月で、段階が「交渉中」の案件を一覧にして",
+    "段階ごとの見込み金額の合計を出して",
+    "次の打ち手が空の案件を、担当ごとに教えて",
+    "失注した案件の理由をまとめて、傾向を教えて"
+  ],
+  "table": {
+    "schema": {
+      "fields": [
+        { "key": "name", "display_name": "案件名", "type": "text", "required": true, "searchable": true },
+        { "key": "customer", "display_name": "お客さま", "type": "text", "indexed": true, "searchable": true },
+        { "key": "owner", "display_name": "担当", "type": "user_ref", "indexed": true },
+        { "key": "stage", "display_name": "段階", "type": "select", "indexed": true,
+          "options": ["リード", "提案中", "見積提出", "交渉中", "受注", "失注"] },
+        { "key": "amount", "display_name": "見込み金額（円）", "type": "number", "indexed": true,
+          "numeric_spec": { "scale": 0, "min": 0 } },
+        { "key": "close_date", "display_name": "受注予定日", "type": "date", "indexed": true },
+        { "key": "probability", "display_name": "確度", "type": "select", "indexed": true,
+          "options": ["A（80% 以上）", "B（50% 前後）", "C（20% 以下）"] },
+        { "key": "next_action", "display_name": "次の打ち手", "type": "text" },
+        { "key": "memo", "display_name": "メモ", "type": "text", "searchable": true }
+      ]
+    },
+    "sample_rows": [
+      { "name": "基幹システムの更新", "customer": "〇〇製作所", "owner": "山田", "stage": "交渉中", "amount": 12000000, "close_date": "2026-02-27", "probability": "A（80% 以上）", "next_action": "1/20 に最終見積を提出" },
+      { "name": "問い合わせ窓口の改善", "customer": "〇〇商事", "owner": "佐藤", "stage": "見積提出", "amount": 3600000, "close_date": "2026-03-13", "probability": "B（50% 前後）", "next_action": "決裁者との面談を設定" },
+      { "name": "社内ポータルの刷新", "customer": "〇〇ホールディングス", "owner": "鈴木", "stage": "提案中", "amount": 8500000, "close_date": "2026-04-30", "probability": "B（50% 前後）", "next_action": "提案書の 2 版を送る" },
+      { "name": "データ分析の支援", "customer": "〇〇物流", "owner": "山田", "stage": "リード", "amount": 2000000, "close_date": "2026-05-29", "probability": "C（20% 以下）", "next_action": "課題のヒアリング" },
+      { "name": "店舗アプリの保守", "customer": "〇〇フーズ", "owner": "佐藤", "stage": "受注", "amount": 4800000, "close_date": "2026-01-09", "probability": "A（80% 以上）", "next_action": "キックオフの日程調整" }
+    ]
+  }
+}

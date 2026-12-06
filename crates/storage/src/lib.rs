@@ -65,7 +65,9 @@ pub use naming::{numbered_name, OnNameTaken, MAX_NUMBERED_NAME};
 pub use object_store::{ObjectStore, ObjectStoreError, S3Config, S3ObjectStore};
 pub use pool_router::PoolRouter;
 pub use service::{
-    named_scan_sql, shared_scan_sql, NodeLabel, RevertOutcome, StorageService, WriteAtOutcome,
-    MAX_NODE_LABELS, NODE_SCAN_MAX_CHECKS, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS,
+    named_scan_sql, shared_scan_sql, NodeLabel, OrgTemplate, OrgTemplateDraft, OrgTemplateKind,
+    RevertOutcome, StorageService, WriteAtOutcome, MAX_NODE_LABELS, MAX_TEMPLATE_DESCRIPTION,
+    MAX_TEMPLATE_PREVIEW, MAX_TEMPLATE_TITLE, NODE_SCAN_MAX_CHECKS, SHARED_SCAN_CHUNK,
+    SHARED_SCAN_MAX_CHECKS,
 };
 pub use tenant::{Tenant, TenantPlacement, TenantStatus, TenantStore};

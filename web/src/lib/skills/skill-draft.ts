@@ -30,6 +30,8 @@ export type SkillDraft = {
   /// スラッシュコマンド宣言（#387）。エディタでは編集しないが、既存値を保存で失わない
   /// （first-party バンドルの宣言をこの画面の再保存で消さないため）。
   command: SkillBody["command"];
+  /// 声掛け（「AI と作る」で始めたとき、AI 側から最初に出す決まった文）。空なら持たない。
+  opening: string;
 };
 
 export function emptySkillDraft(name = ""): SkillDraft {
@@ -47,6 +49,7 @@ export function emptySkillDraft(name = ""): SkillDraft {
     scripts: [],
     references: [],
     command: null,
+    opening: "",
   };
 }
 
@@ -65,6 +68,7 @@ export function draftFromBody(name: string, b: SkillBody): SkillDraft {
     scripts: (b.scripts ?? []).map((s) => ({ path: s.path, kind: s.kind, source: s.source })),
     references: b.references ?? [],
     command: b.command ?? null,
+    opening: b.opening ?? "",
   };
 }
 
@@ -90,6 +94,7 @@ export function draftToBody(d: SkillDraft): SkillBody {
     scripts: d.scripts.filter((s) => s.path.trim()),
     references: d.references,
     command: d.command,
+    ...(d.opening.trim() ? { opening: d.opening } : {}),
   };
 }
 
@@ -244,5 +249,6 @@ function parseSkillBody(raw: unknown): SkillBody | null {
       : [],
     references: strings(b.references),
     command: null,
+    ...(typeof b.opening === "string" && b.opening.trim() ? { opening: b.opening } : {}),
   };
 }

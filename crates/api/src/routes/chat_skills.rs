@@ -37,6 +37,21 @@ pub(super) async fn resolve_skill_pins(
     command_text: Option<&str>,
     trace_id: Option<&str>,
 ) -> Result<Vec<chat::SkillPin>, ApiError> {
+    resolve_skill_pins_with_opening(state, ctx, pins, command_text, trace_id)
+        .await
+        .map(|(pins, _)| pins)
+}
+
+/// [`resolve_skill_pins`] と同じ解決に加えて、ピンの順で最初に声掛け（`SkillBody.opening`）を持つ
+/// スキルの文を返す（新規作成の「AI と作る」・#1482）。本文は同じ解決で読んだもの（読み直さない）。
+pub(super) async fn resolve_skill_pins_with_opening(
+    state: &AppState,
+    ctx: &authz::AuthContext,
+    pins: &[ArtifactPinRequest],
+    command_text: Option<&str>,
+    trace_id: Option<&str>,
+) -> Result<(Vec<chat::SkillPin>, Option<String>), ApiError> {
+    let mut opening: Option<String> = None;
     if pins.len() > MAX_THREAD_SKILL_PINS {
         return Err(ApiError::BadRequest(format!(
             "skill ピンは最大 {MAX_THREAD_SKILL_PINS} 件です"
@@ -62,6 +77,9 @@ pub(super) async fn resolve_skill_pins(
             }
         }
         .map_err(super::gui_errors::map_gui_err)?;
+        if opening.is_none() {
+            opening = body.opening.clone().filter(|o| !o.trim().is_empty());
+        }
         out.push(chat::SkillPin {
             skill_id: pin.artifact_id,
             skill_version: version,
@@ -71,7 +89,7 @@ pub(super) async fn resolve_skill_pins(
                 .map(|v| v.args.clone()),
         });
     }
-    Ok(out)
+    Ok((out, opening))
 }
 
 /// スレッドの skill ピン集合を置き換える（owner のみ・途中変更・#344）。

@@ -465,6 +465,14 @@
   .scrollbar-subtle::-webkit-scrollbar-thumb:hover {
     background-color: color-mix(in oklab, currentColor 42%, transparent);
   }
+
+  /* 横に流す絞り込みの列など、スクロールバーを出さない（スワイプ・ホイールでは動く）。 */
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @layer base {

@@ -200,6 +200,7 @@ shiki-tabular = { path = "crates/tabular" }
 shiki-tabular-protocol = { path = "crates/tabular/protocol" }
 shiki-data = { path = "crates/data" }
 shiki-app-platform = { path = "crates/app-platform" }
+shiki-store-catalog = { path = "crates/store-catalog" }
 shiki-app-gateway = { path = "crates/app-gateway" }
 shiki-durable = { path = "crates/durable" }
 shiki-cron5 = { path = "crates/cron5" }
