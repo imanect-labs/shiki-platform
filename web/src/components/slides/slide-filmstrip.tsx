@@ -404,15 +404,16 @@ function SlideFilmstripImpl({
                         <MoreHorizontal className="size-4" aria-hidden />
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-52">
+                    <DropdownMenuContent align="start" className="w-max min-w-56">
                       <DropdownMenuItem onSelect={() => add(slide.id)}>
                         <Plus aria-hidden />
                         下に新しいスライド
+                        <KeyHint>{modKey === "⌘" ? "⌘↵" : "Ctrl+Enter"}</KeyHint>
                       </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => void duplicate(slide.id)} data-testid="slide-duplicate">
                         <Copy aria-hidden />
                         複製
-                        <span className="ml-auto text-xs text-muted-foreground">{shortcutLabel("⌘D", modKey)}</span>
+                        <KeyHint>{shortcutLabel("⌘D", modKey)}</KeyHint>
                       </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => toggleHidden(slide)} data-testid="slide-toggle-hidden">
                         {slide.hidden ? <Eye aria-hidden /> : <EyeOff aria-hidden />}
@@ -422,6 +423,7 @@ function SlideFilmstripImpl({
                       <DropdownMenuItem disabled={i === 0} onSelect={() => move(slide.id, i - 1)}>
                         <ArrowUp aria-hidden />
                         前へ移動
+                        <KeyHint>{modKey === "⌘" ? "⌥↑" : "Alt+↑"}</KeyHint>
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         disabled={i === slides.length - 1}
@@ -429,6 +431,7 @@ function SlideFilmstripImpl({
                       >
                         <ArrowDown aria-hidden />
                         後ろへ移動
+                        <KeyHint>{modKey === "⌘" ? "⌥↓" : "Alt+↓"}</KeyHint>
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
@@ -503,4 +506,9 @@ function DropLine({ after }: { after?: boolean }) {
       aria-hidden
     />
   );
+}
+
+/// メニュー項目の右端に出すキー操作の手がかり。
+function KeyHint({ children }: { children: React.ReactNode }) {
+  return <span className="ml-auto pl-6 text-xs text-muted-foreground">{children}</span>;
 }
