@@ -227,46 +227,64 @@ pub async fn delete_tenant(
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let purge_guard = state.storage.begin_tenant_purge(&typed_tenant).await?;
     // 1. deleting へ（不在なら冪等成功）。org は登録簿から得る（無ければ tenant_id と同値とみなす）。
-    let tenant = state.tenants.mark_deleting(&tenant_id).await?;
-    let org = tenant
-        .as_ref()
-        .map_or_else(|| tenant_id.clone(), |t| t.org.clone());
+    // 1. 同じ排他セッションでdeletingを確定する。不在でもtombstone用の登録簿を残す。
+    let tenant_scope = authz::TenantId::parse(&tenant_id)
+        .map_err(|_| ApiError::BadRequest("tenant_idが不正です".into()))?;
+    let directory_guard = state
+        .directory
+        .admin()
+        .tenant_deletion_lease(&tenant_scope)
+        .await?
+        .ok_or(ApiError::Conflict)?;
+    directory_guard
+        .while_live(async {
+            let org = directory_guard.mark_tenant_deleting(&tenant_scope).await?;
 
-    // 2. セッション即時失効（新規ログインは次段の IdP ユーザー削除で塞ぐ）。
-    let sessions = state.sessions.delete_tenant(&tenant_id).await?;
-    tracing::info!(%tenant_id, sessions, "tenant purge: セッションを失効");
+            // 2. セッション即時失効（新規ログインは次段の IdP ユーザー削除で塞ぐ）。
+            let sessions = state.sessions.delete_tenant(&tenant_id).await?;
+            tracing::info!(%tenant_id, sessions, "tenant purge: セッションを失効");
 
-    // 3. Keycloak: tenant 属性一致ユーザーとテナントの group subtree を撤去（冪等）。
-    let kc = KeycloakAdmin::from_config(&state.http, &state.config.auth)
-        .map_err(|e| ApiError::Internal(format!("keycloak admin: {e}")))?;
-    let users = kc
-        .find_users_by_tenant(&tenant_id)
-        .await
-        .map_err(|e| ApiError::Internal(format!("keycloak users 検索: {e}")))?;
-    for u in &users {
-        kc.delete_user(&u.id)
-            .await
-            .map_err(|e| ApiError::Internal(format!("keycloak user 削除: {e}")))?;
-    }
-    // group はテナントで修飾されている（`/tenants/<tenant>/...`）ので、同じ org slug を使う
-    // 他テナントの group を巻き込まずに subtree ごと消せる（#811）。
-    kc.delete_tenant_groups(&tenant_id)
-        .await
-        .map_err(|e| ApiError::Internal(format!("keycloak group 削除: {e}")))?;
-    // ステップ 2 と IdP ユーザー削除の間に完了したログインが新セッションを作る競合に備え、
-    // IdP 側を塞いだ後にもう一度セッションを失効させる（belt-and-braces）。
-    let late_sessions = state.sessions.delete_tenant(&tenant_id).await?;
-    if late_sessions > 0 {
-        tracing::info!(%tenant_id, late_sessions, "tenant purge: 競合セッションを追加失効");
-    }
+            // 3. Keycloak: tenant 属性一致ユーザーとテナントの group subtree を撤去（冪等）。
+            let kc = KeycloakAdmin::from_config(&state.http, &state.config.auth)
+                .map_err(|e| ApiError::Internal(format!("keycloak admin: {e}")))?;
+            directory_guard.verify().await?;
+            kc.delete_directory_integrations(&tenant_id)
+                .await
+                .map_err(crate::directory_admin::connection::keycloak_error)?;
+            let users = kc
+                .find_users_by_tenant(&tenant_id)
+                .await
+                .map_err(|e| ApiError::Internal(format!("keycloak users 検索: {e}")))?;
+            for u in &users {
+                directory_guard.verify().await?;
+                kc.delete_user(&u.id)
+                    .await
+                    .map_err(|e| ApiError::Internal(format!("keycloak user 削除: {e}")))?;
+            }
+            // group はテナントで修飾されている（`/tenants/<tenant>/...`）ので、同じ org slug を使う
+            // 他テナントの group を巻き込まずに subtree ごと消せる（#811）。
+            directory_guard.verify().await?;
+            kc.delete_tenant_groups(&tenant_id)
+                .await
+                .map_err(|e| ApiError::Internal(format!("keycloak group 削除: {e}")))?;
+            // ステップ 2 と IdP ユーザー削除の間に完了したログインが新セッションを作る競合に備え、
+            // IdP 側を塞いだ後にもう一度セッションを失効させる（belt-and-braces）。
+            let late_sessions = state.sessions.delete_tenant(&tenant_id).await?;
+            if late_sessions > 0 {
+                tracing::info!(%tenant_id, late_sessions, "tenant purge: 競合セッションを追加失効");
+            }
 
-    // 4. データ面の purge（storage / RAG / 構造化データ。audit は保持）。
-    purge_tenant_data(&state, &purge_guard, &org, &actor.0).await?;
+            // 4. データ面の purge（storage / RAG / 構造化データ。audit は保持）。
+            directory_guard.verify().await?;
+            purge_tenant_data(&state, &purge_guard, &org, &actor.0).await?;
 
-    // 5. tombstone 化。
-    state.tenants.mark_deleted(&tenant_id).await?;
-    tracing::info!(%tenant_id, kc_users = users.len(), "tenant purge: 完了");
-    Ok(StatusCode::NO_CONTENT)
+            // 5. tombstone 化。
+            directory_guard.verify().await?;
+            state.tenants.mark_deleted(&tenant_id).await?;
+            tracing::info!(%tenant_id, kc_users = users.len(), "tenant purge: 完了");
+            Ok(StatusCode::NO_CONTENT)
+        })
+        .await?
 }
 
 /// テナントの自律エージェントポリシ設定リクエスト（#350）。
@@ -280,6 +298,7 @@ pub struct TenantAutonomousPolicyRequest {
 ///
 /// `allow_bypass=false` で当該テナントの全自動（bypass）承認モードを禁止する。チャット API は
 /// 明示エラーで弾き、実行中に残っていた bypass は承認必須へクランプされる（黙って実行しない）。
+/// 変更は `tenant.autonomous_policy.set` として監査に残す（旧値と新値）。
 #[utoipa::path(
     put,
     path = "/admin/tenants/{tenant_id}/autonomous-policy",
@@ -295,18 +314,24 @@ pub struct TenantAutonomousPolicyRequest {
 )]
 pub async fn set_tenant_autonomous_policy(
     State(state): State<AppState>,
+    Extension(actor): Extension<ProvisionerIdentity>,
     Path(tenant_id): Path<String>,
     Json(req): Json<TenantAutonomousPolicyRequest>,
 ) -> Result<StatusCode, ApiError> {
     validate_tenant_id(&tenant_id)
         .map_err(|_| ApiError::BadRequest("tenant_id に使用できない文字が含まれています".into()))?;
-    let updated = state
+    // 書込と監査（`tenant.autonomous_policy.set`）は storage 側で同じ TX に入れる（#460）。
+    let previous = state
         .tenants
-        .set_autonomous_bypass(&tenant_id, req.allow_bypass)
-        .await?;
-    if !updated {
-        return Err(ApiError::NotFound);
-    }
+        .set_autonomous_bypass(&tenant_id, req.allow_bypass, &actor.0)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    tracing::info!(
+        %tenant_id,
+        allow_bypass = req.allow_bypass,
+        previous,
+        "自律エージェントの全自動の許可を更新しました"
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -330,7 +355,7 @@ pub struct TenantWorkflowRetentionRequest {
 /// `effect_journal` を日次 GC が消す。既定は 90 日。
 ///
 /// **短くする方向は即座に効く**（次回の日次 GC で、新しい期限を過ぎた履歴が消える）。監査要件で
-/// 履歴が要る場合は縮める前に退避すること。
+/// 履歴が要る場合は縮める前に退避すること。変更は `tenant.workflow_retention.set` として監査に残す（旧値と新値）。
 #[utoipa::path(
     put,
     path = "/admin/tenants/{tenant_id}/workflow-retention",
@@ -347,6 +372,7 @@ pub struct TenantWorkflowRetentionRequest {
 )]
 pub async fn set_tenant_workflow_retention(
     State(state): State<AppState>,
+    Extension(actor): Extension<ProvisionerIdentity>,
     Path(tenant_id): Path<String>,
     Json(req): Json<TenantWorkflowRetentionRequest>,
 ) -> Result<StatusCode, ApiError> {
@@ -364,16 +390,16 @@ pub async fn set_tenant_workflow_retention(
     })?;
     storage::tenant::validate_workflow_retention_days(days)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let updated = state
+    // 書込と監査（`tenant.workflow_retention.set`）は storage 側で同じ TX に入れる（#460）。
+    let previous = state
         .tenants
-        .set_workflow_retention_days(&tenant_id, days)
-        .await?;
-    if !updated {
-        return Err(ApiError::NotFound);
-    }
+        .set_workflow_retention_days(&tenant_id, days, &actor.0)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     tracing::info!(
         %tenant_id,
         retention_days = days,
+        previous,
         "ワークフロー実行履歴の保持期間を更新しました"
     );
     Ok(StatusCode::NO_CONTENT)
