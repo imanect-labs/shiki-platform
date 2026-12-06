@@ -369,7 +369,8 @@ test("画像はドライブのファイルを参照して入り、保存する H
 
   const img = canvas.locator("img[data-shiki-node]");
   await expect(img).toHaveCount(1, { timeout: 20_000 });
-  await expect(img).toHaveAttribute("alt", "現場の写真");
+  // 代替テキストにファイル名は入れない（画像を読めない人にも保存した HTML から名前が渡るため）。
+  await expect(img).toHaveAttribute("alt", "");
   // 閲覧者本人の権限で読んだ中身が、キャンバスと一覧の両方に出る。
   await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
   const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("img[data-shiki-node]");

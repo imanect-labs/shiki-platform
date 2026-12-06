@@ -12,7 +12,7 @@ import * as React from "react";
 import { DrivePicker } from "@/components/chat/drive-picker";
 import { toast } from "@/components/ui/use-toast";
 import { isDriveImageId } from "@/lib/slides/drive-images";
-import { uploadNewFile, type NodeResponse } from "@/lib/storage";
+import { StorageApiError, uploadNewFile, type NodeResponse } from "@/lib/storage";
 
 /// スライドに入れられる画像の形式（描画面・pptx の両方で扱えるもの）。
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
@@ -20,8 +20,6 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "imag
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 const isImageNode = (n: NodeResponse) => IMAGE_TYPES.includes((n.content_type ?? "").toLowerCase());
-/// 代替テキストの初期値（拡張子を除いたファイル名）。
-const altOf = (name: string) => name.replace(/\.[^.]+$/, "").slice(0, 200);
 
 export function useSlideImageInsert({
   insert,
@@ -39,9 +37,11 @@ export function useSlideImageInsert({
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = React.useState(false);
 
+  // 代替テキストは空で入れる（ファイル名を入れると、画像を読めない人にも保存した HTML から名前が渡る）。
+  // 説明は利用者が「代替テキスト」で書く（slide-image-alt.tsx）。
   const put = React.useCallback(
-    (node: NodeResponse, name = node.name) => {
-      if (isDriveImageId(node.id)) insert(node.id, altOf(name));
+    (node: NodeResponse) => {
+      if (isDriveImageId(node.id)) insert(node.id, "");
     },
     [insert],
   );
@@ -65,7 +65,10 @@ export function useSlideImageInsert({
         try {
           node = await uploadNewFile({ file, parentId });
         } catch (e) {
-          if (parentId === undefined) throw e;
+          // フォルダへ置けない（閲覧だけの共有・消えたフォルダ）ときだけ最上位へ置き直す。ログインし直しでの
+          // 中断などは置き直さない（置き直すと、別の人のドライブへ上げてしまう）。
+          const denied = e instanceof StorageApiError && (e.status === 403 || e.status === 404);
+          if (parentId === undefined || !denied) throw e;
           node = await uploadNewFile({ file });
         }
         if ((currentSlide?.() ?? null) !== slide) {
@@ -75,8 +78,7 @@ export function useSlideImageInsert({
           });
           return;
         }
-        // 同じ名前があると連番の名前で保存される。代替テキストは元のファイル名から作る。
-        put(node, file.name);
+        put(node);
       } catch (e) {
         toast({
           variant: "destructive",

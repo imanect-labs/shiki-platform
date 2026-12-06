@@ -397,6 +397,7 @@ function boot() {
         strike: q("strikeThrough", cs.textDecorationLine.includes("line-through")),
         figure: readFigure(cmp),
         table: readTable(cmp),
+        image: driveImageId(cmp) ? { alt: String(cmp.getAttributes().alt ?? "").slice(0, 200) } : null,
       },
     };
   };
@@ -949,6 +950,15 @@ function boot() {
           await commitRte();
           insertBlock(html);
         }
+        break;
+      }
+      case "image:alt": {
+        const selected = editor.getSelected();
+        if (selected && editable && driveImageId(selected) && typeof msg.alt === "string") {
+          selected.addAttributes({ alt: msg.alt.replace(/\p{Cc}/gu, " ").trim().slice(0, 200) });
+          scheduleChange();
+        }
+        pushState();
         break;
       }
       case "relayout":

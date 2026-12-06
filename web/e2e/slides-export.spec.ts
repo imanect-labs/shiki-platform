@@ -393,17 +393,25 @@ test("ドライブの画像は閲覧者の権限で読んで pptx に入り、�
   );
   await (await chooser).setFiles({ name: "赤い四角.png", mimeType: "image/png", buffer: png });
   await expect(canvas.locator("img[data-shiki-node]")).toHaveAttribute("src", /^data:image\/png/, { timeout: 20_000 });
-  // 挿入が保存されてから書き出す（書き出しは保存済みのスライドを読む）。
+  // 代替テキストはファイル名から作らず、利用者が書いたものだけが入る（Enter で保存）。
+  await expect(canvas.locator("img[data-shiki-node]")).toHaveAttribute("alt", "");
+  await canvas.locator("img[data-shiki-node]").click();
+  await page.getByTestId("slide-image-alt").click();
+  await page.getByTestId("slide-image-alt-input").fill("赤い四角の図");
+  await page.getByTestId("slide-image-alt-input").press("Enter");
+  await expect(page.getByTestId("slide-image-alt-panel")).toHaveCount(0);
+  await expect(canvas.locator("img[data-shiki-node]")).toHaveAttribute("alt", "赤い四角の図");
+  // 代替テキストが保存されてから書き出す（書き出しは保存済みのスライドを読む）。
   await expect(
     page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("img[data-shiki-node]"),
-  ).toHaveCount(1, { timeout: 20_000 });
+  ).toHaveAttribute("alt", "赤い四角の図", { timeout: 20_000 });
 
   const zip = await exportPptx(page);
   const slide1 = await zip.file("ppt/slides/slide1.xml")!.async("string");
   const slide2 = await zip.file("ppt/slides/slide2.xml")!.async("string");
   // 1 枚目: 上げた画像がそのまま（縦横比 4:3 のまま）ネイティブの画像として入り、代替テキストも付く。
   expect(slide1).toContain("<p:pic>");
-  expect(slide1).toContain('descr="赤い四角"');
+  expect(slide1).toContain('descr="赤い四角の図"');
   const ext = /<p:pic>[\s\S]*?<a:ext cx="(\d+)" cy="(\d+)"/.exec(slide1);
   expect(ext).not.toBeNull();
   expect(Number(ext![1]) / Number(ext![2])).toBeCloseTo(4 / 3, 2);

@@ -41,6 +41,8 @@ export interface EditorController {
   insert: (block: string) => void;
   /// ドライブの画像（ファイルの id）を選択位置に入れる。
   insertImage: (node: string, alt: string) => void;
+  /// 選んでいる画像の代替テキストを書き換える。
+  imageAlt: (alt: string) => void;
   /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
   relayout: (layout: string) => void;
   format: (name: FormatName) => void;
@@ -296,6 +298,7 @@ export function SlideEditorHost({
         setImageSource((h) => `${h}<img ${DRIVE_IMAGE_ATTR}="${node}">`);
         send({ type: "insert:image", node, alt });
       },
+      imageAlt: (alt) => send({ type: "image:alt", alt }),
       relayout: (layout) => send({ type: "relayout", layout }),
       format: (name) => send({ type: "format", name }),
       style: (prop, value) => send({ type: "style", prop, value }),

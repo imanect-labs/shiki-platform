@@ -260,8 +260,13 @@ export function useDriveImages(html: string, variant: ImageVariant = "full"): Dr
     // ids は key と同じ内容なので key で見る。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, variant]);
+  // 失敗は時刻も含める（読み直しがまた失敗したら、次の読み直しを予約し直す）。
   const sig = ids
-    .map((id) => `${id}=${urlOf(id, variant).length}:${cache.get(keyOf(id, variant))?.state ?? "none"}`)
+    .map((id) => {
+      const entry = cache.get(keyOf(id, variant));
+      const state = entry?.state === "error" ? `error@${entry.at}` : (entry?.state ?? "none");
+      return `${id}=${urlOf(id, variant).length}:${state}`;
+    })
     .join(",");
   // 読めなかった画像は時間を置いて読み直す（一時的な失敗のまま固まらない）。
   React.useEffect(() => {

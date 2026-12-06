@@ -67,6 +67,8 @@ export interface SelectionState {
   strike: boolean;
   figure: FigureState | null;
   table: TableState | null;
+  /// ドライブの画像を選んでいるときの代替テキスト。
+  image: { alt: string } | null;
 }
 
 export interface EditorState {
@@ -102,6 +104,7 @@ export type HostMessage =
   | { type: "insert"; block: string }
   /// ドライブの画像を選択位置に入れる（node はファイルの id。src は持たせない）。
   | { type: "insert:image"; node: string; alt: string }
+  | { type: "image:alt"; alt: string }
   /// 表示中のスライドの画像（ドライブ参照）の表示用 data URL（親が閲覧者本人の権限で読んだもの・
   /// 読み込み中・読めない画像は代わりの印）。キャンバスに見せるだけで、保存する HTML には入れない。
   | { type: "images"; images: Record<string, string> }
@@ -197,6 +200,15 @@ function parseTable(value: unknown): TableState | null {
 }
 
 /// 書式状態を検証する（型・長さが合わなければ破棄＝null。色・揃えは許した書式だけを通す）。
+/// 代替テキストの長さの上限（読み上げに足りる長さ。挿入・編集の両方で揃える）。
+export const IMAGE_ALT_MAX = 200;
+
+function parseImage(value: unknown): { alt: string } | null {
+  if (typeof value !== "object" || value === null) return null;
+  const alt = (value as Record<string, unknown>).alt;
+  return typeof alt === "string" ? { alt: alt.slice(0, IMAGE_ALT_MAX) } : null;
+}
+
 function parseState(value: unknown): EditorState | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
@@ -232,6 +244,7 @@ function parseState(value: unknown): EditorState | null {
       strike: s.strike as boolean,
       figure: parseFigure(s.figure),
       table: parseTable(s.table),
+      image: parseImage(s.image),
     };
   }
   // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
