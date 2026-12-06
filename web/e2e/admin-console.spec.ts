@@ -107,6 +107,12 @@ test.describe("チャットのツール", () => {
     // （contenteditable）なので、fill ではなく打鍵で入れる（カーソルの同期を実際の操作に揃える）。
     await input.click();
     await input.pressSequentially("集計して");
+    // メニューが閉じきっても（閉じるアニメーションの後）、フォーカスは入力欄に残る。Esc の直後に
+    // 入力欄へ移って打っているので、ここで「+」へ戻すと続きの打鍵が入力欄に入らない。以降の Home・
+    // Backspace も、入力欄にフォーカスがあるまま押す（#1461）。
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(input).toBeFocused();
+    await expect(input).toHaveText("集計して");
     // 入力欄は Markdown の WYSIWYG（contenteditable）なので、字下げは先頭の段落に付く。
     const indent = await input
       .locator(":scope > :first-child")

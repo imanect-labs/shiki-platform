@@ -88,12 +88,21 @@ export type PlusMenuProps = {
 /// 走らせる前に「+」（`trigger`）へフォーカスを置く。開いた面（ドライブから選ぶなど）は、閉じたときに開いたときの
 /// 要素へフォーカスを戻すので、キーボードで操作する人が「+」の位置に戻れる（BUG-261）。面はこの後に開くので、
 /// このフォーカスは面の外側の操作と見なされない。
+///
+/// 予約が無ければ、閉じたときは「+」へフォーカスを戻す（Radix の既定）。ただし閉じきる（閉じる
+/// アニメーションが終わる）までに利用者が別の所へ移っていたら戻さない。Esc の直後に入力欄を押して
+/// 打ち始めると、閉じきったところでフォーカスが「+」へ奪われ、続きの打鍵が入力欄に入らない。
+/// メニューの中にいたまま閉じたなら、中身が外れてフォーカスは body にあるので、従来どおり「+」へ戻る。
 function useAfterClose(trigger: React.RefObject<HTMLButtonElement | null>) {
   const pending = React.useRef<(() => void) | null>(null);
   const onCloseAutoFocus = React.useCallback(
     (e: Event) => {
       const run = pending.current;
-      if (!run) return;
+      if (!run) {
+        const active = document.activeElement;
+        if (active && active !== document.body) e.preventDefault();
+        return;
+      }
       pending.current = null;
       e.preventDefault();
       trigger.current?.focus({ preventScroll: true });
