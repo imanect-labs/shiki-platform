@@ -24,6 +24,7 @@ import * as React from "react";
 import type * as Y from "yjs";
 
 import { SlideFrame } from "@/components/slides/slide-frame";
+import { keepCanvasFocus } from "@/components/slides/editor-bridge";
 import type { DeckChrome } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,7 +42,6 @@ import {
   addSlide,
   duplicateSlide,
   moveSlideTo,
-  readSlideHtml,
   removeSlide,
   restoreSlide,
   setSlideHidden,
@@ -132,36 +132,58 @@ function SlideFilmstripImpl({
     else if (r.bottom > s.bottom) strip.scrollTop += r.bottom - s.bottom + 8;
   }, [selectedId]);
 
-  const focusThumb = (id: string) => {
-    requestAnimationFrame(() =>
-      stripRef.current?.querySelector<HTMLElement>(`[data-slide-id="${CSS.escape(id)}"]`)?.focus(),
-    );
+  /// サムネイルへフォーカスを移す。足したばかりのスライドはまだ描かれていないことがあるので、
+  /// 現れるまで数フレーム待つ。
+  const focusThumb = (id: string, frames = 6) => {
+    requestAnimationFrame(() => {
+      const el = stripRef.current?.querySelector<HTMLElement>(`[data-slide-id="${CSS.escape(id)}"]`);
+      if (el) el.focus();
+      else if (frames > 0) focusThumb(id, frames - 1);
+    });
   };
 
   const add = (afterId: string | null, html?: string) => {
     const id = addSlide(doc, afterId, html);
     onSelect(id);
+    return id;
   };
 
-  /// 編集中のスライドに触る操作の前に、エディタの未確定分を Yjs へ確定させる。
+  /// 編集中のスライドに触る操作の前に、エディタの未確定分を Yjs へ確定させる。続けて押した操作は
+  /// 前の描画の値を持つことがあるので、選択は最新の値で見る。
+  const selectedRef = React.useRef(selectedId);
+  React.useLayoutEffect(() => {
+    selectedRef.current = selectedId;
+  });
   const settle = async (id: string) => {
-    if (id === selectedId) await onFlush?.();
+    if (id === selectedRef.current) await onFlush?.();
   };
 
   // 削除の通知は 1 つだけ出す（続けて消すと同じ文言の通知が積み上がるため、前のものは閉じる。
   // 元に戻せるのは直近の削除）。
   const removeToastRef = React.useRef<{ dismiss: () => void } | null>(null);
+  // 削除は押した順に 1 件ずつ行う（確定を待つ間に次の削除が先に済むと、通知と「元に戻す」が
+  // 最後に消したものとずれる）。
+  const removing = React.useRef<Promise<void>>(Promise.resolve());
+  /// 削除を待っているスライド（続けて押したキーの対象・フォーカスの移り先から外す）。
+  const pendingRemoval = React.useRef(new Set<string>());
 
-  const remove = async (id: string) => {
-    const index = slides.findIndex((s) => s.id === id);
-    if (index < 0) return;
+  const remove = (id: string) => {
+    pendingRemoval.current.add(id);
+    const run = removing.current
+      .then(() => removeNow(id))
+      .finally(() => pendingRemoval.current.delete(id));
+    removing.current = run.catch(() => undefined);
+    return run;
+  };
+
+  const removeNow = async (id: string) => {
     await settle(id);
-    // 元に戻す用の控えは確定後の本文で取る（React の slides は確定前の値を持っている）。
-    const slide = { ...slides[index], html: readSlideHtml(doc, id) ?? slides[index].html };
+    // 位置・元に戻す用の控え（確定後の本文）・隣は、消す瞬間の文書から取る。
+    const removed = removeSlide(doc, id);
+    if (!removed) return;
+    const { index, slide, neighbor } = removed;
     // 消したら隣（次、無ければ前）を選ぶ。
-    const neighbor = slides[index + 1] ?? slides[index - 1];
-    removeSlide(doc, id);
-    if (neighbor) onSelect(neighbor.id);
+    if (neighbor) onSelect(neighbor);
     removeToastRef.current?.dismiss();
     const t = toast({
       description: (
@@ -189,6 +211,7 @@ function SlideFilmstripImpl({
     await settle(id);
     const next = duplicateSlide(doc, id);
     if (next) onSelect(next);
+    return next;
   };
 
   const toggleHidden = (slide: SlideData) => {
@@ -231,19 +254,24 @@ function SlideFilmstripImpl({
     if (!editable) return;
     if ((e.key === "Delete" || e.key === "Backspace") && slides.length > 0) {
       e.preventDefault();
+      // 続けて押すと、一覧はまだ消す前の並びのことがある。消すのを待っているものは除いて隣を決める。
+      const alive = slides.filter((s) => !pendingRemoval.current.has(s.id));
+      const at = alive.findIndex((s) => s.id === slide.id);
+      if (at < 0) return;
       void remove(slide.id);
-      const neighbor = slides[index + 1] ?? slides[index - 1];
+      const neighbor = alive[at + 1] ?? alive[at - 1];
       if (neighbor) focusThumb(neighbor.id);
       return;
     }
     if (mod && e.key.toLowerCase() === "d") {
       e.preventDefault();
-      void duplicate(slide.id);
+      // 選んだ側（足したスライド）へフォーカスも移す（続く Delete・矢印がそのスライドに掛かるように）。
+      void duplicate(slide.id).then((next) => next && focusThumb(next));
       return;
     }
     if (e.key === "Enter" && mod) {
       e.preventDefault();
-      add(slide.id);
+      focusThumb(add(slide.id));
     }
   };
 
@@ -377,41 +405,56 @@ function SlideFilmstripImpl({
                         <MoreHorizontal className="size-4" aria-hidden />
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-52">
-                      <DropdownMenuItem onSelect={() => add(slide.id)}>
+                    <DropdownMenuContent align="start" className="w-max min-w-56" onCloseAutoFocus={keepCanvasFocus}>
+                      <DropdownMenuItem onSelect={() => add(slide.id)} aria-keyshortcuts="Meta+Enter Control+Enter">
                         <Plus aria-hidden />
                         下に新しいスライド
+                        <KeyHint>{modKey === "⌘" ? "⌘↵" : "Ctrl+Enter"}</KeyHint>
                       </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => void duplicate(slide.id)} data-testid="slide-duplicate">
+                      <DropdownMenuItem
+                        onSelect={() => void duplicate(slide.id)}
+                        aria-keyshortcuts="Meta+D Control+D"
+                        data-testid="slide-duplicate"
+                      >
                         <Copy aria-hidden />
                         複製
-                        <span className="ml-auto text-xs text-muted-foreground">{shortcutLabel("⌘D", modKey)}</span>
+                        <KeyHint>{shortcutLabel("⌘D", modKey)}</KeyHint>
                       </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => toggleHidden(slide)} data-testid="slide-toggle-hidden">
                         {slide.hidden ? <Eye aria-hidden /> : <EyeOff aria-hidden />}
                         {slide.hidden ? "発表で表示する" : "発表でスキップ"}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem disabled={i === 0} onSelect={() => move(slide.id, i - 1)}>
+                      <DropdownMenuItem
+                        disabled={i === 0}
+                        onSelect={() => move(slide.id, i - 1)}
+                        aria-keyshortcuts="Alt+ArrowUp"
+                      >
                         <ArrowUp aria-hidden />
                         前へ移動
+                        <KeyHint>{modKey === "⌘" ? "⌥↑" : "Alt+↑"}</KeyHint>
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         disabled={i === slides.length - 1}
                         onSelect={() => move(slide.id, i + 1)}
+                        aria-keyshortcuts="Alt+ArrowDown"
                       >
                         <ArrowDown aria-hidden />
                         後ろへ移動
+                        <KeyHint>{modKey === "⌘" ? "⌥↓" : "Alt+↓"}</KeyHint>
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
                         variant="destructive"
                         onSelect={() => void remove(slide.id)}
+                        aria-keyshortcuts="Delete"
                         data-testid="slide-remove"
                       >
                         <Trash2 aria-hidden />
                         削除
-                        <span className="ml-auto text-xs opacity-70">Delete</span>
+                        <span className="ml-auto pl-6 text-xs opacity-70" aria-hidden>
+                          Delete
+                        </span>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -449,7 +492,13 @@ function SlideFilmstripImpl({
                 <ChevronDown className="-ml-1.5 size-3 opacity-60" aria-hidden />
               </Button>
             </PopoverTrigger>
-            <PopoverContent side="right" align="end" className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]">
+            <PopoverContent
+              side="right"
+              align="end"
+              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
+              // 選んですぐキャンバスの文字を押したとき、閉じる動きの後でボタンへフォーカスを戻して奪わない。
+              onCloseAutoFocus={keepCanvasFocus}
+            >
               <div className="mb-2 text-sm font-medium">レイアウトを選んで追加</div>
               <LayoutGallery
                 theme={theme}
@@ -475,5 +524,15 @@ function DropLine({ after }: { after?: boolean }) {
       )}
       aria-hidden
     />
+  );
+}
+
+/// メニュー項目の右端に出すキー操作の手がかり。読み上げには項目の aria-keyshortcuts で伝え、
+/// 項目名に記号を混ぜない。
+function KeyHint({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="ml-auto pl-6 text-xs text-muted-foreground" aria-hidden>
+      {children}
+    </span>
   );
 }

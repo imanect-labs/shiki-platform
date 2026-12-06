@@ -1,6 +1,6 @@
 "use client";
 
-import { ChartColumn, Minus, Plus, Table2 } from "lucide-react";
+import { ChartColumn, Minus, Plus, Ruler, Table2 } from "lucide-react";
 import * as React from "react";
 
 import { keepCanvasFocus, type FigureState } from "@/components/slides/editor-bridge";
@@ -190,12 +190,13 @@ export function FigureControl({
               type="button"
               variant="outline"
               size="sm"
-              className="mt-1 w-full"
+              className="mt-1 w-full justify-start gap-2"
               disabled={!figure.fittable}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => c()?.fitFigure()}
               data-testid="slide-figure-fit"
             >
+              <Ruler className="size-3.5" aria-hidden />
               棒を数値の比に合わせる
             </Button>
           ) : null}

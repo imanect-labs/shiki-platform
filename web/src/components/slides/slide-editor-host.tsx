@@ -84,6 +84,7 @@ export function SlideEditorHost({
   onSelection,
   onState,
   onCanvasDismiss,
+  onCanvasPage,
   controllerRef,
 }: {
   doc: Y.Doc;
@@ -102,6 +103,8 @@ export function SlideEditorHost({
   /// キャンバスを押した・キャンバスで Escape を押した（iframe の中の操作は外側クリック・Escape として
   /// 届かない。開いているポップオーバーを閉じるのに使う）。
   onCanvasDismiss?: () => void;
+  /// キャンバスで PageUp / PageDown を押した（前・次のスライドへ送る）。
+  onCanvasPage?: (delta: -1 | 1) => void;
   controllerRef?: React.MutableRefObject<EditorController | null>;
 }) {
   const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
@@ -123,6 +126,8 @@ export function SlideEditorHost({
   onStateRef.current = onState;
   const onCanvasDismissRef = React.useRef(onCanvasDismiss);
   onCanvasDismissRef.current = onCanvasDismiss;
+  const onCanvasPageRef = React.useRef(onCanvasPage);
+  onCanvasPageRef.current = onCanvasPage;
   const onUnavailableRef = React.useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
 
@@ -177,6 +182,9 @@ export function SlideEditorHost({
           case "canvas:dismiss":
             onCanvasDismissRef.current?.();
             break;
+          case "canvas:page":
+            onCanvasPageRef.current?.(msg.delta);
+            break;
           case "state": {
             // 砂箱は編集中に数十 ms ごとに状態を送る。中身が同じなら親を描き直させない。
             const key = JSON.stringify(msg.state);
@@ -194,6 +202,10 @@ export function SlideEditorHost({
             settleFlushes();
             break;
           }
+          case "flushed":
+            // 変更が無く slide:changed が来なかった flush も、タイムアウトを待たずに終える。
+            settleFlushes();
+            break;
           default:
         }
       });

@@ -158,6 +158,11 @@ export function SlideWorkspace({
     return () => abort.abort();
   }, [printing, doc, onPrintingChange]);
 
+  // 発表を始めたら、エディタで書きかけの文字を確定させる（発表の画面は Yjs の最新を映す）。
+  React.useEffect(() => {
+    if (presenting) void flushEditor();
+  }, [presenting, flushEditor]);
+
   // スライドが無いのにプレゼンを開いた場合は閉じる（空表示で固まらない）。
   React.useEffect(() => {
     if (slides.length === 0 && presenting) onPresentingChange(false);
@@ -285,6 +290,7 @@ export function SlideWorkspace({
               onSelection={onSelectionChange}
               onState={setEditorState}
               onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
+              onCanvasPage={go}
               controllerRef={controllerRef}
             />
           ) : (
@@ -394,6 +400,7 @@ export function SlideWorkspace({
           themeId={theme.id}
           open={exporting}
           onClose={() => onExportingChange(false)}
+          prepare={flushEditor}
         />
       ) : null}
     </div>

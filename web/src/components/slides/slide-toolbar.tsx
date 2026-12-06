@@ -62,6 +62,7 @@ import type { DeckChrome } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -122,6 +123,13 @@ const TEXT_KINDS: { tag: TextKind; label: string; icon: LucideIcon }[] = [
   { tag: "h2", label: "見出し", icon: Heading2 },
   { tag: "h3", label: "小見出し", icon: Heading3 },
   { tag: "p", label: "本文", icon: Type },
+];
+
+/// 文字の揃え（`match` は要素の text-align の値のうち、その揃えとみなすもの）。
+const TEXT_ALIGNS: { value: string; label: string; icon: LucideIcon; match: string[] }[] = [
+  { value: "left", label: "左揃え", icon: AlignLeft, match: ["left", "start"] },
+  { value: "center", label: "中央揃え", icon: AlignCenter, match: ["center"] },
+  { value: "right", label: "右揃え", icon: AlignRight, match: ["right", "end"] },
 ];
 
 const FONT_SIZES = [14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 44, 48, 56, 64, 72, 88, 96, 120];
@@ -227,6 +235,108 @@ function markColor(key: string): string {
   return 0.299 * r + 0.587 * g + 0.114 * b > 0.6 ? "#0f172a" : "#ffffff";
 }
 
+/// 狭いツールバーで、揃えの 3 つのボタンの代わりに置くメニュー（ボタンにはいまの揃えを出す）。
+function AlignMenu({
+  current,
+  disabled,
+  onPick,
+}: {
+  current: (typeof TEXT_ALIGNS)[number] | undefined;
+  disabled: boolean;
+  onPick: (value: string) => void;
+}) {
+  const Icon = (current ?? TEXT_ALIGNS[0]).icon;
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              aria-label="揃え"
+              onMouseDown={(e) => e.preventDefault()}
+              className="h-8 shrink-0 gap-0.5 px-1.5 text-foreground/75 hover:text-foreground"
+              data-testid="slide-align"
+            >
+              <Icon className="size-[17px]" aria-hidden />
+              <ChevronDown className="size-3 opacity-60" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">揃え</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="start" className="w-40" onCloseAutoFocus={(e) => e.preventDefault()}>
+        {TEXT_ALIGNS.map((a) => (
+          <DropdownMenuCheckboxItem
+            key={a.value}
+            checked={a === current}
+            onSelect={() => onPick(a.value)}
+            data-testid={`slide-align-${a.value}`}
+          >
+            <a.icon className="size-4" aria-hidden />
+            {a.label}
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/// 要素の幅が `px` 未満か。幅が変わるたびに測り直す。
+function useNarrower(ref: React.RefObject<HTMLDivElement | null>, px: number) {
+  const [narrow, setNarrow] = React.useState(false);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setNarrow(el.clientWidth < px);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, px]);
+  return narrow;
+}
+
+/// 右端の「レイアウト・背景・テーマ」を開くボタン。ツールバーが狭いときは名前を隠してアイコンだけにし、
+/// 書式のボタンに幅を譲る（名前はツールチップと読み上げで伝える）。開閉の props は Popover から受け取り、
+/// そのままボタンに渡す。
+function PanelTrigger({
+  compact,
+  label,
+  children,
+  className,
+  ...props
+}: React.ComponentProps<typeof Button> & { compact: boolean; label: string }) {
+  const button = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      aria-label={compact ? label : undefined}
+      className={cn("h-8 shrink-0 gap-1.5 text-[13px]", compact ? "px-2" : "px-2.5", className)}
+      {...props}
+    >
+      {children}
+      {compact ? null : label}
+    </Button>
+  );
+  if (!compact) return button;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/// 書式の列と右端の操作が名前付きで 1 行に収まる、ツールバーの幅（何も選んでいないときの実測）。
+const TOOLBAR_FULL_PX = 1140;
+/// これより狭いツールバーでは、揃えの 3 つを 1 つのメニューにまとめ、テキストの種類の欄も詰める。
+const TOOLBAR_TIGHT_PX = 900;
+
 /// 横に流れる列の、左右に続きがあるか（スクロールの余り）。幅・中身・位置が変わるたびに測り直す。
 function useOverflow(ref: React.RefObject<HTMLDivElement | null>) {
   const [edges, setEdges] = React.useState({ left: false, right: false });
@@ -253,6 +363,25 @@ function useOverflow(ref: React.RefObject<HTMLDivElement | null>) {
   // 選択に応じて出入りする部品（図・表の操作）で中身の幅が変わるので、描き直しのたびにも測る。
   React.useEffect(measure);
   return edges;
+}
+
+/// ツールバーの中を ←→（端で折り返す）と Home / End でボタン間を移る（ARIA の toolbar の作法）。
+/// Tab の順はそのまま。ポータルで外に出したポップオーバーの中のキーは React の木を伝って届くので、
+/// DOM の上でツールバーの中にあるボタンからのキーだけを扱う。
+function moveToolbarFocus(e: React.KeyboardEvent<HTMLDivElement>) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  const from = e.target;
+  if (!(from instanceof HTMLButtonElement) || !e.currentTarget.contains(from)) return;
+  const items = Array.from(
+    e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled):not([tabindex='-1'])"),
+  );
+  const at = items.indexOf(from);
+  if (at < 0 || items.length === 0) return;
+  const n = items.length;
+  const to = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (at + (e.key === "ArrowRight" ? 1 : -1) + n) % n;
+  e.preventDefault();
+  items[to].focus();
 }
 
 /// 流れて隠れた側へ送るボタン（列の端に重ねる）。キーボードでは各ボタンへの移動で列が送られるので、
@@ -589,6 +718,10 @@ export function SlideToolbar({
   const [layoutOpen, setLayoutOpen] = React.useState(false);
   const stripRef = React.useRef<HTMLDivElement>(null);
   const edges = useOverflow(stripRef);
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  const compact = useNarrower(rootRef, TOOLBAR_FULL_PX);
+  const tight = useNarrower(rootRef, TOOLBAR_TIGHT_PX);
+  const align = TEXT_ALIGNS.find((a) => a.match.includes(sel?.textAlign ?? ""));
   const nudge = (dir: 1 | -1) => {
     const el = stripRef.current;
     if (el) el.scrollBy({ left: dir * Math.max(120, el.clientWidth * 0.7), behavior: "smooth" });
@@ -621,8 +754,10 @@ export function SlideToolbar({
   return (
     <TooltipProvider delayDuration={400}>
       <div
+        ref={rootRef}
         role="toolbar"
         aria-label="スライドの編集"
+        onKeyDown={moveToolbarFocus}
         className="flex min-h-11 shrink-0 items-center border-b border-border/60 bg-background/80 px-2 py-1"
         data-testid="slide-toolbar"
       >
@@ -661,7 +796,7 @@ export function SlideToolbar({
                   <ChevronDown className="size-3.5 opacity-60" aria-hidden />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-52 overflow-y-auto" onCloseAutoFocus={(e) => e.preventDefault()}>
+              <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-52 overflow-y-auto" onCloseAutoFocus={keepCanvasFocus}>
                 {INSERT_GROUPS.map((ids, g) => (
                   <React.Fragment key={g}>
                     {g > 0 ? <DropdownMenuSeparator /> : null}
@@ -691,7 +826,7 @@ export function SlideToolbar({
                   variant="ghost"
                   size="sm"
                   disabled={!sel?.retaggable}
-                  className="h-8 w-[8.25rem] shrink-0 justify-between gap-1 px-2.5 text-[13px]"
+                  className={cn("h-8 shrink-0 justify-between gap-1 px-2.5 text-[13px]", tight ? "w-[6.5rem]" : "w-[8.25rem]")}
                   onMouseDown={(e) => e.preventDefault()}
                   aria-label="テキストの種類"
                   data-testid="slide-text-kind"
@@ -788,9 +923,20 @@ export function SlideToolbar({
             </Popover>
             <Divider />
 
-            <ToolButton label="左揃え" icon={AlignLeft} disabled={!text} active={text && ["left", "start"].includes(sel?.textAlign ?? "")} onClick={() => c()?.style("text-align", "left")} />
-            <ToolButton label="中央揃え" icon={AlignCenter} disabled={!text} active={text && sel?.textAlign === "center"} onClick={() => c()?.style("text-align", "center")} />
-            <ToolButton label="右揃え" icon={AlignRight} disabled={!text} active={text && ["right", "end"].includes(sel?.textAlign ?? "")} onClick={() => c()?.style("text-align", "right")} />
+            {tight ? (
+              <AlignMenu current={text ? align : undefined} disabled={!text} onPick={(v) => c()?.style("text-align", v)} />
+            ) : (
+              TEXT_ALIGNS.map((a) => (
+                <ToolButton
+                  key={a.value}
+                  label={a.label}
+                  icon={a.icon}
+                  disabled={!text}
+                  active={text && a === align}
+                  onClick={() => c()?.style("text-align", a.value)}
+                />
+              ))
+            )}
 
             <Popover open={fillOpen} onOpenChange={setFillOpen}>
               <Tooltip>
@@ -846,17 +992,9 @@ export function SlideToolbar({
         <div className="flex shrink-0 items-center gap-0.5 border-l border-border/60 pl-1.5">
           <Popover open={layoutOpen} onOpenChange={setLayoutOpen}>
             <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]"
-                disabled={!relayoutable}
-                data-testid="slide-relayout"
-              >
+              <PanelTrigger compact={compact} label="レイアウト" disabled={!relayoutable} data-testid="slide-relayout">
                 <LayoutTemplate className="size-4" aria-hidden />
-                レイアウト
-              </Button>
+              </PanelTrigger>
             </PopoverTrigger>
             <PopoverContent
               align="end"
@@ -879,22 +1017,14 @@ export function SlideToolbar({
           </Popover>
           <Popover open={bgOpen} onOpenChange={setBgOpen}>
             <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]"
-                disabled={!hasSlide}
-                data-testid="slide-background"
-              >
+              <PanelTrigger compact={compact} label="背景" disabled={!hasSlide} data-testid="slide-background">
                 {/* スライドの形（16:9）の見本にする（正方形だとチェックボックスに見える）。 */}
                 <span
                   className="h-2.5 w-[18px] rounded-[2px] ring-1 ring-black/20 dark:ring-white/35"
                   style={{ background: bgSwatch }}
                   aria-hidden
                 />
-                背景
-              </Button>
+              </PanelTrigger>
             </PopoverTrigger>
             <PopoverContent
               align="end"
@@ -923,10 +1053,9 @@ export function SlideToolbar({
             chrome={chrome}
             onChromeChange={onChromeChange}
             trigger={
-              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]" data-testid="slide-theme">
+              <PanelTrigger compact={compact} label="テーマ" data-testid="slide-theme">
                 <Palette className="size-4" aria-hidden />
-                テーマ
-              </Button>
+              </PanelTrigger>
             }
           />
         </div>

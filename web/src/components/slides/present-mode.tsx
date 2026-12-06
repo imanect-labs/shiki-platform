@@ -122,7 +122,8 @@ export function PresentMode({
   onClose: (index: number) => void;
 }) {
   // 発表で飛ばす（非表示の）スライドは送らない。index はこの発表する列の中の位置で持ち、
-  // ページ番号・開始位置・終了時の選択はデッキ全体の位置に読み替える（非表示も番号を取る）。
+  // ページ番号・番号の表示（n / 全枚数）・打った番号・開始位置・終了時の選択はデッキ全体の位置に
+  // 読み替える（非表示も番号を取る。スライドに出るページ番号と食い違わないように）。
   // 全部が非表示なら、何も映らないより全部を出す。
   const slides = React.useMemo(() => {
     const shown = deck.filter((s) => !s.hidden);
@@ -229,6 +230,18 @@ export function PresentMode({
     };
   }, [toDeckIndex]);
 
+  // 終えたら、始める前にフォーカスのあった所（プレゼンのボタン・サムネイルなど）へ戻す（戻さないと
+  // フォーカスがページの先頭に落ち、キーボードで続けて操作できない）。最初の描画の時点で控える。
+  const [opener] = React.useState(() =>
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  React.useEffect(
+    () => () => {
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    },
+    [opener],
+  );
+
   const toggleFullscreen = () => {
     const el = rootRef.current;
     if (document.fullscreenElement) {
@@ -245,13 +258,15 @@ export function PresentMode({
     if (grid) gridRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
   }, [grid]);
 
-  /// 一覧の中でフォーカスを動かす（左右は前後・上下は見た目で真上/真下の行の一番近い列）。
+  /// 一覧の中でフォーカスを動かす（左右は前後・上下は見た目で真上/真下の行の一番近い列・Home/End は端）。
   const moveGridFocus = React.useCallback((key: string) => {
     const buttons = Array.from(gridRef.current?.querySelectorAll<HTMLElement>("button[data-grid-index]") ?? []);
     if (buttons.length === 0) return;
     const at = Math.max(buttons.indexOf(document.activeElement as HTMLElement), 0);
     let target = at;
-    if (key === "ArrowLeft") target = at - 1;
+    if (key === "Home") target = 0;
+    else if (key === "End") target = buttons.length - 1;
+    else if (key === "ArrowLeft") target = at - 1;
     else if (key === "ArrowRight") target = at + 1;
     else {
       const from = buttons[at].getBoundingClientRect();
@@ -371,12 +386,11 @@ export function PresentMode({
           step(-1);
           break;
         case "Home":
-          e.preventDefault();
-          goto(0);
-          break;
         case "End":
           e.preventDefault();
-          goto(last);
+          // 一覧では表示中のスライドを裏で切り替えず、矢印と同じくフォーカスを端へ動かす。
+          if (grid) moveGridFocus(key);
+          else goto(key === "Home" ? 0 : last);
           break;
         case "b":
         case "B":
@@ -540,7 +554,7 @@ export function PresentMode({
             <ChevronLeft className="size-5" aria-hidden />
           </ControlButton>
           <span className="min-w-[4.5rem] text-center text-sm tabular-nums text-white/80" data-testid="present-counter">
-            {typed ? `${typed}…` : `${index + 1} / ${slides.length}`}
+            {typed ? `${typed}…` : `${pageOf(slides[index])} / ${deck.length}`}
           </span>
           <ControlButton label="次のスライド" onClick={() => step(1)}>
             <ChevronRight className="size-5" aria-hidden />
@@ -681,8 +695,8 @@ export function PresentMode({
             <div className="text-right">
               <div className={PANEL_LABEL}>スライド</div>
               <div className="text-3xl font-semibold tabular-nums" data-testid="present-presenter-counter">
-                {index + 1}
-                <span className="text-xl font-medium text-white/50"> / {slides.length}</span>
+                {pageOf(slides[index])}
+                <span className="text-xl font-medium text-white/50"> / {deck.length}</span>
               </div>
             </div>
           </div>

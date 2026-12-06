@@ -42,6 +42,7 @@ import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } f
 import { readTable, registerTableCells, runTableOp, watchTableKeys } from "./table";
 import { chartOfSelection, fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
 import { watchPaste } from "./paste";
+import { liveHtml, liveMark } from "./live-html";
 import { watchListKeys } from "./list-keys";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
@@ -264,6 +265,8 @@ function boot() {
   // 親からのロード適用中は change を親へ返さない（エコー抑制の砂箱側半分）。
   let applyingRemote = false;
   let pending: number | null = null;
+  /// キャンバスで変換（IME）の最中か。未確定の文字を保存・共有しない。
+  let composing = false;
 
   const send = (msg: SandboxMessage) => port?.postMessage(msg);
   // 砂箱の文書（スライドの外の余白・GrapesJS の操作バー）のクリック・Escape も親へ知らせる。
@@ -285,18 +288,27 @@ function boot() {
   document.addEventListener("keydown", dismissOnEscape, true);
 
   /// getHtml はラッパ（body タグ）込みで返るため剥がす（スライド HTML は body 直下の断片）。
-  const currentHtml = () =>
-    editor
-      .getHtml()
+  /// 文字を書いている最中なら、その要素の中身は画面の文字で置き換える（liveHtml）。
+  const currentHtml = () => {
+    const editing = editor.getEditing();
+    const el = editing?.getEl();
+    const mark = editing && el ? liveMark() : null;
+    const marked = (cmp: Component, attrs: Record<string, unknown>) =>
+      mark && cmp === editing ? { ...attrs, [mark.name]: mark.value } : attrs;
+    const html = editor
+      .getHtml(mark ? { attributes: marked } : {})
       .replace(/^\s*<body[^>]*>/, "")
       .replace(/<\/body>\s*$/, "");
+    return mark && editing && el ? liveHtml(html, mark, editing.getInnerHTML(), el) : html;
+  };
 
   const scheduleChange = () => {
-    if (applyingRemote || !currentId) return;
+    if (applyingRemote || !currentId || composing) return;
     if (pending !== null) window.clearTimeout(pending);
     pending = window.setTimeout(() => {
       pending = null;
-      if (!currentId) return;
+      // 変換中の文字（未確定）は送らない。変換を終えたら送り直す。
+      if (!currentId || composing) return;
       send({ type: "slide:changed", id: currentId, html: currentHtml() });
     }, CHANGE_DEBOUNCE_MS);
   };
@@ -473,7 +485,48 @@ function boot() {
       if (rteEditing()) pushState();
     });
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
-    watchPaste(doc, { editable: () => editable });
+    watchPaste(doc, { editable: () => editable, editingEl: () => editor.getEditing()?.getEl() ?? null });
+    doc.addEventListener("compositionstart", () => (composing = true));
+    doc.addEventListener("compositionend", () => {
+      composing = false;
+      scheduleChange();
+    });
+    // Escape: 文字の編集中なら確定して要素の選択に戻り、要素の選択中なら選択を外す（変換中の Escape は
+    // 変換の取り消しなので触らない）。
+    doc.addEventListener("keydown", (ev) => {
+      // Safari は変換を終える Escape・Enter で先に compositionend を出す（isComposing が偽、keyCode 229）。
+      if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
+      // 文字を書いていない時: PageUp / PageDown で前・次のスライドへ（作業面と同じ）。
+      if ((ev.key === "PageUp" || ev.key === "PageDown") && !rteEditing()) {
+        ev.preventDefault();
+        send({ type: "canvas:page", delta: ev.key === "PageUp" ? -1 : 1 });
+        return;
+      }
+      // 文字の要素を選んだだけの時: ⌘B / ⌘I / ⌘U は要素全体へ（ツールバーのボタンと同じ。書いている
+      // 最中はブラウザが選んだ文字へ掛ける）。
+      const mod = ev.metaKey || ev.ctrlKey;
+      const format = { b: "bold", i: "italic", u: "underline" }[ev.key.toLowerCase()] as
+        | "bold"
+        | "italic"
+        | "underline"
+        | undefined;
+      if (mod && !ev.altKey && !ev.shiftKey && format && !rteEditing()) {
+        const cmp = editor.getSelected();
+        if (editable && cmp && (TEXT_TAGS.has(tagOf(cmp)) || cmp.get("type") === "text")) {
+          ev.preventDefault();
+          toggleFormat(format);
+        }
+        return;
+      }
+      if (ev.key !== "Escape") return;
+      if (rteEditing()) {
+        ev.preventDefault();
+        void commitRte().then(pushState);
+      } else if (editor.getSelected()) {
+        ev.preventDefault();
+        editor.select(undefined);
+      }
+    });
     // キャンバスの中のクリック・Escape は親の文書に届かない。親のツールバーのポップオーバーを閉じさせる。
     doc.addEventListener("pointerdown", dismiss, true);
     doc.addEventListener("keydown", dismissOnEscape, true);
@@ -538,15 +591,21 @@ function boot() {
   };
 
   const flushCurrent = async () => {
-    if (pending !== null) {
+    // 送っていない変更（保存待ち・書いている最中の文字）が無ければ送らない（変更の無いスライドを
+    // エディタの書き出しで上書きしない）。
+    const takePending = () => {
+      if (pending === null) return false;
       window.clearTimeout(pending);
       pending = null;
-    }
+      return true;
+    };
+    let dirty = takePending() || rteEditing();
     if (!currentId || applyingRemote) return;
     await commitRte();
     editor.select(undefined);
     await new Promise((r) => window.setTimeout(r, 30));
-    if (currentId) send({ type: "slide:changed", id: currentId, html: currentHtml() });
+    dirty = takePending() || dirty;
+    if (currentId && dirty) send({ type: "slide:changed", id: currentId, html: currentHtml() });
   };
 
   // ── 親ツールバーからのコマンド ─────────────────────────────────────────
@@ -911,6 +970,7 @@ function boot() {
       }
       case "flush":
         await flushCurrent();
+        send({ type: "flushed" });
         break;
       case "export:run": {
         // pptx エクスポート（Task 11.4）。計測・変換は砂箱内で完結し、bytes だけ親へ返す。
