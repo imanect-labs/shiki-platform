@@ -41,6 +41,7 @@ import { relayout } from "../../src/lib/slides/relayout";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
 import { readTable, registerTableCells, runTableOp, watchTableKeys } from "./table";
 import { chartOfSelection, fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
+import { watchPaste } from "./paste";
 import { watchListKeys } from "./list-keys";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
@@ -176,7 +177,9 @@ function boot() {
     forceClass: false,
     // アイコン CSS はバンドルへ同梱済み（CDN 読み込みを発生させない・CSP で遮断される）。
     cssIcons: "",
-    canvas: { styles: [], scripts: [] },
+    // 外からのドロップ（HTML・リンク・画像ファイル）を部品として入れない。GrapesJS はそれをサニタイズせず
+    // 部品にする（書いている文字の中へのドロップは paste.ts が書式を落として入れる）。
+    canvas: { styles: [], scripts: [], allowExternalDrop: false },
     deviceManager: { devices: [{ id: "slide", name: "スライド", width: "1280px", height: "720px" }] },
     // detectLocale は "ja-JP" を拾って messages["ja"] にヒットしない（実測）ため固定する。
     i18n: { locale: "ja", detectLocale: false, localeFallback: "en", messages: { ja: JA_MESSAGES } },
@@ -470,6 +473,7 @@ function boot() {
       if (rteEditing()) pushState();
     });
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
+    watchPaste(doc, { editable: () => editable });
     // キャンバスの中のクリック・Escape は親の文書に届かない。親のツールバーのポップオーバーを閉じさせる。
     doc.addEventListener("pointerdown", dismiss, true);
     doc.addEventListener("keydown", dismissOnEscape, true);
