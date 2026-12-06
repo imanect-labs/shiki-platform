@@ -227,6 +227,56 @@ function markColor(key: string): string {
   return 0.299 * r + 0.587 * g + 0.114 * b > 0.6 ? "#0f172a" : "#ffffff";
 }
 
+/// 要素の幅が `px` 未満か。幅が変わるたびに測り直す。
+function useNarrower(ref: React.RefObject<HTMLDivElement | null>, px: number) {
+  const [narrow, setNarrow] = React.useState(false);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setNarrow(el.clientWidth < px);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, px]);
+  return narrow;
+}
+
+/// 右端の「レイアウト・背景・テーマ」を開くボタン。ツールバーが狭いときは名前を隠してアイコンだけにし、
+/// 書式のボタンに幅を譲る（名前はツールチップと読み上げで伝える）。開閉の props は Popover から受け取り、
+/// そのままボタンに渡す。
+function PanelTrigger({
+  compact,
+  label,
+  children,
+  className,
+  ...props
+}: React.ComponentProps<typeof Button> & { compact: boolean; label: string }) {
+  const button = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      aria-label={compact ? label : undefined}
+      className={cn("h-8 shrink-0 gap-1.5 text-[13px]", compact ? "px-2" : "px-2.5", className)}
+      {...props}
+    >
+      {children}
+      {compact ? null : label}
+    </Button>
+  );
+  if (!compact) return button;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/// 書式の列と右端の操作が名前付きで 1 行に収まる、ツールバーの幅（何も選んでいないときの実測）。
+const TOOLBAR_FULL_PX = 1140;
+
 /// 横に流れる列の、左右に続きがあるか（スクロールの余り）。幅・中身・位置が変わるたびに測り直す。
 function useOverflow(ref: React.RefObject<HTMLDivElement | null>) {
   const [edges, setEdges] = React.useState({ left: false, right: false });
@@ -589,6 +639,8 @@ export function SlideToolbar({
   const [layoutOpen, setLayoutOpen] = React.useState(false);
   const stripRef = React.useRef<HTMLDivElement>(null);
   const edges = useOverflow(stripRef);
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  const compact = useNarrower(rootRef, TOOLBAR_FULL_PX);
   const nudge = (dir: 1 | -1) => {
     const el = stripRef.current;
     if (el) el.scrollBy({ left: dir * Math.max(120, el.clientWidth * 0.7), behavior: "smooth" });
@@ -621,6 +673,7 @@ export function SlideToolbar({
   return (
     <TooltipProvider delayDuration={400}>
       <div
+        ref={rootRef}
         role="toolbar"
         aria-label="スライドの編集"
         className="flex min-h-11 shrink-0 items-center border-b border-border/60 bg-background/80 px-2 py-1"
@@ -846,17 +899,9 @@ export function SlideToolbar({
         <div className="flex shrink-0 items-center gap-0.5 border-l border-border/60 pl-1.5">
           <Popover open={layoutOpen} onOpenChange={setLayoutOpen}>
             <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]"
-                disabled={!relayoutable}
-                data-testid="slide-relayout"
-              >
+              <PanelTrigger compact={compact} label="レイアウト" disabled={!relayoutable} data-testid="slide-relayout">
                 <LayoutTemplate className="size-4" aria-hidden />
-                レイアウト
-              </Button>
+              </PanelTrigger>
             </PopoverTrigger>
             <PopoverContent
               align="end"
@@ -879,22 +924,14 @@ export function SlideToolbar({
           </Popover>
           <Popover open={bgOpen} onOpenChange={setBgOpen}>
             <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]"
-                disabled={!hasSlide}
-                data-testid="slide-background"
-              >
+              <PanelTrigger compact={compact} label="背景" disabled={!hasSlide} data-testid="slide-background">
                 {/* スライドの形（16:9）の見本にする（正方形だとチェックボックスに見える）。 */}
                 <span
                   className="h-2.5 w-[18px] rounded-[2px] ring-1 ring-black/20 dark:ring-white/35"
                   style={{ background: bgSwatch }}
                   aria-hidden
                 />
-                背景
-              </Button>
+              </PanelTrigger>
             </PopoverTrigger>
             <PopoverContent
               align="end"
@@ -923,10 +960,9 @@ export function SlideToolbar({
             chrome={chrome}
             onChromeChange={onChromeChange}
             trigger={
-              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]" data-testid="slide-theme">
+              <PanelTrigger compact={compact} label="テーマ" data-testid="slide-theme">
                 <Palette className="size-4" aria-hidden />
-                テーマ
-              </Button>
+              </PanelTrigger>
             }
           />
         </div>
