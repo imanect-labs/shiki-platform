@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
-import { cleanupQueue, loginViaKeycloak, removeWorkflowApi, uniqueName } from "./helpers";
+import { cleanupAll, cleanupQueue, loginViaKeycloak, removeWorkflowApi, uniqueName } from "./helpers";
 
 /// 実行の詳細で、失敗の理由と再開の案内が本当の原因に合うこと（D-121・D-116・D-125）。
 ///
@@ -25,22 +25,29 @@ let openPhone: BrowserContext | null = null;
 
 /// 詳細の画面は実行の詳細を読み直し続ける。差し替えの途中（route.fetch）の読み直しが閉じた画面に当たって落ちない
 /// よう、差し替えを外してから閉じる（途中のものは待たずに捨てる）。
+/// 差し替えを外すのに失敗しても閉じる。参照は閉じ終えてから消す（閉じられなければ afterEach で閉じ直す）。
 async function closePhone() {
   const ctx = openPhone;
-  openPhone = null;
   if (!ctx) return;
-  for (const p of ctx.pages()) await p.unrouteAll({ behavior: "ignoreErrors" });
-  await ctx.close();
+  try {
+    await cleanupAll(...ctx.pages().map((p) => () => p.unrouteAll({ behavior: "ignoreErrors" })));
+  } finally {
+    await ctx.close();
+    openPhone = null;
+  }
 }
 
 // 遷移の失敗やテスト全体のタイムアウトで本文の finally に届かなくても、画面を閉じる前に差し替えを外す。
 // 差し替えを外してからワークフローを消す（消している途中の読み直しが、steps の無い 404 を差し替えに渡さない）。
-// 順序を hook の登録順に頼らないよう、1 つの afterEach にまとめる。
-test.afterEach(async ({ page }) => {
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  await closePhone();
-  await cleanup.run();
-});
+// 順序を hook の登録順に頼らないよう、1 つの afterEach にまとめる。前の段が失敗しても、後の段（ワークフローの削除）
+// まで試す（cleanupAll は全段を試してから、最初の誤りを投げる）。
+test.afterEach(async ({ page }) =>
+  cleanupAll(
+    () => page.unrouteAll({ behavior: "ignoreErrors" }),
+    () => closePhone(),
+    () => cleanup.run(),
+  ),
+);
 
 async function csrfHeaders(page: Page): Promise<Record<string, string>> {
   const csrf = (await page.context().cookies()).find((c) => c.name === "shiki_csrf")?.value ?? "";
