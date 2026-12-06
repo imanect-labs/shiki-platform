@@ -122,7 +122,8 @@ export function PresentMode({
   onClose: (index: number) => void;
 }) {
   // 発表で飛ばす（非表示の）スライドは送らない。index はこの発表する列の中の位置で持ち、
-  // ページ番号・開始位置・終了時の選択はデッキ全体の位置に読み替える（非表示も番号を取る）。
+  // ページ番号・番号の表示（n / 全枚数）・打った番号・開始位置・終了時の選択はデッキ全体の位置に
+  // 読み替える（非表示も番号を取る。スライドに出るページ番号と食い違わないように）。
   // 全部が非表示なら、何も映らないより全部を出す。
   const slides = React.useMemo(() => {
     const shown = deck.filter((s) => !s.hidden);
@@ -228,6 +229,18 @@ export function PresentMode({
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     };
   }, [toDeckIndex]);
+
+  // 終えたら、始める前にフォーカスのあった所（プレゼンのボタン・サムネイルなど）へ戻す（戻さないと
+  // フォーカスがページの先頭に落ち、キーボードで続けて操作できない）。最初の描画の時点で控える。
+  const [opener] = React.useState(() =>
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  React.useEffect(
+    () => () => {
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    },
+    [opener],
+  );
 
   const toggleFullscreen = () => {
     const el = rootRef.current;
@@ -540,7 +553,7 @@ export function PresentMode({
             <ChevronLeft className="size-5" aria-hidden />
           </ControlButton>
           <span className="min-w-[4.5rem] text-center text-sm tabular-nums text-white/80" data-testid="present-counter">
-            {typed ? `${typed}…` : `${index + 1} / ${slides.length}`}
+            {typed ? `${typed}…` : `${pageOf(slides[index])} / ${deck.length}`}
           </span>
           <ControlButton label="次のスライド" onClick={() => step(1)}>
             <ChevronRight className="size-5" aria-hidden />
@@ -681,8 +694,8 @@ export function PresentMode({
             <div className="text-right">
               <div className={PANEL_LABEL}>スライド</div>
               <div className="text-3xl font-semibold tabular-nums" data-testid="present-presenter-counter">
-                {index + 1}
-                <span className="text-xl font-medium text-white/50"> / {slides.length}</span>
+                {pageOf(slides[index])}
+                <span className="text-xl font-medium text-white/50"> / {deck.length}</span>
               </div>
             </div>
           </div>

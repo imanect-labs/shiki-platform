@@ -41,7 +41,6 @@ import {
   addSlide,
   duplicateSlide,
   moveSlideTo,
-  readSlideHtml,
   removeSlide,
   restoreSlide,
   setSlideHidden,
@@ -132,36 +131,58 @@ function SlideFilmstripImpl({
     else if (r.bottom > s.bottom) strip.scrollTop += r.bottom - s.bottom + 8;
   }, [selectedId]);
 
-  const focusThumb = (id: string) => {
-    requestAnimationFrame(() =>
-      stripRef.current?.querySelector<HTMLElement>(`[data-slide-id="${CSS.escape(id)}"]`)?.focus(),
-    );
+  /// サムネイルへフォーカスを移す。足したばかりのスライドはまだ描かれていないことがあるので、
+  /// 現れるまで数フレーム待つ。
+  const focusThumb = (id: string, frames = 6) => {
+    requestAnimationFrame(() => {
+      const el = stripRef.current?.querySelector<HTMLElement>(`[data-slide-id="${CSS.escape(id)}"]`);
+      if (el) el.focus();
+      else if (frames > 0) focusThumb(id, frames - 1);
+    });
   };
 
   const add = (afterId: string | null, html?: string) => {
     const id = addSlide(doc, afterId, html);
     onSelect(id);
+    return id;
   };
 
-  /// 編集中のスライドに触る操作の前に、エディタの未確定分を Yjs へ確定させる。
+  /// 編集中のスライドに触る操作の前に、エディタの未確定分を Yjs へ確定させる。続けて押した操作は
+  /// 前の描画の値を持つことがあるので、選択は最新の値で見る。
+  const selectedRef = React.useRef(selectedId);
+  React.useLayoutEffect(() => {
+    selectedRef.current = selectedId;
+  });
   const settle = async (id: string) => {
-    if (id === selectedId) await onFlush?.();
+    if (id === selectedRef.current) await onFlush?.();
   };
 
   // 削除の通知は 1 つだけ出す（続けて消すと同じ文言の通知が積み上がるため、前のものは閉じる。
   // 元に戻せるのは直近の削除）。
   const removeToastRef = React.useRef<{ dismiss: () => void } | null>(null);
+  // 削除は押した順に 1 件ずつ行う（確定を待つ間に次の削除が先に済むと、通知と「元に戻す」が
+  // 最後に消したものとずれる）。
+  const removing = React.useRef<Promise<void>>(Promise.resolve());
+  /// 削除を待っているスライド（続けて押したキーの対象・フォーカスの移り先から外す）。
+  const pendingRemoval = React.useRef(new Set<string>());
 
-  const remove = async (id: string) => {
-    const index = slides.findIndex((s) => s.id === id);
-    if (index < 0) return;
+  const remove = (id: string) => {
+    pendingRemoval.current.add(id);
+    const run = removing.current
+      .then(() => removeNow(id))
+      .finally(() => pendingRemoval.current.delete(id));
+    removing.current = run.catch(() => undefined);
+    return run;
+  };
+
+  const removeNow = async (id: string) => {
     await settle(id);
-    // 元に戻す用の控えは確定後の本文で取る（React の slides は確定前の値を持っている）。
-    const slide = { ...slides[index], html: readSlideHtml(doc, id) ?? slides[index].html };
+    // 位置・元に戻す用の控え（確定後の本文）・隣は、消す瞬間の文書から取る。
+    const removed = removeSlide(doc, id);
+    if (!removed) return;
+    const { index, slide, neighbor } = removed;
     // 消したら隣（次、無ければ前）を選ぶ。
-    const neighbor = slides[index + 1] ?? slides[index - 1];
-    removeSlide(doc, id);
-    if (neighbor) onSelect(neighbor.id);
+    if (neighbor) onSelect(neighbor);
     removeToastRef.current?.dismiss();
     const t = toast({
       description: (
@@ -189,6 +210,7 @@ function SlideFilmstripImpl({
     await settle(id);
     const next = duplicateSlide(doc, id);
     if (next) onSelect(next);
+    return next;
   };
 
   const toggleHidden = (slide: SlideData) => {
@@ -231,19 +253,24 @@ function SlideFilmstripImpl({
     if (!editable) return;
     if ((e.key === "Delete" || e.key === "Backspace") && slides.length > 0) {
       e.preventDefault();
+      // 続けて押すと、一覧はまだ消す前の並びのことがある。消すのを待っているものは除いて隣を決める。
+      const alive = slides.filter((s) => !pendingRemoval.current.has(s.id));
+      const at = alive.findIndex((s) => s.id === slide.id);
+      if (at < 0) return;
       void remove(slide.id);
-      const neighbor = slides[index + 1] ?? slides[index - 1];
+      const neighbor = alive[at + 1] ?? alive[at - 1];
       if (neighbor) focusThumb(neighbor.id);
       return;
     }
     if (mod && e.key.toLowerCase() === "d") {
       e.preventDefault();
-      void duplicate(slide.id);
+      // 選んだ側（足したスライド）へフォーカスも移す（続く Delete・矢印がそのスライドに掛かるように）。
+      void duplicate(slide.id).then((next) => next && focusThumb(next));
       return;
     }
     if (e.key === "Enter" && mod) {
       e.preventDefault();
-      add(slide.id);
+      focusThumb(add(slide.id));
     }
   };
 

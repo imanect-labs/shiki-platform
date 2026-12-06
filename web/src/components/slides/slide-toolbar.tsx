@@ -661,7 +661,7 @@ export function SlideToolbar({
                   <ChevronDown className="size-3.5 opacity-60" aria-hidden />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-52 overflow-y-auto" onCloseAutoFocus={(e) => e.preventDefault()}>
+              <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-52 overflow-y-auto" onCloseAutoFocus={keepCanvasFocus}>
                 {INSERT_GROUPS.map((ids, g) => (
                   <React.Fragment key={g}>
                     {g > 0 ? <DropdownMenuSeparator /> : null}

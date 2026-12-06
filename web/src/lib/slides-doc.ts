@@ -7,6 +7,7 @@
 
 import * as Y from "yjs";
 
+import type { SlideData } from "@/lib/slides-api";
 import { FOOTER_MAX_CHARS } from "@/lib/slides/design";
 import { DEFAULT_LAYOUT_ID, layoutHtml } from "@/lib/slides/layouts";
 
@@ -131,13 +132,56 @@ export function duplicateSlide(doc: Y.Doc, id: string): string | null {
   return ok ? newId : null;
 }
 
-/// スライドを削除する。
-export function removeSlide(doc: Y.Doc, id: string) {
+/// Y.Map のスライド 1 枚を素の JS へ読む（クライアント実装差に寛容・壊れた要素は落とす）。
+export function readSlide(entry: unknown): SlideData | null {
+  if (!(entry instanceof Y.Map)) return null;
+  const id = entry.get("id");
+  if (typeof id !== "string" || id.length === 0) return null;
+  const html = entry.get("html");
+  const notes = entry.get("notes");
+  const bgRaw = entry.get("bg");
+  let bg: Record<string, unknown> | null = null;
+  if (typeof bgRaw === "string" && bgRaw.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(bgRaw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        bg = parsed as Record<string, unknown>;
+      }
+    } catch {
+      bg = null;
+    }
+  }
+  return {
+    id,
+    html: html instanceof Y.Text ? html.toString() : typeof html === "string" ? html : "",
+    notes: notes instanceof Y.Text ? notes.toString() : typeof notes === "string" ? notes : "",
+    bg,
+    hidden: entry.get("hidden") === true,
+  };
+}
+
+/// スライドを削除する。消した位置・消す直前の中身（元に戻す用の控え）・隣（次、無ければ前）の id を返す。
+/// 位置と控えは消す瞬間の文書から取る（画面の一覧は続けて消すと古くなる）。無ければ null。
+export function removeSlide(
+  doc: Y.Doc,
+  id: string,
+): { index: number; slide: SlideData; neighbor: string | null } | null {
+  let removed: { index: number; slide: SlideData; neighbor: string | null } | null = null;
   doc.transact(() => {
     const arr = slidesArray(doc);
     const at = indexOfSlide(arr, id);
-    if (at >= 0) arr.delete(at, 1);
+    const slide = at >= 0 ? readSlide(arr.get(at)) : null;
+    if (!slide) return;
+    const idAt = (i: number) => {
+      const entry = i >= 0 && i < arr.length ? arr.get(i) : null;
+      const value = entry instanceof Y.Map ? entry.get("id") : null;
+      return typeof value === "string" ? value : null;
+    };
+    const neighbor = idAt(at + 1) ?? idAt(at - 1);
+    arr.delete(at, 1);
+    removed = { index: at, slide, neighbor };
   }, LOCAL_ORIGIN);
+  return removed;
 }
 
 /// 削除したスライドを元の位置へ戻す（削除の「元に戻す」）。同じ id が既にあれば何もしない。

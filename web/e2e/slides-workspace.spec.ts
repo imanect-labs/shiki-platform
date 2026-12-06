@@ -94,6 +94,66 @@ test("レイアウト追加・複製・削除の取り消し・テーマ・挿�
   await expect(page.getByTestId("slide-notes-input")).toHaveValue(note, { timeout: 20_000 });
 });
 
+test("サムネイルのキー操作: 複製・追加した側へフォーカスが移り、続けて消しても直前の削除が元の位置に戻る", async ({
+  page,
+}) => {
+  await newDeck(page);
+  const ids = () => thumbs(page).evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.slideId));
+  await thumbs(page).nth(0).click();
+  // 複製・追加したスライドが選ばれ、フォーカスもそこへ移る（続く Delete が元のスライドに掛からない）。
+  await page.keyboard.press("ControlOrMeta+D");
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(thumbs(page).nth(1)).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(3);
+  await expect(thumbs(page).nth(2)).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(4);
+  await expect(thumbs(page).nth(3)).toBeFocused();
+  const before = await ids();
+
+  // 先頭から続けて 3 枚消す → 「元に戻す」は最後に消したものを、消した位置（先頭）へ戻す。
+  await thumbs(page).nth(0).click();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Delete", { delay: 30 });
+  await expect(thumbs(page)).toHaveCount(1);
+  await expect.poll(ids).toEqual([before[3]]);
+  // 削除の通知は最後の 1 つだけ残る（前のものは閉じる）。
+  await expect(page.getByTestId("slide-undo-remove")).toHaveCount(1);
+  await expect(page.getByTestId("slide-undo-remove").locator("..")).toContainText("スライド 1 を削除しました");
+  await page.getByTestId("slide-undo-remove").click();
+  await expect.poll(ids).toEqual([before[2], before[3]]);
+  await expect(thumbs(page).nth(0)).toHaveAttribute("aria-selected", "true");
+});
+
+test("キャンバスのキー操作: Esc は編集の確定→選択の解除、⌘B は選んだ要素全体へ、PageDown で次のスライド", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(2);
+  await thumbs(page).nth(0).click();
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await expect(h1).toHaveAttribute("contenteditable", "true");
+  // 1 回目の Esc で文字の編集を終え（要素は選んだまま）、2 回目で選択を外す。
+  await page.keyboard.press("Escape");
+  await expect(h1).not.toHaveAttribute("contenteditable", "true");
+  await expect(page.getByTestId("slide-element-delete")).toBeEnabled();
+  // 選んだだけの見出しへの ⌘B は、要素全体の太さを切り替える（見出しは既定で太字なので細くなる）。
+  await page.keyboard.press("ControlOrMeta+B");
+  await expect(h1).toHaveCSS("font-weight", "400");
+  await page.keyboard.press("ControlOrMeta+B");
+  await expect(h1).toHaveCSS("font-weight", "700");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("slide-element-delete")).toBeDisabled();
+  // キャンバスにフォーカスがあっても PageDown / PageUp でスライドを送れる。
+  await page.keyboard.press("PageDown");
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("PageUp");
+  await expect(thumbs(page).nth(0)).toHaveAttribute("aria-selected", "true");
+});
+
 test("編集中（未確定）の文字も複製に写る", async ({ page }) => {
   const canvas = await newDeck(page);
   const title = uniqueName("編集中");
@@ -111,6 +171,40 @@ test("編集中（未確定）の文字も複製に写る", async ({ page }) => 
   // 元のスライドにも同じ内容が確定している。
   await thumbs(page).nth(0).click();
   await expect(canvas.locator("h1").first()).toHaveText(title, { timeout: 15_000 });
+});
+
+test("書いている途中の文字は、要素を離れなくても保存され、再読込しても残る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const title = uniqueName("途中");
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type(title);
+  // 手を止めて保存が走った後も、キャレットはそのままの位置で書き続けられる。
+  await page.waitForTimeout(800);
+  await page.keyboard.type("の続き");
+  await expect(h1).toHaveText(`${title}の続き`);
+  // 要素を離れる前から、一覧のサムネイルに出る（＝文書に入っている）。
+  const thumbH1 = page
+    .getByTestId("slide-filmstrip")
+    .frameLocator('[data-testid="slide-frame"] iframe')
+    .first()
+    .locator("h1");
+  await expect(thumbH1).toHaveText(`${title}の続き`, { timeout: 10_000 });
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await expect(canvas.locator("h1").first()).toHaveText(`${title}の続き`, { timeout: 20_000 });
+
+  // 書き終えた後の取り消し 1 回で、書く前に戻る（途中の保存が取り消しの記録を崩さない）。
+  await canvas.locator("h1").first().dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("追記");
+  await page.waitForTimeout(800);
+  await page.keyboard.press("Escape");
+  await expect(canvas.locator("h1").first()).toHaveText(`${title}の続き追記`);
+  await canvas.locator("h1").first().click();
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(canvas.locator("h1").first()).toHaveText(`${title}の続き`);
 });
 
 test("外から貼り付けた文字は強調と改行だけを残し、元の書式・表・画像を持ち込まない", async ({ page }) => {
@@ -472,21 +566,27 @@ test("発表でスキップしたスライドは一覧で薄く示し、プレ�
   await expect(thumbs(page).nth(1)).toHaveAccessibleName("スライド 2（発表でスキップ）");
   await expect(page.getByTestId("slide-thumb-hidden")).toHaveCount(1);
 
-  // プレゼンでは 2 枚目を飛ばす（枚数も発表する分だけ）。
+  // プレゼンでは 2 枚目を飛ばす。番号はスライドに出るページ番号で数える（飛ばしたものも番号を取る）。
   await page.getByTestId("slide-present").click();
   const counter = page.getByTestId("present-counter");
   await expect(page.getByTestId("present-mode")).toBeVisible();
   await page.keyboard.press("Home");
-  await expect(counter).toHaveText("1 / 2");
+  await expect(counter).toHaveText("1 / 3");
   await page.keyboard.press("ArrowRight");
-  await expect(counter).toHaveText("2 / 2");
-  // 打った番号はスライドに出るページ番号で読む（飛ばした 2 を打てば、次に発表する 3 へ）。
+  await expect(counter).toHaveText("3 / 3");
+  // 発表者ビューの番号と「次のスライド」も同じ数え方。
+  await page.keyboard.press("Home");
+  await page.keyboard.press("p");
+  await expect(page.getByTestId("present-presenter-counter")).toHaveText("1 / 3");
+  await expect(page.getByTestId("present-presenter-view")).toContainText("次のスライド（3）");
+  await page.keyboard.press("p");
+  // 打った番号もページ番号で読む（飛ばした 2 を打てば、次に発表する 3 へ）。
   for (const typed of ["3", "2"]) {
     await page.keyboard.press("Home");
-    await expect(counter).toHaveText("1 / 2");
+    await expect(counter).toHaveText("1 / 3");
     await page.keyboard.type(typed);
     await page.keyboard.press("Enter");
-    await expect(counter).toHaveText("2 / 2");
+    await expect(counter).toHaveText("3 / 3");
   }
   // 終えると、最後に映していたスライド（デッキの 3 枚目）が選ばれている。
   await page.mouse.move(400, 400);

@@ -116,6 +116,8 @@ export type SandboxMessage =
   /// キャンバスを押した・Escape を押した（iframe の中の操作は親に届かないので、親のポップオーバーを
   /// 閉じるのに使う）。
   | { type: "canvas:dismiss" }
+  /// キャンバスで PageUp / PageDown を押した（前・次のスライドへ。iframe の中のキーは親に届かない）。
+  | { type: "canvas:page"; delta: -1 | 1 }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   | { type: "export:error"; message: string }
