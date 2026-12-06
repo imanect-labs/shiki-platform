@@ -202,7 +202,12 @@ export const ADAPTED_VARS = [
   "--slide-accent-soft",
   "--slide-accent",
   "--slide-accent-fg",
+  "--slide-panel",
+  "--slide-panel-fg",
 ] as const;
+
+/// 色面（左右分割の左・強調カード）と地を見分けられるコントラスト。
+const DISTINCT = 1.5;
 
 /// スライドに指定した地の色に合わせた、文字・面・罫線・アクセントの変数（CSS 宣言の列・末尾の `;` なし）。
 /// テーマの色がその地でそのまま読めるなら空。読めない（淡い地向けのテーマに濃い地・濃い地向けのテーマに
@@ -215,7 +220,9 @@ export function bgTextVars(theme: SlideTheme, bg: string | undefined): string {
   const readable = (c: string) => contrast(hexRgb(c), rgb) >= READABLE;
   const textOk = [theme.fg, theme.heading, theme.muted].every(readable);
   const accentOk = readable(theme.accent) && contrast(hexRgb(theme.accent), hexRgb(theme.accentSoft)) >= READABLE;
-  if (textOk && accentOk) return "";
+  const themePanel = theme.panel ?? theme.accent;
+  const panelOk = contrast(hexRgb(themePanel), rgb) >= DISTINCT;
+  if (textOk && accentOk && panelOk) return "";
   const ground = toHex(rgb);
   // 白と濃紺のうち、地とのコントラストが高い方を文字の芯にする。
   const ink = contrast(rgb, [255, 255, 255]) >= contrast(rgb, [15, 23, 42]) ? "#ffffff" : "#0f172a";
@@ -252,6 +259,20 @@ export function bgTextVars(theme: SlideTheme, bg: string | undefined): string {
   const accentFg = contrast(accentRgb, hexRgb(theme.accentFg)) >= READABLE
     ? theme.accentFg
     : contrast(accentRgb, rgb) >= contrast(accentRgb, hexRgb(ink)) ? ground : ink;
+  // 色面が地と同じ色だと溶けて境目が消える。色味を残したまま、暗い地では明るく・それ以外では暗く寄せて
+  // 地から離す（色面の上の文字は、離した色面で読める側にする）。
+  let panel = themePanel;
+  if (!panelOk) {
+    const apart = luminance(rgb) < 0.05 ? "#ffffff" : "#000000";
+    for (let t = 0.05; t <= 1 && contrast(hexRgb(panel), rgb) < DISTINCT; t += 0.05) {
+      panel = mixHex(themePanel, apart, t);
+    }
+  }
+  const panelRgb = hexRgb(panel);
+  const themePanelFg = theme.panelFg ?? theme.accentFg;
+  const panelFg = contrast(panelRgb, hexRgb(themePanelFg)) >= READABLE
+    ? themePanelFg
+    : contrast(panelRgb, [255, 255, 255]) >= contrast(panelRgb, [15, 23, 42]) ? "#ffffff" : "#0f172a";
   const values: Record<(typeof ADAPTED_VARS)[number], string> = {
     "--slide-heading": textOk ? theme.heading : ink,
     "--slide-fg": fg,
@@ -262,6 +283,8 @@ export function bgTextVars(theme: SlideTheme, bg: string | undefined): string {
     "--slide-accent-soft": accentSoft,
     "--slide-accent": accent,
     "--slide-accent-fg": accentFg,
+    "--slide-panel": panel,
+    "--slide-panel-fg": panelFg,
   };
   return ADAPTED_VARS.map((k) => `${k}:${values[k]}`).join(";");
 }
