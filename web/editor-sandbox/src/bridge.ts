@@ -141,7 +141,8 @@ export function acceptPort(onMessage: (msg: HostMessage) => void): Promise<Messa
   return new Promise((resolve) => {
     window.addEventListener("message", function once(ev: MessageEvent) {
       const data = ev.data as { type?: string } | null;
-      if (data?.type !== "shiki:editor-port" || !ev.ports[0]) return;
+      // 親（この iframe を置いたアプリ）からの port だけを受ける。
+      if (ev.source !== window.parent || data?.type !== "shiki:editor-port" || !ev.ports[0]) return;
       window.removeEventListener("message", once);
       const port = ev.ports[0];
       port.onmessage = (e: MessageEvent) => onMessage(e.data as HostMessage);
