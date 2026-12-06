@@ -114,12 +114,14 @@ test.describe("チャットのモデル選択", () => {
   });
 });
 
-/// Radix のメニュー・ダイアログが閉じきった後のフォーカス処理（`onCloseAutoFocus`）が済んだ回数を数える。
+/// Radix のメニュー（`role="menu"`）が閉じきった後のフォーカス処理（`onCloseAutoFocus`）が済んだ回数を数える。
 ///
 /// Radix は中身を DOM から外した後の `setTimeout(0)` で `focusScope.autoFocusOnUnmount` を送り、同じ処理の中で
 /// （止められていなければ）トリガへフォーカスを戻す。送った時点で積んだマイクロタスクはその処理の後に走るので、
 /// 数が増えた時点でフォーカスの移動は済んでいる。メニューが消えたこと（`role=menu` が 0 件）だけでは、この処理の
-/// 前に検査を通ってしまう（#1461）。Radix がこの名前を変えたら数が増えず、待つ所で落ちる（黙って通らない）。
+/// 前に検査を通ってしまう（#1461）。このイベントは閉じた中身の要素そのもの（FocusScope の入れ物）に送られるので、
+/// `role="menu"` の要素に送られたものだけを数える（ダイアログ・別の面が閉じても数えない）。Radix がこの名前を
+/// 変えたら数が増えず、待つ所で落ちる（黙って通らない）。
 async function countCloseAutoFocus(page: Page) {
   await page.addInitScript(() => {
     const w = window as unknown as { __closeAutoFocus: number };
@@ -127,7 +129,12 @@ async function countCloseAutoFocus(page: Page) {
     const dispatch = EventTarget.prototype.dispatchEvent;
     EventTarget.prototype.dispatchEvent = function (event: Event) {
       const result = dispatch.call(this, event);
-      if (event.type === "focusScope.autoFocusOnUnmount") queueMicrotask(() => (w.__closeAutoFocus += 1));
+      if (
+        event.type === "focusScope.autoFocusOnUnmount" &&
+        this instanceof Element &&
+        this.getAttribute("role") === "menu"
+      )
+        queueMicrotask(() => (w.__closeAutoFocus += 1));
       return result;
     };
   });
