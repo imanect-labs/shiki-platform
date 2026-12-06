@@ -28,7 +28,7 @@
 
 use std::time::{Duration, Instant};
 
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgPool};
 use storage::event::{
     claim_undelivered, gc_delivered_registered, mark_delivered, mark_delivered_seq, mark_processed,
@@ -59,10 +59,11 @@ impl IsolatedDb {
             .execute(&admin)
             .await
             .expect("create database");
-        let url = format!("{}/{name}", base.rsplit_once('/').expect("db url").0);
+        // 接続先・認証・TLS などの設定は元の URL のまま、DB 名だけを差し替える。
+        let options: PgConnectOptions = base.parse().expect("db url");
         let pool = PgPoolOptions::new()
             .max_connections(6)
-            .connect(&url)
+            .connect_with(options.database(&name))
             .await
             .expect("connect isolated");
         sqlx::migrate!("../../migrations")
@@ -613,6 +614,149 @@ async fn hinted_claim_skips_scans_when_idle_and_still_sees_late_commits() {
         vec![e2],
         "後からコミットした小さい id の行も届く"
     );
+    drop(pool);
+    db.drop_db().await;
+}
+
+/// 別のコンシューマの claim が掴んでいる行を `SKIP LOCKED` で飛ばした空振りでは「全て配送済み」と確定せず、
+/// 掴んでいた Tx が終われば次の claim で届く（下限 0 の全走査を待たない）。
+///
+/// 掴んだ Tx の xid は空振りの材料（前回の `ClaimProbe`）より後に振られるので、xid の推論だけでは確定して
+/// しまっていた（record_stream_it の「outbox の採番が収束しない」・#1540）。
+///
+/// xid の推論が「確定してよい」と言う状態を、ロックを握っている間に必ず作る。同じ PostgreSQL の別の DB で
+/// 古い Tx が走っていると `pg_snapshot_xmin` が進まず、実際の材料だけでは確定の条件に届かないまま
+/// 成功し得る（確かめたいロックなしの未配送の確認を一度も通らない）。そこで、この `seq` の最初の材料を
+/// 「とうに終わった Tx しか無かった時点」（xmin = xmax = 0）として先に与える。以後の実際の材料は必ず
+/// `xmin ≥ 0` かつ最初の材料と異なるので、空振りのたびに確定の条件を満たす。
+#[tokio::test]
+async fn hinted_claim_does_not_settle_past_a_row_another_consumer_holds() {
+    let Some(db) = IsolatedDb::create().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let (other, consumer) = ("holder", "hinted");
+    {
+        let mut tx = pool.begin().await.unwrap();
+        register_consumer(&mut tx, other).await.unwrap();
+        register_consumer(&mut tx, consumer).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let hints = storage::event::ClaimHints::default();
+    let e1 = insert_event(&pool, &tenant).await;
+    let probe_now = || async {
+        let mut conn = pool.acquire().await.unwrap();
+        storage::event::claim_probe(&mut conn).await.unwrap()
+    };
+    // もう一方のコンシューマが行を掴む（claim 中の Tx）。
+    let mut holder = pool.begin().await.unwrap();
+    let got: Vec<i64> = claim_undelivered(&mut holder, other, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(got, vec![e1], "もう一方のコンシューマが行を掴む");
+    let first = storage::event::ClaimProbe {
+        seq: e1,
+        xmin: 0,
+        xmax: 0,
+    };
+    hints.observe(consumer, first, 0, &[], 100);
+    for _ in 0..5 {
+        let p = probe_now().await;
+        assert_eq!(p.seq, e1);
+        assert!(p.xmin >= first.xmax && p != first, "確定の条件を満たす");
+        assert!(
+            hinted(&pool, &hints, consumer).await.is_empty(),
+            "掴まれている間は飛ばす"
+        );
+        assert_ne!(
+            hints.plan(consumer, probe_now().await),
+            storage::event::ClaimPlan::Skip,
+            "飛ばした行が未配送のまま「全て配送済み」と確定しない"
+        );
+    }
+    mark_delivered(&mut holder, other, &[e1]).await.unwrap();
+    holder.commit().await.unwrap();
+    assert_eq!(
+        hinted(&pool, &hints, consumer).await,
+        vec![e1],
+        "掴んでいた Tx が終われば次の claim で届く"
+    );
+    // 届いた後は確定の条件を満たす空振りで確定し、走査を止める。
+    assert!(hinted(&pool, &hints, consumer).await.is_empty());
+    assert!(hinted(&pool, &hints, consumer).await.is_empty());
+    assert_eq!(
+        hints.plan(consumer, probe_now().await),
+        storage::event::ClaimPlan::Skip,
+        "配送し終えたら確定する"
+    );
+    drop(pool);
+    db.drop_db().await;
+}
+
+/// 飛ばした未配送の行が範囲の先頭側（[`hinted_claim_does_not_settle_past_a_row_another_consumer_holds`]）
+/// ではなく、先頭の数十行より後ろにあっても見落とさない（未配送の確認は先頭の一部を見た後、末尾から探す）。
+#[tokio::test]
+async fn hinted_claim_does_not_settle_past_a_held_row_beyond_the_head() {
+    let Some(db) = IsolatedDb::create().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let (other, consumer) = ("holder", "hinted");
+    {
+        let mut tx = pool.begin().await.unwrap();
+        register_consumer(&mut tx, other).await.unwrap();
+        register_consumer(&mut tx, consumer).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let hints = storage::event::ClaimHints::default();
+    let mut ids = Vec::new();
+    for _ in 0..80 {
+        ids.push(insert_event(&pool, &tenant).await);
+    }
+    let last = *ids.last().unwrap();
+    // この consumer は最後の 1 行を除いて配送済み。
+    {
+        let mut tx = pool.begin().await.unwrap();
+        mark_delivered(&mut tx, consumer, &ids[..ids.len() - 1])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let mut holder = pool.begin().await.unwrap();
+    let got = claim_undelivered(&mut holder, other, 1000).await.unwrap();
+    assert!(got.iter().any(|e| e.id == last), "もう一方が最後の行を掴む");
+    // 最初の材料を「とうに終わった Tx しか無かった時点」として与える（上のテストと同じ理由）。
+    hints.observe(
+        consumer,
+        storage::event::ClaimProbe {
+            seq: last,
+            xmin: 0,
+            xmax: 0,
+        },
+        0,
+        &[],
+        100,
+    );
+    for _ in 0..3 {
+        assert!(hinted(&pool, &hints, consumer).await.is_empty());
+        let probe = {
+            let mut conn = pool.acquire().await.unwrap();
+            storage::event::claim_probe(&mut conn).await.unwrap()
+        };
+        assert_eq!(probe.seq, last);
+        assert_ne!(
+            hints.plan(consumer, probe),
+            storage::event::ClaimPlan::Skip,
+            "先頭より後ろの飛ばした行も見落とさない"
+        );
+    }
+    holder.rollback().await.unwrap();
+    assert_eq!(hinted(&pool, &hints, consumer).await, vec![last]);
     drop(pool);
     db.drop_db().await;
 }

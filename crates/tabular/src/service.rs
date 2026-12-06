@@ -348,12 +348,13 @@ impl TabularService {
         trace_id: Option<&str>,
     ) -> Result<PatchApplied, TabularError> {
         // 現在の版を確認（editor でなくとも get_metadata は viewer で通るが、
-        // 実際の書込は update_file_content_internal が editor を強制する）。
+        // 実際の書込は update_file_content_from_base が editor を強制する）。
         let node = self.storage.get_metadata(ctx, file_id, trace_id).await?;
         if node.kind != NodeKind::File {
             return Err(TabularError::NotFound(format!("file {file_id}")));
         }
-        // 楽観ロック: base_rev が現在の版と一致しなければ競合（黙って上書きしない）。
+        // 楽観ロック: base_rev が現在の版と一致しなければ競合（黙って上書きしない）。ここは CSV を読む前に早く断る
+        // ための確認で、守りの本体は下の書き込み（版を行ロックの中で確かめ直す）。
         if node.version != base_rev {
             return Err(TabularError::RevConflict {
                 base: base_rev,
@@ -373,10 +374,13 @@ impl TabularService {
         let dialect = self.dialect(&original.text).await;
         let result = apply_patches_with(original.text.as_bytes(), ops, &dialect)?;
         let csv = encode_back(&result.csv, &original)?;
+        // 書き込みは base_rev の版のときだけ（行を押さえてから比べる）。上の確認からここまでの間に別の保存が
+        // 入っていれば、上書きせずに競合で返す（同時保存で片方の編集が消えない・#628）。
         let updated = self
             .storage
-            .update_file_content_internal(ctx, file_id, &csv, "text/csv", trace_id)
-            .await?;
+            .update_file_content_from_base(ctx, file_id, base_rev, &csv, "text/csv", trace_id)
+            .await
+            .map_err(|e| rev_conflict_from(e, base_rev))?;
         Ok(PatchApplied {
             node_id: updated.id,
             name: updated.name.clone(),
@@ -602,6 +606,18 @@ fn decode_csv(bytes: &[u8]) -> Result<textenc::Decoded, TabularError> {
     textenc::decode_text(bytes).map_err(|_| TabularError::NotText(NOT_TEXT_CSV.into()))
 }
 
+/// 版の条件付きの書き込みが版の違いで断られたら、編集の競合（[`TabularError::RevConflict`]・今の版つき）にする。
+/// ほかのストレージのエラーはそのまま。
+fn rev_conflict_from(e: storage::StorageError, base_rev: i64) -> TabularError {
+    match e {
+        storage::StorageError::VersionConflict { current } => TabularError::RevConflict {
+            base: base_rev,
+            current,
+        },
+        other => other.into(),
+    }
+}
+
 /// 編集した CSV（UTF-8）を、元の文字コードと BOM で書き戻す。元の文字コードに無い文字は書かない
 /// （`&#…;` に置き換えて中身を黙って変えない）。
 fn encode_back(csv: &[u8], original: &textenc::Decoded) -> Result<Vec<u8>, TabularError> {
@@ -653,6 +669,22 @@ mod tests {
                 encoding.name()
             );
         }
+    }
+
+    /// 条件付きの書き込みが版の違いで断られたら RevConflict（今の版つき）。ほかのエラーは Storage のまま。
+    #[test]
+    fn version_conflict_on_write_becomes_rev_conflict() {
+        assert!(matches!(
+            rev_conflict_from(storage::StorageError::VersionConflict { current: 7 }, 5),
+            TabularError::RevConflict {
+                base: 5,
+                current: 7
+            }
+        ));
+        assert!(matches!(
+            rev_conflict_from(storage::StorageError::Forbidden, 5),
+            TabularError::Storage(storage::StorageError::Forbidden)
+        ));
     }
 
     #[test]
