@@ -6,6 +6,7 @@ shard の割り当てを誤ると、テストが黙ってどの shard でも回�
 
 import importlib.util
 import json
+import math
 import re
 import subprocess
 import sys
@@ -110,6 +111,77 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(sorted(tests_of(matrix)), sorted(tests))
         self.assertEqual(len(tests_of(matrix)), len(set(tests_of(matrix))))
 
+    def test_small_selected_run_stays_one_shard(self):
+        timings = {ci_shards.COVERAGE_UNIT: 140.0, "a_it": 200.0, "b_it": 300.0}
+        self.assertEqual(ci_shards.coverage_matrix(False, ["a_it", "b_it"], timings),
+                         [{"shard": 1, "total": 1, "args": ""}])
+
+    def test_large_selected_run_is_split_like_a_full_run(self):
+        tests = [f"t{i}_it" for i in range(40)]
+        timings = {ci_shards.COVERAGE_UNIT: 140.0, **{t: 30.0 for t in tests}}  # 合計 1340 秒
+        matrix = ci_shards.coverage_matrix(False, tests, timings)
+        self.assertEqual(len(matrix), math.ceil(1340 / ci_shards.COVERAGE_SHARD_TARGET))
+        self.assertTrue(all(m["total"] == len(matrix) for m in matrix))
+        self.assertTrue(matrix[0]["args"].startswith("--lib --bins"))
+        self.assertTrue(all("--lib" not in m["args"] for m in matrix[1:]))
+        self.assertEqual(sorted(tests_of(matrix)), sorted(tests))
+        self.assertEqual(len(tests_of(matrix)), len(set(tests_of(matrix))))
+
+    def test_selected_split_is_capped(self):
+        tests = [f"t{i}_it" for i in range(100)]
+        matrix = ci_shards.coverage_matrix(False, tests, {t: 100.0 for t in tests})
+        self.assertEqual(len(matrix), ci_shards.COVERAGE_SHARDS)
+        self.assertEqual(sorted(tests_of(matrix)), sorted(tests))
+
+    def test_duplicate_test_target_names_are_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for f in ("crates/a/tests/x_it.rs", "crates/b/tests/x_it.rs", "crates/b/tests/y_it.rs"):
+                (root / f).parent.mkdir(parents=True, exist_ok=True)
+                (root / f).write_text("")
+            members = {"a": {"dir": "crates/a"}, "b": {"dir": "crates/b"}}
+            errors = ci.duplicate_test_target_errors(root, members)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("x_it（a, b）", errors[0])
+
+    def test_explicit_test_targets_are_listed_and_checked_for_duplicates(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "crates/a/tests").mkdir(parents=True)
+            (root / "crates/b/tests").mkdir(parents=True)
+            (root / "crates/a/tests/x_it.rs").write_text("")
+            (root / "crates/b/tests/other.rs").write_text("")
+            (root / "crates/a/Cargo.toml").write_text('[package]\nname = "a"\n')
+            (root / "crates/b/Cargo.toml").write_text(
+                '[package]\nname = "b"\nautotests = false\n\n[[test]]\nname = "x_it"\npath = "tests/other.rs"\n')
+            members = {"a": {"dir": "crates/a"}, "b": {"dir": "crates/b"}}
+            # b は autotests = false なので tests/other.rs は名前にならず、[[test]] の x_it が入る。
+            self.assertEqual(ci_shards.crate_test_targets(root, "crates/b"), ["x_it"])
+            self.assertEqual(ci_shards.integration_tests(root, members), ["x_it"])
+            errors = ci.duplicate_test_target_errors(root, members)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("x_it（a, b）", errors[0])
+
+    def test_files_of_explicit_targets_are_not_auto_discovered_again(self):
+        # 自動検出が有効なまま `[[test]]` で別名を付けたファイル（tests/*.rs・tests/<名前>/main.rs）は、
+        # Cargo では明示名の target だけになる。旧名を列挙すると `--test 旧名` で Cargo が落ちる。
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "crates/a/tests/nested").mkdir(parents=True)
+            for f in ("original.rs", "nested/main.rs", "plain_it.rs", "named.rs"):
+                (root / "crates/a/tests" / f).write_text("")
+            (root / "crates/a/Cargo.toml").write_text(
+                '[package]\nname = "a"\n\n'
+                '[[test]]\nname = "renamed"\npath = "tests/original.rs"\n\n'
+                '[[test]]\nname = "other"\npath = "tests/nested/main.rs"\n\n'
+                '[[test]]\nname = "named"\n')
+            self.assertEqual(ci_shards.crate_test_targets(root, "crates/a"), ["named", "other", "plain_it", "renamed"])
+            # 別のクレートに実在する original があっても重複にはならない。
+            (root / "crates/b/tests").mkdir(parents=True)
+            (root / "crates/b/tests/original.rs").write_text("")
+            members = {"a": {"dir": "crates/a"}, "b": {"dir": "crates/b"}}
+            self.assertEqual(ci.duplicate_test_target_errors(root, members), [])
+
     def test_integration_tests_follow_cargo_auto_discovery(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -205,6 +277,30 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(sorted(specs_of(mats["e2e_matrix"])), ci_shards.e2e_specs(self.tracked))
         self.assertEqual(len(mats["coverage_matrix"]), ci_shards.COVERAGE_SHARDS)
         json.dumps(mats)
+
+    def test_selected_coverage_targets_follow_the_selected_packages(self):
+        # storage を変えた PR: 依存するクレートが多く選ばれ、coverage は shard に分かれる（1 ジョブだと 45 分に当たっていた）。
+        storage = self.members["shiki-storage"]["dir"]
+        sel = ci.select(self.members, [f"{storage}/src/lib.rs"])
+        targets = ci.coverage_targets(REPO, self.members, sel)
+        self.assertIn("storage_it", targets)
+        self.assertTrue({t for _, t in ci.ALWAYS_RUN} <= set(targets))
+        # changes ジョブが ci.yml へ渡す matrix（shard_matrices の出力）で確かめる。
+        matrix = ci.shard_matrices(REPO, self.members, self.tracked, {**sel, "compose": False})["coverage_matrix"]
+        self.assertGreater(len(matrix), 1)
+        self.assertTrue(all(m["total"] == len(matrix) for m in matrix))
+        self.assertTrue(matrix[0]["args"].startswith("--lib --bins"))
+        self.assertLessEqual(len(matrix), ci_shards.COVERAGE_SHARDS)
+        self.assertEqual(sorted(tests_of(matrix)), targets)
+        # 葉に近いクレート 1 つの PR は今までどおり 1 shard（`-p` の軽い経路）。
+        jtd = self.members["shiki-jtd"]["dir"]
+        sel = ci.select(self.members, [f"{jtd}/src/lib.rs"])
+        mats = ci.shard_matrices(REPO, self.members, self.tracked, {**sel, "compose": False})
+        self.assertEqual(mats["coverage_matrix"], [{"shard": 1, "total": 1, "args": ""}])
+
+    def test_integration_test_target_names_are_unique_in_the_workspace(self):
+        # coverage の `--workspace --test <名前>` が選んでいないクレートの同名 target まで回さないように。
+        self.assertEqual(ci.duplicate_test_target_errors(REPO, self.members), [])
 
     def test_selected_specs_are_split_and_empty_selection_runs_everything(self):
         sel = {"compose": True, "e2e_all": False, "e2e": ["a.spec.ts", "b.spec.ts"], "full": False}
