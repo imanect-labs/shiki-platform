@@ -8,6 +8,16 @@ fn r(html: &str) -> Rendered {
     render(html, &base(), 1, 12_000, &HashMap::new())
 }
 
+/// スレッドの CPU 時計（`CLOCK_THREAD_CPUTIME_ID`）を `nix` が公開する OS か。`cpu_time` の分岐と同じ条件。
+const HAS_THREAD_CPU_CLOCK: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "dragonfly"
+));
+
 /// `f` に掛かった、このスレッドの CPU 時間。
 ///
 /// 壁時計で測ると、並列で走る他のテストに CPU を取られて待った時間まで数え、混んだ CI で上限を越える
@@ -52,6 +62,8 @@ fn cpu_time<T>(f: impl FnOnce() -> T) -> (T, std::time::Duration) {
 /// 作り、測るのは `run` だけにする（入力作りの線形の費用で、`run` の二乗の費用を薄めない）。
 /// 小さい方は初回だけの費用（確保・遅延初期化）が乗らないよう、先に 1 度回してから最小値を取る。
 /// 比だけでは両方の件数で同じ倍率で遅くなる回帰を見逃すので、大きい方の CPU 時間に `limit` の上限も課す。
+/// 比の判定はスレッドの CPU 時計で測れるときだけ行う。壁時計に代わる OS では、片方の計測にだけ
+/// 他のテストの待ち時間が入ると比が崩れるため、`limit` の上限だけを確かめる（CI の Linux では両方）。
 fn assert_scales_linearly<I, T>(
     n: usize,
     limit: std::time::Duration,
@@ -66,7 +78,7 @@ fn assert_scales_linearly<I, T>(
     let t_small = t_small.min(t_small2);
     let (large, t_large) = cpu_time(|| run(&large_in));
     assert!(
-        t_large < t_small * SCALE * 2,
+        !HAS_THREAD_CPU_CLOCK || t_large < t_small * SCALE * 2,
         "{n} 件で {t_small:?}、{} 件で {t_large:?}（{:.1} 倍。線形なら約 {SCALE} 倍）",
         n * SCALE as usize,
         t_large.as_secs_f64() / t_small.as_secs_f64()
