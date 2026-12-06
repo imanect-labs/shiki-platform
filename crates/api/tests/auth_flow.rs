@@ -297,6 +297,7 @@ fn config_with(idp_base: &str, cors: Vec<String>) -> AppConfig {
             max_connections: 1,
         },
         auth: AuthConfig {
+            directory_ldap_allowed_hosts: vec![],
             // ブラウザ向け authorize/end-session は公開 issuer 由来。
             issuer: ISSUER.into(),
             // token 交換・JWKS はモック IdP（内部 base）へ向ける。
@@ -1336,6 +1337,10 @@ async fn spawn_idp_with_admin() -> String {
                 },
             ),
         )
+        .route(
+            "/admin/realms/shiki/components",
+            get(|| async { Json(json!([])) }),
+        )
         .route("/admin/realms/shiki/users", {
             let created_post = created.clone();
             let created_get = created.clone();
@@ -1514,6 +1519,63 @@ async fn admin_tenant_lifecycle_end_to_end() {
             .await
             .unwrap();
     assert_eq!(days, 30, "拒否された値で上書きされない");
+    // 変更は監査に 1 行だけ残る（拒否した値は残さない・#460）。
+    let rows: Vec<(String, serde_json::Value, bool)> = sqlx::query_as(
+        "SELECT actor, metadata, chained FROM audit_log \
+         WHERE tenant_id = $1 AND action = 'tenant.workflow_retention.set'",
+    )
+    .bind(&tenant_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "成功した 1 回だけが監査に残る: {rows:?}");
+    let (actor, metadata, chained) = &rows[0];
+    assert!(
+        actor.starts_with("provisioner:"),
+        "運用者のクライアントが記録者"
+    );
+    assert!(*chained, "設定の変更はチェーンに連結する");
+    assert_eq!(
+        metadata,
+        &serde_json::json!({"retention_days": 30, "previous": 90})
+    );
+
+    // --- 自律ポリシ（#350）: 204・変更は監査に残る（#460）。 ---
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/admin/tenants/{tenant_id}/autonomous-policy"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"allow_bypass": false}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let (actor, metadata): (String, serde_json::Value) = sqlx::query_as(
+        "SELECT actor, metadata FROM audit_log \
+         WHERE tenant_id = $1 AND action = 'tenant.autonomous_policy.set'",
+    )
+    .bind(&tenant_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        actor.starts_with("provisioner:"),
+        "運用者のクライアントが記録者"
+    );
+    assert_eq!(
+        metadata["allow_bypass"],
+        serde_json::json!(false),
+        "新しい値が残る"
+    );
+    assert!(
+        metadata["previous"].is_boolean(),
+        "変更前の値が残る: {metadata}"
+    );
 
     // --- 監査ログの保持期間（#831）: 既定 365・90〜3650 で設定でき、変更は監査に残る。 ---
     let audit_days = |pool: sqlx::PgPool, t: String| async move {
