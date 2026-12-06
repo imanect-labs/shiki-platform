@@ -117,9 +117,17 @@ test.describe("チャットのツール", () => {
     await page.goto("/");
     const input = page.getByLabel("メッセージを入力");
 
-    await page.getByRole("button", { name: "追加メニューを開く" }).click();
+    const plus = page.getByRole("button", { name: "追加メニューを開く" });
+    // PC のメニューになってから押す（サーバ描画の直後はスマホのシートのボタンで、押しても開かない）。
+    await expect(plus).toHaveAttribute("aria-haspopup", "menu");
+    await plus.click();
     await page.getByTestId("composer-tool-web_search").click();
     await page.getByTestId("composer-tool-code_interpreter").click();
+    // 閉じるアニメーションを止めておく。止めている間はメニューが閉じきらないので、入力欄へ移るのが
+    // 必ず閉じきる前になる（移るのが閉じきった後だと、直す前のアプリでも検査が通ってしまう）。
+    await page.addStyleTag({
+      content: '[role="menu"][data-state="closed"] { animation-duration: 3600s !important; }',
+    });
     const closedBefore = await closeAutoFocusDone();
     await page.keyboard.press("Escape");
     const tokens = page.getByTestId("composer-tool-chip");
@@ -127,11 +135,16 @@ test.describe("チャットのツール", () => {
 
     // 続けて打った文字は語の右から始まる（1 行目だけ字下げ）。入力欄は Markdown の WYSIWYG
     // （contenteditable）なので、fill ではなく打鍵で入れる（カーソルの同期を実際の操作に揃える）。
-    // Esc の直後（閉じるアニメーションの途中）に入力欄へ移って打つ。
+    // 閉じるアニメーションの途中に入力欄へ移って打つ。
     await input.click();
     await input.pressSequentially("集計して");
-    // メニューが閉じきった後のフォーカス処理が済んでも、フォーカスは入力欄に残る。ここで「+」へ戻すと
-    // 続きの打鍵が入力欄に入らない（#1461）。
+    await expect(input).toBeFocused();
+    await expect(page.getByRole("menu")).toHaveAttribute("data-state", "closed");
+    expect(await closeAutoFocusDone()).toBe(closedBefore);
+    // 閉じるアニメーションを終わらせ、閉じた後のフォーカス処理が済んでも、フォーカスは入力欄に残る。
+    // ここで「+」へ戻すと続きの打鍵が入力欄に入らない（#1461）。
+    await page.getByRole("menu").evaluate((el) => el.getAnimations().forEach((a) => a.finish()));
+    await expect(page.getByRole("menu")).toHaveCount(0);
     await expect.poll(closeAutoFocusDone).toBe(closedBefore + 1);
     await expect(input).toBeFocused();
     await expect(input).toHaveText("集計して");
@@ -163,11 +176,18 @@ test.describe("チャットのツール", () => {
     await loginViaKeycloak(page);
     await page.goto("/");
     const plus = page.getByRole("button", { name: "追加メニューを開く" });
+    // PC のメニューになってから開く（サーバ描画の直後はスマホのシートのボタン）。入力欄（後から読み込む）が
+    // 開いた瞬間のフォーカスを取り終えてから「+」へ移る（先に移ると、そのフォーカスで「+」から外される）。
+    await expect(plus).toHaveAttribute("aria-haspopup", "menu");
+    await expect(page.getByLabel("メッセージを入力")).toBeFocused();
 
-    await plus.click();
-    await expect(page.getByTestId("composer-tool-web_search")).toBeVisible();
-    // 開くとフォーカスはメニューの中へ移る。そこから Esc で閉じる（入力欄へは移らない）。
-    await page.keyboard.press("ArrowDown");
+    // キーボードだけで開く。開くとフォーカスはメニューの中へ移る。そこから Esc で閉じる（入力欄へは移らない）。
+    await plus.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.closest('[role="menu"]') != null))
+      .toBe(true);
     const closedBefore = await closeAutoFocusDone();
     await page.keyboard.press("Escape");
     await expect.poll(closeAutoFocusDone).toBe(closedBefore + 1);
