@@ -202,6 +202,10 @@ export function SlideEditorHost({
             settleFlushes();
             break;
           }
+          case "flushed":
+            // 変更が無く slide:changed が来なかった flush も、タイムアウトを待たずに終える。
+            settleFlushes();
+            break;
           default:
         }
       });

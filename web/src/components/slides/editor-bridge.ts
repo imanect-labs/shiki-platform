@@ -131,6 +131,7 @@ export type HostMessage =
 export type SandboxMessage =
   | { type: "ready" }
   | { type: "slide:changed"; id: string; html: string }
+  | { type: "flushed" }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
   | { type: "canvas:dismiss" }
@@ -296,6 +297,8 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
       return { type: "selection:clear" };
     case "canvas:dismiss":
       return { type: "canvas:dismiss" };
+    case "flushed":
+      return { type: "flushed" };
     case "canvas:page":
       return record.delta === 1 || record.delta === -1 ? { type: "canvas:page", delta: record.delta } : null;
     case "state": {

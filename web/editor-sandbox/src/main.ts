@@ -966,6 +966,7 @@ function boot() {
       }
       case "flush":
         await flushCurrent();
+        send({ type: "flushed" });
         break;
       case "export:run": {
         // pptx エクスポート（Task 11.4）。計測・変換は砂箱内で完結し、bytes だけ親へ返す。

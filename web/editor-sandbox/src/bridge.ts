@@ -111,6 +111,8 @@ export type HostMessage =
 export type SandboxMessage =
   | { type: "ready" }
   | { type: "slide:changed"; id: string; html: string }
+  /// flush を終えた（変更が無く slide:changed を送らなかったときも返す。親の待機を解く）。
+  | { type: "flushed" }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
   /// キャンバスを押した・Escape を押した（iframe の中の操作は親に届かないので、親のポップオーバーを
