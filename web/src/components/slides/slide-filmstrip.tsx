@@ -406,12 +406,16 @@ function SlideFilmstripImpl({
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" className="w-max min-w-56" onCloseAutoFocus={keepCanvasFocus}>
-                      <DropdownMenuItem onSelect={() => add(slide.id)}>
+                      <DropdownMenuItem onSelect={() => add(slide.id)} aria-keyshortcuts="Meta+Enter Control+Enter">
                         <Plus aria-hidden />
                         下に新しいスライド
                         <KeyHint>{modKey === "⌘" ? "⌘↵" : "Ctrl+Enter"}</KeyHint>
                       </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => void duplicate(slide.id)} data-testid="slide-duplicate">
+                      <DropdownMenuItem
+                        onSelect={() => void duplicate(slide.id)}
+                        aria-keyshortcuts="Meta+D Control+D"
+                        data-testid="slide-duplicate"
+                      >
                         <Copy aria-hidden />
                         複製
                         <KeyHint>{shortcutLabel("⌘D", modKey)}</KeyHint>
@@ -421,7 +425,11 @@ function SlideFilmstripImpl({
                         {slide.hidden ? "発表で表示する" : "発表でスキップ"}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem disabled={i === 0} onSelect={() => move(slide.id, i - 1)}>
+                      <DropdownMenuItem
+                        disabled={i === 0}
+                        onSelect={() => move(slide.id, i - 1)}
+                        aria-keyshortcuts="Alt+ArrowUp"
+                      >
                         <ArrowUp aria-hidden />
                         前へ移動
                         <KeyHint>{modKey === "⌘" ? "⌥↑" : "Alt+↑"}</KeyHint>
@@ -429,6 +437,7 @@ function SlideFilmstripImpl({
                       <DropdownMenuItem
                         disabled={i === slides.length - 1}
                         onSelect={() => move(slide.id, i + 1)}
+                        aria-keyshortcuts="Alt+ArrowDown"
                       >
                         <ArrowDown aria-hidden />
                         後ろへ移動
@@ -438,11 +447,14 @@ function SlideFilmstripImpl({
                       <DropdownMenuItem
                         variant="destructive"
                         onSelect={() => void remove(slide.id)}
+                        aria-keyshortcuts="Delete"
                         data-testid="slide-remove"
                       >
                         <Trash2 aria-hidden />
                         削除
-                        <span className="ml-auto text-xs opacity-70">Delete</span>
+                        <span className="ml-auto pl-6 text-xs opacity-70" aria-hidden>
+                          Delete
+                        </span>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -515,7 +527,12 @@ function DropLine({ after }: { after?: boolean }) {
   );
 }
 
-/// メニュー項目の右端に出すキー操作の手がかり。
+/// メニュー項目の右端に出すキー操作の手がかり。読み上げには項目の aria-keyshortcuts で伝え、
+/// 項目名に記号を混ぜない。
 function KeyHint({ children }: { children: React.ReactNode }) {
-  return <span className="ml-auto pl-6 text-xs text-muted-foreground">{children}</span>;
+  return (
+    <span className="ml-auto pl-6 text-xs text-muted-foreground" aria-hidden>
+      {children}
+    </span>
+  );
 }
