@@ -132,19 +132,28 @@ const FIGURE_CORE = ".chart, .hbars, .gantt, table";
 const figureIn = (el: Element | null | undefined): Element | null =>
   el ? (el.matches(FIGURE_CORE) ? el : el.querySelector(FIGURE_CORE)) : null;
 
-/// 項目の要素（カード・手順）から見出しと本文を読む（見出しが無ければ本文だけ）。
+/// 項目の要素（カード・手順）から見出しと本文を読む（見出しが無ければ本文だけ）。入れ物（div・
+/// 見出しを包む要素）は深さを問わず中へたどり、包まれた本文も拾う（図の本体は本文にしない）。
 function unitOf(el: Element): Unit {
   const titleEl = el.querySelector(UNIT_TITLE);
   const body: Piece[] = [];
-  for (const child of Array.from(el.querySelectorAll(":scope > *, :scope > div > *"))) {
-    if (child === titleEl || child.tagName === "DIV" || child.classList.contains("step-num")) continue;
-    if (titleEl && child.contains(titleEl)) continue;
-    if (child.matches(MEDIA)) body.push({ tag: "p", html: child.outerHTML });
-    else {
-      const piece = pieceOf(child);
-      if (piece) body.push(piece);
+  const collect = (parent: Element) => {
+    for (const child of Array.from(parent.children)) {
+      if (child === titleEl || child.classList.contains("step-num") || child.matches(FIGURE_CORE)) continue;
+      const wraps = titleEl ? child.contains(titleEl) : false;
+      if (child.tagName === "DIV" || (wraps && child.tagName !== "P")) {
+        collect(child);
+        continue;
+      }
+      if (wraps) continue;
+      if (child.matches(MEDIA)) body.push({ tag: "p", html: child.outerHTML });
+      else {
+        const piece = pieceOf(child);
+        if (piece) body.push(piece);
+      }
     }
-  }
+  };
+  collect(el);
   return { title: inner(titleEl) ?? "", body };
 }
 
