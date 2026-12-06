@@ -113,6 +113,36 @@ test("編集中（未確定）の文字も複製に写る", async ({ page }) => 
   await expect(canvas.locator("h1").first()).toHaveText(title, { timeout: 15_000 });
 });
 
+test("外から貼り付けた文字は強調と改行だけを残し、元の書式・表・画像を持ち込まない", async ({ page }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const canvas = await newDeck(page);
+  // 他の文書からのコピー（フォント・大きさ・色の付いた span、段落、表、画像、リンク）。
+  const html =
+    '<span style="font-family: Arial; font-size: 40px; color: rgb(255, 0, 0); background-color: yellow">貼り付け</span>' +
+    '<span style="font-weight: 700">太字</span><div style="margin: 30px">二行目</div>' +
+    '<img src="https://example.com/x.png"><table><tr><td>セル</td></tr></table>';
+  await page.evaluate(async (h) => {
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        "text/html": new Blob([h], { type: "text/html" }),
+        "text/plain": new Blob(["貼り付け太字\n二行目\nセル"], { type: "text/plain" }),
+      }),
+    ]);
+  }, html);
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("ControlOrMeta+V");
+  // 見出しは 1 行に収め、太字だけを残す（書式・表・画像は持ち込まない）。
+  await expect(h1).toHaveText("貼り付け太字 二行目 セル");
+  await expect(h1.locator("strong")).toHaveText("太字");
+  await expect(h1.locator("span, div, table, img")).toHaveCount(0);
+  await expect(h1).not.toHaveCSS("font-family", /Arial/);
+  // 取り消し 1 回で貼り付け前に戻る。
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(h1).not.toContainText("貼り付け");
+});
+
 test("要素を複製すると複製した側が選ばれ、続く書式は複製に掛かる", async ({ page }) => {
   const canvas = await newDeck(page);
   // 読み込み直後のクリックはエディタの初期化と競合して選択されないことがあるので、選択が
