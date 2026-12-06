@@ -97,6 +97,8 @@ export type HostMessage =
   | { type: "deck:empty" }
   | { type: "cmd"; name: EditorCommand }
   | { type: "insert"; block: string }
+  /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
+  | { type: "relayout"; layout: string }
   | { type: "format"; name: FormatName }
   | { type: "style"; prop: "font-size" | "color" | "text-align" | "background-color"; value: string | null }
   | { type: "text-kind"; tag: TextKind }

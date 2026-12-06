@@ -35,6 +35,8 @@ const READY_TIMEOUT_MS = 8_000;
 export interface EditorController {
   command: (name: EditorCommand) => void;
   insert: (block: string) => void;
+  /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
+  relayout: (layout: string) => void;
   format: (name: FormatName) => void;
   style: (prop: "font-size" | "color" | "text-align" | "background-color", value: string | null) => void;
   textKind: (tag: TextKind) => void;
@@ -251,6 +253,7 @@ export function SlideEditorHost({
     controllerRef.current = {
       command: (name) => send({ type: "cmd", name }),
       insert: (block) => send({ type: "insert", block }),
+      relayout: (layout) => send({ type: "relayout", layout }),
       format: (name) => send({ type: "format", name }),
       style: (prop, value) => send({ type: "style", prop, value }),
       textKind: (tag) => send({ type: "text-kind", tag }),

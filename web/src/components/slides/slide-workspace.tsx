@@ -271,7 +271,7 @@ export function SlideWorkspace({
             <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
               <div className="text-center text-base font-medium">最初のスライドを追加</div>
               <div className="w-full max-w-xl">
-                <LayoutGallery theme={theme} onPick={(html) => setSelectedId(addSlide(doc, null, html))} />
+                <LayoutGallery theme={theme} onPick={(l) => setSelectedId(addSlide(doc, null, l.html))} />
               </div>
             </div>
           ) : editing ? (

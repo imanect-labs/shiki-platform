@@ -47,26 +47,29 @@ import {
   setSlideHidden,
 } from "@/lib/slides-doc";
 import type { SlideTheme } from "@/lib/slides/design";
-import { SLIDE_LAYOUTS } from "@/lib/slides/layouts";
+import { SLIDE_LAYOUTS, type SlideLayout } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
 
-/// レイアウトを選んで新しいスライドを足すギャラリー。
+/// レイアウトの一覧（新しいスライドの追加・いまのスライドのレイアウト変更）。
 export function LayoutGallery({
   theme,
   onPick,
+  testId = "slide-layout",
 }: {
   theme: SlideTheme;
-  onPick: (html: string) => void;
+  onPick: (layout: SlideLayout) => void;
+  /// テストの目印の接頭辞（一覧は `<testId>-gallery`・各項目は `<testId>-<id>`）。
+  testId?: string;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-2 md:grid-cols-4" data-testid="slide-layout-gallery">
+    <div className="grid grid-cols-3 gap-2 md:grid-cols-4" data-testid={`${testId}-gallery`}>
       {SLIDE_LAYOUTS.map((l) => (
         <button
           key={l.id}
           type="button"
-          onClick={() => onPick(l.html)}
+          onClick={() => onPick(l)}
           className="group rounded-lg p-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          data-testid={`slide-layout-${l.id}`}
+          data-testid={`${testId}-${l.id}`}
         >
           <SlideFrame
             slide={{ id: l.id, html: l.html, notes: "", bg: null, hidden: false }}
@@ -450,8 +453,8 @@ function SlideFilmstripImpl({
               <div className="mb-2 text-sm font-medium">レイアウトを選んで追加</div>
               <LayoutGallery
                 theme={theme}
-                onPick={(html) => {
-                  add(selectedId, html);
+                onPick={(l) => {
+                  add(selectedId, l.html);
                   setLayoutOpen(false);
                 }}
               />
