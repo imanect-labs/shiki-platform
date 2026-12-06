@@ -152,21 +152,6 @@ test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ�
   // キーはフォーカスのある所へ届く。サムネイルにフォーカスが移ってから押す（キャンバスに残っていると
   // ⌘C はエディタの中の操作になる）。
   await expect(thumbs(page).nth(0)).toBeFocused();
-  // DIAG(一時): CI でだけ貼り付けが入らない原因を見る。
-  await page.evaluate(() => {
-    const w = window as unknown as { __diag: string[] };
-    w.__diag = [];
-    for (const t of ["beforecopy", "copy", "keydown"]) {
-      window.addEventListener(
-        t,
-        (e) => {
-          const ce = e as ClipboardEvent & KeyboardEvent;
-          w.__diag.push(`${t} target=${(e.target as Element)?.tagName} key=${ce.key ?? ""} dp=${e.defaultPrevented} types=${[...(ce.clipboardData?.types ?? [])]}`);
-        },
-        true,
-      );
-    }
-  });
   await page.keyboard.press("ControlOrMeta+C");
   // 書いている途中だった文字も、確定を待って写る（書き直しの間に画面を離れない）。
   await expect(
@@ -174,29 +159,12 @@ test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ�
   ).toContainText("（写す元）", { timeout: 20_000 });
   // 確定を待ってクリップボードを書き直し終えてから画面を移る（書き直しの途中で離れると書き込みが失われる）。
   await expect(page.getByTestId("slide-filmstrip").getByRole("listbox")).not.toHaveAttribute("data-copy-pending");
-  console.log("DIAG copy", JSON.stringify(await page.evaluate(() => (window as unknown as { __diag: string[] }).__diag)));
 
   // 別のデッキで貼り付けると、選んでいるスライドの後ろに入り、そこが選ばれる。
   const target = await newDeck(page, { login: false });
   await thumbs(page).nth(0).click();
   await expect(thumbs(page).nth(0)).toBeFocused();
-  await page.evaluate(() => {
-    const w = window as unknown as { __diag: string[] };
-    w.__diag = [];
-    for (const t of ["beforepaste", "paste", "keydown"]) {
-      window.addEventListener(
-        t,
-        (e) => {
-          const ce = e as ClipboardEvent & KeyboardEvent;
-          w.__diag.push(`${t} target=${(e.target as Element)?.tagName} key=${ce.key ?? ""} types=${[...(ce.clipboardData?.types ?? [])]} len=${ce.clipboardData?.getData("application/x-shiki-slides+json").length ?? -1}`);
-        },
-        true,
-      );
-    }
-  });
   await page.keyboard.press("ControlOrMeta+V");
-  await page.waitForTimeout(500);
-  console.log("DIAG paste", JSON.stringify(await page.evaluate(() => (window as unknown as { __diag: string[] }).__diag)));
   await expect(thumbs(page)).toHaveCount(2);
   await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
   await expect(thumbs(page).nth(1)).toBeFocused();

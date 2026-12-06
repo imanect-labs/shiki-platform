@@ -288,8 +288,18 @@ function SlideFilmstripImpl({
   };
 
   // ── コピー・切り取り・貼り付け（サムネイルにフォーカスがあるとき。別のデッキへも写せる） ──
-  const thumbIdOf = (e: { target: EventTarget | null }) =>
-    (e.target as HTMLElement | null)?.closest?.("[data-slide-id]")?.getAttribute("data-slide-id") ?? null;
+  const thumbIdOf = (el: Element) => el.closest("[data-slide-id]")?.getAttribute("data-slide-id") ?? null;
+  /// クリップボードの操作が向かう一覧の中の要素。選択範囲が無いと Chrome は copy / paste を body に
+  /// 送るので、そのときはフォーカスのある要素で決める。一覧の外なら null（ほかの入力欄の操作は奪わない）。
+  const clipTargetOf = (e: Event): Element | null => {
+    const strip = stripRef.current;
+    if (!strip) return null;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target && strip.contains(target)) return target;
+    if (target && target !== document.body && target !== document.documentElement) return null;
+    const active = document.activeElement;
+    return active && strip.contains(active) ? active : null;
+  };
   // ページ内のコピー・切り取りの回数。書き直しは、その間にほかのコピーが起きていたら行わない（後から
   // コピーしたものを、古いスライドで上書きしない）。
   const clipSeq = React.useRef(0);
@@ -308,21 +318,19 @@ function SlideFilmstripImpl({
   // Safari は、選択範囲の無いボタンにフォーカスがあるとコピー・貼り付けを無効にする。サムネイルの上では
   // before* を止めて、copy / cut / paste が届くようにする。
   React.useEffect(() => {
-    const strip = stripRef.current;
-    if (!strip) return;
     const enable = (e: Event) => {
-      if (thumbIdOf(e) || e.target === strip) e.preventDefault();
+      if (clipTargetOf(e)) e.preventDefault();
     };
     const kinds = ["beforecopy", "beforecut", "beforepaste"] as const;
-    for (const k of kinds) strip.addEventListener(k, enable);
+    for (const k of kinds) document.addEventListener(k, enable);
     return () => {
-      for (const k of kinds) strip.removeEventListener(k, enable);
+      for (const k of kinds) document.removeEventListener(k, enable);
     };
   }, []);
   /// サムネイルのスライドをクリップボードへ書く。`copied` は最新の中身（書いている途中の文字を含む）を
   /// 書けたかで決まる。
-  const copyThumb = (e: React.ClipboardEvent): { slide: SlideData; copied: Promise<boolean> } | null => {
-    const id = thumbIdOf(e);
+  const copyThumb = (e: ClipboardEvent, el: Element): { slide: SlideData; copied: Promise<boolean> } | null => {
+    const id = thumbIdOf(el);
     const slide = id ? readSlideById(doc, id) : null;
     if (!slide) return null;
     e.preventDefault();
@@ -331,7 +339,7 @@ function SlideFilmstripImpl({
       toast({ description: "スライドが大きすぎるため、コピーできません" });
       return null;
     }
-    e.clipboardData.setData(SLIDES_CLIP_MIME, data);
+    e.clipboardData?.setData(SLIDES_CLIP_MIME, data);
     // copy イベントの中でしか同期で書けないので、まずいまの文書の中身で書く。キャンバスで書いている
     // 途中の文字がまだ文書に届いていなければ、確定を待ってから同じ操作の続きとして書き直す。
     if (id === selectedRef.current && onFlush) {
@@ -376,13 +384,13 @@ function SlideFilmstripImpl({
     }
     return { slide, copied: Promise.resolve(true) };
   };
-  const onCut = (e: React.ClipboardEvent) => {
+  const onCut = (e: ClipboardEvent, el: Element) => {
     if (!editable) return;
     // 続けて押すと、一覧はまだ消す前の並びのことがある。消すのを待っているものは除いて隣を決める。
     const alive = slides.filter((s) => !pendingRemoval.current.has(s.id));
-    const at = alive.findIndex((s) => s.id === thumbIdOf(e));
+    const at = alive.findIndex((s) => s.id === thumbIdOf(el));
     if (at < 0) return;
-    const clip = copyThumb(e);
+    const clip = copyThumb(e, el);
     if (!clip) return;
     void remove(clip.slide.id, clip.copied);
     const neighbor = alive[at + 1] ?? alive[at - 1];
@@ -390,9 +398,9 @@ function SlideFilmstripImpl({
     if (neighbor) focusThumb(neighbor.id);
     else stripRef.current?.focus();
   };
-  const onPaste = (e: React.ClipboardEvent) => {
+  const onPaste = (e: ClipboardEvent, el: Element) => {
     if (!editable) return;
-    const raw = e.clipboardData.getData(SLIDES_CLIP_MIME);
+    const raw = e.clipboardData?.getData(SLIDES_CLIP_MIME);
     if (!raw) return;
     e.preventDefault();
     const items = decodeSlidesClip(raw);
@@ -400,13 +408,31 @@ function SlideFilmstripImpl({
       toast({ description: "スライドを貼り付けられませんでした" });
       return;
     }
-    const ids = insertSlides(doc, thumbIdOf(e) ?? selectedId, items);
+    const ids = insertSlides(doc, thumbIdOf(el) ?? selectedId, items);
     const first = ids[0];
     if (first) {
       onSelect(first);
       focusThumb(first);
     }
   };
+  // document で受ける（body に送られた操作も拾うため）。描画ごとの最新の処理を ref から呼ぶ。
+  const clipHandlers = React.useRef({ copy: copyThumb, cut: onCut, paste: onPaste });
+  clipHandlers.current = { copy: copyThumb, cut: onCut, paste: onPaste };
+  React.useEffect(() => {
+    const on = (kind: "copy" | "cut" | "paste") => (e: Event) => {
+      if (e.defaultPrevented || !(e instanceof ClipboardEvent)) return;
+      const el = clipTargetOf(e);
+      if (!el) return;
+      const h = clipHandlers.current;
+      if (kind === "copy") void h.copy(e, el);
+      else h[kind](e, el);
+    };
+    const handlers = { copy: on("copy"), cut: on("cut"), paste: on("paste") };
+    for (const [k, fn] of Object.entries(handlers)) document.addEventListener(k, fn);
+    return () => {
+      for (const [k, fn] of Object.entries(handlers)) document.removeEventListener(k, fn);
+    };
+  }, []);
 
   // ── ドラッグで並べ替え（HTML5 DnD・サムネイルの上下半分で挿入位置を決める） ──
   const onDragOver = (e: React.DragEvent, index: number) => {
@@ -446,9 +472,6 @@ function SlideFilmstripImpl({
         // 矢印・Tab の移動はサムネイル（roving tabindex）で行う。一覧そのものは、最後の 1 枚を切り取った後の
         // 貼り付け先としてだけフォーカスを受ける。
         tabIndex={-1}
-        onCopy={(e) => void copyThumb(e)}
-        onCut={onCut}
-        onPaste={onPaste}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-3 pl-1.5 pr-3",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
