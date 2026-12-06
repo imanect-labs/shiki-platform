@@ -28,6 +28,11 @@ export function printDeck(
 ): Promise<void> {
   active?.cancel();
   return new Promise((resolve, reject) => {
+    // 確定待ちの間に画面を離れていたら始めない（abort は済んでいて、後から付けたリスナーには届かない）。
+    if (signal?.aborted) {
+      reject(new DOMException("取りやめました", "AbortError"));
+      return;
+    }
     if (slides.length === 0) {
       reject(new Error("書き出すスライドがありません"));
       return;

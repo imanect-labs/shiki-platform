@@ -20,6 +20,7 @@ import {
   type ChromeMenuItem,
 } from "@/components/shell/page-header-context";
 import { Button } from "@/components/ui/button";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -74,9 +75,11 @@ export function slideMenuItems({ onExport, onPrint, onPresent, empty = false }: 
   ];
 }
 
-/// 印刷で PDF を出せる画面か（マウスで操作する端末）。
+/// 印刷で PDF を出せる画面（マウスで操作する端末）。
+const PRINT_QUERY = "(hover: hover) and (pointer: fine)";
+
 function canPrint(): boolean {
-  return typeof window !== "undefined" && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+  return typeof window !== "undefined" && window.matchMedia(PRINT_QUERY).matches;
 }
 
 /// PC のバーに出すエクスポート・プレゼン（文字ボタン・幅に余裕があるため外に出す）。
@@ -88,34 +91,51 @@ export function SlideDesktopActions({
   empty = false,
   primary = false,
 }: SlideActions & { primary?: boolean }) {
+  const printable = useMediaQuery(PRINT_QUERY);
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={empty}
-            data-testid="slide-export"
-            className="gap-1.5 text-sm text-foreground/70 hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
-          >
-            <FileDown className="size-4" aria-hidden />
-            エクスポート
-            <ChevronDown className="-ml-0.5 size-3.5 opacity-60" aria-hidden />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-44">
-          <DropdownMenuItem onSelect={onExport} data-testid="slide-export-pptx">
-            <Presentation aria-hidden />
-            PowerPoint
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={onPrint} data-testid="slide-export-pdf">
-            <FileText aria-hidden />
-            PDF
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {printable ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={empty}
+              data-testid="slide-export"
+              className="gap-1.5 text-sm text-foreground/70 hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
+            >
+              <FileDown className="size-4" aria-hidden />
+              エクスポート
+              <ChevronDown className="-ml-0.5 size-3.5 opacity-60" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-44">
+            <DropdownMenuItem onSelect={onExport} data-testid="slide-export-pptx">
+              <Presentation aria-hidden />
+              PowerPoint
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={onPrint} data-testid="slide-export-pdf">
+              <FileText aria-hidden />
+              PDF
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        // PDF を出さない端末ではメニューにせず、PowerPoint へのエクスポートを直接開く。
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={onExport}
+          disabled={empty}
+          data-testid="slide-export"
+          className="gap-1.5 text-sm text-foreground/70 hover:text-foreground"
+        >
+          <FileDown className="size-4" aria-hidden />
+          エクスポート
+        </Button>
+      )}
       {primary ? (
         <ChromePrimaryButton onClick={onPresent} disabled={empty} data-testid="slide-present" className="ml-1">
           <Play className="fill-current" aria-hidden />
