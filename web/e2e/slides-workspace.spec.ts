@@ -346,6 +346,54 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await expect(page.getByTestId("present-mode")).toBeHidden();
 });
 
+test("発表でスキップしたスライドは一覧で薄く示し、プレゼンでは飛ばす", async ({ page }) => {
+  await newDeck(page);
+  await page.getByTestId("slide-add").click();
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(3);
+
+  // ⋯ メニューから 2 枚目を発表でスキップにする（サムネイルに印が付き、読み上げにも出る）。
+  await thumbs(page).nth(1).hover();
+  await page.getByTestId("slide-thumb-menu").nth(1).click();
+  await page.getByTestId("slide-toggle-hidden").click();
+  await expect(thumbs(page).nth(1)).toHaveAccessibleName("スライド 2（発表でスキップ）");
+  await expect(page.getByTestId("slide-thumb-hidden")).toHaveCount(1);
+
+  // プレゼンでは 2 枚目を飛ばす（枚数も発表する分だけ）。
+  await page.getByTestId("slide-present").click();
+  const counter = page.getByTestId("present-counter");
+  await expect(page.getByTestId("present-mode")).toBeVisible();
+  await page.keyboard.press("Home");
+  await expect(counter).toHaveText("1 / 2");
+  await page.keyboard.press("ArrowRight");
+  await expect(counter).toHaveText("2 / 2");
+  // 打った番号はスライドに出るページ番号で読む（飛ばした 2 を打てば、次に発表する 3 へ）。
+  for (const typed of ["3", "2"]) {
+    await page.keyboard.press("Home");
+    await expect(counter).toHaveText("1 / 2");
+    await page.keyboard.type(typed);
+    await page.keyboard.press("Enter");
+    await expect(counter).toHaveText("2 / 2");
+  }
+  // 終えると、最後に映していたスライド（デッキの 3 枚目）が選ばれている。
+  await page.mouse.move(400, 400);
+  await page.getByTestId("present-close").click();
+  await expect(page.getByTestId("present-mode")).toBeHidden();
+  await expect(thumbs(page).nth(2)).toHaveAttribute("aria-selected", "true");
+
+  // 再読込後も残り、メニューから戻せる。
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await expect(thumbs(page)).toHaveCount(3, { timeout: 20_000 });
+  await expect(thumbs(page).nth(1)).toHaveAccessibleName("スライド 2（発表でスキップ）");
+  await thumbs(page).nth(1).hover();
+  await page.getByTestId("slide-thumb-menu").nth(1).click();
+  await expect(page.getByTestId("slide-toggle-hidden")).toHaveText("発表で表示する");
+  await page.getByTestId("slide-toggle-hidden").click();
+  await expect(thumbs(page).nth(1)).toHaveAccessibleName("スライド 2");
+  await expect(page.getByTestId("slide-thumb-hidden")).toHaveCount(0);
+});
+
 test("スライドが 0 枚のときはプレゼン・エクスポート・挿入を押せず、レイアウト選択から始められる", async ({
   page,
 }) => {

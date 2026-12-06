@@ -144,7 +144,7 @@ export function removeSlide(doc: Y.Doc, id: string) {
 export function restoreSlide(
   doc: Y.Doc,
   index: number,
-  slide: { id: string; html: string; notes: string; bg: Record<string, unknown> | null },
+  slide: { id: string; html: string; notes: string; bg: Record<string, unknown> | null; hidden?: boolean },
 ) {
   doc.transact(() => {
     const arr = slidesArray(doc);
@@ -158,6 +158,7 @@ export function restoreSlide(
     notes.insert(0, slide.notes);
     map.set("notes", notes);
     if (slide.bg) map.set("bg", JSON.stringify(slide.bg));
+    if (slide.hidden) map.set("hidden", true);
     arr.insert(Math.min(Math.max(index, 0), arr.length), [map]);
   }, LOCAL_ORIGIN);
 }
@@ -183,6 +184,16 @@ export function moveSlideTo(doc: Y.Doc, id: string, toIndex: number) {
     const clone = cloneSlideMap(entry);
     arr.delete(at, 1);
     arr.insert(to, [clone]);
+  }, LOCAL_ORIGIN);
+}
+
+/// スライドを発表で飛ばす（非表示にする）か戻す。false はキーごと消す（サーバの正規形と同じ）。
+export function setSlideHidden(doc: Y.Doc, id: string, hidden: boolean) {
+  doc.transact(() => {
+    const slide = findSlide(doc, id);
+    if (!slide) return;
+    if (hidden) slide.set("hidden", true);
+    else slide.delete("hidden");
   }, LOCAL_ORIGIN);
 }
 
@@ -261,6 +272,8 @@ export type SlideJsonItem = {
   html?: string;
   notes?: string;
   bg?: Record<string, unknown> | null;
+  /// true だけを真とする（型違いは false として読む・サーバと同じ）。
+  hidden?: unknown;
 };
 
 /// slides 配列の 1 要素として妥当か（オブジェクトかつ既知フィールドが正しい型）。
@@ -314,6 +327,7 @@ export function seedSlides(doc: Y.Doc, slides: SlideJsonItem[]) {
       notes.insert(0, typeof s.notes === "string" ? s.notes : "");
       slide.set("notes", notes);
       if (s.bg && typeof s.bg === "object") slide.set("bg", JSON.stringify(s.bg));
+      if (s.hidden === true) slide.set("hidden", true);
       return slide;
     });
     if (entries.length > 0) arr.insert(0, entries);
@@ -346,6 +360,7 @@ export function readSlidesJson(doc: Y.Doc): SlideJsonItem[] {
       html: html instanceof Y.Text ? html.toString() : typeof html === "string" ? html : "",
       notes: notes instanceof Y.Text ? notes.toString() : typeof notes === "string" ? notes : "",
       ...(bg ? { bg } : {}),
+      ...(entry.get("hidden") === true ? { hidden: true } : {}),
     });
   }
   return out;

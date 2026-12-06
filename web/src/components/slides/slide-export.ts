@@ -47,6 +47,7 @@ export function readSlidesForExport(doc: Y.Doc): SlideData[] {
       html: html?.toString() ?? "",
       notes: notes?.toString() ?? "",
       bg,
+      hidden: map.get("hidden") === true,
     });
   }
   return out;

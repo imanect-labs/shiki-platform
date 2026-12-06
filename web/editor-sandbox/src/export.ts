@@ -33,6 +33,8 @@ export interface ExportSlide {
   html: string;
   notes: string;
   bg: Record<string, unknown> | null;
+  /// 発表で飛ばす（pptx の非表示スライドにする）。
+  hidden?: boolean;
 }
 
 /// 変換レポート（保存ダイアログで品質を可視化する・PIT-42）。
@@ -924,6 +926,7 @@ export async function exportPptx(
         Array.from(stage.querySelectorAll("img")).map((img) => img.decode().catch(() => undefined)),
       );
       const slide = pptx.addSlide();
+      if (s.hidden === true) slide.hidden = true;
       const bgHex = cssColorToHex(getComputedStyle(stage).backgroundColor) ?? theme.bg.replace("#", "").toUpperCase();
       slide.background = { color: bgHex };
       const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex, bullets: [], gradient: null };
