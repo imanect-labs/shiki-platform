@@ -5,7 +5,7 @@
 /// 代替テキストは保存する HTML に入り、デッキを見られる人には画像を読めなくても見える。そのため挿入時に
 /// ファイル名から作らず空で入れ、説明は利用者がここで書く（書いたものだけが共有される）。
 
-import { Captions, HardDrive, ImageUp, Upload } from "lucide-react";
+import { Captions, ChevronDown, HardDrive, ImageUp, Upload } from "lucide-react";
 import * as React from "react";
 
 import { IMAGE_ALT_MAX, keepCanvasFocus } from "@/components/slides/editor-bridge";
@@ -19,14 +19,16 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export function ImageAltControl({
   image,
   controller,
+  compact = false,
 }: {
   image: { alt: string } | null;
   controller: React.RefObject<EditorController | null>;
+  /// 狭い幅では文字を隠してアイコンだけにする。
+  compact?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState("");
@@ -47,25 +49,27 @@ export function ImageAltControl({
         setOpen(next);
       }}
     >
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={!selected}
-              aria-label="代替テキスト"
-              onMouseDown={(e) => e.preventDefault()}
-              className="size-8 shrink-0 text-foreground/75 hover:text-foreground"
-              data-testid="slide-image-alt"
-            >
-              <Captions className="size-[17px]" aria-hidden />
-            </Button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">代替テキスト</TooltipContent>
-      </Tooltip>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={!selected}
+          onMouseDown={(e) => e.preventDefault()}
+          title={compact ? "代替テキスト" : undefined}
+          className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px] font-medium"
+          data-testid="slide-image-alt"
+        >
+          <Captions className="size-4" aria-hidden />
+          <span className={compact ? "sr-only" : undefined}>代替テキスト</span>
+          {image?.alt ? null : (
+            <>
+              <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
+              <span className="sr-only">（未設定）</span>
+            </>
+          )}
+        </Button>
+      </PopoverTrigger>
       <PopoverContent
         align="start"
         className="w-80 space-y-2.5 p-3"
@@ -118,31 +122,30 @@ export function ImageReplaceControl({
   fromDrive,
   fromComputer,
   busy,
+  compact = false,
 }: {
   fromDrive: () => void;
   fromComputer: () => void;
   busy: boolean;
+  compact?: boolean;
 }) {
   return (
     <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="画像を差し替え"
-              onMouseDown={(e) => e.preventDefault()}
-              className="size-8 shrink-0 text-foreground/75 hover:text-foreground"
-              data-testid="slide-image-replace"
-            >
-              <ImageUp className="size-[17px]" aria-hidden />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">画像を差し替え</TooltipContent>
-      </Tooltip>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onMouseDown={(e) => e.preventDefault()}
+          title={compact ? "画像を差し替え" : undefined}
+          className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px] font-medium"
+          data-testid="slide-image-replace"
+        >
+          <ImageUp className="size-4" aria-hidden />
+          <span className={compact ? "sr-only" : undefined}>差し替え</span>
+          <ChevronDown className="size-3.5 opacity-60" aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-52" onCloseAutoFocus={keepCanvasFocus}>
         <DropdownMenuItem onSelect={fromDrive} data-testid="slide-image-replace-drive">
           <HardDrive aria-hidden />
