@@ -20,8 +20,8 @@ test.beforeAll(async () => {
   test.skip(!res?.ok, `エディタバンドル未配備のためスキップ（${BUILTIN_URL}）`);
 });
 
-async function newDeck(page: Page) {
-  await loginViaKeycloak(page);
+async function newDeck(page: Page, { login = true } = {}) {
+  if (login) await loginViaKeycloak(page);
   await page.goto("/drive");
   await page.getByRole("button", { name: "新規作成" }).click();
   await page.getByTestId("new-slide").click();
@@ -137,6 +137,36 @@ test("サムネイルのキー操作: 複製・追加した側へフォーカス
   await page.getByTestId("slide-undo-remove").click();
   await expect.poll(ids).toEqual([before[2], before[3]]);
   await expect(thumbs(page).nth(0)).toHaveAttribute("aria-selected", "true");
+});
+
+test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ、⌘X は写してから消す", async ({ page }) => {
+  // デッキを 2 つ作る（新しいデッキの編集画面は、初回の組み立てに時間がかかる）。
+  test.setTimeout(150_000);
+  const source = await newDeck(page);
+  // 見分けの付く見出しにしてから写す。
+  await source.locator("h1").first().dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（写す元）");
+  await page.keyboard.press("Escape");
+  await thumbs(page).nth(0).click();
+  await page.keyboard.press("ControlOrMeta+C");
+
+  // 別のデッキで貼り付けると、選んでいるスライドの後ろに入り、そこが選ばれる。
+  const target = await newDeck(page, { login: false });
+  await thumbs(page).nth(0).click();
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(thumbs(page).nth(1)).toBeFocused();
+  await expect(target.locator("h1").first()).toContainText("（写す元）");
+
+  // ⌘X は写してから消す（貼り直すと戻る）。
+  await page.keyboard.press("ControlOrMeta+X");
+  await expect(thumbs(page)).toHaveCount(1);
+  await thumbs(page).nth(0).focus();
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(target.locator("h1").first()).toContainText("（写す元）");
 });
 
 test("キャンバスのキー操作: Esc は編集の確定→選択の解除、⌘B は選んだ要素全体へ、PageDown で次のスライド", async ({

@@ -41,11 +41,14 @@ import type { SlideData } from "@/lib/slides-api";
 import {
   addSlide,
   duplicateSlide,
+  insertSlides,
   moveSlideTo,
+  readSlideById,
   removeSlide,
   restoreSlide,
   setSlideHidden,
 } from "@/lib/slides-doc";
+import { decodeSlidesClip, encodeSlidesClip, SLIDES_CLIP_MIME } from "@/lib/slides/clipboard";
 import type { SlideTheme } from "@/lib/slides/design";
 import { SLIDE_LAYOUTS, type SlideLayout } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
@@ -275,6 +278,59 @@ function SlideFilmstripImpl({
     }
   };
 
+  // ── コピー・切り取り・貼り付け（サムネイルにフォーカスがあるとき。別のデッキへも写せる） ──
+  const thumbIdOf = (e: React.ClipboardEvent) =>
+    (e.target as HTMLElement).closest?.("[data-slide-id]")?.getAttribute("data-slide-id") ?? null;
+  const copyThumb = (e: React.ClipboardEvent) => {
+    const id = thumbIdOf(e);
+    const slide = id ? readSlideById(doc, id) : null;
+    if (!slide) return null;
+    e.preventDefault();
+    e.clipboardData.setData(SLIDES_CLIP_MIME, encodeSlidesClip([slide]));
+    // copy イベントの中でしか同期で書けないので、まずいまの文書の中身で書く。キャンバスで書いている
+    // 途中の文字がまだ文書に届いていなければ、確定を待ってから同じ操作の続きとして書き直す。
+    if (id === selectedRef.current && onFlush) {
+      void onFlush().then(() => {
+        const fresh = readSlideById(doc, slide.id);
+        if (!fresh || fresh.html === slide.html) return;
+        const rewrite = (ev: ClipboardEvent) => {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          ev.clipboardData?.setData(SLIDES_CLIP_MIME, encodeSlidesClip([fresh]));
+        };
+        document.addEventListener("copy", rewrite, { capture: true, once: true });
+        try {
+          document.execCommand("copy");
+        } finally {
+          document.removeEventListener("copy", rewrite, { capture: true });
+        }
+      });
+    }
+    return slide;
+  };
+  const onCut = (e: React.ClipboardEvent) => {
+    if (!editable) return;
+    const slide = copyThumb(e);
+    if (!slide) return;
+    const alive = slides.filter((s) => !pendingRemoval.current.has(s.id));
+    const at = alive.findIndex((s) => s.id === slide.id);
+    void remove(slide.id);
+    const neighbor = alive[at + 1] ?? alive[at - 1];
+    if (neighbor) focusThumb(neighbor.id);
+  };
+  const onPaste = (e: React.ClipboardEvent) => {
+    if (!editable) return;
+    const items = decodeSlidesClip(e.clipboardData.getData(SLIDES_CLIP_MIME));
+    if (!items) return;
+    e.preventDefault();
+    const ids = insertSlides(doc, thumbIdOf(e) ?? selectedId, items);
+    const first = ids[0];
+    if (first) {
+      onSelect(first);
+      focusThumb(first);
+    }
+  };
+
   // ── ドラッグで並べ替え（HTML5 DnD・サムネイルの上下半分で挿入位置を決める） ──
   const onDragOver = (e: React.DragEvent, index: number) => {
     if (!dragId) return;
@@ -310,6 +366,9 @@ function SlideFilmstripImpl({
         role="listbox"
         aria-label="スライド一覧"
         aria-orientation="vertical"
+        onCopy={copyThumb}
+        onCut={onCut}
+        onPaste={onPaste}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-3 pl-1.5 pr-3",
           "max-md:flex max-md:flex-none max-md:gap-2 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:overscroll-x-contain max-md:px-3 max-md:py-2",
