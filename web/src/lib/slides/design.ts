@@ -116,20 +116,52 @@ function mixHex(a: string, b: string, w: number): string {
   return `#${x.map((v, i) => Math.round(v + (y[i] - v) * w).toString(16).padStart(2, "0")).join("")}`;
 }
 
-/// 色の値（`#rgb`・`#rrggbb`・`#rrggbbaa`・`rgb()`/`rgba()`）の RGB。読めない値は null（透明度は見ない）。
-function parseRgb(v: string): [number, number, number] | null {
+type Rgb = [number, number, number];
+
+/// 色の値（[`safeBackground`] が通すもの: `#rgb[a]`・`#rrggbb[aa]`・`rgb[a]()`・`hsl[a]()`）を、白の下地に
+/// 重ねた見た目の RGB にする（スライドの下地は白・半透明の地は白と混ざって見える）。読めない値は null。
+function parseRgb(v: string): Rgb | null {
   const s = v.trim();
-  let m = /^#([0-9a-f]{3,4})$/i.exec(s);
-  if (m) return [0, 1, 2].map((i) => parseInt(m![1][i] + m![1][i], 16)) as [number, number, number];
-  m = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(s);
-  if (m) return [0, 2, 4].map((i) => parseInt(m![1].slice(i, i + 2), 16)) as [number, number, number];
-  m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(s);
-  if (m) return [m[1], m[2], m[3]].map((x) => Math.min(255, Math.round(Number(x)))) as [number, number, number];
-  return null;
+  let rgb: Rgb | null = null;
+  let alpha = 1;
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s)?.[1];
+  if (hex) {
+    const full = hex.length <= 4 ? [...hex].map((c) => c + c).join("") : hex;
+    rgb = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16)) as Rgb;
+    if (full.length === 8) alpha = parseInt(full.slice(6, 8), 16) / 255;
+  } else {
+    const m = /^(rgba?|hsla?)\(([^)]*)\)$/i.exec(s);
+    if (!m) return null;
+    const parts = m[2].split(/[\s,/]+/).filter(Boolean);
+    if (parts.length < 3 || parts.length > 4) return null;
+    const num = (x: string, scale: number) => (x.endsWith("%") ? (parseFloat(x) / 100) * scale : parseFloat(x));
+    const [a, b, c] = parts;
+    if (m[1].toLowerCase().startsWith("rgb")) {
+      rgb = [num(a, 255), num(b, 255), num(c, 255)].map((x) => Math.round(Math.min(255, Math.max(0, x)))) as Rgb;
+    } else {
+      const h = (((parseFloat(a) % 360) + 360) % 360) / 360;
+      const sat = Math.min(1, Math.max(0, num(b, 1) / (b.endsWith("%") ? 1 : 100)));
+      const light = Math.min(1, Math.max(0, num(c, 1) / (c.endsWith("%") ? 1 : 100)));
+      const q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
+      const p = 2 * light - q;
+      const ch = (t: number) => {
+        const u = ((t % 1) + 1) % 1;
+        if (u < 1 / 6) return p + (q - p) * 6 * u;
+        if (u < 1 / 2) return q;
+        if (u < 2 / 3) return p + (q - p) * (2 / 3 - u) * 6;
+        return p;
+      };
+      rgb = [ch(h + 1 / 3), ch(h), ch(h - 1 / 3)].map((x) => Math.round(x * 255)) as Rgb;
+    }
+    if (parts[3] !== undefined) alpha = num(parts[3], 1);
+  }
+  if (!rgb || rgb.some((x) => !Number.isFinite(x)) || !Number.isFinite(alpha)) return null;
+  const a = Math.min(1, Math.max(0, alpha));
+  return rgb.map((x) => Math.round(x * a + 255 * (1 - a))) as Rgb;
 }
 
 /// WCAG の相対輝度。
-function luminance([r, g, b]: [number, number, number]): number {
+function luminance([r, g, b]: Rgb): number {
   const ch = (c: number) => {
     const x = c / 255;
     return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
@@ -138,12 +170,26 @@ function luminance([r, g, b]: [number, number, number]): number {
 }
 
 /// 2 色のコントラスト比（WCAG）。
-function contrast(a: [number, number, number], b: [number, number, number]): number {
+function contrast(a: Rgb, b: Rgb): number {
   const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
   return (x + 0.05) / (y + 0.05);
 }
 
-const toHex = (rgb: [number, number, number]) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("")}`;
+const toHex = (rgb: Rgb) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("")}`;
+const hexRgb = (h: string): Rgb => parseRgb(h) ?? [0, 0, 0];
+
+/// 小さな文字にも要るコントラスト（WCAG AA）。
+const READABLE = 4.5;
+
+/// `from` を `to` へ寄せる割合を `max` から 0 へ下げていき、すべての地 `grounds` に対して `min` 以上の
+/// コントラストが取れる最初の色（寄せるほど穏やかになる・取れなければ `from` そのもの）。
+function softest(from: string, to: string, max: number, grounds: Rgb[], min = READABLE): string {
+  for (let t = max; t > 0; t -= 0.02) {
+    const c = mixHex(from, to, t);
+    if (grounds.every((g) => contrast(hexRgb(c), g) >= min)) return c;
+  }
+  return from;
+}
 
 /// [`bgTextVars`] が地に合わせて置き換える変数。
 export const ADAPTED_VARS = [
@@ -158,35 +204,64 @@ export const ADAPTED_VARS = [
   "--slide-accent-fg",
 ] as const;
 
-/// スライドに指定した地の色に合わせた、文字・面・罫線の変数（CSS 宣言の列・末尾の `;` なし）。
-/// テーマの文字色がその地で読めるなら空。読めない（淡い地向けのテーマに濃い地・濃い地向けのテーマに淡い地）
-/// なら、読める側の文字色に切り替え、カードの面・罫線も地から作る（地の色を選ぶと見出しが地と同じ濃さで
-/// 消えていた・#1585）。
+/// スライドに指定した地の色に合わせた、文字・面・罫線・アクセントの変数（CSS 宣言の列・末尾の `;` なし）。
+/// テーマの色がその地でそのまま読めるなら空。読めない（淡い地向けのテーマに濃い地・濃い地向けのテーマに
+/// 淡い地・彩度の高い中間調の地）なら、読める側の文字色に切り替え、カードの面・罫線も地から作る
+/// （地の色を選ぶと見出しが地と同じ濃さで消えていた・#1585）。アクセントは色味を残したまま、読めるところ
+/// まで文字の芯の色へ寄せる。
 export function bgTextVars(theme: SlideTheme, bg: string | undefined): string {
   const rgb = bg ? parseRgb(bg) : null;
-  const fg = parseRgb(theme.fg);
-  const heading = parseRgb(theme.heading);
-  if (!rgb || !fg || !heading) return "";
-  if (contrast(rgb, fg) >= 4.5 && contrast(rgb, heading) >= 4.5) return "";
+  if (!rgb) return "";
+  const readable = (c: string) => contrast(hexRgb(c), rgb) >= READABLE;
+  const textOk = [theme.fg, theme.heading, theme.muted].every(readable);
+  const accentOk = readable(theme.accent) && contrast(hexRgb(theme.accent), hexRgb(theme.accentSoft)) >= READABLE;
+  if (textOk && accentOk) return "";
   const ground = toHex(rgb);
   // 白と濃紺のうち、地とのコントラストが高い方を文字の芯にする。
   const ink = contrast(rgb, [255, 255, 255]) >= contrast(rgb, [15, 23, 42]) ? "#ffffff" : "#0f172a";
-  const muted = mixHex(ink, ground, 0.36);
-  const border = mixHex(ground, ink, 0.18);
-  // アクセントが地に溶ける（赤の地に青の数字など）なら、アクセントも文字の芯の色にし、アクセントの上の
-  // 文字（番号の丸など）は地の色にする。
-  const accent = parseRgb(theme.accent);
-  const accentLost = !accent || contrast(rgb, accent) < 3;
+  // カードの面は地を文字の芯の色へ少し寄せる。中間調の地では寄せると文字との差が縮むので、寄せ幅を減らし、
+  // それでも足りなければ逆（芯と反対の側）へ寄せる。
+  const away = ink === "#ffffff" ? "#000000" : "#ffffff";
+  const cards = [mixHex(ground, ink, 0.07), mixHex(ground, ink, 0.04), mixHex(ground, away, 0.08)];
+  const inkOn = (c: string) => contrast(hexRgb(ink), hexRgb(c));
+  const surface = textOk
+    ? theme.surface
+    : (cards.find((c) => inkOn(c) >= 5) ?? cards.reduce((a, b) => (inkOn(b) > inkOn(a) ? b : a)));
+  const grounds = [rgb, hexRgb(surface)];
+  // 本文・補助の文字は地の色へ少し寄せて穏やかにするが、地とカードの面の両方で読める範囲に留める。
+  const fg = textOk ? theme.fg : softest(ink, ground, 0.14, grounds);
+  const muted = textOk ? theme.muted : softest(ink, ground, 0.36, grounds);
+  const border = textOk ? theme.border : mixHex(ground, ink, 0.18);
+  // アクセント: 読めるところまで文字の芯の色へ寄せる（色味は残す）。アクセントの淡色（タグの地など）は、
+  // その上のアクセントの文字が読める濃さに留める。
+  let accent = theme.accent;
+  for (let t = 0; !readable(accent) && t <= 1; t += 0.05) accent = mixHex(theme.accent, ink, t);
+  if (!readable(accent)) accent = ink;
+  let accentSoft = theme.accentSoft;
+  if (!accentOk) {
+    accentSoft = ground;
+    for (let t = 0.28; t > 0; t -= 0.02) {
+      const c = mixHex(ground, accent, t);
+      if (contrast(hexRgb(accent), hexRgb(c)) >= READABLE) {
+        accentSoft = c;
+        break;
+      }
+    }
+  }
+  const accentRgb = hexRgb(accent);
+  const accentFg = contrast(accentRgb, hexRgb(theme.accentFg)) >= READABLE
+    ? theme.accentFg
+    : contrast(accentRgb, rgb) >= contrast(accentRgb, hexRgb(ink)) ? ground : ink;
   const values: Record<(typeof ADAPTED_VARS)[number], string> = {
-    "--slide-heading": ink,
-    "--slide-fg": mixHex(ink, ground, 0.14),
+    "--slide-heading": textOk ? theme.heading : ink,
+    "--slide-fg": fg,
     "--slide-muted": muted,
-    "--slide-surface": mixHex(ground, ink, 0.07),
+    "--slide-surface": surface,
     "--slide-border": border,
     "--slide-dim": mixHex(border, muted, 0.3),
-    "--slide-accent-soft": mixHex(ground, accentLost ? ink : theme.accent, accentLost ? 0.16 : 0.28),
-    "--slide-accent": accentLost ? ink : theme.accent,
-    "--slide-accent-fg": accentLost ? ground : theme.accentFg,
+    "--slide-accent-soft": accentSoft,
+    "--slide-accent": accent,
+    "--slide-accent-fg": accentFg,
   };
   return ADAPTED_VARS.map((k) => `${k}:${values[k]}`).join(";");
 }
