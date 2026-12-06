@@ -3681,13 +3681,6 @@
       "scope": "org",
       "rule": "scope/column-write",
       "table": "directory_role",
-      "fingerprint": "0b9fc884ec313e2f"
-    },
-    {
-      "path": "crates/storage/src/directory.rs",
-      "scope": "org",
-      "rule": "scope/column-write",
-      "table": "directory_role",
       "fingerprint": "3030b0f4b8c3c6bb"
     },
     {
@@ -3703,13 +3696,6 @@
       "rule": "scope/column-write",
       "table": "directory_user",
       "fingerprint": "5eaf22c266c81015"
-    },
-    {
-      "path": "crates/storage/src/directory.rs",
-      "scope": "org",
-      "rule": "scope/conflict-target",
-      "table": "directory_role",
-      "fingerprint": "0b9fc884ec313e2f"
     },
     {
       "path": "crates/storage/src/directory.rs",
