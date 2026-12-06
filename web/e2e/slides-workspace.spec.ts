@@ -184,6 +184,22 @@ test("図の値: 棒の長さを変えて保存され、数値の比に戻せる
     await bar.click();
     await expect(figure).toBeEnabled({ timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
+  // 要素の操作バーは、棒の真上の値の文字に被らない位置に出る（被ると値を読めず、押せない）。
+  const sandbox = page.frameLocator('[data-testid="slide-editor-frame"]');
+  const toolbar = sandbox.locator(".gjs-toolbar").filter({ has: sandbox.locator(".gjs-toolbar-item") });
+  await expect(toolbar).toBeVisible();
+  await expect
+    .poll(async () => {
+      const t = await toolbar.boundingBox();
+      const v = await canvas.locator(".chart-value").first().boundingBox();
+      if (!t || !v) return "no-box";
+      const b = await bar.boundingBox();
+      if (!b) return "no-box";
+      const hit = t.x < v.x + v.width && t.x + t.width > v.x && t.y < v.y + v.height && t.y + t.height > v.y;
+      // 棒の上は値、下は年の文字なので、棒の横（右）に出る。
+      return hit ? "overlap" : t.x >= b.x + b.width ? "right" : "elsewhere";
+    })
+    .toBe("right");
   await figure.click();
   await expect(page.getByTestId("slide-figure-bar-value")).toHaveText("40%");
   await page.getByTestId("slide-figure-bar-up").click();
