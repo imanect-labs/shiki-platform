@@ -160,13 +160,80 @@ test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ�
   await expect(thumbs(page).nth(1)).toBeFocused();
   await expect(target.locator("h1").first()).toContainText("（写す元）");
 
-  // ⌘X は写してから消す（貼り直すと戻る）。
+  // ⌘X は写してから消す（貼り直すと戻る）。先にクリップボードを別の中身にしておき、⌘X が自分で
+  // 写したことを確かめる。消えるのは切り取ったスライドで、残るのは元のスライド。
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(() => navigator.clipboard.writeText("無関係な文字"));
+  await thumbs(page).nth(1).focus();
   await page.keyboard.press("ControlOrMeta+X");
   await expect(thumbs(page)).toHaveCount(1);
+  await expect(thumbs(page).nth(0)).toHaveAttribute("aria-selected", "true");
+  await expect(target.locator("h1").first()).not.toContainText("（写す元）");
   await thumbs(page).nth(0).focus();
   await page.keyboard.press("ControlOrMeta+V");
   await expect(thumbs(page)).toHaveCount(2);
   await expect(target.locator("h1").first()).toContainText("（写す元）");
+
+  // 最後の 1 枚まで切り取っても、そのまま ⌘V で戻せる。
+  await thumbs(page).nth(0).focus();
+  await page.keyboard.press("ControlOrMeta+X");
+  await expect(thumbs(page)).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+X");
+  await expect(thumbs(page)).toHaveCount(0);
+  await expect(page.getByTestId("slide-filmstrip").getByRole("listbox")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(thumbs(page)).toHaveCount(1);
+  await expect(target.locator("h1").first()).toContainText("（写す元）");
+});
+
+test("クリップボードから来たスライドは信用しない: スクリプトは動かず、形の違うものは入れずに知らせる", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  await thumbs(page).nth(0).focus();
+  // ほかのページやアプリもこの形式で書ける。合成した貼り付けで、敵対的な中身を流し込む。
+  const paste = (raw: string) =>
+    page.evaluate((data) => {
+      const dt = new DataTransfer();
+      dt.setData("application/x-shiki-slides+json", data);
+      document.activeElement?.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+      );
+    }, raw);
+  await paste(
+    JSON.stringify({
+      version: 1,
+      slides: [
+        {
+          html:
+            '<h1>敵対的</h1><img src="x" onerror="parent.__pwned=1;top.__pwned=1"><script>top.__pwned=1</script>' +
+            '<a href="javascript:top.__pwned=1">x</a>',
+          notes: "",
+          bg: { color: "red;background:url(https://evil.invalid/x)" },
+        },
+      ],
+    }),
+  );
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(canvas.locator("h1").first()).toHaveText("敵対的");
+  await expect(canvas.locator("script")).toHaveCount(0);
+  await expect(canvas.locator("img[onerror]")).toHaveCount(0);
+  const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').nth(1);
+  await expect(thumb.locator("h1")).toHaveText("敵対的");
+  await expect(thumb.locator("script, img[onerror], a[href^='javascript']")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+
+  // 形の違うもの・上限を超えるものは入れず、入れられなかったことを知らせる。
+  for (const raw of [
+    "{壊れた JSON",
+    JSON.stringify({ version: 2, slides: [{ html: "<p>x</p>", notes: "" }] }),
+    JSON.stringify({ version: 1, slides: Array.from({ length: 201 }, () => ({ html: "<p>x</p>", notes: "" })) }),
+  ]) {
+    await thumbs(page).nth(0).focus();
+    await paste(raw);
+    await expect(page.getByText("スライドを貼り付けられませんでした").first()).toBeVisible();
+    await expect(thumbs(page)).toHaveCount(2);
+  }
 });
 
 test("キャンバスのキー操作: Esc は編集の確定→選択の解除、⌘B は選んだ要素全体へ、PageDown で次のスライド", async ({

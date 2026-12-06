@@ -279,50 +279,98 @@ function SlideFilmstripImpl({
   };
 
   // ── コピー・切り取り・貼り付け（サムネイルにフォーカスがあるとき。別のデッキへも写せる） ──
-  const thumbIdOf = (e: React.ClipboardEvent) =>
-    (e.target as HTMLElement).closest?.("[data-slide-id]")?.getAttribute("data-slide-id") ?? null;
+  const thumbIdOf = (e: { target: EventTarget | null }) =>
+    (e.target as HTMLElement | null)?.closest?.("[data-slide-id]")?.getAttribute("data-slide-id") ?? null;
+  // ページ内のコピー・切り取りの回数。書き直しは、その間にほかのコピーが起きていたら行わない（後から
+  // コピーしたものを、古いスライドで上書きしない）。
+  const clipSeq = React.useRef(0);
+  React.useEffect(() => {
+    const bump = () => {
+      clipSeq.current += 1;
+    };
+    document.addEventListener("copy", bump, true);
+    document.addEventListener("cut", bump, true);
+    return () => {
+      document.removeEventListener("copy", bump, true);
+      document.removeEventListener("cut", bump, true);
+    };
+  }, []);
+  // Safari は、選択範囲の無いボタンにフォーカスがあるとコピー・貼り付けを無効にする。サムネイルの上では
+  // before* を止めて、copy / cut / paste が届くようにする。
+  React.useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const enable = (e: Event) => {
+      if (thumbIdOf(e) || e.target === strip) e.preventDefault();
+    };
+    const kinds = ["beforecopy", "beforecut", "beforepaste"] as const;
+    for (const k of kinds) strip.addEventListener(k, enable);
+    return () => {
+      for (const k of kinds) strip.removeEventListener(k, enable);
+    };
+  }, []);
   const copyThumb = (e: React.ClipboardEvent) => {
     const id = thumbIdOf(e);
     const slide = id ? readSlideById(doc, id) : null;
     if (!slide) return null;
     e.preventDefault();
-    e.clipboardData.setData(SLIDES_CLIP_MIME, encodeSlidesClip([slide]));
+    const data = encodeSlidesClip([slide]);
+    if (!data) {
+      toast({ description: "スライドが大きすぎるため、コピーできません" });
+      return null;
+    }
+    e.clipboardData.setData(SLIDES_CLIP_MIME, data);
     // copy イベントの中でしか同期で書けないので、まずいまの文書の中身で書く。キャンバスで書いている
     // 途中の文字がまだ文書に届いていなければ、確定を待ってから同じ操作の続きとして書き直す。
     if (id === selectedRef.current && onFlush) {
+      const seq = clipSeq.current;
       void onFlush().then(() => {
+        if (clipSeq.current !== seq) return;
         const fresh = readSlideById(doc, slide.id);
-        if (!fresh || fresh.html === slide.html) return;
+        const freshData = fresh && fresh.html !== slide.html ? encodeSlidesClip([fresh]) : null;
+        if (!freshData) return;
         const rewrite = (ev: ClipboardEvent) => {
           ev.preventDefault();
           ev.stopImmediatePropagation();
-          ev.clipboardData?.setData(SLIDES_CLIP_MIME, encodeSlidesClip([fresh]));
+          ev.clipboardData?.setData(SLIDES_CLIP_MIME, freshData);
         };
         document.addEventListener("copy", rewrite, { capture: true, once: true });
+        let ok = false;
         try {
-          document.execCommand("copy");
+          ok = document.execCommand("copy");
         } finally {
           document.removeEventListener("copy", rewrite, { capture: true });
         }
+        // 操作から時間が経つとブラウザが書き直しを許さない（Safari など）。黙って古い中身にしない。
+        if (!ok) toast({ description: "書いている途中の文字は、コピーに含まれていません" });
       });
     }
     return slide;
   };
   const onCut = (e: React.ClipboardEvent) => {
     if (!editable) return;
+    // 続けて押すと、一覧はまだ消す前の並びのことがある。消すのを待っているものは除いて隣を決める。
+    const alive = slides.filter((s) => !pendingRemoval.current.has(s.id));
+    const at = alive.findIndex((s) => s.id === thumbIdOf(e));
+    if (at < 0) return;
     const slide = copyThumb(e);
     if (!slide) return;
-    const alive = slides.filter((s) => !pendingRemoval.current.has(s.id));
-    const at = alive.findIndex((s) => s.id === slide.id);
     void remove(slide.id);
     const neighbor = alive[at + 1] ?? alive[at - 1];
+    // 最後の 1 枚を切り取ったら一覧そのものにフォーカスを残す（続く ⌘V で戻せるように）。
     if (neighbor) focusThumb(neighbor.id);
+    else stripRef.current?.focus();
   };
   const onPaste = (e: React.ClipboardEvent) => {
     if (!editable) return;
-    const items = decodeSlidesClip(e.clipboardData.getData(SLIDES_CLIP_MIME));
-    if (!items) return;
+    const raw = e.clipboardData.getData(SLIDES_CLIP_MIME);
+    if (!raw) return;
     e.preventDefault();
+    const items = decodeSlidesClip(raw);
+    if (!items) {
+      toast({ description: "スライドを貼り付けられませんでした" });
+      return;
+    }
     const ids = insertSlides(doc, thumbIdOf(e) ?? selectedId, items);
     const first = ids[0];
     if (first) {
@@ -366,11 +414,15 @@ function SlideFilmstripImpl({
         role="listbox"
         aria-label="スライド一覧"
         aria-orientation="vertical"
+        // 矢印・Tab の移動はサムネイル（roving tabindex）で行う。一覧そのものは、最後の 1 枚を切り取った後の
+        // 貼り付け先としてだけフォーカスを受ける。
+        tabIndex={-1}
         onCopy={copyThumb}
         onCut={onCut}
         onPaste={onPaste}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-3 pl-1.5 pr-3",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
           "max-md:flex max-md:flex-none max-md:gap-2 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:overscroll-x-contain max-md:px-3 max-md:py-2",
         )}
         onDragLeave={(e) => {

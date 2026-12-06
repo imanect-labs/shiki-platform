@@ -15,15 +15,18 @@ const MAX_SLIDES = 200;
 /// クリップボードの中身の上限（文字数）。これを超えるものは読まない。
 const MAX_CHARS = 4_000_000;
 
-/// スライドをクリップボードの形式にする（id は持たない。貼り付け先で新しく振る）。
-export function encodeSlidesClip(slides: SlideData[]): string {
+/// スライドをクリップボードの形式にする（id は持たない。貼り付け先で新しく振る）。読む側の上限を
+/// 超えるなら null（コピーできたように見えて貼り付けで黙って無視される形にしない）。
+export function encodeSlidesClip(slides: SlideData[]): string | null {
+  if (slides.length === 0 || slides.length > MAX_SLIDES) return null;
   const items: SlideJsonItem[] = slides.map((s) => ({
     html: s.html,
     notes: s.notes,
     ...(s.bg ? { bg: s.bg } : {}),
     ...(s.hidden ? { hidden: true } : {}),
   }));
-  return JSON.stringify({ version: 1, slides: items });
+  const raw = JSON.stringify({ version: 1, slides: items });
+  return raw.length > MAX_CHARS ? null : raw;
 }
 
 /// クリップボードの中身をスライド列として読む。形式が違う・大きすぎる・空なら null。
