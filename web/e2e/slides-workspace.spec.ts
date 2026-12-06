@@ -157,6 +157,8 @@ test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ�
   await expect(
     page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("h1"),
   ).toContainText("（写す元）", { timeout: 20_000 });
+  // 確定を待ってクリップボードを書き直し終えてから画面を移る（書き直しの途中で離れると書き込みが失われる）。
+  await expect(page.getByTestId("slide-filmstrip").getByRole("listbox")).not.toHaveAttribute("data-copy-pending");
 
   // 別のデッキで貼り付けると、選んでいるスライドの後ろに入り、そこが選ばれる。
   const target = await newDeck(page, { login: false });

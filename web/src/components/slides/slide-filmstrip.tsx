@@ -284,6 +284,7 @@ function SlideFilmstripImpl({
   // ページ内のコピー・切り取りの回数。書き直しは、その間にほかのコピーが起きていたら行わない（後から
   // コピーしたものを、古いスライドで上書きしない）。
   const clipSeq = React.useRef(0);
+  const copyPending = React.useRef<object | null>(null);
   React.useEffect(() => {
     const bump = () => {
       clipSeq.current += 1;
@@ -324,6 +325,12 @@ function SlideFilmstripImpl({
     // 途中の文字がまだ文書に届いていなければ、確定を待ってから同じ操作の続きとして書き直す。
     if (id === selectedRef.current && onFlush) {
       const seq = clipSeq.current;
+      // 書き直しを待っている間は一覧に印を付ける（書き直しの途中で画面を離れると、ブラウザによっては
+      // クリップボードへの書き込みが失われる。E2E はこの印が消えてから移る）。
+      const strip = stripRef.current;
+      const token = {};
+      copyPending.current = token;
+      strip?.setAttribute("data-copy-pending", "");
       void onFlush().then(() => {
         if (clipSeq.current !== seq) return;
         const fresh = readSlideById(doc, slide.id);
@@ -343,6 +350,9 @@ function SlideFilmstripImpl({
         }
         // 操作から時間が経つとブラウザが書き直しを許さない（Safari など）。黙って古い中身にしない。
         if (!ok) toast({ description: "書いている途中の文字は、コピーに含まれていません" });
+      }).finally(() => {
+        // 書き直し自身もコピーなので、回数ではなく自分が最後の待ちかで見る。
+        if (copyPending.current === token) strip?.removeAttribute("data-copy-pending");
       });
     }
     return slide;
