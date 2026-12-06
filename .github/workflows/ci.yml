@@ -638,6 +638,9 @@ jobs:
         id: compose-up
         background: true
         working-directory: deploy/compose
+        env:
+          # postgres を fsync 無効・tmpfs・auto_explain 無しで起動する（テスト専用。理由は上書きファイルの頭）。
+          COMPOSE_FILE: docker-compose.yml:docker-compose.ci-test.yml
         run: |
           cp .env.example .env
           docker compose up -d postgres rustfs openfga redis qdrant keycloak
@@ -1150,6 +1153,9 @@ jobs:
         id: compose-up
         background: true
         working-directory: deploy/compose
+        env:
+          # postgres を fsync 無効・tmpfs・auto_explain 無しで起動する（テスト専用。理由は上書きファイルの頭）。
+          COMPOSE_FILE: docker-compose.yml:docker-compose.ci-test.yml
         run: |
           cp .env.example .env
           docker compose up -d postgres openfga
