@@ -160,6 +160,38 @@ export function readSlide(entry: unknown): SlideData | null {
   };
 }
 
+/// id のスライドを、いまの文書から素の JS で読む（無ければ null）。
+export function readSlideById(doc: Y.Doc, id: string): SlideData | null {
+  return readSlide(findSlide(doc, id));
+}
+
+/// スライド列を `afterId` の後ろ（無ければ末尾）へ新しい id で入れ、入れた id を順に返す
+/// （一覧の貼り付け）。HTML は解釈せず文字列のまま入れる（描画・保存の側でサニタイズする・PIT-40）。
+export function insertSlides(doc: Y.Doc, afterId: string | null, items: SlideJsonItem[]): string[] {
+  const ids: string[] = [];
+  doc.transact(() => {
+    const arr = slidesArray(doc);
+    const at = afterId ? indexOfSlide(arr, afterId) : -1;
+    const entries = items.map((s) => {
+      const id = crypto.randomUUID();
+      ids.push(id);
+      const slide = new Y.Map<unknown>();
+      slide.set("id", id);
+      const html = new Y.Text();
+      html.insert(0, typeof s.html === "string" ? s.html : "");
+      slide.set("html", html);
+      const notes = new Y.Text();
+      notes.insert(0, typeof s.notes === "string" ? s.notes : "");
+      slide.set("notes", notes);
+      if (s.bg && typeof s.bg === "object") slide.set("bg", JSON.stringify(s.bg));
+      if (s.hidden === true) slide.set("hidden", true);
+      return slide;
+    });
+    if (entries.length > 0) arr.insert(at >= 0 ? at + 1 : arr.length, entries);
+  }, LOCAL_ORIGIN);
+  return ids;
+}
+
 /// スライドを削除する。消した位置・消す直前の中身（元に戻す用の控え）・隣（次、無ければ前）の id を返す。
 /// 位置と控えは消す瞬間の文書から取る（画面の一覧は続けて消すと古くなる）。無ければ null。
 export function removeSlide(

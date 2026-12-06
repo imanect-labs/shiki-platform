@@ -41,11 +41,14 @@ import type { SlideData } from "@/lib/slides-api";
 import {
   addSlide,
   duplicateSlide,
+  insertSlides,
   moveSlideTo,
+  readSlideById,
   removeSlide,
   restoreSlide,
   setSlideHidden,
 } from "@/lib/slides-doc";
+import { decodeSlidesClip, encodeSlidesClip, SLIDES_CLIP_MIME } from "@/lib/slides/clipboard";
 import type { SlideTheme } from "@/lib/slides/design";
 import { SLIDE_LAYOUTS, type SlideLayout } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
@@ -167,10 +170,19 @@ function SlideFilmstripImpl({
   /// 削除を待っているスライド（続けて押したキーの対象・フォーカスの移り先から外す）。
   const pendingRemoval = React.useRef(new Set<string>());
 
-  const remove = (id: string) => {
+  /// `copied` は切り取り用: クリップボードに最新の中身を書けたか。書けなければ消さない（消すと、
+  /// 書いている途中の文字がどこにも残らない）。
+  const remove = (id: string, copied?: Promise<boolean>) => {
     pendingRemoval.current.add(id);
     const run = removing.current
-      .then(() => removeNow(id))
+      .then(async () => {
+        if (copied && !(await copied)) {
+          toast({ description: "書いている途中の文字をコピーできなかったため、スライドは切り取っていません" });
+          focusThumb(id);
+          return;
+        }
+        await removeNow(id);
+      })
       .finally(() => pendingRemoval.current.delete(id));
     removing.current = run.catch(() => undefined);
     return run;
@@ -275,6 +287,153 @@ function SlideFilmstripImpl({
     }
   };
 
+  // ── コピー・切り取り・貼り付け（サムネイルにフォーカスがあるとき。別のデッキへも写せる） ──
+  const thumbIdOf = (el: Element) => el.closest("[data-slide-id]")?.getAttribute("data-slide-id") ?? null;
+  /// クリップボードの操作が向かう一覧の中の要素。選択範囲が無いと Chrome は copy / paste を body に
+  /// 送るので、そのときはフォーカスのある要素で決める。一覧の外なら null（ほかの入力欄の操作は奪わない）。
+  const clipTargetOf = (e: Event): Element | null => {
+    const strip = stripRef.current;
+    if (!strip) return null;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target && strip.contains(target)) return target;
+    if (target && target !== document.body && target !== document.documentElement) return null;
+    const active = document.activeElement;
+    return active && strip.contains(active) ? active : null;
+  };
+  // ページ内のコピー・切り取りの回数。書き直しは、その間にほかのコピーが起きていたら行わない（後から
+  // コピーしたものを、古いスライドで上書きしない）。
+  const clipSeq = React.useRef(0);
+  const copyPending = React.useRef<object | null>(null);
+  React.useEffect(() => {
+    const bump = () => {
+      clipSeq.current += 1;
+    };
+    document.addEventListener("copy", bump, true);
+    document.addEventListener("cut", bump, true);
+    return () => {
+      document.removeEventListener("copy", bump, true);
+      document.removeEventListener("cut", bump, true);
+    };
+  }, []);
+  // Safari は、選択範囲の無いボタンにフォーカスがあるとコピー・貼り付けを無効にする。サムネイルの上では
+  // before* を止めて、copy / cut / paste が届くようにする。
+  React.useEffect(() => {
+    const enable = (e: Event) => {
+      if (clipTargetOf(e)) e.preventDefault();
+    };
+    const kinds = ["beforecopy", "beforecut", "beforepaste"] as const;
+    for (const k of kinds) document.addEventListener(k, enable);
+    return () => {
+      for (const k of kinds) document.removeEventListener(k, enable);
+    };
+  }, []);
+  /// サムネイルのスライドをクリップボードへ書く。`copied` は最新の中身（書いている途中の文字を含む）を
+  /// 書けたかで決まる。
+  const copyThumb = (e: ClipboardEvent, el: Element): { slide: SlideData; copied: Promise<boolean> } | null => {
+    const id = thumbIdOf(el);
+    const slide = id ? readSlideById(doc, id) : null;
+    if (!slide) return null;
+    e.preventDefault();
+    const data = encodeSlidesClip([slide]);
+    if (!data) {
+      toast({ description: "スライドが大きすぎるため、コピーできません" });
+      return null;
+    }
+    e.clipboardData?.setData(SLIDES_CLIP_MIME, data);
+    // copy イベントの中でしか同期で書けないので、まずいまの文書の中身で書く。キャンバスで書いている
+    // 途中の文字がまだ文書に届いていなければ、確定を待ってから同じ操作の続きとして書き直す。
+    if (id === selectedRef.current && onFlush) {
+      const seq = clipSeq.current;
+      // 書き直しを待っている間は一覧に印を付ける（書き直しの途中で画面を離れると、ブラウザによっては
+      // クリップボードへの書き込みが失われる。E2E はこの印が消えてから移る）。
+      const strip = stripRef.current;
+      const token = {};
+      copyPending.current = token;
+      strip?.setAttribute("data-copy-pending", "");
+      const copied = onFlush().then(() => {
+        // 後から別のコピーが起きていたら、そちらが今のクリップボード（この中身の書き直しは要らない）。
+        if (clipSeq.current !== seq) return true;
+        const fresh = readSlideById(doc, slide.id);
+        if (!fresh || fresh.html === slide.html) return true;
+        const freshData = encodeSlidesClip([fresh]);
+        if (!freshData) {
+          toast({ description: "スライドが大きすぎるため、コピーできません" });
+          return false;
+        }
+        const rewrite = (ev: ClipboardEvent) => {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          ev.clipboardData?.setData(SLIDES_CLIP_MIME, freshData);
+        };
+        document.addEventListener("copy", rewrite, { capture: true, once: true });
+        let ok = false;
+        try {
+          ok = document.execCommand("copy");
+        } finally {
+          document.removeEventListener("copy", rewrite, { capture: true });
+        }
+        // 操作から時間が経つとブラウザが書き直しを許さない（Safari など）。黙って古い中身にしない。
+        if (!ok) toast({ description: "書いている途中の文字は、コピーに含まれていません" });
+        return ok;
+      }).catch(() => false);
+      void copied.finally(() => {
+        // 書き直し自身もコピーなので、回数ではなく自分が最後の待ちかで見る。
+        if (copyPending.current === token) strip?.removeAttribute("data-copy-pending");
+      });
+      return { slide, copied };
+    }
+    return { slide, copied: Promise.resolve(true) };
+  };
+  const onCut = (e: ClipboardEvent, el: Element) => {
+    if (!editable) return;
+    // 続けて押すと、一覧はまだ消す前の並びのことがある。消すのを待っているものは除いて隣を決める。
+    const alive = slides.filter((s) => !pendingRemoval.current.has(s.id));
+    const at = alive.findIndex((s) => s.id === thumbIdOf(el));
+    if (at < 0) return;
+    const clip = copyThumb(e, el);
+    if (!clip) return;
+    void remove(clip.slide.id, clip.copied);
+    const neighbor = alive[at + 1] ?? alive[at - 1];
+    // 最後の 1 枚を切り取ったら一覧そのものにフォーカスを残す（続く ⌘V で戻せるように）。
+    if (neighbor) focusThumb(neighbor.id);
+    else stripRef.current?.focus();
+  };
+  const onPaste = (e: ClipboardEvent, el: Element) => {
+    if (!editable) return;
+    const raw = e.clipboardData?.getData(SLIDES_CLIP_MIME);
+    if (!raw) return;
+    e.preventDefault();
+    const items = decodeSlidesClip(raw);
+    if (!items) {
+      toast({ description: "スライドを貼り付けられませんでした" });
+      return;
+    }
+    const ids = insertSlides(doc, thumbIdOf(el) ?? selectedId, items);
+    const first = ids[0];
+    if (first) {
+      onSelect(first);
+      focusThumb(first);
+    }
+  };
+  // document で受ける（body に送られた操作も拾うため）。描画ごとの最新の処理を ref から呼ぶ。
+  const clipHandlers = React.useRef({ copy: copyThumb, cut: onCut, paste: onPaste });
+  clipHandlers.current = { copy: copyThumb, cut: onCut, paste: onPaste };
+  React.useEffect(() => {
+    const on = (kind: "copy" | "cut" | "paste") => (e: Event) => {
+      if (e.defaultPrevented || !(e instanceof ClipboardEvent)) return;
+      const el = clipTargetOf(e);
+      if (!el) return;
+      const h = clipHandlers.current;
+      if (kind === "copy") void h.copy(e, el);
+      else h[kind](e, el);
+    };
+    const handlers = { copy: on("copy"), cut: on("cut"), paste: on("paste") };
+    for (const [k, fn] of Object.entries(handlers)) document.addEventListener(k, fn);
+    return () => {
+      for (const [k, fn] of Object.entries(handlers)) document.removeEventListener(k, fn);
+    };
+  }, []);
+
   // ── ドラッグで並べ替え（HTML5 DnD・サムネイルの上下半分で挿入位置を決める） ──
   const onDragOver = (e: React.DragEvent, index: number) => {
     if (!dragId) return;
@@ -310,8 +469,12 @@ function SlideFilmstripImpl({
         role="listbox"
         aria-label="スライド一覧"
         aria-orientation="vertical"
+        // 矢印・Tab の移動はサムネイル（roving tabindex）で行う。一覧そのものは、最後の 1 枚を切り取った後の
+        // 貼り付け先としてだけフォーカスを受ける。
+        tabIndex={-1}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-3 pl-1.5 pr-3",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
           "max-md:flex max-md:flex-none max-md:gap-2 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:overscroll-x-contain max-md:px-3 max-md:py-2",
         )}
         onDragLeave={(e) => {
