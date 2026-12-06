@@ -66,6 +66,9 @@ pub struct TryPreviewResponse {
     pub workflow_id: Uuid,
     /// 参照名（テナントの中で一意・作成者が書いた文字）。
     pub name: String,
+    /// 表示名（試運転する版の IR の `display_name`・一覧やエディタで見える名前）。無い・空白だけなら null。
+    /// 作成者が自由に書けて一意でもないので、カードは参照名と並べて出す（取り違えを防ぐ）。
+    pub display_name: Option<String>,
     /// 試運転する版。
     pub version: i64,
     /// いまの最新の版（`version` より新しい版があればカードが知らせる）。
@@ -141,6 +144,7 @@ pub async fn try_preview(
         owned_by_me: meta.owner == me,
         saved_by_me: saved.created_by == me,
         name: meta.name,
+        display_name: display_name_of(&ir),
         version: saved.version,
         latest_version: meta.current_version,
         owner: meta.owner,
@@ -150,6 +154,15 @@ pub async fn try_preview(
         effects,
         starts,
     }))
+}
+
+/// 表示名（前後の空白を除く・空なら無し）。
+fn display_name_of(ir: &WorkflowIr) -> Option<String> {
+    ir.display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// 問いを読む（`workflow` は UUID だけ・`version` は整数）。誤りは欄つきの 400。
@@ -267,6 +280,30 @@ mod tests {
             }
             _ => None,
         }
+    }
+
+    fn ir_with(display_name: Option<&str>) -> WorkflowIr {
+        let mut v = serde_json::json!({
+            "ir_version": 1,
+            "name": "expense-apply",
+            "triggers": [{ "kind": "interactive" }],
+            "nodes": [],
+            "edges": [],
+        });
+        if let Some(d) = display_name {
+            v["display_name"] = d.into();
+        }
+        WorkflowIr::from_json(&v).unwrap()
+    }
+
+    #[test]
+    fn display_name_is_trimmed_and_blank_is_none() {
+        assert_eq!(
+            display_name_of(&ir_with(Some("  経費の申請 "))).as_deref(),
+            Some("経費の申請")
+        );
+        assert_eq!(display_name_of(&ir_with(Some("   "))), None);
+        assert_eq!(display_name_of(&ir_with(None)), None);
     }
 
     #[test]
