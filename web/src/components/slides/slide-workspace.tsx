@@ -119,13 +119,15 @@ export function SlideWorkspace({
   const narrow = useMediaQuery("(max-width: 767.98px)");
   const fitWidth = useFitWidth(viewerEl, narrow ? 12 : 32);
   const flushEditor = React.useCallback(() => controllerRef.current?.flush() ?? Promise.resolve(), []);
+  // 選択の解決: 未選択/消滅時は先頭スライドへ寄せる。
+  const selected = slides.find((s) => s.id === selectedId) ?? slides[0] ?? null;
+  const selectedRef = React.useRef<string | null>(null);
+  selectedRef.current = selected?.id ?? null;
   const imageInsert = useSlideImageInsert({
     insert: React.useCallback((node: string, alt: string) => controllerRef.current?.insertImage(node, alt), []),
     folder: imageFolder,
+    currentSlide: React.useCallback(() => selectedRef.current, []),
   });
-
-  // 選択の解決: 未選択/消滅時は先頭スライドへ寄せる。
-  const selected = slides.find((s) => s.id === selectedId) ?? slides[0] ?? null;
   const selectedIndex = selected ? slides.findIndex((s) => s.id === selected.id) : -1;
 
   const canEdit = editable && !editorUnavailable;

@@ -4,7 +4,8 @@
 ///
 /// スライドに入るのはファイルの id だけ（`<img data-shiki-node>`）。画像を見られるのはそのファイルを
 /// 読める人だけで、読めない人には代わりの印が出る（lib/slides/drive-images.ts）。アップロードした画像は
-/// スライドと同じフォルダに置く（フォルダで共有しているデッキなら、見る人も画像を読める）。
+/// スライドと同じフォルダに置く（フォルダで共有しているデッキなら、見る人も画像を読める）。そこへ
+/// 置けなければ（閲覧だけの共有フォルダなど）自分のドライブの最上位に置く。
 
 import * as React from "react";
 
@@ -25,11 +26,14 @@ const altOf = (name: string) => name.replace(/\.[^.]+$/, "").slice(0, 200);
 export function useSlideImageInsert({
   insert,
   folder,
+  currentSlide,
 }: {
   /// 画像（ファイルの id）を選択位置に入れる。
   insert: (node: string, alt: string) => void;
   /// アップロード先のフォルダ（スライドと同じフォルダ。分からなければ undefined＝ドライブの最上位）。
   folder?: () => Promise<string | undefined>;
+  /// いま開いているスライドの id（アップロード中に別のスライドへ移ったら、そこへは入れない）。
+  currentSlide?: () => string | null;
 }) {
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -54,9 +58,23 @@ export function useSlideImageInsert({
       }
       setUploading(true);
       const progress = toast({ title: "画像をアップロードしています…", duration: Number.POSITIVE_INFINITY });
+      const slide = currentSlide?.() ?? null;
       try {
         const parentId = folder ? await folder().catch(() => undefined) : undefined;
-        const node = await uploadNewFile({ file, parentId });
+        let node: NodeResponse;
+        try {
+          node = await uploadNewFile({ file, parentId });
+        } catch (e) {
+          if (parentId === undefined) throw e;
+          node = await uploadNewFile({ file });
+        }
+        if ((currentSlide?.() ?? null) !== slide) {
+          toast({
+            title: "画像はドライブに保存しました",
+            description: "アップロード中に別のスライドへ移ったため、スライドには入れていません。ドライブから選んで入れられます。",
+          });
+          return;
+        }
         // 同じ名前があると連番の名前で保存される。代替テキストは元のファイル名から作る。
         put(node, file.name);
       } catch (e) {
@@ -70,7 +88,7 @@ export function useSlideImageInsert({
         setUploading(false);
       }
     },
-    [folder, put],
+    [folder, currentSlide, put],
   );
 
   const elements = (

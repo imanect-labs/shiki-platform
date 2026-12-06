@@ -44,7 +44,7 @@ export function slideSrcDoc(
   slide: SlideData,
   theme: SlideTheme,
   chrome?: SlideChrome,
-  images: DriveImageMap = {},
+  images: DriveImageMap = new Map(),
 ): string {
   const html = applyDriveImages(sanitize(slide.html), images);
   // 枠は自前で組んだ HTML（文言はエスケープ済み）なので、サニタイズの後ろに足す。
@@ -85,7 +85,9 @@ export function SlideFrame({
   }, []);
 
   const resolved = theme ?? resolveTheme(null);
-  const images = useDriveImages(slide.html);
+  // 一覧のサムネイルのような小さい枠には小さい画像で足りる（メモリと描き直しを軽くする）。
+  const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+  const images = useDriveImages(slide.html, scale > 0 && scale * SLIDE_WIDTH * dpr > 960 ? "full" : "thumb");
   const srcDoc = React.useMemo(
     () => slideSrcDoc(slide, resolved, chrome, images),
     // slide の参照は Yjs 変更で毎回変わるため、実際に描画へ効く値だけで比較する。

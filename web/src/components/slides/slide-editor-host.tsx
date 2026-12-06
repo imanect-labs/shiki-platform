@@ -32,6 +32,8 @@ import { DRIVE_IMAGE_ATTR, driveImageIds, stripDriveImageSrc, useDriveImages } f
 
 /// ready 待ちのタイムアウト（未配備検出）。
 const READY_TIMEOUT_MS = 8_000;
+/// 表示中のスライドで読む画像の数の上限（砂箱が覚えておく数と同じ）。
+const MAX_SLIDE_IMAGES = 64;
 
 /// ツールバーから砂箱エディタを操作する口。
 export interface EditorController {
@@ -141,7 +143,9 @@ export function SlideEditorHost({
   const [imageSource, setImageSource] = React.useState("");
   const images = useDriveImages(imageSource);
   const trackImages = React.useCallback((html: string) => {
-    setImageSource(driveImageIds(html).map((id) => `<img ${DRIVE_IMAGE_ATTR}="${id}">`).join(""));
+    // 1 枚のスライドで読む画像は砂箱が覚えられる数まで（それを超える参照で読み込みを溢れさせない）。
+    const ids = driveImageIds(html).slice(0, MAX_SLIDE_IMAGES);
+    setImageSource(ids.map((id) => `<img ${DRIVE_IMAGE_ATTR}="${id}">`).join(""));
   }, []);
   const lastStateRef = React.useRef<string | null>(null);
   const settleFlushes = () => {
@@ -247,7 +251,7 @@ export function SlideEditorHost({
 
   // 画像を読み終えたら（読めなかったら代わりの印を）キャンバスへ渡す。
   React.useEffect(() => {
-    if (ready && Object.keys(images).length > 0) send({ type: "images", images });
+    if (ready && images.size > 0) send({ type: "images", images: Object.fromEntries(images) });
   }, [ready, images, send]);
 
   // テーマの変更 → キャンバスの描画 CSS を差し替える。

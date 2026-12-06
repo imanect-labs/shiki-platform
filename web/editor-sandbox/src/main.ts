@@ -501,6 +501,14 @@ function boot() {
     doc.addEventListener("selectionchange", () => {
       if (rteEditing()) pushState();
     });
+    // 画像は読み終えてから大きさが決まる。はみ出しの判定を読み終えた大きさで取り直す。
+    doc.addEventListener(
+      "load",
+      (ev) => {
+        if ((ev.target as Element | null)?.tagName === "IMG") pushState();
+      },
+      true,
+    );
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
     watchPaste(doc, { editable: () => editable, editingEl: () => editor.getEditing()?.getEl() ?? null });
     doc.addEventListener("compositionstart", () => (composing = true));
