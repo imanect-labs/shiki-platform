@@ -138,8 +138,11 @@ function themeSwatches(theme: SlideTheme): { label: string; value: string; displ
   ];
 }
 
+/// 標準色（テーマ色と同じ 6 列で 2 段: 無彩色 4・赤・橙／黄・緑・青緑・青・紫・桃）。
 const STANDARD_COLORS = [
   "#ffffff",
+  "#e2e8f0",
+  "#78716c",
   "#0f172a",
   "#dc2626",
   "#ea580c",
@@ -147,8 +150,8 @@ const STANDARD_COLORS = [
   "#16a34a",
   "#0891b2",
   "#2563eb",
+  "#7c3aed",
   "#db2777",
-  "#78716c",
 ];
 
 function ToolButton({
@@ -311,7 +314,7 @@ function ColorGrid({
       </div>
       <div>
         <div className="mb-1.5 text-xs font-medium text-muted-foreground">標準</div>
-        <div className="grid grid-cols-5 gap-1.5">
+        <div className="grid grid-cols-6 gap-1.5">
           {STANDARD_COLORS.map((c) => (
             <Swatch key={c} label={c} color={c} selected={hit === c} onClick={() => onPick(c)} />
           ))}
