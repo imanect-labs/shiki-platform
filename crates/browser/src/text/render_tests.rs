@@ -48,20 +48,33 @@ fn cpu_time<T>(f: impl FnOnce() -> T) -> (T, std::time::Duration) {
 /// 入力の量を `SCALE` 倍にしたときの CPU 時間の伸びが、線形の範囲に収まることを確かめる。
 ///
 /// 絶対の秒数は機械と負荷で変わるが、同じ機械での比は変わりにくい。線形なら約 `SCALE` 倍、
-/// 二乗なら約 `SCALE²` 倍になるので、その間（`SCALE * 2`）で分ける。小さい方は 1 回目に
-/// 初回だけの費用（確保・遅延初期化）が乗らないよう、先に 1 度回してから最小値を取る。
-fn assert_scales_linearly<T>(n: usize, run: impl Fn(usize) -> T) -> (T, T) {
+/// 二乗なら約 `SCALE²` 倍になるので、その間（`SCALE * 2`）で分ける。入力（`make`）は測る前に
+/// 作り、測るのは `run` だけにする（入力作りの線形の費用で、`run` の二乗の費用を薄めない）。
+/// 小さい方は初回だけの費用（確保・遅延初期化）が乗らないよう、先に 1 度回してから最小値を取る。
+/// 比だけでは両方の件数で同じ倍率で遅くなる回帰を見逃すので、大きい方の CPU 時間に `limit` の上限も課す。
+fn assert_scales_linearly<I, T>(
+    n: usize,
+    limit: std::time::Duration,
+    make: impl Fn(usize) -> I,
+    run: impl Fn(&I) -> T,
+) -> (T, T) {
     const SCALE: u32 = 4;
-    let _ = run(n);
-    let (small, t_small) = cpu_time(|| run(n));
-    let (_, t_small2) = cpu_time(|| run(n));
+    let (small_in, large_in) = (make(n), make(n * SCALE as usize));
+    let _ = run(&small_in);
+    let (small, t_small) = cpu_time(|| run(&small_in));
+    let (_, t_small2) = cpu_time(|| run(&small_in));
     let t_small = t_small.min(t_small2);
-    let (large, t_large) = cpu_time(|| run(n * SCALE as usize));
+    let (large, t_large) = cpu_time(|| run(&large_in));
     assert!(
         t_large < t_small * SCALE * 2,
         "{n} 件で {t_small:?}、{} 件で {t_large:?}（{:.1} 倍。線形なら約 {SCALE} 倍）",
         n * SCALE as usize,
         t_large.as_secs_f64() / t_small.as_secs_f64()
+    );
+    assert!(
+        t_large < limit,
+        "{} 件で {t_large:?}（上限 {limit:?}）",
+        n * SCALE as usize
     );
     (small, large)
 }
@@ -547,13 +560,18 @@ fn datalist_controls_are_not_submitted_and_option_labels_are_shown() {
 fn form_attribute_binding_is_linear() {
     // 存在しない id を指す form 属性の部品を、多数のフォームに対して結び付ける。
     // 部品ごとに全フォームを探すと二乗になり、件数を 4 倍にすると時間が約 16 倍になる。
-    let (small, large) = assert_scales_linearly(5_000, |n| {
-        r(&format!(
-            "<body>{}{}</body>",
-            "<form id=f></form>".repeat(n),
-            "<input form=z>".repeat(n)
-        ))
-    });
+    let (small, large) = assert_scales_linearly(
+        5_000,
+        std::time::Duration::from_secs(5),
+        |n| {
+            format!(
+                "<body>{}{}</body>",
+                "<form id=f></form>".repeat(n),
+                "<input form=z>".repeat(n)
+            )
+        },
+        |html: &String| r(html),
+    );
     for out in [small, large] {
         assert!(out.fields.iter().all(|f| f.form.is_none()));
     }
