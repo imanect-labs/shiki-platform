@@ -95,7 +95,7 @@ function canvasCss(theme: SlideTheme, bg: string | undefined): string {
     outline: 2px dashed rgba(59, 108, 246, 0.6) !important; outline-offset: ${SELECT_RING_OFFSET}px !important;
   }
   .gjs-hovered:not(.gjs-selected) { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.6); }
-  ${slideChromeCss(CHROME, theme)}
+  ${slideChromeCss(CHROME, theme, bg)}
   `;
 }
 

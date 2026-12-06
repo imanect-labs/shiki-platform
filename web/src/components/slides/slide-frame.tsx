@@ -43,7 +43,7 @@ export function slideSrcDoc(slide: SlideData, theme: SlideTheme, chrome?: SlideC
   // 枠は自前で組んだ HTML（文言はエスケープ済み）なので、サニタイズの後ろに足す。
   const bg = safeBackground(slide.bg);
   const body = html + slideChromeHtml(html, chrome, Boolean(bg));
-  const css = slideCss("body", theme, bg) + slideChromeCss("body > .slide-chrome", theme);
+  const css = slideCss("body", theme, bg) + slideChromeCss("body > .slide-chrome", theme, bg);
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SLIDE_CSP}"><style>html{margin:0;overflow:hidden}${css}</style></head><body>${body}</body></html>`;
 }
 

@@ -50,7 +50,7 @@ async function exportSlide1Xml(page: Page): Promise<string> {
 async function openDeck(
   page: Page,
   name: string,
-  htmls: Array<string | { html: string; hidden: boolean }>,
+  htmls: Array<string | { html: string; hidden?: boolean; bg?: { color: string } }>,
 ): Promise<void> {
   await loginViaKeycloak(page);
   await page.goto("/drive");
@@ -336,4 +336,34 @@ test("PDF: 砂箱で発表する分だけを 1 枚 1 ページで印刷し、ペ
   expect(xmls).toHaveLength(3);
   expect(xmls[1]).toMatch(/<p:sld [^>]*show="0"/);
   expect(xmls[0]).not.toContain('show="0"');
+});
+
+test("地に濃い色を選んだスライドは、見出し・本文をその地で読める色にし、色面を地から離す（pptx にも写る）", async ({ page }) => {
+  await openDeck(page, "pptx-darkbg", [
+    '<section class="layout-section"><p class="eyebrow">SECTION 01</p><h1>濃い地の章扉</h1></section>',
+    { html: '<section class="layout-content"><h2>濃い地の本文</h2><p>説明の文</p></section>', bg: { color: "#0f172a" } },
+    { html: '<section class="layout-section"><p class="eyebrow">SECTION 02</p><h1>赤い地の章扉</h1></section>', bg: { color: "#dc2626" } },
+    {
+      html: '<section class="layout-split"><div class="panel"><h2>色面の結論</h2></div><div><p>右の説明</p></div></section>',
+      bg: { color: "#2563eb" },
+    },
+    '<section class="layout-split"><div class="panel"><h2>色面の<strong>強調</strong></h2></div><div><p>右</p></div></section>',
+  ]);
+  const xmls = await exportSlideXmls(page);
+  // 文字の色（ランの塗り）= その文字列の直前にある最後の色。
+  const colorOf = (xml: string, text: string) =>
+    [...xml.slice(0, xml.indexOf(`<a:t>${text}`)).matchAll(/<a:srgbClr val="([0-9A-F]{6})"\/>/g)].at(-1)?.[1];
+  // テーマの淡い地向けの濃紺（0F172A）のままだと、濃紺の地に溶けて読めなかった。
+  expect(colorOf(xmls[1], "濃い地の本文")).toBe("FFFFFF");
+  expect(colorOf(xmls[2], "赤い地の章扉")).toBe("FFFFFF");
+  // 地を指定しない章扉はテーマの色面の文字（白）のまま。
+  expect(colorOf(xmls[0], "濃い地の章扉")).toBe("FFFFFF");
+  // 左右分割の色面がテーマの色（2563EB）と同じ地では、色面が地に溶けて境目が消えていた。地から離した色で塗る。
+  expect(xmls[3]).toContain('<p:bg><p:bgPr><a:solidFill><a:srgbClr val="2563EB"/>');
+  const panelFill = /<p:sp>.*?<a:srgbClr val="([0-9A-F]{6})"\/>/s.exec(xmls[3])?.[1];
+  expect(panelFill).toMatch(/^[0-9A-F]{6}$/);
+  expect(panelFill).not.toBe("2563EB");
+  expect(colorOf(xmls[3], "色面の結論")).toBe("FFFFFF");
+  // 色面の中の強調は色面の文字色（白）。本文の見出し色（濃紺）のままだと、青い色面の上で読めなかった。
+  expect(colorOf(xmls[4], "強調")).toBe("FFFFFF");
 });
