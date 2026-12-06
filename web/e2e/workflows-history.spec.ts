@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 import { cleanupAll, loginViaKeycloak, removeWorkflowApi, uniqueName } from "./helpers";
 
@@ -154,7 +154,9 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
       .toBe("failed");
 
     // 失敗した step の誤りを、承認の実行主体が失権したときのもの（長いコード）にして描かせる（描画だけを見る）。
-    const asActorUnavailable = async (p: Page) =>
+    // 画面は表示後も実行の詳細を取り直すため、差し替えの途中（route.fetch）で閉じると、閉じた後に差し替えが
+    // 失敗してテストが落ちる。差し替えは付けた先ごとに unrouteAll（ignoreErrors）で外してから閉じる。
+    const asActorUnavailable = async (p: Page | BrowserContext) =>
       p.route(`**/api/workflows/${id}/runs/${runId}`, async (route) => {
         if (route.request().method() !== "GET") return route.continue();
         const res = await route.fetch();
@@ -163,8 +165,8 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
         await route.fulfill({ response: res, json: body });
       });
 
+    await asActorUnavailable(phoneCtx);
     const phone = await phoneCtx.newPage();
-    await asActorUnavailable(phone);
     await phone.goto(`/workflows/${id}/runs?run=${runId}`);
     const sheet = phone.locator('[role="dialog"]');
     await expect(sheet.getByText(ACTOR_UNAVAILABLE.message)).toBeVisible({ timeout: 30_000 });
@@ -175,6 +177,9 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
     expect(await code.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     if (SHOTS) await phone.screenshot({ path: `${SHOTS}/bug72-step-error-phone.png` });
+    // スマホの確認はここまで。PC の確認の裏で取り直しが走らないよう、差し替えを外して閉じる。
+    await phoneCtx.unrouteAll({ behavior: "ignoreErrors" });
+    await phoneCtx.close();
 
     // PC でも同じ。
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -186,6 +191,7 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/bug72-step-error-pc.png` });
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
+    await phoneCtx.unrouteAll({ behavior: "ignoreErrors" }).catch(() => undefined);
     await phoneCtx.close().catch(() => undefined);
     const cookies = await page.context().cookies();
     const csrf = cookies.find((c) => c.name === "shiki_csrf")?.value ?? "";
