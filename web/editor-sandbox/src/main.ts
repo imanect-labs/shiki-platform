@@ -7,8 +7,9 @@
 /// 編集結果はデバウンスして `slide:changed` で親へ返し、親が Yjs へ差分適用する。
 ///
 /// 設定方針:
-/// - `avoidInlineStyle: false` — スタイルはインライン style 属性に書く（スライド HTML の
-///   自己完結性・サニタイズ・pptx 変換のため。CSS ルールの別持ちをしない）
+/// - `avoidInlineStyle: false`・`forceClass: false` — スタイルはインライン style 属性に書き、
+///   読み込んだ style 属性もそのまま持つ（スライド HTML の自己完結性・サニタイズ・pptx 変換のため。
+///   CSS ルールの別持ちをしない）
 /// - キャンバスは 1280×720 固定。描画 CSS はデザインシステム（src/lib/slides/design.ts）の
 ///   単一定義をビューア・pptx 計測と共有する（WYSIWYG）
 /// - スクリプト実行はしない（GrapesJS 既定で component script は無効・allowScripts 未設定）
@@ -123,6 +124,9 @@ function boot() {
     panels: { defaults: [] },
     undoManager: { trackSelection: false },
     avoidInlineStyle: false,
+    // 読み込んだ HTML の style 属性を、部品ごとのクラス（`c123`）と CSS ルールへ移さない。保存は
+    // HTML だけを書き戻すので、移されたスタイルは次の編集で黙って失われる（文字色・塗り・揃え）。
+    forceClass: false,
     // アイコン CSS はバンドルへ同梱済み（CDN 読み込みを発生させない・CSP で遮断される）。
     cssIcons: "",
     canvas: { styles: [], scripts: [] },
