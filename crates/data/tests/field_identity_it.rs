@@ -33,7 +33,7 @@ use data::{
     RefResolver, TableSchema, FIELD_KEY_MIGRATION_QUEUE,
 };
 use serde_json::{json, Value};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -1108,13 +1108,32 @@ async fn record_int_never_leaks_to_responses_audit_outbox_or_errors() {
         .execute(&admin)
         .await
         .unwrap();
-    let base = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
-    let url = format!("{}/{db}", base.rsplit_once('/').unwrap().0);
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&url)
+    // 接続設定（ホスト・認証・クエリパラメータ）は共有 DB のものを引き継ぎ、DB 名だけを差し替える。
+    // URL の文字列を `/` で切ると、クエリパラメータに `/` があるとき共有 DB へ繋がってしまう。
+    let opts = admin.connect_options().as_ref().clone().database(&db);
+    // 本体は別タスクで回し、失敗（panic）しても専用 DB を消してから元の失敗を伝える。
+    let result = tokio::spawn(leak_check_in_isolated_db(opts, db.clone())).await;
+    sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)"))
+        .execute(&admin)
         .await
         .unwrap();
+    if let Err(e) = result {
+        std::panic::resume_unwind(e.into_panic());
+    }
+}
+
+async fn leak_check_in_isolated_db(opts: PgConnectOptions, db: String) {
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    // 連番を進める前に、繋がっている先が専用 DB であることを確かめる（共有 DB の連番を動かさない）。
+    let current: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(current, db, "専用 DB に繋がっていること");
     sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
     for sql in [
         "SELECT setval('data_record_int_seq', 8100000000000)",
@@ -1307,10 +1326,6 @@ async fn record_int_never_leaks_to_responses_audit_outbox_or_errors() {
         let _ = tenant_int;
     }
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE {db}"))
-        .execute(&admin)
-        .await
-        .unwrap();
 }
 
 // ---------------------------------------------------------------------------
