@@ -22,8 +22,8 @@ test.beforeAll(async () => {
   test.skip(!res?.ok, `エディタバンドル未配備のためスキップ（${BUILTIN_URL}）`);
 });
 
-/// エクスポートしてダウンロードした pptx の、n 枚目（1 始まり）のスライド XML の一覧。
-async function exportSlideXmls(page: Page): Promise<string[]> {
+/// エクスポートしてダウンロードした pptx（zip）。
+async function exportPptx(page: Page): Promise<JSZip> {
   await page.getByTestId("slide-export").click();
   await page.getByTestId("slide-export-pptx").click();
   await expect(page.getByTestId("slide-export-report")).toBeVisible({ timeout: 60_000 });
@@ -33,7 +33,12 @@ async function exportSlideXmls(page: Page): Promise<string[]> {
   const stream = await download.createReadStream();
   const chunks: Buffer[] = [];
   for await (const chunk of stream) chunks.push(chunk as Buffer);
-  const zip = await JSZip.loadAsync(Buffer.concat(chunks));
+  return JSZip.loadAsync(Buffer.concat(chunks));
+}
+
+/// エクスポートしてダウンロードした pptx の、n 枚目（1 始まり）のスライド XML の一覧。
+async function exportSlideXmls(page: Page): Promise<string[]> {
+  const zip = await exportPptx(page);
   const xmls: string[] = [];
   for (let n = 1; zip.file(`ppt/slides/slide${n}.xml`); n++) {
     xmls.push(await zip.file(`ppt/slides/slide${n}.xml`)!.async("string"));
@@ -366,4 +371,45 @@ test("地に濃い色を選んだスライドは、見出し・本文をその�
   expect(colorOf(xmls[3], "色面の結論")).toBe("FFFFFF");
   // 色面の中の強調は色面の文字色（白）。本文の見出し色（濃紺）のままだと、青い色面の上で読めなかった。
   expect(colorOf(xmls[4], "強調")).toBe("FFFFFF");
+});
+
+test("ドライブの画像は閲覧者の権限で読んで pptx に入り、読めない画像は印の画像になる", async ({ page }) => {
+  const missing = "0b8a4a1e-1111-4222-8333-944455556666";
+  await openDeck(page, "export-image", [
+    '<section class="layout-content"><h2>写真</h2><p>説明</p></section>',
+    `<section class="layout-content"><h2>読めない画像</h2><img data-shiki-node="${missing}" alt="x"></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("p")).toHaveText("説明", { timeout: 20_000 });
+  await canvas.locator("p").click();
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-image").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTestId("slide-insert-image-upload").click();
+  // 160×120 の赤い PNG。
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAAAzklEQVR42u3RAQ0AAAjDsMtBBP6DLHw8TaZgze2ouFgAWIAFWIAFWIAFGLAAC7AAC7AACzBgARZgARZgARZgAQYswAIswAIswAIMWIAFWIAFWIAFGLAAC7AAC7AAC7AAAxZgARZgARZgAQYswAIswAIswAIM2AXAAizAAizAAizAgAVYgAVYgAVYgAELsAALsAALsAALMGABFmABFmABFmDAAizAAizAAizAgAVYgAVYgAVYgAUYsAALsAALsAALMGABFmABFmABFmDALjT35qnpGh2Y76UAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await (await chooser).setFiles({ name: "赤い四角.png", mimeType: "image/png", buffer: png });
+  await expect(canvas.locator("img[data-shiki-node]")).toHaveAttribute("src", /^data:image\/png/, { timeout: 20_000 });
+  // 挿入が保存されてから書き出す（書き出しは保存済みのスライドを読む）。
+  await expect(
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("img[data-shiki-node]"),
+  ).toHaveCount(1, { timeout: 20_000 });
+
+  const zip = await exportPptx(page);
+  const slide1 = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const slide2 = await zip.file("ppt/slides/slide2.xml")!.async("string");
+  // 1 枚目: 上げた画像がそのまま（縦横比 4:3 のまま）ネイティブの画像として入り、代替テキストも付く。
+  expect(slide1).toContain("<p:pic>");
+  expect(slide1).toContain('descr="赤い四角"');
+  const ext = /<p:pic>[\s\S]*?<a:ext cx="(\d+)" cy="(\d+)"/.exec(slide1);
+  expect(ext).not.toBeNull();
+  expect(Number(ext![1]) / Number(ext![2])).toBeCloseTo(4 / 3, 2);
+  // 2 枚目: 読めない画像は中身ではなく印（PNG にした画像）で入る。
+  expect(slide2).toContain("<p:pic>");
+  const media = Object.keys(zip.files).filter((f) => f.startsWith("ppt/media/") && !zip.files[f].dir);
+  expect(media.length).toBeGreaterThanOrEqual(2);
+  expect(media.every((f) => /\.(png|jpe?g)$/.test(f))).toBe(true);
 });

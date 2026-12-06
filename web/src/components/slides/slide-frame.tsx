@@ -26,6 +26,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "@/lib/slides/design";
+import { applyDriveImages, useDriveImages, type DriveImageMap } from "@/lib/slides/drive-images";
 import { cn } from "@/lib/utils";
 
 export { SLIDE_HEIGHT, SLIDE_WIDTH };
@@ -38,8 +39,14 @@ function sanitize(html: string): string {
 }
 
 /// srcdoc の全文（テーマ・背景・本文・デッキの枠）。同じ入力には同じ文字列を返す（iframe の再読込を避ける）。
-export function slideSrcDoc(slide: SlideData, theme: SlideTheme, chrome?: SlideChrome): string {
-  const html = sanitize(slide.html);
+/// 画像（ドライブ参照）は閲覧者本人の権限で読んだ data URL を、サニタイズの後に差し込む。
+export function slideSrcDoc(
+  slide: SlideData,
+  theme: SlideTheme,
+  chrome?: SlideChrome,
+  images: DriveImageMap = {},
+): string {
+  const html = applyDriveImages(sanitize(slide.html), images);
   // 枠は自前で組んだ HTML（文言はエスケープ済み）なので、サニタイズの後ろに足す。
   const bg = safeBackground(slide.bg);
   const body = html + slideChromeHtml(html, chrome, Boolean(bg));
@@ -78,11 +85,12 @@ export function SlideFrame({
   }, []);
 
   const resolved = theme ?? resolveTheme(null);
+  const images = useDriveImages(slide.html);
   const srcDoc = React.useMemo(
-    () => slideSrcDoc(slide, resolved, chrome),
+    () => slideSrcDoc(slide, resolved, chrome, images),
     // slide の参照は Yjs 変更で毎回変わるため、実際に描画へ効く値だけで比較する。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [slide.html, JSON.stringify(slide.bg), resolved, chrome?.page, chrome?.footer, chrome?.pageNumbers],
+    [slide.html, JSON.stringify(slide.bg), resolved, chrome?.page, chrome?.footer, chrome?.pageNumbers, images],
   );
 
   return (

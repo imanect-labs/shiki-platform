@@ -477,7 +477,10 @@ ${r} li::marker { color: var(--slide-accent); font-weight: 700; }
 ${r} a { color: var(--slide-accent); text-decoration: underline; text-underline-offset: 0.15em; }
 ${r} strong, ${r} b { font-weight: 700; color: var(--slide-heading); }
 ${r} mark { background: var(--slide-accent-soft); color: inherit; padding: 0 0.15em; border-radius: 4px; }
-${r} img { max-width: 100%; height: auto; border-radius: 12px; }
+/* 画像は縦横比を保ったまま枠に収める（レイアウトの残りの高さまで縮み、はみ出さない）。縦に並べる
+   レイアウトの中で横に引き伸ばされないよう、行の頭（中央寄せのレイアウトでは中央）に置く。 */
+${r} img { display: block; max-width: 100%; height: auto; min-height: 0; object-fit: contain; border-radius: 12px; align-self: flex-start; }
+${r} .layout-center > img { align-self: center; }
 ${r} hr { border: 0; height: 2px; background: var(--slide-border); margin: 24px 0; }
 ${r} blockquote {
   margin: 0 0 16px; padding: 4px 0 4px 28px; border-left: 6px solid var(--slide-accent);

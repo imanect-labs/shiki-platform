@@ -66,6 +66,8 @@ function DraftSlidePageInner() {
   // 保存先の初期値（AI の指定 → 由来ノートのフォルダ → ルート・#942）。保存ダイアログを開いたときだけ引く。
   const aiParentId = drafts.find((d) => d.name === activeName)?.parentId;
   const defaultFolder = useDefaultSaveFolder(threadId, aiParentId, saveOpen);
+  // 画像のアップロード先（AI がデッキを置くフォルダ。まだ決まっていなければドライブの最上位）。
+  const draftImageFolder = React.useCallback(() => Promise.resolve(aiParentId ?? undefined), [aiParentId]);
   const [saving, setSaving] = React.useState(false);
   const [recovered, setRecovered] = React.useState(false);
   // ローカル Y.Doc（サーバ collab 非接続・SlideWorkspace のホスト）。下書き切替で作り直す。
@@ -273,6 +275,7 @@ function DraftSlidePageInner() {
               onExportingChange={overlays.setExporting}
               printing={overlays.printing}
               onPrintingChange={overlays.setPrinting}
+              imageFolder={draftImageFolder}
             />
           ) : (
             <DraftLoading />

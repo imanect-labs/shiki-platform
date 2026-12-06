@@ -28,6 +28,7 @@ import type { ChartData, ChartRow } from "@/lib/slides/chart-data";
 import { LOCAL_ORIGIN, readSlideHtml } from "@/lib/slides-doc";
 import { updateSlideHtml } from "@/lib/slides-doc";
 import { safeBackground, type SlideChrome } from "@/lib/slides/design";
+import { DRIVE_IMAGE_ATTR, driveImageIds, stripDriveImageSrc, useDriveImages } from "@/lib/slides/drive-images";
 
 /// ready 待ちのタイムアウト（未配備検出）。
 const READY_TIMEOUT_MS = 8_000;
@@ -36,6 +37,8 @@ const READY_TIMEOUT_MS = 8_000;
 export interface EditorController {
   command: (name: EditorCommand) => void;
   insert: (block: string) => void;
+  /// ドライブの画像（ファイルの id）を選択位置に入れる。
+  insertImage: (node: string, alt: string) => void;
   /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
   relayout: (layout: string) => void;
   format: (name: FormatName) => void;
@@ -133,6 +136,13 @@ export function SlideEditorHost({
 
   const send = React.useCallback((msg: HostMessage) => bridgeRef.current?.send(msg), []);
   const flushWaitersRef = React.useRef<(() => void)[]>([]);
+  // 表示中のスライドの画像の参照（画像の読み込みに使う。挿入したばかりの画像も足しておく）。
+  // 参照だけの文字列にして持つ（中身が同じなら描き直さない・打鍵ごとの保存で再描画しない）。
+  const [imageSource, setImageSource] = React.useState("");
+  const images = useDriveImages(imageSource);
+  const trackImages = React.useCallback((html: string) => {
+    setImageSource(driveImageIds(html).map((id) => `<img ${DRIVE_IMAGE_ATTR}="${id}">`).join(""));
+  }, []);
   const lastStateRef = React.useRef<string | null>(null);
   const settleFlushes = () => {
     const waiters = flushWaitersRef.current;
@@ -152,8 +162,9 @@ export function SlideEditorHost({
     const bg = readSlideBg(doc, id);
     lastHtmlRef.current.set(id, html);
     lastBgRef.current.set(id, bg);
+    trackImages(html);
     bridge.send({ type: "slide:load", id, html, editable: true, bg });
-  }, [doc]);
+  }, [doc, trackImages]);
 
   // ブリッジの確立（iframe ロード後に port を移譲）。
   // src はリスナ登録**後**にここで設定する — マウント時に src を持たせると、キャッシュ命中や
@@ -197,8 +208,11 @@ export function SlideEditorHost({
             // スライド切替時は「前のスライドの確定分」が選択変更後に届く（正当）。
             // 実在しない id への書き込みは updateSlideHtml が no-op（fail-closed）。
             if (readSlideHtml(doc, msg.id) === null) return;
-            lastHtmlRef.current.set(msg.id, msg.html);
-            updateSlideHtml(doc, msg.id, msg.html);
+            // 画像に差し込んだ data URL は保存しない（砂箱も外して送るが、ここでも外す）。
+            const html = stripDriveImageSrc(msg.html);
+            lastHtmlRef.current.set(msg.id, html);
+            updateSlideHtml(doc, msg.id, html);
+            if (msg.id === slideIdRef.current) trackImages(html);
             settleFlushes();
             break;
           }
@@ -230,6 +244,11 @@ export function SlideEditorHost({
   React.useEffect(() => {
     if (ready) loadCurrent();
   }, [ready, slideId, loadCurrent]);
+
+  // 画像を読み終えたら（読めなかったら代わりの印を）キャンバスへ渡す。
+  React.useEffect(() => {
+    if (ready && Object.keys(images).length > 0) send({ type: "images", images });
+  }, [ready, images, send]);
 
   // テーマの変更 → キャンバスの描画 CSS を差し替える。
   React.useEffect(() => {
@@ -268,6 +287,11 @@ export function SlideEditorHost({
     controllerRef.current = {
       command: (name) => send({ type: "cmd", name }),
       insert: (block) => send({ type: "insert", block }),
+      insertImage: (node, alt) => {
+        // 挿入した画像はすぐ読み始める（保存が届く前にキャンバスへ出す）。
+        setImageSource((h) => `${h}<img ${DRIVE_IMAGE_ATTR}="${node}">`);
+        send({ type: "insert:image", node, alt });
+      },
       relayout: (layout) => send({ type: "relayout", layout }),
       format: (name) => send({ type: "format", name }),
       style: (prop, value) => send({ type: "style", prop, value }),
