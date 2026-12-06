@@ -1,9 +1,10 @@
 /// スライドのデザインシステム（テーマ × レイアウト）の単一定義（design §4.8.3）。
 ///
-/// スライド HTML を描画する 3 面 — 閲覧フレーム（slide-frame.tsx）・編集キャンバス
-/// （editor-sandbox/src/main.ts）・pptx 計測ステージ（editor-sandbox/src/export.ts）— は
-/// すべて本モジュールの [`slideCss`] を使う。面ごとに CSS を書き分けると WYSIWYG と
-/// エクスポートの忠実度が崩れるため、ここ以外に描画用 CSS を持たない。
+/// スライド HTML を描画する 4 面 — 閲覧フレーム（slide-frame.tsx）・編集キャンバス
+/// （editor-sandbox/src/main.ts）・pptx 計測ステージ（editor-sandbox/src/export.ts）・
+/// PDF の印刷文書（print.ts）— はすべて本モジュールの [`slideCss`] を使う。面ごとに CSS を書き分けると
+/// WYSIWYG とエクスポートの忠実度が崩れるため、ここ以外に描画用 CSS を持たない（印刷文書が足すのは
+/// 用紙と改ページだけ）。
 ///
 /// - **テーマ**（閉集合・`meta.theme_id`）は CSS 変数（`--slide-*`）の値の組。スライド HTML は
 ///   色を直書きせず `var(--slide-accent)` やクラスで参照するので、テーマを切り替えると
@@ -204,6 +205,10 @@ export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "
   if (classes.includes("layout-split")) return "split";
   return "plain";
 }
+
+/// スライドの描画文書に付ける CSP。サニタイズを抜けた参照があっても外へ取りに行かせない（サーバの
+/// 許可と同じく画像は data: のみ。共同編集の WebSocket 経由の編集はサーバのサニタイザを通らない・PIT-40）。
+export const SLIDE_CSP = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:";
 
 export const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

@@ -57,15 +57,26 @@ export function slideMenuItems({ onExport, onPrint, onPresent, empty = false }: 
       disabled: empty,
       testId: "slide-menu-export",
     },
-    {
-      key: "pdf",
-      label: "PDF へエクスポート",
-      icon: FileText,
-      onSelect: onPrint,
-      disabled: empty,
-      testId: "slide-menu-pdf",
-    },
+    // PDF はブラウザの印刷で出す。タッチ端末のブラウザは iframe ではなくページ全体を印刷することがある
+    // （エディタの画面がそのまま PDF になる）ので、マウスで操作する画面だけに出す。
+    ...(canPrint()
+      ? [
+          {
+            key: "pdf",
+            label: "PDF へエクスポート",
+            icon: FileText,
+            onSelect: onPrint,
+            disabled: empty,
+            testId: "slide-menu-pdf",
+          },
+        ]
+      : []),
   ];
+}
+
+/// 印刷で PDF を出せる画面か（マウスで操作する端末）。
+function canPrint(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 }
 
 /// PC のバーに出すエクスポート・プレゼン（文字ボタン・幅に余裕があるため外に出す）。

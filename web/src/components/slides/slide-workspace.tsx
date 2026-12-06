@@ -20,7 +20,7 @@ import { SlideEditorHost, type EditorController } from "@/components/slides/slid
 import { LayoutGallery, SlideFilmstrip } from "@/components/slides/slide-filmstrip";
 import { readSlidesForExport } from "@/components/slides/slide-export";
 import { SlideFrame } from "@/components/slides/slide-frame";
-import { deckPrintDoc, printDeck } from "@/components/slides/slide-print";
+import { printDeck } from "@/components/slides/slide-print";
 import { SlideToolbar } from "@/components/slides/slide-toolbar";
 import { SpeakerNotes } from "@/components/slides/speaker-notes";
 import { useDeckChrome, useSlides, useSlideTheme } from "@/components/slides/use-slides";
@@ -123,7 +123,7 @@ export function SlideWorkspace({
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
 
-  // PDF の書き出し: 編集中の文字を確定させてから、Yjs の最新から印刷用の文書を組む。
+  // PDF の書き出し: 編集中の文字を確定させてから、Yjs の最新を砂箱へ送って印刷ダイアログを開く。
   const printSource = React.useRef({ theme, chrome, name, flushEditor });
   React.useLayoutEffect(() => {
     printSource.current = { theme, chrome, name, flushEditor };
@@ -131,17 +131,31 @@ export function SlideWorkspace({
   React.useEffect(() => {
     if (!printing) return;
     const src = printSource.current;
+    const abort = new AbortController();
     src
       .flushEditor()
-      .then(() => printDeck(deckPrintDoc(readSlidesForExport(doc), src.theme, src.chrome, src.name), src.name))
-      .catch((e: unknown) =>
+      .then(() =>
+        printDeck(
+          readSlidesForExport(doc),
+          src.name,
+          src.theme.id,
+          { footer: src.chrome.footer ?? null, pageNumbers: src.chrome.pageNumbers },
+          abort.signal,
+        ),
+      )
+      .catch((e: unknown) => {
+        if (abort.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
         toast({
           variant: "destructive",
           title: "PDF を書き出せませんでした",
           description: e instanceof Error ? e.message : String(e),
-        }),
-      )
-      .finally(() => onPrintingChange?.(false));
+        });
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) onPrintingChange?.(false);
+      });
+    // 開く前に画面を離れたら取りやめる。
+    return () => abort.abort();
   }, [printing, doc, onPrintingChange]);
 
   // スライドが無いのにプレゼンを開いた場合は閉じる（空表示で固まらない）。

@@ -14,6 +14,7 @@ import * as React from "react";
 
 import type { SlideData } from "@/lib/slides-api";
 import {
+  SLIDE_CSP,
   SLIDE_HEIGHT,
   SLIDE_PURIFY_CONFIG,
   SLIDE_WIDTH,
@@ -31,19 +32,14 @@ export { SLIDE_HEIGHT, SLIDE_WIDTH };
 
 const purify = typeof window !== "undefined" ? createDOMPurify(window) : null;
 
-/// スライド本文のサニタイズ（PIT-40 第2層）。描画する直前に必ず通す。
-export function sanitizeSlideHtml(html: string): string {
+function sanitize(html: string): string {
   if (!purify) return "";
   return purify.sanitize(html, SLIDE_PURIFY_CONFIG) as unknown as string;
 }
 
-/// スライドの描画文書に付ける CSP。サニタイズを抜けた参照があっても外へ取りに行かせない（サーバの
-/// 許可と同じく画像は data: のみ。共同編集の WebSocket 経由の編集はサーバのサニタイザを通らない・PIT-40）。
-export const SLIDE_CSP = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:";
-
 /// srcdoc の全文（テーマ・背景・本文・デッキの枠）。同じ入力には同じ文字列を返す（iframe の再読込を避ける）。
 export function slideSrcDoc(slide: SlideData, theme: SlideTheme, chrome?: SlideChrome): string {
-  const html = sanitizeSlideHtml(slide.html);
+  const html = sanitize(slide.html);
   // 枠は自前で組んだ HTML（文言はエスケープ済み）なので、サニタイズの後ろに足す。
   const bg = safeBackground(slide.bg);
   const body = html + slideChromeHtml(html, chrome, Boolean(bg));

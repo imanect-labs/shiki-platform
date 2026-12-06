@@ -840,6 +840,20 @@ function boot() {
         }
         break;
       }
+      case "print:run": {
+        // PDF の書き出し。生 HTML の描画はこの砂箱（apps オリジン）で行い、アプリオリジンでは描かない。
+        try {
+          const { printDeck } = await import("./print");
+          await printDeck(msg.slides, msg.title, resolveTheme(msg.themeId), sanitizeForCanvas, {
+            footer: typeof msg.chrome?.footer === "string" ? msg.chrome.footer : undefined,
+            pageNumbers: msg.chrome?.pageNumbers === true,
+          }, () => send({ type: "print:open" }));
+          send({ type: "print:done" });
+        } catch (e) {
+          send({ type: "print:error", message: e instanceof Error ? e.message : "印刷を開けませんでした" });
+        }
+        break;
+      }
       default:
     }
   }

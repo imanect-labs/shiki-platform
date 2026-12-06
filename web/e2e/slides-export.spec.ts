@@ -257,57 +257,79 @@ test("フッターとページ番号は表紙を除く全描画面と pptx に�
   await expect(thumb(1).locator(".slide-chrome .slide-footer")).toHaveText("© 2026 Example");
 });
 
-test("PDF: 発表する分だけを 1 枚 1 ページで印刷に渡し、ページ番号はデッキの番号のまま", async ({ page }) => {
-  const content = (title: string) => `<section class="layout-content"><h2>${title}</h2><p>本文</p></section>`;
-  await openDeck(page, "pdf", [content("一枚目"), { html: content("飛ばす"), hidden: true }, content("三枚目")]);
-
-  // 印刷に渡した文書を捕まえる（印刷の直前に読む。ヘッドレスでは印刷ダイアログは出ない）。
-  await page.evaluate(() => {
-    const w = window as unknown as { __printed: string[] };
-    w.__printed = [];
-    new MutationObserver((records) => {
-      for (const r of records)
-        for (const n of r.addedNodes) {
-          if (!(n instanceof HTMLIFrameElement) || n.dataset.testid !== "slide-print-frame") continue;
-          n.addEventListener("load", () =>
-            n.contentWindow?.addEventListener("beforeprint", () =>
-              w.__printed.push(n.contentDocument?.documentElement.outerHTML ?? ""),
-            ),
-          );
-        }
-    }).observe(document.body, { childList: true });
+test("PDF: 砂箱で発表する分だけを 1 枚 1 ページで印刷し、ページ番号はデッキの番号のまま", async ({ page }) => {
+  // 2 枚目と 3 枚目は同じ id の SVG 定義を持つ（1 つの印刷文書に入ってもぶつからないこと）。
+  const content = (title: string, color: string) =>
+    `<section class="layout-content"><h2>${title}</h2><p>本文</p>` +
+    `<svg width="80" height="20"><defs><linearGradient id="g"><stop offset="0" stop-color="${color}"/></linearGradient></defs>` +
+    `<rect width="80" height="20" fill="url(#g)"/></svg></section>`;
+  // 印刷を呼んだ時点の印刷文書と、その iframe の sandbox を控える（ヘッドレスでは印刷ダイアログは出ない）。
+  // 印刷文書は砂箱（apps オリジン）の中にあり scripts を持たないので、砂箱の側で印刷の呼び出しを捕まえる。
+  const printed: { sandbox: string | null; html: string }[] = [];
+  await page.exposeBinding("__recordPrint", (_src, rec: { sandbox: string | null; html: string }) => {
+    printed.push(rec);
   });
+  await page.addInitScript(() => {
+    if (!location.pathname.endsWith("/builtin/slide-editor")) return;
+    const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentWindow")!;
+    const wrap = (el: HTMLIFrameElement, win: Window) =>
+      new Proxy(win, {
+        get(target, key) {
+          const value = Reflect.get(target, key);
+          if (key !== "print") return typeof value === "function" ? value.bind(target) : value;
+          return () => {
+            const record = (window as unknown as { __recordPrint: (r: unknown) => Promise<void> }).__recordPrint;
+            void record({ sandbox: el.getAttribute("sandbox"), html: el.contentDocument?.documentElement.outerHTML ?? "" });
+            target.print();
+          };
+        },
+      });
+    Object.defineProperty(HTMLIFrameElement.prototype, "contentWindow", {
+      get(this: HTMLIFrameElement) {
+        const win = desc.get!.call(this) as Window | null;
+        return win && this.srcdoc ? wrap(this, win) : win;
+      },
+    });
+  });
+  await openDeck(page, "pdf", [
+    content("一枚目", "#ff0000"),
+    { html: content("飛ばす", "#00ff00"), hidden: true },
+    content("三枚目", "#0000ff"),
+  ]);
+
   await page.getByTestId("slide-export").click();
   await page.getByTestId("slide-export-pdf").click();
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as { __printed: string[] }).__printed.length))
-    .toBe(1);
-  // 印刷が終われば印刷用の iframe は片付く。メニューも閉じ終える（閉じかけのメニューは押しても開かない）。
+  await expect.poll(() => printed.length, { timeout: 30_000 }).toBe(1);
+  // 印刷を閉じれば砂箱の iframe は片付き、失敗の通知も出ない。
   await expect(page.getByTestId("slide-print-frame")).toHaveCount(0);
-  await expect(page.getByTestId("slide-export-pdf")).toHaveCount(0);
+  await expect(page.getByText("PDF を書き出せませんでした")).toHaveCount(0);
 
-  const printed = await page.evaluate(() => {
-    const html = (window as unknown as { __printed: string[] }).__printed[0];
-    const doc = new DOMParser().parseFromString(html, "text/html");
+  // 印刷文書の iframe には scripts を与えない。
+  expect(printed[0].sandbox).toBe("allow-same-origin allow-modals");
+  const doc = await page.evaluate((html) => {
+    const d = new DOMParser().parseFromString(html, "text/html");
     return {
-      title: doc.title,
-      csp: doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",
-      scripts: doc.querySelectorAll("script").length,
-      pages: Array.from(doc.querySelectorAll("section.page"), (p) => ({
+      title: d.title,
+      csp: d.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",
+      scripts: d.querySelectorAll("script").length,
+      pages: Array.from(d.querySelectorAll("body > .shiki-print-page"), (p) => ({
         heading: p.querySelector("h2")?.textContent,
         number: p.querySelector(".slide-page")?.textContent,
+        gradient: p.querySelector("linearGradient")?.id,
+        fill: p.querySelector("rect")?.getAttribute("fill"),
       })),
-      css: doc.querySelector("style")?.textContent ?? "",
+      css: d.querySelector("style")?.textContent ?? "",
     };
-  });
-  expect(printed.title).toMatch(/^pdf-\d+$/);
-  expect(printed.csp).toContain("default-src 'none'");
-  expect(printed.scripts).toBe(0);
-  expect(printed.pages).toEqual([
-    { heading: "一枚目", number: "1" },
-    { heading: "三枚目", number: "3" },
+  }, printed[0].html);
+  expect(doc.title).toMatch(/^pdf-\d+$/);
+  expect(doc.csp).toContain("default-src 'none'");
+  expect(doc.scripts).toBe(0);
+  expect(doc.pages).toEqual([
+    { heading: "一枚目", number: "1", gradient: "p1-g", fill: "url(#p1-g)" },
+    { heading: "三枚目", number: "3", gradient: "p3-g", fill: "url(#p3-g)" },
   ]);
-  expect(printed.css).toContain("@page { size: 1280px 720px; margin: 0; }");
+  expect(doc.css).toContain("@page { size: 1280px 720px; margin: 0; }");
+  await expect(page.getByTestId("slide-export-pdf")).toHaveCount(0);
 
   // pptx では飛ばすスライドも残し、非表示スライドとして書き出す。
   const xmls = await exportSlideXmls(page);
