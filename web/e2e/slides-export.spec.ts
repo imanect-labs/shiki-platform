@@ -347,6 +347,7 @@ test("地に濃い色を選んだスライドは、見出し・本文をその�
       html: '<section class="layout-split"><div class="panel"><h2>色面の結論</h2></div><div><p>右の説明</p></div></section>',
       bg: { color: "#2563eb" },
     },
+    '<section class="layout-split"><div class="panel"><h2>色面の<strong>強調</strong></h2></div><div><p>右</p></div></section>',
   ]);
   const xmls = await exportSlideXmls(page);
   // 文字の色（ランの塗り）= その文字列の直前にある最後の色。
@@ -363,4 +364,6 @@ test("地に濃い色を選んだスライドは、見出し・本文をその�
   expect(panelFill).toMatch(/^[0-9A-F]{6}$/);
   expect(panelFill).not.toBe("2563EB");
   expect(colorOf(xmls[3], "色面の結論")).toBe("FFFFFF");
+  // 色面の中の強調は色面の文字色（白）。本文の見出し色（濃紺）のままだと、青い色面の上で読めなかった。
+  expect(colorOf(xmls[4], "強調")).toBe("FFFFFF");
 });

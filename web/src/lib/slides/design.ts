@@ -437,7 +437,7 @@ ${r} ${hero} :is(th, td, td strong, td b) { color: var(--slide-panel-fg); }
 ${r} ${hero} :is(th, td) { border-bottom-color: var(--slide-hero-faint); }
 ${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }`;
   const coverOverride = bgOverride
-    ? `${root} ${hero} { background: ${bgOverride}; color: var(--slide-fg); }
+    ? `${root} ${hero} { background: transparent; color: var(--slide-fg); }
 ${root} ${hero} :is(h1, h2, h3, .lead, .statement, .section-num, strong) { color: var(--slide-heading); }
 ${root} ${hero} .eyebrow, ${root} ${hero} > .eyebrow:first-child { color: var(--slide-accent); border-left-color: var(--slide-accent); }
 ${root} ${hero} :is(.lead, p:not([class])), ${root} ${hero} > .lead ~ p:not([class]) { color: var(--slide-muted); }
@@ -505,7 +505,7 @@ ${r} svg { max-width: 100%; }
 /* ── レイアウト（最上位・キャンバス全面） ── */
 ${r} > [class*="layout-"] {
   position: absolute; inset: 0; display: flex; flex-direction: column;
-  padding: 72px 96px; background: ${bg};
+  padding: 72px 96px; background: ${bgOverride ? "transparent" : bg};
 }
 /* 表紙と章扉は全面をグラデーションの色面にし、題を左下に置く（右上は地の光と章番号に空ける）。 */
 ${r} .layout-title, ${r} .layout-section {
@@ -569,6 +569,10 @@ ${r} .layout-split > .panel .footnote { color: var(--slide-panel-fg); }
 /* 色面の文字は他のスライドの左余白（96px）に揃える。 */
 ${r} .layout-split > .panel:first-child { padding-left: 96px; }
 ${r} .layout-split > .panel { background: var(--slide-panel); color: var(--slide-panel-fg); flex: 0 0 42%; }
+/* 色面の中の文字（強調・本文・補助）は色面の文字色にする（地に合わせた文字色は色面の上では読めない）。 */
+${r} :is(.layout-split > .panel, .card-accent) {
+  --slide-heading: var(--slide-panel-fg); --slide-fg: var(--slide-panel-fg); --slide-muted: var(--slide-panel-fg);
+}
 ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-split > .panel h3,
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
 /* 色面の言い切りは本文の見出しより一段大きく（本文側の段落と同じ大きさに見えていた）。 */
