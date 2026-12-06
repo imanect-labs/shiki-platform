@@ -336,6 +336,15 @@ function ColorGrid({
   );
 }
 
+/// 色のポップオーバーを開いたら、いまの色の見本へフォーカスを置く（無ければポップオーバー自体）。
+/// 既定の「最初の見本」へ置くと、そのフォーカス枠が選択の印と見分けにくい。
+function focusCurrentSwatch(e: Event) {
+  e.preventDefault();
+  const root = e.currentTarget as HTMLElement | null;
+  const current = root?.querySelector<HTMLElement>('[aria-pressed="true"]');
+  (current ?? root)?.focus();
+}
+
 function Swatch({
   label,
   color,
@@ -887,7 +896,12 @@ export function SlideToolbar({
                 背景
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-60" onCloseAutoFocus={keepCanvasFocus}>
+            <PopoverContent
+              align="end"
+              className="w-60"
+              onOpenAutoFocus={focusCurrentSwatch}
+              onCloseAutoFocus={keepCanvasFocus}
+            >
               <ColorGrid
                 theme={theme}
                 noneLabel="テーマの背景に戻す"
