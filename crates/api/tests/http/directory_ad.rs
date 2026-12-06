@@ -269,3 +269,131 @@ async fn role_container_rejects_ldap_mappers_below_a_provider() {
         .await
         .is_ok());
 }
+
+#[tokio::test]
+async fn worker_advances_past_a_page_of_operations_locked_by_other_servers() {
+    use futures::FutureExt;
+    use std::panic::AssertUnwindSafe;
+    let Some((mut state, ctx, _fixture)) = fixture().await else {
+        return;
+    };
+    let url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let owner = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let database = format!("directory_worker_{}", uuid::Uuid::new_v4().simple());
+    // 識別子はUUIDの16進だけ。全テナントを走査するワーカーを他のテストから隔離する。
+    sqlx::query(&format!("CREATE DATABASE {database}"))
+        .execute(&owner)
+        .await
+        .unwrap();
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .database(&database);
+    let pool = PgPoolOptions::new()
+        .max_connections(6)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+    state.directory = Arc::new(storage::DirectoryStore::new(pool.clone()));
+    state.audit = Arc::new(storage::audit::AuditRecorder::new(pool.clone()));
+    let store = state.directory.admin();
+    let mut held = Vec::new();
+    let mut busy = Vec::new();
+    for n in 0..24 {
+        let busy_ctx = authz::AuthContext::new(
+            ctx.principal().clone(),
+            format!("busy-{n:02}"),
+            ctx.tenant().clone(),
+        );
+        let op = api::directory_admin::submit_sync(&state, &busy_ctx, uuid::Uuid::new_v4(), None)
+            .await
+            .unwrap();
+        held.push(store.lease(&busy_ctx).await.unwrap().unwrap());
+        store
+            .start_owned_operation(&busy_ctx, op.id)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE directory_admin_operation SET created_at=now()-interval '1 day', updated_at=now()-interval '3 minutes' WHERE tenant_id=$1 AND org=$2 AND operation_id=$3")
+            .bind(busy_ctx.tenant_id()).bind(busy_ctx.org()).bind(op.id).execute(&pool).await.unwrap();
+        busy.push((busy_ctx, op.id));
+    }
+    let id = format!("{}ready", storage::directory::admin::role_id_prefix(&ctx));
+    let changes: DirectoryChangeSet = serde_json::from_value(json!({"idempotency_key":uuid::Uuid::new_v4(), "roles":[{"id":id,"label":"Ready","parent_id":null,"expected_version":0}],"mappings":[]})).unwrap();
+    let target = api::directory_admin::submit(&state, &ctx, &changes, None)
+        .await
+        .unwrap();
+    // 新着の供給で巡回が無限に延長されず、古い候補へ戻れることを確認する。
+    let first = store.pending_operations(None).await.unwrap();
+    assert_eq!(first.len(), 20);
+    let arriving_ctx = authz::AuthContext::new(
+        ctx.principal().clone(),
+        "arriving".into(),
+        ctx.tenant().clone(),
+    );
+    let arriving =
+        api::directory_admin::submit_sync(&state, &arriving_ctx, uuid::Uuid::new_v4(), None)
+            .await
+            .unwrap();
+    held.push(store.lease(&arriving_ctx).await.unwrap().unwrap());
+    let second = store.pending_operations(first.last()).await.unwrap();
+    assert_eq!(second.len(), 5);
+    assert!(store
+        .pending_operations(second.last())
+        .await
+        .unwrap()
+        .is_empty());
+    let next_first = store.pending_operations(None).await.unwrap();
+    let next_second = store.pending_operations(next_first.last()).await.unwrap();
+    assert!(next_second.iter().any(|job| job.id == arriving.id));
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let worker = tokio::spawn(api::directory_admin::run(
+        state.clone(),
+        async {
+            stopped.await.unwrap();
+        },
+        Duration::from_secs(1),
+    ));
+    let outcome = AssertUnwindSafe(async {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let op = store.operation(&ctx, target.id).await.unwrap();
+                assert_ne!(op.state, "failed", "{op:?}");
+                if op.state == "succeeded" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("他サーバーの実行が終わる前に後続組織を開始する");
+        for (busy_ctx, id) in &busy {
+            let op = store.operation(busy_ctx, *id).await.unwrap();
+            assert_eq!(op.state, "running");
+            assert_eq!(op.attempts, 1);
+            assert_eq!(op.processed, 0);
+        }
+    })
+    .catch_unwind()
+    .await;
+    if stop.send(()).is_err() {
+        eprintln!("directory worker ended before stop");
+    }
+    let joined = worker.await;
+    drop(held);
+    pool.close().await;
+    sqlx::query(&format!("DROP DATABASE {database} WITH (FORCE)"))
+        .execute(&owner)
+        .await
+        .unwrap();
+    owner.close().await;
+    joined.unwrap();
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}

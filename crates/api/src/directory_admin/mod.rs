@@ -75,6 +75,16 @@ pub async fn process(state: &AppState, ctx: &AuthContext, id: Uuid) -> Result<()
     let Some(lease) = store.lease(ctx).await? else {
         return Ok(());
     };
+    process_with_lease(state, ctx, id, lease).await
+}
+
+pub(super) async fn process_with_lease(
+    state: &AppState,
+    ctx: &AuthContext,
+    id: Uuid,
+    lease: storage::directory::admin::DirectoryLease,
+) -> Result<(), ApiError> {
+    let store = state.directory.admin();
     let operation = store.operation(ctx, id).await?;
     if operation.state == "running" {
         // 所有セッションを失った実行は自動継承しない。外部の受付済み書込みを確認してから手動再開する。

@@ -65,8 +65,10 @@ impl DirectoryLease {
     }
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 pub struct PendingDirectoryOperation {
+    pub scan_until: chrono::DateTime<chrono::Utc>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
     pub tenant_id: String,
     pub org: String,
     pub actor_id: String,
@@ -167,15 +169,25 @@ impl DirectoryAdminStore {
         }))
     }
     /// 運用ワーカーのテナント横断入口。詳細の操作は返したtenant/orgのAuthContextで行う。
-    pub async fn pending_operations(&self) -> Result<Vec<PendingDirectoryOperation>, StorageError> {
+    pub async fn pending_operations(
+        &self,
+        after: Option<&PendingDirectoryOperation>,
+    ) -> Result<Vec<PendingDirectoryOperation>, StorageError> {
         let mut tx = begin_cross_tenant_tx(&self.db, "directory-admin-worker").await?;
         // tenant-sql: allow(全テナントの永続化済み管理ジョブを発見する運用ワーカー。処理は組織ロック＋再認可)
         // org-sql: allow(全orgのジョブを発見するだけの運用入口。詳細の読書きは返したorgのAuthContextと再認可で行う)
         let pending = sqlx::query_as(
-            "SELECT tenant_id, org, actor_id, operation_id AS id FROM directory_admin_operation \
-             WHERE state = 'pending' OR (state = 'running' AND updated_at < now() - interval '2 minutes') \
-             ORDER BY created_at LIMIT 20",
-        ).fetch_all(&mut *tx).await?;
+            "SELECT coalesce($5::timestamptz, now()) AS scan_until, created_at, tenant_id, org, actor_id, operation_id AS id FROM directory_admin_operation \
+             WHERE (state = 'pending' OR (state = 'running' AND updated_at < now() - interval '2 minutes')) \
+             AND created_at <= coalesce($5::timestamptz, now()) \
+             AND ($1::timestamptz IS NULL OR (created_at, tenant_id, org, operation_id) > ($1, $2, $3, $4)) \
+             ORDER BY created_at, tenant_id, org, operation_id LIMIT 20",
+        ).bind(after.map(|job| job.created_at))
+            .bind(after.map(|job| job.tenant_id.as_str()))
+            .bind(after.map(|job| job.org.as_str()))
+            .bind(after.map(|job| job.id))
+            .bind(after.map(|job| job.scan_until))
+            .fetch_all(&mut *tx).await?;
         tx.commit().await?;
         Ok(pending)
     }

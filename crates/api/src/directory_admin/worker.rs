@@ -2,6 +2,7 @@
 use crate::{keycloak_admin::KeycloakAdmin, AppState};
 use authz::{AuthContext, Principal, PrincipalKind, TenantId};
 use std::{future::Future, time::Duration};
+use storage::directory::admin::{DirectoryLease, PendingDirectoryOperation};
 use tokio::task::JoinSet;
 
 pub async fn run(state: AppState, stop: impl Future<Output = ()>, grace: Duration) {
@@ -11,6 +12,7 @@ pub async fn run(state: AppState, stop: impl Future<Output = ()>, grace: Duratio
     tokio::pin!(stop);
     let store = state.directory.admin();
     let mut running = JoinSet::new();
+    let mut after = None;
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     'poll: loop {
         tokio::select! {
@@ -28,7 +30,7 @@ pub async fn run(state: AppState, stop: impl Future<Output = ()>, grace: Duratio
         let pending = tokio::select! {
             biased;
             () = &mut stop => break,
-            result = store.pending_operations() => result,
+            result = store.pending_operations(after.as_ref()) => result,
         };
         let pending = match pending {
             Ok(pending) => pending,
@@ -37,6 +39,11 @@ pub async fn run(state: AppState, stop: impl Future<Output = ()>, grace: Duratio
                 continue;
             }
         };
+        if pending.is_empty() {
+            // 巡回開始時刻までの候補を読み終えたら先頭へ戻す。新着が続いても古い候補を再試行する。
+            after = None;
+            continue;
+        }
         for job in pending {
             tokio::select! {
                 biased;
@@ -46,31 +53,59 @@ pub async fn run(state: AppState, stop: impl Future<Output = ()>, grace: Duratio
             if running.len() >= 4 {
                 break;
             }
-            let Ok(tenant) = TenantId::parse(job.tenant_id) else {
+            after = Some(job.clone());
+            let id = job.id;
+            let claimed = tokio::select! {
+                biased;
+                () = &mut stop => break 'poll,
+                claimed = claim(&state, job) => claimed,
+            };
+            let Some((ctx, lease)) = claimed else {
                 continue;
             };
-            let ctx = AuthContext::new(
-                Principal {
-                    kind: PrincipalKind::User,
-                    id: job.actor_id,
-                    email: None,
-                    groups: vec![],
-                    roles: vec![],
-                    tenant_id: Some(tenant.to_string()),
-                },
-                job.org,
-                tenant,
-            );
+            tokio::select! {
+                biased;
+                () = &mut stop => break 'poll,
+                () = std::future::ready(()) => {}
+            }
             let state = state.clone();
             running.spawn(async move {
-                if let Err(error) = super::process(&state, &ctx, job.id).await {
-                    tracing::error!(operation_id=%job.id,%error,"directory operation failed");
+                if let Err(error) = super::process_with_lease(&state, &ctx, id, lease).await {
+                    tracing::error!(operation_id=%id,%error,"directory operation failed");
                 }
             });
         }
     }
     drain(&mut running, grace).await;
 }
+async fn claim(
+    state: &AppState,
+    job: PendingDirectoryOperation,
+) -> Option<(AuthContext, DirectoryLease)> {
+    let Ok(tenant) = TenantId::parse(job.tenant_id) else {
+        return None;
+    };
+    let ctx = AuthContext::new(
+        Principal {
+            kind: PrincipalKind::User,
+            id: job.actor_id,
+            email: None,
+            groups: vec![],
+            roles: vec![],
+            tenant_id: Some(tenant.to_string()),
+        },
+        job.org,
+        tenant,
+    );
+    match state.directory.admin().lease(&ctx).await {
+        Ok(lease) => lease.map(|lease| (ctx, lease)),
+        Err(error) => {
+            tracing::error!(operation_id=%job.id,%error,"directory operation lock unavailable");
+            None
+        }
+    }
+}
+
 async fn drain(running: &mut JoinSet<()>, grace: Duration) {
     if tokio::time::timeout(grace, async {
         while running.join_next().await.is_some() {}
