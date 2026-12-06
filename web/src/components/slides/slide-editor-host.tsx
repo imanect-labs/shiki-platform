@@ -16,6 +16,8 @@ import * as Y from "yjs";
 
 import {
   EditorBridge,
+  type EditorUnavailableReason,
+  editorOrigin,
   type EditorCommand,
   type EditorState,
   type FormatName,
@@ -85,7 +87,8 @@ export function SlideEditorHost({
   /// デッキの枠（キャンバスにもページ番号・フッターを出す）。
   chrome: SlideChrome;
   /// エディタバンドル未配備時に呼ぶ（親が閲覧フォールバックへ切り替える）。
-  onUnavailable: () => void;
+  /// 砂箱を使えないときの閲覧への切り替え。理由は表示の出し分けに使う。
+  onUnavailable: (reason: EditorUnavailableReason) => void;
   /// キャンバスの要素選択の通知（選択→AI 指示・Task 11.10。null=選択解除）。
   onSelection?: (selection: { slideId: string; html: string } | null) => void;
   /// 選択・書式・元に戻すの状態（ツールバーの表示）。
@@ -142,10 +145,16 @@ export function SlideEditorHost({
   React.useEffect(() => {
     const iframe = iframeRef.current;
     if (!iframe) return;
+    const origin = editorOrigin();
+    if (origin === null) {
+      // 砂箱が親と同一オリジンになる設定（隔離が成立しない）→ 起動せず閲覧へ（fail-closed）。
+      onUnavailableRef.current("same-origin");
+      return;
+    }
     let bridge: EditorBridge | null = null;
     let readyTimer: number | null = null;
     const onLoad = () => {
-      bridge = new EditorBridge(iframe, (msg) => {
+      bridge = new EditorBridge(iframe, origin, (msg) => {
         switch (msg.type) {
           case "ready":
             if (readyTimer !== null) window.clearTimeout(readyTimer);
@@ -183,7 +192,7 @@ export function SlideEditorHost({
       bridgeRef.current = bridge;
       readyTimer = window.setTimeout(() => {
         // ready が来ない＝バンドル未配備 or 読み込み失敗（fail-closed で閲覧へ）。
-        onUnavailableRef.current();
+        onUnavailableRef.current("not-deployed");
       }, READY_TIMEOUT_MS);
     };
     iframe.addEventListener("load", onLoad);

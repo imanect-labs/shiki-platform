@@ -13,7 +13,11 @@ import { ChevronLeft, ChevronRight, Eye, Pencil, TriangleAlert } from "lucide-re
 import * as React from "react";
 import type * as Y from "yjs";
 
-import type { EditorState } from "@/components/slides/editor-bridge";
+import {
+  editorOrigin,
+  type EditorState,
+  type EditorUnavailableReason,
+} from "@/components/slides/editor-bridge";
 import { ExportDialog } from "@/components/slides/export-dialog";
 import { PresentMode } from "@/components/slides/present-mode";
 import { SlideEditorHost, type EditorController } from "@/components/slides/slide-editor-host";
@@ -93,7 +97,19 @@ export function SlideWorkspace({
   const chrome = useDeckChrome(doc);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   // エディタバンドル未配備（/builtin 404）時の閲覧フォールバック。
-  const [editorUnavailable, setEditorUnavailable] = React.useState(false);
+  // 同一オリジン設定（隔離が成立しない）でも閲覧に落とし、理由を出し分ける。
+  const [editorFailure, setEditorUnavailable] =
+    React.useState<EditorUnavailableReason | null>(null);
+  // 同一オリジン設定は砂箱を起動する前に（スライドの枚数によらず）判定し、編集 UI を出さない。
+  // SSR では window が無いため false とし、クライアントで確定させる。
+  const sameOrigin = React.useSyncExternalStore(
+    noopSubscribe,
+    () => editorOrigin() === null,
+    () => false,
+  );
+  const editorUnavailable: EditorUnavailableReason | null = sameOrigin
+    ? "same-origin"
+    : editorFailure;
   // タッチかつ狭い画面では GrapesJS（マウス前提の砂箱エディタ）を既定にしない。
   const narrowTouch = useMediaQuery("(pointer: coarse) and (max-width: 767.98px)");
   const [forceEdit, setForceEdit] = React.useState(false);
@@ -108,7 +124,7 @@ export function SlideWorkspace({
   const selected = slides.find((s) => s.id === selectedId) ?? slides[0] ?? null;
   const selectedIndex = selected ? slides.findIndex((s) => s.id === selected.id) : -1;
 
-  const canEdit = editable && !editorUnavailable;
+  const canEdit = editable && editorUnavailable === null;
   const editing = canEdit && (!narrowTouch || forceEdit);
 
   // スライドが無いのにプレゼンを開いた場合は閉じる（空表示で固まらない）。
@@ -146,11 +162,14 @@ export function SlideWorkspace({
 
   if (slides.length === 0 && !editing) {
     return (
-      <EmptyState
-        title="スライドがありません"
-        description="このドキュメントにはまだスライドがありません。"
-        className="m-4"
-      />
+      <div className="flex flex-col">
+        {editable ? <EditorUnavailableNotice reason={editorUnavailable} /> : null}
+        <EmptyState
+          title="スライドがありません"
+          description="このドキュメントにはまだスライドがありません。"
+          className="m-4"
+        />
+      </div>
     );
   }
 
@@ -171,11 +190,7 @@ export function SlideWorkspace({
 
       {/* 作業面 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col max-md:flex-none">
-        {editorUnavailable ? (
-          <p className="px-4 pt-3 text-xs text-muted-foreground">
-            エディタバンドルが未配備のため閲覧表示です（管理者に確認してください）
-          </p>
-        ) : null}
+        {editable ? <EditorUnavailableNotice reason={editorUnavailable} /> : null}
         {canEdit && narrowTouch ? (
           <div className="flex items-center gap-2 px-4 pt-2 text-[13px] text-muted-foreground">
             <span className="min-w-0 flex-1">
@@ -232,7 +247,7 @@ export function SlideWorkspace({
               slideId={selected?.id ?? null}
               themeId={theme.id}
               chrome={{ ...chrome, page: selectedIndex + 1 }}
-              onUnavailable={() => setEditorUnavailable(true)}
+              onUnavailable={setEditorUnavailable}
               onSelection={onSelectionChange}
               onState={setEditorState}
               controllerRef={controllerRef}
@@ -332,3 +347,16 @@ export function SlideWorkspace({
   );
 }
 
+const noopSubscribe = () => () => {};
+
+/// 砂箱エディタを使えず閲覧表示になっている理由の案内（理由が無ければ何も出さない）。
+function EditorUnavailableNotice({ reason }: { reason: EditorUnavailableReason | null }) {
+  if (!reason) return null;
+  return (
+    <p className="px-4 pt-3 text-xs text-muted-foreground" data-testid="slide-editor-unavailable">
+      {reason === "same-origin"
+        ? "エディタの配信先が画面と同じオリジンに設定されているため、安全のため閲覧表示です（管理者に配信設定を確認してください）"
+        : "エディタバンドルが未配備のため閲覧表示です（管理者に確認してください）"}
+    </p>
+  );
+}

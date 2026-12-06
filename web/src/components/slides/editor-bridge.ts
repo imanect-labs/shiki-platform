@@ -6,7 +6,29 @@
 /// データは型・サイズを検証してからのみ使う（fail-closed・未知メッセージは黙って破棄）。
 /// 通信は MessageChannel（handshake で port を iframe へ移譲・第三者へ渡らない）。
 
+import { b1Origin } from "@/lib/miniapp-b1-api";
 import type { SlideData } from "@/lib/slides-api";
+
+/// 砂箱エディタを配信するオリジン（apps オリジン）を、親のオリジンと別のときだけ返す。
+///
+/// 砂箱は `allow-scripts allow-same-origin` で動くため、親と同じオリジンから配信されると
+/// 同一オリジンポリシーによる DOM・cookie の隔離が無くなる（design.md §4.8.3 の前提が崩れる）。
+/// その設定では null を返し、呼び出し側は砂箱を起動しない（fail-closed）。
+/// 値は postMessage の targetOrigin に使えるよう正規化する（末尾スラッシュ等を落とす）。
+export function isolatedEditorOrigin(b1: string, parentOrigin: string): string | null {
+  const origin = new URL(b1).origin;
+  return origin === parentOrigin ? null : origin;
+}
+
+/// 砂箱エディタを使えない理由（閲覧へ切り替えるときの表示の出し分け）。
+/// - `not-deployed`: 砂箱から ready が来ない（バンドル未配備・読み込み失敗）
+/// - `same-origin`: 砂箱の配信オリジンが画面と同じ設定で、隔離が成立しないため起動しない
+export type EditorUnavailableReason = "not-deployed" | "same-origin";
+
+/// 現在の設定（`b1Origin()`）と親のオリジンから {@link isolatedEditorOrigin} を求める。
+export function editorOrigin(): string | null {
+  return isolatedEditorOrigin(b1Origin(), window.location.origin);
+}
 
 /// pptx 変換レポート（砂箱の export.ts と対・PIT-42 の可視化）。
 export interface ExportReport {
@@ -268,8 +290,10 @@ export class EditorBridge {
   private channel: MessageChannel;
   private closed = false;
 
+  /// `targetOrigin` は iframe を配信しているオリジン（apps オリジン）。port を渡す先をそこに固定する。
   constructor(
     iframe: HTMLIFrameElement,
+    targetOrigin: string,
     private onMessage: (msg: SandboxMessage) => void,
   ) {
     this.channel = new MessageChannel();
@@ -278,9 +302,12 @@ export class EditorBridge {
       const msg = parseSandboxMessage(ev.data);
       if (msg) this.onMessage(msg);
     };
-    // opaque origin のため targetOrigin は "*" だが、**iframe の contentWindow へ直接**
-    // port を送るため第三者には渡らない（miniapp-frame.tsx と同じ方針）。
-    iframe.contentWindow?.postMessage({ type: "shiki:editor-port" }, "*", [this.channel.port2]);
+    // 砂箱は allow-same-origin 付きで apps オリジン（アプリ本体とは別オリジン）として動くため、
+    // targetOrigin をそのオリジンに固定する。iframe が別オリジンへ遷移していればブラウザが
+    // 配送を破棄し、port は第三者に渡らない。
+    iframe.contentWindow?.postMessage({ type: "shiki:editor-port" }, targetOrigin, [
+      this.channel.port2,
+    ]);
   }
 
   send(msg: HostMessage) {
