@@ -8,6 +8,89 @@ fn r(html: &str) -> Rendered {
     render(html, &base(), 1, 12_000, &HashMap::new())
 }
 
+/// スレッドの CPU 時計（`CLOCK_THREAD_CPUTIME_ID`）を `nix` が公開する OS か。`cpu_time` の分岐と同じ条件。
+const HAS_THREAD_CPU_CLOCK: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "dragonfly"
+));
+
+/// `f` に掛かった、このスレッドの CPU 時間。
+///
+/// 壁時計で測ると、並列で走る他のテストに CPU を取られて待った時間まで数え、混んだ CI で上限を越える
+/// （flaky）。スレッドの CPU 時間なら待ち時間は入らない。`nix` がスレッドの CPU 時計
+/// （`CLOCK_THREAD_CPUTIME_ID`）を公開しない OS（NetBSD・OpenBSD・Windows など）では壁時計で代える。
+fn cpu_time<T>(f: impl FnOnce() -> T) -> (T, std::time::Duration) {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        use nix::time::{clock_gettime, ClockId};
+        let now =
+            || std::time::Duration::from(clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID).unwrap());
+        let started = now();
+        let out = f();
+        (out, now().saturating_sub(started))
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "dragonfly"
+    )))]
+    {
+        let started = std::time::Instant::now();
+        let out = f();
+        (out, started.elapsed())
+    }
+}
+
+/// 入力の量を `SCALE` 倍にしたときの CPU 時間の伸びが、線形の範囲に収まることを確かめる。
+///
+/// 絶対の秒数は機械と負荷で変わるが、同じ機械での比は変わりにくい。線形なら約 `SCALE` 倍、
+/// 二乗なら約 `SCALE²` 倍になるので、その間（`SCALE * 2`）で分ける。入力（`make`）は測る前に
+/// 作り、測るのは `run` だけにする（入力作りの線形の費用で、`run` の二乗の費用を薄めない）。
+/// 小さい方は初回だけの費用（確保・遅延初期化）が乗らないよう、先に 1 度回してから最小値を取る。
+/// 比だけでは両方の件数で同じ倍率で遅くなる回帰を見逃すので、大きい方の CPU 時間に `limit` の上限も課す。
+/// 比の判定はスレッドの CPU 時計で測れるときだけ行う。壁時計に代わる OS では、片方の計測にだけ
+/// 他のテストの待ち時間が入ると比が崩れるため、`limit` の上限だけを確かめる（CI の Linux では両方）。
+fn assert_scales_linearly<I, T>(
+    n: usize,
+    limit: std::time::Duration,
+    make: impl Fn(usize) -> I,
+    run: impl Fn(&I) -> T,
+) -> (T, T) {
+    const SCALE: u32 = 4;
+    let (small_in, large_in) = (make(n), make(n * SCALE as usize));
+    let _ = run(&small_in);
+    let (small, t_small) = cpu_time(|| run(&small_in));
+    let (_, t_small2) = cpu_time(|| run(&small_in));
+    let t_small = t_small.min(t_small2);
+    let (large, t_large) = cpu_time(|| run(&large_in));
+    assert!(
+        !HAS_THREAD_CPU_CLOCK || t_large < t_small * SCALE * 2,
+        "{n} 件で {t_small:?}、{} 件で {t_large:?}（{:.1} 倍。線形なら約 {SCALE} 倍）",
+        n * SCALE as usize,
+        t_large.as_secs_f64() / t_small.as_secs_f64()
+    );
+    assert!(
+        t_large < limit,
+        "{} 件で {t_large:?}（上限 {limit:?}）",
+        n * SCALE as usize
+    );
+    (small, large)
+}
+
 #[test]
 fn links_inputs_and_headings() {
     let out = r(r#"<html><head><title> 備品申請 </title></head><body>
@@ -240,15 +323,10 @@ fn deep_nesting_does_not_overflow_the_stack() {
         "<div>".repeat(depth),
         "</div>".repeat(depth)
     );
-    let started = std::time::Instant::now();
-    let out = render(&html, &base(), 1, 12_000, &HashMap::new());
+    let (out, took) = cpu_time(|| render(&html, &base(), 1, 12_000, &HashMap::new()));
     assert!(!out.text.contains("深い"), "上限より深い部分は描かない");
     assert!(out.truncated);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     // 入れ子のラベルも上限で打ち切る（二乗の連結をしない）。
     let labels = format!(
         "<body><input id=a>{}{}</body>",
@@ -463,13 +541,8 @@ fn many_selected_options_render_in_linear_time() {
         "<form><select multiple name=\"m\">{}</select></form>",
         "<option selected>x".repeat(50_000)
     );
-    let started = std::time::Instant::now();
-    let out = r(&html);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
+    let (out, took) = cpu_time(|| r(&html));
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     assert!(matches!(&out.fields[0].kind, FieldKind::Select { values } if values.len() == 50_000));
 }
 
@@ -497,19 +570,23 @@ fn datalist_controls_are_not_submitted_and_option_labels_are_shown() {
 
 #[test]
 fn form_attribute_binding_is_linear() {
-    let html = format!(
-        "<body>{}{}</body>",
-        "<form id=f></form>".repeat(20_000),
-        "<input form=z>".repeat(20_000)
+    // 存在しない id を指す form 属性の部品を、多数のフォームに対して結び付ける。
+    // 部品ごとに全フォームを探すと二乗になり、件数を 4 倍にすると時間が約 16 倍になる。
+    let (small, large) = assert_scales_linearly(
+        5_000,
+        std::time::Duration::from_secs(5),
+        |n| {
+            format!(
+                "<body>{}{}</body>",
+                "<form id=f></form>".repeat(n),
+                "<input form=z>".repeat(n)
+            )
+        },
+        |html: &String| r(html),
     );
-    let started = std::time::Instant::now();
-    let out = r(&html);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(out.fields.iter().all(|f| f.form.is_none()));
+    for out in [small, large] {
+        assert!(out.fields.iter().all(|f| f.form.is_none()));
+    }
 }
 
 #[test]
@@ -656,11 +733,7 @@ fn many_radios_and_table_forms_render_in_bounded_time() {
         "<input type=radio name=r checked>".repeat(20_000),
         "<form></form>".repeat(20_000)
     );
-    let started = std::time::Instant::now();
-    let _ = r(&html);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
+    // 描画結果の破棄（Drop）も計測に含める（元のテストの `let _ = r(&html)` と同じ範囲）。
+    let ((), took) = cpu_time(|| drop(r(&html)));
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 }
