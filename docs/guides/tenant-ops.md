@@ -78,6 +78,9 @@ curl -s -X PUT "$SHIKI/admin/tenants/acme/workflow-retention" \
 - 期限切れの run と、その step/イベント/wait 購読・副作用 journal を日次 GC が消す（不可逆）。
 - **短くする方向は次回の日次 GC で効く。** 監査要件で履歴が要るなら縮める前に退避する。
 - GC の状態確認・詰まったときの調べ方は [db-maintenance.md](./db-maintenance.md) §3。
+- 設定の変更は `tenant.workflow_retention.set` として監査に残り、ハッシュチェーンに連結する（actor は
+  `provisioner:<client>`、metadata に `retention_days` と変更前の `previous`）。自律ポリシ
+  （`PUT /admin/tenants/{t}/autonomous-policy`）の変更も同様に `tenant.autonomous_policy.set` として残る。
 
 ## 監査ログの保持期間
 

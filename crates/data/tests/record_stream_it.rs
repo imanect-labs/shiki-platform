@@ -30,7 +30,7 @@ use data::{
     StreamMessage, StreamResetReason, TableSchema,
 };
 use serde_json::{json, Value};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -54,19 +54,29 @@ async fn setup() -> Option<(PgPool, Arc<dyn AuthzClient>)> {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
     };
-    let Ok(base_url) = shiki_testenv::var("OPENFGA_TEST_URL") else {
-        eprintln!("OPENFGA_TEST_URL 未設定のためスキップ");
-        return None;
-    };
+    let authz = openfga().await?;
+    let options: PgConnectOptions = db_url.parse().expect("db url");
+    Some((connect_migrated(options).await, authz))
+}
+
+async fn connect_migrated(options: PgConnectOptions) -> PgPool {
     let pool = PgPoolOptions::new()
         .max_connections(10)
-        .connect(&db_url)
+        .connect_with(options)
         .await
         .expect("Postgres へ接続できること");
     sqlx::migrate!("../../migrations")
         .run(&pool)
         .await
         .expect("マイグレーション適用");
+    pool
+}
+
+async fn openfga() -> Option<Arc<dyn AuthzClient>> {
+    let Ok(base_url) = shiki_testenv::var("OPENFGA_TEST_URL") else {
+        eprintln!("OPENFGA_TEST_URL 未設定のためスキップ");
+        return None;
+    };
     let model: Value =
         serde_json::from_str(include_str!("../../authz/model/authorization-model.json"))
             .expect("model json");
@@ -77,7 +87,52 @@ async fn setup() -> Option<(PgPool, Arc<dyn AuthzClient>)> {
     let fga = OpenFgaClient::connect(reqwest::Client::new(), &config, &model)
         .await
         .expect("OpenFGA 接続");
-    Some((pool, Arc::new(fga)))
+    Some(Arc::new(fga))
+}
+
+/// テスト専用のデータベース（マイグレーション済み）。outbox の GC を回すテストが使う。
+///
+/// GC（本番入口 `gc_delivered_registered`）は表全体を id 順に消すので、共有のデータベースでは他のテスト・
+/// 他のテストバイナリが残した消せる行を先に消し終えるまで、このテストの行に届かない（CI の coverage
+/// ジョブでは先に走ったバイナリの outbox が溜まっていて、30 秒で消し終わらず落ちた・#1360）。専用の
+/// データベースなら、消す対象はこのテストの行だけになる。
+struct IsolatedDb {
+    admin: PgPool,
+    name: String,
+}
+
+impl IsolatedDb {
+    /// 専用のデータベースを作り、その pool と OpenFGA を返す（接続先が未設定ならスキップ）。
+    async fn setup() -> Option<(PgPool, Arc<dyn AuthzClient>, Self)> {
+        let Ok(base) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+            eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+            return None;
+        };
+        let authz = openfga().await?;
+        let admin = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&base)
+            .await
+            .expect("Postgres へ接続できること");
+        let name = format!("shiki_record_stream_{}", Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&admin)
+            .await
+            .expect("create database");
+        // 接続先・認証・TLS などの設定は元の URL のまま、DB 名だけを差し替える。
+        let options: PgConnectOptions = base.parse().expect("db url");
+        let pool = connect_migrated(options.database(&name)).await;
+        Some((pool, authz, Self { admin, name }))
+    }
+
+    /// `pool`（このデータベースへの pool）を閉じてからデータベースを消す。
+    async fn drop_db(self, pool: &PgPool) {
+        pool.close().await;
+        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
+            .execute(&self.admin)
+            .await
+            .expect("drop database");
+    }
 }
 
 fn ctx(tenant: &str, user: &str) -> AuthContext {
@@ -298,21 +353,18 @@ async fn relay_all(fx: &Fx) {
 }
 
 /// このテナントの outbox の保持期間切れ（時間の経過）を模擬し、**本番の GC 入口**で消す。消えた
-/// このテナントの行数を返す（模擬の時点の行が全て消えるまで回す）。
+/// このテナントの行数を返す。
 ///
-/// 共有 DB では他テストの台帳 consumer（テストごとに登録・全テナントを採番する）や他の機能の
-/// consumer が登録されている。明示の consumer 集合で GC すると、それらが未配送の行や並行の登録と
-/// 競合する（autocommit の接続で呼ぶと GC の相互排除のロックが外れ、他テストの登録の fast-forward
-/// を FK 違反で落とした）。ここでは RAG の ack と**登録済みの全台帳 consumer の配送**を済ませ、保持期間
-/// だけが GC を止める状態にしてから、登録台帳を読む本番の入口で GC する。
+/// [`IsolatedDb`] の上で呼ぶ（共有のデータベースでは GC が他のテストの行を先に消すので、このテストの行に
+/// いつ届くかが他のテストの残した量で決まる）。専用のデータベースには他のリレー・GC・登録が無いので、
+/// 1 回の GC で消し切れることを確かめる。登録済みの台帳 consumer（このテストのものと、マイグレーションが
+/// 登録するもの）の配送と RAG の ack を済ませ、保持期間だけが GC を止める状態にしてから消す。
 async fn expire_retention_and_gc(fx: &Fx) -> usize {
     let tenant = fx.alice.tenant_id();
-    // 先に、登録済みの全台帳 consumer が配送済み（追いついた）状態にする。並行 GC と FK で競合しないよう
-    // 行を `FOR KEY SHARE` で押さえる（claim 中の他テストのリレーはそのコミットを待つ）。
     sqlx::query(
         "INSERT INTO outbox_delivery (consumer, event_id, tenant_id) \
          SELECT c.name, o.id, o.tenant_id FROM outbox_consumer c CROSS JOIN storage_event_outbox o \
-         WHERE o.tenant_id = $1 FOR KEY SHARE OF o ON CONFLICT (consumer, event_id) DO NOTHING",
+         WHERE o.tenant_id = $1 ON CONFLICT (consumer, event_id) DO NOTHING",
     )
     .bind(tenant)
     .execute(&fx.pool)
@@ -323,45 +375,37 @@ async fn expire_retention_and_gc(fx: &Fx) -> usize {
         .execute(&fx.pool)
         .await
         .unwrap();
+    // 時間の経過で保持期間を過ぎたものとする。
+    sqlx::query(
+        "UPDATE outbox_delivery SET retain_until = now() - interval '1 second' \
+         WHERE tenant_id = $1 AND retain_until > now() - interval '1 second'",
+    )
+    .bind(tenant)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
     let ids: Vec<i64> =
         sqlx::query_scalar("SELECT id FROM storage_event_outbox WHERE tenant_id = $1")
             .bind(tenant)
             .fetch_all(&fx.pool)
             .await
             .unwrap();
-    // この配送の記録は台帳 consumer ごとのリレーの直列化（採番行のロック）の外から書くので、上の INSERT
-    // のコミット前に claim の文を始めていた他テストのリレーは、同じ行を claim してそれぞれの保持期間で
-    // 採番し得る（READ COMMITTED の anti-join はロック待ちの後も文のスナップショットで判定する）。
-    // 本番では同じ consumer の配送はそのリレーしか書かないので起きない。そうした遅れて届く台帳行も
-    // 時間の経過で保持期間を過ぎたものとして、毎回期限切れにしてから GC する。GC は claim 中
-    // （他テストのリレーが行ロック中）の行をその回スキップする（SKIP LOCKED）ので、消えるまで回す。
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        sqlx::query(
-            "UPDATE outbox_delivery SET retain_until = now() - interval '1 second' \
-             WHERE tenant_id = $1 AND retain_until > now() - interval '1 second'",
-        )
-        .bind(tenant)
-        .execute(&fx.pool)
+    let mut tx = fx.pool.begin().await.unwrap();
+    let deleted = storage::event::gc_delivered_registered(&mut tx, 10_000)
         .await
         .unwrap();
-        let mut tx = fx.pool.begin().await.unwrap();
-        storage::event::gc_delivered_registered(&mut tx, 10_000)
+    tx.commit().await.unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM storage_event_outbox WHERE id = ANY($1)")
+            .bind(&ids)
+            .fetch_one(&fx.pool)
             .await
             .unwrap();
-        tx.commit().await.unwrap();
-        let left: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM storage_event_outbox WHERE id = ANY($1)")
-                .bind(&ids)
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
-        if left == 0 {
-            return ids.len();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("保持期間を過ぎた行が GC されない");
+    assert_eq!(
+        left, 0,
+        "保持期間を過ぎた行が GC される（{deleted} 件消えた）"
+    );
+    ids.len()
 }
 
 async fn tick(fx: &Fx) {
@@ -681,7 +725,7 @@ async fn resume_from_last_event_id_without_gaps_under_concurrent_commits() {
 
 #[tokio::test]
 async fn beyond_retention_gets_stream_reset() {
-    let Some((pool, authz)) = setup().await else {
+    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
         return;
     };
     let fx = fixture(
@@ -736,6 +780,7 @@ async fn beyond_retention_gets_stream_reset() {
         .unwrap();
     let (ms, _) = drain(&mut s, &mut c).await;
     assert!(matches!(ms[0].event, StreamEvent::Ready(_)));
+    db.drop_db(&fx.pool).await;
 }
 
 /// 配信のクラッシュ窓（data-platform §9.2 の表）それぞれで欠落が無く、重複は冪等に捨てられる。
@@ -1951,7 +1996,7 @@ async fn snapshot_read_includes_committed_but_unrelayed_changes() {
 
 #[tokio::test]
 async fn snapshot_cursor_beyond_retention_is_gone() {
-    let Some((pool, authz)) = setup().await else {
+    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
         return;
     };
     let fx = fixture(
@@ -2006,6 +2051,7 @@ async fn snapshot_cursor_beyond_retention_is_gone() {
         fx.store.run_query(&fx.carol, fx.table, &next, None).await,
         Err(DataError::Gone(_))
     ));
+    db.drop_db(&fx.pool).await;
 }
 
 /// FSM 遷移も同じ outbox を通る（status の変化が購読者へ届く）。
