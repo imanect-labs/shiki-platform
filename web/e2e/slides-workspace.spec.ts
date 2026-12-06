@@ -347,6 +347,41 @@ test("要素を複製すると複製した側が選ばれ、続く書式は複�
   expect(await fontSize(0)).toBe(before);
 });
 
+test("付けた文字色は、開き直してから他の要素を編集しても失われない", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const red = "rgb(220, 38, 38)";
+  const h1 = canvas.locator("h1").first();
+  const color = page.getByTestId("slide-text-color");
+  await expect(async () => {
+    await h1.click();
+    await expect(color).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await color.click();
+  await page.getByRole("button", { name: "#dc2626" }).click();
+  await expect(h1).toHaveCSS("color", red);
+  const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').first();
+  await expect(thumb.locator("h1").first()).toHaveCSS("color", red, { timeout: 15_000 });
+
+  // 開き直すと、保存した HTML（style 属性つき）からキャンバスを組み直す。その色がキャンバスに出る。
+  await page.reload();
+  await expect(h1).toHaveCSS("color", red, { timeout: 30_000 });
+
+  // 同じスライドの別の要素を編集して保存させても、見出しの色は HTML に残る（見出しを複製し、
+  // 複製の側の大きさを変える）。
+  const duplicate = page.getByTestId("slide-element-duplicate");
+  await expect(async () => {
+    await h1.click();
+    await expect(duplicate).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await duplicate.click();
+  await expect(canvas.locator("h1")).toHaveCount(2, { timeout: 10_000 });
+  await page.getByTestId("slide-font-size").click();
+  await page.getByRole("menuitem", { name: "20", exact: true }).click();
+  await expect(thumb.locator("h1").nth(1)).toHaveCSS("font-size", "20px", { timeout: 15_000 });
+  await expect(thumb.locator("h1").first()).toHaveCSS("color", red);
+  await expect(h1).toHaveCSS("color", red);
+});
+
 test("図の値: 棒の長さを変えて保存され、数値の比に戻せる。工程表の帯は 12 列に収まる", async ({ page }) => {
   const canvas = await newDeck(page);
   const figure = page.getByTestId("slide-figure");

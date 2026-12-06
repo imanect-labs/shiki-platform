@@ -396,8 +396,26 @@ pub(crate) async fn provision_roles(
     source: MembershipSource,
 ) {
     // あるべき集合（claims 由来・正規化済み）。
-    let (org, sourced) = desired_from_claims(&principal, &tenant_id, &state.config.auth);
+    let (org, mut sourced) = desired_from_claims(&principal, &tenant_id, &state.config.auth);
     let ctx = AuthContext::new(principal, org.clone(), tenant_id.clone());
+    match state
+        .directory
+        .admin()
+        .mapped_roles(&ctx, &ctx.principal().groups)
+        .await
+    {
+        Ok(mapped) => {
+            for id in mapped {
+                if !sourced.iter().any(|(existing, _)| existing == &id) {
+                    sourced.push((id, false));
+                }
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "AD対応表が読めないため所属の付与・剥奪を保留しました");
+            return;
+        }
+    }
 
     // ディレクトリへの登録（共有の相手検索・AI 活用分析の在籍者）。人だけ（workflow 主体は除く）。
     // 失敗しても認可には影響しない（次回のログイン・refresh で再試行）。
@@ -529,6 +547,7 @@ mod tests {
 
     fn auth(tenancy: Tenancy) -> AuthConfig {
         AuthConfig {
+            directory_ldap_allowed_hosts: vec![],
             issuer: "http://localhost/realms/shiki".into(),
             internal_base_url: None,
             jwks_uri: None,
