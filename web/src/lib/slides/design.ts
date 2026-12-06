@@ -273,6 +273,8 @@ ${r} {
   font-family: var(--slide-font-body); color: var(--slide-fg); background: ${bg};
   font-size: 18px; line-height: 1.8;
   line-break: strict; word-break: auto-phrase; overflow-wrap: anywhere;
+  /* 和文と数字・英字のあいだの間隔は表示側で入れる（空白で書くと数字と単位が行末で泣き別れる）。 */
+  text-autospace: normal;
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
 }
 ${r} h1, ${r} h2, ${r} h3, ${r} h4 {
