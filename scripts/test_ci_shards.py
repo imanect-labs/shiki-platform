@@ -162,6 +162,26 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("x_it（a, b）", errors[0])
 
+    def test_files_of_explicit_targets_are_not_auto_discovered_again(self):
+        # 自動検出が有効なまま `[[test]]` で別名を付けたファイル（tests/*.rs・tests/<名前>/main.rs）は、
+        # Cargo では明示名の target だけになる。旧名を列挙すると `--test 旧名` で Cargo が落ちる。
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "crates/a/tests/nested").mkdir(parents=True)
+            for f in ("original.rs", "nested/main.rs", "plain_it.rs", "named.rs"):
+                (root / "crates/a/tests" / f).write_text("")
+            (root / "crates/a/Cargo.toml").write_text(
+                '[package]\nname = "a"\n\n'
+                '[[test]]\nname = "renamed"\npath = "tests/original.rs"\n\n'
+                '[[test]]\nname = "other"\npath = "tests/nested/main.rs"\n\n'
+                '[[test]]\nname = "named"\n')
+            self.assertEqual(ci_shards.crate_test_targets(root, "crates/a"), ["named", "other", "plain_it", "renamed"])
+            # 別のクレートに実在する original があっても重複にはならない。
+            (root / "crates/b/tests").mkdir(parents=True)
+            (root / "crates/b/tests/original.rs").write_text("")
+            members = {"a": {"dir": "crates/a"}, "b": {"dir": "crates/b"}}
+            self.assertEqual(ci.duplicate_test_target_errors(root, members), [])
+
     def test_integration_tests_follow_cargo_auto_discovery(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

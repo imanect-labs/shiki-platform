@@ -292,8 +292,8 @@ class SelectionGapTest(unittest.TestCase):
             "error: test failed, to rerun pass `-p shiki-jobq --test jobq_trace_it`",
         ])
         failed = ci.failed_rust_tests([], [log])
-        units = ci.coverage_failed_units([log])
-        self.assertEqual(units, {"shiki-jobq"})
+        units = ci.coverage_only_unit_failures([], [log])
+        self.assertEqual(units, {("shiki-jobq", "")})
         one = {"full": False, "packages": ["shiki-chat"], "e2e_all": False, "e2e": [],
                "coverage_matrix": [{"shard": 1, "total": 1, "args": ""}]}
         split = {**one, "coverage_matrix": [{"shard": i, "total": 3, "args": ""} for i in (1, 2, 3)]}
@@ -310,8 +310,21 @@ class SelectionGapTest(unittest.TestCase):
         failed = ci.failed_rust_tests([junit], [])
         split = {"full": False, "packages": ["shiki-chat"], "e2e_all": False, "e2e": [],
                  "coverage_matrix": [{"shard": i, "total": 3, "args": ""} for i in (1, 2, 3)]}
-        self.assertEqual(ci.selection_gap(split, failed, set(), [], ci.coverage_failed_units([]))["missed"],
+        self.assertEqual(ci.selection_gap(split, failed, set(), [], ci.coverage_only_unit_failures([junit], []))["missed"],
                          ["shiki-jobq（lib）", "shiki-jobq::bin/jobq-worker"])
+
+    def test_coverage_bin_failure_does_not_hide_a_nextest_lib_failure_in_the_same_crate(self):
+        # 選外の同じクレートで nextest の lib と coverage の別の bin が落ちた: lib・bin は同じキーに畳まれるが、
+        # nextest で落ちたものは coverage の補正で隠さない。
+        junit = ('<testsuites><testsuite><testcase name="a" classname="shiki-jobq"><failure/></testcase>'
+                 '</testsuite></testsuites>')
+        log = "error: test failed, to rerun pass `-p shiki-jobq --bin jobq-worker`"
+        failed = ci.failed_rust_tests([junit], [log])
+        units = ci.coverage_only_unit_failures([junit], [log])
+        self.assertEqual(units, set())
+        split = {"full": False, "packages": ["shiki-chat"], "e2e_all": False, "e2e": [],
+                 "coverage_matrix": [{"shard": i, "total": 3, "args": ""} for i in (1, 2, 3)]}
+        self.assertEqual(ci.selection_gap(split, failed, set(), [], units)["missed"], ["shiki-jobq（lib）"])
 
     def test_failed_job_the_pr_would_skip_is_a_gap(self):
         sel = {"full": False, "rust": False, "web": True, "compose": True, "python": False,

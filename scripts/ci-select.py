@@ -594,7 +594,7 @@ def coverage_targets(root: Path, members: dict[str, dict], sel: dict) -> list[st
 def always_run_errors(root: Path, members: dict[str, dict]) -> list[str]:
     """ALWAYS_RUN・ALWAYS_RUN_EXEMPT の空振りと、脅威テストらしい名前のテストの載せ忘れ。"""
     errors = []
-    tests = {(name, t.stem) for name, info in members.items() for t in (root / info["dir"] / "tests").glob("*.rs")}
+    tests = {(name, t) for name, info in members.items() for t in ci_shards.crate_test_targets(root, info["dir"])}
     for key in ALWAYS_RUN:
         if key not in tests:
             errors.append(f"ALWAYS_RUN のテストが無い: {key[0]} の tests/{key[1]}.rs（改名・削除したら ALWAYS_RUN も直す）")
@@ -662,9 +662,13 @@ def failed_rust_tests(junit_texts: list[str], cargo_logs: list[str]) -> set[tupl
     return failed
 
 
-def coverage_failed_units(cargo_logs: list[str]) -> set[str]:
-    """coverage ジョブ（cargo test のログ）で lib・bin のテストが落ちたパッケージ。"""
-    return {pkg for text in cargo_logs for pkg, kind, _ in RERUN.findall(text) if kind in ("lib", "bin")}
+def coverage_only_unit_failures(junit_texts: list[str], cargo_logs: list[str]) -> set[tuple[str, str]]:
+    """coverage ジョブ（cargo test のログ）でだけ落ちた lib・bin のテストの（パッケージ, ""）。
+
+    failed_rust_tests は lib・bin を同じキー（パッケージ, ""）に畳むので、nextest（JUnit）で同じキーが落ちていれば
+    除く（nextest の失敗を coverage の失敗で隠さない）。"""
+    coverage = {(pkg, "") for text in cargo_logs for pkg, kind, _ in RERUN.findall(text) if kind in ("lib", "bin")}
+    return coverage - failed_rust_tests(junit_texts, [])
 
 
 def failed_e2e_specs(reports: list[str]) -> set[str]:
@@ -875,10 +879,10 @@ def skipped_jobs(sel: dict, failed_jobs: list[str]) -> list[str]:
 
 
 def selection_gap(sel: dict, rust_failed: set[tuple[str, str]], e2e_failed: set[str],
-                  failed_jobs: list[str] = (), coverage_units: set[str] = frozenset()) -> dict:
+                  failed_jobs: list[str] = (), coverage_units: set[tuple[str, str]] = frozenset()) -> dict:
     """落ちたテスト・ジョブのうち、sel（その変更を PR として選んだ結果）で選ばれていなかったもの。
 
-    coverage_units は coverage ジョブ（cargo test のログ）で lib・bin のテストが落ちたパッケージ（coverage_failed_units）。"""
+    coverage_units は coverage ジョブでだけ落ちた lib・bin のテストのキー（coverage_only_unit_failures）。"""
 
     # coverage を shard に分けた選択実行では、shard 1 が workspace 全体のユニットテスト（`--workspace --lib --bins`）を
     # 回す（scripts/ci_shards.py の coverage_matrix）。選んでいないクレートの lib・bin も PR の coverage では回るので、
@@ -887,7 +891,7 @@ def selection_gap(sel: dict, rust_failed: set[tuple[str, str]], e2e_failed: set[
     split = len(sel.get("coverage_matrix", [])) > 1
 
     def rust_selected(pkg: str, binary: str) -> bool:
-        unit_in_coverage = split and binary == "" and pkg in coverage_units
+        unit_in_coverage = split and (pkg, binary) in coverage_units
         return sel["full"] or pkg in sel["packages"] or (pkg, binary) in ALWAYS_RUN or unit_in_coverage
 
     def e2e_selected(spec: str) -> bool:
@@ -914,7 +918,7 @@ def cmd_selection_gap(args: argparse.Namespace) -> int:
     needs = json.loads(args.needs) if args.needs else {}
     failed_jobs = sorted(j for j, v in needs.items() if v.get("result") == "failure")
     result = selection_gap(sel, failed_rust_tests(junit, logs), failed_e2e_specs(reports), failed_jobs,
-                           coverage_failed_units(logs))
+                           coverage_only_unit_failures(junit, logs))
     print(json.dumps(result, ensure_ascii=False))
     if not result["missed"]:
         return 0

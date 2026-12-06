@@ -113,14 +113,26 @@ def integration_tests(root: Path, members: dict[str, dict]) -> list[str]:
 
 
 def crate_test_targets(root: Path, crate_dir: str) -> list[str]:
-    """1 つのクレートの結合テストの target 名（重複なし・順は名前）。"""
-    manifest = root / crate_dir / "Cargo.toml"
+    """1 つのクレートの結合テストの target 名（重複なし・順は名前）。
+
+    `[[test]]` の名前を取り、自動検出（`autotests = false` なら無し）からは `[[test]]` が使うファイルを除く
+    （Cargo も明示した target のファイルを自動検出で別の target にしない）。`path` を省いた `[[test]]` は
+    tests/<名前>.rs か tests/<名前>/main.rs を使う。"""
+    crate = root / crate_dir
+    manifest = crate / "Cargo.toml"
     data = tomllib.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
-    names = {t["name"] for t in data.get("test", []) if "name" in t}
+    explicit = [t for t in data.get("test", []) if "name" in t]
+    names = {t["name"] for t in explicit}
+    used: set[Path] = set()
+    for t in explicit:
+        if "path" in t:
+            used.add((crate / t["path"]).resolve())
+        else:
+            used |= {(crate / "tests" / f"{t['name']}.rs").resolve(), (crate / "tests" / t["name"] / "main.rs").resolve()}
     if data.get("package", {}).get("autotests", True):
-        tests = root / crate_dir / "tests"
-        names |= {p.stem for p in tests.glob("*.rs")}
-        names |= {p.parent.name for p in tests.glob("*/main.rs")}
+        tests = crate / "tests"
+        names |= {p.stem for p in tests.glob("*.rs") if p.resolve() not in used}
+        names |= {p.parent.name for p in tests.glob("*/main.rs") if p.resolve() not in used}
     return sorted(names)
 
 
