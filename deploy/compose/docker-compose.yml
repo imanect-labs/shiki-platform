@@ -52,7 +52,12 @@ services:
       - postgres-data:/var/lib/postgresql/data
       - ./postgres/init-multiple-dbs.sh:/docker-entrypoint-initdb.d/init-multiple-dbs.sh:ro
     ports:
-      - "5432:5432"
+      # LLM の会話プレビュー（Langfuse の保存先 DB）や業務データを持ち、既定の資格情報は dev 用の固定値なので、
+      # ホスト公開はローカルに限る（#812 と同じ）。コンテナ間は compose 網内で届き、結合テストは localhost で繋ぐ。
+      # 別の端末から繋ぐ配備では POSTGRES_BIND を変える前に、接続元の制限と配備固有のパスワードを設定する。
+      # POSTGRES_PASSWORD は初回の初期化時にしか効かない（既存の postgres-data ではロールのパスワードは変わらない）ので、
+      # 既存の DB では `ALTER ROLE ... PASSWORD` で変え、依存サービスの接続設定を揃え、新しいパスワードで繋がることを確かめてから公開する。
+      - "${POSTGRES_BIND:-127.0.0.1}:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
       interval: 5s
@@ -508,7 +513,9 @@ services:
       - loki
 
   # Langfuse（self-host・LLM 可観測性）。llm-gateway が生成ごとに 1 trace を送る（Task 3.8）。
-  # OTel trace_id を Langfuse trace id に使い、監査ログ↔Langfuse↔OTel を同一 trace_id で突合する。
+  # api がリクエストごとに発行する trace_id（OTel 有効時は OTel の trace_id、OTLP_ENDPOINT が空なら
+  # api が採番した同じ形式の値）を Langfuse trace id に使い、監査ログ↔LLM 会計↔Langfuse（↔OTel）を
+  # 同一 trace_id で突合する。OTLP_ENDPOINT が空の既定構成でも送られる。
   # 初回起動時に LANGFUSE_INIT_* で org/project/API キーを headless 作成する（gateway が使う鍵）。
   langfuse:
     restart: unless-stopped
@@ -526,7 +533,12 @@ services:
       LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-admin@shiki.local}
       LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-langfuse-dev-pass}
     ports:
-      - "3002:3000"
+      # チャットの入力・応答のプレビューが保存され、既定の資格情報は dev 用の固定値なので、ホスト公開は
+      # ローカルに限る（#812 と同じ）。gateway はコンテナ間（langfuse:3000）で送る。別の端末から見る配備では
+      # LANGFUSE_BIND を変える前に、接続元の制限（FW・VPN 等）と配備固有の LANGFUSE_INIT_* / NEXTAUTH_SECRET / SALT を
+      # 設定する。LANGFUSE_INIT_* は初回起動時にしか効かない（既存の DB では管理者パスワード・API キーは変わらない）ので、
+      # 既存の DB を使うなら Langfuse の画面で管理者パスワードを変え、旧 API キーを失効させ、新しいキーを gateway に渡してから公開する。
+      - "${LANGFUSE_BIND:-127.0.0.1}:3002:3000"
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,14 +1,23 @@
 //! Langfuse（self-host）計装（best-effort）。計装の正本は Rust の gateway 層（#97）。
 //!
-//! LLM 呼び出しごとに Langfuse へ 1 generation（trace 配下）を送る。OTel の trace_id を
-//! Langfuse trace id に使い、**監査ログ↔Langfuse↔OTel を同一 trace_id で突合**できるようにする。
+//! LLM 呼び出しごとに Langfuse へ 1 generation（trace 配下）を送る。リクエストの trace_id
+//! （OTel 有効時は OTel の trace_id、無効時は api が採番した同じ形式の値）を Langfuse trace id に
+//! 使い、**監査ログ↔Langfuse（↔OTel）を同一 trace_id で突合**できるようにする。
 //! 送信は best-effort（失敗は warn ログのみ・生成本体を止めない）。未設定なら no-op。
+//! 送り先が応答しなくても生成の完了を止めないよう、1 回の送信（応答ボディの読み取りまで）に
+//! 総期限 [`INGEST_TIMEOUT`] を掛ける（生成・会計の後に await されるため）。
 
 use serde_json::{json, Value};
 use shiki_http_trace::TracedSend;
 
 use crate::config::LangfuseConfig;
 use crate::model::Usage;
+
+/// 1 回の ingestion 送信（接続〜応答ボディの読み取り）の総期限の既定値。
+///
+/// 生成・会計の完了は送信の await の後に確定するので、送り先が無応答だと生成枠が返らない。
+/// 期限を過ぎたら warn を出して諦める（best-effort）。
+pub const INGEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Langfuse ingestion クライアント。
 #[derive(Clone)]
@@ -17,6 +26,7 @@ pub struct LangfuseClient {
     base_url: String,
     public_key: String,
     secret_key: String,
+    timeout: std::time::Duration,
 }
 
 /// 1 generation の計装ペイロード。
@@ -63,6 +73,15 @@ pub struct TraceAnnotation<'a> {
     pub tags: &'a [String],
     /// 数値スコア（名前, 値）。
     pub scores: &'a [(&'a str, f64)],
+}
+
+/// 送信・応答の読み取りの失敗を warn に出す。期限切れは [`LangfuseClient::ingest`] の総期限と同じ文言にする。
+fn warn_send_error(e: &reqwest::Error) {
+    if e.is_timeout() {
+        tracing::warn!(error = %e, "langfuse ingestion timed out");
+    } else {
+        tracing::warn!(error = %e, "langfuse ingestion failed");
+    }
 }
 
 /// ingestion の応答ボディ（`{"successes": [...], "errors": [{"id", "status", ...}]}`）から、
@@ -131,6 +150,19 @@ impl LangfuseClient {
     /// Langfuse の ingestion は batch の一部だけが失敗しても 207 を返し、失敗はボディの `errors`
     /// にだけ載る。ステータスだけ見ると個別のタグ・スコアの登録失敗を見逃すため、ボディも読む。
     async fn ingest(&self, batch: &Value) -> Vec<String> {
+        if let Ok(failed) = tokio::time::timeout(self.timeout, self.ingest_inner(batch)).await {
+            failed
+        } else {
+            tracing::warn!(
+                timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
+                "langfuse ingestion timed out"
+            );
+            Vec::new()
+        }
+    }
+
+    /// [`Self::ingest`] の本体（期限なし）。
+    async fn ingest_inner(&self, batch: &Value) -> Vec<String> {
         let url = format!("{}/api/public/ingestion", self.base_url);
         let res = self
             .http
@@ -141,7 +173,14 @@ impl LangfuseClient {
             .await;
         match res {
             Ok(r) if r.status().is_success() => {
-                let body: Value = r.json().await.unwrap_or(Value::Null);
+                // 応答ボディの読み取り中の期限切れ・切断も黙って捨てずに warn に出す（送信自体の失敗と同じ扱い）。
+                let body: Value = match r.json().await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warn_send_error(&e);
+                        Value::Null
+                    }
+                };
                 let failed = failed_events(&body);
                 for (id, status) in &failed {
                     // 文言（message）は載せない（イベントの id とステータスだけ）。
@@ -154,7 +193,7 @@ impl LangfuseClient {
                 Vec::new()
             }
             Err(e) => {
-                tracing::warn!(error = %e, "langfuse ingestion failed");
+                warn_send_error(&e);
                 Vec::new()
             }
         }
@@ -166,7 +205,15 @@ impl LangfuseClient {
             base_url: cfg.base_url.trim_end_matches('/').to_string(),
             public_key: cfg.public_key.clone(),
             secret_key: cfg.secret_key.clone(),
+            timeout: INGEST_TIMEOUT,
         }
+    }
+
+    /// 1 回の送信の総期限を変える（既定は [`INGEST_TIMEOUT`]）。
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     /// 1 generation を trace 配下に送る（best-effort・非同期・エラーは warn）。
