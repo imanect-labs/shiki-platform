@@ -116,23 +116,9 @@ export function ExportDialog({
         ) : null}
 
         {phase.kind === "done" ? (
-          <div className="space-y-3 py-1 text-sm" data-testid="slide-export-report">
-            <div className="grid grid-cols-5 overflow-hidden rounded-lg border bg-muted/40 text-center">
-              {(
-                [
-                  ["スライド", phase.report.slides],
-                  ["テキスト", phase.report.texts],
-                  ["表", phase.report.tables],
-                  ["図形", phase.report.shapes],
-                  ["画像", phase.report.images],
-                ] as const
-              ).map(([label, n]) => (
-                <div key={label} className="border-l px-1 py-2.5 first:border-l-0">
-                  <div className="text-lg font-semibold tabular-nums leading-tight">{n}</div>
-                  <div className="text-[11px] text-muted-foreground">{label}</div>
-                </div>
-              ))}
-            </div>
+          // 変換レポートは「画像になった要素があるか」だけを伝える（PIT-42）。要素の内訳は利用者の
+          // 判断に効かないので出さない。
+          <div className="py-1 text-sm" data-testid="slide-export-report">
             {phase.report.rasterized > 0 ? (
               <p className="flex items-start gap-2 text-amber-700 dark:text-amber-400">
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
