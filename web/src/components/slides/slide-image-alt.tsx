@@ -25,7 +25,7 @@ export function ImageAltControl({
   controller,
   compact = false,
 }: {
-  image: { alt: string } | null;
+  image: { alt: string; node: string } | null;
   controller: React.RefObject<EditorController | null>;
   /// 狭い幅では文字を隠してアイコンだけにする。
   compact?: boolean;
@@ -147,7 +147,8 @@ export function ImageReplaceControl({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-52" onCloseAutoFocus={keepCanvasFocus}>
-        <DropdownMenuItem onSelect={fromDrive} data-testid="slide-image-replace-drive">
+        {/* アップロードの間は差し替えを重ねない（後から届いた方が、先に選んだものを上書きする）。 */}
+        <DropdownMenuItem onSelect={fromDrive} disabled={busy} data-testid="slide-image-replace-drive">
           <HardDrive aria-hidden />
           ドライブから選ぶ…
         </DropdownMenuItem>

@@ -29,7 +29,14 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { toast } from "@/components/ui/use-toast";
 import { useSlideImageInsert } from "@/components/slides/slide-image-insert";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { addSlide, setDeckFooter, setDeckPageNumbers, setDeckTheme, setSlideBackground } from "@/lib/slides-doc";
+import {
+  addSlide,
+  readSlideHtml,
+  setDeckFooter,
+  setDeckPageNumbers,
+  setDeckTheme,
+  setSlideBackground,
+} from "@/lib/slides-doc";
 import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
 
@@ -125,7 +132,19 @@ export function SlideWorkspace({
   selectedRef.current = selected?.id ?? null;
   const imageInsert = useSlideImageInsert({
     insert: React.useCallback((node: string, alt: string) => controllerRef.current?.insertImage(node, alt), []),
-    replace: React.useCallback((node: string) => controllerRef.current?.replaceImage(node), []),
+    replace: React.useCallback(
+      (node: string, target: string) => {
+        // 選んでいる間に元の画像が消されていたら差し替えない（ほかの画像や新しい画像にしない）。
+        const id = selectedRef.current;
+        const html = id ? readSlideHtml(doc, id) : null;
+        if (!html?.toLowerCase().includes(target)) {
+          toast({ title: "画像を差し替えませんでした", description: "差し替える画像がスライドから消えていました。" });
+          return;
+        }
+        controllerRef.current?.replaceImage(node, target);
+      },
+      [doc],
+    ),
     folder: imageFolder,
     currentSlide: React.useCallback(() => selectedRef.current, []),
   });
@@ -275,10 +294,10 @@ export function SlideWorkspace({
             onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
             hasSlide={Boolean(selected)}
             image={{
-              fromDrive: () => imageInsert.pickFromDrive("insert"),
-              fromComputer: () => imageInsert.pickFromComputer("insert"),
-              replaceFromDrive: () => imageInsert.pickFromDrive("replace"),
-              replaceFromComputer: () => imageInsert.pickFromComputer("replace"),
+              fromDrive: () => imageInsert.pickFromDrive(),
+              fromComputer: () => imageInsert.pickFromComputer(),
+              replaceFromDrive: (target) => imageInsert.pickFromDrive({ kind: "replace", target }),
+              replaceFromComputer: (target) => imageInsert.pickFromComputer({ kind: "replace", target }),
               busy: imageInsert.uploading,
             }}
           />

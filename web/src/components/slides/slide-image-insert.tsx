@@ -21,6 +21,10 @@ const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 const isImageNode = (n: NodeResponse) => IMAGE_TYPES.includes((n.content_type ?? "").toLowerCase());
 
+/// 選んだ画像の使い道。差し替えは、選ぶ操作を始めたときに選んでいた画像（`target`）に掛ける。
+export type ImagePickMode = { kind: "insert" } | { kind: "replace"; target: string };
+const INSERT: ImagePickMode = { kind: "insert" };
+
 export function useSlideImageInsert({
   insert,
   replace,
@@ -29,8 +33,8 @@ export function useSlideImageInsert({
 }: {
   /// 画像（ファイルの id）を選択位置に入れる。
   insert: (node: string, alt: string) => void;
-  /// 選んでいる画像を別のファイルに差し替える。
-  replace?: (node: string) => void;
+  /// `target` の画像を別のファイル（`node`）に差し替える。
+  replace?: (node: string, target: string) => void;
   /// アップロード先のフォルダ（スライドと同じフォルダ。分からなければ undefined＝ドライブの最上位）。
   folder?: () => Promise<string | undefined>;
   /// いま開いているスライドの id（アップロード中に別のスライドへ移ったら、そこへは入れない）。
@@ -38,7 +42,7 @@ export function useSlideImageInsert({
 }) {
   const [pickerOpen, setPickerOpen] = React.useState(false);
   // 選んだ画像をどう使うか（新しく入れる・選んでいる画像を差し替える）。選ぶ操作を始めた時点で決める。
-  const [mode, setMode] = React.useState<"insert" | "replace">("insert");
+  const [mode, setMode] = React.useState<ImagePickMode>(INSERT);
   const modeRef = React.useRef(mode);
   modeRef.current = mode;
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -47,9 +51,9 @@ export function useSlideImageInsert({
   // 代替テキストは空で入れる（ファイル名を入れると、画像を読めない人にも保存した HTML から名前が渡る）。
   // 説明は利用者が「代替テキスト」で書く（slide-image-alt.tsx）。
   const put = React.useCallback(
-    (node: NodeResponse, as: "insert" | "replace") => {
+    (node: NodeResponse, as: ImagePickMode) => {
       if (!isDriveImageId(node.id)) return;
-      if (as === "replace" && replace) replace(node.id);
+      if (as.kind === "replace") replace?.(node.id, as.target);
       else insert(node.id, "");
     },
     [insert, replace],
@@ -108,8 +112,8 @@ export function useSlideImageInsert({
       <DrivePicker
         open={pickerOpen}
         onOpenChange={setPickerOpen}
-        title={mode === "replace" ? "差し替える画像を選ぶ" : "画像を選ぶ"}
-        description={mode === "replace" ? "選んでいる画像と入れ替える画像を選んでください。" : "スライドに入れる画像を選んでください。"}
+        title={mode.kind === "replace" ? "差し替える画像を選ぶ" : "画像を選ぶ"}
+        description={mode.kind === "replace" ? "選んでいる画像と入れ替える画像を選んでください。" : "スライドに入れる画像を選んでください。"}
         accept={isImageNode}
         onSelect={(node) => {
           setPickerOpen(false);
@@ -137,11 +141,11 @@ export function useSlideImageInsert({
   return {
     elements,
     uploading,
-    pickFromDrive: (as: "insert" | "replace" = "insert") => {
+    pickFromDrive: (as: ImagePickMode = INSERT) => {
       setMode(as);
       setPickerOpen(true);
     },
-    pickFromComputer: (as: "insert" | "replace" = "insert") => {
+    pickFromComputer: (as: ImagePickMode = INSERT) => {
       setMode(as);
       modeRef.current = as;
       inputRef.current?.click();

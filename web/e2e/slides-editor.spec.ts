@@ -312,6 +312,11 @@ const RED_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAAAzklEQVR42u3RAQ0AAAjDsMtBBP6DLHw8TaZgze2ouFgAWIAFWIAFWIAFGLAAC7AAC7AACzBgARZgARZgARZgAQYswAIswAIswAIMWIAFWIAFWIAFGLAAC7AAC7AAC7AAAxZgARZgARZgAQYswAIswAIswAIM2AXAAizAAizAAizAgAVYgAVYgAVYgAELsAALsAALsAALMGABFmABFmABFmDAAizAAizAAizAgAVYgAVYgAVYgAUYsAALsAALsAALMGABFmABFmABFmDALjT35qnpGh2Y76UAAAAASUVORK5CYII=",
   "base64",
 );
+/// 160×120 の青い PNG（差し替えに使う。赤と中身が違うことで、絵が入れ替わったことを見る）。
+const BLUE_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAAAzklEQVR42u3RAQ0AAAjDsJtBGfIxgY+nyRSsmT0VFwsAC7AAC7AAC7AAAxZgARZgARZgAQYswAIswAIswAIswIAFWIAFWIAFWIABC7AAC7AAC7AAAxZgARZgARZgARZgwAIswAIswAIswIAFWIAFWIAFWIABuwBYgAVYgAVYgAUYsAALsAALsAALMGABFmABFmABFmABBizAAizAAizAAgxYgAVYgAVYgAUYsAALsAALsAALsAADFmABFmABFmABBizAAizAAizAAgzYheYe+QK3VeFk9p0AAAAASUVORK5CYII=",
+  "base64",
+);
 
 test("画像はドライブのファイルを参照して入り、保存する HTML には中身を入れず、読めない画像は印で出す", async ({ page }) => {
   trackCreatedResources(page, cleanup);
@@ -377,6 +382,7 @@ test("画像はドライブのファイルを参照して入り、保存する H
   await expect(thumb).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
   const node = await img.getAttribute("data-shiki-node");
   expect(node).toMatch(/^[0-9a-f-]{36}$/);
+  const redSrc = await img.getAttribute("src");
 
   // 保存（Yjs への書き込み）には参照だけが入り、中身は入らない。
   await expect.poll(() => sent.some((s) => s.includes(node!)), { timeout: 20_000 }).toBe(true);
@@ -391,14 +397,30 @@ test("画像はドライブのファイルを参照して入り、保存する H
   await page.getByTestId("slide-image-replace").click();
   const replacing = page.waitForEvent("filechooser");
   await page.getByTestId("slide-image-replace-upload").click();
-  await (await replacing).setFiles({ name: "差し替え.png", mimeType: "image/png", buffer: RED_PNG });
+  const replaceChooser = await replacing;
+  // ファイルを選ぶ間に選択が移っても、選ぶ操作を始めたときの画像を差し替える（新しく入れない）。
+  await canvas.locator("p").click();
+  await replaceChooser.setFiles({ name: "差し替え.png", mimeType: "image/png", buffer: BLUE_PNG });
   await expect(img).not.toHaveAttribute("data-shiki-node", node!, { timeout: 20_000 });
   await expect(img).toHaveCount(1);
   await expect(img).toHaveAttribute("alt", "");
-  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  // 絵も新しい画像に入れ替わる（キャンバス・一覧とも）。
+  await expect.poll(() => img.getAttribute("src"), { timeout: 20_000 }).not.toBe(redSrc);
+  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await expect.poll(() => thumb.getAttribute("src"), { timeout: 20_000 }).not.toBe(redSrc);
   const replaced = await img.getAttribute("data-shiki-node");
+  const blueSrc = await img.getAttribute("src");
   await expect.poll(() => sent.some((s) => s.includes(replaced!)), { timeout: 20_000 }).toBe(true);
   expect(sent.some((s) => s.includes("data:image"))).toBe(false);
+
+  // 元に戻す・やり直すで、参照と絵がそろって戻る・進む。
+  await page.getByTestId("slide-undo").click();
+  await expect(img).toHaveAttribute("data-shiki-node", node!);
+  await expect(img).toHaveAttribute("alt", "前の画像の説明");
+  await expect.poll(() => img.getAttribute("src")).toBe(redSrc);
+  await page.getByTestId("slide-redo").click();
+  await expect(img).toHaveAttribute("data-shiki-node", replaced!);
+  await expect.poll(() => img.getAttribute("src")).toBe(blueSrc);
 
   // 読めない画像は、保存に紛れた src ではなく「表示できません」の印で出る（キャンバス・一覧とも）。
   await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();

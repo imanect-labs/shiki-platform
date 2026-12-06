@@ -24,6 +24,29 @@ export function driveImageId(cmp: Component): string | null {
   return typeof id === "string" && UUID.test(id) ? id.toLowerCase() : null;
 }
 
+/// 選択状態として親へ伝える画像の情報（ドライブ参照の画像でなければ null）。
+export function imageState(cmp: Component): { alt: string; node: string } | null {
+  const node = driveImageId(cmp);
+  return node ? { alt: String(cmp.getAttributes().alt ?? "").slice(0, 200), node } : null;
+}
+
+/// 参照が `target` の画像の部品。選んでいる画像がそれなら、それを優先する（同じ画像を 2 か所に入れた場合）。
+export function findDriveImage(editor: Editor, target: unknown): Component | null {
+  if (typeof target !== "string" || !UUID.test(target)) return null;
+  const id = target.toLowerCase();
+  const selected = editor.getSelected();
+  if (selected && driveImageId(selected) === id) return selected;
+  let found: Component | null = null;
+  const visit = (cmp: Component) => {
+    if (found) return;
+    if (driveImageId(cmp) === id) found = cmp;
+    else cmp.components().forEach(visit);
+  };
+  const top = editor.getWrapper();
+  if (top) visit(top);
+  return found;
+}
+
 /// getHtml / toHTML の attributes フック: ドライブ参照の画像から src を外す（GrapesJS が src の無い
 /// 画像に付ける既定の絵も含めて、保存する HTML には残さない）。
 export function stripImageSrc(cmp: Component, attrs: Record<string, unknown>): Record<string, unknown> {
@@ -56,17 +79,32 @@ export function canvasImages(editor: Editor, quiet: (fn: () => void) => void): C
     const top = root ?? editor.getWrapper();
     if (!top || urls.size === 0) return;
     const targets: [Component, string][] = [];
+    // 元に戻す・やり直すは属性を丸ごと戻すので、部品の src・属性の src・描いた要素がずれることがある
+    // （参照は新しい画像なのに古い絵が出る）。どれか 1 つでも違えば入れ直す。
+    const shows = (cmp: Component, url: string) => {
+      const attr = cmp.getAttributes().src;
+      return (
+        cmp.get("src") === url &&
+        (attr === undefined || attr === url) &&
+        (cmp.getEl()?.getAttribute("src") ?? url) === url
+      );
+    };
     const visit = (cmp: Component) => {
       const id = driveImageId(cmp);
       const url = id ? urls.get(id) : undefined;
-      if (url && cmp.get("src") !== url) targets.push([cmp, url]);
+      if (url && !shows(cmp, url)) targets.push([cmp, url]);
       cmp.components().forEach(visit);
     };
     visit(top);
     if (targets.length === 0) return;
     quiet(() => {
       editor.UndoManager.skip(() => {
-        for (const [cmp, url] of targets) cmp.set("src", url);
+        for (const [cmp, url] of targets) {
+          cmp.set("src", url);
+          if (cmp.getAttributes().src !== undefined) cmp.addAttributes({ src: url });
+          const el = cmp.getEl();
+          if (el && el.getAttribute("src") !== url) el.setAttribute("src", url);
+        }
       });
     });
   };

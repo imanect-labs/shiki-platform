@@ -705,8 +705,9 @@ export function SlideToolbar({
     fromDrive: () => void;
     fromComputer: () => void;
     /// 選んでいる画像を差し替える。
-    replaceFromDrive: () => void;
-    replaceFromComputer: () => void;
+    /// 引数は差し替える画像（選んでいる画像）の参照。
+    replaceFromDrive: (target: string) => void;
+    replaceFromComputer: (target: string) => void;
     busy: boolean;
   };
 }) {
@@ -861,8 +862,8 @@ export function SlideToolbar({
               <>
                 {image ? (
                   <ImageReplaceControl
-                    fromDrive={image.replaceFromDrive}
-                    fromComputer={image.replaceFromComputer}
+                    fromDrive={() => image.replaceFromDrive(pickedImage.node)}
+                    fromComputer={() => image.replaceFromComputer(pickedImage.node)}
                     busy={image.busy}
                     compact={tight}
                   />
@@ -990,42 +991,43 @@ export function SlideToolbar({
                   ))
                 )}
 
-                <Popover open={fillOpen} onOpenChange={setFillOpen}>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <PopoverTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          disabled={!sel || sel.isLayout}
-                          aria-label="塗りつぶし"
-                          onMouseDown={(e) => e.preventDefault()}
-                          className="size-8 shrink-0 text-foreground/75 hover:text-foreground"
-                          data-testid="slide-fill"
-                        >
-                          <PaintBucket className="size-[17px]" aria-hidden />
-                        </Button>
-                      </PopoverTrigger>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">塗りつぶし</TooltipContent>
-                  </Tooltip>
-                  <PopoverContent align="start" className="w-60" onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
-                    <ColorGrid
-                      theme={theme}
-                      noneLabel="塗りなし"
-                      current={sel?.backgroundColor}
-                      onPick={(v) => {
-                        c()?.style("background-color", v);
-                        setFillOpen(false);
-                      }}
-                    />
-                  </PopoverContent>
-                </Popover>
                 <FigureControl figure={sel?.figure ?? null} controller={controller} />
                 <TableControl table={sel?.table ?? null} controller={controller} />
               </>
             )}
+            {/* 塗りは文字にも画像（透ける PNG の地）にも使う。 */}
+            <Popover open={fillOpen} onOpenChange={setFillOpen}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <PopoverTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      disabled={!sel || sel.isLayout}
+                      aria-label="塗りつぶし"
+                      onMouseDown={(e) => e.preventDefault()}
+                      className="size-8 shrink-0 text-foreground/75 hover:text-foreground"
+                      data-testid="slide-fill"
+                    >
+                      <PaintBucket className="size-[17px]" aria-hidden />
+                    </Button>
+                  </PopoverTrigger>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">塗りつぶし</TooltipContent>
+              </Tooltip>
+              <PopoverContent align="start" className="w-60" onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
+                <ColorGrid
+                  theme={theme}
+                  noneLabel="塗りなし"
+                  current={sel?.backgroundColor}
+                  onPick={(v) => {
+                    c()?.style("background-color", v);
+                    setFillOpen(false);
+                  }}
+                />
+              </PopoverContent>
+            </Popover>
             <Divider />
 
             {/* 表のセルは単独で複製・削除しない（行・列の単位で表メニューから行う）。 */}

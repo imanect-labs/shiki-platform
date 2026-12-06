@@ -8,6 +8,7 @@
 
 import { b1Origin } from "@/lib/miniapp-b1-api";
 import { type ChartData, type ChartRow, parseChartData } from "@/lib/slides/chart-data";
+import { isDriveImageId } from "@/lib/slides/drive-images";
 import type { SlideData } from "@/lib/slides-api";
 
 /// pptx 変換レポート（砂箱の export.ts と対・PIT-42 の可視化）。
@@ -69,7 +70,7 @@ export interface SelectionState {
   figure: FigureState | null;
   table: TableState | null;
   /// ドライブの画像を選んでいるときの代替テキスト。
-  image: { alt: string } | null;
+  image: { alt: string; node: string } | null;
 }
 
 export interface EditorState {
@@ -106,7 +107,7 @@ export type HostMessage =
   /// ドライブの画像を選択位置に入れる（node はファイルの id。src は持たせない）。
   | { type: "insert:image"; node: string; alt: string }
   | { type: "image:alt"; alt: string }
-  | { type: "image:replace"; node: string }
+  | { type: "image:replace"; node: string; target: string }
   /// 表示中のスライドの画像（ドライブ参照）の表示用 data URL（親が閲覧者本人の権限で読んだもの・
   /// 読み込み中・読めない画像は代わりの印）。キャンバスに見せるだけで、保存する HTML には入れない。
   | { type: "images"; images: Record<string, string> }
@@ -205,10 +206,11 @@ function parseTable(value: unknown): TableState | null {
 /// 代替テキストの長さの上限（読み上げに足りる長さ。挿入・編集の両方で揃える）。
 export const IMAGE_ALT_MAX = 200;
 
-function parseImage(value: unknown): { alt: string } | null {
+function parseImage(value: unknown): { alt: string; node: string } | null {
   if (typeof value !== "object" || value === null) return null;
-  const alt = (value as Record<string, unknown>).alt;
-  return typeof alt === "string" ? { alt: alt.slice(0, IMAGE_ALT_MAX) } : null;
+  const { alt, node } = value as Record<string, unknown>;
+  if (typeof alt !== "string" || !isDriveImageId(node)) return null;
+  return { alt: alt.slice(0, IMAGE_ALT_MAX), node: node.toLowerCase() };
 }
 
 function parseState(value: unknown): EditorState | null {
