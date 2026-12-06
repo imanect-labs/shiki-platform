@@ -280,6 +280,7 @@ pub struct TenantAutonomousPolicyRequest {
 ///
 /// `allow_bypass=false` で当該テナントの全自動（bypass）承認モードを禁止する。チャット API は
 /// 明示エラーで弾き、実行中に残っていた bypass は承認必須へクランプされる（黙って実行しない）。
+/// 変更は `tenant.autonomous_policy.set` として監査に残す（旧値と新値）。
 #[utoipa::path(
     put,
     path = "/admin/tenants/{tenant_id}/autonomous-policy",
@@ -295,18 +296,24 @@ pub struct TenantAutonomousPolicyRequest {
 )]
 pub async fn set_tenant_autonomous_policy(
     State(state): State<AppState>,
+    Extension(actor): Extension<ProvisionerIdentity>,
     Path(tenant_id): Path<String>,
     Json(req): Json<TenantAutonomousPolicyRequest>,
 ) -> Result<StatusCode, ApiError> {
     validate_tenant_id(&tenant_id)
         .map_err(|_| ApiError::BadRequest("tenant_id に使用できない文字が含まれています".into()))?;
-    let updated = state
+    // 書込と監査（`tenant.autonomous_policy.set`）は storage 側で同じ TX に入れる（#460）。
+    let previous = state
         .tenants
-        .set_autonomous_bypass(&tenant_id, req.allow_bypass)
-        .await?;
-    if !updated {
-        return Err(ApiError::NotFound);
-    }
+        .set_autonomous_bypass(&tenant_id, req.allow_bypass, &actor.0)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    tracing::info!(
+        %tenant_id,
+        allow_bypass = req.allow_bypass,
+        previous,
+        "自律エージェントの全自動の許可を更新しました"
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -330,7 +337,7 @@ pub struct TenantWorkflowRetentionRequest {
 /// `effect_journal` を日次 GC が消す。既定は 90 日。
 ///
 /// **短くする方向は即座に効く**（次回の日次 GC で、新しい期限を過ぎた履歴が消える）。監査要件で
-/// 履歴が要る場合は縮める前に退避すること。
+/// 履歴が要る場合は縮める前に退避すること。変更は `tenant.workflow_retention.set` として監査に残す（旧値と新値）。
 #[utoipa::path(
     put,
     path = "/admin/tenants/{tenant_id}/workflow-retention",
@@ -347,6 +354,7 @@ pub struct TenantWorkflowRetentionRequest {
 )]
 pub async fn set_tenant_workflow_retention(
     State(state): State<AppState>,
+    Extension(actor): Extension<ProvisionerIdentity>,
     Path(tenant_id): Path<String>,
     Json(req): Json<TenantWorkflowRetentionRequest>,
 ) -> Result<StatusCode, ApiError> {
@@ -364,16 +372,16 @@ pub async fn set_tenant_workflow_retention(
     })?;
     storage::tenant::validate_workflow_retention_days(days)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let updated = state
+    // 書込と監査（`tenant.workflow_retention.set`）は storage 側で同じ TX に入れる（#460）。
+    let previous = state
         .tenants
-        .set_workflow_retention_days(&tenant_id, days)
-        .await?;
-    if !updated {
-        return Err(ApiError::NotFound);
-    }
+        .set_workflow_retention_days(&tenant_id, days, &actor.0)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     tracing::info!(
         %tenant_id,
         retention_days = days,
+        previous,
         "ワークフロー実行履歴の保持期間を更新しました"
     );
     Ok(StatusCode::NO_CONTENT)
