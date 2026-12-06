@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 import { loginAs, loginViaKeycloak, stubChatModel } from "./helpers";
 
@@ -90,8 +90,29 @@ test.describe("チャットのモデル選択", () => {
   });
 });
 
+/// Radix のメニュー・ダイアログが閉じきった後のフォーカス処理（`onCloseAutoFocus`）が済んだ回数を数える。
+///
+/// Radix は中身を DOM から外した後の `setTimeout(0)` で `focusScope.autoFocusOnUnmount` を送り、同じ処理の中で
+/// （止められていなければ）トリガへフォーカスを戻す。送った時点で積んだマイクロタスクはその処理の後に走るので、
+/// 数が増えた時点でフォーカスの移動は済んでいる。メニューが消えたこと（`role=menu` が 0 件）だけでは、この処理の
+/// 前に検査を通ってしまう（#1461）。Radix がこの名前を変えたら数が増えず、待つ所で落ちる（黙って通らない）。
+async function countCloseAutoFocus(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __closeAutoFocus: number };
+    w.__closeAutoFocus = 0;
+    const dispatch = EventTarget.prototype.dispatchEvent;
+    EventTarget.prototype.dispatchEvent = function (event: Event) {
+      const result = dispatch.call(this, event);
+      if (event.type === "focusScope.autoFocusOnUnmount") queueMicrotask(() => (w.__closeAutoFocus += 1));
+      return result;
+    };
+  });
+  return () => page.evaluate(() => (window as unknown as { __closeAutoFocus: number }).__closeAutoFocus);
+}
+
 test.describe("チャットのツール", () => {
   test("選んだツールは本文の先頭に入り、押すか先頭で Backspace を押すと外れる", async ({ page }) => {
+    const closeAutoFocusDone = await countCloseAutoFocus(page);
     await loginViaKeycloak(page);
     await page.goto("/");
     const input = page.getByLabel("メッセージを入力");
@@ -99,18 +120,19 @@ test.describe("チャットのツール", () => {
     await page.getByRole("button", { name: "追加メニューを開く" }).click();
     await page.getByTestId("composer-tool-web_search").click();
     await page.getByTestId("composer-tool-code_interpreter").click();
+    const closedBefore = await closeAutoFocusDone();
     await page.keyboard.press("Escape");
     const tokens = page.getByTestId("composer-tool-chip");
     await expect(tokens).toHaveCount(2);
 
     // 続けて打った文字は語の右から始まる（1 行目だけ字下げ）。入力欄は Markdown の WYSIWYG
     // （contenteditable）なので、fill ではなく打鍵で入れる（カーソルの同期を実際の操作に揃える）。
+    // Esc の直後（閉じるアニメーションの途中）に入力欄へ移って打つ。
     await input.click();
     await input.pressSequentially("集計して");
-    // メニューが閉じきっても（閉じるアニメーションの後）、フォーカスは入力欄に残る。Esc の直後に
-    // 入力欄へ移って打っているので、ここで「+」へ戻すと続きの打鍵が入力欄に入らない。以降の Home・
-    // Backspace も、入力欄にフォーカスがあるまま押す（#1461）。
-    await expect(page.getByRole("menu")).toHaveCount(0);
+    // メニューが閉じきった後のフォーカス処理が済んでも、フォーカスは入力欄に残る。ここで「+」へ戻すと
+    // 続きの打鍵が入力欄に入らない（#1461）。
+    await expect.poll(closeAutoFocusDone).toBe(closedBefore + 1);
     await expect(input).toBeFocused();
     await expect(input).toHaveText("集計して");
     // 入力欄は Markdown の WYSIWYG（contenteditable）なので、字下げは先頭の段落に付く。
@@ -119,9 +141,10 @@ test.describe("チャットのツール", () => {
       .evaluate((el) => parseFloat(getComputedStyle(el).textIndent));
     expect(indent).toBeGreaterThan(40);
 
-    // 本文の先頭で Backspace → 最後の語（コード実行）が外れる。本文は消えない。
-    await input.press("Home");
-    await input.press("Backspace");
+    // 本文の先頭で Backspace → 最後の語（コード実行）が外れる。本文は消えない。キーは今のフォーカス先へ
+    // 送る（`input.press` は入力欄へフォーカスし直すので、フォーカスが外れていたことを隠してしまう）。
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Backspace");
     await expect(tokens).toHaveCount(1);
     await expect(input).toHaveText("集計して");
 
@@ -133,5 +156,21 @@ test.describe("チャットのツール", () => {
         .locator(":scope > :first-child")
         .evaluate((el) => getComputedStyle(el).textIndent),
     ).toBe("0px");
+  });
+
+  test("メニューの中から Esc で閉じると、フォーカスは「+」に戻る（PC）", async ({ page }) => {
+    const closeAutoFocusDone = await countCloseAutoFocus(page);
+    await loginViaKeycloak(page);
+    await page.goto("/");
+    const plus = page.getByRole("button", { name: "追加メニューを開く" });
+
+    await plus.click();
+    await expect(page.getByTestId("composer-tool-web_search")).toBeVisible();
+    // 開くとフォーカスはメニューの中へ移る。そこから Esc で閉じる（入力欄へは移らない）。
+    await page.keyboard.press("ArrowDown");
+    const closedBefore = await closeAutoFocusDone();
+    await page.keyboard.press("Escape");
+    await expect.poll(closeAutoFocusDone).toBe(closedBefore + 1);
+    await expect(plus).toBeFocused();
   });
 });
