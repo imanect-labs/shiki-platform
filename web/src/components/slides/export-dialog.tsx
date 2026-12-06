@@ -160,8 +160,11 @@ export function ExportDialog({
                 )}
                 ドライブに保存
               </Button>
+              {/* 変換が終わったら主の操作へフォーカスを置く（変換中の「閉じる」が消えて、フォーカスが脇の
+                  ボタンへ落ちないように）。 */}
               <Button
                 type="button"
+                autoFocus
                 onClick={() => downloadBlob(phase.blob, fileName)}
                 data-testid="slide-export-download"
               >
