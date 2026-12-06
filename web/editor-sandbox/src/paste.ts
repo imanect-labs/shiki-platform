@@ -215,8 +215,11 @@ function insert(doc: Document, out: string) {
   });
 }
 
+/// 書いている要素（contenteditable）。キャンバスは別の iframe なので、そこの要素はこのバンドルの
+/// `Element` の instanceof にならない。nodeType で見分ける。
 const editingHost = (target: EventTarget | null): Element | null => {
-  const el = target instanceof Element ? target : ((target as Node | null)?.parentElement ?? null);
+  const node = target as Node | null;
+  const el = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : (node?.parentElement ?? null);
   return el?.closest('[contenteditable="true"]') ?? null;
 };
 
