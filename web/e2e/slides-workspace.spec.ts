@@ -149,11 +149,19 @@ test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ�
   await page.keyboard.type("（写す元）");
   await page.keyboard.press("Escape");
   await thumbs(page).nth(0).click();
+  // キーはフォーカスのある所へ届く。サムネイルにフォーカスが移ってから押す（キャンバスに残っていると
+  // ⌘C はエディタの中の操作になる）。
+  await expect(thumbs(page).nth(0)).toBeFocused();
   await page.keyboard.press("ControlOrMeta+C");
+  // 書いている途中だった文字も、確定を待って写る（書き直しの間に画面を離れない）。
+  await expect(
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("h1"),
+  ).toContainText("（写す元）", { timeout: 20_000 });
 
   // 別のデッキで貼り付けると、選んでいるスライドの後ろに入り、そこが選ばれる。
   const target = await newDeck(page, { login: false });
   await thumbs(page).nth(0).click();
+  await expect(thumbs(page).nth(0)).toBeFocused();
   await page.keyboard.press("ControlOrMeta+V");
   await expect(thumbs(page)).toHaveCount(2);
   await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
