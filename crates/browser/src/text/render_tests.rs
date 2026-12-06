@@ -733,6 +733,7 @@ fn many_radios_and_table_forms_render_in_bounded_time() {
         "<input type=radio name=r checked>".repeat(20_000),
         "<form></form>".repeat(20_000)
     );
-    let (_, took) = cpu_time(|| r(&html));
+    // 描画結果の破棄（Drop）も計測に含める（元のテストの `let _ = r(&html)` と同じ範囲）。
+    let ((), took) = cpu_time(|| drop(r(&html)));
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 }
