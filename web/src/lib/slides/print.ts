@@ -5,6 +5,8 @@
 /// 描画の CSS は他の面と同じ単一定義（design.ts）を使い、印刷に要る分（用紙・改ページ）だけを足す。
 
 import {
+  ADAPTED_VARS,
+  bgTextVars,
   escapeHtml,
   safeBackground,
   SLIDE_HEIGHT,
@@ -80,8 +82,10 @@ export function deckPrintDoc(
     const bg = safeBackground(slide.bg);
     // 枠は自前で組んだ HTML（文言はエスケープ済み）なので、サニタイズの後ろに足す。
     const frame = slideChromeHtml(html, { ...chrome, page }, Boolean(bg));
-    // 地の色は検証済みの色の値だけ（safeBackground）。CSS は全ページで 1 つにし、色は変数で渡す。
-    const attrs = bg ? ` class="shiki-print-page has-bg" style="--page-bg: ${bg}"` : ` class="shiki-print-page"`;
+    // 地の色は検証済みの色の値だけ（safeBackground）。CSS は全ページで 1 つにし、色と、その地で読める
+    // 文字色（bgTextVars・色の値だけで組む）は変数で渡す。
+    const vars = [`--page-bg: ${bg}`, bgTextVars(theme, bg)].filter(Boolean).join("; ");
+    const attrs = bg ? ` class="shiki-print-page has-bg" style="${vars}"` : ` class="shiki-print-page"`;
     return [`<section${attrs}>${html}${frame}</section>`];
   });
   const css = [
@@ -95,6 +99,8 @@ ${PAGE}:last-child { break-after: auto; }`,
     slideCss(`${PAGE}:not(.has-bg)`, theme),
     slideCss(`${PAGE}.has-bg`, theme, "var(--page-bg)"),
     slideChromeCss(`${PAGE} > .slide-chrome`, theme),
+    // 枠は自分でテーマの変数を当て直すので、地のあるページではページの文字色を引き継がせる。
+    `${PAGE}.has-bg > .slide-chrome { ${ADAPTED_VARS.map((v) => `${v}: inherit`).join("; ")}; }`,
   ];
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><title>${escapeHtml(title)}</title><style>${css.join("")}</style></head><body>${pages.join("")}</body></html>`;
 }

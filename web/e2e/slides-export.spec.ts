@@ -50,7 +50,7 @@ async function exportSlide1Xml(page: Page): Promise<string> {
 async function openDeck(
   page: Page,
   name: string,
-  htmls: Array<string | { html: string; hidden: boolean }>,
+  htmls: Array<string | { html: string; hidden?: boolean; bg?: { color: string } }>,
 ): Promise<void> {
   await loginViaKeycloak(page);
   await page.goto("/drive");
@@ -336,4 +336,21 @@ test("PDF: 砂箱で発表する分だけを 1 枚 1 ページで印刷し、ペ
   expect(xmls).toHaveLength(3);
   expect(xmls[1]).toMatch(/<p:sld [^>]*show="0"/);
   expect(xmls[0]).not.toContain('show="0"');
+});
+
+test("地に濃い色を選んだスライドは、見出し・本文をその地で読める色にする（pptx にも写る）", async ({ page }) => {
+  await openDeck(page, "pptx-darkbg", [
+    '<section class="layout-section"><p class="eyebrow">SECTION 01</p><h1>濃い地の章扉</h1></section>',
+    { html: '<section class="layout-content"><h2>濃い地の本文</h2><p>説明の文</p></section>', bg: { color: "#0f172a" } },
+    { html: '<section class="layout-section"><p class="eyebrow">SECTION 02</p><h1>赤い地の章扉</h1></section>', bg: { color: "#dc2626" } },
+  ]);
+  const xmls = await exportSlideXmls(page);
+  // 文字の色（ランの塗り）= その文字列の直前にある最後の色。
+  const colorOf = (xml: string, text: string) =>
+    [...xml.slice(0, xml.indexOf(`<a:t>${text}`)).matchAll(/<a:srgbClr val="([0-9A-F]{6})"\/>/g)].at(-1)?.[1];
+  // テーマの淡い地向けの濃紺（0F172A）のままだと、濃紺の地に溶けて読めなかった。
+  expect(colorOf(xmls[1], "濃い地の本文")).toBe("FFFFFF");
+  expect(colorOf(xmls[2], "赤い地の章扉")).toBe("FFFFFF");
+  // 地を指定しない章扉はテーマの色面の文字（白）のまま。
+  expect(colorOf(xmls[0], "濃い地の章扉")).toBe("FFFFFF");
 });

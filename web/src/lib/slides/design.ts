@@ -116,6 +116,81 @@ function mixHex(a: string, b: string, w: number): string {
   return `#${x.map((v, i) => Math.round(v + (y[i] - v) * w).toString(16).padStart(2, "0")).join("")}`;
 }
 
+/// 色の値（`#rgb`・`#rrggbb`・`#rrggbbaa`・`rgb()`/`rgba()`）の RGB。読めない値は null（透明度は見ない）。
+function parseRgb(v: string): [number, number, number] | null {
+  const s = v.trim();
+  let m = /^#([0-9a-f]{3,4})$/i.exec(s);
+  if (m) return [0, 1, 2].map((i) => parseInt(m![1][i] + m![1][i], 16)) as [number, number, number];
+  m = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(s);
+  if (m) return [0, 2, 4].map((i) => parseInt(m![1].slice(i, i + 2), 16)) as [number, number, number];
+  m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(s);
+  if (m) return [m[1], m[2], m[3]].map((x) => Math.min(255, Math.round(Number(x)))) as [number, number, number];
+  return null;
+}
+
+/// WCAG の相対輝度。
+function luminance([r, g, b]: [number, number, number]): number {
+  const ch = (c: number) => {
+    const x = c / 255;
+    return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+}
+
+/// 2 色のコントラスト比（WCAG）。
+function contrast(a: [number, number, number], b: [number, number, number]): number {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+const toHex = (rgb: [number, number, number]) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("")}`;
+
+/// [`bgTextVars`] が地に合わせて置き換える変数。
+export const ADAPTED_VARS = [
+  "--slide-heading",
+  "--slide-fg",
+  "--slide-muted",
+  "--slide-surface",
+  "--slide-border",
+  "--slide-dim",
+  "--slide-accent-soft",
+  "--slide-accent",
+  "--slide-accent-fg",
+] as const;
+
+/// スライドに指定した地の色に合わせた、文字・面・罫線の変数（CSS 宣言の列・末尾の `;` なし）。
+/// テーマの文字色がその地で読めるなら空。読めない（淡い地向けのテーマに濃い地・濃い地向けのテーマに淡い地）
+/// なら、読める側の文字色に切り替え、カードの面・罫線も地から作る（地の色を選ぶと見出しが地と同じ濃さで
+/// 消えていた・#1585）。
+export function bgTextVars(theme: SlideTheme, bg: string | undefined): string {
+  const rgb = bg ? parseRgb(bg) : null;
+  const fg = parseRgb(theme.fg);
+  const heading = parseRgb(theme.heading);
+  if (!rgb || !fg || !heading) return "";
+  if (contrast(rgb, fg) >= 4.5 && contrast(rgb, heading) >= 4.5) return "";
+  const ground = toHex(rgb);
+  // 白と濃紺のうち、地とのコントラストが高い方を文字の芯にする。
+  const ink = contrast(rgb, [255, 255, 255]) >= contrast(rgb, [15, 23, 42]) ? "#ffffff" : "#0f172a";
+  const muted = mixHex(ink, ground, 0.36);
+  const border = mixHex(ground, ink, 0.18);
+  // アクセントが地に溶ける（赤の地に青の数字など）なら、アクセントも文字の芯の色にし、アクセントの上の
+  // 文字（番号の丸など）は地の色にする。
+  const accent = parseRgb(theme.accent);
+  const accentLost = !accent || contrast(rgb, accent) < 3;
+  const values: Record<(typeof ADAPTED_VARS)[number], string> = {
+    "--slide-heading": ink,
+    "--slide-fg": mixHex(ink, ground, 0.14),
+    "--slide-muted": muted,
+    "--slide-surface": mixHex(ground, ink, 0.07),
+    "--slide-border": border,
+    "--slide-dim": mixHex(border, muted, 0.3),
+    "--slide-accent-soft": mixHex(ground, accentLost ? ink : theme.accent, accentLost ? 0.16 : 0.28),
+    "--slide-accent": accentLost ? ink : theme.accent,
+    "--slide-accent-fg": accentLost ? ground : theme.accentFg,
+  };
+  return ADAPTED_VARS.map((k) => `${k}:${values[k]}`).join(";");
+}
+
 /// 表紙・章扉の地（締め・メッセージは暗い 2 色の `heroCalmGradient`）。左下を締めて右上へ抜く斜めの 3 色のグラデーション（単色の面は平板で、表紙が本文と
 /// 同じ温度に見えていた）。文字は左下の暗い側に、枠（フッター・ページ番号）は下端の暗い側に乗る。
 /// pptx でもスライド背景のネイティブなグラデーションに写せる形（線形・3 色）に限る（要素の画像化にしない・PIT-42）。
@@ -225,11 +300,12 @@ export function slideChromeHtml(html: string, chrome: SlideChrome | undefined, h
 }
 
 /// 枠の CSS（`el` = 枠の要素のセレクタ）。編集キャンバスでは枠を本文の外に置くため、テーマの変数も
-/// ここで当てる。
-export function slideChromeCss(el: string, theme: SlideTheme): string {
+/// ここで当てる（地の色を指定したスライドでは `bg` を渡し、その地で読める文字色にする）。
+export function slideChromeCss(el: string, theme: SlideTheme, bg?: string): string {
+  const adapt = bgTextVars(theme, bg);
   return `
 ${el} {
-  ${themeVars(theme)};
+  ${themeVars(theme)};${adapt ? ` ${adapt};` : ""}
   position: absolute; left: 96px; right: 96px; bottom: 24px; z-index: 3; margin: 0;
   display: flex; align-items: baseline; gap: 24px; pointer-events: none; user-select: none;
   font-family: var(--slide-font-body); font-size: 12px; line-height: 1.2; color: var(--slide-muted);
@@ -250,6 +326,8 @@ ${el}[data-variant="split"] .slide-footer { color: var(--slide-panel-fg); max-wi
 export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): string {
   const r = root;
   const bg = bgOverride ?? "var(--slide-bg)";
+  // 地の色を指定したら、その地で読める文字色にする（変数で渡す地は呼び出し側が同じ変数を当てる）。
+  const adapt = bgTextVars(theme, bgOverride);
   // 地を指定した色面のスライド（表紙・章扉・締め・メッセージ）は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
   // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
@@ -269,7 +347,7 @@ ${root} ${hero} .accent-bar { background: var(--slide-accent); }
 ${root} ${hero} .footnote { color: var(--slide-muted); }`
     : "";
   return `
-${r} { ${themeVars(theme)}; }
+${r} { ${themeVars(theme)};${adapt ? ` ${adapt};` : ""} }
 ${r}, ${r} *, ${r} *::before, ${r} *::after { box-sizing: border-box; }
 ${r} {
   position: relative; width: ${SLIDE_WIDTH}px; height: ${SLIDE_HEIGHT}px; overflow: hidden; margin: 0;

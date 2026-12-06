@@ -915,7 +915,7 @@ export async function exportPptx(
     for (const [i, s] of slides.entries()) {
       const bgCss = safeBackground(s.bg);
       // 計測ステージは画面外に固定する（描画 CSS は 3 面共通・位置だけ上書き）。
-      style.textContent = `${slideCss(`.${STAGE}`, theme, bgCss)}${slideChromeCss(`.${STAGE} > .slide-chrome`, theme)}
+      style.textContent = `${slideCss(`.${STAGE}`, theme, bgCss)}${slideChromeCss(`.${STAGE} > .slide-chrome`, theme, bgCss)}
         .${STAGE} { position: fixed !important; left: -100000px; top: 0; }`;
       const html = sanitize(s.html);
       // デッキの枠も同じ CSS で組んで計測する（閲覧・編集と同じ位置に出す）。
