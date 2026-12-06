@@ -27,6 +27,7 @@ import { useDeckChrome, useSlides, useSlideTheme } from "@/components/slides/use
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { toast } from "@/components/ui/use-toast";
+import { useSlideImageInsert } from "@/components/slides/slide-image-insert";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { addSlide, setDeckFooter, setDeckPageNumbers, setDeckTheme, setSlideBackground } from "@/lib/slides-doc";
 import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
@@ -81,6 +82,7 @@ export function SlideWorkspace({
   onExportingChange,
   printing = false,
   onPrintingChange,
+  imageFolder,
 }: {
   doc: Y.Doc;
   editable: boolean;
@@ -97,6 +99,8 @@ export function SlideWorkspace({
   /// PDF の書き出し（印刷ダイアログ）を始める合図。始めたら `onPrintingChange(false)` で戻す。
   printing?: boolean;
   onPrintingChange?: (printing: boolean) => void;
+  /// 画像をアップロードするフォルダ（スライドと同じフォルダ）。分からなければドライブの最上位に置く。
+  imageFolder?: () => Promise<string | undefined>;
 }) {
   const slides = useSlides(doc);
   const theme = useSlideTheme(doc);
@@ -115,9 +119,15 @@ export function SlideWorkspace({
   const narrow = useMediaQuery("(max-width: 767.98px)");
   const fitWidth = useFitWidth(viewerEl, narrow ? 12 : 32);
   const flushEditor = React.useCallback(() => controllerRef.current?.flush() ?? Promise.resolve(), []);
-
   // 選択の解決: 未選択/消滅時は先頭スライドへ寄せる。
   const selected = slides.find((s) => s.id === selectedId) ?? slides[0] ?? null;
+  const selectedRef = React.useRef<string | null>(null);
+  selectedRef.current = selected?.id ?? null;
+  const imageInsert = useSlideImageInsert({
+    insert: React.useCallback((node: string, alt: string) => controllerRef.current?.insertImage(node, alt), []),
+    folder: imageFolder,
+    currentSlide: React.useCallback(() => selectedRef.current, []),
+  });
   const selectedIndex = selected ? slides.findIndex((s) => s.id === selected.id) : -1;
 
   const canEdit = editable && !editorUnavailable;
@@ -263,8 +273,14 @@ export function SlideWorkspace({
             slideBg={slideBg}
             onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
             hasSlide={Boolean(selected)}
+            image={{
+              fromDrive: imageInsert.pickFromDrive,
+              fromComputer: imageInsert.pickFromComputer,
+              busy: imageInsert.uploading,
+            }}
           />
         ) : null}
+        {imageInsert.elements}
 
         <div
           className={cn(

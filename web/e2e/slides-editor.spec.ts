@@ -306,3 +306,87 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
   await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
   await expect(canvas.locator("section.layout-section li")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
 });
+
+/// 160×120 の赤い PNG（画像の挿入に使う）。
+const RED_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAAAzklEQVR42u3RAQ0AAAjDsMtBBP6DLHw8TaZgze2ouFgAWIAFWIAFWIAFGLAAC7AAC7AACzBgARZgARZgARZgAQYswAIswAIswAIMWIAFWIAFWIAFGLAAC7AAC7AAC7AAAxZgARZgARZgAQYswAIswAIswAIM2AXAAizAAizAAizAgAVYgAVYgAVYgAELsAALsAALsAALMGABFmABFmABFmDAAizAAizAAizAgAVYgAVYgAVYgAUYsAALsAALsAALMGABFmABFmABFmDALjT35qnpGh2Y76UAAAAASUVORK5CYII=",
+  "base64",
+);
+
+test("画像はドライブのファイルを参照して入り、保存する HTML には中身を入れず、読めない画像は印で出す", async ({ page }) => {
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const missing = "0b8a4a1e-1111-4222-8333-944455556666";
+  const id = await page.evaluate(
+    async ({ name, missing }) => {
+      const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+      const res = await fetch("/api/slides", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({
+          parent_id: null,
+          name,
+          content: {
+            version: 1,
+            slides: [
+              { id: crypto.randomUUID(), html: '<section class="layout-content"><h2>現場の写真</h2><p>説明</p></section>' },
+              // 読めない（無い・共有されていない）ファイルを参照する画像。保存に紛れた src は信じない。
+              {
+                id: crypto.randomUUID(),
+                html: `<section class="layout-content"><h2>読めない画像</h2><img data-shiki-node="${missing}" src="data:image/png;base64,AAAA" alt="x"></section>`,
+              },
+            ],
+          },
+        }),
+      });
+      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+      return ((await res.json()) as { id: string }).id;
+    },
+    { name: `${uniqueName("slides-image")}.slide`, missing },
+  );
+  // 共同編集へ送る更新（Yjs）に、画像の中身（data URL）が入らないことを見る。
+  const sent: string[] = [];
+  page.on("websocket", (ws) => {
+    ws.on("framesent", (f) => {
+      sent.push(typeof f.payload === "string" ? f.payload : Buffer.from(f.payload).toString("latin1"));
+    });
+  });
+  await page.goto(`/slides/${id}`);
+
+  const canvas = page
+    .frameLocator('[data-testid="slide-editor-frame"]')
+    .frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("p")).toHaveText("説明", { timeout: 20_000 });
+  await canvas.locator("p").click();
+
+  // 挿入 → 画像 → コンピュータから: ドライブへ上げてから、そのファイルを参照して入る。
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-image").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTestId("slide-insert-image-upload").click();
+  await (await chooser).setFiles({ name: "現場の写真.png", mimeType: "image/png", buffer: RED_PNG });
+
+  const img = canvas.locator("img[data-shiki-node]");
+  await expect(img).toHaveCount(1, { timeout: 20_000 });
+  // 代替テキストにファイル名は入れない（画像を読めない人にも保存した HTML から名前が渡るため）。
+  await expect(img).toHaveAttribute("alt", "");
+  // 閲覧者本人の権限で読んだ中身が、キャンバスと一覧の両方に出る。
+  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("img[data-shiki-node]");
+  await expect(thumb).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  const node = await img.getAttribute("data-shiki-node");
+  expect(node).toMatch(/^[0-9a-f-]{36}$/);
+
+  // 保存（Yjs への書き込み）には参照だけが入り、中身は入らない。
+  await expect.poll(() => sent.some((s) => s.includes(node!)), { timeout: 20_000 }).toBe(true);
+  expect(sent.some((s) => s.includes("data:image"))).toBe(false);
+
+  // 読めない画像は、保存に紛れた src ではなく「表示できません」の印で出る（キャンバス・一覧とも）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  const blocked = canvas.locator("img[data-shiki-node]");
+  await expect(blocked).toHaveAttribute("src", /^data:image\/svg\+xml/, { timeout: 20_000 });
+  await expect(
+    page.frameLocator('[data-testid="slide-frame"] iframe').nth(1).locator("img[data-shiki-node]"),
+  ).toHaveAttribute("src", /^data:image\/svg\+xml/);
+});

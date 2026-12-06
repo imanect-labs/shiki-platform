@@ -28,6 +28,7 @@ import { ShareLinkUnlock, unlockTokenFromUrl } from "@/components/share/share-li
 import { CollabProvider, type CollabStatus } from "@/lib/collab";
 import { getCollabAccess, type CollabAccess } from "@/lib/notes-api";
 import { setPendingSelection } from "@/lib/selection-context";
+import { getNode } from "@/lib/storage";
 
 export default function SlidePage() {
   const params = useParams<{ id: string }>();
@@ -108,6 +109,11 @@ export default function SlidePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodeId, typeof access === "string" ? access : "ready"]);
 
+  // 画像のアップロード先（スライドと同じフォルダ）。
+  const imageFolder = React.useCallback(
+    () => getNode(nodeId).then((n) => n.parent_id ?? undefined),
+    [nodeId],
+  );
   const overlays = useSlideOverlays();
   const slideCount = useSlideCount(session?.doc ?? null);
   const ready = typeof access === "object" && access !== null;
@@ -195,6 +201,7 @@ export default function SlidePage() {
               onExportingChange={overlays.setExporting}
               printing={overlays.printing}
               onPrintingChange={overlays.setPrinting}
+              imageFolder={imageFolder}
             />
           ) : (
             <EditorLoading kind="slide" message="同期しています…" />

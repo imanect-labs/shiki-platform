@@ -44,6 +44,7 @@ import { chartOfSelection, fitFigure, isFigureValue, readFigure, stepFigure } fr
 import { watchPaste } from "./paste";
 import { liveHtml, liveMark } from "./live-html";
 import { watchListKeys } from "./list-keys";
+import { canvasImages, driveImageId, imageBlockHtml, stripImageSrc } from "./images";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
 /// サーバの書込サニタイズを通らないため、描画面へ入れる前にここでも落とす）。
@@ -192,6 +193,9 @@ function boot() {
   editor.Storage.setAutosave(false);
   // 表のセルを文字の部品として読む（スライドの読み込みより前に）。
   registerTableCells(editor);
+  // 画像のダブルクリックで GrapesJS の素材管理（URL 入力・アップロード）を開かない。画像はドライブの
+  // ファイルを親の「挿入」から入れる（任意の URL を src に入れさせない）。
+  editor.DomComponents.addType("image", { view: { onActive: () => undefined } });
 
   let theme: SlideTheme = resolveTheme(null);
   let bgOverride: string | undefined;
@@ -269,6 +273,16 @@ function boot() {
   let composing = false;
 
   const send = (msg: SandboxMessage) => port?.postMessage(msg);
+  // 画像（ドライブ参照）の表示。src の差し替えは保存・元に戻すに乗せない。
+  const images = canvasImages(editor, (fn) => {
+    const was = applyingRemote;
+    applyingRemote = true;
+    try {
+      fn();
+    } finally {
+      applyingRemote = was;
+    }
+  });
   // 砂箱の文書（スライドの外の余白・GrapesJS の操作バー）のクリック・Escape も親へ知らせる。
   // スライドの中（キャンバスの文書）は watchCanvasDoc で付ける。
   // 1 回の操作で両方の文書から届くことがあるので、続けて来た合図は 1 通にまとめる。
@@ -293,10 +307,13 @@ function boot() {
     const editing = editor.getEditing();
     const el = editing?.getEl();
     const mark = editing && el ? liveMark() : null;
-    const marked = (cmp: Component, attrs: Record<string, unknown>) =>
-      mark && cmp === editing ? { ...attrs, [mark.name]: mark.value } : attrs;
+    // 画像に差し込んだ data URL は保存しない（stripImageSrc）。
+    const attributes = (cmp: Component, attrs: Record<string, unknown>) => {
+      const kept = stripImageSrc(cmp, attrs);
+      return mark && cmp === editing ? { ...kept, [mark.name]: mark.value } : kept;
+    };
     const html = editor
-      .getHtml(mark ? { attributes: marked } : {})
+      .getHtml({ attributes })
       .replace(/^\s*<body[^>]*>/, "")
       .replace(/<\/body>\s*$/, "");
     return mark && editing && el ? liveHtml(html, mark, editing.getInnerHTML(), el) : html;
@@ -380,6 +397,7 @@ function boot() {
         strike: q("strikeThrough", cs.textDecorationLine.includes("line-through")),
         figure: readFigure(cmp),
         table: readTable(cmp),
+        image: driveImageId(cmp) ? { alt: String(cmp.getAttributes().alt ?? "").slice(0, 200) } : null,
       },
     };
   };
@@ -484,6 +502,14 @@ function boot() {
     doc.addEventListener("selectionchange", () => {
       if (rteEditing()) pushState();
     });
+    // 画像は読み終えてから大きさが決まる。はみ出しの判定を読み終えた大きさで取り直す。
+    doc.addEventListener(
+      "load",
+      (ev) => {
+        if ((ev.target as Element | null)?.tagName === "IMG") pushState();
+      },
+      true,
+    );
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
     watchPaste(doc, { editable: () => editable, editingEl: () => editor.getEditing()?.getEl() ?? null });
     doc.addEventListener("compositionstart", () => (composing = true));
@@ -536,9 +562,9 @@ function boot() {
   watchCanvasDoc();
 
   // 要素選択（選択→AI 指示・Task 11.10）。選択要素の HTML 抜粋を親へ通知する。
-  editor.on("component:selected", (cmp: { toHTML?: () => string }) => {
+  editor.on("component:selected", (cmp: Component | undefined) => {
     if (!currentId) return;
-    const html = typeof cmp?.toHTML === "function" ? cmp.toHTML() : "";
+    const html = typeof cmp?.toHTML === "function" ? cmp.toHTML({ attributes: stripImageSrc }) : "";
     if (html) send({ type: "selection", id: currentId, html });
   });
   editor.on("component:deselected", () => send({ type: "selection:clear" }));
@@ -576,6 +602,8 @@ function boot() {
   editor.on("component:add", (cmp: Component) => {
     nameComponent(cmp);
     cmp.forEachChild?.((c: Component) => nameComponent(c));
+    // 挿入・複製・元に戻すで戻った画像にも、読み込んである画像を入れる。
+    if (driveImageId(cmp) || cmp.components().length > 0) images.apply(cmp);
   });
 
   /// 未確定の編集を確定して親へ送る（スライド切替時のデータ喪失防止）。
@@ -852,6 +880,7 @@ function boot() {
           applyCanvasCss();
           editor.setComponents(sanitizeForCanvas(msg.html));
           protectStructure();
+          images.apply();
           // スライド切替・リモート反映で元に戻す履歴を跨がせない（別スライドの操作を戻さない）。
           editor.UndoManager.clear();
           // 選択を引き継ぐ。id を持たない要素（ほとんどの部品）は、同じ位置に同じ種類の要素が
@@ -910,6 +939,26 @@ function boot() {
           await commitRte();
           insertBlock(block.html);
         }
+        break;
+      }
+      case "images":
+        images.accept(msg.images);
+        break;
+      case "insert:image": {
+        const html = imageBlockHtml(msg.node, msg.alt);
+        if (html && editable && currentId) {
+          await commitRte();
+          insertBlock(html);
+        }
+        break;
+      }
+      case "image:alt": {
+        const selected = editor.getSelected();
+        if (selected && editable && driveImageId(selected) && typeof msg.alt === "string") {
+          selected.addAttributes({ alt: msg.alt.replace(/\p{Cc}/gu, " ").trim().slice(0, 200) });
+          scheduleChange();
+        }
+        pushState();
         break;
       }
       case "relayout":

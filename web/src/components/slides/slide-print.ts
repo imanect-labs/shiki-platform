@@ -10,6 +10,7 @@
 import { EditorBridge } from "@/components/slides/editor-bridge";
 import { b1Origin } from "@/lib/miniapp-b1-api";
 import type { SlideData } from "@/lib/slides-api";
+import { withDriveImages } from "@/lib/slides/drive-images";
 
 /// 印刷ダイアログが開くまでの上限（大きいデッキの組み立て・画像の読み込みを含む）。
 const OPEN_TIMEOUT_MS = 60_000;
@@ -37,6 +38,7 @@ export function printDeck(
       reject(new Error("書き出すスライドがありません"));
       return;
     }
+    const prepared = withDriveImages(slides);
     const iframe = document.createElement("iframe");
     // 印刷ダイアログは iframe の中から開くので allow-modals が要る（入れ子の印刷文書にも引き継がれる）。
     iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-modals");
@@ -81,7 +83,11 @@ export function printDeck(
       bridge = new EditorBridge(iframe, (msg) => {
         switch (msg.type) {
           case "ready":
-            bridge?.send({ type: "print:run", slides, title, themeId, chrome });
+            // 画像（ドライブ参照）は閲覧者本人の権限で読んで差し込んでから送る。
+            void prepared.then(
+              (withImages) => bridge?.send({ type: "print:run", slides: withImages, title, themeId, chrome }),
+              () => fail(new Error("画像を読み込めませんでした")),
+            );
             break;
           case "print:open":
             opened = true;

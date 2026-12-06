@@ -23,10 +23,12 @@ import {
   ChevronRight,
   Columns2,
   Copy,
+  HardDrive,
   Hash,
   Heading1,
   Heading2,
   Heading3,
+  ImageIcon,
   Italic,
   LayoutTemplate,
   List,
@@ -49,6 +51,7 @@ import {
   Type,
   Underline,
   Undo2,
+  Upload,
   type LucideIcon,
 } from "lucide-react";
 import * as React from "react";
@@ -56,6 +59,7 @@ import * as React from "react";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { keepCanvasFocus, type EditorState, type TextKind } from "@/components/slides/editor-bridge";
 import { FigureControl } from "@/components/slides/slide-figure-control";
+import { ImageAltControl } from "@/components/slides/slide-image-alt";
 import { LayoutGallery } from "@/components/slides/slide-filmstrip";
 import { TableControl } from "@/components/slides/slide-table-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
@@ -678,6 +682,7 @@ export function SlideToolbar({
   slideBg = null,
   onSlideBgChange,
   hasSlide = true,
+  image,
 }: {
   state: EditorState | null;
   /// キャンバスを押した・Escape を押した合図（増えたら開いているポップオーバーを閉じる）。
@@ -695,6 +700,8 @@ export function SlideToolbar({
   onSlideBgChange: (color: string | null) => void;
   /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
   hasSlide?: boolean;
+  /// 画像の挿入（ドライブから選ぶ・コンピュータから上げる）。無ければメニューに出さない。
+  image?: { fromDrive: () => void; fromComputer: () => void; busy: boolean };
 }) {
   const sel = state?.selection ?? null;
   const c = () => controller.current;
@@ -804,6 +811,28 @@ export function SlideToolbar({
                   </React.Fragment>
                 ))}
                 <DropdownMenuSeparator />
+                {image ? (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger data-testid="slide-insert-image">
+                      <ImageIcon aria-hidden />
+                      画像
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-52">
+                      <DropdownMenuItem onSelect={image.fromDrive} data-testid="slide-insert-image-drive">
+                        <HardDrive aria-hidden />
+                        ドライブから選ぶ…
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={image.fromComputer}
+                        disabled={image.busy}
+                        data-testid="slide-insert-image-upload"
+                      >
+                        <Upload aria-hidden />
+                        コンピュータから…
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                ) : null}
                 {INSERT_SUBMENUS.map((m) => (
                   <DropdownMenuSub key={m.label}>
                     <DropdownMenuSubTrigger data-testid={m.testId}>
@@ -972,6 +1001,7 @@ export function SlideToolbar({
             </Popover>
             <FigureControl figure={sel?.figure ?? null} controller={controller} />
             <TableControl table={sel?.table ?? null} controller={controller} />
+            {sel?.image ? <ImageAltControl image={sel.image} controller={controller} /> : null}
             <Divider />
 
             {/* 表のセルは単独で複製・削除しない（行・列の単位で表メニューから行う）。 */}
