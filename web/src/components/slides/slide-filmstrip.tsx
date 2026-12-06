@@ -170,10 +170,19 @@ function SlideFilmstripImpl({
   /// 削除を待っているスライド（続けて押したキーの対象・フォーカスの移り先から外す）。
   const pendingRemoval = React.useRef(new Set<string>());
 
-  const remove = (id: string) => {
+  /// `copied` は切り取り用: クリップボードに最新の中身を書けたか。書けなければ消さない（消すと、
+  /// 書いている途中の文字がどこにも残らない）。
+  const remove = (id: string, copied?: Promise<boolean>) => {
     pendingRemoval.current.add(id);
     const run = removing.current
-      .then(() => removeNow(id))
+      .then(async () => {
+        if (copied && !(await copied)) {
+          toast({ description: "書いている途中の文字をコピーできなかったため、スライドは切り取っていません" });
+          focusThumb(id);
+          return;
+        }
+        await removeNow(id);
+      })
       .finally(() => pendingRemoval.current.delete(id));
     removing.current = run.catch(() => undefined);
     return run;
@@ -310,7 +319,9 @@ function SlideFilmstripImpl({
       for (const k of kinds) strip.removeEventListener(k, enable);
     };
   }, []);
-  const copyThumb = (e: React.ClipboardEvent) => {
+  /// サムネイルのスライドをクリップボードへ書く。`copied` は最新の中身（書いている途中の文字を含む）を
+  /// 書けたかで決まる。
+  const copyThumb = (e: React.ClipboardEvent): { slide: SlideData; copied: Promise<boolean> } | null => {
     const id = thumbIdOf(e);
     const slide = id ? readSlideById(doc, id) : null;
     if (!slide) return null;
@@ -331,11 +342,16 @@ function SlideFilmstripImpl({
       const token = {};
       copyPending.current = token;
       strip?.setAttribute("data-copy-pending", "");
-      void onFlush().then(() => {
-        if (clipSeq.current !== seq) return;
+      const copied = onFlush().then(() => {
+        // 後から別のコピーが起きていたら、そちらが今のクリップボード（この中身の書き直しは要らない）。
+        if (clipSeq.current !== seq) return true;
         const fresh = readSlideById(doc, slide.id);
-        const freshData = fresh && fresh.html !== slide.html ? encodeSlidesClip([fresh]) : null;
-        if (!freshData) return;
+        if (!fresh || fresh.html === slide.html) return true;
+        const freshData = encodeSlidesClip([fresh]);
+        if (!freshData) {
+          toast({ description: "スライドが大きすぎるため、コピーできません" });
+          return false;
+        }
         const rewrite = (ev: ClipboardEvent) => {
           ev.preventDefault();
           ev.stopImmediatePropagation();
@@ -350,12 +366,15 @@ function SlideFilmstripImpl({
         }
         // 操作から時間が経つとブラウザが書き直しを許さない（Safari など）。黙って古い中身にしない。
         if (!ok) toast({ description: "書いている途中の文字は、コピーに含まれていません" });
-      }).finally(() => {
+        return ok;
+      }).catch(() => false);
+      void copied.finally(() => {
         // 書き直し自身もコピーなので、回数ではなく自分が最後の待ちかで見る。
         if (copyPending.current === token) strip?.removeAttribute("data-copy-pending");
       });
+      return { slide, copied };
     }
-    return slide;
+    return { slide, copied: Promise.resolve(true) };
   };
   const onCut = (e: React.ClipboardEvent) => {
     if (!editable) return;
@@ -363,9 +382,9 @@ function SlideFilmstripImpl({
     const alive = slides.filter((s) => !pendingRemoval.current.has(s.id));
     const at = alive.findIndex((s) => s.id === thumbIdOf(e));
     if (at < 0) return;
-    const slide = copyThumb(e);
-    if (!slide) return;
-    void remove(slide.id);
+    const clip = copyThumb(e);
+    if (!clip) return;
+    void remove(clip.slide.id, clip.copied);
     const neighbor = alive[at + 1] ?? alive[at - 1];
     // 最後の 1 枚を切り取ったら一覧そのものにフォーカスを残す（続く ⌘V で戻せるように）。
     if (neighbor) focusThumb(neighbor.id);
@@ -427,7 +446,7 @@ function SlideFilmstripImpl({
         // 矢印・Tab の移動はサムネイル（roving tabindex）で行う。一覧そのものは、最後の 1 枚を切り取った後の
         // 貼り付け先としてだけフォーカスを受ける。
         tabIndex={-1}
-        onCopy={copyThumb}
+        onCopy={(e) => void copyThumb(e)}
         onCut={onCut}
         onPaste={onPaste}
         className={cn(
