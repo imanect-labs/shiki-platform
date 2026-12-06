@@ -11,9 +11,17 @@ fn r(html: &str) -> Rendered {
 /// `f` に掛かった、このスレッドの CPU 時間。
 ///
 /// 壁時計で測ると、並列で走る他のテストに CPU を取られて待った時間まで数え、混んだ CI で上限を越える
-/// （flaky）。スレッドの CPU 時間なら待ち時間は入らない。unix 以外では壁時計で代える。
+/// （flaky）。スレッドの CPU 時間なら待ち時間は入らない。`nix` がスレッドの CPU 時計
+/// （`CLOCK_THREAD_CPUTIME_ID`）を公開しない OS（NetBSD・OpenBSD・Windows など）では壁時計で代える。
 fn cpu_time<T>(f: impl FnOnce() -> T) -> (T, std::time::Duration) {
-    #[cfg(unix)]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "dragonfly"
+    ))]
     {
         use nix::time::{clock_gettime, ClockId};
         let now =
@@ -22,7 +30,14 @@ fn cpu_time<T>(f: impl FnOnce() -> T) -> (T, std::time::Duration) {
         let out = f();
         (out, now().saturating_sub(started))
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "dragonfly"
+    )))]
     {
         let started = std::time::Instant::now();
         let out = f();
