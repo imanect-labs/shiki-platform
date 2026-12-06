@@ -646,15 +646,34 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
   ctx.report.tables += 1;
 }
 
-/// data: URL 画像をネイティブ画像として追加する。
-function addImageBlock(el: HTMLImageElement, ctx: Ctx) {
+/// object-fit: contain で描かれた画像の実際の矩形（要素の箱の中で縦横比を保って中央に収まる）。
+/// 箱のまま貼ると、箱と縦横比の違う画像が pptx で引き伸ばされる。
+function containedRect(el: HTMLImageElement, r: { x: number; y: number; w: number; h: number }) {
+  const nw = el.naturalWidth;
+  const nh = el.naturalHeight;
+  if (getComputedStyle(el).objectFit !== "contain" || nw <= 0 || nh <= 0 || r.w <= 0 || r.h <= 0) return r;
+  const scale = Math.min(r.w / nw, r.h / nh);
+  const w = nw * scale;
+  const h = nh * scale;
+  return { x: r.x + (r.w - w) / 2, y: r.y + (r.h - h) / 2, w, h };
+}
+
+/// data: URL 画像をネイティブ画像として追加する。SVG（ドライブの SVG・読めない画像の印）は PNG にする
+/// （pptx の SVG は新しい PowerPoint でしか開けない）。
+async function addImageBlock(el: HTMLImageElement, ctx: Ctx) {
   const src = el.getAttribute("src") ?? "";
   if (!src.startsWith("data:image/")) return; // ドライブ参照は親側で data 化されている前提
-  const r = rectOf(el, ctx.stage);
+  const r = containedRect(el, rectOf(el, ctx.stage));
+  if (r.w <= 0 || r.h <= 0) return;
   const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
+  const data = src.startsWith("data:image/svg+xml")
+    ? await withTimeout(svgUrlToPng(src, r.w, r.h)).catch(() => null)
+    : src;
+  if (!data) return;
   ctx.slide.addImage({
-    data: src,
+    data,
     ...box(r),
+    altText: el.getAttribute("alt") ?? "",
     rounding: radius >= Math.min(r.w, r.h) / 2,
   });
   ctx.report.images += 1;
@@ -775,7 +794,7 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
     return;
   }
   if (tag === "img") {
-    addImageBlock(el as HTMLImageElement, ctx);
+    await addImageBlock(el as HTMLImageElement, ctx);
     return;
   }
   if (tag === "br") return;

@@ -6,6 +6,7 @@
 /// データは型・サイズを検証してからのみ使う（fail-closed・未知メッセージは黙って破棄）。
 /// 通信は MessageChannel（handshake で port を iframe へ移譲・第三者へ渡らない）。
 
+import { b1Origin } from "@/lib/miniapp-b1-api";
 import { type ChartData, type ChartRow, parseChartData } from "@/lib/slides/chart-data";
 import type { SlideData } from "@/lib/slides-api";
 
@@ -67,6 +68,8 @@ export interface SelectionState {
   strike: boolean;
   figure: FigureState | null;
   table: TableState | null;
+  /// ドライブの画像を選んでいるときの代替テキスト。
+  image: { alt: string } | null;
 }
 
 export interface EditorState {
@@ -100,6 +103,12 @@ export type HostMessage =
   | { type: "deck:empty" }
   | { type: "cmd"; name: EditorCommand }
   | { type: "insert"; block: string }
+  /// ドライブの画像を選択位置に入れる（node はファイルの id。src は持たせない）。
+  | { type: "insert:image"; node: string; alt: string }
+  | { type: "image:alt"; alt: string }
+  /// 表示中のスライドの画像（ドライブ参照）の表示用 data URL（親が閲覧者本人の権限で読んだもの・
+  /// 読み込み中・読めない画像は代わりの印）。キャンバスに見せるだけで、保存する HTML には入れない。
+  | { type: "images"; images: Record<string, string> }
   /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
   | { type: "relayout"; layout: string }
   | { type: "format"; name: FormatName }
@@ -192,6 +201,15 @@ function parseTable(value: unknown): TableState | null {
 }
 
 /// 書式状態を検証する（型・長さが合わなければ破棄＝null。色・揃えは許した書式だけを通す）。
+/// 代替テキストの長さの上限（読み上げに足りる長さ。挿入・編集の両方で揃える）。
+export const IMAGE_ALT_MAX = 200;
+
+function parseImage(value: unknown): { alt: string } | null {
+  if (typeof value !== "object" || value === null) return null;
+  const alt = (value as Record<string, unknown>).alt;
+  return typeof alt === "string" ? { alt: alt.slice(0, IMAGE_ALT_MAX) } : null;
+}
+
 function parseState(value: unknown): EditorState | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
@@ -227,6 +245,7 @@ function parseState(value: unknown): EditorState | null {
       strike: s.strike as boolean,
       figure: parseFigure(s.figure),
       table: parseTable(s.table),
+      image: parseImage(s.image),
     };
   }
   // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
@@ -336,6 +355,11 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
   }
 }
 
+/// 砂箱（エディタ・書き出し・印刷）を配るオリジン。
+function sandboxOrigin(): string {
+  return new URL(b1Origin()).origin;
+}
+
 /// iframe へ MessagePort を移譲し、検証済みメッセージを購読するブリッジ。
 export class EditorBridge {
   private channel: MessageChannel;
@@ -351,9 +375,9 @@ export class EditorBridge {
       const msg = parseSandboxMessage(ev.data);
       if (msg) this.onMessage(msg);
     };
-    // opaque origin のため targetOrigin は "*" だが、**iframe の contentWindow へ直接**
-    // port を送るため第三者には渡らない（miniapp-frame.tsx と同じ方針）。
-    iframe.contentWindow?.postMessage({ type: "shiki:editor-port" }, "*", [this.channel.port2]);
+    // 砂箱は apps オリジン（allow-same-origin 付きで、opaque origin ではない）。宛先をそのオリジンに
+    // 固定し、iframe が別のオリジンへ移っていたら port を渡さない（ブラウザが配送しない）。
+    iframe.contentWindow?.postMessage({ type: "shiki:editor-port" }, sandboxOrigin(), [this.channel.port2]);
   }
 
   send(msg: HostMessage) {
