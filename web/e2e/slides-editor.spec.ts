@@ -243,3 +243,66 @@ test("表のセルを直接直せ、Tab でセルを移り、行と列を足し�
     page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("tbody td"),
   ).toHaveText(["期間", "3 か月"], { timeout: 20_000 });
 });
+
+test("レイアウトを変えると、見出し・項目・注記を保ったまま組み直し、元に戻せる", async ({ page }) => {
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [
+            {
+              id: crypto.randomUUID(),
+              html:
+                '<section class="layout-content"><p class="eyebrow">現状</p><h2>三つの課題</h2><p class="lead">調査で見えたこと</p>' +
+                "<ul><li>探す手間</li><li>集計の遅れ</li><li><strong>属人化</strong></li></ul>" +
+                '<p class="footnote">出典: 社内調査</p></section>',
+            },
+          ],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-relayout")}.slide`);
+  await page.goto(`/slides/${id}`);
+
+  const canvas = page
+    .frameLocator('[data-testid="slide-editor-frame"]')
+    .frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("ul > li")).toHaveCount(3, { timeout: 20_000 });
+
+  // 3 つのカードへ: 箇条書きの各項目がカードの見出しになり、上見出し・見出し・リード・注記はそのまま残る。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-cards").click();
+  await expect(canvas.locator(".card h3")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
+  await expect(canvas.locator(".card h3 strong")).toHaveText("属人化");
+  await expect(canvas.locator("h2")).toHaveText("三つの課題");
+  await expect(canvas.locator(".eyebrow")).toHaveText("現状");
+  await expect(canvas.locator(".lead")).toHaveText("調査で見えたこと");
+  await expect(canvas.locator(".footnote")).toHaveText("出典: 社内調査");
+  await expect(canvas.locator("ul")).toHaveCount(0);
+  // 組み直した内容は保存される（フィルムストリップに出る）。
+  await expect(page.frameLocator('[data-testid="slide-frame"] iframe').first().locator(".card")).toHaveCount(3, {
+    timeout: 20_000,
+  });
+
+  // 元に戻すで、1 回で元のレイアウトに戻る。
+  await page.getByTestId("slide-undo").click();
+  await expect(canvas.locator("ul > li")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
+  await expect(canvas.locator(".card")).toHaveCount(0);
+
+  // 項目を並べる場所の無いレイアウト（章扉）へ: 項目は消さず、箇条書きとして残す。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-section").click();
+  await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
+  await expect(canvas.locator("section.layout-section li")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
+});

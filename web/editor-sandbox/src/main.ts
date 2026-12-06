@@ -28,6 +28,7 @@ import {
   type SlideTheme,
 } from "../../src/lib/slides/design";
 import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
+import { relayout } from "../../src/lib/slides/relayout";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
 import { readTable, registerTableCells, runTableOp, watchTableKeys } from "./table";
 import { fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
@@ -570,6 +571,24 @@ function boot() {
     if (first) editor.select(first);
   };
 
+  /// 表示中のスライドを別のレイアウトに組み直す（元に戻すで戻せる・1 回の操作として積む）。
+  const relayoutSlide = (layoutId: string) => {
+    const wrapper = editor.getWrapper();
+    if (!wrapper || !editable || !currentId) return;
+    const next = relayout(currentHtml(), layoutId);
+    if (next === null) return;
+    editor.select(undefined);
+    const html = sanitizeForCanvas(next);
+    const comps = wrapper.components();
+    const only = comps.length === 1 ? comps.at(0) : null;
+    if (only) only.replaceWith(html);
+    else {
+      comps.reset();
+      comps.add(html);
+    }
+    protectStructure();
+  };
+
   /// テキストの種類（h1/h2/h3/p）を切り替える。中身・class・style は引き継ぐ。
   const retag = (to: "h1" | "h2" | "h3" | "p") => {
     const cmp = editor.getSelected();
@@ -590,9 +609,12 @@ function boot() {
     switch (name) {
       case "undo":
         if (!rteEditing()) um.undo();
+        // 戻した結果でレイアウトが変わることがある（レイアウト変更の取り消し）ので、枠の出し方を合わせ直す。
+        applyChrome();
         break;
       case "redo":
         if (!rteEditing()) um.redo();
+        applyChrome();
         break;
       case "delete":
         if (selected && selected.get("removable") !== false) {
@@ -780,6 +802,14 @@ function boot() {
         }
         break;
       }
+      case "relayout":
+        await commitRte();
+        relayoutSlide(msg.layout);
+        // 枠（ページ番号・フッター）の出し方はレイアウトで変わる（表紙・章扉では出さない）。
+        applyChrome();
+        scheduleChange();
+        pushState();
+        break;
       case "format":
         toggleFormat(msg.name);
         break;

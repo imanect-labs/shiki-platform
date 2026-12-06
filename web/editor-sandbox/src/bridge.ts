@@ -74,6 +74,8 @@ export type HostMessage =
       name: "undo" | "redo" | "delete" | "duplicate" | "move-up" | "move-down" | "select-parent" | "deselect";
     }
   | { type: "insert"; block: string }
+  /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
+  | { type: "relayout"; layout: string }
   | { type: "format"; name: "bold" | "italic" | "underline" | "strike" }
   | { type: "style"; prop: string; value: string | null }
   | { type: "text-kind"; tag: "h1" | "h2" | "h3" | "p" }

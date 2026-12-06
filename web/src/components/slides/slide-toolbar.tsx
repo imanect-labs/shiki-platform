@@ -25,6 +25,7 @@ import {
   Heading2,
   Heading3,
   Italic,
+  LayoutTemplate,
   List,
   ListOrdered,
   MessageSquareText,
@@ -52,6 +53,7 @@ import * as React from "react";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { keepCanvasFocus, type EditorState, type TextKind } from "@/components/slides/editor-bridge";
 import { FigureControl } from "@/components/slides/slide-figure-control";
+import { LayoutGallery } from "@/components/slides/slide-filmstrip";
 import { TableControl } from "@/components/slides/slide-table-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
@@ -447,11 +449,13 @@ export function SlideToolbar({
   const [fillOpen, setFillOpen] = React.useState(false);
   const [colorOpen, setColorOpen] = React.useState(false);
   const [bgOpen, setBgOpen] = React.useState(false);
+  const [layoutOpen, setLayoutOpen] = React.useState(false);
   // キャンバスの中のクリック・Escape は外側クリックとして届かないので、合図で閉じる。
   React.useEffect(() => {
     setFillOpen(false);
     setColorOpen(false);
     setBgOpen(false);
+    setLayoutOpen(false);
   }, [dismiss]);
   // 押せなくなった操作のポップオーバーは開いたまま残さない（選択が変わって対象が無くなった）。
   const fillable = Boolean(sel && !sel.isLayout);
@@ -461,9 +465,11 @@ export function SlideToolbar({
   React.useEffect(() => {
     if (!fillable) setFillOpen(false);
   }, [fillable]);
+  const relayoutable = hasSlide && state?.editable !== false;
   React.useEffect(() => {
     if (!hasSlide) setBgOpen(false);
-  }, [hasSlide]);
+    if (!relayoutable) setLayoutOpen(false);
+  }, [hasSlide, relayoutable]);
 
   return (
     <TooltipProvider delayDuration={400}>
@@ -677,6 +683,39 @@ export function SlideToolbar({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5 border-l border-border/60 pl-1.5">
+          <Popover open={layoutOpen} onOpenChange={setLayoutOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px]"
+                disabled={!relayoutable}
+                data-testid="slide-relayout"
+              >
+                <LayoutTemplate className="size-4" aria-hidden />
+                レイアウト
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
+              onCloseAutoFocus={keepCanvasFocus}
+              aria-labelledby="slide-relayout-title"
+            >
+              <div id="slide-relayout-title" className="mb-2 text-sm font-medium">
+                レイアウトを変更
+              </div>
+              <LayoutGallery
+                theme={theme}
+                testId="slide-relayout"
+                onPick={(l) => {
+                  c()?.relayout(l.id);
+                  setLayoutOpen(false);
+                }}
+              />
+            </PopoverContent>
+          </Popover>
           <Popover open={bgOpen} onOpenChange={setBgOpen}>
             <PopoverTrigger asChild>
               <Button
