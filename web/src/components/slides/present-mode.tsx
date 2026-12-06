@@ -258,13 +258,15 @@ export function PresentMode({
     if (grid) gridRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
   }, [grid]);
 
-  /// 一覧の中でフォーカスを動かす（左右は前後・上下は見た目で真上/真下の行の一番近い列）。
+  /// 一覧の中でフォーカスを動かす（左右は前後・上下は見た目で真上/真下の行の一番近い列・Home/End は端）。
   const moveGridFocus = React.useCallback((key: string) => {
     const buttons = Array.from(gridRef.current?.querySelectorAll<HTMLElement>("button[data-grid-index]") ?? []);
     if (buttons.length === 0) return;
     const at = Math.max(buttons.indexOf(document.activeElement as HTMLElement), 0);
     let target = at;
-    if (key === "ArrowLeft") target = at - 1;
+    if (key === "Home") target = 0;
+    else if (key === "End") target = buttons.length - 1;
+    else if (key === "ArrowLeft") target = at - 1;
     else if (key === "ArrowRight") target = at + 1;
     else {
       const from = buttons[at].getBoundingClientRect();
@@ -384,12 +386,11 @@ export function PresentMode({
           step(-1);
           break;
         case "Home":
-          e.preventDefault();
-          goto(0);
-          break;
         case "End":
           e.preventDefault();
-          goto(last);
+          // 一覧では表示中のスライドを裏で切り替えず、矢印と同じくフォーカスを端へ動かす。
+          if (grid) moveGridFocus(key);
+          else goto(key === "Home" ? 0 : last);
           break;
         case "b":
         case "B":

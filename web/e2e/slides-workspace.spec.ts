@@ -552,6 +552,12 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await page.keyboard.press("g");
   await expect(grid).toBeVisible();
   await expect(grid.getByRole("button", { name: "スライド 3" })).toBeFocused();
+  // Home/End も矢印と同じくフォーカスを端へ動かす（裏で表示中のスライドを切り替えない）。
+  await page.keyboard.press("Home");
+  await expect(grid.getByRole("button", { name: "スライド 1" })).toBeFocused();
+  await expect(counter).toHaveText("3 / 3");
+  await page.keyboard.press("End");
+  await expect(grid.getByRole("button", { name: "スライド 3" })).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   await expect(grid.getByRole("button", { name: "スライド 2" })).toBeFocused();
   await page.keyboard.press("Enter");
