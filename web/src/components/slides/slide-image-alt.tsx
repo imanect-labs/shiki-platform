@@ -1,26 +1,34 @@
 "use client";
 
-/// 選んでいる画像（ドライブ参照）の代替テキスト（#1605）。
+/// 選んでいる画像（ドライブ参照）の代替テキストと差し替え（#1605）。
 ///
 /// 代替テキストは保存する HTML に入り、デッキを見られる人には画像を読めなくても見える。そのため挿入時に
 /// ファイル名から作らず空で入れ、説明は利用者がここで書く（書いたものだけが共有される）。
 
-import { Captions } from "lucide-react";
+import { Captions, ChevronDown, HardDrive, ImageUp, Upload } from "lucide-react";
 import * as React from "react";
 
 import { IMAGE_ALT_MAX, keepCanvasFocus } from "@/components/slides/editor-bridge";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export function ImageAltControl({
   image,
   controller,
+  compact = false,
 }: {
-  image: { alt: string } | null;
+  image: { alt: string; node: string } | null;
   controller: React.RefObject<EditorController | null>;
+  /// 狭い幅では文字を隠してアイコンだけにする。
+  compact?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState("");
@@ -41,25 +49,27 @@ export function ImageAltControl({
         setOpen(next);
       }}
     >
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={!selected}
-              aria-label="代替テキスト"
-              onMouseDown={(e) => e.preventDefault()}
-              className="size-8 shrink-0 text-foreground/75 hover:text-foreground"
-              data-testid="slide-image-alt"
-            >
-              <Captions className="size-[17px]" aria-hidden />
-            </Button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">代替テキスト</TooltipContent>
-      </Tooltip>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={!selected}
+          onMouseDown={(e) => e.preventDefault()}
+          title={compact ? "代替テキスト" : undefined}
+          className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px] font-medium"
+          data-testid="slide-image-alt"
+        >
+          <Captions className="size-4" aria-hidden />
+          <span className={compact ? "sr-only" : undefined}>代替テキスト</span>
+          {image?.alt ? null : (
+            <>
+              <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
+              <span className="sr-only">（未設定）</span>
+            </>
+          )}
+        </Button>
+      </PopoverTrigger>
       <PopoverContent
         align="start"
         className="w-80 space-y-2.5 p-3"
@@ -104,5 +114,49 @@ export function ImageAltControl({
         </form>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/// 選んでいる画像を別の画像に差し替える（大きさ・位置はそのまま。代替テキストは外れる）。
+export function ImageReplaceControl({
+  fromDrive,
+  fromComputer,
+  busy,
+  compact = false,
+}: {
+  fromDrive: () => void;
+  fromComputer: () => void;
+  busy: boolean;
+  compact?: boolean;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onMouseDown={(e) => e.preventDefault()}
+          title={compact ? "画像を差し替え" : undefined}
+          className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px] font-medium"
+          data-testid="slide-image-replace"
+        >
+          <ImageUp className="size-4" aria-hidden />
+          <span className={compact ? "sr-only" : undefined}>差し替え</span>
+          <ChevronDown className="size-3.5 opacity-60" aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-52" onCloseAutoFocus={keepCanvasFocus}>
+        {/* アップロードの間は差し替えを重ねない（後から届いた方が、先に選んだものを上書きする）。 */}
+        <DropdownMenuItem onSelect={fromDrive} disabled={busy} data-testid="slide-image-replace-drive">
+          <HardDrive aria-hidden />
+          ドライブから選ぶ…
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={fromComputer} disabled={busy} data-testid="slide-image-replace-upload">
+          <Upload aria-hidden />
+          コンピュータから…
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

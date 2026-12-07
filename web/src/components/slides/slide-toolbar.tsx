@@ -59,7 +59,7 @@ import * as React from "react";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { keepCanvasFocus, type EditorState, type TextKind } from "@/components/slides/editor-bridge";
 import { FigureControl } from "@/components/slides/slide-figure-control";
-import { ImageAltControl } from "@/components/slides/slide-image-alt";
+import { ImageAltControl, ImageReplaceControl } from "@/components/slides/slide-image-alt";
 import { LayoutGallery } from "@/components/slides/slide-filmstrip";
 import { TableControl } from "@/components/slides/slide-table-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
@@ -701,7 +701,15 @@ export function SlideToolbar({
   /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
   hasSlide?: boolean;
   /// 画像の挿入（ドライブから選ぶ・コンピュータから上げる）。無ければメニューに出さない。
-  image?: { fromDrive: () => void; fromComputer: () => void; busy: boolean };
+  image?: {
+    fromDrive: () => void;
+    fromComputer: () => void;
+    /// 選んでいる画像を差し替える。
+    /// 引数は差し替える画像（選んでいる画像）の参照。
+    replaceFromDrive: (target: string) => void;
+    replaceFromComputer: (target: string) => void;
+    busy: boolean;
+  };
 }) {
   const sel = state?.selection ?? null;
   const c = () => controller.current;
@@ -717,6 +725,8 @@ export function SlideToolbar({
     );
   };
   const text = Boolean(sel?.isText);
+  // 画像を選んでいる間は、使えない文字の書式の代わりに画像の操作を並べる（見える所に出す）。
+  const pickedImage = sel?.image ?? null;
   const cell = sel?.tag === "td" || sel?.tag === "th";
   const kind = TEXT_KINDS.find((k) => k.tag === sel?.tag);
   const [fillOpen, setFillOpen] = React.useState(false);
@@ -848,125 +858,144 @@ export function SlideToolbar({
             </DropdownMenu>
             <Divider />
 
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={!sel?.retaggable}
-                  className={cn("h-8 shrink-0 justify-between gap-1 px-2.5 text-[13px]", tight ? "w-[6.5rem]" : "w-[8.25rem]")}
-                  onMouseDown={(e) => e.preventDefault()}
-                  aria-label="テキストの種類"
-                  data-testid="slide-text-kind"
-                >
-                  <span className="truncate">{kind?.label ?? sel?.label ?? "テキスト"}</span>
-                  <ChevronDown className="size-3.5 opacity-60" aria-hidden />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
-                {TEXT_KINDS.map((k) => (
-                  <DropdownMenuItem key={k.tag} onSelect={() => c()?.textKind(k.tag)}>
-                    <k.icon aria-hidden />
-                    {k.label}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={!sel}
-                  className="h-8 w-[4.25rem] shrink-0 justify-between gap-1 px-2.5 text-[13px] tabular-nums"
-                  onMouseDown={(e) => e.preventDefault()}
-                  aria-label="文字サイズ"
-                  data-testid="slide-font-size"
-                >
-                  {sel ? sel.fontSize : "–"}
-                  <ChevronDown className="size-3.5 opacity-60" aria-hidden />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                className="max-h-72 w-24 min-w-0 overflow-y-auto"
-                onCloseAutoFocus={(e) => e.preventDefault()}
-              >
-                <DropdownMenuLabel className="text-xs">px</DropdownMenuLabel>
-                {FONT_SIZES.map((size) => (
-                  <DropdownMenuItem
-                    key={size}
-                    className={cn("tabular-nums", sel?.fontSize === size && "font-semibold text-primary")}
-                    onSelect={() => c()?.style("font-size", `${size}px`)}
-                  >
-                    {size}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <Divider />
-
-            <ToolButton label="太字" shortcut="⌘B" icon={Bold} disabled={!text} active={text && sel?.bold} onClick={() => c()?.format("bold")} testId="slide-bold" />
-            <ToolButton label="斜体" shortcut="⌘I" icon={Italic} disabled={!text} active={text && sel?.italic} onClick={() => c()?.format("italic")} />
-            <ToolButton label="下線" shortcut="⌘U" icon={Underline} disabled={!text} active={text && sel?.underline} onClick={() => c()?.format("underline")} />
-            <ToolButton label="取り消し線" icon={Strikethrough} disabled={!text} active={text && sel?.strike} onClick={() => c()?.format("strike")} />
-
-            <Popover open={colorOpen} onOpenChange={setColorOpen}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <PopoverTrigger asChild>
+            {pickedImage ? (
+              <>
+                {image ? (
+                  <ImageReplaceControl
+                    fromDrive={() => image.replaceFromDrive(pickedImage.node)}
+                    fromComputer={() => image.replaceFromComputer(pickedImage.node)}
+                    busy={image.busy}
+                    compact={tight}
+                  />
+                ) : null}
+                <ImageAltControl image={pickedImage} controller={controller} compact={tight} />
+              </>
+            ) : (
+              <>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
                     <Button
                       type="button"
                       variant="ghost"
-                      size="icon"
-                      disabled={!text}
-                      aria-label="文字の色"
+                      size="sm"
+                      disabled={!sel?.retaggable}
+                      className={cn("h-8 shrink-0 justify-between gap-1 px-2.5 text-[13px]", tight ? "w-[6.5rem]" : "w-[8.25rem]")}
                       onMouseDown={(e) => e.preventDefault()}
-                      className="relative size-8 shrink-0 text-foreground/75 hover:text-foreground"
-                      data-testid="slide-text-color"
+                      aria-label="テキストの種類"
+                      data-testid="slide-text-kind"
                     >
-                      <Baseline className="size-[17px]" aria-hidden />
-                      <span
-                        className="absolute bottom-1 left-2 right-2 h-[3px] rounded-full"
-                        style={{ backgroundColor: text ? sel?.color : "transparent" }}
-                      />
+                      <span className="truncate">{kind?.label ?? sel?.label ?? "テキスト"}</span>
+                      <ChevronDown className="size-3.5 opacity-60" aria-hidden />
                     </Button>
-                  </PopoverTrigger>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">文字の色</TooltipContent>
-              </Tooltip>
-              <PopoverContent align="start" className="w-60" onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
-                <ColorGrid
-                  theme={theme}
-                  noneLabel="既定の色に戻す"
-                  current={sel?.color}
-                  onPick={(v) => {
-                    c()?.style("color", v);
-                    setColorOpen(false);
-                  }}
-                />
-              </PopoverContent>
-            </Popover>
-            <Divider />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
+                    {TEXT_KINDS.map((k) => (
+                      <DropdownMenuItem key={k.tag} onSelect={() => c()?.textKind(k.tag)}>
+                        <k.icon aria-hidden />
+                        {k.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
 
-            {tight ? (
-              <AlignMenu current={text ? align : undefined} disabled={!text} onPick={(v) => c()?.style("text-align", v)} />
-            ) : (
-              TEXT_ALIGNS.map((a) => (
-                <ToolButton
-                  key={a.value}
-                  label={a.label}
-                  icon={a.icon}
-                  disabled={!text}
-                  active={text && a === align}
-                  onClick={() => c()?.style("text-align", a.value)}
-                />
-              ))
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={!sel}
+                      className="h-8 w-[4.25rem] shrink-0 justify-between gap-1 px-2.5 text-[13px] tabular-nums"
+                      onMouseDown={(e) => e.preventDefault()}
+                      aria-label="文字サイズ"
+                      data-testid="slide-font-size"
+                    >
+                      {sel ? sel.fontSize : "–"}
+                      <ChevronDown className="size-3.5 opacity-60" aria-hidden />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="start"
+                    className="max-h-72 w-24 min-w-0 overflow-y-auto"
+                    onCloseAutoFocus={(e) => e.preventDefault()}
+                  >
+                    <DropdownMenuLabel className="text-xs">px</DropdownMenuLabel>
+                    {FONT_SIZES.map((size) => (
+                      <DropdownMenuItem
+                        key={size}
+                        className={cn("tabular-nums", sel?.fontSize === size && "font-semibold text-primary")}
+                        onSelect={() => c()?.style("font-size", `${size}px`)}
+                      >
+                        {size}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <Divider />
+
+                <ToolButton label="太字" shortcut="⌘B" icon={Bold} disabled={!text} active={text && sel?.bold} onClick={() => c()?.format("bold")} testId="slide-bold" />
+                <ToolButton label="斜体" shortcut="⌘I" icon={Italic} disabled={!text} active={text && sel?.italic} onClick={() => c()?.format("italic")} />
+                <ToolButton label="下線" shortcut="⌘U" icon={Underline} disabled={!text} active={text && sel?.underline} onClick={() => c()?.format("underline")} />
+                <ToolButton label="取り消し線" icon={Strikethrough} disabled={!text} active={text && sel?.strike} onClick={() => c()?.format("strike")} />
+
+                <Popover open={colorOpen} onOpenChange={setColorOpen}>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <PopoverTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          disabled={!text}
+                          aria-label="文字の色"
+                          onMouseDown={(e) => e.preventDefault()}
+                          className="relative size-8 shrink-0 text-foreground/75 hover:text-foreground"
+                          data-testid="slide-text-color"
+                        >
+                          <Baseline className="size-[17px]" aria-hidden />
+                          <span
+                            className="absolute bottom-1 left-2 right-2 h-[3px] rounded-full"
+                            style={{ backgroundColor: text ? sel?.color : "transparent" }}
+                          />
+                        </Button>
+                      </PopoverTrigger>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">文字の色</TooltipContent>
+                  </Tooltip>
+                  <PopoverContent align="start" className="w-60" onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
+                    <ColorGrid
+                      theme={theme}
+                      noneLabel="既定の色に戻す"
+                      current={sel?.color}
+                      onPick={(v) => {
+                        c()?.style("color", v);
+                        setColorOpen(false);
+                      }}
+                    />
+                  </PopoverContent>
+                </Popover>
+                <Divider />
+
+                {tight ? (
+                  <AlignMenu current={text ? align : undefined} disabled={!text} onPick={(v) => c()?.style("text-align", v)} />
+                ) : (
+                  TEXT_ALIGNS.map((a) => (
+                    <ToolButton
+                      key={a.value}
+                      label={a.label}
+                      icon={a.icon}
+                      disabled={!text}
+                      active={text && a === align}
+                      onClick={() => c()?.style("text-align", a.value)}
+                    />
+                  ))
+                )}
+
+                <FigureControl figure={sel?.figure ?? null} controller={controller} />
+                <TableControl table={sel?.table ?? null} controller={controller} />
+              </>
             )}
-
+            {/* 塗りは文字にも画像（透ける PNG の地）にも使う。 */}
             <Popover open={fillOpen} onOpenChange={setFillOpen}>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -999,9 +1028,6 @@ export function SlideToolbar({
                 />
               </PopoverContent>
             </Popover>
-            <FigureControl figure={sel?.figure ?? null} controller={controller} />
-            <TableControl table={sel?.table ?? null} controller={controller} />
-            {sel?.image ? <ImageAltControl image={sel.image} controller={controller} /> : null}
             <Divider />
 
             {/* 表のセルは単独で複製・削除しない（行・列の単位で表メニューから行う）。 */}

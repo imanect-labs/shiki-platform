@@ -9,7 +9,8 @@
 
 import type { Component, Editor } from "grapesjs";
 
-const ATTR = "data-shiki-node";
+export const DRIVE_IMAGE_ATTR = "data-shiki-node";
+const ATTR = DRIVE_IMAGE_ATTR;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /// 1 枚の data URL の上限（親は長辺 1920px に縮めて送る・SVG は 2MB まで）。
 const MAX_URL_CHARS = 12_000_000;
@@ -21,6 +22,49 @@ export function driveImageId(cmp: Component): string | null {
   if (String(cmp.get("tagName") ?? "").toLowerCase() !== "img") return null;
   const id = cmp.getAttributes()[ATTR];
   return typeof id === "string" && UUID.test(id) ? id.toLowerCase() : null;
+}
+
+/// 選択状態として親へ伝える画像の情報（ドライブ参照の画像でなければ null）。
+export function imageState(cmp: Component): { alt: string; node: string } | null {
+  const node = driveImageId(cmp);
+  return node ? { alt: String(cmp.getAttributes().alt ?? "").slice(0, 200), node } : null;
+}
+
+/// 差し替えの対象（選ぶ操作を始めたときに選んでいた画像の部品）を、親が決めた合札で覚えておく。
+/// 同じファイルを 2 か所に入れていても、選んだ方の部品だけを差し替える（ファイルの参照では区別できない）。
+const TOKEN = /^[0-9a-f-]{8,64}$/i;
+/// 覚えておく数（差し替えを続けて始めても溢れさせない）。
+const MAX_PINS = 8;
+
+export function imagePins(editor: Editor) {
+  const pins = new Map<string, Component>();
+  /// 部品がまだキャンバスにあるか（消した・スライドを切り替えた部品は親を持たない）。
+  const attached = (cmp: Component) => {
+    const wrapper = editor.getWrapper();
+    for (let c: Component | undefined = cmp; c; c = c.parent()) if (c === wrapper) return true;
+    return false;
+  };
+  return {
+    /// いま選んでいる画像を `token` で覚える（画像を選んでいなければ覚えない）。
+    pin(token: unknown) {
+      const selected = editor.getSelected();
+      if (typeof token !== "string" || !TOKEN.test(token) || !selected || !driveImageId(selected)) return;
+      pins.delete(token);
+      pins.set(token, selected);
+      while (pins.size > MAX_PINS) {
+        const oldest = pins.keys().next().value;
+        if (oldest === undefined) break;
+        pins.delete(oldest);
+      }
+    },
+    /// `token` で覚えた画像（1 度だけ取り出せる）。もうキャンバスに無ければ null。
+    take(token: unknown): Component | null {
+      if (typeof token !== "string") return null;
+      const cmp = pins.get(token);
+      pins.delete(token);
+      return cmp && attached(cmp) && driveImageId(cmp) ? cmp : null;
+    },
+  };
 }
 
 /// getHtml / toHTML の attributes フック: ドライブ参照の画像から src を外す（GrapesJS が src の無い
@@ -55,17 +99,32 @@ export function canvasImages(editor: Editor, quiet: (fn: () => void) => void): C
     const top = root ?? editor.getWrapper();
     if (!top || urls.size === 0) return;
     const targets: [Component, string][] = [];
+    // 元に戻す・やり直すは属性を丸ごと戻すので、部品の src・属性の src・描いた要素がずれることがある
+    // （参照は新しい画像なのに古い絵が出る）。どれか 1 つでも違えば入れ直す。
+    const shows = (cmp: Component, url: string) => {
+      const attr = cmp.getAttributes().src;
+      return (
+        cmp.get("src") === url &&
+        (attr === undefined || attr === url) &&
+        (cmp.getEl()?.getAttribute("src") ?? url) === url
+      );
+    };
     const visit = (cmp: Component) => {
       const id = driveImageId(cmp);
       const url = id ? urls.get(id) : undefined;
-      if (url && cmp.get("src") !== url) targets.push([cmp, url]);
+      if (url && !shows(cmp, url)) targets.push([cmp, url]);
       cmp.components().forEach(visit);
     };
     visit(top);
     if (targets.length === 0) return;
     quiet(() => {
       editor.UndoManager.skip(() => {
-        for (const [cmp, url] of targets) cmp.set("src", url);
+        for (const [cmp, url] of targets) {
+          cmp.set("src", url);
+          if (cmp.getAttributes().src !== undefined) cmp.addAttributes({ src: url });
+          const el = cmp.getEl();
+          if (el && el.getAttribute("src") !== url) el.setAttribute("src", url);
+        }
       });
     });
   };

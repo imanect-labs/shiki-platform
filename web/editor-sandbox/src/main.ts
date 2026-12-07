@@ -44,7 +44,15 @@ import { chartOfSelection, fitFigure, isFigureValue, readFigure, stepFigure } fr
 import { watchPaste } from "./paste";
 import { liveHtml, liveMark } from "./live-html";
 import { watchListKeys } from "./list-keys";
-import { canvasImages, driveImageId, imageBlockHtml, stripImageSrc } from "./images";
+import {
+  canvasImages,
+  DRIVE_IMAGE_ATTR,
+  driveImageId,
+  imagePins,
+  imageBlockHtml,
+  imageState,
+  stripImageSrc,
+} from "./images";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
 /// サーバの書込サニタイズを通らないため、描画面へ入れる前にここでも落とす）。
@@ -283,6 +291,9 @@ function boot() {
       applyingRemote = was;
     }
   });
+  const pins = imagePins(editor);
+  // 元に戻す・やり直すで参照が変わった画像（差し替えの取り消しなど）に、その参照の絵を入れ直す。
+  editor.on("undo redo", () => images.apply());
   // 砂箱の文書（スライドの外の余白・GrapesJS の操作バー）のクリック・Escape も親へ知らせる。
   // スライドの中（キャンバスの文書）は watchCanvasDoc で付ける。
   // 1 回の操作で両方の文書から届くことがあるので、続けて来た合図は 1 通にまとめる。
@@ -397,7 +408,7 @@ function boot() {
         strike: q("strikeThrough", cs.textDecorationLine.includes("line-through")),
         figure: readFigure(cmp),
         table: readTable(cmp),
-        image: driveImageId(cmp) ? { alt: String(cmp.getAttributes().alt ?? "").slice(0, 200) } : null,
+        image: imageState(cmp),
       },
     };
   };
@@ -958,6 +969,22 @@ function boot() {
           selected.addAttributes({ alt: msg.alt.replace(/\p{Cc}/gu, " ").trim().slice(0, 200) });
           scheduleChange();
         }
+        pushState();
+        break;
+      }
+      case "image:pin":
+        pins.pin(msg.token);
+        break;
+      case "image:replace": {
+        // 差し替えるのは、選ぶ操作を始めたときに選んでいた画像（アップロードの間に選択が移っても、
+        // その画像を差し替える）。その画像がもう無ければ何もしない（ほかの画像や新しい画像にしない）。
+        if (!imageBlockHtml(msg.node, "") || !editable || !currentId) break;
+        const target = pins.take(msg.token);
+        if (!target) break;
+        // 別の画像の説明は合わなくなるので、代替テキストも外す（大きさ・位置の指定はそのまま）。
+        target.addAttributes({ [DRIVE_IMAGE_ATTR]: String(msg.node).toLowerCase(), alt: "" });
+        images.apply(target);
+        scheduleChange();
         pushState();
         break;
       }
