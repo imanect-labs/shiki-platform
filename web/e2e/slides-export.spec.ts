@@ -266,50 +266,42 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
   expect(rounded(boxed)).toBeGreaterThanOrEqual(rounded(plainXml) + 3);
 });
 
-test("行の少ない表・短い左右分割の箇条だけ字と行を大きくし、長い・入れ子・部品は従来の大きさのまま（pptx も同じ）", async ({ page }) => {
-  const rows = (n: number) =>
+test("本文の最後の短い表は残りの高さへ行を広げ、中身の多い表は従来の高さのまま（pptx の行の高さも同じ）", async ({ page }) => {
+  const rows = (n: number, cell = "値") =>
     '<table><thead><tr><th>項目</th><th class="num">金額</th></tr></thead><tbody>' +
-    Array.from({ length: n }, (_, i) => `<tr><td>項目${i + 1}</td><td class="num">${i + 1}0万円</td></tr>`).join("") +
+    Array.from({ length: n }, (_, i) => `<tr><td>項目${i + 1}</td><td class="num">${cell}</td></tr>`).join("") +
     "</tbody></table>";
-  const split = (inner: string) => `<section class="layout-split"><div class="panel"><h2>言い切り</h2></div><div>${inner}</div></section>`;
-  const items = (n: number, text: string) => Array.from({ length: n }, () => `<li>${text}</li>`).join("");
-  await openDeck(page, "pptx-type", [
+  await openDeck(page, "pptx-table-fill", [
     `<section class="layout-content"><h2>表</h2>${rows(3)}</section>`,
     `<section class="layout-content"><h2>表</h2>${rows(3)}<p class="takeaway">結論の帯</p></section>`,
-    `<section class="layout-content"><h2>表</h2>${rows(6)}</section>`,
-    split(`<ul>${items(3, "回答の元は協会が確かめた Q&amp;A に限る")}</ul>`),
-    split(`<ul>${items(3, `親の項目<ul>${items(3, "子の項目")}</ul>`)}</ul>`),
-    split('<div class="card"><p class="stat-label">件数</p><p class="stat-value">120</p><p>前年比 20% 増</p></div>'),
+    `<section class="layout-content"><h2>表</h2>${rows(4, "一行目<br>二行目<br>三行目")}</section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
-  const style = (selector: string) =>
-    canvas.locator(selector).first().evaluate((el) => ({ size: getComputedStyle(el).fontSize, pad: getComputedStyle(el).paddingTop }));
-  // 本文の最後の 4 行までの内訳表は 18px で行を空ける。帯が続く表・行の多い表は従来の 16px・12px。
+  const table = () =>
+    canvas.locator("table").evaluate((el) => {
+      const s = el.closest("section")!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const k = s.height / 720;
+      return { height: r.height / k, bottom: (r.bottom - s.top) / k, size: getComputedStyle(el.querySelector("td")!).fontSize };
+    });
+  // 本文の最後の 3 行の表は、見出しの下の残りへ行を広げる（字の大きさは変えない）。
   await expect(canvas.locator("td")).toHaveCount(6, { timeout: 20_000 });
-  expect(await style("td")).toEqual({ size: "18px", pad: "16px" });
+  const filled = await table();
+  expect(filled.height).toBeGreaterThan(260);
+  expect(filled.size).toBe("16px");
+  // 結論の帯が続く表は、従来どおり中身の高さ。
   await filmstrip.nth(1).click();
   await expect(canvas.locator(".takeaway")).toBeVisible({ timeout: 20_000 });
-  expect(await style("td")).toEqual({ size: "16px", pad: "12px" });
+  expect((await table()).height).toBeLessThan(250);
+  // 中身の多い表は広げない（下端を越えない）。
   await filmstrip.nth(2).click();
-  await expect(canvas.locator("td")).toHaveCount(12, { timeout: 20_000 });
-  expect((await style("td")).size).toBe("16px");
-  // 左右分割は、3 項目の短い箇条だけ 22px。入れ子の箇条・カードの中の文は従来の大きさのまま。
-  await filmstrip.nth(3).click();
-  await expect(canvas.locator("li")).toHaveCount(3, { timeout: 20_000 });
-  expect((await style("li")).size).toBe("22px");
-  await filmstrip.nth(4).click();
-  await expect(canvas.locator("li")).toHaveCount(12, { timeout: 20_000 });
-  expect((await style("li")).size).toBe("18px");
-  await filmstrip.nth(5).click();
-  await expect(canvas.locator(".card")).toBeVisible({ timeout: 20_000 });
-  expect((await style(".card > p:not([class])")).size).toBe("14px");
-  // pptx でも同じ大きさの字で写る（表のセルは 18px = 13.5pt、帯の続く表は 16px = 12pt、箇条は 22px = 16.5pt）。
+  await expect(canvas.locator("td")).toHaveCount(8, { timeout: 20_000 });
+  expect((await table()).bottom).toBeLessThanOrEqual(720 - 24);
+  // pptx でも、広げた表の行は帯の続く表の行より高い。
   const xmls = await exportSlideXmls(page);
-  const tableSizes = (xml: string) => [...new Set(/<a:tbl>[\s\S]*<\/a:tbl>/.exec(xml)![0].match(/ sz="\d+"/g))];
-  expect(tableSizes(xmls[0])).toContain(' sz="1350"');
-  expect(tableSizes(xmls[1])).not.toContain(' sz="1350"');
-  expect(xmls[3]).toContain('sz="1650"');
+  const rowHeight = (xml: string) => Math.max(...[...xml.matchAll(/<a:tr h="(\d+)"/g)].map((m) => Number(m[1])));
+  expect(rowHeight(xmls[0])).toBeGreaterThan(rowHeight(xmls[1]) * 1.4);
 });
 
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {

@@ -568,14 +568,9 @@ ${r} .layout-center > .lead ~ p:not([class]) { font-size: 16px; color: var(--sli
 ${r} .layout-message > .cols { gap: 64px; align-items: center; }
 /* 言い切りと補足は 3:2（補足が 1 行 10 字ほどの細い段になっていた）。 */
 ${r} .layout-message > .cols > .grow { flex: 3 1 0; }
-/* 言い切りは本文の見出しより二段大きく、補足は本文より一段大きく（見出しと同じ大きさでは、
-   メッセージのスライドが普通の本文のスライドに見えた）。 */
-${r} .layout-message .statement { font-size: 44px; line-height: 1.4; }
-${r} .layout-message > .cols > :not(.grow) p:not([class]) { font-size: 20px; }
 ${r} .layout-message > .cols > :not(.grow) { flex: 2 1 0; }
 ${r} .layout-quote { justify-content: center; }
-${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 40px; font-weight: 700; line-height: 1.5; margin-bottom: 32px; max-width: 22em; text-wrap: balance; }
-${r} .layout-quote .quote-by { font-size: 18px; }
+${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 36px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
 ${r} .layout-split { flex-direction: row; padding: 0; }
 ${r} .layout-split > * { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
 ${r} .layout-split > * > .footnote { left: 72px; right: 72px; }
@@ -592,13 +587,6 @@ ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-spl
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
 /* 色面の言い切りは本文の見出しより一段大きく（本文側の段落と同じ大きさに見えていた）。 */
 ${r} .layout-split > .panel h2 { font-size: 40px; line-height: 1.4; }
-/* 色面の反対側が短い箇条（3 項目まで）か段落 1 つだけなら、字を一段大きくし項目の間を空ける（18px の 3 行が、
-   半分以上の高さの白地に浮いていた）。入れ子・小見出し・部品が混ざる、項目が多いときは既定の大きさのまま
-   （大きくすると下端を越える）。対象は直下の地の文だけにし、カードや手順の中の文には及ぼさない。 */
-${r} .layout-split > :not(.panel):not(:has(li:nth-child(4), li li, :is(ul, ol) ~ :is(ul, ol), p:not([class]) ~ p:not([class]), :is(h2, h3, h4, table, [class]:not(p, ul, ol, li, span, strong, b, em, mark, a)))) > :is(ul, ol):not([class]) > li,
-${r} .layout-split > :not(.panel):not(:has(li:nth-child(4), li li, :is(ul, ol) ~ :is(ul, ol), p:not([class]) ~ p:not([class]), :is(h2, h3, h4, table, [class]:not(p, ul, ol, li, span, strong, b, em, mark, a)))) > p:not([class]) {
-  font-size: 22px; line-height: 1.6; margin-bottom: 16px;
-}
 /* 写真と説明: 左に文、右に写真（本文の余白の内側で、上下いっぱい・枠を埋めて切り抜く）。
    写真の枠が空のとき（編集中に画像を入れていない）は、閲覧・発表・書き出しでは文だけを全幅で見せる。 */
 ${r} .layout-photo { flex-direction: row; align-items: stretch; gap: 56px; }
@@ -864,11 +852,12 @@ ${r} table:has(tr > :first-child + .num:last-child) tr > :first-child { width: 6
 ${r} tr > .num:not(:first-child):not(:last-child) { width: 16%; }
 /* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
-/* 4 行までの表が本文の最後なら、行の上下を空ける（細い表の下にスライドの半分が空いていた）。字は上げない
-   （列の狭い表は字を上げると折り返しが増え、行の高さが倍になって下端を越える）。項目と金額だけの内訳表は
-   項目の列が広く折り返しにくいので、字も一段上げる。下端に注記があるときは注記の分を残して広げない。 */
-${r} .layout-content:not(:has(> .footnote)) > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) td { padding-top: 16px; padding-bottom: 16px; }
-${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))):has(tr > :first-child + .num:last-child) { font-size: 18px; }
+/* 4 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
+   表の高さは中身より低くならないので、残りが足りなければ従来どおりの高さのまま（字や余白を足して下端を越えさせない）。
+   広げすぎて間延びしないよう、表の高さは 3 行までなら 300px・4 行なら 360px までにし、行の中の文は上下の中央に置く。 */
+${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) { flex: 1 1 0; max-height: 300px; margin-bottom: 32px; }
+${r} .layout-content > table${bodyLast}:has(tbody > tr:nth-child(4)):not(:has(tbody > tr:nth-child(5))) { max-height: 360px; }
+${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) td { vertical-align: middle; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
 `;
