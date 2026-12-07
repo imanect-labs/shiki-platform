@@ -19,6 +19,10 @@ import { StorageApiError, uploadNewFile, type NodeResponse } from "@/lib/storage
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 /// アップロードする画像の上限（読み込み側の上限と同じ）。
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+/// 貼り付け・ドロップの順番待ちの上限と、短い間に入れられる数の上限。
+const DROP_MAX_PENDING = 5;
+const DROP_MAX_RECENT = 10;
+const DROP_WINDOW_MS = 30_000;
 
 const isImageNode = (n: NodeResponse) => IMAGE_TYPES.includes((n.content_type ?? "").toLowerCase());
 
@@ -32,15 +36,21 @@ const EXTENSIONS: Record<string, string> = {
 
 /// 貼り付け・ドロップで届いたファイル（砂箱から来る未検証の中身）を、アップロードする画像にする。形式は
 /// 先頭のバイトで決め、名前の拡張子もそれに合わせる。スクリーンショットのような名前の無い画像
-/// （image.png）には日時の名前を付ける（ドライブに image (12).png が並ばないように）。画像でなければ null。
-export async function droppedImageFile(blob: Blob, name: string, now = new Date()): Promise<File | null> {
-  if (blob.size === 0 || blob.size > MAX_UPLOAD_BYTES) return null;
+/// （image.png）には日時の名前を付ける（ドライブに image (12).png が並ばないように）。入れられなければ
+/// その理由を返す。
+export async function droppedImageFile(
+  blob: Blob,
+  name: string,
+  now = new Date(),
+): Promise<File | "too-large" | "not-image"> {
+  if (blob.size > MAX_UPLOAD_BYTES) return "too-large";
+  if (blob.size === 0) return "not-image";
   const mime = sniffImageType(new Uint8Array(await blob.slice(0, 4096).arrayBuffer()));
-  if (!mime) return null;
+  if (!mime) return "not-image";
   const ext = EXTENSIONS[mime];
-  // パスの区切り・制御文字を外す（名前は利用者のファイル名として表示されるだけだが、崩れた名前を残さない）。
+  // パスの区切り・制御文字・書式文字（右から左への切り替えで拡張子を偽る U+202E など）を外す。
   const base = name
-    .replace(/[\p{Cc}/\\]/gu, "")
+    .replace(/[\p{Cc}\p{Cf}/\\]/gu, "")
     .replace(/\.[a-z0-9]{1,5}$/i, "")
     .trim()
     .slice(0, 120);
@@ -90,7 +100,7 @@ export function useSlideImageInsert({
   );
 
   const upload = React.useCallback(
-    async (file: File, as: ImagePickMode) => {
+    async (file: File, as: ImagePickMode, from?: string | null) => {
       if (!IMAGE_TYPES.includes(file.type)) {
         toast({ variant: "destructive", title: "この形式の画像は入れられません", description: "PNG・JPEG・GIF・WebP・SVG の画像を選んでください。" });
         return;
@@ -101,7 +111,8 @@ export function useSlideImageInsert({
       }
       setUploading(true);
       const progress = toast({ title: "画像をアップロードしています…", duration: Number.POSITIVE_INFINITY });
-      const slide = currentSlide?.() ?? null;
+      // 入れる先のスライド（貼り付け・ドロップは、順番待ちに入った時点のスライド）。
+      const slide = from !== undefined ? from : (currentSlide?.() ?? null);
       try {
         const parentId = folder ? await folder().catch(() => undefined) : undefined;
         let node: NodeResponse;
@@ -138,21 +149,42 @@ export function useSlideImageInsert({
 
   // 貼り付け・ドロップした画像は 1 枚ずつ順に上げて入れる（並べた順に入り、アップロード中の表示も崩れない）。
   const dropQueue = React.useRef<Promise<void>>(Promise.resolve());
+  const dropPending = React.useRef(0);
+  const dropTimes = React.useRef<number[]>([]);
   /// 貼り付け・ドロップした画像（中身は未検証）を、ドライブへ上げてから選択の位置に入れる。
+  /// 届く数は砂箱の言うままにしない（砂箱が乗っ取られても利用者のドライブへ次々に上げさせない）: 順番待ちは
+  /// DROP_MAX_PENDING 枚まで、DROP_WINDOW_MS の間に DROP_MAX_RECENT 枚まで。超えた分は入れずに知らせる。
   const uploadDropped = React.useCallback(
     (blob: Blob, name: string) => {
-      const next = dropQueue.current.then(async () => {
-        const file = await droppedImageFile(blob, name);
-        if (!file) {
-          toast({ variant: "destructive", title: "この形式の画像は入れられません", description: "PNG・JPEG・GIF・WebP・SVG の画像を選んでください。" });
-          return;
-        }
-        await upload(file, INSERT);
-      });
+      const now = Date.now();
+      dropTimes.current = dropTimes.current.filter((t) => now - t < DROP_WINDOW_MS);
+      if (dropPending.current >= DROP_MAX_PENDING || dropTimes.current.length >= DROP_MAX_RECENT) {
+        toast({ title: "画像は少しずつ入れてください", description: `一度に入れられる画像は ${DROP_MAX_PENDING} 枚までです。` });
+        return Promise.resolve();
+      }
+      dropTimes.current.push(now);
+      dropPending.current += 1;
+      const slide = currentSlide?.() ?? null;
+      const next = dropQueue.current
+        .then(async () => {
+          const file = await droppedImageFile(blob, name);
+          if (file === "too-large") {
+            toast({ variant: "destructive", title: "画像が大きすぎます", description: "25MB までの画像を選んでください。" });
+            return;
+          }
+          if (file === "not-image") {
+            toast({ variant: "destructive", title: "この形式の画像は入れられません", description: "PNG・JPEG・GIF・WebP・SVG の画像を選んでください。" });
+            return;
+          }
+          await upload(file, INSERT, slide);
+        })
+        .finally(() => {
+          dropPending.current -= 1;
+        });
       dropQueue.current = next.catch(() => undefined);
       return next;
     },
-    [upload],
+    [upload, currentSlide],
   );
 
   const elements = (

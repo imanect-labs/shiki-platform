@@ -1,49 +1,62 @@
 /// キャンバスへの画像ファイルの貼り付け・ドロップ（砂箱側・#1624）。
 ///
 /// 砂箱は API に届かないので、ファイルはそのまま親へ渡す（親が中身の先頭のバイトで形式を確かめ、
-/// ドライブへ上げてから参照で入れる）。ここではファイルを読まず、キャンバスに中身を入れることもしない。
-/// 文字の貼り付け・ドロップ（paste.ts）より先に登録し、画像ファイルを含むときはこちらで引き受ける。
+/// ドライブへ上げてから参照で入れる。画像でなければ親が知らせる）。ここではファイルを読まず、
+/// キャンバスに中身を入れることもしない。文字の貼り付け・ドロップ（paste.ts）より先に登録し、
+/// ファイルを含むときはこちらで引き受ける。
 
-/// 1 回の貼り付け・ドロップで受け取る画像の数。
+/// 1 回の貼り付け・ドロップで受け取るファイルの数（親も同じ数で抑える）。
 const MAX_FILES = 5;
+
+/// キャンバスの中から始めたドラッグに付ける印。画像の要素をつまむとブラウザはファイルとしても運ぶので、
+/// 余白や親の画面へ落とされたときに、外から来たファイルと見分ける（印は親にも見える）。
+export const CANVAS_DRAG_TYPE = "application/x-shiki-canvas-drag";
 
 type Deps = {
   editable: () => boolean;
-  /// 受け取った画像ファイル。`at` はドロップした位置の要素（貼り付けは null＝選択の位置）。
-  images: (files: File[], at: Element | null) => void;
+  /// 受け取ったファイル。`at` はドロップした位置の要素（貼り付けは null＝選択の位置）。
+  files: (files: File[], at: Element | null) => void;
 };
 
-/// 貼り付け・ドロップに含まれる画像ファイル（宣言された種類で拾うだけ。形式は親が中身で確かめる）。
-function imageFiles(dt: DataTransfer): File[] {
-  return Array.from(dt.files)
-    .filter((f) => f.type.startsWith("image/"))
-    .slice(0, MAX_FILES);
-}
+/// 外から運ばれてきたファイルか（キャンバスの中から始めたドラッグは除く）。
+const carriesFiles = (dt: DataTransfer | null): dt is DataTransfer => {
+  const types = Array.from(dt?.types ?? []);
+  return types.includes("Files") && !types.includes(CANVAS_DRAG_TYPE);
+};
 
-const carriesFiles = (dt: DataTransfer | null): dt is DataTransfer =>
-  dt !== null && Array.from(dt.types).includes("Files");
+/// 文字を書いている要素の中か。
+const inEditing = (target: EventTarget | null) => {
+  const node = target as Node | null;
+  const el = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : (node?.parentElement ?? null);
+  return Boolean(el?.closest('[contenteditable="true"]'));
+};
 
 export function watchImageFiles(doc: Document, deps: Deps) {
   doc.addEventListener(
     "paste",
     (e) => {
-      if (!e.clipboardData) return;
-      const files = imageFiles(e.clipboardData);
-      if (files.length === 0) return;
+      const data = e.clipboardData;
+      if (!data || data.files.length === 0) return;
+      // Office などは文字と一緒にその絵（PNG）も載せる。文字を書いている所への貼り付けは文字を優先する
+      // （paste.ts へ渡す）。ブラウザの「画像をコピー」は文字を持たないので、画像として入る。
+      if (inEditing(e.target) && data.getData("text/plain").trim() !== "") return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (deps.editable()) deps.images(files, null);
+      if (deps.editable()) deps.files(Array.from(data.files).slice(0, MAX_FILES), null);
     },
     true,
   );
-  // キャンバスの中から始めたドラッグ（画像の要素をつまむとブラウザはファイルとして運ぶ）は受けない。
-  let inside = false;
-  doc.addEventListener("dragstart", () => (inside = true), true);
-  doc.addEventListener("dragend", () => (inside = false), true);
+  doc.addEventListener(
+    "dragstart",
+    (e) => {
+      e.dataTransfer?.setData(CANVAS_DRAG_TYPE, "1");
+    },
+    true,
+  );
   doc.addEventListener(
     "dragover",
     (e) => {
-      if (inside || !carriesFiles(e.dataTransfer)) return;
+      if (!carriesFiles(e.dataTransfer)) return;
       // 止めないとブラウザがファイルを開く（砂箱の画面がファイルに置き換わる）。
       e.preventDefault();
       e.dataTransfer.dropEffect = deps.editable() ? "copy" : "none";
@@ -53,12 +66,12 @@ export function watchImageFiles(doc: Document, deps: Deps) {
   doc.addEventListener(
     "drop",
     (e) => {
-      if (inside || !carriesFiles(e.dataTransfer)) return;
+      if (!carriesFiles(e.dataTransfer)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      const files = imageFiles(e.dataTransfer);
+      const files = Array.from(e.dataTransfer.files).slice(0, MAX_FILES);
       if (files.length === 0 || !deps.editable()) return;
-      deps.images(files, doc.elementFromPoint(e.clientX, e.clientY));
+      deps.files(files, doc.elementFromPoint(e.clientX, e.clientY));
     },
     true,
   );

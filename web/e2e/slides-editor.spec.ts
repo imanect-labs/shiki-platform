@@ -527,8 +527,8 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
   const droppedName = await page.evaluate(async (fid) => ((await (await fetch(`/api/files/${fid}`)).json()) as { name: string }).name, dropped);
   expect(droppedName).toBe("現場の写真.png");
 
-  // キャンバスの外（スライドの一覧）へ落としても、タブで開かずに表示中のスライドへ入る。
-  await page.getByTestId("slide-filmstrip").evaluate((el, b64) => {
+  // キャンバスの外（スライドの一覧のサムネイル）へ落としても、タブで開かずに表示中のスライドへ入る。
+  await page.getByTestId("slide-filmstrip").getByRole("option").first().evaluate((el, b64) => {
     const bin = atob(b64);
     const u = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
@@ -546,5 +546,31 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
   // 画像でない中身は、画像を名乗っていても入れない。
   await send("paste", Buffer.from("<html>not an image</html>"), "fake.png");
   await expect(page.getByText("この形式の画像は入れられません")).toBeVisible();
+  await expect(imgs).toHaveCount(3);
+
+  // 大きすぎる画像は、黙って捨てずに知らせる。
+  await (await canvasFrame()).evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array(26 * 1024 * 1024)], "big.png", { type: "image/png" }));
+    document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.getByText("画像が大きすぎます")).toBeVisible();
+  await expect(imgs).toHaveCount(3);
+
+  // 文字を書いている所へ、文字と絵の両方を載せた貼り付け（Office の表など）は文字として入る。
+  await canvas.locator("p").dblclick();
+  await page.keyboard.press("End");
+  await (await canvasFrame()).evaluate((b64) => {
+    const bin = atob(b64);
+    const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "（表の文字）");
+    dt.items.add(new File([u], "image.png", { type: "image/png" }));
+    (document.activeElement ?? document.body).dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+    );
+  }, RED_PNG.toString("base64"));
+  await expect(canvas.locator("p")).toContainText("（表の文字）");
   await expect(imgs).toHaveCount(3);
 });

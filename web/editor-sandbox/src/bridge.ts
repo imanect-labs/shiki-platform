@@ -133,7 +133,7 @@ export type SandboxMessage =
   | { type: "canvas:page"; delta: -1 | 1 }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
-  /// キャンバスへ貼り付け・ドロップした画像ファイル（親がドライブへ上げて入れる）。
+  /// キャンバスへ貼り付け・ドロップしたファイル（親が画像か確かめ、ドライブへ上げて入れる）。
   | { type: "image:file"; file: File; name: string }
   | { type: "export:error"; message: string }
   /// 印刷ダイアログを開いた（以後は利用者の操作待ち）・閉じた・開けなかった。

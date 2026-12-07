@@ -328,7 +328,7 @@ function boot() {
     for (const file of files) send({ type: "image:file", file, name: file.name.slice(0, 200) });
   };
   // スライドの外の余白へ落としたファイルも受ける（受けないとブラウザが砂箱の画面でファイルを開く）。
-  watchImageFiles(document, { editable: () => editable, images: takeImageFiles });
+  watchImageFiles(document, { editable: () => editable, files: takeImageFiles });
   document.addEventListener("keydown", dismissOnEscape, true);
 
   /// getHtml はラッパ（body タグ）込みで返るため剥がす（スライド HTML は body 直下の断片）。
@@ -541,7 +541,7 @@ function boot() {
       true,
     );
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
-    watchImageFiles(doc, { editable: () => editable, images: takeImageFiles });
+    watchImageFiles(doc, { editable: () => editable, files: takeImageFiles });
     watchPaste(doc, { editable: () => editable, editingEl: () => editor.getEditing()?.getEl() ?? null });
     doc.addEventListener("compositionstart", () => (composing = true));
     doc.addEventListener("compositionend", () => {

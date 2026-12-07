@@ -151,12 +151,16 @@ export type SandboxMessage =
   | { type: "canvas:page"; delta: -1 | 1 }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
-  /// キャンバスへ貼り付け・ドロップした画像ファイル。中身は検証していない（受け手が先頭のバイトで確かめる）。
+  /// キャンバスへ貼り付け・ドロップしたファイル。中身も大きさも検証していない（受け手が確かめる）。
   | { type: "image:file"; file: Blob; name: string }
   | { type: "export:error"; message: string }
   | { type: "print:open" }
   | { type: "print:done" }
   | { type: "print:error"; message: string };
+
+/// キャンバスの中から始めたドラッグに砂箱が付ける印（editor-sandbox/src/image-files.ts と同じ値）。
+/// 画像の要素をつまんだドラッグはファイルとしても運ばれるので、外から来たファイルと見分ける。
+export const CANVAS_DRAG_TYPE = "application/x-shiki-canvas-drag";
 
 const shortString = (v: unknown, max = 64): v is string => typeof v === "string" && v.length <= max;
 
@@ -264,8 +268,6 @@ function parseState(value: unknown): EditorState | null {
 const MAX_HTML_BYTES = 1_000_000;
 /// pptx バイナリの上限（100MB・暴走遮断）。
 const MAX_PPTX_BYTES = 100_000_000;
-/// 貼り付け・ドロップした画像の上限（アップロードの上限と同じ 25MB）。
-const MAX_IMAGE_FILE_BYTES = 25 * 1024 * 1024;
 
 /// レポートの数値フィールドを検証する（非数・負値・異常値は拒否）。
 function parseReport(value: unknown): ExportReport | null {
@@ -343,7 +345,8 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
     }
     case "image:file": {
       const { file, name } = record;
-      if (file instanceof Blob && file.size > 0 && file.size <= MAX_IMAGE_FILE_BYTES && shortString(name, 200)) {
+      // 大きさはここでは絞らない（受け手が中身を読む前に大きさを見て「大きすぎます」と知らせる）。
+      if (file instanceof Blob && shortString(name, 200)) {
         return { type: "image:file", file, name };
       }
       return null;

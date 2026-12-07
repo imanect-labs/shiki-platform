@@ -13,7 +13,7 @@ import { ChevronLeft, ChevronRight, Eye, Pencil, Play, TriangleAlert } from "luc
 import * as React from "react";
 import type * as Y from "yjs";
 
-import type { EditorState } from "@/components/slides/editor-bridge";
+import { CANVAS_DRAG_TYPE, type EditorState } from "@/components/slides/editor-bridge";
 import { ExportDialog } from "@/components/slides/export-dialog";
 import { PresentMode } from "@/components/slides/present-mode";
 import { SlideEditorHost, type EditorController } from "@/components/slides/slide-editor-host";
@@ -157,7 +157,10 @@ export function SlideWorkspace({
   const uploadDropped = imageInsert.uploadDropped;
   React.useEffect(() => {
     if (!editing) return;
-    const carries = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    const carries = (e: DragEvent) => {
+      const types = Array.from(e.dataTransfer?.types ?? []);
+      return types.includes("Files") && !types.includes(CANVAS_DRAG_TYPE);
+    };
     const over = (e: DragEvent) => {
       if (!carries(e) || e.defaultPrevented) return;
       e.preventDefault();
