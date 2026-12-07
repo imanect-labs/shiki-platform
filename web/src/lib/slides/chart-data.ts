@@ -88,12 +88,14 @@ export function parseFigureValue(value: string): { n: number; unit: string } | n
 }
 
 /// 各行の棒の長さ（最大 = 100・5% 刻み）。値が読めない・負・単位が揃わない行が 1 つでもあれば null
-/// （一部だけ揃えて誤った比を描かない）。
+/// （一部だけ揃えて誤った比を描かない）。すべて 0 なら、どれも最も短い長さにする（0 の行は値のある
+/// グラフでも最も短く描くので、それとそろえる。折れ線は最も低い水平線になる）。
 export function barsFor(values: string[]): number[] | null {
   const parsed = values.map(parseFigureValue);
   if (!parsed.length || parsed.some((p) => p === null)) return null;
   if (new Set(parsed.map((p) => p?.unit)).size > 1) return null;
   const max = Math.max(...parsed.map((p) => p?.n ?? 0));
+  if (max === 0) return parsed.map(() => BAR_MIN);
   if (!(max > 0)) return null;
   return parsed.map((p) => {
     const steps = Math.round((((p?.n ?? 0) / max) * BAR_MAX) / BAR_STEP);

@@ -731,6 +731,31 @@ test("折れ線グラフ: 点を線で結び、表で値を直すと点の高さ
   await expect(canvas.locator(".chart-value").nth(0)).toHaveText("47万人");
   await expect(canvas.locator(".chart-col").nth(4)).not.toHaveClass(/\bdim\b/);
   await expect(canvas.locator(".chart-col").nth(0)).toHaveClass(/\bdim\b/);
+
+  // 折れ線に戻し、全点を 0 にすると、表の見本も反映後の点もどれも最も低い高さになり、線は水平になる
+  // （高さを今のままにして、文字だけを 0 に書き換えない）。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-line-chart").click();
+  await expect(dots).toHaveCount(5, { timeout: 10_000 });
+  await expect(async () => {
+    await canvas.locator(".line-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (let i = 0; i < 5; i++) await values.nth(i).fill("0万人");
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  const previews = sheet.getByTestId("slide-chart-data-bar");
+  await expect(previews).toHaveCount(5);
+  for (let i = 0; i < 5; i++) await expect(previews.nth(i)).toHaveAttribute("style", /width: 5%/);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  for (let i = 0; i < 5; i++) await expect(dots.nth(i)).toHaveClass(/\bh-5\b/);
+  await expect(canvas.locator(".line-value").nth(4)).toHaveText("0万人");
+  await expect(async () => {
+    const ys = (await geometry()).map((g) => g.center.y);
+    for (const y of ys) expect(Math.abs(y - ys[0])).toBeLessThan(1);
+  }).toPass({ timeout: 10_000 });
 });
 
 test("バーのデッキ名を押すとその場で名前を変えられ、Escape で取り消せる", async ({ page }) => {
