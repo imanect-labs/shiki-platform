@@ -24,6 +24,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
+import { slideFit } from "../../src/lib/slides/fit";
 
 const PX_PER_IN = 96;
 
@@ -984,6 +985,10 @@ export async function exportPptx(
       const html = sanitize(s.html);
       // デッキの枠も同じ CSS で組んで計測する（閲覧・編集と同じ位置に出す）。
       stage.innerHTML = html + (chrome ? slideChromeHtml(html, { ...chrome, page: i + 1 }, Boolean(bgCss)) : "");
+      // 短い文を大きく見せる段（閲覧・発表と同じ見積もり）。
+      const fit = slideFit(html);
+      if (fit) stage.setAttribute("data-fit", String(fit));
+      else stage.removeAttribute("data-fit");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(

@@ -27,6 +27,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
+import { slideFit } from "../../src/lib/slides/fit";
 import { IMAGE_SLOT_CLASS, INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import {
   type ChartData,
@@ -435,6 +436,17 @@ function boot() {
     return mark && editing && el ? liveHtml(html, mark, editing.getInnerHTML(), el) : html;
   };
 
+  /// 短い文を大きく見せる段を、閲覧・発表と同じ見積もりでキャンバスの地に付ける（スライドの HTML には入れない）。
+  const applyFit = (html: string) => {
+    const el = editor.getWrapper()?.getEl();
+    if (!el) return;
+    const fit = currentId ? String(slideFit(html)) : "0";
+    if ((el.getAttribute("data-fit") ?? "0") === fit) return;
+    if (fit === "0") el.removeAttribute("data-fit");
+    else el.setAttribute("data-fit", fit);
+    pushState();
+  };
+
   const scheduleChange = () => {
     if (applyingRemote || !currentId || composing) return;
     if (pending !== null) window.clearTimeout(pending);
@@ -442,7 +454,9 @@ function boot() {
       pending = null;
       // 変換中の文字（未確定）は送らない。変換を終えたら送り直す。
       if (!currentId || composing) return;
-      send({ type: "slide:changed", id: currentId, html: currentHtml() });
+      const html = currentHtml();
+      applyFit(html);
+      send({ type: "slide:changed", id: currentId, html });
     }, CHANGE_DEBOUNCE_MS);
   };
 
@@ -1041,6 +1055,7 @@ function boot() {
           const body = editor.Canvas.getBody();
           if (body) body.setAttribute("contenteditable", "false");
           applyChrome();
+          applyFit(currentHtml());
         } finally {
           // setComponents 由来の change イベントが同期で流れ終わってから解除する。
           window.setTimeout(() => {

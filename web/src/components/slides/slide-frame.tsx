@@ -27,6 +27,7 @@ import {
   type SlideTheme,
 } from "@/lib/slides/design";
 import { applyDriveImages, useDriveImages, type DriveImageMap } from "@/lib/slides/drive-images";
+import { fitAttr, slideFit } from "@/lib/slides/fit";
 import { cn } from "@/lib/utils";
 
 export { SLIDE_HEIGHT, SLIDE_WIDTH };
@@ -51,7 +52,9 @@ export function slideSrcDoc(
   const bg = safeBackground(slide.bg);
   const body = html + slideChromeHtml(html, chrome, Boolean(bg));
   const css = slideCss("body", theme, bg) + slideChromeCss("body > .slide-chrome", theme, bg);
-  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SLIDE_CSP}"><style>html{margin:0;overflow:hidden}${css}</style></head><body>${body}</body></html>`;
+  // 短い文を大きく見せる段（文字数からの見積もり・全描画面で同じ段になる）。
+  const fit = fitAttr(slideFit(html));
+  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SLIDE_CSP}"><style>html{margin:0;overflow:hidden}${css}</style></head><body${fit}>${body}</body></html>`;
 }
 
 /// スライド 1 枚を 16:9 で描画する（親要素の幅に自動フィット）。
