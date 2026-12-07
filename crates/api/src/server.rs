@@ -737,6 +737,7 @@ pub fn route_table() -> Vec<RouteDecl> {
     table.extend(routes::bug_reports::route_decls());
     table.extend(routes::chat_help_cases::route_decls());
     table.extend(routes::org_admin_bug_reports::route_decls());
+    table.extend(routes::org_admin_directory::route_decls());
     table.extend(routes::org_admin_ai::org_admin_ai_route_decls());
     table.extend(routes::org_admin_data::org_admin_data_route_decls());
     table.extend(routes::org_admin_webhook::org_admin_webhook_route_decls());

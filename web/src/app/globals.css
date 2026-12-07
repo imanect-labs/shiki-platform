@@ -102,7 +102,7 @@
   --popover: oklch(0.21 0.006 285.9);
   --popover-foreground: oklch(0.96 0.001 286.4);
 
-  --primary: oklch(0.72 0.08 262);
+  --primary: oklch(0.7 0.14 262);
   --primary-foreground: oklch(0.22 0.03 264);
 
   --secondary: oklch(0.27 0.006 286);
@@ -493,6 +493,16 @@
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+  }
+
+  /* 閉じる動きの途中のポップオーバー・メニューは、位置決めの枠ごと押せなくする。消えかけの面が、
+     すぐ後の下の要素への操作（選んですぐ本文を押すなど）を吸い込まない。モーダルのメニューは
+     中身に pointer-events: auto をインラインで付けるので、中身は !important で上書きする。 */
+  [data-radix-popper-content-wrapper]:has(> [data-state="closed"]) {
+    pointer-events: none;
+  }
+  [data-radix-popper-content-wrapper] > [data-state="closed"] {
+    pointer-events: none !important;
   }
 
   html {

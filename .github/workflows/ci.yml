@@ -1368,6 +1368,10 @@ jobs:
         working-directory: deploy/compose
         run: bash smoke-keycloak-user-profile.sh
 
+      - name: smoke test (Keycloak GUID mapper registration / READ_ONLY)
+        working-directory: deploy/compose
+        run: python3 smoke-keycloak-guid-mapper.py
+
       - name: smoke test (skillex)
         working-directory: deploy/compose
         run: |
@@ -1451,6 +1455,9 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           cp .env.example .env
+          # スライドエディタ砂箱の dist を bind mount する（docker-compose.ci.yml）。中身は下の
+          # 「build (slide editor sandbox)」が書くので、先にランナーの持ち物として作っておく。
+          mkdir -p ../../web/editor-sandbox/dist
           deps=$(docker compose config --format json | jq -r '.services["shiki-server"].depends_on // {} | keys[]')
           echo "先に起こす依存: $(echo $deps)"
           # shellcheck disable=SC2086
@@ -1468,6 +1475,11 @@ jobs:
       - name: install (web)
         working-directory: web
         run: pnpm install --frozen-lockfile
+      # /builtin/slide-editor で配る砂箱（本番は deploy/Dockerfile が同梱）。これが無いとエディタを使う
+      # E2E が skip し、スライドの編集・エクスポートが CI で一度も通らない。
+      - name: build (slide editor sandbox)
+        working-directory: web
+        run: node editor-sandbox/build.mjs
       - name: download generated types (gen-api ジョブの成果物)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

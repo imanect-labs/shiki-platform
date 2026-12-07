@@ -260,7 +260,11 @@ fn row_to_node(row: NodeRow) -> Result<Node, StorageError> {
 /// provisioner 資格情報の不正使用をどのクライアントか追えない）。
 ///
 /// `tenant_id` は管理 API の入力でも DB の値でも、文字ポリシー（[`TenantId::parse`]）を通す。
-fn system_ctx(tenant_id: &str, org: &str, actor: &str) -> Result<AuthContext, StorageError> {
+pub(crate) fn system_ctx(
+    tenant_id: &str,
+    org: &str,
+    actor: &str,
+) -> Result<AuthContext, StorageError> {
     let tenant = TenantId::parse(tenant_id)
         .map_err(|e| StorageError::Invalid(format!("tenant_id が不正です: {e}")))?;
     Ok(AuthContext::new(

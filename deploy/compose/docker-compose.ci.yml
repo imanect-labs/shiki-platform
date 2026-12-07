@@ -27,3 +27,8 @@ services:
       SHIKI__GATEWAY__HOOKS_PORT: "8092"
       SHIKI__GATEWAY__HOOKS_BASE_URL: http://localhost:8092
       SHIKI__SECRETS__MASTER_KEY_FILE: /etc/shiki/ci-master-key
+    # スライドエディタ砂箱（第3リスナの /builtin/）。runtime-only イメージには同梱しないので、web-e2e ジョブが
+    # ビルドした dist を読ませる（配信はリクエストごとにファイルを読む）。無い間は /builtin が 404 になり、
+    # エディタを使う E2E（slides-editor・slides-export・slides-workspace・slide-ai-edit）は skip する。
+    volumes:
+      - ../../web/editor-sandbox/dist:/opt/shiki/builtin:ro

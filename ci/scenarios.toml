@@ -24,6 +24,7 @@ e2e = ["auth.spec.ts"]
 [all]
 pages = ["web/src/app/login/page.tsx"]
 paths = [
+    "deploy/keycloak/**",
     "web/src/middleware.ts",
     "web/e2e/helpers.ts",
     "web/e2e/fixtures/**",
@@ -170,6 +171,7 @@ e2e = [
     "slide-ai-edit.spec.ts",
     "slides-editor.spec.ts",
     "slides-export.spec.ts",
+    "slides-workspace.spec.ts",
     "slides.spec.ts",
     "visual-editors.spec.ts",
     "workflow-csv-query-join.spec.ts",
@@ -232,6 +234,7 @@ e2e = [
     "slide-conversation-drafts.spec.ts",
     "slides-editor.spec.ts",
     "slides-export.spec.ts",
+    "slides-workspace.spec.ts",
     "slides.spec.ts",
 ]
 

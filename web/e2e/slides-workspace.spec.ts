@@ -1,0 +1,853 @@
+import { expect, type Page, test } from "@playwright/test";
+
+import { cleanupQueue, loginViaKeycloak, trackCreatedResources, uniqueName } from "./helpers";
+
+// 画面から作ったスライドをテストの後に片付ける（BUG-126）。
+const cleanup = cleanupQueue();
+test.beforeEach(({ page }) => trackCreatedResources(page, cleanup));
+test.afterEach(() => cleanup.run());
+
+/// スライドの編集ワークスペース: レイアウトを選んで追加・複製・削除の取り消し・テーマ切替・
+/// 要素の挿入・スピーカーノートの保存と、プレゼンモードのキーボード操作。
+/// エディタバンドル（/builtin）未配備の環境ではスキップ。
+
+const BUILTIN_URL = process.env.E2E_B1_ORIGIN
+  ? `${process.env.E2E_B1_ORIGIN}/builtin/slide-editor`
+  : "http://localhost:8091/builtin/slide-editor";
+
+test.beforeAll(async () => {
+  const res = await fetch(BUILTIN_URL).catch(() => null);
+  test.skip(!res?.ok, `エディタバンドル未配備のためスキップ（${BUILTIN_URL}）`);
+});
+
+async function newDeck(page: Page, { login = true } = {}) {
+  if (login) await loginViaKeycloak(page);
+  await page.goto("/drive");
+  await page.getByRole("button", { name: "新規作成" }).click();
+  await page.getByTestId("new-slide").click();
+  // 移った先は重い編集画面で、手元の next dev は初めての組み立てに 20 秒近くかかる。
+  await page.waitForURL(/\/slides\/[0-9a-f-]{36}/i, { timeout: 60_000 });
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 20_000 });
+  const canvas = page
+    .frameLocator('[data-testid="slide-editor-frame"]')
+    .frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h1").first()).toBeVisible({ timeout: 20_000 });
+  return canvas;
+}
+
+const thumbs = (page: Page) => page.getByTestId("slide-filmstrip").getByRole("option");
+
+test("レイアウト追加・複製・削除の取り消し・テーマ・挿入・ノート", async ({ page }) => {
+  const canvas = await newDeck(page);
+  await expect(thumbs(page)).toHaveCount(1);
+
+  // レイアウトを選んで追加 → 追加したスライドが選ばれ、ひな形が編集キャンバスに出る。
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-stats").click();
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(canvas.getByText("数字で見る成果")).toBeVisible({ timeout: 15_000 });
+
+  // ⋯ メニューから複製 → 3 枚。
+  await thumbs(page).nth(1).hover();
+  await page.getByTestId("slide-thumb-menu").nth(1).click();
+  await page.getByTestId("slide-duplicate").click();
+  await expect(thumbs(page)).toHaveCount(3);
+
+  // 削除 → トーストの「元に戻す」で同じ位置に戻る。
+  await thumbs(page).nth(2).hover();
+  await page.getByTestId("slide-thumb-menu").nth(2).click();
+  await page.getByTestId("slide-remove").click();
+  await expect(thumbs(page)).toHaveCount(2);
+  await page.getByTestId("slide-undo-remove").click();
+  await expect(thumbs(page)).toHaveCount(3);
+
+  // ツールバーの中は ←→（端で折り返す）と Home / End でボタン間を移れる。
+  await page.getByTestId("slide-relayout").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("slide-background")).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(page.getByTestId("slide-theme")).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(
+    page.getByTestId("slide-toolbar").locator("button:not(:disabled):not([tabindex='-1'])").first(),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByTestId("slide-theme")).toBeFocused();
+
+  // テーマ切替 → サムネイル（閲覧用の描画）の地がテーマ色になる。
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-dark").click();
+  await page.keyboard.press("Escape");
+  const firstThumbBody = page
+    .getByTestId("slide-filmstrip")
+    .frameLocator('[data-testid="slide-frame"] iframe')
+    .first()
+    .locator("body");
+  await expect
+    .poll(() => firstThumbBody.evaluate((b) => getComputedStyle(b).backgroundColor), {
+      timeout: 10_000,
+    })
+    .toBe("rgb(11, 17, 32)");
+
+  // 要素の挿入（選択なし → レイアウトの末尾に入る）。
+  await thumbs(page).nth(0).click();
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-card").click();
+  await expect(canvas.locator(".card h3", { hasText: "カードの見出し" })).toBeVisible({
+    timeout: 10_000,
+  });
+
+  // スピーカーノートは保存され、再読込後も残る。
+  const note = uniqueName("ノート");
+  await page.getByTestId("slide-notes-input").fill(note);
+  await page.getByTestId("slide-notes-input").blur();
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await expect(page.getByTestId("slide-notes-input")).toHaveValue(note, { timeout: 20_000 });
+});
+
+test("サムネイルのキー操作: 複製・追加した側へフォーカスが移り、続けて消しても直前の削除が元の位置に戻る", async ({
+  page,
+}) => {
+  await newDeck(page);
+  const ids = () => thumbs(page).evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.slideId));
+  await thumbs(page).nth(0).click();
+  // 複製・追加したスライドが選ばれ、フォーカスもそこへ移る（続く Delete が元のスライドに掛からない）。
+  await page.keyboard.press("ControlOrMeta+D");
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(thumbs(page).nth(1)).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(3);
+  await expect(thumbs(page).nth(2)).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(4);
+  await expect(thumbs(page).nth(3)).toBeFocused();
+  const before = await ids();
+
+  // 先頭から続けて 3 枚消す → 「元に戻す」は最後に消したものを、消した位置（先頭）へ戻す。
+  await thumbs(page).nth(0).click();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Delete", { delay: 30 });
+  await expect(thumbs(page)).toHaveCount(1);
+  await expect.poll(ids).toEqual([before[3]]);
+  // 削除の通知は最後の 1 つだけ残る（前のものは閉じる）。
+  await expect(page.getByTestId("slide-undo-remove")).toHaveCount(1);
+  await expect(page.getByTestId("slide-undo-remove").locator("..")).toContainText("スライド 1 を削除しました");
+  await page.getByTestId("slide-undo-remove").click();
+  await expect.poll(ids).toEqual([before[2], before[3]]);
+  await expect(thumbs(page).nth(0)).toHaveAttribute("aria-selected", "true");
+});
+
+test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ、⌘X は写してから消す", async ({ page }) => {
+  // デッキを 2 つ作る（新しいデッキの編集画面は、初回の組み立てに時間がかかる）。
+  test.setTimeout(150_000);
+  const source = await newDeck(page);
+  // 見分けの付く見出しにしてから写す。
+  await source.locator("h1").first().dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（写す元）");
+  await page.keyboard.press("Escape");
+  await thumbs(page).nth(0).click();
+  // キーはフォーカスのある所へ届く。サムネイルにフォーカスが移ってから押す（キャンバスに残っていると
+  // ⌘C はエディタの中の操作になる）。
+  await expect(thumbs(page).nth(0)).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+C");
+  // 書いている途中だった文字も、確定を待って写る（書き直しの間に画面を離れない）。
+  await expect(
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("h1"),
+  ).toContainText("（写す元）", { timeout: 20_000 });
+  // 確定を待ってクリップボードを書き直し終えてから画面を移る（書き直しの途中で離れると書き込みが失われる）。
+  await expect(page.getByTestId("slide-filmstrip").getByRole("listbox")).not.toHaveAttribute("data-copy-pending");
+
+  // 別のデッキで貼り付けると、選んでいるスライドの後ろに入り、そこが選ばれる。
+  const target = await newDeck(page, { login: false });
+  await thumbs(page).nth(0).click();
+  await expect(thumbs(page).nth(0)).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(thumbs(page).nth(1)).toBeFocused();
+  await expect(target.locator("h1").first()).toContainText("（写す元）");
+
+  // ⌘X は写してから消す（貼り直すと戻る）。先にクリップボードを別の中身にしておき、⌘X が自分で
+  // 写したことを確かめる。消えるのは切り取ったスライドで、残るのは元のスライド。
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(() => navigator.clipboard.writeText("無関係な文字"));
+  await thumbs(page).nth(1).focus();
+  await page.keyboard.press("ControlOrMeta+X");
+  await expect(thumbs(page)).toHaveCount(1);
+  await expect(thumbs(page).nth(0)).toHaveAttribute("aria-selected", "true");
+  await expect(target.locator("h1").first()).not.toContainText("（写す元）");
+  await thumbs(page).nth(0).focus();
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(target.locator("h1").first()).toContainText("（写す元）");
+
+  // 最後の 1 枚まで切り取っても、そのまま ⌘V で戻せる。
+  await thumbs(page).nth(0).focus();
+  await page.keyboard.press("ControlOrMeta+X");
+  await expect(thumbs(page)).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+X");
+  await expect(thumbs(page)).toHaveCount(0);
+  await expect(page.getByTestId("slide-filmstrip").getByRole("listbox")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(thumbs(page)).toHaveCount(1);
+  await expect(target.locator("h1").first()).toContainText("（写す元）");
+});
+
+test("クリップボードから来たスライドは信用しない: スクリプトは動かず、形の違うものは入れずに知らせる", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  await thumbs(page).nth(0).focus();
+  // ほかのページやアプリもこの形式で書ける。合成した貼り付けで、敵対的な中身を流し込む。
+  const paste = (raw: string) =>
+    page.evaluate((data) => {
+      const dt = new DataTransfer();
+      dt.setData("application/x-shiki-slides+json", data);
+      document.activeElement?.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+      );
+    }, raw);
+  await paste(
+    JSON.stringify({
+      version: 1,
+      slides: [
+        {
+          html:
+            '<h1>敵対的</h1><img src="x" onerror="parent.__pwned=1;top.__pwned=1"><script>top.__pwned=1</script>' +
+            '<a href="javascript:top.__pwned=1">x</a>',
+          notes: "",
+          bg: { color: "red;background:url(https://evil.invalid/x)" },
+        },
+      ],
+    }),
+  );
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(canvas.locator("h1").first()).toHaveText("敵対的");
+  await expect(canvas.locator("script")).toHaveCount(0);
+  await expect(canvas.locator("img[onerror]")).toHaveCount(0);
+  const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').nth(1);
+  await expect(thumb.locator("h1")).toHaveText("敵対的");
+  await expect(thumb.locator("script, img[onerror], a[href^='javascript']")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+
+  // 形の違うもの・上限を超えるものは入れず、入れられなかったことを知らせる。
+  for (const raw of [
+    "{壊れた JSON",
+    JSON.stringify({ version: 2, slides: [{ html: "<p>x</p>", notes: "" }] }),
+    JSON.stringify({ version: 1, slides: Array.from({ length: 201 }, () => ({ html: "<p>x</p>", notes: "" })) }),
+  ]) {
+    await thumbs(page).nth(0).focus();
+    await paste(raw);
+    await expect(page.getByText("スライドを貼り付けられませんでした").first()).toBeVisible();
+    await expect(thumbs(page)).toHaveCount(2);
+  }
+});
+
+test("キャンバスのキー操作: Esc は編集の確定→選択の解除、⌘B は選んだ要素全体へ、PageDown で次のスライド", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(2);
+  await thumbs(page).nth(0).click();
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await expect(h1).toHaveAttribute("contenteditable", "true");
+  // 1 回目の Esc で文字の編集を終え（要素は選んだまま）、2 回目で選択を外す。
+  await page.keyboard.press("Escape");
+  await expect(h1).not.toHaveAttribute("contenteditable", "true");
+  await expect(page.getByTestId("slide-element-delete")).toBeEnabled();
+  // 選んだだけの見出しへの ⌘B は、要素全体の太さを切り替える（見出しは既定で太字なので細くなる）。
+  await page.keyboard.press("ControlOrMeta+B");
+  await expect(h1).toHaveCSS("font-weight", "400");
+  await page.keyboard.press("ControlOrMeta+B");
+  await expect(h1).toHaveCSS("font-weight", "700");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("slide-element-delete")).toBeDisabled();
+  // キャンバスにフォーカスがあっても PageDown / PageUp でスライドを送れる。
+  await page.keyboard.press("PageDown");
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("PageUp");
+  await expect(thumbs(page).nth(0)).toHaveAttribute("aria-selected", "true");
+});
+
+test("編集中（未確定）の文字も複製に写る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const title = uniqueName("編集中");
+  // 見出しをダブルクリックで編集し、確定させずにそのまま複製する。
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type(title);
+  await thumbs(page).nth(0).hover();
+  await page.getByTestId("slide-thumb-menu").nth(0).click();
+  await page.getByTestId("slide-duplicate").click();
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(canvas.locator("h1").first()).toHaveText(title, { timeout: 15_000 });
+  // 元のスライドにも同じ内容が確定している。
+  await thumbs(page).nth(0).click();
+  await expect(canvas.locator("h1").first()).toHaveText(title, { timeout: 15_000 });
+});
+
+test("書いている途中の文字は、要素を離れなくても保存され、再読込しても残る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const title = uniqueName("途中");
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type(title);
+  // 手を止めて保存が走った後も、キャレットはそのままの位置で書き続けられる。
+  await page.waitForTimeout(800);
+  await page.keyboard.type("の続き");
+  await expect(h1).toHaveText(`${title}の続き`);
+  // 要素を離れる前から、一覧のサムネイルに出る（＝文書に入っている）。
+  const thumbH1 = page
+    .getByTestId("slide-filmstrip")
+    .frameLocator('[data-testid="slide-frame"] iframe')
+    .first()
+    .locator("h1");
+  await expect(thumbH1).toHaveText(`${title}の続き`, { timeout: 10_000 });
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await expect(canvas.locator("h1").first()).toHaveText(`${title}の続き`, { timeout: 20_000 });
+
+  // 書き終えた後の取り消し 1 回で、書く前に戻る（途中の保存が取り消しの記録を崩さない）。
+  await canvas.locator("h1").first().dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("追記");
+  await page.waitForTimeout(800);
+  await page.keyboard.press("Escape");
+  await expect(canvas.locator("h1").first()).toHaveText(`${title}の続き追記`);
+  await canvas.locator("h1").first().click();
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(canvas.locator("h1").first()).toHaveText(`${title}の続き`);
+});
+
+test("外から貼り付けた文字は強調と改行だけを残し、元の書式・表・画像を持ち込まない", async ({ page }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const canvas = await newDeck(page);
+  // 他の文書からのコピー（フォント・大きさ・色の付いた span、段落、表、画像、リンク）。
+  const html =
+    '<span style="font-family: Arial; font-size: 40px; color: rgb(255, 0, 0); background-color: yellow">貼り付け</span>' +
+    '<span style="font-weight: 700">太字</span><div style="margin: 30px">二行目</div>' +
+    '<img src="https://example.com/x.png"><table><tr><td>セル</td></tr></table>';
+  await page.evaluate(async (h) => {
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        "text/html": new Blob([h], { type: "text/html" }),
+        "text/plain": new Blob(["貼り付け太字\n二行目\nセル"], { type: "text/plain" }),
+      }),
+    ]);
+  }, html);
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("ControlOrMeta+V");
+  // 見出しは 1 行に収め、太字だけを残す（書式・表・画像は持ち込まない）。
+  await expect(h1).toHaveText("貼り付け太字 二行目 セル");
+  await expect(h1.locator("strong")).toHaveText("太字");
+  await expect(h1.locator("span, div, table, img")).toHaveCount(0);
+  await expect(h1).not.toHaveCSS("font-family", /Arial/);
+  // 取り消し 1 回で貼り付け前に戻る。
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(h1).not.toContainText("貼り付け");
+
+  // 文字だけの貼り付けは、タグに見える文字も文字のまま 1 度だけ入る（マークアップにしない）。
+  const plain = '<img src="x" onerror="window.__pasted = 1">\n二行目';
+  await page.evaluate(async (t) => {
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([t], { type: "text/plain" }) })]);
+  }, plain);
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(h1).toHaveText('<img src="x" onerror="window.__pasted = 1"> 二行目');
+  await expect(h1.locator("img")).toHaveCount(0);
+});
+
+test("箇条書きの項目へ複数行を貼り付けると、行ごとの項目に分かれて保存される", async ({ page }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const canvas = await newDeck(page);
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-content").click();
+  const items = canvas.locator("ul > li");
+  await expect(items.first()).toBeVisible({ timeout: 15_000 });
+  const before = await items.count();
+  await page.evaluate(async () => {
+    await navigator.clipboard.write([
+      new ClipboardItem({ "text/plain": new Blob(["行その1\n行その2\n行その3"], { type: "text/plain" }) }),
+    ]);
+  });
+  await items.first().dblclick();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(items).toHaveCount(before + 2);
+  await expect(items.nth(0)).toHaveText("行その1");
+  await expect(items.nth(1)).toHaveText("行その2");
+  await expect(items.nth(2)).toHaveText("行その3");
+  // 確定せずに再読込しても、分かれた項目のまま残る。
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await thumbs(page).nth(1).click();
+  await expect(canvas.locator("ul > li").nth(2)).toHaveText("行その3", { timeout: 20_000 });
+  await expect(canvas.locator("ul > li").nth(1)).toHaveText("行その2");
+});
+
+test("外からのドロップは部品にせず、書いている文字の中へは書式を落として入れる", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const drop = (target: string, editing: boolean) =>
+    canvas.locator(target).first().evaluate(async (el, editing) => {
+      const win = el.ownerDocument.defaultView as Window & typeof globalThis;
+      const rect = el.getBoundingClientRect();
+      const fire = (type: string) => {
+        const dt = new win.DataTransfer();
+        dt.setData("text/html", '<div style="font-size: 60px; color: red">外の<b>太字</b></div><img src="x">');
+        dt.setData("text/plain", "外の太字");
+        const at = editing
+          ? { clientX: rect.left + 2, clientY: rect.top + rect.height / 2 }
+          : { clientX: rect.left + 20, clientY: rect.bottom - 4 };
+        el.dispatchEvent(new win.DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true, ...at }));
+      };
+      for (const type of editing ? ["drop"] : ["dragenter", "dragover", "drop"]) {
+        fire(type);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }, editing);
+  // 文字を書いていない所（箇条書きの入れ物）へ落としても、何も入らない。
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-content").click();
+  await expect(canvas.locator("ul").first()).toBeVisible({ timeout: 15_000 });
+  await drop("ul", false);
+  await page.waitForTimeout(500);
+  await expect(canvas.getByText("外の")).toHaveCount(0);
+  await expect(canvas.locator("img")).toHaveCount(0);
+  // 書いている見出しへ落とすと、太字だけを残して 1 行で入る。
+  await thumbs(page).nth(0).click();
+  const h1 = canvas.locator("h1").first();
+  await expect(h1).toBeVisible({ timeout: 15_000 });
+  await h1.dblclick();
+  await drop("h1", true);
+  await expect(h1).toContainText("外の太字");
+  await expect(h1.locator("strong")).toHaveText("太字");
+  await expect(h1.locator("div, img")).toHaveCount(0);
+});
+
+test("要素を複製すると複製した側が選ばれ、続く書式は複製に掛かる", async ({ page }) => {
+  const canvas = await newDeck(page);
+  // 読み込み直後のクリックはエディタの初期化と競合して選択されないことがあるので、選択が
+  // ツールバーに届く（複製が押せる）まで押し直す。
+  const duplicate = page.getByTestId("slide-element-duplicate");
+  await expect(async () => {
+    await canvas.locator("h1").first().click();
+    await expect(duplicate).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await duplicate.click();
+  await expect(canvas.locator("h1")).toHaveCount(2, { timeout: 10_000 });
+  const fontSize = (i: number) =>
+    canvas.locator("h1").nth(i).evaluate((el) => getComputedStyle(el).fontSize);
+  const before = await fontSize(0);
+  await page.getByTestId("slide-font-size").click();
+  await page.getByRole("menuitem", { name: "20", exact: true }).click();
+  await expect.poll(() => fontSize(1), { timeout: 10_000 }).toBe("20px");
+  expect(await fontSize(0)).toBe(before);
+});
+
+test("付けた文字色は、開き直してから他の要素を編集しても失われない", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const red = "rgb(220, 38, 38)";
+  const h1 = canvas.locator("h1").first();
+  const color = page.getByTestId("slide-text-color");
+  await expect(async () => {
+    await h1.click();
+    await expect(color).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await color.click();
+  await page.getByRole("button", { name: "#dc2626" }).click();
+  await expect(h1).toHaveCSS("color", red);
+  const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').first();
+  await expect(thumb.locator("h1").first()).toHaveCSS("color", red, { timeout: 15_000 });
+
+  // 開き直すと、保存した HTML（style 属性つき）からキャンバスを組み直す。その色がキャンバスに出る。
+  await page.reload();
+  await expect(h1).toHaveCSS("color", red, { timeout: 30_000 });
+
+  // 同じスライドの別の要素を編集して保存させても、見出しの色は HTML に残る（見出しを複製し、
+  // 複製の側の大きさを変える）。
+  const duplicate = page.getByTestId("slide-element-duplicate");
+  await expect(async () => {
+    await h1.click();
+    await expect(duplicate).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await duplicate.click();
+  await expect(canvas.locator("h1")).toHaveCount(2, { timeout: 10_000 });
+  await page.getByTestId("slide-font-size").click();
+  await page.getByRole("menuitem", { name: "20", exact: true }).click();
+  await expect(thumb.locator("h1").nth(1)).toHaveCSS("font-size", "20px", { timeout: 15_000 });
+  await expect(thumb.locator("h1").first()).toHaveCSS("color", red);
+  await expect(h1).toHaveCSS("color", red);
+});
+
+test("図の値: 棒の長さを変えて保存され、数値の比に戻せる。工程表の帯は 12 列に収まる", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-chart").click();
+  // 閉じかけの一覧の上をクリックすると別のレイアウトを足してしまう。
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const bar = canvas.locator(".chart-bar").first();
+  await expect(bar).toHaveClass(/\bh-40\b/, { timeout: 10_000 });
+  // 図の外（見出し）を選んでいる間は押せない。
+  await canvas.locator("h2").first().click();
+  await expect(figure).toBeDisabled();
+  await expect(async () => {
+    await bar.click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  // 要素の操作バーは、棒の真上の値の文字に被らない位置に出る（被ると値を読めず、押せない）。
+  const sandbox = page.frameLocator('[data-testid="slide-editor-frame"]');
+  const toolbar = sandbox.locator(".gjs-toolbar").filter({ has: sandbox.locator(".gjs-toolbar-item") });
+  await expect(toolbar).toBeVisible();
+  await expect
+    .poll(async () => {
+      const t = await toolbar.boundingBox();
+      const v = await canvas.locator(".chart-value").first().boundingBox();
+      if (!t || !v) return "no-box";
+      const b = await bar.boundingBox();
+      if (!b) return "no-box";
+      const hit = t.x < v.x + v.width && t.x + t.width > v.x && t.y < v.y + v.height && t.y + t.height > v.y;
+      // 棒の上は値、下は年の文字なので、棒の横（右）に出る。
+      return hit ? "overlap" : t.x >= b.x + b.width ? "right" : "elsewhere";
+    })
+    .toBe("right");
+  await figure.click();
+  await expect(page.getByTestId("slide-figure-bar-value")).toHaveText("40%");
+  await page.getByTestId("slide-figure-bar-up").click();
+  await expect(bar).toHaveClass(/\bh-45\b/);
+  await expect(page.getByTestId("slide-figure-bar-value")).toHaveText("45%");
+
+  // 再読込後も残る（クラスとして保存される）。
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 20_000 });
+  await thumbs(page).nth(1).click();
+  await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-45\b/, { timeout: 20_000 });
+
+  // 数値（40・65・100）の比に戻す。
+  await expect(async () => {
+    await canvas.locator(".chart-bar").first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-fit").click();
+  await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-40\b/);
+  await page.keyboard.press("Escape");
+
+  // 値を書き換えると、棒は数値の比に合わせ直される（40 → 100 で最大と並ぶ）。
+  const value = canvas.locator(".chart-value").first();
+  // テキスト編集（contenteditable）に入ってから打つ（入る前の打鍵は捨てられる）。
+  await expect(async () => {
+    await value.dblclick();
+    await expect(value).toHaveAttribute("contenteditable", "true", { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("100社");
+  await canvas.locator("h2").first().click();
+  await expect(value).toHaveText("100社");
+  await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-100\b/);
+
+  // 工程表: 8 列目から 5 列の帯を 1 列後ろへ → 12 列に収まるよう期間が詰まる。
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-gantt").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const last = canvas.locator(".gantt-bar").nth(2);
+  await expect(last).toHaveClass(/\bfrom-8\b/, { timeout: 10_000 });
+  await expect(async () => {
+    await last.click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  // 列番号だけでは期間が分からないので、帯の両端の上にある目盛りの文字を添える。
+  await expect(page.getByTestId("slide-figure-from-hint")).toHaveText("7〜9月");
+  await expect(page.getByTestId("slide-figure-span-hint")).toHaveText("10〜12月 まで");
+  await page.getByTestId("slide-figure-from-up").click();
+  await expect(last).toHaveClass(/\bfrom-9\b/);
+  await expect(last).toHaveClass(/\bspan-4\b/);
+  await expect(page.getByTestId("slide-figure-span-up")).toBeDisabled();
+});
+
+test("グラフのデータ: 表で項目・値・強調・順を直すと、棒が値の比で組み直り、取り消し 1 回で戻る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-hbars").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  await expect(canvas.locator(".hbar")).toHaveCount(3, { timeout: 10_000 });
+  await expect(async () => {
+    await canvas.locator(".hbar-fill").first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+
+  const sheet = page.getByTestId("slide-chart-data");
+  await expect(sheet).toBeVisible();
+  const labels = sheet.getByTestId("slide-chart-data-label");
+  const values = sheet.getByTestId("slide-chart-data-value");
+  const strong = sheet.getByTestId("slide-chart-data-strong");
+  // グラフの今の行がそのまま出る（値は単位込みの見えるとおりの文字）。開くと最初の項目名に入る。
+  await expect(labels).toHaveCount(3);
+  await expect(labels.nth(0)).toBeFocused();
+  await expect(labels.nth(0)).toHaveValue("項目A");
+  await expect(values.nth(0)).toHaveValue("80%");
+  await expect(strong.nth(0)).toHaveAttribute("aria-checked", "true");
+  await expect(strong.nth(1)).toHaveAttribute("aria-checked", "false");
+  // 変えるまでは反映できない。
+  await expect(sheet.getByTestId("slide-chart-data-apply")).toBeDisabled();
+
+  // 項目名と値を直し、最後の行で Enter → 行が増えて同じ列に移る（表計算と同じ動き）。
+  await labels.nth(0).fill("東京");
+  await values.nth(2).fill("40%");
+  await values.nth(2).press("Enter");
+  await expect(labels).toHaveCount(4);
+  await expect(values.nth(3)).toBeFocused();
+  await values.nth(3).fill("20%");
+  await labels.nth(3).fill("福岡");
+  await strong.nth(3).click();
+  // 反映前に、値の比で決まる棒の長さを表の中に描く（80 が最大 = 100%、20 は 25%）。
+  await expect(sheet.getByTestId("slide-chart-data-bar").nth(3)).toHaveAttribute("style", /width: 25%/);
+  // 単位が揃わない間は、棒の長さを変えないと伝える。
+  await values.nth(1).fill("48件");
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
+  await values.nth(1).fill("48%");
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeHidden();
+  // Alt+↑ で行を 1 つ上へ（福岡を 3 行目へ）。フォーカスは動かした行に付いていく。
+  await labels.nth(3).press("Alt+ArrowUp");
+  await expect(labels.nth(2)).toHaveValue("福岡");
+  await expect(labels.nth(2)).toBeFocused();
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+
+  // スライドの部品が表どおりの順に組み直り、棒は値の比（80・48・20・40 → 100・60・25・50）になる。
+  await expect(canvas.locator(".hbar-label")).toHaveText(["東京", "項目B", "福岡", "項目C"]);
+  await expect(canvas.locator(".hbar-value").nth(2)).toHaveText("20%");
+  await expect(canvas.locator(".hbar-value").nth(2).locator(".unit")).toHaveText("%");
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-25\b/);
+  await expect(canvas.locator(".hbar-fill").nth(3)).toHaveClass(/\bw-50\b/);
+  await expect(canvas.locator(".hbar").nth(2)).not.toHaveClass(/\bdim\b/);
+  await expect(
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).getByText("福岡"),
+  ).toBeVisible({ timeout: 10_000 });
+
+  // 取り消し 1 回で、組み直す前の 3 行に戻る。
+  await page.getByTestId("slide-undo").click();
+  await expect(canvas.locator(".hbar-label")).toHaveText(["項目A", "項目B", "項目C"]);
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-35\b/);
+});
+
+test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
+  await newDeck(page);
+  const warning = page.getByTestId("slide-overflow-warning");
+  await expect(page.getByTestId("slide-insert")).toBeEnabled({ timeout: 20_000 });
+  await expect(warning).toBeHidden();
+  // 箇条書き（3 項目）を重ねて、表紙の下端を越えさせる。
+  for (let i = 0; i < 6; i++) {
+    await page.getByTestId("slide-insert").click();
+    await page.getByTestId("slide-insert-list").click();
+    await expect(page.getByTestId("slide-insert-list")).toBeHidden();
+  }
+  await expect(warning).toBeVisible({ timeout: 10_000 });
+  // 元に戻して収めると消える。
+  const undo = page.getByTestId("slide-undo");
+  for (let i = 0; i < 6 && (await warning.isVisible()); i++) {
+    await undo.click();
+    await page.waitForTimeout(300);
+  }
+  await expect(warning).toBeHidden({ timeout: 10_000 });
+});
+
+test("プレゼンモード: 送り・一覧・発表者ビュー・終了", async ({ page }) => {
+  await newDeck(page);
+  await page.getByTestId("slide-add").click();
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(3);
+
+  // 2 枚目を選んでいる状態からも、プレゼンは先頭から始まる（ヘッダのボタン）。
+  await page.getByTestId("slide-present").click();
+  const counter = page.getByTestId("present-counter");
+  await expect(page.getByTestId("present-mode")).toBeVisible();
+  await page.keyboard.press("Home");
+  await expect(counter).toHaveText("1 / 3");
+  await page.keyboard.press("ArrowRight");
+  await expect(counter).toHaveText("2 / 3");
+  await page.keyboard.press("End");
+  await expect(counter).toHaveText("3 / 3");
+  // 番号を打って Enter でジャンプ。
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await expect(counter).toHaveText("1 / 3");
+
+  // 一覧（G）からスライドを選ぶと、そこへ移って一覧が閉じる。
+  await page.keyboard.press("g");
+  const grid = page.getByTestId("present-grid-view");
+  await expect(grid).toBeVisible();
+  await grid.getByRole("button").nth(2).click();
+  await expect(grid).toBeHidden();
+  await expect(counter).toHaveText("3 / 3");
+
+  // 一覧の上にも操作バーが出ていて、そこから一覧を閉じられる（Esc だけにしない）。
+  await page.keyboard.press("g");
+  await expect(grid).toBeVisible();
+  await page.getByTestId("present-grid").click();
+  await expect(grid).toBeHidden();
+
+  // 一覧はキーボードでも選べる（開くと表示中のスライドにフォーカスがあり、矢印で動かして
+  // Enter は送りではなくそのサムネイルの押下になる）。
+  await page.keyboard.press("g");
+  await expect(grid).toBeVisible();
+  await expect(grid.getByRole("button", { name: "スライド 3" })).toBeFocused();
+  // Home/End も矢印と同じくフォーカスを端へ動かす（裏で表示中のスライドを切り替えない）。
+  await page.keyboard.press("Home");
+  await expect(grid.getByRole("button", { name: "スライド 1" })).toBeFocused();
+  await expect(counter).toHaveText("3 / 3");
+  await page.keyboard.press("End");
+  await expect(grid.getByRole("button", { name: "スライド 3" })).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(grid.getByRole("button", { name: "スライド 2" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(grid).toBeHidden();
+  await expect(counter).toHaveText("2 / 3");
+
+  // 発表者ビュー（P）: 次のスライドとノート欄が出て、操作バーが隠れていても位置が読める。
+  await page.keyboard.press("p");
+  await expect(page.getByTestId("present-presenter-view")).toBeVisible();
+  await expect(page.getByTestId("present-presenter-counter")).toHaveText("2 / 3");
+  // 手元の画面のボタンでも送れる（最後では次へを押せない）。経過時間は止めると進まない。
+  await page.getByTestId("present-presenter-next").click();
+  await expect(page.getByTestId("present-presenter-counter")).toHaveText("3 / 3");
+  await expect(page.getByTestId("present-presenter-next")).toHaveAttribute("aria-disabled", "true");
+  await page.getByTestId("present-presenter-prev").click();
+  await expect(page.getByTestId("present-presenter-counter")).toHaveText("2 / 3");
+  await page.getByTestId("present-timer-toggle").click();
+  const paused = await page.getByTestId("present-elapsed").textContent();
+  await page.waitForTimeout(1_500);
+  await expect(page.getByTestId("present-elapsed")).toHaveText(paused ?? "");
+  await page.keyboard.press("p");
+  await expect(page.getByTestId("present-presenter-view")).toBeHidden();
+
+  // 閉じるボタンで終了する。
+  await page.mouse.move(400, 400);
+  await page.getByTestId("present-close").click();
+  await expect(page.getByTestId("present-mode")).toBeHidden();
+});
+
+test("発表でスキップしたスライドは一覧で薄く示し、プレゼンでは飛ばす", async ({ page }) => {
+  await newDeck(page);
+  await page.getByTestId("slide-add").click();
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(3);
+
+  // ⋯ メニューから 2 枚目を発表でスキップにする（サムネイルに印が付き、読み上げにも出る）。
+  await thumbs(page).nth(1).hover();
+  await page.getByTestId("slide-thumb-menu").nth(1).click();
+  await page.getByTestId("slide-toggle-hidden").click();
+  await expect(thumbs(page).nth(1)).toHaveAccessibleName("スライド 2（発表でスキップ）");
+  await expect(page.getByTestId("slide-thumb-hidden")).toHaveCount(1);
+
+  // プレゼンでは 2 枚目を飛ばす。番号はスライドに出るページ番号で数える（飛ばしたものも番号を取る）。
+  await page.getByTestId("slide-present").click();
+  const counter = page.getByTestId("present-counter");
+  await expect(page.getByTestId("present-mode")).toBeVisible();
+  await page.keyboard.press("Home");
+  await expect(counter).toHaveText("1 / 3");
+  await page.keyboard.press("ArrowRight");
+  await expect(counter).toHaveText("3 / 3");
+  // 発表者ビューの番号と「次のスライド」も同じ数え方。
+  await page.keyboard.press("Home");
+  await page.keyboard.press("p");
+  await expect(page.getByTestId("present-presenter-counter")).toHaveText("1 / 3");
+  await expect(page.getByTestId("present-presenter-view")).toContainText("次のスライド（3）");
+  await page.keyboard.press("p");
+  // 打った番号もページ番号で読む（飛ばした 2 を打てば、次に発表する 3 へ）。
+  for (const typed of ["3", "2"]) {
+    await page.keyboard.press("Home");
+    await expect(counter).toHaveText("1 / 3");
+    await page.keyboard.type(typed);
+    await page.keyboard.press("Enter");
+    await expect(counter).toHaveText("3 / 3");
+  }
+  // 終えると、最後に映していたスライド（デッキの 3 枚目）が選ばれている。
+  await page.mouse.move(400, 400);
+  await page.getByTestId("present-close").click();
+  await expect(page.getByTestId("present-mode")).toBeHidden();
+  await expect(thumbs(page).nth(2)).toHaveAttribute("aria-selected", "true");
+
+  // 再読込後も残り、メニューから戻せる。
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  await expect(thumbs(page)).toHaveCount(3, { timeout: 20_000 });
+  await expect(thumbs(page).nth(1)).toHaveAccessibleName("スライド 2（発表でスキップ）");
+  await thumbs(page).nth(1).hover();
+  await page.getByTestId("slide-thumb-menu").nth(1).click();
+  await expect(page.getByTestId("slide-toggle-hidden")).toHaveText("発表で表示する");
+  await page.getByTestId("slide-toggle-hidden").click();
+  await expect(thumbs(page).nth(1)).toHaveAccessibleName("スライド 2");
+  await expect(page.getByTestId("slide-thumb-hidden")).toHaveCount(0);
+});
+
+test("スライドが 0 枚のときはプレゼン・エクスポート・挿入を押せず、レイアウト選択から始められる", async ({
+  page,
+}) => {
+  await newDeck(page);
+  await thumbs(page).nth(0).hover();
+  await page.getByTestId("slide-thumb-menu").nth(0).click();
+  await page.getByTestId("slide-remove").click();
+  await expect(thumbs(page)).toHaveCount(0);
+
+  await expect(page.getByTestId("slide-layout-gallery")).toBeVisible();
+  await expect(page.getByTestId("slide-present")).toBeDisabled();
+  await expect(page.getByTestId("slide-export")).toBeDisabled();
+  await expect(page.getByTestId("slide-insert")).toBeDisabled();
+
+  await page.getByTestId("slide-layout-quote").click();
+  await expect(thumbs(page)).toHaveCount(1);
+  await expect(page.getByTestId("slide-present")).toBeEnabled();
+  await expect(page.getByTestId("slide-insert")).toBeEnabled();
+});
+
+test.describe("スマホ", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("閲覧表示からそのままプレゼンを始められ、発表者ビューの切替は出さない", async ({ page }) => {
+    await loginViaKeycloak(page);
+    await page.goto("/drive");
+    const id = await page.evaluate(async (name) => {
+      const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+      const res = await fetch("/api/slides", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({
+          parent_id: null,
+          name,
+          content: {
+            version: 1,
+            slides: ["<h1>一枚目</h1>", "<h1>二枚目</h1>"].map((html) => ({ id: crypto.randomUUID(), html })),
+          },
+        }),
+      });
+      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+      return ((await res.json()) as { id: string }).id;
+    }, `${uniqueName("slides-mobile")}.slide`);
+    await page.goto(`/slides/${id}`);
+
+    await page.getByTestId("slide-present-mobile").click();
+    await expect(page.getByTestId("present-mode")).toBeVisible();
+    await expect(page.getByTestId("present-counter")).toHaveText("1 / 2");
+    await expect(page.getByTestId("present-presenter")).toBeHidden();
+    // 操作バーは止まると隠れるので、触れて出してから閉じる。
+    await page.mouse.move(200, 400);
+    await page.getByTestId("present-close").click();
+    await expect(page.getByTestId("present-mode")).toBeHidden();
+  });
+});

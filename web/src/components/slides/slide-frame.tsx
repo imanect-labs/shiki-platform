@@ -7,74 +7,68 @@
 /// - **srcdoc ＋ `sandbox=""`**（第3層): scripts を含む全能力を拒否した opaque origin で
 ///   描画する。仮に上流 2 層をすり抜けても実行コンテキストが無い。
 /// - 論理キャンバスは 1280×720（16:9）。コンテナ幅に合わせて transform で等倍縮尺する。
+/// - 描画 CSS はデザインシステム（lib/slides/design.ts）の単一定義を使う（エディタ・pptx と同一）。
 
 import createDOMPurify from "dompurify";
 import * as React from "react";
 
 import type { SlideData } from "@/lib/slides-api";
+import {
+  SLIDE_CSP,
+  SLIDE_HEIGHT,
+  SLIDE_PURIFY_CONFIG,
+  SLIDE_WIDTH,
+  resolveTheme,
+  safeBackground,
+  slideChromeCss,
+  slideChromeHtml,
+  slideCss,
+  type SlideChrome,
+  type SlideTheme,
+} from "@/lib/slides/design";
+import { applyDriveImages, useDriveImages, type DriveImageMap } from "@/lib/slides/drive-images";
 import { cn } from "@/lib/utils";
 
-/// スライドの論理キャンバス寸法（pptx エクスポートの計測基準と揃える）。
-export const SLIDE_WIDTH = 1280;
-export const SLIDE_HEIGHT = 720;
+export { SLIDE_HEIGHT, SLIDE_WIDTH };
 
 const purify = typeof window !== "undefined" ? createDOMPurify(window) : null;
 
-/// サーバ（ammonia）と同方針のクライアント側サニタイズ。
 function sanitize(html: string): string {
   if (!purify) return "";
-  return purify.sanitize(html, {
-    FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input", "style", "link", "meta"],
-    FORBID_ATTR: ["srcset", "formaction", "xlink:href"],
-    USE_PROFILES: { html: true, svg: true },
-  });
+  return purify.sanitize(html, SLIDE_PURIFY_CONFIG) as unknown as string;
 }
 
-/// 背景指定（bg.color）を安全な CSS 色として解釈する（url() 等の混入は拒否）。
-function safeBackground(bg: SlideData["bg"]): string | undefined {
-  const color = bg?.color;
-  if (typeof color !== "string") return undefined;
-  return /^[#a-zA-Z0-9(),.%\s-]+$/.test(color) && !color.toLowerCase().includes("url")
-    ? color
-    : undefined;
+/// srcdoc の全文（テーマ・背景・本文・デッキの枠）。同じ入力には同じ文字列を返す（iframe の再読込を避ける）。
+/// 画像（ドライブ参照）は閲覧者本人の権限で読んだ data URL を、サニタイズの後に差し込む。
+export function slideSrcDoc(
+  slide: SlideData,
+  theme: SlideTheme,
+  chrome?: SlideChrome,
+  images: DriveImageMap = new Map(),
+): string {
+  const html = applyDriveImages(sanitize(slide.html), images);
+  // 枠は自前で組んだ HTML（文言はエスケープ済み）なので、サニタイズの後ろに足す。
+  const bg = safeBackground(slide.bg);
+  const body = html + slideChromeHtml(html, chrome, Boolean(bg));
+  const css = slideCss("body", theme, bg) + slideChromeCss("body > .slide-chrome", theme, bg);
+  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SLIDE_CSP}"><style>html{margin:0;overflow:hidden}${css}</style></head><body>${body}</body></html>`;
 }
-
-/// srcdoc に埋める基本タイポグラフィ（プレーンな HTML でも整って見える既定値）。
-const BASE_CSS = `
-  *, *::before, *::after { box-sizing: border-box; }
-  html, body { margin: 0; width: ${SLIDE_WIDTH}px; height: ${SLIDE_HEIGHT}px; overflow: hidden; }
-  body {
-    /* 末尾の絵文字フォントは字形が無いコードポイントだけの受け皿（globals.css と同じ作法）。
-       スライドは srcdoc の独立文書なので、アプリ側の --font-sans が効かない。 */
-    font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", system-ui, sans-serif,
-      "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
-    color: #1a1a1a; background: #ffffff;
-    display: flex; flex-direction: column; justify-content: center;
-    padding: 72px 96px; line-height: 1.5;
-  }
-  h1 { font-size: 64px; font-weight: 700; margin: 0 0 24px; letter-spacing: -0.01em; }
-  h2 { font-size: 44px; font-weight: 700; margin: 0 0 20px; }
-  h3 { font-size: 32px; font-weight: 600; margin: 0 0 16px; }
-  p, li { font-size: 26px; margin: 0 0 12px; }
-  ul, ol { margin: 0 0 12px; padding-left: 1.4em; }
-  table { border-collapse: collapse; font-size: 22px; }
-  td, th { border: 1px solid #d4d4d4; padding: 8px 14px; text-align: left; }
-  th { background: #f5f5f4; }
-  img { max-width: 100%; }
-  blockquote { border-left: 4px solid #d4d4d4; margin: 0 0 12px; padding: 4px 0 4px 20px; color: #555; }
-  pre, code { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: 22px; }
-  pre { background: #f5f5f4; border-radius: 8px; padding: 16px 20px; overflow: hidden; }
-`;
 
 /// スライド 1 枚を 16:9 で描画する（親要素の幅に自動フィット）。
 export function SlideFrame({
   slide,
   className,
   title,
+  theme,
+  chrome,
 }: {
   slide: SlideData;
   className?: string;
   title: string;
+  /// デッキのテーマ（`meta.theme_id` を解決したもの・省略時は既定）。
+  theme?: SlideTheme;
+  /// デッキの枠（ページ番号・フッター）。省略時は出さない。
+  chrome?: SlideChrome;
 }) {
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = React.useState(0);
@@ -90,20 +84,25 @@ export function SlideFrame({
     return () => observer.disconnect();
   }, []);
 
-  const srcDoc = React.useMemo(() => {
-    const body = sanitize(slide.html);
-    const background = safeBackground(slide.bg);
-    const bgCss = background ? `body { background: ${background}; }` : "";
-    return `<!doctype html><html><head><meta charset="utf-8"><style>${BASE_CSS}${bgCss}</style></head><body>${body}</body></html>`;
-  }, [slide.html, slide.bg]);
+  const resolved = theme ?? resolveTheme(null);
+  // 一覧のサムネイルのような小さい枠には小さい画像で足りる（メモリと描き直しを軽くする）。
+  const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+  const images = useDriveImages(slide.html, scale > 0 && scale * SLIDE_WIDTH * dpr > 960 ? "full" : "thumb");
+  const srcDoc = React.useMemo(
+    () => slideSrcDoc(slide, resolved, chrome, images),
+    // slide の参照は Yjs 変更で毎回変わるため、実際に描画へ効く値だけで比較する。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [slide.html, JSON.stringify(slide.bg), resolved, chrome?.page, chrome?.footer, chrome?.pageNumbers, images],
+  );
 
   return (
     <div
       ref={containerRef}
       className={cn(
-        "relative aspect-video w-full overflow-hidden rounded-lg border border-border/60 bg-white shadow-sm",
+        "relative aspect-video w-full overflow-hidden rounded-lg border border-border/60 shadow-sm",
         className,
       )}
+      style={{ background: safeBackground(slide.bg) ?? resolved.bg }}
       data-testid="slide-frame"
     >
       {scale > 0 ? (
@@ -112,6 +111,7 @@ export function SlideFrame({
           // 全能力拒否の sandbox（allow-scripts すら付けない・PIT-40 第3層）。
           sandbox=""
           srcDoc={srcDoc}
+          tabIndex={-1}
           className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
           style={{ width: SLIDE_WIDTH, height: SLIDE_HEIGHT, transform: `scale(${scale})` }}
         />
