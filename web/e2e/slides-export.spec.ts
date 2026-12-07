@@ -387,8 +387,10 @@ test("折れ線グラフは線と点だけを画像にし、値・項目名は�
 
   const zip = await exportPptx(page);
   const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
-  // 値・単位・項目名は文字として入る（グラフごと画像にしない）。
-  for (const text of ["120", "470", "万人", "2021年", "2023年"]) expect(xml).toContain(`<a:t>${text}</a:t>`);
+  // 値・単位・項目名は文字として 1 度ずつ入る（グラフごと画像にしない・同じ文字を二重に入れない）。
+  const count = (text: string) => xml.split(`<a:t>${text}</a:t>`).length - 1;
+  for (const text of ["120", "260", "470", "2021年", "2022年", "2023年"]) expect(count(text)).toBe(1);
+  expect(count("万人")).toBe(3);
   // 線と点は 1 枚の画像になり、そこには値の文字を焼き込まない（文字が二重に出ない）。
   const pics = xml.match(/<p:pic>/g) ?? [];
   expect(pics).toHaveLength(1);
@@ -398,7 +400,7 @@ test("折れ線グラフは線と点だけを画像にし、値・項目名は�
       .map((f) => zip.files[f].async("base64")),
   );
   expect(media).toHaveLength(1);
-  // 画像は横長（グラフの幅いっぱい）で、強調した最後の点（塗りの円）のあたりにアクセント色の画素がある。
+  // 画像は横長（グラフの幅いっぱい）で、線と点がアクセント色（既定のテーマの青）で描かれている。
   const shape = await page.evaluate(async (b64) => {
     const img = new Image();
     img.src = `data:image/png;base64,${b64}`;

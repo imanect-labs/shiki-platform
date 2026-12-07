@@ -656,33 +656,49 @@ test("折れ線グラフ: 点を線で結び、表で値を直すと点の高さ
   await expect(dots).toHaveCount(5, { timeout: 10_000 });
   await expect(page.getByTestId("slide-relayout")).toBeEnabled();
 
-  // 各点から引いた線分の終わりが、次の点の中心に届く（最後の点からは引かない）。値の文字は線分に掛からない。
+  // 各点から引いた線分の終わりが、次の点の中心に届く（最後の点からは引かない）。値の文字は、隣の点へ
+  // 向かう線分の、文字の端での高さより上にある（谷の点でも線が文字に掛からない）。
   const geometry = () =>
     dots.evaluateAll((els) =>
       els.map((el) => {
         const r = el.getBoundingClientRect();
         const center = { x: r.left + r.width / 2, y: r.top };
         const seg = getComputedStyle(el, "::before");
-        const value = el.parentElement!.querySelector(".line-value")!.getBoundingClientRect();
-        if (seg.content === "none") return { center, end: null, value: value.bottom };
+        const v = el.parentElement!.querySelector(".line-value")!.getBoundingClientRect();
+        const value = { left: v.left, right: v.right, bottom: v.bottom };
+        if (seg.content === "none") return { center, end: null, value };
         const [a, b] = (/matrix\(([^)]+)\)/.exec(seg.transform)?.[1] ?? "1,0").split(",").map(Number);
         // 線分は点の縁（半径 9px）から次の点の縁まで。キャンバスは縮めて描くので、その比を掛ける。
         const k = el.closest("section")!.getBoundingClientRect().height / 720;
         const len = (parseFloat(seg.width) + 18) * k;
-        return { center, end: { x: center.x + a * len, y: center.y + b * len }, value: value.bottom };
+        return { center, end: { x: center.x + a * len, y: center.y + b * len }, value };
       }),
     );
-  await expect(async () => {
-    const g = await geometry();
-    for (let i = 0; i < g.length - 1; i++) {
-      expect(Math.abs(g[i].end!.x - g[i + 1].center.x)).toBeLessThan(2);
-      expect(Math.abs(g[i].end!.y - g[i + 1].center.y)).toBeLessThan(2);
-      expect(g[i].value).toBeLessThan(g[i].center.y - 8);
-    }
-    expect(g[g.length - 1].end).toBeNull();
-    // 値が大きい点ほど上にある（2021年 120万人 → 2025年 470万人）。
-    expect(g[0].center.y).toBeGreaterThan(g[4].center.y);
-  }).toPass({ timeout: 10_000 });
+  type Point = { x: number; y: number };
+  // 2 点を結ぶ線の、x での高さ（x は 2 点の間に収める）。
+  const lineY = (p: Point, q: Point, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - p.x) / (q.x - p.x)));
+    return p.y + (q.y - p.y) * t;
+  };
+  const expectDrawn = async () =>
+    expect(async () => {
+      const g = await geometry();
+      for (let i = 0; i < g.length; i++) {
+        const { center, end, value } = g[i];
+        if (i < g.length - 1) {
+          const next = g[i + 1].center;
+          expect(Math.abs(end!.x - next.x)).toBeLessThan(2);
+          expect(Math.abs(end!.y - next.y)).toBeLessThan(2);
+          expect(value.bottom).toBeLessThan(lineY(center, next, value.right));
+        } else expect(end).toBeNull();
+        if (i > 0) expect(value.bottom).toBeLessThan(lineY(g[i - 1].center, center, value.left));
+        expect(value.bottom).toBeLessThan(center.y - 8);
+      }
+    }).toPass({ timeout: 10_000 });
+  await expectDrawn();
+  // 値が大きい点ほど上にある（2021年 120万人 → 2025年 470万人）。
+  const first = await geometry();
+  expect(first[0].center.y).toBeGreaterThan(first[4].center.y);
 
   // 値の文字を選んでも図の操作が開き、表で値を直すと点の高さが値の比（470 が最大）に合う。
   await expect(async () => {
@@ -697,16 +713,21 @@ test("折れ線グラフ: 点を線で結び、表で値を直すと点の高さ
   await expect(values).toHaveCount(5);
   await expect(values.nth(4)).toHaveValue("470万人");
   await values.nth(0).fill("47万人");
+  // 真ん中を谷にする（180 → 47 → 330 の間で、点から上る線が両側にある）。
+  await values.nth(2).fill("47万人");
   await sheet.getByTestId("slide-chart-data-apply").click();
   await expect(sheet).toBeHidden();
   await expect(dots.nth(0)).toHaveClass(/\bh-10\b/);
+  await expect(dots.nth(2)).toHaveClass(/\bh-10\b/);
   await expect(canvas.locator(".line-value").nth(0)).toHaveText("47万人");
+  await expectDrawn();
 
   // 縦棒に組み替えると、項目・値・長さ・強調の印がそのまま棒になる。
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-chart").click();
   await expect(canvas.locator(".chart-bar")).toHaveCount(5, { timeout: 10_000 });
   await expect(canvas.locator(".chart-bar").nth(0)).toHaveClass(/\bh-10\b/);
+  await expect(canvas.locator(".chart-bar").nth(2)).toHaveClass(/\bh-10\b/);
   await expect(canvas.locator(".chart-value").nth(0)).toHaveText("47万人");
   await expect(canvas.locator(".chart-col").nth(4)).not.toHaveClass(/\bdim\b/);
   await expect(canvas.locator(".chart-col").nth(0)).toHaveClass(/\bdim\b/);

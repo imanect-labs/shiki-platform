@@ -754,7 +754,9 @@ function withTimeout<T>(p: Promise<T>): Promise<T> {
   });
 }
 
-async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
+/// textFallback: 画像化に失敗したとき、要素の文字をテキストボックスとして残すか。中身を後で別に写す
+/// 呼び出し（地だけ・折れ線の線だけを画像にする）では残さない（同じ文字が二重に入る）。
+async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx, textFallback = true) {
   const r = rectOf(el, ctx.stage);
   if (r.w <= 0 || r.h <= 0) return;
   try {
@@ -765,7 +767,7 @@ async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
     ctx.report.rasterized += 1;
   } catch {
     // 画像化も失敗した要素は、テキストがあれば最後の手段でテキスト化する。
-    if (el instanceof HTMLElement && hasText(el)) addTextBlock(el, ctx);
+    if (textFallback && el instanceof HTMLElement && hasText(el)) addTextBlock(el, ctx);
   }
 }
 
@@ -789,7 +791,7 @@ async function addRasterizedBackground(el: HTMLElement, ctx: Ctx) {
   children.forEach((c) => (c.style.visibility = "hidden"));
   el.style.setProperty("-webkit-text-fill-color", "transparent");
   try {
-    await addRasterized(el, ctx);
+    await addRasterized(el, ctx, false);
   } finally {
     children.forEach((c, i) => (c.style.visibility = saved[i] ?? ""));
     if (fill) el.style.setProperty("-webkit-text-fill-color", fill);
@@ -805,7 +807,7 @@ async function addRasterizedLines(el: HTMLElement, ctx: Ctx) {
   const saved = texts.map((t) => t.style.visibility);
   texts.forEach((t) => (t.style.visibility = "hidden"));
   try {
-    await addRasterized(el, ctx);
+    await addRasterized(el, ctx, false);
   } finally {
     texts.forEach((t, i) => (t.style.visibility = saved[i] ?? ""));
   }

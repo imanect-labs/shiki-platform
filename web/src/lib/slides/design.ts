@@ -547,6 +547,12 @@ ${r} .layout-section .section-num {
   font-size: 220px; font-weight: 300; letter-spacing: -0.04em; color: var(--slide-panel-fg);
 }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .accent-bar { background: var(--slide-panel-fg); }
+/* 色面（表紙・章扉・締め・メッセージ）に置いたグラフは、地のアクセント色に沈まないよう、図の中の色を
+   色面の文字の色に差し替える（棒・線は文字色、強調しない棒・軸は淡い色）。 */
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.chart, .line-chart, .hbars) {
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
+  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint);
+}
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 32px; }
@@ -776,8 +782,9 @@ const CHART_BAR_MAX = 240;
 const LINE_DOT = 18;
 /// 折れ線の値の文字の幅の半分の目安（px）。値を線分に掛からない高さへ持ち上げるときに使う。
 const LINE_LABEL_HALF = 44;
-/// 折れ線の列の数として数える範囲（列の幅を求める。データシートの上限 8 より広く取る）。
-const LINE_COUNTS = Array.from({ length: 16 }, (_, i) => i + 1);
+/// 折れ線の列の数として数える範囲（列の幅を求める。データシートの上限 8 より広く取り、これを超える列は
+/// この数で割った幅とみなす）。
+const LINE_COUNTS = Array.from({ length: 24 }, (_, i) => i + 1);
 
 /// 図の部品（縦棒・折れ線・横棒・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
 /// 方針・テーマ追従・編集キャンバスで崩れない）。棒は地だけの要素なので、pptx でもそのまま図形になる。
@@ -817,18 +824,20 @@ ${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-b
    列の幅はグラフを幅のコンテナにして 100cqi ÷ 列の数で求め、線分の長さと傾きは列の幅と高さの差から決める。
    線分は円の縁で止め、白抜きの点（dim）の中を線が通らないようにする。 */
 ${r} .line-chart {
-  --chart-max: ${CHART_BAR_MAX}px; --n: 1; --col-w: calc(100cqi / var(--n));
+  --chart-max: ${CHART_BAR_MAX}px; --n: ${LINE_COUNTS.length}; --col-w: calc(100cqi / var(--n));
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto;
   margin: 0 0 16px; container-type: inline-size;
+  /* 幅のコンテナは中身の幅を 0 として扱うので、中央寄せの入れ物（締めのスライド・数値の箱）でも幅いっぱいに取る。 */
+  align-self: stretch; justify-self: stretch;
 }
-${each(LINE_COUNTS, (n) => `${r} .line-chart:has(> .line-col:nth-child(${n}):last-child) { --n: ${n}; }`)}
+${each(LINE_COUNTS, (n) => `${r} .line-chart:has(> .line-col:nth-child(${n} of .line-col):nth-last-child(1 of .line-col)) { --n: ${n}; }`)}
 ${r} .line-col {
   --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * var(--h) / 100);
   grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
   justify-items: center; min-width: 0;
 }
-${r} .line-col:first-child { --prev: var(--h); }
-${r} .line-col:last-child { --next: var(--h); }
+${r} .line-col:nth-child(1 of .line-col) { --prev: var(--h); }
+${r} .line-col:nth-last-child(1 of .line-col) { --next: var(--h); }
 ${r} .line-col > * { grid-row: 1; grid-column: 1; align-self: end; }
 /* 値は点の上に置く。隣の点が高いと、点から上る線分が値の文字に掛かる（谷の点）。そこで、文字の端
    （中央から ${LINE_LABEL_HALF}px）での線分の高さを、急な側の傾き（tan(atan2(高さの差, 列の幅))）から求め、
@@ -851,7 +860,7 @@ ${r} .line-dot::before {
   width: calc(hypot(var(--col-w), var(--dy)) - ${LINE_DOT}px); background: var(--slide-accent);
   transform-origin: 0 50%; transform: rotate(atan2(var(--dy), var(--col-w))) translateX(${LINE_DOT / 2}px);
 }
-${r} .line-col:last-child > .line-dot::before { content: none; }
+${r} .line-col:nth-last-child(1 of .line-col) > .line-dot::before { content: none; }
 ${r} .line-col > .line-label {
   grid-row: 2; grid-column: 1; align-self: stretch; justify-self: stretch; margin: 0; padding-top: 10px;
   border-top: 2px solid var(--slide-border); font-size: 16px; line-height: 1.5; text-align: center;
