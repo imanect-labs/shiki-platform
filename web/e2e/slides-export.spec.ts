@@ -490,6 +490,54 @@ test("構成比は輪と色見本だけを画像にし、項目名・値は編�
   expect(shape.centerAlpha).toBeLessThan(30);
 });
 
+test("タイムラインは点と線だけを画像にし、時期・見出し・説明は編集できる文字のまま pptx に入る", async ({ page }) => {
+  const milestone = (date: string, title: string, text: string, cls = "") =>
+    `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>${text}</p></div>`;
+  await openDeck(page, "pptx-timeline", [
+    `<section class="layout-content"><h2>沿革</h2><div class="timeline">${milestone("2023年", "創業", "3 名で始める", "dim")}${milestone("2024年", "製品公開", "最初の 12 社")}${milestone("2025年", "海外へ", "2 拠点で提供", "plan")}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".milestone")).toHaveCount(3, { timeout: 20_000 });
+
+  const zip = await exportPptx(page);
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  // 時期・見出し・説明は文字として 1 度ずつ入る（図ごと画像にしない・同じ文字を二重に入れない）。
+  const count = (text: string) => xml.split(`<a:t>${text}</a:t>`).length - 1;
+  for (const text of ["2023年", "2024年", "2025年", "創業", "製品公開", "海外へ", "3 名で始める", "最初の 12 社", "2 拠点で提供"]) {
+    expect(count(text)).toBe(1);
+  }
+  // 点と線は 1 枚の画像になり、そこには文字を焼き込まない。
+  expect(xml.match(/<p:pic>/g) ?? []).toHaveLength(1);
+  const media = await Promise.all(
+    Object.keys(zip.files)
+      .filter((f) => f.startsWith("ppt/media/") && !zip.files[f].dir)
+      .map((f) => zip.files[f].async("base64")),
+  );
+  expect(media).toHaveLength(1);
+  // 画像は横長で、いまの節目の点がアクセント色（既定のテーマの青）で描かれ、濃い文字の画素はほぼ無い。
+  const shape = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const g = c.getContext("2d")!;
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let blue = 0;
+    let dark = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] > 200 && d[i + 2] > 150 && d[i] < 120) blue++;
+      if (d[i + 3] > 200 && d[i] + d[i + 1] + d[i + 2] < 200) dark++;
+    }
+    return { ratio: c.width / c.height, blue, dark };
+  }, media[0]);
+  expect(shape.ratio).toBeGreaterThan(2);
+  expect(shape.blue).toBeGreaterThan(200);
+  expect(shape.dark).toBeLessThan(20);
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");

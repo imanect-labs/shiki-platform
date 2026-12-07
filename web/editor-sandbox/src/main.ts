@@ -41,7 +41,7 @@ import {
 import { relayout } from "../../src/lib/slides/relayout";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
 import { readTable, registerTableCells, runTableOp, watchTableKeys } from "./table";
-import { chartOfSelection, fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
+import { chartOfSelection, fitFigure, isFigureValue, readFigure, setMilestone, stepFigure } from "./figure";
 import { watchImageFiles } from "./image-files";
 import { watchPaste } from "./paste";
 import { liveHtml, liveMark } from "./live-html";
@@ -746,7 +746,13 @@ function boot() {
           ? "カラム"
           : cls.includes("step")
             ? "ステップ"
-            : null;
+            : cls.includes("milestone-date")
+              ? "時期"
+              : cls.includes("milestone")
+                ? "節目"
+                : cls.includes("timeline")
+                  ? "タイムライン"
+                  : null;
     const label = byClass ?? TAG_LABELS[tag];
     if (label && !cmp.get("name")) cmp.set("name", label);
   };
@@ -1181,6 +1187,12 @@ function boot() {
           // クラスの差し替えは component:update を出さないので、確定は明示する。
           scheduleChange();
         }
+        pushState();
+        break;
+      }
+      case "figure:milestone": {
+        const selected = editor.getSelected();
+        if (selected && editable && setMilestone(selected, msg.state)) scheduleChange();
         pushState();
         break;
       }

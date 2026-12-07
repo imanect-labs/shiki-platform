@@ -830,6 +830,89 @@ test("構成比: 片は値の割合で輪を分け、表で値を直すと割合
   await expect(slices.nth(3)).not.toHaveClass(/\b(p|at)-\d/);
 });
 
+test("タイムライン: 節目の点を線で結び、予定へは破線で向かい、図の操作で節目を済み・いま・予定に切り替えられる", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-timeline").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const milestones = canvas.locator(".milestone");
+  await expect(milestones).toHaveCount(5, { timeout: 10_000 });
+
+  // 各節目の点（::after）と、次の点へ向かう線分（::before）。線分は点の中心の高さで、両端の点の縁から
+  // 同じだけ離して引き、最後の節目からは引かない。キャンバスは縮めて描くので、その比を掛ける。
+  const geometry = () =>
+    milestones.evaluateAll((els) =>
+      els.map((el) => {
+        const k = el.closest("section")!.getBoundingClientRect().height / 720;
+        const r = el.getBoundingClientRect();
+        const dot = getComputedStyle(el, "::after");
+        const seg = getComputedStyle(el, "::before");
+        const date = el.querySelector(".milestone-date")!.getBoundingClientRect();
+        const title = el.querySelector("h3")!.getBoundingClientRect();
+        const left = r.left + parseFloat(seg.marginLeft) * k;
+        return {
+          center: r.left + r.width / 2,
+          dot: parseFloat(dot.width) * k,
+          seg: seg.content === "none" ? null : { left, right: left + parseFloat(seg.width) * k },
+          dashed: seg.backgroundImage.includes("repeating-linear-gradient"),
+          hollow: dot.backgroundColor === "rgba(0, 0, 0, 0)",
+          between: { dateBottom: date.bottom, titleTop: title.top },
+          k,
+        };
+      }),
+    );
+  const expectDrawn = async (plans: boolean[], now: number) =>
+    expect(async () => {
+      const g = await geometry();
+      for (let i = 0; i < g.length; i++) {
+        const m = g[i];
+        // 時期は線より上、見出しは線より下（点と線は 2 つの間の段に描く）。
+        expect(m.between.dateBottom).toBeLessThan(m.between.titleTop);
+        expect(m.hollow).toBe(plans[i]);
+        expect(m.dot / m.k).toBe(i === now ? 26 : 18);
+        if (i === g.length - 1) {
+          expect(m.seg).toBeNull();
+          continue;
+        }
+        const next = g[i + 1];
+        const gapStart = m.seg!.left - m.center;
+        const gapEnd = next.center - m.seg!.right;
+        expect(Math.abs(gapStart - 16 * m.k)).toBeLessThan(1);
+        expect(Math.abs(gapEnd - 16 * m.k)).toBeLessThan(1);
+        // 予定の節目へ向かう線分だけ破線にする。
+        expect(m.dashed).toBe(plans[i + 1]);
+      }
+    }).toPass({ timeout: 10_000 });
+  // 見本は 済み・済み・いま・予定・予定。
+  await expectDrawn([false, false, false, true, true], 2);
+
+  // 節目の見出しを選ぶと図の操作に節目の印が出て、いまの印が付いている。予定の節目を「いま」に、
+  // いまの節目を「済み」にすると、点と線が描き直る。
+  const choose = async (index: number, from: string, to: string) => {
+    await expect(async () => {
+      await milestones.nth(index).locator("h3").click();
+      await expect(figure).toBeEnabled({ timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
+    await figure.click();
+    const choice = page.getByTestId("slide-figure-milestone");
+    await expect(choice.getByRole("radio", { checked: true })).toHaveText(from);
+    await choice.getByRole("radio", { name: to }).click();
+    await expect(choice.getByRole("radio", { checked: true })).toHaveText(to);
+    await page.keyboard.press("Escape");
+  };
+  await choose(3, "予定", "いま");
+  await expect(milestones.nth(3)).not.toHaveClass(/\bplan\b/);
+  await choose(2, "いま", "済み");
+  await expect(milestones.nth(2)).toHaveClass(/\bdim\b/);
+  await expectDrawn([false, false, false, false, true], 3);
+  // 節目の外（見出し）を選ぶと、図の操作は押せない。
+  await canvas.locator("h2").click();
+  await expect(figure).toBeDisabled();
+});
+
 test("バーのデッキ名を押すとその場で名前を変えられ、Escape で取り消せる", async ({ page }) => {
   await newDeck(page);
   const title = page.getByTestId("slide-title");

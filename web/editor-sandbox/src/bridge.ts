@@ -8,6 +8,9 @@
 import type { ChartData, ChartRow } from "../../src/lib/slides/chart-data";
 import type { ExportReport, ExportSlide } from "./export";
 
+/// タイムラインの節目の印（親側 editor-bridge.ts と対）。
+export type MilestoneState = "done" | "now" | "plan";
+
 /// 図の部品（棒グラフ・工程表）の選択状態。値はクラス（h-/w-/from-/span-）が持つ。
 export interface FigureState {
   /// 棒の長さ（chart-bar・line-dot の h- / hbar-fill の w-・5〜100）。棒を選んでいなければ null。
@@ -25,6 +28,9 @@ export interface FigureState {
   fittable: boolean;
   /// 選択中のグラフの行（項目・値・強調）。グラフの外・工程表なら null。
   data: ChartData | null;
+  /// タイムラインの節目を選んでいるときの印（done = 済んだ節目の dim・now = 印なし・plan = 予定）。
+  /// 節目の外なら null。
+  milestone: MilestoneState | null;
 }
 
 /// 選択中のセルで行える表の操作（表の外なら選択状態の table は null）。
@@ -100,6 +106,8 @@ export type HostMessage =
   /// 図の値の増減（棒は 5% 単位の段数、帯は列数）。連打でも古い値を基準に上書きしないよう増減で送る。
   | { type: "figure"; bar?: number; from?: number; span?: number }
   | { type: "figure:fit" }
+  /// 選択中のタイムラインの節目の印を付け替える。
+  | { type: "figure:milestone"; state: MilestoneState }
   /// 選択中のグラフを、データシートで編集した行どおりに組み直す（1 回の取り消し単位）。
   /// base は表を開いた時点の読み出し。グラフが他で変わっていれば組み直さない（上書きしない）。
   | { type: "figure:data"; rows: ChartRow[]; base: ChartData }

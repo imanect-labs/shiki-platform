@@ -799,17 +799,17 @@ async function addRasterizedBackground(el: HTMLElement, ctx: Ctx) {
   }
 }
 
-/// 折れ線グラフの線と点だけを画像にする（値・項目名・軸の罫は一時的に隠し、後で図形・テキストとして
-/// 写す）。線と点は疑似要素で描いているので、要素の木をたどっても図形にならない。グラフごと画像にすると
-/// 数値が書き換えられない画像になるため、描いた線だけを画像にする。
-async function addRasterizedLines(el: HTMLElement, ctx: Ctx) {
-  const texts = Array.from(el.querySelectorAll<HTMLElement>(".line-value, .line-label"));
-  const saved = texts.map((t) => t.style.visibility);
-  texts.forEach((t) => (t.style.visibility = "hidden"));
+/// 折れ線グラフ・タイムラインの線と点だけを画像にする（`texts` に当たる文字・軸の罫は一時的に隠し、
+/// 後で図形・テキストとして写す）。線と点は疑似要素で描いているので、要素の木をたどっても図形に
+/// ならない。図ごと画像にすると文字が書き換えられない画像になるため、描いた線と点だけを画像にする。
+async function addRasterizedLines(el: HTMLElement, ctx: Ctx, texts: string) {
+  const hidden = Array.from(el.querySelectorAll<HTMLElement>(texts));
+  const saved = hidden.map((t) => t.style.visibility);
+  hidden.forEach((t) => (t.style.visibility = "hidden"));
   try {
     await addRasterized(el, ctx, false);
   } finally {
-    texts.forEach((t, i) => (t.style.visibility = saved[i] ?? ""));
+    hidden.forEach((t, i) => (t.style.visibility = saved[i] ?? ""));
   }
 }
 
@@ -871,9 +871,12 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
     await addRasterized(el, ctx);
     return;
   }
-  if (el.classList.contains("line-chart") || el.classList.contains("donut")) {
-    if (el.classList.contains("donut")) await addRasterizedDonut(el, ctx);
-    else await addRasterizedLines(el, ctx);
+  // 線・点・輪を疑似要素で描く図は、それだけを画像にし、文字は続けて要素をたどって写す。
+  const drawn = el.classList;
+  if (drawn.contains("line-chart") || drawn.contains("donut") || drawn.contains("timeline")) {
+    if (drawn.contains("donut")) await addRasterizedDonut(el, ctx);
+    else if (drawn.contains("timeline")) await addRasterizedLines(el, ctx, ".milestone > *");
+    else await addRasterizedLines(el, ctx, ".line-value, .line-label");
     await walkChildren(el, ctx);
     return;
   }

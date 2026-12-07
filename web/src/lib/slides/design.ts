@@ -448,9 +448,9 @@ ${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }`;
   const heroChart = bgOverride
     ? ""
     : `/* 色面に置いたグラフ */
-${r} ${hero} :is(.chart, .line-chart, .hbars, .donut) {
+${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline) {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
-  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --donut-ground: transparent;
+  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent;
 }`;
   const coverOverride = bgOverride
     ? `${root} ${hero} { background: transparent; color: var(--slide-fg); }
@@ -461,7 +461,7 @@ ${root} ${hero} .accent-bar { background: var(--slide-accent); }
 ${root} ${hero} .footnote { color: var(--slide-muted); }`
     : "";
   return `
-${r} { ${themeVars(theme)};${adapt ? ` ${adapt};` : ""} --donut-ground: ${bg}; }
+${r} { ${themeVars(theme)};${adapt ? ` ${adapt};` : ""} --figure-ground: ${bg}; }
 ${r}, ${r} *, ${r} *::before, ${r} *::after { box-sizing: border-box; }
 ${r} {
   position: relative; width: ${SLIDE_WIDTH}px; height: ${SLIDE_HEIGHT}px; overflow: hidden; margin: 0;
@@ -795,6 +795,10 @@ const DONUT_STACK = 640;
 const DONUT_TONES = [0, 40, 15, 55, 25, 65, 8, 48];
 /// 折れ線の点の直径（px）。
 const LINE_DOT = 18;
+/// タイムラインの節目の点の直径（いまの節目はひと回り大きく描く）。
+const MILESTONE_DOT = 18;
+/// 線分の端と点の中心との間（白抜きの点の中を線が通らず、点の前後を少し空ける）。
+const MILESTONE_GAP = 16;
 /// 折れ線の値の文字の幅の半分の目安（px）。値を線分に掛からない高さへ持ち上げるときに使う。
 const LINE_LABEL_HALF = 44;
 /// 折れ線の列の数として数える範囲（列の幅を求める。データシートの上限 8 より広く取り、これを超える列は
@@ -908,7 +912,7 @@ ${r} .donut-item {
   display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 16px; align-items: center;
   margin-left: calc(var(--donut-size) + ${DONUT_GAP}px); padding: 14px 0; border-bottom: 1px solid var(--slide-border);
 }
-${r} .donut-item.dim { --slice: color-mix(in oklab, var(--slide-muted), var(--donut-ground) calc(15% + var(--tone) * 0.7)); }
+${r} .donut-item.dim { --slice: color-mix(in oklab, var(--slide-muted), var(--figure-ground) calc(15% + var(--tone) * 0.7)); }
 ${each(DONUT_TONES.map((_, i) => i + 1), (n) => `${r} .donut-item:nth-child(${n} of .donut-item) { --tone: ${DONUT_TONES[n - 1]}%; }`)}
 ${r} .donut-item::before { content: ""; width: 16px; height: 16px; border-radius: 4px; background: var(--slice); }
 ${r} .donut-slice {
@@ -937,6 +941,57 @@ ${r} .layout-content > .lead ~ .donut { --donut-size: ${DONUT_SIZE - 40}px; }
   ${r} .donut-label { font-size: 16px; }
   ${r} .donut-value { font-size: 20px; }
 }
+/* タイムライン（沿革・ロードマップの節目）。節目（milestone）を等しい幅の列に並べ、各列は 時期・線・見出し・
+   説明 の 4 段で、段の高さは列どうしで揃える（subgrid）。線の段には、点（::after）と、次の節目の点までの
+   線分（::before・点の縁の少し外から次の点の手前まで）を描く。強調しない節目（dim・済んだ節目）は点を灰色に、これからの節目
+   （plan）は点を白抜きにし、そこへ向かう線分を破線にする。強調する節目（いまの節目）は点を大きくする。 */
+${r} .timeline {
+  --timeline-date: 22px; --timeline-title: 20px; --timeline-text: 15px;
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: auto 32px auto auto;
+  margin: 8px 0 24px; align-self: stretch; justify-self: stretch;
+}
+/* 本文の主役に置いたときは字を大きくし、見出しから離す。続く結論の帯が無ければ、残りの高さの中ほどに置く
+   （本文が 1 段の線だけなので、上に寄せると下半分が空く）。節目が 6 つ以上なら列が狭いので字を戻す。 */
+${r} .layout-content > .timeline {
+  --timeline-date: 30px; --timeline-title: 24px; --timeline-text: 18px;
+  grid-template-rows: auto 64px auto auto; margin: 48px 0 24px;
+}
+${r} .layout-content > .timeline:has(> :nth-child(6 of .milestone)) {
+  --timeline-date: 24px; --timeline-title: 20px; --timeline-text: 16px;
+}
+${r} .layout-content > .timeline${bodyLast} { flex: 1 1 auto; align-content: center; margin: 0 0 48px; }
+${r} .milestone {
+  grid-row: span 4; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
+  justify-items: center; text-align: center; min-width: 0;
+}
+${r} .milestone > * { margin: 0; padding: 0 12px; max-width: 100%; }
+${r} .milestone > .milestone-date {
+  grid-row: 1; align-self: end; padding-bottom: 10px; font-family: var(--slide-font-heading); font-size: var(--timeline-date);
+  font-weight: 800; line-height: 1.2; color: var(--slide-accent);
+}
+${r} .milestone > h3 { grid-row: 3; padding-top: 14px; font-size: var(--timeline-title); font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
+${r} .milestone > p:not(.milestone-date) { grid-row: 4; padding-top: 6px; font-size: var(--timeline-text); line-height: 1.6; color: var(--slide-muted); }
+${r} .milestone::after {
+  content: ""; grid-row: 2; grid-column: 1; align-self: center; justify-self: center; z-index: 1; box-sizing: border-box;
+  width: ${MILESTONE_DOT}px; height: ${MILESTONE_DOT}px; border-radius: 50%; background: var(--slide-accent);
+}
+${r} .milestone::before {
+  content: ""; grid-row: 2; grid-column: 1; align-self: center; justify-self: start;
+  margin-left: calc(50% + ${MILESTONE_GAP}px); width: calc(100% - ${MILESTONE_GAP * 2}px); height: 3px; border-radius: 2px;
+  background: var(--slide-dim);
+}
+${r} .milestone:nth-last-child(1 of .milestone)::before { content: none; }
+${r} .milestone:has(+ .milestone.plan)::before {
+  background: repeating-linear-gradient(90deg, var(--slide-dim) 0 10px, transparent 10px 18px);
+}
+${r} .milestone:not(.dim, .plan)::after {
+  width: ${MILESTONE_DOT + 8}px; height: ${MILESTONE_DOT + 8}px;
+  box-shadow: 0 0 0 6px color-mix(in oklab, var(--slide-accent) 22%, transparent);
+}
+${r} .milestone.dim::after { background: var(--slide-dim); }
+${r} .milestone.dim > .milestone-date { color: var(--slide-muted); }
+${r} .milestone.plan::after { background: transparent; border: 3px solid var(--slide-dim); }
+${r} .milestone.plan > .milestone-date { color: var(--slide-muted); }
 /* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。ラベルと値の列幅は全行で共有し
    （subgrid）、中身の幅に合わせる。固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた。 */
 ${r} .hbars {
