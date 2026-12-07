@@ -22,6 +22,12 @@ function room(img: HTMLImageElement): { width: number; height: number } {
   const pcs = getComputedStyle(parent);
   const width = parent.clientWidth - px(pcs.paddingLeft) - px(pcs.paddingRight);
   // 一時的に高さを大きく取って、レイアウトがどこまで縮めるかを測る（同期で戻すので描かれない）。
+  // ほかの画像は縮められる（min-height: 0）ので、測る間は今の大きさに留める（留めないと、ほかの画像を
+  // 潰した分まで置ける高さに数えてしまい、戻したときに縦だけ縮んで比がずれる）。
+  const others = Array.from(section.querySelectorAll<HTMLElement>("img[data-shiki-node]"))
+    .filter((o) => o !== img)
+    .map((o) => [o, o.style.flexShrink] as const);
+  for (const [o] of others) o.style.flexShrink = "0";
   const saved = img.style.cssText;
   img.style.width = `${width}px`;
   img.style.height = "100000px";
@@ -31,6 +37,7 @@ function room(img: HTMLImageElement): { width: number; height: number } {
     (section.getBoundingClientRect().bottom - img.getBoundingClientRect().top) / scale -
     px(getComputedStyle(section).paddingBottom);
   img.style.cssText = saved;
+  for (const [o, shrink] of others) o.style.flexShrink = shrink;
   height = Math.min(height, toBottom);
   return { width: Math.max(MIN_SIDE, width), height: Math.max(MIN_SIDE, height) };
 }

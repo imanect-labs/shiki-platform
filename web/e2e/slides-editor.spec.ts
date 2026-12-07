@@ -642,7 +642,10 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
       };
     });
   const drag = async (handle: string, dx: number, dy: number) => {
-    const box = await shell.locator(`.gjs-resizer-h-${handle}`).boundingBox();
+    // 選んだ直後はハンドルがまだ描かれていないことがあるので、見えるまで待つ。
+    const grip = shell.locator(`.gjs-resizer-h-${handle}`);
+    await expect(grip).toBeVisible();
+    const box = await grip.boundingBox();
     if (!box) throw new Error(`ハンドル ${handle} が無い`);
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
@@ -697,4 +700,39 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
   });
   expect(kept.width).toBeGreaterThanOrEqual(1);
   expect(kept.inside).toBe(true);
+
+  // ほかの画像と縦に並んでいても、置ける高さを取りすぎない（戻したときに縦だけ縮んで比がずれない）。
+  // 細長い画像を消し、最初の画像を小さくして場所を空けてから、次の画像を大きく引く。
+  await page.getByTestId("slide-element-delete").click();
+  await expect(canvas.locator("img[data-shiki-node]")).toHaveCount(1);
+  await img.click();
+  await drag("br", -350, -260);
+  await expect.poll(async () => (await measure()).width).toBeLessThan(big.width / 2);
+  for (const f of page.frames()) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
+      await f.evaluate((b64) => {
+        const bin = atob(b64);
+        const u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const dt = new DataTransfer();
+        dt.items.add(new File([u], "三枚目.png", { type: "image/png" }));
+        document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, RED_PNG.toString("base64"));
+    }
+  }
+  const second = canvas.locator("img[data-shiki-node]").nth(1);
+  await expect(second).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  await drag("br", 900, 600);
+  await expect.poll(() => second.evaluate((el: HTMLImageElement) => el.style.height !== "")).toBe(true);
+  const shown = await canvas.locator("img[data-shiki-node]").evaluateAll((els) =>
+    els.map((el) => {
+      const sr = (el.closest("section") as HTMLElement).getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return { ratio: (el as HTMLElement).offsetWidth / (el as HTMLElement).offsetHeight, inside: r.bottom <= sr.bottom + 1 };
+    }),
+  );
+  for (const one of shown) {
+    expect(Math.abs(one.ratio - 4 / 3)).toBeLessThan(0.03);
+    expect(one.inside).toBe(true);
+  }
 });
