@@ -374,6 +374,7 @@ impl Tool for SaveSlideTool {
                 html: collab::slide::sanitize_html(&s.html),
                 notes: s.notes.unwrap_or_default(),
                 bg: None,
+                hidden: false,
             })
             .collect();
         let added = new_slides.len();

@@ -185,7 +185,7 @@ pub fn is_known_theme(id: &str) -> bool {
 const EXAMPLES: &[(&str, &str)] = &[
     (
         "表紙",
-        r#"<section class="layout-title"><div class="accent-bar"></div><h1>2027年度 事業計画</h1><p class="lead">AI で現場の意思決定を 10 倍速くする<br>経営企画部 / 2026年12月</p></section>"#,
+        r#"<section class="layout-title"><div class="accent-bar"></div><h1>2027年度 事業計画</h1><p class="lead">AIで現場の意思決定を10倍速くする<br>経営企画部 / 2026年12月</p></section>"#,
     ),
     (
         "章扉",
@@ -201,39 +201,39 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "見出し帯の段",
-        r#"<section class="layout-content"><p class="eyebrow">02 解決の方針</p><h2>3 つの柱で業務を支える</h2><p class="lead">散らばった情報を集め、定型の作業を任せ、人は判断に集中する。この順で 1 年かけて整えます。</p><div class="cols"><div><p class="heading-bar">集める</p><p>部署ごとの文書とデータを一か所に集め、同じ検索で探せるようにします。</p><ul><li>対象は 12 システム</li><li>探す時間を 1 日 40 分短縮</li></ul></div><div><p class="heading-bar">任せる</p><p>集計や転記のような定型の作業を AI に任せ、担当者は確認だけにします。</p><ul><li>月次の集計を自動化</li><li>転記の誤りをゼロに</li></ul></div><div><p class="heading-bar">決める</p><p>根拠の資料を揃えて論点を整理し、会議では決めることに時間を使います。</p><ul><li>資料の準備を半日から 1 時間へ</li><li>会議の回数を 3 割削減</li></ul></div></div><p class="takeaway">集めて任せた分だけ、人は決めることに時間を使える。</p></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">02 解決の方針</p><h2>3つの柱で業務を支える</h2><p class="lead">散らばった情報を集め、定型の作業を任せ、人は判断に集中する。この順で1年かけて整えます。</p><div class="cols"><div><p class="heading-bar">集める</p><p>部署ごとの文書とデータを一か所に集め、同じ検索で探せるようにします。</p><ul><li>対象は12システム</li><li>探す時間を1日40分短縮</li></ul></div><div><p class="heading-bar">任せる</p><p>集計や転記のような定型の作業をAIに任せ、担当者は確認だけにします。</p><ul><li>月次の集計を自動化</li><li>転記の誤りをゼロに</li></ul></div><div><p class="heading-bar">決める</p><p>根拠の資料を揃えて論点を整理し、会議では決めることに時間を使います。</p><ul><li>資料の準備を半日から1時間へ</li><li>会議の回数を3割削減</li></ul></div></div><p class="takeaway">集めて任せた分だけ、人は決めることに時間を使える。</p></section>"#,
     ),
     (
         "小見出しと説明",
-        r#"<section class="layout-content"><p class="eyebrow">01 現状と課題</p><h2>判断の遅れは、3 つの分断から生まれている</h2><p class="lead">現場への聞き取り（42 名）から、意思決定が遅れる原因を整理しました。いずれも個人の努力では解消できない仕組みの問題です。</p><div class="cols"><div><h3>情報の分断</h3><p>資料が部署ごとのフォルダに散らばり、最新版を探すだけで 1 日 1.5 時間を使っています。</p><h3>数字の分断</h3><p>同じ指標でも部署ごとに定義が違い、会議の冒頭が数字のすり合わせで終わります。</p></div><div><h3>経緯の分断</h3><p>過去の判断の理由が残っておらず、担当が替わるたびに同じ議論を繰り返しています。</p><h3>共通する原因</h3><p>情報を集めて残す役割が決まっておらず、仕組みではなく個人の記憶に頼っています。</p></div></div></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">01 現状と課題</p><h2>判断の遅れは、3つの分断から生まれている</h2><p class="lead">現場への聞き取り（42名）から、意思決定が遅れる原因を整理しました。いずれも個人の努力では解消できない仕組みの問題です。</p><div class="cols"><div><h3>情報の分断</h3><p>資料が部署ごとのフォルダに散らばり、最新版を探すだけで1日1.5時間を使っています。</p><h3>数字の分断</h3><p>同じ指標でも部署ごとに定義が違い、会議の冒頭が数字のすり合わせで終わります。</p></div><div><h3>経緯の分断</h3><p>過去の判断の理由が残っておらず、担当が替わるたびに同じ議論を繰り返しています。</p><h3>共通する原因</h3><p>情報を集めて残す役割が決まっておらず、仕組みではなく個人の記憶に頼っています。</p></div></div></section>"#,
     ),
     (
         "箇条書き",
-        r#"<section class="layout-content"><h2>探す時間が 1 日 1.5 時間ある</h2><ul><li>情報が部署ごとに散らばっている</li><li>数字が揃うまで平均 3 営業日</li></ul><p class="footnote">出典: 社内調査（2026年10月）</p></section>"#,
+        r#"<section class="layout-content"><h2>探す時間が1日1.5時間ある</h2><ul><li>情報が部署ごとに散らばっている</li><li>数字が揃うまで平均3営業日</li></ul><p class="footnote">出典: 社内調査（2026年10月）</p></section>"#,
     ),
     (
         "数値",
-        r#"<section class="layout-content"><p class="eyebrow">02 今期の成果</p><h2>満足度を保ったまま処理を 3 倍速くした</h2><p class="lead">問い合わせの一次回答を AI に任せ、担当者は判断の要る案件に集中できるようになった。</p><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>年 2 回の調査・回答 1,200 件</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>前年比・1 件あたりの平均</p></div></div><p class="takeaway">満足度を保ったまま、処理を 3 倍速くできた。</p></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">02 今期の成果</p><h2>満足度を保ったまま処理を3倍速くした</h2><p class="lead">問い合わせの一次回答をAIに任せ、担当者は判断の要る案件に集中できるようになった。</p><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>年2回の調査・回答1,200件</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>前年比・1件あたりの平均</p></div></div><p class="takeaway">満足度を保ったまま、処理を3倍速くできた。</p></section>"#,
     ),
     (
         "ステップ",
-        r#"<section class="layout-content"><h2>進め方</h2><div class="steps row"><div class="step"><p class="step-num">1</p><div><h3>可視化</h3><p>情報を一か所に集める</p></div></div><div class="step"><p class="step-num">2</p><div><h3>自動化</h3><p>定型業務を AI に任せる</p></div></div></div></section>"#,
+        r#"<section class="layout-content"><h2>進め方</h2><div class="steps row"><div class="step"><p class="step-num">1</p><div><h3>可視化</h3><p>情報を一か所に集める</p></div></div><div class="step"><p class="step-num">2</p><div><h3>自動化</h3><p>定型業務をAIに任せる</p></div></div></div></section>"#,
     ),
     (
         "縦棒",
-        r#"<section class="layout-content"><h2>導入社数は 3 年で 2.4 倍に</h2><div class="chart"><div class="chart-col dim"><p class="chart-value">750<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年度</p></div><div class="chart-col dim"><p class="chart-value">1,200<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年度</p></div><div class="chart-col"><p class="chart-value">1,800<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年度</p></div></div><p class="takeaway">紹介経由の導入が増え、営業の人数を増やさずに伸びている。</p></section>"#,
+        r#"<section class="layout-content"><h2>導入社数は3年で2.4倍に</h2><div class="chart"><div class="chart-col dim"><p class="chart-value">750<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年度</p></div><div class="chart-col dim"><p class="chart-value">1,200<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年度</p></div><div class="chart-col"><p class="chart-value">1,800<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年度</p></div></div><p class="takeaway">紹介経由の導入が増え、営業の人数を増やさずに伸びている。</p></section>"#,
     ),
     (
         "工程表",
-        r#"<section class="layout-content"><h2>6 か月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-6">上期</p><p class="from-7 span-6">下期</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-4">2か月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-5 span-4">2か月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-9 span-4">2か月</p></div></div></section>"#,
+        r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-6">上期</p><p class="from-7 span-6">下期</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-5 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-9 span-4">2カ月</p></div></div></section>"#,
     ),
     (
         "内訳表",
-        r#"<section class="layout-content"><h2>初期 3,000 万円を 2 年で回収する</h2><table><thead><tr><th>項目</th><th class="num">金額（年）</th></tr></thead><tbody><tr><td>削減効果</td><td class="num">2,000万円</td></tr><tr><td>運用費</td><td class="num">▲500万円</td></tr><tr class="total"><td>純効果</td><td class="num">1,500万円</td></tr></tbody></table></section>"#,
+        r#"<section class="layout-content"><h2>初期3,000万円を2年で回収する</h2><table><thead><tr><th>項目</th><th class="num">金額（年）</th></tr></thead><tbody><tr><td>削減効果</td><td class="num">2,000万円</td></tr><tr><td>運用費</td><td class="num">▲500万円</td></tr><tr class="total"><td>純効果</td><td class="num">1,500万円</td></tr></tbody></table></section>"#,
     ),
     (
         "左右分割",
-        r#"<section class="layout-split"><div class="panel"><p class="eyebrow">結論</p><h2>案 B で全社展開</h2></div><div><ul><li>初期費用を 75% 抑える</li><li>立ち上げが 6 か月早い</li></ul></div></section>"#,
+        r#"<section class="layout-split"><div class="panel"><p class="eyebrow">結論</p><h2>案Bで全社展開</h2></div><div><ul><li>初期費用を75%抑える</li><li>立ち上げが6カ月早い</li></ul></div></section>"#,
     ),
 ];
 
@@ -294,16 +294,17 @@ pub fn design_guidance() -> &'static str {
              比較は table か cols、結論は layout-split で見せる。数値の推移（年度・月）は chart の縦棒、項目どうしの比較は hbars の横棒、\
              期間の長さや重なりがあるスケジュールは gantt、費用や効果の内訳は table（数値の列に num・最後に total の行）で図にする。\
              h-/w- は最大値を 100 とした割合を 5 刻みに丸める（例 1,250 ÷ 1,800 ≒ 69 → h-70）。数値そのものは chart-value・hbar-value に書き、1 つのグラフの値は同じ単位・0 以上でそろえる（負の値や単位の違う値は表で示す）。\
-             gantt は期間全体を 12 列に割り振り（半年なら 1 か月 = 2 列、1 年なら 1 か月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で 12 列を埋める。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\
+             gantt は期間全体を 12 列に割り振り（半年なら 1カ月 = 2 列、1 年なら 1カ月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で 12 列を埋める。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\
              結論を 1 文・30 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
              以内で 1 列目を行の見出し（項目名）にする。【分量】スライドは 1280×720 で、はみ出した分は切れる。\
              見出しと lead の下に置く部品の段は 1 つにする（カードの行の下に見出し帯の段や表を重ねない。載り切らなければスライドを分ける）。\
              stat-value は数字と unit だけ（「約」「最大」などは stat-label へ）で、数字は 4 桁以内に収まる単位を選ぶ。\
-             unit は 2 字以内にし（拠点・か月のような 2 字の単位は略さずそのまま書く）、「/年」のような期間は stat-label に書く。unit は stat-label の量に合わせる（平均年齢なら 歳・在籍年数なら 年・拠点数なら 拠点）。stat-value には必ず unit を付ける（件・社・名・% など）。\
+             unit は 2 字以内にし（拠点・カ月のような 2 字の単位は略さずそのまま書く）、「/年」のような期間は stat-label に書く。unit は stat-label の量に合わせる（平均年齢なら 歳・在籍年数なら 年・拠点数なら 拠点）。stat-value には必ず unit を付ける（件・社・名・% など）。\
              合計・差・倍率・回収期間など数値どうしの関係を書くときは、書く前に検算して本文の数値と合わせる。「N 年で」は始点と終点の年度の差で数える（2022 年度→2026 年度は 4 年）。金額の単位は 1 つのデッキで万円・億円のどちらかにそろえ、「百」「千」だけの単位は使わない。\
              「仮置き」「TBD」のような作業用の言葉はスライドに書かない。\
              3 列のカードと heading-bar の段は 1 行 18 字ほど・4 列は 13 字ほどで、要点を 2 文（60〜90 字）と、それを裏づける数値か具体例を箇条書き 2 点で書く（全体で 5〜7 行・段の高さを揃える）。\
-             文の途中に <br> を入れない（折り返しは幅に合わせて自動で決まる）。目次のスライドの見出しは「目次」にする。layout-center の言い切りは 1 文だけにする。\
+             文の途中に <br> を入れない（折り返しは幅に合わせて自動で決まる）。\
+             数字・英字と日本語のあいだに空白を入れない（3カ月・1.5時間・42名・案Bのように詰めて書く。間隔は表示側で自動で入り、空白があると数字と単位が行末で泣き別れる）。期間は「カ月」と書く。目次のスライドの見出しは「目次」にする。layout-center の言い切りは 1 文だけにする。\
              出典は footnote に 1 行で書く。仮定・架空といった断り書きは毎枚に書かず、必要なら最後に 1 回だけ書く。ページ番号と全スライド共通のフッター（社名・資料名）はデッキの枠として\
              表紙以外に自動で付くので、スライドの HTML には書かない。話す内容はスピーカーノート（notes）に書き、スライドには\
              詰め込まない。【テーマ】資料の目的に合う theme_id を選ぶ（この閉集合以外は指定不可）: ",

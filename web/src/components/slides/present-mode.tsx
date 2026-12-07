@@ -15,10 +15,13 @@
 import {
   ChevronLeft,
   ChevronRight,
+  Clock3,
   LayoutGrid,
   Maximize,
   Minimize,
   NotebookText,
+  Pause,
+  Play,
   RotateCcw,
   X,
 } from "lucide-react";
@@ -34,6 +37,19 @@ const IDLE_MS = 2500;
 
 /// 発表者ビューの欄見出し（黒地で読める濃さにする）。
 const PANEL_LABEL = "text-xs font-medium tracking-wider text-white/60";
+/// 発表者ビューの前へ・次へ。
+const PRESENTER_NAV =
+  "flex h-12 items-center justify-center gap-1.5 rounded-lg bg-white/[0.07] text-base font-medium text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 aria-disabled:cursor-default aria-disabled:opacity-35 aria-disabled:hover:bg-white/[0.07]";
+// 端で押せない間も disabled にはしない（押した直後に押せなくなるとフォーカスが外れる。送りは端で止まる）。
+/// 経過時間の横の小さな操作（止める・再開・リセット）。
+const TIMER_BUTTON =
+  "rounded-md p-1.5 text-white/55 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+
+/// いまの時刻（時:分）。発表の残り時間を手元の時計で見るため。
+function formatClock(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
 function formatElapsed(ms: number): string {
   const total = Math.floor(ms / 1000);
@@ -82,8 +98,14 @@ function ControlButton({
   );
 }
 
+/// デッキ上の位置 `from` 以降で最初に発表するスライドの、発表する列の中の位置（無ければ最後）。
+function shownAtOrAfter(slides: SlideData[], deck: SlideData[], from: number): number {
+  const at = slides.findIndex((s) => deck.indexOf(s) >= Math.max(from, 0));
+  return at >= 0 ? at : Math.max(slides.length - 1, 0);
+}
+
 export function PresentMode({
-  slides,
+  slides: deck,
   theme,
   chrome,
   title,
@@ -99,13 +121,30 @@ export function PresentMode({
   /// 終了（最後に表示していた index を返す・作業面の選択をそこへ合わせる）。
   onClose: (index: number) => void;
 }) {
+  // 発表で飛ばす（非表示の）スライドは送らない。index はこの発表する列の中の位置で持ち、
+  // ページ番号・番号の表示（n / 全枚数）・打った番号・開始位置・終了時の選択はデッキ全体の位置に
+  // 読み替える（非表示も番号を取る。スライドに出るページ番号と食い違わないように）。
+  // 全部が非表示なら、何も映らないより全部を出す。
+  const slides = React.useMemo(() => {
+    const shown = deck.filter((s) => !s.hidden);
+    return shown.length > 0 ? shown : deck;
+  }, [deck]);
+  const deckRef = React.useRef(deck);
+  deckRef.current = deck;
+  const pageOf = (s: SlideData | undefined) => (s ? deck.indexOf(s) + 1 : 0);
+  const toDeckIndex = React.useCallback((i: number) => {
+    const s = slidesRef.current[i];
+    return s ? deckRef.current.indexOf(s) : i;
+  }, []);
   const last = Math.max(slides.length - 1, 0);
+  // 開始位置（デッキの位置）が非表示なら、その後ろで最初に発表するスライドから（無ければ最後）。
+  const startIndex = shownAtOrAfter(slides, deck, initialIndex);
   // 表示中のスライドは id で持つ（発表中に共同編集で前に足されたり消されたりしても同じ
   // スライドに留まる）。表示中のものが消えたら、同じ位置（末尾を超えれば末尾）へ寄せる。
   const [currentId, setCurrentId] = React.useState<string | null>(
-    () => slides[Math.min(Math.max(initialIndex, 0), last)]?.id ?? null,
+    () => slides[startIndex]?.id ?? null,
   );
-  const lastIndexRef = React.useRef(Math.min(Math.max(initialIndex, 0), last));
+  const lastIndexRef = React.useRef(startIndex);
   const found = slides.findIndex((s) => s.id === currentId);
   const index = found >= 0 ? found : Math.min(lastIndexRef.current, last);
   lastIndexRef.current = index;
@@ -126,6 +165,8 @@ export function PresentMode({
   const [typed, setTyped] = React.useState("");
   const [startedAt, setStartedAt] = React.useState(() => Date.now());
   const [now, setNow] = React.useState(() => Date.now());
+  /// 経過時間を止めた時刻（null=計測中）。再開時に止めていた分だけ開始時刻を後ろへずらす。
+  const [pausedAt, setPausedAt] = React.useState<number | null>(null);
   const rootRef = React.useRef<HTMLDivElement>(null);
   const gridRef = React.useRef<HTMLDivElement>(null);
   const indexRef = React.useRef(index);
@@ -143,8 +184,8 @@ export function PresentMode({
 
   const close = React.useCallback(() => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-    onCloseRef.current(indexRef.current);
-  }, []);
+    onCloseRef.current(toDeckIndex(indexRef.current));
+  }, [toDeckIndex]);
 
   const goto = React.useCallback((i: number) => {
     setBlank(null);
@@ -179,7 +220,7 @@ export function PresentMode({
       else if (entered && overlayRef.current) {
         setGrid(false);
         setBlank(null);
-      } else if (entered) onCloseRef.current(indexRef.current);
+      } else if (entered) onCloseRef.current(toDeckIndex(indexRef.current));
     };
     document.addEventListener("fullscreenchange", onChange);
     if (el?.requestFullscreen) void el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
@@ -187,7 +228,19 @@ export function PresentMode({
       document.removeEventListener("fullscreenchange", onChange);
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     };
-  }, []);
+  }, [toDeckIndex]);
+
+  // 終えたら、始める前にフォーカスのあった所（プレゼンのボタン・サムネイルなど）へ戻す（戻さないと
+  // フォーカスがページの先頭に落ち、キーボードで続けて操作できない）。最初の描画の時点で控える。
+  const [opener] = React.useState(() =>
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  React.useEffect(
+    () => () => {
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    },
+    [opener],
+  );
 
   const toggleFullscreen = () => {
     const el = rootRef.current;
@@ -205,13 +258,15 @@ export function PresentMode({
     if (grid) gridRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
   }, [grid]);
 
-  /// 一覧の中でフォーカスを動かす（左右は前後・上下は見た目で真上/真下の行の一番近い列）。
+  /// 一覧の中でフォーカスを動かす（左右は前後・上下は見た目で真上/真下の行の一番近い列・Home/End は端）。
   const moveGridFocus = React.useCallback((key: string) => {
     const buttons = Array.from(gridRef.current?.querySelectorAll<HTMLElement>("button[data-grid-index]") ?? []);
     if (buttons.length === 0) return;
     const at = Math.max(buttons.indexOf(document.activeElement as HTMLElement), 0);
     let target = at;
-    if (key === "ArrowLeft") target = at - 1;
+    if (key === "Home") target = 0;
+    else if (key === "End") target = buttons.length - 1;
+    else if (key === "ArrowLeft") target = at - 1;
     else if (key === "ArrowRight") target = at + 1;
     else {
       const from = buttons[at].getBoundingClientRect();
@@ -249,6 +304,8 @@ export function PresentMode({
 
   React.useEffect(() => {
     if (!presenter) return;
+    // 開き直した直後に、閉じていた間の古い時刻を出さない。
+    setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [presenter]);
@@ -292,7 +349,8 @@ export function PresentMode({
       }
       if (key === "Enter" && typed) {
         e.preventDefault();
-        goto(Number(typed) - 1);
+        // 打った番号はスライドに出ているページ番号（デッキ上の番号）として読む。
+        goto(shownAtOrAfter(slidesRef.current, deckRef.current, Number(typed) - 1));
         setTyped("");
         return;
       }
@@ -328,12 +386,11 @@ export function PresentMode({
           step(-1);
           break;
         case "Home":
-          e.preventDefault();
-          goto(0);
-          break;
         case "End":
           e.preventDefault();
-          goto(last);
+          // 一覧では表示中のスライドを裏で切り替えず、矢印と同じくフォーカスを端へ動かす。
+          if (grid) moveGridFocus(key);
+          else goto(key === "Home" ? 0 : last);
           break;
         case "b":
         case "B":
@@ -451,7 +508,7 @@ export function PresentMode({
                 <SlideFrame
                   slide={slides[i]}
                   theme={theme}
-                  chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
+                  chrome={chrome ? { ...chrome, page: pageOf(slides[i]) } : undefined}
                   title={`スライド ${i + 1}`}
                   className="rounded-none border-0 shadow-none"
                 />
@@ -497,7 +554,7 @@ export function PresentMode({
             <ChevronLeft className="size-5" aria-hidden />
           </ControlButton>
           <span className="min-w-[4.5rem] text-center text-sm tabular-nums text-white/80" data-testid="present-counter">
-            {typed ? `${typed}…` : `${index + 1} / ${slides.length}`}
+            {typed ? `${typed}…` : `${pageOf(slides[index])} / ${deck.length}`}
           </span>
           <ControlButton label="次のスライド" onClick={() => step(1)}>
             <ChevronRight className="size-5" aria-hidden />
@@ -541,24 +598,35 @@ export function PresentMode({
                   type="button"
                   data-grid-index={i}
                   aria-current={i === index ? "true" : undefined}
-                  aria-label={`スライド ${i + 1}`}
+                  aria-label={`スライド ${pageOf(s)}`}
                   onClick={() => {
                     goto(i);
                     setGrid(false);
                   }}
                   className={cn(
-                    "rounded-lg p-1 text-left ring-2 transition focus-visible:outline-none focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950",
-                    i === index ? "ring-[#6b8cff]" : "ring-transparent hover:ring-white/40",
+                    "rounded-lg p-1 text-left ring-2 transition focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950",
+                    // いまのスライドは色の枠で示し、フォーカス・ホバー（白）と見分けられるようにする。
+                    // フォーカス中は色の枠の外に白い線を足す。
+                    i === index
+                      ? "ring-[#6b8cff] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[5px] focus-visible:outline-white"
+                      : "ring-transparent hover:ring-white/25 focus-visible:outline-none focus-visible:ring-white",
                   )}
                 >
                   <SlideFrame
                     slide={s}
                     theme={theme}
-                    chrome={chrome ? { ...chrome, page: i + 1 } : undefined}
-                    title={`スライド ${i + 1}`}
+                    chrome={chrome ? { ...chrome, page: pageOf(s) } : undefined}
+                    title={`スライド ${pageOf(s)}`}
                     className="rounded-md border-0 ring-1 ring-white/10"
                   />
-                  <div className="mt-1.5 px-0.5 text-xs tabular-nums text-white/70">{i + 1}</div>
+                  <div
+                    className={cn(
+                      "mt-1.5 px-0.5 text-xs tabular-nums",
+                      i === index ? "font-semibold text-[#8fa8ff]" : "text-white/70",
+                    )}
+                  >
+                    {pageOf(s)}
+                  </div>
                 </button>
               ))}
             </div>
@@ -575,41 +643,72 @@ export function PresentMode({
           {/* 発表者が手元で一番見るのは「いま何枚目か」と「何分経ったか」。操作バーは止まると隠れるので、
               位置はここに常に大きく出す。 */}
           <div className="flex items-start justify-between gap-4">
-            <div>
+            <div className="min-w-0">
               <div className={PANEL_LABEL}>経過時間</div>
-              <div className="flex items-center gap-1">
-                <div className="text-3xl font-semibold tabular-nums">{formatElapsed(now - startedAt)}</div>
+              <div className="flex items-center gap-0.5">
+                <div
+                  className={cn("text-3xl font-semibold tabular-nums", pausedAt !== null && "text-white/45")}
+                  data-testid="present-elapsed"
+                >
+                  {formatElapsed((pausedAt ?? now) - startedAt)}
+                </div>
                 <button
                   type="button"
                   onClick={() => {
-                    setStartedAt(Date.now());
-                    setNow(Date.now());
+                    const t = Date.now();
+                    if (pausedAt === null) {
+                      setPausedAt(t);
+                    } else {
+                      setStartedAt((s) => s + (t - pausedAt));
+                      setPausedAt(null);
+                    }
+                    setNow(t);
+                  }}
+                  aria-label={pausedAt === null ? "経過時間を止める" : "経過時間を再開"}
+                  title={pausedAt === null ? "経過時間を止める" : "経過時間を再開"}
+                  className={TIMER_BUTTON}
+                  data-testid="present-timer-toggle"
+                >
+                  {pausedAt === null ? <Pause className="size-4" aria-hidden /> : <Play className="size-4" aria-hidden />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const t = Date.now();
+                    setStartedAt(t);
+                    setNow(t);
+                    if (pausedAt !== null) setPausedAt(t);
                   }}
                   aria-label="経過時間をリセット"
                   title="経過時間をリセット"
-                  className="rounded-md p-1.5 text-white/55 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                  className={TIMER_BUTTON}
                 >
                   <RotateCcw className="size-4" aria-hidden />
                 </button>
+              </div>
+              {/* 手元の時計（発表の持ち時間を見る）。数字の形で分かるので見出しは付けない。 */}
+              <div className="mt-1 flex items-center gap-1.5 text-sm tabular-nums text-white/60" data-testid="present-clock">
+                <Clock3 className="size-3.5" aria-hidden />
+                {formatClock(now)}
               </div>
             </div>
             <div className="text-right">
               <div className={PANEL_LABEL}>スライド</div>
               <div className="text-3xl font-semibold tabular-nums" data-testid="present-presenter-counter">
-                {index + 1}
-                <span className="text-xl font-medium text-white/50"> / {slides.length}</span>
+                {pageOf(slides[index])}
+                <span className="text-xl font-medium text-white/50"> / {deck.length}</span>
               </div>
             </div>
           </div>
           <div>
             <div className={cn(PANEL_LABEL, "mb-1.5")}>
-              {next ? `次のスライド（${index + 2}）` : "最後のスライドです"}
+              {next ? `次のスライド（${pageOf(next)}）` : "最後のスライドです"}
             </div>
             {next ? (
               <SlideFrame
                 slide={next}
                 theme={theme}
-                chrome={chrome ? { ...chrome, page: index + 2 } : undefined}
+                chrome={chrome ? { ...chrome, page: pageOf(next) } : undefined}
                 title="次のスライド"
                 className="rounded-md border-white/10"
               />
@@ -624,6 +723,30 @@ export function PresentMode({
             <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-xl leading-relaxed text-white/90">
               {slide.notes.trim() || <span className="text-sm text-white/45">ノートなし</span>}
             </div>
+          </div>
+          {/* 手元の画面でもマウスで送れるようにする（操作バーは止まると隠れる）。 */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              // 端では押せない表示にする（押しても消灯を解くなどの副作用を起こさない）。
+              onClick={() => index > 0 && step(-1)}
+              aria-disabled={index === 0}
+              className={PRESENTER_NAV}
+              data-testid="present-presenter-prev"
+            >
+              <ChevronLeft className="size-5" aria-hidden />
+              前へ
+            </button>
+            <button
+              type="button"
+              onClick={() => index < last && step(1)}
+              aria-disabled={index === last}
+              className={PRESENTER_NAV}
+              data-testid="present-presenter-next"
+            >
+              次へ
+              <ChevronRight className="size-5" aria-hidden />
+            </button>
           </div>
         </aside>
       ) : null}

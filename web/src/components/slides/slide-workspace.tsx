@@ -13,19 +13,30 @@ import { ChevronLeft, ChevronRight, Eye, Pencil, Play, TriangleAlert } from "luc
 import * as React from "react";
 import type * as Y from "yjs";
 
-import type { EditorState } from "@/components/slides/editor-bridge";
+import { CANVAS_DRAG_TYPE, type EditorState } from "@/components/slides/editor-bridge";
 import { ExportDialog } from "@/components/slides/export-dialog";
 import { PresentMode } from "@/components/slides/present-mode";
 import { SlideEditorHost, type EditorController } from "@/components/slides/slide-editor-host";
 import { LayoutGallery, SlideFilmstrip } from "@/components/slides/slide-filmstrip";
+import { readSlidesForExport } from "@/components/slides/slide-export";
 import { SlideFrame } from "@/components/slides/slide-frame";
+import { printDeck } from "@/components/slides/slide-print";
 import { SlideToolbar } from "@/components/slides/slide-toolbar";
 import { SpeakerNotes } from "@/components/slides/speaker-notes";
 import { useDeckChrome, useSlides, useSlideTheme } from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { toast } from "@/components/ui/use-toast";
+import { useSlideImageInsert } from "@/components/slides/slide-image-insert";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { addSlide, setDeckFooter, setDeckPageNumbers, setDeckTheme, setSlideBackground } from "@/lib/slides-doc";
+import {
+  addSlide,
+  readSlideHtml,
+  setDeckFooter,
+  setDeckPageNumbers,
+  setDeckTheme,
+  setSlideBackground,
+} from "@/lib/slides-doc";
 import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
 
@@ -34,8 +45,10 @@ export function useSlideOverlays() {
   const [presenting, setPresenting] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
   const onPresent = React.useCallback(() => setPresenting(true), []);
+  const [printing, setPrinting] = React.useState(false);
   const onExport = React.useCallback(() => setExporting(true), []);
-  return { presenting, setPresenting, exporting, setExporting, onPresent, onExport };
+  const onPrint = React.useCallback(() => setPrinting(true), []);
+  return { presenting, setPresenting, exporting, setExporting, printing, setPrinting, onPresent, onExport, onPrint };
 }
 
 /// 親要素に収まる最大の 16:9 の幅（px）。要素は後から現れる（エディタ不可への切替・
@@ -74,6 +87,9 @@ export function SlideWorkspace({
   onPresentingChange,
   exporting,
   onExportingChange,
+  printing = false,
+  onPrintingChange,
+  imageFolder,
 }: {
   doc: Y.Doc;
   editable: boolean;
@@ -87,6 +103,11 @@ export function SlideWorkspace({
   /// エクスポートダイアログの表示。
   exporting: boolean;
   onExportingChange: (open: boolean) => void;
+  /// PDF の書き出し（印刷ダイアログ）を始める合図。始めたら `onPrintingChange(false)` で戻す。
+  printing?: boolean;
+  onPrintingChange?: (printing: boolean) => void;
+  /// 画像をアップロードするフォルダ（スライドと同じフォルダ）。分からなければドライブの最上位に置く。
+  imageFolder?: () => Promise<string | undefined>;
 }) {
   const slides = useSlides(doc);
   const theme = useSlideTheme(doc);
@@ -98,18 +119,109 @@ export function SlideWorkspace({
   const narrowTouch = useMediaQuery("(pointer: coarse) and (max-width: 767.98px)");
   const [forceEdit, setForceEdit] = React.useState(false);
   const [editorState, setEditorState] = React.useState<EditorState | null>(null);
+  /// キャンバスを押した・Escape を押した回数（ツールバーのポップオーバーを閉じる合図）。
+  const [canvasDismiss, setCanvasDismiss] = React.useState(0);
   const controllerRef = React.useRef<EditorController | null>(null);
   const [viewerEl, setViewerEl] = React.useState<HTMLDivElement | null>(null);
   const narrow = useMediaQuery("(max-width: 767.98px)");
   const fitWidth = useFitWidth(viewerEl, narrow ? 12 : 32);
   const flushEditor = React.useCallback(() => controllerRef.current?.flush() ?? Promise.resolve(), []);
-
   // 選択の解決: 未選択/消滅時は先頭スライドへ寄せる。
   const selected = slides.find((s) => s.id === selectedId) ?? slides[0] ?? null;
+  const selectedRef = React.useRef<string | null>(null);
+  selectedRef.current = selected?.id ?? null;
+  const imageInsert = useSlideImageInsert({
+    insert: React.useCallback(
+      (node: string, alt: string, at?: string) => controllerRef.current?.insertImage(node, alt, at),
+      [],
+    ),
+    replace: React.useCallback(
+      (node: string, target: string, token: string) => {
+        // 選んでいる間に元の画像が消されていたら差し替えない（ほかの画像や新しい画像にしない）。
+        const id = selectedRef.current;
+        const html = id ? readSlideHtml(doc, id) : null;
+        if (!html?.toLowerCase().includes(target)) {
+          toast({ title: "画像を差し替えませんでした", description: "差し替える画像がスライドから消えていました。" });
+          return;
+        }
+        controllerRef.current?.replaceImage(node, token);
+      },
+      [doc],
+    ),
+    folder: imageFolder,
+    currentSlide: React.useCallback(() => selectedRef.current, []),
+  });
   const selectedIndex = selected ? slides.findIndex((s) => s.id === selected.id) : -1;
 
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
+  // 画像ファイルをキャンバスの外（一覧・ツールバーなど）へ落としても、表示中のスライドに入れる
+  // （受けないとブラウザがタブでファイルを開き、編集画面から離れてしまう）。キャンバスの中は砂箱が受ける。
+  const uploadDropped = imageInsert.uploadDropped;
+  React.useEffect(() => {
+    if (!editing) return;
+    const carries = (e: DragEvent) => {
+      const types = Array.from(e.dataTransfer?.types ?? []);
+      return types.includes("Files") && !types.includes(CANVAS_DRAG_TYPE);
+    };
+    const over = (e: DragEvent) => {
+      if (!carries(e) || e.defaultPrevented) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    };
+    const drop = (e: DragEvent) => {
+      if (!carries(e) || e.defaultPrevented) return;
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer?.files ?? []).slice(0, 5);
+      for (const f of files) void uploadDropped(f, f.name);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    };
+  }, [editing, uploadDropped]);
+
+  // PDF の書き出し: 編集中の文字を確定させてから、Yjs の最新を砂箱へ送って印刷ダイアログを開く。
+  const printSource = React.useRef({ theme, chrome, name, flushEditor });
+  React.useLayoutEffect(() => {
+    printSource.current = { theme, chrome, name, flushEditor };
+  });
+  React.useEffect(() => {
+    if (!printing) return;
+    const src = printSource.current;
+    const abort = new AbortController();
+    src
+      .flushEditor()
+      .then(() =>
+        printDeck(
+          readSlidesForExport(doc),
+          src.name,
+          src.theme.id,
+          { footer: src.chrome.footer ?? null, pageNumbers: src.chrome.pageNumbers },
+          abort.signal,
+        ),
+      )
+      .catch((e: unknown) => {
+        if (abort.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+        toast({
+          variant: "destructive",
+          title: "PDF を書き出せませんでした",
+          description: e instanceof Error ? e.message : String(e),
+        });
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) onPrintingChange?.(false);
+      });
+    // 開く前に画面を離れたら取りやめる。
+    return () => abort.abort();
+  }, [printing, doc, onPrintingChange]);
+
+  // 発表を始めたら、エディタで書きかけの文字を確定させる（発表の画面は Yjs の最新を映す）。
+  React.useEffect(() => {
+    if (presenting) void flushEditor();
+  }, [presenting, flushEditor]);
 
   // スライドが無いのにプレゼンを開いた場合は閉じる（空表示で固まらない）。
   React.useEffect(() => {
@@ -198,6 +310,7 @@ export function SlideWorkspace({
         {editing ? (
           <SlideToolbar
             state={editorState}
+            dismiss={canvasDismiss}
             controller={controllerRef}
             theme={theme}
             onThemeChange={(id) => setDeckTheme(doc, id)}
@@ -207,10 +320,25 @@ export function SlideWorkspace({
               if (patch.pageNumbers !== undefined) setDeckPageNumbers(doc, patch.pageNumbers);
             }}
             bgSwatch={bgSwatch}
+            slideBg={slideBg}
             onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
             hasSlide={Boolean(selected)}
+            image={{
+              fromDrive: () => imageInsert.pickFromDrive(),
+              fromComputer: () => imageInsert.pickFromComputer(),
+              replaceFromDrive: (target) => {
+                const token = controllerRef.current?.pinImage();
+                if (token) imageInsert.pickFromDrive({ kind: "replace", target, token });
+              },
+              replaceFromComputer: (target) => {
+                const token = controllerRef.current?.pinImage();
+                if (token) imageInsert.pickFromComputer({ kind: "replace", target, token });
+              },
+              busy: imageInsert.uploading,
+            }}
           />
         ) : null}
+        {imageInsert.elements}
 
         <div
           className={cn(
@@ -223,7 +351,7 @@ export function SlideWorkspace({
             <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
               <div className="text-center text-base font-medium">最初のスライドを追加</div>
               <div className="w-full max-w-xl">
-                <LayoutGallery theme={theme} onPick={(html) => setSelectedId(addSlide(doc, null, html))} />
+                <LayoutGallery theme={theme} onPick={(l) => setSelectedId(addSlide(doc, null, l.html))} />
               </div>
             </div>
           ) : editing ? (
@@ -235,6 +363,9 @@ export function SlideWorkspace({
               onUnavailable={() => setEditorUnavailable(true)}
               onSelection={onSelectionChange}
               onState={setEditorState}
+              onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
+              onImageFile={(file, name, at) => void imageInsert.uploadDropped(file, name, at)}
+              onCanvasPage={go}
               controllerRef={controllerRef}
             />
           ) : (
@@ -344,6 +475,7 @@ export function SlideWorkspace({
           themeId={theme.id}
           open={exporting}
           onClose={() => onExportingChange(false)}
+          prepare={flushEditor}
         />
       ) : null}
     </div>
