@@ -310,6 +310,38 @@ function boot() {
   let port: MessagePort | null = null;
   let currentId: string | null = null;
   let editable = true;
+  /// 元に戻すの履歴を空にするたびに増える世代（親は、これが変われば履歴が作り直されたと分かる）。
+  /// 砂箱を作り直すと 0 からやり直さないよう、乱数から始める（前の砂箱の控えと取り違えない）。
+  let historyEpoch = Math.floor(Math.random() * 1e9);
+  const clearHistory = () => {
+    editor.UndoManager.clear();
+    historyEpoch += 1;
+  };
+  // ⌘Z・⇧⌘Z は親に決めさせる（スライドの追加・削除・並べ替えなどデッキの操作は親の履歴にあり、
+  // どちらを先に戻すかは親が 2 つの履歴を並べて決める）。GrapesJS の既定の割り当ては外す。
+  editor.Keymaps.remove("core:undo");
+  editor.Keymaps.remove("core:redo");
+  const historyKey = (ev: KeyboardEvent) => {
+    if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
+    const mod = ev.metaKey || ev.ctrlKey;
+    if (!mod || ev.altKey) return;
+    // ラテン文字以外の配列でも効くよう、物理キーでも見る。
+    const key = ev.key.toLowerCase();
+    let op: "undo" | "redo" | null = null;
+    if (key === "z" || ev.code === "KeyZ") op = ev.shiftKey ? "redo" : "undo";
+    else if ((key === "y" || ev.code === "KeyY") && ev.ctrlKey && !ev.shiftKey) op = "redo";
+    // 文字を書いている最中は、ブラウザの文字の取り消しに任せる（従来どおり）。
+    if (!op || rteEditing()) return;
+    ev.preventDefault();
+    // 状態は少し遅らせて送っている。直前の操作を親が見落とさないよう、先にいまの状態を送る。
+    pushStateNow();
+    send({ type: "history", op });
+  };
+  // GrapesJS はキャンバスのキー操作を、写した事象（`_parentEvent` 付き）として外側の文書へも送る。
+  // キャンバスの分はキャンバスの文書で受けるので、写しは数えない（1 回の ⌘Z で 2 つ戻さない）。
+  document.addEventListener("keydown", (ev) => {
+    if (!(ev as KeyboardEvent & { _parentEvent?: Event })._parentEvent) historyKey(ev);
+  });
 
   // デッキの枠を描き直す（枠の出し方はスライドの最上位のレイアウトで決まる）。
   let chrome: SlideChrome | undefined;
@@ -489,7 +521,13 @@ function boot() {
   /// 選択要素の計算済みスタイルから、ツールバーに出す書式の状態を読む。
   const readState = (): EditorState => {
     const um = editor.UndoManager;
-    const base = { canUndo: um.hasUndo(), canRedo: um.hasRedo(), editable, overflow: measureOverflow() };
+    const base = {
+      canUndo: um.hasUndo(),
+      canRedo: um.hasRedo(),
+      history: { epoch: historyEpoch, pointer: um.getPointer() },
+      editable,
+      overflow: measureOverflow(),
+    };
     const cmp = editor.getSelected();
     const el = cmp?.getEl() as HTMLElement | undefined;
     if (!cmp || !el || !el.ownerDocument?.defaultView) return { ...base, selection: null };
@@ -534,6 +572,13 @@ function boot() {
   };
 
   let stateTimer: number | null = null;
+  const pushStateNow = () => {
+    if (stateTimer !== null) {
+      window.clearTimeout(stateTimer);
+      stateTimer = null;
+    }
+    if (port) send({ type: "state", state: readState() });
+  };
   const pushState = () => {
     if (stateTimer !== null) return;
     stateTimer = window.setTimeout(() => {
@@ -698,6 +743,7 @@ function boot() {
     // キャンバスの中のクリック・Escape は親の文書に届かない。親のツールバーのポップオーバーを閉じさせる。
     doc.addEventListener("pointerdown", dismiss, true);
     doc.addEventListener("keydown", dismissOnEscape, true);
+    doc.addEventListener("keydown", historyKey);
     watchTableKeys(doc, editor, { editable: () => editable });
   };
   editor.on("canvas:frame:load", watchCanvasDoc);
@@ -769,7 +815,9 @@ function boot() {
     if (view?.disableEditing) await view.disableEditing();
   };
 
-  const flushCurrent = async () => {
+  /// `keepSelection` は選択を外さない（元に戻す前に保存待ちの本文だけを送る。書いている途中の文字は
+  /// 親が先に確定させている）。
+  const flushCurrent = async (keepSelection = false) => {
     // 送っていない変更（保存待ち・書いている最中の文字）が無ければ送らない（変更の無いスライドを
     // エディタの書き出しで上書きしない）。
     const takePending = () => {
@@ -780,9 +828,13 @@ function boot() {
     };
     let dirty = takePending() || rteEditing();
     if (!currentId || applyingRemote) return;
-    await commitRte();
-    editor.select(undefined);
-    await new Promise((r) => window.setTimeout(r, 30));
+    if (keepSelection) {
+      if (rteEditing()) await commitRte();
+    } else {
+      await commitRte();
+      editor.select(undefined);
+    }
+    if (dirty || !keepSelection) await new Promise((r) => window.setTimeout(r, 30));
     dirty = takePending() || dirty;
     if (currentId && dirty) send({ type: "slide:changed", id: currentId, html: currentHtml() });
   };
@@ -1045,7 +1097,7 @@ function boot() {
           protectStructure();
           images.apply();
           // スライド切替・リモート反映で元に戻す履歴を跨がせない（別スライドの操作を戻さない）。
-          editor.UndoManager.clear();
+          clearHistory();
           // 選択を引き継ぐ。id を持たない要素（ほとんどの部品）は、同じ位置に同じ種類の要素が
           // あればそれを選び直す（共同編集の反映で、開いているグラフの表などが選択を見失わない）。
           const again =
@@ -1090,7 +1142,7 @@ function boot() {
         currentId = null;
         editor.setComponents("");
         applyChrome();
-        editor.UndoManager.clear();
+        clearHistory();
         pushState();
         break;
       }
@@ -1213,7 +1265,7 @@ function boot() {
         break;
       }
       case "flush":
-        await flushCurrent();
+        await flushCurrent(msg.keepSelection === true);
         send({ type: "flushed" });
         break;
       case "export:run": {

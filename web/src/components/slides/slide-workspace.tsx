@@ -29,14 +29,15 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { toast } from "@/components/ui/use-toast";
 import { useSlideImageInsert } from "@/components/slides/slide-image-insert";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { useDeckHistory } from "@/components/slides/use-deck-history";
+import { readSlideHtml } from "@/lib/slides-doc";
 import {
-  addSlide,
-  readSlideHtml,
-  setDeckFooter,
-  setDeckPageNumbers,
-  setDeckTheme,
-  setSlideBackground,
-} from "@/lib/slides-doc";
+  addSlideStep,
+  setDeckFooterStep,
+  setDeckPageNumbersStep,
+  setDeckThemeStep,
+  setSlideBackgroundStep,
+} from "@/lib/slides/deck-steps";
 import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
 import { layoutOf } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
@@ -152,6 +153,21 @@ export function SlideWorkspace({
     folder: imageFolder,
     currentSlide: React.useCallback(() => selectedRef.current, []),
   });
+  const deckHistory = useDeckHistory({
+    editorState,
+    controllerRef,
+    flush: flushEditor,
+    select: setSelectedId,
+    resetKey: doc,
+  });
+  const onEditorState = deckHistory.onEditorState;
+  const onState = React.useCallback(
+    (state: EditorState) => {
+      onEditorState(state);
+      setEditorState(state);
+    },
+    [onEditorState],
+  );
   const selectedIndex = selected ? slides.findIndex((s) => s.id === selected.id) : -1;
   // レイアウトの一覧の印。選んだ直後は選んだものに付ける。組み直しは図表・表をそのまま持ち越すので、
   // HTML からの推定（layoutOf）では 表と内訳表・白紙と見出しと箇条書き などを見分けられない。
@@ -258,6 +274,41 @@ export function SlideWorkspace({
     [slides, selectedIndex],
   );
 
+  // ⌘Z・⇧⌘Z（⌃Y）: 一覧・ツールバーなど入力欄の外では、エディタとデッキの操作の履歴で戻す
+  // （キャンバスの中の ⌘Z は砂箱から届く）。入力欄・ダイアログ・メニューの中はそれぞれに任せる。
+  const historyKeys = React.useRef(deckHistory);
+  historyKeys.current = deckHistory;
+  React.useEffect(() => {
+    if (presenting || !editing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || !(e.metaKey || e.ctrlKey) || e.altKey) return;
+      // ラテン文字以外の配列でも効くよう、物理キーでも見る。
+      const z = e.key.toLowerCase() === "z" || e.code === "KeyZ";
+      const y = e.key.toLowerCase() === "y" || e.code === "KeyY";
+      const redo = (z && e.shiftKey) || (y && e.ctrlKey && !e.shiftKey);
+      if (!z && !redo) return;
+      // スライドの一覧（listbox）の上では戻す。ほかの入力欄・一覧・ダイアログ・メニューはそれぞれに任せる。
+      const t = e.target;
+      const inStrip = t instanceof HTMLElement && t.closest('[data-testid="slide-filmstrip"]') !== null;
+      if (!inStrip && isTypingTarget(t)) return;
+      e.preventDefault();
+      if (redo) historyKeys.current.redo();
+      else historyKeys.current.undo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editing, presenting]);
+
+  // エディタが外れたら（スライドが 0 枚・閲覧に切り替えた）、前のエディタの状態を捨てる（押しても何も
+  // 起きない「元に戻す」を出さない・古い履歴の位置で戻す先を決めない）。
+  const hostShown = editing && slides.length > 0;
+  const resetEditor = deckHistory.resetEditor;
+  React.useEffect(() => {
+    if (hostShown) return;
+    resetEditor();
+    setEditorState(null);
+  }, [hostShown, resetEditor]);
+
   // 作業面のキー操作: 閲覧中は ←/→、編集中も PageUp/PageDown でスライドを送る。
   React.useEffect(() => {
     if (presenting) return;
@@ -304,6 +355,8 @@ export function SlideWorkspace({
           theme={theme}
           chrome={chrome}
           onFlush={flushEditor}
+          onStep={deckHistory.record}
+          onUndoStep={deckHistory.undoStep}
         />
 
         {/* 作業面 */}
@@ -338,15 +391,16 @@ export function SlideWorkspace({
               dismiss={canvasDismiss}
               controller={controllerRef}
               theme={theme}
-              onThemeChange={(id) => setDeckTheme(doc, id)}
+              onThemeChange={(id) => deckHistory.record(setDeckThemeStep(doc, id))}
               chrome={chrome}
               onChromeChange={(patch) => {
-                if (patch.footer !== undefined) setDeckFooter(doc, patch.footer);
-                if (patch.pageNumbers !== undefined) setDeckPageNumbers(doc, patch.pageNumbers);
+                if (patch.footer !== undefined) deckHistory.record(setDeckFooterStep(doc, patch.footer));
+                if (patch.pageNumbers !== undefined) deckHistory.record(setDeckPageNumbersStep(doc, patch.pageNumbers));
               }}
+              undoRedo={{ canUndo: deckHistory.canUndo, canRedo: deckHistory.canRedo, undo: deckHistory.undo, redo: deckHistory.redo }}
               bgSwatch={bgSwatch}
               slideBg={slideBg}
-              onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
+              onSlideBgChange={(color) => selected && deckHistory.record(setSlideBackgroundStep(doc, selected.id, color))}
               hasSlide={Boolean(selected)}
               currentLayout={currentLayout}
               onRelayout={(layout) => selected && setPicked({ id: selected.id, layout, before: selected.html })}
@@ -386,7 +440,14 @@ export function SlideWorkspace({
               <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
                 <div className="text-center text-base font-medium">最初のスライドを追加</div>
                 <div className="w-full max-w-xl">
-                  <LayoutGallery theme={theme} onPick={(l) => setSelectedId(addSlide(doc, null, l.html))} />
+                  <LayoutGallery
+                    theme={theme}
+                    onPick={(l) => {
+                      const { id, step } = addSlideStep(doc, null, l.html, null);
+                      deckHistory.record(step);
+                      setSelectedId(id);
+                    }}
+                  />
                 </div>
               </div>
             ) : editing ? (
@@ -397,7 +458,8 @@ export function SlideWorkspace({
                 chrome={{ ...chrome, page: selectedIndex + 1 }}
                 onUnavailable={() => setEditorUnavailable(true)}
                 onSelection={onSelectionChange}
-                onState={setEditorState}
+                onState={onState}
+                onHistory={(op) => (op === "undo" ? deckHistory.undo() : deckHistory.redo())}
                 onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
                 onImageFile={(file, name, place) => void imageInsert.uploadDropped(file, name, place)}
                 onPickImage={(slot) => imageInsert.pickForSlot(slot)}

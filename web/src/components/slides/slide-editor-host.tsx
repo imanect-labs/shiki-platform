@@ -65,7 +65,8 @@ export interface EditorController {
   /// 選択中のセルの位置で、表の行・列を足す・消す。
   table: (op: TableOp) => void;
   /// 編集中（RTE 未確定）の内容を確定して Yjs へ書き込み終えるまで待つ（複製・削除の前）。
-  flush: () => Promise<void>;
+  /// `keepSelection` は選択を外さずに保存待ちの本文だけを送る（元に戻す前）。
+  flush: (opts?: { keepSelection?: boolean }) => Promise<void>;
 }
 
 /// flush の応答（slide:changed）を待つ上限。砂箱が応えなくても操作は止めない。
@@ -100,6 +101,7 @@ export function SlideEditorHost({
   onState,
   onCanvasDismiss,
   onCanvasPage,
+  onHistory,
   onImageFile,
   onPickImage,
   controllerRef,
@@ -122,6 +124,8 @@ export function SlideEditorHost({
   onCanvasDismiss?: () => void;
   /// キャンバスで PageUp / PageDown を押した（前・次のスライドへ送る）。
   onCanvasPage?: (delta: -1 | 1) => void;
+  /// キャンバスで ⌘Z / ⇧⌘Z を押した（デッキの操作と合わせて、どちらを戻すかは親が決める）。
+  onHistory?: (op: "undo" | "redo") => void;
   /// キャンバスへ画像ファイルを貼り付けた・ドロップした（中身は未検証。受け手が確かめてから上げる）。
   /// `place` は砂箱が覚えた入れる位置・空の画像の枠の合札（insertImage にそのまま返す）。
   onImageFile?: (file: Blob, name: string, place: ImagePlace) => void;
@@ -150,6 +154,8 @@ export function SlideEditorHost({
   onCanvasDismissRef.current = onCanvasDismiss;
   const onCanvasPageRef = React.useRef(onCanvasPage);
   onCanvasPageRef.current = onCanvasPage;
+  const onHistoryRef = React.useRef(onHistory);
+  onHistoryRef.current = onHistory;
   const onImageFileRef = React.useRef(onImageFile);
   onImageFileRef.current = onImageFile;
   const onPickImageRef = React.useRef(onPickImage);
@@ -220,6 +226,9 @@ export function SlideEditorHost({
             break;
           case "canvas:page":
             onCanvasPageRef.current?.(msg.delta);
+            break;
+          case "history":
+            onHistoryRef.current?.(msg.op);
             break;
           case "state": {
             // 砂箱は編集中に数十 ms ごとに状態を送る。中身が同じなら親を描き直させない。
@@ -347,12 +356,12 @@ export function SlideEditorHost({
       fitFigure: () => send({ type: "figure:fit" }),
       chartData: (rows, base) => send({ type: "figure:data", rows, base }),
       table: (op) => send({ type: "table", op }),
-      flush: () =>
+      flush: (opts) =>
         new Promise<void>((resolve) => {
           if (!bridgeRef.current || !ready) return resolve();
           flushWaitersRef.current.push(resolve);
           window.setTimeout(resolve, FLUSH_TIMEOUT_MS);
-          send({ type: "flush" });
+          send({ type: "flush", keepSelection: opts?.keepSelection });
         }),
     };
     return () => {

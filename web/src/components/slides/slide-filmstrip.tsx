@@ -5,7 +5,7 @@
 /// - PC は縦一列（番号＋サムネイル）、スマホは横スクロール。
 /// - 編集可能なら: ドラッグで並べ替え（挿入位置に線を出す）・各サムネイルの ⋯ メニュー
 ///   （下に追加・複製・前後へ移動・削除）・下端の「新しいスライド」（レイアウトを選んで追加）。
-/// - キーボード（サムネイルにフォーカス）: ↑↓ で選択、⌥↑↓ で移動、⌘D で複製、Delete で削除。
+/// - キーボード（サムネイルにフォーカス）: ↑↓ で選択、⌥↑↓（⌘↑↓）で移動、⌘D で複製、Delete で削除。
 ///   削除はトーストの「元に戻す」で戻せる。
 
 import {
@@ -40,18 +40,18 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { toast } from "@/components/ui/use-toast";
 import { shortcutLabel, useModKeyLabel } from "@/hooks/use-mod-key";
 import type { SlideData } from "@/lib/slides-api";
-import {
-  addSlide,
-  duplicateSlide,
-  insertSlides,
-  moveSlideTo,
-  readSlideById,
-  removeSlide,
-  restoreSlide,
-  setSlideHidden,
-} from "@/lib/slides-doc";
+import { readSlideById } from "@/lib/slides-doc";
 import { decodeSlidesClip, encodeSlidesClip, SLIDES_CLIP_MIME } from "@/lib/slides/clipboard";
+import {
+  addSlideStep,
+  duplicateSlideStep,
+  insertSlidesStep,
+  moveSlideStep,
+  removeSlideStep,
+  setSlideHiddenStep,
+} from "@/lib/slides/deck-steps";
 import type { SlideTheme } from "@/lib/slides/design";
+import type { DeckStep } from "@/lib/slides/history";
 import { layoutPreviewHtml, SLIDE_LAYOUTS, type SlideLayout } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
 
@@ -127,6 +127,8 @@ function SlideFilmstripImpl({
   theme,
   chrome,
   onFlush,
+  onStep,
+  onUndoStep,
 }: {
   doc: Y.Doc;
   slides: SlideData[];
@@ -138,6 +140,10 @@ function SlideFilmstripImpl({
   chrome?: DeckChrome;
   /// 編集中のスライドの未確定の編集を確定させる（複製・削除がその内容を写すため）。
   onFlush?: () => Promise<void>;
+  /// 一覧での操作（追加・削除・複製・並べ替え・非表示・貼り付け）を、元に戻す履歴へ積む。
+  onStep?: (step: DeckStep | null) => void;
+  /// 指定の操作だけを戻す（削除の通知の「元に戻す」）。
+  onUndoStep?: (step: DeckStep) => void;
 }) {
   const modKey = useModKeyLabel();
   const stripRef = React.useRef<HTMLDivElement>(null);
@@ -177,7 +183,8 @@ function SlideFilmstripImpl({
   };
 
   const add = (afterId: string | null, html?: string) => {
-    const id = addSlide(doc, afterId, html);
+    const { id, step } = addSlideStep(doc, afterId, html, selectedId);
+    onStep?.(step);
     onSelect(id);
     return id;
   };
@@ -222,9 +229,10 @@ function SlideFilmstripImpl({
   const removeNow = async (id: string) => {
     await settle(id);
     // 位置・元に戻す用の控え（確定後の本文）・隣は、消す瞬間の文書から取る。
-    const removed = removeSlide(doc, id);
+    const removed = removeSlideStep(doc, id);
     if (!removed) return;
-    const { index, slide, neighbor } = removed;
+    const { index, neighbor, step } = removed;
+    onStep?.(step);
     // 消したら隣（次、無ければ前）を選ぶ。
     if (neighbor) onSelect(neighbor);
     removeToastRef.current?.dismiss();
@@ -236,8 +244,7 @@ function SlideFilmstripImpl({
             type="button"
             className="-my-1 ml-auto shrink-0 rounded-md px-2 py-1 text-sm font-semibold text-primary hover:bg-accent"
             onClick={() => {
-              restoreSlide(doc, index, slide);
-              onSelect(slide.id);
+              onUndoStep?.(step);
               t.dismiss();
             }}
             data-testid="slide-undo-remove"
@@ -252,18 +259,20 @@ function SlideFilmstripImpl({
 
   const duplicate = async (id: string) => {
     await settle(id);
-    const next = duplicateSlide(doc, id);
-    if (next) onSelect(next);
-    return next;
+    const done = duplicateSlideStep(doc, id);
+    if (!done) return null;
+    onStep?.(done.step);
+    onSelect(done.id);
+    return done.id;
   };
 
   const toggleHidden = (slide: SlideData) => {
-    setSlideHidden(doc, slide.id, !slide.hidden);
+    onStep?.(setSlideHiddenStep(doc, slide.id, !slide.hidden));
     focusThumb(slide.id);
   };
 
   const move = (id: string, to: number) => {
-    moveSlideTo(doc, id, to);
+    onStep?.(moveSlideStep(doc, id, to));
     focusThumb(id);
   };
 
@@ -271,7 +280,9 @@ function SlideFilmstripImpl({
     const mod = e.metaKey || e.ctrlKey;
     const prevKey = e.key === "ArrowUp" || e.key === "ArrowLeft";
     const nextKey = e.key === "ArrowDown" || e.key === "ArrowRight";
-    if ((prevKey || nextKey) && e.altKey && editable) {
+    // ⌥↑↓ と ⌘↑↓（Google スライドと同じ）で並べ替える。修飾キー付きの矢印で選択だけ動かすと、
+    // 続く Delete が別のスライドに掛かる。
+    if ((prevKey || nextKey) && (e.altKey || mod) && editable) {
       e.preventDefault();
       move(slide.id, index + (prevKey ? -1 : 1));
       return;
@@ -439,7 +450,8 @@ function SlideFilmstripImpl({
       toast({ description: "スライドを貼り付けられませんでした" });
       return;
     }
-    const ids = insertSlides(doc, thumbIdOf(el) ?? selectedId, items);
+    const { ids, step } = insertSlidesStep(doc, thumbIdOf(el) ?? selectedId, items, selectedId);
+    onStep?.(step);
     const first = ids[0];
     if (first) {
       onSelect(first);
