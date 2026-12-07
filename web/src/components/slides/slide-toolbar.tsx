@@ -57,9 +57,16 @@ import {
 import * as React from "react";
 
 import type { EditorController } from "@/components/slides/slide-editor-host";
-import { keepCanvasFocus, type EditorState, type TextKind } from "@/components/slides/editor-bridge";
+import {
+  keepCanvasFocus,
+  type EditorState,
+  type TextKind,
+} from "@/components/slides/editor-bridge";
 import { FigureControl } from "@/components/slides/slide-figure-control";
-import { ImageAltControl, ImageReplaceControl } from "@/components/slides/slide-image-alt";
+import {
+  ImageAltControl,
+  ImageReplaceControl,
+} from "@/components/slides/slide-image-alt";
 import { LayoutGallery } from "@/components/slides/slide-filmstrip";
 import { TableControl } from "@/components/slides/slide-table-control";
 import type { DeckChrome } from "@/components/slides/use-slides";
@@ -77,10 +84,23 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { FOOTER_MAX_CHARS, SLIDE_THEMES, type SlideTheme } from "@/lib/slides/design";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import {
+  FOOTER_MAX_CHARS,
+  SLIDE_THEMES,
+  type SlideTheme,
+} from "@/lib/slides/design";
 import { INSERT_BLOCKS } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
 import { shortcutLabel, useModKeyLabel } from "@/hooks/use-mod-key";
@@ -113,13 +133,30 @@ const INSERT_GROUPS: readonly (readonly string[])[] = [
   ["heading", "subheading", "text", "list", "numbered"],
   ["card", "stat", "columns", "table", "quote"],
 ];
-const INSERT_SUBMENUS: readonly { label: string; icon: LucideIcon; ids: readonly string[]; testId: string }[] = [
-  { label: "強調", icon: PanelTop, ids: ["heading-bar", "statement", "takeaway"], testId: "slide-insert-emphasis" },
-  { label: "図", icon: ChartColumn, ids: ["chart", "hbars", "gantt", "breakdown"], testId: "slide-insert-figures" },
+const INSERT_SUBMENUS: readonly {
+  label: string;
+  icon: LucideIcon;
+  ids: readonly string[];
+  testId: string;
+}[] = [
+  {
+    label: "強調",
+    icon: PanelTop,
+    ids: ["heading-bar", "statement", "takeaway"],
+    testId: "slide-insert-emphasis",
+  },
+  {
+    label: "図",
+    icon: ChartColumn,
+    ids: ["chart", "hbars", "gantt", "breakdown"],
+    testId: "slide-insert-figures",
+  },
 ];
 /// 上のどれにも入れていないブロック（タグ・区切り線など）。新しいブロックがメニューから漏れないよう残りを並べる。
 const INSERT_TAIL: readonly string[] = INSERT_BLOCKS.map((b) => b.id).filter(
-  (id) => !INSERT_GROUPS.some((g) => g.includes(id)) && !INSERT_SUBMENUS.some((m) => m.ids.includes(id)),
+  (id) =>
+    !INSERT_GROUPS.some((g) => g.includes(id)) &&
+    !INSERT_SUBMENUS.some((m) => m.ids.includes(id)),
 );
 
 const TEXT_KINDS: { tag: TextKind; label: string; icon: LucideIcon }[] = [
@@ -130,22 +167,48 @@ const TEXT_KINDS: { tag: TextKind; label: string; icon: LucideIcon }[] = [
 ];
 
 /// 文字の揃え（`match` は要素の text-align の値のうち、その揃えとみなすもの）。
-const TEXT_ALIGNS: { value: string; label: string; icon: LucideIcon; match: string[] }[] = [
+const TEXT_ALIGNS: {
+  value: string;
+  label: string;
+  icon: LucideIcon;
+  match: string[];
+}[] = [
   { value: "left", label: "左揃え", icon: AlignLeft, match: ["left", "start"] },
   { value: "center", label: "中央揃え", icon: AlignCenter, match: ["center"] },
-  { value: "right", label: "右揃え", icon: AlignRight, match: ["right", "end"] },
+  {
+    value: "right",
+    label: "右揃え",
+    icon: AlignRight,
+    match: ["right", "end"],
+  },
 ];
 
-const FONT_SIZES = [14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 44, 48, 56, 64, 72, 88, 96, 120];
+const FONT_SIZES = [
+  14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 44, 48, 56, 64, 72, 88, 96, 120,
+];
 
 /// 色の候補（テーマの色は CSS 変数で指定し、テーマを替えると追従する）。
-function themeSwatches(theme: SlideTheme): { label: string; value: string; display: string }[] {
+function themeSwatches(
+  theme: SlideTheme,
+): { label: string; value: string; display: string }[] {
   return [
-    { label: "見出しの色", value: "var(--slide-heading)", display: theme.heading },
+    {
+      label: "見出しの色",
+      value: "var(--slide-heading)",
+      display: theme.heading,
+    },
     { label: "本文の色", value: "var(--slide-fg)", display: theme.fg },
-    { label: "アクセント", value: "var(--slide-accent)", display: theme.accent },
+    {
+      label: "アクセント",
+      value: "var(--slide-accent)",
+      display: theme.accent,
+    },
     { label: "補助の色", value: "var(--slide-muted)", display: theme.muted },
-    { label: "淡いアクセント", value: "var(--slide-accent-soft)", display: theme.accentSoft },
+    {
+      label: "淡いアクセント",
+      value: "var(--slide-accent-soft)",
+      display: theme.accentSoft,
+    },
     { label: "面の色", value: "var(--slide-surface)", display: theme.surface },
   ];
 }
@@ -211,7 +274,11 @@ function ToolButton({
       </TooltipTrigger>
       <TooltipContent side="bottom">
         {label}
-        {shortcut ? <span className="ml-2 opacity-60">{shortcutLabel(shortcut, mod)}</span> : null}
+        {shortcut ? (
+          <span className="ml-2 opacity-60">
+            {shortcutLabel(shortcut, mod)}
+          </span>
+        ) : null}
       </TooltipContent>
     </Tooltip>
   );
@@ -224,9 +291,14 @@ export function colorKey(value: string | null | undefined): string | null {
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(v);
   if (hex) {
     const h = hex[1];
-    return h.length === 3 ? `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}` : `#${h}`;
+    return h.length === 3
+      ? `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`
+      : `#${h}`;
   }
-  const rgb = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(v);
+  const rgb =
+    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(
+      v,
+    );
   if (!rgb || (rgb[4] !== undefined && Number(rgb[4]) < 1)) return null;
   const parts = rgb.slice(1, 4).map(Number);
   if (parts.some((n) => n > 255)) return null;
@@ -235,7 +307,9 @@ export function colorKey(value: string | null | undefined): string | null {
 
 /// 見本の上に重ねる印の色（明るい色には濃い印、暗い色には白い印）。
 function markColor(key: string): string {
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(key.slice(i, i + 2), 16) / 255);
+  const [r, g, b] = [1, 3, 5].map(
+    (i) => parseInt(key.slice(i, i + 2), 16) / 255,
+  );
   return 0.299 * r + 0.587 * g + 0.114 * b > 0.6 ? "#0f172a" : "#ffffff";
 }
 
@@ -272,7 +346,11 @@ function AlignMenu({
         </TooltipTrigger>
         <TooltipContent side="bottom">揃え</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="start" className="w-40" onCloseAutoFocus={(e) => e.preventDefault()}>
+      <DropdownMenuContent
+        align="start"
+        className="w-40"
+        onCloseAutoFocus={(e) => e.preventDefault()}
+      >
         {TEXT_ALIGNS.map((a) => (
           <DropdownMenuCheckboxItem
             key={a.value}
@@ -320,7 +398,11 @@ function PanelTrigger({
       variant="ghost"
       size="sm"
       aria-label={compact ? label : undefined}
-      className={cn("h-8 shrink-0 gap-1.5 text-[13px]", compact ? "px-2" : "px-2.5", className)}
+      className={cn(
+        "h-8 shrink-0 gap-1.5 text-[13px]",
+        compact ? "px-2" : "px-2.5",
+        className,
+      )}
       {...props}
     >
       {children}
@@ -349,7 +431,9 @@ function useOverflow(ref: React.RefObject<HTMLDivElement | null>) {
     if (!el) return;
     const left = el.scrollLeft > 1;
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-    setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
+    setEdges((e) =>
+      e.left === left && e.right === right ? e : { left, right },
+    );
   }, [ref]);
   React.useEffect(() => {
     const el = ref.current;
@@ -376,21 +460,35 @@ function moveToolbarFocus(e: React.KeyboardEvent<HTMLDivElement>) {
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
   const from = e.target;
-  if (!(from instanceof HTMLButtonElement) || !e.currentTarget.contains(from)) return;
+  if (!(from instanceof HTMLButtonElement) || !e.currentTarget.contains(from))
+    return;
   const items = Array.from(
-    e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled):not([tabindex='-1'])"),
+    e.currentTarget.querySelectorAll<HTMLButtonElement>(
+      "button:not(:disabled):not([tabindex='-1'])",
+    ),
   );
   const at = items.indexOf(from);
   if (at < 0 || items.length === 0) return;
   const n = items.length;
-  const to = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (at + (e.key === "ArrowRight" ? 1 : -1) + n) % n;
+  const to =
+    e.key === "Home"
+      ? 0
+      : e.key === "End"
+        ? n - 1
+        : (at + (e.key === "ArrowRight" ? 1 : -1) + n) % n;
   e.preventDefault();
   items[to].focus();
 }
 
 /// 流れて隠れた側へ送るボタン（列の端に重ねる）。キーボードでは各ボタンへの移動で列が送られるので、
 /// タブ順には入れない。
-function ScrollNudge({ side, onClick }: { side: "left" | "right"; onClick: () => void }) {
+function ScrollNudge({
+  side,
+  onClick,
+}: {
+  side: "left" | "right";
+  onClick: () => void;
+}) {
   const Icon = side === "left" ? ChevronLeft : ChevronRight;
   return (
     <button
@@ -410,7 +508,9 @@ function ScrollNudge({ side, onClick }: { side: "left" | "right"; onClick: () =>
   );
 }
 
-const Divider = () => <div className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />;
+const Divider = () => (
+  <div className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />
+);
 
 /// 色見本のグリッド（テーマ色＋標準色＋なし）。いまの色（current）と同じ見本に印を付ける
 /// （同じ色の見本が複数あれば最初の 1 つだけ。テーマ色を先に見る）。
@@ -433,23 +533,40 @@ function ColorGrid({
   const key = colorKey(current);
   const swatches = themeSwatches(theme);
   const hit = key
-    ? (swatches.find((s) => colorKey(s.display) === key)?.value ?? STANDARD_COLORS.find((c) => colorKey(c) === key))
+    ? (swatches.find((s) => colorKey(s.display) === key)?.value ??
+      STANDARD_COLORS.find((c) => colorKey(c) === key))
     : undefined;
   return (
     <div className="space-y-3" data-testid={testId}>
       <div>
-        <div className="mb-1.5 text-xs font-medium text-muted-foreground">テーマ</div>
+        <div className="mb-1.5 text-xs font-medium text-muted-foreground">
+          テーマ
+        </div>
         <div className="grid grid-cols-6 gap-1.5">
           {themeSwatches(theme).map((s) => (
-            <Swatch key={s.value} label={s.label} color={s.display} selected={hit === s.value} onClick={() => onPick(s.value)} />
+            <Swatch
+              key={s.value}
+              label={s.label}
+              color={s.display}
+              selected={hit === s.value}
+              onClick={() => onPick(s.value)}
+            />
           ))}
         </div>
       </div>
       <div>
-        <div className="mb-1.5 text-xs font-medium text-muted-foreground">標準</div>
+        <div className="mb-1.5 text-xs font-medium text-muted-foreground">
+          標準
+        </div>
         <div className="grid grid-cols-6 gap-1.5">
           {STANDARD_COLORS.map((c) => (
-            <Swatch key={c} label={c} color={c} selected={hit === c} onClick={() => onPick(c)} />
+            <Swatch
+              key={c}
+              label={c}
+              color={c}
+              selected={hit === c}
+              onClick={() => onPick(c)}
+            />
           ))}
         </div>
       </div>
@@ -458,10 +575,20 @@ function ColorGrid({
           type="button"
           variant="outline"
           size="sm"
-          className="w-full"
+          // いまの状態なら押しても変わらないので押せなくするが、薄くはしない（押せないボタンではなく
+          // 「いまこれ」の印として見せる。色見本の選択と同じくチェックを付ける）。
+          className={cn(
+            "w-full",
+            noneActive &&
+              "disabled:opacity-100 border-primary/50 text-foreground",
+          )}
           disabled={noneActive}
+          aria-pressed={noneActive}
           onClick={() => onPick(null)}
         >
+          {noneActive ? (
+            <Check className="size-3.5" strokeWidth={3} aria-hidden />
+          ) : null}
           {noneLabel}
         </Button>
       ) : null}
@@ -471,10 +598,13 @@ function ColorGrid({
 
 /// 色のポップオーバーを開いたら、いまの色の見本へフォーカスを置く（無ければポップオーバー自体）。
 /// 既定の「最初の見本」へ置くと、そのフォーカス枠が選択の印と見分けにくい。
+/// 押せない印（テーマの背景のままの「戻す」）にはフォーカスが乗らないので飛ばす。
 function focusCurrentSwatch(e: Event) {
   e.preventDefault();
   const root = e.currentTarget as HTMLElement | null;
-  const current = root?.querySelector<HTMLElement>('[aria-pressed="true"]');
+  const current = root?.querySelector<HTMLElement>(
+    '[aria-pressed="true"]:not(:disabled)',
+  );
   (current ?? root)?.focus();
 }
 
@@ -505,14 +635,25 @@ function Swatch({
       style={{ background: color }}
     >
       {selected ? (
-        <Check className="size-3.5" strokeWidth={3} style={{ color: key ? markColor(key) : undefined }} aria-hidden />
+        <Check
+          className="size-3.5"
+          strokeWidth={3}
+          style={{ color: key ? markColor(key) : undefined }}
+          aria-hidden
+        />
       ) : null}
     </button>
   );
 }
 
 /// テーマの見本（ミニプレビュー）。
-export function ThemePreview({ theme, className }: { theme: SlideTheme; className?: string }) {
+export function ThemePreview({
+  theme,
+  className,
+}: {
+  theme: SlideTheme;
+  className?: string;
+}) {
   return (
     <div
       className={cn(
@@ -522,16 +663,28 @@ export function ThemePreview({ theme, className }: { theme: SlideTheme; classNam
       style={{ background: theme.bg }}
       aria-hidden
     >
-      <div className="absolute left-[10%] top-[20%] h-[5%] w-[16%] rounded-full" style={{ background: theme.accent }} />
+      <div
+        className="absolute left-[10%] top-[20%] h-[5%] w-[16%] rounded-full"
+        style={{ background: theme.accent }}
+      />
       <div
         className="absolute left-[10%] top-[32%] text-[11px] font-bold leading-none"
         style={{ color: theme.heading, fontFamily: theme.fontHeading }}
       >
         タイトル
       </div>
-      <div className="absolute left-[10%] top-[64%] h-[5%] w-[55%] rounded-full" style={{ background: theme.muted, opacity: 0.5 }} />
-      <div className="absolute left-[10%] top-[76%] h-[5%] w-[40%] rounded-full" style={{ background: theme.muted, opacity: 0.35 }} />
-      <div className="absolute inset-y-0 right-0 w-[26%]" style={{ background: theme.panel ?? theme.accent }} />
+      <div
+        className="absolute left-[10%] top-[64%] h-[5%] w-[55%] rounded-full"
+        style={{ background: theme.muted, opacity: 0.5 }}
+      />
+      <div
+        className="absolute left-[10%] top-[76%] h-[5%] w-[40%] rounded-full"
+        style={{ background: theme.muted, opacity: 0.35 }}
+      />
+      <div
+        className="absolute inset-y-0 right-0 w-[26%]"
+        style={{ background: theme.panel ?? theme.accent }}
+      />
       <div
         className="absolute right-[7%] top-[40%] h-[5%] w-[12%] rounded-full"
         style={{ background: theme.panelFg ?? theme.accentFg, opacity: 0.85 }}
@@ -542,7 +695,13 @@ export function ThemePreview({ theme, className }: { theme: SlideTheme; classNam
 
 /// フッターの入力。打鍵ごとにデッキへ書くと全サムネイルが描き直されるので、手元で持ち、
 /// 打ち終えて少し経つか、フォーカスを外したときに確定する。
-function FooterInput({ value, onCommit }: { value: string; onCommit: (footer: string) => void }) {
+function FooterInput({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (footer: string) => void;
+}) {
   const [draft, setDraft] = React.useState(value);
   const editing = React.useRef(false);
   const timer = React.useRef<number | null>(null);
@@ -633,7 +792,10 @@ export function ThemePicker({
               <div className="relative">
                 <ThemePreview
                   theme={t}
-                  className={cn(t.id === theme.id && "ring-2 ring-primary ring-offset-2 ring-offset-popover")}
+                  className={cn(
+                    t.id === theme.id &&
+                      "ring-2 ring-primary ring-offset-2 ring-offset-popover",
+                  )}
                 />
                 {t.id === theme.id ? (
                   <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
@@ -644,7 +806,9 @@ export function ThemePicker({
               <div
                 className={cn(
                   "mt-1.5 truncate px-0.5 text-xs",
-                  t.id === theme.id ? "font-medium text-foreground" : "text-foreground/75",
+                  t.id === theme.id
+                    ? "font-medium text-foreground"
+                    : "text-foreground/75",
                 )}
               >
                 {t.name}
@@ -662,7 +826,10 @@ export function ThemePicker({
                 data-testid="slide-page-numbers"
               />
             </label>
-            <FooterInput value={chrome.footer ?? ""} onCommit={(footer) => onChromeChange({ footer })} />
+            <FooterInput
+              value={chrome.footer ?? ""}
+              onCommit={(footer) => onChromeChange({ footer })}
+            />
           </div>
         ) : null}
       </PopoverContent>
@@ -682,6 +849,8 @@ export function SlideToolbar({
   slideBg = null,
   onSlideBgChange,
   hasSlide = true,
+  currentLayout = null,
+  onRelayout,
   image,
 }: {
   state: EditorState | null;
@@ -700,6 +869,10 @@ export function SlideToolbar({
   onSlideBgChange: (color: string | null) => void;
   /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
   hasSlide?: boolean;
+  /// 編集中のスライドのレイアウト（レイアウトの一覧で印を付ける。どれとも言えなければ null）。
+  currentLayout?: string | null;
+  /// レイアウトを選んだ（組み直しを頼んだ直後に呼ぶ）。
+  onRelayout?: (layout: string) => void;
   /// 画像の挿入（ドライブから選ぶ・コンピュータから上げる）。無ければメニューに出さない。
   image?: {
     fromDrive: () => void;
@@ -721,7 +894,11 @@ export function SlideToolbar({
     if (!b) return null;
     const Icon = INSERT_ICONS[b.id] ?? Square;
     return (
-      <DropdownMenuItem key={b.id} onSelect={() => c()?.insert(b.id)} data-testid={`slide-insert-${b.id}`}>
+      <DropdownMenuItem
+        key={b.id}
+        onSelect={() => c()?.insert(b.id)}
+        data-testid={`slide-insert-${b.id}`}
+      >
         <Icon aria-hidden />
         {b.label}
       </DropdownMenuItem>
@@ -744,7 +921,11 @@ export function SlideToolbar({
   const align = TEXT_ALIGNS.find((a) => a.match.includes(sel?.textAlign ?? ""));
   const nudge = (dir: 1 | -1) => {
     const el = stripRef.current;
-    if (el) el.scrollBy({ left: dir * Math.max(120, el.clientWidth * 0.7), behavior: "smooth" });
+    if (el)
+      el.scrollBy({
+        left: dir * Math.max(120, el.clientWidth * 0.7),
+        behavior: "smooth",
+      });
   };
   const fade = "2.25rem";
   const stripMask = `linear-gradient(to right, ${edges.left ? `transparent, black ${fade}` : "black"}, ${
@@ -789,15 +970,30 @@ export function SlideToolbar({
             ref={stripRef}
             onWheel={(e) => {
               const el = stripRef.current;
-              if (!el || e.deltaX !== 0 || el.scrollWidth <= el.clientWidth) return;
+              if (!el || e.deltaX !== 0 || el.scrollWidth <= el.clientWidth)
+                return;
               el.scrollLeft += e.deltaY;
             }}
             className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0"
             style={{ maskImage: stripMask, WebkitMaskImage: stripMask }}
             data-testid="slide-toolbar-format"
           >
-            <ToolButton label="元に戻す" shortcut="⌘Z" icon={Undo2} disabled={!state?.canUndo} onClick={() => c()?.command("undo")} testId="slide-undo" />
-            <ToolButton label="やり直す" shortcut="⇧⌘Z" icon={Redo2} disabled={!state?.canRedo} onClick={() => c()?.command("redo")} testId="slide-redo" />
+            <ToolButton
+              label="元に戻す"
+              shortcut="⌘Z"
+              icon={Undo2}
+              disabled={!state?.canUndo}
+              onClick={() => c()?.command("undo")}
+              testId="slide-undo"
+            />
+            <ToolButton
+              label="やり直す"
+              shortcut="⇧⌘Z"
+              icon={Redo2}
+              disabled={!state?.canRedo}
+              onClick={() => c()?.command("redo")}
+              testId="slide-redo"
+            />
             <Divider />
 
             <DropdownMenu>
@@ -816,7 +1012,11 @@ export function SlideToolbar({
                   <ChevronDown className="size-3.5 opacity-60" aria-hidden />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-52 overflow-y-auto" onCloseAutoFocus={keepCanvasFocus}>
+              <DropdownMenuContent
+                align="start"
+                className="max-h-(--radix-dropdown-menu-content-available-height) w-52 overflow-y-auto"
+                onCloseAutoFocus={keepCanvasFocus}
+              >
                 {INSERT_GROUPS.map((ids, g) => (
                   <React.Fragment key={g}>
                     {g > 0 ? <DropdownMenuSeparator /> : null}
@@ -831,7 +1031,10 @@ export function SlideToolbar({
                       画像
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="w-52">
-                      <DropdownMenuItem onSelect={image.fromDrive} data-testid="slide-insert-image-drive">
+                      <DropdownMenuItem
+                        onSelect={image.fromDrive}
+                        data-testid="slide-insert-image-drive"
+                      >
                         <HardDrive aria-hidden />
                         ドライブから選ぶ…
                       </DropdownMenuItem>
@@ -852,7 +1055,9 @@ export function SlideToolbar({
                       <m.icon aria-hidden />
                       {m.label}
                     </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent className="w-44">{m.ids.map((id) => insertItem(id))}</DropdownMenuSubContent>
+                    <DropdownMenuSubContent className="w-44">
+                      {m.ids.map((id) => insertItem(id))}
+                    </DropdownMenuSubContent>
                   </DropdownMenuSub>
                 ))}
                 <DropdownMenuSeparator />
@@ -866,12 +1071,18 @@ export function SlideToolbar({
                 {image ? (
                   <ImageReplaceControl
                     fromDrive={() => image.replaceFromDrive(pickedImage.node)}
-                    fromComputer={() => image.replaceFromComputer(pickedImage.node)}
+                    fromComputer={() =>
+                      image.replaceFromComputer(pickedImage.node)
+                    }
                     busy={image.busy}
                     compact={tight}
                   />
                 ) : null}
-                <ImageAltControl image={pickedImage} controller={controller} compact={tight} />
+                <ImageAltControl
+                  image={pickedImage}
+                  controller={controller}
+                  compact={tight}
+                />
               </>
             ) : sel?.slot ? (
               image ? (
@@ -894,18 +1105,33 @@ export function SlideToolbar({
                       variant="ghost"
                       size="sm"
                       disabled={!sel?.retaggable}
-                      className={cn("h-8 shrink-0 justify-between gap-1 px-2.5 text-[13px]", tight ? "w-[6.5rem]" : "w-[8.25rem]")}
+                      className={cn(
+                        "h-8 shrink-0 justify-between gap-1 px-2.5 text-[13px]",
+                        tight ? "w-[6.5rem]" : "w-[8.25rem]",
+                      )}
                       onMouseDown={(e) => e.preventDefault()}
                       aria-label="テキストの種類"
                       data-testid="slide-text-kind"
                     >
-                      <span className="truncate">{kind?.label ?? sel?.label ?? "テキスト"}</span>
-                      <ChevronDown className="size-3.5 opacity-60" aria-hidden />
+                      <span className="truncate">
+                        {kind?.label ?? sel?.label ?? "テキスト"}
+                      </span>
+                      <ChevronDown
+                        className="size-3.5 opacity-60"
+                        aria-hidden
+                      />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
+                  <DropdownMenuContent
+                    align="start"
+                    className="w-44"
+                    onCloseAutoFocus={(e) => e.preventDefault()}
+                  >
                     {TEXT_KINDS.map((k) => (
-                      <DropdownMenuItem key={k.tag} onSelect={() => c()?.textKind(k.tag)}>
+                      <DropdownMenuItem
+                        key={k.tag}
+                        onSelect={() => c()?.textKind(k.tag)}
+                      >
                         <k.icon aria-hidden />
                         {k.label}
                       </DropdownMenuItem>
@@ -926,7 +1152,10 @@ export function SlideToolbar({
                       data-testid="slide-font-size"
                     >
                       {sel ? sel.fontSize : "–"}
-                      <ChevronDown className="size-3.5 opacity-60" aria-hidden />
+                      <ChevronDown
+                        className="size-3.5 opacity-60"
+                        aria-hidden
+                      />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent
@@ -934,11 +1163,17 @@ export function SlideToolbar({
                     className="max-h-72 w-24 min-w-0 overflow-y-auto"
                     onCloseAutoFocus={(e) => e.preventDefault()}
                   >
-                    <DropdownMenuLabel className="text-xs">px</DropdownMenuLabel>
+                    <DropdownMenuLabel className="text-xs">
+                      px
+                    </DropdownMenuLabel>
                     {FONT_SIZES.map((size) => (
                       <DropdownMenuItem
                         key={size}
-                        className={cn("tabular-nums", sel?.fontSize === size && "font-semibold text-primary")}
+                        className={cn(
+                          "tabular-nums",
+                          sel?.fontSize === size &&
+                            "font-semibold text-primary",
+                        )}
                         onSelect={() => c()?.style("font-size", `${size}px`)}
                       >
                         {size}
@@ -948,10 +1183,38 @@ export function SlideToolbar({
                 </DropdownMenu>
                 <Divider />
 
-                <ToolButton label="太字" shortcut="⌘B" icon={Bold} disabled={!text} active={text && sel?.bold} onClick={() => c()?.format("bold")} testId="slide-bold" />
-                <ToolButton label="斜体" shortcut="⌘I" icon={Italic} disabled={!text} active={text && sel?.italic} onClick={() => c()?.format("italic")} />
-                <ToolButton label="下線" shortcut="⌘U" icon={Underline} disabled={!text} active={text && sel?.underline} onClick={() => c()?.format("underline")} />
-                <ToolButton label="取り消し線" icon={Strikethrough} disabled={!text} active={text && sel?.strike} onClick={() => c()?.format("strike")} />
+                <ToolButton
+                  label="太字"
+                  shortcut="⌘B"
+                  icon={Bold}
+                  disabled={!text}
+                  active={text && sel?.bold}
+                  onClick={() => c()?.format("bold")}
+                  testId="slide-bold"
+                />
+                <ToolButton
+                  label="斜体"
+                  shortcut="⌘I"
+                  icon={Italic}
+                  disabled={!text}
+                  active={text && sel?.italic}
+                  onClick={() => c()?.format("italic")}
+                />
+                <ToolButton
+                  label="下線"
+                  shortcut="⌘U"
+                  icon={Underline}
+                  disabled={!text}
+                  active={text && sel?.underline}
+                  onClick={() => c()?.format("underline")}
+                />
+                <ToolButton
+                  label="取り消し線"
+                  icon={Strikethrough}
+                  disabled={!text}
+                  active={text && sel?.strike}
+                  onClick={() => c()?.format("strike")}
+                />
 
                 <Popover open={colorOpen} onOpenChange={setColorOpen}>
                   <Tooltip>
@@ -970,14 +1233,23 @@ export function SlideToolbar({
                           <Baseline className="size-[17px]" aria-hidden />
                           <span
                             className="absolute bottom-1 left-2 right-2 h-[3px] rounded-full"
-                            style={{ backgroundColor: text ? sel?.color : "transparent" }}
+                            style={{
+                              backgroundColor: text
+                                ? sel?.color
+                                : "transparent",
+                            }}
                           />
                         </Button>
                       </PopoverTrigger>
                     </TooltipTrigger>
                     <TooltipContent side="bottom">文字の色</TooltipContent>
                   </Tooltip>
-                  <PopoverContent align="start" className="w-60" onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
+                  <PopoverContent
+                    align="start"
+                    className="w-60"
+                    onOpenAutoFocus={(e) => e.preventDefault()}
+                    onCloseAutoFocus={(e) => e.preventDefault()}
+                  >
                     <ColorGrid
                       theme={theme}
                       noneLabel="既定の色に戻す"
@@ -992,7 +1264,11 @@ export function SlideToolbar({
                 <Divider />
 
                 {tight ? (
-                  <AlignMenu current={text ? align : undefined} disabled={!text} onPick={(v) => c()?.style("text-align", v)} />
+                  <AlignMenu
+                    current={text ? align : undefined}
+                    disabled={!text}
+                    onPick={(v) => c()?.style("text-align", v)}
+                  />
                 ) : (
                   TEXT_ALIGNS.map((a) => (
                     <ToolButton
@@ -1006,8 +1282,14 @@ export function SlideToolbar({
                   ))
                 )}
 
-                <FigureControl figure={sel?.figure ?? null} controller={controller} />
-                <TableControl table={sel?.table ?? null} controller={controller} />
+                <FigureControl
+                  figure={sel?.figure ?? null}
+                  controller={controller}
+                />
+                <TableControl
+                  table={sel?.table ?? null}
+                  controller={controller}
+                />
               </>
             )}
             {/* 塗りは文字にも画像（透ける PNG の地）にも使う。 */}
@@ -1031,7 +1313,12 @@ export function SlideToolbar({
                 </TooltipTrigger>
                 <TooltipContent side="bottom">塗りつぶし</TooltipContent>
               </Tooltip>
-              <PopoverContent align="start" className="w-60" onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
+              <PopoverContent
+                align="start"
+                className="w-60"
+                onOpenAutoFocus={(e) => e.preventDefault()}
+                onCloseAutoFocus={(e) => e.preventDefault()}
+              >
                 <ColorGrid
                   theme={theme}
                   noneLabel="塗りなし"
@@ -1046,7 +1333,13 @@ export function SlideToolbar({
             <Divider />
 
             {/* 表のセルは単独で複製・削除しない（行・列の単位で表メニューから行う）。 */}
-            <ToolButton label="要素を複製" icon={Copy} disabled={!sel || sel.isLayout || cell} onClick={() => c()?.command("duplicate")} testId="slide-element-duplicate" />
+            <ToolButton
+              label="要素を複製"
+              icon={Copy}
+              disabled={!sel || sel.isLayout || cell}
+              onClick={() => c()?.command("duplicate")}
+              testId="slide-element-duplicate"
+            />
             <ToolButton
               label="要素を削除"
               shortcut="Delete"
@@ -1056,14 +1349,23 @@ export function SlideToolbar({
               testId="slide-element-delete"
             />
           </div>
-          {edges.left ? <ScrollNudge side="left" onClick={() => nudge(-1)} /> : null}
-          {edges.right ? <ScrollNudge side="right" onClick={() => nudge(1)} /> : null}
+          {edges.left ? (
+            <ScrollNudge side="left" onClick={() => nudge(-1)} />
+          ) : null}
+          {edges.right ? (
+            <ScrollNudge side="right" onClick={() => nudge(1)} />
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5 border-l border-border/60 pl-1.5">
           <Popover open={layoutOpen} onOpenChange={setLayoutOpen}>
             <PopoverTrigger asChild>
-              <PanelTrigger compact={compact} label="レイアウト" disabled={!relayoutable} data-testid="slide-relayout">
+              <PanelTrigger
+                compact={compact}
+                label="レイアウト"
+                disabled={!relayoutable}
+                data-testid="slide-relayout"
+              >
                 <LayoutTemplate className="size-4" aria-hidden />
               </PanelTrigger>
             </PopoverTrigger>
@@ -1073,14 +1375,19 @@ export function SlideToolbar({
               onCloseAutoFocus={keepCanvasFocus}
               aria-labelledby="slide-relayout-title"
             >
-              <div id="slide-relayout-title" className="mb-2 text-sm font-medium">
+              <div
+                id="slide-relayout-title"
+                className="mb-2 text-sm font-medium"
+              >
                 レイアウトを変更
               </div>
               <LayoutGallery
                 theme={theme}
                 testId="slide-relayout"
+                current={currentLayout}
                 onPick={(l) => {
                   c()?.relayout(l.id);
+                  onRelayout?.(l.id);
                   setLayoutOpen(false);
                 }}
               />
@@ -1088,7 +1395,12 @@ export function SlideToolbar({
           </Popover>
           <Popover open={bgOpen} onOpenChange={setBgOpen}>
             <PopoverTrigger asChild>
-              <PanelTrigger compact={compact} label="背景" disabled={!hasSlide} data-testid="slide-background">
+              <PanelTrigger
+                compact={compact}
+                label="背景"
+                disabled={!hasSlide}
+                data-testid="slide-background"
+              >
                 {/* スライドの形（16:9）の見本にする（正方形だとチェックボックスに見える）。 */}
                 <span
                   className="h-2.5 w-[18px] rounded-[2px] ring-1 ring-black/20 dark:ring-white/35"
@@ -1110,7 +1422,9 @@ export function SlideToolbar({
                 noneActive={!slideBg}
                 onPick={(v) => {
                   // 背景は bg.color（スライド単位の JSON）に入るため、テーマ変数ではなく実色で持つ。
-                  const swatch = themeSwatches(theme).find((s) => s.value === v);
+                  const swatch = themeSwatches(theme).find(
+                    (s) => s.value === v,
+                  );
                   onSlideBgChange(swatch ? swatch.display : v);
                   setBgOpen(false);
                 }}
@@ -1124,7 +1438,11 @@ export function SlideToolbar({
             chrome={chrome}
             onChromeChange={onChromeChange}
             trigger={
-              <PanelTrigger compact={compact} label="テーマ" data-testid="slide-theme">
+              <PanelTrigger
+                compact={compact}
+                label="テーマ"
+                data-testid="slide-theme"
+              >
                 <Palette className="size-4" aria-hidden />
               </PanelTrigger>
             }
@@ -1134,4 +1452,3 @@ export function SlideToolbar({
     </TooltipProvider>
   );
 }
-

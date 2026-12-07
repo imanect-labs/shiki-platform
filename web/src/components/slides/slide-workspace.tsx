@@ -9,21 +9,42 @@
 ///   タッチかつ狭い画面では GrapesJS 編集を既定にせず閲覧表示にする（「それでも編集する」で切替）。
 /// - エクスポート・プレゼンの開始はページのクローム（⋯ / PC のバー）が持ち、状態だけ受け取る。
 
-import { ChevronLeft, ChevronRight, Eye, Pencil, Play, TriangleAlert } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Pencil,
+  Play,
+  TriangleAlert,
+} from "lucide-react";
 import * as React from "react";
 import type * as Y from "yjs";
 
-import { CANVAS_DRAG_TYPE, type EditorState, type ImagePlace } from "@/components/slides/editor-bridge";
+import {
+  CANVAS_DRAG_TYPE,
+  type EditorState,
+  type ImagePlace,
+} from "@/components/slides/editor-bridge";
 import { ExportDialog } from "@/components/slides/export-dialog";
 import { PresentMode } from "@/components/slides/present-mode";
-import { SlideEditorHost, type EditorController } from "@/components/slides/slide-editor-host";
-import { LayoutGallery, SlideFilmstrip } from "@/components/slides/slide-filmstrip";
+import {
+  SlideEditorHost,
+  type EditorController,
+} from "@/components/slides/slide-editor-host";
+import {
+  LayoutGallery,
+  SlideFilmstrip,
+} from "@/components/slides/slide-filmstrip";
 import { readSlidesForExport } from "@/components/slides/slide-export";
 import { SlideFrame } from "@/components/slides/slide-frame";
 import { printDeck } from "@/components/slides/slide-print";
 import { SlideToolbar } from "@/components/slides/slide-toolbar";
 import { SpeakerNotes } from "@/components/slides/speaker-notes";
-import { useDeckChrome, useSlides, useSlideTheme } from "@/components/slides/use-slides";
+import {
+  useDeckChrome,
+  useSlides,
+  useSlideTheme,
+} from "@/components/slides/use-slides";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { toast } from "@/components/ui/use-toast";
@@ -37,7 +58,13 @@ import {
   setDeckTheme,
   setSlideBackground,
 } from "@/lib/slides-doc";
-import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
+import {
+  safeBackground,
+  SLIDE_HEIGHT,
+  SLIDE_WIDTH,
+  slideSurface,
+} from "@/lib/slides/design";
+import { layoutOf } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
 
 /// プレゼン・エクスポートの開閉（クロームから開くため親が持つ）。
@@ -48,7 +75,17 @@ export function useSlideOverlays() {
   const [printing, setPrinting] = React.useState(false);
   const onExport = React.useCallback(() => setExporting(true), []);
   const onPrint = React.useCallback(() => setPrinting(true), []);
-  return { presenting, setPresenting, exporting, setExporting, printing, setPrinting, onPresent, onExport, onPrint };
+  return {
+    presenting,
+    setPresenting,
+    exporting,
+    setExporting,
+    printing,
+    setPrinting,
+    onPresent,
+    onExport,
+    onPrint,
+  };
 }
 
 /// 親要素に収まる最大の 16:9 の幅（px）。要素は後から現れる（エディタ不可への切替・
@@ -96,7 +133,9 @@ export function SlideWorkspace({
   /// ファイル名（拡張子なし・pptx エクスポート名に使う）。
   name?: string;
   /// 要素選択の変化（Task 11.10）。アシスタントパネルが開いていれば自動挿入する。
-  onSelectionChange?: (selection: { slideId: string; html: string } | null) => void;
+  onSelectionChange?: (
+    selection: { slideId: string; html: string } | null,
+  ) => void;
   /// プレゼンモードの表示（[`useSlideOverlays`]）。
   presenting: boolean;
   onPresentingChange: (open: boolean) => void;
@@ -116,23 +155,31 @@ export function SlideWorkspace({
   // エディタバンドル未配備（/builtin 404）時の閲覧フォールバック。
   const [editorUnavailable, setEditorUnavailable] = React.useState(false);
   // タッチかつ狭い画面では GrapesJS（マウス前提の砂箱エディタ）を既定にしない。
-  const narrowTouch = useMediaQuery("(pointer: coarse) and (max-width: 767.98px)");
+  const narrowTouch = useMediaQuery(
+    "(pointer: coarse) and (max-width: 767.98px)",
+  );
   const [forceEdit, setForceEdit] = React.useState(false);
-  const [editorState, setEditorState] = React.useState<EditorState | null>(null);
+  const [editorState, setEditorState] = React.useState<EditorState | null>(
+    null,
+  );
   /// キャンバスを押した・Escape を押した回数（ツールバーのポップオーバーを閉じる合図）。
   const [canvasDismiss, setCanvasDismiss] = React.useState(0);
   const controllerRef = React.useRef<EditorController | null>(null);
   const [viewerEl, setViewerEl] = React.useState<HTMLDivElement | null>(null);
   const narrow = useMediaQuery("(max-width: 767.98px)");
   const fitWidth = useFitWidth(viewerEl, narrow ? 12 : 32);
-  const flushEditor = React.useCallback(() => controllerRef.current?.flush() ?? Promise.resolve(), []);
+  const flushEditor = React.useCallback(
+    () => controllerRef.current?.flush() ?? Promise.resolve(),
+    [],
+  );
   // 選択の解決: 未選択/消滅時は先頭スライドへ寄せる。
   const selected = slides.find((s) => s.id === selectedId) ?? slides[0] ?? null;
   const selectedRef = React.useRef<string | null>(null);
   selectedRef.current = selected?.id ?? null;
   const imageInsert = useSlideImageInsert({
     insert: React.useCallback(
-      (node: string, alt: string, place?: ImagePlace) => controllerRef.current?.insertImage(node, alt, place),
+      (node: string, alt: string, place?: ImagePlace) =>
+        controllerRef.current?.insertImage(node, alt, place),
       [],
     ),
     replace: React.useCallback(
@@ -141,7 +188,10 @@ export function SlideWorkspace({
         const id = selectedRef.current;
         const html = id ? readSlideHtml(doc, id) : null;
         if (!html?.toLowerCase().includes(target)) {
-          toast({ title: "画像を差し替えませんでした", description: "差し替える画像がスライドから消えていました。" });
+          toast({
+            title: "画像を差し替えませんでした",
+            description: "差し替える画像がスライドから消えていました。",
+          });
           return;
         }
         controllerRef.current?.replaceImage(node, token);
@@ -151,7 +201,37 @@ export function SlideWorkspace({
     folder: imageFolder,
     currentSlide: React.useCallback(() => selectedRef.current, []),
   });
-  const selectedIndex = selected ? slides.findIndex((s) => s.id === selected.id) : -1;
+  const selectedIndex = selected
+    ? slides.findIndex((s) => s.id === selected.id)
+    : -1;
+  // レイアウトの一覧の印。選んだ直後は選んだものに付ける。組み直しは図表・表をそのまま持ち越すので、
+  // HTML からの推定（layoutOf）では 表と内訳表・白紙と見出しと箇条書き などを見分けられない。
+  // 選んだ後の HTML の推定が変わらない間だけ、選んだものを優先する（取り消し・編集で形が変われば推定に戻る）。
+  const [picked, setPicked] = React.useState<{
+    id: string;
+    layout: string;
+    /// 選んだ時点の HTML（組み直した HTML が届くまでは、選んだものを印にする）。
+    before: string;
+    /// 組み直した HTML の推定（届くまでは undefined）。
+    after?: string | null;
+  } | null>(null);
+  if (
+    picked &&
+    picked.after === undefined &&
+    selected?.id === picked.id &&
+    selected.html !== picked.before
+  ) {
+    setPicked({ ...picked, after: layoutOf(selected.html) });
+  }
+  const detectedLayout = selected ? layoutOf(selected.html) : null;
+  const currentLayout =
+    picked &&
+    selected?.id === picked.id &&
+    (selected.html === picked.before
+      ? picked.after === undefined
+      : detectedLayout === picked.after)
+      ? picked.layout
+      : detectedLayout;
 
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
@@ -199,12 +279,19 @@ export function SlideWorkspace({
           readSlidesForExport(doc),
           src.name,
           src.theme.id,
-          { footer: src.chrome.footer ?? null, pageNumbers: src.chrome.pageNumbers },
+          {
+            footer: src.chrome.footer ?? null,
+            pageNumbers: src.chrome.pageNumbers,
+          },
           abort.signal,
         ),
       )
       .catch((e: unknown) => {
-        if (abort.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+        if (
+          abort.signal.aborted ||
+          (e instanceof DOMException && e.name === "AbortError")
+        )
+          return;
         toast({
           variant: "destructive",
           title: "PDF を書き出せませんでした",
@@ -240,7 +327,14 @@ export function SlideWorkspace({
   React.useEffect(() => {
     if (presenting) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
+      if (
+        e.defaultPrevented ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        isTypingTarget(e.target)
+      )
+        return;
       const back = e.key === "PageUp" || (!editing && e.key === "ArrowLeft");
       const fwd = e.key === "PageDown" || (!editing && e.key === "ArrowRight");
       if (back || fwd) {
@@ -254,7 +348,8 @@ export function SlideWorkspace({
 
   const slideBg = selected ? (safeBackground(selected.bg) ?? null) : null;
   // ツールバーの背景の見本は、いま見えている地（色面ならグラデーション）を映す。
-  const bgSwatch = slideBg ?? (selected ? slideSurface(selected.html, theme) : theme.bg);
+  const bgSwatch =
+    slideBg ?? (selected ? slideSurface(selected.html, theme) : theme.bg);
 
   if (slides.length === 0 && !editing) {
     return (
@@ -291,7 +386,9 @@ export function SlideWorkspace({
         {canEdit && narrowTouch ? (
           <div className="flex items-center gap-2 px-4 pt-2 text-[13px] text-muted-foreground">
             <span className="min-w-0 flex-1">
-              {forceEdit ? "編集中（細かい操作は PC が向いています）" : "この画面幅では閲覧のみです"}
+              {forceEdit
+                ? "編集中（細かい操作は PC が向いています）"
+                : "この画面幅では閲覧のみです"}
             </span>
             <Button
               type="button"
@@ -317,22 +414,36 @@ export function SlideWorkspace({
             chrome={chrome}
             onChromeChange={(patch) => {
               if (patch.footer !== undefined) setDeckFooter(doc, patch.footer);
-              if (patch.pageNumbers !== undefined) setDeckPageNumbers(doc, patch.pageNumbers);
+              if (patch.pageNumbers !== undefined)
+                setDeckPageNumbers(doc, patch.pageNumbers);
             }}
             bgSwatch={bgSwatch}
             slideBg={slideBg}
-            onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
+            onSlideBgChange={(color) =>
+              selected && setSlideBackground(doc, selected.id, color)
+            }
             hasSlide={Boolean(selected)}
+            currentLayout={currentLayout}
+            onRelayout={(layout) =>
+              selected &&
+              setPicked({ id: selected.id, layout, before: selected.html })
+            }
             image={{
               fromDrive: () => imageInsert.pickFromDrive(),
               fromComputer: () => imageInsert.pickFromComputer(),
               replaceFromDrive: (target) => {
                 const token = controllerRef.current?.pinImage();
-                if (token) imageInsert.pickFromDrive({ kind: "replace", target, token });
+                if (token)
+                  imageInsert.pickFromDrive({ kind: "replace", target, token });
               },
               replaceFromComputer: (target) => {
                 const token = controllerRef.current?.pinImage();
-                if (token) imageInsert.pickFromComputer({ kind: "replace", target, token });
+                if (token)
+                  imageInsert.pickFromComputer({
+                    kind: "replace",
+                    target,
+                    token,
+                  });
               },
               fillFromDrive: () => {
                 const token = controllerRef.current?.pinSlot();
@@ -340,7 +451,8 @@ export function SlideWorkspace({
               },
               fillFromComputer: () => {
                 const token = controllerRef.current?.pinSlot();
-                if (token) imageInsert.pickFromComputer({ kind: "slot", token });
+                if (token)
+                  imageInsert.pickFromComputer({ kind: "slot", token });
               },
               busy: imageInsert.uploading,
             }}
@@ -352,14 +464,21 @@ export function SlideWorkspace({
           className={cn(
             "relative min-h-0 flex-1 bg-muted/60",
             "max-md:flex-none",
-            editing ? "max-md:h-[min(60dvh,26rem)]" : "max-md:aspect-video max-md:bg-transparent",
+            editing
+              ? "max-md:h-[min(60dvh,26rem)]"
+              : "max-md:aspect-video max-md:bg-transparent",
           )}
         >
           {editing && slides.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
-              <div className="text-center text-base font-medium">最初のスライドを追加</div>
+              <div className="text-center text-base font-medium">
+                最初のスライドを追加
+              </div>
               <div className="w-full max-w-xl">
-                <LayoutGallery theme={theme} onPick={(l) => setSelectedId(addSlide(doc, null, l.html))} />
+                <LayoutGallery
+                  theme={theme}
+                  onPick={(l) => setSelectedId(addSlide(doc, null, l.html))}
+                />
               </div>
             </div>
           ) : editing ? (
@@ -372,13 +491,18 @@ export function SlideWorkspace({
               onSelection={onSelectionChange}
               onState={setEditorState}
               onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
-              onImageFile={(file, name, place) => void imageInsert.uploadDropped(file, name, place)}
+              onImageFile={(file, name, place) =>
+                void imageInsert.uploadDropped(file, name, place)
+              }
               onPickImage={(slot) => imageInsert.pickForSlot(slot)}
               onCanvasPage={go}
               controllerRef={controllerRef}
             />
           ) : (
-            <div ref={setViewerEl} className="absolute inset-0 flex items-center justify-center max-md:static max-md:h-full">
+            <div
+              ref={setViewerEl}
+              className="absolute inset-0 flex items-center justify-center max-md:static max-md:h-full"
+            >
               {selected && fitWidth > 0 ? (
                 <div style={{ width: fitWidth }}>
                   <SlideFrame
@@ -452,14 +576,21 @@ export function SlideWorkspace({
           >
             <TriangleAlert className="size-4 shrink-0" aria-hidden />
             <span>
-              <span className="font-medium">スライドの外にはみ出しています。</span>
+              <span className="font-medium">
+                スライドの外にはみ出しています。
+              </span>
               はみ出した部分は発表や書き出しで切れるので、文を削るかスライドを分けてください。
             </span>
           </div>
         ) : null}
 
         {selected && (editing || selected.notes.trim()) ? (
-          <SpeakerNotes doc={doc} slideId={selected.id} notes={selected.notes} editable={editing} />
+          <SpeakerNotes
+            doc={doc}
+            slideId={selected.id}
+            notes={selected.notes}
+            editable={editing}
+          />
         ) : null}
       </div>
 
@@ -490,4 +621,3 @@ export function SlideWorkspace({
     </div>
   );
 }
-
