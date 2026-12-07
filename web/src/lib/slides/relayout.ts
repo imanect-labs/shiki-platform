@@ -8,7 +8,7 @@
 /// DOM の組み立てのみ。生 HTML を扱うので、スライド砂箱（apps オリジン）の中で呼ぶ（PIT-40）。
 /// 結果は呼び出し側でサニタイズしてから描く。
 
-import { CHART_KINDS, CHART_PARTS } from "./chart-data";
+import { barsFor, CHART_KINDS, CHART_PARTS, CHART_ROWS_MAX, SHARE_START_PREFIX, sharesFor } from "./chart-data";
 import { SLIDE_LAYOUTS } from "./layouts";
 
 /// 項目の本文 1 つ（段落・箇条書き）。
@@ -50,7 +50,7 @@ interface Outline {
 const TITLE_MAX_CHARS = 16;
 
 /// 図表として形のまま運ぶ要素。
-const FIGURE = ".chart, .line-chart, .hbars, .gantt, table, figure, img, blockquote";
+const FIGURE = ".chart, .line-chart, .hbars, .donut, .gantt, table, figure, img, blockquote";
 /// 項目の見出しになる要素（項目の中で最初のもの）。
 const UNIT_TITLE = "h3, .heading-bar, .stat-value";
 
@@ -96,6 +96,7 @@ const SLOTS: Record<string, Slots> = {
   steps: { heading: "h2", units: { container: ".steps", kind: "step" } },
   chart: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".chart" },
   "line-chart": { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".line-chart" },
+  donut: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".donut" },
   hbars: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".hbars" },
   gantt: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".gantt" },
   breakdown: { heading: "h2", lead: ".lead", figure: "table" },
@@ -141,7 +142,7 @@ const INLINE = new Set(["strong", "b", "em", "i", "u", "s", "span", "a", "br", "
 const escapeText = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /// 図表の要素（\`<figure>\` などで包まれていれば中の図表）。
-const FIGURE_CORE = ".chart, .line-chart, .hbars, .gantt, table";
+const FIGURE_CORE = ".chart, .line-chart, .hbars, .donut, .gantt, table";
 const figureIn = (el: Element | null | undefined): Element | null =>
   el ? (el.matches(FIGURE_CORE) ? el : el.querySelector(FIGURE_CORE)) : null;
 
@@ -382,7 +383,10 @@ function fill(root: Element, sel: string | undefined, html: string | undefined, 
 const open = (tag: string, cls: string | null, style: string | undefined) =>
   `<${tag}${cls ? ` class="${cls}"` : ""}${style ? ` style="${style.replace(/"/g, "&quot;")}"` : ""}>`;
 
-/// 縦棒・折れ線・横棒のグラフを相互に組み替える（値・名前・長さ・比較相手の印を保つ）。できなければ null。
+/// 縦棒・折れ線・横棒・構成比のグラフを相互に組み替える（値・名前・長さ・比較相手の印を保つ）。棒どうしは
+/// 長さを引き継ぎ、構成比との間は長さ（割合）を数値から決め直す（構成比の割合は棒の長さと比べ方が違う）。
+/// 構成比へは数値から割合を決められ、項目が表で扱える数（CHART_ROWS_MAX）以内のときだけ組み替える
+/// （それより多い内訳は輪の色を見分けられない）。できなければ null。
 function convertFigure(block: Element, to: string, doc: Document): Element | null {
   const from = CHART_KINDS.find((k) => block.matches(`.${k}`));
   const into = CHART_KINDS.find((k) => to === `.${k}`);
@@ -395,17 +399,31 @@ function convertFigure(block: Element, to: string, doc: Document): Element | nul
       dim: c.classList.contains("dim"),
       value: c.querySelector(`.${src.value}`)?.innerHTML ?? "",
       label: c.querySelector(`.${src.label}`)?.innerHTML ?? "",
+      text: c.querySelector(`.${src.value}`)?.textContent ?? "",
       size: size.exec(c.querySelector(`.${src.bar}`)?.className ?? "")?.[1],
     }));
   if (rows.length === 0) return null;
   const p = CHART_PARTS[into];
+  const texts = rows.map((r) => r.text);
+  const shares = into === "donut" && rows.length <= CHART_ROWS_MAX ? sharesFor(texts) : null;
+  if (into === "donut" && !shares) return null;
+  const bars = from === "donut" && into !== "donut" ? barsFor(texts) : null;
+  const sizeOf = (i: number): string => {
+    if (shares) {
+      const at = shares.start[i] > 0 ? ` ${SHARE_START_PREFIX}-${shares.start[i]}` : "";
+      return (shares.share[i] > 0 ? ` p-${shares.share[i]}` : "") + at;
+    }
+    if (from === "donut") return bars ? ` ${p.prefix}-${bars[i]}` : "";
+    return rows[i].size ? ` ${p.prefix}-${rows[i].size}` : "";
+  };
   const t = doc.createElement("template");
   t.innerHTML = `<div class="${into}">${rows
-    .map((r) => {
+    .map((r, i) => {
       const label = `<p class="${p.label}">${r.label}</p>`;
-      const bar = `<div class="${p.bar}${r.size ? ` ${p.prefix}-${r.size}` : ""}"></div>`;
+      const bar = `<div class="${p.bar}${sizeOf(i)}"></div>`;
       const value = `<p class="${p.value}">${r.value}</p>`;
-      const parts = into === "hbars" ? label + bar + value : value + bar + label;
+      const parts =
+        into === "hbars" ? label + bar + value : into === "donut" ? bar + label + value : value + bar + label;
       return `<div class="${p.item}${r.dim ? " dim" : ""}">${parts}</div>`;
     })
     .join("")}</div>`;

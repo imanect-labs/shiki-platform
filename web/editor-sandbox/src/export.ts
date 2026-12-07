@@ -813,6 +813,24 @@ async function addRasterizedLines(el: HTMLElement, ctx: Ctx) {
   }
 }
 
+/// 構成比（ドーナツ）の輪と凡例の色見本だけを画像にする（項目名・値・凡例の罫は一時的に隠し、後で
+/// テキスト・図形として写す）。輪は円錐グラデーションを輪の形に切り抜いて描き、色見本は疑似要素なので、
+/// 要素の木をたどっても図形にならない。グラフごと画像にすると数値が書き換えられない画像になるため。
+async function addRasterizedDonut(el: HTMLElement, ctx: Ctx) {
+  const texts = Array.from(el.querySelectorAll<HTMLElement>(".donut-label, .donut-value"));
+  const items = Array.from(el.querySelectorAll<HTMLElement>(".donut-item"));
+  const saved = texts.map((t) => t.style.visibility);
+  const borders = items.map((t) => t.style.borderBottomColor);
+  texts.forEach((t) => (t.style.visibility = "hidden"));
+  items.forEach((t) => (t.style.borderBottomColor = "transparent"));
+  try {
+    await addRasterized(el, ctx, false);
+  } finally {
+    texts.forEach((t, i) => (t.style.visibility = saved[i] ?? ""));
+    items.forEach((t, i) => (t.style.borderBottomColor = borders[i] ?? ""));
+  }
+}
+
 /// 要素がキャンバス全面を覆うか（位置と大きさが 1px 以内で一致する）。
 function coversStage(el: HTMLElement, stage: HTMLElement): boolean {
   const a = el.getBoundingClientRect();
@@ -828,6 +846,8 @@ function coversStage(el: HTMLElement, stage: HTMLElement): boolean {
 /// 要素を分類して pptx シェイプへ落とす（ブロックを含むコンテナは地を敷いてから再帰）。
 async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   if (isHidden(el)) return;
+  // 構成比の片は、輪ごと addRasterizedDonut で画像にしてある。
+  if (el.classList.contains("donut-slice")) return;
   const tag = el.tagName.toLowerCase();
   // 最上位のレイアウト（表紙・章扉・締め・メッセージ）の線形グラデーションの地は、スライド背景のネイティブな
   // グラデーションに写し、中身は通常どおりテキスト・図形にする（地のために題まで画像化しない）。
@@ -851,8 +871,9 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
     await addRasterized(el, ctx);
     return;
   }
-  if (el.classList.contains("line-chart")) {
-    await addRasterizedLines(el, ctx);
+  if (el.classList.contains("line-chart") || el.classList.contains("donut")) {
+    if (el.classList.contains("donut")) await addRasterizedDonut(el, ctx);
+    else await addRasterizedLines(el, ctx);
     await walkChildren(el, ctx);
     return;
   }

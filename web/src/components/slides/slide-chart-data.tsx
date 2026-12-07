@@ -18,13 +18,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  barsFor,
   CHART_LABEL_MAX,
   CHART_ROWS_MAX,
   CHART_VALUE_MAX,
   type ChartData,
   type ChartRow,
+  percentTotal,
   sameChart,
+  sizesFor,
 } from "@/lib/slides/chart-data";
 import { cn } from "@/lib/utils";
 
@@ -84,7 +85,7 @@ export function ChartDataDialog({
   });
 
   const filled = rows.filter((r) => !isBlank(r));
-  const bars = barsFor(filled.map((r) => r.value.trim()));
+  const bars = base ? sizesFor(base.kind, filled.map((r) => r.value.trim())) : null;
   const trimmed = rows.map((r) => ({ ...r, label: r.label.trim(), value: r.value.trim() }));
   const changed = base !== null && !sameChart(base, { kind: base.kind, rows: trimmed });
   // 開いてからグラフが他で変わった（共同編集で直された・選択が外れた）。古い表では反映しない。
@@ -92,9 +93,17 @@ export function ChartDataDialog({
   const full = rows.length >= CHART_ROWS_MAX;
   // 値の入った行が 1 つも無ければ、棒の長さはそのまま（決めようがない）なので注意は出さない。
   const unfit = filled.length > 0 && bars === null;
-  const unit = base?.kind === "hbars" ? "行" : "列";
-  // 値の比で決まるもの（折れ線は点の高さ、棒グラフは棒の長さ）。
-  const size = base?.kind === "line-chart" ? { head: "高さ", what: "点の高さ" } : { head: "棒", what: "棒の長さ" };
+  // 構成比で、% で書いた値の合計が 100 でない（片は値の比で描くので、書いた % と片の大きさがずれる）。
+  const total = base?.kind === "donut" && bars ? percentTotal(filled.map((r) => r.value.trim())) : null;
+  const offTotal = total !== null && Math.abs(total - 100) >= 0.5 ? total : null;
+  const unit = base?.kind === "hbars" || base?.kind === "donut" ? "行" : "列";
+  // 値の比で決まるもの（折れ線は点の高さ、構成比は割合、棒グラフは棒の長さ）。
+  const size =
+    base?.kind === "line-chart"
+      ? { head: "高さ", what: "点の高さ", zero: "があるため" }
+      : base?.kind === "donut"
+        ? { head: "割合", what: "割合", zero: "があるか、合計が 0 のため" }
+        : { head: "棒", what: "棒の長さ", zero: "があるため" };
 
   const update = (key: number, patch: Partial<ChartRow>) =>
     setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -346,7 +355,11 @@ export function ChartDataDialog({
             </p>
           ) : unfit ? (
             <p className="text-xs text-pretty text-muted-foreground" data-testid="slide-chart-data-unfit">
-              {`値が読めない${unit}・負の値・単位の違う${unit}があるため、${size.what}は今のままにします`}
+              {`値が読めない${unit}・負の値・単位の違う${unit}${size.zero}、${size.what}は今のままにします`}
+            </p>
+          ) : offTotal !== null ? (
+            <p className="text-xs text-pretty text-muted-foreground" data-testid="slide-chart-data-total">
+              {`値の合計が ${offTotal}% です。割合は値の比で描きます`}
             </p>
           ) : null}
         </div>

@@ -442,6 +442,16 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
 ${r} ${hero} :is(th, td, td strong, td b) { color: var(--slide-panel-fg); }
 ${r} ${hero} :is(th, td) { border-bottom-color: var(--slide-hero-faint); }
 ${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }`;
+  // 色面（表紙・章扉・締め・メッセージ）に置いたグラフは、地のアクセント色に沈まないよう、図の中の色を
+  // 色面の文字の色に差し替える（棒・線は文字色、強調しない棒・軸は淡い色、構成比の灰色の片は透かす）。
+  // 地を指定したスライドは色面にならないので、本文のグラフの色のままにする。
+  const heroChart = bgOverride
+    ? ""
+    : `/* 色面に置いたグラフ */
+${r} ${hero} :is(.chart, .line-chart, .hbars, .donut) {
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
+  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --donut-ground: transparent;
+}`;
   const coverOverride = bgOverride
     ? `${root} ${hero} { background: transparent; color: var(--slide-fg); }
 ${root} ${hero} :is(h1, h2, h3, .lead, .statement, .section-num, strong) { color: var(--slide-heading); }
@@ -451,7 +461,7 @@ ${root} ${hero} .accent-bar { background: var(--slide-accent); }
 ${root} ${hero} .footnote { color: var(--slide-muted); }`
     : "";
   return `
-${r} { ${themeVars(theme)};${adapt ? ` ${adapt};` : ""} }
+${r} { ${themeVars(theme)};${adapt ? ` ${adapt};` : ""} --donut-ground: ${bg}; }
 ${r}, ${r} *, ${r} *::before, ${r} *::after { box-sizing: border-box; }
 ${r} {
   position: relative; width: ${SLIDE_WIDTH}px; height: ${SLIDE_HEIGHT}px; overflow: hidden; margin: 0;
@@ -547,12 +557,7 @@ ${r} .layout-section .section-num {
   font-size: 220px; font-weight: 300; letter-spacing: -0.04em; color: var(--slide-panel-fg);
 }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .accent-bar { background: var(--slide-panel-fg); }
-/* 色面（表紙・章扉・締め・メッセージ）に置いたグラフは、地のアクセント色に沈まないよう、図の中の色を
-   色面の文字の色に差し替える（棒・線は文字色、強調しない棒・軸は淡い色）。 */
-${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.chart, .line-chart, .hbars) {
-  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
-  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint);
-}
+${heroChart}
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 32px; }
@@ -778,6 +783,16 @@ const CHART_STEPS = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
 const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
 /// 縦棒の 100% の高さ（px）。
 const CHART_BAR_MAX = 240;
+/// 構成比の刻み（1% 刻み。p-N は割合、at-N は始まりの位置）。
+const SHARE_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
+/// ドーナツの直径・凡例の幅・その間（px）。
+const DONUT_SIZE = 300;
+const DONUT_LEGEND = 480;
+const DONUT_GAP = 80;
+/// この幅より狭い入れ物（2 段組みの段など）では、輪の下に凡例を積む。
+const DONUT_STACK = 640;
+/// 強調しない片の濃淡（項目の順に、地の色へ寄せる割合 %）。隣どうしが近い濃さにならない順に並べる。
+const DONUT_TONES = [0, 40, 15, 55, 25, 65, 8, 48];
 /// 折れ線の点の直径（px）。
 const LINE_DOT = 18;
 /// 折れ線の値の文字の幅の半分の目安（px）。値を線分に掛からない高さへ持ち上げるときに使う。
@@ -786,7 +801,7 @@ const LINE_LABEL_HALF = 44;
 /// この数で割った幅とみなす）。
 const LINE_COUNTS = Array.from({ length: 24 }, (_, i) => i + 1);
 
-/// 図の部品（縦棒・折れ線・横棒・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
+/// 図の部品（縦棒・折れ線・横棒・構成比・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
 /// 方針・テーマ追従・編集キャンバスで崩れない）。棒は地だけの要素なので、pptx でもそのまま図形になる。
 /// 角は立てる（pptx の角丸は 4 隅一律で、片側だけの丸みを再現できない）。
 function chartCss(r: string, bodyLast: string): string {
@@ -822,7 +837,10 @@ ${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-b
    点は列の幅いっぱい・高さ 0 の要素で、その中央に円（::after）を描き、次の列の点までの線分（::before）を
    引く。高さはクラス（h-N）から列の変数に写し、前後の列の高さは隣の列のクラスから読む（style を書かせない）。
    列の幅はグラフを幅のコンテナにして 100cqi ÷ 列の数で求め、線分の長さと傾きは列の幅と高さの差から決める。
-   線分は円の縁で止め、白抜きの点（dim）の中を線が通らないようにする。 */
+   線分は円の縁で止め、白抜きの点（dim）の中を線が通らないようにする。
+   列の幅は長さとして登録した変数に列の上で写し、px に確定させてから傾きの計算に渡す（transform の中の
+   atan2 にコンテナ単位を渡すと、Chrome 131 はコンテナの幅ではない値で解き、線が急に傾く）。 */
+@property --line-col-w { syntax: "<length>"; inherits: true; initial-value: 0px; }
 ${r} .line-chart {
   --chart-max: ${CHART_BAR_MAX}px; --n: ${LINE_COUNTS.length}; --col-w: calc(100cqi / var(--n));
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto;
@@ -832,7 +850,7 @@ ${r} .line-chart {
 }
 ${each(LINE_COUNTS, (n) => `${r} .line-chart:has(> .line-col:nth-child(${n} of .line-col):nth-last-child(1 of .line-col)) { --n: ${n}; }`)}
 ${r} .line-col {
-  --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * var(--h) / 100);
+  --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * var(--h) / 100); --line-col-w: var(--col-w);
   grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
   justify-items: center; min-width: 0;
 }
@@ -844,7 +862,7 @@ ${r} .line-col > * { grid-row: 1; grid-column: 1; align-self: end; }
    その上まで値を持ち上げる。 */
 ${r} .line-value {
   --rise: calc(var(--chart-max) * max(0, var(--prev) - var(--h), var(--next) - var(--h)) / 100);
-  margin: 0 0 calc(var(--line-y) + max(${LINE_DOT / 2 + 12}px, tan(atan2(var(--rise), var(--col-w))) * ${LINE_LABEL_HALF}px + 8px));
+  margin: 0 0 calc(var(--line-y) + max(${LINE_DOT / 2 + 12}px, tan(atan2(var(--rise), var(--line-col-w))) * ${LINE_LABEL_HALF}px + 8px));
   font-family: var(--slide-font-heading); font-size: 22px;
   font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
 }
@@ -857,8 +875,8 @@ ${r} .line-dot::after {
 ${r} .line-dot::before {
   --dy: calc(var(--chart-max) * (var(--h) - var(--next)) / 100);
   content: ""; position: absolute; left: 50%; top: -2px; height: 4px; border-radius: 2px;
-  width: calc(hypot(var(--col-w), var(--dy)) - ${LINE_DOT}px); background: var(--slide-accent);
-  transform-origin: 0 50%; transform: rotate(atan2(var(--dy), var(--col-w))) translateX(${LINE_DOT / 2}px);
+  width: calc(hypot(var(--line-col-w), var(--dy)) - ${LINE_DOT}px); background: var(--slide-accent);
+  transform-origin: 0 50%; transform: rotate(atan2(var(--dy), var(--line-col-w))) translateX(${LINE_DOT / 2}px);
 }
 ${r} .line-col:nth-last-child(1 of .line-col) > .line-dot::before { content: none; }
 ${r} .line-col > .line-label {
@@ -873,6 +891,52 @@ ${r} .line-col.dim > .line-dot::after { background: transparent; }
 ${r} .line-col.dim > .line-value { color: var(--slide-muted); }
 /* 見出しの下にリード文があるときは棒を低くし、結論の帯と注記の分を残す（帯が下余白まで押し出されていた）。 */
 ${r} .layout-content > .lead ~ :is(.chart, .line-chart) { --chart-max: ${CHART_BAR_MAX - 48}px; }
+/* 構成比（ドーナツ）。各項目は凡例の 1 行（色見本・項目名・値）で、項目の中の片（donut-slice）を左の円に
+   重ねて描く。片は円と同じ大きさの輪で、始まりの位置（at-N・前の片の割合の合計）から割合（p-N）の分だけを
+   塗る（どちらも 1% 刻み）。強調する項目はアクセント色、そうでない項目は灰色を順に濃淡を変えて塗り、
+   隣り合う片を見分けられるようにする。片の間は細く空ける（片が 1 つで一周するときは空けない）。
+   グラフを幅のコンテナにし、輪と凡例をひとまとまりで中央に置く（輪の位置を幅から求めるため、入れ物の幅
+   いっぱいに取る）。2 段組みの中など狭い所では、輪の下に凡例を積む（横に並べると凡例が 1 字ずつ折り返す）。 */
+${r} .donut {
+  --donut-size: ${DONUT_SIZE}px;
+  position: relative; display: grid; grid-template-columns: minmax(0, ${DONUT_SIZE + DONUT_GAP + DONUT_LEGEND}px);
+  justify-content: center; align-content: center; min-height: var(--donut-size); margin: 0 0 16px;
+  container-type: inline-size; align-self: center; justify-self: stretch;
+}
+${r} .donut-item {
+  --tone: 0%; --slice: var(--slide-accent);
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 16px; align-items: center;
+  margin-left: calc(var(--donut-size) + ${DONUT_GAP}px); padding: 14px 0; border-bottom: 1px solid var(--slide-border);
+}
+${r} .donut-item.dim { --slice: color-mix(in oklab, var(--slide-muted), var(--donut-ground) calc(15% + var(--tone) * 0.7)); }
+${each(DONUT_TONES.map((_, i) => i + 1), (n) => `${r} .donut-item:nth-child(${n} of .donut-item) { --tone: ${DONUT_TONES[n - 1]}%; }`)}
+${r} .donut-item::before { content: ""; width: 16px; height: 16px; border-radius: 4px; background: var(--slice); }
+${r} .donut-slice {
+  --p: 0; --at: 0; --gap: 0.4%;
+  position: absolute; left: calc((100% - min(100%, ${DONUT_SIZE + DONUT_GAP + DONUT_LEGEND}px)) / 2);
+  top: calc(50% - var(--donut-size) / 2); width: var(--donut-size); height: var(--donut-size);
+  margin: 0; border-radius: 50%;
+  background: conic-gradient(from calc(var(--at) * 3.6deg), var(--slice) 0 calc(var(--p) * 1% - var(--gap)), transparent 0);
+  -webkit-mask: radial-gradient(closest-side, transparent 60%, #000 calc(60% + 1px));
+  mask: radial-gradient(closest-side, transparent 60%, #000 calc(60% + 1px));
+}
+${each(SHARE_STEPS, (n) => `${r} .donut-slice.p-${n} { --p: ${n}; }`)}
+${each(SHARE_STEPS.slice(0, -1), (n) => `${r} .donut-slice.at-${n} { --at: ${n}; }`)}
+${r} .donut-slice.p-100 { --gap: 0%; }
+${r} .donut-label { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); text-align: left; }
+${r} .donut-value {
+  margin: 0; font-family: var(--slide-font-heading); font-size: 24px; font-weight: 800; line-height: 1.2;
+  color: var(--slide-heading); text-align: right; white-space: nowrap;
+}
+${r} .donut-item.dim > .donut-value { color: var(--slide-muted); }
+${r} .layout-content > .lead ~ .donut { --donut-size: ${DONUT_SIZE - 40}px; }
+@container (max-width: ${DONUT_STACK}px) {
+  ${r} .donut > .donut-item { --donut-size: min(${DONUT_SIZE - 80}px, 70cqi); margin-left: 0; padding: 10px 0; }
+  ${r} .donut > .donut-item:nth-child(1 of .donut-item) { margin-top: calc(var(--donut-size) + 24px); }
+  ${r} .donut-slice { top: 0; left: calc(50% - var(--donut-size) / 2); }
+  ${r} .donut-label { font-size: 16px; }
+  ${r} .donut-value { font-size: 20px; }
+}
 /* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。ラベルと値の列幅は全行で共有し
    （subgrid）、中身の幅に合わせる。固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた。 */
 ${r} .hbars {
@@ -889,7 +953,7 @@ ${r} .hbar-value {
   color: var(--slide-heading); text-align: right; white-space: nowrap;
 }
 ${each(CHART_STEPS, (n) => `${r} .hbar-fill.w-${n} { width: ${n}%; }`)}
-${r} :is(.chart-value, .hbar-value, .line-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
+${r} :is(.chart-value, .hbar-value, .line-value, .donut-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
 ${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
 ${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-muted); }

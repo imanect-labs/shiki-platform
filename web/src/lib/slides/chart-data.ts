@@ -1,4 +1,4 @@
-/// グラフ（縦棒 chart・折れ線 line-chart・横棒 hbars）の値を表として読み書きする（砂箱のデータシート用）。
+/// グラフ（縦棒 chart・折れ線 line-chart・横棒 hbars・構成比 donut）の値を表として読み書きする（砂箱のデータシート用）。
 ///
 /// グラフの値は HTML の部品（列ごとの ラベル・値・棒）が持つ。ここではその部品を
 /// 「項目・値・強調」の行に読み出し、編集後の行から部品を組み直す。DOM だけを扱い、
@@ -16,7 +16,7 @@ export interface ChartRow {
   source: number | null;
 }
 
-export type ChartKind = "chart" | "line-chart" | "hbars";
+export type ChartKind = "chart" | "line-chart" | "hbars" | "donut";
 
 export interface ChartData {
   kind: ChartKind;
@@ -52,7 +52,17 @@ export const CHART_PARTS = {
     bar: "hbar-fill",
     prefix: "w",
   },
+  donut: {
+    item: "donut-item",
+    label: "donut-label",
+    value: "donut-value",
+    bar: "donut-slice",
+    prefix: "p",
+  },
 } as const;
+
+/// 片の始まりの位置（前の片の割合の合計）のクラスの接頭辞（構成比だけ）。
+export const SHARE_START_PREFIX = "at";
 
 const PARTS = CHART_PARTS;
 
@@ -101,6 +111,49 @@ export function barsFor(values: string[]): number[] | null {
   });
 }
 
+/// 構成比の各片の割合（合計 100・1% 刻み）と始まりの位置（前の片の割合の合計）。値が読めない・負・単位が
+/// 揃わない・合計が 0 の行が 1 つでもあれば null。0 の行は片を持たない（割合 0）、0 より大きい行は少なくとも 1%
+/// にする。丸めは、まず切り捨て、合計を 100 に合わせるのに足すときは本来の割合に最も足りない片へ、引くときは
+/// 最も多く配った片（1% より大きいもの）から 1 ずつ動かす（値の大小と片の大小が入れ替わらない）。
+export function sharesFor(values: string[]): { share: number[]; start: number[] } | null {
+  const parsed = values.map(parseFigureValue);
+  if (!parsed.length || parsed.some((p) => p === null)) return null;
+  if (new Set(parsed.map((p) => p?.unit)).size > 1) return null;
+  const ns = parsed.map((p) => p?.n ?? 0);
+  const total = ns.reduce((a, b) => a + b, 0);
+  if (!(total > 0)) return null;
+  const exact = ns.map((n) => (n / total) * 100);
+  const share = exact.map((x, i) => (ns[i] > 0 ? Math.max(1, Math.floor(x)) : 0));
+  // 本来の割合との差（正なら足りない）。同じ差なら前の行を先に動かす。
+  const pick = (ok: (i: number) => boolean, better: (d: number, best: number) => boolean): number => {
+    let at = -1;
+    for (let i = 0; i < share.length; i++) {
+      if (ok(i) && (at < 0 || better(exact[i] - share[i], exact[at] - share[at]))) at = i;
+    }
+    return at;
+  };
+  let rest = 100 - share.reduce((a, b) => a + b, 0);
+  for (; rest > 0; rest--) share[pick((i) => ns[i] > 0, (d, best) => d > best)] += 1;
+  for (; rest < 0; rest++) share[pick((i) => share[i] > 1, (d, best) => d < best)] -= 1;
+  // 片を持たない行（割合 0）には始まりを付けない（末尾の 0 の行が 100 にならないように）。
+  const start: number[] = [];
+  share.reduce((at, p) => (start.push(p > 0 ? at : 0), at + p), 0);
+  return { share, start };
+}
+
+/// 値がすべて % で書かれていれば、その合計（小数 1 桁に丸める）。% でない値・読めない値があれば null。
+/// 構成比で、書いた % の合計が 100 にならないことを知らせるのに使う（片は値の比で描く）。
+export function percentTotal(values: string[]): number | null {
+  const parsed = values.map(parseFigureValue);
+  if (!parsed.length || parsed.some((p) => !p || !/^\|[%％]$/.test(p.unit))) return null;
+  return Math.round(parsed.reduce((a, p) => a + (p?.n ?? 0), 0) * 10) / 10;
+}
+
+/// 種類に応じた、各行の棒の長さ（構成比は片の割合）。決められなければ null。
+export function sizesFor(kind: ChartKind, values: string[]): number[] | null {
+  return kind === "donut" ? (sharesFor(values)?.share ?? null) : barsFor(values);
+}
+
 /// グラフ要素の行を読む。グラフでない、行が多すぎる、上限を超える文字を持つ列があれば null。
 export function readChart(el: Element): ChartData | null {
   const kind = kindOf(el);
@@ -140,19 +193,22 @@ function setValue(el: Element, value: string) {
   }
 }
 
-function setBar(bar: Element, prefix: string, value: number) {
+/// 接頭辞付きの値クラスを 1 つに置き換える。value が null なら外す（構成比の最初の片の始まり 0 など）。
+function setBar(bar: Element, prefix: string, value: number | null) {
   for (const cls of Array.from(bar.classList)) {
     if (new RegExp(`^${prefix}-\\d{1,3}$`).test(cls)) bar.classList.remove(cls);
   }
-  bar.classList.add(`${prefix}-${value}`);
+  if (value !== null) bar.classList.add(`${prefix}-${value}`);
 }
 
-/// 1 列（1 行）の部品を新しく作る（並びは見本と同じ。縦棒・折れ線は 値・棒（点）・ラベル、横棒は ラベル・棒・値）。
+/// 1 列（1 行）の部品を新しく作る（並びは見本と同じ。縦棒・折れ線は 値・棒（点）・ラベル、横棒は ラベル・棒・値、
+/// 構成比は 片・ラベル・値）。
 function newItem(doc: Document, kind: ChartKind): Element {
   const p = PARTS[kind];
   const item = doc.createElement("div");
   item.className = p.item;
-  const order = kind === "hbars" ? [p.label, p.bar, p.value] : [p.value, p.bar, p.label];
+  const order =
+    kind === "hbars" ? [p.label, p.bar, p.value] : kind === "donut" ? [p.bar, p.label, p.value] : [p.value, p.bar, p.label];
   for (const cls of order) {
     const el = doc.createElement(cls === p.bar ? "div" : "p");
     el.className = cls;
@@ -180,7 +236,9 @@ export function writeChart(el: Element, rows: ChartRow[]): boolean {
   if (!kept.length) return false;
   const doc = el.ownerDocument;
   const old = items(el, kind);
-  const bars = barsFor(kept.map((r) => r.value));
+  const values = kept.map((r) => r.value);
+  const bars = sizesFor(kind, values);
+  const starts = kind === "donut" ? (sharesFor(values)?.start ?? null) : null;
   const used = new Set<number>();
   const built = kept.map((row, i) => {
     const src = row.source;
@@ -195,8 +253,10 @@ export function writeChart(el: Element, rows: ChartRow[]): boolean {
     if (text(label) !== row.label) label.textContent = row.label;
     if (text(value) !== row.value) setValue(value, row.value);
     item.classList.toggle("dim", !row.strong);
-    if (bars) setBar(child(item, p.bar) as Element, p.prefix, bars[i]);
-    else if (!reuse) setBar(child(item, p.bar) as Element, p.prefix, BAR_DEFAULT);
+    const bar = child(item, p.bar) as Element;
+    if (bars) setBar(bar, p.prefix, bars[i] > 0 ? bars[i] : null);
+    else if (!reuse) setBar(bar, p.prefix, kind === "donut" ? null : BAR_DEFAULT);
+    if (starts) setBar(bar, SHARE_START_PREFIX, starts[i] > 0 ? starts[i] : null);
     return item;
   });
   // 列の外の要素（あれば）の位置は保ち、元の先頭の列の場所へ新しい並びを置く。

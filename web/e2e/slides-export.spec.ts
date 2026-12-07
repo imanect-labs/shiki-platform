@@ -419,6 +419,77 @@ test("折れ線グラフは線と点だけを画像にし、値・項目名は�
   expect(shape.colored).toBeGreaterThan(200);
 });
 
+test("構成比は輪と色見本だけを画像にし、項目名・値は編集できる文字のまま pptx に入る", async ({ page }) => {
+  const item = (label: string, p: number, at: number, dim = true) =>
+    `<div class="donut-item${dim ? " dim" : ""}"><div class="donut-slice${at ? ` at-${at}` : ""} p-${p}"></div>` +
+    `<p class="donut-label">${label}</p><p class="donut-value">${p}<span class="unit">%</span></p></div>`;
+  await openDeck(page, "pptx-donut", [
+    `<section class="layout-content"><h2>売上の内訳</h2><div class="donut">${item("法人", 55, 0, false)}${item("個人", 30, 55)}${item("保守", 15, 85)}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".donut-slice")).toHaveCount(3, { timeout: 20_000 });
+  // 輪の中心と右端の、グラフ（画像にする範囲）の中での位置（幅・高さに対する比）。
+  const ring = await canvas.locator(".donut").evaluate((el) => {
+    const d = el.getBoundingClientRect();
+    const r = el.querySelector(".donut-slice")!.getBoundingClientRect();
+    return {
+      x: (r.left + r.width / 2 - d.left) / d.width,
+      y: (r.top + r.height / 2 - d.top) / d.height,
+      right: (r.right - d.left) / d.width,
+    };
+  });
+
+  const zip = await exportPptx(page);
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  // 項目名・値・単位は文字として 1 度ずつ入る（グラフごと画像にしない・同じ文字を二重に入れない）。
+  const count = (text: string) => xml.split(`<a:t>${text}</a:t>`).length - 1;
+  for (const text of ["法人", "個人", "保守", "55", "30", "15"]) expect(count(text)).toBe(1);
+  expect(count("%")).toBe(3);
+  // 輪と色見本は 1 枚の画像になる（片ごとに画像にしない）。
+  expect(xml.match(/<p:pic>/g) ?? []).toHaveLength(1);
+  const media = await Promise.all(
+    Object.keys(zip.files)
+      .filter((f) => f.startsWith("ppt/media/") && !zip.files[f].dir)
+      .map((f) => zip.files[f].async("base64")),
+  );
+  expect(media).toHaveLength(1);
+  // 画像には輪と色見本がアクセント色（既定のテーマの青）で描かれ、輪の中心は抜けている。凡例の文字は焼き込まない
+  // （輪より右には色見本しか無いので、濃い色の画素がほぼ無い）。
+  const shape = await page.evaluate(
+    async ({ b64, ring }) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const g = c.getContext("2d")!;
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      const at = (x: number, y: number) => d.slice((y * c.width + x) * 4, (y * c.width + x) * 4 + 4);
+      let blue = 0;
+      let blueRight = 0;
+      let darkRight = 0;
+      for (let y = 0; y < c.height; y++) {
+        for (let x = 0; x < c.width; x++) {
+          const [r, gr, b, a] = at(x, y);
+          if (a > 200 && b > 150 && r < 120) blue++;
+          if (x > c.width * (ring.right + 0.05) && a > 200 && b > 150 && r < 120) blueRight++;
+          if (x > c.width * (ring.right + 0.05) && a > 200 && r + gr + b < 200) darkRight++;
+        }
+      }
+      const center = at(Math.round(c.width * ring.x), Math.round(c.height * ring.y));
+      return { blue, blueRight, darkRight, centerAlpha: center[3] };
+    },
+    { b64: media[0], ring },
+  );
+  expect(shape.blue).toBeGreaterThan(500);
+  expect(shape.darkRight).toBeLessThan(20);
+  // 凡例の色見本（強調する項目はアクセント色）は画像に入る。
+  expect(shape.blueRight).toBeGreaterThan(50);
+  expect(shape.centerAlpha).toBeLessThan(30);
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");
