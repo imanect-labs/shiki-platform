@@ -98,6 +98,29 @@ async function openBlock(page: Page, id: string) {
   return page.getByRole("complementary", { name: "ブロックの設定" });
 }
 
+/// 押したブロックが、設定のパネルが開いて狭まった後のキャンバスの真ん中で止まる。
+/// ズームはパネルが開くのと同じ描画で走るので、狭まる前の幅で合わせることがあり、そのときはパネルの幅の半分だけ右に
+/// ずれて止まっていた（どちらの幅になるかは描画の順番しだいで、右隣のブロックの位置も変わっていた・#1458）。
+/// 動きが止まった（2 フレーム続けて同じ位置の）ときの中心の差で比べる。
+async function expectCentered(page: Page, nodeId: string) {
+  await expect
+    .poll(() =>
+      page.evaluate(async (id) => {
+        const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+        const viewport = document.querySelector(".react-flow__viewport");
+        const before = viewport?.getAttribute("style");
+        await frame();
+        await frame();
+        if (!viewport || viewport.getAttribute("style") !== before) return Number.MAX_SAFE_INTEGER;
+        const canvas = document.querySelector(".react-flow")?.getBoundingClientRect();
+        const node = document.querySelector(`.react-flow__node[data-id="${id}"]`)?.getBoundingClientRect();
+        if (!canvas || !node) return Number.MAX_SAFE_INTEGER;
+        return Math.round(Math.abs(canvas.left + canvas.width / 2 - (node.left + node.width / 2)));
+      }, nodeId),
+    )
+    .toBeLessThanOrEqual(2);
+}
+
 async function saveFlow(page: Page) {
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByText(/保存しました/).first()).toBeVisible({ timeout: 15_000 });
@@ -298,12 +321,17 @@ test("モデル: 使えるモデルが無いときは、モデルの欄も判定
   await page.route(isWorkflowModels, (route) => route.fulfill({ json: noModels(models!) }));
   const panel = await openBlock(page, id);
   await expect(panel.getByText("使えるモデルがありません。管理者に相談してください")).toBeVisible();
+  await expectCentered(page, "ask");
   await expect(panel.getByLabel("モデル ID")).toHaveAttribute("placeholder", "空欄で組織の既定");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/workflow-model-none-pc.png` });
 
+  // 押したブロックへ寄ったので、右隣の「判定」はキャンバスの端にまたがるか外にある（どちらかは文字の幅しだい）。
+  // 人と同じく全体を表示してから押す（端にまたがると押す点がパネルに重なり、2 分待って落ちていた・#1458）。
   const canvas = page.locator(".react-flow");
+  await canvas.getByRole("button", { name: "Fit View" }).click();
   await canvas.getByText("問い合わせを判定").first().click();
   await expect(panel.getByText("使える判定用のモデルがありません。管理者に相談してください")).toBeVisible();
+  await expectCentered(page, "triage");
   // 組織が公開していないとは言わない（制限で外れた人にも当たる言い方）。
   await expect(panel.getByText(/公開してもらって/)).toHaveCount(0);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/workflow-decide-model-none-pc.png` });

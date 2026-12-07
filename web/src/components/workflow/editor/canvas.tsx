@@ -24,6 +24,7 @@ import {
   ReactFlow,
   applyNodeChanges,
   useReactFlow,
+  useStore,
   type Connection,
   type Edge as RfEdge,
   type EdgeChange,
@@ -159,7 +160,7 @@ export function Canvas({
   serverPortsParams = NO_PARAMS,
   dispatch,
 }: Props) {
-  const { fitView, screenToFlowPosition } = useReactFlow();
+  const { fitView, getInternalNode, screenToFlowPosition } = useReactFlow();
   const errors = React.useMemo(() => mapErrors(serverErrors), [serverErrors]);
   const warnings = React.useMemo(() => mapErrors(serverWarnings ?? []), [serverWarnings]);
   const positions = React.useMemo(() => resolvePositions(ir, layout), [ir, layout]);
@@ -457,6 +458,7 @@ export function Canvas({
     return { parent: frameAt(cur, rects, { x: abs.x + w / 2, y: abs.y + h / 2 }, exclude), exclude };
   }, []);
   const onNodeDragStart = React.useCallback((_: React.MouseEvent, node: RfNode) => {
+    focused.current = null;
     const { ir: cur } = latest.current;
     const start: Record<string, Point> = {};
     for (const id of [node.id, ...descendantsOf(cur, node.id)]) {
@@ -573,17 +575,34 @@ export function Canvas({
   );
 
   // クリックで対象ノードへ気持ちよくズームイン/アウトする（要求仕様）。
-  const onNodeClick = React.useCallback(
-    (_: React.MouseEvent, node: RfNode) => {
+  const zoomTo = React.useCallback(
+    (id: string) =>
       void fitView({
-        nodes: [{ id: node.id }],
+        nodes: [{ id }],
         duration: 450,
         padding: 2.2,
         maxZoom: 1.15,
         minZoom: 0.5,
-      });
-    },
+      }),
     [fitView],
+  );
+  // 押したブロック。押すと設定のパネルが開いてキャンバスが狭まるが、fitView は次の描画で走るため、
+  // 狭まる前の幅で合わせることがある（どちらの幅になるかは描画の順番しだいで、隣のブロックがパネルの側へ
+  // はみ出したりしなかったりした）。キャンバスの大きさが変わったら、押したブロックへ今の大きさで合わせ直す。
+  // 利用者がキャンバスを動かした・空いた所を押した・ブロックを運んだら、もう追わない。
+  const focused = React.useRef<string | null>(null);
+  const canvasWidth = useStore((s) => s.width);
+  const canvasHeight = useStore((s) => s.height);
+  React.useEffect(() => {
+    const id = focused.current;
+    if (id && getInternalNode(id)) zoomTo(id);
+  }, [canvasWidth, canvasHeight, getInternalNode, zoomTo]);
+  const onNodeClick = React.useCallback(
+    (_: React.MouseEvent, node: RfNode) => {
+      focused.current = node.id;
+      zoomTo(node.id);
+    },
+    [zoomTo],
   );
 
   // パレットから枠の中に落としたら、その繰り返しの中に置く（置けない種類は理由を言って置かない）。
@@ -630,7 +649,14 @@ export function Canvas({
       onNodeDragStop={onNodeDragStop}
       // ドラッグでは選ばない（選ぶと設定のパネルが開いてキャンバスが狭まり、運んでいるブロックが端へ流れる）。
       selectNodesOnDrag={false}
-      onPaneClick={() => dispatch({ type: "select", selection: { kind: "none" } })}
+      onPaneClick={() => {
+        focused.current = null;
+        dispatch({ type: "select", selection: { kind: "none" } });
+      }}
+      // 利用者の操作で動いたとき（プログラムからの fitView では event が null）は、押したブロックを追わない。
+      onMoveStart={(event) => {
+        if (event) focused.current = null;
+      }}
       onDrop={onDrop}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes(PALETTE_DND_TYPE)) {
