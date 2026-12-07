@@ -56,6 +56,8 @@ export interface SelectionState {
   table: TableState | null;
   /// ドライブの画像を選んでいるときの代替テキスト。
   image: { alt: string; node: string } | null;
+  /// 空の画像の枠を選んでいる。
+  slot: boolean;
 }
 
 export interface EditorState {
@@ -80,8 +82,9 @@ export type HostMessage =
     }
   | { type: "insert"; block: string }
   /// ドライブの画像を入れる（node はファイルの id。src は持たせない）。`at` は image:file で渡した
-  /// 入れる位置の合札（無ければ選択の位置）。
-  | { type: "insert:image"; node: string; alt: string; at?: string }
+  /// 入れる位置の合札（無ければ選択の位置）。`slot` は空の画像の枠の合札（あればその枠に入れる）。
+  | { type: "insert:image"; node: string; alt: string; at?: string; slot?: string }
+  | { type: "slot:pin"; token: string }
   | { type: "image:alt"; alt: string }
   /// いま選んでいる画像を、差し替えの対象として token で覚える。
   | { type: "image:pin"; token: string }
@@ -135,8 +138,11 @@ export type SandboxMessage =
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   /// キャンバスへ貼り付け・ドロップしたファイル（親が画像か確かめ、ドライブへ上げて入れる）。
-  /// `at` は入れる位置（ドロップした先・貼り付けたときの選択）を覚えた合札。
-  | { type: "image:file"; file: File; name: string; at?: string }
+  /// `at` は入れる位置（ドロップした先・貼り付けたときの選択）を覚えた合札。`slot` は、空の画像の枠へ
+  /// 落とした・貼り付けたときのその枠の合札。
+  | { type: "image:file"; file: File; name: string; at?: string; slot?: string }
+  /// 空の画像の枠をダブルクリックした（親が画像を選ぶ入口を開く）。
+  | { type: "image:pick"; slot: string }
   | { type: "export:error"; message: string }
   /// 印刷ダイアログを開いた（以後は利用者の操作待ち）・閉じた・開けなかった。
   | { type: "print:open" }

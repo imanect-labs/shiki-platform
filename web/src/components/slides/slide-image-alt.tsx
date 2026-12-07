@@ -123,11 +123,19 @@ export function ImageReplaceControl({
   fromComputer,
   busy,
   compact = false,
+  label = "差し替え",
+  hint = "画像を差し替え",
+  testId = "slide-image-replace",
 }: {
   fromDrive: () => void;
   fromComputer: () => void;
   busy: boolean;
   compact?: boolean;
+  /// ボタンの文言（空の画像の枠では「画像を入れる」）。
+  label?: string;
+  /// 文言を隠したとき（狭い幅）のツールチップ。
+  hint?: string;
+  testId?: string;
 }) {
   return (
     <DropdownMenu>
@@ -137,22 +145,22 @@ export function ImageReplaceControl({
           variant="ghost"
           size="sm"
           onMouseDown={(e) => e.preventDefault()}
-          title={compact ? "画像を差し替え" : undefined}
+          title={compact ? hint : undefined}
           className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px] font-medium"
-          data-testid="slide-image-replace"
+          data-testid={testId}
         >
           <ImageUp className="size-4" aria-hidden />
-          <span className={compact ? "sr-only" : undefined}>差し替え</span>
+          <span className={compact ? "sr-only" : undefined}>{label}</span>
           <ChevronDown className="size-3.5 opacity-60" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-52" onCloseAutoFocus={keepCanvasFocus}>
         {/* アップロードの間は差し替えを重ねない（後から届いた方が、先に選んだものを上書きする）。 */}
-        <DropdownMenuItem onSelect={fromDrive} disabled={busy} data-testid="slide-image-replace-drive">
+        <DropdownMenuItem onSelect={fromDrive} disabled={busy} data-testid={`${testId}-drive`}>
           <HardDrive aria-hidden />
           ドライブから選ぶ…
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={fromComputer} disabled={busy} data-testid="slide-image-replace-upload">
+        <DropdownMenuItem onSelect={fromComputer} disabled={busy} data-testid={`${testId}-upload`}>
           <Upload aria-hidden />
           コンピュータから…
         </DropdownMenuItem>

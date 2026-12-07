@@ -50,7 +50,7 @@ import {
 } from "@/lib/slides-doc";
 import { decodeSlidesClip, encodeSlidesClip, SLIDES_CLIP_MIME } from "@/lib/slides/clipboard";
 import type { SlideTheme } from "@/lib/slides/design";
-import { SLIDE_LAYOUTS, type SlideLayout } from "@/lib/slides/layouts";
+import { layoutPreviewHtml, SLIDE_LAYOUTS, type SlideLayout } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
 
 /// レイアウトの一覧（新しいスライドの追加・いまのスライドのレイアウト変更）。
@@ -75,7 +75,7 @@ export function LayoutGallery({
           data-testid={`${testId}-${l.id}`}
         >
           <SlideFrame
-            slide={{ id: l.id, html: l.html, notes: "", bg: null, hidden: false }}
+            slide={{ id: l.id, html: layoutPreviewHtml(l), notes: "", bg: null, hidden: false }}
             title={`${l.label} のレイアウト`}
             theme={theme}
             className="rounded-md shadow-none transition-shadow group-hover:shadow-sm"

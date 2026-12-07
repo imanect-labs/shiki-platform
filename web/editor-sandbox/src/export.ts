@@ -665,14 +665,24 @@ async function addImageBlock(el: HTMLImageElement, ctx: Ctx) {
   if (!src.startsWith("data:image/")) return; // ドライブ参照は親側で data 化されている前提
   const r = containedRect(el, rectOf(el, ctx.stage));
   if (r.w <= 0 || r.h <= 0) return;
+  // object-fit: cover（写真のレイアウト）は、枠を埋めるよう中央で切り抜く（箱に貼ると引き伸ばされる）。
+  // pptxgenjs は w・h を画像の縦横比として読み、sizing の箱に合わせて切り抜く。
+  const nw = el.naturalWidth;
+  const nh = el.naturalHeight;
+  const cover = getComputedStyle(el).objectFit === "cover" && nw > 0 && nh > 0;
+  const placed = box(r);
+  const sizing = cover
+    ? { w: placed.w, h: placed.w * (nh / nw), sizing: { type: "cover" as const, w: placed.w, h: placed.h } }
+    : {};
   const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
   const data = src.startsWith("data:image/svg+xml")
-    ? await withTimeout(svgUrlToPng(src, r.w, r.h)).catch(() => null)
+    ? await withTimeout(svgUrlToPng(src, r.w, cover ? (r.w * nh) / nw : r.h)).catch(() => null)
     : src;
   if (!data) return;
   ctx.slide.addImage({
     data,
-    ...box(r),
+    ...placed,
+    ...sizing,
     altText: el.getAttribute("alt") ?? "",
     rounding: radius >= Math.min(r.w, r.h) / 2,
   });
@@ -758,6 +768,31 @@ async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
   }
 }
 
+/// 画像化が要るのが地（背景のグラデーション・画像）だけか（変形・フィルタ・切り抜きが無い）。
+function onlyBackgroundNeedsRaster(el: HTMLElement): boolean {
+  const cs = getComputedStyle(el);
+  return (
+    cs.backgroundImage !== "none" && cs.transform === "none" && cs.filter === "none" && cs.clipPath === "none"
+  );
+}
+
+/// 要素の地だけを画像にする（中身を一時的に見えなくして画像化し、すぐ戻す）。
+async function addRasterizedBackground(el: HTMLElement, ctx: Ctx) {
+  const children = Array.from(el.children).filter((c): c is HTMLElement => c instanceof HTMLElement);
+  const saved = children.map((c) => c.style.visibility);
+  // 直下の地の文は字の塗りだけを消す（color を消すと currentColor の罫線まで消える）。
+  const fill = el.style.getPropertyValue("-webkit-text-fill-color");
+  children.forEach((c) => (c.style.visibility = "hidden"));
+  el.style.setProperty("-webkit-text-fill-color", "transparent");
+  try {
+    await addRasterized(el, ctx);
+  } finally {
+    children.forEach((c, i) => (c.style.visibility = saved[i] ?? ""));
+    if (fill) el.style.setProperty("-webkit-text-fill-color", fill);
+    else el.style.removeProperty("-webkit-text-fill-color");
+  }
+}
+
 /// 要素がキャンバス全面を覆うか（位置と大きさが 1px 以内で一致する）。
 function coversStage(el: HTMLElement, stage: HTMLElement): boolean {
   const a = el.getBoundingClientRect();
@@ -786,6 +821,13 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
     }
   }
   if (needsRaster(el, gradientAsBackground)) {
+    // 地だけがグラデーション・画像の入れ物（写真に重ねる見出しの帯など）は、地だけを画像にして
+    // 中身はテキストのまま写す（地のために見出しまで画像化しない）。
+    if (onlyBackgroundNeedsRaster(el) && hasBlockChild(el)) {
+      await addRasterizedBackground(el, ctx);
+      await walkChildren(el, ctx);
+      return;
+    }
     await addRasterized(el, ctx);
     return;
   }

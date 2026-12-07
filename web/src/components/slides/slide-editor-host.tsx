@@ -20,6 +20,7 @@ import {
   type EditorState,
   type FormatName,
   type HostMessage,
+  type ImagePlace,
   type TableOp,
   type TextKind,
 } from "@/components/slides/editor-bridge";
@@ -40,7 +41,9 @@ export interface EditorController {
   command: (name: EditorCommand) => void;
   insert: (block: string) => void;
   /// ドライブの画像（ファイルの id）を選択位置に入れる。
-  insertImage: (node: string, alt: string, at?: string) => void;
+  insertImage: (node: string, alt: string, place?: ImagePlace) => void;
+  /// いま選んでいる空の画像の枠を覚えさせ、その合札を返す（`insertImage` に `slot` で渡すとその枠に入る）。
+  pinSlot: () => string;
   /// 選んでいる画像の代替テキストを書き換える。
   imageAlt: (alt: string) => void;
   /// 選んでいる画像を別のファイルに差し替える（画像を選んでいなければ、選択位置に入れる）。
@@ -98,6 +101,7 @@ export function SlideEditorHost({
   onCanvasDismiss,
   onCanvasPage,
   onImageFile,
+  onPickImage,
   controllerRef,
 }: {
   doc: Y.Doc;
@@ -119,8 +123,10 @@ export function SlideEditorHost({
   /// キャンバスで PageUp / PageDown を押した（前・次のスライドへ送る）。
   onCanvasPage?: (delta: -1 | 1) => void;
   /// キャンバスへ画像ファイルを貼り付けた・ドロップした（中身は未検証。受け手が確かめてから上げる）。
-  /// `at` は砂箱が入れる位置を覚えた合札（insertImage にそのまま返す）。
-  onImageFile?: (file: Blob, name: string, at?: string) => void;
+  /// `place` は砂箱が覚えた入れる位置・空の画像の枠の合札（insertImage にそのまま返す）。
+  onImageFile?: (file: Blob, name: string, place: ImagePlace) => void;
+  /// 空の画像の枠をダブルクリックした（画像を選ぶ入口を開く。`slot` はその枠の合札）。
+  onPickImage?: (slot: string) => void;
   controllerRef?: React.MutableRefObject<EditorController | null>;
 }) {
   const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
@@ -146,6 +152,8 @@ export function SlideEditorHost({
   onCanvasPageRef.current = onCanvasPage;
   const onImageFileRef = React.useRef(onImageFile);
   onImageFileRef.current = onImageFile;
+  const onPickImageRef = React.useRef(onPickImage);
+  onPickImageRef.current = onPickImage;
   const onUnavailableRef = React.useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
 
@@ -234,7 +242,10 @@ export function SlideEditorHost({
             break;
           }
           case "image:file":
-            onImageFileRef.current?.(msg.file, msg.name, msg.at);
+            onImageFileRef.current?.(msg.file, msg.name, { at: msg.at, slot: msg.slot });
+            break;
+          case "image:pick":
+            onPickImageRef.current?.(msg.slot);
             break;
           case "flushed":
             // 変更が無く slide:changed が来なかった flush も、タイムアウトを待たずに終える。
@@ -307,10 +318,16 @@ export function SlideEditorHost({
     controllerRef.current = {
       command: (name) => send({ type: "cmd", name }),
       insert: (block) => send({ type: "insert", block }),
-      insertImage: (node, alt, at) => {
+      insertImage: (node, alt, place) => {
         // 挿入した画像はすぐ読み始める（保存が届く前にキャンバスへ出す）。
         setImageSource((h) => `${h}<img ${DRIVE_IMAGE_ATTR}="${node}">`);
-        send(at ? { type: "insert:image", node, alt, at } : { type: "insert:image", node, alt });
+        const { at, slot } = place ?? {};
+        send({ type: "insert:image", node, alt, ...(at ? { at } : {}), ...(slot ? { slot } : {}) });
+      },
+      pinSlot: () => {
+        const token = crypto.randomUUID();
+        send({ type: "slot:pin", token });
+        return token;
       },
       imageAlt: (alt) => send({ type: "image:alt", alt }),
       pinImage: () => {

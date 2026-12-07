@@ -13,7 +13,7 @@ import { ChevronLeft, ChevronRight, Eye, Pencil, Play, TriangleAlert } from "luc
 import * as React from "react";
 import type * as Y from "yjs";
 
-import { CANVAS_DRAG_TYPE, type EditorState } from "@/components/slides/editor-bridge";
+import { CANVAS_DRAG_TYPE, type EditorState, type ImagePlace } from "@/components/slides/editor-bridge";
 import { ExportDialog } from "@/components/slides/export-dialog";
 import { PresentMode } from "@/components/slides/present-mode";
 import { SlideEditorHost, type EditorController } from "@/components/slides/slide-editor-host";
@@ -132,7 +132,7 @@ export function SlideWorkspace({
   selectedRef.current = selected?.id ?? null;
   const imageInsert = useSlideImageInsert({
     insert: React.useCallback(
-      (node: string, alt: string, at?: string) => controllerRef.current?.insertImage(node, alt, at),
+      (node: string, alt: string, place?: ImagePlace) => controllerRef.current?.insertImage(node, alt, place),
       [],
     ),
     replace: React.useCallback(
@@ -334,6 +334,14 @@ export function SlideWorkspace({
                 const token = controllerRef.current?.pinImage();
                 if (token) imageInsert.pickFromComputer({ kind: "replace", target, token });
               },
+              fillFromDrive: () => {
+                const token = controllerRef.current?.pinSlot();
+                if (token) imageInsert.pickFromDrive({ kind: "slot", token });
+              },
+              fillFromComputer: () => {
+                const token = controllerRef.current?.pinSlot();
+                if (token) imageInsert.pickFromComputer({ kind: "slot", token });
+              },
               busy: imageInsert.uploading,
             }}
           />
@@ -364,7 +372,8 @@ export function SlideWorkspace({
               onSelection={onSelectionChange}
               onState={setEditorState}
               onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
-              onImageFile={(file, name, at) => void imageInsert.uploadDropped(file, name, at)}
+              onImageFile={(file, name, place) => void imageInsert.uploadDropped(file, name, place)}
+              onPickImage={(slot) => imageInsert.pickForSlot(slot)}
               onCanvasPage={go}
               controllerRef={controllerRef}
             />

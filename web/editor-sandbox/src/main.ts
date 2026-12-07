@@ -27,7 +27,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
+import { IMAGE_SLOT_CLASS, INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import {
   type ChartData,
   type ChartRow,
@@ -89,6 +89,17 @@ function textRectsOutside(el: HTMLElement): DOMRect[] {
   return rects;
 }
 
+/// 空の画像の枠に出す絵（写真の記号・線だけ。色は mask で付ける）。
+const SLOT_ICON = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="9.5" r="1.8"/><path d="m21 16-5-5-9 9"/></svg>',
+)}`;
+
+/// 空の画像の枠か。
+function isImageSlot(cmp: Component): boolean {
+  const cls = String(cmp.getAttributes().class ?? "").split(/\s+/);
+  return String(cmp.get("tagName") ?? "").toLowerCase() === "div" && cls.includes(IMAGE_SLOT_CLASS);
+}
+
 /// キャンバス文書の CSS（テーマ・背景で作り直す）。編集時だけの補助表示もここに足す。
 function canvasCss(theme: SlideTheme, bg: string | undefined): string {
   return `
@@ -101,6 +112,28 @@ function canvasCss(theme: SlideTheme, bg: string | undefined): string {
     content: "ツールバーの「挿入」から要素を追加"; font-size: 22px; color: var(--slide-muted);
     border: 2px dashed var(--slide-border); border-radius: 16px; padding: 28px 40px;
   }
+  /* 空の画像の枠（写真のレイアウト）: 編集キャンバスだけに見せる。ダブルクリック・ドロップで画像を入れる。 */
+  ${WRAPPER} .${IMAGE_SLOT_CLASS} {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+    background: color-mix(in srgb, var(--slide-accent) 7%, var(--slide-bg));
+    border: 2px dashed color-mix(in srgb, var(--slide-accent) 45%, transparent); cursor: pointer;
+  }
+  ${WRAPPER} .${IMAGE_SLOT_CLASS}::before {
+    content: ""; width: 64px; height: 64px; background: var(--slide-accent);
+    -webkit-mask: url("${SLOT_ICON}") center / contain no-repeat; mask: url("${SLOT_ICON}") center / contain no-repeat;
+  }
+  ${WRAPPER} .${IMAGE_SLOT_CLASS}::after {
+    content: "画像を入れる\\Aダブルクリックで選ぶか、ファイルをドロップ"; white-space: pre-line; text-align: center;
+    font-size: 18px; line-height: 1.7; color: var(--slide-muted);
+  }
+  /* 全面写真では枠が全面に敷かれ、下端に見出しの帯が重なるので、手がかりは上寄りに置く
+     （描画 CSS の全面に敷く指定より強くするため、クラスを重ねる）。 */
+  ${WRAPPER} .layout-cover > .${IMAGE_SLOT_CLASS}.${IMAGE_SLOT_CLASS} {
+    inset: 20px; width: auto !important; height: auto !important; border-radius: 16px; justify-content: flex-start;
+    padding-top: 120px; background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.55);
+  }
+  ${WRAPPER} .layout-cover > .${IMAGE_SLOT_CLASS}::before { background: #fff; }
+  ${WRAPPER} .layout-cover > .${IMAGE_SLOT_CLASS}::after { color: rgba(255, 255, 255, 0.86); }
   ${WRAPPER} [contenteditable="true"] { outline: none; caret-color: var(--slide-accent); }
   /* 選択・ホバーの枠は字に密着させず少し離す（キャンバスは縮小表示なので太さ・間隔は表示の約 1.5 倍）。 */
   /* 青い枠は色面（表紙・章扉・パネル・濃い背景）では地に溶けるので、要素の縁に白い細線を添えて
@@ -296,6 +329,8 @@ function boot() {
   const pins = imagePins(editor);
   // 貼り付け・ドロップした画像を入れる位置（アップロードの間に選択が移っても、落とした位置に入れる）。
   const anchors = imagePins(editor, () => true);
+  // 空の画像の枠（選ぶ・アップロードする間に選択が移っても、始めたときの枠に入れる）。
+  const slotPins = imagePins(editor, isImageSlot);
   limitImageResize(editor);
   // 元に戻す・やり直すで参照が変わった画像（差し替えの取り消しなど）に、その参照の絵を入れ直す。
   editor.on("undo redo", () => images.apply());
@@ -330,12 +365,20 @@ function boot() {
       }
       el = el.parentElement;
     }
+    // 空の画像の枠へ落とした・枠を選んで貼り付けたら、最初の 1 枚はその枠に入れる（残りはその画像の後ろ）。
     const target = editor.getSelected();
     const anchor = target && target !== wrapper ? anchors.hold(target) : null;
-    for (const file of files) {
+    const slot = target && isImageSlot(target) ? slotPins.hold(target) : null;
+    files.forEach((file, i) => {
       const name = file.name.slice(0, 200);
-      send(anchor ? { type: "image:file", file, name, at: anchor } : { type: "image:file", file, name });
-    }
+      send({
+        type: "image:file",
+        file,
+        name,
+        ...(anchor ? { at: anchor } : {}),
+        ...(i === 0 && slot ? { slot } : {}),
+      });
+    });
   };
   // 外からファイルを運んでいる間は受け口を見せる。dragover は運んでいる間ずっと届くので、途切れたら
   // （画面の外へ出た・やめた）少し待って隠す（dragleave は子要素の出入りでも届き、当てにならない）。
@@ -456,6 +499,7 @@ function boot() {
         figure: readFigure(cmp),
         table: readTable(cmp),
         image: imageState(cmp),
+        slot: isImageSlot(cmp),
       },
     };
   };
@@ -570,6 +614,16 @@ function boot() {
     );
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
     watchImageFiles(doc, { editable: () => editable, files: takeImageFiles, dragging });
+    // 空の画像の枠をダブルクリックしたら、画像を選ぶ入口（親のドライブの一覧）を開く。
+    doc.addEventListener("dblclick", (ev) => {
+      const el = ev.target instanceof Element ? ev.target.closest(`.${IMAGE_SLOT_CLASS}`) : null;
+      const cmp = (el as (Element & { __gjsv?: { model?: Component } }) | null)?.__gjsv?.model;
+      if (!editable || !cmp) return;
+      const slot = slotPins.hold(cmp);
+      if (!slot) return;
+      ev.preventDefault();
+      send({ type: "image:pick", slot });
+    });
     watchPaste(doc, { editable: () => editable, editingEl: () => editor.getEditing()?.getEl() ?? null });
     doc.addEventListener("compositionstart", () => (composing = true));
     doc.addEventListener("compositionend", () => {
@@ -644,6 +698,11 @@ function boot() {
 
   /// 選択枠のバッジに要素の種類（タイトル・見出し・カード…）を出す。
   const nameComponent = (cmp: Component) => {
+    // 画像の枠は中へ要素を落とせない（画像を入れると枠ごと置き換わる）。
+    if (isImageSlot(cmp)) {
+      cmp.set({ droppable: false, name: "画像の枠" });
+      return;
+    }
     const tag = tagOf(cmp);
     const cls = String(cmp.getAttributes().class ?? "");
     const byClass = cls.includes("card")
@@ -718,7 +777,16 @@ function boot() {
       selected = up;
     }
     const parent = selected?.parent();
-    if (selected && parent && parent !== wrapper && !(tagOf(selected) === "section")) {
+    // 写真のレイアウトの最上位（写真・枠と文の段）には並べない（写真が 2 枚並ぶと文の段が潰れる）。
+    // 写真・枠・文の段・レイアウトそのものを選んでいたら、文の段の末尾に入れる。
+    const photoSection = selected && tagOf(selected) === "section" ? selected : parent;
+    const photoColumn =
+      photoSection && /\blayout-(photo|cover)\b/.test(String(photoSection.getAttributes().class ?? ""))
+        ? photoSection.components().find((c: Component) => tagOf(c) === "div" && !isImageSlot(c))
+        : undefined;
+    if (photoColumn) {
+      added = photoColumn.components().add(sanitizeForCanvas(html)) as unknown as Component[];
+    } else if (selected && parent && parent !== wrapper && !(tagOf(selected) === "section")) {
       added = parent.components().add(sanitizeForCanvas(html), { at: selected.index() + 1 }) as unknown as Component[];
     } else {
       const layout =
@@ -1009,10 +1077,18 @@ function boot() {
         const html = imageBlockHtml(msg.node, msg.alt);
         if (html && editable && currentId) {
           await commitRte();
+          // 空の画像の枠に入れる操作なら、始めたときの枠と置き換える（枠がもう無ければ選択の位置に入れる）。
+          // 枠に入れる操作でなければ、枠を選んでいても枠は置き換えない。
           // 貼り付け・ドロップした画像は、そのとき覚えた位置の後ろに入れる（もう無ければ選択の位置）。
           // 続けて届く同じ貼り付け・ドロップの画像は、いま入れた画像の後ろへ（並べた順に入る）。
+          const slot = msg.slot ? slotPins.take(msg.slot) : null;
           const anchor = msg.at ? anchors.take(msg.at) : null;
-          const added = insertBlock(html, anchor);
+          let added: Component | undefined;
+          if (slot) {
+            const replaced = slot.replaceWith(sanitizeForCanvas(html));
+            added = Array.isArray(replaced) ? replaced[0] : replaced;
+            if (added) editor.select(added);
+          } else added = insertBlock(html, anchor);
           if (msg.at && added) anchors.hold(added, msg.at);
         }
         break;
@@ -1028,6 +1104,9 @@ function boot() {
       }
       case "image:pin":
         pins.pin(msg.token);
+        break;
+      case "slot:pin":
+        slotPins.pin(msg.token);
         break;
       case "image:replace": {
         // 差し替えるのは、選ぶ操作を始めたときに選んでいた画像（アップロードの間に選択が移っても、

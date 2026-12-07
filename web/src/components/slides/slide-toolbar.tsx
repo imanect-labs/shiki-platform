@@ -708,6 +708,9 @@ export function SlideToolbar({
     /// 引数は差し替える画像（選んでいる画像）の参照。
     replaceFromDrive: (target: string) => void;
     replaceFromComputer: (target: string) => void;
+    /// 選んでいる空の画像の枠に入れる。
+    fillFromDrive: () => void;
+    fillFromComputer: () => void;
     busy: boolean;
   };
 }) {
@@ -870,6 +873,18 @@ export function SlideToolbar({
                 ) : null}
                 <ImageAltControl image={pickedImage} controller={controller} compact={tight} />
               </>
+            ) : sel?.slot ? (
+              image ? (
+                <ImageReplaceControl
+                  label="画像を入れる"
+                  hint="画像を入れる"
+                  testId="slide-image-slot"
+                  fromDrive={image.fillFromDrive}
+                  fromComputer={image.fillFromComputer}
+                  busy={image.busy}
+                  compact={tight}
+                />
+              ) : null
             ) : (
               <>
                 <DropdownMenu>
