@@ -100,6 +100,21 @@ function isImageSlot(cmp: Component): boolean {
   return String(cmp.get("tagName") ?? "").toLowerCase() === "div" && cls.includes(IMAGE_SLOT_CLASS);
 }
 
+/// 部品のタグ名（小文字）。
+function tagName(cmp: Component): string {
+  return String(cmp.get("tagName") ?? "").toLowerCase();
+}
+
+/// 写真のレイアウト（写真と説明・全面写真）の最上位か。
+function isPhotoLayout(cmp: Component | null | undefined): cmp is Component {
+  return !!cmp && tagName(cmp) === "section" && /\blayout-(photo|cover)\b/.test(String(cmp.getAttributes().class ?? ""));
+}
+
+/// 写真のレイアウトの文の段（写真・枠でない最上位の div）。
+function photoColumnOf(section: Component): Component | undefined {
+  return section.components().find((c: Component) => tagName(c) === "div" && !isImageSlot(c));
+}
+
 /// キャンバス文書の CSS（テーマ・背景で作り直す）。編集時だけの補助表示もここに足す。
 function canvasCss(theme: SlideTheme, bg: string | undefined): string {
   return `
@@ -691,6 +706,10 @@ function boot() {
       const cls = String(child.getAttributes().class ?? "");
       if (tagOf(child) === "section" && cls.includes("layout-")) {
         child.set({ removable: false, draggable: false, copyable: false, name: "レイアウト" });
+        // 写真のレイアウトの最上位には、画像・枠を落とせない・貼り付けられない（写真が 2 枚並ぶと文の段が潰れる）。
+        if (isPhotoLayout(child)) {
+          child.set({ droppable: (src: Component) => tagOf(src) !== "img" && !isImageSlot(src) });
+        }
       }
     });
     wrapper?.forEachChild((cmp: Component) => nameComponent(cmp));
@@ -780,10 +799,7 @@ function boot() {
     // 写真のレイアウトの最上位（写真・枠と文の段）には並べない（写真が 2 枚並ぶと文の段が潰れる）。
     // 写真・枠・文の段・レイアウトそのものを選んでいたら、文の段の末尾に入れる。
     const photoSection = selected && tagOf(selected) === "section" ? selected : parent;
-    const photoColumn =
-      photoSection && /\blayout-(photo|cover)\b/.test(String(photoSection.getAttributes().class ?? ""))
-        ? photoSection.components().find((c: Component) => tagOf(c) === "div" && !isImageSlot(c))
-        : undefined;
+    const photoColumn = isPhotoLayout(photoSection) ? photoColumnOf(photoSection) : undefined;
     if (photoColumn) {
       added = photoColumn.components().add(sanitizeForCanvas(html)) as unknown as Component[];
     } else if (selected && parent && parent !== wrapper && !(tagOf(selected) === "section")) {
@@ -888,10 +904,14 @@ function boot() {
       case "duplicate":
         if (selected && selected.get("copyable") !== false && selected.parent()) {
           const parent = selected.parent()!;
+          // 写真のレイアウトの写真は、複製を文の段の末尾に入れる（写真の隣に並べると文の段が潰れる）。
+          // 空の枠は複製しない（中身の無い枠が文の段に入るだけになる）。
+          const column = isPhotoLayout(parent) && selected !== photoColumnOf(parent) ? photoColumnOf(parent) : undefined;
+          if (column && isImageSlot(selected)) break;
           // 単一のモデルを渡すと add は配列ではなくそのモデルを返す（GrapesJS 0.23）。
-          const added: Component | Component[] = parent
-            .components()
-            .add(selected.clone(), { at: selected.index() + 1 });
+          const added: Component | Component[] = column
+            ? column.components().add(selected.clone())
+            : parent.components().add(selected.clone(), { at: selected.index() + 1 });
           const copy = Array.isArray(added) ? added[0] : added;
           if (copy) editor.select(copy);
         }

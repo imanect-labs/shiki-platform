@@ -169,6 +169,47 @@ test("変換できない HTML 要素は画像として残り、全面でない�
   expect(xml).not.toContain("<a:gradFill");
 });
 
+test("地だけを画像にする入れ物は、直下の SVG を地の画像に焼き込まない（二重に描かない）", async ({ page }) => {
+  await openDeck(page, "pptx-bg-svg", [
+    '<section class="layout-content"><h2>地と図</h2>' +
+      '<div style="width:400px;height:200px;padding:0;background:linear-gradient(90deg,#ff0000,#ff0000)">' +
+      '<svg width="400" height="100" viewBox="0 0 400 100" style="display:block"><rect width="400" height="100" fill="#0000ff"></rect></svg>' +
+      "<p>地の上の説明</p></div></section>",
+  ]);
+  const zip = await exportPptx(page);
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  expect(xml).toContain("地の上の説明");
+  const media = await Promise.all(
+    Object.keys(zip.files)
+      .filter((f) => /^ppt\/media\/.+\.png$/.test(f))
+      .map((f) => zip.file(f)!.async("base64")),
+  );
+  // 地の画像（縦横 2:1）の上半分は、図（青）ではなく地（赤）のまま。図は別の画像として 1 回だけ描く。
+  const pixels = await page.evaluate(async (list) => {
+    const out: Array<{ ratio: number; top: number[] }> = [];
+    for (const b64 of list) {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const g = c.getContext("2d")!;
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(Math.floor(c.width / 2), Math.floor(c.height / 4), 1, 1).data;
+      out.push({ ratio: c.width / c.height, top: [d[0], d[1], d[2]] });
+    }
+    return out;
+  }, media);
+  const background = pixels.filter((p) => Math.abs(p.ratio - 2) < 0.05);
+  expect(background).toHaveLength(1);
+  const [r, , b] = background[0].top;
+  expect(r).toBeGreaterThan(200);
+  expect(b).toBeLessThan(60);
+  // 図（4:1）も画像として残る。
+  expect(pixels.filter((p) => Math.abs(p.ratio - 4) < 0.05)).toHaveLength(1);
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");

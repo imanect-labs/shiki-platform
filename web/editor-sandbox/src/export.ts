@@ -778,7 +778,10 @@ function onlyBackgroundNeedsRaster(el: HTMLElement): boolean {
 
 /// 要素の地だけを画像にする（中身を一時的に見えなくして画像化し、すぐ戻す）。
 async function addRasterizedBackground(el: HTMLElement, ctx: Ctx) {
-  const children = Array.from(el.children).filter((c): c is HTMLElement => c instanceof HTMLElement);
+  // 直下の SVG も隠す（隠さないと地の画像に焼き込まれ、後で子として別に描かれて二重になる）。
+  const children = Array.from(el.children).filter(
+    (c): c is HTMLElement | SVGElement => c instanceof HTMLElement || c instanceof SVGElement,
+  );
   const saved = children.map((c) => c.style.visibility);
   // 直下の地の文は字の塗りだけを消す（color を消すと currentColor の罫線まで消える）。
   const fill = el.style.getPropertyValue("-webkit-text-fill-color");

@@ -69,7 +69,7 @@ export async function droppedImageFile(
 export type ImagePickMode =
   | { kind: "insert"; at?: string }
   | { kind: "replace"; target: string; token: string }
-  | { kind: "slot"; token: string };
+  | { kind: "slot"; token: string; at?: string };
 const INSERT: ImagePickMode = { kind: "insert" };
 
 /// 砂箱の知らせで選ぶ一覧を開き直せるまでの間（閉じてから）。
@@ -115,7 +115,7 @@ export function useSlideImageInsert({
     (node: NodeResponse, as: ImagePickMode) => {
       if (!isDriveImageId(node.id)) return;
       if (as.kind === "replace") replace?.(node.id, as.target, as.token);
-      else if (as.kind === "slot") insert(node.id, "", { slot: as.token });
+      else if (as.kind === "slot") insert(node.id, "", { slot: as.token, ...(as.at ? { at: as.at } : {}) });
       else insert(node.id, "", as.at ? { at: as.at } : undefined);
     },
     [insert, replace],
@@ -203,8 +203,9 @@ export function useSlideImageInsert({
             toast({ variant: "destructive", title: "この形式の画像は入れられません", description: "PNG・JPEG・GIF・WebP・SVG の画像を選んでください。" });
             return;
           }
+          // 枠へ入れる 1 枚目にもドロップ位置の合札を渡す（続く画像の入れ先を、枠に入った画像へ付け替える）。
           const as: ImagePickMode = place.slot
-            ? { kind: "slot", token: place.slot }
+            ? { kind: "slot", token: place.slot, ...(place.at ? { at: place.at } : {}) }
             : place.at
               ? { kind: "insert", at: place.at }
               : INSERT;

@@ -798,6 +798,14 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   }));
   expect(fit).toEqual({ fit: "cover", tall: true, style: null });
 
+  // 写真を複製しても写真の隣には並べず、文の段の末尾に入れる（文の段を潰さない）。
+  await img.click();
+  await page.getByTestId("slide-element-duplicate").click();
+  await expect(canvas.locator("section.layout-photo > div > img[data-shiki-node]:last-child")).toHaveCount(1);
+  await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
+  await page.getByTestId("slide-undo").click();
+  await expect(canvas.locator("section.layout-photo img[data-shiki-node]")).toHaveCount(1);
+
   // 写真を選んだまま画像をもう 1 枚入れても、写真の隣には並べず文の段に入れる（文の段を潰さない）。
   await img.click();
   await page.getByTestId("slide-insert").click();
@@ -837,6 +845,13 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
     }
   }
   if (!frame) throw new Error("キャンバスが見つかりません");
+  // 2 枚目のアップロードを止めておき、その間に選択を文の段の見出しへ移す。
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/files", async (route) => {
+    if (route.request().method() === "POST" && (route.request().postData() ?? "").includes("文の段へ")) await held;
+    await route.fallback();
+  });
   await frame.evaluate(
     (list) => {
       const dt = new DataTransfer();
@@ -858,7 +873,13 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
     ],
   );
   await expect(img).toHaveCount(1, { timeout: 20_000 });
-  await expect(canvas.locator("section.layout-photo > div > img[data-shiki-node]")).toHaveCount(1, { timeout: 20_000 });
   await expect(slot).toHaveCount(0);
+  // 枠に入った 1 枚目に続く画像は、選択が移っても文の段の末尾に入る（見出しの直後には入らない）。
+  await canvas.locator("section.layout-photo h2").click();
+  release();
+  await expect(canvas.locator("section.layout-photo > div > img[data-shiki-node]:last-child")).toHaveCount(1, {
+    timeout: 20_000,
+  });
+  await expect(canvas.locator("section.layout-photo h2 + img")).toHaveCount(0);
   await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
 });
