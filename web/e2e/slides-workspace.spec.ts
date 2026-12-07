@@ -731,6 +731,31 @@ test("折れ線グラフ: 点を線で結び、表で値を直すと点の高さ
   await expect(canvas.locator(".chart-value").nth(0)).toHaveText("47万人");
   await expect(canvas.locator(".chart-col").nth(4)).not.toHaveClass(/\bdim\b/);
   await expect(canvas.locator(".chart-col").nth(0)).toHaveClass(/\bdim\b/);
+
+  // 折れ線に戻し、全点を 0 にすると、表の見本も反映後の点もどれも最も低い高さになり、線は水平になる
+  // （高さを今のままにして、文字だけを 0 に書き換えない）。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-line-chart").click();
+  await expect(dots).toHaveCount(5, { timeout: 10_000 });
+  await expect(async () => {
+    await canvas.locator(".line-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (let i = 0; i < 5; i++) await values.nth(i).fill("0万人");
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  const previews = sheet.getByTestId("slide-chart-data-bar");
+  await expect(previews).toHaveCount(5);
+  for (let i = 0; i < 5; i++) await expect(previews.nth(i)).toHaveAttribute("style", /width: 5%/);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  for (let i = 0; i < 5; i++) await expect(dots.nth(i)).toHaveClass(/\bh-5\b/);
+  await expect(canvas.locator(".line-value").nth(4)).toHaveText("0万人");
+  await expect(async () => {
+    const ys = (await geometry()).map((g) => g.center.y);
+    for (const y of ys) expect(Math.abs(y - ys[0])).toBeLessThan(1);
+  }).toPass({ timeout: 10_000 });
 });
 
 test("構成比: 片は値の割合で輪を分け、表で値を直すと割合と始まりが組み直り、横棒に組み替えても値が残る", async ({ page }) => {
@@ -828,6 +853,25 @@ test("構成比: 片は値の割合で輪を分け、表で値を直すと割合
   await expect(sheet).toBeHidden();
   await expectRing([97, 2, 1, 0], [0, 97, 99, 0]);
   await expect(slices.nth(3)).not.toHaveClass(/\b(p|at)-\d/);
+
+  // 値をすべて 0 にすると割合を決められないので、理由を示して反映させない（文字だけを 0 にしない）。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (let i = 0; i < 4; i++) await values.nth(i).fill("0%");
+  await expect(sheet.getByTestId("slide-chart-data-zero")).toBeVisible();
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  await expect(sheet.getByTestId("slide-chart-data-apply")).toBeDisabled();
+  // ⌘/Ctrl+Enter の反映も止める。
+  await values.nth(3).press("Control+Enter");
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(canvas.locator(".donut-value").nth(0)).toHaveText("97.5%");
+  await expectRing([97, 2, 1, 0], [0, 97, 99, 0]);
 });
 
 test("タイムライン: 節目の点を線で結び、予定へは破線で向かい、図の操作で節目を済み・いま・予定に切り替えられる", async ({
