@@ -17,6 +17,7 @@
 ///
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
+import { fitCss } from "./fit";
 import themeCatalog from "./themes.json";
 
 /// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
@@ -860,5 +861,6 @@ ${r} .layout-content > table${bodyLast}:has(tbody > tr:nth-child(4)):not(:has(tb
 ${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) td { vertical-align: middle; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
+${fitCss(r)}
 `;
 }

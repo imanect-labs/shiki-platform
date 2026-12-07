@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type FrameLocator, type Locator, type Page, test } from "@playwright/test";
 import JSZip from "jszip";
 
 import { cleanupQueue, loginViaKeycloak, trackCreatedResources } from "./helpers";
@@ -302,6 +302,77 @@ test("本文の最後の短い表は残りの高さへ行を広げ、中身の�
   const xmls = await exportSlideXmls(page);
   const rowHeight = (xml: string) => Math.max(...[...xml.matchAll(/<a:tr h="(\d+)"/g)].map((m) => Number(m[1])));
   expect(rowHeight(xmls[0])).toBeGreaterThan(rowHeight(xmls[1]) * 1.4);
+});
+
+test("左右分割・メッセージ・引用の短い文は字を大きくし、長い文ほど従来の大きさに戻す（編集・閲覧・pptx で同じ大きさ）", async ({ page }) => {
+  const split = (items: string[], tail = "") =>
+    `<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><ul>${items.map((x) => `<li>${x}</li>`).join("")}</ul>${tail}</div></section>`;
+  const long = "回答の元は、協会が確かめた 120 項目の Q&A に限ります。分からない質問は推測で答えず、窓口へ引き継ぎます。";
+  await openDeck(page, "fit", [
+    split(["短い要点をひとつ", "もうひとつの要点"], "<p>補足の段落</p>"),
+    split(Array.from({ length: 4 }, () => long)),
+    split(Array.from({ length: 6 }, () => long)),
+    '<section class="layout-quote"><blockquote>「夜に着いたら、誰にも聞けなかった。」</blockquote><p class="quote-by">— 来訪者</p></section>',
+    '<section class="layout-message"><div class="cols"><div class="grow"><p class="statement">7割は同じ質問だった</p></div><div><p>決まった答えを届ける。</p></div></div></section>',
+    // 字の大きさを直接指定した文は、見積もりと合わないので大きくしない。
+    split(['<span style="font-size: 40px">指定した大きさ</span>']),
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const fontSize = (loc: Locator) => loc.first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const thumb = (n: number) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 中身（注記と枠を除く）の上端・下端が、スライドの上下の端から 24px 以上内側にあるか。
+  const inside = (frame: FrameLocator) =>
+    frame.locator("section").first().evaluate((s) => {
+      const box = s.getBoundingClientRect();
+      const k = box.height / 720;
+      const els = Array.from(s.querySelectorAll("li, p, h2, blockquote")).filter((el) => !el.closest(".panel"));
+      return els.every((el) => {
+        const r = el.getBoundingClientRect();
+        return r.top - box.top >= 24 * k && box.bottom - r.bottom >= 24 * k;
+      });
+    });
+  // 編集画面と一覧（閲覧と同じ描画）で同じ段になる。項目が増えるほど 26 → 22 → 18px（従来）へ戻る。
+  const expected = [26, 22, 18];
+  for (const [i, px] of expected.entries()) {
+    await filmstrip.nth(i).click();
+    await expect(canvas.locator("li")).toHaveCount(i === 0 ? 2 : i === 1 ? 4 : 6, { timeout: 20_000 });
+    await expect.poll(() => fontSize(canvas.locator("li"))).toBe(px);
+    expect(await fontSize(thumb(i).locator("li"))).toBe(px);
+    // 大きくしても、どの描画面でもスライドの上下からはみ出さない。
+    expect(await inside(canvas)).toBe(true);
+    expect(await inside(thumb(i))).toBe(true);
+  }
+  // 段落も箇条と同じ大きさになり、編集画面で要素をなぞったり選んだりしても大きさは変わらない。
+  await filmstrip.nth(0).click();
+  await expect.poll(() => fontSize(canvas.locator("section > div:not(.panel) > p"))).toBe(26);
+  await canvas.locator("section > div:not(.panel) > p").hover();
+  await canvas.locator("li").first().hover();
+  await canvas.locator("section > div:not(.panel) > p").click();
+  await canvas.locator("li").first().click();
+  expect(await fontSize(canvas.locator("section > div:not(.panel) > p"))).toBe(26);
+  expect(await fontSize(thumb(0).locator("section > div:not(.panel) > p"))).toBe(26);
+  // 短い引用は、引用も出典も大きくなる。短いメッセージは言い切りも補足も大きくなる。
+  expect(await fontSize(thumb(3).locator("blockquote"))).toBe(52);
+  expect(await fontSize(thumb(3).locator(".quote-by"))).toBe(20);
+  expect(await fontSize(thumb(4).locator(".statement"))).toBe(52);
+  expect(await fontSize(thumb(4).locator(".cols > :not(.grow) > p"))).toBe(22);
+  expect(await inside(thumb(3))).toBe(true);
+  expect(await inside(thumb(4))).toBe(true);
+  // 字の大きさを直接指定したスライドは、従来の大きさのまま。
+  expect(await fontSize(thumb(5).locator("li"))).toBe(18);
+  // pptx にも同じ大きさで写る（px → pt は 3/4。sz は 1/100 pt）。
+  const xmls = await exportSlideXmls(page);
+  const sizeOf = (xml: string, text: string) => {
+    const run = new RegExp(`<a:rPr[^>]*\\bsz="(\\d+)"[^>]*>(?:(?!</a:r>).)*?${text}`).exec(xml);
+    return run ? Number(run[1]) : null;
+  };
+  expect(sizeOf(xmls[0], "短い要点をひとつ")).toBe(26 * 75);
+  expect(sizeOf(xmls[0], "補足の段落")).toBe(26 * 75);
+  expect(sizeOf(xmls[1], "回答の元は")).toBe(22 * 75);
+  expect(sizeOf(xmls[2], "回答の元は")).toBe(18 * 75);
+  expect(sizeOf(xmls[3], "夜に着いたら")).toBe(52 * 75);
+  expect(sizeOf(xmls[4], "7割は同じ質問")).toBe(52 * 75);
 });
 
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
