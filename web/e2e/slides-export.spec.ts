@@ -223,6 +223,7 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
     `<section class="layout-content"><h2>進め方</h2>${steps(3)}</section>`,
     `<section class="layout-content"><h2>進め方</h2>${steps(3)}<p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>進め方</h2>${steps(6, "現状の業務と課題を聞き取り、数字で整理する。関係者と合意する。".repeat(2))}</section>`,
+    `<section class="layout-content"><h2>進め方</h2><p class="lead">${"導入の段落が長く続き、手順の上で何行も使う。".repeat(14)}</p>${steps(3)}</section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -255,6 +256,10 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
     els.every((el) => (el.lastElementChild?.getBoundingClientRect().bottom ?? 0) <= el.getBoundingClientRect().bottom + 1),
   );
   expect(fits).toBe(true);
+  // 手順の上に長い導入文があっても、箱は残りの高さに収まり、スライドの下端からはみ出さない。
+  await filmstrip.nth(4).click();
+  await expect(canvas.locator(".lead")).toBeVisible({ timeout: 20_000 });
+  expect((await box(".step")).bottom).toBeLessThanOrEqual(720 - 24);
   // pptx でも、手順の箱は角の丸い塗りの図形として写る（番号の丸に加えて、段の数だけ増える）。
   const [, boxed, plainXml] = await exportSlideXmls(page);
   const rounded = (xml: string) => xml.match(/prst="roundRect"/g)?.length ?? 0;

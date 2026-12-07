@@ -678,10 +678,11 @@ ${r} .steps.row > .step:last-child { border-top: 0; padding-top: 3px; padding-ri
 ${r} .steps.row > .step > .step-num { margin-top: -23.5px; }
 /* 横並びの手順が本文のすべてなら、手順を淡い地の箱にして見出しの下の残りの高さを使い、字を一段大きくする
    （上に詰めると下半分が空き、中央に置くと見出しから浮いて見えた）。箱が並ぶので、つなぐ線は引かない。
-   箱は最小の高さだけを決め、文が長ければ箱ごと伸ばす（文を箱の外へ溢れさせない）。 */
-${r} .layout-content > .steps.row${bodyLast} { flex: none; min-height: 340px; gap: 32px; margin-bottom: 24px; }
+   段は残りの高さいっぱいに置き（中身より低くは縮めない）、箱はその残りか 340px の低い方まで伸ばす。
+   上に導入文などがあって残りが少なければ箱も低くなり、下端からはみ出さない。文が長ければ箱ごと伸ばす。 */
+${r} .layout-content > .steps.row${bodyLast} { flex: 1 1 0; align-items: flex-start; gap: 32px; margin-bottom: 24px; }
 ${r} .layout-content > .steps.row${bodyLast} > .step {
-  margin: 0; padding: 32px 32px 28px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px;
+  min-height: min(100%, 340px); margin: 0; padding: 32px 32px 28px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px;
 }
 ${r} .layout-content > .steps.row${bodyLast} > .step > .step-num { width: 56px; height: 56px; border-radius: 28px; line-height: 56px; font-size: 24px; margin: 0; }
 ${r} .layout-content > .steps.row${bodyLast} h3 { font-size: 28px; margin-bottom: 10px; }
