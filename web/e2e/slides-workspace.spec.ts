@@ -646,6 +646,41 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-35\b/);
 });
 
+test("バーのデッキ名を押すとその場で名前を変えられ、Escape で取り消せる", async ({ page }) => {
+  await newDeck(page);
+  const title = page.getByTestId("slide-title");
+  const input = page.getByTestId("slide-title-input");
+  const before = await title.innerText();
+  // Escape は取り消し（名前は変わらず、ボタンへフォーカスが戻る）。
+  await title.click();
+  await expect(input).toBeFocused();
+  await input.fill("取り消す名前");
+  await page.keyboard.press("Escape");
+  await expect(title).toHaveText(before);
+  await expect(title).toBeFocused();
+  // Enter で確定し、開き直しても残る。
+  const name = uniqueName("e2e-スライド名");
+  await title.click();
+  await input.fill(name);
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveText(name);
+  await page.reload();
+  await expect(page.getByTestId("slide-title")).toHaveText(name, { timeout: 30_000 });
+
+  // 長い名前（拡張子込みで上限に近い）も付けられ、開いて何も変えずに外を押しても切り詰めない。
+  const long = uniqueName("e2e-長い名前").padEnd(220, "あ");
+  await title.click();
+  await input.fill(long);
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveText(long);
+  await title.click();
+  await expect(input).toHaveValue(long);
+  await page.getByTestId("slide-filmstrip").click({ position: { x: 4, y: 4 } });
+  await expect(title).toHaveText(long);
+  await page.reload();
+  await expect(page.getByTestId("slide-title")).toHaveText(long, { timeout: 30_000 });
+});
+
 test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
   await newDeck(page);
   const warning = page.getByTestId("slide-overflow-warning");
