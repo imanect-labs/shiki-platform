@@ -940,6 +940,151 @@ test("構成比: 片は値の割合で輪を分け、表で値を直すと割合
   await expectRing([50, 25, 13, 12], [0, 50, 75, 88]);
 });
 
+test("スライドの追加・並べ替え・削除・テーマは ⌘Z で戻り ⇧⌘Z でやり直せ、キャンバスの文字の編集と新しい順に戻る", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const ids = () => thumbs(page).evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.slideId));
+  const undo = page.getByTestId("slide-undo");
+  const redo = page.getByTestId("slide-redo");
+  await thumbs(page).nth(0).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(2);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(3);
+  const [title, first, second] = await ids();
+
+  // ⌘↑ は選択を動かさずにスライドを動かす（続く Delete が別のスライドに掛からない）。
+  await page.keyboard.press("ControlOrMeta+ArrowUp");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await expect(thumbs(page).nth(1)).toBeFocused();
+  await page.keyboard.press("Delete");
+  await expect.poll(ids).toEqual([title, first]);
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-dark").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+
+  const pressedTheme = async () => {
+    await page.getByTestId("slide-theme").click();
+    const pressed = await page
+      .getByTestId("slide-theme-picker")
+      .locator('[aria-pressed="true"]')
+      .getAttribute("data-testid");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+    return pressed;
+  };
+  // 新しい順に 1 つずつ戻る: テーマ → 削除（消した位置へ戻り、選ばれる）→ 並べ替え。
+  await expect(undo).toBeEnabled();
+  await page.keyboard.press("ControlOrMeta+z");
+  expect(await pressedTheme()).toBe("slide-theme-plain");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(ids).toEqual([title, first, second]);
+  // やり直しも同じ順で進む（ツールバーのボタンからも）。
+  await expect(redo).toBeEnabled();
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await redo.click();
+  await expect.poll(ids).toEqual([title, first]);
+  await undo.click();
+  await expect.poll(ids).toEqual([title, second, first]);
+
+  // キャンバスで文字を書いてから表紙を動かす → キャンバスの ⌘Z は、先に移動を、次に文字を戻す。
+  await thumbs(page).nth(0).click();
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（改訂）");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(h1).toContainText("（改訂）");
+  await thumbs(page).nth(0).focus();
+  await page.keyboard.press("ControlOrMeta+ArrowDown");
+  await expect.poll(ids).toEqual([second, title, first]);
+  await h1.click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await expect(h1).toContainText("（改訂）");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(h1).not.toContainText("（改訂）");
+  await expect.poll(ids).toEqual([title, second, first]);
+
+  // 書いている途中にツールバーの「元に戻す」を押すと、確定させてからその文字を戻す（前のデッキの
+  // 操作を先に戻さない）。
+  await h1.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（途中）");
+  await expect(h1).toContainText("（途中）");
+  await undo.click();
+  await expect(h1).not.toContainText("（途中）");
+  await expect.poll(ids).toEqual([title, second, first]);
+});
+
+test("書いている途中にテーマを変えても ⌘Z は先にテーマを戻し、文字を戻した直後に続けてスライドの追加を戻しても本文は戻した後のまま", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const pressedTheme = async () => {
+    await page.getByTestId("slide-theme").click();
+    const pressed = await page
+      .getByTestId("slide-theme-picker")
+      .locator('[aria-pressed="true"]')
+      .getAttribute("data-testid");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+    return pressed;
+  };
+
+  // 文字を書いている途中（確定前）にテーマを変える → ⌘Z はテーマ、次に文字の順で戻る。
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（途中）");
+  await expect(h1).toContainText("（途中）");
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-dark").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+z");
+  expect(await pressedTheme()).toBe("slide-theme-plain");
+  await expect(h1).toContainText("（途中）");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(h1).not.toContainText("（途中）");
+
+  // 足したスライドに書いて確定・保存した後、キャンバスで ⌘Z を続けて押す（文字 → 追加の順に戻る）。
+  // 文字を戻した本文が保存される前に追加を戻しても、やり直すと文字は戻した後のまま。
+  await thumbs(page).nth(0).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(2);
+  const heading = canvas.locator("h1, h2").first();
+  await heading.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（追記）");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).getByText("（追記）"),
+  ).toBeVisible({ timeout: 10_000 });
+  await heading.click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(thumbs(page)).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(heading).toBeVisible();
+  await expect(heading).not.toContainText("（追記）");
+  await expect(
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).locator("h1, h2").first(),
+  ).not.toContainText("（追記）");
+});
+
 test("バーのデッキ名を押すとその場で名前を変えられ、Escape で取り消せる", async ({ page }) => {
   await newDeck(page);
   const title = page.getByTestId("slide-title");
@@ -973,6 +1118,38 @@ test("バーのデッキ名を押すとその場で名前を変えられ、Escap
   await expect(title).toHaveText(long);
   await page.reload();
   await expect(page.getByTestId("slide-title")).toHaveText(long, { timeout: 30_000 });
+});
+
+test("アシスタントを開いて作業面が狭くなると、フィルムストリップは細くなりスライドを広く取る", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 860 });
+  await newDeck(page);
+  const strip = page.getByTestId("slide-filmstrip");
+  const width = async () => (await strip.boundingBox())?.width ?? 0;
+  expect(await width()).toBeGreaterThan(200);
+  await expect(page.getByTestId("slide-add")).toContainText("新しいスライド");
+  await expect(page.getByTestId("slide-thumb-number").first()).toBeHidden();
+  await page.getByTestId("slide-ask-ai").click();
+  // 細い形: 幅を詰め、番号はサムネイルの上に重ね、追加ボタンは記号だけ（名前は読み上げと吹き出しに残す）。
+  await expect.poll(width).toBeLessThan(130);
+  await expect(page.getByTestId("slide-thumb-number").first()).toBeVisible();
+  await expect(page.getByTestId("slide-add")).toHaveAccessibleName("新しいスライド");
+  expect((await page.getByTestId("slide-add").boundingBox())?.width ?? 999).toBeLessThan(70);
+  await page.getByTestId("slide-add").hover();
+  await expect(page.getByRole("tooltip")).toHaveText("新しいスライド");
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(2);
+});
+
+test("全画面に入れないときも、発表画面は作業面ではなく窓いっぱいに出る", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 860 });
+  await newDeck(page);
+  // 全画面を断るブラウザ（iPhone の Safari など）や、全画面を抜けて窓で発表を続けるときと同じ状態にする。
+  await page.evaluate(() => {
+    Element.prototype.requestFullscreen = () => Promise.reject(new Error("denied"));
+  });
+  await page.getByTestId("slide-present").click();
+  const box = await page.getByTestId("present-mode").boundingBox();
+  expect(box).toMatchObject({ x: 0, y: 0, width: 1100, height: 860 });
 });
 
 test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {

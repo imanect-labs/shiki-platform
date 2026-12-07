@@ -694,6 +694,7 @@ export function SlideToolbar({
   currentLayout = null,
   onRelayout,
   image,
+  undoRedo,
 }: {
   state: EditorState | null;
   /// キャンバスを押した・Escape を押した合図（増えたら開いているポップオーバーを閉じる）。
@@ -728,6 +729,8 @@ export function SlideToolbar({
     fillFromComputer: () => void;
     busy: boolean;
   };
+  /// 元に戻す・やり直す（エディタとデッキの操作をまとめた履歴）。無ければエディタの履歴だけを使う。
+  undoRedo?: { canUndo: boolean; canRedo: boolean; undo: () => void; redo: () => void };
 }) {
   const sel = state?.selection ?? null;
   const c = () => controller.current;
@@ -811,8 +814,22 @@ export function SlideToolbar({
             style={{ maskImage: stripMask, WebkitMaskImage: stripMask }}
             data-testid="slide-toolbar-format"
           >
-            <ToolButton label="元に戻す" shortcut="⌘Z" icon={Undo2} disabled={!state?.canUndo} onClick={() => c()?.command("undo")} testId="slide-undo" />
-            <ToolButton label="やり直す" shortcut="⇧⌘Z" icon={Redo2} disabled={!state?.canRedo} onClick={() => c()?.command("redo")} testId="slide-redo" />
+            <ToolButton
+              label="元に戻す"
+              shortcut="⌘Z"
+              icon={Undo2}
+              disabled={!(undoRedo ? undoRedo.canUndo : state?.canUndo)}
+              onClick={() => (undoRedo ? undoRedo.undo() : c()?.command("undo"))}
+              testId="slide-undo"
+            />
+            <ToolButton
+              label="やり直す"
+              shortcut="⇧⌘Z"
+              icon={Redo2}
+              disabled={!(undoRedo ? undoRedo.canRedo : state?.canRedo)}
+              onClick={() => (undoRedo ? undoRedo.redo() : c()?.command("redo"))}
+              testId="slide-redo"
+            />
             <Divider />
 
             <DropdownMenu>
