@@ -37,8 +37,9 @@ function room(img: HTMLImageElement): { width: number; height: number } {
 
 export function limitImageResize(editor: Editor) {
   let start: { width: number; height: number } | null = null;
+  // GrapesJS は引いている間も resize:start を出し直すので、引き始めの大きさは最初の 1 回だけ覚える。
   editor.on("component:resize:start", ({ component, el }) => {
-    start = driveImageId(component) ? { width: el.offsetWidth, height: el.offsetHeight } : null;
+    if (start === null && driveImageId(component)) start = { width: el.offsetWidth, height: el.offsetHeight };
   });
   editor.on("component:resize:end", () => {
     start = null;
@@ -56,14 +57,14 @@ export function limitImageResize(editor: Editor) {
     const w = given(style.width);
     const h = given(style.height);
     if (w === null && h === null) return;
-    // 大きく動かした方の辺に合わせる。
-    const byWidth =
-      h === null ||
-      (w !== null && Math.abs(w - start.width) / start.width >= Math.abs(h - start.height) / start.height);
+    // 幅が動いたら幅に合わせる（角と左右の辺）。高さだけが動いたら（上下の辺）高さに合わせる。
+    // 角を引いたときに幅と高さのどちらに合わせるかが動くたびに入れ替わらないよう、比べずに決める。
+    const byWidth = h === null || (w !== null && Math.abs(w - start.width) >= 0.5);
     const max = room(el);
     let width = byWidth && w !== null ? w : (h ?? 0) * ratio;
-    width = Math.min(width, max.width, max.height * ratio);
+    // 小さくしすぎない下限より、置ける場所の上限を優先する（極端に細長い画像でもはみ出さない）。
     width = Math.max(width, MIN_SIDE * Math.max(1, ratio));
+    width = Math.min(width, max.width, max.height * ratio);
     updateStyle({ ...style, width: `${Math.round(width)}px`, height: `${Math.round(width / ratio)}px` });
   });
 }
