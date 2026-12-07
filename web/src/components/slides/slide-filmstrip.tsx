@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "@/components/ui/use-toast";
 import { shortcutLabel, useModKeyLabel } from "@/hooks/use-mod-key";
 import type { SlideData } from "@/lib/slides-api";
@@ -114,6 +115,9 @@ export function LayoutGallery({
 /// 一覧の props（slides・選択・テーマ）が変わらない限り描き直さない。
 export const SlideFilmstrip = React.memo(SlideFilmstripImpl);
 
+/// 作業面が 48rem より狭いときの細い形（スマホの横並びの形とは別。md 以上だけに効かせる）。
+const COMPACT_STRIP = "md:@max-3xl/slides:w-[7.5rem]";
+
 function SlideFilmstripImpl({
   doc,
   slides,
@@ -147,6 +151,10 @@ function SlideFilmstripImpl({
   /// ドロップ先（移動後の index ではなく「この index の手前」）。
   const [dropBefore, setDropBefore] = React.useState<number | null>(null);
   const [layoutOpen, setLayoutOpen] = React.useState(false);
+  // 細い形では追加ボタンが記号だけになるので、そのときだけ名前を吹き出しで出す
+  // （文字が見えている幅では同じ言葉を重ねない）。文字が sr-only（1px）かどうかで見分ける。
+  const addLabelRef = React.useRef<HTMLSpanElement>(null);
+  const [addTip, setAddTip] = React.useState(false);
 
   const selectedIndex = slides.findIndex((s) => s.id === selectedId);
 
@@ -497,6 +505,9 @@ function SlideFilmstripImpl({
     <div
       className={cn(
         "flex w-[13.5rem] shrink-0 flex-col border-r border-border/60 bg-sidebar/40",
+        // 作業面が狭い（アシスタントを開いた・窓が小さい）ときは細くして、スライドを広く取る。
+        // 番号はサムネイルの上に重ね、追加ボタンは記号だけにする。
+        COMPACT_STRIP,
         "max-md:order-last max-md:mt-auto max-md:w-full max-md:border-r-0 max-md:border-t",
       )}
       data-testid="slide-filmstrip"
@@ -510,7 +521,7 @@ function SlideFilmstripImpl({
         // 貼り付け先としてだけフォーカスを受ける。
         tabIndex={-1}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-3 pl-1.5 pr-3",
+          "min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-3 pl-1.5 pr-3 md:@max-3xl/slides:px-2",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
           "max-md:flex max-md:flex-none max-md:gap-2 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:overscroll-x-contain max-md:px-3 max-md:py-2",
         )}
@@ -537,6 +548,7 @@ function SlideFilmstripImpl({
                 <span
                   className={cn(
                     "w-5 shrink-0 pt-0.5 text-right text-[11px] font-medium tabular-nums text-muted-foreground max-md:hidden",
+                    "md:@max-3xl/slides:hidden",
                     selected && "text-foreground",
                   )}
                   aria-hidden
@@ -566,7 +578,8 @@ function SlideFilmstripImpl({
                   className={cn(
                     "relative block min-w-0 flex-1 rounded-[9px] p-[3px] text-left outline-none transition-[box-shadow,background-color]",
                     "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                    selected ? "bg-[#3b6cf6] shadow-sm" : "hover:bg-foreground/10",
+                    // 操作メニューを開いている間は、そのスライドが対象だと分かるようにホバーと同じ地を残す。
+                    selected ? "bg-[#3b6cf6] shadow-sm" : "hover:bg-foreground/10 group-has-[[data-state=open]]:bg-foreground/10",
                     editable && "cursor-grab active:cursor-grabbing",
                   )}
                 >
@@ -586,7 +599,10 @@ function SlideFilmstripImpl({
                       <EyeOff className="size-3.5" />
                     </span>
                   ) : null}
-                  <span className="absolute bottom-1.5 left-1.5 rounded bg-background/90 px-1 text-[10.5px] font-medium tabular-nums text-muted-foreground md:hidden">
+                  <span
+                    className="absolute bottom-1.5 left-1.5 rounded bg-background/90 px-1 text-[10.5px] font-medium tabular-nums text-muted-foreground md:hidden md:@max-3xl/slides:block"
+                    data-testid="slide-thumb-number"
+                  >
                     {i + 1}
                   </span>
                 </button>
@@ -652,9 +668,7 @@ function SlideFilmstripImpl({
                       >
                         <Trash2 aria-hidden />
                         削除
-                        <span className="ml-auto pl-6 text-xs opacity-70" aria-hidden>
-                          Delete
-                        </span>
+                        <KeyHint>Delete</KeyHint>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -667,17 +681,27 @@ function SlideFilmstripImpl({
       </div>
       {editable ? (
         <div className="flex items-center gap-1 border-t border-border/60 p-2 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-9 flex-1 justify-start gap-2 px-2.5 text-[13px] font-medium max-md:h-10"
-            onClick={() => add(selectedId)}
-            data-testid="slide-add"
+          <Tooltip
+            open={addTip}
+            onOpenChange={(open) => setAddTip(open && (addLabelRef.current?.offsetWidth ?? 0) <= 1)}
           >
-            <Plus className="size-4" aria-hidden />
-            新しいスライド
-          </Button>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9 flex-1 justify-start gap-2 px-2.5 text-[13px] font-medium max-md:h-10 md:@max-3xl/slides:justify-center"
+                onClick={() => add(selectedId)}
+                data-testid="slide-add"
+              >
+                <Plus className="size-4" aria-hidden />
+                <span ref={addLabelRef} className="md:@max-3xl/slides:sr-only">
+                  新しいスライド
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">新しいスライド</TooltipContent>
+          </Tooltip>
           <Popover open={layoutOpen} onOpenChange={setLayoutOpen}>
             <PopoverTrigger asChild>
               <Button
@@ -719,7 +743,7 @@ function DropLine({ after }: { after?: boolean }) {
   return (
     <div
       className={cn(
-        "pointer-events-none absolute left-6 right-0 z-10 h-[3px] rounded-full bg-[#3b6cf6] max-md:bottom-0 max-md:left-auto max-md:top-0 max-md:h-auto max-md:w-[3px]",
+        "pointer-events-none absolute left-6 right-0 z-10 h-[3px] rounded-full bg-[#3b6cf6] md:@max-3xl/slides:left-0 max-md:bottom-0 max-md:left-auto max-md:top-0 max-md:h-auto max-md:w-[3px]",
         after ? "-bottom-[2px] max-md:-right-[5px]" : "-top-[2px] max-md:-left-[5px]",
       )}
       aria-hidden

@@ -342,211 +342,215 @@ export function SlideWorkspace({
   return (
     // スマホは全体を 1 本の縦スクロールにする（アシスタントのシートで高さが縮んでも、
     // スライドが潰れずにスクロールで見られる）。ストリップは余白があれば下端に寄せる。
-    <div className="flex h-full min-h-0 max-md:flex-col max-md:overflow-y-auto max-md:overscroll-y-contain">
-      <SlideFilmstrip
-        doc={doc}
-        slides={slides}
-        selectedId={selected?.id ?? null}
-        onSelect={setSelectedId}
-        editable={editing}
-        theme={theme}
-        chrome={chrome}
-        onFlush={flushEditor}
-        onStep={deckHistory.record}
-        onUndoStep={deckHistory.undoStep}
-      />
+    // 作業面の幅（アシスタントを開くと細くなる）で、フィルムストリップを細い形に切り替える（@container/slides）。
+    // コンテナは fixed の子孫の基準にもなるため、全面に出す発表画面はコンテナの外に置く。
+    <>
+      <div className="@container/slides flex h-full min-h-0 max-md:flex-col max-md:overflow-y-auto max-md:overscroll-y-contain">
+        <SlideFilmstrip
+          doc={doc}
+          slides={slides}
+          selectedId={selected?.id ?? null}
+          onSelect={setSelectedId}
+          editable={editing}
+          theme={theme}
+          chrome={chrome}
+          onFlush={flushEditor}
+          onStep={deckHistory.record}
+          onUndoStep={deckHistory.undoStep}
+        />
 
-      {/* 作業面 */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col max-md:flex-none">
-        {editorUnavailable ? (
-          <p className="px-4 pt-3 text-xs text-muted-foreground">
-            エディタバンドルが未配備のため閲覧表示です（管理者に確認してください）
-          </p>
-        ) : null}
-        {canEdit && narrowTouch ? (
-          <div className="flex items-center gap-2 px-4 pt-2 text-[13px] text-muted-foreground">
-            <span className="min-w-0 flex-1">
-              {forceEdit ? "編集中（細かい操作は PC が向いています）" : "この画面幅では閲覧のみです"}
-            </span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-9 shrink-0 gap-1.5"
-              onClick={() => setForceEdit((v) => !v)}
-              data-testid="slide-force-edit"
-            >
-              {forceEdit ? <Eye aria-hidden /> : <Pencil aria-hidden />}
-              {forceEdit ? "閲覧に戻す" : "それでも編集する"}
-            </Button>
-          </div>
-        ) : null}
-
-        {editing ? (
-          <SlideToolbar
-            state={editorState}
-            dismiss={canvasDismiss}
-            controller={controllerRef}
-            theme={theme}
-            onThemeChange={(id) => deckHistory.record(setDeckThemeStep(doc, id))}
-            chrome={chrome}
-            onChromeChange={(patch) => {
-              if (patch.footer !== undefined) deckHistory.record(setDeckFooterStep(doc, patch.footer));
-              if (patch.pageNumbers !== undefined) deckHistory.record(setDeckPageNumbersStep(doc, patch.pageNumbers));
-            }}
-            undoRedo={{ canUndo: deckHistory.canUndo, canRedo: deckHistory.canRedo, undo: deckHistory.undo, redo: deckHistory.redo }}
-            bgSwatch={bgSwatch}
-            slideBg={slideBg}
-            onSlideBgChange={(color) => selected && deckHistory.record(setSlideBackgroundStep(doc, selected.id, color))}
-            hasSlide={Boolean(selected)}
-            currentLayout={currentLayout}
-            onRelayout={(layout) => selected && setPicked({ id: selected.id, layout, before: selected.html })}
-            image={{
-              fromDrive: () => imageInsert.pickFromDrive(),
-              fromComputer: () => imageInsert.pickFromComputer(),
-              replaceFromDrive: (target) => {
-                const token = controllerRef.current?.pinImage();
-                if (token) imageInsert.pickFromDrive({ kind: "replace", target, token });
-              },
-              replaceFromComputer: (target) => {
-                const token = controllerRef.current?.pinImage();
-                if (token) imageInsert.pickFromComputer({ kind: "replace", target, token });
-              },
-              fillFromDrive: () => {
-                const token = controllerRef.current?.pinSlot();
-                if (token) imageInsert.pickFromDrive({ kind: "slot", token });
-              },
-              fillFromComputer: () => {
-                const token = controllerRef.current?.pinSlot();
-                if (token) imageInsert.pickFromComputer({ kind: "slot", token });
-              },
-              busy: imageInsert.uploading,
-            }}
-          />
-        ) : null}
-        {imageInsert.elements}
-
-        <div
-          className={cn(
-            "relative min-h-0 flex-1 bg-muted/60",
-            "max-md:flex-none",
-            editing ? "max-md:h-[min(60dvh,26rem)]" : "max-md:aspect-video max-md:bg-transparent",
-          )}
-        >
-          {editing && slides.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
-              <div className="text-center text-base font-medium">最初のスライドを追加</div>
-              <div className="w-full max-w-xl">
-                <LayoutGallery
-                  theme={theme}
-                  onPick={(l) => {
-                    const { id, step } = addSlideStep(doc, null, l.html, null);
-                    deckHistory.record(step);
-                    setSelectedId(id);
-                  }}
-                />
-              </div>
-            </div>
-          ) : editing ? (
-            <SlideEditorHost
-              doc={doc}
-              slideId={selected?.id ?? null}
-              themeId={theme.id}
-              chrome={{ ...chrome, page: selectedIndex + 1 }}
-              onUnavailable={() => setEditorUnavailable(true)}
-              onSelection={onSelectionChange}
-              onState={onState}
-              onHistory={(op) => (op === "undo" ? deckHistory.undo() : deckHistory.redo())}
-              onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
-              onImageFile={(file, name, place) => void imageInsert.uploadDropped(file, name, place)}
-              onPickImage={(slot) => imageInsert.pickForSlot(slot)}
-              onCanvasPage={go}
-              controllerRef={controllerRef}
-            />
-          ) : (
-            <div ref={setViewerEl} className="absolute inset-0 flex items-center justify-center max-md:static max-md:h-full">
-              {selected && fitWidth > 0 ? (
-                <div style={{ width: fitWidth }}>
-                  <SlideFrame
-                    slide={selected}
-                    theme={theme}
-                    chrome={{ ...chrome, page: selectedIndex + 1 }}
-                    title={`スライド ${selectedIndex + 1}`}
-                    className="rounded-md border-black/[0.06] shadow-[0_0_0_1px_rgba(15,23,42,0.04),0_12px_32px_-8px_rgba(15,23,42,0.18)]"
-                  />
-                </div>
-              ) : null}
-            </div>
-          )}
-        </div>
-
-        {/* スマホ（閲覧）: ストリップを指で送らなくても前後へ移れるように。閲覧の次にすることは
-            見せること（発表）なので、⋯ を開かなくても始められるよう右端に置く。送りは中央のまま、
-            両脇を同じ幅の列にして重ならないようにする（幅の狭い端末では文字を畳んでアイコンだけにする）。 */}
-        {!editing ? (
-          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-2 py-1 md:hidden">
-            <span aria-hidden />
-            <div className="flex items-center gap-3">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-11"
-                disabled={selectedIndex <= 0}
-                onClick={() => go(-1)}
-                aria-label="前のスライド"
-              >
-                <ChevronLeft className="size-5" aria-hidden />
-              </Button>
-              <span className="min-w-14 text-center text-sm tabular-nums text-muted-foreground">
-                {selectedIndex + 1} / {slides.length}
+        {/* 作業面 */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col max-md:flex-none">
+          {editorUnavailable ? (
+            <p className="px-4 pt-3 text-xs text-muted-foreground">
+              エディタバンドルが未配備のため閲覧表示です（管理者に確認してください）
+            </p>
+          ) : null}
+          {canEdit && narrowTouch ? (
+            <div className="flex items-center gap-2 px-4 pt-2 text-[13px] text-muted-foreground">
+              <span className="min-w-0 flex-1">
+                {forceEdit ? "編集中（細かい操作は PC が向いています）" : "この画面幅では閲覧のみです"}
               </span>
               <Button
                 type="button"
-                variant="ghost"
-                size="icon"
-                className="size-11"
-                disabled={selectedIndex >= slides.length - 1}
-                onClick={() => go(1)}
-                aria-label="次のスライド"
+                variant="outline"
+                size="sm"
+                className="h-9 shrink-0 gap-1.5"
+                onClick={() => setForceEdit((v) => !v)}
+                data-testid="slide-force-edit"
               >
-                <ChevronRight className="size-5" aria-hidden />
+                {forceEdit ? <Eye aria-hidden /> : <Pencil aria-hidden />}
+                {forceEdit ? "閲覧に戻す" : "それでも編集する"}
               </Button>
             </div>
-            {slides.length > 0 ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-11 min-w-11 gap-1.5 justify-self-end px-3 text-foreground/80 max-[389.98px]:px-0"
-                onClick={() => onPresentingChange(true)}
-                data-testid="slide-present-mobile"
-              >
-                <Play className="size-4 fill-current" aria-hidden />
-                <span className="max-[389.98px]:sr-only">プレゼン</span>
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+          ) : null}
 
-        {/* はみ出した分は閲覧・発表・pptx のどれでも切れて見えないので、編集中に知らせる。 */}
-        {editing && selected && editorState?.overflow ? (
+          {editing ? (
+            <SlideToolbar
+              state={editorState}
+              dismiss={canvasDismiss}
+              controller={controllerRef}
+              theme={theme}
+              onThemeChange={(id) => deckHistory.record(setDeckThemeStep(doc, id))}
+              chrome={chrome}
+              onChromeChange={(patch) => {
+                if (patch.footer !== undefined) deckHistory.record(setDeckFooterStep(doc, patch.footer));
+                if (patch.pageNumbers !== undefined) deckHistory.record(setDeckPageNumbersStep(doc, patch.pageNumbers));
+              }}
+              undoRedo={{ canUndo: deckHistory.canUndo, canRedo: deckHistory.canRedo, undo: deckHistory.undo, redo: deckHistory.redo }}
+              bgSwatch={bgSwatch}
+              slideBg={slideBg}
+              onSlideBgChange={(color) => selected && deckHistory.record(setSlideBackgroundStep(doc, selected.id, color))}
+              hasSlide={Boolean(selected)}
+              currentLayout={currentLayout}
+              onRelayout={(layout) => selected && setPicked({ id: selected.id, layout, before: selected.html })}
+              image={{
+                fromDrive: () => imageInsert.pickFromDrive(),
+                fromComputer: () => imageInsert.pickFromComputer(),
+                replaceFromDrive: (target) => {
+                  const token = controllerRef.current?.pinImage();
+                  if (token) imageInsert.pickFromDrive({ kind: "replace", target, token });
+                },
+                replaceFromComputer: (target) => {
+                  const token = controllerRef.current?.pinImage();
+                  if (token) imageInsert.pickFromComputer({ kind: "replace", target, token });
+                },
+                fillFromDrive: () => {
+                  const token = controllerRef.current?.pinSlot();
+                  if (token) imageInsert.pickFromDrive({ kind: "slot", token });
+                },
+                fillFromComputer: () => {
+                  const token = controllerRef.current?.pinSlot();
+                  if (token) imageInsert.pickFromComputer({ kind: "slot", token });
+                },
+                busy: imageInsert.uploading,
+              }}
+            />
+          ) : null}
+          {imageInsert.elements}
+
           <div
-            role="status"
-            className="flex shrink-0 items-center gap-2 border-t border-amber-200 bg-amber-50 px-4 py-2 text-[13px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
-            data-testid="slide-overflow-warning"
+            className={cn(
+              "relative min-h-0 flex-1 bg-muted/60",
+              "max-md:flex-none",
+              editing ? "max-md:h-[min(60dvh,26rem)]" : "max-md:aspect-video max-md:bg-transparent",
+            )}
           >
-            <TriangleAlert className="size-4 shrink-0" aria-hidden />
-            <span>
-              <span className="font-medium">スライドの外にはみ出しています。</span>
-              はみ出した部分は発表や書き出しで切れるので、文を削るかスライドを分けてください。
-            </span>
+            {editing && slides.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
+                <div className="text-center text-base font-medium">最初のスライドを追加</div>
+                <div className="w-full max-w-xl">
+                  <LayoutGallery
+                    theme={theme}
+                    onPick={(l) => {
+                      const { id, step } = addSlideStep(doc, null, l.html, null);
+                      deckHistory.record(step);
+                      setSelectedId(id);
+                    }}
+                  />
+                </div>
+              </div>
+            ) : editing ? (
+              <SlideEditorHost
+                doc={doc}
+                slideId={selected?.id ?? null}
+                themeId={theme.id}
+                chrome={{ ...chrome, page: selectedIndex + 1 }}
+                onUnavailable={() => setEditorUnavailable(true)}
+                onSelection={onSelectionChange}
+                onState={onState}
+                onHistory={(op) => (op === "undo" ? deckHistory.undo() : deckHistory.redo())}
+                onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
+                onImageFile={(file, name, place) => void imageInsert.uploadDropped(file, name, place)}
+                onPickImage={(slot) => imageInsert.pickForSlot(slot)}
+                onCanvasPage={go}
+                controllerRef={controllerRef}
+              />
+            ) : (
+              <div ref={setViewerEl} className="absolute inset-0 flex items-center justify-center max-md:static max-md:h-full">
+                {selected && fitWidth > 0 ? (
+                  <div style={{ width: fitWidth }}>
+                    <SlideFrame
+                      slide={selected}
+                      theme={theme}
+                      chrome={{ ...chrome, page: selectedIndex + 1 }}
+                      title={`スライド ${selectedIndex + 1}`}
+                      className="rounded-md border-black/[0.06] shadow-[0_0_0_1px_rgba(15,23,42,0.04),0_12px_32px_-8px_rgba(15,23,42,0.18)]"
+                    />
+                  </div>
+                ) : null}
+              </div>
+            )}
           </div>
-        ) : null}
 
-        {selected && (editing || selected.notes.trim()) ? (
-          <SpeakerNotes doc={doc} slideId={selected.id} notes={selected.notes} editable={editing} />
-        ) : null}
+          {/* スマホ（閲覧）: ストリップを指で送らなくても前後へ移れるように。閲覧の次にすることは
+              見せること（発表）なので、⋯ を開かなくても始められるよう右端に置く。送りは中央のまま、
+              両脇を同じ幅の列にして重ならないようにする（幅の狭い端末では文字を畳んでアイコンだけにする）。 */}
+          {!editing ? (
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-2 py-1 md:hidden">
+              <span aria-hidden />
+              <div className="flex items-center gap-3">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-11"
+                  disabled={selectedIndex <= 0}
+                  onClick={() => go(-1)}
+                  aria-label="前のスライド"
+                >
+                  <ChevronLeft className="size-5" aria-hidden />
+                </Button>
+                <span className="min-w-14 text-center text-sm tabular-nums text-muted-foreground">
+                  {selectedIndex + 1} / {slides.length}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-11"
+                  disabled={selectedIndex >= slides.length - 1}
+                  onClick={() => go(1)}
+                  aria-label="次のスライド"
+                >
+                  <ChevronRight className="size-5" aria-hidden />
+                </Button>
+              </div>
+              {slides.length > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-11 min-w-11 gap-1.5 justify-self-end px-3 text-foreground/80 max-[389.98px]:px-0"
+                  onClick={() => onPresentingChange(true)}
+                  data-testid="slide-present-mobile"
+                >
+                  <Play className="size-4 fill-current" aria-hidden />
+                  <span className="max-[389.98px]:sr-only">プレゼン</span>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* はみ出した分は閲覧・発表・pptx のどれでも切れて見えないので、編集中に知らせる。 */}
+          {editing && selected && editorState?.overflow ? (
+            <div
+              role="status"
+              className="flex shrink-0 items-center gap-2 border-t border-amber-200 bg-amber-50 px-4 py-2 text-[13px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+              data-testid="slide-overflow-warning"
+            >
+              <TriangleAlert className="size-4 shrink-0" aria-hidden />
+              <span>
+                <span className="font-medium">スライドの外にはみ出しています。</span>
+                はみ出した部分は発表や書き出しで切れるので、文を削るかスライドを分けてください。
+              </span>
+            </div>
+          ) : null}
+
+          {selected && (editing || selected.notes.trim()) ? (
+            <SpeakerNotes doc={doc} slideId={selected.id} notes={selected.notes} editable={editing} />
+          ) : null}
+        </div>
       </div>
 
       {presenting && slides.length > 0 ? (
@@ -573,7 +577,7 @@ export function SlideWorkspace({
           prepare={flushEditor}
         />
       ) : null}
-    </div>
+    </>
   );
 }
 
