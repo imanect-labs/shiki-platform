@@ -266,6 +266,52 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
   expect(rounded(boxed)).toBeGreaterThanOrEqual(rounded(plainXml) + 3);
 });
 
+test("行の少ない表・短い左右分割の箇条だけ字と行を大きくし、長い・入れ子・部品は従来の大きさのまま（pptx も同じ）", async ({ page }) => {
+  const rows = (n: number) =>
+    '<table><thead><tr><th>項目</th><th class="num">金額</th></tr></thead><tbody>' +
+    Array.from({ length: n }, (_, i) => `<tr><td>項目${i + 1}</td><td class="num">${i + 1}0万円</td></tr>`).join("") +
+    "</tbody></table>";
+  const split = (inner: string) => `<section class="layout-split"><div class="panel"><h2>言い切り</h2></div><div>${inner}</div></section>`;
+  const items = (n: number, text: string) => Array.from({ length: n }, () => `<li>${text}</li>`).join("");
+  await openDeck(page, "pptx-type", [
+    `<section class="layout-content"><h2>表</h2>${rows(3)}</section>`,
+    `<section class="layout-content"><h2>表</h2>${rows(3)}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>表</h2>${rows(6)}</section>`,
+    split(`<ul>${items(3, "回答の元は協会が確かめた Q&amp;A に限る")}</ul>`),
+    split(`<ul>${items(3, `親の項目<ul>${items(3, "子の項目")}</ul>`)}</ul>`),
+    split('<div class="card"><p class="stat-label">件数</p><p class="stat-value">120</p><p>前年比 20% 増</p></div>'),
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const style = (selector: string) =>
+    canvas.locator(selector).first().evaluate((el) => ({ size: getComputedStyle(el).fontSize, pad: getComputedStyle(el).paddingTop }));
+  // 本文の最後の 4 行までの内訳表は 18px で行を空ける。帯が続く表・行の多い表は従来の 16px・12px。
+  await expect(canvas.locator("td")).toHaveCount(6, { timeout: 20_000 });
+  expect(await style("td")).toEqual({ size: "18px", pad: "16px" });
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".takeaway")).toBeVisible({ timeout: 20_000 });
+  expect(await style("td")).toEqual({ size: "16px", pad: "12px" });
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("td")).toHaveCount(12, { timeout: 20_000 });
+  expect((await style("td")).size).toBe("16px");
+  // 左右分割は、3 項目の短い箇条だけ 22px。入れ子の箇条・カードの中の文は従来の大きさのまま。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator("li")).toHaveCount(3, { timeout: 20_000 });
+  expect((await style("li")).size).toBe("22px");
+  await filmstrip.nth(4).click();
+  await expect(canvas.locator("li")).toHaveCount(12, { timeout: 20_000 });
+  expect((await style("li")).size).toBe("18px");
+  await filmstrip.nth(5).click();
+  await expect(canvas.locator(".card")).toBeVisible({ timeout: 20_000 });
+  expect((await style(".card > p:not([class])")).size).toBe("14px");
+  // pptx でも同じ大きさの字で写る（表のセルは 18px = 13.5pt、帯の続く表は 16px = 12pt、箇条は 22px = 16.5pt）。
+  const xmls = await exportSlideXmls(page);
+  const tableSizes = (xml: string) => [...new Set(/<a:tbl>[\s\S]*<\/a:tbl>/.exec(xml)![0].match(/ sz="\d+"/g))];
+  expect(tableSizes(xmls[0])).toContain(' sz="1350"');
+  expect(tableSizes(xmls[1])).not.toContain(' sz="1350"');
+  expect(xmls[3]).toContain('sz="1650"');
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");

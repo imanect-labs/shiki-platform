@@ -568,9 +568,14 @@ ${r} .layout-center > .lead ~ p:not([class]) { font-size: 16px; color: var(--sli
 ${r} .layout-message > .cols { gap: 64px; align-items: center; }
 /* 言い切りと補足は 3:2（補足が 1 行 10 字ほどの細い段になっていた）。 */
 ${r} .layout-message > .cols > .grow { flex: 3 1 0; }
+/* 言い切りは本文の見出しより二段大きく、補足は本文より一段大きく（見出しと同じ大きさでは、
+   メッセージのスライドが普通の本文のスライドに見えた）。 */
+${r} .layout-message .statement { font-size: 44px; line-height: 1.4; }
+${r} .layout-message > .cols > :not(.grow) p:not([class]) { font-size: 20px; }
 ${r} .layout-message > .cols > :not(.grow) { flex: 2 1 0; }
 ${r} .layout-quote { justify-content: center; }
-${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 36px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
+${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 40px; font-weight: 700; line-height: 1.5; margin-bottom: 32px; max-width: 22em; text-wrap: balance; }
+${r} .layout-quote .quote-by { font-size: 18px; }
 ${r} .layout-split { flex-direction: row; padding: 0; }
 ${r} .layout-split > * { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
 ${r} .layout-split > * > .footnote { left: 72px; right: 72px; }
@@ -587,6 +592,13 @@ ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-spl
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
 /* 色面の言い切りは本文の見出しより一段大きく（本文側の段落と同じ大きさに見えていた）。 */
 ${r} .layout-split > .panel h2 { font-size: 40px; line-height: 1.4; }
+/* 色面の反対側が短い箇条（3 項目まで）か段落 1 つだけなら、字を一段大きくし項目の間を空ける（18px の 3 行が、
+   半分以上の高さの白地に浮いていた）。入れ子・小見出し・部品が混ざる、項目が多いときは既定の大きさのまま
+   （大きくすると下端を越える）。対象は直下の地の文だけにし、カードや手順の中の文には及ぼさない。 */
+${r} .layout-split > :not(.panel):not(:has(li:nth-child(4), li li, :is(ul, ol) ~ :is(ul, ol), p:not([class]) ~ p:not([class]), :is(h2, h3, h4, table, [class]:not(p, ul, ol, li, span, strong, b, em, mark, a)))) > :is(ul, ol):not([class]) > li,
+${r} .layout-split > :not(.panel):not(:has(li:nth-child(4), li li, :is(ul, ol) ~ :is(ul, ol), p:not([class]) ~ p:not([class]), :is(h2, h3, h4, table, [class]:not(p, ul, ol, li, span, strong, b, em, mark, a)))) > p:not([class]) {
+  font-size: 22px; line-height: 1.6; margin-bottom: 16px;
+}
 /* 写真と説明: 左に文、右に写真（本文の余白の内側で、上下いっぱい・枠を埋めて切り抜く）。
    写真の枠が空のとき（編集中に画像を入れていない）は、閲覧・発表・書き出しでは文だけを全幅で見せる。 */
 ${r} .layout-photo { flex-direction: row; align-items: stretch; gap: 56px; }
@@ -761,7 +773,7 @@ ${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font
 ${r} .layout-content:has(> .footnote) { padding-bottom: 104px; }
 ${r} .center { text-align: center; }
 ${r} .grow { flex: 1 1 auto; }
-${chartCss(r)}
+${chartCss(r, bodyLast)}
 ${coverOverride}`;
 }
 
@@ -775,7 +787,7 @@ const CHART_BAR_MAX = 240;
 /// 図の部品（縦棒・横棒・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
 /// 方針・テーマ追従・編集キャンバスで崩れない）。棒は地だけの要素なので、pptx でもそのまま図形になる。
 /// 角は立てる（pptx の角丸は 4 隅一律で、片側だけの丸みを再現できない）。
-function chartCss(r: string): string {
+function chartCss(r: string, bodyLast: string): string {
   const each = (ns: number[], rule: (n: number) => string) => ns.map(rule).join("\n");
   return `
 /* 縦棒（推移）。各列は 値・棒・ラベル の順で、ラベルの上罫が軸になる。ラベルの段は全列で共有し
@@ -799,7 +811,7 @@ ${r} .chart-value {
 ${r} .chart-bar { width: 56%; max-width: 120px; height: calc(var(--chart-max) / 2); margin: 0; background: var(--slide-accent); }
 ${r} .chart-col > .chart-label {
   grid-row: 2; grid-column: 1; align-self: stretch; justify-self: stretch; margin: 0; padding-top: 10px;
-  border-top: 2px solid var(--slide-border); font-size: 14px; line-height: 1.5; text-align: center;
+  border-top: 2px solid var(--slide-border); font-size: 16px; line-height: 1.5; text-align: center;
   color: var(--slide-muted);
 }
 ${each(CHART_STEPS, (n) => `${r} .chart-bar.h-${n} { height: calc(var(--chart-max) * ${n / 100}); }`)}
@@ -815,7 +827,7 @@ ${r} .hbars {
 ${r} .hbars > * { grid-column: 1 / -1; }
 ${r} .hbar { display: grid; grid-template-columns: subgrid; align-items: center; }
 ${r} .hbar > * { margin: 0; }
-${r} .hbar-label { min-width: 4em; font-size: 16px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
+${r} .hbar-label { min-width: 4em; font-size: 18px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
 ${r} .hbar-fill { height: 40px; width: 50%; background: var(--slide-accent); }
 ${r} .hbar-value {
   font-family: var(--slide-font-heading); font-size: 22px; font-weight: 800; line-height: 1.2;
@@ -833,14 +845,14 @@ ${r} .gantt-row {
   min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--slide-border);
 }
 ${r} .gantt-row > * { grid-row: 1; margin: 0; }
-${r} .gantt-label { grid-column: 1; padding-right: 16px; font-size: 15px; font-weight: 700; line-height: 1.35; color: var(--slide-heading); }
+${r} .gantt-label { grid-column: 1; padding-right: 16px; font-size: 17px; font-weight: 700; line-height: 1.35; color: var(--slide-heading); }
 ${r} .gantt-bar {
   grid-column-end: span 1; padding: 8px 12px; background: var(--slide-accent); color: var(--slide-accent-fg);
-  font-size: 13px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 14px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-heading); }
 ${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid var(--slide-accent); }
-${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 13px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
+${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 15px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .from-${n} { grid-column-start: ${n + 1}; }`)}
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span ${n}; }`)}
 /* 内訳表。数値の列は右に揃え、合計行は直前の行の太い下罫と太字で区切る（地を塗ると、塗りの内側に字下げが要って
@@ -852,6 +864,11 @@ ${r} table:has(tr > :first-child + .num:last-child) tr > :first-child { width: 6
 ${r} tr > .num:not(:first-child):not(:last-child) { width: 16%; }
 /* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
+/* 4 行までの表が本文の最後なら、行の上下を空ける（細い表の下にスライドの半分が空いていた）。字は上げない
+   （列の狭い表は字を上げると折り返しが増え、行の高さが倍になって下端を越える）。項目と金額だけの内訳表は
+   項目の列が広く折り返しにくいので、字も一段上げる。下端に注記があるときは注記の分を残して広げない。 */
+${r} .layout-content:not(:has(> .footnote)) > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) td { padding-top: 16px; padding-bottom: 16px; }
+${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))):has(tr > :first-child + .num:last-child) { font-size: 18px; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
 `;
