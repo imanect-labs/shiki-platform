@@ -50,7 +50,7 @@ interface Outline {
 const TITLE_MAX_CHARS = 16;
 
 /// 図表として形のまま運ぶ要素。
-const FIGURE = ".chart, .line-chart, .hbars, .donut, .gantt, table, figure, img, blockquote";
+const FIGURE = ".chart, .line-chart, .hbars, .donut, .timeline, .gantt, table, figure, img, blockquote";
 /// 項目の見出しになる要素（項目の中で最初のもの）。
 const UNIT_TITLE = "h3, .heading-bar, .stat-value";
 
@@ -97,6 +97,7 @@ const SLOTS: Record<string, Slots> = {
   chart: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".chart" },
   "line-chart": { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".line-chart" },
   donut: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".donut" },
+  timeline: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".timeline" },
   hbars: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".hbars" },
   gantt: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".gantt" },
   breakdown: { heading: "h2", lead: ".lead", figure: "table" },
@@ -142,7 +143,7 @@ const INLINE = new Set(["strong", "b", "em", "i", "u", "s", "span", "a", "br", "
 const escapeText = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /// 図表の要素（\`<figure>\` などで包まれていれば中の図表）。
-const FIGURE_CORE = ".chart, .line-chart, .hbars, .donut, .gantt, table";
+const FIGURE_CORE = ".chart, .line-chart, .hbars, .donut, .timeline, .gantt, table";
 const figureIn = (el: Element | null | undefined): Element | null =>
   el ? (el.matches(FIGURE_CORE) ? el : el.querySelector(FIGURE_CORE)) : null;
 

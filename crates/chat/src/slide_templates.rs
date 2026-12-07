@@ -151,8 +151,21 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ("donut-label", "凡例の項目名"),
     ("donut-value", "凡例の数値（unit 可・ふつうは %）"),
     (
+        "timeline",
+        "タイムライン（沿革・ロードマップの節目・3〜6 個を時の順に左から）。div.milestone を並べる",
+    ),
+    (
+        "milestone",
+        "タイムラインの 1 つの節目（p.milestone-date・h3・p の順。p は 1 文）",
+    ),
+    ("milestone-date", "節目の時期（年・年月・四半期など 8 字以内）"),
+    (
+        "plan",
+        "milestone に付けてこれからの予定を示す（点が白抜き、そこへ向かう線が破線になる）",
+    ),
+    (
         "dim",
-        "chart-col・line-col・hbar・donut-item・gantt-bar に付けて強調しない（比較の基準・過去の値・その他の内訳。折れ線では点が白抜き、構成比では片が灰色の濃淡になる）",
+        "chart-col・line-col・hbar・donut-item・milestone・gantt-bar に付けて強調しない（比較の基準・過去の値・その他の内訳・済んだ節目。折れ線では点が白抜き、構成比では片が灰色の濃淡になる）",
     ),
     (
         "gantt",
@@ -269,6 +282,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"<section class="layout-content"><h2>売上の半分近くを法人向けが占める</h2><div class="donut"><div class="donut-item"><div class="donut-slice p-48"></div><p class="donut-label">法人向け</p><p class="donut-value">48<span class="unit">%</span></p></div><div class="donut-item dim"><div class="donut-slice at-48 p-31"></div><p class="donut-label">個人向け</p><p class="donut-value">31<span class="unit">%</span></p></div><div class="donut-item dim"><div class="donut-slice at-79 p-14"></div><p class="donut-label">保守・サポート</p><p class="donut-value">14<span class="unit">%</span></p></div><div class="donut-item dim"><div class="donut-slice at-93 p-7"></div><p class="donut-label">その他</p><p class="donut-value">7<span class="unit">%</span></p></div></div><p class="takeaway">法人の更新率を守ることが、来期の売上を最も左右する。</p></section>"#,
     ),
     (
+        "タイムライン",
+        r#"<section class="layout-content"><h2>4年で全国へ。次は海外の拠点に広げる</h2><div class="timeline"><div class="milestone dim"><p class="milestone-date">2022年</p><h3>創業</h3><p>3名で受託開発から始める</p></div><div class="milestone dim"><p class="milestone-date">2023年</p><h3>自社製品を公開</h3><p>最初の顧客 12 社と契約</p></div><div class="milestone"><p class="milestone-date">2025年</p><h3>全国に展開</h3><p>8 拠点で 300 社が利用</p></div><div class="milestone plan"><p class="milestone-date">2026年</p><h3>海外へ</h3><p>シンガポールに拠点を置く</p></div></div><p class="takeaway">国内で固めた導入手順を、そのまま海外の拠点に持ち込む。</p></section>"#,
+    ),
+    (
         "工程表",
         r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-6">上期</p><p class="from-7 span-6">下期</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-5 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-9 span-4">2カ月</p></div></div></section>"#,
     ),
@@ -337,9 +354,10 @@ pub fn design_guidance() -> &'static str {
              1 文（40 字以内）で書く（見出しの言葉や数値を繰り返さない。下半分が空いたスライドにしない）。\
              本文スライドの eyebrow には目次の番号と章名をそのまま書く（例 01 現状と課題）と、いまどこにいるかが伝わる。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
              比較は table か cols、結論は layout-split で見せる。数値の推移（年度・月）は chart の縦棒（期ごとの量を比べる）、5 期以上の伸び・減りの流れを見せるなら line-chart の折れ線、項目どうしの比較は hbars の横棒、\
-             全体に占める内訳・シェア（合計が 100% になる 2〜6 項目）は donut の構成比、\
+             全体に占める内訳・シェア（合計が 100% になる 2〜6 項目）は donut の構成比、沿革やロードマップの節目（3〜6 個）は timeline、\
              期間の長さや重なりがあるスケジュールは gantt、費用や効果の内訳は table（数値の列に num・最後に total の行）で図にする。\
              h-/w- は最大値を 100 とした割合を 5 刻みに丸める（例 1,250 ÷ 1,800 ≒ 69 → h-70）。数値そのものは chart-value・line-value・hbar-value・donut-value に書き、\
+             timeline は済んだ節目に dim、いまの節目は印なし（点が大きくなる）、これからの節目に plan を付ける。\
              donut は各項目の割合を p-N（1 刻み・合計ちょうど 100）、2 項目目からは前の項目の p の合計を at-N に書く（例 p-42 / at-42 p-27 / at-69 p-18 / at-87 p-13）。\
              1 つのグラフの値は同じ単位・0 以上でそろえる（負の値や単位の違う値は表で示す）。\
              gantt は期間全体を 12 列に割り振り（半年なら 1カ月 = 2 列、1 年なら 1カ月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で 12 列を埋める。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\

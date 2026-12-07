@@ -21,6 +21,10 @@ export interface ExportReport {
   rasterized: number;
 }
 
+/// タイムラインの節目の印（砂箱 editor-sandbox/src/bridge.ts と対）。
+export type MilestoneState = "done" | "now" | "plan";
+const MILESTONE_STATES: readonly MilestoneState[] = ["done", "now", "plan"];
+
 /// 図の部品（棒グラフ・工程表）の選択状態。値はクラス（h-/w-/from-/span-）が持つ。
 export interface FigureState {
   /// 棒の長さ（chart-bar・line-dot の h- / hbar-fill の w-・5〜100）。棒を選んでいなければ null。
@@ -38,6 +42,9 @@ export interface FigureState {
   fittable: boolean;
   /// 選択中のグラフの行（項目・値・強調）。グラフの外・工程表なら null。
   data: ChartData | null;
+  /// タイムラインの節目を選んでいるときの印（done = 済んだ節目の dim・now = 印なし・plan = 予定）。
+  /// 節目の外なら null。
+  milestone: MilestoneState | null;
 }
 
 /// 選択中のセルで行える表の操作（砂箱 editor-sandbox/src/bridge.ts と対）。
@@ -129,6 +136,7 @@ export type HostMessage =
   /// 図の値の増減（棒は 5% 単位の段数、帯は列数）。連打でも古い値を基準に上書きしないよう増減で送る。
   | { type: "figure"; bar?: number; from?: number; span?: number }
   | { type: "figure:fit" }
+  | { type: "figure:milestone"; state: MilestoneState }
   | { type: "figure:data"; rows: ChartRow[]; base: ChartData }
   | { type: "table"; op: TableOp }
   /// keepSelection: 選択を残したまま、保存待ちの本文だけを送る（元に戻す前。古い砂箱は無視して選択を外す）。
@@ -206,7 +214,20 @@ function parseFigure(value: unknown): FigureState | null {
   const fromLabel = label(f.fromLabel);
   const endLabel = label(f.endLabel);
   if (fromLabel === undefined || endLabel === undefined) return null;
-  return { bar, from, span, fromLabel, endLabel, fit: f.fit, fittable: f.fittable, data: parseChartData(f.data) };
+  // 節目の印は、無い・null なら節目の外。列挙の外の値は形の崩れとして図ごと捨てる。
+  const milestone = f.milestone === undefined || f.milestone === null ? null : MILESTONE_STATES.find((m) => m === f.milestone);
+  if (milestone === undefined) return null;
+  return {
+    bar,
+    from,
+    span,
+    fromLabel,
+    endLabel,
+    fit: f.fit,
+    fittable: f.fittable,
+    data: parseChartData(f.data),
+    milestone,
+  };
 }
 
 /// 表の操作の可否を検証する。形が崩れていれば「表の外」（null）として扱う。

@@ -13,7 +13,7 @@ import {
   sharesFor,
   sizesFor,
 } from "../../src/lib/slides/chart-data";
-import type { FigureState } from "./bridge";
+import type { FigureState, MilestoneState } from "./bridge";
 
 const BAR_MIN = 5;
 const BAR_MAX = 100;
@@ -121,11 +121,37 @@ export const chartOfSelection = (cmp: Component): Component | null => chartOf(cm
 export const isFigureValue = (cmp: Component): boolean =>
   PARTS.some((p) => hasClass(cmp, p.value)) && chartOf(cmp) !== null;
 
+/// 選択要素を含むタイムラインの節目（節目そのもの・その中の時期・見出し・説明と、その中の文字の飾り）。
+function milestoneOf(cmp: Component): Component | null {
+  let at: Component | undefined = cmp;
+  for (let i = 0; at && i < 4; i++, at = at.parent()) {
+    if (hasClass(at, "milestone")) {
+      const timeline = at.parent();
+      return timeline && hasClass(timeline, "timeline") ? at : null;
+    }
+  }
+  return null;
+}
+
+const milestoneState = (m: Component): MilestoneState =>
+  hasClass(m, "plan") ? "plan" : hasClass(m, "dim") ? "done" : "now";
+
+/// 節目の印を付け替える（済み = dim・いま = 印なし・予定 = plan）。節目の外・同じ印なら false。
+export function setMilestone(cmp: Component, state: unknown): boolean {
+  const m = milestoneOf(cmp);
+  if (!m || (state !== "done" && state !== "now" && state !== "plan") || milestoneState(m) === state) return false;
+  m.removeClass(["dim", "plan"]);
+  if (state === "done") m.addClass("dim");
+  if (state === "plan") m.addClass("plan");
+  return true;
+}
+
 export function readFigure(cmp: Component): FigureState | null {
   const bar = barOf(cmp);
   const cell = ganttCellOf(cmp);
   const chart = chartOf(cmp);
-  if (!bar && !cell && !chart) return null;
+  const milestone = milestoneOf(cmp);
+  if (!bar && !cell && !chart && !milestone) return null;
   const drawn = cell ? drawnCell(cell) : null;
   return {
     bar: bar ? drawnBar(bar.bar, bar.prefix) : null,
@@ -136,6 +162,7 @@ export function readFigure(cmp: Component): FigureState | null {
     fit: chart !== null,
     fittable: chart !== null && fitPlan(chart) !== null,
     data: chart ? readChartOf(chart) : null,
+    milestone: milestone ? milestoneState(milestone) : null,
   };
 }
 

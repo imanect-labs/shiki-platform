@@ -21,6 +21,7 @@ import {
   type FormatName,
   type HostMessage,
   type ImagePlace,
+  type MilestoneState,
   type TableOp,
   type TextKind,
 } from "@/components/slides/editor-bridge";
@@ -60,6 +61,8 @@ export interface EditorController {
   figure: (change: { bar?: number; from?: number; span?: number }) => void;
   /// グラフの棒の長さを各列の数値の比に合わせる。
   fitFigure: () => void;
+  /// 選択中のタイムラインの節目の印（済み・いま・予定）を付け替える。
+  milestone: (state: MilestoneState) => void;
   /// 選択中のグラフを、データシートの行どおりに組み直す。
   chartData: (rows: ChartRow[], base: ChartData) => void;
   /// 選択中のセルの位置で、表の行・列を足す・消す。
@@ -354,6 +357,7 @@ export function SlideEditorHost({
       textKind: (tag) => send({ type: "text-kind", tag }),
       figure: (change) => send({ type: "figure", ...change }),
       fitFigure: () => send({ type: "figure:fit" }),
+      milestone: (state) => send({ type: "figure:milestone", state }),
       chartData: (rows, base) => send({ type: "figure:data", rows, base }),
       table: (op) => send({ type: "table", op }),
       flush: (opts) =>

@@ -3,12 +3,13 @@
 import { ChartColumn, Minus, Plus, Ruler, Table2 } from "lucide-react";
 import * as React from "react";
 
-import { keepCanvasFocus, type FigureState } from "@/components/slides/editor-bridge";
+import { keepCanvasFocus, type FigureState, type MilestoneState } from "@/components/slides/editor-bridge";
 import { ChartDataDialog } from "@/components/slides/slide-chart-data";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 /// − 値 ＋ の段（キャンバスの選択を保つため mousedown を止める）。
 function Stepper({
@@ -73,6 +74,57 @@ function Stepper({
           <Plus className="size-3.5" aria-hidden />
         </Button>
       </div>
+    </div>
+  );
+}
+
+const MILESTONE_CHOICES: readonly { state: MilestoneState; label: string }[] = [
+  { state: "done", label: "済み" },
+  { state: "now", label: "いま" },
+  { state: "plan", label: "予定" },
+];
+
+/// タイムラインの節目の印（済み・いま・予定）を 1 つ選ぶ段。ラジオの群と同じく、Tab では選んでいる 1 つに止まり、
+/// 矢印キーで隣を選ぶ。
+function MilestoneChoice({ value, onChange }: { value: MilestoneState; onChange: (state: MilestoneState) => void }) {
+  const group = React.useRef<HTMLDivElement>(null);
+  const onKey = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = (index + step + MILESTONE_CHOICES.length) % MILESTONE_CHOICES.length;
+    onChange(MILESTONE_CHOICES[next].state);
+    group.current?.querySelectorAll<HTMLButtonElement>("[role=radio]")[next]?.focus();
+  };
+  return (
+    <div
+      ref={group}
+      role="radiogroup"
+      aria-label="節目"
+      className="grid grid-cols-3 gap-0.5 rounded-md bg-muted p-0.5"
+      data-testid="slide-figure-milestone"
+    >
+      {MILESTONE_CHOICES.map((c, i) => (
+        <button
+          key={c.state}
+          type="button"
+          role="radio"
+          aria-checked={value === c.state}
+          tabIndex={value === c.state ? 0 : -1}
+          onKeyDown={(e) => onKey(e, i)}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onChange(c.state)}
+          className={cn(
+            "h-7 rounded-[5px] text-[13px] transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+            value === c.state
+              ? "bg-background font-medium text-foreground shadow-sm"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+          data-testid={`slide-figure-milestone-${c.state}`}
+        >
+          {c.label}
+        </button>
+      ))}
     </div>
   );
 }
@@ -152,6 +204,9 @@ export function FigureControl({
               <Table2 className="size-3.5" aria-hidden />
               データを編集
             </Button>
+          ) : null}
+          {figure?.milestone ? (
+            <MilestoneChoice value={figure.milestone} onChange={(state) => c()?.milestone(state)} />
           ) : null}
           {figure?.bar != null ? (
             <Stepper
