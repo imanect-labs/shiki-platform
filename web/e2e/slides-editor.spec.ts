@@ -736,3 +736,150 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
     expect(one.inside).toBe(true);
   }
 });
+
+test("写真のレイアウトは空の画像の枠を編集画面だけに見せ、枠へ入れた画像は枠を埋める", async ({ page }) => {
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [{ id: crypto.randomUUID(), html: '<section class="layout-content"><h2>現場の様子</h2><p>説明</p></section>' }],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-photo")}.slide`);
+  await page.goto(`/slides/${id}`);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("p")).toHaveText("説明", { timeout: 20_000 });
+
+  // レイアウトの一覧から「写真と説明」を足す。空の枠は編集画面に「画像を入れる」と見える。
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-photo").click();
+  const slot = canvas.locator("section.layout-photo > .image-slot");
+  await expect(slot).toBeVisible({ timeout: 20_000 });
+  // 閲覧の描画（一覧のサムネイル）には空の枠を出さない。
+  const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').nth(1);
+  await expect(thumb.locator("section.layout-photo")).toHaveCount(1, { timeout: 20_000 });
+  await expect(thumb.locator(".image-slot")).toBeHidden();
+
+  // 枠をダブルクリックすると、ドライブから選ぶ入口が開く。
+  await slot.dblclick();
+  await expect(page.getByRole("dialog", { name: "画像を選ぶ" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // 枠を選ぶとツールバーに「画像を入れる」が出て、選んだ画像は枠の位置に入り、枠を埋める。
+  // ファイルを選ぶ間に選択が移っても、始めたときの枠に入る。
+  await slot.click();
+  await page.getByTestId("slide-image-slot").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTestId("slide-image-slot-upload").click();
+  const fileChooser = await chooser;
+  await canvas.locator("section.layout-photo h2").click();
+  await fileChooser.setFiles({ name: "現場.png", mimeType: "image/png", buffer: RED_PNG });
+  const img = canvas.locator("section.layout-photo > img[data-shiki-node]");
+  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  await expect(slot).toHaveCount(0);
+  await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
+  // 枠を埋める（4:3 の画像でも、縦長の枠いっぱいに切り抜いて描く）。大きさはレイアウトが決める。
+  const fit = await img.evaluate((el: HTMLImageElement) => ({
+    fit: getComputedStyle(el).objectFit,
+    tall: el.offsetHeight > el.offsetWidth,
+    style: el.getAttribute("style"),
+  }));
+  expect(fit).toEqual({ fit: "cover", tall: true, style: null });
+
+  // 写真を複製しても写真の隣には並べず、文の段の末尾に入れる（文の段を潰さない）。
+  await img.click();
+  await page.getByTestId("slide-element-duplicate").click();
+  await expect(canvas.locator("section.layout-photo > div > img[data-shiki-node]:last-child")).toHaveCount(1);
+  await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
+  await page.getByTestId("slide-undo").click();
+  await expect(canvas.locator("section.layout-photo img[data-shiki-node]")).toHaveCount(1);
+
+  // 写真を選んだまま画像をもう 1 枚入れても、写真の隣には並べず文の段に入れる（文の段を潰さない）。
+  await img.click();
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-image").click();
+  const more = page.waitForEvent("filechooser");
+  await page.getByTestId("slide-insert-image-upload").click();
+  await (await more).setFiles({ name: "二枚目.png", mimeType: "image/png", buffer: BLUE_PNG });
+  await expect(canvas.locator("section.layout-photo > div > img[data-shiki-node]")).toHaveCount(1, { timeout: 20_000 });
+  await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
+  await page.getByTestId("slide-undo").click();
+  await expect(canvas.locator("section.layout-photo img[data-shiki-node]")).toHaveCount(1);
+
+  // 写真のあるスライドを「見出しと箇条書き」へ変えると画像は本文に残り、「全面写真」へ変えると枠に入る。
+  await page.getByTestId("slide-filmstrip").getByRole("option").first().click();
+  await expect(canvas.locator("h2")).toHaveText("現場の様子");
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(img).toBeVisible();
+  const node = await img.getAttribute("data-shiki-node");
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-content").click();
+  await expect(canvas.locator(`section.layout-content > img[data-shiki-node="${node}"]`)).toHaveCount(1);
+  await expect(canvas.locator(".image-slot")).toHaveCount(0);
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-cover").click();
+  await expect(canvas.locator(`section.layout-cover > img[data-shiki-node="${node}"]`)).toHaveCount(1);
+  await expect(canvas.locator(".image-slot")).toHaveCount(0);
+  await expect(canvas.locator("section.layout-cover h1")).toHaveText("写真で伝えたいことを1文で");
+
+  // 空の枠へ 2 枚まとめて落とすと、1 枚目は枠を埋め、2 枚目は文の段に入る（写真の隣には並べない）。
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-photo").click();
+  await expect(slot).toBeVisible({ timeout: 20_000 });
+  let frame = null;
+  for (const f of page.frames()) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector(".image-slot")))) {
+      frame = f;
+    }
+  }
+  if (!frame) throw new Error("キャンバスが見つかりません");
+  // 2 枚目のアップロードを止めておき、その間に選択を文の段の見出しへ移す。
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/files", async (route) => {
+    if (route.request().method() === "POST" && (route.request().postData() ?? "").includes("文の段へ")) await held;
+    await route.fallback();
+  });
+  await frame.evaluate(
+    (list) => {
+      const dt = new DataTransfer();
+      for (const [b64, name] of list) {
+        const bin = atob(b64);
+        const u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        dt.items.add(new File([u], name, { type: "image/png" }));
+      }
+      const el = document.querySelector(".image-slot")!;
+      const r = el.getBoundingClientRect();
+      const init = { dataTransfer: dt, bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+      el.dispatchEvent(new DragEvent("dragover", init));
+      el.dispatchEvent(new DragEvent("drop", init));
+    },
+    [
+      [RED_PNG.toString("base64"), "枠へ.png"],
+      [BLUE_PNG.toString("base64"), "文の段へ.png"],
+    ],
+  );
+  await expect(img).toHaveCount(1, { timeout: 20_000 });
+  await expect(slot).toHaveCount(0);
+  // 枠に入った 1 枚目に続く画像は、選択が移っても文の段の末尾に入る（見出しの直後には入らない）。
+  await canvas.locator("section.layout-photo h2").click();
+  release();
+  await expect(canvas.locator("section.layout-photo > div > img[data-shiki-node]:last-child")).toHaveCount(1, {
+    timeout: 20_000,
+  });
+  await expect(canvas.locator("section.layout-photo h2 + img")).toHaveCount(0);
+  await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
+});

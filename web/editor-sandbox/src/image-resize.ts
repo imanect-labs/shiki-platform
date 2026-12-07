@@ -42,7 +42,14 @@ function room(img: HTMLImageElement): { width: number; height: number } {
   return { width: Math.max(MIN_SIDE, width), height: Math.max(MIN_SIDE, height) };
 }
 
+/// 写真のレイアウト（写真と説明・全面写真）の写真は、レイアウトが大きさを決める（ハンドルを出さない）。
+const LAID_OUT = ":is(.layout-photo, .layout-cover) > img";
+
 export function limitImageResize(editor: Editor) {
+  editor.on("component:resize:init", (opts) => {
+    const el = opts.component.getEl();
+    if (driveImageId(opts.component) && el?.matches(LAID_OUT)) opts.resizable = false;
+  });
   let start: { width: number; height: number } | null = null;
   // GrapesJS は引いている間も resize:start を出し直すので、引き始めの大きさは最初の 1 回だけ覚える。
   editor.on("component:resize:start", ({ component, el }) => {

@@ -71,6 +71,8 @@ export interface SelectionState {
   table: TableState | null;
   /// ドライブの画像を選んでいるときの代替テキスト。
   image: { alt: string; node: string } | null;
+  /// 空の画像の枠（写真のレイアウト）を選んでいる（画像を入れると枠の位置に入る）。
+  slot: boolean;
 }
 
 export interface EditorState {
@@ -106,7 +108,10 @@ export type HostMessage =
   | { type: "insert"; block: string }
   /// ドライブの画像を入れる（node はファイルの id。src は持たせない）。`at` は砂箱が入れる位置
   /// （ドロップした先など）を覚えた合札（image:file で届いたもの）。無ければ選択の位置。
-  | { type: "insert:image"; node: string; alt: string; at?: string }
+  /// `slot` は空の画像の枠の合札（`slot:pin`・枠のダブルクリック・ドロップで覚えさせたもの）。あればその枠に入れる。
+  | { type: "insert:image"; node: string; alt: string; at?: string; slot?: string }
+  /// いま選んでいる空の画像の枠を `token` で覚えさせる（選ぶ間に選択が移っても、その枠に入れる）。
+  | { type: "slot:pin"; token: string }
   | { type: "image:alt"; alt: string }
   /// いま選んでいる画像を、差し替えの対象として token で覚えさせる（差し替えを選び始めるとき）。
   | { type: "image:pin"; token: string }
@@ -153,8 +158,10 @@ export type SandboxMessage =
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   /// キャンバスへ貼り付け・ドロップしたファイル。中身も大きさも検証していない（受け手が確かめる）。
-  /// `at` は入れる位置を砂箱が覚えた合札（insert:image でそのまま返す）。
-  | { type: "image:file"; file: Blob; name: string; at?: string }
+  /// `at` は入れる位置を砂箱が覚えた合札、`slot` は空の画像の枠の合札（どちらも insert:image でそのまま返す）。
+  | { type: "image:file"; file: Blob; name: string; at?: string; slot?: string }
+  /// 空の画像の枠をダブルクリックした（画像を選ぶ入口を開く。`slot` はその枠の合札）。
+  | { type: "image:pick"; slot: string }
   | { type: "export:error"; message: string }
   | { type: "print:open" }
   | { type: "print:done" }
@@ -259,6 +266,7 @@ function parseState(value: unknown): EditorState | null {
       figure: parseFigure(s.figure),
       table: parseTable(s.table),
       image: parseImage(s.image),
+      slot: s.slot === true,
     };
   }
   // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
@@ -295,6 +303,9 @@ export function keepCanvasFocus(e: Event) {
 
 /// 部品を覚えさせた合札（砂箱の `crypto.randomUUID()`）。
 const isPinToken = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{8,64}$/i.test(v);
+
+/// 画像を入れる先として砂箱が覚えた合札（`at`: 入れる位置・`slot`: 空の画像の枠）。
+export type ImagePlace = { at?: string; slot?: string };
 
 export function parseSandboxMessage(data: unknown): SandboxMessage | null {
   if (typeof data !== "object" || data === null) return null;
@@ -349,12 +360,15 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
       return null;
     }
     case "image:file": {
-      const { file, name, at } = record;
+      const { file, name, at, slot } = record;
       // 大きさはここでは絞らない（受け手が中身を読む前に大きさを見て「大きすぎます」と知らせる）。
       if (!(file instanceof Blob) || !shortString(name, 200)) return null;
-      if (at === undefined) return { type: "image:file", file, name };
-      return isPinToken(at) ? { type: "image:file", file, name, at } : null;
+      if (at !== undefined && !isPinToken(at)) return null;
+      if (slot !== undefined && !isPinToken(slot)) return null;
+      return { type: "image:file", file, name, ...(at === undefined ? {} : { at }), ...(slot === undefined ? {} : { slot }) };
     }
+    case "image:pick":
+      return isPinToken(record.slot) ? { type: "image:pick", slot: record.slot } : null;
     case "export:error": {
       const { message } = record;
       if (typeof message === "string" && message.length <= 2000) {

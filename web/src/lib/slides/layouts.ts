@@ -95,6 +95,16 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
     html: '<section class="layout-split"><div class="panel"><p class="eyebrow">POINT</p><h2>強調したいメッセージ</h2></div><div><ul><li>根拠や詳細を右側に並べます。数値や具体例があれば添えます</li><li>左の色面が視線を集めます</li><li>結論を先に、理由を後に書きます</li></ul></div></section>',
   },
   {
+    id: "photo",
+    label: "写真と説明",
+    html: '<section class="layout-photo"><div><p class="eyebrow">CASE</p><h2>写真で伝えたいことを1文で</h2><p class="lead">写真に写っているものと、その背景を1〜2文で補います。</p><ul><li>見てほしい点を短く添えます</li><li>数値や日付があれば書きます</li></ul></div><div class="image-slot"></div></section>',
+  },
+  {
+    id: "cover",
+    label: "全面写真",
+    html: '<section class="layout-cover"><div class="image-slot"></div><div class="cover-text"><h1>写真に重ねる見出し</h1><p class="lead">短い補足を1行で添えます</p></div></section>',
+  },
+  {
     id: "quote",
     label: "引用",
     html: '<section class="layout-quote"><blockquote>「印象に残る一言や、お客様の声をここに大きく掲げます。」</blockquote><p class="quote-by">— 発言者の名前</p></section>',
@@ -110,6 +120,14 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
     html: '<section class="layout-content"></section>',
   },
 ];
+
+/// 画像の枠（`.image-slot`）。空の枠は編集画面にだけ見え、閲覧・発表・書き出しには出ない。
+export const IMAGE_SLOT_CLASS = "image-slot";
+
+/// レイアウトの一覧に見せる HTML（空の画像の枠を見本の絵として見せる）。
+export function layoutPreviewHtml(layout: SlideLayout): string {
+  return layout.html.replaceAll(`class="${IMAGE_SLOT_CLASS}"`, `class="${IMAGE_SLOT_CLASS} sample"`);
+}
 
 /// 新規スライドの既定レイアウト（「＋」を押しただけの時）。
 export const DEFAULT_LAYOUT_ID = "content";

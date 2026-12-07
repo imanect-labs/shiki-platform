@@ -10,6 +10,7 @@
 import * as React from "react";
 
 import { DrivePicker } from "@/components/chat/drive-picker";
+import type { ImagePlace } from "@/components/slides/editor-bridge";
 import { toast } from "@/components/ui/use-toast";
 import { sniffImageType } from "@/lib/slides/drive-image-load";
 import { isDriveImageId } from "@/lib/slides/drive-images";
@@ -64,8 +65,15 @@ export async function droppedImageFile(
 /// 選んだ画像の使い道。差し替えは、選ぶ操作を始めたときに選んでいた画像に掛ける（`target` はその画像の
 /// 参照、`token` はエディタがその部品を覚えた合札。同じ画像を 2 か所に入れていても選んだ方だけを替える）。
 /// 新しく入れるときの `at` は、エディタが入れる位置（ドロップした先など）を覚えた合札。
-export type ImagePickMode = { kind: "insert"; at?: string } | { kind: "replace"; target: string; token: string };
+/// `slot` は空の画像の枠に入れる（`token` はエディタがその枠を覚えた合札。枠が消えていれば選択の位置に入る）。
+export type ImagePickMode =
+  | { kind: "insert"; at?: string }
+  | { kind: "replace"; target: string; token: string }
+  | { kind: "slot"; token: string; at?: string };
 const INSERT: ImagePickMode = { kind: "insert" };
+
+/// 砂箱の知らせで選ぶ一覧を開き直せるまでの間（閉じてから）。
+const SLOT_PICK_COOLDOWN_MS = 1500;
 
 export function useSlideImageInsert({
   insert,
@@ -73,8 +81,9 @@ export function useSlideImageInsert({
   folder,
   currentSlide,
 }: {
-  /// 画像（ファイルの id）を入れる。`at` があればエディタがその合札で覚えた位置、無ければ選択の位置に。
-  insert: (node: string, alt: string, at?: string) => void;
+  /// 画像（ファイルの id）を入れる。`place` はエディタが覚えた入れる位置・空の画像の枠の合札
+  /// （無ければ選択の位置）。
+  insert: (node: string, alt: string, place?: ImagePlace) => void;
   /// 選び始めたときの画像（参照 `target`・合札 `token`）を別のファイル（`node`）に差し替える。
   replace?: (node: string, target: string, token: string) => void;
   /// アップロード先のフォルダ（スライドと同じフォルダ。分からなければ undefined＝ドライブの最上位）。
@@ -83,6 +92,8 @@ export function useSlideImageInsert({
   currentSlide?: () => string | null;
 }) {
   const [pickerOpen, setPickerOpen] = React.useState(false);
+  /// 選ぶ一覧を閉じた時刻（砂箱からの知らせで、閉じた直後に開き直させない）。
+  const pickerClosedAt = React.useRef(0);
   // 選んだ画像をどう使うか（新しく入れる・選んでいる画像を差し替える）。選ぶ操作を始めた時点で決める。
   const [mode, setMode] = React.useState<ImagePickMode>(INSERT);
   const modeRef = React.useRef(mode);
@@ -104,7 +115,8 @@ export function useSlideImageInsert({
     (node: NodeResponse, as: ImagePickMode) => {
       if (!isDriveImageId(node.id)) return;
       if (as.kind === "replace") replace?.(node.id, as.target, as.token);
-      else insert(node.id, "", as.at);
+      else if (as.kind === "slot") insert(node.id, "", { slot: as.token, ...(as.at ? { at: as.at } : {}) });
+      else insert(node.id, "", as.at ? { at: as.at } : undefined);
     },
     [insert, replace],
   );
@@ -162,13 +174,13 @@ export function useSlideImageInsert({
   const dropQueue = React.useRef<Promise<void>>(Promise.resolve());
   const dropPending = React.useRef(0);
   const dropTimes = React.useRef<number[]>([]);
-  /// 貼り付け・ドロップした画像（中身は未検証）を、ドライブへ上げてから入れる（`at` はエディタが覚えた
-  /// 入れる位置の合札）。入れる先のスライドとユーザー世代は、順番待ちに入った時点で決める（待っている間に
+  /// 貼り付け・ドロップした画像（中身は未検証）を、ドライブへ上げてから入れる（`place` はエディタが覚えた
+  /// 入れる位置・空の画像の枠の合札）。入れる先のスライドとユーザー世代は、順番待ちに入った時点で決める（待っている間に
   /// 別の人としてログインし直されても、その人のドライブへは上げない）。
   /// 届く数は砂箱の言うままにしない（砂箱が乗っ取られても利用者のドライブへ次々に上げさせない）: 順番待ちは
   /// DROP_MAX_PENDING 枚まで、DROP_WINDOW_MS の間に DROP_MAX_RECENT 枚まで。超えた分は入れずに知らせる。
   const uploadDropped = React.useCallback(
-    (blob: Blob, name: string, at?: string) => {
+    (blob: Blob, name: string, place: ImagePlace = {}) => {
       const now = Date.now();
       dropTimes.current = dropTimes.current.filter((t) => now - t < DROP_WINDOW_MS);
       if (dropPending.current >= DROP_MAX_PENDING || dropTimes.current.length >= DROP_MAX_RECENT) {
@@ -191,7 +203,13 @@ export function useSlideImageInsert({
             toast({ variant: "destructive", title: "この形式の画像は入れられません", description: "PNG・JPEG・GIF・WebP・SVG の画像を選んでください。" });
             return;
           }
-          await upload(file, at ? { kind: "insert", at } : INSERT, slide, scope);
+          // 枠へ入れる 1 枚目にもドロップ位置の合札を渡す（続く画像の入れ先を、枠に入った画像へ付け替える）。
+          const as: ImagePickMode = place.slot
+            ? { kind: "slot", token: place.slot, ...(place.at ? { at: place.at } : {}) }
+            : place.at
+              ? { kind: "insert", at: place.at }
+              : INSERT;
+          await upload(file, as, slide, scope);
         })
         .finally(() => {
           dropPending.current -= 1;
@@ -206,11 +224,15 @@ export function useSlideImageInsert({
     <>
       <DrivePicker
         open={pickerOpen}
-        onOpenChange={setPickerOpen}
+        onOpenChange={(open) => {
+          if (!open) pickerClosedAt.current = Date.now();
+          setPickerOpen(open);
+        }}
         title={mode.kind === "replace" ? "差し替える画像を選ぶ" : "画像を選ぶ"}
         description={mode.kind === "replace" ? "選んでいる画像と入れ替える画像を選んでください。" : "スライドに入れる画像を選んでください。"}
         accept={isImageNode}
         onSelect={(node) => {
+          pickerClosedAt.current = Date.now();
           setPickerOpen(false);
           put(node, mode);
         }}
@@ -239,6 +261,13 @@ export function useSlideImageInsert({
     uploadDropped,
     pickFromDrive: (as: ImagePickMode = INSERT) => {
       setMode(as);
+      setPickerOpen(true);
+    },
+    /// 空の画像の枠をダブルクリックしたとき（砂箱からの知らせ）。選ぶ操作の途中・アップロード中・閉じた
+    /// 直後は開き直さない（差し替えの選択を枠への挿入に変えたり、閉じた一覧を開き続けたりさせない）。
+    pickForSlot: (token: string) => {
+      if (pickerOpen || uploading || Date.now() - pickerClosedAt.current < SLOT_PICK_COOLDOWN_MS) return;
+      setMode({ kind: "slot", token });
       setPickerOpen(true);
     },
     pickFromComputer: (as: ImagePickMode = INSERT) => {

@@ -148,9 +148,10 @@ export function PresentMode({
   const found = slides.findIndex((s) => s.id === currentId);
   const index = found >= 0 ? found : Math.min(lastIndexRef.current, last);
   lastIndexRef.current = index;
-  const progressOnPanel =
-    chromeVariant(slides[index]?.html ?? "", Boolean(safeBackground(slides[index]?.bg))) === "panel";
-  const progressColor = progressOnPanel ? (theme.panelFg ?? theme.accentFg) : theme.accent;
+  const variant = chromeVariant(slides[index]?.html ?? "", Boolean(safeBackground(slides[index]?.bg)));
+  // 全面写真は下端の暗い帯の上なので白にする。
+  const progressColor =
+    variant === "cover" ? "#fff" : variant === "panel" ? (theme.panelFg ?? theme.accentFg) : theme.accent;
   const slidesRef = React.useRef(slides);
   slidesRef.current = slides;
   const [blank, setBlank] = React.useState<null | "black" | "white">(null);
@@ -529,7 +530,11 @@ export function PresentMode({
             章扉の色面はアクセントと同じ色のことがあるので、色面の上では色面の文字色にする）。 */}
         <div
           className="absolute inset-x-0 bottom-0 z-20 h-[3px] bg-neutral-500/20"
-          style={progressOnPanel ? { background: `color-mix(in srgb, ${progressColor} 25%, transparent)` } : undefined}
+          style={
+            variant === "panel" || variant === "cover"
+              ? { background: `color-mix(in srgb, ${progressColor} 25%, transparent)` }
+              : undefined
+          }
           aria-hidden
         >
           <div

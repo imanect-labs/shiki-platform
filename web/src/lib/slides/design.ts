@@ -368,7 +368,7 @@ export function slideSurface(html: string, theme: SlideTheme): string {
 
 /// 枠の出し方（スライドの最上位のレイアウトで決まる）。表紙には出さない。色面の上では色面の文字色にする。
 /// スライドに地（背景色）を指定したときは色面にならないので、本文と同じ色にする（`hasBg`）。
-export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "split" | "plain" {
+export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "split" | "cover" | "plain" {
   const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
   const classes = (m?.[1] ?? "").split(/\s+/);
   if (classes.includes("layout-title")) return "none";
@@ -376,6 +376,7 @@ export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "
     return hasBg ? "plain" : "panel";
   }
   if (classes.includes("layout-split")) return "split";
+  if (classes.includes("layout-cover")) return "cover";
   return "plain";
 }
 
@@ -411,6 +412,8 @@ ${el} {
 ${el} .slide-footer { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 ${el} .slide-page { flex: none; margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
 ${el}[data-variant="panel"] { color: var(--slide-panel-fg); }
+/* 全面写真では下端の暗い帯の上に載る。 */
+${el}[data-variant="cover"] { color: rgba(255, 255, 255, 0.86); }
 /* 左右分割ではフッターが左の色面（幅 42%）の上に載るので、色面の中に収める。 */
 ${el}[data-variant="split"] .slide-footer { color: var(--slide-panel-fg); max-width: 400px; }
 `;
@@ -582,6 +585,35 @@ ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-spl
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
 /* 色面の言い切りは本文の見出しより一段大きく（本文側の段落と同じ大きさに見えていた）。 */
 ${r} .layout-split > .panel h2 { font-size: 40px; line-height: 1.4; }
+/* 写真と説明: 左に文、右に写真（本文の余白の内側で、上下いっぱい・枠を埋めて切り抜く）。
+   写真の枠が空のとき（編集中に画像を入れていない）は、閲覧・発表・書き出しでは文だけを全幅で見せる。 */
+${r} .layout-photo { flex-direction: row; align-items: stretch; gap: 56px; }
+${r} .layout-photo > div:not(.image-slot) { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+${r} .layout-photo > :is(img[data-shiki-node], .image-slot) {
+  flex: 0 0 50%; width: 50% !important; height: auto !important; max-width: none; min-height: 0;
+  align-self: stretch; object-fit: cover; margin: 0; border-radius: 16px;
+}
+/* 全面写真: 写真をスライド全面に敷き、見出しを下端の暗い帯に重ねる（どの写真でも白い字が読めるように）。
+   写真が無ければ色面の上に同じ帯で見せる。 */
+${r} .layout-cover { padding: 0; justify-content: flex-end; }${
+    // スライドに地を指定したら、その地を見せる（色面で覆わない）。
+    bgOverride ? "" : `\n${r} .layout-cover { background: var(--slide-panel); }`
+  }
+${r} .layout-cover > :is(img[data-shiki-node], .image-slot) {
+  position: absolute; inset: 0; width: 100% !important; height: 100% !important; max-width: none;
+  object-fit: cover; margin: 0; border-radius: 0;
+}
+${r} .layout-cover > .cover-text {
+  position: relative; padding: 160px 96px 72px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.66), rgba(0, 0, 0, 0.38) 55%, rgba(0, 0, 0, 0));
+  --slide-heading: #fff; --slide-fg: #fff; --slide-muted: rgba(255, 255, 255, 0.86);
+}
+${r} .layout-cover > .cover-text h1 { color: #fff; font-size: 52px; line-height: 1.3; margin-bottom: 16px; text-wrap: balance; }
+${r} .layout-cover > .cover-text .lead { color: rgba(255, 255, 255, 0.86); margin: 0; }
+${r} .layout-cover > .cover-text .eyebrow { color: #fff; }
+/* 空の画像の枠は描かない（編集キャンバスだけが手がかりを出す）。レイアウトの一覧では見本の絵にする。 */
+${r} .image-slot { display: none; }
+${r} .image-slot.sample { display: block; background: linear-gradient(135deg, #b9c4d4, #8d9bb0); }
 
 /* ── 部品 ── */
 /* 字間は和文のラベルが間延びしない幅に留める（英字の大文字ラベルとも兼ねる）。 */

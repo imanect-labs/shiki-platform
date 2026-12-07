@@ -71,6 +71,8 @@ interface Slots {
   rest?: string;
   /// 中身を入れたら外す見本（役の場所以外に置かれた見本の文言）。
   samples?: string;
+  /// 画像の枠（中身の最初のドライブの画像を入れる。無ければ空の枠のまま）。
+  image?: string;
 }
 
 /// レイアウトごとの役の場所（ひな形のセレクタ）。
@@ -97,6 +99,15 @@ const SLOTS: Record<string, Slots> = {
   breakdown: { heading: "h2", lead: ".lead", figure: "table" },
   table: { heading: "h2", lead: ".lead", figure: "table" },
   split: { heading: ".panel h2", eyebrow: ".panel .eyebrow", units: { container: "ul", kind: "li" }, rest: ":scope > div:last-child" },
+  photo: {
+    heading: "h2",
+    eyebrow: ".eyebrow",
+    lead: ".lead",
+    units: { container: "ul", kind: "li" },
+    rest: ":scope > div:first-child",
+    image: ".image-slot",
+  },
+  cover: { heading: "h1", lead: ".lead", rest: ".cover-text", image: ".image-slot" },
   quote: { heading: "blockquote", by: ".quote-by" },
   closing: { heading: "h1", lead: ".lead" },
   blank: { heading: "h2" },
@@ -213,6 +224,8 @@ function outlineOf(root: Element): Outline {
       if (node.nodeType !== 1) continue;
       const el = node as Element;
       if (used.has(el) || [...used].some((u) => u.contains(el))) continue;
+      // 空の画像の枠は運ばない（行き先のレイアウトに枠があれば、そちらの枠が残る）。中身があれば読む。
+      if (el.matches(".image-slot") && !hasContent(el.innerHTML)) continue;
       if (INLINE.has(el.tagName.toLowerCase()) && !el.querySelector(MEDIA)) {
         run += el.outerHTML;
         continue;
@@ -517,6 +530,22 @@ export function relayout(html: string, layoutId: string, doc: Document = documen
       blocks.splice(convertible, 1);
     } else if (figure && cores.some((el) => el !== null)) {
       figure.remove();
+    }
+  }
+  if (slots.image) {
+    // 画像の枠には、持ち込んだ最初のドライブの画像を入れる（大きさはレイアウトが決めるので、
+    // 手で変えた大きさは外す）。
+    const slotEl = root.querySelector(slots.image);
+    const at = blocks.findIndex((b) => /^<img\b[^>]*\bdata-shiki-node=/i.test(b));
+    if (slotEl && at >= 0) {
+      const t = doc.createElement("template");
+      t.innerHTML = blocks[at];
+      const img = t.content.firstElementChild;
+      if (img) {
+        img.removeAttribute("style");
+        slotEl.replaceWith(img);
+        blocks.splice(at, 1);
+      }
     }
   }
   extra.push(...blocks, ...paras.map(pieceHtml));
