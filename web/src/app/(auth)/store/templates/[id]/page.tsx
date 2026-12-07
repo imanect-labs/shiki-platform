@@ -47,7 +47,7 @@ export default function TemplateDetailPage() {
   if (detail === "error") return <DetailMissing what="テンプレート" backHref="/store?kind=templates" />;
   if (detail === null) return <DetailLoading />;
 
-  const slides: SlideData[] = detail.body.kind === "slide" ? (detail.body.slides as SlideData[]) : [];
+  const slides: SlideData[] = detail.body.kind === "slide" ? detail.body.slides.map((s) => ({ ...s, hidden: false }) as SlideData) : [];
   const current = slides[Math.min(page, Math.max(0, slides.length - 1))];
   const activeTheme = detail.theme ?? detail.themes[0]?.id ?? null;
 

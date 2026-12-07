@@ -1,0 +1,67 @@
+//! ストア（テンプレート・ワークフローのひな形・スキル・アプリの掲載・導入の申請・組織のテンプレート）の
+//! OpenAPI。`ApiDoc` に `merge` して 1 つの仕様にする（#1482）。
+
+use utoipa::OpenApi;
+
+#[derive(OpenApi)]
+#[openapi(
+    paths(
+        crate::routes::store::list_templates,
+        crate::routes::store::get_template,
+        crate::routes::store::list_workflow_templates,
+        crate::routes::store::get_workflow_template,
+        crate::routes::store::list_skill_guides,
+        crate::routes::store::list_app_listings,
+        crate::routes::store::create_install_request,
+        crate::routes::store::list_install_requests,
+        crate::routes::store::count_install_requests,
+        crate::routes::store::mark_install_requests_seen,
+        crate::routes::store::decide_install_request,
+        crate::routes::store::withdraw_install_request,
+        crate::routes::store_org_templates::list_org_templates,
+        crate::routes::store_org_templates::get_org_template,
+        crate::routes::store_org_templates::publish_org_template,
+        crate::routes::store_org_templates::use_org_template,
+        crate::routes::store_org_templates::withdraw_org_template,
+    ),
+    components(schemas(
+        crate::routes::store::TemplateListResponse,
+        crate::routes::store::WorkflowTemplateListResponse,
+        crate::routes::store_org_templates::OrgTemplateListResponse,
+        crate::routes::store_org_templates::PublishOrgTemplateRequest,
+        crate::routes::store_org_templates::UseOrgTemplateRequest,
+        crate::routes::store_org_templates::UseOrgTemplateResponse,
+        storage::OrgTemplate,
+        storage::OrgTemplateKind,
+        crate::routes::store::SkillGuideListResponse,
+        crate::routes::store::AppListingListResponse,
+        app_platform::AppListing,
+        app_platform::ListingBody,
+        app_platform::ListingBudget,
+        app_platform::ListingField,
+        app_platform::ListingSchedule,
+        app_platform::ListingTable,
+        crate::routes::store::CreateInstallRequestBody,
+        crate::routes::store::InstallRequestListResponse,
+        crate::routes::store::MarkSeenBody,
+        crate::routes::store::MarkSeenResponse,
+        crate::routes::store::InstallRequestVerdict,
+        crate::routes::store::DecideInstallRequestBody,
+        store_catalog::TemplateSummary,
+        store_catalog::TemplateDetail,
+        store_catalog::TemplatePreview,
+        store_catalog::TemplateBody,
+        store_catalog::TemplateFormat,
+        store_catalog::SlidePage,
+        store_catalog::Theme,
+        store_catalog::WorkflowTemplateSummary,
+        store_catalog::WorkflowTemplateDetail,
+        store_catalog::FlowTrigger,
+        store_catalog::FlowTriggerKind,
+        store_catalog::SkillGuide,
+        app_platform::AppInstallRequest,
+        app_platform::InstallRequestStatus,
+        app_platform::InstallRequestCounts,
+    ))
+)]
+pub(super) struct StoreApiDoc;

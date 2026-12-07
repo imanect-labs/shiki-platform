@@ -15,7 +15,7 @@ import type { TemplatePreview } from "@/lib/store-api";
 
 /// 一覧のプレビューの 1 枚目をスライドの枠に渡す形へ。
 export function previewSlide(id: string, html: string, bg: string): SlideData {
-  return { id: `${id}-preview`, html, notes: "", bg: { color: bg } };
+  return { id: `${id}-preview`, html, notes: "", bg: { color: bg }, hidden: false };
 }
 
 export function TemplateThumb({
