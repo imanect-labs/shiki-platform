@@ -445,8 +445,10 @@ function SlideFilmstripImpl({
     setDropBefore(after ? index + 1 : index);
   };
   const onDrop = (e: React.DragEvent) => {
+    // 一覧の並べ替え以外（外から落としたファイルなど）は受けない（ワークスペースがスライドに入れる）。
+    if (dragId === null) return;
     e.preventDefault();
-    if (dragId !== null && dropBefore !== null) {
+    if (dropBefore !== null) {
       const from = slides.findIndex((s) => s.id === dragId);
       // 「before 位置」→ 移動後の index（自分より後ろへ動かす時は自分が抜けた分 1 つ詰める）。
       const to = dropBefore > from ? dropBefore - 1 : dropBefore;

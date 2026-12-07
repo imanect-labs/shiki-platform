@@ -11,19 +11,60 @@ import * as React from "react";
 
 import { DrivePicker } from "@/components/chat/drive-picker";
 import { toast } from "@/components/ui/use-toast";
+import { sniffImageType } from "@/lib/slides/drive-image-load";
 import { isDriveImageId } from "@/lib/slides/drive-images";
 import { StorageApiError, uploadNewFile, type NodeResponse } from "@/lib/storage";
+import { storageScopeGeneration } from "@/lib/user-storage";
 
 /// スライドに入れられる画像の形式（描画面・pptx の両方で扱えるもの）。
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 /// アップロードする画像の上限（読み込み側の上限と同じ）。
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+/// 貼り付け・ドロップの順番待ちの上限と、短い間に入れられる数の上限。
+const DROP_MAX_PENDING = 5;
+const DROP_MAX_RECENT = 10;
+const DROP_WINDOW_MS = 30_000;
 
 const isImageNode = (n: NodeResponse) => IMAGE_TYPES.includes((n.content_type ?? "").toLowerCase());
 
+const EXTENSIONS: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+};
+
+/// 貼り付け・ドロップで届いたファイル（砂箱から来る未検証の中身）を、アップロードする画像にする。形式は
+/// 先頭のバイトで決め、名前の拡張子もそれに合わせる。スクリーンショットのような名前の無い画像
+/// （image.png）には日時の名前を付ける（ドライブに image (12).png が並ばないように）。入れられなければ
+/// その理由を返す。
+export async function droppedImageFile(
+  blob: Blob,
+  name: string,
+  now = new Date(),
+): Promise<File | "too-large" | "not-image"> {
+  if (blob.size > MAX_UPLOAD_BYTES) return "too-large";
+  if (blob.size === 0) return "not-image";
+  const mime = sniffImageType(new Uint8Array(await blob.slice(0, 4096).arrayBuffer()));
+  if (!mime) return "not-image";
+  const ext = EXTENSIONS[mime];
+  // パスの区切り・制御文字・書式文字（右から左への切り替えで拡張子を偽る U+202E など）を外す。
+  const base = name
+    .replace(/[\p{Cc}\p{Cf}/\\]/gu, "")
+    .replace(/\.[a-z0-9]{1,5}$/i, "")
+    .trim()
+    .slice(0, 120);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}.${pad(now.getMinutes())}.${pad(now.getSeconds())}`;
+  const named = base && base.toLowerCase() !== "image" ? base : `貼り付けた画像 ${stamp}`;
+  return new File([blob], `${named}.${ext}`, { type: mime });
+}
+
 /// 選んだ画像の使い道。差し替えは、選ぶ操作を始めたときに選んでいた画像に掛ける（`target` はその画像の
 /// 参照、`token` はエディタがその部品を覚えた合札。同じ画像を 2 か所に入れていても選んだ方だけを替える）。
-export type ImagePickMode = { kind: "insert" } | { kind: "replace"; target: string; token: string };
+/// 新しく入れるときの `at` は、エディタが入れる位置（ドロップした先など）を覚えた合札。
+export type ImagePickMode = { kind: "insert"; at?: string } | { kind: "replace"; target: string; token: string };
 const INSERT: ImagePickMode = { kind: "insert" };
 
 export function useSlideImageInsert({
@@ -32,8 +73,8 @@ export function useSlideImageInsert({
   folder,
   currentSlide,
 }: {
-  /// 画像（ファイルの id）を選択位置に入れる。
-  insert: (node: string, alt: string) => void;
+  /// 画像（ファイルの id）を入れる。`at` があればエディタがその合札で覚えた位置、無ければ選択の位置に。
+  insert: (node: string, alt: string, at?: string) => void;
   /// 選び始めたときの画像（参照 `target`・合札 `token`）を別のファイル（`node`）に差し替える。
   replace?: (node: string, target: string, token: string) => void;
   /// アップロード先のフォルダ（スライドと同じフォルダ。分からなければ undefined＝ドライブの最上位）。
@@ -48,6 +89,14 @@ export function useSlideImageInsert({
   modeRef.current = mode;
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = React.useState(false);
+  // 画面を離れたら、順番待ちの画像は上げない。
+  const alive = React.useRef(true);
+  React.useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   // 代替テキストは空で入れる（ファイル名を入れると、画像を読めない人にも保存した HTML から名前が渡る）。
   // 説明は利用者が「代替テキスト」で書く（slide-image-alt.tsx）。
@@ -55,13 +104,14 @@ export function useSlideImageInsert({
     (node: NodeResponse, as: ImagePickMode) => {
       if (!isDriveImageId(node.id)) return;
       if (as.kind === "replace") replace?.(node.id, as.target, as.token);
-      else insert(node.id, "");
+      else insert(node.id, "", as.at);
     },
     [insert, replace],
   );
 
   const upload = React.useCallback(
-    async (file: File) => {
+    /// `scope` はアップロードを受け付けた時点のユーザー世代（ログインし直したら上げない）。
+    async (file: File, as: ImagePickMode, from?: string | null, scope = storageScopeGeneration()) => {
       if (!IMAGE_TYPES.includes(file.type)) {
         toast({ variant: "destructive", title: "この形式の画像は入れられません", description: "PNG・JPEG・GIF・WebP・SVG の画像を選んでください。" });
         return;
@@ -72,19 +122,19 @@ export function useSlideImageInsert({
       }
       setUploading(true);
       const progress = toast({ title: "画像をアップロードしています…", duration: Number.POSITIVE_INFINITY });
-      const as = modeRef.current;
-      const slide = currentSlide?.() ?? null;
+      // 入れる先のスライド（貼り付け・ドロップは、順番待ちに入った時点のスライド）。
+      const slide = from !== undefined ? from : (currentSlide?.() ?? null);
       try {
         const parentId = folder ? await folder().catch(() => undefined) : undefined;
         let node: NodeResponse;
         try {
-          node = await uploadNewFile({ file, parentId });
+          node = await uploadNewFile({ file, parentId, expectedScopeGeneration: scope });
         } catch (e) {
           // フォルダへ置けない（閲覧だけの共有・消えたフォルダ）ときだけ最上位へ置き直す。ログインし直しでの
           // 中断などは置き直さない（置き直すと、別の人のドライブへ上げてしまう）。
           const denied = e instanceof StorageApiError && (e.status === 403 || e.status === 404);
           if (parentId === undefined || !denied) throw e;
-          node = await uploadNewFile({ file });
+          node = await uploadNewFile({ file, expectedScopeGeneration: scope });
         }
         if ((currentSlide?.() ?? null) !== slide) {
           toast({
@@ -106,6 +156,50 @@ export function useSlideImageInsert({
       }
     },
     [folder, currentSlide, put],
+  );
+
+  // 貼り付け・ドロップした画像は 1 枚ずつ順に上げて入れる（並べた順に入り、アップロード中の表示も崩れない）。
+  const dropQueue = React.useRef<Promise<void>>(Promise.resolve());
+  const dropPending = React.useRef(0);
+  const dropTimes = React.useRef<number[]>([]);
+  /// 貼り付け・ドロップした画像（中身は未検証）を、ドライブへ上げてから入れる（`at` はエディタが覚えた
+  /// 入れる位置の合札）。入れる先のスライドとユーザー世代は、順番待ちに入った時点で決める（待っている間に
+  /// 別の人としてログインし直されても、その人のドライブへは上げない）。
+  /// 届く数は砂箱の言うままにしない（砂箱が乗っ取られても利用者のドライブへ次々に上げさせない）: 順番待ちは
+  /// DROP_MAX_PENDING 枚まで、DROP_WINDOW_MS の間に DROP_MAX_RECENT 枚まで。超えた分は入れずに知らせる。
+  const uploadDropped = React.useCallback(
+    (blob: Blob, name: string, at?: string) => {
+      const now = Date.now();
+      dropTimes.current = dropTimes.current.filter((t) => now - t < DROP_WINDOW_MS);
+      if (dropPending.current >= DROP_MAX_PENDING || dropTimes.current.length >= DROP_MAX_RECENT) {
+        toast({ title: "画像は少しずつ入れてください", description: `一度に入れられる画像は ${DROP_MAX_PENDING} 枚までです。` });
+        return Promise.resolve();
+      }
+      dropTimes.current.push(now);
+      dropPending.current += 1;
+      const slide = currentSlide?.() ?? null;
+      const scope = storageScopeGeneration();
+      const next = dropQueue.current
+        .then(async () => {
+          if (!alive.current || storageScopeGeneration() !== scope) return;
+          const file = await droppedImageFile(blob, name);
+          if (file === "too-large") {
+            toast({ variant: "destructive", title: "画像が大きすぎます", description: "25MB までの画像を選んでください。" });
+            return;
+          }
+          if (file === "not-image") {
+            toast({ variant: "destructive", title: "この形式の画像は入れられません", description: "PNG・JPEG・GIF・WebP・SVG の画像を選んでください。" });
+            return;
+          }
+          await upload(file, at ? { kind: "insert", at } : INSERT, slide, scope);
+        })
+        .finally(() => {
+          dropPending.current -= 1;
+        });
+      dropQueue.current = next.catch(() => undefined);
+      return next;
+    },
+    [upload, currentSlide],
   );
 
   const elements = (
@@ -133,7 +227,7 @@ export function useSlideImageInsert({
           const file = e.currentTarget.files?.[0];
           // 同じファイルを続けて選んでも change が来るよう空にする。
           e.currentTarget.value = "";
-          if (file) void upload(file);
+          if (file) void upload(file, modeRef.current);
         }}
       />
     </>
@@ -142,6 +236,7 @@ export function useSlideImageInsert({
   return {
     elements,
     uploading,
+    uploadDropped,
     pickFromDrive: (as: ImagePickMode = INSERT) => {
       setMode(as);
       setPickerOpen(true);

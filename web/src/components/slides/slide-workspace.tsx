@@ -13,7 +13,7 @@ import { ChevronLeft, ChevronRight, Eye, Pencil, Play, TriangleAlert } from "luc
 import * as React from "react";
 import type * as Y from "yjs";
 
-import type { EditorState } from "@/components/slides/editor-bridge";
+import { CANVAS_DRAG_TYPE, type EditorState } from "@/components/slides/editor-bridge";
 import { ExportDialog } from "@/components/slides/export-dialog";
 import { PresentMode } from "@/components/slides/present-mode";
 import { SlideEditorHost, type EditorController } from "@/components/slides/slide-editor-host";
@@ -131,7 +131,10 @@ export function SlideWorkspace({
   const selectedRef = React.useRef<string | null>(null);
   selectedRef.current = selected?.id ?? null;
   const imageInsert = useSlideImageInsert({
-    insert: React.useCallback((node: string, alt: string) => controllerRef.current?.insertImage(node, alt), []),
+    insert: React.useCallback(
+      (node: string, alt: string, at?: string) => controllerRef.current?.insertImage(node, alt, at),
+      [],
+    ),
     replace: React.useCallback(
       (node: string, target: string, token: string) => {
         // 選んでいる間に元の画像が消されていたら差し替えない（ほかの画像や新しい画像にしない）。
@@ -152,6 +155,33 @@ export function SlideWorkspace({
 
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
+  // 画像ファイルをキャンバスの外（一覧・ツールバーなど）へ落としても、表示中のスライドに入れる
+  // （受けないとブラウザがタブでファイルを開き、編集画面から離れてしまう）。キャンバスの中は砂箱が受ける。
+  const uploadDropped = imageInsert.uploadDropped;
+  React.useEffect(() => {
+    if (!editing) return;
+    const carries = (e: DragEvent) => {
+      const types = Array.from(e.dataTransfer?.types ?? []);
+      return types.includes("Files") && !types.includes(CANVAS_DRAG_TYPE);
+    };
+    const over = (e: DragEvent) => {
+      if (!carries(e) || e.defaultPrevented) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    };
+    const drop = (e: DragEvent) => {
+      if (!carries(e) || e.defaultPrevented) return;
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer?.files ?? []).slice(0, 5);
+      for (const f of files) void uploadDropped(f, f.name);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    };
+  }, [editing, uploadDropped]);
 
   // PDF の書き出し: 編集中の文字を確定させてから、Yjs の最新を砂箱へ送って印刷ダイアログを開く。
   const printSource = React.useRef({ theme, chrome, name, flushEditor });
@@ -334,6 +364,7 @@ export function SlideWorkspace({
               onSelection={onSelectionChange}
               onState={setEditorState}
               onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
+              onImageFile={(file, name, at) => void imageInsert.uploadDropped(file, name, at)}
               onCanvasPage={go}
               controllerRef={controllerRef}
             />

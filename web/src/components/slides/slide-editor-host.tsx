@@ -40,7 +40,7 @@ export interface EditorController {
   command: (name: EditorCommand) => void;
   insert: (block: string) => void;
   /// ドライブの画像（ファイルの id）を選択位置に入れる。
-  insertImage: (node: string, alt: string) => void;
+  insertImage: (node: string, alt: string, at?: string) => void;
   /// 選んでいる画像の代替テキストを書き換える。
   imageAlt: (alt: string) => void;
   /// 選んでいる画像を別のファイルに差し替える（画像を選んでいなければ、選択位置に入れる）。
@@ -97,6 +97,7 @@ export function SlideEditorHost({
   onState,
   onCanvasDismiss,
   onCanvasPage,
+  onImageFile,
   controllerRef,
 }: {
   doc: Y.Doc;
@@ -117,6 +118,9 @@ export function SlideEditorHost({
   onCanvasDismiss?: () => void;
   /// キャンバスで PageUp / PageDown を押した（前・次のスライドへ送る）。
   onCanvasPage?: (delta: -1 | 1) => void;
+  /// キャンバスへ画像ファイルを貼り付けた・ドロップした（中身は未検証。受け手が確かめてから上げる）。
+  /// `at` は砂箱が入れる位置を覚えた合札（insertImage にそのまま返す）。
+  onImageFile?: (file: Blob, name: string, at?: string) => void;
   controllerRef?: React.MutableRefObject<EditorController | null>;
 }) {
   const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
@@ -140,6 +144,8 @@ export function SlideEditorHost({
   onCanvasDismissRef.current = onCanvasDismiss;
   const onCanvasPageRef = React.useRef(onCanvasPage);
   onCanvasPageRef.current = onCanvasPage;
+  const onImageFileRef = React.useRef(onImageFile);
+  onImageFileRef.current = onImageFile;
   const onUnavailableRef = React.useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
 
@@ -227,6 +233,9 @@ export function SlideEditorHost({
             settleFlushes();
             break;
           }
+          case "image:file":
+            onImageFileRef.current?.(msg.file, msg.name, msg.at);
+            break;
           case "flushed":
             // 変更が無く slide:changed が来なかった flush も、タイムアウトを待たずに終える。
             settleFlushes();
@@ -298,10 +307,10 @@ export function SlideEditorHost({
     controllerRef.current = {
       command: (name) => send({ type: "cmd", name }),
       insert: (block) => send({ type: "insert", block }),
-      insertImage: (node, alt) => {
+      insertImage: (node, alt, at) => {
         // 挿入した画像はすぐ読み始める（保存が届く前にキャンバスへ出す）。
         setImageSource((h) => `${h}<img ${DRIVE_IMAGE_ATTR}="${node}">`);
-        send({ type: "insert:image", node, alt });
+        send(at ? { type: "insert:image", node, alt, at } : { type: "insert:image", node, alt });
       },
       imageAlt: (alt) => send({ type: "image:alt", alt }),
       pinImage: () => {

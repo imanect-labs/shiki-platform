@@ -104,8 +104,9 @@ export type HostMessage =
   | { type: "deck:empty" }
   | { type: "cmd"; name: EditorCommand }
   | { type: "insert"; block: string }
-  /// ドライブの画像を選択位置に入れる（node はファイルの id。src は持たせない）。
-  | { type: "insert:image"; node: string; alt: string }
+  /// ドライブの画像を入れる（node はファイルの id。src は持たせない）。`at` は砂箱が入れる位置
+  /// （ドロップした先など）を覚えた合札（image:file で届いたもの）。無ければ選択の位置。
+  | { type: "insert:image"; node: string; alt: string; at?: string }
   | { type: "image:alt"; alt: string }
   /// いま選んでいる画像を、差し替えの対象として token で覚えさせる（差し替えを選び始めるとき）。
   | { type: "image:pin"; token: string }
@@ -151,10 +152,17 @@ export type SandboxMessage =
   | { type: "canvas:page"; delta: -1 | 1 }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
+  /// キャンバスへ貼り付け・ドロップしたファイル。中身も大きさも検証していない（受け手が確かめる）。
+  /// `at` は入れる位置を砂箱が覚えた合札（insert:image でそのまま返す）。
+  | { type: "image:file"; file: Blob; name: string; at?: string }
   | { type: "export:error"; message: string }
   | { type: "print:open" }
   | { type: "print:done" }
   | { type: "print:error"; message: string };
+
+/// キャンバスの中から始めたドラッグに砂箱が付ける印（editor-sandbox/src/image-files.ts と同じ値）。
+/// 画像の要素をつまんだドラッグはファイルとしても運ばれるので、外から来たファイルと見分ける。
+export const CANVAS_DRAG_TYPE = "application/x-shiki-canvas-drag";
 
 const shortString = (v: unknown, max = 64): v is string => typeof v === "string" && v.length <= max;
 
@@ -285,6 +293,9 @@ export function keepCanvasFocus(e: Event) {
   if (document.activeElement instanceof HTMLIFrameElement) e.preventDefault();
 }
 
+/// 部品を覚えさせた合札（砂箱の `crypto.randomUUID()`）。
+const isPinToken = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{8,64}$/i.test(v);
+
 export function parseSandboxMessage(data: unknown): SandboxMessage | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
@@ -336,6 +347,13 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
         return { type: "export:done", blob, report };
       }
       return null;
+    }
+    case "image:file": {
+      const { file, name, at } = record;
+      // 大きさはここでは絞らない（受け手が中身を読む前に大きさを見て「大きすぎます」と知らせる）。
+      if (!(file instanceof Blob) || !shortString(name, 200)) return null;
+      if (at === undefined) return { type: "image:file", file, name };
+      return isPinToken(at) ? { type: "image:file", file, name, at } : null;
     }
     case "export:error": {
       const { message } = record;
