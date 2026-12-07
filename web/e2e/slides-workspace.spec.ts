@@ -853,6 +853,25 @@ test("構成比: 片は値の割合で輪を分け、表で値を直すと割合
   await expect(sheet).toBeHidden();
   await expectRing([97, 2, 1, 0], [0, 97, 99, 0]);
   await expect(slices.nth(3)).not.toHaveClass(/\b(p|at)-\d/);
+
+  // 値をすべて 0 にすると割合を決められないので、理由を示して反映させない（文字だけを 0 にしない）。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (let i = 0; i < 4; i++) await values.nth(i).fill("0%");
+  await expect(sheet.getByTestId("slide-chart-data-zero")).toBeVisible();
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  await expect(sheet.getByTestId("slide-chart-data-apply")).toBeDisabled();
+  // ⌘/Ctrl+Enter の反映も止める。
+  await values.nth(3).press("Control+Enter");
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(canvas.locator(".donut-value").nth(0)).toHaveText("97.5%");
+  await expectRing([97, 2, 1, 0], [0, 97, 99, 0]);
 });
 
 test("バーのデッキ名を押すとその場で名前を変えられ、Escape で取り消せる", async ({ page }) => {

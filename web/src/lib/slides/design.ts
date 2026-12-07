@@ -901,7 +901,7 @@ ${r} .donut {
   --donut-size: ${DONUT_SIZE}px;
   position: relative; display: grid; grid-template-columns: minmax(0, ${DONUT_SIZE + DONUT_GAP + DONUT_LEGEND}px);
   justify-content: center; align-content: center; min-height: var(--donut-size); margin: 0 0 16px;
-  container-type: inline-size; align-self: center; justify-self: stretch;
+  container-type: inline-size; align-self: stretch; justify-self: stretch;
 }
 ${r} .donut-item {
   --tone: 0%; --slice: var(--slide-accent);
