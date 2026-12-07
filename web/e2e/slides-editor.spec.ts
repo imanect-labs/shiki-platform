@@ -583,3 +583,156 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
   await expect(canvas.locator("p")).toContainText("（表の文字）");
   await expect(imgs).toHaveCount(4);
 });
+
+test("画像はハンドルで縦横比を保ったまま、置ける場所に収まる大きさまで変えられる", async ({ page }) => {
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [{ id: crypto.randomUUID(), html: '<section class="layout-content"><h2>見出し</h2><p>説明</p></section>' }],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-resize")}.slide`);
+  await page.goto(`/slides/${id}`);
+  const shell = page.frameLocator('[data-testid="slide-editor-frame"]');
+  const canvas = shell.frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("p")).toHaveText("説明", { timeout: 20_000 });
+  await canvas.locator("p").click();
+  for (const f of page.frames()) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
+      await f.evaluate((b64) => {
+        const bin = atob(b64);
+        const u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const dt = new DataTransfer();
+        dt.items.add(new File([u], "写真.png", { type: "image/png" }));
+        (document.activeElement ?? document.body).dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+        );
+      }, RED_PNG.toString("base64"));
+    }
+  }
+  const img = canvas.locator("img[data-shiki-node]");
+  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  await img.click();
+
+  /// 画像の要素の大きさ（スライドの px）と、スライドの中身の下端・右端に収まっているか。
+  const measure = () =>
+    img.evaluate((el: HTMLImageElement) => {
+      const s = el.closest("section") as HTMLElement;
+      const sr = s.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return {
+        width: el.offsetWidth,
+        height: el.offsetHeight,
+        inside: r.right <= sr.right + 1 && r.bottom <= sr.bottom + 1,
+        styled: el.style.width !== "" && el.style.height !== "",
+      };
+    });
+  const drag = async (handle: string, dx: number, dy: number) => {
+    // 選んだ直後はハンドルがまだ描かれていないことがあるので、見えるまで待つ。
+    const grip = shell.locator(`.gjs-resizer-h-${handle}`);
+    await expect(grip).toBeVisible();
+    const box = await grip.boundingBox();
+    if (!box) throw new Error(`ハンドル ${handle} が無い`);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 8 });
+    await page.mouse.up();
+  };
+
+  // 角を大きく引きすぎても、スライドの外へ出ず、絵の縦横比（4:3）のまま止まる（枠と絵がずれない）。
+  const before = await measure();
+  await drag("br", 900, 600);
+  await expect.poll(async () => (await measure()).width).toBeGreaterThan(before.width * 1.5);
+  const big = await measure();
+  expect(big.inside).toBe(true);
+  expect(big.styled).toBe(true);
+  expect(Math.abs(big.width / big.height - 4 / 3)).toBeLessThan(0.02);
+
+  // 辺のハンドルで幅だけを縮めても、高さが比に合わせて付いてくる。
+  await drag("cr", -200, 0);
+  await expect.poll(async () => (await measure()).width).toBeLessThan(big.width - 100);
+  const narrow = await measure();
+  expect(Math.abs(narrow.width / narrow.height - 4 / 3)).toBeLessThan(0.02);
+
+  // 元に戻すと、前の大きさに戻る。
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await measure()).width).toBe(big.width);
+
+  // 極端に細長い画像（1×1920）でも、引いた後に幅が 0 になって消えない（入れた画像は選ばれている）。
+  for (const f of page.frames()) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
+      await f.evaluate(async () => {
+        const c = document.createElement("canvas");
+        c.width = 1;
+        c.height = 1920;
+        const g = c.getContext("2d")!;
+        g.fillStyle = "#1d4ed8";
+        g.fillRect(0, 0, 1, 1920);
+        const blob = await new Promise<Blob>((ok) => c.toBlob((b) => ok(b!), "image/png"));
+        const dt = new DataTransfer();
+        dt.items.add(new File([blob], "細長い.png", { type: "image/png" }));
+        document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+    }
+  }
+  const thin = canvas.locator("img[data-shiki-node]").nth(1);
+  await expect(thin).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  await drag("br", 300, 600);
+  await expect.poll(() => thin.evaluate((el: HTMLImageElement) => el.style.height !== "")).toBe(true);
+  const kept = await thin.evaluate((el: HTMLImageElement) => {
+    const sr = (el.closest("section") as HTMLElement).getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return { width: el.offsetWidth, inside: r.bottom <= sr.bottom + 1 };
+  });
+  expect(kept.width).toBeGreaterThanOrEqual(1);
+  expect(kept.inside).toBe(true);
+
+  // ほかの画像と縦に並んでいても、置ける高さを取りすぎない（戻したときに縦だけ縮んで比がずれない）。
+  // 細長い画像を消し、最初の画像を小さくして場所を空けてから、次の画像を大きく引く。
+  await page.getByTestId("slide-element-delete").click();
+  await expect(canvas.locator("img[data-shiki-node]")).toHaveCount(1);
+  await img.click();
+  await drag("br", -350, -260);
+  await expect.poll(async () => (await measure()).width).toBeLessThan(big.width / 2);
+  for (const f of page.frames()) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
+      await f.evaluate((b64) => {
+        const bin = atob(b64);
+        const u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const dt = new DataTransfer();
+        dt.items.add(new File([u], "三枚目.png", { type: "image/png" }));
+        document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, RED_PNG.toString("base64"));
+    }
+  }
+  const second = canvas.locator("img[data-shiki-node]").nth(1);
+  await expect(second).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  await drag("br", 900, 600);
+  await expect.poll(() => second.evaluate((el: HTMLImageElement) => el.style.height !== "")).toBe(true);
+  const shown = await canvas.locator("img[data-shiki-node]").evaluateAll((els) =>
+    els.map((el) => {
+      const sr = (el.closest("section") as HTMLElement).getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return { ratio: (el as HTMLElement).offsetWidth / (el as HTMLElement).offsetHeight, inside: r.bottom <= sr.bottom + 1 };
+    }),
+  );
+  for (const one of shown) {
+    expect(Math.abs(one.ratio - 4 / 3)).toBeLessThan(0.03);
+    expect(one.inside).toBe(true);
+  }
+});
