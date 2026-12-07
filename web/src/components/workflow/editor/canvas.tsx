@@ -577,7 +577,7 @@ export function Canvas({
   // クリックで対象ノードへ気持ちよくズームイン/アウトする（要求仕様）。
   const zoomTo = React.useCallback(
     (id: string) =>
-      fitView({
+      void fitView({
         nodes: [{ id }],
         duration: 450,
         padding: 2.2,
@@ -586,31 +586,31 @@ export function Canvas({
       }),
     [fitView],
   );
-  // 押したブロック。押すと設定のパネルが開いてキャンバスが狭まるが、fitView は次の描画で走るため、
-  // 狭まる前の幅で合わせることがある（どちらの幅になるかは描画の順番しだいで、隣のブロックがパネルの側へ
-  // はみ出したりしなかったりした・#1458）。押した直後にキャンバスの大きさが変わったら、1 回だけ今の大きさで
-  // 合わせ直す。合わせ直すのはその 1 回きりで、押した後のズームが終わった・選択を外した・利用者が動かした・
-  // ブロックを運んだら、もう合わせ直さない（後で全体表示や拡大縮小をした表示を、パネルを閉じたときや
-  // 画面の幅を変えたときに上書きしない）。
+  // 押したブロック。パネルが閉じているときに押すと設定のパネルが開いてキャンバスが狭まるが、fitView は次の描画で
+  // 走るため、狭まる前の幅で合わせることがある（どちらの幅になるかは描画の順番しだいで、隣のブロックがパネルの側へ
+  // はみ出したりしなかったりした・#1458）。そこで、パネルが閉じている状態から押したときだけ、パネルが開いて
+  // キャンバスの大きさが変わった 1 回に限り、今の大きさで合わせ直す。パネルがもう開いていれば大きさは変わらないので
+  // 覚えない。済んだとき・ズームが終わったか中断されたとき・選択を外したとき・利用者が動かしたとき・ブロックを
+  // 運んだときに忘れる（後で全体表示や拡大縮小をした表示を、パネルを閉じたときや画面の幅を変えたときに上書きしない）。
   const focused = React.useRef<string | null>(null);
+  const selectionRef = React.useRef(selection);
+  React.useLayoutEffect(() => {
+    selectionRef.current = selection;
+    if (selection.kind === "none") focused.current = null;
+  }, [selection]);
   const canvasWidth = useStore((s) => s.width);
   const canvasHeight = useStore((s) => s.height);
   React.useEffect(() => {
     const id = focused.current;
     if (!id) return;
     focused.current = null;
-    if (getInternalNode(id)) void zoomTo(id);
+    if (getInternalNode(id)) zoomTo(id);
   }, [canvasWidth, canvasHeight, getInternalNode, zoomTo]);
-  React.useEffect(() => {
-    if (selection.kind === "none") focused.current = null;
-  }, [selection]);
   const onNodeClick = React.useCallback(
     (_: React.MouseEvent, node: RfNode) => {
-      focused.current = node.id;
-      // 押した後のズームが終わった（その間に大きさが変わらなかった＝パネルがもう開いていた）ら、合わせ直しの出番は無い。
-      void zoomTo(node.id).then(() => {
-        if (focused.current === node.id) focused.current = null;
-      });
+      // 押す前の選択（この押下による選択の変更はまだ描画されていない）。閉じていたならパネルがこれから開く。
+      focused.current = selectionRef.current.kind === "none" ? node.id : null;
+      zoomTo(node.id);
     },
     [zoomTo],
   );
@@ -666,6 +666,10 @@ export function Canvas({
       // 利用者の操作で動いたとき（プログラムからの fitView では event が null）は、押したブロックを追わない。
       onMoveStart={(event) => {
         if (event) focused.current = null;
+      }}
+      // ズームが終わった・中断された（拡大縮小ボタンやミニマップの操作でも end は来る）ら、合わせ直しの出番は無い。
+      onMoveEnd={() => {
+        focused.current = null;
       }}
       onDrop={onDrop}
       onDragOver={(e) => {

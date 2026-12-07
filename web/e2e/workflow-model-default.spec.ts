@@ -382,6 +382,19 @@ test("キャンバス: ブロックを押した後に全体表示へ変えた表
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect.poll(() => canvasWidth(page)).toBeLessThan(narrow + 328);
   expect(await settledViewport(page)).toBe(fitted);
+
+  // パネルを開いたまま別のブロックを押し、寄せている途中で拡大すると、その後に画面の幅を変えても拡大した表示のまま。
+  await canvas.getByText("要約する").first().click();
+  await expect(panel).toBeVisible();
+  await canvas.getByRole("button", { name: "Fit View" }).click();
+  await settledViewport(page);
+  await canvas.getByText("問い合わせを判定").first().click();
+  await canvas.getByRole("button", { name: "Zoom In" }).click();
+  const zoomed = await settledViewport(page);
+  const before = await canvasWidth(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.poll(() => canvasWidth(page)).toBeGreaterThan(before);
+  expect(await settledViewport(page)).toBe(zoomed);
 });
 
 test("スマホ: 使える判定用のモデルが無いときも、設定のシートで管理者に相談するよう言う", async ({ browser, page }) => {
