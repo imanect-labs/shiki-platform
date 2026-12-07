@@ -210,6 +210,57 @@ test("地だけを画像にする入れ物は、直下の SVG を地の画像に
   expect(pixels.filter((p) => Math.abs(p.ratio - 4) < 0.05)).toHaveLength(1);
 });
 
+test("目次・横並びの手順だけの本文は、見出しの下の残りの高さを使い、pptx にも箱で写る", async ({ page }) => {
+  const steps = (n: number, text = "説明") =>
+    '<div class="steps row">' +
+    Array.from({ length: n }, (_, i) => `<div class="step"><p class="step-num">${i + 1}</p><div><h3>段階${i + 1}</h3><p>${text}</p></div></div>`).join("") +
+    "</div>";
+  await openDeck(page, "pptx-fill", [
+    '<section class="layout-content"><h2>目次</h2><ol class="agenda">' +
+      '<li><span class="agenda-num">01</span>現状と課題</li><li><span class="agenda-num">02</span>解決の方針</li>' +
+      '<li><span class="agenda-num">03</span>効果の見込み</li><li><span class="agenda-num">04</span>進め方と費用</li></ol>' +
+      '<p class="footnote">注記は下端に別に置く</p></section>',
+    `<section class="layout-content"><h2>進め方</h2>${steps(3)}</section>`,
+    `<section class="layout-content"><h2>進め方</h2>${steps(3)}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>進め方</h2>${steps(6, "現状の業務と課題を聞き取り、数字で整理する。関係者と合意する。".repeat(2))}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const box = (selector: string) =>
+    canvas.locator(selector).first().evaluate((el) => {
+      const s = el.closest("section")!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const k = s.height / 720;
+      return { top: (r.top - s.top) / k, bottom: (r.bottom - s.top) / k, height: r.height / k, bg: getComputedStyle(el).backgroundColor };
+    });
+  // 目次の 4 項目は、見出しの下から下端の近くまで均等に並ぶ（上に詰めて下半分を空けない）。下端の注記があっても同じ。
+  await expect(canvas.locator(".agenda > li")).toHaveCount(4, { timeout: 20_000 });
+  expect((await box(".agenda > li:last-child")).bottom).toBeGreaterThan(560);
+  // 手順だけの本文は、淡い地の箱が残りの高さを使う。
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".step")).toHaveCount(3, { timeout: 20_000 });
+  const step = await box(".step");
+  expect(step.height).toBeGreaterThan(300);
+  expect(step.bg).not.toBe("rgba(0, 0, 0, 0)");
+  // 結論の帯が続く手順は、これまでどおり中身の高さで線でつなぐ（箱にしない）。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator(".takeaway")).toBeVisible({ timeout: 20_000 });
+  const plain = await box(".step");
+  expect(plain.height).toBeLessThan(200);
+  expect(plain.bg).toBe("rgba(0, 0, 0, 0)");
+  // 段が多く文が長くても、文は箱の中に収まる（箱が伸びる）。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator(".step")).toHaveCount(6, { timeout: 20_000 });
+  const fits = await canvas.locator(".step").evaluateAll((els) =>
+    els.every((el) => (el.lastElementChild?.getBoundingClientRect().bottom ?? 0) <= el.getBoundingClientRect().bottom + 1),
+  );
+  expect(fits).toBe(true);
+  // pptx でも、手順の箱は角の丸い塗りの図形として写る（番号の丸に加えて、段の数だけ増える）。
+  const [, boxed, plainXml] = await exportSlideXmls(page);
+  const rounded = (xml: string) => xml.match(/prst="roundRect"/g)?.length ?? 0;
+  expect(rounded(boxed)).toBeGreaterThanOrEqual(rounded(plainXml) + 3);
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");

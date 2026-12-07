@@ -431,6 +431,8 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const adapt = bgTextVars(theme, bgOverride);
   // 地を指定した色面のスライド（表紙・章扉・締め・メッセージ）は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
+  // 本文の最後の要素か（下端に別に置く注記だけが後ろにあっても最後とみなす）。
+  const bodyLast = ":not(:has(~ :not(.footnote)))";
   // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
   // 地を指定したスライドは色面にならないので、本文の表のままにする。
   const heroTable = bgOverride
@@ -674,6 +676,21 @@ ${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
 ${r} .steps.row > .step { border-top: 3px solid var(--slide-border); margin-top: 22px; padding-right: 32px; }
 ${r} .steps.row > .step:last-child { border-top: 0; padding-top: 3px; padding-right: 0; }
 ${r} .steps.row > .step > .step-num { margin-top: -23.5px; }
+/* 横並びの手順が本文のすべてなら、手順を淡い地の箱にして見出しの下の残りの高さを使い、字を一段大きくする
+   （上に詰めると下半分が空き、中央に置くと見出しから浮いて見えた）。箱が並ぶので、つなぐ線は引かない。
+   箱は最小の高さだけを決め、文が長ければ箱ごと伸ばす（文を箱の外へ溢れさせない）。 */
+${r} .layout-content > .steps.row${bodyLast} { flex: none; min-height: 340px; gap: 32px; margin-bottom: 24px; }
+${r} .layout-content > .steps.row${bodyLast} > .step {
+  margin: 0; padding: 32px 32px 28px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px;
+}
+${r} .layout-content > .steps.row${bodyLast} > .step > .step-num { width: 56px; height: 56px; border-radius: 28px; line-height: 56px; font-size: 24px; margin: 0; }
+${r} .layout-content > .steps.row${bodyLast} h3 { font-size: 28px; margin-bottom: 10px; }
+${r} .layout-content > .steps.row${bodyLast} p:not(.step-num) { font-size: 20px; line-height: 1.6; }
+/* 5 段以上は 1 段が狭いので、間と余白と字を一段下げる。 */
+${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) { gap: 20px; }
+${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) > .step { padding: 24px 20px; }
+${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) h3 { font-size: 22px; }
+${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) p:not(.step-num) { font-size: 16px; }
 ${r} .step { display: flex; gap: 24px; align-items: flex-start; }
 ${r} .steps.row .step { flex-direction: column; gap: 16px; }
 ${r} .step p { margin: 0; color: var(--slide-muted); font-size: 16px; }
@@ -730,6 +747,12 @@ ${r} .agenda-num {
   flex: none; width: 2.2em; font-size: 40px; font-weight: 800; line-height: 1; color: var(--slide-accent);
   letter-spacing: -0.02em;
 }
+/* 目次が本文のすべてなら、項目を見出しの下の残りの高さに均等に並べる（4 項目では下半分が空いていた）。
+   1 項目の高さは 128px までにし、項目が少なくても間延びさせない。最後の罫とフッターの間は空ける。 */
+${r} .layout-content > .agenda${bodyLast} { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; margin-bottom: 32px; }
+${r} .layout-content > .agenda${bodyLast} > li { flex: 1 1 0; max-height: 128px; padding: 0; font-size: 28px; }
+${r} .layout-content > .agenda${bodyLast} > li:first-child { border-top: 1px solid var(--slide-border); }
+${r} .layout-content > .agenda${bodyLast} .agenda-num { font-size: 44px; }
 ${r} .tag { display: inline-block; font-size: 13px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
 ${r} .quote-by { font-size: 16px; color: var(--slide-muted); margin: 0; }
 ${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 12px; line-height: 1.6; color: var(--slide-muted); margin: 0; }
