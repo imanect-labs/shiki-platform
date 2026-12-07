@@ -681,6 +681,38 @@ test("バーのデッキ名を押すとその場で名前を変えられ、Escap
   await expect(page.getByTestId("slide-title")).toHaveText(long, { timeout: 30_000 });
 });
 
+test("アシスタントを開いて作業面が狭くなると、フィルムストリップは細くなりスライドを広く取る", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 860 });
+  await newDeck(page);
+  const strip = page.getByTestId("slide-filmstrip");
+  const width = async () => (await strip.boundingBox())?.width ?? 0;
+  expect(await width()).toBeGreaterThan(200);
+  await expect(page.getByTestId("slide-add")).toContainText("新しいスライド");
+  await expect(page.getByTestId("slide-thumb-number").first()).toBeHidden();
+  await page.getByTestId("slide-ask-ai").click();
+  // 細い形: 幅を詰め、番号はサムネイルの上に重ね、追加ボタンは記号だけ（名前は読み上げと吹き出しに残す）。
+  await expect.poll(width).toBeLessThan(130);
+  await expect(page.getByTestId("slide-thumb-number").first()).toBeVisible();
+  await expect(page.getByTestId("slide-add")).toHaveAccessibleName("新しいスライド");
+  expect((await page.getByTestId("slide-add").boundingBox())?.width ?? 999).toBeLessThan(70);
+  await page.getByTestId("slide-add").hover();
+  await expect(page.getByRole("tooltip")).toHaveText("新しいスライド");
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(2);
+});
+
+test("全画面に入れないときも、発表画面は作業面ではなく窓いっぱいに出る", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 860 });
+  await newDeck(page);
+  // 全画面を断るブラウザ（iPhone の Safari など）や、全画面を抜けて窓で発表を続けるときと同じ状態にする。
+  await page.evaluate(() => {
+    Element.prototype.requestFullscreen = () => Promise.reject(new Error("denied"));
+  });
+  await page.getByTestId("slide-present").click();
+  const box = await page.getByTestId("present-mode").boundingBox();
+  expect(box).toMatchObject({ x: 0, y: 0, width: 1100, height: 860 });
+});
+
 test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
   await newDeck(page);
   const warning = page.getByTestId("slide-overflow-warning");
