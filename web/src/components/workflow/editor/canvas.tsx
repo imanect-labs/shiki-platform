@@ -150,6 +150,11 @@ function absoluteFrom(p: Point, frame: Rect | undefined): Point {
   return frame ? { x: p.x + frame.x, y: p.y + frame.y } : p;
 }
 
+/// その選択で設定のパネル（config-panel の ConfigPanel）が出ているか。つながりの選択ではパネルは出ない。
+function opensPanel(selection: Selection): boolean {
+  return selection.kind === "node" || selection.kind === "trigger" || selection.kind === "inputs";
+}
+
 export function Canvas({
   ir,
   layout,
@@ -586,17 +591,17 @@ export function Canvas({
       }),
     [fitView],
   );
-  // 押したブロック。パネルが閉じているときに押すと設定のパネルが開いてキャンバスが狭まるが、fitView は次の描画で
-  // 走るため、狭まる前の幅で合わせることがある（どちらの幅になるかは描画の順番しだいで、隣のブロックがパネルの側へ
-  // はみ出したりしなかったりした・#1458）。そこで、パネルが閉じている状態から押したときだけ、パネルが開いて
-  // キャンバスの大きさが変わった 1 回に限り、今の大きさで合わせ直す。パネルがもう開いていれば大きさは変わらないので
-  // 覚えない。済んだとき・ズームが終わったか中断されたとき・選択を外したとき・利用者が動かしたとき・ブロックを
+  // 押したブロック。パネルが閉じているとき（何も選んでいない・つながりを選んでいる）に押すと設定のパネルが開いて
+  // キャンバスが狭まるが、fitView は次の描画で走るため、狭まる前の幅で合わせることがある（どちらの幅になるかは
+  // 描画の順番しだいで、隣のブロックがパネルの側へはみ出したりしなかったりした・#1458）。そこで、パネルが閉じている
+  // 状態から押したときだけ、パネルが開いてキャンバスの大きさが変わった 1 回に限り、今の大きさで合わせ直す。パネルが
+  // もう開いていれば大きさは変わらないので覚えない。済んだとき・ズームが終わったか中断されたとき・選択を外したとき・利用者が動かしたとき・ブロックを
   // 運んだときに忘れる（後で全体表示や拡大縮小をした表示を、パネルを閉じたときや画面の幅を変えたときに上書きしない）。
   const focused = React.useRef<string | null>(null);
   const selectionRef = React.useRef(selection);
   React.useLayoutEffect(() => {
     selectionRef.current = selection;
-    if (selection.kind === "none") focused.current = null;
+    if (!opensPanel(selection)) focused.current = null;
   }, [selection]);
   const canvasWidth = useStore((s) => s.width);
   const canvasHeight = useStore((s) => s.height);
@@ -608,8 +613,8 @@ export function Canvas({
   }, [canvasWidth, canvasHeight, getInternalNode, zoomTo]);
   const onNodeClick = React.useCallback(
     (_: React.MouseEvent, node: RfNode) => {
-      // 押す前の選択（この押下による選択の変更はまだ描画されていない）。閉じていたならパネルがこれから開く。
-      focused.current = selectionRef.current.kind === "none" ? node.id : null;
+      // 押す前の選択（この押下による選択の変更はまだ描画されていない）。パネルが出ていなければこれから開く。
+      focused.current = opensPanel(selectionRef.current) ? null : node.id;
       zoomTo(node.id);
     },
     [zoomTo],

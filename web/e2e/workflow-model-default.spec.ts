@@ -140,6 +140,31 @@ async function settledViewport(page: Page): Promise<string> {
   return settled;
 }
 
+/// つながりの線のうち、ほかの要素に隠れていない所の真ん中を押す（workflows-editor.spec の clickEdge と同じ）。
+async function clickEdge(page: Page, testId: string) {
+  const pt = await page.getByTestId(testId).evaluate((g) => {
+    const path = g.querySelector("path") as SVGPathElement;
+    const len = path.getTotalLength();
+    const m = path.getScreenCTM()!;
+    let best: { x: number; y: number }[] = [];
+    let run: { x: number; y: number }[] = [];
+    for (let i = 1; i <= 60; i += 1) {
+      const p = path.getPointAtLength((len * i) / 60);
+      const x = p.x * m.a + m.e;
+      const y = p.y * m.d + m.f;
+      if (i < 60 && g.contains(document.elementFromPoint(x, y))) {
+        run.push({ x, y });
+      } else {
+        if (run.length > best.length) best = run;
+        run = [];
+      }
+    }
+    return best.length > 0 ? best[Math.floor(best.length / 2)] : null;
+  });
+  expect(pt, "つながりの線にクリックできる所がない").not.toBeNull();
+  await page.mouse.click(pt!.x, pt!.y);
+}
+
 async function canvasWidth(page: Page): Promise<number> {
   return page.locator(".react-flow").evaluate((el) => el.getBoundingClientRect().width);
 }
@@ -360,7 +385,7 @@ test("モデル: 使えるモデルが無いときは、モデルの欄も判定
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/workflow-decide-model-none-pc.png` });
 });
 
-test("キャンバス: ブロックを押した後に全体表示へ変えた表示は、パネルを閉じても画面の幅を変えても戻らない", async ({ page }) => {
+test("キャンバス: 押したブロックへはパネルが開いた後の真ん中に寄せ、全体表示や拡大に変えた表示はパネルを閉じても画面の幅を変えても戻らない", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await loginViaKeycloak(page);
@@ -395,6 +420,17 @@ test("キャンバス: ブロックを押した後に全体表示へ変えた表
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect.poll(() => canvasWidth(page)).toBeGreaterThan(before);
   expect(await settledViewport(page)).toBe(zoomed);
+
+  // つながりを選んでいる間はパネルが出ていない。そこからブロックを押すとパネルが開くので、狭まった後の真ん中に寄せる。
+  await canvas.getByRole("button", { name: "Fit View" }).click();
+  await settledViewport(page);
+  const edge = page.getByTestId("rf__edge-e:ask|out|triage");
+  await clickEdge(page, "rf__edge-e:ask|out|triage");
+  await expect(edge).toHaveClass(/\bselected\b/);
+  await expect(panel).toHaveCount(0);
+  await canvas.getByText("要約する").first().click();
+  await expect(panel).toBeVisible();
+  await expectCentered(page, "ask");
 });
 
 test("スマホ: 使える判定用のモデルが無いときも、設定のシートで管理者に相談するよう言う", async ({ browser, page }) => {
