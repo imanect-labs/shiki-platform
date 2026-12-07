@@ -646,6 +646,91 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-35\b/);
 });
 
+test("スライドの追加・並べ替え・削除・テーマは ⌘Z で戻り ⇧⌘Z でやり直せ、キャンバスの文字の編集と新しい順に戻る", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const ids = () => thumbs(page).evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.slideId));
+  const undo = page.getByTestId("slide-undo");
+  const redo = page.getByTestId("slide-redo");
+  await thumbs(page).nth(0).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(2);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(3);
+  const [title, first, second] = await ids();
+
+  // ⌘↑ は選択を動かさずにスライドを動かす（続く Delete が別のスライドに掛からない）。
+  await page.keyboard.press("ControlOrMeta+ArrowUp");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await expect(thumbs(page).nth(1)).toBeFocused();
+  await page.keyboard.press("Delete");
+  await expect.poll(ids).toEqual([title, first]);
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-dark").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+
+  const pressedTheme = async () => {
+    await page.getByTestId("slide-theme").click();
+    const pressed = await page
+      .getByTestId("slide-theme-picker")
+      .locator('[aria-pressed="true"]')
+      .getAttribute("data-testid");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+    return pressed;
+  };
+  // 新しい順に 1 つずつ戻る: テーマ → 削除（消した位置へ戻り、選ばれる）→ 並べ替え。
+  await expect(undo).toBeEnabled();
+  await page.keyboard.press("ControlOrMeta+z");
+  expect(await pressedTheme()).toBe("slide-theme-plain");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(ids).toEqual([title, first, second]);
+  // やり直しも同じ順で進む（ツールバーのボタンからも）。
+  await expect(redo).toBeEnabled();
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await redo.click();
+  await expect.poll(ids).toEqual([title, first]);
+  await undo.click();
+  await expect.poll(ids).toEqual([title, second, first]);
+
+  // キャンバスで文字を書いてから表紙を動かす → キャンバスの ⌘Z は、先に移動を、次に文字を戻す。
+  await thumbs(page).nth(0).click();
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（改訂）");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(h1).toContainText("（改訂）");
+  await thumbs(page).nth(0).focus();
+  await page.keyboard.press("ControlOrMeta+ArrowDown");
+  await expect.poll(ids).toEqual([second, title, first]);
+  await h1.click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await expect(h1).toContainText("（改訂）");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(h1).not.toContainText("（改訂）");
+  await expect.poll(ids).toEqual([title, second, first]);
+
+  // 書いている途中にツールバーの「元に戻す」を押すと、確定させてからその文字を戻す（前のデッキの
+  // 操作を先に戻さない）。
+  await h1.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（途中）");
+  await expect(h1).toContainText("（途中）");
+  await undo.click();
+  await expect(h1).not.toContainText("（途中）");
+  await expect.poll(ids).toEqual([title, second, first]);
+});
+
 test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
   await newDeck(page);
   const warning = page.getByTestId("slide-overflow-warning");

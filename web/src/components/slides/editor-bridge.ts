@@ -78,6 +78,8 @@ export interface SelectionState {
 export interface EditorState {
   canUndo: boolean;
   canRedo: boolean;
+  /// 元に戻すの履歴の位置（`epoch` は履歴を空にするたびに増え、`pointer` はその中の位置）。
+  history: { epoch: number; pointer: number };
   editable: boolean;
   /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
   overflow: boolean;
@@ -155,6 +157,8 @@ export type SandboxMessage =
   | { type: "selection:clear" }
   | { type: "canvas:dismiss" }
   | { type: "canvas:page"; delta: -1 | 1 }
+  /// キャンバスで ⌘Z / ⇧⌘Z（⌃Y）を押した。
+  | { type: "history"; op: "undo" | "redo" }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   /// キャンバスへ貼り付け・ドロップしたファイル。中身も大きさも検証していない（受け手が確かめる）。
@@ -230,6 +234,15 @@ function parseImage(value: unknown): { alt: string; node: string } | null {
   return { alt: alt.slice(0, IMAGE_ALT_MAX), node: node.toLowerCase() };
 }
 
+/// 履歴の位置。壊れていれば「履歴を作り直したばかり」として扱う（エディタの操作を先に戻す側に倒れる）。
+function parseHistory(value: unknown): { epoch: number; pointer: number } {
+  const v = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const int = (n: unknown, min: number) => (Number.isSafeInteger(n) && (n as number) >= min ? (n as number) : null);
+  const epoch = int(v.epoch, 0);
+  const pointer = int(v.pointer, -1);
+  return epoch === null || pointer === null ? { epoch: -1, pointer: -1 } : { epoch, pointer };
+}
+
 function parseState(value: unknown): EditorState | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
@@ -271,7 +284,8 @@ function parseState(value: unknown): EditorState | null {
   }
   // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
   const overflow = v.overflow === true;
-  return { canUndo: v.canUndo, canRedo: v.canRedo, editable: v.editable, overflow, selection };
+  const history = parseHistory(v.history);
+  return { canUndo: v.canUndo, canRedo: v.canRedo, history, editable: v.editable, overflow, selection };
 }
 
 /// HTML ペイロードの上限（暴走・メモリ圧迫の遮断。1 スライドとして十分大きい）。
@@ -347,6 +361,8 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
       return { type: "flushed" };
     case "canvas:page":
       return record.delta === 1 || record.delta === -1 ? { type: "canvas:page", delta: record.delta } : null;
+    case "history":
+      return record.op === "undo" || record.op === "redo" ? { type: "history", op: record.op } : null;
     case "state": {
       const state = parseState(record.state);
       return state ? { type: "state", state } : null;

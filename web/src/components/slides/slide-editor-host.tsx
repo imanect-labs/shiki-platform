@@ -100,6 +100,7 @@ export function SlideEditorHost({
   onState,
   onCanvasDismiss,
   onCanvasPage,
+  onHistory,
   onImageFile,
   onPickImage,
   controllerRef,
@@ -122,6 +123,8 @@ export function SlideEditorHost({
   onCanvasDismiss?: () => void;
   /// キャンバスで PageUp / PageDown を押した（前・次のスライドへ送る）。
   onCanvasPage?: (delta: -1 | 1) => void;
+  /// キャンバスで ⌘Z / ⇧⌘Z を押した（デッキの操作と合わせて、どちらを戻すかは親が決める）。
+  onHistory?: (op: "undo" | "redo") => void;
   /// キャンバスへ画像ファイルを貼り付けた・ドロップした（中身は未検証。受け手が確かめてから上げる）。
   /// `place` は砂箱が覚えた入れる位置・空の画像の枠の合札（insertImage にそのまま返す）。
   onImageFile?: (file: Blob, name: string, place: ImagePlace) => void;
@@ -150,6 +153,8 @@ export function SlideEditorHost({
   onCanvasDismissRef.current = onCanvasDismiss;
   const onCanvasPageRef = React.useRef(onCanvasPage);
   onCanvasPageRef.current = onCanvasPage;
+  const onHistoryRef = React.useRef(onHistory);
+  onHistoryRef.current = onHistory;
   const onImageFileRef = React.useRef(onImageFile);
   onImageFileRef.current = onImageFile;
   const onPickImageRef = React.useRef(onPickImage);
@@ -220,6 +225,9 @@ export function SlideEditorHost({
             break;
           case "canvas:page":
             onCanvasPageRef.current?.(msg.delta);
+            break;
+          case "history":
+            onHistoryRef.current?.(msg.op);
             break;
           case "state": {
             // 砂箱は編集中に数十 ms ごとに状態を送る。中身が同じなら親を描き直させない。
