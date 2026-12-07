@@ -108,7 +108,8 @@ export type HostMessage =
   | { type: "figure:data"; rows: ChartRow[]; base: ChartData }
   /// 表の行・列の追加と削除（選択中のセルの位置で）。
   | { type: "table"; op: "row-above" | "row-below" | "col-left" | "col-right" | "row-delete" | "col-delete" }
-  | { type: "flush" }
+  /// keepSelection: 選択とテキスト編集の位置を残したまま、保存待ちの本文だけを送る（元に戻す前）。
+  | { type: "flush"; keepSelection?: boolean }
   | {
       type: "export:run";
       slides: ExportSlide[];

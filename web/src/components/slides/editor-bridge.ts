@@ -131,7 +131,8 @@ export type HostMessage =
   | { type: "figure:fit" }
   | { type: "figure:data"; rows: ChartRow[]; base: ChartData }
   | { type: "table"; op: TableOp }
-  | { type: "flush" }
+  /// keepSelection: 選択を残したまま、保存待ちの本文だけを送る（元に戻す前。古い砂箱は無視して選択を外す）。
+  | { type: "flush"; keepSelection?: boolean }
   | {
       type: "export:run";
       slides: SlideData[];

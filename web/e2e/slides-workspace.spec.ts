@@ -731,6 +731,66 @@ test("スライドの追加・並べ替え・削除・テーマは ⌘Z で戻�
   await expect.poll(ids).toEqual([title, second, first]);
 });
 
+test("書いている途中にテーマを変えても ⌘Z は先にテーマを戻し、文字を戻した直後に続けてスライドの追加を戻しても本文は戻した後のまま", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const pressedTheme = async () => {
+    await page.getByTestId("slide-theme").click();
+    const pressed = await page
+      .getByTestId("slide-theme-picker")
+      .locator('[aria-pressed="true"]')
+      .getAttribute("data-testid");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+    return pressed;
+  };
+
+  // 文字を書いている途中（確定前）にテーマを変える → ⌘Z はテーマ、次に文字の順で戻る。
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（途中）");
+  await expect(h1).toContainText("（途中）");
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-dark").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+z");
+  expect(await pressedTheme()).toBe("slide-theme-plain");
+  await expect(h1).toContainText("（途中）");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(h1).not.toContainText("（途中）");
+
+  // 足したスライドに書いて確定・保存した後、キャンバスで ⌘Z を続けて押す（文字 → 追加の順に戻る）。
+  // 文字を戻した本文が保存される前に追加を戻しても、やり直すと文字は戻した後のまま。
+  await thumbs(page).nth(0).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(2);
+  const heading = canvas.locator("h1, h2").first();
+  await heading.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（追記）");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).getByText("（追記）"),
+  ).toBeVisible({ timeout: 10_000 });
+  await heading.click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(thumbs(page)).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(heading).toBeVisible();
+  await expect(heading).not.toContainText("（追記）");
+  await expect(
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).locator("h1, h2").first(),
+  ).not.toContainText("（追記）");
+});
+
 test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
   await newDeck(page);
   const warning = page.getByTestId("slide-overflow-warning");

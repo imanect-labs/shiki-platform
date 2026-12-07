@@ -95,31 +95,38 @@ export function useDeckHistory({
   }, []);
 
   /// 次に届く状態を待つ（`moved` は履歴の位置が動いたか）。`ms` を過ぎたら待つのをやめる。
-  const nextState = (ms: number, untilMoved: boolean) =>
-    new Promise<void>((resolve) => {
-      const timer = window.setTimeout(() => {
-        waiters.current = waiters.current.filter((w) => w !== onState);
-        resolve();
-      }, ms);
-      const onState = (moved: boolean) => {
-        if (untilMoved && !moved) {
-          waiters.current.push(onState);
-          return;
-        }
-        window.clearTimeout(timer);
-        resolve();
-      };
-      waiters.current.push(onState);
-    });
+  const nextState = React.useCallback(
+    (ms: number, untilMoved: boolean) =>
+      new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => {
+          waiters.current = waiters.current.filter((w) => w !== onState);
+          resolve();
+        }, ms);
+        const onState = (moved: boolean) => {
+          if (untilMoved && !moved) {
+            waiters.current.push(onState);
+            return;
+          }
+          window.clearTimeout(timer);
+          resolve();
+        };
+        waiters.current.push(onState);
+      }),
+    [],
+  );
 
   /// 書いている途中の文字を確定させ、その結果の状態が届くのを待つ（確定前の状態で戻す先を決めると、
   /// 書いた文字より前のデッキの操作を先に戻してしまう）。
-  const settle = async () => {
+  const settle = React.useCallback(async () => {
     if (!stateRef.current?.selection?.editingText) return;
     const arrived = nextState(STATE_WAIT_MS, false);
     await live.current.flush();
     await arrived;
-  };
+  }, [nextState]);
+
+  /// デッキの操作を戻す・やり直す前に、保存待ちの本文を Yjs へ書き込む（スライドを取り除く操作は
+  /// その時点の本文を控えるので、エディタで戻した直後の本文が保存前だと、古い本文が控えられる）。
+  const saveEditor = () => controllerRef.current?.flush({ keepSelection: true }) ?? Promise.resolve();
 
   /// エディタへ戻す・やり直すを送り、その結果の状態が届くまで待つ。
   const runEditor = async (name: "undo" | "redo") => {
@@ -133,11 +140,11 @@ export function useDeckHistory({
     ownChange.current = false;
   };
 
-  const enqueue = (task: () => Promise<void>) => {
+  const enqueue = React.useCallback((task: () => Promise<void>) => {
     const run = queue.current.then(task);
     queue.current = run.catch(() => undefined);
     return run;
-  };
+  }, []);
 
   /// 何もできずに捨てた操作（ほかの人が対象を消した等）は飛ばして、次を試す。
   const MAX_SKIP = 5;
@@ -153,6 +160,7 @@ export function useDeckHistory({
           h.editorUndone(editor);
           await runEditor("undo");
         } else if (target === "deck") {
+          await saveEditor();
           const id = h.undoDeck();
           if (id === false) continue;
           if (id) pick(id);
@@ -172,7 +180,8 @@ export function useDeckHistory({
           h.editorRedone(editor);
           await runEditor("redo");
         } else if (target === "deck") {
-          const id = h.redoDeck(editor);
+          await saveEditor();
+          const id = h.redoDeck(editorHistory(stateRef.current));
           if (id === false) continue;
           if (id) pick(id);
         }
@@ -182,9 +191,19 @@ export function useDeckHistory({
 
   const record = React.useCallback(
     (step: DeckStep | null) => {
-      if (step) history.push(step, stateRef.current ? stateRef.current.history : null);
+      if (!step) return;
+      if (!stateRef.current?.selection?.editingText) {
+        history.push(step, stateRef.current ? stateRef.current.history : null);
+        return;
+      }
+      // 書いている途中の文字があるなら、先に確定させてからその後の位置で積む（確定前の位置で積むと、
+      // 後から確定した文字の方が新しく見え、⌘Z でこの操作より先に文字が戻る）。
+      void enqueue(async () => {
+        await settle();
+        history.push(step, stateRef.current ? stateRef.current.history : null);
+      });
     },
-    [history],
+    [history, enqueue, settle],
   );
 
   const undoStep = React.useCallback((step: DeckStep) => {

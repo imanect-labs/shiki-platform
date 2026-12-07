@@ -815,7 +815,9 @@ function boot() {
     if (view?.disableEditing) await view.disableEditing();
   };
 
-  const flushCurrent = async () => {
+  /// `keepSelection` は選択を外さない（元に戻す前に保存待ちの本文だけを送る。書いている途中の文字は
+  /// 親が先に確定させている）。
+  const flushCurrent = async (keepSelection = false) => {
     // 送っていない変更（保存待ち・書いている最中の文字）が無ければ送らない（変更の無いスライドを
     // エディタの書き出しで上書きしない）。
     const takePending = () => {
@@ -826,9 +828,13 @@ function boot() {
     };
     let dirty = takePending() || rteEditing();
     if (!currentId || applyingRemote) return;
-    await commitRte();
-    editor.select(undefined);
-    await new Promise((r) => window.setTimeout(r, 30));
+    if (keepSelection) {
+      if (rteEditing()) await commitRte();
+    } else {
+      await commitRte();
+      editor.select(undefined);
+    }
+    if (dirty || !keepSelection) await new Promise((r) => window.setTimeout(r, 30));
     dirty = takePending() || dirty;
     if (currentId && dirty) send({ type: "slide:changed", id: currentId, html: currentHtml() });
   };
@@ -1259,7 +1265,7 @@ function boot() {
         break;
       }
       case "flush":
-        await flushCurrent();
+        await flushCurrent(msg.keepSelection === true);
         send({ type: "flushed" });
         break;
       case "export:run": {

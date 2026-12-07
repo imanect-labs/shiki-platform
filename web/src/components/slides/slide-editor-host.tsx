@@ -65,7 +65,8 @@ export interface EditorController {
   /// 選択中のセルの位置で、表の行・列を足す・消す。
   table: (op: TableOp) => void;
   /// 編集中（RTE 未確定）の内容を確定して Yjs へ書き込み終えるまで待つ（複製・削除の前）。
-  flush: () => Promise<void>;
+  /// `keepSelection` は選択を外さずに保存待ちの本文だけを送る（元に戻す前）。
+  flush: (opts?: { keepSelection?: boolean }) => Promise<void>;
 }
 
 /// flush の応答（slide:changed）を待つ上限。砂箱が応えなくても操作は止めない。
@@ -355,12 +356,12 @@ export function SlideEditorHost({
       fitFigure: () => send({ type: "figure:fit" }),
       chartData: (rows, base) => send({ type: "figure:data", rows, base }),
       table: (op) => send({ type: "table", op }),
-      flush: () =>
+      flush: (opts) =>
         new Promise<void>((resolve) => {
           if (!bridgeRef.current || !ready) return resolve();
           flushWaitersRef.current.push(resolve);
           window.setTimeout(resolve, FLUSH_TIMEOUT_MS);
-          send({ type: "flush" });
+          send({ type: "flush", keepSelection: opts?.keepSelection });
         }),
     };
     return () => {
