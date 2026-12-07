@@ -8,8 +8,9 @@ import * as React from "react";
 import { toast } from "@/components/ui/use-toast";
 import { cn } from "@/lib/utils";
 
-/// ファイル名の上限（拡張子を足してもサーバの上限に収まる長さ）。
-const NAME_MAX = 200;
+/// 打てる長さの上限（サーバの上限 255 文字から拡張子 .slide の分を引いた長さ）。
+/// 既にそれより長い名前は切り詰めない（変えなければ保存しない・長すぎればサーバが断る）。
+const NAME_MAX = 255 - ".slide".length;
 
 export function SlideTitle({
   name,
@@ -66,7 +67,7 @@ export function SlideTitle({
   const commit = async (refocus: boolean) => {
     if (cancelled.current) return;
     cancelled.current = true;
-    const next = draft.trim().slice(0, NAME_MAX);
+    const next = draft.trim();
     finish(refocus);
     if (!next || next === name) return;
     savedFrom.current = name;

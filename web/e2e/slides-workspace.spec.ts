@@ -666,6 +666,19 @@ test("バーのデッキ名を押すとその場で名前を変えられ、Escap
   await expect(title).toHaveText(name);
   await page.reload();
   await expect(page.getByTestId("slide-title")).toHaveText(name, { timeout: 30_000 });
+
+  // 長い名前（拡張子込みで上限に近い）も付けられ、開いて何も変えずに外を押しても切り詰めない。
+  const long = uniqueName("e2e-長い名前").padEnd(220, "あ");
+  await title.click();
+  await input.fill(long);
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveText(long);
+  await title.click();
+  await expect(input).toHaveValue(long);
+  await page.getByTestId("slide-filmstrip").click({ position: { x: 4, y: 4 } });
+  await expect(title).toHaveText(long);
+  await page.reload();
+  await expect(page.getByTestId("slide-title")).toHaveText(long, { timeout: 30_000 });
 });
 
 test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
