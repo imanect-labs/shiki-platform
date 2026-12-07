@@ -30,21 +30,41 @@ export function imageState(cmp: Component): { alt: string; node: string } | null
   return node ? { alt: String(cmp.getAttributes().alt ?? "").slice(0, 200), node } : null;
 }
 
-/// 参照が `target` の画像の部品。選んでいる画像がそれなら、それを優先する（同じ画像を 2 か所に入れた場合）。
-export function findDriveImage(editor: Editor, target: unknown): Component | null {
-  if (typeof target !== "string" || !UUID.test(target)) return null;
-  const id = target.toLowerCase();
-  const selected = editor.getSelected();
-  if (selected && driveImageId(selected) === id) return selected;
-  let found: Component | null = null;
-  const visit = (cmp: Component) => {
-    if (found) return;
-    if (driveImageId(cmp) === id) found = cmp;
-    else cmp.components().forEach(visit);
+/// 差し替えの対象（選ぶ操作を始めたときに選んでいた画像の部品）を、親が決めた合札で覚えておく。
+/// 同じファイルを 2 か所に入れていても、選んだ方の部品だけを差し替える（ファイルの参照では区別できない）。
+const TOKEN = /^[0-9a-f-]{8,64}$/i;
+/// 覚えておく数（差し替えを続けて始めても溢れさせない）。
+const MAX_PINS = 8;
+
+export function imagePins(editor: Editor) {
+  const pins = new Map<string, Component>();
+  /// 部品がまだキャンバスにあるか（消した・スライドを切り替えた部品は親を持たない）。
+  const attached = (cmp: Component) => {
+    const wrapper = editor.getWrapper();
+    for (let c: Component | undefined = cmp; c; c = c.parent()) if (c === wrapper) return true;
+    return false;
   };
-  const top = editor.getWrapper();
-  if (top) visit(top);
-  return found;
+  return {
+    /// いま選んでいる画像を `token` で覚える（画像を選んでいなければ覚えない）。
+    pin(token: unknown) {
+      const selected = editor.getSelected();
+      if (typeof token !== "string" || !TOKEN.test(token) || !selected || !driveImageId(selected)) return;
+      pins.delete(token);
+      pins.set(token, selected);
+      while (pins.size > MAX_PINS) {
+        const oldest = pins.keys().next().value;
+        if (oldest === undefined) break;
+        pins.delete(oldest);
+      }
+    },
+    /// `token` で覚えた画像（1 度だけ取り出せる）。もうキャンバスに無ければ null。
+    take(token: unknown): Component | null {
+      if (typeof token !== "string") return null;
+      const cmp = pins.get(token);
+      pins.delete(token);
+      return cmp && attached(cmp) && driveImageId(cmp) ? cmp : null;
+    },
+  };
 }
 
 /// getHtml / toHTML の attributes フック: ドライブ参照の画像から src を外す（GrapesJS が src の無い

@@ -82,7 +82,9 @@ export type HostMessage =
   /// ドライブの画像を選択位置に入れる（node はファイルの id。src は持たせない）。
   | { type: "insert:image"; node: string; alt: string }
   | { type: "image:alt"; alt: string }
-  | { type: "image:replace"; node: string; target: string }
+  /// いま選んでいる画像を、差し替えの対象として token で覚える。
+  | { type: "image:pin"; token: string }
+  | { type: "image:replace"; node: string; token: string }
   /// 表示中のスライドの画像（ドライブ参照）の表示用 data URL（親が閲覧者本人の権限で読んだもの・
   /// 読み込み中・読めない画像は代わりの印）。キャンバスに見せるだけで、保存する HTML には入れない。
   | { type: "images"; images: Record<string, string> }

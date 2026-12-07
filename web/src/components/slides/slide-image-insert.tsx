@@ -21,8 +21,9 @@ const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 const isImageNode = (n: NodeResponse) => IMAGE_TYPES.includes((n.content_type ?? "").toLowerCase());
 
-/// 選んだ画像の使い道。差し替えは、選ぶ操作を始めたときに選んでいた画像（`target`）に掛ける。
-export type ImagePickMode = { kind: "insert" } | { kind: "replace"; target: string };
+/// 選んだ画像の使い道。差し替えは、選ぶ操作を始めたときに選んでいた画像に掛ける（`target` はその画像の
+/// 参照、`token` はエディタがその部品を覚えた合札。同じ画像を 2 か所に入れていても選んだ方だけを替える）。
+export type ImagePickMode = { kind: "insert" } | { kind: "replace"; target: string; token: string };
 const INSERT: ImagePickMode = { kind: "insert" };
 
 export function useSlideImageInsert({
@@ -33,8 +34,8 @@ export function useSlideImageInsert({
 }: {
   /// 画像（ファイルの id）を選択位置に入れる。
   insert: (node: string, alt: string) => void;
-  /// `target` の画像を別のファイル（`node`）に差し替える。
-  replace?: (node: string, target: string) => void;
+  /// 選び始めたときの画像（参照 `target`・合札 `token`）を別のファイル（`node`）に差し替える。
+  replace?: (node: string, target: string, token: string) => void;
   /// アップロード先のフォルダ（スライドと同じフォルダ。分からなければ undefined＝ドライブの最上位）。
   folder?: () => Promise<string | undefined>;
   /// いま開いているスライドの id（アップロード中に別のスライドへ移ったら、そこへは入れない）。
@@ -53,7 +54,7 @@ export function useSlideImageInsert({
   const put = React.useCallback(
     (node: NodeResponse, as: ImagePickMode) => {
       if (!isDriveImageId(node.id)) return;
-      if (as.kind === "replace") replace?.(node.id, as.target);
+      if (as.kind === "replace") replace?.(node.id, as.target, as.token);
       else insert(node.id, "");
     },
     [insert, replace],

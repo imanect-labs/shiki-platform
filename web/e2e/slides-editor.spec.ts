@@ -422,8 +422,26 @@ test("画像はドライブのファイルを参照して入り、保存する H
   await expect(img).toHaveAttribute("data-shiki-node", replaced!);
   await expect.poll(() => img.getAttribute("src")).toBe(blueSrc);
 
+  // 同じ画像を 2 か所に置いていても、選んだ方だけを差し替える（ファイルの参照では区別しない）。
+  await img.click();
+  await page.getByTestId("slide-element-duplicate").click();
+  const both = canvas.locator("img[data-shiki-node]");
+  await expect(both).toHaveCount(2);
+  await expect(both.nth(1)).toHaveAttribute("data-shiki-node", replaced!);
+  await both.nth(1).click();
+  await page.getByTestId("slide-image-replace").click();
+  const second = page.waitForEvent("filechooser");
+  await page.getByTestId("slide-image-replace-upload").click();
+  const secondChooser = await second;
+  await canvas.locator("p").click();
+  await secondChooser.setFiles({ name: "二つ目.png", mimeType: "image/png", buffer: RED_PNG });
+  await expect(both.nth(1)).not.toHaveAttribute("data-shiki-node", replaced!, { timeout: 20_000 });
+  await expect(both.nth(0)).toHaveAttribute("data-shiki-node", replaced!);
+  await expect(both).toHaveCount(2);
+
   // 読めない画像は、保存に紛れた src ではなく「表示できません」の印で出る（キャンバス・一覧とも）。
   await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator("h2")).toHaveText("読めない画像");
   const blocked = canvas.locator("img[data-shiki-node]");
   await expect(blocked).toHaveAttribute("src", /^data:image\/svg\+xml/, { timeout: 20_000 });
   await expect(

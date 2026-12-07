@@ -133,7 +133,7 @@ export function SlideWorkspace({
   const imageInsert = useSlideImageInsert({
     insert: React.useCallback((node: string, alt: string) => controllerRef.current?.insertImage(node, alt), []),
     replace: React.useCallback(
-      (node: string, target: string) => {
+      (node: string, target: string, token: string) => {
         // 選んでいる間に元の画像が消されていたら差し替えない（ほかの画像や新しい画像にしない）。
         const id = selectedRef.current;
         const html = id ? readSlideHtml(doc, id) : null;
@@ -141,7 +141,7 @@ export function SlideWorkspace({
           toast({ title: "画像を差し替えませんでした", description: "差し替える画像がスライドから消えていました。" });
           return;
         }
-        controllerRef.current?.replaceImage(node, target);
+        controllerRef.current?.replaceImage(node, token);
       },
       [doc],
     ),
@@ -296,8 +296,14 @@ export function SlideWorkspace({
             image={{
               fromDrive: () => imageInsert.pickFromDrive(),
               fromComputer: () => imageInsert.pickFromComputer(),
-              replaceFromDrive: (target) => imageInsert.pickFromDrive({ kind: "replace", target }),
-              replaceFromComputer: (target) => imageInsert.pickFromComputer({ kind: "replace", target }),
+              replaceFromDrive: (target) => {
+                const token = controllerRef.current?.pinImage();
+                if (token) imageInsert.pickFromDrive({ kind: "replace", target, token });
+              },
+              replaceFromComputer: (target) => {
+                const token = controllerRef.current?.pinImage();
+                if (token) imageInsert.pickFromComputer({ kind: "replace", target, token });
+              },
               busy: imageInsert.uploading,
             }}
           />

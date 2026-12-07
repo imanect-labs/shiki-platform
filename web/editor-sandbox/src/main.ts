@@ -48,7 +48,7 @@ import {
   canvasImages,
   DRIVE_IMAGE_ATTR,
   driveImageId,
-  findDriveImage,
+  imagePins,
   imageBlockHtml,
   imageState,
   stripImageSrc,
@@ -291,6 +291,7 @@ function boot() {
       applyingRemote = was;
     }
   });
+  const pins = imagePins(editor);
   // 元に戻す・やり直すで参照が変わった画像（差し替えの取り消しなど）に、その参照の絵を入れ直す。
   editor.on("undo redo", () => images.apply());
   // 砂箱の文書（スライドの外の余白・GrapesJS の操作バー）のクリック・Escape も親へ知らせる。
@@ -971,11 +972,14 @@ function boot() {
         pushState();
         break;
       }
+      case "image:pin":
+        pins.pin(msg.token);
+        break;
       case "image:replace": {
         // 差し替えるのは、選ぶ操作を始めたときに選んでいた画像（アップロードの間に選択が移っても、
         // その画像を差し替える）。その画像がもう無ければ何もしない（ほかの画像や新しい画像にしない）。
         if (!imageBlockHtml(msg.node, "") || !editable || !currentId) break;
-        const target = findDriveImage(editor, msg.target);
+        const target = pins.take(msg.token);
         if (!target) break;
         // 別の画像の説明は合わなくなるので、代替テキストも外す（大きさ・位置の指定はそのまま）。
         target.addAttributes({ [DRIVE_IMAGE_ATTR]: String(msg.node).toLowerCase(), alt: "" });

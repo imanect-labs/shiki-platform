@@ -44,8 +44,10 @@ export interface EditorController {
   /// 選んでいる画像の代替テキストを書き換える。
   imageAlt: (alt: string) => void;
   /// 選んでいる画像を別のファイルに差し替える（画像を選んでいなければ、選択位置に入れる）。
-  /// `target` の画像（選ぶ操作を始めたときに選んでいた画像）を `node` に差し替える。
-  replaceImage: (node: string, target: string) => void;
+  /// いま選んでいる画像を差し替えの対象として覚えさせ、その合札を返す。
+  pinImage: () => string;
+  /// `pinImage` で覚えさせた画像を `node` に差し替える（その画像がもう無ければ何もしない）。
+  replaceImage: (node: string, token: string) => void;
   /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
   relayout: (layout: string) => void;
   format: (name: FormatName) => void;
@@ -302,9 +304,14 @@ export function SlideEditorHost({
         send({ type: "insert:image", node, alt });
       },
       imageAlt: (alt) => send({ type: "image:alt", alt }),
-      replaceImage: (node, target) => {
+      pinImage: () => {
+        const token = crypto.randomUUID();
+        send({ type: "image:pin", token });
+        return token;
+      },
+      replaceImage: (node, token) => {
         setImageSource((h) => `${h}<img ${DRIVE_IMAGE_ATTR}="${node}">`);
-        send({ type: "image:replace", node, target });
+        send({ type: "image:replace", node, token });
       },
       relayout: (layout) => send({ type: "relayout", layout }),
       format: (name) => send({ type: "format", name }),
