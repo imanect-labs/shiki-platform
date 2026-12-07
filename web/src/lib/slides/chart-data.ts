@@ -77,12 +77,12 @@ const child = (item: Element, cls: string): Element | null =>
 
 const text = (el: Element | null): string => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
-/// 値の文字列を、比べられる数と単位に分ける（全角数字・桁区切りを読む）。負の値（`-`・`▲`・`△`・`−`）
-/// と数の無い文字列は null（棒の長さで表せない）。
+/// 値の文字列を、比べられる数と単位に分ける（全角の数字・小数点・桁区切り・％を読み、`.5` は 0.5 と読む）。負の値
+/// （`-`・`－`・`−` などのマイナスやダッシュ、`▲`・`△`）と数の無い文字列は null（棒の長さで表せない）。
 export function parseFigureValue(value: string): { n: number; unit: string } | null {
-  const half = value.replace(/[０-９．，]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)).trim();
-  const m = /^([^\d]*?)(\d[\d,]*(?:\.\d+)?)(.*)$/.exec(half);
-  if (!m || /[-▲△−]/.test(m[1])) return null;
+  const half = value.replace(/[０-９．，％]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)).trim();
+  const m = /^([^\d]*?)(\d[\d,]*(?:\.\d+)?|\.\d+)(.*)$/.exec(half);
+  if (!m || /[-▲△−－‐‑‒–—﹣]/.test(m[1])) return null;
   const n = Number(m[2].replace(/,/g, ""));
   return Number.isFinite(n) ? { n, unit: `${m[1]}|${m[3]}`.replace(/\s+/g, "") } : null;
 }

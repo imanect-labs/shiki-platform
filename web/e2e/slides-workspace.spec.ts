@@ -646,6 +646,56 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-35\b/);
 });
 
+test("グラフの値の読み方: .5 は 0.5、全角の数字・小数点も読み、全角のマイナスは負の値として棒を変えない（表の見本と反映後が一致する）", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-hbars").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  await expect(canvas.locator(".hbar")).toHaveCount(3, { timeout: 10_000 });
+  const sheet = page.getByTestId("slide-chart-data");
+  const values = sheet.getByTestId("slide-chart-data-value");
+  const previews = sheet.getByTestId("slide-chart-data-bar");
+  const openSheet = async (part: string) => {
+    await expect(async () => {
+      await canvas.locator(part).first().click();
+      await expect(figure).toBeEnabled({ timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
+    await figure.click();
+    await page.getByTestId("slide-figure-data").click();
+    await expect(sheet).toBeVisible();
+  };
+
+  // 横棒: `.5`・全角の `．２５`・`0.25` は 0.5 : 0.25 : 0.25 として、表の見本も反映後の棒も 100 : 50 : 50。
+  // 値の文字は書いたとおりに残す。
+  await openSheet(".hbar-fill");
+  for (const [i, v] of [".5%", "．２５％", "0.25%"].entries()) await values.nth(i).fill(v);
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  for (const [i, w] of [100, 50, 50].entries()) await expect(previews.nth(i)).toHaveAttribute("style", new RegExp(`width: ${w}%`));
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  for (const [i, w] of [100, 50, 50].entries()) await expect(canvas.locator(".hbar-fill").nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+  await expect(canvas.locator(".hbar-value")).toHaveText([".5%", "．２５％", "0.25%"]);
+
+  // 縦棒に組み替えても同じ比のまま。全角のマイナス（－）は半角の - と同じく負の値として扱い、棒の長さは
+  // 決め直さない（表の見本も出さず、反映後の棒も今のまま）。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-chart").click();
+  const bars = canvas.locator(".chart-bar");
+  await expect(bars).toHaveCount(3, { timeout: 10_000 });
+  for (const [i, h] of [100, 50, 50].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+  await openSheet(".chart-bar");
+  for (const [i, v] of ["－２０万円", "－１０万円", "5万円"].entries()) await values.nth(i).fill(v);
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
+  await expect(previews).toHaveCount(0);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expect(canvas.locator(".chart-value")).toHaveText(["－２０万円", "－１０万円", "5万円"]);
+  for (const [i, h] of [100, 50, 50].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+});
+
 test("折れ線グラフ: 点を線で結び、表で値を直すと点の高さが比に合い、縦棒に組み替えても値が残る", async ({ page }) => {
   const canvas = await newDeck(page);
   const figure = page.getByTestId("slide-figure");
