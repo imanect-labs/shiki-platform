@@ -23,7 +23,7 @@ export interface ExportReport {
 
 /// 図の部品（棒グラフ・工程表）の選択状態。値はクラス（h-/w-/from-/span-）が持つ。
 export interface FigureState {
-  /// 棒の長さ（chart-bar の h- / hbar-fill の w-・5〜100）。棒を選んでいなければ null。
+  /// 棒の長さ（chart-bar・line-dot の h- / hbar-fill の w-・5〜100）。棒を選んでいなければ null。
   bar: number | null;
   /// 工程表の帯の開始列・列数（from- / span-・1〜12）。帯を選んでいなければ null。
   from: number | null;
@@ -32,7 +32,7 @@ export interface FigureState {
   /// 目盛りが無ければ null。
   fromLabel: string | null;
   endLabel: string | null;
-  /// グラフ（chart / hbars）の中を選んでいるか。
+  /// グラフ（chart / line-chart / hbars）の中を選んでいるか。
   fit: boolean;
   /// そのグラフの値がすべて読めて単位が揃い、棒を数値の比に合わせられるか。
   fittable: boolean;

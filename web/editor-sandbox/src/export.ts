@@ -797,6 +797,20 @@ async function addRasterizedBackground(el: HTMLElement, ctx: Ctx) {
   }
 }
 
+/// 折れ線グラフの線と点だけを画像にする（値・項目名・軸の罫は一時的に隠し、後で図形・テキストとして
+/// 写す）。線と点は疑似要素で描いているので、要素の木をたどっても図形にならない。グラフごと画像にすると
+/// 数値が書き換えられない画像になるため、描いた線だけを画像にする。
+async function addRasterizedLines(el: HTMLElement, ctx: Ctx) {
+  const texts = Array.from(el.querySelectorAll<HTMLElement>(".line-value, .line-label"));
+  const saved = texts.map((t) => t.style.visibility);
+  texts.forEach((t) => (t.style.visibility = "hidden"));
+  try {
+    await addRasterized(el, ctx);
+  } finally {
+    texts.forEach((t, i) => (t.style.visibility = saved[i] ?? ""));
+  }
+}
+
 /// 要素がキャンバス全面を覆うか（位置と大きさが 1px 以内で一致する）。
 function coversStage(el: HTMLElement, stage: HTMLElement): boolean {
   const a = el.getBoundingClientRect();
@@ -833,6 +847,11 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
       return;
     }
     await addRasterized(el, ctx);
+    return;
+  }
+  if (el.classList.contains("line-chart")) {
+    await addRasterizedLines(el, ctx);
+    await walkChildren(el, ctx);
     return;
   }
   if (tag === "table") {

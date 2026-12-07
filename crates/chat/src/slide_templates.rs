@@ -115,6 +115,17 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ("chart-bar", "縦棒（h-N で高さ）"),
     ("chart-label", "棒の下のラベル（年度など）"),
     (
+        "line-chart",
+        "折れ線グラフ（伸び・減りの続く推移・5〜8 点）。div.line-col を並べる",
+    ),
+    (
+        "line-col",
+        "折れ線の 1 点（p.line-value・div.line-dot・p.line-label の順）",
+    ),
+    ("line-value", "点の上の数値（unit 可）"),
+    ("line-dot", "折れ線の点（h-N で高さ。隣の点と線で結ばれる）"),
+    ("line-label", "点の下のラベル（年度・月など）"),
+    (
         "hbars",
         "横棒グラフ（項目の比較・3〜6 行）。div.hbar を並べる",
     ),
@@ -127,7 +138,7 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ("hbar-value", "横棒の数値（unit 可）"),
     (
         "dim",
-        "chart-col・hbar・gantt-bar に付けて強調しない（比較の基準・過去の値）",
+        "chart-col・line-col・hbar・gantt-bar に付けて強調しない（比較の基準・過去の値。折れ線では点が白抜きになる）",
     ),
     (
         "gantt",
@@ -153,7 +164,7 @@ pub const SCALE_CLASSES: &[(&str, u32, u32, &str)] = &[
         "h-",
         5,
         100,
-        "chart-bar の高さ（最大値を 100 とした割合を 5 刻み: h-5〜h-100）",
+        "chart-bar の高さ・line-dot の高さ（最大値を 100 とした割合を 5 刻み: h-5〜h-100）",
     ),
     (
         "w-",
@@ -224,6 +235,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"<section class="layout-content"><h2>導入社数は3年で2.4倍に</h2><div class="chart"><div class="chart-col dim"><p class="chart-value">750<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年度</p></div><div class="chart-col dim"><p class="chart-value">1,200<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年度</p></div><div class="chart-col"><p class="chart-value">1,800<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年度</p></div></div><p class="takeaway">紹介経由の導入が増え、営業の人数を増やさずに伸びている。</p></section>"#,
     ),
     (
+        "折れ線",
+        r#"<section class="layout-content"><h2>利用者は5年で4倍、伸びは鈍っていない</h2><div class="line-chart"><div class="line-col dim"><p class="line-value">3.2<span class="unit">万人</span></p><div class="line-dot h-25"></div><p class="line-label">2021年</p></div><div class="line-col dim"><p class="line-value">5.1<span class="unit">万人</span></p><div class="line-dot h-40"></div><p class="line-label">2022年</p></div><div class="line-col dim"><p class="line-value">7.4<span class="unit">万人</span></p><div class="line-dot h-60"></div><p class="line-label">2023年</p></div><div class="line-col dim"><p class="line-value">9.8<span class="unit">万人</span></p><div class="line-dot h-80"></div><p class="line-label">2024年</p></div><div class="line-col"><p class="line-value">12.4<span class="unit">万人</span></p><div class="line-dot h-100"></div><p class="line-label">2025年</p></div></div><p class="takeaway">口コミ経由の登録が毎年増え、広告費を抑えたまま伸びている。</p></section>"#,
+    ),
+    (
         "工程表",
         r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-6">上期</p><p class="from-7 span-6">下期</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-5 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-9 span-4">2カ月</p></div></div></section>"#,
     ),
@@ -291,9 +306,9 @@ pub fn design_guidance() -> &'static str {
              カード・heading-bar の段・数値・グラフ・手順を並べた本文スライドは、最後に takeaway を 1 つ置き、並べたものから言える示唆か次の行動を\
              1 文（40 字以内）で書く（見出しの言葉や数値を繰り返さない。下半分が空いたスライドにしない）。\
              本文スライドの eyebrow には目次の番号と章名をそのまま書く（例 01 現状と課題）と、いまどこにいるかが伝わる。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
-             比較は table か cols、結論は layout-split で見せる。数値の推移（年度・月）は chart の縦棒、項目どうしの比較は hbars の横棒、\
+             比較は table か cols、結論は layout-split で見せる。数値の推移（年度・月）は chart の縦棒（期ごとの量を比べる）、5 期以上の伸び・減りの流れを見せるなら line-chart の折れ線、項目どうしの比較は hbars の横棒、\
              期間の長さや重なりがあるスケジュールは gantt、費用や効果の内訳は table（数値の列に num・最後に total の行）で図にする。\
-             h-/w- は最大値を 100 とした割合を 5 刻みに丸める（例 1,250 ÷ 1,800 ≒ 69 → h-70）。数値そのものは chart-value・hbar-value に書き、1 つのグラフの値は同じ単位・0 以上でそろえる（負の値や単位の違う値は表で示す）。\
+             h-/w- は最大値を 100 とした割合を 5 刻みに丸める（例 1,250 ÷ 1,800 ≒ 69 → h-70）。数値そのものは chart-value・line-value・hbar-value に書き、1 つのグラフの値は同じ単位・0 以上でそろえる（負の値や単位の違う値は表で示す）。\
              gantt は期間全体を 12 列に割り振り（半年なら 1カ月 = 2 列、1 年なら 1カ月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で 12 列を埋める。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\
              結論を 1 文・30 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
              以内で 1 列目を行の見出し（項目名）にする。【分量】スライドは 1280×720 で、はみ出した分は切れる。\

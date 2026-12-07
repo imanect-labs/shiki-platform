@@ -375,6 +375,48 @@ test("左右分割・メッセージ・引用の短い文は字を大きくし�
   expect(sizeOf(xmls[4], "7割は同じ質問")).toBe(52 * 75);
 });
 
+test("折れ線グラフは線と点だけを画像にし、値・項目名は編集できる文字のまま pptx に入る", async ({ page }) => {
+  const col = (value: string, h: number, label: string, dim = true) =>
+    `<div class="line-col${dim ? " dim" : ""}"><p class="line-value">${value}<span class="unit">万人</span></p>` +
+    `<div class="line-dot h-${h}"></div><p class="line-label">${label}</p></div>`;
+  await openDeck(page, "pptx-line", [
+    `<section class="layout-content"><h2>利用者の推移</h2><div class="line-chart">${col("120", 25, "2021年")}${col("260", 55, "2022年")}${col("470", 100, "2023年", false)}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".line-dot")).toHaveCount(3, { timeout: 20_000 });
+
+  const zip = await exportPptx(page);
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  // 値・単位・項目名は文字として入る（グラフごと画像にしない）。
+  for (const text of ["120", "470", "万人", "2021年", "2023年"]) expect(xml).toContain(`<a:t>${text}</a:t>`);
+  // 線と点は 1 枚の画像になり、そこには値の文字を焼き込まない（文字が二重に出ない）。
+  const pics = xml.match(/<p:pic>/g) ?? [];
+  expect(pics).toHaveLength(1);
+  const media = await Promise.all(
+    Object.keys(zip.files)
+      .filter((f) => f.startsWith("ppt/media/") && !zip.files[f].dir)
+      .map((f) => zip.files[f].async("base64")),
+  );
+  expect(media).toHaveLength(1);
+  // 画像は横長（グラフの幅いっぱい）で、強調した最後の点（塗りの円）のあたりにアクセント色の画素がある。
+  const shape = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const g = c.getContext("2d")!;
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let colored = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200 && d[i + 2] > 150 && d[i] < 120) colored++;
+    return { ratio: c.width / c.height, colored };
+  }, media[0]);
+  expect(shape.ratio).toBeGreaterThan(2);
+  expect(shape.colored).toBeGreaterThan(200);
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");

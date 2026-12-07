@@ -1,11 +1,11 @@
-/// 棒グラフ（縦棒 chart・横棒 hbars）の値を表として読み書きする（砂箱のデータシート用）。
+/// グラフ（縦棒 chart・折れ線 line-chart・横棒 hbars）の値を表として読み書きする（砂箱のデータシート用）。
 ///
 /// グラフの値は HTML の部品（列ごとの ラベル・値・棒）が持つ。ここではその部品を
 /// 「項目・値・強調」の行に読み出し、編集後の行から部品を組み直す。DOM だけを扱い、
 /// 文字は textContent で入れる（マークアップとして解釈させない）。
 
 export interface ChartRow {
-  /// 項目名（chart-label / hbar-label の文字）。
+  /// 項目名（chart-label / line-label / hbar-label の文字）。
   label: string;
   /// 値の文字（`40社`・`1,200万円` など。数と単位をまとめた見えるとおりの文字）。
   value: string;
@@ -16,7 +16,7 @@ export interface ChartRow {
   source: number | null;
 }
 
-export type ChartKind = "chart" | "hbars";
+export type ChartKind = "chart" | "line-chart" | "hbars";
 
 export interface ChartData {
   kind: ChartKind;
@@ -29,12 +29,20 @@ export const CHART_ROWS_MAX = 8;
 export const CHART_LABEL_MAX = 80;
 export const CHART_VALUE_MAX = 32;
 
-const PARTS = {
+/// 種類ごとの部品のクラス（列・項目名・値・棒（折れ線は点）と、棒の長さのクラスの接頭辞）。
+export const CHART_PARTS = {
   chart: {
     item: "chart-col",
     label: "chart-label",
     value: "chart-value",
     bar: "chart-bar",
+    prefix: "h",
+  },
+  "line-chart": {
+    item: "line-col",
+    label: "line-label",
+    value: "line-value",
+    bar: "line-dot",
     prefix: "h",
   },
   hbars: {
@@ -46,14 +54,20 @@ const PARTS = {
   },
 } as const;
 
+const PARTS = CHART_PARTS;
+
 const BAR_MIN = 5;
 const BAR_MAX = 100;
 const BAR_STEP = 5;
 /// 比が決められないときに新しい棒へ与える長さ（規則の無い既定と同じ）。
 const BAR_DEFAULT = 50;
 
-const kindOf = (el: Element): ChartKind | null =>
-  el.classList.contains("chart") ? "chart" : el.classList.contains("hbars") ? "hbars" : null;
+export const CHART_KINDS = Object.keys(PARTS) as ChartKind[];
+const KINDS = CHART_KINDS;
+
+const isKind = (v: unknown): v is ChartKind => KINDS.includes(v as ChartKind);
+
+const kindOf = (el: Element): ChartKind | null => KINDS.find((k) => el.classList.contains(k)) ?? null;
 
 const items = (el: Element, kind: ChartKind): Element[] =>
   Array.from(el.children).filter((c) => c.classList.contains(PARTS[kind].item));
@@ -133,12 +147,12 @@ function setBar(bar: Element, prefix: string, value: number) {
   bar.classList.add(`${prefix}-${value}`);
 }
 
-/// 1 列（1 行）の部品を新しく作る（並びは見本と同じ。縦棒は 値・棒・ラベル、横棒は ラベル・棒・値）。
+/// 1 列（1 行）の部品を新しく作る（並びは見本と同じ。縦棒・折れ線は 値・棒（点）・ラベル、横棒は ラベル・棒・値）。
 function newItem(doc: Document, kind: ChartKind): Element {
   const p = PARTS[kind];
   const item = doc.createElement("div");
   item.className = p.item;
-  const order = kind === "chart" ? [p.value, p.bar, p.label] : [p.label, p.bar, p.value];
+  const order = kind === "hbars" ? [p.label, p.bar, p.value] : [p.value, p.bar, p.label];
   for (const cls of order) {
     const el = doc.createElement(cls === p.bar ? "div" : "p");
     el.className = cls;
@@ -222,7 +236,7 @@ export function parseChartRows(value: unknown): ChartRow[] | null {
 export function parseChartData(value: unknown): ChartData | null {
   if (typeof value !== "object" || value === null) return null;
   const d = value as Record<string, unknown>;
-  if (d.kind !== "chart" && d.kind !== "hbars") return null;
+  if (!isKind(d.kind)) return null;
   const rows = parseChartRows(d.rows);
   return rows ? { kind: d.kind, rows } : null;
 }

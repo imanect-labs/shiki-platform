@@ -646,6 +646,72 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-35\b/);
 });
 
+test("折れ線グラフ: 点を線で結び、表で値を直すと点の高さが比に合い、縦棒に組み替えても値が残る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-line-chart").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const dots = canvas.locator(".line-dot");
+  await expect(dots).toHaveCount(5, { timeout: 10_000 });
+  await expect(page.getByTestId("slide-relayout")).toBeEnabled();
+
+  // 各点から引いた線分の終わりが、次の点の中心に届く（最後の点からは引かない）。値の文字は線分に掛からない。
+  const geometry = () =>
+    dots.evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        const center = { x: r.left + r.width / 2, y: r.top };
+        const seg = getComputedStyle(el, "::before");
+        const value = el.parentElement!.querySelector(".line-value")!.getBoundingClientRect();
+        if (seg.content === "none") return { center, end: null, value: value.bottom };
+        const [a, b] = (/matrix\(([^)]+)\)/.exec(seg.transform)?.[1] ?? "1,0").split(",").map(Number);
+        // 線分は点の縁（半径 9px）から次の点の縁まで。キャンバスは縮めて描くので、その比を掛ける。
+        const k = el.closest("section")!.getBoundingClientRect().height / 720;
+        const len = (parseFloat(seg.width) + 18) * k;
+        return { center, end: { x: center.x + a * len, y: center.y + b * len }, value: value.bottom };
+      }),
+    );
+  await expect(async () => {
+    const g = await geometry();
+    for (let i = 0; i < g.length - 1; i++) {
+      expect(Math.abs(g[i].end!.x - g[i + 1].center.x)).toBeLessThan(2);
+      expect(Math.abs(g[i].end!.y - g[i + 1].center.y)).toBeLessThan(2);
+      expect(g[i].value).toBeLessThan(g[i].center.y - 8);
+    }
+    expect(g[g.length - 1].end).toBeNull();
+    // 値が大きい点ほど上にある（2021年 120万人 → 2025年 470万人）。
+    expect(g[0].center.y).toBeGreaterThan(g[4].center.y);
+  }).toPass({ timeout: 10_000 });
+
+  // 値の文字を選んでも図の操作が開き、表で値を直すと点の高さが値の比（470 が最大）に合う。
+  await expect(async () => {
+    await canvas.locator(".line-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  const sheet = page.getByTestId("slide-chart-data");
+  await expect(sheet.getByRole("columnheader", { name: "高さ" })).toBeVisible();
+  const values = sheet.getByTestId("slide-chart-data-value");
+  await expect(values).toHaveCount(5);
+  await expect(values.nth(4)).toHaveValue("470万人");
+  await values.nth(0).fill("47万人");
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expect(dots.nth(0)).toHaveClass(/\bh-10\b/);
+  await expect(canvas.locator(".line-value").nth(0)).toHaveText("47万人");
+
+  // 縦棒に組み替えると、項目・値・長さ・強調の印がそのまま棒になる。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-chart").click();
+  await expect(canvas.locator(".chart-bar")).toHaveCount(5, { timeout: 10_000 });
+  await expect(canvas.locator(".chart-bar").nth(0)).toHaveClass(/\bh-10\b/);
+  await expect(canvas.locator(".chart-value").nth(0)).toHaveText("47万人");
+  await expect(canvas.locator(".chart-col").nth(4)).not.toHaveClass(/\bdim\b/);
+  await expect(canvas.locator(".chart-col").nth(0)).toHaveClass(/\bdim\b/);
+});
+
 test("バーのデッキ名を押すとその場で名前を変えられ、Escape で取り消せる", async ({ page }) => {
   await newDeck(page);
   const title = page.getByTestId("slide-title");

@@ -1,10 +1,10 @@
-/// 図の部品（棒グラフ・工程表）の値の読み書き（砂箱側）。
+/// 図の部品（棒グラフ・折れ線・工程表）の値の読み書き（砂箱側）。
 ///
 /// 値は style ではなくクラスが持つ（design.ts の chartCss が h-/w- を 5% 刻み、from-/span- を
 /// 12 列で生成する）。ここでは選択要素から対象の部品を探し、クラスを差し替えるだけにする。
 
 import type { Component } from "grapesjs";
-import { barsFor, type ChartData, readChart } from "../../src/lib/slides/chart-data";
+import { barsFor, CHART_KINDS, CHART_PARTS, type ChartData, readChart } from "../../src/lib/slides/chart-data";
 import type { FigureState } from "./bridge";
 
 const BAR_MIN = 5;
@@ -33,16 +33,18 @@ function setClassValue(cmp: Component, prefix: string, value: number) {
 const firstChild = (cmp: Component, cls: string): Component | null =>
   cmp.components().find((c: Component) => hasClass(c, cls)) ?? null;
 
-/// 選択要素が指す棒（縦棒の chart-bar は h-、横棒の hbar-fill は w-）。列ごと選んでも中の棒を指す。
+const PARTS = CHART_KINDS.map((k) => CHART_PARTS[k]);
+
+/// 選択要素が指す棒（縦棒の chart-bar・折れ線の line-dot は h-、横棒の hbar-fill は w-）。列ごと
+/// 選んでも、列の中の部品（値・項目名）を選んでも、その列の棒を指す。
 function barOf(cmp: Component): { bar: Component; prefix: "h" | "w" } | null {
-  if (hasClass(cmp, "chart-bar")) return { bar: cmp, prefix: "h" };
-  if (hasClass(cmp, "hbar-fill")) return { bar: cmp, prefix: "w" };
-  const col = hasClass(cmp, "chart-col") ? cmp : hasClass(cmp, "hbar") ? cmp : cmp.parent();
-  if (!col) return null;
-  const vbar = hasClass(col, "chart-col") ? firstChild(col, "chart-bar") : null;
-  if (vbar) return { bar: vbar, prefix: "h" };
-  const hbar = hasClass(col, "hbar") ? firstChild(col, "hbar-fill") : null;
-  return hbar ? { bar: hbar, prefix: "w" } : null;
+  for (const p of PARTS) {
+    if (hasClass(cmp, p.bar)) return { bar: cmp, prefix: p.prefix };
+    const col = hasClass(cmp, p.item) ? cmp : cmp.parent();
+    const bar = col && hasClass(col, p.item) ? firstChild(col, p.bar) : null;
+    if (bar) return { bar, prefix: p.prefix };
+  }
+  return null;
 }
 
 /// 選択要素が工程表の帯（gantt-row の子で、行見出しでないもの）なら返す。
@@ -52,11 +54,11 @@ function ganttCellOf(cmp: Component): Component | null {
   return cmp;
 }
 
-/// 選択要素を含むグラフ（chart / hbars）。
+/// 選択要素を含むグラフ（chart / line-chart / hbars）。
 function chartOf(cmp: Component): Component | null {
   let at: Component | undefined = cmp;
   for (let i = 0; at && i < 4; i++, at = at.parent()) {
-    if (hasClass(at, "chart") || hasClass(at, "hbars")) return at;
+    if (CHART_KINDS.some((k) => hasClass(at as Component, k))) return at;
   }
   return null;
 }
@@ -105,9 +107,9 @@ function readChartOf(chart: Component): ChartData | null {
 /// 選択要素を含むグラフ（データシートの書き戻し先）。
 export const chartOfSelection = (cmp: Component): Component | null => chartOf(cmp);
 
-/// グラフの値の文字（chart-value / hbar-value）か。
+/// グラフの値の文字（chart-value / line-value / hbar-value）か。
 export const isFigureValue = (cmp: Component): boolean =>
-  (hasClass(cmp, "chart-value") || hasClass(cmp, "hbar-value")) && chartOf(cmp) !== null;
+  PARTS.some((p) => hasClass(cmp, p.value)) && chartOf(cmp) !== null;
 
 export function readFigure(cmp: Component): FigureState | null {
   const bar = barOf(cmp);
@@ -149,12 +151,14 @@ export function stepFigure(cmp: Component, by: { bar?: number; from?: number; sp
 /// グラフの各列の棒と、数値の比から決めた長さ。値が読めない・負・単位が揃わない（万円と億円など）
 /// 列が 1 つでもあれば null（一部だけ揃えて誤った比を描かない）。
 function fitPlan(chart: Component): { bar: Component; prefix: "h" | "w"; value: number }[] | null {
-  const vertical = hasClass(chart, "chart");
-  const prefix = vertical ? "h" : "w";
-  const cols = chart.components().filter((c: Component) => hasClass(c, vertical ? "chart-col" : "hbar"));
+  const kind = CHART_KINDS.find((k) => hasClass(chart, k));
+  if (!kind) return null;
+  const p = CHART_PARTS[kind];
+  const prefix = p.prefix;
+  const cols = chart.components().filter((c: Component) => hasClass(c, p.item));
   const rows = cols.map((col: Component) => ({
-    bar: firstChild(col, vertical ? "chart-bar" : "hbar-fill"),
-    text: firstChild(col, vertical ? "chart-value" : "hbar-value")?.getEl()?.textContent ?? "",
+    bar: firstChild(col, p.bar),
+    text: firstChild(col, p.value)?.getEl()?.textContent ?? "",
   }));
   if (rows.some((r) => !r.bar)) return null;
   const values = barsFor(rows.map((r) => r.text));
@@ -162,7 +166,7 @@ function fitPlan(chart: Component): { bar: Component; prefix: "h" | "w"; value: 
   return rows.map((r, i) => ({ bar: r.bar as Component, prefix, value: values[i] }));
 }
 
-/// グラフの棒の長さを、各列の数値（chart-value / hbar-value）の比に合わせる（最大 = 100・5% 刻み）。
+/// グラフの棒の長さ（折れ線は点の高さ）を、各列の数値（chart-value など）の比に合わせる（最大 = 100・5% 刻み）。
 export function fitFigure(cmp: Component): boolean {
   const chart = chartOf(cmp);
   const plan = chart ? fitPlan(chart) : null;

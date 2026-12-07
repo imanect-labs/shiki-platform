@@ -772,8 +772,14 @@ const CHART_STEPS = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
 const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
 /// 縦棒の 100% の高さ（px）。
 const CHART_BAR_MAX = 240;
+/// 折れ線の点の直径（px）。
+const LINE_DOT = 18;
+/// 折れ線の値の文字の幅の半分の目安（px）。値を線分に掛からない高さへ持ち上げるときに使う。
+const LINE_LABEL_HALF = 44;
+/// 折れ線の列の数として数える範囲（列の幅を求める。データシートの上限 8 より広く取る）。
+const LINE_COUNTS = Array.from({ length: 16 }, (_, i) => i + 1);
 
-/// 図の部品（縦棒・横棒・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
+/// 図の部品（縦棒・折れ線・横棒・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
 /// 方針・テーマ追従・編集キャンバスで崩れない）。棒は地だけの要素なので、pptx でもそのまま図形になる。
 /// 角は立てる（pptx の角丸は 4 隅一律で、片側だけの丸みを再現できない）。
 function chartCss(r: string, bodyLast: string): string {
@@ -805,8 +811,59 @@ ${r} .chart-col > .chart-label {
 }
 ${each(CHART_STEPS, (n) => `${r} .chart-bar.h-${n} { height: calc(var(--chart-max) * ${n / 100}); }`)}
 ${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-bar: calc(var(--chart-max) * ${n / 100}); }`)}
+/* 折れ線（連続的な推移）。列の組み方は縦棒と同じで、棒の代わりに点（line-dot）を値の高さに置く。
+   点は列の幅いっぱい・高さ 0 の要素で、その中央に円（::after）を描き、次の列の点までの線分（::before）を
+   引く。高さはクラス（h-N）から列の変数に写し、前後の列の高さは隣の列のクラスから読む（style を書かせない）。
+   列の幅はグラフを幅のコンテナにして 100cqi ÷ 列の数で求め、線分の長さと傾きは列の幅と高さの差から決める。
+   線分は円の縁で止め、白抜きの点（dim）の中を線が通らないようにする。 */
+${r} .line-chart {
+  --chart-max: ${CHART_BAR_MAX}px; --n: 1; --col-w: calc(100cqi / var(--n));
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto;
+  margin: 0 0 16px; container-type: inline-size;
+}
+${each(LINE_COUNTS, (n) => `${r} .line-chart:has(> .line-col:nth-child(${n}):last-child) { --n: ${n}; }`)}
+${r} .line-col {
+  --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * var(--h) / 100);
+  grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
+  justify-items: center; min-width: 0;
+}
+${r} .line-col:first-child { --prev: var(--h); }
+${r} .line-col:last-child { --next: var(--h); }
+${r} .line-col > * { grid-row: 1; grid-column: 1; align-self: end; }
+/* 値は点の上に置く。隣の点が高いと、点から上る線分が値の文字に掛かる（谷の点）。そこで、文字の端
+   （中央から ${LINE_LABEL_HALF}px）での線分の高さを、急な側の傾き（tan(atan2(高さの差, 列の幅))）から求め、
+   その上まで値を持ち上げる。 */
+${r} .line-value {
+  --rise: calc(var(--chart-max) * max(0, var(--prev) - var(--h), var(--next) - var(--h)) / 100);
+  margin: 0 0 calc(var(--line-y) + max(${LINE_DOT / 2 + 12}px, tan(atan2(var(--rise), var(--col-w))) * ${LINE_LABEL_HALF}px + 8px));
+  font-family: var(--slide-font-heading); font-size: 22px;
+  font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
+}
+${r} .line-dot { justify-self: stretch; position: relative; height: 0; margin: 0 0 var(--line-y); }
+${r} .line-dot::after {
+  content: ""; position: absolute; box-sizing: border-box; left: calc(50% - ${LINE_DOT / 2}px); top: -${LINE_DOT / 2}px;
+  width: ${LINE_DOT}px; height: ${LINE_DOT}px; border-radius: 50%; background: var(--slide-accent);
+  border: 3px solid var(--slide-accent);
+}
+${r} .line-dot::before {
+  --dy: calc(var(--chart-max) * (var(--h) - var(--next)) / 100);
+  content: ""; position: absolute; left: 50%; top: -2px; height: 4px; border-radius: 2px;
+  width: calc(hypot(var(--col-w), var(--dy)) - ${LINE_DOT}px); background: var(--slide-accent);
+  transform-origin: 0 50%; transform: rotate(atan2(var(--dy), var(--col-w))) translateX(${LINE_DOT / 2}px);
+}
+${r} .line-col:last-child > .line-dot::before { content: none; }
+${r} .line-col > .line-label {
+  grid-row: 2; grid-column: 1; align-self: stretch; justify-self: stretch; margin: 0; padding-top: 10px;
+  border-top: 2px solid var(--slide-border); font-size: 16px; line-height: 1.5; text-align: center;
+  color: var(--slide-muted);
+}
+${each(CHART_STEPS, (n) => `${r} .line-col:has(> .line-dot.h-${n}) { --h: ${n}; }`)}
+${each(CHART_STEPS, (n) => `${r} .line-col:has(+ .line-col > .line-dot.h-${n}) { --next: ${n}; }`)}
+${each(CHART_STEPS, (n) => `${r} .line-col:has(> .line-dot.h-${n}) + .line-col { --prev: ${n}; }`)}
+${r} .line-col.dim > .line-dot::after { background: transparent; }
+${r} .line-col.dim > .line-value { color: var(--slide-muted); }
 /* 見出しの下にリード文があるときは棒を低くし、結論の帯と注記の分を残す（帯が下余白まで押し出されていた）。 */
-${r} .layout-content > .lead ~ .chart { --chart-max: ${CHART_BAR_MAX - 48}px; }
+${r} .layout-content > .lead ~ :is(.chart, .line-chart) { --chart-max: ${CHART_BAR_MAX - 48}px; }
 /* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。ラベルと値の列幅は全行で共有し
    （subgrid）、中身の幅に合わせる。固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた。 */
 ${r} .hbars {
@@ -823,7 +880,7 @@ ${r} .hbar-value {
   color: var(--slide-heading); text-align: right; white-space: nowrap;
 }
 ${each(CHART_STEPS, (n) => `${r} .hbar-fill.w-${n} { width: ${n}%; }`)}
-${r} :is(.chart-value, .hbar-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
+${r} :is(.chart-value, .hbar-value, .line-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
 ${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
 ${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-muted); }
