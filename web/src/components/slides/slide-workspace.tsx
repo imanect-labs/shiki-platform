@@ -38,6 +38,7 @@ import {
   setSlideBackground,
 } from "@/lib/slides-doc";
 import { safeBackground, SLIDE_HEIGHT, SLIDE_WIDTH, slideSurface } from "@/lib/slides/design";
+import { layoutOf } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
 
 /// プレゼン・エクスポートの開閉（クロームから開くため親が持つ）。
@@ -152,6 +153,27 @@ export function SlideWorkspace({
     currentSlide: React.useCallback(() => selectedRef.current, []),
   });
   const selectedIndex = selected ? slides.findIndex((s) => s.id === selected.id) : -1;
+  // レイアウトの一覧の印。選んだ直後は選んだものに付ける。組み直しは図表・表をそのまま持ち越すので、
+  // HTML からの推定（layoutOf）では 表と内訳表・白紙と見出しと箇条書き などを見分けられない。
+  // 選んだ後の HTML の推定が変わらない間だけ、選んだものを優先する（取り消し・編集で形が変われば推定に戻る）。
+  const [picked, setPicked] = React.useState<{
+    id: string;
+    layout: string;
+    /// 選んだ時点の HTML（組み直した HTML が届くまでは、選んだものを印にする）。
+    before: string;
+    /// 組み直した HTML の推定（届くまでは undefined）。
+    after?: string | null;
+  } | null>(null);
+  if (picked && picked.after === undefined && selected?.id === picked.id && selected.html !== picked.before) {
+    setPicked({ ...picked, after: layoutOf(selected.html) });
+  }
+  const detectedLayout = selected ? layoutOf(selected.html) : null;
+  const currentLayout =
+    picked &&
+    selected?.id === picked.id &&
+    (selected.html === picked.before ? picked.after === undefined : detectedLayout === picked.after)
+      ? picked.layout
+      : detectedLayout;
 
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
@@ -323,6 +345,8 @@ export function SlideWorkspace({
             slideBg={slideBg}
             onSlideBgChange={(color) => selected && setSlideBackground(doc, selected.id, color)}
             hasSlide={Boolean(selected)}
+            currentLayout={currentLayout}
+            onRelayout={(layout) => selected && setPicked({ id: selected.id, layout, before: selected.html })}
             image={{
               fromDrive: () => imageInsert.pickFromDrive(),
               fromComputer: () => imageInsert.pickFromComputer(),

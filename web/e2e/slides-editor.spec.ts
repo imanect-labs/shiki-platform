@@ -280,8 +280,12 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
     .frameLocator("iframe.gjs-frame");
   await expect(canvas.locator("ul > li")).toHaveCount(3, { timeout: 20_000 });
 
-  // 3 つのカードへ: 箇条書きの各項目がカードの見出しになり、上見出し・見出し・リード・注記はそのまま残る。
+  // 一覧では、いまのレイアウト（見出しと箇条書き）にだけ印が付く。
   await page.getByTestId("slide-relayout").click();
+  await expect(page.getByTestId("slide-relayout-content")).toHaveAttribute("aria-current", "true");
+  await expect(page.locator('[data-testid="slide-relayout-gallery"] [aria-current]')).toHaveCount(1);
+
+  // 3 つのカードへ: 箇条書きの各項目がカードの見出しになり、上見出し・見出し・リード・注記はそのまま残る。
   await page.getByTestId("slide-relayout-cards").click();
   await expect(canvas.locator(".card h3")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
   await expect(canvas.locator(".card h3 strong")).toHaveText("属人化");
@@ -294,6 +298,11 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
   await expect(page.frameLocator('[data-testid="slide-frame"] iframe').first().locator(".card")).toHaveCount(3, {
     timeout: 20_000,
   });
+  // 組み直した後は、印もカードのレイアウトへ移る。
+  await page.getByTestId("slide-relayout").click();
+  await expect(page.getByTestId("slide-relayout-cards")).toHaveAttribute("aria-current", "true");
+  await expect(page.getByTestId("slide-relayout-content")).not.toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Escape");
 
   // 元に戻すで、1 回で元のレイアウトに戻る。
   await page.getByTestId("slide-undo").click();
@@ -305,6 +314,21 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
   await page.getByTestId("slide-relayout-section").click();
   await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
   await expect(canvas.locator("section.layout-section li")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
+
+  // 白紙へ: 見出しと項目は持ち越すので HTML だけなら「見出しと箇条書き」に見えるが、印は選んだ白紙に付く
+  // （組み直した HTML が届く前に開き直しても、届いた後でも同じ）。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-blank").click();
+  await page.getByTestId("slide-relayout").click();
+  await expect(page.getByTestId("slide-relayout-blank")).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Escape");
+  await expect(canvas.locator("section.layout-content li")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
+  await expect(
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("section.layout-content"),
+  ).toHaveCount(1, { timeout: 20_000 });
+  await page.getByTestId("slide-relayout").click();
+  await expect(page.getByTestId("slide-relayout-blank")).toHaveAttribute("aria-current", "true");
+  await expect(page.locator('[data-testid="slide-relayout-gallery"] [aria-current]')).toHaveCount(1);
 });
 
 /// 160×120 の赤い PNG（画像の挿入に使う）。

@@ -11,6 +11,7 @@
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   ChevronDown,
   Copy,
   Eye,
@@ -58,11 +59,14 @@ export function LayoutGallery({
   theme,
   onPick,
   testId = "slide-layout",
+  current = null,
 }: {
   theme: SlideTheme;
   onPick: (layout: SlideLayout) => void;
   /// テストの目印の接頭辞（一覧は `<testId>-gallery`・各項目は `<testId>-<id>`）。
   testId?: string;
+  /// いまのスライドのレイアウト（レイアウトの変更で印を付ける。新しいスライドの追加では無し）。
+  current?: string | null;
 }) {
   return (
     <div className="grid grid-cols-3 gap-2 md:grid-cols-4" data-testid={`${testId}-gallery`}>
@@ -71,16 +75,35 @@ export function LayoutGallery({
           key={l.id}
           type="button"
           onClick={() => onPick(l)}
+          aria-current={l.id === current ? "true" : undefined}
           className="group rounded-lg p-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid={`${testId}-${l.id}`}
         >
-          <SlideFrame
-            slide={{ id: l.id, html: layoutPreviewHtml(l), notes: "", bg: null, hidden: false }}
-            title={`${l.label} のレイアウト`}
-            theme={theme}
-            className="rounded-md shadow-none transition-shadow group-hover:shadow-sm"
-          />
-          <div className="mt-1 truncate px-0.5 text-xs text-foreground/80">{l.label}</div>
+          {/* いまのレイアウトはテーマの一覧と同じ印（枠とチェック）で示す。 */}
+          <div className="relative">
+            <SlideFrame
+              slide={{ id: l.id, html: layoutPreviewHtml(l), notes: "", bg: null, hidden: false }}
+              title={`${l.label} のレイアウト`}
+              theme={theme}
+              className={cn(
+                "rounded-md shadow-none transition-shadow group-hover:shadow-sm",
+                l.id === current && "ring-2 ring-primary ring-offset-2 ring-offset-popover",
+              )}
+            />
+            {l.id === current ? (
+              <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
+                <Check className="size-2.5" strokeWidth={3.5} aria-hidden />
+              </span>
+            ) : null}
+          </div>
+          <div
+            className={cn(
+              "mt-1 truncate px-0.5 text-xs",
+              l.id === current ? "font-medium text-foreground" : "text-foreground/80",
+            )}
+          >
+            {l.label}
+          </div>
         </button>
       ))}
     </div>
