@@ -1,6 +1,13 @@
 import { expect, test } from "@playwright/test";
 
-import { cleanupQueue, loginViaKeycloak, trackCreatedResources, uniqueName } from "./helpers";
+import {
+  cleanupQueue,
+  createFolderApi,
+  loginViaKeycloak,
+  trackCreatedResources,
+  trashFolderApi,
+  uniqueName,
+} from "./helpers";
 
 // 作ったスライド（ドライブのトップ）を片付ける（BUG-126）。別のコンテキストで作るテストは、コンテキストを閉じる前に
 // 片付ける（閉じた後は片付けの要求を送れない）。落ちたテストの分はテストの後に片付ける。
@@ -759,6 +766,63 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
     expect(Math.abs(one.ratio - 4 / 3)).toBeLessThan(0.03);
     expect(one.inside).toBe(true);
   }
+});
+
+test("ドライブから選ぶときは画像を中身の見えるタイルで並べ、選んだ画像が入る", async ({ page }) => {
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  // デッキを専用のフォルダに置く（スライドから上げた画像はデッキと同じフォルダに入る）。
+  const folderName = uniqueName("slides-picker");
+  const folder = await createFolderApi(page, folderName);
+  cleanup.add(() => trashFolderApi(page, folder));
+  const id = await page.evaluate(
+    async ({ name, parent }) => {
+      const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+      const res = await fetch("/api/slides", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({
+          parent_id: parent,
+          name,
+          content: {
+            version: 1,
+            slides: [{ id: crypto.randomUUID(), html: '<section class="layout-content"><h2>写真</h2><p>説明</p></section>' }],
+          },
+        }),
+      });
+      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+      return ((await res.json()) as { id: string }).id;
+    },
+    { name: `${uniqueName("slides-picker")}.slide`, parent: folder },
+  );
+  await page.goto(`/slides/${id}`);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("p")).toHaveText("説明", { timeout: 20_000 });
+  await canvas.locator("p").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-image").click();
+  await page.getByTestId("slide-insert-image-upload").click();
+  await (await chooser).setFiles({ name: "選ぶ写真.png", mimeType: "image/png", buffer: RED_PNG });
+  const imgs = canvas.locator("img[data-shiki-node]");
+  await expect(imgs).toHaveCount(1, { timeout: 20_000 });
+
+  // ドライブから選ぶ: フォルダはタイルで辿れ、画像は名前と一緒に中身（本人の権限で読んだ縮小画像）が見える。
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-image").click();
+  await page.getByTestId("slide-insert-image-drive").click();
+  const picker = page.getByRole("dialog", { name: "画像を選ぶ" });
+  await expect(picker.getByTestId("picker-grid")).toBeVisible();
+  await picker.getByRole("button", { name: folderName }).click();
+  const tile = picker.getByRole("button", { name: "選ぶ写真.png" });
+  await expect(tile.locator("img")).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  // 絵として読めている（CSP で止められたり、壊れた画像になったりしていない）。
+  await expect.poll(() => tile.locator("img").evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+  await tile.click();
+  await expect(picker).toBeHidden();
+  await expect(imgs).toHaveCount(2, { timeout: 20_000 });
+  await expect(imgs.nth(1)).toHaveAttribute("data-shiki-node", (await imgs.nth(0).getAttribute("data-shiki-node"))!);
 });
 
 test("写真のレイアウトは空の画像の枠を編集画面だけに見せ、枠へ入れた画像は枠を埋める", async ({ page }) => {

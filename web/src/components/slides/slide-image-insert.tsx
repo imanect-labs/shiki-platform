@@ -10,10 +10,11 @@
 import * as React from "react";
 
 import { DrivePicker } from "@/components/chat/drive-picker";
+import { NodeIcon } from "@/components/drive/primitives";
 import type { ImagePlace } from "@/components/slides/editor-bridge";
 import { toast } from "@/components/ui/use-toast";
 import { sniffImageType } from "@/lib/slides/drive-image-load";
-import { isDriveImageId } from "@/lib/slides/drive-images";
+import { isDriveImageId, useDriveImage } from "@/lib/slides/drive-images";
 import { StorageApiError, uploadNewFile, type NodeResponse } from "@/lib/storage";
 import { storageScopeGeneration } from "@/lib/user-storage";
 
@@ -231,6 +232,7 @@ export function useSlideImageInsert({
         title={mode.kind === "replace" ? "差し替える画像を選ぶ" : "画像を選ぶ"}
         description={mode.kind === "replace" ? "選んでいる画像と入れ替える画像を選んでください。" : "スライドに入れる画像を選んでください。"}
         accept={isImageNode}
+        renderPreview={(node) => <DriveImagePreview node={node} />}
         onSelect={(node) => {
           pickerClosedAt.current = Date.now();
           setPickerOpen(false);
@@ -276,4 +278,36 @@ export function useSlideImageInsert({
       inputRef.current?.click();
     },
   };
+}
+
+
+/// ピッカーのタイルに出す画像のサムネイル。画面に入っている（入りかけの）タイルだけを読み、外れたら使用を外す
+/// （大きなフォルダを開いて流し見しても、全部の画像を読みに行かない・覚え続けない）。読めなければファイルの記号を出す。
+function DriveImagePreview({ node }: { node: NodeResponse }) {
+  const ref = React.useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = React.useState(false);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // 一覧のスクロールの箱を基準にし、少し先の行まで読んでおく（スクロールで灰色の枠が続かない）。
+    const io = new IntersectionObserver((entries) => setVisible(entries.some((e) => e.isIntersecting)), {
+      root: el.closest("[data-picker-scroll]"),
+      rootMargin: "240px 0px",
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  const image = useDriveImage(visible ? node.id : null, "thumb");
+  return (
+    <span ref={ref} className="absolute inset-0 flex items-center justify-center" data-testid="picker-preview">
+      {image.state === "ok" ? (
+        // eslint-disable-next-line @next/next/no-img-element -- data URL（本人の権限で読んで縮めた画像）
+        <img src={image.url} alt="" className="size-full object-cover" draggable={false} />
+      ) : image.state === "error" ? (
+        <NodeIcon kind={node.kind} name={node.name} contentType={node.content_type} className="size-9 opacity-70" />
+      ) : (
+        <span className="size-full animate-pulse bg-muted" aria-hidden />
+      )}
+    </span>
+  );
 }
