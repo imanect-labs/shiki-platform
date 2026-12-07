@@ -121,6 +121,29 @@ async function expectCentered(page: Page, nodeId: string) {
     .toBeLessThanOrEqual(2);
 }
 
+/// 動きが止まった（2 フレーム続けて同じ）ときのキャンバスの表示位置・倍率（`.react-flow__viewport` の transform）。
+async function settledViewport(page: Page): Promise<string> {
+  let settled = "";
+  await expect
+    .poll(async () => {
+      settled = await page.evaluate(async () => {
+        const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+        const read = () => document.querySelector(".react-flow__viewport")?.getAttribute("style") ?? "";
+        const before = read();
+        await frame();
+        await frame();
+        return before === read() ? before : "";
+      });
+      return settled;
+    })
+    .not.toBe("");
+  return settled;
+}
+
+async function canvasWidth(page: Page): Promise<number> {
+  return page.locator(".react-flow").evaluate((el) => el.getBoundingClientRect().width);
+}
+
 async function saveFlow(page: Page) {
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByText(/保存しました/).first()).toBeVisible({ timeout: 15_000 });
@@ -335,6 +358,30 @@ test("モデル: 使えるモデルが無いときは、モデルの欄も判定
   // 組織が公開していないとは言わない（制限で外れた人にも当たる言い方）。
   await expect(panel.getByText(/公開してもらって/)).toHaveCount(0);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/workflow-decide-model-none-pc.png` });
+});
+
+test("キャンバス: ブロックを押した後に全体表示へ変えた表示は、パネルを閉じても画面の幅を変えても戻らない", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginViaKeycloak(page);
+  const id = await createLlmAndDecideFlow(page);
+  const panel = await openBlock(page, id);
+  // 押したブロックへは、パネルが開いて狭まった後の大きさで 1 回だけ合わせ直す。
+  await expectCentered(page, "ask");
+
+  // 利用者が全体表示に変えた後は、キャンバスの大きさが変わっても押したブロックへ戻さない。
+  const canvas = page.locator(".react-flow");
+  await canvas.getByRole("button", { name: "Fit View" }).click();
+  const fitted = await settledViewport(page);
+  const narrow = await canvasWidth(page);
+  await panel.getByRole("button", { name: "パネルを閉じる" }).click();
+  await expect(panel).toHaveCount(0);
+  await expect.poll(() => canvasWidth(page)).toBeGreaterThan(narrow);
+  expect(await settledViewport(page)).toBe(fitted);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect.poll(() => canvasWidth(page)).toBeLessThan(narrow + 328);
+  expect(await settledViewport(page)).toBe(fitted);
 });
 
 test("スマホ: 使える判定用のモデルが無いときも、設定のシートで管理者に相談するよう言う", async ({ browser, page }) => {

@@ -577,7 +577,7 @@ export function Canvas({
   // クリックで対象ノードへ気持ちよくズームイン/アウトする（要求仕様）。
   const zoomTo = React.useCallback(
     (id: string) =>
-      void fitView({
+      fitView({
         nodes: [{ id }],
         duration: 450,
         padding: 2.2,
@@ -588,19 +588,29 @@ export function Canvas({
   );
   // 押したブロック。押すと設定のパネルが開いてキャンバスが狭まるが、fitView は次の描画で走るため、
   // 狭まる前の幅で合わせることがある（どちらの幅になるかは描画の順番しだいで、隣のブロックがパネルの側へ
-  // はみ出したりしなかったりした）。キャンバスの大きさが変わったら、押したブロックへ今の大きさで合わせ直す。
-  // 利用者がキャンバスを動かした・空いた所を押した・ブロックを運んだら、もう追わない。
+  // はみ出したりしなかったりした・#1458）。押した直後にキャンバスの大きさが変わったら、1 回だけ今の大きさで
+  // 合わせ直す。合わせ直すのはその 1 回きりで、押した後のズームが終わった・選択を外した・利用者が動かした・
+  // ブロックを運んだら、もう合わせ直さない（後で全体表示や拡大縮小をした表示を、パネルを閉じたときや
+  // 画面の幅を変えたときに上書きしない）。
   const focused = React.useRef<string | null>(null);
   const canvasWidth = useStore((s) => s.width);
   const canvasHeight = useStore((s) => s.height);
   React.useEffect(() => {
     const id = focused.current;
-    if (id && getInternalNode(id)) zoomTo(id);
+    if (!id) return;
+    focused.current = null;
+    if (getInternalNode(id)) void zoomTo(id);
   }, [canvasWidth, canvasHeight, getInternalNode, zoomTo]);
+  React.useEffect(() => {
+    if (selection.kind === "none") focused.current = null;
+  }, [selection]);
   const onNodeClick = React.useCallback(
     (_: React.MouseEvent, node: RfNode) => {
       focused.current = node.id;
-      zoomTo(node.id);
+      // 押した後のズームが終わった（その間に大きさが変わらなかった＝パネルがもう開いていた）ら、合わせ直しの出番は無い。
+      void zoomTo(node.id).then(() => {
+        if (focused.current === node.id) focused.current = null;
+      });
     },
     [zoomTo],
   );
