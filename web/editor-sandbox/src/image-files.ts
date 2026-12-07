@@ -16,6 +16,8 @@ type Deps = {
   editable: () => boolean;
   /// 受け取ったファイル。`at` はドロップした位置の要素（貼り付けは null＝選択の位置）。
   files: (files: File[], at: Element | null) => void;
+  /// 外からファイルを運んでいる（受け口を見せる）・落とした（隠す）。運び続けている間は繰り返し呼ぶ。
+  dragging: (on: boolean) => void;
 };
 
 /// 外から運ばれてきたファイルか（キャンバスの中から始めたドラッグは除く）。
@@ -60,6 +62,7 @@ export function watchImageFiles(doc: Document, deps: Deps) {
       // 止めないとブラウザがファイルを開く（砂箱の画面がファイルに置き換わる）。
       e.preventDefault();
       e.dataTransfer.dropEffect = deps.editable() ? "copy" : "none";
+      if (deps.editable()) deps.dragging(true);
     },
     true,
   );
@@ -69,6 +72,7 @@ export function watchImageFiles(doc: Document, deps: Deps) {
       if (!carriesFiles(e.dataTransfer)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      deps.dragging(false);
       const files = Array.from(e.dataTransfer.files).slice(0, MAX_FILES);
       if (files.length === 0 || !deps.editable()) return;
       deps.files(files, doc.elementFromPoint(e.clientX, e.clientY));

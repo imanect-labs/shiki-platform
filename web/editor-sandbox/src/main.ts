@@ -327,8 +327,26 @@ function boot() {
     }
     for (const file of files) send({ type: "image:file", file, name: file.name.slice(0, 200) });
   };
+  // 外からファイルを運んでいる間は受け口を見せる。dragover は運んでいる間ずっと届くので、途切れたら
+  // （画面の外へ出た・やめた）少し待って隠す（dragleave は子要素の出入りでも届き、当てにならない）。
+  const dropCue = document.createElement("div");
+  dropCue.className = "shiki-drop";
+  dropCue.setAttribute("aria-hidden", "true");
+  dropCue.append(Object.assign(document.createElement("span"), { textContent: "ドロップして画像を入れる" }));
+  document.body.append(dropCue);
+  let cueTimer: number | null = null;
+  const dragging = (on: boolean) => {
+    if (cueTimer !== null) window.clearTimeout(cueTimer);
+    cueTimer = null;
+    if (!on) {
+      dropCue.removeAttribute("data-on");
+      return;
+    }
+    dropCue.setAttribute("data-on", "");
+    cueTimer = window.setTimeout(() => dragging(false), 250);
+  };
   // スライドの外の余白へ落としたファイルも受ける（受けないとブラウザが砂箱の画面でファイルを開く）。
-  watchImageFiles(document, { editable: () => editable, files: takeImageFiles });
+  watchImageFiles(document, { editable: () => editable, files: takeImageFiles, dragging });
   document.addEventListener("keydown", dismissOnEscape, true);
 
   /// getHtml はラッパ（body タグ）込みで返るため剥がす（スライド HTML は body 直下の断片）。
@@ -541,7 +559,7 @@ function boot() {
       true,
     );
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
-    watchImageFiles(doc, { editable: () => editable, files: takeImageFiles });
+    watchImageFiles(doc, { editable: () => editable, files: takeImageFiles, dragging });
     watchPaste(doc, { editable: () => editable, editingEl: () => editor.getEditing()?.getEl() ?? null });
     doc.addEventListener("compositionstart", () => (composing = true));
     doc.addEventListener("compositionend", () => {
