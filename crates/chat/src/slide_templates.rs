@@ -287,7 +287,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "工程表",
-        r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-6">上期</p><p class="from-7 span-6">下期</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-5 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-9 span-4">2カ月</p></div></div></section>"#,
+        r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">4〜6月</p><p class="from-4 span-3">7〜9月</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-2">4〜5月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-3 span-2">6〜7月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-5 span-2">8〜9月</p></div></div></section>"#,
     ),
     (
         "内訳表",

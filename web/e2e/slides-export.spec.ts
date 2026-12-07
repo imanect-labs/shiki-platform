@@ -573,7 +573,7 @@ test("工程表は最も右で終わるセルまでを幅いっぱいに描き�
   const row = (label: string, bar: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${bar}</div>`;
   await openDeck(page, "gantt-cols", [
     // 1カ月 = 1 列の 6 列。最後の帯は span を書かない（span-1 と同じ）。
-    `<section class="layout-content"><h2>半年</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">4〜6月</p><p class="from-4 span-3">7〜9月</p></div>${row("設計", '<p class="gantt-bar from-1 span-2">4〜5月</p>')}${row("展開", '<p class="gantt-bar from-6">9月</p>')}</div></section>`,
+    `<section class="layout-content"><h2>半年</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">4〜6月</p><p class="from-4 span-3">7〜9月</p></div>${row("設計", '<p class="gantt-bar from-1 span-2">4〜5月</p>')}${row("展開", '<p class="gantt-bar from-6">9月</p>')}</div><div class="gantt">${row("準備", '<p class="gantt-bar from-1 span-2">2週</p>')}${row("公開", '<p class="gantt-bar from-3">1週</p>')}</div></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const scale = canvas.locator(".gantt-scale");
@@ -588,6 +588,16 @@ test("工程表は最も右で終わるセルまでを幅いっぱいに描き�
   // 帯の長さは列の数に比例する（2 列の帯は 1 列の帯の 2 倍）。
   const first = await box(".gantt-bar.from-1");
   expect(Math.abs(first.width / last.width - 2)).toBeLessThan(0.05);
+
+  // 目盛りの無い工程表で、span を書かない帯がいちばん右で終わる → その帯が 3 列目として右端に届く。
+  const second = canvas.locator(".gantt").nth(1);
+  const [row2, a, b] = await Promise.all(
+    [second.locator(".gantt-row").first(), second.locator(".gantt-bar.from-1"), second.locator(".gantt-bar.from-3")].map(
+      async (l) => (await l.boundingBox())!,
+    ),
+  );
+  expect(Math.abs(b.x + b.width - (row2.x + row2.width))).toBeLessThan(2);
+  expect(Math.abs(a.width / b.width - 2)).toBeLessThan(0.05);
 });
 
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {

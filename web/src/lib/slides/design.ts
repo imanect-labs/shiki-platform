@@ -1056,7 +1056,7 @@ ${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--
 ${r} .gantt { --gantt-cols: 12; margin: 0 0 16px; }
 ${each(GANTT_COLS, (n) => `${r} .gantt:has(> .gantt-row > :is(${ganttEnds(n).join(", ")})) { --gantt-cols: ${n}; }`)}
 ${r} .gantt-row {
-  display: grid; grid-template-columns: 22% repeat(var(--gantt-cols), minmax(0, 1fr)); align-items: center;
+  display: grid; grid-template-columns: 22% repeat(var(--gantt-cols, 12), minmax(0, 1fr)); align-items: center;
   min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--slide-border);
 }
 ${r} .gantt-row > * { grid-row: 1; margin: 0; }
