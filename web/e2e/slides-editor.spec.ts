@@ -668,4 +668,33 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
   // 元に戻すと、前の大きさに戻る。
   await page.keyboard.press("Control+z");
   await expect.poll(async () => (await measure()).width).toBe(big.width);
+
+  // 極端に細長い画像（1×1920）でも、引いた後に幅が 0 になって消えない（入れた画像は選ばれている）。
+  for (const f of page.frames()) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
+      await f.evaluate(async () => {
+        const c = document.createElement("canvas");
+        c.width = 1;
+        c.height = 1920;
+        const g = c.getContext("2d")!;
+        g.fillStyle = "#1d4ed8";
+        g.fillRect(0, 0, 1, 1920);
+        const blob = await new Promise<Blob>((ok) => c.toBlob((b) => ok(b!), "image/png"));
+        const dt = new DataTransfer();
+        dt.items.add(new File([blob], "細長い.png", { type: "image/png" }));
+        document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+    }
+  }
+  const thin = canvas.locator("img[data-shiki-node]").nth(1);
+  await expect(thin).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  await drag("br", 300, 600);
+  await expect.poll(() => thin.evaluate((el: HTMLImageElement) => el.style.height !== "")).toBe(true);
+  const kept = await thin.evaluate((el: HTMLImageElement) => {
+    const sr = (el.closest("section") as HTMLElement).getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return { width: el.offsetWidth, inside: r.bottom <= sr.bottom + 1 };
+  });
+  expect(kept.width).toBeGreaterThanOrEqual(1);
+  expect(kept.inside).toBe(true);
 });

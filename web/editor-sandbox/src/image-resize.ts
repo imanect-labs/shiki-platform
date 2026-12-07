@@ -65,6 +65,8 @@ export function limitImageResize(editor: Editor) {
     // 小さくしすぎない下限より、置ける場所の上限を優先する（極端に細長い画像でもはみ出さない）。
     width = Math.max(width, MIN_SIDE * Math.max(1, ratio));
     width = Math.min(width, max.width, max.height * ratio);
-    updateStyle({ ...style, width: `${Math.round(width)}px`, height: `${Math.round(width / ratio)}px` });
+    // 上限で短い辺が 1px 未満になっても、0px に丸めて消さない（比はわずかに崩れても見えることを優先する）。
+    const side = (v: number) => `${Math.max(1, Math.round(v))}px`;
+    updateStyle({ ...style, width: side(width), height: side(width / ratio) });
   });
 }
