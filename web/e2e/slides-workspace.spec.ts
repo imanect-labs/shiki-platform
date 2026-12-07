@@ -808,6 +808,138 @@ test("折れ線グラフ: 点を線で結び、表で値を直すと点の高さ
   }).toPass({ timeout: 10_000 });
 });
 
+test("構成比: 片は値の割合で輪を分け、表で値を直すと割合と始まりが組み直り、横棒に組み替えても値が残る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-donut").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const slices = canvas.locator(".donut-slice");
+  await expect(slices).toHaveCount(4, { timeout: 10_000 });
+
+  // 各片の割合（--p）と始まり（--at）。片はどれも同じ正方形の輪で、凡例より左に重なる。
+  const read = () =>
+    slices.evaluateAll((els) =>
+      els.map((el) => {
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        const label = el.parentElement!.querySelector(".donut-label")!.getBoundingClientRect();
+        return {
+          p: Number(cs.getPropertyValue("--p")),
+          at: Number(cs.getPropertyValue("--at")),
+          box: { left: r.left, top: r.top, w: r.width, h: r.height },
+          labelLeft: label.left,
+        };
+      }),
+    );
+  const expectRing = async (p: number[], at: number[]) =>
+    expect(async () => {
+      const g = await read();
+      expect(g.map((s) => s.p)).toEqual(p);
+      expect(g.map((s) => s.at)).toEqual(at);
+      for (const s of g) {
+        expect(Math.abs(s.box.w - s.box.h)).toBeLessThan(1);
+        expect(Math.abs(s.box.left - g[0].box.left)).toBeLessThan(1);
+        expect(Math.abs(s.box.top - g[0].box.top)).toBeLessThan(1);
+        expect(s.box.left + s.box.w).toBeLessThan(s.labelLeft);
+      }
+    }).toPass({ timeout: 10_000 });
+  await expectRing([42, 27, 18, 13], [0, 42, 69, 87]);
+
+  // 片は 1 つだけ増減しない（合計が 100 に決まっている）ので、図の操作に長さの増減は出さない。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await expect(page.getByTestId("slide-figure-bar")).toHaveCount(0);
+  await expect(page.getByTestId("slide-figure-fit")).toHaveText("割合を数値に合わせる");
+  await page.getByTestId("slide-figure-data").click();
+  const sheet = page.getByTestId("slide-chart-data");
+  await expect(sheet.getByRole("columnheader", { name: "割合" })).toBeVisible();
+  const values = sheet.getByTestId("slide-chart-data-value");
+  await expect(values).toHaveCount(4);
+  await expect(sheet.getByTestId("slide-chart-data-total")).toHaveCount(0);
+
+  // % の合計が 100 でなければ知らせる（片は値の比で描く）。100 に揃えると消える。
+  await values.nth(0).fill("60%");
+  await expect(sheet.getByTestId("slide-chart-data-total")).toHaveText("値の合計が 118% です。割合は値の比で描きます");
+  await values.nth(0).fill("50%");
+  await values.nth(1).fill("25%");
+  await values.nth(2).fill("15%");
+  await values.nth(3).fill("10%");
+  await expect(sheet.getByTestId("slide-chart-data-total")).toHaveCount(0);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expectRing([50, 25, 15, 10], [0, 50, 75, 90]);
+  await expect(slices.nth(0)).not.toHaveClass(/\bat-/);
+  await expect(canvas.locator(".donut-value").nth(0)).toHaveText("50%");
+
+  // 横棒に組み替えると、棒の長さは値の比（最大 = 100）で決め直し、値・項目名・強調の印は残る。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-hbars").click();
+  const fills = canvas.locator(".hbar-fill");
+  await expect(fills).toHaveCount(4, { timeout: 10_000 });
+  for (const [i, w] of [100, 50, 30, 20].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+  await expect(canvas.locator(".hbar-value").nth(1)).toHaveText("25%");
+  await expect(canvas.locator(".hbar").nth(0)).not.toHaveClass(/\bdim\b/);
+  await expect(canvas.locator(".hbar").nth(1)).toHaveClass(/\bdim\b/);
+
+  // 構成比に戻すと、割合と始まりを値から決め直す。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-donut").click();
+  await expect(slices).toHaveCount(4, { timeout: 10_000 });
+  await expectRing([50, 25, 15, 10], [0, 50, 75, 90]);
+
+  // 小さい値は少なくとも 1% にし、丸めても値の大小と片の大小は入れ替わらない。0 の行は片を持たない。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (const [i, v] of ["97.5%", "1.6%", "0.9%", "0%"].entries()) await values.nth(i).fill(v);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expectRing([97, 2, 1, 0], [0, 97, 99, 0]);
+  await expect(slices.nth(3)).not.toHaveClass(/\b(p|at)-\d/);
+
+  // `.5` は 0.5 と読む（% の合計は 1 なので知らせる）。全角のマイナスは負の値として割合を決め直さない。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (const [i, v] of [".5%", ".25%", ".125%", "－２０%"].entries()) await values.nth(i).fill(v);
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
+  await values.nth(3).fill(".125%");
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  await expect(sheet.getByTestId("slide-chart-data-total")).toHaveText("値の合計が 1% です。割合は値の比で描きます");
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expectRing([50, 25, 13, 12], [0, 50, 75, 88]);
+
+  // 値をすべて 0 にすると割合を決められないので、理由を示して反映させない（文字だけを 0 にしない）。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (let i = 0; i < 4; i++) await values.nth(i).fill("0%");
+  await expect(sheet.getByTestId("slide-chart-data-zero")).toBeVisible();
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  await expect(sheet.getByTestId("slide-chart-data-apply")).toBeDisabled();
+  // ⌘/Ctrl+Enter の反映も止める。
+  await values.nth(3).press("Control+Enter");
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(canvas.locator(".donut-value").nth(0)).toHaveText(".5%");
+  await expectRing([50, 25, 13, 12], [0, 50, 75, 88]);
+});
+
 test("スライドの追加・並べ替え・削除・テーマは ⌘Z で戻り ⇧⌘Z でやり直せ、キャンバスの文字の編集と新しい順に戻る", async ({
   page,
 }) => {

@@ -100,8 +100,9 @@ export function FigureControl({
   }, [inFigure]);
   const from = figure?.from ?? null;
   const span = figure?.span ?? null;
-  // 折れ線は棒ではなく点の高さで値を描く。
-  const line = figure?.data?.kind === "line-chart";
+  // 折れ線は棒ではなく点の高さで、構成比は片の割合で値を描く。
+  const kind = figure?.data?.kind;
+  const line = kind === "line-chart";
   return (
     <>
       <Popover open={open && figure !== null} onOpenChange={setOpen}>
@@ -199,12 +200,14 @@ export function FigureControl({
               data-testid="slide-figure-fit"
             >
               <Ruler className="size-3.5" aria-hidden />
-              {line ? "点の高さを数値の比に合わせる" : "棒を数値の比に合わせる"}
+              {line ? "点の高さを数値の比に合わせる" : kind === "donut" ? "割合を数値に合わせる" : "棒を数値の比に合わせる"}
             </Button>
           ) : null}
           {figure?.fit && !figure.fittable ? (
             <p className="text-xs text-pretty text-muted-foreground" data-testid="slide-figure-fit-hint">
-              値が読めない列、負の値、単位の違う列があると合わせられません
+              {kind === "donut"
+                ? "値が読めない行、負の値、単位の違う行があるか、合計が 0 だと合わせられません"
+                : `値が読めない${kind === "hbars" ? "行" : "列"}、負の値、単位の違う${kind === "hbars" ? "行" : "列"}があると合わせられません`}
             </p>
           ) : null}
         </PopoverContent>
