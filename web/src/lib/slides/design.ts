@@ -766,6 +766,11 @@ ${r} .layout-content > .agenda${bodyLast} { flex: 1 1 auto; display: flex; flex-
 ${r} .layout-content > .agenda${bodyLast} > li { flex: 1 1 0; max-height: 128px; padding: 0; font-size: 28px; }
 ${r} .layout-content > .agenda${bodyLast} > li:first-child { border-top: 1px solid var(--slide-border); }
 ${r} .layout-content > .agenda${bodyLast} .agenda-num { font-size: 44px; }
+/* 3 項目以下では、128px までの行では下の 4 割が空いていた。行の高さの上限を 200px に上げ（3 項目なら残りを 3 等分、
+   2 項目なら 200px ずつ）、番号を大きくして面を埋める。章名は見出し（32px）より大きくしない。
+   1 項目の目次は 1 行のままで下が空くが、AI の指針では 1 章なら目次を置かない。 */
+${r} .layout-content > .agenda${bodyLast}:not(:has(> li:nth-child(4))) > li { max-height: 200px; font-size: 30px; }
+${r} .layout-content > .agenda${bodyLast}:not(:has(> li:nth-child(4))) .agenda-num { font-size: 56px; }
 ${r} .tag { display: inline-block; font-size: 13px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
 ${r} .quote-by { font-size: 16px; color: var(--slide-muted); margin: 0; }
 ${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 12px; line-height: 1.6; color: var(--slide-muted); margin: 0; }
