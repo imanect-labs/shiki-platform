@@ -238,6 +238,50 @@ function quoteFit(section: Element): SlideFit {
   });
 }
 
+/// 本文スライドの、見出しで始まる段だけの段組を淡い地の箱にしてよいか（1 = 箱にする）。箱は内側の余白の分だけ
+/// 文の幅が狭まり行が増えるので、見出し・導入文・段の中身を見積もって、箱にしても下端に収まるときだけ箱にする。
+/// 段組は本文の最後（後ろは注記だけ）、段は 2〜4 つで、どれも地の無い div が h3 で始まり、段落・箇条・小見出しだけを持つ。
+function contentColsFit(section: Element): SlideFit {
+  const kids = Array.from(section.children).filter((c) => !isFootnote(c));
+  if (!kids.every(plainStyle)) return 0;
+  let h = 0;
+  let i = 0;
+  if (kids[i]?.classList.contains("eyebrow")) {
+    const t = inlineText(kids[i]);
+    if (t === null) return 0;
+    h += lines(t, CONTENT_WIDTH, 14 * 1.1, true) * 14 * 1.8 + 16;
+    i++;
+  }
+  if (kids[i]?.tagName !== "H2") return 0;
+  const title = inlineText(kids[i]);
+  if (title === null) return 0;
+  h += lines(title, CONTENT_WIDTH, 32, true) * 32 * 1.4 + 32;
+  i++;
+  if (kids[i]?.classList.contains("lead")) {
+    const t = inlineText(kids[i]);
+    if (t === null) return 0;
+    h += lines(t, Math.min(CONTENT_WIDTH, 62 * 18), 18) * 18 * 1.8 + 20;
+    i++;
+  }
+  const cols = kids[i];
+  if (!cols || i !== kids.length - 1 || cols.tagName !== "DIV" || cols.className !== "cols") return 0;
+  const columns = Array.from(cols.children);
+  if (columns.length < 2 || columns.length > 4) return 0;
+  // 段の幅（間 40px）から、箱の左右の余白 24×2 と罫 1×2 を除いた幅。3 段以上は字が 16px になる。
+  const width = (CONTENT_WIDTH - 40 * (columns.length - 1)) / columns.length - 50;
+  const font = columns.length >= 3 ? 16 : 18;
+  let tallest = 0;
+  for (const col of columns) {
+    if (col.tagName !== "DIV" || col.getAttribute("class") || col.firstElementChild?.tagName !== "H3") return 0;
+    const body = bodyHeight(Array.from(col.children), width, font);
+    if (body === null) return 0;
+    tallest = Math.max(tallest, body);
+  }
+  // 箱の上罫 3・上の余白 24・下の余白 20・下の罫 1。
+  h += tallest + 48;
+  return h <= limit(Array.from(section.children).filter(isFootnote), CONTENT_WIDTH) ? 1 : 0;
+}
+
 /// スライドの HTML から、字を大きくする段を決める。対象外のレイアウト・見積もれない中身は 0。
 export function slideFit(html: string, doc: Document | undefined = globalThis.document): SlideFit {
   if (!doc) return 0;
@@ -251,6 +295,7 @@ export function slideFit(html: string, doc: Document | undefined = globalThis.do
   if (section.classList.contains("layout-split")) return splitFit(section);
   if (section.classList.contains("layout-message")) return messageFit(section);
   if (section.classList.contains("layout-quote")) return quoteFit(section);
+  if (section.classList.contains("layout-content")) return contentColsFit(section);
   return 0;
 }
 
