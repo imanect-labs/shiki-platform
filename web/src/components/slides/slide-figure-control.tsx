@@ -77,8 +77,8 @@ function Stepper({
   );
 }
 
-/// 図の部品（棒グラフ・工程表）の値。選んだ棒の長さ、工程表の帯の開始・期間、
-/// グラフ全体の棒を数値の比に合わせる操作をまとめる。図の外を選んでいるときは押せない。
+/// 図の部品（棒グラフ・折れ線・工程表）の値。選んだ棒の長さ（折れ線は点の高さ）、工程表の帯の開始・期間、
+/// グラフ全体の棒（点）を数値の比に合わせる操作をまとめる。図の外を選んでいるときは押せない。
 export function FigureControl({
   figure,
   controller,
@@ -100,6 +100,8 @@ export function FigureControl({
   }, [inFigure]);
   const from = figure?.from ?? null;
   const span = figure?.span ?? null;
+  // 折れ線は棒ではなく点の高さで値を描く。
+  const line = figure?.data?.kind === "line-chart";
   return (
     <>
       <Popover open={open && figure !== null} onOpenChange={setOpen}>
@@ -152,7 +154,7 @@ export function FigureControl({
           ) : null}
           {figure?.bar != null ? (
             <Stepper
-              label="棒の長さ"
+              label={line ? "点の高さ" : "棒の長さ"}
               value={figure.bar}
               display={`${figure.bar}%`}
               min={5}
@@ -197,7 +199,7 @@ export function FigureControl({
               data-testid="slide-figure-fit"
             >
               <Ruler className="size-3.5" aria-hidden />
-              棒を数値の比に合わせる
+              {line ? "点の高さを数値の比に合わせる" : "棒を数値の比に合わせる"}
             </Button>
           ) : null}
           {figure?.fit && !figure.fittable ? (

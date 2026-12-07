@@ -17,6 +17,7 @@ import {
   ChartBarBig,
   ChartColumn,
   ChartGantt,
+  ChartLine,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -99,6 +100,7 @@ const INSERT_ICONS: Record<string, LucideIcon> = {
   "heading-bar": PanelTop,
   statement: MessageSquareText,
   chart: ChartColumn,
+  "line-chart": ChartLine,
   hbars: ChartBarBig,
   gantt: ChartGantt,
   breakdown: Sigma,
@@ -115,7 +117,7 @@ const INSERT_GROUPS: readonly (readonly string[])[] = [
 ];
 const INSERT_SUBMENUS: readonly { label: string; icon: LucideIcon; ids: readonly string[]; testId: string }[] = [
   { label: "強調", icon: PanelTop, ids: ["heading-bar", "statement", "takeaway"], testId: "slide-insert-emphasis" },
-  { label: "図", icon: ChartColumn, ids: ["chart", "hbars", "gantt", "breakdown"], testId: "slide-insert-figures" },
+  { label: "図", icon: ChartColumn, ids: ["chart", "line-chart", "hbars", "gantt", "breakdown"], testId: "slide-insert-figures" },
 ];
 /// 上のどれにも入れていないブロック（タグ・区切り線など）。新しいブロックがメニューから漏れないよう残りを並べる。
 const INSERT_TAIL: readonly string[] = INSERT_BLOCKS.map((b) => b.id).filter(

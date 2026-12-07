@@ -8,6 +8,7 @@
 /// DOM の組み立てのみ。生 HTML を扱うので、スライド砂箱（apps オリジン）の中で呼ぶ（PIT-40）。
 /// 結果は呼び出し側でサニタイズしてから描く。
 
+import { CHART_KINDS, CHART_PARTS } from "./chart-data";
 import { SLIDE_LAYOUTS } from "./layouts";
 
 /// 項目の本文 1 つ（段落・箇条書き）。
@@ -49,7 +50,7 @@ interface Outline {
 const TITLE_MAX_CHARS = 16;
 
 /// 図表として形のまま運ぶ要素。
-const FIGURE = ".chart, .hbars, .gantt, table, figure, img, blockquote";
+const FIGURE = ".chart, .line-chart, .hbars, .gantt, table, figure, img, blockquote";
 /// 項目の見出しになる要素（項目の中で最初のもの）。
 const UNIT_TITLE = "h3, .heading-bar, .stat-value";
 
@@ -94,6 +95,7 @@ const SLOTS: Record<string, Slots> = {
   stats: { heading: "h2", eyebrow: ".eyebrow", lead: ".lead", takeaway: ".takeaway", units: { container: ".cols", kind: "stat" } },
   steps: { heading: "h2", units: { container: ".steps", kind: "step" } },
   chart: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".chart" },
+  "line-chart": { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".line-chart" },
   hbars: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".hbars" },
   gantt: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".gantt" },
   breakdown: { heading: "h2", lead: ".lead", figure: "table" },
@@ -139,7 +141,7 @@ const INLINE = new Set(["strong", "b", "em", "i", "u", "s", "span", "a", "br", "
 const escapeText = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /// 図表の要素（\`<figure>\` などで包まれていれば中の図表）。
-const FIGURE_CORE = ".chart, .hbars, .gantt, table";
+const FIGURE_CORE = ".chart, .line-chart, .hbars, .gantt, table";
 const figureIn = (el: Element | null | undefined): Element | null =>
   el ? (el.matches(FIGURE_CORE) ? el : el.querySelector(FIGURE_CORE)) : null;
 
@@ -235,7 +237,7 @@ function outlineOf(root: Element): Outline {
         out.notes.push(el.outerHTML);
         continue;
       }
-      if (el.matches(`${FIGURE}, ${MEDIA}, hr`) || el.querySelector(".chart, .hbars, .gantt, table")) {
+      if (el.matches(`${FIGURE}, ${MEDIA}, hr`) || el.querySelector(FIGURE_CORE)) {
         open = null;
         if (el.matches(`${FIGURE}, ${MEDIA}, hr`)) out.blocks.push(el.outerHTML);
         else walk(el);
@@ -380,42 +382,33 @@ function fill(root: Element, sel: string | undefined, html: string | undefined, 
 const open = (tag: string, cls: string | null, style: string | undefined) =>
   `<${tag}${cls ? ` class="${cls}"` : ""}${style ? ` style="${style.replace(/"/g, "&quot;")}"` : ""}>`;
 
-/// 縦棒と横棒のグラフを相互に組み替える（値・名前・長さ・比較相手の印を保つ）。できなければ null。
+/// 縦棒・折れ線・横棒のグラフを相互に組み替える（値・名前・長さ・比較相手の印を保つ）。できなければ null。
 function convertFigure(block: Element, to: string, doc: Document): Element | null {
-  const rows =
-    block.matches(".chart")
-      ? Array.from(block.querySelectorAll(":scope > .chart-col"), (c) => ({
-          dim: c.classList.contains("dim"),
-          value: c.querySelector(".chart-value")?.innerHTML ?? "",
-          label: c.querySelector(".chart-label")?.innerHTML ?? "",
-          size: /(?:^|\s)h-(\d+)(?:\s|$)/.exec(c.querySelector(".chart-bar")?.className ?? "")?.[1],
-        }))
-      : block.matches(".hbars")
-        ? Array.from(block.querySelectorAll(":scope > .hbar"), (c) => ({
-            dim: c.classList.contains("dim"),
-            value: c.querySelector(".hbar-value")?.innerHTML ?? "",
-            label: c.querySelector(".hbar-label")?.innerHTML ?? "",
-            size: /(?:^|\s)w-(\d+)(?:\s|$)/.exec(c.querySelector(".hbar-fill")?.className ?? "")?.[1],
-          }))
-        : null;
-  if (!rows || rows.length === 0) return null;
+  const from = CHART_KINDS.find((k) => block.matches(`.${k}`));
+  const into = CHART_KINDS.find((k) => to === `.${k}`);
+  if (!from || !into) return null;
+  const src = CHART_PARTS[from];
+  const size = new RegExp(`(?:^|\\s)${src.prefix}-(\\d+)(?:\\s|$)`);
+  const rows = Array.from(block.children)
+    .filter((c) => c.classList.contains(src.item))
+    .map((c) => ({
+      dim: c.classList.contains("dim"),
+      value: c.querySelector(`.${src.value}`)?.innerHTML ?? "",
+      label: c.querySelector(`.${src.label}`)?.innerHTML ?? "",
+      size: size.exec(c.querySelector(`.${src.bar}`)?.className ?? "")?.[1],
+    }));
+  if (rows.length === 0) return null;
+  const p = CHART_PARTS[into];
   const t = doc.createElement("template");
-  const dim = (d: boolean) => (d ? " dim" : "");
-  if (to === ".hbars") {
-    t.innerHTML = `<div class="hbars">${rows
-      .map(
-        (r) =>
-          `<div class="hbar${dim(r.dim)}"><p class="hbar-label">${r.label}</p><div class="hbar-fill${r.size ? ` w-${r.size}` : ""}"></div><p class="hbar-value">${r.value}</p></div>`,
-      )
-      .join("")}</div>`;
-  } else if (to === ".chart") {
-    t.innerHTML = `<div class="chart">${rows
-      .map(
-        (r) =>
-          `<div class="chart-col${dim(r.dim)}"><p class="chart-value">${r.value}</p><div class="chart-bar${r.size ? ` h-${r.size}` : ""}"></div><p class="chart-label">${r.label}</p></div>`,
-      )
-      .join("")}</div>`;
-  } else return null;
+  t.innerHTML = `<div class="${into}">${rows
+    .map((r) => {
+      const label = `<p class="${p.label}">${r.label}</p>`;
+      const bar = `<div class="${p.bar}${r.size ? ` ${p.prefix}-${r.size}` : ""}"></div>`;
+      const value = `<p class="${p.value}">${r.value}</p>`;
+      const parts = into === "hbars" ? label + bar + value : value + bar + label;
+      return `<div class="${p.item}${r.dim ? " dim" : ""}">${parts}</div>`;
+    })
+    .join("")}</div>`;
   return t.content.firstElementChild;
 }
 

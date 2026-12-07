@@ -1,6 +1,6 @@
 "use client";
 
-/// グラフのデータシート。縦棒・横棒グラフの 項目・値・強調 を表で編集し、行の追加・削除・並べ替えを
+/// グラフのデータシート。縦棒・折れ線・横棒グラフの 項目・値・強調 を表で編集し、行の追加・削除・並べ替えを
 /// まとめて 1 回で反映する（取り消しも 1 回で戻る）。棒の長さは値の比から決まり、表の右端に
 /// 反映後の長さを前もって描く。
 
@@ -93,6 +93,8 @@ export function ChartDataDialog({
   // 値の入った行が 1 つも無ければ、棒の長さはそのまま（決めようがない）なので注意は出さない。
   const unfit = filled.length > 0 && bars === null;
   const unit = base?.kind === "hbars" ? "行" : "列";
+  // 値の比で決まるもの（折れ線は点の高さ、棒グラフは棒の長さ）。
+  const size = base?.kind === "line-chart" ? { head: "高さ", what: "点の高さ" } : { head: "棒", what: "棒の長さ" };
 
   const update = (key: number, patch: Partial<ChartRow>) =>
     setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -167,7 +169,7 @@ export function ChartDataDialog({
         <DialogHeader>
           <DialogTitle>グラフのデータ</DialogTitle>
           <DialogDescription className="sr-only">
-            項目と値を編集します。棒の長さは値の比で決まります。Enter で下の行へ移り、Alt と上下の矢印キーで
+            {`項目と値を編集します。${size.what}は値の比で決まります。`}Enter で下の行へ移り、Alt と上下の矢印キーで
             行を並べ替えます。
           </DialogDescription>
         </DialogHeader>
@@ -180,7 +182,7 @@ export function ChartDataDialog({
             className="grid grid-cols-[28px_36px_minmax(0,1fr)_112px_88px_36px] text-sm"
           >
             <div role="row" className="contents">
-              {["", "強調", "項目", "値", "棒", ""].map((h, i) => (
+              {["", "強調", "項目", "値", size.head, ""].map((h, i) => (
                 <div
                   key={i}
                   role="columnheader"
@@ -344,7 +346,7 @@ export function ChartDataDialog({
             </p>
           ) : unfit ? (
             <p className="text-xs text-pretty text-muted-foreground" data-testid="slide-chart-data-unfit">
-              {`値が読めない${unit}・負の値・単位の違う${unit}があるため、棒の長さは今のままにします`}
+              {`値が読めない${unit}・負の値・単位の違う${unit}があるため、${size.what}は今のままにします`}
             </p>
           ) : null}
         </div>

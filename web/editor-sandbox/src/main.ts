@@ -650,7 +650,7 @@ function boot() {
     bar.style.top = `${y}px`;
   });
 
-  // グラフの値（chart-value / hbar-value）を書き換えたら、棒の長さを数値の比に合わせ直す
+  // グラフの値（chart-value / line-value / hbar-value）を書き換えたら、棒の長さ（点の高さ）を数値の比に合わせ直す
   // （数字と棒が食い違ったまま残らないように。値が読めない・単位が揃わないときは触らない）。
   let editingFigureValue: { cmp: Component; text: string } | null = null;
   editor.on("rte:enable", () => {
