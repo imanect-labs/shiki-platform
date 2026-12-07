@@ -885,8 +885,8 @@ test("タイムライン: 節目の点を線で結び、予定へは破線で向
   const milestones = canvas.locator(".milestone");
   await expect(milestones).toHaveCount(5, { timeout: 10_000 });
 
-  // 各節目の点（::after）と、次の点へ向かう線分（::before）。線分は点の中心の高さで、両端の点の縁から
-  // 同じだけ離して引き、最後の節目からは引かない。キャンバスは縮めて描くので、その比を掛ける。
+  // 各節目の点（::after）と、次の点へ向かう線分（::before）。線分は両端の点の縁（いまの節目は外側の淡い輪の縁）
+  // から 7px 離して引き、最後の節目からは引かない。キャンバスは縮めて描くので、その比を掛ける。
   const geometry = () =>
     milestones.evaluateAll((els) =>
       els.map((el) => {
@@ -916,16 +916,18 @@ test("タイムライン: 節目の点を線で結び、予定へは破線で向
         // 時期は線より上、見出しは線より下（点と線は 2 つの間の段に描く）。
         expect(m.between.dateBottom).toBeLessThan(m.between.titleTop);
         expect(m.hollow).toBe(plans[i]);
-        expect(m.dot / m.k).toBe(i === now ? 26 : 18);
+        expect(m.dot / m.k).toBeCloseTo(i === now ? 26 : 18, 1);
         if (i === g.length - 1) {
           expect(m.seg).toBeNull();
           continue;
         }
         const next = g[i + 1];
+        // 点の中心から外側の縁まで（いまの節目は直径 26px ＋ 輪 6px、ほかは直径 18px）。
+        const reach = (j: number) => (j === now ? 13 + 6 : 9);
         const gapStart = m.seg!.left - m.center;
         const gapEnd = next.center - m.seg!.right;
-        expect(Math.abs(gapStart - 16 * m.k)).toBeLessThan(1);
-        expect(Math.abs(gapEnd - 16 * m.k)).toBeLessThan(1);
+        expect(Math.abs(gapStart - (reach(i) + 7) * m.k)).toBeLessThan(1);
+        expect(Math.abs(gapEnd - (reach(i + 1) + 7) * m.k)).toBeLessThan(1);
         // 予定の節目へ向かう線分だけ破線にする。
         expect(m.dashed).toBe(plans[i + 1]);
       }
@@ -952,6 +954,22 @@ test("タイムライン: 節目の点を線で結び、予定へは破線で向
   await choose(2, "いま", "済み");
   await expect(milestones.nth(2)).toHaveClass(/\bdim\b/);
   await expectDrawn([false, false, false, false, true], 3);
+  // いまの節目を予定に戻すと、点が白抜きになり、そこへ向かう線分が破線に戻る。
+  await choose(3, "いま", "予定");
+  await expect(milestones.nth(3)).toHaveClass(/\bplan\b/);
+  await expectDrawn([false, false, false, true, true], -1);
+  // 矢印キーでも隣の印へ移れる（ラジオの群と同じ動き）。
+  await expect(async () => {
+    await milestones.nth(4).locator("h3").click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-milestone-plan").focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByTestId("slide-figure-milestone-now")).toBeFocused();
+  await expect(page.getByTestId("slide-figure-milestone-now")).toHaveAttribute("aria-checked", "true");
+  await expect(milestones.nth(4)).not.toHaveClass(/\bplan\b/);
+  await page.keyboard.press("Escape");
   // 節目の外（見出し）を選ぶと、図の操作は押せない。
   await canvas.locator("h2").click();
   await expect(figure).toBeDisabled();

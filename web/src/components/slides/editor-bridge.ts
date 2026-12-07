@@ -21,11 +21,11 @@ export interface ExportReport {
   rasterized: number;
 }
 
-/// 図の部品（棒グラフ・工程表）の選択状態。値はクラス（h-/w-/from-/span-）が持つ。
 /// タイムラインの節目の印（砂箱 editor-sandbox/src/bridge.ts と対）。
 export type MilestoneState = "done" | "now" | "plan";
 const MILESTONE_STATES: readonly MilestoneState[] = ["done", "now", "plan"];
 
+/// 図の部品（棒グラフ・工程表）の選択状態。値はクラス（h-/w-/from-/span-）が持つ。
 export interface FigureState {
   /// 棒の長さ（chart-bar・line-dot の h- / hbar-fill の w-・5〜100）。棒を選んでいなければ null。
   bar: number | null;
@@ -209,8 +209,9 @@ function parseFigure(value: unknown): FigureState | null {
   const fromLabel = label(f.fromLabel);
   const endLabel = label(f.endLabel);
   if (fromLabel === undefined || endLabel === undefined) return null;
-  // 節目の印は列挙の外なら「節目の外」として扱う（操作を出さない）。
-  const milestone = MILESTONE_STATES.find((m) => m === f.milestone) ?? null;
+  // 節目の印は、無い・null なら節目の外。列挙の外の値は形の崩れとして図ごと捨てる。
+  const milestone = f.milestone === undefined || f.milestone === null ? null : MILESTONE_STATES.find((m) => m === f.milestone);
+  if (milestone === undefined) return null;
   return {
     bar,
     from,

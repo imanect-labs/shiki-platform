@@ -795,10 +795,16 @@ const DONUT_STACK = 640;
 const DONUT_TONES = [0, 40, 15, 55, 25, 65, 8, 48];
 /// 折れ線の点の直径（px）。
 const LINE_DOT = 18;
-/// タイムラインの節目の点の直径（いまの節目はひと回り大きく描く）。
+/// タイムラインの点の直径（済み・予定）と、いまの節目の点の直径・外側の淡い輪の幅（px）。
 const MILESTONE_DOT = 18;
-/// 線分の端と点の中心との間（白抜きの点の中を線が通らず、点の前後を少し空ける）。
-const MILESTONE_GAP = 16;
+const MILESTONE_NOW_DOT = 26;
+const MILESTONE_HALO = 6;
+/// いまの節目の点の、中心から外側の輪の縁までの長さ。
+const MILESTONE_NOW_R = MILESTONE_NOW_DOT / 2 + MILESTONE_HALO;
+/// 線分を、両端の点の縁から離す長さ（px）。
+const MILESTONE_GAP = 7;
+/// 節目の本文（見出し・説明・足された段落）を積む段の数。
+const MILESTONE_BODY_ROWS = 6;
 /// 折れ線の値の文字の幅の半分の目安（px）。値を線分に掛からない高さへ持ち上げるときに使う。
 const LINE_LABEL_HALF = 44;
 /// 折れ線の列の数として数える範囲（列の幅を求める。データシートの上限 8 より広く取り、これを超える列は
@@ -941,52 +947,61 @@ ${r} .layout-content > .lead ~ .donut { --donut-size: ${DONUT_SIZE - 40}px; }
   ${r} .donut-label { font-size: 16px; }
   ${r} .donut-value { font-size: 20px; }
 }
-/* タイムライン（沿革・ロードマップの節目）。節目（milestone）を等しい幅の列に並べ、各列は 時期・線・見出し・
-   説明 の 4 段で、段の高さは列どうしで揃える（subgrid）。線の段には、点（::after）と、次の節目の点までの
-   線分（::before・点の縁の少し外から次の点の手前まで）を描く。強調しない節目（dim・済んだ節目）は点を灰色に、これからの節目
-   （plan）は点を白抜きにし、そこへ向かう線分を破線にする。強調する節目（いまの節目）は点を大きくする。 */
+/* タイムライン（沿革・ロードマップの節目）。節目（milestone）を等しい幅の列に並べ、各列は 時期・線・本文 の段で、
+   段の高さは列どうしで揃える（subgrid）。本文（見出し・説明と、足された段落など）は線の下の段へ順に積む（段は
+   ${MILESTONE_BODY_ROWS} 個まで。空の段は高さ 0）。線の段には、点（::after）と、次の節目の点までの線分（::before）を描く。
+   線分は両端の点（いまの節目は外側の淡い輪）の縁から ${MILESTONE_GAP}px 離して止める。強調しない節目（dim・済んだ節目）は
+   点を灰色に、これからの節目（plan）は点を白抜きにし、そこへ向かう線分を破線にする。いまの節目（印なし）は点を大きくする。 */
 ${r} .timeline {
-  --timeline-date: 22px; --timeline-title: 20px; --timeline-text: 15px;
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: auto 32px auto auto;
+  --timeline-date: 22px; --timeline-title: 20px; --timeline-text: 15px; --timeline-line: 32px;
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  grid-template-rows: auto var(--timeline-line) repeat(${MILESTONE_BODY_ROWS}, auto);
   margin: 8px 0 24px; align-self: stretch; justify-self: stretch;
 }
 /* 本文の主役に置いたときは字を大きくし、見出しから離す。続く結論の帯が無ければ、残りの高さの中ほどに置く
-   （本文が 1 段の線だけなので、上に寄せると下半分が空く）。節目が 6 つ以上なら列が狭いので字を戻す。 */
+   （本文が 1 段の線だけなので、上に寄せると下半分が空く）。節目が 6 つ以上なら列が狭いので字を戻す。
+   段組み（cols）の中は狭いので、字を小さくする。 */
 ${r} .layout-content > .timeline {
-  --timeline-date: 30px; --timeline-title: 24px; --timeline-text: 18px;
-  grid-template-rows: auto 64px auto auto; margin: 48px 0 24px;
+  --timeline-date: 30px; --timeline-title: 24px; --timeline-text: 18px; --timeline-line: 64px; margin: 48px 0 24px;
 }
 ${r} .layout-content > .timeline:has(> :nth-child(6 of .milestone)) {
   --timeline-date: 24px; --timeline-title: 20px; --timeline-text: 16px;
 }
 ${r} .layout-content > .timeline${bodyLast} { flex: 1 1 auto; align-content: center; margin: 0 0 48px; }
+${r} .cols .timeline { --timeline-date: 18px; --timeline-title: 16px; --timeline-text: 13px; }
 ${r} .milestone {
-  grid-row: span 4; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
+  --milestone-r: ${MILESTONE_DOT / 2}px; --milestone-next-r: ${MILESTONE_DOT / 2}px;
+  grid-row: span ${MILESTONE_BODY_ROWS + 2}; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
   justify-items: center; text-align: center; min-width: 0;
 }
-${r} .milestone > * { margin: 0; padding: 0 12px; max-width: 100%; }
+${r} .milestone > * {
+  margin: 0; padding: 6px 12px 0; max-width: 100%; font-size: var(--timeline-text); line-height: 1.6; color: var(--slide-muted);
+}
+${r} .milestone > :nth-child(1 of :not(.milestone-date)) { padding-top: 14px; }
 ${r} .milestone > .milestone-date {
-  grid-row: 1; align-self: end; padding-bottom: 10px; font-family: var(--slide-font-heading); font-size: var(--timeline-date);
+  grid-row: 1; align-self: end; padding: 0 12px 10px; font-family: var(--slide-font-heading); font-size: var(--timeline-date);
   font-weight: 800; line-height: 1.2; color: var(--slide-accent);
 }
-${r} .milestone > h3 { grid-row: 3; padding-top: 14px; font-size: var(--timeline-title); font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
-${r} .milestone > p:not(.milestone-date) { grid-row: 4; padding-top: 6px; font-size: var(--timeline-text); line-height: 1.6; color: var(--slide-muted); }
+${r} .milestone > h3 { font-size: var(--timeline-title); font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
 ${r} .milestone::after {
   content: ""; grid-row: 2; grid-column: 1; align-self: center; justify-self: center; z-index: 1; box-sizing: border-box;
   width: ${MILESTONE_DOT}px; height: ${MILESTONE_DOT}px; border-radius: 50%; background: var(--slide-accent);
 }
 ${r} .milestone::before {
   content: ""; grid-row: 2; grid-column: 1; align-self: center; justify-self: start;
-  margin-left: calc(50% + ${MILESTONE_GAP}px); width: calc(100% - ${MILESTONE_GAP * 2}px); height: 3px; border-radius: 2px;
+  margin-left: calc(50% + var(--milestone-r) + ${MILESTONE_GAP}px);
+  width: calc(100% - var(--milestone-r) - var(--milestone-next-r) - ${MILESTONE_GAP * 2}px); height: 3px; border-radius: 2px;
   background: var(--slide-dim);
 }
 ${r} .milestone:nth-last-child(1 of .milestone)::before { content: none; }
 ${r} .milestone:has(+ .milestone.plan)::before {
   background: repeating-linear-gradient(90deg, var(--slide-dim) 0 10px, transparent 10px 18px);
 }
+${r} .milestone:not(.dim, .plan) { --milestone-r: ${MILESTONE_NOW_R}px; }
+${r} .milestone:has(+ .milestone:not(.dim, .plan)) { --milestone-next-r: ${MILESTONE_NOW_R}px; }
 ${r} .milestone:not(.dim, .plan)::after {
-  width: ${MILESTONE_DOT + 8}px; height: ${MILESTONE_DOT + 8}px;
-  box-shadow: 0 0 0 6px color-mix(in oklab, var(--slide-accent) 22%, transparent);
+  width: ${MILESTONE_NOW_DOT}px; height: ${MILESTONE_NOW_DOT}px;
+  box-shadow: 0 0 0 ${MILESTONE_HALO}px color-mix(in oklab, var(--slide-accent) 22%, transparent);
 }
 ${r} .milestone.dim::after { background: var(--slide-dim); }
 ${r} .milestone.dim > .milestone-date { color: var(--slide-muted); }

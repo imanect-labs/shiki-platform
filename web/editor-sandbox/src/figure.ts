@@ -121,10 +121,16 @@ export const chartOfSelection = (cmp: Component): Component | null => chartOf(cm
 export const isFigureValue = (cmp: Component): boolean =>
   PARTS.some((p) => hasClass(cmp, p.value)) && chartOf(cmp) !== null;
 
-/// 選択要素を含むタイムラインの節目（節目そのもの・その中の時期・見出し・説明）。
+/// 選択要素を含むタイムラインの節目（節目そのもの・その中の時期・見出し・説明と、その中の文字の飾り）。
 function milestoneOf(cmp: Component): Component | null {
-  const at = hasClass(cmp, "milestone") ? cmp : cmp.parent();
-  return at && hasClass(at, "milestone") && at.parent() && hasClass(at.parent() as Component, "timeline") ? at : null;
+  let at: Component | undefined = cmp;
+  for (let i = 0; at && i < 4; i++, at = at.parent()) {
+    if (hasClass(at, "milestone")) {
+      const timeline = at.parent();
+      return timeline && hasClass(timeline, "timeline") ? at : null;
+    }
+  }
+  return null;
 }
 
 const milestoneState = (m: Component): MilestoneState =>
