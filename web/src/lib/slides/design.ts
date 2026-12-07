@@ -822,7 +822,10 @@ ${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-b
    点は列の幅いっぱい・高さ 0 の要素で、その中央に円（::after）を描き、次の列の点までの線分（::before）を
    引く。高さはクラス（h-N）から列の変数に写し、前後の列の高さは隣の列のクラスから読む（style を書かせない）。
    列の幅はグラフを幅のコンテナにして 100cqi ÷ 列の数で求め、線分の長さと傾きは列の幅と高さの差から決める。
-   線分は円の縁で止め、白抜きの点（dim）の中を線が通らないようにする。 */
+   線分は円の縁で止め、白抜きの点（dim）の中を線が通らないようにする。
+   列の幅は長さとして登録した変数に列の上で写し、px に確定させてから傾きの計算に渡す（transform の中の
+   atan2 にコンテナ単位を渡すと、Chrome 131 はコンテナの幅ではない値で解き、線が急に傾く）。 */
+@property --line-col-w { syntax: "<length>"; inherits: true; initial-value: 0px; }
 ${r} .line-chart {
   --chart-max: ${CHART_BAR_MAX}px; --n: ${LINE_COUNTS.length}; --col-w: calc(100cqi / var(--n));
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto;
@@ -832,7 +835,7 @@ ${r} .line-chart {
 }
 ${each(LINE_COUNTS, (n) => `${r} .line-chart:has(> .line-col:nth-child(${n} of .line-col):nth-last-child(1 of .line-col)) { --n: ${n}; }`)}
 ${r} .line-col {
-  --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * var(--h) / 100);
+  --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * var(--h) / 100); --line-col-w: var(--col-w);
   grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
   justify-items: center; min-width: 0;
 }
@@ -844,7 +847,7 @@ ${r} .line-col > * { grid-row: 1; grid-column: 1; align-self: end; }
    その上まで値を持ち上げる。 */
 ${r} .line-value {
   --rise: calc(var(--chart-max) * max(0, var(--prev) - var(--h), var(--next) - var(--h)) / 100);
-  margin: 0 0 calc(var(--line-y) + max(${LINE_DOT / 2 + 12}px, tan(atan2(var(--rise), var(--col-w))) * ${LINE_LABEL_HALF}px + 8px));
+  margin: 0 0 calc(var(--line-y) + max(${LINE_DOT / 2 + 12}px, tan(atan2(var(--rise), var(--line-col-w))) * ${LINE_LABEL_HALF}px + 8px));
   font-family: var(--slide-font-heading); font-size: 22px;
   font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
 }
@@ -857,8 +860,8 @@ ${r} .line-dot::after {
 ${r} .line-dot::before {
   --dy: calc(var(--chart-max) * (var(--h) - var(--next)) / 100);
   content: ""; position: absolute; left: 50%; top: -2px; height: 4px; border-radius: 2px;
-  width: calc(hypot(var(--col-w), var(--dy)) - ${LINE_DOT}px); background: var(--slide-accent);
-  transform-origin: 0 50%; transform: rotate(atan2(var(--dy), var(--col-w))) translateX(${LINE_DOT / 2}px);
+  width: calc(hypot(var(--line-col-w), var(--dy)) - ${LINE_DOT}px); background: var(--slide-accent);
+  transform-origin: 0 50%; transform: rotate(atan2(var(--dy), var(--line-col-w))) translateX(${LINE_DOT / 2}px);
 }
 ${r} .line-col:nth-last-child(1 of .line-col) > .line-dot::before { content: none; }
 ${r} .line-col > .line-label {
