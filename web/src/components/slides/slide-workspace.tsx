@@ -131,7 +131,10 @@ export function SlideWorkspace({
   const selectedRef = React.useRef<string | null>(null);
   selectedRef.current = selected?.id ?? null;
   const imageInsert = useSlideImageInsert({
-    insert: React.useCallback((node: string, alt: string) => controllerRef.current?.insertImage(node, alt), []),
+    insert: React.useCallback(
+      (node: string, alt: string, at?: string) => controllerRef.current?.insertImage(node, alt, at),
+      [],
+    ),
     replace: React.useCallback(
       (node: string, target: string, token: string) => {
         // 選んでいる間に元の画像が消されていたら差し替えない（ほかの画像や新しい画像にしない）。
@@ -361,7 +364,7 @@ export function SlideWorkspace({
               onSelection={onSelectionChange}
               onState={setEditorState}
               onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
-              onImageFile={(file, name) => void imageInsert.uploadDropped(file, name)}
+              onImageFile={(file, name, at) => void imageInsert.uploadDropped(file, name, at)}
               onCanvasPage={go}
               controllerRef={controllerRef}
             />

@@ -79,8 +79,9 @@ export type HostMessage =
       name: "undo" | "redo" | "delete" | "duplicate" | "move-up" | "move-down" | "select-parent" | "deselect";
     }
   | { type: "insert"; block: string }
-  /// ドライブの画像を選択位置に入れる（node はファイルの id。src は持たせない）。
-  | { type: "insert:image"; node: string; alt: string }
+  /// ドライブの画像を入れる（node はファイルの id。src は持たせない）。`at` は image:file で渡した
+  /// 入れる位置の合札（無ければ選択の位置）。
+  | { type: "insert:image"; node: string; alt: string; at?: string }
   | { type: "image:alt"; alt: string }
   /// いま選んでいる画像を、差し替えの対象として token で覚える。
   | { type: "image:pin"; token: string }
@@ -134,7 +135,8 @@ export type SandboxMessage =
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   /// キャンバスへ貼り付け・ドロップしたファイル（親が画像か確かめ、ドライブへ上げて入れる）。
-  | { type: "image:file"; file: File; name: string }
+  /// `at` は入れる位置（ドロップした先・貼り付けたときの選択）を覚えた合札。
+  | { type: "image:file"; file: File; name: string; at?: string }
   | { type: "export:error"; message: string }
   /// 印刷ダイアログを開いた（以後は利用者の操作待ち）・閉じた・開けなかった。
   | { type: "print:open" }

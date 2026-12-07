@@ -293,6 +293,8 @@ function boot() {
     }
   });
   const pins = imagePins(editor);
+  // 貼り付け・ドロップした画像を入れる位置（アップロードの間に選択が移っても、落とした位置に入れる）。
+  const anchors = imagePins(editor, () => true);
   // 元に戻す・やり直すで参照が変わった画像（差し替えの取り消しなど）に、その参照の絵を入れ直す。
   editor.on("undo redo", () => images.apply());
   // 砂箱の文書（スライドの外の余白・GrapesJS の操作バー）のクリック・Escape も親へ知らせる。
@@ -312,7 +314,8 @@ function boot() {
   };
   document.addEventListener("pointerdown", dismiss, true);
   // 画像ファイルの貼り付け・ドロップ（#1624）。ファイルは読まずに親へ渡し、親がドライブへ上げてから
-  // 参照で入れる。ドロップは落とした位置の要素を選んでおき、その後ろに入る。
+  // 参照で入れる。ドロップは落とした位置の要素、貼り付けはそのときの選択の後ろに入る（その要素を合札で
+  // 覚えて親へ渡し、入れるときに返してもらう）。
   const takeImageFiles = (files: File[], at: Element | null) => {
     if (!editable || !currentId) return;
     const wrapper = editor.getWrapper();
@@ -325,7 +328,12 @@ function boot() {
       }
       el = el.parentElement;
     }
-    for (const file of files) send({ type: "image:file", file, name: file.name.slice(0, 200) });
+    const target = editor.getSelected();
+    const anchor = target && target !== wrapper ? anchors.hold(target) : null;
+    for (const file of files) {
+      const name = file.name.slice(0, 200);
+      send(anchor ? { type: "image:file", file, name, at: anchor } : { type: "image:file", file, name });
+    }
   };
   // 外からファイルを運んでいる間は受け口を見せる。dragover は運んでいる間ずっと届くので、途切れたら
   // （画面の外へ出た・やめた）少し待って隠す（dragleave は子要素の出入りでも届き、当てにならない）。
@@ -694,8 +702,9 @@ function boot() {
     "p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "strong", "b", "em", "i", "u", "s", "a",
   ]);
 
-  const insertBlock = (html: string) => {
-    let selected = editor.getSelected();
+  /// `anchor` を渡せば、選択ではなくその要素の後ろに入れる。入れた最初の部品を返す（選んだ状態にする）。
+  const insertBlock = (html: string, anchor?: Component | null): Component | undefined => {
+    let selected = anchor ?? editor.getSelected();
     const wrapper = editor.getWrapper();
     if (!wrapper) return;
     let added: Component[] = [];
@@ -718,6 +727,7 @@ function boot() {
     }
     const first = Array.isArray(added) ? added[0] : (added as unknown as Component);
     if (first) editor.select(first);
+    return first;
   };
 
   /// 表示中のスライドを別のレイアウトに組み直す（元に戻すで戻せる・1 回の操作として積む）。
@@ -997,7 +1007,11 @@ function boot() {
         const html = imageBlockHtml(msg.node, msg.alt);
         if (html && editable && currentId) {
           await commitRte();
-          insertBlock(html);
+          // 貼り付け・ドロップした画像は、そのとき覚えた位置の後ろに入れる（もう無ければ選択の位置）。
+          // 続けて届く同じ貼り付け・ドロップの画像は、いま入れた画像の後ろへ（並べた順に入る）。
+          const anchor = msg.at ? anchors.take(msg.at) : null;
+          const added = insertBlock(html, anchor);
+          if (msg.at && added) anchors.hold(added, msg.at);
         }
         break;
       }

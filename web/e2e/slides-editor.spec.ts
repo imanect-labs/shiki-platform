@@ -484,14 +484,16 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
     }
     throw new Error("キャンバスが見つかりません");
   };
-  const send = async (kind: "paste" | "drop", bytes: Buffer, name: string, at = "") =>
+  const send = async (kind: "paste" | "drop", files: [Buffer, string][], at = "") =>
     (await canvasFrame()).evaluate(
-      ({ kind, b64, name, at }) => {
-        const bin = atob(b64);
-        const u = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      ({ kind, list, at }) => {
         const dt = new DataTransfer();
-        dt.items.add(new File([u], name, { type: "image/png" }));
+        for (const [b64, name] of list) {
+          const bin = atob(b64);
+          const u = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+          dt.items.add(new File([u], name, { type: "image/png" }));
+        }
         if (kind === "paste") {
           (document.activeElement ?? document.body).dispatchEvent(
             new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
@@ -505,27 +507,29 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
         el.dispatchEvent(new DragEvent("dragover", init));
         el.dispatchEvent(new DragEvent("drop", init));
       },
-      { kind, b64: bytes.toString("base64"), name, at },
+      { kind, list: files.map(([bytes, name]) => [bytes.toString("base64"), name] as const), at },
     );
+  const fileName = (fid: string | null) =>
+    page.evaluate(async (fid) => ((await (await fetch(`/api/files/${fid}`)).json()) as { name: string }).name, fid);
 
   // 貼り付け: 選んでいる段落の後ろに入る。名前の無いスクリーンショット（image.png）には日時の名前を付ける。
-  await send("paste", RED_PNG, "image.png");
+  await send("paste", [[RED_PNG, "image.png"]]);
   const imgs = canvas.locator("img[data-shiki-node]");
   await expect(imgs).toHaveCount(1, { timeout: 20_000 });
   await expect(imgs.first()).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
   await expect(canvas.locator("section > *")).toHaveCount(3);
   await expect(canvas.locator("section > p + img[data-shiki-node]")).toHaveCount(1);
   const pasted = await imgs.first().getAttribute("data-shiki-node");
-  const pastedName = await page.evaluate(async (fid) => ((await (await fetch(`/api/files/${fid}`)).json()) as { name: string }).name, pasted);
-  expect(pastedName).toMatch(/^貼り付けた画像 \d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}\.png$/);
+  expect(await fileName(pasted)).toMatch(/^貼り付けた画像 \d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}\.png$/);
 
-  // ドロップ: 落とした位置の要素（見出し）の後ろに入る。名前はファイルの名前のまま。
-  await send("drop", BLUE_PNG, "現場の写真.png", "h2");
-  await expect(imgs).toHaveCount(2, { timeout: 20_000 });
-  await expect(canvas.locator("section > h2 + img[data-shiki-node]")).toHaveCount(1);
-  const dropped = await canvas.locator("section > h2 + img[data-shiki-node]").getAttribute("data-shiki-node");
-  const droppedName = await page.evaluate(async (fid) => ((await (await fetch(`/api/files/${fid}`)).json()) as { name: string }).name, dropped);
-  expect(droppedName).toBe("現場の写真.png");
+  // ドロップ: 落とした位置の要素（見出し）の後ろに、並べた順に入る。アップロードの間に選択が移っても
+  // 落とした位置に入る。名前はファイルの名前のまま。
+  await send("drop", [[BLUE_PNG, "現場の写真.png"], [RED_PNG, "二枚目.png"]], "h2");
+  await canvas.locator("p").click();
+  await expect(imgs).toHaveCount(3, { timeout: 20_000 });
+  await expect(canvas.locator("section > h2 + img + img + p")).toHaveCount(1);
+  expect(await fileName(await canvas.locator("section > h2 + img").getAttribute("data-shiki-node"))).toBe("現場の写真.png");
+  expect(await fileName(await canvas.locator("section > h2 + img + img").getAttribute("data-shiki-node"))).toBe("二枚目.png");
 
   // キャンバスの外（スライドの一覧のサムネイル）へ落としても、タブで開かずに表示中のスライドへ入る。
   await page.getByTestId("slide-filmstrip").getByRole("option").first().evaluate((el, b64) => {
@@ -541,12 +545,12 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
     // 既定の動作（タブでファイルを開く）を止めていること。
     if (!drop.defaultPrevented) throw new Error("ドロップが受けられていない");
   }, RED_PNG.toString("base64"));
-  await expect(imgs).toHaveCount(3, { timeout: 20_000 });
+  await expect(imgs).toHaveCount(4, { timeout: 20_000 });
 
   // 画像でない中身は、画像を名乗っていても入れない。
-  await send("paste", Buffer.from("<html>not an image</html>"), "fake.png");
+  await send("paste", [[Buffer.from("<html>not an image</html>"), "fake.png"]]);
   await expect(page.getByText("この形式の画像は入れられません")).toBeVisible();
-  await expect(imgs).toHaveCount(3);
+  await expect(imgs).toHaveCount(4);
 
   // 大きすぎる画像は、黙って捨てずに知らせる。
   await (await canvasFrame()).evaluate(() => {
@@ -555,7 +559,7 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
     document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
   });
   await expect(page.getByText("画像が大きすぎます")).toBeVisible();
-  await expect(imgs).toHaveCount(3);
+  await expect(imgs).toHaveCount(4);
 
   // 文字を書いている所へ、文字と絵の両方を載せた貼り付け（Office の表など）は文字として入る。
   await canvas.locator("p").dblclick();
@@ -572,5 +576,5 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
     );
   }, RED_PNG.toString("base64"));
   await expect(canvas.locator("p")).toContainText("（表の文字）");
-  await expect(imgs).toHaveCount(3);
+  await expect(imgs).toHaveCount(4);
 });

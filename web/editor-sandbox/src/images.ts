@@ -36,8 +36,18 @@ const TOKEN = /^[0-9a-f-]{8,64}$/i;
 /// 覚えておく数（差し替えを続けて始めても溢れさせない）。
 const MAX_PINS = 8;
 
-export function imagePins(editor: Editor) {
+/// `accept` は覚えてよい部品（既定はドライブの画像）。
+export function imagePins(editor: Editor, accept: (cmp: Component) => boolean = (c) => driveImageId(c) !== null) {
   const pins = new Map<string, Component>();
+  const keep = (token: string, cmp: Component) => {
+    pins.delete(token);
+    pins.set(token, cmp);
+    while (pins.size > MAX_PINS) {
+      const oldest = pins.keys().next().value;
+      if (oldest === undefined) break;
+      pins.delete(oldest);
+    }
+  };
   /// 部品がまだキャンバスにあるか（消した・スライドを切り替えた部品は親を持たない）。
   const attached = (cmp: Component) => {
     const wrapper = editor.getWrapper();
@@ -45,24 +55,24 @@ export function imagePins(editor: Editor) {
     return false;
   };
   return {
-    /// いま選んでいる画像を `token` で覚える（画像を選んでいなければ覚えない）。
+    /// いま選んでいる部品を `token` で覚える（覚えてよい部品を選んでいなければ覚えない）。
     pin(token: unknown) {
       const selected = editor.getSelected();
-      if (typeof token !== "string" || !TOKEN.test(token) || !selected || !driveImageId(selected)) return;
-      pins.delete(token);
-      pins.set(token, selected);
-      while (pins.size > MAX_PINS) {
-        const oldest = pins.keys().next().value;
-        if (oldest === undefined) break;
-        pins.delete(oldest);
-      }
+      if (typeof token !== "string" || !TOKEN.test(token) || !selected || !accept(selected)) return;
+      keep(token, selected);
     },
-    /// `token` で覚えた画像（1 度だけ取り出せる）。もうキャンバスに無ければ null。
+    /// 砂箱が決めた部品（ドロップした先など）を覚え、その合札を返す。`token` を渡すと、その合札で覚え直す。
+    hold(cmp: Component, token: string = crypto.randomUUID()): string | null {
+      if (!accept(cmp) || !TOKEN.test(token)) return null;
+      keep(token, cmp);
+      return token;
+    },
+    /// `token` で覚えた部品（1 度だけ取り出せる）。もうキャンバスに無ければ null。
     take(token: unknown): Component | null {
       if (typeof token !== "string") return null;
       const cmp = pins.get(token);
       pins.delete(token);
-      return cmp && attached(cmp) && driveImageId(cmp) ? cmp : null;
+      return cmp && attached(cmp) && accept(cmp) ? cmp : null;
     },
   };
 }

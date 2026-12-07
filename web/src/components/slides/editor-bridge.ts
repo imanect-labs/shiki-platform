@@ -104,8 +104,9 @@ export type HostMessage =
   | { type: "deck:empty" }
   | { type: "cmd"; name: EditorCommand }
   | { type: "insert"; block: string }
-  /// ドライブの画像を選択位置に入れる（node はファイルの id。src は持たせない）。
-  | { type: "insert:image"; node: string; alt: string }
+  /// ドライブの画像を入れる（node はファイルの id。src は持たせない）。`at` は砂箱が入れる位置
+  /// （ドロップした先など）を覚えた合札（image:file で届いたもの）。無ければ選択の位置。
+  | { type: "insert:image"; node: string; alt: string; at?: string }
   | { type: "image:alt"; alt: string }
   /// いま選んでいる画像を、差し替えの対象として token で覚えさせる（差し替えを選び始めるとき）。
   | { type: "image:pin"; token: string }
@@ -152,7 +153,8 @@ export type SandboxMessage =
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   /// キャンバスへ貼り付け・ドロップしたファイル。中身も大きさも検証していない（受け手が確かめる）。
-  | { type: "image:file"; file: Blob; name: string }
+  /// `at` は入れる位置を砂箱が覚えた合札（insert:image でそのまま返す）。
+  | { type: "image:file"; file: Blob; name: string; at?: string }
   | { type: "export:error"; message: string }
   | { type: "print:open" }
   | { type: "print:done" }
@@ -291,6 +293,9 @@ export function keepCanvasFocus(e: Event) {
   if (document.activeElement instanceof HTMLIFrameElement) e.preventDefault();
 }
 
+/// 部品を覚えさせた合札（砂箱の `crypto.randomUUID()`）。
+const isPinToken = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{8,64}$/i.test(v);
+
 export function parseSandboxMessage(data: unknown): SandboxMessage | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
@@ -344,12 +349,11 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
       return null;
     }
     case "image:file": {
-      const { file, name } = record;
+      const { file, name, at } = record;
       // 大きさはここでは絞らない（受け手が中身を読む前に大きさを見て「大きすぎます」と知らせる）。
-      if (file instanceof Blob && shortString(name, 200)) {
-        return { type: "image:file", file, name };
-      }
-      return null;
+      if (!(file instanceof Blob) || !shortString(name, 200)) return null;
+      if (at === undefined) return { type: "image:file", file, name };
+      return isPinToken(at) ? { type: "image:file", file, name, at } : null;
     }
     case "export:error": {
       const { message } = record;
