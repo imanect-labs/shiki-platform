@@ -266,6 +266,44 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
   expect(rounded(boxed)).toBeGreaterThanOrEqual(rounded(plainXml) + 3);
 });
 
+test("本文の最後の短い表は残りの高さへ行を広げ、中身の多い表は従来の高さのまま（pptx の行の高さも同じ）", async ({ page }) => {
+  const rows = (n: number, cell = "値") =>
+    '<table><thead><tr><th>項目</th><th class="num">金額</th></tr></thead><tbody>' +
+    Array.from({ length: n }, (_, i) => `<tr><td>項目${i + 1}</td><td class="num">${cell}</td></tr>`).join("") +
+    "</tbody></table>";
+  await openDeck(page, "pptx-table-fill", [
+    `<section class="layout-content"><h2>表</h2>${rows(3)}</section>`,
+    `<section class="layout-content"><h2>表</h2>${rows(3)}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>表</h2>${rows(4, "一行目<br>二行目<br>三行目")}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const table = () =>
+    canvas.locator("table").evaluate((el) => {
+      const s = el.closest("section")!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const k = s.height / 720;
+      return { height: r.height / k, bottom: (r.bottom - s.top) / k, size: getComputedStyle(el.querySelector("td")!).fontSize };
+    });
+  // 本文の最後の 3 行の表は、見出しの下の残りへ行を広げる（字の大きさは変えない）。
+  await expect(canvas.locator("td")).toHaveCount(6, { timeout: 20_000 });
+  const filled = await table();
+  expect(filled.height).toBeGreaterThan(260);
+  expect(filled.size).toBe("16px");
+  // 結論の帯が続く表は、従来どおり中身の高さ。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".takeaway")).toBeVisible({ timeout: 20_000 });
+  expect((await table()).height).toBeLessThan(250);
+  // 中身の多い表は広げない（下端を越えない）。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("td")).toHaveCount(8, { timeout: 20_000 });
+  expect((await table()).bottom).toBeLessThanOrEqual(720 - 24);
+  // pptx でも、広げた表の行は帯の続く表の行より高い。
+  const xmls = await exportSlideXmls(page);
+  const rowHeight = (xml: string) => Math.max(...[...xml.matchAll(/<a:tr h="(\d+)"/g)].map((m) => Number(m[1])));
+  expect(rowHeight(xmls[0])).toBeGreaterThan(rowHeight(xmls[1]) * 1.4);
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");
