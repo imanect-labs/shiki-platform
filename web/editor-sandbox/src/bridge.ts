@@ -69,6 +69,9 @@ export interface SelectionState {
 export interface EditorState {
   canUndo: boolean;
   canRedo: boolean;
+  /// 元に戻すの履歴の位置。`epoch` はスライドを開き直して履歴を空にするたびに増え、`pointer` は
+  /// その中で積んだ位置（親がデッキの操作の履歴と並べて、どちらを先に戻すかを決める）。
+  history: { epoch: number; pointer: number };
   editable: boolean;
   /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
   overflow: boolean;
@@ -113,7 +116,8 @@ export type HostMessage =
   | { type: "figure:data"; rows: ChartRow[]; base: ChartData }
   /// 表の行・列の追加と削除（選択中のセルの位置で）。
   | { type: "table"; op: "row-above" | "row-below" | "col-left" | "col-right" | "row-delete" | "col-delete" }
-  | { type: "flush" }
+  /// keepSelection: 選択とテキスト編集の位置を残したまま、保存待ちの本文だけを送る（元に戻す前）。
+  | { type: "flush"; keepSelection?: boolean }
   | {
       type: "export:run";
       slides: ExportSlide[];
@@ -143,6 +147,8 @@ export type SandboxMessage =
   | { type: "canvas:dismiss" }
   /// キャンバスで PageUp / PageDown を押した（前・次のスライドへ。iframe の中のキーは親に届かない）。
   | { type: "canvas:page"; delta: -1 | 1 }
+  /// キャンバスで ⌘Z / ⇧⌘Z（⌃Y）を押した（親がデッキの操作と合わせて、どちらを戻すか決める）。
+  | { type: "history"; op: "undo" | "redo" }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   /// キャンバスへ貼り付け・ドロップしたファイル（親が画像か確かめ、ドライブへ上げて入れる）。
