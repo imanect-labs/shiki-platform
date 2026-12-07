@@ -78,8 +78,14 @@ function lines(text: string, widthPx: number, fontPx: number, bold = false): num
 /// 文の中に置いてよい要素（これ以外が入っていたら見積もらない）。
 const INLINE = new Set(["STRONG", "B", "EM", "I", "U", "S", "SPAN", "A", "BR", "SMALL", "SUB", "SUP", "MARK"]);
 
-/// 要素の文（改行は \n）。インラインでない子を含めば null。
+/// 要素の文（改行は \n）。インラインでない子を含めば null。前後の空白は全体を組んでから落とす
+/// （子ごとに落とすと、子の末尾の改行が消えて別々の行がつながって見積もられる）。
 function inlineText(el: Element): string | null {
+  const raw = rawText(el);
+  return raw === null ? null : raw.replace(/^ +| +$/g, "");
+}
+
+function rawText(el: Element): string | null {
   let out = "";
   for (const node of Array.from(el.childNodes)) {
     if (node.nodeType === 3) out += (node.textContent ?? "").replace(/\s+/g, " ");
@@ -88,13 +94,13 @@ function inlineText(el: Element): string | null {
       if (!INLINE.has(child.tagName)) return null;
       if (child.tagName === "BR") out += "\n";
       else {
-        const t = inlineText(child);
+        const t = rawText(child);
         if (t === null) return null;
         out += t;
       }
     }
   }
-  return out.trim();
+  return out;
 }
 
 const plainP = (el: Element) => el.tagName === "P" && !el.getAttribute("class");
@@ -152,16 +158,19 @@ function largest(max: number, height: (level: SlideFit) => number | null): Slide
 /// 直接書いた要素があると、見積もりが実際の大きさとずれるので大きくしない。
 const SAFE_STYLE = new Set(["color", "background", "background-color", "text-align", "text-decoration", "text-decoration-line"]);
 
-function plainStyle(root: Element): boolean {
-  for (const el of [root, ...Array.from(root.querySelectorAll("[style]"))]) {
-    const style = el.getAttribute("style");
-    if (!style) continue;
-    for (const decl of style.split(";")) {
-      const prop = decl.split(":")[0]?.trim().toLowerCase();
-      if (prop && !SAFE_STYLE.has(prop)) return false;
-    }
+function safeStyle(el: Element): boolean {
+  const style = el.getAttribute("style");
+  if (!style) return true;
+  for (const decl of style.split(";")) {
+    const prop = decl.split(":")[0]?.trim().toLowerCase();
+    if (prop && !SAFE_STYLE.has(prop)) return false;
   }
   return true;
+}
+
+/// 要素とその中のすべての要素の style が、見た目を変えない書式だけか。
+function plainStyle(root: Element): boolean {
+  return [root, ...Array.from(root.querySelectorAll("[style]"))].every(safeStyle);
 }
 
 function splitFit(section: Element): SlideFit {
@@ -237,6 +246,8 @@ export function slideFit(html: string, doc: Document | undefined = globalThis.do
   const sections = Array.from(tpl.content.children).filter((c) => c.tagName === "SECTION");
   if (sections.length !== 1) return 0;
   const section = sections[0];
+  // スライド全体に書いた書式（行の高さ・余白など）は中の文すべてに効くので、それも確かめる。
+  if (!safeStyle(section)) return 0;
   if (section.classList.contains("layout-split")) return splitFit(section);
   if (section.classList.contains("layout-message")) return messageFit(section);
   if (section.classList.contains("layout-quote")) return quoteFit(section);
