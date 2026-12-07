@@ -213,7 +213,7 @@ export function FigureControl({
               label={line ? "点の高さ" : "棒の長さ"}
               value={figure.bar}
               display={`${figure.bar}%`}
-              min={5}
+              min={1}
               max={100}
               onStep={(d) => c()?.figure({ bar: d })}
               testId="slide-figure-bar"

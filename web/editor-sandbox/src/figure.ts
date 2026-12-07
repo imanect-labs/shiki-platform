@@ -15,9 +15,10 @@ import {
 } from "../../src/lib/slides/chart-data";
 import type { FigureState, MilestoneState } from "./bridge";
 
-const BAR_MIN = 5;
+const BAR_MIN = 1;
 const BAR_MAX = 100;
-const BAR_STEP = 5;
+/// 図の操作のボタン 1 回で動かす幅。長さは 1 刻みで描けるが、1 ずつでは目に見えて変わらない。
+const BAR_NUDGE = 5;
 const GANTT_COLS = 12;
 
 const hasClass = (cmp: Component, name: string): boolean => (cmp.getClasses() as string[]).includes(name);
@@ -73,11 +74,17 @@ function chartOf(cmp: Component): Component | null {
   return null;
 }
 
-/// 棒の長さとして描かれている値。CSS に規則がある値（5〜100 の 5 刻み）だけを読み、それ以外
-/// （クラス無し・`h-0`・`h-72` など）は規則の無い既定の長さ（50%）として扱う＝見えているとおりに出す。
+/// 棒の長さとして描かれている値。CSS に規則がある値（1〜100 の整数）だけを読み、それ以外
+/// （クラス無し・`h-0`・`h-120` など）は規則の無い既定の長さ（50%）として扱う＝見えているとおりに出す。
 function drawnBar(cmp: Component, prefix: string): number {
   const v = classValue(cmp, prefix);
-  return v !== null && v >= BAR_MIN && v <= BAR_MAX && v % BAR_STEP === 0 ? v : 50;
+  return v !== null && Number.isInteger(v) && v >= BAR_MIN && v <= BAR_MAX ? v : 50;
+}
+
+/// 長さを BAR_NUDGE の倍数へ `by` 段だけ送る（72 から 1 段上げると 75、下げると 70）。
+function nudgedBar(v: number, by: number): number {
+  const base = by > 0 ? Math.floor(v / BAR_NUDGE) : Math.ceil(v / BAR_NUDGE);
+  return (base + by) * BAR_NUDGE;
 }
 
 /// 工程表の帯の開始列・列数（規則の無い値はクラス無しと同じ 1 として扱う）。
@@ -172,7 +179,7 @@ export function stepFigure(cmp: Component, by: { bar?: number; from?: number; sp
   const step = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v) : 0);
   const bar = barOf(cmp);
   if (bar && step(by.bar) !== 0) {
-    const v = drawnBar(bar.bar, bar.prefix) + step(by.bar) * BAR_STEP;
+    const v = nudgedBar(drawnBar(bar.bar, bar.prefix), step(by.bar));
     setClassValue(bar.bar, bar.prefix, clampInt(v, BAR_MIN, BAR_MAX));
   }
   const cell = ganttCellOf(cmp);

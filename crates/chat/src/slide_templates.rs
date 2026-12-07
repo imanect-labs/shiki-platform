@@ -189,15 +189,15 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
 pub const SCALE_CLASSES: &[(&str, u32, u32, &str)] = &[
     (
         "h-",
-        5,
+        1,
         100,
-        "chart-bar の高さ・line-dot の高さ（最大値を 100 とした割合を 5 刻み: h-5〜h-100）",
+        "chart-bar の高さ・line-dot の高さ（最大値を 100 とした割合を 1 刻み: h-1〜h-100）",
     ),
     (
         "w-",
-        5,
+        1,
         100,
-        "hbar-fill の長さ（最大値を 100 とした割合を 5 刻み: w-5〜w-100）",
+        "hbar-fill の長さ（最大値を 100 とした割合を 1 刻み: w-1〜w-100）",
     ),
     (
         "p-",
@@ -271,11 +271,11 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "縦棒",
-        r#"<section class="layout-content"><h2>導入社数は3年で2.4倍に</h2><div class="chart"><div class="chart-col dim"><p class="chart-value">750<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年度</p></div><div class="chart-col dim"><p class="chart-value">1,200<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年度</p></div><div class="chart-col"><p class="chart-value">1,800<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年度</p></div></div><p class="takeaway">紹介経由の導入が増え、営業の人数を増やさずに伸びている。</p></section>"#,
+        r#"<section class="layout-content"><h2>導入社数は3年で2.4倍に</h2><div class="chart"><div class="chart-col dim"><p class="chart-value">750<span class="unit">社</span></p><div class="chart-bar h-42"></div><p class="chart-label">2023年度</p></div><div class="chart-col dim"><p class="chart-value">1,200<span class="unit">社</span></p><div class="chart-bar h-67"></div><p class="chart-label">2024年度</p></div><div class="chart-col"><p class="chart-value">1,800<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年度</p></div></div><p class="takeaway">紹介経由の導入が増え、営業の人数を増やさずに伸びている。</p></section>"#,
     ),
     (
         "折れ線",
-        r#"<section class="layout-content"><h2>利用者は5年で4倍、伸びは鈍っていない</h2><div class="line-chart"><div class="line-col dim"><p class="line-value">3.2<span class="unit">万人</span></p><div class="line-dot h-25"></div><p class="line-label">2021年</p></div><div class="line-col dim"><p class="line-value">5.1<span class="unit">万人</span></p><div class="line-dot h-40"></div><p class="line-label">2022年</p></div><div class="line-col dim"><p class="line-value">7.4<span class="unit">万人</span></p><div class="line-dot h-60"></div><p class="line-label">2023年</p></div><div class="line-col dim"><p class="line-value">9.8<span class="unit">万人</span></p><div class="line-dot h-80"></div><p class="line-label">2024年</p></div><div class="line-col"><p class="line-value">12.4<span class="unit">万人</span></p><div class="line-dot h-100"></div><p class="line-label">2025年</p></div></div><p class="takeaway">口コミ経由の登録が毎年増え、広告費を抑えたまま伸びている。</p></section>"#,
+        r#"<section class="layout-content"><h2>利用者は5年で4倍、伸びは鈍っていない</h2><div class="line-chart"><div class="line-col dim"><p class="line-value">3.2<span class="unit">万人</span></p><div class="line-dot h-26"></div><p class="line-label">2021年</p></div><div class="line-col dim"><p class="line-value">5.1<span class="unit">万人</span></p><div class="line-dot h-41"></div><p class="line-label">2022年</p></div><div class="line-col dim"><p class="line-value">7.4<span class="unit">万人</span></p><div class="line-dot h-60"></div><p class="line-label">2023年</p></div><div class="line-col dim"><p class="line-value">9.8<span class="unit">万人</span></p><div class="line-dot h-79"></div><p class="line-label">2024年</p></div><div class="line-col"><p class="line-value">12.4<span class="unit">万人</span></p><div class="line-dot h-100"></div><p class="line-label">2025年</p></div></div><p class="takeaway">口コミ経由の登録が毎年増え、広告費を抑えたまま伸びている。</p></section>"#,
     ),
     (
         "構成比",
@@ -357,7 +357,7 @@ pub fn design_guidance() -> &'static str {
              比較は table か cols、結論は layout-split で見せる。数値の推移（年度・月）は chart の縦棒（期ごとの量を比べる）、5 期以上の伸び・減りの流れを見せるなら line-chart の折れ線、項目どうしの比較は hbars の横棒、\
              全体に占める内訳・シェア（合計が 100% になる 2〜6 項目）は donut の構成比、沿革やロードマップの節目（3〜6 個）は timeline、\
              期間の長さや重なりがあるスケジュールは gantt、費用や効果の内訳は table（数値の列に num・最後に total の行）で図にする。\
-             h-/w- は最大値を 100 とした割合を 5 刻みに丸める（例 1,250 ÷ 1,800 ≒ 69 → h-70）。数値そのものは chart-value・line-value・hbar-value・donut-value に書き、\
+             h-/w- は最大値を 100 とした割合を整数に丸める（例 1,250 ÷ 1,800 = 0.694… → h-69）。数値そのものは chart-value・line-value・hbar-value・donut-value に書き、\
              timeline は済んだ節目に dim、いまの節目は印なし（点が大きくなる）、これからの節目に plan を付ける。\
              donut は各項目の割合を p-N（1 刻み・合計ちょうど 100）、2 項目目からは前の項目の p の合計を at-N に書く（例 p-42 / at-42 p-27 / at-69 p-18 / at-87 p-13）。\
              1 つのグラフの値は同じ単位・0 以上でそろえる（負の値や単位の違う値は表で示す）。\
@@ -369,6 +369,7 @@ pub fn design_guidance() -> &'static str {
              unit は 2 字以内にし（拠点・カ月のような 2 字の単位は略さずそのまま書く）、「/年」のような期間は stat-label に書く。unit は stat-label の量に合わせる（平均年齢なら 歳・在籍年数なら 年・拠点数なら 拠点）。stat-value には必ず unit を付ける（件・社・名・% など）。\
              合計・差・倍率・回収期間など数値どうしの関係を書くときは、書く前に検算して本文の数値と合わせる。「N 年で」は始点と終点の年度の差で数える（2022 年度→2026 年度は 4 年）。金額の単位は 1 つのデッキで万円・億円のどちらかにそろえ、「百」「千」だけの単位は使わない。\
              「仮置き」「TBD」のような作業用の言葉はスライドに書かない。\
+             スライドは聞き手に向けて書き、作った経緯や依頼には触れない（「ご提示の数値をもとに」「本資料では〜を記載しています」のような文は書かず、中身だけを書く）。\
              3 列のカードと heading-bar の段は 1 行 18 字ほど・4 列は 13 字ほどで、要点を 2 文（60〜90 字）と、それを裏づける数値か具体例を箇条書き 2 点で書く（全体で 5〜7 行・段の高さを揃える）。\
              文の途中に <br> を入れない（折り返しは幅に合わせて自動で決まる）。\
              数字・英字と日本語のあいだに空白を入れない（3カ月・1.5時間・42名・案Bのように詰めて書く。間隔は表示側で自動で入り、空白があると数字と単位が行末で泣き別れる）。期間は「カ月」と書く。目次のスライドの見出しは「目次」にする。layout-center の言い切りは 1 文だけにする。\
@@ -453,10 +454,15 @@ mod tests {
                 "値のクラス .{prefix}N の CSS が design.ts に無い"
             );
         }
-        assert!(is_scale_class("h-5") && is_scale_class("w-100") && is_scale_class("from-12"));
+        assert!(
+            is_scale_class("h-1")
+                && is_scale_class("h-69")
+                && is_scale_class("w-100")
+                && is_scale_class("from-12")
+        );
         assert!(is_scale_class("p-1") && is_scale_class("p-100") && is_scale_class("at-99"));
         assert!(!is_scale_class("p-0") && !is_scale_class("at-100"));
-        assert!(!is_scale_class("h-7") && !is_scale_class("w-105") && !is_scale_class("from-0"));
+        assert!(!is_scale_class("h-0") && !is_scale_class("w-105") && !is_scale_class("from-0"));
         assert!(!is_scale_class("span-13") && !is_scale_class("h-") && !is_scale_class("x-5"));
     }
 

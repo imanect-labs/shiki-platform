@@ -782,8 +782,9 @@ ${chartCss(r, bodyLast)}
 ${coverOverride}`;
 }
 
-/// 図の値の刻み（棒の長さ・高さは最大値を 100 とした 5 刻みの割合）。
-const CHART_STEPS = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
+/// 図の値の刻み（棒の長さ・高さは最大値を 100 とした 1 刻みの割合）。5 刻みに丸めると、近い値どうしの差が
+/// 最大で 5 ポイント縮んだり広がったりし、伸び率が実際と違って見える。
+const CHART_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
 /// 工程表の目盛り（期間を 12 等分した列）。
 const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
 /// 縦棒の 100% の高さ（px）。
@@ -796,8 +797,11 @@ const DONUT_LEGEND = 480;
 const DONUT_GAP = 80;
 /// この幅より狭い入れ物（2 段組みの段など）では、輪の下に凡例を積む。
 const DONUT_STACK = 640;
-/// 強調しない片の濃淡（項目の順に、地の色へ寄せる割合 %）。隣どうしが近い濃さにならない順に並べる。
-const DONUT_TONES = [0, 40, 15, 55, 25, 65, 8, 48];
+/// 灰色の片の 2 つ目以降の順位（構成比の項目は、組み替え・データシートと同じく 8 つまで）。
+const DONUT_DIM_RANKS = Array.from({ length: 7 }, (_, i) => i + 2);
+/// 強調しない片を地の色へ寄せる割合（%）。最初の片は FROM、最後の片は FROM + SPAN で、その間を等分する。
+const DONUT_TONE_FROM = 15;
+const DONUT_TONE_SPAN = 45;
 /// 折れ線の点の直径（px）。
 const LINE_DOT = 18;
 /// タイムラインの点の直径（済み・予定）と、いまの節目の点の直径・外側の淡い輪の幅（px）。
@@ -908,8 +912,8 @@ ${r} .line-col.dim > .line-value { color: var(--slide-muted); }
 ${r} .layout-content > .lead ~ :is(.chart, .line-chart) { --chart-max: ${CHART_BAR_MAX - 48}px; }
 /* 構成比（ドーナツ）。各項目は凡例の 1 行（色見本・項目名・値）で、項目の中の片（donut-slice）を左の円に
    重ねて描く。片は円と同じ大きさの輪で、始まりの位置（at-N・前の片の割合の合計）から割合（p-N）の分だけを
-   塗る（どちらも 1% 刻み）。強調する項目はアクセント色、そうでない項目は灰色を順に濃淡を変えて塗り、
-   隣り合う片を見分けられるようにする。片の間は細く空ける（片が 1 つで一周するときは空けない）。
+   塗る（どちらも 1% 刻み）。強調する項目はアクセント色、そうでない項目は灰色で、並びの順に一段ずつ淡くする
+   （項目は大きい順に並べるので、濃さの順が割合の順になる。段の幅は灰色の片の数で等分し、2 つでも差が付く）。片の間は細く空ける（片が 1 つで一周するときは空けない）。
    グラフを幅のコンテナにし、輪と凡例をひとまとまりで中央に置く（輪の位置を幅から求めるため、入れ物の幅
    いっぱいに取る）。2 段組みの中など狭い所では、輪の下に凡例を積む（横に並べると凡例が 1 字ずつ折り返す）。 */
 ${r} .donut {
@@ -919,12 +923,20 @@ ${r} .donut {
   container-type: inline-size; align-self: stretch; justify-self: stretch;
 }
 ${r} .donut-item {
-  --tone: 0%; --slice: var(--slide-accent);
+  --slice: var(--slide-accent);
   display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 16px; align-items: center;
   margin-left: calc(var(--donut-size) + ${DONUT_GAP}px); padding: 14px 0; border-bottom: 1px solid var(--slide-border);
 }
-${r} .donut-item.dim { --slice: color-mix(in oklab, var(--slide-muted), var(--figure-ground) calc(15% + var(--tone) * 0.7)); }
-${each(DONUT_TONES.map((_, i) => i + 1), (n) => `${r} .donut-item:nth-child(${n} of .donut-item) { --tone: ${DONUT_TONES[n - 1]}%; }`)}
+${r} .donut { --dim-last: 1; }
+${each(DONUT_DIM_RANKS, (n) => `${r} .donut:has(> .donut-item.dim:nth-child(${n} of .donut-item.dim):nth-last-child(1 of .donut-item.dim)) { --dim-last: ${n - 1}; }`)}
+${r} .donut-item.dim {
+  --dim-at: 0;
+  --slice: color-mix(in oklab, var(--slide-muted), var(--figure-ground) calc(${DONUT_TONE_FROM}% + ${DONUT_TONE_SPAN}% * var(--dim-at) / var(--dim-last)));
+}
+${each(DONUT_DIM_RANKS, (n) => `${r} .donut-item.dim:nth-child(${n} of .donut-item.dim) { --dim-at: ${n - 1}; }`)}
+/* 9 つ目より後の灰色の片は、8 つ目と同じ最も淡い色にする（項目は 8 つまでだが、手で足されたときに濃い色へ戻らない）。 */
+${r} .donut:has(> .donut-item.dim:nth-child(9 of .donut-item.dim)) { --dim-last: 7; }
+${r} .donut-item.dim:nth-child(n + 9 of .donut-item.dim) { --dim-at: 7; }
 ${r} .donut-item::before { content: ""; width: 16px; height: 16px; border-radius: 4px; background: var(--slice); }
 ${r} .donut-slice {
   --p: 0; --at: 0; --gap: 0.4%;
