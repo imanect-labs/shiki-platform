@@ -797,8 +797,14 @@ ${coverOverride}`;
 /// 図の値の刻み（棒の長さ・高さは最大値を 100 とした 1 刻みの割合）。5 刻みに丸めると、近い値どうしの差が
 /// 最大で 5 ポイント縮んだり広がったりし、伸び率が実際と違って見える。
 const CHART_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
-/// 工程表の目盛り（期間を 12 等分した列）。
+/// 工程表の列（1〜12）。列の数は、目盛りの行と棒のうち最も右で終わるもの（from-N + span-N - 1）で決まる。
+/// 12 列に固定すると、6 カ月を 1カ月 = 1 列で書いた工程表が左半分に詰まり、右半分が空く。
 const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
+/// 終わりの列が end になる from/span の組。span を書かない帯は span-1 と同じ。
+const ganttEnds = (end: number) =>
+  GANTT_COLS.filter((from) => from <= end).map((from) =>
+    from === end ? `.from-${from}:not([class*="span-"]), .from-${from}.span-1` : `.from-${from}.span-${end - from + 1}`,
+  );
 /// 縦棒の 100% の高さ（px）。
 const CHART_BAR_MAX = 240;
 /// 構成比の刻み（1% 刻み。p-N は割合、at-N は始まりの位置）。
@@ -1056,10 +1062,13 @@ ${r} :is(.chart-value, .hbar-value, .line-value, .donut-value) .unit { font-size
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
 ${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
 ${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-muted); }
-/* 工程表。期間を 12 等分した列に、開始（from-N）と長さ（span-N）で棒を置く。目盛りの行も同じクラスで書く。 */
-${r} .gantt { margin: 0 0 16px; }
+/* 工程表。期間を列に割り、開始（from-N）と長さ（span-N）で棒を置く。目盛りの行も同じクラスで書く。
+   列の数（--gantt-cols）は最も右で終わるセルに合わせる。同じ詳細度の規則を終わりの小さい順に並べ、後に書いた
+   大きい方が勝つ。 */
+${r} .gantt { --gantt-cols: 12; margin: 0 0 16px; }
+${each(GANTT_COLS, (n) => `${r} .gantt:has(> .gantt-row > :is(${ganttEnds(n).join(", ")})) { --gantt-cols: ${n}; }`)}
 ${r} .gantt-row {
-  display: grid; grid-template-columns: 22% repeat(12, minmax(0, 1fr)); align-items: center;
+  display: grid; grid-template-columns: 22% repeat(var(--gantt-cols, 12), minmax(0, 1fr)); align-items: center;
   min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--slide-border);
 }
 ${r} .gantt-row > * { grid-row: 1; margin: 0; }

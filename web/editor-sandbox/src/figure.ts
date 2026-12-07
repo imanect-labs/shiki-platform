@@ -1,7 +1,7 @@
 /// 図の部品（棒グラフ・折れ線・構成比・工程表）の値の読み書き（砂箱側）。
 ///
-/// 値は style ではなくクラスが持つ（design.ts の chartCss が h-/w- を 5% 刻み、from-/span- を
-/// 12 列で生成する）。ここでは選択要素から対象の部品を探し、クラスを差し替えるだけにする。
+/// 値は style ではなくクラスが持つ（design.ts の chartCss が h-/w- を 1 刻み、from-/span- を
+/// 12 列まで生成する）。ここでは選択要素から対象の部品を探し、クラスを差し替えるだけにする。
 
 import type { Component } from "grapesjs";
 import {

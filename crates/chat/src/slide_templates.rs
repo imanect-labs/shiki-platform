@@ -169,7 +169,7 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ),
     (
         "gantt",
-        "工程表（期間を 12 等分した列に棒を置く）。div.gantt-row を並べる",
+        "工程表（期間を 12 列までに割った列に棒を置く。最も右で終わるセルが右端になる）。div.gantt-row を並べる",
     ),
     ("gantt-row", "工程表の 1 行（p.gantt-label と p.gantt-bar）"),
     (
@@ -287,7 +287,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "工程表",
-        r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-6">上期</p><p class="from-7 span-6">下期</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-5 span-4">2カ月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-9 span-4">2カ月</p></div></div></section>"#,
+        r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">4〜6月</p><p class="from-4 span-3">7〜9月</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-2">4〜5月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-3 span-2">6〜7月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-5 span-2">8〜9月</p></div></div></section>"#,
     ),
     (
         "内訳表",
@@ -361,7 +361,7 @@ pub fn design_guidance() -> &'static str {
              timeline は済んだ節目に dim、いまの節目は印なし（点が大きくなる）、これからの節目に plan を付ける。\
              donut は各項目の割合を p-N（1 刻み・合計ちょうど 100）、2 項目目からは前の項目の p の合計を at-N に書く（例 p-42 / at-42 p-27 / at-69 p-18 / at-87 p-13）。\
              1 つのグラフの値は同じ単位・0 以上でそろえる（負の値や単位の違う値は表で示す）。\
-             gantt は期間全体を 12 列に割り振り（半年なら 1カ月 = 2 列、1 年なら 1カ月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で 12 列を埋める。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\
+             gantt は期間全体を 12 列以内に割り振り（半年なら 1カ月 = 1 列で 6 列、1 年なら 1カ月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で期間の終わりまで埋める（最も右で終わるセルが図の右端になる）。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\
              結論を 1 文・30 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
              以内で 1 列目を行の見出し（項目名）にする。【分量】スライドは 1280×720 で、はみ出した分は切れる。\
              見出しと lead の下に置く部品の段は 1 つにする（カードの行の下に見出し帯の段や表を重ねない。載り切らなければスライドを分ける）。\
