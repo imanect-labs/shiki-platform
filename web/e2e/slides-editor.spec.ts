@@ -1,11 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import {
-  cleanupQueue,
-  loginViaKeycloak,
-  trackCreatedResources,
-  uniqueName,
-} from "./helpers";
+import { cleanupQueue, loginViaKeycloak, trackCreatedResources, uniqueName } from "./helpers";
 
 // 作ったスライド（ドライブのトップ）を片付ける（BUG-126）。別のコンテキストで作るテストは、コンテキストを閉じる前に
 // 片付ける（閉じた後は片付けの要求を送れない）。落ちたテストの分はテストの後に片付ける。
@@ -25,9 +20,7 @@ test.beforeAll(async () => {
   test.skip(!res?.ok, `エディタバンドル未配備のためスキップ（${BUILTIN_URL}）`);
 });
 
-test("編集がもう一方のユーザーの画面に収束する（共同編集）", async ({
-  browser,
-}) => {
+test("編集がもう一方のユーザーの画面に収束する（共同編集）", async ({ browser }) => {
   // ユーザー A がスライドを作成して編集する。
   const ctxA = await browser.newContext();
   const pageA = await ctxA.newPage();
@@ -42,9 +35,7 @@ test("編集がもう一方のユーザーの画面に収束する（共同編�
   // エディタ iframe: 別オリジン隔離（allow-scripts allow-same-origin のみ・それ以上を許可しない）。
   const frame = pageA.getByTestId("slide-editor-frame");
   await expect(frame).toBeVisible({ timeout: 20_000 });
-  expect(await frame.getAttribute("sandbox")).toBe(
-    "allow-scripts allow-same-origin",
-  );
+  expect(await frame.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin");
 
   // キャンバスで見出しを編集する（RTE）。
   const canvas = pageA
@@ -67,10 +58,7 @@ test("編集がもう一方のユーザーの画面に収束する（共同編�
   await expect(filmstripB).toBeVisible({ timeout: 20_000 });
   // フィルムストリップのサムネイル（sandbox iframe）に編集後のテキストが出る。
   await expect(
-    pageB
-      .frameLocator('[data-testid="slide-frame"] iframe')
-      .first()
-      .getByText(typed),
+    pageB.frameLocator('[data-testid="slide-frame"] iframe').first().getByText(typed),
   ).toBeVisible({ timeout: 20_000 });
 
   await cleanup.run();
@@ -78,18 +66,14 @@ test("編集がもう一方のユーザーの画面に収束する（共同編�
   await ctxB.close();
 });
 
-test("スライドの追加が反映され、切替時に未確定編集が失われない", async ({
-  page,
-}) => {
+test("スライドの追加が反映され、切替時に未確定編集が失われない", async ({ page }) => {
   trackCreatedResources(page, cleanup);
   await loginViaKeycloak(page);
   await page.goto("/drive");
   await page.getByRole("button", { name: "新規作成" }).click();
   await page.getByTestId("new-slide").click();
   await page.waitForURL(/\/slides\//, { timeout: 20_000 });
-  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({
-    timeout: 20_000,
-  });
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 20_000 });
 
   // RTE で編集したまま（確定操作なしで）スライドを追加 → 切替前の編集が確定・保全される。
   const canvas = page
@@ -105,46 +89,36 @@ test("スライドの追加が反映され、切替時に未確定編集が失�
   const thumbs = page.getByTestId("slide-filmstrip").getByTestId("slide-frame");
   await expect(thumbs).toHaveCount(2, { timeout: 20_000 });
   await expect(
-    page
-      .frameLocator('[data-testid="slide-frame"] iframe')
-      .first()
-      .getByText(typed),
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().getByText(typed),
   ).toBeVisible({ timeout: 20_000 });
 });
 
-test("箇条書きは Enter で次の項目になり、先頭の Backspace で前の項目へつながる", async ({
-  page,
-}) => {
+test("箇条書きは Enter で次の項目になり、先頭の Backspace で前の項目へつながる", async ({ page }) => {
   trackCreatedResources(page, cleanup);
   await loginViaKeycloak(page);
   await page.goto("/drive");
-  const id = await page.evaluate(
-    async (name) => {
-      const csrf = decodeURIComponent(
-        /(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "",
-      );
-      const res = await fetch("/api/slides", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({
-          parent_id: null,
-          name,
-          content: {
-            version: 1,
-            slides: [
-              {
-                id: crypto.randomUUID(),
-                html: '<section class="layout-content"><h2>論点</h2><ul><li>一つ目</li><li>二つ目</li></ul></section>',
-              },
-            ],
-          },
-        }),
-      });
-      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
-      return ((await res.json()) as { id: string }).id;
-    },
-    `${uniqueName("slides-list")}.slide`,
-  );
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [
+            {
+              id: crypto.randomUUID(),
+              html: '<section class="layout-content"><h2>論点</h2><ul><li>一つ目</li><li>二つ目</li></ul></section>',
+            },
+          ],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-list")}.slide`);
   await page.goto(`/slides/${id}`);
 
   const canvas = page
@@ -187,57 +161,44 @@ test("箇条書きは Enter で次の項目になり、先頭の Backspace で�
   await items.nth(2).dblclick();
   await page.getByTestId("slide-text-color").click();
   await expect(colors).toBeVisible();
-  await page
-    .frameLocator('[data-testid="slide-editor-frame"]')
-    .locator("body")
-    .click({ position: { x: 6, y: 6 } });
+  await page.frameLocator('[data-testid="slide-editor-frame"]').locator("body").click({ position: { x: 6, y: 6 } });
   await expect(colors).toBeHidden();
 
   // 確定するとフィルムストリップ（保存された内容）にも出る。
   await canvas.locator("body").click({ position: { x: 10, y: 10 } });
   await expect(
-    page
-      .frameLocator('[data-testid="slide-frame"] iframe')
-      .first()
-      .locator("ul > li"),
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("ul > li"),
   ).toHaveText(["一・つ目", "二つ目", "三つ目"], { timeout: 20_000 });
 });
 
-test("表のセルを直接直せ、Tab でセルを移り、行と列を足して消せる", async ({
-  page,
-}) => {
+test("表のセルを直接直せ、Tab でセルを移り、行と列を足して消せる", async ({ page }) => {
   trackCreatedResources(page, cleanup);
   await loginViaKeycloak(page);
   await page.goto("/drive");
-  const id = await page.evaluate(
-    async (name) => {
-      const csrf = decodeURIComponent(
-        /(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "",
-      );
-      const res = await fetch("/api/slides", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({
-          parent_id: null,
-          name,
-          content: {
-            version: 1,
-            slides: [
-              {
-                id: crypto.randomUUID(),
-                html:
-                  '<section class="layout-content"><h2>比較</h2><table><thead><tr><th>項目</th><th>案 A</th></tr></thead>' +
-                  "<tbody><tr><td>費用</td><td>100</td></tr></tbody></table></section>",
-              },
-            ],
-          },
-        }),
-      });
-      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
-      return ((await res.json()) as { id: string }).id;
-    },
-    `${uniqueName("slides-table")}.slide`,
-  );
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [
+            {
+              id: crypto.randomUUID(),
+              html:
+                '<section class="layout-content"><h2>比較</h2><table><thead><tr><th>項目</th><th>案 A</th></tr></thead>' +
+                "<tbody><tr><td>費用</td><td>100</td></tr></tbody></table></section>",
+            },
+          ],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-table")}.slide`);
   await page.goto(`/slides/${id}`);
 
   const canvas = page
@@ -279,49 +240,39 @@ test("表のセルを直接直せ、Tab でセルを移り、行と列を足し�
   await expect(rows).toHaveCount(1);
   await canvas.locator("body").click({ position: { x: 10, y: 10 } });
   await expect(
-    page
-      .frameLocator('[data-testid="slide-frame"] iframe')
-      .first()
-      .locator("tbody td"),
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("tbody td"),
   ).toHaveText(["期間", "3 か月"], { timeout: 20_000 });
 });
 
-test("レイアウトを変えると、見出し・項目・注記を保ったまま組み直し、元に戻せる", async ({
-  page,
-}) => {
+test("レイアウトを変えると、見出し・項目・注記を保ったまま組み直し、元に戻せる", async ({ page }) => {
   trackCreatedResources(page, cleanup);
   await loginViaKeycloak(page);
   await page.goto("/drive");
-  const id = await page.evaluate(
-    async (name) => {
-      const csrf = decodeURIComponent(
-        /(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "",
-      );
-      const res = await fetch("/api/slides", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({
-          parent_id: null,
-          name,
-          content: {
-            version: 1,
-            slides: [
-              {
-                id: crypto.randomUUID(),
-                html:
-                  '<section class="layout-content"><p class="eyebrow">現状</p><h2>三つの課題</h2><p class="lead">調査で見えたこと</p>' +
-                  "<ul><li>探す手間</li><li>集計の遅れ</li><li><strong>属人化</strong></li></ul>" +
-                  '<p class="footnote">出典: 社内調査</p></section>',
-              },
-            ],
-          },
-        }),
-      });
-      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
-      return ((await res.json()) as { id: string }).id;
-    },
-    `${uniqueName("slides-relayout")}.slide`,
-  );
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [
+            {
+              id: crypto.randomUUID(),
+              html:
+                '<section class="layout-content"><p class="eyebrow">現状</p><h2>三つの課題</h2><p class="lead">調査で見えたこと</p>' +
+                "<ul><li>探す手間</li><li>集計の遅れ</li><li><strong>属人化</strong></li></ul>" +
+                '<p class="footnote">出典: 社内調査</p></section>',
+            },
+          ],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-relayout")}.slide`);
   await page.goto(`/slides/${id}`);
 
   const canvas = page
@@ -331,21 +282,12 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
 
   // 一覧では、いまのレイアウト（見出しと箇条書き）にだけ印が付く。
   await page.getByTestId("slide-relayout").click();
-  await expect(page.getByTestId("slide-relayout-content")).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
-  await expect(
-    page.locator('[data-testid="slide-relayout-gallery"] [aria-current]'),
-  ).toHaveCount(1);
+  await expect(page.getByTestId("slide-relayout-content")).toHaveAttribute("aria-current", "true");
+  await expect(page.locator('[data-testid="slide-relayout-gallery"] [aria-current]')).toHaveCount(1);
 
   // 3 つのカードへ: 箇条書きの各項目がカードの見出しになり、上見出し・見出し・リード・注記はそのまま残る。
   await page.getByTestId("slide-relayout-cards").click();
-  await expect(canvas.locator(".card h3")).toHaveText([
-    "探す手間",
-    "集計の遅れ",
-    "属人化",
-  ]);
+  await expect(canvas.locator(".card h3")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
   await expect(canvas.locator(".card h3 strong")).toHaveText("属人化");
   await expect(canvas.locator("h2")).toHaveText("三つの課題");
   await expect(canvas.locator(".eyebrow")).toHaveText("現状");
@@ -353,78 +295,40 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
   await expect(canvas.locator(".footnote")).toHaveText("出典: 社内調査");
   await expect(canvas.locator("ul")).toHaveCount(0);
   // 組み直した内容は保存される（フィルムストリップに出る）。
-  await expect(
-    page
-      .frameLocator('[data-testid="slide-frame"] iframe')
-      .first()
-      .locator(".card"),
-  ).toHaveCount(3, {
+  await expect(page.frameLocator('[data-testid="slide-frame"] iframe').first().locator(".card")).toHaveCount(3, {
     timeout: 20_000,
   });
   // 組み直した後は、印もカードのレイアウトへ移る。
   await page.getByTestId("slide-relayout").click();
-  await expect(page.getByTestId("slide-relayout-cards")).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
-  await expect(page.getByTestId("slide-relayout-content")).not.toHaveAttribute(
-    "aria-current",
-    "true",
-  );
+  await expect(page.getByTestId("slide-relayout-cards")).toHaveAttribute("aria-current", "true");
+  await expect(page.getByTestId("slide-relayout-content")).not.toHaveAttribute("aria-current", "true");
   await page.keyboard.press("Escape");
 
   // 元に戻すで、1 回で元のレイアウトに戻る。
   await page.getByTestId("slide-undo").click();
-  await expect(canvas.locator("ul > li")).toHaveText([
-    "探す手間",
-    "集計の遅れ",
-    "属人化",
-  ]);
+  await expect(canvas.locator("ul > li")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
   await expect(canvas.locator(".card")).toHaveCount(0);
 
   // 項目を並べる場所の無いレイアウト（章扉）へ: 項目は消さず、箇条書きとして残す。
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-section").click();
-  await expect(canvas.locator("section.layout-section h1")).toHaveText(
-    "三つの課題",
-  );
-  await expect(canvas.locator("section.layout-section li")).toHaveText([
-    "探す手間",
-    "集計の遅れ",
-    "属人化",
-  ]);
+  await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
+  await expect(canvas.locator("section.layout-section li")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
 
   // 白紙へ: 見出しと項目は持ち越すので HTML だけなら「見出しと箇条書き」に見えるが、印は選んだ白紙に付く
   // （組み直した HTML が届く前に開き直しても、届いた後でも同じ）。
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-blank").click();
   await page.getByTestId("slide-relayout").click();
-  await expect(page.getByTestId("slide-relayout-blank")).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
+  await expect(page.getByTestId("slide-relayout-blank")).toHaveAttribute("aria-current", "true");
   await page.keyboard.press("Escape");
-  await expect(canvas.locator("section.layout-content li")).toHaveText([
-    "探す手間",
-    "集計の遅れ",
-    "属人化",
-  ]);
+  await expect(canvas.locator("section.layout-content li")).toHaveText(["探す手間", "集計の遅れ", "属人化"]);
   await expect(
-    page
-      .frameLocator('[data-testid="slide-frame"] iframe')
-      .first()
-      .locator("section.layout-content"),
-  ).toHaveCount(1, {
-    timeout: 20_000,
-  });
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("section.layout-content"),
+  ).toHaveCount(1, { timeout: 20_000 });
   await page.getByTestId("slide-relayout").click();
-  await expect(page.getByTestId("slide-relayout-blank")).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
-  await expect(
-    page.locator('[data-testid="slide-relayout-gallery"] [aria-current]'),
-  ).toHaveCount(1);
+  await expect(page.getByTestId("slide-relayout-blank")).toHaveAttribute("aria-current", "true");
+  await expect(page.locator('[data-testid="slide-relayout-gallery"] [aria-current]')).toHaveCount(1);
 });
 
 /// 160×120 の赤い PNG（画像の挿入に使う）。
@@ -438,18 +342,14 @@ const BLUE_PNG = Buffer.from(
   "base64",
 );
 
-test("画像はドライブのファイルを参照して入り、保存する HTML には中身を入れず、読めない画像は印で出す", async ({
-  page,
-}) => {
+test("画像はドライブのファイルを参照して入り、保存する HTML には中身を入れず、読めない画像は印で出す", async ({ page }) => {
   trackCreatedResources(page, cleanup);
   await loginViaKeycloak(page);
   await page.goto("/drive");
   const missing = "0b8a4a1e-1111-4222-8333-944455556666";
   const id = await page.evaluate(
     async ({ name, missing }) => {
-      const csrf = decodeURIComponent(
-        /(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "",
-      );
+      const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
       const res = await fetch("/api/slides", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
@@ -459,10 +359,7 @@ test("画像はドライブのファイルを参照して入り、保存する H
           content: {
             version: 1,
             slides: [
-              {
-                id: crypto.randomUUID(),
-                html: '<section class="layout-content"><h2>現場の写真</h2><p>説明</p></section>',
-              },
+              { id: crypto.randomUUID(), html: '<section class="layout-content"><h2>現場の写真</h2><p>説明</p></section>' },
               // 読めない（無い・共有されていない）ファイルを参照する画像。保存に紛れた src は信じない。
               {
                 id: crypto.randomUUID(),
@@ -481,11 +378,7 @@ test("画像はドライブのファイルを参照して入り、保存する H
   const sent: string[] = [];
   page.on("websocket", (ws) => {
     ws.on("framesent", (f) => {
-      sent.push(
-        typeof f.payload === "string"
-          ? f.payload
-          : Buffer.from(f.payload).toString("latin1"),
-      );
+      sent.push(typeof f.payload === "string" ? f.payload : Buffer.from(f.payload).toString("latin1"));
     });
   });
   await page.goto(`/slides/${id}`);
@@ -501,37 +394,22 @@ test("画像はドライブのファイルを参照して入り、保存する H
   await page.getByTestId("slide-insert-image").click();
   const chooser = page.waitForEvent("filechooser");
   await page.getByTestId("slide-insert-image-upload").click();
-  await (
-    await chooser
-  ).setFiles({
-    name: "現場の写真.png",
-    mimeType: "image/png",
-    buffer: RED_PNG,
-  });
+  await (await chooser).setFiles({ name: "現場の写真.png", mimeType: "image/png", buffer: RED_PNG });
 
   const img = canvas.locator("img[data-shiki-node]");
   await expect(img).toHaveCount(1, { timeout: 20_000 });
   // 代替テキストにファイル名は入れない（画像を読めない人にも保存した HTML から名前が渡るため）。
   await expect(img).toHaveAttribute("alt", "");
   // 閲覧者本人の権限で読んだ中身が、キャンバスと一覧の両方に出る。
-  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, {
-    timeout: 20_000,
-  });
-  const thumb = page
-    .frameLocator('[data-testid="slide-frame"] iframe')
-    .first()
-    .locator("img[data-shiki-node]");
-  await expect(thumb).toHaveAttribute("src", /^data:image\/png;base64,/, {
-    timeout: 20_000,
-  });
+  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
+  const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("img[data-shiki-node]");
+  await expect(thumb).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
   const node = await img.getAttribute("data-shiki-node");
   expect(node).toMatch(/^[0-9a-f-]{36}$/);
   const redSrc = await img.getAttribute("src");
 
   // 保存（Yjs への書き込み）には参照だけが入り、中身は入らない。
-  await expect
-    .poll(() => sent.some((s) => s.includes(node!)), { timeout: 20_000 })
-    .toBe(true);
+  await expect.poll(() => sent.some((s) => s.includes(node!)), { timeout: 20_000 }).toBe(true);
   expect(sent.some((s) => s.includes("data:image"))).toBe(false);
 
   // 選んだ画像を差し替える: 同じ位置の画像が新しいファイルを参照し、前の画像の説明は外れる。
@@ -546,29 +424,17 @@ test("画像はドライブのファイルを参照して入り、保存する H
   const replaceChooser = await replacing;
   // ファイルを選ぶ間に選択が移っても、選ぶ操作を始めたときの画像を差し替える（新しく入れない）。
   await canvas.locator("p").click();
-  await replaceChooser.setFiles({
-    name: "差し替え.png",
-    mimeType: "image/png",
-    buffer: BLUE_PNG,
-  });
-  await expect(img).not.toHaveAttribute("data-shiki-node", node!, {
-    timeout: 20_000,
-  });
+  await replaceChooser.setFiles({ name: "差し替え.png", mimeType: "image/png", buffer: BLUE_PNG });
+  await expect(img).not.toHaveAttribute("data-shiki-node", node!, { timeout: 20_000 });
   await expect(img).toHaveCount(1);
   await expect(img).toHaveAttribute("alt", "");
   // 絵も新しい画像に入れ替わる（キャンバス・一覧とも）。
-  await expect
-    .poll(() => img.getAttribute("src"), { timeout: 20_000 })
-    .not.toBe(redSrc);
+  await expect.poll(() => img.getAttribute("src"), { timeout: 20_000 }).not.toBe(redSrc);
   await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/);
-  await expect
-    .poll(() => thumb.getAttribute("src"), { timeout: 20_000 })
-    .not.toBe(redSrc);
+  await expect.poll(() => thumb.getAttribute("src"), { timeout: 20_000 }).not.toBe(redSrc);
   const replaced = await img.getAttribute("data-shiki-node");
   const blueSrc = await img.getAttribute("src");
-  await expect
-    .poll(() => sent.some((s) => s.includes(replaced!)), { timeout: 20_000 })
-    .toBe(true);
+  await expect.poll(() => sent.some((s) => s.includes(replaced!)), { timeout: 20_000 }).toBe(true);
   expect(sent.some((s) => s.includes("data:image"))).toBe(false);
 
   // 元に戻す・やり直すで、参照と絵がそろって戻る・進む。
@@ -592,14 +458,8 @@ test("画像はドライブのファイルを参照して入り、保存する H
   await page.getByTestId("slide-image-replace-upload").click();
   const secondChooser = await second;
   await canvas.locator("p").click();
-  await secondChooser.setFiles({
-    name: "二つ目.png",
-    mimeType: "image/png",
-    buffer: RED_PNG,
-  });
-  await expect(both.nth(1)).not.toHaveAttribute("data-shiki-node", replaced!, {
-    timeout: 20_000,
-  });
+  await secondChooser.setFiles({ name: "二つ目.png", mimeType: "image/png", buffer: RED_PNG });
+  await expect(both.nth(1)).not.toHaveAttribute("data-shiki-node", replaced!, { timeout: 20_000 });
   await expect(both.nth(0)).toHaveAttribute("data-shiki-node", replaced!);
   await expect(both).toHaveCount(2);
 
@@ -607,74 +467,48 @@ test("画像はドライブのファイルを参照して入り、保存する H
   await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
   await expect(canvas.locator("h2")).toHaveText("読めない画像");
   const blocked = canvas.locator("img[data-shiki-node]");
-  await expect(blocked).toHaveAttribute("src", /^data:image\/svg\+xml/, {
-    timeout: 20_000,
-  });
+  await expect(blocked).toHaveAttribute("src", /^data:image\/svg\+xml/, { timeout: 20_000 });
   await expect(
-    page
-      .frameLocator('[data-testid="slide-frame"] iframe')
-      .nth(1)
-      .locator("img[data-shiki-node]"),
+    page.frameLocator('[data-testid="slide-frame"] iframe').nth(1).locator("img[data-shiki-node]"),
   ).toHaveAttribute("src", /^data:image\/svg\+xml/);
 });
 
-test("キャンバスへ画像を貼り付け・ドロップすると、ドライブへ上げてから参照で入る", async ({
-  page,
-}) => {
+test("キャンバスへ画像を貼り付け・ドロップすると、ドライブへ上げてから参照で入る", async ({ page }) => {
   trackCreatedResources(page, cleanup);
   await loginViaKeycloak(page);
   await page.goto("/drive");
-  const id = await page.evaluate(
-    async (name) => {
-      const csrf = decodeURIComponent(
-        /(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "",
-      );
-      const res = await fetch("/api/slides", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({
-          parent_id: null,
-          name,
-          content: {
-            version: 1,
-            slides: [
-              {
-                id: crypto.randomUUID(),
-                html: '<section class="layout-content"><h2>見出し</h2><p>説明</p></section>',
-              },
-            ],
-          },
-        }),
-      });
-      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
-      return ((await res.json()) as { id: string }).id;
-    },
-    `${uniqueName("slides-paste")}.slide`,
-  );
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [{ id: crypto.randomUUID(), html: '<section class="layout-content"><h2>見出し</h2><p>説明</p></section>' }],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-paste")}.slide`);
   await page.goto(`/slides/${id}`);
-  const canvas = page
-    .frameLocator('[data-testid="slide-editor-frame"]')
-    .frameLocator("iframe.gjs-frame");
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   await expect(canvas.locator("p")).toHaveText("説明", { timeout: 20_000 });
   await canvas.locator("p").click();
 
   // キャンバスの文書へ、画像ファイルを持つ貼り付け・ドロップを送る（OS のクリップボード・ドラッグの代わり）。
   const canvasFrame = async () => {
     for (const f of page.frames()) {
-      if (
-        f.parentFrame()?.url().includes("/builtin/slide-editor") &&
-        (await f.evaluate(() => !!document.querySelector("section")))
-      ) {
+      if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
         return f;
       }
     }
     throw new Error("キャンバスが見つかりません");
   };
-  const send = async (
-    kind: "paste" | "drop",
-    files: [Buffer, string][],
-    at = "",
-  ) =>
+  const send = async (kind: "paste" | "drop", files: [Buffer, string][], at = "") =>
     (await canvasFrame()).evaluate(
       ({ kind, list, at }) => {
         const dt = new DataTransfer();
@@ -686,138 +520,72 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
         }
         if (kind === "paste") {
           (document.activeElement ?? document.body).dispatchEvent(
-            new ClipboardEvent("paste", {
-              clipboardData: dt,
-              bubbles: true,
-              cancelable: true,
-            }),
+            new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
           );
           return;
         }
         const el = document.querySelector(at);
         if (!el) throw new Error(at);
         const r = el.getBoundingClientRect();
-        const init = {
-          dataTransfer: dt,
-          bubbles: true,
-          cancelable: true,
-          clientX: r.left + 4,
-          clientY: r.top + r.height / 2,
-        };
+        const init = { dataTransfer: dt, bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + r.height / 2 };
         el.dispatchEvent(new DragEvent("dragover", init));
         el.dispatchEvent(new DragEvent("drop", init));
       },
-      {
-        kind,
-        list: files.map(
-          ([bytes, name]) => [bytes.toString("base64"), name] as const,
-        ),
-        at,
-      },
+      { kind, list: files.map(([bytes, name]) => [bytes.toString("base64"), name] as const), at },
     );
   const fileName = (fid: string | null) =>
-    page.evaluate(
-      async (fid) =>
-        ((await (await fetch(`/api/files/${fid}`)).json()) as { name: string })
-          .name,
-      fid,
-    );
+    page.evaluate(async (fid) => ((await (await fetch(`/api/files/${fid}`)).json()) as { name: string }).name, fid);
 
   // 貼り付け: 選んでいる段落の後ろに入る。名前の無いスクリーンショット（image.png）には日時の名前を付ける。
   await send("paste", [[RED_PNG, "image.png"]]);
   const imgs = canvas.locator("img[data-shiki-node]");
   await expect(imgs).toHaveCount(1, { timeout: 20_000 });
-  await expect(imgs.first()).toHaveAttribute(
-    "src",
-    /^data:image\/png;base64,/,
-    { timeout: 20_000 },
-  );
+  await expect(imgs.first()).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
   await expect(canvas.locator("section > *")).toHaveCount(3);
-  await expect(
-    canvas.locator("section > p + img[data-shiki-node]"),
-  ).toHaveCount(1);
+  await expect(canvas.locator("section > p + img[data-shiki-node]")).toHaveCount(1);
   const pasted = await imgs.first().getAttribute("data-shiki-node");
   // （同じ秒に別の実行が貼り付けていれば、ドライブが連番を付ける）
-  expect(await fileName(pasted)).toMatch(
-    /^貼り付けた画像 \d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}( \(\d+\))?\.png$/,
-  );
+  expect(await fileName(pasted)).toMatch(/^貼り付けた画像 \d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}( \(\d+\))?\.png$/);
 
   // ドロップ: 落とした位置の要素（見出し）の後ろに、並べた順に入る。アップロードの間に選択が移っても
   // 落とした位置に入る。名前はファイルの名前のまま。
   // 名前は実行ごとに変える（ドライブの最上位に同じ名前があると連番が付く）。
   const first = `${uniqueName("現場の写真")}.png`;
   const second = `${uniqueName("二枚目")}.png`;
-  await send(
-    "drop",
-    [
-      [BLUE_PNG, first],
-      [RED_PNG, second],
-    ],
-    "h2",
-  );
+  await send("drop", [[BLUE_PNG, first], [RED_PNG, second]], "h2");
   await canvas.locator("p").click();
   await expect(imgs).toHaveCount(3, { timeout: 20_000 });
   await expect(canvas.locator("section > h2 + img + img + p")).toHaveCount(1);
-  expect(
-    await fileName(
-      await canvas
-        .locator("section > h2 + img")
-        .getAttribute("data-shiki-node"),
-    ),
-  ).toBe(first);
-  expect(
-    await fileName(
-      await canvas
-        .locator("section > h2 + img + img")
-        .getAttribute("data-shiki-node"),
-    ),
-  ).toBe(second);
+  expect(await fileName(await canvas.locator("section > h2 + img").getAttribute("data-shiki-node"))).toBe(first);
+  expect(await fileName(await canvas.locator("section > h2 + img + img").getAttribute("data-shiki-node"))).toBe(second);
 
   // キャンバスの外（スライドの一覧のサムネイル）へ落としても、タブで開かずに表示中のスライドへ入る。
-  await page
-    .getByTestId("slide-filmstrip")
-    .getByRole("option")
-    .first()
-    .evaluate((el, b64) => {
-      const bin = atob(b64);
-      const u = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-      const dt = new DataTransfer();
-      dt.items.add(new File([u], "一覧へ.png", { type: "image/png" }));
-      const init = { dataTransfer: dt, bubbles: true, cancelable: true };
-      el.dispatchEvent(new DragEvent("dragover", init));
-      const drop = new DragEvent("drop", init);
-      el.dispatchEvent(drop);
-      // 既定の動作（タブでファイルを開く）を止めていること。
-      if (!drop.defaultPrevented) throw new Error("ドロップが受けられていない");
-    }, RED_PNG.toString("base64"));
+  await page.getByTestId("slide-filmstrip").getByRole("option").first().evaluate((el, b64) => {
+    const bin = atob(b64);
+    const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([u], "一覧へ.png", { type: "image/png" }));
+    const init = { dataTransfer: dt, bubbles: true, cancelable: true };
+    el.dispatchEvent(new DragEvent("dragover", init));
+    const drop = new DragEvent("drop", init);
+    el.dispatchEvent(drop);
+    // 既定の動作（タブでファイルを開く）を止めていること。
+    if (!drop.defaultPrevented) throw new Error("ドロップが受けられていない");
+  }, RED_PNG.toString("base64"));
   await expect(imgs).toHaveCount(4, { timeout: 20_000 });
 
   // 画像でない中身は、画像を名乗っていても入れない。
   await send("paste", [[Buffer.from("<html>not an image</html>"), "fake.png"]]);
   // トーストは読み上げ用にも同じ文を一時的に置くので、最初の 1 つを見る。
-  await expect(
-    page.getByText("この形式の画像は入れられません").first(),
-  ).toBeVisible();
+  await expect(page.getByText("この形式の画像は入れられません").first()).toBeVisible();
   await expect(imgs).toHaveCount(4);
 
   // 大きすぎる画像は、黙って捨てずに知らせる。
-  await (
-    await canvasFrame()
-  ).evaluate(() => {
+  await (await canvasFrame()).evaluate(() => {
     const dt = new DataTransfer();
-    dt.items.add(
-      new File([new Uint8Array(26 * 1024 * 1024)], "big.png", {
-        type: "image/png",
-      }),
-    );
-    document.body.dispatchEvent(
-      new ClipboardEvent("paste", {
-        clipboardData: dt,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
+    dt.items.add(new File([new Uint8Array(26 * 1024 * 1024)], "big.png", { type: "image/png" }));
+    document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
   });
   await expect(page.getByText("画像が大きすぎます").first()).toBeVisible();
   await expect(imgs).toHaveCount(4);
@@ -825,9 +593,7 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
   // 文字を書いている所へ、文字と絵の両方を載せた貼り付け（Office の表など）は文字として入る。
   await canvas.locator("p").dblclick();
   await page.keyboard.press("End");
-  await (
-    await canvasFrame()
-  ).evaluate((b64) => {
+  await (await canvasFrame()).evaluate((b64) => {
     const bin = atob(b64);
     const u = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
@@ -835,60 +601,41 @@ test("キャンバスへ画像を貼り付け・ドロップすると、ドラ�
     dt.setData("text/plain", "（表の文字）");
     dt.items.add(new File([u], "image.png", { type: "image/png" }));
     (document.activeElement ?? document.body).dispatchEvent(
-      new ClipboardEvent("paste", {
-        clipboardData: dt,
-        bubbles: true,
-        cancelable: true,
-      }),
+      new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
     );
   }, RED_PNG.toString("base64"));
   await expect(canvas.locator("p")).toContainText("（表の文字）");
   await expect(imgs).toHaveCount(4);
 });
 
-test("画像はハンドルで縦横比を保ったまま、置ける場所に収まる大きさまで変えられる", async ({
-  page,
-}) => {
+test("画像はハンドルで縦横比を保ったまま、置ける場所に収まる大きさまで変えられる", async ({ page }) => {
   trackCreatedResources(page, cleanup);
   await loginViaKeycloak(page);
   await page.goto("/drive");
-  const id = await page.evaluate(
-    async (name) => {
-      const csrf = decodeURIComponent(
-        /(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "",
-      );
-      const res = await fetch("/api/slides", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({
-          parent_id: null,
-          name,
-          content: {
-            version: 1,
-            slides: [
-              {
-                id: crypto.randomUUID(),
-                html: '<section class="layout-content"><h2>見出し</h2><p>説明</p></section>',
-              },
-            ],
-          },
-        }),
-      });
-      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
-      return ((await res.json()) as { id: string }).id;
-    },
-    `${uniqueName("slides-resize")}.slide`,
-  );
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [{ id: crypto.randomUUID(), html: '<section class="layout-content"><h2>見出し</h2><p>説明</p></section>' }],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-resize")}.slide`);
   await page.goto(`/slides/${id}`);
   const shell = page.frameLocator('[data-testid="slide-editor-frame"]');
   const canvas = shell.frameLocator("iframe.gjs-frame");
   await expect(canvas.locator("p")).toHaveText("説明", { timeout: 20_000 });
   await canvas.locator("p").click();
   for (const f of page.frames()) {
-    if (
-      f.parentFrame()?.url().includes("/builtin/slide-editor") &&
-      (await f.evaluate(() => !!document.querySelector("section")))
-    ) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
       await f.evaluate((b64) => {
         const bin = atob(b64);
         const u = new Uint8Array(bin.length);
@@ -896,19 +643,13 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
         const dt = new DataTransfer();
         dt.items.add(new File([u], "写真.png", { type: "image/png" }));
         (document.activeElement ?? document.body).dispatchEvent(
-          new ClipboardEvent("paste", {
-            clipboardData: dt,
-            bubbles: true,
-            cancelable: true,
-          }),
+          new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
         );
       }, RED_PNG.toString("base64"));
     }
   }
   const img = canvas.locator("img[data-shiki-node]");
-  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, {
-    timeout: 20_000,
-  });
+  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
   await img.click();
 
   /// 画像の要素の大きさ（スライドの px）と、スライドの中身の下端・右端に収まっているか。
@@ -932,20 +673,14 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
     if (!box) throw new Error(`ハンドル ${handle} が無い`);
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
-    await page.mouse.move(
-      box.x + box.width / 2 + dx,
-      box.y + box.height / 2 + dy,
-      { steps: 8 },
-    );
+    await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 8 });
     await page.mouse.up();
   };
 
   // 角を大きく引きすぎても、スライドの外へ出ず、絵の縦横比（4:3）のまま止まる（枠と絵がずれない）。
   const before = await measure();
   await drag("br", 900, 600);
-  await expect
-    .poll(async () => (await measure()).width)
-    .toBeGreaterThan(before.width * 1.5);
+  await expect.poll(async () => (await measure()).width).toBeGreaterThan(before.width * 1.5);
   const big = await measure();
   expect(big.inside).toBe(true);
   expect(big.styled).toBe(true);
@@ -953,9 +688,7 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
 
   // 辺のハンドルで幅だけを縮めても、高さが比に合わせて付いてくる。
   await drag("cr", -200, 0);
-  await expect
-    .poll(async () => (await measure()).width)
-    .toBeLessThan(big.width - 100);
+  await expect.poll(async () => (await measure()).width).toBeLessThan(big.width - 100);
   const narrow = await measure();
   expect(Math.abs(narrow.width / narrow.height - 4 / 3)).toBeLessThan(0.02);
 
@@ -965,10 +698,7 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
 
   // 極端に細長い画像（1×1920）でも、引いた後に幅が 0 になって消えない（入れた画像は選ばれている）。
   for (const f of page.frames()) {
-    if (
-      f.parentFrame()?.url().includes("/builtin/slide-editor") &&
-      (await f.evaluate(() => !!document.querySelector("section")))
-    ) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
       await f.evaluate(async () => {
         const c = document.createElement("canvas");
         c.width = 1;
@@ -976,29 +706,17 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
         const g = c.getContext("2d")!;
         g.fillStyle = "#1d4ed8";
         g.fillRect(0, 0, 1, 1920);
-        const blob = await new Promise<Blob>((ok) =>
-          c.toBlob((b) => ok(b!), "image/png"),
-        );
+        const blob = await new Promise<Blob>((ok) => c.toBlob((b) => ok(b!), "image/png"));
         const dt = new DataTransfer();
         dt.items.add(new File([blob], "細長い.png", { type: "image/png" }));
-        document.body.dispatchEvent(
-          new ClipboardEvent("paste", {
-            clipboardData: dt,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
+        document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
       });
     }
   }
   const thin = canvas.locator("img[data-shiki-node]").nth(1);
-  await expect(thin).toHaveAttribute("src", /^data:image\/png;base64,/, {
-    timeout: 20_000,
-  });
+  await expect(thin).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
   await drag("br", 300, 600);
-  await expect
-    .poll(() => thin.evaluate((el: HTMLImageElement) => el.style.height !== ""))
-    .toBe(true);
+  await expect.poll(() => thin.evaluate((el: HTMLImageElement) => el.style.height !== "")).toBe(true);
   const kept = await thin.evaluate((el: HTMLImageElement) => {
     const sr = (el.closest("section") as HTMLElement).getBoundingClientRect();
     const r = el.getBoundingClientRect();
@@ -1013,98 +731,59 @@ test("画像はハンドルで縦横比を保ったまま、置ける場所に�
   await expect(canvas.locator("img[data-shiki-node]")).toHaveCount(1);
   await img.click();
   await drag("br", -350, -260);
-  await expect
-    .poll(async () => (await measure()).width)
-    .toBeLessThan(big.width / 2);
+  await expect.poll(async () => (await measure()).width).toBeLessThan(big.width / 2);
   for (const f of page.frames()) {
-    if (
-      f.parentFrame()?.url().includes("/builtin/slide-editor") &&
-      (await f.evaluate(() => !!document.querySelector("section")))
-    ) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector("section")))) {
       await f.evaluate((b64) => {
         const bin = atob(b64);
         const u = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
         const dt = new DataTransfer();
         dt.items.add(new File([u], "三枚目.png", { type: "image/png" }));
-        document.body.dispatchEvent(
-          new ClipboardEvent("paste", {
-            clipboardData: dt,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
+        document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
       }, RED_PNG.toString("base64"));
     }
   }
   const second = canvas.locator("img[data-shiki-node]").nth(1);
-  await expect(second).toHaveAttribute("src", /^data:image\/png;base64,/, {
-    timeout: 20_000,
-  });
+  await expect(second).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
   await drag("br", 900, 600);
-  await expect
-    .poll(() =>
-      second.evaluate((el: HTMLImageElement) => el.style.height !== ""),
-    )
-    .toBe(true);
-  const shown = await canvas
-    .locator("img[data-shiki-node]")
-    .evaluateAll((els) =>
-      els.map((el) => {
-        const sr = (
-          el.closest("section") as HTMLElement
-        ).getBoundingClientRect();
-        const r = el.getBoundingClientRect();
-        return {
-          ratio:
-            (el as HTMLElement).offsetWidth / (el as HTMLElement).offsetHeight,
-          inside: r.bottom <= sr.bottom + 1,
-        };
-      }),
-    );
+  await expect.poll(() => second.evaluate((el: HTMLImageElement) => el.style.height !== "")).toBe(true);
+  const shown = await canvas.locator("img[data-shiki-node]").evaluateAll((els) =>
+    els.map((el) => {
+      const sr = (el.closest("section") as HTMLElement).getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return { ratio: (el as HTMLElement).offsetWidth / (el as HTMLElement).offsetHeight, inside: r.bottom <= sr.bottom + 1 };
+    }),
+  );
   for (const one of shown) {
     expect(Math.abs(one.ratio - 4 / 3)).toBeLessThan(0.03);
     expect(one.inside).toBe(true);
   }
 });
 
-test("写真のレイアウトは空の画像の枠を編集画面だけに見せ、枠へ入れた画像は枠を埋める", async ({
-  page,
-}) => {
+test("写真のレイアウトは空の画像の枠を編集画面だけに見せ、枠へ入れた画像は枠を埋める", async ({ page }) => {
   trackCreatedResources(page, cleanup);
   await loginViaKeycloak(page);
   await page.goto("/drive");
-  const id = await page.evaluate(
-    async (name) => {
-      const csrf = decodeURIComponent(
-        /(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "",
-      );
-      const res = await fetch("/api/slides", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({
-          parent_id: null,
-          name,
-          content: {
-            version: 1,
-            slides: [
-              {
-                id: crypto.randomUUID(),
-                html: '<section class="layout-content"><h2>現場の様子</h2><p>説明</p></section>',
-              },
-            ],
-          },
-        }),
-      });
-      if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
-      return ((await res.json()) as { id: string }).id;
-    },
-    `${uniqueName("slides-photo")}.slide`,
-  );
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [{ id: crypto.randomUUID(), html: '<section class="layout-content"><h2>現場の様子</h2><p>説明</p></section>' }],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-photo")}.slide`);
   await page.goto(`/slides/${id}`);
-  const canvas = page
-    .frameLocator('[data-testid="slide-editor-frame"]')
-    .frameLocator("iframe.gjs-frame");
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   await expect(canvas.locator("p")).toHaveText("説明", { timeout: 20_000 });
 
   // レイアウトの一覧から「写真と説明」を足す。空の枠は編集画面に「画像を入れる」と見える。
@@ -1114,9 +793,7 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   await expect(slot).toBeVisible({ timeout: 20_000 });
   // 閲覧の描画（一覧のサムネイル）には空の枠を出さない。
   const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').nth(1);
-  await expect(thumb.locator("section.layout-photo")).toHaveCount(1, {
-    timeout: 20_000,
-  });
+  await expect(thumb.locator("section.layout-photo")).toHaveCount(1, { timeout: 20_000 });
   await expect(thumb.locator(".image-slot")).toBeHidden();
 
   // 枠をダブルクリックすると、ドライブから選ぶ入口が開く。
@@ -1132,15 +809,9 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   await page.getByTestId("slide-image-slot-upload").click();
   const fileChooser = await chooser;
   await canvas.locator("section.layout-photo h2").click();
-  await fileChooser.setFiles({
-    name: "現場.png",
-    mimeType: "image/png",
-    buffer: RED_PNG,
-  });
+  await fileChooser.setFiles({ name: "現場.png", mimeType: "image/png", buffer: RED_PNG });
   const img = canvas.locator("section.layout-photo > img[data-shiki-node]");
-  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, {
-    timeout: 20_000,
-  });
+  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/, { timeout: 20_000 });
   await expect(slot).toHaveCount(0);
   await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
   // 枠を埋める（4:3 の画像でも、縦長の枠いっぱいに切り抜いて描く）。大きさはレイアウトが決める。
@@ -1154,16 +825,10 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   // 写真を複製しても写真の隣には並べず、文の段の末尾に入れる（文の段を潰さない）。
   await img.click();
   await page.getByTestId("slide-element-duplicate").click();
-  await expect(
-    canvas.locator(
-      "section.layout-photo > div > img[data-shiki-node]:last-child",
-    ),
-  ).toHaveCount(1);
+  await expect(canvas.locator("section.layout-photo > div > img[data-shiki-node]:last-child")).toHaveCount(1);
   await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
   await page.getByTestId("slide-undo").click();
-  await expect(
-    canvas.locator("section.layout-photo img[data-shiki-node]"),
-  ).toHaveCount(1);
+  await expect(canvas.locator("section.layout-photo img[data-shiki-node]")).toHaveCount(1);
 
   // 写真を選んだまま画像をもう 1 枚入れても、写真の隣には並べず文の段に入れる（文の段を潰さない）。
   await img.click();
@@ -1171,17 +836,11 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   await page.getByTestId("slide-insert-image").click();
   const more = page.waitForEvent("filechooser");
   await page.getByTestId("slide-insert-image-upload").click();
-  await (
-    await more
-  ).setFiles({ name: "二枚目.png", mimeType: "image/png", buffer: BLUE_PNG });
-  await expect(
-    canvas.locator("section.layout-photo > div > img[data-shiki-node]"),
-  ).toHaveCount(1, { timeout: 20_000 });
+  await (await more).setFiles({ name: "二枚目.png", mimeType: "image/png", buffer: BLUE_PNG });
+  await expect(canvas.locator("section.layout-photo > div > img[data-shiki-node]")).toHaveCount(1, { timeout: 20_000 });
   await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
   await page.getByTestId("slide-undo").click();
-  await expect(
-    canvas.locator("section.layout-photo img[data-shiki-node]"),
-  ).toHaveCount(1);
+  await expect(canvas.locator("section.layout-photo img[data-shiki-node]")).toHaveCount(1);
 
   // 写真のあるスライドを「見出しと箇条書き」へ変えると画像は本文に残り、「全面写真」へ変えると枠に入る。
   await page.getByTestId("slide-filmstrip").getByRole("option").first().click();
@@ -1191,19 +850,13 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   const node = await img.getAttribute("data-shiki-node");
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-content").click();
-  await expect(
-    canvas.locator(`section.layout-content > img[data-shiki-node="${node}"]`),
-  ).toHaveCount(1);
+  await expect(canvas.locator(`section.layout-content > img[data-shiki-node="${node}"]`)).toHaveCount(1);
   await expect(canvas.locator(".image-slot")).toHaveCount(0);
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-cover").click();
-  await expect(
-    canvas.locator(`section.layout-cover > img[data-shiki-node="${node}"]`),
-  ).toHaveCount(1);
+  await expect(canvas.locator(`section.layout-cover > img[data-shiki-node="${node}"]`)).toHaveCount(1);
   await expect(canvas.locator(".image-slot")).toHaveCount(0);
-  await expect(canvas.locator("section.layout-cover h1")).toHaveText(
-    "写真で伝えたいことを1文で",
-  );
+  await expect(canvas.locator("section.layout-cover h1")).toHaveText("写真で伝えたいことを1文で");
 
   // 空の枠へ 2 枚まとめて落とすと、1 枚目は枠を埋め、2 枚目は文の段に入る（写真の隣には並べない）。
   await page.getByTestId("slide-add-layout").click();
@@ -1211,10 +864,7 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   await expect(slot).toBeVisible({ timeout: 20_000 });
   let frame = null;
   for (const f of page.frames()) {
-    if (
-      f.parentFrame()?.url().includes("/builtin/slide-editor") &&
-      (await f.evaluate(() => !!document.querySelector(".image-slot")))
-    ) {
+    if (f.parentFrame()?.url().includes("/builtin/slide-editor") && (await f.evaluate(() => !!document.querySelector(".image-slot")))) {
       frame = f;
     }
   }
@@ -1223,11 +873,7 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   await page.route("**/api/files", async (route) => {
-    if (
-      route.request().method() === "POST" &&
-      (route.request().postData() ?? "").includes("文の段へ")
-    )
-      await held;
+    if (route.request().method() === "POST" && (route.request().postData() ?? "").includes("文の段へ")) await held;
     await route.fallback();
   });
   await frame.evaluate(
@@ -1241,13 +887,7 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
       }
       const el = document.querySelector(".image-slot")!;
       const r = el.getBoundingClientRect();
-      const init = {
-        dataTransfer: dt,
-        bubbles: true,
-        cancelable: true,
-        clientX: r.left + r.width / 2,
-        clientY: r.top + r.height / 2,
-      };
+      const init = { dataTransfer: dt, bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
       el.dispatchEvent(new DragEvent("dragover", init));
       el.dispatchEvent(new DragEvent("drop", init));
     },
@@ -1261,11 +901,7 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   // 枠に入った 1 枚目に続く画像は、選択が移っても文の段の末尾に入る（見出しの直後には入らない）。
   await canvas.locator("section.layout-photo h2").click();
   release();
-  await expect(
-    canvas.locator(
-      "section.layout-photo > div > img[data-shiki-node]:last-child",
-    ),
-  ).toHaveCount(1, {
+  await expect(canvas.locator("section.layout-photo > div > img[data-shiki-node]:last-child")).toHaveCount(1, {
     timeout: 20_000,
   });
   await expect(canvas.locator("section.layout-photo h2 + img")).toHaveCount(0);
