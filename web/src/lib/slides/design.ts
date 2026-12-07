@@ -434,6 +434,8 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
   // 本文の最後の要素か（下端に別に置く注記だけが後ろにあっても最後とみなす）。
   const bodyLast = ":not(:has(~ :not(.footnote)))";
+  // 本文の主役か（後ろに結論の帯と注記しか無い）。
+  const bodyMain = ":not(:has(~ :not(.footnote, .takeaway)))";
   // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
   // 地を指定したスライドは色面にならないので、本文の表のままにする。
   const heroTable = bgOverride
@@ -642,6 +644,16 @@ ${r} .cols > * { flex: 1 1 0; min-width: 0; }
 /* 見出しで始まる地の無い段は、上罫で段の始まりを示す（カードの段には付けない）。 */
 ${r} .cols > div:not(.card):not(.card-accent):has(> h3:first-child) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
 ${r} .cols > .grow { flex: 2 1 0; }
+/* 見出しで始まる段だけの段組が本文の主役なら（後ろは結論の帯だけ）、段を淡い地の箱にし、手順と同じく 340px を
+   目安の高さにする（上に詰めると、段の文が短いスライドで下半分が空いた）。角は丸めない（上罫が角で曲がり、pptx の
+   四角い塗りとも合わなくなる）。 */
+${r} .layout-content > .cols:has(> div > h3:first-child):not(:has(> :not(div), > .card, > .card-accent, > .grow))${bodyMain} { flex: 0 1 340px; }
+${r} .layout-content > .cols:has(> div > h3:first-child):not(:has(> :not(div), > .card, > .card-accent, > .grow))${bodyMain} > div:has(> h3:first-child) {
+  padding: 28px 28px 24px; background: var(--slide-surface);
+}
+/* 2 段なら 1 段が広いので、手順の箱と同じく字を一段大きくする（3 段以上は従来の大きさ）。 */
+${r} .layout-content > .cols:has(> div > h3:first-child):not(:has(> :not(div), > .card, > .card-accent, > .grow, > :nth-child(3)))${bodyMain} h3 { font-size: 24px; }
+${r} .layout-content > .cols:has(> div > h3:first-child):not(:has(> :not(div), > .card, > .card-accent, > .grow, > :nth-child(3)))${bodyMain} :is(p:not([class]), li) { font-size: 20px; line-height: 1.7; }
 /* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
 ${r} .cols:has(> :nth-child(3)) > * > p:not([class]), ${r} .cols:has(> :nth-child(3)) > * li { font-size: 16px; line-height: 1.75; }
@@ -688,22 +700,23 @@ ${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
 ${r} .steps.row > .step { border-top: 3px solid var(--slide-border); margin-top: 22px; padding-right: 32px; }
 ${r} .steps.row > .step:last-child { border-top: 0; padding-top: 3px; padding-right: 0; }
 ${r} .steps.row > .step > .step-num { margin-top: -23.5px; }
-/* 横並びの手順が本文のすべてなら、手順を淡い地の箱にして見出しの下の残りの高さを使い、字を一段大きくする
-   （上に詰めると下半分が空き、中央に置くと見出しから浮いて見えた）。箱が並ぶので、つなぐ線は引かない。
-   段は残りの高さいっぱいに置き（中身より低くは縮めない）、箱はその残りか 340px の低い方まで伸ばす。
-   上に導入文などがあって残りが少なければ箱も低くなり、下端からはみ出さない。文が長ければ箱ごと伸ばす。 */
-${r} .layout-content > .steps.row${bodyLast} { flex: 1 1 0; align-items: flex-start; gap: 32px; margin-bottom: 24px; }
-${r} .layout-content > .steps.row${bodyLast} > .step {
-  min-height: min(100%, 340px); margin: 0; padding: 32px 32px 28px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px;
+/* 横並びの手順が本文の主役なら（後ろは結論の帯だけ）、手順を淡い地の箱にして見出しの下の残りの高さを使い、
+   字を一段大きくする（上に詰めると下半分が空き、中央に置くと見出しから浮いて見えた）。箱が並ぶので、つなぐ線は引かない。
+   段は 340px を目安に置き、残りが少なければ中身の高さまで縮める（下端からはみ出さない）。文が長ければ箱ごと伸ばす。
+   残りの高さいっぱいには伸ばさない（結論の帯が下端に離れて浮く）。 */
+${r} .layout-content > .steps.row${bodyMain} { flex: 0 1 340px; align-items: stretch; gap: 32px; }
+${r} .layout-content > .steps.row${bodyLast} { margin-bottom: 24px; }
+${r} .layout-content > .steps.row${bodyMain} > .step {
+  margin: 0; padding: 32px 32px 28px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px;
 }
-${r} .layout-content > .steps.row${bodyLast} > .step > .step-num { width: 56px; height: 56px; border-radius: 28px; line-height: 56px; font-size: 24px; margin: 0; }
-${r} .layout-content > .steps.row${bodyLast} h3 { font-size: 28px; margin-bottom: 10px; }
-${r} .layout-content > .steps.row${bodyLast} p:not(.step-num) { font-size: 20px; line-height: 1.6; }
+${r} .layout-content > .steps.row${bodyMain} > .step > .step-num { width: 56px; height: 56px; border-radius: 28px; line-height: 56px; font-size: 24px; margin: 0; }
+${r} .layout-content > .steps.row${bodyMain} h3 { font-size: 28px; margin-bottom: 10px; }
+${r} .layout-content > .steps.row${bodyMain} p:not(.step-num) { font-size: 20px; line-height: 1.6; }
 /* 5 段以上は 1 段が狭いので、間と余白と字を一段下げる。 */
-${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) { gap: 20px; }
-${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) > .step { padding: 24px 20px; }
-${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) h3 { font-size: 22px; }
-${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) p:not(.step-num) { font-size: 16px; }
+${r} .layout-content > .steps.row${bodyMain}:has(> :nth-child(5)) { gap: 20px; }
+${r} .layout-content > .steps.row${bodyMain}:has(> :nth-child(5)) > .step { padding: 24px 20px; }
+${r} .layout-content > .steps.row${bodyMain}:has(> :nth-child(5)) h3 { font-size: 22px; }
+${r} .layout-content > .steps.row${bodyMain}:has(> :nth-child(5)) p:not(.step-num) { font-size: 16px; }
 ${r} .step { display: flex; gap: 24px; align-items: flex-start; }
 ${r} .steps.row .step { flex-direction: column; gap: 16px; }
 ${r} .step p { margin: 0; color: var(--slide-muted); font-size: 16px; }
