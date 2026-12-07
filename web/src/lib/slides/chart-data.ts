@@ -66,9 +66,8 @@ export const SHARE_START_PREFIX = "at";
 
 const PARTS = CHART_PARTS;
 
-const BAR_MIN = 5;
+const BAR_MIN = 1;
 const BAR_MAX = 100;
-const BAR_STEP = 5;
 /// 比が決められないときに新しい棒へ与える長さ（規則の無い既定と同じ）。
 const BAR_DEFAULT = 50;
 
@@ -97,7 +96,7 @@ export function parseFigureValue(value: string): { n: number; unit: string } | n
   return Number.isFinite(n) ? { n, unit: `${m[1]}|${m[3]}`.replace(/\s+/g, "") } : null;
 }
 
-/// 各行の棒の長さ（最大 = 100・5% 刻み）。値が読めない・負・単位が揃わない行が 1 つでもあれば null
+/// 各行の棒の長さ（最大 = 100・1% 刻み）。値が読めない・負・単位が揃わない行が 1 つでもあれば null
 /// （一部だけ揃えて誤った比を描かない）。すべて 0 なら、どれも最も短い長さにする（0 の行は値のある
 /// グラフでも最も短く描くので、それとそろえる。折れ線は最も低い水平線になる）。
 export function barsFor(values: string[]): number[] | null {
@@ -108,8 +107,8 @@ export function barsFor(values: string[]): number[] | null {
   if (max === 0) return parsed.map(() => BAR_MIN);
   if (!(max > 0)) return null;
   return parsed.map((p) => {
-    const steps = Math.round((((p?.n ?? 0) / max) * BAR_MAX) / BAR_STEP);
-    return Math.min(BAR_MAX / BAR_STEP, Math.max(BAR_MIN / BAR_STEP, steps)) * BAR_STEP;
+    const v = Math.round(((p?.n ?? 0) / max) * BAR_MAX);
+    return Math.min(BAR_MAX, Math.max(BAR_MIN, v));
   });
 }
 

@@ -557,6 +557,35 @@ test("図の値: 棒の長さを変えて保存され、数値の比に戻せる
   await expect(value).toHaveText("100社");
   await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-100\b/);
 
+  // 長さは 1% 刻みで値の比どおりに描く（72 は 70 に丸めない）。高さも最大の棒の 72% になる。
+  await expect(async () => {
+    await value.dblclick();
+    await expect(value).toHaveAttribute("contenteditable", "true", { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("72社");
+  await canvas.locator("h2").first().click();
+  const firstBar = canvas.locator(".chart-bar").first();
+  await expect(firstBar).toHaveClass(/\bh-72\b/);
+  const heights = async () =>
+    Promise.all([firstBar, canvas.locator(".chart-bar").nth(2)].map(async (b) => (await b.boundingBox())?.height ?? 0));
+  await expect.poll(async () => {
+    const [h72, h100] = await heights();
+    return Math.round((h72 / h100) * 100);
+  }).toBe(72);
+  // 図の操作のボタンは 5 の倍数へ送る（72 → 75 → 70）。1 ずつでは押しても見た目が変わらない。
+  await expect(async () => {
+    await firstBar.click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await expect(page.getByTestId("slide-figure-bar-value")).toHaveText("72%");
+  await page.getByTestId("slide-figure-bar-up").click();
+  await expect(firstBar).toHaveClass(/\bh-75\b/);
+  await page.getByTestId("slide-figure-bar-down").click();
+  await expect(firstBar).toHaveClass(/\bh-70\b/);
+  await page.keyboard.press("Escape");
+
   // 工程表: 8 列目から 5 列の帯を 1 列後ろへ → 12 列に収まるよう期間が詰まる。
   await page.getByTestId("slide-add-layout").click();
   await page.getByTestId("slide-layout-gantt").click();
@@ -797,10 +826,10 @@ test("折れ線グラフ: 点を線で結び、表で値を直すと点の高さ
   await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
   const previews = sheet.getByTestId("slide-chart-data-bar");
   await expect(previews).toHaveCount(5);
-  for (let i = 0; i < 5; i++) await expect(previews.nth(i)).toHaveAttribute("style", /width: 5%/);
+  for (let i = 0; i < 5; i++) await expect(previews.nth(i)).toHaveAttribute("style", /width: 1%/);
   await sheet.getByTestId("slide-chart-data-apply").click();
   await expect(sheet).toBeHidden();
-  for (let i = 0; i < 5; i++) await expect(dots.nth(i)).toHaveClass(/\bh-5\b/);
+  for (let i = 0; i < 5; i++) await expect(dots.nth(i)).toHaveClass(/\bh-1\b/);
   await expect(canvas.locator(".line-value").nth(4)).toHaveText("0万人");
   await expect(async () => {
     const ys = (await geometry()).map((g) => g.center.y);
