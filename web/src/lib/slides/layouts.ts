@@ -174,3 +174,38 @@ export const INSERT_BLOCKS: readonly InsertBlock[] = [
   { id: "tag", label: "タグ", html: '<p><span class="tag">タグ</span></p>' },
   { id: "divider", label: "区切り線", html: "<hr>" },
 ];
+
+/// スライドの HTML がどのレイアウトにあたるか（レイアウトの一覧で、いまのものに印を付ける）。
+/// 最上位の section のクラスと、本文に置いた図・部品の種類から決める。どれとも言えなければ null。
+export function layoutOf(html: string): string | null {
+  const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
+  if (!m) return null;
+  const section = m[1].split(/\s+/);
+  const byClass: Record<string, string> = {
+    "layout-title": "title",
+    "layout-section": "section",
+    "layout-message": "message",
+    "layout-split": "split",
+    "layout-photo": "photo",
+    "layout-cover": "cover",
+    "layout-quote": "quote",
+    "layout-center": "closing",
+  };
+  for (const c of section) if (byClass[c]) return byClass[c];
+  if (!section.includes("layout-content")) return null;
+  const body = html.slice(m[0].length);
+  // クラス名の一語として含むか（chart-col の chart のような、語の一部は数えない）。
+  const has = (cls: string) => new RegExp(`class\\s*=\\s*"(?:[^"]*\\s)?${cls}(?:\\s[^"]*)?"`, "i").test(body);
+  if (has("agenda")) return "agenda";
+  if (has("steps")) return "steps";
+  if (has("chart")) return "chart";
+  if (has("hbars")) return "hbars";
+  if (has("gantt")) return "gantt";
+  if (/<table\b/i.test(body)) return has("num") ? "breakdown" : "table";
+  if (has("stat-value")) return "stats";
+  if (has("heading-bar")) return "pillars";
+  if (has("card")) return "cards";
+  if (has("cols")) return "two-col";
+  if (/<(ul|ol|p|h2)\b/i.test(body)) return "content";
+  return /^[^>]*>\s*<\/section>/i.test(body) ? "blank" : null;
+}

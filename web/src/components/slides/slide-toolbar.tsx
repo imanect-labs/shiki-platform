@@ -458,10 +458,14 @@ function ColorGrid({
           type="button"
           variant="outline"
           size="sm"
-          className="w-full"
+          // いまの状態なら押しても変わらないので押せなくするが、薄くはしない（押せないボタンではなく
+          // 「いまこれ」の印として見せる。色見本の選択と同じくチェックを付ける）。
+          className={cn("w-full", noneActive && "disabled:opacity-100 border-primary/50 text-foreground")}
           disabled={noneActive}
+          aria-pressed={noneActive}
           onClick={() => onPick(null)}
         >
+          {noneActive ? <Check className="size-3.5" strokeWidth={3} aria-hidden /> : null}
           {noneLabel}
         </Button>
       ) : null}
@@ -471,10 +475,11 @@ function ColorGrid({
 
 /// 色のポップオーバーを開いたら、いまの色の見本へフォーカスを置く（無ければポップオーバー自体）。
 /// 既定の「最初の見本」へ置くと、そのフォーカス枠が選択の印と見分けにくい。
+/// 押せない印（テーマの背景のままの「戻す」）にはフォーカスが乗らないので飛ばす。
 function focusCurrentSwatch(e: Event) {
   e.preventDefault();
   const root = e.currentTarget as HTMLElement | null;
-  const current = root?.querySelector<HTMLElement>('[aria-pressed="true"]');
+  const current = root?.querySelector<HTMLElement>('[aria-pressed="true"]:not(:disabled)');
   (current ?? root)?.focus();
 }
 
@@ -682,6 +687,8 @@ export function SlideToolbar({
   slideBg = null,
   onSlideBgChange,
   hasSlide = true,
+  currentLayout = null,
+  onRelayout,
   image,
 }: {
   state: EditorState | null;
@@ -700,6 +707,10 @@ export function SlideToolbar({
   onSlideBgChange: (color: string | null) => void;
   /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
   hasSlide?: boolean;
+  /// 編集中のスライドのレイアウト（レイアウトの一覧で印を付ける。どれとも言えなければ null）。
+  currentLayout?: string | null;
+  /// レイアウトを選んだ（組み直しを頼んだ直後に呼ぶ）。
+  onRelayout?: (layout: string) => void;
   /// 画像の挿入（ドライブから選ぶ・コンピュータから上げる）。無ければメニューに出さない。
   image?: {
     fromDrive: () => void;
@@ -1079,8 +1090,10 @@ export function SlideToolbar({
               <LayoutGallery
                 theme={theme}
                 testId="slide-relayout"
+                current={currentLayout}
                 onPick={(l) => {
                   c()?.relayout(l.id);
+                  onRelayout?.(l.id);
                   setLayoutOpen(false);
                 }}
               />
