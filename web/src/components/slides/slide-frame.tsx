@@ -79,7 +79,9 @@ export function SlideFrame({
   React.useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const observer = new ResizeObserver((entries) => {
+    // 別ウィンドウ（発表者ビュー）に描くときは、そのウィンドウの ResizeObserver で見る。
+    const Observer = el.ownerDocument.defaultView?.ResizeObserver ?? ResizeObserver;
+    const observer = new Observer((entries) => {
       const width = entries[0]?.contentRect.width ?? 0;
       setScale(width / SLIDE_WIDTH);
     });

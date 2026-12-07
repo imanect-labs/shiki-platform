@@ -742,6 +742,63 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await expect(page.getByTestId("present-mode")).toBeHidden();
 });
 
+test("発表者ビューを別ウィンドウに出すと発表画面からは消え、そのウィンドウのキーやボタンでも送れ、終了で閉じる", async ({
+  page,
+}) => {
+  await newDeck(page);
+  await page.getByTestId("slide-add").click();
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(3);
+  await page.getByTestId("slide-present").click();
+  const counter = page.getByTestId("present-counter");
+  await page.keyboard.press("Home");
+  await expect(counter).toHaveText("1 / 3");
+  await page.keyboard.press("p");
+  await expect(page.getByTestId("present-presenter-view")).toBeVisible();
+
+  const [popup] = await Promise.all([
+    page.context().waitForEvent("page"),
+    page.getByTestId("present-presenter-popout").click(),
+  ]);
+  const panel = popup.getByTestId("present-presenter-window");
+  await expect(panel).toBeVisible();
+  // 映している画面には手元のメモを出さない（スライドだけになる）。
+  await expect(page.getByTestId("present-presenter-view")).toBeHidden();
+  await expect(popup.getByTestId("present-presenter-counter")).toHaveText("1 / 3");
+  // 映しているスライドと次のスライドが描かれる。
+  await expect(panel.getByTestId("slide-frame")).toHaveCount(2);
+
+  // 別ウィンドウのキー・ボタンで送ると、発表画面も同じ位置になる。
+  await popup.keyboard.press("ArrowRight");
+  await expect(counter).toHaveText("2 / 3");
+  await expect(popup.getByTestId("present-presenter-counter")).toHaveText("2 / 3");
+  await popup.getByTestId("present-presenter-next").click();
+  await expect(counter).toHaveText("3 / 3");
+  await expect(popup.getByTestId("present-presenter-next")).toHaveAttribute("aria-disabled", "true");
+  // キーボードでボタンへ移って Enter を押すと、送りではなくそのボタンが押される（前へ）。
+  await popup.keyboard.press("Shift+Tab");
+  await expect(popup.getByTestId("present-presenter-prev")).toBeFocused();
+  await popup.keyboard.press("Enter");
+  await expect(counter).toHaveText("2 / 3");
+
+  // 手元のウィンドウを閉じても発表は続き、発表画面にメモは出し直さない。
+  await popup.close();
+  await expect(page.getByTestId("present-mode")).toBeVisible();
+  await expect(page.getByTestId("present-presenter-view")).toBeHidden();
+
+  // 開き直して発表を終えると、ウィンドウも閉じる。
+  await page.keyboard.press("p");
+  const [again] = await Promise.all([
+    page.context().waitForEvent("page"),
+    page.getByTestId("present-presenter-popout").click(),
+  ]);
+  await expect(again.getByTestId("present-presenter-window")).toBeVisible();
+  await page.mouse.move(400, 400);
+  await page.getByTestId("present-close").click();
+  await expect(page.getByTestId("present-mode")).toBeHidden();
+  await expect.poll(() => again.isClosed()).toBe(true);
+});
+
 test("発表でスキップしたスライドは一覧で薄く示し、プレゼンでは飛ばす", async ({ page }) => {
   await newDeck(page);
   await page.getByTestId("slide-add").click();
