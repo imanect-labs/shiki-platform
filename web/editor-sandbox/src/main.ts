@@ -54,6 +54,7 @@ import {
   imageState,
   stripImageSrc,
 } from "./images";
+import { limitImageResize } from "./image-resize";
 
 /// キャンバスへロードする HTML のサニタイズ（PIT-40 第2層・共同編集の WS 直伝搬は
 /// サーバの書込サニタイズを通らないため、描画面へ入れる前にここでも落とす）。
@@ -295,6 +296,7 @@ function boot() {
   const pins = imagePins(editor);
   // 貼り付け・ドロップした画像を入れる位置（アップロードの間に選択が移っても、落とした位置に入れる）。
   const anchors = imagePins(editor, () => true);
+  limitImageResize(editor);
   // 元に戻す・やり直すで参照が変わった画像（差し替えの取り消しなど）に、その参照の絵を入れ直す。
   editor.on("undo redo", () => images.apply());
   // 砂箱の文書（スライドの外の余白・GrapesJS の操作バー）のクリック・Escape も親へ知らせる。
