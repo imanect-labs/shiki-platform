@@ -1252,6 +1252,11 @@ ${r} .gantt-bar {
   font-size: 14px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-heading); }
+/* 同じ行で、ある帯が終わった次の列から次の帯が始まるとき（設計→試行→展開のような段階）は、後ろの帯の頭を 4px 空ける
+   （続く帯が 1 本の帯に溶け、段階の区切りが見えなかった）。HTML の並びではなく列で選ぶので、列を空けた帯・重ねた帯・
+   後ろに書いた左の帯は目盛りの区切りとそろえたまま。空けた分だけ左の余白を詰め、字の入る幅と字の位置は変えない
+   （幅が減ると「10月末」のような 1 列の帯の字が「…」で切れた）。描いた矩形をそのまま pptx に写すので、間は pptx にも出る。 */
+${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: 8px; }`)}
 /* 行の少ない工程表が本文の最後（か結論の帯の前）なら、表と同じく見出しの下の残りの高さへ行を広げる（3 行の工程表の下に
    160px ほど空いていた）。帯は行の上下の中央に置いたまま、行だけを高くする。目盛りの行は高くしない。
    行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px（目盛りの行は 40px）までにする。
