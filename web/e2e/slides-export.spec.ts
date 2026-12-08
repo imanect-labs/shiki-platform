@@ -904,6 +904,130 @@ test("短い表の字を上げても結論の帯は下の余白の内側に収�
   expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72 - 8);
 });
 
+test("2〜3 行の横棒は、本文の最後か結論の帯の前なら残りの高さへ行を広げて棒を太く・値を大きくし、1 行・4 行以上・2 つ並べた横棒や後ろに本文が続く横棒は従来のまま", async ({
+  page,
+}) => {
+  const hbars = (rows: [string, number, string][]) =>
+    '<div class="hbars">' +
+    rows.map(([label, w, value]) => `<div class="hbar"><p class="hbar-label">${label}</p><div class="hbar-fill w-${w}"></div><p class="hbar-value">${value}</p></div>`).join("") +
+    "</div>";
+  const three = hbars([
+    ["関東", 100, '21.4<span class="unit">億円</span>'],
+    ["関西", 62, '13.3<span class="unit">億円</span>'],
+    ["九州", 39, '8.3<span class="unit">億円</span>'],
+  ]);
+  const longLabels = hbars([
+    ["首都圏（東京・神奈川・千葉・埼玉）の法人向け直販チャネルと、オンラインストア経由の個人向け販売の合計（前年度比較・税抜）", 100, '21.4<span class="unit">億円</span>'],
+    ["近畿圏（大阪・京都・兵庫・奈良・滋賀・和歌山）の代理店経由の販売チャネルと、直販の合計（前年度比較・税抜）", 62, '13.3<span class="unit">億円</span>'],
+    ["九州・沖縄の地場パートナー経由の中小企業向けチャネルと、直販営業の合計（前年度比較・税抜）", 39, '8.3<span class="unit">億円</span>'],
+  ]);
+  await openDeck(page, "slides-hbars-fill", [
+    `<section class="layout-content"><h2>主要 3 地域の売上</h2>${three}</section>`,
+    `<section class="layout-content"><h2>導入前後の処理時間</h2>${hbars([
+      ["導入前", 100, '12<span class="unit">分</span>'],
+      ["導入後", 42, '5<span class="unit">分</span>'],
+    ])}<p class="takeaway">処理時間は半分以下になった。</p></section>`,
+    `<section class="layout-content"><h2>地域別の売上</h2>${longLabels}<p class="takeaway">九州の発注見直しの要因を洗い出す。</p></section>`,
+    `<section class="layout-content"><h2>地域別の売上</h2><p>関東は新規の大口顧客が寄与した。九州は主要顧客 2 社の発注見直しが響いた。</p><ul><li>関東: 大口 3 社</li><li>関西: 前年並み</li><li>九州: 2 社が発注見直し</li></ul>${three}<p class="takeaway">九州は主要 2 社の発注見直しの要因を 1 月までに洗い出し、第 4 四半期の提案に反映する。関西は代理店向けの販促を継続し、下期の持ち直しを確実にする。</p><p class="footnote">出典: 販売管理システム（12 月末時点）</p></section>`,
+    `<section class="layout-content"><h2>地域別の売上</h2><p>関東は新規の大口顧客が寄与した。九州は主要顧客 2 社の発注見直しが響いた。</p><ul><li>関東: 大口 3 社</li><li>関西: 前年並み</li><li>九州: 2 社が発注見直し</li></ul>${hbars([
+      ["関東", 100, '21.4<span class="unit">億円</span>'],
+      ["近畿圏（大阪・京都・兵庫）の代理店経由の販売チャネル", 62, '13.3<span class="unit">億円</span>'],
+      ["九州", 39, '8.3<span class="unit">億円</span>'],
+    ])}<p class="takeaway">九州は主要 2 社の発注見直しの要因を 1 月までに洗い出し、第 4 四半期の提案に反映する。関西は代理店向けの販促を継続し、下期の持ち直しを確実にする。</p><p class="footnote">出典: 販売管理システム（12 月末時点）。税抜。返品・値引きを控除後。</p></section>`,
+    `<section class="layout-content"><h2>4 地域の売上</h2>${hbars([
+      ["関東", 100, "21"],
+      ["関西", 62, "13"],
+      ["九州", 39, "8"],
+      ["東北", 20, "4"],
+    ])}<p class="takeaway">関東が伸びた。</p></section>`,
+    `<section class="layout-content"><h2>主要 3 地域の売上</h2>${three}<p>横棒の後ろに続く文</p></section>`,
+    `<section class="layout-content"><h2>上期と下期</h2><h3>上期</h3>${three}<h3>下期</h3>${three}</section>`,
+    `<section class="layout-content"><h2>関東の売上</h2>${hbars([["関東", 100, "21"]])}<p class="takeaway">関東が伸びた。</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const measure = (index = 0) =>
+    canvas
+      .locator(".hbars")
+      .nth(index)
+      .evaluate((el) => {
+        const s = el.closest("section")!.getBoundingClientRect();
+        const k = s.height / 720;
+        const box = (e: Element | null) => {
+          if (!e) return null;
+          const r = e.getBoundingClientRect();
+          return { top: Math.round((r.top - s.top) / k), bottom: Math.round((r.bottom - s.top) / k) };
+        };
+        const parts = [...el.querySelectorAll(".hbar > *")].map((p) => box(p)!);
+        return {
+          chart: box(el)!,
+          // 行の中身（項目名・棒・値）の最も下。図の箱の外へあふれていないか見る。
+          content: Math.max(...parts.map((p) => p.bottom)),
+          fills: [...el.querySelectorAll(".hbar-fill")].map((f) => Math.round(f.getBoundingClientRect().height / k)),
+          rows: [...el.children].map((row) => Math.round(row.getBoundingClientRect().height / k)),
+          label: getComputedStyle(el.querySelector(".hbar-label")!).fontSize,
+          value: getComputedStyle(el.querySelector(".hbar-value")!).fontSize,
+          band: box(el.closest("section")!.querySelector(".takeaway")),
+          note: box(el.closest("section")!.querySelector(".footnote")),
+        };
+      });
+  // 本文の最後の 3 行は、見出しの下の残りへ行を広げ（1 行 88px まで）、棒を太く・値を大きくする。項目名の字は変えない。
+  await expect(canvas.locator(".hbar")).toHaveCount(3, { timeout: 20_000 });
+  const last = await measure();
+  expect(last.rows).toEqual([88, 88, 88]);
+  expect(last.fills).toEqual([52, 52, 52]);
+  expect(last.value).toBe("28px");
+  expect(last.label).toBe("18px");
+  expect(last.content).toBeLessThanOrEqual(last.chart.bottom);
+  // 結論の帯が続く 2 行も広げるが、2 行のぶんの高さで止め、間延びさせない。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".hbar")).toHaveCount(2, { timeout: 20_000 });
+  const two = await measure();
+  expect(two.rows).toEqual([88, 88]);
+  expect(two.fills).toEqual([52, 52]);
+  expect(two.chart.bottom - two.chart.top).toBe(2 * 88 + 24);
+  // 項目名が長く折り返しても、行は中身より低くならず、帯にも下の余白にも掛からない。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator(".takeaway")).toHaveText("九州の発注見直しの要因を洗い出す。", { timeout: 20_000 });
+  const long = await measure();
+  expect(long.content).toBeLessThanOrEqual(long.chart.bottom);
+  expect(long.band!.top - long.content).toBeGreaterThanOrEqual(47);
+  expect(long.band!.bottom).toBeLessThanOrEqual(720 - 72);
+  expect(Math.min(...long.fills)).toBeGreaterThan(40);
+  // 前に文と箇条があり、帯が 2 行で注記もあって残りが無いときは、従来の 40px の棒のまま、行も棒より低くならず、帯は注記に掛からない。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator(".footnote")).toBeVisible({ timeout: 20_000 });
+  const crowd = await measure();
+  expect(crowd.fills).toEqual([40, 40, 40]);
+  expect(Math.min(...crowd.rows)).toBeGreaterThanOrEqual(40);
+  expect(crowd.content).toBeLessThanOrEqual(crowd.chart.bottom);
+  expect(crowd.band!.bottom).toBeLessThanOrEqual(crowd.note!.top);
+  expect(crowd.value).toBe("28px");
+  // 項目名の折り返す行が 1 つだけでも、ほかの行をその高さにそろえない（そろえると帯が注記に掛かった）。
+  await filmstrip.nth(4).click();
+  await expect(canvas.locator(".hbar-label").nth(1)).toHaveText("近畿圏（大阪・京都・兵庫）の代理店経由の販売チャネル", { timeout: 20_000 });
+  const mixed = await measure();
+  expect(mixed.rows[1]).toBeGreaterThan(mixed.rows[0]);
+  expect(mixed.rows[0]).toBe(mixed.rows[2]);
+  expect(mixed.band!.bottom).toBeLessThanOrEqual(mixed.note!.top);
+  // 4 行、後ろに本文が続く、2 つ並べた、1 行だけの横棒は、従来どおり 40px の棒と 22px の値。
+  for (const [i, n] of [
+    [5, 4],
+    [6, 3],
+    [7, 6],
+    [8, 1],
+  ]) {
+    await filmstrip.nth(i).click();
+    await expect(canvas.locator(".hbar")).toHaveCount(n, { timeout: 20_000 });
+    for (const k of n === 6 ? [0, 1] : [0]) {
+      const kept = await measure(k);
+      expect(kept.fills.every((h) => h === 40)).toBe(true);
+      expect(kept.value).toBe("22px");
+      expect(kept.rows.every((h) => h < 48)).toBe(true);
+    }
+  }
+});
+
 test("値の列がすべて数値の表は列を等分し、左右分割の本文は小さい字の添え書きがあっても字を大きくする（添え書きは小さいまま）", async ({
   page,
 }) => {
@@ -1358,6 +1482,85 @@ test("色面のカードを「card card-accent」と重ねて書いても、色�
   expect(bothMessage[0].width).toBeGreaterThan(300);
   expect(bothMessage[0].stat).not.toBe(bothMessage[0].bg);
   expect(bothMessage).toEqual(await open(3, ".layout-message .card-accent:not(.card)", 2));
+});
+
+test("赤のアクセントのテーマでは、淡い地の数値を見出しの紺で描き（増えた売上や改善した率を赤字の警告に見せない）、色面の上の数値は色面の文字色にする", async ({ page }) => {
+  await openDeck(page, "stat-color", [
+    `<section class="layout-content"><h2>第3四半期の実績</h2><div class="cols">` +
+      `<div class="card"><p class="stat-value">48.6<span class="unit">億円</span></p><p class="stat-label">売上</p></div>` +
+      `<div class="card"><p class="stat-value">2.4<span class="unit">%</span></p><p class="stat-label">解約率</p></div>` +
+      `<div class="card-accent"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></div></section>`,
+    `<section class="layout-split"><div class="panel"><h2>解約率が下がった</h2><p class="stat-value">2.4<span class="unit">%</span></p>` +
+      `<div class="card"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></div>` +
+      `<div><h3>要因</h3><ul><li>導入支援の専任化</li></ul></div></section>`,
+    `<section class="layout-section"><p class="section-num">02</p><h1>成長の実績</h1><p class="stat-value">48.6<span class="unit">億円</span></p>` +
+      `<div class="card"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></section>`,
+    `<section class="layout-center"><h2>第3四半期の成果</h2><div class="cols"><div class="card"><p class="stat-value">112<span class="unit">%</span></p>` +
+      `<p class="stat-label">前年同期比</p></div></div></section>`,
+    `<section class="layout-cover"><div class="image-slot"></div><div class="cover-text"><h1>新工場が稼働した</h1>` +
+      `<p class="stat-value">3<span class="unit">拠点</span></p>` +
+      `<div class="card"><p class="stat-value">96<span class="unit">%</span></p><p class="stat-label">稼働率</p></div></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// いま開いているスライドの数値（と単位）の色。
+  const colors = () =>
+    canvas.locator(".stat-value").evaluateAll((els) =>
+      els.map((el) => [getComputedStyle(el).color, getComputedStyle(el.querySelector(".unit")!).color]),
+    );
+  const color = (selector: string) => canvas.locator(selector).evaluate((el) => getComputedStyle(el).color);
+  /// n 番目のスライドを開き、そのスライドだけにある要素が現れるのを待つ。
+  const open = async (n: number, only: string) => {
+    await filmstrip.nth(n).click();
+    await expect(canvas.locator(only)).toHaveCount(1, { timeout: 20_000 });
+  };
+  const blue = "rgb(37, 99, 235)";
+  const white = "rgb(255, 255, 255)";
+  const navy = "rgb(11, 37, 69)";
+  const red = "rgb(200, 16, 46)";
+  await expect(canvas.locator(".card .stat-value")).toHaveCount(2, { timeout: 20_000 });
+  // 既定のテーマ（青のアクセント）: 淡い地の数値は従来どおりアクセント色、色面のカードは白。
+  expect(await colors()).toEqual([[blue, blue], [blue, blue], [white, white]]);
+  // 色面（アクセントと同じ青）に直に置いた数値は白（従来はアクセント色で、地に溶けて見えなかった）。
+  await open(1, ".layout-split");
+  expect((await colors())[0]).toEqual([white, white]);
+  // 章扉に直に置いた数値も白。章扉に挿入した淡いカードの数値は、淡い地の色（アクセント）のまま。
+  await open(2, ".layout-section");
+  expect(await colors()).toEqual([[white, white], [blue, blue]]);
+
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-navy").click();
+  await page.keyboard.press("Escape");
+  // 赤のアクセントのテーマ: 章扉に直に置いた数値は白のまま（紺の地に溶けない）。淡いカードの数値は紺（白で淡い地に溶けない）。
+  await expect.poll(colors, { timeout: 20_000 }).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".layout-section .card .stat-label")).not.toBe(white);
+  // 淡いカードの数値と単位は見出しの紺。色面のカードは白のまま。
+  await open(0, ".layout-content");
+  await expect.poll(colors, { timeout: 20_000 }).toEqual([[navy, navy], [navy, navy], [white, white]]);
+  // 左右分割: 色面に直に置いた数値は白。色面の中の淡いカードは、数値もラベルも淡い地の色（従来は白い文字が淡い地に溶けていた）。
+  // 数値以外の差し色（本文の小見出し）は赤のまま。
+  await open(1, ".layout-split");
+  expect(await colors()).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".panel .card .stat-label")).not.toBe(white);
+  expect(await color(".layout-split > div:not(.panel) h3")).toBe(red);
+  // 締めの中の淡いカードの数値も紺。
+  await open(3, ".layout-center");
+  expect(await colors()).toEqual([[navy, navy]]);
+  // 全面写真の文の段: 写真に直に重ねた数値は白。そこに置いた淡いカードは、数値もラベルも淡い地の色（白で淡い地に溶けない）。
+  await open(4, ".layout-cover");
+  expect(await colors()).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".cover-text .card .stat-label")).not.toBe(white);
+  // pptx: 数値の文字の色も同じ（淡いカードは紺、色面は白）。淡いカードのスライドには赤の文字が無い。
+  const [cards, split] = await exportSlideXmls(page);
+  /// その文字を持つランの文字色。
+  const runColor = (xml: string, text: string) =>
+    xml
+      .split("<a:r>")
+      .find((r) => r.includes(`<a:t>${text}</a:t>`))
+      ?.match(/<a:solidFill><a:srgbClr val="(\w{6})"/)?.[1];
+  expect([runColor(cards, "48.6"), runColor(cards, "2.4"), runColor(cards, "214")]).toEqual(["0B2545", "0B2545", "FFFFFF"]);
+  expect(cards).not.toContain('val="C8102E"');
+  expect([runColor(split, "2.4"), runColor(split, "214")]).toEqual(["FFFFFF", "0B2545"]);
 });
 
 test("折れ線グラフは線と点だけを画像にし、値・項目名は編集できる文字のまま pptx に入る", async ({ page }) => {

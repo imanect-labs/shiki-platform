@@ -27,6 +27,7 @@
     "heading": "#0b2545",
     "accent": "#c8102e",
     "accentFg": "#ffffff",
+    "stat": "heading",
     "panel": "#0b2545",
     "panelFg": "#ffffff",
     "accentSoft": "#fbe0e4",
