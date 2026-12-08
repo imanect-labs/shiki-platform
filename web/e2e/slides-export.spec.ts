@@ -442,7 +442,7 @@ test("本文の最後の短い表は残りの高さへ行を広げ、中身の�
   expect(rowHeight(xmls[0])).toBeGreaterThan(rowHeight(xmls[1]) * 1.4);
 });
 
-test("左右分割・メッセージ・引用の短い文は字を大きくし、長い文ほど従来の大きさに戻す（編集・閲覧・pptx で同じ大きさ）", async ({ page }) => {
+test("左右分割・メッセージ・引用・締めの短い文は字を大きくし、長い文ほど従来の大きさに戻す（編集・閲覧・pptx で同じ大きさ）", async ({ page }) => {
   const split = (items: string[], tail = "") =>
     `<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><ul>${items.map((x) => `<li>${x}</li>`).join("")}</ul>${tail}</div></section>`;
   const long = "回答の元は、協会が確かめた 120 項目の Q&A に限ります。分からない質問は推測で答えず、窓口へ引き継ぎます。";
@@ -454,6 +454,8 @@ test("左右分割・メッセージ・引用の短い文は字を大きくし�
     '<section class="layout-message"><div class="cols"><div class="grow"><p class="statement">7割は同じ質問だった</p></div><div><p>決まった答えを届ける。</p></div></div></section>',
     // 字の大きさを直接指定した文は、見積もりと合わないので大きくしない。
     split(['<span style="font-size: 40px">指定した大きさ</span>']),
+    '<section class="layout-center"><p class="statement">待ち時間を減らし、人の力を集中する。</p></section>',
+    `<section class="layout-center"><p class="statement">${"顧客の待ち時間を減らし、難しい相談に人の力を集中する。".repeat(4)}</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const fontSize = (loc: Locator) => loc.first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
@@ -499,6 +501,10 @@ test("左右分割・メッセージ・引用の短い文は字を大きくし�
   expect(await inside(thumb(4))).toBe(true);
   // 字の大きさを直接指定したスライドは、従来の大きさのまま。
   expect(await fontSize(thumb(5).locator("li"))).toBe(18);
+  // 締めの言い切りも、短ければメッセージと同じく大きくし（36px の 1 行が色面に小さく浮いていた）、長ければ一段に留める。
+  expect(await fontSize(thumb(6).locator(".statement"))).toBe(52);
+  expect(await fontSize(thumb(7).locator(".statement"))).toBe(44);
+  expect(await inside(thumb(7))).toBe(true);
   // pptx にも同じ大きさで写る（px → pt は 3/4。sz は 1/100 pt）。
   const xmls = await exportSlideXmls(page);
   const sizeOf = (xml: string, text: string) => {
@@ -511,6 +517,39 @@ test("左右分割・メッセージ・引用の短い文は字を大きくし�
   expect(sizeOf(xmls[2], "回答の元は")).toBe(18 * 75);
   expect(sizeOf(xmls[3], "夜に着いたら")).toBe(52 * 75);
   expect(sizeOf(xmls[4], "7割は同じ質問")).toBe(52 * 75);
+  expect(sizeOf(xmls[6], "待ち時間を減らし")).toBe(52 * 75);
+});
+
+test("色面のカードの先頭の見出し帯は、カードの色面のまま罫で本文と分ける（段組の外のカードも同じ）", async ({ page }) => {
+  await openDeck(page, "card-accent-bar", [
+    '<section class="layout-content"><h2>決めてほしいこと</h2><div class="cols">' +
+      '<div class="card-accent"><p class="heading-bar">承認いただきたいこと</p><p>検証を始めること。</p></div>' +
+      '<div class="card"><p class="heading-bar">本導入の前に確かめること</p><p>費用対効果と回答の正確性。</p></div></div></section>',
+    '<section class="layout-content"><h2>決めてほしいこと</h2><div class="card-accent"><p class="heading-bar">段組の外</p><p>本文</p></div></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".heading-bar")).toHaveCount(2, { timeout: 20_000 });
+  const bar = (n: number) =>
+    canvas.locator(".heading-bar").nth(n).evaluate((el) => {
+      const css = getComputedStyle(el);
+      const card = getComputedStyle(el.parentElement!);
+      return { top: el.getBoundingClientRect().top, bg: css.backgroundColor, color: css.color, cardColor: card.color, line: css.borderBottomWidth };
+    });
+  const [accent, plain] = [await bar(0), await bar(1)];
+  // 色面のカードの帯は地を敷かず（スライドの白い地に溶けて見出しがカードの外に浮いていた）、文字はカードと同じ色面の文字色で、
+  // 下に罫を引く。
+  expect(accent.bg).toBe("rgba(0, 0, 0, 0)");
+  expect(accent.color).toBe(accent.cardColor);
+  expect(accent.line).toBe("1px");
+  // 隣の淡いカードの帯と上端は揃ったまま（罫の 1px の差まで）。
+  expect(Math.abs(accent.top - plain.top)).toBeLessThanOrEqual(1.5);
+  // 段組の外に置いた色面のカードでも同じ。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".heading-bar")).toHaveCount(1, { timeout: 20_000 });
+  const alone = await bar(0);
+  expect(alone.bg).toBe("rgba(0, 0, 0, 0)");
+  expect(alone.color).toBe(alone.cardColor);
+  expect(alone.line).toBe("1px");
 });
 
 test("折れ線グラフは線と点だけを画像にし、値・項目名は編集できる文字のまま pptx に入る", async ({ page }) => {

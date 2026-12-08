@@ -1,4 +1,4 @@
-// 短い文を大きく見せる（左右分割の本文・メッセージの言い切り・引用）。
+// 短い文を大きく見せる（左右分割の本文・メッセージと締めの言い切り・引用）。
 //
 // 字を固定量で大きくすると、従来ぎりぎり収まっていた長い文が下端を越えて黙って切れる。かといって
 // 描画して測ることもできない（閲覧・一覧・発表の枠はスクリプトの動かない砂箱で、親からは中を測れない）。
@@ -217,6 +217,15 @@ function messageFit(section: Element): SlideFit {
   });
 }
 
+/// 締め（layout-center）の言い切りだけのスライド。メッセージスライドの言い切りと同じ段で大きくする
+/// （36px の 1 行が色面の中央に小さく浮いて見えた）。
+function centerFit(section: Element): SlideFit {
+  const kids = Array.from(section.children).filter((c) => !isFootnote(c));
+  if (kids.length !== 1 || !kids[0].classList.contains("statement") || !plainStyle(kids[0])) return 0;
+  const max = limit(Array.from(section.children).filter(isFootnote), CONTENT_WIDTH);
+  return largest(max, (level) => statementHeight(kids[0], CONTENT_WIDTH, STATEMENT[level]));
+}
+
 function quoteFit(section: Element): SlideFit {
   const kids = Array.from(section.children).filter((c) => !isFootnote(c));
   const quotes = kids.filter((c) => c.tagName === "BLOCKQUOTE");
@@ -399,6 +408,7 @@ export function slideFit(html: string, doc: Document | undefined = globalThis.do
   if (section.classList.contains("layout-split")) return splitFit(section);
   if (section.classList.contains("layout-message")) return messageFit(section);
   if (section.classList.contains("layout-quote")) return quoteFit(section);
+  if (section.classList.contains("layout-center")) return centerFit(section);
   if (section.classList.contains("layout-content")) return contentFit(section);
   return 0;
 }
@@ -416,7 +426,7 @@ export function fitCss(r: string): string {
     .map(
       (level) => `
 ${r}[data-fit="${level}"] .layout-split > :not(.panel) > :is(ul, ol, p:not(.footnote)) { font-size: ${SPLIT_BODY[level]}px; }
-${r}[data-fit="${level}"] .layout-message .statement { font-size: ${STATEMENT[level]}px; }
+${r}[data-fit="${level}"] :is(.layout-message, .layout-center) .statement { font-size: ${STATEMENT[level]}px; }
 ${r}[data-fit="${level}"] .layout-message > .cols > :not(.grow) > :is(ul, ol, p) { font-size: ${MESSAGE_BODY[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > blockquote { font-size: ${QUOTE[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > .quote-by { font-size: ${QUOTE_BY[level]}px; }`,
