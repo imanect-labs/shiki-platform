@@ -880,12 +880,13 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
         "<tr><td>実施条件</td><td>2027年7月入居可</td><td>改装中6カ月</td></tr>",
       '<tfoot><tr><td>2年の賃料</td><td class="num">8.1億円</td><td class="num">6.9億円</td></tr></tfoot>',
     ),
-    // 1: 見出しに num が無い数値の列。空のセルと、列をまたぐ注記の行は文のセルに数えない。
+    // 1: 見出しに num が無い数値の列。空のセルは文のセルに数えない。列をまたぐセルのある表は、その後ろのセル（DOM の位置では
+    //    2 列目、実際は 3 列目の「見込み」）を 2 列目の文のセルと取り違えるので当てない。
     table(
       "<thead><tr><th>項目</th><th>2024年度</th><th>2025年度</th></tr></thead>",
       '<tr><td>売上</td><td class="num">100億円</td><td class="num">120億円</td></tr>' +
         '<tr><td>新規事業</td><td></td><td class="num">5億円</td></tr>' +
-        '<tr><td>備考</td><td colspan="2">2025年度は見込み</td></tr>',
+        '<tr><td colspan="2">2025年度の注記</td><td>見込み</td></tr>',
     ),
     // 2: 見出しに num の付いた列。
     table('<thead><tr><th>費目</th><th class="num">金額</th></tr></thead>', '<tr><td>内装</td><td class="num">6.2億円</td></tr><tr><td>移転</td><td>未定</td></tr>'),
@@ -931,7 +932,7 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
   expect(mixed.align).toBe("left");
   expect(Math.abs(mixed.left - mixed.textLeft!)).toBeLessThan(1);
   expect((await measure("8.1億円")).align).toBe("left");
-  // 見出しに num が無くても、空のセルと列をまたぐ注記しかない数値の列は右寄せのまま。
+  // 見出しに num が無くても、空のセルしかない数値の列と、列をまたぐセルのある表の数値の列は右寄せのまま。
   await show(1, "100億円");
   for (const text of ["100億円", "120億円"]) {
     const m = await measure(text);

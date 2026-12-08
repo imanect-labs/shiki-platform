@@ -1324,9 +1324,9 @@ ${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span 
 ${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* 見出しのセルに num が無く、本文に num の無い td がある列は、数値のセルも文と同じく左に寄せる（案ごとの比較表で、右寄せの
    数値と左寄せの文が同じ列に混ざり、右端に寄った数値が隣の列の値に見えた）。セルの中身は見ないので、num の無い「—」が
-   1 つでもある列も左に寄る（見出しに num の付いた列は当たらない）。空のセル・列をまたぐセルは数えない。列の番号を DOM の
-   位置で数えるので、rowspan のある表には当てない。 */
-${TABLE_COLS.map((n) => `${r} table:not(:has([rowspan])):has(${headCell(`:nth-child(${n}):not(.num)`)}):has(${bodyCell(`td:nth-child(${n}):not(.num, :empty, [colspan])`)}) > :is(tbody, tfoot) > tr > td.num:nth-child(${n})`).join(",\n")} { text-align: left; }
+   1 つでもある列も左に寄る（見出しに num の付いた列は当たらない）。空のセルは数えない。列の番号を DOM の位置で数えるので、
+   行や列をまたぐセル（rowspan・colspan）のある表には当てない（またいだセルの後ろのセルが、隣の列のセルとして数えられる）。 */
+${TABLE_COLS.map((n) => `${r} table:not(:has([rowspan], [colspan])):has(${headCell(`:nth-child(${n}):not(.num)`)}):has(${bodyCell(`td:nth-child(${n}):not(.num, :empty)`)}) > :is(tbody, tfoot) > tr > td.num:nth-child(${n})`).join(",\n")} { text-align: left; }
 /* 項目と金額だけの内訳表は、項目の列を広く取る（既定の 26% では項目名が細かく折り返し、金額の列が空く）。 */
 ${r} table:has(tr > :first-child + .num:last-child) tr > :first-child { width: 68%; }
 /* 値の列に文の列が混ざる表は、途中の数値の列を狭く取る（残りの列と等分すると、右寄せの数値が項目名から離れて浮く）。
