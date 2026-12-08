@@ -344,11 +344,11 @@ test("縦に並べた手順だけ（結論の帯が続いてもよい）の本�
     '<div class="steps">' +
     Array.from({ length: n }, (_, i) => `<div class="step"><p class="step-num">${i + 1}</p><div><h3>段階${i + 1}</h3><p>${text}${i + 1}</p></div></div>`).join("") +
     "</div>";
-  const long = "承認経路や権限設定の誤りは不正・誤承認につながるため、経理と情報システムが権限表と監査ログを確認します。".repeat(3);
+  const long = "承認経路や権限設定の誤りは不正・誤承認につながるため、経理と情報システムが権限表と監査ログを確認します。".repeat(4);
   await openDeck(page, "pptx-steps-column", [
     `<section class="layout-content"><p class="eyebrow">進め方</p><h2>3 つの段階で進める</h2><p class="lead">導入の文を 1 行で書く。</p>${steps(3, "短い説明")}</section>`,
     `<section class="layout-content"><h2>3 つの段階で進める</h2>${steps(3, "短い説明")}<p class="takeaway">結論の帯</p></section>`,
-    `<section class="layout-content"><p class="eyebrow">進め方</p><h2>4 つの段階で進める</h2>${steps(4, long)}</section>`,
+    `<section class="layout-content"><p class="eyebrow">進め方</p><h2>3 つの段階で進める</h2><p class="lead">導入の文を 1 行で書く。</p>${steps(3, long)}</section>`,
     `<section class="layout-content"><h2>2 つの段階で進める</h2>${steps(2, "短い説明")}<p class="takeaway">結論の帯</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
@@ -388,11 +388,11 @@ test("縦に並べた手順だけ（結論の帯が続いてもよい）の本�
   expect(twoLast.line).toBe("1px");
   // 文が長く段が上限の高さに収まらないときは、従来どおり上から詰めて並べ、字も罫も変えない。
   await filmstrip.nth(2).click();
-  await expect(canvas.locator(".step")).toHaveCount(4, { timeout: 20_000 });
+  await expect(canvas.locator(".lead")).toBeVisible({ timeout: 20_000 });
   expect((await box(".step")).line).toBe("0px");
   expect((await box(".step p:not(.step-num)")).size).toBe(16);
   // pptx でも、段を区切る罫（下罫 3 本と先頭の上罫）が細い図形として写り、説明は大きい字のまま入る
-  // （文字の直前の sz がその字の大きさ）。比べる 2 枚はどちらも章の札（左罫の細い図形）を持つ。
+  // （文字の直前の sz がその字の大きさ）。比べる 2 枚は文の長さだけが違う同じ組み（文字の枠も同じ数）。
   const xmls = await exportSlideXmls(page);
   const rects = (xml: string) => xml.match(/prst="rect"/g)?.length ?? 0;
   expect(rects(xmls[0])).toBeGreaterThanOrEqual(rects(xmls[2]) + 4);
