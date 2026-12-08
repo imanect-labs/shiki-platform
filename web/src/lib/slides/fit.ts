@@ -216,8 +216,8 @@ function splitFit(section: Element): SlideFit {
   const panels = cols.filter((c) => c.classList.contains("panel"));
   const body = cols.find((c) => !c.classList.contains("panel"));
   if (cols.length !== 2 || panels.length !== 1 || !body || body.tagName !== "DIV" || !plainStyle(body)) return 0;
-  // 色面 42% の残り（1280 × 0.58）から、左右の余白 72×2 を除いた幅。
-  const width = 1280 * 0.58 - 144;
+  // 色面 42% の残り（1280 × 0.58）から、スライドの端の側の余白 96 と色面の側の余白 72 を除いた幅。
+  const width = 1280 * 0.58 - 96 - 72;
   const blocks = Array.from(body.children).filter((c) => !isFootnote(c));
   if (blocks.length === 0) return 0;
   const max = limit(Array.from(body.children).filter(isFootnote), width);
