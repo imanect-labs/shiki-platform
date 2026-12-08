@@ -238,33 +238,48 @@ function quoteFit(section: Element): SlideFit {
   });
 }
 
-/// 本文スライドの、見出しで始まる段だけの段組を淡い地の箱にしてよいか（1 = 箱にする）。箱は内側の余白の分だけ
-/// 文の幅が狭まり行が増えるので、見出し・導入文・段の中身を見積もって、箱にしても下端に収まるときだけ箱にする。
-/// 段組は本文の最後（後ろは注記だけ）、段は 2〜4 つで、どれも地の無い div が h3 で始まり、段落・箇条・小見出しだけを持つ。
-function contentColsFit(section: Element): SlideFit {
-  const kids = Array.from(section.children).filter((c) => !isFootnote(c));
-  if (!kids.every(plainStyle)) return 0;
+/// 本文スライドの中身の高さ（720 − 上の余白 80 − 下の余白 72。注記があれば下の余白は 104）から、余裕を除いた上限。
+/// 注記（下端から 56px・12px の字）が 2 行以上に折り返すと注記の上端が上がるので、中身はその 16px 上で止める。
+function contentLimit(section: Element): number {
+  const footnotes = Array.from(section.children).filter(isFootnote);
+  let bottom = 72;
+  if (footnotes.length) {
+    let rows = 0;
+    for (const el of footnotes) rows = Math.max(rows, lines(el.textContent ?? "", CONTENT_WIDTH, 12));
+    bottom = Math.max(104, 56 + rows * 12 * 1.6 + 16);
+  }
+  return 720 - 80 - bottom - SLACK;
+}
+
+/// 本文スライドの頭（見出し・導入文）の高さと、その次の子の位置。見積もれなければ null。
+/// 先頭の章の札（.eyebrow）は見出しの上の余白に重ねて置く（position: absolute）ので、高さに数えない。
+function headHeight(kids: Element[]): { h: number; next: number } | null {
   let h = 0;
   let i = 0;
   if (kids[i]?.classList.contains("eyebrow")) {
-    const t = inlineText(kids[i]);
-    if (t === null) return 0;
-    h += lines(t, CONTENT_WIDTH, 14 * 1.1, true) * 14 * 1.8 + 16;
+    if (inlineText(kids[i]) === null) return null;
     i++;
   }
-  if (kids[i]?.tagName !== "H2") return 0;
+  if (kids[i]?.tagName !== "H2") return null;
   const title = inlineText(kids[i]);
-  if (title === null) return 0;
+  if (title === null) return null;
   h += lines(title, CONTENT_WIDTH, 32, true) * 32 * 1.4 + 32;
   i++;
   if (kids[i]?.classList.contains("lead")) {
     const t = inlineText(kids[i]);
-    if (t === null) return 0;
+    if (t === null) return null;
     h += lines(t, Math.min(CONTENT_WIDTH, 62 * 18), 18) * 18 * 1.8 + 20;
     i++;
   }
-  const cols = kids[i];
-  if (!cols || i !== kids.length - 1 || cols.tagName !== "DIV" || cols.className !== "cols") return 0;
+  return { h, next: i };
+}
+
+/// 本文スライドの、見出しで始まる段だけの段組を淡い地の箱にしてよいか（1 = 箱にする）。箱は内側の余白の分だけ
+/// 文の幅が狭まり行が増えるので、見出し・導入文・段の中身を見積もって、箱にしても下端に収まるときだけ箱にする。
+/// 段組は本文の最後（後ろは注記だけ）、段は 2〜4 つで、どれも地の無い div が h3 で始まり、段落・箇条・小見出しだけを持つ。
+function contentColsFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
+  const cols = kids[head.next];
+  if (!cols || head.next !== kids.length - 1 || cols.tagName !== "DIV" || cols.className !== "cols") return 0;
   const columns = Array.from(cols.children);
   if (columns.length < 2 || columns.length > 4) return 0;
   // 段の幅（間 40px）から、箱の左右の余白 24×2 と罫 1×2 を除いた幅。3 段以上は字が 16px になる。
@@ -278,8 +293,97 @@ function contentColsFit(section: Element): SlideFit {
     tallest = Math.max(tallest, body);
   }
   // 箱の上罫 3・上の余白 24・下の余白 20・下の罫 1。
-  h += tallest + 48;
-  return h <= limit(Array.from(section.children).filter(isFootnote), CONTENT_WIDTH) ? 1 : 0;
+  return head.h + tallest + 48 <= contentLimit(section) ? 1 : 0;
+}
+
+/// 手順の段（番号 p.step-num と、h3 で始まり段落だけを持つ div の組）の文の高さ（番号は含めない）。見積もれなければ null。
+function stepHeight(item: Element, widthPx: number, titlePx: number, textPx: number): number | null {
+  const [num, body, ...rest] = Array.from(item.children);
+  if (item.className !== "step" || rest.length || num?.className !== "step-num" || body?.tagName !== "DIV") return null;
+  const [title, ...texts] = Array.from(body.children);
+  if (title?.tagName !== "H3" || !texts.every(plainP)) return null;
+  const t = inlineText(title);
+  if (t === null) return null;
+  let h = lines(t, widthPx, titlePx, true) * titlePx * 1.45;
+  for (const el of texts) {
+    const text = inlineText(el);
+    if (text === null) return null;
+    h += lines(text, widthPx, textPx) * textPx * 1.6;
+  }
+  return h;
+}
+
+/// 結論の帯（左の罫 6・左右の余白 28×2、上下の余白 18×2）と、その上の間 32 の高さ。見積もれなければ null。
+function takeawayHeight(el: Element): number | null {
+  const t = inlineText(el);
+  return t === null ? null : lines(t, CONTENT_WIDTH - 62, 18, true) * 18 * 1.6 + 36 + 32;
+}
+
+/// 手順が本文の最後か、後ろに結論の帯だけが続くか。手順と帯（無ければ null）を返す。
+function stepsAtEnd(kids: Element[], next: number, className: string): { steps: Element; band: Element | null } | null {
+  const rest = kids.slice(next);
+  const [steps, band] = rest;
+  if (!steps || steps.tagName !== "DIV" || steps.className !== className || rest.length > 2) return null;
+  if (band && !band.classList.contains("takeaway")) return null;
+  return { steps, band: band ?? null };
+}
+
+/// 本文スライドの、横並びの手順の後に結論の帯が続くとき、手順を淡い地の箱にして字を少し大きくしてよいか（1 = 箱にする）。
+/// 箱の余白で文の幅が狭まり、字も大きくなるので、帯まで含めて下端に収まると見積もれたときだけにする。手順は 2〜4 段。
+/// （帯の無い横並びの手順は、見積もらずに箱にする。）
+function contentRowStepsFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
+  const end = stepsAtEnd(kids, head.next, "steps row");
+  if (!end?.band) return 0;
+  const items = Array.from(end.steps.children);
+  if (items.length < 2 || items.length > 4) return 0;
+  // 段の幅（間 32px）から、箱の左右の余白 32×2 と罫 1×2 を除いた幅。
+  const width = (CONTENT_WIDTH - 32 * (items.length - 1)) / items.length - 66;
+  let tallest = 0;
+  for (const item of items) {
+    const h = stepHeight(item, width, 24, 18);
+    if (h === null) return 0;
+    tallest = Math.max(tallest, h);
+  }
+  const band = takeawayHeight(end.band);
+  if (band === null) return 0;
+  // 箱の上下の余白 32・28 と罫 1×2、番号 56 と番号の下 16、見出しの下 10。
+  return head.h + tallest + 144 + band <= contentLimit(section) ? 1 : 0;
+}
+
+/// 縦に並べた手順の 1 段の高さの上限（px）。段を残りの高さに均等に並べるときも、これより高くは伸ばさない。
+const STEP_ROW_MAX = 150;
+
+/// 本文スライドの、縦に並べた手順を残りの高さに均等に並べ、字を一段大きくしてよいか（1 = 並べる）。
+/// 段は高さの上限（STEP_ROW_MAX）で止めるので、どの段の中身もその上限に収まり、帯まで含めて下端に収まると
+/// 見積もれたときだけにする（収まらない段は次の段に重なる）。手順は 2〜6 段。
+function contentColumnStepsFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
+  const end = stepsAtEnd(kids, head.next, "steps");
+  if (!end) return 0;
+  const items = Array.from(end.steps.children);
+  if (items.length < 2 || items.length > 6) return 0;
+  // 番号 48 と、番号と文の間 24 を除いた幅。
+  const width = CONTENT_WIDTH - 72;
+  let total = 1;
+  for (const item of items) {
+    const text = stepHeight(item, width, 24, 18);
+    if (text === null) return 0;
+    // 見出しの下 6、段の上下の余白 12×2 と下の罫 1。
+    const h = Math.max(48, text + 6) + 25;
+    if (h > STEP_ROW_MAX) return 0;
+    total += h;
+  }
+  const band = end.band ? takeawayHeight(end.band) : 0;
+  if (band === null) return 0;
+  return head.h + total + band <= contentLimit(section) ? 1 : 0;
+}
+
+/// 本文スライドの段組・手順を箱にしてよいか。
+function contentFit(section: Element): SlideFit {
+  const kids = Array.from(section.children).filter((c) => !isFootnote(c));
+  if (!kids.every(plainStyle)) return 0;
+  const head = headHeight(kids);
+  if (!head) return 0;
+  return contentColsFit(section, kids, head) || contentRowStepsFit(section, kids, head) || contentColumnStepsFit(section, kids, head);
 }
 
 /// スライドの HTML から、字を大きくする段を決める。対象外のレイアウト・見積もれない中身は 0。
@@ -295,7 +399,7 @@ export function slideFit(html: string, doc: Document | undefined = globalThis.do
   if (section.classList.contains("layout-split")) return splitFit(section);
   if (section.classList.contains("layout-message")) return messageFit(section);
   if (section.classList.contains("layout-quote")) return quoteFit(section);
-  if (section.classList.contains("layout-content")) return contentColsFit(section);
+  if (section.classList.contains("layout-content")) return contentFit(section);
   return 0;
 }
 

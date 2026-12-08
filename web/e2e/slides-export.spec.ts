@@ -210,7 +210,7 @@ test("地だけを画像にする入れ物は、直下の SVG を地の画像に
   expect(pixels.filter((p) => Math.abs(p.ratio - 4) < 0.05)).toHaveLength(1);
 });
 
-test("目次・横並びの手順だけの本文は、見出しの下の残りの高さを使い、pptx にも箱で写る", async ({ page }) => {
+test("目次・横並びの手順だけ（結論の帯が続いてもよい）の本文は、見出しの下の残りの高さを使い、pptx にも箱で写る", async ({ page }) => {
   const agenda = (n: number) =>
     '<section class="layout-content"><h2>目次</h2><ol class="agenda">' +
     Array.from({ length: n }, (_, i) => `<li><span class="agenda-num">0${i + 1}</span>章${i + 1}</li>`).join("") +
@@ -235,6 +235,7 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
     agenda(2),
     agenda(3),
     `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p><p>${long}</p></div><div><h3>論点B</h3><p>${long}</p><p>${long}</p></div></div></section>`,
+    `<section class="layout-content"><h2>進め方</h2><p class="lead">${long}</p>${steps(3, long)}<p class="takeaway">結論の帯</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -256,12 +257,16 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
   const step = await box(".step");
   expect(step.height).toBeGreaterThan(300);
   expect(step.bg).not.toBe("rgba(0, 0, 0, 0)");
-  // 結論の帯が続く手順は、これまでどおり中身の高さで線でつなぐ（箱にしない）。
+  // 結論の帯が続く手順も、箱が帯の上までの残りを使い、帯は下端の近くに来る（帯が手順のすぐ下で止まって下を空けない）。
   await filmstrip.nth(2).click();
   await expect(canvas.locator(".takeaway")).toBeVisible({ timeout: 20_000 });
-  const plain = await box(".step");
-  expect(plain.height).toBeLessThan(200);
-  expect(plain.bg).toBe("rgba(0, 0, 0, 0)");
+  const withBand = await box(".step");
+  expect(withBand.height).toBeGreaterThan(300);
+  expect(withBand.bg).not.toBe("rgba(0, 0, 0, 0)");
+  const band = await box(".takeaway");
+  expect(band.top).toBeGreaterThan(withBand.bottom);
+  expect(band.bottom).toBeGreaterThan(560);
+  expect(band.bottom).toBeLessThanOrEqual(720 - 72);
   // 見出しで始まる 2 段だけの本文も、淡い地の箱が残りを使う（340px を目安）。
   await filmstrip.nth(3).click();
   await expect(canvas.locator(".cols")).toBeVisible({ timeout: 20_000 });
@@ -306,11 +311,20 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
   const longCol = await box(".cols > div");
   expect(longCol.bg).toBe("rgba(0, 0, 0, 0)");
   expect(longCol.bottom).toBeLessThanOrEqual(720 - 72);
+  // 結論の帯が続く手順の文が長く、箱にすると帯が下端を越えるときは、箱にせず従来の組みのまま（帯は下端に収まる）。
+  await filmstrip.nth(10).click();
+  await expect(canvas.locator(".takeaway")).toBeVisible({ timeout: 20_000 });
+  const plain = await box(".step");
+  expect(plain.bg).toBe("rgba(0, 0, 0, 0)");
+  expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72);
   // pptx でも、手順の箱は角の丸い塗りの図形として写る（番号の丸に加えて、段の数だけ増える）。
   const xmls = await exportSlideXmls(page);
-  const [four, boxed, plainXml, colsBoxed, colsPlain] = xmls;
+  const [four, boxed, , colsBoxed, colsPlain] = xmls;
+  const plainXml = xmls[10];
   const rounded = (xml: string) => xml.match(/prst="roundRect"/g)?.length ?? 0;
   expect(rounded(boxed)).toBeGreaterThanOrEqual(rounded(plainXml) + 3);
+  // 結論の帯が続いて箱にした手順も、同じく箱の図形が段の数だけ増える。
+  expect(rounded(xmls[2])).toBeGreaterThanOrEqual(rounded(plainXml) + 3);
   // 段の箱も塗りの図形として写る（地の無い段より、段の数だけ四角い図形が増える）。
   const rects = (xml: string) => xml.match(/prst="rect"/g)?.length ?? 0;
   expect(rects(colsBoxed)).toBeGreaterThanOrEqual(rects(colsPlain) + 2);
@@ -321,6 +335,73 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
     return Number([...xml.slice(0, at).matchAll(/sz="(\d+)"/g)].pop()?.[1]);
   };
   expect(sizeOf(xmls[7], "章1")).toBeGreaterThan(sizeOf(four, "現状と課題"));
+});
+
+test("縦に並べた手順だけ（結論の帯が続いてもよい）の本文は、段を残りの高さに均等に並べて字を大きくし、長い文は従来のまま", async ({
+  page,
+}) => {
+  const steps = (n: number, text: string) =>
+    '<div class="steps">' +
+    Array.from({ length: n }, (_, i) => `<div class="step"><p class="step-num">${i + 1}</p><div><h3>段階${i + 1}</h3><p>${text}${i + 1}</p></div></div>`).join("") +
+    "</div>";
+  const long = "承認経路や権限設定の誤りは不正・誤承認につながるため、経理と情報システムが権限表と監査ログを確認します。".repeat(3);
+  await openDeck(page, "pptx-steps-column", [
+    `<section class="layout-content"><p class="eyebrow">進め方</p><h2>3 つの段階で進める</h2><p class="lead">導入の文を 1 行で書く。</p>${steps(3, "短い説明")}</section>`,
+    `<section class="layout-content"><h2>3 つの段階で進める</h2>${steps(3, "短い説明")}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><p class="eyebrow">進め方</p><h2>4 つの段階で進める</h2>${steps(4, long)}</section>`,
+    `<section class="layout-content"><h2>2 つの段階で進める</h2>${steps(2, "短い説明")}<p class="takeaway">結論の帯</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const box = (selector: string) =>
+    canvas.locator(selector).first().evaluate((el) => {
+      const s = el.closest("section")!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const k = s.height / 720;
+      const css = getComputedStyle(el);
+      return { top: (r.top - s.top) / k, bottom: (r.bottom - s.top) / k, size: parseFloat(css.fontSize), line: css.borderBottomWidth };
+    });
+  // 段の文が短ければ、段は下端の近くまで均等に並び、罫で区切られ、説明の字は 18px に上がる。
+  await expect(canvas.locator(".step")).toHaveCount(3, { timeout: 20_000 });
+  const last = await box(".step:last-child");
+  expect(last.bottom).toBeGreaterThan(560);
+  expect(last.bottom).toBeLessThanOrEqual(720 - 72);
+  expect(last.line).toBe("1px");
+  expect((await box(".step p:not(.step-num)")).size).toBe(18);
+  // 段の中身は段の中に収まる（段の高さの上限で文が次の段に重ならない）。
+  const inside = await canvas.locator(".step").evaluateAll((els) =>
+    els.every((el) => (el.lastElementChild?.getBoundingClientRect().bottom ?? 0) <= el.getBoundingClientRect().bottom + 1),
+  );
+  expect(inside).toBe(true);
+  // 結論の帯が続いても、段は帯の上までの残りに並び、帯は下端の近くに来る。
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".takeaway")).toBeVisible({ timeout: 20_000 });
+  const band = await box(".takeaway");
+  expect(band.top).toBeGreaterThan((await box(".step:last-child")).bottom);
+  expect(band.bottom).toBeGreaterThan(560);
+  expect(band.bottom).toBeLessThanOrEqual(720 - 72);
+  // 段が少なく、段の高さの上限で止まるときも、結論の帯は最後の段のすぐ下に続く（帯だけが下端へ離れない）。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator(".step")).toHaveCount(2, { timeout: 20_000 });
+  const twoLast = await box(".step:last-child");
+  expect((await box(".takeaway")).top - twoLast.bottom).toBeLessThanOrEqual(32 + 1);
+  expect(twoLast.line).toBe("1px");
+  // 文が長く段が上限の高さに収まらないときは、従来どおり上から詰めて並べ、字も罫も変えない。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator(".step")).toHaveCount(4, { timeout: 20_000 });
+  expect((await box(".step")).line).toBe("0px");
+  expect((await box(".step p:not(.step-num)")).size).toBe(16);
+  // pptx でも、段を区切る罫（下罫 3 本と先頭の上罫）が細い図形として写り、説明は大きい字のまま入る
+  // （文字の直前の sz がその字の大きさ）。比べる 2 枚はどちらも章の札（左罫の細い図形）を持つ。
+  const xmls = await exportSlideXmls(page);
+  const rects = (xml: string) => xml.match(/prst="rect"/g)?.length ?? 0;
+  expect(rects(xmls[0])).toBeGreaterThanOrEqual(rects(xmls[2]) + 4);
+  const sizeOf = (xml: string, text: string) => {
+    const at = xml.indexOf(text);
+    expect(at).toBeGreaterThan(0);
+    return Number([...xml.slice(0, at).matchAll(/sz="(\d+)"/g)].pop()?.[1]);
+  };
+  expect(sizeOf(xmls[0], "短い説明1")).toBeGreaterThan(sizeOf(xmls[2], "承認経路や権限設定"));
 });
 
 test("本文の最後の短い表は残りの高さへ行を広げ、中身の多い表は従来の高さのまま（pptx の行の高さも同じ）", async ({ page }) => {
