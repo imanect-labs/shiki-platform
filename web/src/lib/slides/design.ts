@@ -1159,8 +1159,9 @@ ${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span 
 ${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* 項目と金額だけの内訳表は、項目の列を広く取る（既定の 26% では項目名が細かく折り返し、金額の列が空く）。 */
 ${r} table:has(tr > :first-child + .num:last-child) tr > :first-child { width: 68%; }
-/* 途中の数値の列は狭く取る（残りの列と等分すると、右寄せの数値が項目名から離れて浮く）。 */
-${r} tr > .num:not(:first-child):not(:last-child) { width: 16%; }
+/* 数値の列の後ろに文の列が続く表は、途中の数値の列を狭く取る（残りの列と等分すると、右寄せの数値が項目名から離れて浮く）。
+   値の列がすべて数値なら等分のままにする（途中の列だけを狭めると、最後の数値の列に残りの幅が寄り、年度の列の間が不揃いに空いた）。 */
+${r} table:has(tbody tr > :last-child:not(.num)) tr > .num:not(:first-child):not(:last-child) { width: 16%; }
 /* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
 /* 4 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。

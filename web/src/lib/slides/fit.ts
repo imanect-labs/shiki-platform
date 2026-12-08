@@ -114,6 +114,11 @@ function bodyHeight(blocks: Element[], widthPx: number, fontPx: number): number 
       const t = inlineText(el);
       if (t === null) return null;
       h += lines(t, widthPx, fontPx) * fontPx * 1.8 + 10;
+    } else if (el.tagName === "P" && el.getAttribute("class") === "small") {
+      // 小さい字の添え書き（14px）は段を上げても大きくしない（fitCss で除く）ので、その大きさのまま見積もる。
+      const t = inlineText(el);
+      if (t === null) return null;
+      h += lines(t, widthPx, 14) * 14 * 1.8 + 10;
     } else if (el.tagName === "UL" || el.tagName === "OL") {
       // 行頭の記号の幅（padding-left 1.3em ＋ 項目の 0.2em）を除いた幅で折り返す。
       const inner = widthPx - fontPx * 1.5;
@@ -431,9 +436,9 @@ export function fitCss(r: string): string {
   return ([1, 2] as const)
     .map(
       (level) => `
-${r}[data-fit="${level}"] .layout-split > :not(.panel) > :is(ul, ol, p:not(.footnote)) { font-size: ${SPLIT_BODY[level]}px; }
+${r}[data-fit="${level}"] .layout-split > :not(.panel) > :is(ul, ol, p:not(.footnote, .small)) { font-size: ${SPLIT_BODY[level]}px; }
 ${r}[data-fit="${level}"] :is(.layout-message, .layout-center) .statement { font-size: ${STATEMENT[level]}px; }
-${r}[data-fit="${level}"] .layout-message > .cols > :not(.grow) > :is(ul, ol, p) { font-size: ${MESSAGE_BODY[level]}px; }
+${r}[data-fit="${level}"] .layout-message > .cols > :not(.grow) > :is(ul, ol, p:not(.small)) { font-size: ${MESSAGE_BODY[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > blockquote { font-size: ${QUOTE[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > .quote-by { font-size: ${QUOTE_BY[level]}px; }`,
     )

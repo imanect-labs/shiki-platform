@@ -536,6 +536,43 @@ test("本文の最後の短い表は残りの高さへ行を広げ、中身の�
   expect(rowHeight(xmls[0])).toBeGreaterThan(rowHeight(xmls[1]) * 1.4);
 });
 
+test("値の列がすべて数値の表は列を等分し、左右分割の本文は小さい字の添え書きがあっても字を大きくする（添え書きは小さいまま）", async ({
+  page,
+}) => {
+  const head = (last: string) =>
+    `<thead><tr><th>指標</th><th class="num">1年目</th><th class="num">2年目</th>${last}</tr></thead>`;
+  await openDeck(page, "table-split", [
+    '<section class="layout-content"><h2>収益計画</h2><table>' +
+      head('<th class="num">3年目</th>') +
+      '<tbody><tr><td>売上高</td><td class="num">2億円</td><td class="num">5億円</td><td class="num">10億円</td></tr></tbody></table></section>',
+    '<section class="layout-content"><h2>費用の内訳</h2><table>' +
+      head("<th>備考</th>") +
+      '<tbody><tr><td>広告費</td><td class="num">1億円</td><td class="num">2億円</td><td>初年度に集中</td></tr></tbody></table></section>',
+    '<section class="layout-split"><div class="panel"><h2>検証段階の承認を求める</h2></div><div><h3>承認事項</h3>' +
+      "<ul><li>限定テスト販売の実施</li><li>検証予算の上限設定</li></ul>" +
+      '<p class="small">市場成長と配送採算は未検証。</p></div></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const widths = () => canvas.locator("thead th").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  // 値の列がすべて数値なら、年度の列は同じ幅（最後の列に残りの幅が寄らない）。
+  await expect(canvas.locator("thead th").last()).toHaveText("3年目", { timeout: 20_000 });
+  const [, a, b, c] = await widths();
+  expect(Math.abs(a - c)).toBeLessThan(2);
+  expect(Math.abs(b - c)).toBeLessThan(2);
+  // 数値の後ろに文の列が続く表は、これまでどおり途中の数値の列を狭く取る。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator("thead th").last()).toHaveText("備考", { timeout: 20_000 });
+  const [, n1, , memo] = await widths();
+  expect(n1).toBeLessThan(memo * 0.6);
+  // 左右分割の本文は、小さい字の添え書きがあっても箇条の字を大きくし、添え書きは 14px のまま。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("h3")).toHaveText("承認事項", { timeout: 20_000 });
+  const size = (selector: string) => canvas.locator(selector).first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(await size("li")).toBeGreaterThan(18.5);
+  expect(await size("p.small")).toBeCloseTo(14, 0);
+});
+
 test("左右分割・メッセージ・引用・締めの短い文は字を大きくし、長い文ほど従来の大きさに戻す（編集・閲覧・pptx で同じ大きさ）", async ({ page }) => {
   const split = (items: string[], tail = "") =>
     `<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><ul>${items.map((x) => `<li>${x}</li>`).join("")}</ul>${tail}</div></section>`;
