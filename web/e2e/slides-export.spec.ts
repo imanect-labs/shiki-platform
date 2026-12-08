@@ -801,6 +801,53 @@ test("本文の最後か結論の帯の前の短い表は残りの高さへ行�
   expect(cellSize(xmls[3])).toBe(1200);
 });
 
+test("手順の段の文は段組の箱の文と同じ本文の色にし（補助色にしない）、pptx にも同じ色で写る", async ({ page }) => {
+  const step = (n: number, text: string) =>
+    `<div class="step"><p class="step-num">${n}</p><div><h3>段階${n}</h3><p>${text}</p></div></div>`;
+  await openDeck(page, "step-text-color", [
+    `<section class="layout-content"><h2>進め方</h2><div class="steps row">${step(1, "横の段の文")}${step(2, "横の段の文2")}${step(3, "横の段の文3")}</div><p class="takeaway">結論の帯</p><p class="footnote">補助色の注記</p></section>`,
+    `<section class="layout-content"><h2>進め方</h2><div class="steps">${step(1, "縦の段の文")}${step(2, "縦の段の文2")}</div></section>`,
+    // 段の中で補助色のクラスを付けた文（目安の期間など）は、補助色のまま。
+    '<section class="layout-content"><h2>進め方</h2><div class="steps"><div class="step"><p class="step-num">1</p><div><h3>調査</h3><p>聞き取りを行う</p><p class="muted">目安は 2 週間</p></div></div></div><p class="footnote">注記の補助色</p></section>',
+    '<section class="layout-content"><h2>論点</h2><div class="cols"><div><h3>論点A</h3><p>段組の文</p></div><div><h3>論点B</h3><p>段組の文2</p></div></div></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const color = (text: string) => canvas.getByText(text, { exact: true }).evaluate((el) => getComputedStyle(el).color);
+  await expect(canvas.getByText("横の段の文", { exact: true })).toHaveCount(1, { timeout: 20_000 });
+  const row = await color("横の段の文");
+  const muted = await color("補助色の注記");
+  await filmstrip.nth(1).click();
+  await expect(canvas.getByText("縦の段の文", { exact: true })).toHaveCount(1, { timeout: 20_000 });
+  const column = await color("縦の段の文");
+  await filmstrip.nth(2).click();
+  await expect(canvas.getByText("目安は 2 週間", { exact: true })).toHaveCount(1, { timeout: 20_000 });
+  const mutedInStep = await color("目安は 2 週間");
+  const footnote = await color("注記の補助色");
+  await filmstrip.nth(3).click();
+  await expect(canvas.getByText("段組の文", { exact: true })).toHaveCount(1, { timeout: 20_000 });
+  const cols = await color("段組の文");
+  // 補助色（注記と同じ色）だと、見出しと文の組が同じでも手順の箱だけ文が薄く見えた。
+  expect(row).toBe(cols);
+  expect(column).toBe(cols);
+  expect(row).not.toBe(muted);
+  expect(mutedInStep).toBe(footnote);
+  expect(mutedInStep).not.toBe(cols);
+  // pptx の文字の色（ランの塗り）= その文字列の直前にある最後の色。
+  const xmls = await exportSlideXmls(page);
+  const colorOf = (xml: string, text: string) => {
+    const at = xml.indexOf(`<a:t>${text}</a:t>`);
+    expect(at, text).toBeGreaterThan(0);
+    return [...xml.slice(0, at).matchAll(/<a:srgbClr val="([0-9A-F]{6})"\/>/g)].at(-1)?.[1];
+  };
+  const colsFill = colorOf(xmls[3], "段組の文");
+  expect(colsFill).toMatch(/^[0-9A-F]{6}$/);
+  expect(colorOf(xmls[0], "横の段の文")).toBe(colsFill);
+  expect(colorOf(xmls[1], "縦の段の文")).toBe(colsFill);
+  expect(colorOf(xmls[0], "補助色の注記")).not.toBe(colsFill);
+  expect(colorOf(xmls[2], "目安は 2 週間")).toBe(colorOf(xmls[2], "注記の補助色"));
+});
+
 test("合計の行を含めて 5〜6 行の表も、本文の最後か結論の帯の前なら残りの高さへ行を広げて字を大きくし、7 行の表は詰めたまま", async ({
   page,
 }) => {
@@ -866,6 +913,104 @@ test("合計の行を含めて 5〜6 行の表も、本文の最後か結論の�
     Number(/<a:rPr[^>]*\bsz="(\d+)"[^>]*>(?:(?!<\/a:r>).)*?<a:t>地域1<\/a:t>/s.exec(xml)?.[1]);
   expect(xmls.slice(0, 3).map(cellSize)).toEqual([1500, 1500, 1500]);
   expect(cellSize(xmls[3])).toBe(1200);
+});
+
+test("見出しが文の列で文と数値のセルが混ざる列は数値も左に寄せ、数値だけの列は右寄せのままにし、pptx にも同じ寄せで写る", async ({ page }) => {
+  const table = (head: string, body: string, foot = "") =>
+    `<section class="layout-content"><h2>表</h2><table>${head}<tbody>${body}</tbody>${foot}</table></section>`;
+  await openDeck(page, "mixed-column", [
+    // 0: 案ごとの比較表（列に文と数値が混ざる）。合計の行（tfoot）も本文と同じ寄せ。
+    table(
+      "<thead><tr><th>比較項目</th><th>A案 品川</th><th>B案 現ビル</th></tr></thead>",
+      "<tr><td>面積・坪単価</td><td>1,600坪・2.1万円</td><td>1,800坪・1.6万円</td></tr>" +
+        '<tr><td>月額賃料</td><td class="num">3,360万円</td><td class="num">2,880万円</td></tr>' +
+        "<tr><td>実施条件</td><td>2027年7月入居可</td><td>改装中6カ月</td></tr>",
+      '<tfoot><tr><td>2年の賃料</td><td class="num">8.1億円</td><td class="num">6.9億円</td></tr></tfoot>',
+    ),
+    // 1: 見出しに num が無い数値の列。空のセルは文のセルに数えない。列をまたぐセルのある表は、その後ろのセル（DOM の位置では
+    //    2 列目、実際は 3 列目の「見込み」）を 2 列目の文のセルと取り違えるので当てない。
+    table(
+      "<thead><tr><th>項目</th><th>2024年度</th><th>2025年度</th></tr></thead>",
+      '<tr><td>売上</td><td class="num">100億円</td><td class="num">120億円</td></tr>' +
+        '<tr><td>新規事業</td><td></td><td class="num">5億円</td></tr>' +
+        '<tr><td colspan="2">2025年度の注記</td><td>見込み</td></tr>',
+    ),
+    // 2: 見出しに num の付いた列。
+    table('<thead><tr><th>費目</th><th class="num">金額</th></tr></thead>', '<tr><td>内装</td><td class="num">6.2億円</td></tr><tr><td>移転</td><td>未定</td></tr>'),
+    // 3: thead の無い表。見出しの行を th で書いた混ざる列は左、見出しの行を td で書いた数値の列は右のまま。
+    `<section class="layout-content"><h2>表</h2><table><tbody><tr><th>比較項目</th><th>C案</th></tr>` +
+      '<tr><td>月額賃料</td><td class="num">3,100万円</td></tr><tr><td>実施条件</td><td>2028年1月入居可</td></tr></tbody></table>' +
+      '<table><tbody><tr><td>費目</td><td>金額</td></tr><tr><td>内装</td><td class="num">7.2億円</td></tr><tr><td>移転</td><td class="num">1.3億円</td></tr></tbody></table></section>',
+    // 4: rowspan のある表は列の番号が DOM の位置とずれるので当てない。
+    table(
+      "<thead><tr><th>案</th><th>項目</th><th>値</th></tr></thead>",
+      '<tr><td rowspan="2">A案</td><td>面積</td><td class="num">1,600坪</td></tr><tr><td>賃料</td><td class="num">3,360万円/月</td></tr>',
+    ),
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 数値のセルの寄せと、その文字の左端・右端（セルの中の文の範囲）、同じ列の文の td の文字の左端。
+  const measure = (text: string) =>
+    canvas.getByText(text, { exact: true }).evaluate((cell) => {
+      const span = (el: Element) => {
+        const range = el.ownerDocument.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect();
+      };
+      const col = Array.from(cell.parentElement!.children).indexOf(cell);
+      const textCell = Array.from(cell.closest("table")!.tBodies[0].rows)
+        .map((row) => row.cells[col])
+        .find((c) => c && c.tagName === "TD" && !c.classList.contains("num") && c.textContent);
+      return {
+        align: getComputedStyle(cell).textAlign,
+        left: span(cell).left,
+        right: span(cell).right,
+        cellRight: cell.getBoundingClientRect().right - parseFloat(getComputedStyle(cell).paddingRight),
+        textLeft: textCell ? span(textCell).left : null,
+      };
+    });
+  const show = async (k: number, text: string) => {
+    await filmstrip.nth(k).click();
+    await expect(canvas.getByText(text, { exact: true })).toBeVisible({ timeout: 20_000 });
+  };
+  // 実 LLM の比較表では、3,360万円だけが列の右端に寄り、隣の B 案の列の値に見えていた。
+  await show(0, "3,360万円");
+  const mixed = await measure("3,360万円");
+  expect(mixed.align).toBe("left");
+  expect(Math.abs(mixed.left - mixed.textLeft!)).toBeLessThan(1);
+  expect((await measure("8.1億円")).align).toBe("left");
+  // 見出しに num が無くても、空のセルしかない数値の列と、列をまたぐセルのある表の数値の列は右寄せのまま。
+  await show(1, "100億円");
+  for (const text of ["100億円", "120億円"]) {
+    const m = await measure(text);
+    expect(m.align, text).toBe("right");
+    expect(Math.abs(m.right - m.cellRight), text).toBeLessThan(1);
+  }
+  await show(2, "6.2億円");
+  expect((await measure("6.2億円")).align).toBe("right");
+  await show(3, "3,100万円");
+  expect((await measure("3,100万円")).align).toBe("left");
+  expect((await measure("7.2億円")).align).toBe("right");
+  await show(4, "1,600坪");
+  expect((await measure("1,600坪")).align).toBe("right");
+  expect((await measure("3,360万円/月")).align).toBe("right");
+  // pptx: 段落の寄せ（algn）も画面と同じ。
+  const xmls = await exportSlideXmls(page);
+  const alignOf = (xml: string, text: string) => {
+    const at = xml.indexOf(`<a:t>${text}</a:t>`);
+    expect(at, text).toBeGreaterThan(0);
+    const para = xml.slice(xml.lastIndexOf("<a:p>", at), at);
+    const algn = /<a:pPr\b[^>]*\balgn="(\w+)"/.exec(para)?.[1];
+    expect(algn, text).toBeDefined();
+    return algn;
+  };
+  expect(alignOf(xmls[0], "3,360万円")).toBe("l");
+  expect(alignOf(xmls[0], "8.1億円")).toBe("l");
+  expect(alignOf(xmls[1], "100億円")).toBe("r");
+  expect(alignOf(xmls[2], "6.2億円")).toBe("r");
+  expect(alignOf(xmls[3], "3,100万円")).toBe("l");
+  expect(alignOf(xmls[3], "7.2億円")).toBe("r");
+  expect(alignOf(xmls[4], "3,360万円/月")).toBe("r");
 });
 
 test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記がある表は字を上げない", async ({ page }) => {
@@ -1998,6 +2143,72 @@ test("左右分割の外側の端はほかのスライドと同じ 96px の余�
     expect(s.left).toBeGreaterThanOrEqual(95);
     expect(s.right).toBeLessThanOrEqual(1187);
   }
+});
+
+test("箇条は 2 行に折れても最後の行に文節が 1 つだけ残らず、pptx では項目ごとに 1 つの段落のまま PowerPoint に折り返させる", async ({ page }) => {
+  // 実 LLM の稟議デッキの決めてほしいこと（左右分割で字を上げた箇条）。「〜すること」の「こと」だけが次の行に残っていた。
+  const items = [
+    "年間費用を1,800万円から2,100万円へ増額すること",
+    "新入社員60名を対象に、メンター制度を2027年4月に開始すること",
+    "刷新した研修を2027年4月入社から実施すること",
+  ];
+  // 半角空白の所で折れる英語の箇条と、2 行に折れる目次の章名も書き出す（2・3 枚目）。
+  const english = [
+    "Migrate customer onboarding to the new Salesforce workflow by April",
+    "Retire the legacy ticket queue after the pilot",
+    "Train every regional team lead in May",
+  ];
+  const split = (list: string[]) =>
+    `<section class="layout-split"><div class="panel"><p class="eyebrow">ご承認事項</p><h2>増額300万円とメンター制度の開始</h2></div><div><h3>今回決めていただきたいこと</h3><ul>${list.map((x) => `<li>${x}</li>`).join("")}</ul></div></section>`;
+  const chapter = "既存システムの課題と段階的な移行方針の整理";
+  await openDeck(page, "wrap-list", [
+    split(items),
+    split(english),
+    `<section class="layout-content"><h2>論点</h2><div class="cols"><div><h3>章立て</h3><ol class="agenda"><li><span class="agenda-num">01</span>${chapter}</li></ol></div><div><h3>要点</h3><p>説明</p></div></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("li")).toHaveCount(3, { timeout: 20_000 });
+  const lines = (el: Element) => {
+    // 1 字ずつの位置から行に分ける。
+    const text = el.firstChild as Text;
+    const range = el.ownerDocument.createRange();
+    const out: { text: string; width: number }[] = [];
+    let top: number | null = null;
+    for (let i = 0; i < text.length; i++) {
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const r = range.getClientRects()[0];
+      if (top === null || Math.abs(r.top - top) > 2) out.push({ text: "", width: 0 });
+      top = r.top;
+      const line = out[out.length - 1];
+      line.text += text.data[i];
+      line.width += r.width;
+    }
+    return out;
+  };
+  // 字を上げた箇条が 2 行に折れる大きさで描かれている（1 行に収まると折り返しを確かめられない）。
+  expect(await canvas.locator("li").first().evaluate((el) => getComputedStyle(el).fontSize)).toBe("26px");
+  for (const i of [0, 1, 2]) {
+    const ls = await canvas.locator("li").nth(i).evaluate(lines);
+    expect(ls.length, items[i]).toBe(2);
+    // 最後の行が最初の行の半分より短くならない（行の長さをそろえ、「こと」だけを残さない）。
+    expect(ls[1].width, `${items[i]}: ${ls.map((l) => l.text).join(" / ")}`).toBeGreaterThan(ls[0].width * 0.5);
+  }
+
+  // pptx では、箇条は画面の行で改行を固定せず、項目ごとに 1 つの段落のまま PowerPoint に折り返させる（字幅の違いで行が
+  // 割れ直して箱からあふれない）。
+  const xmls = await exportSlideXmls(page);
+  const shape = (xml: string, text: string) => {
+    const sp = xml.split("</p:sp>").find((s) => s.includes(text));
+    expect(sp, text).toBeDefined();
+    expect(sp, text).not.toContain("<a:br/>");
+    return (sp ?? "").split("</a:p>").map((p) => p.replace(/<[^>]+>/g, "")).filter((t) => t.length > 0);
+  };
+  expect(shape(xmls[0], "メンター制度を")).toEqual(items);
+  // 折れ目の空白を落とさない（「the new」が「thenew」にならない）。
+  expect(shape(xmls[1], "Salesforce")).toEqual(english);
+  // 目次の章名も画面の行で改行を固定しない。
+  expect(shape(xmls[2], chapter).join("")).toContain(chapter);
 });
 
 test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない（続く帯は区切りを見せる）", async ({ page }) => {
