@@ -883,6 +883,130 @@ test("合計の行が年度の列をまたぐ短い表は、年度の列を等�
   expect((await table()).first).toBeGreaterThan(0.3);
 });
 
+test("2〜3 行の横棒は、本文の最後か結論の帯の前なら残りの高さへ行を広げて棒を太く・値を大きくし、1 行・4 行以上・2 つ並べた横棒や後ろに本文が続く横棒は従来のまま", async ({
+  page,
+}) => {
+  const hbars = (rows: [string, number, string][]) =>
+    '<div class="hbars">' +
+    rows.map(([label, w, value]) => `<div class="hbar"><p class="hbar-label">${label}</p><div class="hbar-fill w-${w}"></div><p class="hbar-value">${value}</p></div>`).join("") +
+    "</div>";
+  const three = hbars([
+    ["関東", 100, '21.4<span class="unit">億円</span>'],
+    ["関西", 62, '13.3<span class="unit">億円</span>'],
+    ["九州", 39, '8.3<span class="unit">億円</span>'],
+  ]);
+  const longLabels = hbars([
+    ["首都圏（東京・神奈川・千葉・埼玉）の法人向け直販チャネルと、オンラインストア経由の個人向け販売の合計（前年度比較・税抜）", 100, '21.4<span class="unit">億円</span>'],
+    ["近畿圏（大阪・京都・兵庫・奈良・滋賀・和歌山）の代理店経由の販売チャネルと、直販の合計（前年度比較・税抜）", 62, '13.3<span class="unit">億円</span>'],
+    ["九州・沖縄の地場パートナー経由の中小企業向けチャネルと、直販営業の合計（前年度比較・税抜）", 39, '8.3<span class="unit">億円</span>'],
+  ]);
+  await openDeck(page, "slides-hbars-fill", [
+    `<section class="layout-content"><h2>主要 3 地域の売上</h2>${three}</section>`,
+    `<section class="layout-content"><h2>導入前後の処理時間</h2>${hbars([
+      ["導入前", 100, '12<span class="unit">分</span>'],
+      ["導入後", 42, '5<span class="unit">分</span>'],
+    ])}<p class="takeaway">処理時間は半分以下になった。</p></section>`,
+    `<section class="layout-content"><h2>地域別の売上</h2>${longLabels}<p class="takeaway">九州の発注見直しの要因を洗い出す。</p></section>`,
+    `<section class="layout-content"><h2>地域別の売上</h2><p>関東は新規の大口顧客が寄与した。九州は主要顧客 2 社の発注見直しが響いた。</p><ul><li>関東: 大口 3 社</li><li>関西: 前年並み</li><li>九州: 2 社が発注見直し</li></ul>${three}<p class="takeaway">九州は主要 2 社の発注見直しの要因を 1 月までに洗い出し、第 4 四半期の提案に反映する。関西は代理店向けの販促を継続し、下期の持ち直しを確実にする。</p><p class="footnote">出典: 販売管理システム（12 月末時点）</p></section>`,
+    `<section class="layout-content"><h2>地域別の売上</h2><p>関東は新規の大口顧客が寄与した。九州は主要顧客 2 社の発注見直しが響いた。</p><ul><li>関東: 大口 3 社</li><li>関西: 前年並み</li><li>九州: 2 社が発注見直し</li></ul>${hbars([
+      ["関東", 100, '21.4<span class="unit">億円</span>'],
+      ["近畿圏（大阪・京都・兵庫）の代理店経由の販売チャネル", 62, '13.3<span class="unit">億円</span>'],
+      ["九州", 39, '8.3<span class="unit">億円</span>'],
+    ])}<p class="takeaway">九州は主要 2 社の発注見直しの要因を 1 月までに洗い出し、第 4 四半期の提案に反映する。関西は代理店向けの販促を継続し、下期の持ち直しを確実にする。</p><p class="footnote">出典: 販売管理システム（12 月末時点）。税抜。返品・値引きを控除後。</p></section>`,
+    `<section class="layout-content"><h2>4 地域の売上</h2>${hbars([
+      ["関東", 100, "21"],
+      ["関西", 62, "13"],
+      ["九州", 39, "8"],
+      ["東北", 20, "4"],
+    ])}<p class="takeaway">関東が伸びた。</p></section>`,
+    `<section class="layout-content"><h2>主要 3 地域の売上</h2>${three}<p>横棒の後ろに続く文</p></section>`,
+    `<section class="layout-content"><h2>上期と下期</h2><h3>上期</h3>${three}<h3>下期</h3>${three}</section>`,
+    `<section class="layout-content"><h2>関東の売上</h2>${hbars([["関東", 100, "21"]])}<p class="takeaway">関東が伸びた。</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const measure = (index = 0) =>
+    canvas
+      .locator(".hbars")
+      .nth(index)
+      .evaluate((el) => {
+        const s = el.closest("section")!.getBoundingClientRect();
+        const k = s.height / 720;
+        const box = (e: Element | null) => {
+          if (!e) return null;
+          const r = e.getBoundingClientRect();
+          return { top: Math.round((r.top - s.top) / k), bottom: Math.round((r.bottom - s.top) / k) };
+        };
+        const parts = [...el.querySelectorAll(".hbar > *")].map((p) => box(p)!);
+        return {
+          chart: box(el)!,
+          // 行の中身（項目名・棒・値）の最も下。図の箱の外へあふれていないか見る。
+          content: Math.max(...parts.map((p) => p.bottom)),
+          fills: [...el.querySelectorAll(".hbar-fill")].map((f) => Math.round(f.getBoundingClientRect().height / k)),
+          rows: [...el.children].map((row) => Math.round(row.getBoundingClientRect().height / k)),
+          label: getComputedStyle(el.querySelector(".hbar-label")!).fontSize,
+          value: getComputedStyle(el.querySelector(".hbar-value")!).fontSize,
+          band: box(el.closest("section")!.querySelector(".takeaway")),
+          note: box(el.closest("section")!.querySelector(".footnote")),
+        };
+      });
+  // 本文の最後の 3 行は、見出しの下の残りへ行を広げ（1 行 88px まで）、棒を太く・値を大きくする。項目名の字は変えない。
+  await expect(canvas.locator(".hbar")).toHaveCount(3, { timeout: 20_000 });
+  const last = await measure();
+  expect(last.rows).toEqual([88, 88, 88]);
+  expect(last.fills).toEqual([52, 52, 52]);
+  expect(last.value).toBe("28px");
+  expect(last.label).toBe("18px");
+  expect(last.content).toBeLessThanOrEqual(last.chart.bottom);
+  // 結論の帯が続く 2 行も広げるが、2 行のぶんの高さで止め、間延びさせない。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".hbar")).toHaveCount(2, { timeout: 20_000 });
+  const two = await measure();
+  expect(two.rows).toEqual([88, 88]);
+  expect(two.fills).toEqual([52, 52]);
+  expect(two.chart.bottom - two.chart.top).toBe(2 * 88 + 24);
+  // 項目名が長く折り返しても、行は中身より低くならず、帯にも下の余白にも掛からない。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator(".takeaway")).toHaveText("九州の発注見直しの要因を洗い出す。", { timeout: 20_000 });
+  const long = await measure();
+  expect(long.content).toBeLessThanOrEqual(long.chart.bottom);
+  expect(long.band!.top - long.content).toBeGreaterThanOrEqual(47);
+  expect(long.band!.bottom).toBeLessThanOrEqual(720 - 72);
+  expect(Math.min(...long.fills)).toBeGreaterThan(40);
+  // 前に文と箇条があり、帯が 2 行で注記もあって残りが無いときは、従来の 40px の棒のまま、行も棒より低くならず、帯は注記に掛からない。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator(".footnote")).toBeVisible({ timeout: 20_000 });
+  const crowd = await measure();
+  expect(crowd.fills).toEqual([40, 40, 40]);
+  expect(Math.min(...crowd.rows)).toBeGreaterThanOrEqual(40);
+  expect(crowd.content).toBeLessThanOrEqual(crowd.chart.bottom);
+  expect(crowd.band!.bottom).toBeLessThanOrEqual(crowd.note!.top);
+  expect(crowd.value).toBe("28px");
+  // 項目名の折り返す行が 1 つだけでも、ほかの行をその高さにそろえない（そろえると帯が注記に掛かった）。
+  await filmstrip.nth(4).click();
+  await expect(canvas.locator(".hbar-label").nth(1)).toHaveText("近畿圏（大阪・京都・兵庫）の代理店経由の販売チャネル", { timeout: 20_000 });
+  const mixed = await measure();
+  expect(mixed.rows[1]).toBeGreaterThan(mixed.rows[0]);
+  expect(mixed.rows[0]).toBe(mixed.rows[2]);
+  expect(mixed.band!.bottom).toBeLessThanOrEqual(mixed.note!.top);
+  // 4 行、後ろに本文が続く、2 つ並べた、1 行だけの横棒は、従来どおり 40px の棒と 22px の値。
+  for (const [i, n] of [
+    [5, 4],
+    [6, 3],
+    [7, 6],
+    [8, 1],
+  ]) {
+    await filmstrip.nth(i).click();
+    await expect(canvas.locator(".hbar")).toHaveCount(n, { timeout: 20_000 });
+    for (const k of n === 6 ? [0, 1] : [0]) {
+      const kept = await measure(k);
+      expect(kept.fills.every((h) => h === 40)).toBe(true);
+      expect(kept.value).toBe("22px");
+      expect(kept.rows.every((h) => h < 48)).toBe(true);
+    }
+  }
+});
+
 test("値の列がすべて数値の表は列を等分し、左右分割の本文は小さい字の添え書きがあっても字を大きくする（添え書きは小さいまま）", async ({
   page,
 }) => {
