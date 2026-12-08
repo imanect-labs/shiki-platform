@@ -506,6 +506,26 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   const caption = await box(".card .stat-value ~ p:not(.stat-label)");
   expect(value.top - label.bottom).toBeGreaterThan(8);
   expect(Math.abs(value.top - label.bottom - (card.bottom - 24 - caption.bottom))).toBeLessThan(4);
+  // 和文の単位（億円）の前に和欧間の自動の空きを足さない。数値を複製して和欧間の空きを切った組みと、単位の位置を比べる。
+  // text-autospace を解さないブラウザ（E2E の Chromium 131）では空きが入らないので、規則が入っていることだけを確かめる。
+  const unit = await canvas.locator(".card .stat-value").first().evaluate((value) => {
+    if (!CSS.supports("text-autospace", "no-autospace"))
+      return Array.from(document.querySelectorAll("style")).some((s) => /\.line-value, \.donut-value\) \.unit \{ text-autospace: no-autospace; \}/.test(s.textContent ?? ""));
+    const plain = value.cloneNode(true) as HTMLElement;
+    // 複製は数値の後ろの兄弟になり説明の規則に当たるので、数値の字の設定をそのまま写す。
+    const style = getComputedStyle(value);
+    plain.style.cssText = `position: absolute; text-autospace: no-autospace; font-size: ${style.fontSize}; font-weight: ${style.fontWeight}; letter-spacing: ${style.letterSpacing};`;
+    value.after(plain);
+    const offset = (el: Element) => {
+      const digits = document.createRange();
+      digits.selectNodeContents(el.firstChild!);
+      return el.querySelector(".unit")!.getBoundingClientRect().left - digits.getBoundingClientRect().left;
+    };
+    const shift = offset(value) - offset(plain);
+    plain.remove();
+    return Math.abs(shift) < 1;
+  });
+  expect(unit).toBe(true);
   // 見出し帯の箱の段も、帯が続くとき同じく伸びる。
   await filmstrip.nth(1).click();
   await expect(canvas.locator(".lead")).toHaveText("帯の文", { timeout: 20_000 });
