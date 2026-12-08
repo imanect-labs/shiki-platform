@@ -423,6 +423,70 @@ test("縦に並べた手順だけ（結論の帯が続いてもよい）の本�
   expect(sizeOf(xmls[0], "短い説明1")).toBeGreaterThan(sizeOf(xmls[2], "承認経路や権限設定"));
 });
 
+test("カード・見出し帯の段組は、本文の最後か結論の帯だけが続くなら残りの高さを使い、数値はカードの中ほどに置く（pptx も同じ高さ）", async ({
+  page,
+}) => {
+  const stats =
+    '<div class="cols"><div class="card"><p class="stat-value">4.8<span class="unit">億円</span></p><p class="stat-label">3年間の予算</p><p>計画総額</p></div>' +
+    '<div class="card card-accent"><p class="stat-value">1.6<span class="unit">億円</span></p><p class="stat-label">初年度予算</p><p>初年度の枠</p></div></div>';
+  const bars =
+    '<div class="cols">' +
+    ["受注", "設備", "技能"].map((t) => `<div><p class="heading-bar">${t}</p><p>要約の一文</p><ul><li>箇条</li></ul></div>`).join("") +
+    "</div>";
+  await openDeck(page, "pptx-cards", [
+    `<section class="layout-content"><h2>予算</h2><p class="lead">数値の文</p>${stats}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>施策</h2><p class="lead">帯の文</p>${bars}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>予算</h2><p class="lead">最後の文</p>${stats}</section>`,
+    `<section class="layout-content"><h2>予算</h2><p class="lead">続く文</p>${stats}<p>段の後ろに続く文</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const box = (selector: string) =>
+    canvas.locator(selector).first().evaluate((el) => {
+      const s = el.closest("section")!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const k = s.height / 720;
+      return { top: (r.top - s.top) / k, bottom: (r.bottom - s.top) / k, height: r.height / k };
+    });
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  // 数値のカードの後ろに結論の帯が続いても、カードは帯の上までの残りを使って伸び、帯は下端の余白の上まで来る
+  // （中身の高さでは 265px ほどで、帯の下が 100px 余り空いた）。
+  await expect(canvas.locator(".lead")).toHaveText("数値の文", { timeout: 20_000 });
+  const card = await box(".card");
+  expect(card.height).toBeGreaterThan(285);
+  const band = await box(".takeaway");
+  expect(band.bottom).toBeGreaterThan(610);
+  expect(band.bottom).toBeLessThanOrEqual(720 - 72);
+  // 伸びた分は札の下と説明の下に等しく分け、数値を札に寄せず下にも寄せない（カードの下の余白は 24px）。
+  const label = await box(".card .stat-label");
+  const value = await box(".card .stat-value");
+  const caption = await box(".card .stat-value ~ p:not(.stat-label)");
+  expect(value.top - label.bottom).toBeGreaterThan(8);
+  expect(Math.abs(value.top - label.bottom - (card.bottom - 24 - caption.bottom))).toBeLessThan(4);
+  // 見出し帯の箱の段も、帯が続くとき同じく伸びる。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".lead")).toHaveText("帯の文", { timeout: 20_000 });
+  expect((await box(".cols > div")).height).toBeGreaterThan(285);
+  expect((await box(".takeaway")).bottom).toBeGreaterThan(610);
+  // 本文の最後に置いたカードは 340px まで伸びる。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator(".lead")).toHaveText("最後の文", { timeout: 20_000 });
+  expect((await box(".card")).height).toBeGreaterThan(320);
+  // 段の後ろに文が続くときは、これまでどおり中身の高さのまま。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator(".lead")).toHaveText("続く文", { timeout: 20_000 });
+  expect((await box(".card")).height).toBeLessThan(280);
+  // pptx でも、伸ばしたカード（角の丸い塗り）は伸ばさないカードより高く写る。
+  const xmls = await exportSlideXmls(page);
+  const tallest = (xml: string) =>
+    Math.max(
+      ...[...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
+        .filter((m) => m[0].includes('prst="roundRect"'))
+        .map((m) => Number(/<a:ext cx="\d+" cy="(\d+)"/.exec(m[0])?.[1] ?? 0)),
+    );
+  expect(tallest(xmls[0])).toBeGreaterThan(tallest(xmls[3]) * 1.05);
+  expect(tallest(xmls[2])).toBeGreaterThan(tallest(xmls[3]) * 1.2);
+});
+
 test("本文の最後の短い表は残りの高さへ行を広げ、中身の多い表は従来の高さのまま（pptx の行の高さも同じ）", async ({ page }) => {
   const rows = (n: number, cell = "値") =>
     '<table><thead><tr><th>項目</th><th class="num">金額</th></tr></thead><tbody>' +

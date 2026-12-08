@@ -450,6 +450,12 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
     `${r}[data-fit="1"] .layout-content > .cols${headedCols}${bodyLast}`,
     `${r}[data-fit="1"] .layout-content > .cols${headedCols}:has(+ .takeaway)${beforeTakeaway}`,
   ];
+  // カードか見出し帯の箱だけを並べた段組で、本文の最後か後ろに結論の帯だけが続くもの（段がもとから箱なので、
+  // 伸ばしても文の幅は変わらず、見積もり無しで伸ばせる）。`:has()` は入れ子にできないので、見出し帯で始まらない地の無い段を別に除く。
+  const boxedCols = [
+    `${r} .layout-content > .cols:not(:has(> :not(.card, .card-accent, div), > div:not(.card, .card-accent) > :first-child:not(.heading-bar)))${bodyLast}`,
+    `${r} .layout-content > .cols:not(:has(> :not(.card, .card-accent, div), > div:not(.card, .card-accent) > :first-child:not(.heading-bar))):has(+ .takeaway)${beforeTakeaway}`,
+  ];
   // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
   // 地を指定したスライドは色面にならないので、本文の表のままにする。
   const heroTable = bgOverride
@@ -675,6 +681,11 @@ ${colsBox.join(", ")} { flex: 0 1 340px; }
 ${colsBox.map((sel) => `${sel} > div`).join(", ")} {
   padding: 24px 24px 20px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-top: 3px solid var(--slide-accent);
 }
+/* カード・見出し帯の箱だけの段組も、本文の最後か結論の帯だけが続くなら 340px を目安の高さにする（中身の高さで止めると、
+   数値のカードや見出し帯の段の下、結論の帯の下が 100px 余り空いた）。残りが少なければ中身の高さまで縮む。
+   数値のカードは、伸びた分を札の下と説明の下に等しく分け、数値と説明をカードの中ほどに置く（下に寄せたままだと札との間だけが空いた）。 */
+${boxedCols.join(", ")} { flex: 0 1 340px; }
+${boxedCols.map((sel) => `${sel} > :has(> .stat-value) > :last-child:not(.stat-label)`).join(", ")} { margin-bottom: auto; }
 
 /* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
