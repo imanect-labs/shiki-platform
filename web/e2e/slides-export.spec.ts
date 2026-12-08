@@ -2213,6 +2213,76 @@ test("和文の本文は文節の途中で折らず、リード文は最後の�
   expect(para).not.toContain("<a:br/>");
 });
 
+test("左右分割の外側の端はほかのスライドと同じ 96px の余白で、本文と注記がページ番号の右端（1184px）を越えない（pptx も同じ位置）", async ({ page }) => {
+  // 実 LLM の稟議デッキで、右の段の箇条が 1207px まで来てページ番号の右端より外に出ていた。
+  const text = "新入社員60名を対象に、メンター制度を2027年4月に開始し、配属後3カ月の定着を人事部が月次で確認する";
+  // 注記は 2 行に折れる長さにする（1 行の文字の箱は、PowerPoint で折れないよう右へ余裕を足して書き出すため）。
+  const note = "注: 費用は2026年度の実績と2027年度の見積もりによる。講師費・会場費・教材費を含み、社内の人件費と受講者の移動費は含まない。メンターの手当は人事部の予算で別に持つ。";
+  await openDeck(page, "split-edge", [
+    `<section class="layout-split"><div class="panel"><h2>色面が左</h2></div><div><p class="edge">${text}</p><p class="footnote">${note}</p></div></section>`,
+    `<section class="layout-split"><div><p class="edge">${text}</p><p class="footnote">${note}</p></div><div class="panel"><p class="edge">${text}</p></div></section>`,
+    // 注記をスライドの直下に置く（最後の子が注記でも、右の段の右は 96px）。
+    `<section class="layout-split"><div class="panel"><h2>注記が最後</h2></div><div><p class="edge">${text}</p></div><p class="footnote">${note}</p></section>`,
+    // 段に置いたカードは、外側の端でもカードの内側の余白のまま（左右で食い違わない）。
+    `<section class="layout-split"><div class="card"><h3>カードの段</h3><p>${text}</p></div><div class="panel"><h2>色面</h2></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const box = async (sel: string, i = 0) => (await canvas.locator(sel).nth(i).boundingBox())!;
+  const near = (a: number, b: number) => Math.abs(a - b) < 1.5;
+  await expect(canvas.locator("p.edge")).toHaveCount(1, { timeout: 20_000 });
+  // 枠の大きさで割り戻す（編集画面のキャンバスは 1280 より小さく描かれる）。
+  const section = await box("section");
+  const x = (px: number) => ((px - section.x) * 1280) / section.width;
+  const right = (b: { x: number; width: number }) => x(b.x + b.width);
+  // 色面が左: 色面の字は左 96px から、本文と注記の右端は 1184px。
+  expect(near(x((await box(".panel h2")).x), 96)).toBe(true);
+  expect(right(await box("p.edge"))).toBeCloseTo(1184, 0);
+  expect(right(await box(".footnote"))).toBeCloseTo(1184, 0);
+
+  // 色面が右: 本文と注記は左 96px から、色面の字の右端は 1184px。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator("p.edge")).toHaveCount(2, { timeout: 20_000 });
+  expect(near(x((await box("p.edge", 0)).x), 96)).toBe(true);
+  expect(near(x((await box(".footnote")).x), 96)).toBe(true);
+  expect(right(await box("p.edge", 1))).toBeCloseTo(1184, 0);
+
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.getByText("注記が最後")).toBeVisible({ timeout: 20_000 });
+  expect(right(await box("p.edge"))).toBeCloseTo(1184, 0);
+  // スライド直下の注記は段の余白を受けず、ほかのスライドと同じ 96px から 1184px まで。
+  expect(near(x((await box(".footnote")).x), 96)).toBe(true);
+  expect(right(await box(".footnote"))).toBeCloseTo(1184, 0);
+
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(3).click();
+  await expect(canvas.getByText("カードの段")).toBeVisible({ timeout: 20_000 });
+  const pad = await canvas.locator(".card").evaluate((el) => [getComputedStyle(el).paddingLeft, getComputedStyle(el).paddingRight]);
+  expect(pad).toEqual(["28px", "28px"]);
+
+  // pptx の文字の箱も同じ位置（1280px = 12192000 EMU。文字の箱は PowerPoint で折れ直さないよう幅を 2px 足して書き出す）。
+  const emu = 12192000 / 1280;
+  const shapes = (xml: string, s: string) =>
+    [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
+      .filter((m) => m[0].includes(s))
+      .map((m) => {
+        const [, ox, cx] = /<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(m[0])!;
+        return { left: Number(ox) / emu, right: (Number(ox) + Number(cx)) / emu };
+      });
+  const xmls = await exportSlideXmls(page);
+  // 色面が左: 本文と注記は色面の右（1280 × 0.42 + 72）から始まり、1184px で終わる。
+  const first = [...shapes(xmls[0], "メンター制度を"), ...shapes(xmls[0], "講師費")];
+  expect(first).toHaveLength(2);
+  for (const s of first) {
+    expect(Math.abs(s.left - (1280 * 0.42 + 72))).toBeLessThan(1.5);
+    expect(s.right).toBeLessThanOrEqual(1187);
+  }
+  const second = [...shapes(xmls[1], "メンター制度を"), ...shapes(xmls[1], "講師費")];
+  expect(second).toHaveLength(3);
+  for (const s of second) {
+    expect(s.left).toBeGreaterThanOrEqual(95);
+    expect(s.right).toBeLessThanOrEqual(1187);
+  }
+});
+
 test("箇条は 2 行に折れても最後の行に文節が 1 つだけ残らず、pptx では項目ごとに 1 つの段落のまま PowerPoint に折り返させる", async ({ page }) => {
   // 実 LLM の稟議デッキの決めてほしいこと（左右分割で字を上げた箇条）。「〜すること」の「こと」だけが次の行に残っていた。
   const items = [
