@@ -474,6 +474,15 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   const stats =
     '<div class="cols"><div class="card"><p class="stat-value">4.8<span class="unit">億円</span></p><p class="stat-label">3年間の予算</p><p>計画総額</p></div>' +
     '<div class="card card-accent"><p class="stat-value">1.6<span class="unit">億円</span></p><p class="stat-label">初年度予算</p><p>初年度の枠</p></div></div>';
+  // 説明の付いたカードと付かないカードが混ざる段（2 枚目だけ説明が無く、3 枚目の説明は 2 行に折り返す）。
+  const mixed = (n: number) =>
+    '<div class="cols">' +
+    Array.from({ length: n }, (_, i) =>
+      i === 1
+        ? '<div class="card-accent"><p class="stat-value">120<span class="unit">名</span></p><p class="stat-label">受講者</p></div>'
+        : `<div class="card"><p class="stat-value">${i + 3}<span class="unit">件</span></p><p class="stat-label">件数</p><p>${i === 2 ? "全体の75%を占め、前年度から2件増えて最多になった" : "全体の75%"}</p></div>`,
+    ).join("") +
+    "</div>";
   const bars =
     '<div class="cols">' +
     ["受注", "設備", "技能"].map((t) => `<div><p class="heading-bar">${t}</p><p>要約の一文</p><ul><li>箇条</li></ul></div>`).join("") +
@@ -486,6 +495,8 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     '<section class="layout-content"><h2>指標</h2><p class="lead">札だけの文</p><div class="cols">' +
       '<div class="card"><p class="stat-value">100%</p><p class="stat-label">指標の説明</p></div>'.repeat(2) +
       "</div></section>",
+    `<section class="layout-content"><h2>件数</h2><p class="lead">混ざる帯の文</p>${mixed(2)}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>件数</h2><p class="lead">混ざる地の文</p>${mixed(3)}<p>段の後ろに続く文</p></section>`,
     `<section class="layout-content"><h2>予算</h2><p class="lead">文のカード</p><div class="cols">${'<div class="card"><h3>承認事項</h3><p>総額2億円の計画検証と設計。</p></div>'.repeat(2)}</div><p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>予算</h2><p class="lead">長い文のカード</p><div class="cols">${`<div class="card"><h3>承認事項</h3>${"<p>営業5名の増員と給与ソフト連携の強化に向けて、総額2億円の計画を検証し設計する。</p>".repeat(3)}</div>`.repeat(2)}</div></section>`,
   ]);
@@ -553,9 +564,27 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   const bareValue = await box(".card .stat-value");
   expect(bare.height).toBeGreaterThan(320);
   expect(Math.abs(bareValue.top - bareLabel.bottom - (bare.bottom - 24 - bareValue.bottom))).toBeLessThan(4);
+  // 説明の有無が混ざる段でも、数値の高さはカードどうしでそろう（説明の無いカードだけ数値が下に寄り、箱の段で 30px、
+  // 地の段で 60px ほど低く見えた）。
+  const valueTops = () =>
+    canvas.locator(".stat-value").evaluateAll((els) => {
+      const s = els[0].closest("section")!.getBoundingClientRect();
+      return els.map((el) => ((el.getBoundingClientRect().top - s.top) * 720) / s.height);
+    });
+  for (const [i, lead, n] of [
+    [5, "混ざる帯の文", 2],
+    [6, "混ざる地の文", 3],
+  ] as const) {
+    await filmstrip.nth(i).click();
+    await expect(canvas.locator(".lead")).toHaveText(lead, { timeout: 20_000 });
+    const tops = await valueTops();
+    expect(tops).toHaveLength(n);
+    // 枠線の有無（.card は 1px の枠、.card-accent は枠なし）の 1px までは許す。
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1.5);
+  }
   // 文だけのカードは 240px を目安にし、340px までは伸ばさない（1〜2 行の文の下にカードの 6 割が空いた）。
   // 残りはカードの下に空け、カードを下へ寄せない（数値のカードと同じ上端。退行の確認）。帯はカードの下に続く。
-  await filmstrip.nth(5).click();
+  await filmstrip.nth(7).click();
   await expect(canvas.locator(".lead")).toHaveText("文のカード", { timeout: 20_000 });
   const textCard = await box(".card");
   expect(textCard.height).toBeGreaterThan(236);
@@ -563,7 +592,7 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   expect(Math.abs(textCard.top - card.top)).toBeLessThan(1);
   expect((await box(".takeaway")).top - textCard.bottom).toBeGreaterThanOrEqual(47);
   // 文の長いカードは中身の高さまで伸び、文はカードの中に収まる（余白は従来の 24px）。
-  await filmstrip.nth(6).click();
+  await filmstrip.nth(8).click();
   await expect(canvas.locator(".lead")).toHaveText("長い文のカード", { timeout: 20_000 });
   const longCard = await box(".card");
   const longText = await box(".card > p:last-child");
@@ -687,6 +716,129 @@ test("値の列がすべて数値の表は列を等分し、左右分割の本�
   await expect(canvas.locator("h2")).toHaveText("地域別の売上", { timeout: 20_000 });
   const [, y1, , y3] = await widths();
   expect(Math.abs(y1 - y3)).toBeLessThan(2);
+});
+
+test("比較表の accent の行は行全体を淡い地と太字で強調し、地を表の外へ伸ばす（色面のスライドでも読め、pptx にも写る）", async ({ page }) => {
+  const table =
+    '<table><thead><tr><th>会社</th><th class="num">月額</th><th>強み</th></tr></thead><tbody>' +
+    '<tr><td>A 社</td><td class="num">300 円</td><td>シフト作成</td></tr>' +
+    '<tr><td>B 社</td><td class="num">400 円</td><td>給与ソフト連携</td></tr>' +
+    '<tr class="accent"><td>当社</td><td class="num">350 円</td><td>既存顧客への<strong>横展開</strong></td></tr>' +
+    "</tbody></table>";
+  await openDeck(page, "table-accent-row", [
+    `<section class="layout-content"><h2>競合との比較</h2>${table}</section>`,
+    `<section class="layout-message"><p class="statement">価格ではなく連携で選ばれる</p>${table}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const look = () =>
+    canvas.locator("table").evaluate((table) => {
+      const probe = (value: string) => {
+        const el = document.createElement("span");
+        el.style.color = value;
+        table.closest("section")!.append(el);
+        const color = getComputedStyle(el).color;
+        el.remove();
+        return color;
+      };
+      const cells = (tr: Element) =>
+        [...tr.children].map((td) => {
+          const cs = getComputedStyle(td);
+          return { bg: cs.backgroundColor, weight: Number(cs.fontWeight), color: cs.color, shadow: cs.boxShadow };
+        });
+      const rows = [...table.querySelectorAll("tbody tr")];
+      return {
+        strong: getComputedStyle(rows[2].querySelector("strong")!).color,
+        ground: getComputedStyle(table.closest("section")!).backgroundImage,
+        plain: cells(rows[0]),
+        accent: cells(rows[2]),
+        accentColor: probe("var(--slide-accent)"),
+        heading: probe("var(--slide-heading)"),
+        panelFg: probe("var(--slide-panel-fg)"),
+        surface: probe("var(--slide-surface)"),
+      };
+    });
+  await expect(canvas.locator("tbody tr")).toHaveCount(3, { timeout: 20_000 });
+  const body = await look();
+  // 強調の行は、1 列目を含むすべてのセルが淡い地・見出しの色・太字になる（数値も差し色にしない）。
+  for (const cell of body.accent) {
+    expect(cell.bg).toBe(body.surface);
+    expect(cell.color).toBe(body.heading);
+    expect(cell.weight).toBeGreaterThanOrEqual(700);
+  }
+  expect(body.accent[1].color).not.toBe(body.accentColor);
+  // 行の中の太字（strong）も差し色にせず、行の字の色にそろえる（差し色は淡い地の上で読める濃さに届かないテーマがある）。
+  expect(body.strong).toBe(body.heading);
+  // 両端のセルは地を外へ 12px 伸ばし、字が地の縁に付かない。
+  expect(body.accent[0].shadow).toMatch(/\s-12px 0px 0px 0px$/);
+  expect(body.accent[2].shadow).toMatch(/\s12px 0px 0px 0px$/);
+  // ほかの行は地が付かず、1 列目（行の見出し）のほかは太字にならない。
+  for (const cell of body.plain) expect(cell.bg).toBe("rgba(0, 0, 0, 0)");
+  for (const cell of body.plain.slice(1)) expect(cell.weight).toBeLessThan(700);
+
+  // 色面のスライドの表では、強調の行の地は色面を透かして字の色と反対の側へ寄せ（明るい字なら暗く）、字は色面の文字色のまま。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".statement")).toBeVisible({ timeout: 20_000 });
+  const hero = await look();
+  const lum = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+/g)!.slice(0, 3).map((n) => {
+      const v = Number(n) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  // 透かした地をグラデーションの各色に重ねた色で、字が読めるかを確かめる（どこに乗っても 4.5 以上）。
+  const nums = (c: string) => c.match(/[\d.]+/g)!.map(Number);
+  const over = (fill: string, ground: string) => {
+    const [r, g, b, a = 1] = nums(fill);
+    const base = nums(ground);
+    return `rgb(${[r, g, b].map((v, i) => Math.round(v * a + base[i] * (1 - a))).join(", ")})`;
+  };
+  const stops = hero.ground.match(/rgba?\([^)]*\)/g) ?? [];
+  expect(stops.length).toBeGreaterThanOrEqual(2);
+  for (const cell of hero.accent) {
+    expect(cell.bg).toMatch(/^rgba\(.*, 0\.\d+\)$/);
+    expect(cell.color).toBe(hero.panelFg);
+    for (const stop of stops) expect(contrast(cell.color, over(cell.bg, stop))).toBeGreaterThanOrEqual(4.5);
+  }
+  expect(hero.strong).toBe(hero.panelFg);
+
+  // pptx: 強調の行の 3 つのセルにだけ淡い地が付き、地を伸ばした分は表の左右の矩形になる。字は太字（1 列目以外も）。
+  const xmls = await exportSlideXmls(page);
+  const xml = xmls[0];
+  const hex = (rgb: string) =>
+    rgb
+      .match(/\d+/g)!
+      .slice(0, 3)
+      .map((n) => Number(n).toString(16).padStart(2, "0"))
+      .join("")
+      .toUpperCase();
+  const fill = `val="${hex(body.surface)}"`;
+  const cellProps = xml.match(/<a:tcPr\b[\s\S]*?<\/a:tcPr>/g) ?? [];
+  expect(cellProps.filter((p) => p.includes(fill))).toHaveLength(3);
+  // 伸ばした地の矩形は、表の左と右に 1 つずつ接し、表より前（下）に置く。
+  const frame = /<p:graphicFrame>[\s\S]*?<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(xml)!;
+  const [tableX, tableW] = [Number(frame[1]), Number(frame[2])];
+  const strips = [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
+    .filter((m) => m[0].includes(fill))
+    .map((m) => {
+      const [, x, cx] = /<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(m[0])!;
+      return { x: Number(x), right: Number(x) + Number(cx), at: m.index! };
+    });
+  expect(strips).toHaveLength(2);
+  const near = (a: number, b: number) => Math.abs(a - b) < 12_700 * 2; // 2pt 以内
+  expect(strips.some((s) => near(s.right, tableX))).toBe(true);
+  expect(strips.some((s) => near(s.x, tableX + tableW))).toBe(true);
+  for (const s of strips) expect(s.at).toBeLessThan(frame.index);
+  const bold = (text: string) => new RegExp(`<a:rPr[^>]*\\bb="1"[^>]*>(?:(?!</a:r>).)*?<a:t>${text}</a:t>`, "s");
+  expect(xml).toMatch(bold("既存顧客への"));
+  expect(xml).not.toMatch(bold("シフト作成"));
+  // 色面のスライドの強調の行は、透かした地のまま pptx のセルに写る。
+  const heroCells = xmls[1].match(/<a:tcPr\b[\s\S]*?<\/a:tcPr>/g) ?? [];
+  expect(heroCells.filter((p) => /<a:alpha val="\d+"\/>/.test(p))).toHaveLength(3);
 });
 
 test("左右分割・メッセージ・引用・締めの短い文は字を大きくし、長い文ほど従来の大きさに戻す（編集・閲覧・pptx で同じ大きさ）", async ({ page }) => {

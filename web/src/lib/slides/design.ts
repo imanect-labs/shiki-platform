@@ -331,6 +331,9 @@ function themeVars(t: SlideTheme): string {
     // 色面の上の弱めの文字。透明度は pptx に写らないので、地の中間色と混ぜた色で弱める。
     `--slide-hero-soft:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.14)}`,
     `--slide-hero-faint:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.32)}`,
+    // 色面に置いた表で強調する行の地。色面を文字の色と反対の側へ透かして寄せる（文字の色へ寄せると、明るくした地の上で
+    // 白い字が読める濃さに届かなかった）。グラデーションのどこに乗っても地から一段濃く（淡く）見え、pptx も透明度で写る。
+    `--slide-hero-row:${luminance(hexRgb(t.panelFg ?? t.accentFg)) > 0.4 ? "rgba(0, 0, 0, 0.22)" : "rgba(255, 255, 255, 0.45)"}`,
     `--slide-font-heading:${t.fontHeading}`,
     `--slide-font-body:${t.fontBody}`,
   ].join(";");
@@ -465,7 +468,9 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
     : `
 ${r} ${hero} :is(th, td, td strong, td b) { color: var(--slide-panel-fg); }
 ${r} ${hero} :is(th, td) { border-bottom-color: var(--slide-hero-faint); }
-${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }`;
+${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }
+${r} ${hero} tbody > tr.accent { --row-fill: var(--slide-hero-row); }
+${r} ${hero} tbody > tr.accent > * { color: var(--slide-panel-fg); }`;
   // 色面（表紙・章扉・締め・メッセージ）に置いたグラフは、地のアクセント色に沈まないよう、図の中の色を
   // 色面の文字の色に差し替える（棒・線は文字色、強調しない棒・軸は淡い色、構成比の灰色の片は透かす）。
   // 地を指定したスライドは色面にならないので、本文のグラフの色のままにする。
@@ -704,6 +709,14 @@ ${boxedCols
     `${sel} > :has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label))) > .stat-value`,
   ])
   .join(", ")} { margin-bottom: auto; }
+/* 箱の段では、説明の付いたカードの数値の下の 4px も伸びる分の外に残るので、説明の無いカードはその分も空ける
+   （:has は入れ子にできないので、段の中のカードは :is で数える）。 */
+${boxedCols
+  .map(
+    (sel) =>
+      `${sel}:has(> :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label)) > :is(.card, .card-accent):has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label)))`,
+  )
+  .join(", ")} { padding-bottom: calc(24px + 4px + 12px + 3.2 * var(--stat-note-size)); }
 
 /* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
@@ -743,8 +756,16 @@ ${r} :is(.card, .card-accent) > .stat-label {
 }
 ${r} .card-accent > .stat-label { color: var(--slide-panel-fg); border-bottom-color: var(--slide-hero-faint); }
 ${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 14px; }
-/* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする。 */
-${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; }
+/* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする（行間を 1.6 に決め、2 行がちょうど 3.2em に収まるようにする）。 */
+${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; line-height: 1.6; }
+/* 説明の無いカードも、同じ段に説明の付いたカードがあれば説明の分（間 12px と 2 行分）を下に空け、数値の高さを揃える
+   （説明の無いカードだけ数値が下に寄り、隣のカードより 30〜60px 低く見えた）。説明の字は、3 列以上の段の地の p では 16px になる
+   （段ごとに決め直し、入れ子の段に持ち越さない）。説明を 2 つ以上持つカードの隣は、1 つ分しか空けない。 */
+${r} .cols { --stat-note-size: 14px; }
+${r} .cols:has(> :nth-child(3)):has(> :is(.card, .card-accent) > .stat-value ~ p:not([class])) { --stat-note-size: 16px; }
+${r} .cols:has(> :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label)) > :is(.card, .card-accent):has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label))) {
+  padding-bottom: calc(24px + 12px + 3.2 * var(--stat-note-size));
+}
 ${r} .card-accent > .stat-value ~ :not(.stat-label) { color: var(--slide-panel-fg); }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
 ${r} .steps.row { flex-direction: row; gap: 0; }
@@ -1197,6 +1218,19 @@ ${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5))) td`).join(", ")}
 ${tableFill[0]}:not(:has(tbody > tr:nth-child(5))) { margin-bottom: 32px; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
+/* 比較表で当社・推す案の行（tbody の tr.accent）は、行全体を淡い地と太字で強調する（文字色だけを変える .accent が行に掛かると、
+   1 列目のセルだけ色が変わらず強調が半端に見えた）。字は見出しの色にする（差し色の字は、テーマによって淡い地の上で読める濃さに
+   届かない）。合計の行に重ねても、合計の太さ（800）は残す。
+   表の両端のセルは左右の余白が 0 なので、地を外へ 12px 伸ばして字が地の縁に付かないようにする（字の位置はほかの行とそろえたまま）。
+   伸ばした地は、pptx では表の外に敷く矩形として写る（export.ts）。行を縦にまたぐセルのある表では、行の端のセルが表の端に
+   接するとは限らない（隣のセルの中へ伸びる）ので伸ばさない。 */
+${r} tbody > tr.accent { --row-fill: var(--slide-surface); }
+${r} tbody > tr.accent > * { background: var(--row-fill); color: var(--slide-heading); font-weight: 700; }
+${r} tbody > tr.accent :is(strong, b) { color: inherit; }
+${r} tbody > tr.total.accent > * { font-weight: 800; }
+${r} table:not(:has([rowspan])) > tbody > tr.accent > :first-child { box-shadow: -12px 0 0 var(--row-fill); }
+${r} table:not(:has([rowspan])) > tbody > tr.accent > :last-child { box-shadow: 12px 0 0 var(--row-fill); }
+${r} table:not(:has([rowspan])) > tbody > tr.accent > :only-child { box-shadow: -12px 0 0 var(--row-fill), 12px 0 0 var(--row-fill); }
 ${fitCss(r)}
 `;
 }
