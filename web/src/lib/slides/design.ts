@@ -573,12 +573,14 @@ ${r} :is(.layout-center, .layout-message) { background: var(--slide-hero-calm); 
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .footnote { color: var(--slide-hero-faint); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(h1, h2, h3, .eyebrow, .lead, .statement, strong) { color: var(--slide-panel-fg); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { color: var(--slide-hero-soft); }
-/* 色面の中に置いたカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。 */
-${r} :is(.layout-center, .layout-message) .card { color: var(--slide-fg); }${heroTable}
-${r} :is(.layout-center, .layout-message) .card :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
-${r} :is(.layout-center, .layout-message) .card :is(.lead, p:not([class])) { color: var(--slide-fg); }
+/* 色面の中に置いたカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。
+   淡いカードだけの規則は、色面のカードを「card card-accent」と重ねて書いたときに効かせない（数値が地と同じ差し色になって
+   消え、本文・リードの色も色面のカードと変わっていた）。:where() で詳細度は .card のままにする。 */
+${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) { color: var(--slide-fg); }${heroTable}
+${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
+${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(.lead, p:not([class])) { color: var(--slide-fg); }
 ${r} :is(.layout-center, .layout-message) .stat-value { color: var(--slide-panel-fg); }
-${r} :is(.layout-center, .layout-message) .card .stat-value { color: var(--slide-accent); }
+${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) .stat-value { color: var(--slide-accent); }
 ${r} .layout-title h1 { font-size: 72px; line-height: 1.3; margin-bottom: 24px; }
 ${r} .layout-title .lead { font-size: 22px; }
 ${r} .layout-section h1 { font-size: 52px; margin-bottom: 16px; }
@@ -729,9 +731,10 @@ ${r} .cols > * > ul, ${r} .cols > * > ol { padding-left: 1.1em; }
 /* 見出し帯のすぐ下の 1 行は、その段の要約として箇条より強く太く置く（同じ太さだと箇条と区別が
    付かなかった）。色は段から継がせる（見出し色を当てると、色面のカードや帯の上で地と同色になる）。 */
 ${r} .cols > * > .heading-bar + p:not([class]) { font-weight: 700; }
-/* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
-${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px; padding: 24px 28px; }
-${r} .card > :last-child { margin-bottom: 0; }
+/* 枠線は投影で地色が飛んでもカードの輪郭を残すため。「card card-accent」と重ねて書いた色面のカードには縁を付けない
+   （淡い縁が残り、先頭の見出し帯が縁の分だけ下がって隣のカードの帯と 1px ずれていた）。 */
+${r} .card:where(:not(.card-accent)) { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px; padding: 24px 28px; }
+${r} :is(.card, .card-accent) > :last-child { margin-bottom: 0; }
 ${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 12px; padding: 24px 28px; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
 ${r} .stat-value { font-family: var(--slide-font-heading); font-size: 56px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
@@ -958,6 +961,10 @@ function chartCss(r: string, bodyLast: string, beforeTakeaway: string): string {
   const each = (ns: number[], rule: (n: number) => string) => ns.map(rule).join("\n");
   // 残りの高さへ行を広げる表（本文の最後か、後ろに結論の帯だけが続く）。
   const tableFill = [`${r} .layout-content > table${bodyLast}`, `${r} .layout-content > table:has(+ .takeaway)${beforeTakeaway}`];
+  // 同じく残りの高さへ行を広げる工程表（目盛りの行を除いて行が 5 つまで）。
+  const ganttFill = [`${r} .layout-content > .gantt${bodyLast}`, `${r} .layout-content > .gantt:has(+ .takeaway)${beforeTakeaway}`].map(
+    (g) => `${g}:not(:has(> :nth-child(7))):not(:has(> :nth-child(6)):not(:has(> .gantt-scale)))`,
+  );
   return `
 /* 縦棒（推移）。各列は 値・棒・ラベル の順で、ラベルの上罫が軸になる。ラベルの段は全列で共有し
    （subgrid）、1 列だけラベルが 2 行に折り返しても軸と棒の下端は揃ったままにする。値は棒の真上に置く
@@ -1118,8 +1125,11 @@ ${r} .layout-content > .timeline:has(> :nth-child(6 of .milestone)) {
   --timeline-date: 24px; --timeline-title: 20px; --timeline-text: 16px;
 }
 ${r} .layout-content > .timeline${bodyLast} { flex: 1 1 auto; align-content: center; margin: 0 0 48px; }
-/* 結論の帯が続くときは、ほかの本文と同じく帯との間を 48px 空ける（24px では説明の行が帯にほぼ接していた）。 */
+/* 結論の帯が続くときは、ほかの本文と同じく帯との間を 48px 空ける（24px では説明の行が帯にほぼ接していた）。
+   帯の後ろに注記しか無ければ、年表は残りの高さの中ほどに置き、帯を下へ送る（中身の高さで止めると、帯の下に
+   スライドの 2〜3 割（150〜210px）が空いた）。 */
 ${r} .layout-content > .timeline:has(+ .takeaway) { margin-bottom: 48px; }
+${r} .layout-content > .timeline:has(+ .takeaway)${beforeTakeaway} { flex: 1 1 auto; align-content: center; }
 ${r} .cols .timeline { --timeline-date: 18px; --timeline-title: 16px; --timeline-text: 13px; }
 ${r} .milestone {
   --milestone-r: ${MILESTONE_DOT / 2}px; --milestone-next-r: ${MILESTONE_DOT / 2}px;
@@ -1200,6 +1210,19 @@ ${r} .gantt-bar {
   font-size: 14px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-heading); }
+/* 行の少ない工程表が本文の最後（か結論の帯の前）なら、表と同じく見出しの下の残りの高さへ行を広げる（3 行の工程表の下に
+   160px ほど空いていた）。帯は行の上下の中央に置いたまま、行だけを高くする。目盛りの行は高くしない。
+   行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px（目盛りの行は 40px）までにする。
+   行の数は子の数（--gantt-n）から目盛りの行（--gantt-s）を引いて数える。工程名が折り返して行が高いときや残りが足りないときは、
+   中身の高さより低くしない（min-content。max-height より優先される）。行は中身の高さから同じだけ伸ばす。 */
+${ganttFill.join(", ")} {
+  --gantt-n: 1; --gantt-s: 0; display: flex; flex-direction: column; flex: 1 1 0; min-height: min-content;
+  max-height: calc((var(--gantt-n) - var(--gantt-s)) * 88px + var(--gantt-s) * 40px);
+}
+${ganttFill.map((g) => `${g}:has(> .gantt-scale)`).join(", ")} { --gantt-s: 1; }
+${each([2, 3, 4, 5, 6], (n) => `${ganttFill.map((g) => `${g}:has(> :nth-child(${n}))`).join(", ")} { --gantt-n: ${n}; }`)}
+${ganttFill.map((g) => `${g} > .gantt-row:not(.gantt-scale)`).join(", ")} { flex: 1 0 auto; }
+${ganttFill[0]} { margin-bottom: 32px; }
 ${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid var(--slide-accent); }
 ${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 15px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .from-${n} { grid-column-start: ${n + 1}; }`)}
