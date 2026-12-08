@@ -713,6 +713,9 @@ ${r} .stat-value { font-family: var(--slide-font-heading); font-size: 56px; font
    （3〜4 枚並びで「万円」が「万」と「円」に割れていた）。 */
 ${r} .card, ${r} .card-accent { container-type: inline-size; }
 ${r} .card .stat-value, ${r} .card-accent .stat-value { font-size: min(56px, 24cqi); }
+/* 単位は数字との間を margin だけで決める（和文の単位では、和欧間の自動の空き（text-autospace）が単位の前に 1/8 字ほど足され、
+   「4 件」「120 名」が「18.4%」より 10px ほど離れて見えた。pptx は和欧間を空けないので、書き出しとも揃う）。 */
+${r} :is(.stat-value, .chart-value, .hbar-value, .line-value, .donut-value) .unit { text-autospace: no-autospace; }
 ${r} .stat-value .unit { white-space: nowrap; }
 ${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
 ${r} .stat-label { font-size: 16px; color: var(--slide-muted); margin: 0; }
