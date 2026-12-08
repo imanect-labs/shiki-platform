@@ -68,7 +68,7 @@ impl StorageService {
     ///
     /// 撤去順（fail-safe・全段冪等＝途中失敗は再実行で収束）:
     /// 1. **FGA タプル**: DB からオブジェクトを列挙（node / role / org / artifact / secret /
-    ///    thread。org は `org` 引数に限らずテナント配下の全 org）し、各オブジェクトの直接タプルを
+    ///    thread / channel。org は `org` 引数に限らずテナント配下の全 org）し、各オブジェクトの直接タプルを
     ///    一括剥奪する。**行を消す前に回収する**
     ///    （行が列挙元なので、先に消すと到達不能な孤児タプルになる）。識別子は tenant
     ///    名前空間経由なので他テナントに触れない。
@@ -229,6 +229,36 @@ impl StorageService {
                             tuples_deleted += u64::from(
                                 self.authz
                                     .delete_object_tuples(&ns.thread(&id.to_string()))
+                                    .await?,
+                            );
+                        }
+                    }
+                }
+
+                // 1g. channel のタプル（職員間メッセージのチャンネル・DM。admin／member／poster／org_reader／
+                //     parent・design §4.14）。channel 行は 3. の汎用削除で消えるので、その前に台帳から列挙して
+                //     撤去しないとタプルの列挙元が失われる。資料のチャンネル共有（file / folder の viewer に付けた
+                //     channel#member）は 1a の node のタプルとして消える。
+                {
+                    let mut last: Option<Uuid> = None;
+                    loop {
+                        // querylint: allow(scope/missing-predicate) テナント撤去は全 org のチャンネルを列挙する
+                        let ids: Vec<Uuid> = sqlx::query_scalar(
+                            "SELECT id FROM channel WHERE tenant_id = $1 \
+                     AND ($2::uuid IS NULL OR id > $2) ORDER BY id LIMIT 500",
+                        )
+                        .bind(tenant_id)
+                        .bind(last)
+                        .fetch_all(&self.db)
+                        .await?;
+                        if ids.is_empty() {
+                            break;
+                        }
+                        last = ids.last().copied();
+                        for id in &ids {
+                            tuples_deleted += u64::from(
+                                self.authz
+                                    .delete_object_tuples(&ns.channel(&id.to_string()))
                                     .await?,
                             );
                         }
