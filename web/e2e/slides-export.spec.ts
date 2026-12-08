@@ -1417,6 +1417,85 @@ test("色面のカードを「card card-accent」と重ねて書いても、色�
   expect(bothMessage).toEqual(await open(3, ".layout-message .card-accent:not(.card)", 2));
 });
 
+test("赤のアクセントのテーマでは、淡い地の数値を見出しの紺で描き（増えた売上や改善した率を赤字の警告に見せない）、色面の上の数値は色面の文字色にする", async ({ page }) => {
+  await openDeck(page, "stat-color", [
+    `<section class="layout-content"><h2>第3四半期の実績</h2><div class="cols">` +
+      `<div class="card"><p class="stat-value">48.6<span class="unit">億円</span></p><p class="stat-label">売上</p></div>` +
+      `<div class="card"><p class="stat-value">2.4<span class="unit">%</span></p><p class="stat-label">解約率</p></div>` +
+      `<div class="card-accent"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></div></section>`,
+    `<section class="layout-split"><div class="panel"><h2>解約率が下がった</h2><p class="stat-value">2.4<span class="unit">%</span></p>` +
+      `<div class="card"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></div>` +
+      `<div><h3>要因</h3><ul><li>導入支援の専任化</li></ul></div></section>`,
+    `<section class="layout-section"><p class="section-num">02</p><h1>成長の実績</h1><p class="stat-value">48.6<span class="unit">億円</span></p>` +
+      `<div class="card"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></section>`,
+    `<section class="layout-center"><h2>第3四半期の成果</h2><div class="cols"><div class="card"><p class="stat-value">112<span class="unit">%</span></p>` +
+      `<p class="stat-label">前年同期比</p></div></div></section>`,
+    `<section class="layout-cover"><div class="image-slot"></div><div class="cover-text"><h1>新工場が稼働した</h1>` +
+      `<p class="stat-value">3<span class="unit">拠点</span></p>` +
+      `<div class="card"><p class="stat-value">96<span class="unit">%</span></p><p class="stat-label">稼働率</p></div></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// いま開いているスライドの数値（と単位）の色。
+  const colors = () =>
+    canvas.locator(".stat-value").evaluateAll((els) =>
+      els.map((el) => [getComputedStyle(el).color, getComputedStyle(el.querySelector(".unit")!).color]),
+    );
+  const color = (selector: string) => canvas.locator(selector).evaluate((el) => getComputedStyle(el).color);
+  /// n 番目のスライドを開き、そのスライドだけにある要素が現れるのを待つ。
+  const open = async (n: number, only: string) => {
+    await filmstrip.nth(n).click();
+    await expect(canvas.locator(only)).toHaveCount(1, { timeout: 20_000 });
+  };
+  const blue = "rgb(37, 99, 235)";
+  const white = "rgb(255, 255, 255)";
+  const navy = "rgb(11, 37, 69)";
+  const red = "rgb(200, 16, 46)";
+  await expect(canvas.locator(".card .stat-value")).toHaveCount(2, { timeout: 20_000 });
+  // 既定のテーマ（青のアクセント）: 淡い地の数値は従来どおりアクセント色、色面のカードは白。
+  expect(await colors()).toEqual([[blue, blue], [blue, blue], [white, white]]);
+  // 色面（アクセントと同じ青）に直に置いた数値は白（従来はアクセント色で、地に溶けて見えなかった）。
+  await open(1, ".layout-split");
+  expect((await colors())[0]).toEqual([white, white]);
+  // 章扉に直に置いた数値も白。章扉に挿入した淡いカードの数値は、淡い地の色（アクセント）のまま。
+  await open(2, ".layout-section");
+  expect(await colors()).toEqual([[white, white], [blue, blue]]);
+
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-navy").click();
+  await page.keyboard.press("Escape");
+  // 赤のアクセントのテーマ: 章扉に直に置いた数値は白のまま（紺の地に溶けない）。淡いカードの数値は紺（白で淡い地に溶けない）。
+  await expect.poll(colors, { timeout: 20_000 }).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".layout-section .card .stat-label")).not.toBe(white);
+  // 淡いカードの数値と単位は見出しの紺。色面のカードは白のまま。
+  await open(0, ".layout-content");
+  await expect.poll(colors, { timeout: 20_000 }).toEqual([[navy, navy], [navy, navy], [white, white]]);
+  // 左右分割: 色面に直に置いた数値は白。色面の中の淡いカードは、数値もラベルも淡い地の色（従来は白い文字が淡い地に溶けていた）。
+  // 数値以外の差し色（本文の小見出し）は赤のまま。
+  await open(1, ".layout-split");
+  expect(await colors()).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".panel .card .stat-label")).not.toBe(white);
+  expect(await color(".layout-split > div:not(.panel) h3")).toBe(red);
+  // 締めの中の淡いカードの数値も紺。
+  await open(3, ".layout-center");
+  expect(await colors()).toEqual([[navy, navy]]);
+  // 全面写真の文の段: 写真に直に重ねた数値は白。そこに置いた淡いカードは、数値もラベルも淡い地の色（白で淡い地に溶けない）。
+  await open(4, ".layout-cover");
+  expect(await colors()).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".cover-text .card .stat-label")).not.toBe(white);
+  // pptx: 数値の文字の色も同じ（淡いカードは紺、色面は白）。淡いカードのスライドには赤の文字が無い。
+  const [cards, split] = await exportSlideXmls(page);
+  /// その文字を持つランの文字色。
+  const runColor = (xml: string, text: string) =>
+    xml
+      .split("<a:r>")
+      .find((r) => r.includes(`<a:t>${text}</a:t>`))
+      ?.match(/<a:solidFill><a:srgbClr val="(\w{6})"/)?.[1];
+  expect([runColor(cards, "48.6"), runColor(cards, "2.4"), runColor(cards, "214")]).toEqual(["0B2545", "0B2545", "FFFFFF"]);
+  expect(cards).not.toContain('val="C8102E"');
+  expect([runColor(split, "2.4"), runColor(split, "214")]).toEqual(["FFFFFF", "0B2545"]);
+});
+
 test("折れ線グラフは線と点だけを画像にし、値・項目名は編集できる文字のまま pptx に入る", async ({ page }) => {
   const col = (value: string, h: number, label: string, dim = true) =>
     `<div class="line-col${dim ? " dim" : ""}"><p class="line-value">${value}<span class="unit">万人</span></p>` +
