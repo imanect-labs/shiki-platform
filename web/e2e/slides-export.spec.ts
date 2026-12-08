@@ -868,7 +868,7 @@ test("合計の行を含めて 5〜6 行の表も、本文の最後か結論の�
   expect(cellSize(xmls[3])).toBe(1200);
 });
 
-test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記がある表は字を上げない", async ({ page }) => {
+test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記を書いた表も帯の前で広げ、文を挟んだ表は広げない", async ({ page }) => {
   const rows = (n: number) =>
     "<table><thead><tr><th>観点</th><th>内容</th></tr></thead><tbody>" +
     Array.from({ length: n }, (_, i) => `<tr><td>項目${i + 1}</td><td>値</td></tr>`).join("") +
@@ -876,8 +876,13 @@ test("短い表の字を上げても結論の帯は下の余白の内側に収�
   await openDeck(page, "pptx-table-font", [
     `<section class="layout-content"><h2>表</h2>${rows(4)}</section>`,
     `<section class="layout-content"><h2>表</h2>${rows(2)}<p class="footnote">出典</p><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>表</h2>${rows(2)}<p>表の後ろに続く文</p><p class="takeaway">結論の帯</p></section>`,
     // 見出し・帯が長く、字を二段上げると帯が下の余白に届く表（帯の上の間 48px まで見積もって一段に留める）。
     `<section class="layout-content"><h2>主力製品の販売が好調に推移している、社内の承認フローに合わせる、月額の費用が高い、売上高は前年比で12%増加した、Cloud API の応答時間は 120ms</h2><table><tbody><tr><td>拡張性</td><td>現場の負担が少ない、初期費用は抑えられるが、Kubernetes 上で動かす</td></tr><tr><td>導入実績</td><td>来期の予算に計上する、現場の負担が少ない、運用の手間が大きく減る、売上高は前年比で12%増加した</td></tr><tr><td>セキュリティ</td><td>初期費用は抑えられるが、主力製品の販売が好調に推移している</td></tr><tr><td>サポート</td><td>解約率は2.1%で横ばい</td></tr></tbody></table><p class="takeaway">月額の費用が高い、初期費用は抑えられるが、サポート体制が整っている、Cloud API の応答時間は 120ms、社内の承認フローに合わせる</p></section>`,
+    `<section class="layout-content"><h2>表</h2>${rows(4)}<p class="footnote">出典: 社内の販売管理システムから集計した各地域の受注と出荷の記録（2026 年 12 月末時点・税抜・返品と値引きを控除した後の金額）。地域の区分は 2026 年度の組織に合わせて組み替えた。前年の値も同じ区分で集計し直しており、過去の報告資料の値とは一致しない。代理店経由の販売は代理店からの報告をもとに計上している。</p><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>見出し</h2><p class="lead">導入文</p><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>表</h2>${rows(2)}<p class="footnote">注1</p><p class="footnote">注2</p><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>段組</h2><div class="cols"><div><h3>段1</h3><p>文</p></div><div><h3>段2</h3><p>文</p></div></div><p class="footnote">出典</p><p class="takeaway">結論の帯</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
@@ -893,15 +898,67 @@ test("短い表の字を上げても結論の帯は下の余白の内側に収�
   const four = await box("table");
   expect(four.size).toBe("20px");
   expect(four.height).toBeGreaterThan(300);
-  // 帯との間に注記があると行を広げないので、字も上げない。
+  // 注記は下端に別に置くので、表と帯の間に書いても帯は表のすぐ下に来る。帯の前の表として行を広げ（2 行は上限 220px）、
+  // 字を二段上げ、帯の上を 48px あける。帯は注記より上に収まる（実 LLM の稟議デッキで、表が広がらず帯が表に詰まっていた）。
   await filmstrip.nth(1).click();
   await expect(canvas.locator(".footnote")).toHaveText("出典", { timeout: 20_000 });
+  const noted = await box("table");
+  expect(noted.size).toBe("20px");
+  expect(noted.height).toBeGreaterThan(200);
+  expect(noted.height).toBeLessThanOrEqual(221);
+  const band = await canvas.locator(".takeaway").evaluate((el) => {
+    const s = el.closest("section")!.getBoundingClientRect();
+    const k = s.height / 720;
+    const y = (e: Element, edge: "top" | "bottom") => (e.getBoundingClientRect()[edge] - s.top) / k;
+    const doc = el.ownerDocument;
+    return { gap: y(el, "top") - y(doc.querySelector("table")!, "bottom"), bottom: y(el, "bottom"), footnote: y(doc.querySelector(".footnote")!, "top") };
+  });
+  expect(band.gap).toBeGreaterThanOrEqual(47);
+  expect(band.bottom).toBeLessThan(band.footnote);
+  // 表と帯の間に文があると、表は本文の最後でも帯の直前でもないので、広げず字も上げない。
+  await filmstrip.nth(2).click();
+  await expect(canvas.getByText("表の後ろに続く文")).toBeVisible({ timeout: 20_000 });
   expect((await box("table")).size).toBe("16px");
   // 帯まで含めて見積もり、二段では収まらないので一段（18px）に留める。帯は下の余白（72px）に入らない。
-  await filmstrip.nth(2).click();
+  await filmstrip.nth(3).click();
   await expect(canvas.locator("td")).toHaveCount(8, { timeout: 20_000 });
   expect((await box("table")).size).toBe("18px");
   expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72 - 8);
+  /// 帯の上の間（直前の部品の下端から）・帯の下端・注記の上端と下端（720 を基準にした px）。
+  const around = (prev: string) =>
+    canvas.locator(".takeaway").evaluate((el, prevSel) => {
+      const s = el.closest("section")!.getBoundingClientRect();
+      const k = s.height / 720;
+      const y = (e: Element, edge: "top" | "bottom") => (e.getBoundingClientRect()[edge] - s.top) / k;
+      const notes = [...el.ownerDocument.querySelectorAll(".footnote")];
+      return {
+        gap: y(el, "top") - y(el.ownerDocument.querySelector(prevSel)!, "bottom"),
+        bottom: y(el, "bottom"),
+        notes: notes.map((n) => ({ top: y(n, "top"), bottom: y(n, "bottom") })),
+      };
+    }, prev);
+  // 2 行の注記を挟んでも、注記は下端（下から 56px）に置いたままで、帯の前で広げた表と帯は注記より上に収まる（注記に帯の間の
+  // 48px を当てると、注記が浮いて帯に重なった）。
+  await filmstrip.nth(4).click();
+  // 前のスライドも td が 8 つなので、切り替わったことはこのスライドだけにある注記の文で待つ。
+  await expect(canvas.getByText(/代理店経由の販売/)).toBeVisible({ timeout: 20_000 });
+  const twoLine = await around("table");
+  expect(twoLine.notes[0].bottom).toBeGreaterThan(720 - 56 - 2);
+  expect(twoLine.notes[0].bottom - twoLine.notes[0].top).toBeGreaterThan(30);
+  expect(twoLine.bottom).toBeLessThan(twoLine.notes[0].top);
+  expect(twoLine.gap).toBeGreaterThanOrEqual(47);
+  // 注記の無いスライドの導入文の下の間は、従来どおり 32px（帯の前の 48px の規則が導入文の規則に勝たない）。
+  await filmstrip.nth(5).click();
+  await expect(canvas.getByText("導入文")).toBeVisible({ timeout: 20_000 });
+  expect(Math.round((await around(".lead")).gap)).toBe(32);
+  // 注記が 2 つ続くと帯の前の部品として扱わないので、表を広げず字も上げない（見積もりと描画をそろえる）。
+  await filmstrip.nth(6).click();
+  await expect(canvas.getByText("注2")).toBeVisible({ timeout: 20_000 });
+  expect((await box("table")).size).toBe("16px");
+  // 段組も、注記を挟んだ帯との間を 48px あける。
+  await filmstrip.nth(7).click();
+  await expect(canvas.getByText("段1")).toBeVisible({ timeout: 20_000 });
+  expect((await around(".cols")).gap).toBeGreaterThanOrEqual(47);
 });
 
 test("合計の行が年度の列をまたぐ短い表は、年度の列を等分して字を上げ、2 行の表は行を広げすぎない", async ({ page }) => {

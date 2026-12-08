@@ -381,12 +381,18 @@ function takeawayHeight(el: Element): number | null {
   return t === null ? null : lines(t, CONTENT_WIDTH - 62, 18, true) * 18 * 1.6 + 36 + 32;
 }
 
+/// 部品のすぐ後ろが結論の帯か（間に注記が 1 つまであってよい。design.ts の nextBand と同じ範囲）。
+function bandAfter(el: Element, band: Element): boolean {
+  const next = el.nextElementSibling;
+  return next === band || (next !== null && isFootnote(next) && next.nextElementSibling === band);
+}
+
 /// 手順が本文の最後か、後ろに結論の帯だけが続くか。手順と帯（無ければ null）を返す。
 function stepsAtEnd(kids: Element[], next: number, className: string): { steps: Element; band: Element | null } | null {
   const rest = kids.slice(next);
   const [steps, band] = rest;
   if (!steps || steps.tagName !== "DIV" || steps.className !== className || rest.length > 2) return null;
-  if (band && !band.classList.contains("takeaway")) return null;
+  if (band && (!band.classList.contains("takeaway") || !bandAfter(steps, band))) return null;
   return { steps, band: band ?? null };
 }
 
@@ -493,8 +499,8 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   const rest = kids.slice(head.next);
   const [table, band] = rest;
   if (!table || table.tagName !== "TABLE" || rest.length > 2) return 0;
-  // 帯は表のすぐ隣のときだけ（間に注記があると、design.ts は行を広げないので字も上げない）。
-  if (band && (!band.classList.contains("takeaway") || table.nextElementSibling !== band)) return 0;
+  // 注記（kids から除いてある）は下端に別に置くので、表と帯の間に 1 つあっても帯は表のすぐ下に来る（bandAfter）。
+  if (band && (!band.classList.contains("takeaway") || !bandAfter(table, band))) return 0;
   const groups = Array.from(table.children);
   const bodies = groups.filter((g) => g.tagName === "TBODY");
   const heads = groups.filter((g) => g.tagName === "THEAD");
