@@ -543,6 +543,12 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     return Math.abs(shift) < 1;
   });
   expect(unit).toBe(true);
+  // 数と単位は同じ太さ（600）にし、主従は字の大きさで付ける（数を細く単位を太くすると、小さい単位のほうが濃く見えた）。
+  const weights = await canvas
+    .locator(".card .stat-value")
+    .first()
+    .evaluate((v) => [getComputedStyle(v).fontWeight, getComputedStyle(v.querySelector(".unit")!).fontWeight]);
+  expect(weights).toEqual(["600", "600"]);
   // 見出し帯の箱の段も、帯が続くとき同じく伸びる。
   await filmstrip.nth(1).click();
   await expect(canvas.locator(".lead")).toHaveText("帯の文", { timeout: 20_000 });
@@ -608,6 +614,8 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     );
   expect(tallest(xmls[0])).toBeGreaterThan(tallest(xmls[3]) * 1.05);
   expect(tallest(xmls[2])).toBeGreaterThan(tallest(xmls[3]) * 1.2);
+  // pptx でも数値は太字で写る（太さ 600 以上を太字にする）。
+  expect(xmls.join("")).toMatch(/<a:rPr[^>]*\bb="1"[^>]*>(?:(?!<\/a:r>).)*?<a:t>4\.8<\/a:t>/s);
 });
 
 test("本文の最後か結論の帯の前の短い表は残りの高さへ行を広げ、中身の多い表は従来の高さのまま（pptx の行の高さも同じ）", async ({
@@ -878,6 +886,9 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
     split(['<span style="font-size: 40px">指定した大きさ</span>']),
     '<section class="layout-center"><p class="statement">待ち時間を減らし、人の力を集中する。</p></section>',
     `<section class="layout-center"><p class="statement">${"顧客の待ち時間を減らし、難しい相談に人の力を集中する。".repeat(4)}</p></section>`,
+    // 小見出しの付いた左右分割の本文。
+    '<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><h3>決めていただきたいこと</h3><ul><li>短い要点をひとつ</li><li>もうひとつの要点</li></ul></div></section>',
+    `<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><h3>実行上の重点</h3><ul>${`<li>${long.slice(0, 30)}</li>`.repeat(5)}</ul></div></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const fontSize = (loc: Locator) => loc.first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
@@ -888,7 +899,7 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
     frame.locator("section").first().evaluate((s) => {
       const box = s.getBoundingClientRect();
       const k = box.height / 720;
-      const els = Array.from(s.querySelectorAll("li, p, h2, blockquote")).filter((el) => !el.closest(".panel"));
+      const els = Array.from(s.querySelectorAll("li, p, h2, h3, blockquote")).filter((el) => !el.closest(".panel"));
       return els.every((el) => {
         const r = el.getBoundingClientRect();
         return r.top - box.top >= 24 * k && box.bottom - r.bottom >= 24 * k;
@@ -927,6 +938,20 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
   expect(await fontSize(thumb(6).locator(".statement"))).toBe(52);
   expect(await fontSize(thumb(7).locator(".statement"))).toBe(44);
   expect(await inside(thumb(7))).toBe(true);
+  // 左右分割の本文を大きくしたら、小見出しも箇条より大きくする（22px のままだと 26px の箇条より小さく、見出しに見えなかった）。
+  // 段 2 は箇条 26px・小見出し 28px、段 1 は箇条 22px・小見出し 24px（編集画面と一覧で同じ）。
+  for (const [i, li, h3] of [
+    [8, 26, 28],
+    [9, 22, 24],
+  ]) {
+    await filmstrip.nth(i).click();
+    await expect.poll(() => fontSize(canvas.locator("h3"))).toBe(h3);
+    expect(await fontSize(canvas.locator("li"))).toBe(li);
+    expect(await fontSize(thumb(i).locator("h3"))).toBe(h3);
+    expect(await fontSize(thumb(i).locator("li"))).toBe(li);
+    expect(await inside(canvas)).toBe(true);
+    expect(await inside(thumb(i))).toBe(true);
+  }
   // pptx にも同じ大きさで写る（px → pt は 3/4。sz は 1/100 pt）。
   const xmls = await exportSlideXmls(page);
   const sizeOf = (xml: string, text: string) => {
@@ -940,6 +965,8 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
   expect(sizeOf(xmls[3], "夜に着いたら")).toBe(52 * 75);
   expect(sizeOf(xmls[4], "7割は同じ質問")).toBe(52 * 75);
   expect(sizeOf(xmls[6], "待ち時間を減らし")).toBe(52 * 75);
+  expect(sizeOf(xmls[8], "決めていただきたいこと")).toBe(28 * 75);
+  expect(sizeOf(xmls[9], "実行上の重点")).toBe(24 * 75);
 });
 
 test("色面のカードの先頭の見出し帯は、カードの色面のまま罫で本文と分ける（段組の外のカードも同じ）", async ({ page }) => {
@@ -1323,6 +1350,81 @@ test("工程表は最も右で終わるセルまでを幅いっぱいに描き�
   );
   expect(Math.abs(b.x + b.width - (row2.x + row2.width))).toBeLessThan(2);
   expect(Math.abs(a.width / b.width - 2)).toBeLessThan(0.05);
+});
+
+test("行の少ない工程表は、本文の最後か結論の帯の前なら残りの高さへ行を広げ、行の多い工程表は従来の高さのまま", async ({ page }) => {
+  const row = (label: string, from: number) =>
+    `<div class="gantt-row"><p class="gantt-label">${label}</p><p class="gantt-bar from-${from} span-3">${label}</p></div>`;
+  const scale =
+    '<div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">Q1</p><p class="from-4 span-3">Q2</p><p class="from-7 span-3">Q3</p><p class="from-10 span-3">Q4</p></div>';
+  const gantt = (labels: string[], withScale = true) =>
+    `<div class="gantt">${withScale ? scale : ""}${labels.map((l, i) => row(l, (i % 4) * 3 + 1)).join("")}</div>`;
+  const long = "現行のファイルサーバー ACL の棚卸しと権限メタデータの付与と移行計画の策定と関係部署との調整";
+  await openDeck(page, "gantt-fill", [
+    `<section class="layout-content"><h2>3 か国の順序</h2><p class="lead">国ごとに着手をずらす。</p>${gantt(["シンガポール", "タイ", "ベトナム"])}<p class="takeaway">次の国は採算を確かめてから。</p></section>`,
+    `<section class="layout-content"><h2>2 つの工程</h2>${gantt(["開発", "展開"])}</section>`,
+    `<section class="layout-content"><h2>目盛りなしの 3 つ</h2>${gantt(["調査", "試行", "展開"], false)}</section>`,
+    `<section class="layout-content"><h2>5 つの工程</h2>${gantt(["要件", "設計", "開発", "試験", "移行"])}</section>`,
+    `<section class="layout-content"><h2>長い工程名</h2>${gantt([long, long, long], false)}<p class="takeaway">棚卸しを先に済ませる。</p></section>`,
+    `<section class="layout-content"><h2>6 つの工程</h2>${gantt(["要件", "設計", "開発", "試験", "移行", "定着"])}<p class="takeaway">移行は年度末に寄せる。</p></section>`,
+    `<section class="layout-content"><h2>目盛りなしの 6 つ</h2>${gantt(["要件", "設計", "開発", "試験", "移行", "定着"], false)}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const rows = canvas.locator(".gantt-row:not(.gantt-scale)");
+  /// 行ごとの、スライドの座標（px。編集画面は縮めて描くので、スライドの高さ 720 に直す）での高さと、
+  /// 行の中身（工程名・帯）の下端が行の下端からはみ出す量。
+  const measure = () =>
+    rows.evaluateAll((els) =>
+      els.map((el) => {
+        const k = el.closest("section")!.getBoundingClientRect().height / 720;
+        const r = el.getBoundingClientRect();
+        const bottom = Math.max(...[...el.children].map((c) => c.getBoundingClientRect().bottom));
+        return { height: r.height / k, over: (bottom - r.bottom) / k };
+      }),
+    );
+  const box = (selector: string) =>
+    canvas
+      .locator(selector)
+      .first()
+      .evaluate((el) => {
+        const s = el.closest("section")!.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        const k = s.height / 720;
+        return { top: (r.top - s.top) / k, bottom: (r.bottom - s.top) / k };
+      });
+  /// n 番目のスライドを開き、行が count 個そろってから測る。
+  const open = async (n: number, count: number) => {
+    await filmstrip.nth(n).click();
+    await expect(rows).toHaveCount(count, { timeout: 20_000 });
+    return measure();
+  };
+  const widened = (list: { height: number; over: number }[]) => {
+    for (const { height, over } of list) {
+      expect(height).toBeGreaterThan(75);
+      expect(height).toBeLessThanOrEqual(100);
+      expect(over).toBeLessThanOrEqual(1);
+    }
+  };
+  // 3 行と帯: 行は従来の 56px より高く、90px ほどまでに留め、帯は下の方まで下りる。帯との間は 48px。
+  await expect(rows).toHaveCount(3, { timeout: 20_000 });
+  widened(await measure());
+  const [chart, band] = await Promise.all([box(".gantt"), box(".takeaway")]);
+  expect(band.top - chart.bottom).toBeGreaterThan(44);
+  expect(band.bottom).toBeGreaterThan(560);
+  expect(band.bottom).toBeLessThanOrEqual(720 - 72);
+  // 2 行だけ・目盛りの無い 3 行・目盛りと 5 行でも、行は同じ 90px ほどまでに広げる（目盛りの行は数えない）。
+  widened(await open(1, 2));
+  widened(await open(2, 3));
+  widened(await open(3, 5));
+  // 工程名が折り返して残りが足りないときは、行を中身より低くしない（隣の行に字が重ならない）。
+  for (const { height, over } of await open(4, 3)) {
+    expect(height).toBeGreaterThan(100);
+    expect(over).toBeLessThanOrEqual(1);
+  }
+  // 6 行の工程表は、目盛りの有無に関わらず従来の高さ（56px）のまま。
+  for (const { height } of await open(5, 6)) expect(height).toBeLessThan(60);
+  for (const { height } of await open(6, 6)) expect(height).toBeLessThan(60);
 });
 
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
