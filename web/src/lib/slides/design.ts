@@ -934,6 +934,9 @@ const ganttEnds = (end: number) =>
   );
 /// 縦棒の 100% の高さ（px）。
 const CHART_BAR_MAX = 240;
+/// 残りの高さへ広げる横棒の、1 行の高さと棒の太さの上限（px）。
+const HBAR_FILL_ROW = 88;
+const HBAR_FILL_BAR = 52;
 /// 構成比の刻み（1% 刻み。p-N は割合、at-N は始まりの位置）。
 const SHARE_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
 /// ドーナツの直径・凡例の幅・その間（px）。
@@ -972,6 +975,10 @@ function chartCss(r: string, bodyLast: string, beforeTakeaway: string): string {
   const each = (ns: number[], rule: (n: number) => string) => ns.map(rule).join("\n");
   // 残りの高さへ行を広げる表（本文の最後か、後ろに結論の帯だけが続く）。
   const tableFill = [`${r} .layout-content > table${bodyLast}`, `${r} .layout-content > table:has(+ .takeaway)${beforeTakeaway}`];
+  // 同じく残りの高さへ行を広げる横棒（2〜3 行。横棒を 2 つ並べたスライドは、見比べられるよう従来のまま）。
+  const hbarsFill = [`${r} .layout-content:not(:has(> .hbars ~ .hbars)) > .hbars`].flatMap((h) =>
+    [`${h}${bodyLast}`, `${h}:has(+ .takeaway)${beforeTakeaway}`].map((f) => `${f}:has(> :nth-child(2)):not(:has(> :nth-child(4)))`),
+  );
   // 同じく残りの高さへ行を広げる工程表（目盛りの行を除いて行が 5 つまで）。
   const ganttFill = [`${r} .layout-content > .gantt${bodyLast}`, `${r} .layout-content > .gantt:has(+ .takeaway)${beforeTakeaway}`].map(
     (g) => `${g}:not(:has(> :nth-child(7))):not(:has(> :nth-child(6)):not(:has(> .gantt-scale)))`,
@@ -1201,6 +1208,19 @@ ${r} .hbar-value {
   color: var(--slide-heading); text-align: right; white-space: nowrap;
 }
 ${each(CHART_STEPS, (n) => `${r} .hbar-fill.w-${n} { width: ${n}%; }`)}
+/* 2〜3 行の横棒が本文の最後か結論の帯の前なら、表と同じく見出しの下の残りの高さへ行を広げ、棒を太く・値を大きくする
+   （40px の棒が 3 本だけ上に並び、帯の下にスライドの 3 割ほどが空いていた）。行も図も中身より低くならないので、残りが
+   足りなければ従来どおりの高さのまま（値の字だけは大きくなる）。間延びしないよう、1 行は ${HBAR_FILL_ROW}px まで、棒の太さは行の 60%・${HBAR_FILL_BAR}px までにする。
+   項目名の字は上げない（折り返しが増えて行が伸び、帯や注記に重なる）。行は auto のまま、余りを各行へ均等に足す
+   （1fr でそろえると、項目名の折り返す行に全行の高さがそろい、残りの無いスライドで帯を押し出した）。 */
+${hbarsFill.join(", ")} {
+  flex: 1 1 0; min-height: min-content; max-height: ${3 * HBAR_FILL_ROW + 2 * 24}px;
+}
+${hbarsFill.map((h) => `${h}:not(:has(> :nth-child(3)))`).join(", ")} { max-height: ${2 * HBAR_FILL_ROW + 24}px; }
+${hbarsFill[0]} { margin-bottom: 32px; }
+${hbarsFill.map((h) => `${h} > .hbar`).join(", ")} { min-height: 40px; }
+${hbarsFill.map((h) => `${h} .hbar-fill`).join(", ")} { height: clamp(40px, 60%, ${HBAR_FILL_BAR}px); }
+${hbarsFill.map((h) => `${h} .hbar-value`).join(", ")} { font-size: 28px; }
 ${r} :is(.chart-value, .hbar-value, .line-value, .donut-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
 ${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
