@@ -959,6 +959,10 @@ function chartCss(r: string, bodyLast: string, beforeTakeaway: string): string {
   const each = (ns: number[], rule: (n: number) => string) => ns.map(rule).join("\n");
   // 残りの高さへ行を広げる表（本文の最後か、後ろに結論の帯だけが続く）。
   const tableFill = [`${r} .layout-content > table${bodyLast}`, `${r} .layout-content > table:has(+ .takeaway)${beforeTakeaway}`];
+  // 同じく残りの高さへ行を広げる工程表（目盛りの行を除いて行が 5 つまで）。
+  const ganttFill = [`${r} .layout-content > .gantt${bodyLast}`, `${r} .layout-content > .gantt:has(+ .takeaway)${beforeTakeaway}`].map(
+    (g) => `${g}:not(:has(> :nth-child(7))):not(:has(> :nth-child(6)):not(:has(> .gantt-scale)))`,
+  );
   return `
 /* 縦棒（推移）。各列は 値・棒・ラベル の順で、ラベルの上罫が軸になる。ラベルの段は全列で共有し
    （subgrid）、1 列だけラベルが 2 行に折り返しても軸と棒の下端は揃ったままにする。値は棒の真上に置く
@@ -1201,6 +1205,19 @@ ${r} .gantt-bar {
   font-size: 14px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-heading); }
+/* 行の少ない工程表が本文の最後（か結論の帯の前）なら、表と同じく見出しの下の残りの高さへ行を広げる（3 行の工程表の下に
+   160px ほど空いていた）。帯は行の上下の中央に置いたまま、行だけを高くする。目盛りの行は高くしない。
+   行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px（目盛りの行は 40px）までにする。
+   行の数は子の数（--gantt-n）から目盛りの行（--gantt-s）を引いて数える。工程名が折り返して行が高いときや残りが足りないときは、
+   中身の高さより低くしない（min-content。max-height より優先される）。行は中身の高さから同じだけ伸ばす。 */
+${ganttFill.join(", ")} {
+  --gantt-n: 1; --gantt-s: 0; display: flex; flex-direction: column; flex: 1 1 0; min-height: min-content;
+  max-height: calc((var(--gantt-n) - var(--gantt-s)) * 88px + var(--gantt-s) * 40px);
+}
+${ganttFill.map((g) => `${g}:has(> .gantt-scale)`).join(", ")} { --gantt-s: 1; }
+${each([2, 3, 4, 5, 6], (n) => `${ganttFill.map((g) => `${g}:has(> :nth-child(${n}))`).join(", ")} { --gantt-n: ${n}; }`)}
+${ganttFill.map((g) => `${g} > .gantt-row:not(.gantt-scale)`).join(", ")} { flex: 1 0 auto; }
+${ganttFill[0]} { margin-bottom: 32px; }
 ${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid var(--slide-accent); }
 ${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 15px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .from-${n} { grid-column-start: ${n + 1}; }`)}
