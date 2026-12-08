@@ -1346,6 +1346,11 @@ ${r} table:has(tr > :first-child + .num:last-child):not(:has(> thead > tr:first-
    年度の列の間が不揃いに空いた）。本文の行は見ない（区切りの行や空欄の「—」に num が無くても等分を崩さない）。 */
 ${r} table:has(${headCell(":not(:first-child):not(.num)")})
   tr > .num:not(:first-child):not(:last-child) { width: 16%; }
+/* そのうえ途中に数値の列がある表は、行の見出しの列を既定の 26% から 20% に狭め、文の列に回す（「A案」のような短い
+   見出しの右に 250px ほどの空きが出て、右寄せの数値が見出しから離れた。20px の字で 10 字を超える見出しは 2 行に折れる）。
+   本文の幅いっぱいに置いた表に限る（左右分割の段や cols の中の細い表で狭めると、8 字ほどの見出しまで折れる）。 */
+${r} .layout-content > table:has(> thead > tr:first-child > :not(:first-child):not(.num), > tbody:first-child > tr:first-child > :not(:first-child):not(.num)):has(> thead > tr:first-child > .num:not(:first-child):not(:last-child), > tbody:first-child > tr:first-child > .num:not(:first-child):not(:last-child))
+  tr > :first-child { width: 20%; }
 /* 右寄せの数値の列の後ろに文の列が続くときは、間を広げる（左右の余白だけの 32px では、数値が次の列の文の頭に付いて、
    後ろの文の一部に見えた）。列ごとに見出しの行で決める（本文の行の空欄の「—」などに num が無くても、列の左端をそろえる）。 */
 ${TABLE_COLS.map((n) => `${r} table:has(${headCell(`.num:nth-child(${n}) + :not(.num)`)}) tr > :nth-child(${n + 1}) { padding-left: 32px; }`).join("\n")}

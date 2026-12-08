@@ -466,7 +466,7 @@ function tableCells(row: Element): Element[] | null {
 }
 
 /// 表の列の幅（px・セルの左右の余白を除く）。design.ts の表の列の幅（先頭の列 26%・項目と金額だけの表の項目 68%・
-/// 文の列が混ざる表の途中の数値の列 16%、残りは等分）と、セルの左右の余白（16px。表の両端の外側は 0。
+/// 文の列が混ざる表の途中の数値の列 16% とそのときの先頭の列 20%、残りは等分）と、セルの左右の余白（16px。表の両端の外側は 0。
 /// 2 列目以降の数値の列の直後の文の列は、左を 32px 空ける）に合わせる。
 function tableWidths(first: Element[], rows: Element[][]): number[] {
   const n = first.length;
@@ -475,6 +475,7 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
   pct[0] = n === 2 && rows.some((r) => isNum(r[1])) ? 0.68 : 0.26;
   if (first.slice(1).some((cell) => !isNum(cell))) {
     for (let i = 1; i < n - 1; i++) if (isNum(first[i])) pct[i] = 0.16;
+    if (pct.slice(1).some((x) => x !== null)) pct[0] = 0.2;
   }
   const fixed = pct.reduce<number>((a, b) => a + (b ?? 0), 0);
   const free = pct.filter((x) => x === null).length;
