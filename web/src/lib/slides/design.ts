@@ -18,6 +18,7 @@
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
 import { fitCss } from "./fit";
+import { SANS, SERIF } from "./fonts";
 import themeCatalog from "./themes.json";
 
 /// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
@@ -62,10 +63,6 @@ export interface SlideTheme {
   pptxBody: string;
 }
 
-const SANS =
-  '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", "YuGothic", Meiryo, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"';
-const SERIF =
-  '"Hiragino Mincho ProN", "Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "YuMincho", serif';
 const FONT_STACKS = { sans: SANS, serif: SERIF } as const;
 
 /// themes.json の 1 件（書体は sans/serif の鍵で持ち、CSS の font-family はここで当てる）。
@@ -1128,8 +1125,11 @@ ${r} .layout-content > .timeline:has(> :nth-child(6 of .milestone)) {
   --timeline-date: 24px; --timeline-title: 20px; --timeline-text: 16px;
 }
 ${r} .layout-content > .timeline${bodyLast} { flex: 1 1 auto; align-content: center; margin: 0 0 48px; }
-/* 結論の帯が続くときは、ほかの本文と同じく帯との間を 48px 空ける（24px では説明の行が帯にほぼ接していた）。 */
+/* 結論の帯が続くときは、ほかの本文と同じく帯との間を 48px 空ける（24px では説明の行が帯にほぼ接していた）。
+   帯の後ろに注記しか無ければ、年表は残りの高さの中ほどに置き、帯を下へ送る（中身の高さで止めると、帯の下に
+   スライドの 2〜3 割（150〜210px）が空いた）。 */
 ${r} .layout-content > .timeline:has(+ .takeaway) { margin-bottom: 48px; }
+${r} .layout-content > .timeline:has(+ .takeaway)${beforeTakeaway} { flex: 1 1 auto; align-content: center; }
 ${r} .cols .timeline { --timeline-date: 18px; --timeline-title: 16px; --timeline-text: 13px; }
 ${r} .milestone {
   --milestone-r: ${MILESTONE_DOT / 2}px; --milestone-next-r: ${MILESTONE_DOT / 2}px;
