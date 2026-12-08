@@ -465,6 +465,25 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   const caption = await box(".card .stat-value ~ p:not(.stat-label)");
   expect(value.top - label.bottom).toBeGreaterThan(8);
   expect(Math.abs(value.top - label.bottom - (card.bottom - 24 - caption.bottom))).toBeLessThan(4);
+  // 和文の単位（億円）の前に和欧間の自動の空きを足さない（空きは数字の送りに足されるので、数字だけを置いた幅と比べる）。
+  // text-autospace を解さないブラウザ（E2E の Chromium 131）では空きが入らないので、規則が入っていることだけを確かめる。
+  const unit = await canvas.locator(".card .stat-value .unit").first().evaluate((el) => {
+    if (!CSS.supports("text-autospace", "no-autospace")) return Array.from(document.querySelectorAll("style")).some((s) => /\.unit \{ text-autospace: no-autospace; \}/.test(s.textContent ?? ""));
+    const value = el.parentElement;
+    const num = value?.firstChild;
+    if (!value || !num) return false;
+    const range = document.createRange();
+    range.selectNodeContents(num);
+    const alone = document.createElement("span");
+    alone.textContent = num.textContent;
+    const style = getComputedStyle(value);
+    alone.style.cssText = `position: absolute; font: ${style.font}; letter-spacing: ${style.letterSpacing}; font-feature-settings: ${style.fontFeatureSettings};`;
+    document.body.append(alone);
+    const extra = range.getBoundingClientRect().width - alone.getBoundingClientRect().width;
+    alone.remove();
+    return Math.abs(extra) < 1;
+  });
+  expect(unit).toBe(true);
   // 見出し帯の箱の段も、帯が続くとき同じく伸びる。
   await filmstrip.nth(1).click();
   await expect(canvas.locator(".lead")).toHaveText("帯の文", { timeout: 20_000 });
