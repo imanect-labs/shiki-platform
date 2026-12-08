@@ -90,6 +90,10 @@ CREATE INDEX channel_message_thread ON channel_message (tenant_id, org, parent_i
 CREATE INDEX channel_message_changes ON channel_message (tenant_id, org, channel_id, updated_at);
 CREATE INDEX channel_message_expiry ON channel_message (tenant_id, org, created_at) WHERE expired_at IS NULL;
 CREATE INDEX channel_message_pins ON channel_message (tenant_id, org, channel_id, pinned_at) WHERE pinned_at IS NOT NULL;
+-- 発言検索（search_text ILIKE '%語%'）の部分一致を引く索引。pg_trgm は 0085 で入っている。
+-- 3 文字未満の語は trigram で絞れないため参加チャンネルの範囲を走査する（二段 authz は検索 SQL 側で掛ける）。
+CREATE INDEX channel_message_search_trgm ON channel_message USING gin (search_text gin_trgm_ops)
+    WHERE search_text IS NOT NULL;
 
 -- 編集前・削除前の本文（保存期間まで残し、管理者閲覧の手続でだけ読む・design §4.14 編集・削除）。
 CREATE TABLE channel_message_revision (
