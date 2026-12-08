@@ -739,12 +739,14 @@ ${r} :is(.stat-value, .chart-value, .hbar-value, .line-value, .donut-value) .uni
 ${r} .stat-value .unit { white-space: nowrap; }
 ${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
 ${r} .stat-label { font-size: 16px; color: var(--slide-muted); margin: 0; }
-/* 数値のカードは、何の数かを上の札で先に示し、数そのものは大きく細く置いて中央に揃える
-   （太く小さい数の下に淡い説明が付く組みは、数が並んでも何の数かが目に入りにくかった）。 */
+/* 数値のカードは、何の数かを上の札で先に示し、数そのものは大きく置いて中央に揃える
+   （太く小さい数の下に淡い説明が付く組みは、数が並んでも何の数かが目に入りにくかった）。
+   数と単位は同じ太さ（600）にし、主従は字の大きさだけで付ける。数を細く（300）単位を太く（800）していたときは、
+   小さい単位のほうが濃く見えて主従が逆になり、伏せて比べた 4 枚とも最も悪かった。 */
 ${r} :is(.card, .card-accent):has(> .stat-value) { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 28px; }
 /* 札が 2 行に折り返したカードがあっても、数値の高さが列ごとに揃うよう数値以下を下端に寄せる。 */
-${r} :is(.card, .card-accent) > .stat-value { order: 1; font-size: min(96px, 30cqi); font-weight: 300; line-height: 1; letter-spacing: -0.03em; margin: auto 0 4px; padding-top: 20px; }
-${r} :is(.card, .card-accent) > .stat-value .unit { font-size: 0.3em; font-weight: 800; margin-left: 0.12em; }
+${r} :is(.card, .card-accent) > .stat-value { order: 1; font-size: min(96px, 30cqi); font-weight: 600; line-height: 1; letter-spacing: -0.03em; margin: auto 0 4px; padding-top: 20px; }
+${r} :is(.card, .card-accent) > .stat-value .unit { font-size: 0.3em; font-weight: 600; margin-left: 0.12em; }
 ${r} .card-accent > .stat-value .unit { color: var(--slide-panel-fg); }
 /* 札は地の色を敷かず、細い罫で数値と分ける。差し色は数値だけに使う（札まで差し色の地にすると、
    1 枚に差し色が札・数値・結論の帯と重なり、どこを見るかがぼやけていた）。 */

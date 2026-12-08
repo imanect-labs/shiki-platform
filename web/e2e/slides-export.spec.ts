@@ -537,6 +537,12 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     return Math.abs(shift) < 1;
   });
   expect(unit).toBe(true);
+  // 数と単位は同じ太さ（600）にし、主従は字の大きさで付ける（数を細く単位を太くすると、小さい単位のほうが濃く見えた）。
+  const weights = await canvas
+    .locator(".card .stat-value")
+    .first()
+    .evaluate((v) => [getComputedStyle(v).fontWeight, getComputedStyle(v.querySelector(".unit")!).fontWeight]);
+  expect(weights).toEqual(["600", "600"]);
   // 見出し帯の箱の段も、帯が続くとき同じく伸びる。
   await filmstrip.nth(1).click();
   await expect(canvas.locator(".lead")).toHaveText("帯の文", { timeout: 20_000 });
@@ -586,6 +592,8 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     );
   expect(tallest(xmls[0])).toBeGreaterThan(tallest(xmls[3]) * 1.05);
   expect(tallest(xmls[2])).toBeGreaterThan(tallest(xmls[3]) * 1.2);
+  // pptx でも数値は太字で写る（太さ 600 以上を太字にする）。
+  expect(xmls.join("")).toMatch(/<a:rPr[^>]*\bb="1"[^>]*>(?:(?!<\/a:r>).)*?<a:t>4\.8<\/a:t>/s);
 });
 
 test("本文の最後か結論の帯の前の短い表は残りの高さへ行を広げ、中身の多い表は従来の高さのまま（pptx の行の高さも同じ）", async ({
@@ -856,6 +864,9 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
     split(['<span style="font-size: 40px">指定した大きさ</span>']),
     '<section class="layout-center"><p class="statement">待ち時間を減らし、人の力を集中する。</p></section>',
     `<section class="layout-center"><p class="statement">${"顧客の待ち時間を減らし、難しい相談に人の力を集中する。".repeat(4)}</p></section>`,
+    // 小見出しの付いた左右分割の本文。
+    '<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><h3>決めていただきたいこと</h3><ul><li>短い要点をひとつ</li><li>もうひとつの要点</li></ul></div></section>',
+    `<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><h3>実行上の重点</h3><ul>${`<li>${long.slice(0, 30)}</li>`.repeat(5)}</ul></div></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const fontSize = (loc: Locator) => loc.first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
@@ -866,7 +877,7 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
     frame.locator("section").first().evaluate((s) => {
       const box = s.getBoundingClientRect();
       const k = box.height / 720;
-      const els = Array.from(s.querySelectorAll("li, p, h2, blockquote")).filter((el) => !el.closest(".panel"));
+      const els = Array.from(s.querySelectorAll("li, p, h2, h3, blockquote")).filter((el) => !el.closest(".panel"));
       return els.every((el) => {
         const r = el.getBoundingClientRect();
         return r.top - box.top >= 24 * k && box.bottom - r.bottom >= 24 * k;
@@ -905,6 +916,20 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
   expect(await fontSize(thumb(6).locator(".statement"))).toBe(52);
   expect(await fontSize(thumb(7).locator(".statement"))).toBe(44);
   expect(await inside(thumb(7))).toBe(true);
+  // 左右分割の本文を大きくしたら、小見出しも箇条より大きくする（22px のままだと 26px の箇条より小さく、見出しに見えなかった）。
+  // 段 2 は箇条 26px・小見出し 28px、段 1 は箇条 22px・小見出し 24px（編集画面と一覧で同じ）。
+  for (const [i, li, h3] of [
+    [8, 26, 28],
+    [9, 22, 24],
+  ]) {
+    await filmstrip.nth(i).click();
+    await expect.poll(() => fontSize(canvas.locator("h3"))).toBe(h3);
+    expect(await fontSize(canvas.locator("li"))).toBe(li);
+    expect(await fontSize(thumb(i).locator("h3"))).toBe(h3);
+    expect(await fontSize(thumb(i).locator("li"))).toBe(li);
+    expect(await inside(canvas)).toBe(true);
+    expect(await inside(thumb(i))).toBe(true);
+  }
   // pptx にも同じ大きさで写る（px → pt は 3/4。sz は 1/100 pt）。
   const xmls = await exportSlideXmls(page);
   const sizeOf = (xml: string, text: string) => {
@@ -918,6 +943,8 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
   expect(sizeOf(xmls[3], "夜に着いたら")).toBe(52 * 75);
   expect(sizeOf(xmls[4], "7割は同じ質問")).toBe(52 * 75);
   expect(sizeOf(xmls[6], "待ち時間を減らし")).toBe(52 * 75);
+  expect(sizeOf(xmls[8], "決めていただきたいこと")).toBe(28 * 75);
+  expect(sizeOf(xmls[9], "実行上の重点")).toBe(24 * 75);
 });
 
 test("色面のカードの先頭の見出し帯は、カードの色面のまま罫で本文と分ける（段組の外のカードも同じ）", async ({ page }) => {

@@ -11,6 +11,8 @@ export type SlideFit = 0 | 1 | 2;
 
 /// 段ごとの字の大きさ（px）。0 段は従来の CSS の値と同じ。
 const SPLIT_BODY = [18, 22, 26] as const;
+/// 左右分割の本文の小見出し。本文だけ大きくすると、小見出し（22px）が箇条より小さくなり、見出しに見えなかった。
+const SPLIT_H3 = [22, 24, 28] as const;
 const STATEMENT = [36, 44, 52] as const;
 const MESSAGE_BODY = [18, 20, 22] as const;
 const QUOTE = [36, 44, 52] as const;
@@ -203,7 +205,7 @@ function splitFit(section: Element): SlideFit {
   const blocks = Array.from(body.children).filter((c) => !isFootnote(c));
   if (blocks.length === 0) return 0;
   const max = limit(Array.from(body.children).filter(isFootnote), width);
-  return largest(max, (level) => bodyHeight(blocks, width, SPLIT_BODY[level]));
+  return largest(max, (level) => bodyHeight(blocks, width, SPLIT_BODY[level], SPLIT_H3[level]));
 }
 
 function statementHeight(el: Element, widthPx: number, fontPx: number): number | null {
@@ -465,6 +467,7 @@ export function fitCss(r: string): string {
     .map(
       (level) => `
 ${r}[data-fit="${level}"] .layout-split > :not(.panel) > :is(ul, ol, p:not(.footnote, .small)) { font-size: ${SPLIT_BODY[level]}px; }
+${r}[data-fit="${level}"] .layout-split > :not(.panel) > h3 { font-size: ${SPLIT_H3[level]}px; }
 ${r}[data-fit="${level}"] :is(.layout-message, .layout-center) .statement { font-size: ${STATEMENT[level]}px; }
 ${r}[data-fit="${level}"] .layout-message > .cols > :not(.grow) > :is(ul, ol, p:not(.small)) { font-size: ${MESSAGE_BODY[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > blockquote { font-size: ${QUOTE[level]}px; }
