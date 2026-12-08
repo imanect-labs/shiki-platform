@@ -221,6 +221,7 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
     "</div>";
   const long = "承認経路や権限設定の誤りは不正・誤承認につながるため、経理と情報システムが権限表と監査ログを確認します。".repeat(2);
   const cols = '<div class="cols"><div><h3>論点A</h3><p>説明</p></div><div><h3>論点B</h3><p>説明</p></div></div>';
+  const mid = "承認経路や権限設定の誤りは不正・誤承認につながるため、経理と情報システムが権限表と監査ログを確認します。";
   await openDeck(page, "pptx-fill", [
     '<section class="layout-content"><h2>目次</h2><ol class="agenda">' +
       '<li><span class="agenda-num">01</span>現状と課題</li><li><span class="agenda-num">02</span>解決の方針</li>' +
@@ -238,6 +239,8 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
     `<section class="layout-content"><h2>進め方</h2><p class="lead">${long}</p>${steps(3, long)}<p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>論点</h2><p class="lead">導入の文</p>${cols}<p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p></div><div><h3>論点B</h3><p>${long}</p></div></div><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>論点</h2><div class="cols">${["論点A", "論点B"].map((h) => `<div><h3>${h}</h3>${`<p>${mid}</p>`.repeat(3)}</div>`).join("")}</div></section>`,
+    '<section class="layout-content"><h2>論点</h2><div class="cols"><div><h3>章立て</h3><ol class="agenda"><li><span class="agenda-num">01</span>現状</li></ol></div><div><h3>要点</h3><p>説明</p></div></div></section>',
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -338,6 +341,17 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   await expect(canvas.locator(".lead")).toHaveText(long, { timeout: 20_000 });
   expect((await box(".cols > div")).bg).toBe("rgba(0, 0, 0, 0)");
   expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72);
+  // 箱にはできても、字を一段上げると箱の目安の高さを越える段は、箱にするだけで字はそのまま。
+  await filmstrip.nth(13).click();
+  await expect(canvas.locator(".cols > div > p")).toHaveCount(6, { timeout: 20_000 });
+  expect((await box(".cols > div")).bg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(parseFloat((await box(".cols > div > p")).size)).toBe(18);
+  expect(parseFloat((await box(".cols > div > h3")).size)).toBe(22);
+  // 目次の箇条を持つ段は、文が短くても字を上げない（目次の字の大きさを崩さない）。
+  await filmstrip.nth(14).click();
+  await expect(canvas.locator(".cols .agenda")).toBeVisible({ timeout: 20_000 });
+  expect(parseFloat((await box(".cols > div > p")).size)).toBe(18);
+  expect(parseFloat((await box(".cols .agenda > li")).size)).not.toBe(20);
   // pptx でも、手順の箱は角の丸い塗りの図形として写る（番号の丸に加えて、段の数だけ増える）。
   const xmls = await exportSlideXmls(page);
   const [four, boxed, , colsBoxed, colsPlain] = xmls;

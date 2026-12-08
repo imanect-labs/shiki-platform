@@ -324,7 +324,9 @@ function contentColsFit(section: Element, kids: Element[], head: { h: number; ne
   // 箱の上罫 3・上の余白 24・下の余白 20・下の罫 1。
   const fits = (h: number | null) => h !== null && head.h + h + 48 + band <= contentLimit(section);
   // 文が短く、一段上げても箱の目安の高さに収まる（箱が伸びない）なら字を上げる（短い文が箱の上に寄り、下の 6 割が空いていた）。
-  const larger = tallest(2);
+  // 目次などクラスの付いた箇条は自前の字の大きさを持つので、字を上げる段にはしない（箱にするだけ）。
+  const styledList = columns.some((col) => Array.from(col.children).some((el) => (el.tagName === "UL" || el.tagName === "OL") && el.getAttribute("class")));
+  const larger = styledList ? null : tallest(2);
   if (larger !== null && larger + 48 <= COLS_BOX && fits(larger)) return 2;
   return fits(tallest(1)) ? 1 : 0;
 }
@@ -458,8 +460,8 @@ ${r}[data-fit="${level}"] .layout-quote > .quote-by { font-size: ${QUOTE_BY[leve
     .join("") +
     // 箱にした見出し付きの段組は 2 段だけ字を上げる（1 段は箱にするだけ）。添え書きは小さいまま。
     `
-${r}[data-fit="2"] .layout-content > .cols > div > p:not(.small, .footnote), ${r}[data-fit="2"] .layout-content > .cols > div > :is(ul, ol) > li { font-size: ${COLS_BODY[2]}px; }
+${r}[data-fit="2"] .layout-content > .cols > div > p:not(.small, .footnote), ${r}[data-fit="2"] .layout-content > .cols > div > :is(ul, ol):not([class]:not([class=""])) > li { font-size: ${COLS_BODY[2]}px; }
 ${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > p:not(.small, .footnote),
-${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > :is(ul, ol) > li { font-size: ${COLS_BODY_NARROW[2]}px; }
+${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > :is(ul, ol):not([class]:not([class=""])) > li { font-size: ${COLS_BODY_NARROW[2]}px; }
 ${r}[data-fit="2"] .layout-content > .cols > div > h3 { font-size: ${COLS_H3[2]}px; }`;
 }
