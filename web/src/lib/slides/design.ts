@@ -644,12 +644,18 @@ ${r} .layout-message > .cols > :not(.grow) { flex: 2 1 0; }
 ${r} .layout-quote { justify-content: center; }
 ${r} .layout-quote blockquote { border: 0; padding: 0; font-size: 36px; font-weight: 700; line-height: 1.45; margin-bottom: 32px; max-width: 24em; text-wrap: balance; }
 ${r} .layout-split { flex-direction: row; padding: 0; }
-${r} .layout-split > * { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
+/* 段はスライド直下の注記を除いた子（注記は .footnote の規則でスライドの下に置く）。:where で詳細度を上げず、段に置いた
+   カードの余白（.card）を上書きしない。 */
+${r} .layout-split > :where(:not(.footnote)) { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 72px 72px; }
 ${r} .layout-split > * > .footnote { left: 72px; right: 72px; }
-${r} .layout-split > .panel:first-child > .footnote { left: 96px; }
+/* スライドの外側の端は、ほかのスライドの左右の余白とページ番号の右端（96px）に揃える（2 つの段の間は 72px ずつ）。
+   右の段の右を 72px にしていたときは、本文の字がページ番号より 24px 右まで来ていた。fit.ts の splitFit の幅も同じ余白で見積もる。
+   最初・最後の段は、注記を除いて数える（スライド直下の注記が最後の子でも、右の段の右を 96px にする）。 */
+${r} .layout-split > :where(:not(.footnote):not(:not(.footnote) ~ *)) { padding-left: 96px; }
+${r} .layout-split > :where(:not(.footnote):not(:has(~ :not(.footnote)))) { padding-right: 96px; }
+${r} .layout-split > :not(.footnote):not(:not(.footnote) ~ *) > .footnote { left: 96px; }
+${r} .layout-split > :not(.footnote):not(:has(~ :not(.footnote))) > .footnote { right: 96px; }
 ${r} .layout-split > .panel .footnote { color: var(--slide-panel-fg); }
-/* 色面の文字は他のスライドの左余白（96px）に揃える。 */
-${r} .layout-split > .panel:first-child { padding-left: 96px; }
 ${r} .layout-split > .panel { background: var(--slide-panel); color: var(--slide-panel-fg); flex: 0 0 42%; }
 /* 色面の中の文字（強調・本文・補助）は色面の文字色にする（地に合わせた文字色は色面の上では読めない）。 */
 ${r} :is(.layout-split > .panel, .card-accent) {
