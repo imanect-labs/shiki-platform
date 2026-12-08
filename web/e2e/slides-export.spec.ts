@@ -951,6 +951,52 @@ test("短い表の字を上げても結論の帯は下の余白の内側に収�
   expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72 - 8);
 });
 
+test("合計の行が年度の列をまたぐ短い表は、年度の列を等分して字を上げ、2 行の表は行を広げすぎない", async ({ page }) => {
+  const head = '<table><thead><tr><th>項目</th><th class="num">1年目</th><th class="num">2年目</th><th class="num">3年目</th></tr></thead><tbody>';
+  const year = (name: string, a: string, b: string, c: string) =>
+    `<tr><td>${name}</td><td class="num">${a}</td><td class="num">${b}</td><td class="num">${c}</td></tr>`;
+  const total = '<tr class="total"><td>3年投資合計</td><td class="num" colspan="3">18億円</td></tr>';
+  await openDeck(page, "table-span", [
+    `<section class="layout-content"><h2>投資は年々絞る</h2>${head}${year("投資額", "8億円", "6億円", "4億円")}${total}</tbody></table><p class="takeaway">投資の段階ごとに点検する。</p></section>`,
+    `<section class="layout-content"><h2>投資と効果</h2>${head}${year("投資額", "8億円", "6億円", "4億円")}${year("年間効果", "1億円", "5億円", "12億円")}${total}</tbody></table></section>`,
+    // 項目と金額だけの内訳表は、従来どおり項目の列を広く取る。
+    `<section class="layout-content"><h2>内訳</h2><table><tbody><tr><td>開発</td><td class="num">1.8億円</td></tr><tr><td>マーケティング</td><td class="num">1.2億円</td></tr><tr class="total"><td>合計</td><td class="num">3.0億円</td></tr></tbody></table></section>`,
+    // 見出しの行で項目を 2 列にまたがせた内訳表も、項目の列を広く取る（列の幅は先頭の行で決まる）。
+    `<section class="layout-content"><h2>費目の内訳</h2><table><thead><tr><th colspan="2">項目</th><th class="num">金額</th></tr></thead><tbody><tr><td>開発</td><td>人件費</td><td class="num">1.2億円</td></tr><tr><td>開発</td><td>外注費</td><td class="num">0.6億円</td></tr><tr class="total"><td colspan="2">合計</td><td class="num">1.8億円</td></tr></tbody></table></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 表の高さ・先頭の列の幅の割合・本文のセルの字の大きさ。
+  const table = () =>
+    canvas.locator("table").evaluate((el) => {
+      const s = el.closest("section")!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const first = el.querySelector("tbody td")!.getBoundingClientRect();
+      return { height: r.height / (s.height / 720), first: first.width / r.width, size: getComputedStyle(el.querySelector("tbody td")!).fontSize };
+    });
+  // 2 行の表: 合計の行が 2 セルでも項目の列は広げない（年度の列が右端に詰まっていた）。行は 220px までしか広げず
+  // （300px まで広げると 1 行が 120px ほどになった）、列をまたぐ合計の行があっても字を上げる。
+  await expect(canvas.locator("td")).toHaveCount(6, { timeout: 20_000 });
+  const two = await table();
+  expect(two.first).toBeLessThan(0.4);
+  expect(two.height).toBeLessThanOrEqual(221);
+  expect(two.size).toBe("20px");
+  // 3 行の表も同じく年度の列を等分し、字を上げる。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator("td")).toHaveCount(10, { timeout: 20_000 });
+  const three = await table();
+  expect(three.first).toBeLessThan(0.4);
+  expect(three.size).toBe("20px");
+  // 項目と金額だけの表は項目の列を 68% に取る。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("td", { hasText: "マーケティング" })).toHaveCount(1, { timeout: 20_000 });
+  expect((await table()).first).toBeGreaterThan(0.6);
+  // 見出しの行で項目をまたがせた表は、またいだ 2 列で 68% を分ける（3 セルの本文の行があっても 26% に戻さない）。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator("td", { hasText: "外注費" })).toHaveCount(1, { timeout: 20_000 });
+  expect((await table()).first).toBeGreaterThan(0.3);
+});
+
 test("2〜3 行の横棒は、本文の最後か結論の帯の前なら残りの高さへ行を広げて棒を太く・値を大きくし、1 行・4 行以上・2 つ並べた横棒や後ろに本文が続く横棒は従来のまま", async ({
   page,
 }) => {
