@@ -396,8 +396,10 @@ export type ChannelStreamHandlers = {
   onChannel: () => void;
   /// 読めなくなった（退出・外された・削除）。購読は閉じている。
   onLeave: () => void;
-  /// 繋がった（最初と繋ぎ直しのたび）。取りこぼしは `since` で拾い直す。
-  onOpen?: () => void;
+  /// 繋がった（最初と繋ぎ直しのたび・繋ぎ直しなら `reconnected` が真）。取りこぼしは `since` で
+  /// 拾い直すが、起点は端末の時計で決まる（発言を一度も受け取っていなければ購読開始時刻）ので、
+  /// 時計のずれや切れていた長さによっては漏れうる。繋ぎ直しのときは呼び出し側で一覧も引き直す。
+  onOpen?: (reconnected: boolean) => void;
   /// 切れた（繋ぎ直し待ち）。
   onError?: () => void;
 };
@@ -412,6 +414,8 @@ export function subscribeChannel(channelId: string, h: ChannelStreamHandlers): (
   let closed = false;
   let since: string | null = null;
   let attempt = 0;
+  /// 一度でも `ready` を受け取ったか（以後の `ready` は繋ぎ直し）。
+  let opened = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let lastActivity = Date.now();
   const watchdog = setInterval(() => {
@@ -459,7 +463,9 @@ export function subscribeChannel(channelId: string, h: ChannelStreamHandlers): (
     src.addEventListener("ready", () => {
       attempt = 0;
       touch();
-      h.onOpen?.();
+      const reconnected = opened;
+      opened = true;
+      h.onOpen?.(reconnected);
     });
     src.addEventListener("keepalive", touch);
     src.addEventListener("message", (ev) => {

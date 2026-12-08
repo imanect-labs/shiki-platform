@@ -39,6 +39,23 @@ function upsert(list: MessageView[], m: MessageView): MessageView[] {
   return next;
 }
 
+/// 一覧 API で読み込んだ範囲（履歴のカーソル）。`oldest` は一覧 API から得た最古の発言の `created_at`
+/// （一覧は `created_at` で `before` より前を返す）。配信で表示が変わってもこれは動かさない。
+type History = { oldest: string | null; more: boolean };
+
+/// 配信で届いた発言を一覧に反映してよいか。読み込んだ範囲より古い発言（未読み込みのページの中の
+/// 編集・リアクション）を差し込むと、表示の先頭が範囲の境界とずれて次のページを飛ばすので反映しない
+/// （そのページを読み込んだときに最新の版が取れる）。
+function inWindow(list: MessageView[], h: History, m: MessageView): boolean {
+  if (h.oldest === null || !h.more) return true;
+  return m.created_at >= h.oldest || list.some((x) => x.id === m.id);
+}
+
+/// 一覧 API のページ（新しい順）の最古の `created_at`。
+function pageOldest(page: MessageView[]): string | null {
+  return page.reduce<string | null>((min, m) => (min === null || m.created_at < min ? m.created_at : min), null);
+}
+
 export type StreamStatus = "connecting" | "open" | "reconnecting";
 
 export function useChannel(channelId: string | null, initial: ChannelView | null) {
@@ -65,6 +82,11 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
   channelRef.current = channelId;
   const parentTimers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const agentTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const history = React.useRef<History>({ oldest: null, more: false });
+  /// 読み込んだ範囲を作り直すたびに進める（作り直す前に始めた古いページの取得を捨てる）。
+  const historyGen = React.useRef(0);
+  const messagesRef = React.useRef<MessageView[]>(messages);
+  messagesRef.current = messages;
 
   const refreshChannel = React.useCallback(async () => {
     if (!channelId) return;
@@ -131,7 +153,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       // 表示先を切り替えた後に届いた古い応答（前のチャンネルの投稿・編集）を混ぜない。
       if (m.channel_id !== channelRef.current) return;
       if (!m.parent_id) {
-        setMessages((list) => upsert(list, m));
+        setMessages((list) => (inWindow(list, history.current, m) ? upsert(list, m) : list));
         if (threadRef.current === m.id) setThread((t) => (t.length > 0 ? upsert(t, m) : t));
       } else {
         if (threadRef.current === m.parent_id) setThread((t) => upsert(t, m));
@@ -140,6 +162,45 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     },
     [refreshParent],
   );
+
+  /// 最新のページと開いているスレッドを引き直して取り込む（配信の繋ぎ直しの後）。読み込み済みの
+  /// 古いページは残す。ただし最新のページが読み込み済みの範囲と繋がらない（切れていた間に 1 ページ
+  /// 以上投稿された）ときは、間が抜けたまま次のページの境界を決められないので、範囲を最新のページから
+  /// 作り直す（古いページはスクロールで読み直す）。
+  const resync = React.useCallback(async () => {
+    if (!channelId) return;
+    const gen = historyGen.current;
+    const parentId = threadRef.current;
+    try {
+      const page = await listMessages(channelId, undefined, PAGE);
+      if (channelRef.current !== channelId || historyGen.current !== gen || page.length === 0) return;
+      const oldest = pageOldest(page);
+      const loaded = messagesRef.current;
+      const newest = loaded.length > 0 ? loaded[loaded.length - 1].created_at : null;
+      const gap = page.length >= PAGE && oldest !== null && newest !== null && oldest > newest;
+      if (gap || history.current.oldest === null) {
+        const h: History = { oldest, more: page.length >= PAGE };
+        history.current = h;
+        historyGen.current += 1;
+        setHasMore(h.more);
+        setMessages((current) =>
+          page.reduce((list, m) => upsert(list, m), current.filter((m) => inWindow([], h, m))),
+        );
+      } else {
+        setMessages((current) => page.reduce((list, m) => upsert(list, m), current));
+      }
+    } catch {
+      // 次の繋ぎ直しで引き直す。
+    }
+    if (parentId && threadRef.current === parentId) {
+      try {
+        const t = await getThread(channelId, parentId);
+        if (threadRef.current === parentId) setThread((cur) => t.reduce(upsert, cur));
+      } catch {
+        // スレッドは開き直せば読み直す。
+      }
+    }
+  }, [channelId]);
 
   // チャンネルを開いたら読み込み、購読する。
   React.useEffect(() => {
@@ -150,6 +211,8 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     setLeft(false);
     setError(null);
     setHasMore(false);
+    history.current = { oldest: null, more: false };
+    historyGen.current += 1;
     setThreadId(null);
     setThread([]);
     settleAgent();
@@ -160,9 +223,14 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       .then(([c, page]) => {
         if (!active) return;
         setChannel(c);
+        const h: History = { oldest: pageOldest(page), more: page.length >= PAGE };
+        history.current = h;
         // 先に配信で反映した新しい版を、古いスナップショットで上書きしない（id と updated_at で合わせる）。
-        setMessages((current) => page.reduce((list, m) => upsert(list, m), current));
-        setHasMore(page.length >= PAGE);
+        // 読み込み前に配信で届いた範囲外の古い発言は落とす（範囲が決まるまでは振り分けられないため）。
+        setMessages((current) =>
+          page.reduce((list, m) => upsert(list, m), current.filter((m) => inWindow([], h, m))),
+        );
+        setHasMore(h.more);
       })
       .catch((e: unknown) => {
         if (!active) return;
@@ -186,11 +254,14 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         void refreshMembers();
       },
       onLeave: () => active && setLeft(true),
-      onOpen: () => {
+      onOpen: (reconnected) => {
         if (!active) return;
         setStream("open");
         // 切れていた間に届いた自分だけの回答を拾い直す。
         void refreshAgentReplies();
+        // 配信の再開点（`since`）は端末の時計に依るので、切れていた間の発言を取りこぼしうる。
+        // 繋ぎ直したら最新のページと開いているスレッドを引き直して取り込む。
+        if (reconnected) void resync();
       },
       onError: () => active && setStream("reconnecting"),
     });
@@ -207,12 +278,19 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
 
   const loadOlder = React.useCallback(async () => {
     if (!channelId || loadingOlder || !hasMore) return;
-    const oldest = messages[0];
-    if (!oldest) return;
+    // 次のページの境界は表示の先頭ではなく、一覧 API から得た最古の発言（配信の反映で動かない）。
+    const before = history.current.oldest;
+    if (!before) return;
+    const gen = historyGen.current;
     setLoadingOlder(true);
     try {
-      const page = await listMessages(channelId, oldest.created_at, PAGE);
-      if (channelRef.current !== channelId) return;
+      const page = await listMessages(channelId, before, PAGE);
+      if (channelRef.current !== channelId || historyGen.current !== gen) return;
+      const oldest = pageOldest(page);
+      history.current = {
+        oldest: oldest !== null && oldest < before ? oldest : before,
+        more: page.length >= PAGE,
+      };
       setMessages((list) => page.reduce((acc, m) => upsert(acc, m), list));
       setHasMore(page.length >= PAGE);
     } catch {
@@ -220,7 +298,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     } finally {
       setLoadingOlder(false);
     }
-  }, [channelId, loadingOlder, hasMore, messages]);
+  }, [channelId, loadingOlder, hasMore]);
 
   const openThread = React.useCallback(
     (parentId: string | null) => {
