@@ -17,7 +17,7 @@
 ///
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
-import { fitCss } from "./fit";
+import { fitCss, TABLE_FILL_CAP } from "./fit";
 import { SANS, SERIF } from "./fonts";
 import themeCatalog from "./themes.json";
 
@@ -43,6 +43,9 @@ export interface SlideTheme {
   panel?: string;
   /// 色面上の文字色。省略時は accentFg。
   panelFg?: string;
+  /// 淡い地に置いた数値（stat-value）の色。省略時はアクセント。"heading" は見出しの色（赤のアクセントは、
+  /// 増えた売上や改善した率まで赤字・悪化の警告に読ませるので、数値は見出しの紺で示す）。色面の上は色面の文字色。
+  stat?: "accent" | "heading";
   /// アクセントの淡色（マーカー・タグの地）。不透明色で持つ（color-mix は pptx で解釈できない）。
   accentSoft: string;
   /// 補助テキスト。
@@ -437,6 +440,8 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const bg = bgOverride ?? "var(--slide-bg)";
   // 地の色を指定したら、その地で読める文字色にする（変数で渡す地は呼び出し側が同じ変数を当てる）。
   const adapt = bgTextVars(theme, bgOverride);
+  // 淡い地に置いた数値の色（指定した地の上では、見出し・アクセントとも読める色へ差し替わる）。
+  const statColor = theme.stat === "heading" ? "var(--slide-heading)" : "var(--slide-accent)";
   // 地を指定した色面のスライド（表紙・章扉・締め・メッセージ）は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
   // 本文の最後の要素か（下端に別に置く注記だけが後ろにあっても最後とみなす）。
@@ -494,7 +499,9 @@ ${root} ${hero} .accent-bar { background: var(--slide-accent); }
 ${root} ${hero} .footnote { color: var(--slide-muted); }`
     : "";
   return `
-${r} { ${themeVars(theme)};${adapt ? ` ${adapt};` : ""} --figure-ground: ${bg}; }
+${r} { ${themeVars(theme)};${adapt ? ` ${adapt};` : ""} --figure-ground: ${bg};
+  /* 色面が差し替える前の文字色（色面の中に置いた淡いカードで戻す）。 */
+  --slide-heading-base: var(--slide-heading); --slide-fg-base: var(--slide-fg); --slide-muted-base: var(--slide-muted); }
 ${r}, ${r} *, ${r} *::before, ${r} *::after { box-sizing: border-box; }
 ${r} {
   position: relative; width: ${SLIDE_WIDTH}px; height: ${SLIDE_HEIGHT}px; overflow: hidden; margin: 0;
@@ -576,11 +583,10 @@ ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.l
 /* 色面の中に置いたカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。
    淡いカードだけの規則は、色面のカードを「card card-accent」と重ねて書いたときに効かせない（数値が地と同じ差し色になって
    消え、本文・リードの色も色面のカードと変わっていた）。:where() で詳細度は .card のままにする。 */
-${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) { color: var(--slide-fg); }${heroTable}
-${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
-${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(.lead, p:not([class])) { color: var(--slide-fg); }
-${r} :is(.layout-center, .layout-message) .stat-value { color: var(--slide-panel-fg); }
-${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) .stat-value { color: var(--slide-accent); }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .card:where(:not(.card-accent)) { color: var(--slide-fg); }${heroTable}
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .card:where(:not(.card-accent)) :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .card:where(:not(.card-accent)) :is(.lead, p:not([class])) { color: var(--slide-fg); }
+${bgOverride ? "" : `${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .stat-value { color: var(--slide-panel-fg); }\n`}${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
 ${r} .layout-title h1 { font-size: 72px; line-height: 1.3; margin-bottom: 24px; }
 ${r} .layout-title .lead { font-size: 22px; }
 ${r} .layout-section h1 { font-size: 52px; margin-bottom: 16px; }
@@ -651,6 +657,15 @@ ${r} :is(.layout-split > .panel, .card-accent) {
 }
 ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-split > .panel h3,
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
+/* 色面に直に置いた数値は色面の文字色（アクセントの数値は、アクセントが色面のテーマで地に溶けていた）。 */
+${r} .layout-split > .panel .stat-value { color: var(--slide-panel-fg); }
+/* 色面の中の淡いカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。 */
+${r} .layout-split > .panel .card:where(:not(.card-accent)) {
+  --slide-heading: var(--slide-heading-base); --slide-fg: var(--slide-fg-base); --slide-muted: var(--slide-muted-base); color: var(--slide-fg);
+}
+${r} .layout-split > .panel .card:where(:not(.card-accent)) :is(h1, h2, h3, .eyebrow) { color: var(--slide-heading); }
+${r} .layout-split > .panel .card:where(:not(.card-accent)) .lead { color: var(--slide-fg); }
+${r} .layout-split > .panel .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
 /* 色面の言い切りは本文の見出しより一段大きく（本文側の段落と同じ大きさに見えていた）。 */
 ${r} .layout-split > .panel h2 { font-size: 40px; line-height: 1.4; }
 /* 写真と説明: 左に文、右に写真（本文の余白の内側で、上下いっぱい・枠を埋めて切り抜く）。
@@ -679,6 +694,12 @@ ${r} .layout-cover > .cover-text {
 ${r} .layout-cover > .cover-text h1 { color: #fff; font-size: 52px; line-height: 1.3; margin-bottom: 16px; text-wrap: balance; }
 ${r} .layout-cover > .cover-text .lead { color: rgba(255, 255, 255, 0.86); margin: 0; }
 ${r} .layout-cover > .cover-text .eyebrow { color: #fff; }
+${r} .layout-cover > .cover-text .stat-value { color: #fff; }
+/* 写真に重ねた文の段に置いた淡いカードは、淡い地の上の本文と同じ色に戻す（白に差し替えた見出し・本文の色を元に戻す）。 */
+${r} .layout-cover > .cover-text .card:where(:not(.card-accent)) { --slide-heading: var(--slide-heading-base); --slide-fg: var(--slide-fg-base); --slide-muted: var(--slide-muted-base); color: var(--slide-fg); }
+${r} .layout-cover > .cover-text .card:where(:not(.card-accent)) :is(h1, h2, h3, .eyebrow) { color: var(--slide-heading); }
+${r} .layout-cover > .cover-text .card:where(:not(.card-accent)) .lead { color: var(--slide-fg); }
+${r} .layout-cover > .cover-text .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
 /* 空の画像の枠は描かない（編集キャンバスだけが手がかりを出す）。レイアウトの一覧では見本の絵にする。 */
 ${r} .image-slot { display: none; }
 ${r} .image-slot.sample { display: block; background: linear-gradient(135deg, #b9c4d4, #8d9bb0); }
@@ -748,7 +769,7 @@ ${r} .card:where(:not(.card-accent)) { background: var(--slide-surface); border:
 ${r} :is(.card, .card-accent) > :last-child { margin-bottom: 0; }
 ${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 12px; padding: 24px 28px; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
-${r} .stat-value { font-family: var(--slide-font-heading); font-size: 56px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
+${r} .stat-value { font-family: var(--slide-font-heading); font-size: 56px; font-weight: 800; line-height: 1.1; color: ${statColor}; margin: 0 0 8px; letter-spacing: -0.02em; }
 /* カードの中の数値はカードの幅に応じて下げる。単位は途中で折り返さず、収まらなければ単位ごと次の行へ送る
    （3〜4 枚並びで「万円」が「万」と「円」に割れていた）。 */
 ${r} .card, ${r} .card-accent { container-type: inline-size; }
@@ -1307,16 +1328,19 @@ ${r} table:has(> thead > tr:first-child > :not(:first-child):not(.num), > tbody:
 /* 右寄せの数値の列の後ろに文の列が続くときは、間を広げる（左右の余白だけの 32px では、数値が次の列の文の頭に付いて、
    後ろの文の一部に見えた）。列ごとに見出しの行で決める（本文の行の空欄の「—」などに num が無くても、列の左端をそろえる）。 */
 ${TABLE_COLS.map((n) => `${r} table:has(> thead > tr:first-child > .num:nth-child(${n}) + :not(.num), > tbody:first-child > tr:first-child > .num:nth-child(${n}) + :not(.num)) tr > :nth-child(${n + 1}) { padding-left: 32px; }`).join("\n")}
-/* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
+/* 5 行以上の表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
-/* 4 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
+/* 6 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
    後ろに結論の帯だけが続くときも同じく帯の上まで広げる（表のすぐ下で帯が止まり、帯の下が 80px ほど空いていた）。
    表の高さは中身より低くならないので、残りが足りなければ従来どおりの高さのまま（字や余白を足して下端を越えさせない）。
-   広げすぎて間延びしないよう、表の高さは 3 行までなら 300px・4 行なら 360px までにし、行の中の文は上下の中央に置く。 */
-${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5)))`).join(", ")} { flex: 1 1 0; max-height: 300px; }
-${tableFill.map((t) => `${t}:has(tbody > tr:nth-child(4)):not(:has(tbody > tr:nth-child(5)))`).join(", ")} { max-height: 360px; }
-${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5))) td`).join(", ")} { vertical-align: middle; }
-${tableFill[0]}:not(:has(tbody > tr:nth-child(5))) { margin-bottom: 32px; }
+   5〜6 行の表は、上下を詰めた行の高さを下限にして広げる（4 行の表は広げ、合計の行を足した 5 行の表は詰めたままで、
+   隣り合うスライドの表の密度がそろわず、5 行の表の下が 130px ほど空いた）。
+   広げすぎて間延びしないよう、表の高さは 3 行までなら 300px・4 行 360px・5 行 420px・6 行 460px までにし、行の中の文は上下の中央に置く
+   （行の見出しを th で書いた表も、td と同じく中央に置く）。 */
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(7)))`).join(", ")} { flex: 1 1 0; max-height: ${TABLE_FILL_CAP[0][1]}px; }
+${TABLE_FILL_CAP.slice(1).map(([rows, cap]) => `${tableFill.map((t) => `${t}:has(tbody > tr:nth-child(${rows})):not(:has(tbody > tr:nth-child(${rows + 1})))`).join(", ")} { max-height: ${cap}px; }`).join("\n")}
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(7))) tbody > tr > *`).join(", ")} { vertical-align: middle; }
+${tableFill[0]}:not(:has(tbody > tr:nth-child(7))) { margin-bottom: 32px; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
 /* 比較表で当社・推す案の行（tbody の tr.accent）は、行全体を淡い地と太字で強調する（文字色だけを変える .accent が行に掛かると、
