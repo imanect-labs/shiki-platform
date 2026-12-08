@@ -238,9 +238,10 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
     `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p><p>${long}</p></div><div><h3>論点B</h3><p>${long}</p><p>${long}</p></div></div></section>`,
     `<section class="layout-content"><h2>進め方</h2><p class="lead">${long}</p>${steps(3, long)}<p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>論点</h2><p class="lead">導入の文</p>${cols}<p class="takeaway">結論の帯</p></section>`,
-    `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p></div><div><h3>論点B</h3><p>${long}</p></div></div><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p><p>${long.slice(0, 40)}</p></div><div><h3>論点B</h3><p>${long}</p></div></div><p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>論点</h2><div class="cols">${["論点A", "論点B"].map((h) => `<div><h3>${h}</h3>${`<p>${mid}</p>`.repeat(3)}</div>`).join("")}</div></section>`,
     '<section class="layout-content"><h2>論点</h2><div class="cols"><div><h3>章立て</h3><ol class="agenda"><li><span class="agenda-num">01</span>現状</li></ol></div><div><h3>要点</h3><p>説明</p></div></div></section>',
+    `<section class="layout-content"><h2>進め方</h2><p class="lead">${mid}</p>${steps(3, long.slice(0, 70))}<p class="takeaway">結論の帯</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -352,6 +353,18 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   await expect(canvas.locator(".cols .agenda")).toBeVisible({ timeout: 20_000 });
   expect(parseFloat((await box(".cols > div > p")).size)).toBe(18);
   expect(parseFloat((await box(".cols .agenda > li")).size)).not.toBe(20);
+  // 結論の帯が続く手順で、字を上げると帯が下端を越えるが箱にするだけなら収まるときは、字は既定のまま箱にし、
+  // 箱を帯の上まで伸ばす（箱にしないと手順が上に詰まり、帯の下が空いた）。
+  await filmstrip.nth(15).click();
+  await expect(canvas.locator(".step")).toHaveCount(3, { timeout: 20_000 });
+  const plainStep = await box(".step");
+  expect(plainStep.bg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(parseFloat((await box(".step p:not(.step-num)")).size)).toBe(16);
+  expect(parseFloat((await box(".step h3")).size)).toBe(22);
+  const plainBand = await box(".takeaway");
+  expect(plainBand.top - plainStep.bottom).toBeGreaterThanOrEqual(31);
+  expect(plainBand.bottom).toBeGreaterThan(600);
+  expect(plainBand.bottom).toBeLessThanOrEqual(720 - 72);
   // pptx でも、手順の箱は角の丸い塗りの図形として写る（番号の丸に加えて、段の数だけ増える）。
   const xmls = await exportSlideXmls(page);
   const [four, boxed, , colsBoxed, colsPlain] = xmls;

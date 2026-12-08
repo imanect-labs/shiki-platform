@@ -439,8 +439,10 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   // 淡い地の箱にする横並びの手順（本文の最後のもの、と、結論の帯が続き箱にしても収まると見積もれたもの）。
   const stepsRow = [
     `${r} .layout-content > .steps.row${bodyLast}`,
-    `${r}[data-fit="1"] .layout-content > .steps.row:has(+ .takeaway)${beforeTakeaway}`,
+    `${r}:is([data-fit="1"], [data-fit="2"]) .layout-content > .steps.row:has(+ .takeaway)${beforeTakeaway}`,
   ];
+  // 結論の帯が続く横並びの手順のうち、箱にするだけで字は既定のままにするもの（fit.ts の contentRowStepsFit が 1 段）。
+  const stepsRowPlainText = `${r}[data-fit="1"] .layout-content > .steps.row:has(+ .takeaway)${beforeTakeaway}`;
   // 残りの高さに均等に並べる縦の手順（本文の最後か結論の帯が続き、段が上限の高さに収まると見積もれたもの）。
   const columnSteps = `${r}[data-fit="1"] .layout-content > .steps:not(.row)${beforeTakeaway}`;
   // 見出しで始まる地の無い段だけの段組か（カード・見出し帯・図の段や、段でない子を含まない）。
@@ -745,7 +747,7 @@ ${r} .steps.row > .step > .step-num { margin-top: -23.5px; }
    段は残りの高さいっぱいに置き（中身より低くは縮めない）、箱はその残りか 340px の低い方まで伸ばす。
    上に導入文などがあって残りが少なければ箱も低くなり、下端からはみ出さない。文が長ければ箱ごと伸ばす。
    後ろに結論の帯が続くときも同じ箱にし、箱を帯の上まで伸ばす（帯が手順のすぐ下で止まり、下の 3 割が空いていた）。
-   帯の分だけ残りが少ないので、帯まで含めて下端に収まると見積もれたとき（fit.ts の contentRowStepsFit が data-fit="1"）だけにする。 */
+   帯の分だけ残りが少ないので、帯まで含めて下端に収まると見積もれたとき（fit.ts の contentRowStepsFit が data-fit="1" か "2"）だけにする。 */
 ${stepsRow.map((row) => `${row} { flex: 1 1 0; align-items: flex-start; gap: 32px; margin-bottom: 24px; }
 ${row} > .step {
   min-height: min(100%, 340px); margin: 0; padding: 32px 32px 28px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px;
@@ -758,10 +760,14 @@ ${stepsRow[0]}:has(> :nth-child(5)) { gap: 20px; }
 ${stepsRow[0]}:has(> :nth-child(5)) > .step { padding: 24px 20px; }
 ${stepsRow[0]}:has(> :nth-child(5)) h3 { font-size: 22px; }
 ${stepsRow[0]}:has(> :nth-child(5)) p:not(.step-num) { font-size: 16px; }
-/* 帯が続くときは、箱を残りの高さいっぱいに伸ばして帯をそのすぐ下に置く。帯の分だけ残りが少ないので、字は一段小さく留める。 */
+/* 帯が続くときは、箱を残りの高さいっぱいに伸ばして帯をそのすぐ下に置く。帯の分だけ残りが少ないので、字は一段小さく留め
+   （data-fit="2"）、それでも収まらなければ字は既定のまま箱にだけする（data-fit="1"。箱にしないと、手順が上に詰まり
+   帯の下が 140px ほど空いた）。 */
 ${stepsRow[1]} { align-items: stretch; margin-bottom: 32px; }
 ${stepsRow[1]} h3 { font-size: 24px; }
 ${stepsRow[1]} p:not(.step-num) { font-size: 18px; }
+${stepsRowPlainText} h3 { font-size: 22px; }
+${stepsRowPlainText} p:not(.step-num) { font-size: 16px; }
 /* 縦に並べた手順が本文のすべて（後ろは結論の帯だけでもよい）なら、目次と同じく段を見出しの下の残りの高さに均等に並べ、
    段の間を罫で区切り、字を一段大きくする（上に詰めると、段の文が短いスライドで下の 4 割が空いていた）。1 段の高さは
    150px までにし、段が少なくても間延びさせない。番号と文は段の中で縦の中央に揃える。段は高さで止めるので、どの段の

@@ -20,12 +20,20 @@ const QUOTE_BY = [16, 18, 20] as const;
 const COLS_BODY = [18, 18, 20] as const;
 const COLS_BODY_NARROW = [16, 16, 18] as const;
 const COLS_H3 = [22, 22, 24] as const;
+/// 結論の帯が続く横並びの手順を箱にしたときの見出し・文の大きさ（1 段は既定のまま、2 段で一段上げる）。
+const ROW_STEP_TITLE = [22, 22, 24] as const;
+const ROW_STEP_TEXT = [16, 16, 18] as const;
 /// 段の箱の目安の高さ（design.ts の colsBox の flex-basis）。
 const COLS_BOX = 340;
 
 /// スライドの中身の高さ（720 − 上下の余白 72×2）と、大きくするときに残す余裕。
 const AVAILABLE = 720 - 144;
 const SLACK = 40;
+/// 本文スライドの段組・手順を箱にするときに残す余裕。見積もりは行の折り返しを多めに数えるので、実 LLM のデッキの
+/// 本文 82 枚の文を 3 字ずつ伸ばした 2,674 通りを描いて確かめたところ、余裕 0 でも下端を越えたのは 1px の 1 件だった。
+/// 40px では文の短いスライドでも箱にできず、手順と帯の下が 140px ほど空いていた。1 行の見積もり違い（20px の字で
+/// 36px）が重なっても注記・ページ番号に届かない分を残す。
+const CONTENT_SLACK = 16;
 /// 本文の幅（1280 − 左右の余白 96×2）。
 const CONTENT_WIDTH = 1280 - 192;
 
@@ -268,7 +276,7 @@ function contentLimit(section: Element): number {
     for (const el of footnotes) rows = Math.max(rows, lines(el.textContent ?? "", CONTENT_WIDTH, 12));
     bottom = Math.max(104, 56 + rows * 12 * 1.6 + 16);
   }
-  return 720 - 80 - bottom - SLACK;
+  return 720 - 80 - bottom - CONTENT_SLACK;
 }
 
 /// 本文スライドの頭（見出し・導入文）の高さと、その次の子の位置。見積もれなければ null。
@@ -363,9 +371,9 @@ function stepsAtEnd(kids: Element[], next: number, className: string): { steps: 
   return { steps, band: band ?? null };
 }
 
-/// 本文スライドの、横並びの手順の後に結論の帯が続くとき、手順を淡い地の箱にして字を少し大きくしてよいか（1 = 箱にする）。
-/// 箱の余白で文の幅が狭まり、字も大きくなるので、帯まで含めて下端に収まると見積もれたときだけにする。手順は 2〜4 段。
-/// （帯の無い横並びの手順は、見積もらずに箱にする。）
+/// 本文スライドの、横並びの手順の後に結論の帯が続くとき、手順を淡い地の箱にしてよいか（2 = 箱にして字を少し大きくする、
+/// 1 = 箱にするだけで字は既定のまま）。箱の余白で文の幅が狭まるので、帯まで含めて下端に収まると見積もれたときだけにする。
+/// 手順は 2〜4 段。（帯の無い横並びの手順は、見積もらずに箱にする。）
 function contentRowStepsFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
   const end = stepsAtEnd(kids, head.next, "steps row");
   if (!end?.band) return 0;
@@ -373,16 +381,21 @@ function contentRowStepsFit(section: Element, kids: Element[], head: { h: number
   if (items.length < 2 || items.length > 4) return 0;
   // 段の幅（間 32px）から、箱の左右の余白 32×2 と罫 1×2 を除いた幅。
   const width = (CONTENT_WIDTH - 32 * (items.length - 1)) / items.length - 66;
-  let tallest = 0;
-  for (const item of items) {
-    const h = stepHeight(item, width, 24, 18);
-    if (h === null) return 0;
-    tallest = Math.max(tallest, h);
-  }
+  const tallest = (titlePx: number, textPx: number): number | null => {
+    let max = 0;
+    for (const item of items) {
+      const h = stepHeight(item, width, titlePx, textPx);
+      if (h === null) return null;
+      max = Math.max(max, h);
+    }
+    return max;
+  };
   const band = takeawayHeight(end.band);
   if (band === null) return 0;
   // 箱の上下の余白 32・28 と罫 1×2、番号 56 と番号の下 16、見出しの下 10。
-  return head.h + tallest + 144 + band <= contentLimit(section) ? 1 : 0;
+  const fits = (h: number | null) => h !== null && head.h + h + 144 + band <= contentLimit(section);
+  if (fits(tallest(ROW_STEP_TITLE[2], ROW_STEP_TEXT[2]))) return 2;
+  return fits(tallest(ROW_STEP_TITLE[1], ROW_STEP_TEXT[1])) ? 1 : 0;
 }
 
 /// 縦に並べた手順の 1 段の高さの上限（px）。段を残りの高さに均等に並べるときも、これより高くは伸ばさない。
