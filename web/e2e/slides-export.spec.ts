@@ -801,6 +801,76 @@ test("本文の最後か結論の帯の前の短い表は残りの高さへ行�
   expect(cellSize(xmls[3])).toBe(1200);
 });
 
+test("色帯・強調カード・色面のスライドの手順の番号の丸は、色面の文字色の丸に色面の色の数字で描き、pptx にも同じ色で写る", async ({ page }) => {
+  const steps =
+    '<div class="steps"><div class="step"><p class="step-num">1</p><div><h3>現状を測る</h3><p>記録を集める。</p></div></div>' +
+    '<div class="step"><p class="step-num">2</p><div><h3>兆候を捉える</h3><p>通知につなぐ。</p></div></div></div>';
+  await openDeck(page, "step-num-panel", [
+    `<section class="layout-split"><div class="panel"><h2>進め方</h2>${steps}</div><div><p>右の説明</p></div></section>`,
+    `<section class="layout-content"><h2>進め方</h2><div class="card-accent">${steps}</div></section>`,
+    `<section class="layout-center"><h2>進め方</h2>${steps.replace('class="steps"', 'class="steps row"')}</section>`,
+    `<section class="layout-content"><h2>進め方</h2>${steps}</section>`,
+    `<section class="layout-split"><div class="panel"><h2>進め方</h2><div class="card">${steps}</div></div><div><p>右の説明</p></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  // 前のスライドにも同じ数の番号があるので、スライドごとに形の違う番号を待ってから測る（描き替えの途中を測らない）。
+  const where = [
+    ".layout-split > .panel > .steps .step-num",
+    ".card-accent .step-num",
+    ".layout-center .step-num",
+    ".layout-content > .steps .step-num",
+    ".layout-split > .panel > .card .step-num",
+  ];
+  /// 番号の丸の地と数字の色、工程名の色、丸を置いた色面（無ければスライド）の地と見出しの色。
+  const circle = async (i: number) => {
+    await filmstrip.nth(i).click();
+    const num = canvas.locator(where[i]);
+    await expect(num).toHaveCount(2, { timeout: 20_000 });
+    return num.first().evaluate((el) => {
+      const ground = el.closest('.card, .card-accent, .panel, [class*="layout-"]')!;
+      const h3 = el.closest(".step")!.querySelector("h3")!;
+      return {
+        fill: getComputedStyle(el).backgroundColor,
+        text: getComputedStyle(el).color,
+        name: getComputedStyle(h3).color,
+        ground: getComputedStyle(ground).backgroundColor,
+        panelText: getComputedStyle(el.ownerDocument.querySelector("h2")!).color,
+      };
+    });
+  };
+  const got = [];
+  for (const i of [0, 1, 2, 3, 4]) got.push(await circle(i));
+  const [split, accent, hero, plain, lightCard] = got;
+  // 既定のテーマは色面が差し色と同じ色で、丸が地に溶けて数字だけが浮いていた。
+  for (const c of [split, accent]) {
+    expect(c.fill).toBe(c.name);
+    expect(c.fill).not.toBe(c.ground);
+    expect(c.text).toBe(c.ground);
+  }
+  // 色面のスライドの地はグラデーションなので、丸は見出し（色面の文字色）と同じ色で、色帯の丸と同じ塗りにする。
+  expect(hero.fill).toBe(hero.panelText);
+  expect(hero.fill).toBe(split.fill);
+  expect(hero.text).toBe(split.text);
+  // 色面の外の手順と、色帯の中の淡いカードの手順は、差し色の丸のまま（白い丸だと淡い地に溶ける）。
+  expect(plain.fill).not.toBe(split.fill);
+  expect(lightCard.fill).toBe(plain.fill);
+  expect(lightCard.text).toBe(plain.text);
+  // 淡いカードの中の工程名は、色面の文字色（白）ではなく本文の手順と同じ見出しの色のまま。
+  expect(lightCard.name).toBe(plain.name);
+  expect(lightCard.name).not.toBe(split.name);
+  // pptx: 番号の丸の塗りと数字の色が、画面の色のとおりに写る（数字の直前の色が数字、その前が丸の塗り）。
+  const xmls = await exportSlideXmls(page);
+  const hex = (rgb: string) =>
+    rgb.match(/\d+/g)!.slice(0, 3).map((n) => Number(n).toString(16).padStart(2, "0")).join("").toUpperCase();
+  const lastFills = (xml: string) => {
+    const at = xml.indexOf("<a:t>1</a:t>");
+    expect(at).toBeGreaterThan(0);
+    return [...xml.slice(0, at).matchAll(/<a:srgbClr val="([0-9A-F]{6})"\/>/g)].map((m) => m[1]).slice(-2);
+  };
+  got.forEach((c, k) => expect(lastFills(xmls[k])).toEqual([hex(c.fill), hex(c.text)]));
+});
+
 test("手順の段の文は段組の箱の文と同じ本文の色にし（補助色にしない）、pptx にも同じ色で写る", async ({ page }) => {
   const step = (n: number, text: string) =>
     `<div class="step"><p class="step-num">${n}</p><div><h3>段階${n}</h3><p>${text}</p></div></div>`;

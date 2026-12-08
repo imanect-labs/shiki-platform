@@ -490,6 +490,8 @@ ${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline) {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent;
 }`;
+  // 色面のスライドに置いた手順の番号の丸も、地（既定はアクセント色）に溶けないよう色面の文字色の丸にする。
+  const heroSteps = bgOverride ? "" : `\n${r} ${hero} { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }`;
   const coverOverride = bgOverride
     ? `${root} ${hero} { background: transparent; color: var(--slide-fg); }
 ${root} ${hero} :is(h1, h2, h3, .lead, .statement, .section-num, strong) { color: var(--slide-heading); }
@@ -602,7 +604,7 @@ ${r} .layout-section .section-num {
   font-size: 220px; font-weight: 300; letter-spacing: -0.04em; color: var(--slide-panel-fg);
 }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .accent-bar { background: var(--slide-panel-fg); }
-${heroChart}
+${heroChart}${heroSteps}
 /* 色面のカード・左右分割の色面に置いた図も、地（既定はアクセント色）に沈まないよう色面の文字の色で描く。
    地を指定しても、この 2 つは色面のまま残る。 */
 ${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline) {
@@ -864,7 +866,7 @@ ${r} .steps.row .step { flex-direction: column; gap: 16px; }
    薄く見えた）。色を書かないので、段の中の p.muted などのクラスの色はそのまま効く。 */
 ${r} .step p { margin: 0; font-size: 16px; }
 ${r} .step .step-num {
-  flex: none; width: 44px; height: 44px; border-radius: 22px; background: var(--slide-accent); color: var(--slide-accent-fg);
+  flex: none; width: 44px; height: 44px; border-radius: 22px; background: var(--step-num-bg, var(--slide-accent)); color: var(--step-num-fg, var(--slide-accent-fg));
   font-size: 20px; font-weight: 800; line-height: 44px; text-align: center; margin: 0;
 }
 /* 工程の名前は見出しの色にし、差し色は番号の丸だけに使う（名前まで差し色だと、工程が並ぶほど
@@ -873,6 +875,10 @@ ${r} .step h3 { margin-bottom: 6px; }
 ${r} :is(.layout-content, .layout-split) .step h3 { color: var(--slide-heading); }
 /* 色面（強調カード・分割の色帯）の上では、見出し色だと地と同色になるので色面の文字色にする。 */
 ${r} :is(.card-accent, .layout-split > .panel) .step h3 { color: var(--slide-panel-fg); }
+/* 番号の丸も、色面の上では地と同じ差し色になって丸が消え、数字だけが浮くので、色面の文字色の丸に色面の色の数字で描く
+   （色面のスライドの分は heroSteps）。色面の中の淡いカードでは、本文と同じ差し色の丸に戻す（白い丸だと淡い地に溶ける）。 */
+${r} :is(.card-accent, .layout-split > .panel) { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }
+${r} :is(.layout-split > .panel, .layout-title, .layout-section, .layout-center, .layout-message) .card:where(:not(.card-accent)) { --step-num-bg: initial; --step-num-fg: initial; }
 /* 段・カードの先頭に置く色帯の見出し。 */
 ${r} .heading-bar {
   background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 18px; font-weight: 700; line-height: 1.5;
