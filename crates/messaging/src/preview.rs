@@ -83,15 +83,17 @@ impl LinkPreviewer {
     /// 1 つの URL のプレビュー（取れなければ `None`）。
     pub async fn fetch(&self, url: &str) -> Option<LinkPreview> {
         let target: FetchTarget = public_fetch::validate_url(url).ok()?;
-        let client = public_fetch::pinned_client(
+        let addrs = public_fetch::resolve_verified(
             self.resolver.as_ref(),
             &target,
             public_fetch::public_only,
-            TIMEOUT,
-            USER_AGENT,
         )
         .await
         .ok()?;
+        // 検証済みのアドレスへ接続を固定する（中継は使わない・取り込み前の pinned_client と同じ振る舞い）。
+        let (client, _tunnel) = public_fetch::connect(&target, &addrs, None, TIMEOUT, USER_AGENT)
+            .await
+            .ok()?;
         let resp = client.get(target.url.clone()).send().await.ok()?;
         if !resp.status().is_success() {
             return None;
