@@ -776,6 +776,12 @@ ${r} .cols > div:has(> .heading-bar:first-child) > .heading-bar { margin: -1px -
 ${r} .cols > .card-accent:has(> .heading-bar:first-child) > .heading-bar { margin: 0 -24px 20px; }
 /* 色面のカードの中では地と同じ色になって帯が消えるので、反転させる。 */
 ${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(--slide-panel); }
+/* 色面のカードの先頭の帯は、反転させるとスライドの白い地に溶けて、見出しがカードの外に浮いて見えた（隣の淡いカードの
+   帯とも上端がずれて見えた）。先頭では色面のまま、細い罫で本文と分けてカードの見出しにする（数値のカードでも、
+   帯は中央に縮めずカードの幅いっぱいに引く）。 */
+${r} .card-accent > .heading-bar:first-child {
+  align-self: stretch; background: transparent; color: var(--slide-panel-fg); border-bottom: 1px solid var(--slide-hero-faint);
+}
 /* 本文スライドの結論の帯。本文の直後に続けて置く（下端に寄せると、本文の短いスライドで本文と帯の間が大きく空いた。
    上の段は中身の高さのまま、見出しの下から始める）。 */
 ${r} .takeaway {
