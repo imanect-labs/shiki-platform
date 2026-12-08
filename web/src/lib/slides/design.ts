@@ -17,7 +17,7 @@
 ///
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
-import { fitCss } from "./fit";
+import { fitCss, TABLE_FILL_CAP } from "./fit";
 import { SANS, SERIF } from "./fonts";
 import themeCatalog from "./themes.json";
 
@@ -1287,16 +1287,19 @@ ${r} table:has(> thead > tr:first-child > :not(:first-child):not(.num), > tbody:
 /* 右寄せの数値の列の後ろに文の列が続くときは、間を広げる（左右の余白だけの 32px では、数値が次の列の文の頭に付いて、
    後ろの文の一部に見えた）。列ごとに見出しの行で決める（本文の行の空欄の「—」などに num が無くても、列の左端をそろえる）。 */
 ${TABLE_COLS.map((n) => `${r} table:has(> thead > tr:first-child > .num:nth-child(${n}) + :not(.num), > tbody:first-child > tr:first-child > .num:nth-child(${n}) + :not(.num)) tr > :nth-child(${n + 1}) { padding-left: 32px; }`).join("\n")}
-/* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
+/* 5 行以上の表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
-/* 4 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
+/* 6 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
    後ろに結論の帯だけが続くときも同じく帯の上まで広げる（表のすぐ下で帯が止まり、帯の下が 80px ほど空いていた）。
    表の高さは中身より低くならないので、残りが足りなければ従来どおりの高さのまま（字や余白を足して下端を越えさせない）。
-   広げすぎて間延びしないよう、表の高さは 3 行までなら 300px・4 行なら 360px までにし、行の中の文は上下の中央に置く。 */
-${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5)))`).join(", ")} { flex: 1 1 0; max-height: 300px; }
-${tableFill.map((t) => `${t}:has(tbody > tr:nth-child(4)):not(:has(tbody > tr:nth-child(5)))`).join(", ")} { max-height: 360px; }
-${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5))) td`).join(", ")} { vertical-align: middle; }
-${tableFill[0]}:not(:has(tbody > tr:nth-child(5))) { margin-bottom: 32px; }
+   5〜6 行の表は、上下を詰めた行の高さを下限にして広げる（4 行の表は広げ、合計の行を足した 5 行の表は詰めたままで、
+   隣り合うスライドの表の密度がそろわず、5 行の表の下が 130px ほど空いた）。
+   広げすぎて間延びしないよう、表の高さは 3 行までなら 300px・4 行 360px・5 行 420px・6 行 460px までにし、行の中の文は上下の中央に置く
+   （行の見出しを th で書いた表も、td と同じく中央に置く）。 */
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(7)))`).join(", ")} { flex: 1 1 0; max-height: ${TABLE_FILL_CAP[0][1]}px; }
+${TABLE_FILL_CAP.slice(1).map(([rows, cap]) => `${tableFill.map((t) => `${t}:has(tbody > tr:nth-child(${rows})):not(:has(tbody > tr:nth-child(${rows + 1})))`).join(", ")} { max-height: ${cap}px; }`).join("\n")}
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(7))) tbody > tr > *`).join(", ")} { vertical-align: middle; }
+${tableFill[0]}:not(:has(tbody > tr:nth-child(7))) { margin-bottom: 32px; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
 /* 比較表で当社・推す案の行（tbody の tr.accent）は、行全体を淡い地と太字で強調する（文字色だけを変える .accent が行に掛かると、

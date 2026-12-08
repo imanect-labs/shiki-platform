@@ -801,6 +801,73 @@ test("本文の最後か結論の帯の前の短い表は残りの高さへ行�
   expect(cellSize(xmls[3])).toBe(1200);
 });
 
+test("合計の行を含めて 5〜6 行の表も、本文の最後か結論の帯の前なら残りの高さへ行を広げて字を大きくし、7 行の表は詰めたまま", async ({
+  page,
+}) => {
+  const rows = (n: number) =>
+    '<table><thead><tr><th>地域</th><th class="num">売上（億円）</th><th class="num">計画比</th></tr></thead><tbody>' +
+    Array.from({ length: n - 1 }, (_, i) => `<tr><td>地域${i + 1}</td><td class="num">${10 + i}.2</td><td class="num">9${i}%</td></tr>`).join("") +
+    '<tr class="total"><td>合計</td><td class="num">39.8</td><td class="num">—</td></tr></tbody></table>';
+  const lead = '<p class="lead">4 地域の売上合計は 39.8 億円。関東は計画を上回り、関西と中部は計画比が 90% 前後にとどまりました。</p>';
+  await openDeck(page, "table-rows-fill", [
+    `<section class="layout-content"><p class="eyebrow">地域別</p><h2>関東が計画超過、関西・中部が未達</h2>${lead}${rows(5)}<p class="takeaway">関西・中部の案件着地管理を強める。</p></section>`,
+    `<section class="layout-content"><h2>5 地域の売上</h2>${rows(5)}</section>`,
+    `<section class="layout-content"><h2>6 地域の売上</h2>${rows(6)}</section>`,
+    `<section class="layout-content"><h2>7 地域の売上</h2>${rows(7)}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 表の高さ・本文の最初の行の高さ・本文のセルの字の大きさと、結論の帯の上下端（無ければ null）。
+  const measure = () =>
+    canvas.locator("section").evaluate((s) => {
+      const k = s.getBoundingClientRect().height / 720;
+      const top = s.getBoundingClientRect().top;
+      const table = s.querySelector("table")!;
+      const band = s.querySelector(".takeaway");
+      return {
+        height: table.getBoundingClientRect().height / k,
+        row: table.querySelector("tbody tr")!.getBoundingClientRect().height / k,
+        size: getComputedStyle(table.querySelector("tbody td")!).fontSize,
+        band: band ? { top: (band.getBoundingClientRect().top - top) / k, bottom: (band.getBoundingClientRect().bottom - top) / k } : null,
+        tableBottom: (table.getBoundingClientRect().bottom - top) / k,
+      };
+    });
+  // 合計を含めて 5 行の表と結論の帯: 4 行の表と同じく行を広げ、字を二段（20px）上げる（詰めた行のまま下が 130px 空いていた）。
+  await expect(canvas.locator("tbody tr")).toHaveCount(5, { timeout: 20_000 });
+  const five = await measure();
+  expect(five.size).toBe("20px");
+  expect(five.row).toBeGreaterThan(50);
+  expect(five.height).toBeLessThanOrEqual(421);
+  expect(five.band!.top - five.tableBottom).toBeGreaterThanOrEqual(47);
+  expect(five.band!.bottom).toBeLessThanOrEqual(720 - 72);
+  // 帯の無い 5 行の表は、残りの高さへ広げて 420px で止める。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator("h2")).toHaveText("5 地域の売上", { timeout: 20_000 });
+  const fiveAlone = await measure();
+  expect(fiveAlone.size).toBe("20px");
+  expect(fiveAlone.height).toBeGreaterThan(400);
+  expect(fiveAlone.height).toBeLessThanOrEqual(421);
+  // 6 行の表も広げる（見出しの下の残りは上限の 460px にほぼ等しい）。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("tbody tr")).toHaveCount(6, { timeout: 20_000 });
+  const six = await measure();
+  expect(six.size).toBe("20px");
+  expect(six.height).toBeGreaterThan(400);
+  expect(six.height).toBeLessThanOrEqual(461);
+  // 7 行の表は従来どおり行を詰め、字も上げない。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator("tbody tr")).toHaveCount(7, { timeout: 20_000 });
+  const seven = await measure();
+  expect(seven.size).toBe("16px");
+  expect(seven.row).toBeLessThan(45);
+  // pptx でも、5〜6 行の表のセルの字は 20px（15pt）、7 行の表は 16px（12pt）。
+  const xmls = await exportSlideXmls(page);
+  const cellSize = (xml: string) =>
+    Number(/<a:rPr[^>]*\bsz="(\d+)"[^>]*>(?:(?!<\/a:r>).)*?<a:t>地域1<\/a:t>/s.exec(xml)?.[1]);
+  expect(xmls.slice(0, 3).map(cellSize)).toEqual([1500, 1500, 1500]);
+  expect(cellSize(xmls[3])).toBe(1200);
+});
+
 test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記がある表は字を上げない", async ({ page }) => {
   const rows = (n: number) =>
     "<table><thead><tr><th>観点</th><th>内容</th></tr></thead><tbody>" +
