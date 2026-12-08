@@ -2732,6 +2732,8 @@ test("縦棒の目標の線は棒と同じ尺度の高さに引き、字は右�
       ["8.0", 100],
     )}</section>`,
     `<section class="layout-content"><h2>カードの中</h2><div class="cols"><div class="card">${targetChart(cols, ["6.0", 100])}</div><div class="card"><p>夜間の比率も上がった。</p></div></div></section>`,
+    `<section class="layout-content"><h2>見出し帯の段</h2><div class="cols"><div><p class="heading-bar">会員数</p>${targetChart(cols, ["6.0", 100])}</div><div><p class="heading-bar">所見</p><p>夜間の比率も上がった。</p></div></div></section>`,
+    `<section class="layout-content"><h2>1 本と目標</h2>${targetChart([["6.0", 100, false]], ["6.0", 100])}</section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
@@ -2771,7 +2773,7 @@ test("縦棒の目標の線は棒と同じ尺度の高さに引き、字は右�
           onBar,
           prev: chart.previousElementSibling ? rect(chart.previousElementSibling) : null,
           valueGround: getComputedStyle(value).backgroundColor,
-          ground: getComputedStyle(chart.closest(".card") ?? chart.closest("section")!).backgroundColor,
+          ground: getComputedStyle(chart.closest(".card, .cols > div") ?? chart.closest("section")!).backgroundColor,
           chart: rect(chart),
           padRight: parseFloat(getComputedStyle(chart).paddingRight),
           target: target ? rect(target) : null,
@@ -2821,6 +2823,7 @@ test("縦棒の目標の線は棒と同じ尺度の高さに引き、字は右�
   expect(c.cols[1].right - c.cols[0].left).toBeLessThan(760);
   expect(Math.abs((c.cols[0].left + c.cols[1].right) / 2 - 640)).toBeLessThan(4);
   expect(Math.abs(c.target!.left - c.cols[0].left)).toBeLessThan(2);
+  expect(Math.abs(c.target!.bottom - c.bars[0].top)).toBeLessThan(2);
   // 本文の最後に置いた 2 本と目標（大きさを中身から決めない囲み）も、潰れずに同じ幅・同じ位置に描く。
   const d = await open(3, "2 本で本文の最後");
   expect(d.cols[1].right - d.cols[0].left).toBeGreaterThan(700);
@@ -2841,7 +2844,17 @@ test("縦棒の目標の線は棒と同じ尺度の高さに引き、字は右�
   const f = await open(6, "カードの中");
   expect(f.ground).not.toBe("rgba(0, 0, 0, 0)");
   expect(f.valueGround).toBe(f.ground);
-  expect(Math.abs(c.target!.bottom - c.bars[0].top)).toBeLessThan(2);
+  expect(Math.abs(f.target!.bottom - f.bars[1].top)).toBeLessThan(2);
+  // 見出し帯で始まる段（淡い地の箱）の中も、箱の地の色で抜く。
+  const h = await open(7, "見出し帯の段");
+  expect(h.ground).not.toBe("rgba(0, 0, 0, 0)");
+  expect(h.valueGround).toBe(h.ground);
+  // 棒が 1 本でも、線は寄せた列の幅に引き、字は列のすぐ右に置く（2 本の幅のまま左右に伸ばさない）。
+  const k = await open(8, "1 本と目標");
+  expect(Math.abs((k.cols[0].left + k.cols[0].right) / 2 - 640)).toBeLessThan(4);
+  expect(Math.abs(k.target!.left - k.cols[0].left)).toBeLessThan(2);
+  expect(k.chart.right - k.cols[0].right).toBeLessThan(110);
+  expect(Math.abs(k.target!.bottom - k.bars[0].top)).toBeLessThan(2);
 
   // pptx: 目標の字は編集できる文字のまま 1 度だけ入り、線はグラフの幅の細い図形になる。
   await filmstrip.nth(0).click();
@@ -2959,4 +2972,25 @@ test("目標の線のある縦棒は、表で値を直す・割合を数値に�
   await expect(dots).toHaveCount(3, { timeout: 10_000 });
   await expect(canvas.locator(".chart-target")).toHaveCount(0);
   for (const [i, h] of [100, 89, 61].entries()) await expect(dots.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+});
+
+test("目標の線の字の値は通貨の記号ごと読み、「割合を数値に合わせる」で棒と目標を同じ尺度に組み直す", async ({ page }) => {
+  const col = (value: string, h: number) =>
+    `<div class="chart-col"><p class="chart-value">${value}<span class="unit">万</span></p><div class="chart-bar h-${h}"></div><p class="chart-label">${h}</p></div>`;
+  await openDeck(page, "chart-target-yen", [
+    `<section class="layout-content"><h2>通貨の目標</h2><div class="chart"><p class="chart-target h-50">目標 ¥8.0<span class="unit">万</span></p>${col("¥3.0", 50)}${col("¥6.0", 100)}${col("¥5.5", 92)}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const figure = page.getByTestId("slide-figure");
+  const bars = canvas.locator(".chart-bar");
+  await expect(bars).toHaveCount(3, { timeout: 20_000 });
+  await expect(async () => {
+    await bars.first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-fit").click();
+  // ¥3.0・¥6.0・¥5.5 と目標 ¥8.0 → 38・75・69 と 100。
+  for (const [i, h] of [38, 75, 69].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+  await expect(canvas.locator(".chart-target")).toHaveClass(/\bh-100\b/);
 });

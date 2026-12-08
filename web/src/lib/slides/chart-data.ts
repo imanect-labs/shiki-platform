@@ -221,14 +221,15 @@ function targetOf(el: Element): Element | null {
   return Array.from(el.children).find((c) => c.classList.contains(CHART_TARGET)) ?? null;
 }
 
-/// 目標の線の字から、値として読む部分。括弧の中（「（前年比 110%）」など）を除いた最後の数字から後ろを読む
-/// （「目標 6.0万」「FY2026 目標 6.0万」なら「6.0万」）。数字が無ければ null。
+/// 目標の線の字から、値として読む部分。括弧の中（「（前年比 110%）」など）を除いた最後の数字から後ろを、
+/// 数字の直前の通貨の記号ごと読む（「目標 6.0万」「FY2026 目標 6.0万」なら「6.0万」、「目標 ¥6.0万」なら「¥6.0万」）。
+/// 数字が無ければ null。
 export function targetValue(label: string): string | null {
   const body = label
     .replace(/[（(][^）)]*[）)]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  const starts = [...body.matchAll(/[.．]?[0-9０-９][0-9０-９,，.．]*/g)];
+  const starts = [...body.matchAll(/[¥￥$＄€£]?[.．]?[0-9０-９][0-9０-９,，.．]*/g)];
   const last = starts[starts.length - 1];
   return last?.index === undefined ? null : body.slice(last.index).trim();
 }

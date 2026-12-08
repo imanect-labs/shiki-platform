@@ -1076,7 +1076,9 @@ ${r} .chart > .chart-target {
 ${each(CHART_STEPS, (n) => `${r} .chart > .chart-target.h-${n} { bottom: calc(var(--chart-max) * ${n / 100} - 1px); }`)}
 ${r} .chart:has(> .chart-target) > .chart-col { position: relative; }
 ${r} .chart:has(> .chart-target) > .chart-col > .chart-value { padding: 0 4px; background: var(--chart-ground, var(--figure-ground)); }
-${r} .card:where(:not(.card-accent)) { --chart-ground: var(--slide-surface); }
+${r} :is(.card:where(:not(.card-accent)), .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)) {
+  --chart-ground: var(--slide-surface);
+}
 ${r} :is(.card-accent, .layout-split > .panel) .chart { --chart-ground: var(--slide-panel); }
 /* 折れ線（連続的な推移）。列の組み方は縦棒と同じで、棒の代わりに点（line-dot）を値の高さに置く。
    点は列の幅いっぱい・高さ 0 の要素で、その中央に円（::after）を描き、次の列の点までの線分（::before）を
@@ -1155,12 +1157,15 @@ ${r} .layout-content > .lead ~ .chart${bodyLast}${textAbove} {
    棒の太さは変えない（3 本以上のグラフと並べても太さがそろう）。段組みの中など本文の直下でないものは、
    もともと列が狭いので変えない。 */
 ${r} .layout-content > .chart:not(:has(> :nth-child(3 of .chart-col))) { grid-auto-columns: minmax(0, ${CHART_PAIR_COL}px); justify-content: center; }
-/* 目標の線のある 2 本は、グラフを 2 列と右の余白の幅にして中央に置く（幅いっぱいのままだと、中央に寄せた 2 本から
+/* 目標の線のある 2 本（1 本も）は、グラフを列と右の余白の幅にして中央に置く（幅いっぱいのままだと、中央に寄せた 2 本から
    離れた左端まで線が伸びる）。左にも右の余白と同じ幅を空け、棒の組をスライドの中央に置く。幅は中身から決めずに
    与える（本文の最後のグラフは大きさを中身から決めない囲み（container-type: size）なので、中身に合わせると潰れる）。 */
 ${r} .layout-content > .chart:has(> .chart-target):not(:has(> :nth-child(3 of .chart-col))) {
   align-self: center; width: ${2 * CHART_PAIR_COL + CHART_TARGET_GUTTER}px; max-width: calc(100% - ${CHART_TARGET_GUTTER}px);
   margin-left: ${CHART_TARGET_GUTTER}px;
+}
+${r} .layout-content > .chart:has(> .chart-target):not(:has(> :nth-child(2 of .chart-col))) {
+  width: ${CHART_PAIR_COL + CHART_TARGET_GUTTER}px;
 }
 /* 構成比（ドーナツ）。各項目は凡例の 1 行（色見本・項目名・値）で、項目の中の片（donut-slice）を左の円に
    重ねて描く。片は円と同じ大きさの輪で、始まりの位置（at-N・前の片の割合の合計）から割合（p-N）の分だけを
