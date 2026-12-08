@@ -43,6 +43,9 @@ export interface SlideTheme {
   panel?: string;
   /// 色面上の文字色。省略時は accentFg。
   panelFg?: string;
+  /// 淡い地に置いた数値（stat-value）の色。省略時はアクセント。"heading" は見出しの色（赤のアクセントは、
+  /// 増えた売上や改善した率まで赤字・悪化の警告に読ませるので、数値は見出しの紺で示す）。色面の上は色面の文字色。
+  stat?: "accent" | "heading";
   /// アクセントの淡色（マーカー・タグの地）。不透明色で持つ（color-mix は pptx で解釈できない）。
   accentSoft: string;
   /// 補助テキスト。
@@ -437,6 +440,8 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const bg = bgOverride ?? "var(--slide-bg)";
   // 地の色を指定したら、その地で読める文字色にする（変数で渡す地は呼び出し側が同じ変数を当てる）。
   const adapt = bgTextVars(theme, bgOverride);
+  // 淡い地に置いた数値の色（指定した地の上では、見出し・アクセントとも読める色へ差し替わる）。
+  const statColor = theme.stat === "heading" ? "var(--slide-heading)" : "var(--slide-accent)";
   // 地を指定した色面のスライド（表紙・章扉・締め・メッセージ）は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
   // 本文の最後の要素か（下端に別に置く注記だけが後ろにあっても最後とみなす）。
@@ -494,7 +499,9 @@ ${root} ${hero} .accent-bar { background: var(--slide-accent); }
 ${root} ${hero} .footnote { color: var(--slide-muted); }`
     : "";
   return `
-${r} { ${themeVars(theme)};${adapt ? ` ${adapt};` : ""} --figure-ground: ${bg}; }
+${r} { ${themeVars(theme)};${adapt ? ` ${adapt};` : ""} --figure-ground: ${bg};
+  /* 色面が差し替える前の文字色（色面の中に置いた淡いカードで戻す）。 */
+  --slide-heading-base: var(--slide-heading); --slide-fg-base: var(--slide-fg); --slide-muted-base: var(--slide-muted); }
 ${r}, ${r} *, ${r} *::before, ${r} *::after { box-sizing: border-box; }
 ${r} {
   position: relative; width: ${SLIDE_WIDTH}px; height: ${SLIDE_HEIGHT}px; overflow: hidden; margin: 0;
@@ -579,8 +586,7 @@ ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.l
 ${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) { color: var(--slide-fg); }${heroTable}
 ${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
 ${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(.lead, p:not([class])) { color: var(--slide-fg); }
-${r} :is(.layout-center, .layout-message) .stat-value { color: var(--slide-panel-fg); }
-${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) .stat-value { color: var(--slide-accent); }
+${bgOverride ? "" : `${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .stat-value { color: var(--slide-panel-fg); }\n`}${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
 ${r} .layout-title h1 { font-size: 72px; line-height: 1.3; margin-bottom: 24px; }
 ${r} .layout-title .lead { font-size: 22px; }
 ${r} .layout-section h1 { font-size: 52px; margin-bottom: 16px; }
@@ -651,6 +657,15 @@ ${r} :is(.layout-split > .panel, .card-accent) {
 }
 ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-split > .panel h3,
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
+/* 色面に直に置いた数値は色面の文字色（アクセントの数値は、アクセントが色面のテーマで地に溶けていた）。 */
+${r} .layout-split > .panel .stat-value { color: var(--slide-panel-fg); }
+/* 色面の中の淡いカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。 */
+${r} .layout-split > .panel .card:where(:not(.card-accent)) {
+  --slide-heading: var(--slide-heading-base); --slide-fg: var(--slide-fg-base); --slide-muted: var(--slide-muted-base); color: var(--slide-fg);
+}
+${r} .layout-split > .panel .card:where(:not(.card-accent)) :is(h1, h2, h3, .eyebrow) { color: var(--slide-heading); }
+${r} .layout-split > .panel .card:where(:not(.card-accent)) .lead { color: var(--slide-fg); }
+${r} .layout-split > .panel .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
 /* 色面の言い切りは本文の見出しより一段大きく（本文側の段落と同じ大きさに見えていた）。 */
 ${r} .layout-split > .panel h2 { font-size: 40px; line-height: 1.4; }
 /* 写真と説明: 左に文、右に写真（本文の余白の内側で、上下いっぱい・枠を埋めて切り抜く）。
@@ -679,6 +694,7 @@ ${r} .layout-cover > .cover-text {
 ${r} .layout-cover > .cover-text h1 { color: #fff; font-size: 52px; line-height: 1.3; margin-bottom: 16px; text-wrap: balance; }
 ${r} .layout-cover > .cover-text .lead { color: rgba(255, 255, 255, 0.86); margin: 0; }
 ${r} .layout-cover > .cover-text .eyebrow { color: #fff; }
+${r} .layout-cover > .cover-text .stat-value { color: #fff; }
 /* 空の画像の枠は描かない（編集キャンバスだけが手がかりを出す）。レイアウトの一覧では見本の絵にする。 */
 ${r} .image-slot { display: none; }
 ${r} .image-slot.sample { display: block; background: linear-gradient(135deg, #b9c4d4, #8d9bb0); }
@@ -748,7 +764,7 @@ ${r} .card:where(:not(.card-accent)) { background: var(--slide-surface); border:
 ${r} :is(.card, .card-accent) > :last-child { margin-bottom: 0; }
 ${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 12px; padding: 24px 28px; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
-${r} .stat-value { font-family: var(--slide-font-heading); font-size: 56px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
+${r} .stat-value { font-family: var(--slide-font-heading); font-size: 56px; font-weight: 800; line-height: 1.1; color: ${statColor}; margin: 0 0 8px; letter-spacing: -0.02em; }
 /* カードの中の数値はカードの幅に応じて下げる。単位は途中で折り返さず、収まらなければ単位ごと次の行へ送る
    （3〜4 枚並びで「万円」が「万」と「円」に割れていた）。 */
 ${r} .card, ${r} .card-accent { container-type: inline-size; }
