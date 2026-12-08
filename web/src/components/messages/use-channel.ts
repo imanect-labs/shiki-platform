@@ -231,7 +231,8 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       setThreadLoading(true);
       getThread(channelId, parentId)
         .then((t) => {
-          if (threadRef.current === parentId) setThread(t);
+          // 取得中に配信で届いた返信・編集を失わないよう、上書きではなく取り込む（新しい版を残す）。
+          if (threadRef.current === parentId) setThread((cur) => t.reduce(upsert, cur));
         })
         .catch((e: unknown) => {
           if (threadRef.current === parentId) setThreadError(e instanceof Error ? e.message : String(e));

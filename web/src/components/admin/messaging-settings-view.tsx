@@ -59,14 +59,18 @@ export function MessagingSettingsView() {
   const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
 
-  const apply = React.useCallback((s: MessagingSettings) => {
+  /// いちばん新しく反映した設定（遅れて終わった名前の解決で、新しい設定の base を古い値で戻さない）。
+  const latest = React.useRef<MessagingSettings | null>(null);
+  /// `sent` は保存で送った下書き。保存中に書き換えられていたら、その書きかけを残す。
+  const apply = React.useCallback((s: MessagingSettings, sent?: Draft) => {
+    latest.current = s;
     setSettings(s);
     const d = draftOf(s);
     setBase(d);
-    setDraft(d);
+    setDraft((cur) => (sent && cur && !same(cur, sent) ? cur : d));
     // 承認者の表示名を引いてから作り直す（id のまま見せる時間を短くする）。
     void resolveUserNames(s.access_approvers).then((learned) => {
-      if (!learned) return;
+      if (!learned || latest.current !== s) return;
       const named = draftOf(s);
       setBase(named);
       setDraft((cur) => (cur && same(cur, d) ? named : cur));
@@ -75,7 +79,7 @@ export function MessagingSettingsView() {
 
   const load = React.useCallback(() => {
     getMessagingSettings()
-      .then(apply)
+      .then((s) => apply(s))
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   }, [apply]);
   React.useEffect(load, [load]);
@@ -106,6 +110,7 @@ export function MessagingSettingsView() {
     setSaving(true);
     try {
       const v = draft.retention.trim();
+      const sent = draft;
       apply(
         await putMessagingSettings({
           ...settings,
@@ -114,6 +119,7 @@ export function MessagingSettingsView() {
           access_approvers: draft.approvers.map((u) => u.id),
           rev: settings.rev,
         }),
+        sent,
       );
       toast({ title: "メッセージの設定を保存しました" });
     } catch (e) {

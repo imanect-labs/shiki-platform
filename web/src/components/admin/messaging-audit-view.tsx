@@ -231,6 +231,8 @@ export function MessagingAuditView() {
   const [messages, setMessages] = React.useState<AdminMessage[] | null>(null);
   const [readState, setReadState] = React.useState<"idle" | "loading" | "forbidden" | "error">("idle");
   const [readError, setReadError] = React.useState<string | null>(null);
+  /// 表示中の発言を取った条件（エクスポートは画面に出ている範囲と同じものにする・入力欄の未適用の値は使わない）。
+  const [applied, setApplied] = React.useState<{ id: string; from: string; until: string } | null>(null);
   const [requestsKey, setRequestsKey] = React.useState(0);
   const [, setNamesTick] = React.useState(0);
   const allNames = React.useRef(new Map<string, string>());
@@ -262,6 +264,7 @@ export function MessagingAuditView() {
       // 期間が不正でも、前の取得は無効にして表示を空にする（古い応答を新しい選択の下に出さない）。
       const seq = ++readSeq.current;
       const r = rangeOf(from, until);
+      setApplied(null);
       if (!r) {
         setMessages(null);
         setReadState("idle");
@@ -274,6 +277,7 @@ export function MessagingAuditView() {
         const list = await auditMessages(c.id, r.from, r.until);
         if (seq !== readSeq.current) return;
         setMessages(list);
+        setApplied({ id: c.id, ...r });
         setReadState("idle");
         const users = new Set<string>();
         const roles = new Set<string>();
@@ -383,9 +387,9 @@ export function MessagingAuditView() {
                   }
                   description="発言の期間を選んで表示します（端末の日付・終了日を含む）。"
                   actions={
-                    range && readState === "idle" && messages ? (
+                    applied && applied.id === selected.id && readState === "idle" && messages ? (
                       <Button asChild size="sm" variant="outline">
-                        <a href={auditExportUrl(selected.id, range.from, range.until)} download>
+                        <a href={auditExportUrl(applied.id, applied.from, applied.until)} download>
                           <Download className="size-3.5" aria-hidden />
                           エクスポート（JSON）
                         </a>

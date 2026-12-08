@@ -108,7 +108,8 @@ export function AgentProfileSettingsView() {
     }
     setSaving("icon");
     try {
-      apply(await setAgentIcon(file));
+      // 名前の欄は書きかけのことがあるので、アイコンの変更では上書きしない。
+      setProfile(await setAgentIcon(file));
       setVersion(Date.now());
       toast({ title: "アイコンを変更しました" });
     } catch (e) {
@@ -125,7 +126,7 @@ export function AgentProfileSettingsView() {
   const removeIcon = async () => {
     setSaving("remove");
     try {
-      apply(await deleteAgentIcon());
+      setProfile(await deleteAgentIcon());
       setVersion(Date.now());
     } catch (e) {
       toast({ title: "外せませんでした", description: e instanceof Error ? e.message : String(e), variant: "destructive" });

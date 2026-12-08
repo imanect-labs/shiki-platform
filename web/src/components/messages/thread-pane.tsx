@@ -41,12 +41,16 @@ export function ThreadPane({
   const [root, ...replies] = items;
   const replyCount = replies.length;
 
-  // 返信が増えたら最下部へ寄せる。上へ遡って読んでいる間は追わない。
+  // 返信が増えたら最下部へ寄せる。上へ遡って読んでいる間は追わない。最下部の近くにいたかは、返信が
+  // 足される前（スクロールしたとき）に覚えておく（足した後に測ると、長い返信 1 件で「離れた」と誤る）。
+  const stick = React.useRef(true);
+  const onScroll = React.useCallback(() => {
+    const el = scroller.current;
+    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+  }, []);
   React.useEffect(() => {
     const el = scroller.current;
-    if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
-    if (nearBottom) el.scrollTop = el.scrollHeight;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [replyCount, agentReplies.length]);
 
   React.useEffect(() => {
@@ -81,7 +85,7 @@ export function ThreadPane({
         </button>
       </header>
 
-      <div ref={scroller} className="scrollbar-subtle min-h-0 flex-1 overflow-y-auto">
+      <div ref={scroller} onScroll={onScroll} className="scrollbar-subtle min-h-0 flex-1 overflow-y-auto">
         {loading && !root ? (
           <div className="flex items-center justify-center gap-2 py-10 text-[12.5px] text-muted-foreground" aria-busy="true">
             <Loader2 className="size-4 animate-spin" aria-hidden />

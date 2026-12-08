@@ -85,7 +85,8 @@ export function CreateChannelDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    // 作成中は閉じさせない（閉じて開き直した後に、遅れて届いた完了が新しいダイアログを閉じないように）。
+    <Dialog open={open} onOpenChange={(o) => (saving ? undefined : onOpenChange(o))}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-[520px]">
         <DialogHeader>
           <DialogTitle>チャンネルを作成</DialogTitle>
@@ -186,7 +187,7 @@ export function CreateChannelDialog({
           ) : null}
 
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="ghost" disabled={saving} onClick={() => onOpenChange(false)}>
               キャンセル
             </Button>
             <Button type="submit" disabled={!valid} loading={saving}>

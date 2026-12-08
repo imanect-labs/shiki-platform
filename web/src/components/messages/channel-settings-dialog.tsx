@@ -163,13 +163,13 @@ export function ChannelSettingsDialog({
                   <label htmlFor="cs-name" className="text-[12.5px] font-medium">
                     名前
                   </label>
-                  <Input id="cs-name" value={name} onChange={(e) => setName(e.target.value)} disabled={!admin} maxLength={80} />
+                  <Input id="cs-name" value={name} onChange={(e) => setName(e.target.value)} disabled={!admin || saving} maxLength={80} />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="cs-topic" className="text-[12.5px] font-medium">
                     トピック
                   </label>
-                  <Input id="cs-topic" value={topic} onChange={(e) => setTopic(e.target.value)} disabled={!admin} maxLength={250} />
+                  <Input id="cs-topic" value={topic} onChange={(e) => setTopic(e.target.value)} disabled={!admin || saving} maxLength={250} />
                 </div>
                 {aboutError ? (
                   <p className="text-[12.5px] text-destructive" role="alert">
@@ -385,7 +385,8 @@ export function ChannelSettingsDialog({
                         "notify",
                         async () => {
                           await setNotify(channel.id, n.value);
-                          onChannelChanged({ ...channel, notify: n.value });
+                          // 押した時点の channel を写すと、その間の変更（名前・アーカイブ）を古い値で戻すので、読み直させる。
+                          onChannelChanged();
                         },
                         "変更できませんでした",
                       )

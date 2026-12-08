@@ -42,15 +42,21 @@ export function AccessRequestList({
   const [busy, setBusy] = React.useState<string | null>(null);
   const [, setNamesTick] = React.useState(0);
 
+  /// 一覧の取得の世代。承認・却下の後に、それより前に始めた取得の結果で戻さない。
+  const gen = React.useRef(0);
   const load = React.useCallback(() => {
+    const g = ++gen.current;
     listAccessRequests()
       .then((r) => {
+        if (g !== gen.current) return;
         setItems(r);
         setError(null);
         const ids = r.flatMap((g) => [g.requester, g.approver ?? ""]).filter(Boolean);
         void resolveUserNames(ids).then((learned) => learned && setNamesTick((n) => n + 1));
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => {
+        if (g === gen.current) setError(e instanceof Error ? e.message : String(e));
+      });
   }, []);
   React.useEffect(load, [load, refreshKey]);
 
@@ -58,6 +64,7 @@ export function AccessRequestList({
     setBusy(key);
     try {
       const g = await fn();
+      gen.current++;
       setItems((prev) => prev?.map((x) => (x.id === g.id ? g : x)) ?? prev);
       toast({ title: done });
     } catch (e) {

@@ -90,7 +90,9 @@ export function MessagesWorkspace() {
   const [firstUnreadId, setFirstUnreadId] = React.useState<string | null>(null);
   const unreadMentions = useUnreadMentions();
   const scroller = React.useRef<HTMLDivElement>(null);
-  const sentinel = React.useRef<HTMLDivElement>(null);
+  /// 履歴の読み足しの目印。検索・メンションの画面から戻ると作り直されるので、ref ではなく state で持ち、
+  /// 作り直されたら観測し直す。
+  const [sentinel, setSentinel] = React.useState<HTMLDivElement | null>(null);
 
   const go = React.useCallback(
     (next: { c?: string | null; t?: string | null; v?: SideView }) => {
@@ -236,7 +238,7 @@ export function MessagesWorkspace() {
     }
   }, [firstId]);
   React.useEffect(() => {
-    const el = sentinel.current;
+    const el = sentinel;
     const root = scroller.current;
     if (!el || !root || !hasMore) return;
     const io = new IntersectionObserver(
@@ -250,7 +252,7 @@ export function MessagesWorkspace() {
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [hasMore, loadingOlder, loadOlder]);
+  }, [sentinel, hasMore, loadingOlder, loadOlder]);
 
   // メンションの表記に使う名前（参加者・書き手・ディレクトリ・ロール）。
   React.useEffect(() => {
@@ -579,7 +581,7 @@ export function MessagesWorkspace() {
           ) : (
             // 発言が少ないときも最新が下端に貼り付くよう、下寄せで積む。
             <div className="flex min-h-full flex-col justify-end">
-              <div ref={sentinel} aria-hidden className="h-px" />
+              <div ref={setSentinel} aria-hidden className="h-px" />
               {ch.loadingOlder ? (
                 <div className="flex items-center justify-center gap-2 py-2 text-[12px] text-muted-foreground">
                   <Loader2 className="size-3.5 animate-spin" aria-hidden />

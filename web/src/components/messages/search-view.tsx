@@ -52,6 +52,7 @@ export function SearchView({
     if (!needle) {
       setHits(null);
       setError(null);
+      setLoading(false);
       return;
     }
     let active = true;
