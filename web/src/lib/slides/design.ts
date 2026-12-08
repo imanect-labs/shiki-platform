@@ -618,6 +618,17 @@ ${r} .layout-content > .eyebrow:is(:first-child, h2 + *), ${r} .layout-message >
 /* 色面の上のラベルは、縦棒も色面の文字色にする（アクセント色では地に沈んだ）。 */
 ${r} :is(.layout-center, .layout-message) .eyebrow, ${r} .layout-message > .eyebrow:first-child { border-left-color: var(--slide-panel-fg); }
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
+/* 中央寄せは子を中身の幅に縮める。カード（幅のコンテナ）・幅 0 から割り付ける段組や図（列が minmax(0, 1fr)、段が
+   flex-basis: 0、棒が %）は中身の幅が 0 になり、カードは左右の余白の幅（56px）まで潰れて字が 1 字ずつ折り返し、数値も
+   0px、図は棒が消えて項目名がくっついていた。段組と図は本文の幅いっぱいに取り、単独のカード（div に包んだものも）は
+   読める幅（640px）で中央に置く。 */
+${r} .layout-center > :is(.cols, .chart, .hbars, .steps.row, .gantt) { align-self: stretch; }
+${r} .layout-center > :is(.card, .card-accent, div:not(.cols):has(> :is(.card, .card-accent))) { width: min(100%, 640px); }
+/* カード・段組の前は、本文のスライドの見出しの下と同じく 32px 空ける（中央寄せの見出しやリードの下はリード向けの
+   16〜24px で、カードの箱が詰まって見えた）。:has() の中に :has() は書けないので、div に包んだカードは子の結合子で拾う。
+   カードを縦に重ねたときは、隣のカードどうしの間（16px）にする。 */
+${r} .layout-center > :has(+ :is(.cols, .card, .card-accent), + div > :is(.card, .card-accent)) { margin-bottom: 32px; }
+${r} .layout-center > :is(.card, .card-accent):has(+ :is(.card, .card-accent)) { margin-bottom: 16px; }
 /* 締めの補足は下の段ほど弱く（リードの後ろの地の文がリードより明るく見えていた）。 */
 ${r} .layout-center > .lead ~ p:not([class]) { font-size: 16px; color: var(--slide-hero-faint); }
 ${r} .layout-message > .cols { gap: 64px; align-items: center; }
@@ -705,10 +716,10 @@ ${colsBox.map((sel) => `${sel.replace(':is([data-fit="1"], [data-fit="2"])', '[d
    数値をカードの中ほどに置く（下に寄せたままだと札との間だけが空いた）。札の行数がカードごとに違うと、数値の高さは
    その差の半分だけずれる（下に寄せる組みでは揃っていた）。札が折り返すのは幅の狭い 4 枚並びの長い札に限られるので、中ほどに置く方を取る。 */
 ${boxedCols.join(", ")} { flex: 0 1 340px; }
-/* 文だけのカード（数値も見出し帯も持たない）の段は 240px を目安にする（340px まで伸ばすと、1〜2 行の文の下に
-   カードの 6 割が空き、空の箱に見えた）。文が長ければ中身の高さまで伸びる。余白は変えない（このカードの文の量は見積もらないので、
-   余白を広げると、長い文のカードが下端や注記に食い込む）。数値のカードは数値を中ほどに置き、見出し帯の箱は帯と箇条で埋まるので、340px のまま。 */
-${boxedCols.map((sel) => `${sel}:not(:has(> * > :is(.stat-value, .heading-bar)))`).join(", ")} { flex-basis: 240px; }
+/* 数値の無い段（文のカード・見出し帯の箱）は 240px を目安にする（340px まで伸ばすと、1〜2 行の文や 2 項目の箇条の下に
+   箱の 4〜6 割が空き、空の箱に見えた）。文や箇条が長ければ中身の高さまで伸びる。余白は変えない（この箱の文の量は見積もらないので、
+   余白を広げると、長い文の箱が下端や注記に食い込む）。数値のカードは数値を中ほどに置くので、340px のまま。 */
+${boxedCols.map((sel) => `${sel}:not(:has(> * > .stat-value))`).join(", ")} { flex-basis: 240px; }
 ${boxedCols
   .flatMap((sel) => [
     `${sel} > :has(> .stat-value) > .stat-value ~ :not(.stat-label):not(:has(~ :not(.stat-label)))`,
@@ -1210,6 +1221,11 @@ ${r} .gantt-bar {
   font-size: 14px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-heading); }
+/* 同じ行で、ある帯が終わった次の列から次の帯が始まるとき（設計→試行→展開のような段階）は、後ろの帯の頭を 4px 空ける
+   （続く帯が 1 本の帯に溶け、段階の区切りが見えなかった）。HTML の並びではなく列で選ぶので、列を空けた帯・重ねた帯・
+   後ろに書いた左の帯は目盛りの区切りとそろえたまま。空けた分だけ左の余白を詰め、字の入る幅と字の位置は変えない
+   （幅が減ると「10月末」のような 1 列の帯の字が「…」で切れた）。描いた矩形をそのまま pptx に写すので、間は pptx にも出る。 */
+${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: 8px; }`)}
 /* 行の少ない工程表が本文の最後（か結論の帯の前）なら、表と同じく見出しの下の残りの高さへ行を広げる（3 行の工程表の下に
    160px ほど空いていた）。帯は行の上下の中央に置いたまま、行だけを高くする。目盛りの行は高くしない。
    行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px（目盛りの行は 40px）までにする。

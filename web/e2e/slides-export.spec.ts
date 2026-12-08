@@ -468,7 +468,7 @@ test("縦に並べた手順だけ（結論の帯が続いてもよい）の本�
   expect(sizeOf(xmls[0], "短い説明1")).toBeGreaterThan(sizeOf(xmls[2], "承認経路や権限設定"));
 });
 
-test("カード・見出し帯の段組は、本文の最後か結論の帯だけが続くなら残りの高さを使い、数値はカードの中ほどに置く（文だけのカードは 240px を目安。pptx も同じ高さ）", async ({
+test("カード・見出し帯の段組は、本文の最後か結論の帯だけが続くなら残りの高さを使い、数値はカードの中ほどに置く（数値の無い箱は 240px を目安。pptx も同じ高さ）", async ({
   page,
 }) => {
   const stats =
@@ -499,6 +499,7 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     `<section class="layout-content"><h2>件数</h2><p class="lead">混ざる地の文</p>${mixed(3)}<p>段の後ろに続く文</p></section>`,
     `<section class="layout-content"><h2>予算</h2><p class="lead">文のカード</p><div class="cols">${'<div class="card"><h3>承認事項</h3><p>総額2億円の計画検証と設計。</p></div>'.repeat(2)}</div><p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>予算</h2><p class="lead">長い文のカード</p><div class="cols">${`<div class="card"><h3>承認事項</h3>${"<p>営業5名の増員と給与ソフト連携の強化に向けて、総額2億円の計画を検証し設計する。</p>".repeat(3)}</div>`.repeat(2)}</div></section>`,
+    `<section class="layout-content"><h2>提出と保管</h2><p class="lead">帯と文だけの箱</p><div class="cols">${["提出", "保管"].map((t) => `<div class="card"><p class="heading-bar">${t}</p><p>領収書を撮影して提出します。</p><p class="tag">撮影データ</p></div>`).join("")}</div><p class="takeaway">結論の帯</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -549,11 +550,6 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     .first()
     .evaluate((v) => [getComputedStyle(v).fontWeight, getComputedStyle(v.querySelector(".unit")!).fontWeight]);
   expect(weights).toEqual(["600", "600"]);
-  // 見出し帯の箱の段も、帯が続くとき同じく伸びる。
-  await filmstrip.nth(1).click();
-  await expect(canvas.locator(".lead")).toHaveText("帯の文", { timeout: 20_000 });
-  expect((await box(".cols > div")).height).toBeGreaterThan(285);
-  expect((await box(".takeaway")).bottom).toBeGreaterThan(610);
   // 本文の最後に置いたカードは 340px まで伸びる。
   await filmstrip.nth(2).click();
   await expect(canvas.locator(".lead")).toHaveText("最後の文", { timeout: 20_000 });
@@ -597,6 +593,19 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   expect(textCard.height).toBeLessThan(250);
   expect(Math.abs(textCard.top - card.top)).toBeLessThan(1);
   expect((await box(".takeaway")).top - textCard.bottom).toBeGreaterThanOrEqual(47);
+  // 見出し帯の箱も、文だけのカードと同じく 240px を目安にする（340px まで伸ばすと、1 行の文と札や、2 項目の箇条の下に
+  // 箱の 4〜6 割が空いた）。カードの箱（帯と文・札）と、地の無い段の箱（帯と文・箇条）の両方で確かめる。
+  for (const [i, lead, selector] of [
+    [9, "帯と文だけの箱", ".card"],
+    [1, "帯の文", ".cols > div"],
+  ] as const) {
+    await filmstrip.nth(i).click();
+    await expect(canvas.locator(".lead")).toHaveText(lead, { timeout: 20_000 });
+    const barBox = await box(selector);
+    expect(barBox.height).toBeGreaterThan(236);
+    expect(barBox.height).toBeLessThan(250);
+    expect(Math.abs(barBox.top - card.top)).toBeLessThan(1);
+  }
   // 文の長いカードは中身の高さまで伸び、文はカードの中に収まる（余白は従来の 24px）。
   await filmstrip.nth(8).click();
   await expect(canvas.locator(".lead")).toHaveText("長い文のカード", { timeout: 20_000 });
@@ -1107,6 +1116,80 @@ test("色面のカードの先頭の見出し帯は、カードの色面のま�
   expect(alone.line).toBe("1px");
 });
 
+test("中央寄せのスライドに置いたカード・図は、潰れず読める幅で描き、前の要素から本文のスライドと同じだけ離す", async ({ page }) => {
+  const card = (cls: string, title: string, body: string) => `<div class="${cls}"><h3>${title}</h3><p>${body}</p></div>`;
+  await openDeck(page, "center-card", [
+    '<section class="layout-center"><h2>持ち出しは確認されなかった</h2><div class="card"><p class="stat-value">0<span class="unit">件</span></p><p class="stat-label">確認された持ち出し</p><p>外部調査会社の報告</p></div></section>',
+    `<section class="layout-center"><h2>判断をお願いしたい 2 点</h2><div class="cols">${card("card", "外部委託の予算", "年間 1,500 万円。")}${card("card-accent", "通知の範囲", "52 社か 9 社か。")}</div></section>`,
+    `<section class="layout-center"><h1>まとめ</h1>${card("card", "原因", "添付を開いた。")}${card("card-accent", "対策", "訓練を年 4 回にする。")}</section>`,
+    `<section class="layout-center"><h2>次の一手</h2><p class="lead">来週の役員会で決める。</p><div>${card("card", "決めること", "予算の上限。")}</div></section>`,
+    '<section class="layout-center"><h2>開封率は下がった</h2><div class="hbars"><div class="hbar"><p class="hbar-label">訓練前</p><div class="hbar-fill w-100"></div><p class="hbar-value">32<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">訓練後</p><div class="hbar-fill w-35"></div><p class="hbar-value">11<span class="unit">%</span></p></div></div></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const open = async (n: number, only: string) => {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(n).click();
+    await expect(canvas.locator(only)).toHaveCount(1, { timeout: 20_000 });
+  };
+  /// カードごとの、スライドの座標（px。編集画面は縮めて描くので、スライドの幅 1280 に直す）での幅と、前の要素（段組や
+  /// div に包んだカードは、包んだ箱の前の要素）の下端からの間、数値の字の大きさ、本文の行の数。
+  const cards = () =>
+    canvas.locator("section :is(.card, .card-accent)").evaluateAll((els) =>
+      els.map((el) => {
+        const section = el.closest("section")!;
+        const k = section.getBoundingClientRect().width / 1280;
+        const box = el.getBoundingClientRect();
+        const outer = el.parentElement === section ? el : el.parentElement!;
+        const prev = outer.previousElementSibling!.getBoundingClientRect();
+        // 行の数は字の範囲の高さで数える（数値のカードでは段落が縦に伸びる）。
+        const text = el.querySelector("p:not([class])")!;
+        const lineHeight = parseFloat(getComputedStyle(text).lineHeight);
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const stat = el.querySelector(".stat-value");
+        return {
+          width: box.width / k,
+          gap: (outer.getBoundingClientRect().top - prev.bottom) / k,
+          stat: stat ? parseFloat(getComputedStyle(stat).fontSize) : null,
+          lines: Math.round(range.getBoundingClientRect().height / k / lineHeight),
+        };
+      }),
+    );
+  // カードを直接置くと、中身の幅に縮めて左右の余白の幅（56px）まで潰れ、字が 1 字ずつ折り返して数値も 0px になっていた。
+  await expect(canvas.locator(".layout-center .card .stat-value")).toHaveCount(1, { timeout: 20_000 });
+  const [alone] = await cards();
+  expect(alone.width).toBeGreaterThan(600);
+  expect(alone.stat).toBeGreaterThan(48);
+  expect(alone.lines).toBe(1);
+  expect(Math.abs(alone.gap - 32)).toBeLessThanOrEqual(1);
+  // 段組に包んでも同じく潰れていた。段組は本文の幅いっぱいに取る。
+  await open(1, ".layout-center > .cols");
+  for (const c of await cards()) {
+    expect(c.width).toBeGreaterThan(480);
+    expect(c.lines).toBe(1);
+    expect(Math.abs(c.gap - 32)).toBeLessThanOrEqual(1);
+  }
+  // 見出しが h1 でも間は 32px。縦に重ねたカードは、くっつけず 16px 離す。
+  await open(2, ".layout-center > h1");
+  const [first, second] = await cards();
+  expect(first.width).toBeGreaterThan(600);
+  expect(second.width).toBeGreaterThan(600);
+  expect(Math.abs(first.gap - 32)).toBeLessThanOrEqual(1);
+  expect(Math.abs(second.gap - 16)).toBeLessThanOrEqual(1);
+  // div に包んだカードも潰さない。リードの後ろでも 32px 離す。
+  await open(3, ".layout-center > .lead");
+  const [wrapped] = await cards();
+  expect(wrapped.width).toBeGreaterThan(600);
+  expect(wrapped.lines).toBe(1);
+  expect(Math.abs(wrapped.gap - 32)).toBeLessThanOrEqual(1);
+  // 図も同じく縮んで、横棒が幅 0 で消えていた。本文の幅いっぱいに取る。
+  await open(4, ".layout-center > .hbars");
+  const bars = await canvas.locator(".layout-center .hbar-fill").evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().width / (el.closest("section")!.getBoundingClientRect().width / 1280)),
+  );
+  expect(bars[0]).toBeGreaterThan(400);
+  expect(bars[1]).toBeGreaterThan(100);
+});
+
 test("色面のカードを「card card-accent」と重ねて書いても、色面のカードと同じに描く（淡い縁が残らず、数値が地に溶けない）", async ({ page }) => {
   const bars = (cls: string) =>
     `<section class="layout-content"><h2>決めてほしいこと</h2><div class="cols">` +
@@ -1483,14 +1566,18 @@ test("和文の本文は文節の途中で折らず、リード文は最後の�
   expect(para).not.toContain("<a:br/>");
 });
 
-test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない", async ({ page }) => {
+test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない（続く帯は区切りを見せる）", async ({ page }) => {
   const row = (label: string, bar: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${bar}</div>`;
   await openDeck(page, "gantt-cols", [
     // 1カ月 = 1 列の 6 列。最後の帯は span を書かない（span-1 と同じ）。
-    `<section class="layout-content"><h2>半年</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">4〜6月</p><p class="from-4 span-3">7〜9月</p></div>${row("設計", '<p class="gantt-bar from-1 span-2">4〜5月</p>')}${row("展開", '<p class="gantt-bar from-6">9月</p>')}</div><div class="gantt">${row("準備", '<p class="gantt-bar from-1 span-2">2週</p>')}${row("公開", '<p class="gantt-bar from-3">1週</p>')}</div></section>`,
+    `<section class="layout-content"><h2>半年</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">4〜6月</p><p class="from-4 span-3">7〜9月</p></div>${row("設計", '<p class="gantt-bar from-1 span-2">4〜5月</p>')}${row("展開", '<p class="gantt-bar from-6">9月</p>')}</div><div class="gantt">${row("準備", '<p class="gantt-bar from-1 span-2">2週</p>')}${row("公開", '<p class="gantt-bar from-3">1週</p>')}</div>` +
+      `<div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-2">Q1</p><p class="from-3 span-2">Q2</p><p class="from-5 span-2">Q3</p></div>` +
+      `${row("応答", '<p class="gantt-bar from-1 span-2">設計</p><p class="gantt-bar from-3 span-2">試行</p><p class="gantt-bar from-5 span-2">展開</p>')}` +
+      // 列を空けた帯と、左の帯を後ろに書いた行。
+      `${row("間", '<p class="gantt-bar from-1 span-2">準備</p><p class="gantt-bar from-5 span-2">公開</p>')}${row("逆", '<p class="gantt-bar from-3 span-2">後</p><p class="gantt-bar from-1 span-2">先</p>')}</div></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
-  const scale = canvas.locator(".gantt-scale");
+  const scale = canvas.locator(".gantt-scale").first();
   await expect(scale).toBeVisible({ timeout: 20_000 });
   const box = async (sel: string) => (await canvas.locator(sel).first().boundingBox())!;
   const rowBox = await box(".gantt-scale");
@@ -1512,6 +1599,45 @@ test("工程表は最も右で終わるセルまでを幅いっぱいに描き�
   );
   expect(Math.abs(b.x + b.width - (row2.x + row2.width))).toBeLessThan(2);
   expect(Math.abs(a.width / b.width - 2)).toBeLessThan(0.05);
+
+  // 同じ行で続く帯（設計→試行→展開）は、後ろの帯の頭を空けて区切りを見せる（続く帯が 1 本の帯に溶けていた）。
+  // 行の最初の帯は目盛りの区切りとそろえたまま、最後の帯は右端まで届く。
+  const third = canvas.locator(".gantt").nth(2);
+  const [scale3, ...phases] = await Promise.all(
+    [third.locator(".gantt-scale > .from-1"), ...[1, 3, 5].map((n) => third.locator(".gantt-row").nth(1).locator(`.gantt-bar.from-${n}`))].map(
+      async (l) => (await l.boundingBox())!,
+    ),
+  );
+  // 編集面はスライドを縮めて描くので、1280px の幅に直して測る。
+  const k = (await box("section")).width / 1280;
+  expect(Math.abs(phases[0].x - scale3.x) / k).toBeLessThan(1);
+  for (const [prev, next] of [
+    [phases[0], phases[1]],
+    [phases[1], phases[2]],
+  ])
+    expect((next.x - (prev.x + prev.width)) / k).toBeGreaterThan(3);
+  const row3 = (await third.locator(".gantt-row").nth(1).boundingBox())!;
+  expect(Math.abs(phases[2].x + phases[2].width - (row3.x + row3.width))).toBeLessThan(2);
+  // 空けた帯も字の入る幅は変えない（幅が減ると、1 列の帯の短い字が「…」で切れた）。
+  const inner = await third
+    .locator(".gantt-row")
+    .nth(1)
+    .locator(".gantt-bar")
+    .evaluateAll((els) =>
+      els.map((el) => {
+        const style = getComputedStyle(el);
+        return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      }),
+    );
+  expect(Math.abs(inner[1] - inner[0])).toBeLessThan(1);
+  // 列を空けた帯と、後ろに書いた左の帯は空けず、目盛りの区切りにそろえる（HTML の並びでは選ばない）。
+  const [scale5, gapped, before] = await Promise.all(
+    [third.locator(".gantt-scale > .from-5"), third.locator(".gantt-row").nth(2).locator(".from-5"), third.locator(".gantt-row").nth(3).locator(".from-1")].map(
+      async (l) => (await l.boundingBox())!,
+    ),
+  );
+  expect(Math.abs(gapped.x - scale5.x) / k).toBeLessThan(1);
+  expect(Math.abs(before.x - scale3.x) / k).toBeLessThan(1);
 });
 
 test("行の少ない工程表は、本文の最後か結論の帯の前なら残りの高さへ行を広げ、行の多い工程表は従来の高さのまま", async ({ page }) => {
