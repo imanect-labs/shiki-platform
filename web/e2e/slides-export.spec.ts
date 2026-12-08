@@ -1310,6 +1310,9 @@ test("値の列がすべて数値の表は列を等分し、左右分割の本�
     '<section class="layout-content"><h2>地域別の売上</h2><table>' +
       head('<th class="num">3年目</th>') +
       '<tbody><tr><td colspan="4">国内</td></tr><tr><td>売上高</td><td class="num">2億円</td><td class="num">5億円</td><td>—</td></tr></tbody></table></section>',
+    '<section class="layout-split"><div class="panel"><h2>費用の内訳</h2></div><div><table>' +
+      head("<th>備考</th>") +
+      '<tbody><tr><td>広告費</td><td class="num">1億円</td><td class="num">2億円</td><td>初年度</td></tr></tbody></table></div></section>',
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const widths = () => canvas.locator("thead th").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
@@ -1322,8 +1325,11 @@ test("値の列がすべて数値の表は列を等分し、左右分割の本�
   // 数値の後ろに文の列が続く表は、これまでどおり途中の数値の列を狭く取る。
   await filmstrip.nth(1).click();
   await expect(canvas.locator("thead th").last()).toHaveText("備考", { timeout: 20_000 });
-  const [, n1, , memo] = await widths();
+  const mixed = await widths();
+  const [label, n1, , memo] = mixed;
   expect(n1).toBeLessThan(memo * 0.6);
+  // 途中に数値の列がある表は、行の見出しの列も既定の 26% から 20% に狭める（短い見出しの右が空かない）。
+  expect(label / mixed.reduce((a, b) => a + b, 0)).toBeCloseTo(0.2, 2);
   // 右寄せの数値の後ろの文の列は、数値の右端から 44px 以上離れて始まる（数値が後ろの文の頭に付かない）。
   const gap = await canvas.locator("tbody tr").first().evaluate((tr) => {
     const cells = [...tr.children];
@@ -1362,6 +1368,11 @@ test("値の列がすべて数値の表は列を等分し、左右分割の本�
   await expect(canvas.locator("h2")).toHaveText("地域別の売上", { timeout: 20_000 });
   const [, y1, , y3] = await widths();
   expect(Math.abs(y1 - y3)).toBeLessThan(2);
+  // 左右分割の段の中の細い表は、行の見出しの列を既定の 26% のままにする（狭めると短い見出しまで折れる）。
+  await filmstrip.nth(5).click();
+  await expect(canvas.locator(".layout-split thead th").last()).toHaveText("備考", { timeout: 20_000 });
+  const narrow = await widths();
+  expect(narrow[0] / narrow.reduce((a, b) => a + b, 0)).toBeCloseTo(0.26, 2);
 });
 
 test("比較表の accent の行は行全体を淡い地と太字で強調し、地を表の外へ伸ばす（色面のスライドでも読め、pptx にも写る）", async ({ page }) => {
