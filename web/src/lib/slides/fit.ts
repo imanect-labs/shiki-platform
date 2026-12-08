@@ -436,13 +436,22 @@ function contentColumnStepsFit(section: Element, kids: Element[], head: { h: num
   return head.h + total + band <= contentLimit(section) ? 1 : 0;
 }
 
-/// 表の行（tr）の、見積もれるセル（th・td で文だけを持ち、行や列をまたがない）。見積もれなければ null。
+/// セルがまたぐ列の数（colspan。無ければ 1）。1〜99 の整数（前後の ASCII の空白だけ許す。ブラウザは和文の空白や NBSP を
+/// 読み飛ばさず 1 列として描くので、それらを含む値は見積もらない）でなければ null。
+function colSpan(cell: Element): number | null {
+  const raw = cell.getAttribute("colspan");
+  if (raw === null) return 1;
+  const m = /^[\t\n\f\r ]*([1-9]\d?)[\t\n\f\r ]*$/.exec(raw);
+  return m ? Number(m[1]) : null;
+}
+
+/// 表の行（tr）の、見積もれるセル（th・td で文だけを持ち、行をまたがない。列は colspan でまたいでよい）。見積もれなければ null。
 function tableCells(row: Element): Element[] | null {
   if (row.tagName !== "TR") return null;
   const cells = Array.from(row.children);
   for (const cell of cells) {
     if (cell.tagName !== "TH" && cell.tagName !== "TD") return null;
-    if (cell.hasAttribute("rowspan") || cell.hasAttribute("colspan")) return null;
+    if (cell.hasAttribute("rowspan") || colSpan(cell) === null) return null;
     if (inlineText(cell) === null) return null;
   }
   return cells;
@@ -470,7 +479,7 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
 }
 
 /// 本文スライドの、本文の最後か結論の帯の前に置いた短い表（本文の行が 4 行まで）の字を大きくしてよいか。
-/// こうした表は行を残りの高さ（3 行まで 300px・4 行 360px が上限）へ広げるので、行が少ないと 16px の字が広い行の中に
+/// こうした表は行を残りの高さ（2 行まで 220px・3 行 300px・4 行 360px が上限）へ広げるので、行が少ないと 16px の字が広い行の中に
 /// 小さく浮いて見えた。字を上げても表がその上限と下端に収まると見積もれたときだけ、一段（18px）・二段（20px）大きくする。
 function contentTableFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
   const rest = kids.slice(head.next);
@@ -492,21 +501,34 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
     if (!cells) return 0;
     rows.push(cells);
   }
+  // 列の幅は先頭の行で決まる（table-layout: fixed）ので、先頭の行は列をまたがない。ほかの行は合計の行のように
+  // 列をまたいでよいが、またいだ列の数を足すと先頭の行の列の数にそろう。
+  const spans = rows.map((r) => r.map((cell) => colSpan(cell) ?? 1));
   const n = rows[0].length;
-  if (n < 2 || rows.some((r) => r.length !== n)) return 0;
+  if (n < 2 || spans[0].some((x) => x !== 1) || spans.some((r) => r.reduce((a, b) => a + b, 0) !== n)) return 0;
   const widths = tableWidths(rows[0], rows);
   if (widths.some((w) => w <= 0)) return 0;
+  /// 行 i の c 番目のセルの文の幅。またいだ列の幅と、その間のセルの左右の余白（16px×2）を足す。
+  const cellWidths = rows.map((cells, i) => {
+    let col = 0;
+    return cells.map((_, c) => {
+      const span = spans[i][c];
+      const w = widths.slice(col, col + span).reduce((a, b) => a + b, 0) + 32 * (span - 1);
+      col += span;
+      return w;
+    });
+  });
   // 見出しの行は上の余白 0・下 12 と太い下罫 3、本文の行は上下の余白 12×2 と下罫 1。太字の行もあるので、すべて太字で見積もる。
   const height = (level: SlideFit): number => {
     const px = TABLE_FONT[level];
     let h = 0;
     rows.forEach((cells, i) => {
-      const tallest = Math.max(...cells.map((cell, c) => lines(inlineText(cell) ?? "", widths[c], px, true)));
+      const tallest = Math.max(...cells.map((cell, c) => lines(inlineText(cell) ?? "", cellWidths[i][c], px, true)));
       h += tallest * px * 1.6 + (i < headRows.length ? 15 : 25);
     });
     return h;
   };
-  const cap = bodyRows.length <= 3 ? 300 : 360;
+  const cap = bodyRows.length <= 2 ? 220 : bodyRows.length <= 3 ? 300 : 360;
   // 帯の上の間は、表では 48px（takeawayHeight は手順の 32px で見積もる）。帯が無ければ表の下の余白 32px。
   const takeaway = band ? takeawayHeight(band) : 0;
   if (takeaway === null) return 0;

@@ -1277,8 +1277,10 @@ ${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span 
 /* 内訳表。数値の列は右に揃え、合計行は直前の行の太い下罫と太字で区切る（地を塗ると、塗りの内側に字下げが要って
    項目の左端が合計行だけずれる。pptx の表は下罫しか写せないので、合計行の上罫ではなく直前の行の下罫で引く）。 */
 ${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums; }
-/* 項目と金額だけの内訳表は、項目の列を広く取る（既定の 26% では項目名が細かく折り返し、金額の列が空く）。 */
-${r} table:has(tr > :first-child + .num:last-child) tr > :first-child { width: 68%; }
+/* 項目と金額だけの内訳表は、項目の列を広く取る（既定の 26% では項目名が細かく折り返し、金額の列が空く）。
+   列の幅を決める先頭の行（table-layout: fixed）が 3 セル以上の表は除く（年度の列を合計の行が colspan でまたぐと
+   2 セルの行になり、項目の列が 68% に広がって年度の列が右端に詰まった）。 */
+${r} table:has(tr > :first-child + .num:last-child):not(:has(> thead > tr:first-child > :nth-child(3), > tbody:first-child > tr:first-child > :nth-child(3))) tr > :first-child { width: 68%; }
 /* 値の列に文の列が混ざる表は、途中の数値の列を狭く取る（残りの列と等分すると、右寄せの数値が項目名から離れて浮く）。
    見出しの行で値の列がすべて数値なら等分のままにする（途中の列だけを狭めると、最後の数値の列に残りの幅が寄り、
    年度の列の間が不揃いに空いた）。本文の行は見ない（区切りの行や空欄の「—」に num が無くても等分を崩さない）。 */
@@ -1292,8 +1294,10 @@ ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8
 /* 4 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
    後ろに結論の帯だけが続くときも同じく帯の上まで広げる（表のすぐ下で帯が止まり、帯の下が 80px ほど空いていた）。
    表の高さは中身より低くならないので、残りが足りなければ従来どおりの高さのまま（字や余白を足して下端を越えさせない）。
-   広げすぎて間延びしないよう、表の高さは 3 行までなら 300px・4 行なら 360px までにし、行の中の文は上下の中央に置く。 */
+   広げすぎて間延びしないよう、表の高さは 2 行までなら 220px・3 行なら 300px・4 行なら 360px までにし、行の中の文は上下の中央に置く
+   （2 行の表を 300px まで広げると、1 行が 120px ほどになって行の間が空きすぎた）。 */
 ${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5)))`).join(", ")} { flex: 1 1 0; max-height: 300px; }
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(3)))`).join(", ")} { max-height: 220px; }
 ${tableFill.map((t) => `${t}:has(tbody > tr:nth-child(4)):not(:has(tbody > tr:nth-child(5)))`).join(", ")} { max-height: 360px; }
 ${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5))) td`).join(", ")} { vertical-align: middle; }
 ${tableFill[0]}:not(:has(tbody > tr:nth-child(5))) { margin-bottom: 32px; }
