@@ -773,6 +773,44 @@ test("予定だけのタイムラインは時期と点を差し色にして線�
   expect(onPanel.ring).toBe(onPanel.fg);
 });
 
+test("和文の本文は文節の途中で折らず、リード文は最後の行に文節が 1 つだけ残らない", async ({ page }) => {
+  const word = "問い合わせ";
+  const body = `個別判断が必要な相談や回答できない${word}を受け持ちます。`;
+  const lead =
+    "2027年4月に測定を始め、7月に一部部署で試行します。10月に結果を評価して拡大を判断し、条件が整えば2028年1月に全社展開します。";
+  await openDeck(page, "wrap-phrase", [
+    `<section class="layout-content"><h2>方針</h2><p class="lead">${lead}</p><div class="cols"><div><h3>AI応答</h3><p>${body}</p></div><div><h3>担当者</h3><p>${body}</p></div></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".cols p").first()).toBeVisible({ timeout: 20_000 });
+  const lines = (el: Element) => {
+    // 1 字ずつの位置から行に分ける。
+    const text = el.firstChild as Text;
+    const range = el.ownerDocument.createRange();
+    const out: { text: string; width: number }[] = [];
+    let top: number | null = null;
+    for (let i = 0; i < text.length; i++) {
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const r = range.getClientRects()[0];
+      if (top === null || Math.abs(r.top - top) > 2) out.push({ text: "", width: 0 });
+      top = r.top;
+      const line = out[out.length - 1];
+      line.text += text.data[i];
+      line.width += r.width;
+    }
+    return out;
+  };
+  const bodyLines = await canvas.locator(".cols p").first().evaluate(lines);
+  const leadLines = await canvas.locator(".lead").evaluate(lines);
+  // 本文は 2 行に折れ、「問い合わせ」は 1 つの行に収まる（文節の途中で折らない）。
+  expect(bodyLines.length).toBe(2);
+  expect(bodyLines.some((l) => l.text.includes(word))).toBe(true);
+  // リード文は 2 行で、最後の行が最初の行の半分より短くならない（行の長さをそろえる）。
+  expect(leadLines.length).toBe(2);
+  expect(leadLines[1].width).toBeGreaterThan(leadLines[0].width * 0.5);
+});
+
 test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない", async ({ page }) => {
   const row = (label: string, bar: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${bar}</div>`;
   await openDeck(page, "gantt-cols", [
