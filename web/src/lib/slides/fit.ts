@@ -132,7 +132,7 @@ function bodyHeight(blocks: Element[], widthPx: number, fontPx: number): number 
     } else if (el.tagName === "H3") {
       const t = inlineText(el);
       if (t === null) return null;
-      const after = prev && (plainP(prev) || prev.tagName === "UL" || prev.tagName === "OL") ? 24 : 0;
+      const after = prev && (prev.tagName === "P" || prev.tagName === "UL" || prev.tagName === "OL") ? 24 : 0;
       h += after + lines(t, widthPx, 22, true) * 22 * 1.45 + 8;
     } else return null;
     prev = el;
