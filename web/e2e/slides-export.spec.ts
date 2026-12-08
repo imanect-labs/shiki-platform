@@ -1321,14 +1321,18 @@ test("和文の本文は文節の途中で折らず、リード文は最後の�
   expect(para).not.toContain("<a:br/>");
 });
 
-test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない", async ({ page }) => {
+test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない（続く帯は区切りを見せる）", async ({ page }) => {
   const row = (label: string, bar: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${bar}</div>`;
   await openDeck(page, "gantt-cols", [
     // 1カ月 = 1 列の 6 列。最後の帯は span を書かない（span-1 と同じ）。
-    `<section class="layout-content"><h2>半年</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">4〜6月</p><p class="from-4 span-3">7〜9月</p></div>${row("設計", '<p class="gantt-bar from-1 span-2">4〜5月</p>')}${row("展開", '<p class="gantt-bar from-6">9月</p>')}</div><div class="gantt">${row("準備", '<p class="gantt-bar from-1 span-2">2週</p>')}${row("公開", '<p class="gantt-bar from-3">1週</p>')}</div></section>`,
+    `<section class="layout-content"><h2>半年</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">4〜6月</p><p class="from-4 span-3">7〜9月</p></div>${row("設計", '<p class="gantt-bar from-1 span-2">4〜5月</p>')}${row("展開", '<p class="gantt-bar from-6">9月</p>')}</div><div class="gantt">${row("準備", '<p class="gantt-bar from-1 span-2">2週</p>')}${row("公開", '<p class="gantt-bar from-3">1週</p>')}</div>` +
+      `<div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-2">Q1</p><p class="from-3 span-2">Q2</p><p class="from-5 span-2">Q3</p></div>` +
+      `${row("応答", '<p class="gantt-bar from-1 span-2">設計</p><p class="gantt-bar from-3 span-2">試行</p><p class="gantt-bar from-5 span-2">展開</p>')}` +
+      // 列を空けた帯と、左の帯を後ろに書いた行。
+      `${row("間", '<p class="gantt-bar from-1 span-2">準備</p><p class="gantt-bar from-5 span-2">公開</p>')}${row("逆", '<p class="gantt-bar from-3 span-2">後</p><p class="gantt-bar from-1 span-2">先</p>')}</div></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
-  const scale = canvas.locator(".gantt-scale");
+  const scale = canvas.locator(".gantt-scale").first();
   await expect(scale).toBeVisible({ timeout: 20_000 });
   const box = async (sel: string) => (await canvas.locator(sel).first().boundingBox())!;
   const rowBox = await box(".gantt-scale");
@@ -1350,6 +1354,45 @@ test("工程表は最も右で終わるセルまでを幅いっぱいに描き�
   );
   expect(Math.abs(b.x + b.width - (row2.x + row2.width))).toBeLessThan(2);
   expect(Math.abs(a.width / b.width - 2)).toBeLessThan(0.05);
+
+  // 同じ行で続く帯（設計→試行→展開）は、後ろの帯の頭を空けて区切りを見せる（続く帯が 1 本の帯に溶けていた）。
+  // 行の最初の帯は目盛りの区切りとそろえたまま、最後の帯は右端まで届く。
+  const third = canvas.locator(".gantt").nth(2);
+  const [scale3, ...phases] = await Promise.all(
+    [third.locator(".gantt-scale > .from-1"), ...[1, 3, 5].map((n) => third.locator(".gantt-row").nth(1).locator(`.gantt-bar.from-${n}`))].map(
+      async (l) => (await l.boundingBox())!,
+    ),
+  );
+  // 編集面はスライドを縮めて描くので、1280px の幅に直して測る。
+  const k = (await box("section")).width / 1280;
+  expect(Math.abs(phases[0].x - scale3.x) / k).toBeLessThan(1);
+  for (const [prev, next] of [
+    [phases[0], phases[1]],
+    [phases[1], phases[2]],
+  ])
+    expect((next.x - (prev.x + prev.width)) / k).toBeGreaterThan(3);
+  const row3 = (await third.locator(".gantt-row").nth(1).boundingBox())!;
+  expect(Math.abs(phases[2].x + phases[2].width - (row3.x + row3.width))).toBeLessThan(2);
+  // 空けた帯も字の入る幅は変えない（幅が減ると、1 列の帯の短い字が「…」で切れた）。
+  const inner = await third
+    .locator(".gantt-row")
+    .nth(1)
+    .locator(".gantt-bar")
+    .evaluateAll((els) =>
+      els.map((el) => {
+        const style = getComputedStyle(el);
+        return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      }),
+    );
+  expect(Math.abs(inner[1] - inner[0])).toBeLessThan(1);
+  // 列を空けた帯と、後ろに書いた左の帯は空けず、目盛りの区切りにそろえる（HTML の並びでは選ばない）。
+  const [scale5, gapped, before] = await Promise.all(
+    [third.locator(".gantt-scale > .from-5"), third.locator(".gantt-row").nth(2).locator(".from-5"), third.locator(".gantt-row").nth(3).locator(".from-1")].map(
+      async (l) => (await l.boundingBox())!,
+    ),
+  );
+  expect(Math.abs(gapped.x - scale5.x) / k).toBeLessThan(1);
+  expect(Math.abs(before.x - scale3.x) / k).toBeLessThan(1);
 });
 
 test("行の少ない工程表は、本文の最後か結論の帯の前なら残りの高さへ行を広げ、行の多い工程表は従来の高さのまま", async ({ page }) => {
