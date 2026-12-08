@@ -470,6 +470,15 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   const stats =
     '<div class="cols"><div class="card"><p class="stat-value">4.8<span class="unit">億円</span></p><p class="stat-label">3年間の予算</p><p>計画総額</p></div>' +
     '<div class="card card-accent"><p class="stat-value">1.6<span class="unit">億円</span></p><p class="stat-label">初年度予算</p><p>初年度の枠</p></div></div>';
+  // 説明の付いたカードと付かないカードが混ざる段（2 枚目だけ説明が無く、3 枚目の説明は 2 行に折り返す）。
+  const mixed = (n: number) =>
+    '<div class="cols">' +
+    Array.from({ length: n }, (_, i) =>
+      i === 1
+        ? '<div class="card-accent"><p class="stat-value">120<span class="unit">名</span></p><p class="stat-label">受講者</p></div>'
+        : `<div class="card"><p class="stat-value">${i + 3}<span class="unit">件</span></p><p class="stat-label">件数</p><p>${i === 2 ? "全体の75%を占め、前年度から2件増えて最多になった" : "全体の75%"}</p></div>`,
+    ).join("") +
+    "</div>";
   const bars =
     '<div class="cols">' +
     ["受注", "設備", "技能"].map((t) => `<div><p class="heading-bar">${t}</p><p>要約の一文</p><ul><li>箇条</li></ul></div>`).join("") +
@@ -482,6 +491,8 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     '<section class="layout-content"><h2>指標</h2><p class="lead">札だけの文</p><div class="cols">' +
       '<div class="card"><p class="stat-value">100%</p><p class="stat-label">指標の説明</p></div>'.repeat(2) +
       "</div></section>",
+    `<section class="layout-content"><h2>件数</h2><p class="lead">混ざる帯の文</p>${mixed(2)}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>件数</h2><p class="lead">混ざる地の文</p>${mixed(3)}<p>段の後ろに続く文</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -547,6 +558,24 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   const bareValue = await box(".card .stat-value");
   expect(bare.height).toBeGreaterThan(320);
   expect(Math.abs(bareValue.top - bareLabel.bottom - (bare.bottom - 24 - bareValue.bottom))).toBeLessThan(4);
+  // 説明の有無が混ざる段でも、数値の高さはカードどうしでそろう（説明の無いカードだけ数値が下に寄り、箱の段で 30px、
+  // 地の段で 60px ほど低く見えた）。
+  const valueTops = () =>
+    canvas.locator(".stat-value").evaluateAll((els) => {
+      const s = els[0].closest("section")!.getBoundingClientRect();
+      return els.map((el) => ((el.getBoundingClientRect().top - s.top) * 720) / s.height);
+    });
+  for (const [i, lead, n] of [
+    [5, "混ざる帯の文", 2],
+    [6, "混ざる地の文", 3],
+  ] as const) {
+    await filmstrip.nth(i).click();
+    await expect(canvas.locator(".lead")).toHaveText(lead, { timeout: 20_000 });
+    const tops = await valueTops();
+    expect(tops).toHaveLength(n);
+    // 枠線の有無（.card は 1px の枠、.card-accent は枠なし）の 1px までは許す。
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1.5);
+  }
   // pptx でも、伸ばしたカード（角の丸い塗り）は伸ばさないカードより高く写る。
   const xmls = await exportSlideXmls(page);
   const tallest = (xml: string) =>
