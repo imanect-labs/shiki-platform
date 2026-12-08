@@ -215,6 +215,7 @@ fn base_config(db_url: &str) -> AppConfig {
             max_connections: 5,
         },
         auth: AuthConfig {
+            directory_ldap_allowed_hosts: vec![],
             issuer: "http://localhost/realms/shiki".into(),
             internal_base_url: None,
             jwks_uri: None,
@@ -245,6 +246,7 @@ fn base_config(db_url: &str) -> AppConfig {
             otlp_endpoint: None,
             service_name: "test".into(),
             log_format: LogFormat::Json,
+            trust_incoming_trace_context: false,
         },
         storage: StorageConfig {
             backend: ObjectStoreBackend::S3,
@@ -280,6 +282,8 @@ fn base_config(db_url: &str) -> AppConfig {
         tabular: api::config::TabularConfig::default(),
         office: api::config::OfficeConfig::default(),
         insights: api::insights::InsightsConfig::default(),
+        membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
+        egress: Default::default(),
     }
 }
 
@@ -421,6 +425,7 @@ async fn setup() -> Option<Harness> {
     let audit_rec = Arc::new(storage::audit::AuditRecorder::new(pool.clone()));
     let workflow_summaries = Arc::new(workflow_engine::WorkflowSummaryStore::new(pool.clone()));
     let workflow_layout = Arc::new(workflow_engine::EditorLayoutStore::new(pool.clone()));
+    let workflow_approvals = Arc::new(workflow_engine::ApprovalStore::new(pool.clone()));
     // 剥奪切断を短時間で検証するため再チェック間隔を 200ms に縮める。
     let collab_hub = Arc::new(
         collab::CollabHub::new(
@@ -497,6 +502,8 @@ async fn setup() -> Option<Harness> {
         workflow_registration,
         workflow_summaries,
         workflow_layout,
+        workflow_approvals,
+        webhooks: None,
         audit: audit_rec,
         workflow_runs: None,
         directory,
@@ -506,6 +513,7 @@ async fn setup() -> Option<Harness> {
         llm: None,
         rag_admin,
         office: None,
+        egress_proxy: None,
         docx_composer: std::sync::Arc::new(office::DocxComposer::new(
             reqwest::Client::new(),
             "http://127.0.0.1:1",

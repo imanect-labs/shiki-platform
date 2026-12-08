@@ -5,12 +5,14 @@
 //! - [`timer`][]: 上の 2 つを定期実行する（複数インスタンスでも advisory lock で 1 つだけ）。
 //! - [`report`][]: 管理画面（`/org-admin/insights/*`）の集計。少人数の区分は伏せる（PIT-17）。
 //! - [`settings`][]: 組織の分析設定（分類・個人別表示・前提時間・時給）。
+//! - [`missed_docs`][]: 👎「見つからなかった」で選ばれた期待した文書の集計（読めない文書は伏せる）。
 //! - [`service`][]: 管理 API の窓口（範囲は常に `AuthContext` から）。
 //!
 //! 管理者は会話本文を読めない（PIT-65）。ここで扱う本文は分類のために LLM へ渡すユーザー発話の
 //! 抜粋だけで、保存するのはラベルだけ。
 
 pub mod classify;
+pub mod missed_docs;
 pub mod report;
 pub mod rollup;
 pub mod service;
@@ -64,6 +66,14 @@ pub struct InsightsConfig {
     /// 分類に使うモデル（論理名）。省略は組織の既定（Auto の振り先など）。
     #[serde(default)]
     pub classifier_model: Option<String>,
+    /// 検索の取りこぼしの事例から Tempo のトレース画面へ飛ぶ URL のひな形（`{trace_id}` を
+    /// 置き換える。例: Grafana の Explore の URL）。未設定ならリンクを出さない。
+    #[serde(default)]
+    pub tempo_trace_url: Option<String>,
+    /// 同じく Langfuse のトレース画面の URL のひな形（例: `https://langfuse.example/trace/{trace_id}`）。
+    /// Langfuse の trace id は OTel の trace_id と同じ（llm-gateway の langfuse.rs）。
+    #[serde(default)]
+    pub langfuse_trace_url: Option<String>,
 }
 
 impl Default for InsightsConfig {
@@ -73,6 +83,8 @@ impl Default for InsightsConfig {
             interval_secs: default_interval_secs(),
             classify_batch: default_classify_batch(),
             classifier_model: None,
+            tempo_trace_url: None,
+            langfuse_trace_url: None,
         }
     }
 }

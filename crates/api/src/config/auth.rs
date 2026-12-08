@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthConfig {
+    /// 組織管理画面から接続を許可するADホスト。未設定は保存・接続テストを拒否する。
+    #[serde(default)]
+    pub directory_ldap_allowed_hosts: Vec<String>,
     /// OIDC issuer（Keycloak realm URL。必須。トークンの `iss` 検証値であり、
     /// ブラウザがログインで到達する**公開 URL**でもある）。
     pub issuer: String,
@@ -97,6 +100,12 @@ impl AuthConfig {
             "{}/protocol/openid-connect/logout",
             self.issuer.trim_end_matches('/')
         )
+    }
+
+    /// サーバ側 end-session エンドポイント（内部 base 由来）。refresh token を送って Keycloak の SSO セッションを
+    /// 終える（ブラウザを通さない・[`crate::oidc::end_sso_session`]）。
+    pub fn backchannel_end_session_endpoint(&self) -> String {
+        format!("{}/protocol/openid-connect/logout", self.backchannel_base())
     }
 
     /// Keycloak Account REST の base URL（ユーザー自身の資格情報・セッション）。

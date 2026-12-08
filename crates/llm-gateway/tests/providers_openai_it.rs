@@ -93,6 +93,41 @@ async fn openai_stream_yields_text_thinking_tool_and_done() {
     }
 }
 
+/// OpenRouter・新しい vLLM の `reasoning` も思考として流れ、読めない引数は `{}` に潰さず
+/// 生の文字列で渡る（agent-core が直すか、直し方の分かるエラーで返す）。
+#[tokio::test]
+async fn openai_reasoning_field_and_unreadable_arguments() {
+    const BODY: &str = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\",\"reasoning\":\"ponder\"}}]}\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\": \\\"a\"}}]}}]}\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"list\",\"arguments\":\"\"}}]}}]}\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n",
+        "data: [DONE]\n",
+    );
+    let base = spawn_mock(StatusCode::OK, BODY).await;
+    let provider = OpenAiProvider::new(reqwest::Client::new(), base, None, "m");
+    let deltas = drain(
+        &provider,
+        &GenerateRequest::new(vec![Message::text(Role::User, "hi")]),
+    )
+    .await;
+    assert!(deltas.contains(&StreamDelta::ThinkingDelta {
+        text: "ponder".into()
+    }));
+    let inputs: std::collections::HashMap<String, serde_json::Value> = deltas
+        .iter()
+        .filter_map(|d| match d {
+            StreamDelta::ToolUseStop { id, input } => Some((id.clone(), input.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        inputs["c1"],
+        serde_json::Value::String("{\"path\": \"a".into())
+    );
+    assert_eq!(inputs["c2"], serde_json::json!({}));
+}
+
 #[tokio::test]
 async fn openai_client_error_maps_to_bad_request() {
     let base = spawn_mock(StatusCode::BAD_REQUEST, "bad model").await;
@@ -103,14 +138,51 @@ async fn openai_client_error_maps_to_bad_request() {
     assert!(matches!(res, Err(LlmError::BadRequest(_))));
 }
 
+/// 4xx の本文（要求の ID・組織の ID）を誤りの文言に入れない（BUG-87）。誤りの種類の語だけを残す。
+#[tokio::test]
+async fn openai_client_error_does_not_carry_the_provider_body() {
+    let base = spawn_mock(
+        StatusCode::BAD_REQUEST,
+        r#"{"error":{"message":"Invalid value for org-secret (request req_secret_9)","type":"invalid_request_error","code":"invalid_value"}}"#,
+    )
+    .await;
+    let provider = OpenAiProvider::new(reqwest::Client::new(), base, None, "gpt-x");
+    let req = GenerateRequest::new(vec![Message::text(Role::User, "hi")]);
+    let Err(err) = provider.stream(&req).await else {
+        panic!("4xx は誤り");
+    };
+    let shown = err.to_string();
+    for leaked in ["org-secret", "req_secret_9", "Invalid value"] {
+        assert!(!shown.contains(leaked), "{leaked} が漏れた: {shown}");
+    }
+    assert!(
+        matches!(&err, LlmError::BadRequest(m) if m.contains("invalid_value")),
+        "{shown}"
+    );
+}
+
 #[tokio::test]
 async fn openai_server_error_maps_to_unavailable() {
-    let base = spawn_mock(StatusCode::SERVICE_UNAVAILABLE, "down").await;
+    let base = spawn_mock(
+        StatusCode::SERVICE_UNAVAILABLE,
+        r#"{"error":{"message":"The server is overloaded for org-secret (request req_secret_3)","type":"server_error"}}"#,
+    )
+    .await;
     let provider = OpenAiProvider::new(reqwest::Client::new(), base, Some("k".into()), "gpt-x");
     let req = GenerateRequest::new(vec![Message::text(Role::User, "hi")]);
 
     let res = provider.stream(&req).await;
-    assert!(matches!(res, Err(LlmError::Unavailable(_))));
+    // 5xx の本文は誤りの文言に入れない（誤りの種類の語だけ・BUG-210）。
+    let Err(LlmError::Unavailable(msg)) = res else {
+        panic!("Unavailable になる: {res:?}", res = res.map(|_| ()));
+    };
+    for leaked in ["org-secret", "req_secret_3", "overloaded for"] {
+        assert!(!msg.contains(leaked), "{leaked} が漏れた: {msg}");
+    }
+    assert_eq!(
+        msg,
+        "openai 503 Service Unavailable: プロバイダが一時的に応答できませんでした（server_error）"
+    );
 }
 
 type Seen = Arc<Mutex<Option<HeaderMap>>>;
@@ -295,7 +367,7 @@ async fn openai_stream_cut_midway_is_unavailable_not_a_clean_end() {
     let bodies: [&'static str; 2] = [
         concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"<thought>考え中\"}}]}\n\n",
-            "[{\n  \"error\": {\n    \"code\": 500,\n    \"status\": \"INTERNAL\"\n  }\n}\n]\n",
+            "[{\n  \"error\": {\n    \"code\": 500,\n    \"message\": \"Internal error for project-secret\",\n    \"status\": \"INTERNAL\"\n  }\n}\n]\n",
         ),
         "data: {\"choices\":[{\"delta\":{\"content\":\"途中\"}}]}\n",
     ];
@@ -312,10 +384,48 @@ async fn openai_stream_cut_midway_is_unavailable_not_a_clean_end() {
             Some(Err(LlmError::Unavailable(msg))) => {
                 if body.contains("error") {
                     assert!(msg.contains("INTERNAL"), "{msg}");
+                    // 誤りの本文（message）は文言に入れない（BUG-210）。
+                    assert!(!msg.contains("project-secret"), "{msg}");
                 }
             }
             other => panic!("{body}: {other:?}"),
         }
+    }
+}
+
+/// 本文の途中で接続を切られた（宣言した長さに届かないまま閉じた）ストリームは、相手が切った
+/// 一時障害として印を付ける（まだ何も確定していなければ gateway が送り直す・retry.rs）。
+#[tokio::test]
+async fn openai_connection_dropped_mid_body_is_marked_as_cut_by_provider() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 8192];
+        let _ = sock.read(&mut buf).await;
+        let part = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"考え\"}}]}\n\n";
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
+            part.len() + 500
+        );
+        sock.write_all(head.as_bytes()).await.unwrap();
+        sock.write_all(part.as_bytes()).await.unwrap();
+        // 宣言した長さに届かないまま閉じる。
+        drop(sock);
+    });
+    let provider = OpenAiProvider::new(reqwest::Client::new(), format!("http://{addr}"), None, "m");
+    let req = GenerateRequest::new(vec![Message::text(Role::User, "x")]);
+    let mut stream = provider.stream(&req).await.expect("stream should start");
+    let mut last = None;
+    while let Some(item) = stream.next().await {
+        last = Some(item);
+    }
+    match last {
+        Some(Err(LlmError::Unavailable(msg))) => {
+            assert!(msg.starts_with("cut by provider: stream: "), "{msg}");
+        }
+        other => panic!("{other:?}"),
     }
 }
 

@@ -12,342 +12,15 @@
     clippy::print_stderr
 )]
 
-use std::sync::Arc;
-use std::time::Duration;
+mod yui_env;
 
-use async_trait::async_trait;
-use authz::{
-    AuthContext, AuthzClient, AuthzError, Consistency, FgaObject, ObjectType, Principal,
-    ReadTupleKey, Relation, Subject,
-};
-use chat::{
-    ChatStore, ChatWorker, ContentBlock, Message, Role, StreamEventKind, UiActionRunStatus,
-    WorkerConfig, YuiActionRequest,
-};
-use futures::stream::StreamExt;
-use llm_gateway::{
-    GatewayConfig, LlmGateway, ModelCatalog, ModelEntry, ProviderConfig, ProviderKind,
-};
+use authz::AuthContext;
+use chat::{ContentBlock, Message, Role, UiActionRunStatus, YuiActionRequest};
 use serde_json::{json, Value};
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::PgPool;
 use uuid::Uuid;
-use workflow_engine::{Catalog, DelegationStore, RunStore, WorkflowRunLauncher, WorkflowStore};
-
-/// 認可: bob はどのオブジェクトの editor でもない（閲覧者）。それ以外は全て許す。
-struct Policy;
-
-#[async_trait]
-impl AuthzClient for Policy {
-    async fn check(
-        &self,
-        s: &Subject,
-        r: Relation,
-        _o: &FgaObject,
-        _c: Consistency,
-    ) -> Result<bool, AuthzError> {
-        Ok(!(r == Relation::Editor && format!("{s:?}").contains("bob")))
-    }
-    async fn write_tuple(
-        &self,
-        _s: &Subject,
-        _r: Relation,
-        _o: &FgaObject,
-    ) -> Result<bool, AuthzError> {
-        Ok(true)
-    }
-    async fn delete_tuple(
-        &self,
-        _s: &Subject,
-        _r: Relation,
-        _o: &FgaObject,
-    ) -> Result<bool, AuthzError> {
-        Ok(true)
-    }
-    async fn read_tuples(
-        &self,
-        _o: &FgaObject,
-        _r: Option<Relation>,
-    ) -> Result<Vec<ReadTupleKey>, AuthzError> {
-        Ok(vec![])
-    }
-    async fn list_objects(
-        &self,
-        _s: &Subject,
-        _r: Relation,
-        _t: ObjectType,
-    ) -> Result<Vec<String>, AuthzError> {
-        Ok(vec![])
-    }
-    async fn delete_object_tuples(&self, _o: &FgaObject) -> Result<u32, AuthzError> {
-        Ok(0)
-    }
-    async fn read_subject_objects(
-        &self,
-        _s: &Subject,
-        _t: ObjectType,
-    ) -> Result<Vec<String>, AuthzError> {
-        Ok(vec![])
-    }
-}
-
-async fn setup() -> Option<PgPool> {
-    let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
-        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
-        return None;
-    };
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&db_url)
-        .await
-        .expect("Postgres へ接続できること");
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
-        .await
-        .expect("マイグレーション適用");
-    Some(pool)
-}
-
-fn ctx(tenant: &str, uid: &str) -> AuthContext {
-    AuthContext::new(
-        Principal {
-            kind: authz::PrincipalKind::User,
-            id: uid.into(),
-            email: None,
-            groups: vec![],
-            roles: vec![],
-            tenant_id: Some(tenant.into()),
-        },
-        "acme".into(),
-        authz::TenantId::parse(tenant).unwrap(),
-    )
-}
-
-fn stub_gateway(pool: PgPool) -> LlmGateway {
-    let config = GatewayConfig {
-        provider: ProviderConfig {
-            kind: ProviderKind::Stub,
-            base_url: None,
-            api_key: None,
-            user_agent: None,
-            session_header: None,
-            ..Default::default()
-        },
-        catalog: ModelCatalog {
-            default_model: "m".into(),
-            models: vec![ModelEntry {
-                id: "m".into(),
-                real_id: None,
-                prompt_price_micros_per_mtok: 0,
-                completion_price_micros_per_mtok: 0,
-                context_window_tokens: None,
-                ..Default::default()
-            }],
-        },
-        langfuse: None,
-        ..Default::default()
-    };
-    LlmGateway::build(pool, reqwest::Client::new(), config).expect("gateway")
-}
-
-/// api の LauncherWorkflowStarter と同じ結線（private のため同型を組む）。
-struct TestStarter(WorkflowRunLauncher);
-
-#[async_trait]
-impl gui::WorkflowStarter for TestStarter {
-    async fn start_pinned(
-        &self,
-        ctx: &AuthContext,
-        workflow_id: Uuid,
-        version: i64,
-        input: &Value,
-    ) -> Result<Option<Uuid>, gui::ActionError> {
-        self.0
-            .start_interactive_version(ctx, workflow_id, version, input)
-            .await
-            .map_err(|e| match e {
-                workflow_engine::run::LauncherError::Ir(_) => gui::ActionError::NotFound,
-                workflow_engine::run::LauncherError::Input(m) => gui::ActionError::Invalid(m),
-                other => gui::ActionError::Internal(format!("run 起動: {other}")),
-            })
-    }
-
-    async fn start_pinned_via_bundle(
-        &self,
-        _ctx: &AuthContext,
-        _bundle_id: Uuid,
-        _workflow_id: Uuid,
-        _version: i64,
-        _input: &Value,
-    ) -> Result<Option<Uuid>, gui::ActionError> {
-        Err(gui::ActionError::Forbidden)
-    }
-}
-
-/// ワーカーを同時に走らせない（生成の待ち行列は DB 単位で 1 本）。
-static WORKER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-struct Env {
-    pool: PgPool,
-    store: ChatStore,
-    workflows: WorkflowStore,
-    dispatcher: gui::ActionDispatcher,
-    _guard: tokio::sync::MutexGuard<'static, ()>,
-}
-
-async fn env(pool: PgPool) -> Env {
-    let guard = WORKER_LOCK.lock().await;
-    let authz: Arc<dyn AuthzClient> = Arc::new(Policy);
-    let store = ChatStore::connect(pool.clone(), Arc::clone(&authz), None)
-        .await
-        .unwrap();
-    let artifacts = Arc::new(artifact::ArtifactStore::new(
-        pool.clone(),
-        Arc::clone(&authz),
-    ));
-    let resolver = Arc::new(gui::WorkflowResolver::new(Arc::clone(&artifacts)));
-    let worker = ChatWorker::new(
-        pool.clone(),
-        store.clone(),
-        chat::WorkerDeps {
-            gateway: stub_gateway(pool.clone()),
-            search: None,
-            sandbox: None,
-            artifacts: None,
-            web_search: None,
-            parser: None,
-            storage: None,
-            workflow_resolver: Some(resolver),
-            skill_artifacts: None,
-            skill_catalog: None,
-            workflow_store: None,
-            workflow_catalog: None,
-            collab: None,
-            tabular: None,
-            office: None,
-            office_live: None,
-            office_creator: None,
-            office_engine: None,
-        },
-        WorkerConfig {
-            system_prompt: "あなたはアシスタントです。".into(),
-            model: Some("m".into()),
-            lease_secs: 120,
-            max_steps: 4,
-            ..Default::default()
-        },
-    );
-    worker.spawn(1);
-    let workflows = WorkflowStore::new(Arc::clone(&artifacts));
-    let runs = RunStore::new(pool.clone(), workflow_engine::DEFAULT_LEASE_SECS);
-    let launcher = WorkflowRunLauncher::new(
-        DelegationStore::new(pool.clone(), Arc::clone(&authz)),
-        workflows.clone(),
-        runs,
-    );
-    let mut dispatcher =
-        gui::ActionDispatcher::new(storage::audit::AuditRecorder::new(pool.clone()));
-    dispatcher.register_handler(Arc::new(chat::ChatSubmitHandler::new(store.clone())));
-    dispatcher.set_ledger(Arc::new(chat::ChatActionLedger::new(store.clone())));
-    dispatcher.set_workflow_starter(Arc::new(TestStarter(launcher)));
-    Env {
-        pool,
-        store,
-        workflows,
-        dispatcher,
-        _guard: guard,
-    }
-}
-
-/// 入力の契約つきのワークフロー（実行はしない・run が作られるかだけを見る）。
-fn expense_ir(name: &str) -> Value {
-    json!({
-        "ir_version": 1,
-        "name": name,
-        "declared_scopes": [],
-        "nodes": [{
-            "id": "compute",
-            "type": "script.run",
-            "params": {
-                "source": { "inline": "function main(i){ return { ok: true }; }" },
-                "input": { "$from": "input" }
-            }
-        }],
-        "edges": [],
-        "triggers": [{ "kind": "interactive" }],
-        "input_schema": {
-            "type": "object",
-            "required": ["amount", "category"],
-            "additionalProperties": false,
-            "properties": {
-                "amount": { "type": "integer", "minimum": 1, "maximum": 100000 },
-                "category": { "type": "string", "enum": ["交通費", "交際費"] }
-            }
-        }
-    })
-}
-
-/// 発話 → done まで待ち、回答のメッセージを返す。
-async fn answer(store: &ChatStore, c: &AuthContext, thread_id: Uuid, text: &str) -> Message {
-    let res = store
-        .post_message(c, thread_id, text, &[], None, Some(false), false, &[], None)
-        .await
-        .unwrap();
-    let mut rx = store.event_stream(c.tenant_id(), res.run_id, 0);
-    for _ in 0..2000 {
-        let next = tokio::time::timeout(Duration::from_secs(180), rx.next())
-            .await
-            .expect("イベント待ちがタイムアウト");
-        let Some(ev) = next else { break };
-        if let StreamEventKind::Error { message } = &ev.event {
-            panic!("生成失敗: {message}");
-        }
-        if matches!(ev.event, StreamEventKind::Done { .. }) {
-            break;
-        }
-    }
-    message(store, c, thread_id, res.assistant_message_id).await
-}
-
-async fn message(store: &ChatStore, c: &AuthContext, thread_id: Uuid, id: Uuid) -> Message {
-    store
-        .get_messages(c, thread_id, None)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|m| m.id == id)
-        .expect("メッセージ")
-}
-
-/// 本文の最初の図のブロックの識別子（`{hash}:a1` の hash）。
-fn block_hash(m: &Message) -> String {
-    let text = m
-        .content
-        .iter()
-        .find_map(|b| match b {
-            ContentBlock::Text { text } if text.contains("```ui") => Some(text.clone()),
-            _ => None,
-        })
-        .expect("図のある本文");
-    let start = text.find("```ui\n").unwrap() + 6;
-    let end = start + text[start..].find("\n```").unwrap();
-    yui::block_hash(&text[start..end])
-}
-
-fn req(action_id: &str, values: Value, key: Option<&str>) -> YuiActionRequest {
-    YuiActionRequest {
-        action_id: action_id.into(),
-        values: values.as_object().cloned().unwrap_or_default(),
-        idempotency_key: key.map(str::to_string),
-    }
-}
-
-async fn run_count(pool: &PgPool, tenant: &str) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM workflow_run WHERE tenant_id = $1")
-        .bind(tenant)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
+use workflow_engine::Catalog;
+use yui_env::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workflow_buttons_are_bound_validated_deduplicated_and_recorded() {
@@ -376,6 +49,21 @@ async fn workflow_buttons_are_bound_validated_deduplicated_and_recorded() {
         m.bound_actions,
         vec![submit.clone()],
         "ワークフローのボタンだけが束縛を持つ"
+    );
+    // 「アプリとして保存」の材料は、このブロックの束縛（`{hash}:` で始まる action_id）だけを集める。
+    let draft = e
+        .store
+        .yui_app_for_saving(&alice, thread.id, m.id, &hash, None)
+        .await
+        .unwrap()
+        .expect("アプリの図");
+    assert_eq!(
+        draft
+            .workflows
+            .iter()
+            .map(|w| w.0.as_str())
+            .collect::<Vec<_>>(),
+        vec![wf.as_str()]
     );
     let call = |c: AuthContext, r: YuiActionRequest| {
         let e = &e;
@@ -429,7 +117,9 @@ async fn workflow_buttons_are_bound_validated_deduplicated_and_recorded() {
     let gui::ActionError::Invalid(msg) = err else {
         panic!("{err:?}")
     };
-    assert!(msg.contains("amount"), "{msg}");
+    // 入力のキー（amount）でなく、図の部品の名前で言う（GAP-41）。
+    assert!(msg.starts_with("金額: "), "{msg}");
+    assert!(!msg.contains("amount"), "{msg}");
     assert_eq!(
         run_count(&e.pool, &tenant).await,
         0,
@@ -651,4 +341,166 @@ async fn unresolved_workflows_and_questions() {
     assert!(all.iter().any(|x| x.role == Role::User
         && matches!(x.content.first(), Some(ContentBlock::Text { text })
             if text == "対象の地域は\n→ 関東\n\n重視する点\n→ 費用、サポート体制")));
+}
+
+/// 画面に返す結果のワークフロー（入力の契約は expense_ir と同じ・結果を返すだけ）。
+fn reply_ir(name: &str) -> Value {
+    let mut ir = expense_ir(name);
+    ir["nodes"] = json!([{
+        "id": "done",
+        "type": "workflow.reply",
+        "params": {
+            "format": "markdown",
+            "label": "受付",
+            "value": { "$template": "{amount} 円を受け付けました",
+                       "vars": { "amount": { "$from": "input", "path": "/amount" } } }
+        }
+    }]);
+    ir
+}
+
+/// reply の step を終わらせる（エンジンの実行は workflow-engine の結合テストで確かめている。ここは表示の関門）。
+async fn finish_with_reply(pool: &PgPool, tenant: &str, run_id: Uuid, text: &str) {
+    let section = workflow_engine::ReplySection {
+        label: Some("受付".into()),
+        tone: workflow_engine::ReplyTone::Success,
+        truncated: false,
+        body: workflow_engine::ReplyBody::Markdown { text: text.into() },
+    };
+    sqlx::query(
+        "UPDATE step_execution SET status = 'succeeded', output = $3, taken_ports = '{out}' \
+         WHERE tenant_id = $1 AND run_id = $2 AND step_path = 'done'",
+    )
+    .bind(tenant)
+    .bind(run_id)
+    .bind(sqlx::types::Json(serde_json::to_value(&section).unwrap()))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE workflow_run SET status = 'succeeded', finished_at = now() \
+         WHERE tenant_id = $1 AND run_id = $2",
+    )
+    .bind(tenant)
+    .bind(run_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// 会話の図のボタンで起動した run の結果は、押した本人にだけ付く。別の編集者・閲覧者には状態だけ（GAP-09・D-28）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn results_are_shown_only_to_the_person_who_pressed() {
+    let Some(pool) = setup().await else { return };
+    let e = env(pool).await;
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let alice = ctx(&tenant, "alice");
+    let carol = ctx(&tenant, "carol"); // 会話の別の編集者
+    let bob = ctx(&tenant, "bob"); // 会話の閲覧者
+    let wf = format!("reply-{}", &Uuid::new_v4().simple().to_string()[..8]);
+    e.workflows
+        .create(&alice, &reply_ir(&wf), &Catalog::default(), None)
+        .await
+        .expect("ワークフローを保存");
+    let thread = e
+        .store
+        .create_thread(&alice, "t", false, None, None)
+        .await
+        .unwrap();
+    let m = answer(&e.store, &alice, thread.id, &format!("yui:app {wf}")).await;
+    let submit = format!("{}:a1", block_hash(&m));
+    let press = |c: AuthContext, amount: i64, key: &'static str| {
+        let (e, submit) = (&e, submit.clone());
+        async move {
+            let out = e
+                .store
+                .invoke_yui_action(
+                    &c,
+                    &e.dispatcher,
+                    thread.id,
+                    m.id,
+                    req(
+                        &submit,
+                        json!({ "amount": amount, "category": "交通費" }),
+                        Some(key),
+                    ),
+                    None,
+                )
+                .await
+                .expect("起動");
+            serde_json::from_value::<Uuid>(out["run_id"].clone()).unwrap()
+        }
+    };
+    let mine = press(alice.clone(), 1200, "alice-reply-01").await;
+    let theirs = press(carol.clone(), 800, "carol-reply-01").await;
+    finish_with_reply(
+        &e.pool,
+        &tenant,
+        mine,
+        "1200 円を受け付けました\n```ui\napp 偽の承認\nbutton 承認する -> workflow 他人\n```",
+    )
+    .await;
+    finish_with_reply(&e.pool, &tenant, theirs, "800 円を受け付けました").await;
+
+    let reply_text = |r: &chat::UiActionRun| -> Option<String> {
+        r.reply.as_ref().map(|rep| match &rep.sections[0].body {
+            workflow_engine::ReplyBody::Markdown { text } => text.clone(),
+            other => format!("{other:?}"),
+        })
+    };
+    let runs_of = |msg: &Message| -> (chat::UiActionRun, chat::UiActionRun) {
+        let a = msg
+            .ui_runs
+            .iter()
+            .find(|r| r.run_id == Some(mine))
+            .unwrap()
+            .clone();
+        let c = msg
+            .ui_runs
+            .iter()
+            .find(|r| r.run_id == Some(theirs))
+            .unwrap()
+            .clone();
+        (a, c)
+    };
+
+    // alice: 自分の結果だけが付く。Markdown の中の操作を持つ図は表示専用に書き換わる。
+    let (a, c) = runs_of(&message(&e.store, &alice, thread.id, m.id).await);
+    assert_eq!(a.status, UiActionRunStatus::Succeeded);
+    assert!(a.has_reply);
+    let text = reply_text(&a).expect("本人の結果");
+    assert!(text.starts_with("1200 円を受け付けました"), "{text}");
+    assert!(
+        !text.contains("```ui") && text.contains("```text"),
+        "{text}"
+    );
+    assert_eq!(
+        c.status,
+        UiActionRunStatus::Succeeded,
+        "他人の run も状態は見える"
+    );
+    assert!(c.reply.is_none() && !c.has_reply && c.failure.is_none());
+
+    // carol（別の編集者）: 自分の結果だけ。
+    let (a, c) = runs_of(&message(&e.store, &carol, thread.id, m.id).await);
+    assert_eq!(reply_text(&c).as_deref(), Some("800 円を受け付けました"));
+    assert!(a.reply.is_none() && !a.has_reply);
+
+    // bob（閲覧者）: どちらの結果も付かない。
+    let (a, c) = runs_of(&message(&e.store, &bob, thread.id, m.id).await);
+    assert!(a.reply.is_none() && c.reply.is_none());
+
+    // 1 件を開く口も同じ関門（他人が押した run は見つからない）。
+    let opened = e
+        .store
+        .my_ui_run(&alice, thread.id, mine, None)
+        .await
+        .unwrap();
+    assert!(opened.reply.is_some());
+    let err = e
+        .store
+        .my_ui_run(&alice, thread.id, theirs, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, chat::ChatError::NotFound), "{err:?}");
 }

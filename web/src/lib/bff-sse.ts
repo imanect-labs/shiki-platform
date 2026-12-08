@@ -11,6 +11,7 @@
 /// 本文を返す（3-B-1）。
 
 import { isGatewayFailure, upstreamUnavailable } from "@/lib/bff-upstream";
+import { dropTraceHeaders } from "@/lib/trace-headers";
 
 const BACKEND = process.env.BACKEND_ORIGIN ?? "http://localhost:8080";
 /// サーバの keepalive（15 秒）の 3 回分なにも届かなければ上流は死んでいるとみなす。
@@ -23,6 +24,7 @@ export async function relaySse(req: Request, upstreamPath: string): Promise<Resp
   const search = new URL(req.url).search;
   const headers = new Headers(req.headers);
   for (const h of HOP) headers.delete(h);
+  dropTraceHeaders(headers);
 
   const abort = new AbortController();
   const onClientGone = () => abort.abort();

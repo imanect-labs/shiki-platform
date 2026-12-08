@@ -8,12 +8,18 @@ export type InsightsAdoption = components["schemas"]["Adoption"];
 export type InsightsPerson = components["schemas"]["PersonRow"];
 export type InsightsUseCases = components["schemas"]["UseCases"];
 export type InsightsImpact = components["schemas"]["Impact"];
+export type SearchMisses = components["schemas"]["SearchMisses"];
+export type MissCase = components["schemas"]["MissCase"];
 export type InsightDepartment = components["schemas"]["InsightDepartment"];
 export type InsightSettings = components["schemas"]["InsightSettingsDto"];
 export type UpdateInsightSettings = components["schemas"]["UpdateInsightSettingsRequest"];
 export type FeedbackItem = components["schemas"]["FeedbackItem"];
 export type FeedbackRating = components["schemas"]["FeedbackRating"];
 export type FeedbackCategory = components["schemas"]["FeedbackCategory"];
+export type FileDiagnosis = components["schemas"]["FileDiagnosis"];
+export type MissStage = components["schemas"]["MissStage"];
+export type MissedDocs = components["schemas"]["MissedDocs"];
+export type ThreadFeedback = components["schemas"]["ThreadFeedbackResponse"];
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -78,13 +84,75 @@ export async function updateInsightSettings(body: UpdateInsightSettings): Promis
   );
 }
 
-/// 自分がこの会話で付けた評価。
-export async function fetchThreadFeedback(threadId: string): Promise<FeedbackItem[]> {
-  const r = await json<{ items: FeedbackItem[] }>(
-    await apiFetch(`/threads/${encodeURIComponent(threadId)}/feedback`),
-  );
-  return r.items;
+/// 自分がこの会話で付けた評価と、期待した文書を選べるか。
+export async function fetchThreadFeedback(threadId: string): Promise<ThreadFeedback> {
+  return json<ThreadFeedback>(await apiFetch(`/threads/${encodeURIComponent(threadId)}/feedback`));
 }
+
+/// 1 回に選べる期待した文書の上限（API の `MAX_DIAGNOSE_FILES` と同じ）。
+export const MAX_EXPECTED_DOCS = 5;
+
+/// 👎「見つからなかった」に、出てほしかった文書を付けて診断する。
+export async function diagnoseExpectedDocs(
+  threadId: string,
+  messageId: string,
+  fileIds: string[],
+): Promise<FileDiagnosis[]> {
+  const res = await apiFetch(
+    `/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}/feedback/expected`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_ids: fileIds }),
+    },
+  );
+  if (res.status === 403) throw new ApiError(403, "組織の設定でこの機能は使えません");
+  if (res.status === 404) throw new ApiError(404, "選んだ文書の中に、開けないものがありました");
+  return (await json<{ items: FileDiagnosis[] }>(res)).items;
+}
+
+/// 見つけられなかった文書の集計（管理者）。部署では絞れない。
+/// 検索の取りこぼし（件数の推移・原因の内訳・事例の trace_id。検索語・本文・検索した人は含まない）。
+export async function fetchSearchMisses(q: InsightsQuery): Promise<SearchMisses> {
+  return json(await apiFetch(`/org-admin/insights/search-misses?${qs(q)}`));
+}
+
+export async function fetchMissedDocuments(q: InsightsQuery): Promise<MissedDocs> {
+  return json(await apiFetch(`/org-admin/insights/missed-documents?${qs({ from: q.from, to: q.to })}`));
+}
+
+/// 診断の段階 → 本人に見せる一言（`dropped` は権限の再確認で外れた場合を含むので出さない）。
+///
+/// 診断は👎の後に「現在の状態で」もう一度検索した結果で、回答したときの検索を再現したものではない
+/// （回答後に取り込まれた文書も見つかりうる）。なので回答時の検索・生成の原因を断定する言い方にしない。
+export const MISS_STAGE_MESSAGES: Record<MissStage, string | null> = {
+  not_indexed: "現在、この文書は検索の対象になっていません（形式に対応していないか、中身を読み取れません）",
+  indexing: "現在、この文書は検索の準備中です",
+  index_failed: "現在、この文書は検索の準備に失敗しています",
+  not_retrieved: "今回の再検索では、候補に入りませんでした（質問との関連が低いと判断されました）",
+  dropped: null,
+  outside_rerank_pool: "今回の再検索では、候補に入りましたが上位に届きませんでした",
+  below_min_score: "今回の再検索では、関連が低いとして外されました",
+  outside_top_k: "今回の再検索では、上位の件数に入りませんでした",
+  included: "今回の再検索では見つかりました。回答時に使われたかは分かりません。",
+};
+
+/// 診断欄の注記。結果が回答時の検索ではないことを、結果の前に示す。
+export const DIAGNOSIS_SCOPE_NOTE =
+  "現在の状態でもう一度検索した結果です。回答したときの検索結果とは異なることがあります。";
+
+/// 管理画面の段階の名前（短い）。どれも👎の後に再検索した時点の結果。
+export const MISS_STAGE_LABELS: Record<MissStage, string> = {
+  not_indexed: "検索の対象外",
+  indexing: "準備中",
+  index_failed: "準備に失敗",
+  not_retrieved: "候補に入らない",
+  dropped: "確認で除外",
+  outside_rerank_pool: "上位に届かない",
+  below_min_score: "関連が低い",
+  outside_top_k: "件数の外",
+  included: "再検索で見つかった",
+};
 
 export async function setMessageFeedback(
   threadId: string,

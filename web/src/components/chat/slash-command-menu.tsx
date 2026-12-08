@@ -12,7 +12,7 @@
 
 import * as React from "react";
 
-import { Sparkles } from "lucide-react";
+import { Minimize2, Sparkles } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { commandLabel, type SlashSuggestion } from "@/lib/slash-command";
@@ -78,7 +78,11 @@ export function SlashCommandMenu({
             i === activeIndex ? "bg-accent" : "hover:bg-accent/50",
           )}
         >
-          <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden />
+          {s.builtin ? (
+            <Minimize2 className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          ) : (
+            <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden />
+          )}
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-baseline gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{commandLabel(s)}</span>

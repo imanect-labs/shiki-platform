@@ -4,6 +4,15 @@
 //!   Tempo/Prometheus へ collector 経由）。
 //! - リクエスト span に trace_id を載せ、ログ行にも trace_id を注入して突合可能にする。
 //! - `otlp_endpoint` 未設定や collector 未起動でも**起動を妨げない**（ログのみ）。
+//! - OTLP 有効時は DB クエリごとの client span も出す（[`db_spans`]）。
+//! - 受信した W3C `traceparent` / `tracestate` は既定では読まない（trace_id は常に Shiki が
+//!   発行する）。`trust_incoming_trace_context` を有効にした信頼済みの内部経路でだけ継続する。
+//! - span・ログに載せる URL 情報はルートテンプレート（`http.route`）だけ（生パス・クエリは載せない）。
+//! - BFF が渡す問い合わせ番号（`x-shiki-inquiry-id`）は [`inquiry_id`] で形式を検査し、
+//!   リクエスト span と完了ログ行にだけ載せる（監査ログの突合には使わない）。
+//! - サンプラは [`sampler::LocalDecisionSampler`]: 外部の親の sampled フラグには従わず、
+//!   api 側の root サンプラで決める（既定は全量）。比率は OTel 標準の環境変数
+//!   `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`（例: `traceidratio` / `0.1`）で変える。
 
 use std::{sync::OnceLock, time::Instant};
 
@@ -20,9 +29,53 @@ use opentelemetry_sdk::{
     Resource,
 };
 use tracing_opentelemetry::OpenTelemetrySpanExt;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer};
+use tracing_subscriber::{
+    filter::FilterExt as _, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer,
+};
 
 use crate::config::{LogFormat, TelemetryConfig};
+
+mod sampler;
+pub(crate) use sampler::LocalDecisionSampler;
+
+mod db_spans;
+
+/// ログ・トレースの絞り込み（`RUST_LOG`。未設定なら既定）。fmt・OTel の各レイヤに per-layer で掛ける。
+fn env_filter() -> EnvFilter {
+    EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,shiki_api=debug,authz=debug"))
+}
+
+/// BFF（Web 中継）が 1 リクエストごとに発行して渡す問い合わせ番号のヘッダ名。
+pub(crate) const INQUIRY_ID_HEADER: &str = "x-shiki-inquiry-id";
+
+/// 受信ヘッダから問い合わせ番号を取り出す。
+///
+/// ヘッダがちょうど 1 つで、値が UUID v4 の小文字ハイフン区切り（36 文字）のときだけ返す。
+/// それ以外（形式違い・大文字・複数値）は捨てる（ログ・span への任意文字列の注入を防ぐ）。
+/// 調査の手がかりにだけ使い、監査ログの突合には使わない（鍵は api 発行の trace_id。
+/// docs/design.md §4.9）。
+pub(crate) fn inquiry_id(headers: &axum::http::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(INQUIRY_ID_HEADER).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let s = value.to_str().ok()?;
+    is_lower_uuid_v4(s).then_some(s)
+}
+
+/// `xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx`（16 進は小文字のみ）に一致するか。
+fn is_lower_uuid_v4(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, &c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
+        })
+        && b[14] == b'4'
+        && matches!(b[19], b'8' | b'9' | b'a' | b'b')
+}
 
 /// プロセス終了時に span/metric をフラッシュするためのガード。
 pub struct TelemetryGuard {
@@ -41,11 +94,45 @@ impl Drop for TelemetryGuard {
     }
 }
 
+/// OTLP 有効時に足すレイヤ（OTel ＋ DB クエリの client span）。
+///
+/// DB span のレイヤだけが `sqlx::query` の debug を受ける（OTel・fmt レイヤは `RUST_LOG` のまま）。
+fn otel_layers<S>(tracer: opentelemetry_sdk::trace::SdkTracer) -> impl Layer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    let db_layer =
+        db_spans::DbSpanLayer::new(tracer.clone()).with_filter(db_spans::filter(env_filter()));
+    // OTel レイヤには `sqlx::query` のイベントを通さない。sqlx は 1 秒超のクエリを WARN で SQL 本文
+    // （`db.statement`）付きで出すので、通すと親 span のイベント属性として SQL が OTLP に出る。
+    // `RUST_LOG=sqlx::query=debug` のような設定でも同じ。遅いクエリは DB span の長さで見る。
+    let no_sqlx_events = tracing_subscriber::filter::filter_fn(|m| {
+        !(m.is_event() && m.target() == db_spans::SQLX_QUERY_TARGET)
+    });
+    tracing_opentelemetry::layer()
+        .with_tracer(tracer)
+        .with_filter(env_filter().and(no_sqlx_events))
+        .and_then(db_layer)
+}
+
+/// プロセス全体の subscriber。OTLP 無効（`tracer` が `None`）なら従来どおり fmt レイヤだけで、
+/// `sqlx::query` の debug も有効にならない。
+///
+/// 無効時に `Option::<L>::None` のレイヤを足さないこと。`None` のレイヤは「何でも有効」と答えるので、
+/// per-layer フィルタと組むと `enabled!` が真になり、sqlx がクエリごとに SQL を整形してイベントを出す。
+fn subscriber(
+    fmt_layer: Box<dyn Layer<tracing_subscriber::Registry> + Send + Sync>,
+    tracer: Option<opentelemetry_sdk::trace::SdkTracer>,
+) -> Box<dyn tracing::Subscriber + Send + Sync> {
+    let base = tracing_subscriber::registry().with(fmt_layer.with_filter(env_filter()));
+    match tracer {
+        Some(tracer) => Box::new(base.with(otel_layers(tracer))),
+        None => Box::new(base),
+    }
+}
+
 /// tracing / OpenTelemetry を初期化する。
 pub fn init(cfg: &TelemetryConfig) -> anyhow::Result<TelemetryGuard> {
-    let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,shiki_api=debug,authz=debug"));
-
     let fmt_layer = match cfg.log_format {
         LogFormat::Json => tracing_subscriber::fmt::layer().json().boxed(),
         LogFormat::Pretty => tracing_subscriber::fmt::layer().pretty().boxed(),
@@ -62,49 +149,47 @@ pub fn init(cfg: &TelemetryConfig) -> anyhow::Result<TelemetryGuard> {
         .otlp_endpoint
         .as_deref()
         .filter(|e| !e.trim().is_empty());
-    let otel_layer = if let Some(endpoint) = otlp_endpoint {
-        let resource = Resource::builder()
-            .with_service_name(cfg.service_name.clone())
-            .build();
+    let otel_layer: Option<opentelemetry_sdk::trace::SdkTracer> =
+        if let Some(endpoint) = otlp_endpoint {
+            let resource = Resource::builder()
+                .with_service_name(cfg.service_name.clone())
+                .build();
 
-        // トレース
-        let span_exporter = opentelemetry_otlp::SpanExporter::builder()
-            .with_tonic()
-            .with_endpoint(endpoint)
-            .build()?;
-        let tracer_provider = SdkTracerProvider::builder()
-            .with_batch_exporter(span_exporter)
-            .with_resource(resource.clone())
-            .build();
-        let tracer = tracer_provider.tracer(cfg.service_name.clone());
-        global::set_tracer_provider(tracer_provider.clone());
-        global::set_text_map_propagator(TraceContextPropagator::new());
+            // トレース
+            let span_exporter = opentelemetry_otlp::SpanExporter::builder()
+                .with_tonic()
+                .with_endpoint(endpoint)
+                .build()?;
+            let tracer_provider = SdkTracerProvider::builder()
+                .with_sampler(LocalDecisionSampler::from_env())
+                .with_batch_exporter(span_exporter)
+                .with_resource(resource.clone())
+                .build();
+            let tracer = tracer_provider.tracer(cfg.service_name.clone());
+            global::set_tracer_provider(tracer_provider.clone());
+            global::set_text_map_propagator(TraceContextPropagator::new());
 
-        // メトリクス
-        let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
-            .with_tonic()
-            .with_endpoint(endpoint)
-            .build()?;
-        let meter_provider = SdkMeterProvider::builder()
-            .with_periodic_exporter(metric_exporter)
-            .with_resource(resource)
-            .build();
-        global::set_meter_provider(meter_provider.clone());
+            // メトリクス
+            let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
+                .with_tonic()
+                .with_endpoint(endpoint)
+                .build()?;
+            let meter_provider = SdkMeterProvider::builder()
+                .with_periodic_exporter(metric_exporter)
+                .with_resource(resource)
+                .build();
+            global::set_meter_provider(meter_provider.clone());
 
-        guard.tracer_provider = Some(tracer_provider);
-        guard.meter_provider = Some(meter_provider);
+            guard.tracer_provider = Some(tracer_provider);
+            guard.meter_provider = Some(meter_provider);
 
-        Some(tracing_opentelemetry::layer().with_tracer(tracer))
-    } else {
-        tracing::warn!("telemetry.otlp_endpoint 未設定: OpenTelemetry エクスポートは無効");
-        None
-    };
+            Some(tracer)
+        } else {
+            tracing::warn!("telemetry.otlp_endpoint 未設定: OpenTelemetry エクスポートは無効");
+            None
+        };
 
-    tracing_subscriber::registry()
-        .with(env_filter)
-        .with(fmt_layer)
-        .with(otel_layer)
-        .init();
+    subscriber(fmt_layer, otel_layer).init();
 
     Ok(guard)
 }
@@ -141,17 +226,22 @@ pub async fn observe(mut req: Request, next: Next) -> Response {
     }
 
     let method = req.method().as_str().to_owned();
-    let path = req.uri().path().to_owned();
+    // 生パスは記録しない（この event は span event として Tempo にも出る）。ルートテンプレート
+    // だけを載せ、ルート不一致（404 など）は空にする。
+    let route = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_default();
+    // 形式を検査済みの問い合わせ番号だけ（無ければフィールドごと出さない）。
+    let inquiry = inquiry_id(req.headers()).map(str::to_owned);
     let start = Instant::now();
     let resp = next.run(req).await;
     let status = resp.status().as_u16();
     let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     let metrics = http_metrics();
-    let attrs = [
-        KeyValue::new("method", method.clone()),
-        KeyValue::new("status", i64::from(status)),
-    ];
+    let attrs = metric_attrs(&method, status, &route);
     metrics.requests.add(1, &attrs);
     metrics
         .duration
@@ -161,13 +251,38 @@ pub async fn observe(mut req: Request, next: Next) -> Response {
     tracing::info!(
         trace_id = %trace_id,
         method = %method,
-        path = %path,
-        status,
+        http.route = %route,
+        inquiry_id = inquiry.as_deref(),
+        status = i64::from(status),
         latency_ms,
         "request"
     );
 
     resp
+}
+
+/// HTTP メトリクスの属性。`http.route`（ルートテンプレート）はルートに一致したときだけ付ける
+/// （404 など不一致は付けない）。生パスは系列が際限なく増えるので載せない。
+fn metric_attrs(method: &str, status: u16, route: &str) -> Vec<KeyValue> {
+    let mut attrs = vec![
+        KeyValue::new("method", method.to_owned()),
+        KeyValue::new("status", i64::from(status)),
+    ];
+    if !route.is_empty() {
+        attrs.push(KeyValue::new("http.route", route.to_owned()));
+    }
+    attrs
+}
+
+/// 認証済みのリクエストの root span に、テナントとプリンシパルの ID を OTel 属性として載せる。
+///
+/// 認証ミドルウェアが `Principal` を解決した直後に呼ぶ（リクエスト span の中で動く前提）。
+/// 載せるのは `tenant_id` と `enduser.id`（OIDC の `sub` 等の不透明な ID）だけで、
+/// メールや氏名は載せない。OTel が無効なら何もしない。
+pub fn record_auth_on_span(tenant_id: &str, principal_id: &str) {
+    let span = tracing::Span::current();
+    span.set_attribute("tenant_id", tenant_id.to_owned());
+    span.set_attribute("enduser.id", principal_id.to_owned());
 }
 
 #[cfg(test)]
@@ -184,6 +299,23 @@ mod tests {
             LogFormat::Json => tracing_subscriber::fmt::layer().json().boxed(),
             LogFormat::Pretty => tracing_subscriber::fmt::layer().pretty().boxed(),
         }
+    }
+
+    #[test]
+    fn metric_attrs_carry_route_template_not_raw_path() {
+        let attrs = metric_attrs("GET", 200, "/files/{id}");
+        let route = attrs.iter().find(|kv| kv.key.as_str() == "http.route");
+        assert_eq!(
+            route.map(|kv| kv.value.as_str().into_owned()).as_deref(),
+            Some("/files/{id}")
+        );
+        // ルート不一致（404 等）は http.route を付けない。生パスの属性はどちらにも無い。
+        let unmatched = metric_attrs("GET", 404, "");
+        assert!(unmatched.iter().all(|kv| kv.key.as_str() != "http.route"));
+        assert!(attrs
+            .iter()
+            .chain(unmatched.iter())
+            .all(|kv| kv.key.as_str() != "path"));
     }
 
     #[test]
@@ -208,6 +340,7 @@ mod tests {
             otlp_endpoint: otlp_endpoint.map(str::to_string),
             service_name: "shiki-server-test".into(),
             log_format,
+            trust_incoming_trace_context: false,
         }
     }
 

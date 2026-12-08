@@ -53,6 +53,7 @@ pub(super) fn chat_store(state: &AppState) -> Result<&ChatStore, ApiError> {
     responses(
         (status = 200, description = "作成したスレッド", body = Thread),
         (status = 401, description = "未認証"),
+        (status = 400, description = "ミニアプリの束ねた skill が使えない（理由は部品の位置つき）", body = super::gui_errors::GuiValidationErrorResponse),
         (status = 503, description = "chat 無効"),
     ),
     security(("session" = [])),
@@ -73,6 +74,13 @@ pub async fn create_thread(
             .resolve(&ctx, pin.artifact_id, pin.version, trace.as_deref())
             .await
             .map_err(super::gui_errors::map_gui_err)?;
+        // 束ねた skill が使えない（削除された・本文が壊れた）アプリでは、スレッドを作らない（作っても発話のたびに
+        // skill のピンの読込で失敗する・skill は絞る側なので外して動かさない・BUG-17）。理由は部品の位置つきで返す。
+        if let Some(reason) = resolved.skill.unavailable() {
+            return Err(super::gui_errors::map_gui_err(gui::GuiError::Validation(
+                vec![reason.clone()],
+            )));
+        }
         mini_app_pin = Some((resolved.id, resolved.version));
         skill_pins = resolved
             .body
@@ -306,13 +314,17 @@ pub async fn get_messages(
     Path(id): Path<Uuid>,
 ) -> Result<Json<MessagesResponse>, ApiError> {
     let store = chat_store(&state)?;
-    let messages = store.get_messages(&ctx, id, trace.as_deref()).await?;
     // 進行中（非端末）の run があれば id と自律フラグを返す（再訪時の承認送信・進捗復元・
-    // 自律 UI（モードセレクタ）の復元に使う・#350）。
-    let active = store
-        .current_run(id, ctx.tenant_id())
-        .await?
-        .filter(|r| !r.status.is_terminal());
+    // 自律 UI（モードセレクタ）の復元に使う・#350）。run とメッセージは食い違わない組で読む
+    // （読み取り順と読み直しの理由は chat_read を参照）。
+    let (active, messages) = super::chat_read::read_consistent(
+        || store.current_run(id, ctx.tenant_id()),
+        || store.get_messages(&ctx, id, trace.as_deref()),
+    )
+    .await?
+    .ok_or_else(|| {
+        ApiError::ServiceUnavailable("会話が更新され続けているため読み込めませんでした".into())
+    })?;
     // 順番待ちの発話（生成が始まっていない run の発話）。認可は上の get_messages が済ませている。
     // 進行中 run が無ければ順番待ちも存在し得ない（先頭が走り出しているはず）ので引かない。
     let queued_runs = if let Some(current) = active {
@@ -451,7 +463,7 @@ pub async fn post_message(
 ///
 /// LLM ゲートウェイが無い構成（テスト・未構成）では、指定が無ければ従来どおり run にモデルを
 /// 載せない（ワーカーの既定で生成）。指定があるのに解決できないなら 503。
-async fn resolve_run_model(
+pub(super) async fn resolve_run_model(
     state: &AppState,
     ctx: &authz::AuthContext,
     model: Option<&str>,
@@ -511,7 +523,10 @@ async fn resolve_run_model(
 /// 各イベントは `id: <seq>` を付けて `StreamEventKind` の JSON を data に載せる。
 #[utoipa::path(
     get, path = "/threads/{id}/stream",
-    params(("id" = Uuid, Path, description = "スレッド ID")),
+    params(
+        ("id" = Uuid, Path, description = "スレッド ID"),
+        ("run_id" = Option<Uuid>, Query, description = "購読する run（省略時はいま映すべき run）"),
+    ),
     responses(
         (status = 200, description = "SSE イベントストリーム（text/event-stream）"),
         (status = 403, description = "認可されていない"),
@@ -535,9 +550,17 @@ pub async fn stream_thread(
     let from_seq = last_event_id(&headers, &q);
     // いま映すべき run（＝最も古い未完了 run）を購読する。run が無ければ即終了の空ストリーム。
     // 順番待ちの run を購読した場合はイベント 0 件で待機し、ワーカーが着手した時点で流れ出す。
-    let stream: SseEventStream = match chat.current_run(id, ctx.tenant_id()).await? {
-        Some(current) => chat
-            .viewer_event_stream(&ctx, id, current.run_id, from_seq, trace.as_deref())
+    // 読み込みが指した run を渡されたらそれを購読する（スレッドに属するかは viewer_event_stream が見る）。
+    let run_id = match q.run_id {
+        Some(run_id) => Some(run_id),
+        None => chat
+            .current_run(id, ctx.tenant_id())
+            .await?
+            .map(|current| current.run_id),
+    };
+    let stream: SseEventStream = match run_id {
+        Some(run_id) => chat
+            .viewer_event_stream(&ctx, id, run_id, from_seq, trace.as_deref())
             .await?
             .map(|ev| {
                 let data = serde_json::to_string(&ev.event).unwrap_or_else(|_| "{}".to_string());

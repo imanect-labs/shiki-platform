@@ -189,6 +189,7 @@ fn base_config(db_url: &str) -> AppConfig {
             max_connections: 4,
         },
         auth: AuthConfig {
+            directory_ldap_allowed_hosts: vec![],
             issuer: "http://localhost/realms/shiki".into(),
             internal_base_url: None,
             jwks_uri: None,
@@ -219,6 +220,7 @@ fn base_config(db_url: &str) -> AppConfig {
             otlp_endpoint: None,
             service_name: "test".into(),
             log_format: LogFormat::Json,
+            trust_incoming_trace_context: false,
         },
         storage: StorageConfig {
             backend: ObjectStoreBackend::S3,
@@ -254,6 +256,8 @@ fn base_config(db_url: &str) -> AppConfig {
         tabular: api::config::TabularConfig::default(),
         office: api::config::OfficeConfig::default(),
         insights: api::insights::InsightsConfig::default(),
+        membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
+        egress: Default::default(),
     }
 }
 
@@ -283,6 +287,14 @@ fn session_record(csrf: &str) -> SessionRecord {
 
 /// 実 DB の AppState を組む（chat 有効／無効を選べる）。DB 未設定なら None。
 async fn build_state(with_chat: bool) -> Option<(AppState, Arc<dyn SessionStore>)> {
+    build_state_with(with_chat, false).await
+}
+
+/// [`build_state`] に、フェイクの埋め込み・rerank・空のベクタ索引で組んだ検索を足せる版。
+async fn build_state_with(
+    with_chat: bool,
+    with_search: bool,
+) -> Option<(AppState, Arc<dyn SessionStore>)> {
     let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").ok()?;
     let pool = PgPoolOptions::new()
         .max_connections(4)
@@ -382,6 +394,7 @@ async fn build_state(with_chat: bool) -> Option<(AppState, Arc<dyn SessionStore>
     let audit_rec = Arc::new(storage::audit::AuditRecorder::new(pool.clone()));
     let workflow_summaries = Arc::new(workflow_engine::WorkflowSummaryStore::new(pool.clone()));
     let workflow_layout = Arc::new(workflow_engine::EditorLayoutStore::new(pool.clone()));
+    let workflow_approvals = Arc::new(workflow_engine::ApprovalStore::new(pool.clone()));
     let collab_hub = Arc::new(collab::CollabHub::new(
         pool.clone(),
         Arc::new(AllowAll),
@@ -392,13 +405,14 @@ async fn build_state(with_chat: bool) -> Option<(AppState, Arc<dyn SessionStore>
         tabular::RunnerConfig::new("shiki-tabular-runner", std::time::Duration::from_secs(5)),
         tabular::Quotas::default(),
     ));
+    let pool_for_search = pool.clone();
     let state = AppState {
         bug_report: None,
         messaging: None,
         messaging_agent: None,
         config: Arc::new(config),
         insights: std::sync::Arc::new(api::insights::InsightsService::new(pool.clone())),
-        db: api::state::ReadinessProbe::new(pool),
+        db: api::state::ReadinessProbe::new(pool.clone()),
         authz: Arc::new(AllowAll),
         jwks,
         sessions: sessions.clone(),
@@ -424,15 +438,18 @@ async fn build_state(with_chat: bool) -> Option<(AppState, Arc<dyn SessionStore>
         workflow_registration,
         workflow_summaries,
         workflow_layout,
+        workflow_approvals,
+        webhooks: None,
         audit: audit_rec,
         workflow_runs: None,
         directory,
         tenants,
-        search: None,
+        search: with_search.then(|| fake_search(pool_for_search.clone())),
         chat,
         llm: None,
         rag_admin,
         office: None,
+        egress_proxy: None,
         docx_composer: std::sync::Arc::new(office::DocxComposer::new(
             reqwest::Client::new(),
             "http://127.0.0.1:1",
@@ -1350,6 +1367,112 @@ async fn custom_instructions_round_trip_over_http() {
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// JSON の本文で要求を送り、状態コードと本文を返す（作成・削除の補助）。
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    (cookie, csrf): (&str, &str),
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(COOKIE, cookie)
+                .header("x-csrf-token", csrf)
+                .header("content-type", "application/json")
+                .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+/// 束ねた skill が使えない（削除された）ミニアプリを指定したスレッドは作らない（BUG-17）。アプリ自体は開けるように
+/// なったが、スレッドに壊れた skill のピンを載せると発話のたびに run が失敗するので、作成の時点で理由つきで断る。
+#[tokio::test]
+async fn threads_are_not_created_for_a_mini_app_whose_skill_is_unavailable() {
+    let Some((state, sessions)) = build_state(true).await else {
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-miniapp-skill").await;
+    let app = build_router(state);
+    let auth = (cookie.as_str(), csrf);
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+
+    let (st, skill) = send_json(
+        &app,
+        "POST",
+        "/skills",
+        auth,
+        Some(serde_json::json!({
+            "name": format!("chat-skill-{suffix}"),
+            "body": { "description": "経費規程の案内", "instructions": "経費規程に沿って答える。" },
+        })),
+    )
+    .await;
+    assert!(st.is_success(), "{st}: {skill}");
+    let skill_id = skill["id"].as_str().unwrap().to_string();
+    let (st, mini_app) = send_json(
+        &app,
+        "POST",
+        "/mini-apps",
+        auth,
+        Some(serde_json::json!({
+            "name": format!("chat-app-{suffix}"),
+            "body": {
+                "description": "経費の案内",
+                "screen": "経費の申請の案内です。\n",
+                "skill": { "artifact_id": skill_id, "version": 1 },
+                "workflows": [],
+            },
+        })),
+    )
+    .await;
+    assert!(st.is_success(), "{st}: {mini_app}");
+    let app_id = mini_app["id"].as_str().unwrap().to_string();
+    let pin = serde_json::json!({ "mini_app": { "artifact_id": app_id, "version": 1 } });
+
+    // skill が読めるうちはスレッドを作れる。
+    let (st, thread) = send_json(&app, "POST", "/threads", auth, Some(pin.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{thread}");
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let (st, _) = send_json(&app, "DELETE", &format!("/threads/{tid}"), auth, None).await;
+    assert!(st.is_success(), "{st}");
+
+    // skill を消すと、そのアプリでのスレッドの作成は理由つきで断る（スレッドは作らない）。
+    let (st, _) = send_json(
+        &app,
+        "DELETE",
+        &format!("/artifacts/{skill_id}"),
+        auth,
+        None,
+    )
+    .await;
+    assert!(st.is_success(), "{st}");
+    let (st, body) = send_json(&app, "POST", "/threads", auth, Some(pin)).await;
+    if st.is_success() {
+        // 直しが外れていたときに作られたスレッドも残さない。
+        if let Some(tid) = body["id"].as_str() {
+            send_json(&app, "DELETE", &format!("/threads/{tid}"), auth, None).await;
+        }
+    }
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["errors"][0]["code"], "miniapp.pin_unresolved",
+        "{body}"
+    );
+    assert_eq!(body["errors"][0]["path"], "skill", "{body}");
+
+    let (st, _) = send_json(&app, "DELETE", &format!("/artifacts/{app_id}"), auth, None).await;
+    assert!(st.is_success(), "{st}");
+}
+
 /// ユーザー設定（#952）: 本人の分の読み書き・欠けた項目は既定値・不正なモデル ID の 400（画面へ出す
 /// `detail` 付き）・未知の値の拒否・未認証 401・CSRF 無しの書き込み拒否・chat 無効の 503。
 ///
@@ -1883,4 +2006,990 @@ async fn chat_branch_and_fork_over_http() {
         let resp = send(method, uri.clone(), Some(body)).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {uri}");
     }
+}
+
+// ── 👎「見つからなかった」の期待した文書と取りこぼしの診断 ─────────────────────
+
+struct ConstEmbedder;
+
+#[async_trait]
+impl rag::EmbeddingProvider for ConstEmbedder {
+    async fn embed(
+        &self,
+        _ctx: &authz::AuthContext,
+        _input: rag::EmbedInput,
+        texts: &[String],
+    ) -> Result<rag::EmbedResponse, rag::RagError> {
+        Ok(rag::EmbedResponse {
+            vectors: texts.iter().map(|_| vec![1.0, 0.0]).collect(),
+            model_version: "fake-model".into(),
+            dimension: 2,
+        })
+    }
+    fn model_version(&self) -> &str {
+        "fake-model"
+    }
+}
+
+struct ZeroReranker;
+
+#[async_trait]
+impl rag::Reranker for ZeroReranker {
+    async fn rerank(
+        &self,
+        _ctx: &authz::AuthContext,
+        _query: &str,
+        passages: &[rag::rerank::RerankPassage],
+    ) -> Result<Vec<rag::rerank::RerankScore>, rag::RagError> {
+        Ok(passages
+            .iter()
+            .map(|p| rag::rerank::RerankScore {
+                id: p.id.clone(),
+                score: 0.0,
+            })
+            .collect())
+    }
+}
+
+/// 何も返さないベクタ索引（このテストは索引の無い文書＝未索引の段階だけを見る）。
+struct EmptyVectors;
+
+#[async_trait]
+impl rag::vector_store::VectorStore for EmptyVectors {
+    async fn ensure_ready(&self, _d: usize) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn upsert(
+        &self,
+        _c: &authz::AuthContext,
+        _p: &[rag::vector_store::ChunkPoint],
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn delete_node(
+        &self,
+        _c: &authz::AuthContext,
+        _n: uuid::Uuid,
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn delete_stale_versions(
+        &self,
+        _c: &authz::AuthContext,
+        _n: uuid::Uuid,
+        _k: i64,
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn set_authz_tags(
+        &self,
+        _c: &authz::AuthContext,
+        _n: uuid::Uuid,
+        _t: &[String],
+    ) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+    async fn search(
+        &self,
+        _c: &authz::AuthContext,
+        _q: &rag::vector_store::VectorSearch<'_>,
+    ) -> Result<Vec<rag::vector_store::ScoredChunk>, rag::RagError> {
+        Ok(vec![])
+    }
+    async fn purge_tenant(&self, _t: &str) -> Result<(), rag::RagError> {
+        Ok(())
+    }
+}
+
+fn fake_search(pool: sqlx::PgPool) -> Arc<rag::SearchService> {
+    let dir = std::env::temp_dir().join(format!("shiki-ft-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    Arc::new(rag::SearchService::new(
+        pool.clone(),
+        rag::RagConfig {
+            enabled: true,
+            ..rag::RagConfig::default()
+        },
+        Arc::new(ConstEmbedder),
+        Arc::new(ZeroReranker),
+        Arc::new(EmptyVectors),
+        Arc::new(rag::TantivyFulltext::new(&dir)),
+        Arc::new(AllowAll),
+        storage::audit::AuditRecorder::new(pool),
+    ))
+}
+
+async fn send_json_body(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    csrf: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(COOKIE, cookie)
+                .header("x-csrf-token", csrf)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+/// 期待した文書: 自分の 👎「見つからなかった」にだけ付けられ、読めない文書は 404、組織の設定で
+/// オフなら 403。保存されるのは段階・順位だけで、理由を変えると消える。
+#[tokio::test]
+async fn expected_docs_diagnose_and_persist_only_metadata() {
+    let Some((state, sessions)) = build_state_with(true, true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let (cookie, csrf) = login(&sessions, "sid-expected-1").await;
+    let app = build_router(state);
+
+    let (st, thread) = send_json_body(
+        &app,
+        "POST",
+        "/threads",
+        &cookie,
+        csrf,
+        serde_json::json!({"title": "期待した文書", "agent_mode": false}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let (st, posted) = send_json_body(
+        &app,
+        "POST",
+        &format!("/threads/{tid}/messages"),
+        &cookie,
+        csrf,
+        serde_json::json!({"text": "出張旅費の上限は？"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let mid = posted["assistant_message_id"].as_str().unwrap().to_string();
+    let (tenant, org): (String, String) =
+        sqlx::query_as("SELECT tenant_id, org FROM thread WHERE id = $1::uuid")
+            .bind(&tid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // 本人の組織の文書（索引なし）と、別の組織の文書。
+    let mut files = Vec::new();
+    for o in [org.as_str(), "other-org"] {
+        let sha = format!("{:0>64}", uuid::Uuid::new_v4().simple().to_string());
+        sqlx::query(
+            "INSERT INTO blob (tenant_id, org, sha256, size_bytes, content_type, object_key, \
+                               refcount) VALUES ($1, $2, $3, 10, 'text/plain', $4, 1)",
+        )
+        .bind(&tenant)
+        .bind(o)
+        .bind(&sha)
+        .bind(format!("{tenant}/{o}/{sha}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO node (org, tenant_id, kind, name, blob_sha256, size_bytes, content_type, \
+                               created_by, updated_by) \
+             VALUES ($1, $2, 'file', $4, $3, 10, 'text/plain', 'x', 'x') RETURNING id",
+        )
+        .bind(o)
+        .bind(&tenant)
+        .bind(&sha)
+        // 同じテナント（default）を再実行でも使い回すので、名前は毎回変える。
+        .bind(format!("旅費規程-{}.txt", uuid::Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        files.push(id);
+    }
+    let (mine, other_org) = (files[0], files[1]);
+    let uri = format!("/threads/{tid}/messages/{mid}/feedback/expected");
+
+    // 「見つからなかった」の評価が無いうちは 400。
+    let (st, _) = send_json_body(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": [mine]}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = send_json_body(
+        &app,
+        "PUT",
+        &format!("/threads/{tid}/messages/{mid}/feedback"),
+        &cookie,
+        csrf,
+        serde_json::json!({"rating": "down", "category": "not_found"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // 件数の範囲外は 400。
+    // 大量の ID は重複を除く前に 400（重複除去に時間を使わない）。
+    let many: Vec<uuid::Uuid> = (0..10_000).map(|_| mine).collect();
+    let (st, _) = send_json_body(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": many}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let six: Vec<uuid::Uuid> = (0..6).map(|_| uuid::Uuid::new_v4()).collect();
+    let (st, _) = send_json_body(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": six}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = send_json_body(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": []}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 読めない（別組織・存在しない）文書が混ざれば 404。何も保存しない。
+    for bad in [other_org, uuid::Uuid::new_v4()] {
+        let (st, _) = send_json_body(
+            &app,
+            "POST",
+            &uri,
+            &cookie,
+            csrf,
+            serde_json::json!({"file_ids": [mine, bad]}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{bad}");
+    }
+    let saved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_feedback_expected WHERE message_id = $1::uuid",
+    )
+    .bind(&mid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, 0);
+
+    // 読める文書なら診断して保存する（索引が無いので未索引）。
+    let (st, body) = send_json_body(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": [mine, mine]}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 1, "重複は除く");
+    assert_eq!(body["items"][0]["file_id"], serde_json::json!(mine));
+    assert_eq!(body["items"][0]["stage"], "not_indexed");
+    let row: (String, Option<String>) = sqlx::query_as(
+        "SELECT stage, trace_id FROM message_feedback_expected \
+         WHERE message_id = $1::uuid AND file_id = $2",
+    )
+    .bind(&mid)
+    .bind(mine)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "not_indexed");
+
+    // 再訪時に結果を戻せる。設定でオンなら選択肢を出す。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/threads/{tid}/feedback"))
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let fb = body_json(resp).await;
+    assert_eq!(fb["expected_docs_enabled"], true);
+    assert_eq!(fb["items"][0]["expected"][0]["stage"], "not_indexed");
+
+    // 理由を変えたら期待した文書の記録も消える。
+    let (st, _) = send_json_body(
+        &app,
+        "PUT",
+        &format!("/threads/{tid}/messages/{mid}/feedback"),
+        &cookie,
+        csrf,
+        serde_json::json!({"rating": "down", "category": "inaccurate"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let saved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_feedback_expected WHERE message_id = $1::uuid",
+    )
+    .bind(&mid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, 0);
+
+    // 組織の設定でオフなら 403（GET も選択肢を出さない）。
+    sqlx::query(
+        "INSERT INTO ai_insight_settings (tenant_id, org, expected_docs_enabled) \
+         VALUES ($1, $2, false) \
+         ON CONFLICT (tenant_id, org) DO UPDATE SET expected_docs_enabled = false",
+    )
+    .bind(&tenant)
+    .bind(&org)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (st, _) = send_json_body(
+        &app,
+        "PUT",
+        &format!("/threads/{tid}/messages/{mid}/feedback"),
+        &cookie,
+        csrf,
+        serde_json::json!({"rating": "down", "category": "not_found"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = send_json_body(
+        &app,
+        "POST",
+        &uri,
+        &cookie,
+        csrf,
+        serde_json::json!({"file_ids": [mine]}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/threads/{tid}/feedback"))
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["expected_docs_enabled"], false);
+    sqlx::query(
+        "UPDATE ai_insight_settings SET expected_docs_enabled = true \
+         WHERE tenant_id = $1 AND org = $2",
+    )
+    .bind(&tenant)
+    .bind(&org)
+    .execute(&pool)
+    .await
+    .unwrap();
+}
+
+/// 本文を置けないこと: 保存する表の列は、ID・段階・順位・スコア・時刻だけ。
+#[tokio::test]
+async fn expected_docs_table_has_no_text_columns() {
+    let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+    let cols: Vec<(String, String)> = sqlx::query_as(
+        "SELECT column_name::text, data_type::text FROM information_schema.columns \
+         WHERE table_name = 'message_feedback_expected' ORDER BY ordinal_position",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let names: Vec<&str> = cols.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "tenant_id",
+            "org",
+            "message_id",
+            "user_id",
+            "file_id",
+            "trace_id",
+            "stage",
+            "dense_rank",
+            "keyword_rank",
+            "rerank_rank",
+            "score",
+            "created_at"
+        ],
+        "質問・本文を入れる列を足すなら FR-16 の同意の設計が要る"
+    );
+    // text の列は ID・段階（CHECK で語彙を固定）だけ。
+    let text_cols: Vec<&str> = cols
+        .iter()
+        .filter(|(_, t)| t == "text")
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(
+        text_cols,
+        ["tenant_id", "org", "user_id", "trace_id", "stage"]
+    );
+}
+
+/// 同じ文脈で生成をやり直す（#52 の 3/3）: 本人の回答は 200（スレッドに保存しない）、
+/// 控えの無い回答・他人／存在しないスレッドは 404、検索が無効なら 503。
+#[tokio::test]
+async fn regenerate_with_context_over_http() {
+    let Some((mut state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let pool = PgPoolOptions::new().connect(&db_url).await.unwrap();
+    let gw = llm_gateway::LlmGateway::build(
+        pool.clone(),
+        reqwest::Client::new(),
+        llm_gateway::GatewayConfig {
+            catalog: llm_gateway::ModelCatalog {
+                default_model: "fast".into(),
+                models: vec![
+                    llm_gateway::ModelEntry {
+                        id: "fast".into(),
+                        ..Default::default()
+                    },
+                    llm_gateway::ModelEntry {
+                        id: "local".into(),
+                        ..Default::default()
+                    },
+                ],
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    state.llm = Some(Arc::new(gw));
+    let (cookie, csrf) = login(&sessions, "sid-chat-regen").await;
+    let post = |uri: String, body: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(COOKIE, &cookie)
+            .header("x-csrf-token", csrf)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    // 検索が無効（search=None）なら 503。
+    let app = build_router(state.clone());
+    let resp = app
+        .clone()
+        .oneshot(post("/threads".into(), r#"{"title":"regen"}"#))
+        .await
+        .unwrap();
+    let tid = body_json(resp).await["id"].as_str().unwrap().to_string();
+    let resp = app
+        .clone()
+        .oneshot(post(
+            format!("/threads/{tid}/messages"),
+            r#"{"text":"規程は？"}"#,
+        ))
+        .await
+        .unwrap();
+    let posted = body_json(resp).await;
+    let run_id: uuid::Uuid = posted["run_id"].as_str().unwrap().parse().unwrap();
+    let mid = posted["assistant_message_id"].as_str().unwrap().to_string();
+    let regen = format!("/threads/{tid}/messages/{mid}/regenerate-with-context");
+    let resp = app.oneshot(post(regen.clone(), "{}")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // 読み直しだけに使う検索（埋め込み・ベクタ・rerank は呼ばれない）。
+    let http = reqwest::Client::new();
+    state.search = Some(Arc::new(rag::SearchService::new(
+        pool.clone(),
+        rag::RagConfig::default(),
+        Arc::new(rag::HttpEmbeddingProvider::new(
+            http.clone(),
+            "http://127.0.0.1:9",
+            "m",
+        )),
+        Arc::new(rag::HttpReranker::new(http.clone(), "http://127.0.0.1:9")),
+        Arc::new(rag::QdrantVectorStore::new(http, "http://127.0.0.1:9", "m")),
+        Arc::new(rag::TantivyFulltext::new(
+            std::env::temp_dir().join(format!("regen-http-{}", uuid::Uuid::new_v4())),
+        )),
+        Arc::new(AllowAll),
+        storage::audit::AuditRecorder::new(pool.clone()),
+    )));
+    let store = state.chat.clone().unwrap();
+    let app = build_router(state);
+
+    // 控えがまだ無い（確定していない）回答は 404。
+    let resp = app
+        .clone()
+        .oneshot(post(regen.clone(), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // 確定して控えを残すと、本人は指定したモデルでやり直せる。
+    let run = store
+        .claim_run(run_id, "it-worker", 60)
+        .await
+        .unwrap()
+        .expect("claim");
+    assert!(store
+        .finalize_run_with_ui(
+            run.run_id,
+            run.fencing_token,
+            chat::RunStatus::Done,
+            &[chat::ContentBlock::Text {
+                text: "当時の回答".into()
+            }],
+            None,
+            None,
+            &[],
+            Some((&[], 0)),
+        )
+        .await
+        .unwrap());
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM message WHERE thread_id = $1::uuid")
+            .bind(&tid)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = count().await;
+    let resp = app
+        .clone()
+        .oneshot(post(regen.clone(), r#"{"model":"local"}"#))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body["model"], "local");
+    assert_eq!(body["reproducible"], true);
+    assert_eq!(body["dropped_count"], 0);
+    assert_eq!(body["used_chunk_ids"], serde_json::json!([]));
+    assert!(body["answer"].as_str().unwrap().contains("規程は？"));
+    assert_eq!(count().await, before, "スレッドに保存しない");
+
+    // 検索のやり直しなど未知の指定は受け付けない。
+    let resp = app
+        .clone()
+        .oneshot(post(regen.clone(), r#"{"query":"x"}"#))
+        .await
+        .unwrap();
+    assert!(resp.status().is_client_error());
+
+    // 存在しないスレッド・回答は 404。
+    let missing = uuid::Uuid::new_v4();
+    let resp = app
+        .oneshot(post(
+            format!("/threads/{missing}/messages/{mid}/regenerate-with-context"),
+            "{}",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// 会話の手動の圧縮（`POST /threads/{id}/compact`）: LLM 未構成は 503、やり取りが無い・生成中は
+/// 400（理由つき）、回答のある会話は圧縮でき、見積りの前後が返る。
+#[tokio::test]
+async fn chat_compact_over_http() {
+    let Some((mut state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-compact").await;
+    let post = |uri: String, body: &'static str| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(COOKIE, &cookie)
+            .header("x-csrf-token", csrf)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // LLM が無い構成は 503。
+    let app = build_router(state.clone());
+    let resp = app
+        .clone()
+        .oneshot(post("/threads".into(), r#"{"title":"compact"}"#))
+        .await
+        .unwrap();
+    let tid = body_json(resp).await["id"].as_str().unwrap().to_string();
+    let resp = app
+        .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let pool = PgPoolOptions::new().connect(&db_url).await.unwrap();
+    let gw = llm_gateway::LlmGateway::build(
+        pool.clone(),
+        reqwest::Client::new(),
+        llm_gateway::GatewayConfig {
+            catalog: llm_gateway::ModelCatalog {
+                default_model: "m".into(),
+                models: vec![llm_gateway::ModelEntry {
+                    id: "m".into(),
+                    ..Default::default()
+                }],
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    state.llm = Some(Arc::new(gw));
+    let app = build_router(state);
+
+    // まだ回答が無い会話は 400（理由つき）。
+    let resp = app
+        .clone()
+        .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(resp).await;
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("圧縮"),
+        "{body}"
+    );
+
+    // 回答のある会話（生成済みとして直接書く）は圧縮でき、見積りの前後が返る。
+    let thread_id = uuid::Uuid::parse_str(&tid).unwrap();
+    let (tenant, org): (String, String) =
+        sqlx::query_as("SELECT tenant_id, org FROM thread WHERE id = $1")
+            .bind(thread_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let user_id = uuid::Uuid::new_v4();
+    let asst_id = uuid::Uuid::new_v4();
+    let long_answer = "集計しました。営業部は 112% でした。".repeat(200);
+    for (id, parent, role, text) in [
+        (user_id, None, "user", "売上を集計して"),
+        (
+            asst_id,
+            Some(user_id),
+            "assistant",
+            // 要約の方が短くなる長さ（会話が短すぎると要約が元より長くなり、保存しない）。
+            long_answer.as_str(),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO message (id, thread_id, tenant_id, org, role, content, parent_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(id)
+        .bind(thread_id)
+        .bind(&tenant)
+        .bind(&org)
+        .bind(role)
+        .bind(serde_json::json!([{ "type": "text", "text": text }]))
+        .bind(parent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // stub の要約は依頼文をそのまま返す（会話より長い）ので、縮まない要約は保存しない（400）。
+    let resp = app
+        .clone()
+        .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(resp).await;
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("短くならなかった"),
+        "{body}"
+    );
+    // 短い要約を返させる（stub の合図）と保存できる。
+    sqlx::query("UPDATE message SET content = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(serde_json::json!([{ "type": "text", "text": "売上を集計して stub:short-summary" }]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(post(format!("/threads/{tid}/compact"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert!(body["before_tokens"].as_u64().unwrap() > 0, "{body}");
+    assert!(body["after_tokens"].as_u64().unwrap() > 0, "{body}");
+    let saved: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM thread_compaction WHERE thread_id = $1")
+            .bind(thread_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(saved, 1);
+
+    // 組織で使えないモデルの指定は 400（本文の生成と同じ解決）。
+    let resp = app
+        .oneshot(post(
+            format!("/threads/{tid}/compact"),
+            r#"{"model":"ghost"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+/// 読み込み（`GET /threads/{id}/messages`）は、run が終わるまでは進行中の run とその回答の id を返し、
+/// 終わった後は進行中の run を返さず、回答の本文を返す。クライアントはこの 2 つのどちらかで回答を
+/// 受け取る（進行中なら購読のリプレイ、終わっていれば本文）。ハンドラは run をメッセージより先に
+/// 読むので、間に run が終わっても「本文は空・進行中の run も無し」の組にはならない（取りこぼしの防止）。
+#[tokio::test]
+async fn messages_report_active_run_until_its_answer_is_final() {
+    let Some((state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-active-run").await;
+    let store = state.chat.clone().unwrap();
+    let app = build_router(state);
+    let auth = (cookie.as_str(), csrf);
+    let (status, thread) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        auth,
+        Some(serde_json::json!({ "title": "読み込み" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let (status, posted) = send_json(
+        &app,
+        "POST",
+        &format!("/threads/{tid}/messages"),
+        auth,
+        Some(serde_json::json!({ "text": "saveskill:demo" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let run_id: uuid::Uuid = posted["run_id"].as_str().unwrap().parse().unwrap();
+    let answer_id = posted["assistant_message_id"].as_str().unwrap().to_string();
+    let read = || async {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/threads/{tid}/messages"))
+                    .header(COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        body_json(resp).await
+    };
+
+    // 生成中: 進行中の run と、その回答の id を返す（回答はまだ空）。
+    let before = read().await;
+    assert_eq!(before["active_run_id"], run_id.to_string());
+    assert_eq!(before["active_assistant_message_id"], answer_id.as_str());
+
+    // 確定後: 進行中の run は無く、回答の本文が入っている。
+    let run = store
+        .claim_run(run_id, "it-worker", 60)
+        .await
+        .unwrap()
+        .expect("claim");
+    assert!(store
+        .finalize_run(
+            run.run_id,
+            run.fencing_token,
+            chat::RunStatus::Done,
+            &[chat::ContentBlock::Text {
+                text: "確定した回答".into()
+            }],
+            None,
+            None,
+        )
+        .await
+        .unwrap());
+    let after = read().await;
+    assert!(after["active_run_id"].is_null(), "{after}");
+    let answer = after["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == answer_id.as_str())
+        .expect("回答のメッセージ");
+    assert_eq!(answer["content"][0]["text"], "確定した回答");
+}
+
+/// `GET /threads/{id}/stream?run_id=` は、指定した run を購読する（読み込みが指した run の回答を、
+/// 次の run が順番待ちでもリプレイで受け取れる）。スレッドに属さない run は 404。
+#[tokio::test]
+async fn stream_replays_the_requested_run() {
+    let Some((state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-chat-stream-run").await;
+    let store = state.chat.clone().unwrap();
+    let app = build_router(state);
+    let auth = (cookie.as_str(), csrf);
+    let (_, thread) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        auth,
+        Some(serde_json::json!({ "title": "購読" })),
+    )
+    .await;
+    let tid = thread["id"].as_str().unwrap().to_string();
+    let post = |text: &'static str| {
+        let app = app.clone();
+        let uri = format!("/threads/{tid}/messages");
+        async move {
+            let (status, posted) = send_json(
+                &app,
+                "POST",
+                &uri,
+                auth,
+                Some(serde_json::json!({ "text": text })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::ACCEPTED);
+            posted
+        }
+    };
+    let first = post("1 つ目").await;
+    let first_run: uuid::Uuid = first["run_id"].as_str().unwrap().parse().unwrap();
+    let first_answer: uuid::Uuid = first["assistant_message_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let run = store
+        .claim_run(first_run, "it-worker", 60)
+        .await
+        .unwrap()
+        .expect("claim");
+    assert!(store
+        .finalize_run(
+            run.run_id,
+            run.fencing_token,
+            chat::RunStatus::Done,
+            &[chat::ContentBlock::Text {
+                text: "1 つ目の回答".into()
+            }],
+            None,
+            Some(&chat::StreamEventKind::Done {
+                message_id: first_answer,
+                stop_reason: None,
+            }),
+        )
+        .await
+        .unwrap());
+    let stream = |query: String| {
+        let app = app.clone();
+        let uri = format!("/threads/{tid}/stream{query}");
+        let cookie = cookie.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let replay = |resp: axum::response::Response| async move {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = tokio::time::timeout(Duration::from_secs(10), resp.into_body().collect())
+            .await
+            .expect("終わった run のリプレイは閉じる")
+            .unwrap()
+            .to_bytes();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains(&first_answer.to_string()), "{body}");
+        assert!(body.contains("\"done\""), "{body}");
+    };
+    // 指定が無ければいま映すべき run（ここでは直前に終わった 1 つ目）をリプレイする。
+    replay(stream(String::new()).await).await;
+
+    // 次の run が順番待ちでも（指定が無ければこちらを購読する）、指定した run をリプレイする。
+    post("2 つ目").await;
+    replay(stream(format!("?run_id={first_run}")).await).await;
+
+    // スレッドに属さない run は購読できない（存在しない run も、閲覧できる別スレッドの実在の run も）。
+    let resp = stream(format!("?run_id={}", uuid::Uuid::new_v4())).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let (_, other) = send_json(
+        &app,
+        "POST",
+        "/threads",
+        auth,
+        Some(serde_json::json!({ "title": "別のスレッド" })),
+    )
+    .await;
+    let other_tid = other["id"].as_str().unwrap().to_string();
+    let (status, other_posted) = send_json(
+        &app,
+        "POST",
+        &format!("/threads/{other_tid}/messages"),
+        auth,
+        Some(serde_json::json!({ "text": "別の発話" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let other_run = other_posted["run_id"].as_str().unwrap();
+    let resp = stream(format!("?run_id={other_run}")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }

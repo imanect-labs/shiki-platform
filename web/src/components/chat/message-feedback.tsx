@@ -2,9 +2,11 @@
 
 /// 回答への 👍/👎（#751）。👎 のときは理由を任意で 1 つ選べる（定型の選択肢だけ・自由記述は
 /// 持たない）。評価は本人だけが見え、管理者には組織全体の集計としてだけ出る。
+/// 理由が「社内の情報が見つからない」なら、出てほしかった文書を任意で選べる（組織の設定でオンのとき・
+/// 検索のどこで落ちたかをその場で調べる）。
 
 import * as React from "react";
-import { ThumbsDown, ThumbsUp } from "lucide-react";
+import { FileSearch, ThumbsDown, ThumbsUp } from "lucide-react";
 
 import {
   clearMessageFeedback,
@@ -12,19 +14,23 @@ import {
   fetchThreadFeedback,
   setMessageFeedback,
   type FeedbackCategory,
-  type FeedbackItem,
   type FeedbackRating,
+  type ThreadFeedback,
 } from "@/lib/insights-api";
 import { cn } from "@/lib/utils";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { toast } from "@/components/ui/use-toast";
+import { ExpectedDocsDialog } from "./expected-docs-dialog";
 import { FooterButton } from "./message-footer";
 
 type Entry = { rating: FeedbackRating; category: FeedbackCategory | null };
 
 type Ctx = {
+  threadId: string;
   get: (messageId: string) => Entry | undefined;
   set: (messageId: string, entry: Entry | null) => Promise<void>;
+  /// 出てほしかった文書を選べるか（組織の設定・検索が有効）。
+  expectedEnabled: boolean;
 };
 
 const FeedbackContext = React.createContext<Ctx | null>(null);
@@ -38,6 +44,7 @@ export function ThreadFeedbackProvider({
   children: React.ReactNode;
 }) {
   const [entries, setEntries] = React.useState<Record<string, Entry>>({});
+  const [expectedEnabled, setExpectedEnabled] = React.useState(false);
   /// 同じ回答への保存は順に送る（👎 の直後に理由を選ぶと 2 本が並走し、後から届いた方で
   /// 理由が消えることがある）。
   const queues = React.useRef(new Map<string, Promise<void>>());
@@ -49,12 +56,14 @@ export function ThreadFeedbackProvider({
   React.useEffect(() => {
     let active = true;
     setEntries({});
+    setExpectedEnabled(false);
     saved.current = {};
     queues.current = new Map();
     latest.current = new Map();
     fetchThreadFeedback(threadId)
-      .then((items: FeedbackItem[]) => {
+      .then(({ items, expected_docs_enabled }: ThreadFeedback) => {
         if (!active) return;
+        setExpectedEnabled(expected_docs_enabled);
         const loaded: Record<string, Entry> = Object.fromEntries(
           items.map((i) => [i.message_id, { rating: i.rating, category: i.category ?? null }]),
         );
@@ -111,7 +120,10 @@ export function ThreadFeedbackProvider({
     [threadId],
   );
 
-  const value = React.useMemo<Ctx>(() => ({ get: (id) => entries[id], set }), [entries, set]);
+  const value = React.useMemo<Ctx>(
+    () => ({ threadId, get: (id) => entries[id], set, expectedEnabled }),
+    [threadId, entries, set, expectedEnabled],
+  );
   return <FeedbackContext.Provider value={value}>{children}</FeedbackContext.Provider>;
 }
 
@@ -119,6 +131,7 @@ export function ThreadFeedbackProvider({
 export function MessageFeedbackButtons({ messageId }: { messageId: string }) {
   const ctx = React.useContext(FeedbackContext);
   const [reasonOpen, setReasonOpen] = React.useState(false);
+  const [expectedOpen, setExpectedOpen] = React.useState(false);
   if (!ctx) return null;
   const entry = ctx.get(messageId);
 
@@ -133,12 +146,12 @@ export function MessageFeedbackButtons({ messageId }: { messageId: string }) {
     setReasonOpen(true);
   };
   const choose = (category: FeedbackCategory) => {
-    setReasonOpen(false);
-    void ctx.set(messageId, {
-      rating: "down",
-      category: entry?.category === category ? null : category,
-    });
+    const next = entry?.category === category ? null : category;
+    // 「見つからない」を選んだら、出てほしかった文書の案内を出すために開いたままにする。
+    if (!(next === "not_found" && ctx.expectedEnabled)) setReasonOpen(false);
+    void ctx.set(messageId, { rating: "down", category: next });
   };
+  const canPickExpected = ctx.expectedEnabled && entry?.category === "not_found";
 
   return (
     <Popover open={reasonOpen} onOpenChange={setReasonOpen}>
@@ -176,7 +189,36 @@ export function MessageFeedbackButtons({ messageId }: { messageId: string }) {
             </button>
           ))}
         </div>
+        {canPickExpected ? (
+          <div className="mt-2 border-t pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setReasonOpen(false);
+                setExpectedOpen(true);
+              }}
+              className={cn(
+                "flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs",
+                "hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "pointer-coarse:py-2",
+              )}
+            >
+              <FileSearch className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              <span>
+                出てほしかった文書を選ぶ<span className="text-muted-foreground">（任意）</span>
+              </span>
+            </button>
+          </div>
+        ) : null}
       </PopoverContent>
+      {ctx.expectedEnabled ? (
+        <ExpectedDocsDialog
+          open={expectedOpen}
+          onOpenChange={setExpectedOpen}
+          threadId={ctx.threadId}
+          messageId={messageId}
+        />
+      ) : null}
     </Popover>
   );
 }

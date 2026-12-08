@@ -21,9 +21,11 @@ use crate::{
     error::ApiError,
     extract::{AuthContextExt, TraceIdExt},
     insights::{
+        missed_docs::MissedDocs,
         report::{
             adoption::{Adoption, PersonRow},
             impact::Impact,
+            misses::{SearchMisses, TraceLinks},
             overview::Overview,
             usecases::UseCases,
             ReportError,
@@ -70,10 +72,22 @@ pub(crate) fn org_admin_insights_route_decls() -> Vec<RouteDecl> {
             || get(get_impact),
         ),
         r(
+            "/org-admin/insights/search-misses",
+            &["GET"],
+            AccessPolicy::OrgAdmin,
+            || get(get_search_misses),
+        ),
+        r(
             "/org-admin/insights/departments",
             &["GET"],
             AccessPolicy::OrgAdmin,
             || get(list_departments),
+        ),
+        r(
+            "/org-admin/insights/missed-documents",
+            &["GET"],
+            AccessPolicy::OrgAdmin,
+            || get(get_missed_documents),
         ),
         r(
             "/org-admin/insights/settings",
@@ -273,6 +287,34 @@ pub async fn get_impact(
         .map_err(map_report)
 }
 
+/// 検索の取りこぼし。
+#[utoipa::path(
+    get, path = "/org-admin/insights/search-misses", params(InsightsQuery),
+    responses(
+        (status = 200, description = "検索の取りこぼし（件数の推移・原因の内訳・事例の trace_id。検索語・本文・検索した人は含まない）", body = SearchMisses),
+        (status = 400, description = "期間が不正・部署が 5 人未満"),
+        (status = 403, description = "組織管理者ではない"),
+    ),
+    security(("session" = [])),
+)]
+pub async fn get_search_misses(
+    State(state): State<AppState>,
+    AuthContextExt(ctx): AuthContextExt,
+    Query(q): Query<InsightsQuery>,
+) -> Result<Json<SearchMisses>, ApiError> {
+    let r = range(&q)?;
+    let cfg = &state.config.insights;
+    let links = TraceLinks {
+        tempo: cfg.tempo_trace_url.clone().filter(|u| !u.is_empty()),
+        langfuse: cfg.langfuse_trace_url.clone().filter(|u| !u.is_empty()),
+    };
+    service(&state)
+        .search_misses(&ctx, &r, &links)
+        .await
+        .map(Json)
+        .map_err(map_report)
+}
+
 /// 部署 1 件（絞り込みの選択肢）。
 #[derive(Debug, Serialize, ToSchema)]
 pub struct InsightDepartment {
@@ -332,6 +374,8 @@ pub struct InsightSettingsDto {
     pub hourly_wage_jpy: Option<i32>,
     pub minutes: Vec<TaskMinutes>,
     pub workflow_minutes: i32,
+    /// 👎「見つからなかった」で期待した文書を選べるようにするか（既定オン）。
+    pub expected_docs_enabled: bool,
 }
 
 fn settings_dto(s: &InsightSettings) -> InsightSettingsDto {
@@ -349,6 +393,7 @@ fn settings_dto(s: &InsightSettings) -> InsightSettingsDto {
             })
             .collect(),
         workflow_minutes: s.workflow_minutes,
+        expected_docs_enabled: s.expected_docs_enabled,
     }
 }
 
@@ -372,6 +417,32 @@ pub async fn get_settings(
     Ok(Json(settings_dto(&s)))
 }
 
+/// 見つけられなかった文書（👎「見つからなかった」で選ばれた期待した文書）。部署では絞れない。
+#[utoipa::path(
+    get, path = "/org-admin/insights/missed-documents", params(InsightsQuery),
+    responses(
+        (status = 200, description = "文書ごとの回数と段階の内訳", body = MissedDocs),
+        (status = 400, description = "期間が不正・部署を指定した"),
+        (status = 403, description = "組織管理者ではない"),
+    ),
+    security(("session" = [])),
+)]
+pub async fn get_missed_documents(
+    State(state): State<AppState>,
+    AuthContextExt(ctx): AuthContextExt,
+    Query(q): Query<InsightsQuery>,
+) -> Result<Json<MissedDocs>, ApiError> {
+    if q.dept.is_some() {
+        return Err(invalid("この集計は部署で絞れません"));
+    }
+    let r = range(&q)?;
+    service(&state)
+        .missed_documents(&state.storage, &ctx, &r)
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::Internal(format!("insights: {e}")))
+}
+
 /// 前提時間 1 件の変更。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct TaskMinutesUpdate {
@@ -391,6 +462,7 @@ pub struct UpdateInsightSettingsRequest {
     #[serde(default)]
     pub minutes: Vec<TaskMinutesUpdate>,
     pub workflow_minutes: Option<i32>,
+    pub expected_docs_enabled: Option<bool>,
 }
 
 /// 設定の更新（監査あり）。
@@ -419,6 +491,7 @@ pub async fn update_settings(
             .map(|m| (m.key.clone(), m.minutes))
             .collect(),
         workflow_minutes: req.workflow_minutes,
+        expected_docs_enabled: req.expected_docs_enabled,
     };
     let next = match service(&state)
         .update_settings(&ctx, &patch)
@@ -445,6 +518,7 @@ pub async fn update_settings(
                     "hourly_wage_jpy": req.hourly_wage_jpy,
                     "minutes": req.minutes.iter().map(|m| json!({"key": m.key, "minutes": m.minutes})).collect::<Vec<_>>(),
                     "workflow_minutes": req.workflow_minutes,
+                    "expected_docs_enabled": req.expected_docs_enabled,
                 }),
             },
         )

@@ -38,6 +38,26 @@ pub struct Checkpoint {
     /// 1 ステップも生成していない）で、実測の結果 0 になった `Some(0)` とは区別する。
     #[serde(default)]
     pub context_overhead_tokens: Option<usize>,
+    /// 停滞（同じ呼び出しが同じ結果を返し続ける）の観測（再開しても数え続ける）。
+    #[serde(default)]
+    pub repeats: crate::loop_detect::RepeatTracker,
+    /// この run で要約による圧縮（[`crate::compaction`]）を試みた回数（縮まずに捨てた要約も
+    /// 1 生成ぶん会計に積むので数える・会計の冪等キー）。
+    #[serde(default)]
+    pub compactions: u32,
+    /// 保存した原本に振った参照の通し番号（[`crate::archive`]・再開しても重ならない）。
+    #[serde(default)]
+    pub archive_seq: u32,
+    /// この run で実行した読み戻し（`recall_read` / `recall_search`）の回数。
+    #[serde(default)]
+    pub recalls: u32,
+    /// 最後に呼ぶツール（`AgentOptions::final_tool`）が成功したか。圧縮で履歴から呼び出しが
+    /// 消えても、提出済みを忘れて二重に提出させない。
+    #[serde(default)]
+    pub final_tool_done: bool,
+    /// 最後に呼ぶツールの催促を済ませたか（圧縮で催促の文が消えても 2 度目を出さない）。
+    #[serde(default)]
+    pub final_tool_nudged: bool,
 }
 
 impl Checkpoint {
@@ -53,6 +73,12 @@ impl Checkpoint {
             citations: crate::cite::CitationLedger::default(),
             help_citations: crate::help_cite::HelpCitationLedger::default(),
             context_overhead_tokens: None,
+            repeats: crate::loop_detect::RepeatTracker::default(),
+            compactions: 0,
+            archive_seq: 0,
+            recalls: 0,
+            final_tool_done: false,
+            final_tool_nudged: false,
         }
     }
 }

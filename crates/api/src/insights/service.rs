@@ -52,6 +52,16 @@ impl InsightsService {
         settings::load(&self.db, ctx.tenant_id(), ctx.org()).await
     }
 
+    /// 見つけられなかった文書の集計（管理者が読めない文書は伏せる）。
+    pub async fn missed_documents(
+        &self,
+        storage: &storage::StorageService,
+        ctx: &AuthContext,
+        r: &Range,
+    ) -> Result<super::missed_docs::MissedDocs, super::missed_docs::MissedDocsError> {
+        super::missed_docs::missed_documents(&self.db, storage, ctx, r).await
+    }
+
     pub async fn update_settings(
         &self,
         ctx: &AuthContext,
@@ -110,6 +120,16 @@ impl InsightsService {
     ) -> Result<report::impact::Impact, ReportError> {
         let s = self.settings(ctx).await?;
         report::impact::impact(&self.db, &Self::scope(ctx, r), &s, jpy_per_usd_centi).await
+    }
+
+    /// 検索の取りこぼし（件数の推移・原因の内訳・事例の trace_id。本文は出さない）。
+    pub async fn search_misses(
+        &self,
+        ctx: &AuthContext,
+        r: &Range,
+        links: &report::misses::TraceLinks,
+    ) -> Result<report::misses::SearchMisses, ReportError> {
+        report::misses::search_misses(&self.db, ctx.tenant(), &Self::scope(ctx, r), links).await
     }
 
     /// 部署の一覧（絞り込みの選択肢・少人数の部署は選べない印つき）。

@@ -39,6 +39,10 @@ impl RagAdmin {
         let rows = store::purge_tenant(&mut conn, tenant_id).await?;
         let jobs = jobq::delete_tenant(&mut conn, tenant_id).await?;
         drop(conn);
+        // 検索の記録は RLS の厳格ポリシー下なので、テナント文脈つきのトランザクションで消す。
+        let logs = crate::search_log::SearchLog::new(self.pool.clone())
+            .purge_tenant(tenant_id)
+            .await?;
         if let Some(vector) = &self.vector {
             vector.purge_tenant(tenant_id).await?;
         }
@@ -49,7 +53,7 @@ impl RagAdmin {
                 .await
                 .map_err(|e| RagError::Fulltext(format!("spawn_blocking: {e}")))??;
         }
-        tracing::info!(%tenant_id, rows, jobs, "RAG テナント消去完了");
+        tracing::info!(%tenant_id, rows, jobs, logs, "RAG テナント消去完了");
         Ok(())
     }
 }

@@ -73,6 +73,7 @@ flowchart LR
 | effect_journal | チョークポイント側の冪等記録テーブル。内部能力の副作用を高々 1 回にする（engine.md §7）。 |
 | fencing token | claim ごとに +1 する単調増加値。ゾンビワーカーの書込を拒否する（engine.md §1）。 |
 | 能力ゲートウェイ | 全ノード・script の能力呼び出しが合流する既存チョークポイント。認可・監査・レダクト・rate limit が効く。 |
+| 結果（reply） | `workflow.reply` が返す、画面に出す整形済みの節。ボタン・会話から起動した本人の画面にだけ出る。正本は reply の step の出力（ir.md §7.10・engine.md §11.6）。 |
 | script-runtime | wasmtime 上の QuickJS で shiki script を有界実行する非特権プロセス（script.md §4）。 |
 
 ## 5. roadmap Task ↔ ドキュメント章 対応表
@@ -94,6 +95,7 @@ flowchart LR
 | 10.13 | AI 編集（チャット→IR 生成/変更） | ir.md §1, §8 |
 | 10.14 | 実行履歴 UI＋Observability | engine.md §3, §11 |
 | 10.15 | first-party skill 初期セット | ir.md §7 ／ script.md §6 ／ [miniapp-platform.md](../miniapp-platform.md) §5 |
+| 10.16 | Webhook の受信のトリガ（`webhook.received`） | engine.md §5.7 ／ ir.md §6.5 |
 
 > 📌 **部分前倒し（2026-07-07・#121）**: P10-A0（outbox fan-out）＋10.0（durable 切り出し）＋10.1a〜10.10 のエンジン核心は
 > **Stage A として前倒し着手**（前提は 6.1 の先行実施＋P10-A0＝outbox の per-consumer fan-out 化）。10.11〜10.15 と各タスクの b 側

@@ -23,10 +23,12 @@ import {
 } from "@/components/shell/editor-loading";
 import { useSlideChrome } from "@/components/slides/slide-header-slot";
 import { SlideWorkspace, useSlideOverlays } from "@/components/slides/slide-workspace";
+import { useSlideCount } from "@/components/slides/use-slides";
 import { ShareLinkUnlock, unlockTokenFromUrl } from "@/components/share/share-link-unlock";
 import { CollabProvider, type CollabStatus } from "@/lib/collab";
 import { getCollabAccess, type CollabAccess } from "@/lib/notes-api";
 import { setPendingSelection } from "@/lib/selection-context";
+import { getNode, isConflict, updateFile } from "@/lib/storage";
 
 export default function SlidePage() {
   const params = useParams<{ id: string }>();
@@ -107,7 +109,26 @@ export default function SlidePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodeId, typeof access === "string" ? access : "ready"]);
 
+  // 画像のアップロード先（スライドと同じフォルダ）。
+  const imageFolder = React.useCallback(
+    () => getNode(nodeId).then((n) => n.parent_id ?? undefined),
+    [nodeId],
+  );
+  // 名前の変更（ファイル名を変える。拡張子 .slide は付けたまま）。
+  const rename = React.useCallback(
+    async (next: string) => {
+      try {
+        const node = await updateFile(nodeId, { name: `${next}.slide` });
+        setAccess((a) => (a && typeof a === "object" ? { ...a, name: node.name } : a));
+      } catch (e) {
+        if (isConflict(e)) throw new Error("この場所に同じ名前のファイルまたはフォルダがあります");
+        throw e;
+      }
+    },
+    [nodeId],
+  );
   const overlays = useSlideOverlays();
+  const slideCount = useSlideCount(session?.doc ?? null);
   const ready = typeof access === "object" && access !== null;
   const displayName = ready ? access.name.replace(/\.slide$/i, "") : "";
   const editable = ready && access.mode === "editor";
@@ -123,7 +144,10 @@ export default function SlidePage() {
           chatOpen,
           onToggleChat: openAssistant,
           onExport: overlays.onExport,
+          onPrint: overlays.onPrint,
           onPresent: overlays.onPresent,
+          empty: slideCount === 0,
+          onRename: editable ? rename : undefined,
         }
       : null,
   );
@@ -189,6 +213,9 @@ export default function SlidePage() {
               onPresentingChange={overlays.setPresenting}
               exporting={overlays.exporting}
               onExportingChange={overlays.setExporting}
+              printing={overlays.printing}
+              onPrintingChange={overlays.setPrinting}
+              imageFolder={imageFolder}
             />
           ) : (
             <EditorLoading kind="slide" message="同期しています…" />

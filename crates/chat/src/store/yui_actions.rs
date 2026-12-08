@@ -10,9 +10,14 @@
 //!    ワークフローは送信ごとの冪等キーで 1 回だけ起動する（`ui_action_run`）。
 //! 4. **結果**: 起動は `ui_action_run` に残り、メッセージと一緒に画面へ、次の回答の履歴へモデルに
 //!    渡る。終わった状態は表示のときに run から読み、終わっていたら書き戻す（以後 run が消えても残る）。
+//!    ワークフローが画面に返した結果（workflow.reply）と失敗の理由は押した本人の画面にだけ付け、モデルの
+//!    履歴には状態の語だけを渡す（GAP-09・`ui_runs.rs`）。
 //!
 //! 束縛（どのワークフローのどの版か）は回答の確定時に**回答した主体**の権限で解決して
-//! `ui_action_binding` に残したものだけを使う。画面から束縛は送れない。
+//! `ui_action_binding` に残したものだけを使う。ボタンを押すときに画面から束縛は送れない。
+//! 例外は、回答の確定時に解決できなかったボタンに、会話の**編集者**が実行先を選んで結び付ける経路だけ
+//! （[`ChatStore::bind_yui_workflow`]・shiki-test#110）: 選んだ人の viewer 権限でワークフローを読み、まだ束縛の無い
+//! ボタン（同じ図の同じ実行先名のボタンをまとめて）にだけ書く。すでにある束縛は変えない。
 
 use std::collections::HashMap;
 use storage::audit::AuditAction;
@@ -29,7 +34,7 @@ use yui::ActionTarget;
 
 use super::ChatStore;
 use crate::gui_actions::map_chat_err;
-use crate::model::{Message, Role, UiActionRun, UiActionRunStatus, UiActionValue};
+use crate::model::{Message, Role, UiActionRun, UiActionValue};
 use crate::yui_actions::{self as ya, UiWorkflowBinding};
 use crate::ChatError;
 
@@ -62,7 +67,7 @@ pub struct YuiActionRequest {
     pub idempotency_key: Option<String>,
 }
 
-type RunRow = (
+pub(super) type RunRow = (
     Uuid,
     String,
     String,
@@ -199,17 +204,27 @@ impl ChatStore {
             }
             ActionTarget::Workflow { .. } => {
                 let summary = ya::summary(&block.figure, &action.id, &check.values);
-                self.invoke_yui_workflow(
-                    ctx,
-                    dispatcher,
-                    &source,
-                    (thread_id, message_id),
-                    &req,
-                    (&action.label, summary),
-                    check.values,
-                    trace_id,
-                )
-                .await
+                let (result, problems) =
+                    gui::collect_input_problems(Box::pin(self.invoke_yui_workflow(
+                        ctx,
+                        dispatcher,
+                        &source,
+                        (thread_id, message_id),
+                        &req,
+                        (&action.label, summary),
+                        check.values,
+                        trace_id,
+                    )))
+                    .await;
+                // 入力項目に合わない入力は、キーでなく図の部品の名前で言う（GAP-41）。
+                result.map_err(|e| {
+                    gui::with_field_labels(
+                        e,
+                        problems.as_deref(),
+                        &block.figure,
+                        gui::ButtonSurface::Chat,
+                    )
+                })
             }
         }
     }
@@ -352,13 +367,13 @@ impl ChatStore {
         };
         let rows: Vec<(String, Uuid, i64)> = sqlx::query_as(
             "SELECT action_id, workflow_id, workflow_version FROM ui_action_binding \
-             WHERE tenant_id = $1 AND thread_id = $2 AND message_id = $3 AND action_id LIKE $4 \
+             WHERE tenant_id = $1 AND thread_id = $2 AND message_id = $3 AND starts_with(action_id, $4) \
              ORDER BY action_id",
         )
         .bind(ctx.tenant_id())
         .bind(thread_id)
         .bind(message_id)
-        .bind(format!("{block_hash}:%"))
+        .bind(format!("{block_hash}:"))
         .fetch_all(&self.db)
         .await
         .map_err(|e| map_db(&e))?;
@@ -366,6 +381,9 @@ impl ChatStore {
         // 表示名で、画面の参照と一致するとは限らない。
         let actions = yui::figure_actions(&block.figure);
         let mut workflows: Vec<(String, Uuid, i64)> = Vec::new();
+        // 同じワークフローを別の名前（内部名と表示名など）で指すボタンは、最初の名前にそろえる（ミニアプリは 1 つの
+        // ワークフローを 1 つの別名で束ねる・shiki-test#110）。
+        let mut renames: HashMap<String, String> = HashMap::new();
         for (action_id, id, version) in rows {
             let Some(name) = action_id.split_once(':').and_then(|(_, a)| {
                 actions
@@ -378,8 +396,23 @@ impl ChatStore {
             }) else {
                 continue;
             };
-            if !workflows.iter().any(|(n, _, _)| *n == name) {
-                workflows.push((name, id, version));
+            // 同じ名前のボタンが別々のワークフローに結び付いていたら、黙ってどちらかに寄せずに断る（保存したアプリでは
+            // 名前 1 つが実行先 1 つになるため）。
+            if let Some((_, w, v)) = workflows.iter().find(|(n, _, _)| *n == name) {
+                if *w != id || *v != version {
+                    return Err(ChatError::Invalid(format!(
+                        "実行先「{name}」のボタンが、ボタンごとに別のワークフローに結び付いています。\
+                         同じ実行先のボタンは同じワークフローにしてください"
+                    )));
+                }
+                continue;
+            }
+            // そろえるのは同じワークフローの同じ版だけ（版が違えば束ねずに、保存の検証で断る＝別の版を黙って動かさない）。
+            match workflows.iter().find(|(_, w, v)| *w == id && *v == version) {
+                Some((first, _, _)) => {
+                    renames.insert(name, first.clone());
+                }
+                None => workflows.push((name, id, version)),
             }
         }
         let title = match &block.figure {
@@ -388,10 +421,137 @@ impl ChatStore {
             | yui::Figure::Plan { base, .. } => base.title.clone(),
         };
         Ok(Some(YuiAppDraft {
-            source: block.source,
+            source: yui::retarget_workflow_buttons(&block.source, &renames),
             title,
             workflows,
         }))
+    }
+
+    /// 回答の確定時に実行先を解決できなかった図のワークフローのボタンに、利用者が選んだワークフローを結び付ける
+    /// （shiki-test#110）。
+    ///
+    /// - 結び付けられるのは会話の**編集者**だけ（押せる人と同じ）。
+    /// - ボタンは保存済みの本文から読み直す（ワークフローのボタンだけ・本文に無いボタンは NotFound）。
+    /// - すでに束縛のあるボタンは変えない（回答の確定時の束縛や、先に選んだ人の束縛を上書きしない）。
+    /// - ワークフローは選んだ人の viewer 権限で読み、current の版に固定する（回答の確定時の束縛と同じ扱い）。読めない・
+    ///   ワークフローでないものは存在を区別せず NotFound。押したときの起動は、従来どおり押した人の権限で確かめる。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn bind_yui_workflow(
+        &self,
+        ctx: &AuthContext,
+        resolver: &gui::WorkflowResolver,
+        thread_id: Uuid,
+        message_id: Uuid,
+        action_id: &str,
+        workflow_id: Uuid,
+        trace_id: Option<&str>,
+    ) -> Result<(), ChatError> {
+        self.require_thread(
+            ctx,
+            thread_id,
+            Relation::Editor,
+            AuditAction::ThreadUiAction,
+            trace_id,
+        )
+        .await?;
+        let message = self
+            .get_message(ctx, thread_id, message_id, trace_id)
+            .await?;
+        let found = (message.role == Role::Assistant)
+            .then(|| ya::find_action(&message.content, action_id))
+            .flatten();
+        let Some((block, action)) = found else {
+            return Err(ChatError::NotFound);
+        };
+        let ActionTarget::Workflow { name: target } = &action.target else {
+            return Err(ChatError::Invalid(
+                "会話に送るボタンには実行先を選べません".into(),
+            ));
+        };
+        if self
+            .ui_binding(ctx, thread_id, message_id, action_id)
+            .await?
+            .is_some()
+        {
+            return Err(ChatError::Invalid(
+                "このボタンの実行先はもう決まっています".into(),
+            ));
+        }
+        // 同じ図で同じ実行先の名前を書いたボタンは、まとめて同じワークフローに結び付ける（保存したアプリでは名前 1 つが
+        // 実行先 1 つになるので、ボタンごとに別のワークフローにしない）。
+        let siblings: Vec<String> = yui::figure_actions(&block.figure)
+            .into_iter()
+            .filter(|a| matches!(&a.target, ActionTarget::Workflow { name } if name == target))
+            .map(|a| format!("{}:{}", block.hash, a.id))
+            .collect();
+        let pin = resolver
+            .pin_workflow_id(ctx, workflow_id, trace_id)
+            .await
+            .ok_or(ChatError::NotFound)?;
+        let (Some(id), Some(version), Some(name)) = (pin.artifact_id, pin.version, pin.name) else {
+            return Err(ChatError::NotFound);
+        };
+        // 同じメッセージの結び付けを直列にする（同時に別々のワークフローを選んだ 2 人が、同名のボタンを半分ずつ
+        // 結び付けないように）。メッセージの行を先に押さえ、その中で確かめてまとめて書く。
+        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
+        let locked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM message \
+             WHERE id = $3 AND thread_id = $2 AND tenant_id = $1 AND org = $4 FOR UPDATE",
+        )
+        .bind(ctx.tenant_id())
+        .bind(thread_id)
+        .bind(message_id)
+        .bind(ctx.org())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_db(&e))?;
+        if locked.is_none() {
+            return Err(ChatError::NotFound);
+        }
+        // 同じ名前のボタンのうち、すでに別のワークフローに結び付いたものがあれば断る（どちらが正しいか決めない）。
+        let bound: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT workflow_id, workflow_version FROM ui_action_binding \
+             WHERE tenant_id = $1 AND thread_id = $2 AND message_id = $3 AND action_id = ANY($4)",
+        )
+        .bind(ctx.tenant_id())
+        .bind(thread_id)
+        .bind(message_id)
+        .bind(&siblings)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| map_db(&e))?;
+        if bound.iter().any(|b| *b != (id, version)) {
+            return Err(ChatError::Invalid(format!(
+                "同じ実行先「{target}」のボタンが、すでに別のワークフローに結び付いています"
+            )));
+        }
+        let done = sqlx::query(
+            "INSERT INTO ui_action_binding \
+                 (tenant_id, thread_id, message_id, action_id, workflow_id, workflow_version, workflow_name) \
+             SELECT m.tenant_id, m.thread_id, m.id, x.action_id, $5, $6, $7 \
+             FROM message m, unnest($4::text[]) AS x(action_id) \
+             WHERE m.id = $3 AND m.thread_id = $2 AND m.tenant_id = $1 AND m.org = $8 \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(ctx.tenant_id())
+        .bind(thread_id)
+        .bind(message_id)
+        .bind(&siblings)
+        .bind(id)
+        .bind(version)
+        .bind(&name)
+        .bind(ctx.org())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_db(&e))?;
+        if done.rows_affected() == 0 {
+            // 先に同じワークフローへ結び付いていた（先の束縛を残す）。
+            return Err(ChatError::Invalid(
+                "このボタンの実行先はもう決まっています".into(),
+            ));
+        }
+        tx.commit().await.map_err(|e| map_db(&e))?;
+        Ok(())
     }
 
     async fn ui_binding(
@@ -517,7 +677,8 @@ impl ChatStore {
 
     /// スレッドの図のボタンの状態（押せるワークフローのボタン・起動の記録）をメッセージへ載せる。
     ///
-    /// 起動の記録で状態が未確定のものは run の状態を読み、終わっていたら書き戻す。
+    /// 起動の記録は run の今の状態を読み、終わっていたら書き戻す。結果（workflow.reply の節）と失敗の理由は
+    /// 押した本人にだけ付ける（GAP-09・`ui_runs.rs`）。
     pub(super) async fn attach_yui_state(
         &self,
         ctx: &AuthContext,
@@ -551,34 +712,22 @@ impl ChatStore {
         .await
         .map_err(|e| map_db(&e))?;
 
-        let open: Vec<Uuid> = rows
-            .iter()
-            .filter(|r| r.5.is_none())
-            .filter_map(|r| r.4)
-            .collect();
-        let live = self.live_run_statuses(ctx, thread_id, &open).await;
-
         let mut bound_by: HashMap<Uuid, Vec<String>> = HashMap::new();
         for (m, a) in bound {
             bound_by.entry(m).or_default().push(a);
         }
+        // 状態は run の今を優先し、結果と失敗の理由は押した本人の分にだけ付ける（ui_runs.rs）。
         let mut runs_by: HashMap<Uuid, Vec<UiActionRun>> = HashMap::new();
-        for (m, action_id, label, workflow_name, run_id, status, summary, by, at, _) in rows {
-            let status = match (status.as_deref().and_then(UiActionRunStatus::parse), run_id) {
-                (Some(s), _) => s,
-                (None, Some(id)) => live.get(&id).copied().unwrap_or(UiActionRunStatus::Queued),
-                (None, None) => UiActionRunStatus::Starting,
-            };
-            runs_by.entry(m).or_default().push(UiActionRun {
-                action_id,
-                label,
-                workflow_name,
-                run_id,
-                status,
-                values: summary.0,
-                invoked_by: by,
-                invoked_at: at,
-            });
+        for (m, run) in self
+            .ui_runs_of(
+                ctx,
+                thread_id,
+                rows,
+                &super::ui_runs::ReplyFor::OpenAndLatest,
+            )
+            .await
+        {
+            runs_by.entry(m).or_default().push(run);
         }
         for m in messages.iter_mut() {
             if let Some(ids) = bound_by.remove(&m.id) {
@@ -589,62 +738,5 @@ impl ChatStore {
             }
         }
         Ok(())
-    }
-
-    /// 未確定の run の今の状態（読めなければ空・表示は「待ち」のまま）。終わったものは書き戻す。
-    async fn live_run_statuses(
-        &self,
-        ctx: &AuthContext,
-        thread_id: Uuid,
-        run_ids: &[Uuid],
-    ) -> HashMap<Uuid, UiActionRunStatus> {
-        if run_ids.is_empty() {
-            return HashMap::new();
-        }
-        let reader = workflow_engine::RunStatusReader::new(self.db.clone());
-        let statuses = match reader.statuses(ctx, run_ids).await {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(error = %e, "図のボタンで起動した run の状態を読めない");
-                return HashMap::new();
-            }
-        };
-        let mut out = HashMap::new();
-        for (id, s) in statuses {
-            let status = match s {
-                workflow_engine::RunStatus::Queued => UiActionRunStatus::Queued,
-                workflow_engine::RunStatus::Running => UiActionRunStatus::Running,
-                workflow_engine::RunStatus::Succeeded => UiActionRunStatus::Succeeded,
-                workflow_engine::RunStatus::Failed => UiActionRunStatus::Failed,
-                workflow_engine::RunStatus::Cancelled => UiActionRunStatus::Cancelled,
-            };
-            out.insert(id, status);
-        }
-        let done: Vec<(Uuid, &str)> = out
-            .iter()
-            .filter(|(_, s)| s.is_terminal())
-            .map(|(id, s)| (*id, s.as_str()))
-            .collect();
-        if !done.is_empty() {
-            let ids: Vec<Uuid> = done.iter().map(|d| d.0).collect();
-            let sts: Vec<&str> = done.iter().map(|d| d.1).collect();
-            // 書き戻しは best-effort（失敗しても次の表示でまた読む）。
-            if let Err(e) = sqlx::query(
-                "UPDATE ui_action_run r SET status = x.status, finished_at = now() \
-                 FROM unnest($3::uuid[], $4::text[]) AS x(run_id, status) \
-                 WHERE r.tenant_id = $1 AND r.thread_id = $2 AND r.run_id = x.run_id \
-                   AND r.status IS NULL",
-            )
-            .bind(ctx.tenant_id())
-            .bind(thread_id)
-            .bind(&ids)
-            .bind(&sts)
-            .execute(&self.db)
-            .await
-            {
-                tracing::warn!(error = %e, "図のボタンで起動した run の状態の書き戻しに失敗");
-            }
-        }
-        out
     }
 }

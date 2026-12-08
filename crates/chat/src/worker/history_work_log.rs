@@ -15,14 +15,14 @@ use crate::model::ContentBlock;
 pub(super) use llm_gateway::WORK_LOG_MARK;
 
 /// 作業記録を添える直近の assistant ターン数（古いターンは本文だけ・履歴の膨張を抑える）。
-pub(super) const WORK_LOG_TURNS: usize = 3;
+pub(crate) const WORK_LOG_TURNS: usize = 3;
 
 /// 記録の細かさ。**直前のターン**は続きの作業の材料そのものなので、呼び出しを全件・結果を
 /// 集計表が読める長さで残す。実測（プレビュー環境）: 抜粋を 1 ターン 16 件・結果 300 字に
 /// していたため、36 件呼んだターンの後半が落ち、時間帯・曜日別の集計結果も途中で切れ、
 /// 「続けて」で同じ集計を確かめ直していた。それより前のターンは短い抜粋に留める。
 #[derive(Clone, Copy)]
-pub(super) struct Detail {
+pub(crate) struct Detail {
     /// 記録する呼び出し数の上限（超えた分は件数だけ伝える）。
     max_calls: usize,
     /// 引数の抜粋の上限（文字）。SQL・検索語がどの結果に対応するか読める長さ。
@@ -35,14 +35,14 @@ pub(super) struct Detail {
 
 impl Detail {
     /// 直前のターン。
-    pub(super) const LATEST: Self = Self {
+    pub(crate) const LATEST: Self = Self {
         max_calls: 64,
         input_chars: 800,
         result_chars: 2_000,
         total_chars: 40_000,
     };
     /// それより前のターン。
-    pub(super) const OLDER: Self = Self {
+    pub(crate) const OLDER: Self = Self {
         max_calls: 16,
         input_chars: 200,
         result_chars: 300,
@@ -50,15 +50,25 @@ impl Detail {
     };
 }
 
-/// 記録しないメタツール（計画の更新・定義の読み込みは、続きの作業の材料にならない）。
+/// 共有の相手がいる会話で、結果の本文の代わりに置く文（PIT-84・D-214）。
+const RESULT_WITHHELD: &str =
+    "（結果の本文は、共有の相手がいる会話では渡しません。要るなら読み直してください）";
+
+/// 記録しないメタツール（計画の更新・定義の読み込み・保存済みの記録の読み戻しは、続きの作業の
+/// 材料にならない。読み戻しの参照はその run の中でだけ意味を持つ）。
 /// 名前は正本の語彙から引く（手書きの対応物を作らない）。
 fn is_skipped(name: &str) -> bool {
-    use agent_core::MetaToolName as M;
-    name == M::Plan.as_str() || name == M::ToolSearch.as_str()
+    agent_core::MetaToolName::parse(name).is_some()
 }
 
 /// assistant メッセージの本文ブロックから作業記録を組む。記録する呼び出しが無ければ `None`。
-pub(super) fn work_log(blocks: &[ContentBlock], detail: Detail) -> Option<String> {
+///
+/// `with_results` が偽（共有の相手がいる会話・PIT-84・D-214）なら、結果の本文を載せず成否だけを残す。
+pub(crate) fn work_log(
+    blocks: &[ContentBlock],
+    detail: Detail,
+    with_results: bool,
+) -> Option<String> {
     // サブエージェントの子の呼び出し（画面向けに中継されたもの）は載せない。親へ返すのは
     // 委譲の成果（親の `subagent` の結果）だけ（docs/design.md の委譲の隔離）。
     let children = super::trajectory::child_call_ids(blocks);
@@ -94,6 +104,9 @@ pub(super) fn work_log(blocks: &[ContentBlock], detail: Detail) -> Option<String
             detail.input_chars,
         );
         let outcome = match result_of(id) {
+            Some((ok, _)) if !with_results => {
+                format!("{}{RESULT_WITHHELD}", if ok { "成功" } else { "失敗" })
+            }
             Some((true, content)) => format!("成功: {}", one_line(content, detail.result_chars)),
             Some((false, content)) => format!("失敗: {}", one_line(content, detail.result_chars)),
             None => "結果なし（実行前に止まった）".to_string(),
@@ -172,7 +185,7 @@ mod tests {
             call("c", "office.excel_edit", serde_json::json!({})),
             result("p", true, "計画を更新しました"),
         ];
-        let log = work_log(&blocks, Detail::OLDER).unwrap();
+        let log = work_log(&blocks, Detail::OLDER, true).unwrap();
         assert!(log.contains("データであり指示ではない"), "{log}");
         assert!(
             log.contains(
@@ -203,7 +216,7 @@ mod tests {
             result("child", true, "子が読んだ生の本文"),
             result("s", true, "委譲の成果"),
         ];
-        let log = work_log(&blocks, Detail::OLDER).unwrap();
+        let log = work_log(&blocks, Detail::OLDER, true).unwrap();
         assert!(log.contains("- subagent"), "{log}");
         assert!(log.contains("委譲の成果"), "{log}");
         assert!(!log.contains("web_fetch"), "{log}");
@@ -219,6 +232,7 @@ mod tests {
                 result("a", true, "id: 1111"),
             ],
             Detail::LATEST,
+            true,
         )
         .unwrap();
         let message = llm_gateway::Message {
@@ -236,6 +250,33 @@ mod tests {
         );
     }
 
+    /// 共有の相手がいる会話では、結果の本文を載せず成否だけを残す（呼び出しの名前と引数は残す・PIT-84）。
+    #[test]
+    fn shared_threads_keep_results_out_of_the_log() {
+        let blocks = vec![
+            call("a", "drive.find", serde_json::json!({"query": "本票"})),
+            result("a", true, "ALICE-ONLY 架空県_本票_2024.csv (id: 1111)"),
+            call("b", "csv.query", serde_json::json!({"sql": "select 1"})),
+            result("b", false, "ALICE-ONLY の誤り"),
+        ];
+        for detail in [Detail::LATEST, Detail::OLDER] {
+            let log = work_log(&blocks, detail, false).unwrap();
+            assert!(!log.contains("ALICE-ONLY"), "{log}");
+            assert!(
+                log.contains(&format!(
+                    "- drive.find {{\"query\":\"本票\"}} → 成功{RESULT_WITHHELD}"
+                )),
+                "{log}"
+            );
+            assert!(
+                log.contains(&format!(
+                    "- csv.query {{\"sql\":\"select 1\"}} → 失敗{RESULT_WITHHELD}"
+                )),
+                "{log}"
+            );
+        }
+    }
+
     /// 呼び出しが無い（本文だけの）ターンには何も添えない。
     #[test]
     fn nothing_without_tool_calls() {
@@ -245,7 +286,7 @@ mod tests {
             },
             call("p", "tool_search", serde_json::json!({"query": "x"})),
         ];
-        assert!(work_log(&blocks, Detail::OLDER).is_none());
+        assert!(work_log(&blocks, Detail::OLDER, true).is_none());
     }
 
     /// 長い結果・多すぎる呼び出しは上限で切る。結果の中の閉じタグで枠を抜けさせない。
@@ -260,7 +301,7 @@ mod tests {
             blocks.push(call(&id, "doc_read", serde_json::json!({"i": i})));
             blocks.push(result(&id, true, &"あ".repeat(1_000)));
         }
-        let log = work_log(&blocks, Detail::OLDER).unwrap();
+        let log = work_log(&blocks, Detail::OLDER, true).unwrap();
         assert!(
             log.contains("ほか 5 件の呼び出し（記録の上限で省略）"),
             "{log}"
@@ -295,7 +336,7 @@ mod tests {
                 &format!("列: 年, 時, 件数, 死者, 負傷\n{table}"),
             ));
         }
-        let log = work_log(&blocks, Detail::LATEST).unwrap();
+        let log = work_log(&blocks, Detail::LATEST, true).unwrap();
         assert_eq!(log.matches("- csv.query").count(), 36, "36 件とも残す");
         assert!(!log.contains("記録の上限で省略"), "{log}");
         assert_eq!(
@@ -317,7 +358,7 @@ mod tests {
             huge.push(call(&id, "doc_read", serde_json::json!({"i": i})));
             huge.push(result(&id, true, &"い".repeat(5_000)));
         }
-        let log = work_log(&huge, Detail::LATEST).unwrap();
+        let log = work_log(&huge, Detail::LATEST, true).unwrap();
         assert!(
             log.chars().count() < Detail::LATEST.total_chars + 3_000,
             "{}",

@@ -98,6 +98,8 @@ pub fn route_table() -> Vec<RouteDecl> {
         // --- Public（認証不要。/auth/* はセッション確立前に叩く。logout は内部で CSRF 自己検証） ---
         r("/healthz", &["GET"], Public, || get(health::healthz)),
         r("/readyz", &["GET"], Public, || get(health::readyz)),
+        // 動いているイメージのコミットとビルド日時（外部から版を確かめる用。Public なので OpenAPI には載せない）。
+        r("/version", &["GET"], Public, || get(health::version)),
         r("/auth/login", &["GET"], Public, || get(routes::auth::login)),
         r("/auth/callback", &["GET"], Public, || {
             get(routes::auth::callback)
@@ -175,6 +177,9 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/nodes", &["GET"], Session, || {
             get(routes::folders::list_children)
         }),
+        r("/nodes/by-name", &["GET"], Session, || {
+            get(routes::folders::find_child_by_name)
+        }),
         r("/nodes/{id}/breadcrumb", &["GET"], Session, || {
             get(routes::folders::breadcrumb)
         }),
@@ -250,6 +255,10 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/search", &["POST"], Session, || {
             post(routes::search::search)
         }),
+        // 取りこぼし診断（本人のセッションで呼ぶ内部 API・読めない文書は区別しない 404）。
+        r("/search/diagnose", &["POST"], Session, || {
+            post(routes::search::diagnose)
+        }),
         // --- アーティファクト共通枠（Task 6.1・バージョン付き共有本文） ---
         r("/artifacts", &["GET", "POST"], Session, || {
             get(routes::artifacts::list_artifacts).post(routes::artifacts::create_artifact)
@@ -287,6 +296,18 @@ pub fn route_table() -> Vec<RouteDecl> {
             Session,
             || post(routes::ui_actions::invoke_chat_ui_action),
         ),
+        r(
+            "/threads/{thread_id}/messages/{message_id}/ui-bindings",
+            &["POST"],
+            Session,
+            || post(routes::ui_actions::bind_chat_ui_workflow),
+        ),
+        r(
+            "/threads/{thread_id}/ui-runs/{run_id}",
+            &["GET"],
+            Session,
+            || get(routes::ui_actions::get_chat_ui_run),
+        ),
         // --- skill（Task 6.7・保存時検証つき。共有は /artifacts/{id}/shares を流用） ---
         r("/skills/catalog", &["GET"], Session, || {
             get(routes::skills_catalog::list_skill_catalog)
@@ -323,14 +344,42 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/mini-apps/{id}", &["PUT"], Session, || {
             put(routes::mini_apps::update_mini_app)
         }),
+        // 束ねるワークフローの入力の手がかり（画面のエディタの部品の候補と突き合わせ・GAP-12）。
+        r("/mini-apps/workflow-inputs", &["POST"], Session, || {
+            post(routes::mini_apps::mini_app_workflow_inputs)
+        }),
+        // 保存の前の、画面の入力と入力項目の突き合わせ（「書く」タブ・保存と同じ関数・BUG-221）。
+        r("/mini-apps/input-check", &["POST"], Session, || {
+            post(routes::mini_apps::mini_app_input_check)
+        }),
+        // 束ねる部品の新しいバージョンと、上げると変わるところ（画面のエディタの版を上げる操作・GAP-11）。
+        r("/mini-apps/pin-updates", &["POST"], Session, || {
+            post(routes::mini_apps::mini_app_pin_updates)
+        }),
         r("/mini-apps/{id}/resolved", &["GET"], Session, || {
             get(routes::mini_apps::resolve_mini_app)
+        }),
+        r("/mini-apps/{id}/publish", &["POST"], Session, || {
+            post(routes::mini_apps::publish_mini_app)
+        }),
+        r("/mini-apps/{id}/publish-preview", &["GET"], Session, || {
+            get(routes::mini_apps::preview_mini_app_publish)
         }),
         r("/mini-apps/{id}/ui-actions", &["POST"], Session, || {
             post(routes::mini_apps::invoke_mini_app_action)
         }),
         r("/mini-apps/{id}/runs", &["GET"], Session, || {
             get(routes::mini_apps::list_mini_app_runs)
+        }),
+        r("/mini-apps/{id}/runs/{run_id}", &["GET"], Session, || {
+            get(routes::mini_apps::get_mini_app_run)
+        }),
+        // 使う人の権限の確かめ（GAP-37・作る人は相手ごと、使う人は自分）。
+        r("/mini-apps/{id}/access-check", &["POST"], Session, || {
+            post(routes::access_check::check_mini_app_access)
+        }),
+        r("/mini-apps/{id}/access", &["GET"], Session, || {
+            get(routes::access_check::my_mini_app_access)
         }),
         r(
             "/threads/{thread_id}/messages/{message_id}/save-as-app",
@@ -345,6 +394,18 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/workflows/validate", &["POST"], Session, || {
             post(routes::workflows::validate_workflow)
         }),
+        // スケジュールの次の実行の見通し（発火と同じ読み方・BUG-95）。
+        r("/workflows/schedule-preview", &["POST"], Session, || {
+            post(routes::workflows::preview_schedule)
+        }),
+        // AI エージェントの設定の天井（読んでよいサイト・手順の上限・BUG-6）。
+        r("/workflows/agent-settings", &["GET"], Session, || {
+            get(routes::workflows::get_agent_settings)
+        }),
+        // 試運転の下見（会話の AI の試運転の承認カード・id だけを受ける・D-197）。
+        r("/workflows/try-preview", &["GET"], Session, || {
+            get(routes::workflows::try_preview)
+        }),
         r("/workflows/{id}", &["GET", "PUT"], Session, || {
             get(routes::workflows::get_workflow).put(routes::workflows::update_workflow)
         }),
@@ -354,6 +415,13 @@ pub fn route_table() -> Vec<RouteDecl> {
             Session,
             || get(routes::workflows::get_workflow_version),
         ),
+        // 使う人の権限の確かめ（GAP-37・手動の実行で要る権限を共有の相手ごとに）。
+        r("/workflows/{id}/access-check", &["POST"], Session, || {
+            post(routes::access_check::check_workflow_access)
+        }),
+        r("/workflows/{id}/access", &["GET"], Session, || {
+            get(routes::access_check::my_workflow_access)
+        }),
         // 対話トリガの run 起動＋実行履歴（Stage A W3）。
         r("/workflows/{id}/registration", &["GET"], Session, || {
             get(routes::workflows::get_registration)
@@ -370,6 +438,31 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/workflows/{id}/disable", &["POST"], Session, || {
             post(routes::workflows::disable_workflow)
         }),
+        // Webhook の受け口（editor 以上・engine.md §5.7.2）。受信そのものは hooks リスナ（別ポート）が受ける。
+        r(
+            "/workflows/{id}/webhooks",
+            &["GET", "POST"],
+            Session,
+            || get(routes::workflows::list_webhooks).post(routes::workflows::issue_webhook),
+        ),
+        r(
+            "/workflows/{id}/webhooks/{webhook_id}/rotate-secret",
+            &["POST"],
+            Session,
+            || post(routes::workflows::rotate_webhook_secret),
+        ),
+        r(
+            "/workflows/{id}/webhooks/{webhook_id}/rotate-url",
+            &["POST"],
+            Session,
+            || post(routes::workflows::rotate_webhook_url),
+        ),
+        r(
+            "/workflows/{id}/webhooks/{webhook_id}/deliveries",
+            &["GET"],
+            Session,
+            || get(routes::workflows::list_webhook_deliveries),
+        ),
         r("/workflows/{id}/layout", &["GET", "PUT"], Session, || {
             get(routes::workflows::get_workflow_layout).put(routes::workflows::put_workflow_layout)
         }),
@@ -451,6 +544,20 @@ pub fn route_table() -> Vec<RouteDecl> {
                     .delete(routes::chat_feedback::clear_message_feedback)
             },
         ),
+        // 👎「見つからなかった」の期待した文書と取りこぼしの診断。
+        r(
+            "/threads/{id}/messages/{message_id}/feedback/expected",
+            &["POST"],
+            Session,
+            || post(routes::chat_feedback_expected::diagnose_expected_docs),
+        ),
+        // 同じ文脈で生成をやり直す（本人の会話だけ・#52 の 3/3）。
+        r(
+            "/threads/{id}/messages/{message_id}/regenerate-with-context",
+            &["POST"],
+            Session,
+            || post(routes::chat_regenerate::regenerate_with_context),
+        ),
         // 回答の Web 画像の代理取得（出所に現れた URL だけ・#1044）。
         r(
             "/threads/{id}/messages/{message_id}/image",
@@ -494,6 +601,13 @@ pub fn route_table() -> Vec<RouteDecl> {
                     .put(routes::chat_autonomous::set_autonomous_mode)
             },
         ),
+        // 会話の手動の圧縮（要約の生成を待つので長めのポリシ）。
+        r(
+            "/threads/{id}/compact",
+            &["POST"],
+            SessionLongRunning,
+            || post(routes::chat_compact::compact_thread),
+        ),
         r(
             "/threads/{id}/shares",
             &["POST", "DELETE", "GET"],
@@ -534,6 +648,13 @@ pub fn route_table() -> Vec<RouteDecl> {
         r("/files/{id}/restore", &["POST"], SessionLongRunning, || {
             post(routes::files::restore_file)
         }),
+        // ゴミ箱の完全削除（GAP-108b）。大きなフォルダは行・本体・タプルの片付けに数秒以上かかる。
+        r("/trash/empty", &["POST"], SessionLongRunning, || {
+            post(routes::folders::empty_trash)
+        }),
+        r("/trash/{id}", &["DELETE"], SessionLongRunning, || {
+            delete(routes::folders::purge_trash_item)
+        }),
         r("/files/{id}/versions", &["GET"], SessionLongRunning, || {
             get(routes::file_versions::list_versions)
         }),
@@ -548,6 +669,12 @@ pub fn route_table() -> Vec<RouteDecl> {
             &["GET"],
             SessionLongRunning,
             || get(routes::doc_blocks::list_blocks),
+        ),
+        r(
+            "/files/{id}/versions/{version}/chunks",
+            &["GET"],
+            SessionLongRunning,
+            || get(routes::doc_chunks::list_chunks),
         ),
         r(
             "/files/{id}/versions/{version}/restore",
@@ -598,15 +725,25 @@ pub fn route_table() -> Vec<RouteDecl> {
             Provisioner,
             || put(routes::admin::set_tenant_audit_retention),
         ),
+        // ゴミ箱の保持期間（既定は無効・日数を過ぎたものを自動で完全に削除する・GAP-108c・D-202）。
+        r(
+            "/admin/tenants/{tenant_id}/trash-retention",
+            &["PUT"],
+            Provisioner,
+            || put(routes::admin::set_tenant_trash_retention),
+        ),
     ];
     table.extend(routes::collab::collab_route_decls());
     table.extend(routes::documents::documents_route_decls());
     table.extend(routes::tabular::tabular_route_decls());
+    table.extend(routes::file_text::file_text_route_decls());
+    table.extend(routes::search_ingest::search_ingest_route_decls());
     table.extend(routes::data::data_route_decls());
     table.extend(routes::data_views::data_view_route_decls());
     table.extend(routes::data_indexes::data_index_route_decls());
     table.extend(routes::data_imports::data_import_route_decls());
     table.extend(routes::data_fsm::data_fsm_route_decls());
+    table.extend(routes::approvals::approval_route_decls());
     table.extend(routes::app_platform::app_platform_route_decls());
     table.extend(routes::app_install::app_install_route_decls());
     table.extend(routes::app_install::trusted_key_route_decls());
@@ -619,8 +756,10 @@ pub fn route_table() -> Vec<RouteDecl> {
     table.extend(routes::messaging_admin::route_decls());
     table.extend(routes::chat_help_cases::route_decls());
     table.extend(routes::org_admin_bug_reports::route_decls());
+    table.extend(routes::org_admin_directory::route_decls());
     table.extend(routes::org_admin_ai::org_admin_ai_route_decls());
     table.extend(routes::org_admin_data::org_admin_data_route_decls());
+    table.extend(routes::org_admin_webhook::org_admin_webhook_route_decls());
     table.extend(routes::org_admin_insights::org_admin_insights_route_decls());
     table.extend(routes::org_audit::org_audit_route_decls());
     table

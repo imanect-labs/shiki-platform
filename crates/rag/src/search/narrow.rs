@@ -67,7 +67,8 @@ impl SearchService {
         narrows: &[&SearchScope],
         trail: impl Into<crate::AuditTrail<'_>>,
     ) -> Result<SearchOutput, RagError> {
-        let trail = trail.into();
+        // 絞り込みの交差を取る前から検索の開始とする（並列の検索の回を開始順で数える）。
+        let trail = trail.into().started_now();
         let base = base.filter(|b| !b.is_empty());
         let narrows: Vec<&SearchScope> =
             narrows.iter().copied().filter(|n| !n.is_empty()).collect();
@@ -77,7 +78,12 @@ impl SearchService {
         // 交差を順に取る（木の部分木どうしは入れ子か交わらないので、交差は 1 つで表せる）。
         let mut scope = base.cloned();
         for narrow in &narrows {
-            let next = self.narrow_scope(ctx, scope.as_ref(), narrow).await?;
+            // 検索に入る前の失敗も検索 1 回の失敗として数える（検索本体の失敗は search_bounded が数える）。
+            let count_error = |e: &RagError| crate::search_observe::count_error(trail.source, e);
+            let next = self
+                .narrow_scope(ctx, scope.as_ref(), narrow)
+                .await
+                .inspect_err(count_error)?;
             if next.is_empty() {
                 self.audit_citations(
                     ctx,
@@ -87,18 +93,39 @@ impl SearchService {
                     Some(&next),
                     trail,
                 )
-                .await?;
-                return Ok(SearchOutput {
+                .await
+                .inspect_err(count_error)?;
+                let debug = SearchDebug {
+                    scope_empty: true,
+                    ..SearchDebug::default()
+                };
+                let top_k = self.effective_top_k(top_k);
+                self.record_search(ctx, &trail, mode, true, top_k, &debug, &[], true);
+                let output = SearchOutput {
                     results: Vec::new(),
-                    debug: SearchDebug::default(),
-                });
+                    debug,
+                };
+                // 検索しないで返す経路も、検索 1 回として観測へ出す（理由は no_readable）。
+                let span = crate::telemetry::search_span(top_k, mode, true);
+                crate::telemetry::record_search(&span, &output.debug, 0);
+                super::observe_outcome(&span, ctx, &trail, &output, top_k);
+                return Ok(output);
             }
             scope = Some(next);
         }
         // 知識スコープと全部の絞り込みを検索時点の木で再検証する（全部の内側 = 交差の内側）。
         let bounds: Vec<&SearchScope> = base.into_iter().chain(narrows).collect();
-        self.search_bounded(ctx, query, top_k, mode, scope.as_ref(), &bounds, trail)
-            .await
+        self.search_bounded(
+            ctx,
+            query,
+            top_k,
+            mode,
+            scope.as_ref(),
+            &bounds,
+            trail,
+            None,
+        )
+        .await
     }
 
     /// ファイルが知識スコープの内側にあるか（検索時点の木で判定・`doc_read` の範囲限定・#425）。

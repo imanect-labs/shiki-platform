@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { loginViaKeycloak, uniqueName } from "./helpers";
+import { cleanupQueue, loginViaKeycloak, removeWorkflowApi, uniqueName } from "./helpers";
+
+/// テストで作ったもの（ワークフローと実行）を、テストの後に片付ける（失敗したテストでも走る・BUG-126）。
+const cleanup = cleanupQueue();
+test.afterEach(() => cleanup.run());
+
 
 /// 回答の本文の ```ui（Yui）のボタン（#604）。押すとサーバーが保存済みの本文から図を読み直し、
 /// 値を検証してから会話へ送る・ワークフローを起動する。
@@ -37,6 +42,8 @@ async function createFlow(page: Page, name: string) {
     },
   });
   expect(res.ok()).toBeTruthy();
+  const id = ((await res.json()) as { id: string }).id;
+  cleanup.add(() => removeWorkflowApi(page, id));
 }
 
 test.describe("```ui の図のボタン", () => {
@@ -153,11 +160,17 @@ test.describe("```ui の図のボタン", () => {
     await expect(figure).toHaveAttribute("data-ui-kind", "app", { timeout: 30_000 });
     const apply = figure.getByRole("button", { name: "申請する" });
     await expect(apply).toBeEnabled({ timeout: 30_000 });
+    // 押す前から、図の下に理由が出る（会話の図・shiki-test#110）。
+    await expect(figure.getByTestId("ui-figure-blocked")).toContainText(
+      `「申請する」はいまは使えません。実行先のワークフロー「${name}」が見つからないか、使う権限がありません。`,
+    );
     await figure.getByLabel("金額").fill("500");
     await apply.click();
     const confirm = figure.getByRole("group", { name: "実行の確認" });
     if (await confirm.isVisible().catch(() => false)) await confirm.getByRole("button", { name: "実行する" }).click();
-    await expect(figure.getByText(`ワークフロー「${name}」が見つからないか、使う権限がありません`)).toBeVisible();
+    await expect(
+      figure.getByText(`ワークフロー「${name}」が見つからないか、使う権限がありません`, { exact: true }),
+    ).toBeVisible();
     await expect(page.getByTestId("yui-runs")).toHaveCount(0);
   });
 });

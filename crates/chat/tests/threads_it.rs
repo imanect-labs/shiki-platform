@@ -24,6 +24,7 @@ use chat::{
     ThreadOrigin, ThreadRole, WorkerConfig,
 };
 use futures::stream::StreamExt;
+use futures::FutureExt;
 use llm_gateway::{
     GatewayConfig, LlmGateway, ModelCatalog, ModelEntry, ProviderConfig, ProviderKind,
 };
@@ -140,6 +141,83 @@ async fn setup() -> Option<PgPool> {
         .await
         .expect("マイグレーション適用");
     Some(pool)
+}
+
+/// 専用の DB を作ってマイグレーションを当てる（生成ワーカーを spawn するテスト用）。
+///
+/// ワーカーが共有 DB のキューから他テストの run を横取りしないよう、ワーカーが見るキューを
+/// そのテストの run だけに閉じる（`trace_it.rs` の同名関数と同じ方式）。
+/// 返り値: (テスト用 DB のプール, 消すための管理接続, DB 名)。使い終えたら [`drop_isolated`] で消す。
+async fn isolated_setup(prefix: &str) -> Option<(PgPool, PgPool, String)> {
+    let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return None;
+    };
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db_url)
+        .await
+        .expect("Postgres へ接続できること");
+    let name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+    // URL は DB を作る前に組み立てる（ここで失敗しても消すものが残らない）。
+    let mut url = reqwest::Url::parse(&db_url).expect("DB URL");
+    url.set_path(&name);
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .expect("テスト用 DB を作れること");
+    // 作った後の初期化（接続・マイグレーション）は、どこで失敗しても DB を消してから落ちる。
+    let init = async {
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect(url.as_str())
+            .await
+            .map_err(|e| format!("テスト用 DB へ接続: {e}"))?;
+        if let Err(e) = sqlx::migrate!("../../migrations").run(&pool).await {
+            let _ = tokio::time::timeout(Duration::from_secs(5), pool.close()).await;
+            return Err(format!("マイグレーション適用: {e}"));
+        }
+        Ok(pool)
+    };
+    match init.await {
+        Ok(pool) => Some((pool, admin, name)),
+        Err(e) => match drop_database(admin, &name).await {
+            Ok(()) => panic!("{e}"),
+            // 元の失敗を隠さない（消せなかったことは後ろに添える）。
+            Err(drop) => panic!("{e}（テスト用 DB {name} も消せなかった: {drop}）"),
+        },
+    }
+}
+
+/// テスト用 DB を消す（共有 Postgres に溜めない）。ワーカーの接続が残っていても FORCE で切る。
+///
+/// 消せなかったときは panic せずに返す（呼び出し側が、テスト本体の失敗を優先して報告できるように）。
+async fn drop_isolated(pool: PgPool, admin: PgPool, name: &str) -> Result<(), String> {
+    // ワーカーのタスクが接続を返さないことがあるので、close は長く待たない（残りは FORCE で切る）。
+    let _ = tokio::time::timeout(Duration::from_secs(5), pool.close()).await;
+    drop_database(admin, name).await
+}
+
+/// 管理接続から DB を消して、管理接続も閉じる。
+async fn drop_database(admin: PgPool, name: &str) -> Result<(), String> {
+    let dropped = sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    admin.close().await;
+    dropped
+}
+
+/// spawn したワーカーのタスクを、成功でも panic でも抜けるときに止める。
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
+        }
+    }
 }
 
 fn ctx(tenant: &str) -> AuthContext {
@@ -781,6 +859,7 @@ async fn event_stream_replays_appended_events() {
             fencing,
             &StreamEventKind::Done {
                 message_id: res.assistant_message_id,
+                stop_reason: None,
             },
         )
         .await
@@ -811,9 +890,34 @@ async fn event_stream_replays_appended_events() {
 /// エージェントモードのスレッドで生成ワーカーを回し、agent-core の run_agent 経路を通す。
 ///
 /// search=None なのでツールは無いが、エージェントループ自体は実行される。
+///
+/// **このテストだけ専用の DB で走らせる。** ワーカーは jobq の `chat_generation` キューから
+/// テナントを問わずジョブを取るので、共有 DB だと並行に走る他テストが `post_message` で積んだ
+/// run を先に claim してしまい、そのテストが手で行う `claim_run` が `None` を返して落ちる
+/// （db_approver_* などの flaky の原因）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_mode_worker_runs_to_done() {
-    let Some(pool) = setup().await else { return };
+    let Some((pool, admin, db_name)) = isolated_setup("threads_it_worker").await else {
+        return;
+    };
+    // アサーションが落ちてもテスト用 DB は消す（共有 Postgres に溜めない）。
+    let outcome = std::panic::AssertUnwindSafe(agent_mode_worker_scenario(pool.clone()))
+        .catch_unwind()
+        .await;
+    let dropped = drop_isolated(pool, admin, &db_name).await;
+    if let Err(panic) = outcome {
+        // テスト本体の失敗を優先して再送出する（DB を消せなかったことは隠さずに出力だけする）。
+        if let Err(e) = &dropped {
+            eprintln!("テスト用 DB {db_name} を消せなかった: {e}");
+        }
+        std::panic::resume_unwind(panic);
+    }
+    if let Err(e) = dropped {
+        panic!("テスト用 DB {db_name} を消せなかった: {e}");
+    }
+}
+
+async fn agent_mode_worker_scenario(pool: PgPool) {
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
     let store = store(&pool, Arc::new(AllowAll::new())).await;
     let gateway = stub_gateway(pool.clone());
@@ -850,7 +954,7 @@ async fn agent_mode_worker_runs_to_done() {
             ..Default::default()
         },
     );
-    worker.spawn(1);
+    let _worker = AbortOnDrop(worker.spawn(1));
 
     let c = ctx(&tenant);
     // agent_mode=true のスレッド → post_message は既定でエージェントモード。
@@ -1278,6 +1382,7 @@ async fn viewer_event_stream_redacts_for_other_viewers() {
         StreamEventKind::Citation(web_cite(4)),
         StreamEventKind::Done {
             message_id: res.assistant_message_id,
+            stop_reason: None,
         },
     ] {
         store
@@ -1407,6 +1512,7 @@ async fn viewer_event_stream_checks_thread_and_drops_legacy_citations() {
         StreamEventKind::Citation(legacy),
         StreamEventKind::Done {
             message_id: res.assistant_message_id,
+            stop_reason: None,
         },
     ] {
         store
@@ -1510,10 +1616,16 @@ async fn pending_approval_is_persisted_and_the_wait_releases_the_slot() {
         }
     }
     assert!(parked, "承認待ちの間は枠を返す（他の run が生成できる）");
-    assert_eq!(
-        store.run_status(c.tenant_id(), run_id).await.unwrap(),
-        Some(RunStatus::WaitingApproval)
-    );
+    // 枠を返してから承認待ちへ遷移するので、状態は少し遅れて変わる（混んだマシンでは 1 回の読みでは間に合わない）。
+    let mut status = None;
+    for _ in 0..60 {
+        status = store.run_status(c.tenant_id(), run_id).await.unwrap();
+        if status == Some(RunStatus::WaitingApproval) {
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+    }
+    assert_eq!(status, Some(RunStatus::WaitingApproval));
     // 承認待ちのツール呼び出しが run に残る（再読込後も引ける）。
     assert_eq!(
         store.pending_approval(run_id).await.unwrap(),

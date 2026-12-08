@@ -7,6 +7,7 @@ import {
   ScrollText,
   Sparkles,
   Users,
+  Workflow,
 } from "lucide-react";
 
 import type { MeResponse } from "@/lib/api";
@@ -95,14 +96,15 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     label: "アクセス管理",
     icon: Users,
     href: "/admin/members",
-    prefix: "/admin/(members|roles)",
+    prefix: "/admin/(members|roles|directory)",
     access: "admin",
     menu: [
       {
         label: "メンバー",
         items: [
-          { label: "メンバー", href: "/admin/members", mock: true },
-          { label: "ロール", href: "/admin/roles", mock: true },
+          { label: "メンバー", href: "/admin/members", mock: false },
+          { label: "ロール", href: "/admin/roles", mock: false },
+          { label: "AD連携", href: "/admin/directory", mock: false },
         ],
       },
     ],
@@ -122,6 +124,8 @@ export const ADMIN_SECTIONS: AdminSection[] = [
           { label: "利用者と部署", href: "/admin/ai/insights/adoption" },
           { label: "用途", href: "/admin/ai/insights/use-cases" },
           { label: "効果", href: "/admin/ai/insights/impact" },
+          { label: "検索の取りこぼし", href: "/admin/ai/insights/search-misses" },
+          { label: "見つからなかった文書", href: "/admin/ai/insights/missed-documents" },
           { label: "利用量", href: "/admin/ai/usage" },
         ],
       },
@@ -149,6 +153,24 @@ export const ADMIN_SECTIONS: AdminSection[] = [
           { label: "設定", href: "/admin/data/settings" },
           { label: "クエリ最適化", href: "/admin/data/optimizer" },
         ],
+      },
+      {
+        label: "社内文書の検索",
+        items: [{ label: "取り込み", href: "/admin/data/search" }],
+      },
+    ],
+  },
+  {
+    key: "workflows",
+    label: "ワークフロー",
+    icon: Workflow,
+    href: "/admin/workflows/settings",
+    prefix: "/admin/workflows",
+    access: "admin",
+    menu: [
+      {
+        label: "ワークフロー",
+        items: [{ label: "設定", href: "/admin/workflows/settings" }],
       },
     ],
   },

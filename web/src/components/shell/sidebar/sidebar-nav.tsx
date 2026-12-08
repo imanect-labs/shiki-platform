@@ -6,6 +6,7 @@ import { PenSquare, Search, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import {
+  APPROVALS_NAV,
   APPS_NAV,
   DATA_NAV,
   DRIVE_ICON,
@@ -16,8 +17,9 @@ import {
   isActivePath,
 } from "@/lib/nav-config";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { approvalBadge, useApprovalCount } from "@/hooks/use-approval-count";
 import { useUnreadMentions } from "@/hooks/use-unread-mentions";
-import { NavItem } from "./nav-item";
+import { CountBadge, NavItem, type NavBadge } from "./nav-item";
 import { useSidebar } from "./sidebar-context";
 
 /// スマホのドロワのナビ 1 マス（アイコン上・ラベル下）。
@@ -43,14 +45,17 @@ function NavTile({
   label,
   href,
   active,
-  badge = 0,
+  badge,
+  mentions = 0,
   onNavigate,
 }: {
   icon: LucideIcon;
   label: string;
   href: string;
   active: boolean;
-  badge?: number;
+  badge?: NavBadge | null;
+  /// 未読のメンションの件数（メッセージのマスだけ）。
+  mentions?: number;
   onNavigate?: () => void;
 }) {
   return (
@@ -58,6 +63,7 @@ function NavTile({
       href={href}
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
+      aria-label={badge ? `${label}（${badge.spoken}）` : undefined}
       className={cn(
         "relative flex h-[52px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 text-[11px] tracking-[-0.02em] outline-none transition-colors",
         "focus-visible:ring-2 focus-visible:ring-sidebar-ring",
@@ -66,24 +72,29 @@ function NavTile({
           : "text-sidebar-foreground/70 active:bg-sidebar-accent/60",
       )}
     >
-      <Icon
-        className={cn("size-5 shrink-0", active ? "text-sidebar-foreground" : "text-sidebar-foreground/60")}
-        aria-hidden
-      />
+      <span className="relative">
+        <Icon
+          className={cn("size-5 shrink-0", active ? "text-sidebar-foreground" : "text-sidebar-foreground/60")}
+          aria-hidden
+        />
+        {badge ? <CountBadge value={badge.text} className="absolute -right-3 -top-2 h-4 min-w-4 px-1 text-[10px]" /> : null}
+      </span>
       <span className="max-w-full truncate">{label}</span>
-      <MentionBadge count={badge} className="absolute right-1 top-1.5" />
+      <MentionBadge count={mentions} className="absolute right-1 top-1.5" />
     </Link>
   );
 }
 
-/// スマホのドロワ上部: 「新しいチャット」（主ボタン）と検索を 1 段に、その下にナビ 6 マスを 3×2 で並べる
-/// （1 行に 6 つ並べると「メッセージ」「ワークフロー」のラベルが切れるため。マスを低くして縦幅を抑える）。
+/// スマホのドロワ上部: 「新しいチャット」（主ボタン）と検索を 1 段に、その下にナビ 6 マスを 3 列 2 行。
+/// 「メッセージ」「ワークフロー」が 6 列では収まらない（省略される）ので 3 列にし、マスを低くして縦幅を抑える。
+/// 「承認」は PC と同じくマスの下に件数つきの 1 行で置く（マスに足すと 3 列の 3 段目が 1 マスだけになる）。
 /// 履歴に使える縦幅を広げるため、ドライブの子メニューはここに出さない（区画の切替はドライブ画面上端のタブ）。
 function MobileNav({ onNavigate }: { onNavigate?: () => void }) {
   const router = useRouter();
   const pathname = usePathname();
   const { setSearchOpen } = useSidebar();
   const mentions = useUnreadMentions();
+  const approvals = approvalBadge(useApprovalCount());
   const tiles = [
     { key: "drive", label: "ドライブ", href: DRIVE_ROOT, icon: DRIVE_ICON },
     MESSAGES_NAV,
@@ -125,10 +136,19 @@ function MobileNav({ onNavigate }: { onNavigate?: () => void }) {
             label={t.label}
             href={t.href}
             active={isActivePath(t.href, pathname)}
-            badge={t.key === MESSAGES_NAV.key ? mentions : 0}
+            mentions={t.key === MESSAGES_NAV.key ? mentions : 0}
             onNavigate={onNavigate}
           />
         ))}
+        <NavItem
+          icon={APPROVALS_NAV.icon}
+          label={APPROVALS_NAV.label}
+          badge={approvals}
+          href={APPROVALS_NAV.href}
+          active={isActivePath(APPROVALS_NAV.href, pathname)}
+          className="col-span-3"
+          onClick={onNavigate}
+        />
       </nav>
     </div>
   );
@@ -167,11 +187,14 @@ function TileInner({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
 
 /// PC の展開時: 主ボタン「新しいチャット」と検索（スマホのドロワと同じ 1 段）、その下にナビ 6 項目の 3×2 タイル
 /// （アイコン上・ラベル下）。ドライブの区画はサイドバーに出さず、ドライブ画面上端のタブが担う。
+/// 「承認」はタイルの下に件数つきの 1 行で置く（タイルに足すと 3 列の 3 段目が 1 マスだけになる）。
+/// 承認の件数はこの中とレールだけで読む（スマホのドロワは [`MobileNav`] が読む）。
 function DesktopNav({ onNavigate }: { onNavigate?: () => void }) {
   const router = useRouter();
   const pathname = usePathname();
   const { setSearchOpen } = useSidebar();
   const mentions = useUnreadMentions();
+  const approvals = approvalBadge(useApprovalCount());
 
   return (
     <div className="flex flex-col gap-3 px-2.5">
@@ -222,6 +245,15 @@ function DesktopNav({ onNavigate }: { onNavigate?: () => void }) {
             </Link>
           );
         })}
+        <NavItem
+          icon={APPROVALS_NAV.icon}
+          label={APPROVALS_NAV.label}
+          badge={approvals}
+          href={APPROVALS_NAV.href}
+          active={isActivePath(APPROVALS_NAV.href, pathname)}
+          className="col-span-3"
+          onClick={onNavigate}
+        />
       </nav>
     </div>
   );
@@ -250,6 +282,7 @@ function RailNav({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { setSearchOpen } = useSidebar();
   const mentions = useUnreadMentions();
+  const approvals = approvalBadge(useApprovalCount());
 
   return (
     <div className="flex flex-col gap-2 px-2.5">
@@ -298,6 +331,15 @@ function RailNav({ onNavigate }: { onNavigate?: () => void }) {
             ) : null}
           </div>
         ))}
+        <NavItem
+          icon={APPROVALS_NAV.icon}
+          label={APPROVALS_NAV.label}
+          collapsed
+          badge={approvals}
+          href={APPROVALS_NAV.href}
+          active={isActivePath(APPROVALS_NAV.href, pathname)}
+          onClick={onNavigate}
+        />
       </nav>
     </div>
   );

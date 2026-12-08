@@ -19,6 +19,7 @@
 
 pub mod config;
 pub mod data_refs;
+pub mod directory_admin;
 pub mod error;
 pub mod error_body;
 pub mod extract;
@@ -27,7 +28,9 @@ pub mod insights;
 pub mod keycloak_account;
 pub mod keycloak_admin;
 pub mod messaging_runtime;
+pub mod membership_reconcile;
 pub mod middleware;
+pub mod miniapp_install;
 pub mod oidc;
 pub mod openapi;
 pub mod routes;

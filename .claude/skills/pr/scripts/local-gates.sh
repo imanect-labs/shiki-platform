@@ -111,6 +111,8 @@ if touches '^(crates/|Cargo\.(toml|lock)$)'; then
   else
     run_gate "cargo test" cargo test --workspace --all-features
   fi
+  # ts-rs の書き出し（crates/*/bindings）が Rust の型と合っているか（CI の rust ジョブの最後と同じ）。
+  run_gate "ts-rs bindings (scripts/check-ts-bindings.sh)" bash scripts/check-ts-bindings.sh
   run_gate "cargo machete (未使用依存)" cargo machete crates
 fi
 
@@ -138,6 +140,21 @@ if [ "$FAST" = 0 ] && touches '^crates/tabular/'; then
      TD=$(cargo metadata --manifest-path "$M" --format-version 1 --no-deps | jq -r .target_directory)
      SHIKI_TABULAR_RUNNER="$TD/release/shiki-tabular-runner" \
        cargo test -p shiki-tabular --test runner_adversarial_it'
+fi
+
+# ---------- querylint（SQL の構文木検査・#1418） ----------
+# CI の querylint ジョブと同じ。SQL（crates/）・スキーマ（migrations/）・設定のどれが変わっても回す。版は ci.yml の
+# QUERYLINT_REV と揃える（入っていなければ README の手順で cargo install）。落ちたら: 条件（tenant_id / org =
+# パラメータ）を足すか、正当な例外は直前 3 行以内に `// querylint: allow(<規則>) <理由>`（tenant なら
+# `// tenant-sql: allow(<理由>)` も可）。既存の指摘を直したら --update-baseline。
+if touches '^(crates/|migrations/|ci/querylint)'; then
+  if command -v querylint >/dev/null 2>&1; then
+    run_gate "querylint gate (tenant・org・事故・正しさ)" querylint --config ci/querylint.toml
+  else
+    echo "   ⚠️  querylint が未インストール: cargo install --locked --git https://github.com/imanect-labs/querylint --rev 086913fd69fb612596c29f3f0ffbde26c3d0f38c querylint"
+    RESULTS="${RESULTS}⚠️  querylint 未実行（未インストール）\n"
+    SKIPPED=1
+  fi
 fi
 
 # ---------- Web ----------

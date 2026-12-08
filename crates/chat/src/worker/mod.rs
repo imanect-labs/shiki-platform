@@ -8,15 +8,17 @@
 //! - **協調キャンセル**: ユーザー明示停止（cancel_requested）のみ。ページ離脱はキャンセルしない。
 
 mod approval_policy;
+/// 作成系の道具と、予算の拡張・チェックポイントの保存の条件（T03・D-204・R1）。
+mod builder_tools;
 /// 古典 RAG 注入経路（generate.rs から分割）。
 mod classic;
 /// ワーカーの設定と依存束（mod.rs から分割・行数規約）。
 mod config;
 mod gate;
 mod generate;
-mod history;
+pub(crate) mod history;
 mod history_images;
-mod history_work_log;
+pub(crate) mod history_work_log;
 /// 生成ジョブの可視期限のハートビート（接続を待ちの間に持たない）。
 mod job_lease;
 /// 実行オプション/system プロンプト（generate.rs から分割）。
@@ -25,6 +27,9 @@ mod run_model;
 mod user_urls;
 pub use opts::parse_timezone;
 mod bug_report_tool;
+mod retrieval_signal;
+pub use retrieval_signal::{record_answer_signal, SUSPECTED_MISS_METRIC};
+mod search_marks;
 mod search_scope;
 mod sink;
 /// 生成の枠と承認待ちの保留（検証 C-P1-3）。
@@ -36,6 +41,8 @@ mod toolset;
 /// 記録済みスレッド → 剪定再生のステップ列（#532・`context-replay` CLI が使う）。
 pub mod trajectory;
 mod translation_line;
+/// 図のボタンで起動した記録を、履歴に添える文にする（history から分けた）。
+mod ui_runs_history;
 /// ```ui ブロック（Yui）の図の書き方（#530）。
 mod yui;
 /// ```ui の種類の早見と、種類ごとの書き方を返す `ui_reference`（`@imanect/yui/guide` から生成）。
@@ -49,12 +56,13 @@ use authz::{AuthContext, Principal};
 use llm_gateway::LlmGateway;
 use rag::SearchService;
 use sqlx::PgPool;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::model::{ContentBlock, RunStatus, StreamEventKind};
 use crate::store::{ChatStore, ClaimedRun, CHAT_GENERATION_QUEUE};
 use crate::ChatError;
-pub use config::{WorkerConfig, WorkerDeps};
+pub use config::{AppBuilderConfig, TryWaitLimits, WorkerConfig, WorkerDeps};
 use sink::WorkerSink;
 pub use yui::{with_yui_guide, yui_inline_reference};
 
@@ -107,6 +115,17 @@ pub struct ChatWorker {
     office_engine: Option<Arc<office::engine::OfficeEngine>>,
     /// 構造化データ（data_query / data_schema / data_record_write・Task 15.7）。未配線なら提示しない。
     data: Option<data::DataStore>,
+    /// テーブルを作る・直す道具（data_table_create / data_table_update・T05）の状態の進め方のストア。
+    /// `data` と揃ったときだけ提示する。
+    data_fsm: Option<Arc<data::FsmStore>>,
+    /// 状態の進め方の「部署」を名前で引くディレクトリ（無ければ部署は列でしか指定できない）。
+    role_directory: Option<Arc<dyn crate::data_table_tool::roles::RoleDirectory>>,
+    /// ワークフローの承認待ち（状態の進め方を変えて判断できなくなる変更を断る材料）。
+    pending_approvals: Option<Arc<dyn crate::data_table_tool::PendingApprovals>>,
+    /// 試運転（try_workflow・T04）の起動の入口。`workflow_store` と `try_runs` が揃ったときだけ提示する。
+    try_launcher: Option<Arc<workflow_engine::WorkflowRunLauncher>>,
+    /// 試運転の run の要約（try_workflow・T04）。
+    try_runs: Option<Arc<workflow_engine::RunStore>>,
     config: Arc<WorkerConfig>,
 }
 
@@ -155,6 +174,11 @@ impl ChatWorker {
             office_creator,
             office_engine,
             data: None,
+            data_fsm: None,
+            role_directory: None,
+            pending_approvals: None,
+            try_launcher: None,
+            try_runs: None,
             bug_report: None,
             help_search: None,
             config: Arc::new(config),
@@ -186,6 +210,21 @@ impl ChatWorker {
         self
     }
 
+    /// テーブルを作る・直す道具（data_table_create / data_table_update・T05）を配線する。`with_data` と揃ったときだけ
+    /// 提示する。`roles` は状態の進め方の「部署」を名前で引くディレクトリ、`pending` はワークフローの承認待ち。
+    #[must_use]
+    pub fn with_data_tables(
+        mut self,
+        fsm: Arc<data::FsmStore>,
+        roles: Option<Arc<dyn crate::data_table_tool::roles::RoleDirectory>>,
+        pending: Option<Arc<dyn crate::data_table_tool::PendingApprovals>>,
+    ) -> Self {
+        self.data_fsm = Some(fsm);
+        self.role_directory = roles;
+        self.pending_approvals = pending;
+        self
+    }
+
     /// 本人に見えるワークフローの検索（search_workflows）を配線する。
     ///
     /// 図のボタンの `-> workflow 名前` に実在する名前を書かせるための読み取り専用ツール。
@@ -196,6 +235,21 @@ impl ChatWorker {
         directory: Arc<dyn crate::workflow_search_tool::WorkflowDirectory>,
     ) -> Self {
         self.workflow_directory = Some(directory);
+        self
+    }
+
+    /// 試運転（try_workflow・T04）の起動の入口と run の要約を配線する。
+    ///
+    /// ワークフローの実行時（`workflow.enabled`）が組んだものを渡す。未配線なら try_workflow を提示しない
+    /// （`WorkerDeps` は変えない・[`Self::with_data`] と同じ理由）。
+    #[must_use]
+    pub fn with_workflow_tries(
+        mut self,
+        launcher: Arc<workflow_engine::WorkflowRunLauncher>,
+        runs: Arc<workflow_engine::RunStore>,
+    ) -> Self {
+        self.try_launcher = Some(launcher);
+        self.try_runs = Some(runs);
         self
     }
 
@@ -302,12 +356,33 @@ impl ChatWorker {
         }
 
         let last_attempt = job.attempts >= job.max_attempts;
+        // 初回はユーザーが待っている生成なので、発話を受けたリクエストのトレースの**子**にする。
+        // 再試行（バックオフ後）はリンクにして、元のリクエストのトレースを何十分も伸ばさない
+        // （順番待ちの先送りは attempts を消費しないので初回のまま。先送りでは span を作らない）。
+        let span = job.span(jobq::JobSpanLink::parent_unless_retry(job.attempts));
         // 生成の間（承認待ちを含む）ジョブを再配信させない。接続は拍ごとに借りるだけ。
         let lease = job_lease::JobLease::start(self.db.clone(), job.id, vt);
-        let result = self.process_run(run_id, worker_id, slot).await;
+        let result = self
+            .process_run(run_id, worker_id, slot)
+            .instrument(span.clone())
+            .await;
         drop(lease);
         match result {
-            Ok(()) => {
+            Ok(RunOutcome::HeldElsewhere { lease_left }) => {
+                // 別のワーカーが有効なリースを持つ未完了の run。ack すると、持ち主が失敗して
+                // リースの解放にも失敗していたとき、run を続ける者がいなくなる（後続の発話も止まる）。
+                // 持ち主のリースが切れるまで先送りし、持ち主が終えていればその後の配信で ack、
+                // 切れていれば取り直す。数秒ごとに見直さない（承認待ちは 30 分続き得る）。
+                let mut conn = self.jobq_conn().await?;
+                jobq::defer(
+                    &mut conn,
+                    job.id,
+                    held_lease_defer(lease_left, self.config.lease_secs),
+                )
+                .await
+                .map_err(|e| ChatError::Internal(format!("jobq defer: {e}")))?;
+            }
+            Ok(RunOutcome::Settled) => {
                 let mut conn = self.jobq_conn().await?;
                 jobq::ack(&mut conn, job.id)
                     .await
@@ -317,7 +392,8 @@ impl ChatWorker {
                 // 再試行しても同じ結果になる失敗（プロバイダが要求を拒否した等）は、残りの試行を
                 // 待たずに確定する。再試行の間は「生成中」に見え続けるため（#877）。
                 let give_up = last_attempt || !e.is_retryable();
-                tracing::warn!(error = %e, run_id = %run_id, last_attempt, give_up, "generation failed");
+                tracing::warn!(parent: &span, error = %e, run_id = %run_id, last_attempt, give_up,
+                    "generation failed");
                 // 確定するなら run を failed 化し UI に反映（DLQ 行き）。会話には定型文だけを
                 // 出し、上流の生エラー（プロバイダ JSON・URL 等）は last_error と tracing に留める。
                 if give_up {
@@ -345,7 +421,7 @@ impl ChatWorker {
         fencing: i64,
         status: RunStatus,
         last_error: Option<&str>,
-    ) -> Result<(), ChatError> {
+    ) -> Result<bool, ChatError> {
         self.store
             .finalize_run(
                 run_id,
@@ -355,52 +431,92 @@ impl ChatWorker {
                 last_error,
                 Some(&StreamEventKind::Status { status }),
             )
-            .await?;
-        Ok(())
+            .await
     }
 
     /// 1 run を生成する（claim→モード分岐→確定）。
+    ///
+    /// claim できなかったとき、run が終わっていれば [`RunOutcome::Settled`]（ジョブは ack）、
+    /// 別のワーカーが有効なリースを持つ未完了の run なら [`RunOutcome::HeldElsewhere`]（ジョブは先送り）。
+    ///
+    /// claim の後で失敗したら、確定せずに**リースを手放して**から返す。呼び出し側はジョブを
+    /// backoff 後に再配信する（[`jobq::fail`]）が、そのときリースが残っていると `claim_run` が
+    /// 取れずにジョブが ack され、run は `running` のまま誰にも続けられない。同じスレッドの後続の
+    /// 発話も先行 run 待ちで止まり、孤児回収（リースの数倍の猶予）まで動かない。
     async fn process_run(
         &self,
         run_id: Uuid,
         worker_id: &str,
         slot: &Arc<slot::RunSlot>,
-    ) -> Result<(), ChatError> {
+    ) -> Result<RunOutcome, ChatError> {
         let Some(run) = self
             .store
             .claim_run(run_id, worker_id, self.config.lease_secs)
             .await?
         else {
-            // 既に done/cancelled、または有効リース保持中。ack 相当（何もしない）。
-            return Ok(());
+            // 既に終わっている（ack してよい）か、別のワーカーが有効なリースを持っている（先送り）。
+            return Ok(match self.store.held_lease_remaining(run_id).await? {
+                Some(lease_left) => RunOutcome::HeldElsewhere { lease_left },
+                None => RunOutcome::Settled,
+            });
         };
+        let fencing = run.fencing_token;
+        let result = self.process_claimed(run, slot).await;
+        if let Err(e) = &result {
+            // 手放せなくても（DB 障害）リースは延長が止まって期限で切れる。再試行の取り直しが
+            // 遅れるだけなので、元の失敗を返す。
+            if let Err(release) = self.store.release_run_lease(run_id, fencing).await {
+                tracing::warn!(run_id = %run_id, error = %release, cause = %e,
+                    "失敗した run のリースを手放せなかった（再配信は先送りされ、期限切れで取り直す）");
+            }
+        }
+        result.map(|()| RunOutcome::Settled)
+    }
+
+    /// claim 済みの run を生成して確定する（失敗時のリースの扱いは [`Self::process_run`]）。
+    async fn process_claimed(
+        &self,
+        run: ClaimedRun,
+        slot: &Arc<slot::RunSlot>,
+    ) -> Result<(), ChatError> {
+        let run_id = run.run_id;
         let fencing = run.fencing_token;
         // run 行の tenant_id が文字ポリシーに反するなら、文脈を組まずに失敗で確定する
         // （再試行しても直らない・リース切れで同じ run を取り直し続けない）。
         let Some(ctx) = build_ctx(&run) else {
             tracing::error!(%run_id, "run の tenant_id が文字ポリシーに反する（失敗で確定）");
-            return self
-                .finalize_empty(
-                    run_id,
-                    fencing,
-                    RunStatus::Failed,
-                    Some("tenant_id が不正です"),
-                )
-                .await;
+            self.finalize_empty(
+                run_id,
+                fencing,
+                RunStatus::Failed,
+                Some("tenant_id が不正です"),
+            )
+            .await?;
+            return Ok(());
         };
 
         // 明示停止済みなら即キャンセル確定（終端イベントは finalize と同一 TX）。
+        // 再試行待ちの間に停止された回答も、前の試行の検索に回の番号だけ付ける。
         if run.cancel_requested {
-            return self
+            if self
                 .finalize_empty(run_id, fencing, RunStatus::Cancelled, None)
-                .await;
+                .await?
+            {
+                self.mark_answer_searches(&ctx, &run, &[], false, None);
+            }
+            return Ok(());
         }
 
-        // resume する run は、チェックポイント境界より後に残る**破棄 attempt のイベント**を
-        // 先に削除する（SSE replay の二重表示防止・#351）。この後に積む Status(Running) 以降が
+        // resume する run（自律 run と、作成系の道具を呼んでチェックポイントを書いた通常の会話）は、
+        // チェックポイント境界より後に残る**破棄 attempt のイベント**を先に削除する（SSE replay の二重表示防止・#351）。この後に積む Status(Running) 以降が
         // 新 attempt の行になる。削除に失敗したまま続行すると、以後の checkpoint の event_seq が
         // 破棄行を包含し、次の takeover の seed（projection 再構築）へ部分出力が混入して
         // message.content の真実まで壊れるため、**続行せず Err で job retry へ回す**。
+        // 一から作り直す試行は、前の（捨てた）試行の検索を回に数えない。チェックポイントから再開する
+        // 試行は、境界までの検索が回答に残るので全部数える。
+        let searches_since = approval_policy::restore_checkpoint(&run)
+            .is_none()
+            .then(std::time::SystemTime::now);
         if let Some(envelope) = approval_policy::restore_checkpoint(&run) {
             if let Err(e) = self
                 .store
@@ -443,6 +559,9 @@ impl ChatWorker {
             .build_history(&ctx, run.thread_id, run.message_id)
             .await?;
         // 自律 run はステップ境界のチェックポイントを durable run 行へ永続化する（resume・#351）。
+        // 通常の会話は、作成系の道具（emit_workflow・try_workflow など）を呼んだステップの終わりから保存を
+        // 始める（sink が呼び出しを見て立てる・R1）。チェックポイントから再開した run は、最初から保存する
+        // （再開の後に作成系の道具を呼ばなくても、次の境界の状態を失わない）。
         let mut worker_sink = WorkerSink::new(
             self.store.clone(),
             &run.tenant_id,
@@ -450,7 +569,7 @@ impl ChatWorker {
             fencing,
             cancel.clone(),
         )
-        .with_checkpoints(run.autonomous)
+        .with_checkpoints(run.autonomous || run.checkpoint.is_some())
         .with_help(self.bug_report.clone(), &ctx);
 
         // 既定では非自律チャットも agent-core ループ（Chat プロファイル）を通す＝モデルが
@@ -487,42 +606,44 @@ impl ChatWorker {
             Vec::new()
         };
 
-        match gen_result {
-            Ok(()) if cancelled => {
-                self.store
-                    .finalize_run_with_ui(
-                        run_id,
-                        fencing,
-                        RunStatus::Cancelled,
-                        &content,
-                        None,
-                        Some(&StreamEventKind::Status {
-                            status: RunStatus::Cancelled,
-                        }),
-                        &ui_bindings,
-                    )
-                    .await?;
-            }
-            Ok(()) => {
-                self.store
-                    .finalize_run_with_ui(
-                        run_id,
-                        fencing,
-                        RunStatus::Done,
-                        &content,
-                        None,
-                        Some(&StreamEventKind::Done {
-                            message_id: run.message_id,
-                        }),
-                        &ui_bindings,
-                    )
-                    .await?;
-            }
-            Err(e) => {
-                // 生成失敗→retry のため確定しない（リース失効で takeover・最終試行で force_fail）。
-                return Err(e);
-            }
+        let snapshot = worker_sink.snapshot();
+        let snapshot = Some((snapshot.entries(), snapshot.truncated_count()));
+        // 生成失敗→retry のため確定しない（リース失効で takeover・最終試行で force_fail）。
+        let stop_reason = gen_result?;
+        // 途中で止まった理由（GAP-106）は done イベントに載せ、確定がメッセージにも同じ値を残す。
+        let (status, terminal) = if cancelled {
+            let status = RunStatus::Cancelled;
+            (status, StreamEventKind::Status { status })
+        } else {
+            let message_id = run.message_id;
+            (
+                RunStatus::Done,
+                StreamEventKind::Done {
+                    message_id,
+                    stop_reason,
+                },
+            )
+        };
+        let finalized = self
+            .store
+            .finalize_run_with_ui(
+                run_id,
+                fencing,
+                status,
+                &content,
+                None,
+                Some(&terminal),
+                &ui_bindings,
+                snapshot,
+            )
+            .await?;
+        // 確定した回答の検索に「検索し直し」「引用されなかった」の印を付ける。停止した回答は
+        // 本文が途中なので、検索の回だけ付ける。
+        if finalized {
+            self.mark_answer_searches(&ctx, &run, &content, !cancelled, searches_since);
         }
+        // 取りこぼし信号（#40）は done で確定した回答だけ（停止した回答は本文が途中）。書き込みは待たない。
+        self.leave_retrieval_signal(finalized && !cancelled, &ctx, &run, &worker_sink, &content);
         Ok(())
     }
 
@@ -555,6 +676,26 @@ fn build_ctx(run: &ClaimedRun) -> Option<AuthContext> {
         run.org.clone(),
         tenant,
     ))
+}
+
+/// [`ChatWorker::process_run`] の結果（ジョブを ack するか先送りするか）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RunOutcome {
+    /// 確定した・既に終わっていた（ジョブは ack）。
+    Settled,
+    /// 別のワーカーが有効なリースを持つ未完了の run（ジョブは先送り・リースが切れたら取り直す）。
+    /// `lease_left` は持ち主のリースの残り秒数。
+    HeldElsewhere { lease_left: f64 },
+}
+
+/// 別のワーカーがリースを持つ run のジョブを、どれだけ先送りするか。
+///
+/// 持ち主のリースが切れる少し後（＋1 秒）。短すぎる見直し（順番待ちの間隔）を下限に、リースの
+/// 長さを上限にする（時計のずれや異常な値で長く寝かせない）。
+fn held_lease_defer(lease_left: f64, lease_secs: i64) -> Duration {
+    let upper = Duration::from_secs(u64::try_from(lease_secs).unwrap_or(0)).max(QUEUE_WAIT_POLL);
+    let wanted = Duration::try_from_secs_f64(lease_left.max(0.0) + 1.0).unwrap_or(upper);
+    wanted.clamp(QUEUE_WAIT_POLL, upper)
 }
 
 /// ハートビートを、持ち主が抜けるときに止める。
@@ -594,4 +735,23 @@ fn spawn_heartbeat(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod held_lease_tests {
+    use super::*;
+
+    #[test]
+    fn held_lease_is_deferred_until_the_lease_ends_within_bounds() {
+        // 残りの少し後まで寝かせる（数秒ごとに見直さない）。
+        assert_eq!(held_lease_defer(20.0, 30), Duration::from_secs(21));
+        // 切れかけ・切れている・負の値は、順番待ちの間隔を下限にする。
+        assert_eq!(held_lease_defer(0.0, 30), QUEUE_WAIT_POLL);
+        assert_eq!(held_lease_defer(-5.0, 30), QUEUE_WAIT_POLL);
+        // リースの長さを上限にする（時計のずれ・異常な値で長く寝かせない）。
+        assert_eq!(held_lease_defer(3_600.0, 30), Duration::from_secs(30));
+        // 読めない値は切れているとみなし、すぐ見直す（長く寝かせない側に倒す）。
+        assert_eq!(held_lease_defer(f64::NAN, 30), QUEUE_WAIT_POLL);
+        assert_eq!(held_lease_defer(10.0, 0), QUEUE_WAIT_POLL);
+    }
 }

@@ -37,7 +37,9 @@ import * as React from "react";
 import { flushSync } from "react-dom";
 
 import { resolveColor, useGlideTheme } from "@/components/csv/glide-theme";
+import { type A11yRow, GridA11yTable } from "@/components/data/grid-a11y-table";
 import { makeGridTextEditor, useGridTypeAhead } from "@/components/data/grid-text-editor";
+import { useLiveAnnouncer } from "@/components/data/live-announcer";
 import { isRefField, refCellEditor, type RefCellPayload } from "@/components/data/ref-picker";
 import {
   transitionCellEditor,
@@ -77,6 +79,7 @@ import {
 import {
   cellValue,
   displayCell,
+  fileRefIds,
   FORMAT_COLORS,
   formatFor,
   formatValue,
@@ -87,20 +90,42 @@ import {
   withFieldLabels,
   type ColumnModel,
 } from "@/lib/data-view";
+import { cachedNodeName } from "@/lib/node-name-cache";
 import { cachedRoleName, resolveRoleNames } from "@/lib/role-names";
 import { cachedUserName, resolveUserNames } from "@/lib/user-names";
+import { useFileNames } from "./use-file-names";
 
 /// 先頭ページは小さく（初回描画を速く）、以降は上限いっぱいで取る。
 const FIRST_PAGE = 100;
 const NEXT_PAGE = 200;
 /// 読み込み済みの末尾からこの行数以内が見えたら次のページを取る。
 const PREFETCH_ROWS = 120;
+/// ファイルの列の名前を引く範囲: 見えている行の前後に足す行数と、範囲を丸める単位（スクロールのたびに範囲を
+/// 変えない）。名前は見えている範囲の行のものだけを引き、引き直す（読み込んだ全部の行を引き直し続けない・GAP-150）。
+const FILE_NAME_OVERSCAN = 50;
+const FILE_NAME_STEP = 25;
+
+/// 表示行の `window`（表示行の位置の範囲）に出る行（群の見出しは見出しの文字を作った行）。
+function rowsInWindow(display: readonly DisplayRow[], source: readonly DataRecord[], window: { from: number; to: number }): DataRecord[] {
+  const out: DataRecord[] = [];
+  for (let i = Math.max(0, window.from); i < Math.min(display.length, window.to); i++) {
+    const d = display[i];
+    const r = source[d.kind === "row" ? d.index : d.first];
+    if (r) out.push(r);
+  }
+  return out;
+}
 /// 続きがあるときに末尾に置く「読み込み中」の行数。
 const LOADING_ROWS = 20;
 
 const ROW_HEIGHTS = { short: 34, medium: 56, tall: 88 } as const;
 
 const GRID_KEYBINDINGS = { activateCell: " |Enter|shift+Enter|F2", delete: "Backspace|Delete" } as const;
+/// glide が canvas の中に置く読み上げ用の表は止め、canvas の外の GridA11yTable で公開する（#116）。
+const GLIDE_EXPERIMENTAL = { disableAccessibilityTree: true } as const;
+/// 読み上げ用の表に出す行数の上限。見えている行は全部出す（行の高さ 34px で 17,000px の画面まで）。
+/// 範囲の情報が壊れたときに全件を描かないための安全弁。
+const A11Y_MAX_ROWS = 500;
 
 /// glide は window の click を MouseEvent か TouchEvent だと決めつけて座標を読む。Radix の Switch・Checkbox が
 /// フォームへの反映に送る合成の click（素の Event）で `changedTouches[0]` が無く TypeError になっていた
@@ -121,7 +146,8 @@ function useGuardSyntheticClicks() {
 type DisplayRow =
   /// `open`: 読み込んだ最後の行を含む群（続きのページにまだ同じ群の行があり得る）。並びは群の順なので、
   /// それ以外の群の件数は確定している。
-  | { kind: "group"; level: number; key: string; label: string; count: number; open: boolean }
+  /// `first`: 群の見出しの文字を作った行（群の最初の行・ファイル名を引く対象を決めるのに使う）。
+  | { kind: "group"; level: number; key: string; label: string; count: number; open: boolean; first: number }
   | { kind: "row"; index: number };
 
 export type DataGridHandle = {
@@ -171,8 +197,14 @@ type Props = {
   onPeers?: (peers: Peer[]) => void;
   /// 自分の取込の最中（取り込んだ行の出現を「新しいレコード」と数えない・終わったら呼び出し側が読み直す）。
   importing?: boolean;
-  /// 行が 1 件も無いときの「レコードを追加」（編集できる人だけ）。
+  /// 行が 1 件も無いときの「レコードを追加」（編集できる人と、追加だけの人）。
   onAddRecord?: () => void;
+  /// 追加だけで共有されている（D-113）: 編集はできないが追加はでき、見えるのは自分が追加したレコードだけ。
+  addOnly?: boolean;
+  /// 追加だけの人が自分のレコードで状態を進められる・直せる状態（D-127・サーバの閲覧者の文脈 `own_records`）。
+  /// 自分（`me`）が追加した行のうち、状態が `moveFrom` の行の状態のセルと、`editIn` の行の直接入力できるセルだけを
+  /// 開けるようにする（実際に書けるかはサーバが行ごとに決める）。
+  ownEdit?: { me: string; moveFrom: readonly string[]; editIn: readonly string[] } | null;
   /// 閲覧者が読めるスキーマの列（サーバの文言の参照名を表示名に直す・非表示の列を含む）。
   fields?: readonly FieldDef[];
   /// FSM の状態の列（セルは「進める先」のメニューで開き、遷移 API を呼ぶ・2-C-P2-4）。
@@ -233,7 +265,7 @@ const RECONNECT_MS = (attempt: number) => Math.min(10_000, 2_000 * 2 ** attempt)
 
 function groupLabel(r: DataRecord, key: string, col: ColumnModel | undefined): string {
   const s = col
-    ? displayCell(r, col, cachedUserName, cachedRoleName).text
+    ? displayCell(r, col, cachedUserName, cachedRoleName, cachedNodeName).text
     : formatValue(cellValue(r, key), null, key);
   return s === "" ? "（空）" : s;
 }
@@ -259,12 +291,16 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
     onPeers,
     importing,
     onAddRecord,
+    addOnly,
+    ownEdit,
     fields,
     fsm,
     onSchemaChanged,
   },
   ref,
 ) {
+  /// セルを開ける操作（編集の受け口）を渡すか（編集できる人か、自分のレコードの一部を直せる追加だけの人）。
+  const editHandlers = canEdit || Boolean(ownEdit && (ownEdit.moveFrom.length > 0 || ownEdit.editIn.length > 0));
   const importingRef = React.useRef(importing);
   importingRef.current = importing;
   const onSchemaChangedRef = React.useRef(onSchemaChanged);
@@ -716,6 +752,8 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
   }, [embedded, tableId]);
 
   resetRef.current = () => reset();
+  // セルの保存・行の削除の結果を読み上げソフトに知らせる（追加の結果は表示形式によらず TableWorkspace が知らせる）。
+  const [announcer, announce] = useLiveAnnouncer("data-grid-announce");
   React.useImperativeHandle(ref, () => ({ reload: () => reset() }), [reset]);
 
   // ---- 表示行（グループ見出しを挟む） ----
@@ -737,6 +775,12 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version, columns, showingStale]);
+  // ファイルの列（file_ref）のファイル名を引く（閲覧者が開けるファイルだけ・引けたら描き直す）。引くのは見えている
+  // 範囲とその前後の行の分だけ（範囲は下の effect が表示行から決める・GAP-150）。
+  const hasFileColumns = React.useMemo(() => columns.some((c) => c.field?.type === "file_ref"), [columns]);
+  const [fileWindow, setFileWindow] = React.useState({ from: 0, to: 2 * FILE_NAME_OVERSCAN });
+  const [fileIds, setFileIds] = React.useState<readonly string[]>([]);
+  const fileNamesVersion = useFileNames(fileIds);
 
   const display: DisplayRow[] = React.useMemo(() => {
     if (groupKeys.length === 0) return source.map((_, index) => ({ kind: "row", index }));
@@ -772,6 +816,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
               label: `${col?.label ?? groupKeys[l]}: ${groupLabel(r, groupKeys[l], col)}`,
               count: counts.get(key) ?? 0,
               open: openKeys.has(key),
+              first: index,
             });
           }
         }
@@ -782,7 +827,13 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
     });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, groupKeys, collapsed, colByKey, showingStale, namesVersion]);
+  }, [version, groupKeys, collapsed, colByKey, showingStale, namesVersion, fileNamesVersion]);
+
+  // 名前を引くファイルの id（見えている範囲の行の分）。同じ顔ぶれなら前の配列のまま（引き直しを始め直さない）。
+  React.useEffect(() => {
+    const next = hasFileColumns ? fileRefIds(rowsInWindow(display, source, fileWindow), columns) : [];
+    setFileIds((prev) => (prev.length === next.length && prev.every((id, i) => id === next[i]) ? prev : next));
+  }, [display, source, fileWindow, columns, hasFileColumns]);
 
   // 見えている範囲が表示行の末尾に届いていれば続きを読む。グループを畳むと読み込んだ行が表示行に現れない
   // ので、行数ではなく表示行で見る（7,500 行の群を畳むと 1 ページで止まっていた・A P3）。ページを読むたび
@@ -873,10 +924,17 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       const c = columns[col];
       if (!r || !c) return { kind: GridCellKind.Loading, allowOverlay: false };
       const v = cellValue(r, c.key);
-      const shown = displayCell(r, c, cachedUserName, cachedRoleName);
+      const shown = displayCell(r, c, cachedUserName, cachedRoleName, cachedNodeName);
       const text = shown.text;
       const isFsm = Boolean(fsm && c.key === fsm.field && c.field);
-      const editable = canEdit && !showingStale && (isEditable(c.field) || isFsm);
+      // 追加だけの人は、自分が追加した行で、作成者として許された状態のときだけ（D-127）。
+      const state = fsm ? cellValue(r, fsm.field) : null;
+      const own =
+        ownEdit != null &&
+        r.owner === ownEdit.me &&
+        typeof state === "string" &&
+        (isFsm ? ownEdit.moveFrom.includes(state) : ownEdit.editIn.includes(state));
+      const editable = (canEdit || own) && !showingStale && (isEditable(c.field) || isFsm);
       const fmt = formatFor(grid, r, c.key);
       const numeric = c.field?.type === "number" || c.field?.result_type === "number";
       const override: Partial<Theme> | undefined = pending.current.has(r.id)
@@ -911,7 +969,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       return cell;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [display, columns, canEdit, grid, collapsed, editedBg, formatTheme, glideTheme, version, source, showingStale, namesVersion, fsm],
+    [display, columns, canEdit, ownEdit, grid, collapsed, editedBg, formatTheme, glideTheme, version, source, showingStale, namesVersion, fileNamesVersion, fsm],
   );
 
   /// 行の保存を順に送る（同じ行の保存の完了を待ってから・保存中は薄く色を付ける）。
@@ -957,6 +1015,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         if (gen !== generation.current) return;
         applySaved(base.rev, saved);
         toast({ title: `「${c.label}」を書き込みました` });
+        announce(`「${c.label}」を書き込みました`);
       } catch (e) {
         if (gen !== generation.current) return;
         if (e instanceof DataApiError && e.revConflict) await refetchRow(base.id);
@@ -984,6 +1043,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         const saved = await transitionRecord(tableId, rowRef.id, to, rev);
         if (gen !== generation.current) return;
         applySaved(rev, saved);
+        announce(`「${label}」を「${to}」に進めました`);
       } catch (e) {
         if (gen !== generation.current) return;
         if (e instanceof DataApiError && e.revConflict) await refetchRow(rowRef.id);
@@ -1059,6 +1119,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
           ownAdvance.current.set(id, adv);
           const j = indexById.current.get(saved.id);
           if (j !== undefined && saved.rev >= rows.current[j].rev) rows.current[j] = saved;
+          announce(`「${c.label}」を保存しました`);
         })
         .catch(async (e: unknown) => {
           if (gen !== generation.current) return;
@@ -1155,7 +1216,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         });
       saveChain.current.set(id, run);
     },
-    [display, columns, tableId, bump],
+    [display, columns, tableId, bump, announce],
   );
 
   /// 編集欄を開く（glide は開くときだけ呼ぶ）。確定の値を入力欄から読む編集欄を使い、開いた行を覚える
@@ -1243,9 +1304,12 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       bump();
     }
     if (conflicts || firstError) {
+      const title = gone.size ? `${gone.size} 件を削除し、${targets.length - gone.size} 件は削除できませんでした` : "削除できませんでした";
+      // 読み上げにも、残った行があることを伝える（成功件数だけだと全件消えたように聞こえる）。
+      announce(conflicts ? `${title}。他の人が先に更新した行があります` : title);
       toast({
         variant: "destructive",
-        title: gone.size ? `${gone.size} 件を削除し、${targets.length - gone.size} 件は削除できませんでした` : "削除できませんでした",
+        title,
         description: conflicts
           ? "他の人が先に更新した行があります。内容を確かめてからもう一度削除してください。"
           : (firstError ?? undefined),
@@ -1253,6 +1317,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       if (conflicts) resetRef.current?.();
     } else {
       toast({ title: `${gone.size.toLocaleString("ja-JP")} 件のレコードを削除しました` });
+      announce(`${gone.size.toLocaleString("ja-JP")} 件のレコードを削除しました`);
     }
   };
   /// Delete キー: 行を選んでいるときはセルを空にせず、行の削除を確かめる（行ごと空にしない）。
@@ -1268,12 +1333,20 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
   );
 
   fetchNextRef.current = fetchNext;
+  // 読み上げ用の表に出す範囲（見えている行・行の境目を越えたときだけ描き直す）。
+  const [a11yWindow, setA11yWindow] = React.useState({ y: 0, height: 40 });
   const onVisibleRegionChanged = React.useCallback(
     (r: Rectangle) => {
       visibleRegion.current = r;
+      setA11yWindow((w) => (w.y === r.y && w.height === r.height ? w : { y: r.y, height: r.height }));
       if (r.y + r.height + PREFETCH_ROWS >= display.length) void fetchNext();
+      if (hasFileColumns) {
+        const from = Math.max(0, Math.floor((r.y - FILE_NAME_OVERSCAN) / FILE_NAME_STEP) * FILE_NAME_STEP);
+        const to = Math.ceil((r.y + r.height + FILE_NAME_OVERSCAN) / FILE_NAME_STEP) * FILE_NAME_STEP;
+        setFileWindow((w) => (w.from === from && w.to === to ? w : { from, to }));
+      }
     },
-    [display.length, fetchNext],
+    [display.length, fetchNext, hasFileColumns],
   );
 
   /// 直前のクリック（mouseup）のセルと時刻。glide は「前のクリックから 500ms 以内」をセルに関係なくダブルクリック
@@ -1331,6 +1404,49 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
     return { record_id: r.id, field: c.field ? c.key : null };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [embedded, selectedCell?.[0], selectedCell?.[1], display, columns, initial]);
+  // ---- 読み上げ用の表（canvas の外・#116） ----
+  const a11yRows = React.useMemo((): A11yRow[] => {
+    if (initial !== "ready" && !showingStale) return [];
+    const from = Math.max(0, a11yWindow.y);
+    const to = Math.min(display.length, from + Math.min(A11Y_MAX_ROWS, Math.max(1, a11yWindow.height)));
+    const out: A11yRow[] = [];
+    for (let y = from; y < to; y++) {
+      const d = display[y];
+      if (d.kind === "group") {
+        const cell = getCellContent([0, y]);
+        out.push({ kind: "group", index: y, label: cell.kind === GridCellKind.Text ? cell.displayData.trim() : d.label });
+      } else {
+        out.push({
+          kind: "row",
+          index: y,
+          cells: columns.map((_, x) => {
+            const cell = getCellContent([x, y]);
+            return cell.kind === GridCellKind.Text ? cell.displayData : "";
+          }),
+        });
+      }
+    }
+    return out;
+  }, [a11yWindow, display, columns, getCellContent, initial, showingStale]);
+  // 選んだセルを読み上げる（glide の表を止めたので、フォーカスの移動では読まれない・矢印キーでの移動も含む）。
+  const [cellAnnouncement, setCellAnnouncement] = React.useState("");
+  React.useEffect(() => {
+    if (!selectedCell || initial !== "ready") {
+      // 選択を外したら消す（同じセルを選び直したとき、同じ文言でも改めて読み上げる）。
+      setCellAnnouncement("");
+      return;
+    }
+    const [col, row] = selectedCell;
+    const d = display[row];
+    const c = columns[col];
+    if (!d || !c) return;
+    const cell = getCellContentRef.current([col, row]);
+    const text = cell.kind === GridCellKind.Text ? cell.displayData.trim() : "";
+    setCellAnnouncement(d.kind === "group" ? text : `${c.label}: ${text || "空欄"}（${(row + 1).toLocaleString("ja-JP")} 行目）`);
+    // 値の更新では読み直さない（選び直したときだけ・保存の結果は announce が知らせる）。列が変わったら同じ座標でも
+    // 中身が違うので読み直す。並べ替え・絞り込みは読み直し（initial が ready を外れる）で一度消え、整ったら読み直す。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCell?.[0], selectedCell?.[1], initial, columns]);
   const positionKey = myPosition ? `${myPosition.record_id}\u0001${myPosition.field ?? ""}` : "";
   const sentPosition = React.useRef("");
   React.useEffect(() => {
@@ -1434,10 +1550,24 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
       )}
       ref={containerRef}
       data-testid="data-grid"
+      // 編集できるか（追加だけ・閲覧だけの人は 0・E2E が編集の操作を出していないことを確かめる）。
+      data-editable={canEdit ? "1" : "0"}
+      data-own-edit={!canEdit && editHandlers ? "1" : undefined}
       data-more-right={moreRight || undefined}
       data-loaded={status.current.loaded}
       data-first-render-ms={status.current.firstRenderMs ?? undefined}
     >
+      <GridA11yTable
+        label="レコードの一覧"
+        headers={columns.map((c) => c.label)}
+        rows={a11yRows}
+        rowCount={done.current ? display.length + 1 : -1}
+        selected={selectedCell ? [selectedCell[0], selectedCell[1]] : undefined}
+      />
+      {announcer}
+      <p className="sr-only" aria-live="polite" aria-atomic="true" data-testid="data-grid-cell-announce">
+        {cellAnnouncement}
+      </p>
       {initial === "loading" && !showingStale ? (
         <div
           className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-card/70 text-sm text-muted-foreground"
@@ -1505,8 +1635,9 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
             className="absolute left-1/2 top-20 z-10 flex -translate-x-1/2 flex-col items-center gap-2.5 rounded-xl border bg-card px-6 py-5 text-center text-sm text-muted-foreground shadow-xs"
             data-testid="data-grid-empty"
           >
-            <p>まだレコードがありません</p>
-            {onAddRecord && canEdit ? (
+            {/* 追加だけの人に見えるのは自分が追加したレコードと個別に共有されたレコード（他の人のレコードの有無は言わない）。 */}
+            <p>{addOnly ? "まだ自分が追加したレコードはありません" : "まだレコードがありません"}</p>
+            {onAddRecord && (canEdit || addOnly) ? (
               <button
                 type="button"
                 onClick={onAddRecord}
@@ -1627,10 +1758,10 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         rows={totalRows}
         rowHeight={rowHeight}
         getCellContent={getCellContent}
-        onCellEdited={canEdit ? onCellEdited : undefined}
-        provideEditor={canEdit ? provideEditor : undefined}
-        onFinishedEditing={canEdit ? onFinishedEditing : undefined}
-        onKeyDown={canEdit ? typeAhead.onKeyDown : undefined}
+        onCellEdited={editHandlers ? onCellEdited : undefined}
+        provideEditor={editHandlers ? provideEditor : undefined}
+        onFinishedEditing={editHandlers ? onFinishedEditing : undefined}
+        onKeyDown={editHandlers ? typeAhead.onKeyDown : undefined}
         // 選択中のセルをもう一度クリックしても編集欄を開かない（開いたまま Enter を押すと「変更なしで確定 →
         // 1 つ下へ移動」になり、続けて打った文字が下の行に保存されていた・D-10）。編集は Enter・ダブルクリック・
         // 文字の入力で始める（表計算と同じ）。
@@ -1642,7 +1773,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         gridSelection={selection}
         // 選択は同期で確定する（クリック直後の Enter・打鍵が、選択の反映前の描画に届いて取りこぼされない）。
         onGridSelectionChange={onSelectionChange}
-        onDelete={canEdit && !embedded ? onDelete : undefined}
+        onDelete={editHandlers && !embedded ? onDelete : undefined}
         highlightRegions={highlightRegions}
         onHeaderClicked={onHeaderClick ? (col) => columns[col] && onHeaderClick(columns[col].key) : undefined}
         onHeaderMenuClick={onHeaderMenu ? (col, b) => columns[col] && onHeaderMenu(columns[col].key, b) : undefined}
@@ -1671,6 +1802,7 @@ export const DataGrid = React.forwardRef<DataGridHandle, Props>(function DataGri
         width="100%"
         height="100%"
         getCellsForSelection
+        experimental={GLIDE_EXPERIMENTAL}
       />
       {moreRight ? (
         <div

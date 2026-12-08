@@ -186,10 +186,17 @@ mod content_update;
 mod finalize;
 mod folder;
 mod internal_io;
+mod labels;
 mod move_rename;
+mod node_scan;
+mod post_filter;
 mod proposal;
+mod purge;
+mod purge_empty;
+mod purge_pending;
 mod read;
 mod read_batch;
+mod reindex;
 mod restore;
 mod share_link;
 mod share_link_expiry;
@@ -198,6 +205,7 @@ mod share_link_ratelimit;
 mod share_link_reconcile;
 mod share_link_redeem;
 mod share_link_util;
+mod shared_list;
 mod sharing;
 mod sharing_channel;
 mod trash;
@@ -206,7 +214,16 @@ mod upload_gc;
 mod versions;
 mod workspace_io;
 
+pub use labels::{NodeLabel, MAX_NODE_LABELS};
+pub use node_scan::{named_scan_sql, NODE_SCAN_MAX_CHECKS};
+use post_filter::{ancestor_decisions, post_filter_front};
+pub use purge::{PurgeOutcome, PurgeReport};
+pub use purge_empty::{
+    EmptyTrashOutcome, TrashEntry, TrashPage, EMPTY_TRASH_MAX_NODES, EMPTY_TRASH_MAX_ROOTS,
+};
+pub use purge_pending::PurgeSweep;
 pub use restore::RevertOutcome;
+pub use shared_list::{shared_scan_sql, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS};
 pub use workspace_io::WriteAtOutcome;
 
 fn row_to_node(row: NodeRow) -> Result<Node, StorageError> {
@@ -239,7 +256,11 @@ fn row_to_node(row: NodeRow) -> Result<Node, StorageError> {
 /// provisioner 資格情報の不正使用をどのクライアントか追えない）。
 ///
 /// `tenant_id` は管理 API の入力でも DB の値でも、文字ポリシー（[`TenantId::parse`]）を通す。
-fn system_ctx(tenant_id: &str, org: &str, actor: &str) -> Result<AuthContext, StorageError> {
+pub(crate) fn system_ctx(
+    tenant_id: &str,
+    org: &str,
+    actor: &str,
+) -> Result<AuthContext, StorageError> {
     let tenant = TenantId::parse(tenant_id)
         .map_err(|e| StorageError::Invalid(format!("tenant_id が不正です: {e}")))?;
     Ok(AuthContext::new(

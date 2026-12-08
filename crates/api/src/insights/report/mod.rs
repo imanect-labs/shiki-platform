@@ -9,6 +9,7 @@
 
 pub mod adoption;
 pub mod impact;
+pub mod misses;
 pub mod overview;
 pub mod usecases;
 

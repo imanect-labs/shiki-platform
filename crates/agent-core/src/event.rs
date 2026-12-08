@@ -15,6 +15,9 @@ pub enum RecoveryAction {
     Retry,
     /// 同一失敗のループを検出して安全停止した。
     StopLooping,
+    /// 文脈の上限に近づいた（または超えて拒否された）ため、古いやり取りを要約に置き換えた
+    /// （[`crate::compaction`]・継続）。
+    Compacted,
 }
 
 impl RecoveryAction {
@@ -24,6 +27,7 @@ impl RecoveryAction {
         match self {
             RecoveryAction::Retry => "retry",
             RecoveryAction::StopLooping => "stop_looping",
+            RecoveryAction::Compacted => "context_compacted",
         }
     }
 }
@@ -121,6 +125,12 @@ pub enum AgentEvent {
     /// 「〜を編集しました（v3）→ 開く」カードになる）。作成系と編集系が共有する。
     DocumentRef {
         document: serde_json::Value,
+    },
+    /// AI が作った・直したテーブル・保存ビュー・ミニアプリ・ワークフローへの参照（D-204・T02）。
+    /// `item = {kind, id, name, version}`。**保存に成功し、発話ユーザーが読めるものだけ**がここへ乗る
+    /// （chat 側で builder_ref へ写り、参照カードになる）。ドライブのノードは [`Self::DocumentRef`]。
+    BuilderRef {
+        item: serde_json::Value,
     },
     /// skill ツールの発動記録（#344 Task 10.11）。`skill = {skill_id, skill_version, name}`。
     /// **発話ユーザー権限で解決に成功した**発動のみが乗る（`generation_event` に append され

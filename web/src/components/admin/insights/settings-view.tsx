@@ -25,6 +25,7 @@ type Draft = {
   wage: string;
   minutes: Record<string, string>;
   workflow: string;
+  expected_docs: boolean;
 };
 
 function draftOf(s: InsightSettings): Draft {
@@ -34,6 +35,7 @@ function draftOf(s: InsightSettings): Draft {
     wage: s.hourly_wage_jpy != null ? String(s.hourly_wage_jpy) : "",
     minutes: Object.fromEntries(s.minutes.map((m) => [m.key, String(m.minutes)])),
     workflow: String(s.workflow_minutes),
+    expected_docs: s.expected_docs_enabled,
   };
 }
 
@@ -49,6 +51,7 @@ export function diffInsightSettings(base: Draft, next: Draft): UpdateInsightSett
     .map((k) => ({ key: k, minutes: Number(next.minutes[k]) }));
   if (minutes.length) req.minutes = minutes;
   if (next.workflow.trim() !== base.workflow.trim()) req.workflow_minutes = Number(next.workflow);
+  if (next.expected_docs !== base.expected_docs) req.expected_docs_enabled = next.expected_docs;
   return req;
 }
 
@@ -155,6 +158,20 @@ export function InsightsSettingsView() {
             id="insights-individual"
             checked={draft.individual_view}
             onCheckedChange={(v) => set({ individual_view: v })}
+          />
+        </SettingRow>
+      </Panel>
+
+      <Panel title="検索の改善" description="既定はオンです。">
+        <SettingRow
+          label="見つからなかった文書を教えてもらう"
+          htmlFor="insights-expected-docs"
+          description="回答に「社内の情報が見つからない」と評価した人が、出てほしかった文書を選べるようにします。検索のどこで見落としたかをその人の権限で調べ、文書と調べた結果だけを記録します（質問や本文は記録しません）。集計は「見つからなかった文書」で見られます。"
+        >
+          <Switch
+            id="insights-expected-docs"
+            checked={draft.expected_docs}
+            onCheckedChange={(v) => set({ expected_docs: v })}
           />
         </SettingRow>
       </Panel>

@@ -5,11 +5,13 @@
 
 import importlib.util
 import json
+import re
 import subprocess
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location("ci_select", Path(__file__).with_name("ci-select.py"))
 ci = importlib.util.module_from_spec(_spec)
@@ -74,6 +76,14 @@ class SelectTest(unittest.TestCase):
         self.assertFalse(sel["full"] or sel["rust"] or sel["python"])
         self.assertTrue(sel["web"] and sel["compose"])
         self.assertEqual(sel["packages"], [])
+
+    def test_web_file_read_by_a_crate_selects_that_crate(self):
+        # crates の外でもクレートが include_str! で読むファイル（スライドのテーマ定義）は、そのクレートを回す。
+        with mock.patch.object(ci, "CROSS_TREE_INPUTS", (("web/src/lib/slides/", "shiki-yui"),)):
+            sel = ci.select(self.members, ["web/src/lib/slides/themes.json"])
+        self.assertFalse(sel["full"])
+        self.assertTrue(sel["rust"] and sel["web"])
+        self.assertEqual(sel["packages"], ["shiki-yui"])
 
     def test_python_only(self):
         sel = ci.select(self.members, ["ingestion-worker/app/main.py"])
@@ -169,6 +179,31 @@ class SelectTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.workspace_packages(Path(self._tmp.name))
 
+    def test_nested_member_is_its_own_package(self):
+        # workspace.members に足した入れ子のクレート（crates/tabular/protocol）は、外のクレートの変更として扱わず、
+        # そのクレートと依存元を選ぶ。Cargo.toml の変更は全量。workspace.exclude のクレート（runner）は外のクレートの中身。
+        root = Path(self._tmp.name)
+        (root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/*", "crates/tabular/protocol"]\nexclude = ["crates/tabular/runner"]\n'
+        )
+        for d, name, deps in [
+            ("tabular", "shiki-tabular", 'shiki-tabular-protocol = { path = "protocol" }\n'),
+            ("tabular/protocol", "shiki-tabular-protocol", ""),
+            ("tabular/runner", "shiki-tabular-runner", 'shiki-tabular-protocol = { path = "../protocol" }\n'),
+        ]:
+            p = root / "crates" / d
+            p.mkdir(parents=True)
+            (p / "Cargo.toml").write_text(f'[package]\nname = "{name}"\n[dependencies]\n{deps}')
+        members = ci.workspace_packages(root)
+        self.assertIn("shiki-tabular-protocol", members)
+        self.assertNotIn("shiki-tabular-runner", members)
+        self.assertEqual(members["shiki-tabular"]["deps"], {"shiki-tabular-protocol"})
+        sel = ci.select(members, ["crates/tabular/protocol/src/sql_guard.rs"])
+        self.assertEqual(sel["packages"], ["shiki-tabular", "shiki-tabular-protocol"])
+        self.assertIn("package(=shiki-tabular-protocol)", sel["nextest_filter"])
+        self.assertTrue(ci.select(members, ["crates/tabular/protocol/Cargo.toml"])["full"])
+        self.assertEqual(ci.select(members, ["crates/tabular/runner/src/main.rs"])["packages"], ["shiki-tabular"])
+
     def test_always_run_is_in_the_filter(self):
         f = ci.select(self.members, ["crates/yui/src/lib.rs"])["nextest_filter"]
         self.assertIn("package(=shiki-yui)", f)
@@ -195,6 +230,13 @@ class SelectTest(unittest.TestCase):
     def test_table_only_change_does_not_start_jobs(self):
         sel = ci.select(self.members, ["ci/scenarios.toml"])
         self.assertFalse(sel["full"] or sel["rust"] or sel["compose"])
+
+    def test_querylint_config_is_its_own_job(self):
+        # querylint の設定とベースラインは専用ジョブが回すので、workspace のテストを選ばない。
+        sel = ci.select(self.members, ["ci/querylint.toml", "ci/querylint-baseline.json"])
+        self.assertFalse(sel["full"] or sel["rust"] or sel["compose"], sel["reasons"])
+        # ci/ の別ファイルは従来どおり全量に倒す。
+        self.assertTrue(ci.select(self.members, ["ci/other.toml"])["full"])
 
     def test_always_run_errors(self):
         root = Path(self._tmp.name)
@@ -272,12 +314,161 @@ class SelectionGapTest(unittest.TestCase):
         self.assertEqual([i["title"] for i in issues], ["flaky: shiki-a::b t0", "flaky: shiki-a::b t1"])
         self.assertIn("`shiki-a::b t0`", issues[0]["body"])
 
+    COVERAGE_LOG = textwrap.dedent(
+        """
+             Running tests/storage_it.rs (target/llvm-cov-target/debug/deps/storage_it-36eedf5ee346a777)
+        test share_link_ok ... ok
+        test upload_gc_sweeps_across_batch_boundary ... FAILED
+        failures:
+            upload_gc_sweeps_across_batch_boundary
+        test result: FAILED. 51 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.48s
+        error: test failed, to rerun pass `-p shiki-storage --test storage_it`
+             Running unittests src/lib.rs (target/llvm-cov-target/debug/deps/shiki_yui-1)
+        test render::a ... FAILED
+        test render::b - should panic ... FAILED
+        error: test failed, to rerun pass `-p shiki-yui --lib`
+        error: 2 targets failed:
+            `-p shiki-storage --test storage_it`
+            `-p shiki-yui --lib`
+        """
+    )
+
+    def test_cargo_failures_are_grouped_by_binary(self):
+        self.assertEqual(
+            ci.cargo_failures(self.COVERAGE_LOG),
+            [
+                {"package": "shiki-storage", "kind": "test", "name": "storage_it",
+                 "tests": ["upload_gc_sweeps_across_batch_boundary"]},
+                {"package": "shiki-yui", "kind": "lib", "name": "", "tests": ["render::a", "render::b"]},
+            ],
+        )
+
+    def test_retry_args_keep_workspace_features_on_full_runs(self):
+        it = {"package": "shiki-storage", "kind": "test", "name": "storage_it", "tests": []}
+        lib = {"package": "shiki-yui", "kind": "lib", "name": "", "tests": []}
+        self.assertEqual(ci.retry_args(it, True), "--workspace --test storage_it")
+        self.assertEqual(ci.retry_args(it, False), "-p shiki-storage --test storage_it")
+        self.assertEqual(ci.retry_args(lib, True), "-p shiki-yui --lib")
+        binary = {"package": "shiki-api", "kind": "bin", "name": "shiki-server", "tests": []}
+        self.assertEqual(ci.retry_args(binary, True), "--workspace --bin shiki-server")
+        self.assertEqual(ci.retry_args(binary, False), "-p shiki-api --bin shiki-server")
+
+    def test_coverage_retry_writes_targets_and_flaky_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log, targets = Path(tmp, "log"), Path(tmp, "t")
+            log.write_text(self.COVERAGE_LOG)
+            argv = ["coverage-retry", "--log", str(log), "--full", "--targets", str(targets)]
+            self.assertEqual(ci.main(argv), 0)
+            # nextest の JUnit と同じ名前にして、flaky-report の Issue を同じテストでまとめる。
+            # `- should panic` は表示の注記なので名前に入れない。
+            self.assertEqual(
+                [line.split("\t") for line in targets.read_text().splitlines()],
+                [["--workspace --test storage_it", "shiki-storage::storage_it upload_gc_sweeps_across_batch_boundary"],
+                 ["-p shiki-yui --lib", "shiki-yui render::a", "shiki-yui render::b"]],
+            )
+
+    def test_coverage_retry_refuses_build_failures_and_mass_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log, targets = Path(tmp, "log"), Path(tmp, "t")
+            argv = ["coverage-retry", "--log", str(log), "--targets", str(targets)]
+            log.write_text("error[E0308]: mismatched types\nerror: could not compile `shiki-x`\n")
+            self.assertEqual(ci.main(argv), 1)
+            # 片方の呼出しがビルド失敗なら、もう片方に回し直せる失敗があっても回し直さない。
+            ok = Path(tmp, "ok")
+            ok.write_text(self.COVERAGE_LOG)
+            self.assertEqual(ci.main(argv[:2] + [str(ok), "--log"] + argv[2:]), 1)
+            log.write_text("".join(f"error: test failed, to rerun pass `-p shiki-{i} --lib`\n" for i in range(4)))
+            self.assertEqual(ci.main(argv), 1)
+            self.assertEqual(targets.read_text(), "")
+
+    def test_same_binary_from_both_runs_counts_once(self):
+        # 選択したパッケージと常に回す脅威テストの両方で同じバイナリが落ちても、1 個と数える。
+        twice = "".join(
+            f"test {t} ... FAILED\nerror: test failed, to rerun pass `-p shiki-data --test {b}`\n"
+            for b, t in [("policy_threat_it", "a"), ("authz_memo_it", "b"), ("policy_threat_it", "a"), ("policy_threat_it", "c")]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp, "1"), Path(tmp, "2")
+            first.write_text(twice)
+            second.write_text("test b ... FAILED\nerror: test failed, to rerun pass `-p shiki-data --test authz_memo_it`\n")
+            targets = Path(tmp, "t")
+            argv = ["coverage-retry", "--log", str(first), "--log", str(second), "--targets", str(targets)]
+            self.assertEqual(ci.main(argv), 0)
+            self.assertEqual(
+                [line.split("\t") for line in targets.read_text().splitlines()],
+                [["-p shiki-data --test policy_threat_it", "shiki-data::policy_threat_it a", "shiki-data::policy_threat_it c"],
+                 ["-p shiki-data --test authz_memo_it", "shiki-data::authz_memo_it b"]],
+            )
+
+    def test_coverage_flaky_is_reported_with_nextest_flaky(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "junit.xml").write_text(
+                '<testsuites><testsuite><testcase name="t" classname="shiki-a::b"><flakyFailure/></testcase>'
+                "</testsuite></testsuites>"
+            )
+            Path(tmp, "coverage").mkdir()
+            Path(tmp, "coverage", "coverage-flaky.txt").write_text("shiki-a::b t\nshiki-storage::storage_it x\n")
+            out = Path(tmp, "flaky.json")
+            ci.main(["flaky", "--dir", tmp, "--output", str(out)])
+            titles = [i["title"] for i in json.loads(out.read_text())]
+        self.assertEqual(titles, ["flaky: shiki-a::b t", "flaky: shiki-storage::storage_it x"])
+
     def test_truncated_junit_is_skipped(self):
         self.assertEqual(ci.failed_rust_tests(["<testsuites><testsuite>"], []), set())
 
     def test_full_selection_has_no_gap(self):
         sel = {"full": True, "packages": [], "e2e_all": True, "e2e": []}
         self.assertEqual(ci.selection_gap(sel, {("x", "y")}, {"z.spec.ts"})["missed"], [])
+
+
+class DepsTest(unittest.TestCase):
+    """cargo-deny の advisories を回すか（依存の定義を変えた PR だけ）。外の情報で落ちる検査を関係ない PR に出さない。"""
+
+    def test_dependency_definitions_turn_on_advisories(self):
+        for f in ["Cargo.lock", "Cargo.toml", "deny.toml", "crates/data/Cargo.toml",
+                  "crates/tabular/runner/Cargo.lock", "crates/script-runtime/guest/Cargo.lock",
+                  "vendor/secure-exec/Cargo.toml", ".cargo/config.toml", ".cargo/config"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.deps_changed(["crates/yui/src/lib.rs", f]))
+
+    def test_dependency_changes_also_run_licenses_bans_sources(self):
+        # licenses / bans / sources（cargo-deny ジョブ）は rust のときに回る。依存の定義の変更で結果が変わり得るので、
+        # deps になる変更は必ず rust も立てる（依存を変えない PR では結果が変わらないので回らなくてよい）。
+        members = ci.workspace_packages(REPO)
+        for f in ["Cargo.toml", "deny.toml", "crates/data/Cargo.toml", "crates/script-runtime/guest/Cargo.lock",
+                  "crates/tabular/runner/Cargo.lock", "vendor/secure-exec/Cargo.toml", ".cargo/config.toml"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.deps_changed([f]))
+                self.assertTrue(ci.select(members, [f])["rust"])
+
+    def test_other_changes_do_not(self):
+        for files in [[], ["crates/yui/src/lib.rs"], [".github/workflows/ci.yml", "scripts/ci-select.py"],
+                      ["web/package.json", "web/pnpm-lock.yaml"], ["crates/data/deny.toml.md"], ["docs/Cargo.toml.md"]]:
+            with self.subTest(files=files):
+                self.assertFalse(ci.deps_changed(files))
+
+    def test_ci_yml_runs_advisories_only_on_deps(self):
+        # licenses / bans / sources は常に回すゲート、advisories は deps のときだけ回すゲート（ci-ok に入る）。
+        text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", text))
+        self.assertIn("deps: ${{ steps.select.outputs.deps }}", jobs["changes"])
+        advisories = jobs["cargo-deny-advisories"]
+        self.assertIn("if: needs.changes.outputs.deps == 'true'", advisories)
+        for manifest in ["", "--manifest-path crates/script-runtime/guest/Cargo.toml ",
+                         "--manifest-path crates/tabular/runner/Cargo.toml "]:
+            with self.subTest(manifest=manifest):
+                self.assertIn(f"cargo deny {manifest}--all-features check advisories", advisories)
+        for job in ["cargo-deny", "tabular-runner"]:
+            with self.subTest(job=job):
+                checks = re.findall(r"run: (cargo deny [^\n]*)", jobs[job])
+                self.assertTrue(checks)
+                for c in checks:
+                    self.assertTrue(c.endswith("check licenses bans sources"), c)
+        # マージキューで base を取れないときの全量は advisories も回す（main の push の全量は回さない）。
+        self.assertIn("select --full --deps", jobs["changes"])
+        ci_ok_needs = re.search(r"needs: \[([^\]]*)\]", jobs["ci-ok"]).group(1)
+        self.assertIn("cargo-deny-advisories", ci_ok_needs)
+        self.assertIn("cargo-deny-advisories", ci.JOB_FLAGS)
 
 
 class RealWorkspaceTest(unittest.TestCase):
@@ -305,6 +496,9 @@ class RealWorkspaceTest(unittest.TestCase):
         self.assertNotIn(r"e2e/data-grid\.spec\.ts$", args)
         # API ルートは使う spec を import から辿れないので全部回す（shiki-api が [all]）。
         self.assertTrue(ci.select(members, ["crates/api/src/routes/data.rs"], scenarios=scenarios)["e2e_all"])
+
+    def test_nested_members_are_read_from_the_root_manifest(self):
+        self.assertIn("shiki-tabular-protocol", ci.workspace_packages(REPO))
 
     def test_authz_change_reaches_most_of_the_workspace(self):
         members = ci.workspace_packages(REPO)

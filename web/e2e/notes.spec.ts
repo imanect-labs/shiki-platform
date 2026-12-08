@@ -1,6 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { loginAs, loginViaKeycloak, uniqueName } from "./helpers";
+import { cleanupQueue, loginAs, loginViaKeycloak, trackCreatedResources, uniqueName } from "./helpers";
+
+// 画面から作ったもの（ドライブのトップのノート・スライド・文書・CSV・アップロードしたファイルなど）を、テストの後に
+// 片付ける（BUG-126）。
+const cleanup = cleanupQueue();
+test.beforeEach(({ page }) => trackCreatedResources(page, cleanup));
+test.afterEach(() => cleanup.run());
 
 /// ノート（md 共同編集・Task 11P.3）の受け入れ条件を検証する:
 /// - スラッシュコマンドで見出し等を挿入できる
@@ -53,6 +59,26 @@ async function openNote(page: Page, nodeId: string) {
 }
 
 const editorLocator = (page: Page) => page.getByTestId("note-editor");
+
+/// 本文エディタが入力欄としての役割と名前を持つ（WCAG 2.2 の 4.1.2）。読み上げソフトや
+/// ロールで探す利用者が、タイトル・タグと同じく本文を「本文」という入力欄として見つけられる。
+test("本文エディタは role=textbox・名前「本文」で取れて入力できる", async ({ page }) => {
+  await loginViaKeycloak(page); // alice
+  await page.goto("/drive");
+  const nodeId = await createNoteViaApi(page, uniqueName("a11y-note"));
+  await openNote(page, nodeId);
+
+  const body = page.getByRole("textbox", { name: "本文" });
+  await expect(body).toHaveCount(1);
+  await expect(body).toHaveAttribute("data-testid", "note-editor");
+  await expect(body).toHaveAttribute("aria-multiline", "true");
+  await expect(body).toHaveAttribute("aria-readonly", "false");
+  await expect(body).toBeEditable();
+
+  await body.click();
+  await body.pressSequentially("ロールで探した本文");
+  await expect(body).toContainText("ロールで探した本文", { timeout: 15_000 });
+});
 
 test("ノート編集: スラッシュコマンド・メタデータ・リロード永続", async ({ page }) => {
   await loginViaKeycloak(page); // alice
@@ -162,6 +188,11 @@ test("viewer は読めるが編集できない（読取専用 UI・fail-closed�
   await expect(bobPage.getByTestId("note-editor")).toHaveAttribute(
     "contenteditable",
     "false",
+  );
+  // 読み上げソフトにも読取専用の入力欄として伝わる。
+  await expect(bobPage.getByRole("textbox", { name: "本文" })).toHaveAttribute(
+    "aria-readonly",
+    "true",
   );
   await bobCtx.close();
 });

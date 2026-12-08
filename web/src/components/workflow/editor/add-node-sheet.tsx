@@ -12,11 +12,14 @@ export function AddNodeSheet({
   onOpenChange,
   contextLabel,
   onPick,
+  refused,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   contextLabel: string;
   onPick: (nodeType: string) => void;
+  /// ここには置けないブロックの種類と理由（繰り返しの中など）。
+  refused?: Readonly<Record<string, string>>;
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -32,7 +35,10 @@ export function AddNodeSheet({
         </SheetHeader>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-3 pt-3">
           <AddNodeMenu
-            className="max-h-none w-full flex-1"
+            // 縦の flex の子は既定で中身より縮まないので min-h-0 が要る（無いと外枠が中身の高さまで伸びて
+            // シートに切られ、内側の一覧がスクロール要素にならない）。
+            className="max-h-none min-h-0 w-full flex-1"
+            refused={refused}
             onPick={(nodeType) => {
               onOpenChange(false);
               onPick(nodeType);

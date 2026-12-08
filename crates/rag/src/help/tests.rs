@@ -310,3 +310,26 @@ fn rejects_figures_and_app_screens_outside_the_contract() {
         );
     }
 }
+
+#[test]
+fn help_outcome_uses_only_no_candidates_and_degraded() {
+    use super::search::help_outcome;
+    use crate::search_outcome::{Outcome, ZeroReason};
+    let o = help_outcome(2, 2, true);
+    assert_eq!((o.outcome, o.reason), (Outcome::Hit, None));
+    let o = help_outcome(0, 2, false);
+    assert_eq!(
+        (o.outcome, o.reason),
+        (Outcome::Zero, Some(ZeroReason::NoCandidates))
+    );
+    let o = help_outcome(1, 2, false);
+    assert_eq!(
+        (o.outcome, o.reason),
+        (Outcome::Low, Some(ZeroReason::NoCandidates))
+    );
+    let o = help_outcome(0, 2, true);
+    assert_eq!(
+        (o.outcome, o.reason),
+        (Outcome::Zero, Some(ZeroReason::Degraded))
+    );
+}

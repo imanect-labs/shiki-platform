@@ -12,8 +12,11 @@ use sqlx::PgPool;
 
 use crate::{error::StorageError, model::ShareTarget};
 
+pub mod admin;
+mod membership;
 mod share_profiles;
 
+pub use membership::DirectoryEntry;
 pub(crate) use share_profiles::resolve_share_profiles;
 pub use share_profiles::{PrincipalProfile, ShareProfiles};
 
@@ -285,11 +288,15 @@ impl DirectoryStore {
         org: &str,
         display_name: &str,
     ) -> Result<(), StorageError> {
+        // querylint: allow(scope/column-write, scope/conflict-target) 検証済みIdP claimsが同一tenant内ロールの所属orgを更新する既存仕様。管理ロールのorg移動は予約行のFKで拒否する。
         sqlx::query(
             "INSERT INTO directory_role (role_id, tenant_id, org, display_name) \
              VALUES ($1, $2, $3, $4) \
              ON CONFLICT (tenant_id, role_id) DO UPDATE \
-               SET org = excluded.org, display_name = excluded.display_name, updated_at = now()",
+               SET org = excluded.org, display_name = CASE WHEN EXISTS( \
+               SELECT 1 FROM directory_managed_role m WHERE m.tenant_id = $2 \
+                AND m.org = $3 AND m.role_id = $1) THEN directory_role.display_name \
+                ELSE excluded.display_name END, updated_at = now()",
         )
         .bind(role_id)
         .bind(tenant_id)
@@ -299,6 +306,84 @@ impl DirectoryStore {
         .await
         .map_err(StorageError::Db)?;
         Ok(())
+    }
+
+    /// role/部署の台帳の行が無ければ足す（あれば何も変えない・表示名と作成日時を保つ）。足した行の数を返す。
+    ///
+    /// ログイン時の claim 同期が、メンバーのタプルが既にあるロールの欠けた行を戻すのに使う（BUG-270）。表示名は
+    /// [`Self::upsert_role`] と同じくロール ID にする。1 回の文でまとめて足す（ロールの数だけ往復しない）。
+    pub async fn ensure_roles(
+        &self,
+        tenant_id: &str,
+        org: &str,
+        role_ids: &[String],
+    ) -> Result<u64, StorageError> {
+        if role_ids.is_empty() {
+            return Ok(0);
+        }
+        let done = sqlx::query(
+            "INSERT INTO directory_role (role_id, tenant_id, org, display_name) \
+             SELECT r, $2, $3, r FROM unnest($1::text[]) AS r \
+             ON CONFLICT (tenant_id, role_id) DO NOTHING",
+        )
+        .bind(role_ids)
+        .bind(tenant_id)
+        .bind(org)
+        .execute(&self.db)
+        .await
+        .map_err(StorageError::Db)?;
+        Ok(done.rows_affected())
+    }
+
+    /// 持ち主の組織が決まっているロール（所属グループから来た部署）の台帳の行を、無ければ足し、組織が `org` と違えば
+    /// `org` に直す（表示名と作成日時は変えない）。足したか直した行の数を返す。
+    ///
+    /// ログイン時の claim 同期が、メンバーのタプルが既にある部署に使う（[`Self::ensure_roles`] の部署の版）。前は
+    /// [`Self::upsert_role`] が付けた人の組織で行を書き換えていたので、ほかの組織の部署がその組織の検索と
+    /// [`Self::role_exists`] に出ていた。その行を、部署の人の次のログインで直す。
+    pub async fn ensure_group_roles(
+        &self,
+        tenant_id: &str,
+        org: &str,
+        role_ids: &[String],
+    ) -> Result<u64, StorageError> {
+        if role_ids.is_empty() {
+            return Ok(0);
+        }
+        let done = sqlx::query(
+            "INSERT INTO directory_role (role_id, tenant_id, org, display_name) \
+             SELECT r, $2, $3, r FROM unnest($1::text[]) AS r \
+             ON CONFLICT (tenant_id, role_id) DO UPDATE \
+               SET org = excluded.org, updated_at = now() \
+               WHERE directory_role.org <> excluded.org",
+        )
+        .bind(role_ids)
+        .bind(tenant_id)
+        .bind(org)
+        .execute(&self.db)
+        .await
+        .map_err(StorageError::Db)?;
+        Ok(done.rows_affected())
+    }
+
+    /// テナントのロールの台帳の組織（`(role_id, org)`・行の無いロールは入らない）。
+    pub async fn role_orgs(
+        &self,
+        tenant_id: &str,
+        role_ids: &[String],
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        if role_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_as(
+            "SELECT role_id, org FROM directory_role \
+             WHERE tenant_id = $1 AND role_id = ANY($2)",
+        )
+        .bind(tenant_id)
+        .bind(role_ids)
+        .fetch_all(&self.db)
+        .await
+        .map_err(StorageError::Db)
     }
 
     /// 利用者の部署（ロール）の写しを、claims から作ったあるべき集合で置き換える（#751）。
@@ -320,20 +405,25 @@ impl DirectoryStore {
             .execute(&mut *tx)
             .await
             .map_err(StorageError::Db)?;
-        for (role_id, from_group) in roles {
-            sqlx::query(
-                "INSERT INTO directory_user_role (tenant_id, org, user_id, role_id, source) \
-                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, user_id, role_id) DO NOTHING",
-            )
-            .bind(tenant_id)
-            .bind(org)
-            .bind(user_id)
-            .bind(role_id)
-            .bind(if *from_group { "group" } else { "role" })
-            .execute(&mut *tx)
-            .await
-            .map_err(StorageError::Db)?;
-        }
+        let role_ids: Vec<&str> = roles.iter().map(|(id, _)| id.as_str()).collect();
+        let sources: Vec<&str> = roles
+            .iter()
+            .map(|(_, group)| if *group { "group" } else { "role" })
+            .collect();
+        sqlx::query(
+            "INSERT INTO directory_user_role (tenant_id, org, user_id, role_id, source) \
+             SELECT $1, $2, $3, r.role_id, r.source \
+             FROM unnest($4::text[], $5::text[]) AS r(role_id, source) \
+             ON CONFLICT (tenant_id, user_id, role_id) DO NOTHING",
+        )
+        .bind(tenant_id)
+        .bind(org)
+        .bind(user_id)
+        .bind(role_ids)
+        .bind(sources)
+        .execute(&mut *tx)
+        .await
+        .map_err(StorageError::Db)?;
         tx.commit().await.map_err(StorageError::Db)
     }
 

@@ -342,6 +342,31 @@ const TOOL_DISPLAY: Record<ToolName, ToolDisplay> = {
     verb: "読み込み",
     failed: "読み込めませんでした",
   },
+  // 既存のワークフローを名前で探す（GAP-31）。語があれば「「経費」でワークフローを検索中」。
+  list_workflows: {
+    icon: Workflow,
+    category: "search",
+    lead: (t) => (t ? `${t}でワークフローを` : "ワークフローを"),
+    verb: "検索",
+    suru: true,
+    target: quoted("query"),
+  },
+
+  // 保存したワークフローの版を固定して、承認を経て試しに実行する（T04・D-197）。入力の `workflow_id` は id（UUID）
+  // なので対象に出さず、版を出す（「ワークフローの v2 を試運転中」）。名前・作成者・起きることは承認カードが出す。
+  try_workflow: {
+    icon: Workflow,
+    category: "write",
+    lead: (t) => (t ? `ワークフローの ${t} を` : "ワークフローを"),
+    verb: "試運転",
+    suru: true,
+    target: (input) => {
+      const v = input.version;
+      const n = typeof v === "number" ? v : typeof v === "string" ? Number(v.trim().replace(/^[vV]+/, "")) : NaN;
+      return Number.isInteger(n) && n >= 1 ? `v${n}` : null;
+    },
+  },
+
   // 本人に見えるワークフローを探す（図のボタンに実在する名前を書くため・読み取りのみ）。
   search_workflows: {
     icon: Workflow,
@@ -538,6 +563,23 @@ const TOOL_DISPLAY: Record<ToolName, ToolDisplay> = {
     suru: true,
     target: named("table"),
   },
+  // テーブル（台帳）を作る・直す（T05）。名前・table はテーブル名か id。
+  data_table_create: {
+    icon: Table2,
+    category: "write",
+    lead: (t) => (t ? `テーブル「${t}」を` : "テーブルを"),
+    verb: "作成",
+    suru: true,
+    target: named(),
+  },
+  data_table_update: {
+    icon: Table2,
+    category: "write",
+    lead: (t) => (t ? `テーブル「${t}」の列・状態の進め方を` : "テーブルの列・状態の進め方を"),
+    verb: "変更",
+    suru: true,
+    target: named("table"),
+  },
   // ドライブのファイル・フォルダ（種別を問わない・#942）。
   "drive.find": {
     icon: FolderSearch,
@@ -587,6 +629,23 @@ const META_DISPLAY: Record<MetaToolName, ToolDisplay> = {
       const q = str(input, "query");
       return q && !q.startsWith("select:") ? q : null;
     },
+  },
+  // 文脈から外して保存した記録（過去のツール結果・要約したやり取り）を読み戻す。
+  // 参照（r17 / h3）は利用者に意味が無いので見せない。
+  recall_read: {
+    icon: NotebookPen,
+    category: "meta",
+    lead: () => "保存した記録を",
+    verb: "読み返し",
+    failed: "読み返せませんでした",
+  },
+  recall_search: {
+    icon: Search,
+    category: "meta",
+    lead: (t) => (t ? `保存した記録から「${t}」を` : "保存した記録を"),
+    verb: "検索",
+    suru: true,
+    target: (input) => str(input, "pattern"),
   },
 };
 

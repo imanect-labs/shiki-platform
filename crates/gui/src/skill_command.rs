@@ -95,6 +95,34 @@ pub enum CommandPhase {
     PlanFirst,
 }
 
+/// 組み込みのスラッシュコマンド（スキルではなく、アプリの操作を呼ぶ）。
+///
+/// 補完候補はスキルと同じく `GET /skills/catalog` で配る（フロントに一覧を持たない・#387 の方針）。
+/// 名前はスキルのコマンド名と同じ名前空間なので、スキル側では予約語として拒否する
+/// （同じ `/<name>` が 2 つの意味を持たないように）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinCommand {
+    /// コマンド名（`/` は含めない）。スキルのコマンド名と同じ規則。
+    pub name: &'static str,
+    /// 補完候補の右に出す名前。
+    pub label: &'static str,
+    /// 補完候補の説明。
+    pub summary: &'static str,
+}
+
+/// 組み込みコマンドの一覧（単一定義）。スレッドの中の入力欄でだけ使える。
+pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[BuiltinCommand {
+    name: "compact",
+    label: "会話を圧縮",
+    summary: "これまでのやり取りを要約に置き換えて、次の回答から文脈を空けます",
+}];
+
+/// 組み込みコマンドの名前か。
+#[must_use]
+pub fn is_builtin_command(name: &str) -> bool {
+    BUILTIN_COMMANDS.iter().any(|c| c.name == name)
+}
+
 /// スラッシュコマンド宣言の検証（#387）。
 ///
 /// 名前は**スラグに限定**する。空白や `/` を許すとコンポーザのパースが曖昧になり、
@@ -119,6 +147,15 @@ pub(crate) fn validate_command(command: &SkillCommand, errors: &mut Vec<GuiValid
                     "command.name は英小文字・数字・ハイフンのみ（先頭は英数字・最大 {} 文字）",
                     skill_limits::MAX_COMMAND_NAME_CHARS
                 ),
+            )
+            .at("command.name"),
+        );
+    }
+    if valid_slug && is_builtin_command(name) {
+        errors.push(
+            GuiValidationError::new(
+                "skill.reserved_command_name",
+                format!("command.name「{name}」は組み込みコマンドの名前なので使えません"),
             )
             .at("command.name"),
         );
@@ -263,5 +300,41 @@ mod tests {
         // variants が空（＝引数なし 1 択）も同じ。
         let c = command(&[]);
         assert_eq!(phase_of(&c, "/deep-research 調べて"), None);
+    }
+
+    #[test]
+    fn builtin_command_names_are_reserved() {
+        let mut errors = Vec::new();
+        validate_command(
+            &SkillCommand {
+                name: "compact".into(),
+                hint: None,
+                variants: Vec::new(),
+            },
+            &mut errors,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "skill.reserved_command_name"),
+            "{errors:?}"
+        );
+        // 組み込みの名前は、スキルのコマンド名と同じ規則に収まる。
+        for c in BUILTIN_COMMANDS {
+            let mut errors = Vec::new();
+            validate_command(
+                &SkillCommand {
+                    name: c.name.into(),
+                    hint: None,
+                    variants: Vec::new(),
+                },
+                &mut errors,
+            );
+            assert!(errors
+                .iter()
+                .all(|e| e.code != "skill.invalid_command_name"));
+        }
+        assert!(is_builtin_command("compact"));
+        assert!(!is_builtin_command("deep-research"));
     }
 }

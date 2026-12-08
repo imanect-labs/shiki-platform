@@ -55,7 +55,8 @@
   （apps オリジン＝アプリ本体と別オリジン）の `/builtin/` から配信。隔離は「**別オリジン＋通信全遮断 CSP**
   （`default-src 'none'`・`builtin_csp`）」— GrapesJS はキャンバス iframe へ同一オリジンで触る必要があり
   **opaque origin にはしない**（design §4.8.3 の確定判断。ユーザー供給の B1 バンドルは従来どおり opaque origin）。
-  親が Yjs doc/CollabProvider を保持し MessagePort でスライド HTML の入出力のみ（zod 検証・PIT-23 同型）。
+  親が Yjs doc/CollabProvider を保持し、MessagePort ではスライド HTML の入出力と、編集コマンド・デッキの枠の
+  表示設定（ページ番号・フッター）・書式状態・エクスポートの依頼/結果のみを運ぶ（砂箱発の値は親で検証・PIT-23 同型。範囲は design §4.8.3）。
   エコー抑制は origin タグ＋デバウンス＋diff。viewer は読み取り専用。
 - **受け入れ条件**:
   - [x] 2ユーザーの同時編集が収束する（e2e 2コンテキスト）
@@ -68,7 +69,7 @@
   SetMeta/SetBackground）を `apply_ai_slide_edit`（既存 `apply_ai_edit` 同型・editor relation・
   HigherConsistency）で適用。vocab に `slide.read`/`slide.edit`（要確認）/`save_slide`（下書き・確認不要）。
   `save_slide` は note_drafts と同型の**下書き確定型**（slide_drafts→カード→`/slides/draft`→「ドライブに保存」）。
-  テーマカタログ＋レイアウトパターンを閉集合で持ちプロンプトへ焼き込み。変換可能性 lint の警告を EditReport で返す。
+  テーマカタログ＋レイアウトパターンを閉集合で持ちプロンプトへ焼き込み。変換可能性 lint の警告を EditReport で返す（未実装・#1498）。
 - **受け入れ条件**:
   - [ ] 人間の編集中に AI が同時編集しても収束し、AI 名義で表示される（排他なし）
   - [ ] editor 権限のない実行主体の slide.edit が拒否される
@@ -76,7 +77,7 @@
 
 ### Task 11.4: pptx エクスポート
 - **area**: frontend / **path**: `web/editor-sandbox/`, `web/`
-- **仕様**: 砂箱内で DOM 計測（1280×720・テーマ同梱フォント）→ pptxgenjs でテキスト/画像/図形/背景/表/
+- **仕様**: 砂箱内で DOM 計測（1280×720・テーマのフォント対・フォントは同梱しない）→ pptxgenjs でテキスト/画像/図形/背景/表/
   チャートをネイティブシェイプへ変換。変換不能要素のみ**要素単位**で画像化（全体ラスタライズ禁止・PIT-42）。
   変換レポートを保存ダイアログに表示。bytes は親へ返し既存アップロード API で `.pptx` 保存。
 - **受け入れ条件**:

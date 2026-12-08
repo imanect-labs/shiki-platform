@@ -20,9 +20,11 @@ mod gateway_functions;
 mod miniapp_triggers;
 mod shutdown;
 mod wiring;
+mod wiring_egress;
 mod wiring_gateway;
 mod wiring_gui;
 mod wiring_messaging;
+mod wiring_hooks;
 mod wiring_office;
 mod wiring_websearch;
 /// ランタイムを組んで `run` を走らせ、停止は有限時間で打ち切る（shutdown.rs・B-OPS-1）。
@@ -49,6 +51,8 @@ async fn run() -> anyhow::Result<()> {
     let _telemetry = telemetry::init(&config.telemetry).context("計装の初期化に失敗")?;
 
     tracing::info!(service = %config.telemetry.service_name, "shiki-server 起動中");
+    // 外への送信の中継（ワークフローの外部への送信・web.fetch・回答の画像の取得・ミニアプリの関数が共有する・GAP-72）。
+    let egress_proxy = wiring_egress::wire_egress_proxy(&config)?;
     // script エンジン（ゲストの wasm のコンパイル・数秒〜十数秒）を先に別スレッドで始め、マイグレーション・
     // 配線と重ねる（ワークフローの実行とミニアプリの関数が共有する・起動の無音区間の短縮）。
     if config.workflow.enabled || config.gateway.enabled {
@@ -108,7 +112,13 @@ async fn run() -> anyhow::Result<()> {
         base_url: config.authz.base_url.clone(),
         store_name: config.authz.store_name.clone(),
     };
-    let fga = OpenFgaClient::connect(authz_http.clone(), &fga_config, &model::default_model())
+    // OpenFGA 向けは traceparent を付けるため、リダイレクトを追わない内部用クライアントに分ける
+    // （JWKS は外部 IdP を指しうるので authz_http のまま）。
+    let fga_http = shiki_http_trace::internal_client_builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .context("OpenFGA 用 HTTP クライアントの初期化に失敗")?;
+    let fga = OpenFgaClient::connect(fga_http, &fga_config, &model::default_model())
         .await
         .context("OpenFGA への接続に失敗")?;
     // ユーザーディレクトリ（共有相手検索。storage と同じ db プールを共有）。dev_seed で使う。
@@ -166,19 +176,24 @@ async fn run() -> anyhow::Result<()> {
     let workflows = Arc::new(workflow_engine::WorkflowStore::new(Arc::clone(&artifacts)));
 
     // シークレット管理（Task 10.9）: マスターキーファイルが設定されていれば配線する。
-    let secrets = match &config.secrets.master_key_file {
+    // 鍵の提供者は Webhook の受け口（URL と署名の鍵の封）とも分け合う（engine.md §5.7.2）。
+    let key_provider: Option<Arc<dyn secrets::KeyProvider>> = match &config.secrets.master_key_file
+    {
         Some(path) => {
             let provider = secrets::LocalKeyFileProvider::from_file(std::path::Path::new(path))
                 .context("secrets マスターキーの読み込みに失敗")?;
-            tracing::info!("シークレット管理を配線しました（local-key-file）");
-            Some(Arc::new(secrets::SecretStore::new(
-                db.clone(),
-                authz.clone(),
-                Arc::new(provider),
-            )))
+            Some(Arc::new(provider))
         }
         None => None,
     };
+    let secrets = key_provider.as_ref().map(|provider| {
+        tracing::info!("シークレット管理を配線しました（local-key-file）");
+        Arc::new(secrets::SecretStore::new(
+            db.clone(),
+            authz.clone(),
+            Arc::clone(provider),
+        ))
+    });
 
     // 同意インストール（Task 9.13b）: Keycloak admin（provisioner）があれば client 登録も行う。
     let installs = Arc::new(wiring_gateway::wire_installs(
@@ -190,6 +205,8 @@ async fn run() -> anyhow::Result<()> {
         &data_store,
         secrets.as_ref(),
     ));
+    // 前の版で登録したアプリのクライアントを今の登録の形に揃える（裏で動かす・BUG-172）。
+    api::miniapp_install::spawn_client_repair(Arc::clone(&installs));
 
     // チャット（Phase 3）: enabled のとき llm-gateway＋生成ワーカーを配線し、API 用ストアを返す。
     // ノート共同編集ハブ（Task 11P.1）: authz ゲート＋update log/snapshot 永続化。
@@ -210,6 +227,7 @@ async fn run() -> anyhow::Result<()> {
             memory_limit_mb: config.tabular.memory_limit_mb,
             max_rows: config.tabular.max_rows,
             page_size: config.tabular.page_size,
+            // 結果の大きさの上限は設定に出さない（ワークフローの結果の大きさを決める・GAP-92）。
             ..tabular::Quotas::default()
         },
     ));
@@ -236,6 +254,25 @@ async fn run() -> anyhow::Result<()> {
     ));
 
     let bug_report = wiring::wire_bug_report(&config.bug_report, &db, &authz)?;
+    // ワークフロー実行時（Stage A W3）: enabled のとき launcher/runs を組み、worker/scheduler/relay を spawn。
+    // 会話の試運転（try_workflow・T04）が同じ launcher/runs を使うので、wire_chat より先に組む。
+    // 履歴 GC ワーカーは enabled に依らず起動する（保持は新規実行の可否と独立・#448）。
+    let (workflow_launcher, workflow_runs) = wiring::wire_workflow(
+        &config,
+        &http,
+        &db,
+        &authz,
+        &workflows,
+        &storage,
+        search.as_ref(),
+        secrets.as_ref(),
+        &tabular,
+        &artifacts,
+        (&data_store, &fsms),
+        egress_proxy.as_ref(),
+    )
+    .await?;
+
     let chat = wiring::wire_chat(
         &config,
         &http,
@@ -252,25 +289,11 @@ async fn run() -> anyhow::Result<()> {
         &tabular,
         office.as_ref(),
         &skill_installs,
-        &data_store,
-        bug_report.clone(),
-    )
-    .await?;
-
-    // ワークフロー実行時（Stage A W3）: enabled のとき launcher/runs を組み、worker/scheduler/relay を spawn。
-    // 履歴 GC ワーカーは enabled に依らず起動する（保持は新規実行の可否と独立・#448）。
-    let (workflow_launcher, workflow_runs) = wiring::wire_workflow(
-        &config,
-        &http,
-        &db,
-        &authz,
-        &workflows,
-        &storage,
-        search.as_ref(),
-        secrets.as_ref(),
-        &tabular,
-        &artifacts,
         (&data_store, &fsms),
+        egress_proxy.as_ref(),
+        // 会話の AI の試運転（try_workflow・T04）。ワークフローの実行時が無効なら提示しない。
+        (workflow_launcher.as_ref(), workflow_runs.as_ref()),
+        bug_report.clone(),
     )
     .await?;
 
@@ -285,6 +308,7 @@ async fn run() -> anyhow::Result<()> {
     let audit = Arc::new(storage::audit::AuditRecorder::new(db.clone()));
     let workflow_summaries = Arc::new(workflow_engine::WorkflowSummaryStore::new(db.clone()));
     let workflow_layout = Arc::new(workflow_engine::EditorLayoutStore::new(db.clone()));
+    let workflow_approvals = Arc::new(workflow_engine::ApprovalStore::new(db.clone()));
 
     // 宣言的 UI アクションの実行系（Task 6.5）: chat.submit・安全ツール・workflow 起動を束ねる。
     let ui_actions = wiring_gui::wire_ui_actions(
@@ -296,7 +320,7 @@ async fn run() -> anyhow::Result<()> {
 
     // md→docx 合成（POST /documents・#332）: worker のみ必要なので office フラグに載せず常時配線。
     // 共有クライアントは無期限のため、worker 遅延がハンドラを永久ブロックしないよう専用に切る。
-    let compose_http = reqwest::Client::builder()
+    let compose_http = shiki_http_trace::internal_client_builder()
         .timeout(Duration::from_mins(1))
         .default_headers(wiring::worker_headers(&config)?)
         .build()
@@ -322,6 +346,16 @@ async fn run() -> anyhow::Result<()> {
         object_store: &object_store,
         secrets: secrets.as_ref(),
         shutdown: &shutdown,
+        egress_proxy: egress_proxy.as_ref(),
+    })
+    .await?;
+    // Webhook の受け口（hooks リスナ・`gateway.hooks_port` のときだけ・engine.md §5.7.1）。
+    let hooks_listener = wiring_hooks::spawn_hooks_listener(wiring_hooks::HooksDeps {
+        config: &config,
+        db: &db,
+        keys: key_provider.as_ref(),
+        launcher: workflow_launcher.as_ref(),
+        shutdown: &shutdown,
     })
     .await?;
     // 管理コンソール・モデル一覧・チャットのモデル解決が使うゲートウェイ（同一設定から構築）。
@@ -345,6 +379,27 @@ async fn run() -> anyhow::Result<()> {
         llm.as_ref(),
     )
     .await;
+    // 組織の member と部署を Keycloak の所属グループと定期に照合して外す（D-136・provisioner があるときだけ）。
+    api::membership_reconcile::spawn(
+        api::membership_reconcile::ReconcileDeps {
+            db: db.clone(),
+            authz: authz.clone(),
+            directory: Arc::clone(&directory),
+            data: Arc::clone(&data_store),
+            http: keycloak_http.clone(),
+            auth: config.auth.clone(),
+            batch_size: config.membership_reconcile.batch_size,
+            interval: std::time::Duration::from_secs(config.membership_reconcile.interval_secs),
+        },
+        &config.membership_reconcile,
+    );
+    // Webhook の受け口の行（発行・作り直し・保存と有効化の確かめ・engine.md §5.7.2）。鍵の提供者があるときだけ。
+    let webhooks = key_provider.as_ref().map(|keys| {
+        Arc::new(workflow_engine::webhook::WebhookStore::new(
+            db.clone(),
+            Arc::clone(keys),
+        ))
+    });
     let state = AppState {
         bug_report,
         messaging: Some(messaging),
@@ -380,6 +435,8 @@ async fn run() -> anyhow::Result<()> {
         workflow_registration,
         workflow_summaries,
         workflow_layout,
+        workflow_approvals,
+        webhooks,
         audit,
         directory,
         tenants,
@@ -389,23 +446,40 @@ async fn run() -> anyhow::Result<()> {
         rag_admin,
         office,
         docx_composer,
+        egress_proxy,
     };
 
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .context("bind に失敗")?;
     tracing::info!(%bind, "listening");
+    let mut directory_worker = tokio::spawn(api::directory_admin::run(
+        state.clone(),
+        shutdown.clone().wait(),
+        shutdown::SHUTDOWN_GRACE,
+    ));
     // 合図で全リスナが同時に受付を止め、処理中の要求は猶予まで待つ（SSE が残っても戻る・B-OPS-1）。
     // SSE は合図で本文を終える（猶予を待たない・クライアントは Last-Event-ID から再接続する）。
     let router = shutdown::end_streams_on_shutdown(build_router(state), &shutdown);
     let server = axum::serve(listener, router).with_graceful_shutdown(shutdown.clone().wait());
-    shutdown::serve_until_shutdown(
+    let http_outcome = shutdown::serve_until_shutdown(
         std::future::IntoFuture::into_future(server),
         shutdown,
         shutdown::SHUTDOWN_GRACE,
     )
-    .await
-    .context("サーバ実行中のエラー")?;
+    .await;
+    if http_outcome.is_err() {
+        directory_worker.abort();
+    }
+    if tokio::time::timeout(shutdown::SHUTDOWN_GRACE, &mut directory_worker)
+        .await
+        .is_err()
+    {
+        directory_worker.abort();
+    }
+    http_outcome.context("サーバ実行中のエラー")?;
+    // hooks リスナの最後の監査まで待つ。
+    wiring_hooks::wait_hooks_listener(hooks_listener).await;
     tracing::info!("shiki-server を停止しました");
     Ok(())
 }
@@ -519,6 +593,8 @@ fn wire_data(
     data::RecordStreamRelayWorker::new((*data_store).clone()).spawn();
     // 自前オプティマイザの統計（outbox 消費側の行数・値頻度表＋統計収集ジョブ・Task 15.12）。
     data::StatsWorker::new((*data_store).clone()).spawn();
+    // 消したテーブルの OpenFGA のタプルの掃除（削除の後の撤去に失敗したもの・撤去を始める前に消したもの・BUG-149）。
+    data::DeletedTableTupleSweeper::new((*data_store).clone()).spawn();
     // 起動時の較正ベンチ（較正用の固定表で単価を測り直す・顧客データに触れない・DDL を打たない）。
     // 失敗しても初期値で動く。
     {
