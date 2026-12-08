@@ -1302,7 +1302,8 @@ test("赤のアクセントのテーマでは、淡い地の数値を見出し�
     `<section class="layout-split"><div class="panel"><h2>解約率が下がった</h2><p class="stat-value">2.4<span class="unit">%</span></p>` +
       `<div class="card"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></div>` +
       `<div><h3>要因</h3><ul><li>導入支援の専任化</li></ul></div></section>`,
-    `<section class="layout-section"><p class="section-num">02</p><h1>成長の実績</h1><p class="stat-value">48.6<span class="unit">億円</span></p></section>`,
+    `<section class="layout-section"><p class="section-num">02</p><h1>成長の実績</h1><p class="stat-value">48.6<span class="unit">億円</span></p>` +
+      `<div class="card"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></section>`,
     `<section class="layout-center"><h2>第3四半期の成果</h2><div class="cols"><div class="card"><p class="stat-value">112<span class="unit">%</span></p>` +
       `<p class="stat-label">前年同期比</p></div></div></section>`,
   ]);
@@ -1329,14 +1330,16 @@ test("赤のアクセントのテーマでは、淡い地の数値を見出し�
   // 色面（アクセントと同じ青）に直に置いた数値は白（従来はアクセント色で、地に溶けて見えなかった）。
   await open(1, ".layout-split");
   expect((await colors())[0]).toEqual([white, white]);
+  // 章扉に直に置いた数値も白。章扉に挿入した淡いカードの数値は、淡い地の色（アクセント）のまま。
   await open(2, ".layout-section");
-  expect(await colors()).toEqual([[white, white]]);
+  expect(await colors()).toEqual([[white, white], [blue, blue]]);
 
   await page.getByTestId("slide-theme").click();
   await page.getByTestId("slide-theme-navy").click();
   await page.keyboard.press("Escape");
-  // 赤のアクセントのテーマ: 章扉の数値は白のまま（紺の地に溶けない）。
-  await expect.poll(colors, { timeout: 20_000 }).toEqual([[white, white]]);
+  // 赤のアクセントのテーマ: 章扉に直に置いた数値は白のまま（紺の地に溶けない）。淡いカードの数値は紺（白で淡い地に溶けない）。
+  await expect.poll(colors, { timeout: 20_000 }).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".layout-section .card .stat-label")).not.toBe(white);
   // 淡いカードの数値と単位は見出しの紺。色面のカードは白のまま。
   await open(0, ".layout-content");
   await expect.poll(colors, { timeout: 20_000 }).toEqual([[navy, navy], [navy, navy], [white, white]]);

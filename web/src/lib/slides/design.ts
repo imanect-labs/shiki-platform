@@ -583,10 +583,10 @@ ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.l
 /* 色面の中に置いたカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。
    淡いカードだけの規則は、色面のカードを「card card-accent」と重ねて書いたときに効かせない（数値が地と同じ差し色になって
    消え、本文・リードの色も色面のカードと変わっていた）。:where() で詳細度は .card のままにする。 */
-${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) { color: var(--slide-fg); }${heroTable}
-${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
-${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(.lead, p:not([class])) { color: var(--slide-fg); }
-${bgOverride ? "" : `${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .stat-value { color: var(--slide-panel-fg); }\n`}${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .card:where(:not(.card-accent)) { color: var(--slide-fg); }${heroTable}
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .card:where(:not(.card-accent)) :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .card:where(:not(.card-accent)) :is(.lead, p:not([class])) { color: var(--slide-fg); }
+${bgOverride ? "" : `${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .stat-value { color: var(--slide-panel-fg); }\n`}${r} :is(.layout-title, .layout-section, .layout-center, .layout-message, .layout-cover) .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
 ${r} .layout-title h1 { font-size: 72px; line-height: 1.3; margin-bottom: 24px; }
 ${r} .layout-title .lead { font-size: 22px; }
 ${r} .layout-section h1 { font-size: 52px; margin-bottom: 16px; }
