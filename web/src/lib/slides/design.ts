@@ -331,6 +331,9 @@ function themeVars(t: SlideTheme): string {
     // 色面の上の弱めの文字。透明度は pptx に写らないので、地の中間色と混ぜた色で弱める。
     `--slide-hero-soft:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.14)}`,
     `--slide-hero-faint:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.32)}`,
+    // 色面に置いた表で強調する行の地。色面を文字の色と反対の側へ透かして寄せる（文字の色へ寄せると、明るくした地の上で
+    // 白い字が読める濃さに届かなかった）。グラデーションのどこに乗っても地から一段濃く（淡く）見え、pptx も透明度で写る。
+    `--slide-hero-row:${luminance(hexRgb(t.panelFg ?? t.accentFg)) > 0.4 ? "rgba(0, 0, 0, 0.22)" : "rgba(255, 255, 255, 0.45)"}`,
     `--slide-font-heading:${t.fontHeading}`,
     `--slide-font-body:${t.fontBody}`,
   ].join(";");
@@ -463,7 +466,9 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
     : `
 ${r} ${hero} :is(th, td, td strong, td b) { color: var(--slide-panel-fg); }
 ${r} ${hero} :is(th, td) { border-bottom-color: var(--slide-hero-faint); }
-${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }`;
+${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }
+${r} ${hero} tbody > tr.accent { --row-fill: var(--slide-hero-row); }
+${r} ${hero} tbody > tr.accent > * { color: var(--slide-panel-fg); }`;
   // 色面（表紙・章扉・締め・メッセージ）に置いたグラフは、地のアクセント色に沈まないよう、図の中の色を
   // 色面の文字の色に差し替える（棒・線は文字色、強調しない棒・軸は淡い色、構成比の灰色の片は透かす）。
   // 地を指定したスライドは色面にならないので、本文のグラフの色のままにする。
@@ -1175,6 +1180,19 @@ ${r} .layout-content > table${bodyLast}:has(tbody > tr:nth-child(4)):not(:has(tb
 ${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) td { vertical-align: middle; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
+/* 比較表で当社・推す案の行（tbody の tr.accent）は、行全体を淡い地と太字で強調する（文字色だけを変える .accent が行に掛かると、
+   1 列目のセルだけ色が変わらず強調が半端に見えた）。字は見出しの色にする（差し色の字は、テーマによって淡い地の上で読める濃さに
+   届かない）。合計の行に重ねても、合計の太さ（800）は残す。
+   表の両端のセルは左右の余白が 0 なので、地を外へ 12px 伸ばして字が地の縁に付かないようにする（字の位置はほかの行とそろえたまま）。
+   伸ばした地は、pptx では表の外に敷く矩形として写る（export.ts）。行を縦にまたぐセルのある表では、行の端のセルが表の端に
+   接するとは限らない（隣のセルの中へ伸びる）ので伸ばさない。 */
+${r} tbody > tr.accent { --row-fill: var(--slide-surface); }
+${r} tbody > tr.accent > * { background: var(--row-fill); color: var(--slide-heading); font-weight: 700; }
+${r} tbody > tr.accent :is(strong, b) { color: inherit; }
+${r} tbody > tr.total.accent > * { font-weight: 800; }
+${r} table:not(:has([rowspan])) > tbody > tr.accent > :first-child { box-shadow: -12px 0 0 var(--row-fill); }
+${r} table:not(:has([rowspan])) > tbody > tr.accent > :last-child { box-shadow: 12px 0 0 var(--row-fill); }
+${r} table:not(:has([rowspan])) > tbody > tr.accent > :only-child { box-shadow: -12px 0 0 var(--row-fill), 12px 0 0 var(--row-fill); }
 ${fitCss(r)}
 `;
 }
