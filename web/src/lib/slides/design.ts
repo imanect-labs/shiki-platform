@@ -1038,6 +1038,8 @@ ${r} .layout-content > .timeline:has(> :nth-child(6 of .milestone)) {
   --timeline-date: 24px; --timeline-title: 20px; --timeline-text: 16px;
 }
 ${r} .layout-content > .timeline${bodyLast} { flex: 1 1 auto; align-content: center; margin: 0 0 48px; }
+/* 結論の帯が続くときは、ほかの本文と同じく帯との間を 48px 空ける（24px では説明の行が帯にほぼ接していた）。 */
+${r} .layout-content > .timeline:has(+ .takeaway) { margin-bottom: 48px; }
 ${r} .cols .timeline { --timeline-date: 18px; --timeline-title: 16px; --timeline-text: 13px; }
 ${r} .milestone {
   --milestone-r: ${MILESTONE_DOT / 2}px; --milestone-next-r: ${MILESTONE_DOT / 2}px;
@@ -1077,6 +1079,11 @@ ${r} .milestone.dim::after { background: var(--slide-dim); }
 ${r} .milestone.dim > .milestone-date { color: var(--slide-muted); }
 ${r} .milestone.plan::after { background: transparent; border: 3px solid var(--slide-dim); }
 ${r} .milestone.plan > .milestone-date { color: var(--slide-muted); }
+/* これからの予定だけのタイムライン（いまの節目も済んだ節目も無い）は、予定どうしを比べても強弱が無いので、時期を差し色に、
+   点を差し色の輪に、線を実線にする（時期も点も線も灰色・破線になり、図全体が淡く沈んでいた）。 */
+${r} .timeline:not(:has(> .milestone:not(.plan))) > .milestone > .milestone-date { color: var(--slide-accent); }
+${r} .timeline:not(:has(> .milestone:not(.plan))) > .milestone::after { border-color: var(--slide-accent); }
+${r} .timeline:not(:has(> .milestone:not(.plan))) > .milestone::before { background: var(--slide-dim); }
 /* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。ラベルと値の列幅は全行で共有し
    （subgrid）、中身の幅に合わせる。固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた。 */
 ${r} .hbars {

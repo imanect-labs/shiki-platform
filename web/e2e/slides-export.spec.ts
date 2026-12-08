@@ -715,6 +715,47 @@ test("タイムラインは点と線だけを画像にし、時期・見出し�
   expect(shape.dark).toBeLessThan(20);
 });
 
+test("予定だけのタイムラインは時期と点を差し色にして線を実線で引き、結論の帯とは 48px 離す", async ({ page }) => {
+  const milestone = (date: string, title: string, cls = "") =>
+    `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
+  await openDeck(page, "timeline-plan", [
+    `<section class="layout-content"><h2>予定</h2><div class="timeline">${["4月", "5月", "6月"].map((d) => milestone(d, `段階${d}`, "plan")).join("")}</div><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>沿革</h2><div class="timeline">${milestone("2023年", "創業", "dim")}${milestone("2024年", "製品公開")}${milestone("2025年", "海外へ", "plan")}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".milestone")).toHaveCount(3, { timeout: 20_000 });
+  const style = () =>
+    canvas.locator(".timeline").evaluate((tl) => {
+      const ms = Array.from(tl.querySelectorAll(".milestone"));
+      return ms.map((m) => ({
+        date: getComputedStyle(m.querySelector(".milestone-date")!).color,
+        ring: getComputedStyle(m, "::after").borderTopColor,
+        line: getComputedStyle(m, "::before").backgroundImage,
+      }));
+    });
+  const plans = await style();
+  const gap = await canvas.locator(".timeline").evaluate((tl) => {
+    const s = tl.closest("section")!.getBoundingClientRect();
+    const k = s.height / 720;
+    return (tl.nextElementSibling!.getBoundingClientRect().top - tl.getBoundingClientRect().bottom) / k;
+  });
+  // いまの節目のある沿革の、いまの節目の時期の色（差し色）と比べる。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".milestone.dim")).toHaveCount(1, { timeout: 20_000 });
+  const mixed = await style();
+  const accent = mixed[1].date;
+  // 予定だけなら、時期も点の輪も差し色で、線は破線にしない（混ざっていれば、予定の時期は従来どおり淡く、線は破線）。
+  for (const m of plans) {
+    expect(m.date).toBe(accent);
+    expect(m.ring).toBe(accent);
+    expect(m.line).toBe("none");
+  }
+  expect(mixed[2].date).not.toBe(accent);
+  expect(mixed[1].line).toContain("repeating-linear-gradient");
+  // 結論の帯との間は、ほかの本文と同じく 48px。
+  expect(gap).toBeGreaterThanOrEqual(47);
+});
+
 test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない", async ({ page }) => {
   const row = (label: string, bar: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${bar}</div>`;
   await openDeck(page, "gantt-cols", [
