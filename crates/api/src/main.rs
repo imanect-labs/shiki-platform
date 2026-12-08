@@ -23,8 +23,8 @@ mod wiring;
 mod wiring_egress;
 mod wiring_gateway;
 mod wiring_gui;
-mod wiring_messaging;
 mod wiring_hooks;
+mod wiring_messaging;
 mod wiring_office;
 mod wiring_websearch;
 /// ランタイムを組んで `run` を走らせ、停止は有限時間で打ち切る（shutdown.rs・B-OPS-1）。
