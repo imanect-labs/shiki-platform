@@ -1164,6 +1164,62 @@ test("タイムラインは点と線だけを画像にし、時期・見出し�
   expect(shape.dark).toBeLessThan(20);
 });
 
+test("結論の帯が続くタイムラインは、残りの高さの中ほどに置いて帯を下へ送る（帯の後ろに本文があれば従来どおり）", async ({ page }) => {
+  const milestone = (date: string, title: string) =>
+    `<div class="milestone plan"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
+  const timeline = `<div class="timeline">${["2027年4月", "2027年10月", "2028年1月"].map((d) => milestone(d, `段階${d}`)).join("")}</div>`;
+  await openDeck(page, "timeline-takeaway", [
+    `<section class="layout-content"><h2>日程</h2><p class="lead">発注から本稼働まで。</p>${timeline}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>日程と補足</h2>${timeline}<p class="takeaway">結論の帯</p><p>帯の後ろの段落</p></section>`,
+    `<section class="layout-content"><h2>日程と注記</h2><p class="lead">発注から本稼働まで。</p>${timeline}<p class="takeaway">結論の帯</p><p class="footnote">出典</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  /// スライドの座標（px・高さ 720）での、年表の箱と中身（最初の時期の上端〜最後の説明の下端）、結論の帯の位置。
+  const measure = () =>
+    canvas.locator(".timeline").evaluate((tl) => {
+      const section = tl.closest("section")!.getBoundingClientRect();
+      const k = section.height / 720;
+      const y = (v: number) => (v - section.top) / k;
+      const box = tl.getBoundingClientRect();
+      const dates = Array.from(tl.querySelectorAll(".milestone-date")).map((el) => el.getBoundingClientRect().top);
+      const texts = Array.from(tl.querySelectorAll(".milestone > p:last-child")).map((el) => el.getBoundingClientRect().bottom);
+      const band = tl.nextElementSibling!.getBoundingClientRect();
+      return {
+        boxTop: y(box.top),
+        boxBottom: y(box.bottom),
+        contentTop: y(Math.min(...dates)),
+        contentBottom: y(Math.max(...texts)),
+        bandTop: y(band.top),
+        bandBottom: y(band.bottom),
+      };
+    });
+  await expect(canvas.locator(".lead")).toHaveCount(1, { timeout: 20_000 });
+  const filled = await measure();
+  // 帯は下へ送られ、帯の下に大きな空きが残らない（中身の高さで止めると帯の下端は 562px で、下に 158px が空いた）。
+  expect(filled.bandBottom).toBeGreaterThan(600);
+  // 年表の中身は箱の中ほどにある（上下の空きの差が 2px 以内）。帯との間は 48px のまま。
+  expect(Math.abs(filled.contentTop - filled.boxTop - (filled.boxBottom - filled.contentBottom))).toBeLessThanOrEqual(2);
+  expect(filled.contentTop - filled.boxTop).toBeGreaterThan(20);
+  expect(Math.abs(filled.bandTop - filled.boxBottom - 48)).toBeLessThanOrEqual(1);
+  // 帯の後ろに本文が続くなら、年表は中身の高さのまま（帯の後ろの本文の場所を奪わない）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".takeaway + p")).toHaveCount(1, { timeout: 20_000 });
+  const plain = await measure();
+  expect(plain.boxBottom - plain.contentBottom).toBeLessThanOrEqual(2);
+  expect(Math.abs(plain.bandTop - plain.boxBottom - 48)).toBeLessThanOrEqual(1);
+  // 帯の後ろが注記だけなら広げる。帯は注記に重ならない（注記のあるスライドは下の余白が広い）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.locator(".footnote")).toHaveCount(1, { timeout: 20_000 });
+  const noted = await measure();
+  const footnoteTop = await canvas.locator(".footnote").evaluate((el) => {
+    const section = el.closest("section")!.getBoundingClientRect();
+    return (el.getBoundingClientRect().top - section.top) / (section.height / 720);
+  });
+  expect(noted.bandBottom).toBeGreaterThan(560);
+  expect(noted.bandBottom).toBeLessThan(footnoteTop);
+  expect(Math.abs(noted.contentTop - noted.boxTop - (noted.boxBottom - noted.contentBottom))).toBeLessThanOrEqual(2);
+});
+
 test("予定だけのタイムラインは時期と点を差し色にして線を実線で引き、結論の帯とは 48px 離す", async ({ page }) => {
   const milestone = (date: string, title: string, cls = "") =>
     `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
@@ -1338,9 +1394,11 @@ test("行の少ない工程表は、本文の最後か結論の帯の前なら�
         const k = s.height / 720;
         return { top: (r.top - s.top) / k, bottom: (r.bottom - s.top) / k };
       });
-  /// n 番目のスライドを開き、行が count 個そろってから測る。
-  const open = async (n: number, count: number) => {
+  /// n 番目のスライドを開き、見出しが変わって行が count 個そろってから測る（行の数が同じスライドが続くと、
+  /// 行の数だけを待っては切り替わる前のスライドを測る）。
+  const open = async (n: number, count: number, title: string) => {
     await filmstrip.nth(n).click();
+    await expect(canvas.locator("h2")).toHaveText(title, { timeout: 20_000 });
     await expect(rows).toHaveCount(count, { timeout: 20_000 });
     return measure();
   };
@@ -1359,17 +1417,17 @@ test("行の少ない工程表は、本文の最後か結論の帯の前なら�
   expect(band.bottom).toBeGreaterThan(560);
   expect(band.bottom).toBeLessThanOrEqual(720 - 72);
   // 2 行だけ・目盛りの無い 3 行・目盛りと 5 行でも、行は同じ 90px ほどまでに広げる（目盛りの行は数えない）。
-  widened(await open(1, 2));
-  widened(await open(2, 3));
-  widened(await open(3, 5));
+  widened(await open(1, 2, "2 つの工程"));
+  widened(await open(2, 3, "目盛りなしの 3 つ"));
+  widened(await open(3, 5, "5 つの工程"));
   // 工程名が折り返して残りが足りないときは、行を中身より低くしない（隣の行に字が重ならない）。
-  for (const { height, over } of await open(4, 3)) {
+  for (const { height, over } of await open(4, 3, "長い工程名")) {
     expect(height).toBeGreaterThan(100);
     expect(over).toBeLessThanOrEqual(1);
   }
   // 6 行の工程表は、目盛りの有無に関わらず従来の高さ（56px）のまま。
-  for (const { height } of await open(5, 6)) expect(height).toBeLessThan(60);
-  for (const { height } of await open(6, 6)) expect(height).toBeLessThan(60);
+  for (const { height } of await open(5, 6, "6 つの工程")) expect(height).toBeLessThan(60);
+  for (const { height } of await open(6, 6, "目盛りなしの 6 つ")) expect(height).toBeLessThan(60);
 });
 
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
