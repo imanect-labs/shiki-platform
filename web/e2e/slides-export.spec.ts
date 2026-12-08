@@ -1075,6 +1075,61 @@ test("中央寄せのスライドに置いたカード・図は、潰れず読�
   expect(bars[1]).toBeGreaterThan(100);
 });
 
+test("色面のカードを「card card-accent」と重ねて書いても、色面のカードと同じに描く（淡い縁が残らず、数値が地に溶けない）", async ({ page }) => {
+  const bars = (cls: string) =>
+    `<section class="layout-content"><h2>決めてほしいこと</h2><div class="cols">` +
+    `<div class="${cls}"><p class="heading-bar">承認事項 1</p><h3>監視の外部委託</h3><p>年間 1,500 万円。</p></div>` +
+    `<div class="card"><p class="heading-bar">承認事項 2</p><h3>通知の範囲</h3><p>52 社か 9 社か。</p></div></div></section>`;
+  const message = (cls: string) =>
+    `<section class="layout-message"><p class="statement">持ち出しは確認されなかった</p><div class="cols">` +
+    `<div class="${cls}"><p class="stat-value">0<span class="unit">件</span></p><p class="stat-label">確認された持ち出し</p></div>` +
+    `<div class="${cls}"><h3>次に決めること</h3><p class="lead">通知の範囲</p><p>52 社か 9 社か。</p></div></div></section>`;
+  await openDeck(page, "card-accent-both", [bars("card card-accent"), bars("card-accent"), message("card card-accent"), message("card-accent")]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 色面のカードごとの地・縁・高さ・幅と、中の見出し・リード・本文・数値の色。見出し帯があれば、カードの上端からの帯の位置も。
+  const look = () =>
+    canvas.locator("section .cols > .card-accent").evaluateAll((cards) =>
+      cards.map((el) => {
+        const color = (selector: string) => {
+          const e = el.querySelector(selector);
+          return e ? getComputedStyle(e).color : null;
+        };
+        const c = getComputedStyle(el);
+        const box = el.getBoundingClientRect();
+        const bar = el.querySelector(".heading-bar");
+        return {
+          bg: c.backgroundColor,
+          border: `${c.borderTopWidth} ${c.borderTopStyle}`,
+          height: Math.round(box.height),
+          width: Math.round(box.width),
+          h3: color("h3"),
+          lead: color(".lead"),
+          p: color("p:not([class])"),
+          stat: color(".stat-value"),
+          barTop: bar ? bar.getBoundingClientRect().top - box.top : null,
+        };
+      }),
+    );
+  /// n 番目のスライドを開き、そのスライドだけにある書き方のカードが現れてから測る。
+  const open = async (n: number, only: string, count: number) => {
+    await filmstrip.nth(n).click();
+    await expect(canvas.locator(only)).toHaveCount(count, { timeout: 20_000 });
+    return look();
+  };
+  // 見出し帯の段組: 淡いカードの縁が残らず（帯が縁の分だけ下がって、隣の淡いカードの帯と 1px ずれていた）、色面のカードと同じ。
+  await expect(canvas.locator(".layout-content .card.card-accent")).toHaveCount(1, { timeout: 20_000 });
+  const [both] = await look();
+  expect(both.border).toBe("0px none");
+  expect(both.barTop).toBe(0);
+  expect([both]).toEqual(await open(1, ".layout-content .card-accent:not(.card)", 1));
+  // 色面のスライドの段組: 淡いカードの文字色が当たって、数値が色面のカードの地と同じ差し色で消え、リード・本文の色も変わっていた。
+  const bothMessage = await open(2, ".layout-message .card.card-accent", 2);
+  expect(bothMessage[0].width).toBeGreaterThan(300);
+  expect(bothMessage[0].stat).not.toBe(bothMessage[0].bg);
+  expect(bothMessage).toEqual(await open(3, ".layout-message .card-accent:not(.card)", 2));
+});
+
 test("折れ線グラフは線と点だけを画像にし、値・項目名は編集できる文字のまま pptx に入る", async ({ page }) => {
   const col = (value: string, h: number, label: string, dim = true) =>
     `<div class="line-col${dim ? " dim" : ""}"><p class="line-value">${value}<span class="unit">万人</span></p>` +
