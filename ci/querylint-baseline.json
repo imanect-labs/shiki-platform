@@ -4545,13 +4545,6 @@
       "fingerprint": "d9108a2a2fc84386"
     },
     {
-      "path": "crates/storage/src/service/shared_list.rs",
-      "scope": "",
-      "rule": "injection/format-sql",
-      "table": "",
-      "fingerprint": "src:d47b3128839d93f1"
-    },
-    {
       "path": "crates/storage/src/service/trash.rs",
       "scope": "",
       "rule": "injection/format-sql",

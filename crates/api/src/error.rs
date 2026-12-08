@@ -363,6 +363,22 @@ impl From<app_platform::AppPlatformError> for ApiError {
                     ..ConflictBody::new(ConflictCode::Yanked)
                 }))
             }
+            // ストアの導入申請（#1482）: 組織にもう入っている・申請がもう決まっている。
+            E::Conflict(msg)
+                if msg == app_platform::ALREADY_INSTALLED
+                    || msg == app_platform::ALREADY_DECIDED =>
+            {
+                use crate::error_body::{to_body, ConflictBody, ConflictCode};
+                let code = if msg == app_platform::ALREADY_INSTALLED {
+                    ConflictCode::AlreadyInstalled
+                } else {
+                    ConflictCode::AlreadyDecided
+                };
+                ApiError::ConflictJson(to_body(&ConflictBody {
+                    message: Some(msg),
+                    ..ConflictBody::new(code)
+                }))
+            }
             E::Conflict(_) => ApiError::Conflict,
             E::Internal(msg) => ApiError::Internal(format!("app-platform: {msg}")),
         }
@@ -533,6 +549,17 @@ mod tests {
         )))
         .await;
         assert_eq!(body["code"], "installed_in_other_org", "{body}");
+        let (_, body) = body_json(ApiError::from(E::Conflict(
+            app_platform::ALREADY_INSTALLED.into(),
+        )))
+        .await;
+        assert_eq!(body["code"], "already_installed", "{body}");
+        let (_, body) = body_json(ApiError::from(E::Conflict(
+            app_platform::ALREADY_DECIDED.into(),
+        )))
+        .await;
+        assert_eq!(body["code"], "already_decided", "{body}");
+        assert_eq!(body["message"], app_platform::ALREADY_DECIDED, "{body}");
         let (status, body) = body_json(ApiError::from(E::Conflict(
             "テーブル名 'x' は既に存在します".into(),
         )))

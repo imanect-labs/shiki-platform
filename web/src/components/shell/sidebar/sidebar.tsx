@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { BrandLogo } from "../brand-logo";
 import { useSidebar } from "./sidebar-context";
-import { SidebarNav } from "./sidebar-nav";
+import { DesktopTiles, DesktopTop, SidebarNav } from "./sidebar-nav";
 import { SidebarChatHistory } from "./sidebar-chat-history";
 import { SidebarAccount } from "./sidebar-account";
 import { SidebarResizer } from "./sidebar-resizer";
@@ -39,6 +39,7 @@ export function SidebarContent({
   mobile?: boolean;
 }) {
   const { toggleCollapsed, setMobileOpen } = useSidebar();
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
 
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
@@ -94,19 +95,42 @@ export function SidebarContent({
         </div>
       )}
 
-      {/* 上部固定ナビ（新しいチャット＋検索＋メインナビ） */}
-      <div className="shrink-0">
-        <SidebarNav collapsed={collapsed} mobile={mobile} onNavigate={onNavigate} />
-      </div>
+      {!mobile && !collapsed ? (
+        <>
+          {/* PC の展開時: 上端に固定するのは「新しいチャット」とベルだけ。ナビのタイル・ストア・履歴は
+              1 つの領域としてスクロールする（履歴に使える縦幅を広げる・#1482）。 */}
+          <div className="shrink-0 pb-2">
+            <DesktopTop onNavigate={onNavigate} />
+          </div>
+          <div
+            ref={scrollRef}
+            data-testid="sidebar-scroll"
+            className="scrollbar-subtle min-h-0 flex-1 overflow-y-auto overscroll-y-contain pt-1"
+          >
+            <DesktopTiles onNavigate={onNavigate} />
+            <div className="px-2.5 pt-3" aria-hidden>
+              <div className="rule-soft shiki-dash-x h-1.5" />
+            </div>
+            <SidebarChatHistory collapsed={false} onNavigate={onNavigate} scrollRef={scrollRef} />
+          </div>
+        </>
+      ) : (
+        <>
+          {/* 上部固定ナビ（スマホのドロワ・レール） */}
+          <div className="shrink-0">
+            <SidebarNav collapsed={collapsed} mobile={mobile} onNavigate={onNavigate} />
+          </div>
 
-      {/* ナビと履歴の間を荒い破線で区切る（和のシグネチャ・rule-soft で控えめに）。 */}
-      <div className={cn("shrink-0 pt-3", mobile ? "px-4" : "px-2.5")} aria-hidden>
-        <div className="rule-soft shiki-dash-x h-1.5" />
-      </div>
+          {/* ナビと履歴の間を荒い破線で区切る（和のシグネチャ・rule-soft で控えめに）。 */}
+          <div className={cn("shrink-0 pt-3", mobile ? "px-4" : "px-2.5")} aria-hidden>
+            <div className="rule-soft shiki-dash-x h-1.5" />
+          </div>
 
-      {/* 中段: チャット履歴（見出し「履歴」と種類フィルタを含む） */}
-      {collapsed ? <div className="h-1" /> : null}
-      <SidebarChatHistory collapsed={collapsed} mobile={mobile} onNavigate={onNavigate} />
+          {/* 中段: チャット履歴（見出し「履歴」と種類フィルタを含む） */}
+          {collapsed ? <div className="h-1" /> : null}
+          <SidebarChatHistory collapsed={collapsed} mobile={mobile} onNavigate={onNavigate} />
+        </>
+      )}
 
       {/* 最下部: アカウント（上端は荒い破線で区切る） */}
       <div className="shrink-0 shiki-dash-top">
