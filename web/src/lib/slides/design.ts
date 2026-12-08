@@ -858,7 +858,9 @@ ${columnSteps} h3 { font-size: 24px; margin-bottom: 6px; }
 ${columnSteps} p:not(.step-num) { font-size: 18px; line-height: 1.6; }
 ${r} .step { display: flex; gap: 24px; align-items: flex-start; }
 ${r} .steps.row .step { flex-direction: column; gap: 16px; }
-${r} .step p { margin: 0; color: var(--slide-muted); font-size: 16px; }
+/* 段の文は段組（cols）の箱の文と同じく色を指定せず、本文の色を継ぐ（補助色だと、見出しと文の組が同じでも手順の箱だけ文が
+   薄く見えた）。色を書かないので、段の中の p.muted などのクラスの色はそのまま効く。 */
+${r} .step p { margin: 0; font-size: 16px; }
 ${r} .step .step-num {
   flex: none; width: 44px; height: 44px; border-radius: 22px; background: var(--slide-accent); color: var(--slide-accent-fg);
   font-size: 20px; font-weight: 800; line-height: 44px; text-align: center; margin: 0;
@@ -950,6 +952,10 @@ const CHART_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
 const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
 /// 列ごとの規則を作る表の列（数値の列の位置。先頭の列は行の見出しなので 2 列目から）。
 const TABLE_COLS = Array.from({ length: 7 }, (_, i) => i + 2);
+/// 表の見出しの行（thead の先頭の行、thead が無ければ tbody の先頭の行）のセルを、table:has() の中で選ぶ。
+const headCell = (sel: string) => `> thead > tr:first-child > ${sel}, > tbody:first-child > tr:first-child > ${sel}`;
+/// 表の本文の行のセルを、table:has() の中で選ぶ（thead が無い表は、見出しの行の分として tbody の先頭の行を除く）。
+const bodyCell = (sel: string) => `> thead + tbody > tr > ${sel}, > tbody:first-child > tr:not(:first-child) > ${sel}`;
 /// すぐ後ろに結論の帯が続く本文の部品。間に注記が 1 つあってもよい（注記は下端に絶対配置で置くので、見た目では部品のすぐ下が帯に
 /// なる）。詳細度は :has(+ .takeaway) と同じ (0,1,0) に保つ（:has() は引数のうち最も詳細なもので数えるので、2 つを 1 つの :has() に
 /// 並べると (0,2,0) になり、導入文の下の間などを決める規則に勝ってしまう）。fit.ts の bandAfter と同じ範囲。
@@ -1324,6 +1330,11 @@ ${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span 
 /* 内訳表。数値の列は右に揃え、合計行は直前の行の太い下罫と太字で区切る（地を塗ると、塗りの内側に字下げが要って
    項目の左端が合計行だけずれる。pptx の表は下罫しか写せないので、合計行の上罫ではなく直前の行の下罫で引く）。 */
 ${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* 見出しのセルに num が無く、本文に num の無い td がある列は、数値のセルも文と同じく左に寄せる（案ごとの比較表で、右寄せの
+   数値と左寄せの文が同じ列に混ざり、右端に寄った数値が隣の列の値に見えた）。セルの中身は見ないので、num の無い「—」が
+   1 つでもある列も左に寄る（見出しに num の付いた列は当たらない）。空のセルは数えない。列の番号を DOM の位置で数えるので、
+   行や列をまたぐセル（rowspan・colspan）のある表には当てない（またいだセルの後ろのセルが、隣の列のセルとして数えられる）。 */
+${TABLE_COLS.map((n) => `${r} table:not(:has([rowspan], [colspan])):has(${headCell(`:nth-child(${n}):not(.num)`)}):has(${bodyCell(`td:nth-child(${n}):not(.num, :empty)`)}) > :is(tbody, tfoot) > tr > td.num:nth-child(${n})`).join(",\n")} { text-align: left; }
 /* 項目と金額だけの内訳表は、項目の列を広く取る（既定の 26% では項目名が細かく折り返し、金額の列が空く）。
    列の幅を決める先頭の行（table-layout: fixed）が 3 セル以上の表は除く（年度の列を合計の行が colspan でまたぐと
    2 セルの行になり、項目の列が 68% に広がって年度の列が右端に詰まった）。 */
@@ -1331,11 +1342,11 @@ ${r} table:has(tr > :first-child + .num:last-child):not(:has(> thead > tr:first-
 /* 値の列に文の列が混ざる表は、途中の数値の列を狭く取る（残りの列と等分すると、右寄せの数値が項目名から離れて浮く）。
    見出しの行で値の列がすべて数値なら等分のままにする（途中の列だけを狭めると、最後の数値の列に残りの幅が寄り、
    年度の列の間が不揃いに空いた）。本文の行は見ない（区切りの行や空欄の「—」に num が無くても等分を崩さない）。 */
-${r} table:has(> thead > tr:first-child > :not(:first-child):not(.num), > tbody:first-child > tr:first-child > :not(:first-child):not(.num))
+${r} table:has(${headCell(":not(:first-child):not(.num)")})
   tr > .num:not(:first-child):not(:last-child) { width: 16%; }
 /* 右寄せの数値の列の後ろに文の列が続くときは、間を広げる（左右の余白だけの 32px では、数値が次の列の文の頭に付いて、
    後ろの文の一部に見えた）。列ごとに見出しの行で決める（本文の行の空欄の「—」などに num が無くても、列の左端をそろえる）。 */
-${TABLE_COLS.map((n) => `${r} table:has(> thead > tr:first-child > .num:nth-child(${n}) + :not(.num), > tbody:first-child > tr:first-child > .num:nth-child(${n}) + :not(.num)) tr > :nth-child(${n + 1}) { padding-left: 32px; }`).join("\n")}
+${TABLE_COLS.map((n) => `${r} table:has(${headCell(`.num:nth-child(${n}) + :not(.num)`)}) tr > :nth-child(${n + 1}) { padding-left: 32px; }`).join("\n")}
 /* 5 行以上の表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
 /* 6 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
