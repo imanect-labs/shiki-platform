@@ -223,13 +223,19 @@ function targetOf(el: Element): Element | null {
 
 /// 目標の線の字から、値として読む部分。括弧の中（「（前年比 110%）」など）を除いた最後の数字から後ろを、
 /// 数字の直前の通貨の記号ごと読む（「目標 6.0万」「FY2026 目標 6.0万」なら「6.0万」、「目標 ¥6.0万」なら「¥6.0万」）。
-/// 数字が無ければ null。
+/// 負の印（「▲」「△」と、字の頭か空白の直後にあって数字や通貨の記号に接するマイナス・ダッシュ）も含めて読み、値と
+/// して読めなくする（負の目標を正の高さに描かない）。語や数字に続くダッシュ（「5-6万」「5万-6万」の範囲、「目標-6万」の
+/// 区切り）は負の印にしない。数字が無ければ null。
 export function targetValue(label: string): string | null {
   const body = label
     .replace(/[（(][^）)]*[）)]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  const starts = [...body.matchAll(/[¥￥$＄€£]?[.．]?[0-9０-９][0-9０-９,，.．]*/g)];
+  const starts = [
+    ...body.matchAll(
+      /(?:[▲△] ?|(?<=^| )[-−－‐‑‒–—﹣])?(?:[¥￥$＄€£][-−－‐‑‒–—﹣]?)?[.．]?[0-9０-９][0-9０-９,，.．]*/g,
+    ),
+  ];
   const last = starts[starts.length - 1];
   return last?.index === undefined ? null : body.slice(last.index).trim();
 }

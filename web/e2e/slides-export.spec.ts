@@ -2965,6 +2965,26 @@ test("目標の線のある縦棒は、表で値を直す・割合を数値に�
   for (const [i, h] of [30, 80, 55].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
   await expect(target).toHaveClass(/\bh-100\b/);
 
+  // 負の目標（▲・マイナス）も値として読まない（負号を捨てて正の高さに描かない）。表は同じ注意を出し、
+  // 「棒を数値の比に合わせる」も押せず、棒と線は今のまま。
+  for (const negative of ["目標 ▲6.0万", "目標 -12万"]) {
+    await editLabel(negative);
+    await select(".chart-bar");
+    await figure.click();
+    await page.getByTestId("slide-figure-data").click();
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+    await select(".chart-bar");
+    await figure.click();
+    await expect(page.getByTestId("slide-figure-fit")).toBeDisabled();
+    await expect(page.getByTestId("slide-figure-fit-hint")).toBeVisible();
+    await page.keyboard.press("Escape");
+    for (const [i, h] of [30, 80, 55].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+    await expect(target).toHaveClass(/\bh-100\b/);
+  }
+
   // 折れ線に組み替える → 目標の線は外れ、点は棒だけの比（9・8・5.5 → 100・89・61）。
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-line-chart").click();
