@@ -527,10 +527,12 @@ ${r} h4 { font-size: 18px; font-weight: 700; line-height: 1.5; margin-bottom: 6p
 ${r} p { margin: 0 0 10px; }
 /* 本文の折り返しは文節の区切り（word-break: auto-phrase）に任せる。text-wrap: pretty を重ねると、
    最後の行を長くするために文節の途中（「問い｜合わせ」）で折ってしまう。
-   リード文は行の長さをそろえ、最後の行に文節が 1 つだけ残らないようにする（balance は文節の区切りを守る）。 */
+   リード文と箇条は行の長さをそろえ、最後の行に文節が 1 つだけ残らないようにする（balance は文節の区切りを守り、行の数も
+   増やさないので fit.ts の見積もりは変わらない）。箇条は 2 行に折れるものが多く、「〜すること」の「こと」だけが次の行に
+   残っていた。 */
 ${r} .lead { text-wrap: balance; }
 ${r} ul, ${r} ol { margin: 0 0 10px; padding-left: 1.3em; }
-${r} li { margin: 0 0 6px; padding-left: 0.2em; }
+${r} li { margin: 0 0 6px; padding-left: 0.2em; text-wrap: balance; }
 ${r} li::marker { color: var(--slide-accent); font-weight: 700; }
 ${r} a { color: var(--slide-accent); text-decoration: underline; text-underline-offset: 0.15em; }
 ${r} strong, ${r} b { font-weight: 700; color: var(--slide-heading); }

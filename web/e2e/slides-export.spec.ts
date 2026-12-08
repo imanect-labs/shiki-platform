@@ -1930,6 +1930,72 @@ test("和文の本文は文節の途中で折らず、リード文は最後の�
   expect(para).not.toContain("<a:br/>");
 });
 
+test("箇条は 2 行に折れても最後の行に文節が 1 つだけ残らず、pptx では項目ごとに 1 つの段落のまま PowerPoint に折り返させる", async ({ page }) => {
+  // 実 LLM の稟議デッキの決めてほしいこと（左右分割で字を上げた箇条）。「〜すること」の「こと」だけが次の行に残っていた。
+  const items = [
+    "年間費用を1,800万円から2,100万円へ増額すること",
+    "新入社員60名を対象に、メンター制度を2027年4月に開始すること",
+    "刷新した研修を2027年4月入社から実施すること",
+  ];
+  // 半角空白の所で折れる英語の箇条と、2 行に折れる目次の章名も書き出す（2・3 枚目）。
+  const english = [
+    "Migrate customer onboarding to the new Salesforce workflow by April",
+    "Retire the legacy ticket queue after the pilot",
+    "Train every regional team lead in May",
+  ];
+  const split = (list: string[]) =>
+    `<section class="layout-split"><div class="panel"><p class="eyebrow">ご承認事項</p><h2>増額300万円とメンター制度の開始</h2></div><div><h3>今回決めていただきたいこと</h3><ul>${list.map((x) => `<li>${x}</li>`).join("")}</ul></div></section>`;
+  const chapter = "既存システムの課題と段階的な移行方針の整理";
+  await openDeck(page, "wrap-list", [
+    split(items),
+    split(english),
+    `<section class="layout-content"><h2>論点</h2><div class="cols"><div><h3>章立て</h3><ol class="agenda"><li><span class="agenda-num">01</span>${chapter}</li></ol></div><div><h3>要点</h3><p>説明</p></div></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("li")).toHaveCount(3, { timeout: 20_000 });
+  const lines = (el: Element) => {
+    // 1 字ずつの位置から行に分ける。
+    const text = el.firstChild as Text;
+    const range = el.ownerDocument.createRange();
+    const out: { text: string; width: number }[] = [];
+    let top: number | null = null;
+    for (let i = 0; i < text.length; i++) {
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const r = range.getClientRects()[0];
+      if (top === null || Math.abs(r.top - top) > 2) out.push({ text: "", width: 0 });
+      top = r.top;
+      const line = out[out.length - 1];
+      line.text += text.data[i];
+      line.width += r.width;
+    }
+    return out;
+  };
+  // 字を上げた箇条が 2 行に折れる大きさで描かれている（1 行に収まると折り返しを確かめられない）。
+  expect(await canvas.locator("li").first().evaluate((el) => getComputedStyle(el).fontSize)).toBe("26px");
+  for (const i of [0, 1, 2]) {
+    const ls = await canvas.locator("li").nth(i).evaluate(lines);
+    expect(ls.length, items[i]).toBe(2);
+    // 最後の行が最初の行の半分より短くならない（行の長さをそろえ、「こと」だけを残さない）。
+    expect(ls[1].width, `${items[i]}: ${ls.map((l) => l.text).join(" / ")}`).toBeGreaterThan(ls[0].width * 0.5);
+  }
+
+  // pptx では、箇条は画面の行で改行を固定せず、項目ごとに 1 つの段落のまま PowerPoint に折り返させる（字幅の違いで行が
+  // 割れ直して箱からあふれない）。
+  const xmls = await exportSlideXmls(page);
+  const shape = (xml: string, text: string) => {
+    const sp = xml.split("</p:sp>").find((s) => s.includes(text));
+    expect(sp, text).toBeDefined();
+    expect(sp, text).not.toContain("<a:br/>");
+    return (sp ?? "").split("</a:p>").map((p) => p.replace(/<[^>]+>/g, "")).filter((t) => t.length > 0);
+  };
+  expect(shape(xmls[0], "メンター制度を")).toEqual(items);
+  // 折れ目の空白を落とさない（「the new」が「thenew」にならない）。
+  expect(shape(xmls[1], "Salesforce")).toEqual(english);
+  // 目次の章名も画面の行で改行を固定しない。
+  expect(shape(xmls[2], chapter).join("")).toContain(chapter);
+});
+
 test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない（続く帯は区切りを見せる）", async ({ page }) => {
   const row = (label: string, bar: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${bar}</div>`;
   await openDeck(page, "gantt-cols", [
