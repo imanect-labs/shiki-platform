@@ -251,7 +251,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "見出し帯の段",
-        r#"<section class="layout-content"><p class="eyebrow">02 解決の方針</p><h2>3つの柱で業務を支える</h2><p class="lead">散らばった情報を集め、定型の作業を任せ、人は判断に集中する。この順で1年かけて整えます。</p><div class="cols"><div><p class="heading-bar">集める</p><p>部署ごとの文書とデータを一か所に集め、同じ検索で探せるようにします。</p><ul><li>対象は12システム</li><li>探す時間を1日40分短縮</li></ul></div><div><p class="heading-bar">任せる</p><p>集計や転記のような定型の作業をAIに任せ、担当者は確認だけにします。</p><ul><li>月次の集計を自動化</li><li>転記の誤りをゼロに</li></ul></div><div><p class="heading-bar">決める</p><p>根拠の資料を揃えて論点を整理し、会議では決めることに時間を使います。</p><ul><li>資料の準備を半日から1時間へ</li><li>会議の回数を3割削減</li></ul></div></div><p class="takeaway">集めて任せた分だけ、人は決めることに時間を使える。</p></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">02 解決の方針</p><h2>3つの柱で業務を支える</h2><p class="lead">いまの業務システムは置き換えず、その上に重ねて使います。左から順に、1年かけて整えます。</p><div class="cols"><div><p class="heading-bar">集める</p><p>部署ごとの文書とデータを一か所に集め、同じ検索で探せるようにします。</p><ul><li>対象は12システム</li><li>探す時間を1日40分短縮</li></ul></div><div><p class="heading-bar">任せる</p><p>集計や転記のような定型の作業をAIに任せ、担当者は確認だけにします。</p><ul><li>月次の集計を自動化</li><li>転記の誤りをゼロに</li></ul></div><div><p class="heading-bar">決める</p><p>根拠の資料を揃えて論点を整理し、会議では決めることに時間を使います。</p><ul><li>資料の準備を半日から1時間へ</li><li>会議の回数を3割削減</li></ul></div></div><p class="takeaway">集めて任せた分だけ、人は決めることに時間を使える。</p></section>"#,
     ),
     (
         "小見出しと説明",
@@ -263,7 +263,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "数値",
-        r#"<section class="layout-content"><p class="eyebrow">02 今期の成果</p><h2>満足度を保ったまま処理を3倍速くした</h2><p class="lead">問い合わせの一次回答をAIに任せ、担当者は判断の要る案件に集中できるようになった。</p><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>年2回の調査・回答1,200件</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>前年比・1件あたりの平均</p></div></div><p class="takeaway">満足度を保ったまま、処理を3倍速くできた。</p></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">02 今期の成果</p><h2>満足度を保ったまま処理を3倍速くした</h2><p class="lead">問い合わせの一次回答をAIに任せ、担当者は判断の要る案件に集中できるようになった。</p><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>年2回の調査・回答1,200件</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>前年比・1件あたりの平均</p></div></div><p class="takeaway">次期はAIの一次回答を全窓口に広げる。</p></section>"#,
     ),
     (
         "ステップ",
@@ -342,13 +342,13 @@ pub fn design_guidance() -> &'static str {
             let _ = write!(s, "[{label}] {html}");
         }
         s.push_str(
-            " 【構成の指針】表紙（layout-title）で始め、lead に提出先・作成者・日付を書く。章を 2 つ以上立てられるなら（9 枚以上が目安）、次に目次（agenda）を置く。目次に書いた各章の最初には \
+            " 【構成の指針】表紙（layout-title）で始め、lead に提出先・作成者・日付のうち分かっているものを書く（分からないものは書かず、「未記入」「〇〇」のような埋め草を置かない）。章を 2 つ以上立てられるなら（9 枚以上が目安）、次に目次（agenda）を置く。目次に書いた各章の最初には \
              layout-section を必ず 1 枚置き（section-num と h1 は目次の番号・章名と同じにする）。\
              依頼に挙がった項目はすべて本文スライドで扱う。表紙・目次・章扉・締めも枚数に数え、本文が足りなくなるなら章の数を減らす\
              （1 章に本文を 2 枚以上入れる。10 枚なら 2 章が目安）。章が 1 つにしかならない（8 枚以下など）なら、目次と章扉は置かずに本文へ進む\
              （1 項目の目次と、その章扉は何も伝えない）。最後は layout-center で締める（章扉と締めは色面になり、デッキの緩急をつくる）。\
              ミッションや結論は statement で大きく言い切り、並列の柱や事業は heading-bar の段で並べる。\
-             本文スライドは読むだけで伝わる資料にする: 見出しの直後に lead で 1〜2 文（40〜90 字）の説明を置き、\
+             本文スライドは読むだけで伝わる資料にする: 見出しの直後に lead で 1〜2 文（40〜90 字）の説明を置き（見出しの言い換えや、下に並べる部品の要約にしない。見出しの根拠・前提・範囲など、本文に無いことを書く）、\
              並べる段・カードにも要点の 1 文と、それを裏づける数値か具体例を書く（見出しと単語だけのスライドにしない）。\
              並列の論点は cols の各段に h3 と 2〜3 行の p を 1〜2 組ずつ置く（2 列×2 組まで）。手順（steps）の各段の p も 1〜2 文で何をするかと目安の期間を書く。\
              カード・heading-bar の段・数値・グラフ・手順を並べた本文スライドは、最後に takeaway を 1 つ置き、並べたものから言える示唆か次の行動を\
@@ -366,7 +366,7 @@ pub fn design_guidance() -> &'static str {
              結論を 1 文・30 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
              以内で 1 列目を行の見出し（項目名）にする。【分量】スライドは 1280×720 で、はみ出した分は切れる。\
              見出しと lead の下に置く部品の段は 1 つにする（カードの行の下に見出し帯の段や表を重ねない。載り切らなければスライドを分ける）。\
-             stat-value は数字と unit だけ（「約」「最大」などは stat-label へ）で、数字は 4 桁以内に収まる単位を選ぶ。\
+             stat-value は数字と unit だけ（「約」「最大」などは stat-label へ）で、数字は 4 桁以内に収まる単位を選ぶ。数値のカードの stat-label の後ろの p には、比べる基準（前年比・目標・業界の水準）か内訳・期間を書き、stat-label の言い換えや定義は書かない（書くことが無ければ p を置かない）。\
              unit は 2 字以内にし（拠点・カ月のような 2 字の単位は略さずそのまま書く）、「/年」のような期間は stat-label に書く。unit は stat-label の量に合わせる（平均年齢なら 歳・在籍年数なら 年・拠点数なら 拠点）。stat-value には必ず unit を付ける（件・社・名・% など）。\
              合計・差・倍率・回収期間など数値どうしの関係を書くときは、書く前に検算して本文の数値と合わせる。金額の単位は 1 つのデッキで万円・億円のどちらかにそろえ、「百」「千」だけの単位は使わない。\
              「仮置き」「TBD」のような作業用の言葉はスライドに書かない。\

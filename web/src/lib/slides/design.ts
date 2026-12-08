@@ -445,6 +445,16 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const columnSteps = `${r}[data-fit="1"] .layout-content > .steps:not(.row)${beforeTakeaway}`;
   // 見出しで始まる地の無い段だけの段組か（カード・見出し帯・図の段や、段でない子を含まない）。
   const headedCols = ":has(> div > h3:first-child):not(:has(> :not(div), > .card, > .card-accent, > .grow, > div > :first-child:not(h3)))";
+  // 見出しで始まる段だけの段組を箱にする組み（本文の最後か、後ろに結論の帯だけが続く。fit.ts の contentColsFit）。
+  const colsBox = [
+    `${r}[data-fit="1"] .layout-content > .cols${headedCols}${bodyLast}`,
+    `${r}[data-fit="1"] .layout-content > .cols${headedCols}:has(+ .takeaway)${beforeTakeaway}`,
+  ];
+  // カードか見出し帯の箱だけを並べた段組で、本文の最後か後ろに結論の帯だけが続くもの（段がもとから箱なので、
+  // 伸ばしても文の幅は変わらず、見積もり無しで伸ばせる）。`:has()` は入れ子にできないので、見出し帯で始まらない地の無い段を別に除く。
+  // 画像・整形済みテキストのあるスライドは除く（それらは縮められるので、段を伸ばした分だけ画像や文が削られた）。
+  const boxedColsBase = `${r} .layout-content:not(:has(> img, > pre)) > .cols:not(:has(> :not(.card, .card-accent, div), > div:not(.card, .card-accent) > :first-child:not(.heading-bar)))`;
+  const boxedCols = [`${boxedColsBase}${bodyLast}`, `${boxedColsBase}:has(+ .takeaway)${beforeTakeaway}`];
   // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
   // 地を指定したスライドは色面にならないので、本文の表のままにする。
   const heroTable = bgOverride
@@ -664,12 +674,24 @@ ${r} .cols > .grow { flex: 2 1 0; }
 /* 見出しで始まる段だけの段組が本文の最後なら、段を淡い地の箱にし、横並びの手順と同じく 340px を目安の高さにする
    （上に詰めると、段の文が短いスライドで下半分が空いた）。残りが少なければ中身の高さまで縮める。箱の余白の分だけ文の幅が
    狭まって行が増えるので、箱にしても下端に収まると見積もれたとき（fit.ts の contentColsFit が data-fit="1"）だけ箱にする。
-   結論の帯が続くときは箱にしない（箱の分だけ帯が下端に押し出される）。角は丸めない（上罫が角で曲がり、pptx の四角い
+   結論の帯が続くときも、帯まで含めて下端に収まると見積もれたときは箱にする（箱は残りの高さまで縮む）。角は丸めない（上罫が角で曲がり、pptx の四角い
    塗りとも合わない）。投影で地の色が飛んでも段の輪郭が残るよう、手順の箱と同じく細い罫で囲む。 */
-${r}[data-fit="1"] .layout-content > .cols${headedCols}${bodyLast} { flex: 0 1 340px; }
-${r}[data-fit="1"] .layout-content > .cols${headedCols}${bodyLast} > div {
+${colsBox.join(", ")} { flex: 0 1 340px; }
+${colsBox.map((sel) => `${sel} > div`).join(", ")} {
   padding: 24px 24px 20px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-top: 3px solid var(--slide-accent);
 }
+/* カード・見出し帯の箱だけの段組も、本文の最後か結論の帯だけが続くなら 340px を目安の高さにする（中身の高さで止めると、
+   数値のカードや見出し帯の段の下、結論の帯の下が 100px 余り空いた）。残りが少なければ中身の高さまで縮む。
+   数値のカードは、伸びた分を札の下と、表示で最後に来るもの（数値の後ろの説明の最後、説明が無ければ数値）の下に等しく分け、
+   数値をカードの中ほどに置く（下に寄せたままだと札との間だけが空いた）。札の行数がカードごとに違うと、数値の高さは
+   その差の半分だけずれる（下に寄せる組みでは揃っていた）。札が折り返すのは幅の狭い 4 枚並びの長い札に限られるので、中ほどに置く方を取る。 */
+${boxedCols.join(", ")} { flex: 0 1 340px; }
+${boxedCols
+  .flatMap((sel) => [
+    `${sel} > :has(> .stat-value) > .stat-value ~ :not(.stat-label):not(:has(~ :not(.stat-label)))`,
+    `${sel} > :has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label))) > .stat-value`,
+  ])
+  .join(", ")} { margin-bottom: auto; }
 
 /* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
