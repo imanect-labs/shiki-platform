@@ -934,6 +934,14 @@ const ganttEnds = (end: number) =>
   );
 /// 縦棒の 100% の高さ（px）。
 const CHART_BAR_MAX = 240;
+/// 残りの高さを使う縦棒の、100% の棒の高さの上限（px）。
+const CHART_FILL_MAX = 320;
+/// 縦棒の、棒の外の高さ（値の行 22px×1.2＋棒との間 8px、ラベル 16px×1.5 の行＋上の余白 10px＋軸 2px。px）。
+/// 残りの高さから棒の高さを決めるときはラベル 4 行の分を除き、グラフの高さの下限にはラベル 1 行の分を足す。
+const CHART_FRAME = 144;
+const CHART_FRAME_MIN = 71;
+/// 棒が 2 本の縦棒の、列の幅（px）。
+const CHART_PAIR_COL = 360;
 /// 構成比の刻み（1% 刻み。p-N は割合、at-N は始まりの位置）。
 const SHARE_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
 /// ドーナツの直径・凡例の幅・その間（px）。
@@ -976,6 +984,10 @@ function chartCss(r: string, bodyLast: string, beforeTakeaway: string): string {
   const ganttFill = [`${r} .layout-content > .gantt${bodyLast}`, `${r} .layout-content > .gantt:has(+ .takeaway)${beforeTakeaway}`].map(
     (g) => `${g}:not(:has(> :nth-child(7))):not(:has(> :nth-child(6)):not(:has(> .gantt-scale)))`,
   );
+  // 残りの高さを使う縦棒（本文の最後で、前に見出し・小見出し・リード文しか無い）。前に画像やコードがあると、
+  // それらが縮んでグラフに高さを譲れなくなる（グラフの高さの下限を決め打ちにするため）。
+  const textAbove = ":not(:not(.eyebrow, h2, h3, .lead) ~ .chart)";
+  const chartFill = `${r} .layout-content > .chart${bodyLast}${textAbove}`;
   return `
 /* 縦棒（推移）。各列は 値・棒・ラベル の順で、ラベルの上罫が軸になる。ラベルの段は全列で共有し
    （subgrid）、1 列だけラベルが 2 行に折り返しても軸と棒の下端は揃ったままにする。値は棒の真上に置く
@@ -1061,6 +1073,25 @@ ${r} .line-col.dim > .line-dot::after { background: transparent; }
 ${r} .line-col.dim > .line-value { color: var(--slide-muted); }
 /* 見出しの下にリード文があるときは棒を低くし、結論の帯と注記の分を残す（帯が下余白まで押し出されていた）。 */
 ${r} .layout-content > .lead ~ :is(.chart, .line-chart) { --chart-max: ${CHART_BAR_MAX - 48}px; }
+/* 本文の最後の縦棒は、残りの高さを使う（棒の高さを決め打ちにすると、グラフの下にスライドの 2 割ほどが
+   空いた）。グラフを高さのコンテナにして、値の行とラベル 4 行の分を除いた高さを 100% の棒にし、
+   ${CHART_FILL_MAX}px で止める。従来の高さ（${CHART_BAR_MAX}px、リード文があれば ${CHART_BAR_MAX - 48}px）より
+   低くはせず、残りが足りなければ従来と同じ高さで描く。図は上に寄せる（本文はどのスライドも見出しの下から
+   同じ間隔で始める）。結論の帯が続くものは変えない（帯が 2 行になると帯の下の余りは無く、伸ばすと帯が
+   注記に迫った）。 */
+${chartFill} {
+  flex: 1 1 0; container-type: size; min-height: ${CHART_BAR_MAX + CHART_FRAME_MIN}px;
+  grid-template-rows: auto auto; align-content: start;
+  --chart-max: clamp(${CHART_BAR_MAX}px, 100cqh - ${CHART_FRAME}px, ${CHART_FILL_MAX}px);
+}
+${r} .layout-content > .lead ~ .chart${bodyLast}${textAbove} {
+  min-height: ${CHART_BAR_MAX - 48 + CHART_FRAME_MIN}px;
+  --chart-max: clamp(${CHART_BAR_MAX - 48}px, 100cqh - ${CHART_FRAME}px, ${CHART_FILL_MAX}px);
+}
+/* 棒が 2 本の縦棒は、列を狭めて中央に寄せる（幅いっぱいに 2 等分すると、2 本の棒が両端に離れて立った）。
+   棒の太さは変えない（3 本以上のグラフと並べても太さがそろう）。段組みの中など本文の直下でないものは、
+   もともと列が狭いので変えない。 */
+${r} .layout-content > .chart:not(:has(> :nth-child(3))) { grid-auto-columns: minmax(0, ${CHART_PAIR_COL}px); justify-content: center; }
 /* 構成比（ドーナツ）。各項目は凡例の 1 行（色見本・項目名・値）で、項目の中の片（donut-slice）を左の円に
    重ねて描く。片は円と同じ大きさの輪で、始まりの位置（at-N・前の片の割合の合計）から割合（p-N）の分だけを
    塗る（どちらも 1% 刻み）。強調する項目はアクセント色、そうでない項目は灰色で、並びの順に一段ずつ淡くする
