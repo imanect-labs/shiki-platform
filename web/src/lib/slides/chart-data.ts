@@ -21,6 +21,8 @@ export type ChartKind = "chart" | "line-chart" | "hbars" | "donut";
 export interface ChartData {
   kind: ChartKind;
   rows: ChartRow[];
+  /// 縦棒の目標の線（p.chart-target）の字。線が無ければ無い（null も同じ）。
+  target?: string | null;
 }
 
 /// 行数の上限。縦棒は 1280px 幅に、横棒は本文の高さに収まる数に抑える。
@@ -60,6 +62,9 @@ export const CHART_PARTS = {
     prefix: "p",
   },
 } as const;
+
+/// 縦棒の目標の線のクラス（棒と同じ尺度の h-N で高さを持つ）。
+export const CHART_TARGET = "chart-target";
 
 /// 片の始まりの位置（前の片の割合の合計）のクラスの接頭辞（構成比だけ）。
 export const SHARE_START_PREFIX = "at";
@@ -155,6 +160,19 @@ export function sizesFor(kind: ChartKind, values: string[]): number[] | null {
   return kind === "donut" ? (sharesFor(values)?.share ?? null) : barsFor(values);
 }
 
+/// 各行の棒の長さと、縦棒の目標の線の高さ。目標の線があれば、棒と目標のうち最大を 100 にした同じ尺度で決める。
+/// 目標の値が読めないか単位が棒と揃わなければ、どちらも決めない（棒だけ組み直すと、線が古い尺度のまま残る）。
+export function scaleChart(
+  kind: ChartKind,
+  values: string[],
+  target: string | null | undefined,
+): { bars: number[] | null; target: number | null } {
+  if (kind !== "chart" || target == null) return { bars: sizesFor(kind, values), target: null };
+  const goal = targetValue(target);
+  const scaled = goal !== null ? barsFor([...values, goal]) : null;
+  return scaled ? { bars: scaled.slice(0, -1), target: scaled[scaled.length - 1] } : { bars: null, target: null };
+}
+
 /// グラフ要素の行を読む。グラフでない、行が多すぎる、上限を超える文字を持つ列があれば null。
 export function readChart(el: Element): ChartData | null {
   const kind = kindOf(el);
@@ -169,12 +187,15 @@ export function readChart(el: Element): ChartData | null {
     source: i,
   }));
   if (rows.some((r) => r.label.length > CHART_LABEL_MAX || r.value.length > CHART_VALUE_MAX)) return null;
-  return { kind, rows };
+  const target = kind === "chart" ? targetOf(el) : null;
+  if (target && text(target).length > CHART_LABEL_MAX) return null;
+  return target ? { kind, rows, target: text(target) } : { kind, rows };
 }
 
 /// 2 つの読み出し結果が同じか（表を開いてから、グラフが他で変わっていないかを確かめる）。
 export function sameChart(a: ChartData | null, b: ChartData | null): boolean {
   if (!a || !b || a.kind !== b.kind || a.rows.length !== b.rows.length) return false;
+  if ((a.target ?? null) !== (b.target ?? null)) return false;
   return a.rows.every(
     (r, i) => r.label === b.rows[i].label && r.value === b.rows[i].value && r.strong === b.rows[i].strong,
   );
@@ -195,6 +216,23 @@ function setValue(el: Element, value: string) {
 }
 
 /// 接頭辞付きの値クラスを 1 つに置き換える。value が null なら外す（構成比の最初の片の始まり 0 など）。
+/// 縦棒の目標の線（.chart の直下の p.chart-target）。
+function targetOf(el: Element): Element | null {
+  return Array.from(el.children).find((c) => c.classList.contains(CHART_TARGET)) ?? null;
+}
+
+/// 目標の線の字から、値として読む部分。括弧の中（「（前年比 110%）」など）を除いた最後の数字から後ろを読む
+/// （「目標 6.0万」「FY2026 目標 6.0万」なら「6.0万」）。数字が無ければ null。
+export function targetValue(label: string): string | null {
+  const body = label
+    .replace(/[（(][^）)]*[）)]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const starts = [...body.matchAll(/[.．]?[0-9０-９][0-9０-９,，.．]*/g)];
+  const last = starts[starts.length - 1];
+  return last?.index === undefined ? null : body.slice(last.index).trim();
+}
+
 function setBar(bar: Element, prefix: string, value: number | null) {
   for (const cls of Array.from(bar.classList)) {
     if (new RegExp(`^${prefix}-\\d{1,3}$`).test(cls)) bar.classList.remove(cls);
@@ -238,7 +276,11 @@ export function writeChart(el: Element, rows: ChartRow[]): boolean {
   const doc = el.ownerDocument;
   const old = items(el, kind);
   const values = kept.map((r) => r.value);
-  const bars = sizesFor(kind, values);
+  // 縦棒の目標の線は、棒と同じ尺度（棒と目標のうち最大を 100）で高さを決め直す。
+  const target = kind === "chart" ? targetOf(el) : null;
+  const scale = scaleChart(kind, values, target ? (target.textContent ?? "") : null);
+  const bars = scale.bars;
+  if (target && scale.target !== null) setBar(target, p.prefix, scale.target);
   const starts = kind === "donut" ? (sharesFor(values)?.start ?? null) : null;
   const used = new Set<number>();
   const built = kept.map((row, i) => {
@@ -299,5 +341,8 @@ export function parseChartData(value: unknown): ChartData | null {
   const d = value as Record<string, unknown>;
   if (!isKind(d.kind)) return null;
   const rows = parseChartRows(d.rows);
-  return rows ? { kind: d.kind, rows } : null;
+  if (!rows) return null;
+  if (d.target === undefined || d.target === null) return { kind: d.kind, rows };
+  if (d.kind !== "chart" || typeof d.target !== "string" || d.target.length > CHART_LABEL_MAX) return null;
+  return { kind: d.kind, rows, target: d.target };
 }
