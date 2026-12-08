@@ -1,10 +1,14 @@
+import { SANS, SERIF } from "./fonts";
+
 // 短い文を大きく見せる（左右分割の本文・メッセージと締めの言い切り・引用）。
 //
 // 字を固定量で大きくすると、従来ぎりぎり収まっていた長い文が下端を越えて黙って切れる。かといって
 // 描画して測ることもできない（閲覧・一覧・発表の枠はスクリプトの動かない砂箱で、親からは中を測れない）。
 // そこで、HTML の文字から行数を見積もり、大きくしても余裕を持って収まるときだけ一段・二段大きくする。
-// 見積もりは字の並びだけで決まる純粋な計算なので、どの描画面（閲覧・発表・一覧・エディタ・PDF・pptx）でも
+// 見積もり（slideFit）は字の並びだけで決まる純粋な計算なので、どの描画面（閲覧・発表・一覧・エディタ・PDF・pptx）でも
 // 同じ段になる。見積もりは常に多め（行は短く・字は広く）に取り、迷ったら大きくしない。
+// 長い数値を縮める段（statFit）は、字の幅をその端末の書体でも測る（書体で数字の幅が大きく違うため）。同じ端末の
+// 描画面どうしでは同じ段になるが、入っている書体の違う端末どうしでは段が変わりうる。
 
 /// 大きくする段（0 = 従来の大きさ）。描画面の地（slideCss の root）に data-fit として付ける。
 export type SlideFit = 0 | 1 | 2;
@@ -481,23 +485,59 @@ function statCharEm(code: number): number {
   return charWidth(code);
 }
 
-function statTextEm(text: string, tracking: number): number {
+/// 数値のカードの数値・単位の太さ（design.ts の font-weight と合わせる）。
+const STAT_WEIGHT = 600;
+
+let statCtx: CanvasRenderingContext2D | null | undefined;
+
+/// 描く環境の書体で測った字の幅（em・字間を含まない）。測れない環境（canvas の無い環境）では null。
+/// 数字の幅は書体で 1 割以上違う（入っている書体によっては、太字の数字が 0.7em ほどになる）。字の幅の表だけでは
+/// 見積もりが足りず単位の前で折れたので、測れる環境では測った幅と表の幅の大きい方を取る。見出しの書体はテーマで
+/// 変わるので、ゴシックと明朝の両方で測って大きい方を取る。同じ端末の描画面はどれも同じ書体で描くので、段もそろう。
+function measuredEm(doc: Document, text: string): number | null {
+  if (statCtx === undefined) {
+    try {
+      statCtx = doc.createElement("canvas").getContext("2d");
+    } catch {
+      statCtx = null;
+    }
+  }
+  if (!statCtx) return null;
   let em = 0;
-  // 空白の連なりは 1 字の空白として描かれる（前後の空白は描かれない）。
-  for (const ch of text.trim().replace(/\s+/g, " ")) em += statCharEm(ch.codePointAt(0) ?? 0) + tracking;
+  for (const stack of [SANS, SERIF]) {
+    statCtx.font = `${STAT_WEIGHT} 100px ${stack}`;
+    em = Math.max(em, statCtx.measureText(text).width / 100);
+  }
   return em;
 }
 
+/// 字の並び（空白の連なりは 1 字の空白にしたもの）の幅（em）。
+function statTextEm(text: string, tracking: number, doc: Document): number {
+  const chars = Array.from(text);
+  const table = chars.reduce((em, ch) => em + statCharEm(ch.codePointAt(0) ?? 0), 0);
+  const measured = chars.length ? measuredEm(doc, text) : null;
+  return Math.max(table, measured ?? 0) + tracking * chars.length;
+}
+
 /// 数値（単位を含む）の幅（数値の字の大きさを 1 とした em）。見積もれない中身（改行・字の大きさの指定など）なら null。
-function statEm(value: Element): number | null {
+function statEm(value: Element, doc: Document): number | null {
   const raw = rawText(value);
   // 小さい字（small・sub・sup）は大きさの比を決めにくいので見積もらない。
   if (raw === null || raw.includes("\n") || !plainStyle(value) || value.querySelector("small, sub, sup")) return null;
   const units = Array.from(value.querySelectorAll(".unit"));
-  const unitText = units.map((u) => u.textContent ?? "").join("");
-  const numText = units.reduce((t, u) => t.replace(u.textContent ?? "", ""), value.textContent ?? "");
-  const unitEm = unitText ? STAT_UNIT_GAP + statTextEm(unitText, 0) * STAT_UNIT : 0;
-  return statTextEm(numText, STAT_TRACKING) + unitEm;
+  // 空白の連なりは 1 字の空白として描かれ、描かれないのは値の先頭と末尾の空白だけ。数値と単位の間の空白は、
+  // 数値の後ろにあれば数値の大きさで、単位の先頭にあれば単位の大きさで 1 字として描かれる（そこが折り返しの位置になる）。
+  const collapse = (t: string) => t.replace(/\s+/g, " ");
+  let numText = collapse(units.reduce((t, u) => t.replace(u.textContent ?? "", ""), value.textContent ?? "")).trimStart();
+  let unitText = collapse(units.map((u) => u.textContent ?? "").join("")).trimEnd();
+  if (!unitText.trim()) {
+    numText = numText.trimEnd();
+    unitText = "";
+  } else if (numText.endsWith(" ") || !numText) {
+    unitText = unitText.trimStart();
+  }
+  const unitEm = unitText ? STAT_UNIT_GAP + statTextEm(unitText, 0, doc) * STAT_UNIT : 0;
+  return statTextEm(numText, STAT_TRACKING, doc) + unitEm;
 }
 
 /// カードの中の幅（px）。本文スライドの本文直下・段組のカードだけ見積もり、ほかの置き場所は null。
@@ -531,7 +571,7 @@ export function statFit(html: string, doc: Document | undefined = globalThis.doc
   tpl.innerHTML = html;
   let level = 0;
   for (const value of Array.from(tpl.content.querySelectorAll(":is(.card, .card-accent) > .stat-value"))) {
-    const em = statEm(value);
+    const em = statEm(value, doc);
     if (em !== null && value.parentElement) level = Math.max(level, statLevel(em, statCardWidth(value.parentElement)));
   }
   return level as StatFit;

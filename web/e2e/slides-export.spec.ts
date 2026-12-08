@@ -631,6 +631,8 @@ test("数値のカードの長い数値は、数の途中や単位の前で折�
     row("2つの指標", [card("71", "%", "承諾率"), card("84", "万円", "採用単価")]),
     // 幅の広いカードの長い数値は、上限の 96px のまま収まるので、隣の段の短い数値まで縮めない。
     `<section class="layout-content"><h2>全体と内訳</h2>${card("1,234,567,890", "円", "総額")}<div class="cols">${card("98", "%", "継続率")}${card("3.2", "倍", "伸び")}${card("120", "社", "導入")}</div></section>`,
+    // 数値と単位の間に空白を打つと、空白も 1 字として描かれ、そこで折れうる。
+    row("空白のある数値", [card("1,234 ", "万円", "売上"), card("98", "%", "継続率"), card("71", "%", "承諾率")]),
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const thumb = (n: number) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n);
@@ -679,6 +681,12 @@ test("数値のカードの長い数値は、数の途中や単位の前で折�
   expect(mixed.every((v) => v.oneLine && v.share <= 1)).toBe(true);
   expect(mixed[0].size).toBe(96);
   for (const v of mixed.slice(1)) expect(Math.abs(v.size - v.inner * 0.3)).toBeLessThan(1);
+  await filmstrip.nth(4).click();
+  await expect(canvas.locator("h2")).toHaveText("空白のある数値", { timeout: 20_000 });
+  for (const v of [...(await values(canvas)), ...(await values(thumb(4)))]) {
+    expect(v.oneLine).toBe(true);
+    expect(v.share).toBeLessThanOrEqual(1);
+  }
   // pptx にも同じ大きさで写る（px → pt は 3/4。sz は 1/100 pt）。
   const xmls = await exportSlideXmls(page);
   const sizeOf = (xml: string, text: string) => {
