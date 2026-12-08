@@ -496,8 +496,10 @@ ${r} h3 { font-size: 22px; font-weight: 700; line-height: 1.45; margin-bottom: 8
 ${r} :is(.layout-content, .layout-split) h3 { color: var(--slide-accent); }
 ${r} h4 { font-size: 18px; font-weight: 700; line-height: 1.5; margin-bottom: 6px; }
 ${r} p { margin: 0 0 10px; }
-/* 最後の行が 1 語だけ残る組みを避ける（和文は特に目立つ）。 */
-${r} p, ${r} li { text-wrap: pretty; }
+/* 本文の折り返しは文節の区切り（word-break: auto-phrase）に任せる。text-wrap: pretty を重ねると、
+   最後の行を長くするために文節の途中（「問い｜合わせ」）で折ってしまう。
+   リード文は行の長さをそろえ、最後の行に文節が 1 つだけ残らないようにする（balance は文節の区切りを守る）。 */
+${r} .lead { text-wrap: balance; }
 ${r} ul, ${r} ol { margin: 0 0 10px; padding-left: 1.3em; }
 ${r} li { margin: 0 0 6px; padding-left: 0.2em; }
 ${r} li::marker { color: var(--slide-accent); font-weight: 700; }
