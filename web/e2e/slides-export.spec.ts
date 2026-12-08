@@ -3103,10 +3103,10 @@ test("目標の線のある縦棒は、表で値を直す・割合を数値に�
   for (const [i, h] of [30, 80, 55].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
   await expect(target).toHaveClass(/\bh-100\b/);
 
-  // 負の目標（▲・マイナス）も値として読まない（負号を捨てて正の高さに描かない）。表は同じ注意を出し、
-  // 「棒を数値の比に合わせる」も押せず、棒と線は今のまま。
-  for (const negative of ["目標 ▲6.0万", "目標 -12万"]) {
-    await editLabel(negative);
+  // 負の目標（▲・マイナス）と、位の字を挟む数（「1万2000万」を最後の「2000万」だけで読むと上の位を落とす）も値として
+  // 読まない。表は同じ注意を出し、「棒を数値の比に合わせる」も押せず、棒と線は今のまま。
+  for (const unreadable of ["目標 ▲6.0万", "目標 -12万", "目標 1万2000万"]) {
+    await editLabel(unreadable);
     await select(".chart-bar");
     await figure.click();
     await page.getByTestId("slide-figure-data").click();

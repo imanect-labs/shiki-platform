@@ -225,7 +225,7 @@ function targetOf(el: Element): Element | null {
 /// 数字の直前の通貨の記号ごと読む（「目標 6.0万」「FY2026 目標 6.0万」なら「6.0万」、「目標 ¥6.0万」なら「¥6.0万」）。
 /// 負の印（「▲」「△」と、字の頭か空白の直後にあって数字や通貨の記号に接するマイナス・ダッシュ）も含めて読み、値と
 /// して読めなくする（負の目標を正の高さに描かない）。語や数字に続くダッシュ（「5-6万」「5万-6万」の範囲、「目標-6万」の
-/// 区切り）は負の印にしない。数字が無ければ null。
+/// 区切り）は負の印にしない。数字が無いか、位の字を挟む数（「1万5000人」）なら null。
 export function targetValue(label: string): string | null {
   const body = label
     .replace(/[（(][^）)]*[）)]/g, "")
@@ -237,7 +237,11 @@ export function targetValue(label: string): string | null {
     ),
   ];
   const last = starts[starts.length - 1];
-  return last?.index === undefined ? null : body.slice(last.index).trim();
+  if (last?.index === undefined) return null;
+  // 位の字（万・億・兆・千）を挟んで数字が続く数（「1万5000人」「1億2000万円」）は読まない。最後の数字だけを読むと上の位を
+  // 落とし（5000人）、目標を実際より低く描く。
+  if (/[0-9０-９][0-9０-９,，.．]*[万億兆千]$/.test(body.slice(0, last.index))) return null;
+  return body.slice(last.index).trim();
 }
 
 function setBar(bar: Element, prefix: string, value: number | null) {
