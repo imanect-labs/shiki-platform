@@ -23,6 +23,7 @@ const ACTOR: &str = "system:messaging-retention";
 pub async fn sweep(pool: &PgPool) -> Result<u64, Error> {
     let mut tx = begin_cross_tenant_tx(pool, "messaging retention scope enumeration only").await?;
     // tenant-sql: allow(保存期間を設定した org の有界列挙だけ。本文は読まない。消去は tenant tx)
+    // querylint: allow(scope/missing-predicate) 全 org の設定を列挙する。消去は行ごとの tenant_id・org で絞る
     let scopes: Vec<(String, String, i32)> = sqlx::query_as(
         "SELECT tenant_id, org, retention_days FROM messaging_settings \
          WHERE retention_days IS NOT NULL ORDER BY tenant_id, org LIMIT 10000",

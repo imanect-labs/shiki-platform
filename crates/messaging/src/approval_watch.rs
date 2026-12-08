@@ -82,6 +82,7 @@ impl MessagingService {
             begin_cross_tenant_tx(&self.pool, "messaging approval watch enumeration only").await?;
         let (at, id) = after.unzip();
         // tenant-sql: allow(AI が作ったチャットの有界列挙だけ。本文は読まない。通知は tenant tx と照会者の権限)
+        // querylint: allow(scope/missing-predicate) 全 org を横断する見張りの列挙。行ごとの tenant_id・org で後段を絞る
         let rows: Vec<WatchRow> = sqlx::query_as(
             "SELECT tenant_id, org, id, invoked_by, chat_thread_id, chat_title, created_at \
              FROM channel_agent_reply WHERE chat_thread_id IS NOT NULL \
