@@ -384,6 +384,13 @@ export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "
   return "plain";
 }
 
+/// スライドが色面（表紙・章扉・締め・メッセージの地のグラデーション）に乗るか。地を指定したスライドは色面にならない。
+/// 枠を出さない表紙（`none`）も色面なので、`chromeVariant` の `panel` だけでは足りない。
+export function onHeroGround(html: string, hasBg = false): boolean {
+  const variant = chromeVariant(html, hasBg);
+  return variant === "panel" || (variant === "none" && !hasBg);
+}
+
 /// スライドの描画文書に付ける CSP。サニタイズを抜けた参照があっても外へ取りに行かせない（サーバの
 /// 許可と同じく画像は data: のみ。共同編集の WebSocket 経由の編集はサーバのサニタイザを通らない・PIT-40）。
 export const SLIDE_CSP = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:";
@@ -905,6 +912,8 @@ const CHART_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
 /// 工程表の列（1〜12）。列の数は、目盛りの行と棒のうち最も右で終わるもの（from-N + span-N - 1）で決まる。
 /// 12 列に固定すると、6 カ月を 1カ月 = 1 列で書いた工程表が左半分に詰まり、右半分が空く。
 const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
+/// 列ごとの規則を作る表の列（数値の列の位置。先頭の列は行の見出しなので 2 列目から）。
+const TABLE_COLS = Array.from({ length: 7 }, (_, i) => i + 2);
 /// 終わりの列が end になる from/span の組。span を書かない帯は span-1 と同じ。
 const ganttEnds = (end: number) =>
   GANTT_COLS.filter((from) => from <= end).map((from) =>
@@ -1206,6 +1215,9 @@ ${r} table:has(tr > :first-child + .num:last-child) tr > :first-child { width: 6
    年度の列の間が不揃いに空いた）。本文の行は見ない（区切りの行や空欄の「—」に num が無くても等分を崩さない）。 */
 ${r} table:has(> thead > tr:first-child > :not(:first-child):not(.num), > tbody:first-child > tr:first-child > :not(:first-child):not(.num))
   tr > .num:not(:first-child):not(:last-child) { width: 16%; }
+/* 右寄せの数値の列の後ろに文の列が続くときは、間を広げる（左右の余白だけの 32px では、数値が次の列の文の頭に付いて、
+   後ろの文の一部に見えた）。列ごとに見出しの行で決める（本文の行の空欄の「—」などに num が無くても、列の左端をそろえる）。 */
+${TABLE_COLS.map((n) => `${r} table:has(> thead > tr:first-child > .num:nth-child(${n}) + :not(.num), > tbody:first-child > tr:first-child > .num:nth-child(${n}) + :not(.num)) tr > :nth-child(${n + 1}) { padding-left: 32px; }`).join("\n")}
 /* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
 /* 4 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
