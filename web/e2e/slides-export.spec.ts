@@ -596,6 +596,104 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   expect(xmls.join("")).toMatch(/<a:rPr[^>]*\bb="1"[^>]*>(?:(?!<\/a:r>).)*?<a:t>4\.8<\/a:t>/s);
 });
 
+test("数値のカードの長い数値は、数の途中や単位の前で折れないよう縮め、同じスライドの数値は同じ大きさにそろえる（編集・閲覧・pptx で同じ大きさ）", async ({
+  page,
+}) => {
+  const card = (value: string, unit: string, label: string) =>
+    `<div class="card"><p class="stat-label">${label}</p><p class="stat-value">${value}<span class="unit">${unit}</span></p><p>前年から増加</p></div>`;
+  const row = (title: string, cards: string[]) =>
+    `<section class="layout-content"><h2>${title}</h2><div class="cols">${cards.join("")}</div></section>`;
+  await openDeck(page, "stat-fit", [
+    row("3つの指標", [card("123,456", "万円", "売上"), card("98.6", "%", "継続率"), card("12,000", "時間", "削減")]),
+    row("4つの指標", [card("12,345", "万円", "売上"), card("98.6", "%", "継続率"), card("1,200", "時間", "削減"), card("3,456", "件", "問い合わせ")]),
+    row("2つの指標", [card("71", "%", "承諾率"), card("84", "万円", "採用単価")]),
+    // 幅の広いカードの長い数値は、上限の 96px のまま収まるので、隣の段の短い数値まで縮めない。
+    `<section class="layout-content"><h2>全体と内訳</h2>${card("1,234,567,890", "円", "総額")}<div class="cols">${card("98", "%", "継続率")}${card("3.2", "倍", "伸び")}${card("120", "社", "導入")}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const thumb = (n: number) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 各カードの数値の大きさ（px）、1 行に収まったか、カードの中の幅（左右の余白 28px を除く）に数値が占める割合。
+  const values = (frame: FrameLocator) =>
+    frame.locator(".card > .stat-value").evaluateAll((els) =>
+      els.map((el) => {
+        const style = getComputedStyle(el);
+        const size = parseFloat(style.fontSize);
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const card = el.parentElement as HTMLElement;
+        const k = card.getBoundingClientRect().width / card.offsetWidth;
+        const inner = card.clientWidth - 56;
+        return {
+          size,
+          oneLine: el.clientHeight - parseFloat(style.paddingTop) < size * 1.5,
+          share: range.getBoundingClientRect().width / k / inner,
+          inner,
+        };
+      }),
+    );
+  const sizes: number[] = [];
+  for (const [i, count] of [3, 4, 2].entries()) {
+    await filmstrip.nth(i).click();
+    await expect(canvas.locator(".card > .stat-value")).toHaveCount(count, { timeout: 20_000 });
+    const edit = await values(canvas);
+    const view = await values(thumb(i));
+    for (const v of [...edit, ...view]) {
+      expect(v.oneLine).toBe(true);
+      expect(v.share).toBeLessThanOrEqual(1);
+    }
+    // スライドの数値はすべて同じ大きさで、編集画面と一覧（閲覧と同じ描画）で同じ。
+    expect(new Set(edit.map((v) => v.size)).size).toBe(1);
+    expect(view.map((v) => v.size)).toEqual(edit.map((v) => v.size));
+    sizes.push(edit[0].size);
+    // 長い数値の段は、従来の大きさ（カードの幅の 30%）より小さい。
+    if (i < 2) expect(edit[0].size).toBeLessThan(edit[0].inner * 0.3 - 1);
+  }
+  // 短い数値は従来の大きさ（96px）のまま。
+  expect(sizes[2]).toBe(96);
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator(".card > .stat-value")).toHaveCount(4, { timeout: 20_000 });
+  const mixed = await values(canvas);
+  expect(mixed.every((v) => v.oneLine && v.share <= 1)).toBe(true);
+  expect(mixed[0].size).toBe(96);
+  for (const v of mixed.slice(1)) expect(Math.abs(v.size - v.inner * 0.3)).toBeLessThan(1);
+  // pptx にも同じ大きさで写る（px → pt は 3/4。sz は 1/100 pt）。
+  const xmls = await exportSlideXmls(page);
+  const sizeOf = (xml: string, text: string) => {
+    const run = new RegExp(`<a:rPr[^>]*\\bsz="(\\d+)"[^>]*>(?:(?!</a:r>).)*?<a:t>${text}</a:t>`, "s").exec(xml);
+    return run ? Number(run[1]) : 0;
+  };
+  expect(Math.abs(sizeOf(xmls[0], "123,456") - sizes[0] * 75)).toBeLessThan(100);
+  expect(Math.abs(sizeOf(xmls[1], "12,345") - sizes[1] * 75)).toBeLessThan(100);
+});
+
+test("編集画面で数値のカードの数値を長く書き換えると、その場で縮み、縮める段はスライドの HTML に入らない", async ({ page }) => {
+  await openDeck(page, "stat-edit", [
+    '<section class="layout-content"><h2>2つの指標</h2><div class="cols">' +
+      '<div class="card"><p class="stat-label">承諾率</p><p class="stat-value">71<span class="unit">%</span></p></div>' +
+      '<div class="card"><p class="stat-label">採用単価</p><p class="stat-value">84<span class="unit">万円</span></p></div></div></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').first();
+  const value = canvas.locator(".card > .stat-value").first();
+  const size = (loc: Locator) => loc.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  /// 数値が 1 行に収まっているか（上の余白を除いた高さが字の大きさの 1.5 倍未満）。
+  const oneLine = (loc: Locator) =>
+    loc.evaluate((el) => el.clientHeight - parseFloat(getComputedStyle(el).paddingTop) < parseFloat(getComputedStyle(el).fontSize) * 1.5);
+  await expect(value).toHaveText("71%", { timeout: 20_000 });
+  expect(await size(value)).toBe(96);
+  await value.dblclick();
+  await page.keyboard.press("Home");
+  await page.keyboard.type("12,345,");
+  await expect(value).toContainText("12,345,71");
+  await expect.poll(() => size(value), { timeout: 10_000 }).toBeLessThan(96);
+  expect(await oneLine(value)).toBe(true);
+  // 保存したスライドを描く一覧も同じく縮み、スライドの HTML には段の属性が入らない。
+  await expect(thumb.locator(".card > .stat-value").first()).toContainText("12,345,71", { timeout: 20_000 });
+  await expect.poll(() => size(thumb.locator(".card > .stat-value").first())).toBeLessThan(96);
+  await expect(thumb.locator("section[data-stat], section [data-stat]")).toHaveCount(0);
+});
+
 test("本文の最後か結論の帯の前の短い表は残りの高さへ行を広げ、中身の多い表は従来の高さのまま（pptx の行の高さも同じ）", async ({
   page,
 }) => {

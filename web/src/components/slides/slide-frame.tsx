@@ -27,7 +27,7 @@ import {
   type SlideTheme,
 } from "@/lib/slides/design";
 import { applyDriveImages, useDriveImages, type DriveImageMap } from "@/lib/slides/drive-images";
-import { fitAttr, slideFit } from "@/lib/slides/fit";
+import { fitAttr, slideFit, statAttr, statFit } from "@/lib/slides/fit";
 import { cn } from "@/lib/utils";
 
 export { SLIDE_HEIGHT, SLIDE_WIDTH };
@@ -52,8 +52,8 @@ export function slideSrcDoc(
   const bg = safeBackground(slide.bg);
   const body = html + slideChromeHtml(html, chrome, Boolean(bg));
   const css = slideCss("body", theme, bg) + slideChromeCss("body > .slide-chrome", theme, bg);
-  // 短い文を大きく見せる段（文字数からの見積もり・全描画面で同じ段になる）。
-  const fit = fitAttr(slideFit(html));
+  // 短い文を大きく見せる段と、長い数値を縮める段（文字数からの見積もり・全描画面で同じ段になる）。
+  const fit = fitAttr(slideFit(html)) + statAttr(statFit(html));
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SLIDE_CSP}"><style>html{margin:0;overflow:hidden}${css}</style></head><body${fit}>${body}</body></html>`;
 }
 
