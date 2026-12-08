@@ -275,6 +275,9 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   const col = await box(".cols > div");
   expect(col.height).toBeGreaterThan(300);
   expect(col.bg).not.toBe("rgba(0, 0, 0, 0)");
+  // 段の文が短く箱の目安の高さに余るときは、本文と小見出しを一段大きくする（短い文が箱の上に寄って下の 6 割が空いた）。
+  expect(parseFloat((await box(".cols > div > p")).size)).toBe(20);
+  expect(parseFloat((await box(".cols > div > h3")).size)).toBe(24);
   // 段の後ろに文が続くときは、これまでどおり中身の高さで地を付けない。
   await filmstrip.nth(4).click();
   await expect(canvas.locator(".cols + p")).toBeVisible({ timeout: 20_000 });
@@ -312,6 +315,7 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   await expect(canvas.locator(".cols")).toBeVisible({ timeout: 20_000 });
   const longCol = await box(".cols > div");
   expect(longCol.bg).toBe("rgba(0, 0, 0, 0)");
+  expect(parseFloat((await box(".cols > div > p")).size)).toBe(18);
   expect(longCol.bottom).toBeLessThanOrEqual(720 - 72);
   // 結論の帯が続く手順の文が長く、箱にすると帯が下端を越えるときは、箱にせず従来の組みのまま（帯は下端に収まる）。
   await filmstrip.nth(10).click();
@@ -354,6 +358,8 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
     return Number([...xml.slice(0, at).matchAll(/sz="(\d+)"/g)].pop()?.[1]);
   };
   expect(sizeOf(xmls[7], "章1")).toBeGreaterThan(sizeOf(four, "現状と課題"));
+  // 文の短い段の箱は、pptx でも本文が箱にしない段より大きい字で写る。
+  expect(sizeOf(colsBoxed, "説明")).toBeGreaterThan(sizeOf(colsPlain, "説明"));
 });
 
 test("縦に並べた手順だけ（結論の帯が続いてもよい）の本文は、段を残りの高さに均等に並べて字を大きくし、長い文は従来のまま", async ({
