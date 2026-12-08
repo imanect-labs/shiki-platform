@@ -468,7 +468,7 @@ test("縦に並べた手順だけ（結論の帯が続いてもよい）の本�
   expect(sizeOf(xmls[0], "短い説明1")).toBeGreaterThan(sizeOf(xmls[2], "承認経路や権限設定"));
 });
 
-test("カード・見出し帯の段組は、本文の最後か結論の帯だけが続くなら残りの高さを使い、数値はカードの中ほどに置く（文だけのカードは 240px を目安。pptx も同じ高さ）", async ({
+test("カード・見出し帯の段組は、本文の最後か結論の帯だけが続くなら残りの高さを使い、数値はカードの中ほどに置く（数値の無い箱は 240px を目安。pptx も同じ高さ）", async ({
   page,
 }) => {
   const stats =
@@ -499,6 +499,7 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     `<section class="layout-content"><h2>件数</h2><p class="lead">混ざる地の文</p>${mixed(3)}<p>段の後ろに続く文</p></section>`,
     `<section class="layout-content"><h2>予算</h2><p class="lead">文のカード</p><div class="cols">${'<div class="card"><h3>承認事項</h3><p>総額2億円の計画検証と設計。</p></div>'.repeat(2)}</div><p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>予算</h2><p class="lead">長い文のカード</p><div class="cols">${`<div class="card"><h3>承認事項</h3>${"<p>営業5名の増員と給与ソフト連携の強化に向けて、総額2億円の計画を検証し設計する。</p>".repeat(3)}</div>`.repeat(2)}</div></section>`,
+    `<section class="layout-content"><h2>提出と保管</h2><p class="lead">帯と文だけの箱</p><div class="cols">${["提出", "保管"].map((t) => `<div class="card"><p class="heading-bar">${t}</p><p>領収書を撮影して提出します。</p><p class="tag">撮影データ</p></div>`).join("")}</div><p class="takeaway">結論の帯</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -549,11 +550,6 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     .first()
     .evaluate((v) => [getComputedStyle(v).fontWeight, getComputedStyle(v.querySelector(".unit")!).fontWeight]);
   expect(weights).toEqual(["600", "600"]);
-  // 見出し帯の箱の段も、帯が続くとき同じく伸びる。
-  await filmstrip.nth(1).click();
-  await expect(canvas.locator(".lead")).toHaveText("帯の文", { timeout: 20_000 });
-  expect((await box(".cols > div")).height).toBeGreaterThan(285);
-  expect((await box(".takeaway")).bottom).toBeGreaterThan(610);
   // 本文の最後に置いたカードは 340px まで伸びる。
   await filmstrip.nth(2).click();
   await expect(canvas.locator(".lead")).toHaveText("最後の文", { timeout: 20_000 });
@@ -597,6 +593,19 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   expect(textCard.height).toBeLessThan(250);
   expect(Math.abs(textCard.top - card.top)).toBeLessThan(1);
   expect((await box(".takeaway")).top - textCard.bottom).toBeGreaterThanOrEqual(47);
+  // 見出し帯の箱も、文だけのカードと同じく 240px を目安にする（340px まで伸ばすと、1 行の文と札や、2 項目の箇条の下に
+  // 箱の 4〜6 割が空いた）。カードの箱（帯と文・札）と、地の無い段の箱（帯と文・箇条）の両方で確かめる。
+  for (const [i, lead, selector] of [
+    [9, "帯と文だけの箱", ".card"],
+    [1, "帯の文", ".cols > div"],
+  ] as const) {
+    await filmstrip.nth(i).click();
+    await expect(canvas.locator(".lead")).toHaveText(lead, { timeout: 20_000 });
+    const barBox = await box(selector);
+    expect(barBox.height).toBeGreaterThan(236);
+    expect(barBox.height).toBeLessThan(250);
+    expect(Math.abs(barBox.top - card.top)).toBeLessThan(1);
+  }
   // 文の長いカードは中身の高さまで伸び、文はカードの中に収まる（余白は従来の 24px）。
   await filmstrip.nth(8).click();
   await expect(canvas.locator(".lead")).toHaveText("長い文のカード", { timeout: 20_000 });
