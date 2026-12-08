@@ -809,6 +809,12 @@ test("和文の本文は文節の途中で折らず、リード文は最後の�
   // リード文は 2 行で、最後の行が最初の行の半分より短くならない（行の長さをそろえる）。
   expect(leadLines.length).toBe(2);
   expect(leadLines[1].width).toBeGreaterThan(leadLines[0].width * 0.5);
+
+  // pptx では、リード文は画面の行で改行を固定せず PowerPoint に折り返させる（字幅の違いで行が割れ直さない）。
+  const xml = await exportSlide1Xml(page);
+  const para = xml.split("</p:sp>").find((sp) => sp.includes("測定を始め"));
+  expect(para).toBeDefined();
+  expect(para).not.toContain("<a:br/>");
 });
 
 test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない", async ({ page }) => {

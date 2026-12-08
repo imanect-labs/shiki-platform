@@ -201,8 +201,10 @@ function textRuns(
   return inlineRuns([el], el, ctx, skip);
 }
 
-/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。
+/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。リード文は除く: 幅いっぱいに数行続くので、
+/// ブラウザの行で改行を固定すると、pptx の字幅がわずかに広いだけで各行が折り返し直され、箱からあふれる。
 function isBalanced(el: HTMLElement): boolean {
+  if (el.classList.contains("lead")) return false;
   const cs = getComputedStyle(el) as CSSStyleDeclaration & { textWrap?: string; textWrapStyle?: string };
   return cs.textWrapStyle === "balance" || (cs.textWrap ?? "").includes("balance");
 }
