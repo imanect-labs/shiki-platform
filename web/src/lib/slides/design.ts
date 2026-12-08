@@ -693,6 +693,14 @@ ${boxedCols
     `${sel} > :has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label))) > .stat-value`,
   ])
   .join(", ")} { margin-bottom: auto; }
+/* 箱の段では、説明の付いたカードの数値の下の 4px も伸びる分の外に残るので、説明の無いカードはその分も空ける
+   （:has は入れ子にできないので、段の中のカードは :is で数える）。 */
+${boxedCols
+  .map(
+    (sel) =>
+      `${sel}:has(> :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label)) > :is(.card, .card-accent):has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label)))`,
+  )
+  .join(", ")} { padding-bottom: calc(24px + 4px + 12px + 3.2 * var(--stat-note-size)); }
 
 /* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
@@ -729,8 +737,16 @@ ${r} :is(.card, .card-accent) > .stat-label {
 }
 ${r} .card-accent > .stat-label { color: var(--slide-panel-fg); border-bottom-color: var(--slide-hero-faint); }
 ${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 14px; }
-/* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする。 */
-${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; }
+/* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする（行間を 1.6 に決め、2 行がちょうど 3.2em に収まるようにする）。 */
+${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; line-height: 1.6; }
+/* 説明の無いカードも、同じ段に説明の付いたカードがあれば説明の分（間 12px と 2 行分）を下に空け、数値の高さを揃える
+   （説明の無いカードだけ数値が下に寄り、隣のカードより 30〜60px 低く見えた）。説明の字は、3 列以上の段の地の p では 16px になる
+   （段ごとに決め直し、入れ子の段に持ち越さない）。説明を 2 つ以上持つカードの隣は、1 つ分しか空けない。 */
+${r} .cols { --stat-note-size: 14px; }
+${r} .cols:has(> :nth-child(3)):has(> :is(.card, .card-accent) > .stat-value ~ p:not([class])) { --stat-note-size: 16px; }
+${r} .cols:has(> :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label)) > :is(.card, .card-accent):has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label))) {
+  padding-bottom: calc(24px + 12px + 3.2 * var(--stat-note-size));
+}
 ${r} .card-accent > .stat-value ~ :not(.stat-label) { color: var(--slide-panel-fg); }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
 ${r} .steps.row { flex-direction: row; gap: 0; }
