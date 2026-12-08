@@ -29,8 +29,16 @@ const COLS_H3 = [22, 22, 24] as const;
 /// 結論の帯が続く横並びの手順を箱にしたときの見出し・文の大きさ（1 段は既定のまま、2 段で一段上げる）。
 const ROW_STEP_TITLE = [22, 22, 24] as const;
 const ROW_STEP_TEXT = [16, 16, 18] as const;
-/// 本文の最後か結論の帯の前に置いた短い表（本文の行が 4 行まで）の字の大きさ。0 段は既定（design.ts の table）の 16px。
+/// 本文の最後か結論の帯の前に置いた短い表（本文の行が 6 行まで）の字の大きさ。0 段は既定（design.ts の table）の 16px。
 const TABLE_FONT = [16, 18, 20] as const;
+/// 残りの高さへ広げる短い表の、本文の行の数ごとの高さの上限（px）。行の数がその値以下の表に当てる（design.ts の表の規則と共有する）。
+export const TABLE_FILL_CAP: readonly (readonly [rows: number, cap: number])[] = [
+  [2, 220],
+  [3, 300],
+  [4, 360],
+  [5, 420],
+  [6, 460],
+];
 /// 段の箱の目安の高さ（design.ts の colsBox の flex-basis）。
 const COLS_BOX = 340;
 /// 箱にした見出し付きの段の上下の余白と罫（上罫 3・下罫 1 を含む）。段ごと（design.ts の colsBox と合わせる）。
@@ -478,8 +486,8 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
   });
 }
 
-/// 本文スライドの、本文の最後か結論の帯の前に置いた短い表（本文の行が 4 行まで）の字を大きくしてよいか。
-/// こうした表は行を残りの高さ（2 行まで 220px・3 行 300px・4 行 360px が上限）へ広げるので、行が少ないと 16px の字が広い行の中に
+/// 本文スライドの、本文の最後か結論の帯の前に置いた短い表（本文の行が 6 行まで）の字を大きくしてよいか。
+/// こうした表は行を残りの高さ（2 行まで 220px・3 行 300px・4 行 360px・5 行 420px・6 行 460px が上限）へ広げるので、行が少ないと 16px の字が広い行の中に
 /// 小さく浮いて見えた。字を上げても表がその上限と下端に収まると見積もれたときだけ、一段（18px）・二段（20px）大きくする。
 function contentTableFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
   const rest = kids.slice(head.next);
@@ -494,7 +502,7 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   if (heads.length && groups[0] !== heads[0]) return 0;
   const headRows = heads.length ? Array.from(heads[0].children) : [];
   const bodyRows = Array.from(bodies[0].children);
-  if (headRows.length > 1 || bodyRows.length < 1 || bodyRows.length > 4) return 0;
+  if (headRows.length > 1 || bodyRows.length < 1 || bodyRows.length > 6) return 0;
   const rows: Element[][] = [];
   for (const row of [...headRows, ...bodyRows]) {
     const cells = tableCells(row);
@@ -518,17 +526,20 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
       return w;
     });
   });
-  // 見出しの行は上の余白 0・下 12 と太い下罫 3、本文の行は上下の余白 12×2 と下罫 1。太字の行もあるので、すべて太字で見積もる。
+  // 見出しの行は上の余白 0・下 12 と太い下罫 3、本文の行は上下の余白 12×2 と下罫 1（5 行以上の表は余白を 8×2 に詰める）。
+  // 太字の行もあるので、すべて太字で見積もる。
+  const rowPad = bodyRows.length >= 5 ? 17 : 25;
   const height = (level: SlideFit): number => {
     const px = TABLE_FONT[level];
     let h = 0;
     rows.forEach((cells, i) => {
       const tallest = Math.max(...cells.map((cell, c) => lines(inlineText(cell) ?? "", cellWidths[i][c], px, true)));
-      h += tallest * px * 1.6 + (i < headRows.length ? 15 : 25);
+      h += tallest * px * 1.6 + (i < headRows.length ? 15 : rowPad);
     });
     return h;
   };
-  const cap = bodyRows.length <= 2 ? 220 : bodyRows.length <= 3 ? 300 : 360;
+  const cap = TABLE_FILL_CAP.find(([rows]) => bodyRows.length <= rows)?.[1];
+  if (cap === undefined) return 0;
   // 帯の上の間は、表では 48px（takeawayHeight は手順の 32px で見積もる）。帯が無ければ表の下の余白 32px。
   const takeaway = band ? takeawayHeight(band) : 0;
   if (takeaway === null) return 0;
