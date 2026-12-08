@@ -219,6 +219,8 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
     '<div class="steps row">' +
     Array.from({ length: n }, (_, i) => `<div class="step"><p class="step-num">${i + 1}</p><div><h3>段階${i + 1}</h3><p>${text}</p></div></div>`).join("") +
     "</div>";
+  const long = "承認経路や権限設定の誤りは不正・誤承認につながるため、経理と情報システムが権限表と監査ログを確認します。".repeat(2);
+  const cols = '<div class="cols"><div><h3>論点A</h3><p>説明</p></div><div><h3>論点B</h3><p>説明</p></div></div>';
   await openDeck(page, "pptx-fill", [
     '<section class="layout-content"><h2>目次</h2><ol class="agenda">' +
       '<li><span class="agenda-num">01</span>現状と課題</li><li><span class="agenda-num">02</span>解決の方針</li>' +
@@ -226,10 +228,13 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
       '<p class="footnote">注記は下端に別に置く</p></section>',
     `<section class="layout-content"><h2>進め方</h2>${steps(3)}</section>`,
     `<section class="layout-content"><h2>進め方</h2>${steps(3)}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>論点</h2>${cols}</section>`,
+    `<section class="layout-content"><h2>論点</h2>${cols}<p>段の後ろに続く文</p></section>`,
     `<section class="layout-content"><h2>進め方</h2>${steps(6, "現状の業務と課題を聞き取り、数字で整理する。関係者と合意する。".repeat(2))}</section>`,
     `<section class="layout-content"><h2>進め方</h2><p class="lead">${"導入の段落が長く続き、手順の上で何行も使う。".repeat(14)}</p>${steps(3)}</section>`,
     agenda(2),
     agenda(3),
+    `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p><p>${long}</p></div><div><h3>論点B</h3><p>${long}</p><p>${long}</p></div></div></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -257,22 +262,34 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
   const plain = await box(".step");
   expect(plain.height).toBeLessThan(200);
   expect(plain.bg).toBe("rgba(0, 0, 0, 0)");
-  // 段が多く文が長くても、文は箱の中に収まる（箱が伸びる）。
+  // 見出しで始まる 2 段だけの本文も、淡い地の箱が残りを使う（340px を目安）。
   await filmstrip.nth(3).click();
+  await expect(canvas.locator(".cols")).toBeVisible({ timeout: 20_000 });
+  const col = await box(".cols > div");
+  expect(col.height).toBeGreaterThan(300);
+  expect(col.bg).not.toBe("rgba(0, 0, 0, 0)");
+  // 段の後ろに文が続くときは、これまでどおり中身の高さで地を付けない。
+  await filmstrip.nth(4).click();
+  await expect(canvas.locator(".cols + p")).toBeVisible({ timeout: 20_000 });
+  const plainCol = await box(".cols > div");
+  expect(plainCol.height).toBeLessThan(200);
+  expect(plainCol.bg).toBe("rgba(0, 0, 0, 0)");
+  // 段が多く文が長くても、文は箱の中に収まる（箱が伸びる）。
+  await filmstrip.nth(5).click();
   await expect(canvas.locator(".step")).toHaveCount(6, { timeout: 20_000 });
   const fits = await canvas.locator(".step").evaluateAll((els) =>
     els.every((el) => (el.lastElementChild?.getBoundingClientRect().bottom ?? 0) <= el.getBoundingClientRect().bottom + 1),
   );
   expect(fits).toBe(true);
   // 手順の上に長い導入文があっても、箱は残りの高さに収まり、スライドの下端からはみ出さない。
-  await filmstrip.nth(4).click();
+  await filmstrip.nth(6).click();
   await expect(canvas.locator(".lead")).toBeVisible({ timeout: 20_000 });
   expect((await box(".step")).bottom).toBeLessThanOrEqual(720 - 24);
   // 2・3 項目の目次は、行を高くし字を大きくして残りの高さを埋める（128px までの行では下の 4 割が空いていた）。
   // 字は大きくしても見出し（32px）を超えない。最後の行は下端の余白に食い込まない。
   for (const [index, count, bottom] of [
-    [5, 2, 540],
-    [6, 3, 580],
+    [7, 2, 540],
+    [8, 3, 580],
   ] as const) {
     await filmstrip.nth(index).click();
     await expect(canvas.locator(".agenda > li")).toHaveCount(count, { timeout: 20_000 });
@@ -283,18 +300,27 @@ test("目次・横並びの手順だけの本文は、見出しの下の残り�
     expect(size).toBeGreaterThan(fourSize);
     expect(size).toBeLessThanOrEqual(parseFloat((await box("h2")).size));
   }
+  // 段の文が長く、箱の余白の分だけ行が増えると下端を越えるときは、箱にせず従来の組みのまま（下端に収まる）。
+  await filmstrip.nth(9).click();
+  await expect(canvas.locator(".cols")).toBeVisible({ timeout: 20_000 });
+  const longCol = await box(".cols > div");
+  expect(longCol.bg).toBe("rgba(0, 0, 0, 0)");
+  expect(longCol.bottom).toBeLessThanOrEqual(720 - 72);
   // pptx でも、手順の箱は角の丸い塗りの図形として写る（番号の丸に加えて、段の数だけ増える）。
   const xmls = await exportSlideXmls(page);
-  const [four, boxed, plainXml] = xmls;
+  const [four, boxed, plainXml, colsBoxed, colsPlain] = xmls;
   const rounded = (xml: string) => xml.match(/prst="roundRect"/g)?.length ?? 0;
   expect(rounded(boxed)).toBeGreaterThanOrEqual(rounded(plainXml) + 3);
+  // 段の箱も塗りの図形として写る（地の無い段より、段の数だけ四角い図形が増える）。
+  const rects = (xml: string) => xml.match(/prst="rect"/g)?.length ?? 0;
+  expect(rects(colsBoxed)).toBeGreaterThanOrEqual(rects(colsPlain) + 2);
   // pptx でも、2 項目の目次の章名は 4 項目より大きい字で写る（文字の直前の sz がその字の大きさ）。
   const sizeOf = (xml: string, text: string) => {
     const at = xml.indexOf(`>${text}</a:t>`);
     expect(at).toBeGreaterThan(0);
     return Number([...xml.slice(0, at).matchAll(/sz="(\d+)"/g)].pop()?.[1]);
   };
-  expect(sizeOf(xmls[5], "章1")).toBeGreaterThan(sizeOf(four, "現状と課題"));
+  expect(sizeOf(xmls[7], "章1")).toBeGreaterThan(sizeOf(four, "現状と課題"));
 });
 
 test("本文の最後の短い表は残りの高さへ行を広げ、中身の多い表は従来の高さのまま（pptx の行の高さも同じ）", async ({ page }) => {

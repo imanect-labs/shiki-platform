@@ -434,6 +434,8 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
   // 本文の最後の要素か（下端に別に置く注記だけが後ろにあっても最後とみなす）。
   const bodyLast = ":not(:has(~ :not(.footnote)))";
+  // 見出しで始まる地の無い段だけの段組か（カード・見出し帯・図の段や、段でない子を含まない）。
+  const headedCols = ":has(> div > h3:first-child):not(:has(> :not(div), > .card, > .card-accent, > .grow, > div > :first-child:not(h3)))";
   // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
   // 地を指定したスライドは色面にならないので、本文の表のままにする。
   const heroTable = bgOverride
@@ -642,6 +644,16 @@ ${r} .cols > * { flex: 1 1 0; min-width: 0; }
 /* 見出しで始まる地の無い段は、上罫で段の始まりを示す（カードの段には付けない）。 */
 ${r} .cols > div:not(.card):not(.card-accent):has(> h3:first-child) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
 ${r} .cols > .grow { flex: 2 1 0; }
+/* 見出しで始まる段だけの段組が本文の最後なら、段を淡い地の箱にし、横並びの手順と同じく 340px を目安の高さにする
+   （上に詰めると、段の文が短いスライドで下半分が空いた）。残りが少なければ中身の高さまで縮める。箱の余白の分だけ文の幅が
+   狭まって行が増えるので、箱にしても下端に収まると見積もれたとき（fit.ts の contentColsFit が data-fit="1"）だけ箱にする。
+   結論の帯が続くときは箱にしない（箱の分だけ帯が下端に押し出される）。角は丸めない（上罫が角で曲がり、pptx の四角い
+   塗りとも合わない）。投影で地の色が飛んでも段の輪郭が残るよう、手順の箱と同じく細い罫で囲む。 */
+${r}[data-fit="1"] .layout-content > .cols${headedCols}${bodyLast} { flex: 0 1 340px; }
+${r}[data-fit="1"] .layout-content > .cols${headedCols}${bodyLast} > div {
+  padding: 24px 24px 20px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-top: 3px solid var(--slide-accent);
+}
+
 /* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
 ${r} .cols:has(> :nth-child(3)) > * > p:not([class]), ${r} .cols:has(> :nth-child(3)) > * li { font-size: 16px; line-height: 1.75; }
