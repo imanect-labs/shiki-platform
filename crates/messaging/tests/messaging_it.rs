@@ -963,14 +963,25 @@ async fn retention_cannot_undercut_audit_and_purges_search() {
     .execute(&env.db)
     .await
     .unwrap();
-    let n = messaging::retention::sweep_org(
-        &env.db,
-        alice.tenant(),
-        alice.org(),
-        s.retention_days.unwrap(),
-    )
-    .await
-    .unwrap();
+    // 保存期間を無期限に戻したら、期限を過ぎた発言でも消さない（削除は設定を同じトランザクションで読む）。
+    let mut unlimited = s.clone();
+    unlimited.retention_days = None;
+    let unlimited = env
+        .svc
+        .update_settings(&alice, unlimited, None)
+        .await
+        .unwrap();
+    let n = messaging::retention::sweep_org(&env.db, alice.tenant(), alice.org())
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "無期限に戻した後は消さない");
+    let mut s = unlimited;
+    s.retention_days = Some(s.audit_retention_days);
+    let s = env.svc.update_settings(&alice, s, None).await.unwrap();
+    assert!(s.retention_days.is_some());
+    let n = messaging::retention::sweep_org(&env.db, alice.tenant(), alice.org())
+        .await
+        .unwrap();
     assert_eq!(n, 1);
     let view = env.svc.message(&alice, old.id).await.unwrap();
     assert_eq!(view.state, MessageState::Expired);
@@ -1967,4 +1978,399 @@ async fn stars_dm_excerpts_and_pins_follow_membership() {
     .await
     .unwrap();
     assert_eq!(audits, 2);
+}
+
+/// 監査担当者の閲覧・エクスポートでも、監査担当者が読めない添付は node_id ごと伏せる（本文・改訂の両方）。
+#[tokio::test]
+async fn admin_read_hides_attachments_the_auditor_cannot_read() {
+    let Some(env) = setup().await else { return };
+    let (alice, carol) = (env.ctx("alice"), env.ctx("carol"));
+    env.fga
+        .write_tuple(
+            &carol.subject(),
+            Relation::AuditViewer,
+            &carol.ns().organization(carol.org()),
+        )
+        .await
+        .unwrap();
+    let ch = env
+        .svc
+        .create_channel(&alice, create("資料の監査", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    let (secret, shared) = (Uuid::new_v4(), Uuid::new_v4());
+    {
+        let mut f = env.files.0.lock().unwrap();
+        f.insert(secret, vec!["alice".into()]);
+        f.insert(shared, vec!["alice".into(), "carol".into()]);
+    }
+    let file = |id: Uuid| ContentBlock::FileRef {
+        node_id: id.to_string(),
+        name: "添付.xlsx".into(),
+    };
+    let posted = env
+        .svc
+        .post(
+            &alice,
+            ch.id,
+            NewMessage {
+                parent_id: None,
+                blocks: vec![file(secret)],
+                agent_private: false,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    env.svc
+        .edit(&alice, posted.id, vec![file(shared)], None)
+        .await
+        .unwrap();
+    let range = (
+        chrono::Utc::now() - chrono::Duration::days(1),
+        chrono::Utc::now() + chrono::Duration::days(1),
+    );
+    for export in [false, true] {
+        let read = env
+            .svc
+            .admin_read(&carol, ch.id, range.0, range.1, export, None)
+            .await
+            .unwrap();
+        assert_eq!(read.len(), 1);
+        let node = |b: &ContentBlock| match b {
+            ContentBlock::FileRef { node_id, .. } => node_id.clone(),
+            other => panic!("{other:?}"),
+        };
+        // 今の本文の添付（carol も読める）はそのまま、改訂に残った添付（carol は読めない）は伏せる。
+        assert_eq!(node(&read[0].blocks[0]), shared.to_string());
+        assert_eq!(read[0].revisions.len(), 1);
+        assert_eq!(node(&read[0].revisions[0].blocks[0]), "");
+    }
+}
+
+/// 回答を作っている間にチャンネルをアーカイブする LLM の代役（生成の待ちとアーカイブの競合を作る）。
+struct ArchivesWhileAnswering {
+    svc: Arc<MessagingService>,
+    admin: AuthContext,
+    channel: Uuid,
+}
+
+#[async_trait]
+impl AgentRuntime for ArchivesWhileAnswering {
+    async fn answer(&self, _ctx: &AuthContext, _req: &AgentRequest) -> Result<AgentAnswer, Error> {
+        self.svc
+            .set_archived(&self.admin, self.channel, true, None)
+            .await?;
+        Ok(AgentAnswer {
+            text: "アーカイブの後に届いた回答".into(),
+            sources: vec![],
+            create_chat: None,
+        })
+    }
+
+    async fn start_chat(
+        &self,
+        _ctx: &AuthContext,
+        _title: &str,
+        _req: &AgentRequest,
+    ) -> Result<Uuid, Error> {
+        Err(Error::Unavailable("使わない"))
+    }
+
+    async fn chat_status(
+        &self,
+        _ctx: &AuthContext,
+        _thread: Uuid,
+    ) -> Result<(Vec<PendingApprovalRef>, bool), Error> {
+        Ok((vec![], false))
+    }
+}
+
+/// 回答を作っている間にアーカイブされたチャンネルには、公開返信を書かない。アーカイブ後は編集・
+/// リアクション・ピン留め・削除もできない（読み取り専用・design §4.14）。
+#[tokio::test]
+async fn archived_channel_rejects_late_agent_replies_and_writes() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let ch = env
+        .svc
+        .create_channel(
+            &alice,
+            create("途中でアーカイブ", ChannelKind::Public),
+            None,
+        )
+        .await
+        .unwrap();
+    let trigger = env
+        .svc
+        .post(
+            &alice,
+            ch.id,
+            NewMessage {
+                parent_id: None,
+                blocks: vec![
+                    ContentBlock::Mention {
+                        mention: Mention::Agent,
+                    },
+                    ContentBlock::Text {
+                        text: " まとめて".into(),
+                    },
+                ],
+                agent_private: false,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let runtime: Arc<dyn AgentRuntime> = Arc::new(ArchivesWhileAnswering {
+        svc: env.svc.clone(),
+        admin: alice.clone(),
+        channel: ch.id,
+    });
+    let r = env
+        .svc
+        .invoke_agent(&alice, &runtime, trigger.id, ReplyMode::Public, None)
+        .await;
+    assert!(matches!(r, Err(Error::Forbidden(_))), "{r:?}");
+    let thread = env.svc.thread(&alice, ch.id, trigger.id).await.unwrap();
+    assert!(
+        thread
+            .iter()
+            .all(|m| m.author.kind != messaging::AuthorKind::Assistant),
+        "アーカイブ後に公開返信が書かれた"
+    );
+    assert!(matches!(
+        env.svc.edit(&alice, trigger.id, text("直す"), None).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        env.svc.react(&alice, trigger.id, "👍", true, None).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        env.svc.set_pinned(&alice, trigger.id, true, None).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        env.svc.delete(&alice, trigger.id, None).await,
+        Err(Error::Forbidden(_))
+    ));
+}
+
+/// オブジェクトを持たないストア（テナント撤去の試験用。列挙は空・削除は何もしない）。
+struct NoObjects;
+
+fn unused() -> storage::object_store::ObjectStoreError {
+    storage::object_store::ObjectStoreError::Backend("この試験では使わない".into())
+}
+
+#[async_trait]
+impl storage::object_store::ObjectStore for NoObjects {
+    async fn ensure_bucket(&self) -> Result<(), storage::object_store::ObjectStoreError> {
+        Ok(())
+    }
+    async fn presign_put(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+        _content_length: i64,
+    ) -> Result<String, storage::object_store::ObjectStoreError> {
+        Err(unused())
+    }
+    async fn presign_get(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+        _filename: Option<&str>,
+        _content_type: Option<&str>,
+    ) -> Result<String, storage::object_store::ObjectStoreError> {
+        Err(unused())
+    }
+    async fn presign_get_internal(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+    ) -> Result<String, storage::object_store::ObjectStoreError> {
+        Err(unused())
+    }
+    async fn read_and_hash(
+        &self,
+        _key: &str,
+    ) -> Result<(String, u64), storage::object_store::ObjectStoreError> {
+        Err(unused())
+    }
+    async fn put_object(
+        &self,
+        _key: &str,
+        _bytes: Vec<u8>,
+        _content_type: &str,
+    ) -> Result<(), storage::object_store::ObjectStoreError> {
+        Err(unused())
+    }
+    async fn get_object(
+        &self,
+        _key: &str,
+    ) -> Result<Vec<u8>, storage::object_store::ObjectStoreError> {
+        Err(unused())
+    }
+    async fn exists(&self, _key: &str) -> Result<bool, storage::object_store::ObjectStoreError> {
+        Ok(false)
+    }
+    async fn copy(
+        &self,
+        _src: &str,
+        _dst: &str,
+    ) -> Result<(), storage::object_store::ObjectStoreError> {
+        Err(unused())
+    }
+    async fn delete(&self, _key: &str) -> Result<(), storage::object_store::ObjectStoreError> {
+        Ok(())
+    }
+    async fn list_prefix(
+        &self,
+        _prefix: &str,
+        _continuation: Option<&str>,
+    ) -> Result<(Vec<String>, Option<String>), storage::object_store::ObjectStoreError> {
+        Ok((vec![], None))
+    }
+    async fn delete_batch(
+        &self,
+        _keys: &[String],
+    ) -> Result<(), storage::object_store::ObjectStoreError> {
+        Ok(())
+    }
+}
+
+/// テナントを撤去したら、チャンネル（公開・非公開）と DM の OpenFGA タプルも残さない（DB の行を消す前に回収する）。
+#[tokio::test]
+async fn tenant_purge_removes_channel_and_dm_tuples() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let public = env
+        .svc
+        .create_channel(&alice, create("撤去する公開", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    let private = env
+        .svc
+        .create_channel(
+            &alice,
+            CreateChannel {
+                members: vec!["bob".into()],
+                ..create("撤去する非公開", ChannelKind::Private)
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let dm = env.svc.open_dm(&alice, "bob", None).await.unwrap();
+    let objects: Vec<_> = [public.id, private.id, dm.id]
+        .iter()
+        .map(|id| alice.ns().channel(&id.to_string()))
+        .collect();
+    for o in &objects {
+        assert!(
+            !env.fga.read_tuples(o, None).await.unwrap().is_empty(),
+            "撤去前はタプルがある: {o:?}"
+        );
+    }
+    let storage = storage::StorageService::new(
+        env.db.clone(),
+        Arc::new(NoObjects),
+        env.fga.clone(),
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(60),
+        1024,
+    );
+    storage::TenantStore::new(env.db.clone())
+        .upsert_active(&env.tenant, alice.org(), "messaging purge test")
+        .await
+        .unwrap();
+    let guard = storage.begin_tenant_purge(alice.tenant()).await.unwrap();
+    storage
+        .purge_tenant_with_guard(&guard, alice.org(), "test")
+        .await
+        .unwrap();
+    for o in &objects {
+        assert!(
+            env.fga.read_tuples(o, None).await.unwrap().is_empty(),
+            "撤去後にチャンネルのタプルが残った: {o:?}"
+        );
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM channel WHERE tenant_id = $1")
+        .bind(&env.tenant)
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+/// 拒否の監査は、本体が DB の接続を返してから 1 本で残す（接続 1 本のプールでも、投稿・編集・削除・参加・
+/// 管理の拒否が接続待ちで詰まらず、監査も欠けない）。
+#[tokio::test]
+async fn denials_do_not_hold_two_connections() {
+    let Some(env) = setup().await else { return };
+    let (alice, bob) = (env.ctx("alice"), env.ctx("bob"));
+    let ch = env
+        .svc
+        .create_channel(
+            &alice,
+            CreateChannel {
+                announcement: true,
+                ..create("お知らせ", ChannelKind::Public)
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let posted = env
+        .svc
+        .post(&alice, ch.id, msg("告知"), None)
+        .await
+        .unwrap();
+    let url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let one = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(3))
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE shiki_runtime").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .unwrap();
+    let svc = MessagingService::new(one, env.fga.clone(), Hub::local(), env.files.clone());
+    let started = std::time::Instant::now();
+    // bob は公開チャンネルを読めるが、アナウンスには投稿できない・他人の発言は編集も削除もできない・管理もできない。
+    assert!(matches!(
+        svc.post(&bob, ch.id, msg("返事"), None).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.edit(&bob, posted.id, text("改ざん"), None).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.delete(&bob, posted.id, None).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.set_archived(&bob, ch.id, true, None).await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "拒否が接続待ちで詰まった: {:?}",
+        started.elapsed()
+    );
+    let denies: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = 'messaging.deny' AND actor = 'bob'",
+    )
+    .bind(&env.tenant)
+    .fetch_one(&env.db)
+    .await
+    .unwrap();
+    assert_eq!(denies, 4, "拒否はどれも監査に残る");
 }
