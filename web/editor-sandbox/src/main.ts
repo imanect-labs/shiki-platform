@@ -27,7 +27,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { slideFit } from "../../src/lib/slides/fit";
+import { slideFit, statFit } from "../../src/lib/slides/fit";
 import { IMAGE_SLOT_CLASS, INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import {
   type ChartData,
@@ -473,9 +473,13 @@ function boot() {
     const el = editor.getWrapper()?.getEl();
     if (!el) return;
     const fit = currentId ? String(slideFit(html)) : "0";
-    if ((el.getAttribute("data-fit") ?? "0") === fit) return;
+    // 長い数値を縮める段も同じく付ける。
+    const stat = currentId ? String(statFit(html)) : "0";
+    if ((el.getAttribute("data-fit") ?? "0") === fit && (el.getAttribute("data-stat") ?? "0") === stat) return;
     if (fit === "0") el.removeAttribute("data-fit");
     else el.setAttribute("data-fit", fit);
+    if (stat === "0") el.removeAttribute("data-stat");
+    else el.setAttribute("data-stat", stat);
     pushState();
   };
 

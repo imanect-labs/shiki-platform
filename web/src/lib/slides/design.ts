@@ -18,6 +18,7 @@
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
 import { fitCss } from "./fit";
+import { SANS, SERIF } from "./fonts";
 import themeCatalog from "./themes.json";
 
 /// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
@@ -62,10 +63,6 @@ export interface SlideTheme {
   pptxBody: string;
 }
 
-const SANS =
-  '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", "YuGothic", Meiryo, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"';
-const SERIF =
-  '"Hiragino Mincho ProN", "Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "YuMincho", serif';
 const FONT_STACKS = { sans: SANS, serif: SERIF } as const;
 
 /// themes.json の 1 件（書体は sans/serif の鍵で持ち、CSS の font-family はここで当てる）。

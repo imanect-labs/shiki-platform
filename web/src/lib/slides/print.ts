@@ -4,7 +4,7 @@
 /// アプリオリジンでは描画しない（PIT-40 の配置原則・pptx の計測と同じ）。
 /// 描画の CSS は他の面と同じ単一定義（design.ts）を使い、印刷に要る分（用紙・改ページ）だけを足す。
 
-import { fitAttr, slideFit } from "./fit";
+import { fitAttr, slideFit, statAttr, statFit } from "./fit";
 import {
   ADAPTED_VARS,
   bgTextVars,
@@ -86,7 +86,7 @@ export function deckPrintDoc(
     // 地の色は検証済みの色の値だけ（safeBackground）。CSS は全ページで 1 つにし、色と、その地で読める
     // 文字色（bgTextVars・色の値だけで組む）は変数で渡す。
     const vars = [`--page-bg: ${bg}`, bgTextVars(theme, bg)].filter(Boolean).join("; ");
-    const fit = fitAttr(slideFit(html));
+    const fit = fitAttr(slideFit(html)) + statAttr(statFit(html));
     const attrs = bg ? ` class="shiki-print-page has-bg" style="${vars}"${fit}` : ` class="shiki-print-page"${fit}`;
     return [`<section${attrs}>${html}${frame}</section>`];
   });

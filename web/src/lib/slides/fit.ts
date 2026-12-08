@@ -1,10 +1,14 @@
+import { SANS, SERIF } from "./fonts";
+
 // 短い文を大きく見せる（左右分割の本文・メッセージと締めの言い切り・引用）。
 //
 // 字を固定量で大きくすると、従来ぎりぎり収まっていた長い文が下端を越えて黙って切れる。かといって
 // 描画して測ることもできない（閲覧・一覧・発表の枠はスクリプトの動かない砂箱で、親からは中を測れない）。
 // そこで、HTML の文字から行数を見積もり、大きくしても余裕を持って収まるときだけ一段・二段大きくする。
-// 見積もりは字の並びだけで決まる純粋な計算なので、どの描画面（閲覧・発表・一覧・エディタ・PDF・pptx）でも
+// 見積もり（slideFit）は字の並びだけで決まる純粋な計算なので、どの描画面（閲覧・発表・一覧・エディタ・PDF・pptx）でも
 // 同じ段になる。見積もりは常に多め（行は短く・字は広く）に取り、迷ったら大きくしない。
+// 長い数値を縮める段（statFit）は、字の幅をその端末の書体でも測る（書体で数字の幅が大きく違うため）。同じ端末の
+// 描画面どうしでは同じ段になるが、入っている書体の違う端末どうしでは段が変わりうる。
 
 /// 大きくする段（0 = 従来の大きさ）。描画面の地（slideCss の root）に data-fit として付ける。
 export type SlideFit = 0 | 1 | 2;
@@ -457,15 +461,141 @@ export function slideFit(html: string, doc: Document | undefined = globalThis.do
   return 0;
 }
 
+/// 数値のカードの数値を縮める段（0 = 従来の大きさ）。描画面の地に data-stat として付ける。
+export type StatFit = 0 | 1 | 2 | 3 | 4;
+
+/// 段ごとの数値の大きさ（カードの中の幅に対する割合・cqi）。0 段は design.ts の既定（min(96px, 30cqi)）と同じ。
+/// 割合で決めるので、段組の列数・カードの幅によらず、同じ段なら数値がカードの幅に占める割合は同じになる。
+const STAT_CQI = [30, 26, 22, 19, 16] as const;
+/// 数値のカードの数値の字間（design.ts の letter-spacing と合わせる）と、単位の大きさ・前の間（数値に対する比）。
+const STAT_TRACKING = -0.03;
+const STAT_UNIT = 0.3;
+const STAT_UNIT_GAP = 0.12 * STAT_UNIT;
+/// 数値の大きさの上限（px）と、段組の間・カードの左右の余白（design.ts の .cols の gap・.card の padding と合わせる）。
+const STAT_MAX_PX = 96;
+const COLS_GAP = 40;
+const CARD_PAD_X = 28 * 2;
+
+/// 数値の字の幅（em）。数字・区切りは書体による差を見込んで、描いて測った幅（数字 0.56・区切り 0.29）より広めに取る。
+/// % は和文に近い幅（0.93）なので、記号の既定（0.5）では足りない。
+function statCharEm(code: number): number {
+  if (code >= 0x30 && code <= 0x39) return 0.6;
+  if (code === 0x2c || code === 0x2e) return 0.32;
+  if (code === 0x25) return 0.96;
+  return charWidth(code);
+}
+
+/// 数値のカードの数値・単位の太さ（design.ts の font-weight と合わせる）。
+const STAT_WEIGHT = 600;
+
+let statCtx: CanvasRenderingContext2D | null | undefined;
+
+/// 描く環境の書体で測った字の幅（em・字間を含まない）。測れない環境（canvas の無い環境）では null。
+/// 数字の幅は書体で 1 割以上違う（入っている書体によっては、太字の数字が 0.7em ほどになる）。字の幅の表だけでは
+/// 見積もりが足りず単位の前で折れたので、測れる環境では測った幅と表の幅の大きい方を取る。見出しの書体はテーマで
+/// 変わるので、ゴシックと明朝の両方で測って大きい方を取る。同じ端末の描画面はどれも同じ書体で描くので、段もそろう。
+function measuredEm(doc: Document, text: string): number | null {
+  if (statCtx === undefined) {
+    try {
+      statCtx = doc.createElement("canvas").getContext("2d");
+    } catch {
+      statCtx = null;
+    }
+  }
+  if (!statCtx) return null;
+  let em = 0;
+  for (const stack of [SANS, SERIF]) {
+    statCtx.font = `${STAT_WEIGHT} 100px ${stack}`;
+    em = Math.max(em, statCtx.measureText(text).width / 100);
+  }
+  return em;
+}
+
+/// 字の並び（空白の連なりは 1 字の空白にしたもの）の幅（em）。
+function statTextEm(text: string, tracking: number, doc: Document): number {
+  const chars = Array.from(text);
+  const table = chars.reduce((em, ch) => em + statCharEm(ch.codePointAt(0) ?? 0), 0);
+  const measured = chars.length ? measuredEm(doc, text) : null;
+  return Math.max(table, measured ?? 0) + tracking * chars.length;
+}
+
+/// 数値（単位を含む）の幅（数値の字の大きさを 1 とした em）。見積もれない中身（改行・字の大きさの指定など）なら null。
+function statEm(value: Element, doc: Document): number | null {
+  const raw = rawText(value);
+  // 小さい字（small・sub・sup）は大きさの比を決めにくいので見積もらない。
+  if (raw === null || raw.includes("\n") || !plainStyle(value) || value.querySelector("small, sub, sup")) return null;
+  const units = Array.from(value.querySelectorAll(".unit"));
+  // 空白の連なりは 1 字の空白として描かれ、描かれないのは値の先頭と末尾の空白だけ。数値と単位の間の空白は、
+  // 数値の後ろにあれば数値の大きさで、単位の先頭にあれば単位の大きさで 1 字として描かれる（そこが折り返しの位置になる）。
+  const collapse = (t: string) => t.replace(/\s+/g, " ");
+  let numText = collapse(units.reduce((t, u) => t.replace(u.textContent ?? "", ""), value.textContent ?? "")).trimStart();
+  let unitText = collapse(units.map((u) => u.textContent ?? "").join("")).trimEnd();
+  if (!unitText.trim()) {
+    numText = numText.trimEnd();
+    unitText = "";
+  } else if (numText.endsWith(" ") || !numText) {
+    unitText = unitText.trimStart();
+  }
+  const unitEm = unitText ? STAT_UNIT_GAP + statTextEm(unitText, 0, doc) * STAT_UNIT : 0;
+  return statTextEm(numText, STAT_TRACKING, doc) + unitEm;
+}
+
+/// カードの中の幅（px）。本文スライドの本文直下・段組のカードだけ見積もり、ほかの置き場所は null。
+function statCardWidth(card: Element): number | null {
+  const parent = card.parentElement;
+  if (!parent) return null;
+  if (parent.classList.contains("layout-content")) return CONTENT_WIDTH - CARD_PAD_X;
+  if (!parent.classList.contains("cols") || !parent.parentElement?.classList.contains("layout-content")) return null;
+  const cols = Array.from(parent.children);
+  if (!cols.every(safeStyle)) return null;
+  // 段は等分（.grow は 2 倍）。
+  const weight = (el: Element) => (el.classList.contains("grow") ? 2 : 1);
+  const total = cols.reduce((sum, el) => sum + weight(el), 0);
+  return ((CONTENT_WIDTH - COLS_GAP * (cols.length - 1)) * weight(card)) / total - CARD_PAD_X;
+}
+
+/// 数値の幅（em）が、カードの中の幅に収まる段。数値は min(96px, 割合) なので、幅の分からないカードは上限を見込まない。
+/// 幅の 97% までに収める（数値は中央に揃えるので、左右の余白が少し減るだけで済む）。
+function statLevel(em: number, widthPx: number | null): number {
+  const fits = (cqi: number) =>
+    widthPx === null ? cqi * em <= 97 : Math.min(STAT_MAX_PX, (cqi * widthPx) / 100) * em <= widthPx * 0.97;
+  const level = STAT_CQI.findIndex(fits);
+  return level < 0 ? STAT_CQI.length - 1 : level;
+}
+
+/// 数値のカードの数値が、数の途中や単位の前で折れずにカードの幅に収まる段。スライドの数値はすべて同じ段にし、
+/// 隣り合うカードの数値の大きさをそろえる。一番小さい段でも収まらなければ一番小さい段にする。
+export function statFit(html: string, doc: Document | undefined = globalThis.document): StatFit {
+  if (!doc) return 0;
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  let level = 0;
+  for (const value of Array.from(tpl.content.querySelectorAll(":is(.card, .card-accent) > .stat-value"))) {
+    const em = statEm(value, doc);
+    if (em !== null && value.parentElement) level = Math.max(level, statLevel(em, statCardWidth(value.parentElement)));
+  }
+  return level as StatFit;
+}
+
+/// 描画面の地に付ける属性（`data-stat="1"`）。0 段なら付けない。
+export function statAttr(fit: StatFit): string {
+  return fit ? ` data-stat="${fit}"` : "";
+}
+
 /// 描画面の地に付ける属性（`data-fit="1"`）。0 段なら付けない。
 export function fitAttr(fit: SlideFit): string {
   return fit ? ` data-fit="${fit}"` : "";
 }
 
-/// 段ごとの字の大きさ（slideCss の root に data-fit が付いたときだけ効く）。段が付くのは、見積もった段の
+/// 段ごとの字の大きさ（slideCss の root に data-fit・data-stat が付いたときだけ効く）。data-fit の段が付くのは、見積もった段の
 /// 中身が素の段落・箇条・小見出しだけのときなので、段落はクラスで選り分けない（エディタはなぞった要素に
 /// 一時的なクラスを付け、外した後も空の class 属性が残る。`:not([class])` ではそこで大きさが戻った）。
 export function fitCss(r: string): string {
+  // 数値のカードの数値を縮める段（statFit）。
+  const stat = STAT_CQI.slice(1)
+    .map((cqi, i) => `
+${r}[data-stat="${i + 1}"] :is(.card, .card-accent) > .stat-value { font-size: min(96px, ${cqi}cqi); }`)
+    .join("");
   return ([1, 2] as const)
     .map(
       (level) => `
@@ -482,5 +612,6 @@ ${r}[data-fit="${level}"] .layout-quote > .quote-by { font-size: ${QUOTE_BY[leve
 ${r}[data-fit="2"] .layout-content > .cols > div > p:not(.small, .footnote), ${r}[data-fit="2"] .layout-content > .cols > div > :is(ul, ol):not([class]:not([class=""])) > li { font-size: ${COLS_BODY[2]}px; }
 ${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > p:not(.small, .footnote),
 ${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > :is(ul, ol):not([class]:not([class=""])) > li { font-size: ${COLS_BODY_NARROW[2]}px; }
-${r}[data-fit="2"] .layout-content > .cols > div > h3 { font-size: ${COLS_H3[2]}px; }`;
+${r}[data-fit="2"] .layout-content > .cols > div > h3 { font-size: ${COLS_H3[2]}px; }` +
+    stat;
 }
