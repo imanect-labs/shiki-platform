@@ -35,10 +35,11 @@ impl StorageService {
         // 期限切れの共有リンクが残るものだけ、先にタプルを剥奪する（get_metadata と同じ遅延失効）。
         let expiring: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT node_id FROM node_share_link WHERE node_id = ANY($1) AND tenant_id = $2 \
-               AND revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= now()",
+               AND org = $3 AND revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= now()",
         )
         .bind(&ids)
         .bind(ctx.tenant_id())
+        .bind(ctx.org())
         .fetch_all(&self.db)
         .await?;
         for id in expiring {
@@ -65,6 +66,7 @@ impl StorageService {
         if readable.is_empty() {
             return Ok(Vec::new());
         }
+        // querylint: allow(injection/format-sql) 埋め込むのは列名の定数 NODE_COLS だけ（値はバインド引数）
         let rows: Vec<NodeRow> = sqlx::query_as(&format!(
             "SELECT {NODE_COLS} FROM node WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 \
                AND deleted_at IS NULL AND kind = 'file'"

@@ -174,6 +174,7 @@ impl StorageService {
         if readable.is_empty() {
             return Ok(Vec::new());
         }
+        // querylint: allow(injection/format-sql) 埋め込むのは列名の定数 NODE_COLS だけ（値はバインド引数）
         let rows: Vec<NodeRow> = sqlx::query_as(&format!(
             "SELECT {NODE_COLS} FROM node WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 \
                AND deleted_at IS NULL AND kind = 'folder'"
