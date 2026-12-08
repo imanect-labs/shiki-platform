@@ -446,9 +446,10 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   // 見出しで始まる地の無い段だけの段組か（カード・見出し帯・図の段や、段でない子を含まない）。
   const headedCols = ":has(> div > h3:first-child):not(:has(> :not(div), > .card, > .card-accent, > .grow, > div > :first-child:not(h3)))";
   // 見出しで始まる段だけの段組を箱にする組み（本文の最後か、後ろに結論の帯だけが続く。fit.ts の contentColsFit）。
+  // fit.ts の contentColsFit は、文が短ければ箱にしたうえで字を一段上げる 2 段を返す。
   const colsBox = [
-    `${r}[data-fit="1"] .layout-content > .cols${headedCols}${bodyLast}`,
-    `${r}[data-fit="1"] .layout-content > .cols${headedCols}:has(+ .takeaway)${beforeTakeaway}`,
+    `${r}:is([data-fit="1"], [data-fit="2"]) .layout-content > .cols${headedCols}${bodyLast}`,
+    `${r}:is([data-fit="1"], [data-fit="2"]) .layout-content > .cols${headedCols}:has(+ .takeaway)${beforeTakeaway}`,
   ];
   // カードか見出し帯の箱だけを並べた段組で、本文の最後か後ろに結論の帯だけが続くもの（段がもとから箱なので、
   // 伸ばしても文の幅は変わらず、見積もり無しで伸ばせる）。`:has()` は入れ子にできないので、見出し帯で始まらない地の無い段を別に除く。
