@@ -16,6 +16,12 @@ const MESSAGE_BODY = [18, 20, 22] as const;
 const QUOTE = [36, 44, 52] as const;
 /// 引用の出典（引用だけ大きくすると、出典が小さく取り残されて見えた）。
 const QUOTE_BY = [16, 18, 20] as const;
+/// 箱にした見出し付きの段組の本文・小見出しの大きさ（0・1 段は既定のまま、2 段で一段上げる）。3 段以上の本文は狭いので別に持つ。
+const COLS_BODY = [18, 18, 20] as const;
+const COLS_BODY_NARROW = [16, 16, 18] as const;
+const COLS_H3 = [22, 22, 24] as const;
+/// 段の箱の目安の高さ（design.ts の colsBox の flex-basis）。
+const COLS_BOX = 340;
 
 /// スライドの中身の高さ（720 − 上下の余白 72×2）と、大きくするときに残す余裕。
 const AVAILABLE = 720 - 144;
@@ -106,7 +112,7 @@ function rawText(el: Element): string | null {
 const plainP = (el: Element) => el.tagName === "P" && !el.getAttribute("class");
 
 /// 段落・箇条書き・小見出しの高さ（px）。見積もれないものがあれば null。
-function bodyHeight(blocks: Element[], widthPx: number, fontPx: number): number | null {
+function bodyHeight(blocks: Element[], widthPx: number, fontPx: number, h3Px = 22): number | null {
   let h = 0;
   let prev: Element | null = null;
   for (const el of blocks) {
@@ -133,7 +139,7 @@ function bodyHeight(blocks: Element[], widthPx: number, fontPx: number): number 
       const t = inlineText(el);
       if (t === null) return null;
       const after = prev && (prev.tagName === "P" || prev.tagName === "UL" || prev.tagName === "OL") ? 24 : 0;
-      h += after + lines(t, widthPx, 22, true) * 22 * 1.45 + 8;
+      h += after + lines(t, widthPx, h3Px, true) * h3Px * 1.45 + 8;
     } else return null;
     prev = el;
   }
@@ -304,16 +310,25 @@ function contentColsFit(section: Element, kids: Element[], head: { h: number; ne
   if (columns.length < 2 || columns.length > 4) return 0;
   // 段の幅（間 40px）から、箱の左右の余白 24×2 と罫 1×2 を除いた幅。3 段以上は字が 16px になる。
   const width = (CONTENT_WIDTH - 40 * (columns.length - 1)) / columns.length - 50;
-  const font = columns.length >= 3 ? 16 : 18;
-  let tallest = 0;
-  for (const col of columns) {
-    if (col.tagName !== "DIV" || col.getAttribute("class") || col.firstElementChild?.tagName !== "H3") return 0;
-    const body = bodyHeight(Array.from(col.children), width, font);
-    if (body === null) return 0;
-    tallest = Math.max(tallest, body);
-  }
+  const body = columns.length >= 3 ? COLS_BODY_NARROW : COLS_BODY;
+  if (columns.some((col) => col.tagName !== "DIV" || col.getAttribute("class") || col.firstElementChild?.tagName !== "H3")) return 0;
+  const tallest = (level: 1 | 2): number | null => {
+    let max = 0;
+    for (const col of columns) {
+      const h = bodyHeight(Array.from(col.children), width, body[level], COLS_H3[level]);
+      if (h === null) return null;
+      max = Math.max(max, h);
+    }
+    return max;
+  };
   // 箱の上罫 3・上の余白 24・下の余白 20・下の罫 1。
-  return head.h + tallest + 48 + band <= contentLimit(section) ? 1 : 0;
+  const fits = (h: number | null) => h !== null && head.h + h + 48 + band <= contentLimit(section);
+  // 文が短く、一段上げても箱の目安の高さに収まる（箱が伸びない）なら字を上げる（短い文が箱の上に寄り、下の 6 割が空いていた）。
+  // 目次などクラスの付いた箇条は自前の字の大きさを持つので、字を上げる段にはしない（箱にするだけ）。
+  const styledList = columns.some((col) => Array.from(col.children).some((el) => (el.tagName === "UL" || el.tagName === "OL") && el.getAttribute("class")));
+  const larger = styledList ? null : tallest(2);
+  if (larger !== null && larger + 48 <= COLS_BOX && fits(larger)) return 2;
+  return fits(tallest(1)) ? 1 : 0;
 }
 
 /// 手順の段（番号 p.step-num と、h3 で始まり段落だけを持つ div の組）の文の高さ（番号は含めない）。見積もれなければ null。
@@ -442,5 +457,11 @@ ${r}[data-fit="${level}"] .layout-message > .cols > :not(.grow) > :is(ul, ol, p:
 ${r}[data-fit="${level}"] .layout-quote > blockquote { font-size: ${QUOTE[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > .quote-by { font-size: ${QUOTE_BY[level]}px; }`,
     )
-    .join("");
+    .join("") +
+    // 箱にした見出し付きの段組は 2 段だけ字を上げる（1 段は箱にするだけ）。添え書きは小さいまま。
+    `
+${r}[data-fit="2"] .layout-content > .cols > div > p:not(.small, .footnote), ${r}[data-fit="2"] .layout-content > .cols > div > :is(ul, ol):not([class]:not([class=""])) > li { font-size: ${COLS_BODY[2]}px; }
+${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > p:not(.small, .footnote),
+${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > :is(ul, ol):not([class]:not([class=""])) > li { font-size: ${COLS_BODY_NARROW[2]}px; }
+${r}[data-fit="2"] .layout-content > .cols > div > h3 { font-size: ${COLS_H3[2]}px; }`;
 }
