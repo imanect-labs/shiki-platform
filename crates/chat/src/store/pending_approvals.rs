@@ -73,7 +73,7 @@ impl ChatStore {
                       AS requested_at \
              FROM generation_run r \
              JOIN thread t ON t.tenant_id = r.tenant_id AND t.id = r.thread_id \
-                          AND t.deleted_at IS NULL \
+                          AND t.org = $2 AND t.deleted_at IS NULL \
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.actor = $3 \
                AND r.status = 'waiting_approval' AND r.pending_approval IS NOT NULL \
                AND r.pending_approval ? 'tool_call_id' AND r.pending_approval ? 'tool_name' \
