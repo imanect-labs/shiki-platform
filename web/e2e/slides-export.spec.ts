@@ -1222,7 +1222,7 @@ test("合計の行が年度の列をまたぐ短い表は、年度の列を等�
   expect((await table()).first).toBeGreaterThan(0.3);
 });
 
-test("2〜3 行の横棒は、本文の最後か結論の帯の前なら残りの高さへ行を広げて棒を太く・値を大きくし、1 行・4 行以上・2 つ並べた横棒や後ろに本文が続く横棒は従来のまま", async ({
+test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残りの高さへ行を広げて棒を太く・値を大きくし、1 行・5 行以上・2 つ並べた横棒や後ろに本文が続く横棒は従来のまま", async ({
   page,
 }) => {
   const hbars = (rows: [string, number, string][]) =>
@@ -1252,15 +1252,28 @@ test("2〜3 行の横棒は、本文の最後か結論の帯の前なら残り�
       ["近畿圏（大阪・京都・兵庫）の代理店経由の販売チャネル", 62, '13.3<span class="unit">億円</span>'],
       ["九州", 39, '8.3<span class="unit">億円</span>'],
     ])}<p class="takeaway">九州は主要 2 社の発注見直しの要因を 1 月までに洗い出し、第 4 四半期の提案に反映する。関西は代理店向けの販促を継続し、下期の持ち直しを確実にする。</p><p class="footnote">出典: 販売管理システム（12 月末時点）。税抜。返品・値引きを控除後。</p></section>`,
-    `<section class="layout-content"><h2>4 地域の売上</h2>${hbars([
+    `<section class="layout-content"><h2>5 地域の売上</h2>${hbars([
       ["関東", 100, "21"],
       ["関西", 62, "13"],
       ["九州", 39, "8"],
       ["東北", 20, "4"],
+      ["北海道", 15, "3"],
     ])}<p class="takeaway">関東が伸びた。</p></section>`,
     `<section class="layout-content"><h2>主要 3 地域の売上</h2>${three}<p>横棒の後ろに続く文</p></section>`,
     `<section class="layout-content"><h2>上期と下期</h2><h3>上期</h3>${three}<h3>下期</h3>${three}</section>`,
     `<section class="layout-content"><h2>関東の売上</h2>${hbars([["関東", 100, "21"]])}<p class="takeaway">関東が伸びた。</p></section>`,
+    `<section class="layout-content"><p class="eyebrow">獲得</p><h2>紹介の獲得単価は広告 2 チャネルより低い</h2><p class="lead">紹介は 1,500 円、提携銀行は 2,300 円で、検索広告・SNS 広告を下回る。</p>${hbars([
+      ["紹介", 24, '1,500<span class="unit">円</span>'],
+      ["提携銀行", 37, '2,300<span class="unit">円</span>'],
+      ["検索広告", 77, '4,800<span class="unit">円</span>'],
+      ["SNS 広告", 100, '6,200<span class="unit">円</span>'],
+    ])}<p class="takeaway">紹介施策の強化で低単価チャネルの拡大を狙う。</p></section>`,
+    `<section class="layout-content"><h2>4 地域の売上</h2>${hbars([
+      ["関東", 100, '21.4<span class="unit">億円</span>'],
+      ["関西", 62, '13.3<span class="unit">億円</span>'],
+      ["九州", 39, '8.3<span class="unit">億円</span>'],
+      ["東北", 20, '4.2<span class="unit">億円</span>'],
+    ])}</section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
@@ -1328,9 +1341,27 @@ test("2〜3 行の横棒は、本文の最後か結論の帯の前なら残り�
   expect(mixed.rows[1]).toBeGreaterThan(mixed.rows[0]);
   expect(mixed.rows[0]).toBe(mixed.rows[2]);
   expect(mixed.band!.bottom).toBeLessThanOrEqual(mixed.note!.top);
-  // 4 行、後ろに本文が続く、2 つ並べた、1 行だけの横棒は、従来どおり 40px の棒と 22px の値。
+  // 結論の帯が続く 4 行も広げる（40px の棒が上に並び、帯の下に 90px ほど空いていた）。帯は本文の下端まで下り、行は 4 行のぶんの
+  // 高さで止まる。
+  await filmstrip.nth(9).click();
+  await expect(canvas.locator(".hbar")).toHaveCount(4, { timeout: 20_000 });
+  const four = await measure();
+  expect(Math.min(...four.rows)).toBeGreaterThan(48);
+  expect(new Set(four.rows).size).toBe(1);
+  expect(four.value).toBe("28px");
+  expect(four.content).toBeLessThanOrEqual(four.chart.bottom);
+  expect(four.chart.bottom - four.chart.top).toBeLessThanOrEqual(4 * 88 + 3 * 24);
+  expect(720 - 72 - four.band!.bottom).toBeLessThanOrEqual(32);
+  // 本文の最後の 4 行は、残りが多くても 1 行 88px・棒 52px で止める（4 行のぶんの高さが上限）。
+  await filmstrip.nth(10).click();
+  await expect(canvas.locator("h2")).toHaveText("4 地域の売上", { timeout: 20_000 });
+  const fourLast = await measure();
+  expect(fourLast.rows).toEqual([88, 88, 88, 88]);
+  expect(fourLast.fills).toEqual([52, 52, 52, 52]);
+  expect(fourLast.chart.bottom - fourLast.chart.top).toBe(4 * 88 + 3 * 24);
+  // 5 行、後ろに本文が続く、2 つ並べた、1 行だけの横棒は、従来どおり 40px の棒と 22px の値。
   for (const [i, n] of [
-    [5, 4],
+    [5, 5],
     [6, 3],
     [7, 6],
     [8, 1],
