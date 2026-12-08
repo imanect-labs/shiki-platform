@@ -1001,6 +1001,80 @@ test("色面のカードの先頭の見出し帯は、カードの色面のま�
   expect(alone.line).toBe("1px");
 });
 
+test("中央寄せのスライドに置いたカード・図は、潰れず読める幅で描き、前の要素から本文のスライドと同じだけ離す", async ({ page }) => {
+  const card = (cls: string, title: string, body: string) => `<div class="${cls}"><h3>${title}</h3><p>${body}</p></div>`;
+  await openDeck(page, "center-card", [
+    '<section class="layout-center"><h2>持ち出しは確認されなかった</h2><div class="card"><p class="stat-value">0<span class="unit">件</span></p><p class="stat-label">確認された持ち出し</p><p>外部調査会社の報告</p></div></section>',
+    `<section class="layout-center"><h2>判断をお願いしたい 2 点</h2><div class="cols">${card("card", "外部委託の予算", "年間 1,500 万円。")}${card("card-accent", "通知の範囲", "52 社か 9 社か。")}</div></section>`,
+    `<section class="layout-center"><h1>まとめ</h1>${card("card", "原因", "添付を開いた。")}${card("card-accent", "対策", "訓練を年 4 回にする。")}</section>`,
+    `<section class="layout-center"><h2>次の一手</h2><p class="lead">来週の役員会で決める。</p><div>${card("card", "決めること", "予算の上限。")}</div></section>`,
+    '<section class="layout-center"><h2>開封率は下がった</h2><div class="hbars"><div class="hbar"><p class="hbar-label">訓練前</p><div class="hbar-fill w-100"></div><p class="hbar-value">32<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">訓練後</p><div class="hbar-fill w-35"></div><p class="hbar-value">11<span class="unit">%</span></p></div></div></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const open = async (n: number, only: string) => {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(n).click();
+    await expect(canvas.locator(only)).toHaveCount(1, { timeout: 20_000 });
+  };
+  /// カードごとの、スライドの座標（px。編集画面は縮めて描くので、スライドの幅 1280 に直す）での幅と、前の要素（段組や
+  /// div に包んだカードは、包んだ箱の前の要素）の下端からの間、数値の字の大きさ、本文の行の数。
+  const cards = () =>
+    canvas.locator("section :is(.card, .card-accent)").evaluateAll((els) =>
+      els.map((el) => {
+        const section = el.closest("section")!;
+        const k = section.getBoundingClientRect().width / 1280;
+        const box = el.getBoundingClientRect();
+        const outer = el.parentElement === section ? el : el.parentElement!;
+        const prev = outer.previousElementSibling!.getBoundingClientRect();
+        // 行の数は字の範囲の高さで数える（数値のカードでは段落が縦に伸びる）。
+        const text = el.querySelector("p:not([class])")!;
+        const lineHeight = parseFloat(getComputedStyle(text).lineHeight);
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const stat = el.querySelector(".stat-value");
+        return {
+          width: box.width / k,
+          gap: (outer.getBoundingClientRect().top - prev.bottom) / k,
+          stat: stat ? parseFloat(getComputedStyle(stat).fontSize) : null,
+          lines: Math.round(range.getBoundingClientRect().height / k / lineHeight),
+        };
+      }),
+    );
+  // カードを直接置くと、中身の幅に縮めて左右の余白の幅（56px）まで潰れ、字が 1 字ずつ折り返して数値も 0px になっていた。
+  await expect(canvas.locator(".layout-center .card .stat-value")).toHaveCount(1, { timeout: 20_000 });
+  const [alone] = await cards();
+  expect(alone.width).toBeGreaterThan(600);
+  expect(alone.stat).toBeGreaterThan(48);
+  expect(alone.lines).toBe(1);
+  expect(Math.abs(alone.gap - 32)).toBeLessThanOrEqual(1);
+  // 段組に包んでも同じく潰れていた。段組は本文の幅いっぱいに取る。
+  await open(1, ".layout-center > .cols");
+  for (const c of await cards()) {
+    expect(c.width).toBeGreaterThan(480);
+    expect(c.lines).toBe(1);
+    expect(Math.abs(c.gap - 32)).toBeLessThanOrEqual(1);
+  }
+  // 見出しが h1 でも間は 32px。縦に重ねたカードは、くっつけず 16px 離す。
+  await open(2, ".layout-center > h1");
+  const [first, second] = await cards();
+  expect(first.width).toBeGreaterThan(600);
+  expect(second.width).toBeGreaterThan(600);
+  expect(Math.abs(first.gap - 32)).toBeLessThanOrEqual(1);
+  expect(Math.abs(second.gap - 16)).toBeLessThanOrEqual(1);
+  // div に包んだカードも潰さない。リードの後ろでも 32px 離す。
+  await open(3, ".layout-center > .lead");
+  const [wrapped] = await cards();
+  expect(wrapped.width).toBeGreaterThan(600);
+  expect(wrapped.lines).toBe(1);
+  expect(Math.abs(wrapped.gap - 32)).toBeLessThanOrEqual(1);
+  // 図も同じく縮んで、横棒が幅 0 で消えていた。本文の幅いっぱいに取る。
+  await open(4, ".layout-center > .hbars");
+  const bars = await canvas.locator(".layout-center .hbar-fill").evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().width / (el.closest("section")!.getBoundingClientRect().width / 1280)),
+  );
+  expect(bars[0]).toBeGreaterThan(400);
+  expect(bars[1]).toBeGreaterThan(100);
+});
+
 test("折れ線グラフは線と点だけを画像にし、値・項目名は編集できる文字のまま pptx に入る", async ({ page }) => {
   const col = (value: string, h: number, label: string, dim = true) =>
     `<div class="line-col${dim ? " dim" : ""}"><p class="line-value">${value}<span class="unit">万人</span></p>` +

@@ -619,6 +619,17 @@ ${r} .layout-content > .eyebrow:is(:first-child, h2 + *), ${r} .layout-message >
 /* 色面の上のラベルは、縦棒も色面の文字色にする（アクセント色では地に沈んだ）。 */
 ${r} :is(.layout-center, .layout-message) .eyebrow, ${r} .layout-message > .eyebrow:first-child { border-left-color: var(--slide-panel-fg); }
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
+/* 中央寄せは子を中身の幅に縮める。カード（幅のコンテナ）・幅 0 から割り付ける段組や図（列が minmax(0, 1fr)、段が
+   flex-basis: 0、棒が %）は中身の幅が 0 になり、カードは左右の余白の幅（56px）まで潰れて字が 1 字ずつ折り返し、数値も
+   0px、図は棒が消えて項目名がくっついていた。段組と図は本文の幅いっぱいに取り、単独のカード（div に包んだものも）は
+   読める幅（640px）で中央に置く。 */
+${r} .layout-center > :is(.cols, .chart, .hbars, .steps.row, .gantt) { align-self: stretch; }
+${r} .layout-center > :is(.card, .card-accent, div:not(.cols):has(> :is(.card, .card-accent))) { width: min(100%, 640px); }
+/* カード・段組の前は、本文のスライドの見出しの下と同じく 32px 空ける（中央寄せの見出しやリードの下はリード向けの
+   16〜24px で、カードの箱が詰まって見えた）。:has() の中に :has() は書けないので、div に包んだカードは子の結合子で拾う。
+   カードを縦に重ねたときは、隣のカードどうしの間（16px）にする。 */
+${r} .layout-center > :has(+ :is(.cols, .card, .card-accent), + div > :is(.card, .card-accent)) { margin-bottom: 32px; }
+${r} .layout-center > :is(.card, .card-accent):has(+ :is(.card, .card-accent)) { margin-bottom: 16px; }
 /* 締めの補足は下の段ほど弱く（リードの後ろの地の文がリードより明るく見えていた）。 */
 ${r} .layout-center > .lead ~ p:not([class]) { font-size: 16px; color: var(--slide-hero-faint); }
 ${r} .layout-message > .cols { gap: 64px; align-items: center; }
