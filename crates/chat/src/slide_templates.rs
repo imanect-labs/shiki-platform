@@ -251,7 +251,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "見出し帯の段",
-        r#"<section class="layout-content"><p class="eyebrow">02 解決の方針</p><h2>3つの柱で業務を支える</h2><p class="lead">散らばった情報を集め、定型の作業を任せ、人は判断に集中する。この順で1年かけて整えます。</p><div class="cols"><div><p class="heading-bar">集める</p><p>部署ごとの文書とデータを一か所に集め、同じ検索で探せるようにします。</p><ul><li>対象は12システム</li><li>探す時間を1日40分短縮</li></ul></div><div><p class="heading-bar">任せる</p><p>集計や転記のような定型の作業をAIに任せ、担当者は確認だけにします。</p><ul><li>月次の集計を自動化</li><li>転記の誤りをゼロに</li></ul></div><div><p class="heading-bar">決める</p><p>根拠の資料を揃えて論点を整理し、会議では決めることに時間を使います。</p><ul><li>資料の準備を半日から1時間へ</li><li>会議の回数を3割削減</li></ul></div></div><p class="takeaway">集めて任せた分だけ、人は決めることに時間を使える。</p></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">02 解決の方針</p><h2>3つの柱で業務を支える</h2><p class="lead">いまの業務システムは置き換えず、その上に重ねて使います。左から順に、1年かけて整えます。</p><div class="cols"><div><p class="heading-bar">集める</p><p>部署ごとの文書とデータを一か所に集め、同じ検索で探せるようにします。</p><ul><li>対象は12システム</li><li>探す時間を1日40分短縮</li></ul></div><div><p class="heading-bar">任せる</p><p>集計や転記のような定型の作業をAIに任せ、担当者は確認だけにします。</p><ul><li>月次の集計を自動化</li><li>転記の誤りをゼロに</li></ul></div><div><p class="heading-bar">決める</p><p>根拠の資料を揃えて論点を整理し、会議では決めることに時間を使います。</p><ul><li>資料の準備を半日から1時間へ</li><li>会議の回数を3割削減</li></ul></div></div><p class="takeaway">集めて任せた分だけ、人は決めることに時間を使える。</p></section>"#,
     ),
     (
         "小見出しと説明",

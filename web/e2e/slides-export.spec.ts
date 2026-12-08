@@ -345,6 +345,8 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   // 段の箱も塗りの図形として写る（地の無い段より、段の数だけ四角い図形が増える）。
   const rects = (xml: string) => xml.match(/prst="rect"/g)?.length ?? 0;
   expect(rects(colsBoxed)).toBeGreaterThanOrEqual(rects(colsPlain) + 2);
+  // 結論の帯が続いて箱にした段も同じ（同じ組みで箱にしなかった段より、段の数だけ増える）。
+  expect(rects(xmls[11])).toBeGreaterThanOrEqual(rects(xmls[12]) + 2);
   // pptx でも、2 項目の目次の章名は 4 項目より大きい字で写る（文字の直前の sz がその字の大きさ）。
   const sizeOf = (xml: string, text: string) => {
     const at = xml.indexOf(`>${text}</a:t>`);
