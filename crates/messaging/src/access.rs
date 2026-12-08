@@ -569,7 +569,49 @@ impl MessagingService {
         )
         .await?;
         tx.commit().await?;
-        Ok(messages)
+        // 添付は監査担当者自身の権限で StorageService に一括で確かめ、読めないものは node_id ごと伏せる
+        // （本文・改訂の両方。通常の表示と同じ「参照できない添付」・接続を返した後に確かめる）。
+        Ok(self.mask_unreadable_files(ctx, messages).await)
+    }
+
+    async fn mask_unreadable_files(
+        &self,
+        ctx: &AuthContext,
+        mut messages: Vec<AdminMessage>,
+    ) -> Vec<AdminMessage> {
+        let ids: Vec<Uuid> = messages
+            .iter()
+            .flat_map(|m| {
+                std::iter::once(&m.blocks)
+                    .chain(m.revisions.iter().map(|r| &r.blocks))
+                    .flat_map(|b| crate::model::file_ids(b).into_iter().map(|(_, id)| id))
+            })
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        if ids.is_empty() {
+            return messages;
+        }
+        let readable = self.files.readable(ctx, &ids).await;
+        for m in &mut messages {
+            mask_blocks(&mut m.blocks, &readable);
+            for r in &mut m.revisions {
+                mask_blocks(&mut r.blocks, &readable);
+            }
+        }
+        messages
+    }
+}
+
+/// 読めない添付（`readable` に無い node_id）を空の参照に置き換える。
+fn mask_blocks<V>(blocks: &mut [ContentBlock], readable: &std::collections::HashMap<Uuid, V>) {
+    for (i, node) in crate::model::file_ids(blocks) {
+        if !readable.contains_key(&node) {
+            blocks[i] = ContentBlock::FileRef {
+                node_id: String::new(),
+                name: String::new(),
+            };
+        }
     }
 }
 
