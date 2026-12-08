@@ -24,26 +24,22 @@ pub async fn sweep(pool: &PgPool) -> Result<u64, Error> {
     let mut tx = begin_cross_tenant_tx(pool, "messaging retention scope enumeration only").await?;
     // tenant-sql: allow(保存期間を設定した org の有界列挙だけ。本文は読まない。消去は tenant tx)
     // querylint: allow(scope/missing-predicate) 全 org の設定を列挙する。消去は行ごとの tenant_id・org で絞る
-    let scopes: Vec<(String, String, i32)> = sqlx::query_as(
-        "SELECT tenant_id, org, retention_days FROM messaging_settings \
+    let scopes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT tenant_id, org FROM messaging_settings \
          WHERE retention_days IS NOT NULL ORDER BY tenant_id, org LIMIT 10000",
     )
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
     let mut total = 0;
-    for (tenant, org, days) in scopes {
+    for (tenant, org) in scopes {
         let Ok(tenant) = TenantId::parse(&tenant) else {
             continue;
         };
-        // 監査ログの保存期間が後から延びても、それより短い期限では消さない（eDiscovery の前提・
-        // design §4.14 保存期間）。設定時の検証に加え、消す時点でも監査の保存期間と比べる。
-        // バッチごとに引き直す（途中で監査の保存期間が延びたら、後続のバッチから延びた日数で判定する）。
+        // 保存期間（メッセージ・監査ログ）はバッチごとに、削除と同じトランザクションの中で読み直す
+        // （sweep_org）。途中で延長・無期限化されたら、後続のバッチは新しい設定で判定する。
         loop {
-            let audit_days = storage::audit_retention::AuditRetention::new(pool.clone())
-                .retention_days(tenant.as_str())
-                .await?;
-            let n = sweep_org(pool, &tenant, &org, days.max(audit_days)).await?;
+            let n = sweep_org(pool, &tenant, &org).await?;
             total += n;
             if n < BATCH as u64 {
                 break;
@@ -53,18 +49,38 @@ pub async fn sweep(pool: &PgPool) -> Result<u64, Error> {
     Ok(total)
 }
 
-/// 1 つの org の期限切れを最大 [`BATCH`] 件消す。
+/// 1 つの org の期限切れを最大 [`BATCH`] 件消す。期限は同じトランザクションで設定から読む。
 ///
 /// # Errors
 ///
 /// DB の失敗。
-pub async fn sweep_org(
-    pool: &PgPool,
-    tenant: &TenantId,
-    org: &str,
-    days: i32,
-) -> Result<u64, Error> {
+pub async fn sweep_org(pool: &PgPool, tenant: &TenantId, org: &str) -> Result<u64, Error> {
     let mut tx = begin_tenant_tx(pool, tenant).await?;
+    // 両方の保存期間を、設定の更新（messaging_settings の upsert・tenant の FOR UPDATE）と競合する共有ロックで
+    // 読む。消す間に延長・無期限化が確定することはなく、確定した変更は次のバッチから効く。
+    let days: Option<i32> = sqlx::query_scalar(
+        "SELECT retention_days FROM messaging_settings WHERE tenant_id = $1 AND org = $2 FOR SHARE",
+    )
+    .bind(tenant.as_str())
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    let Some(days) = days else {
+        // 無期限（設定が無い・無期限に戻した）なら消さない。
+        tx.commit().await?;
+        return Ok(0);
+    };
+    // 監査ログの保存期間が後から延びても、それより短い期限では消さない（eDiscovery の前提・
+    // design §4.14 保存期間）。設定時の検証に加え、消す時点でも監査の保存期間と比べる。
+    // querylint: allow(scope/missing-predicate) テナント台帳の行はテナントに 1 行（org を持たない設定値を読む）
+    let audit_days: Option<i32> = sqlx::query_scalar(
+        "SELECT audit_retention_days FROM tenant WHERE tenant_id = $1 FOR SHARE",
+    )
+    .bind(tenant.as_str())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let days = days.max(audit_days.unwrap_or(storage::audit_retention::DEFAULT_RETENTION_DAYS));
     let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
         "SELECT id FROM channel_message WHERE tenant_id = $1 AND org = $2 AND expired_at IS NULL \
            AND created_at < now() - make_interval(days => $3) ORDER BY created_at LIMIT $4 FOR UPDATE",
