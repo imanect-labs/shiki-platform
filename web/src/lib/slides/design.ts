@@ -576,12 +576,14 @@ ${r} :is(.layout-center, .layout-message) { background: var(--slide-hero-calm); 
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .footnote { color: var(--slide-hero-faint); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(h1, h2, h3, .eyebrow, .lead, .statement, strong) { color: var(--slide-panel-fg); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { color: var(--slide-hero-soft); }
-/* 色面の中に置いたカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。 */
-${r} :is(.layout-center, .layout-message) .card { color: var(--slide-fg); }${heroTable}
-${r} :is(.layout-center, .layout-message) .card :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
-${r} :is(.layout-center, .layout-message) .card :is(.lead, p:not([class])) { color: var(--slide-fg); }
+/* 色面の中に置いたカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。
+   淡いカードだけの規則は、色面のカードを「card card-accent」と重ねて書いたときに効かせない（数値が地と同じ差し色になって
+   消え、本文・リードの色も色面のカードと変わっていた）。:where() で詳細度は .card のままにする。 */
+${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) { color: var(--slide-fg); }${heroTable}
+${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(h1, h2, h3, h4, strong) { color: var(--slide-heading); }
+${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) :is(.lead, p:not([class])) { color: var(--slide-fg); }
 ${r} :is(.layout-center, .layout-message) .stat-value { color: var(--slide-panel-fg); }
-${r} :is(.layout-center, .layout-message) .card .stat-value { color: var(--slide-accent); }
+${r} :is(.layout-center, .layout-message) .card:where(:not(.card-accent)) .stat-value { color: var(--slide-accent); }
 ${r} .layout-title h1 { font-size: 72px; line-height: 1.3; margin-bottom: 24px; }
 ${r} .layout-title .lead { font-size: 22px; }
 ${r} .layout-section h1 { font-size: 52px; margin-bottom: 16px; }
@@ -732,9 +734,10 @@ ${r} .cols > * > ul, ${r} .cols > * > ol { padding-left: 1.1em; }
 /* 見出し帯のすぐ下の 1 行は、その段の要約として箇条より強く太く置く（同じ太さだと箇条と区別が
    付かなかった）。色は段から継がせる（見出し色を当てると、色面のカードや帯の上で地と同色になる）。 */
 ${r} .cols > * > .heading-bar + p:not([class]) { font-weight: 700; }
-/* 枠線は投影で地色が飛んでもカードの輪郭を残すため。 */
-${r} .card { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px; padding: 24px 28px; }
-${r} .card > :last-child { margin-bottom: 0; }
+/* 枠線は投影で地色が飛んでもカードの輪郭を残すため。「card card-accent」と重ねて書いた色面のカードには縁を付けない
+   （淡い縁が残り、先頭の見出し帯が縁の分だけ下がって隣のカードの帯と 1px ずれていた）。 */
+${r} .card:where(:not(.card-accent)) { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px; padding: 24px 28px; }
+${r} :is(.card, .card-accent) > :last-child { margin-bottom: 0; }
 ${r} .card-accent { background: var(--slide-panel); color: var(--slide-panel-fg); border-radius: 12px; padding: 24px 28px; }
 ${r} .card-accent h1, ${r} .card-accent h2, ${r} .card-accent h3, ${r} .card-accent strong, ${r} .card-accent .stat-value, ${r} .card-accent .stat-label { color: var(--slide-panel-fg); }
 ${r} .stat-value { font-family: var(--slide-font-heading); font-size: 56px; font-weight: 800; line-height: 1.1; color: var(--slide-accent); margin: 0 0 8px; letter-spacing: -0.02em; }
