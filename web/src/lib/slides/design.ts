@@ -569,6 +569,12 @@ ${r} .layout-section .section-num {
 }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .accent-bar { background: var(--slide-panel-fg); }
 ${heroChart}
+/* 色面のカード・左右分割の色面に置いた図も、地（既定はアクセント色）に沈まないよう色面の文字の色で描く。
+   地を指定しても、この 2 つは色面のまま残る。 */
+${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline) {
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
+  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent;
+}
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 32px; }
