@@ -263,7 +263,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "数値",
-        r#"<section class="layout-content"><p class="eyebrow">02 今期の成果</p><h2>満足度を保ったまま処理を3倍速くした</h2><p class="lead">問い合わせの一次回答をAIに任せ、担当者は判断の要る案件に集中できるようになった。</p><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>年2回の調査・回答1,200件</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>前年比・1件あたりの平均</p></div></div><p class="takeaway">満足度を保ったまま、処理を3倍速くできた。</p></section>"#,
+        r#"<section class="layout-content"><p class="eyebrow">02 今期の成果</p><h2>満足度を保ったまま処理を3倍速くした</h2><p class="lead">問い合わせの一次回答をAIに任せ、担当者は判断の要る案件に集中できるようになった。</p><div class="cols"><div class="card"><p class="stat-value">98<span class="unit">%</span></p><p class="stat-label">顧客満足度</p><p>年2回の調査・回答1,200件</p></div><div class="card"><p class="stat-value">3.2<span class="unit">倍</span></p><p class="stat-label">処理速度</p><p>前年比・1件あたりの平均</p></div></div><p class="takeaway">次期はAIの一次回答を全窓口に広げる。</p></section>"#,
     ),
     (
         "ステップ",
@@ -342,13 +342,13 @@ pub fn design_guidance() -> &'static str {
             let _ = write!(s, "[{label}] {html}");
         }
         s.push_str(
-            " 【構成の指針】表紙（layout-title）で始め、lead に提出先・作成者・日付を書く。章を 2 つ以上立てられるなら（9 枚以上が目安）、次に目次（agenda）を置く。目次に書いた各章の最初には \
+            " 【構成の指針】表紙（layout-title）で始め、lead に提出先・作成者・日付のうち分かっているものを書く（分からないものは書かず、「未記入」「〇〇」のような埋め草を置かない）。章を 2 つ以上立てられるなら（9 枚以上が目安）、次に目次（agenda）を置く。目次に書いた各章の最初には \
              layout-section を必ず 1 枚置き（section-num と h1 は目次の番号・章名と同じにする）。\
              依頼に挙がった項目はすべて本文スライドで扱う。表紙・目次・章扉・締めも枚数に数え、本文が足りなくなるなら章の数を減らす\
              （1 章に本文を 2 枚以上入れる。10 枚なら 2 章が目安）。章が 1 つにしかならない（8 枚以下など）なら、目次と章扉は置かずに本文へ進む\
              （1 項目の目次と、その章扉は何も伝えない）。最後は layout-center で締める（章扉と締めは色面になり、デッキの緩急をつくる）。\
              ミッションや結論は statement で大きく言い切り、並列の柱や事業は heading-bar の段で並べる。\
-             本文スライドは読むだけで伝わる資料にする: 見出しの直後に lead で 1〜2 文（40〜90 字）の説明を置き、\
+             本文スライドは読むだけで伝わる資料にする: 見出しの直後に lead で 1〜2 文（40〜90 字）の説明を置き（見出しの言い換えや、下に並べる部品の要約にしない。見出しの根拠・前提・範囲など、本文に無いことを書く）、\
              並べる段・カードにも要点の 1 文と、それを裏づける数値か具体例を書く（見出しと単語だけのスライドにしない）。\
              並列の論点は cols の各段に h3 と 2〜3 行の p を 1〜2 組ずつ置く（2 列×2 組まで）。手順（steps）の各段の p も 1〜2 文で何をするかと目安の期間を書く。\
              カード・heading-bar の段・数値・グラフ・手順を並べた本文スライドは、最後に takeaway を 1 つ置き、並べたものから言える示唆か次の行動を\

@@ -285,10 +285,16 @@ function headHeight(kids: Element[]): { h: number; next: number } | null {
 
 /// 本文スライドの、見出しで始まる段だけの段組を淡い地の箱にしてよいか（1 = 箱にする）。箱は内側の余白の分だけ
 /// 文の幅が狭まり行が増えるので、見出し・導入文・段の中身を見積もって、箱にしても下端に収まるときだけ箱にする。
-/// 段組は本文の最後（後ろは注記だけ）、段は 2〜4 つで、どれも地の無い div が h3 で始まり、段落・箇条・小見出しだけを持つ。
+/// 段組は本文の最後（後ろは注記と、結論の帯 1 つだけ）、段は 2〜4 つで、どれも地の無い div が h3 で始まり、
+/// 段落・箇条・小見出しだけを持つ。帯が続くときは帯まで含めて下端に収まるときだけにする。
 function contentColsFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
-  const cols = kids[head.next];
-  if (!cols || head.next !== kids.length - 1 || cols.tagName !== "DIV" || cols.className !== "cols") return 0;
+  const end = stepsAtEnd(kids, head.next, "cols");
+  if (!end) return 0;
+  const cols = end.steps;
+  // 帯の上の間は、段組では 48px（takeawayHeight は手順の 32px で見積もる）。
+  const takeaway = end.band ? takeawayHeight(end.band) : 0;
+  if (takeaway === null) return 0;
+  const band = end.band ? takeaway + 16 : 0;
   const columns = Array.from(cols.children);
   if (columns.length < 2 || columns.length > 4) return 0;
   // 段の幅（間 40px）から、箱の左右の余白 24×2 と罫 1×2 を除いた幅。3 段以上は字が 16px になる。
@@ -302,7 +308,7 @@ function contentColsFit(section: Element, kids: Element[], head: { h: number; ne
     tallest = Math.max(tallest, body);
   }
   // 箱の上罫 3・上の余白 24・下の余白 20・下の罫 1。
-  return head.h + tallest + 48 <= contentLimit(section) ? 1 : 0;
+  return head.h + tallest + 48 + band <= contentLimit(section) ? 1 : 0;
 }
 
 /// 手順の段（番号 p.step-num と、h3 で始まり段落だけを持つ div の組）の文の高さ（番号は含めない）。見積もれなければ null。

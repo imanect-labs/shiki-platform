@@ -236,6 +236,8 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
     agenda(3),
     `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p><p>${long}</p></div><div><h3>論点B</h3><p>${long}</p><p>${long}</p></div></div></section>`,
     `<section class="layout-content"><h2>進め方</h2><p class="lead">${long}</p>${steps(3, long)}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>論点</h2><p class="lead">導入の文</p>${cols}<p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p></div><div><h3>論点B</h3><p>${long}</p></div></div><p class="takeaway">結論の帯</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -316,6 +318,21 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   await expect(canvas.locator(".takeaway")).toBeVisible({ timeout: 20_000 });
   const plain = await box(".step");
   expect(plain.bg).toBe("rgba(0, 0, 0, 0)");
+  expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72);
+  // 見出しで始まる段の後ろに結論の帯が続いても、帯まで下端に収まるなら段を箱にし、帯は下端の近くに来る。
+  await filmstrip.nth(11).click();
+  await expect(canvas.locator(".lead")).toHaveText("導入の文", { timeout: 20_000 });
+  const colBand = await box(".cols > div");
+  expect(colBand.bg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(colBand.height).toBeGreaterThan(250);
+  const colTakeaway = await box(".takeaway");
+  expect(colTakeaway.top - colBand.bottom).toBeGreaterThanOrEqual(47);
+  expect(colTakeaway.bottom).toBeGreaterThan(560);
+  expect(colTakeaway.bottom).toBeLessThanOrEqual(720 - 72);
+  // 段の文が長く、箱にすると帯が下端を越えるときは、帯が続いても箱にしない（帯は下端に収まる）。
+  await filmstrip.nth(12).click();
+  await expect(canvas.locator(".lead")).toHaveText(long, { timeout: 20_000 });
+  expect((await box(".cols > div")).bg).toBe("rgba(0, 0, 0, 0)");
   expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72);
   // pptx でも、手順の箱は角の丸い塗りの図形として写る（番号の丸に加えて、段の数だけ増える）。
   const xmls = await exportSlideXmls(page);
