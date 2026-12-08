@@ -559,6 +559,9 @@ ${r} pre code { background: none; padding: 0; font-size: inherit; }
 ${r} table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 16px; line-height: 1.6; margin: 0 0 16px; }
 ${r} th, ${r} td { padding: 12px 16px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--slide-border); }
 ${r} th { color: var(--slide-heading); font-weight: 700; padding-top: 0; border-bottom: 3px solid var(--slide-accent); }
+/* 見出しの行（thead の行。thead の無い表は、先頭の行がすべて th ならその行）は下の罫にそろえる。1 つだけ折り返した
+   見出しが罫の下へはみ出さず、ほかの 1 行の見出しが罫から浮かない。 */
+${r} :is(thead > tr, tbody:first-child > tr:first-child:not(:has(> td))) > th { vertical-align: bottom; }
 /* 空のセル（足したばかりの行・列）も 1 行の高さを保つ（行が潰れて見えない・押せない、を防ぐ）。 */
 ${r} :is(th, td):empty::before { content: "\\200b"; }
 ${r} tr > :first-child { width: 26%; padding-left: 0; }
@@ -1374,7 +1377,7 @@ ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8
    （2 行の表を 300px まで広げると、1 行が 120px ほどになって行の間が空きすぎた。行の見出しを th で書いた表も、td と同じく中央に置く）。 */
 ${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(7)))`).join(", ")} { flex: 1 1 0; max-height: ${TABLE_FILL_CAP[0][1]}px; }
 ${TABLE_FILL_CAP.slice(1).map(([rows, cap]) => `${tableFill.map((t) => `${t}:has(tbody > tr:nth-child(${rows})):not(:has(tbody > tr:nth-child(${rows + 1})))`).join(", ")} { max-height: ${cap}px; }`).join("\n")}
-${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(7))) tbody > tr > *`).join(", ")} { vertical-align: middle; }
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(7))) tbody > tr:not(tbody:first-child > tr:first-child:not(:has(> td))) > *`).join(", ")} { vertical-align: middle; }
 ${tableFill[0]}:not(:has(tbody > tr:nth-child(7))) { margin-bottom: 32px; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
