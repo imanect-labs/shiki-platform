@@ -801,6 +801,73 @@ test("本文の最後か結論の帯の前の短い表は残りの高さへ行�
   expect(cellSize(xmls[3])).toBe(1200);
 });
 
+test("合計の行を含めて 5〜6 行の表も、本文の最後か結論の帯の前なら残りの高さへ行を広げて字を大きくし、7 行の表は詰めたまま", async ({
+  page,
+}) => {
+  const rows = (n: number) =>
+    '<table><thead><tr><th>地域</th><th class="num">売上（億円）</th><th class="num">計画比</th></tr></thead><tbody>' +
+    Array.from({ length: n - 1 }, (_, i) => `<tr><td>地域${i + 1}</td><td class="num">${10 + i}.2</td><td class="num">9${i}%</td></tr>`).join("") +
+    '<tr class="total"><td>合計</td><td class="num">39.8</td><td class="num">—</td></tr></tbody></table>';
+  const lead = '<p class="lead">4 地域の売上合計は 39.8 億円。関東は計画を上回り、関西と中部は計画比が 90% 前後にとどまりました。</p>';
+  await openDeck(page, "table-rows-fill", [
+    `<section class="layout-content"><p class="eyebrow">地域別</p><h2>関東が計画超過、関西・中部が未達</h2>${lead}${rows(5)}<p class="takeaway">関西・中部の案件着地管理を強める。</p></section>`,
+    `<section class="layout-content"><h2>5 地域の売上</h2>${rows(5)}</section>`,
+    `<section class="layout-content"><h2>6 地域の売上</h2>${rows(6)}</section>`,
+    `<section class="layout-content"><h2>7 地域の売上</h2>${rows(7)}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 表の高さ・本文の最初の行の高さ・本文のセルの字の大きさと、結論の帯の上下端（無ければ null）。
+  const measure = () =>
+    canvas.locator("section").evaluate((s) => {
+      const k = s.getBoundingClientRect().height / 720;
+      const top = s.getBoundingClientRect().top;
+      const table = s.querySelector("table")!;
+      const band = s.querySelector(".takeaway");
+      return {
+        height: table.getBoundingClientRect().height / k,
+        row: table.querySelector("tbody tr")!.getBoundingClientRect().height / k,
+        size: getComputedStyle(table.querySelector("tbody td")!).fontSize,
+        band: band ? { top: (band.getBoundingClientRect().top - top) / k, bottom: (band.getBoundingClientRect().bottom - top) / k } : null,
+        tableBottom: (table.getBoundingClientRect().bottom - top) / k,
+      };
+    });
+  // 合計を含めて 5 行の表と結論の帯: 4 行の表と同じく行を広げ、字を二段（20px）上げる（詰めた行のまま下が 130px 空いていた）。
+  await expect(canvas.locator("tbody tr")).toHaveCount(5, { timeout: 20_000 });
+  const five = await measure();
+  expect(five.size).toBe("20px");
+  expect(five.row).toBeGreaterThan(50);
+  expect(five.height).toBeLessThanOrEqual(421);
+  expect(five.band!.top - five.tableBottom).toBeGreaterThanOrEqual(47);
+  expect(five.band!.bottom).toBeLessThanOrEqual(720 - 72);
+  // 帯の無い 5 行の表は、残りの高さへ広げて 420px で止める。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator("h2")).toHaveText("5 地域の売上", { timeout: 20_000 });
+  const fiveAlone = await measure();
+  expect(fiveAlone.size).toBe("20px");
+  expect(fiveAlone.height).toBeGreaterThan(400);
+  expect(fiveAlone.height).toBeLessThanOrEqual(421);
+  // 6 行の表も広げる（見出しの下の残りは上限の 460px にほぼ等しい）。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("tbody tr")).toHaveCount(6, { timeout: 20_000 });
+  const six = await measure();
+  expect(six.size).toBe("20px");
+  expect(six.height).toBeGreaterThan(400);
+  expect(six.height).toBeLessThanOrEqual(461);
+  // 7 行の表は従来どおり行を詰め、字も上げない。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator("tbody tr")).toHaveCount(7, { timeout: 20_000 });
+  const seven = await measure();
+  expect(seven.size).toBe("16px");
+  expect(seven.row).toBeLessThan(45);
+  // pptx でも、5〜6 行の表のセルの字は 20px（15pt）、7 行の表は 16px（12pt）。
+  const xmls = await exportSlideXmls(page);
+  const cellSize = (xml: string) =>
+    Number(/<a:rPr[^>]*\bsz="(\d+)"[^>]*>(?:(?!<\/a:r>).)*?<a:t>地域1<\/a:t>/s.exec(xml)?.[1]);
+  expect(xmls.slice(0, 3).map(cellSize)).toEqual([1500, 1500, 1500]);
+  expect(cellSize(xmls[3])).toBe(1200);
+});
+
 test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記がある表は字を上げない", async ({ page }) => {
   const rows = (n: number) =>
     "<table><thead><tr><th>観点</th><th>内容</th></tr></thead><tbody>" +
@@ -835,6 +902,52 @@ test("短い表の字を上げても結論の帯は下の余白の内側に収�
   await expect(canvas.locator("td")).toHaveCount(8, { timeout: 20_000 });
   expect((await box("table")).size).toBe("18px");
   expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72 - 8);
+});
+
+test("合計の行が年度の列をまたぐ短い表は、年度の列を等分して字を上げ、2 行の表は行を広げすぎない", async ({ page }) => {
+  const head = '<table><thead><tr><th>項目</th><th class="num">1年目</th><th class="num">2年目</th><th class="num">3年目</th></tr></thead><tbody>';
+  const year = (name: string, a: string, b: string, c: string) =>
+    `<tr><td>${name}</td><td class="num">${a}</td><td class="num">${b}</td><td class="num">${c}</td></tr>`;
+  const total = '<tr class="total"><td>3年投資合計</td><td class="num" colspan="3">18億円</td></tr>';
+  await openDeck(page, "table-span", [
+    `<section class="layout-content"><h2>投資は年々絞る</h2>${head}${year("投資額", "8億円", "6億円", "4億円")}${total}</tbody></table><p class="takeaway">投資の段階ごとに点検する。</p></section>`,
+    `<section class="layout-content"><h2>投資と効果</h2>${head}${year("投資額", "8億円", "6億円", "4億円")}${year("年間効果", "1億円", "5億円", "12億円")}${total}</tbody></table></section>`,
+    // 項目と金額だけの内訳表は、従来どおり項目の列を広く取る。
+    `<section class="layout-content"><h2>内訳</h2><table><tbody><tr><td>開発</td><td class="num">1.8億円</td></tr><tr><td>マーケティング</td><td class="num">1.2億円</td></tr><tr class="total"><td>合計</td><td class="num">3.0億円</td></tr></tbody></table></section>`,
+    // 見出しの行で項目を 2 列にまたがせた内訳表も、項目の列を広く取る（列の幅は先頭の行で決まる）。
+    `<section class="layout-content"><h2>費目の内訳</h2><table><thead><tr><th colspan="2">項目</th><th class="num">金額</th></tr></thead><tbody><tr><td>開発</td><td>人件費</td><td class="num">1.2億円</td></tr><tr><td>開発</td><td>外注費</td><td class="num">0.6億円</td></tr><tr class="total"><td colspan="2">合計</td><td class="num">1.8億円</td></tr></tbody></table></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 表の高さ・先頭の列の幅の割合・本文のセルの字の大きさ。
+  const table = () =>
+    canvas.locator("table").evaluate((el) => {
+      const s = el.closest("section")!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const first = el.querySelector("tbody td")!.getBoundingClientRect();
+      return { height: r.height / (s.height / 720), first: first.width / r.width, size: getComputedStyle(el.querySelector("tbody td")!).fontSize };
+    });
+  // 2 行の表: 合計の行が 2 セルでも項目の列は広げない（年度の列が右端に詰まっていた）。行は 220px までしか広げず
+  // （300px まで広げると 1 行が 120px ほどになった）、列をまたぐ合計の行があっても字を上げる。
+  await expect(canvas.locator("td")).toHaveCount(6, { timeout: 20_000 });
+  const two = await table();
+  expect(two.first).toBeLessThan(0.4);
+  expect(two.height).toBeLessThanOrEqual(221);
+  expect(two.size).toBe("20px");
+  // 3 行の表も同じく年度の列を等分し、字を上げる。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator("td")).toHaveCount(10, { timeout: 20_000 });
+  const three = await table();
+  expect(three.first).toBeLessThan(0.4);
+  expect(three.size).toBe("20px");
+  // 項目と金額だけの表は項目の列を 68% に取る。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("td", { hasText: "マーケティング" })).toHaveCount(1, { timeout: 20_000 });
+  expect((await table()).first).toBeGreaterThan(0.6);
+  // 見出しの行で項目をまたがせた表は、またいだ 2 列で 68% を分ける（3 セルの本文の行があっても 26% に戻さない）。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator("td", { hasText: "外注費" })).toHaveCount(1, { timeout: 20_000 });
+  expect((await table()).first).toBeGreaterThan(0.3);
 });
 
 test("2〜3 行の横棒は、本文の最後か結論の帯の前なら残りの高さへ行を広げて棒を太く・値を大きくし、1 行・4 行以上・2 つ並べた横棒や後ろに本文が続く横棒は従来のまま", async ({
@@ -1415,6 +1528,85 @@ test("色面のカードを「card card-accent」と重ねて書いても、色�
   expect(bothMessage[0].width).toBeGreaterThan(300);
   expect(bothMessage[0].stat).not.toBe(bothMessage[0].bg);
   expect(bothMessage).toEqual(await open(3, ".layout-message .card-accent:not(.card)", 2));
+});
+
+test("赤のアクセントのテーマでは、淡い地の数値を見出しの紺で描き（増えた売上や改善した率を赤字の警告に見せない）、色面の上の数値は色面の文字色にする", async ({ page }) => {
+  await openDeck(page, "stat-color", [
+    `<section class="layout-content"><h2>第3四半期の実績</h2><div class="cols">` +
+      `<div class="card"><p class="stat-value">48.6<span class="unit">億円</span></p><p class="stat-label">売上</p></div>` +
+      `<div class="card"><p class="stat-value">2.4<span class="unit">%</span></p><p class="stat-label">解約率</p></div>` +
+      `<div class="card-accent"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></div></section>`,
+    `<section class="layout-split"><div class="panel"><h2>解約率が下がった</h2><p class="stat-value">2.4<span class="unit">%</span></p>` +
+      `<div class="card"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></div>` +
+      `<div><h3>要因</h3><ul><li>導入支援の専任化</li></ul></div></section>`,
+    `<section class="layout-section"><p class="section-num">02</p><h1>成長の実績</h1><p class="stat-value">48.6<span class="unit">億円</span></p>` +
+      `<div class="card"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></section>`,
+    `<section class="layout-center"><h2>第3四半期の成果</h2><div class="cols"><div class="card"><p class="stat-value">112<span class="unit">%</span></p>` +
+      `<p class="stat-label">前年同期比</p></div></div></section>`,
+    `<section class="layout-cover"><div class="image-slot"></div><div class="cover-text"><h1>新工場が稼働した</h1>` +
+      `<p class="stat-value">3<span class="unit">拠点</span></p>` +
+      `<div class="card"><p class="stat-value">96<span class="unit">%</span></p><p class="stat-label">稼働率</p></div></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// いま開いているスライドの数値（と単位）の色。
+  const colors = () =>
+    canvas.locator(".stat-value").evaluateAll((els) =>
+      els.map((el) => [getComputedStyle(el).color, getComputedStyle(el.querySelector(".unit")!).color]),
+    );
+  const color = (selector: string) => canvas.locator(selector).evaluate((el) => getComputedStyle(el).color);
+  /// n 番目のスライドを開き、そのスライドだけにある要素が現れるのを待つ。
+  const open = async (n: number, only: string) => {
+    await filmstrip.nth(n).click();
+    await expect(canvas.locator(only)).toHaveCount(1, { timeout: 20_000 });
+  };
+  const blue = "rgb(37, 99, 235)";
+  const white = "rgb(255, 255, 255)";
+  const navy = "rgb(11, 37, 69)";
+  const red = "rgb(200, 16, 46)";
+  await expect(canvas.locator(".card .stat-value")).toHaveCount(2, { timeout: 20_000 });
+  // 既定のテーマ（青のアクセント）: 淡い地の数値は従来どおりアクセント色、色面のカードは白。
+  expect(await colors()).toEqual([[blue, blue], [blue, blue], [white, white]]);
+  // 色面（アクセントと同じ青）に直に置いた数値は白（従来はアクセント色で、地に溶けて見えなかった）。
+  await open(1, ".layout-split");
+  expect((await colors())[0]).toEqual([white, white]);
+  // 章扉に直に置いた数値も白。章扉に挿入した淡いカードの数値は、淡い地の色（アクセント）のまま。
+  await open(2, ".layout-section");
+  expect(await colors()).toEqual([[white, white], [blue, blue]]);
+
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-navy").click();
+  await page.keyboard.press("Escape");
+  // 赤のアクセントのテーマ: 章扉に直に置いた数値は白のまま（紺の地に溶けない）。淡いカードの数値は紺（白で淡い地に溶けない）。
+  await expect.poll(colors, { timeout: 20_000 }).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".layout-section .card .stat-label")).not.toBe(white);
+  // 淡いカードの数値と単位は見出しの紺。色面のカードは白のまま。
+  await open(0, ".layout-content");
+  await expect.poll(colors, { timeout: 20_000 }).toEqual([[navy, navy], [navy, navy], [white, white]]);
+  // 左右分割: 色面に直に置いた数値は白。色面の中の淡いカードは、数値もラベルも淡い地の色（従来は白い文字が淡い地に溶けていた）。
+  // 数値以外の差し色（本文の小見出し）は赤のまま。
+  await open(1, ".layout-split");
+  expect(await colors()).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".panel .card .stat-label")).not.toBe(white);
+  expect(await color(".layout-split > div:not(.panel) h3")).toBe(red);
+  // 締めの中の淡いカードの数値も紺。
+  await open(3, ".layout-center");
+  expect(await colors()).toEqual([[navy, navy]]);
+  // 全面写真の文の段: 写真に直に重ねた数値は白。そこに置いた淡いカードは、数値もラベルも淡い地の色（白で淡い地に溶けない）。
+  await open(4, ".layout-cover");
+  expect(await colors()).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".cover-text .card .stat-label")).not.toBe(white);
+  // pptx: 数値の文字の色も同じ（淡いカードは紺、色面は白）。淡いカードのスライドには赤の文字が無い。
+  const [cards, split] = await exportSlideXmls(page);
+  /// その文字を持つランの文字色。
+  const runColor = (xml: string, text: string) =>
+    xml
+      .split("<a:r>")
+      .find((r) => r.includes(`<a:t>${text}</a:t>`))
+      ?.match(/<a:solidFill><a:srgbClr val="(\w{6})"/)?.[1];
+  expect([runColor(cards, "48.6"), runColor(cards, "2.4"), runColor(cards, "214")]).toEqual(["0B2545", "0B2545", "FFFFFF"]);
+  expect(cards).not.toContain('val="C8102E"');
+  expect([runColor(split, "2.4"), runColor(split, "214")]).toEqual(["FFFFFF", "0B2545"]);
 });
 
 test("折れ線グラフは線と点だけを画像にし、値・項目名は編集できる文字のまま pptx に入る", async ({ page }) => {
