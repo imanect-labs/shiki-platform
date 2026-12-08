@@ -438,6 +438,9 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     `<section class="layout-content"><h2>施策</h2><p class="lead">帯の文</p>${bars}<p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>予算</h2><p class="lead">最後の文</p>${stats}</section>`,
     `<section class="layout-content"><h2>予算</h2><p class="lead">続く文</p>${stats}<p>段の後ろに続く文</p></section>`,
+    '<section class="layout-content"><h2>指標</h2><p class="lead">札だけの文</p><div class="cols">' +
+      '<div class="card"><p class="stat-value">100%</p><p class="stat-label">指標の説明</p></div>'.repeat(2) +
+      "</div></section>",
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -475,6 +478,14 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
   await filmstrip.nth(3).click();
   await expect(canvas.locator(".lead")).toHaveText("続く文", { timeout: 20_000 });
   expect((await box(".card")).height).toBeLessThan(280);
+  // 説明の無い数値のカード（挿入の見本の組み）も、数値を下に寄せず中ほどに置く。
+  await filmstrip.nth(4).click();
+  await expect(canvas.locator(".lead")).toHaveText("札だけの文", { timeout: 20_000 });
+  const bare = await box(".card");
+  const bareLabel = await box(".card .stat-label");
+  const bareValue = await box(".card .stat-value");
+  expect(bare.height).toBeGreaterThan(320);
+  expect(Math.abs(bareValue.top - bareLabel.bottom - (bare.bottom - 24 - bareValue.bottom))).toBeLessThan(4);
   // pptx でも、伸ばしたカード（角の丸い塗り）は伸ばさないカードより高く写る。
   const xmls = await exportSlideXmls(page);
   const tallest = (xml: string) =>
