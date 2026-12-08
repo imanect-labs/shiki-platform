@@ -434,6 +434,15 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
   // 本文の最後の要素か（下端に別に置く注記だけが後ろにあっても最後とみなす）。
   const bodyLast = ":not(:has(~ :not(.footnote)))";
+  // 本文の最後の要素か、後ろに結論の帯（と注記）だけが続くか。
+  const beforeTakeaway = ":not(:has(~ :not(.footnote, .takeaway)))";
+  // 淡い地の箱にする横並びの手順（本文の最後のもの、と、結論の帯が続き箱にしても収まると見積もれたもの）。
+  const stepsRow = [
+    `${r} .layout-content > .steps.row${bodyLast}`,
+    `${r}[data-fit="1"] .layout-content > .steps.row:has(+ .takeaway)${beforeTakeaway}`,
+  ];
+  // 残りの高さに均等に並べる縦の手順（本文の最後か結論の帯が続き、段が上限の高さに収まると見積もれたもの）。
+  const columnSteps = `${r}[data-fit="1"] .layout-content > .steps:not(.row)${beforeTakeaway}`;
   // 見出しで始まる地の無い段だけの段組か（カード・見出し帯・図の段や、段でない子を含まない）。
   const headedCols = ":has(> div > h3:first-child):not(:has(> :not(div), > .card, > .card-accent, > .grow, > div > :first-child:not(h3)))";
   // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
@@ -703,19 +712,39 @@ ${r} .steps.row > .step > .step-num { margin-top: -23.5px; }
 /* 横並びの手順が本文のすべてなら、手順を淡い地の箱にして見出しの下の残りの高さを使い、字を一段大きくする
    （上に詰めると下半分が空き、中央に置くと見出しから浮いて見えた）。箱が並ぶので、つなぐ線は引かない。
    段は残りの高さいっぱいに置き（中身より低くは縮めない）、箱はその残りか 340px の低い方まで伸ばす。
-   上に導入文などがあって残りが少なければ箱も低くなり、下端からはみ出さない。文が長ければ箱ごと伸ばす。 */
-${r} .layout-content > .steps.row${bodyLast} { flex: 1 1 0; align-items: flex-start; gap: 32px; margin-bottom: 24px; }
-${r} .layout-content > .steps.row${bodyLast} > .step {
+   上に導入文などがあって残りが少なければ箱も低くなり、下端からはみ出さない。文が長ければ箱ごと伸ばす。
+   後ろに結論の帯が続くときも同じ箱にし、箱を帯の上まで伸ばす（帯が手順のすぐ下で止まり、下の 3 割が空いていた）。
+   帯の分だけ残りが少ないので、帯まで含めて下端に収まると見積もれたとき（fit.ts の contentRowStepsFit が data-fit="1"）だけにする。 */
+${stepsRow.map((row) => `${row} { flex: 1 1 0; align-items: flex-start; gap: 32px; margin-bottom: 24px; }
+${row} > .step {
   min-height: min(100%, 340px); margin: 0; padding: 32px 32px 28px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px;
 }
-${r} .layout-content > .steps.row${bodyLast} > .step > .step-num { width: 56px; height: 56px; border-radius: 28px; line-height: 56px; font-size: 24px; margin: 0; }
-${r} .layout-content > .steps.row${bodyLast} h3 { font-size: 28px; margin-bottom: 10px; }
-${r} .layout-content > .steps.row${bodyLast} p:not(.step-num) { font-size: 20px; line-height: 1.6; }
-/* 5 段以上は 1 段が狭いので、間と余白と字を一段下げる。 */
-${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) { gap: 20px; }
-${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) > .step { padding: 24px 20px; }
-${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) h3 { font-size: 22px; }
-${r} .layout-content > .steps.row${bodyLast}:has(> :nth-child(5)) p:not(.step-num) { font-size: 16px; }
+${row} > .step > .step-num { width: 56px; height: 56px; border-radius: 28px; line-height: 56px; font-size: 24px; margin: 0; }
+${row} h3 { font-size: 28px; margin-bottom: 10px; }
+${row} p:not(.step-num) { font-size: 20px; line-height: 1.6; }`).join("\n")}
+/* 5 段以上は 1 段が狭いので、間と余白と字を一段下げる（帯が続く手順は 4 段までしか箱にしない）。 */
+${stepsRow[0]}:has(> :nth-child(5)) { gap: 20px; }
+${stepsRow[0]}:has(> :nth-child(5)) > .step { padding: 24px 20px; }
+${stepsRow[0]}:has(> :nth-child(5)) h3 { font-size: 22px; }
+${stepsRow[0]}:has(> :nth-child(5)) p:not(.step-num) { font-size: 16px; }
+/* 帯が続くときは、箱を残りの高さいっぱいに伸ばして帯をそのすぐ下に置く。帯の分だけ残りが少ないので、字は一段小さく留める。 */
+${stepsRow[1]} { align-items: stretch; margin-bottom: 32px; }
+${stepsRow[1]} h3 { font-size: 24px; }
+${stepsRow[1]} p:not(.step-num) { font-size: 18px; }
+/* 縦に並べた手順が本文のすべて（後ろは結論の帯だけでもよい）なら、目次と同じく段を見出しの下の残りの高さに均等に並べ、
+   段の間を罫で区切り、字を一段大きくする（上に詰めると、段の文が短いスライドで下の 4 割が空いていた）。1 段の高さは
+   150px までにし、段が少なくても間延びさせない。番号と文は段の中で縦の中央に揃える。段は高さで止めるので、どの段の
+   中身もその高さに収まり、下端にも収まると見積もれたとき（fit.ts の contentColumnStepsFit が data-fit="1"）だけにする。 */
+${columnSteps} { flex: 1 1 auto; gap: 0; margin-bottom: 24px; }
+/* 段は 150px で止まるので、並べる入れ物も段の数 × 150px（＋先頭の罫）で止める（入れ物だけが伸びると、段が少ないとき
+   最後の段と結論の帯の間が大きく空いた）。 */
+${[2, 3, 4, 5, 6].map((n) => `${columnSteps}:has(> :nth-child(${n}):last-child) { max-height: ${n * 150 + 1}px; }`).join("\n")}
+${columnSteps}:has(+ .takeaway) { margin-bottom: 32px; }
+${columnSteps} > .step { flex: 1 1 0; max-height: 150px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--slide-border); }
+${columnSteps} > .step:first-child { border-top: 1px solid var(--slide-border); }
+${columnSteps} > .step > .step-num { width: 48px; height: 48px; border-radius: 24px; line-height: 48px; font-size: 22px; }
+${columnSteps} h3 { font-size: 24px; margin-bottom: 6px; }
+${columnSteps} p:not(.step-num) { font-size: 18px; line-height: 1.6; }
 ${r} .step { display: flex; gap: 24px; align-items: flex-start; }
 ${r} .steps.row .step { flex-direction: column; gap: 16px; }
 ${r} .step p { margin: 0; color: var(--slide-muted); font-size: 16px; }
