@@ -696,6 +696,129 @@ test("値の列がすべて数値の表は列を等分し、左右分割の本�
   expect(Math.abs(y1 - y3)).toBeLessThan(2);
 });
 
+test("比較表の accent の行は行全体を淡い地と太字で強調し、地を表の外へ伸ばす（色面のスライドでも読め、pptx にも写る）", async ({ page }) => {
+  const table =
+    '<table><thead><tr><th>会社</th><th class="num">月額</th><th>強み</th></tr></thead><tbody>' +
+    '<tr><td>A 社</td><td class="num">300 円</td><td>シフト作成</td></tr>' +
+    '<tr><td>B 社</td><td class="num">400 円</td><td>給与ソフト連携</td></tr>' +
+    '<tr class="accent"><td>当社</td><td class="num">350 円</td><td>既存顧客への<strong>横展開</strong></td></tr>' +
+    "</tbody></table>";
+  await openDeck(page, "table-accent-row", [
+    `<section class="layout-content"><h2>競合との比較</h2>${table}</section>`,
+    `<section class="layout-message"><p class="statement">価格ではなく連携で選ばれる</p>${table}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const look = () =>
+    canvas.locator("table").evaluate((table) => {
+      const probe = (value: string) => {
+        const el = document.createElement("span");
+        el.style.color = value;
+        table.closest("section")!.append(el);
+        const color = getComputedStyle(el).color;
+        el.remove();
+        return color;
+      };
+      const cells = (tr: Element) =>
+        [...tr.children].map((td) => {
+          const cs = getComputedStyle(td);
+          return { bg: cs.backgroundColor, weight: Number(cs.fontWeight), color: cs.color, shadow: cs.boxShadow };
+        });
+      const rows = [...table.querySelectorAll("tbody tr")];
+      return {
+        strong: getComputedStyle(rows[2].querySelector("strong")!).color,
+        ground: getComputedStyle(table.closest("section")!).backgroundImage,
+        plain: cells(rows[0]),
+        accent: cells(rows[2]),
+        accentColor: probe("var(--slide-accent)"),
+        heading: probe("var(--slide-heading)"),
+        panelFg: probe("var(--slide-panel-fg)"),
+        surface: probe("var(--slide-surface)"),
+      };
+    });
+  await expect(canvas.locator("tbody tr")).toHaveCount(3, { timeout: 20_000 });
+  const body = await look();
+  // 強調の行は、1 列目を含むすべてのセルが淡い地・見出しの色・太字になる（数値も差し色にしない）。
+  for (const cell of body.accent) {
+    expect(cell.bg).toBe(body.surface);
+    expect(cell.color).toBe(body.heading);
+    expect(cell.weight).toBeGreaterThanOrEqual(700);
+  }
+  expect(body.accent[1].color).not.toBe(body.accentColor);
+  // 行の中の太字（strong）も差し色にせず、行の字の色にそろえる（差し色は淡い地の上で読める濃さに届かないテーマがある）。
+  expect(body.strong).toBe(body.heading);
+  // 両端のセルは地を外へ 12px 伸ばし、字が地の縁に付かない。
+  expect(body.accent[0].shadow).toMatch(/\s-12px 0px 0px 0px$/);
+  expect(body.accent[2].shadow).toMatch(/\s12px 0px 0px 0px$/);
+  // ほかの行は地が付かず、1 列目（行の見出し）のほかは太字にならない。
+  for (const cell of body.plain) expect(cell.bg).toBe("rgba(0, 0, 0, 0)");
+  for (const cell of body.plain.slice(1)) expect(cell.weight).toBeLessThan(700);
+
+  // 色面のスライドの表では、強調の行の地は色面を透かして字の色と反対の側へ寄せ（明るい字なら暗く）、字は色面の文字色のまま。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".statement")).toBeVisible({ timeout: 20_000 });
+  const hero = await look();
+  const lum = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+/g)!.slice(0, 3).map((n) => {
+      const v = Number(n) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  // 透かした地をグラデーションの各色に重ねた色で、字が読めるかを確かめる（どこに乗っても 4.5 以上）。
+  const nums = (c: string) => c.match(/[\d.]+/g)!.map(Number);
+  const over = (fill: string, ground: string) => {
+    const [r, g, b, a = 1] = nums(fill);
+    const base = nums(ground);
+    return `rgb(${[r, g, b].map((v, i) => Math.round(v * a + base[i] * (1 - a))).join(", ")})`;
+  };
+  const stops = hero.ground.match(/rgba?\([^)]*\)/g) ?? [];
+  expect(stops.length).toBeGreaterThanOrEqual(2);
+  for (const cell of hero.accent) {
+    expect(cell.bg).toMatch(/^rgba\(.*, 0\.\d+\)$/);
+    expect(cell.color).toBe(hero.panelFg);
+    for (const stop of stops) expect(contrast(cell.color, over(cell.bg, stop))).toBeGreaterThanOrEqual(4.5);
+  }
+  expect(hero.strong).toBe(hero.panelFg);
+
+  // pptx: 強調の行の 3 つのセルにだけ淡い地が付き、地を伸ばした分は表の左右の矩形になる。字は太字（1 列目以外も）。
+  const xmls = await exportSlideXmls(page);
+  const xml = xmls[0];
+  const hex = (rgb: string) =>
+    rgb
+      .match(/\d+/g)!
+      .slice(0, 3)
+      .map((n) => Number(n).toString(16).padStart(2, "0"))
+      .join("")
+      .toUpperCase();
+  const fill = `val="${hex(body.surface)}"`;
+  const cellProps = xml.match(/<a:tcPr\b[\s\S]*?<\/a:tcPr>/g) ?? [];
+  expect(cellProps.filter((p) => p.includes(fill))).toHaveLength(3);
+  // 伸ばした地の矩形は、表の左と右に 1 つずつ接し、表より前（下）に置く。
+  const frame = /<p:graphicFrame>[\s\S]*?<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(xml)!;
+  const [tableX, tableW] = [Number(frame[1]), Number(frame[2])];
+  const strips = [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
+    .filter((m) => m[0].includes(fill))
+    .map((m) => {
+      const [, x, cx] = /<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(m[0])!;
+      return { x: Number(x), right: Number(x) + Number(cx), at: m.index! };
+    });
+  expect(strips).toHaveLength(2);
+  const near = (a: number, b: number) => Math.abs(a - b) < 12_700 * 2; // 2pt 以内
+  expect(strips.some((s) => near(s.right, tableX))).toBe(true);
+  expect(strips.some((s) => near(s.x, tableX + tableW))).toBe(true);
+  for (const s of strips) expect(s.at).toBeLessThan(frame.index);
+  const bold = (text: string) => new RegExp(`<a:rPr[^>]*\\bb="1"[^>]*>(?:(?!</a:r>).)*?<a:t>${text}</a:t>`, "s");
+  expect(xml).toMatch(bold("既存顧客への"));
+  expect(xml).not.toMatch(bold("シフト作成"));
+  // 色面のスライドの強調の行は、透かした地のまま pptx のセルに写る。
+  const heroCells = xmls[1].match(/<a:tcPr\b[\s\S]*?<\/a:tcPr>/g) ?? [];
+  expect(heroCells.filter((p) => /<a:alpha val="\d+"\/>/.test(p))).toHaveLength(3);
+});
+
 test("左右分割・メッセージ・引用・締めの短い文は字を大きくし、長い文ほど従来の大きさに戻す（編集・閲覧・pptx で同じ大きさ）", async ({ page }) => {
   const split = (items: string[], tail = "") =>
     `<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><ul>${items.map((x) => `<li>${x}</li>`).join("")}</ul>${tail}</div></section>`;
