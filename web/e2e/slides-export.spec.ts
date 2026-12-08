@@ -2535,3 +2535,32 @@ test("ドライブの画像は閲覧者の権限で読んで pptx に入り、�
   expect(media.length).toBeGreaterThanOrEqual(2);
   expect(media.every((f) => /\.(png|jpe?g)$/.test(f))).toBe(true);
 });
+
+test("数値の無いカードの先頭の札は見出しとして下の文より大きく、文と離す（数値・見出しのあるカードや先頭でない札は小さいまま）", async ({ page }) => {
+  await openDeck(page, "card-label-heading", [
+    '<section class="layout-content"><h2>移行のリスク</h2><div class="cols">' +
+      '<div class="card"><p class="stat-label">履歴の引き継ぎ</p><p>過去 5 年分の履歴を、移行後に検索できるかを試行で確かめる。</p></div>' +
+      '<div class="card"><p class="stat-value">1,200<span class="unit">万件</span></p><p class="stat-label">引き継ぐ履歴</p></div>' +
+      '<div class="card heading"><h3>利用の定着</h3><p class="stat-label">試行の 30 名</p><p>課題を全社展開の案内に反映する。</p></div>' +
+      '<div class="card tail"><p>移行後の検索を試行で確かめる。</p><p class="stat-label">情報システム部</p></div>' +
+      "</div></section>",
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".stat-value")).toBeVisible({ timeout: 20_000 });
+  const style = (selector: string) =>
+    canvas.locator(selector).evaluate((el) => {
+      const c = getComputedStyle(el);
+      return { size: parseFloat(c.fontSize), gap: parseFloat(c.marginBottom) };
+    });
+  const label = await style(".card:not(:has(.stat-value)):not(.heading, .tail) > .stat-label");
+  const body = await style(".card:not(:has(.stat-value)):not(.heading, .tail) > p:not(.stat-label)");
+  // 札は下の文より大きい見出しにし、文とは罫の下で 12px 空ける。
+  expect(label.size).toBe(22);
+  expect(label.size).toBeGreaterThan(body.size);
+  expect(label.gap).toBe(12);
+  // 数値のカードの札は、数値の上の小さな札のまま（15px）。
+  expect((await style(".card:has(.stat-value) > .stat-label")).size).toBe(15);
+  // h3 のあるカードの札・先頭でない札も 15px のまま（見出しが 2 つ並んだり、末尾の札が見出しになったりしない）。
+  expect((await style(".card.heading > .stat-label")).size).toBe(15);
+  expect((await style(".card.tail > .stat-label")).size).toBe(15);
+});

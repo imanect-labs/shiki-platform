@@ -796,6 +796,9 @@ ${r} :is(.card, .card-accent) > .stat-label {
   color: var(--slide-heading); font-size: 15px; font-weight: 700; line-height: 1.5;
 }
 ${r} .card-accent > .stat-label { color: var(--slide-panel-fg); border-bottom-color: var(--slide-hero-faint); }
+/* 数値も見出しも無いカードの先頭の札は、カードの見出しとして h3 と同じ 22px にし、下の文と 12px 空ける（数値の札の 15px
+   のままでは、下の 18px の文より小さく主従が逆になり、文も罫に付いていた）。見出し帯か h3 のあるカード、先頭でない札は変えない。 */
+${r} :is(.card, .card-accent):not(:has(> .stat-value, > .heading-bar, > h3)) > .stat-label:first-child:not(:last-child) { font-size: 22px; line-height: 1.45; margin-bottom: 12px; }
 ${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 14px; }
 /* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする（行間を 1.6 に決め、2 行がちょうど 3.2em に収まるようにする）。 */
 ${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; line-height: 1.6; }
