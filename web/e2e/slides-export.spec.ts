@@ -567,7 +567,8 @@ test("値の列がすべて数値の表は列を等分し、左右分割の本�
       '<tbody><tr><td>売上高</td><td class="num">2億円</td><td class="num">5億円</td><td class="num">10億円</td></tr></tbody></table></section>',
     '<section class="layout-content"><h2>費用の内訳</h2><table>' +
       head("<th>備考</th>") +
-      '<tbody><tr><td>広告費</td><td class="num">1億円</td><td class="num">2億円</td><td>初年度に集中</td></tr></tbody></table></section>',
+      '<tbody><tr><td>広告費</td><td class="num">1億円</td><td class="num">2億円</td><td>初年度に集中</td></tr>' +
+      '<tr><td>人件費</td><td class="num">1億円</td><td>—</td><td>据え置き</td></tr></tbody></table></section>',
     '<section class="layout-split"><div class="panel"><h2>検証段階の承認を求める</h2></div><div><h3>承認事項</h3>' +
       "<ul><li>限定テスト販売の実施</li><li>検証予算の上限設定</li></ul>" +
       '<p class="small">市場成長と配送採算は未検証。</p></div></section>',
@@ -590,6 +591,28 @@ test("値の列がすべて数値の表は列を等分し、左右分割の本�
   await expect(canvas.locator("thead th").last()).toHaveText("備考", { timeout: 20_000 });
   const [, n1, , memo] = await widths();
   expect(n1).toBeLessThan(memo * 0.6);
+  // 右寄せの数値の後ろの文の列は、数値の右端から 44px 以上離れて始まる（数値が後ろの文の頭に付かない）。
+  const gap = await canvas.locator("tbody tr").first().evaluate((tr) => {
+    const cells = [...tr.children];
+    const i = cells.findIndex((c, k) => c.classList.contains("num") && cells[k + 1] && !cells[k + 1].classList.contains("num"));
+    const text = (el: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect();
+    };
+    const k = tr.closest("section")!.getBoundingClientRect().width / 1280;
+    return (text(cells[i + 1]).left - text(cells[i]).right) / k;
+  });
+  expect(gap).toBeGreaterThanOrEqual(44);
+  // 数値の列の空欄（num の無い「—」）の行でも、後ろの文の列の左端はほかの行とそろう。
+  const starts = await canvas.locator("tbody tr").evaluateAll((trs) =>
+    trs.map((tr) => {
+      const range = document.createRange();
+      range.selectNodeContents(tr.children[3]);
+      return range.getBoundingClientRect().left;
+    }),
+  );
+  expect(Math.abs(starts[0] - starts[1])).toBeLessThan(1);
   // 左右分割の本文は、小さい字の添え書きがあっても箇条の字を大きくし、添え書きは 14px のまま。
   await filmstrip.nth(2).click();
   await expect(canvas.locator("h3")).toHaveText("承認事項", { timeout: 20_000 });
@@ -1105,6 +1128,32 @@ test("フッターとページ番号は表紙を除く全描画面と pptx に�
   await page.keyboard.press("Escape");
   await expect(thumb(1).locator(".slide-chrome .slide-page")).toHaveCount(0);
   await expect(thumb(1).locator(".slide-chrome .slide-footer")).toHaveText("© 2026 Example");
+});
+
+test("発表の進捗の線は、表紙でも章扉と同じ色面の文字色で引き、本文のスライドではアクセント色にする", async ({ page }) => {
+  await openDeck(page, "present-progress", [
+    "<section class=\"layout-title\"><h1>来期事業計画</h1></section>",
+    "<section class=\"layout-section\"><p class=\"section-num\">01</p><h2>現状</h2></section>",
+    "<section class=\"layout-content\"><h2>本文</h2><p>本文の段落</p></section>",
+    { html: "<section class=\"layout-title\"><h1>地を指定した表紙</h1></section>", bg: { color: "#ffffff" } },
+  ]);
+  await page.getByTestId("slide-present").click();
+  const bar = page.getByTestId("present-progress");
+  const color = () => bar.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const step = async (width: RegExp) => {
+    await expect(bar).toHaveAttribute("style", width);
+    const c = await color();
+    await page.keyboard.press("ArrowRight");
+    return c;
+  };
+  const cover = await step(/width: 25%/);
+  const section = await step(/width: 50%/);
+  const body = await step(/width: 75%/);
+  const plainCover = await step(/width: 100%/);
+  expect(cover).toBe(section);
+  expect(body).not.toBe(section);
+  // 地を指定した表紙は色面にならないので、本文と同じ色。
+  expect(plainCover).toBe(body);
 });
 
 test("PDF: 砂箱で発表する分だけを 1 枚 1 ページで印刷し、ページ番号はデッキの番号のまま", async ({ page }) => {
