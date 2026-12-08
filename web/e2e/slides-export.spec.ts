@@ -724,7 +724,7 @@ test("編集画面で数値のカードの数値を長く書き換えると、�
   await expect(thumb.locator("section[data-stat], section [data-stat]")).toHaveCount(0);
 });
 
-test("本文の最後か結論の帯の前の短い表は残りの高さへ行を広げ、中身の多い表は従来の高さのまま（pptx の行の高さも同じ）", async ({
+test("本文の最後か結論の帯の前の短い表は残りの高さへ行を広げて字を大きくし、中身の多い表は従来の高さと字のまま（pptx の行の高さ・字も同じ）", async ({
   page,
 }) => {
   const rows = (n: number, cell = "値") =>
@@ -746,16 +746,19 @@ test("本文の最後か結論の帯の前の短い表は残りの高さへ行�
       const k = s.height / 720;
       return { height: r.height / k, top: (r.top - s.top) / k, bottom: (r.bottom - s.top) / k, size: getComputedStyle(el.querySelector("td")!).fontSize };
     });
-  // 本文の最後の 3 行の表は、見出しの下の残りへ行を広げる（字の大きさは変えない）。
+  // 本文の最後の 3 行の表は、見出しの下の残りへ行を広げ、文が短いので字を二段（20px）上げる（広い行の中に 16px の字が
+  // 小さく浮いていた）。見出しの行も同じ大きさにする。
   await expect(canvas.locator("td")).toHaveCount(6, { timeout: 20_000 });
   const filled = await table();
   expect(filled.height).toBeGreaterThan(260);
-  expect(filled.size).toBe("16px");
+  expect(filled.size).toBe("20px");
+  expect(await canvas.locator("th").first().evaluate((el) => getComputedStyle(el).fontSize)).toBe("20px");
   // 結論の帯が続く表も、帯の上まで行を広げ、帯は下端の近くに来る（表のすぐ下で帯が止まり、帯の下が空いていた）。
   await filmstrip.nth(1).click();
   await expect(canvas.locator(".takeaway")).toBeVisible({ timeout: 20_000 });
   const banded = await table();
   expect(banded.height).toBeGreaterThan(260);
+  expect(banded.size).toBe("20px");
   const band = await canvas.locator(".takeaway").evaluate((el) => {
     const s = el.closest("section")!.getBoundingClientRect();
     const r = el.getBoundingClientRect();
@@ -765,19 +768,64 @@ test("本文の最後か結論の帯の前の短い表は残りの高さへ行�
   expect(band.top - banded.bottom).toBeGreaterThanOrEqual(47);
   expect(band.bottom).toBeGreaterThan(560);
   expect(band.bottom).toBeLessThanOrEqual(720 - 72);
-  // 表の後ろに文が続くときは、従来どおり中身の高さ。
+  // 表の後ろに文が続くときは、従来どおり中身の高さと字の大きさ。
   await filmstrip.nth(3).click();
   await expect(canvas.locator("table + p:not(.takeaway)")).toHaveText("表の後ろに続く文", { timeout: 20_000 });
-  expect((await table()).height).toBeLessThan(250);
-  // 中身の多い表は広げない（下端を越えない）。
+  const followed = await table();
+  expect(followed.height).toBeLessThan(250);
+  expect(followed.size).toBe("16px");
+  // 中身の多い表は広げず、字も上げない（下端を越えない）。
   await filmstrip.nth(2).click();
   await expect(canvas.locator("td")).toHaveCount(8, { timeout: 20_000 });
-  expect((await table()).bottom).toBeLessThanOrEqual(720 - 24);
+  const crowded = await table();
+  expect(crowded.bottom).toBeLessThanOrEqual(720 - 24);
+  expect(crowded.size).toBe("16px");
   // pptx でも、広げた表の行は文が続く表の行より高い（帯が続く表も同じ）。
   const xmls = await exportSlideXmls(page);
   const rowHeight = (xml: string) => Math.max(...[...xml.matchAll(/<a:tr h="(\d+)"/g)].map((m) => Number(m[1])));
   expect(rowHeight(xmls[0])).toBeGreaterThan(rowHeight(xmls[3]) * 1.4);
   expect(rowHeight(xmls[1])).toBeGreaterThan(rowHeight(xmls[3]) * 1.2);
+  // 表のセルの字の大きさも pptx に写る（20px = 15pt・16px = 12pt）。
+  const cellSize = (xml: string) =>
+    Number(/<a:rPr[^>]*\bsz="(\d+)"[^>]*>(?:(?!<\/a:r>).)*?<a:t>項目1<\/a:t>/s.exec(xml)?.[1]);
+  expect(cellSize(xmls[0])).toBe(1500);
+  expect(cellSize(xmls[3])).toBe(1200);
+});
+
+test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記がある表は字を上げない", async ({ page }) => {
+  const rows = (n: number) =>
+    "<table><thead><tr><th>観点</th><th>内容</th></tr></thead><tbody>" +
+    Array.from({ length: n }, (_, i) => `<tr><td>項目${i + 1}</td><td>値</td></tr>`).join("") +
+    "</tbody></table>";
+  await openDeck(page, "pptx-table-font", [
+    `<section class="layout-content"><h2>表</h2>${rows(4)}</section>`,
+    `<section class="layout-content"><h2>表</h2>${rows(2)}<p class="footnote">出典</p><p class="takeaway">結論の帯</p></section>`,
+    // 見出し・帯が長く、字を二段上げると帯が下の余白に届く表（帯の上の間 48px まで見積もって一段に留める）。
+    `<section class="layout-content"><h2>主力製品の販売が好調に推移している、社内の承認フローに合わせる、月額の費用が高い、売上高は前年比で12%増加した、Cloud API の応答時間は 120ms</h2><table><tbody><tr><td>拡張性</td><td>現場の負担が少ない、初期費用は抑えられるが、Kubernetes 上で動かす</td></tr><tr><td>導入実績</td><td>来期の予算に計上する、現場の負担が少ない、運用の手間が大きく減る、売上高は前年比で12%増加した</td></tr><tr><td>セキュリティ</td><td>初期費用は抑えられるが、主力製品の販売が好調に推移している</td></tr><tr><td>サポート</td><td>解約率は2.1%で横ばい</td></tr></tbody></table><p class="takeaway">月額の費用が高い、初期費用は抑えられるが、サポート体制が整っている、Cloud API の応答時間は 120ms、社内の承認フローに合わせる</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const box = (sel: string) =>
+    canvas.locator(sel).evaluate((el) => {
+      const s = el.closest("section")!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const k = s.height / 720;
+      return { height: r.height / k, bottom: (r.bottom - s.top) / k, size: getComputedStyle(el.querySelector("td") ?? el).fontSize };
+    });
+  // 4 行の短い表も行を広げて（上限 360px）字を二段上げる。
+  await expect(canvas.locator("td")).toHaveCount(8, { timeout: 20_000 });
+  const four = await box("table");
+  expect(four.size).toBe("20px");
+  expect(four.height).toBeGreaterThan(300);
+  // 帯との間に注記があると行を広げないので、字も上げない。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".footnote")).toHaveText("出典", { timeout: 20_000 });
+  expect((await box("table")).size).toBe("16px");
+  // 帯まで含めて見積もり、二段では収まらないので一段（18px）に留める。帯は下の余白（72px）に入らない。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("td")).toHaveCount(8, { timeout: 20_000 });
+  expect((await box("table")).size).toBe("18px");
+  expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72 - 8);
 });
 
 test("値の列がすべて数値の表は列を等分し、左右分割の本文は小さい字の添え書きがあっても字を大きくする（添え書きは小さいまま）", async ({
