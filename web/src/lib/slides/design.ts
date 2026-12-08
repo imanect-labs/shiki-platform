@@ -858,7 +858,9 @@ ${columnSteps} h3 { font-size: 24px; margin-bottom: 6px; }
 ${columnSteps} p:not(.step-num) { font-size: 18px; line-height: 1.6; }
 ${r} .step { display: flex; gap: 24px; align-items: flex-start; }
 ${r} .steps.row .step { flex-direction: column; gap: 16px; }
-${r} .step p { margin: 0; color: var(--slide-muted); font-size: 16px; }
+/* 段の文は段組（cols）の箱の文と同じく色を指定せず、本文の色を継ぐ（補助色だと、見出しと文の組が同じでも手順の箱だけ文が
+   薄く見えた）。色を書かないので、段の中の p.muted などのクラスの色はそのまま効く。 */
+${r} .step p { margin: 0; font-size: 16px; }
 ${r} .step .step-num {
   flex: none; width: 44px; height: 44px; border-radius: 22px; background: var(--slide-accent); color: var(--slide-accent-fg);
   font-size: 20px; font-weight: 800; line-height: 44px; text-align: center; margin: 0;
