@@ -377,6 +377,7 @@ async fn run() -> anyhow::Result<()> {
         chat.as_ref(),
         search.as_ref(),
         llm.as_ref(),
+        egress_proxy.as_ref(),
     )
     .await;
     // 組織の member と部署を Keycloak の所属グループと定期に照合して外す（D-136・provisioner があるときだけ）。

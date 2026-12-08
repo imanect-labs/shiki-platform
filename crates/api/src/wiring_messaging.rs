@@ -10,6 +10,7 @@ use api::config::{AppConfig, WebSearchBackend};
 /// - リンクのプレビューは **外部接続のある構成だけ**（web 検索が実プロバイダで構成されている）。
 ///   未設定・Stub（テスト・エアギャップ）では取得自体を組まない（NFR-2 の外部接続必須機能）。
 /// - 保存期間の削除は毎時回す（既定は無期限なので、期限を設定した org だけが対象）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn wire_messaging(
     config: &AppConfig,
     db: &sqlx::PgPool,
@@ -18,6 +19,7 @@ pub(crate) async fn wire_messaging(
     chat: Option<&Arc<chat::ChatStore>>,
     search: Option<&Arc<rag::SearchService>>,
     llm: Option<&Arc<llm_gateway::LlmGateway>>,
+    egress_proxy: Option<&sandbox_client::egress_proxy::EgressProxy>,
 ) -> (
     Arc<messaging::MessagingService>,
     Option<Arc<dyn messaging::AgentRuntime>>,
@@ -36,9 +38,11 @@ pub(crate) async fn wire_messaging(
     );
     let external = link_previews_enabled(config.websearch.backend);
     if external {
-        service = service.with_link_previews(messaging::preview::LinkPreviewer::new(Arc::new(
-            sandbox_client::net_guard::SystemResolver,
-        )));
+        // 運用者が設定した外部通信の中継（egress.proxy_url）を web.fetch・画像の取得と同じく使う。
+        service = service.with_link_previews(messaging::preview::LinkPreviewer::new(
+            Arc::new(sandbox_client::net_guard::SystemResolver),
+            egress_proxy.cloned(),
+        ));
     }
     messaging::retention::spawn_retention_timer(db.clone());
     let runtime = llm.map(|llm| {

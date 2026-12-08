@@ -9,6 +9,7 @@
 
 use authz::AuthContext;
 use chat::model::ContentBlock;
+use sandbox_client::egress_proxy::EgressProxy;
 use sandbox_client::net_guard::HostResolver;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -31,12 +32,14 @@ const USER_AGENT: &str = "shiki-link-preview/1.0";
 /// プレビューの取得器（外部接続のある構成でだけ作る）。
 pub struct LinkPreviewer {
     resolver: Arc<dyn HostResolver>,
+    /// 運用者が設定した外部通信の中継（`egress.proxy_url`・GAP-72）。web.fetch・画像の取得と同じものを使う。
+    proxy: Option<EgressProxy>,
 }
 
 impl LinkPreviewer {
     #[must_use]
-    pub fn new(resolver: Arc<dyn HostResolver>) -> Self {
-        Self { resolver }
+    pub fn new(resolver: Arc<dyn HostResolver>, proxy: Option<EgressProxy>) -> Self {
+        Self { resolver, proxy }
     }
 
     /// 投稿の後に非同期で取得し、発言に書き戻して配信の合図を送る。
@@ -90,10 +93,12 @@ impl LinkPreviewer {
         )
         .await
         .ok()?;
-        // 検証済みのアドレスへ接続を固定する（中継は使わない・取り込み前の pinned_client と同じ振る舞い）。
-        let (client, _tunnel) = public_fetch::connect(&target, &addrs, None, TIMEOUT, USER_AGENT)
-            .await
-            .ok()?;
+        // 検証済みのアドレスにだけつなぐ。中継が設定されていれば、その中継で検証済みの IP へのトンネルを開く
+        // （web.fetch と同じ public_fetch::connect）。トンネルは取得を終えるまで持つ。
+        let (client, _tunnel) =
+            public_fetch::connect(&target, &addrs, self.proxy.as_ref(), TIMEOUT, USER_AGENT)
+                .await
+                .ok()?;
         let resp = client.get(target.url.clone()).send().await.ok()?;
         if !resp.status().is_success() {
             return None;
@@ -247,7 +252,7 @@ mod tests {
             "169.254.169.254:80",
             "[::1]:80",
         ] {
-            let p = LinkPreviewer::new(Arc::new(Fixed(vec![ip.parse().unwrap()])));
+            let p = LinkPreviewer::new(Arc::new(Fixed(vec![ip.parse().unwrap()])), None);
             assert!(
                 p.fetch("http://metadata.example.com/latest")
                     .await
@@ -256,7 +261,10 @@ mod tests {
             );
         }
         // URL の段階で弾くもの（IP 直指定・ローカル名）。
-        let p = LinkPreviewer::new(Arc::new(Fixed(vec!["93.184.216.34:80".parse().unwrap()])));
+        let p = LinkPreviewer::new(
+            Arc::new(Fixed(vec!["93.184.216.34:80".parse().unwrap()])),
+            None,
+        );
         for url in [
             "http://169.254.169.254/",
             "http://localhost/",
@@ -265,5 +273,45 @@ mod tests {
         ] {
             assert!(p.fetch(url).await.is_none(), "{url}");
         }
+    }
+
+    /// 中継（egress.proxy_url）が設定されていれば、プレビューもその中継を通す。中継には名前ではなく
+    /// 検証済みの IP への CONNECT を頼む（DNS の引き直しで別の宛先へ行かない）。
+    #[tokio::test]
+    async fn uses_the_configured_egress_proxy_with_the_verified_ip() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 512];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await;
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let proxy = EgressProxy::new(&format!("http://{addr}"), None).unwrap();
+        let p = LinkPreviewer::new(
+            Arc::new(Fixed(vec!["93.184.216.34:80".parse().unwrap()])),
+            Some(proxy),
+        );
+        // 中継が断ったので取得はできない（黙って直接つなぎに行かない）。
+        assert!(p.fetch("http://example.com/").await.is_none());
+        let request = tokio::time::timeout(Duration::from_secs(5), seen)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            request.starts_with("CONNECT 93.184.216.34:80 "),
+            "中継に検証済みの IP で CONNECT する: {request}"
+        );
     }
 }
