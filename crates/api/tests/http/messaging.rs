@@ -107,6 +107,21 @@ async fn next_event(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>, want:
     }
 }
 
+/// `closed` までに届いた合図（keepalive・ready を除く）を返す。5 秒以内に閉じなければ失敗。
+async fn events_until_closed(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Some(e)) if e == "closed" => return seen,
+            Ok(Some(e)) if e.starts_with("keepalive") || e.starts_with("ready") => {}
+            Ok(Some(e)) => seen.push(e),
+            _ => panic!("closed が 5 秒以内に届かない"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn messaging_http_stream_closes_on_revocation_and_stays_in_org() {
     let Ok(url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
@@ -231,7 +246,7 @@ async fn messaging_http_stream_closes_on_revocation_and_stays_in_org() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     next_event(&mut rx, "leave").await;
-    call(
+    let (status, _) = call(
         &app,
         "sid-alice",
         "POST",
@@ -239,7 +254,13 @@ async fn messaging_http_stream_closes_on_revocation_and_stays_in_org() {
         json!({"blocks": [{"type": "text", "text": "外した後の発言"}]}),
     )
     .await;
-    next_event(&mut rx, "closed").await;
+    assert_eq!(status, StatusCode::OK);
+    // 閉じるまでの間に、外した後の発言が 1 件も届かないこと。
+    let rest = events_until_closed(&mut rx).await;
+    assert!(
+        rest.iter().all(|e| !e.starts_with("message")),
+        "剥奪後に発言が届いた: {rest:?}"
+    );
     let (status, _) = call(
         &app,
         "sid-bob",

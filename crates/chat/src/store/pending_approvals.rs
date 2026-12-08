@@ -40,6 +40,26 @@ impl ChatStore {
         ctx: &AuthContext,
         limit: i64,
     ) -> Result<Vec<PendingApproval>, ChatError> {
+        self.pending_approvals(ctx, None, limit).await
+    }
+
+    /// 1 つの thread の、自分の承認を待っている run（メッセージのエージェントが作ったチャットの状態・
+    /// design §4.14）。thread で絞ってから上限を掛ける（全体の新しい順で上限に掛かった後に絞ると、
+    /// 他の thread の承認待ちが多いときにこの thread の分が欠ける）。
+    pub async fn list_pending_approvals_in_thread(
+        &self,
+        ctx: &AuthContext,
+        thread: Uuid,
+    ) -> Result<Vec<PendingApproval>, ChatError> {
+        self.pending_approvals(ctx, Some(thread), MAX_PENDING).await
+    }
+
+    async fn pending_approvals(
+        &self,
+        ctx: &AuthContext,
+        thread: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<PendingApproval>, ChatError> {
         let limit = limit.clamp(1, MAX_PENDING);
         // pending_approval は status を waiting_approval にする直前に書かれる（sink → approver）。
         // 両方そろった run だけを「承認待ち」とみなす。並びは承認を求めた時刻（run の updated_at は
@@ -57,6 +77,7 @@ impl ChatStore {
              WHERE r.tenant_id = $1 AND r.org = $2 AND r.actor = $3 \
                AND r.status = 'waiting_approval' AND r.pending_approval IS NOT NULL \
                AND r.pending_approval ? 'tool_call_id' AND r.pending_approval ? 'tool_name' \
+               AND ($5::uuid IS NULL OR r.thread_id = $5) \
              ORDER BY requested_at DESC, r.run_id DESC \
              LIMIT $4",
         )
@@ -64,6 +85,7 @@ impl ChatStore {
         .bind(ctx.org())
         .bind(&ctx.principal().id)
         .bind(CANDIDATES)
+        .bind(thread)
         .fetch_all(&self.db)
         .await
         .map_err(|e| ChatError::Internal(format!("db: {e}")))?;

@@ -79,8 +79,8 @@ pub(crate) async fn agent_name(
 /// なりすましの判定に使う正規化（空白を除き小文字・全角英数を半角・ひらがなをカタカナに）。
 #[must_use]
 pub fn normalize_name(s: &str) -> String {
+    // 区切りの除去は全角→半角の後に行う（「Ｓ．Ｈ．Ｉ．Ｋ．Ｉ」の全角ピリオドも区切りとして除く）。
     s.chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '・' | '_' | '-' | '.' | '　'))
         .map(|c| {
             let u = c as u32;
             let c = match u {
@@ -95,6 +95,7 @@ pub fn normalize_name(s: &str) -> String {
                 _ => c,
             }
         })
+        .filter(|c| !c.is_whitespace() && !matches!(c, '・' | '･' | '_' | '-' | '.' | '　'))
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -324,6 +325,9 @@ mod tests {
             "しき",
             "ｼｷ",
             "ＳＨＩＫＩ",
+            "Ｓ．Ｈ．Ｉ．Ｋ．Ｉ",
+            "Ｓ＿ＨＩＫＩ",
+            "ｼ･ｷ",
             "shiki-bot",
             "管理者",
             "Admin",

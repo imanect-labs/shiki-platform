@@ -1806,6 +1806,19 @@ async fn list_pending_approvals_returns_only_my_waiting_runs_with_editor_access(
     assert_eq!(got[0].tool_name, "drive.move");
     assert_eq!(got[0].origin_note_id, None);
 
+    // thread で絞る版は、その thread の承認待ちだけを返す（他の thread は含めない）。
+    let in_thread = store
+        .list_pending_approvals_in_thread(&alice, mine)
+        .await
+        .unwrap();
+    assert_eq!(in_thread.len(), 1, "{in_thread:?}");
+    assert_eq!(in_thread[0].run_id, mine_run);
+    assert!(store
+        .list_pending_approvals_in_thread(&alice, idle.id)
+        .await
+        .unwrap()
+        .is_empty());
+
     // 別 org の同名ユーザーには出さない（tenant ＋ org ＋ actor で絞る）。
     let mut other_org = ctx(&tenant);
     other_org = other_org.with_org("other");

@@ -850,6 +850,20 @@ async fn insert_reply(
     chat: Option<(Uuid, &str)>,
     posted: Option<Uuid>,
 ) -> Result<(), Error> {
+    // 起動した発言が保存期間で消されていないことを、消す側（retention の FOR UPDATE）と競合する
+    // 共有ロックで確かめる。回答を作っている間に期限切れになった発言へ、回答を残さない。
+    let live: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM channel_message WHERE tenant_id = $1 AND org = $2 AND id = $3 \
+           AND expired_at IS NULL FOR SHARE",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(trigger)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if live.is_none() {
+        return Err(Error::NotFound);
+    }
     sqlx::query(
         "INSERT INTO channel_agent_reply (tenant_id, org, id, channel_id, trigger_message_id, invoked_by, \
             visibility, blocks, sources, chat_thread_id, posted_message_id, chat_title) \

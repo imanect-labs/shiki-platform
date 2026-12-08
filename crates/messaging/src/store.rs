@@ -409,6 +409,26 @@ pub async fn member(
     .await?)
 }
 
+/// `channels` のうち `user` が参加しているもの（値はスターの有無）。
+pub async fn my_memberships(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    channels: &[Uuid],
+    user: &str,
+) -> Result<std::collections::HashMap<Uuid, bool>, Error> {
+    let rows: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT channel_id, starred FROM channel_member \
+         WHERE tenant_id = $1 AND org = $2 AND user_id = $3 AND channel_id = ANY($4)",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(user)
+    .bind(channels)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 pub async fn members(
     conn: &mut PgConnection,
     ctx: &AuthContext,

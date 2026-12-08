@@ -123,6 +123,25 @@ impl MessagingService {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let c = self.readable_channel(&mut tx, ctx, channel).await?;
         self.require_post(ctx, &c, trace).await?;
+        // アーカイブ（`set_archived` の UPDATE）と競合する共有ロックで確かめ直す。読んだ後にアーカイブされた
+        // チャンネルへ、確定前の投稿が入り込まない。
+        let archived: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+            "SELECT archived_at FROM channel WHERE tenant_id = $1 AND org = $2 AND id = $3 FOR SHARE",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(channel)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match archived {
+            None => return Err(Error::NotFound),
+            Some(Some(_)) => {
+                return Err(Error::Forbidden(
+                    "アーカイブされたチャンネルは読み取り専用です",
+                ))
+            }
+            Some(None) => {}
+        }
         if let Some(parent) = input.parent_id {
             let p = sm::raw_message(&mut tx, ctx, parent)
                 .await?

@@ -352,7 +352,11 @@ impl MessagingService {
     }
 
     /// 申請の一覧（監査担当者は自分の申請、承認者は全件）。
-    pub async fn list_grants(&self, ctx: &AuthContext) -> Result<Vec<AccessGrant>, Error> {
+    pub async fn list_grants(
+        &self,
+        ctx: &AuthContext,
+        trace: Option<&str>,
+    ) -> Result<Vec<AccessGrant>, Error> {
         self.require_member(ctx).await?;
         let me = ctx.principal().id.clone();
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
@@ -376,6 +380,17 @@ impl MessagingService {
                 g.channel_name = admin_channel_name(&mut tx, ctx, &c).await?;
             }
         }
+        // 申請の一覧も、誰がどのチャンネルの閲覧を求めたかを読む操作なので監査に残す。
+        audit_access(
+            &mut tx,
+            ctx,
+            AuditAction::MessagingAdminRead,
+            "organization",
+            ctx.org(),
+            trace,
+            serde_json::json!({ "op": "list_grants", "hits": rows.len() }),
+        )
+        .await?;
         tx.commit().await?;
         Ok(rows)
     }

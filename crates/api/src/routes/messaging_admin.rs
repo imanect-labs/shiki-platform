@@ -212,9 +212,13 @@ pub async fn request_access(
 pub async fn list_grants(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
+    trace: TraceIdExt,
 ) -> Result<Json<Vec<AccessGrant>>, ApiError> {
     Ok(Json(
-        service(&state)?.list_grants(&ctx).await.map_err(error)?,
+        service(&state)?
+            .list_grants(&ctx, trace.0.as_deref())
+            .await
+            .map_err(error)?,
     ))
 }
 

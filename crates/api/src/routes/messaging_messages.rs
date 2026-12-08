@@ -554,7 +554,11 @@ impl StreamState {
                 .pending
                 .push_back(Event::default().event("agent_reply").data("{}")),
             Ok(false) => {}
-            Err(e) => tracing::warn!(error = %e, "messaging stream: 回答の確認に失敗"),
+            Err(e) => {
+                // 確かめられなかった区間は次の周期でもう一度見る（カーソルを進めない）。
+                tracing::warn!(error = %e, "messaging stream: 回答の確認に失敗");
+                return;
+            }
         }
         self.replies_checked = now;
     }
@@ -642,7 +646,9 @@ pub async fn stream_channel(
         .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
         .map(|d| d.with_timezone(&Utc))
         .or(q.since)
-        .unwrap_or_else(Utc::now);
+        .unwrap_or_else(Utc::now)
+        // 端末の時計が進んでいても、未来の起点で発言を取りこぼさない。
+        .min(Utc::now());
     // トピックは AuthContext の tenant_id から組む（呼び出し側の値を使わない・PIT-66）。
     let sub = svc.hub().subscribe(ctx.tenant_id(), id);
     let st = StreamState {

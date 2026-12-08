@@ -552,9 +552,13 @@ impl MessagingService {
         let me = ctx.principal().id.clone();
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let rows = store::public_channels(&mut tx, ctx, query, include_archived, 200).await?;
+        // 自分の参加状態（参加しているか・スター）は 1 回でまとめて引く（チャンネルごとに引かない）。
+        let ids: Vec<Uuid> = rows.iter().map(|(c, _)| c.id).collect();
+        let joined: std::collections::HashMap<Uuid, bool> =
+            store::my_memberships(&mut tx, ctx, &ids, &me).await?;
         let mut views = Vec::new();
         for (c, count) in rows {
-            let member = store::member(&mut tx, ctx, c.id, &me).await?;
+            let starred = joined.get(&c.id).copied();
             views.push(ChannelView {
                 id: c.id,
                 kind: ChannelKind::Public,
@@ -562,7 +566,7 @@ impl MessagingService {
                 topic: c.topic.clone(),
                 announcement: c.announcement,
                 archived: c.archived_at.is_some(),
-                joined: member.is_some(),
+                joined: starred.is_some(),
                 is_admin: false,
                 can_post: false,
                 dm_peer: None,
@@ -571,7 +575,7 @@ impl MessagingService {
                 unread: 0,
                 mentions: 0,
                 notify: NotifyLevel::All,
-                starred: member.as_ref().is_some_and(|m| m.starred),
+                starred: starred.unwrap_or(false),
                 last_excerpt: None,
                 last_message_at: None,
                 created_at: c.created_at,

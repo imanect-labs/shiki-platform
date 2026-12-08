@@ -376,11 +376,10 @@ impl AgentRuntime for GatewayAgentRuntime {
         };
         let map = |_e: chat::ChatError| Error::Unavailable("チャットの状態を読めません");
         let pending = chat
-            .list_pending_approvals(ctx, 50)
+            .list_pending_approvals_in_thread(ctx, thread)
             .await
             .map_err(map)?
             .into_iter()
-            .filter(|p| p.thread_id == thread)
             .map(|p| PendingApprovalRef {
                 approval_id: format!("{}:{}", p.run_id, p.tool_call_id),
                 tool_name: p.tool_name,
