@@ -331,6 +331,9 @@ function themeVars(t: SlideTheme): string {
     // 色面の上の弱めの文字。透明度は pptx に写らないので、地の中間色と混ぜた色で弱める。
     `--slide-hero-soft:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.14)}`,
     `--slide-hero-faint:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.32)}`,
+    // 色面に置いた表で強調する行の地。色面を文字の色と反対の側へ透かして寄せる（文字の色へ寄せると、明るくした地の上で
+    // 白い字が読める濃さに届かなかった）。グラデーションのどこに乗っても地から一段濃く（淡く）見え、pptx も透明度で写る。
+    `--slide-hero-row:${luminance(hexRgb(t.panelFg ?? t.accentFg)) > 0.4 ? "rgba(0, 0, 0, 0.22)" : "rgba(255, 255, 255, 0.45)"}`,
     `--slide-font-heading:${t.fontHeading}`,
     `--slide-font-body:${t.fontBody}`,
   ].join(";");
@@ -446,8 +449,10 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   // 淡い地の箱にする横並びの手順（本文の最後のもの、と、結論の帯が続き箱にしても収まると見積もれたもの）。
   const stepsRow = [
     `${r} .layout-content > .steps.row${bodyLast}`,
-    `${r}[data-fit="1"] .layout-content > .steps.row:has(+ .takeaway)${beforeTakeaway}`,
+    `${r}:is([data-fit="1"], [data-fit="2"]) .layout-content > .steps.row:has(+ .takeaway)${beforeTakeaway}`,
   ];
+  // 結論の帯が続く横並びの手順のうち、箱にするだけで字は既定のままにするもの（fit.ts の contentRowStepsFit が 1 段）。
+  const stepsRowPlainText = `${r}[data-fit="1"] .layout-content > .steps.row:has(+ .takeaway)${beforeTakeaway}`;
   // 残りの高さに均等に並べる縦の手順（本文の最後か結論の帯が続き、段が上限の高さに収まると見積もれたもの）。
   const columnSteps = `${r}[data-fit="1"] .layout-content > .steps:not(.row)${beforeTakeaway}`;
   // 見出しで始まる地の無い段だけの段組か（カード・見出し帯・図の段や、段でない子を含まない）。
@@ -470,7 +475,9 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
     : `
 ${r} ${hero} :is(th, td, td strong, td b) { color: var(--slide-panel-fg); }
 ${r} ${hero} :is(th, td) { border-bottom-color: var(--slide-hero-faint); }
-${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }`;
+${r} ${hero} th { border-bottom-color: var(--slide-panel-fg); }
+${r} ${hero} tbody > tr.accent { --row-fill: var(--slide-hero-row); }
+${r} ${hero} tbody > tr.accent > * { color: var(--slide-panel-fg); }`;
   // 色面（表紙・章扉・締め・メッセージ）に置いたグラフは、地のアクセント色に沈まないよう、図の中の色を
   // 色面の文字の色に差し替える（棒・線は文字色、強調しない棒・軸は淡い色、構成比の灰色の片は透かす）。
   // 地を指定したスライドは色面にならないので、本文のグラフの色のままにする。
@@ -700,6 +707,14 @@ ${boxedCols
     `${sel} > :has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label))) > .stat-value`,
   ])
   .join(", ")} { margin-bottom: auto; }
+/* 箱の段では、説明の付いたカードの数値の下の 4px も伸びる分の外に残るので、説明の無いカードはその分も空ける
+   （:has は入れ子にできないので、段の中のカードは :is で数える）。 */
+${boxedCols
+  .map(
+    (sel) =>
+      `${sel}:has(> :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label)) > :is(.card, .card-accent):has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label)))`,
+  )
+  .join(", ")} { padding-bottom: calc(24px + 4px + 12px + 3.2 * var(--stat-note-size)); }
 
 /* 3 列以上の段は 1 列の幅が 260px 前後になるので、本文を一段下げて 1 行の字数を確保する
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
@@ -718,6 +733,9 @@ ${r} .stat-value { font-family: var(--slide-font-heading); font-size: 56px; font
    （3〜4 枚並びで「万円」が「万」と「円」に割れていた）。 */
 ${r} .card, ${r} .card-accent { container-type: inline-size; }
 ${r} .card .stat-value, ${r} .card-accent .stat-value { font-size: min(56px, 24cqi); }
+/* 単位は数字との間を margin だけで決める（和文の単位では、和欧間の自動の空き（text-autospace）が単位の前に 1/8 字ほど足され、
+   「4 件」「120 名」が「18.4%」より 10px ほど離れて見えた。pptx は和欧間を空けないので、書き出しとも揃う）。 */
+${r} :is(.stat-value, .chart-value, .hbar-value, .line-value, .donut-value) .unit { text-autospace: no-autospace; }
 ${r} .stat-value .unit { white-space: nowrap; }
 ${r} .stat-value .unit { font-size: 0.5em; font-weight: 700; letter-spacing: 0; margin-left: 0.08em; }
 ${r} .stat-label { font-size: 16px; color: var(--slide-muted); margin: 0; }
@@ -736,8 +754,16 @@ ${r} :is(.card, .card-accent) > .stat-label {
 }
 ${r} .card-accent > .stat-label { color: var(--slide-panel-fg); border-bottom-color: var(--slide-hero-faint); }
 ${r} :is(.card, .card-accent) > .stat-value ~ :not(.stat-label) { order: 2; margin-top: 12px; color: var(--slide-muted); font-size: 14px; }
-/* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする。 */
-${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; }
+/* 説明は 2 行分の高さを取り、説明の行数が違っても数値の高さが列ごとに揃うようにする（行間を 1.6 に決め、2 行がちょうど 3.2em に収まるようにする）。 */
+${r} :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label) { min-height: 3.2em; line-height: 1.6; }
+/* 説明の無いカードも、同じ段に説明の付いたカードがあれば説明の分（間 12px と 2 行分）を下に空け、数値の高さを揃える
+   （説明の無いカードだけ数値が下に寄り、隣のカードより 30〜60px 低く見えた）。説明の字は、3 列以上の段の地の p では 16px になる
+   （段ごとに決め直し、入れ子の段に持ち越さない）。説明を 2 つ以上持つカードの隣は、1 つ分しか空けない。 */
+${r} .cols { --stat-note-size: 14px; }
+${r} .cols:has(> :nth-child(3)):has(> :is(.card, .card-accent) > .stat-value ~ p:not([class])) { --stat-note-size: 16px; }
+${r} .cols:has(> :is(.card, .card-accent) > .stat-value ~ p:not(.stat-label)) > :is(.card, .card-accent):has(> .stat-value):not(:has(> .stat-value ~ :not(.stat-label))) {
+  padding-bottom: calc(24px + 12px + 3.2 * var(--stat-note-size));
+}
 ${r} .card-accent > .stat-value ~ :not(.stat-label) { color: var(--slide-panel-fg); }
 ${r} .steps { display: flex; flex-direction: column; gap: 24px; margin: 0 0 16px; }
 ${r} .steps.row { flex-direction: row; gap: 0; }
@@ -752,7 +778,7 @@ ${r} .steps.row > .step > .step-num { margin-top: -23.5px; }
    段は残りの高さいっぱいに置き（中身より低くは縮めない）、箱はその残りか 340px の低い方まで伸ばす。
    上に導入文などがあって残りが少なければ箱も低くなり、下端からはみ出さない。文が長ければ箱ごと伸ばす。
    後ろに結論の帯が続くときも同じ箱にし、箱を帯の上まで伸ばす（帯が手順のすぐ下で止まり、下の 3 割が空いていた）。
-   帯の分だけ残りが少ないので、帯まで含めて下端に収まると見積もれたとき（fit.ts の contentRowStepsFit が data-fit="1"）だけにする。 */
+   帯の分だけ残りが少ないので、帯まで含めて下端に収まると見積もれたとき（fit.ts の contentRowStepsFit が data-fit="1" か "2"）だけにする。 */
 ${stepsRow.map((row) => `${row} { flex: 1 1 0; align-items: flex-start; gap: 32px; margin-bottom: 24px; }
 ${row} > .step {
   min-height: min(100%, 340px); margin: 0; padding: 32px 32px 28px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px;
@@ -765,10 +791,14 @@ ${stepsRow[0]}:has(> :nth-child(5)) { gap: 20px; }
 ${stepsRow[0]}:has(> :nth-child(5)) > .step { padding: 24px 20px; }
 ${stepsRow[0]}:has(> :nth-child(5)) h3 { font-size: 22px; }
 ${stepsRow[0]}:has(> :nth-child(5)) p:not(.step-num) { font-size: 16px; }
-/* 帯が続くときは、箱を残りの高さいっぱいに伸ばして帯をそのすぐ下に置く。帯の分だけ残りが少ないので、字は一段小さく留める。 */
+/* 帯が続くときは、箱を残りの高さいっぱいに伸ばして帯をそのすぐ下に置く。帯の分だけ残りが少ないので、字は一段小さく留め
+   （data-fit="2"）、それでも収まらなければ字は既定のまま箱にだけする（data-fit="1"。箱にしないと、手順が上に詰まり
+   帯の下が 140px ほど空いた）。 */
 ${stepsRow[1]} { align-items: stretch; margin-bottom: 32px; }
 ${stepsRow[1]} h3 { font-size: 24px; }
 ${stepsRow[1]} p:not(.step-num) { font-size: 18px; }
+${stepsRowPlainText} h3 { font-size: 22px; }
+${stepsRowPlainText} p:not(.step-num) { font-size: 16px; }
 /* 縦に並べた手順が本文のすべて（後ろは結論の帯だけでもよい）なら、目次と同じく段を見出しの下の残りの高さに均等に並べ、
    段の間を罫で区切り、字を一段大きくする（上に詰めると、段の文が短いスライドで下の 4 割が空いていた）。1 段の高さは
    150px までにし、段が少なくても間延びさせない。番号と文は段の中で縦の中央に揃える。段は高さで止めるので、どの段の
@@ -863,7 +893,7 @@ ${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font
 ${r} .layout-content:has(> .footnote) { padding-bottom: 104px; }
 ${r} .center { text-align: center; }
 ${r} .grow { flex: 1 1 auto; }
-${chartCss(r, bodyLast)}
+${chartCss(r, bodyLast, beforeTakeaway)}
 ${coverOverride}`;
 }
 
@@ -916,8 +946,10 @@ const LINE_COUNTS = Array.from({ length: 24 }, (_, i) => i + 1);
 /// 図の部品（縦棒・折れ線・横棒・構成比・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
 /// 方針・テーマ追従・編集キャンバスで崩れない）。棒は地だけの要素なので、pptx でもそのまま図形になる。
 /// 角は立てる（pptx の角丸は 4 隅一律で、片側だけの丸みを再現できない）。
-function chartCss(r: string, bodyLast: string): string {
+function chartCss(r: string, bodyLast: string, beforeTakeaway: string): string {
   const each = (ns: number[], rule: (n: number) => string) => ns.map(rule).join("\n");
+  // 残りの高さへ行を広げる表（本文の最後か、後ろに結論の帯だけが続く）。
+  const tableFill = [`${r} .layout-content > table${bodyLast}`, `${r} .layout-content > table:has(+ .takeaway)${beforeTakeaway}`];
   return `
 /* 縦棒（推移）。各列は 値・棒・ラベル の順で、ラベルの上罫が軸になる。ラベルの段は全列で共有し
    （subgrid）、1 列だけラベルが 2 行に折り返しても軸と棒の下端は揃ったままにする。値は棒の真上に置く
@@ -1180,13 +1212,28 @@ ${TABLE_COLS.map((n) => `${r} table:has(> thead > tr:first-child > .num:nth-chil
 /* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
 /* 4 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
+   後ろに結論の帯だけが続くときも同じく帯の上まで広げる（表のすぐ下で帯が止まり、帯の下が 80px ほど空いていた）。
    表の高さは中身より低くならないので、残りが足りなければ従来どおりの高さのまま（字や余白を足して下端を越えさせない）。
    広げすぎて間延びしないよう、表の高さは 3 行までなら 300px・4 行なら 360px までにし、行の中の文は上下の中央に置く。 */
-${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) { flex: 1 1 0; max-height: 300px; margin-bottom: 32px; }
-${r} .layout-content > table${bodyLast}:has(tbody > tr:nth-child(4)):not(:has(tbody > tr:nth-child(5))) { max-height: 360px; }
-${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) td { vertical-align: middle; }
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5)))`).join(", ")} { flex: 1 1 0; max-height: 300px; }
+${tableFill.map((t) => `${t}:has(tbody > tr:nth-child(4)):not(:has(tbody > tr:nth-child(5)))`).join(", ")} { max-height: 360px; }
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5))) td`).join(", ")} { vertical-align: middle; }
+${tableFill[0]}:not(:has(tbody > tr:nth-child(5))) { margin-bottom: 32px; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
+/* 比較表で当社・推す案の行（tbody の tr.accent）は、行全体を淡い地と太字で強調する（文字色だけを変える .accent が行に掛かると、
+   1 列目のセルだけ色が変わらず強調が半端に見えた）。字は見出しの色にする（差し色の字は、テーマによって淡い地の上で読める濃さに
+   届かない）。合計の行に重ねても、合計の太さ（800）は残す。
+   表の両端のセルは左右の余白が 0 なので、地を外へ 12px 伸ばして字が地の縁に付かないようにする（字の位置はほかの行とそろえたまま）。
+   伸ばした地は、pptx では表の外に敷く矩形として写る（export.ts）。行を縦にまたぐセルのある表では、行の端のセルが表の端に
+   接するとは限らない（隣のセルの中へ伸びる）ので伸ばさない。 */
+${r} tbody > tr.accent { --row-fill: var(--slide-surface); }
+${r} tbody > tr.accent > * { background: var(--row-fill); color: var(--slide-heading); font-weight: 700; }
+${r} tbody > tr.accent :is(strong, b) { color: inherit; }
+${r} tbody > tr.total.accent > * { font-weight: 800; }
+${r} table:not(:has([rowspan])) > tbody > tr.accent > :first-child { box-shadow: -12px 0 0 var(--row-fill); }
+${r} table:not(:has([rowspan])) > tbody > tr.accent > :last-child { box-shadow: 12px 0 0 var(--row-fill); }
+${r} table:not(:has([rowspan])) > tbody > tr.accent > :only-child { box-shadow: -12px 0 0 var(--row-fill), 12px 0 0 var(--row-fill); }
 ${fitCss(r)}
 `;
 }

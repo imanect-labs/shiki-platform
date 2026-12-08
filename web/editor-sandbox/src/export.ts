@@ -593,12 +593,30 @@ function addListBlock(el: HTMLElement, ctx: Ctx) {
   ctx.report.texts += 1;
 }
 
+/// ぼかさずに横へずらしただけの box-shadow（表の強調行の地を左右へ伸ばすのに使う）のうち、要素の外にはみ出して見える分の矩形。
+/// 後ろに書いた影ほど下に描かれるので、下のものから順に返す（この順に敷けば重なりも画面と同じになる）。
+function sideShadowRects(cs: CSSStyleDeclaration, r: Rect): { rect: Rect; fill: { hex: string; transparency: number } }[] {
+  if (!cs.boxShadow || cs.boxShadow === "none") return [];
+  const out: { rect: Rect; fill: { hex: string; transparency: number } }[] = [];
+  for (const part of cs.boxShadow.split(/,(?![^(]*\))/).reverse()) {
+    if (/\binset\b/.test(part)) continue;
+    const color = parseColor(/rgba?\([^)]*\)/.exec(part)?.[0] ?? "");
+    const [dx = 0, dy = 0, blur = 0, spread = 0] = (part.replace(/rgba?\([^)]*\)/, "").match(/-?[\d.]+px/g) ?? []).map(parseFloat);
+    if (!color || dx === 0 || dy !== 0 || blur !== 0 || spread !== 0) continue;
+    const w = Math.min(Math.abs(dx), r.w);
+    out.push({ rect: { x: dx < 0 ? r.x - w : r.x + r.w, y: r.y, w, h: r.h }, fill: color });
+  }
+  return out;
+}
+
 /// 表をネイティブテーブルとして追加する（列幅・行高・セルごとの地色/文字色/太さ/罫線）。
 function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
   const r = rectOf(el, ctx.stage);
   const rows: PptxGenJS.TableRow[] = [];
   const rowH: number[] = [];
   let colW: number[] = [];
+  // 表の外へ伸ばしたセルの地（強調行）。表より先に敷いて、表の下に置く。
+  const outside: ReturnType<typeof sideShadowRects> = [];
   for (const tr of Array.from(el.rows)) {
     const cells: PptxGenJS.TableCell[] = [];
     const widths: number[] = [];
@@ -612,6 +630,7 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
       // 何インチにもなる）。先頭を 1pt 以上にして常に pt として読ませる。
       pad[0] = Math.max(pad[0], 1);
       const runs = textRuns(cell, ctx);
+      outside.push(...sideShadowRects(cs, rectOf(cell, ctx.stage)));
       cells.push({
         text: runs.length > 0 ? runs : "",
         options: {
@@ -638,6 +657,14 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
     }
   }
   if (rows.length === 0) return;
+  for (const { rect, fill } of outside) {
+    ctx.slide.addShape(ctx.pptx.ShapeType.rect, {
+      ...box(rect),
+      fill: { color: fill.hex, transparency: fill.transparency },
+      line: { type: "none" },
+    });
+    ctx.report.shapes += 1;
+  }
   ctx.slide.addTable(rows, {
     x: px2in(r.x),
     y: px2in(r.y),
