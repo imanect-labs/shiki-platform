@@ -862,7 +862,7 @@ ${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font
 ${r} .layout-content:has(> .footnote) { padding-bottom: 104px; }
 ${r} .center { text-align: center; }
 ${r} .grow { flex: 1 1 auto; }
-${chartCss(r, bodyLast)}
+${chartCss(r, bodyLast, beforeTakeaway)}
 ${coverOverride}`;
 }
 
@@ -913,8 +913,10 @@ const LINE_COUNTS = Array.from({ length: 24 }, (_, i) => i + 1);
 /// 図の部品（縦棒・折れ線・横棒・構成比・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
 /// 方針・テーマ追従・編集キャンバスで崩れない）。棒は地だけの要素なので、pptx でもそのまま図形になる。
 /// 角は立てる（pptx の角丸は 4 隅一律で、片側だけの丸みを再現できない）。
-function chartCss(r: string, bodyLast: string): string {
+function chartCss(r: string, bodyLast: string, beforeTakeaway: string): string {
   const each = (ns: number[], rule: (n: number) => string) => ns.map(rule).join("\n");
+  // 残りの高さへ行を広げる表（本文の最後か、後ろに結論の帯だけが続く）。
+  const tableFill = [`${r} .layout-content > table${bodyLast}`, `${r} .layout-content > table:has(+ .takeaway)${beforeTakeaway}`];
   return `
 /* 縦棒（推移）。各列は 値・棒・ラベル の順で、ラベルの上罫が軸になる。ラベルの段は全列で共有し
    （subgrid）、1 列だけラベルが 2 行に折り返しても軸と棒の下端は揃ったままにする。値は棒の真上に置く
@@ -1174,11 +1176,13 @@ ${r} table:has(> thead > tr:first-child > :not(:first-child):not(.num), > tbody:
 /* 5 行を超える表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
 /* 4 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
+   後ろに結論の帯だけが続くときも同じく帯の上まで広げる（表のすぐ下で帯が止まり、帯の下が 80px ほど空いていた）。
    表の高さは中身より低くならないので、残りが足りなければ従来どおりの高さのまま（字や余白を足して下端を越えさせない）。
    広げすぎて間延びしないよう、表の高さは 3 行までなら 300px・4 行なら 360px までにし、行の中の文は上下の中央に置く。 */
-${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) { flex: 1 1 0; max-height: 300px; margin-bottom: 32px; }
-${r} .layout-content > table${bodyLast}:has(tbody > tr:nth-child(4)):not(:has(tbody > tr:nth-child(5))) { max-height: 360px; }
-${r} .layout-content > table${bodyLast}:not(:has(tbody > tr:nth-child(5))) td { vertical-align: middle; }
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5)))`).join(", ")} { flex: 1 1 0; max-height: 300px; }
+${tableFill.map((t) => `${t}:has(tbody > tr:nth-child(4)):not(:has(tbody > tr:nth-child(5)))`).join(", ")} { max-height: 360px; }
+${tableFill.map((t) => `${t}:not(:has(tbody > tr:nth-child(5))) td`).join(", ")} { vertical-align: middle; }
+${tableFill[0]}:not(:has(tbody > tr:nth-child(5))) { margin-bottom: 32px; }
 ${r} tr:has(+ tr.total) > * { border-bottom: 2px solid var(--slide-heading); }
 ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom: 0; }
 ${fitCss(r)}
