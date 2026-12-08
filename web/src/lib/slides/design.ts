@@ -695,12 +695,21 @@ ${colsBox.join(", ")} { flex: 0 1 340px; }
 ${colsBox.map((sel) => `${sel} > div`).join(", ")} {
   padding: 24px 24px 20px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-top: 3px solid var(--slide-accent);
 }
+/* 文が短く字を一段上げた箱（data-fit="2"）は、目安の高さを 240px にし、上下の余白を広げる（340px まで伸ばすと、
+   1〜2 行の文の下に箱の 6 割が空き、空の箱に見えた）。箱の上端はほかのスライドと同じ位置のまま、残りは箱の下に空ける。
+   上下の余白は fit.ts の COLS_BOX_PAD（2 段）と合わせる。 */
+${colsBox.map((sel) => sel.replace(':is([data-fit="1"], [data-fit="2"])', '[data-fit="2"]')).join(", ")} { flex-basis: 240px; }
+${colsBox.map((sel) => `${sel.replace(':is([data-fit="1"], [data-fit="2"])', '[data-fit="2"]')} > div`).join(", ")} { padding-top: 32px; padding-bottom: 28px; }
 /* カード・見出し帯の箱だけの段組も、本文の最後か結論の帯だけが続くなら 340px を目安の高さにする（中身の高さで止めると、
    数値のカードや見出し帯の段の下、結論の帯の下が 100px 余り空いた）。残りが少なければ中身の高さまで縮む。
    数値のカードは、伸びた分を札の下と、表示で最後に来るもの（数値の後ろの説明の最後、説明が無ければ数値）の下に等しく分け、
    数値をカードの中ほどに置く（下に寄せたままだと札との間だけが空いた）。札の行数がカードごとに違うと、数値の高さは
    その差の半分だけずれる（下に寄せる組みでは揃っていた）。札が折り返すのは幅の狭い 4 枚並びの長い札に限られるので、中ほどに置く方を取る。 */
 ${boxedCols.join(", ")} { flex: 0 1 340px; }
+/* 文だけのカード（数値も見出し帯も持たない）の段は 240px を目安にする（340px まで伸ばすと、1〜2 行の文の下に
+   カードの 6 割が空き、空の箱に見えた）。文が長ければ中身の高さまで伸びる。余白は変えない（このカードの文の量は見積もらないので、
+   余白を広げると、長い文のカードが下端や注記に食い込む）。数値のカードは数値を中ほどに置き、見出し帯の箱は帯と箇条で埋まるので、340px のまま。 */
+${boxedCols.map((sel) => `${sel}:not(:has(> * > :is(.stat-value, .heading-bar)))`).join(", ")} { flex-basis: 240px; }
 ${boxedCols
   .flatMap((sel) => [
     `${sel} > :has(> .stat-value) > .stat-value ~ :not(.stat-label):not(:has(~ :not(.stat-label)))`,
