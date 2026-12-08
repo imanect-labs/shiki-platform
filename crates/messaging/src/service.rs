@@ -122,17 +122,53 @@ impl MessagingService {
         conn: &mut PgConnection,
         ctx: &AuthContext,
         channel: Uuid,
-        trace: Option<&str>,
     ) -> Result<ChannelRow, Error> {
         let row = self.readable_channel(conn, ctx, channel).await?;
         if row.kind() == ChannelKind::Dm || !self.check(ctx, Relation::CanManage, channel).await? {
-            self.deny(ctx, "channel", channel, "manage", trace).await;
-            return Err(Error::Forbidden("チャンネルの管理者だけが操作できます"));
+            return Err(Self::denied(
+                "channel",
+                channel,
+                "manage",
+                "チャンネルの管理者だけが操作できます",
+            ));
         }
         Ok(row)
     }
 
+    /// 拒否の値を作る（監査は [`Self::audited`] が接続を返した後に残す）。
+    pub(crate) fn denied(
+        object_type: &'static str,
+        id: Uuid,
+        op: &'static str,
+        message: &'static str,
+    ) -> Error {
+        Error::Denied(Box::new(crate::error::Denial {
+            object_type,
+            id,
+            op,
+            message,
+        }))
+    }
+
+    /// 本体が返した拒否（[`Error::Denied`]）を監査に残し、[`Error::Forbidden`] に変える。
+    /// 本体は返った時点で DB の接続を返しているので、ここで 1 本取っても二重にならない。
+    pub(crate) async fn audited<T>(
+        &self,
+        ctx: &AuthContext,
+        trace: Option<&str>,
+        r: Result<T, Error>,
+    ) -> Result<T, Error> {
+        match r {
+            Err(Error::Denied(d)) => {
+                self.deny(ctx, d.object_type, d.id, d.op, trace).await;
+                Err(Error::Forbidden(d.message))
+            }
+            r => r,
+        }
+    }
+
     /// 拒否を監査に残す（チェーンに入れない・失敗しても本処理は止めない）。
+    /// DB の接続を 1 本取るので、呼び出し側は接続を持ったまま呼ばない。
     pub(crate) async fn deny(
         &self,
         ctx: &AuthContext,
@@ -670,8 +706,20 @@ impl MessagingService {
         input: UpdateChannel,
         trace: Option<&str>,
     ) -> Result<ChannelView, Error> {
+        let r = self.update_channel_unaudited(ctx, id, input, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::update_channel`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn update_channel_unaudited(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        input: UpdateChannel,
+        trace: Option<&str>,
+    ) -> Result<ChannelView, Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
-        self.managed_channel(&mut tx, ctx, id, trace).await?;
+        self.managed_channel(&mut tx, ctx, id).await?;
         let name = input.name.as_deref().map(validate_name).transpose()?;
         let topic = input.topic.as_deref().map(str::trim);
         if topic.is_some_and(|t| t.chars().count() > 250) {
@@ -700,8 +748,20 @@ impl MessagingService {
         archived: bool,
         trace: Option<&str>,
     ) -> Result<ChannelView, Error> {
+        let r = self.set_archived_unaudited(ctx, id, archived, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::set_archived`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn set_archived_unaudited(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        archived: bool,
+        trace: Option<&str>,
+    ) -> Result<ChannelView, Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
-        self.managed_channel(&mut tx, ctx, id, trace).await?;
+        self.managed_channel(&mut tx, ctx, id).await?;
         store::set_archived(&mut tx, ctx, id, archived).await?;
         let action = if archived {
             AuditAction::MessagingChannelArchive

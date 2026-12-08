@@ -28,6 +28,18 @@ impl MessagingService {
         pinned: bool,
         trace: Option<&str>,
     ) -> Result<MessageView, Error> {
+        let r = self.set_pinned_unaudited(ctx, id, pinned, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::set_pinned`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn set_pinned_unaudited(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        pinned: bool,
+        trace: Option<&str>,
+    ) -> Result<MessageView, Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let raw = sm::raw_message(&mut tx, ctx, id)
             .await?
@@ -37,8 +49,9 @@ impl MessagingService {
         if raw.deleted_at.is_some() || raw.expired_at.is_some() {
             return Err(Error::Forbidden("削除・期限切れの発言はピン留めできません"));
         }
-        self.require_post(ctx, &c, trace).await?;
+        self.require_post(ctx, &c).await?;
         let me = ctx.principal().id.clone();
+        Self::lock_writable(&mut tx, ctx, raw.channel_id).await?;
         sm::set_pinned(&mut tx, ctx, id, pinned.then_some(me.as_str())).await?;
         audit_message(
             &mut tx,

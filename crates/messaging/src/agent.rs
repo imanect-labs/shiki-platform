@@ -294,6 +294,21 @@ impl MessagingService {
         mode: ReplyMode,
         trace: Option<&str>,
     ) -> Result<(), Error> {
+        let r = self
+            .invoke_agent_unaudited(ctx, runtime, trigger_id, mode, trace)
+            .await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::invoke_agent`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn invoke_agent_unaudited(
+        self: &Arc<Self>,
+        ctx: &AuthContext,
+        runtime: &Arc<dyn AgentRuntime>,
+        trigger_id: Uuid,
+        mode: ReplyMode,
+        trace: Option<&str>,
+    ) -> Result<(), Error> {
         let me = ctx.principal().id.clone();
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let ids = [trigger_id];
@@ -364,7 +379,7 @@ impl MessagingService {
             }
             ReplyMode::Public => {
                 // 公開返信は投稿の権限（can_post）で書く（照会者が投稿できないチャンネルには書かない）。
-                self.require_post(ctx, &c, trace).await?;
+                self.require_post(ctx, &c).await?;
                 let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
                 // 生成している間に新しい参加者が来ていたら、その人に読めない発言を含む文脈で作った
                 // 回答になりうるので、チャンネルには書かず本人だけに見せる（PIT-63）。
@@ -390,6 +405,8 @@ impl MessagingService {
                         return Ok(());
                     }
                 }
+                // 生成を待つ間にアーカイブされていたら書かない（アーカイブの更新と直列化して確かめる）。
+                Self::lock_writable(&mut tx, ctx, channel).await?;
                 let id = Uuid::new_v4();
                 let text = plain_text(&blocks);
                 sm::insert_message(
@@ -603,6 +620,20 @@ impl MessagingService {
         confirmed: bool,
         trace: Option<&str>,
     ) -> Result<Option<PublishWarning>, Error> {
+        let r = self
+            .publish_agent_reply_unaudited(ctx, reply, confirmed, trace)
+            .await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::publish_agent_reply`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn publish_agent_reply_unaudited(
+        &self,
+        ctx: &AuthContext,
+        reply: Uuid,
+        confirmed: bool,
+        trace: Option<&str>,
+    ) -> Result<Option<PublishWarning>, Error> {
         let me = ctx.principal().id.clone();
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let row: ReplyRow = sqlx::query_as(
@@ -629,7 +660,7 @@ impl MessagingService {
             return Err(Error::Invalid("チャットの案内は投稿できません".into()));
         }
         let c = self.readable_channel(&mut tx, ctx, row.channel_id).await?;
-        self.require_post(ctx, &c, trace).await?;
+        self.require_post(ctx, &c).await?;
         if !confirmed && !row.sources.0.is_empty() {
             let members: Vec<String> = store::member_notify(&mut tx, ctx, row.channel_id)
                 .await?
@@ -650,6 +681,7 @@ impl MessagingService {
             .into_iter()
             .next()
             .map(|t| t.parent_id.unwrap_or(t.id));
+        Self::lock_writable(&mut tx, ctx, row.channel_id).await?;
         let id = Uuid::new_v4();
         let text = plain_text(&row.blocks.0);
         sm::insert_message(

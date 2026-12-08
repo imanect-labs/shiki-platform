@@ -28,4 +28,18 @@ pub enum Error {
     /// 依存する機能が無効（LLM 未設定など）。
     #[error("unavailable: {0}")]
     Unavailable(&'static str),
+    /// 拒否（監査に残す前の内部の値）。公開メソッドが DB の接続を返した後に監査へ残し、
+    /// [`Error::Forbidden`] に変えて返す（接続を持ったまま 2 本目を取らない）。外へは出さない。
+    #[error("forbidden: {}", .0.message)]
+    Denied(Box<Denial>),
+}
+
+/// 監査に残す拒否の中身（[`Error::Denied`]）。
+#[derive(Debug)]
+pub struct Denial {
+    pub object_type: &'static str,
+    pub id: uuid::Uuid,
+    pub op: &'static str,
+    /// 利用者に返す文言（[`Error::Forbidden`] の中身）。
+    pub message: &'static str,
 }

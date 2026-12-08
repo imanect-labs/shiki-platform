@@ -24,6 +24,17 @@ impl MessagingService {
         id: Uuid,
         trace: Option<&str>,
     ) -> Result<ChannelView, Error> {
+        let r = self.join_unaudited(ctx, id, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::join`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn join_unaudited(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        trace: Option<&str>,
+    ) -> Result<ChannelView, Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let c = self.readable_channel(&mut tx, ctx, id).await?;
         if c.archived_at.is_some() {
@@ -32,8 +43,12 @@ impl MessagingService {
             ));
         }
         if !self.check(ctx, Relation::CanJoin, id).await? {
-            self.deny(ctx, "channel", id, "join", trace).await;
-            return Err(Error::Forbidden("このチャンネルには招待が必要です"));
+            return Err(Self::denied(
+                "channel",
+                id,
+                "join",
+                "このチャンネルには招待が必要です",
+            ));
         }
         let me = ctx.principal().id.clone();
         self.add_members_on(&mut tx, ctx, &c, &[me], trace).await?;
@@ -43,6 +58,18 @@ impl MessagingService {
 
     /// 招待する。公開チャンネルは参加者なら誰でも、非公開チャンネルは admin だけ。
     pub async fn invite(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        users: Vec<String>,
+        trace: Option<&str>,
+    ) -> Result<Vec<MemberView>, Error> {
+        let r = self.invite_unaudited(ctx, id, users, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::invite`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn invite_unaudited(
         &self,
         ctx: &AuthContext,
         id: Uuid,
@@ -67,8 +94,12 @@ impl MessagingService {
             _ => self.check(ctx, Relation::CanManage, id).await?,
         };
         if !allowed {
-            self.deny(ctx, "channel", id, "invite", trace).await;
-            return Err(Error::Forbidden("このチャンネルに招待する権限がありません"));
+            return Err(Self::denied(
+                "channel",
+                id,
+                "invite",
+                "このチャンネルに招待する権限がありません",
+            ));
         }
         if users.len() > 500 {
             return Err(Error::Invalid("一度に招待できるのは 500 人までです".into()));
@@ -124,6 +155,18 @@ impl MessagingService {
         user: &str,
         trace: Option<&str>,
     ) -> Result<(), Error> {
+        let r = self.remove_member_unaudited(ctx, id, user, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::remove_member`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn remove_member_unaudited(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        user: &str,
+        trace: Option<&str>,
+    ) -> Result<(), Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let c = self.readable_channel(&mut tx, ctx, id).await?;
         if c.kind() == ChannelKind::Dm {
@@ -131,8 +174,12 @@ impl MessagingService {
         }
         let me = ctx.principal().id.clone();
         if user != me && !self.check(ctx, Relation::CanManage, id).await? {
-            self.deny(ctx, "channel", id, "remove_member", trace).await;
-            return Err(Error::Forbidden("ほかの参加者を外せるのは管理者だけです"));
+            return Err(Self::denied(
+                "channel",
+                id,
+                "remove_member",
+                "ほかの参加者を外せるのは管理者だけです",
+            ));
         }
         let obj = ctx.ns().channel(&id.to_string());
         store::lock_channel(&mut tx, ctx, id).await?;

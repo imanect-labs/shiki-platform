@@ -118,30 +118,24 @@ impl MessagingService {
         input: NewMessage,
         trace: Option<&str>,
     ) -> Result<MessageView, Error> {
+        let r = self.post_unaudited(ctx, channel, input, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::post`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn post_unaudited(
+        &self,
+        ctx: &AuthContext,
+        channel: Uuid,
+        input: NewMessage,
+        trace: Option<&str>,
+    ) -> Result<MessageView, Error> {
         validate_blocks(&input.blocks)?;
         let blocks = normalize_blocks(input.blocks);
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let c = self.readable_channel(&mut tx, ctx, channel).await?;
-        self.require_post(ctx, &c, trace).await?;
-        // アーカイブ（`set_archived` の UPDATE）と競合する共有ロックで確かめ直す。読んだ後にアーカイブされた
-        // チャンネルへ、確定前の投稿が入り込まない。
-        let archived: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
-            "SELECT archived_at FROM channel WHERE tenant_id = $1 AND org = $2 AND id = $3 FOR SHARE",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(channel)
-        .fetch_optional(&mut *tx)
-        .await?;
-        match archived {
-            None => return Err(Error::NotFound),
-            Some(Some(_)) => {
-                return Err(Error::Forbidden(
-                    "アーカイブされたチャンネルは読み取り専用です",
-                ))
-            }
-            Some(None) => {}
-        }
+        self.require_post(ctx, &c).await?;
+        Self::lock_writable(&mut tx, ctx, channel).await?;
         if let Some(parent) = input.parent_id {
             let p = sm::raw_message(&mut tx, ctx, parent)
                 .await?
@@ -209,11 +203,35 @@ impl MessagingService {
         self.message(ctx, id).await
     }
 
+    /// チャンネルがアーカイブされていないことを、アーカイブ（`set_archived` の UPDATE）と競合する共有ロックで
+    /// 確かめ直す。書き込みと同じトランザクションで、書き込みの直前に呼ぶ（読んだ後・生成を待つ間にアーカイブ
+    /// されたチャンネルへ、確定前の書き込みが入り込まない・design §4.14 の読み取り専用）。
+    pub(crate) async fn lock_writable(
+        conn: &mut PgConnection,
+        ctx: &AuthContext,
+        channel: Uuid,
+    ) -> Result<(), Error> {
+        let archived: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+            "SELECT archived_at FROM channel WHERE tenant_id = $1 AND org = $2 AND id = $3 FOR SHARE",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(channel)
+        .fetch_optional(conn)
+        .await?;
+        match archived {
+            None => Err(Error::NotFound),
+            Some(Some(_)) => Err(Error::Forbidden(
+                "アーカイブされたチャンネルは読み取り専用です",
+            )),
+            Some(None) => Ok(()),
+        }
+    }
+
     pub(crate) async fn require_post(
         &self,
         ctx: &AuthContext,
         c: &ChannelRow,
-        trace: Option<&str>,
     ) -> Result<(), Error> {
         if c.archived_at.is_some() {
             return Err(Error::Forbidden(
@@ -221,8 +239,12 @@ impl MessagingService {
             ));
         }
         if !self.check(ctx, Relation::CanPost, c.id).await? {
-            self.deny(ctx, "channel", c.id, "post", trace).await;
-            return Err(Error::Forbidden("このチャンネルに投稿する権限がありません"));
+            return Err(Self::denied(
+                "channel",
+                c.id,
+                "post",
+                "このチャンネルに投稿する権限がありません",
+            ));
         }
         Ok(())
     }
@@ -320,6 +342,18 @@ impl MessagingService {
         blocks: Vec<ContentBlock>,
         trace: Option<&str>,
     ) -> Result<MessageView, Error> {
+        let r = self.edit_unaudited(ctx, id, blocks, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::edit`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn edit_unaudited(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        blocks: Vec<ContentBlock>,
+        trace: Option<&str>,
+    ) -> Result<MessageView, Error> {
         validate_blocks(&blocks)?;
         let blocks = normalize_blocks(blocks);
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
@@ -329,16 +363,21 @@ impl MessagingService {
         let c = self.readable_channel(&mut tx, ctx, raw.channel_id).await?;
         self.require_visible(&mut tx, ctx, id).await?;
         if raw.author_kind != AuthorKind::User.as_str() || raw.author_id != ctx.principal().id {
-            self.deny(ctx, "message", id, "edit", trace).await;
-            return Err(Error::Forbidden("編集できるのは本人だけです"));
+            return Err(Self::denied(
+                "message",
+                id,
+                "edit",
+                "編集できるのは本人だけです",
+            ));
         }
         if raw.deleted_at.is_some() || raw.expired_at.is_some() {
             return Err(Error::Forbidden("削除された発言は編集できません"));
         }
         // 投稿権を失った人（退出・アナウンスの投稿者から外れた）は過去の発言も書き換えられない。
         // アーカイブ中も require_post が拒否する（読み取り専用）。
-        self.require_post(ctx, &c, trace).await?;
+        self.require_post(ctx, &c).await?;
         let text = plain_text(&blocks);
+        Self::lock_writable(&mut tx, ctx, raw.channel_id).await?;
         sm::edit_message(&mut tx, ctx, &raw, &blocks, &text).await?;
         audit_message(
             &mut tx,
@@ -367,6 +406,17 @@ impl MessagingService {
         id: Uuid,
         trace: Option<&str>,
     ) -> Result<(), Error> {
+        let r = self.delete_unaudited(ctx, id, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::delete`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn delete_unaudited(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        trace: Option<&str>,
+    ) -> Result<(), Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let raw = sm::raw_message(&mut tx, ctx, id)
             .await?
@@ -377,8 +427,10 @@ impl MessagingService {
         let admin = c.kind() != ChannelKind::Dm
             && self.check(ctx, Relation::CanManage, raw.channel_id).await?;
         if !own && !admin {
-            self.deny(ctx, "message", id, "delete", trace).await;
-            return Err(Error::Forbidden(
+            return Err(Self::denied(
+                "message",
+                id,
+                "delete",
                 "削除できるのは本人とチャンネルの管理者だけです",
             ));
         }
@@ -390,6 +442,7 @@ impl MessagingService {
         if raw.deleted_at.is_some() || raw.expired_at.is_some() {
             return Ok(());
         }
+        Self::lock_writable(&mut tx, ctx, raw.channel_id).await?;
         sm::delete_message(&mut tx, ctx, &raw).await?;
         audit_message(
             &mut tx,
@@ -439,6 +492,19 @@ impl MessagingService {
         on: bool,
         trace: Option<&str>,
     ) -> Result<MessageView, Error> {
+        let r = self.react_unaudited(ctx, id, emoji, on, trace).await;
+        self.audited(ctx, trace, r).await
+    }
+
+    /// [`Self::react`] の本体。拒否は [`Error::Denied`] で返し、監査は接続を返した後に呼び出し側が残す。
+    async fn react_unaudited(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        emoji: &str,
+        on: bool,
+        _trace: Option<&str>,
+    ) -> Result<MessageView, Error> {
         if !is_emoji(emoji) {
             return Err(Error::Invalid("リアクションは絵文字 1 つだけです".into()));
         }
@@ -448,10 +514,11 @@ impl MessagingService {
             .ok_or(Error::NotFound)?;
         let c = self.readable_channel(&mut tx, ctx, raw.channel_id).await?;
         self.require_visible(&mut tx, ctx, id).await?;
-        self.require_post(ctx, &c, trace).await?;
+        self.require_post(ctx, &c).await?;
         if raw.deleted_at.is_some() || raw.expired_at.is_some() {
             return Err(Error::Forbidden("削除された発言にはリアクションできません"));
         }
+        Self::lock_writable(&mut tx, ctx, raw.channel_id).await?;
         sm::set_reaction(&mut tx, ctx, id, &ctx.principal().id, emoji, on).await?;
         tx.commit().await?;
         self.hub

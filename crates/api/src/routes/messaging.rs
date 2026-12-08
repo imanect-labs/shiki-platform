@@ -38,6 +38,8 @@ pub(crate) fn error(e: messaging::Error) -> ApiError {
     match e {
         Error::NotFound => ApiError::NotFound,
         Error::Forbidden(m) => ApiError::ForbiddenJson(serde_json::json!({ "message": m })),
+        // 通常は messaging の公開メソッドが監査に残して Forbidden に変える。漏れても拒否として返す。
+        Error::Denied(d) => ApiError::ForbiddenJson(serde_json::json!({ "message": d.message })),
         Error::Conflict(m) => ApiError::ConflictJson(serde_json::json!({ "message": m })),
         // 文言は messaging が利用者向けに書いたもの（上流の詳細を含まない）なので本文に載せる。
         Error::Invalid(m) => {
