@@ -1674,6 +1674,135 @@ test("行の少ない工程表は、本文の最後か結論の帯の前なら�
   for (const { height } of await open(6, 6, "目盛りなしの 6 つ")) expect(height).toBeLessThan(60);
 });
 
+test("前に見出しとリード文しか無い本文の最後の縦棒は残りの高さを使い（従来より低くしない）、棒が 2 本なら列を寄せる（結論の帯が続くもの・前に図などがあるもの・段組みの中は従来のまま）", async ({
+  page,
+}) => {
+  const col = (value: number, h: number, label: string) =>
+    `<div class="chart-col"><p class="chart-value">${value}<span class="unit">万件</span></p><div class="chart-bar h-${h}"></div><p class="chart-label">${label}</p></div>`;
+  const chart = (cols: [number, number, string][]) => `<div class="chart">${cols.map((c) => col(...c)).join("")}</div>`;
+  const years = (labels: string[]) => chart(labels.map((l, i) => [12 + i * 3, Math.round(((i + 1) / labels.length) * 100), l]));
+  const two = chart([
+    [12, 100, "導入前"],
+    [5, 42, "導入後"],
+  ]);
+  const longLabel = "2022年度（窓口一本化前の実績・電話とメールとチャットと来訪と郵送とFAXと代表電話の合計件数・速報値）";
+  const code = `<pre>${Array.from({ length: 6 }, (_, i) => `step ${i + 1}: 集計する`).join("\n")}</pre>`;
+  const band = "増加に見合う体制を来期に整え、夜間・休日の一次対応を外部に委託するかを 3 月の会議で決める。";
+  const lead = "窓口を一本化した 2022 年度から伸びが加速した。夜間・休日の問い合わせが全体の 3 割を超え、平日昼の体制だけでは応えきれなくなっている。";
+  await openDeck(page, "chart-fill", [
+    `<section class="layout-content"><h2>5 本だけ</h2>${years(["2020年度", "2021年度", "2022年度", "2023年度", "2024年度"])}</section>`,
+    `<section class="layout-content"><h2>3 本と帯</h2>${years(["2022年度", "2023年度", "2024年度"])}<p class="takeaway">増加に見合う体制を来期に整える。</p></section>`,
+    `<section class="layout-content"><h2>後ろに本文</h2>${two}<p>夜間の比率も上がった。</p></section>`,
+    `<section class="layout-content"><h2>段組みの中</h2><div class="cols"><div><h3>処理時間</h3>${two}</div><div><h3>誤り件数</h3>${two}</div></div></section>`,
+    `<section class="layout-content"><h2>リードと 2 行の帯</h2><p class="lead">${lead}</p>${years(["2022年度", "2023年度", "2024年度"])}<p class="takeaway">${band}</p><p class="footnote">出典: 問い合わせ管理システム（2025 年 3 月末時点）</p></section>`,
+    `<section class="layout-content"><h2>4 行のラベル</h2><h3>年度別の件数</h3>${years([longLabel, "2023年度", "2024年度", "2025年度"])}<p class="footnote">出典: 問い合わせ管理システム</p></section>`,
+    `<section class="layout-content"><h2>リードと 4 本</h2><p class="lead">${lead}</p>${years(["2021年度", "2022年度", "2023年度", "2024年度"])}</section>`,
+    `<section class="layout-content"><h2>夜間・休日の問い合わせは 3 年で 2 倍に増え、平日昼の体制では応えきれない</h2><p class="lead">${lead}</p><h3>年度別の件数</h3>${years(["2022年度（窓口一本化前の実績・電話とメールの合計）", "2023年度", "2024年度"])}<p class="footnote">出典: 問い合わせ管理システム</p></section>`,
+    `<section class="layout-content"><h2>前にコード</h2>${code}${years(["2022年度（窓口一本化前の実績・電話とメールの合計）", "2023年度", "2024年度"])}<p class="footnote">出典: 問い合わせ管理システム</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 最初のグラフの棒・値・ラベルと、前の要素・結論の帯・注記の位置（スライドの座標。編集画面は縮めて描くので、
+  /// スライドの高さ 720 に直す）。ラベルの折れ方で位置が変わるので、字の読み込みを待ってから測る。
+  const measure = () =>
+    canvas
+      .locator(".chart")
+      .first()
+      .evaluate(async (chart) => {
+        await chart.ownerDocument.fonts.ready;
+        const section = chart.closest("section")!;
+        const s = section.getBoundingClientRect();
+        const k = s.height / 720;
+        const rect = (el: Element | null) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { top: (r.top - s.top) / k, bottom: (r.bottom - s.top) / k, left: (r.left - s.left) / k, right: (r.right - s.left) / k };
+        };
+        const all = (sel: string) => [...chart.querySelectorAll(sel)].map((el) => rect(el)!);
+        return {
+          chart: rect(chart)!,
+          prev: rect(chart.previousElementSibling)!,
+          bars: all(".chart-bar"),
+          values: all(".chart-value"),
+          labels: all(".chart-label"),
+          band: rect(section.querySelector(".takeaway")),
+          note: rect(section.querySelector(".footnote")),
+        };
+      });
+  const open = async (n: number, title: string) => {
+    if (n > 0) await filmstrip.nth(n).click();
+    await expect(canvas.locator("h2")).toHaveText(title, { timeout: 20_000 });
+    await expect(canvas.locator(".chart-bar").first()).toBeVisible();
+    return measure();
+  };
+  const height = (b: { top: number; bottom: number }) => b.bottom - b.top;
+  const width = (b: { left: number; right: number }) => b.right - b.left;
+  type M = Awaited<ReturnType<typeof measure>>;
+  /// 値とラベルがグラフの外へはみ出さず、値は前の要素に重ならず、ラベルは下の余白（と注記）に掛からない。
+  const inside = (m: M) => {
+    for (const v of m.values) {
+      expect(v.top).toBeGreaterThanOrEqual(m.chart.top - 1);
+      expect(v.top).toBeGreaterThanOrEqual(m.prev.bottom);
+    }
+    for (const l of m.labels) {
+      expect(l.bottom).toBeLessThanOrEqual(m.chart.bottom + 1);
+      expect(l.bottom).toBeLessThanOrEqual(m.note ? m.note.top - 16 : 720 - 72);
+    }
+  };
+  const bars = (m: M, tallest: number, thick: number) => {
+    expect(Math.abs(height(m.bars[m.bars.length - 1]) - tallest)).toBeLessThan(2);
+    for (const b of m.bars) expect(Math.abs(width(b) - thick)).toBeLessThan(2);
+  };
+
+  // 本文の最後の 5 本: 100% の棒は 320px で止め、グラフは下の余白の内側に収まる。列は幅いっぱいに等分のまま。
+  // 図は上に寄せ、値は見出しから従来と同じ 32px の所に置く。
+  const a = await open(0, "5 本だけ");
+  inside(a);
+  expect(Math.abs(Math.min(...a.values.map((v) => v.top)) - a.prev.bottom - 32)).toBeLessThan(2);
+  bars(a, 320, 120);
+  expect(a.chart.bottom).toBeLessThanOrEqual(720 - 72);
+  expect(a.labels[4].right - a.labels[0].left).toBeGreaterThan(1000);
+  // 結論の帯が続く: 従来の 240px のまま（帯が 2 行になると余りが無い）。
+  bars(await open(1, "3 本と帯"), 240, 120);
+  // 後ろに本文が続く 2 本: 高さは従来のまま、列を寄せて中央に置く（棒の太さは変えない）。
+  const c = await open(2, "後ろに本文");
+  expect(Math.abs(height(c.bars[0]) - 240)).toBeLessThan(2);
+  for (const b of c.bars) expect(Math.abs(width(b) - 120)).toBeLessThan(2);
+  expect(c.labels[1].right - c.labels[0].left).toBeLessThan(760);
+  expect(Math.abs((c.labels[0].left + c.labels[1].right) / 2 - 640)).toBeLessThan(4);
+  // 段組みの中の 2 本: 列は段の幅いっぱいのまま。
+  const d = await open(3, "段組みの中");
+  expect(Math.abs(height(d.bars[0]) - 240)).toBeLessThan(2);
+  expect(d.labels[1].right - d.labels[0].left).toBeGreaterThan(480);
+  // リード文と 2 行の帯と注記: 棒はリード文のときの 192px のまま、帯は注記から 24px 以上離れる。
+  const e = await open(4, "リードと 2 行の帯");
+  inside(e);
+  bars(e, 192, 120);
+  expect(e.note!.top - e.band!.bottom).toBeGreaterThanOrEqual(24);
+  // 小見出しの後ろで、ラベルが 4 行に折れる 4 本: 棒は従来の 240px より低くせず、値もラベルもはみ出さない。
+  const f = await open(5, "4 行のラベル");
+  expect(height(f.labels[0])).toBeGreaterThan(94);
+  inside(f);
+  expect(height(f.bars[3])).toBeGreaterThanOrEqual(239);
+  for (const b of f.bars) expect(Math.abs(width(b) - 120)).toBeLessThan(2);
+  // リード文と 4 本: 従来の 192px より高く伸ばし、値はリード文から離れる。
+  const g = await open(6, "リードと 4 本");
+  inside(g);
+  expect(height(g.bars[3])).toBeGreaterThan(240);
+  expect(g.chart.bottom).toBeLessThanOrEqual(720 - 72);
+  // 見出し・リード文が 2 行で残りが足りない: リード文のときの 192px で描き（伸ばさない）、ラベルは注記に掛からない。
+  await filmstrip.nth(7).click();
+  await expect(canvas.locator("h3")).toHaveText("年度別の件数", { timeout: 20_000 });
+  const h = await measure();
+  expect(Math.abs(height(h.bars[2]) - 192)).toBeLessThan(2);
+  for (const v of h.values) expect(v.top).toBeGreaterThanOrEqual(h.prev.bottom);
+  for (const l of h.labels) expect(l.bottom).toBeLessThanOrEqual(h.note!.top);
+  // 前にコードがある: 従来の 240px のまま（伸ばすとコードが縮めず、ラベルが注記に掛かった）。
+  const i = await open(8, "前にコード");
+  inside(i);
+  expect(Math.abs(height(i.bars[2]) - 240)).toBeLessThan(2);
+});
+
 test("エクスポートした pptx にネイティブテキストが入る", async ({ page }) => {
   await loginViaKeycloak(page);
   await page.goto("/drive");
