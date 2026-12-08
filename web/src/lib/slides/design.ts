@@ -695,6 +695,11 @@ ${r} .layout-cover > .cover-text h1 { color: #fff; font-size: 52px; line-height:
 ${r} .layout-cover > .cover-text .lead { color: rgba(255, 255, 255, 0.86); margin: 0; }
 ${r} .layout-cover > .cover-text .eyebrow { color: #fff; }
 ${r} .layout-cover > .cover-text .stat-value { color: #fff; }
+/* 写真に重ねた文の段に置いた淡いカードは、淡い地の上の本文と同じ色に戻す（白に差し替えた見出し・本文の色を元に戻す）。 */
+${r} .layout-cover > .cover-text .card:where(:not(.card-accent)) { --slide-heading: var(--slide-heading-base); --slide-fg: var(--slide-fg-base); --slide-muted: var(--slide-muted-base); color: var(--slide-fg); }
+${r} .layout-cover > .cover-text .card:where(:not(.card-accent)) :is(h1, h2, h3, .eyebrow) { color: var(--slide-heading); }
+${r} .layout-cover > .cover-text .card:where(:not(.card-accent)) .lead { color: var(--slide-fg); }
+${r} .layout-cover > .cover-text .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
 /* 空の画像の枠は描かない（編集キャンバスだけが手がかりを出す）。レイアウトの一覧では見本の絵にする。 */
 ${r} .image-slot { display: none; }
 ${r} .image-slot.sample { display: block; background: linear-gradient(135deg, #b9c4d4, #8d9bb0); }

@@ -1306,6 +1306,9 @@ test("赤のアクセントのテーマでは、淡い地の数値を見出し�
       `<div class="card"><p class="stat-value">214<span class="unit">社</span></p><p class="stat-label">新規顧客</p></div></section>`,
     `<section class="layout-center"><h2>第3四半期の成果</h2><div class="cols"><div class="card"><p class="stat-value">112<span class="unit">%</span></p>` +
       `<p class="stat-label">前年同期比</p></div></div></section>`,
+    `<section class="layout-cover"><div class="image-slot"></div><div class="cover-text"><h1>新工場が稼働した</h1>` +
+      `<p class="stat-value">3<span class="unit">拠点</span></p>` +
+      `<div class="card"><p class="stat-value">96<span class="unit">%</span></p><p class="stat-label">稼働率</p></div></div></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
@@ -1352,6 +1355,10 @@ test("赤のアクセントのテーマでは、淡い地の数値を見出し�
   // 締めの中の淡いカードの数値も紺。
   await open(3, ".layout-center");
   expect(await colors()).toEqual([[navy, navy]]);
+  // 全面写真の文の段: 写真に直に重ねた数値は白。そこに置いた淡いカードは、数値もラベルも淡い地の色（白で淡い地に溶けない）。
+  await open(4, ".layout-cover");
+  expect(await colors()).toEqual([[white, white], [navy, navy]]);
+  expect(await color(".cover-text .card .stat-label")).not.toBe(white);
   // pptx: 数値の文字の色も同じ（淡いカードは紺、色面は白）。淡いカードのスライドには赤の文字が無い。
   const [cards, split] = await exportSlideXmls(page);
   /// その文字を持つランの文字色。
