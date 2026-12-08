@@ -21,7 +21,7 @@ import { SlideFrame } from "@/components/slides/slide-frame";
 import { usePresenterWindow } from "@/components/slides/use-presenter-window";
 import type { DeckChrome } from "@/components/slides/use-slides";
 import type { SlideData } from "@/lib/slides-api";
-import { chromeVariant, safeBackground, type SlideTheme } from "@/lib/slides/design";
+import { chromeVariant, onHeroGround, safeBackground, type SlideTheme } from "@/lib/slides/design";
 import { cn } from "@/lib/utils";
 
 const IDLE_MS = 2500;
@@ -113,10 +113,12 @@ export function PresentMode({
   const found = slides.findIndex((s) => s.id === currentId);
   const index = found >= 0 ? found : Math.min(lastIndexRef.current, last);
   lastIndexRef.current = index;
-  const variant = chromeVariant(slides[index]?.html ?? "", Boolean(safeBackground(slides[index]?.bg)));
-  // 全面写真は下端の暗い帯の上なので白にする。
-  const progressColor =
-    variant === "cover" ? "#fff" : variant === "panel" ? (theme.panelFg ?? theme.accentFg) : theme.accent;
+  const hasBg = Boolean(safeBackground(slides[index]?.bg));
+  const variant = chromeVariant(slides[index]?.html ?? "", hasBg);
+  // 色面（表紙・章扉・締め・メッセージ）の上は色面の文字色にする（表紙だけアクセント色になり、同じ色面の章扉と
+  // 進捗の色が違った）。全面写真は下端の暗い帯の上なので白にする。
+  const onPanel = onHeroGround(slides[index]?.html ?? "", hasBg);
+  const progressColor = variant === "cover" ? "#fff" : onPanel ? (theme.panelFg ?? theme.accentFg) : theme.accent;
   const slidesRef = React.useRef(slides);
   slidesRef.current = slides;
   const [blank, setBlank] = React.useState<null | "black" | "white">(null);
@@ -575,13 +577,14 @@ export function PresentMode({
         <div
           className="absolute inset-x-0 bottom-0 z-20 h-[3px] bg-neutral-500/20"
           style={
-            variant === "panel" || variant === "cover"
+            onPanel || variant === "cover"
               ? { background: `color-mix(in srgb, ${progressColor} 25%, transparent)` }
               : undefined
           }
           aria-hidden
         >
           <div
+            data-testid="present-progress"
             className="h-full transition-[width] duration-300 ease-out"
             style={{ width: `${((index + 1) / slides.length) * 100}%`, background: progressColor }}
           />
