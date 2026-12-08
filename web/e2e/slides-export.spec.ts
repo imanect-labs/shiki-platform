@@ -801,6 +801,53 @@ test("本文の最後か結論の帯の前の短い表は残りの高さへ行�
   expect(cellSize(xmls[3])).toBe(1200);
 });
 
+test("手順の段の文は段組の箱の文と同じ本文の色にし（補助色にしない）、pptx にも同じ色で写る", async ({ page }) => {
+  const step = (n: number, text: string) =>
+    `<div class="step"><p class="step-num">${n}</p><div><h3>段階${n}</h3><p>${text}</p></div></div>`;
+  await openDeck(page, "step-text-color", [
+    `<section class="layout-content"><h2>進め方</h2><div class="steps row">${step(1, "横の段の文")}${step(2, "横の段の文2")}${step(3, "横の段の文3")}</div><p class="takeaway">結論の帯</p><p class="footnote">補助色の注記</p></section>`,
+    `<section class="layout-content"><h2>進め方</h2><div class="steps">${step(1, "縦の段の文")}${step(2, "縦の段の文2")}</div></section>`,
+    // 段の中で補助色のクラスを付けた文（目安の期間など）は、補助色のまま。
+    '<section class="layout-content"><h2>進め方</h2><div class="steps"><div class="step"><p class="step-num">1</p><div><h3>調査</h3><p>聞き取りを行う</p><p class="muted">目安は 2 週間</p></div></div></div><p class="footnote">注記の補助色</p></section>',
+    '<section class="layout-content"><h2>論点</h2><div class="cols"><div><h3>論点A</h3><p>段組の文</p></div><div><h3>論点B</h3><p>段組の文2</p></div></div></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const color = (text: string) => canvas.getByText(text, { exact: true }).evaluate((el) => getComputedStyle(el).color);
+  await expect(canvas.getByText("横の段の文", { exact: true })).toHaveCount(1, { timeout: 20_000 });
+  const row = await color("横の段の文");
+  const muted = await color("補助色の注記");
+  await filmstrip.nth(1).click();
+  await expect(canvas.getByText("縦の段の文", { exact: true })).toHaveCount(1, { timeout: 20_000 });
+  const column = await color("縦の段の文");
+  await filmstrip.nth(2).click();
+  await expect(canvas.getByText("目安は 2 週間", { exact: true })).toHaveCount(1, { timeout: 20_000 });
+  const mutedInStep = await color("目安は 2 週間");
+  const footnote = await color("注記の補助色");
+  await filmstrip.nth(3).click();
+  await expect(canvas.getByText("段組の文", { exact: true })).toHaveCount(1, { timeout: 20_000 });
+  const cols = await color("段組の文");
+  // 補助色（注記と同じ色）だと、見出しと文の組が同じでも手順の箱だけ文が薄く見えた。
+  expect(row).toBe(cols);
+  expect(column).toBe(cols);
+  expect(row).not.toBe(muted);
+  expect(mutedInStep).toBe(footnote);
+  expect(mutedInStep).not.toBe(cols);
+  // pptx の文字の色（ランの塗り）= その文字列の直前にある最後の色。
+  const xmls = await exportSlideXmls(page);
+  const colorOf = (xml: string, text: string) => {
+    const at = xml.indexOf(`<a:t>${text}</a:t>`);
+    expect(at, text).toBeGreaterThan(0);
+    return [...xml.slice(0, at).matchAll(/<a:srgbClr val="([0-9A-F]{6})"\/>/g)].at(-1)?.[1];
+  };
+  const colsFill = colorOf(xmls[3], "段組の文");
+  expect(colsFill).toMatch(/^[0-9A-F]{6}$/);
+  expect(colorOf(xmls[0], "横の段の文")).toBe(colsFill);
+  expect(colorOf(xmls[1], "縦の段の文")).toBe(colsFill);
+  expect(colorOf(xmls[0], "補助色の注記")).not.toBe(colsFill);
+  expect(colorOf(xmls[2], "目安は 2 週間")).toBe(colorOf(xmls[2], "注記の補助色"));
+});
+
 test("合計の行を含めて 5〜6 行の表も、本文の最後か結論の帯の前なら残りの高さへ行を広げて字を大きくし、7 行の表は詰めたまま", async ({
   page,
 }) => {
