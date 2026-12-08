@@ -25,6 +25,8 @@ const ROW_STEP_TITLE = [22, 22, 24] as const;
 const ROW_STEP_TEXT = [16, 16, 18] as const;
 /// 段の箱の目安の高さ（design.ts の colsBox の flex-basis）。
 const COLS_BOX = 340;
+/// 箱にした見出し付きの段の上下の余白と罫（上罫 3・下罫 1 を含む）。段ごと（design.ts の colsBox と合わせる）。
+const COLS_BOX_PAD = [48, 48, 64] as const;
 
 /// スライドの中身の高さ（720 − 上下の余白 72×2）と、大きくするときに残す余裕。
 const AVAILABLE = 720 - 144;
@@ -329,14 +331,15 @@ function contentColsFit(section: Element, kids: Element[], head: { h: number; ne
     }
     return max;
   };
-  // 箱の上罫 3・上の余白 24・下の余白 20・下の罫 1。
-  const fits = (h: number | null) => h !== null && head.h + h + 48 + band <= contentLimit(section);
-  // 文が短く、一段上げても箱の目安の高さに収まる（箱が伸びない）なら字を上げる（短い文が箱の上に寄り、下の 6 割が空いていた）。
+  // 箱の上下の余白と罫は段ごとに COLS_BOX_PAD。
+  const fits = (h: number | null, level: 1 | 2) => h !== null && head.h + h + COLS_BOX_PAD[level] + band <= contentLimit(section);
+  // 文が短く、一段上げても 340px に収まるなら字を上げる（短い文が箱の上に寄り、下の 6 割が空いていた）。字を上げた箱は 240px を
+  // 目安にし（design.ts の colsBox）、中身がそれより多ければ中身の高さまで伸びる。
   // 目次などクラスの付いた箇条は自前の字の大きさを持つので、字を上げる段にはしない（箱にするだけ）。
   const styledList = columns.some((col) => Array.from(col.children).some((el) => (el.tagName === "UL" || el.tagName === "OL") && el.getAttribute("class")));
   const larger = styledList ? null : tallest(2);
-  if (larger !== null && larger + 48 <= COLS_BOX && fits(larger)) return 2;
-  return fits(tallest(1)) ? 1 : 0;
+  if (larger !== null && larger + COLS_BOX_PAD[2] <= COLS_BOX && fits(larger, 2)) return 2;
+  return fits(tallest(1), 1) ? 1 : 0;
 }
 
 /// 手順の段（番号 p.step-num と、h3 で始まり段落だけを持つ div の組）の文の高さ（番号は含めない）。見積もれなければ null。
