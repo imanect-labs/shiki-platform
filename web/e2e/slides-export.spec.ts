@@ -1011,7 +1011,7 @@ test("合計の行を含めて 5〜6 行の表も、本文の最後か結論の�
   expect(cellSize(xmls[3])).toBe(1200);
 });
 
-test("見出しが文の列で文と数値のセルが混ざる列は数値も左に寄せ、数値だけの列は右寄せのままにし、pptx にも同じ寄せで写る", async ({ page }) => {
+test("見出しが文の列で文と数値のセルが混ざる列は数値も左に寄せ、数値だけの列は右寄せのままにし（見出しに num が無くても見出しも右に寄せる）、pptx にも同じ寄せで写る", async ({ page }) => {
   const table = (head: string, body: string, foot = "") =>
     `<section class="layout-content"><h2>表</h2><table>${head}<tbody>${body}</tbody>${foot}</table></section>`;
   await openDeck(page, "mixed-column", [
@@ -1042,6 +1042,17 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
       "<thead><tr><th>案</th><th>項目</th><th>値</th></tr></thead>",
       '<tr><td rowspan="2">A案</td><td>面積</td><td class="num">1,600坪</td></tr><tr><td>賃料</td><td class="num">3,360万円/月</td></tr>',
     ),
+    // 5: 見出しに num を付け忘れた比較表。数値だけの列（空のセルを含む）は見出しも右、文の列の見出しは左のまま。
+    table(
+      "<thead><tr><th>候補</th><th>5年総額</th><th>導入期間</th><th>連携</th></tr></thead>",
+      '<tr><td>甲社</td><td class="num">7,450万円</td><td class="num">2カ月</td><td>CSV</td></tr>' +
+        '<tr><td>乙社</td><td class="num">6,130万円</td><td></td><td>API</td></tr>',
+    ),
+    // 6: thead の無い表（見出しの行を th で書く）の数値だけの列は見出しも右。合計の行（tfoot）に文のセルのある列は見出しを左のまま。
+    `<section class="layout-content"><h2>表</h2><table><tbody><tr><th>拠点</th><th>人数</th><th>備考</th></tr>` +
+      '<tr><td>東</td><td class="num">40名</td><td>新設</td></tr><tr><td>西</td><td class="num">25名</td><td>移転</td></tr></tbody></table>' +
+      '<table><thead><tr><th>費目</th><th>金額</th></tr></thead><tbody><tr><td>機器</td><td class="num">2.4億円</td></tr></tbody>' +
+      '<tfoot><tr><td>工事</td><td>別途見積</td></tr></tfoot></table></section>',
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
@@ -1090,6 +1101,32 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
   await show(4, "1,600坪");
   expect((await measure("1,600坪")).align).toBe("right");
   expect((await measure("3,360万円/月")).align).toBe("right");
+  // 実 LLM の比較表では、見出しに num の無い「5年総額」が列の左端に、金額が右端に離れ、見出しが左の列の値の見出しに見えた。
+  await show(5, "7,450万円");
+  for (const [head, value] of [["5年総額", "7,450万円"], ["導入期間", "2カ月"]]) {
+    const h = await measure(head);
+    expect(h.align, head).toBe("right");
+    expect(Math.abs(h.right - (await measure(value)).right), head).toBeLessThan(1);
+  }
+  expect((await measure("連携")).align).toBe("left");
+  // 右に寄せた列のすぐ右の文の列は、見出しに num のある列の後ろと同じく左を広げる（右寄せの数値が次の列の文の頭に付かない）。
+  const padLeft = (text: string) => canvas.getByText(text, { exact: true }).evaluate((cell) => getComputedStyle(cell).paddingLeft);
+  for (const text of ["連携", "CSV"]) expect(await padLeft(text), text).toBe("32px");
+  await show(6, "40名");
+  expect((await measure("人数")).align).toBe("right");
+  expect((await measure("備考")).align).toBe("left");
+  expect((await measure("金額")).align).toBe("left");
+  // 文と数値の混ざる列・列をまたぐセルのある表・見出しに num のある列の見出しは、これまでどおり。
+  await show(0, "3,360万円");
+  expect((await measure("A案 品川")).align).toBe("left");
+  await show(1, "100億円");
+  expect((await measure("2024年度")).align).toBe("left");
+  // DOM の 3 列目は数値だけだが、列をまたぐセルのある表なので当てない。
+  expect((await measure("2025年度")).align).toBe("left");
+  await show(3, "3,100万円");
+  expect((await measure("C案")).align).toBe("left");
+  await show(4, "1,600坪");
+  expect((await measure("値")).align).toBe("left");
   // pptx: 段落の寄せ（algn）も画面と同じ。
   const xmls = await exportSlideXmls(page);
   const alignOf = (xml: string, text: string) => {
@@ -1107,6 +1144,10 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
   expect(alignOf(xmls[3], "3,100万円")).toBe("l");
   expect(alignOf(xmls[3], "7.2億円")).toBe("r");
   expect(alignOf(xmls[4], "3,360万円/月")).toBe("r");
+  expect(alignOf(xmls[5], "5年総額")).toBe("r");
+  expect(alignOf(xmls[5], "連携")).toBe("l");
+  expect(alignOf(xmls[0], "A案 品川")).toBe("l");
+  expect(alignOf(xmls[6], "人数")).toBe("r");
 });
 
 test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記を書いた表も帯の前で広げ、文を挟んだ表は広げない", async ({ page }) => {
