@@ -172,7 +172,7 @@ export const INSERT_BLOCKS: readonly InsertBlock[] = [
   { id: "list", label: "箇条書き", html: "<ul><li>項目1</li><li>項目2</li><li>項目3</li></ul>" },
   { id: "numbered", label: "番号付きリスト", html: "<ol><li>項目1</li><li>項目2</li><li>項目3</li></ol>" },
   { id: "card", label: "カード", html: '<div class="card"><h3>カードの見出し</h3><p>短い説明</p></div>' },
-  { id: "stat", label: "数値", html: '<div class="card"><p class="stat-value">100%</p><p class="stat-label">指標の説明</p></div>' },
+  { id: "stat", label: "数値", html: '<div class="card"><p class="stat-value">100<span class="unit">%</span></p><p class="stat-label">指標の説明</p></div>' },
   {
     id: "columns",
     label: "2 カラム",

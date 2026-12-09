@@ -268,8 +268,23 @@ pub fn unknown_classes(html: &str) -> Vec<String> {
 
 /// タグの中の class 属性の値を、出てきた順に返す（属性名は大文字小文字を区別せず、`=` の前後の空白・引用符の
 /// 無い値も読む）。タグの外の本文（`class="` と書いた説明文）とコメントは読まない。
-/// 区切りに使うのは ASCII の字だけなので、切り出す位置は常に文字の境目になる。
 fn class_values(html: &str) -> Vec<&str> {
+    classed_tags(html)
+        .into_iter()
+        .map(|tag| tag.class)
+        .collect()
+}
+
+/// class 属性を持つ開始タグ。`end` は開始タグの `>` の次の位置（閉じないタグは本文の終わり）。
+pub(crate) struct ClassedTag<'a> {
+    pub name: &'a str,
+    pub class: &'a str,
+    pub end: usize,
+}
+
+/// class 属性を持つ開始タグを、出てきた順に返す（読み方は [`class_values`] と同じ）。
+/// 区切りに使うのは ASCII の字だけなので、切り出す位置は常に文字の境目になる。
+pub(crate) fn classed_tags(html: &str) -> Vec<ClassedTag<'_>> {
     let bytes = html.as_bytes();
     let len = bytes.len();
     let space = |i: usize| i < len && bytes[i].is_ascii_whitespace();
@@ -284,25 +299,35 @@ fn class_values(html: &str) -> Vec<&str> {
             i += 1;
             continue;
         }
-        // タグ名を読み飛ばし、`>` まで属性を読む。
+        // タグ名を読み、`>` まで属性を読む。
         i += 1;
+        let name_start = i;
         while i < len && !space(i) && bytes[i] != b'>' && bytes[i] != b'/' {
             i += 1;
         }
+        let name = &html[name_start..i];
+        let mut class = None;
         loop {
             while space(i) || (i < len && bytes[i] == b'/') {
                 i += 1;
             }
             if i >= len || bytes[i] == b'>' {
                 i += 1;
+                if let Some(class) = class {
+                    out.push(ClassedTag {
+                        name,
+                        class,
+                        end: i.min(len),
+                    });
+                }
                 break;
             }
             let start = i;
             while i < len && !space(i) && !matches!(bytes[i], b'=' | b'>' | b'/') {
                 i += 1;
             }
-            let name = &html[start..i];
-            if name.is_empty() {
+            let attr = &html[start..i];
+            if attr.is_empty() {
                 // `=` で始まる崩れた属性。1 字進めて読み続ける。
                 i += 1;
                 continue;
@@ -333,8 +358,9 @@ fn class_values(html: &str) -> Vec<&str> {
                 }
                 &html[start..i]
             };
-            if name.eq_ignore_ascii_case("class") {
-                out.push(value);
+            // 同じタグに class が 2 つあれば、ブラウザと同じく先の値を使う。
+            if attr.eq_ignore_ascii_case("class") && class.is_none() {
+                class = Some(value);
             }
         }
     }
@@ -651,6 +677,8 @@ mod tests {
             assert!(!html.contains("style="), "{label}");
             let unknown = unknown_classes(html);
             assert!(unknown.is_empty(), "{label}: 語彙外のクラス {unknown:?}");
+            let units = crate::slide_values::value_unit_problems(html);
+            assert!(units.is_empty(), "{label}: 単位の誤り {units:?}");
         }
     }
 
