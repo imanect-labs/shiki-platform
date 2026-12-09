@@ -1008,6 +1008,8 @@ const DONUT_DIM_RANKS = Array.from({ length: 7 }, (_, i) => i + 2);
 /// 強調しない片を地の色へ寄せる割合（%）。最初の片は FROM、最後の片は FROM + SPAN で、その間を等分する。
 const DONUT_TONE_FROM = 15;
 const DONUT_TONE_SPAN = 45;
+/// すべての片を強調した構成比で、2 つ目以降の片を地の色へ寄せる割合（%）。2 つ目から順に使い、8 つ目以降は最後の値にする。
+const DONUT_ACCENT_TONES = [25, 42, 55, 65, 72, 78, 83];
 /// 折れ線の点の直径（px）。
 const LINE_DOT = 18;
 /// タイムラインの点の直径（済み・予定）と、いまの節目の点の直径・外側の淡い輪の幅（px）。
@@ -1151,7 +1153,7 @@ ${r} .layout-content > .lead ~ .chart${bodyLast}${textAbove} {
 ${r} .layout-content > .chart:not(:has(> :nth-child(3))) { grid-auto-columns: minmax(0, ${CHART_PAIR_COL}px); justify-content: center; }
 /* 構成比（ドーナツ）。各項目は凡例の 1 行（色見本・項目名・値）で、項目の中の片（donut-slice）を左の円に
    重ねて描く。片は円と同じ大きさの輪で、始まりの位置（at-N・前の片の割合の合計）から割合（p-N）の分だけを
-   塗る（どちらも 1% 刻み）。強調する項目はアクセント色、そうでない項目は灰色で、並びの順に一段ずつ淡くする
+   塗る（どちらも 1% 刻み）。強調する項目はアクセント色（すべてを強調した輪では 2 つ目から順に淡くする）、そうでない項目は灰色で、並びの順に一段ずつ淡くする
    （項目は大きい順に並べるので、濃さの順が割合の順になる。段の幅は灰色の片の数で等分し、2 つでも差が付く）。片の間は細く空ける（片が 1 つで一周するときは空けない）。
    グラフを幅のコンテナにし、輪と凡例をひとまとまりで中央に置く（輪の位置を幅から求めるため、入れ物の幅
    いっぱいに取る）。2 段組みの中など狭い所では、輪の下に凡例を積む（横に並べると凡例が 1 字ずつ折り返す）。 */
@@ -1176,6 +1178,11 @@ ${each(DONUT_DIM_RANKS, (n) => `${r} .donut-item.dim:nth-child(${n} of .donut-it
 /* 9 つ目より後の灰色の片は、8 つ目と同じ最も淡い色にする（項目は 8 つまでだが、手で足されたときに濃い色へ戻らない）。 */
 ${r} .donut:has(> .donut-item.dim:nth-child(9 of .donut-item.dim)) { --dim-last: 7; }
 ${r} .donut-item.dim:nth-child(n + 9 of .donut-item.dim) { --dim-at: 7; }
+/* dim の片が 1 つも無い（すべてを強調した）構成比は、2 つ目から順に差し色を地の色へ寄せる（どれも同じ差し色だと、
+   片の境目が細い隙間だけになり、輪が 1 色の塊に見えた）。1 つ目は差し色のまま。灰色の片がある輪には掛けない
+   （色面では地が透明で、淡くした差し色が灰色の片より薄く見え、強調が逆になる）。 */
+${DONUT_ACCENT_TONES.map((t, i) => `${r} .donut:not(:has(> .donut-item.dim)) > .donut-item:nth-child(${i + 2} of .donut-item) { --slice: color-mix(in oklab, var(--slide-accent), var(--figure-ground) ${t}%); }`).join("\n")}
+${r} .donut:not(:has(> .donut-item.dim)) > .donut-item:nth-child(n + ${DONUT_ACCENT_TONES.length + 2} of .donut-item) { --slice: color-mix(in oklab, var(--slide-accent), var(--figure-ground) ${DONUT_ACCENT_TONES[DONUT_ACCENT_TONES.length - 1]}%); }
 ${r} .donut-item::before { content: ""; width: 16px; height: 16px; border-radius: 4px; background: var(--slice); }
 ${r} .donut-slice {
   --p: 0; --at: 0; --gap: 0.4%;
