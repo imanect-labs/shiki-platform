@@ -2342,11 +2342,12 @@ test("予定だけのタイムラインは時期と点を差し色にして線�
   expect(onPanel.ring).toBe(onPanel.fg);
 });
 
-test("和文の本文は文節の途中で折らず、リード文は最後の行に文節が 1 つだけ残らない", async ({ page }) => {
+test("和文の本文は文節の途中で折らず、見出しの下のリード文は行いっぱいに折って最後の行に文節が 1 つだけ残らない", async ({ page }) => {
   const word = "問い合わせ";
   const body = `個別判断が必要な相談や回答できない${word}を受け持ちます。`;
-  const lead =
-    "2027年4月に測定を始め、7月に一部部署で試行します。10月に結果を評価して拡大を判断し、条件が整えば2028年1月に全社展開します。";
+  // 行いっぱいに折るだけなら、最後の行に「進めます。」だけが残る長さ（はみ出しは 5 字ほど。字幅の違うフォントでは
+  // 残り方が変わるので、pretty が効いているかは 1 行目の長さで確かめる）。
+  const lead = "2027年4月に測定を始め、7月に一部部署で試行します。10月に結果を評価して拡大を判断し、条件が整えば2028年1月に全社へ広げて進めます。";
   await openDeck(page, "wrap-phrase", [
     `<section class="layout-content"><h2>方針</h2><p class="lead">${lead}</p><div class="cols"><div><h3>AI応答</h3><p>${body}</p></div><div><h3>担当者</h3><p>${body}</p></div></div></section>`,
   ]);
@@ -2375,9 +2376,13 @@ test("和文の本文は文節の途中で折らず、リード文は最後の�
   // 本文は 2 行に折れ、「問い合わせ」は 1 つの行に収まる（文節の途中で折らない）。
   expect(bodyLines.length).toBe(2);
   expect(bodyLines.some((l) => l.text.includes(word))).toBe(true);
-  // リード文は 2 行で、最後の行が最初の行の半分より短くならない（行の長さをそろえる）。
+  // リード文は 2 行で、1 行目は本文の幅（1088px）の 85% より長く（行の長さをそろえると 5〜6 割で折れる）、
+  // 最後の行は「進めます。」の文節 1 つだけにならず、文節の頭から始まる（pretty が文節の途中で折らない）。
   expect(leadLines.length).toBe(2);
-  expect(leadLines[1].width).toBeGreaterThan(leadLines[0].width * 0.5);
+  const scale = await canvas.locator("section").evaluate((el) => 1280 / el.getBoundingClientRect().width);
+  expect(leadLines[0].width * scale).toBeGreaterThan(1088 * 0.85);
+  expect(leadLines[0].width * scale).toBeLessThanOrEqual(1088 + 1);
+  expect(["広げて進めます。", "全社へ広げて進めます。", "1月に全社へ広げて進めます。"]).toContain(leadLines[1].text);
 
   // pptx では、リード文は画面の行で改行を固定せず PowerPoint に折り返させる（字幅の違いで行が割れ直さない）。
   const xml = await exportSlide1Xml(page);
