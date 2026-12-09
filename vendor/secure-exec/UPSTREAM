@@ -21,11 +21,7 @@ vendor しなかったもの（上流にあるが不要）:
   packages/*, website, playground, registry/agent, registry/tool（TS モノレポ）
 
 ローカルパッチ:
-  patches/ 以下に番号付き .patch で管理。scripts/update-secure-exec.sh が番号順に当てる。
-  0001-registry-native-serde_json-1.0.157.patch
-      registry/native/Cargo.lock の serde_json を 1.0.149 → 1.0.157 に上げる
-      （RUSTSEC-2026-0649 / 0650 / 0659。jq・yq など同梱コマンドが使う）。上流の lock が
-      1.0.157 以上になったら外す。
+  patches/ 以下に番号付き .patch で管理（現状なし。最初のパッチは egress 判定イベント発火）。
 
 再 vendor 手順:
   scripts/update-secure-exec.sh を参照。
