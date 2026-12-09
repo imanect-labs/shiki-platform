@@ -15,6 +15,7 @@ import {
 } from "@/components/slides/editor-bridge";
 import { b1Origin } from "@/lib/miniapp-b1-api";
 import type { SlideData } from "@/lib/slides-api";
+import { withDriveImages } from "@/lib/slides/drive-images";
 
 /// エクスポート全体のタイムアウト（大きいデッキ・ラスタライズ多数でも収まる余裕）。
 const EXPORT_TIMEOUT_MS = 60_000;
@@ -47,6 +48,7 @@ export function readSlidesForExport(doc: Y.Doc): SlideData[] {
       html: html?.toString() ?? "",
       notes: notes?.toString() ?? "",
       bg,
+      hidden: map.get("hidden") === true,
     });
   }
   return out;
@@ -60,6 +62,7 @@ export function exportDeckToPptx(
   chrome: { footer: string | null; pageNumbers: boolean },
 ): Promise<{ blob: Blob; report: ExportReport }> {
   return new Promise((resolve, reject) => {
+    const prepared = withDriveImages(slides);
     const iframe = document.createElement("iframe");
     iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
     iframe.style.cssText = "position:fixed;left:-99999px;width:1400px;height:900px;border:0;";
@@ -82,7 +85,17 @@ export function exportDeckToPptx(
       bridge = new EditorBridge(iframe, (msg) => {
         switch (msg.type) {
           case "ready":
-            bridge?.send({ type: "export:run", slides, title, themeId, chrome });
+            // 画像（ドライブ参照）は閲覧者本人の権限で読んで差し込んでから送る。
+            void prepared.then(
+              (withImages) => bridge?.send({ type: "export:run", slides: withImages, title, themeId, chrome }),
+              () => {
+                if (done) return;
+                done = true;
+                window.clearTimeout(timer);
+                cleanup();
+                reject(new Error("画像を読み込めませんでした"));
+              },
+            );
             break;
           case "export:done":
             if (done) return;
