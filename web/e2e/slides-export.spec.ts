@@ -3798,6 +3798,8 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
       expect(f.digit, f.text).toBe(f.prefix);
     }
   }
+  // 熟語の後ろの字（合計の「計」）は接頭語とみなさず包まない（包むと「合｜計2.4億円」と熟語の途中で割れうる）。
+  await expect(thumb(0).locator(".slide-nobr", { hasText: "計2.4" })).toHaveCount(0);
   // 目次の項目（flex）の直下の文字は 1 つの項目のまま（「第4」と続きの文字のあいだに項目の gap が入らない）。
   const widest = await thumb(2)
     .locator(".agenda > li")

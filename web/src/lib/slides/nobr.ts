@@ -14,9 +14,12 @@
 /// 部品として保存されてしまうので入れない）。
 export const NOBR_CLASS = "slide-nobr";
 
-const PREFIX_NUMBER = /[第約計全毎各同対][0-9０-９][0-9０-９.,．，]*/g;
+/// 「第」はいつも接頭語。ほかの字は熟語の後ろの字にもなる（合計・契約・安全・反対・共同・各々）ので、前が漢字でないとき
+/// だけ接頭語とみなす（「合計2.4億円」の「計2.4」を包むと、「合｜計2.4億円」と熟語の途中で割れる）。
+const PREFIX = String.raw`(?:第|(?<![\p{Script=Han}々〆])[約計全毎各同対])[0-9０-９]`;
+const PREFIX_NUMBER = new RegExp(`${PREFIX}[0-9０-９.,．，]*`, "gu");
 /// 包む文字があるか（`g` の無い版。`g` 付きで test すると lastIndex が進み、後の matchAll が途中から探す）。
-const HAS_PREFIX_NUMBER = /[第約計全毎各同対][0-9０-９]/;
+const HAS_PREFIX_NUMBER = new RegExp(PREFIX, "u");
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 
