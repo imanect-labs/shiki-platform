@@ -20,6 +20,7 @@ import {
   ChartLine,
   ChartPie,
   GitCommitHorizontal,
+  Network,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -105,6 +106,7 @@ const INSERT_ICONS: Record<string, LucideIcon> = {
   "line-chart": ChartLine,
   donut: ChartPie,
   timeline: GitCommitHorizontal,
+  org: Network,
   hbars: ChartBarBig,
   gantt: ChartGantt,
   breakdown: Sigma,
@@ -121,7 +123,7 @@ const INSERT_GROUPS: readonly (readonly string[])[] = [
 ];
 const INSERT_SUBMENUS: readonly { label: string; icon: LucideIcon; ids: readonly string[]; testId: string }[] = [
   { label: "強調", icon: PanelTop, ids: ["heading-bar", "statement", "takeaway"], testId: "slide-insert-emphasis" },
-  { label: "図", icon: ChartColumn, ids: ["chart", "line-chart", "hbars", "donut", "timeline", "gantt", "breakdown"], testId: "slide-insert-figures" },
+  { label: "図", icon: ChartColumn, ids: ["chart", "line-chart", "hbars", "donut", "timeline", "org", "gantt", "breakdown"], testId: "slide-insert-figures" },
 ];
 /// 上のどれにも入れていないブロック（タグ・区切り線など）。新しいブロックがメニューから漏れないよう残りを並べる。
 const INSERT_TAIL: readonly string[] = INSERT_BLOCKS.map((b) => b.id).filter(
