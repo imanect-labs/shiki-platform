@@ -749,7 +749,7 @@ ${colsBox.map((sel) => `${sel.replace(':is([data-fit="1"], [data-fit="2"])', '[d
    数値のカードは、伸びた分を札の下と、表示で最後に来るもの（数値の後ろの説明の最後、説明が無ければ数値）の下に等しく分け、
    数値をカードの中ほどに置く（下に寄せたままだと札との間だけが空いた）。札の行数がカードごとに違うと、数値の高さは
    その差の半分だけずれる（下に寄せる組みでは揃っていた）。札が折り返すのは幅の狭い 4 枚並びの長い札に限られるので、中ほどに置く方を取る。 */
-${boxedCols.join(", ")} { flex: 0 1 340px; }
+${boxedCols.join(", ")} { flex: 0 10000 340px; }
 /* 数値の無い段（文のカード・見出し帯の箱）は中身の高さにする（340px まで伸ばすと、1〜2 行の文や 2 項目の箇条の下に
    箱の 4〜6 割が、240px でも 2 行の文の下に 4 割が空き、空の箱に見えた）。余白は変えない（この箱の文の量は見積もらないので、
    余白を広げると、長い文の箱が下端や注記に食い込む）。数値のカードは数値を中ほどに置くので、340px のまま。 */
@@ -869,6 +869,9 @@ ${columnSteps} { flex: 1 1 auto; gap: 0; margin-bottom: 24px; }
    最後の段と結論の帯の間が大きく空いた）。 */
 ${[2, 3, 4, 5, 6].map((n) => `${columnSteps}:has(> :nth-child(${n}):last-child) { max-height: ${n * 150 + 1}px; }`).join("\n")}
 ${columnSteps}${nextBand} { margin-bottom: 32px; }
+/* 1 本目の帯の前では、32px のうち 16px を伸び縮みする空き（結論の帯の規則の ::after）にする。 */
+${columnSteps}:where(:not(.takeaway ~ *))${nextBand} { margin-bottom: 16px; }
+${r}[data-fit="1"] .layout-content:has(> .steps:not(.row) + ${FIRST_BAND}, > .steps:not(.row) + .footnote + ${FIRST_BAND})::after { flex-basis: 16px; }
 ${columnSteps} > .step { flex: 1 1 0; max-height: 150px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--slide-border); }
 ${columnSteps} > .step:first-child { border-top: 1px solid var(--slide-border); }
 ${columnSteps} > .step > .step-num { width: 48px; height: 48px; border-radius: 24px; line-height: 48px; font-size: 22px; }
@@ -924,8 +927,32 @@ ${r} .takeaway {
   font-family: var(--slide-font-heading); font-size: 18px; font-weight: 700; line-height: 1.6; color: var(--slide-heading);
 }
 /* 帯の直前の部品は、帯との間を 48px あける。注記を挟んでも同じ。注記そのものは下端に置くので当てない（当てると下端から 48px 浮き、
-   帯の前で広げた部品や帯に重なった）。 */
+   帯の前で広げた部品や帯に重なった）。48px のうち 32px は、帯の直前に並べる伸び縮みする空き（::after）にする。見出し・導入文・
+   部品・帯の高さの合計が本文の高さを超えると、この空きから縮み（帯との間は 16px まで）、帯が下の余白へ押し出されない
+   （数値のカードに説明と箇条を重ねたスライドなどで、帯がページ番号に接したりスライドの下端で切れたりしていた）。
+   余裕があれば 48px のまま。空きは order で帯の前に並べる（擬似要素は子の最後にしか置けない）。導入文・章ラベルの後ろの
+   帯は従来どおり導入文・見出しの間（32px）のままにし、空きを置かない（導入文の規則が帯の前の規則に勝つので、空きを
+   足すと 64px になった）。長さを決めて縮める
+   部品（数値のカードの段の 340px）は縮みやすさを大きくし、先に中身の高さまで縮ませてから空きを縮める（同じ縮みやすさでは
+   長さに比べて縮み分を分け合い、収まっていたスライドでも帯との間が狭まった。空きを伸ばす形にすると、空いた高さを
+   カードの段が取って帯との間が 16px になった）。最後に置いた帯の下の 28px も、margin ではなく
+   帯の後ろに並べる空き（::before）にし、帯との間の空きより先に縮ませる（margin のままだと、帯が本文の下端に 28px より
+   近づいただけで帯との間が縮み、下の余白は残っているのに狭まった。margin を 0 にするだけでは、残りの高さへ広げる部品が
+   その 28px まで取って帯が下がった）。 */
 ${r} .layout-content > :where(:not(.footnote))${nextBand} { margin-bottom: 48px; }
+/* 空きは 1 本目の帯の前にしか置けないので、16px にするのも 1 本目の帯の前の部品だけ（2 本目の帯の前は 48px のまま）。
+   中身より縮められる部品（ドライブの画像・コード）は、カードの段と同じく空きより先に縮ませる（同じ縮みやすさでは、
+   画像を縮めれば収まるスライドでも帯との間が狭まった）。 */
+${r} .layout-content > :where(:not(.footnote, .takeaway, .takeaway ~ *))${nextBand} { margin-bottom: 16px; }
+${r} .layout-content:has(> :not(${NO_BAND_SPACER}) + ${FIRST_BAND}, > :not(${NO_BAND_SPACER}) + .footnote + ${FIRST_BAND})::after {
+  content: ""; order: 1; flex: 0 1 32px; min-height: 0;
+}
+${r} .layout-content > :is(img[data-shiki-node], pre) { flex-shrink: 10000; }
+${r} .layout-content > .takeaway, ${r} .layout-content > .takeaway ~ * { order: 2; }
+${r} .layout-content > .takeaway:is(:last-child, :has(+ .footnote:last-child)) { margin-bottom: 0; }
+${r} .layout-content:has(> .takeaway:last-child, > .takeaway + .footnote:last-child)::before { content: ""; order: 3; flex: 0 100 28px; min-height: 0; }
+/* 箱にした横並びの手順は帯との間を 32px に決めていて、収まると見積もれたときだけそうするので、伸び縮みする空きは置かない。 */
+${r}:is([data-fit="1"], [data-fit="2"]) .layout-content:has(> .steps.row + ${FIRST_BAND}, > .steps.row + .footnote + ${FIRST_BAND})::after { content: none; }
 /* 結論を大きく言い切る一文（メッセージスライドの左など）。 */
 ${r} .statement {
   font-family: var(--slide-font-heading); font-size: 36px; font-weight: 800; line-height: 1.45;
@@ -982,6 +1009,11 @@ const bodyCell = (sel: string) => `> thead + tbody > tr > ${sel}, > tbody:first-
 /// なる）。詳細度は :has(+ .takeaway) と同じ (0,1,0) に保つ（:has() は引数のうち最も詳細なもので数えるので、2 つを 1 つの :has() に
 /// 並べると (0,2,0) になり、導入文の下の間などを決める規則に勝ってしまう）。fit.ts の bandAfter と同じ範囲。
 const nextBand = ":is(:has(+ .takeaway), :where(:has(+ .footnote + .takeaway)))";
+/// 本文の 1 本目の結論の帯。帯の前の伸び縮みする空き（.layout-content::after）は 1 つしか置けないので、1 本目の帯の前に置く。
+const FIRST_BAND = ".takeaway:not(.takeaway ~ .takeaway)";
+/// 1 本目の帯の直前にあっても、帯の前の空きを置かない子。注記と、左上に置く章ラベル（どちらも位置を指定して並びから外す）、
+/// 見出しの直後の導入文（導入文の規則が帯の前の規則に勝ち、帯との間は従来どおり 32px）。
+const NO_BAND_SPACER = ".footnote, .eyebrow:is(:first-child, h2 + *), h2 + .lead";
 /// 終わりの列が end になる from/span の組。span を書かない帯は span-1 と同じ。
 const ganttEnds = (end: number) =>
   GANTT_COLS.filter((from) => from <= end).map((from) =>
@@ -1279,6 +1311,7 @@ ${r} .layout-content > .timeline${bodyLast} { flex: 1 1 auto; align-content: cen
    帯の後ろに注記しか無ければ、年表は残りの高さの中ほどに置き、帯を下へ送る（中身の高さで止めると、帯の下に
    スライドの 2〜3 割（150〜210px）が空いた）。 */
 ${r} .layout-content > .timeline${nextBand} { margin-bottom: 48px; }
+${r} .layout-content > .timeline:where(:not(.takeaway ~ *))${nextBand} { margin-bottom: 16px; }
 ${r} .layout-content > .timeline${nextBand}${beforeTakeaway} { flex: 1 1 auto; align-content: center; }
 ${r} .cols .timeline { --timeline-date: 18px; --timeline-title: 16px; --timeline-text: 13px; }
 ${r} .milestone {

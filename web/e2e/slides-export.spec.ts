@@ -2284,6 +2284,51 @@ test("結論の帯が続くタイムラインは、残りの高さの中ほど�
   expect(Math.abs(noted.contentTop - noted.boxTop - (noted.boxBottom - noted.contentBottom))).toBeLessThanOrEqual(2);
 });
 
+test("本文が下の余白に届くときは結論の帯との間を詰めて帯を余白の内側に収め、余裕があれば 48px あける", async ({ page }) => {
+  const card = (cls: string, value: string, label: string, extra: string) =>
+    `<div class="${cls}"><p class="stat-value">${value}<span class="unit">億円</span></p><p class="stat-label">${label}</p>${extra}</div>`;
+  const lead = `<p class="lead">来月の発注と発売時の広告は、上市計画の実行に必要な投資です。投資額と販売目標の試算を踏まえ、今回の会議で可否をご判断ください。</p>`;
+  const tall = `<div class="cols">${card("card", "3.2", "設備の更新", "<p>来月発注・春に稼働</p><ul><li>設備の発注の承認</li></ul>")}${card("card card-accent", "1.6", "発売時の広告", "<p>全国発売に向けた広告</p><ul><li>広告費の承認</li></ul>")}</div>`;
+  const short = `<div class="cols">${card("card", "3.2", "設備の更新", "")}${card("card card-accent", "1.6", "発売時の広告", "")}</div>`;
+  await openDeck(page, "band-gap", [
+    `<section class="layout-content"><h2>設備と広告の承認</h2>${lead}${tall}<p class="takeaway">設備の発注と発売時の広告費の承認をお願いします。</p></section>`,
+    `<section class="layout-content"><h2>設備と広告の金額</h2>${short}<p class="takeaway">設備の発注と発売時の広告費の承認をお願いします。</p></section>`,
+    `<section class="layout-content"><h2>二つの結論</h2><ul><li>設備の更新</li></ul><p class="takeaway">一つ目の結論</p><ul><li>発売時の広告</li></ul><p class="takeaway">二つ目の結論</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  /// スライドの座標（px・高さ 720）での、段組の下端と結論の帯の上端・下端。
+  const measure = () =>
+    canvas.locator(".takeaway").evaluate((band) => {
+      const section = band.closest("section")!.getBoundingClientRect();
+      const y = (v: number) => (v - section.top) / (section.height / 720);
+      const cols = band.parentElement!.querySelector(".cols")!.getBoundingClientRect();
+      const b = band.getBoundingClientRect();
+      return { colsBottom: y(cols.bottom), bandTop: y(b.top), bandBottom: y(b.bottom) };
+    });
+  await expect(canvas.locator(".lead")).toHaveCount(1, { timeout: 20_000 });
+  const full = await measure();
+  // 帯は下の余白（下端から 72px）の内側に収まる（帯との間を 48px のままにすると、帯の下端は 674px でページ番号に接した）。
+  expect(full.bandBottom).toBeLessThanOrEqual(720 - 72 + 1);
+  // 詰めても帯との間は 16px 以上残り、段組は押し潰されない（説明と箇条が帯に接しない）。
+  expect(full.bandTop - full.colsBottom).toBeGreaterThanOrEqual(16 - 1);
+  expect(full.bandTop - full.colsBottom).toBeLessThan(48);
+  // 余裕があれば帯との間は 48px のまま。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".lead")).toHaveCount(0, { timeout: 20_000 });
+  const roomy = await measure();
+  expect(Math.abs(roomy.bandTop - roomy.colsBottom - 48)).toBeLessThanOrEqual(1);
+  // 帯が 2 本あっても、どちらの帯の前も 48px あける。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.locator(".takeaway")).toHaveCount(2, { timeout: 20_000 });
+  const gaps = await canvas.locator(".takeaway").evaluateAll((bands) =>
+    bands.map((band) => {
+      const k = band.closest("section")!.getBoundingClientRect().height / 720;
+      return (band.getBoundingClientRect().top - band.previousElementSibling!.getBoundingClientRect().bottom) / k;
+    }),
+  );
+  expect(gaps.map((g) => Math.round(g))).toEqual([48, 48]);
+});
+
 test("予定だけのタイムラインは時期と点を差し色にして線を実線で引き、結論の帯とは 48px 離す", async ({ page }) => {
   const milestone = (date: string, title: string, cls = "") =>
     `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
