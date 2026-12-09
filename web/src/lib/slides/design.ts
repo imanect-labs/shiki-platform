@@ -486,10 +486,13 @@ ${r} ${hero} tbody > tr.accent > * { color: var(--slide-panel-fg); }`;
   const heroChart = bgOverride
     ? ""
     : `/* 色面に置いたグラフ */
-${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline) {
+${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent;
-}`;
+}
+${r} ${hero} .org { --slide-surface: transparent; }
+${r} ${hero} .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
+${r} ${hero} .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }`;
   // 色面のスライドに置いた手順の番号の丸も、地（既定はアクセント色）に溶けないよう色面の文字色の丸にする。
   const heroSteps = bgOverride ? "" : `\n${r} ${hero} { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }`;
   const coverOverride = bgOverride
@@ -610,10 +613,15 @@ ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .accen
 ${heroChart}${heroSteps}
 /* 色面のカード・左右分割の色面に置いた図も、地（既定はアクセント色）に沈まないよう色面の文字の色で描く。
    地を指定しても、この 2 つは色面のまま残る。 */
-${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline) {
+${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent;
 }
+/* 色面の体制図は、箱の地を抜いて淡い枠だけにし、先頭の箱は色面の文字の色で塗って地の色の字にする（地のままだと、先頭の
+   箱が色面に溶け、ほかの箱は淡い地に白い字が乗って読めなかった）。 */
+${r} :is(.card-accent, .layout-split > .panel) .org { --slide-surface: transparent; }
+${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
+${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 32px; }
@@ -641,7 +649,7 @@ ${r} .layout-center { justify-content: center; align-items: center; text-align: 
    flex-basis: 0、棒が %）は中身の幅が 0 になり、カードは左右の余白の幅（56px）まで潰れて字が 1 字ずつ折り返し、数値も
    0px、図は棒が消えて項目名がくっついていた。段組と図は本文の幅いっぱいに取り、単独のカード（div に包んだものも）は
    読める幅（640px）で中央に置く。 */
-${r} .layout-center > :is(.cols, .chart, .hbars, .steps.row, .gantt) { align-self: stretch; }
+${r} .layout-center > :is(.cols, .chart, .hbars, .steps.row, .gantt, .org) { align-self: stretch; }
 ${r} .layout-center > :is(.card, .card-accent, div:not(.cols):has(> :is(.card, .card-accent))) { width: min(100%, 640px); }
 /* カード・段組の前は、本文のスライドの見出しの下と同じく 32px 空ける（中央寄せの見出しやリードの下はリード向けの
    16〜24px で、カードの箱が詰まって見えた）。:has() の中に :has() は書けないので、div に包んだカードは子の結合子で拾う。
@@ -1075,6 +1083,15 @@ const MILESTONE_NOW_R = MILESTONE_NOW_DOT / 2 + MILESTONE_HALO;
 const MILESTONE_GAP = 7;
 /// 節目の本文（見出し・説明・足された段落）を積む段の数。
 const MILESTONE_BODY_ROWS = 6;
+/// 体制図の上下の箱の間（線を引く高さ・px。上の箱が 2 つまでで結論の帯が続かなければ LARGE、リード文もあれば MEDIUM）・
+/// 行の箱どうしの間（px）・線の太さ（px）。
+const ORG_GAP = 32;
+const ORG_GAP_MEDIUM = 36;
+const ORG_GAP_LARGE = 56;
+const ORG_COL_GAP = 24;
+const ORG_LINE = 2;
+/// 体制図の行に並べる箱の数として数える範囲（横の線の端を、両端の箱の中心に合わせる）。
+const ORG_ROW_COUNTS = [2, 3, 4, 5, 6];
 /// 折れ線の値の文字の幅の半分の目安（px）。値を線分に掛からない高さへ持ち上げるときに使う。
 const LINE_LABEL_HALF = 44;
 /// 折れ線の列の数として数える範囲（列の幅を求める。データシートの上限 8 より広く取り、これを超える列は
@@ -1383,6 +1400,71 @@ ${r} .milestone.plan > .milestone-date { color: var(--slide-muted); }
 ${r} .timeline:not(:has(> .milestone:not(.plan))) > .milestone > .milestone-date { color: var(--slide-accent); }
 ${r} .timeline:not(:has(> .milestone:not(.plan))) > .milestone::after { border-color: var(--slide-accent); }
 ${r} .timeline:not(:has(> .milestone:not(.plan))) > .milestone::before { background: var(--slide-dim); }
+/* 体制図（会議体・チームの上下関係）。上の箱（org-node）から順に縦に積み、最後に並列の箱の行（org-row）を置く。
+   上下の箱は縦の線で、行は上の箱の中心から下ろした線を横の線で分けて各箱の中心へつなぐ。線は疑似要素で描く
+   （横の線は行に 1 本だけ引き、端を両端の箱の中心に合わせる。箱ごとに分けて引くと、継ぎ目に隙間が見えた）。
+   先頭の箱（最終の決定者）は色面にし、行の箱は上端に差し色の線を引いて、上下の段を色でも分ける。
+   本文の最後か結論の帯の前に置いたときは、残りの高さの中ほどに置く（中身の高さで上に寄せると下が空く）。
+   上の箱が 2 つまでで本文の最後に置いたときだけ、箱と線の間を大きくする（結論の帯が続くか上の箱が 3 つあると、
+   下端を越えた）。リード文もあるときは一段小さくする（同じ大きさでは、2 行のリード文で 35px 越えた）。注記があると
+   本文の下の余白が広がるので、大きくしない（2 行の見出しで、行の箱が注記に接した）。 */
+${r} .org {
+  --org-gap: ${ORG_GAP}px; --org-line: ${ORG_LINE}px; --org-col-gap: ${ORG_COL_GAP}px; --org-n: 1;
+  --org-pad: 12px 24px; --org-title: 22px; --org-text: 16px; --org-row-pad: 14px 16px; --org-row-title: 20px; --org-row-text: 16px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--org-gap); margin: 16px 0 24px;
+}
+${r} .layout-content > .org${bodyLast} { flex: 1 1 auto; margin: 0 0 24px; }
+${r} .layout-content:not(:has(> .footnote)) > .org:not(:has(> :nth-child(3 of .org-node)))${bodyLast} {
+  --org-gap: ${ORG_GAP_LARGE}px; --org-pad: 20px 32px; --org-title: 24px; --org-text: 18px; --org-row-pad: 24px 20px; --org-row-title: 22px;
+}
+${r} .layout-content:has(> .lead):not(:has(> .footnote)) > .org:not(:has(> :nth-child(3 of .org-node)))${bodyLast} {
+  --org-gap: ${ORG_GAP_MEDIUM}px; --org-pad: 12px 28px; --org-title: 22px; --org-text: 16px; --org-row-pad: 18px 16px; --org-row-title: 20px;
+}
+/* 結論の帯が続くときは、ほかの本文と同じく帯との間を 48px 空ける。1 本目の帯の前は、伸び縮みする空き（32px）と
+   合わせて 48px にする（48px のままだと空きが足されて 80px になり、上の箱が 3 つのときに帯が下端を越えた）。
+   上の 16px も詰める。 */
+${r} .layout-content > .org${nextBand} { margin-bottom: 48px; }
+${r} .layout-content > .org:where(:not(.takeaway ~ *))${nextBand} { margin: 0 0 16px; }
+${r} .layout-content > .org${nextBand}${beforeTakeaway} { flex: 1 1 auto; }
+${r} .org-node {
+  position: relative; display: flex; flex-direction: column; justify-content: center; text-align: center;
+  background: var(--slide-surface); border: 1px solid var(--slide-border); padding: var(--org-pad);
+}
+${r} .org-node > * { margin: 0; }
+${r} .org-node > h3 { font-size: var(--org-title); line-height: 1.4; color: var(--slide-heading); }
+${r} .org-node > :not(h3) { font-size: var(--org-text); line-height: 1.6; color: var(--slide-muted); }
+${r} .org-node > * + * { margin-top: 4px; }
+${r} .org > .org-node, ${r} .org-row:not(:has(> :nth-child(2 of .org-node))) > .org-node { width: min(480px, 100%); flex: 0 1 auto; }
+/* 上の箱は名前と役職を 1 行に並べて低くする（積むと、リード文や結論の帯と並べたときに下端を越えた）。
+   大きくする体制図（上の箱が 2 つまでで、結論の帯が続かない）だけ、名前の下に役職を積む。 */
+${r} .org > .org-node { flex-flow: row wrap; justify-content: center; align-items: baseline; column-gap: 16px; }
+${r} .org > .org-node > * + * { margin-top: 0; }
+${r} .layout-content:not(:has(> .footnote)) > .org:not(:has(> :nth-child(3 of .org-node)))${bodyLast} > .org-node { flex-direction: column; align-items: stretch; }
+${r} .layout-content:not(:has(> .footnote)) > .org:not(:has(> :nth-child(3 of .org-node)))${bodyLast} > .org-node > * + * { margin-top: 4px; }
+${r} .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel); border-color: var(--slide-panel); }
+${r} .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel-fg); }
+/* 色面の箱の中の太字も箱の字の色にする（見出しの色のままだと、紺のテーマでは地と同じ色になって消えた）。 */
+${r} .org > .org-node:nth-child(1 of .org-node) :is(strong, b) { color: inherit; }
+${r} .org-row { position: relative; display: flex; justify-content: center; gap: var(--org-col-gap); align-self: stretch; }
+${r} .org-row > .org-node { flex: 1 1 0; min-width: 0; border-top: 3px solid var(--slide-accent); padding: var(--org-row-pad); }
+${r} .org-row > .org-node > h3 { font-size: var(--org-row-title); }
+${r} .org-row > .org-node > :not(h3) { font-size: var(--org-row-text); }
+${r} .org-row:has(> :nth-child(5 of .org-node)) > .org-node { --org-row-pad: 14px 12px; --org-row-title: 20px; }
+${r} .org > :not(:first-child)::before {
+  content: ""; position: absolute; left: calc(50% - var(--org-line) / 2); top: calc(-1 * var(--org-gap) - 1px);
+  width: var(--org-line); height: calc(var(--org-gap) + 1px); background: var(--slide-dim);
+}
+${r} .org > .org-row:not(:first-child):has(> :nth-child(2 of .org-node))::before { top: calc(-1 * var(--org-gap)); height: calc(var(--org-gap) / 2 + 1px); }
+${r} .org-row:has(> :nth-child(2 of .org-node)) > .org-node::before {
+  content: ""; position: absolute; left: calc(50% - var(--org-line) / 2); top: calc(-1 * var(--org-gap) / 2 - 3px);
+  width: var(--org-line); height: calc(var(--org-gap) / 2); background: var(--slide-dim);
+}
+${r} .org-row:has(> :nth-child(2 of .org-node))::after {
+  content: ""; position: absolute; top: calc(-1 * var(--org-gap) / 2); height: var(--org-line); background: var(--slide-dim);
+  left: calc((100% - (var(--org-n) - 1) * var(--org-col-gap)) / var(--org-n) / 2 - var(--org-line) / 2);
+  right: calc((100% - (var(--org-n) - 1) * var(--org-col-gap)) / var(--org-n) / 2 - var(--org-line) / 2);
+}
+${ORG_ROW_COUNTS.map((n) => `${r} .org-row:has(> :nth-child(${n} of .org-node)) { --org-n: ${n}; }`).join("\n")}
 /* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。ラベルと値の列幅は全行で共有し
    （subgrid）、中身の幅に合わせる。固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた。 */
 ${r} .hbars {
