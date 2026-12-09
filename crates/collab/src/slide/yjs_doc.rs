@@ -2,7 +2,7 @@
 //!
 //! Yjs 側の構造:
 //! - スライド列は Array **"slides"**。要素は Map `{id: 文字列, html: Y.Text,
-//!   notes: Y.Text, bg: JSON 文字列}`。スライドの追加/削除/並べ替えは Y.Array の
+//!   notes: Y.Text, bg: JSON 文字列, hidden: 真偽値（true の時だけ置く）}`。スライドの追加/削除/並べ替えは Y.Array の
 //!   要素単位で収束し、同一スライド内の並行編集は Y.Text の文字粒度でマージされる
 //!   （壊れた HTML は取り込み側の正規化で自己修復する・PIT-41）。
 //! - メタデータはノートと同じ Map **"meta"**（[`crate::note::yjs_meta`] を共用）。
@@ -32,6 +32,7 @@ pub fn read_slides<T: ReadTxn>(txn: &T, array: &ArrayRef) -> Vec<Slide> {
                 html,
                 notes,
                 bg,
+                hidden: matches!(map.get(txn, "hidden"), Some(Out::Any(Any::Bool(true)))),
             })
         })
         .collect()
@@ -76,6 +77,9 @@ pub(crate) fn slide_prelim(slide: &Slide) -> yrs::MapPrelim {
     if let Some(bg) = &slide.bg {
         entries.push(("bg", In::from(bg.to_string())));
     }
+    if slide.hidden {
+        entries.push(("hidden", In::Any(Any::Bool(true))));
+    }
     entries.into_iter().collect()
 }
 
@@ -110,12 +114,14 @@ mod tests {
                 html: "<h1>表紙</h1>".into(),
                 notes: "挨拶".into(),
                 bg: Some(serde_json::json!({"color": "#fff"})),
+                hidden: false,
             },
             Slide {
                 id: "s2".into(),
                 html: "<p>本文</p>".into(),
                 notes: String::new(),
                 bg: None,
+                hidden: true,
             },
         ];
         {
@@ -135,6 +141,7 @@ mod tests {
             html: "<p>x</p>".into(),
             notes: String::new(),
             bg: None,
+            hidden: false,
         }];
         {
             let mut txn = doc.transact_mut();
@@ -155,12 +162,14 @@ mod tests {
             html: "<p>旧</p>".into(),
             notes: String::new(),
             bg: None,
+            hidden: false,
         }];
         let second = vec![Slide {
             id: "new".into(),
             html: "<p>新</p>".into(),
             notes: String::new(),
             bg: None,
+            hidden: false,
         }];
         {
             let mut txn = doc.transact_mut();
