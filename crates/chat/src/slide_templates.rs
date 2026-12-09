@@ -188,6 +188,18 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
         "gantt-bar",
         "工程の棒（from-N・span-N で位置と長さ。中は期間など 8 字以内）",
     ),
+    (
+        "org",
+        "体制図（会議体・チームの上下関係）。div.org-node を決定する側から順に 1〜3 個、最後に div.org-row を 1 つ置く",
+    ),
+    (
+        "org-node",
+        "体制図の箱（h3 に会議体・チーム・役の名前、p に役職・人数・担当を短く 1 つ。先頭の箱は色面になる）",
+    ),
+    (
+        "org-row",
+        "体制図の最後の行。並列の会議体・チームの div.org-node を 2〜6 個（上の箱から線で分けてつなぐ）",
+    ),
     ("num", "表の数値の列（th・td に付けて右揃え）"),
     ("total", "表の合計行（tr に付ける）"),
 ];
@@ -293,6 +305,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"<section class="layout-content"><h2>4年で全国へ。次は海外の拠点に広げる</h2><div class="timeline"><div class="milestone dim"><p class="milestone-date">2022年</p><h3>創業</h3><p>3名で受託開発から始める</p></div><div class="milestone dim"><p class="milestone-date">2023年</p><h3>自社製品を公開</h3><p>最初の顧客 12 社と契約</p></div><div class="milestone"><p class="milestone-date">2025年</p><h3>全国に展開</h3><p>8 拠点で 300 社が利用</p></div><div class="milestone plan"><p class="milestone-date">2026年</p><h3>海外へ</h3><p>シンガポールに拠点を置く</p></div></div><p class="takeaway">国内で固めた導入手順を、そのまま海外の拠点に持ち込む。</p></section>"#,
     ),
     (
+        "体制図",
+        r#"<section class="layout-content"><h2>推進室が 3 つの部会を束ね、月 1 回経営会議に諮る</h2><div class="org"><div class="org-node"><h3>経営会議</h3><p>社長・役員</p></div><div class="org-node"><h3>推進室</h3><p>経営企画部</p></div><div class="org-row"><div class="org-node"><h3>営業部会</h3><p>商談の進め方をそろえる</p></div><div class="org-node"><h3>生産部会</h3><p>段取りを短くする</p></div><div class="org-node"><h3>物流部会</h3><p>在庫を減らす</p></div></div></div></section>"#,
+    ),
+    (
         "工程表",
         r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-1">4月</p><p class="from-2 span-1">5月</p><p class="from-3 span-1">6月</p><p class="from-4 span-1">7月</p><p class="from-5 span-1">8月</p><p class="from-6 span-1">9月</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-2">4〜5月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-3 span-2">6〜7月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-5 span-2">8〜9月</p></div></div></section>"#,
     ),
@@ -364,7 +380,7 @@ pub fn design_guidance() -> &'static str {
              目次を置いたときは、本文スライドの eyebrow に目次の番号と章名をそのまま書く（例 01 現状と課題）と、いまどこにいるかが伝わる。本文は同じ型を 3 枚以上続けず、数値は stat-value、手順は steps、\
              比較は table か cols、結論は layout-split で見せる。ただし複数の社・製品・案を同じ観点（価格・強みなど）で比べるときは、cols ではなく 1 行に 1 社（1 案）、列に観点を置いた table にし（1 つの列には 1 つの観点だけを書く。「言語・機能」のように 2 つをまとめた列では、行ごとに違う観点の値が入り見比べられない。金額の列は見出しに数える単位（1工場・月あたりなど）を書く。観点が 5 列を超えるなら観点を絞るか表を分ける）、\
              当社か推す案の 1 行だけ tr に accent を付ける（社や案ごとに cols の段や小見出しを分けると、同じ観点どうしを見比べられない）。tr の accent はこうした社や案を比べる表（社別の実績で当社の行を示す表を含む）だけに使う。実績や内訳の表（地域別・商品別・費目別など）では、どの行にも accent を付けず、td や strong でも行を強調しない。取り上げる行は見出しか takeaway で名指しする（強調は良い行に付きがちで、見出しが取り上げる行から目がそれる）。数値の推移（年度・月）は chart の縦棒（期ごとの量を比べる。依頼にその量の目標や計画の値があれば、本文の直下の chart の中の最初の子（chart-col より前）に p.chart-target を 1 つ置いて線で示す（<div class=\"chart\"><p class=\"chart-target h-80\">目標 6.0万</p><div class=\"chart-col\">…。chart の外に置くと線にならない。cols の中の chart には置かない））、5 期以上の伸び・減りの流れを見せるなら line-chart の折れ線、項目どうしの比較は hbars の横棒（0 から測った同じ単位の量を項目ごとに 1 つ並べるだけなら、項目と数値の 2 列の表にせず hbars にする。表にすると項目と右端の数値が離れて読みにくい。total の行のある内訳・増減率や ▲ を含む値は table のまま。total の行のある内訳の表が項目と金額の 2 列だけで、値がすべて正（▲ や減る項目を含まない）なら、合計に占める割合の列（構成比。金額÷合計を % で小数 1 位まで書き、total の行は 100%。丸めて合計が 100% にならなければ最も大きい項目で合わせる）を右に足し、項目と右端の数値を離さない）、\
-             全体に占める内訳・シェア（合計が 100% になる 2〜6 項目）は donut の構成比、沿革やロードマップの節目（3〜6 個）は timeline、\
+             全体に占める内訳・シェア（合計が 100% になる 2〜6 項目）は donut の構成比、沿革やロードマップの節目（3〜6 個）は timeline、会議体・チームの上下関係（プロジェクトの体制など）は org（cols やカードを横に並べると上下関係が読めない。上の箱は決定する側から順に 3 つまでにし、上の箱が 3 つなら lead か takeaway のどちらか 1 つだけを置く。行の箱は 5 つまでにし、p は 1 つ・10 字以内にする）、\
              期間の長さや重なりがあるスケジュールは gantt（並行して進む施策の年間の実施時期も、施策を 1 行ずつ並べて gantt にする）、費用や効果の内訳は table（数値の列に num・最後に total の行）で図にする。total の行には合計（依頼に全体の値があればその値）と、合計から求めた率だけを書き、目標の値は混ぜない（率が求められなければ — にする。目標は列にするか、見出し・takeaway で言う）。\
              h-/w- は最大値を 100 とした割合を整数に丸める（例 1,250 ÷ 1,800 = 0.694… → h-69）。数値そのものは chart-value・line-value・hbar-value・donut-value に書き、\
              timeline は済んだ節目に dim、いまの節目は印なし（点が大きくなる）、これからの節目に plan を付ける。まだ始まっていない予定だけを並べるときは、すべてに plan を付ける（時期と点が差し色、線が実線になる）。\
