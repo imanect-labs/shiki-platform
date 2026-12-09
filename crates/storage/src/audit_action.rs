@@ -283,6 +283,8 @@ audit_actions! {
     NodeSharesList = "node.shares.list", "共有先の一覧", Share;
     NodeSystemGet = "node.system.get", "システムフォルダか確認", Folder;
     NodeUnshare = "node.unshare", "ファイル・フォルダの共有を解除", Share;
+    OrgAdminDirectoryApply = "org_admin.directory.apply", "ディレクトリとロールの変更を適用", Admin;
+    OrgAdminDirectoryUpdate = "org_admin.directory.update", "ディレクトリとロールの変更を要求", Admin;
     OrgAdminAccess = "org_admin.access", "管理画面へのアクセス", Admin;
     OrgAdminAiSettingsUpdate = "org_admin.ai_settings.update", "AI 設定を変更", Admin;
     OrgAdminInsightsPeopleView = "org_admin.insights.people.view", "利用者別の AI 活用を閲覧", Admin;
@@ -323,9 +325,11 @@ audit_actions! {
     StorageUploadGcOrphanDelete = "storage.upload_gc.orphan_delete", "孤立したアップロードを削除", System;
     TenantProvision = "tenant.provision", "テナントを作成", Admin;
     TenantAuditRetentionSet = "tenant.audit_retention.set", "監査ログの保持期間を変更", Admin;
+    TenantAutonomousPolicySet = "tenant.autonomous_policy.set", "自律エージェントの全自動の許可を変更", Admin;
     TenantPurge = "tenant.purge", "テナントを撤去", Admin;
     TenantRetenant = "tenant.retenant", "テナント ID を変更", Admin;
     TenantTrashRetentionSet = "tenant.trash_retention.set", "ゴミ箱の保持期間を変更", Admin;
+    TenantWorkflowRetentionSet = "tenant.workflow_retention.set", "ワークフローの実行履歴の保持期間を変更", Admin;
     TenantWorkflowWebhookDisable = "tenant.workflow_webhook.disable", "ワークフローの Webhook の受信を止める", Admin;
     TenantWorkflowWebhookEnable = "tenant.workflow_webhook.enable", "ワークフローの Webhook の受信を許可", Admin;
     ThreadCompact = "thread.compact", "会話を圧縮", Chat;
