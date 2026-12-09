@@ -473,11 +473,16 @@ function tableCells(row: Element): Element[] | null {
   return cells;
 }
 
+/// 強調の行（tbody の tr.accent）のある表で、両端のセルの外側に取る余白（px）。地が表の罫の幅に収まるので、字が地の縁に
+/// 付かないよう、どの行も両端のセルの内側を空ける（design.ts）。
+export const TABLE_ACCENT_EDGE = 12;
+
 /// 表の列の幅（px・セルの左右の余白を除く）。design.ts の表の列の幅（先頭の列 26%・項目と金額だけの表の項目 68%・
-/// 文の列が混ざる表の途中の数値の列 16% とそのときの先頭の列 20%、残りは等分）と、セルの左右の余白（16px。表の両端の外側は 0。
-/// 2 列目以降の数値の列の直後の文の列は、左を 32px 空ける）に合わせる。
+/// 文の列が混ざる表の途中の数値の列 16% とそのときの先頭の列 20%、残りは等分）と、セルの左右の余白（16px。表の両端の外側は 0、
+/// 強調の行のある表では TABLE_ACCENT_EDGE。2 列目以降の数値の列の直後の文の列は、左を 32px 空ける）に合わせる。
 function tableWidths(first: Element[], rows: Element[][]): number[] {
   const n = first.length;
+  const edge = rows.some((cells) => cells[0]?.parentElement?.matches("tbody > tr.accent")) ? TABLE_ACCENT_EDGE : 0;
   const isNum = (cell: Element | undefined) => cell?.classList.contains("num") ?? false;
   const pct: (number | null)[] = Array.from({ length: n }, () => null);
   pct[0] = n === 2 && rows.some((r) => isNum(r[1])) ? 0.68 : 0.26;
@@ -489,8 +494,8 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
   const free = pct.filter((x) => x === null).length;
   const rest = free ? Math.max(0, 1 - fixed) / free : 0;
   return pct.map((x, i) => {
-    const left = i === 0 ? 0 : i >= 2 && isNum(first[i - 1]) && !isNum(first[i]) ? 32 : 16;
-    const right = i === n - 1 ? 0 : 16;
+    const left = i === 0 ? edge : i >= 2 && isNum(first[i - 1]) && !isNum(first[i]) ? 32 : 16;
+    const right = i === n - 1 ? edge : 16;
     return CONTENT_WIDTH * (x ?? rest) - left - right;
   });
 }

@@ -1494,7 +1494,44 @@ test("値の列がすべて数値の表は列を等分し、左右分割の本�
   expect(narrow[0] / narrow.reduce((a, b) => a + b, 0)).toBeCloseTo(0.26, 2);
 });
 
-test("比較表の accent の行は行全体を淡い地と太字で強調し、地を表の外へ伸ばす（色面のスライドでも読め、pptx にも写る）", async ({ page }) => {
+test("強調の行のある表は、両端のセルの内側の余白も見込んで字を上げ、結論の帯を下の余白の内側に収める", async ({ page }) => {
+  // 7 列の表の最後の列（約 134px）に 6 字の文。強調の行が無ければ 18px でも 1 行に収まるが、両端を 12px 空けると折れる。
+  const body = (accent: boolean) =>
+    Array.from(
+      { length: 6 },
+      (_, i) =>
+        `<tr${accent && i === 2 ? ' class="accent"' : ""}><td>項目${i + 1}</td><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td><td>要個別見積り</td></tr>`,
+    ).join("");
+  const slide = (accent: boolean) =>
+    `<section class="layout-content"><h2>案ごとの比較</h2><table><thead><tr><th>項目</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th><th>備考</th></tr></thead><tbody>${body(accent)}</tbody></table><p class="takeaway">結論の帯</p></section>`;
+  await openDeck(page, "table-accent-fit", [slide(true), slide(false)]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const measure = () =>
+    canvas.locator("table").evaluate((table) => {
+      const s = table.closest("section")!.getBoundingClientRect();
+      const k = s.height / 720;
+      const note = table.querySelector("tbody tr td:last-child")!;
+      const line = parseFloat(getComputedStyle(note).lineHeight);
+      const pad = parseFloat(getComputedStyle(note).paddingTop) + parseFloat(getComputedStyle(note).paddingBottom);
+      return {
+        size: getComputedStyle(note).fontSize,
+        lines: Math.round((note.getBoundingClientRect().height / k - pad) / line),
+        band: (table.ownerDocument.querySelector(".takeaway")!.getBoundingClientRect().bottom - s.top) / k,
+      };
+    });
+  await expect(canvas.locator("tbody tr")).toHaveCount(6, { timeout: 20_000 });
+  const accented = await measure();
+  // 字を上げても最後の列の文は 1 行のまま、帯は下の余白（72px）に入らない。
+  expect(accented.lines).toBe(1);
+  expect(accented.band).toBeLessThanOrEqual(720 - 72 + 1);
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator("tr.accent")).toHaveCount(0, { timeout: 20_000 });
+  const plain = await measure();
+  expect(plain.lines).toBe(1);
+  expect(plain.band).toBeLessThanOrEqual(720 - 72 + 1);
+});
+
+test("比較表の accent の行は行全体を淡い地と太字で強調し、地を表の罫の幅に収める（色面のスライドでも読め、pptx にも写る）", async ({ page }) => {
   const table =
     '<table><thead><tr><th>会社</th><th class="num">月額</th><th>強み</th></tr></thead><tbody>' +
     '<tr><td>A 社</td><td class="num">300 円</td><td>シフト作成</td></tr>' +
@@ -1519,10 +1556,23 @@ test("比較表の accent の行は行全体を淡い地と太字で強調し、
       const cells = (tr: Element) =>
         [...tr.children].map((td) => {
           const cs = getComputedStyle(td);
-          return { bg: cs.backgroundColor, weight: Number(cs.fontWeight), color: cs.color, shadow: cs.boxShadow };
+          const box = td.getBoundingClientRect();
+          return {
+            bg: cs.backgroundColor,
+            weight: Number(cs.fontWeight),
+            color: cs.color,
+            shadow: cs.boxShadow,
+            left: box.left,
+            right: box.right,
+            textLeft: box.left + parseFloat(cs.paddingLeft),
+            textRight: box.right - parseFloat(cs.paddingRight),
+          };
         });
       const rows = [...table.querySelectorAll("tbody tr")];
+      const edge = table.getBoundingClientRect();
       return {
+        table: { left: edge.left, right: edge.right },
+        head: cells(table.querySelector("thead tr")!),
         strong: getComputedStyle(rows[2].querySelector("strong")!).color,
         ground: getComputedStyle(table.closest("section")!).backgroundImage,
         plain: cells(rows[0]),
@@ -1544,9 +1594,17 @@ test("比較表の accent の行は行全体を淡い地と太字で強調し、
   expect(body.accent[1].color).not.toBe(body.accentColor);
   // 行の中の太字（strong）も差し色にせず、行の字の色にそろえる（差し色は淡い地の上で読める濃さに届かないテーマがある）。
   expect(body.strong).toBe(body.heading);
-  // 両端のセルは地を外へ 12px 伸ばし、字が地の縁に付かない。
-  expect(body.accent[0].shadow).toMatch(/\s-12px 0px 0px 0px$/);
-  expect(body.accent[2].shadow).toMatch(/\s12px 0px 0px 0px$/);
+  // 地は表の罫の幅に収め（外へ伸ばさない）、両端のセルの内側に 12px の余白を取って字が地の縁に付かない。
+  for (const cell of body.accent) expect(cell.shadow).toBe("none");
+  expect(body.accent[0].left).toBeCloseTo(body.table.left, 0);
+  expect(body.accent[2].right).toBeCloseTo(body.table.right, 0);
+  expect(body.accent[0].textLeft - body.table.left).toBeCloseTo(12, 0);
+  expect(body.table.right - body.accent[2].textRight).toBeCloseTo(12, 0);
+  // 字の左右の位置は、見出しの行・ほかの行とそろう。
+  for (const row of [body.head, body.plain]) {
+    expect(row[0].textLeft).toBeCloseTo(body.accent[0].textLeft, 0);
+    expect(row[2].textRight).toBeCloseTo(body.accent[2].textRight, 0);
+  }
   // ほかの行は地が付かず、1 列目（行の見出し）のほかは太字にならない。
   for (const cell of body.plain) expect(cell.bg).toBe("rgba(0, 0, 0, 0)");
   for (const cell of body.plain.slice(1)) expect(cell.weight).toBeLessThan(700);
@@ -1581,8 +1639,14 @@ test("比較表の accent の行は行全体を淡い地と太字で強調し、
     for (const stop of stops) expect(contrast(cell.color, over(cell.bg, stop))).toBeGreaterThanOrEqual(4.5);
   }
   expect(hero.strong).toBe(hero.panelFg);
+  // 色面のスライドの表も、地を表の外へ伸ばさず、どの行も両端の字を 12px 内側にそろえる。
+  for (const cell of hero.accent) expect(cell.shadow).toBe("none");
+  for (const row of [hero.head, hero.plain, hero.accent]) {
+    expect(row[0].textLeft - hero.table.left).toBeCloseTo(12, 0);
+    expect(hero.table.right - row[2].textRight).toBeCloseTo(12, 0);
+  }
 
-  // pptx: 強調の行の 3 つのセルにだけ淡い地が付き、地を伸ばした分は表の左右の矩形になる。字は太字（1 列目以外も）。
+  // pptx: 強調の行の 3 つのセルにだけ淡い地が付き、表の外に地の矩形を敷かない。字は太字（1 列目以外も）。
   const xmls = await exportSlideXmls(page);
   const xml = xmls[0];
   const hex = (rgb: string) =>
@@ -1595,20 +1659,14 @@ test("比較表の accent の行は行全体を淡い地と太字で強調し、
   const fill = `val="${hex(body.surface)}"`;
   const cellProps = xml.match(/<a:tcPr\b[\s\S]*?<\/a:tcPr>/g) ?? [];
   expect(cellProps.filter((p) => p.includes(fill))).toHaveLength(3);
-  // 伸ばした地の矩形は、表の左と右に 1 つずつ接し、表より前（下）に置く。
-  const frame = /<p:graphicFrame>[\s\S]*?<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(xml)!;
-  const [tableX, tableW] = [Number(frame[1]), Number(frame[2])];
-  const strips = [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
-    .filter((m) => m[0].includes(fill))
-    .map((m) => {
-      const [, x, cx] = /<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(m[0])!;
-      return { x: Number(x), right: Number(x) + Number(cx), at: m.index! };
-    });
-  expect(strips).toHaveLength(2);
-  const near = (a: number, b: number) => Math.abs(a - b) < 12_700 * 2; // 2pt 以内
-  expect(strips.some((s) => near(s.right, tableX))).toBe(true);
-  expect(strips.some((s) => near(s.x, tableX + tableW))).toBe(true);
-  for (const s of strips) expect(s.at).toBeLessThan(frame.index);
+  // 両端のセルの内側の余白（12px = 9pt）は、セルの左右の余白として写る。
+  expect(xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g)?.filter((sp) => sp.includes(fill)) ?? []).toHaveLength(0);
+  const accentProps = cellProps.filter((p) => p.includes(fill));
+  expect(accentProps[0]).toMatch(/\bmarL="114300"/);
+  expect(accentProps[2]).toMatch(/\bmarR="114300"/);
+  // 見出しの行の両端のセルも同じ余白で写る（字の位置が行どうしでそろう）。
+  expect(cellProps[0]).toMatch(/\bmarL="114300"/);
+  expect(cellProps[2]).toMatch(/\bmarR="114300"/);
   const bold = (text: string) => new RegExp(`<a:rPr[^>]*\\bb="1"[^>]*>(?:(?!</a:r>).)*?<a:t>${text}</a:t>`, "s");
   expect(xml).toMatch(bold("既存顧客への"));
   expect(xml).not.toMatch(bold("シフト作成"));
