@@ -62,6 +62,12 @@ async fn setup() -> Option<Env> {
     Some(Env { storage, authz })
 }
 
+/// テストごとのテナント。blob は内容で重複排除されるので、DB に前の実行の同じ内容が残っていても
+/// このテストの in-memory ストアから読めるよう、テナントを分ける。
+fn tenant() -> String {
+    format!("jtd-{}", Uuid::new_v4())
+}
+
 async fn upload(env: &Env, owner: &AuthContext, name: &str, bytes: &[u8]) -> Node {
     env.authz.grant(&owner.subject(), Relation::Member);
     env.authz.grant(&owner.subject(), Relation::Editor);
@@ -86,7 +92,7 @@ fn document_xml(docx: &[u8]) -> String {
 #[tokio::test]
 async fn owner_converts_and_the_original_stays_unchanged() {
     let Some(env) = setup().await else { return };
-    let alice = ctx_for(&format!("alice-{}", Uuid::new_v4()), "default");
+    let alice = ctx_for(&format!("alice-{}", Uuid::new_v4()), &tenant());
     let name = format!("計画書-{}.jtd", Uuid::new_v4());
     let original = upload(&env, &alice, &name, F1).await;
 
@@ -127,9 +133,10 @@ async fn owner_converts_and_the_original_stays_unchanged() {
 #[tokio::test]
 async fn stranger_cannot_tell_the_file_exists() {
     let Some(env) = setup().await else { return };
-    let alice = ctx_for(&format!("alice-{}", Uuid::new_v4()), "default");
+    let tenant = tenant();
+    let alice = ctx_for(&format!("alice-{}", Uuid::new_v4()), &tenant);
     let original = upload(&env, &alice, &format!("{}.jtd", Uuid::new_v4()), F1).await;
-    let mallory = ctx_for(&format!("mallory-{}", Uuid::new_v4()), "default");
+    let mallory = ctx_for(&format!("mallory-{}", Uuid::new_v4()), &tenant);
 
     let denied = convert_jtd_file(&env.storage, &mallory, original.id, None).await;
     let missing = convert_jtd_file(&env.storage, &mallory, Uuid::new_v4(), None).await;
@@ -148,7 +155,7 @@ async fn stranger_cannot_tell_the_file_exists() {
 #[tokio::test]
 async fn refuses_files_that_are_not_ichitaro() {
     let Some(env) = setup().await else { return };
-    let alice = ctx_for(&format!("alice-{}", Uuid::new_v4()), "default");
+    let alice = ctx_for(&format!("alice-{}", Uuid::new_v4()), &tenant());
     let docx = upload(&env, &alice, &format!("{}.docx", Uuid::new_v4()), F1).await;
     let fake = upload(
         &env,

@@ -260,7 +260,13 @@ async fn converts_next_to_the_original_and_replays() {
         .await
         .unwrap();
     assert_ne!(numbered.name, "計画書.docx");
-    assert!(numbered.name.ends_with(".docx"), "{}", numbered.name);
+    assert!(
+        std::path::Path::new(&numbered.name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("docx")),
+        "{}",
+        numbered.name
+    );
 
     // 別テナントからは見えない。
     let foreign = tool
