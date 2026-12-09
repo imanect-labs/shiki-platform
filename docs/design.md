@@ -1145,6 +1145,23 @@ flowchart TB
   - **スプレッドシート×GAS 相当**: シートのカスタム関数/マクロは shiki script（[miniapp-platform §3](./miniapp-platform.md)）。
     （Phase 11 完遂スコープ外・将来イシュー）
 
+- **一太郎（.jtd）の Word 変換（トラックJTD・2026-12 確定）**: Collabora / LibreOffice は一太郎を読めないので、
+  変換器 `crates/jtd`（所有フォーク OpenJTD の上に、表・罫線・ページ幾何の解読と OOXML ライタを自前で持つ）を
+  **shiki-server のプロセス内**で走らせる。worker / 別プロセスへは出さない代わりに、入口を
+  `jtd::convert_to_docx` / `jtd::extract_text` の 1 箇所に絞り、**同時実行の上限（semaphore）・`spawn_blocking`・
+  wall-clock タイムアウト・`JtdLimits`（ストリーム数・大きさ・レコード数の上限）**を必須にする。
+  タイムアウトしたスレッドは止められないので、枠はスレッドが終わるまで返さない（暴走した変換が枠を超えて積み上がらない）。
+  一太郎はアップロードされた外部由来の文書バイナリなので敵対的な入力として扱う（`docs/jtd/fork-policy.md`）。
+  - **変換して保存**: ドライブの行メニュー「Word に変換」（`POST /files/{id}/convert-to-docx`）と
+    チャットのツール `drive.convert_to_word`（承認ゲート対象・`drive.copy` と同じ冪等キー）が、
+    原本と同じフォルダーに**新しい .docx ノード**を作る（同名があれば番号を付ける）。原本の .jtd は書き換えない。
+    新しいノードの権限はフォルダーから継承する普通のファイルで、以後は Collabora の編集・共有・RAG に既存経路で乗る。
+    読み取りは `read_file_internal_bounded`、作成は `write_file_*_internal` の StorageService 経由で、
+    呼び出し元の `AuthContext` で原本の閲覧権とフォルダーへの書き込み権を確かめる。
+  - **検索**: RAG の取り込み（`crates/rag` の indexer）は、名前が `.jtd` のファイルを取り込みの中だけで docx に変換して
+    worker（Docling）へ渡す。変換した docx は保存しない（索引の権限は原本ノードのまま＝認可の分岐点を増やさない）。
+    読めない一太郎は `unreadable-jtd` として取り込まない。
+
 ### 4.8.1 マークダウン共同編集（Yjs）
 
 - **CRDT は Yjs エコシステム（Rust 側 y-crdt/yrs）に乗る**（OT/CRDT 自作は論外＝「枯れた基盤に乗る」側）。

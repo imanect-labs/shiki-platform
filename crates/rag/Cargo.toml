@@ -12,6 +12,8 @@ name = "rag"
 [dependencies]
 shiki-authz.workspace = true
 shiki-storage.workspace = true
+# 一太郎（.jtd）の取り込み: プロセス内で Word に変換して worker に渡す（トラックJTD）。
+shiki-jtd.workspace = true
 shiki-jobq.workspace = true
 # 文章のファイルを worker へ渡す前に文字コードを決めて UTF-8 にする（判定は textenc の 1 か所・D-118）。
 shiki-textenc.workspace = true

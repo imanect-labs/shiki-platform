@@ -12,6 +12,8 @@ name = "office"
 [dependencies]
 shiki-authz.workspace = true
 shiki-storage.workspace = true
+# 一太郎（.jtd）→ Word の変換（トラックJTD・プロセス内・crates/jtd の防御つき入口を使う）。
+shiki-jtd.workspace = true
 
 axum.workspace = true
 tokio.workspace = true
@@ -51,6 +53,8 @@ shiki-testenv.workspace = true
 tower = { workspace = true, features = ["util"] }
 http-body-util = "0.1"
 tracing-subscriber.workspace = true
+# jtd_convert_it: 変換結果の docx（zip）の中を見る。
+zip.workspace = true
 
 # lib 名 authz/storage で参照するため machete（名前一致）が誤検出する。
 [package.metadata.cargo-machete]

@@ -60,6 +60,7 @@ function fileIcon(name: string, contentType?: string | null): { Icon: typeof Fil
 
   if (ext === "pdf" || ct === "application/pdf") return { Icon: FileText, color: "text-red-500" };
   if (is("doc", "docx", "rtf") || ct.includes("word")) return { Icon: FileText, color: "text-blue-600" };
+  if (is("jtd")) return { Icon: FileText, color: "text-indigo-600" };
   if (is("xls", "xlsx", "csv") || ct.includes("sheet") || ct.includes("excel"))
     return { Icon: FileSpreadsheet, color: "text-green-600" };
   if (is("ppt", "pptx") || ct.includes("presentation") || ct.includes("powerpoint"))
@@ -109,6 +110,7 @@ export function nodeKindLabel(node: Pick<NodeResponse, "kind" | "name" | "conten
   if (ext === "csv") return "CSV";
   if (ext === "pdf" || ct === "application/pdf") return "PDF";
   if (["doc", "docx", "odt", "rtf"].includes(ext)) return "ドキュメント";
+  if (ext === "jtd") return "一太郎";
   if (["xls", "xlsx", "ods"].includes(ext)) return "スプレッドシート";
   if (["ppt", "pptx", "odp"].includes(ext)) return "プレゼンテーション";
   if (["zip", "tar", "gz", "rar", "7z"].includes(ext)) return "圧縮ファイル";

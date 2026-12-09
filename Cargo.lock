@@ -5673,6 +5673,7 @@ dependencies = [
  "quick-xml",
  "rjtd-core",
  "thiserror 2.0.18",
+ "tokio",
  "tracing",
  "zip",
 ]
@@ -5727,6 +5728,7 @@ dependencies = [
  "sha2 0.10.9",
  "shiki-authz",
  "shiki-http-trace",
+ "shiki-jtd",
  "shiki-storage",
  "shiki-testenv",
  "sqlx",
@@ -5738,6 +5740,7 @@ dependencies = [
  "tracing-subscriber",
  "utoipa",
  "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -5763,6 +5766,7 @@ dependencies = [
  "shiki-data",
  "shiki-http-trace",
  "shiki-jobq",
+ "shiki-jtd",
  "shiki-storage",
  "shiki-testenv",
  "shiki-textenc",

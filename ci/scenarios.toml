@@ -45,7 +45,6 @@ crates = [
 [none]
 crates = [
     "shiki-fuse",
-    "shiki-jtd",
     "shiki-sandbox-agent-proto",
     "shiki-sandbox-bench",
     "shiki-sandbox-guest-agent",

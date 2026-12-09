@@ -221,6 +221,7 @@ shiki-http-trace = { path = "crates/http-trace" }
 shiki-workflow-engine = { path = "crates/workflow-engine" }
 shiki-storage = { path = "crates/storage" }
 shiki-office = { path = "crates/office" }
+shiki-jtd = { path = "crates/jtd" }
 shiki-jobq = { path = "crates/jobq" }
 shiki-rag = { path = "crates/rag" }
 shiki-llm-gateway = { path = "crates/llm-gateway" }

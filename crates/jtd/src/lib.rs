@@ -36,6 +36,7 @@
 //! **「有界な時間とメモリで返ること」**とし、`tests/adversarial_it.rs` で経過時間ごと固定する。
 
 mod error;
+mod guarded;
 mod limits;
 mod model;
 mod ooxml;
@@ -52,6 +53,7 @@ use rjtd_core::document_text::{
 };
 
 pub use error::{JtdError, JtdLimitKind};
+pub use guarded::{convert_to_docx, extract_text, MAX_CONCURRENT, TIMEOUT};
 pub use limits::JtdLimits;
 pub use model::{
     Alignment, Block, Borders, JtdDocument, PageSetup, Paragraph, Table, TableCell, TableRow,

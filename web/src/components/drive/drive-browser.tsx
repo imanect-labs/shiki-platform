@@ -26,6 +26,7 @@ import {
   isConflict,
   listChildrenUpTo,
   reindexFile,
+  convertToDocx,
   triggerDownload,
   updateFile,
   updateFolder,
@@ -161,6 +162,31 @@ export function DriveBrowser() {
       toast(REINDEX_TOAST[res.status](node.name));
     } catch (e) {
       toast({ variant: "destructive", title: "取り込み直せませんでした", description: errorText(e) });
+    }
+  };
+
+  // 一太郎の文書を Word に変換し、同じフォルダに保存する（元は変えない・トラックJTD）。
+  // 断られたとき（読み取れない形式・大きすぎる・保存先に作れない）は、サーバーが返す理由をそのまま出す。
+  const [converting, setConverting] = React.useState<string | null>(null);
+  const convert = async (node: NodeResponse) => {
+    if (converting) return;
+    setConverting(node.id);
+    const progress = toast({
+      title: "Word に変換しています…",
+      description: `「${node.name}」を変換しています。大きな文書は少し時間がかかります。`,
+    });
+    try {
+      const created = await convertToDocx(node.id);
+      toast({
+        title: "Word に変換しました",
+        description: `「${created.name}」を同じフォルダに保存しました。罫線の種類や文字の大きさは、Word で開いて確かめてください。`,
+      });
+      list.reload();
+    } catch (e) {
+      toast({ variant: "destructive", title: "Word に変換できませんでした", description: errorText(e) });
+    } finally {
+      progress.dismiss();
+      setConverting(null);
     }
   };
 
@@ -354,6 +380,9 @@ export function DriveBrowser() {
         break;
       case "download":
         void download(node);
+        break;
+      case "convert":
+        void convert(node);
         break;
       case "newversion":
         versionTargetRef.current = node;

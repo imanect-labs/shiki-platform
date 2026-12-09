@@ -164,7 +164,11 @@ fn text_lines_inside_a_tall_box_become_one_paragraph_each() {
     ];
     let table = build(&lines).expect("表になる");
     let cell = &table.rows()[1].cells()[0];
-    let paragraphs: Vec<String> = cell.paragraphs().iter().map(crate::model::Paragraph::text).collect();
+    let paragraphs: Vec<String> = cell
+        .paragraphs()
+        .iter()
+        .map(crate::model::Paragraph::text)
+        .collect();
 
     assert_eq!(
         paragraphs,

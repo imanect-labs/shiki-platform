@@ -266,6 +266,12 @@ export function reindexFile(id: string): Promise<ReindexResponse> {
   return apiFetch(`/files/${id}/reindex`, { method: "POST" }).then((r) => okJson<ReindexResponse>(r));
 }
 
+/// 一太郎（.jtd）の文書を Word に変換し、同じフォルダに「元の名前.docx」で保存する（元は変えない）。
+/// 返るのは新しく作った Word ファイル。断られたときの文言（サーバーが返す `message`）は StorageApiError に入る。
+export function convertToDocx(id: string): Promise<NodeResponse> {
+  return apiFetch(`/files/${id}/convert-to-docx`, { method: "POST" }).then((r) => okJson<NodeResponse>(r));
+}
+
 export function downloadUrl(id: string): Promise<DownloadUrlResponse> {
   return apiFetch(`/files/${id}/download-url`).then((r) => okJson<DownloadUrlResponse>(r));
 }

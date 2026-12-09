@@ -62,6 +62,10 @@ impl ChatWorker {
                 crate::drive_copy_tool::DriveCopyTool::new(storage.clone(), run.run_id)
                     .with_collab(self.collab.clone()),
             ));
+            tools.push(Arc::new(crate::drive_convert_tool::DriveConvertTool::new(
+                storage.clone(),
+                run.run_id,
+            )));
         }
 
         if let Some(search) = &self.search {
