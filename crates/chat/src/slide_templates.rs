@@ -176,12 +176,12 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ),
     (
         "gantt",
-        "工程表（期間を 12 列までに割った列に棒を置く。最も右で終わるセルが右端になる）。div.gantt-row を並べる",
+        "工程表（期間を 12 列までに割った列に棒を置く。最も右で終わるセルが右端になる）。div.gantt-row を並べ、依頼に期限（〜月末までに・稼働日）があれば最後に期限の行（gantt-mark）を置く",
     ),
     ("gantt-row", "工程表の 1 行（p.gantt-label と p.gantt-bar。期限の行は p.gantt-mark）"),
     (
         "gantt-scale",
-        "gantt-row に併記する目盛りの行（空の p.gantt-label と、from/span 付きの p で時期。4〜6月・Q1 など）。年をまたぐ期間は、その上に年の目盛りの行をもう 1 つ置く",
+        "gantt-row に併記する目盛りの行（空の p.gantt-label と、from/span 付きの p で時期。4〜6月・Q1 など）。どのセルも同じ span にする（工程の長さに合わせて 3カ月と 5カ月の列を混ぜない。工程の区切りが 3カ月ごとでなければ 1カ月 1 列）。年をまたぐ期間は、その上に年の目盛りの行をもう 1 つ置く",
     ),
     ("gantt-label", "工程名"),
     (
@@ -298,7 +298,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "工程表",
-        r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-1">4月</p><p class="from-2 span-1">5月</p><p class="from-3 span-1">6月</p><p class="from-4 span-1">7月</p><p class="from-5 span-1">8月</p><p class="from-6 span-1">9月</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-2">4〜5月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-3 span-2">6〜7月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-5 span-2">8〜9月</p></div><div class="gantt-row"><p class="gantt-label">期限</p><p class="gantt-mark from-1 span-2">設計の承認 5月末</p><p class="gantt-mark from-3 span-4">全拠点で稼働 9月末</p></div></div></section>"#,
+        r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">2026年</p><p class="from-4 span-3">2027年</p></div><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-1">10月</p><p class="from-2 span-1">11月</p><p class="from-3 span-1">12月</p><p class="from-4 span-1">1月</p><p class="from-5 span-1">2月</p><p class="from-6 span-1">3月</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-2">10〜11月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-3 span-2">12〜1月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-5 span-2">2〜3月</p></div><div class="gantt-row"><p class="gantt-label">期限</p><p class="gantt-mark from-1 span-2">設計の承認 11月末</p><p class="gantt-mark from-3 span-4">全拠点で稼働 3月末</p></div></div></section>"#,
     ),
     (
         "内訳表",
