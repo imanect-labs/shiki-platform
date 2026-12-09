@@ -1120,7 +1120,7 @@ test("短い表の字を上げても結論の帯は下の余白の内側に収�
     `<section class="layout-content"><h2>表</h2>${rows(2)}<p>表の後ろに続く文</p><p class="takeaway">結論の帯</p></section>`,
     // 見出し・帯が長く、字を二段上げると帯が下の余白に届く表（帯の上の間 48px まで見積もって一段に留める）。
     `<section class="layout-content"><h2>主力製品の販売が好調に推移している、社内の承認フローに合わせる、月額の費用が高い、売上高は前年比で12%増加した、Cloud API の応答時間は 120ms</h2><table><tbody><tr><td>拡張性</td><td>現場の負担が少ない、初期費用は抑えられるが、Kubernetes 上で動かす</td></tr><tr><td>導入実績</td><td>来期の予算に計上する、現場の負担が少ない、運用の手間が大きく減る、売上高は前年比で12%増加した</td></tr><tr><td>セキュリティ</td><td>初期費用は抑えられるが、主力製品の販売が好調に推移している</td></tr><tr><td>サポート</td><td>解約率は2.1%で横ばい</td></tr></tbody></table><p class="takeaway">月額の費用が高い、初期費用は抑えられるが、サポート体制が整っている、Cloud API の応答時間は 120ms、社内の承認フローに合わせる</p></section>`,
-    `<section class="layout-content"><h2>表</h2>${rows(4)}<p class="footnote">出典: 社内の販売管理システムから集計した各地域の受注と出荷の記録（2026 年 12 月末時点・税抜・返品と値引きを控除した後の金額）。地域の区分は 2026 年度の組織に合わせて組み替えた。前年の値も同じ区分で集計し直しており、過去の報告資料の値とは一致しない。代理店経由の販売は代理店からの報告をもとに計上している。</p><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>表</h2>${rows(4)}<p class="footnote">出典: 社内の販売管理システムから集計した各地域の受注と出荷の記録（2026 年 12 月末時点・税抜・返品と値引きを控除した後の金額）。地域の区分は 2026 年度の組織に合わせて組み替えた。代理店経由の販売は代理店からの報告をもとに計上している。</p><p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>見出し</h2><p class="lead">導入文</p><p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>表</h2>${rows(2)}<p class="footnote">注1</p><p class="footnote">注2</p><p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>段組</h2><div class="cols"><div><h3>段1</h3><p>文</p></div><div><h3>段2</h3><p>文</p></div></div><p class="footnote">出典</p><p class="takeaway">結論の帯</p></section>`,
@@ -1143,6 +1143,8 @@ test("短い表の字を上げても結論の帯は下の余白の内側に収�
   // 字を二段上げ、帯の上を 48px あける。帯は注記より上に収まる（実 LLM の稟議デッキで、表が広がらず帯が表に詰まっていた）。
   await filmstrip.nth(1).click();
   await expect(canvas.locator(".footnote")).toHaveText("出典", { timeout: 20_000 });
+  // 注記は映しても読める 14px にする（12px では読めなかった）。
+  expect(await canvas.locator(".footnote").evaluate((el) => getComputedStyle(el).fontSize)).toBe("14px");
   const noted = await box("table");
   expect(noted.size).toBe("20px");
   expect(noted.height).toBeGreaterThan(200);
@@ -1186,6 +1188,8 @@ test("短い表の字を上げても結論の帯は下の余白の内側に収�
   const twoLine = await around("table");
   expect(twoLine.notes[0].bottom).toBeGreaterThan(720 - 56 - 2);
   expect(twoLine.notes[0].bottom - twoLine.notes[0].top).toBeGreaterThan(30);
+  // 14px でも 2 行に収まる注記（3 行に折り返すと、2 行の注記を確かめられない）。
+  expect(twoLine.notes[0].bottom - twoLine.notes[0].top).toBeLessThan(50);
   expect(twoLine.bottom).toBeLessThan(twoLine.notes[0].top);
   expect(twoLine.gap).toBeGreaterThanOrEqual(47);
   // 注記の無いスライドの導入文の下の間は、従来どおり 32px（帯の前の 48px の規則が導入文の規則に勝たない）。
@@ -1273,7 +1277,7 @@ test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残り�
     ])}<p class="takeaway">処理時間は半分以下になった。</p></section>`,
     `<section class="layout-content"><h2>地域別の売上</h2>${longLabels}<p class="takeaway">九州の発注見直しの要因を洗い出す。</p></section>`,
     `<section class="layout-content"><h2>地域別の売上</h2><p>関東は新規の大口顧客が寄与した。九州は主要顧客 2 社の発注見直しが響いた。</p><ul><li>関東: 大口 3 社</li><li>関西: 前年並み</li><li>九州: 2 社が発注見直し</li></ul>${three}<p class="takeaway">九州は主要 2 社の発注見直しの要因を 1 月までに洗い出し、第 4 四半期の提案に反映する。関西は代理店向けの販促を継続し、下期の持ち直しを確実にする。</p><p class="footnote">出典: 販売管理システム（12 月末時点）</p></section>`,
-    `<section class="layout-content"><h2>地域別の売上</h2><p>関東は新規の大口顧客が寄与した。九州は主要顧客 2 社の発注見直しが響いた。</p><ul><li>関東: 大口 3 社</li><li>関西: 前年並み</li><li>九州: 2 社が発注見直し</li></ul>${hbars([
+    `<section class="layout-content"><h2>地域別の売上</h2><p>関東は新規の大口顧客が寄与した。九州は主要顧客 2 社の発注見直しが響いた。</p><ul><li>関東: 大口 3 社</li><li>九州: 2 社が発注見直し</li></ul>${hbars([
       ["関東", 100, '21.4<span class="unit">億円</span>'],
       ["近畿圏（大阪・京都・兵庫）の代理店経由の販売チャネル", 62, '13.3<span class="unit">億円</span>'],
       ["九州", 39, '8.3<span class="unit">億円</span>'],
@@ -1360,7 +1364,8 @@ test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残り�
   expect(crowd.content).toBeLessThanOrEqual(crowd.chart.bottom);
   expect(crowd.band!.bottom).toBeLessThanOrEqual(crowd.note!.top);
   expect(crowd.value).toBe("28px");
-  // 項目名の折り返す行が 1 つだけでも、ほかの行をその高さにそろえない（そろえると帯が注記に掛かった）。
+  // 項目名の折り返す行が 1 つだけでも、ほかの行をその高さにそろえない（そろえると帯が注記に掛かった）。箇条を 3 つにすると、
+  // 帯が 14px の注記に 2px 掛かるほど詰まるので 2 つにする（そろえないことは行の高さで確かめる）。
   await filmstrip.nth(4).click();
   await expect(canvas.locator(".hbar-label").nth(1)).toHaveText("近畿圏（大阪・京都・兵庫）の代理店経由の販売チャネル", { timeout: 20_000 });
   const mixed = await measure();

@@ -17,7 +17,7 @@
 ///
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
-import { fitCss, TABLE_FILL_CAP } from "./fit";
+import { fitCss, FOOTNOTE_FONT, TABLE_FILL_CAP } from "./fit";
 import { SANS, SERIF } from "./fonts";
 import themeCatalog from "./themes.json";
 
@@ -957,7 +957,7 @@ ${r} .layout-content > .agenda${bodyLast}:not(:has(> li:nth-child(4))) > li { ma
 ${r} .layout-content > .agenda${bodyLast}:not(:has(> li:nth-child(4))) .agenda-num { font-size: 56px; }
 ${r} .tag { display: inline-block; font-size: 13px; font-weight: 700; color: var(--slide-accent); background: var(--slide-accent-soft); border-radius: 999px; padding: 6px 18px; margin: 0 8px 8px 0; }
 ${r} .quote-by { font-size: 16px; color: var(--slide-muted); margin: 0; }
-${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: 12px; line-height: 1.6; color: var(--slide-muted); margin: 0; }
+${r} .footnote { position: absolute; left: 96px; right: 96px; bottom: 56px; font-size: ${FOOTNOTE_FONT}px; line-height: 1.6; color: var(--slide-muted); margin: 0; }
 /* 注記は下端に置くので、本文はその上で止める（グラフが伸びて結論の帯が注記に接していた）。 */
 ${r} .layout-content:has(> .footnote) { padding-bottom: 104px; }
 ${r} .center { text-align: center; }
