@@ -1494,6 +1494,87 @@ test("値の列がすべて数値の表は列を等分し、左右分割の本�
   expect(narrow[0] / narrow.reduce((a, b) => a + b, 0)).toBeCloseTo(0.26, 2);
 });
 
+test("縦棒の見込み・計画の列（chart-col.plan）は淡い地と破線の枠で描き、色面と過去の見込みでは枠だけにし、pptx にも破線で写す", async ({ page }) => {
+  const chart =
+    '<div class="chart"><div class="chart-col dim"><p class="chart-value">42<span class="unit">万t</span></p><div class="chart-bar h-100"></div><p class="chart-label">基準年</p></div>' +
+    '<div class="chart-col"><p class="chart-value">35<span class="unit">万t</span></p><div class="chart-bar h-83"></div><p class="chart-label">実績</p></div>' +
+    '<div class="chart-col dim plan"><p class="chart-value">32<span class="unit">万t</span></p><div class="chart-bar h-76"></div><p class="chart-label">前回の見込み</p></div>' +
+    '<div class="chart-col plan"><p class="chart-value">30<span class="unit">万t</span></p><div class="chart-bar h-71"></div><p class="chart-label">見込み</p></div></div>';
+  await openDeck(page, "chart-plan", [
+    `<section class="layout-content"><h2>排出量の推移</h2>${chart}</section>`,
+    `<section class="layout-message"><p class="statement">見込みでは目標に届かない</p>${chart}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const look = () =>
+    canvas.locator(".chart").evaluate((chart) => {
+      const probe = (value: string) => {
+        const el = document.createElement("span");
+        el.style.color = value;
+        chart.append(el);
+        const color = getComputedStyle(el).color;
+        el.remove();
+        return color;
+      };
+      const bar = (sel: string) => {
+        const cs = getComputedStyle(chart.querySelector(`${sel} > .chart-bar`)!);
+        return { bg: cs.backgroundColor, style: cs.borderTopStyle, width: cs.borderTopWidth, color: cs.borderTopColor, height: cs.height };
+      };
+      return {
+        actual: bar(".chart-col:not(.dim, .plan)"),
+        plan: bar(".chart-col.plan:not(.dim)"),
+        pastPlan: bar(".chart-col.dim.plan"),
+        accent: probe("var(--slide-accent)"),
+        dim: probe("var(--slide-dim)"),
+        soft: probe("var(--slide-accent-soft)"),
+      };
+    });
+  await expect(canvas.locator(".chart-col.plan")).toHaveCount(2, { timeout: 20_000 });
+  const body = await look();
+  // 実績の棒は塗りのまま、見込みの棒は淡い地に差し色の破線の枠（高さは h- のまま）。
+  expect(body.actual.style).toBe("none");
+  expect(body.actual.bg).toBe(body.accent);
+  expect(body.plan.style).toBe("dashed");
+  expect(body.plan.width).toBe("2px");
+  expect(body.plan.color).toBe(body.accent);
+  expect(body.plan.bg).toBe(body.soft);
+  expect(body.plan.bg).not.toBe(body.actual.bg);
+  // 枠を付けても棒の高さは h- の比のまま（h-71 ÷ h-83）。
+  expect(parseFloat(body.plan.height) / parseFloat(body.actual.height)).toBeCloseTo(71 / 83, 1);
+  // 過去の見込み（dim と plan）は地を抜き、淡い色の破線の枠だけにする（いまの見込みより目立たない）。
+  expect(body.pastPlan.style).toBe("dashed");
+  expect(body.pastPlan.color).toBe(body.dim);
+  expect(body.pastPlan.bg).toBe("rgba(0, 0, 0, 0)");
+  // 色面に置いた図では、見込みの棒は地を抜いて破線の枠だけにする（淡い地が色面の上で浮かない）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".statement")).toBeVisible({ timeout: 20_000 });
+  const hero = await look();
+  expect(hero.plan.style).toBe("dashed");
+  expect(hero.plan.color).toBe(hero.accent);
+  expect(hero.plan.bg).toBe("rgba(0, 0, 0, 0)");
+
+  // pptx: 見込みの棒は破線の枠の図形になり、実績の棒は枠の無い塗りのまま。
+  const xmls = await exportSlideXmls(page);
+  const dashedShapes = (xml: string) =>
+    (xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g) ?? []).filter((sp) => /<a:prstDash val="dash"\/>/.test(sp));
+  const dashed = dashedShapes(xmls[0]);
+  expect(dashed).toHaveLength(2);
+  const hex = (rgb: string) =>
+    rgb
+      .match(/\d+/g)!
+      .slice(0, 3)
+      .map((n) => Number(n).toString(16).padStart(2, "0"))
+      .join("")
+      .toUpperCase();
+  const lineOf = (color: string) => new RegExp(`<a:ln[^>]*>\\s*<a:solidFill>\\s*<a:srgbClr val="${hex(color)}"`);
+  const current = dashed.find((sp) => lineOf(body.accent).test(sp));
+  expect(current).toContain(`<a:srgbClr val="${hex(body.soft)}"`);
+  expect(dashed.filter((sp) => lineOf(body.dim).test(sp))).toHaveLength(1);
+  // 色面のスライドでも、見込みの棒は地の無い破線の枠として写る。
+  const heroDashed = dashedShapes(xmls[1]);
+  expect(heroDashed).toHaveLength(2);
+  expect(heroDashed.filter((sp) => lineOf(hero.accent).test(sp))).toHaveLength(1);
+});
+
 test("比較表の accent の行は行全体を淡い地と太字で強調し、地を表の外へ伸ばす（色面のスライドでも読め、pptx にも写る）", async ({ page }) => {
   const table =
     '<table><thead><tr><th>会社</th><th class="num">月額</th><th>強み</th></tr></thead><tbody>' +

@@ -488,7 +488,7 @@ ${r} ${hero} tbody > tr.accent > * { color: var(--slide-panel-fg); }`;
     : `/* 色面に置いたグラフ */
 ${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline) {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
-  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent;
+  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent; --plan-fill: transparent;
 }`;
   // 色面のスライドに置いた手順の番号の丸も、地（既定はアクセント色）に溶けないよう色面の文字色の丸にする。
   const heroSteps = bgOverride ? "" : `\n${r} ${hero} { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }`;
@@ -612,7 +612,7 @@ ${heroChart}${heroSteps}
    地を指定しても、この 2 つは色面のまま残る。 */
 ${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline) {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
-  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent;
+  --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent; --plan-fill: transparent;
 }
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
@@ -1397,6 +1397,11 @@ ${r} :is(.chart-value, .hbar-value, .line-value, .donut-value) .unit { font-size
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
 ${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
 ${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-muted); }
+/* 見込み・計画の列（chart-col.plan）は、実績の棒と見分けられるよう淡い地に破線の枠で描く（実績と同じ塗りでは、見込みの
+   値が実績に見えた）。色面に置いた図では地を抜き、破線の枠だけにする。 */
+${r} .chart-col.plan > .chart-bar { background: var(--plan-fill, var(--slide-accent-soft)); border: 2px dashed var(--slide-accent); }
+/* 過去の見込み（dim と plan の両方）は、地を抜いて淡い色の破線の枠だけにし、いまの見込みより目立たせない。 */
+${r} .chart-col.dim.plan > .chart-bar { background: transparent; border-color: var(--slide-dim); }
 /* 工程表。期間を列に割り、開始（from-N）と長さ（span-N）で棒を置く。目盛りの行も同じクラスで書く。
    列の数（--gantt-cols）は最も右で終わるセルに合わせる。同じ詳細度の規則を終わりの小さい順に並べ、後に書いた
    大きい方が勝つ。 */

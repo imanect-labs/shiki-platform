@@ -112,7 +112,7 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ),
     (
         "chart-col",
-        "縦棒の 1 列（p.chart-value・div.chart-bar・p.chart-label の順）",
+        "縦棒の 1 列（p.chart-value・div.chart-bar・p.chart-label の順。まだ実績の出ていない期の見込み・計画・予測の値の列には plan を付ける。実績のある期の計画は chart-target の線か計画・実績の表で示し、同じ値を線と plan の列の両方に描かない）",
     ),
     (
         "chart-target",
@@ -168,7 +168,7 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ("milestone-date", "節目の時期（年・年月・四半期など 8 字以内）"),
     (
         "plan",
-        "milestone に付けてこれからの予定を示す（点が白抜き、そこへ向かう線が破線になる。すべてが plan なら時期と点を差し色、線を実線で描く）",
+        "milestone に付けてこれからの予定を示す（点が白抜き、そこへ向かう線が破線になる。すべてが plan なら時期と点を差し色、線を実線で描く）。chart-col に付けるとまだ実績の出ていない期の見込み・計画・予測の値の列になる（棒が淡い地と破線の枠になり、実績の棒と見分けられる）",
     ),
     (
         "dim",
