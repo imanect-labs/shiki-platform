@@ -1037,9 +1037,9 @@ function chartCss(r: string, bodyLast: string, beforeTakeaway: string): string {
   const each = (ns: number[], rule: (n: number) => string) => ns.map(rule).join("\n");
   // 残りの高さへ行を広げる表（本文の最後か、後ろに結論の帯だけが続く）。
   const tableFill = [`${r} .layout-content > table${bodyLast}`, `${r} .layout-content > table${nextBand}${beforeTakeaway}`];
-  // 同じく残りの高さへ行を広げる横棒（2〜3 行。横棒を 2 つ並べたスライドは、見比べられるよう従来のまま）。
+  // 同じく残りの高さへ行を広げる横棒（2〜4 行。横棒を 2 つ並べたスライドは、見比べられるよう従来のまま）。
   const hbarsFill = [`${r} .layout-content:not(:has(> .hbars ~ .hbars)) > .hbars`].flatMap((h) =>
-    [`${h}${bodyLast}`, `${h}${nextBand}${beforeTakeaway}`].map((f) => `${f}:has(> :nth-child(2)):not(:has(> :nth-child(4)))`),
+    [`${h}${bodyLast}`, `${h}${nextBand}${beforeTakeaway}`].map((f) => `${f}:has(> :nth-child(2)):not(:has(> :nth-child(5)))`),
   );
   // 同じく残りの高さへ行を広げる工程表（目盛りの行を除いて行が 5 つまで）。
   const ganttFill = [`${r} .layout-content > .gantt${bodyLast}`, `${r} .layout-content > .gantt${nextBand}${beforeTakeaway}`].map(
@@ -1328,14 +1328,15 @@ ${r} .hbar-value {
   color: var(--slide-heading); text-align: right; white-space: nowrap;
 }
 ${each(CHART_STEPS, (n) => `${r} .hbar-fill.w-${n} { width: ${n}%; }`)}
-/* 2〜3 行の横棒が本文の最後か結論の帯の前なら、表と同じく見出しの下の残りの高さへ行を広げ、棒を太く・値を大きくする
+/* 2〜4 行の横棒が本文の最後か結論の帯の前なら、表と同じく見出しの下の残りの高さへ行を広げ、棒を太く・値を大きくする
    （40px の棒が 3 本だけ上に並び、帯の下にスライドの 3 割ほどが空いていた）。行も図も中身より低くならないので、残りが
    足りなければ従来どおりの高さのまま（値の字だけは大きくなる）。間延びしないよう、1 行は ${HBAR_FILL_ROW}px まで、棒の太さは行の 60%・${HBAR_FILL_BAR}px までにする。
    項目名の字は上げない（折り返しが増えて行が伸び、帯や注記に重なる）。行は auto のまま、余りを各行へ均等に足す
    （1fr でそろえると、項目名の折り返す行に全行の高さがそろい、残りの無いスライドで帯を押し出した）。 */
 ${hbarsFill.join(", ")} {
-  flex: 1 1 0; min-height: min-content; max-height: ${3 * HBAR_FILL_ROW + 2 * 24}px;
+  flex: 1 1 0; min-height: min-content; max-height: ${4 * HBAR_FILL_ROW + 3 * 24}px;
 }
+${hbarsFill.map((h) => `${h}:not(:has(> :nth-child(4)))`).join(", ")} { max-height: ${3 * HBAR_FILL_ROW + 2 * 24}px; }
 ${hbarsFill.map((h) => `${h}:not(:has(> :nth-child(3)))`).join(", ")} { max-height: ${2 * HBAR_FILL_ROW + 24}px; }
 ${hbarsFill[0]} { margin-bottom: 32px; }
 ${hbarsFill.map((h) => `${h} > .hbar`).join(", ")} { min-height: 40px; }
