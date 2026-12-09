@@ -39,6 +39,7 @@ export function ExportDialog({
   themeId,
   open,
   onClose,
+  prepare,
 }: {
   doc: Y.Doc;
   /// デッキのテーマ（pptx の配色・書体）。
@@ -47,6 +48,8 @@ export function ExportDialog({
   name: string;
   open: boolean;
   onClose: () => void;
+  /// 読み出す前に済ませること（エディタで書きかけの文字を確定させる）。
+  prepare?: () => Promise<void>;
 }) {
   const [phase, setPhase] = React.useState<Phase>({ kind: "running" });
   const [saving, setSaving] = React.useState(false);
@@ -55,10 +58,16 @@ export function ExportDialog({
     if (!open) return;
     let cancelled = false;
     setPhase({ kind: "running" });
-    const slides = readSlidesForExport(doc);
-    const meta = doc.getMap("meta");
-    const chrome = deckChrome({ footer: meta.get("footer"), page_numbers: meta.get("page_numbers") });
-    exportDeckToPptx(slides, name, themeId, { footer: chrome.footer ?? null, pageNumbers: chrome.pageNumbers })
+    (prepare?.() ?? Promise.resolve())
+      .then(() => {
+        const slides = readSlidesForExport(doc);
+        const meta = doc.getMap("meta");
+        const chrome = deckChrome({ footer: meta.get("footer"), page_numbers: meta.get("page_numbers") });
+        return exportDeckToPptx(slides, name, themeId, {
+          footer: chrome.footer ?? null,
+          pageNumbers: chrome.pageNumbers,
+        });
+      })
       .then(({ blob, report }) => {
         if (!cancelled) setPhase({ kind: "done", blob, report });
       })
@@ -69,7 +78,7 @@ export function ExportDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, doc, name, themeId]);
+  }, [open, doc, name, themeId, prepare]);
 
   const fileName = `${name}.pptx`;
 
@@ -151,8 +160,11 @@ export function ExportDialog({
                 )}
                 ドライブに保存
               </Button>
+              {/* 変換が終わったら主の操作へフォーカスを置く（変換中の「閉じる」が消えて、フォーカスが脇の
+                  ボタンへ落ちないように）。 */}
               <Button
                 type="button"
+                autoFocus
                 onClick={() => downloadBlob(phase.blob, fileName)}
                 data-testid="slide-export-download"
               >

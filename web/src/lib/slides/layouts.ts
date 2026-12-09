@@ -70,6 +70,21 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
     html: '<section class="layout-content"><h2>数字の推移を見出しで言い切る</h2><div class="chart"><div class="chart-col dim"><p class="chart-value">40<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年</p></div><div class="chart-col dim"><p class="chart-value">65<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年</p></div><div class="chart-col"><p class="chart-value">100<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年</p></div></div><p class="takeaway">推移から言えることを、1文で書きます。</p></section>',
   },
   {
+    id: "line-chart",
+    label: "折れ線グラフ",
+    html: '<section class="layout-content"><h2>伸び続けている数字を見出しで言い切る</h2><div class="line-chart"><div class="line-col dim"><p class="line-value">120<span class="unit">万人</span></p><div class="line-dot h-26"></div><p class="line-label">2021年</p></div><div class="line-col dim"><p class="line-value">180<span class="unit">万人</span></p><div class="line-dot h-38"></div><p class="line-label">2022年</p></div><div class="line-col dim"><p class="line-value">260<span class="unit">万人</span></p><div class="line-dot h-55"></div><p class="line-label">2023年</p></div><div class="line-col dim"><p class="line-value">330<span class="unit">万人</span></p><div class="line-dot h-70"></div><p class="line-label">2024年</p></div><div class="line-col"><p class="line-value">470<span class="unit">万人</span></p><div class="line-dot h-100"></div><p class="line-label">2025年</p></div></div><p class="takeaway">推移から言えることを、1文で書きます。</p></section>',
+  },
+  {
+    id: "donut",
+    label: "構成比",
+    html: '<section class="layout-content"><h2>内訳の中でいちばん大きいものを見出しで言い切る</h2><div class="donut"><div class="donut-item"><div class="donut-slice p-42"></div><p class="donut-label">自社</p><p class="donut-value">42<span class="unit">%</span></p></div><div class="donut-item dim"><div class="donut-slice at-42 p-27"></div><p class="donut-label">A社</p><p class="donut-value">27<span class="unit">%</span></p></div><div class="donut-item dim"><div class="donut-slice at-69 p-18"></div><p class="donut-label">B社</p><p class="donut-value">18<span class="unit">%</span></p></div><div class="donut-item dim"><div class="donut-slice at-87 p-13"></div><p class="donut-label">その他</p><p class="donut-value">13<span class="unit">%</span></p></div></div><p class="takeaway">内訳から言えることを、1文で書きます。</p></section>',
+  },
+  {
+    id: "timeline",
+    label: "タイムライン",
+    html: '<section class="layout-content"><h2>いまどの節目にいるかを見出しで言い切る</h2><div class="timeline"><div class="milestone dim"><p class="milestone-date">2023年</p><h3>β版を公開</h3><p>社内の 3 部署で試験運用を始める</p></div><div class="milestone dim"><p class="milestone-date">2024年</p><h3>正式版</h3><p>全社 1,200 名へ広げる</p></div><div class="milestone"><p class="milestone-date">2025年</p><h3>外部に提供</h3><p>取引先 40 社が使い始める</p></div><div class="milestone plan"><p class="milestone-date">2026年</p><h3>海外へ展開</h3><p>アジアの 3 拠点で提供する</p></div><div class="milestone plan"><p class="milestone-date">2027年</p><h3>年商 50 億円</h3><p>継続率 95% を保って届く</p></div></div><p class="takeaway">節目の並びから言えることを、1文で書きます。</p></section>',
+  },
+  {
     id: "hbars",
     label: "横棒グラフ",
     html: '<section class="layout-content"><h2>項目どうしの差を見出しで言い切る</h2><p class="lead">何を、どの条件で比べたかを1文で書きます。</p><div class="hbars"><div class="hbar"><p class="hbar-label">項目A</p><div class="hbar-fill w-100"></div><p class="hbar-value">80<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目B</p><div class="hbar-fill w-60"></div><p class="hbar-value">48<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目C</p><div class="hbar-fill w-35"></div><p class="hbar-value">28<span class="unit">%</span></p></div></div><p class="takeaway">差から言えることを、1文で書きます。</p></section>',
@@ -95,6 +110,16 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
     html: '<section class="layout-split"><div class="panel"><p class="eyebrow">POINT</p><h2>強調したいメッセージ</h2></div><div><ul><li>根拠や詳細を右側に並べます。数値や具体例があれば添えます</li><li>左の色面が視線を集めます</li><li>結論を先に、理由を後に書きます</li></ul></div></section>',
   },
   {
+    id: "photo",
+    label: "写真と説明",
+    html: '<section class="layout-photo"><div><p class="eyebrow">CASE</p><h2>写真で伝えたいことを1文で</h2><p class="lead">写真に写っているものと、その背景を1〜2文で補います。</p><ul><li>見てほしい点を短く添えます</li><li>数値や日付があれば書きます</li></ul></div><div class="image-slot"></div></section>',
+  },
+  {
+    id: "cover",
+    label: "全面写真",
+    html: '<section class="layout-cover"><div class="image-slot"></div><div class="cover-text"><h1>写真に重ねる見出し</h1><p class="lead">短い補足を1行で添えます</p></div></section>',
+  },
+  {
     id: "quote",
     label: "引用",
     html: '<section class="layout-quote"><blockquote>「印象に残る一言や、お客様の声をここに大きく掲げます。」</blockquote><p class="quote-by">— 発言者の名前</p></section>',
@@ -110,6 +135,14 @@ export const SLIDE_LAYOUTS: readonly SlideLayout[] = [
     html: '<section class="layout-content"></section>',
   },
 ];
+
+/// 画像の枠（`.image-slot`）。空の枠は編集画面にだけ見え、閲覧・発表・書き出しには出ない。
+export const IMAGE_SLOT_CLASS = "image-slot";
+
+/// レイアウトの一覧に見せる HTML（空の画像の枠を見本の絵として見せる）。
+export function layoutPreviewHtml(layout: SlideLayout): string {
+  return layout.html.replaceAll(`class="${IMAGE_SLOT_CLASS}"`, `class="${IMAGE_SLOT_CLASS} sample"`);
+}
 
 /// 新規スライドの既定レイアウト（「＋」を押しただけの時）。
 export const DEFAULT_LAYOUT_ID = "content";
@@ -149,6 +182,9 @@ export const INSERT_BLOCKS: readonly InsertBlock[] = [
   { id: "heading-bar", label: "見出し帯", html: '<p class="heading-bar">見出し帯</p>' },
   { id: "statement", label: "メッセージ文", html: '<p class="statement">結論を一文で言い切る</p>' },
   { id: "chart", label: "縦棒グラフ", html: '<div class="chart"><div class="chart-col dim"><p class="chart-value">40<span class="unit">社</span></p><div class="chart-bar h-40"></div><p class="chart-label">2023年</p></div><div class="chart-col dim"><p class="chart-value">65<span class="unit">社</span></p><div class="chart-bar h-65"></div><p class="chart-label">2024年</p></div><div class="chart-col"><p class="chart-value">100<span class="unit">社</span></p><div class="chart-bar h-100"></div><p class="chart-label">2025年</p></div></div>' },
+  { id: "line-chart", label: "折れ線グラフ", html: '<div class="line-chart"><div class="line-col dim"><p class="line-value">120<span class="unit">万人</span></p><div class="line-dot h-26"></div><p class="line-label">2021年</p></div><div class="line-col dim"><p class="line-value">180<span class="unit">万人</span></p><div class="line-dot h-38"></div><p class="line-label">2022年</p></div><div class="line-col dim"><p class="line-value">260<span class="unit">万人</span></p><div class="line-dot h-55"></div><p class="line-label">2023年</p></div><div class="line-col dim"><p class="line-value">330<span class="unit">万人</span></p><div class="line-dot h-70"></div><p class="line-label">2024年</p></div><div class="line-col"><p class="line-value">470<span class="unit">万人</span></p><div class="line-dot h-100"></div><p class="line-label">2025年</p></div></div>' },
+  { id: "donut", label: "構成比", html: '<div class="donut"><div class="donut-item"><div class="donut-slice p-42"></div><p class="donut-label">自社</p><p class="donut-value">42<span class="unit">%</span></p></div><div class="donut-item dim"><div class="donut-slice at-42 p-27"></div><p class="donut-label">A社</p><p class="donut-value">27<span class="unit">%</span></p></div><div class="donut-item dim"><div class="donut-slice at-69 p-18"></div><p class="donut-label">B社</p><p class="donut-value">18<span class="unit">%</span></p></div><div class="donut-item dim"><div class="donut-slice at-87 p-13"></div><p class="donut-label">その他</p><p class="donut-value">13<span class="unit">%</span></p></div></div>' },
+  { id: "timeline", label: "タイムライン", html: '<div class="timeline"><div class="milestone dim"><p class="milestone-date">2023年</p><h3>β版を公開</h3><p>社内の 3 部署で試験運用を始める</p></div><div class="milestone dim"><p class="milestone-date">2024年</p><h3>正式版</h3><p>全社 1,200 名へ広げる</p></div><div class="milestone"><p class="milestone-date">2025年</p><h3>外部に提供</h3><p>取引先 40 社が使い始める</p></div><div class="milestone plan"><p class="milestone-date">2026年</p><h3>海外へ展開</h3><p>アジアの 3 拠点で提供する</p></div><div class="milestone plan"><p class="milestone-date">2027年</p><h3>年商 50 億円</h3><p>継続率 95% を保って届く</p></div></div>' },
   { id: "hbars", label: "横棒グラフ", html: '<div class="hbars"><div class="hbar"><p class="hbar-label">項目A</p><div class="hbar-fill w-100"></div><p class="hbar-value">80<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目B</p><div class="hbar-fill w-60"></div><p class="hbar-value">48<span class="unit">%</span></p></div><div class="hbar dim"><p class="hbar-label">項目C</p><div class="hbar-fill w-35"></div><p class="hbar-value">28<span class="unit">%</span></p></div></div>' },
   { id: "gantt", label: "工程表", html: '<div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">1〜3月</p><p class="from-4 span-3">4〜6月</p><p class="from-7 span-3">7〜9月</p><p class="from-10 span-3">10〜12月</p></div><div class="gantt-row"><p class="gantt-label">工程1</p><p class="gantt-bar from-1 span-3">3カ月</p></div><div class="gantt-row"><p class="gantt-label">工程2</p><p class="gantt-bar from-4 span-4">4カ月</p></div><div class="gantt-row"><p class="gantt-label">工程3</p><p class="gantt-bar from-8 span-5">5カ月</p></div></div>' },
   { id: "breakdown", label: "内訳表", html: '<table><thead><tr><th>項目</th><th class="num">金額</th></tr></thead><tbody><tr><td>項目A</td><td class="num">1,000万円</td></tr><tr><td>項目B</td><td class="num">500万円</td></tr><tr class="total"><td>合計</td><td class="num">1,500万円</td></tr></tbody></table>' },
@@ -156,3 +192,41 @@ export const INSERT_BLOCKS: readonly InsertBlock[] = [
   { id: "tag", label: "タグ", html: '<p><span class="tag">タグ</span></p>' },
   { id: "divider", label: "区切り線", html: "<hr>" },
 ];
+
+/// スライドの HTML がどのレイアウトにあたるか（レイアウトの一覧で、いまのものに印を付ける）。
+/// 最上位の section のクラスと、本文に置いた図・部品の種類から決める。どれとも言えなければ null。
+export function layoutOf(html: string): string | null {
+  const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
+  if (!m) return null;
+  const section = m[1].split(/\s+/);
+  const byClass: Record<string, string> = {
+    "layout-title": "title",
+    "layout-section": "section",
+    "layout-message": "message",
+    "layout-split": "split",
+    "layout-photo": "photo",
+    "layout-cover": "cover",
+    "layout-quote": "quote",
+    "layout-center": "closing",
+  };
+  for (const c of section) if (byClass[c]) return byClass[c];
+  if (!section.includes("layout-content")) return null;
+  const body = html.slice(m[0].length);
+  // クラス名の一語として含むか（chart-col の chart のような、語の一部は数えない）。
+  const has = (cls: string) => new RegExp(`class\\s*=\\s*"(?:[^"]*\\s)?${cls}(?:\\s[^"]*)?"`, "i").test(body);
+  if (has("agenda")) return "agenda";
+  if (has("steps")) return "steps";
+  if (has("chart")) return "chart";
+  if (has("line-chart")) return "line-chart";
+  if (has("donut")) return "donut";
+  if (has("timeline")) return "timeline";
+  if (has("hbars")) return "hbars";
+  if (has("gantt")) return "gantt";
+  if (/<table\b/i.test(body)) return has("num") ? "breakdown" : "table";
+  if (has("stat-value")) return "stats";
+  if (has("heading-bar")) return "pillars";
+  if (has("card")) return "cards";
+  if (has("cols")) return "two-col";
+  if (/<(ul|ol|p|h2)\b/i.test(body)) return "content";
+  return /^[^>]*>\s*<\/section>/i.test(body) ? "blank" : null;
+}

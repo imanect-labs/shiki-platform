@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import * as React from "react";
 
-import type { TableOp, TableState } from "@/components/slides/editor-bridge";
+import { keepCanvasFocus, type TableOp, type TableState } from "@/components/slides/editor-bridge";
 import type { EditorController } from "@/components/slides/slide-editor-host";
 import { Button } from "@/components/ui/button";
 import {
@@ -83,7 +83,7 @@ export function TableControl({
         </TooltipTrigger>
         <TooltipContent side="bottom">表の行と列</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="start" className="w-48" onCloseAutoFocus={(e) => e.preventDefault()}>
+      <DropdownMenuContent align="start" className="w-48" onCloseAutoFocus={keepCanvasFocus}>
         {INSERTS.map(item)}
         <DropdownMenuSeparator />
         {REMOVES.map(item)}
