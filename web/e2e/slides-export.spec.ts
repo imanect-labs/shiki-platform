@@ -2284,6 +2284,51 @@ test("結論の帯が続くタイムラインは、残りの高さの中ほど�
   expect(Math.abs(noted.contentTop - noted.boxTop - (noted.boxBottom - noted.contentBottom))).toBeLessThanOrEqual(2);
 });
 
+test("本文が下の余白に届くときは結論の帯との間を詰めて帯を余白の内側に収め、余裕があれば 48px あける", async ({ page }) => {
+  const card = (cls: string, value: string, label: string, extra: string) =>
+    `<div class="${cls}"><p class="stat-value">${value}<span class="unit">億円</span></p><p class="stat-label">${label}</p>${extra}</div>`;
+  const lead = `<p class="lead">来月の発注と発売時の広告は、上市計画の実行に必要な投資です。投資額と販売目標の試算を踏まえ、今回の会議で可否をご判断ください。</p>`;
+  const tall = `<div class="cols">${card("card", "3.2", "設備の更新", "<p>来月発注・春に稼働</p><ul><li>設備の発注の承認</li></ul>")}${card("card card-accent", "1.6", "発売時の広告", "<p>全国発売に向けた広告</p><ul><li>広告費の承認</li></ul>")}</div>`;
+  const short = `<div class="cols">${card("card", "3.2", "設備の更新", "")}${card("card card-accent", "1.6", "発売時の広告", "")}</div>`;
+  await openDeck(page, "band-gap", [
+    `<section class="layout-content"><h2>設備と広告の承認</h2>${lead}${tall}<p class="takeaway">設備の発注と発売時の広告費の承認をお願いします。</p></section>`,
+    `<section class="layout-content"><h2>設備と広告の金額</h2>${short}<p class="takeaway">設備の発注と発売時の広告費の承認をお願いします。</p></section>`,
+    `<section class="layout-content"><h2>二つの結論</h2><ul><li>設備の更新</li></ul><p class="takeaway">一つ目の結論</p><ul><li>発売時の広告</li></ul><p class="takeaway">二つ目の結論</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  /// スライドの座標（px・高さ 720）での、段組の下端と結論の帯の上端・下端。
+  const measure = () =>
+    canvas.locator(".takeaway").evaluate((band) => {
+      const section = band.closest("section")!.getBoundingClientRect();
+      const y = (v: number) => (v - section.top) / (section.height / 720);
+      const cols = band.parentElement!.querySelector(".cols")!.getBoundingClientRect();
+      const b = band.getBoundingClientRect();
+      return { colsBottom: y(cols.bottom), bandTop: y(b.top), bandBottom: y(b.bottom) };
+    });
+  await expect(canvas.locator(".lead")).toHaveCount(1, { timeout: 20_000 });
+  const full = await measure();
+  // 帯は下の余白（下端から 72px）の内側に収まる（帯との間を 48px のままにすると、帯の下端は 674px でページ番号に接した）。
+  expect(full.bandBottom).toBeLessThanOrEqual(720 - 72 + 1);
+  // 詰めても帯との間は 16px 以上残り、段組は押し潰されない（説明と箇条が帯に接しない）。
+  expect(full.bandTop - full.colsBottom).toBeGreaterThanOrEqual(16 - 1);
+  expect(full.bandTop - full.colsBottom).toBeLessThan(48);
+  // 余裕があれば帯との間は 48px のまま。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".lead")).toHaveCount(0, { timeout: 20_000 });
+  const roomy = await measure();
+  expect(Math.abs(roomy.bandTop - roomy.colsBottom - 48)).toBeLessThanOrEqual(1);
+  // 帯が 2 本あっても、どちらの帯の前も 48px あける。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.locator(".takeaway")).toHaveCount(2, { timeout: 20_000 });
+  const gaps = await canvas.locator(".takeaway").evaluateAll((bands) =>
+    bands.map((band) => {
+      const k = band.closest("section")!.getBoundingClientRect().height / 720;
+      return (band.getBoundingClientRect().top - band.previousElementSibling!.getBoundingClientRect().bottom) / k;
+    }),
+  );
+  expect(gaps.map((g) => Math.round(g))).toEqual([48, 48]);
+});
+
 test("予定だけのタイムラインは時期と点を差し色にして線を実線で引き、結論の帯とは 48px 離す", async ({ page }) => {
   const milestone = (date: string, title: string, cls = "") =>
     `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
@@ -2342,11 +2387,12 @@ test("予定だけのタイムラインは時期と点を差し色にして線�
   expect(onPanel.ring).toBe(onPanel.fg);
 });
 
-test("和文の本文は文節の途中で折らず、リード文は最後の行に文節が 1 つだけ残らない", async ({ page }) => {
+test("和文の本文は文節の途中で折らず、見出しの下のリード文は行いっぱいに折って最後の行に文節が 1 つだけ残らない", async ({ page }) => {
   const word = "問い合わせ";
   const body = `個別判断が必要な相談や回答できない${word}を受け持ちます。`;
-  const lead =
-    "2027年4月に測定を始め、7月に一部部署で試行します。10月に結果を評価して拡大を判断し、条件が整えば2028年1月に全社展開します。";
+  // 行いっぱいに折るだけなら、最後の行に「進めます。」だけが残る長さ（はみ出しは 5 字ほど。字幅の違うフォントでは
+  // 残り方が変わるので、pretty が効いているかは 1 行目の長さで確かめる）。
+  const lead = "2027年4月に測定を始め、7月に一部部署で試行します。10月に結果を評価して拡大を判断し、条件が整えば2028年1月に全社へ広げて進めます。";
   await openDeck(page, "wrap-phrase", [
     `<section class="layout-content"><h2>方針</h2><p class="lead">${lead}</p><div class="cols"><div><h3>AI応答</h3><p>${body}</p></div><div><h3>担当者</h3><p>${body}</p></div></div></section>`,
   ]);
@@ -2375,9 +2421,13 @@ test("和文の本文は文節の途中で折らず、リード文は最後の�
   // 本文は 2 行に折れ、「問い合わせ」は 1 つの行に収まる（文節の途中で折らない）。
   expect(bodyLines.length).toBe(2);
   expect(bodyLines.some((l) => l.text.includes(word))).toBe(true);
-  // リード文は 2 行で、最後の行が最初の行の半分より短くならない（行の長さをそろえる）。
+  // リード文は 2 行で、1 行目は本文の幅（1088px）の 85% より長く（行の長さをそろえると 5〜6 割で折れる）、
+  // 最後の行は「進めます。」の文節 1 つだけにならず、文節の頭から始まる（pretty が文節の途中で折らない）。
   expect(leadLines.length).toBe(2);
-  expect(leadLines[1].width).toBeGreaterThan(leadLines[0].width * 0.5);
+  const scale = await canvas.locator("section").evaluate((el) => 1280 / el.getBoundingClientRect().width);
+  expect(leadLines[0].width * scale).toBeGreaterThan(1088 * 0.85);
+  expect(leadLines[0].width * scale).toBeLessThanOrEqual(1088 + 1);
+  expect(["広げて進めます。", "全社へ広げて進めます。", "1月に全社へ広げて進めます。"]).toContain(leadLines[1].text);
 
   // pptx では、リード文は画面の行で改行を固定せず PowerPoint に折り返させる（字幅の違いで行が割れ直さない）。
   const xml = await exportSlide1Xml(page);
