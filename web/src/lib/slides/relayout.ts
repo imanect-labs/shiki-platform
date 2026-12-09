@@ -8,7 +8,7 @@
 /// DOM の組み立てのみ。生 HTML を扱うので、スライド砂箱（apps オリジン）の中で呼ぶ（PIT-40）。
 /// 結果は呼び出し側でサニタイズしてから描く。
 
-import { barsFor, CHART_KINDS, CHART_PARTS, CHART_ROWS_MAX, SHARE_START_PREFIX, sharesFor } from "./chart-data";
+import { barsFor, CHART_KINDS, CHART_PARTS, CHART_ROWS_MAX, CHART_TARGET, SHARE_START_PREFIX, sharesFor } from "./chart-data";
 import { SLIDE_LAYOUTS } from "./layouts";
 
 /// 項目の本文 1 つ（段落・箇条書き）。
@@ -408,13 +408,18 @@ function convertFigure(block: Element, to: string, doc: Document): Element | nul
   const texts = rows.map((r) => r.text);
   const shares = into === "donut" && rows.length <= CHART_ROWS_MAX ? sharesFor(texts) : null;
   if (into === "donut" && !shares) return null;
-  const bars = from === "donut" && into !== "donut" ? barsFor(texts) : null;
+  // 目標の線は縦棒にだけ描くので組み替えると外れる。棒の長さは目標を含めた尺度で決めてあったので、値から決め直す
+  // （最大の棒が 100 に届かず、低く描かれたままになる）。
+  const scaledWithTarget = from === "chart" && block.querySelector(`:scope > .${CHART_TARGET}`) !== null;
+  const bars = (from === "donut" || scaledWithTarget) && into !== "donut" ? barsFor(texts) : null;
   const sizeOf = (i: number): string => {
     if (shares) {
       const at = shares.start[i] > 0 ? ` ${SHARE_START_PREFIX}-${shares.start[i]}` : "";
       return (shares.share[i] > 0 ? ` p-${shares.share[i]}` : "") + at;
     }
     if (from === "donut") return bars ? ` ${p.prefix}-${bars[i]}` : "";
+    // 値から決め直せなければ（単位が揃わないなど）、元の長さを残す（目標を含めた尺度のままだが、50% に揃えるよりよい）。
+    if (scaledWithTarget && bars) return ` ${p.prefix}-${bars[i]}`;
     return rows[i].size ? ` ${p.prefix}-${rows[i].size}` : "";
   };
   const t = doc.createElement("template");

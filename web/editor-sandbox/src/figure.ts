@@ -7,11 +7,12 @@ import type { Component } from "grapesjs";
 import {
   CHART_KINDS,
   CHART_PARTS,
+  CHART_TARGET,
   type ChartData,
   readChart,
   SHARE_START_PREFIX,
+  scaleChart,
   sharesFor,
-  sizesFor,
 } from "../../src/lib/slides/chart-data";
 import type { FigureState, MilestoneState } from "./bridge";
 
@@ -124,9 +125,9 @@ function readChartOf(chart: Component): ChartData | null {
 /// 選択要素を含むグラフ（データシートの書き戻し先）。
 export const chartOfSelection = (cmp: Component): Component | null => chartOf(cmp);
 
-/// グラフの値の文字（chart-value / line-value / hbar-value / donut-value）か。
+/// グラフの値の文字（chart-value / line-value / hbar-value / donut-value と、縦棒の目標の線の字）か。
 export const isFigureValue = (cmp: Component): boolean =>
-  PARTS.some((p) => hasClass(cmp, p.value)) && chartOf(cmp) !== null;
+  (PARTS.some((p) => hasClass(cmp, p.value)) || hasClass(cmp, CHART_TARGET)) && chartOf(cmp) !== null;
 
 /// 選択要素を含むタイムラインの節目（節目そのもの・その中の時期・見出し・説明と、その中の文字の飾り）。
 function milestoneOf(cmp: Component): Component | null {
@@ -207,13 +208,17 @@ function fitPlan(chart: Component): { bar: Component; prefix: string; value: num
   }));
   if (rows.some((r) => !r.bar)) return null;
   const texts = rows.map((r) => r.text);
-  const values = sizesFor(kind, texts);
+  // 縦棒の目標の線は、棒と同じ尺度（棒と目標のうち最大を 100）で高さを決め直す（chart-data の writeChart と同じ）。
+  const target = kind === "chart" ? chart.components().find((c: Component) => hasClass(c, CHART_TARGET)) : undefined;
+  const scale = scaleChart(kind, texts, target ? (target.getEl()?.textContent ?? "") : null);
+  const values = scale.bars;
   if (!values) return null;
   const plan = rows.map((r, i) => ({
     bar: r.bar as Component,
     prefix,
     value: kind === "donut" && values[i] === 0 ? null : values[i],
   }));
+  if (target && scale.target !== null) plan.push({ bar: target, prefix, value: scale.target });
   if (kind !== "donut") return plan;
   const starts = sharesFor(texts)?.start ?? [];
   return [
