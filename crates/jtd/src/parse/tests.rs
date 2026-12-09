@@ -40,9 +40,9 @@ fn paragraphs(raw: &[u8]) -> Vec<String> {
     parse_document(raw)
         .blocks()
         .iter()
-        .map(|block| {
-            let Block::Paragraph(paragraph) = block;
-            paragraph.text()
+        .filter_map(|block| match block {
+            Block::Paragraph(paragraph) => Some(paragraph.text()),
+            _ => None,
         })
         .collect()
 }
@@ -308,7 +308,33 @@ fn page_break_splits_paragraphs_without_losing_the_text_after_it() {
     units.push(0x000c);
     units.extend(text("次ページ"));
 
-    assert_eq!(paragraphs(&stream(&units)), vec!["前ページ\n次ページ"]);
+    let document = parse_document(&stream(&units));
+    assert_eq!(paragraphs(&stream(&units)), vec!["前ページ", "次ページ"]);
+    assert!(
+        matches!(document.blocks()[1], Block::PageBreak),
+        "段落の間に改ページが入る: {:?}",
+        document.blocks()
+    );
+}
+
+#[test]
+fn leading_trailing_and_repeated_page_breaks_are_dropped() {
+    // 本文ストリームの末尾には 0x000C が並ぶことが多い。白紙のページを付けない。
+    let mut units = header();
+    units.push(0x000c);
+    units.extend(record(0x0010, &[0x0000]));
+    units.extend(text("前"));
+    units.extend_from_slice(&[0x000c, 0x000c]);
+    units.extend(text("後"));
+    units.extend_from_slice(&[0x000c, 0x000c]);
+
+    let blocks = parse_document(&stream(&units)).blocks().to_vec();
+    let breaks = blocks
+        .iter()
+        .filter(|block| matches!(block, Block::PageBreak))
+        .count();
+    assert_eq!(breaks, 1, "{blocks:?}");
+    assert!(!matches!(blocks.last(), Some(Block::PageBreak)));
 }
 
 #[test]
@@ -402,21 +428,84 @@ fn handles_raw_text_segment_layout() {
 }
 
 #[test]
-fn normal_layout_is_not_truncated_by_the_segment_length_field() {
-    // TextV.01 は通常形式にも現れる。セグメント数が 0x0001 でなければ生テキスト形式ではなく、
-    // 長さフィールドで切ってはいけない。**ここを取り違えると betu.jtd の本文が
-    // 6,880 文字から 6,706 文字に切り詰められる。**
+fn declared_text_segment_length_ends_the_text_whatever_the_segment_count() {
+    // セグメント数が 1 でなくても `TextV.01` の宣言長が本文の終わり。その後ろは別の
+    // セグメントで、読むと末尾に文字化けした段落が付く（実物で再現）。宣言長は 32 ビット。
+    let body = text("本文");
     let mut units = vec![0x0000, 0x0001, 0x0000, 0x0100, 0x0000, 0x00a8];
     units.extend_from_slice(super::TEXT_SEGMENT_NAME);
-    units.extend_from_slice(&[0x0000, 0x0002]); // 小さな値。生テキスト形式なら 2 ユニットで切れる
-    units.extend(record(0x0010, &[0x0000]));
-    units.extend(text("宣言長より後ろの本文"));
+    units.extend_from_slice(&[0x0000, body.len() as u16]);
+    units.extend(body);
+    units.extend(text("後続セグメント"));
 
-    assert_eq!(
-        paragraphs(&stream(&units)),
-        vec!["宣言長より後ろの本文"],
-        "通常形式では長さフィールドで切らないこと"
-    );
+    assert_eq!(paragraphs(&stream(&units)), vec!["本文"]);
+
+    // 上位ワードも長さに含める（0x0001_0000 ユニット ＞ ストリーム長なので末尾まで読む）。
+    let mut long = vec![0x0000, 0x0001, 0x0000, 0x0100, 0x0000, 0x00a8];
+    long.extend_from_slice(super::TEXT_SEGMENT_NAME);
+    long.extend_from_slice(&[0x0001, 0x0000]);
+    long.extend(text("長い本文"));
+    assert_eq!(paragraphs(&stream(&long)), vec!["長い本文"]);
+}
+
+#[test]
+fn ruled_lines_become_a_table_and_keep_their_text() {
+    // 罫線行 3 行（上罫・文字・下罫）と、その後の地の文。
+    let rule = [
+        0x0000, 0x008f, 0x000b, 20, 0, 0, 0x26, 0, 0x24, 16, 0x22, 0, 0, 0, 0xffff,
+    ];
+    let wall = [
+        0x0000, 0x008f, 0x000b, 20, 0, 0, 0x23, 0, 0, 16, 0x23, 0, 0, 0, 0xffff,
+    ];
+    let mut units = header();
+    units.extend(record(0x0010, &rule));
+    units.push(0x000e);
+    units.extend(record(0x0010, &wall));
+    units.extend(record(0x0030, &[0x0000, 0x0004, 0x0010, 0x0001, 0x0000]));
+    units.extend(text("中身"));
+    units.push(0x000e);
+    units.extend(record(0x0010, &rule));
+    units.push(0x000e);
+    units.extend(record(0x0010, &[0x0000, 0x0024, 0x0001, 0x0001, 0xffff]));
+    units.extend(text("地の文"));
+
+    let document = parse_document(&stream(&units));
+    let blocks = document.blocks();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    let Block::Table(table) = &blocks[0] else {
+        panic!("先頭は表: {blocks:?}");
+    };
+    assert_eq!(table.rows().len(), 6);
+    let Block::Paragraph(paragraph) = &blocks[1] else {
+        panic!("表の後は段落: {blocks:?}");
+    };
+    assert_eq!(paragraph.alignment(), crate::model::Alignment::Center);
+    assert_eq!(document.plain_text(), "中身\n地の文");
+}
+
+#[test]
+fn cell_records_outside_ruled_lines_do_not_split_text() {
+    let mut units = header();
+    units.extend(record(0x0010, &[0x0000]));
+    units.extend(text("前"));
+    units.extend(record(0x0030, &[0x0000, 0x0004, 0x0010, 0x0001, 0x0000]));
+    units.extend(text("後"));
+
+    assert_eq!(paragraphs(&stream(&units)), vec!["前後"]);
+}
+
+#[test]
+fn empty_lines_are_kept_for_vertical_spacing() {
+    let mut units = header();
+    units.extend(record(0x0010, &[0x0000]));
+    units.extend(text("一"));
+    units.push(0x000a);
+    units.extend(record(0x0010, &[0x0000]));
+    units.push(0x000a);
+    units.extend(record(0x0010, &[0x0000]));
+    units.extend(text("三"));
+
+    assert_eq!(paragraphs(&stream(&units)), vec!["一", "", "三"]);
 }
 
 #[test]

@@ -45,7 +45,6 @@ pub const DOCX_CONTENT_TYPE: &str =
 
 /// [`JtdDocument`] を docx バイト列へ書き出す。
 ///
-/// **表・罫線・ページ幾何はまだ写らない。** 段落として縦に並ぶ（JTD.3 / JTD.4 の範囲）。
 pub(crate) fn to_docx(document: &JtdDocument) -> Result<Vec<u8>, JtdError> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -57,7 +56,7 @@ pub(crate) fn to_docx(document: &JtdDocument) -> Result<Vec<u8>, JtdError> {
             "word/_rels/document.xml.rels",
             parts::DOCUMENT_RELS.to_string(),
         ),
-        ("word/styles.xml", parts::styles()),
+        ("word/styles.xml", parts::styles(document.page())),
         ("word/document.xml", document::render(document)),
     ] {
         zip.start_file(path, options)

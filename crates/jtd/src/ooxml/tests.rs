@@ -123,7 +123,7 @@ fn empty_document_still_produces_a_valid_body() {
     let docx = to_docx(&JtdDocument::default()).expect("空でも書き出せること");
     let xml = part(&docx, "word/document.xml");
 
-    assert!(xml.contains("<w:p/>"), "空段落が置かれること: {xml}");
+    assert!(xml.contains("<w:body><w:p>"), "空段落が置かれること: {xml}");
 }
 
 #[test]

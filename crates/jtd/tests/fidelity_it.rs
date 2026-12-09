@@ -226,10 +226,23 @@ fn writes_a_valid_docx_package_for_each_fixture() {
             }
         }
 
+        let blocks = file.document().blocks();
+        let tables = blocks
+            .iter()
+            .filter(|block| matches!(block, jtd::Block::Table(_)))
+            .count();
+        let paragraphs = blocks
+            .iter()
+            .filter(|block| matches!(block, jtd::Block::Paragraph(_)))
+            .count();
         assert_eq!(
-            body.matches("<w:p>").count(),
-            file.document().blocks().len(),
-            "{name}: 段落数が中間モデルと一致すること"
+            body.matches("<w:tbl>").count(),
+            tables,
+            "{name}: 表の数が中間モデルと一致すること"
+        );
+        assert!(
+            body.matches("<w:p>").count() >= paragraphs,
+            "{name}: 段落が欠けていないこと"
         );
     }
 }
@@ -273,4 +286,79 @@ fn the_metric_detects_both_loss_and_junk() {
         ratio(common, with_junk.len()) < 0.6,
         "precision がゴミを検出すること"
     );
+}
+
+/// 表の中で `needle` を含むセルの（行, 列, セル）を返す。
+fn find_cell<'a>(
+    table: &'a jtd::Table,
+    needle: &str,
+) -> Option<(usize, usize, &'a jtd::TableCell)> {
+    for (row_index, row) in table.rows().iter().enumerate() {
+        let mut column = 0usize;
+        for cell in row.cells() {
+            if cell
+                .paragraphs()
+                .iter()
+                .any(|paragraph| paragraph.text().contains(needle))
+            {
+                return Some((row_index, column, cell));
+            }
+            column += cell.span() as usize;
+        }
+    }
+    None
+}
+
+/// 縦結合の先頭 `row` から、結合が何行（半行）続くか。
+fn merged_height(table: &jtd::Table, row: usize, column: usize) -> usize {
+    let mut height = 1;
+    for next in table.rows().iter().skip(row + 1) {
+        let mut at = 0usize;
+        let continued = next.cells().iter().any(|cell| {
+            let here = at == column;
+            at += cell.span() as usize;
+            here && cell.merge() == jtd::VerticalMerge::Continue
+        });
+        if !continued {
+            break;
+        }
+        height += 1;
+    }
+    height
+}
+
+#[test]
+fn f1_applicant_table_keeps_its_boxes() {
+    // JTD.3 の受け入れ条件: 申請者欄の表が、原本と同じ囲み（縦に結合した見出し・
+    // 横に並ぶ欄）になること。原本の印刷結果と目視で突き合わせた構造を固定する。
+    let file = JtdFile::open(&fixture("f1.jtd")).expect("f1.jtd が読めること");
+    let table = file
+        .document()
+        .blocks()
+        .iter()
+        .find_map(|block| match block {
+            jtd::Block::Table(table) if find_cell(table, "申請者").is_some() => Some(table),
+            _ => None,
+        })
+        .expect("申請者欄の表があること");
+
+    // 見出し「申請者」は 3 段（①②・③④・⑤⑥）にまたがる 1 つの囲み。
+    let (row, column, applicant) = find_cell(table, "申請者").expect("申請者");
+    assert_eq!(applicant.merge(), jtd::VerticalMerge::Restart);
+    let borders = applicant.borders();
+    assert!(borders.left && borders.right, "見出しの左右に縦罫");
+    let (first, _, _) = find_cell(table, "①所属機関").expect("①");
+    let (last, _, _) = find_cell(table, "⑤最終卒業学").expect("⑤");
+    let height = merged_height(table, row, column);
+    assert!(
+        row <= first && row + height > last,
+        "見出しが ①〜⑥ の段を覆うこと（行 {row}・高さ {height}・① {first}・⑤ {last}）"
+    );
+
+    // 同じ段の左右の欄は別のセル（間に縦罫）。
+    let (left_row, left_column, _) = find_cell(table, "①所属機関").expect("①");
+    let (right_row, right_column, right) = find_cell(table, "②所属機関").expect("②");
+    assert_eq!(left_row, right_row, "①と②は同じ段");
+    assert!(right_column > left_column);
+    assert!(right.borders().left, "②の左に縦罫");
 }

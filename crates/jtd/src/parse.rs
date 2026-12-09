@@ -28,28 +28,23 @@
 //! text 版の 1 行目と一致するので、これは本文である）。ここではヘッダを読み飛ばした
 //! 直後から本文として読む。
 //!
-//! # 本タスクで読むもの / 読まないもの
+//! # 行と表
 //!
-//! `class=0x0010`（論理段落の開始）だけを段落境界として使い、他のクラスは
-//! 構造として正しく消費したうえで意味は無視する。特に `class=0x0030` は
-//! 表セルヘッダで `b0`/`b1` にセルの左右座標を持つが、**表の再構成は JTD.3 の範囲**。
-//! ここで中途半端に扱うと、後から入る本物の表と二重になる。
+//! `class=0x0010` は**原本の 1 行**の始まりで、ペイロードに行揃えと罫線を持つ
+//! （[`ruling`]）。罫線を持つ行が続く範囲は `0x0030`（文字の置き場所 `b0`/`b1`）と
+//! 合わせて [`crate::table`] で表に組み直し、`0x000E` は罫線行の終わりを示す。
+//! 文字の無い行も行送りのために空段落として残す（原本の縦位置を保つため）。
 
-use crate::model::{Block, JtdDocument, Paragraph, TextRun};
+pub(crate) mod ruling;
+
+use crate::model::{Alignment, Block, JtdDocument, Paragraph, TextRun};
+use crate::table::{self, CellText, RuledLine};
+use ruling::decode_line_header;
 
 /// `DocumentText` ストリーム先頭のマジック。
 const MAGIC: &[u8; 8] = b"SsmgV.01";
 /// マジックの後に続くヘッダのワード数（ストリーム先頭から数えて 10 ワード − マジック 4 ワード）。
 const HEADER_WORDS_AFTER_MAGIC: usize = 6;
-/// セグメント数フィールドの位置（マジックの後ろから数えて）。
-///
-/// ストリーム先頭から数えると 9 ワード目（`SsmgV.01` 4 ワード ＋ ヘッダ 4 ワード ＋
-/// セグメント数 2 ワードの下位側）。上流 `parse_document_text` の `units.get(9)` と同じ。
-/// **ここを 1 にすると `betu.jtd` / `tpwin_jp.jtd` が生テキスト形式と誤判定され、
-/// 宣言長で本文が切り詰められる**（実際 betu が 6,880 → 6,706 文字になっていた）。
-const SEGMENT_COUNT_INDEX: usize = 5;
-/// 生テキストセグメント形式を表すセグメント数。
-const RAW_TEXT_SEGMENT_COUNT: u16 = 0x0001;
 /// 生テキストセグメント形式の名前。
 const TEXT_SEGMENT_NAME: &[u16; 4] = &[0x5465, 0x7874, 0x562e, 0x3031]; // "TextV.01"
 
@@ -80,8 +75,14 @@ const CARRIAGE_RETURN: u16 = 0x000d;
 /// 「５．「２．当該年度の計画経費」について」までの 283 文字。以降は復帰する）。
 const PAGE_BREAK: u16 = 0x000c;
 
-/// 論理段落の開始を表すレコードクラス。
+/// 行の開始を表すレコードクラス。
 const CLASS_PARAGRAPH: u16 = 0x0010;
+/// 罫線行の中の文字の置き場所を表すレコードクラス（ペイロード `[0, b0, b1, b2, …]`）。
+const CLASS_CELL: u16 = 0x0030;
+/// レコードの固定ヘッダ（`0x001C class len`）のワード数。
+const RECORD_HEADER_WORDS: usize = 3;
+/// レコードのフッタ（len エコー・0・class エコー・`0x001F`）のワード数。
+const RECORD_FOOTER_WORDS: usize = 4;
 /// 表示テキストとして取り込むインラインセレクタ。
 ///
 /// このセレクタを持つインラインセグメントは本文の一部（申請書の欄見出し「連絡先」
@@ -128,9 +129,32 @@ pub(crate) fn parse_document(raw: &[u8]) -> JtdDocument {
         if start >= end {
             continue;
         }
-        blocks.extend(Builder::default().run(&units[..end], start).into_blocks());
+        blocks.extend(Builder::new().run(&units[..end], start).into_blocks());
     }
-    JtdDocument::new(blocks)
+    JtdDocument::new(tidy_page_breaks(blocks))
+}
+
+/// 改ページを整える: 先頭・末尾・連続するものを落とす。
+///
+/// 実物では本文ストリームの末尾（本文の後ろのバイナリ領域）に `0x000C` が並ぶことが多く、
+/// そのまま出すと白紙のページが付く。
+fn tidy_page_breaks(blocks: Vec<Block>) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let is_break = matches!(block, Block::PageBreak);
+        if is_break
+            && out
+                .last()
+                .is_none_or(|last| matches!(last, Block::PageBreak))
+        {
+            continue;
+        }
+        out.push(block);
+    }
+    while matches!(out.last(), Some(Block::PageBreak)) {
+        out.pop();
+    }
+    out
 }
 
 /// `SsmgV.01` で始まる断片へ切り分ける（マジックの次のバイトから返す）。
@@ -177,20 +201,20 @@ fn text_start(units: &[u16]) -> usize {
 
 /// 本文の終端ユニット位置。
 ///
-/// 生テキストセグメント形式（セグメント数 `0x0001` ＋ `TextV.01`）は宣言長を持つので、
-/// そこで切る。宣言長を無視すると末尾のパディングを本文として取り込む。
-/// 通常形式は宣言長を持たないのでストリーム末尾まで。
+/// ヘッダの直後に `TextV.01` があれば、その後ろの 32 ビットの宣言長が本文セグメントの長さ。
+/// **セグメント数に関わらずここで切る。** 宣言長の後ろには別のセグメント（行の高さの表など）が
+/// 続き、本文として読むと末尾に文字化けした段落と白紙のページが付く（実物で 9 件中 3 件）。
+/// `TextV.01` が無い形式は宣言長を持たないのでストリーム末尾まで。
 fn text_end(units: &[u16], start: usize) -> usize {
-    let is_raw_text_segment = units.get(SEGMENT_COUNT_INDEX) == Some(&RAW_TEXT_SEGMENT_COUNT)
-        && units
-            .get(HEADER_WORDS_AFTER_MAGIC..HEADER_WORDS_AFTER_MAGIC + TEXT_SEGMENT_NAME.len())
-            .is_some_and(|name| name == TEXT_SEGMENT_NAME);
-
-    if !is_raw_text_segment {
+    let has_text_segment = units
+        .get(HEADER_WORDS_AFTER_MAGIC..HEADER_WORDS_AFTER_MAGIC + TEXT_SEGMENT_NAME.len())
+        .is_some_and(|name| name == TEXT_SEGMENT_NAME);
+    if !has_text_segment {
         return units.len();
     }
-    let declared = units.get(start - 1).copied().unwrap_or(0) as usize;
-    start.saturating_add(declared).min(units.len())
+    let high = units.get(start - 2).copied().unwrap_or(0) as usize;
+    let low = units.get(start - 1).copied().unwrap_or(0) as usize;
+    start.saturating_add((high << 16) | low).min(units.len())
 }
 
 /// レコードの読み取り結果。
@@ -200,17 +224,48 @@ struct Record {
     words: usize,
 }
 
-/// ユニット列を舐めて段落を組み立てる。
+/// 組み立て途中の 1 行。
 #[derive(Default)]
+struct OpenLine {
+    alignment: Alignment,
+    /// 罫線行なら罫線と、確定したセル。
+    ruled: Option<RuledLine>,
+    /// 現在の文字の置き場所（`0x0030` で開いたもの）。
+    cell: Option<CellText>,
+    /// 行ヘッダを持たない行（先頭・`0x000E` や改ページの後）。空なら出さない。
+    implicit: bool,
+}
+
+/// 行の並び（表へまとめる前）。
+enum Line {
+    Text(Paragraph),
+    Ruled(RuledLine),
+    PageBreak,
+}
+
+/// ユニット列を舐めて行を組み立てる。
 struct Builder {
-    blocks: Vec<Block>,
-    /// 現在の段落に積まれた文字。
+    lines: Vec<Line>,
+    line: OpenLine,
+    /// 現在の行（またはセル）に積まれた文字。
     current: String,
     /// テキストランの内側にいるか。
     reading_text: bool,
 }
 
 impl Builder {
+    fn new() -> Self {
+        Builder {
+            lines: Vec::new(),
+            line: OpenLine {
+                implicit: true,
+                ..OpenLine::default()
+            },
+            current: String::new(),
+            reading_text: false,
+        }
+    }
+
     fn run(mut self, units: &[u16], start: usize) -> JtdDocument {
         // ヘッダ直後は本文。上流のように「最初の 0x001F を待つ」ことはしない。
         self.reading_text = true;
@@ -234,8 +289,12 @@ impl Builder {
                     index += 1;
                     continue;
                 };
-                if record.class == CLASS_PARAGRAPH {
-                    self.break_paragraph();
+                let payload =
+                    &units[index + RECORD_HEADER_WORDS..index + record.words - RECORD_FOOTER_WORDS];
+                match record.class {
+                    CLASS_PARAGRAPH => self.start_line(payload),
+                    CLASS_CELL => self.start_cell(payload),
+                    _ => {}
                 }
                 index += record.words;
                 // レコードのターミネータ 0x001F がテキストランを開く。
@@ -266,17 +325,126 @@ impl Builder {
             index += self.push_text(units, index);
         }
 
-        self.break_paragraph();
-        JtdDocument::new(self.blocks)
+        self.finish_line();
+        JtdDocument::new(assemble(self.lines))
+    }
+
+    /// 行ヘッダ: 前の行を確定し、新しい行を開く。
+    fn start_line(&mut self, payload: &[u16]) {
+        self.finish_line();
+        let header = decode_line_header(payload);
+        self.line = OpenLine {
+            alignment: header.alignment,
+            ruled: header.ruling.map(|ruling| RuledLine {
+                ruling,
+                cells: Vec::new(),
+            }),
+            cell: None,
+            implicit: false,
+        };
+    }
+
+    /// 文字の置き場所: 罫線行の中でだけ意味を持つ。
+    fn start_cell(&mut self, payload: &[u16]) {
+        if self.line.ruled.is_none() {
+            return;
+        }
+        self.close_cell();
+        let word = |index: usize| u32::from(payload.get(index).copied().unwrap_or(0));
+        let alignment = match word(3) {
+            1 => Alignment::Center,
+            2 => Alignment::Right,
+            _ => Alignment::Left,
+        };
+        self.line.cell = Some(CellText {
+            left: word(1),
+            right: word(2),
+            alignment,
+            text: String::new(),
+        });
+    }
+
+    /// 積まれた文字を現在のセルへ移す。セルが開く前の文字は左端のセルとして持つ。
+    fn close_cell(&mut self) {
+        let text = std::mem::take(&mut self.current);
+        let Some(ruled) = self.line.ruled.as_mut() else {
+            self.current = text;
+            return;
+        };
+        match self.line.cell.take() {
+            Some(mut cell) => {
+                cell.text = text;
+                ruled.cells.push(cell);
+            }
+            None if !text.is_empty() => ruled.cells.push(CellText {
+                text,
+                ..CellText::default()
+            }),
+            None => {}
+        }
+    }
+
+    /// 開いている行を確定する。
+    fn finish_line(&mut self) {
+        if self.line.ruled.is_some() {
+            self.close_cell();
+        }
+        let line = std::mem::replace(
+            &mut self.line,
+            OpenLine {
+                implicit: true,
+                ..OpenLine::default()
+            },
+        );
+        if let Some(ruled) = line.ruled {
+            self.lines.push(Line::Ruled(ruled));
+            return;
+        }
+
+        // 末尾の改行は **1 つだけ** 落とす。JTD は「本文…改行、次の行レコード」という
+        // 並びなので 1 つ残ると全行の末尾に空行が付くが、全部落とすと原本にある
+        // 空行まで消えて詰まって見える。行内部の改行は当然残す。
+        let text = std::mem::take(&mut self.current);
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        if line.implicit && text.is_empty() {
+            return;
+        }
+        self.lines.push(Line::Text(
+            Paragraph::new(vec![TextRun::new(text)]).with_alignment(line.alignment),
+        ));
+    }
+
+    /// 改ページ: 行を割り、改ページを挟んで同じ揃えの行を続ける。
+    fn page_break(&mut self) {
+        self.finish_line();
+        self.lines.push(Line::PageBreak);
+    }
+
+    /// 罫線行の終わり（`0x000E`）。罫線行でなければ改行として扱う。
+    fn row_delimiter(&mut self) {
+        if self.line.ruled.is_some() {
+            self.finish_line();
+        } else {
+            self.current.push('\n');
+        }
     }
 
     /// テキストランの中の 1 文字を処理し、消費したユニット数を返す。
     fn push_text(&mut self, units: &[u16], index: usize) -> usize {
         let unit = units[index];
         match unit {
-            // 改行・改ページ・復帰・表の行区切りはどれも行を割るが、本文は続く。
-            LINE_BREAK | PAGE_BREAK | CARRIAGE_RETURN | ROW_DELIMITER => {
+            // 改行・復帰は行を割るが、本文は続く。
+            LINE_BREAK | CARRIAGE_RETURN => {
                 self.current.push('\n');
+                return 1;
+            }
+            // 改ページもテキストランを閉じない。閉じると直後の本文が次のマーカーまで落ちる。
+            PAGE_BREAK => {
+                self.page_break();
+                return 1;
+            }
+            ROW_DELIMITER => {
+                self.row_delimiter();
                 return 1;
             }
             // タブもテキストランを閉じない。閉じると以降の本文が次のマーカーまで落ちる。
@@ -340,20 +508,42 @@ impl Builder {
         // テキストランを開き直すので、そのまま本文の続きへ戻れる。
         close + 1
     }
+}
 
-    /// 段落を確定する。
-    ///
-    /// 末尾の改行は **1 つだけ** 落とす。JTD は「本文…改行、次の段落レコード」という
-    /// 並びなので 1 つ残ると全段落の末尾に空行が付くが、全部落とすと原本にある
-    /// 空行まで消えて詰まって見える。段落内部の改行は当然残す。
-    fn break_paragraph(&mut self) {
-        let text = std::mem::take(&mut self.current);
-        let text = text.strip_suffix('\n').unwrap_or(&text);
-        if text.is_empty() {
-            return;
+/// 行の並びをブロックにする。罫線行が続く範囲は表にまとめる。
+fn assemble(lines: Vec<Line>) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut ruled: Vec<RuledLine> = Vec::new();
+    for line in lines {
+        match line {
+            Line::Ruled(line) => ruled.push(line),
+            Line::Text(paragraph) => {
+                flush_table(&mut blocks, &mut ruled);
+                blocks.push(Block::Paragraph(paragraph));
+            }
+            Line::PageBreak => {
+                flush_table(&mut blocks, &mut ruled);
+                blocks.push(Block::PageBreak);
+            }
         }
-        self.blocks
-            .push(Block::Paragraph(Paragraph::new(vec![TextRun::new(text)])));
+    }
+    flush_table(&mut blocks, &mut ruled);
+    blocks
+}
+
+/// 溜まった罫線行を表にする。表にできなければ文字だけを段落で残す（本文を落とさない）。
+fn flush_table(blocks: &mut Vec<Block>, ruled: &mut Vec<RuledLine>) {
+    if ruled.is_empty() {
+        return;
+    }
+    let lines = std::mem::take(ruled);
+    if let Some(table) = table::build(&lines) {
+        blocks.push(Block::Table(table));
+        return;
+    }
+    for line in lines {
+        let text: Vec<&str> = line.cells.iter().map(|cell| cell.text.as_str()).collect();
+        blocks.push(Block::Paragraph(Paragraph::from_text(text.join("\t"))));
     }
 }
 

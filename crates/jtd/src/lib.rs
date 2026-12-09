@@ -39,7 +39,9 @@ mod error;
 mod limits;
 mod model;
 mod ooxml;
+mod page;
 mod parse;
+mod table;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -51,7 +53,10 @@ use rjtd_core::document_text::{
 
 pub use error::{JtdError, JtdLimitKind};
 pub use limits::JtdLimits;
-pub use model::{Block, JtdDocument, Paragraph, TextRun};
+pub use model::{
+    Alignment, Block, Borders, JtdDocument, PageSetup, Paragraph, Table, TableCell, TableRow,
+    TextRun, VerticalAlign, VerticalMerge,
+};
 pub use ooxml::DOCX_CONTENT_TYPE;
 
 /// CFB（OLE 複合文書）のシグネチャ。一太郎 8 以降はこの容れ物を使う。
@@ -60,7 +65,7 @@ const CFB_MAGIC: &[u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
 /// 認識した JTD の系統。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JtdFormat {
-    /// CFB ＋ `/DocumentText`。一太郎 8〜13 系の本流で、現行のサポート対象。
+    /// CFB ＋ `/DocumentText`。一太郎 8 以降の本流で、現行のサポート対象。
     DocumentText,
     /// CFB ＋ `/JSCompDocument`（LHA 圧縮）。`.jttc` 等。読めるが今回のスコープ外。
     CompressedDocument,
@@ -100,8 +105,7 @@ impl JtdStream {
 
 /// 読み取り済みの JTD ファイル。
 ///
-/// この型が持つのは「本文まで到達できた」という事実であり、レイアウトはまだ持たない。
-/// 表・罫線・ページ幾何の解読は後続タスクでこの上に載せる。
+/// 本文・行揃え・罫線表・用紙と行送りまでを持つ（[`JtdFile::document`]）。
 #[derive(Debug)]
 pub struct JtdFile {
     format: JtdFormat,
@@ -161,7 +165,8 @@ impl JtdFile {
         let document_text = payload.bytes().to_vec();
         drop(payload);
         // 本文の組み立ては自前で行う。上流の抽出は最初のレコードより前の本文を落とす。
-        let document = guard(|| parse::parse_document(&document_text))?;
+        let page = guard(|| page::read_page_setup(bytes, &streams))?;
+        let document = guard(|| parse::parse_document(&document_text))?.with_page(page);
 
         let plain_text = document.plain_text();
 
@@ -212,8 +217,6 @@ impl JtdFile {
     }
 
     /// 中間モデル。OOXML への写像はここを入力にする。
-    ///
-    /// **表はまだ構造を持たない。** セルは読み順の段落として並ぶ（升目の復元は JTD.3）。
     pub fn document(&self) -> &JtdDocument {
         &self.document
     }
@@ -227,8 +230,8 @@ impl JtdFile {
 
     /// docx バイト列へ書き出す。
     ///
-    /// **表・罫線・ページ幾何はまだ写らない**（段落として縦に並ぶ）。
-    /// 用紙は A4 縦・余白 20mm の暫定値で、実値の反映は JTD.4 の範囲。
+    /// 罫線は Word の表（半行単位の格子）に、行は行送り固定の段落に、用紙・向き・
+    /// 文字サイズは原本の値にする。罫線の種類（太線・点線）・文字書式・画像はまだ写らない。
     ///
     /// [`JtdFormat::CompressedDocument`]（`.jtdc` 等）は
     /// **スコープ外なので変換しない**（roadmap のトラックJTD）。読めてしまうからといって
