@@ -54,6 +54,8 @@ const SLACK = 40;
 const CONTENT_SLACK = 16;
 /// 本文の幅（1280 − 左右の余白 96×2）。
 const CONTENT_WIDTH = 1280 - 192;
+/// 注記（.footnote）の字の大きさ（design.ts の .footnote もこれを使う）。12px では映したときに読めなかった。
+export const FOOTNOTE_FONT = 14;
 
 /// 文字の幅（em）。和文・全角は 1、欧文は書体による差を見込んで広めに取る。
 function charWidth(code: number): number {
@@ -174,12 +176,12 @@ function bodyHeight(blocks: Element[], widthPx: number, fontPx: number, h3Px = 2
 
 const isFootnote = (el: Element) => el.classList.contains("footnote");
 
-/// 中身が収まる高さの上限。注記（.footnote）は下端（bottom 56px・12px の字）に別に置かれ、中身は上下の
+/// 中身が収まる高さの上限。注記（.footnote）は下端（bottom 56px・FOOTNOTE_FONT の字）に別に置かれ、中身は上下の
 /// 中央に寄るので、注記の行が増えた分の 2 倍だけ中身の高さを詰める（中身の下端が注記に重ならないように）。
 function limit(footnotes: Element[], widthPx: number): number {
   let rows = 0;
-  for (const el of footnotes) rows = Math.max(rows, lines(el.textContent ?? "", widthPx, 12));
-  const above = 2 * (720 / 2 - 56 - rows * 12 * 1.6 - 16);
+  for (const el of footnotes) rows = Math.max(rows, lines(el.textContent ?? "", widthPx, FOOTNOTE_FONT));
+  const above = 2 * (720 / 2 - 56 - rows * FOOTNOTE_FONT * 1.6 - 16);
   return Math.min(AVAILABLE - SLACK, above);
 }
 
@@ -285,14 +287,14 @@ function quoteFit(section: Element): SlideFit {
 }
 
 /// 本文スライドの中身の高さ（720 − 上の余白 80 − 下の余白 72。注記があれば下の余白は 104）から、余裕を除いた上限。
-/// 注記（下端から 56px・12px の字）が 2 行以上に折り返すと注記の上端が上がるので、中身はその 16px 上で止める。
+/// 注記（下端から 56px・FOOTNOTE_FONT の字）が 2 行以上に折り返すと注記の上端が上がるので、中身はその 16px 上で止める。
 function contentLimit(section: Element): number {
   const footnotes = Array.from(section.children).filter(isFootnote);
   let bottom = 72;
   if (footnotes.length) {
     let rows = 0;
-    for (const el of footnotes) rows = Math.max(rows, lines(el.textContent ?? "", CONTENT_WIDTH, 12));
-    bottom = Math.max(104, 56 + rows * 12 * 1.6 + 16);
+    for (const el of footnotes) rows = Math.max(rows, lines(el.textContent ?? "", CONTENT_WIDTH, FOOTNOTE_FONT));
+    bottom = Math.max(104, 56 + rows * FOOTNOTE_FONT * 1.6 + 16);
   }
   return 720 - 80 - bottom - CONTENT_SLACK;
 }
