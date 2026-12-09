@@ -864,6 +864,32 @@ async function addRasterizedDonut(el: HTMLElement, ctx: Ctx) {
   }
 }
 
+/// 体制図の線だけを画像にする（箱の地・枠と文字は一時的に消し、後で図形・テキストとして写す）。線は箱と行の
+/// 疑似要素で描いているので、要素の木をたどっても図形にならない。箱ごと画像にすると、写した箱と重なった画像が残る。
+async function addRasterizedOrg(el: HTMLElement, ctx: Ctx) {
+  const texts = Array.from(el.querySelectorAll<HTMLElement>(".org-node > *"));
+  const nodes = Array.from(el.querySelectorAll<HTMLElement>(".org-node"));
+  const savedTexts = texts.map((t) => t.style.visibility);
+  // 箱のインラインのスタイルは属性ごと控えて戻す（利用者が付けた地の色は background-color で書かれ、省略形の
+  // background を控えて戻すと消えた）。
+  const savedNodes = nodes.map((n) => n.getAttribute("style"));
+  texts.forEach((t) => (t.style.visibility = "hidden"));
+  nodes.forEach((n) => {
+    n.style.setProperty("background", "transparent", "important");
+    n.style.setProperty("border-color", "transparent", "important");
+  });
+  try {
+    await addRasterized(el, ctx, false);
+  } finally {
+    texts.forEach((t, i) => (t.style.visibility = savedTexts[i] ?? ""));
+    nodes.forEach((n, i) => {
+      const saved = savedNodes[i];
+      if (saved === null || saved === undefined) n.removeAttribute("style");
+      else n.setAttribute("style", saved);
+    });
+  }
+}
+
 /// 要素がキャンバス全面を覆うか（位置と大きさが 1px 以内で一致する）。
 function coversStage(el: HTMLElement, stage: HTMLElement): boolean {
   const a = el.getBoundingClientRect();
@@ -906,8 +932,9 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   }
   // 線・点・輪を疑似要素で描く図は、それだけを画像にし、文字は続けて要素をたどって写す。
   const drawn = el.classList;
-  if (drawn.contains("line-chart") || drawn.contains("donut") || drawn.contains("timeline")) {
+  if (drawn.contains("line-chart") || drawn.contains("donut") || drawn.contains("timeline") || drawn.contains("org")) {
     if (drawn.contains("donut")) await addRasterizedDonut(el, ctx);
+    else if (drawn.contains("org")) await addRasterizedOrg(el, ctx);
     else if (drawn.contains("timeline")) await addRasterizedLines(el, ctx, ".milestone > *");
     else await addRasterizedLines(el, ctx, ".line-value, .line-label");
     await walkChildren(el, ctx);
