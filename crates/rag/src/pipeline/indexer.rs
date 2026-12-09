@@ -203,7 +203,7 @@ pub async fn handle(
     result
 }
 
-/// worker に渡す本文（一太郎として読めないなら `None`）。
+/// worker に渡す本文（一太郎として読めないなら `None`。変換が時間切れなら再試行する誤り）。
 ///
 /// 文章のファイルは、文字コードを決めて UTF-8 にしたバイト列を渡す（worker に判定を持たせない・D-118）。
 /// 一太郎はプロセス内で Word に変換したバイト列を渡す（worker は一太郎を読めない・トラックJTD）。
@@ -227,6 +227,9 @@ async fn body_for_worker(
     }
     match jtd::convert_to_docx(bytes).await {
         Ok(docx) => Ok(Some(TextForWorker::Converted(docx))),
+        // 混雑で枠を待つうちに時間切れになっても起きる。読めない文書と同じに扱うと、正常な文書が
+        // 取り込まれないまま処理済みになるので、再試行させる。
+        Err(jtd::JtdError::TimedOut) => Err(RagError::ConvertTimedOut),
         Err(error) => {
             tracing::info!(%error, "rag: 一太郎の文書を読み取れないので取り込みません");
             Ok(None)
@@ -599,6 +602,15 @@ mod tests {
         assert_eq!(parsable_type(None, "OLD.JTD").as_deref(), Some(JTD_TYPE));
         assert_eq!(parsable_type(None, ".jtd"), None);
         assert_eq!(parsable_type(None, "申請書.jtdx"), None);
+    }
+
+    /// 一太郎の変換の時間切れは混雑でも起きるので、取り込まないまま終わらせず再試行する。
+    #[test]
+    fn jtd_timeout_is_retried() {
+        let error = RagError::ConvertTimedOut;
+        assert!(error.is_transient());
+        assert_eq!(error.kind(), "convert_timed_out");
+        assert_eq!(error.document_rejection_code(), None);
     }
 
     #[test]
