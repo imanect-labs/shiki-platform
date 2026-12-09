@@ -730,19 +730,19 @@ ${r} .cols > * { flex: 1 1 0; min-width: 0; }
 /* 見出しで始まる地の無い段は、上罫で段の始まりを示す（カードの段には付けない）。 */
 ${r} .cols > div:not(.card):not(.card-accent):has(> h3:first-child) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
 ${r} .cols > .grow { flex: 2 1 0; }
-/* 見出しで始まる段だけの段組が本文の最後なら、段を淡い地の箱にし、横並びの手順と同じく 340px を目安の高さにする
-   （上に詰めると、段の文が短いスライドで下半分が空いた）。残りが少なければ中身の高さまで縮める。箱の余白の分だけ文の幅が
-   狭まって行が増えるので、箱にしても下端に収まると見積もれたとき（fit.ts の contentColsFit が data-fit="1"）だけ箱にする。
-   結論の帯が続くときも、帯まで含めて下端に収まると見積もれたときは箱にする（箱は残りの高さまで縮む）。角は丸めない（上罫が角で曲がり、pptx の四角い
+/* 見出しで始まる段だけの段組が本文の最後なら、段を淡い地の箱にする（地が無いと、段の文が短いスライドで段の区切りが見えず、
+   上に詰まった文だけが残った）。箱は中身の高さにし、伸ばさない（340px まで伸ばすと 1〜2 行の文の下に箱の 6 割が、240px でも
+   2 行の文の下に 4 割が空き、空の箱に見えた）。残りは箱の下に空ける。箱の余白の分だけ文の幅が狭まって行が増えるので、
+   箱にしても下端に収まると見積もれたとき（fit.ts の contentColsFit が data-fit="1"）だけ箱にする。
+   結論の帯が続くときも、帯まで含めて下端に収まると見積もれたときは箱にする。角は丸めない（上罫が角で曲がり、pptx の四角い
    塗りとも合わない）。投影で地の色が飛んでも段の輪郭が残るよう、手順の箱と同じく細い罫で囲む。 */
-${colsBox.join(", ")} { flex: 0 1 340px; }
+${colsBox.join(", ")} { flex: none; }
 ${colsBox.map((sel) => `${sel} > div`).join(", ")} {
   padding: 24px 24px 20px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-top: 3px solid var(--slide-accent);
 }
-/* 文が短く字を一段上げた箱（data-fit="2"）は、目安の高さを 240px にし、上下の余白を広げる（340px まで伸ばすと、
-   1〜2 行の文の下に箱の 6 割が空き、空の箱に見えた）。箱の上端はほかのスライドと同じ位置のまま、残りは箱の下に空ける。
-   上下の余白は fit.ts の COLS_BOX_PAD（2 段）と合わせる。 */
-${colsBox.map((sel) => sel.replace(':is([data-fit="1"], [data-fit="2"])', '[data-fit="2"]')).join(", ")} { flex-basis: 240px; }
+/* 箱の最後の文の下の空きは除き、箱の余白だけにする（中身の高さの箱では、段落の空きの分だけ下の余白が上より広く見えた）。 */
+${colsBox.map((sel) => `${sel} > div > :last-child`).join(", ")} { margin-bottom: 0; }
+/* 文が短く字を一段上げた箱（data-fit="2"）は、上下の余白を広げる。上下の余白は fit.ts の COLS_BOX_PAD（2 段）と合わせる。 */
 ${colsBox.map((sel) => `${sel.replace(':is([data-fit="1"], [data-fit="2"])', '[data-fit="2"]')} > div`).join(", ")} { padding-top: 32px; padding-bottom: 28px; }
 /* カード・見出し帯の箱だけの段組も、本文の最後か結論の帯だけが続くなら 340px を目安の高さにする（中身の高さで止めると、
    数値のカードや見出し帯の段の下、結論の帯の下が 100px 余り空いた）。残りが少なければ中身の高さまで縮む。
@@ -750,10 +750,10 @@ ${colsBox.map((sel) => `${sel.replace(':is([data-fit="1"], [data-fit="2"])', '[d
    数値をカードの中ほどに置く（下に寄せたままだと札との間だけが空いた）。札の行数がカードごとに違うと、数値の高さは
    その差の半分だけずれる（下に寄せる組みでは揃っていた）。札が折り返すのは幅の狭い 4 枚並びの長い札に限られるので、中ほどに置く方を取る。 */
 ${boxedCols.join(", ")} { flex: 0 1 340px; }
-/* 数値の無い段（文のカード・見出し帯の箱）は 240px を目安にする（340px まで伸ばすと、1〜2 行の文や 2 項目の箇条の下に
-   箱の 4〜6 割が空き、空の箱に見えた）。文や箇条が長ければ中身の高さまで伸びる。余白は変えない（この箱の文の量は見積もらないので、
+/* 数値の無い段（文のカード・見出し帯の箱）は中身の高さにする（340px まで伸ばすと、1〜2 行の文や 2 項目の箇条の下に
+   箱の 4〜6 割が、240px でも 2 行の文の下に 4 割が空き、空の箱に見えた）。余白は変えない（この箱の文の量は見積もらないので、
    余白を広げると、長い文の箱が下端や注記に食い込む）。数値のカードは数値を中ほどに置くので、340px のまま。 */
-${boxedCols.map((sel) => `${sel}:not(:has(> * > .stat-value))`).join(", ")} { flex-basis: 240px; }
+${boxedCols.map((sel) => `${sel}:not(:has(> * > .stat-value))`).join(", ")} { flex: none; }
 ${boxedCols
   .flatMap((sel) => [
     `${sel} > :has(> .stat-value) > .stat-value ~ :not(.stat-label):not(:has(~ :not(.stat-label)))`,
@@ -773,9 +773,11 @@ ${boxedCols
    （26px のままでは 1 行 10 字で、文節が収まらず語の途中で折り返していた）。 */
 ${r} .cols:has(> :nth-child(3)) > * > p:not([class]), ${r} .cols:has(> :nth-child(3)) > * li { font-size: 16px; line-height: 1.75; }
 ${r} .cols > * > ul, ${r} .cols > * > ol { padding-left: 1.1em; }
-/* 見出し帯のすぐ下の 1 行は、その段の要約として箇条より強く太く置く（同じ太さだと箇条と区別が
-   付かなかった）。色は段から継がせる（見出し色を当てると、色面のカードや帯の上で地と同色になる）。 */
-${r} .cols > * > .heading-bar + p:not([class]) { font-weight: 700; }
+/* 見出し帯のすぐ下の 1 行は、後ろに箇条や文が続くなら、その段の要約として後ろより強く太く置く（同じ太さだと箇条と区別が
+   付かなかった）。どの段も帯の下に文が 1 つだけ（札などは除く）なら太くしない（帯の見出しと強さの差が無くなった）。
+   要約の後ろに続くものがある段が 1 つでもあれば、隣の段の帯の下の文もそろえて太くする。色は段から継がせる
+   （見出し色を当てると、色面のカードや帯の上で地と同色になる）。 */
+${r} .cols:has(> * > .heading-bar + p:not([class]) ~ :is(ul, ol, p:not([class]))) > * > .heading-bar + p:not([class]) { font-weight: 700; }
 /* 枠線は投影で地色が飛んでもカードの輪郭を残すため。「card card-accent」と重ねて書いた色面のカードには縁を付けない
    （淡い縁が残り、先頭の見出し帯が縁の分だけ下がって隣のカードの帯と 1px ずれていた）。 */
 ${r} .card:where(:not(.card-accent)) { background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px; padding: 24px 28px; }

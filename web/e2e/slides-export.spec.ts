@@ -274,16 +274,17 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   expect(band.top).toBeGreaterThan(withBand.bottom);
   expect(band.bottom).toBeGreaterThan(560);
   expect(band.bottom).toBeLessThanOrEqual(720 - 72);
-  // 見出しで始まる 2 段だけの本文も、淡い地の箱にする。文が短いときは 240px を目安にし、340px までは伸ばさない
-  // （1 行の文の下に箱の 6 割が空いた）。残りは箱の下に空け、箱を下へ寄せない（退行の確認）。
+  // 見出しで始まる 2 段だけの本文も、淡い地の箱にする。文が短いときは中身の高さにし、伸ばさない
+  // （340px では 1 行の文の下に箱の 6 割が、240px でも 2 行の文の下に 4 割が空いた）。文の下は箱の余白（28px）だけ。
+  // 残りは箱の下に空け、箱を下へ寄せない（退行の確認）。
   await filmstrip.nth(3).click();
   await expect(canvas.locator(".cols")).toBeVisible({ timeout: 20_000 });
   const col = await box(".cols > div");
-  expect(col.height).toBeGreaterThan(236);
-  expect(col.height).toBeLessThan(250);
+  expect(col.height).toBeLessThan(200);
+  expect(col.bottom - (await box(".cols > div > p:last-child")).bottom).toBeLessThan(34);
   expect(col.bg).not.toBe("rgba(0, 0, 0, 0)");
   expect(col.top - (await box("h2")).bottom).toBeLessThan(40);
-  // 段の文が短く箱の目安の高さに余るときは、本文と小見出しを一段大きくする（短い文が箱の上に寄って下の 6 割が空いた）。
+  // 段の文が短いときは、本文と小見出しを一段大きくする（短い文が小さい字のまま箱の上に寄っていた）。
   expect(parseFloat((await box(".cols > div > p")).size)).toBe(20);
   expect(parseFloat((await box(".cols > div > h3")).size)).toBe(24);
   // 段の後ろに文が続くときは、これまでどおり中身の高さで地を付けない。
@@ -332,13 +333,13 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   expect(plain.bg).toBe("rgba(0, 0, 0, 0)");
   expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72);
   // 見出しで始まる段の後ろに結論の帯が続いても、帯まで下端に収まるなら段を箱にし、帯は箱の下に続く。
-  // 文が短い箱は 240px を目安にし、伸ばしすぎない。
+  // 文が短い箱は中身の高さにし、伸ばさない。
   await filmstrip.nth(11).click();
   await expect(canvas.locator(".lead")).toHaveText("導入の文", { timeout: 20_000 });
   const colBand = await box(".cols > div");
   expect(colBand.bg).not.toBe("rgba(0, 0, 0, 0)");
-  expect(colBand.height).toBeGreaterThan(236);
-  expect(colBand.height).toBeLessThan(250);
+  expect(colBand.height).toBeLessThan(200);
+  expect(colBand.bottom - (await box(".cols > div > p:last-child")).bottom).toBeLessThan(34);
   const colTakeaway = await box(".takeaway");
   expect(colTakeaway.top - colBand.bottom).toBeGreaterThanOrEqual(47);
   expect(colTakeaway.bottom).toBeLessThanOrEqual(720 - 72);
@@ -358,6 +359,8 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   await expect(canvas.locator(".cols .agenda")).toBeVisible({ timeout: 20_000 });
   expect(parseFloat((await box(".cols > div > p")).size)).toBe(18);
   expect(parseFloat((await box(".cols .agenda > li")).size)).not.toBe(20);
+  // 字を上げない段の箱も中身の高さにし、340px までは伸ばさない（1 項目の目次と短い文の下に箱の 5 割が空いた）。
+  expect((await box(".cols > div")).height).toBeLessThan(250);
   // 結論の帯が続く手順で、字を上げると帯が下端を越えるが箱にするだけなら収まるときは、字は既定のまま箱にし、
   // 箱を帯の上まで伸ばす（箱にしないと手順が上に詰まり、帯の下が空いた）。
   await filmstrip.nth(15).click();
@@ -468,7 +471,7 @@ test("縦に並べた手順だけ（結論の帯が続いてもよい）の本�
   expect(sizeOf(xmls[0], "短い説明1")).toBeGreaterThan(sizeOf(xmls[2], "承認経路や権限設定"));
 });
 
-test("カード・見出し帯の段組は、本文の最後か結論の帯だけが続くなら残りの高さを使い、数値はカードの中ほどに置く（数値の無い箱は 240px を目安。pptx も同じ高さ）", async ({
+test("カード・見出し帯の段組は、本文の最後か結論の帯だけが続くなら残りの高さを使い、数値はカードの中ほどに置く（pptx も同じ高さ）。数値の無い箱は中身の高さで、帯の下の文は隣の段とそろえて太さを決める", async ({
   page,
 }) => {
   const stats =
@@ -500,6 +503,10 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     `<section class="layout-content"><h2>予算</h2><p class="lead">文のカード</p><div class="cols">${'<div class="card"><h3>承認事項</h3><p>総額2億円の計画検証と設計。</p></div>'.repeat(2)}</div><p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>予算</h2><p class="lead">長い文のカード</p><div class="cols">${`<div class="card"><h3>承認事項</h3>${"<p>営業5名の増員と給与ソフト連携の強化に向けて、総額2億円の計画を検証し設計する。</p>".repeat(3)}</div>`.repeat(2)}</div></section>`,
     `<section class="layout-content"><h2>提出と保管</h2><p class="lead">帯と文だけの箱</p><div class="cols">${["提出", "保管"].map((t) => `<div class="card"><p class="heading-bar">${t}</p><p>領収書を撮影して提出します。</p><p class="tag">撮影データ</p></div>`).join("")}</div><p class="takeaway">結論の帯</p></section>`,
+    '<section class="layout-content"><h2>揃い</h2><p class="lead">隣の段の要約</p><div class="cols">' +
+      '<div><p class="heading-bar">箇条の段</p><p>要約</p><ul><li>箇条</li></ul></div>' +
+      '<div><p class="heading-bar">文だけの段</p><p>要約だけ</p></div>' +
+      '<div><p class="heading-bar">文の続く段</p><p>要約</p><p>補足</p></div></div></section>',
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -584,28 +591,47 @@ test("カード・見出し帯の段組は、本文の最後か結論の帯だ�
     // 枠線の有無（.card は 1px の枠、.card-accent は枠なし）の 1px までは許す。
     expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1.5);
   }
-  // 文だけのカードは 240px を目安にし、340px までは伸ばさない（1〜2 行の文の下にカードの 6 割が空いた）。
-  // 残りはカードの下に空け、カードを下へ寄せない（数値のカードと同じ上端。退行の確認）。帯はカードの下に続く。
+  // 文だけのカードは中身の高さにし、伸ばさない（340px では 1〜2 行の文の下にカードの 6 割が、240px でも 4 割が空いた）。
+  // 文の下はカードの余白（24px）だけ。残りはカードの下に空け、カードを下へ寄せない（数値のカードと同じ上端。退行の確認）。帯はカードの下に続く。
   await filmstrip.nth(7).click();
   await expect(canvas.locator(".lead")).toHaveText("文のカード", { timeout: 20_000 });
   const textCard = await box(".card");
-  expect(textCard.height).toBeGreaterThan(236);
-  expect(textCard.height).toBeLessThan(250);
+  const textEnd = await box(".card > p:last-child");
+  expect(textCard.height).toBeLessThan(200);
+  expect(textCard.bottom - textEnd.bottom).toBeLessThan(30);
   expect(Math.abs(textCard.top - card.top)).toBeLessThan(1);
   expect((await box(".takeaway")).top - textCard.bottom).toBeGreaterThanOrEqual(47);
-  // 見出し帯の箱も、文だけのカードと同じく 240px を目安にする（340px まで伸ばすと、1 行の文と札や、2 項目の箇条の下に
-  // 箱の 4〜6 割が空いた）。カードの箱（帯と文・札）と、地の無い段の箱（帯と文・箇条）の両方で確かめる。
-  for (const [i, lead, selector] of [
-    [9, "帯と文だけの箱", ".card"],
-    [1, "帯の文", ".cols > div"],
+  // 見出し帯の箱も、文だけのカードと同じく中身の高さにする（伸ばすと、1 行の文と札や、2 項目の箇条の下に箱の 4〜6 割が空いた）。
+  // カードの箱（帯と文・札）と、地の無い段の箱（帯と文・箇条）の両方で確かめる。
+  // 帯のすぐ下の文は、後ろに箇条が続くときだけ要約として太くし、文と札だけの箱では太くしない（帯の見出しと強さの差が無くなった）。
+  for (const [i, lead, selector, bold] of [
+    [9, "帯と文だけの箱", ".card", false],
+    [1, "帯の文", ".cols > div", true],
   ] as const) {
     await filmstrip.nth(i).click();
     await expect(canvas.locator(".lead")).toHaveText(lead, { timeout: 20_000 });
     const barBox = await box(selector);
-    expect(barBox.height).toBeGreaterThan(236);
-    expect(barBox.height).toBeLessThan(250);
+    const barEnd = await box(`${selector} > :last-child`);
+    expect(barBox.height).toBeLessThan(220);
+    expect(barBox.bottom - barEnd.bottom).toBeLessThan(44);
     expect(Math.abs(barBox.top - card.top)).toBeLessThan(1);
+    const weight = await canvas
+      .locator(`${selector} > .heading-bar + p`)
+      .first()
+      .evaluate((el) => Number(getComputedStyle(el).fontWeight));
+    if (bold) expect(weight).toBeGreaterThanOrEqual(700);
+    else expect(weight).toBeLessThan(700);
   }
+  // 帯の下の文が 1 つだけの段も、隣の段に箇条や文が続くなら、隣とそろえて太くする（段ごとに太さが変わらない）。
+  // 続く文（補足）は太くしない。
+  await filmstrip.nth(10).click();
+  await expect(canvas.locator(".lead")).toHaveText("隣の段の要約", { timeout: 20_000 });
+  const summaryWeights = await canvas
+    .locator(".cols > div > .heading-bar + p")
+    .evaluateAll((els) => els.map((el) => Number(getComputedStyle(el).fontWeight)));
+  expect(summaryWeights).toHaveLength(3);
+  for (const w of summaryWeights) expect(w).toBeGreaterThanOrEqual(700);
+  expect(await canvas.locator(".cols > div > p:last-child", { hasText: "補足" }).evaluate((el) => Number(getComputedStyle(el).fontWeight))).toBeLessThan(700);
   // 文の長いカードは中身の高さまで伸び、文はカードの中に収まる（余白は従来の 24px）。
   await filmstrip.nth(8).click();
   await expect(canvas.locator(".lead")).toHaveText("長い文のカード", { timeout: 20_000 });
