@@ -984,6 +984,10 @@ const ganttEnds = (end: number) =>
   );
 /// 縦棒の 100% の高さ（px）。
 const CHART_BAR_MAX = 240;
+/// 目標の線の字を置く、縦棒の右の余白（px。「目標 6.0万」の 15px の字が収まる幅）。
+const CHART_TARGET_GUTTER = 104;
+/// 目標の線の上に取る高さ（px。目標の字と線の下の空き。棒の上の値 1 つ分と同じ: 22px の字の行の高さ＋棒との間 8px）。
+const CHART_TARGET_ROOM = 35;
 /// 残りの高さを使う縦棒の、100% の棒の高さの上限（px）。
 const CHART_FILL_MAX = 320;
 /// 縦棒の、棒の外の高さ（値の行 22px×1.2＋棒との間 8px、ラベル 16px×1.5 の行＋上の余白 10px＋軸 2px。px）。
@@ -1072,6 +1076,31 @@ ${r} .chart-col > .chart-label {
 }
 ${each(CHART_STEPS, (n) => `${r} .chart-bar.h-${n} { height: calc(var(--chart-max) * ${n / 100}); }`)}
 ${each(CHART_STEPS, (n) => `${r} .chart-col:has(> .chart-bar.h-${n}) { --chart-bar: calc(var(--chart-max) * ${n / 100}); }`)}
+/* 目標の線（p.chart-target・h-N で棒と同じ尺度の高さ）。軸の上の行（1 行目）を囲みにした絶対配置で、行の幅いっぱいに
+   下罫を引き、字は右の余白（列の外）に線の上に置く（列の上に置くと、目標に近い棒の値と重なった）。線は棒の列を押し広げない
+   （格子の列を取らない）。列を線より後ろの重なりにして、線は棒の奥に引く（pptx でも先に置いた線の上に棒が重なるので、
+   目標を超えた棒の中で線が見えるかどうかが画面と pptx で揃う）。線が値を横切るときは、値を置き場所の地の色で抜く。 */
+${r} .chart:has(> .chart-target) { position: relative; padding-right: ${CHART_TARGET_GUTTER}px; }
+/* 線は行の高さに数えられない（絶対配置）ので、どの棒も目標に届かないと、線と字が行の上へはみ出して前の見出しに重なる。
+   各列の軸の上の行に、目標の高さに値 1 つ分（字と棒との間）を足した高さの空の箱を置いて、その高さを必ず取る。
+   棒の高さ（--chart-max）は列の中で決まる長さ（本文の最後のグラフでは、グラフを囲みにした cqh）なので、グラフの段では
+   なく列の中で測る。 */
+${each(CHART_STEPS, (n) => `${r} .chart:has(> .chart-target.h-${n}) { --chart-target: ${n / 100}; }`)}
+${r} .chart:has(> .chart-target) > .chart-col::before {
+  content: ""; grid-row: 1; grid-column: 1; height: calc(var(--chart-max) * var(--chart-target, 0.5) + ${CHART_TARGET_ROOM}px);
+}
+${r} .chart > .chart-target {
+  position: absolute; grid-row: 1 / 2; left: 0; right: 0; bottom: calc(var(--chart-max) / 2); margin: 0; padding: 0 0 4px;
+  border-bottom: 2px solid var(--slide-heading); font-size: 15px; font-weight: 700; line-height: 1.3; text-align: right;
+  color: var(--slide-heading); white-space: nowrap;
+}
+${each(CHART_STEPS, (n) => `${r} .chart > .chart-target.h-${n} { bottom: calc(var(--chart-max) * ${n / 100} - 1px); }`)}
+${r} .chart:has(> .chart-target) > .chart-col { position: relative; }
+${r} .chart:has(> .chart-target) > .chart-col > .chart-value { padding: 0 4px; background: var(--chart-ground, var(--figure-ground)); }
+${r} :is(.card:where(:not(.card-accent)), .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)) {
+  --chart-ground: var(--slide-surface);
+}
+${r} :is(.card-accent, .layout-split > .panel) .chart { --chart-ground: var(--slide-panel); }
 /* 折れ線（連続的な推移）。列の組み方は縦棒と同じで、棒の代わりに点（line-dot）を値の高さに置く。
    点は列の幅いっぱい・高さ 0 の要素で、その中央に円（::after）を描き、次の列の点までの線分（::before）を
    引く。高さはクラス（h-N）から列の変数に写し、前後の列の高さは隣の列のクラスから読む（style を書かせない）。
@@ -1148,7 +1177,17 @@ ${r} .layout-content > .lead ~ .chart${bodyLast}${textAbove} {
 /* 棒が 2 本の縦棒は、列を狭めて中央に寄せる（幅いっぱいに 2 等分すると、2 本の棒が両端に離れて立った）。
    棒の太さは変えない（3 本以上のグラフと並べても太さがそろう）。段組みの中など本文の直下でないものは、
    もともと列が狭いので変えない。 */
-${r} .layout-content > .chart:not(:has(> :nth-child(3))) { grid-auto-columns: minmax(0, ${CHART_PAIR_COL}px); justify-content: center; }
+${r} .layout-content > .chart:not(:has(> :nth-child(3 of .chart-col))) { grid-auto-columns: minmax(0, ${CHART_PAIR_COL}px); justify-content: center; }
+/* 目標の線のある 2 本（1 本も）は、グラフを列と右の余白の幅にして中央に置く（幅いっぱいのままだと、中央に寄せた 2 本から
+   離れた左端まで線が伸びる）。左にも右の余白と同じ幅を空け、棒の組をスライドの中央に置く。幅は中身から決めずに
+   与える（本文の最後のグラフは大きさを中身から決めない囲み（container-type: size）なので、中身に合わせると潰れる）。 */
+${r} .layout-content > .chart:has(> .chart-target):not(:has(> :nth-child(3 of .chart-col))) {
+  align-self: center; width: ${2 * CHART_PAIR_COL + CHART_TARGET_GUTTER}px; max-width: calc(100% - ${CHART_TARGET_GUTTER}px);
+  margin-left: ${CHART_TARGET_GUTTER}px;
+}
+${r} .layout-content > .chart:has(> .chart-target):not(:has(> :nth-child(2 of .chart-col))) {
+  width: ${CHART_PAIR_COL + CHART_TARGET_GUTTER}px;
+}
 /* 構成比（ドーナツ）。各項目は凡例の 1 行（色見本・項目名・値）で、項目の中の片（donut-slice）を左の円に
    重ねて描く。片は円と同じ大きさの輪で、始まりの位置（at-N・前の片の割合の合計）から割合（p-N）の分だけを
    塗る（どちらも 1% 刻み）。強調する項目はアクセント色、そうでない項目は灰色で、並びの順に一段ずつ淡くする

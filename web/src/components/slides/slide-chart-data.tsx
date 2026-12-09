@@ -26,7 +26,7 @@ import {
   parseFigureValue,
   percentTotal,
   sameChart,
-  sizesFor,
+  scaleChart,
 } from "@/lib/slides/chart-data";
 import { cn } from "@/lib/utils";
 
@@ -86,9 +86,10 @@ export function ChartDataDialog({
   });
 
   const filled = rows.filter((r) => !isBlank(r));
-  const bars = base ? sizesFor(base.kind, filled.map((r) => r.value.trim())) : null;
+  // 縦棒に目標の線があれば、反映したときと同じく、棒と目標のうち最大を 100 にした尺度で見本を描く。
+  const bars = base ? scaleChart(base.kind, filled.map((r) => r.value.trim()), base.target).bars : null;
   const trimmed = rows.map((r) => ({ ...r, label: r.label.trim(), value: r.value.trim() }));
-  const changed = base !== null && !sameChart(base, { kind: base.kind, rows: trimmed });
+  const changed = base !== null && !sameChart(base, { ...base, rows: trimmed });
   // 開いてからグラフが他で変わった（共同編集で直された・選択が外れた）。古い表では反映しない。
   const stale = base !== null && !sameChart(base, data);
   const full = rows.length >= CHART_ROWS_MAX;
