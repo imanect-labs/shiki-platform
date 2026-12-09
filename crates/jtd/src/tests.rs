@@ -9,7 +9,7 @@ use std::io::{Cursor, Write};
 
 use super::{JtdError, JtdFile, JtdFormat, JtdLimitKind, JtdLimits};
 
-/// `DocumentText` の先頭 8 バイト（一太郎 8〜13 系の本文ストリーム）。
+/// `DocumentText` の先頭 8 バイト（一太郎 8 以降の本文ストリーム）。
 const DOCUMENT_TEXT_MAGIC: &[u8; 8] = b"SsmgV.01";
 /// テキストランの開始マーカー。これ以降の UTF-16BE が本文になる。
 const TEXT_RUN_MARKER: u16 = 0x001f;

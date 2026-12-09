@@ -49,7 +49,7 @@ use rjtd_core::document_text::{
 pub use error::{JtdError, JtdLimitKind};
 pub use limits::JtdLimits;
 
-/// CFB（OLE 複合文書）のシグネチャ。一太郎 8〜13 系はこの容れ物を使う。
+/// CFB（OLE 複合文書）のシグネチャ。一太郎 8 以降はこの容れ物を使う。
 const CFB_MAGIC: &[u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
 
 /// 認識した JTD の系統。
