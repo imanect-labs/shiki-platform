@@ -3739,6 +3739,8 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
     // flex の項目の直下の文字（目次）と、SVG の中の文字。
     '<section class="layout-content"><h2>目次</h2><ol class="agenda"><li><span class="agenda-num">01</span>第4四半期の振り返り</li><li><span class="agenda-num">02</span>来期の計画</li></ol></section>',
     '<section class="layout-content"><h2>図</h2><svg width="400" height="100" viewBox="0 0 400 100"><text x="0" y="20">第1四半期</text><rect x="0" y="40" width="100" height="20"></rect></svg><p>図の後の文</p></section>',
+    // 期間の語と数字、括弧で囲んだ番号の並び。日付の「年」・熟語の「前年」は包まない。
+    '<section class="layout-content"><h2>費用</h2><p>移行後の運用費は年800万円下がり、点検は週2回に減ります。対策(1)(2)の予算を2026年4月に申請し、前年700万円の枠を使います。保守は月額120万円で、3か月2回の点検と(3)の手順は変えません。</p></section>',
   ]);
   const id = new URL(page.url()).pathname.split("/").pop();
   const thumb = (n: number) =>
@@ -3800,6 +3802,16 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
   }
   // 熟語の後ろの字（合計の「計」）は接頭語とみなさず包まない（包むと「合｜計2.4億円」と熟語の途中で割れうる）。
   await expect(thumb(0).locator(".slide-nobr", { hasText: "計2.4" })).toHaveCount(0);
+  // 期間の語（年・週）と数字、括弧で囲んだ番号の並びも包む。日付の「年」と熟語の「前年」は包まない。
+  await expect(thumb(4).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 日付の「2026年4」・熟語の「前年700」「3か月2」・1 つだけの「(3)」は包まない。
+  await expect(thumb(4).locator(".slide-nobr")).toHaveText(["年800", "週2", "(1)(2)", "月額120"]);
+  for (const text of ["年800", "週2", "(1)(2)"]) {
+    const nowrap = await thumb(4)
+      .locator(".slide-nobr", { hasText: text })
+      .evaluate((el) => getComputedStyle(el).whiteSpace);
+    expect(nowrap, text).toBe("nowrap");
+  }
   // 目次の項目（flex）の直下の文字は 1 つの項目のまま（「第4」と続きの文字のあいだに項目の gap が入らない）。
   const widest = await thumb(2)
     .locator(".agenda > li")
