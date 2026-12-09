@@ -1586,6 +1586,59 @@ test("比較表の accent の行は行全体を淡い地と太字で強調し、
   expect(heroCells.filter((p) => /<a:alpha val="\d+"\/>/.test(p))).toHaveLength(3);
 });
 
+test("表の見出しの行は下の罫にそろえ、折り返した見出しと 1 行の見出しの下端がそろう（thead の無い表の先頭の見出しの行も・pptx でも下にそろう）", async ({
+  page,
+}) => {
+  const head =
+    '<tr><th>案</th><th class="num">投資額（億円）</th><th class="num">年間削減額の見込み（万円）</th>' +
+    '<th class="num">工期（月）</th><th>補助金</th></tr>';
+  const rows =
+    '<tr><td>A 冷凍機更新</td><td class="num">2.4</td><td class="num">6,200</td><td class="num">6</td><td>1/3</td></tr>' +
+    '<tr><td>B 屋根置き太陽光</td><td class="num">1.9</td><td class="num">3,800</td><td class="num">4</td><td>なし</td></tr>';
+  await openDeck(page, "table-head", [
+    `<section class="layout-content"><h2>案の比較 1</h2><table><thead>${head}</thead><tbody>${rows}</tbody></table></section>`,
+    // thead の無い表（先頭の行がすべて th）。残りの高さへ広げる表でも、文を続けて広げない表でも同じ。
+    `<section class="layout-content"><h2>案の比較 2</h2><table>${head}${rows}</table></section>`,
+    `<section class="layout-content"><h2>案の比較 3</h2><table>${head}${rows}</table><p>補足の文。</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const look = () =>
+    canvas.locator("table").evaluate((table) => {
+      const heads = [...table.querySelector("tr")!.children].map((th) => {
+        const range = document.createRange();
+        range.selectNodeContents(th);
+        const rects = [...range.getClientRects()];
+        return { lines: new Set(rects.map((r) => Math.round(r.top))).size, bottom: Math.max(...rects.map((r) => r.bottom)) };
+      });
+      const rule = table.querySelector("th")!.getBoundingClientRect().bottom;
+      const body = [...table.querySelectorAll("td")].map((td) => getComputedStyle(td).verticalAlign);
+      return { heads, rule, body };
+    });
+  for (let i = 0; i < 3; i++) {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(i).click();
+    // 前のスライドの表と取り違えないよう、見出しで切り替わりを待つ。
+    await expect(canvas.locator("h2")).toHaveText(`案の比較 ${i + 1}`, { timeout: 20_000 });
+    await expect(canvas.locator("tr")).toHaveCount(3);
+    const got = await look();
+    // 長い見出しだけが折り返し、ほかの 1 行の見出しはその下端（罫の上）にそろう。本文のセルは下にそろえない（従来どおり）。
+    expect(got.heads[2].lines).toBeGreaterThanOrEqual(2);
+    for (const h of got.heads) {
+      expect(Math.abs(h.bottom - got.heads[2].bottom)).toBeLessThanOrEqual(1);
+      expect(got.rule - h.bottom).toBeLessThanOrEqual(20);
+    }
+    for (const v of got.body) expect(v).not.toBe("bottom");
+  }
+  // pptx: 見出しの行のセルは下にそろえ、本文の行のセルは下にそろえない。
+  const xmls = await exportSlideXmls(page);
+  expect(xmls).toHaveLength(3);
+  for (const xml of xmls) {
+    const cells = xml.match(/<a:tcPr\b[^>]*>/g) ?? [];
+    expect(cells).toHaveLength(15);
+    for (const tcPr of cells.slice(0, 5)) expect(tcPr).toContain('anchor="b"');
+    for (const tcPr of cells.slice(5)) expect(tcPr).not.toContain('anchor="b"');
+  }
+});
+
 test("左右分割・メッセージ・引用・締めの短い文は字を大きくし、長い文ほど従来の大きさに戻す（編集・閲覧・pptx で同じ大きさ）", async ({ page }) => {
   const split = (items: string[], tail = "") =>
     `<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><ul>${items.map((x) => `<li>${x}</li>`).join("")}</ul>${tail}</div></section>`;

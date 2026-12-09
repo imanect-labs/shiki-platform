@@ -645,7 +645,7 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
             { type: "none" },
           ],
           margin: pad as [number, number, number, number],
-          valign: cs.verticalAlign === "middle" ? "middle" : "top",
+          valign: cs.verticalAlign === "middle" || cs.verticalAlign === "bottom" ? cs.verticalAlign : "top",
           ...paragraphOptions(cell),
         },
       });
