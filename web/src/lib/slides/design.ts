@@ -531,7 +531,7 @@ ${r} p { margin: 0 0 10px; }
    最後の行を長くするために文節の途中（「問い｜合わせ」）で折ってしまう。
    リード文と箇条は行の長さをそろえ、最後の行に文節が 1 つだけ残らないようにする（balance は文節の区切りを守り、行の数も
    増やさないので fit.ts の見積もりは変わらない）。箇条は 2 行に折れるものが多く、「〜すること」の「こと」だけが次の行に
-   残っていた。 */
+   残っていた。ただし見出しの下のリード文だけは pretty にする（理由と確かめたことは下の .layout-content > h2 + .lead）。 */
 ${r} .lead { text-wrap: balance; }
 ${r} ul, ${r} ol { margin: 0 0 10px; padding-left: 1.3em; }
 ${r} li { margin: 0 0 6px; padding-left: 0.2em; text-wrap: balance; }
@@ -619,6 +619,12 @@ ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 ${r} .layout-content > h2 { margin-bottom: 32px; }
 /* 見出しの直後の導入文は見出しを補う地の文として本文の色で置き、本文との間を空ける（淡い色では注記に見えた）。 */
 ${r} .layout-content > h2 + .lead { margin: -12px 0 32px; max-width: 62em; color: var(--slide-fg); font-size: 18px; line-height: 1.8; }
+/* 見出しの下のリード文は行いっぱいに折り、最後の行だけを整える（pretty）。balance では 2 行に折れると 1 行目が本文の幅の
+   5〜6 割で終わり、1 行で収まるリード文と幅がそろわず、文の途中で不自然に改行されたように見えた。本文の幅いっぱいの
+   リード文では pretty も文節の区切りで折り、行の数も変えない（実 LLM のデッキのリード文 720 本・2 行以上は 298 本で、
+   文節の途中で折れたものも行の数が変わったものも無かった。「問い｜合わせ」は狭い段の本文で起きていた）。pretty を
+   解さない表示では上の balance のまま。 */
+${r} .layout-content > h2 + .lead { text-wrap: pretty; }
 /* 段落や箇条の後に続く小見出しは、前の項目との間を空けて項目の区切りを示す。 */
 ${r} :is(p, ul, ol) + :is(h3, h4) { margin-top: 24px; }
 /* 見出しの上のラベルは見出しの位置を動かさない（ラベルの有無で見出しが上下しない）。 */
