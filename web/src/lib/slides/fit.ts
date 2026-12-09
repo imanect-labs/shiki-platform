@@ -31,6 +31,14 @@ const ROW_STEP_TITLE = [22, 22, 24] as const;
 const ROW_STEP_TEXT = [16, 16, 18] as const;
 /// 本文の最後か結論の帯の前に置いた短い表（本文の行が 6 行まで）の字の大きさ。0 段は既定（design.ts の table）の 16px。
 const TABLE_FONT = [16, 18, 20] as const;
+/// 本文が箇条 1 つだけ（後ろに結論の帯 1 つまで）の本文スライドの、箇条の字の大きさ。0 段は既定（18px）。
+/// 2〜3 項目の短い箇条が 18px のまま上に寄り、スライドの下半分が空いていた。2 段は 3 項目までで、結論の帯が続かないときに
+/// 限る（4〜5 項目を大きくすると詰まった重い面になり、帯の 18px の太字より箇条が大きいと結論が弱く見える）。
+const LIST_BODY = [18, 22, 24] as const;
+/// 段ごとの箇条の項目の間（px）。字を上げて 2 行に折れた項目の切れ目が、行の間に埋もれないように広げる。
+const LIST_GAP = [6, 12, 14] as const;
+const LIST_LARGE_MAX = 3;
+const LIST_MAX = 5;
 /// 残りの高さへ広げる短い表の、本文の行の数ごとの高さの上限（px）。行の数がその値以下の表に当てる（design.ts の表の規則と共有する）。
 export const TABLE_FILL_CAP: readonly (readonly [rows: number, cap: number])[] = [
   [2, 220],
@@ -559,7 +567,30 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   });
 }
 
-/// 本文スライドの段組・手順を箱にしてよいか（短い表は字を大きくしてよいか）。
+/// 本文スライドの、本文が素の箇条 1 つだけ（後ろは注記と結論の帯 1 つまで）のとき、箇条の字を上げる段。
+/// 見出し・導入文・箇条・帯を見積もり、上げても下端に収まるときだけ上げる。目次などクラスの付いた箇条は
+/// 自前の字の大きさを持つので上げない。
+function contentListFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
+  const rest = kids.slice(head.next);
+  const [list, band] = rest;
+  if (!list || (list.tagName !== "UL" && list.tagName !== "OL") || list.getAttribute("class") || rest.length > 2) return 0;
+  if (band && (!band.classList.contains("takeaway") || !bandAfter(list, band))) return 0;
+  const items = list.children.length;
+  if (items < 1 || items > LIST_MAX) return 0;
+  // 帯の上の間は、箇条では 48px（takeawayHeight は手順の 32px で見積もる）。
+  const takeaway = band ? takeawayHeight(band) : 0;
+  if (takeaway === null) return 0;
+  const after = band ? takeaway + 16 : 0;
+  return largest(contentLimit(section), (level) => {
+    if (level === 2 && (items > LIST_LARGE_MAX || band)) return null;
+    const h = bodyHeight([list], CONTENT_WIDTH, LIST_BODY[level]);
+    // 長い片仮名の語などで折り返しを少なく見積もっても帯の上の間が縮まないよう、上げた字の 1 行分を余らせる。
+    const spare = LIST_BODY[level] * 1.8;
+    return h === null ? null : head.h + h + items * (LIST_GAP[level] - LIST_GAP[0]) + spare + after;
+  });
+}
+
+/// 本文スライドの段組・手順を箱にしてよいか（短い表・箇条は字を大きくしてよいか）。
 function contentFit(section: Element): SlideFit {
   const kids = Array.from(section.children).filter((c) => !isFootnote(c));
   if (!kids.every(plainStyle)) return 0;
@@ -569,7 +600,8 @@ function contentFit(section: Element): SlideFit {
     contentColsFit(section, kids, head) ||
     contentRowStepsFit(section, kids, head) ||
     contentColumnStepsFit(section, kids, head) ||
-    contentTableFit(section, kids, head)
+    contentTableFit(section, kids, head) ||
+    contentListFit(section, kids, head)
   );
 }
 
@@ -720,6 +752,10 @@ export function fitAttr(fit: SlideFit): string {
 /// 段ごとの字の大きさ（slideCss の root に data-fit・data-stat が付いたときだけ効く）。data-fit の段が付くのは、見積もった段の
 /// 中身が素の段落・箇条・小見出しだけのときなので、段落はクラスで選り分けない（エディタはなぞった要素に
 /// 一時的なクラスを付け、外した後も空の class 属性が残る。`:not([class])` ではそこで大きさが戻った）。
+/// クラスの無い箇条（空の class 属性と、エディタがなぞった・選んだ要素に一時的に付ける gjs- のクラスだけのものを含む）。
+/// 目次・手順などクラスの付いた箇条（エディタが選ぶと "steps gjs-selected" になる）は除く。
+const PLAIN_LIST = ':not([class]:not([class=""]):not([class^="gjs-"]))';
+
 export function fitCss(r: string): string {
   // 数値のカードの数値を縮める段（statFit）。
   const stat = STAT_CQI.slice(1)
@@ -735,7 +771,9 @@ ${r}[data-fit="${level}"] :is(.layout-message, .layout-center) .statement { font
 ${r}[data-fit="${level}"] .layout-message > .cols > :not(.grow) > :is(ul, ol, p:not(.small)) { font-size: ${MESSAGE_BODY[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > blockquote { font-size: ${QUOTE[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > .quote-by { font-size: ${QUOTE_BY[level]}px; }
-${r}[data-fit="${level}"] .layout-content > table { font-size: ${TABLE_FONT[level]}px; }`,
+${r}[data-fit="${level}"] .layout-content > table { font-size: ${TABLE_FONT[level]}px; }
+${r}[data-fit="${level}"] .layout-content > :is(ul, ol)${PLAIN_LIST} { font-size: ${LIST_BODY[level]}px; }
+${r}[data-fit="${level}"] .layout-content > :is(ul, ol)${PLAIN_LIST} > li { margin-bottom: ${LIST_GAP[level]}px; }`,
     )
     .join("") +
     // 箱にした見出し付きの段組は 2 段だけ字を上げる（1 段は箱にするだけ）。添え書きは小さいまま。

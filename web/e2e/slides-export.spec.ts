@@ -1206,6 +1206,110 @@ test("短い表の字を上げても結論の帯は下の余白の内側に収�
   expect((await around(".cols")).gap).toBeGreaterThanOrEqual(47);
 });
 
+test("本文が短い箇条だけのスライドは箇条の字を上げ（3 項目まで・帯なしは二段、5 項目までは一段）、長い箇条・文の続く箇条は従来の大きさのまま（pptx も同じ大きさ）", async ({ page }) => {
+  const long =
+    "<li>既存の上位 50 社に担当を専任で付け、追加発注の提案を四半期ごとに行い、提案の結果を営業会議で共有して次の提案に生かす</li>" +
+    "<li>展示会で受け取った名刺を 3 日以内に電話でフォローし、商談化率を上げ、フォローの結果を顧客管理の記録に残して担当を引き継ぐ</li>" +
+    "<li>Web の問い合わせ窓口を一本化し、返信を当日中にそろえ、よくある質問を毎月見直して答えを窓口の担当全員で同じにする</li>" +
+    "<li>失注した案件の理由を毎月集計し、価格と納期の条件を見直し、見直した条件を次の四半期の提案から当てて効果を確かめる</li>" +
+    "<li>代理店経由の販売の条件を見直し、利益率の低い取引を減らし、直販に切り替える顧客を選んで担当を付け、移行の計画を作る</li>";
+  // 長い片仮名の語・欧文の続く項目は、折り返しを少なく見積もりやすい。
+  const kana =
+    "<li>インフラストラクチャー担当を専任で付け、マーケティングオートメーションデータウェアハウスの移行問い合わせ窓口を一本化しAPI Gateway</li>" +
+    "<li>展示会の名刺を四半期ごとに行うコミュニケーションプラットフォームコミュニケーションプラットフォームAPI Gateway</li>" +
+    "<li>マーケティングオートメーション3 億 5,000 万円マーケティングオートメーションインフラストラクチャー四半期ごとに行うコミュニケーションプラットフォーム既存の上位顧客にKPI を 120% に3 億 5,000 万円</li>";
+  await openDeck(page, "list-fit", [
+    `<section class="layout-content"><h2>ご承認ください</h2><p class="lead">2 件の承認をお願いします。</p><ul><li>設備の投資 3 億円</li><li>保守の契約を 1 年</li></ul><p class="takeaway">2 件の承認をお願いします。</p></section>`,
+    `<section class="layout-content"><h2>ご承認ください</h2><ul><li>設備の投資を承認する</li><li>保守の契約を延ばす</li></ul></section>`,
+    `<section class="layout-content"><h2>来期の施策</h2><ul><li>既存の上位顧客に担当を付ける</li><li>展示会の名刺を 3 日以内に追う</li><li>問い合わせの窓口を一本化する</li><li>失注の理由を毎月集計する</li></ul></section>`,
+    `<section class="layout-content"><h2>来期の施策</h2><ul><li>既存の上位顧客に担当を付ける</li><li>展示会の名刺を 3 日以内に追う</li></ul><p>箇条の後ろに続く文</p></section>`,
+    `<section class="layout-content"><h2>主力製品の販売が好調に推移している中で、来期の重点施策と体制をこう組み替える</h2><p class="lead">既存顧客の深耕を軸に、新規の入口を足します。現場の負担が少なく、初期費用を抑えられる施策から順に始め、四半期ごとに効果を見て次の施策に進みます。</p><ul>${long}</ul><p class="takeaway">専任化は 4 月から、残りの施策は上期中に順に始め、四半期ごとに効果を見て次の施策に進む。</p></section>`,
+    `<section class="layout-content"><h2>来期の施策</h2><ul>${kana}</ul><p class="footnote">出所: 営業企画部の調べ</p><p class="takeaway">失注の理由を毎月集計する</p></section>`,
+    `<section class="layout-content"><h2>来期の施策</h2><ul>${kana}</ul><p class="footnote">出所: 営業企画部の調べ</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// 箇条の字の大きさ・項目の間・帯の上の間・帯の下端・注記の上端と箇条の下端の間（720 を基準にした px）。
+  const look = () =>
+    canvas.locator("section > ul").evaluate((ul) => {
+      const s = ul.closest("section")!.getBoundingClientRect();
+      const k = s.height / 720;
+      const band = ul.ownerDocument.querySelector(".takeaway");
+      const note = ul.ownerDocument.querySelector(".footnote");
+      const items = ul.querySelectorAll("li");
+      return {
+        size: getComputedStyle(items[0]).fontSize,
+        itemGap: items.length > 1 ? (items[1].getBoundingClientRect().top - items[0].getBoundingClientRect().bottom) / k : null,
+        gap: band ? (band.getBoundingClientRect().top - ul.getBoundingClientRect().bottom) / k : null,
+        bottom: band ? (band.getBoundingClientRect().bottom - s.top) / k : null,
+        noteGap: band && note ? (note.getBoundingClientRect().top - band.getBoundingClientRect().bottom) / k : null,
+      };
+    });
+  // 結論の帯の続く 2 項目の箇条は一段（22px）まで（帯の 18px の太字より大きいと結論が弱く見える）。項目の間を広げ、
+  // 帯の上の間（箇条の下の余白 16px を含めて 48px）と下の余白は保つ。
+  await expect(canvas.getByText("設備の投資 3 億円")).toBeVisible({ timeout: 20_000 });
+  const two = await look();
+  expect(two.size).toBe("22px");
+  expect(two.itemGap).toBeGreaterThanOrEqual(11);
+  expect(two.gap).toBeGreaterThanOrEqual(47);
+  expect(two.bottom).toBeLessThanOrEqual(720 - 72);
+  // エディタが箇条をなぞった・選んだときに付ける一時的なクラス（gjs-）が付いても、字の大きさは戻らない。目次など
+  // クラスの付いた箇条は、選ばれても上げない。
+  const withClass = (cls: string) =>
+    canvas.locator("section > ul").evaluate((ul, c) => {
+      const before = ul.getAttribute("class");
+      ul.setAttribute("class", c);
+      const size = getComputedStyle(ul.querySelector("li")!).fontSize;
+      if (before === null) ul.removeAttribute("class");
+      else ul.setAttribute("class", before);
+      return size;
+    }, cls);
+  expect(await withClass("gjs-selected gjs-hovered")).toBe("22px");
+  expect(await withClass("other gjs-selected")).toBe("18px");
+  // 帯の無い 2 項目の箇条は二段（24px）に上げる。
+  await filmstrip.nth(1).click();
+  await expect(canvas.getByText("保守の契約を延ばす")).toBeVisible({ timeout: 20_000 });
+  expect((await look()).size).toBe("24px");
+  // 4 項目は一段（22px）まで（4〜5 項目を 24px にすると詰まった重い面になる）。
+  await filmstrip.nth(2).click();
+  await expect(canvas.getByText("失注の理由を毎月集計する")).toBeVisible({ timeout: 20_000 });
+  expect((await look()).size).toBe("22px");
+  // 箇条の後ろに文が続くと、本文が箇条だけではないので上げない。
+  await filmstrip.nth(3).click();
+  await expect(canvas.getByText("箇条の後ろに続く文")).toBeVisible({ timeout: 20_000 });
+  expect((await look()).size).toBe("18px");
+  // 一段上げると下の余白に届く長い箇条は従来の大きさのまま。帯は下の余白の内側に収まる。
+  await filmstrip.nth(4).click();
+  await expect(canvas.getByText(/代理店経由の販売の条件/)).toBeVisible({ timeout: 20_000 });
+  const longer = await look();
+  expect(longer.size).toBe("18px");
+  expect(longer.bottom).toBeLessThanOrEqual(720 - 72);
+  // 長い片仮名の語の箇条と注記があっても、帯の上の間は縮まず、帯は注記に重ならない。
+  await filmstrip.nth(5).click();
+  await expect(canvas.getByText(/展示会の名刺を四半期ごとに/)).toBeVisible({ timeout: 20_000 });
+  const kanaLook = await look();
+  expect(kanaLook.gap).toBeGreaterThanOrEqual(47);
+  expect(kanaLook.noteGap).toBeGreaterThan(0);
+  // 帯が無く字を上げても、箇条の下端は注記に届かない。
+  await filmstrip.nth(6).click();
+  await expect(canvas.locator("section > .footnote")).toBeVisible({ timeout: 20_000 });
+  const clear = await canvas.locator("section > ul").evaluate((ul) => {
+    const k = ul.closest("section")!.getBoundingClientRect().height / 720;
+    const note = ul.ownerDocument.querySelector(".footnote")!.getBoundingClientRect();
+    return (note.top - ul.getBoundingClientRect().bottom) / k;
+  });
+  expect(clear).toBeGreaterThanOrEqual(8);
+
+  // pptx も同じ大きさ（24px = 18pt、22px = 16.5pt、18px = 13.5pt）で写る。
+  const xmls = await exportSlideXmls(page);
+  const size = (xml: string, text: string) =>
+    Number(new RegExp(`<a:rPr[^>]*\\bsz="(\\d+)"[^>]*>(?:(?!</a:r>).)*?<a:t>${text}`, "s").exec(xml)?.[1]);
+  expect(size(xmls[0], "設備の投資")).toBe(1650);
+  expect(size(xmls[1], "設備の投資を")).toBe(1800);
+  expect(size(xmls[2], "既存の上位顧客")).toBe(1650);
+  expect(size(xmls[4], "既存の上位 50 社")).toBe(1350);
+});
+
 test("合計の行が年度の列をまたぐ短い表は、年度の列を等分して字を上げ、2 行の表は行を広げすぎない", async ({ page }) => {
   const head = '<table><thead><tr><th>項目</th><th class="num">1年目</th><th class="num">2年目</th><th class="num">3年目</th></tr></thead><tbody>';
   const year = (name: string, a: string, b: string, c: string) =>
