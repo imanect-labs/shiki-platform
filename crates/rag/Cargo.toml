@@ -71,7 +71,7 @@ shiki-data.workspace = true
 # shiki-authz/storage/jobq は lib 名 `authz`/`storage`/`jobq` で参照するため
 # cargo-machete が誤検出する（実際は使用中）。
 [package.metadata.cargo-machete]
-ignored = ["shiki-authz", "shiki-storage", "shiki-jobq", "shiki-data", "shiki-textenc"]
+ignored = ["shiki-authz", "shiki-storage", "shiki-jobq", "shiki-data", "shiki-textenc", "shiki-jtd"]
 
 [lints]
 workspace = true

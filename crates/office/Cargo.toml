@@ -56,9 +56,9 @@ tracing-subscriber.workspace = true
 # jtd_convert_it: 変換結果の docx（zip）の中を見る。
 zip.workspace = true
 
-# lib 名 authz/storage で参照するため machete（名前一致）が誤検出する。
+# lib 名 authz/storage/jtd で参照するため machete（名前一致）が誤検出する。
 [package.metadata.cargo-machete]
-ignored = ["shiki-authz", "shiki-storage"]
+ignored = ["shiki-authz", "shiki-storage", "shiki-jtd"]
 
 [lints]
 workspace = true
