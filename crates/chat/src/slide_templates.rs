@@ -172,21 +172,25 @@ pub const COMPONENT_CLASSES: &[(&str, &str)] = &[
     ),
     (
         "dim",
-        "chart-col・line-col・hbar・donut-item・milestone・gantt-bar に付けて強調しない（比較の基準・過去の値・その他の内訳・済んだ節目。折れ線では点が白抜き、構成比では片が灰色の濃淡になる）",
+        "chart-col・line-col・hbar・donut-item・milestone・gantt-bar に付けて強調しない（比較の基準・過去の値・その他の内訳・済んだ節目・工程表の繁忙期。折れ線では点が白抜き、構成比では片が灰色の濃淡になる）",
     ),
     (
         "gantt",
         "工程表（期間を 12 列までに割った列に棒を置く。最も右で終わるセルが右端になる）。div.gantt-row を並べる",
     ),
-    ("gantt-row", "工程表の 1 行（p.gantt-label と p.gantt-bar）"),
+    ("gantt-row", "工程表の 1 行（p.gantt-label と p.gantt-bar。期限の行は p.gantt-mark）"),
     (
         "gantt-scale",
-        "gantt-row に併記する目盛りの行（空の p.gantt-label と、from/span 付きの p で時期。4〜6月・Q1 など）",
+        "gantt-row に併記する目盛りの行（空の p.gantt-label と、from/span 付きの p で時期。4〜6月・Q1 など）。年をまたぐ期間は、その上に年の目盛りの行をもう 1 つ置く",
     ),
     ("gantt-label", "工程名"),
     (
         "gantt-bar",
         "工程の棒（from-N・span-N で位置と長さ。中は期間など 8 字以内）",
+    ),
+(
+        "gantt-mark",
+        "期限の印（from-N・span-N のセルの右端に菱形を置き、その左に何の期限か 6 字までと時期を書く）。gantt-label が「期限」の gantt-row に置き、期限どうしは 3 列以上離す",
     ),
     ("num", "表の数値の列（th・td に付けて右揃え）"),
     ("total", "表の合計行（tr に付ける）"),
@@ -294,7 +298,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "工程表",
-        r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-1">4月</p><p class="from-2 span-1">5月</p><p class="from-3 span-1">6月</p><p class="from-4 span-1">7月</p><p class="from-5 span-1">8月</p><p class="from-6 span-1">9月</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-2">4〜5月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-3 span-2">6〜7月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-5 span-2">8〜9月</p></div></div></section>"#,
+        r#"<section class="layout-content"><h2>6カ月で全拠点へ広げる</h2><div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-1">4月</p><p class="from-2 span-1">5月</p><p class="from-3 span-1">6月</p><p class="from-4 span-1">7月</p><p class="from-5 span-1">8月</p><p class="from-6 span-1">9月</p></div><div class="gantt-row"><p class="gantt-label">設計</p><p class="gantt-bar from-1 span-2">4〜5月</p></div><div class="gantt-row"><p class="gantt-label">試行</p><p class="gantt-bar from-3 span-2">6〜7月</p></div><div class="gantt-row"><p class="gantt-label">展開</p><p class="gantt-bar from-5 span-2">8〜9月</p></div><div class="gantt-row"><p class="gantt-label">期限</p><p class="gantt-mark from-1 span-2">設計の承認 5月末</p><p class="gantt-mark from-3 span-4">全拠点で稼働 9月末</p></div></div></section>"#,
     ),
     (
         "内訳表",
@@ -373,7 +377,7 @@ pub fn design_guidance() -> &'static str {
              棒と折れ線の点（h-/w-）で表すのは 0 から測った量（件数・金額・人数・時間・割合など）だけにし、1 つのグラフの値は同じ単位でそろえる（単位の違う値は表で示す）。\
              値が 0 の項目には h-/w- を付けられない（付けないと半分の長さに描かれる）ので 0 を含む系列は表にし、丸めて 0 になる小さな値は h-1・w-1 にする。\
              項目ごとの増減（前年比・増減率）を見せるときは table にし、前期・今期の量が分かれば増減率の列の前に並べる（数値の列は th・td に num）。計画に対する実績を見せる表も、計画と実績の量が分かれば、計画・実績・差（実績−計画）の列を計画比（達成率）の列の前に並べる（列が 5 を超えるなら差の列を省く）。\
-             gantt は期間全体を 12 列以内に割り振り（半年なら 1カ月 = 1 列で 6 列、1 年なら 1カ月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で期間の終わりまで埋める（最も右で終わるセルが図の右端になる）。目盛りの列はどれも同じ長さの期間にし（月の列の間に 2カ月をまとめた列を混ぜない。棒の無い期間も 1 列書く）、時期（4〜6月・Q1。開始時期が決まっていなければ 1〜3カ月目）を短く書き、工程や段階の名前は書かない（工程名は gantt-label に書く）。どの棒も始まりと終わりを目盛りのセルの区切りにそろえる（11月に始まる棒があるなら、目盛りを 10〜12月のようにまとめず 10月・11月・12月と 1 列ずつ書く。そうすると 12 列を超えるなら目盛りはまとめたままにし、棒の時期は棒の字に書く）。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\
+             gantt は期間全体を 12 列以内に割り振り（半年なら 1カ月 = 1 列で 6 列、1 年なら 1カ月 = 1 列、3 年なら 1 四半期 = 1 列）、目盛りの行（gantt-scale）も同じ from/span で期間の終わりまで埋める（最も右で終わるセルが図の右端になる）。目盛りの列はどれも同じ長さの期間にし（月の列の間に 2カ月をまとめた列を混ぜない。棒の無い期間も 1 列書く）、時期（4〜6月・Q1。開始時期が決まっていなければ 1〜3カ月目）を短く書き、工程や段階の名前は書かない（工程名は gantt-label に書く）。どの棒も始まりと終わりを目盛りのセルの区切りにそろえる（11月に始まる棒があるなら、目盛りを 10〜12月のようにまとめず 10月・11月・12月と 1 列ずつ書く。そうすると 12 列を超えるなら目盛りはまとめたままにし、棒の時期は棒の字に書く）。期間が年をまたぐなら、時期の目盛りの上に年の目盛り（もう 1 つの gantt-scale の行。from/span でその年の列を覆い、2026年・2027年のように書く）を置く。依頼に期限（〜月末までに終える・稼働日）があれば、gantt の最後に gantt-label が「期限」の行を置き、gantt-mark を期限の月で終わるセルに置いて（from は前の期限の次の列から。列が四半期なら期限の月を含む列）何の期限か（6 字まで）と時期を書く（期限を帯の字だけに書かない。期限どうしは 3 列以上離し、近い期限は 1 つにまとめるか帯の字に書く）。工程に影響する期間（繁忙期など）は gantt-bar に dim を付けた行にする。期限・繁忙期の行を含めて gantt の行（目盛りの行は数えない）は 5 つまで、年の目盛りを置くときは 4 つまでにする。total の行は表の最後に置き、その下に行を足さない（回収期間などは見出しか takeaway で言う）。内訳は合計を含めて 6 行以内にまとめる。1 スライド 1 メッセージ・見出しは\
              結論を 1 文・30 字以内で書く。箇条書きは 5 点以内・各 1〜2 行、カードは 2〜4 枚、表は 6 行×5 列\
              以内で 1 列目を行の見出し（項目名）にする。1 列目（行の見出し）を除き、金額・比率・件数・期間のように数値を並べた列は、見出しの th と各行の td のすべてに num を付ける（1 列でも付け忘れると、その列だけ左に寄り、隣の数値の列から離れて読みにくい）。【分量】スライドは 1280×720 で、はみ出した分は切れる。\
              見出しと lead の下に置く部品の段は 1 つにする（カードの行の下に見出し帯の段や表を重ねない。載り切らなければスライドを分ける）。\

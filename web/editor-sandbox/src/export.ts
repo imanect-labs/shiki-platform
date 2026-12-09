@@ -677,6 +677,24 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
   ctx.report.tables += 1;
 }
 
+/// 工程表の期限（gantt-mark）の菱形。::after の絶対配置（right・top・margin-top）を要素の矩形に当てて図形にする。
+function addGanttMark(el: HTMLElement, ctx: Ctx) {
+  const cs = getComputedStyle(el, "::after");
+  const fill = parseColor(cs.backgroundColor);
+  const w = parseFloat(cs.width) || 0;
+  const h = parseFloat(cs.height) || 0;
+  if (!fill || w <= 0 || h <= 0) return;
+  const r = rectOf(el, ctx.stage);
+  const x = r.x + r.w - (parseFloat(cs.right) || 0) - w;
+  const y = r.y + (parseFloat(cs.top) || 0) + (parseFloat(cs.marginTop) || 0);
+  ctx.slide.addShape(ctx.pptx.ShapeType.diamond, {
+    ...box({ x, y, w, h }),
+    fill: { color: fill.hex, transparency: fill.transparency },
+    line: { type: "none" },
+  });
+  ctx.report.shapes += 1;
+}
+
 /// object-fit: contain で描かれた画像の実際の矩形（要素の箱の中で縦横比を保って中央に収まる）。
 /// 箱のまま貼ると、箱と縦横比の違う画像が pptx で引き伸ばされる。
 function containedRect(el: HTMLImageElement, r: { x: number; y: number; w: number; h: number }) {
@@ -903,6 +921,13 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   }
   // 線・点・輪を疑似要素で描く図は、それだけを画像にし、文字は続けて要素をたどって写す。
   const drawn = el.classList;
+  if (drawn.contains("gantt-mark")) {
+    // 工程表の期限の菱形は疑似要素なので、同じ位置・色の菱形の図形にし、字はテキストとして写す
+    // （画像にすると PowerPoint で色を変えられず、書き出しの報告にも画像として数えられる）。
+    addGanttMark(el, ctx);
+    if (hasText(el)) addTextBlock(el, ctx);
+    return;
+  }
   if (drawn.contains("line-chart") || drawn.contains("donut") || drawn.contains("timeline")) {
     if (drawn.contains("donut")) await addRasterizedDonut(el, ctx);
     else if (drawn.contains("timeline")) await addRasterizedLines(el, ctx, ".milestone > *");

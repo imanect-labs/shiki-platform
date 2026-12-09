@@ -2723,6 +2723,180 @@ test("行の少ない工程表は、本文の最後か結論の帯の前なら�
   for (const { height } of await open(6, 6, "目盛りなしの 6 つ")) expect(height).toBeLessThan(60);
 });
 
+test("年をまたぐ工程表は年の目盛りを月の目盛りの上に重ね、期限の菱形を期限の月の終わりの区切りに置いて、帯があっても下の余白に収める", async ({ page }) => {
+  const row = (label: string, cells: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${cells}</div>`;
+  const years = row("", '<p class="from-1 span-9">2030年</p><p class="from-10 span-3">2031年</p>').replace("gantt-row", "gantt-row gantt-scale");
+  const quarters = row("", ["4〜6月", "7〜9月", "10〜12月", "1〜3月"].map((q, i) => `<p class="from-${i * 3 + 1} span-3">${q}</p>`).join("")).replace(
+    "gantt-row",
+    "gantt-row gantt-scale",
+  );
+  const bars =
+    row("調査", '<p class="gantt-bar from-1 span-3">3カ月</p>') +
+    row("構築", '<p class="gantt-bar from-4 span-4">4カ月</p>') +
+    row("試験", '<p class="gantt-bar from-8 span-3">3カ月</p>') +
+    row("切替", '<p class="gantt-bar from-11 span-2">2カ月</p>');
+  const marks = row("期限", '<p class="gantt-mark from-1 span-3">方式の決定 6月末</p><p class="gantt-mark from-4 span-9">新環境へ切替 3月末</p>');
+  const gantt = (body: string) => `<div class="gantt">${years}${quarters}${body}${marks}</div>`;
+  // 指針の上限（年の目盛りがあれば期限を含めて 4 行）に、2 行の導入文と 2 行の結論の帯を足した 1 枚目。
+  const threeBars = bars.split("</div>").slice(0, 3).join("</div>") + "</div>";
+  await openDeck(page, "gantt-mark", [
+    `<section class="layout-content"><h2>1 年で切り替える</h2><p class="lead">2030年4月に現行の環境の調査を始め、構築と試験を経て翌年3月末に新しい環境へ切り替えます。方式は6月末までに決め、10月からの構築の前提にします。切り替えの前の2カ月は、旧環境と並行して動かします。</p>${gantt(threeBars)}<p class="takeaway">方式の決定が構築・試験・切替のすべての工程の前提になるため、6月末の判断を1週でも遅らせないことが、翌年3月末の切り替えと旧環境の保守契約の終了に間に合わせる条件になる。</p></section>`,
+    `<section class="layout-content"><h2>広げる工程表</h2>${gantt(bars)}</section>`,
+    `<section class="layout-content"><h2>2 行の工程表</h2>${gantt(row("構築", '<p class="gantt-bar from-1 span-8">8カ月</p>'))}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  await expect(canvas.locator(".gantt-mark")).toHaveCount(2, { timeout: 20_000 });
+  /// スライドの座標（px）での要素の矩形と、下罫の太さ（px）。
+  const box = (selector: string) =>
+    canvas
+      .locator(selector)
+      .first()
+      .evaluate((el) => {
+        const s = el.closest("section")!.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        const k = s.height / 720;
+        const border = parseFloat(getComputedStyle(el).borderBottomWidth);
+        return { left: (r.left - s.left) / k, right: (r.right - s.left) / k, top: (r.top - s.top) / k, bottom: (r.bottom - s.top) / k, border };
+      });
+  /// 菱形（疑似要素）の幅（px）。
+  const diamond = () =>
+    canvas
+      .locator(".gantt-mark")
+      .first()
+      .evaluate((el) => parseFloat(getComputedStyle(el, "::after").width));
+
+  // 年の行は細い罫、差し色の太い罫は月の行の下にだけ引く。
+  const [yearRow, monthRow] = await Promise.all([box(".gantt-scale"), box(".gantt-scale + .gantt-scale")]);
+  expect(yearRow.border).toBe(1);
+  expect(monthRow.border).toBe(3);
+  expect(monthRow.top).toBeGreaterThanOrEqual(yearRow.bottom - 0.5);
+  // 菱形の中心は、期限の月の終わりの区切り（6月の列の右端・図の右端）に乗る。字は菱形の左に収まる。
+  const size = await diamond();
+  expect(size).toBeGreaterThan(12);
+  const [june, lastCell, first, second] = await Promise.all([
+    box(".gantt-scale + .gantt-scale > .from-1"),
+    box(".gantt-scale + .gantt-scale > .from-10"),
+    box(".gantt-mark.from-1"),
+    box(".gantt-mark.from-4"),
+  ]);
+  const k = await canvas.locator("section").first().evaluate((el) => el.getBoundingClientRect().height / 720);
+  expect(Math.abs(first.right - size / 2 - june.right)).toBeLessThan(1.5);
+  expect(Math.abs(second.right - size / 2 - lastCell.right)).toBeLessThan(1.5);
+  const textRight = await canvas
+    .locator(".gantt-mark.from-1")
+    .evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().right - el.closest("section")!.getBoundingClientRect().left;
+    });
+  expect(textRight / k).toBeLessThanOrEqual(first.right - size);
+  // 菱形は実際にその区切りの上に描かれる（区切りの中心の小さな正方形が差し色で埋まる）。
+  const accent = await canvas
+    .locator(".gantt-mark")
+    .first()
+    .evaluate((el) => getComputedStyle(el, "::after").backgroundColor.match(/\d+/g)!.slice(0, 3).map(Number));
+  const [juneBox, markBox, slideBox] = await Promise.all([
+    canvas.locator(".gantt-scale + .gantt-scale > .from-1").boundingBox(),
+    canvas.locator(".gantt-mark.from-1").boundingBox(),
+    canvas.locator("section").first().boundingBox(),
+  ]);
+  const half = (4 * slideBox!.height) / 720;
+  const png = await page.screenshot({
+    clip: { x: juneBox!.x + juneBox!.width - half, y: markBox!.y + markBox!.height / 2 - half, width: half * 2, height: half * 2 },
+  });
+  const filled = await page.evaluate(
+    async ({ data, rgb }) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const g = c.getContext("2d")!;
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let hit = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (Math.abs(d[i] - rgb[0]) + Math.abs(d[i + 1] - rgb[1]) + Math.abs(d[i + 2] - rgb[2]) < 40) hit++;
+      }
+      return hit / (d.length / 4);
+    },
+    { data: png.toString("base64"), rgb: accent },
+  );
+  expect(filled).toBeGreaterThan(0.8);
+  // 2 行の導入文と 2 行の結論の帯があっても、帯は下の余白（648px）の内側に収まる。
+  const lines = (selector: string) =>
+    canvas.locator(selector).evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const inner = el.getBoundingClientRect().height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      return Math.round(inner / parseFloat(cs.lineHeight));
+    });
+  expect(await lines(".lead")).toBe(2);
+  expect(await lines(".takeaway")).toBe(2);
+  expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(649);
+
+  // 本文の最後の工程表は、目盛りの 2 行を除いた 5 行を残りの高さへ広げ、下の余白に収める。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator("h2")).toHaveText("広げる工程表", { timeout: 20_000 });
+  const heights = await canvas.locator(".gantt-row:not(.gantt-scale)").evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().height / (el.closest("section")!.getBoundingClientRect().height / 720)),
+  );
+  expect(heights).toHaveLength(5);
+  for (const h of heights) {
+    expect(h).toBeGreaterThan(74);
+    expect(h).toBeLessThanOrEqual(88.5);
+  }
+  expect((await box(".gantt")).bottom).toBeLessThanOrEqual(649);
+
+  // 行の少ない工程表は、年と月の目盛りの 2 行の分だけを足した高さまでにし、行を 88px より高くしない。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("h2")).toHaveText("2 行の工程表", { timeout: 20_000 });
+  const few = await canvas.locator(".gantt-row:not(.gantt-scale)").evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().height / (el.closest("section")!.getBoundingClientRect().height / 720)),
+  );
+  expect(few).toHaveLength(2);
+  for (const h of few) {
+    expect(h).toBeGreaterThan(80);
+    expect(h).toBeLessThanOrEqual(88.5);
+  }
+});
+
+test("工程表の期限は菱形を差し色の図形にし、何の期限かと時期は編集できる文字のまま pptx に入る（画像にしない）", async ({ page }) => {
+  const row = (label: string, cells: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${cells}</div>`;
+  await openDeck(page, "pptx-gantt-mark", [
+    `<section class="layout-content"><h2>日程</h2><div class="gantt">${row("構築", '<p class="gantt-bar from-1 span-4">4カ月</p>')}${row("期限", '<p class="gantt-mark from-1 span-2">方式の決定 5月末</p><p class="gantt-mark from-3 span-4">本番切替 7月末</p>')}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".gantt-mark")).toHaveCount(2, { timeout: 20_000 });
+
+  const zip = await exportPptx(page);
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const count = (text: string) => xml.split(`<a:t>${text}</a:t>`).length - 1;
+  for (const text of ["方式の決定 5月末", "本番切替 7月末", "4カ月"]) expect(count(text)).toBe(1);
+  // 菱形は期限ごとに差し色の菱形の図形になり、画像にはしない。図形は期限の字の右に置かれる。
+  expect(xml).not.toContain("<p:pic>");
+  const accent = await canvas
+    .locator(".gantt-mark")
+    .first()
+    .evaluate((el) => getComputedStyle(el, "::after").backgroundColor);
+  const hex = accent
+    .match(/\d+/g)!
+    .slice(0, 3)
+    .map((n) => Number(n).toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+  const shapes = [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)].map((m) => m[0]);
+  const diamonds = shapes.filter((sp) => sp.includes('prst="diamond"'));
+  expect(diamonds).toHaveLength(2);
+  const offX = (sp: string) => Number(sp.match(/<a:off x="(\d+)"/)![1]);
+  for (const sp of diamonds) expect(sp).toContain(`<a:srgbClr val="${hex}"`);
+  for (const text of ["方式の決定 5月末", "本番切替 7月末"]) {
+    const label = shapes.find((sp) => sp.includes(`<a:t>${text}</a:t>`))!;
+    expect(diamonds.some((d) => offX(d) > offX(label))).toBe(true);
+  }
+});
+
 test("前に見出しとリード文しか無い本文の最後の縦棒は残りの高さを使い（従来より低くしない）、棒が 2 本なら列を寄せる（結論の帯が続くもの・前に図などがあるもの・段組みの中は従来のまま）", async ({
   page,
 }) => {
