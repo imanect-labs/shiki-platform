@@ -1,0 +1,52 @@
+/// 数字の前に付く 1 字の接頭語（第 4 四半期・約 2.4 億円・計 5 件・全 4 地域・毎 10 日・各 3 名・同 3.0% 増・対 2 社）と、
+/// 続く数字を行末で分けない。
+///
+/// 本文の折り返しは文節の区切り（`word-break: auto-phrase`）に任せているが、Chrome は漢字・かなと数字のあいだを常に
+/// 区切れるとみなし、「〜が第｜4四半期へ」「合計で約｜2.4億円」と接頭語だけを行末に残す。単語結合子（U+2060）を挟むと
+/// 区切りは止まるが、和文と数字のあいだの空き（`text-autospace`）も消え、ほかの数字と字間がそろわなくなる。そこで
+/// 接頭語と数字を `white-space: nowrap` の span（`NOBR_CLASS`）で包む。
+///
+/// 1 つの文字ノードは、包んだ後もクラスの無い span 1 つに収める（親から見た子の数を変えない。flex や grid の容器の
+/// 直下の文字を「第4」と続きの 2 つのアイテムに分けると、あいだに gap が入る）。SVG の中の文字は折り返さないうえ、
+/// span を置くとパーサが SVG を閉じてしまうので包まない。
+///
+/// 閲覧・発表・サムネイル・印刷の表示用の HTML にだけ入れ、保存する HTML には入れない（編集キャンバスは GrapesJS の
+/// 部品として保存されてしまうので入れない）。
+export const NOBR_CLASS = "slide-nobr";
+
+const PREFIX_NUMBER = /[第約計全毎各同対][0-9０-９][0-9０-９.,．，]*/g;
+/// 包む文字があるか（`g` の無い版。`g` 付きで test すると lastIndex が進み、後の matchAll が途中から探す）。
+const HAS_PREFIX_NUMBER = /[第約計全毎各同対][0-9０-９]/;
+
+const XHTML = "http://www.w3.org/1999/xhtml";
+
+/// サニタイズ済みのスライド HTML の文字の中で、接頭語と数字を `span.slide-nobr` で包む。
+export function keepNumberPrefixes(html: string, doc: Document | undefined = globalThis.document): string {
+  if (!doc) return html;
+  if (!HAS_PREFIX_NUMBER.test(html)) return html;
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  const walker = doc.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push(node as Text);
+  for (const text of texts) {
+    if (text.parentElement?.namespaceURI !== XHTML) continue;
+    const value = text.data;
+    const matches = [...value.matchAll(PREFIX_NUMBER)];
+    if (matches.length === 0) continue;
+    const wrap = doc.createElement("span");
+    let at = 0;
+    for (const m of matches) {
+      const start = m.index ?? 0;
+      if (start > at) wrap.append(value.slice(at, start));
+      const span = doc.createElement("span");
+      span.className = NOBR_CLASS;
+      span.textContent = m[0];
+      wrap.append(span);
+      at = start + m[0].length;
+    }
+    if (at < value.length) wrap.append(value.slice(at));
+    text.replaceWith(wrap);
+  }
+  return tpl.innerHTML;
+}

@@ -5,6 +5,7 @@
 /// 描画の CSS は他の面と同じ単一定義（design.ts）を使い、印刷に要る分（用紙・改ページ）だけを足す。
 
 import { fitAttr, slideFit, statAttr, statFit } from "./fit";
+import { keepNumberPrefixes } from "./nobr";
 import {
   ADAPTED_VARS,
   bgTextVars,
@@ -88,7 +89,7 @@ export function deckPrintDoc(
     const vars = [`--page-bg: ${bg}`, bgTextVars(theme, bg)].filter(Boolean).join("; ");
     const fit = fitAttr(slideFit(html)) + statAttr(statFit(html));
     const attrs = bg ? ` class="shiki-print-page has-bg" style="${vars}"${fit}` : ` class="shiki-print-page"${fit}`;
-    return [`<section${attrs}>${html}${frame}</section>`];
+    return [`<section${attrs}>${keepNumberPrefixes(html)}${frame}</section>`];
   });
   const css = [
     `
