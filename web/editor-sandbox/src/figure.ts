@@ -208,7 +208,7 @@ function fitPlan(chart: Component): { bar: Component; prefix: string; value: num
   }));
   if (rows.some((r) => !r.bar)) return null;
   const texts = rows.map((r) => r.text);
-  // 縦棒の目標の線は、棒と同じ尺度（棒と目標のうち最大を 100）で高さを決め直す（chart-data の writeChart と同じ）。
+  // 縦棒の目標の線は、棒と同じ尺度（scaleChart）で高さを決め直す（chart-data の writeChart と同じ）。
   const target = kind === "chart" ? chart.components().find((c: Component) => hasClass(c, CHART_TARGET)) : undefined;
   const scale = scaleChart(kind, texts, target ? (target.getEl()?.textContent ?? "") : null);
   const values = scale.bars;
@@ -228,7 +228,7 @@ function fitPlan(chart: Component): { bar: Component; prefix: string; value: num
 }
 
 /// グラフの棒の長さ（折れ線は点の高さ、構成比は片の割合）を、各列の数値（chart-value など）の比に合わせる
-/// （棒は最大 = 100・5% 刻み、構成比は合計 100・1% 刻み）。
+/// （棒は barsFor の尺度で 1% 刻み、構成比は合計 100・1% 刻み）。
 export function fitFigure(cmp: Component): boolean {
   const chart = chartOf(cmp);
   const plan = chart ? fitPlan(chart) : null;
