@@ -2020,6 +2020,64 @@ test("折れ線グラフは線と点だけを画像にし、値・項目名は�
   expect(shape.colored).toBeGreaterThan(200);
 });
 
+test("すべての片を強調した構成比は 2 つ目から順に差し色を淡くし、灰色の片がある輪は変えない", async ({ page }) => {
+  const item = (label: string, p: number, at: number, dim = false) =>
+    `<div class="donut-item${dim ? " dim" : ""}"><div class="donut-slice${at ? ` at-${at}` : ""} p-${p}"></div>` +
+    `<p class="donut-label">${label}</p><p class="donut-value">${p}<span class="unit">%</span></p></div>`;
+  await openDeck(page, "donut-accent-tones", [
+    `<section class="layout-content"><h2>原因の内訳</h2><div class="cols">` +
+      `<div><div class="donut">${item("取り違え", 46, 0)}${item("数量違い", 22, 46)}${item("入れ忘れ", 14, 68)}${item("貼り違い", 11, 82)}${item("その他", 7, 93)}</div></div>` +
+      `<div><div class="donut">${item("法人", 45, 0)}${item("個人", 30, 45)}${item("保守", 15, 75, true)}${item("物販", 10, 90, true)}</div></div>` +
+      `</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".donut-slice")).toHaveCount(9, { timeout: 20_000 });
+  // 色見本（::before）の色を [r, g, b] で読む。片は同じ --slice で塗るので、色見本の色が片の色。
+  const swatches = (n: number) =>
+    canvas
+      .locator(".donut")
+      .nth(n)
+      .locator(".donut-item")
+      .evaluateAll((els) =>
+        els.map((el) => {
+          // color-mix の結果は oklab(...) の文字で返ることがあるので、1 画素に塗って sRGB で読む。
+          const g = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+          g.fillStyle = getComputedStyle(el, "::before").backgroundColor;
+          g.fillRect(0, 0, 1, 1);
+          return Array.from(g.getImageData(0, 0, 1, 1).data.slice(0, 3));
+        }),
+      );
+  const accent = await canvas.locator("section").evaluate((el) => {
+    const probe = document.createElement("i");
+    probe.style.color = "var(--slide-accent)";
+    el.appendChild(probe);
+    const g = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    g.fillStyle = getComputedStyle(probe).color;
+    probe.remove();
+    g.fillRect(0, 0, 1, 1);
+    return Array.from(g.getImageData(0, 0, 1, 1).data.slice(0, 3));
+  });
+  const near = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) <= 2);
+  const sum = (c: number[]) => c[0] + c[1] + c[2];
+
+  // すべて強調した輪: 1 つ目は差し色のまま、2 つ目から順に明るくなる（隣どうしが同じ色にならない。差は混ぜる割合の
+  // 刻みが最も小さい所でも RGB の和で 10 を超える）。
+  const all = await swatches(0);
+  expect(near(all[0], accent)).toBe(true);
+  for (let i = 1; i < all.length; i++) expect(sum(all[i])).toBeGreaterThan(sum(all[i - 1]) + 10);
+  // 淡くしても差し色の色味が残る（灰色にしない）。
+  for (const c of all) expect(Math.max(...c) - Math.min(...c)).toBeGreaterThan(40);
+
+  // 灰色の片がある輪: 強調した片はどれも差し色のまま（淡くすると、地の透明な色面で灰色の片より薄く見える）、
+  // 灰色の片は灰色の濃淡のまま。
+  const mixed = await swatches(1);
+  expect(near(mixed[0], accent)).toBe(true);
+  expect(near(mixed[1], accent)).toBe(true);
+  const spread = (c: number[]) => Math.max(...c) - Math.min(...c);
+  for (const c of mixed.slice(2)) expect(spread(c)).toBeLessThan(spread(accent) / 2);
+  expect(sum(mixed[3])).toBeGreaterThan(sum(mixed[2]));
+});
+
 test("構成比は輪と色見本だけを画像にし、項目名・値は編集できる文字のまま pptx に入る", async ({ page }) => {
   const item = (label: string, p: number, at: number, dim = true) =>
     `<div class="donut-item${dim ? " dim" : ""}"><div class="donut-slice${at ? ` at-${at}` : ""} p-${p}"></div>` +
