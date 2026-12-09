@@ -27,6 +27,16 @@ bash scripts/build-qjs-guest.sh
 ビルド中間成果物（wasi-sdk 展開物等）はコンテナ内 `/tmp` に置き、ソースツリーへは残さない
 （`crates/script-runtime/guest/.gitignore`）。
 
+### コミット済みの成果物
+
+| 項目 | 値 |
+| --- | --- |
+| 再ビルドの理由 | serde_json の RUSTSEC-2026-0649 / 0650 / 0659 に合わせてゲストの `Cargo.lock` を上げた |
+| ツールチェーン | `rust:1.96-bookworm`（rustc 1.96.1）・`--locked` |
+| 主な依存の版 | `javy` 8 系（`crates/script-runtime/guest/Cargo.lock` のとおり）・`serde_json` 1.0.157 |
+| サイズ | 1,018,773 バイト |
+| SHA-256 | `7cf6f2e7f5e679696c0e2c7b14a04c770993408e22f873fe7b81e7fe38b9a085` |
+
 ## ライセンス
 
 - QuickJS-ng: MIT
