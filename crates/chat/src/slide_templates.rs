@@ -681,6 +681,8 @@ mod tests {
             assert!(unknown.is_empty(), "{label}: 語彙外のクラス {unknown:?}");
             let units = crate::slide_values::value_unit_problems(html);
             assert!(units.is_empty(), "{label}: 単位の誤り {units:?}");
+            let scales = crate::slide_gantt::gantt_scale_problems(html);
+            assert!(scales.is_empty(), "{label}: 工程表の目盛り {scales:?}");
         }
     }
 

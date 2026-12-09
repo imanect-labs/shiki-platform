@@ -15,6 +15,7 @@ use serde::Deserialize;
 use storage::StorageService;
 use uuid::Uuid;
 
+use crate::slide_gantt::{gantt_problems, new_gantt_problems};
 use crate::slide_templates::{design_guidance, is_known_theme, unknown_classes, THEMES};
 use crate::slide_values::{new_problems, reject_value_units, value_problems};
 
@@ -63,6 +64,32 @@ fn op_html(op: &collab::slide::SlideEditOp) -> Option<&str> {
         | collab::slide::SlideEditOp::SetBackground { .. }
         | collab::slide::SlideEditOp::SetMeta { .. } => None,
     }
+}
+
+/// 工程表の目盛りの時期の列の長さが混ざっていれば差し戻す。列の幅は同じなので、表す期間の違う列が混ざると
+/// 棒の長さで期間を比べられない。
+fn reject_gantt_scales(problems: &[String]) -> Result<(), ToolError> {
+    const MAX_SHOWN: usize = 3;
+    const MAX_CHARS: usize = 80;
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let mut shown: Vec<String> = problems
+        .iter()
+        .take(MAX_SHOWN)
+        .map(|cells| match cells.char_indices().nth(MAX_CHARS) {
+            Some((at, _)) => format!("「{}…」", &cells[..at]),
+            None => format!("「{cells}」"),
+        })
+        .collect();
+    if problems.len() > MAX_SHOWN {
+        shown.push(format!("ほか {} 個", problems.len() - MAX_SHOWN));
+    }
+    Err(ToolError::Invalid(format!(
+        "工程表の目盛りの時期の列の数（span）か、1 列の表す期間がそろっていません: {}。時期のセルはどれも同じ span で同じ長さの期間にしてください\
+         （4〜6月の隣に 7〜10月を置かない。12 列に収まるなら 1カ月 1 列にし、収まらなければ 2カ月・3カ月・半年のどれかで 1 列にする。棒の始まりと終わりは目盛りの区切りにそろえる）。",
+        shown.join("、")
+    )))
 }
 
 /// collab のエラーを**モデルが読む error 観測**へ写す（fail-closed・存在秘匿）。
@@ -233,6 +260,7 @@ impl Tool for SlideEditTool {
             return Err(ToolError::Invalid("ops が空です".into()));
         }
         reject_unknown_classes(input.ops.iter().filter_map(op_html))?;
+        let gantt = gantt_problems(input.ops.iter().filter_map(op_html));
         let units = value_problems(input.ops.iter().enumerate().filter_map(|(i, op)| {
             op_html(op).map(|html| (format!("ops の {} 番目", i + 1), html))
         }));
@@ -244,12 +272,13 @@ impl Tool for SlideEditTool {
             Ok(node) => node,
             Err(e) => return Ok(denied_outcome(&collab::CollabError::Storage(e))),
         };
-        if !units.is_empty() {
+        if !units.is_empty() || !gantt.is_empty() {
             // 誤りがあるときだけ編集前のデッキを読み、元から無かった誤りだけを差し戻す。
             let deck = match self.collab.read_slide_json(ctx, &node).await {
                 Ok(json) => json,
                 Err(e) => return Ok(denied_outcome(&e)),
             };
+            reject_gantt_scales(&new_gantt_problems(gantt, &deck))?;
             reject_value_units(new_problems(units, &deck))?;
         }
         let report = match self
@@ -424,6 +453,9 @@ impl Tool for SaveSlideTool {
             }
         }
         reject_unknown_classes(input.slides.iter().map(|s| s.html.as_str()))?;
+        reject_gantt_scales(&gantt_problems(
+            input.slides.iter().map(|s| s.html.as_str()),
+        ))?;
         reject_value_units(value_problems(
             input
                 .slides
@@ -508,6 +540,53 @@ mod tests {
     //! error 写像（`denied_outcome`）と入力デシリアライズの純関数部分を検証する。
     //! hub 経由の適用・認可は crates/collab/tests/slide_ai_edit_it.rs が担う。
     use super::*;
+
+    /// 工程表の目盛りの長さの混ざりを差し戻し、そろった目盛りは通す。閉じ忘れた p も描画と同じく読む。
+    /// 置換の操作も検査し、編集前のデッキに元からある目盛りだけは通す。
+    #[test]
+    fn 工程表の目盛りの長さの混ざりを差し戻す() {
+        let bad = r#"<div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-3">4〜6月</p><p class="from-4 span-4">7〜10月</p></div></div>"#;
+        let Err(ToolError::Invalid(m)) = reject_gantt_scales(&gantt_problems([bad])) else {
+            panic!("差し戻されない");
+        };
+        assert!(
+            m.contains("「4〜6月（3列・3カ月）・7〜10月（4列・4カ月）」"),
+            "{m}"
+        );
+        let many = bad.repeat(5);
+        let Err(ToolError::Invalid(m)) = reject_gantt_scales(&gantt_problems([many.as_str()]))
+        else {
+            panic!("差し戻されない");
+        };
+        assert!(m.contains("、ほか 2 個"), "{m}");
+        let ok = bad.replace("span-4", "span-3").replace("7〜10月", "7〜9月");
+        assert!(reject_gantt_scales(&gantt_problems([ok.as_str()])).is_ok());
+        let unclosed = bad.replace("</p><p class=\"from-4", "<p class=\"from-4");
+        assert_eq!(gantt_problems([unclosed.as_str()]).len(), 1, "{unclosed}");
+
+        let long = format!(
+            r#"<div class="gantt"><div class="gantt-row gantt-scale">{}<p class="from-12 span-2">翌年の上期から下期の初めまで</p></div></div>"#,
+            r#"<p class="from-1">四月から始まる最初の月の作業期間</p>"#.repeat(3)
+        );
+        let Err(ToolError::Invalid(m)) = reject_gantt_scales(&gantt_problems([long.as_str()]))
+        else {
+            panic!("差し戻されない");
+        };
+        assert!(m.contains("…」"), "{m}");
+
+        let ops: Vec<collab::slide::SlideEditOp> = serde_json::from_value(serde_json::json!([
+            { "op": "replace_slide", "slide_id": "s1", "html": bad },
+            { "op": "insert_slide_after", "slide_id": "s1", "html": ok }
+        ]))
+        .expect("ops");
+        let found = gantt_problems(ops.iter().filter_map(op_html));
+        assert_eq!(found.len(), 1);
+        let empty = r#"{"slides":[{"html":"<h2>x</h2>"}]}"#;
+        assert_eq!(new_gantt_problems(found.clone(), empty).len(), 1);
+        let deck = serde_json::json!({ "slides": [{ "html": bad }] }).to_string();
+        assert!(new_gantt_problems(found.clone(), &deck).is_empty());
+        assert_eq!(new_gantt_problems(found, "not json").len(), 1);
+    }
 
     fn slides_in(outcome: &ToolOutcome) -> Vec<(String, String)> {
         let doc =
