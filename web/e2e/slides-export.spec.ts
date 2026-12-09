@@ -2329,6 +2329,75 @@ test("本文が下の余白に届くときは結論の帯との間を詰めて�
   expect(gaps.map((g) => Math.round(g))).toEqual([48, 48]);
 });
 
+test("2 段組の段の構成比は輪の横に凡例を並べ、導入文と結論の帯があっても帯を下の余白の内側に収める", async ({ page }) => {
+  const donut = (labels: string[]) => {
+    let at = 0;
+    const items = labels.map((label, i) => {
+      const p = [43, 21, 26, 10][i];
+      const slice = `<div class="donut-slice${at ? ` at-${at}` : ""} p-${p}"></div>`;
+      at += p;
+      return `<div class="donut-item${i ? " dim" : ""}">${slice}<p class="donut-label">${label}</p><p class="donut-value">${p}<span class="unit">%</span></p></div>`;
+    });
+    return `<div class="donut">${items.join("")}</div>`;
+  };
+  const ring = donut(["メール誤送信", "PC・スマホ紛失", "フィッシングでの入力", "その他"]);
+  const lead = `<p class="lead">誤送信・紛失・フィッシングが主な事例です。報告が遅れると被害が広がるため、気づいた時点で動きます。</p>`;
+  const card = `<div class="card"><p class="stat-label">翌日以降の報告</p><p class="stat-value">7<span class="unit">件</span></p><p>42件中</p></div>`;
+  await openDeck(page, "donut-cols", [
+    `<section class="layout-content"><p class="eyebrow">昨年度</p><h2>42件のうち7件は報告が翌日以降</h2>${lead}<div class="cols"><div>${ring}</div>${card}</div><p class="takeaway">早い報告が、被害を小さくする最初の行動。</p></section>`,
+    `<section class="layout-content"><h2>3 段の構成比</h2><div class="cols"><div>${ring}</div><div>${ring}</div><div>${ring}</div></div></section>`,
+    `<section class="layout-content"><h2>広げる段の構成比</h2><div class="cols"><div class="grow">${ring}</div>${card}</div></section>`,
+    `<section class="layout-split"><div class="panel"><h2>誤送信が最多</h2></div><div>${ring}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  /// スライドの座標（px・高さ 720）での、1 つ目の構成比の輪と凡例の先頭の行、結論の帯の下端。
+  const measure = () =>
+    canvas.locator(".donut").first().evaluate((el) => {
+      const section = el.closest("section")!.getBoundingClientRect();
+      const k = section.height / 720;
+      const slice = el.querySelector(".donut-slice")!.getBoundingClientRect();
+      const item = el.querySelector(".donut-item")!.getBoundingClientRect();
+      const band = el.closest("section")!.querySelector(".takeaway")?.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return {
+        width: box.width / k,
+        height: box.height / k,
+        legend: (el.querySelector(".donut-item:last-child")!.getBoundingClientRect().bottom - item.top) / k,
+        ring: slice.width / k,
+        ringRight: (slice.right - section.left) / k,
+        ringBottom: (slice.bottom - section.top) / k,
+        itemLeft: (item.left - section.left) / k,
+        itemTop: (item.top - section.top) / k,
+        bandBottom: band ? (band.bottom - section.top) / k : null,
+      };
+    });
+  await expect(canvas.locator(".lead")).toHaveCount(1, { timeout: 20_000 });
+  const side = await measure();
+  // 輪の下に凡例を積むと、帯の下端は 730px でスライドの下端を越えて切れた。
+  expect(side.bandBottom!).toBeLessThanOrEqual(720 - 72 + 1);
+  // 凡例は輪の右に 32px あけて並べ、輪は段の幅の 38%（200px まで）。
+  expect(Math.abs(side.itemLeft - side.ringRight - 32)).toBeLessThanOrEqual(1);
+  expect(Math.abs(side.ring - Math.min(200, side.width * 0.38))).toBeLessThanOrEqual(1);
+  // 3 段の狭い段では、従来どおり輪の下に凡例を積む（横に並べると凡例が 1 字ずつ折り返す）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".donut")).toHaveCount(3, { timeout: 20_000 });
+  const stacked = await measure();
+  expect(stacked.itemTop).toBeGreaterThanOrEqual(stacked.ringBottom);
+  expect(stacked.itemLeft).toBeLessThan(stacked.ringRight);
+  // 640px より広い段組の広げる段では、従来どおり 300px の輪と凡例を横に並べる（小さい輪にしない）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.locator(".grow")).toHaveCount(1, { timeout: 20_000 });
+  const wide = await measure();
+  expect(wide.width).toBeGreaterThan(640);
+  expect(Math.abs(wide.ring - 300)).toBeLessThanOrEqual(1);
+  // 左右分割の片側でも輪を小さくして横に並べ、図の高さは輪と凡例の高いほうに合わせる（300px の下限で間延びさせない）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(3).click();
+  await expect(canvas.locator(".panel")).toHaveCount(1, { timeout: 20_000 });
+  const split = await measure();
+  expect(split.itemLeft).toBeGreaterThan(split.ringRight);
+  expect(split.height).toBeLessThanOrEqual(Math.max(split.ring, split.legend) + 1);
+});
+
 test("予定だけのタイムラインは時期と点を差し色にして線を実線で引き、結論の帯とは 48px 離す", async ({ page }) => {
   const milestone = (date: string, title: string, cls = "") =>
     `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;

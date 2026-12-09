@@ -1048,8 +1048,14 @@ const SHARE_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
 const DONUT_SIZE = 300;
 const DONUT_LEGEND = 480;
 const DONUT_GAP = 80;
-/// この幅より狭い入れ物（2 段組みの段など）では、輪の下に凡例を積む。
-const DONUT_STACK = 640;
+/// この幅以下の入れ物（2 段組みの段など）では、輪を小さくして凡例と横に並べる（DONUT_SIDE_RING・DONUT_SIDE_GAP）。
+const DONUT_SIDE_MAX = 640;
+/// この幅より狭い入れ物（3 段組みの段など）では、輪の下に凡例を積む（横に並べると凡例が 1 字ずつ折り返す）。
+const DONUT_SIDE_MIN = 420;
+/// 輪を凡例と横に並べる狭い入れ物での、輪の直径の上限（px）と入れ物の幅に対する割合（%）、輪と凡例の間（px）。
+const DONUT_SIDE_RING = 200;
+const DONUT_SIDE_RATIO = 38;
+const DONUT_SIDE_GAP = 32;
 /// 灰色の片の 2 つ目以降の順位（構成比の項目は、組み替え・データシートと同じく 8 つまで）。
 const DONUT_DIM_RANKS = Array.from({ length: 7 }, (_, i) => i + 2);
 /// 強調しない片を地の色へ寄せる割合（%）。最初の片は FROM、最後の片は FROM + SPAN で、その間を等分する。
@@ -1238,7 +1244,8 @@ ${r} .layout-content > .chart:has(> .chart-target):not(:has(> :nth-child(2 of .c
    塗る（どちらも 1% 刻み）。強調する項目はアクセント色（すべてを強調した輪では 2 つ目から順に淡くする）、そうでない項目は灰色で、並びの順に一段ずつ淡くする
    （項目は大きい順に並べるので、濃さの順が割合の順になる。段の幅は灰色の片の数で等分し、2 つでも差が付く）。片の間は細く空ける（片が 1 つで一周するときは空けない）。
    グラフを幅のコンテナにし、輪と凡例をひとまとまりで中央に置く（輪の位置を幅から求めるため、入れ物の幅
-   いっぱいに取る）。2 段組みの中など狭い所では、輪の下に凡例を積む（横に並べると凡例が 1 字ずつ折り返す）。 */
+   いっぱいに取る）。2 段組みの段など狭い所では輪を小さくして凡例と横に並べ、3 段組みの段などさらに狭い所では輪の下に凡例を積む
+   （横に並べると凡例が 1 字ずつ折り返す）。 */
 ${r} .donut {
   --donut-size: ${DONUT_SIZE}px;
   position: relative; display: grid; grid-template-columns: minmax(0, ${DONUT_SIZE + DONUT_GAP + DONUT_LEGEND}px);
@@ -1285,7 +1292,20 @@ ${r} .donut-value {
 }
 ${r} .donut-item.dim > .donut-value { color: var(--slide-muted); }
 ${r} .layout-content > .lead ~ .donut { --donut-size: ${DONUT_SIZE - 40}px; }
-@container (max-width: ${DONUT_STACK}px) {
+/* 2 段組みの段・左右分割の片側（幅 ${DONUT_SIDE_MIN}〜${DONUT_SIDE_MAX}px）では、輪を小さくして凡例を右に並べる。輪の下に積むと、
+   凡例 4 行で高さが 420px を超え、導入文と結論の帯のある本文ではその帯がスライドの下端を越えて切れた。高さの下限（.donut の
+   min-height）も小さい輪に合わせる。構成比そのものの幅は自分の規則から問い合わせられないので、幅の狭くなる置き場所
+   （段組の広げない段・左右分割の片側）の構成比に当てる。段組の広げる段（.grow）は ${DONUT_SIDE_MAX}px より広くなりうるので
+   当てない（広い段では従来の 300px の輪のまま）。3 段以上の狭い段では凡例を積むので、下限は積んだ高さより小さく効かない。 */
+${r} :is(.cols > :not(.grow), .layout-split > *) .donut, ${r} .cols > .donut:not(.grow) { --donut-size: ${DONUT_SIDE_RING}px; }
+@container (min-width: ${DONUT_SIDE_MIN}px) and (max-width: ${DONUT_SIDE_MAX}px) {
+  ${r} .donut > .donut-item {
+    --donut-size: min(${DONUT_SIDE_RING}px, ${DONUT_SIDE_RATIO}cqi); margin-left: calc(var(--donut-size) + ${DONUT_SIDE_GAP}px); padding: 10px 0;
+  }
+  ${r} .donut-label { font-size: 16px; }
+  ${r} .donut-value { font-size: 20px; }
+}
+@container (max-width: ${DONUT_SIDE_MIN - 0.02}px) {
   ${r} .donut > .donut-item { --donut-size: min(${DONUT_SIZE - 80}px, 70cqi); margin-left: 0; padding: 10px 0; }
   ${r} .donut > .donut-item:nth-child(1 of .donut-item) { margin-top: calc(var(--donut-size) + 24px); }
   ${r} .donut-slice { top: 0; left: calc(50% - var(--donut-size) / 2); }
