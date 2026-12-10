@@ -5185,3 +5185,111 @@ test("「〜」「～」でつないだ短い数の範囲（2027年4〜9月・10
   expect(stored).toContain("2027年4〜9月");
   expect(stored).not.toContain("slide-date");
 });
+
+test("万・億と数字の混ざる数（2万9,400件・3億4,560万円）は、閲覧の面で「万」「億」の後ろで行を分けない（範囲の両側にもなり、「2万件」のように後ろに数字の無い数は包まず、狭い表のセルからははみ出さない）", async ({ page }) => {
+  // 実 LLM のデッキの締めの文で「年間2万｜9,400件」と、1 つの数が 2 行に割れた。
+  await openDeck(page, "mixed-number", [
+    '<section class="layout-content"><h2>効果と費用</h2><div class="cols"><div><h3>効果</h3><p>導入後は年間2万9,400件を自動で解決し、承認額の3億4,560万円と約1兆2,000億円の市場に対して、2万件と1億円の目安を置き、件数は2万9,400〜3万件、費用は1,234万5,678円と見込みます。</p></div><div><h3>体制</h3><p>担当は今のまま置きます。</p></div></div></section>',
+    // 列の多い表の狭いセル（数より狭く、塊の中で折れるしかない）。
+    '<section class="layout-content"><h2>内訳</h2><table><thead><tr><th>項目</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th><th>F</th><th>G</th><th>H</th><th>I</th><th>J</th><th>K</th></tr></thead><tbody><tr><td>件数</td><td>2万9,400件</td><td>3億4,560万円</td><td>1兆2,000億円</td><td>12万3,456人</td><td>1,234万5,678円</td><td>2万9,400〜3万件</td><td>2万件</td><td>1億円</td><td>9,400件</td><td>1億2千万円</td><td>3億4,560.5万円</td></tr></tbody></table></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = (n: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  await expect(thumb(0).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 数は日付と同じ塊（keep-all）。後ろに数字の無い「2万件」「1億円」は包まない。範囲は記号の前後の 3 字が nowrap。
+  const para = thumb(0).locator(".cols p").first();
+  await expect(para.locator(".slide-date")).toHaveText(["年間2万9,400件", "3億4,560万円", "約1兆2,000億円", "2万9,400〜3万件", "1,234万5,678円"]);
+  await expect(para.locator(".slide-date > .slide-nobr")).toHaveText(["0〜3"]);
+  // 箱の幅を 100〜400px で 2px ずつ変え、数の途中で行が分かれた回数を数える（数が 1 行に収まらない幅は数えない。そこでは
+  // 数の末尾で折れるしかない）。span を外した写し（包まないときの折り返し）では分かれる幅があり（前提）、包んだ文では
+  // 分かれない。
+  const splits = await thumb(0)
+    .locator(".cols p")
+    .first()
+    .evaluate((p: HTMLElement) => {
+      // 塊は接頭語ごと（年間・約）1 つにするので、接頭語を含めた幅で数える。
+      const targets = ["年間2万9,400件", "3億4,560万円", "約1兆2,000億円", "2万9,400〜3万件", "1,234万5,678円"];
+      const plain = p.cloneNode(true) as HTMLElement;
+      for (const span of plain.querySelectorAll(".slide-date, .slide-nobr, .slide-kana")) span.replaceWith(...span.childNodes);
+      plain.normalize();
+      p.after(plain);
+      const count = (el: HTMLElement) => {
+        const chars: { ch: string; top: number }[] = [];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+          for (let k = 0; k < node.length; k++) {
+            const range = document.createRange();
+            range.setStart(node, k);
+            range.setEnd(node, k + 1);
+            chars.push({ ch: node.data[k], top: range.getClientRects()[0].top });
+          }
+        }
+        const text = chars.map((c) => c.ch).join("");
+        let n = 0;
+        for (const target of targets) {
+          if (wide[target] > el.clientWidth) continue;
+          const at = text.indexOf(target);
+          const tops = chars.slice(at, at + target.length).map((c) => c.top);
+          if (Math.max(...tops) - Math.min(...tops) > 1) n++;
+        }
+        return n;
+      };
+      // 数を 1 行に並べたときの幅（字の幅の和）。
+      const wide: Record<string, number> = {};
+      const probe = document.createElement("span");
+      probe.style.whiteSpace = "nowrap";
+      p.append(probe);
+      for (const target of targets) {
+        probe.textContent = target;
+        wide[target] = probe.getBoundingClientRect().width;
+      }
+      probe.remove();
+      let wrapped = 0;
+      let unwrapped = 0;
+      for (let w = 100; w <= 400; w += 2) {
+        p.style.width = plain.style.width = `${w}px`;
+        wrapped += count(p);
+        unwrapped += count(plain);
+      }
+      plain.remove();
+      p.style.width = "";
+      return { wrapped, unwrapped };
+    });
+  expect(splits.unwrapped).toBeGreaterThan(0);
+  expect(splits.wrapped).toBe(0);
+  // 狭い表のセルの数は、収まらなければ折れてもセルに収まる（折れたセルがあることも確かめる）。
+  await expect(thumb(1).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  await expect(thumb(1).locator("td .slide-date")).toHaveText([
+    "2万9,400件",
+    "3億4,560万円",
+    "1兆2,000億円",
+    "12万3,456人",
+    "1,234万5,678円",
+    "2万9,400〜3万件",
+    "1億2千万円",
+    "3億4,560.5万円",
+  ]);
+  const cells = await thumb(1)
+    .locator("td:has(.slide-date)")
+    .evaluateAll((cells) =>
+      cells.map((td) => {
+        const right = td.getBoundingClientRect().right - parseFloat(getComputedStyle(td).paddingRight);
+        const span = td.querySelector(".slide-date")!;
+        const tops = new Set([...span.getClientRects()].map((r) => Math.round(r.top)));
+        return { over: Math.max(...[...span.getClientRects()].map((r) => r.right)) - right, lines: tops.size };
+      }),
+    );
+  expect(cells.some((c) => c.lines > 1)).toBe(true);
+  for (const c of cells) expect(c.over).toBeLessThanOrEqual(1);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("効果と費用", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-date")).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("2万9,400件");
+  expect(stored).not.toContain("slide-date");
+});
