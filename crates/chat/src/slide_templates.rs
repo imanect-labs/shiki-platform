@@ -234,8 +234,114 @@ pub const SCALE_CLASSES: &[(&str, u32, u32, &str)] = &[
     ("span-", 1, 12, "gantt の長さ（span-1〜span-12・既定 1）"),
 ];
 
-/// クラスが値の族に入るか（接頭辞の後が刻みに合う数で、範囲に収まる）。見本の検査に使う。
-#[cfg(test)]
+/// 語彙表に説明を持たない補助のクラス（`steps.row`・`layout-split` の `div.panel`）。
+const AUX_CLASSES: &[&str] = &["row", "panel"];
+
+/// AI には教えないが、エディタのレイアウト（写真と説明・全面写真）が書き、描画の CSS もあるクラス。
+/// 人が足したスライドを AI が読み直して書き戻すときに差し戻さない。
+const EDITOR_CLASSES: &[&str] = &["layout-photo", "layout-cover", "image-slot", "cover-text"];
+
+fn is_known_class(class: &str) -> bool {
+    LAYOUT_CLASSES
+        .iter()
+        .chain(COMPONENT_CLASSES)
+        .any(|(known, _)| *known == class)
+        || AUX_CLASSES.contains(&class)
+        || EDITOR_CLASSES.contains(&class)
+        || is_scale_class(class)
+}
+
+/// HTML の class 属性に書かれたクラスのうち、語彙（レイアウト・部品・刻み）に無いものを、出てきた順に重複なく返す。
+/// 語彙に無いクラスには描画の CSS が当たらず、作った部品が素の文字の縦並びに崩れるので、AI の出力を差し戻すのに使う。
+pub fn unknown_classes(html: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for value in class_values(html) {
+        // HTML はクラスを ASCII の空白で区切る（全角の空白は区切りではなく、クラス名の一部になる）。
+        for class in value.split(|c: char| c.is_ascii_whitespace()) {
+            if !class.is_empty() && !is_known_class(class) && !found.iter().any(|f| f == class) {
+                found.push(class.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// タグの中の class 属性の値を、出てきた順に返す（属性名は大文字小文字を区別せず、`=` の前後の空白・引用符の
+/// 無い値も読む）。タグの外の本文（`class="` と書いた説明文）とコメントは読まない。
+/// 区切りに使うのは ASCII の字だけなので、切り出す位置は常に文字の境目になる。
+fn class_values(html: &str) -> Vec<&str> {
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let space = |i: usize| i < len && bytes[i].is_ascii_whitespace();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < len {
+        if bytes[i..].starts_with(b"<!--") {
+            i = html[i + 4..].find("-->").map_or(len, |end| i + 4 + end + 3);
+            continue;
+        }
+        if bytes[i] != b'<' || !bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
+            i += 1;
+            continue;
+        }
+        // タグ名を読み飛ばし、`>` まで属性を読む。
+        i += 1;
+        while i < len && !space(i) && bytes[i] != b'>' && bytes[i] != b'/' {
+            i += 1;
+        }
+        loop {
+            while space(i) || (i < len && bytes[i] == b'/') {
+                i += 1;
+            }
+            if i >= len || bytes[i] == b'>' {
+                i += 1;
+                break;
+            }
+            let start = i;
+            while i < len && !space(i) && !matches!(bytes[i], b'=' | b'>' | b'/') {
+                i += 1;
+            }
+            let name = &html[start..i];
+            if name.is_empty() {
+                // `=` で始まる崩れた属性。1 字進めて読み続ける。
+                i += 1;
+                continue;
+            }
+            let mut after = i;
+            while space(after) {
+                after += 1;
+            }
+            if after >= len || bytes[after] != b'=' {
+                continue;
+            }
+            i = after + 1;
+            while space(i) {
+                i += 1;
+            }
+            let value = if let Some(&quote @ (b'"' | b'\'')) = bytes.get(i) {
+                let start = i + 1;
+                i = html[start..]
+                    .find(quote as char)
+                    .map_or(len, |end| start + end);
+                let value = &html[start..i];
+                i += 1;
+                value
+            } else {
+                let start = i;
+                while i < len && !space(i) && bytes[i] != b'>' {
+                    i += 1;
+                }
+                &html[start..i]
+            };
+            if name.eq_ignore_ascii_case("class") {
+                out.push(value);
+            }
+        }
+    }
+    out
+}
+
+/// クラスが値の族に入るか（接頭辞の後が刻みに合う数で、範囲に収まる）。
 fn is_scale_class(class: &str) -> bool {
     SCALE_CLASSES.iter().any(|(prefix, step, max, _)| {
         class
@@ -540,24 +646,102 @@ mod tests {
     /// 見本は 1 つの layout section で、語彙外のクラスと style 属性を使わない。
     #[test]
     fn 見本は語彙の内側で書かれている() {
-        let known: Vec<&str> = LAYOUT_CLASSES
-            .iter()
-            .chain(COMPONENT_CLASSES)
-            .map(|(c, _)| *c)
-            .chain(["row", "panel"])
-            .collect();
         for (label, html) in EXAMPLES {
             assert!(html.starts_with("<section class=\"layout-"), "{label}");
             assert!(!html.contains("style="), "{label}");
-            for attr in html.split("class=\"").skip(1) {
-                let classes = attr.split('"').next().unwrap_or_default();
-                for c in classes.split_whitespace() {
-                    assert!(
-                        known.contains(&c) || is_scale_class(c),
-                        "{label}: 語彙外のクラス {c}"
-                    );
-                }
-            }
+            let unknown = unknown_classes(html);
+            assert!(unknown.is_empty(), "{label}: 語彙外のクラス {unknown:?}");
         }
+    }
+
+    #[test]
+    fn 語彙に無いクラスを出てきた順に重複なく返す() {
+        let html = r#"<section class="layout-content"><div class="funnel"><div class='funnel-stage dim'><p class="funnel-label">応募</p></div><div class="funnel-stage"><div class="hbar-fill w-42 w-0"></div></div></div><div class="steps row"></div><div class="panel"></div></section>"#;
+        assert_eq!(
+            unknown_classes(html),
+            ["funnel", "funnel-stage", "funnel-label", "w-0"]
+        );
+        assert!(unknown_classes(
+            r#"<p class="lead">x</p><p class=lead>y</p><p>class="とは</p><p data-class="z">w</p>"#
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn 本文やコメントに書いた_class_は読まない() {
+        let html = r#"<section class="layout-content"><p>HTML では class="hero" と書く</p><pre><code>&lt;div class="hero"&gt;</code></pre><!-- <div class="hero"> --><p>a<b と b>c class="x"</p></section>"#;
+        assert!(
+            unknown_classes(html).is_empty(),
+            "{:?}",
+            unknown_classes(html)
+        );
+    }
+
+    #[test]
+    fn 属性の書き方が違っても_class_を読む() {
+        for (html, expected) in [
+            (r#"<div CLASS="funnel"></div>"#, vec!["funnel"]),
+            (r#"<div class = "funnel"></div>"#, vec!["funnel"]),
+            (r#"<div class=funnel></div>"#, vec!["funnel"]),
+            (r#"<div id="a" class='funnel'/>"#, vec!["funnel"]),
+            (r#"<img alt="写真" class="funnel">"#, vec!["funnel"]),
+            // 全角の空白はクラスの区切りではない（1 つのクラス名になる）。
+            (
+                "<p class=\"lead\u{3000}card\">x</p>",
+                vec!["lead\u{3000}card"],
+            ),
+            (
+                r#"<div data-class="funnel" title="class=funnel"></div>"#,
+                vec![],
+            ),
+        ] {
+            assert_eq!(unknown_classes(html), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn 閉じない引用符や途中で終わる_html_でも落ちない() {
+        for html in [
+            r#"<div class="cols"#,
+            r#"<div class="#,
+            "<div class",
+            "<div ",
+            "<",
+            "<p>あ class=\"é\"</p><div class=\"é\">",
+            "<div =x class=\"funnel\">",
+        ] {
+            let _ = unknown_classes(html);
+        }
+        assert_eq!(unknown_classes("<div =x class=\"funnel\">"), ["funnel"]);
+    }
+
+    /// エディタのレイアウト・部品の挿入が書くクラスは差し戻さない（人が足したスライドを AI が書き戻せる）。
+    #[test]
+    fn エディタが書くクラスは語彙の内側にある() {
+        const LAYOUTS_TS: &str = include_str!("../../../web/src/lib/slides/layouts.ts");
+        let mut seen = 0;
+        for line in LAYOUTS_TS.lines() {
+            let Some(at) = line.find("html: ") else {
+                continue;
+            };
+            let rest = &line[at + "html: ".len()..];
+            let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+                continue;
+            };
+            let Some(end) = rest[1..].find(quote) else {
+                continue;
+            };
+            let html = &rest[1..1 + end];
+            seen += 1;
+            assert!(
+                unknown_classes(html).is_empty(),
+                "{html}: {:?}",
+                unknown_classes(html)
+            );
+        }
+        assert!(
+            seen >= 30,
+            "layouts.ts の html を {seen} 件しか読めなかった"
+        );
     }
 }
