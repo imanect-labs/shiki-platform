@@ -68,6 +68,14 @@ const NOT_AFTER = "(?![0-9０-９:：])";
 const RANGE = String.raw`(?<![0-9０-９.,．，:：])(?:${DIGIT}{1,4}年)?${NUM_OR_MIXED}${UNIT}?${TILDE}${NUM_OR_MIXED}(?:${UNIT}|(?!${UNIT_START}))${NOT_AFTER}`;
 const RANGE_JOINT = new RegExp(`.${TILDE}${DIGIT}`, "u");
 const MIXED = String.raw`(?<![0-9０-９.,．，])${MIXED_NUM}[兆億万]?${COUNTER}?`;
+/// 指標の名前と続く数（入力率85%・全体受注率22%・合計2.4億円・受注件数1,200件）。Chrome は名前の最後の字と数字のあいだを
+/// 区切れるとみなし、「入力率｜85%」と名前だけを行末に残す。最後の字と数字だけを nowrap で包むと、包んだ所の前で「入力｜率85%」と
+/// 熟語の途中で割れるので、名前ごと日付と同じ塊（keep-all）にする（区切りは名前の前の助詞・読点の後ろに移る）。
+/// 名前は漢字・カタカナの 5 字まで。長い名前（コンバージョン率）、前に数字・英字が続く名前（第4四半期売上・KPI達成率）、
+/// 前にかな 1 字が付く語（3か月2回の「月」・お客様3名の「客様」）は取らない（塊が長くなって狭い箱で数の途中で折れる、または語の
+/// 途中から塊が始まる）。年から始まる日付（期限2027年4月1日）も取らない（日付の規則に任せる。名前まで足すと塊が長すぎる）。
+const NAME_CHAR = String.raw`[\p{Script=Han}\p{Script=Katakana}ー々〆]`;
+const METRIC = String.raw`(?<!${NAME_CHAR}|[0-9０-９A-Za-zＡ-Ｚａ-ｚ.,．，かおご])${NAME_CHAR}{1,5}(?!${DATE}|${DIGIT}{1,4}年${DIGIT})(?:${RANGE}|${MIXED}|${NUM}${UNIT}?${NOT_AFTER})`;
 /// かな 1 字と読点・句点（2回にし、・24人とし、）。Chrome は「に」「と」と「し」のあいだを文節の区切りとみなし、行を「し、」で
 /// 始める。前の 1 字・かな・句読点を `nowrap` の塊にして、かな 1 字と句読点だけで行を始めさせない（区切りは前の字の前に移る）。
 /// 前の字が空白・句読点・開き括弧なら包まない（塊にしても行頭のかなは変わらない）。結合文字・絵文字・ZWJ も前の字にしない
@@ -77,12 +85,12 @@ const KANA_TAIL = String.raw`\p{Script=Hiragana}[、。，．]`;
 const KANA_PUNCT = String.raw`[^\s、。，．,.(（「『\p{M}\p{Emoji_Modifier}\p{Extended_Pictographic}\u200d]${KANA_TAIL}`;
 const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE}|${MIXED})(?:${KANA_TAIL})?$`, "u");
 const PREFIX_NUMBER = new RegExp(
-  `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN})(?:${KANA_TAIL})?|${KANA_PUNCT}`,
+  `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN}|(?<metric>${METRIC}))(?:${KANA_TAIL})?|${KANA_PUNCT}`,
   "gu",
 );
 /// 包む文字があるか（`g` の無い版。`g` 付きで test すると lastIndex が進み、後の matchAll が途中から探す）。
 const KANA_ONLY = new RegExp(`^${KANA_PUNCT}$`, "u");
-const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMBER_RUN}|${KANA_PUNCT}`, "u");
+const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMBER_RUN}|${METRIC}|${KANA_PUNCT}`, "u");
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 
@@ -108,7 +116,11 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
       const start = m.index ?? 0;
       if (start > at) wrap.append(value.slice(at, start));
       const span = doc.createElement("span");
-      span.className = KANA_ONLY.test(m[0]) ? KANA_CLASS : KEEP_ALL.test(m[0]) ? DATE_CLASS : NOBR_CLASS;
+      span.className = KANA_ONLY.test(m[0])
+        ? KANA_CLASS
+        : m.groups?.metric || KEEP_ALL.test(m[0])
+          ? DATE_CLASS
+          : NOBR_CLASS;
       const tail = span.className === DATE_CLASS ? RANGE_JOINT.exec(m[0]) : null;
       if (tail) {
         const nobr = doc.createElement("span");
