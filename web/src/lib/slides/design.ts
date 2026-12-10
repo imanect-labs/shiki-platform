@@ -1475,22 +1475,33 @@ ${r} .org-row:has(> :nth-child(2 of .org-node))::after {
   right: calc((100% - (var(--org-n) - 1) * var(--org-col-gap)) / var(--org-n) / 2 - var(--org-line) / 2);
 }
 ${ORG_ROW_COUNTS.map((n) => `${r} .org-row:has(> :nth-child(${n} of .org-node)) { --org-n: ${n}; }`).join("\n")}
-/* 横棒（項目の比較）。ラベル・棒・値の 3 列で、値は右端に揃える。ラベルと値の列幅は全行で共有し
-   （subgrid）、中身の幅に合わせる。固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた。 */
+/* 横棒（項目の比較）。ラベルと棒の 2 列で、値は棒の端のすぐ右に置く（値を右端の列に揃えると、短い棒の値が棒から離れて
+   どの棒の値か追いにくく、伏せた比較で 20 組すべて棒の端が選ばれた）。ラベルの列幅は全行で共有し（subgrid）、中身の幅に
+   合わせる（固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた）。棒の長さは、棒の列から値の幅（--hbar-reserve・
+   スライドの一番広い値を fit の hbarFit で測った幅）と間 12px を除いた長さに対する割合にし、一番長い棒の値も図の右端を
+   越えないようにする。値の幅は既定の値の字の大きさ（--hbar-value-size）の倍数で .hbars で px に解く（em だと、値の字の
+   大きさを書式で変えたとき値の側だけ変えた大きさで解かれ、棒と値の位置がずれて重なった）。
+   棒の列が狭い置き場所（4 段のカードなど）でも、棒の長さの基準は棒の列の 4 割より短くしない（値の幅を引いて負になると、
+   長い棒の値ほど左へずれて順が入れ替わり、項目名に重なった。値が右端を越えても、棒と値の順は保つ）。 */
 ${r} .hbars {
-  display: grid; grid-template-columns: fit-content(34%) minmax(0, 1fr) max-content;
+  display: grid; grid-template-columns: fit-content(34%) minmax(0, 1fr);
   row-gap: 24px; column-gap: 24px; margin: 0 0 16px;
+  --hbar-value-size: 22px; --hbar-reserve: calc(4 * var(--hbar-value-size));
 }
 ${r} .hbars > * { grid-column: 1 / -1; }
-${r} .hbar { display: grid; grid-template-columns: subgrid; align-items: center; }
+${r} .hbar { display: grid; grid-template-columns: subgrid; align-items: center; --hbar-w: 50; }
 ${r} .hbar > * { margin: 0; }
-${r} .hbar-label { min-width: 4em; font-size: 18px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
-${r} .hbar-fill { height: 40px; width: 50%; background: var(--slide-accent); }
-${r} .hbar-value {
-  font-family: var(--slide-font-heading); font-size: 22px; font-weight: 800; line-height: 1.2;
-  color: var(--slide-heading); text-align: right; white-space: nowrap;
+${r} .hbar-label { grid-area: 1 / 1; min-width: 4em; font-size: 18px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
+${r} .hbar-fill {
+  grid-area: 1 / 2; height: 40px; background: var(--slide-accent);
+  width: calc(max(40%, 100% - var(--hbar-reserve) - 12px) * var(--hbar-w) / 100);
 }
-${each(CHART_STEPS, (n) => `${r} .hbar-fill.w-${n} { width: ${n}%; }`)}
+${r} .hbar > .hbar-value {
+  grid-area: 1 / 2; justify-self: start; margin-left: calc(max(40%, 100% - var(--hbar-reserve) - 12px) * var(--hbar-w) / 100 + 12px);
+  font-family: var(--slide-font-heading); font-size: var(--hbar-value-size); font-weight: 800; line-height: 1.2;
+  color: var(--slide-heading); text-align: left; white-space: nowrap;
+}
+${each(CHART_STEPS, (n) => `${r} .hbar:has(> .hbar-fill.w-${n}) { --hbar-w: ${n}; }`)}
 /* 2〜4 行の横棒が本文の最後か結論の帯の前なら、表と同じく見出しの下の残りの高さへ行を広げ、棒を太く・値を大きくする
    （40px の棒が 3 本だけ上に並び、帯の下にスライドの 3 割ほどが空いていた）。行も図も中身より低くならないので、残りが
    足りなければ従来どおりの高さのまま（値の字だけは大きくなる）。間延びしないよう、1 行は ${HBAR_FILL_ROW}px まで、棒の太さは行の 60%・${HBAR_FILL_BAR}px までにする。
@@ -1504,7 +1515,7 @@ ${hbarsFill.map((h) => `${h}:not(:has(> :nth-child(3)))`).join(", ")} { max-heig
 ${hbarsFill[0]} { margin-bottom: 32px; }
 ${hbarsFill.map((h) => `${h} > .hbar`).join(", ")} { min-height: 40px; }
 ${hbarsFill.map((h) => `${h} .hbar-fill`).join(", ")} { height: clamp(40px, 60%, ${HBAR_FILL_BAR}px); }
-${hbarsFill.map((h) => `${h} .hbar-value`).join(", ")} { font-size: 28px; }
+${hbarsFill.join(", ")} { --hbar-value-size: 28px; }
 ${r} :is(.chart-value, .hbar-value, .line-value, .donut-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
 ${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
