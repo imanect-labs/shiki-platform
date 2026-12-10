@@ -19,7 +19,7 @@
 
 import { fitCss, FOOTNOTE_FONT, TABLE_ACCENT_EDGE, TABLE_FILL_CAP } from "./fit";
 import { SANS, SERIF } from "./fonts";
-import { DATE_CLASS, NOBR_CLASS } from "./nobr";
+import { DATE_CLASS, KANA_CLASS, NOBR_CLASS } from "./nobr";
 import themeCatalog from "./themes.json";
 
 /// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
@@ -550,8 +550,9 @@ ${r} a { color: var(--slide-accent); text-decoration: underline; text-underline-
 ${r} strong, ${r} b { font-weight: 700; color: var(--slide-heading); }
 ${r} mark { background: var(--slide-accent-soft); color: inherit; padding: 0 0.15em; border-radius: 4px; }
 ${r} img { max-width: 100%; height: auto; border-radius: 12px; }
-/* 数字の前の 1 字の接頭語（第・約・計など）と数字を行末で分けない（表示用の HTML だけに入る span。nobr.ts）。 */
-${r} .${NOBR_CLASS} { white-space: nowrap; }
+/* 数字の前の 1 字の接頭語（第・約・計など）と数字を行末で分けない。かな 1 字と句読点（2回にし、の「し、」）で行を始めない
+   （表示用の HTML だけに入る span。nobr.ts）。 */
+${r} .${NOBR_CLASS}, ${r} .${KANA_CLASS} { white-space: nowrap; }
 /* 年月日の日付は、年・月・日のあいだで行を分けない。日付は長いので nowrap にはせず、塊の中の区切りだけを止める
    （狭い表のセルでは overflow-wrap: anywhere で折れ、隣のセルに重ならない）。 */
 ${r} .${DATE_CLASS} { word-break: keep-all; }
