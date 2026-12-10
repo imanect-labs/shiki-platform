@@ -5034,3 +5034,154 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
   expect(stored).not.toContain("slide-nobr");
   await expect(canvas.locator(".slide-nobr")).toHaveCount(0);
 });
+
+test("かな 1 字と句読点（「2回にし、」の「し、」）では、閲覧の面で行を始めない（保存する HTML は変えない）", async ({ page }) => {
+  // 実 LLM のデッキで「面接を3回から2回に｜し、面接から…」と、行が「し、」で始まったカード。
+  await openDeck(page, "kana-punct", [
+    '<section class="layout-content"><h2>打ち手</h2><div class="cols"><div class="card"><h3>選考</h3><p>面接を4回から3回にし、面接から20日以内に内定を出します。</p></div><div class="card"><h3>費用</h3><p>外注の費用を半分にし、期間も短くします。</p></div><div class="card"><h3>順序</h3><p>第1に、外注の範囲を絞ります。</p></div><div class="card"><h3>体制</h3>担当を増やし、連絡を支えます。</div></div></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').first();
+  await expect(thumb.locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 前の 1 字・かな・句読点が 1 つの塊（文の終わりの「す。」も同じ）。数字の接頭語の span とはクラスを分ける。
+  await expect(thumb.locator(".card p").first().locator(".slide-kana")).toHaveText(["にし、", "ます。"]);
+  // 接頭語の塊の後ろのかな 1 字と句読点は、その塊に含める（「第1｜に、」と分けない）。
+  await expect(thumb.locator(".card p").nth(2).locator(".slide-nobr")).toHaveText(["第1に、"]);
+  await expect(thumb.locator(".slide-nobr")).toHaveCount(1);
+  // 箱の直下で見出しと並ぶ文字は包まない（span が箱の最後の子になり、見出しの下の余白が変わる）。
+  await expect(thumb.locator(".card").nth(3).locator("span")).toHaveCount(0);
+  // 箱の幅を 100〜400px で 2px ずつ変え、行がかな 1 字と句読点で始まった回数を数える。span を外した写し（包まないときの
+  // 折り返し）ではそうなる幅があり（前提）、包んだ文ではどの幅でもならない。
+  const starts = await thumb.locator(".card p").evaluateAll((ps: HTMLElement[]) => {
+    const count = (el: HTMLElement) => {
+      const chars: { ch: string; top: number }[] = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        for (let k = 0; k < node.length; k++) {
+          const range = document.createRange();
+          range.setStart(node, k);
+          range.setEnd(node, k + 1);
+          chars.push({ ch: node.data[k], top: range.getClientRects()[0].top });
+        }
+      }
+      let n = 0;
+      for (let k = 1; k + 1 < chars.length; k++) {
+        const head = chars[k].top - chars[k - 1].top > 1;
+        if (head && /\p{Script=Hiragana}/u.test(chars[k].ch) && /[、。]/.test(chars[k + 1].ch)) n++;
+      }
+      return n;
+    };
+    let wrapped = 0;
+    let unwrapped = 0;
+    for (const p of ps) {
+      const plain = p.cloneNode(true) as HTMLElement;
+      for (const span of plain.querySelectorAll(".slide-kana")) span.replaceWith(...span.childNodes);
+      plain.normalize();
+      p.after(plain);
+      for (let w = 100; w <= 400; w += 2) {
+        p.style.width = plain.style.width = `${w}px`;
+        wrapped += count(p);
+        unwrapped += count(plain);
+      }
+      plain.remove();
+      p.style.width = "";
+    }
+    return { wrapped, unwrapped };
+  });
+  expect(starts.unwrapped).toBeGreaterThan(0);
+  expect(starts.wrapped).toBe(0);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("打ち手", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-kana")).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("3回にし、");
+  expect(stored).not.toContain("slide-kana");
+});
+
+test("「〜」「～」でつないだ短い数の範囲（2027年4〜9月・10～20%）は、閲覧の面で記号の前後で行を分けない（日まである範囲・右に年のある範囲は日付として扱い、狭い表のセルからははみ出さない）", async ({ page }) => {
+  // 実 LLM のデッキで「2027年4〜｜9月」と、範囲の途中で行が分かれた段組の箱。
+  await openDeck(page, "number-range", [
+    '<section class="layout-content"><h2>切替の時期</h2><div class="cols"><div><h3>切替</h3><p>切替は繁忙期を避け、2027年4〜9月の導入期間内に、費用の1.5〜2.0億円と人員の10～20%を充てます。</p></div><div><h3>保守</h3><p>移行は4月〜9月末に終え、故障時は4時間以内に駆け付けます。</p></div></div></section>',
+    // 列の多い表の狭いセルの範囲。片側だけの「4月〜」は範囲とみなさず、日まである「4月〜9月30日」は日付だけを包む。
+    '<section class="layout-content"><h2>計画</h2><table><thead><tr><th>工程</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th><th>F</th><th>G</th></tr></thead><tbody><tr><td>導入</td><td>2027年4〜9月</td><td>1,500,000〜2,000,000円</td><td>500万〜1,000万円</td><td>10～20%</td><td>4月〜9月</td><td>4月〜</td><td>4月〜9月30日</td></tr></tbody></table></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = (n: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  await expect(thumb(0).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 範囲は日付と同じ塊（keep-all）で、記号の前の 1 字・記号・後ろの数の 1 字目だけが nowrap。月末まである範囲は「末」まで
+  // 1 つの塊にする（「9月末」を「月｜末」で分けない）。
+  await expect(thumb(0).locator(".slide-date")).toHaveText(["2027年4〜9月", "1.5〜2.0億円", "10～20%", "4月〜9月末"]);
+  await expect(thumb(0).locator(".slide-date > .slide-nobr")).toHaveText(["4〜9", "5〜2", "0～2", "月〜9"]);
+  // 箱の幅を 100〜400px で 2px ずつ変え、記号と前後の字が別の行に分かれた回数を数える（「〜」は後ろで、全角の「～」は
+  // 前で分かれる）。span を外した写し（包まないときの折り返し）では分かれる幅があり（前提）、包んだ文ではどの幅でも
+  // 分かれない。
+  const splits = await thumb(0)
+    .locator(".cols p")
+    .first()
+    .evaluate((p: HTMLElement) => {
+      const plain = p.cloneNode(true) as HTMLElement;
+      for (const span of plain.querySelectorAll(".slide-date, .slide-nobr")) span.replaceWith(...span.childNodes);
+      plain.normalize();
+      p.after(plain);
+      // 文字を文書の順に並べ（span の境目をまたいで）、記号とその前後の字の行の上端を比べる。
+      const count = (el: HTMLElement) => {
+        const chars: { ch: string; top: number }[] = [];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+          for (let k = 0; k < node.length; k++) {
+            const range = document.createRange();
+            range.setStart(node, k);
+            range.setEnd(node, k + 1);
+            chars.push({ ch: node.data[k], top: range.getClientRects()[0].top });
+          }
+        }
+        let n = 0;
+        for (let k = 1; k + 1 < chars.length; k++) {
+          if (!/[〜～]/.test(chars[k].ch) || !/[0-9]/.test(chars[k + 1].ch)) continue;
+          if (Math.abs(chars[k + 1].top - chars[k].top) > 1 || Math.abs(chars[k].top - chars[k - 1].top) > 1) n++;
+        }
+        return n;
+      };
+      let wrapped = 0;
+      let unwrapped = 0;
+      for (let w = 100; w <= 400; w += 2) {
+        p.style.width = plain.style.width = `${w}px`;
+        wrapped += count(p);
+        unwrapped += count(plain);
+      }
+      plain.remove();
+      p.style.width = "";
+      return { wrapped, unwrapped };
+    });
+  expect(splits.unwrapped).toBeGreaterThan(0);
+  expect(splits.wrapped).toBe(0);
+  // 狭い表のセルの範囲は折れてもセルに収まる（桁の多い数も、nowrap は記号の前後の 3 字だけ）。
+  await expect(thumb(1).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  await expect(thumb(1).locator("td .slide-date")).toHaveText(["2027年4〜9月", "1,500,000〜2,000,000円", "500万〜1,000万円", "10～20%", "4月〜9月", "9月30日"]);
+  await expect(thumb(1).locator("td .slide-nobr")).toHaveText(["4〜9", "0〜2", "万〜1", "0～2", "月〜9"]);
+  const spill = await thumb(1)
+    .locator("td:has(.slide-date)")
+    .evaluateAll((cells) =>
+      cells.map((td) => {
+        const right = td.getBoundingClientRect().right - parseFloat(getComputedStyle(td).paddingRight);
+        const span = td.querySelector(".slide-date")!;
+        return Math.max(...[...span.getClientRects()].map((r) => r.right)) - right;
+      }),
+    );
+  for (const over of spill) expect(over).toBeLessThanOrEqual(1);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("切替の時期", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-date")).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("2027年4〜9月");
+  expect(stored).not.toContain("slide-date");
+});
