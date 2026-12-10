@@ -2641,6 +2641,129 @@ test("折れ線グラフは線と点だけを画像にし、値・項目名は�
   expect(shape.colored).toBeGreaterThan(200);
 });
 
+test("zoom を付けた折れ線は点の最小から縦軸の下端を上げ、横線に省略の印を入れる（付けない・低い点・高さの無い点は 0 から）", async ({ page }) => {
+  const chart = (hs: (number | null)[], zoom = true) =>
+    `<section class="layout-content"><h2>推移 ${hs.join("・")}${zoom ? " zoom" : ""}</h2><div class="line-chart${zoom ? " zoom" : ""}">${hs
+      .map(
+        (h, i) =>
+          `<div class="line-col"><p class="line-value">${i + 1}</p><div class="line-dot${h === null ? "" : ` h-${h}`}"></div><p class="line-label">${i + 1}月</p></div>`,
+      )
+      .join("")}</div></section>`;
+  // [点の高さ, zoom, 縦軸の下端]。下端は、最小の点が [下端, 100] の 1/3 より上に来る一番高い候補。
+  const cases: [(number | null)[], boolean, number][] = [
+    [[93, 95, 98, 100], true, 85],
+    [[81, 90, 100], true, 70],
+    [[100, 89], true, 80],
+    [[90, 100], true, 85],
+    [[93, 95, 98, 100], false, 0],
+    [[25, 55, 100], true, 0],
+    [[96, null, 100], true, 0],
+  ];
+  // 点の無い列（既定の高さ 50）が混ざった折れ線（最後のスライド）。
+  const dotless =
+    `<section class="layout-content"><h2>点の無い列</h2><div class="line-chart zoom">` +
+    `<div class="line-col"><p class="line-value">1</p><div class="line-dot h-93"></div><p class="line-label">1月</p></div>` +
+    `<div class="line-col"><p class="line-value">2</p><p class="line-label">2月</p></div>` +
+    `<div class="line-col"><p class="line-value">3</p><div class="line-dot h-100"></div><p class="line-label">3月</p></div></div></section>`;
+  await openDeck(page, "line-zoom", [...cases.map(([hs, zoom]) => chart(hs, zoom)), dotless]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  for (const [i, [hs, , lo]] of cases.entries()) {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(i).click();
+    await expect(canvas.locator("h2")).toHaveText(`推移 ${hs.join("・")}${cases[i][1] ? " zoom" : ""}`, { timeout: 20_000 });
+    const got = await canvas.locator(".line-chart").evaluate((chart) => {
+      const label = chart.querySelector<HTMLElement>(".line-label")!;
+      // 編集画面は縮めて描くので、画面上の長さをスライドの座標（幅 1280）に直す。
+      const scale = chart.closest("section")!.getBoundingClientRect().width / 1280;
+      const axis = label.getBoundingClientRect().top / scale;
+      const max = parseFloat(getComputedStyle(chart).getPropertyValue("--chart-max"));
+      const dots = [...chart.querySelectorAll(".line-dot")].map((d) => {
+        const seg = getComputedStyle(d, "::before");
+        const m = seg.transform === "none" ? [1, 0] : seg.transform.match(/matrix\(([^,]+), ([^,]+)/)!.slice(1).map(Number);
+        return { y: d.getBoundingClientRect().top / scale, sin: m[1], len: parseFloat(seg.width), on: seg.content !== "none" };
+      });
+      const mark = getComputedStyle(label, "::before");
+      const rest = getComputedStyle(label, "::after");
+      // pptx では文字と罫を隠して線と点を画像にするので、項目名を隠しても印と引き直した横線は残る。
+      label.style.visibility = "hidden";
+      const kept = [mark.visibility, rest.visibility];
+      label.style.visibility = "";
+      return {
+        axis,
+        max,
+        dots,
+        rule: getComputedStyle(label).borderTopColor,
+        next: getComputedStyle(chart.querySelectorAll(".line-label")[1]).borderTopColor,
+        mark: mark.content !== "none" ? mark.transform : null,
+        rest: rest.content !== "none" ? { color: rest.backgroundColor, left: parseFloat(rest.left), height: parseFloat(rest.height) } : null,
+        kept,
+      };
+    });
+    // 点の高さは (h - 下端) / (100 - 下端) の割合。高さの無い点は既定の 50。
+    for (const [j, h] of hs.entries()) {
+      expect(got.axis - got.dots[j].y, `slide ${i} dot ${j}`).toBeCloseTo((got.max * ((h ?? 50) - lo)) / (100 - lo), 0);
+    }
+    // 線分は次の点の中心へ向かい、その円の縁で止まる（線の長さ＋点の径が中心どうしの距離）。
+    for (const [j, d] of got.dots.slice(0, -1).entries()) {
+      expect(d.on).toBe(true);
+      expect(Math.abs(d.sin * (d.len + 18) - (got.dots[j + 1].y - d.y)), `slide ${i} seg ${j}`).toBeLessThan(1.5);
+    }
+    // 下端を上げたときだけ、最初の列の横線を印の右から引き直し、左端に斜めの省略の印を入れる（横線を 0 と
+    // 読まれないように。地で塗り隠さないので、色面の地でも線が切れる）。上げないときは横線をそのまま引く。
+    expect(got.next, `slide ${i} next rule`).not.toBe("rgba(0, 0, 0, 0)");
+    expect(got.mark !== null, `slide ${i} mark`).toBe(lo > 0);
+    if (got.mark) {
+      expect(got.mark).toMatch(/^matrix\(1, 0, -0\.5\d*, 1/);
+      expect(got.rule).toBe("rgba(0, 0, 0, 0)");
+      expect(got.rest).toEqual({ color: got.next, left: 18, height: 2 });
+      expect(got.kept).toEqual(["visible", "visible"]);
+    } else {
+      expect(got.rule).toBe(got.next);
+      expect(got.rest).toBeNull();
+    }
+  }
+
+  // 点の無い列があっても、値と線は下端より下（図の外）へ出ない（値は横線より上に収まる）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(cases.length).click();
+  await expect(canvas.locator("h2")).toHaveText("点の無い列", { timeout: 20_000 });
+  const inside = await canvas.locator(".line-chart").evaluate((chart) => {
+    const axis = chart.querySelector(".line-label")!.getBoundingClientRect().top;
+    const top = chart.closest("section")!.getBoundingClientRect().top;
+    return [...chart.querySelectorAll(".line-value")].map((v) => {
+      const r = v.getBoundingClientRect();
+      return r.top >= top && r.bottom <= axis + 1;
+    });
+  });
+  expect(inside).toEqual([true, true, true]);
+
+  // pptx: 線と点の画像に、下端を上げた図だけ左下に印と引き直した横線が入る（項目名と罫は隠して画像にするので、
+  // 印を項目名の疑似要素のまま隠すと、pptx では横線が 0 に見える）。下端を上げない図の同じ所は空いている。
+  const zip = await exportPptx(page);
+  const leftBottomInk = async (slide: number) => {
+    const rels = await zip.file(`ppt/slides/_rels/slide${slide}.xml.rels`)!.async("string");
+    const target = rels.match(/Target="\.\.\/media\/([^"]+)"/)![1];
+    const b64 = await zip.file(`ppt/media/${target}`)!.async("base64");
+    return page.evaluate(async (data) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const g = c.getContext("2d")!;
+      g.drawImage(img, 0, 0);
+      // 図の左端から 3% ・下から 25% の範囲（最初の点は列の中央にあるので、点と線は入らない）。
+      const w = Math.ceil(c.width * 0.03);
+      const h = Math.ceil(c.height * 0.25);
+      const d = g.getImageData(0, c.height - h, w, h).data;
+      let ink = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) ink++;
+      return ink;
+    }, b64);
+  };
+  expect(await leftBottomInk(1)).toBeGreaterThan(20);
+  expect(await leftBottomInk(5)).toBe(0);
+});
+
 test("すべての片を強調した構成比は 2 つ目から順に差し色を淡くし、灰色の片がある輪は変えない", async ({ page }) => {
   const item = (label: string, p: number, at: number, dim = false) =>
     `<div class="donut-item${dim ? " dim" : ""}"><div class="donut-slice${at ? ` at-${at}` : ""} p-${p}"></div>` +
