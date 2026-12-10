@@ -1019,6 +1019,8 @@ const CHART_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
 /// 工程表の列（1〜12）。列の数は、目盛りの行と棒のうち最も右で終わるもの（from-N + span-N - 1）で決まる。
 /// 12 列に固定すると、6 カ月を 1カ月 = 1 列で書いた工程表が左半分に詰まり、右半分が空く。
 const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
+/// 工程表の締切の菱形の幅（px）。
+const GANTT_MARK = 20;
 /// 列ごとの規則を作る表の列（数値の列の位置。先頭の列は行の見出しなので 2 列目から）。
 const TABLE_COLS = Array.from({ length: 7 }, (_, i) => i + 2);
 /// 表の見出しの行（thead の先頭の行、thead が無ければ tbody の先頭の行）のセルを、table:has() の中で選ぶ。
@@ -1107,6 +1109,16 @@ const LINE_LABEL_HALF = 44;
 /// 折れ線の列の数として数える範囲（列の幅を求める。データシートの上限 8 より広く取り、これを超える列は
 /// この数で割った幅とみなす）。
 const LINE_COUNTS = Array.from({ length: 24 }, (_, i) => i + 1);
+/// 折れ線の縦軸の下端（点の高さ h-N の何に当たるか）の候補。最小の点が [下端, 100] の 1/3 より上に来る
+/// うちで一番高い候補を下端にする（点がどれも高いと、0 からの目盛りでは線が上端に平らに張り付き、下が空いた）。
+const LINE_LO_STEPS = [20, 40, 50, 60, 70, 80, 85, 90];
+/// 下端 lo を使ってよい最小の点の高さ（lo + (100 - lo) / 3 以上）。
+const lineLoMin = (lo: number) => Math.ceil(lo + (100 - lo) / 3);
+/// 下端 lo を使えなくする点（lo を使ってよい高さより低い点と、規則の無い高さ＝既定の 50 で描く点）。
+const lineLowDots = (lo: number) =>
+  [...CHART_STEPS.slice(0, lineLoMin(lo) - 1).map((n) => `.h-${n}`), `:not(${CHART_STEPS.map((n) => `.h-${n}`).join(", ")})`].join(", ");
+/// 縦軸の下端を lo まで上げてよい折れ線（zoom を付け、lo を使えなくする点が無い）。
+const lineZoomed = (lo: number) => `.line-chart.zoom:not(:has(> .line-col > .line-dot:is(${lineLowDots(lo)})))`;
 
 /// 図の部品（縦棒・折れ線・横棒・構成比・工程表・内訳表）。値は style ではなく刻んだクラスで渡す（style を書かせない
 /// 方針・テーマ追従・編集キャンバスで崩れない）。棒は地だけの要素なので、pptx でもそのまま図形になる。
@@ -1119,9 +1131,11 @@ function chartCss(r: string, bodyLast: string, beforeTakeaway: string): string {
   const hbarsFill = [`${r} .layout-content:not(:has(> .hbars ~ .hbars)) > .hbars`].flatMap((h) =>
     [`${h}${bodyLast}`, `${h}${nextBand}${beforeTakeaway}`].map((f) => `${f}:has(> :nth-child(2)):not(:has(> :nth-child(5)))`),
   );
-  // 同じく残りの高さへ行を広げる工程表（目盛りの行を除いて行が 5 つまで）。
+  // 同じく残りの高さへ行を広げる工程表（目盛りの行（年の行と月の行の 2 つまで）を除いて行が 5 つまで）。
   const ganttFill = [`${r} .layout-content > .gantt${bodyLast}`, `${r} .layout-content > .gantt${nextBand}${beforeTakeaway}`].map(
-    (g) => `${g}:not(:has(> :nth-child(7))):not(:has(> :nth-child(6)):not(:has(> .gantt-scale)))`,
+    (g) =>
+      `${g}:not(:has(> :nth-child(8))):not(:has(> :nth-child(7)):not(:has(> .gantt-scale + .gantt-scale)))` +
+      `:not(:has(> :nth-child(6)):not(:has(> .gantt-scale)))`,
   );
   // 残りの高さを使う縦棒（本文の最後で、前に見出し・小見出し・リード文しか無い）。前に画像やコードがあると、
   // それらが縮んでグラフに高さを譲れなくなる（グラフの高さの下限を決め打ちにするため）。
@@ -1185,18 +1199,28 @@ ${r} :is(.card-accent, .layout-split > .panel) .chart { --chart-ground: var(--sl
    列の幅はグラフを幅のコンテナにして 100cqi ÷ 列の数で求め、線分の長さと傾きは列の幅と高さの差から決める。
    線分は円の縁で止め、白抜きの点（dim）の中を線が通らないようにする。
    列の幅は長さとして登録した変数に列の上で写し、px に確定させてから傾きの計算に渡す（transform の中の
-   atan2 にコンテナ単位を渡すと、Chrome 131 はコンテナの幅ではない値で解き、線が急に傾く）。 */
+   atan2 にコンテナ単位を渡すと、Chrome 131 はコンテナの幅ではない値で解き、線が急に傾く）。
+   zoom を付けた折れ線は、縦軸を 0 からではなく点の高さの最小から決めた下端（--line-lo）から描く（点がどれも
+   高い推移は、0 からだと上端で平らになり、伸びの鈍化・横ばい・落ち込みと回復といった形が見えなかった）。
+   最小の点の高さは、それより低い h-N の点が無いことを :has で確かめて求める（style を書かせない）。下端を上げた
+   ときは項目名の上の横線の左端に省略の印（//）を入れる（印が無いと横線が 0 と読まれ、変化の大きさが何倍にも
+   見えた。横線を消すより印を入れる方が良いと盲検で 2 人とも判定した）。印は地で横線を塗り隠さず、最初の列の
+   横線を印の右から引き直して切る（色面・グラデーションの地でも切れて見える）。疑似要素は visible にして、
+   pptx で文字と罫を隠して線と点を画像にするときも印を画像に残す。点の無い列（既定の高さ 50）は下端より
+   下に描かない（下端を上げると図の外へ出た）。変化の量（何%・何割）を見せる図は 0 から
+   描く（下端を上げると量が誇張されると盲検で 2 人とも判定した）ので、既定では上げない。 */
 @property --line-col-w { syntax: "<length>"; inherits: true; initial-value: 0px; }
 ${r} .line-chart {
-  --chart-max: ${CHART_BAR_MAX}px; --n: ${LINE_COUNTS.length}; --col-w: calc(100cqi / var(--n));
+  --chart-max: ${CHART_BAR_MAX}px; --n: ${LINE_COUNTS.length}; --col-w: calc(100cqi / var(--n)); --line-lo: 0;
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto;
   margin: 0 0 16px; container-type: inline-size;
   /* 幅のコンテナは中身の幅を 0 として扱うので、中央寄せの入れ物（締めのスライド・数値の箱）でも幅いっぱいに取る。 */
   align-self: stretch; justify-self: stretch;
 }
 ${each(LINE_COUNTS, (n) => `${r} .line-chart:has(> .line-col:nth-child(${n} of .line-col):nth-last-child(1 of .line-col)) { --n: ${n}; }`)}
+${each(LINE_LO_STEPS, (lo) => `${r} ${lineZoomed(lo)} { --line-lo: ${lo}; }`)}
 ${r} .line-col {
-  --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * var(--h) / 100); --line-col-w: var(--col-w);
+  --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * (max(var(--h), var(--line-lo)) - var(--line-lo)) / (100 - var(--line-lo))); --line-col-w: var(--col-w);
   grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
   justify-items: center; min-width: 0;
 }
@@ -1207,7 +1231,7 @@ ${r} .line-col > * { grid-row: 1; grid-column: 1; align-self: end; }
    （中央から ${LINE_LABEL_HALF}px）での線分の高さを、急な側の傾き（tan(atan2(高さの差, 列の幅))）から求め、
    その上まで値を持ち上げる。 */
 ${r} .line-value {
-  --rise: calc(var(--chart-max) * max(0, var(--prev) - var(--h), var(--next) - var(--h)) / 100);
+  --rise: calc(var(--chart-max) * max(0, max(var(--prev), var(--line-lo)) - max(var(--h), var(--line-lo)), max(var(--next), var(--line-lo)) - max(var(--h), var(--line-lo))) / (100 - var(--line-lo)));
   margin: 0 0 calc(var(--line-y) + max(${LINE_DOT / 2 + 12}px, tan(atan2(var(--rise), var(--line-col-w))) * ${LINE_LABEL_HALF}px + 8px));
   font-family: var(--slide-font-heading); font-size: 22px;
   font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
@@ -1219,7 +1243,7 @@ ${r} .line-dot::after {
   border: 3px solid var(--slide-accent);
 }
 ${r} .line-dot::before {
-  --dy: calc(var(--chart-max) * (var(--h) - var(--next)) / 100);
+  --dy: calc(var(--chart-max) * (max(var(--h), var(--line-lo)) - max(var(--next), var(--line-lo))) / (100 - var(--line-lo)));
   content: ""; position: absolute; left: 50%; top: -2px; height: 4px; border-radius: 2px;
   width: calc(hypot(var(--line-col-w), var(--dy)) - ${LINE_DOT}px); background: var(--slide-accent);
   transform-origin: 0 50%; transform: rotate(atan2(var(--dy), var(--line-col-w))) translateX(${LINE_DOT / 2}px);
@@ -1233,6 +1257,14 @@ ${r} .line-col > .line-label {
 ${each(CHART_STEPS, (n) => `${r} .line-col:has(> .line-dot.h-${n}) { --h: ${n}; }`)}
 ${each(CHART_STEPS, (n) => `${r} .line-col:has(+ .line-col > .line-dot.h-${n}) { --next: ${n}; }`)}
 ${each(CHART_STEPS, (n) => `${r} .line-col:has(> .line-dot.h-${n}) + .line-col { --prev: ${n}; }`)}
+${r} ${lineZoomed(LINE_LO_STEPS[0])} > .line-col:nth-child(1 of .line-col) > .line-label { position: relative; border-top-color: transparent; }
+${r} ${lineZoomed(LINE_LO_STEPS[0])} > .line-col:nth-child(1 of .line-col) > .line-label::before {
+  content: ""; position: absolute; left: 4px; top: -10px; width: 8px; height: 18px; box-sizing: border-box;
+  border: solid var(--slide-muted); border-width: 0 2px; transform: skewX(-30deg); visibility: visible;
+}
+${r} ${lineZoomed(LINE_LO_STEPS[0])} > .line-col:nth-child(1 of .line-col) > .line-label::after {
+  content: ""; position: absolute; left: 18px; right: 0; top: -2px; height: 2px; background: var(--slide-border); visibility: visible;
+}
 ${r} .line-col.dim > .line-dot::after { background: transparent; }
 ${r} .line-col.dim > .line-value { color: var(--slide-muted); }
 /* 見出しの下にリード文があるときは棒を低くし、結論の帯と注記の分を残す（帯が下余白まで押し出されていた）。 */
@@ -1548,21 +1580,40 @@ ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-h
 ${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: 8px; }`)}
 /* 行の少ない工程表が本文の最後（か結論の帯の前）なら、表と同じく見出しの下の残りの高さへ行を広げる（3 行の工程表の下に
    160px ほど空いていた）。帯は行の上下の中央に置いたまま、行だけを高くする。目盛りの行は高くしない。
-   行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px（目盛りの行は 40px）までにする。
+   行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px ＋ 目盛りの行の高さ（--gantt-sh。月の 1 行は 40px、
+   年と月の 2 行は 65px）までにする。
    行の数は子の数（--gantt-n）から目盛りの行（--gantt-s）を引いて数える。工程名が折り返して行が高いときや残りが足りないときは、
    中身の高さより低くしない（min-content。max-height より優先される）。行は中身の高さから同じだけ伸ばす。 */
 ${ganttFill.join(", ")} {
   --gantt-n: 1; --gantt-s: 0; display: flex; flex-direction: column; flex: 1 1 0; min-height: min-content;
-  max-height: calc((var(--gantt-n) - var(--gantt-s)) * 88px + var(--gantt-s) * 40px);
+  max-height: calc((var(--gantt-n) - var(--gantt-s)) * 88px + var(--gantt-sh, 0px));
 }
-${ganttFill.map((g) => `${g}:has(> .gantt-scale)`).join(", ")} { --gantt-s: 1; }
-${each([2, 3, 4, 5, 6], (n) => `${ganttFill.map((g) => `${g}:has(> :nth-child(${n}))`).join(", ")} { --gantt-n: ${n}; }`)}
+${ganttFill.map((g) => `${g}:has(> .gantt-scale)`).join(", ")} { --gantt-s: 1; --gantt-sh: 40px; }
+${ganttFill.map((g) => `${g}:has(> .gantt-scale + .gantt-scale)`).join(", ")} { --gantt-s: 2; --gantt-sh: 65px; }
+${each([2, 3, 4, 5, 6, 7], (n) => `${ganttFill.map((g) => `${g}:has(> :nth-child(${n}))`).join(", ")} { --gantt-n: ${n}; }`)}
 ${ganttFill.map((g) => `${g} > .gantt-row:not(.gantt-scale)`).join(", ")} { flex: 1 0 auto; }
 ${ganttFill[0]} { margin-bottom: 32px; }
 ${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid var(--slide-accent); }
 ${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 15px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .from-${n} { grid-column-start: ${n + 1}; }`)}
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span ${n}; }`)}
+/* 年をまたぐ工程表は、月の目盛りの上に年の目盛り（同じ gantt-scale の行）を重ねる（「4〜6月 … 1〜3月」だけでは、
+   1〜3月がどの年かが読めなかった）。差し色の太い罫は月の行の下にだけ引き、年の行は細い罫で区切って字を濃くする。 */
+${r} .gantt-scale:has(+ .gantt-scale) { padding-bottom: 4px; border-bottom: 1px solid var(--slide-border); }
+${r} .gantt-scale:has(+ .gantt-scale) > :not(.gantt-label) { line-height: 1.2; color: var(--slide-heading); }
+${r} .gantt-scale + .gantt-scale { padding-top: 4px; }
+/* 締切・節目（gantt-mark）。from/span で置いたセルの右端（期間の終わり）に菱形を置き、字はその左に右寄せで書く
+   （「6月末までに業務フローを確認する」のような依頼の期限が、帯の字にしか無く図で読めなかった）。菱形の中心を列の
+   区切りにそろえるため、セルを菱形の半分だけ右へはみ出させる。菱形は箱の内側に描くので、pptx ではセルを画像にし
+   （字は隠す）、字は続けてテキストとして写す。 */
+${r} .gantt-mark {
+  justify-self: end; position: relative; margin-right: -${GANTT_MARK / 2}px; padding: 6px ${GANTT_MARK + 8}px 6px 0;
+  font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--slide-heading); white-space: nowrap; text-align: right;
+}
+${r} .gantt-mark::after {
+  content: ""; position: absolute; top: 50%; right: 0; width: ${GANTT_MARK}px; height: ${GANTT_MARK}px; margin-top: -${GANTT_MARK / 2}px;
+  background: var(--slide-accent); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
 /* 内訳表。数値の列は右に揃え、合計行は直前の行の太い下罫と太字で区切る（地を塗ると、塗りの内側に字下げが要って
    項目の左端が合計行だけずれる。pptx の表は下罫しか写せないので、合計行の上罫ではなく直前の行の下罫で引く）。 */
 ${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -1571,6 +1622,10 @@ ${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums
    1 つでもある列も左に寄る（見出しに num の付いた列は当たらない）。空のセルは数えない。列の番号を DOM の位置で数えるので、
    行や列をまたぐセル（rowspan・colspan）のある表には当てない（またいだセルの後ろのセルが、隣の列のセルとして数えられる）。 */
 ${TABLE_COLS.map((n) => `${r} table:not(:has([rowspan], [colspan])):has(${headCell(`:nth-child(${n}):not(.num)`)}):has(${bodyCell(`td:nth-child(${n}):not(.num, :empty)`)}) > :is(tbody, tfoot) > tr > td.num:nth-child(${n})`).join(",\n")} { text-align: left; }
+/* 逆に見出しのセルに num の付いた列は、本文と合計の行の num の無い文のセル（「2フロア」「会議室が多い」など）も数値と同じく
+   右に寄せる（数値の比較表の最後に文の行があると、右寄せの数値の下で文だけが列の左端に寄り、左の列の値に見えた）。上と同じく、
+   行や列をまたぐセルのある表と、中央揃え（center）を付けたセルには当てない。 */
+${TABLE_COLS.map((n) => `${r} table:not(:has([rowspan], [colspan])):has(${headCell(`:nth-child(${n}).num`)}) > :is(tbody, tfoot) > tr > td:nth-child(${n}):not(.num, .center)`).join(",\n")} { text-align: right; }
 /* 見出しのセルに num が無くても、本文と合計の行の空でないセルがすべて num の列は、見出しも右に寄せ、すぐ右が文の列なら
    その間を見出しに num のある列と同じく広げる（見出しに num を付け忘れた比較表で、「5年総額」の見出しが列の左端に、金額が
    右端に離れ、見出しが左の列の値の見出しに見えた）。上と同じく、行や列をまたぐセルのある表には当てない。 */
