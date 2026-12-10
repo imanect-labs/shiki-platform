@@ -490,6 +490,7 @@ ${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent;
 }
+${r} ${hero} .line-col > .line-note { background: transparent; border: 2px solid var(--slide-hero-faint); padding: 1px 10px; }
 ${r} ${hero} .org { --slide-surface: transparent; }
 ${r} ${hero} .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
 ${r} ${hero} .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }`;
@@ -1198,7 +1199,7 @@ ${r} :is(.card-accent, .layout-split > .panel) .chart { --chart-ground: var(--sl
 @property --line-col-w { syntax: "<length>"; inherits: true; initial-value: 0px; }
 ${r} .line-chart {
   --chart-max: ${CHART_BAR_MAX}px; --n: ${LINE_COUNTS.length}; --col-w: calc(100cqi / var(--n)); --line-lo: 0;
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto;
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 1fr auto auto;
   margin: 0 0 16px; container-type: inline-size;
   /* 幅のコンテナは中身の幅を 0 として扱うので、中央寄せの入れ物（締めのスライド・数値の箱）でも幅いっぱいに取る。 */
   align-self: stretch; justify-self: stretch;
@@ -1207,7 +1208,7 @@ ${each(LINE_COUNTS, (n) => `${r} .line-chart:has(> .line-col:nth-child(${n} of .
 ${each(LINE_LO_STEPS, (lo) => `${r} ${lineZoomed(lo)} { --line-lo: ${lo}; }`)}
 ${r} .line-col {
   --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * (max(var(--h), var(--line-lo)) - var(--line-lo)) / (100 - var(--line-lo))); --line-col-w: var(--col-w);
-  grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
+  grid-row: span 3; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
   justify-items: center; min-width: 0;
 }
 ${r} .line-col:nth-child(1 of .line-col) { --prev: var(--h); }
@@ -1218,7 +1219,8 @@ ${r} .line-col > * { grid-row: 1; grid-column: 1; align-self: end; }
    その上まで値を持ち上げる。 */
 ${r} .line-value {
   --rise: calc(var(--chart-max) * max(0, max(var(--prev), var(--line-lo)) - max(var(--h), var(--line-lo)), max(var(--next), var(--line-lo)) - max(var(--h), var(--line-lo))) / (100 - var(--line-lo)));
-  margin: 0 0 calc(var(--line-y) + max(${LINE_DOT / 2 + 12}px, tan(atan2(var(--rise), var(--line-col-w))) * ${LINE_LABEL_HALF}px + 8px));
+  --value-gap: max(${LINE_DOT / 2 + 12}px, tan(atan2(var(--rise), var(--line-col-w))) * ${LINE_LABEL_HALF}px + 8px);
+  margin: 0 0 calc(var(--line-y) + var(--value-gap));
   font-family: var(--slide-font-heading); font-size: 22px;
   font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
 }
@@ -1239,6 +1241,28 @@ ${r} .line-col > .line-label {
   grid-row: 2; grid-column: 1; align-self: stretch; justify-self: stretch; margin: 0; padding-top: 10px;
   border-top: 2px solid var(--slide-border); font-size: 16px; line-height: 1.5; text-align: center;
   color: var(--slide-muted);
+}
+/* 出来事の注記（line-note）は、その列の項目名の下に淡い地の札で置き、点から横線まで破線を下ろす（施策・出来事の時期を
+   推移に重ねると、見出しの言う「何の後にどう変わったか」を図で確かめられた。札だけより、点まで破線を下ろす方が時期と点の
+   対応を誤読しにくいと盲検で 4 判定中 3 で選ばれた）。札は列の幅に収め、中ほどの列で両隣の列に札が無いときだけ 2 列分まで
+   広げる（狭い列では語の途中で折れた。隣の札と重なる・両端の列で図の外へ出ることはしない）。折り返した札も角の丸みを
+   1 行の札の半分の高さにとどめ、楕円に膨らませない。
+   破線は値の疑似要素で、点の下の縁から横線まで引く。pptx で文字を隠して線と点を画像にするときも残すよう visible にする。 */
+${r} .line-col > .line-note {
+  grid-row: 3; grid-column: 1; align-self: start; justify-self: center; width: max-content; max-width: calc(var(--col-w) - 8px);
+  margin: 6px 0 0; padding: 3px 12px; border-radius: 14px; background: var(--slide-accent-soft); color: var(--slide-accent);
+  font-size: 15px; font-weight: 700; line-height: 1.4; text-align: center;
+}
+${r} .line-col:not(:nth-child(1 of .line-col), :nth-last-child(1 of .line-col), .line-col:has(> .line-note) + .line-col, :has(+ .line-col > .line-note)) > .line-note {
+  max-width: calc(var(--col-w) * 2 - 24px);
+}
+${r} :is(.card-accent, .layout-split > .panel) .line-col > .line-note {
+  background: transparent; border: 2px solid var(--slide-hero-faint); padding: 1px 10px;
+}
+${r} .line-col:has(> .line-note) > .line-value { position: relative; }
+${r} .line-col:has(> .line-note) > .line-value::before {
+  content: ""; position: absolute; left: calc(50% - 1px); top: calc(100% + var(--value-gap) + ${LINE_DOT / 2}px);
+  height: max(0px, var(--line-y) - ${LINE_DOT / 2}px); border-left: 2px dashed color-mix(in srgb, var(--slide-accent) 45%, transparent); visibility: visible;
 }
 ${each(CHART_STEPS, (n) => `${r} .line-col:has(> .line-dot.h-${n}) { --h: ${n}; }`)}
 ${each(CHART_STEPS, (n) => `${r} .line-col:has(+ .line-col > .line-dot.h-${n}) { --next: ${n}; }`)}

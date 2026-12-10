@@ -954,7 +954,7 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
     if (drawn.contains("donut")) await addRasterizedDonut(el, ctx);
     else if (drawn.contains("org")) await addRasterizedOrg(el, ctx);
     else if (drawn.contains("timeline")) await addRasterizedLines(el, ctx, ".milestone > *");
-    else await addRasterizedLines(el, ctx, ".line-value, .line-label");
+    else await addRasterizedLines(el, ctx, ".line-value, .line-label, .line-note");
     await walkChildren(el, ctx);
     return;
   }

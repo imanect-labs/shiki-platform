@@ -2280,6 +2280,136 @@ test("zoom を付けた折れ線は点の最小から縦軸の下端を上げ、
   expect(await leftBottomInk(5)).toBe(0);
 });
 
+test("折れ線の出来事の注記は項目名の下に札で置き、点から横線まで破線を下ろす（両隣に札の無い中ほどの列では札を 2 列分まで広げて語の途中で折らず、隣り合う札・両端の札は列に収めて重ねない。pptx では札は文字で、破線は画像に残る）", async ({ page }) => {
+  const chart = (title: string, cls: string, cols: [number, string, string | null][]) =>
+    `<section class="layout-content"><h2>${title}</h2><div class="${cls}">${cols
+      .map(
+        ([h, label, note]) =>
+          `<div class="line-col"><p class="line-value">${h}</p><div class="line-dot h-${h}"></div><p class="line-label">${label}</p>` +
+          `${note ? `<p class="line-note">${note}</p>` : ""}</div>`,
+      )
+      .join("")}</div></section>`;
+  const slides: [string, string, [number, string, string | null][]][] = [
+    ["5 列", "line-chart", [[100, "1年目", null], [88, "2年目", "制度を改定"], [71, "3年目", "研修を開始"], [60, "4年目", null], [52, "5年目", null]]],
+    [
+      "8 列",
+      "line-chart",
+      [[90, "1月", null], [94, "2月", null], [100, "3月", null], [84, "4月", "窓口を統合"], [74, "5月", null], [70, "6月", "チャットボット導入"], [68, "7月", null], [66, "8月", null]],
+    ],
+    ["zoom の先頭", "line-chart zoom", [[94, "1期", "新体制"], [97, "2期", null], [100, "3期", null]]],
+    [
+      "隣り合う札と両端の札",
+      "line-chart",
+      [[90, "1月", "新しい評価制度を開始"], [94, "2月", null], [100, "3月", null], [84, "4月", "問い合わせ窓口を統合"], [74, "5月", "チャットボット導入"], [70, "6月", null], [68, "7月", null], [66, "8月", "料金を改定"]],
+    ],
+  ];
+  await openDeck(page, "line-note", slides.map(([title, cls, cols]) => chart(title, cls, cols)));
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  for (const [i, [title, , cols]] of slides.entries()) {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(i).click();
+    await expect(canvas.locator("h2")).toHaveText(title, { timeout: 20_000 });
+    const got = await canvas.locator(".line-chart").evaluate((chart) => {
+      const scale = chart.closest("section")!.getBoundingClientRect().width / 1280;
+      const box = chart.getBoundingClientRect();
+      return [...chart.querySelectorAll(".line-col")].map((col) => {
+        const dot = col.querySelector(".line-dot")!.getBoundingClientRect();
+        const value = col.querySelector<HTMLElement>(".line-value")!;
+        const label = col.querySelector(".line-label")!.getBoundingClientRect();
+        const note = col.querySelector(".line-note")?.getBoundingClientRect();
+        const dash = getComputedStyle(value, "::before");
+        const v = value.getBoundingClientRect();
+        // pptx では値を隠して線と点を画像にするので、値を隠しても破線は残る。
+        value.style.visibility = "hidden";
+        const kept = dash.visibility;
+        value.style.visibility = "";
+        return {
+          x: (dot.left + dot.width / 2) / scale,
+          y: dot.top / scale,
+          axis: label.top / scale,
+          labelBottom: label.bottom / scale,
+          note: note
+            ? { x: (note.left + note.width / 2) / scale, top: note.top / scale, h: note.height / scale, w: note.width / scale, l: note.left / scale, r: note.right / scale }
+            : null,
+          chart: [box.left / scale, box.right / scale],
+          dash:
+            dash.content !== "none"
+              ? { from: v.top / scale + parseFloat(dash.top), to: v.top / scale + parseFloat(dash.top) + parseFloat(dash.height), style: dash.borderLeftStyle, kept }
+              : null,
+        };
+      });
+    });
+    for (const [j, [, , note]] of cols.entries()) {
+      const c = got[j];
+      expect(c.note !== null, `slide ${i} col ${j} note`).toBe(note !== null);
+      expect(c.dash !== null, `slide ${i} col ${j} dash`).toBe(note !== null);
+      if (!c.note || !c.dash) continue;
+      // 札は項目名の下で、点と同じ列の中央。1 行で収まる（狭い列でも語の途中で折らない）。
+      expect(c.note.top, `slide ${i} col ${j} below label`).toBeGreaterThanOrEqual(c.labelBottom);
+      expect(Math.abs(c.note.x - c.x), `slide ${i} col ${j} center`).toBeLessThan(1);
+      // 札は図の左右の端の内側に収まる。
+      expect(c.note.l, `slide ${i} col ${j} left`).toBeGreaterThanOrEqual(c.chart[0] - 0.5);
+      expect(c.note.r, `slide ${i} col ${j} right`).toBeLessThanOrEqual(c.chart[1] + 0.5);
+      // 隣り合う札は重ならない。
+      const prev = got[j - 1]?.note;
+      if (prev) expect(prev.r, `slide ${i} col ${j} overlap`).toBeLessThanOrEqual(c.note.l);
+      // 札の文字は 1 行（両隣に札の無い中ほどの列）。隣り合う札・両端の札は列の幅で折る（10 字なら 8 列で 3 行まで）。
+      expect(c.note.h, `slide ${i} col ${j} lines`).toBeLessThan(i === 3 ? 75 : 30);
+      // 8 列の長い札は列（(1280 - 192) / 8 = 136px）より広く描く。
+      if (i === 1 && j === 5) expect(c.note.w).toBeGreaterThan(136);
+      // 破線は点の下の縁（中心から 9px）から横線まで。
+      expect(c.dash.style).toBe("dashed");
+      expect(Math.abs(c.dash.from - (c.y + 9)), `slide ${i} col ${j} from`).toBeLessThan(1);
+      expect(Math.abs(c.dash.to - c.axis), `slide ${i} col ${j} to`).toBeLessThan(1);
+      expect(c.dash.kept).toBe("visible");
+    }
+  }
+  // pptx: 札の文字は 1 度ずつ文字で入り（画像に焼き込まない）、破線は線と点の画像に残る（注記の無い列の点の下は空いている）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(0).click();
+  await expect(canvas.locator("h2")).toHaveText("5 列", { timeout: 20_000 });
+  const frac = await canvas.locator(".line-chart").evaluate((chart) => {
+    const r = chart.getBoundingClientRect();
+    return [...chart.querySelectorAll(".line-col")].map((col) => {
+      const dot = col.querySelector(".line-dot")!.getBoundingClientRect();
+      const label = col.querySelector(".line-label")!.getBoundingClientRect();
+      const x = (dot.left + dot.width / 2 - r.left) / r.width;
+      return { x, y0: (dot.top + 16 - r.top) / r.height, y1: (label.top - 6 - r.top) / r.height, y2: (label.bottom + 2 - r.top) / r.height };
+    });
+  });
+  const zip = await exportPptx(page);
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  for (const text of ["制度を改定", "研修を開始"]) expect(xml.split(`<a:t>${text}</a:t>`).length - 1, text).toBe(1);
+  expect(xml.match(/<p:pic>/g) ?? []).toHaveLength(1);
+  const rels = await zip.file("ppt/slides/_rels/slide1.xml.rels")!.async("string");
+  const b64 = await zip.file(`ppt/media/${rels.match(/Target="\.\.\/media\/([^"]+)"/)![1]}`)!.async("base64");
+  const ink = await page.evaluate(
+    async ([data, cols]) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const g = c.getContext("2d")!;
+      g.drawImage(img, 0, 0);
+      // 列の中央の幅 6px の帯の、点の下から横線の手前まで（破線）と、項目名の下から図の下端まで（札）。
+      const count = (x: number, from: number, to: number) => {
+        const top = Math.round(c.height * from);
+        const d = g.getImageData(Math.round(c.width * x) - 3, top, 6, Math.max(1, Math.round(c.height * to) - top)).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 64) n++;
+        return n;
+      };
+      return cols.map(({ x, y0, y1, y2 }) => ({ dash: count(x, y0, y1), below: count(x, y2, 1) }));
+    },
+    [b64, frac] as const,
+  );
+  expect(ink[1].dash).toBeGreaterThan(20);
+  expect(ink[2].dash).toBeGreaterThan(20);
+  for (const j of [0, 3, 4]) expect(ink[j].dash, `col ${j}`).toBe(0);
+  // 札は文字の図形で写すので、画像には焼き込まない（項目名の下は空いている）。
+  for (const [j, c] of ink.entries()) expect(c.below, `col ${j} below`).toBe(0);
+});
+
 test("すべての片を強調した構成比は 2 つ目から順に差し色を淡くし、灰色の片がある輪は変えない", async ({ page }) => {
   const item = (label: string, p: number, at: number, dim = false) =>
     `<div class="donut-item${dim ? " dim" : ""}"><div class="donut-slice${at ? ` at-${at}` : ""} p-${p}"></div>` +
