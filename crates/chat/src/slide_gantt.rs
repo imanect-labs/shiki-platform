@@ -166,7 +166,8 @@ pub fn gantt_scale_problems(html: &str) -> Vec<String> {
 }
 
 /// セルの置き場所（`from-N` と `span-N`。span が無ければ 1）。from の無いセルは空いた列に自動で
-/// 置かれ、どの列に乗るかが HTML から決まらないので None。
+/// 置かれ、どの列に乗るかが HTML から決まらないので None。描画が受ける from-1〜12・span-1〜12 の外も
+/// None（新しい入力は語彙の検査で弾くが、編集で読む保存済みのデッキには残りうる）。
 fn place_of(class: &str) -> Option<(u32, u32)> {
     let span = span_of(class)?;
     let from = class
@@ -174,7 +175,8 @@ fn place_of(class: &str) -> Option<(u32, u32)> {
         .find_map(|t| t.strip_prefix("from-"))?
         .parse()
         .ok()?;
-    Some((from, span))
+    let columns = 1..=12;
+    (columns.contains(&from) && columns.contains(&span)).then_some((from, span))
 }
 
 /// 期限の字が指す月（最後に書いた「数字＋月」）と、月の初め（「4月1日」「4月 01日」「4月初」）の期限か。
@@ -276,7 +278,7 @@ pub fn gantt_mark_problems(html: &str) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    for gantt in gantts {
+    for gantt in gantts.into_iter().filter(|g| !g.marks.is_empty()) {
         // どのセルも月で読める最後の行（年の行・Q1 の行は読まない）。
         let Some(cells) = gantt
             .scales
@@ -717,5 +719,17 @@ mod tests {
             column_months(&cells(&[("4〜5月", 1, 3), ("Q1", 4, 1)])),
             [(1, 4, 5), (2, 4, 5), (3, 4, 5)]
         );
+    }
+
+    /// 保存済みのデッキに残った描画の範囲（1〜12）の外の from・span は読まない（列を大量に作らない）。
+    #[test]
+    fn 描画の範囲の外の置き場所は読まない() {
+        assert_eq!(place_of("from-12 span-12"), Some((12, 12)));
+        assert_eq!(place_of("from-1 span-4294967295"), None);
+        assert_eq!(place_of("from-4294967295"), None);
+        assert_eq!(place_of("from-0"), None);
+        let huge = r#"<p class="from-1 span-4294967295">4月</p>"#;
+        let mark = r#"<p class="gantt-mark from-1">開始 4月1日</p>"#;
+        assert!(problems(huge, mark).is_empty());
     }
 }
