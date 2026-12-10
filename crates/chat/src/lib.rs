@@ -60,6 +60,7 @@ pub(crate) mod skill_search_tool;
 pub(crate) mod skill_tool;
 pub mod slide_templates;
 pub mod slide_tool;
+pub mod slide_values;
 /// 回答が途中で止まった理由（GAP-106）。`model` から再エクスポートしている。
 pub mod stop_reason;
 pub mod store;

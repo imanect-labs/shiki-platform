@@ -644,8 +644,8 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await values.nth(3).fill("20%");
   await labels.nth(3).fill("福岡");
   await strong.nth(3).click();
-  // 反映前に、値の比で決まる棒の長さを表の中に描く（80 が最大 = 100%、20 は 25%）。
-  await expect(sheet.getByTestId("slide-chart-data-bar").nth(3)).toHaveAttribute("style", /width: 25%/);
+  // 反映前に、値で決まる棒の長さを表の中に描く（値がすべて % で最大の 80 が 50 以上なので、100% を全長にして 20% は 20%）。
+  await expect(sheet.getByTestId("slide-chart-data-bar").nth(3)).toHaveAttribute("style", /width: 20%/);
   // 単位が揃わない間は、棒の長さを変えないと伝える。
   await values.nth(1).fill("48件");
   await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
@@ -658,12 +658,12 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await sheet.getByTestId("slide-chart-data-apply").click();
   await expect(sheet).toBeHidden();
 
-  // スライドの部品が表どおりの順に組み直り、棒は値の比（80・48・20・40 → 100・60・25・50）になる。
+  // スライドの部品が表どおりの順に組み直り、棒は % の値のまま（80・48・20・40 → w-80・w-48・w-20・w-40）になる。
   await expect(canvas.locator(".hbar-label")).toHaveText(["東京", "項目B", "福岡", "項目C"]);
   await expect(canvas.locator(".hbar-value").nth(2)).toHaveText("20%");
   await expect(canvas.locator(".hbar-value").nth(2).locator(".unit")).toHaveText("%");
-  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-25\b/);
-  await expect(canvas.locator(".hbar-fill").nth(3)).toHaveClass(/\bw-50\b/);
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-20\b/);
+  await expect(canvas.locator(".hbar-fill").nth(3)).toHaveClass(/\bw-40\b/);
   await expect(canvas.locator(".hbar").nth(2)).not.toHaveClass(/\bdim\b/);
   await expect(
     page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).getByText("福岡"),
@@ -672,7 +672,7 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   // 取り消し 1 回で、組み直す前の 3 行に戻る。
   await page.getByTestId("slide-undo").click();
   await expect(canvas.locator(".hbar-label")).toHaveText(["項目A", "項目B", "項目C"]);
-  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-35\b/);
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-28\b/);
 });
 
 test("グラフの値の読み方: .5 は 0.5、全角の数字・小数点も読み、全角のマイナスは負の値として棒を変えない（表の見本と反映後が一致する）", async ({
@@ -904,12 +904,12 @@ test("構成比: 片は値の割合で輪を分け、表で値を直すと割合
   await expect(slices.nth(0)).not.toHaveClass(/\bat-/);
   await expect(canvas.locator(".donut-value").nth(0)).toHaveText("50%");
 
-  // 横棒に組み替えると、棒の長さは値の比（最大 = 100）で決め直し、値・項目名・強調の印は残る。
+  // 横棒に組み替えると、棒の長さは値で決め直し（値がすべて % で最大が 50% 以上なので % の値のまま）、値・項目名・強調の印は残る。
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-hbars").click();
   const fills = canvas.locator(".hbar-fill");
   await expect(fills).toHaveCount(4, { timeout: 10_000 });
-  for (const [i, w] of [100, 50, 30, 20].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+  for (const [i, w] of [50, 25, 15, 10].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
   await expect(canvas.locator(".hbar-value").nth(1)).toHaveText("25%");
   await expect(canvas.locator(".hbar").nth(0)).not.toHaveClass(/\bdim\b/);
   await expect(canvas.locator(".hbar").nth(1)).toHaveClass(/\bdim\b/);
