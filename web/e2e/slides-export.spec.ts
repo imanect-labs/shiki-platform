@@ -3079,6 +3079,86 @@ test("箇条は 2 行に折れても最後の行に文節が 1 つだけ残ら�
   expect(shape(xmls[2], chapter).join("")).toContain(chapter);
 });
 
+test("段組の段の本文は 2〜3 行に折れても行の長さをそろえ、最後の行に文の終わりだけを残さない（行の数は変えず、幅の広い段と pptx は従来どおり）", async ({ page }) => {
+  // 実 LLM の障害報告のデッキ。2 段の段では「18分後の発覚です。」、4 段の箱では「検知します。」だけが次の行に残っていた。
+  const two = ["顧客からの電話で障害を把握しました。発生から18分後の発覚です。", "復旧手順書が古く、実作業を担える担当者は1名でした。"];
+  const four = [
+    "全証明書を監視対象に追加し、期限切れ前に検知します。",
+    "証明書更新を自動化し、手作業の設定漏れを防ぎます。",
+    "手順書を改訂し、作業できる担当者を1名から3名にします。",
+    "年2回の訓練で、手順と役割分担を実践確認します。",
+  ];
+  const wide = "発生から18分後に顧客からの電話で障害を把握し、担当者が手順書に沿って復旧作業を始めました。";
+  await openDeck(page, "wrap-cols", [
+    `<section class="layout-content"><h2>原因</h2><div class="cols"><div><h3>発見の遅れ</h3><p>${two[0]}</p></div><div><h3>復旧の長期化</h3><p>${two[1]}</p></div></div></section>`,
+    `<section class="layout-content"><h2>再発防止</h2><div class="cols">${four.map((t, i) => `<div><p class="heading-bar">施策${i + 1}</p><p>${t}</p></div>`).join("")}</div></section>`,
+    // 幅の広い段（grow）の本文は均さない（2 行が幅の半ばで終わって不自然に見える）。
+    `<section class="layout-content"><h2>経緯</h2><div class="cols"><div class="grow"><h3>経過</h3><p>${wide}</p></div><div><h3>補足</h3><p>説明</p></div></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const boxes = canvas.locator(".cols > div > p:not([class])");
+  await expect(boxes).toHaveCount(2, { timeout: 20_000 });
+  // 行ごとの幅（1 字ずつの位置から行に分ける）と、折り返しを既定（wrap）に戻したときの行の数を返す。
+  const measure = (el: Element) => {
+    const lines = () => {
+      const out: { text: string; width: number }[] = [];
+      const range = el.ownerDocument.createRange();
+      const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let top: number | null = null;
+      for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+        for (let i = 0; i < n.length; i++) {
+          range.setStart(n, i);
+          range.setEnd(n, i + 1);
+          const r = range.getClientRects()[0];
+          if (!r) continue;
+          if (top === null || Math.abs(r.top - top) > 2) out.push({ text: "", width: 0 });
+          top = r.top;
+          out[out.length - 1].text += n.data[i];
+          out[out.length - 1].width += r.width;
+        }
+      }
+      return out;
+    };
+    const p = el as HTMLElement;
+    const wrap = getComputedStyle(p).getPropertyValue("text-wrap-style");
+    const now = lines();
+    p.style.setProperty("text-wrap", "wrap");
+    const plain = lines().length;
+    p.style.removeProperty("text-wrap");
+    return { wrap, now, plain };
+  };
+  const check = async (i: number, label: string) => {
+    const m = await boxes.nth(i).evaluate(measure);
+    expect(m.wrap, label).toBe("balance");
+    const shown = m.now.map((l) => l.text).join(" / ");
+    expect(m.now.length, `${label}: ${shown}`).toBeGreaterThanOrEqual(2);
+    // 行の数は既定の折り返しと同じ（箱の高さ・fit.ts の見積もりを変えない）。
+    expect(m.now.length, `${label}: ${shown}`).toBe(m.plain);
+    // 最後の行が最初の行の半分より短くならない。
+    expect(m.now[m.now.length - 1].width, `${label}: ${shown}`).toBeGreaterThan(m.now[0].width * 0.5);
+  };
+  await check(0, two[0]);
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(boxes).toHaveCount(4, { timeout: 20_000 });
+  for (const [i, t] of four.entries()) await check(i, t);
+  // 札（heading-bar）など class の付いた段の文は対象にしない。
+  const wrapStyle = (el: Element) => getComputedStyle(el).getPropertyValue("text-wrap-style");
+  expect(await canvas.locator(".cols p.heading-bar").first().evaluate(wrapStyle)).not.toBe("balance");
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.locator(".cols > .grow > p")).toHaveCount(1, { timeout: 20_000 });
+  expect(await canvas.locator(".cols > .grow > p").evaluate(wrapStyle)).not.toBe("balance");
+
+  // pptx では段の本文の改行を画面の行で固定せず、1 つの段落のまま PowerPoint に折り返させる（字幅の違いで行が
+  // 割れ直して箱からあふれない）。
+  const xmls = await exportSlideXmls(page);
+  for (const [s, text] of [[0, two[0]], [1, four[0]]] as const) {
+    const sp = xmls[s].split("</p:sp>").find((x) => x.includes(text.slice(0, 8)));
+    expect(sp, text).toBeDefined();
+    expect(sp, text).not.toContain("<a:br/>");
+    expect((sp ?? "").replace(/<[^>]+>/g, ""), text).toContain(text);
+  }
+});
+
 test("工程表は最も右で終わるセルまでを幅いっぱいに描き、半年を 6 列で書いても左半分に詰まらない（続く帯は区切りを見せる）", async ({ page }) => {
   const row = (label: string, bar: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${bar}</div>`;
   await openDeck(page, "gantt-cols", [
