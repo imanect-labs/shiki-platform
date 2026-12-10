@@ -92,13 +92,15 @@ const child = (item: Element, cls: string): Element | null =>
 const text = (el: Element | null): string => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
 /// 値の文字列を、比べられる数と単位に分ける（全角の数字・小数点・桁区切り・％を読み、`.5` は 0.5 と読む）。負の値
-/// （`-`・`－`・`−` などのマイナスやダッシュ、`▲`・`△`）と数の無い文字列は null（棒の長さで表せない）。
+/// （`-`・`－`・`−` などのマイナスやダッシュ、`▲`・`△`）と数の無い文字列は null（棒の長さで表せない）。数の前の
+/// `＋` は `+` にそろえる（「+12」と「＋28」を同じ単位として比べる。`+` の有る値と無い値は別の単位のままにし、混ぜて比べない）。
 export function parseFigureValue(value: string): { n: number; unit: string } | null {
   const half = value.replace(/[０-９．，％]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)).trim();
   const m = /^([^\d]*?)(\d[\d,]*(?:\.\d+)?|\.\d+)(.*)$/.exec(half);
   if (!m || /[-▲△−－‐‑‒–—﹣]/.test(m[1])) return null;
   const n = Number(m[2].replace(/,/g, ""));
-  return Number.isFinite(n) ? { n, unit: `${m[1]}|${m[3]}`.replace(/\s+/g, "") } : null;
+  const prefix = m[1].replace(/＋/g, "+");
+  return Number.isFinite(n) ? { n, unit: `${prefix}|${m[3]}`.replace(/\s+/g, "") } : null;
 }
 
 /// 各行の棒の長さ（最大 = 100・1% 刻み）。値が読めない・負・単位が揃わない行が 1 つでもあれば null
@@ -162,6 +164,7 @@ export function sizesFor(kind: ChartKind, values: string[]): number[] | null {
 
 /// 各行の棒の長さと、縦棒の目標の線の高さ。目標の線があれば、棒と目標のうち最大を 100 にした同じ尺度で決める。
 /// 目標の値が読めないか単位が棒と揃わなければ、どちらも決めない（棒だけ組み直すと、線が古い尺度のまま残る）。
+/// 目標の字は `+` を読まないので、棒の値がすべて `+` で始まる（NPS の「+12」など）ときは目標にも `+` を付けて比べる。
 export function scaleChart(
   kind: ChartKind,
   values: string[],
@@ -169,7 +172,8 @@ export function scaleChart(
 ): { bars: number[] | null; target: number | null } {
   if (kind !== "chart" || target == null) return { bars: sizesFor(kind, values), target: null };
   const goal = targetValue(target);
-  const scaled = goal !== null ? barsFor([...values, goal]) : null;
+  const signed = values.length > 0 && values.every((v) => parseFigureValue(v)?.unit.startsWith("+"));
+  const scaled = goal !== null ? barsFor([...values, signed ? `+${goal}` : goal]) : null;
   return scaled ? { bars: scaled.slice(0, -1), target: scaled[scaled.length - 1] } : { bars: null, target: null };
 }
 
