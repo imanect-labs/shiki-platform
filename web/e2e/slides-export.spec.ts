@@ -1548,6 +1548,8 @@ test("横棒の値は棒の端のすぐ右に置き、一番広い値も図の�
       ["西日本", 60, '7,400<span class="unit">万円</span>'],
       ["九州", 20, '2,100<span class="unit">万円</span>'],
     ])}</div><div class="card"><p>y</p></div><div class="card"><p>z</p></div><div class="card"><p>w</p></div></div></section>`,
+    // 書式で値の字だけ大きくした横棒（値に直接 font-size が付く）。
+    `<section class="layout-content"><h2>件数</h2>${hbars([["A", 100, "42人"], ["B", 50, "21人"]]).replace(/class="hbar-value"/g, 'class="hbar-value" style="font-size: 40px"')}<p>横棒の後ろに続く文</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
@@ -1591,6 +1593,8 @@ test("横棒の値は棒の端のすぐ右に置き、一番広い値も図の�
   check(await thumb(9).locator(".hbars").evaluate(measure), [100, 30]);
   // 4 段のカードのように棒の列が狭くても、棒は消えず、値は棒の端のすぐ右で、長い棒ほど右に来る（右端を越えるのは許す）。
   checkBars(await thumb(10).locator(".hbars").evaluate(measure), [100, 60, 20]);
+  // 値の字だけ大きくしても、値は棒の端から 12px のまま（棒に重ならない）。
+  checkBars(await thumb(11).locator(".hbars").evaluate(measure), [100, 50]);
 
   // 本文の最後で値を 28px に大きくした横棒も、大きくした値の幅で取っておく。
   await filmstrip.nth(1).click();

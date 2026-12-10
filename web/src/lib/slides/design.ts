@@ -1468,21 +1468,22 @@ ${ORG_ROW_COUNTS.map((n) => `${r} .org-row:has(> :nth-child(${n} of .org-node)) 
 /* 横棒（項目の比較）。ラベルと棒の 2 列で、値は棒の端のすぐ右に置く（値を右端の列に揃えると、短い棒の値が棒から離れて
    どの棒の値か追いにくく、伏せた比較で 20 組すべて棒の端が選ばれた）。ラベルの列幅は全行で共有し（subgrid）、中身の幅に
    合わせる（固定幅だと、短い項目名のあとに棒まで大きな空きが出ていた）。棒の長さは、棒の列から値の幅（--hbar-reserve・
-   スライドの一番広い値を fit の hbarFit で測った幅。値の字の大きさの em）と間 12px を除いた長さに対する割合にし、一番長い
-   棒の値も図の右端を越えないようにする。棒と値はどちらも em を値の字の大きさで解くよう、同じ字の大きさ（--hbar-value-size）にする。
+   スライドの一番広い値を fit の hbarFit で測った幅）と間 12px を除いた長さに対する割合にし、一番長い棒の値も図の右端を
+   越えないようにする。値の幅は既定の値の字の大きさ（--hbar-value-size）の倍数で .hbars で px に解く（em だと、値の字の
+   大きさを書式で変えたとき値の側だけ変えた大きさで解かれ、棒と値の位置がずれて重なった）。
    棒の列が狭い置き場所（4 段のカードなど）でも、棒の長さの基準は棒の列の 4 割より短くしない（値の幅を引いて負になると、
    長い棒の値ほど左へずれて順が入れ替わり、項目名に重なった。値が右端を越えても、棒と値の順は保つ）。 */
 ${r} .hbars {
   display: grid; grid-template-columns: fit-content(34%) minmax(0, 1fr);
   row-gap: 24px; column-gap: 24px; margin: 0 0 16px;
-  --hbar-value-size: 22px; --hbar-reserve: 4em;
+  --hbar-value-size: 22px; --hbar-reserve: calc(4 * var(--hbar-value-size));
 }
 ${r} .hbars > * { grid-column: 1 / -1; }
 ${r} .hbar { display: grid; grid-template-columns: subgrid; align-items: center; --hbar-w: 50; }
 ${r} .hbar > * { margin: 0; }
 ${r} .hbar-label { grid-area: 1 / 1; min-width: 4em; font-size: 18px; font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
 ${r} .hbar-fill {
-  grid-area: 1 / 2; height: 40px; background: var(--slide-accent); font-size: var(--hbar-value-size);
+  grid-area: 1 / 2; height: 40px; background: var(--slide-accent);
   width: calc(max(40%, 100% - var(--hbar-reserve) - 12px) * var(--hbar-w) / 100);
 }
 ${r} .hbar > .hbar-value {

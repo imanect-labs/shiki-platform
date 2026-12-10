@@ -871,7 +871,7 @@ ${r}[data-stat="${i + 1}"] :is(.card, .card-accent) > .stat-value { font-size: m
     .join("");
   // 横棒の値の幅を取っておく段（hbarFit）。
   const hval = Array.from({ length: HBAR_VALUE_MAX }, (_, i) => `
-${r}[data-hval="${i + 1}"] .hbars { --hbar-reserve: ${(i + 1) * HBAR_VALUE_STEP}em; }`).join("");
+${r}[data-hval="${i + 1}"] .hbars { --hbar-reserve: calc(${(i + 1) * HBAR_VALUE_STEP} * var(--hbar-value-size)); }`).join("");
   return ([1, 2] as const)
     .map(
       (level) => `
