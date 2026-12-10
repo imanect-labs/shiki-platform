@@ -15,7 +15,54 @@ use serde::Deserialize;
 use storage::StorageService;
 use uuid::Uuid;
 
-use crate::slide_templates::{design_guidance, is_known_theme, THEMES};
+use crate::slide_templates::{design_guidance, is_known_theme, unknown_classes, THEMES};
+
+/// AI の HTML に語彙に無いクラスがあれば差し戻す。語彙に無いクラスには描画の CSS が当たらず、
+/// 作った部品（例 `div.funnel`）が素の文字の縦並びに崩れて、下端からもはみ出す（モデルに組み直させる）。
+fn reject_unknown_classes<'a>(htmls: impl IntoIterator<Item = &'a str>) -> Result<(), ToolError> {
+    let mut unknown: Vec<String> = Vec::new();
+    for class in htmls.into_iter().flat_map(unknown_classes) {
+        if !unknown.contains(&class) {
+            unknown.push(class);
+        }
+    }
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    // 閉じない引用符などで長い値が来ても、エラーに本文を丸ごと載せない（1 つ 40 字・10 個まで）。
+    const MAX_SHOWN: usize = 10;
+    const MAX_CHARS: usize = 40;
+    let mut shown: Vec<String> = unknown
+        .iter()
+        .take(MAX_SHOWN)
+        .map(|class| match class.char_indices().nth(MAX_CHARS) {
+            Some((at, _)) => format!("{}…", &class[..at]),
+            None => class.clone(),
+        })
+        .collect();
+    if unknown.len() > MAX_SHOWN {
+        shown.push(format!("ほか {} 個", unknown.len() - MAX_SHOWN));
+    }
+    Err(ToolError::Invalid(format!(
+        "スライドの指針に無いクラスがあります: {}。指針のクラスだけで組み直してください\
+         （合う部品が無ければ table・hbars・steps・cols などで表します）。",
+        shown.join(", ")
+    )))
+}
+
+/// 編集の操作のうち、スライドの本文を書くもの（追加・挿入・置換）の HTML。
+fn op_html(op: &collab::slide::SlideEditOp) -> Option<&str> {
+    match op {
+        collab::slide::SlideEditOp::AppendSlide { html, .. }
+        | collab::slide::SlideEditOp::InsertSlideAfter { html, .. }
+        | collab::slide::SlideEditOp::ReplaceSlide { html, .. } => Some(html),
+        // 本文の HTML を持たない操作。HTML を持つ操作を足したら、上へ並べて検査に通す。
+        collab::slide::SlideEditOp::RemoveSlide { .. }
+        | collab::slide::SlideEditOp::SetNotes { .. }
+        | collab::slide::SlideEditOp::SetBackground { .. }
+        | collab::slide::SlideEditOp::SetMeta { .. } => None,
+    }
+}
 
 /// collab のエラーを**モデルが読む error 観測**へ写す（fail-closed・存在秘匿）。
 fn denied_outcome(err: &collab::CollabError) -> ToolOutcome {
@@ -184,6 +231,7 @@ impl Tool for SlideEditTool {
         if input.ops.is_empty() {
             return Err(ToolError::Invalid("ops が空です".into()));
         }
+        reject_unknown_classes(input.ops.iter().filter_map(op_html))?;
         let node = match self
             .storage
             .get_metadata(ctx, input.node_id, trace_id)
@@ -363,6 +411,7 @@ impl Tool for SaveSlideTool {
                 )));
             }
         }
+        reject_unknown_classes(input.slides.iter().map(|s| s.html.as_str()))?;
         // 表示名は .slide を落として持つ（下書きカード/画面のタイトル用）。保存時に付与する。
         let display_name = name.strip_suffix(".slide").unwrap_or(name);
         // 下書き本文もサニタイズする（「サニタイズ済みが正規形」を下書きにも保証・PIT-40）。
@@ -611,6 +660,77 @@ mod tests {
             let err = tool.call(&ctx(), input, None).await;
             assert!(matches!(err, Err(ToolError::Invalid(_))));
         }
+    }
+
+    /// 指針に無いクラス（作った部品）を使った下書きは、クラスの名前を挙げて差し戻す（素の文字に崩れるため）。
+    #[tokio::test]
+    async fn save_slideは指針に無いクラスを差し戻す() {
+        let tool = SaveSlideTool::new();
+        let funnel = r#"<section class="layout-content"><h2>歩留まり</h2><div class="funnel"><div class="funnel-stage"><p class="funnel-label">応募</p></div><div class="funnel-stage"></div></div></section>"#;
+        let err = tool
+            .call(
+                &ctx(),
+                serde_json::json!({ "name": "採用", "slides": [
+                    { "html": "<section class=\"layout-title\"><h1>表紙</h1></section>" },
+                    { "html": funnel }
+                ] }),
+                None,
+            )
+            .await;
+        assert!(
+            matches!(&err, Err(ToolError::Invalid(m)) if m.contains("funnel, funnel-stage, funnel-label") && m.contains("組み直して")),
+            "{err:?}"
+        );
+        // 語彙の内側だけなら通る。
+        let ok = tool
+            .call(
+                &ctx(),
+                serde_json::json!({ "name": "採用", "slides": [
+                    { "html": "<section class=\"layout-content\"><div class=\"hbars\"><div class=\"hbar dim\"><div class=\"hbar-fill w-42\"></div></div></div></section>" }
+                ] }),
+                None,
+            )
+            .await;
+        assert!(ok.is_ok(), "{ok:?}");
+    }
+
+    /// 編集の操作でも、本文を書く操作（追加・挿入・置換）の HTML を同じ規則で差し戻す。
+    #[test]
+    fn 編集の本文も指針に無いクラスを差し戻す() {
+        let ops: Vec<collab::slide::SlideEditOp> = serde_json::from_value(serde_json::json!([
+            { "op": "set_notes", "slide_id": "s1", "notes": "class=\"x\"" },
+            { "op": "replace_slide", "slide_id": "s1", "html": "<div class=\"cols\"></div>" },
+            { "op": "append_slide", "html": "<div class=\"kpi-grid\"></div>" }
+        ]))
+        .expect("ops");
+        let err = reject_unknown_classes(ops.iter().filter_map(op_html));
+        assert!(
+            matches!(&err, Err(ToolError::Invalid(m)) if m.contains("kpi-grid") && !m.contains(": x")),
+            "{err:?}"
+        );
+    }
+
+    /// エディタの写真のレイアウトを書き戻す編集は通し、長い値や多数のクラスはエラーに丸ごと載せない。
+    #[test]
+    fn 写真のレイアウトは通し_差し戻しの文は短く切る() {
+        let photo = r#"<section class="layout-photo"><div><h2>見出し</h2></div><div class="image-slot"></div></section>"#;
+        assert!(reject_unknown_classes([photo]).is_ok());
+        let cover = r#"<section class="layout-cover"><div class="image-slot"></div><div class="cover-text"><h1>x</h1></div></section>"#;
+        assert!(reject_unknown_classes([cover]).is_ok());
+
+        let long = format!("<div class=\"cols{}\"></div>", "あ".repeat(200));
+        let Err(ToolError::Invalid(m)) = reject_unknown_classes([long.as_str()]) else {
+            panic!("差し戻されない");
+        };
+        assert!(m.contains(&format!("cols{}…", "あ".repeat(36))), "{m}");
+        assert!(!m.contains(&"あ".repeat(37)), "{m}");
+
+        let many: String = (0..12).map(|n| format!("<p class=\"x{n}\"></p>")).collect();
+        let Err(ToolError::Invalid(m)) = reject_unknown_classes([many.as_str()]) else {
+            panic!("差し戻されない");
+        };
+        assert!(m.contains("x9, ほか 2 個"), "{m}");
+        assert!(!m.contains("x10"), "{m}");
     }
 
     /// description にテーマカタログ（閉集合）とデザイン指針が焼き込まれる（design §4.8.3）。
