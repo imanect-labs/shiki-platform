@@ -390,9 +390,12 @@ function addBoxShape(el: HTMLElement, ctx: Ctx): boolean {
   const drawFill = fill && !(fullBleed && fill.hex === ctx.bgHex && fill.transparency === 0);
   let drew = false;
   if (drawFill || (uniform && widths[0] > 0 && colors[0])) {
+    // 四辺とも破線の枠（見込みの棒など）は破線のまま写す。
+    const styles = [cs.borderTopStyle, cs.borderRightStyle, cs.borderBottomStyle, cs.borderLeftStyle];
+    const dashType = styles.every((v) => v === "dashed") ? ("dash" as const) : undefined;
     const line =
       uniform && widths[0] > 0 && colors[0]
-        ? { color: colors[0].hex, width: px2pt(widths[0]) }
+        ? { color: colors[0].hex, width: px2pt(widths[0]), dashType }
         : { type: "none" as const };
     if (drawFill || line.color) {
       ctx.slide.addShape(radius > 0 ? ctx.pptx.ShapeType.roundRect : ctx.pptx.ShapeType.rect, {
