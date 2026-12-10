@@ -24,7 +24,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
+import { hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
 
 const PX_PER_IN = 96;
 
@@ -1120,6 +1120,10 @@ export async function exportPptx(
       const narrow = tableNarrow(html).join(" ");
       if (narrow) stage.setAttribute("data-tnarrow", narrow);
       else stage.removeAttribute("data-tnarrow");
+      // 横棒の値を棒の端に置くため、棒の右に取っておく幅（閲覧・発表と同じ見積もり）。
+      const hval = hbarFit(html);
+      if (hval) stage.setAttribute("data-hval", String(hval));
+      else stage.removeAttribute("data-hval");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(
