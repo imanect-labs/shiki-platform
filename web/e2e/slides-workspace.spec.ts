@@ -183,11 +183,16 @@ test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ�
   await page.keyboard.press("ControlOrMeta+V");
   await expect(thumbs(page)).toHaveCount(2);
   await expect(target.locator("h1").first()).toContainText("（写す元）");
+  // 貼り付けたスライドへのフォーカスは描画を待って移る。移り終えてから次のキーを向け直す（先に向けると、
+  // 後から届いたフォーカスがキーを貼り付けた側へ持っていく）。
+  await expect(thumbs(page).nth(1)).toBeFocused();
 
   // 最後の 1 枚まで切り取っても、そのまま ⌘V で戻せる。
   await thumbs(page).nth(0).focus();
   await page.keyboard.press("ControlOrMeta+X");
   await expect(thumbs(page)).toHaveCount(1);
+  // 切り取ると隣のスライドへフォーカスが移り、続く ⌘X はそのスライドに掛かる。
+  await expect(thumbs(page).nth(0)).toBeFocused();
   await page.keyboard.press("ControlOrMeta+X");
   await expect(thumbs(page)).toHaveCount(0);
   await expect(page.getByTestId("slide-filmstrip").getByRole("listbox")).toBeFocused();
