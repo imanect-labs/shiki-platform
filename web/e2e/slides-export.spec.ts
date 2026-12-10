@@ -3886,3 +3886,86 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
   expect(stored).not.toContain("slide-nobr");
   await expect(canvas.locator(".slide-nobr")).toHaveCount(0);
 });
+
+test("「〜」「～」でつないだ短い数の範囲（2027年4〜9月・10～20%）は、閲覧の面で記号の前後で行を分けない（日まである範囲・右に年のある範囲は日付として扱い、狭い表のセルからははみ出さない）", async ({ page }) => {
+  // 実 LLM のデッキで「2027年4〜｜9月」と、範囲の途中で行が分かれた段組の箱。
+  await openDeck(page, "number-range", [
+    '<section class="layout-content"><h2>切替の時期</h2><div class="cols"><div><h3>切替</h3><p>切替は繁忙期を避け、2027年4〜9月の導入期間内に、費用の1.5〜2.0億円と人員の10～20%を充てます。</p></div><div><h3>保守</h3><p>故障時は4時間以内に駆け付けます。</p></div></div></section>',
+    // 列の多い表の狭いセルの範囲。片側だけの「4月〜」は範囲とみなさず、日まである「4月〜9月30日」は日付だけを包む。
+    '<section class="layout-content"><h2>計画</h2><table><thead><tr><th>工程</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th><th>F</th><th>G</th></tr></thead><tbody><tr><td>導入</td><td>2027年4〜9月</td><td>1,500,000〜2,000,000円</td><td>500万〜1,000万円</td><td>10～20%</td><td>4月〜9月</td><td>4月〜</td><td>4月〜9月30日</td></tr></tbody></table></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = (n: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  await expect(thumb(0).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 範囲は日付と同じ塊（keep-all）で、記号の前の 1 字・記号・後ろの数の 1 字目だけが nowrap。
+  await expect(thumb(0).locator(".slide-date")).toHaveText(["2027年4〜9月", "1.5〜2.0億円", "10～20%"]);
+  await expect(thumb(0).locator(".slide-date > .slide-nobr")).toHaveText(["4〜9", "5〜2", "0～2"]);
+  // 箱の幅を 100〜400px で 2px ずつ変え、記号と前後の字が別の行に分かれた回数を数える（「〜」は後ろで、全角の「～」は
+  // 前で分かれる）。span を外した写し（包まないときの折り返し）では分かれる幅があり（前提）、包んだ文ではどの幅でも
+  // 分かれない。
+  const splits = await thumb(0)
+    .locator(".cols p")
+    .first()
+    .evaluate((p: HTMLElement) => {
+      const plain = p.cloneNode(true) as HTMLElement;
+      for (const span of plain.querySelectorAll(".slide-date, .slide-nobr")) span.replaceWith(...span.childNodes);
+      plain.normalize();
+      p.after(plain);
+      // 文字を文書の順に並べ（span の境目をまたいで）、記号とその前後の字の行の上端を比べる。
+      const count = (el: HTMLElement) => {
+        const chars: { ch: string; top: number }[] = [];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+          for (let k = 0; k < node.length; k++) {
+            const range = document.createRange();
+            range.setStart(node, k);
+            range.setEnd(node, k + 1);
+            chars.push({ ch: node.data[k], top: range.getClientRects()[0].top });
+          }
+        }
+        let n = 0;
+        for (let k = 1; k + 1 < chars.length; k++) {
+          if (!/[〜～]/.test(chars[k].ch) || !/[0-9]/.test(chars[k + 1].ch)) continue;
+          if (Math.abs(chars[k + 1].top - chars[k].top) > 1 || Math.abs(chars[k].top - chars[k - 1].top) > 1) n++;
+        }
+        return n;
+      };
+      let wrapped = 0;
+      let unwrapped = 0;
+      for (let w = 100; w <= 400; w += 2) {
+        p.style.width = plain.style.width = `${w}px`;
+        wrapped += count(p);
+        unwrapped += count(plain);
+      }
+      plain.remove();
+      p.style.width = "";
+      return { wrapped, unwrapped };
+    });
+  expect(splits.unwrapped).toBeGreaterThan(0);
+  expect(splits.wrapped).toBe(0);
+  // 狭い表のセルの範囲は折れてもセルに収まる（桁の多い数も、nowrap は記号の前後の 3 字だけ）。
+  await expect(thumb(1).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  await expect(thumb(1).locator("td .slide-date")).toHaveText(["2027年4〜9月", "1,500,000〜2,000,000円", "500万〜1,000万円", "10～20%", "4月〜9月", "9月30日"]);
+  await expect(thumb(1).locator("td .slide-nobr")).toHaveText(["4〜9", "0〜2", "万〜1", "0～2", "月〜9"]);
+  const spill = await thumb(1)
+    .locator("td:has(.slide-date)")
+    .evaluateAll((cells) =>
+      cells.map((td) => {
+        const right = td.getBoundingClientRect().right - parseFloat(getComputedStyle(td).paddingRight);
+        const span = td.querySelector(".slide-date")!;
+        return Math.max(...[...span.getClientRects()].map((r) => r.right)) - right;
+      }),
+    );
+  for (const over of spill) expect(over).toBeLessThanOrEqual(1);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("切替の時期", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-date")).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("2027年4〜9月");
+  expect(stored).not.toContain("slide-date");
+});
