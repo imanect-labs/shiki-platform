@@ -1585,6 +1585,13 @@ ${r} .layout-content > table:has(> thead > tr:first-child > :not(:first-child):n
 /* 右寄せの数値の列の後ろに文の列が続くときは、間を広げる（左右の余白だけの 32px では、数値が次の列の文の頭に付いて、
    後ろの文の一部に見えた）。列ごとに見出しの行で決める（本文の行の空欄の「—」などに num が無くても、列の左端をそろえる）。 */
 ${TABLE_COLS.map((n) => `${r} table:has(${headCell(`.num:nth-child(${n}) + :not(.num)`)}) tr > :nth-child(${n + 1}) { padding-left: 32px; }`).join("\n")}
+/* 期限・担当・○× のように文の短い列のある表は、列の幅を中身の長さに応じて分け、長い文の列に幅を回す（等分のままでは、
+   長い文の列が細かく折り返す横で、短い列の右が 300px ほど空いた）。短い列は折り返さない。短い列は fit.ts の tableNarrow が
+   見積もり、描画面の地の data-tnarrow に列の番号を並べる（本文の幅いっぱいに置いた、数値の列の無い、行の見出しの長い表に限る）。
+   短い列を中身の幅まで詰めると、短い列が右端に寄って長い文との間が大きく空いたので、余りは中身の長さに比例して配る。 */
+${r}[data-tnarrow] .layout-content > table { table-layout: auto; }
+${r}[data-tnarrow] .layout-content > table tr > :first-child { width: auto; }
+${TABLE_COLS.map((n) => `${r}[data-tnarrow~="${n}"] .layout-content > table tr > :nth-child(${n})`).join(",\n")} { white-space: nowrap; }
 /* 5 行以上の表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
 /* 6 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
