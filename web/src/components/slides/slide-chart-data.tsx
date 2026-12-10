@@ -86,7 +86,7 @@ export function ChartDataDialog({
   });
 
   const filled = rows.filter((r) => !isBlank(r));
-  // 縦棒に目標の線があれば、反映したときと同じく、棒と目標のうち最大を 100 にした尺度で見本を描く。
+  // 縦棒に目標の線があれば、反映したときと同じく、棒と目標を合わせて決めた尺度（scaleChart）で見本を描く。
   const bars = base ? scaleChart(base.kind, filled.map((r) => r.value.trim()), base.target).bars : null;
   const trimmed = rows.map((r) => ({ ...r, label: r.label.trim(), value: r.value.trim() }));
   const changed = base !== null && !sameChart(base, { ...base, rows: trimmed });
