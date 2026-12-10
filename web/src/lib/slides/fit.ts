@@ -496,23 +496,28 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
   const fixed = pct.reduce<number>((a, b) => a + (b ?? 0), 0);
   const free = pct.filter((x) => x === null).length;
   const rest = free ? Math.max(0, 1 - fixed) / free : 0;
-  return pct.map((x, i) => {
-    const left = i === 0 ? 0 : i >= 2 && isNum(first[i - 1]) && !isNum(first[i]) ? 32 : 16;
-    const right = i === n - 1 ? 0 : 16;
-    return CONTENT_WIDTH * (x ?? rest) - left - right;
+  const pads = cellPads(first);
+  return pct.map((x, i) => CONTENT_WIDTH * (x ?? rest) - pads[i]);
+}
+
+/// 列ごとのセルの左右の余白の和（px）。左右 16px で、表の両端の外側は 0。2 列目以降の数値の列の直後の文の列は、
+/// 左を 32px 空ける（design.ts の th・td の padding と、先頭・最後の列・数値の列の後ろの規則）。
+function cellPads(first: Element[]): number[] {
+  const n = first.length;
+  const isNum = (cell: Element | undefined) => cell?.classList.contains("num") ?? false;
+  return first.map((cell, i) => {
+    const left = i === 0 ? 0 : i >= 2 && isNum(first[i - 1]) && !isNum(cell) ? 32 : 16;
+    return left + (i === n - 1 ? 0 : 16);
   });
 }
 
-/// 表のセルの左右の余白（px）。表の両端の外側は 0（design.ts の th・td の padding と、先頭・最後の列の規則）。
-function cellPad(col: number, n: number): number {
-  return (col === 0 ? 0 : 16) + (col === n - 1 ? 0 : 16);
-}
-
-/// 列を狭めてよいかを見る表の行。thead と tbody だけでできていて、どのセルも文だけを持ち、行や列をまたがず、
-/// 数値の列（num）の無い 2〜6 列の表に限る（数値の列のある表は design.ts で列の幅を別に決めている）。
+/// 列の幅を見積もる表の行。thead と tbody だけでできていて、どのセルも文だけを持ち、行や列をまたがない 2〜6 列の表に限る。
+/// values が偽なら、数値の列（num）と強調の行（tbody の tr.accent）の無い表に限る（文の短い列を狭める表。数値の列のある表は
+/// design.ts で列の幅を別に決めている）。真なら、それらのある表も読む（列の幅を中身に合わせる表。強調の行は太字で見積もる）。
 /// 字の大きさなどを書き換えた表や、tag のように class で余白・字の大きさの変わる要素を含む表は、1 行の幅を見積もれないので選ばない。
-function plainTableRows(table: Element): Element[][] | null {
-  if (!plainStyle(table) || table.querySelector("[class]:not(th, td)")) return null;
+function tableRows(table: Element, values: boolean): Element[][] | null {
+  const other = values ? '[class]:not(th, td, tbody > tr[class="accent"])' : "[class]:not(th, td)";
+  if (!plainStyle(table) || table.querySelector(other)) return null;
   const groups = Array.from(table.children);
   if (!groups.every((g) => g.tagName === "THEAD" || g.tagName === "TBODY")) return null;
   const rows: Element[][] = [];
@@ -525,7 +530,7 @@ function plainTableRows(table: Element): Element[][] | null {
   }
   const n = rows[0]?.length ?? 0;
   if (rows.length < 2 || n < 2 || n > 6) return null;
-  const plain = (cell: Element) => colSpan(cell) === 1 && !cell.classList.contains("num");
+  const plain = (cell: Element) => colSpan(cell) === 1 && (values || !cell.classList.contains("num"));
   return rows.every((r) => r.length === n && r.every(plain)) ? rows : null;
 }
 
@@ -562,13 +567,12 @@ function narrowColumns(rows: Element[][]): number[] {
   return wraps ? narrow : [];
 }
 
-/// 文の短い列を狭めた表の列の幅（px・セルの左右の余白を除く。design.ts の data-tnarrow の表は table-layout: auto）。
+/// 文の短い列を狭めた表・列の幅を中身に合わせた表の列の幅（px・セルの左右の余白を除く。design.ts の data-tnarrow の表は table-layout: auto）。
 /// どの列も 1 行に収まれば、余りを 1 行の文の幅に比例して足す。収まらなければ、狭めた列（折り返さない）は 1 行の文の幅にし、
 /// ほかの列で残りを 1 行の文の幅に比例して分ける。
 function narrowWidths(rows: Element[][], narrow: number[], fontPx: number): number[] {
-  const n = rows[0].length;
   const longest = oneLineWidths(rows, fontPx).map((w) => Math.max(w, 1));
-  const room = CONTENT_WIDTH - rows[0].reduce((a, _, c) => a + cellPad(c, n), 0);
+  const room = CONTENT_WIDTH - cellPads(rows[0]).reduce((a, b) => a + b, 0);
   const total = longest.reduce((a, b) => a + b, 0);
   if (total <= room) return longest.map((w) => (w * room) / total);
   const fixed = narrow.reduce((a, c) => a + longest[c], 0);
@@ -576,7 +580,38 @@ function narrowWidths(rows: Element[][], narrow: number[], fontPx: number): numb
   return longest.map((w, c) => (narrow.includes(c) ? w : ((room - fixed) * w) / share));
 }
 
-/// スライドの HTML から、文の短い列（1 始まり）を決める。本文スライドに表が 1 つだけ、本文の幅いっぱいに置いたときに限る。
+/// 列の幅を中身に合わせる表か。決まった列の幅（tableWidths）では、表を描く字の大きさ（px）で折り返すセルがあり、列の幅を 1 行の
+/// 文の幅に比例して分ければ、短い表の最も大きい字でもどのセルも 1 行に収まる表に限る（等分や 26% の行の見出しの列のままでは、
+/// 短い行の見出しの右が大きく空く横で、強調の行の太字や長い列見出しが 2 行に折れた）。PowerPoint の字の幅の違いでも折れないよう、
+/// 1 行の文の幅の和が本文の幅の 95% までの表に限る（16px でだけ収まる長い文の表は、ほかの列が文字数の幅まで細る）。
+function contentColumns(rows: Element[][], px: number): boolean {
+  const longest = oneLineWidths(rows, TABLE_FONT[TABLE_FONT.length - 1]);
+  // どのセルも空の列（挿入したばかりの列）のある表は合わせない（中身の幅に詰まり、つかめないほど細くなる）。
+  if (longest.some((w) => w === 0)) return false;
+  const room = CONTENT_WIDTH - cellPads(rows[0]).reduce((a, b) => a + b, 0);
+  if (longest.reduce((a, b) => a + b, 0) > room * 0.95) return false;
+  const widths = tableWidths(rows[0], rows);
+  // 改行（br）で分けた行は折り返しに数えない。
+  return rows.some((row) =>
+    row.some((cell, c) => {
+      const text = inlineText(cell) ?? "";
+      return lines(text, widths[c], px, true) > text.split("\n").length;
+    }),
+  );
+}
+
+/// 表の列の決め方（data-tnarrow に並べる値）。文の短い列を狭める表はその列の番号（1 始まり）、列の幅を中身に合わせるだけの
+/// 表は [0]（どの列も折り返しを止めない）、決まった列の幅のままの表は []。px は表を描く字の大きさ（中身に合わせるかを決める）。
+function tableColumns(table: Element, px: number): number[] {
+  const plain = tableRows(table, false);
+  const narrow = plain ? narrowColumns(plain) : [];
+  if (narrow.length) return narrow.map((c) => c + 1);
+  const rows = tableRows(table, true);
+  return rows && contentColumns(rows, px) ? [0] : [];
+}
+
+/// スライドの HTML から、表の列の決め方（tableColumns）を決める。本文スライドに表が 1 つだけ、本文の幅いっぱいに置いたときに限る。
+/// 表は slideFit の段の字の大きさで描く（字を上げない表は 16px）ので、その大きさで決める。
 export function tableNarrow(html: string, doc: Document | undefined = globalThis.document): number[] {
   if (!doc) return [];
   const tpl = doc.createElement("template");
@@ -585,11 +620,10 @@ export function tableNarrow(html: string, doc: Document | undefined = globalThis
   if (sections.length !== 1 || !sections[0].classList.contains("layout-content")) return [];
   const tables = sections[0].querySelectorAll("table");
   if (tables.length !== 1 || tables[0].parentElement !== sections[0]) return [];
-  const rows = plainTableRows(tables[0]);
-  return rows ? narrowColumns(rows).map((c) => c + 1) : [];
+  return tableColumns(tables[0], TABLE_FONT[slideFit(html, doc)]);
 }
 
-/// 描画面の地に付ける属性（`data-tnarrow="2 3"`）。狭める列が無ければ付けない。
+/// 描画面の地に付ける属性（`data-tnarrow="2 3"`・中身に合わせるだけなら `data-tnarrow="0"`）。決まった列の幅のままなら付けない。
 export function narrowAttr(cols: number[]): string {
   return cols.length ? ` data-tnarrow="${cols.join(" ")}"` : "";
 }
@@ -622,11 +656,13 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   const spans = rows.map((r) => r.map((cell) => colSpan(cell) ?? 1));
   const n = rows[0].length;
   if (n < 2 || spans[0].some((x) => x !== 1) || spans.some((r) => r.reduce((a, b) => a + b, 0) !== n)) return 0;
-  // 文の短い列を狭めた表（tableNarrow と同じ判定）は、字の大きさの段ごとに列の幅が変わる。
-  const plain = plainTableRows(table);
-  const narrow = plain ? narrowColumns(plain) : [];
+  // 文の短い列を狭めた表・列の幅を中身に合わせた表（tableNarrow と同じ判定）は、字の大きさの段ごとに列の幅が変わる。
+  // 中身に合わせるかもその段の字の大きさで決まる。
   const fixed = tableWidths(rows[0], rows);
-  const widthsAt = (px: number) => (narrow.length ? narrowWidths(rows, narrow, px) : fixed);
+  const widthsAt = (px: number) => {
+    const cols = tableColumns(table, px);
+    return cols.length ? narrowWidths(rows, cols.filter((c) => c > 0).map((c) => c - 1), px) : fixed;
+  };
   if (TABLE_FONT.some((px) => widthsAt(px).some((w) => w <= 0))) return 0;
   /// 行 i の c 番目のセルの文の幅。またいだ列の幅と、その間のセルの左右の余白（16px×2）を足す。
   const cellWidthsAt = (widths: number[]) =>
