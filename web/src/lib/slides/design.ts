@@ -1019,6 +1019,8 @@ const CHART_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
 /// 工程表の列（1〜12）。列の数は、目盛りの行と棒のうち最も右で終わるもの（from-N + span-N - 1）で決まる。
 /// 12 列に固定すると、6 カ月を 1カ月 = 1 列で書いた工程表が左半分に詰まり、右半分が空く。
 const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
+/// 工程表の締切の菱形の幅（px）。
+const GANTT_MARK = 20;
 /// 列ごとの規則を作る表の列（数値の列の位置。先頭の列は行の見出しなので 2 列目から）。
 const TABLE_COLS = Array.from({ length: 7 }, (_, i) => i + 2);
 /// 表の見出しの行（thead の先頭の行、thead が無ければ tbody の先頭の行）のセルを、table:has() の中で選ぶ。
@@ -1129,9 +1131,11 @@ function chartCss(r: string, bodyLast: string, beforeTakeaway: string): string {
   const hbarsFill = [`${r} .layout-content:not(:has(> .hbars ~ .hbars)) > .hbars`].flatMap((h) =>
     [`${h}${bodyLast}`, `${h}${nextBand}${beforeTakeaway}`].map((f) => `${f}:has(> :nth-child(2)):not(:has(> :nth-child(5)))`),
   );
-  // 同じく残りの高さへ行を広げる工程表（目盛りの行を除いて行が 5 つまで）。
+  // 同じく残りの高さへ行を広げる工程表（目盛りの行（年の行と月の行の 2 つまで）を除いて行が 5 つまで）。
   const ganttFill = [`${r} .layout-content > .gantt${bodyLast}`, `${r} .layout-content > .gantt${nextBand}${beforeTakeaway}`].map(
-    (g) => `${g}:not(:has(> :nth-child(7))):not(:has(> :nth-child(6)):not(:has(> .gantt-scale)))`,
+    (g) =>
+      `${g}:not(:has(> :nth-child(8))):not(:has(> :nth-child(7)):not(:has(> .gantt-scale + .gantt-scale)))` +
+      `:not(:has(> :nth-child(6)):not(:has(> .gantt-scale)))`,
   );
   // 残りの高さを使う縦棒（本文の最後で、前に見出し・小見出し・リード文しか無い）。前に画像やコードがあると、
   // それらが縮んでグラフに高さを譲れなくなる（グラフの高さの下限を決め打ちにするため）。
@@ -1576,21 +1580,40 @@ ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-h
 ${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: 8px; }`)}
 /* 行の少ない工程表が本文の最後（か結論の帯の前）なら、表と同じく見出しの下の残りの高さへ行を広げる（3 行の工程表の下に
    160px ほど空いていた）。帯は行の上下の中央に置いたまま、行だけを高くする。目盛りの行は高くしない。
-   行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px（目盛りの行は 40px）までにする。
+   行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px ＋ 目盛りの行の高さ（--gantt-sh。月の 1 行は 40px、
+   年と月の 2 行は 65px）までにする。
    行の数は子の数（--gantt-n）から目盛りの行（--gantt-s）を引いて数える。工程名が折り返して行が高いときや残りが足りないときは、
    中身の高さより低くしない（min-content。max-height より優先される）。行は中身の高さから同じだけ伸ばす。 */
 ${ganttFill.join(", ")} {
   --gantt-n: 1; --gantt-s: 0; display: flex; flex-direction: column; flex: 1 1 0; min-height: min-content;
-  max-height: calc((var(--gantt-n) - var(--gantt-s)) * 88px + var(--gantt-s) * 40px);
+  max-height: calc((var(--gantt-n) - var(--gantt-s)) * 88px + var(--gantt-sh, 0px));
 }
-${ganttFill.map((g) => `${g}:has(> .gantt-scale)`).join(", ")} { --gantt-s: 1; }
-${each([2, 3, 4, 5, 6], (n) => `${ganttFill.map((g) => `${g}:has(> :nth-child(${n}))`).join(", ")} { --gantt-n: ${n}; }`)}
+${ganttFill.map((g) => `${g}:has(> .gantt-scale)`).join(", ")} { --gantt-s: 1; --gantt-sh: 40px; }
+${ganttFill.map((g) => `${g}:has(> .gantt-scale + .gantt-scale)`).join(", ")} { --gantt-s: 2; --gantt-sh: 65px; }
+${each([2, 3, 4, 5, 6, 7], (n) => `${ganttFill.map((g) => `${g}:has(> :nth-child(${n}))`).join(", ")} { --gantt-n: ${n}; }`)}
 ${ganttFill.map((g) => `${g} > .gantt-row:not(.gantt-scale)`).join(", ")} { flex: 1 0 auto; }
 ${ganttFill[0]} { margin-bottom: 32px; }
 ${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid var(--slide-accent); }
 ${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 15px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .from-${n} { grid-column-start: ${n + 1}; }`)}
 ${each(GANTT_COLS, (n) => `${r} .gantt-row > .span-${n} { grid-column-end: span ${n}; }`)}
+/* 年をまたぐ工程表は、月の目盛りの上に年の目盛り（同じ gantt-scale の行）を重ねる（「4〜6月 … 1〜3月」だけでは、
+   1〜3月がどの年かが読めなかった）。差し色の太い罫は月の行の下にだけ引き、年の行は細い罫で区切って字を濃くする。 */
+${r} .gantt-scale:has(+ .gantt-scale) { padding-bottom: 4px; border-bottom: 1px solid var(--slide-border); }
+${r} .gantt-scale:has(+ .gantt-scale) > :not(.gantt-label) { line-height: 1.2; color: var(--slide-heading); }
+${r} .gantt-scale + .gantt-scale { padding-top: 4px; }
+/* 締切・節目（gantt-mark）。from/span で置いたセルの右端（期間の終わり）に菱形を置き、字はその左に右寄せで書く
+   （「6月末までに業務フローを確認する」のような依頼の期限が、帯の字にしか無く図で読めなかった）。菱形の中心を列の
+   区切りにそろえるため、セルを菱形の半分だけ右へはみ出させる。菱形は箱の内側に描くので、pptx ではセルを画像にし
+   （字は隠す）、字は続けてテキストとして写す。 */
+${r} .gantt-mark {
+  justify-self: end; position: relative; margin-right: -${GANTT_MARK / 2}px; padding: 6px ${GANTT_MARK + 8}px 6px 0;
+  font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--slide-heading); white-space: nowrap; text-align: right;
+}
+${r} .gantt-mark::after {
+  content: ""; position: absolute; top: 50%; right: 0; width: ${GANTT_MARK}px; height: ${GANTT_MARK}px; margin-top: -${GANTT_MARK / 2}px;
+  background: var(--slide-accent); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
 /* 内訳表。数値の列は右に揃え、合計行は直前の行の太い下罫と太字で区切る（地を塗ると、塗りの内側に字下げが要って
    項目の左端が合計行だけずれる。pptx の表は下罫しか写せないので、合計行の上罫ではなく直前の行の下罫で引く）。 */
 ${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums; }

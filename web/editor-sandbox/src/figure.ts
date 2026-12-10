@@ -97,12 +97,14 @@ function drawnCell(cmp: Component): { from: number; span: number } {
 /// 目盛りの文字の上限（親の検証と同じ。長い文字は末尾を「…」にする）。
 const LABEL_MAX = 24;
 
-/// 工程表の目盛りの行（gantt-scale）のうち、列 col を覆うセルの文字。無ければ null。
+/// 工程表の目盛りの行（gantt-scale）のうち、列 col を覆うセルの文字。無ければ null。年の行を重ねた工程表では、
+/// 帯のすぐ上にある最後の目盛りの行（月・四半期）を読む（年の行だと「2027年 まで」のように期間が分からない）。
 function scaleLabel(cell: Component, col: number): string | null {
   const row = cell.parent();
   const gantt = row?.parent();
-  const scale = gantt ? firstChild(gantt, "gantt-scale") : null;
-  if (!scale || scale === row) return null;
+  const scales = gantt ? gantt.components().models.filter((c) => hasClass(c, "gantt-scale")) : [];
+  const scale = scales[scales.length - 1];
+  if (!scale || !row || scales.includes(row)) return null;
   for (const c of scale.components().models) {
     if (hasClass(c, "gantt-label")) continue;
     const { from, span } = drawnCell(c);
