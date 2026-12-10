@@ -1,6 +1,7 @@
 /// 数字の前に付く接頭語（第 4 四半期・約 2.4 億円・計 5 件・全 4 地域・毎 10 日・各 3 名・同 3.0% 増・対 2 社・年 800 万円・
 /// 毎月 120 件・週 2 回）と続く数字、括弧で囲んだ番号の並び（(1)(2)）、年月日の日付（2027 年 4 月 1 日・3 月 31 日・
-/// 2027 年 1 月末）、「〜」でつないだ数の範囲（2027 年 4〜9 月・10〜20%・4 月〜9 月）を行末で分けない。かな 1 字と
+/// 2027 年 1 月末）、「〜」でつないだ数の範囲（2027 年 4〜9 月・10〜20%・4 月〜9 月）、万・億と数字の混ざる数（2 万 9,400 件）を
+/// 行末で分けない。かな 1 字と
 /// 句読点（2 回にし、）だけで行を始めさせない。
 ///
 /// 本文の折り返しは文節の区切り（`word-break: auto-phrase`）に任せているが、Chrome は漢字・かなと数字のあいだを常に
@@ -17,7 +18,7 @@
 /// 閲覧・発表・サムネイル・印刷の表示用の HTML にだけ入れ、保存する HTML には入れない（編集キャンバスは GrapesJS の
 /// 部品として保存されてしまうので入れない）。
 export const NOBR_CLASS = "slide-nobr";
-/// 日付と数の範囲を包む span のクラス。日付は 11 字までと長く、`white-space: nowrap` では狭い表のセルからはみ出して隣の
+/// 日付・数の範囲・万と数字の混ざる数を包む span のクラス。日付は 11 字までと長く、`white-space: nowrap` では狭い表のセルからはみ出して隣の
 /// セルに重なるので、`word-break: keep-all` で塊の中の区切りだけを止める（収まらない幅では `overflow-wrap: anywhere` で
 /// 折れる）。
 export const DATE_CLASS = "slide-date";
@@ -51,13 +52,21 @@ const DATE = String.raw`(?<!${DIGIT})(?:${DIGIT}{1,4}年${DIGIT}{1,2}月(?:${DIG
 /// 片側だけの範囲（4月〜）も包まない。
 const NUM = String.raw`${DIGIT}+(?:[,，]${DIGIT}{3})*(?:[.．]${DIGIT}+)?`;
 const TILDE = "[〜～]";
+/// 万・億・兆と数字が混ざる数（2万9,400件・3億4,560万円・1,234万5,678円・1億2千万円）。Chrome は「万」と後ろの数字のあいだで
+/// 行を分け（「2万｜9,400件」）、1 つの数が 2 行に割れる。日付と同じ塊（keep-all）にする。「万」の後ろに数字が続くときだけ取る
+/// （「2万件」は分かれない）。後ろに数字・桁区切り・小数点が続く崩れた数（2万9,4000件）は取らない。範囲の両側にもなる
+/// （2万9,400〜3万件・1万2,000〜1万5,000円）。
+const PLACE = String.raw`(?:${DIGIT}{1,3}[,，]${DIGIT}{3}|${DIGIT}{1,4})(?:[.．]${DIGIT}+)?千?`;
+const MIXED_NUM = String.raw`(?:${DIGIT}{1,3}[,，]${DIGIT}{3}|${DIGIT}{1,4})(?:[兆億万]${PLACE})+(?![0-9０-９,，.．])`;
+const NUM_OR_MIXED = `(?:${MIXED_NUM}|${NUM})`;
 /// 数の後ろの単位は、よく使う助数詞・単位に限る（漢字をどれでも取ると「第4〜5四半期」の「四」まで取り、語の途中で塊が切れる）。
 const COUNTER = "[円件名人社台回個本枚点倍行]";
 const UNIT = `(?:[万億兆]${COUNTER}?|${COUNTER}|[代割]|時間|か月|ヶ月|カ月|[年月日週時分秒%％])`;
 const UNIT_START = "[万億兆円件名人社台回個本枚点倍行代割時かヶカ年月日週分秒%％]";
 const NOT_AFTER = "(?![0-9０-９:：])";
-const RANGE = String.raw`(?<![0-9０-９.,．，:：])(?:${DIGIT}{1,4}年)?${NUM}${UNIT}?${TILDE}${NUM}(?:${UNIT}|(?!${UNIT_START}))${NOT_AFTER}`;
+const RANGE = String.raw`(?<![0-9０-９.,．，:：])(?:${DIGIT}{1,4}年)?${NUM_OR_MIXED}${UNIT}?${TILDE}${NUM_OR_MIXED}(?:${UNIT}|(?!${UNIT_START}))${NOT_AFTER}`;
 const RANGE_JOINT = new RegExp(`.${TILDE}${DIGIT}`, "u");
+const MIXED = String.raw`(?<![0-9０-９.,．，])${MIXED_NUM}[兆億万]?${COUNTER}?`;
 /// かな 1 字と読点・句点（2回にし、・24人とし、）。Chrome は「に」「と」と「し」のあいだを文節の区切りとみなし、行を「し、」で
 /// 始める。前の 1 字・かな・句読点を `nowrap` の塊にして、かな 1 字と句読点だけで行を始めさせない（区切りは前の字の前に移る）。
 /// 前の字が空白・句読点・開き括弧なら包まない（塊にしても行頭のかなは変わらない）。結合文字・絵文字・ZWJ も前の字にしない
@@ -65,14 +74,14 @@ const RANGE_JOINT = new RegExp(`.${TILDE}${DIGIT}`, "u");
 /// は、その塊に含める（前の字が先に塊に取られ、「第1｜に、」と分かれた）。
 const KANA_TAIL = String.raw`\p{Script=Hiragana}[、。，．]`;
 const KANA_PUNCT = String.raw`[^\s、。，．,.(（「『\p{M}\p{Emoji_Modifier}\p{Extended_Pictographic}\u200d]${KANA_TAIL}`;
-const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE})(?:${KANA_TAIL})?$`, "u");
+const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE}|${MIXED})(?:${KANA_TAIL})?$`, "u");
 const PREFIX_NUMBER = new RegExp(
-  `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN})(?:${KANA_TAIL})?|${KANA_PUNCT}`,
+  `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN})(?:${KANA_TAIL})?|${KANA_PUNCT}`,
   "gu",
 );
 /// 包む文字があるか（`g` の無い版。`g` 付きで test すると lastIndex が進み、後の matchAll が途中から探す）。
 const KANA_ONLY = new RegExp(`^${KANA_PUNCT}$`, "u");
-const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${PREFIX}|${NUMBER_RUN}|${KANA_PUNCT}`, "u");
+const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMBER_RUN}|${KANA_PUNCT}`, "u");
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 
