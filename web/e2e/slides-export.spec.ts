@@ -2157,6 +2157,63 @@ test("折れ線グラフは線と点だけを画像にし、値・項目名は�
   expect(shape.colored).toBeGreaterThan(200);
 });
 
+test("zoom を付けた折れ線は点の最小から縦軸の下端を上げ、横線に省略の印を入れる（付けない・低い点・高さの無い点は 0 から）", async ({ page }) => {
+  const chart = (hs: (number | null)[], zoom = true) =>
+    `<section class="layout-content"><h2>推移 ${hs.join("・")}${zoom ? " zoom" : ""}</h2><div class="line-chart${zoom ? " zoom" : ""}">${hs
+      .map(
+        (h, i) =>
+          `<div class="line-col"><p class="line-value">${i + 1}</p><div class="line-dot${h === null ? "" : ` h-${h}`}"></div><p class="line-label">${i + 1}月</p></div>`,
+      )
+      .join("")}</div></section>`;
+  // [点の高さ, zoom, 縦軸の下端]。下端は、最小の点が [下端, 100] の 1/3 より上に来る一番高い候補。
+  const cases: [(number | null)[], boolean, number][] = [
+    [[93, 95, 98, 100], true, 85],
+    [[81, 90, 100], true, 70],
+    [[100, 89], true, 80],
+    [[90, 100], true, 85],
+    [[93, 95, 98, 100], false, 0],
+    [[25, 55, 100], true, 0],
+    [[96, null, 100], true, 0],
+  ];
+  await openDeck(
+    page,
+    "line-zoom",
+    cases.map(([hs, zoom]) => chart(hs, zoom)),
+  );
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  for (const [i, [hs, , lo]] of cases.entries()) {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(i).click();
+    await expect(canvas.locator("h2")).toHaveText(`推移 ${hs.join("・")}${cases[i][1] ? " zoom" : ""}`, { timeout: 20_000 });
+    const got = await canvas.locator(".line-chart").evaluate((chart) => {
+      const label = chart.querySelector(".line-label")!;
+      // 編集画面は縮めて描くので、画面上の長さをスライドの座標（幅 1280）に直す。
+      const scale = chart.closest("section")!.getBoundingClientRect().width / 1280;
+      const axis = label.getBoundingClientRect().top / scale;
+      const max = parseFloat(getComputedStyle(chart).getPropertyValue("--chart-max"));
+      const dots = [...chart.querySelectorAll(".line-dot")].map((d) => {
+        const seg = getComputedStyle(d, "::before");
+        const m = seg.transform === "none" ? [1, 0] : seg.transform.match(/matrix\(([^,]+), ([^,]+)/)!.slice(1).map(Number);
+        return { y: d.getBoundingClientRect().top / scale, sin: m[1], len: parseFloat(seg.width), on: seg.content !== "none" };
+      });
+      const mark = getComputedStyle(label, "::before");
+      return { axis, max, dots, rule: getComputedStyle(label).borderTopColor, mark: mark.content !== "none" ? mark.transform : null };
+    });
+    // 点の高さは (h - 下端) / (100 - 下端) の割合。高さの無い点は既定の 50。
+    for (const [j, h] of hs.entries()) {
+      expect(got.axis - got.dots[j].y, `slide ${i} dot ${j}`).toBeCloseTo((got.max * ((h ?? 50) - lo)) / (100 - lo), 0);
+    }
+    // 線分は次の点の中心へ向かい、その円の縁で止まる（線の長さ＋点の径が中心どうしの距離）。
+    for (const [j, d] of got.dots.slice(0, -1).entries()) {
+      expect(d.on).toBe(true);
+      expect(Math.abs(d.sin * (d.len + 18) - (got.dots[j + 1].y - d.y)), `slide ${i} seg ${j}`).toBeLessThan(1.5);
+    }
+    // 横線はいつも引き、下端を上げたときだけ左端に斜めの省略の印を入れる（横線を 0 と読まれないように）。
+    expect(got.rule, `slide ${i} rule`).not.toBe("rgba(0, 0, 0, 0)");
+    expect(got.mark !== null, `slide ${i} mark`).toBe(lo > 0);
+    if (got.mark) expect(got.mark).toMatch(/^matrix\(1, 0, -0\.5\d*, 1/);
+  }
+});
+
 test("すべての片を強調した構成比は 2 つ目から順に差し色を淡くし、灰色の片がある輪は変えない", async ({ page }) => {
   const item = (label: string, p: number, at: number, dim = false) =>
     `<div class="donut-item${dim ? " dim" : ""}"><div class="donut-slice${at ? ` at-${at}` : ""} p-${p}"></div>` +
