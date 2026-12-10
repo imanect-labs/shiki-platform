@@ -1265,10 +1265,10 @@ test("期限・連絡先のように文の短い列のある表は、長い文�
       ["旧端末の返却品をまとめ、回収の日に引き渡せるよう準備する", "10月15日まで", "事務局"],
       ["新しい端末で初回の棚卸を行い、差異の一覧を提出する", "11月末まで", "事務局"],
     ])}</section>`,
-    // 行の見出しが短い表は、行の見出しの列を詰めない（従来の 26% のまま）。
-    `<section class="layout-content"><h2>工程ごとの作業</h2><table><thead><tr><th>工程</th><th>作業の中身</th><th>期限</th></tr></thead><tbody><tr><td>準備</td><td>各店で担当者を決め、新しい端末の操作説明会に参加させ、返却品をまとめる</td><td>9月末</td></tr><tr><td>切替</td><td>新しい端末で初回の棚卸を行い、差異の一覧を事務局に提出する</td><td>11月末</td></tr></tbody></table></section>`,
-    // 数値の列のある表は、列の幅を従来どおり決める。
-    `<section class="layout-content"><h2>費用の内訳</h2><table><thead><tr><th>費目</th><th class="num">金額</th><th>備考</th></tr></thead><tbody><tr><td>端末の購入と各店への配送・設置・初期設定にかかる費用の合計</td><td class="num">1,200万円</td><td>一括</td></tr><tr><td>保守</td><td class="num">80万円</td><td>年額</td></tr></tbody></table></section>`,
+    // 行の見出しが短い表は、行の見出しの列を詰めない（従来の 26% のまま。列の幅を中身に合わせても 1 行に収まらない長さにする）。
+    `<section class="layout-content"><h2>工程ごとの作業</h2><table><thead><tr><th>工程</th><th>作業の中身</th><th>期限</th></tr></thead><tbody><tr><td>準備</td><td>各店で担当者を決め、新しい端末の操作説明会に参加させ、旧端末の返却品を種類ごとにまとめて回収の日まで保管する</td><td>9月末</td></tr><tr><td>切替</td><td>新しい端末で初回の棚卸を行い、差異の一覧を事務局に提出する</td><td>11月末</td></tr></tbody></table></section>`,
+    // 数値の列のある表は、列の幅を従来どおり決める（列の幅を中身に合わせても 1 行に収まらない長さにする）。
+    `<section class="layout-content"><h2>費用の内訳</h2><table><thead><tr><th>費目</th><th class="num">金額</th><th>備考</th></tr></thead><tbody><tr><td>端末の購入と各店への配送・設置・初期設定・旧端末の回収と廃棄・操作説明会の開催にかかる費用の合計</td><td class="num">1,200万円</td><td>一括</td></tr><tr><td>保守</td><td class="num">80万円</td><td>年額</td></tr></tbody></table></section>`,
     // 挿入したばかりの空の列のある表は詰めない（空の列がつかめないほど細くなる）。
     `<section class="layout-content"><h2>空の列</h2><table><thead><tr><th>お願い</th><th>期限</th><th></th></tr></thead><tbody><tr><td>各店：棚卸の担当者2名を出し、新しい端末の操作説明会に参加させる</td><td>9月末まで</td><td></td></tr><tr><td>返却品をまとめ、回収の日に引き渡す</td><td>10月15日まで</td><td></td></tr></tbody></table></section>`,
     // 改行（br）で分けただけで、どの列も折り返さない表は詰めない。
@@ -1356,6 +1356,100 @@ test("期限・連絡先のように文の短い列のある表は、長い文�
   expect(grid[0] / sum).toBeGreaterThan(0.55);
   expect(grid[2] / sum).toBeLessThan(0.15);
   expect(grid[2] / sum).toBeGreaterThan(narrowed.widths[2] * 1.04);
+});
+
+test("決まった列の幅では折り返し、列の幅を中身の長さで分ければ 1 行に収まる表は、強調の行・数値の列のある表でも列の幅を中身に合わせ、収まらない表・折り返さない表は従来の幅のまま（pptx も同じ幅）", async ({
+  page,
+}) => {
+  await openDeck(page, "table-content-width", [
+    // 強調の行の太字の期限が、等分の列では 2 行に折れる（行の見出しの列の右は大きく空く）。
+    `<section class="layout-content"><h2>3 案の違い</h2><table><thead><tr><th>案</th><th>費用</th><th>体制</th><th>時期</th></tr></thead><tbody><tr><td>A 増設</td><td>設備費3.0億円</td><td>技術者3名を採用</td><td>2028年度に稼働</td></tr><tr><td>B 現状</td><td>追加費用なし</td><td>現行の4名で運営</td><td>—</td></tr><tr class="accent"><td>C 外部委託</td><td>委託費年1.4億円</td><td>委託先2社と協議中</td><td>2028年6月までに契約が必要</td></tr></tbody></table><p class="takeaway">C 案は期限までに委託先を決める必要がある。</p></section>`,
+    // 文の列に数値の列が混ざる表（途中の数値の列は 16%・行の見出しの列は 20%）で、文の列が決まった列の幅では 2 行に折れる。
+    `<section class="layout-content"><h2>案ごとの費用</h2><table><thead><tr><th>案</th><th>内容</th><th class="num">初期費用</th><th class="num">年額</th><th>稼働</th></tr></thead><tbody><tr class="accent"><td>A 外部ツール</td><td>問い合わせ窓口に自動応答を導入</td><td class="num">900万円</td><td class="num">700万円</td><td>2027年度上期</td></tr><tr><td>B 自社開発</td><td>社内で応答の仕組みを開発する</td><td class="num">2,600万円</td><td class="num">300万円</td><td>2028年度</td></tr></tbody></table></section>`,
+    // 中身の長さで分けても 1 行に収まらない表は、決まった列の幅のまま。
+    `<section class="layout-content"><h2>作業の中身</h2><table><thead><tr><th>工程</th><th>作業の中身</th><th>担当</th></tr></thead><tbody><tr><td>準備</td><td>各店で担当者を決めて新しい端末の操作説明会に参加させ、旧端末の返却品を種類ごとにまとめて回収の日まで保管する</td><td>各店</td></tr><tr><td>切替</td><td>新しい端末で初回の棚卸を行う</td><td>各店</td></tr></tbody></table></section>`,
+    // どのセルも決まった列の幅で 1 行に収まる表は、決まった列の幅のまま（列の頭をそろえて見せる）。
+    `<section class="layout-content"><h2>担当</h2><table><thead><tr><th>工程</th><th>担当</th><th>時期</th></tr></thead><tbody><tr><td>準備</td><td>各店</td><td>9月</td></tr><tr><td>切替</td><td>事務局</td><td>10月</td></tr></tbody></table></section>`,
+    // 7 行の表は字を上げず 16px で描く。20px なら決まった列の幅で折れる文も、16px では 1 行に収まるので決まった列の幅のまま。
+    `<section class="layout-content"><h2>棚卸の工程</h2><table><thead><tr><th>工程</th><th>作業</th><th>担当</th></tr></thead><tbody>${Array.from(
+      { length: 7 },
+      (_, i) => `<tr><td>工程${i + 1}</td><td>新しい端末で初回の棚卸を行い差異を出す</td><td>各店</td></tr>`,
+    ).join("")}</tbody></table></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const thumb = (n: number) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  const narrowOf = () =>
+    canvas.locator("table").evaluate((el) => el.closest("[data-tnarrow]")?.getAttribute("data-tnarrow") ?? null);
+  /// 表の列の幅の割合、どのセルにも 2 行以上に折れたものがあるか、表がスライドの下端から 24px 以上内側にあるか。
+  const shape = (frame: FrameLocator = canvas) =>
+    frame.locator("table").evaluate((el) => {
+      const table = el.getBoundingClientRect().width;
+      const lines = (cell: Element) => {
+        // 行は残りの高さへ広がるので、セルの高さではなく文の行の矩形の上端の数で行数を数える。
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        return new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size;
+      };
+      const slide = el.closest("section")?.getBoundingClientRect();
+      return {
+        widths: Array.from((el as HTMLTableElement).rows[0].cells).map((c) => c.getBoundingClientRect().width / table),
+        wrapped: Array.from(el.querySelectorAll("th, td")).filter((c) => lines(c) > 1).map((c) => c.textContent),
+        narrow: el.closest("[data-tnarrow]")?.getAttribute("data-tnarrow") ?? null,
+        inside: !!slide && slide.bottom - el.getBoundingClientRect().bottom >= (24 * slide.height) / 720,
+      };
+    });
+  await expect(canvas.locator("td", { hasText: "委託先2社と協議中" })).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBe("0");
+  const accent = await shape();
+  // 強調の行の期限も 1 行に収まり、短い行の見出しの列は中身に合わせて狭まる（等分の 26% では右が大きく空いた）。
+  expect(accent.wrapped).toEqual([]);
+  expect(accent.widths[0]).toBeLessThan(0.2);
+  expect(accent.widths[3]).toBeGreaterThan(0.26);
+  expect(accent.inside).toBe(true);
+  // 折り返しは止めない（中身の幅で 1 行に収まるだけ）。
+  const accentWrap = await canvas.locator("td", { hasText: "2028年6月までに契約が必要" }).evaluate((el) => getComputedStyle(el).whiteSpace);
+  expect(accentWrap).not.toBe("nowrap");
+  // 一覧（閲覧・発表と同じ描画）でも同じ幅にする。
+  const listed = await shape(thumb(0));
+  expect(listed.narrow).toBe("0");
+  expect(listed.wrapped).toEqual([]);
+  // 数値の列のある表も、文の列を 1 行に収める（数値の列の 16%・行の見出しの 20% の幅を外し、数値の列は中身に合わせて狭まる）。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator("td", { hasText: "B 自社開発" })).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBe("0");
+  const values = await shape();
+  expect(values.wrapped).toEqual([]);
+  expect(values.widths[3]).toBeLessThan(0.14);
+  expect(values.inside).toBe(true);
+  // 中身の長さで分けても収まらない表は、決まった列の幅（先頭の列 26%）のまま。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("td", { hasText: "初回の棚卸を行う" })).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBeNull();
+  const long = await shape();
+  expect(long.widths[0]).toBeGreaterThan(0.24);
+  expect(long.widths[0]).toBeLessThan(0.28);
+  // 折り返さない表も決まった列の幅のまま。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator("td", { hasText: "事務局" })).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBeNull();
+  const short = await shape();
+  expect(short.widths[0]).toBeGreaterThan(0.24);
+  expect(short.widths[0]).toBeLessThan(0.28);
+  // 16px で描く表は、16px で折り返すかで決める。
+  await filmstrip.nth(4).click();
+  await expect(canvas.locator("td", { hasText: "工程7" })).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBeNull();
+  const small = await shape();
+  expect(small.wrapped).toEqual([]);
+  expect(small.widths[0]).toBeGreaterThan(0.24);
+  expect(small.widths[0]).toBeLessThan(0.28);
+  // pptx の列の幅も描画面と同じ割合にする（1 枚目の表）。
+  const xml = (await exportSlideXmls(page))[0];
+  const grid = Array.from(xml.matchAll(/<a:gridCol w="(\d+)"/g)).map((m) => Number(m[1]));
+  expect(grid).toHaveLength(4);
+  const sum = grid.reduce((a, b) => a + b, 0);
+  grid.forEach((w, i) => expect(Math.abs(w / sum - accent.widths[i])).toBeLessThan(0.02));
 });
 
 test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残りの高さへ行を広げて棒を太く・値を大きくし、1 行・5 行以上・2 つ並べた横棒や後ろに本文が続く横棒は従来のまま", async ({
@@ -1729,8 +1823,9 @@ test("表の見出しの行は下の罫にそろえ、折り返した見出し�
   const head =
     '<tr><th>案</th><th class="num">投資額（億円）</th><th class="num">年間削減額の見込み（万円）</th>' +
     '<th class="num">工期（月）</th><th>補助金</th></tr>';
+  // 補助金の列の文が長いので、列の幅を中身に合わせても 1 行に収まらず、決まった列の幅のまま長い見出しが折り返す。
   const rows =
-    '<tr><td>A 冷凍機更新</td><td class="num">2.4</td><td class="num">6,200</td><td class="num">6</td><td>1/3</td></tr>' +
+    '<tr><td>A 冷凍機更新</td><td class="num">2.4</td><td class="num">6,200</td><td class="num">6</td><td>省エネ設備の補助で費用の 1/3 を受ける見込み</td></tr>' +
     '<tr><td>B 屋根置き太陽光</td><td class="num">1.9</td><td class="num">3,800</td><td class="num">4</td><td>なし</td></tr>';
   await openDeck(page, "table-head", [
     `<section class="layout-content"><h2>案の比較 1</h2><table><thead>${head}</thead><tbody>${rows}</tbody></table></section>`,

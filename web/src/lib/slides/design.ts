@@ -1565,9 +1565,13 @@ ${TABLE_COLS.map((n) => `${r} table:has(${headCell(`.num:nth-child(${n}) + :not(
 /* 期限・担当・○× のように文の短い列のある表は、列の幅を中身の長さに応じて分け、長い文の列に幅を回す（等分のままでは、
    長い文の列が細かく折り返す横で、短い列の右が 300px ほど空いた）。短い列は折り返さない。短い列は fit.ts の tableNarrow が
    見積もり、描画面の地の data-tnarrow に列の番号を並べる（本文の幅いっぱいに置いた、数値の列の無い、行の見出しの長い表に限る）。
-   短い列を中身の幅まで詰めると、短い列が右端に寄って長い文との間が大きく空いたので、余りは中身の長さに比例して配る。 */
+   短い列を中身の幅まで詰めると、短い列が右端に寄って長い文との間が大きく空いたので、余りは中身の長さに比例して配る。
+   決まった列の幅では折り返すセルがあり、列の幅を中身の長さに比例して分ければどのセルも 1 行に収まる表（数値の列や強調の
+   行のある表も含む）も、同じく中身の長さで分ける（data-tnarrow="0"。折り返しを止める列は無い）。26% の行の見出しや等分の
+   列のままでは、短い行の見出しの右が大きく空く横で、強調の行の太字や長い列見出しが 2 行に折れた。数値の列の 16%・行の見出しの
+   20%・68% の幅もここでは外す（中身に合わせた幅と食い違う）。 */
 ${r}[data-tnarrow] .layout-content > table { table-layout: auto; }
-${r}[data-tnarrow] .layout-content > table tr > :first-child { width: auto; }
+${r}[data-tnarrow] .layout-content > table tr > * { width: auto !important; }
 ${TABLE_COLS.map((n) => `${r}[data-tnarrow~="${n}"] .layout-content > table tr > :nth-child(${n})`).join(",\n")} { white-space: nowrap; }
 /* 5 行以上の表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
