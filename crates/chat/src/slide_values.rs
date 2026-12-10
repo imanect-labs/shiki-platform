@@ -50,14 +50,14 @@ pub enum ValueUnitProblem {
     OddMagnitude { value: String, unit: String },
 }
 
-fn has_class(class: &str, want: &str) -> bool {
+pub(crate) fn has_class(class: &str, want: &str) -> bool {
     class
         .split(|c: char| c.is_ascii_whitespace())
         .any(|c| c == want)
 }
 
 /// コメントを除く（コメントの中のタグや閉じタグを読まない）。閉じないコメントは終わりまでを除く。
-fn strip_comments(html: &str) -> Cow<'_, str> {
+pub(crate) fn strip_comments(html: &str) -> Cow<'_, str> {
     if !html.contains("<!--") {
         return Cow::Borrowed(html);
     }
@@ -83,7 +83,7 @@ fn names_tag(lower: &[u8], at: usize, name: &[u8]) -> bool {
 
 /// `from` から `to` までで、開始タグ（名前 `name`）に対応する閉じタグの `<` の位置と、閉じタグの次の位置を返す。
 /// 同じ名前のタグの入れ子は深さを数えて飛ばす。閉じなければ `to` で打ち切る。
-fn close_of(lower: &[u8], name: &str, from: usize, to: usize) -> (usize, usize) {
+pub(crate) fn close_of(lower: &[u8], name: &str, from: usize, to: usize) -> (usize, usize) {
     let name = name.to_ascii_lowercase();
     let name = name.as_bytes();
     let mut depth = 0usize;
@@ -154,7 +154,7 @@ fn decode_blanks(text: &str) -> Cow<'_, str> {
 }
 
 /// タグを除いた文字（空白の文字参照を空白に読み、幅の無い字と前後の空白を落とす）。
-fn text_of(html: &str) -> String {
+pub(crate) fn text_of(html: &str) -> String {
     let mut out = String::new();
     let mut in_tag = false;
     for c in html.chars() {
