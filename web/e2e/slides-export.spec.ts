@@ -4861,3 +4861,142 @@ test("数値の無いカードの先頭の札は見出しとして下の文よ�
   expect((await style(".card.heading > .stat-label")).size).toBe(15);
   expect((await style(".card.tail > .stat-label")).size).toBe(15);
 });
+
+test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面で数字と同じ行に置き、保存する HTML は変えない", async ({ page }) => {
+  // 実 LLM のデッキで「〜が第｜4四半期へ」と、接頭語だけが行末に残った段組の箱と締めの文。
+  await openDeck(page, "number-prefix", [
+    '<section class="layout-content"><h2>案件の期ずれと値引き増加が課題</h2><div class="cols"><div><h3>受注時期のずれ</h3><p>関西・九州の大口案件3件、合計2.4億円が第4四半期へ移行しました。</p></div><div><h3>値引きの増加</h3><p>粗利率は約1.3ポイント低下し、31.2%となりました。</p></div></div></section>',
+    '<section class="layout-center"><p class="statement">値引き承認を1月から見直し、第4四半期の売上計画52億円を追う。</p></section>',
+    // flex の項目の直下の文字（目次）と、SVG の中の文字。
+    '<section class="layout-content"><h2>目次</h2><ol class="agenda"><li><span class="agenda-num">01</span>第4四半期の振り返り</li><li><span class="agenda-num">02</span>来期の計画</li></ol></section>',
+    '<section class="layout-content"><h2>図</h2><svg width="400" height="100" viewBox="0 0 400 100"><text x="0" y="20">第1四半期</text><rect x="0" y="40" width="100" height="20"></rect></svg><p>図の後の文</p></section>',
+    // 期間の語と数字、括弧で囲んだ番号の並び。日付の「年」・熟語の「前年」は包まない。
+    '<section class="layout-content"><h2>費用</h2><p>移行後の運用費は年800万円下がり、点検は週2回に減ります。対策(1)(2)の予算を2026年4月に申請し、前年700万円の枠を使います。保守は月額120万円で、3か月2回の点検と(3)の手順は変えません。</p></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = (n: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  /// 接頭語と、続く数字の 1 字目の行の上端（スライドの px）。
+  const lines = (n: number) =>
+    thumb(n)
+      .locator("section")
+      .first()
+      .evaluate((root) => {
+        const k = root.getBoundingClientRect().width / 1280;
+        const top = (node: Text, i: number) => {
+          const range = document.createRange();
+          range.setStart(node, i);
+          range.setEnd(node, i + 1);
+          return Math.round(range.getClientRects()[0].top / k);
+        };
+        const out: { text: string; prefix: number; digit: number; nobr: boolean }[] = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+          for (const m of node.data.matchAll(/[第約](?=[0-9])/g)) {
+            const i = m.index ?? 0;
+            out.push({
+              text: node.data.slice(i, i + 4),
+              prefix: top(node, i),
+              digit: top(node, i + 1),
+              nobr: Boolean(node.parentElement?.classList.contains("slide-nobr")),
+            });
+          }
+        }
+        return out;
+      });
+  // 前提: span の無い編集キャンバスでは、同じ段組の箱の文が「第｜4」で割れる幅がある（閲覧の面で揃うのが包んだ効果だと分かる）。
+  // どこで折れるかは書体と行の長さをそろえる組み方で変わるので、今の幅に頼らず、箱を狭めて割れる幅を探す。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("案件の期ずれと値引き増加が課題", { timeout: 20_000 });
+  const splitWidth = await canvas
+    .locator(".cols p")
+    .first()
+    .evaluate((p: HTMLElement) => {
+      const node = p.firstChild as Text;
+      const i = node.data.indexOf("第4");
+      const top = (k: number) => {
+        const range = document.createRange();
+        range.setStart(node, k);
+        range.setEnd(node, k + 1);
+        return range.getClientRects()[0].top;
+      };
+      let found = 0;
+      for (let w = p.offsetWidth; w > 40 && !found; w -= 2) {
+        p.style.width = `${w}px`;
+        if (top(i + 1) > top(i)) found = w;
+      }
+      p.style.width = "";
+      return found;
+    });
+  expect(splitWidth).toBeGreaterThan(0);
+  for (const n of [0, 1, 2]) {
+    await expect(thumb(n).locator("section").first()).toBeVisible({ timeout: 20_000 });
+    const found = await lines(n);
+    expect(found.length).toBeGreaterThan(0);
+    for (const f of found) {
+      expect(f.nobr, f.text).toBe(true);
+      expect(f.digit, f.text).toBe(f.prefix);
+    }
+  }
+  // 閲覧の面の同じ箱を、キャンバスで割れた幅にしても「第4」は同じ行に残る。
+  await thumb(0)
+    .locator(".cols p")
+    .first()
+    .evaluate((p: HTMLElement, w) => {
+      p.style.width = `${w}px`;
+    }, splitWidth);
+  const narrowed = await lines(0);
+  expect(narrowed.length).toBeGreaterThan(0);
+  for (const f of narrowed) expect(f.digit, f.text).toBe(f.prefix);
+  // 熟語の後ろの字（合計の「計」）は接頭語とみなさず包まない（包むと「合｜計2.4億円」と熟語の途中で割れうる）。
+  await expect(thumb(0).locator(".slide-nobr", { hasText: "計2.4" })).toHaveCount(0);
+  // 期間の語（年・週）と数字、括弧で囲んだ番号の並びも包む。日付の「年」と熟語の「前年」は包まない。
+  await expect(thumb(4).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 日付の「2026年4」・熟語の「前年700」「3か月2」・1 つだけの「(3)」は包まない。
+  await expect(thumb(4).locator(".slide-nobr")).toHaveText(["年800", "週2", "(1)(2)", "月額120"]);
+  for (const text of ["年800", "週2", "(1)(2)"]) {
+    const nowrap = await thumb(4)
+      .locator(".slide-nobr", { hasText: text })
+      .evaluate((el) => getComputedStyle(el).whiteSpace);
+    expect(nowrap, text).toBe("nowrap");
+  }
+  // 目次の項目（flex）の直下の文字は 1 つの項目のまま（「第4」と続きの文字のあいだに項目の gap が入らない）。
+  const widest = await thumb(2)
+    .locator(".agenda > li")
+    .first()
+    .evaluate((li) => {
+      const k = li.closest("section")!.getBoundingClientRect().width / 1280;
+      const rects: DOMRect[] = [];
+      const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        if (node.parentElement?.closest(".agenda-num")) continue;
+        for (let i = 0; i < node.length; i++) {
+          const range = document.createRange();
+          range.setStart(node, i);
+          range.setEnd(node, i + 1);
+          rects.push(range.getClientRects()[0]);
+        }
+      }
+      let gap = 0;
+      for (let i = 1; i < rects.length; i++) {
+        if (Math.abs(rects[i].top - rects[i - 1].top) < 1) gap = Math.max(gap, (rects[i].left - rects[i - 1].right) / k);
+      }
+      return { gap, chars: rects.length };
+    });
+  expect(widest.chars).toBe("第4四半期の振り返り".length);
+  expect(widest.gap).toBeLessThan(8);
+  // SVG の中の文字は包まず、図は崩れない（文字も図形も SVG の中に残る）。
+  const svg = thumb(3).locator("section svg");
+  await expect(svg.locator("text")).toHaveText("第1四半期");
+  await expect(svg.locator("rect")).toHaveCount(1);
+  await expect(thumb(3).locator("section > p")).toHaveText("図の後の文");
+  await expect(thumb(3).locator(".slide-nobr")).toHaveCount(0);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("第4四半期");
+  expect(stored).not.toContain("slide-nobr");
+  await expect(canvas.locator(".slide-nobr")).toHaveCount(0);
+});
