@@ -24,7 +24,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { slideFit, statFit } from "../../src/lib/slides/fit";
+import { hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
 
 const PX_PER_IN = 96;
 
@@ -201,11 +201,11 @@ function textRuns(
   return inlineRuns([el], el, ctx, skip);
 }
 
-/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。リード文と箇条は除く: 幅いっぱいに数行続くので、
-/// ブラウザの行で改行を固定すると、pptx の字幅がわずかに広いだけで各行が折り返し直され、箱からあふれる。箇条は
-/// 項目ごとに 1 つの段落のまま PowerPoint に折り返させる（行で分けると、折れ目の空白も落ちて語がつながる）。
+/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。リード文・箇条・段組の段の本文は除く: 幅いっぱいに
+/// 数行続くので、ブラウザの行で改行を固定すると、pptx の字幅がわずかに広いだけで各行が折り返し直され、箱からあふれる。
+/// これらは 1 つの段落のまま PowerPoint に折り返させる（行で分けると、折れ目の空白も落ちて語がつながる）。
 function isBalanced(el: HTMLElement): boolean {
-  if (el.classList.contains("lead") || el.tagName === "LI") return false;
+  if (el.classList.contains("lead") || el.tagName === "LI" || el.matches(".cols > div > p")) return false;
   const cs = getComputedStyle(el) as CSSStyleDeclaration & { textWrap?: string; textWrapStyle?: string };
   return cs.textWrapStyle === "balance" || (cs.textWrap ?? "").includes("balance");
 }
@@ -390,9 +390,12 @@ function addBoxShape(el: HTMLElement, ctx: Ctx): boolean {
   const drawFill = fill && !(fullBleed && fill.hex === ctx.bgHex && fill.transparency === 0);
   let drew = false;
   if (drawFill || (uniform && widths[0] > 0 && colors[0])) {
+    // 四辺とも破線の枠（見込みの棒など）は破線のまま写す。
+    const styles = [cs.borderTopStyle, cs.borderRightStyle, cs.borderBottomStyle, cs.borderLeftStyle];
+    const dashType = styles.every((v) => v === "dashed") ? ("dash" as const) : undefined;
     const line =
       uniform && widths[0] > 0 && colors[0]
-        ? { color: colors[0].hex, width: px2pt(widths[0]) }
+        ? { color: colors[0].hex, width: px2pt(widths[0]), dashType }
         : { type: "none" as const };
     if (drawFill || line.color) {
       ctx.slide.addShape(radius > 0 ? ctx.pptx.ShapeType.roundRect : ctx.pptx.ShapeType.rect, {
@@ -616,11 +619,14 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
   const rows: PptxGenJS.TableRow[] = [];
   const rowH: number[] = [];
   let colW: number[] = [];
+  // 列ごとの、折り返さない列（white-space: nowrap）に足す幅の余裕（インチ）。折り返す列は null。
+  let slack: (number | null)[] = [];
   // 表の外へ伸ばしたセルの地（強調行）。表より先に敷いて、表の下に置く。
   const outside: ReturnType<typeof sideShadowRects> = [];
   for (const tr of Array.from(el.rows)) {
     const cells: PptxGenJS.TableCell[] = [];
     const widths: number[] = [];
+    const rowSlack: (number | null)[] = [];
     for (const cell of Array.from(tr.cells)) {
       const cs = getComputedStyle(cell);
       const fill = parseColor(cs.backgroundColor);
@@ -649,15 +655,23 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
           ...paragraphOptions(cell),
         },
       });
-      if (cell.colSpan === 1) widths.push(px2in(cell.getBoundingClientRect().width));
+      if (cell.colSpan === 1) {
+        const w = px2in(cell.getBoundingClientRect().width);
+        widths.push(w);
+        rowSlack.push(cs.whiteSpace === "nowrap" ? Math.min(w * 0.08, px2in(parseFloat(cs.fontSize) || 0)) : null);
+      }
     }
     if (cells.length > 0) {
       rows.push(cells);
       rowH.push(px2in(tr.getBoundingClientRect().height));
-      if (widths.length > colW.length) colW = widths;
+      if (widths.length > colW.length) {
+        colW = widths;
+        slack = rowSlack;
+      }
     }
   }
   if (rows.length === 0) return;
+  colW = nowrapSlack(colW, slack);
   for (const { rect, fill } of outside) {
     ctx.slide.addShape(ctx.pptx.ShapeType.rect, {
       ...box(rect),
@@ -675,6 +689,34 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
     fontFace: ctx.theme.pptxBody,
   });
   ctx.report.tables += 1;
+}
+
+/// 工程表の期限（gantt-mark）の菱形。::after の絶対配置（right・top・margin-top）を要素の矩形に当てて図形にする。
+function addGanttMark(el: HTMLElement, ctx: Ctx) {
+  const cs = getComputedStyle(el, "::after");
+  const fill = parseColor(cs.backgroundColor);
+  const w = parseFloat(cs.width) || 0;
+  const h = parseFloat(cs.height) || 0;
+  if (!fill || w <= 0 || h <= 0) return;
+  const r = rectOf(el, ctx.stage);
+  const x = r.x + r.w - (parseFloat(cs.right) || 0) - w;
+  const y = r.y + (parseFloat(cs.top) || 0) + (parseFloat(cs.marginTop) || 0);
+  ctx.slide.addShape(ctx.pptx.ShapeType.diamond, {
+    ...box({ x, y, w, h }),
+    fill: { color: fill.hex, transparency: fill.transparency },
+    line: { type: "none" },
+  });
+  ctx.report.shapes += 1;
+}
+
+/// 折り返さない列（data-tnarrow で中身の幅に詰めた期限・連絡先の列）は、描画面の幅ちょうどだと PowerPoint の字の幅の違いで
+/// 2 行に折れ、行が書き出した高さを超える。その列に余裕（幅の 8%・1 字まで）を足し、足した分を最も広い折り返す列から引く。
+function nowrapSlack(colW: number[], slack: (number | null)[]): number[] {
+  const add = slack.reduce<number>((a, s) => a + (s ?? 0), 0);
+  if (add === 0) return colW;
+  const wide = colW.reduce((best, w, i) => (slack[i] === null && (best < 0 || w > colW[best]) ? i : best), -1);
+  if (wide < 0 || colW[wide] - add <= colW[wide] / 2) return colW;
+  return colW.map((w, i) => (i === wide ? w - add : w + (slack[i] ?? 0)));
 }
 
 /// object-fit: contain で描かれた画像の実際の矩形（要素の箱の中で縦横比を保って中央に収まる）。
@@ -929,6 +971,13 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   }
   // 線・点・輪を疑似要素で描く図は、それだけを画像にし、文字は続けて要素をたどって写す。
   const drawn = el.classList;
+  if (drawn.contains("gantt-mark")) {
+    // 工程表の期限の菱形は疑似要素なので、同じ位置・色の菱形の図形にし、字はテキストとして写す
+    // （画像にすると PowerPoint で色を変えられず、書き出しの報告にも画像として数えられる）。
+    addGanttMark(el, ctx);
+    if (hasText(el)) addTextBlock(el, ctx);
+    return;
+  }
   if (drawn.contains("line-chart") || drawn.contains("donut") || drawn.contains("timeline") || drawn.contains("org")) {
     if (drawn.contains("donut")) await addRasterizedDonut(el, ctx);
     else if (drawn.contains("org")) await addRasterizedOrg(el, ctx);
@@ -1095,6 +1144,14 @@ export async function exportPptx(
       const stat = statFit(html);
       if (stat) stage.setAttribute("data-stat", String(stat));
       else stage.removeAttribute("data-stat");
+      // 文の短い表の列を狭める（閲覧・発表と同じ見積もり）。
+      const narrow = tableNarrow(html).join(" ");
+      if (narrow) stage.setAttribute("data-tnarrow", narrow);
+      else stage.removeAttribute("data-tnarrow");
+      // 横棒の値を棒の端に置くため、棒の右に取っておく幅（閲覧・発表と同じ見積もり）。
+      const hval = hbarFit(html);
+      if (hval) stage.setAttribute("data-hval", String(hval));
+      else stage.removeAttribute("data-hval");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(
