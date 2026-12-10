@@ -4310,6 +4310,79 @@ test("目標の線の字の値は通貨の記号ごと読み、「割合を数�
   await expect(canvas.locator(".chart-target")).toHaveClass(/\bh-100\b/);
 });
 
+test("値がすべて % で最大が 50〜100% の棒は「棒を数値の比に合わせる」・表の値の直しで 100% を全長にし、最大が 50% 未満や符号付きの % は従来どおり最大を全長にする", async ({
+  page,
+}) => {
+  const row = (label: string, value: string, w: number) =>
+    `<div class="hbar"><p class="hbar-label">${label}</p><div class="hbar-fill w-${w}"></div><p class="hbar-value">${value}<span class="unit">%</span></p></div>`;
+  const col = (value: string, h: number) =>
+    `<div class="chart-col"><p class="chart-value">${value}<span class="unit">%</span></p><div class="chart-bar h-${h}"></div><p class="chart-label">${value}</p></div>`;
+  await openDeck(page, "percent-scale", [
+    `<section class="layout-content"><h2>満足の割合</h2><div class="hbars">${row("品質", "88", 100)}${row("価格", "45", 51)}${row("窓口", "61", 69)}</div></section>`,
+    `<section class="layout-content"><h2>目標の割合</h2><div class="chart"><p class="chart-target h-100">目標 90<span class="unit">%</span></p>${col("62", 69)}${col("75", 83)}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const figure = page.getByTestId("slide-figure");
+  const fills = canvas.locator(".hbar-fill");
+  await expect(fills).toHaveCount(3, { timeout: 20_000 });
+  const select = async (part: string) =>
+    expect(async () => {
+      await canvas.locator(part).first().click();
+      await expect(figure).toBeEnabled({ timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
+
+  // 88%・45%・61% → 最大の 88 を全長にせず、% の値のまま 88・45・61。
+  await select(".hbar-fill");
+  await figure.click();
+  await page.getByTestId("slide-figure-fit").click();
+  for (const [i, w] of [88, 45, 61].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+  await page.keyboard.press("Escape");
+
+  // 境目: 表で 49%・25%・10% に直す → 最大が 50% 未満なので、最大の 49 を全長にする（100・51・20）。表の見本も同じ長さ。
+  await select(".hbar-fill");
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  const sheet = page.getByTestId("slide-chart-data");
+  const previews = sheet.getByTestId("slide-chart-data-bar");
+  await expect(sheet).toBeVisible();
+  for (const [i, v] of ["49%", "25%", "10%"].entries()) await sheet.getByTestId("slide-chart-data-value").nth(i).fill(v);
+  for (const [i, w] of [100, 51, 20].entries()) await expect(previews.nth(i)).toHaveAttribute("style", new RegExp(`width: ${w}%`));
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  for (const [i, w] of [100, 51, 20].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+
+  // 最大を 50% にすると 100% を全長にする（50・25・10）。
+  await select(".hbar-fill");
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  await expect(sheet).toBeVisible();
+  await sheet.getByTestId("slide-chart-data-value").nth(0).fill("50%");
+  for (const [i, w] of [50, 25, 10].entries()) await expect(previews.nth(i)).toHaveAttribute("style", new RegExp(`width: ${w}%`));
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  for (const [i, w] of [50, 25, 10].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+
+  // 符号の付いた % （増減）は割合の目盛りにしない: +60%・+30% → 最大の 60 を全長にする。
+  await select(".hbar-fill");
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  await expect(sheet).toBeVisible();
+  for (const [i, v] of ["+60%", "+30%", "+15%"].entries()) await sheet.getByTestId("slide-chart-data-value").nth(i).fill(v);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  for (const [i, w] of [100, 50, 25].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+
+  // 目標の線のある縦棒: 62%・75% と目標 90% → 目標を全長にせず 62・75 と 90。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  const bars = canvas.locator(".chart-bar");
+  await expect(bars).toHaveCount(2, { timeout: 20_000 });
+  await select(".chart-bar");
+  await figure.click();
+  await page.getByTestId("slide-figure-fit").click();
+  for (const [i, h] of [62, 75].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+  await expect(canvas.locator(".chart-target")).toHaveClass(/\bh-90\b/);
+});
+
 test("数値の無いカードの先頭の札は見出しとして下の文より大きく、文と離す（数値・見出しのあるカードや先頭でない札は小さいまま）", async ({ page }) => {
   await openDeck(page, "card-label-heading", [
     '<section class="layout-content"><h2>移行のリスク</h2><div class="cols">' +

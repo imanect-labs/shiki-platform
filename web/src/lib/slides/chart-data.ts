@@ -73,6 +73,11 @@ const PARTS = CHART_PARTS;
 
 const BAR_MIN = 1;
 const BAR_MAX = 100;
+/// 値がすべて %（符号なし）で、最大がこの値以上 100 以下なら、最大でなく 100% を棒の全長にする（満足度・達成率・
+/// シェアの棒を最大に引き伸ばすと、84% と 47% が 100 と 56 に見えて差が誇張される）。最大が小さい % （伸び率など）は
+/// 0〜100% で描くと棒が短すぎて比べにくいので、従来どおり最大を全長にする。
+const PERCENT_SCALE_FROM = 50;
+const PERCENT_UNIT = "|%";
 /// 比が決められないときに新しい棒へ与える長さ（規則の無い既定と同じ）。
 const BAR_DEFAULT = 50;
 
@@ -101,7 +106,7 @@ export function parseFigureValue(value: string): { n: number; unit: string } | n
   return Number.isFinite(n) ? { n, unit: `${m[1]}|${m[3]}`.replace(/\s+/g, "") } : null;
 }
 
-/// 各行の棒の長さ（最大 = 100・1% 刻み）。値が読めない・負・単位が揃わない行が 1 つでもあれば null
+/// 各行の棒の長さ（最大 = 100・1% 刻み。値がすべて % で最大が 50〜100% なら 100% = 100）。値が読めない・負・単位が揃わない行が 1 つでもあれば null
 /// （一部だけ揃えて誤った比を描かない）。すべて 0 なら、どれも最も短い長さにする（0 の行は値のある
 /// グラフでも最も短く描くので、それとそろえる。折れ線は最も低い水平線になる）。
 export function barsFor(values: string[]): number[] | null {
@@ -111,8 +116,9 @@ export function barsFor(values: string[]): number[] | null {
   const max = Math.max(...parsed.map((p) => p?.n ?? 0));
   if (max === 0) return parsed.map(() => BAR_MIN);
   if (!(max > 0)) return null;
+  const full = parsed[0]?.unit === PERCENT_UNIT && max >= PERCENT_SCALE_FROM && max <= 100 ? 100 : max;
   return parsed.map((p) => {
-    const v = Math.round(((p?.n ?? 0) / max) * BAR_MAX);
+    const v = Math.round(((p?.n ?? 0) / full) * BAR_MAX);
     return Math.min(BAR_MAX, Math.max(BAR_MIN, v));
   });
 }
@@ -160,7 +166,8 @@ export function sizesFor(kind: ChartKind, values: string[]): number[] | null {
   return kind === "donut" ? (sharesFor(values)?.share ?? null) : barsFor(values);
 }
 
-/// 各行の棒の長さと、縦棒の目標の線の高さ。目標の線があれば、棒と目標のうち最大を 100 にした同じ尺度で決める。
+/// 各行の棒の長さと、縦棒の目標の線の高さ。目標の線があれば、棒と目標を合わせた値で barsFor と同じ尺度を決める
+/// （ふつうは棒と目標のうち最大を 100、すべて % で最大が 50〜100% なら 100% を 100）。
 /// 目標の値が読めないか単位が棒と揃わなければ、どちらも決めない（棒だけ組み直すと、線が古い尺度のまま残る）。
 export function scaleChart(
   kind: ChartKind,
@@ -287,7 +294,7 @@ export function writeChart(el: Element, rows: ChartRow[]): boolean {
   const doc = el.ownerDocument;
   const old = items(el, kind);
   const values = kept.map((r) => r.value);
-  // 縦棒の目標の線は、棒と同じ尺度（棒と目標のうち最大を 100）で高さを決め直す。
+  // 縦棒の目標の線は、棒と同じ尺度（scaleChart）で高さを決め直す。
   const target = kind === "chart" ? targetOf(el) : null;
   const scale = scaleChart(kind, values, target ? (target.textContent ?? "") : null);
   const bars = scale.bars;
