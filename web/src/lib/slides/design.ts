@@ -536,6 +536,12 @@ ${r} p { margin: 0 0 10px; }
    増やさないので fit.ts の見積もりは変わらない）。箇条は 2 行に折れるものが多く、「〜すること」の「こと」だけが次の行に
    残っていた。ただし見出しの下のリード文だけは pretty にする（理由と確かめたことは下の .layout-content > h2 + .lead）。 */
 ${r} .lead { text-wrap: balance; }
+/* 段組の箱（cols の各段）の本文も行の長さをそろえる。箱は狭く、文が 2〜3 行に折れて「検知します。」「1名でした。」だけが
+   次の行に残っていた（実 LLM のデッキの段の本文 234 本で、最後の行が幅の 3 割に満たないものが 20 本。balance では 0 本で、
+   行の数が変わったものは無い）。同じ箱を組み直して伏せて比べると、balance が 18 対 6（同等 2）で選ばれた。
+   幅の広い段（grow・1 段だけの段組）は除く: 見出しの下のリード文と同じく、2 行が幅の半ばで終わって不自然に見える。
+   pptx では改行を固定せず PowerPoint に折り返させる（export.ts の isBalanced）。 */
+${r} .cols > div:not(.grow, :only-child) > p:not([class]:not([class=""])) { text-wrap: balance; }
 ${r} ul, ${r} ol { margin: 0 0 10px; padding-left: 1.3em; }
 ${r} li { margin: 0 0 6px; padding-left: 0.2em; text-wrap: balance; }
 ${r} li::marker { color: var(--slide-accent); font-weight: 700; }
