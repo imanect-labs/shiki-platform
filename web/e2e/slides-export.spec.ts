@@ -4817,13 +4817,14 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
         }
         return out;
       });
-  // 前提: span の無い編集キャンバスでは、同じ段組の箱の文が「第｜4」で割れる（閲覧の面で揃うのが包んだ効果だと分かる）。
+  // 前提: span の無い編集キャンバスでは、同じ段組の箱の文が「第｜4」で割れる幅がある（閲覧の面で揃うのが包んだ効果だと分かる）。
+  // どこで折れるかは書体と行の長さをそろえる組み方で変わるので、今の幅に頼らず、箱を狭めて割れる幅を探す。
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   await expect(canvas.locator("h2")).toHaveText("案件の期ずれと値引き増加が課題", { timeout: 20_000 });
-  const split = await canvas
+  const splitWidth = await canvas
     .locator(".cols p")
     .first()
-    .evaluate((p) => {
+    .evaluate((p: HTMLElement) => {
       const node = p.firstChild as Text;
       const i = node.data.indexOf("第4");
       const top = (k: number) => {
@@ -4832,9 +4833,15 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
         range.setEnd(node, k + 1);
         return range.getClientRects()[0].top;
       };
-      return top(i + 1) - top(i);
+      let found = 0;
+      for (let w = p.offsetWidth; w > 40 && !found; w -= 2) {
+        p.style.width = `${w}px`;
+        if (top(i + 1) > top(i)) found = w;
+      }
+      p.style.width = "";
+      return found;
     });
-  expect(split).toBeGreaterThan(0);
+  expect(splitWidth).toBeGreaterThan(0);
   for (const n of [0, 1, 2]) {
     await expect(thumb(n).locator("section").first()).toBeVisible({ timeout: 20_000 });
     const found = await lines(n);
@@ -4844,6 +4851,16 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
       expect(f.digit, f.text).toBe(f.prefix);
     }
   }
+  // 閲覧の面の同じ箱を、キャンバスで割れた幅にしても「第4」は同じ行に残る。
+  await thumb(0)
+    .locator(".cols p")
+    .first()
+    .evaluate((p: HTMLElement, w) => {
+      p.style.width = `${w}px`;
+    }, splitWidth);
+  const narrowed = await lines(0);
+  expect(narrowed.length).toBeGreaterThan(0);
+  for (const f of narrowed) expect(f.digit, f.text).toBe(f.prefix);
   // 熟語の後ろの字（合計の「計」）は接頭語とみなさず包まない（包むと「合｜計2.4億円」と熟語の途中で割れうる）。
   await expect(thumb(0).locator(".slide-nobr", { hasText: "計2.4" })).toHaveCount(0);
   // 期間の語（年・週）と数字、括弧で囲んだ番号の並びも包む。日付は期間の語ではなく日付として丸ごと包む。
