@@ -1190,7 +1190,10 @@ ${r} :is(.card-accent, .layout-split > .panel) .chart { --chart-ground: var(--sl
    高い推移は、0 からだと上端で平らになり、伸びの鈍化・横ばい・落ち込みと回復といった形が見えなかった）。
    最小の点の高さは、それより低い h-N の点が無いことを :has で確かめて求める（style を書かせない）。下端を上げた
    ときは項目名の上の横線の左端に省略の印（//）を入れる（印が無いと横線が 0 と読まれ、変化の大きさが何倍にも
-   見えた。横線を消すより印を入れる方が良いと盲検で 2 人とも判定した）。変化の量（何%・何割）を見せる図は 0 から
+   見えた。横線を消すより印を入れる方が良いと盲検で 2 人とも判定した）。印は地で横線を塗り隠さず、最初の列の
+   横線を印の右から引き直して切る（色面・グラデーションの地でも切れて見える）。疑似要素は visible にして、
+   pptx で文字と罫を隠して線と点を画像にするときも印を画像に残す。点の無い列（既定の高さ 50）は下端より
+   下に描かない（下端を上げると図の外へ出た）。変化の量（何%・何割）を見せる図は 0 から
    描く（下端を上げると量が誇張されると盲検で 2 人とも判定した）ので、既定では上げない。 */
 @property --line-col-w { syntax: "<length>"; inherits: true; initial-value: 0px; }
 ${r} .line-chart {
@@ -1203,7 +1206,7 @@ ${r} .line-chart {
 ${each(LINE_COUNTS, (n) => `${r} .line-chart:has(> .line-col:nth-child(${n} of .line-col):nth-last-child(1 of .line-col)) { --n: ${n}; }`)}
 ${each(LINE_LO_STEPS, (lo) => `${r} ${lineZoomed(lo)} { --line-lo: ${lo}; }`)}
 ${r} .line-col {
-  --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * (var(--h) - var(--line-lo)) / (100 - var(--line-lo))); --line-col-w: var(--col-w);
+  --h: 50; --prev: 50; --next: 50; --line-y: calc(var(--chart-max) * (max(var(--h), var(--line-lo)) - var(--line-lo)) / (100 - var(--line-lo))); --line-col-w: var(--col-w);
   grid-row: span 2; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
   justify-items: center; min-width: 0;
 }
@@ -1214,7 +1217,7 @@ ${r} .line-col > * { grid-row: 1; grid-column: 1; align-self: end; }
    （中央から ${LINE_LABEL_HALF}px）での線分の高さを、急な側の傾き（tan(atan2(高さの差, 列の幅))）から求め、
    その上まで値を持ち上げる。 */
 ${r} .line-value {
-  --rise: calc(var(--chart-max) * max(0, var(--prev) - var(--h), var(--next) - var(--h)) / (100 - var(--line-lo)));
+  --rise: calc(var(--chart-max) * max(0, max(var(--prev), var(--line-lo)) - max(var(--h), var(--line-lo)), max(var(--next), var(--line-lo)) - max(var(--h), var(--line-lo))) / (100 - var(--line-lo)));
   margin: 0 0 calc(var(--line-y) + max(${LINE_DOT / 2 + 12}px, tan(atan2(var(--rise), var(--line-col-w))) * ${LINE_LABEL_HALF}px + 8px));
   font-family: var(--slide-font-heading); font-size: 22px;
   font-weight: 800; line-height: 1.2; color: var(--slide-heading); white-space: nowrap;
@@ -1226,7 +1229,7 @@ ${r} .line-dot::after {
   border: 3px solid var(--slide-accent);
 }
 ${r} .line-dot::before {
-  --dy: calc(var(--chart-max) * (var(--h) - var(--next)) / (100 - var(--line-lo)));
+  --dy: calc(var(--chart-max) * (max(var(--h), var(--line-lo)) - max(var(--next), var(--line-lo))) / (100 - var(--line-lo)));
   content: ""; position: absolute; left: 50%; top: -2px; height: 4px; border-radius: 2px;
   width: calc(hypot(var(--line-col-w), var(--dy)) - ${LINE_DOT}px); background: var(--slide-accent);
   transform-origin: 0 50%; transform: rotate(atan2(var(--dy), var(--line-col-w))) translateX(${LINE_DOT / 2}px);
@@ -1240,11 +1243,13 @@ ${r} .line-col > .line-label {
 ${each(CHART_STEPS, (n) => `${r} .line-col:has(> .line-dot.h-${n}) { --h: ${n}; }`)}
 ${each(CHART_STEPS, (n) => `${r} .line-col:has(+ .line-col > .line-dot.h-${n}) { --next: ${n}; }`)}
 ${each(CHART_STEPS, (n) => `${r} .line-col:has(> .line-dot.h-${n}) + .line-col { --prev: ${n}; }`)}
-${r} ${lineZoomed(LINE_LO_STEPS[0])} > .line-col:nth-child(1 of .line-col) > .line-label { position: relative; }
+${r} ${lineZoomed(LINE_LO_STEPS[0])} > .line-col:nth-child(1 of .line-col) > .line-label { position: relative; border-top-color: transparent; }
 ${r} ${lineZoomed(LINE_LO_STEPS[0])} > .line-col:nth-child(1 of .line-col) > .line-label::before {
-  content: ""; position: absolute; left: 10px; top: -11px; width: 7px; height: 18px; box-sizing: border-box;
-  background: var(--chart-ground, var(--figure-ground)); border: solid var(--slide-muted); border-width: 0 2px;
-  transform: skewX(-30deg);
+  content: ""; position: absolute; left: 4px; top: -10px; width: 8px; height: 18px; box-sizing: border-box;
+  border: solid var(--slide-muted); border-width: 0 2px; transform: skewX(-30deg); visibility: visible;
+}
+${r} ${lineZoomed(LINE_LO_STEPS[0])} > .line-col:nth-child(1 of .line-col) > .line-label::after {
+  content: ""; position: absolute; left: 18px; right: 0; top: -2px; height: 2px; background: var(--slide-border); visibility: visible;
 }
 ${r} .line-col.dim > .line-dot::after { background: transparent; }
 ${r} .line-col.dim > .line-value { color: var(--slide-muted); }
