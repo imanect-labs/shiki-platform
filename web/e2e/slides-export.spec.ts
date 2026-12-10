@@ -2083,7 +2083,44 @@ test("縦棒の見込み・計画の列（chart-col.plan）は淡い地と破線
   expect(heroDashed.filter((sp) => lineOf(hero.accent).test(sp))).toHaveLength(1);
 });
 
-test("比較表の accent の行は行全体を淡い地と太字で強調し、地を表の外へ伸ばす（色面のスライドでも読め、pptx にも写る）", async ({ page }) => {
+test("強調の行のある表は、両端のセルの内側の余白も見込んで字を上げ、結論の帯を下の余白の内側に収める", async ({ page }) => {
+  // 7 列の表の最後の列（約 134px）に 6 字の文。強調の行が無ければ 18px でも 1 行に収まるが、両端を 12px 空けると折れる。
+  const body = (accent: boolean) =>
+    Array.from(
+      { length: 6 },
+      (_, i) =>
+        `<tr${accent && i === 2 ? ' class="accent"' : ""}><td>項目${i + 1}</td><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td><td>要個別見積り</td></tr>`,
+    ).join("");
+  const slide = (accent: boolean) =>
+    `<section class="layout-content"><h2>案ごとの比較</h2><table><thead><tr><th>項目</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th><th>備考</th></tr></thead><tbody>${body(accent)}</tbody></table><p class="takeaway">結論の帯</p></section>`;
+  await openDeck(page, "table-accent-fit", [slide(true), slide(false)]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const measure = () =>
+    canvas.locator("table").evaluate((table) => {
+      const s = table.closest("section")!.getBoundingClientRect();
+      const k = s.height / 720;
+      const note = table.querySelector("tbody tr td:last-child")!;
+      const line = parseFloat(getComputedStyle(note).lineHeight);
+      const pad = parseFloat(getComputedStyle(note).paddingTop) + parseFloat(getComputedStyle(note).paddingBottom);
+      return {
+        size: getComputedStyle(note).fontSize,
+        lines: Math.round((note.getBoundingClientRect().height / k - pad) / line),
+        band: (table.ownerDocument.querySelector(".takeaway")!.getBoundingClientRect().bottom - s.top) / k,
+      };
+    });
+  await expect(canvas.locator("tbody tr")).toHaveCount(6, { timeout: 20_000 });
+  const accented = await measure();
+  // 字を上げても最後の列の文は 1 行のまま、帯は下の余白（72px）に入らない。
+  expect(accented.lines).toBe(1);
+  expect(accented.band).toBeLessThanOrEqual(720 - 72 + 1);
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator("tr.accent")).toHaveCount(0, { timeout: 20_000 });
+  const plain = await measure();
+  expect(plain.lines).toBe(1);
+  expect(plain.band).toBeLessThanOrEqual(720 - 72 + 1);
+});
+
+test("比較表の accent の行は行全体を淡い地と太字で強調し、地を表の罫の幅に収める（色面のスライドでも読め、pptx にも写る）", async ({ page }) => {
   const table =
     '<table><thead><tr><th>会社</th><th class="num">月額</th><th>強み</th></tr></thead><tbody>' +
     '<tr><td>A 社</td><td class="num">300 円</td><td>シフト作成</td></tr>' +
@@ -2108,10 +2145,23 @@ test("比較表の accent の行は行全体を淡い地と太字で強調し、
       const cells = (tr: Element) =>
         [...tr.children].map((td) => {
           const cs = getComputedStyle(td);
-          return { bg: cs.backgroundColor, weight: Number(cs.fontWeight), color: cs.color, shadow: cs.boxShadow };
+          const box = td.getBoundingClientRect();
+          return {
+            bg: cs.backgroundColor,
+            weight: Number(cs.fontWeight),
+            color: cs.color,
+            shadow: cs.boxShadow,
+            left: box.left,
+            right: box.right,
+            textLeft: box.left + parseFloat(cs.paddingLeft),
+            textRight: box.right - parseFloat(cs.paddingRight),
+          };
         });
       const rows = [...table.querySelectorAll("tbody tr")];
+      const edge = table.getBoundingClientRect();
       return {
+        table: { left: edge.left, right: edge.right },
+        head: cells(table.querySelector("thead tr")!),
         strong: getComputedStyle(rows[2].querySelector("strong")!).color,
         ground: getComputedStyle(table.closest("section")!).backgroundImage,
         plain: cells(rows[0]),
@@ -2133,9 +2183,17 @@ test("比較表の accent の行は行全体を淡い地と太字で強調し、
   expect(body.accent[1].color).not.toBe(body.accentColor);
   // 行の中の太字（strong）も差し色にせず、行の字の色にそろえる（差し色は淡い地の上で読める濃さに届かないテーマがある）。
   expect(body.strong).toBe(body.heading);
-  // 両端のセルは地を外へ 12px 伸ばし、字が地の縁に付かない。
-  expect(body.accent[0].shadow).toMatch(/\s-12px 0px 0px 0px$/);
-  expect(body.accent[2].shadow).toMatch(/\s12px 0px 0px 0px$/);
+  // 地は表の罫の幅に収め（外へ伸ばさない）、両端のセルの内側に 12px の余白を取って字が地の縁に付かない。
+  for (const cell of body.accent) expect(cell.shadow).toBe("none");
+  expect(body.accent[0].left).toBeCloseTo(body.table.left, 0);
+  expect(body.accent[2].right).toBeCloseTo(body.table.right, 0);
+  expect(body.accent[0].textLeft - body.table.left).toBeCloseTo(12, 0);
+  expect(body.table.right - body.accent[2].textRight).toBeCloseTo(12, 0);
+  // 字の左右の位置は、見出しの行・ほかの行とそろう。
+  for (const row of [body.head, body.plain]) {
+    expect(row[0].textLeft).toBeCloseTo(body.accent[0].textLeft, 0);
+    expect(row[2].textRight).toBeCloseTo(body.accent[2].textRight, 0);
+  }
   // ほかの行は地が付かず、1 列目（行の見出し）のほかは太字にならない。
   for (const cell of body.plain) expect(cell.bg).toBe("rgba(0, 0, 0, 0)");
   for (const cell of body.plain.slice(1)) expect(cell.weight).toBeLessThan(700);
@@ -2170,8 +2228,14 @@ test("比較表の accent の行は行全体を淡い地と太字で強調し、
     for (const stop of stops) expect(contrast(cell.color, over(cell.bg, stop))).toBeGreaterThanOrEqual(4.5);
   }
   expect(hero.strong).toBe(hero.panelFg);
+  // 色面のスライドの表も、地を表の外へ伸ばさず、どの行も両端の字を 12px 内側にそろえる。
+  for (const cell of hero.accent) expect(cell.shadow).toBe("none");
+  for (const row of [hero.head, hero.plain, hero.accent]) {
+    expect(row[0].textLeft - hero.table.left).toBeCloseTo(12, 0);
+    expect(hero.table.right - row[2].textRight).toBeCloseTo(12, 0);
+  }
 
-  // pptx: 強調の行の 3 つのセルにだけ淡い地が付き、地を伸ばした分は表の左右の矩形になる。字は太字（1 列目以外も）。
+  // pptx: 強調の行の 3 つのセルにだけ淡い地が付き、表の外に地の矩形を敷かない。字は太字（1 列目以外も）。
   const xmls = await exportSlideXmls(page);
   const xml = xmls[0];
   const hex = (rgb: string) =>
@@ -2184,20 +2248,14 @@ test("比較表の accent の行は行全体を淡い地と太字で強調し、
   const fill = `val="${hex(body.surface)}"`;
   const cellProps = xml.match(/<a:tcPr\b[\s\S]*?<\/a:tcPr>/g) ?? [];
   expect(cellProps.filter((p) => p.includes(fill))).toHaveLength(3);
-  // 伸ばした地の矩形は、表の左と右に 1 つずつ接し、表より前（下）に置く。
-  const frame = /<p:graphicFrame>[\s\S]*?<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(xml)!;
-  const [tableX, tableW] = [Number(frame[1]), Number(frame[2])];
-  const strips = [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
-    .filter((m) => m[0].includes(fill))
-    .map((m) => {
-      const [, x, cx] = /<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(m[0])!;
-      return { x: Number(x), right: Number(x) + Number(cx), at: m.index! };
-    });
-  expect(strips).toHaveLength(2);
-  const near = (a: number, b: number) => Math.abs(a - b) < 12_700 * 2; // 2pt 以内
-  expect(strips.some((s) => near(s.right, tableX))).toBe(true);
-  expect(strips.some((s) => near(s.x, tableX + tableW))).toBe(true);
-  for (const s of strips) expect(s.at).toBeLessThan(frame.index);
+  // 両端のセルの内側の余白（12px = 9pt）は、セルの左右の余白として写る。
+  expect(xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g)?.filter((sp) => sp.includes(fill)) ?? []).toHaveLength(0);
+  const accentProps = cellProps.filter((p) => p.includes(fill));
+  expect(accentProps[0]).toMatch(/\bmarL="114300"/);
+  expect(accentProps[2]).toMatch(/\bmarR="114300"/);
+  // 見出しの行の両端のセルも同じ余白で写る（字の位置が行どうしでそろう）。
+  expect(cellProps[0]).toMatch(/\bmarL="114300"/);
+  expect(cellProps[2]).toMatch(/\bmarR="114300"/);
   const bold = (text: string) => new RegExp(`<a:rPr[^>]*\\bb="1"[^>]*>(?:(?!</a:r>).)*?<a:t>${text}</a:t>`, "s");
   expect(xml).toMatch(bold("既存顧客への"));
   expect(xml).not.toMatch(bold("シフト作成"));
@@ -4669,6 +4727,39 @@ test("目標の線の字の値は通貨の記号ごと読み、「割合を数�
   await expect(canvas.locator(".chart-target")).toHaveClass(/\bh-100\b/);
 });
 
+test("+ を付けた値（NPS）の縦棒も、目標の線と同じ尺度で組み直す（+ の無い 0 が混ざる縦棒は組み直さない）", async ({ page }) => {
+  const col = (value: string, h: number) =>
+    `<div class="chart-col"><p class="chart-value">${value}</p><div class="chart-bar h-${h}"></div><p class="chart-label">${h}</p></div>`;
+  await openDeck(page, "chart-target-plus", [
+    `<section class="layout-content"><h2>NPS の目標</h2><div class="chart"><p class="chart-target h-50">目標 +40</p>${col("+12", 50)}${col("＋28", 100)}${col("+35", 92)}</div></section>`,
+    `<section class="layout-content"><h2>0 を含む</h2><div class="chart"><p class="chart-target h-50">目標 +40</p>${col("+12", 50)}${col("0", 100)}${col("+35", 92)}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const figure = page.getByTestId("slide-figure");
+  const bars = canvas.locator(".chart-bar");
+  await expect(bars).toHaveCount(3, { timeout: 20_000 });
+  await expect(async () => {
+    await bars.first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-fit").click();
+  // +12・＋28・+35 と目標 +40 → 30・70・88 と 100（+ と全角の ＋ を同じ単位として比べる）。
+  for (const [i, h] of [30, 70, 88].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+  await expect(canvas.locator(".chart-target")).toHaveClass(/\bh-100\b/);
+
+  // + の付く値と付かない 0 が混ざる縦棒は単位が揃わないので、組み直さずに今の長さのままにする。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(bars.nth(1)).toHaveClass(/\bh-100\b/, { timeout: 20_000 });
+  await expect(async () => {
+    await bars.first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await expect(page.getByTestId("slide-figure-fit")).toBeDisabled();
+  for (const [i, h] of [50, 100, 92].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+});
+
 test("値がすべて % で最大が 50〜100% の棒は「棒を数値の比に合わせる」・表の値の直しで 100% を全長にし、最大が 50% 未満や符号付きの % は従来どおり最大を全長にする", async ({
   page,
 }) => {
@@ -4769,4 +4860,143 @@ test("数値の無いカードの先頭の札は見出しとして下の文よ�
   // h3 のあるカードの札・先頭でない札も 15px のまま（見出しが 2 つ並んだり、末尾の札が見出しになったりしない）。
   expect((await style(".card.heading > .stat-label")).size).toBe(15);
   expect((await style(".card.tail > .stat-label")).size).toBe(15);
+});
+
+test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面で数字と同じ行に置き、保存する HTML は変えない", async ({ page }) => {
+  // 実 LLM のデッキで「〜が第｜4四半期へ」と、接頭語だけが行末に残った段組の箱と締めの文。
+  await openDeck(page, "number-prefix", [
+    '<section class="layout-content"><h2>案件の期ずれと値引き増加が課題</h2><div class="cols"><div><h3>受注時期のずれ</h3><p>関西・九州の大口案件3件、合計2.4億円が第4四半期へ移行しました。</p></div><div><h3>値引きの増加</h3><p>粗利率は約1.3ポイント低下し、31.2%となりました。</p></div></div></section>',
+    '<section class="layout-center"><p class="statement">値引き承認を1月から見直し、第4四半期の売上計画52億円を追う。</p></section>',
+    // flex の項目の直下の文字（目次）と、SVG の中の文字。
+    '<section class="layout-content"><h2>目次</h2><ol class="agenda"><li><span class="agenda-num">01</span>第4四半期の振り返り</li><li><span class="agenda-num">02</span>来期の計画</li></ol></section>',
+    '<section class="layout-content"><h2>図</h2><svg width="400" height="100" viewBox="0 0 400 100"><text x="0" y="20">第1四半期</text><rect x="0" y="40" width="100" height="20"></rect></svg><p>図の後の文</p></section>',
+    // 期間の語と数字、括弧で囲んだ番号の並び。日付の「年」・熟語の「前年」は包まない。
+    '<section class="layout-content"><h2>費用</h2><p>移行後の運用費は年800万円下がり、点検は週2回に減ります。対策(1)(2)の予算を2026年4月に申請し、前年700万円の枠を使います。保守は月額120万円で、3か月2回の点検と(3)の手順は変えません。</p></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = (n: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  /// 接頭語と、続く数字の 1 字目の行の上端（スライドの px）。
+  const lines = (n: number) =>
+    thumb(n)
+      .locator("section")
+      .first()
+      .evaluate((root) => {
+        const k = root.getBoundingClientRect().width / 1280;
+        const top = (node: Text, i: number) => {
+          const range = document.createRange();
+          range.setStart(node, i);
+          range.setEnd(node, i + 1);
+          return Math.round(range.getClientRects()[0].top / k);
+        };
+        const out: { text: string; prefix: number; digit: number; nobr: boolean }[] = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+          for (const m of node.data.matchAll(/[第約](?=[0-9])/g)) {
+            const i = m.index ?? 0;
+            out.push({
+              text: node.data.slice(i, i + 4),
+              prefix: top(node, i),
+              digit: top(node, i + 1),
+              nobr: Boolean(node.parentElement?.classList.contains("slide-nobr")),
+            });
+          }
+        }
+        return out;
+      });
+  // 前提: span の無い編集キャンバスでは、同じ段組の箱の文が「第｜4」で割れる幅がある（閲覧の面で揃うのが包んだ効果だと分かる）。
+  // どこで折れるかは書体と行の長さをそろえる組み方で変わるので、今の幅に頼らず、箱を狭めて割れる幅を探す。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("案件の期ずれと値引き増加が課題", { timeout: 20_000 });
+  const splitWidth = await canvas
+    .locator(".cols p")
+    .first()
+    .evaluate((p: HTMLElement) => {
+      const node = p.firstChild as Text;
+      const i = node.data.indexOf("第4");
+      const top = (k: number) => {
+        const range = document.createRange();
+        range.setStart(node, k);
+        range.setEnd(node, k + 1);
+        return range.getClientRects()[0].top;
+      };
+      let found = 0;
+      for (let w = p.offsetWidth; w > 40 && !found; w -= 2) {
+        p.style.width = `${w}px`;
+        if (top(i + 1) > top(i)) found = w;
+      }
+      p.style.width = "";
+      return found;
+    });
+  expect(splitWidth).toBeGreaterThan(0);
+  for (const n of [0, 1, 2]) {
+    await expect(thumb(n).locator("section").first()).toBeVisible({ timeout: 20_000 });
+    const found = await lines(n);
+    expect(found.length).toBeGreaterThan(0);
+    for (const f of found) {
+      expect(f.nobr, f.text).toBe(true);
+      expect(f.digit, f.text).toBe(f.prefix);
+    }
+  }
+  // 閲覧の面の同じ箱を、キャンバスで割れた幅にしても「第4」は同じ行に残る。
+  await thumb(0)
+    .locator(".cols p")
+    .first()
+    .evaluate((p: HTMLElement, w) => {
+      p.style.width = `${w}px`;
+    }, splitWidth);
+  const narrowed = await lines(0);
+  expect(narrowed.length).toBeGreaterThan(0);
+  for (const f of narrowed) expect(f.digit, f.text).toBe(f.prefix);
+  // 熟語の後ろの字（合計の「計」）は接頭語とみなさず包まない（包むと「合｜計2.4億円」と熟語の途中で割れうる）。
+  await expect(thumb(0).locator(".slide-nobr", { hasText: "計2.4" })).toHaveCount(0);
+  // 期間の語（年・週）と数字、括弧で囲んだ番号の並びも包む。日付の「年」と熟語の「前年」は包まない。
+  await expect(thumb(4).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 日付の「2026年4」・熟語の「前年700」「3か月2」・1 つだけの「(3)」は包まない。
+  await expect(thumb(4).locator(".slide-nobr")).toHaveText(["年800", "週2", "(1)(2)", "月額120"]);
+  for (const text of ["年800", "週2", "(1)(2)"]) {
+    const nowrap = await thumb(4)
+      .locator(".slide-nobr", { hasText: text })
+      .evaluate((el) => getComputedStyle(el).whiteSpace);
+    expect(nowrap, text).toBe("nowrap");
+  }
+  // 目次の項目（flex）の直下の文字は 1 つの項目のまま（「第4」と続きの文字のあいだに項目の gap が入らない）。
+  const widest = await thumb(2)
+    .locator(".agenda > li")
+    .first()
+    .evaluate((li) => {
+      const k = li.closest("section")!.getBoundingClientRect().width / 1280;
+      const rects: DOMRect[] = [];
+      const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        if (node.parentElement?.closest(".agenda-num")) continue;
+        for (let i = 0; i < node.length; i++) {
+          const range = document.createRange();
+          range.setStart(node, i);
+          range.setEnd(node, i + 1);
+          rects.push(range.getClientRects()[0]);
+        }
+      }
+      let gap = 0;
+      for (let i = 1; i < rects.length; i++) {
+        if (Math.abs(rects[i].top - rects[i - 1].top) < 1) gap = Math.max(gap, (rects[i].left - rects[i - 1].right) / k);
+      }
+      return { gap, chars: rects.length };
+    });
+  expect(widest.chars).toBe("第4四半期の振り返り".length);
+  expect(widest.gap).toBeLessThan(8);
+  // SVG の中の文字は包まず、図は崩れない（文字も図形も SVG の中に残る）。
+  const svg = thumb(3).locator("section svg");
+  await expect(svg.locator("text")).toHaveText("第1四半期");
+  await expect(svg.locator("rect")).toHaveCount(1);
+  await expect(thumb(3).locator("section > p")).toHaveText("図の後の文");
+  await expect(thumb(3).locator(".slide-nobr")).toHaveCount(0);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("第4四半期");
+  expect(stored).not.toContain("slide-nobr");
+  await expect(canvas.locator(".slide-nobr")).toHaveCount(0);
 });
