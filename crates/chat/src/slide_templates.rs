@@ -275,10 +275,11 @@ fn class_values(html: &str) -> Vec<&str> {
         .collect()
 }
 
-/// class 属性を持つ開始タグ。`end` は開始タグの `>` の次の位置（閉じないタグは本文の終わり）。
+/// class 属性を持つ開始タグ。`start` は `<` の位置、`end` は開始タグの `>` の次の位置（閉じないタグは本文の終わり）。
 pub(crate) struct ClassedTag<'a> {
     pub name: &'a str,
     pub class: &'a str,
+    pub start: usize,
     pub end: usize,
 }
 
@@ -317,6 +318,7 @@ pub(crate) fn classed_tags(html: &str) -> Vec<ClassedTag<'_>> {
                     out.push(ClassedTag {
                         name,
                         class,
+                        start: name_start - 1,
                         end: i.min(len),
                     });
                 }
