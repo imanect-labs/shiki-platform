@@ -481,9 +481,13 @@ function tableCells(row: Element): Element[] | null {
   return cells;
 }
 
+/// 強調の行（tbody の tr.accent）のある表で、両端のセルの外側に取る余白（px）。地が表の罫の幅に収まるので、字が地の縁に
+/// 付かないよう、どの行も両端のセルの内側を空ける（design.ts）。
+export const TABLE_ACCENT_EDGE = 12;
+
 /// 表の列の幅（px・セルの左右の余白を除く）。design.ts の表の列の幅（先頭の列 26%・項目と金額だけの表の項目 68%・
-/// 文の列が混ざる表の途中の数値の列 16% とそのときの先頭の列 20%、残りは等分）と、セルの左右の余白（16px。表の両端の外側は 0。
-/// 2 列目以降の数値の列の直後の文の列は、左を 32px 空ける）に合わせる。
+/// 文の列が混ざる表の途中の数値の列 16% とそのときの先頭の列 20%、残りは等分）と、セルの左右の余白（16px。表の両端の外側は 0、
+/// 強調の行のある表では TABLE_ACCENT_EDGE。2 列目以降の数値の列の直後の文の列は、左を 32px 空ける）に合わせる。
 function tableWidths(first: Element[], rows: Element[][]): number[] {
   const n = first.length;
   const isNum = (cell: Element | undefined) => cell?.classList.contains("num") ?? false;
@@ -496,18 +500,20 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
   const fixed = pct.reduce<number>((a, b) => a + (b ?? 0), 0);
   const free = pct.filter((x) => x === null).length;
   const rest = free ? Math.max(0, 1 - fixed) / free : 0;
-  const pads = cellPads(first);
+  const pads = cellPads(first, rows);
   return pct.map((x, i) => CONTENT_WIDTH * (x ?? rest) - pads[i]);
 }
 
-/// 列ごとのセルの左右の余白の和（px）。左右 16px で、表の両端の外側は 0。2 列目以降の数値の列の直後の文の列は、
-/// 左を 32px 空ける（design.ts の th・td の padding と、先頭・最後の列・数値の列の後ろの規則）。
-function cellPads(first: Element[]): number[] {
+/// 列ごとのセルの左右の余白の和（px）。左右 16px で、表の両端の外側は 0（強調の行のある表では TABLE_ACCENT_EDGE）。
+/// 2 列目以降の数値の列の直後の文の列は、左を 32px 空ける（design.ts の th・td の padding と、先頭・最後の列・数値の列の後ろ・
+/// 強調の行のある表の規則）。
+function cellPads(first: Element[], rows: Element[][]): number[] {
   const n = first.length;
+  const edge = rows.some((cells) => cells[0]?.parentElement?.matches("tbody > tr.accent")) ? TABLE_ACCENT_EDGE : 0;
   const isNum = (cell: Element | undefined) => cell?.classList.contains("num") ?? false;
   return first.map((cell, i) => {
-    const left = i === 0 ? 0 : i >= 2 && isNum(first[i - 1]) && !isNum(cell) ? 32 : 16;
-    return left + (i === n - 1 ? 0 : 16);
+    const left = i === 0 ? edge : i >= 2 && isNum(first[i - 1]) && !isNum(cell) ? 32 : 16;
+    return left + (i === n - 1 ? edge : 16);
   });
 }
 
@@ -572,7 +578,7 @@ function narrowColumns(rows: Element[][]): number[] {
 /// ほかの列で残りを 1 行の文の幅に比例して分ける。
 function narrowWidths(rows: Element[][], narrow: number[], fontPx: number): number[] {
   const longest = oneLineWidths(rows, fontPx).map((w) => Math.max(w, 1));
-  const room = CONTENT_WIDTH - cellPads(rows[0]).reduce((a, b) => a + b, 0);
+  const room = CONTENT_WIDTH - cellPads(rows[0], rows).reduce((a, b) => a + b, 0);
   const total = longest.reduce((a, b) => a + b, 0);
   if (total <= room) return longest.map((w) => (w * room) / total);
   const fixed = narrow.reduce((a, c) => a + longest[c], 0);
@@ -588,7 +594,7 @@ function contentColumns(rows: Element[][], px: number): boolean {
   const longest = oneLineWidths(rows, TABLE_FONT[TABLE_FONT.length - 1]);
   // どのセルも空の列（挿入したばかりの列）のある表は合わせない（中身の幅に詰まり、つかめないほど細くなる）。
   if (longest.some((w) => w === 0)) return false;
-  const room = CONTENT_WIDTH - cellPads(rows[0]).reduce((a, b) => a + b, 0);
+  const room = CONTENT_WIDTH - cellPads(rows[0], rows).reduce((a, b) => a + b, 0);
   if (longest.reduce((a, b) => a + b, 0) > room * 0.95) return false;
   const widths = tableWidths(rows[0], rows);
   // 改行（br）で分けた行は折り返しに数えない。
