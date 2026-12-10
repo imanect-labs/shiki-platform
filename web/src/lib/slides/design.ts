@@ -17,7 +17,7 @@
 ///
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
-import { fitCss, FOOTNOTE_FONT, TABLE_FILL_CAP } from "./fit";
+import { fitCss, FOOTNOTE_FONT, TABLE_ACCENT_EDGE, TABLE_FILL_CAP } from "./fit";
 import { SANS, SERIF } from "./fonts";
 import { DATE_CLASS, KANA_CLASS, NOBR_CLASS } from "./nobr";
 import themeCatalog from "./themes.json";
@@ -581,7 +581,8 @@ ${r} :is(thead > tr, tbody:first-child > tr:first-child:not(:has(> td))) > th { 
 /* 空のセル（足したばかりの行・列）も 1 行の高さを保つ（行が潰れて見えない・押せない、を防ぐ）。 */
 ${r} :is(th, td):empty::before { content: "\\200b"; }
 ${r} tr > :first-child { width: 26%; padding-left: 0; }
-/* 左端と同じく右端も表の罫線の端に揃える（右寄せの数値の列が、罫線の端から浮かない）。 */
+/* 左端と同じく右端も表の罫線の端に揃える（右寄せの数値の列が、罫線の端から浮かない。強調の行のある表だけは、地の縁から
+   字を離すため両端を少し空ける。下の tr.accent）。 */
 ${r} tr > :last-child { padding-right: 0; }
 ${r} td:first-child { color: var(--slide-heading); font-weight: 700; }
 /* 値の列の強調は行見出しの太字と見分けがつくようアクセント色にする。 */
@@ -1684,16 +1685,15 @@ ${r} tr.total > * { color: var(--slide-heading); font-weight: 800; border-bottom
 /* 比較表で当社・推す案の行（tbody の tr.accent）は、行全体を淡い地と太字で強調する（文字色だけを変える .accent が行に掛かると、
    1 列目のセルだけ色が変わらず強調が半端に見えた）。字は見出しの色にする（差し色の字は、テーマによって淡い地の上で読める濃さに
    届かない）。合計の行に重ねても、合計の太さ（800）は残す。
-   表の両端のセルは左右の余白が 0 なので、地を外へ 12px 伸ばして字が地の縁に付かないようにする（字の位置はほかの行とそろえたまま）。
-   伸ばした地は、pptx では表の外に敷く矩形として写る（export.ts）。行を縦にまたぐセルのある表では、行の端のセルが表の端に
-   接するとは限らない（隣のセルの中へ伸びる）ので伸ばさない。 */
+   表の両端のセルは左右の余白が 0 なので、強調の行のある表では、どの行も両端のセルの内側に 12px の余白を取り、字が地の縁に
+   付かないようにする（字の左右の位置は行どうしでそろう）。地は表の罫の幅に収める（地を表の外へ 12px 伸ばすと、見出しの太い罫や
+   行の罫より地だけが左右にはみ出し、独立した評価 2 回でどちらも崩れと読まれた）。 */
 ${r} tbody > tr.accent { --row-fill: var(--slide-surface); }
 ${r} tbody > tr.accent > * { background: var(--row-fill); color: var(--slide-heading); font-weight: 700; }
 ${r} tbody > tr.accent :is(strong, b) { color: inherit; }
 ${r} tbody > tr.total.accent > * { font-weight: 800; }
-${r} table:not(:has([rowspan])) > tbody > tr.accent > :first-child { box-shadow: -12px 0 0 var(--row-fill); }
-${r} table:not(:has([rowspan])) > tbody > tr.accent > :last-child { box-shadow: 12px 0 0 var(--row-fill); }
-${r} table:not(:has([rowspan])) > tbody > tr.accent > :only-child { box-shadow: -12px 0 0 var(--row-fill), 12px 0 0 var(--row-fill); }
+${r} table:has(> tbody > tr.accent) tr > :first-child { padding-left: ${TABLE_ACCENT_EDGE}px; }
+${r} table:has(> tbody > tr.accent) tr > :last-child { padding-right: ${TABLE_ACCENT_EDGE}px; }
 ${fitCss(r)}
 `;
 }
