@@ -1571,6 +1571,10 @@ ${r} th.num, ${r} td.num { text-align: right; font-variant-numeric: tabular-nums
    1 つでもある列も左に寄る（見出しに num の付いた列は当たらない）。空のセルは数えない。列の番号を DOM の位置で数えるので、
    行や列をまたぐセル（rowspan・colspan）のある表には当てない（またいだセルの後ろのセルが、隣の列のセルとして数えられる）。 */
 ${TABLE_COLS.map((n) => `${r} table:not(:has([rowspan], [colspan])):has(${headCell(`:nth-child(${n}):not(.num)`)}):has(${bodyCell(`td:nth-child(${n}):not(.num, :empty)`)}) > :is(tbody, tfoot) > tr > td.num:nth-child(${n})`).join(",\n")} { text-align: left; }
+/* 逆に見出しのセルに num の付いた列は、本文と合計の行の num の無い文のセル（「2フロア」「会議室が多い」など）も数値と同じく
+   右に寄せる（数値の比較表の最後に文の行があると、右寄せの数値の下で文だけが列の左端に寄り、左の列の値に見えた）。上と同じく、
+   行や列をまたぐセルのある表と、中央揃え（center）を付けたセルには当てない。 */
+${TABLE_COLS.map((n) => `${r} table:not(:has([rowspan], [colspan])):has(${headCell(`:nth-child(${n}).num`)}) > :is(tbody, tfoot) > tr > td:nth-child(${n}):not(.num, .center)`).join(",\n")} { text-align: right; }
 /* 見出しのセルに num が無くても、本文と合計の行の空でないセルがすべて num の列は、見出しも右に寄せ、すぐ右が文の列なら
    その間を見出しに num のある列と同じく広げる（見出しに num を付け忘れた比較表で、「5年総額」の見出しが列の左端に、金額が
    右端に離れ、見出しが左の列の値の見出しに見えた）。上と同じく、行や列をまたぐセルのある表には当てない。 */

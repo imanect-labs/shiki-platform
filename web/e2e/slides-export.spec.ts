@@ -1150,6 +1150,68 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
   expect(alignOf(xmls[6], "人数")).toBe("r");
 });
 
+test("見出しに num の付いた列は、num の無い文のセルも数値と同じく右に寄せ（見出しに num の無い列・中央揃えのセル・列をまたぐセルのある表には当てない）、pptx にも同じ寄せで写る", async ({ page }) => {
+  await openDeck(page, "num-column-text", [
+    // 0: 数値の比較表の最後に文の行と、合計の行（tfoot）の文のセルがある。最後の列は見出しに num の無い文の列、
+    //    乙案の列には中央揃えのセルもある。
+    `<section class="layout-content"><h2>表</h2><table><thead><tr><th>項目</th><th class="num">現行</th><th class="num">甲案</th><th class="num">乙案</th><th>評価</th></tr></thead>` +
+      '<tbody><tr><td>床面積</td><td class="num">5,100m²</td><td class="num">3,300m²</td><td class="num">3,900m²</td><td>可</td></tr>' +
+      "<tr><td>備考</td><td>3フロア</td><td>—</td><td>倉庫付き</td><td>要再見積</td></tr>" +
+      '<tr><td>駐輪場</td><td class="num">40台</td><td class="num">25台</td><td class="center">○</td><td>不足</td></tr></tbody>' +
+      '<tfoot><tr><td>工期</td><td>不要</td><td class="num">4カ月</td><td>調整中</td><td>短い</td></tr></tfoot></table></section>',
+    // 1: 列をまたぐセルのある表は、列の番号が DOM の位置とずれるので当てない。
+    `<section class="layout-content"><h2>表</h2><table><thead><tr><th>項目</th><th class="num">丙案</th><th class="num">丁案</th></tr></thead>` +
+      '<tbody><tr><td>床面積</td><td class="num">2,700m²</td><td class="num">2,900m²</td></tr>' +
+      '<tr><td colspan="2">丙案の注記</td><td>要確認</td></tr><tr><td>特記</td><td>眺望</td><td>駐車場</td></tr></tbody></table></section>',
+    // 2: thead の無い表（見出しの行を th で書く）。見出しに num の付いた列の文のセルは右に寄せる。
+    `<section class="layout-content"><h2>表</h2><table><tbody><tr><th>費目</th><th class="num">金額</th></tr>` +
+      '<tr><td>内装</td><td class="num">8.4億円</td></tr><tr><td>移設</td><td>見積中</td></tr></tbody></table></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// セルの寄せと、その文字の右端（セルの中の文の範囲）。
+  const measure = (text: string) =>
+    canvas.getByText(text, { exact: true }).evaluate((cell) => {
+      const range = cell.ownerDocument.createRange();
+      range.selectNodeContents(cell);
+      return { align: getComputedStyle(cell).textAlign, right: range.getBoundingClientRect().right };
+    });
+  // 実 LLM の比較表では、右寄せの数値の下で文の行だけが列の左端に寄り、左の列の値に見えた。
+  await filmstrip.nth(0).click();
+  await expect(canvas.getByText("3フロア", { exact: true })).toBeVisible({ timeout: 20_000 });
+  for (const [text, num] of [["3フロア", "5,100m²"], ["—", "3,300m²"], ["倉庫付き", "3,900m²"], ["不要", "5,100m²"], ["調整中", "3,900m²"]]) {
+    const m = await measure(text);
+    expect(m.align, text).toBe("right");
+    expect(Math.abs(m.right - (await measure(num)).right), text).toBeLessThan(1);
+  }
+  // 先頭の列と、見出しに num の無い列の文は左のまま。中央揃えのセルは中央のまま。
+  for (const text of ["備考", "可", "要再見積", "短い"]) expect((await measure(text)).align, text).toBe("left");
+  expect((await measure("○")).align).toBe("center");
+  await filmstrip.nth(1).click();
+  await expect(canvas.getByText("眺望", { exact: true })).toBeVisible({ timeout: 20_000 });
+  for (const text of ["眺望", "駐車場", "要確認"]) expect((await measure(text)).align, text).toBe("left");
+  await filmstrip.nth(2).click();
+  await expect(canvas.getByText("見積中", { exact: true })).toBeVisible({ timeout: 20_000 });
+  const pending = await measure("見積中");
+  expect(pending.align).toBe("right");
+  expect(Math.abs(pending.right - (await measure("8.4億円")).right)).toBeLessThan(1);
+  // pptx: 段落の寄せ（algn）も画面と同じ。
+  const xmls = await exportSlideXmls(page);
+  const alignOf = (xml: string, text: string) => {
+    const at = xml.indexOf(`<a:t>${text}</a:t>`);
+    expect(at, text).toBeGreaterThan(0);
+    const para = xml.slice(xml.lastIndexOf("<a:p>", at), at);
+    const algn = /<a:pPr\b[^>]*\balgn="(\w+)"/.exec(para)?.[1];
+    expect(algn, text).toBeDefined();
+    return algn;
+  };
+  for (const text of ["3フロア", "倉庫付き", "不要", "調整中"]) expect(alignOf(xmls[0], text), text).toBe("r");
+  for (const text of ["備考", "要再見積", "短い"]) expect(alignOf(xmls[0], text), text).toBe("l");
+  expect(alignOf(xmls[0], "○")).toBe("ctr");
+  for (const text of ["眺望", "駐車場"]) expect(alignOf(xmls[1], text), text).toBe("l");
+  expect(alignOf(xmls[2], "見積中")).toBe("r");
+});
+
 test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記を書いた表も帯の前で広げ、文を挟んだ表は広げない", async ({ page }) => {
   const rows = (n: number) =>
     "<table><thead><tr><th>観点</th><th>内容</th></tr></thead><tbody>" +
