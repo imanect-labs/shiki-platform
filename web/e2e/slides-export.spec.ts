@@ -4727,6 +4727,39 @@ test("目標の線の字の値は通貨の記号ごと読み、「割合を数�
   await expect(canvas.locator(".chart-target")).toHaveClass(/\bh-100\b/);
 });
 
+test("+ を付けた値（NPS）の縦棒も、目標の線と同じ尺度で組み直す（+ の無い 0 が混ざる縦棒は組み直さない）", async ({ page }) => {
+  const col = (value: string, h: number) =>
+    `<div class="chart-col"><p class="chart-value">${value}</p><div class="chart-bar h-${h}"></div><p class="chart-label">${h}</p></div>`;
+  await openDeck(page, "chart-target-plus", [
+    `<section class="layout-content"><h2>NPS の目標</h2><div class="chart"><p class="chart-target h-50">目標 +40</p>${col("+12", 50)}${col("＋28", 100)}${col("+35", 92)}</div></section>`,
+    `<section class="layout-content"><h2>0 を含む</h2><div class="chart"><p class="chart-target h-50">目標 +40</p>${col("+12", 50)}${col("0", 100)}${col("+35", 92)}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const figure = page.getByTestId("slide-figure");
+  const bars = canvas.locator(".chart-bar");
+  await expect(bars).toHaveCount(3, { timeout: 20_000 });
+  await expect(async () => {
+    await bars.first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-fit").click();
+  // +12・＋28・+35 と目標 +40 → 30・70・88 と 100（+ と全角の ＋ を同じ単位として比べる）。
+  for (const [i, h] of [30, 70, 88].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+  await expect(canvas.locator(".chart-target")).toHaveClass(/\bh-100\b/);
+
+  // + の付く値と付かない 0 が混ざる縦棒は単位が揃わないので、組み直さずに今の長さのままにする。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(bars.nth(1)).toHaveClass(/\bh-100\b/, { timeout: 20_000 });
+  await expect(async () => {
+    await bars.first().click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await expect(page.getByTestId("slide-figure-fit")).toBeDisabled();
+  for (const [i, h] of [50, 100, 92].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+});
+
 test("値がすべて % で最大が 50〜100% の棒は「棒を数値の比に合わせる」・表の値の直しで 100% を全長にし、最大が 50% 未満や符号付きの % は従来どおり最大を全長にする", async ({
   page,
 }) => {
