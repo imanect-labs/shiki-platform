@@ -15,7 +15,9 @@ use serde::Deserialize;
 use storage::StorageService;
 use uuid::Uuid;
 
-use crate::slide_gantt::{gantt_problems, new_gantt_problems};
+use crate::slide_gantt::{
+    gantt_marks, gantt_problems, new_gantt_mark_problems, new_gantt_problems,
+};
 use crate::slide_templates::{design_guidance, is_known_theme, unknown_classes, THEMES};
 use crate::slide_values::{new_problems, reject_value_units, value_problems};
 
@@ -88,6 +90,33 @@ fn reject_gantt_scales(problems: &[String]) -> Result<(), ToolError> {
     Err(ToolError::Invalid(format!(
         "工程表の目盛りの時期の列の数（span）か、1 列の表す期間がそろっていません: {}。時期のセルはどれも同じ span で同じ長さの期間にしてください\
          （4〜6月の隣に 7〜10月を置かない。12 列に収まるなら 1カ月 1 列にし、収まらなければ 2カ月・3カ月・半年のどれかで 1 列にする。棒の始まりと終わりは目盛りの区切りにそろえる）。",
+        shown.join("、")
+    )))
+}
+
+/// 工程表の期限の印が、字の月と違う時期の列に乗っていれば差し戻す。菱形は置いた列の終わりに描くので、
+/// 期限の月の後ろの列に置くと、図が字より 1 列あとの時期を指す。直す列が分かれば from-N を添える。
+fn reject_gantt_marks(problems: &[String]) -> Result<(), ToolError> {
+    const MAX_SHOWN: usize = 3;
+    const MAX_CHARS: usize = 80;
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let mut shown: Vec<String> = problems
+        .iter()
+        .take(MAX_SHOWN)
+        .map(|p| match p.char_indices().nth(MAX_CHARS) {
+            Some((at, _)) => format!("{}…", &p[..at]),
+            None => p.clone(),
+        })
+        .collect();
+    if problems.len() > MAX_SHOWN {
+        shown.push(format!("ほか {} 個", problems.len() - MAX_SHOWN));
+    }
+    Err(ToolError::Invalid(format!(
+        "工程表の期限の印（gantt-mark）が、字の月と違う時期の列に置かれています: {}。\
+         菱形は from/span で置いた最後の列の終わりに描くので、期限の月の列に from-N span-1 で置いてください\
+         （月の初めの期限は前の月の列）。目盛りに期限の月の列が無ければ、目盛りの列を期限の月まで書き直してください。",
         shown.join("、")
     )))
 }
@@ -261,6 +290,7 @@ impl Tool for SlideEditTool {
         }
         reject_unknown_classes(input.ops.iter().filter_map(op_html))?;
         let gantt = gantt_problems(input.ops.iter().filter_map(op_html));
+        let marks = gantt_marks(input.ops.iter().filter_map(op_html));
         let units = value_problems(input.ops.iter().enumerate().filter_map(|(i, op)| {
             op_html(op).map(|html| (format!("ops の {} 番目", i + 1), html))
         }));
@@ -272,13 +302,14 @@ impl Tool for SlideEditTool {
             Ok(node) => node,
             Err(e) => return Ok(denied_outcome(&collab::CollabError::Storage(e))),
         };
-        if !units.is_empty() || !gantt.is_empty() {
+        if !units.is_empty() || !gantt.is_empty() || !marks.is_empty() {
             // 誤りがあるときだけ編集前のデッキを読み、元から無かった誤りだけを差し戻す。
             let deck = match self.collab.read_slide_json(ctx, &node).await {
                 Ok(json) => json,
                 Err(e) => return Ok(denied_outcome(&e)),
             };
             reject_gantt_scales(&new_gantt_problems(gantt, &deck))?;
+            reject_gantt_marks(&new_gantt_mark_problems(marks, &deck))?;
             reject_value_units(new_problems(units, &deck))?;
         }
         let report = match self
@@ -456,6 +487,7 @@ impl Tool for SaveSlideTool {
         reject_gantt_scales(&gantt_problems(
             input.slides.iter().map(|s| s.html.as_str()),
         ))?;
+        reject_gantt_marks(&gantt_marks(input.slides.iter().map(|s| s.html.as_str())))?;
         reject_value_units(value_problems(
             input
                 .slides
@@ -843,6 +875,45 @@ mod tests {
         };
         assert!(m.contains("x9, ほか 2 個"), "{m}");
         assert!(!m.contains("x10"), "{m}");
+    }
+
+    /// 工程表の期限の印が字の月と違う列に乗っていれば差し戻し、合っていれば通す。編集では、元のデッキに
+    /// あった食い違いは差し戻さない。
+    #[test]
+    fn 工程表の期限の印の列の食い違いを差し戻す() {
+        let gantt = |mark: &str| {
+            format!(
+                r#"<div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1">5月</p><p class="from-2">6月</p><p class="from-3">7月</p></div><div class="gantt-row"><p class="gantt-label">期限</p>{mark}</div></div>"#
+            )
+        };
+        let bad = gantt(r#"<p class="gantt-mark from-3 span-1">完了 6月末</p>"#);
+        let Err(ToolError::Invalid(m)) =
+            reject_gantt_marks(&gantt_marks([bad.as_str(), bad.as_str()]))
+        else {
+            panic!("差し戻されない");
+        };
+        assert!(
+            m.contains("「完了 6月末」は7月の列。6月の列は from-2 span-1、「完了 6月末」は7月の列"),
+            "{m}"
+        );
+        let many = bad.repeat(4);
+        let Err(ToolError::Invalid(m)) = reject_gantt_marks(&gantt_marks([many.as_str()])) else {
+            panic!("差し戻されない");
+        };
+        assert!(m.contains("、ほか 1 個"), "{m}");
+        let ok = gantt(r#"<p class="gantt-mark from-2 span-1">完了 6月末</p>"#);
+        assert!(reject_gantt_marks(&gantt_marks([ok.as_str()])).is_ok());
+        // 編集: 元のデッキにある食い違いは残し、新しく足した分だけを差し戻す。
+        let deck = serde_json::json!({ "slides": [{ "html": bad }] }).to_string();
+        assert!(new_gantt_mark_problems(gantt_marks([bad.as_str()]), &deck).is_empty());
+        assert_eq!(
+            new_gantt_mark_problems(gantt_marks([bad.as_str(), bad.as_str()]), &deck).len(),
+            1
+        );
+        assert_eq!(
+            new_gantt_mark_problems(gantt_marks([bad.as_str()]), "not json").len(),
+            1
+        );
     }
 
     /// description にテーマカタログ（閉集合）とデザイン指針が焼き込まれる（design §4.8.3）。
