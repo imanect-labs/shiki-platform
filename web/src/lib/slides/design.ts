@@ -493,7 +493,8 @@ ${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
 }
 ${r} ${hero} .org { --slide-surface: transparent; }
 ${r} ${hero} .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
-${r} ${hero} .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }`;
+${r} ${hero} .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
+${ganttOnPanel(`${r} ${hero}`)}`;
   // 色面のスライドに置いた手順の番号の丸も、地（既定はアクセント色）に溶けないよう色面の文字色の丸にする。
   const heroSteps = bgOverride ? "" : `\n${r} ${hero} { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }`;
   const coverOverride = bgOverride
@@ -636,6 +637,7 @@ ${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, 
 ${r} :is(.card-accent, .layout-split > .panel) .org { --slide-surface: transparent; }
 ${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
 ${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
+${ganttOnPanel(`${r} :is(.card-accent, .layout-split > .panel)`)}
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 32px; }
@@ -1053,6 +1055,22 @@ const ganttEnds = (end: number) =>
   GANTT_COLS.filter((from) => from <= end).map((from) =>
     from === end ? `.from-${from}:not([class*="span-"]), .from-${from}.span-1` : `.from-${from}.span-${end - from + 1}`,
   );
+/// 色面（色面のスライド・色面のカード・左右分割の色面）に置いた工程表の色。棒・期限の印・工程名・目盛りの字と罫を色面の字の色
+/// にし（差し色の棒と印が差し色の色面に溶け、色面のスライドでは工程名が暗い地に暗い字で乗っていた）、棒の字は色面の色にする。
+/// 月の目盛りの字は図の淡い字の色（--slide-hero-soft）では既定のテーマの色面で 4.5 に届かないので、色面の字の色にする。淡い棒
+/// （dim）は地を抜いて淡い色の枠だけにする（淡い色で塗ると、その上の字が地の色でも色面の字の色でも読めるほど離れなかった）。
+/// 枠の分だけ余白を詰め（--gantt-bar-edge）、棒の高さと字の位置は変えない。
+/// 色面の中に置いた淡いカードの工程表は、カードの淡い地の上なので本文の色のまま（:where() で詳細度は .gantt のまま）。
+function ganttOnPanel(scope: string): string {
+  const g = `${scope} .gantt:where(:not(.card:not(.card-accent) .gantt))`;
+  return `${g} {
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-panel-fg);
+  --slide-border: var(--slide-hero-faint); --slide-accent-fg: var(--slide-panel);
+}
+${g} .gantt-bar.dim {
+  --gantt-bar-edge: 2px; background: transparent; border: 2px solid var(--slide-hero-faint); padding: 6px 10px; color: var(--slide-panel-fg);
+}`;
+}
 /// 縦棒の 100% の高さ（px）。
 const CHART_BAR_MAX = 240;
 /// 目標の線の字を置く、縦棒の右の余白（px。「目標 6.0万」の 15px の字が収まる幅）。
@@ -1585,7 +1603,7 @@ ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-h
    （続く帯が 1 本の帯に溶け、段階の区切りが見えなかった）。HTML の並びではなく列で選ぶので、列を空けた帯・重ねた帯・
    後ろに書いた左の帯は目盛りの区切りとそろえたまま。空けた分だけ左の余白を詰め、字の入る幅と字の位置は変えない
    （幅が減ると「10月末」のような 1 列の帯の字が「…」で切れた）。描いた矩形をそのまま pptx に写すので、間は pptx にも出る。 */
-${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: 8px; }`)}
+${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: calc(8px - var(--gantt-bar-edge, 0px)); }`)}
 /* 行の少ない工程表が本文の最後（か結論の帯の前）なら、表と同じく見出しの下の残りの高さへ行を広げる（3 行の工程表の下に
    160px ほど空いていた）。帯は行の上下の中央に置いたまま、行だけを高くする。目盛りの行は高くしない。
    行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px ＋ 目盛りの行の高さ（--gantt-sh。月の 1 行は 40px、
