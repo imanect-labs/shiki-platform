@@ -5105,7 +5105,7 @@ test("かな 1 字と句読点（「2回にし、」の「し、」）では、�
 test("「〜」「～」でつないだ短い数の範囲（2027年4〜9月・10～20%）は、閲覧の面で記号の前後で行を分けない（日まである範囲・右に年のある範囲は日付として扱い、狭い表のセルからははみ出さない）", async ({ page }) => {
   // 実 LLM のデッキで「2027年4〜｜9月」と、範囲の途中で行が分かれた段組の箱。
   await openDeck(page, "number-range", [
-    '<section class="layout-content"><h2>切替の時期</h2><div class="cols"><div><h3>切替</h3><p>切替は繁忙期を避け、2027年4〜9月の導入期間内に、費用の1.5〜2.0億円と人員の10～20%を充てます。</p></div><div><h3>保守</h3><p>故障時は4時間以内に駆け付けます。</p></div></div></section>',
+    '<section class="layout-content"><h2>切替の時期</h2><div class="cols"><div><h3>切替</h3><p>切替は繁忙期を避け、2027年4〜9月の導入期間内に、費用の1.5〜2.0億円と人員の10～20%を充てます。</p></div><div><h3>保守</h3><p>移行は4月〜9月末に終え、故障時は4時間以内に駆け付けます。</p></div></div></section>',
     // 列の多い表の狭いセルの範囲。片側だけの「4月〜」は範囲とみなさず、日まである「4月〜9月30日」は日付だけを包む。
     '<section class="layout-content"><h2>計画</h2><table><thead><tr><th>工程</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th><th>F</th><th>G</th></tr></thead><tbody><tr><td>導入</td><td>2027年4〜9月</td><td>1,500,000〜2,000,000円</td><td>500万〜1,000万円</td><td>10～20%</td><td>4月〜9月</td><td>4月〜</td><td>4月〜9月30日</td></tr></tbody></table></section>',
   ]);
@@ -5113,9 +5113,10 @@ test("「〜」「～」でつないだ短い数の範囲（2027年4〜9月・10
   const thumb = (n: number) =>
     page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
   await expect(thumb(0).locator("section").first()).toBeVisible({ timeout: 20_000 });
-  // 範囲は日付と同じ塊（keep-all）で、記号の前の 1 字・記号・後ろの数の 1 字目だけが nowrap。
-  await expect(thumb(0).locator(".slide-date")).toHaveText(["2027年4〜9月", "1.5〜2.0億円", "10～20%"]);
-  await expect(thumb(0).locator(".slide-date > .slide-nobr")).toHaveText(["4〜9", "5〜2", "0～2"]);
+  // 範囲は日付と同じ塊（keep-all）で、記号の前の 1 字・記号・後ろの数の 1 字目だけが nowrap。月末まである範囲は「末」まで
+  // 1 つの塊にする（「9月末」を「月｜末」で分けない）。
+  await expect(thumb(0).locator(".slide-date")).toHaveText(["2027年4〜9月", "1.5〜2.0億円", "10～20%", "4月〜9月末"]);
+  await expect(thumb(0).locator(".slide-date > .slide-nobr")).toHaveText(["4〜9", "5〜2", "0～2", "月〜9"]);
   // 箱の幅を 100〜400px で 2px ずつ変え、記号と前後の字が別の行に分かれた回数を数える（「〜」は後ろで、全角の「～」は
   // 前で分かれる）。span を外した写し（包まないときの折り返し）では分かれる幅があり（前提）、包んだ文ではどの幅でも
   // 分かれない。
