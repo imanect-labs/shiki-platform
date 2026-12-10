@@ -31,6 +31,14 @@ const ROW_STEP_TITLE = [22, 22, 24] as const;
 const ROW_STEP_TEXT = [16, 16, 18] as const;
 /// 本文の最後か結論の帯の前に置いた短い表（本文の行が 6 行まで）の字の大きさ。0 段は既定（design.ts の table）の 16px。
 const TABLE_FONT = [16, 18, 20] as const;
+/// 本文が箇条 1 つだけ（後ろに結論の帯 1 つまで）の本文スライドの、箇条の字の大きさ。0 段は既定（18px）。
+/// 2〜3 項目の短い箇条が 18px のまま上に寄り、スライドの下半分が空いていた。2 段は 3 項目までで、結論の帯が続かないときに
+/// 限る（4〜5 項目を大きくすると詰まった重い面になり、帯の 18px の太字より箇条が大きいと結論が弱く見える）。
+const LIST_BODY = [18, 22, 24] as const;
+/// 段ごとの箇条の項目の間（px）。字を上げて 2 行に折れた項目の切れ目が、行の間に埋もれないように広げる。
+const LIST_GAP = [6, 12, 14] as const;
+const LIST_LARGE_MAX = 3;
+const LIST_MAX = 5;
 /// 残りの高さへ広げる短い表の、本文の行の数ごとの高さの上限（px）。行の数がその値以下の表に当てる（design.ts の表の規則と共有する）。
 export const TABLE_FILL_CAP: readonly (readonly [rows: number, cap: number])[] = [
   [2, 220],
@@ -495,6 +503,97 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
   });
 }
 
+/// 表のセルの左右の余白（px）。表の両端の外側は 0（design.ts の th・td の padding と、先頭・最後の列の規則）。
+function cellPad(col: number, n: number): number {
+  return (col === 0 ? 0 : 16) + (col === n - 1 ? 0 : 16);
+}
+
+/// 列を狭めてよいかを見る表の行。thead と tbody だけでできていて、どのセルも文だけを持ち、行や列をまたがず、
+/// 数値の列（num）の無い 2〜6 列の表に限る（数値の列のある表は design.ts で列の幅を別に決めている）。
+/// 字の大きさなどを書き換えた表や、tag のように class で余白・字の大きさの変わる要素を含む表は、1 行の幅を見積もれないので選ばない。
+function plainTableRows(table: Element): Element[][] | null {
+  if (!plainStyle(table) || table.querySelector("[class]:not(th, td)")) return null;
+  const groups = Array.from(table.children);
+  if (!groups.every((g) => g.tagName === "THEAD" || g.tagName === "TBODY")) return null;
+  const rows: Element[][] = [];
+  for (const group of groups) {
+    for (const row of Array.from(group.children)) {
+      const cells = tableCells(row);
+      if (!cells) return null;
+      rows.push(cells);
+    }
+  }
+  const n = rows[0]?.length ?? 0;
+  if (rows.length < 2 || n < 2 || n > 6) return null;
+  const plain = (cell: Element) => colSpan(cell) === 1 && !cell.classList.contains("num");
+  return rows.every((r) => r.length === n && r.every(plain)) ? rows : null;
+}
+
+/// 列ごとの、1 行で組んだときの最も長いセルの文の幅（px・太字で見積もる）。改行（br）を含むセルは、改行で分けた最も長い行で見る。
+function oneLineWidths(rows: Element[][], fontPx: number): number[] {
+  return rows[0].map((_, c) => {
+    let max = 0;
+    for (const row of rows) {
+      for (const seg of (inlineText(row[c]) ?? "").split("\n")) max = Math.max(max, textEm(seg, true) * fontPx * 1.04);
+    }
+    return max;
+  });
+}
+
+/// 期限・担当・○× のように文の短い列（0 始まり）。等分の幅の 6 割に、短い表の最も大きい字でも 1 行で収まる列を選ぶ。
+/// ほかの列に折り返すセルがあるときだけ選ぶ（どの列も 1 行に収まる表は等分のまま、列の頭をそろえて見せる）。
+/// 行の見出し（先頭の列）が短い表は選ばない（先頭の列まで中身の幅に詰まり、行の見出しが細い列に押し込まれる）。
+function narrowColumns(rows: Element[][]): number[] {
+  const widths = tableWidths(rows[0], rows);
+  const longest = oneLineWidths(rows, TABLE_FONT[TABLE_FONT.length - 1]);
+  // どのセルも空の列（挿入したばかりの列）のある表は詰めない（中身の幅に詰まり、つかめないほど細くなる）。
+  if (longest.some((w) => w === 0)) return [];
+  const short = longest.map((w, c) => w <= widths[c] * 0.6);
+  if (short[0]) return [];
+  const narrow = short.flatMap((x, c) => (x ? [c] : []));
+  if (narrow.length === 0) return [];
+  // 改行（br）で分けた行は折り返しに数えない。
+  const wraps = rows.some((row) =>
+    row.some((cell, c) => {
+      const text = inlineText(cell) ?? "";
+      return !narrow.includes(c) && lines(text, widths[c], TABLE_FONT[0], true) > text.split("\n").length;
+    }),
+  );
+  return wraps ? narrow : [];
+}
+
+/// 文の短い列を狭めた表の列の幅（px・セルの左右の余白を除く。design.ts の data-tnarrow の表は table-layout: auto）。
+/// どの列も 1 行に収まれば、余りを 1 行の文の幅に比例して足す。収まらなければ、狭めた列（折り返さない）は 1 行の文の幅にし、
+/// ほかの列で残りを 1 行の文の幅に比例して分ける。
+function narrowWidths(rows: Element[][], narrow: number[], fontPx: number): number[] {
+  const n = rows[0].length;
+  const longest = oneLineWidths(rows, fontPx).map((w) => Math.max(w, 1));
+  const room = CONTENT_WIDTH - rows[0].reduce((a, _, c) => a + cellPad(c, n), 0);
+  const total = longest.reduce((a, b) => a + b, 0);
+  if (total <= room) return longest.map((w) => (w * room) / total);
+  const fixed = narrow.reduce((a, c) => a + longest[c], 0);
+  const share = total - fixed;
+  return longest.map((w, c) => (narrow.includes(c) ? w : ((room - fixed) * w) / share));
+}
+
+/// スライドの HTML から、文の短い列（1 始まり）を決める。本文スライドに表が 1 つだけ、本文の幅いっぱいに置いたときに限る。
+export function tableNarrow(html: string, doc: Document | undefined = globalThis.document): number[] {
+  if (!doc) return [];
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  const sections = Array.from(tpl.content.children).filter((c) => c.tagName === "SECTION");
+  if (sections.length !== 1 || !sections[0].classList.contains("layout-content")) return [];
+  const tables = sections[0].querySelectorAll("table");
+  if (tables.length !== 1 || tables[0].parentElement !== sections[0]) return [];
+  const rows = plainTableRows(tables[0]);
+  return rows ? narrowColumns(rows).map((c) => c + 1) : [];
+}
+
+/// 描画面の地に付ける属性（`data-tnarrow="2 3"`）。狭める列が無ければ付けない。
+export function narrowAttr(cols: number[]): string {
+  return cols.length ? ` data-tnarrow="${cols.join(" ")}"` : "";
+}
+
 /// 本文スライドの、本文の最後か結論の帯の前に置いた短い表（本文の行が 6 行まで）の字を大きくしてよいか。
 /// こうした表は行を残りの高さ（2 行まで 220px・3 行 300px・4 行 360px・5 行 420px・6 行 460px が上限）へ広げるので、行が少ないと 16px の字が広い行の中に
 /// 小さく浮いて見えた。字を上げても表がその上限と下端に収まると見積もれたときだけ、一段（18px）・二段（20px）大きくする。
@@ -523,23 +622,29 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   const spans = rows.map((r) => r.map((cell) => colSpan(cell) ?? 1));
   const n = rows[0].length;
   if (n < 2 || spans[0].some((x) => x !== 1) || spans.some((r) => r.reduce((a, b) => a + b, 0) !== n)) return 0;
-  const widths = tableWidths(rows[0], rows);
-  if (widths.some((w) => w <= 0)) return 0;
+  // 文の短い列を狭めた表（tableNarrow と同じ判定）は、字の大きさの段ごとに列の幅が変わる。
+  const plain = plainTableRows(table);
+  const narrow = plain ? narrowColumns(plain) : [];
+  const fixed = tableWidths(rows[0], rows);
+  const widthsAt = (px: number) => (narrow.length ? narrowWidths(rows, narrow, px) : fixed);
+  if (TABLE_FONT.some((px) => widthsAt(px).some((w) => w <= 0))) return 0;
   /// 行 i の c 番目のセルの文の幅。またいだ列の幅と、その間のセルの左右の余白（16px×2）を足す。
-  const cellWidths = rows.map((cells, i) => {
-    let col = 0;
-    return cells.map((_, c) => {
-      const span = spans[i][c];
-      const w = widths.slice(col, col + span).reduce((a, b) => a + b, 0) + 32 * (span - 1);
-      col += span;
-      return w;
+  const cellWidthsAt = (widths: number[]) =>
+    rows.map((cells, i) => {
+      let col = 0;
+      return cells.map((_, c) => {
+        const span = spans[i][c];
+        const w = widths.slice(col, col + span).reduce((a, b) => a + b, 0) + 32 * (span - 1);
+        col += span;
+        return w;
+      });
     });
-  });
   // 見出しの行は上の余白 0・下 12 と太い下罫 3、本文の行は上下の余白 12×2 と下罫 1（5 行以上の表は余白を 8×2 に詰める）。
   // 太字の行もあるので、すべて太字で見積もる。
   const rowPad = bodyRows.length >= 5 ? 17 : 25;
   const height = (level: SlideFit): number => {
     const px = TABLE_FONT[level];
+    const cellWidths = cellWidthsAt(widthsAt(px));
     let h = 0;
     rows.forEach((cells, i) => {
       const tallest = Math.max(...cells.map((cell, c) => lines(inlineText(cell) ?? "", cellWidths[i][c], px, true)));
@@ -559,7 +664,30 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   });
 }
 
-/// 本文スライドの段組・手順を箱にしてよいか（短い表は字を大きくしてよいか）。
+/// 本文スライドの、本文が素の箇条 1 つだけ（後ろは注記と結論の帯 1 つまで）のとき、箇条の字を上げる段。
+/// 見出し・導入文・箇条・帯を見積もり、上げても下端に収まるときだけ上げる。目次などクラスの付いた箇条は
+/// 自前の字の大きさを持つので上げない。
+function contentListFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
+  const rest = kids.slice(head.next);
+  const [list, band] = rest;
+  if (!list || (list.tagName !== "UL" && list.tagName !== "OL") || list.getAttribute("class") || rest.length > 2) return 0;
+  if (band && (!band.classList.contains("takeaway") || !bandAfter(list, band))) return 0;
+  const items = list.children.length;
+  if (items < 1 || items > LIST_MAX) return 0;
+  // 帯の上の間は、箇条では 48px（takeawayHeight は手順の 32px で見積もる）。
+  const takeaway = band ? takeawayHeight(band) : 0;
+  if (takeaway === null) return 0;
+  const after = band ? takeaway + 16 : 0;
+  return largest(contentLimit(section), (level) => {
+    if (level === 2 && (items > LIST_LARGE_MAX || band)) return null;
+    const h = bodyHeight([list], CONTENT_WIDTH, LIST_BODY[level]);
+    // 長い片仮名の語などで折り返しを少なく見積もっても帯の上の間が縮まないよう、上げた字の 1 行分を余らせる。
+    const spare = LIST_BODY[level] * 1.8;
+    return h === null ? null : head.h + h + items * (LIST_GAP[level] - LIST_GAP[0]) + spare + after;
+  });
+}
+
+/// 本文スライドの段組・手順を箱にしてよいか（短い表・箇条は字を大きくしてよいか）。
 function contentFit(section: Element): SlideFit {
   const kids = Array.from(section.children).filter((c) => !isFootnote(c));
   if (!kids.every(plainStyle)) return 0;
@@ -569,7 +697,8 @@ function contentFit(section: Element): SlideFit {
     contentColsFit(section, kids, head) ||
     contentRowStepsFit(section, kids, head) ||
     contentColumnStepsFit(section, kids, head) ||
-    contentTableFit(section, kids, head)
+    contentTableFit(section, kids, head) ||
+    contentListFit(section, kids, head)
   );
 }
 
@@ -720,6 +849,10 @@ export function fitAttr(fit: SlideFit): string {
 /// 段ごとの字の大きさ（slideCss の root に data-fit・data-stat が付いたときだけ効く）。data-fit の段が付くのは、見積もった段の
 /// 中身が素の段落・箇条・小見出しだけのときなので、段落はクラスで選り分けない（エディタはなぞった要素に
 /// 一時的なクラスを付け、外した後も空の class 属性が残る。`:not([class])` ではそこで大きさが戻った）。
+/// クラスの無い箇条（空の class 属性と、エディタがなぞった・選んだ要素に一時的に付ける gjs- のクラスだけのものを含む）。
+/// 目次・手順などクラスの付いた箇条（エディタが選ぶと "steps gjs-selected" になる）は除く。
+const PLAIN_LIST = ':not([class]:not([class=""]):not([class^="gjs-"]))';
+
 export function fitCss(r: string): string {
   // 数値のカードの数値を縮める段（statFit）。
   const stat = STAT_CQI.slice(1)
@@ -735,7 +868,9 @@ ${r}[data-fit="${level}"] :is(.layout-message, .layout-center) .statement { font
 ${r}[data-fit="${level}"] .layout-message > .cols > :not(.grow) > :is(ul, ol, p:not(.small)) { font-size: ${MESSAGE_BODY[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > blockquote { font-size: ${QUOTE[level]}px; }
 ${r}[data-fit="${level}"] .layout-quote > .quote-by { font-size: ${QUOTE_BY[level]}px; }
-${r}[data-fit="${level}"] .layout-content > table { font-size: ${TABLE_FONT[level]}px; }`,
+${r}[data-fit="${level}"] .layout-content > table { font-size: ${TABLE_FONT[level]}px; }
+${r}[data-fit="${level}"] .layout-content > :is(ul, ol)${PLAIN_LIST} { font-size: ${LIST_BODY[level]}px; }
+${r}[data-fit="${level}"] .layout-content > :is(ul, ol)${PLAIN_LIST} > li { margin-bottom: ${LIST_GAP[level]}px; }`,
     )
     .join("") +
     // 箱にした見出し付きの段組は 2 段だけ字を上げる（1 段は箱にするだけ）。添え書きは小さいまま。
