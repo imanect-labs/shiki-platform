@@ -5,6 +5,9 @@
 //! 「万」「億」だけの単位は、何を数えた数か（件・人・円）が読めない。どちらも AI の出力を差し戻すのに使う。
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+
+use agent_core::ToolError;
 
 use crate::slide_templates::classed_tags;
 
@@ -12,6 +15,12 @@ use crate::slide_templates::classed_tags;
 const BARE_MAGNITUDES: &[&str] = &[
     "十万", "百万", "千万", "百億", "千億", "万", "億", "兆", "千", "百",
 ];
+
+/// 万・億・兆に直す桁（「3.5百万円」は「350万円」、「1千億円」は「1,000億円」と書く）。
+const ODD_MAGNITUDES: &[&str] = &["十万", "百万", "千万", "百億", "千億"];
+
+/// 幅の無い字（空の unit に紛れても見えない）。
+const ZERO_WIDTH: &[char] = &['\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}'];
 
 /// 単位を `span.unit` で書く値の部品。`stat-value` だけは単位を省けない（数字だけのカードは描画が崩れる）。
 const VALUE_CLASSES: &[&str] = &[
@@ -29,10 +38,16 @@ pub enum ValueUnitProblem {
     NoUnit(String),
     /// `stat-value` の `unit` の外に数字が無い（数で表せない内容を `unit` で包んだ）。
     NoNumber(String),
-    /// 1 つの値に中身のある `unit` が 2 つ以上ある（「4時間30分」を分けて書いた）。
+    /// `unit` の中に数字がある（「2」＋unit「分30秒」）。
+    NumberInUnit(String),
+    /// 1 つの値に中身のある `unit` が 2 つ以上あるか、`unit` の後ろにも数字がある（「4時間30分」を分けて書いた）。
     SplitUnit(String),
-    /// 単位が「万」「億」「兆」などの桁だけ（`unit` はその桁）。
+    /// `unit` の外で、数字の後ろに単位や語がある（「4時間」＋unit「35分」・「98」＋unit「%」＋「※」）。
+    WordOutside(String),
+    /// 単位が「万」「億」「兆」などの桁だけ（`unit` はその桁）。桁を `unit` の外に書いた値（「4.2万」＋unit「件」）も含む。
     BareMagnitude { value: String, unit: String },
+    /// 単位に百万・千万などの桁がある（`unit` はその桁）。
+    OddMagnitude { value: String, unit: String },
 }
 
 fn has_class(class: &str, want: &str) -> bool {
@@ -92,8 +107,8 @@ fn close_of(lower: &[u8], name: &str, from: usize, to: usize) -> (usize, usize) 
     (to, to)
 }
 
-/// 空白の文字参照（`&nbsp;`・`&#160;` など）を空白の字に読み替える（空白だけの `unit` を空と見なすため）。
-fn decode_spaces(text: &str) -> Cow<'_, str> {
+/// 空白・幅の無い字の文字参照（`&nbsp;`・`&#160;`・`&#8203;` など）を字に読み替える（空白だけの `unit` を空と見なすため）。
+fn decode_blanks(text: &str) -> Cow<'_, str> {
     if !text.contains('&') {
         return Cow::Borrowed(text);
     }
@@ -113,6 +128,8 @@ fn decode_spaces(text: &str) -> Cow<'_, str> {
                 "ensp" => Some('\u{2002}'),
                 "emsp" => Some('\u{2003}'),
                 "thinsp" => Some('\u{2009}'),
+                "zwnj" => Some('\u{200c}'),
+                "zwj" => Some('\u{200d}'),
                 _ => name
                     .strip_prefix("#x")
                     .or_else(|| name.strip_prefix("#X"))
@@ -120,7 +137,7 @@ fn decode_spaces(text: &str) -> Cow<'_, str> {
                     .or_else(|| name.strip_prefix('#').map(str::parse::<u32>))
                     .and_then(Result::ok)
                     .and_then(char::from_u32)
-                    .filter(|c| c.is_whitespace()),
+                    .filter(|c| c.is_whitespace() || ZERO_WIDTH.contains(c)),
             };
             c.map(|c| (c, semi))
         });
@@ -136,7 +153,7 @@ fn decode_spaces(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// タグを除いた文字（空白の文字参照を空白に読み、前後の空白を落とす）。
+/// タグを除いた文字（空白の文字参照を空白に読み、幅の無い字と前後の空白を落とす）。
 fn text_of(html: &str) -> String {
     let mut out = String::new();
     let mut in_tag = false;
@@ -148,70 +165,118 @@ fn text_of(html: &str) -> String {
             _ => {}
         }
     }
-    decode_spaces(&out).trim().to_string()
+    decode_blanks(&out)
+        .chars()
+        .filter(|c| !ZERO_WIDTH.contains(c))
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// `unit` の外で、数字の後ろに数の字（桁区切り・小数点・範囲や比の記号）でない字があるか（「4時間」＋unit「35分」）。
 /// 数字の前の字（「約」「+」「▲」など）は読まない。
 fn word_after_number(text: &str) -> bool {
     text.chars()
-        .skip_while(|c| !c.is_ascii_digit() && !('０'..='９').contains(c))
-        .any(|c| {
-            !(c.is_ascii_digit()
-                || ('０'..='９').contains(&c)
-                || c.is_whitespace()
-                || ".,，．:：/／~〜～-−–".contains(c))
-        })
+        .skip_while(|c| !is_digit(*c))
+        .any(|c| !(is_digit(c) || c.is_whitespace() || ".,，．:：/／~〜～-−–‐—ー".contains(c)))
 }
 
 fn has_digit(text: &str) -> bool {
-    text.chars()
-        .any(|c| c.is_ascii_digit() || ('０'..='９').contains(&c))
+    text.chars().any(is_digit)
+}
+
+/// 数字の後ろに百万・千万などの桁がある（「1千万円」）。
+fn odd_magnitude(text: &str) -> Option<&'static str> {
+    ODD_MAGNITUDES.iter().copied().find(|m| {
+        text.match_indices(m)
+            .any(|(at, _)| text[..at].chars().next_back().is_some_and(is_digit))
+    })
+}
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit() || ('０'..='９').contains(&c)
 }
 
 /// 値の部品 1 つの中身（`body`）を読む。`lower` は `body` の ASCII だけを小文字にした写し（同じ位置に同じ境目を持つ）。
 fn check_value(kind: &str, body: &str, lower: &[u8]) -> Option<ValueUnitProblem> {
+    use ValueUnitProblem as P;
     let value = text_of(body);
-    let mut units = Vec::new();
-    let mut outside = String::new();
+    let mut units: Vec<String> = Vec::new();
+    // unit の外の文字。最初の中身のある unit の前と後ろに分ける。
+    let (mut before, mut after) = (String::new(), String::new());
     let mut cut = 0;
     for unit in classed_tags(body) {
         // unit の中の unit は外側の unit の中身として読む。
         if unit.start < cut || !has_class(unit.class, "unit") {
             continue;
         }
-        let (close, after) = close_of(lower, unit.name, unit.end, body.len());
+        let (close, next) = close_of(lower, unit.name, unit.end, body.len());
+        let outside = if units.is_empty() {
+            &mut before
+        } else {
+            &mut after
+        };
         outside.push_str(&body[cut..unit.start]);
         let text = text_of(&body[unit.end..close]);
         if !text.is_empty() {
             units.push(text);
         }
-        cut = after;
+        cut = next;
     }
-    outside.push_str(&body[cut..]);
+    if units.is_empty() {
+        &mut before
+    } else {
+        &mut after
+    }
+    .push_str(&body[cut..]);
+    let (before, after) = (text_of(&before), text_of(&after));
 
     if let Some(unit) = units.iter().find(|u| BARE_MAGNITUDES.contains(&u.as_str())) {
-        return Some(ValueUnitProblem::BareMagnitude {
-            unit: unit.clone(),
+        let unit = unit.clone();
+        return Some(P::BareMagnitude { value, unit });
+    }
+    if let Some(m) = units
+        .iter()
+        .find_map(|u| ODD_MAGNITUDES.iter().find(|m| u.starts_with(**m)))
+    {
+        let unit = (*m).to_string();
+        return Some(P::OddMagnitude { value, unit });
+    }
+    if units.iter().any(|u| has_digit(u)) {
+        return Some(P::NumberInUnit(value));
+    }
+    if units.is_empty() {
+        if kind == "stat-value" {
+            return Some(P::NoUnit(value));
+        }
+        // 単位を span に分けずに書いたグラフの値も、桁で止めたり百万・千万で書いたりしていれば返す（「12億」）。
+        if !has_digit(&value) {
+            return None;
+        }
+        if let Some(m) = BARE_MAGNITUDES.iter().find(|m| value.ends_with(**m)) {
+            let unit = (*m).to_string();
+            return Some(P::BareMagnitude { value, unit });
+        }
+        return odd_magnitude(&value).map(|m| P::OddMagnitude {
+            unit: m.to_string(),
             value,
         });
     }
-    match units.len() {
-        0 if kind == "stat-value" => Some(ValueUnitProblem::NoUnit(value)),
-        // 単位を span に分けずに書いたグラフの値も、桁で止めていれば返す（「12億」）。
-        0 => BARE_MAGNITUDES
-            .iter()
-            .find(|m| has_digit(&value) && value.ends_with(*m))
-            .map(|m| ValueUnitProblem::BareMagnitude {
-                unit: (*m).to_string(),
-                value,
-            }),
-        _ if kind == "stat-value" && !has_digit(&text_of(&outside)) => {
-            Some(ValueUnitProblem::NoNumber(value))
-        }
-        1 if !word_after_number(&text_of(&outside)) => None,
-        _ => Some(ValueUnitProblem::SplitUnit(value)),
+    if kind == "stat-value" && !has_digit(&before) {
+        return Some(P::NoNumber(value));
     }
+    if units.len() > 1 || has_digit(&after) {
+        return Some(P::SplitUnit(value));
+    }
+    // 「4.2万」＋unit「件」は、桁を unit の外に書いた値として返す（直し方は桁だけの unit と同じ）。
+    if let Some(m) = BARE_MAGNITUDES
+        .iter()
+        .find(|m| has_digit(&before) && before.ends_with(**m))
+    {
+        let unit = (*m).to_string();
+        return Some(P::BareMagnitude { value, unit });
+    }
+    (word_after_number(&before) || !after.is_empty()).then_some(P::WordOutside(value))
 }
 
 /// HTML の値の部品のうち、単位の書き方が誤っているものを出てきた順に返す。
@@ -245,10 +310,125 @@ pub fn value_unit_problems(html: &str) -> Vec<ValueUnitProblem> {
     out
 }
 
+/// スライドごとの単位の書き方の誤り。左はどのスライドか（「slides の 2 枚目」など、差し戻しの文言に添える）。
+pub(crate) type LabeledProblems = Vec<(String, ValueUnitProblem)>;
+
+/// ツールに渡された HTML を描画と同じくサニタイズしてから検査する（閉じ忘れた p は次の p で閉じ、消える要素は読まない）。
+pub(crate) fn value_problems<'a>(
+    htmls: impl IntoIterator<Item = (String, &'a str)>,
+) -> LabeledProblems {
+    htmls
+        .into_iter()
+        .flat_map(|(label, html)| {
+            value_unit_problems(&collab::slide::sanitize_html(html))
+                .into_iter()
+                .map(move |problem| (label.clone(), problem))
+        })
+        .collect()
+}
+
+/// 編集の誤りのうち、編集前のデッキ（正規化 JSON・サニタイズ済み）に無かったものだけを残す。人が作ったスライドの
+/// 移動（削除と挿入）・複製・書き戻しは、エディタで置いた単位の無い値をそのまま運ぶので差し戻さない。
+/// 誤りの種類と値の文字ごとに数え、デッキにある数を越えた分だけを新しい誤りとする（AI が人のカードの数値を
+/// 書き換えた値は新しい誤りになる）。デッキが読めなければ見つけた誤りをすべて残す。
+pub(crate) fn new_problems(found: LabeledProblems, deck_json: &str) -> LabeledProblems {
+    let deck: serde_json::Value = serde_json::from_str(deck_json).unwrap_or_default();
+    let mut existing: HashMap<ValueUnitProblem, usize> = HashMap::new();
+    for html in deck["slides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|slide| slide["html"].as_str())
+    {
+        for problem in value_unit_problems(html) {
+            *existing.entry(problem).or_default() += 1;
+        }
+    }
+    found
+        .into_iter()
+        .filter(|(_, problem)| match existing.get_mut(problem) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                false
+            }
+            _ => true,
+        })
+        .collect()
+}
+
+/// 誤りの種類ごとの差し戻しの文言（`{}` に該当する値を並べる）。
+const MESSAGES: [&str; 7] = [
+    "単位（span.unit）が無いか空の stat-value があります: {}。数字と <span class=\"unit\">単位</span> で書いてください\
+     （数で表せない内容は stat-value にせず、見出しや本文に書きます）。",
+    "数字の無い stat-value があります: {}。数で表せない内容は stat-value にせず、見出しや本文に書きます。",
+    "unit の中に数字がある値があります: {}。数字は unit の外に書き、unit には単位だけを入れます\
+     （時間は 1 つの単位にまとめる。1時間30分 なら 90<span class=\"unit\">分</span>）。",
+    "数字か unit を 2 つ以上に分けた値があります: {}。1 つの数字と 1 つの unit にまとめてください\
+     （1時間30分 なら 90<span class=\"unit\">分</span>）。",
+    "unit の外の数字の後ろに字がある値があります: {}。unit の外には数字だけを書き、単位は 1 つの unit に入れ、\
+     注記や語は stat-label か本文に書きます。",
+    "単位が桁だけの値があります（桁を unit の外に書いた値を含む）: {}。桁と何を数えた数かを 1 つの unit に入れてください\
+     （4.2<span class=\"unit\">万件</span>・3<span class=\"unit\">億円</span>。億と万を混ぜない）。",
+    "百万・千万などの桁で書いた値があります: {}。万・億に直してください\
+     （3.5百万円 なら 350<span class=\"unit\">万円</span>、1千億円 なら 1,000<span class=\"unit\">億円</span>）。",
+];
+
+/// 数値のカードとグラフの値の単位の書き方が誤っていれば差し戻す。`unit` の無い `stat-value` は単位まで数字の
+/// 大きさで組まれてカードの幅を越えて折れ、「万」「億」だけの単位は何を数えた数かが読めない。
+pub(crate) fn reject_value_units(problems: LabeledProblems) -> Result<(), ToolError> {
+    const MAX_SHOWN: usize = 5;
+    const MAX_CHARS: usize = 20;
+    let short = |label: &str, text: &str| match text.char_indices().nth(MAX_CHARS) {
+        Some((at, _)) => format!("{label}の「{}…」", &text[..at]),
+        None => format!("{label}の「{text}」"),
+    };
+    let mut groups: [Vec<String>; 7] = Default::default();
+    for (label, problem) in problems {
+        let (group, item) = match problem {
+            ValueUnitProblem::NoUnit(text) => (0, short(&label, &text)),
+            ValueUnitProblem::NoNumber(text) => (1, short(&label, &text)),
+            ValueUnitProblem::NumberInUnit(text) => (2, short(&label, &text)),
+            ValueUnitProblem::SplitUnit(text) => (3, short(&label, &text)),
+            ValueUnitProblem::WordOutside(text) => (4, short(&label, &text)),
+            ValueUnitProblem::BareMagnitude { value, unit } => {
+                (5, format!("{}（桁が「{unit}」）", short(&label, &value)))
+            }
+            ValueUnitProblem::OddMagnitude { value, unit } => {
+                (6, format!("{}（桁が「{unit}」）", short(&label, &value)))
+            }
+        };
+        groups[group].push(item);
+    }
+    let msgs: Vec<String> = groups
+        .iter()
+        .zip(MESSAGES)
+        .filter(|(items, _)| !items.is_empty())
+        .map(|(items, message)| {
+            let mut shown = items[..items.len().min(MAX_SHOWN)].join("・");
+            if items.len() > MAX_SHOWN {
+                shown = format!("{shown} ほか {} 個", items.len() - MAX_SHOWN);
+            }
+            message.replacen("{}", &shown, 1)
+        })
+        .collect();
+    if msgs.is_empty() {
+        Ok(())
+    } else {
+        Err(ToolError::Invalid(msgs.concat()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ValueUnitProblem::{NoNumber, NoUnit, SplitUnit};
+    use ValueUnitProblem::{NoNumber, NoUnit, NumberInUnit, SplitUnit, WordOutside};
+
+    fn odd(value: &str, unit: &str) -> ValueUnitProblem {
+        ValueUnitProblem::OddMagnitude {
+            value: value.into(),
+            unit: unit.into(),
+        }
+    }
 
     fn bare(value: &str, unit: &str) -> ValueUnitProblem {
         ValueUnitProblem::BareMagnitude {
@@ -269,36 +449,51 @@ mod tests {
 
     #[test]
     fn 単位の無い数値のカードを返す() {
-        let html = r#"<p class="stat-value">4時間35分</p><p class="stat-value">完了</p><p class="stat-value">12<span class="unit"> </span></p><p class="stat-value">5<span class="unit">件</span></p><p class="stat-value">7<span class="unit">&#160;&ensp;&#x3000;</span></p>"#;
+        let html = r#"<p class="stat-value">4時間35分</p><p class="stat-value">完了</p><p class="stat-value">12<span class="unit"> </span></p><p class="stat-value">5<span class="unit">件</span></p><p class="stat-value">7<span class="unit">&#160;&ensp;&#x3000;</span></p><p class="stat-value">8<span class="unit">&#8203;&zwnj;</span></p>"#;
         assert_eq!(
             value_unit_problems(html),
             [
                 NoUnit("4時間35分".into()),
                 NoUnit("完了".into()),
                 NoUnit("12".into()),
-                NoUnit("7".into())
+                NoUnit("7".into()),
+                NoUnit("8".into())
             ]
+        );
+        assert_eq!(
+            value_unit_problems(
+                "<p class=\"stat-value\">9<span class=\"unit\">\u{200b}</span></p>"
+            ),
+            [NoUnit("9".into())]
         );
     }
 
-    /// 数で表せない内容を unit で包んでも、時間を 2 つの unit に分けても返す。
+    /// 数で表せない内容を unit で包んだ値・unit の中の数字・2 つに分けた数字や unit・unit の外の語を返す。
     #[test]
     fn 数の無い値と分けた単位を返す() {
-        let html = r#"<p class="stat-value"><span class="unit">完了</span></p><p class="stat-value">4時間<span class="unit">35分</span></p><p class="stat-value">2<span class="unit">分</span>30<span class="unit">秒</span></p><p class="chart-value">1<span class="unit">時間</span>30<span class="unit">分</span></p><p class="stat-value">約1,250.5<span class="unit">件</span></p><p class="stat-value">+12 / 15<span class="unit">点</span></p>"#;
+        let html = r#"<p class="stat-value"><span class="unit">完了</span></p><p class="stat-value"><span class="unit">98%</span></p><p class="stat-value">4時間<span class="unit">35分</span></p><p class="stat-value">2<span class="unit">分30秒</span></p><p class="stat-value">2<span class="unit">分</span>30<span class="unit">秒</span></p><p class="chart-value">1<span class="unit">時間</span>30<span class="unit">分</span></p><p class="stat-value">2<span class="unit">分</span>30<span class="unit"></span></p><p class="stat-value">98<span class="unit">%</span>※</p><p class="stat-value">3億4,560<span class="unit">万円</span></p><p class="stat-value">42→17<span class="unit">時間</span></p>"#;
         assert_eq!(
             value_unit_problems(html),
             [
                 NoNumber("完了".into()),
-                SplitUnit("4時間35分".into()),
+                NumberInUnit("98%".into()),
+                NumberInUnit("4時間35分".into()),
+                NumberInUnit("2分30秒".into()),
                 SplitUnit("2分30秒".into()),
-                SplitUnit("1時間30分".into())
+                SplitUnit("1時間30分".into()),
+                SplitUnit("2分30".into()),
+                WordOutside("98%※".into()),
+                WordOutside("3億4,560万円".into()),
+                WordOutside("42→17時間".into())
             ]
         );
+        let ok = r#"<p class="stat-value">約1,250.5<span class="unit">件</span></p><p class="stat-value">+12 / 15<span class="unit">点</span></p><p class="stat-value">3ー5<span class="unit">年</span></p><p class="stat-value">▲0.8<span class="unit">pt</span></p>"#;
+        assert_eq!(value_unit_problems(ok), []);
     }
 
     #[test]
     fn 桁だけの単位を返す() {
-        let html = r#"<p class="stat-value">8.2<span class="unit">万</span></p><div class="hbar"><p class="hbar-value">12<span class="unit">億</span></p></div><p class="stat-value">8.2<span class="unit">万件</span></p><p class="stat-value">3<span class="unit">兆円</span></p><p class="stat-value">9<span class="unit">千</span></p><p class="hbar-value">12億</p><p class="chart-value">3千万</p>"#;
+        let html = r#"<p class="stat-value">8.2<span class="unit">万</span></p><div class="hbar"><p class="hbar-value">12<span class="unit">億</span></p></div><p class="stat-value">8.2<span class="unit">万件</span></p><p class="stat-value">3<span class="unit">兆円</span></p><p class="stat-value">9<span class="unit">千</span></p><p class="hbar-value">12億</p><p class="chart-value">3千万</p><p class="stat-value">4.2万<span class="unit">件</span></p><p class="stat-value">3.5<span class="unit">百万円</span></p><p class="chart-value">1千万円</p><p class="hbar-value">2,000万円</p>"#;
         assert_eq!(
             value_unit_problems(html),
             [
@@ -306,7 +501,10 @@ mod tests {
                 bare("12億", "億"),
                 bare("9千", "千"),
                 bare("12億", "億"),
-                bare("3千万", "千万")
+                bare("3千万", "千万"),
+                bare("4.2万件", "万"),
+                odd("3.5百万円", "百万"),
+                odd("1千万円", "千万")
             ]
         );
     }
@@ -406,5 +604,102 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(value_unit_problems(&many).len(), 20_000);
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    fn labeled(htmls: &[&str]) -> LabeledProblems {
+        value_problems(
+            htmls
+                .iter()
+                .enumerate()
+                .map(|(i, html)| (format!("slides の {} 枚目", i + 1), *html)),
+        )
+    }
+
+    /// 誤りを種類ごとの文言にまとめ、何枚目かを添えて差し戻す。
+    #[test]
+    fn 数値の単位の誤りを差し戻す() {
+        let ok = r#"<p class="stat-value">90<span class="unit">分</span></p><p class="hbar-value">3<span class="unit">億円</span></p>"#;
+        assert!(reject_value_units(labeled(&[ok])).is_ok());
+
+        let no_unit = r#"<p class="stat-value">1時間30分</p>"#;
+        let bare = r#"<p class="chart-value">7.5<span class="unit">万</span></p>"#;
+        let other = r#"<p class="stat-value"><span class="unit">完了</span></p><p class="stat-value">2<span class="unit">分</span>30<span class="unit">秒</span></p><p class="stat-value">3.5<span class="unit">百万円</span></p>"#;
+        let Err(ToolError::Invalid(m)) = reject_value_units(labeled(&[no_unit, bare, other]))
+        else {
+            panic!("差し戻されない");
+        };
+        for part in [
+            "slides の 1 枚目の「1時間30分」",
+            "slides の 2 枚目の「7.5万」（桁が「万」）",
+            "<span class=\"unit\">万件</span>",
+            "数字の無い stat-value があります: slides の 3 枚目の「完了」",
+            "2 つ以上に分けた値があります: slides の 3 枚目の「2分30秒」",
+            "百万・千万などの桁で書いた値があります: slides の 3 枚目の「3.5百万円」（桁が「百万」）",
+        ] {
+            assert!(m.contains(part), "{part}: {m}");
+        }
+
+        let many: String = (0..7)
+            .map(|n| format!("<p class=\"stat-value\">{n}</p>"))
+            .collect();
+        let long = format!("<p class=\"stat-value\">{}</p>", "あ".repeat(30));
+        let Err(ToolError::Invalid(m)) =
+            reject_value_units(labeled(&[many.as_str(), long.as_str()]))
+        else {
+            panic!("差し戻されない");
+        };
+        assert!(m.contains("slides の 1 枚目の「4」 ほか 3 個"), "{m}");
+        assert!(!m.contains("「5」"), "{m}");
+        let Err(ToolError::Invalid(m)) = reject_value_units(labeled(&[long.as_str()])) else {
+            panic!("差し戻されない");
+        };
+        assert!(m.contains(&format!("「{}…」", "あ".repeat(20))), "{m}");
+        assert!(!m.contains(&"あ".repeat(21)), "{m}");
+    }
+
+    /// 検査はサニタイズした HTML に掛ける（閉じ忘れた p は次の p で閉じ、消える要素の中は読まない）。
+    #[test]
+    fn サニタイズした形で検査する() {
+        let html = r#"<p class="stat-value">98<span class="unit">%</span><p class="stat-label">顧客満足度</p><script><p class="stat-value">x</p></script>"#;
+        assert!(labeled(&[html]).is_empty());
+    }
+
+    /// 編集は、編集前のデッキに無かった誤りだけを差し戻す。人が置いた単位の無い値を運ぶ移動・複製・書き戻しは通す。
+    #[test]
+    fn 編集はデッキに無かった単位の誤りだけを差し戻す() {
+        let human = r#"<section class="layout-content"><div class="cols"><div class="card"><p class="stat-value">100%</p></div></div></section>"#;
+        let deck = serde_json::json!({
+            "version": 1,
+            "meta": {},
+            "slides": [
+                { "id": "s1", "html": collab::slide::sanitize_html(human) },
+                { "id": "s2", "html": "<p>x</p>" }
+            ]
+        })
+        .to_string();
+        let found = labeled(&[human]);
+        assert_eq!(found.len(), 1);
+        assert!(new_problems(found, &deck).is_empty());
+
+        // 置換で新しく書いた誤りは差し戻し、人のスライドの複製は通す。2 枚目の複製は元の数を越えるので差し戻す。
+        let rewritten =
+            r#"<section class="layout-content"><p class="stat-value">4時間35分</p></section>"#;
+        let left = new_problems(labeled(&[rewritten, human, human]), &deck);
+        assert_eq!(
+            left,
+            [
+                (
+                    "slides の 1 枚目".to_string(),
+                    ValueUnitProblem::NoUnit("4時間35分".into())
+                ),
+                (
+                    "slides の 3 枚目".to_string(),
+                    ValueUnitProblem::NoUnit("100%".into())
+                )
+            ]
+        );
+
+        // デッキが読めない形でも、見つけた誤りはそのまま差し戻す（fail-closed）。
+        assert_eq!(new_problems(labeled(&[human]), "not json").len(), 1);
     }
 }

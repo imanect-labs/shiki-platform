@@ -16,7 +16,7 @@ use storage::StorageService;
 use uuid::Uuid;
 
 use crate::slide_templates::{design_guidance, is_known_theme, unknown_classes, THEMES};
-use crate::slide_values::{value_unit_problems, ValueUnitProblem};
+use crate::slide_values::{new_problems, reject_value_units, value_problems};
 
 /// AI の HTML に語彙に無いクラスがあれば差し戻す。語彙に無いクラスには描画の CSS が当たらず、
 /// 作った部品（例 `div.funnel`）が素の文字の縦並びに崩れて、下端からもはみ出す（モデルに組み直させる）。
@@ -49,113 +49,6 @@ fn reject_unknown_classes<'a>(htmls: impl IntoIterator<Item = &'a str>) -> Resul
          （合う部品が無ければ table・hbars・steps・cols などで表します）。",
         shown.join(", ")
     )))
-}
-
-/// スライドごとの単位の書き方の誤り。左はどのスライドか（「2 枚目」など、差し戻しの文言に添える）。
-type LabeledProblems = Vec<(String, ValueUnitProblem)>;
-
-fn value_problems<'a>(htmls: impl IntoIterator<Item = (String, &'a str)>) -> LabeledProblems {
-    htmls
-        .into_iter()
-        .flat_map(|(label, html)| {
-            value_unit_problems(html)
-                .into_iter()
-                .map(move |problem| (label.clone(), problem))
-        })
-        .collect()
-}
-
-/// 編集の誤りのうち、編集前のデッキ（正規化 JSON）に無かったものだけを残す。人が作ったスライドの移動
-/// （削除と挿入）・複製・書き戻しは、エディタで置いた単位の無い値をそのまま運ぶので差し戻さない。
-/// 値の文字ごとに数え、デッキにある数を越えた分だけを新しい誤りとする。
-fn new_problems(found: LabeledProblems, deck_json: &str) -> LabeledProblems {
-    let deck: serde_json::Value = serde_json::from_str(deck_json).unwrap_or_default();
-    let mut existing: HashMap<ValueUnitProblem, usize> = HashMap::new();
-    for html in deck["slides"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|slide| slide["html"].as_str())
-    {
-        for problem in value_unit_problems(html) {
-            *existing.entry(problem).or_default() += 1;
-        }
-    }
-    found
-        .into_iter()
-        .filter(|(_, problem)| match existing.get_mut(problem) {
-            Some(n) if *n > 0 => {
-                *n -= 1;
-                false
-            }
-            _ => true,
-        })
-        .collect()
-}
-
-/// 数値のカードとグラフの値の単位の書き方が誤っていれば差し戻す。`unit` の無い `stat-value` は単位まで数字の
-/// 大きさで組まれてカードの幅を越えて折れ、「万」「億」だけの単位は何を数えた数かが読めない。
-fn reject_value_units(problems: LabeledProblems) -> Result<(), ToolError> {
-    const MAX_SHOWN: usize = 5;
-    const MAX_CHARS: usize = 20;
-    let short = |label: &str, text: &str| match text.char_indices().nth(MAX_CHARS) {
-        Some((at, _)) => format!("{label}の「{}…」", &text[..at]),
-        None => format!("{label}の「{text}」"),
-    };
-    let (mut no_unit, mut no_number, mut split, mut bare) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (label, problem) in problems {
-        match problem {
-            ValueUnitProblem::NoUnit(text) => no_unit.push(short(&label, &text)),
-            ValueUnitProblem::NoNumber(text) => no_number.push(short(&label, &text)),
-            ValueUnitProblem::SplitUnit(text) => split.push(short(&label, &text)),
-            ValueUnitProblem::BareMagnitude { value, unit } => {
-                bare.push(format!("{}（単位が「{unit}」）", short(&label, &value)));
-            }
-        }
-    }
-    let list = |items: &[String]| {
-        let shown = items[..items.len().min(MAX_SHOWN)].join("・");
-        if items.len() > MAX_SHOWN {
-            format!("{shown} ほか {} 個", items.len() - MAX_SHOWN)
-        } else {
-            shown
-        }
-    };
-    let mut msgs = Vec::new();
-    if !no_unit.is_empty() {
-        msgs.push(format!(
-            "単位（span.unit）が無いか空の stat-value があります: {}。数字と <span class=\"unit\">単位</span> で書いてください\
-             （時間は 1 つの単位にまとめる。例 1時間30分 なら 90<span class=\"unit\">分</span>。\
-             数で表せない内容は stat-value にせず、見出しや本文に書きます）。",
-            list(&no_unit)
-        ));
-    }
-    if !no_number.is_empty() {
-        msgs.push(format!(
-            "数字の無い stat-value があります: {}。数で表せない内容は stat-value にせず、見出しや本文に書きます。",
-            list(&no_number)
-        ));
-    }
-    if !split.is_empty() {
-        msgs.push(format!(
-            "unit を 2 つ以上持つ値があります: {}。単位は 1 つにまとめてください\
-             （1時間30分 なら 90<span class=\"unit\">分</span>）。",
-            list(&split)
-        ));
-    }
-    if !bare.is_empty() {
-        msgs.push(format!(
-            "単位が桁だけの値があります: {}。何を数えた数かまで 1 つの unit に入れてください\
-             （<span class=\"unit\">万件</span>・<span class=\"unit\">億円</span>。億と万を混ぜず、百万・千万は万・億に直します）。",
-            list(&bare)
-        ));
-    }
-    if msgs.is_empty() {
-        Ok(())
-    } else {
-        Err(ToolError::Invalid(msgs.join("")))
-    }
 }
 
 /// 編集の操作のうち、スライドの本文を書くもの（追加・挿入・置換）の HTML。
@@ -536,7 +429,7 @@ impl Tool for SaveSlideTool {
                 .slides
                 .iter()
                 .enumerate()
-                .map(|(i, s)| (format!("{} 枚目", i + 1), s.html.as_str())),
+                .map(|(i, s)| (format!("slides の {} 枚目", i + 1), s.html.as_str())),
         ))?;
         // 表示名は .slide を落として持つ（下書きカード/画面のタイトル用）。保存時に付与する。
         let display_name = name.strip_suffix(".slide").unwrap_or(name);
@@ -871,113 +764,6 @@ mod tests {
         };
         assert!(m.contains("x9, ほか 2 個"), "{m}");
         assert!(!m.contains("x10"), "{m}");
-    }
-
-    fn labeled(htmls: &[&str]) -> LabeledProblems {
-        value_problems(
-            htmls
-                .iter()
-                .enumerate()
-                .map(|(i, html)| (format!("{} 枚目", i + 1), *html)),
-        )
-    }
-
-    /// 単位の無い数値のカード・数字の無いカード・分けた単位・桁だけの単位を、何枚目かを添えて差し戻す。
-    #[test]
-    fn 数値の単位の誤りを差し戻す() {
-        let ok = r#"<p class="stat-value">90<span class="unit">分</span></p><p class="hbar-value">3<span class="unit">億円</span></p>"#;
-        assert!(reject_value_units(labeled(&[ok])).is_ok());
-
-        let no_unit = r#"<p class="stat-value">1時間30分</p>"#;
-        let bare = r#"<p class="chart-value">7.5<span class="unit">万</span></p>"#;
-        let other = r#"<p class="stat-value"><span class="unit">完了</span></p><p class="stat-value">2<span class="unit">分</span>30<span class="unit">秒</span></p>"#;
-        let Err(ToolError::Invalid(m)) = reject_value_units(labeled(&[no_unit, bare, other]))
-        else {
-            panic!("差し戻されない");
-        };
-        assert!(
-            m.contains("1 枚目の「1時間30分」") && m.contains("2 枚目の「7.5万」（単位が「万」）"),
-            "{m}"
-        );
-        assert!(m.contains("<span class=\"unit\">万件</span>"), "{m}");
-        assert!(
-            m.contains("数字の無い stat-value があります: 3 枚目の「完了」"),
-            "{m}"
-        );
-        assert!(
-            m.contains("unit を 2 つ以上持つ値があります: 3 枚目の「2分30秒」"),
-            "{m}"
-        );
-
-        let many: String = (0..7)
-            .map(|n| format!("<p class=\"stat-value\">{n}</p>"))
-            .collect();
-        let long = format!("<p class=\"stat-value\">{}</p>", "あ".repeat(30));
-        let Err(ToolError::Invalid(m)) =
-            reject_value_units(labeled(&[many.as_str(), long.as_str()]))
-        else {
-            panic!("差し戻されない");
-        };
-        assert!(m.contains("1 枚目の「4」 ほか 3 個"), "{m}");
-        assert!(!m.contains("「5」"), "{m}");
-        let Err(ToolError::Invalid(m)) = reject_value_units(labeled(&[long.as_str()])) else {
-            panic!("差し戻されない");
-        };
-        assert!(m.contains(&format!("「{}…」", "あ".repeat(20))), "{m}");
-        assert!(!m.contains(&"あ".repeat(21)), "{m}");
-    }
-
-    /// 編集は、編集前のデッキに無かった誤りだけを差し戻す。人が置いた単位の無い値を運ぶ移動・複製・書き戻しは通す。
-    #[test]
-    fn 編集はデッキに無かった単位の誤りだけを差し戻す() {
-        let human = r#"<section class="layout-content"><div class="cols"><div class="card"><p class="stat-value">100%</p></div></div></section>"#;
-        let deck = serde_json::json!({
-            "version": 1,
-            "meta": {},
-            "slides": [{ "id": "s1", "html": human }, { "id": "s2", "html": "<p>x</p>" }]
-        })
-        .to_string();
-        let ops: Vec<collab::slide::SlideEditOp> = serde_json::from_value(serde_json::json!([
-            { "op": "remove_slide", "slide_id": "s1" },
-            { "op": "insert_slide_after", "slide_id": "s2", "html": human },
-            { "op": "set_notes", "slide_id": "s2", "notes": "n" }
-        ]))
-        .expect("ops");
-        let found = value_problems(
-            ops.iter()
-                .enumerate()
-                .filter_map(|(i, op)| op_html(op).map(|h| (format!("ops の {} 番目", i + 1), h))),
-        );
-        assert_eq!(found.len(), 1);
-        assert!(new_problems(found.clone(), &deck).is_empty());
-
-        // 置換で新しく書いた誤りは差し戻し、人のスライドの複製（追加）は通す。
-        let ops: Vec<collab::slide::SlideEditOp> = serde_json::from_value(serde_json::json!([
-            { "op": "replace_slide", "slide_id": "s2", "html": r#"<p class="stat-value">4時間35分</p>"# },
-            { "op": "append_slide", "html": human }
-        ]))
-        .expect("ops");
-        let found = value_problems(
-            ops.iter()
-                .enumerate()
-                .filter_map(|(i, op)| op_html(op).map(|h| (format!("ops の {} 番目", i + 1), h))),
-        );
-        let left = new_problems(found, &deck);
-        assert_eq!(
-            left,
-            [(
-                "ops の 1 番目".to_string(),
-                ValueUnitProblem::NoUnit("4時間35分".into())
-            )]
-        );
-        let Err(ToolError::Invalid(m)) = reject_value_units(left) else {
-            panic!("差し戻されない");
-        };
-        assert!(m.contains("ops の 1 番目の「4時間35分」"), "{m}");
-
-        // デッキが読めない形でも、見つけた誤りはそのまま差し戻す（fail-closed）。
-        let found = labeled(&[human]);
-        assert_eq!(new_problems(found, "not json").len(), 1);
     }
 
     /// description にテーマカタログ（閉集合）とデザイン指針が焼き込まれる（design §4.8.3）。
