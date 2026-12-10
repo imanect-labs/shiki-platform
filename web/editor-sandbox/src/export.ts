@@ -24,7 +24,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
+import { hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
 
 const PX_PER_IN = 96;
 
@@ -201,11 +201,11 @@ function textRuns(
   return inlineRuns([el], el, ctx, skip);
 }
 
-/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。リード文と箇条は除く: 幅いっぱいに数行続くので、
-/// ブラウザの行で改行を固定すると、pptx の字幅がわずかに広いだけで各行が折り返し直され、箱からあふれる。箇条は
-/// 項目ごとに 1 つの段落のまま PowerPoint に折り返させる（行で分けると、折れ目の空白も落ちて語がつながる）。
+/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。リード文・箇条・段組の段の本文は除く: 幅いっぱいに
+/// 数行続くので、ブラウザの行で改行を固定すると、pptx の字幅がわずかに広いだけで各行が折り返し直され、箱からあふれる。
+/// これらは 1 つの段落のまま PowerPoint に折り返させる（行で分けると、折れ目の空白も落ちて語がつながる）。
 function isBalanced(el: HTMLElement): boolean {
-  if (el.classList.contains("lead") || el.tagName === "LI") return false;
+  if (el.classList.contains("lead") || el.tagName === "LI" || el.matches(".cols > div > p")) return false;
   const cs = getComputedStyle(el) as CSSStyleDeclaration & { textWrap?: string; textWrapStyle?: string };
   return cs.textWrapStyle === "balance" || (cs.textWrap ?? "").includes("balance");
 }
@@ -1093,6 +1093,10 @@ export async function exportPptx(
       const narrow = tableNarrow(html).join(" ");
       if (narrow) stage.setAttribute("data-tnarrow", narrow);
       else stage.removeAttribute("data-tnarrow");
+      // 横棒の値を棒の端に置くため、棒の右に取っておく幅（閲覧・発表と同じ見積もり）。
+      const hval = hbarFit(html);
+      if (hval) stage.setAttribute("data-hval", String(hval));
+      else stage.removeAttribute("data-hval");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(
