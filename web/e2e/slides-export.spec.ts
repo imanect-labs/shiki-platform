@@ -1011,7 +1011,7 @@ test("合計の行を含めて 5〜6 行の表も、本文の最後か結論の�
   expect(cellSize(xmls[3])).toBe(1200);
 });
 
-test("見出しが文の列で文と数値のセルが混ざる列は数値も左に寄せ、数値だけの列は右寄せのままにし、pptx にも同じ寄せで写る", async ({ page }) => {
+test("見出しが文の列で文と数値のセルが混ざる列は数値も左に寄せ、数値だけの列は右寄せのままにし（見出しに num が無くても見出しも右に寄せる）、pptx にも同じ寄せで写る", async ({ page }) => {
   const table = (head: string, body: string, foot = "") =>
     `<section class="layout-content"><h2>表</h2><table>${head}<tbody>${body}</tbody>${foot}</table></section>`;
   await openDeck(page, "mixed-column", [
@@ -1042,6 +1042,17 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
       "<thead><tr><th>案</th><th>項目</th><th>値</th></tr></thead>",
       '<tr><td rowspan="2">A案</td><td>面積</td><td class="num">1,600坪</td></tr><tr><td>賃料</td><td class="num">3,360万円/月</td></tr>',
     ),
+    // 5: 見出しに num を付け忘れた比較表。数値だけの列（空のセルを含む）は見出しも右、文の列の見出しは左のまま。
+    table(
+      "<thead><tr><th>候補</th><th>5年総額</th><th>導入期間</th><th>連携</th></tr></thead>",
+      '<tr><td>甲社</td><td class="num">7,450万円</td><td class="num">2カ月</td><td>CSV</td></tr>' +
+        '<tr><td>乙社</td><td class="num">6,130万円</td><td></td><td>API</td></tr>',
+    ),
+    // 6: thead の無い表（見出しの行を th で書く）の数値だけの列は見出しも右。合計の行（tfoot）に文のセルのある列は見出しを左のまま。
+    `<section class="layout-content"><h2>表</h2><table><tbody><tr><th>拠点</th><th>人数</th><th>備考</th></tr>` +
+      '<tr><td>東</td><td class="num">40名</td><td>新設</td></tr><tr><td>西</td><td class="num">25名</td><td>移転</td></tr></tbody></table>' +
+      '<table><thead><tr><th>費目</th><th>金額</th></tr></thead><tbody><tr><td>機器</td><td class="num">2.4億円</td></tr></tbody>' +
+      '<tfoot><tr><td>工事</td><td>別途見積</td></tr></tfoot></table></section>',
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
@@ -1090,6 +1101,32 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
   await show(4, "1,600坪");
   expect((await measure("1,600坪")).align).toBe("right");
   expect((await measure("3,360万円/月")).align).toBe("right");
+  // 実 LLM の比較表では、見出しに num の無い「5年総額」が列の左端に、金額が右端に離れ、見出しが左の列の値の見出しに見えた。
+  await show(5, "7,450万円");
+  for (const [head, value] of [["5年総額", "7,450万円"], ["導入期間", "2カ月"]]) {
+    const h = await measure(head);
+    expect(h.align, head).toBe("right");
+    expect(Math.abs(h.right - (await measure(value)).right), head).toBeLessThan(1);
+  }
+  expect((await measure("連携")).align).toBe("left");
+  // 右に寄せた列のすぐ右の文の列は、見出しに num のある列の後ろと同じく左を広げる（右寄せの数値が次の列の文の頭に付かない）。
+  const padLeft = (text: string) => canvas.getByText(text, { exact: true }).evaluate((cell) => getComputedStyle(cell).paddingLeft);
+  for (const text of ["連携", "CSV"]) expect(await padLeft(text), text).toBe("32px");
+  await show(6, "40名");
+  expect((await measure("人数")).align).toBe("right");
+  expect((await measure("備考")).align).toBe("left");
+  expect((await measure("金額")).align).toBe("left");
+  // 文と数値の混ざる列・列をまたぐセルのある表・見出しに num のある列の見出しは、これまでどおり。
+  await show(0, "3,360万円");
+  expect((await measure("A案 品川")).align).toBe("left");
+  await show(1, "100億円");
+  expect((await measure("2024年度")).align).toBe("left");
+  // DOM の 3 列目は数値だけだが、列をまたぐセルのある表なので当てない。
+  expect((await measure("2025年度")).align).toBe("left");
+  await show(3, "3,100万円");
+  expect((await measure("C案")).align).toBe("left");
+  await show(4, "1,600坪");
+  expect((await measure("値")).align).toBe("left");
   // pptx: 段落の寄せ（algn）も画面と同じ。
   const xmls = await exportSlideXmls(page);
   const alignOf = (xml: string, text: string) => {
@@ -1107,6 +1144,10 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
   expect(alignOf(xmls[3], "3,100万円")).toBe("l");
   expect(alignOf(xmls[3], "7.2億円")).toBe("r");
   expect(alignOf(xmls[4], "3,360万円/月")).toBe("r");
+  expect(alignOf(xmls[5], "5年総額")).toBe("r");
+  expect(alignOf(xmls[5], "連携")).toBe("l");
+  expect(alignOf(xmls[0], "A案 品川")).toBe("l");
+  expect(alignOf(xmls[6], "人数")).toBe("r");
 });
 
 test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記を書いた表も帯の前で広げ、文を挟んだ表は広げない", async ({ page }) => {
@@ -1354,6 +1395,112 @@ test("合計の行が年度の列をまたぐ短い表は、年度の列を等�
   await filmstrip.nth(3).click();
   await expect(canvas.locator("td", { hasText: "外注費" })).toHaveCount(1, { timeout: 20_000 });
   expect((await table()).first).toBeGreaterThan(0.3);
+});
+
+test("期限・連絡先のように文の短い列のある表は、長い文の列に幅を回し、行の見出しが短い表・数値の列のある表は従来の幅のまま（pptx も同じ幅）", async ({
+  page,
+}) => {
+  const asks = (rows: [string, string, string][]) =>
+    "<table><thead><tr><th>お願い</th><th>期限</th><th>連絡先</th></tr></thead><tbody>" +
+    rows.map(([a, b, c]) => `<tr><td>${a}</td><td>${b}</td><td>${c}</td></tr>`).join("") +
+    "</tbody></table>";
+  await openDeck(page, "table-narrow", [
+    `<section class="layout-content"><h2>各店へのお願い</h2>${asks([
+      ["各店：棚卸の担当者2名を出し、新しい端末の操作説明会に参加させる", "9月末まで", "事務局"],
+      ["旧端末の返却品をまとめ、回収の日に引き渡せるよう準備する", "10月15日まで", "事務局"],
+      ["新しい端末で初回の棚卸を行い、差異の一覧を提出する", "11月末まで", "事務局"],
+    ])}</section>`,
+    // 行の見出しが短い表は、行の見出しの列を詰めない（従来の 26% のまま）。
+    `<section class="layout-content"><h2>工程ごとの作業</h2><table><thead><tr><th>工程</th><th>作業の中身</th><th>期限</th></tr></thead><tbody><tr><td>準備</td><td>各店で担当者を決め、新しい端末の操作説明会に参加させ、返却品をまとめる</td><td>9月末</td></tr><tr><td>切替</td><td>新しい端末で初回の棚卸を行い、差異の一覧を事務局に提出する</td><td>11月末</td></tr></tbody></table></section>`,
+    // 数値の列のある表は、列の幅を従来どおり決める。
+    `<section class="layout-content"><h2>費用の内訳</h2><table><thead><tr><th>費目</th><th class="num">金額</th><th>備考</th></tr></thead><tbody><tr><td>端末の購入と各店への配送・設置・初期設定にかかる費用の合計</td><td class="num">1,200万円</td><td>一括</td></tr><tr><td>保守</td><td class="num">80万円</td><td>年額</td></tr></tbody></table></section>`,
+    // 挿入したばかりの空の列のある表は詰めない（空の列がつかめないほど細くなる）。
+    `<section class="layout-content"><h2>空の列</h2><table><thead><tr><th>お願い</th><th>期限</th><th></th></tr></thead><tbody><tr><td>各店：棚卸の担当者2名を出し、新しい端末の操作説明会に参加させる</td><td>9月末まで</td><td></td></tr><tr><td>返却品をまとめ、回収の日に引き渡す</td><td>10月15日まで</td><td></td></tr></tbody></table></section>`,
+    // 改行（br）で分けただけで、どの列も折り返さない表は詰めない。
+    `<section class="layout-content"><h2>改行</h2>${asks([
+      ["返却品をまとめる<br>回収の日に引き渡す", "10月15日まで", "事務局"],
+      ["初回の棚卸を行う", "11月末まで", "事務局"],
+    ])}</section>`,
+    // tag の入った表は 1 行の幅を見積もれないので詰めない。
+    `<section class="layout-content"><h2>状況</h2><table><thead><tr><th>作業</th><th>端末</th><th>返却</th></tr></thead><tbody>${[1, 2, 3, 4, 5, 6]
+      .map(() => '<tr><td>新しい端末の操作説明会に参加させ、返却品をまとめる</td><td><span class="tag">確認待ち</span></td><td><span class="tag">確認待ち</span></td></tr>')
+      .join("")}</tbody></table></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const thumb = (n: number) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  /// 表の列の幅の割合と、先頭の列の本文のセルの行数。表がスライドの下端から 24px 以上内側にあるか。
+  const cols = (frame: FrameLocator = canvas) =>
+    frame.locator("table").evaluate((el) => {
+      const table = el.getBoundingClientRect().width;
+      const cells = Array.from(el.querySelectorAll("tbody tr:first-child > td"));
+      // 行は残りの高さへ広がるので、セルの高さではなく文の行の矩形の上端の数で行数を数える。
+      const range = document.createRange();
+      range.selectNodeContents(cells[0]);
+      const tops = new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top)));
+      const slide = el.closest("section")?.getBoundingClientRect();
+      return {
+        widths: cells.map((c) => c.getBoundingClientRect().width / table),
+        firstLines: tops.size,
+        narrow: el.closest("[data-tnarrow]")?.getAttribute("data-tnarrow") ?? null,
+        inside: !!slide && slide.bottom - el.getBoundingClientRect().bottom >= (24 * slide.height) / 720,
+      };
+    });
+  await expect(canvas.locator("td", { hasText: "差異の一覧を提出する" })).toHaveCount(1, { timeout: 20_000 });
+  // 列の番号はスライドを読み込んだ後にキャンバスの地へ付く。
+  const narrowOf = () =>
+    canvas.locator("table").evaluate((el) => el.closest("[data-tnarrow]")?.getAttribute("data-tnarrow") ?? null);
+  await expect.poll(narrowOf).toBe("2 3");
+  const narrowed = await cols();
+  expect(narrowed.narrow).toBe("2 3");
+  // お願いの列が 1 行に収まり（等分のままでは 26% の列で 3 行に折れた）、期限・連絡先の列は細い。
+  expect(narrowed.widths[0]).toBeGreaterThan(0.55);
+  expect(narrowed.widths[2]).toBeLessThan(0.15);
+  expect(narrowed.firstLines).toBe(1);
+  // 列を詰めて字を大きくしても、表はスライドの下端からはみ出さない。
+  expect(narrowed.inside).toBe(true);
+  // 一覧（閲覧・発表と同じ描画）でも同じ列を詰める。
+  const listed = await cols(thumb(0));
+  expect(listed.narrow).toBe("2 3");
+  expect(listed.widths[0]).toBeGreaterThan(0.55);
+  // 期限は折り返さない。
+  const deadline = await canvas.locator("td", { hasText: "10月15日まで" }).evaluate((el) => getComputedStyle(el).whiteSpace);
+  expect(deadline).toBe("nowrap");
+  // 行の見出しが短い表は詰めない。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator("td", { hasText: "準備" })).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBeNull();
+  const header = await cols();
+  expect(header.widths[0]).toBeGreaterThan(0.24);
+  expect(header.widths[0]).toBeLessThan(0.28);
+  // 数値の列のある表も従来どおり。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator("td", { hasText: "保守" })).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBeNull();
+  // 空の列のある表は詰めない。
+  await filmstrip.nth(3).click();
+  await expect(canvas.locator("td", { hasText: "回収の日に引き渡す" })).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBeNull();
+  const empty = await cols();
+  expect(empty.widths[2]).toBeGreaterThan(0.2);
+  // 改行で分けただけの表は詰めない。
+  await filmstrip.nth(4).click();
+  await expect(canvas.locator("td", { hasText: "初回の棚卸を行う" })).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBeNull();
+  // tag の入った表は詰めず、はみ出さない。
+  await filmstrip.nth(5).click();
+  await expect(canvas.locator(".tag")).toHaveCount(12, { timeout: 20_000 });
+  await expect.poll(narrowOf).toBeNull();
+  const tagged = await cols();
+  expect(tagged.inside).toBe(true);
+  // pptx の列の幅も描画面と同じ割合にする（1 枚目の表）。折り返さない列には、PowerPoint の字の幅の違いで折れないよう余裕を足す。
+  const xml = (await exportSlideXmls(page))[0];
+  const grid = Array.from(xml.matchAll(/<a:gridCol w="(\d+)"/g)).map((m) => Number(m[1]));
+  expect(grid).toHaveLength(3);
+  const sum = grid.reduce((a, b) => a + b, 0);
+  expect(grid[0] / sum).toBeGreaterThan(0.55);
+  expect(grid[2] / sum).toBeLessThan(0.15);
+  expect(grid[2] / sum).toBeGreaterThan(narrowed.widths[2] * 1.04);
 });
 
 test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残りの高さへ行を広げて棒を太く・値を大きくし、1 行・5 行以上・2 つ並べた横棒や後ろに本文が続く横棒は従来のまま", async ({
@@ -2433,6 +2580,75 @@ test("本文が下の余白に届くときは結論の帯との間を詰めて�
   expect(gaps.map((g) => Math.round(g))).toEqual([48, 48]);
 });
 
+test("2 段組の段の構成比は輪の横に凡例を並べ、導入文と結論の帯があっても帯を下の余白の内側に収める", async ({ page }) => {
+  const donut = (labels: string[]) => {
+    let at = 0;
+    const items = labels.map((label, i) => {
+      const p = [43, 21, 26, 10][i];
+      const slice = `<div class="donut-slice${at ? ` at-${at}` : ""} p-${p}"></div>`;
+      at += p;
+      return `<div class="donut-item${i ? " dim" : ""}">${slice}<p class="donut-label">${label}</p><p class="donut-value">${p}<span class="unit">%</span></p></div>`;
+    });
+    return `<div class="donut">${items.join("")}</div>`;
+  };
+  const ring = donut(["メール誤送信", "PC・スマホ紛失", "フィッシングでの入力", "その他"]);
+  const lead = `<p class="lead">誤送信・紛失・フィッシングが主な事例です。報告が遅れると被害が広がるため、気づいた時点で動きます。</p>`;
+  const card = `<div class="card"><p class="stat-label">翌日以降の報告</p><p class="stat-value">7<span class="unit">件</span></p><p>42件中</p></div>`;
+  await openDeck(page, "donut-cols", [
+    `<section class="layout-content"><p class="eyebrow">昨年度</p><h2>42件のうち7件は報告が翌日以降</h2>${lead}<div class="cols"><div>${ring}</div>${card}</div><p class="takeaway">早い報告が、被害を小さくする最初の行動。</p></section>`,
+    `<section class="layout-content"><h2>3 段の構成比</h2><div class="cols"><div>${ring}</div><div>${ring}</div><div>${ring}</div></div></section>`,
+    `<section class="layout-content"><h2>広げる段の構成比</h2><div class="cols"><div class="grow">${ring}</div>${card}</div></section>`,
+    `<section class="layout-split"><div class="panel"><h2>誤送信が最多</h2></div><div>${ring}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  /// スライドの座標（px・高さ 720）での、1 つ目の構成比の輪と凡例の先頭の行、結論の帯の下端。
+  const measure = () =>
+    canvas.locator(".donut").first().evaluate((el) => {
+      const section = el.closest("section")!.getBoundingClientRect();
+      const k = section.height / 720;
+      const slice = el.querySelector(".donut-slice")!.getBoundingClientRect();
+      const item = el.querySelector(".donut-item")!.getBoundingClientRect();
+      const band = el.closest("section")!.querySelector(".takeaway")?.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return {
+        width: box.width / k,
+        height: box.height / k,
+        legend: (el.querySelector(".donut-item:last-child")!.getBoundingClientRect().bottom - item.top) / k,
+        ring: slice.width / k,
+        ringRight: (slice.right - section.left) / k,
+        ringBottom: (slice.bottom - section.top) / k,
+        itemLeft: (item.left - section.left) / k,
+        itemTop: (item.top - section.top) / k,
+        bandBottom: band ? (band.bottom - section.top) / k : null,
+      };
+    });
+  await expect(canvas.locator(".lead")).toHaveCount(1, { timeout: 20_000 });
+  const side = await measure();
+  // 輪の下に凡例を積むと、帯の下端は 730px でスライドの下端を越えて切れた。
+  expect(side.bandBottom!).toBeLessThanOrEqual(720 - 72 + 1);
+  // 凡例は輪の右に 32px あけて並べ、輪は段の幅の 38%（200px まで）。
+  expect(Math.abs(side.itemLeft - side.ringRight - 32)).toBeLessThanOrEqual(1);
+  expect(Math.abs(side.ring - Math.min(200, side.width * 0.38))).toBeLessThanOrEqual(1);
+  // 3 段の狭い段では、従来どおり輪の下に凡例を積む（横に並べると凡例が 1 字ずつ折り返す）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".donut")).toHaveCount(3, { timeout: 20_000 });
+  const stacked = await measure();
+  expect(stacked.itemTop).toBeGreaterThanOrEqual(stacked.ringBottom);
+  expect(stacked.itemLeft).toBeLessThan(stacked.ringRight);
+  // 640px より広い段組の広げる段では、従来どおり 300px の輪と凡例を横に並べる（小さい輪にしない）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.locator(".grow")).toHaveCount(1, { timeout: 20_000 });
+  const wide = await measure();
+  expect(wide.width).toBeGreaterThan(640);
+  expect(Math.abs(wide.ring - 300)).toBeLessThanOrEqual(1);
+  // 左右分割の片側でも輪を小さくして横に並べ、図の高さは輪と凡例の高いほうに合わせる（300px の下限で間延びさせない）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(3).click();
+  await expect(canvas.locator(".panel")).toHaveCount(1, { timeout: 20_000 });
+  const split = await measure();
+  expect(split.itemLeft).toBeGreaterThan(split.ringRight);
+  expect(split.height).toBeLessThanOrEqual(Math.max(split.ring, split.legend) + 1);
+});
+
 test("予定だけのタイムラインは時期と点を差し色にして線を実線で引き、結論の帯とは 48px 離す", async ({ page }) => {
   const milestone = (date: string, title: string, cls = "") =>
     `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
@@ -2489,6 +2705,193 @@ test("予定だけのタイムラインは時期と点を差し色にして線�
   expect(onPanel.date).not.toBe(onPanel.ground);
   expect(onPanel.date).toBe(onPanel.fg);
   expect(onPanel.ring).toBe(onPanel.fg);
+});
+
+test("体制図は上の箱から行の各箱の中心へ線を引き、導入文と結論の帯があっても下の余白に収める（行の箱が 1 つなら上の箱と同じ幅）", async ({ page }) => {
+  const node = (title: string, text: string) => `<div class="org-node"><h3>${title}</h3><p>${text}</p></div>`;
+  const row = (n: number) =>
+    `<div class="org-row">${["業務", "データ移行", "インフラ", "教育"].slice(0, n).map((t) => node(t, `${t}の担当`)).join("")}</div>`;
+  const tops = node("プロジェクトオーナー", "営業本部長") + node("PM", "情報システム部 課長");
+  const row4 = `<div class="org-row">${["業務", "データ移行", "インフラ", "教育"].map((t) => `<div class="org-node"><h3>${t}</h3><p>${t}の担当</p><p>各部署と調整する</p></div>`).join("")}</div>`;
+  await openDeck(page, "org-chart", [
+    `<section class="layout-content"><p class="eyebrow">体制</p><h2>オーナーと PM の下に 4 チームを置く</h2><div class="org">${tops}${row4}</div></section>`,
+    `<section class="layout-content"><p class="eyebrow">体制</p><h2>オーナーと PM の下に 4 チームを置く</h2><p class="lead">判断はオーナー、日々の進行は PM が担います。各チームは担当する領域の検討と準備を進め、週 1 回 PM へ進み具合を報告します。営業本部長が全体の方向を決めます。</p><div class="org">${tops}${row4}</div></section>`,
+    `<section class="layout-content"><p class="eyebrow">体制</p><h2>PM の下で 3 チームが並行して進める</h2><p class="lead">判断はオーナー、日々の進行は PM が担います。各チームは週 1 回、PM へ進み具合を報告します。</p><div class="org">${tops}${row(3)}</div><p class="takeaway">各部署は業務チームへ担当者を 1 名ずつ出す。</p></section>`,
+    `<section class="layout-content"><h2>1 チームで始める</h2><div class="org">${node("オーナー", "社長")}${row(1)}</div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  /// スライドの座標（px・高さ 720）での箱・線・帯の位置。線は疑似要素なので、計算値から位置を出す。
+  const measure = () =>
+    canvas.locator(".org").evaluate((org) => {
+      const section = org.closest("section")!.getBoundingClientRect();
+      const k = section.height / 720;
+      const rect = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return { left: (r.left - section.left) / k, right: (r.right - section.left) / k, top: (r.top - section.top) / k, bottom: (r.bottom - section.top) / k };
+      };
+      const px = (el: Element, pseudo: string, prop: string) => parseFloat(getComputedStyle(el, pseudo).getPropertyValue(prop));
+      const tops = Array.from(org.querySelectorAll(":scope > .org-node")).map(rect);
+      const rowEl = org.querySelector(".org-row")!;
+      const items = Array.from(rowEl.querySelectorAll(":scope > .org-node"));
+      const row = rect(rowEl);
+      const bus = getComputedStyle(rowEl, "::after").content === "none" ? null : {
+        left: row.left + px(rowEl, "::after", "left"),
+        right: row.right - px(rowEl, "::after", "right"),
+        top: row.top + px(rowEl, "::after", "top"),
+      };
+      const drop = { top: row.top + px(rowEl, "::before", "top"), height: px(rowEl, "::before", "height") };
+      const stubs = items.map((el) => ({ content: getComputedStyle(el, "::before").content, top: rect(el).top + px(el, "::before", "top") + 3, height: px(el, "::before", "height") }));
+      const titles = Array.from(org.querySelectorAll(":scope > .org-node > h3")).map(rect);
+      const roles = Array.from(org.querySelectorAll(":scope > .org-node > p")).map(rect);
+      const band = org.closest("section")!.querySelector(".takeaway");
+      return { tops, items: items.map(rect), bus, drop, stubs, titles, roles, band: band ? rect(band) : null, bottom: Math.max(...[...tops, ...items.map(rect)].map((r) => r.bottom)) };
+    });
+  await expect(canvas.locator(".org-row > .org-node")).toHaveCount(4, { timeout: 20_000 });
+  const big = await measure();
+  // 上の箱どうしは 56px あけて縦の線でつなぎ（帯もリード文も無く上の箱が 2 つなので大きく描く）、行は下の余白の内側に収める。
+  expect(Math.abs(big.tops[1].top - big.tops[0].bottom - 56)).toBeLessThanOrEqual(1);
+  expect(big.bottom).toBeLessThanOrEqual(720 - 72 + 1);
+  // 横の線は 1 本で、端は両端の箱の中心（線の太さの半分だけ外）に合わせる。各箱へは横の線から線を下ろす。
+  const center = (r: { left: number; right: number }) => (r.left + r.right) / 2;
+  expect(Math.abs(big.bus!.left + 1 - center(big.items[0]))).toBeLessThanOrEqual(1);
+  expect(Math.abs(big.bus!.right - 1 - center(big.items[3]))).toBeLessThanOrEqual(1);
+  // 上の箱から下ろす線は横の線に届き、各箱の線は横の線から箱の上端まで届く。
+  expect(Math.abs(big.drop.top - big.tops[1].bottom)).toBeLessThanOrEqual(1);
+  expect(Math.abs(big.drop.top + big.drop.height - big.bus!.top - 2)).toBeLessThanOrEqual(2);
+  for (const [i, stub] of big.stubs.entries()) {
+    expect(Math.abs(stub.top - big.bus!.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(stub.top + stub.height - big.items[i].top)).toBeLessThanOrEqual(1);
+  }
+  // 大きく描くときは、上の箱の役職を名前の下に積む。
+  expect(big.roles[0].top).toBeGreaterThanOrEqual(big.titles[0].bottom - 1);
+
+  // 2 行のリード文があるときは一段小さく（箱の間 36px）描き、行を下の余白の内側に収める（同じ大きさでは 35px 越えた）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".lead")).toHaveCount(1, { timeout: 20_000 });
+  const medium = await measure();
+  expect(Math.abs(medium.tops[1].top - medium.tops[0].bottom - 36)).toBeLessThanOrEqual(1);
+  expect(medium.bottom).toBeLessThanOrEqual(720 - 72 + 1);
+  expect(medium.roles[0].top).toBeGreaterThanOrEqual(medium.titles[0].bottom - 1);
+
+  // 結論の帯が続くときは、箱の間を詰め、上の箱の名前と役職を 1 行に並べて、帯を下の余白の内側に収める。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.locator(".org-row > .org-node")).toHaveCount(3, { timeout: 20_000 });
+  const compact = await measure();
+  expect(compact.band!.bottom).toBeLessThanOrEqual(720 - 72 + 1);
+  expect(Math.abs(compact.tops[1].top - compact.tops[0].bottom - 32)).toBeLessThanOrEqual(1);
+  expect(compact.roles[0].left).toBeGreaterThan(compact.titles[0].right);
+  expect(compact.roles[0].top).toBeLessThan(compact.titles[0].bottom);
+  expect(Math.abs(compact.bus!.left + 1 - center(compact.items[0]))).toBeLessThanOrEqual(1);
+  expect(Math.abs(compact.bus!.right - 1 - center(compact.items[2]))).toBeLessThanOrEqual(1);
+
+  // 行の箱が 1 つなら、横の線を引かず、上の箱と同じ幅で真下に置いて縦の線でつなぐ（行いっぱいに広げない）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(3).click();
+  await expect(canvas.locator(".org-row > .org-node")).toHaveCount(1, { timeout: 20_000 });
+  const single = await measure();
+  expect(single.bus).toBeNull();
+  expect(single.stubs[0].content).toBe("none");
+  expect(Math.abs(single.items[0].left - single.tops[0].left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(single.items[0].right - single.tops[0].right)).toBeLessThanOrEqual(1);
+  expect(Math.abs(single.drop.top - single.tops[0].bottom)).toBeLessThanOrEqual(1);
+  expect(Math.abs(single.drop.top + single.drop.height - single.items[0].top)).toBeLessThanOrEqual(2);
+});
+
+test("体制図は色面の上では箱の地を抜いて先頭の箱を色面の字の色で塗り、結論の帯の前では帯との間を詰めて下の余白に収める", async ({ page }) => {
+  const node = (title: string, text: string) => `<div class="org-node"><h3>${title}</h3><p>${text}</p></div>`;
+  const org = (tops: string[]) =>
+    `<div class="org">${tops.map((t) => node(t, "役員 <strong>8</strong> 名")).join("")}<div class="org-row">${["営業", "生産", "物流", "品質", "人事"].map((t) => node(t, "各部の課長")).join("")}</div></div>`;
+  await openDeck(page, "org-panel", [
+    `<section class="layout-split"><div class="panel"><h2>体制</h2>${org(["経営会議"])}</div><div><ul><li>月 1 回諮る</li></ul></div></section>`,
+    `<section class="layout-content"><p class="eyebrow">推進体制</p><h2>推進室が 5 つの部会を束ね、月 1 回経営会議に諮る体制で全社の改革を進める</h2>${org(["取締役会", "経営会議", "推進室"])}<p class="takeaway">部会の課題は推進室が集め、経営会議で月に 1 度まとめて判断する。各部会は翌月までに打ち手を決める。</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  await expect(canvas.locator(".panel .org-node")).toHaveCount(6, { timeout: 20_000 });
+  // 色面の上: 先頭の箱は色面の字の色（見出しの色）で塗り、その字と太字は色面の色。行の箱は地を抜く。
+  const colors = await canvas.locator(".panel").evaluate((panel) => {
+    const cs = (sel: string, pseudo?: string) => getComputedStyle(panel.querySelector(sel)!, pseudo);
+    return {
+      panel: getComputedStyle(panel).backgroundColor,
+      panelFg: cs("h2").color,
+      first: cs(".org > .org-node").backgroundColor,
+      firstText: cs(".org > .org-node > h3").color,
+      firstStrong: cs(".org > .org-node strong").color,
+      row: cs(".org-row > .org-node").backgroundColor,
+      rowText: cs(".org-row > .org-node > h3").color,
+    };
+  });
+  expect(colors.first).toBe(colors.panelFg);
+  expect(colors.firstText).toBe(colors.panel);
+  expect(colors.firstStrong).toBe(colors.panel);
+  expect(colors.row).toBe("rgba(0, 0, 0, 0)");
+  expect(colors.rowText).toBe(colors.panelFg);
+
+  // 上の箱が 3 つと 2 行の見出し・2 行の結論の帯: 帯との間は 48px 以内に詰め、帯は下の余白（648px）の内側に収まる。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".layout-content .org > .org-node")).toHaveCount(3, { timeout: 20_000 });
+  const m = await canvas.locator("section").first().evaluate((sec) => {
+    const k = sec.getBoundingClientRect().height / 720;
+    const top = sec.getBoundingClientRect().top;
+    const y = (sel: string, edge: "top" | "bottom") => (sec.querySelector(sel)!.getBoundingClientRect()[edge] - top) / k;
+    return { org: y(".org", "bottom"), bandTop: y(".takeaway", "top"), bandBottom: y(".takeaway", "bottom") };
+  });
+  expect(m.bandBottom).toBeLessThanOrEqual(649);
+  expect(m.bandTop - m.org).toBeLessThanOrEqual(49);
+  expect(m.bandTop - m.org).toBeGreaterThanOrEqual(15);
+});
+
+test("体制図は線だけを画像にし、箱は図形・名前と役職は編集できる文字のまま pptx に入る", async ({ page }) => {
+  const node = (title: string, text: string) => `<div class="org-node"><h3>${title}</h3><p>${text}</p></div>`;
+  await openDeck(page, "pptx-org", [
+    `<section class="layout-content"><h2>体制</h2><div class="org">${node("オーナー", "営業本部長")}${node("PM", "情報システム部 課長")}<div class="org-row">${node("業務", "フローの整理")}${node("データ移行", "移行と確認")}<div class="org-node" style="background-color: #ffcc00"><h3>教育</h3><p>利用者の教育</p></div></div></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".org-node")).toHaveCount(5, { timeout: 20_000 });
+
+  const zip = await exportPptx(page);
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const count = (text: string) => xml.split(`<a:t>${text}</a:t>`).length - 1;
+  for (const text of ["オーナー", "営業本部長", "PM", "情報システム部 課長", "業務", "フローの整理", "データ移行", "移行と確認", "教育", "利用者の教育"]) {
+    expect(count(text)).toBe(1);
+  }
+  // 線は 1 枚の画像になる。箱の地は画像に焼き込まず、図形として写す（先頭の箱は色面の色）。
+  expect(xml.match(/<p:pic>/g) ?? []).toHaveLength(1);
+  expect(xml.match(/<p:sp>/g)!.length).toBeGreaterThanOrEqual(5 + 10);
+  // 利用者が箱に付けた地の色は、線を画像にした後も箱の図形の色として残る。
+  expect(xml).toContain('<a:srgbClr val="FFCC00"');
+  const media = await Promise.all(
+    Object.keys(zip.files)
+      .filter((f) => f.startsWith("ppt/media/") && !zip.files[f].dir)
+      .map((f) => zip.files[f].async("base64")),
+  );
+  expect(media).toHaveLength(1);
+  // 画像には灰色の線があり、箱の色面（既定のテーマの青）や文字の濃い画素はほぼ無い。
+  const shape = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const g = c.getContext("2d")!;
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let gray = 0;
+    let blue = 0;
+    let dark = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 200) continue;
+      const [r, gr, b] = [d[i], d[i + 1], d[i + 2]];
+      if (Math.abs(r - gr) < 24 && Math.abs(gr - b) < 32 && r > 120 && r < 235) gray++;
+      if (b > 150 && r < 120) blue++;
+      if (r + gr + b < 200) dark++;
+    }
+    return { gray, blue, dark };
+  }, media[0]);
+  // 線をすべて消しても箱の縁の名残で数百の画素が灰色になるので、線のある画像（数千）と見分けられる値にする。
+  expect(shape.gray).toBeGreaterThan(3000);
+  expect(shape.blue).toBeLessThan(50);
+  expect(shape.dark).toBeLessThan(20);
 });
 
 test("和文の本文は文節の途中で折らず、見出しの下のリード文は行いっぱいに折って最後の行に文節が 1 つだけ残らない", async ({ page }) => {
