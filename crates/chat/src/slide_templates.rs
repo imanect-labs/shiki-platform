@@ -692,6 +692,8 @@ mod tests {
             assert!(units.is_empty(), "{label}: 単位の誤り {units:?}");
             let scales = crate::slide_gantt::gantt_scale_problems(html);
             assert!(scales.is_empty(), "{label}: 工程表の目盛り {scales:?}");
+            let marks = crate::slide_gantt::gantt_mark_problems(html);
+            assert!(marks.is_empty(), "{label}: 工程表の期限の印 {marks:?}");
         }
     }
 
