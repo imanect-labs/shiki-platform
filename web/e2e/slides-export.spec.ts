@@ -1150,6 +1150,68 @@ test("見出しが文の列で文と数値のセルが混ざる列は数値も�
   expect(alignOf(xmls[6], "人数")).toBe("r");
 });
 
+test("見出しに num の付いた列は、num の無い文のセルも数値と同じく右に寄せ（見出しに num の無い列・中央揃えのセル・列をまたぐセルのある表には当てない）、pptx にも同じ寄せで写る", async ({ page }) => {
+  await openDeck(page, "num-column-text", [
+    // 0: 数値の比較表の最後に文の行と、合計の行（tfoot）の文のセルがある。最後の列は見出しに num の無い文の列、
+    //    乙案の列には中央揃えのセルもある。
+    `<section class="layout-content"><h2>表</h2><table><thead><tr><th>項目</th><th class="num">現行</th><th class="num">甲案</th><th class="num">乙案</th><th>評価</th></tr></thead>` +
+      '<tbody><tr><td>床面積</td><td class="num">5,100m²</td><td class="num">3,300m²</td><td class="num">3,900m²</td><td>可</td></tr>' +
+      "<tr><td>備考</td><td>3フロア</td><td>—</td><td>倉庫付き</td><td>要再見積</td></tr>" +
+      '<tr><td>駐輪場</td><td class="num">40台</td><td class="num">25台</td><td class="center">○</td><td>不足</td></tr></tbody>' +
+      '<tfoot><tr><td>工期</td><td>不要</td><td class="num">4カ月</td><td>調整中</td><td>短い</td></tr></tfoot></table></section>',
+    // 1: 列をまたぐセルのある表は、列の番号が DOM の位置とずれるので当てない。
+    `<section class="layout-content"><h2>表</h2><table><thead><tr><th>項目</th><th class="num">丙案</th><th class="num">丁案</th></tr></thead>` +
+      '<tbody><tr><td>床面積</td><td class="num">2,700m²</td><td class="num">2,900m²</td></tr>' +
+      '<tr><td colspan="2">丙案の注記</td><td>要確認</td></tr><tr><td>特記</td><td>眺望</td><td>駐車場</td></tr></tbody></table></section>',
+    // 2: thead の無い表（見出しの行を th で書く）。見出しに num の付いた列の文のセルは右に寄せる。
+    `<section class="layout-content"><h2>表</h2><table><tbody><tr><th>費目</th><th class="num">金額</th></tr>` +
+      '<tr><td>内装</td><td class="num">8.4億円</td></tr><tr><td>移設</td><td>見積中</td></tr></tbody></table></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  /// セルの寄せと、その文字の右端（セルの中の文の範囲）。
+  const measure = (text: string) =>
+    canvas.getByText(text, { exact: true }).evaluate((cell) => {
+      const range = cell.ownerDocument.createRange();
+      range.selectNodeContents(cell);
+      return { align: getComputedStyle(cell).textAlign, right: range.getBoundingClientRect().right };
+    });
+  // 実 LLM の比較表では、右寄せの数値の下で文の行だけが列の左端に寄り、左の列の値に見えた。
+  await filmstrip.nth(0).click();
+  await expect(canvas.getByText("3フロア", { exact: true })).toBeVisible({ timeout: 20_000 });
+  for (const [text, num] of [["3フロア", "5,100m²"], ["—", "3,300m²"], ["倉庫付き", "3,900m²"], ["不要", "5,100m²"], ["調整中", "3,900m²"]]) {
+    const m = await measure(text);
+    expect(m.align, text).toBe("right");
+    expect(Math.abs(m.right - (await measure(num)).right), text).toBeLessThan(1);
+  }
+  // 先頭の列と、見出しに num の無い列の文は左のまま。中央揃えのセルは中央のまま。
+  for (const text of ["備考", "可", "要再見積", "短い"]) expect((await measure(text)).align, text).toBe("left");
+  expect((await measure("○")).align).toBe("center");
+  await filmstrip.nth(1).click();
+  await expect(canvas.getByText("眺望", { exact: true })).toBeVisible({ timeout: 20_000 });
+  for (const text of ["眺望", "駐車場", "要確認"]) expect((await measure(text)).align, text).toBe("left");
+  await filmstrip.nth(2).click();
+  await expect(canvas.getByText("見積中", { exact: true })).toBeVisible({ timeout: 20_000 });
+  const pending = await measure("見積中");
+  expect(pending.align).toBe("right");
+  expect(Math.abs(pending.right - (await measure("8.4億円")).right)).toBeLessThan(1);
+  // pptx: 段落の寄せ（algn）も画面と同じ。
+  const xmls = await exportSlideXmls(page);
+  const alignOf = (xml: string, text: string) => {
+    const at = xml.indexOf(`<a:t>${text}</a:t>`);
+    expect(at, text).toBeGreaterThan(0);
+    const para = xml.slice(xml.lastIndexOf("<a:p>", at), at);
+    const algn = /<a:pPr\b[^>]*\balgn="(\w+)"/.exec(para)?.[1];
+    expect(algn, text).toBeDefined();
+    return algn;
+  };
+  for (const text of ["3フロア", "倉庫付き", "不要", "調整中"]) expect(alignOf(xmls[0], text), text).toBe("r");
+  for (const text of ["備考", "要再見積", "短い"]) expect(alignOf(xmls[0], text), text).toBe("l");
+  expect(alignOf(xmls[0], "○")).toBe("ctr");
+  for (const text of ["眺望", "駐車場"]) expect(alignOf(xmls[1], text), text).toBe("l");
+  expect(alignOf(xmls[2], "見積中")).toBe("r");
+});
+
 test("短い表の字を上げても結論の帯は下の余白の内側に収まり、帯との間に注記を書いた表も帯の前で広げ、文を挟んだ表は広げない", async ({ page }) => {
   const rows = (n: number) =>
     "<table><thead><tr><th>観点</th><th>内容</th></tr></thead><tbody>" +
@@ -2577,6 +2639,129 @@ test("折れ線グラフは線と点だけを画像にし、値・項目名は�
   }, media[0]);
   expect(shape.ratio).toBeGreaterThan(2);
   expect(shape.colored).toBeGreaterThan(200);
+});
+
+test("zoom を付けた折れ線は点の最小から縦軸の下端を上げ、横線に省略の印を入れる（付けない・低い点・高さの無い点は 0 から）", async ({ page }) => {
+  const chart = (hs: (number | null)[], zoom = true) =>
+    `<section class="layout-content"><h2>推移 ${hs.join("・")}${zoom ? " zoom" : ""}</h2><div class="line-chart${zoom ? " zoom" : ""}">${hs
+      .map(
+        (h, i) =>
+          `<div class="line-col"><p class="line-value">${i + 1}</p><div class="line-dot${h === null ? "" : ` h-${h}`}"></div><p class="line-label">${i + 1}月</p></div>`,
+      )
+      .join("")}</div></section>`;
+  // [点の高さ, zoom, 縦軸の下端]。下端は、最小の点が [下端, 100] の 1/3 より上に来る一番高い候補。
+  const cases: [(number | null)[], boolean, number][] = [
+    [[93, 95, 98, 100], true, 85],
+    [[81, 90, 100], true, 70],
+    [[100, 89], true, 80],
+    [[90, 100], true, 85],
+    [[93, 95, 98, 100], false, 0],
+    [[25, 55, 100], true, 0],
+    [[96, null, 100], true, 0],
+  ];
+  // 点の無い列（既定の高さ 50）が混ざった折れ線（最後のスライド）。
+  const dotless =
+    `<section class="layout-content"><h2>点の無い列</h2><div class="line-chart zoom">` +
+    `<div class="line-col"><p class="line-value">1</p><div class="line-dot h-93"></div><p class="line-label">1月</p></div>` +
+    `<div class="line-col"><p class="line-value">2</p><p class="line-label">2月</p></div>` +
+    `<div class="line-col"><p class="line-value">3</p><div class="line-dot h-100"></div><p class="line-label">3月</p></div></div></section>`;
+  await openDeck(page, "line-zoom", [...cases.map(([hs, zoom]) => chart(hs, zoom)), dotless]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  for (const [i, [hs, , lo]] of cases.entries()) {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(i).click();
+    await expect(canvas.locator("h2")).toHaveText(`推移 ${hs.join("・")}${cases[i][1] ? " zoom" : ""}`, { timeout: 20_000 });
+    const got = await canvas.locator(".line-chart").evaluate((chart) => {
+      const label = chart.querySelector<HTMLElement>(".line-label")!;
+      // 編集画面は縮めて描くので、画面上の長さをスライドの座標（幅 1280）に直す。
+      const scale = chart.closest("section")!.getBoundingClientRect().width / 1280;
+      const axis = label.getBoundingClientRect().top / scale;
+      const max = parseFloat(getComputedStyle(chart).getPropertyValue("--chart-max"));
+      const dots = [...chart.querySelectorAll(".line-dot")].map((d) => {
+        const seg = getComputedStyle(d, "::before");
+        const m = seg.transform === "none" ? [1, 0] : seg.transform.match(/matrix\(([^,]+), ([^,]+)/)!.slice(1).map(Number);
+        return { y: d.getBoundingClientRect().top / scale, sin: m[1], len: parseFloat(seg.width), on: seg.content !== "none" };
+      });
+      const mark = getComputedStyle(label, "::before");
+      const rest = getComputedStyle(label, "::after");
+      // pptx では文字と罫を隠して線と点を画像にするので、項目名を隠しても印と引き直した横線は残る。
+      label.style.visibility = "hidden";
+      const kept = [mark.visibility, rest.visibility];
+      label.style.visibility = "";
+      return {
+        axis,
+        max,
+        dots,
+        rule: getComputedStyle(label).borderTopColor,
+        next: getComputedStyle(chart.querySelectorAll(".line-label")[1]).borderTopColor,
+        mark: mark.content !== "none" ? mark.transform : null,
+        rest: rest.content !== "none" ? { color: rest.backgroundColor, left: parseFloat(rest.left), height: parseFloat(rest.height) } : null,
+        kept,
+      };
+    });
+    // 点の高さは (h - 下端) / (100 - 下端) の割合。高さの無い点は既定の 50。
+    for (const [j, h] of hs.entries()) {
+      expect(got.axis - got.dots[j].y, `slide ${i} dot ${j}`).toBeCloseTo((got.max * ((h ?? 50) - lo)) / (100 - lo), 0);
+    }
+    // 線分は次の点の中心へ向かい、その円の縁で止まる（線の長さ＋点の径が中心どうしの距離）。
+    for (const [j, d] of got.dots.slice(0, -1).entries()) {
+      expect(d.on).toBe(true);
+      expect(Math.abs(d.sin * (d.len + 18) - (got.dots[j + 1].y - d.y)), `slide ${i} seg ${j}`).toBeLessThan(1.5);
+    }
+    // 下端を上げたときだけ、最初の列の横線を印の右から引き直し、左端に斜めの省略の印を入れる（横線を 0 と
+    // 読まれないように。地で塗り隠さないので、色面の地でも線が切れる）。上げないときは横線をそのまま引く。
+    expect(got.next, `slide ${i} next rule`).not.toBe("rgba(0, 0, 0, 0)");
+    expect(got.mark !== null, `slide ${i} mark`).toBe(lo > 0);
+    if (got.mark) {
+      expect(got.mark).toMatch(/^matrix\(1, 0, -0\.5\d*, 1/);
+      expect(got.rule).toBe("rgba(0, 0, 0, 0)");
+      expect(got.rest).toEqual({ color: got.next, left: 18, height: 2 });
+      expect(got.kept).toEqual(["visible", "visible"]);
+    } else {
+      expect(got.rule).toBe(got.next);
+      expect(got.rest).toBeNull();
+    }
+  }
+
+  // 点の無い列があっても、値と線は下端より下（図の外）へ出ない（値は横線より上に収まる）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(cases.length).click();
+  await expect(canvas.locator("h2")).toHaveText("点の無い列", { timeout: 20_000 });
+  const inside = await canvas.locator(".line-chart").evaluate((chart) => {
+    const axis = chart.querySelector(".line-label")!.getBoundingClientRect().top;
+    const top = chart.closest("section")!.getBoundingClientRect().top;
+    return [...chart.querySelectorAll(".line-value")].map((v) => {
+      const r = v.getBoundingClientRect();
+      return r.top >= top && r.bottom <= axis + 1;
+    });
+  });
+  expect(inside).toEqual([true, true, true]);
+
+  // pptx: 線と点の画像に、下端を上げた図だけ左下に印と引き直した横線が入る（項目名と罫は隠して画像にするので、
+  // 印を項目名の疑似要素のまま隠すと、pptx では横線が 0 に見える）。下端を上げない図の同じ所は空いている。
+  const zip = await exportPptx(page);
+  const leftBottomInk = async (slide: number) => {
+    const rels = await zip.file(`ppt/slides/_rels/slide${slide}.xml.rels`)!.async("string");
+    const target = rels.match(/Target="\.\.\/media\/([^"]+)"/)![1];
+    const b64 = await zip.file(`ppt/media/${target}`)!.async("base64");
+    return page.evaluate(async (data) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const g = c.getContext("2d")!;
+      g.drawImage(img, 0, 0);
+      // 図の左端から 3% ・下から 25% の範囲（最初の点は列の中央にあるので、点と線は入らない）。
+      const w = Math.ceil(c.width * 0.03);
+      const h = Math.ceil(c.height * 0.25);
+      const d = g.getImageData(0, c.height - h, w, h).data;
+      let ink = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) ink++;
+      return ink;
+    }, b64);
+  };
+  expect(await leftBottomInk(1)).toBeGreaterThan(20);
+  expect(await leftBottomInk(5)).toBe(0);
 });
 
 test("すべての片を強調した構成比は 2 つ目から順に差し色を淡くし、灰色の片がある輪は変えない", async ({ page }) => {
