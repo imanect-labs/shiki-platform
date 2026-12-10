@@ -1,7 +1,7 @@
 /// 数字の前に付く接頭語（第 4 四半期・約 2.4 億円・計 5 件・全 4 地域・毎 10 日・各 3 名・同 3.0% 増・対 2 社・年 800 万円・
 /// 毎月 120 件・週 2 回）と続く数字、括弧で囲んだ番号の並び（(1)(2)）、年月日の日付（2027 年 4 月 1 日・3 月 31 日・
-/// 2027 年 1 月末）、「〜」でつないだ数の範囲（2027 年 4〜9 月・10〜20%・4 月〜9 月）、万・億と数字の混ざる数（2 万 9,400 件）を
-/// 行末で分けない。かな 1 字と
+/// 2027 年 1 月末）、「〜」でつないだ数の範囲（2027 年 4〜9 月・10〜20%・4 月〜9 月）、万・億と数字の混ざる数（2 万 9,400 件）、
+/// 指標の名前と続く数（入力率 85%・合計 2.4 億円）を行末で分けない。かな 1 字と
 /// 句読点（2 回にし、）だけで行を始めさせない。
 ///
 /// 本文の折り返しは文節の区切り（`word-break: auto-phrase`）に任せているが、Chrome は漢字・かなと数字のあいだを常に
@@ -18,7 +18,7 @@
 /// 閲覧・発表・サムネイル・印刷の表示用の HTML にだけ入れ、保存する HTML には入れない（編集キャンバスは GrapesJS の
 /// 部品として保存されてしまうので入れない）。
 export const NOBR_CLASS = "slide-nobr";
-/// 日付・数の範囲・万と数字の混ざる数を包む span のクラス。日付は 11 字までと長く、`white-space: nowrap` では狭い表のセルからはみ出して隣の
+/// 日付・数の範囲・万と数字の混ざる数・指標の名前と続く数を包む span のクラス。日付は 11 字までと長く、`white-space: nowrap` では狭い表のセルからはみ出して隣の
 /// セルに重なるので、`word-break: keep-all` で塊の中の区切りだけを止める（収まらない幅では `overflow-wrap: anywhere` で
 /// 折れる）。
 export const DATE_CLASS = "slide-date";
@@ -71,16 +71,21 @@ const MIXED = String.raw`(?<![0-9０-９.,．，])${MIXED_NUM}[兆億万]?${COUN
 /// 指標の名前と続く数（入力率85%・全体受注率22%・合計2.4億円・受注件数1,200件）。Chrome は名前の最後の字と数字のあいだを
 /// 区切れるとみなし、「入力率｜85%」と名前だけを行末に残す。最後の字と数字だけを nowrap で包むと、包んだ所の前で「入力｜率85%」と
 /// 熟語の途中で割れるので、名前ごと日付と同じ塊（keep-all）にする（区切りは名前の前の助詞・読点の後ろに移る）。
-/// 名前は漢字・カタカナの 5 字まで。長い名前（コンバージョン率）、前に数字・英字が続く名前（第4四半期売上・KPI達成率）、
-/// 前にかな 1 字が付く語（3か月2回の「月」・お客様3名の「客様」）は取らない（塊が長くなって狭い箱で数の途中で折れる、または語の
-/// 途中から塊が始まる）。年から始まる日付（期限2027年4月1日）も取らない（日付の規則に任せる。名前まで足すと塊が長すぎる）。
+/// 名前は漢字・カタカナの 5 字までで、前が文の始め・空白・句読点・括弧・助詞（に・は・を・で・と・へ・も・や・が・の・ら）の
+/// ものに限る。長い名前（コンバージョン率）、前に数字・英字が続く名前（第4四半期売上・KPI達成率）、前に送りがなや助詞でない
+/// かなが付く語（見積もり額500万円の「額」・3か月2回の「月」・お客様3名の「客様」）は取らない（塊が長くなって狭い箱で数の
+/// 途中で折れる、または語の途中から塊が始まって「見積もり｜額500万円」と割れる）。数の後ろに漢字・カタカナが続く所（午後3時30分・
+/// 業界第3位・丸の内1丁目・前年比12%増）も取らない（塊が語の途中で終わる。「第3」などは接頭語の規則に任せる）。年から始まる
+/// 日付（期限2027年4月1日）も取らない（日付の規則に任せる。名前まで足すと塊が長すぎる）。
 const NAME_CHAR = String.raw`[\p{Script=Han}\p{Script=Katakana}ー々〆]`;
-const METRIC = String.raw`(?<!${NAME_CHAR}|[0-9０-９A-Za-zＡ-Ｚａ-ｚ.,．，かおご])${NAME_CHAR}{1,5}(?!${DATE}|${DIGIT}{1,4}年${DIGIT})(?:${RANGE}|${MIXED}|${NUM}${UNIT}?${NOT_AFTER})`;
+const NAME_BEFORE = String.raw`(?<=^|[\s、。，．,.・：:；;（(「『【［\[〔）)」』】］\]〕／/]|[にはをでとへもやがのら])`;
+const METRIC = String.raw`${NAME_BEFORE}${NAME_CHAR}{1,5}(?!${DATE}|${DIGIT}{1,4}年${DIGIT})(?:${RANGE}|${MIXED}|${NUM}${UNIT}?)(?![0-9０-９:：.．,，]|${NAME_CHAR})`;
 /// かな 1 字と読点・句点（2回にし、・24人とし、）。Chrome は「に」「と」と「し」のあいだを文節の区切りとみなし、行を「し、」で
 /// 始める。前の 1 字・かな・句読点を `nowrap` の塊にして、かな 1 字と句読点だけで行を始めさせない（区切りは前の字の前に移る）。
 /// 前の字が空白・句読点・開き括弧なら包まない（塊にしても行頭のかなは変わらない）。結合文字・絵文字・ZWJ も前の字にしない
 /// （1 つの字の途中で span が始まる）。接頭語・番号の並び・日付・範囲の塊の後ろに続くかな 1 字と句読点（第1に、・2027年1月末に、）
-/// は、その塊に含める（前の字が先に塊に取られ、「第1｜に、」と分かれた）。
+/// は、その塊に含める（前の字が先に塊に取られ、「第1｜に、」と分かれた）。指標の名前の塊（keep-all）では、かなの前が % や数字
+/// （受注率85%に、）だと keep-all でもあいだで行が分かれるので、前の 1 字とかな・句読点を塊の中で `KANA_CLASS` の span に入れる。
 const KANA_TAIL = String.raw`\p{Script=Hiragana}[、。，．]`;
 const KANA_PUNCT = String.raw`[^\s、。，．,.(（「『\p{M}\p{Emoji_Modifier}\p{Extended_Pictographic}\u200d]${KANA_TAIL}`;
 const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE}|${MIXED})(?:${KANA_TAIL})?$`, "u");
@@ -88,9 +93,13 @@ const PREFIX_NUMBER = new RegExp(
   `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN}|(?<metric>${METRIC}))(?:${KANA_TAIL})?|${KANA_PUNCT}`,
   "gu",
 );
-/// 包む文字があるか（`g` の無い版。`g` 付きで test すると lastIndex が進み、後の matchAll が途中から探す）。
+/// 包む文字があるか（`g` の無い版。`g` 付きで test すると lastIndex が進み、後の matchAll が途中から探す）。HTML 全体に掛けるので、
+/// 指標の名前は前の字を見ずに「漢字・カタカナと数字」で見る（`METRIC` の前の字の条件は、文字ノードの始めを `^` で見るため、
+/// HTML の始めにしか当たらない）。
 const KANA_ONLY = new RegExp(`^${KANA_PUNCT}$`, "u");
-const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMBER_RUN}|${METRIC}|${KANA_PUNCT}`, "u");
+/// 指標の塊の終わりの、和字でない 1 字（% や数字）とかな・句読点（受注率85%に、）。
+const METRIC_KANA = new RegExp(`[^\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー々〆]${KANA_TAIL}$`, "u");
+const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMBER_RUN}|${NAME_CHAR}${DIGIT}|${KANA_PUNCT}`, "u");
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 
@@ -121,15 +130,23 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
         : m.groups?.metric || KEEP_ALL.test(m[0])
           ? DATE_CLASS
           : NOBR_CLASS;
-      const tail = span.className === DATE_CLASS ? RANGE_JOINT.exec(m[0]) : null;
-      if (tail) {
-        const nobr = doc.createElement("span");
-        nobr.className = NOBR_CLASS;
-        nobr.textContent = tail[0];
-        span.append(m[0].slice(0, tail.index), nobr, m[0].slice(tail.index + tail[0].length));
-      } else {
-        span.textContent = m[0];
+      // 塊の中で nowrap にする所（範囲の記号の前後・指標の塊の終わりのかなと句読点）。重なる所は前のものだけを使う。
+      const inner: { at: number; end: number; className: string }[] = [];
+      const joint = span.className === DATE_CLASS ? RANGE_JOINT.exec(m[0]) : null;
+      if (joint) inner.push({ at: joint.index, end: joint.index + joint[0].length, className: NOBR_CLASS });
+      const kana = m.groups?.metric ? METRIC_KANA.exec(m[0]) : null;
+      if (kana && (!joint || kana.index >= joint.index + joint[0].length)) {
+        inner.push({ at: kana.index, end: m[0].length, className: KANA_CLASS });
       }
+      let from = 0;
+      for (const part of inner) {
+        const nobr = doc.createElement("span");
+        nobr.className = part.className;
+        nobr.textContent = m[0].slice(part.at, part.end);
+        span.append(m[0].slice(from, part.at), nobr);
+        from = part.end;
+      }
+      span.append(m[0].slice(from));
       wrap.append(span);
       at = start + m[0].length;
     }
