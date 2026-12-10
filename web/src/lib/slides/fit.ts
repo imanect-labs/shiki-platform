@@ -496,23 +496,28 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
   const fixed = pct.reduce<number>((a, b) => a + (b ?? 0), 0);
   const free = pct.filter((x) => x === null).length;
   const rest = free ? Math.max(0, 1 - fixed) / free : 0;
-  return pct.map((x, i) => {
-    const left = i === 0 ? 0 : i >= 2 && isNum(first[i - 1]) && !isNum(first[i]) ? 32 : 16;
-    const right = i === n - 1 ? 0 : 16;
-    return CONTENT_WIDTH * (x ?? rest) - left - right;
+  const pads = cellPads(first);
+  return pct.map((x, i) => CONTENT_WIDTH * (x ?? rest) - pads[i]);
+}
+
+/// 列ごとのセルの左右の余白の和（px）。左右 16px で、表の両端の外側は 0。2 列目以降の数値の列の直後の文の列は、
+/// 左を 32px 空ける（design.ts の th・td の padding と、先頭・最後の列・数値の列の後ろの規則）。
+function cellPads(first: Element[]): number[] {
+  const n = first.length;
+  const isNum = (cell: Element | undefined) => cell?.classList.contains("num") ?? false;
+  return first.map((cell, i) => {
+    const left = i === 0 ? 0 : i >= 2 && isNum(first[i - 1]) && !isNum(cell) ? 32 : 16;
+    return left + (i === n - 1 ? 0 : 16);
   });
 }
 
-/// 表のセルの左右の余白（px）。表の両端の外側は 0（design.ts の th・td の padding と、先頭・最後の列の規則）。
-function cellPad(col: number, n: number): number {
-  return (col === 0 ? 0 : 16) + (col === n - 1 ? 0 : 16);
-}
-
-/// 列を狭めてよいかを見る表の行。thead と tbody だけでできていて、どのセルも文だけを持ち、行や列をまたがず、
-/// 数値の列（num）の無い 2〜6 列の表に限る（数値の列のある表は design.ts で列の幅を別に決めている）。
+/// 列の幅を見積もる表の行。thead と tbody だけでできていて、どのセルも文だけを持ち、行や列をまたがない 2〜6 列の表に限る。
+/// values が偽なら、数値の列（num）と強調の行（tbody の tr.accent）の無い表に限る（文の短い列を狭める表。数値の列のある表は
+/// design.ts で列の幅を別に決めている）。真なら、それらのある表も読む（列の幅を中身に合わせる表。強調の行は太字で見積もる）。
 /// 字の大きさなどを書き換えた表や、tag のように class で余白・字の大きさの変わる要素を含む表は、1 行の幅を見積もれないので選ばない。
-function plainTableRows(table: Element): Element[][] | null {
-  if (!plainStyle(table) || table.querySelector("[class]:not(th, td)")) return null;
+function tableRows(table: Element, values: boolean): Element[][] | null {
+  const other = values ? '[class]:not(th, td, tbody > tr[class="accent"])' : "[class]:not(th, td)";
+  if (!plainStyle(table) || table.querySelector(other)) return null;
   const groups = Array.from(table.children);
   if (!groups.every((g) => g.tagName === "THEAD" || g.tagName === "TBODY")) return null;
   const rows: Element[][] = [];
@@ -525,7 +530,7 @@ function plainTableRows(table: Element): Element[][] | null {
   }
   const n = rows[0]?.length ?? 0;
   if (rows.length < 2 || n < 2 || n > 6) return null;
-  const plain = (cell: Element) => colSpan(cell) === 1 && !cell.classList.contains("num");
+  const plain = (cell: Element) => colSpan(cell) === 1 && (values || !cell.classList.contains("num"));
   return rows.every((r) => r.length === n && r.every(plain)) ? rows : null;
 }
 
@@ -562,13 +567,12 @@ function narrowColumns(rows: Element[][]): number[] {
   return wraps ? narrow : [];
 }
 
-/// 文の短い列を狭めた表の列の幅（px・セルの左右の余白を除く。design.ts の data-tnarrow の表は table-layout: auto）。
+/// 文の短い列を狭めた表・列の幅を中身に合わせた表の列の幅（px・セルの左右の余白を除く。design.ts の data-tnarrow の表は table-layout: auto）。
 /// どの列も 1 行に収まれば、余りを 1 行の文の幅に比例して足す。収まらなければ、狭めた列（折り返さない）は 1 行の文の幅にし、
 /// ほかの列で残りを 1 行の文の幅に比例して分ける。
 function narrowWidths(rows: Element[][], narrow: number[], fontPx: number): number[] {
-  const n = rows[0].length;
   const longest = oneLineWidths(rows, fontPx).map((w) => Math.max(w, 1));
-  const room = CONTENT_WIDTH - rows[0].reduce((a, _, c) => a + cellPad(c, n), 0);
+  const room = CONTENT_WIDTH - cellPads(rows[0]).reduce((a, b) => a + b, 0);
   const total = longest.reduce((a, b) => a + b, 0);
   if (total <= room) return longest.map((w) => (w * room) / total);
   const fixed = narrow.reduce((a, c) => a + longest[c], 0);
@@ -576,7 +580,38 @@ function narrowWidths(rows: Element[][], narrow: number[], fontPx: number): numb
   return longest.map((w, c) => (narrow.includes(c) ? w : ((room - fixed) * w) / share));
 }
 
-/// スライドの HTML から、文の短い列（1 始まり）を決める。本文スライドに表が 1 つだけ、本文の幅いっぱいに置いたときに限る。
+/// 列の幅を中身に合わせる表か。決まった列の幅（tableWidths）では、表を描く字の大きさ（px）で折り返すセルがあり、列の幅を 1 行の
+/// 文の幅に比例して分ければ、短い表の最も大きい字でもどのセルも 1 行に収まる表に限る（等分や 26% の行の見出しの列のままでは、
+/// 短い行の見出しの右が大きく空く横で、強調の行の太字や長い列見出しが 2 行に折れた）。PowerPoint の字の幅の違いでも折れないよう、
+/// 1 行の文の幅の和が本文の幅の 95% までの表に限る（16px でだけ収まる長い文の表は、ほかの列が文字数の幅まで細る）。
+function contentColumns(rows: Element[][], px: number): boolean {
+  const longest = oneLineWidths(rows, TABLE_FONT[TABLE_FONT.length - 1]);
+  // どのセルも空の列（挿入したばかりの列）のある表は合わせない（中身の幅に詰まり、つかめないほど細くなる）。
+  if (longest.some((w) => w === 0)) return false;
+  const room = CONTENT_WIDTH - cellPads(rows[0]).reduce((a, b) => a + b, 0);
+  if (longest.reduce((a, b) => a + b, 0) > room * 0.95) return false;
+  const widths = tableWidths(rows[0], rows);
+  // 改行（br）で分けた行は折り返しに数えない。
+  return rows.some((row) =>
+    row.some((cell, c) => {
+      const text = inlineText(cell) ?? "";
+      return lines(text, widths[c], px, true) > text.split("\n").length;
+    }),
+  );
+}
+
+/// 表の列の決め方（data-tnarrow に並べる値）。文の短い列を狭める表はその列の番号（1 始まり）、列の幅を中身に合わせるだけの
+/// 表は [0]（どの列も折り返しを止めない）、決まった列の幅のままの表は []。px は表を描く字の大きさ（中身に合わせるかを決める）。
+function tableColumns(table: Element, px: number): number[] {
+  const plain = tableRows(table, false);
+  const narrow = plain ? narrowColumns(plain) : [];
+  if (narrow.length) return narrow.map((c) => c + 1);
+  const rows = tableRows(table, true);
+  return rows && contentColumns(rows, px) ? [0] : [];
+}
+
+/// スライドの HTML から、表の列の決め方（tableColumns）を決める。本文スライドに表が 1 つだけ、本文の幅いっぱいに置いたときに限る。
+/// 表は slideFit の段の字の大きさで描く（字を上げない表は 16px）ので、その大きさで決める。
 export function tableNarrow(html: string, doc: Document | undefined = globalThis.document): number[] {
   if (!doc) return [];
   const tpl = doc.createElement("template");
@@ -585,11 +620,10 @@ export function tableNarrow(html: string, doc: Document | undefined = globalThis
   if (sections.length !== 1 || !sections[0].classList.contains("layout-content")) return [];
   const tables = sections[0].querySelectorAll("table");
   if (tables.length !== 1 || tables[0].parentElement !== sections[0]) return [];
-  const rows = plainTableRows(tables[0]);
-  return rows ? narrowColumns(rows).map((c) => c + 1) : [];
+  return tableColumns(tables[0], TABLE_FONT[slideFit(html, doc)]);
 }
 
-/// 描画面の地に付ける属性（`data-tnarrow="2 3"`）。狭める列が無ければ付けない。
+/// 描画面の地に付ける属性（`data-tnarrow="2 3"`・中身に合わせるだけなら `data-tnarrow="0"`）。決まった列の幅のままなら付けない。
 export function narrowAttr(cols: number[]): string {
   return cols.length ? ` data-tnarrow="${cols.join(" ")}"` : "";
 }
@@ -622,11 +656,13 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   const spans = rows.map((r) => r.map((cell) => colSpan(cell) ?? 1));
   const n = rows[0].length;
   if (n < 2 || spans[0].some((x) => x !== 1) || spans.some((r) => r.reduce((a, b) => a + b, 0) !== n)) return 0;
-  // 文の短い列を狭めた表（tableNarrow と同じ判定）は、字の大きさの段ごとに列の幅が変わる。
-  const plain = plainTableRows(table);
-  const narrow = plain ? narrowColumns(plain) : [];
+  // 文の短い列を狭めた表・列の幅を中身に合わせた表（tableNarrow と同じ判定）は、字の大きさの段ごとに列の幅が変わる。
+  // 中身に合わせるかもその段の字の大きさで決まる。
   const fixed = tableWidths(rows[0], rows);
-  const widthsAt = (px: number) => (narrow.length ? narrowWidths(rows, narrow, px) : fixed);
+  const widthsAt = (px: number) => {
+    const cols = tableColumns(table, px);
+    return cols.length ? narrowWidths(rows, cols.filter((c) => c > 0).map((c) => c - 1), px) : fixed;
+  };
   if (TABLE_FONT.some((px) => widthsAt(px).some((w) => w <= 0))) return 0;
   /// 行 i の c 番目のセルの文の幅。またいだ列の幅と、その間のセルの左右の余白（16px×2）を足す。
   const cellWidthsAt = (widths: number[]) =>
@@ -753,7 +789,7 @@ let statCtx: CanvasRenderingContext2D | null | undefined;
 /// 数字の幅は書体で 1 割以上違う（入っている書体によっては、太字の数字が 0.7em ほどになる）。字の幅の表だけでは
 /// 見積もりが足りず単位の前で折れたので、測れる環境では測った幅と表の幅の大きい方を取る。見出しの書体はテーマで
 /// 変わるので、ゴシックと明朝の両方で測って大きい方を取る。同じ端末の描画面はどれも同じ書体で描くので、段もそろう。
-function measuredEm(doc: Document, text: string): number | null {
+function measuredEm(doc: Document, text: string, weight: number): number | null {
   if (statCtx === undefined) {
     try {
       statCtx = doc.createElement("canvas").getContext("2d");
@@ -764,22 +800,35 @@ function measuredEm(doc: Document, text: string): number | null {
   if (!statCtx) return null;
   let em = 0;
   for (const stack of [SANS, SERIF]) {
-    statCtx.font = `${STAT_WEIGHT} 100px ${stack}`;
+    statCtx.font = `${weight} 100px ${stack}`;
     em = Math.max(em, statCtx.measureText(text).width / 100);
   }
   return em;
 }
 
 /// 字の並び（空白の連なりは 1 字の空白にしたもの）の幅（em）。
-function statTextEm(text: string, tracking: number, doc: Document): number {
+function statTextEm(text: string, tracking: number, doc: Document, weight = STAT_WEIGHT): number {
   const chars = Array.from(text);
   const table = chars.reduce((em, ch) => em + statCharEm(ch.codePointAt(0) ?? 0), 0);
-  const measured = chars.length ? measuredEm(doc, text) : null;
+  const measured = chars.length ? measuredEm(doc, text, weight) : null;
   return Math.max(table, measured ?? 0) + tracking * chars.length;
 }
 
+/// 数値の字の組み方（字間・単位の大きさと前の間は数値の字の大きさに対する比）。
+/// autospace は、数値の中の和文と英数字の境に描画面が入れる間（text-autospace・1/8em）を見込むか。
+type ValueStyle = { tracking: number; unit: number; unitGap: number; weight: number; autospace?: boolean };
+const STAT_STYLE: ValueStyle = { tracking: STAT_TRACKING, unit: STAT_UNIT, unitGap: STAT_UNIT_GAP, weight: STAT_WEIGHT };
+/// 和文と英数字の境（text-autospace が 1/8em の間を入れる所）の数。
+const AUTOSPACE_EDGE = /[A-Za-z0-9][\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]|[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}][A-Za-z0-9]/gu;
+function autospaceEm(text: string): number {
+  // 境は 1 字ずつ重ねて数える（「1万2」の 2 か所を取りこぼさない）。
+  let n = 0;
+  for (let i = 0; i + 1 < text.length; i++) if (text.slice(i, i + 2).match(AUTOSPACE_EDGE)) n++;
+  return n / 8;
+}
+
 /// 数値（単位を含む）の幅（数値の字の大きさを 1 とした em）。見積もれない中身（改行・字の大きさの指定など）なら null。
-function statEm(value: Element, doc: Document): number | null {
+function statEm(value: Element, doc: Document, style: ValueStyle = STAT_STYLE): number | null {
   const raw = rawText(value);
   // 小さい字（small・sub・sup）は大きさの比を決めにくいので見積もらない。
   if (raw === null || raw.includes("\n") || !plainStyle(value) || value.querySelector("small, sub, sup")) return null;
@@ -795,8 +844,8 @@ function statEm(value: Element, doc: Document): number | null {
   } else if (numText.endsWith(" ") || !numText) {
     unitText = unitText.trimStart();
   }
-  const unitEm = unitText ? STAT_UNIT_GAP + statTextEm(unitText, 0, doc) * STAT_UNIT : 0;
-  return statTextEm(numText, STAT_TRACKING, doc) + unitEm;
+  const unitEm = unitText ? style.unitGap + statTextEm(unitText, 0, doc, style.weight) * style.unit : 0;
+  return statTextEm(numText, style.tracking, doc, style.weight) + (style.autospace ? autospaceEm(numText) : 0) + unitEm;
 }
 
 /// カードの中の幅（px）。本文スライドの本文直下・段組のカードだけ見積もり、ほかの置き場所は null。
@@ -836,6 +885,39 @@ export function statFit(html: string, doc: Document | undefined = globalThis.doc
   return level as StatFit;
 }
 
+/// 横棒の値の字の組み方（design.ts の .hbar-value・.unit と合わせる。単位は 0.6em で、前に単位の 0.08em の間）。
+const HBAR_STYLE: ValueStyle = { tracking: 0, unit: 0.6, unitGap: 0.08 * 0.6, weight: 800, autospace: true };
+/// 横棒の値の幅を取っておく刻み（値の字の大きさに対する em）と、その上限の段（20em。文で書いた長い値も越えない）。
+const HBAR_VALUE_STEP = 0.25;
+const HBAR_VALUE_MAX = 80;
+
+/// 見積もれない横棒の値（改行・字の大きさの指定など）の幅（em）。行ごとに、単位も値の大きさのまま測った一番広い行。
+function hbarLinesEm(value: Element, doc: Document): number {
+  const copy = value.cloneNode(true) as Element;
+  for (const br of Array.from(copy.querySelectorAll("br"))) br.replaceWith("\n");
+  const lines = (copy.textContent ?? "").split("\n").map((t) => t.replace(/\s+/g, " ").trim());
+  return Math.max(0, ...lines.map((t) => statTextEm(t, 0, doc, HBAR_STYLE.weight) + autospaceEm(t)));
+}
+
+/// 横棒の値を棒の端に置くため、棒の右に取っておく幅（値の字の大きさの HBAR_VALUE_STEP em を 1 とした段）。スライドの
+/// 横棒の値のうち一番広いものに合わせる（一番長い棒の値でも、図の右端を越えない）。横棒が無ければ 0（付けない）。
+/// スライドに横棒を 2 つ置いたときも、広い方の値に合わせる（狭い値の横棒は棒が少し短くなるが、どちらも右端を越えない）。
+export function hbarFit(html: string, doc: Document | undefined = globalThis.document): number {
+  if (!doc) return 0;
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  let em = 0;
+  for (const value of Array.from(tpl.content.querySelectorAll(".hbar > .hbar-value"))) {
+    em = Math.max(em, statEm(value, doc, HBAR_STYLE) ?? hbarLinesEm(value, doc));
+  }
+  return em ? Math.min(HBAR_VALUE_MAX, Math.ceil(em / HBAR_VALUE_STEP)) : 0;
+}
+
+/// 描画面の地に付ける属性（`data-hval="13"`）。0 なら付けない。
+export function hbarAttr(fit: number): string {
+  return fit ? ` data-hval="${fit}"` : "";
+}
+
 /// 描画面の地に付ける属性（`data-stat="1"`）。0 段なら付けない。
 export function statAttr(fit: StatFit): string {
   return fit ? ` data-stat="${fit}"` : "";
@@ -859,6 +941,9 @@ export function fitCss(r: string): string {
     .map((cqi, i) => `
 ${r}[data-stat="${i + 1}"] :is(.card, .card-accent) > .stat-value { font-size: min(96px, ${cqi}cqi); }`)
     .join("");
+  // 横棒の値の幅を取っておく段（hbarFit）。
+  const hval = Array.from({ length: HBAR_VALUE_MAX }, (_, i) => `
+${r}[data-hval="${i + 1}"] .hbars { --hbar-reserve: calc(${(i + 1) * HBAR_VALUE_STEP} * var(--hbar-value-size)); }`).join("");
   return ([1, 2] as const)
     .map(
       (level) => `
@@ -879,5 +964,6 @@ ${r}[data-fit="2"] .layout-content > .cols > div > p:not(.small, .footnote), ${r
 ${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > p:not(.small, .footnote),
 ${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > :is(ul, ol):not([class]:not([class=""])) > li { font-size: ${COLS_BODY_NARROW[2]}px; }
 ${r}[data-fit="2"] .layout-content > .cols > div > h3 { font-size: ${COLS_H3[2]}px; }` +
-    stat;
+    stat +
+    hval;
 }
