@@ -19,6 +19,7 @@
 
 import { fitCss, FOOTNOTE_FONT, TABLE_ACCENT_EDGE, TABLE_FILL_CAP } from "./fit";
 import { SANS, SERIF } from "./fonts";
+import { NOBR_CLASS } from "./nobr";
 import themeCatalog from "./themes.json";
 
 /// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
@@ -549,6 +550,8 @@ ${r} a { color: var(--slide-accent); text-decoration: underline; text-underline-
 ${r} strong, ${r} b { font-weight: 700; color: var(--slide-heading); }
 ${r} mark { background: var(--slide-accent-soft); color: inherit; padding: 0 0.15em; border-radius: 4px; }
 ${r} img { max-width: 100%; height: auto; border-radius: 12px; }
+/* 数字の前の 1 字の接頭語（第・約・計など）と数字を行末で分けない（表示用の HTML だけに入る span。nobr.ts）。 */
+${r} .${NOBR_CLASS} { white-space: nowrap; }
 /* ドライブの画像（ブロックとして入れたもの）は縦横比を保ったまま枠に収める（レイアウトの残りの高さまで
    縮み、はみ出さない）。縦に並べるレイアウトの中で横に引き伸ばされないよう、行の頭（中央寄せの
    レイアウトでは中央）に置く。それ以外の画像（文中の画像など）の見た目は変えない。 */
