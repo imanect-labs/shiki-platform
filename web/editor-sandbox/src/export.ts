@@ -24,7 +24,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { slideFit, statFit } from "../../src/lib/slides/fit";
+import { slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
 
 const PX_PER_IN = 96;
 
@@ -616,11 +616,14 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
   const rows: PptxGenJS.TableRow[] = [];
   const rowH: number[] = [];
   let colW: number[] = [];
+  // 列ごとの、折り返さない列（white-space: nowrap）に足す幅の余裕（インチ）。折り返す列は null。
+  let slack: (number | null)[] = [];
   // 表の外へ伸ばしたセルの地（強調行）。表より先に敷いて、表の下に置く。
   const outside: ReturnType<typeof sideShadowRects> = [];
   for (const tr of Array.from(el.rows)) {
     const cells: PptxGenJS.TableCell[] = [];
     const widths: number[] = [];
+    const rowSlack: (number | null)[] = [];
     for (const cell of Array.from(tr.cells)) {
       const cs = getComputedStyle(cell);
       const fill = parseColor(cs.backgroundColor);
@@ -649,15 +652,23 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
           ...paragraphOptions(cell),
         },
       });
-      if (cell.colSpan === 1) widths.push(px2in(cell.getBoundingClientRect().width));
+      if (cell.colSpan === 1) {
+        const w = px2in(cell.getBoundingClientRect().width);
+        widths.push(w);
+        rowSlack.push(cs.whiteSpace === "nowrap" ? Math.min(w * 0.08, px2in(parseFloat(cs.fontSize) || 0)) : null);
+      }
     }
     if (cells.length > 0) {
       rows.push(cells);
       rowH.push(px2in(tr.getBoundingClientRect().height));
-      if (widths.length > colW.length) colW = widths;
+      if (widths.length > colW.length) {
+        colW = widths;
+        slack = rowSlack;
+      }
     }
   }
   if (rows.length === 0) return;
+  colW = nowrapSlack(colW, slack);
   for (const { rect, fill } of outside) {
     ctx.slide.addShape(ctx.pptx.ShapeType.rect, {
       ...box(rect),
@@ -675,6 +686,16 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
     fontFace: ctx.theme.pptxBody,
   });
   ctx.report.tables += 1;
+}
+
+/// 折り返さない列（data-tnarrow で中身の幅に詰めた期限・連絡先の列）は、描画面の幅ちょうどだと PowerPoint の字の幅の違いで
+/// 2 行に折れ、行が書き出した高さを超える。その列に余裕（幅の 8%・1 字まで）を足し、足した分を最も広い折り返す列から引く。
+function nowrapSlack(colW: number[], slack: (number | null)[]): number[] {
+  const add = slack.reduce<number>((a, s) => a + (s ?? 0), 0);
+  if (add === 0) return colW;
+  const wide = colW.reduce((best, w, i) => (slack[i] === null && (best < 0 || w > colW[best]) ? i : best), -1);
+  if (wide < 0 || colW[wide] - add <= colW[wide] / 2) return colW;
+  return colW.map((w, i) => (i === wide ? w - add : w + (slack[i] ?? 0)));
 }
 
 /// object-fit: contain で描かれた画像の実際の矩形（要素の箱の中で縦横比を保って中央に収まる）。
@@ -861,6 +882,32 @@ async function addRasterizedDonut(el: HTMLElement, ctx: Ctx) {
   }
 }
 
+/// 体制図の線だけを画像にする（箱の地・枠と文字は一時的に消し、後で図形・テキストとして写す）。線は箱と行の
+/// 疑似要素で描いているので、要素の木をたどっても図形にならない。箱ごと画像にすると、写した箱と重なった画像が残る。
+async function addRasterizedOrg(el: HTMLElement, ctx: Ctx) {
+  const texts = Array.from(el.querySelectorAll<HTMLElement>(".org-node > *"));
+  const nodes = Array.from(el.querySelectorAll<HTMLElement>(".org-node"));
+  const savedTexts = texts.map((t) => t.style.visibility);
+  // 箱のインラインのスタイルは属性ごと控えて戻す（利用者が付けた地の色は background-color で書かれ、省略形の
+  // background を控えて戻すと消えた）。
+  const savedNodes = nodes.map((n) => n.getAttribute("style"));
+  texts.forEach((t) => (t.style.visibility = "hidden"));
+  nodes.forEach((n) => {
+    n.style.setProperty("background", "transparent", "important");
+    n.style.setProperty("border-color", "transparent", "important");
+  });
+  try {
+    await addRasterized(el, ctx, false);
+  } finally {
+    texts.forEach((t, i) => (t.style.visibility = savedTexts[i] ?? ""));
+    nodes.forEach((n, i) => {
+      const saved = savedNodes[i];
+      if (saved === null || saved === undefined) n.removeAttribute("style");
+      else n.setAttribute("style", saved);
+    });
+  }
+}
+
 /// 要素がキャンバス全面を覆うか（位置と大きさが 1px 以内で一致する）。
 function coversStage(el: HTMLElement, stage: HTMLElement): boolean {
   const a = el.getBoundingClientRect();
@@ -903,8 +950,9 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   }
   // 線・点・輪を疑似要素で描く図は、それだけを画像にし、文字は続けて要素をたどって写す。
   const drawn = el.classList;
-  if (drawn.contains("line-chart") || drawn.contains("donut") || drawn.contains("timeline")) {
+  if (drawn.contains("line-chart") || drawn.contains("donut") || drawn.contains("timeline") || drawn.contains("org")) {
     if (drawn.contains("donut")) await addRasterizedDonut(el, ctx);
+    else if (drawn.contains("org")) await addRasterizedOrg(el, ctx);
     else if (drawn.contains("timeline")) await addRasterizedLines(el, ctx, ".milestone > *");
     else await addRasterizedLines(el, ctx, ".line-value, .line-label");
     await walkChildren(el, ctx);
@@ -1068,6 +1116,10 @@ export async function exportPptx(
       const stat = statFit(html);
       if (stat) stage.setAttribute("data-stat", String(stat));
       else stage.removeAttribute("data-stat");
+      // 文の短い表の列を狭める（閲覧・発表と同じ見積もり）。
+      const narrow = tableNarrow(html).join(" ");
+      if (narrow) stage.setAttribute("data-tnarrow", narrow);
+      else stage.removeAttribute("data-tnarrow");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(
