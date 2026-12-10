@@ -16,6 +16,7 @@ use storage::StorageService;
 use uuid::Uuid;
 
 use crate::slide_templates::{design_guidance, is_known_theme, unknown_classes, THEMES};
+use crate::slide_values::{new_problems, reject_value_units, value_problems};
 
 /// AI の HTML に語彙に無いクラスがあれば差し戻す。語彙に無いクラスには描画の CSS が当たらず、
 /// 作った部品（例 `div.funnel`）が素の文字の縦並びに崩れて、下端からもはみ出す（モデルに組み直させる）。
@@ -232,6 +233,9 @@ impl Tool for SlideEditTool {
             return Err(ToolError::Invalid("ops が空です".into()));
         }
         reject_unknown_classes(input.ops.iter().filter_map(op_html))?;
+        let units = value_problems(input.ops.iter().enumerate().filter_map(|(i, op)| {
+            op_html(op).map(|html| (format!("ops の {} 番目", i + 1), html))
+        }));
         let node = match self
             .storage
             .get_metadata(ctx, input.node_id, trace_id)
@@ -240,6 +244,14 @@ impl Tool for SlideEditTool {
             Ok(node) => node,
             Err(e) => return Ok(denied_outcome(&collab::CollabError::Storage(e))),
         };
+        if !units.is_empty() {
+            // 誤りがあるときだけ編集前のデッキを読み、元から無かった誤りだけを差し戻す。
+            let deck = match self.collab.read_slide_json(ctx, &node).await {
+                Ok(json) => json,
+                Err(e) => return Ok(denied_outcome(&e)),
+            };
+            reject_value_units(new_problems(units, &deck))?;
+        }
         let report = match self
             .collab
             .apply_ai_slide_edit(ctx, &node, &input.ops)
@@ -412,6 +424,13 @@ impl Tool for SaveSlideTool {
             }
         }
         reject_unknown_classes(input.slides.iter().map(|s| s.html.as_str()))?;
+        reject_value_units(value_problems(
+            input
+                .slides
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (format!("slides の {} 枚目", i + 1), s.html.as_str())),
+        ))?;
         // 表示名は .slide を落として持つ（下書きカード/画面のタイトル用）。保存時に付与する。
         let display_name = name.strip_suffix(".slide").unwrap_or(name);
         // 下書き本文もサニタイズする（「サニタイズ済みが正規形」を下書きにも保証・PIT-40）。
@@ -679,6 +698,20 @@ mod tests {
             .await;
         assert!(
             matches!(&err, Err(ToolError::Invalid(m)) if m.contains("funnel, funnel-stage, funnel-label") && m.contains("組み直して")),
+            "{err:?}"
+        );
+        // 単位の無い数値のカードも、保存の前に差し戻す。
+        let err = tool
+            .call(
+                &ctx(),
+                serde_json::json!({ "name": "採用", "slides": [
+                    { "html": "<section class=\"layout-content\"><div class=\"cols\"><div class=\"card\"><p class=\"stat-value\">2時間</p></div></div></section>" }
+                ] }),
+                None,
+            )
+            .await;
+        assert!(
+            matches!(&err, Err(ToolError::Invalid(m)) if m.contains("「2時間」")),
             "{err:?}"
         );
         // 語彙の内側だけなら通る。
