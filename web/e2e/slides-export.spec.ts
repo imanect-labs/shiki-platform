@@ -5297,11 +5297,11 @@ test("万・億と数字の混ざる数（2万9,400件・3億4,560万円）は�
   expect(stored).not.toContain("slide-date");
 });
 
-test("指標の名前と続く数（入力率85%・合計2.4億円）は、閲覧の面で名前の後ろで行を分けず、名前の途中でも分けない（長い名前・前に英字や送りがなの付く語・後ろに漢字の続く数は包まず、狭い表のセルからははみ出さない）", async ({ page }) => {
+test("指標の名前と続く数（入力率85%・合計2.4億円）は、閲覧の面で名前の後ろで行を分けず、名前の途中でも分けない（長い名前・前に英字や送りがなの付く語・後ろに漢字や % の続く数・表のセルの中は包まない）", async ({ page }) => {
   // 実 LLM のデッキの締めの文で「…2026年度末に入力率｜85%」と、名前だけが行末に残った。
   await openDeck(page, "metric-number", [
-    '<section class="layout-content"><h2>来期の目標</h2><div class="cols"><div><h3>目標</h3><p>2026年度末に入力率85%・全体受注率22%を実現し、合計2.4億円の投資で受注件数1,200件を見込みます。丸の内1丁目の拠点は稼働率92.5%に、見積もり額500万円を抑えます。コンバージョン率3.5%とKPI達成率85%は3か月2回の見直しで追います。</p></div><div><h3>体制</h3><p>担当は今のまま置きます。</p></div></div></section>',
-    // 列の多い表の狭いセル（名前と数より狭く、塊の中で折れるしかない）。
+    '<section class="layout-content"><h2>来期の目標</h2><div class="cols"><div><h3>目標</h3><p>2026年度末に入力率85%・全体受注率22%を実現し、合計2.4億円の投資で受注件数1,200件を見込みます。丸の内1丁目の拠点は稼働率92.5%に、見積もり額500万円を抑えます。営業利益は前年比8%減で、試行期間3か月間で検証します。コンバージョン率3.5%とKPI達成率85%は3か月2回の見直しで追います。</p></div><div><h3>体制</h3><p>担当は今のまま置きます。</p></div></div></section>',
+    // 列の多い表の狭いセル（名前と数より狭い）。セルの中では包まない。
     '<section class="layout-content"><h2>指標</h2><table><thead><tr><th>項目</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th><th>F</th><th>G</th><th>H</th><th>I</th><th>J</th><th>K</th></tr></thead><tbody><tr><td>目標</td><td>入力率85%</td><td>全体受注率22%</td><td>受注件数1,200件</td><td>合計2.4億円</td><td>稼働率92.5%</td><td>離職率3.1%</td><td>粗利率30%</td><td>単価1,200円</td><td>人員5名</td><td>在庫回転率12回</td><td>前年800万円</td></tr></tbody></table></section>',
   ]);
   const id = new URL(page.url()).pathname.split("/").pop();
@@ -5309,7 +5309,7 @@ test("指標の名前と続く数（入力率85%・合計2.4億円）は、閲�
     page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
   await expect(thumb(0).locator("section").first()).toBeVisible({ timeout: 20_000 });
   // 名前ごと日付と同じ塊（keep-all）。6 字以上の名前・英字の後ろの名前・送りがなの後ろの名前（見積もり額）・「3か月2回」の
-  // 「月」・後ろに漢字の続く数（丸の内1丁目）は包まない。% の後ろのかなと読点は塊の中で nowrap にする（keep-all では
+  // 「月」・後ろに漢字の続く数（丸の内1丁目）・後ろに % や「か月」の続く数（前年比8%減の「前年比8」）は包まない。% の後ろのかなと読点は塊の中で nowrap にする（keep-all では
   // 「%｜に、」で分かれる）。
   const para = thumb(0).locator(".cols p").first();
   const targets = ["入力率85%", "全体受注率22%", "合計2.4億円", "受注件数1,200件", "稼働率92.5%に、"];
@@ -5368,33 +5368,29 @@ test("指標の名前と続く数（入力率85%・合計2.4億円）は、閲�
   }, targets);
   expect(splits.unwrapped).toBeGreaterThan(0);
   expect(splits.wrapped).toBe(0);
-  // 狭い表のセルの塊は、収まらなければ折れてもセルに収まる（折れたセルがあることも確かめる）。
+  // 表のセルの中は包まない（塊にすると、狭い列で収まらないとき「受注件数1,2｜00件」と数の途中で折れる。包まなければ名前と
+  // 数のあいだで折れる）。名前と数のあいだで折れたセルがあり、数の途中で折れたセルは無い。
   await expect(thumb(1).locator("section").first()).toBeVisible({ timeout: 20_000 });
-  await expect(thumb(1).locator("td .slide-date")).toHaveText([
-    "入力率85%",
-    "全体受注率22%",
-    "受注件数1,200件",
-    "合計2.4億円",
-    "稼働率92.5%",
-    "離職率3.1%",
-    "粗利率30%",
-    "単価1,200円",
-    "人員5名",
-    "在庫回転率12回",
-    "前年800万円",
-  ]);
-  const cells = await thumb(1)
-    .locator("td:has(.slide-date)")
+  await expect(thumb(1).locator("td").nth(2)).toHaveText("全体受注率22%");
+  await expect(thumb(1).locator("td .slide-date, td .slide-nobr")).toHaveCount(0);
+  const cellBreaks = await thumb(1)
+    .locator("td")
     .evaluateAll((cells) =>
-      cells.map((td) => {
-        const right = td.getBoundingClientRect().right - parseFloat(getComputedStyle(td).paddingRight);
-        const span = td.querySelector(".slide-date")!;
-        const tops = new Set([...span.getClientRects()].map((r) => Math.round(r.top)));
-        return { over: Math.max(...[...span.getClientRects()].map((r) => r.right)) - right, lines: tops.size };
+      cells.slice(1).map((td) => {
+        const node = td.firstChild as Text;
+        const tops = [...node.data].map((_, k) => {
+          const range = document.createRange();
+          range.setStart(node, k);
+          range.setEnd(node, k + 1);
+          return Math.round(range.getClientRects()[0].top);
+        });
+        // 行の変わる所の前後の 2 字。
+        const at = tops.findIndex((top, k) => k > 0 && top !== tops[k - 1]);
+        return at < 0 ? "" : node.data.slice(at - 1, at + 1);
       }),
     );
-  expect(cells.some((c) => c.lines > 1)).toBe(true);
-  for (const c of cells) expect(c.over).toBeLessThanOrEqual(1);
+  expect(cellBreaks.some((pair) => /^[^0-9][0-9]$/.test(pair))).toBe(true);
+  for (const pair of cellBreaks) expect(pair, pair).not.toMatch(/^[0-9.,][0-9.,%]$/);
   // 保存した HTML と編集キャンバスには span を入れない（表示用）。
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   await expect(canvas.locator("h2")).toHaveText("来期の目標", { timeout: 20_000 });

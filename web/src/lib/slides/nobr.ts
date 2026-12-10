@@ -75,11 +75,13 @@ const MIXED = String.raw`(?<![0-9０-９.,．，])${MIXED_NUM}[兆億万]?${COUN
 /// ものに限る。長い名前（コンバージョン率）、前に数字・英字が続く名前（第4四半期売上・KPI達成率）、前に送りがなや助詞でない
 /// かなが付く語（見積もり額500万円の「額」・3か月2回の「月」・お客様3名の「客様」）は取らない（塊が長くなって狭い箱で数の
 /// 途中で折れる、または語の途中から塊が始まって「見積もり｜額500万円」と割れる）。数の後ろに漢字・カタカナが続く所（午後3時30分・
-/// 業界第3位・丸の内1丁目・前年比12%増）も取らない（塊が語の途中で終わる。「第3」などは接頭語の規則に任せる）。年から始まる
-/// 日付（期限2027年4月1日）も取らない（日付の規則に任せる。名前まで足すと塊が長すぎる）。
+/// 業界第3位・丸の内1丁目・前年比12%増）、数が % や英字・「〜」・「か月」に続く所（期間4〜9月中・3か月間）も取らない（塊が語や
+/// 数の途中で終わる。「第3」や範囲は接頭語・範囲の規則に任せる）。年から始まる日付（期限2027年4月1日）も取らない（日付の規則に
+/// 任せる。名前まで足すと塊が長すぎる）。表のセル（td・th）の中では取らない（狭い列で塊が収まらないと、`overflow-wrap: anywhere`
+/// で「受注件数1,2｜00件」と数の途中で折れる。包まなければ名前と数のあいだで折れる）。
 const NAME_CHAR = String.raw`[\p{Script=Han}\p{Script=Katakana}ー々〆]`;
 const NAME_BEFORE = String.raw`(?<=^|[\s、。，．,.・：:；;（(「『【［\[〔）)」』】］\]〕／/]|[にはをでとへもやがのら])`;
-const METRIC = String.raw`${NAME_BEFORE}${NAME_CHAR}{1,5}(?!${DATE}|${DIGIT}{1,4}年${DIGIT})(?:${RANGE}|${MIXED}|${NUM}${UNIT}?)(?![0-9０-９:：.．,，]|${NAME_CHAR})`;
+const METRIC = String.raw`${NAME_BEFORE}${NAME_CHAR}{1,5}(?!${DATE}|${DIGIT}{1,4}年${DIGIT})(?:${RANGE}|${MIXED}|${NUM}${UNIT}?)(?![0-9０-９:：.．,，%％〜～A-Za-zＡ-Ｚａ-ｚ]|[かヶカ]月|${NAME_CHAR})`;
 /// かな 1 字と読点・句点（2回にし、・24人とし、）。Chrome は「に」「と」と「し」のあいだを文節の区切りとみなし、行を「し、」で
 /// 始める。前の 1 字・かな・句読点を `nowrap` の塊にして、かな 1 字と句読点だけで行を始めさせない（区切りは前の字の前に移る）。
 /// 前の字が空白・句読点・開き括弧なら包まない（塊にしても行頭のかなは変わらない）。結合文字・絵文字・ZWJ も前の字にしない
@@ -89,10 +91,14 @@ const METRIC = String.raw`${NAME_BEFORE}${NAME_CHAR}{1,5}(?!${DATE}|${DIGIT}{1,4
 const KANA_TAIL = String.raw`\p{Script=Hiragana}[、。，．]`;
 const KANA_PUNCT = String.raw`[^\s、。，．,.(（「『\p{M}\p{Emoji_Modifier}\p{Extended_Pictographic}\u200d]${KANA_TAIL}`;
 const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE}|${MIXED})(?:${KANA_TAIL})?$`, "u");
-const PREFIX_NUMBER = new RegExp(
-  `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN}|(?<metric>${METRIC}))(?:${KANA_TAIL})?|${KANA_PUNCT}`,
-  "gu",
-);
+const prefixNumber = (metric: boolean) =>
+  new RegExp(
+    `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN}${metric ? `|(?<metric>${METRIC})` : ""})(?:${KANA_TAIL})?|${KANA_PUNCT}`,
+    "gu",
+  );
+const PREFIX_NUMBER = prefixNumber(true);
+/// 表のセルの中の文字に掛ける版（指標の名前を取らない）。
+const PREFIX_NUMBER_IN_CELL = prefixNumber(false);
 /// 包む文字があるか（`g` の無い版。`g` 付きで test すると lastIndex が進み、後の matchAll が途中から探す）。HTML 全体に掛けるので、
 /// 指標の名前は前の字を見ずに「漢字・カタカナと数字」で見る（`METRIC` の前の字の条件は、文字ノードの始めを `^` で見るため、
 /// HTML の始めにしか当たらない）。
@@ -117,7 +123,7 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
     if (parent?.namespaceURI !== XHTML) continue;
     if ((parent.localName === "div" || parent.localName === "section") && parent.childElementCount > 0) continue;
     const value = text.data;
-    const matches = [...value.matchAll(PREFIX_NUMBER)];
+    const matches = [...value.matchAll(parent.closest("td, th") ? PREFIX_NUMBER_IN_CELL : PREFIX_NUMBER)];
     if (matches.length === 0) continue;
     const wrap = doc.createElement("span");
     let at = 0;
