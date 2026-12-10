@@ -1753,6 +1753,107 @@ test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残り�
   }
 });
 
+test("横棒の値は棒の端のすぐ右に置き、一番広い値も図の右端を越えない（単位を分けない値・大きくした値・サムネイル・pptx でも）", async ({
+  page,
+}) => {
+  const hbars = (rows: [string, number, string][]) =>
+    '<div class="hbars">' +
+    rows.map(([label, w, value]) => `<div class="hbar"><p class="hbar-label">${label}</p><div class="hbar-fill w-${w}"></div><p class="hbar-value">${value}</p></div>`).join("") +
+    "</div>";
+  // 単位を span で分けない値は、数字と和字の間に描画面が 1/8em の間を入れる。その幅も見込まないと右端を越えた。
+  const plain = hbars([
+    ["評価", 100, "42人"],
+    ["給与", 64, "27人"],
+    ["働き方", 31, "13人"],
+    ["その他", 12, "5人"],
+  ]);
+  await openDeck(page, "slides-hbar-value-end", [
+    `<section class="layout-content"><h2>退職理由の内訳</h2>${plain}<p>横棒の後ろに続く文</p></section>`,
+    `<section class="layout-content"><h2>案ごとの費用</h2>${hbars([
+      ["A 案", 100, '3,450<span class="unit">万円</span>'],
+      ["B 案", 58, '2,010<span class="unit">万円</span>'],
+      ["C 案", 24, '820<span class="unit">万円</span>'],
+    ])}<p class="takeaway">C 案の費用が最も小さい。</p></section>`,
+    // 幅の違う、単位を分けない値（値の幅は 1/4em 刻みで取っておくので、刻みの端数しだいで 1/8em の見込み漏れが隠れる。幅を変えて並べる）。
+    ...["128件", "7台", "1,250人", "36.5点", "9日", "64社"].map(
+      (v) => `<section class="layout-content"><h2>件数</h2>${hbars([["A", 100, v], ["B", 40, "1件"]])}<p>横棒の後ろに続く文</p></section>`,
+    ),
+    // 文のように長い値・改行した値も、右端を越えず、取りすぎもしない。
+    `<section class="layout-content"><h2>伸び</h2>${hbars([["今期", 100, "前年同期比で約 1.25 倍に増加"], ["前期", 30, "約 0.4 倍"]])}<p>横棒の後ろに続く文</p></section>`,
+    `<section class="layout-content"><h2>費用</h2>${hbars([["A", 100, "3,450万円<br>(前年比+5%)"], ["B", 30, "1,000万円<br>(前年比-2%)"]])}<p>横棒の後ろに続く文</p></section>`,
+    // 4 段のカードの中の狭い横棒。
+    `<section class="layout-content"><h2>地域別</h2><div class="cols"><div class="card">${hbars([
+      ["東日本エリア", 100, '12,345<span class="unit">万円</span>'],
+      ["西日本", 60, '7,400<span class="unit">万円</span>'],
+      ["九州", 20, '2,100<span class="unit">万円</span>'],
+    ])}</div><div class="card"><p>y</p></div><div class="card"><p>z</p></div><div class="card"><p>w</p></div></div></section>`,
+    // 書式で値の字だけ大きくした横棒（値に直接 font-size が付く）。
+    `<section class="layout-content"><h2>件数</h2>${hbars([["A", 100, "42人"], ["B", 50, "21人"]]).replace(/class="hbar-value"/g, 'class="hbar-value" style="font-size: 40px"')}<p>横棒の後ろに続く文</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  // 棒の端から値までの間・図の右端から一番右の値の右端までの空き（スライドの px）、棒の幅、値の字の大きさ。
+  const measure = (el: Element) => {
+    const s = el.closest("section")!.getBoundingClientRect();
+    const k = s.width / 1280;
+    const rows = [...el.querySelectorAll(".hbar")].map((row) => {
+      const f = row.querySelector(".hbar-fill")!.getBoundingClientRect();
+      const v = row.querySelector(".hbar-value")!.getBoundingClientRect();
+      return { gap: (v.left - f.right) / k, fill: f.width / k, right: v.right };
+    });
+    return {
+      gaps: rows.map((r) => Math.round(r.gap)),
+      fills: rows.map((r) => r.fill),
+      slack: (el.getBoundingClientRect().right - Math.max(...rows.map((r) => r.right))) / k,
+      size: parseFloat(getComputedStyle(el.querySelector(".hbar-value")!).fontSize),
+    };
+  };
+  // 値は棒の端から 12px、棒の長さの比は w- の比のまま。
+  const checkBars = (m: Awaited<ReturnType<typeof measure>>, widths: number[]) => {
+    expect(m.gaps.every((g) => Math.abs(g - 12) <= 1), JSON.stringify(m.gaps)).toBe(true);
+    expect(m.fills[widths.length - 1]).toBeGreaterThan(0);
+    m.fills.forEach((f, i) => expect(Math.abs(f / m.fills[0] - widths[i] / widths[0])).toBeLessThan(0.01));
+  };
+  const check = (m: Awaited<ReturnType<typeof measure>>, widths: number[]) => {
+    checkBars(m, widths);
+    // 一番広い値（一番長い棒の値）は右端を越えず、右端との間も値の字 1 つ分に収まる（値の幅を多く取りすぎて棒を縮めない）。
+    expect(m.slack, JSON.stringify(m)).toBeGreaterThanOrEqual(-0.5);
+    expect(m.slack, JSON.stringify(m)).toBeLessThanOrEqual(m.size);
+  };
+  await expect(canvas.locator(".hbar")).toHaveCount(4, { timeout: 20_000 });
+  const first = await canvas.locator(".hbars").evaluate(measure);
+  check(first, [100, 64, 31, 12]);
+  expect(first.size).toBe(22);
+  // 一覧のサムネイル（スクリプトの動かない砂箱の描画面）でも同じ。
+  const thumb = (n: number) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  check(await thumb(0).locator(".hbars").evaluate(measure), [100, 64, 31, 12]);
+  for (let n = 2; n < 8; n++) check(await thumb(n).locator(".hbars").evaluate(measure), [100, 40]);
+  check(await thumb(8).locator(".hbars").evaluate(measure), [100, 30]);
+  check(await thumb(9).locator(".hbars").evaluate(measure), [100, 30]);
+  // 4 段のカードのように棒の列が狭くても、棒は消えず、値は棒の端のすぐ右で、長い棒ほど右に来る（右端を越えるのは許す）。
+  checkBars(await thumb(10).locator(".hbars").evaluate(measure), [100, 60, 20]);
+  // 値の字だけ大きくしても、値は棒の端から 12px のまま（棒に重ならない）。
+  checkBars(await thumb(11).locator(".hbars").evaluate(measure), [100, 50]);
+
+  // 本文の最後で値を 28px に大きくした横棒も、大きくした値の幅で取っておく。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".hbar")).toHaveCount(3, { timeout: 20_000 });
+  const large = await canvas.locator(".hbars").evaluate(measure);
+  check(large, [100, 58, 24]);
+  expect(large.size).toBe(28);
+
+  // pptx でも、短い棒の値の文字の箱は棒の端のすぐ右から始まる（右端の列ではない）。
+  const emu = 12192000 / 1280;
+  const left = (xml: string, text: string) => {
+    const sp = [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)].find((m) => m[0].includes(`<a:t>${text}</a:t>`));
+    expect(sp, text).toBeTruthy();
+    return Number(/<a:off x="(\d+)"/.exec(sp![0])![1]) / emu;
+  };
+  const xmls = await exportSlideXmls(page);
+  expect(left(xmls[1], "820")).toBeLessThan(left(xmls[1], "3,450") - 400);
+  expect(left(xmls[0], "5人")).toBeLessThan(left(xmls[0], "42人") - 400);
+});
+
 test("値の列がすべて数値の表は列を等分し、左右分割の本文は小さい字の添え書きがあっても字を大きくする（添え書きは小さいまま）", async ({
   page,
 }) => {

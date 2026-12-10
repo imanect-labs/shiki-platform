@@ -789,7 +789,7 @@ let statCtx: CanvasRenderingContext2D | null | undefined;
 /// 数字の幅は書体で 1 割以上違う（入っている書体によっては、太字の数字が 0.7em ほどになる）。字の幅の表だけでは
 /// 見積もりが足りず単位の前で折れたので、測れる環境では測った幅と表の幅の大きい方を取る。見出しの書体はテーマで
 /// 変わるので、ゴシックと明朝の両方で測って大きい方を取る。同じ端末の描画面はどれも同じ書体で描くので、段もそろう。
-function measuredEm(doc: Document, text: string): number | null {
+function measuredEm(doc: Document, text: string, weight: number): number | null {
   if (statCtx === undefined) {
     try {
       statCtx = doc.createElement("canvas").getContext("2d");
@@ -800,22 +800,35 @@ function measuredEm(doc: Document, text: string): number | null {
   if (!statCtx) return null;
   let em = 0;
   for (const stack of [SANS, SERIF]) {
-    statCtx.font = `${STAT_WEIGHT} 100px ${stack}`;
+    statCtx.font = `${weight} 100px ${stack}`;
     em = Math.max(em, statCtx.measureText(text).width / 100);
   }
   return em;
 }
 
 /// 字の並び（空白の連なりは 1 字の空白にしたもの）の幅（em）。
-function statTextEm(text: string, tracking: number, doc: Document): number {
+function statTextEm(text: string, tracking: number, doc: Document, weight = STAT_WEIGHT): number {
   const chars = Array.from(text);
   const table = chars.reduce((em, ch) => em + statCharEm(ch.codePointAt(0) ?? 0), 0);
-  const measured = chars.length ? measuredEm(doc, text) : null;
+  const measured = chars.length ? measuredEm(doc, text, weight) : null;
   return Math.max(table, measured ?? 0) + tracking * chars.length;
 }
 
+/// 数値の字の組み方（字間・単位の大きさと前の間は数値の字の大きさに対する比）。
+/// autospace は、数値の中の和文と英数字の境に描画面が入れる間（text-autospace・1/8em）を見込むか。
+type ValueStyle = { tracking: number; unit: number; unitGap: number; weight: number; autospace?: boolean };
+const STAT_STYLE: ValueStyle = { tracking: STAT_TRACKING, unit: STAT_UNIT, unitGap: STAT_UNIT_GAP, weight: STAT_WEIGHT };
+/// 和文と英数字の境（text-autospace が 1/8em の間を入れる所）の数。
+const AUTOSPACE_EDGE = /[A-Za-z0-9][\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]|[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}][A-Za-z0-9]/gu;
+function autospaceEm(text: string): number {
+  // 境は 1 字ずつ重ねて数える（「1万2」の 2 か所を取りこぼさない）。
+  let n = 0;
+  for (let i = 0; i + 1 < text.length; i++) if (text.slice(i, i + 2).match(AUTOSPACE_EDGE)) n++;
+  return n / 8;
+}
+
 /// 数値（単位を含む）の幅（数値の字の大きさを 1 とした em）。見積もれない中身（改行・字の大きさの指定など）なら null。
-function statEm(value: Element, doc: Document): number | null {
+function statEm(value: Element, doc: Document, style: ValueStyle = STAT_STYLE): number | null {
   const raw = rawText(value);
   // 小さい字（small・sub・sup）は大きさの比を決めにくいので見積もらない。
   if (raw === null || raw.includes("\n") || !plainStyle(value) || value.querySelector("small, sub, sup")) return null;
@@ -831,8 +844,8 @@ function statEm(value: Element, doc: Document): number | null {
   } else if (numText.endsWith(" ") || !numText) {
     unitText = unitText.trimStart();
   }
-  const unitEm = unitText ? STAT_UNIT_GAP + statTextEm(unitText, 0, doc) * STAT_UNIT : 0;
-  return statTextEm(numText, STAT_TRACKING, doc) + unitEm;
+  const unitEm = unitText ? style.unitGap + statTextEm(unitText, 0, doc, style.weight) * style.unit : 0;
+  return statTextEm(numText, style.tracking, doc, style.weight) + (style.autospace ? autospaceEm(numText) : 0) + unitEm;
 }
 
 /// カードの中の幅（px）。本文スライドの本文直下・段組のカードだけ見積もり、ほかの置き場所は null。
@@ -872,6 +885,39 @@ export function statFit(html: string, doc: Document | undefined = globalThis.doc
   return level as StatFit;
 }
 
+/// 横棒の値の字の組み方（design.ts の .hbar-value・.unit と合わせる。単位は 0.6em で、前に単位の 0.08em の間）。
+const HBAR_STYLE: ValueStyle = { tracking: 0, unit: 0.6, unitGap: 0.08 * 0.6, weight: 800, autospace: true };
+/// 横棒の値の幅を取っておく刻み（値の字の大きさに対する em）と、その上限の段（20em。文で書いた長い値も越えない）。
+const HBAR_VALUE_STEP = 0.25;
+const HBAR_VALUE_MAX = 80;
+
+/// 見積もれない横棒の値（改行・字の大きさの指定など）の幅（em）。行ごとに、単位も値の大きさのまま測った一番広い行。
+function hbarLinesEm(value: Element, doc: Document): number {
+  const copy = value.cloneNode(true) as Element;
+  for (const br of Array.from(copy.querySelectorAll("br"))) br.replaceWith("\n");
+  const lines = (copy.textContent ?? "").split("\n").map((t) => t.replace(/\s+/g, " ").trim());
+  return Math.max(0, ...lines.map((t) => statTextEm(t, 0, doc, HBAR_STYLE.weight) + autospaceEm(t)));
+}
+
+/// 横棒の値を棒の端に置くため、棒の右に取っておく幅（値の字の大きさの HBAR_VALUE_STEP em を 1 とした段）。スライドの
+/// 横棒の値のうち一番広いものに合わせる（一番長い棒の値でも、図の右端を越えない）。横棒が無ければ 0（付けない）。
+/// スライドに横棒を 2 つ置いたときも、広い方の値に合わせる（狭い値の横棒は棒が少し短くなるが、どちらも右端を越えない）。
+export function hbarFit(html: string, doc: Document | undefined = globalThis.document): number {
+  if (!doc) return 0;
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  let em = 0;
+  for (const value of Array.from(tpl.content.querySelectorAll(".hbar > .hbar-value"))) {
+    em = Math.max(em, statEm(value, doc, HBAR_STYLE) ?? hbarLinesEm(value, doc));
+  }
+  return em ? Math.min(HBAR_VALUE_MAX, Math.ceil(em / HBAR_VALUE_STEP)) : 0;
+}
+
+/// 描画面の地に付ける属性（`data-hval="13"`）。0 なら付けない。
+export function hbarAttr(fit: number): string {
+  return fit ? ` data-hval="${fit}"` : "";
+}
+
 /// 描画面の地に付ける属性（`data-stat="1"`）。0 段なら付けない。
 export function statAttr(fit: StatFit): string {
   return fit ? ` data-stat="${fit}"` : "";
@@ -895,6 +941,9 @@ export function fitCss(r: string): string {
     .map((cqi, i) => `
 ${r}[data-stat="${i + 1}"] :is(.card, .card-accent) > .stat-value { font-size: min(96px, ${cqi}cqi); }`)
     .join("");
+  // 横棒の値の幅を取っておく段（hbarFit）。
+  const hval = Array.from({ length: HBAR_VALUE_MAX }, (_, i) => `
+${r}[data-hval="${i + 1}"] .hbars { --hbar-reserve: calc(${(i + 1) * HBAR_VALUE_STEP} * var(--hbar-value-size)); }`).join("");
   return ([1, 2] as const)
     .map(
       (level) => `
@@ -915,5 +964,6 @@ ${r}[data-fit="2"] .layout-content > .cols > div > p:not(.small, .footnote), ${r
 ${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > p:not(.small, .footnote),
 ${r}[data-fit="2"] .layout-content > .cols:has(> :nth-child(3)) > div > :is(ul, ol):not([class]:not([class=""])) > li { font-size: ${COLS_BODY_NARROW[2]}px; }
 ${r}[data-fit="2"] .layout-content > .cols > div > h3 { font-size: ${COLS_H3[2]}px; }` +
-    stat;
+    stat +
+    hval;
 }
