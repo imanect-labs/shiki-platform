@@ -9,6 +9,7 @@
 
   渡し方は deploy/compose/docker-compose.ci.yml（keycloak の build.secrets）。ローカルの
   `docker compose up` はこの設定を使わず、従来どおり Maven Central から取る。
+  イメージには入らない（.dockerignore で context から外し、secret としてビルド中だけ読ませる）。
 -->
 <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"

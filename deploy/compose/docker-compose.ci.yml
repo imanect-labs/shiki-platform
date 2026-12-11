@@ -33,8 +33,10 @@ services:
     # エディタを使う E2E（slides-editor・slides-export・slides-workspace・slide-ai-edit）は skip する。
     volumes:
       - ../../web/editor-sandbox/dist:/opt/shiki/builtin:ro
-  # guid-mapper（deploy/keycloak/Dockerfile）の Maven の取得先を ci/maven-settings.xml のミラーにする。
+  # guid-mapper（deploy/keycloak/Dockerfile）の Maven の取得先を maven-settings.ci.xml のミラーにする。
   # runner から Maven Central へ並列に取りに行くと 429（Too Many Requests）でビルドが落ちるため。
+  # 設定ファイルはビルドの context（deploy/keycloak）の中に置く。外に置くと、compose が使う buildx bake が
+  # 「additional privileges requested: pass "--allow=fs.read=..."」でビルドを断る。
   keycloak:
     build:
       secrets:
@@ -42,4 +44,4 @@ services:
 
 secrets:
   maven_settings:
-    file: ../../ci/maven-settings.xml
+    file: ../keycloak/maven-settings.ci.xml
