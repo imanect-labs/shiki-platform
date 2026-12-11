@@ -1102,6 +1102,10 @@ const MILESTONE_NOW_R = MILESTONE_NOW_DOT / 2 + MILESTONE_HALO;
 /// 線分を、両端の点の縁から離す長さ（px）。
 const MILESTONE_GAP = 7;
 /// 節目の本文（見出し・説明・足された段落）を積む段の数。
+/// 時期の字の大きさの上限を決める、列に 1 行で入れたい「2025年」の幅（em）。
+const MILESTONE_DATE_EM = 3.7;
+/// 時期の字の大きさを列の幅から決めるとき、数える節目の数の上限（年表の節目はこれより少ない前提）。
+const MILESTONE_MAX_COLS = 12;
 const MILESTONE_BODY_ROWS = 6;
 /// 体制図の上下の箱の間（線を引く高さ・px。上の箱が 2 つまでで結論の帯が続かなければ LARGE、リード文もあれば MEDIUM）・
 /// 行の箱どうしの間（px）・線の太さ（px）。
@@ -1389,7 +1393,14 @@ ${r} .timeline {
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
   grid-template-rows: auto var(--timeline-line) repeat(${MILESTONE_BODY_ROWS}, auto);
   margin: 8px 0 24px; align-self: stretch; justify-self: stretch;
+  /* 節目の列の幅（100cqi ÷ 節目の数）で時期の字を下げるための大きさの基準。節目（subgrid）の側には置けない
+     （container-type は独立した整形の文脈を作り、subgrid が外れて節目どうしの段がそろわなくなる）。 */
+  container-type: inline-size; --timeline-n: 1;
 }
+/* 大きさの基準にした年表は中身の幅を 0 と数えるので、中身の幅に縮む所（中央寄せのスライドで図や div に包んだとき）では
+   本文の幅いっぱいに取る（取らないと包みごと幅 0 か注記の幅に潰れた）。 */
+${r} .layout-center > :not(.timeline):has(> .timeline) { align-self: stretch; }
+${Array.from({ length: MILESTONE_MAX_COLS - 1 }, (_, k) => `${r} .timeline:has(> :nth-child(${k + 2} of .milestone)) { --timeline-n: ${k + 2}; }`).join("\n")}
 /* 本文の主役に置いたときは字を大きくし、見出しから離す。続く結論の帯が無ければ、残りの高さの中ほどに置く
    （本文が 1 段の線だけなので、上に寄せると下半分が空く）。節目が 6 つ以上なら列が狭いので字を戻す。
    段組み（cols）の中は狭いので、字を小さくする。 */
@@ -1416,8 +1427,12 @@ ${r} .milestone > * {
   margin: 0; padding: 6px 12px 0; max-width: 100%; font-size: var(--timeline-text); line-height: 1.6; color: var(--slide-muted);
 }
 ${r} .milestone > :nth-child(1 of :not(.milestone-date)) { padding-top: 14px; }
+/* 時期の字は、節目の列に「2025年」（書体により 3.4〜3.5em）が 1 行で入る大きさまでで下げる（色面・段組の中で節目が 4 つ
+   並ぶと列が 90px ほどになり、22px の字では年の途中で折れた）。年・月の後ろでは折れる（nobr.ts）ので、月は次の行に回る。
+   説明の字より小さくはしない（節目が 6 つ以上で列がさらに狭いときは、年の途中で折れるのを許す）。 */
 ${r} .milestone > .milestone-date {
-  grid-row: 1; align-self: end; padding: 0 12px 10px; font-family: var(--slide-font-heading); font-size: var(--timeline-date);
+  grid-row: 1; align-self: end; padding: 0 12px 10px; font-family: var(--slide-font-heading);
+  font-size: max(var(--timeline-text), min(var(--timeline-date), calc((100cqi / var(--timeline-n) - 24px) / ${MILESTONE_DATE_EM})));
   font-weight: 800; line-height: 1.2; color: var(--slide-accent);
 }
 ${r} .milestone > h3 { font-size: var(--timeline-title); font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
