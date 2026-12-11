@@ -118,6 +118,22 @@ const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMB
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 
+/// 数字に続く年・月の後ろで、次も数字の所（2025年｜10月・4月｜1日）。
+const DATE_BREAK = /(?<=[0-9０-９][年月])(?=[0-9０-９])/u;
+
+/// 日付だけの段落の日付の文字を、年・月の後ろに `<wbr>` を挟んで `span` に足す。日付の塊は `keep-all` で年・月・日の
+/// あいだで分けないので、段落の幅より長いと非常用の折り返し（`overflow-wrap: anywhere`）が入る最後の字で折り、
+/// 「2025年1｜0月」「2025年4｜月」と数字の途中や「月」1 字で行が分かれた（狭い年表の時期）。日付だけの段落なら
+/// 年・月の後ろで分けても続きの文と離れないので、そこを先に折れる所にする（収まる幅なら 1 行のまま）。
+/// 文の中の日付には挟まない（行末で「2027年｜4月」と分けず、日付ごと次の行へ送る）。
+function appendBreakingDate(span: HTMLElement, text: string, doc: Document): void {
+  const parts = text.split(DATE_BREAK);
+  for (const [k, part] of parts.entries()) {
+    if (k > 0) span.append(doc.createElement("wbr"));
+    span.append(part);
+  }
+}
+
 /// サニタイズ済みのスライド HTML の文字の中で、接頭語と数字を `span.slide-nobr` で包む。
 export function keepNumberPrefixes(html: string, doc: Document | undefined = globalThis.document): string {
   if (!doc) return html;
@@ -163,15 +179,19 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
       if (kana && (!joint || kana.index >= joint.index + joint[0].length)) {
         inner.push({ at: kana.index, end: m[0].length, className: KANA_CLASS });
       }
+      // 日付だけの段落（年表の時期・表のセル）では、年・月の後ろを塊の中の折れる所にする。
+      const alone = span.className === DATE_CLASS && blocks[i]?.textContent?.trim() === m[0];
+      const put = (s: string) => (alone ? appendBreakingDate(span, s, doc) : span.append(s));
       let from = 0;
       for (const part of inner) {
         const nobr = doc.createElement("span");
         nobr.className = part.className;
         nobr.textContent = m[0].slice(part.at, part.end);
-        span.append(m[0].slice(from, part.at), nobr);
+        put(m[0].slice(from, part.at));
+        span.append(nobr);
         from = part.end;
       }
-      span.append(m[0].slice(from));
+      put(m[0].slice(from));
       wrap.append(span);
       at = start + m[0].length;
     }

@@ -5378,6 +5378,155 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
   await expect(canvas.locator(".slide-nobr")).toHaveCount(0);
 });
 
+test("日付だけの欄（年表の時期・狭い表のセル）は、収まらないとき年・月の後ろで折り、数字の途中や「月」1 字で行を分けない（文の中の日付は分けない）", async ({ page }) => {
+  // 色面の狭い年表で、時期が「2025年1｜0月」「2025年4｜月」と折れていた。
+  const ms = (date: string, title: string, cls = "") =>
+    `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
+  // 済んだ節目・いまの節目・予定の混ざる年表。
+  const dated = `${ms("2025年4月", "試行", "dim")}${ms("2025年10月", "展開", "dim")}${ms("2026年4月", "定着")}${ms("2027年1月末", "完了", "plan")}`;
+  await openDeck(page, "date-alone", [
+    `<section class="layout-split"><div class="panel"><h2>導入の流れ</h2><div class="timeline">${ms("2025年4月", "試行")}${ms("2025年10月", "展開")}${ms("2026年4月", "定着")}${ms("2027年1月末", "完了")}</div></div><div><ul><li>試行で効果を測る</li></ul></div></section>`,
+    `<section class="layout-split"><div class="panel"><h2>導入の流れ</h2><div class="timeline">${ms("2025年4月", "試行")}${ms("2025年10月", "展開")}${ms("2026年4月", "定着")}</div></div><div><ul><li>試行で効果を測る</li></ul></div></section>`,
+    '<section class="layout-content"><h2>日程表</h2><table><thead><tr><th>工程</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th><th>F</th><th>G</th></tr></thead><tbody><tr><td>開始</td><td>2026年10月15日</td><td>2026年11月20日</td><td>2027年1月末</td><td>2月</td><td>3月</td><td>4月</td><td>5月</td></tr></tbody></table></section>',
+    '<section class="layout-content"><h2>日程</h2><div class="cols"><div><h3>開始</h3><p>新しい手順は2026年10月15日の受付分から使います。</p></div><div><h3>訪問</h3><p>主な取引先には2027年2月末までに訪問します。</p></div><div><h3>工事</h3><p>工事は11月20日から始めます。</p></div><div><h3>期限</h3><p>見直しは毎年6月30日に共有します。</p></div></div></section>',
+    `<section class="layout-split"><div class="panel"><h2>導入の流れ</h2><div class="timeline">${ms("12月", "準備")}${ms("2025年10月", "展開")}<div class="milestone"><p class="milestone-date">2026年4月</p><h3>定着</h3><p>全拠点で新しい手順に切り替えて定着を確かめる</p></div>${ms("2027年1月末", "完了")}</div></div><div><ul><li>試行で効果を測る</li></ul></div></section>`,
+    `<section class="layout-center"><h2>沿革</h2><figure><div class="timeline">${ms("2025年4月", "試行")}${ms("2025年10月", "展開")}${ms("2026年4月", "定着")}${ms("2027年1月末", "完了")}</div><figcaption>出典: 社史</figcaption></figure></section>`,
+    `<section class="layout-split"><div class="panel"><h2>導入の流れ</h2><div class="timeline">${dated}</div></div><div><ul><li>試行で効果を測る</li></ul></div></section>`,
+    `<section class="layout-center"><h2>沿革</h2><div class="timeline">${dated}</div></section>`,
+  ]);
+  const thumb = (n: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  /// 日付の塊ごとに、行の始まる字の位置（1 字目を除く）と字。
+  const breaks = (n: number, sel: string) =>
+    thumb(n)
+      .locator(sel)
+      .evaluateAll((spans) =>
+        spans.map((span) => {
+          const chars: { ch: string; top: number }[] = [];
+          const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+            for (let i = 0; i < node.data.length; i++) {
+              const range = document.createRange();
+              range.setStart(node, i);
+              range.setEnd(node, i + 1);
+              chars.push({ ch: node.data[i], top: range.getClientRects()[0].top });
+            }
+          }
+          const text = chars.map((c) => c.ch).join("");
+          const at = chars.flatMap((c, i) => (i > 0 && c.top > chars[i - 1].top + 1 ? [i] : []));
+          return { text, at };
+        }),
+      );
+  /// 行の始まりが、数字に続く年・月の後ろで、かつ数字の前に限られること（「1｜0月」「4｜月」「月｜末」で分けない）。
+  const atDateJoint = (text: string, i: number) => /[0-9][年月]$/.test(text.slice(0, i)) && /^[0-9]/.test(text.slice(i));
+
+  // 年表の時期: 色面に 4 つ・3 つの節目を並べると列が狭く、時期が 1 行に収まらない。どれも年の後ろ（または月と日のあいだ）で
+  // 折れる。4 つでは字を下げて「2025年」を 1 行に収め、3 つ（22px のまま）では「2025年1｜0月」と折れていた所を年の後ろで折る。
+  const sizes: number[] = [];
+  for (const [n, dates] of [
+    [0, ["2025年4月", "2025年10月", "2026年4月", "2027年1月末"]],
+    [1, ["2025年4月", "2025年10月", "2026年4月"]],
+  ] as const) {
+    await expect(thumb(n).locator(".milestone-date .slide-date")).toHaveText([...dates], { timeout: 20_000 });
+    const milestones = await breaks(n, ".milestone-date .slide-date");
+    // 前提: どれも 1 行に収まらない（折れ方を確かめている）。
+    for (const m of milestones) expect(m.at.length, m.text).toBeGreaterThan(0);
+    for (const m of milestones) for (const i of m.at) expect(atDateJoint(m.text, i), `${m.text} @${i}`).toBe(true);
+    sizes.push(await thumb(n).locator(".milestone-date").first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize)));
+  }
+  // 4 つでは字を下げるが、小さくしすぎない。3 つは既定の 22px のまま。
+  expect(sizes[0]).toBeGreaterThanOrEqual(16);
+  expect(sizes[0]).toBeLessThan(22);
+  expect(sizes[1]).toBe(22);
+  // 字を下げても、節目どうしの段（時期の下端・見出しの上端）はそろったまま（時期の行数や説明の長さが節目ごとに違っても）。
+  const rows = await thumb(4)
+    .locator(".milestone")
+    .evaluateAll((els) =>
+      els.map((m) => ({
+        lines: Math.round(m.querySelector(".milestone-date")!.getBoundingClientRect().height),
+        date: m.querySelector(".milestone-date")!.getBoundingClientRect().bottom,
+        title: m.querySelector("h3")!.getBoundingClientRect().top,
+      })),
+    );
+  expect(rows).toHaveLength(4);
+  // 前提: 1 行の時期（12月）と 2 行の時期が混ざる。
+  expect(new Set(rows.map((r) => r.lines)).size).toBeGreaterThan(1);
+  for (const r of rows) {
+    expect(Math.abs(r.date - rows[0].date)).toBeLessThanOrEqual(1);
+    expect(Math.abs(r.title - rows[0].title)).toBeLessThanOrEqual(1);
+  }
+  // 中央寄せのスライドで図に包んだ年表も、本文の幅いっぱいに並べ、時期の字を下げない（包みが注記の幅に縮まない）。
+  const wrapped = await thumb(5)
+    .locator(".timeline")
+    .evaluate((tl) => ({
+      width: tl.getBoundingClientRect().width / (tl.closest("section")!.getBoundingClientRect().width / 1280),
+      date: parseFloat(getComputedStyle(tl.querySelector(".milestone-date")!).fontSize),
+    }));
+  expect(wrapped.width).toBeGreaterThan(900);
+  expect(wrapped.date).toBe(22);
+  // 時期の字を大きな字（太字 18.66px）より下げた色面の年表では、済んだ節目・予定の時期も色面との差 4.5 以上の色にする。
+  // 字を下げない広い年表では、大きな字向けの淡い色のまま。
+  const lum = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+/g)!.slice(0, 3).map((n) => {
+      const v = Number(n) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const dimDates = (n: number) =>
+    thumb(n)
+      .locator(".timeline")
+      .evaluate((tl) => {
+        const probe = tl.appendChild(document.createElement("span"));
+        probe.style.color = "var(--slide-dim-value)";
+        const soft = getComputedStyle(probe).color;
+        probe.remove();
+        const panel = tl.closest(".panel");
+        return {
+          soft,
+          ground: panel ? getComputedStyle(panel).backgroundColor : "",
+          dates: [...tl.querySelectorAll(".milestone:is(.dim, .plan) > .milestone-date")].map((d) => ({
+            size: parseFloat(getComputedStyle(d).fontSize),
+            color: getComputedStyle(d).color,
+          })),
+        };
+      });
+  const narrow = await dimDates(6);
+  expect(narrow.dates).toHaveLength(3);
+  expect(narrow.ground).toMatch(/^rgb\(/);
+  for (const d of narrow.dates) {
+    expect(d.size).toBeLessThan(18.66);
+    expect(contrast(d.color, narrow.ground)).toBeGreaterThanOrEqual(4.5);
+  }
+  const wide = await dimDates(7);
+  for (const d of wide.dates) {
+    expect(d.size).toBe(22);
+    expect(d.color).toBe(wide.soft);
+  }
+  // 表の狭いセルの日付も同じ。セルからははみ出さない。
+  await expect(thumb(2).locator("td .slide-date")).toHaveText(["2026年10月15日", "2026年11月20日", "2027年1月末"]);
+  const cells = await breaks(2, "td .slide-date");
+  expect(cells.some((m) => m.at.length > 0)).toBe(true);
+  for (const m of cells) for (const i of m.at) expect(atDateJoint(m.text, i), `${m.text} @${i}`).toBe(true);
+  const spill = await thumb(2)
+    .locator("td:has(.slide-date)")
+    .evaluateAll((tds) =>
+      tds.map((td) => {
+        const right = td.getBoundingClientRect().right - parseFloat(getComputedStyle(td).paddingRight);
+        return Math.max(...[...td.querySelector(".slide-date")!.getClientRects()].map((r) => r.right)) - right;
+      }),
+    );
+  for (const over of spill) expect(over).toBeLessThanOrEqual(1);
+  // 文の中の日付には折れる所を足さない（行末で「2026年｜10月」と分けず、日付ごと次の行へ送る）。
+  await expect(thumb(3).locator(".slide-date")).toHaveText(["2026年10月15日", "2027年2月末", "11月20日", "毎年6月30日"]);
+  await expect(thumb(3).locator(".slide-date wbr")).toHaveCount(0);
+  for (const m of await breaks(3, ".slide-date")) expect(m.at, m.text).toEqual([]);
+});
+
 test("かな 1 字と句読点（「2回にし、」の「し、」）では、閲覧の面で行を始めない（保存する HTML は変えない）", async ({ page }) => {
   // 実 LLM のデッキで「面接を3回から2回に｜し、面接から…」と、行が「し、」で始まったカード。
   await openDeck(page, "kana-punct", [
