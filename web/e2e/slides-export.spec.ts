@@ -2032,6 +2032,11 @@ test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残り�
       ["九州", 39, '8.3<span class="unit">億円</span>'],
       ["東北", 20, '4.2<span class="unit">億円</span>'],
     ])}</section>`,
+    `<section class="layout-content"><h2>地域別の売上</h2>${hbars([
+      ["関東", 100, '21.4<span class="unit">億円</span>'],
+      ["近畿圏（大阪・京都・兵庫・奈良・滋賀・和歌山）の代理店経由の販売チャネルと直販の合計", 62, '13.3<span class="unit">億円</span>'],
+      ["九州", 39, '8.3<span class="unit">億円</span>'],
+    ])}</section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
@@ -2082,7 +2087,10 @@ test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残り�
   expect(long.content).toBeLessThanOrEqual(long.chart.bottom);
   expect(long.band!.top - long.content).toBeGreaterThanOrEqual(47);
   expect(long.band!.bottom).toBeLessThanOrEqual(720 - 72);
-  expect(Math.min(...long.fills)).toBeGreaterThan(40);
+  // 全行の項目名が折り返すと、余りは項目名が使うので棒は太らないが、広げる対象のまま（値は大きい）で、棒の太さは全行でそろう。
+  expect(long.value).toBe("28px");
+  expect(Math.min(...long.fills)).toBeGreaterThanOrEqual(40);
+  expect(new Set(long.fills).size).toBe(1);
   // 前に文と箇条があり、帯が 2 行で注記もあって残りが無いときは、従来の 40px の棒のまま、行も棒より低くならず、帯は注記に掛からない。
   await filmstrip.nth(3).click();
   await expect(canvas.locator(".footnote")).toBeVisible({ timeout: 20_000 });
@@ -2118,6 +2126,32 @@ test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残り�
   expect(fourLast.rows).toEqual([88, 88, 88, 88]);
   expect(fourLast.fills).toEqual([52, 52, 52, 52]);
   expect(fourLast.chart.bottom - fourLast.chart.top).toBe(4 * 88 + 3 * 24);
+  // 項目名の折り返す行が 1 つだけあっても、その行の棒だけを太くしない（太い棒が強調に見えた）。棒は行の高さの中ほどに置き、
+  // 左端は全行でそろい、値は棒の端の右に置く。
+  await filmstrip.nth(11).click();
+  await expect(canvas.locator(".hbar-label").nth(1)).toContainText("和歌山", { timeout: 20_000 });
+  const wrapped = await measure();
+  expect(wrapped.rows[1]).toBeGreaterThan(wrapped.rows[0] + 20);
+  expect(Math.min(...wrapped.fills)).toBeGreaterThan(40);
+  expect(new Set(wrapped.fills).size).toBe(1);
+  const place = await canvas.locator(".hbars").evaluate((el) =>
+    [...el.querySelectorAll(".hbar")].map((row) => {
+      const r = row.getBoundingClientRect();
+      const f = row.querySelector(".hbar-fill")!.getBoundingClientRect();
+      const v = row.querySelector(".hbar-value")!.getBoundingClientRect();
+      return { left: Math.round(f.left), mid: Math.abs((f.top + f.bottom) / 2 - (r.top + r.bottom) / 2), gap: v.left - f.right };
+    }),
+  );
+  expect(new Set(place.map((p) => p.left)).size).toBe(1);
+  for (const p of place) {
+    expect(p.mid).toBeLessThanOrEqual(1);
+    expect(p.gap).toBeGreaterThan(0);
+  }
+  // 値の字を書式で大きくした行も、その行の棒だけを太くしない。
+  await canvas.locator(".hbar-value").nth(2).evaluate((v) => ((v as HTMLElement).style.fontSize = "44px"));
+  const bigValue = await measure();
+  expect(bigValue.rows[2]).toBeGreaterThan(wrapped.rows[2]);
+  expect(new Set(bigValue.fills).size).toBe(1);
   // 5 行、後ろに本文が続く、2 つ並べた、1 行だけの横棒は、従来どおり 40px の棒と 22px の値。
   for (const [i, n] of [
     [5, 5],
