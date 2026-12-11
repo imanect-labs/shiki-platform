@@ -59,13 +59,21 @@ pub(super) async fn load_images(
             let ContentBlock::FileRef { node_id, name } = block else {
                 continue;
             };
-            if !image_name(name) || !seen.insert(node_id.clone()) {
+            if !image_name(name) {
+                continue;
+            }
+            // UUID でない旧添付（#896 の検証より前に保存された値）は読み込まず、枠も使わない。
+            // 表記の違う同じ UUID は正規形で 1 つにまとめる。
+            let Some(node_id) = super::history::file_ref_node_id(node_id) else {
+                continue;
+            };
+            if !seen.insert(node_id.clone()) {
                 continue;
             }
             if selected.len() >= MAX_IMAGES {
                 out.entry(message.id).or_default().push(Block::Text { text: format!("[画像添付「{name}」は枚数上限のため画像本体を送信していません。新しい{MAX_IMAGES}枚が対象です。]") });
             } else {
-                selected.push((message.id, node_id.as_str(), name.as_str()));
+                selected.push((message.id, node_id, name.as_str()));
             }
         }
     }
@@ -73,7 +81,7 @@ pub(super) async fn load_images(
                         // 最大4件に絞ってから並行読込する。件数・同時実行数・合計メモリを有界に保つ。
     let results =
         futures::future::join_all(selected.into_iter().map(|(id, node_id, name)| async move {
-            (id, load_one(ctx, store, node_id, name).await)
+            (id, load_one(ctx, store, &node_id, name).await)
         }))
         .await;
     for (id, blocks) in results {
@@ -111,12 +119,15 @@ pub(super) fn refresh_checkpoint_images(
     checkpoint: &mut agent_core::Checkpoint,
     history: &[llm_gateway::Message],
 ) {
+    // source_id は UUID として照合する（#896 より前のチェックポイントは投稿時の表記のまま、
+    // 読み直した画像は正規形のため）。UUID でない値は文字列のまま照合する。
+    let key = |id: &str| super::history::file_ref_node_id(id).unwrap_or_else(|| id.to_owned());
     let images: HashMap<_, _> = history
         .iter()
         .flat_map(|m| &m.content)
         .filter_map(|b| {
             if let Block::Image { source_id, .. } = b {
-                Some((source_id.as_str(), b))
+                Some((key(source_id), b))
             } else {
                 None
             }
@@ -124,7 +135,7 @@ pub(super) fn refresh_checkpoint_images(
         .collect();
     for block in checkpoint.messages.iter_mut().flat_map(|m| &mut m.content) {
         if let Block::Image { source_id, .. } = block {
-            *block = images.get(source_id.as_str()).map_or_else(
+            *block = images.get(&key(source_id)).map_or_else(
                 || Block::Text {
                     text: "[以前の画像添付を再読込できません。画像内容は推測しないでください。]"
                         .into(),
