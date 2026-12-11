@@ -967,10 +967,13 @@ ${r} .card-accent > .heading-bar:first-child {
 /* 色面（左右分割の色面・色面のカード・色面のスライド）の上の見出し帯の段は、淡い箱にせず色面のまま細い罫で輪郭を引き、
    帯も色面のカードの先頭の帯と同じく色面のまま罫で分ける（淡い箱にすると、中の字・図が色面の字の色のまま淡い地に溶け、
    帯は色面に溶けた）。目標の線の値の下に敷く地も塗らない。色面のスライドは字の色の変数を色面の字の色に替えていないので、
-   段の中で替える（小見出し・補助の字が暗いまま色面に沈む）。 */
+   段の中で替える（小見出し・補助の字が暗いまま色面に沈む）。段の中に置いた淡いカードは、替えた字の色を受け継がず元に戻す。 */
 ${r} ${headingBoxOnGround} { background: transparent; border-color: var(--slide-hero-faint); --chart-ground: transparent; }
 ${bgOverride ? "" : `${r} ${hero} .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)${onGround} {
   --slide-heading: var(--slide-panel-fg); --slide-fg: var(--slide-panel-fg); --slide-muted: var(--slide-hero-text);
+}
+${r} ${hero} .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)${onGround} .card:where(:not(.card-accent)) {
+  --slide-heading: var(--slide-heading-base); --slide-fg: var(--slide-fg-base); --slide-muted: var(--slide-muted-base);
 }
 `}${r} ${headingBoxOnGround} > .heading-bar {
   background: transparent; color: var(--slide-panel-fg); border-bottom: 1px solid var(--slide-hero-faint);

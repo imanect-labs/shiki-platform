@@ -1130,7 +1130,7 @@ test("色面（左右分割の色面・色面のスライド・色面のカー�
     // 色面のスライドの段（帯を p で書く形）の小見出し・補助の字・目標の線のある縦棒の値。
     '<section class="layout-center"><h2>色面のスライド</h2><div class="cols"><div><p class="heading-bar">売上</p><h4>補足</h4><p class="muted">注記</p>' +
       '<div class="chart"><p class="chart-target h-50">目標</p><div class="chart-col"><p class="chart-value">8</p><div class="chart-bar h-80"></div><p class="chart-label">今年</p></div></div></div>' +
-      '<div><p class="heading-bar">費用</p><p>手順を見直す。</p></div></div></section>',
+      '<div><p class="heading-bar">費用</p><p>手順を見直す。</p><div class="card"><h3>内訳</h3><p>カードの文</p><p class="muted">カードの注記</p></div></div></div></section>',
   ]);
   const thumb = (n: number) => page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
   const lum = (rgb: string) => {
@@ -1196,6 +1196,15 @@ test("色面（左右分割の色面・色面のスライド・色面のカー�
     expect(g).toMatch(/^rgb\(/);
     for (const [sel, color] of hero.texts) expect(contrast(color, g), `#5 ${sel}`).toBeGreaterThanOrEqual(4.5);
   }
+  // 色面のスライドの段の中に置いた淡いカード: 段で替えた字の色を受け継がず、淡い地の上の本文の色で読める。
+  const inner = await thumb(5)
+    .locator(".cols > div:has(> .heading-bar) .card")
+    .evaluate((c) => ({
+      ground: getComputedStyle(c).backgroundColor,
+      texts: ["h3", "p:not([class])", ".muted"].map((sel) => [sel, getComputedStyle(c.querySelector(sel)!).color]),
+    }));
+  expect(inner.ground).toMatch(/^rgb\(/);
+  for (const [sel, color] of inner.texts) expect(contrast(color, inner.ground), `#5 card ${sel}`).toBeGreaterThanOrEqual(4.5);
   // 淡いカードの中・白い地: 従来どおり淡い箱に色面の色の帯。
   for (const n of [3, 4]) {
     const m = await read(n);
