@@ -1,0 +1,182 @@
+/// 数字の前に付く接頭語（第 4 四半期・約 2.4 億円・計 5 件・全 4 地域・毎 10 日・各 3 名・同 3.0% 増・対 2 社・年 800 万円・
+/// 毎月 120 件・週 2 回）と続く数字、括弧で囲んだ番号の並び（(1)(2)）、年月日の日付（2027 年 4 月 1 日・3 月 31 日・
+/// 2027 年 1 月末）、「〜」でつないだ数の範囲（2027 年 4〜9 月・10〜20%・4 月〜9 月）、万・億と数字の混ざる数（2 万 9,400 件）、
+/// 指標の名前と続く数（入力率 85%・合計 2.4 億円）を行末で分けない。かな 1 字と
+/// 句読点（2 回にし、）だけで行を始めさせない。
+///
+/// 本文の折り返しは文節の区切り（`word-break: auto-phrase`）に任せているが、Chrome は漢字・かなと数字のあいだを常に
+/// 区切れるとみなし、「〜が第｜4四半期へ」「合計で約｜2.4億円」と接頭語だけを行末に残す。日付も「2027年4月｜1日」
+/// 「3月｜31日」「2027年｜1月末」と年・月・日のあいだで分ける。単語結合子（U+2060）を挟むと
+/// 区切りは止まるが、和文と数字のあいだの空き（`text-autospace`）も消え、ほかの数字と字間がそろわなくなる。そこで
+/// 接頭語と数字を `white-space: nowrap` の span（`NOBR_CLASS`）で包む。
+///
+/// 1 つの文字ノードは、包んだ後もクラスの無い span 1 つに収める（親から見た子の数を変えない。flex や grid の容器の
+/// 直下の文字を「第4」と続きの 2 つのアイテムに分けると、あいだに gap が入る）。div・section の直下で要素と並ぶ文字は
+/// 包まない（span が要素の子になり、`.card > :last-child` のような子の順を見る規則の当たり方が変わる）。SVG の中の文字は折り返さないうえ、
+/// span を置くとパーサが SVG を閉じてしまうので包まない。
+///
+/// 閲覧・発表・サムネイル・印刷の表示用の HTML にだけ入れ、保存する HTML には入れない（編集キャンバスは GrapesJS の
+/// 部品として保存されてしまうので入れない）。
+export const NOBR_CLASS = "slide-nobr";
+/// 日付・数の範囲・万と数字の混ざる数・指標の名前と続く数を包む span のクラス。日付は 11 字までと長く、`white-space: nowrap` では狭い表のセルからはみ出して隣の
+/// セルに重なるので、`word-break: keep-all` で塊の中の区切りだけを止める（収まらない幅では `overflow-wrap: anywhere` で
+/// 折れる）。
+export const DATE_CLASS = "slide-date";
+/// かな 1 字と句読点の塊（2回にし、）の span のクラス。`NOBR_CLASS` と同じく `white-space: nowrap` で組む（クラスを分けるのは、
+/// 文の終わりの「す。」など、ほとんどの文に入るため）。
+export const KANA_CLASS = "slide-kana";
+
+/// 「第」はいつも接頭語。ほかの字は熟語の後ろの字にもなる（合計・契約・安全・反対・共同・各々）ので、前が漢字でないとき
+/// だけ接頭語とみなす（「合計2.4億円」の「計2.4」を包むと、「合｜計2.4億円」と熟語の途中で割れる）。
+/// 期間の語（年 800 万円・年間・月額・毎月 120 件・週 2 回）も、前が漢字・数字・空白・「か月」の「か」などでないときだけ
+/// 接頭語とみなす（「前年800」「2026年4月」「3か月2回」の「年」「月」は熟語や日付の一部）。前の字は同じ文字ノードの中しか
+/// 見ないので、「<b>2026</b>年4月」のように数字を別の要素に入れた日付は包む（「第」「約」なども同じ）。
+const PERIOD = "年間|月間|年額|月額|日額|年率|毎年|毎月|毎週|毎日|年|月|週";
+const PREFIX_WORD = String.raw`(?:第|(?<![\p{Script=Han}々〆])[約計全毎各同対]|(?<![\p{Script=Han}々〆0-9０-９\sかカヶケヵ])(?:${PERIOD}))`;
+const PREFIX = String.raw`${PREFIX_WORD}[0-9０-９]`;
+/// 括弧で囲んだ番号の並び（対策(1)(2)の予算）。番号と番号のあいだで行が分かれ、「(1)」だけが行末に残った。3 つまでにする
+/// （4 つ以上を 1 つの塊にすると、狭い表のセルや箱からはみ出す）。
+const NUMBER_RUN = String.raw`(?<![)）])(?:[(（][0-9０-９]{1,2}[)）]){2,3}(?![(（][0-9０-９])`;
+/// 年月日の日付。年と月（2027年4月）、月と日（4月1日・3月31日・1月末）の組を 1 つの塊にする。年だけ・月だけは包まない
+/// （「2027年」「4月」は Chrome も途中で分けない）。前に数字が続く所は日付とみなさない（「12345年4月」）。
+/// 接頭語が付いた日付（毎年4月1日・同4月1日）は、接頭語ごと 1 つの日付の塊にする（接頭語の規則が先に「毎年4」だけを取り、
+/// 「月｜1日」と分かれた）。
+const DIGIT = "[0-9０-９]";
+const DATE = String.raw`(?<!${DIGIT})(?:${DIGIT}{1,4}年${DIGIT}{1,2}月(?:${DIGIT}{1,2}日|末)?|${DIGIT}{1,2}月(?:${DIGIT}{1,2}日|末))`;
+/// 「〜」「～」でつないだ短い数の範囲（2027年4〜9月・10〜20%・1.5〜2.0億円・500万〜1,000万円・4月〜9月）。Chrome は「〜」の
+/// 後ろで（「2027年4〜｜9月」）、全角の「～」では前で（「10｜～20%」）行を分け、`keep-all` でもこの区切りは止まらない。そこで
+/// 範囲を日付と同じ塊（keep-all）にし、記号の前の 1 字・記号・後ろの数の 1 字目だけを `nowrap` の span に入れる（後ろの数
+/// まるごとを nowrap にすると、桁の多い数が狭い表のセルからはみ出した）。
+/// 右側が年を持つ範囲や日まである範囲（2027年4月〜2028年3月・4月〜9月30日）は包まない（塊が長くなり、収まらない幅で
+/// 日付や数の途中で折れた。こうした範囲は記号の後ろで分かれても読める）。右側の後ろに数字や「:」が続く所（9:00〜17:00）、
+/// 片側だけの範囲（4月〜）も包まない。月末まである範囲（4月〜9月末）は「末」まで塊にする（「月」で切ると、日付として
+/// 包んでいた「9月末」が「月｜末」で分かれうる）。
+const NUM = String.raw`${DIGIT}+(?:[,，]${DIGIT}{3})*(?:[.．]${DIGIT}+)?`;
+const TILDE = "[〜～]";
+/// 万・億・兆と数字が混ざる数（2万9,400件・3億4,560万円・1,234万5,678円・1億2千万円）。Chrome は「万」と後ろの数字のあいだで
+/// 行を分け（「2万｜9,400件」）、1 つの数が 2 行に割れる。日付と同じ塊（keep-all）にする。「万」の後ろに数字が続くときだけ取る
+/// （「2万件」は分かれない）。後ろに数字・桁区切り・小数点が続く崩れた数（2万9,4000件）は取らない。範囲の両側にもなる
+/// （2万9,400〜3万件・1万2,000〜1万5,000円）。
+const PLACE = String.raw`(?:${DIGIT}{1,3}[,，]${DIGIT}{3}|${DIGIT}{1,4})(?:[.．]${DIGIT}+)?千?`;
+const MIXED_NUM = String.raw`(?:${DIGIT}{1,3}[,，]${DIGIT}{3}|${DIGIT}{1,4})(?:[兆億万]${PLACE})+(?![0-9０-９,，.．])`;
+const NUM_OR_MIXED = `(?:${MIXED_NUM}|${NUM})`;
+/// 数の後ろの単位は、よく使う助数詞・単位に限る（漢字をどれでも取ると「第4〜5四半期」の「四」まで取り、語の途中で塊が切れる）。
+const COUNTER = "[円件名人社台回個本枚点倍行]";
+const UNIT = `(?:[万億兆]${COUNTER}?|${COUNTER}|[代割]|時間|か月|ヶ月|カ月|月末|[年月日週時分秒%％])`;
+const UNIT_START = "[万億兆円件名人社台回個本枚点倍行代割時かヶカ年月日週分秒%％]";
+const NOT_AFTER = "(?![0-9０-９:：])";
+const RANGE = String.raw`(?<![0-9０-９.,．，:：])(?:${DIGIT}{1,4}年)?${NUM_OR_MIXED}${UNIT}?${TILDE}${NUM_OR_MIXED}(?:${UNIT}|(?!${UNIT_START}))${NOT_AFTER}`;
+const RANGE_JOINT = new RegExp(`.${TILDE}${DIGIT}`, "u");
+const MIXED = String.raw`(?<![0-9０-９.,．，])${MIXED_NUM}[兆億万]?${COUNTER}?`;
+/// 指標の名前と続く数（入力率85%・全体受注率22%・合計2.4億円・受注件数1,200件）。Chrome は名前の最後の字と数字のあいだを
+/// 区切れるとみなし、「入力率｜85%」と名前だけを行末に残す。最後の字と数字だけを nowrap で包むと、包んだ所の前で「入力｜率85%」と
+/// 熟語の途中で割れるので、名前ごと日付と同じ塊（keep-all）にする（区切りは名前の前の助詞・読点の後ろに移る）。
+/// 名前は漢字・カタカナの 5 字までで、前が文の始め・空白・句読点・括弧・助詞（に・は・を・で・と・へ・も・や・が・の・ら）の
+/// ものに限る。長い名前（コンバージョン率）、前に数字・英字が続く名前（第4四半期売上・KPI達成率）、前に送りがなや助詞でない
+/// かなが付く語（見積もり額500万円の「額」・3か月2回の「月」・お客様3名の「客様」）は取らない（塊が長くなって狭い箱で数の
+/// 途中で折れる、または語の途中から塊が始まって「見積もり｜額500万円」と割れる）。数の後ろに漢字・カタカナが続く所（午後3時30分・
+/// 業界第3位・丸の内1丁目・前年比12%増）、数が % や英字・「〜」・「か月」に続く所（期間4〜9月中・3か月間）も取らない（塊が語や
+/// 数の途中で終わる。「第3」は接頭語の規則に任せる。範囲は終わりまで取れれば名前ごと塊にする（期間4〜9月の））。年から始まる日付（期限2027年4月1日）も取らない（日付の規則に
+/// 任せる。名前まで足すと塊が長すぎる）。表のセル（td・th）の中では取らない（狭い列で塊が収まらないと、`overflow-wrap: anywhere`
+/// で「受注件数1,2｜00件」と数の途中で折れる。包まなければ名前と数のあいだで折れる）。
+/// 文字ノードの始めは、同じ段落の前の文字ノードの最後の字で見る（「<b>コンバージョン</b>率3.5%」の「率」は文の始めではない）。
+const NAME_CHAR = String.raw`[\p{Script=Han}\p{Script=Katakana}ー々〆]`;
+const NAME_BEFORE_CHAR = String.raw`[\s、。，．,.・：:；;（(「『【［\[〔）)」』】］\]〕／/にはをでとへもやがのら]`;
+/// 前の文字ノードの最後の字が、名前の前に来てよい字か。
+const ENDS_BEFORE_NAME = new RegExp(`${NAME_BEFORE_CHAR}$`, "u");
+const metric = (atStart: boolean) =>
+  String.raw`(?<=${atStart ? "^|" : ""}${NAME_BEFORE_CHAR})${NAME_CHAR}{1,5}(?!${DATE}|${DIGIT}{1,4}年${DIGIT})(?:${RANGE}|${MIXED}|${NUM}${UNIT}?)(?![0-9０-９:：.．,，%％〜～A-Za-zＡ-Ｚａ-ｚ]|[かヶカ]月|${NAME_CHAR})`;
+const METRIC = metric(true);
+/// かな 1 字と読点・句点（2回にし、・24人とし、）。Chrome は「に」「と」と「し」のあいだを文節の区切りとみなし、行を「し、」で
+/// 始める。前の 1 字・かな・句読点を `nowrap` の塊にして、かな 1 字と句読点だけで行を始めさせない（区切りは前の字の前に移る）。
+/// 前の字が空白・句読点・開き括弧なら包まない（塊にしても行頭のかなは変わらない）。結合文字・絵文字・ZWJ も前の字にしない
+/// （1 つの字の途中で span が始まる）。接頭語・番号の並び・日付・範囲の塊の後ろに続くかな 1 字と句読点（第1に、・2027年1月末に、）
+/// は、その塊に含める（前の字が先に塊に取られ、「第1｜に、」と分かれた）。指標の名前の塊（keep-all）では、かなの前が % や数字
+/// （受注率85%に、）だと keep-all でもあいだで行が分かれるので、前の 1 字とかな・句読点を塊の中で `KANA_CLASS` の span に入れる。
+const KANA_TAIL = String.raw`\p{Script=Hiragana}[、。，．]`;
+const KANA_PUNCT = String.raw`[^\s、。，．,.(（「『\p{M}\p{Emoji_Modifier}\p{Extended_Pictographic}\u200d]${KANA_TAIL}`;
+const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE}|${MIXED})(?:${KANA_TAIL})?$`, "u");
+const prefixNumber = (name: string) =>
+  new RegExp(
+    `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN}${name ? `|(?<metric>${name})` : ""})(?:${KANA_TAIL})?|${KANA_PUNCT}`,
+    "gu",
+  );
+const PREFIX_NUMBER = prefixNumber(METRIC);
+/// 前の文字ノードが名前の前に来てよい字で終わらない文字ノードに掛ける版（文字ノードの始めの名前を取らない）。
+const PREFIX_NUMBER_AFTER_WORD = prefixNumber(metric(false));
+/// 表のセルの中の文字に掛ける版（指標の名前を取らない）。
+const PREFIX_NUMBER_IN_CELL = prefixNumber("");
+/// 段落にあたる要素（前の文字ノードを同じ文の続きとみなす範囲）。
+const BLOCK = "p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, dt, dd, figcaption, div, section";
+/// 包む文字があるか（`g` の無い版。`g` 付きで test すると lastIndex が進み、後の matchAll が途中から探す）。HTML 全体に掛けるので、
+/// 指標の名前は前の字を見ずに「漢字・カタカナと数字」で見る（`METRIC` の前の字の条件は、文字ノードの始めを `^` で見るため、
+/// HTML の始めにしか当たらない）。
+const KANA_ONLY = new RegExp(`^${KANA_PUNCT}$`, "u");
+/// 指標の塊の終わりの、和字でない 1 字（% や数字）とかな・句読点（受注率85%に、）。
+const METRIC_KANA = new RegExp(`[^\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー々〆]${KANA_TAIL}$`, "u");
+const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMBER_RUN}|${NAME_CHAR}${DIGIT}|${KANA_PUNCT}`, "u");
+
+const XHTML = "http://www.w3.org/1999/xhtml";
+
+/// サニタイズ済みのスライド HTML の文字の中で、接頭語と数字を `span.slide-nobr` で包む。
+export function keepNumberPrefixes(html: string, doc: Document | undefined = globalThis.document): string {
+  if (!doc) return html;
+  if (!HAS_PREFIX_NUMBER.test(html)) return html;
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  const walker = doc.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push(node as Text);
+  // 包む前の文字と段落（包んだ文字ノードは置き換わって木から外れるので、前の文字ノードの字と段落はここから読む）。
+  const values = texts.map((node) => node.data);
+  const blocks = texts.map((node) => node.parentElement?.closest(BLOCK) ?? null);
+  for (const [i, text] of texts.entries()) {
+    const parent = text.parentElement;
+    if (parent?.namespaceURI !== XHTML) continue;
+    if ((parent.localName === "div" || parent.localName === "section") && parent.childElementCount > 0) continue;
+    const value = values[i];
+    const afterWord =
+      i > 0 && blocks[i - 1] === blocks[i] && values[i - 1] !== "" && !ENDS_BEFORE_NAME.test(values[i - 1]);
+    const pattern = parent.closest("td, th")
+      ? PREFIX_NUMBER_IN_CELL
+      : afterWord
+        ? PREFIX_NUMBER_AFTER_WORD
+        : PREFIX_NUMBER;
+    const matches = [...value.matchAll(pattern)];
+    if (matches.length === 0) continue;
+    const wrap = doc.createElement("span");
+    let at = 0;
+    for (const m of matches) {
+      const start = m.index ?? 0;
+      if (start > at) wrap.append(value.slice(at, start));
+      const span = doc.createElement("span");
+      span.className = KANA_ONLY.test(m[0])
+        ? KANA_CLASS
+        : m.groups?.metric || KEEP_ALL.test(m[0])
+          ? DATE_CLASS
+          : NOBR_CLASS;
+      // 塊の中で nowrap にする所（範囲の記号の前後・指標の塊の終わりのかなと句読点）。重なる所は前のものだけを使う。
+      const inner: { at: number; end: number; className: string }[] = [];
+      const joint = span.className === DATE_CLASS ? RANGE_JOINT.exec(m[0]) : null;
+      if (joint) inner.push({ at: joint.index, end: joint.index + joint[0].length, className: NOBR_CLASS });
+      const kana = m.groups?.metric ? METRIC_KANA.exec(m[0]) : null;
+      if (kana && (!joint || kana.index >= joint.index + joint[0].length)) {
+        inner.push({ at: kana.index, end: m[0].length, className: KANA_CLASS });
+      }
+      let from = 0;
+      for (const part of inner) {
+        const nobr = doc.createElement("span");
+        nobr.className = part.className;
+        nobr.textContent = m[0].slice(part.at, part.end);
+        span.append(m[0].slice(from, part.at), nobr);
+        from = part.end;
+      }
+      span.append(m[0].slice(from));
+      wrap.append(span);
+      at = start + m[0].length;
+    }
+    if (at < value.length) wrap.append(value.slice(at));
+    text.replaceWith(wrap);
+  }
+  return tpl.innerHTML;
+}
