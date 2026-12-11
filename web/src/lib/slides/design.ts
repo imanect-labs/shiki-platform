@@ -1131,6 +1131,8 @@ const MILESTONE_GAP = 7;
 const MILESTONE_DATE_EM = 3.9;
 /// 時期の字の大きさを列の幅から決めるとき、数える節目の数の上限（年表の節目はこれより少ない前提）。
 const MILESTONE_MAX_COLS = 12;
+/// 太字が大きな字（コントラスト 3 で足りる）とみなされる下限（14pt = 18.66px）。
+const LARGE_BOLD_PX = 18.66;
 /// 節目の本文（見出し・説明・足された段落）を積む段の数。
 const MILESTONE_BODY_ROWS = 6;
 /// 体制図の上下の箱の間（線を引く高さ・px。上の箱が 2 つまでで結論の帯が続かなければ LARGE、リード文もあれば MEDIUM）・
@@ -1488,6 +1490,14 @@ ${r} .milestone.dim::after { background: var(--slide-dim); }
 ${r} .milestone.dim > .milestone-date { color: var(--timeline-dim-date, var(--slide-dim-value, var(--slide-muted))); }
 ${r} .milestone.plan::after { background: transparent; border: 3px solid var(--slide-dim); }
 ${r} .milestone.plan > .milestone-date { color: var(--timeline-dim-date, var(--slide-dim-value, var(--slide-muted))); }
+/* 列が狭く時期の字が大きな字（太字 18.66px）より下がる年表では、済んだ節目・予定の時期も小さな字の弱めの色にする
+   （--slide-dim-value は色面の上で大きな字向けの淡い色で、小さな字では差が 4.5 に届かない）。節目の数ごとに、
+   字が下がり始める年表の幅を求めて切り替える。 */
+${Array.from({ length: MILESTONE_MAX_COLS }, (_, i) => {
+  const k = i + 1;
+  const width = Math.round(k * (LARGE_BOLD_PX * MILESTONE_DATE_EM + 24));
+  return `@container (width < ${width}px) { ${r} :where(.timeline:has(> :nth-child(${k} of .milestone)):not(:has(> :nth-child(${k + 1} of .milestone)))) > .milestone { --timeline-dim-date: var(--slide-muted); } }`;
+}).join("\n")}
 /* これからの予定だけのタイムライン（いまの節目も済んだ節目も無い）は、予定どうしを比べても強弱が無いので、時期を差し色に、
    点を差し色の輪に、線を実線にする（時期も点も線も灰色・破線になり、図全体が淡く沈んでいた）。 */
 ${r} .timeline:not(:has(> .milestone:not(.plan))) > .milestone > .milestone-date { color: var(--slide-accent); }

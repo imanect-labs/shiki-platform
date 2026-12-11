@@ -5249,8 +5249,10 @@ test("数字の前の 1 字の接頭語（第・約など）は、閲覧の面�
 
 test("日付だけの欄（年表の時期・狭い表のセル）は、収まらないとき年・月の後ろで折り、数字の途中や「月」1 字で行を分けない（文の中の日付は分けない）", async ({ page }) => {
   // 色面の狭い年表で、時期が「2025年1｜0月」「2025年4｜月」と折れていた。
-  const ms = (date: string, title: string) =>
-    `<div class="milestone"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
+  const ms = (date: string, title: string, cls = "") =>
+    `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
+  // 済んだ節目・いまの節目・予定の混ざる年表。
+  const dated = `${ms("2025年4月", "試行", "dim")}${ms("2025年10月", "展開", "dim")}${ms("2026年4月", "定着")}${ms("2027年1月末", "完了", "plan")}`;
   await openDeck(page, "date-alone", [
     `<section class="layout-split"><div class="panel"><h2>導入の流れ</h2><div class="timeline">${ms("2025年4月", "試行")}${ms("2025年10月", "展開")}${ms("2026年4月", "定着")}${ms("2027年1月末", "完了")}</div></div><div><ul><li>試行で効果を測る</li></ul></div></section>`,
     `<section class="layout-split"><div class="panel"><h2>導入の流れ</h2><div class="timeline">${ms("2025年4月", "試行")}${ms("2025年10月", "展開")}${ms("2026年4月", "定着")}</div></div><div><ul><li>試行で効果を測る</li></ul></div></section>`,
@@ -5258,6 +5260,8 @@ test("日付だけの欄（年表の時期・狭い表のセル）は、収ま�
     '<section class="layout-content"><h2>日程</h2><div class="cols"><div><h3>開始</h3><p>新しい手順は2026年10月15日の受付分から使います。</p></div><div><h3>訪問</h3><p>主な取引先には2027年2月末までに訪問します。</p></div><div><h3>工事</h3><p>工事は11月20日から始めます。</p></div><div><h3>期限</h3><p>見直しは毎年6月30日に共有します。</p></div></div></section>',
     `<section class="layout-split"><div class="panel"><h2>導入の流れ</h2><div class="timeline">${ms("12月", "準備")}${ms("2025年10月", "展開")}<div class="milestone"><p class="milestone-date">2026年4月</p><h3>定着</h3><p>全拠点で新しい手順に切り替えて定着を確かめる</p></div>${ms("2027年1月末", "完了")}</div></div><div><ul><li>試行で効果を測る</li></ul></div></section>`,
     `<section class="layout-center"><h2>沿革</h2><figure><div class="timeline">${ms("2025年4月", "試行")}${ms("2025年10月", "展開")}${ms("2026年4月", "定着")}${ms("2027年1月末", "完了")}</div><figcaption>出典: 社史</figcaption></figure></section>`,
+    `<section class="layout-split"><div class="panel"><h2>導入の流れ</h2><div class="timeline">${dated}</div></div><div><ul><li>試行で効果を測る</li></ul></div></section>`,
+    `<section class="layout-center"><h2>沿革</h2><div class="timeline">${dated}</div></section>`,
   ]);
   const thumb = (n: number) =>
     page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
@@ -5329,6 +5333,49 @@ test("日付だけの欄（年表の時期・狭い表のセル）は、収ま�
     }));
   expect(wrapped.width).toBeGreaterThan(900);
   expect(wrapped.date).toBe(22);
+  // 時期の字を大きな字（太字 18.66px）より下げた色面の年表では、済んだ節目・予定の時期も色面との差 4.5 以上の色にする。
+  // 字を下げない広い年表では、大きな字向けの淡い色のまま。
+  const lum = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+/g)!.slice(0, 3).map((n) => {
+      const v = Number(n) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const dimDates = (n: number) =>
+    thumb(n)
+      .locator(".timeline")
+      .evaluate((tl) => {
+        const probe = tl.appendChild(document.createElement("span"));
+        probe.style.color = "var(--slide-dim-value)";
+        const soft = getComputedStyle(probe).color;
+        probe.remove();
+        const panel = tl.closest(".panel");
+        return {
+          soft,
+          ground: panel ? getComputedStyle(panel).backgroundColor : "",
+          dates: [...tl.querySelectorAll(".milestone:is(.dim, .plan) > .milestone-date")].map((d) => ({
+            size: parseFloat(getComputedStyle(d).fontSize),
+            color: getComputedStyle(d).color,
+          })),
+        };
+      });
+  const narrow = await dimDates(6);
+  expect(narrow.dates).toHaveLength(3);
+  expect(narrow.ground).toMatch(/^rgb\(/);
+  for (const d of narrow.dates) {
+    expect(d.size).toBeLessThan(18.66);
+    expect(contrast(d.color, narrow.ground)).toBeGreaterThanOrEqual(4.5);
+  }
+  const wide = await dimDates(7);
+  for (const d of wide.dates) {
+    expect(d.size).toBe(22);
+    expect(d.color).toBe(wide.soft);
+  }
   // 表の狭いセルの日付も同じ。セルからははみ出さない。
   await expect(thumb(2).locator("td .slide-date")).toHaveText(["2026年10月15日", "2026年11月20日", "2027年1月末"]);
   const cells = await breaks(2, "td .slide-date");
