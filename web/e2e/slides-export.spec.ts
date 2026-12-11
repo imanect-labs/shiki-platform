@@ -1115,6 +1115,107 @@ test("色面の中の淡いカードに置いた図（縦棒・折れ線・横�
   expect(direct.value).toBe(direct.fg);
 });
 
+test("色面（左右分割の色面・色面のスライド・色面のカード）の上の見出し帯の段は淡い箱にせず、中の字・図を色面の字の色のまま読める色で描く（淡い地の上では淡い箱のまま）", async ({ page }) => {
+  // 色面の見出し帯の段が淡い箱になり、中の字・横棒が色面の字の色（白）のまま淡い地に溶け、帯は色面に溶けていた。
+  const hbars =
+    '<div class="hbars"><div class="hbar"><p class="hbar-label">東</p><div class="hbar-fill w-80"></div><p class="hbar-value">8.2<span class="unit">億</span></p></div>' +
+    '<div class="hbar dim"><p class="hbar-label">西</p><div class="hbar-fill w-50"></div><p class="hbar-value">5.1<span class="unit">億</span></p></div></div>';
+  const box = (t: string, body: string) => `<div><div class="heading-bar">${t}</div>${body}</div>`;
+  await openDeck(page, "panel-heading-box", [
+    `<section class="layout-split"><div class="panel"><h2>色面</h2><div class="cols">${box("地域別", `${hbars}<p>本文の文</p>`)}</div></div><div><ul><li>本文</li></ul></div></section>`,
+    `<section class="layout-center"><h2>色面のスライド</h2><div class="cols">${box("現状", "<p>受付に時間がかかる。</p>")}${box("打ち手", "<p>手順を見直す。</p>")}</div></section>`,
+    `<section class="layout-content"><h2>色面のカード</h2><div class="card-accent"><h3>色面</h3><div class="cols">${box("現状", "<p>受付に時間がかかる。</p>")}${box("打ち手", "<p>手順を見直す。</p>")}</div></div></section>`,
+    `<section class="layout-split"><div class="panel"><h2>淡いカード</h2><div class="card"><div class="cols">${box("地域別", hbars)}</div></div></div><div><ul><li>本文</li></ul></div></section>`,
+    `<section class="layout-content"><h2>白い地</h2><div class="cols">${box("現状", "<p>受付に時間がかかる。</p>")}${box("打ち手", "<p>手順を見直す。</p>")}</div></section>`,
+    // 色面のスライドの段（帯を p で書く形）の小見出し・補助の字・目標の線のある縦棒の値。
+    '<section class="layout-center"><h2>色面のスライド</h2><div class="cols"><div><p class="heading-bar">売上</p><h4>補足</h4><p class="muted">注記</p>' +
+      '<div class="chart"><p class="chart-target h-50">目標</p><div class="chart-col"><p class="chart-value">8</p><div class="chart-bar h-80"></div><p class="chart-label">今年</p></div></div></div>' +
+      '<div><p class="heading-bar">費用</p><p>手順を見直す。</p><div class="card"><h3>内訳</h3><p>カードの文</p><p class="muted">カードの注記</p></div></div></div></section>',
+  ]);
+  const thumb = (n: number) => page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  const lum = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+/g)!.slice(0, 3).map((n) => {
+      const v = Number(n) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  /// 見出し帯の段の地・帯の地と字・段の中の文と（あれば）横棒の色を、段の外の地（色面・色面のカード・淡いカード）と並べて読む。
+  const read = (n: number) =>
+    thumb(n)
+      .locator(".cols > div:has(> .heading-bar)")
+      .first()
+      .evaluate((b) => {
+        const outer = b.closest(".card, .card-accent, .panel, section")!;
+        const bar = b.querySelector(".heading-bar")!;
+        const fill = b.querySelector(".hbar:not(.dim) > .hbar-fill");
+        return {
+          outer: getComputedStyle(outer).backgroundColor,
+          heading: getComputedStyle(outer.querySelector("h2, h3") ?? outer).color,
+          box: getComputedStyle(b).backgroundColor,
+          bar: [getComputedStyle(bar).backgroundColor, getComputedStyle(bar).color],
+          text: getComputedStyle(b.querySelector("p:not([class])") ?? b.querySelector(".hbar-label")!).color,
+          fill: fill && getComputedStyle(fill).backgroundColor,
+        };
+      });
+  await expect(thumb(4).locator(".heading-bar").first()).toBeVisible({ timeout: 20_000 });
+  const transparent = "rgba(0, 0, 0, 0)";
+  // 色面の上: 段も帯も地を塗らず、帯の字は色面の見出しと同じ色、中の文・横棒は色面の上で読める色。
+  for (const n of [0, 1, 2]) {
+    const m = await read(n);
+    expect(m.box, `#${n} box`).toBe(transparent);
+    expect(m.bar[0], `#${n} bar`).toBe(transparent);
+    expect(m.bar[1], `#${n} bar text`).toBe(m.heading);
+    if (m.outer !== transparent) expect(contrast(m.text, m.outer), `#${n} text`).toBeGreaterThanOrEqual(4.5);
+  }
+  const panel = await read(0);
+  expect(panel.fill).toBe(panel.heading);
+  // 色面のスライドの段の中: 小見出し・補助の字・帯の字は色面の色との差 4.5 以上、目標の線の値の下は塗らない。
+  const hero = await thumb(5)
+    .locator(".cols > div:has(> .heading-bar)")
+    .first()
+    .evaluate((b) => {
+      const probe = b.appendChild(document.createElement("span"));
+      probe.style.backgroundColor = "var(--slide-panel)";
+      const grounds = [getComputedStyle(probe).backgroundColor];
+      probe.remove();
+      return {
+        grounds,
+        box: getComputedStyle(b).backgroundColor,
+        texts: ["h4", ".muted", ".heading-bar"].map((sel) => [sel, getComputedStyle(b.querySelector(sel)!).color]),
+        value: getComputedStyle(b.querySelector(".chart-value")!).backgroundColor,
+      };
+    });
+  expect(hero.box).toBe(transparent);
+  expect(hero.value).toBe(transparent);
+  for (const g of hero.grounds) {
+    expect(g).toMatch(/^rgb\(/);
+    for (const [sel, color] of hero.texts) expect(contrast(color, g), `#5 ${sel}`).toBeGreaterThanOrEqual(4.5);
+  }
+  // 色面のスライドの段の中に置いた淡いカード: 段で替えた字の色を受け継がず、淡い地の上の本文の色で読める。
+  const inner = await thumb(5)
+    .locator(".cols > div:has(> .heading-bar) .card")
+    .evaluate((c) => ({
+      ground: getComputedStyle(c).backgroundColor,
+      texts: ["h3", "p:not([class])", ".muted"].map((sel) => [sel, getComputedStyle(c.querySelector(sel)!).color]),
+    }));
+  expect(inner.ground).toMatch(/^rgb\(/);
+  for (const [sel, color] of inner.texts) expect(contrast(color, inner.ground), `#5 card ${sel}`).toBeGreaterThanOrEqual(4.5);
+  // 淡いカードの中・白い地: 従来どおり淡い箱に色面の色の帯。
+  for (const n of [3, 4]) {
+    const m = await read(n);
+    expect(m.box, `#${n} box`).toMatch(/^rgb\(/);
+    expect(m.bar[0], `#${n} bar`).toMatch(/^rgb\(/);
+    expect(contrast(m.bar[1], m.bar[0]), `#${n} bar text`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(m.text, m.box), `#${n} text`).toBeGreaterThanOrEqual(4.5);
+    if (m.fill) expect(contrast(m.fill, m.box), `#${n} fill`).toBeGreaterThanOrEqual(3);
+  }
+});
+
 test("手順の段の文は段組の箱の文と同じ本文の色にし（補助色にしない）、pptx にも同じ色で写る", async ({ page }) => {
   const step = (n: number, text: string) =>
     `<div class="step"><p class="step-num">${n}</p><div><h3>段階${n}</h3><p>${text}</p></div></div>`;
