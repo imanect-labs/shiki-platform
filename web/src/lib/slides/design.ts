@@ -19,7 +19,7 @@
 
 import { CHART_BAR_MAX, COLS_CHART_MIN, COLS_CHART_STEP, fitCss, FOOTNOTE_FONT, TABLE_ACCENT_EDGE, TABLE_FILL_CAP } from "./fit";
 import { SANS, SERIF } from "./fonts";
-import { DATE_CLASS, KANA_CLASS, NOBR_CLASS } from "./nobr";
+import { DATE_CLASS, KANA_CLASS, NOBR_CLASS, WORD_CLASS } from "./nobr";
 import themeCatalog from "./themes.json";
 
 /// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
@@ -598,9 +598,10 @@ ${r} img { max-width: 100%; height: auto; border-radius: 12px; }
 /* 数字の前の 1 字の接頭語（第・約・計など）と数字を行末で分けない。かな 1 字と句読点（2回にし、の「し、」）で行を始めない
    （表示用の HTML だけに入る span。nobr.ts）。 */
 ${r} .${NOBR_CLASS}, ${r} .${KANA_CLASS} { white-space: nowrap; }
-/* 年月日の日付は、年・月・日のあいだで行を分けない。日付は長いので nowrap にはせず、塊の中の区切りだけを止める
+/* 年月日の日付は、年・月・日のあいだで行を分けない。漢字の語（部門・方法）も語の中で行を分けない（Chrome の文節の区切りが
+   「部｜門間」と語の途中に切れ目を置いた）。日付は長いので nowrap にはせず、塊の中の区切りだけを止める
    （狭い表のセルでは overflow-wrap: anywhere で折れ、隣のセルに重ならない）。 */
-${r} .${DATE_CLASS} { word-break: keep-all; }
+${r} :is(.${DATE_CLASS}, .${WORD_CLASS}) { word-break: keep-all; }
 /* ドライブの画像（ブロックとして入れたもの）は縦横比を保ったまま枠に収める（レイアウトの残りの高さまで
    縮み、はみ出さない）。縦に並べるレイアウトの中で横に引き伸ばされないよう、行の頭（中央寄せの
    レイアウトでは中央）に置く。それ以外の画像（文中の画像など）の見た目は変えない。 */
