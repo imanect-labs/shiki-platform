@@ -5852,7 +5852,7 @@ test("かな 1 字と句読点（「2回にし、」の「し、」）では、�
 test("漢字の語（方法・方式・部門）は、閲覧の面で語の途中で行を分けない（数字・英字の隣の語は包まず、保存する HTML は変えない）", async ({ page }) => {
   // 実 LLM のデッキで「設置方｜法を」「移行方｜式と」「営業部｜門から」と、Chrome の文節の区切りが語の途中で行を分けた段組の文。
   await openDeck(page, "kanji-word", [
-    '<section class="layout-content"><h2>推進体制</h2><div class="cols"><div><h3>現場</h3><p>展開前に代表設備で取付け可否と設置方法を確認し、個別対応の範囲を定めます。</p></div><div><h3>移行</h3><p>データ量が多く、移行や照合に時間を要する可能性があります。移行チームを中心に移行方式と確認方法を検討します。</p></div><div><h3>体制</h3><p>12月はテスト担当が不足する懸念がある。営業部門から4名を2カ月確保し、テストを進める。</p></div><div><h3>見込み</h3><p>うち50%のWeb移行と2026年度の見込みを示します。</p></div></div></section>',
+    '<section class="layout-content"><h2>推進体制</h2><div class="cols"><div><h3>現場</h3><p>展開前に代表設備で取付け可否と設置方法を確認し、個別対応の範囲を定めます。</p></div><div><h3>移行</h3><p>データ量が多く、移行や照合に時間を要する可能性があります。移行チームを中心に移行方式と確認方法を検討します。</p></div><div><h3>体制</h3><p>12月はテスト担当が不足する懸念がある。営業部門から4名を2カ月確保し、テストを進める。</p></div><div><h3>見込み</h3><p>営業部門の2026<b>年度</b>の計画と、<b>Web</b>移行の方針を示します。</p></div></div></section>',
   ]);
   const id = new URL(page.url()).pathname.split("/").pop();
   const thumb = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').first();
@@ -5860,8 +5860,9 @@ test("漢字の語（方法・方式・部門）は、閲覧の面で語の途�
   // 2〜4 字の漢字の語を包む。文字は保存した文と同じ。
   await expect(thumb.locator(".cols p").first().locator(".slide-word")).toHaveText(["展開", "代表", "設備", "可否", "設置", "方法", "個別", "対応", "範囲"]);
   await expect(thumb.locator(".cols p").first()).toHaveText("展開前に代表設備で取付け可否と設置方法を確認し、個別対応の範囲を定めます。");
-  // 数字・英字に続く語は包まない（keep-all が「Web移行」「2026年度」を 1 つの語とみなし、収まらない幅で語の中で折れる）。
-  await expect(thumb.locator(".cols p").nth(3).locator(".slide-word")).toHaveCount(0);
+  // 数字・英字に続く語は、要素で分かれていても包まない（keep-all が「Web移行」「2026年度」を 1 つの語とみなし、収まらない
+  // 幅で語の中で折れる）。前の語を包んだ後も、隣の字を同じ段落の字として見る。
+  await expect(thumb.locator(".cols p").nth(3).locator(".slide-word")).toHaveText(["営業", "部門", "方針"]);
   // 箱の幅を 120〜400px で 2px ずつ変え、行が包んだ語の中で分かれないことを確かめる（語の途中で分けるのは新しい
   // Chrome の文節の区切りで、E2E の Chromium では包まない文でも起きないため、ここでは包んで悪くならないことを見る）。
   const splits = await thumb.locator(".cols p").evaluateAll((ps: HTMLElement[]) => {

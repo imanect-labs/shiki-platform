@@ -153,17 +153,19 @@ function keepKanjiWords(root: DocumentFragment, doc: Document): void {
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const texts: Text[] = [];
   for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push(node as Text);
+  // 文字ノードの段落（包んだ文字ノードは DOM から外れ、後の文字ノードの隣を見るときに段落が取れなくなるので、先に取る）。
+  const blocks = texts.map((node) => node.parentElement?.closest(BLOCK) ?? null);
   for (const [i, text] of texts.entries()) {
     const parent = text.parentElement;
     if (parent?.namespaceURI !== XHTML || !HAS_KANJI_PAIR.test(text.data) || parent.closest(KEPT)) continue;
     if (parent.localName === "div" || parent.localName === "section") continue;
-    const block = parent.closest(BLOCK);
+    const block = blocks[i];
     if ((block?.textContent ?? "").trim().length <= 4) continue;
     // 文字ノードの端の語は、同じ段落の前後の文字ノードの字を隣とみなす（「<b>2026</b>年度」）。
     const data = text.data;
-    const near = (node: Text | undefined) => (node && node.parentElement?.closest(BLOCK) === block ? node.data : "");
-    const before = (k: number) => (k > 0 ? data[k - 1] : near(texts[i - 1]).slice(-1));
-    const after = (k: number) => (k < data.length ? data[k] : (near(texts[i + 1])[0] ?? ""));
+    const near = (j: number) => (blocks[j] === block ? (texts[j]?.data ?? "") : "");
+    const before = (k: number) => (k > 0 ? data[k - 1] : near(i - 1).slice(-1));
+    const after = (k: number) => (k < data.length ? data[k] : (near(i + 1)[0] ?? ""));
     const words = [...seg.segment(data)].filter(
       (w) =>
         KANJI_WORD.test(w.segment) &&
