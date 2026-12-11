@@ -1656,8 +1656,8 @@ test("本文が短い箇条だけのスライドは箇条の字を上げ（3 項
     canvas.locator("section > ul").evaluate((ul) => {
       const s = ul.closest("section")!.getBoundingClientRect();
       const k = s.height / 720;
-      const band = ul.ownerDocument.querySelector(".takeaway");
-      const note = ul.ownerDocument.querySelector(".footnote");
+      const band = ul.closest("section")!.querySelector(":scope > .takeaway");
+      const note = ul.closest("section")!.querySelector(":scope > .footnote");
       const items = ul.querySelectorAll("li");
       return {
         size: getComputedStyle(items[0]).fontSize,
@@ -1713,11 +1713,13 @@ test("本文が短い箇条だけのスライドは箇条の字を上げ（3 項
   expect(kanaLook.gap).toBeGreaterThanOrEqual(47);
   expect(kanaLook.noteGap).toBeGreaterThan(0);
   // 帯が無く字を上げても、箇条の下端は注記に届かない。
+  // 6 枚目と箇条・注記が同じなので、帯の無い 7 枚目に切り替わったことを 1 つのセレクタで待ち、注記は箇条と同じ section から取る。
   await filmstrip.nth(6).click();
-  await expect(canvas.locator("section > .footnote")).toBeVisible({ timeout: 20_000 });
-  const clear = await canvas.locator("section > ul").evaluate((ul) => {
-    const k = ul.closest("section")!.getBoundingClientRect().height / 720;
-    const note = ul.ownerDocument.querySelector(".footnote")!.getBoundingClientRect();
+  await expect(canvas.locator("section:not(:has(> .takeaway)) > .footnote")).toBeVisible({ timeout: 20_000 });
+  const clear = await canvas.locator("section:not(:has(> .takeaway)) > ul").evaluate((ul) => {
+    const section = ul.closest("section")!;
+    const k = section.getBoundingClientRect().height / 720;
+    const note = section.querySelector(":scope > .footnote")!.getBoundingClientRect();
     return (note.top - ul.getBoundingClientRect().bottom) / k;
   });
   expect(clear).toBeGreaterThanOrEqual(8);
