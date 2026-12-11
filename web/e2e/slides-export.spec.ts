@@ -984,6 +984,137 @@ test("色面の上の小さな淡い字（年表の文・値の単位・リー�
   await expect(plainSlide.locator(".hbar.dim .hbar-value .unit")).toHaveCSS("color", "rgb(220, 38, 38)", { timeout: 20_000 });
 });
 
+test("色面の中の淡いカードに置いた図（縦棒・折れ線・横棒・構成比・年表・体制図）は、色面の字の色でなく淡い地の上の色で描く（色面に直に置いた図は色面の字の色のまま）", async ({ page }) => {
+  // 色面の淡いカードの中のグラフが、色面の字の色（白）の棒・字でカードの淡い地に溶けていた。
+  const chart =
+    '<div class="chart"><div class="chart-col dim"><p class="chart-value">42<span class="unit">万</span></p><div class="chart-bar h-60"></div><p class="chart-label">前年</p></div>' +
+    '<div class="chart-col"><p class="chart-value">70<span class="unit">万</span></p><div class="chart-bar h-100"></div><p class="chart-label">今年</p></div></div>';
+  const lcol = (v: string, h: number, l: string, dim = true) =>
+    `<div class="line-col${dim ? " dim" : ""}"><p class="line-value">${v}<span class="unit">万</span></p><div class="line-dot h-${h}"></div><p class="line-label">${l}</p></div>`;
+  const line = `<div class="line-chart">${lcol("120", 25, "1期")}${lcol("260", 55, "2期")}${lcol("470", 100, "3期", false)}</div>`;
+  const hbars =
+    '<div class="hbars"><div class="hbar"><p class="hbar-label">東</p><div class="hbar-fill w-80"></div><p class="hbar-value">8.2<span class="unit">億</span></p></div>' +
+    '<div class="hbar dim"><p class="hbar-label">西</p><div class="hbar-fill w-50"></div><p class="hbar-value">5.1<span class="unit">億</span></p></div></div>';
+  const ditem = (label: string, p: number, at: number, dim = false) =>
+    `<div class="donut-item${dim ? " dim" : ""}"><div class="donut-slice${at ? ` at-${at}` : ""} p-${p}"></div><p class="donut-label">${label}</p><p class="donut-value">${p}<span class="unit">%</span></p></div>`;
+  const donut = `<div class="donut">${ditem("店舗", 55, 0)}${ditem("通販", 30, 55, true)}${ditem("その他", 15, 85, true)}</div>`;
+  const ms = (d: string, t: string, cls = "") => `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${d}</p><h3>${t}</h3></div>`;
+  const timeline = `<div class="timeline">${ms("4月", "試行", "dim")}${ms("7月", "展開")}${ms("10月", "定着", "plan")}</div>`;
+  const node = (t: string, x: string) => `<div class="org-node"><h3>${t}</h3><p>${x}</p></div>`;
+  const org = `<div class="org">${node("PM", "情報システム部")}<div class="org-row">${node("業務", "各部署")}${node("移行", "データ")}</div></div>`;
+  const card = (fig: string) => `<div class="card"><h3>推移</h3>${fig}</div>`;
+  const split = (fig: string) => `<section class="layout-split"><div class="panel"><h2>色面</h2>${fig}</div><div><ul><li>本文</li></ul></div></section>`;
+  await openDeck(page, "panel-light-card", [
+    split(card(chart)),
+    split(card(line)),
+    split(card(hbars)),
+    split(card(donut)),
+    split(card(timeline)),
+    split(card(org)),
+    `<section class="layout-center"><h2>色面のスライド</h2>${card(chart)}</section>`,
+    `<section class="layout-content"><h2>色面のカード</h2><div class="card-accent"><h3>色面</h3>${card(hbars)}</div></section>`,
+    split(chart),
+    // 色面のカードの中の淡いカードの見出し帯・手順の番号・太字・表の値の太字。
+    '<section class="layout-content"><h2>色面のカード</h2><div class="card-accent"><h3>色面</h3><div class="card"><div class="heading-bar">手順</div>' +
+      '<div class="steps"><div class="step"><p class="step-num">1</p><div><h3>測る</h3><p>記録を<strong>集める</strong>。</p></div></div></div>' +
+      '<table><tbody><tr><td>費用</td><td><strong>40</strong></td></tr></tbody></table></div></div></section>',
+    // 色面の淡いカードの表の値の太字は差し色のまま。
+    split('<div class="card"><table><tbody><tr><td>費用</td><td><strong>40</strong></td></tr></tbody></table></div>'),
+    // 淡いカードの中にさらに置いた色面のカードの図は、色面の字の色で描く。
+    `<section class="layout-content"><h2>入れ子</h2><div class="card"><h3>外</h3><div class="card-accent"><h3>色面</h3>${hbars}</div></div></section>`,
+  ]);
+  const thumb = (n: number) => page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  const lum = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+/g)!.slice(0, 3).map((n) => {
+      const v = Number(n) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  /// 図の中の字（color）と塗り（background-color、::after は点）を、カードの地と並べて読む。
+  const read = (n: number, texts: string[], fills: string[]) =>
+    thumb(n)
+      .locator(".card:not(.card-accent)")
+      .evaluate(
+        (c, [texts, fills]) => {
+          const pick = (sel: string) => {
+            const [s, pseudo] = sel.split("::");
+            const el = c.querySelector(s);
+            if (!el) throw new Error(`no ${s}`);
+            return getComputedStyle(el, pseudo ? `::${pseudo}` : null);
+          };
+          return {
+            ground: getComputedStyle(c).backgroundColor,
+            texts: texts.map((s) => [s, pick(s).color]),
+            fills: fills.map((s) => [s, pick(s).backgroundColor]),
+          };
+        },
+        [texts, fills] as const,
+      );
+  const cases: [number, string[], string[]][] = [
+    [0, [".chart-col:not(.dim) > .chart-value", ".chart-label"], [".chart-col:not(.dim) > .chart-bar"]],
+    [1, [".line-col:not(.dim) > .line-value", ".line-label"], [".line-col:not(.dim) > .line-dot::after"]],
+    [2, [".hbar:not(.dim) > .hbar-value", ".hbar-label"], [".hbar:not(.dim) > .hbar-fill"]],
+    [3, [".donut-label", ".donut-item:not(.dim) > .donut-value"], []],
+    [4, [".milestone:not(.dim, .plan) > .milestone-date", ".milestone > h3"], [".milestone:not(.dim, .plan)::after"]],
+    [5, [".org-row .org-node h3", ".org-row .org-node p"], [".org > .org-node:nth-child(1 of .org-node)"]],
+    [6, [".chart-col:not(.dim) > .chart-value"], [".chart-col:not(.dim) > .chart-bar"]],
+    [7, ["h3", ".hbar:not(.dim) > .hbar-value", ".hbar-label"], [".hbar:not(.dim) > .hbar-fill"]],
+    [9, [".step h3", "p > strong"], [".heading-bar", ".step-num"]],
+  ];
+  await expect(thumb(8).locator(".chart")).toBeVisible({ timeout: 20_000 });
+  for (const [n, texts, fills] of cases) {
+    const m = await read(n, texts, fills);
+    // 字は淡い地との差 4.5 以上、棒・点・先頭の箱は 3 以上（色面の字の色の白では 1.1 ほどだった）。
+    for (const [sel, color] of m.texts) expect(contrast(color, m.ground), `#${n} ${sel}`).toBeGreaterThanOrEqual(4.5);
+    for (const [sel, color] of m.fills) expect(contrast(color, m.ground), `#${n} ${sel}`).toBeGreaterThanOrEqual(3);
+    // 透き通った塗りは差の計算で黒と読んでしまうので、不透明であることも確かめる。
+    for (const [sel, color] of m.fills) expect(color, `#${n} ${sel}`).toMatch(/^rgb\(/);
+  }
+  // 見出し帯の字は帯の地と、表の値の太字は差し色のまま。
+  for (const n of [9, 10]) {
+    const t = await thumb(n)
+      .locator(".card:not(.card-accent)")
+      .evaluate((c) => {
+        const probe = c.appendChild(document.createElement("span"));
+        probe.style.color = "var(--slide-accent)";
+        const accent = getComputedStyle(probe).color;
+        probe.remove();
+        const bar = c.querySelector(".heading-bar");
+        return {
+          accent,
+          strong: getComputedStyle(c.querySelector("td strong")!).color,
+          bar: bar && [getComputedStyle(bar).color, getComputedStyle(bar).backgroundColor],
+        };
+      });
+    expect(t.strong, `#${n} td strong`).toBe(t.accent);
+    if (t.bar) expect(contrast(t.bar[0], t.bar[1]), `#${n} heading-bar`).toBeGreaterThanOrEqual(4.5);
+  }
+  const nested = await thumb(11)
+    .locator(".card-accent")
+    .evaluate((a) => ({
+      fg: getComputedStyle(a).color,
+      fill: getComputedStyle(a.querySelector(".hbar:not(.dim) > .hbar-fill")!).backgroundColor,
+      value: getComputedStyle(a.querySelector(".hbar:not(.dim) > .hbar-value")!).color,
+    }));
+  expect(nested.fill).toBe(nested.fg);
+  expect(nested.value).toBe(nested.fg);
+  // 色面に直に置いた図は、従来どおり色面の字の色の棒・値で描く。
+  const direct = await thumb(8)
+    .locator(".panel")
+    .evaluate((p) => ({
+      fg: getComputedStyle(p).color,
+      bar: getComputedStyle(p.querySelector(".chart-col:not(.dim) > .chart-bar")!).backgroundColor,
+      value: getComputedStyle(p.querySelector(".chart-col:not(.dim) > .chart-value")!).color,
+    }));
+  expect(direct.bar).toBe(direct.fg);
+  expect(direct.value).toBe(direct.fg);
+});
+
 test("手順の段の文は段組の箱の文と同じ本文の色にし（補助色にしない）、pptx にも同じ色で写る", async ({ page }) => {
   const step = (n: number, text: string) =>
     `<div class="step"><p class="step-num">${n}</p><div><h3>段階${n}</h3><p>${text}</p></div></div>`;
