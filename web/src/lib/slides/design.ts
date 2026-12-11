@@ -1126,11 +1126,12 @@ const MILESTONE_HALO = 6;
 const MILESTONE_NOW_R = MILESTONE_NOW_DOT / 2 + MILESTONE_HALO;
 /// 線分を、両端の点の縁から離す長さ（px）。
 const MILESTONE_GAP = 7;
-/// 節目の本文（見出し・説明・足された段落）を積む段の数。
-/// 時期の字の大きさの上限を決める、列に 1 行で入れたい「2025年」の幅（em）。
-const MILESTONE_DATE_EM = 3.7;
+/// 時期の字の大きさの上限を決める、列に 1 行で入れたい「2025年」の幅（em）。和文の書体に数字があれば 3.4em ほど、
+/// 数字だけ欧文の書体（DejaVu Sans の太字など）に落ちると 3.8em ほどになるので、広い方に合わせる。
+const MILESTONE_DATE_EM = 3.9;
 /// 時期の字の大きさを列の幅から決めるとき、数える節目の数の上限（年表の節目はこれより少ない前提）。
 const MILESTONE_MAX_COLS = 12;
+/// 節目の本文（見出し・説明・足された段落）を積む段の数。
 const MILESTONE_BODY_ROWS = 6;
 /// 体制図の上下の箱の間（線を引く高さ・px。上の箱が 2 つまでで結論の帯が続かなければ LARGE、リード文もあれば MEDIUM）・
 /// 行の箱どうしの間（px）・線の太さ（px）。
@@ -1454,7 +1455,7 @@ ${r} .milestone > * {
   margin: 0; padding: 6px 12px 0; max-width: 100%; font-size: var(--timeline-text); line-height: 1.6; color: var(--slide-muted);
 }
 ${r} .milestone > :nth-child(1 of :not(.milestone-date)) { padding-top: 14px; }
-/* 時期の字は、節目の列に「2025年」（書体により 3.4〜3.5em）が 1 行で入る大きさまでで下げる（色面・段組の中で節目が 4 つ
+/* 時期の字は、節目の列に「2025年」（書体により 3.4〜3.8em）が 1 行で入る大きさまでで下げる（色面・段組の中で節目が 4 つ
    並ぶと列が 90px ほどになり、22px の字では年の途中で折れた）。年・月の後ろでは折れる（nobr.ts）ので、月は次の行に回る。
    説明の字より小さくはしない（節目が 6 つ以上で列がさらに狭いときは、年の途中で折れるのを許す）。 */
 ${r} .milestone > .milestone-date {
