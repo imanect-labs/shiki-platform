@@ -28,7 +28,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
+import { colsChartFit, hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
 import { IMAGE_SLOT_CLASS, INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import {
   type ChartData,
@@ -494,11 +494,14 @@ function boot() {
     const narrow = currentId ? tableNarrow(html).join(" ") : "";
     // 横棒の値を棒の端に置くため、棒の右に取っておく幅も同じく付ける。
     const hval = currentId ? String(hbarFit(html)) : "0";
+    // 段組の中のグラフを下端に収まる高さに低くする値も同じく付ける。
+    const cchart = currentId ? String(colsChartFit(html)) : "0";
     if (
       (el.getAttribute("data-fit") ?? "0") === fit &&
       (el.getAttribute("data-stat") ?? "0") === stat &&
       (el.getAttribute("data-tnarrow") ?? "") === narrow &&
-      (el.getAttribute("data-hval") ?? "0") === hval
+      (el.getAttribute("data-hval") ?? "0") === hval &&
+      (el.getAttribute("data-cchart") ?? "0") === cchart
     )
       return;
     if (fit === "0") el.removeAttribute("data-fit");
@@ -509,6 +512,8 @@ function boot() {
     else el.removeAttribute("data-tnarrow");
     if (hval === "0") el.removeAttribute("data-hval");
     else el.setAttribute("data-hval", hval);
+    if (cchart === "0") el.removeAttribute("data-cchart");
+    else el.setAttribute("data-cchart", cchart);
     pushState();
   };
 

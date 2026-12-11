@@ -3490,6 +3490,86 @@ test("2 段組の段の構成比は輪の横に凡例を並べ、導入文と結
   expect(split.height).toBeLessThanOrEqual(Math.max(split.ring, split.legend) + 1);
 });
 
+test("6 行の工程表・段組のグラフに導入文と結論の帯を置いても、行・棒を低くして帯を下の余白の内側に収め（pptx も同じ）、余裕があれば従来の高さのまま", async ({
+  page,
+}) => {
+  const months = ["4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月"];
+  const scale = `<div class="gantt-row gantt-scale"><p class="gantt-label"></p>${months.map((m, i) => `<p class="from-${i + 1} span-1">${m}</p>`).join("")}</div>`;
+  const tasks = ["現状の調査", "要件の確定", "画面の設計", "開発と試験", "部署での試行", "全社への展開"];
+  const rows = tasks.map((t, i) => `<div class="gantt-row"><p class="gantt-label">${t}</p><p class="gantt-bar from-${i + 1} span-2">${t.slice(-2)}</p></div>`).join("");
+  const gantt = `<div class="gantt">${scale}${rows}</div>`;
+  const ganttLead = `<p class="lead">調査から全社への展開までを順につなぎ、部署での試行の結果を見て展開の範囲を決めます。各工程の完了の判定を先に決め、遅れは翌月の会議で報告します。</p>`;
+  const col = (v: string, h: number, label: string) =>
+    `<div class="chart-col"><p class="chart-value">${v}<span class="unit">件</span></p><div class="chart-bar h-${h}"></div><p class="chart-label">${label}</p></div>`;
+  const chart = `<div class="chart">${col("410", 64, "前々期")}${col("520", 81, "前期")}${col("640", 100, "今期")}</div>`;
+  const bars = `<div class="hbars">${[["東日本", 100], ["西日本", 70], ["海外", 40]].map(([n, w]) => `<div class="hbar"><p class="hbar-label">${n}</p><div class="hbar-fill w-${w}"></div><p class="hbar-value">${w}%</p></div>`).join("")}</div>`;
+  const cols = `<div class="cols"><div><h3>受注の件数</h3>${chart}</div><div><h3>地域ごとの伸び</h3>${bars}</div></div>`;
+  const chartLead = `<p class="lead">受注の件数は今期に大きく伸び、地域ごとの差も縮まりました。来期は西日本の営業体制を見直し、海外の受注を新たな柱に育てることで、全体の伸びを保ちます。</p>`;
+  await openDeck(page, "fit-min-height", [
+    `<section class="layout-content"><p class="eyebrow">日程</p><h2>調査から全社展開までを 8 か月で進める</h2>${ganttLead}${gantt}<p class="takeaway">部署での試行の結果を、展開の範囲を決める判断に使う。</p></section>`,
+    `<section class="layout-content"><p class="eyebrow">日程</p><h2>調査から全社展開までを 8 か月で進める</h2>${ganttLead}${gantt}</section>`,
+    `<section class="layout-content"><p class="eyebrow">受注</p><h2>受注は今期に大きく伸びた</h2>${chartLead}${cols}<p class="takeaway">来期は西日本と海外の受注を伸ばす体制に切り替える。</p></section>`,
+    `<section class="layout-content"><p class="eyebrow">受注</p><h2>受注は今期に大きく伸びた</h2>${cols}</section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const thumb = (n: number) => page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  /// スライドの座標（px・高さ 720）での、帯の下端・工程表の行（目盛りを除く）の高さ・100% の棒の高さ。
+  const measure = (frame: ReturnType<typeof thumb>) =>
+    frame.locator("section").evaluate((section) => {
+      const box = section.getBoundingClientRect();
+      const k = box.height / 720;
+      const band = section.querySelector(".takeaway")?.getBoundingClientRect();
+      const rows = Array.from(section.querySelectorAll(".gantt-row:not(.gantt-scale)"), (r) => r.getBoundingClientRect().height / k);
+      const full = section.querySelector(".chart-bar.h-100")?.getBoundingClientRect();
+      return { bandBottom: band ? (band.bottom - box.top) / k : null, rows, bar: full ? full.height / k : null };
+    });
+  const pick = async (n: number, text: string) => {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(n).click();
+    await expect(canvas.locator("section")).toContainText(text, { timeout: 20_000 });
+  };
+  // 工程表の行が 56px のままだと帯の下端は 696px で、下の余白に 48px 食い込んだ。行は同じ高さのまま低くする。
+  // 描画面の属性は本文の後に付け直すので、測り直しながら待つ。
+  await pick(0, "部署での試行の結果を");
+  await expect(async () => {
+    for (const m of [await measure(canvas), await measure(thumb(0))]) {
+      expect(m.bandBottom!).toBeLessThanOrEqual(720 - 72 + 1);
+      expect(Math.max(...m.rows) - Math.min(...m.rows)).toBeLessThanOrEqual(1);
+      expect(m.rows[0]).toBeLessThan(56);
+      expect(m.rows[0]).toBeGreaterThanOrEqual(42 - 1);
+    }
+  }).toPass({ timeout: 10_000 });
+  // 帯が無く余裕があれば、行は従来の 56px。
+  await pick(1, "各工程の完了の判定");
+  await expect(canvas.locator(".takeaway")).toHaveCount(0);
+  await expect(async () => {
+    for (const m of [await measure(canvas), await measure(thumb(1))]) {
+      for (const h of m.rows) expect(Math.abs(h - 56)).toBeLessThanOrEqual(1);
+    }
+  }).toPass({ timeout: 10_000 });
+  // 段組の縦棒は 240px のままだと帯の下端が 716px で、下の余白に 68px 食い込んだ。棒を低くして収める。
+  await pick(2, "来期は西日本と海外");
+  await expect(async () => {
+    for (const m of [await measure(canvas), await measure(thumb(2))]) {
+      expect(m.bandBottom!).toBeLessThanOrEqual(720 - 72 + 1);
+      expect(m.bar!).toBeLessThan(240);
+      expect(m.bar!).toBeGreaterThanOrEqual(120 - 1);
+    }
+  }).toPass({ timeout: 10_000 });
+  // 導入文も帯も無ければ、棒は従来の 240px。
+  await pick(3, "地域ごとの伸び");
+  await expect(canvas.locator(".lead")).toHaveCount(0);
+  await expect(async () => {
+    for (const m of [await measure(canvas), await measure(thumb(3))]) expect(Math.abs(m.bar! - 240)).toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 10_000 });
+  // pptx でも帯の文字の箱は下の余白の内側（720px = 6858000 EMU）。
+  const xmls = await exportSlideXmls(page);
+  for (const [i, text] of [[0, "部署での試行の結果を"], [2, "来期は西日本と海外"]] as const) {
+    const sp = Array.from(xmls[i].matchAll(/<p:sp>.*?<\/p:sp>/gs), (m) => m[0]).find((s) => s.includes(text))!;
+    const [, y, cy] = /<a:off x="\d+" y="(\d+)"\/><a:ext cx="\d+" cy="(\d+)"/.exec(sp)!;
+    expect(((Number(y) + Number(cy)) / 6858000) * 720).toBeLessThanOrEqual(720 - 72 + 2);
+  }
+});
+
 test("予定だけのタイムラインは時期と点を差し色にして線を実線で引き、結論の帯とは 48px 離す", async ({ page }) => {
   const milestone = (date: string, title: string, cls = "") =>
     `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
