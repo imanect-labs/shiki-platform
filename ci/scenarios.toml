@@ -45,7 +45,6 @@ crates = [
 [none]
 crates = [
     "shiki-fuse",
-    "shiki-jtd",
     "shiki-sandbox-agent-proto",
     "shiki-sandbox-bench",
     "shiki-sandbox-guest-agent",
@@ -135,6 +134,7 @@ e2e = [
     "drive-crud.spec.ts",
     "drive-dnd-move.spec.ts",
     "drive-html-preview.spec.ts",
+    "drive-jtd-convert.spec.ts",
     "drive-list-paging.spec.ts",
     "drive-mobile-new.spec.ts",
     "drive-mobile-tabs.spec.ts",

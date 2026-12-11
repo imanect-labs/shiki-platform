@@ -7,6 +7,7 @@ import {
   Eye,
   FilePlus2,
   FileSearch,
+  FileText,
   FolderInput,
   FolderOpen,
   History,
@@ -44,6 +45,7 @@ export type NodeAction =
   | "versions"
   | "reindex"
   | "analysis"
+  | "convert"
   | "delete";
 
 /// シェルの浮いたクロームと同じ切替幅（md 未満をスマホとして扱う）。
@@ -68,6 +70,14 @@ async function copyNodeId(node: NodeResponse) {
 
 const COPY_ID: ActionDef = { action: "copyid", label: "ID をコピー", icon: Copy };
 
+/// 一太郎の文書（.jtd）か。Word への変換を出す対象（中身はサーバーが確かめる）。
+export function isJtdFile(name: string): boolean {
+  return /[^/]\.jtd$/i.test(name);
+}
+
+/// 一太郎の文書を Word に変換して同じフォルダに保存する（元は変えない・トラックJTD）。
+const CONVERT: ActionDef = { action: "convert", label: "Word に変換", icon: FileText };
+
 /// ノードに出せる操作を、スマホのアクションシートの段組み（大きなタイル 4 つ／行／破壊的操作）
 /// に分けて返す。PC のドロップダウンも同じ定義から並べる（項目の増減を 1 箇所で済ませる）。
 function actionGroups(node: NodeResponse): { tiles: ActionDef[]; rows: ActionDef[] } {
@@ -91,6 +101,7 @@ function actionGroups(node: NodeResponse): { tiles: ActionDef[]; rows: ActionDef
       { action: "rename", label: "名前を変更", icon: Pencil },
     ],
     rows: [
+      ...(isJtdFile(node.name) ? [CONVERT] : []),
       { action: "move", label: "移動", icon: FolderInput },
       { action: "newversion", label: "新しいバージョン", icon: FilePlus2 },
       { action: "versions", label: "版履歴", icon: History },
@@ -248,6 +259,7 @@ export function NodeActionsMenu({
 
 const DESKTOP_ORDER: MenuAction[] = [
   "open",
+  "convert",
   "download",
   "rename",
   "move",

@@ -39,6 +39,7 @@ pub mod directory;
 pub mod doc_blocks;
 pub mod doc_chunks;
 pub mod documents;
+pub mod file_convert;
 pub mod file_text;
 pub mod file_versions;
 pub mod files;

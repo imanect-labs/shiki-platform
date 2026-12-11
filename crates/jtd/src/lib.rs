@@ -36,7 +36,13 @@
 //! **「有界な時間とメモリで返ること」**とし、`tests/adversarial_it.rs` で経過時間ごと固定する。
 
 mod error;
+mod guarded;
 mod limits;
+mod model;
+mod ooxml;
+mod page;
+mod parse;
+mod table;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -47,15 +53,21 @@ use rjtd_core::document_text::{
 };
 
 pub use error::{JtdError, JtdLimitKind};
+pub use guarded::{convert_to_docx, extract_text, MAX_CONCURRENT, TIMEOUT};
 pub use limits::JtdLimits;
+pub use model::{
+    Alignment, Block, Borders, JtdDocument, PageSetup, Paragraph, Table, TableCell, TableRow,
+    TextRun, VerticalAlign, VerticalMerge,
+};
+pub use ooxml::DOCX_CONTENT_TYPE;
 
-/// CFB（OLE 複合文書）のシグネチャ。一太郎 8〜13 系はこの容れ物を使う。
+/// CFB（OLE 複合文書）のシグネチャ。一太郎 8 以降はこの容れ物を使う。
 const CFB_MAGIC: &[u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
 
 /// 認識した JTD の系統。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JtdFormat {
-    /// CFB ＋ `/DocumentText`。一太郎 8〜13 系の本流で、現行のサポート対象。
+    /// CFB ＋ `/DocumentText`。一太郎 8 以降の本流で、現行のサポート対象。
     DocumentText,
     /// CFB ＋ `/JSCompDocument`（LHA 圧縮）。`.jttc` 等。読めるが今回のスコープ外。
     CompressedDocument,
@@ -95,13 +107,13 @@ impl JtdStream {
 
 /// 読み取り済みの JTD ファイル。
 ///
-/// この型が持つのは「本文まで到達できた」という事実であり、レイアウトはまだ持たない。
-/// 表・罫線・ページ幾何の解読は後続タスクでこの上に載せる。
+/// 本文・行揃え・罫線表・用紙と行送りまでを持つ（[`JtdFile::document`]）。
 #[derive(Debug)]
 pub struct JtdFile {
     format: JtdFormat,
     streams: Vec<JtdStream>,
     document_text: Vec<u8>,
+    document: JtdDocument,
     plain_text: String,
 }
 
@@ -152,11 +164,20 @@ impl JtdFile {
             .map_err(|error| map_upstream(&error))?;
         let format = classify(payload.source_name(), &streams);
 
+        let document_text = payload.bytes().to_vec();
+        drop(payload);
+        // 本文の組み立ては自前で行う。上流の抽出は最初のレコードより前の本文を落とす。
+        let page = guard(|| page::read_page_setup(bytes, &streams))?;
+        let document = guard(|| parse::parse_document(&document_text))?.with_page(page);
+
+        let plain_text = document.plain_text();
+
         Ok(JtdFile {
             format,
             streams,
-            document_text: payload.bytes().to_vec(),
-            plain_text: payload.text().to_string(),
+            document_text,
+            document,
+            plain_text,
         })
     }
 
@@ -197,12 +218,31 @@ impl JtdFile {
         }
     }
 
-    /// 本文テキスト（読み順）。
+    /// 中間モデル。OOXML への写像はここを入力にする。
+    pub fn document(&self) -> &JtdDocument {
+        &self.document
+    }
+
+    /// 本文テキスト（読み順）。比較・検索用の平坦化。
     ///
-    /// **表は構造を失って読み順のテキストになる。** セルの升目は復元されない。
-    /// 表を表として扱えるようにするのは後続タスク。
+    /// 読み取り時に 1 度だけ組み立てて保持する（呼ぶたびに全文をコピーしない）。
     pub fn plain_text(&self) -> &str {
         &self.plain_text
+    }
+
+    /// docx バイト列へ書き出す。
+    ///
+    /// 罫線は Word の表（半行単位の格子）に、行は行送り固定の段落に、用紙・向き・
+    /// 文字サイズは原本の値にする。罫線の種類（太線・点線）・文字書式・画像はまだ写らない。
+    ///
+    /// [`JtdFormat::CompressedDocument`]（`.jtdc` 等）は
+    /// **スコープ外なので変換しない**（roadmap のトラックJTD）。読めてしまうからといって
+    /// 劣化した docx を成功として返すと、対象外の形式が「対応済み」に見えてしまう。
+    pub fn to_docx(&self) -> Result<Vec<u8>, JtdError> {
+        if self.format == JtdFormat::CompressedDocument {
+            return Err(JtdError::Unsupported);
+        }
+        ooxml::to_docx(&self.document)
     }
 }
 

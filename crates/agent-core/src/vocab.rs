@@ -163,6 +163,9 @@ vocab_enum! {
         DriveMove => "drive.move",
         /// 元を残してファイルを新規作成する（承認必須）。
         DriveCopy => "drive.copy",
+        /// 一太郎（.jtd）の文書を Word（.docx）に変換し、同じフォルダに新しく保存する
+        /// （元は残す・承認必須・トラックJTD）。
+        DriveConvertToWord => "drive.convert_to_word",
     }
 }
 
@@ -277,6 +280,7 @@ impl ToolName {
             | Self::DriveFind
             | Self::DriveMove
             | Self::DriveCopy
+            | Self::DriveConvertToWord
             // 翻訳を頼まれたときだけ使う（skill `translate` が名指しするので遅延でも 1 手で載る）。
             | Self::WebTranslate
             // 読むだけなら web_fetch で足りる。フォーム・ページ送りが要るときだけ載せる。
@@ -388,6 +392,9 @@ impl ToolName {
             }
             Self::DriveCopy => {
                 "drive file copy duplicate clone ドライブ ファイル コピー 複製 複写"
+            }
+            Self::DriveConvertToWord => {
+                "convert ichitaro jtd word docx document ドライブ 一太郎 ワード 変換 様式 書式 罫線"
             }
             Self::WebTranslate => {
                 "translate translation web page url website language english japanese 翻訳 訳す 和訳 英訳 ページ サイト 記事"
