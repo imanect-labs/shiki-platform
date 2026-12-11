@@ -897,6 +897,93 @@ test("色帯・強調カード・色面のスライドの手順の番号の丸�
   got.forEach((c, k) => expect(lastFills(xmls[k])).toEqual([hex(c.fill), hex(c.text)]));
 });
 
+test("色面の上の小さな淡い字（年表の文・値の単位・リード文）は、どのテーマでも色面との差を 4.5 以上残し、強調しない大きな値は強調する値と見分けられる色のままにする", async ({ page }) => {
+  const hbars =
+    '<div class="hbars"><div class="hbar"><p class="hbar-label">東日本</p><div class="hbar-fill w-80"></div><p class="hbar-value">8.2<span class="unit">億</span></p></div>' +
+    '<div class="hbar dim"><p class="hbar-label">西日本</p><div class="hbar-fill w-50"></div><p class="hbar-value">5.1<span class="unit">億</span></p></div></div>';
+  const timeline =
+    '<div class="timeline"><div class="milestone dim"><p class="milestone-date">4月</p><h3>試行</h3><p>2 拠点で測る</p></div>' +
+    '<div class="milestone"><p class="milestone-date">10月</p><h3>展開</h3><p>全拠点に広げる</p></div></div>';
+  await openDeck(page, "hero-soft", [
+    // 段組の中の年表（時期が 18px で大きな字に届かない）も色面のカードに置く。
+    `<section class="layout-split"><div class="panel"><h2>流れ</h2>${timeline}</div><div><div class="cols"><div class="card-accent">${timeline}</div><div class="card-accent"><h3>売上</h3>${hbars}</div></div></div></section>`,
+    '<section class="layout-title"><h1>来期の計画</h1><p class="lead">営業本部 2026年4月</p></section>',
+    // 色面でないスライドで、強調しない値に字の色を付けたもの。単位も値の色を継ぐ。
+    '<section class="layout-content"><h2>売上</h2><div class="hbars"><div class="hbar"><p class="hbar-label">東日本</p><div class="hbar-fill w-80"></div><p class="hbar-value">8.2<span class="unit">億</span></p></div><div class="hbar dim"><p class="hbar-label">西日本</p><div class="hbar-fill w-50"></div><p class="hbar-value" style="color: rgb(220, 38, 38)">5.1<span class="unit">億</span></p></div></div></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".card-accent .hbar.dim .hbar-value")).toHaveCount(1, { timeout: 20_000 });
+  const title = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1);
+  await expect(title.locator(".lead")).toHaveCount(1, { timeout: 20_000 });
+  /// 淡い字と、その字が乗る色面の地・色面の字の色（見出し・強調する値）。
+  const measure = async () => {
+    const fig = await canvas.locator("section").first().evaluate((sec) => {
+      const color = (sel: string, prop: "color" | "backgroundColor" = "color") => getComputedStyle(sec.querySelector(sel)!)[prop];
+      return {
+        panel: color(".panel", "backgroundColor"),
+        card: color(".card-accent", "backgroundColor"),
+        heading: color(".card-accent h3"),
+        strong: color(".card-accent .hbar:not(.dim) .hbar-value"),
+        value: color(".card-accent .hbar.dim .hbar-value"),
+        unit: color(".card-accent .hbar.dim .hbar-value .unit"),
+        date: color(".panel .milestone.dim > .milestone-date"),
+        colsDate: color(".cols .milestone.dim > .milestone-date"),
+        colsDateSize: parseFloat(getComputedStyle(sec.querySelector(".cols .milestone-date")!).fontSize),
+        timeline: color(".panel .milestone > p:not(.milestone-date)"),
+      };
+    });
+    // 色面のスライドの地は 3 色のグラデーション。リード文は中ほど（中間色）に乗る。
+    const cover = await title.locator("section").first().evaluate((sec) => ({
+      mid: getComputedStyle(sec).backgroundImage.match(/rgb\([^)]*\)/g)![1],
+      lead: getComputedStyle(sec.querySelector(".lead")!).color,
+    }));
+    return { ...fig, ...cover };
+  };
+  const lum = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+/g)!.slice(0, 3).map((n) => {
+      const v = Number(n) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  // 明るめの色面のテーマ（既定・warm・forest・ocean）では、小さな淡い字が色面との差 4.1〜4.2 で 4.5 に届いていなかった。
+  let prev = "";
+  let prevMid = "";
+  for (const theme of ["plain", "warm", "forest", "ocean", "navy"]) {
+    if (theme !== "plain") {
+      await page.getByTestId("slide-theme").click();
+      await page.getByTestId(`slide-theme-${theme}`).click();
+      await page.keyboard.press("Escape");
+    }
+    await expect.poll(async () => (await measure()).card, { timeout: 20_000 }).not.toBe(prev);
+    await expect.poll(async () => (await measure()).mid, { timeout: 20_000 }).not.toBe(prevMid);
+    const m = await measure();
+    prev = m.card;
+    prevMid = m.mid;
+    // 小さな字（12〜22px）は 4.5 以上。
+    expect(contrast(m.timeline, m.panel), `${theme}: 年表の文`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(m.unit, m.card), `${theme}: 強調しない値の単位`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(m.lead, m.mid), `${theme}: 色面のスライドのリード文`).toBeGreaterThanOrEqual(4.5);
+    // 段組の中の時期は 18.66px より小さいので、済んだ節目の時期も 4.5 以上。
+    expect(m.colsDateSize).toBeLessThan(18.66);
+    expect(contrast(m.colsDate, m.card), `${theme}: 段組の中の済んだ節目の時期`).toBeGreaterThanOrEqual(4.5);
+    // 強調しない値・済んだ節目の時期は 20px 以上の太字（大きな字）なので 3 以上で足り、強調する値（色面の字の色）との差を
+    // 残す（4.5 まで寄せると、明るめの色面のテーマで強調する値との差が 1.1 を切り、どれを強調したか見分けにくかった）。
+    expect(contrast(m.value, m.card), `${theme}: 強調しない値`).toBeGreaterThanOrEqual(3);
+    expect(contrast(m.date, m.panel), `${theme}: 済んだ節目の時期`).toBeGreaterThanOrEqual(3);
+    expect(m.strong, theme).toBe(m.heading);
+    expect(contrast(m.value, m.strong), `${theme}: 強調する値との差`).toBeGreaterThanOrEqual(1.2);
+    expect(m.date, theme).toBe(m.value);
+  }
+  // 色面でないスライドでは、単位は値に付けた字の色を継ぐ（単位だけ補助の色に残らない）。
+  const plainSlide = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(2);
+  await expect(plainSlide.locator(".hbar.dim .hbar-value .unit")).toHaveCSS("color", "rgb(220, 38, 38)", { timeout: 20_000 });
+});
+
 test("手順の段の文は段組の箱の文と同じ本文の色にし（補助色にしない）、pptx にも同じ色で写る", async ({ page }) => {
   const step = (n: number, text: string) =>
     `<div class="step"><p class="step-num">${n}</p><div><h3>段階${n}</h3><p>${text}</p></div></div>`;
@@ -3358,6 +3445,128 @@ test("体制図は色面の上では箱の地を抜いて先頭の箱を色面�
   expect(m.bandBottom).toBeLessThanOrEqual(649);
   expect(m.bandTop - m.org).toBeLessThanOrEqual(49);
   expect(m.bandTop - m.org).toBeGreaterThanOrEqual(15);
+});
+
+test("工程表は色面（左右分割の色面・色面のカード・色面のスライド）の上では棒・期限の印・字を色面の字の色で描き、淡い棒は枠だけにし、pptx にも写る", async ({ page }) => {
+  const row = (label: string, bars: string) => `<div class="gantt-row"><p class="gantt-label">${label}</p>${bars}</div>`;
+  const gantt =
+    '<div class="gantt"><div class="gantt-row gantt-scale"><p class="gantt-label"></p><p class="from-1 span-2">4〜5月</p><p class="from-3 span-2">6〜7月</p></div>' +
+    `${row("要件定義", '<p class="gantt-bar from-1 span-2">要件</p>')}${row("試行", '<p class="gantt-bar dim from-1 span-2">準備</p><p class="gantt-bar from-3 span-2">試行</p>')}` +
+    `${row("展開", '<p class="gantt-bar from-1 span-2">設計</p><p class="gantt-bar dim from-3 span-1">10月末</p>')}${row("期限", '<p class="gantt-mark from-1 span-3">6月末 判定</p>')}</div>`;
+  await openDeck(page, "gantt-panel", [
+    `<section class="layout-split"><div class="panel"><h2>工程</h2>${gantt}</div><div><ul><li>右の説明</li></ul></div></section>`,
+    `<section class="layout-content"><h2>工程</h2><div class="cols"><div class="card-accent"><h3>計画</h3>${gantt}</div><div class="card"><h3>補足</h3><p>半年で広げる。</p></div></div></section>`,
+    `<section class="layout-center"><h2>工程</h2>${gantt}</section>`,
+    `<section class="layout-content"><h2>工程</h2>${gantt}</section>`,
+    `<section class="layout-split"><div class="panel"><h2>工程</h2><div class="card"><h3>計画</h3>${gantt}</div></div><div><ul><li>右の説明</li></ul></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  // 前のスライドにも同じ工程表があるので、スライドごとに置き場所の違う工程表を待ってから測る。
+  const where = [
+    ".layout-split > .panel > .gantt",
+    ".card-accent > .gantt",
+    ".layout-center > .gantt",
+    ".layout-content > .gantt",
+    ".layout-split > .panel > .card > .gantt",
+  ];
+  /// 工程表の各部の色と、工程表を置いた面の地（色面のスライドはグラデーションの各色）と面の見出しの色（色面の字の色）。
+  const measure = async (i: number) => {
+    await filmstrip.nth(i).click();
+    const g = canvas.locator(where[i]);
+    await expect(g).toHaveCount(1, { timeout: 20_000 });
+    return g.evaluate((el) => {
+      const cs = (sel: string, pseudo?: string) => getComputedStyle(el.querySelector(sel)!, pseudo);
+      const ground = el.closest(".card-accent, .panel, section")!;
+      const gs = getComputedStyle(ground);
+      const solid = el.querySelector(".gantt-bar:not(.dim)")!;
+      const dim = el.querySelector(".gantt-bar.dim")!;
+      return {
+        ground: [gs.backgroundColor, ...(gs.backgroundImage.match(/rgba?\([^)]*\)/g) ?? [])].filter((c) => c !== "rgba(0, 0, 0, 0)"),
+        heading: getComputedStyle(ground.querySelector("h2, h3")!).color,
+        label: cs(".gantt-row:not(.gantt-scale) > .gantt-label").color,
+        scale: cs(".gantt-scale > .from-1").color,
+        bar: cs(".gantt-bar:not(.dim)").backgroundColor,
+        barText: cs(".gantt-bar:not(.dim)").color,
+        dim: cs(".gantt-bar.dim").backgroundColor,
+        dimText: cs(".gantt-bar.dim").color,
+        dimBorder: cs(".gantt-bar.dim").borderTopColor,
+        dimBorderWidth: cs(".gantt-bar.dim").borderTopWidth,
+        heights: [solid, dim].map((b) => b.getBoundingClientRect().height),
+        mark: cs(".gantt-mark", "::after").backgroundColor,
+        markText: cs(".gantt-mark").color,
+        // 前の棒に続く棒の字の始まり（左の空き・枠・余白の和）。塗った棒と淡い棒で同じにする。
+        insets: [".gantt-bar.from-3:not(.dim)", ".gantt-bar.dim.from-3"].map((sel) => {
+          const b = cs(sel);
+          return parseFloat(b.marginLeft) + parseFloat(b.borderLeftWidth) + parseFloat(b.paddingLeft);
+        }),
+      };
+    });
+  };
+  const got = [];
+  for (const i of [0, 1, 2, 3, 4]) got.push(await measure(i));
+  const lum = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+/g)!.slice(0, 3).map((n) => {
+      const v = Number(n) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const [split, card, hero, plain, lightCard] = got;
+  // 既定のテーマは色面が差し色と同じ色で、棒と期限の印が地に溶け、色面のスライドでは工程名が暗い地に暗い字で乗っていた。
+  for (const c of [split, card, hero]) {
+    expect(c.ground.length).toBeGreaterThanOrEqual(1);
+    for (const color of [c.bar, c.mark, c.label, c.markText]) expect(color).toBe(c.heading);
+    for (const ground of c.ground) {
+      expect(contrast(c.bar, ground)).toBeGreaterThanOrEqual(3);
+      expect(contrast(c.label, ground)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(c.scale, ground)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(c.dimBorder, ground)).toBeGreaterThanOrEqual(3);
+      expect(contrast(c.dimText, ground)).toBeGreaterThanOrEqual(4.5);
+    }
+    // 棒の字は棒の上で読める色（色面の色）。淡い棒は地を抜いた枠だけにし、高さは塗った棒と同じ。
+    expect(contrast(c.barText, c.bar)).toBeGreaterThanOrEqual(4.5);
+    expect(c.dim).toBe("rgba(0, 0, 0, 0)");
+    expect(c.dimBorderWidth).toBe("2px");
+    expect(c.dimText).toBe(c.heading);
+    expect(Math.abs(c.heights[0] - c.heights[1])).toBeLessThan(0.5);
+    expect(c.insets).toEqual(plain.insets);
+  }
+  expect(plain.insets).toEqual([12, 12]);
+  // 色面の外の工程表は、差し色の棒と淡い地の棒のまま（枠を付けない）。
+  expect(plain.bar).not.toBe(split.bar);
+  expect(plain.dim).not.toBe("rgba(0, 0, 0, 0)");
+  expect(plain.dimBorderWidth).toBe("0px");
+  expect(plain.mark).toBe(plain.bar);
+  // 色面の中の淡いカードに置いた工程表は、淡い地の上なので色面の外と同じ色で描く（白い棒・字が淡い地に溶けない）。
+  for (const key of ["bar", "barText", "dim", "dimText", "dimBorderWidth", "label", "scale", "mark"] as const) {
+    expect(lightCard[key]).toBe(plain[key]);
+  }
+
+  // pptx: 色面の上の棒の塗り・棒の字の色・淡い棒の枠の色が、画面の色のとおりに写る。
+  const xmls = await exportSlideXmls(page);
+  const hex = (rgb: string) =>
+    rgb.match(/\d+/g)!.slice(0, 3).map((n) => Number(n).toString(16).padStart(2, "0")).join("").toUpperCase();
+  /// 棒の図形（塗りと枠）と、その上に重ねた棒の字のテキスト。棒は図形、字はその直後のテキストの図形として写る。
+  const before = (xml: string, text: string) => {
+    const at = xml.indexOf(`<a:t>${text}</a:t>`);
+    expect(at).toBeGreaterThan(0);
+    const textStart = xml.lastIndexOf("<p:sp>", at);
+    return { box: xml.slice(xml.lastIndexOf("<p:sp>", textStart - 1), textStart), run: xml.slice(xml.lastIndexOf("<a:rPr", at), at) };
+  };
+  for (const [k, c] of [split, card, hero].entries()) {
+    const solid = before(xmls[k], "要件");
+    expect(solid.box).toContain(`<a:solidFill><a:srgbClr val="${hex(c.bar)}"/></a:solidFill><a:ln></a:ln>`);
+    expect(solid.run).toContain(`<a:solidFill><a:srgbClr val="${hex(c.barText)}"/></a:solidFill>`);
+    const dim = before(xmls[k], "準備");
+    expect(dim.box).toContain(`<a:alpha val="0"/>`);
+    expect(dim.box).toContain(`<a:ln w="19050"><a:solidFill><a:srgbClr val="${hex(c.dimBorder)}"/>`);
+    expect(dim.run).toContain(`<a:solidFill><a:srgbClr val="${hex(c.dimText)}"/></a:solidFill>`);
+  }
 });
 
 test("体制図は線だけを画像にし、箱は図形・名前と役職は編集できる文字のまま pptx に入る", async ({ page }) => {
