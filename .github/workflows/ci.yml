@@ -638,6 +638,10 @@ jobs:
         id: compose-up
         background: true
         working-directory: deploy/compose
+        env:
+          # keycloak の guid-mapper を Maven Central のミラーから取ってビルドする（429 対策・docker-compose.ci.yml）。
+          # shiki-server の差し替えも入るが、このジョブは shiki-server を起こさないので影響しない。
+          COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
         run: |
           cp .env.example .env
           docker compose up -d postgres rustfs openfga redis qdrant keycloak
