@@ -378,16 +378,49 @@ export function slideSurface(html: string, theme: SlideTheme): string {
 
 /// 枠の出し方（スライドの最上位のレイアウトで決まる）。表紙には出さない。色面の上では色面の文字色にする。
 /// スライドに地（背景色）を指定したときは色面にならないので、本文と同じ色にする（`hasBg`）。
-export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "split" | "cover" | "plain" {
+/// 左右分割は色面（`.panel`）の位置で分ける: 左端の段なら `split`（フッターが色面に乗る）、右端の段なら `split-right`
+/// （ページ番号が色面に乗る）、色面が無い・端に無いなら `plain`。
+export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "split" | "split-right" | "cover" | "plain" {
   const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
   const classes = (m?.[1] ?? "").split(/\s+/);
   if (classes.includes("layout-title")) return "none";
   if (["layout-section", "layout-center", "layout-message"].some((c) => classes.includes(c))) {
     return hasBg ? "plain" : "panel";
   }
-  if (classes.includes("layout-split")) return "split";
+  if (classes.includes("layout-split")) {
+    // 下端に別に置く注記（`.footnote`）は段に数えない（描画の CSS と同じ）。
+    const cols = topLevelClasses(html).filter((c) => !c.includes("footnote"));
+    if (cols[0]?.includes("panel")) return "split";
+    if (cols.length > 1 && cols[cols.length - 1].includes("panel")) return "split-right";
+    return "plain";
+  }
   if (classes.includes("layout-cover")) return "cover";
   return "plain";
+}
+
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+
+/// 最上位の `<section>` の直下の要素それぞれの class（語の配列）。
+function topLevelClasses(html: string): string[][] {
+  const open = /^\s*<section\b[^>]*>/i.exec(html);
+  if (!open) return [];
+  const out: string[][] = [];
+  let depth = 0;
+  // 属性の値の中の `>`（代替テキストなど）で切らない。
+  const tag = /<(\/?)([a-zA-Z][\w-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
+  tag.lastIndex = open[0].length;
+  for (let t = tag.exec(html); t; t = tag.exec(html)) {
+    const [, close, name, attrs, selfClose] = t;
+    const lower = name.toLowerCase();
+    if (close) {
+      if (depth === 0) break; // </section>
+      depth--;
+      continue;
+    }
+    if (depth === 0) out.push((/\bclass\s*=\s*"([^"]*)"/i.exec(attrs)?.[1] ?? "").split(/\s+/));
+    if (!selfClose && !VOID_TAGS.has(lower)) depth++;
+  }
+  return out;
 }
 
 /// スライドが色面（表紙・章扉・締め・メッセージの地のグラデーション）に乗るか。地を指定したスライドは色面にならない。
@@ -433,6 +466,9 @@ ${el}[data-variant="panel"] { color: var(--slide-panel-fg); }
 ${el}[data-variant="cover"] { color: rgba(255, 255, 255, 0.86); }
 /* 左右分割ではフッターが左の色面（幅 42%）の上に載るので、色面の中に収める。 */
 ${el}[data-variant="split"] .slide-footer { color: var(--slide-panel-fg); max-width: 400px; }
+/* 色面が右の段なら、フッターは左の地（色面の手前まで）に、ページ番号は右の色面に載る。 */
+${el}[data-variant="split-right"] .slide-footer { max-width: 560px; }
+${el}[data-variant="split-right"] .slide-page { color: var(--slide-panel-fg); }
 `;
 }
 
