@@ -973,6 +973,120 @@ export function hbarAttr(fit: number): string {
   return fit ? ` data-hval="${fit}"` : "";
 }
 
+/// 縦棒・折れ線の 100% の高さ（px。design.ts のグラフの既定）。
+export const CHART_BAR_MAX = 240;
+/// 段組の中の縦棒・折れ線を低くするときの、100% の高さの下限と刻み（px）。
+export const COLS_CHART_MIN = 120;
+export const COLS_CHART_STEP = 8;
+/// 段組の段の中の、グラフの外の高さ（px。描いて測った値）。縦棒は値の行・ラベル 1 行・軸・下の余白で 86、折れ線は 99。
+/// 小見出し 1 行で 67（2 行目からは 22px×1.45 の行ずつ）、ラベルは 2 行目から 16px×1.5 の行ずつ、
+/// グラフの下の段落は 18px×1.8 の行と上の間 11。
+const COLS_CHART_FRAME = { bar: 86, line: 99 } as const;
+const COLS_H3_FIRST = 67;
+
+/// 縦棒・折れ線の列のラベル（16px）の行数。列が細く文節の折り返しを見込めない（lines が Infinity）ときは、字の幅を
+/// 列の幅で割った行数とする（ラベルは短い語で、細い列では字の途中で折れる）。
+function labelLines(text: string, widthPx: number): number {
+  const n = lines(text, widthPx, 16);
+  if (Number.isFinite(n)) return n;
+  return text.split("\n").reduce((sum, seg) => sum + Math.max(1, Math.ceil((textEm(seg, false) * 16 * 1.04) / (widthPx * 0.97))), 0);
+}
+
+/// 段組の段のうち、縦棒か折れ線を持つ段の高さを「棒の 100% の高さ × r ＋ h」として見積もる。h はグラフの外の高さ、
+/// r は最も高い棒（目標の線を含む）の割合で、縦棒の段の高さは最も高い棒で決まる（折れ線は常に 1）。小見出し・グラフ・
+/// 段落の並び（小見出しは先頭に 1 つまで、グラフは 1 つ、段落はグラフの後ろ）だけを見積もり、グラフが無い段は r = 0、
+/// 見積もれない段は null。
+function colsChartFixed(col: Element, widthPx: number): { h: number; r: number } | null {
+  const kids = Array.from(col.children);
+  const at = kids.findIndex((k) => k.classList.contains("chart") || k.classList.contains("line-chart"));
+  if (at < 0) return { h: 0, r: 0 };
+  const chart = kids[at];
+  const line = chart.classList.contains("line-chart");
+  const before = kids.slice(0, at);
+  if (before.length > 1 || (before.length === 1 && before[0].tagName !== "H3")) return null;
+  let h = line ? COLS_CHART_FRAME.line : COLS_CHART_FRAME.bar;
+  if (before.length === 1) {
+    const t = inlineText(before[0]);
+    if (t === null) return null;
+    h += COLS_H3_FIRST + (lines(t, widthPx, 22, true) - 1) * 22 * 1.45;
+  }
+  const cols = Array.from(chart.children).filter((c) => c.classList.contains(line ? "line-col" : "chart-col"));
+  if (cols.length === 0) return null;
+  let labelRows = 1;
+  for (const c of cols) {
+    const label = c.querySelector(line ? ":scope > .line-label" : ":scope > .chart-label");
+    const t = label ? inlineText(label) : "";
+    if (t === null) return null;
+    if (t) labelRows = Math.max(labelRows, labelLines(t, widthPx / cols.length));
+  }
+  h += (labelRows - 1) * 16 * 1.5;
+  for (const p of kids.slice(at + 1)) {
+    const t = p.tagName === "P" && !p.getAttribute("class") ? inlineText(p) : null;
+    if (t === null) return null;
+    h += lines(t, widthPx, 18) * 18 * 1.8 + 11;
+  }
+  if (line) return { h, r: 1 };
+  // 棒の既定（h-N の無い棒）は 50%。目標の線も、その高さまで段を押し上げる。
+  const pct = (el: Element | null) => {
+    const m = el ? Array.from(el.classList).map((c) => /^h-(\d+)$/.exec(c)).find(Boolean) : null;
+    return m ? Math.min(100, Number(m[1])) : 50;
+  };
+  let top = 0;
+  for (const c of cols) top = Math.max(top, pct(c.querySelector(":scope > .chart-bar")));
+  const target = chart.querySelector(":scope > .chart-target");
+  if (target) top = Math.max(top, pct(target));
+  return { h, r: top / 100 };
+}
+
+/// 本文スライドの段組の中の縦棒・折れ線の、100% の棒の高さ（px）。見出し・導入文・結論の帯と合わせて下端に収まらないと
+/// 見積もったときだけ、収まる高さを COLS_CHART_STEP 刻み・COLS_CHART_MIN までで返す。収まるなら 0（既定の高さ）。
+/// 段組の段は高さを自分で縮められず、2 行の導入文・小見出し・帯を合わせると、帯が下の余白に食い込んだ。
+/// 帯の上の間（32px）は縮められるので、見積もりの誤差はそこで吸う。グラフの無い段は数えない（その段が高いときは、
+/// グラフを低くしても段組は低くならない）。行数を見積もれない文（Infinity）があれば、低くせずに 0 を返す。
+export function colsChartFit(html: string, doc: Document | undefined = globalThis.document): number {
+  if (!doc) return 0;
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  const sections = Array.from(tpl.content.children).filter((c) => c.tagName === "SECTION");
+  if (sections.length !== 1 || !sections[0].classList.contains("layout-content")) return 0;
+  const section = sections[0];
+  const kids = Array.from(section.children).filter((c) => !isFootnote(c));
+  if (!safeStyle(section) || !kids.every(plainStyle)) return 0;
+  const head = headHeight(kids);
+  if (!head) return 0;
+  const rest = kids.slice(head.next);
+  const [cols, band] = rest;
+  if (!cols || cols.tagName !== "DIV" || cols.className !== "cols" || rest.length > 2) return 0;
+  if (band && (!band.classList.contains("takeaway") || !bandAfter(cols, band))) return 0;
+  const columns = Array.from(cols.children);
+  if (columns.length < 2 || columns.length > 4) return 0;
+  if (columns.some((c) => c.tagName !== "DIV" || !["", "grow"].includes(c.getAttribute("class") ?? ""))) return 0;
+  // 段は等分（.grow は 2 倍）。段の間は 40px。
+  const weight = (el: Element) => (el.classList.contains("grow") ? 2 : 1);
+  const total = columns.reduce((sum, el) => sum + weight(el), 0);
+  const charts: { h: number; r: number }[] = [];
+  for (const col of columns) {
+    const c = colsChartFixed(col, ((CONTENT_WIDTH - COLS_GAP * (columns.length - 1)) * weight(col)) / total);
+    if (c === null || !Number.isFinite(c.h)) return 0;
+    if (c.r > 0) charts.push(c);
+  }
+  if (charts.length === 0) return 0;
+  // 帯の前は段組の下の余白 16 と、帯の上の間（takeawayHeight に含めた 32）。
+  const takeaway = band ? takeawayHeight(band) : 0;
+  if (takeaway === null) return 0;
+  const room = contentLimit(section) + CONTENT_SLACK - head.h - (band ? 16 + takeaway : 0);
+  if (!Number.isFinite(room)) return 0;
+  // 各段が room に収まる、100% の棒の高さの上限。
+  const fit = Math.min(...charts.map((c) => (room - c.h) / c.r));
+  if (fit >= CHART_BAR_MAX) return 0;
+  return Math.max(COLS_CHART_MIN, Math.floor(fit / COLS_CHART_STEP) * COLS_CHART_STEP);
+}
+
+/// 描画面の地に付ける属性（`data-cchart="168"`）。0 なら付けない。
+export function colsChartAttr(px: number): string {
+  return px ? ` data-cchart="${px}"` : "";
+}
+
 /// 描画面の地に付ける属性（`data-stat="1"`）。0 段なら付けない。
 export function statAttr(fit: StatFit): string {
   return fit ? ` data-stat="${fit}"` : "";
