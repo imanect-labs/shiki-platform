@@ -450,6 +450,8 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const statColor = theme.stat === "heading" ? "var(--slide-heading)" : "var(--slide-accent)";
   // 地を指定した色面のスライド（表紙・章扉・締め・メッセージ）は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
+  /// 色面の上の、見出し帯で始まる段（淡い箱にする段）。色面のスライドは背景を差し替えていないときだけ。
+  const headingBoxOnGround = `:is(.layout-split > .panel, .card-accent${bgOverride ? "" : `, ${hero}`}) .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)${onGround}`;
   // 本文の最後の要素か（下端に別に置く注記だけが後ろにあっても最後とみなす）。
   const bodyLast = ":not(:has(~ :not(.footnote)))";
   // 本文の最後の要素か、後ろに結論の帯（と注記）だけが続くか。
@@ -961,6 +963,17 @@ ${r} .card-accent .card:where(:not(.card-accent)) .heading-bar { background: var
    帯は中央に縮めずカードの幅いっぱいに引く）。 */
 ${r} .card-accent > .heading-bar:first-child {
   align-self: stretch; background: transparent; color: var(--slide-panel-fg); border-bottom: 1px solid var(--slide-hero-faint);
+}
+/* 色面（左右分割の色面・色面のカード・色面のスライド）の上の見出し帯の段は、淡い箱にせず色面のまま細い罫で輪郭を引き、
+   帯も色面のカードの先頭の帯と同じく色面のまま罫で分ける（淡い箱にすると、中の字・図が色面の字の色のまま淡い地に溶け、
+   帯は色面に溶けた）。目標の線の値の下に敷く地も塗らない。色面のスライドは字の色の変数を色面の字の色に替えていないので、
+   段の中で替える（小見出し・補助の字が暗いまま色面に沈む）。 */
+${r} ${headingBoxOnGround} { background: transparent; border-color: var(--slide-hero-faint); --chart-ground: transparent; }
+${bgOverride ? "" : `${r} ${hero} .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)${onGround} {
+  --slide-heading: var(--slide-panel-fg); --slide-fg: var(--slide-panel-fg); --slide-muted: var(--slide-hero-text);
+}
+`}${r} ${headingBoxOnGround} > .heading-bar {
+  background: transparent; color: var(--slide-panel-fg); border-bottom: 1px solid var(--slide-hero-faint);
 }
 /* 本文スライドの結論の帯。本文の直後に続けて置く（下端に寄せると、本文の短いスライドで本文と帯の間が大きく空いた。
    上の段は中身の高さのまま、見出しの下から始める）。 */
