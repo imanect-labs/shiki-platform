@@ -2690,6 +2690,20 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
     // 小見出しの付いた左右分割の本文。
     '<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><h3>決めていただきたいこと</h3><ul><li>短い要点をひとつ</li><li>もうひとつの要点</li></ul></div></section>',
     `<section class="layout-split"><div class="panel"><h2>要点</h2></div><div><h3>実行上の重点</h3><ul>${`<li>${long.slice(0, 30)}</li>`.repeat(5)}</ul></div></section>`,
+    // 26px で 2 行に収まる 35 字前後の箇条 4 つ（従来は 3 項目を 3 行と数えて 22px に落としていた）。
+    split([
+      "問い合わせの受付を一つの窓口にまとめ、担当者が同じ履歴を見て答える。",
+      "よくある質問は回答の型を決めて共有し、新しい担当者も同じ品質で答える。",
+      "答えに迷う相談だけを専門の担当へ回し、回した理由と結果を記録しておく。",
+      "月ごとに回答の型を見直し、古い案内や重複した説明を整理して手間を減らす。",
+    ]),
+    // 日付・範囲・接頭語と数字（行末で分けない塊）の混ざる箇条（閲覧と一覧では塊ごと次の行へ送る）。
+    split([
+      "2027年4月1日から受付を一つの窓口にまとめ、同じ履歴を見ながら答える。",
+      "第2四半期までに回答の型を決め、新しく入った担当者も同じ品質で答える。",
+      "答えに迷う相談は専門の担当へ回し、毎月120件の理由と結果を記録する。",
+      "3月31日までに台帳を一つにまとめ、営業と物流が同じ情報を見て判断する。",
+    ]),
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const fontSize = (loc: Locator) => loc.first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
@@ -2753,6 +2767,26 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
     expect(await inside(canvas)).toBe(true);
     expect(await inside(thumb(i))).toBe(true);
   }
+  // 26px で 2 行に収まる箇条は、行を多く数えて一段小さくせず 26px にする（はみ出さない）。行末で分けない塊の混ざる箇条も同じ。
+  for (const i of [10, 11]) {
+    await filmstrip.nth(i).click();
+    await expect(canvas.locator("li").first()).toContainText(i === 10 ? "問い合わせの受付" : "2027年4月1日から", { timeout: 20_000 });
+    await expect.poll(() => fontSize(canvas.locator("li"))).toBe(26);
+    expect(await fontSize(thumb(i).locator("li"))).toBe(26);
+    expect(await inside(canvas)).toBe(true);
+    expect(await inside(thumb(i))).toBe(true);
+    // 見積もりの前提どおり、どの箇条も 2 行に収まっている（行の高さは字の 1.8 倍。一覧は縮めて描くので、スライドの高さで割り戻す）。
+    const rows = await thumb(i)
+      .locator("li")
+      .evaluateAll((els) =>
+        els.map((el) => {
+          const k = el.closest("section")!.getBoundingClientRect().height / 720;
+          return el.getBoundingClientRect().height / k / (parseFloat(getComputedStyle(el).fontSize) * 1.8);
+        }),
+      );
+    expect(rows).toHaveLength(4);
+    for (const r of rows) expect(Math.round(r)).toBe(2);
+  }
   // pptx にも同じ大きさで写る（px → pt は 3/4。sz は 1/100 pt）。
   const xmls = await exportSlideXmls(page);
   const sizeOf = (xml: string, text: string) => {
@@ -2768,6 +2802,8 @@ test("左右分割・メッセージ・引用・締めの短い文は字を大�
   expect(sizeOf(xmls[6], "待ち時間を減らし")).toBe(52 * 75);
   expect(sizeOf(xmls[8], "決めていただきたいこと")).toBe(28 * 75);
   expect(sizeOf(xmls[9], "実行上の重点")).toBe(24 * 75);
+  expect(sizeOf(xmls[10], "問い合わせの受付")).toBe(26 * 75);
+  expect(sizeOf(xmls[11], "台帳を一つに")).toBe(26 * 75);
 });
 
 test("色面のカードの先頭の見出し帯は、カードの色面のまま罫で本文と分ける（段組の外のカードも同じ）", async ({ page }) => {
