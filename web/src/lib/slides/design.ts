@@ -1633,6 +1633,19 @@ ${hbarsFill.map((h) => `${h}:not(:has(> :nth-child(3)))`).join(", ")} { max-heig
 ${hbarsFill[0]} { margin-bottom: 32px; }
 ${hbarsFill.map((h) => `${h} > .hbar`).join(", ")} { min-height: 40px; }
 ${hbarsFill.map((h) => `${h} .hbar-fill`).join(", ")} { height: clamp(40px, 60%, ${HBAR_FILL_BAR}px); }
+/* 項目名の折り返す行（値の字を書式で大きくした行も）は中身のぶん高くなるので、行の 60% のままではその行の棒だけが太り、
+   強調に見えた。余りは各行へ均等に足されるので、行の高さから中身（項目名と値の高い方）が棒の 40px を超えた高さを除いた値の
+   60% にすると、全行で同じ太さになる。項目名と値の高さは anchor-size で読む（棒を行の中で絶対配置にし、行の中の項目名・値
+   だけを基準にする。棒は行の高さに数えないので、行の下限 40px が棒の分を受け持つ）。anchor-size の無いブラウザは行の 60% のまま。 */
+@supports (anchor-name: --a) {
+  ${hbarsFill.map((h) => `${h} > .hbar`).join(", ")} { position: relative; }
+  ${hbarsFill.map((h) => `${h} > .hbar > .hbar-label`).join(", ")} { anchor-name: --hbar-label; }
+  ${hbarsFill.map((h) => `${h} > .hbar > .hbar-value`).join(", ")} { anchor-name: --hbar-value; }
+  ${hbarsFill.map((h) => `${h} > .hbar > .hbar-fill`).join(", ")} {
+    position: absolute; inset-inline-start: 0; inset-block: 0; margin-block: auto;
+    height: clamp(40px, calc(0.6 * (100% - max(0px, max(anchor-size(--hbar-label height, 0px), anchor-size(--hbar-value height, 0px)) - 40px))), ${HBAR_FILL_BAR}px);
+  }
+}
 ${hbarsFill.join(", ")} { --hbar-value-size: 28px; }
 ${r} :is(.chart-value, .hbar-value, .line-value, .donut-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
