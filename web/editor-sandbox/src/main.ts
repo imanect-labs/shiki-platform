@@ -19,6 +19,7 @@ import grapesjs, { type Component, type Editor } from "grapesjs";
 
 import {
   SLIDE_PURIFY_CONFIG,
+  escapeHtml,
   resolveTheme,
   safeBackground,
   slideChromeCss,
@@ -349,14 +350,28 @@ function boot() {
     const doc = editor.Canvas.getDocument();
     if (!doc?.documentElement) return;
     doc.documentElement.querySelector(":scope > .slide-chrome")?.remove();
-    // 枠の出し方はスライドの最上位の要素のタグとクラスだけで決まる（本文全体を文字列にしない）。
-    // キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
+    // 枠の出し方はスライドの最上位の要素と、その直下の要素（左右分割の色面の位置）のタグとクラスだけで決まる
+    // （本文全体を文字列にしない）。キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
+    // 直下の要素は中身を持たない自己終了の形で書く（img など閉じタグを持たない要素も同じ形で数える）。
     const top = editor.getWrapper()?.components().at(0)?.getEl();
-    const head = top ? `<${top.tagName.toLowerCase()} class="${top.getAttribute("class") ?? ""}">` : "";
+    const open = (el: Element) => `<${el.tagName.toLowerCase()} class="${escapeHtml(el.getAttribute("class") ?? "")}"`;
+    const head = top
+      ? `${open(top)}>${Array.from(top.children, (c) => `${open(c)}/>`).join("")}</${top.tagName.toLowerCase()}>`
+      : "";
     const html = currentId ? slideChromeHtml(head, chrome, Boolean(bgOverride)) : "";
     if (html) doc.documentElement.insertAdjacentHTML("beforeend", html);
   };
   editor.on("canvas:frame:load", applyChrome);
+  // 段を並べ替える・色面のクラスを付け外しすると、左右分割の色面の位置が変わるので描き直す（続けて起きる分はまとめる）。
+  let chromeFrame = 0;
+  const queueChrome = () => {
+    if (chromeFrame) return;
+    chromeFrame = requestAnimationFrame(() => {
+      chromeFrame = 0;
+      applyChrome();
+    });
+  };
+  editor.on("component:add component:remove component:update:classes", queueChrome);
   // 親からのロード適用中は change を親へ返さない（エコー抑制の砂箱側半分）。
   let applyingRemote = false;
   let pending: number | null = null;
