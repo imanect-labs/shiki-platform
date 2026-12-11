@@ -1656,8 +1656,8 @@ test("本文が短い箇条だけのスライドは箇条の字を上げ（3 項
     canvas.locator("section > ul").evaluate((ul) => {
       const s = ul.closest("section")!.getBoundingClientRect();
       const k = s.height / 720;
-      const band = ul.ownerDocument.querySelector(".takeaway");
-      const note = ul.ownerDocument.querySelector(".footnote");
+      const band = ul.closest("section")!.querySelector(":scope > .takeaway");
+      const note = ul.closest("section")!.querySelector(":scope > .footnote");
       const items = ul.querySelectorAll("li");
       return {
         size: getComputedStyle(items[0]).fontSize,
@@ -1713,11 +1713,13 @@ test("本文が短い箇条だけのスライドは箇条の字を上げ（3 項
   expect(kanaLook.gap).toBeGreaterThanOrEqual(47);
   expect(kanaLook.noteGap).toBeGreaterThan(0);
   // 帯が無く字を上げても、箇条の下端は注記に届かない。
+  // 6 枚目と箇条・注記が同じなので、帯の無い 7 枚目に切り替わったことを 1 つのセレクタで待ち、注記は箇条と同じ section から取る。
   await filmstrip.nth(6).click();
-  await expect(canvas.locator("section > .footnote")).toBeVisible({ timeout: 20_000 });
-  const clear = await canvas.locator("section > ul").evaluate((ul) => {
-    const k = ul.closest("section")!.getBoundingClientRect().height / 720;
-    const note = ul.ownerDocument.querySelector(".footnote")!.getBoundingClientRect();
+  await expect(canvas.locator("section:not(:has(> .takeaway)) > .footnote")).toBeVisible({ timeout: 20_000 });
+  const clear = await canvas.locator("section:not(:has(> .takeaway)) > ul").evaluate((ul) => {
+    const section = ul.closest("section")!;
+    const k = section.getBoundingClientRect().height / 720;
+    const note = section.querySelector(":scope > .footnote")!.getBoundingClientRect();
     return (note.top - ul.getBoundingClientRect().bottom) / k;
   });
   expect(clear).toBeGreaterThanOrEqual(8);
@@ -4699,6 +4701,88 @@ test("フッターとページ番号は表紙を除く全描画面と pptx に�
   await page.keyboard.press("Escape");
   await expect(thumb(1).locator(".slide-chrome .slide-page")).toHaveCount(0);
   await expect(thumb(1).locator(".slide-chrome .slide-footer")).toHaveText("© 2026 Example");
+});
+
+test("左右分割のフッターとページ番号は、色面が左右どちらの段にあっても乗る地で読める色にし、フッターは色面にはみ出さない", async ({ page }) => {
+  // 色面が右の段だと、白いフッターが白い地に、補助色のページ番号が色面に乗って読めなかった。
+  const body = "<div><h2>本文</h2><ul><li>箇条</li></ul></div>";
+  const panel = '<div class="panel"><h2>色面</h2></div>';
+  await openDeck(page, "split-chrome", [
+    '<section class="layout-title"><h1>枠の確認</h1></section>',
+    `<section class="layout-split">${panel}${body}</section>`,
+    `<section class="layout-split">${body}${panel}</section>`,
+    // 下端の注記を最後に置いても、色面は右の段とみなす。
+    `<section class="layout-split">${body}${panel}<p class="footnote">出典: 社内調べ</p></section>`,
+    // 色面の無い左右分割は、本文と同じ枠。
+    `<section class="layout-split">${body}<div><h2>右</h2><p>本文</p></div></section>`,
+  ]);
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-footer-input").fill("© 2026 Example 社外秘・無断転載を禁じます。内容は検討中のもので、今後変わることがあります。");
+  await page.keyboard.press("Escape");
+  const thumb = (i: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(i);
+  const lum = (rgb: string) => {
+    const [r, g, b] = rgb.match(/\d+(\.\d+)?/g)!.slice(0, 3).map((n) => {
+      const v = Number(n) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  /// フッター・ページ番号それぞれの字の色と、その中央の下にある地の色（不透明な地を持つ最も手前の要素）。
+  const read = (i: number | FrameLocator) =>
+    (typeof i === "number" ? thumb(i) : i)
+      .locator(".slide-chrome")
+      .evaluate((chrome) => {
+        const doc = chrome.ownerDocument;
+        const ground = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          for (const under of doc.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2)) {
+            if (chrome.contains(under)) continue;
+            const bg = getComputedStyle(under).backgroundColor;
+            if (!/rgba\(.*,\s*0\)$/.test(bg)) return bg;
+          }
+          return getComputedStyle(doc.body).backgroundColor;
+        };
+        const panelEl = doc.querySelector(".layout-split > .panel");
+        const pr = panelEl?.getBoundingClientRect();
+        return {
+          variant: chrome.getAttribute("data-variant"),
+          parts: [".slide-footer", ".slide-page"].map((sel) => {
+            const el = chrome.querySelector(sel)!;
+            const r = el.getBoundingClientRect();
+            return { sel, color: getComputedStyle(el).color, ground: ground(el), left: r.left, right: r.right };
+          }),
+          panel: pr ? { left: pr.left, right: pr.right } : null,
+        };
+      });
+  await expect(thumb(4).locator(".slide-chrome .slide-page")).toHaveText("5");
+  const expected = ["split", "split-right", "split-right", "plain"];
+  for (const [k, i] of [1, 2, 3, 4].entries()) {
+    await expect(thumb(i).locator(".slide-chrome .slide-footer")).toContainText("© 2026 Example");
+    const m = await read(i);
+    for (const p of m.parts) expect(contrast(p.color, p.ground), `#${i} ${p.sel}`).toBeGreaterThanOrEqual(4.5);
+    expect(m.variant, `#${i} variant`).toBe(expected[k]);
+    const [footer, pageNum] = m.parts;
+    if (m.variant === "split") expect(footer.right, `#${i} footer on panel`).toBeLessThanOrEqual(m.panel!.right);
+    if (m.variant === "split-right") {
+      // フッターは色面の手前で切り、ページ番号は色面の中。
+      expect(footer.right, `#${i} footer before panel`).toBeLessThanOrEqual(m.panel!.left);
+      expect(pageNum.left, `#${i} page on panel`).toBeGreaterThanOrEqual(m.panel!.left);
+    }
+  }
+  // 編集キャンバスでも同じ枠（キャンバスはスライドの最上位と直下の要素だけから枠を決める）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  for (const [k, i] of [1, 2, 4].entries()) {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(i).click();
+    await expect(canvas.locator(".slide-chrome .slide-page")).toHaveText(String(i + 1), { timeout: 20_000 });
+    await expect(canvas.locator(".slide-chrome")).toHaveAttribute("data-variant", ["split", "split-right", "plain"][k]);
+    const m = await read(canvas);
+    for (const p of m.parts) expect(contrast(p.color, p.ground), `canvas #${i} ${p.sel}`).toBeGreaterThanOrEqual(4.5);
+  }
 });
 
 test("発表の進捗の線は、表紙でも章扉と同じ色面の文字色で引き、本文のスライドではアクセント色にする", async ({ page }) => {
