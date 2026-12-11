@@ -24,7 +24,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
+import { colsChartFit, hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
 
 const PX_PER_IN = 96;
 
@@ -1125,6 +1125,10 @@ export async function exportPptx(
       const hval = hbarFit(html);
       if (hval) stage.setAttribute("data-hval", String(hval));
       else stage.removeAttribute("data-hval");
+      // 段組の中のグラフを下端に収まる高さに低くする（閲覧・発表と同じ見積もり）。
+      const cchart = colsChartFit(html);
+      if (cchart) stage.setAttribute("data-cchart", String(cchart));
+      else stage.removeAttribute("data-cchart");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(
