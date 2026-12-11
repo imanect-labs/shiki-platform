@@ -22,6 +22,12 @@ export const NOBR_CLASS = "slide-nobr";
 /// セルに重なるので、`word-break: keep-all` で塊の中の区切りだけを止める（収まらない幅では `overflow-wrap: anywhere` で
 /// 折れる）。
 export const DATE_CLASS = "slide-date";
+/// 漢字の語（部門・方法・拠点・後始末）を包む span のクラス。Chrome の文節の区切りは、漢字 2〜3 字の語の途中にも切れ目を
+/// 置くことがあり（「部｜門間の」「設置方｜法を」「全拠｜点展開」）、実 LLM のデッキ 319 本で 25 か所あった。語の区切りは
+/// `Intl.Segmenter`（ICU の辞書）で求め、2〜4 字の漢字の語を `word-break: keep-all` の span に入れて、語の中の区切りだけを
+/// 止める（区切りは語の前後に移る）。単語結合子（U+2060）は、閲覧の面の文字が保存する文字と変わるので使わない。収まらない
+/// 幅では `overflow-wrap: anywhere` で語の中でも折れる。
+export const WORD_CLASS = "slide-word";
 /// かな 1 字と句読点の塊（2回にし、）の span のクラス。`NOBR_CLASS` と同じく `white-space: nowrap` で組む（クラスを分けるのは、
 /// 文の終わりの「す。」など、ほとんどの文に入るため）。
 export const KANA_CLASS = "slide-kana";
@@ -118,6 +124,68 @@ const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMB
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 
+/// 包む漢字の語（2〜4 字。5 字以上の語は塊が長く、狭い箱で行末に大きな空きを残すので包まない）。
+const KANJI_WORD = /^[\p{Script=Han}々〆]{2,4}$/u;
+/// 漢字が 2 字続く所があるか（無ければ語を探さない）。
+const HAS_KANJI_PAIR = /[\p{Script=Han}々〆]{2}/u;
+/// 語の前後に来てよい字（和字・和文の約物・空白）。前後が数字・英字・記号（2026年度・Web移行・②報酬率）の語は包まない。
+/// keep-all は語と隣の数字・英字を 1 つの語とみなし、あいだの区切りまで消すので、塊が長くなって収まらない幅では
+/// `overflow-wrap: anywhere` で語の中（「2026年｜度」）で折れた。
+const WORD_NEIGHBOR = /^$|^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々〆\s、。，．・「」『』（）【】〔〕［］：；！？]$/u;
+/// 中の文字を包まない塊（行末で分けない塊は中に区切りが無い）と、中身を文字として読む要素（span を入れると
+/// 印の文字のまま出る）。
+const KEPT = `.${NOBR_CLASS}, .${DATE_CLASS}, .${KANA_CLASS}, textarea, title`;
+let wordSegmenter: Intl.Segmenter | null | undefined;
+/// 語の区切り（Intl.Segmenter が無い環境では null。そのときは包まない）。
+function segmenter(): Intl.Segmenter | null {
+  if (wordSegmenter === undefined) {
+    wordSegmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("ja", { granularity: "word" }) : null;
+  }
+  return wordSegmenter;
+}
+
+/// 文字ノードの中の漢字の語を `span.slide-word` で包む。文字ノードはクラスの無い span 1 つに置き換える（親から見た子の数を
+/// 変えない）。div・section の直下の文字（子に要素が加わると、箱の先頭の要素を見る型の当たり方が変わる）・SVG の中の
+/// 文字・行末で分けない塊の中の文字・段落の文字が 4 字以下（語 1 つで、分ける所が無い）の文字は包まない。
+function keepKanjiWords(root: DocumentFragment, doc: Document): void {
+  const seg = segmenter();
+  if (!seg) return;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push(node as Text);
+  for (const [i, text] of texts.entries()) {
+    const parent = text.parentElement;
+    if (parent?.namespaceURI !== XHTML || !HAS_KANJI_PAIR.test(text.data) || parent.closest(KEPT)) continue;
+    if (parent.localName === "div" || parent.localName === "section") continue;
+    const block = parent.closest(BLOCK);
+    if ((block?.textContent ?? "").trim().length <= 4) continue;
+    // 文字ノードの端の語は、同じ段落の前後の文字ノードの字を隣とみなす（「<b>2026</b>年度」）。
+    const data = text.data;
+    const near = (node: Text | undefined) => (node && node.parentElement?.closest(BLOCK) === block ? node.data : "");
+    const before = (k: number) => (k > 0 ? data[k - 1] : near(texts[i - 1]).slice(-1));
+    const after = (k: number) => (k < data.length ? data[k] : (near(texts[i + 1])[0] ?? ""));
+    const words = [...seg.segment(data)].filter(
+      (w) =>
+        KANJI_WORD.test(w.segment) &&
+        WORD_NEIGHBOR.test(before(w.index)) &&
+        WORD_NEIGHBOR.test(after(w.index + w.segment.length)),
+    );
+    if (words.length === 0) continue;
+    const wrap = doc.createElement("span");
+    let at = 0;
+    for (const w of words) {
+      if (w.index > at) wrap.append(data.slice(at, w.index));
+      const span = doc.createElement("span");
+      span.className = WORD_CLASS;
+      span.textContent = w.segment;
+      wrap.append(span);
+      at = w.index + w.segment.length;
+    }
+    if (at < data.length) wrap.append(data.slice(at));
+    text.replaceWith(wrap);
+  }
+}
+
 /// 数字に続く年・月の後ろで、次も数字の所（2025年｜10月・4月｜1日）。
 const DATE_BREAK = /(?<=[0-9０-９][年月])(?=[0-9０-９])/u;
 
@@ -143,10 +211,11 @@ export function keptRuns(text: string): { start: number; end: number }[] {
   return Array.from(text.matchAll(PREFIX_NUMBER), (m) => ({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }));
 }
 
-/// サニタイズ済みのスライド HTML の文字の中で、接頭語と数字を `span.slide-nobr` で包む。
+/// サニタイズ済みのスライド HTML の文字の中で、接頭語と数字を `span.slide-nobr` で包み、漢字の語を `span.slide-word` で包む。
 export function keepNumberPrefixes(html: string, doc: Document | undefined = globalThis.document): string {
   if (!doc) return html;
-  if (!HAS_PREFIX_NUMBER.test(html)) return html;
+  const numbers = HAS_PREFIX_NUMBER.test(html);
+  if (!numbers && !HAS_KANJI_PAIR.test(html)) return html;
   const tpl = doc.createElement("template");
   tpl.innerHTML = html;
   const walker = doc.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
@@ -156,6 +225,7 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
   const values = texts.map((node) => node.data);
   const blocks = texts.map((node) => node.parentElement?.closest(BLOCK) ?? null);
   for (const [i, text] of texts.entries()) {
+    if (!numbers) break;
     const parent = text.parentElement;
     if (parent?.namespaceURI !== XHTML) continue;
     if ((parent.localName === "div" || parent.localName === "section") && parent.childElementCount > 0) continue;
@@ -207,5 +277,6 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
     if (at < value.length) wrap.append(value.slice(at));
     text.replaceWith(wrap);
   }
+  keepKanjiWords(tpl.content, doc);
   return tpl.innerHTML;
 }

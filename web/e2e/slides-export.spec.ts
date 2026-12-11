@@ -5849,6 +5849,73 @@ test("かな 1 字と句読点（「2回にし、」の「し、」）では、�
   expect(stored).not.toContain("slide-kana");
 });
 
+test("漢字の語（方法・方式・部門）は、閲覧の面で語の途中で行を分けない（数字・英字の隣の語は包まず、保存する HTML は変えない）", async ({ page }) => {
+  // 実 LLM のデッキで「設置方｜法を」「移行方｜式と」「営業部｜門から」と、Chrome の文節の区切りが語の途中で行を分けた段組の文。
+  await openDeck(page, "kanji-word", [
+    '<section class="layout-content"><h2>推進体制</h2><div class="cols"><div><h3>現場</h3><p>展開前に代表設備で取付け可否と設置方法を確認し、個別対応の範囲を定めます。</p></div><div><h3>移行</h3><p>データ量が多く、移行や照合に時間を要する可能性があります。移行チームを中心に移行方式と確認方法を検討します。</p></div><div><h3>体制</h3><p>12月はテスト担当が不足する懸念がある。営業部門から4名を2カ月確保し、テストを進める。</p></div><div><h3>見込み</h3><p>うち50%のWeb移行と2026年度の見込みを示します。</p></div></div></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').first();
+  await expect(thumb.locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 2〜4 字の漢字の語を包む。文字は保存した文と同じ。
+  await expect(thumb.locator(".cols p").first().locator(".slide-word")).toHaveText(["展開", "代表", "設備", "可否", "設置", "方法", "個別", "対応", "範囲"]);
+  await expect(thumb.locator(".cols p").first()).toHaveText("展開前に代表設備で取付け可否と設置方法を確認し、個別対応の範囲を定めます。");
+  // 数字・英字に続く語は包まない（keep-all が「Web移行」「2026年度」を 1 つの語とみなし、収まらない幅で語の中で折れる）。
+  await expect(thumb.locator(".cols p").nth(3).locator(".slide-word")).toHaveCount(0);
+  // 箱の幅を 120〜400px で 2px ずつ変え、行が包んだ語の中で分かれないことを確かめる（語の途中で分けるのは新しい
+  // Chrome の文節の区切りで、E2E の Chromium では包まない文でも起きないため、ここでは包んで悪くならないことを見る）。
+  const splits = await thumb.locator(".cols p").evaluateAll((ps: HTMLElement[]) => {
+    // 包んだ語の文字の位置（段落の文字の通し番号）。
+    const words = (el: HTMLElement) => {
+      const inside = new Set<number>();
+      let at = 0;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        const word = node.parentElement?.classList.contains("slide-word");
+        for (let k = 0; k < node.length; k++) if (word && k > 0) inside.add(at + k);
+        at += node.length;
+      }
+      return inside;
+    };
+    const count = (el: HTMLElement, inside: Set<number>) => {
+      const tops: number[] = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        for (let k = 0; k < node.length; k++) {
+          const range = document.createRange();
+          range.setStart(node, k);
+          range.setEnd(node, k + 1);
+          tops.push(range.getClientRects()[0].top);
+        }
+      }
+      let n = 0;
+      for (let k = 1; k < tops.length; k++) if (tops[k] - tops[k - 1] > 1 && inside.has(k)) n++;
+      return n;
+    };
+    let n = 0;
+    for (const p of ps) {
+      const inside = words(p);
+      for (let w = 120; w <= 400; w += 2) {
+        p.style.width = `${w}px`;
+        n += count(p, inside);
+      }
+      p.style.width = "";
+    }
+    return n;
+  });
+  expect(splits).toBe(0);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("推進体制", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-word")).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("営業部門から4名");
+  expect(stored).not.toContain("slide-word");
+});
+
 test("「〜」「～」でつないだ短い数の範囲（2027年4〜9月・10～20%）は、閲覧の面で記号の前後で行を分けない（日まである範囲・右に年のある範囲は日付として扱い、狭い表のセルからははみ出さない）", async ({ page }) => {
   // 実 LLM のデッキで「2027年4〜｜9月」と、範囲の途中で行が分かれた段組の箱。
   await openDeck(page, "number-range", [
@@ -6122,16 +6189,22 @@ test("指標の名前と続く数（入力率85%・合計2.4億円）は、閲�
     .locator("td")
     .evaluateAll((cells) =>
       cells.slice(1).map((td) => {
-        const node = td.firstChild as Text;
-        const tops = [...node.data].map((_, k) => {
-          const range = document.createRange();
-          range.setStart(node, k);
-          range.setEnd(node, k + 1);
-          return Math.round(range.getClientRects()[0].top);
-        });
+        // セルの文字（漢字の語の span に分かれていることがある）を順に、1 字ずつ行の上端を取る。
+        const nodes: Text[] = [];
+        const walker = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+        const tops = nodes.flatMap((node) =>
+          [...node.data].map((_, k) => {
+            const range = document.createRange();
+            range.setStart(node, k);
+            range.setEnd(node, k + 1);
+            return Math.round(range.getClientRects()[0].top);
+          }),
+        );
+        const text = nodes.map((node) => node.data).join("");
         // 行の変わる所の前後の 2 字。
         const at = tops.findIndex((top, k) => k > 0 && top !== tops[k - 1]);
-        return at < 0 ? "" : node.data.slice(at - 1, at + 1);
+        return at < 0 ? "" : text.slice(at - 1, at + 1);
       }),
     );
   expect(cellBreaks.some((pair) => /^[^0-9][0-9]$/.test(pair))).toBe(true);
