@@ -329,8 +329,13 @@ function themeVars(t: SlideTheme): string {
     `--slide-dim:${mixHex(t.border, t.muted, 0.3)}`,
     `--slide-hero:${heroGradient(t)}`,
     `--slide-hero-calm:${heroCalmGradient(t)}`,
-    // 色面の上の弱めの文字。透明度は pptx に写らないので、地の中間色と混ぜた色で弱める。
+    // 色面の上の弱めの文字。透明度は pptx に写らないので、地の中間色と混ぜた色で弱める。--slide-hero-soft は
+    // グラフの強調しない値・済んだ節目の時期など 20px 以上の太字（大きな字・コントラスト 3 で足りる）に使い、強調する値
+    // （色面の字の色）との差を残す。--slide-hero-text は年表の文・体制図の役職・色面のスライドのリード文・値の単位など
+    // 小さな字に使うので、色面（--slide-panel）と色面のスライドの中間色のどちらにも 4.5 以上が残るところまでで弱めるのを
+    // 止める（14% 混ぜると、明るめの色面のテーマで 4.1〜4.2 だった）。
     `--slide-hero-soft:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.14)}`,
+    `--slide-hero-text:${softest(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.14, [hexRgb(heroStops(t)[1]), hexRgb(t.panel ?? t.accent)])}`,
     `--slide-hero-faint:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.32)}`,
     // 色面に置いた表で強調する行の地。色面を文字の色と反対の側へ透かして寄せる（文字の色へ寄せると、明るくした地の上で
     // 白い字が読める濃さに届かなかった）。グラデーションのどこに乗っても地から一段濃く（淡く）見え、pptx も透明度で写る。
@@ -488,12 +493,14 @@ ${r} ${hero} tbody > tr.accent > * { color: var(--slide-panel-fg); }`;
     ? ""
     : `/* 色面に置いたグラフ */
 ${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
-  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-text);
+  --slide-dim-value: var(--slide-hero-soft); --slide-dim-unit: var(--slide-hero-text);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent; --plan-fill: transparent;
 }
 ${r} ${hero} .org { --slide-surface: transparent; }
 ${r} ${hero} .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
-${r} ${hero} .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }`;
+${r} ${hero} .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
+${ganttOnPanel(`${r} ${hero}`)}`;
   // 色面のスライドに置いた手順の番号の丸も、地（既定はアクセント色）に溶けないよう色面の文字色の丸にする。
   const heroSteps = bgOverride ? "" : `\n${r} ${hero} { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }`;
   const coverOverride = bgOverride
@@ -603,7 +610,7 @@ ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) { back
 ${r} :is(.layout-center, .layout-message) { background: var(--slide-hero-calm); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .footnote { color: var(--slide-hero-faint); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(h1, h2, h3, .eyebrow, .lead, .statement, strong) { color: var(--slide-panel-fg); }
-${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { color: var(--slide-hero-soft); }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { color: var(--slide-hero-text); }
 /* 色面の中に置いたカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。
    淡いカードだけの規則は、色面のカードを「card card-accent」と重ねて書いたときに効かせない（数値が地と同じ差し色になって
    消え、本文・リードの色も色面のカードと変わっていた）。:where() で詳細度は .card のままにする。 */
@@ -628,7 +635,8 @@ ${heroChart}${heroSteps}
 /* 色面のカード・左右分割の色面に置いた図も、地（既定はアクセント色）に沈まないよう色面の文字の色で描く。
    地を指定しても、この 2 つは色面のまま残る。 */
 ${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
-  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-text);
+  --slide-dim-value: var(--slide-hero-soft); --slide-dim-unit: var(--slide-hero-text);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent; --plan-fill: transparent;
 }
 /* 色面の体制図は、箱の地を抜いて淡い枠だけにし、先頭の箱は色面の文字の色で塗って地の色の字にする（地のままだと、先頭の
@@ -636,6 +644,7 @@ ${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, 
 ${r} :is(.card-accent, .layout-split > .panel) .org { --slide-surface: transparent; }
 ${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
 ${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
+${ganttOnPanel(`${r} :is(.card-accent, .layout-split > .panel)`)}
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 32px; }
@@ -1053,6 +1062,22 @@ const ganttEnds = (end: number) =>
   GANTT_COLS.filter((from) => from <= end).map((from) =>
     from === end ? `.from-${from}:not([class*="span-"]), .from-${from}.span-1` : `.from-${from}.span-${end - from + 1}`,
   );
+/// 色面（色面のスライド・色面のカード・左右分割の色面）に置いた工程表の色。棒・期限の印・工程名・目盛りの字と罫を色面の字の色
+/// にし（差し色の棒と印が差し色の色面に溶け、色面のスライドでは工程名が暗い地に暗い字で乗っていた）、棒の字は色面の色にする。
+/// 月の目盛りの字は図の淡い字の色（--slide-hero-soft）では既定のテーマの色面で 4.5 に届かないので、色面の字の色にする。淡い棒
+/// （dim）は地を抜いて淡い色の枠だけにする（淡い色で塗ると、その上の字が地の色でも色面の字の色でも読めるほど離れなかった）。
+/// 枠の分だけ余白を詰め（--gantt-bar-edge）、棒の高さと字の位置は変えない。
+/// 色面の中に置いた淡いカードの工程表は、カードの淡い地の上なので本文の色のまま（:where() で詳細度は .gantt のまま）。
+function ganttOnPanel(scope: string): string {
+  const g = `${scope} .gantt:where(:not(.card:not(.card-accent) .gantt))`;
+  return `${g} {
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-panel-fg);
+  --slide-border: var(--slide-hero-faint); --slide-accent-fg: var(--slide-panel);
+}
+${g} .gantt-bar.dim {
+  --gantt-bar-edge: 2px; background: transparent; border: 2px solid var(--slide-hero-faint); padding: 6px 10px; color: var(--slide-panel-fg);
+}`;
+}
 /// 縦棒の 100% の高さ（px）。
 const CHART_BAR_MAX = 240;
 /// 目標の線の字を置く、縦棒の右の余白（px。「目標 6.0万」の 15px の字が収まる幅）。
@@ -1274,7 +1299,7 @@ ${r} ${lineZoomed(LINE_LO_STEPS[0])} > .line-col:nth-child(1 of .line-col) > .li
   content: ""; position: absolute; left: 18px; right: 0; top: -2px; height: 2px; background: var(--slide-border); visibility: visible;
 }
 ${r} .line-col.dim > .line-dot::after { background: transparent; }
-${r} .line-col.dim > .line-value { color: var(--slide-muted); }
+${r} .line-col.dim > .line-value { color: var(--slide-dim-value, var(--slide-muted)); }
 /* 見出しの下にリード文があるときは棒を低くし、結論の帯と注記の分を残す（帯が下余白まで押し出されていた）。 */
 ${r} .layout-content > .lead ~ :is(.chart, .line-chart) { --chart-max: ${CHART_BAR_MAX - 48}px; }
 /* 本文の最後の縦棒は、残りの高さを使う（棒の高さを決め打ちにすると、グラフの下にスライドの 2 割ほどが
@@ -1357,7 +1382,7 @@ ${r} .donut-value {
   margin: 0; font-family: var(--slide-font-heading); font-size: 24px; font-weight: 800; line-height: 1.2;
   color: var(--slide-heading); text-align: right; white-space: nowrap;
 }
-${r} .donut-item.dim > .donut-value { color: var(--slide-muted); }
+${r} .donut-item.dim > .donut-value { color: var(--slide-dim-value, var(--slide-muted)); }
 ${r} .layout-content > .lead ~ .donut { --donut-size: ${DONUT_SIZE - 40}px; }
 /* 2 段組みの段・左右分割の片側（幅 ${DONUT_SIDE_MIN}〜${DONUT_SIDE_MAX}px）では、輪を小さくして凡例を右に並べる。輪の下に積むと、
    凡例 4 行で高さが 420px を超え、導入文と結論の帯のある本文ではその帯がスライドの下端を越えて切れた。高さの下限（.donut の
@@ -1406,7 +1431,9 @@ ${r} .layout-content > .timeline${bodyLast} { flex: 1 1 auto; align-content: cen
 ${r} .layout-content > .timeline${nextBand} { margin-bottom: 48px; }
 ${r} .layout-content > .timeline:where(:not(.takeaway ~ *))${nextBand} { margin-bottom: 16px; }
 ${r} .layout-content > .timeline${nextBand}${beforeTakeaway} { flex: 1 1 auto; align-content: center; }
-${r} .cols .timeline { --timeline-date: 18px; --timeline-title: 16px; --timeline-text: 13px; }
+/* 段組の中の時期は 18px で大きな字（太字 18.66px 以上）に届かないので、済んだ節目・予定の時期も小さな字の弱めの色にする
+   （--slide-dim-value は色面の上で大きな字向けの淡い色になる）。 */
+${r} .cols .timeline { --timeline-date: 18px; --timeline-title: 16px; --timeline-text: 13px; --timeline-dim-date: var(--slide-muted); }
 ${r} .milestone {
   --milestone-r: ${MILESTONE_DOT / 2}px; --milestone-next-r: ${MILESTONE_DOT / 2}px;
   grid-row: span ${MILESTONE_BODY_ROWS + 2}; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
@@ -1442,9 +1469,9 @@ ${r} .milestone:not(.dim, .plan)::after {
   box-shadow: 0 0 0 ${MILESTONE_HALO}px color-mix(in oklab, var(--slide-accent) 22%, transparent);
 }
 ${r} .milestone.dim::after { background: var(--slide-dim); }
-${r} .milestone.dim > .milestone-date { color: var(--slide-muted); }
+${r} .milestone.dim > .milestone-date { color: var(--timeline-dim-date, var(--slide-dim-value, var(--slide-muted))); }
 ${r} .milestone.plan::after { background: transparent; border: 3px solid var(--slide-dim); }
-${r} .milestone.plan > .milestone-date { color: var(--slide-muted); }
+${r} .milestone.plan > .milestone-date { color: var(--timeline-dim-date, var(--slide-dim-value, var(--slide-muted))); }
 /* これからの予定だけのタイムライン（いまの節目も済んだ節目も無い）は、予定どうしを比べても強弱が無いので、時期を差し色に、
    点を差し色の輪に、線を実線にする（時期も点も線も灰色・破線になり、図全体が淡く沈んでいた）。 */
 ${r} .timeline:not(:has(> .milestone:not(.plan))) > .milestone > .milestone-date { color: var(--slide-accent); }
@@ -1559,7 +1586,10 @@ ${hbarsFill.join(", ")} { --hbar-value-size: 28px; }
 ${r} :is(.chart-value, .hbar-value, .line-value, .donut-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
 ${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
-${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-muted); }
+${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-dim-value, var(--slide-muted)); }
+/* 値の単位は 0.6em の小さな字なので、色面の上（--slide-dim-unit を置く図）では小さな字の弱めの色にする（--slide-dim-value は
+   大きな字の色）。ほかの地では変数が無く、宣言が効かずに値の色を継ぐ（値に字の色を付けても、単位だけ元の色に残らない）。 */
+${r} :is(.chart-col.dim > .chart-value, .hbar.dim > .hbar-value, .line-col.dim > .line-value, .donut-item.dim > .donut-value) .unit { color: var(--slide-dim-unit); }
 /* 見込み・計画の列（chart-col.plan）は、実績の棒と見分けられるよう淡い地に破線の枠で描く（実績と同じ塗りでは、見込みの
    値が実績に見えた）。色面に置いた図では地を抜き、破線の枠だけにする。 */
 ${r} .chart-col.plan > .chart-bar { background: var(--plan-fill, var(--slide-accent-soft)); border: 2px dashed var(--slide-accent); }
@@ -1585,7 +1615,7 @@ ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-h
    （続く帯が 1 本の帯に溶け、段階の区切りが見えなかった）。HTML の並びではなく列で選ぶので、列を空けた帯・重ねた帯・
    後ろに書いた左の帯は目盛りの区切りとそろえたまま。空けた分だけ左の余白を詰め、字の入る幅と字の位置は変えない
    （幅が減ると「10月末」のような 1 列の帯の字が「…」で切れた）。描いた矩形をそのまま pptx に写すので、間は pptx にも出る。 */
-${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: 8px; }`)}
+${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: calc(8px - var(--gantt-bar-edge, 0px)); }`)}
 /* 行の少ない工程表が本文の最後（か結論の帯の前）なら、表と同じく見出しの下の残りの高さへ行を広げる（3 行の工程表の下に
    160px ほど空いていた）。帯は行の上下の中央に置いたまま、行だけを高くする。目盛りの行は高くしない。
    行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px ＋ 目盛りの行の高さ（--gantt-sh。月の 1 行は 40px、
