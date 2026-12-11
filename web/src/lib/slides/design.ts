@@ -492,14 +492,14 @@ ${r} ${hero} tbody > tr.accent > * { color: var(--slide-panel-fg); }`;
   const heroChart = bgOverride
     ? ""
     : `/* 色面に置いたグラフ */
-${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
+${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline, .org)${onGround} {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-text);
   --slide-dim-value: var(--slide-hero-soft); --slide-dim-unit: var(--slide-hero-text);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent; --plan-fill: transparent;
 }
-${r} ${hero} .org { --slide-surface: transparent; }
-${r} ${hero} .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
-${r} ${hero} .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
+${r} ${hero} .org${onGround} { --slide-surface: transparent; }
+${r} ${hero} .org${onGround} > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
+${r} ${hero} .org${onGround} > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
 ${ganttOnPanel(`${r} ${hero}`)}`;
   // 色面のスライドに置いた手順の番号の丸も、地（既定はアクセント色）に溶けないよう色面の文字色の丸にする。
   const heroSteps = bgOverride ? "" : `\n${r} ${hero} { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }`;
@@ -634,16 +634,16 @@ ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .accen
 ${heroChart}${heroSteps}
 /* 色面のカード・左右分割の色面に置いた図も、地（既定はアクセント色）に沈まないよう色面の文字の色で描く。
    地を指定しても、この 2 つは色面のまま残る。 */
-${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
+${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline, .org)${onGround} {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-text);
   --slide-dim-value: var(--slide-hero-soft); --slide-dim-unit: var(--slide-hero-text);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent; --plan-fill: transparent;
 }
 /* 色面の体制図は、箱の地を抜いて淡い枠だけにし、先頭の箱は色面の文字の色で塗って地の色の字にする（地のままだと、先頭の
    箱が色面に溶け、ほかの箱は淡い地に白い字が乗って読めなかった）。 */
-${r} :is(.card-accent, .layout-split > .panel) .org { --slide-surface: transparent; }
-${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
-${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
+${r} :is(.card-accent, .layout-split > .panel) .org${onGround} { --slide-surface: transparent; }
+${r} :is(.card-accent, .layout-split > .panel) .org${onGround} > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
+${r} :is(.card-accent, .layout-split > .panel) .org${onGround} > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
 ${ganttOnPanel(`${r} :is(.card-accent, .layout-split > .panel)`)}
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
@@ -709,13 +709,16 @@ ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-spl
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
 /* 色面に直に置いた数値は色面の文字色（アクセントの数値は、アクセントが色面のテーマで地に溶けていた）。 */
 ${r} .layout-split > .panel .stat-value { color: var(--slide-panel-fg); }
-/* 色面の中の淡いカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。 */
-${r} .layout-split > .panel .card:where(:not(.card-accent)) {
+/* 色面（左右分割の色面・色面のカード）の中の淡いカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に
+   乗っていた）。 */
+${r} :is(.layout-split > .panel, .card-accent) .card:where(:not(.card-accent)) {
   --slide-heading: var(--slide-heading-base); --slide-fg: var(--slide-fg-base); --slide-muted: var(--slide-muted-base); color: var(--slide-fg);
 }
-${r} .layout-split > .panel .card:where(:not(.card-accent)) :is(h1, h2, h3, .eyebrow) { color: var(--slide-heading); }
-${r} .layout-split > .panel .card:where(:not(.card-accent)) .lead { color: var(--slide-fg); }
-${r} .layout-split > .panel .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
+${r} :is(.layout-split > .panel, .card-accent) .card:where(:not(.card-accent)) :is(h1, h2, h3, .eyebrow) { color: var(--slide-heading); }
+/* 色面のカードの太字（色面の字の色）も戻す。表の値の列の太字は差し色のまま（td:not(:first-child) strong）。 */
+${r} .card-accent .card:where(:not(.card-accent)) strong:where(:not(td:not(:first-child) strong)) { color: var(--slide-heading); }
+${r} :is(.layout-split > .panel, .card-accent) .card:where(:not(.card-accent)) .lead { color: var(--slide-fg); }
+${r} :is(.layout-split > .panel, .card-accent) .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
 /* 色面の言い切りは本文の見出しより一段大きく（本文側の段落と同じ大きさに見えていた）。 */
 ${r} .layout-split > .panel h2 { font-size: 40px; line-height: 1.4; }
 /* 写真と説明: 左に文、右に写真（本文の余白の内側で、上下いっぱい・枠を埋めて切り抜く）。
@@ -932,7 +935,7 @@ ${r} :is(.card-accent, .layout-split > .panel) .step h3 { color: var(--slide-pan
 /* 番号の丸も、色面の上では地と同じ差し色になって丸が消え、数字だけが浮くので、色面の文字色の丸に色面の色の数字で描く
    （色面のスライドの分は heroSteps）。色面の中の淡いカードでは、本文と同じ差し色の丸に戻す（白い丸だと淡い地に溶ける）。 */
 ${r} :is(.card-accent, .layout-split > .panel) { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }
-${r} :is(.layout-split > .panel, .layout-title, .layout-section, .layout-center, .layout-message) .card:where(:not(.card-accent)) { --step-num-bg: initial; --step-num-fg: initial; }
+${r} :is(.layout-split > .panel, .card-accent, .layout-title, .layout-section, .layout-center, .layout-message) .card:where(:not(.card-accent)) { --step-num-bg: initial; --step-num-fg: initial; }
 /* 段・カードの先頭に置く色帯の見出し。 */
 ${r} .heading-bar {
   background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 18px; font-weight: 700; line-height: 1.5;
@@ -951,6 +954,8 @@ ${r} .cols > div:has(> .heading-bar:first-child) > .heading-bar { margin: -1px -
 ${r} .cols > .card-accent:has(> .heading-bar:first-child) > .heading-bar { margin: 0 -24px 20px; }
 /* 色面のカードの中では地と同じ色になって帯が消えるので、反転させる。 */
 ${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(--slide-panel); }
+/* 色面のカードの中の淡いカードでは、淡い地の上なので色面の帯に戻す（反転した白い帯は淡い地に溶ける）。 */
+${r} .card-accent .card:where(:not(.card-accent)) .heading-bar { background: var(--slide-panel); color: var(--slide-panel-fg); }
 /* 色面のカードの先頭の帯は、反転させるとスライドの白い地に溶けて、見出しがカードの外に浮いて見えた（隣の淡いカードの
    帯とも上端がずれて見えた）。先頭では色面のまま、細い罫で本文と分けてカードの見出しにする（数値のカードでも、
    帯は中央に縮めずカードの幅いっぱいに引く）。 */
@@ -1062,6 +1067,10 @@ const ganttEnds = (end: number) =>
   GANTT_COLS.filter((from) => from <= end).map((from) =>
     from === end ? `.from-${from}:not([class*="span-"]), .from-${from}.span-1` : `.from-${from}.span-${end - from + 1}`,
   );
+/// 色面の上の図の色を色面の字の色に差し替える規則を、色面の中に置いた淡いカード（.card）の中の図には当てない
+/// （カードの淡い地の上なので本文の色のまま描く。淡いカードの中にさらに置いた色面のカードの中の図は、また色面の上なので当てる。
+/// :where() で詳細度は変えない）。
+const onGround = ":where(:not(.card:not(.card-accent) *), .card:not(.card-accent) .card-accent *)";
 /// 色面（色面のスライド・色面のカード・左右分割の色面）に置いた工程表の色。棒・期限の印・工程名・目盛りの字と罫を色面の字の色
 /// にし（差し色の棒と印が差し色の色面に溶け、色面のスライドでは工程名が暗い地に暗い字で乗っていた）、棒の字は色面の色にする。
 /// 月の目盛りの字は図の淡い字の色（--slide-hero-soft）では既定のテーマの色面で 4.5 に届かないので、色面の字の色にする。淡い棒
@@ -1069,7 +1078,7 @@ const ganttEnds = (end: number) =>
 /// 枠の分だけ余白を詰め（--gantt-bar-edge）、棒の高さと字の位置は変えない。
 /// 色面の中に置いた淡いカードの工程表は、カードの淡い地の上なので本文の色のまま（:where() で詳細度は .gantt のまま）。
 function ganttOnPanel(scope: string): string {
-  const g = `${scope} .gantt:where(:not(.card:not(.card-accent) .gantt))`;
+  const g = `${scope} .gantt${onGround}`;
   return `${g} {
   --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-panel-fg);
   --slide-border: var(--slide-hero-faint); --slide-accent-fg: var(--slide-panel);
@@ -1225,7 +1234,7 @@ ${r} .chart:has(> .chart-target) > .chart-col > .chart-value { padding: 0 4px; b
 ${r} :is(.card:where(:not(.card-accent)), .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)) {
   --chart-ground: var(--slide-surface);
 }
-${r} :is(.card-accent, .layout-split > .panel) .chart { --chart-ground: var(--slide-panel); }
+${r} :is(.card-accent, .layout-split > .panel) .chart${onGround} { --chart-ground: var(--slide-panel); }
 /* 折れ線（連続的な推移）。列の組み方は縦棒と同じで、棒の代わりに点（line-dot）を値の高さに置く。
    点は列の幅いっぱい・高さ 0 の要素で、その中央に円（::after）を描き、次の列の点までの線分（::before）を
    引く。高さはクラス（h-N）から列の変数に写し、前後の列の高さは隣の列のクラスから読む（style を書かせない）。
