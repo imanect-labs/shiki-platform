@@ -1,4 +1,5 @@
 import { SANS, SERIF } from "./fonts";
+import { keptRuns } from "./nobr";
 
 // 短い文を大きく見せる（左右分割の本文・メッセージと締めの言い切り・引用）。
 //
@@ -102,19 +103,66 @@ function textEm(text: string, bold: boolean): number {
 }
 
 /// 文の行数。文節で折り返す（word-break: auto-phrase）ので、1 行あたり 2.5 字ほどの空きを見込む。
-function lines(text: string, widthPx: number, fontPx: number, bold = false): number {
+/// tight は左右分割の本文の見積もり（`tightLines`）。
+function lines(text: string, widthPx: number, fontPx: number, bold = false, tight = false): number {
   let total = 0;
   for (const seg of text.split("\n")) {
-    const px = textEm(seg, bold) * fontPx * 1.04;
-    if (px <= widthPx * 0.97) {
+    const px = textEm(seg, bold) * fontPx * (tight ? 1 : 1.04);
+    if (px <= widthPx * (tight ? 1 : 0.97)) {
       total += 1;
       continue;
     }
-    const per = widthPx - fontPx * 2.5;
+    const per = widthPx - fontPx * (tight ? TIGHT_SLACK : 2.5);
     if (per <= fontPx) return Number.POSITIVE_INFINITY;
-    total += Math.ceil(px / per);
+    total += tight ? tightLines(seg, per, fontPx, bold) : Math.ceil(px / per);
   }
   return total;
+}
+
+/// tight の 1 行の空き（字数）。和文の字の幅は表と実際が同じなので、和文の余裕はこの空きだけ。
+const TIGHT_SLACK = 1.5;
+
+/// 1.04 倍の上乗せをせず、1 行の空きを `TIGHT_SLACK` 字にした行数。閲覧・サムネイル・印刷では行末で分けない塊（日付・
+/// 接頭語と数字など。`keptRuns`）を塊ごと次の行へ送るので、塊は分けずに行を詰める（行ごとに最も長い塊の幅を空けると、
+/// 塊の多い文で行を多く数えすぎた）。
+/// 描いた行数と比べ、行を少なく数えたものが無いことを確かめた（Chromium）: 和文・片仮名の長い語・欧文の製品名の混ざる
+/// 箇条 489 通り、日付・数の範囲・接頭語と数字を 0〜30% 混ぜた箇条 1,206 行 × 5 組、同じく 4〜12 行の段落 333 行 × 3 組と
+/// 太字の小見出し 189 行 × 3 組。空きを 1 字にすると 8 行の段落を 1 件少なく数え、隣り合う塊をまとめないと 1〜2 件
+/// 少なく数えた。
+function tightLines(seg: string, perPx: number, fontPx: number, bold: boolean): number {
+  // 先頭からの幅（和欧の境目の空きを含めるため、切り出した片ではなく先頭からの差で測る）。
+  const at = (i: number) => textEm(seg.slice(0, i), bold) * fontPx;
+  let count = 1;
+  let used = 0;
+  const fill = (w: number) => {
+    used += w;
+    while (used > perPx) {
+      count += 1;
+      used -= perPx;
+    }
+  };
+  // 隣り合う塊は 1 つの塊として数える（あいだでも折れうるが、まとめないと「1,234万5,678円2026年12月31日」のような続きで
+  // 行を少なく数えた）。読点・句点で終わる塊の後ろはいつも折れるので、まとめない（「回し、毎月120件の」をまとめると、
+  // 収まる箇条を 1 行多く数えた）。
+  const runs: { start: number; end: number }[] = [];
+  for (const run of keptRuns(seg)) {
+    const last = runs.at(-1);
+    if (last && last.end === run.start && !/[、。，．]$/u.test(seg.slice(last.start, last.end))) last.end = run.end;
+    else runs.push({ ...run });
+  }
+  let from = 0;
+  for (const run of runs) {
+    fill(at(run.start) - at(from));
+    const w = at(run.end) - at(run.start);
+    if (used > 0 && used + w > perPx) {
+      count += 1;
+      used = 0;
+    }
+    fill(w);
+    from = run.end;
+  }
+  fill(at(seg.length) - at(from));
+  return count;
 }
 
 /// 文の中に置いてよい要素（これ以外が入っていたら見積もらない）。
@@ -148,18 +196,19 @@ function rawText(el: Element): string | null {
 const plainP = (el: Element) => el.tagName === "P" && !el.getAttribute("class");
 
 /// 段落・箇条書き・小見出しの高さ（px）。見積もれないものがあれば null。
-function bodyHeight(blocks: Element[], widthPx: number, fontPx: number, h3Px = 22): number | null {
+function bodyHeight(blocks: Element[], widthPx: number, fontPx: number, h3Px = 22, tight = false): number | null {
   let h = 0;
   let prev: Element | null = null;
   for (const el of blocks) {
     if (plainP(el)) {
       const t = inlineText(el);
       if (t === null) return null;
-      h += lines(t, widthPx, fontPx) * fontPx * 1.8 + 10;
+      h += lines(t, widthPx, fontPx, false, tight) * fontPx * 1.8 + 10;
     } else if (el.tagName === "P" && el.getAttribute("class") === "small") {
       // 小さい字の添え書き（14px）は段を上げても大きくしない（fitCss で除く）ので、その大きさのまま見積もる。
       const t = inlineText(el);
       if (t === null) return null;
+      // 14px の行は詰めた見積もり（tight）で描いて比べていないので、従来の見積もりのまま。
       h += lines(t, widthPx, 14) * 14 * 1.8 + 10;
     } else if (el.tagName === "UL" || el.tagName === "OL") {
       // 行頭の記号の幅（padding-left 1.3em ＋ 項目の 0.2em）を除いた幅で折り返す。
@@ -168,14 +217,14 @@ function bodyHeight(blocks: Element[], widthPx: number, fontPx: number, h3Px = 2
         if (li.tagName !== "LI") return null;
         const t = inlineText(li);
         if (t === null) return null;
-        h += lines(t, inner, fontPx) * fontPx * 1.8 + 6;
+        h += lines(t, inner, fontPx, false, tight) * fontPx * 1.8 + 6;
       }
       h += 10;
     } else if (el.tagName === "H3") {
       const t = inlineText(el);
       if (t === null) return null;
       const after = prev && (prev.tagName === "P" || prev.tagName === "UL" || prev.tagName === "OL") ? 24 : 0;
-      h += after + lines(t, widthPx, h3Px, true) * h3Px * 1.45 + 8;
+      h += after + lines(t, widthPx, h3Px, true, tight) * h3Px * 1.45 + 8;
     } else return null;
     prev = el;
   }
@@ -231,7 +280,7 @@ function splitFit(section: Element): SlideFit {
   const blocks = Array.from(body.children).filter((c) => !isFootnote(c));
   if (blocks.length === 0) return 0;
   const max = limit(Array.from(body.children).filter(isFootnote), width);
-  return largest(max, (level) => bodyHeight(blocks, width, SPLIT_BODY[level], SPLIT_H3[level]));
+  return largest(max, (level) => bodyHeight(blocks, width, SPLIT_BODY[level], SPLIT_H3[level], true));
 }
 
 function statementHeight(el: Element, widthPx: number, fontPx: number): number | null {

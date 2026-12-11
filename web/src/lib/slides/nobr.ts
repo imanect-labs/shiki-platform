@@ -134,6 +134,15 @@ function appendBreakingDate(span: HTMLElement, text: string, doc: Document): voi
   }
 }
 
+/// 文の中で行末で分けない塊（`keepNumberPrefixes` が包む接頭語と数字・日付・数の範囲・かなと句読点など）。字の大きさの
+/// 見積もり（fit.ts）が、塊ごと次の行へ送られて行末に残る空きを見込むのに使う。要素をまたいでつないだ文に掛ける近似で、
+/// 文字ノードごとに掛ける `keepNumberPrefixes` と塊の取り方が違うことがある。多くは塊を長く取って行を多く数える側に
+/// 外れるが、「<b>12</b>4月1日」のように数字が要素に分かれた日付は取らず、行を少なく数えうる。
+export function keptRuns(text: string): { start: number; end: number }[] {
+  if (!HAS_PREFIX_NUMBER.test(text)) return [];
+  return Array.from(text.matchAll(PREFIX_NUMBER), (m) => ({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }));
+}
+
 /// サニタイズ済みのスライド HTML の文字の中で、接頭語と数字を `span.slide-nobr` で包む。
 export function keepNumberPrefixes(html: string, doc: Document | undefined = globalThis.document): string {
   if (!doc) return html;
