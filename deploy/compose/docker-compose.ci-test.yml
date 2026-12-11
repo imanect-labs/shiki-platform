@@ -1,7 +1,8 @@
 # CI のテスト専用 override: 結合テスト用の postgres を「速さ優先」で起動する（#924）。
 #
 # 使い方（ci.yml の Coverage・Data ジョブの compose 起動だけ。COMPOSE_FILE で本ファイルを重ねる）:
-#   COMPOSE_FILE=docker-compose.yml:docker-compose.ci-test.yml
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ci-test.yml（Data）
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml:docker-compose.ci-test.yml（Coverage。keycloak のビルドに ci.yml も要る）
 #
 # 結合テストは使い捨ての DB で 1 回走るだけなので、クラッシュ時の耐久性も観測機能も要らない。
 # - fsync / synchronous_commit / full_page_writes を off にする（WAL の書き出し待ちを無くす）。

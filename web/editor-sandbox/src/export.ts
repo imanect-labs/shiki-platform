@@ -24,6 +24,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
+import { hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
 
 const PX_PER_IN = 96;
 
@@ -33,6 +34,8 @@ export interface ExportSlide {
   html: string;
   notes: string;
   bg: Record<string, unknown> | null;
+  /// 発表で飛ばす（pptx の非表示スライドにする）。
+  hidden?: boolean;
 }
 
 /// 変換レポート（保存ダイアログで品質を可視化する・PIT-42）。
@@ -198,8 +201,11 @@ function textRuns(
   return inlineRuns([el], el, ctx, skip);
 }
 
-/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。
+/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。リード文・箇条・段組の段の本文は除く: 幅いっぱいに
+/// 数行続くので、ブラウザの行で改行を固定すると、pptx の字幅がわずかに広いだけで各行が折り返し直され、箱からあふれる。
+/// これらは 1 つの段落のまま PowerPoint に折り返させる（行で分けると、折れ目の空白も落ちて語がつながる）。
 function isBalanced(el: HTMLElement): boolean {
+  if (el.classList.contains("lead") || el.tagName === "LI" || el.matches(".cols > div > p")) return false;
   const cs = getComputedStyle(el) as CSSStyleDeclaration & { textWrap?: string; textWrapStyle?: string };
   return cs.textWrapStyle === "balance" || (cs.textWrap ?? "").includes("balance");
 }
@@ -384,9 +390,12 @@ function addBoxShape(el: HTMLElement, ctx: Ctx): boolean {
   const drawFill = fill && !(fullBleed && fill.hex === ctx.bgHex && fill.transparency === 0);
   let drew = false;
   if (drawFill || (uniform && widths[0] > 0 && colors[0])) {
+    // 四辺とも破線の枠（見込みの棒など）は破線のまま写す。
+    const styles = [cs.borderTopStyle, cs.borderRightStyle, cs.borderBottomStyle, cs.borderLeftStyle];
+    const dashType = styles.every((v) => v === "dashed") ? ("dash" as const) : undefined;
     const line =
       uniform && widths[0] > 0 && colors[0]
-        ? { color: colors[0].hex, width: px2pt(widths[0]) }
+        ? { color: colors[0].hex, width: px2pt(widths[0]), dashType }
         : { type: "none" as const };
     if (drawFill || line.color) {
       ctx.slide.addShape(radius > 0 ? ctx.pptx.ShapeType.roundRect : ctx.pptx.ShapeType.rect, {
@@ -594,9 +603,12 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
   const rows: PptxGenJS.TableRow[] = [];
   const rowH: number[] = [];
   let colW: number[] = [];
+  // 列ごとの、折り返さない列（white-space: nowrap）に足す幅の余裕（インチ）。折り返す列は null。
+  let slack: (number | null)[] = [];
   for (const tr of Array.from(el.rows)) {
     const cells: PptxGenJS.TableCell[] = [];
     const widths: number[] = [];
+    const rowSlack: (number | null)[] = [];
     for (const cell of Array.from(tr.cells)) {
       const cs = getComputedStyle(cell);
       const fill = parseColor(cs.backgroundColor);
@@ -620,19 +632,27 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
             { type: "none" },
           ],
           margin: pad as [number, number, number, number],
-          valign: cs.verticalAlign === "middle" ? "middle" : "top",
+          valign: cs.verticalAlign === "middle" || cs.verticalAlign === "bottom" ? cs.verticalAlign : "top",
           ...paragraphOptions(cell),
         },
       });
-      if (cell.colSpan === 1) widths.push(px2in(cell.getBoundingClientRect().width));
+      if (cell.colSpan === 1) {
+        const w = px2in(cell.getBoundingClientRect().width);
+        widths.push(w);
+        rowSlack.push(cs.whiteSpace === "nowrap" ? Math.min(w * 0.08, px2in(parseFloat(cs.fontSize) || 0)) : null);
+      }
     }
     if (cells.length > 0) {
       rows.push(cells);
       rowH.push(px2in(tr.getBoundingClientRect().height));
-      if (widths.length > colW.length) colW = widths;
+      if (widths.length > colW.length) {
+        colW = widths;
+        slack = rowSlack;
+      }
     }
   }
   if (rows.length === 0) return;
+  colW = nowrapSlack(colW, slack);
   ctx.slide.addTable(rows, {
     x: px2in(r.x),
     y: px2in(r.y),
@@ -644,15 +664,72 @@ function addTableBlock(el: HTMLTableElement, ctx: Ctx) {
   ctx.report.tables += 1;
 }
 
-/// data: URL 画像をネイティブ画像として追加する。
-function addImageBlock(el: HTMLImageElement, ctx: Ctx) {
+/// 工程表の期限（gantt-mark）の菱形。::after の絶対配置（right・top・margin-top）を要素の矩形に当てて図形にする。
+function addGanttMark(el: HTMLElement, ctx: Ctx) {
+  const cs = getComputedStyle(el, "::after");
+  const fill = parseColor(cs.backgroundColor);
+  const w = parseFloat(cs.width) || 0;
+  const h = parseFloat(cs.height) || 0;
+  if (!fill || w <= 0 || h <= 0) return;
+  const r = rectOf(el, ctx.stage);
+  const x = r.x + r.w - (parseFloat(cs.right) || 0) - w;
+  const y = r.y + (parseFloat(cs.top) || 0) + (parseFloat(cs.marginTop) || 0);
+  ctx.slide.addShape(ctx.pptx.ShapeType.diamond, {
+    ...box({ x, y, w, h }),
+    fill: { color: fill.hex, transparency: fill.transparency },
+    line: { type: "none" },
+  });
+  ctx.report.shapes += 1;
+}
+
+/// 折り返さない列（data-tnarrow で中身の幅に詰めた期限・連絡先の列）は、描画面の幅ちょうどだと PowerPoint の字の幅の違いで
+/// 2 行に折れ、行が書き出した高さを超える。その列に余裕（幅の 8%・1 字まで）を足し、足した分を最も広い折り返す列から引く。
+function nowrapSlack(colW: number[], slack: (number | null)[]): number[] {
+  const add = slack.reduce<number>((a, s) => a + (s ?? 0), 0);
+  if (add === 0) return colW;
+  const wide = colW.reduce((best, w, i) => (slack[i] === null && (best < 0 || w > colW[best]) ? i : best), -1);
+  if (wide < 0 || colW[wide] - add <= colW[wide] / 2) return colW;
+  return colW.map((w, i) => (i === wide ? w - add : w + (slack[i] ?? 0)));
+}
+
+/// object-fit: contain で描かれた画像の実際の矩形（要素の箱の中で縦横比を保って中央に収まる）。
+/// 箱のまま貼ると、箱と縦横比の違う画像が pptx で引き伸ばされる。
+function containedRect(el: HTMLImageElement, r: { x: number; y: number; w: number; h: number }) {
+  const nw = el.naturalWidth;
+  const nh = el.naturalHeight;
+  if (getComputedStyle(el).objectFit !== "contain" || nw <= 0 || nh <= 0 || r.w <= 0 || r.h <= 0) return r;
+  const scale = Math.min(r.w / nw, r.h / nh);
+  const w = nw * scale;
+  const h = nh * scale;
+  return { x: r.x + (r.w - w) / 2, y: r.y + (r.h - h) / 2, w, h };
+}
+
+/// data: URL 画像をネイティブ画像として追加する。SVG（ドライブの SVG・読めない画像の印）は PNG にする
+/// （pptx の SVG は新しい PowerPoint でしか開けない）。
+async function addImageBlock(el: HTMLImageElement, ctx: Ctx) {
   const src = el.getAttribute("src") ?? "";
   if (!src.startsWith("data:image/")) return; // ドライブ参照は親側で data 化されている前提
-  const r = rectOf(el, ctx.stage);
+  const r = containedRect(el, rectOf(el, ctx.stage));
+  if (r.w <= 0 || r.h <= 0) return;
+  // object-fit: cover（写真のレイアウト）は、枠を埋めるよう中央で切り抜く（箱に貼ると引き伸ばされる）。
+  // pptxgenjs は w・h を画像の縦横比として読み、sizing の箱に合わせて切り抜く。
+  const nw = el.naturalWidth;
+  const nh = el.naturalHeight;
+  const cover = getComputedStyle(el).objectFit === "cover" && nw > 0 && nh > 0;
+  const placed = box(r);
+  const sizing = cover
+    ? { w: placed.w, h: placed.w * (nh / nw), sizing: { type: "cover" as const, w: placed.w, h: placed.h } }
+    : {};
   const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
+  const data = src.startsWith("data:image/svg+xml")
+    ? await withTimeout(svgUrlToPng(src, r.w, cover ? (r.w * nh) / nw : r.h)).catch(() => null)
+    : src;
+  if (!data) return;
   ctx.slide.addImage({
-    data: src,
-    ...box(r),
+    data,
+    ...placed,
+    ...sizing,
+    altText: el.getAttribute("alt") ?? "",
     rounding: radius >= Math.min(r.w, r.h) / 2,
   });
   ctx.report.images += 1;
@@ -722,7 +799,9 @@ function withTimeout<T>(p: Promise<T>): Promise<T> {
   });
 }
 
-async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
+/// textFallback: 画像化に失敗したとき、要素の文字をテキストボックスとして残すか。中身を後で別に写す
+/// 呼び出し（地だけ・折れ線の線だけを画像にする）では残さない（同じ文字が二重に入る）。
+async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx, textFallback = true) {
   const r = rectOf(el, ctx.stage);
   if (r.w <= 0 || r.h <= 0) return;
   try {
@@ -733,7 +812,93 @@ async function addRasterized(el: HTMLElement | SVGSVGElement, ctx: Ctx) {
     ctx.report.rasterized += 1;
   } catch {
     // 画像化も失敗した要素は、テキストがあれば最後の手段でテキスト化する。
-    if (el instanceof HTMLElement && hasText(el)) addTextBlock(el, ctx);
+    if (textFallback && el instanceof HTMLElement && hasText(el)) addTextBlock(el, ctx);
+  }
+}
+
+/// 画像化が要るのが地（背景のグラデーション・画像）だけか（変形・フィルタ・切り抜きが無い）。
+function onlyBackgroundNeedsRaster(el: HTMLElement): boolean {
+  const cs = getComputedStyle(el);
+  return (
+    cs.backgroundImage !== "none" && cs.transform === "none" && cs.filter === "none" && cs.clipPath === "none"
+  );
+}
+
+/// 要素の地だけを画像にする（中身を一時的に見えなくして画像化し、すぐ戻す）。
+async function addRasterizedBackground(el: HTMLElement, ctx: Ctx) {
+  // 直下の SVG も隠す（隠さないと地の画像に焼き込まれ、後で子として別に描かれて二重になる）。
+  const children = Array.from(el.children).filter(
+    (c): c is HTMLElement | SVGElement => c instanceof HTMLElement || c instanceof SVGElement,
+  );
+  const saved = children.map((c) => c.style.visibility);
+  // 直下の地の文は字の塗りだけを消す（color を消すと currentColor の罫線まで消える）。
+  const fill = el.style.getPropertyValue("-webkit-text-fill-color");
+  children.forEach((c) => (c.style.visibility = "hidden"));
+  el.style.setProperty("-webkit-text-fill-color", "transparent");
+  try {
+    await addRasterized(el, ctx, false);
+  } finally {
+    children.forEach((c, i) => (c.style.visibility = saved[i] ?? ""));
+    if (fill) el.style.setProperty("-webkit-text-fill-color", fill);
+    else el.style.removeProperty("-webkit-text-fill-color");
+  }
+}
+
+/// 折れ線グラフ・タイムラインの線と点だけを画像にする（`texts` に当たる文字・軸の罫は一時的に隠し、
+/// 後で図形・テキストとして写す）。線と点は疑似要素で描いているので、要素の木をたどっても図形に
+/// ならない。図ごと画像にすると文字が書き換えられない画像になるため、描いた線と点だけを画像にする。
+async function addRasterizedLines(el: HTMLElement, ctx: Ctx, texts: string) {
+  const hidden = Array.from(el.querySelectorAll<HTMLElement>(texts));
+  const saved = hidden.map((t) => t.style.visibility);
+  hidden.forEach((t) => (t.style.visibility = "hidden"));
+  try {
+    await addRasterized(el, ctx, false);
+  } finally {
+    hidden.forEach((t, i) => (t.style.visibility = saved[i] ?? ""));
+  }
+}
+
+/// 構成比（ドーナツ）の輪と凡例の色見本だけを画像にする（項目名・値・凡例の罫は一時的に隠し、後で
+/// テキスト・図形として写す）。輪は円錐グラデーションを輪の形に切り抜いて描き、色見本は疑似要素なので、
+/// 要素の木をたどっても図形にならない。グラフごと画像にすると数値が書き換えられない画像になるため。
+async function addRasterizedDonut(el: HTMLElement, ctx: Ctx) {
+  const texts = Array.from(el.querySelectorAll<HTMLElement>(".donut-label, .donut-value"));
+  const items = Array.from(el.querySelectorAll<HTMLElement>(".donut-item"));
+  const saved = texts.map((t) => t.style.visibility);
+  const borders = items.map((t) => t.style.borderBottomColor);
+  texts.forEach((t) => (t.style.visibility = "hidden"));
+  items.forEach((t) => (t.style.borderBottomColor = "transparent"));
+  try {
+    await addRasterized(el, ctx, false);
+  } finally {
+    texts.forEach((t, i) => (t.style.visibility = saved[i] ?? ""));
+    items.forEach((t, i) => (t.style.borderBottomColor = borders[i] ?? ""));
+  }
+}
+
+/// 体制図の線だけを画像にする（箱の地・枠と文字は一時的に消し、後で図形・テキストとして写す）。線は箱と行の
+/// 疑似要素で描いているので、要素の木をたどっても図形にならない。箱ごと画像にすると、写した箱と重なった画像が残る。
+async function addRasterizedOrg(el: HTMLElement, ctx: Ctx) {
+  const texts = Array.from(el.querySelectorAll<HTMLElement>(".org-node > *"));
+  const nodes = Array.from(el.querySelectorAll<HTMLElement>(".org-node"));
+  const savedTexts = texts.map((t) => t.style.visibility);
+  // 箱のインラインのスタイルは属性ごと控えて戻す（利用者が付けた地の色は background-color で書かれ、省略形の
+  // background を控えて戻すと消えた）。
+  const savedNodes = nodes.map((n) => n.getAttribute("style"));
+  texts.forEach((t) => (t.style.visibility = "hidden"));
+  nodes.forEach((n) => {
+    n.style.setProperty("background", "transparent", "important");
+    n.style.setProperty("border-color", "transparent", "important");
+  });
+  try {
+    await addRasterized(el, ctx, false);
+  } finally {
+    texts.forEach((t, i) => (t.style.visibility = savedTexts[i] ?? ""));
+    nodes.forEach((n, i) => {
+      const saved = savedNodes[i];
+      if (saved === null || saved === undefined) n.removeAttribute("style");
+      else n.setAttribute("style", saved);
+    });
   }
 }
 
@@ -752,6 +917,8 @@ function coversStage(el: HTMLElement, stage: HTMLElement): boolean {
 /// 要素を分類して pptx シェイプへ落とす（ブロックを含むコンテナは地を敷いてから再帰）。
 async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
   if (isHidden(el)) return;
+  // 構成比の片は、輪ごと addRasterizedDonut で画像にしてある。
+  if (el.classList.contains("donut-slice")) return;
   const tag = el.tagName.toLowerCase();
   // 最上位のレイアウト（表紙・章扉・締め・メッセージ）の線形グラデーションの地は、スライド背景のネイティブな
   // グラデーションに写し、中身は通常どおりテキスト・図形にする（地のために題まで画像化しない）。
@@ -765,7 +932,31 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
     }
   }
   if (needsRaster(el, gradientAsBackground)) {
+    // 地だけがグラデーション・画像の入れ物（写真に重ねる見出しの帯など）は、地だけを画像にして
+    // 中身はテキストのまま写す（地のために見出しまで画像化しない）。
+    if (onlyBackgroundNeedsRaster(el) && hasBlockChild(el)) {
+      await addRasterizedBackground(el, ctx);
+      await walkChildren(el, ctx);
+      return;
+    }
     await addRasterized(el, ctx);
+    return;
+  }
+  // 線・点・輪を疑似要素で描く図は、それだけを画像にし、文字は続けて要素をたどって写す。
+  const drawn = el.classList;
+  if (drawn.contains("gantt-mark")) {
+    // 工程表の期限の菱形は疑似要素なので、同じ位置・色の菱形の図形にし、字はテキストとして写す
+    // （画像にすると PowerPoint で色を変えられず、書き出しの報告にも画像として数えられる）。
+    addGanttMark(el, ctx);
+    if (hasText(el)) addTextBlock(el, ctx);
+    return;
+  }
+  if (drawn.contains("line-chart") || drawn.contains("donut") || drawn.contains("timeline") || drawn.contains("org")) {
+    if (drawn.contains("donut")) await addRasterizedDonut(el, ctx);
+    else if (drawn.contains("org")) await addRasterizedOrg(el, ctx);
+    else if (drawn.contains("timeline")) await addRasterizedLines(el, ctx, ".milestone > *");
+    else await addRasterizedLines(el, ctx, ".line-value, .line-label");
+    await walkChildren(el, ctx);
     return;
   }
   if (tag === "table") {
@@ -773,7 +964,7 @@ async function walkElement(el: HTMLElement, ctx: Ctx): Promise<void> {
     return;
   }
   if (tag === "img") {
-    addImageBlock(el as HTMLImageElement, ctx);
+    await addImageBlock(el as HTMLImageElement, ctx);
     return;
   }
   if (tag === "br") return;
@@ -913,17 +1104,34 @@ export async function exportPptx(
     for (const [i, s] of slides.entries()) {
       const bgCss = safeBackground(s.bg);
       // 計測ステージは画面外に固定する（描画 CSS は 3 面共通・位置だけ上書き）。
-      style.textContent = `${slideCss(`.${STAGE}`, theme, bgCss)}${slideChromeCss(`.${STAGE} > .slide-chrome`, theme)}
+      style.textContent = `${slideCss(`.${STAGE}`, theme, bgCss)}${slideChromeCss(`.${STAGE} > .slide-chrome`, theme, bgCss)}
         .${STAGE} { position: fixed !important; left: -100000px; top: 0; }`;
       const html = sanitize(s.html);
       // デッキの枠も同じ CSS で組んで計測する（閲覧・編集と同じ位置に出す）。
       stage.innerHTML = html + (chrome ? slideChromeHtml(html, { ...chrome, page: i + 1 }, Boolean(bgCss)) : "");
+      // 短い文を大きく見せる段（閲覧・発表と同じ見積もり）。
+      const fit = slideFit(html);
+      if (fit) stage.setAttribute("data-fit", String(fit));
+      else stage.removeAttribute("data-fit");
+      // 長い数値を縮める段（閲覧・発表と同じ見積もり。書き出す端末の書体で測る）。
+      const stat = statFit(html);
+      if (stat) stage.setAttribute("data-stat", String(stat));
+      else stage.removeAttribute("data-stat");
+      // 文の短い表の列を狭める（閲覧・発表と同じ見積もり）。
+      const narrow = tableNarrow(html).join(" ");
+      if (narrow) stage.setAttribute("data-tnarrow", narrow);
+      else stage.removeAttribute("data-tnarrow");
+      // 横棒の値を棒の端に置くため、棒の右に取っておく幅（閲覧・発表と同じ見積もり）。
+      const hval = hbarFit(html);
+      if (hval) stage.setAttribute("data-hval", String(hval));
+      else stage.removeAttribute("data-hval");
       await document.fonts.ready;
       // 画像のロードを待つ（サイズ計測に必要）。
       await Promise.all(
         Array.from(stage.querySelectorAll("img")).map((img) => img.decode().catch(() => undefined)),
       );
       const slide = pptx.addSlide();
+      if (s.hidden === true) slide.hidden = true;
       const bgHex = cssColorToHex(getComputedStyle(stage).backgroundColor) ?? theme.bg.replace("#", "").toUpperCase();
       slide.background = { color: bgHex };
       const ctx: Ctx = { pptx, slide, stage, theme, report, bgHex, bullets: [], gradient: null };
