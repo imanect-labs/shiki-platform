@@ -358,7 +358,8 @@ function contentLimit(section: Element): number {
 
 /// 本文スライドの頭（見出し・導入文）の高さと、その次の子の位置。見積もれなければ null。
 /// 先頭の章の札（.eyebrow）は見出しの上の余白に重ねて置く（position: absolute）ので、高さに数えない。
-function headHeight(kids: Element[]): { h: number; next: number } | null {
+/// tight は行数を `tightLines` で見積もる（多めに数えないので、低くしすぎを避けたい見積もりで使う）。
+function headHeight(kids: Element[], tight = false): { h: number; next: number } | null {
   let h = 0;
   let i = 0;
   if (kids[i]?.classList.contains("eyebrow")) {
@@ -368,12 +369,12 @@ function headHeight(kids: Element[]): { h: number; next: number } | null {
   if (kids[i]?.tagName !== "H2") return null;
   const title = inlineText(kids[i]);
   if (title === null) return null;
-  h += lines(title, CONTENT_WIDTH, 32, true) * 32 * 1.4 + 32;
+  h += lines(title, CONTENT_WIDTH, 32, true, tight) * 32 * 1.4 + 32;
   i++;
   if (kids[i]?.classList.contains("lead")) {
     const t = inlineText(kids[i]);
     if (t === null) return null;
-    h += lines(t, Math.min(CONTENT_WIDTH, 62 * 18), 18) * 18 * 1.8 + 20;
+    h += lines(t, Math.min(CONTENT_WIDTH, 62 * 18), 18, false, tight) * 18 * 1.8 + 20;
     i++;
   }
   return { h, next: i };
@@ -435,9 +436,10 @@ function stepHeight(item: Element, widthPx: number, titlePx: number, textPx: num
 }
 
 /// 結論の帯（左の罫 6・左右の余白 28×2、上下の余白 18×2）と、その上の間 32 の高さ。見積もれなければ null。
-function takeawayHeight(el: Element): number | null {
+/// tight は `headHeight` と同じ。
+function takeawayHeight(el: Element, tight = false): number | null {
   const t = inlineText(el);
-  return t === null ? null : lines(t, CONTENT_WIDTH - 62, 18, true) * 18 * 1.6 + 36 + 32;
+  return t === null ? null : lines(t, CONTENT_WIDTH - 62, 18, true, tight) * 18 * 1.6 + 36 + 32;
 }
 
 /// 部品のすぐ後ろが結論の帯か（間に注記が 1 つまであってよい。design.ts の nextBand と同じ範囲）。
@@ -1052,7 +1054,8 @@ export function colsChartFit(html: string, doc: Document | undefined = globalThi
   const section = sections[0];
   const kids = Array.from(section.children).filter((c) => !isFootnote(c));
   if (!safeStyle(section) || !kids.every(plainStyle)) return 0;
-  const head = headHeight(kids);
+  // 見出し・導入文・帯の行数は多めに数えない見積もりにする（1 行の導入文を 2 行と数え、グラフを低くしすぎた）。
+  const head = headHeight(kids, true);
   if (!head) return 0;
   const rest = kids.slice(head.next);
   const [cols, band] = rest;
@@ -1072,7 +1075,7 @@ export function colsChartFit(html: string, doc: Document | undefined = globalThi
   }
   if (charts.length === 0) return 0;
   // 帯の前は段組の下の余白 16 と、帯の上の間（takeawayHeight に含めた 32）。
-  const takeaway = band ? takeawayHeight(band) : 0;
+  const takeaway = band ? takeawayHeight(band, true) : 0;
   if (takeaway === null) return 0;
   const room = contentLimit(section) + CONTENT_SLACK - head.h - (band ? 16 + takeaway : 0);
   if (!Number.isFinite(room)) return 0;

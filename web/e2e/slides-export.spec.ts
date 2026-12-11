@@ -3640,6 +3640,52 @@ test("6 行の工程表・段組のグラフに導入文と結論の帯を置い
   }
 });
 
+test("段組のグラフは、1 行に収まる導入文・結論の帯を 2 行と数えて棒を低くせず、帯は下の余白の内側に収まる", async ({ page }) => {
+  const col = (v: string, h: number, label: string, dim = true) =>
+    `<div class="chart-col${dim ? " dim" : ""}"><p class="chart-value">${v}<span class="unit">件</span></p><div class="chart-bar h-${h}"></div><p class="chart-label">${label}</p></div>`;
+  const chart = `<div class="chart">${col("48", 60, "上期")}${col("62", 78, "下期")}${col("80", 100, "今期", false)}</div>`;
+  const bars = `<div class="hbars">${[["東日本", 100], ["西日本", 72], ["海外", 40]].map(([n, w]) => `<div class="hbar"><p class="hbar-label">${n}</p><div class="hbar-fill w-${w}"></div><p class="hbar-value">${w}%</p></div>`).join("")}</div>`;
+  const slide = (lead: string, band: string) =>
+    `<section class="layout-content"><p class="eyebrow">受注</p><h2>受注は今期に大きく伸びた</h2><p class="lead">${lead}</p><div class="cols"><div>${chart}</div><div>${bars}</div></div><p class="takeaway">${band}</p></section>`;
+  // 1 枚目は帯（54 字）、2 枚目は導入文（59 字）が、多めの見積もりでは 2 行・実際は 1 行（2〜3 字の余り）に収まる長さ。
+  await openDeck(page, "cols-chart-lines", [
+    slide("受注の件数は今期に大きく伸び、地域ごとの差も縮まりました。", "来期は西日本と海外の受注を伸ばす体制に切り替え、営業の人員を地域ごとに配り直して、鈍い地域の受注を立て直す。"),
+    slide("受注の件数は今期に大きく伸び、地域ごとの差も縮まりました。来期は西日本の体制を見直し、海外の受注を新たな柱に育てます。", "来期は西日本と海外の受注を伸ばす体制に切り替え、営業の人員を地域ごとに配り直す。"),
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const thumb = (n: number) => page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  /// スライドの座標（px・高さ 720）での、導入文と帯の行数・帯の下端・100% の棒の高さ。
+  const measure = (frame: ReturnType<typeof thumb>) =>
+    frame.locator("section").evaluate((section) => {
+      const box = section.getBoundingClientRect();
+      const k = box.height / 720;
+      const lines = (el: Element) => {
+        const cs = getComputedStyle(el);
+        const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+        return Math.round((el.getBoundingClientRect().height / k - pad) / parseFloat(cs.lineHeight));
+      };
+      const band = section.querySelector(".takeaway")!;
+      return {
+        lead: lines(section.querySelector(".lead")!),
+        band: lines(band),
+        bandBottom: (band.getBoundingClientRect().bottom - box.top) / k,
+        bar: section.querySelector(".chart-bar.h-100")!.getBoundingClientRect().height / k,
+      };
+    });
+  // 1 行の導入文・帯を 2 行と数えると、棒は 240px から 208px に下げられ、帯の下に 32px の余りが出た。
+  for (const [n, text] of [[0, "鈍い地域の受注を立て直す"], [1, "新たな柱に育てます"]] as const) {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(n).click();
+    await expect(canvas.locator("section")).toContainText(text, { timeout: 20_000 });
+    await expect(async () => {
+      for (const m of [await measure(canvas), await measure(thumb(n))]) {
+        expect([m.lead, m.band]).toEqual([1, 1]);
+        expect(Math.abs(m.bar - 240)).toBeLessThanOrEqual(1);
+        expect(m.bandBottom).toBeLessThanOrEqual(720 - 72 + 1);
+      }
+    }).toPass({ timeout: 10_000 });
+  }
+});
+
 test("予定だけのタイムラインは時期と点を差し色にして線を実線で引き、結論の帯とは 48px 離す", async ({ page }) => {
   const milestone = (date: string, title: string, cls = "") =>
     `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
