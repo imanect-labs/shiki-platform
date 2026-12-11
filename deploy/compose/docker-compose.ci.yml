@@ -1,4 +1,5 @@
 # CI 専用 override: shiki-server をビルド済みバイナリの runtime-only イメージに差し替える。
+# あわせて keycloak の guid-mapper の Maven 取得を Maven Central のミラーへ向ける（下の keycloak）。
 #
 # 使い方（CI の compose ジョブ。COMPOSE_FILE で本ファイルを重ねる）:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml
@@ -32,3 +33,13 @@ services:
     # エディタを使う E2E（slides-editor・slides-export・slides-workspace・slide-ai-edit）は skip する。
     volumes:
       - ../../web/editor-sandbox/dist:/opt/shiki/builtin:ro
+  # guid-mapper（deploy/keycloak/Dockerfile）の Maven の取得先を ci/maven-settings.xml のミラーにする。
+  # runner から Maven Central へ並列に取りに行くと 429（Too Many Requests）でビルドが落ちるため。
+  keycloak:
+    build:
+      secrets:
+        - maven_settings
+
+secrets:
+  maven_settings:
+    file: ../../ci/maven-settings.xml
