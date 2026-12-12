@@ -251,6 +251,102 @@ test("表のセルを直接直せ、Tab でセルを移り、行と列を足し�
   ).toHaveText(["期間", "3 か月"], { timeout: 20_000 });
 });
 
+test("レイアウトの一覧は広い作業面で 5 列に並び、画面の高さでもスクロールせずに全部見え、画面の端からはみ出さない", async ({ page }) => {
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({
+        parent_id: null,
+        name,
+        content: {
+          version: 1,
+          slides: [{ id: crypto.randomUUID(), html: '<section class="layout-content"><h2>一覧の見え方</h2><p>本文</p></section>' }],
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-gallery")}.slide`);
+  await page.goto(`/slides/${id}`);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("一覧の見え方", { timeout: 20_000 });
+
+  // 開いた一覧を、置き場所が決まり開く動きが終わってから測る（動きの途中は縮んだ箱になり、端の判定が甘くなる）。
+  const measure = async (trigger: string, gallery: string) => {
+    await page.getByTestId(trigger).click();
+    const list = page.getByTestId(gallery);
+    await expect(list).toBeVisible();
+    await expect(page.locator("[data-radix-popper-content-wrapper] > [data-state=open][data-side]")).toHaveCount(1);
+    return list.evaluate(async (el) => {
+      const pop = el.closest("[data-radix-popper-content-wrapper] > *") as HTMLElement;
+      await Promise.all(pop.getAnimations({ subtree: true }).map((a) => a.finished));
+      const box = pop.getBoundingClientRect();
+      return {
+        cols: getComputedStyle(el).gridTemplateColumns.split(" ").length,
+        hidden: pop.scrollHeight - pop.clientHeight,
+        sideways: pop.scrollWidth - pop.clientWidth,
+        left: box.left,
+        right: box.right,
+        bottom: box.bottom,
+        last: (el.lastElementChild as HTMLElement).getBoundingClientRect().bottom,
+      };
+    });
+  };
+  const close = async (gallery: string) => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId(gallery)).toBeHidden();
+  };
+
+  // レイアウトの変更（ツールバー）と、レイアウトを選んで追加（一覧の下）の両方で確かめる。4 列では 7 行になり、
+  // 720〜900px の高さでは最後の行が画面の下端で切れて、一覧をスクロールしないと見えなかった。一覧の右に開く追加の
+  // 一覧は、1024px の画面で広い幅のままだと右端が画面の外に出た。
+  for (const [width, height] of [
+    [1280, 720],
+    [1024, 768],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    for (const [trigger, gallery] of [
+      ["slide-relayout", "slide-relayout-gallery"],
+      ["slide-add-layout", "slide-layout-gallery"],
+    ] as const) {
+      const m = await measure(trigger, gallery);
+      expect(m.cols, `${trigger} @${width}`).toBe(5);
+      expect(m.hidden, `${trigger} @${width}`).toBeLessThanOrEqual(1);
+      expect(m.right, `${trigger} @${width}`).toBeLessThanOrEqual(width - 12 + 0.5);
+      expect(m.bottom, `${trigger} @${width}`).toBeLessThanOrEqual(height - 12 + 0.5);
+      expect(m.last, `${trigger} @${width}`).toBeLessThanOrEqual(m.bottom);
+      await close(gallery);
+    }
+  }
+
+  // サイドバーを開いた作業面や、広い幅に届かない画面でも、一覧の右に開く追加の一覧は画面の端からはみ出さず、
+  // 列を減らして横にスクロールさせない。
+  await page.setViewportSize({ width: 800, height: 800 });
+  {
+    const m = await measure("slide-add-layout", "slide-layout-gallery");
+    expect(m.right, "add @800").toBeLessThanOrEqual(800 - 12 + 0.5);
+    expect(m.sideways, "add @800").toBeLessThanOrEqual(1);
+    expect(m.cols, "add @800").toBeGreaterThanOrEqual(3);
+    await close("slide-layout-gallery");
+  }
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.getByRole("button", { name: "サイドバーを開く" }).click();
+  await expect(page.getByRole("button", { name: "サイドバーを折りたたむ" })).toBeVisible();
+  {
+    const m = await measure("slide-add-layout", "slide-layout-gallery");
+    expect(m.right, "add @1100 sidebar").toBeLessThanOrEqual(1100 - 12 + 0.5);
+    expect(m.sideways, "add @1100 sidebar").toBeLessThanOrEqual(1);
+    expect(m.cols, "add @1100 sidebar").toBeGreaterThanOrEqual(3);
+    await close("slide-layout-gallery");
+  }
+  await page.getByRole("button", { name: "サイドバーを折りたたむ" }).click();
+});
+
 test("レイアウトを変えると、見出し・項目・注記を保ったまま組み直し、元に戻せる", async ({ page }) => {
   trackCreatedResources(page, cleanup);
   await loginViaKeycloak(page);
