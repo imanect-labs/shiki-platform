@@ -1,0 +1,32 @@
+# CI のテスト専用 override: 結合テスト用の postgres を「速さ優先」で起動する（#924）。
+#
+# 使い方（ci.yml の Coverage・Data ジョブの compose 起動だけ。COMPOSE_FILE で本ファイルを重ねる）:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ci-test.yml（Data）
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml:docker-compose.ci-test.yml（Coverage。keycloak のビルドに ci.yml も要る）
+#
+# 結合テストは使い捨ての DB で 1 回走るだけなので、クラッシュ時の耐久性も観測機能も要らない。
+# - fsync / synchronous_commit / full_page_writes を off にする（WAL の書き出し待ちを無くす）。
+# - データはメモリ上の tmpfs に置く（名前付きボリューム postgres-data と同じ target を差し替える）。
+# - auto_explain を読み込まない（log_analyze=on は全文に計測が乗る）。pg_stat_statements は
+#   init-multiple-dbs.sh の CREATE EXTENSION と揃えるため残す（オーバーヘッドは小さい）。
+# テストは pg_stat_statements・auto_explain の中身に依存しない。
+#
+# ローカル開発・compose-smoke・Web E2E では使わない。観測機能を常時有効にする正の構成は
+# docker-compose.yml の postgres のまま（docs/guides/db-observability.md）。
+services:
+  postgres:
+    command: !override
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+    # 基底のマウントは target ごとにマージされる。データ領域（postgres-data と同じ target）だけを
+    # tmpfs に差し替え、初期化スクリプトのマウントは基底からそのまま継承する（二重管理しない）。
+    volumes:
+      - type: tmpfs
+        target: /var/lib/postgresql/data
