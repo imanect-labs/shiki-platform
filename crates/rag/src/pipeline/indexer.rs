@@ -29,7 +29,7 @@ use crate::parser::{ParseRequest, ParseSource};
 use crate::quality::{QualitySignal, VersionQuality};
 use crate::search_types::IngestSkip;
 use crate::store;
-use crate::types::ChunkKind;
+use crate::types::{ChunkKind, ParsedDocument};
 use crate::vector_store::ChunkPoint;
 
 /// パース対象の MIME（worker の対応形式と対にする）。取り込めるかの判定は [`parsable_type`] の 1 か所。
@@ -190,6 +190,56 @@ pub async fn handle(
     result
 }
 
+/// 版の原本を worker に渡して解析する（文章は UTF-8 にしたバイト列、ほかは署名付き URL）。
+async fn parse_blob(
+    deps: &Arc<PipelineDeps>,
+    ctx: &AuthContext,
+    base_type: &str,
+    file_name: &str,
+    blob_sha256: &str,
+    size_bytes: Option<i64>,
+) -> Result<ParsedDocument, RagError> {
+    // 0 バイトのファイル（新規の空のノート、空の HTML・PDF など）は中身を読むまでもなく空。
+    // 文字コード変換（HTML は BOM が付いて空でなくなる）や署名付き URL の発行より前に、worker を
+    // 呼ばずに文書が原因の拒否にする（worker が止まっていても空のファイルで再試行を繰り返さない）。
+    if size_bytes == Some(0) {
+        return Err(RagError::empty_document());
+    }
+
+    // parse。文章のファイルは、文字コードを決めて UTF-8 にしたバイト列を渡す（worker に判定を持たせない・D-118）。
+    // ほかの種類（PDF・Office など）は、worker が内部向け・短 TTL の presigned GET で原本を読む。
+    let text = if is_text_type(base_type) {
+        let bytes = deps
+            .indexer_storage
+            .read_blob(ctx.tenant_id(), ctx.org(), blob_sha256)
+            .await?;
+        text_for_worker(&bytes, base_type, deps.config.max_parse_bytes)?
+    } else {
+        TextForWorker::Original
+    };
+    let source_url;
+    let source = match &text {
+        TextForWorker::Utf8(body) => ParseSource::Bytes(body),
+        TextForWorker::Original => {
+            source_url = deps
+                .indexer_storage
+                .presign_internal_get(ctx.tenant_id(), ctx.org(), blob_sha256)
+                .await?;
+            ParseSource::Url(&source_url)
+        }
+    };
+    crate::telemetry::parse(
+        deps.parser.as_ref(),
+        ctx,
+        ParseRequest {
+            source,
+            content_type: base_type,
+            file_name,
+        },
+    )
+    .await
+}
+
 /// create/update/restore: parse → chunk → embed → 3 系統（DB/Qdrant/Tantivy）差替え。
 async fn index_node(
     deps: &Arc<PipelineDeps>,
@@ -225,37 +275,13 @@ async fn index_node(
     let Some(blob_sha256) = snapshot.blob_sha256.as_deref() else {
         return Ok(IndexOutcome::Skipped("no-blob"));
     };
-
-    // parse。文章のファイルは、文字コードを決めて UTF-8 にしたバイト列を渡す（worker に判定を持たせない・D-118）。
-    // ほかの種類（PDF・Office など）は、worker が内部向け・短 TTL の presigned GET で原本を読む。
-    let text = if is_text_type(&base_type) {
-        let bytes = deps
-            .indexer_storage
-            .read_blob(ctx.tenant_id(), ctx.org(), blob_sha256)
-            .await?;
-        text_for_worker(&bytes, &base_type, deps.config.max_parse_bytes)?
-    } else {
-        TextForWorker::Original
-    };
-    let source_url;
-    let source = match &text {
-        TextForWorker::Utf8(body) => ParseSource::Bytes(body),
-        TextForWorker::Original => {
-            source_url = deps
-                .indexer_storage
-                .presign_internal_get(ctx.tenant_id(), ctx.org(), blob_sha256)
-                .await?;
-            ParseSource::Url(&source_url)
-        }
-    };
-    let parsed = crate::telemetry::parse(
-        deps.parser.as_ref(),
+    let parsed = parse_blob(
+        deps,
         ctx,
-        ParseRequest {
-            source,
-            content_type: &base_type,
-            file_name: &snapshot.name,
-        },
+        &base_type,
+        &snapshot.name,
+        blob_sha256,
+        snapshot.size_bytes,
     )
     .await?;
 
