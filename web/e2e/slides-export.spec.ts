@@ -4517,7 +4517,8 @@ test("年をまたぐ工程表は年の目盛りを月の目盛りの上に重�
   expect(yearRow.border).toBe(1);
   expect(monthRow.border).toBe(3);
   expect(monthRow.top).toBeGreaterThanOrEqual(yearRow.bottom - 0.5);
-  // 菱形の中心は、期限の月の終わりの区切り（6月の列の右端・図の右端）に乗る。字は菱形の左に収まる。
+  // 菱形の中心は、期限の月の終わりの区切り（6月の列の右端）に乗る。最後の列で終わる印は、菱形の右端を図の右端（本文の右の
+  // 余白 1184px）にそろえ、余白へはみ出さない。字は菱形の左に収まる。
   const size = await diamond();
   expect(size).toBeGreaterThan(12);
   const [june, lastCell, first, second] = await Promise.all([
@@ -4528,7 +4529,8 @@ test("年をまたぐ工程表は年の目盛りを月の目盛りの上に重�
   ]);
   const k = await canvas.locator("section").first().evaluate((el) => el.getBoundingClientRect().height / 720);
   expect(Math.abs(first.right - size / 2 - june.right)).toBeLessThan(1.5);
-  expect(Math.abs(second.right - size / 2 - lastCell.right)).toBeLessThan(1.5);
+  expect(Math.abs(second.right - lastCell.right)).toBeLessThan(1.5);
+  expect(second.right).toBeLessThanOrEqual(1184.5);
   const textRight = await canvas
     .locator(".gantt-mark.from-1")
     .evaluate((el) => {
