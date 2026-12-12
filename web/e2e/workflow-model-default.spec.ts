@@ -98,6 +98,77 @@ async function openBlock(page: Page, id: string) {
   return page.getByRole("complementary", { name: "ブロックの設定" });
 }
 
+/// 押したブロックが、設定のパネルが開いて狭まった後のキャンバスの真ん中で止まる。
+/// ズームはパネルが開くのと同じ描画で走るので、狭まる前の幅で合わせることがあり、そのときはパネルの幅の半分だけ右に
+/// ずれて止まっていた（どちらの幅になるかは描画の順番しだいで、右隣のブロックの位置も変わっていた・#1458）。
+/// 動きが止まった（2 フレーム続けて同じ位置の）ときの中心の差で比べる。
+async function expectCentered(page: Page, nodeId: string) {
+  await expect
+    .poll(() =>
+      page.evaluate(async (id) => {
+        const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+        const viewport = document.querySelector(".react-flow__viewport");
+        const before = viewport?.getAttribute("style");
+        await frame();
+        await frame();
+        if (!viewport || viewport.getAttribute("style") !== before) return Number.MAX_SAFE_INTEGER;
+        const canvas = document.querySelector(".react-flow")?.getBoundingClientRect();
+        const node = document.querySelector(`.react-flow__node[data-id="${id}"]`)?.getBoundingClientRect();
+        if (!canvas || !node) return Number.MAX_SAFE_INTEGER;
+        return Math.round(Math.abs(canvas.left + canvas.width / 2 - (node.left + node.width / 2)));
+      }, nodeId),
+    )
+    .toBeLessThanOrEqual(2);
+}
+
+/// 動きが止まった（2 フレーム続けて同じ）ときのキャンバスの表示位置・倍率（`.react-flow__viewport` の transform）。
+async function settledViewport(page: Page): Promise<string> {
+  let settled = "";
+  await expect
+    .poll(async () => {
+      settled = await page.evaluate(async () => {
+        const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+        const read = () => document.querySelector(".react-flow__viewport")?.getAttribute("style") ?? "";
+        const before = read();
+        await frame();
+        await frame();
+        return before === read() ? before : "";
+      });
+      return settled;
+    })
+    .not.toBe("");
+  return settled;
+}
+
+/// つながりの線のうち、ほかの要素に隠れていない所の真ん中を押す（workflows-editor.spec の clickEdge と同じ）。
+async function clickEdge(page: Page, testId: string) {
+  const pt = await page.getByTestId(testId).evaluate((g) => {
+    const path = g.querySelector("path") as SVGPathElement;
+    const len = path.getTotalLength();
+    const m = path.getScreenCTM()!;
+    let best: { x: number; y: number }[] = [];
+    let run: { x: number; y: number }[] = [];
+    for (let i = 1; i <= 60; i += 1) {
+      const p = path.getPointAtLength((len * i) / 60);
+      const x = p.x * m.a + m.e;
+      const y = p.y * m.d + m.f;
+      if (i < 60 && g.contains(document.elementFromPoint(x, y))) {
+        run.push({ x, y });
+      } else {
+        if (run.length > best.length) best = run;
+        run = [];
+      }
+    }
+    return best.length > 0 ? best[Math.floor(best.length / 2)] : null;
+  });
+  expect(pt, "つながりの線にクリックできる所がない").not.toBeNull();
+  await page.mouse.click(pt!.x, pt!.y);
+}
+
+async function canvasWidth(page: Page): Promise<number> {
+  return page.locator(".react-flow").evaluate((el) => el.getBoundingClientRect().width);
+}
+
 async function saveFlow(page: Page) {
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByText(/保存しました/).first()).toBeVisible({ timeout: 15_000 });
@@ -298,15 +369,68 @@ test("モデル: 使えるモデルが無いときは、モデルの欄も判定
   await page.route(isWorkflowModels, (route) => route.fulfill({ json: noModels(models!) }));
   const panel = await openBlock(page, id);
   await expect(panel.getByText("使えるモデルがありません。管理者に相談してください")).toBeVisible();
+  await expectCentered(page, "ask");
   await expect(panel.getByLabel("モデル ID")).toHaveAttribute("placeholder", "空欄で組織の既定");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/workflow-model-none-pc.png` });
 
+  // 押したブロックへ寄ったので、右隣の「判定」はキャンバスの端にまたがるか外にある（どちらかは文字の幅しだい）。
+  // 人と同じく全体を表示してから押す（端にまたがると押す点がパネルに重なり、2 分待って落ちていた・#1458）。
   const canvas = page.locator(".react-flow");
+  await canvas.getByRole("button", { name: "Fit View" }).click();
   await canvas.getByText("問い合わせを判定").first().click();
   await expect(panel.getByText("使える判定用のモデルがありません。管理者に相談してください")).toBeVisible();
+  await expectCentered(page, "triage");
   // 組織が公開していないとは言わない（制限で外れた人にも当たる言い方）。
   await expect(panel.getByText(/公開してもらって/)).toHaveCount(0);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/workflow-decide-model-none-pc.png` });
+});
+
+test("キャンバス: 押したブロックへはパネルが開いた後の真ん中に寄せ、全体表示や拡大に変えた表示はパネルを閉じても画面の幅を変えても戻らない", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginViaKeycloak(page);
+  const id = await createLlmAndDecideFlow(page);
+  const panel = await openBlock(page, id);
+  // 押したブロックへは、パネルが開いて狭まった後の大きさで 1 回だけ合わせ直す。
+  await expectCentered(page, "ask");
+
+  // 利用者が全体表示に変えた後は、キャンバスの大きさが変わっても押したブロックへ戻さない。
+  const canvas = page.locator(".react-flow");
+  await canvas.getByRole("button", { name: "Fit View" }).click();
+  const fitted = await settledViewport(page);
+  const narrow = await canvasWidth(page);
+  await panel.getByRole("button", { name: "パネルを閉じる" }).click();
+  await expect(panel).toHaveCount(0);
+  await expect.poll(() => canvasWidth(page)).toBeGreaterThan(narrow);
+  expect(await settledViewport(page)).toBe(fitted);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect.poll(() => canvasWidth(page)).toBeLessThan(narrow + 328);
+  expect(await settledViewport(page)).toBe(fitted);
+
+  // パネルを開いたまま別のブロックを押し、寄せている途中で拡大すると、その後に画面の幅を変えても拡大した表示のまま。
+  await canvas.getByText("要約する").first().click();
+  await expect(panel).toBeVisible();
+  await canvas.getByRole("button", { name: "Fit View" }).click();
+  await settledViewport(page);
+  await canvas.getByText("問い合わせを判定").first().click();
+  await canvas.getByRole("button", { name: "Zoom In" }).click();
+  const zoomed = await settledViewport(page);
+  const before = await canvasWidth(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.poll(() => canvasWidth(page)).toBeGreaterThan(before);
+  expect(await settledViewport(page)).toBe(zoomed);
+
+  // つながりを選んでいる間はパネルが出ていない。そこからブロックを押すとパネルが開くので、狭まった後の真ん中に寄せる。
+  await canvas.getByRole("button", { name: "Fit View" }).click();
+  await settledViewport(page);
+  const edge = page.getByTestId("rf__edge-e:ask|out|triage");
+  await clickEdge(page, "rf__edge-e:ask|out|triage");
+  await expect(edge).toHaveClass(/\bselected\b/);
+  await expect(panel).toHaveCount(0);
+  await canvas.getByText("要約する").first().click();
+  await expect(panel).toBeVisible();
+  await expectCentered(page, "ask");
 });
 
 test("スマホ: 使える判定用のモデルが無いときも、設定のシートで管理者に相談するよう言う", async ({ browser, page }) => {
