@@ -143,11 +143,11 @@ function tightLines(seg: string, perPx: number, fontPx: number, bold: boolean): 
   };
   // 隣り合う塊は 1 つの塊として数える（あいだでも折れうるが、まとめないと「1,234万5,678円2026年12月31日」のような続きで
   // 行を少なく数えた）。読点・句点で終わる塊の後ろはいつも折れるので、まとめない（「回し、毎月120件の」をまとめると、
-  // 収まる箇条を 1 行多く数えた）。
+  // 収まる箇条を 1 行多く数えた）。中黒で終わる塊（長い中黒の並びの「営業企画・」）の後ろも折れるので、まとめない。
   const runs: { start: number; end: number }[] = [];
   for (const run of keptRuns(seg)) {
     const last = runs.at(-1);
-    if (last && last.end === run.start && !/[、。，．]$/u.test(seg.slice(last.start, last.end))) last.end = run.end;
+    if (last && last.end === run.start && !/[、。，．・]$/u.test(seg.slice(last.start, last.end))) last.end = run.end;
     else runs.push({ ...run });
   }
   let from = 0;
