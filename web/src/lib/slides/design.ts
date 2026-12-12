@@ -1762,9 +1762,12 @@ ${r} .gantt-scale + .gantt-scale { padding-top: 4px; }
 /* 締切・節目（gantt-mark）。from/span で置いたセルの右端（期間の終わり）に菱形を置き、字はその左に右寄せで書く
    （「6月末までに業務フローを確認する」のような依頼の期限が、帯の字にしか無く図で読めなかった）。菱形の中心を列の
    区切りにそろえるため、セルを菱形の半分だけ右へはみ出させる。菱形は箱の内側に描くので、pptx ではセルを画像にし
-   （字は隠す）、字は続けてテキストとして写す。 */
+   （字は隠す）、字は続けてテキストとして写す。最後の列で終わる印は、はみ出させると菱形が図の右端（本文の右の余白）を
+   越えるので、菱形の右端を図の右端にそろえる（印の終わりの列 --gantt-end が列の数 --gantt-cols と同じなら、はみ出しは 0）。 */
+${each(GANTT_COLS, (n) => `${r} .gantt-row > .gantt-mark:is(${ganttEnds(n).join(", ")}) { --gantt-end: ${n}; }`)}
 ${r} .gantt-mark {
-  justify-self: end; position: relative; margin-right: -${GANTT_MARK / 2}px; padding: 6px ${GANTT_MARK + 8}px 6px 0;
+  justify-self: end; position: relative; margin-right: calc(-${GANTT_MARK / 2}px * min(1, var(--gantt-cols, 12) - var(--gantt-end, 0)));
+  padding: 6px ${GANTT_MARK + 8}px 6px 0;
   font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--slide-heading); white-space: nowrap; text-align: right;
 }
 ${r} .gantt-mark::after {
