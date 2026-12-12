@@ -44,7 +44,7 @@ type Snapshot = (String, bool, Option<i64>, Option<f64>);
 /// ジョブが ack されて消え、run は `running` のまま残る（下のループが「ジョブが消えた」で落ちる）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn transient_failure_is_retried_by_reclaiming_the_run() {
-    let Some(pool) = isolated_setup("chat_retry_takeover").await else {
+    let Some((pool, _db)) = isolated_setup("chat_retry_takeover").await else {
         return;
     };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
@@ -162,7 +162,7 @@ async fn transient_failure_is_retried_by_reclaiming_the_run() {
 /// 消えたワーカー」を、テストが直接 `claim_run` して有効なリースを残すことで作る。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn job_for_run_held_by_another_lease_is_deferred_not_dropped() {
-    let Some(pool) = isolated_setup("chat_held_lease").await else {
+    let Some((pool, _db)) = isolated_setup("chat_held_lease").await else {
         return;
     };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());

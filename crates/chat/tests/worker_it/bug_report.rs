@@ -4,7 +4,7 @@ use shiki_bug_report::{BugReportService, BugReportStore, HelpReceipt, HelpResolu
 #[allow(clippy::too_many_lines)] // 検索証拠から永続化までを一つのシナリオとして検証する。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stub_llm_creates_only_a_personal_ref_after_help_confirmation() {
-    let Some(pool) = isolated_setup("bug_ai_worker").await else {
+    let Some((pool, _db)) = isolated_setup("bug_ai_worker").await else {
         return;
     };
     let c = ctx(&format!("t-{}", uuid::Uuid::new_v4()));

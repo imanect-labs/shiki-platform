@@ -98,7 +98,7 @@ fn worker_config() -> WorkerConfig {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_is_saved_and_used_by_the_next_turn() {
-    let Some(pool) = isolated_setup("chat_compact").await else {
+    let Some((pool, _db)) = isolated_setup("chat_compact").await else {
         return;
     };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
@@ -194,7 +194,7 @@ async fn compaction_is_saved_and_used_by_the_next_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_is_refused_while_generating_or_without_answers() {
     // ワーカーを起動しない DB（送った run は待機中のまま残る）。
-    let Some(pool) = isolated_setup("chat_compact_busy").await else {
+    let Some((pool, _db)) = isolated_setup("chat_compact_busy").await else {
         return;
     };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
