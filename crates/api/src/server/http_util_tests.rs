@@ -411,10 +411,66 @@ async fn health_check_creates_no_span() {
     let out = call_trusted(get_req("/healthz", Some(traceparent("01")))).await;
     assert_eq!(out.status, StatusCode::OK);
     assert!(out.spans.is_empty(), "{:?}", out.spans);
-    assert_eq!(
-        out.audit_trace_id, "",
-        "span が無いので trace_id も載らない"
+    // span が無くても trace_id は採番される（受信 traceparent の値は使わない）。
+    assert_is_trace_id(&out.audit_trace_id);
+    assert_ne!(out.audit_trace_id, REMOTE_TRACE_ID);
+}
+
+fn assert_is_trace_id(s: &str) {
+    assert_eq!(s.len(), 32, "{s}");
+    assert!(
+        s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+        "{s}"
     );
+    assert_ne!(s, "0".repeat(32));
+}
+
+/// 完了ログ行（`request` イベント）の `trace_id` を集めるレイヤ。
+#[derive(Clone, Default)]
+struct RequestLogTraceIds(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RequestLogTraceIds {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct V(Option<String>);
+        impl tracing::field::Visit for V {
+            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                if f.name() == "trace_id" {
+                    self.0 = Some(format!("{v:?}"));
+                }
+            }
+        }
+        let mut v = V(None);
+        event.record(&mut v);
+        if let Some(t) = v.0 {
+            self.0.lock().unwrap().push(t);
+        }
+    }
+}
+
+/// OTel 無効（tracing-opentelemetry レイヤ無し・OTLP_ENDPOINT 空の既定構成）でも、
+/// ハンドラ（監査・LLM 会計・Langfuse）にリクエストごとの trace_id が渡り、完了ログ行と一致する（#646）。
+#[tokio::test]
+async fn trace_id_is_issued_without_otel() {
+    let logs = RequestLogTraceIds::default();
+    let subscriber = tracing_subscriber::registry().with(logs.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let resp = router(false)
+            .oneshot(get_req("/items/x", Some(traceparent("01"))))
+            .await
+            .expect("infallible");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.expect("body").to_bytes();
+        let id = String::from_utf8_lossy(&body).into_owned();
+        assert_is_trace_id(&id);
+        assert_ne!(id, REMOTE_TRACE_ID, "受信 traceparent は使わない");
+        ids.push(id);
+    }
+    assert_ne!(ids[0], ids[1], "リクエストごとに別の値");
+    assert_eq!(*logs.0.lock().unwrap(), ids, "完了ログ行の trace_id と一致");
 }
 
 #[tokio::test]
