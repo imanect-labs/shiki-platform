@@ -42,6 +42,7 @@ pub mod object_store;
 pub mod outbox_gc;
 pub mod pool_router;
 pub mod service;
+pub mod session_lock;
 mod span_err;
 pub mod tenant;
 pub mod tenant_scope;

@@ -397,6 +397,7 @@ use utoipa::{
         crate::routes::folders::CrumbResponse,
         crate::routes::folders::SortField,
         crate::routes::shares::ShareRequest,
+        crate::routes::channel_shares::ChannelShareEntry,
         crate::routes::directory::DirectoryUserResponse,
         crate::routes::directory::DirectorySearchResponse,
         crate::routes::directory::DirectoryRoleResponse,
@@ -944,7 +945,7 @@ impl Modify for SecurityAddon {
 // utoipa 派生の静的仕様の JSON 直列化であり失敗はビルド時に固定される不変条件。
 #[allow(clippy::expect_used)]
 pub fn openapi_json() -> String {
-    ApiDoc::openapi()
-        .to_pretty_json()
-        .expect("OpenAPI JSON 生成に失敗")
+    let mut doc = ApiDoc::openapi();
+    doc.merge(crate::openapi_messaging::MessagingApiDoc::openapi());
+    doc.to_pretty_json().expect("OpenAPI JSON 生成に失敗")
 }

@@ -871,7 +871,7 @@ test("承認の件数のバッジ: 数え切れずに数えた分が 0 件なら
   await page.getByRole("button", { name: "サイドバーを開く" }).click();
   await expect(nav.getByRole("link", { name: "承認（3+ 件）", exact: true })).toHaveText(/^承認3\+$/);
 
-  // スマホのドロワのナビも同じ。
+  // スマホのドロワのナビも同じ（承認は PC と同じく、マスの下の 1 行で、ラベルの後ろに件数）。
   count = { count: 0, more: true };
   const ctx = await browser.newContext({
     storageState: await page.context().storageState(),
@@ -886,12 +886,12 @@ test("承認の件数のバッジ: 数え切れずに数えた分が 0 件なら
   const drawer = phone.getByRole("dialog", { name: "ナビゲーション" }).getByRole("navigation", { name: "メインナビゲーション" });
   const tile = drawer.getByRole("link", { name: MAYBE, exact: true });
   await expect(tile).toBeVisible({ timeout: 15_000 });
-  await expect(tile).toHaveText(/^…承認$/);
+  await expect(tile).toHaveText(/^承認…$/);
   await expect(drawer).not.toContainText("0+");
   count = { count: 3, more: true };
   await phone.reload();
   await phone.getByRole("button", { name: "メニューを開く", exact: true }).tap();
-  await expect(drawer.getByRole("link", { name: "承認（3+ 件）", exact: true })).toHaveText(/^3\+承認$/, {
+  await expect(drawer.getByRole("link", { name: "承認（3+ 件）", exact: true })).toHaveText(/^承認3\+$/, {
     timeout: 15_000,
   });
   await ctx.close();

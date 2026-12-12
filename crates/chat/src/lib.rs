@@ -103,7 +103,8 @@ pub use store::{
     ThreadOrigin, YuiActionRequest, YuiAppDraft, CHAT_GENERATION_QUEUE, FEEDBACK_CATEGORIES,
 };
 pub use worker::{
-    parse_timezone, with_yui_guide, ChatWorker, TryWaitLimits, WorkerConfig, WorkerDeps,
+    parse_timezone, with_yui_guide, yui_inline_reference, ChatWorker, TryWaitLimits, WorkerConfig,
+    WorkerDeps,
 };
 pub use workflow_search_tool::{SearchWorkflowsTool, WorkflowDirectory};
 pub use workflow_tool::{
