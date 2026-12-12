@@ -450,6 +450,8 @@ export async function runQuery(
     await apiFetch(`/data/tables/${enc(tableId)}/query`, {
       ...send("POST", body),
       signal: init?.signal,
+      // 索引の昇格を求める回はサーバーの状態を変えるので、更新の文のままにする。
+      readOnly: !init?.promoteIndexes,
     }),
   );
 }
@@ -475,7 +477,11 @@ export async function runQueryExact(
   init?: { signal?: AbortSignal },
 ): Promise<QueryResult> {
   return ok<QueryResult>(
-    await apiFetch(`/data/tables/${enc(tableId)}/query`, { ...send("POST", query), signal: init?.signal }),
+    await apiFetch(`/data/tables/${enc(tableId)}/query`, {
+      ...send("POST", query),
+      signal: init?.signal,
+      readOnly: true,
+    }),
     keepExactNumbers,
   );
 }
@@ -483,7 +489,7 @@ export async function runQueryExact(
 /// SQL（閉じた部分集合の SELECT）で読む（data-platform §16.1）。SQL はサーバで DataQuery へ変換され、
 /// データベースへは届かない。行述語・列のマスク・集計の抑制は他の読取と同じく閲覧者本人の権限で効く。
 export async function runSql(req: SqlRequest, init?: { signal?: AbortSignal }): Promise<SqlQueryResult> {
-  return ok<SqlQueryResult>(await apiFetch("/data/sql", { ...send("POST", req), signal: init?.signal }));
+  return ok<SqlQueryResult>(await apiFetch("/data/sql", { ...send("POST", req), signal: init?.signal, readOnly: true }));
 }
 
 export async function createRecord(tableId: string, data: Record<string, unknown>): Promise<DataRecord> {
@@ -816,7 +822,7 @@ export async function runMiniAppDataGrid(
   const r = await ok<S["UiActionResponse"]>(
     await apiFetch(
       `/mini-apps/${enc(appId)}/ui-actions`,
-      send("POST", { version, action_id: `data_grid:${alias}`, params: page }),
+      { ...send("POST", { version, action_id: `data_grid:${alias}`, params: page }), readOnly: true },
     ),
   );
   // 結果は束縛種別ごとの判別共用体（生成型 `UiActionResult`）。表のボタンは `data_view` だけ。
