@@ -40,6 +40,8 @@ async function csrfHeaders(page: Page): Promise<Record<string, string>> {
   return { "x-csrf-token": csrf, "content-type": "application/json" };
 }
 
+const WORKFLOW_DISPLAY_NAME = "試運転の確かめ";
+
 type Setup = { tableId: string; tableName: string; workflowId: string; workflowName: string };
 
 /// テーブルと、そのテーブルに入力の件名でレコードを足すワークフロー（v1）を作る。
@@ -52,7 +54,7 @@ async function setup(page: Page): Promise<Setup> {
   expect(t.status(), await t.text()).toBe(201);
   const tableId = ((await t.json()) as { id: string }).id;
   cleanup.add(() => deleteTableApi(page, tableId));
-  // name は英小文字の参照名（カードはこの名前を出す）。
+  // name は英小文字の参照名、display_name は一覧・エディタで見える表示名（カードは表示名を主に、参照名を並べて出す）。
   const workflowName = uniqueName("e2e-try-flow");
   const w = await page.request.post("/api/workflows", {
     headers: await csrfHeaders(page),
@@ -60,7 +62,7 @@ async function setup(page: Page): Promise<Setup> {
       ir: {
         ir_version: 1,
         name: workflowName,
-        display_name: "試運転の確かめ",
+        display_name: WORKFLOW_DISPLAY_NAME,
         triggers: [{ kind: "interactive" }],
         nodes: [
           {
@@ -138,7 +140,9 @@ test("承認カードに試すものと起きることが出て、承認する�
   const card = page.getByTestId("approval-card");
   const summary = card.getByTestId("try-workflow-summary");
   await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
-  await expect(summary).toContainText(`ワークフロー「${s.workflowName}」の v1 を試運転します。`);
+  // 表示名を主に出し、取り違えないよう参照名を並べる。
+  await expect(summary).toContainText(`ワークフロー「${WORKFLOW_DISPLAY_NAME}」の v1 を試運転します。`);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveText(s.workflowName);
   await expect(summary).toContainText(s.workflowId);
   await expect(summary.getByTestId("try-workflow-owner")).toHaveText("自分");
   // 入力と、書くテーブル（本人が見られるので名前で出す）。
@@ -224,6 +228,9 @@ test("閲覧だけ共有された人のカードは作成者の名前と閲覧�
   // 作成者は自分ではない（表示名が引けなければ id のまま）。
   await expect(summary.getByTestId("try-workflow-owner")).not.toHaveText("自分");
   await expect(summary.getByTestId("try-workflow-owner")).not.toHaveText("");
+  // 閲覧のみでも、どのワークフローかは表示名と参照名で出す。
+  await expect(summary).toContainText(WORKFLOW_DISPLAY_NAME);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveText(s.workflowName);
   // 承認の時点の権限で決まるので、「実行されない」とは言い切らない。実データの注意も出す。
   const viewOnly = summary.getByTestId("try-workflow-view-only");
   await expect(viewOnly).toContainText("今は閲覧のみのため、試運転できません。却下してください。");
@@ -242,7 +249,7 @@ test("閲覧だけ共有された人のカードは作成者の名前と閲覧�
   });
   expect(edit.ok(), await edit.text()).toBeTruthy();
   await expect
-    .poll(async () => (await refocus(bob, summary)).includes(`ワークフロー「${s.workflowName}」の v1 を試運転します。`), {
+    .poll(async () => (await refocus(bob, summary)).includes(`ワークフロー「${WORKFLOW_DISPLAY_NAME}」の v1 を試運転します。`), {
       timeout: 15_000,
     })
     .toBe(true);
@@ -319,6 +326,117 @@ test("スクリプトを含む版のカードは中でできることを出し�
   await expect(scopes).toContainText("スキルは、この中でスキルが決めた範囲だけ");
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await decline(page);
+
+  // 表示名の無い版は参照名を主に出し、参照名の行は重ねて出さない。参照名（64 文字まで）は畳まずに全文を出す
+  // （末尾だけ違う参照名を取り違えない）。
+  const longRef = `e2e-${"a".repeat(55)}-tail`;
+  expect(longRef).toHaveLength(64);
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = null;
+    body.name = longRef;
+    await route.fulfill({ response: res, json: body });
+  });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  await expect(summary).toContainText(`ワークフロー「${longRef}」の v1 を試運転します。`);
+  await expect(summary.getByTestId("try-workflow-title")).toHaveText(longRef);
+  await expect(summary.getByRole("button", { name: "全文を表示" })).toHaveCount(0);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveCount(0);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await decline(page);
+
+  // 長い表示名は先頭だけ出して畳み、参照名・版・実データの注意を押し下げない。全文は開いて読める。
+  const longName = `経費の申請${"とても長い表示名".repeat(100)}`;
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = longName;
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  const title = summary.getByTestId("try-workflow-title");
+  await expect(title).toHaveText(`${Array.from(longName).slice(0, 60).join("")}…`);
+  await expect(title).toHaveAttribute("title", longName);
+  // 作成者が書いた名前の文字方向は、同じ文の版番号に及ばないよう隔離する（bdi）。
+  expect(await title.evaluate((e) => e.tagName)).toBe("BDI");
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveText(name);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toBeInViewport();
+  if (SHOTS) await page.getByTestId("approval-card").screenshot({ path: `${SHOTS}/try-approval-card-long-name-390.png` });
+  const more = summary.getByRole("button", { name: "全文を表示" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveText(longName);
+  await summary.getByRole("button", { name: "畳む" }).click();
+  await expect(title).not.toHaveText(longName);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await decline(page);
+
+  // 表示名に文字方向の制御（隔離の終わり＋右から左への上書き）があっても、見出しの版番号は「v1」の順に並ぶ。
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = "経費\u2069\u202Eの申請";
+    await route.fulfill({ response: res, json: body });
+  });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  await expect(title).toHaveText("経費の申請");
+  const order = await summary.locator("p", { hasText: "を試運転します" }).first().evaluate((p) => {
+    // 見出しの中の「v1」の v と 1 の左端を比べる（描画の順）。React は「の v」と版番号を別のテキストに分ける。
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+    const left = (n: Text, k: number) => {
+      const r = document.createRange();
+      r.setStart(n, k);
+      r.setEnd(n, k + 1);
+      return r.getBoundingClientRect().left;
+    };
+    for (let i = 0; i + 1 < nodes.length; i++) {
+      const a = nodes[i];
+      const b = nodes[i + 1];
+      if (a.data.endsWith("v") && b.data.startsWith("1")) {
+        return left(a, a.data.length - 1) < left(b, 0) ? "v1" : "1v";
+      }
+    }
+    return "missing";
+  });
+  expect(order).toBe("v1");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await decline(page);
+
+  // 見えない文字・方向の制御だけの表示名は無いものとして扱い、参照名を出す（見出しを空欄に見せない）。
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = "\u200B\u2069\uFEFF ";
+    await route.fulfill({ response: res, json: body });
+  });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  await expect(title).toHaveText(name);
+  await expect(summary.getByTestId("try-workflow-ref-name")).toHaveCount(0);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await decline(page);
+
+  // 字形の指定に要る結合子（ZWJ）・非結合子（ZWNJ）・異体字セレクタは残す（一覧・エディタと同じ字形で出す）。
+  const shaped = "👩\u200D💻 申請\u200C 葛\uDB40\uDD00";
+  await page.route("**/workflows/try-preview**", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.display_name = shaped;
+    await route.fulfill({ response: res, json: body });
+  });
+  await askTryRaw(page, { workflow_id: id, version: 1 });
+  await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  expect(await title.evaluate((e) => e.textContent)).toBe(shaped);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await decline(page);
   expect(await runsOf(page, id)).toHaveLength(0);
 });
 
@@ -377,7 +495,7 @@ test("名前の指定・無い版・読めない入力・読み込めないと�
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await summary.getByRole("button", { name: "もう一度読み込む" }).click();
   await expect(summary).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
-  await expect(summary).toContainText(`ワークフロー「${s.workflowName}」の v1 を試運転します。`);
+  await expect(summary).toContainText(`ワークフロー「${WORKFLOW_DISPLAY_NAME}」の v1 を試運転します。`);
   await decline(page);
 
   expect(await runsOf(page, s.workflowId)).toHaveLength(0);
