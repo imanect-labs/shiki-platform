@@ -5975,6 +5975,121 @@ test("かな 1 字と句読点（「2回にし、」の「し、」）では、�
   expect(stored).not.toContain("slide-kana");
 });
 
+test("複合の助詞（として・に向けた）と中黒でつないだ語（関東・関西）は、閲覧の面で途中で行を分けない（長い並び・表のセルは包まず、保存する HTML は変えない）", async ({ page }) => {
+  // 実 LLM のデッキで「…考慮せず、関連と｜して捉えます。」「中部センターを閉じ、関東・｜関西の…」「配属に｜向けた不安や…」と
+  // 分かれた文。
+  const texts = [
+    "対象者の条件差は考慮せず、関連として捉えます。",
+    "中部センターを閉じ、関東・関西の2拠点体制へ移行する。",
+    "配属前に面談を追加し、配属に向けた不安や疑問を確認します。",
+    "品質に対して責任を持ち、実績に基づく判断で、全国にわたり広げる。",
+    // 14 字の中黒の並び（狭い箱でも、並び全体を 1 つの塊にせず、はみ出さない）。
+    "営業企画・開発推進・製造管理の連携を強める。",
+  ];
+  await openDeck(page, "compound-particle", [
+    `<section class="layout-content"><h2>打ち手</h2><div class="cols">${texts.map((t, i) => `<div class="card"><h3>案${i + 1}</h3><p>${t}</p></div>`).join("")}</div><p>北海道・東北・関東・中部の4地域と、システムエンジニアリング・データサイエンスの2職種。</p><p>営業企画部・開発推進部・製造管理部と、売上・利益率85%。</p><p class="sur">営業企画部門・開発推進部門・魚𩸽に、伝える。</p><p class="tail">品質については、関東・関西に、配属に向ける。営業企画部・開発推進部・製造管理部に、伝える。</p><table><tr><th>地域</th><th>扱い</th></tr><tr><td>関東・関西</td><td>関連として</td></tr></table></section>`,
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').first();
+  await expect(thumb.locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 助詞は nowrap の塊（かな 1 字と句読点と同じクラス）。8 字までの中黒の並びは全体を、それより長い並びは語と後ろの中黒
+  // （営業企画・）をそれぞれ nowrap の塊にする（行は中黒の後ろでだけ分かれる）。文字は保存した文と同じ。
+  const card = (i: number) => thumb.locator(".card p").nth(i);
+  await expect(card(0).locator(".slide-kana")).toHaveText(["せず、", "として", "ます。"]);
+  await expect(card(1).locator(".slide-nobr")).toHaveText(["関東・関西"]);
+  await expect(card(2).locator(".slide-kana", { hasText: "に向けた" })).toHaveCount(1);
+  await expect(card(3).locator(".slide-kana")).toContainText(["に対して", "に基づく", "にわたり"]);
+  for (const [i, t] of texts.entries()) await expect(card(i)).toHaveText(t);
+  // 4 語の並び・14 字を超える並び・表のセルの中の並び・後ろに数の続く並び（売上・利益率85%）は包まない。助詞は短いので
+  // セルでも包む。指標の名前と数（利益率85%）は従来どおり 1 つの塊のまま。
+  await expect(thumb.locator("section > p:not(.tail) .slide-nobr")).toHaveCount(0);
+  await expect(thumb.locator("section > p .slide-date")).toHaveText(["利益率85%"]);
+  // 塊の後ろのかな 1 字と句読点も塊に含める（「について｜は、」「関西｜に、」と、かなと句読点だけが残らない）。
+  await expect(thumb.locator("p.tail .slide-nobr")).toHaveText(["関東・関西に、"]);
+  // 包まない長い並びの後ろのかなと句読点は、並びの最後の字とともに塊にする（「に、」だけで行を始めない）。
+  await expect(thumb.locator("p.tail .slide-kana")).toHaveText(["については、", "に向ける。", "部に、", "える。"]);
+  await expect(card(4).locator(".slide-nobr")).toHaveText(["営業企画・", "開発推進・", "製造管理"]);
+  // 並びの最後の字が 2 単位の字（𩸽）でも、後ろのかなと句読点の塊を字の途中で始めない（字が化けない）。
+  await expect(thumb.locator("p.sur .slide-kana")).toHaveText(["𩸽に、", "える。"]);
+  await expect(thumb.locator("p.sur")).toHaveText("営業企画部門・開発推進部門・魚𩸽に、伝える。");
+  await expect(thumb.locator("td .slide-nobr")).toHaveCount(0);
+  await expect(thumb.locator("td .slide-kana")).toHaveText(["として"]);
+  // 箱の幅を 120〜400px で 2px ずつ変え、包んだ塊の途中で行が分かれた回数を数える。span を外した写し（包まないときの
+  // 折り返し）では分かれる幅があり（前提）、包んだ文ではどの幅でも分かれない。
+  const splits = await thumb.locator(".card p").evaluateAll((ps: HTMLElement[]) => {
+    const kept = (el: HTMLElement) => {
+      const inside = new Set<number>();
+      const particles = new Set<number>();
+      let at = 0;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        const span = node.parentElement;
+        const run =
+          (span?.classList.contains("slide-kana") && /^(と|に|を)/.test(node.data) && node.data.length > 2) ||
+          (span?.classList.contains("slide-nobr") && node.data.includes("・"));
+        // 中黒の塊は塊の中に加えて、どの中黒の前（営業企画｜・開発推進）でも分かれない（行を中黒で始めない）ことを見る。
+        for (let k = 0; k < node.length; k++) if ((run && k > 0) || node.data[k] === "・") inside.add(at + k);
+        if (span?.classList.contains("slide-kana")) for (let k = 1; k < node.length; k++) particles.add(at + k);
+        at += node.length;
+      }
+      return { inside, particles };
+    };
+    const count = (el: HTMLElement, inside: Set<number>) => {
+      const tops: number[] = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        for (let k = 0; k < node.length; k++) {
+          const range = document.createRange();
+          range.setStart(node, k);
+          range.setEnd(node, k + 1);
+          tops.push(range.getClientRects()[0].top);
+        }
+      }
+      let n = 0;
+      for (let k = 1; k < tops.length; k++) if (tops[k] - tops[k - 1] > 1 && inside.has(k)) n++;
+      return n;
+    };
+    let wrapped = 0;
+    let unwrapped = 0;
+    let unwrappedParticles = 0;
+    let overflow = 0;
+    for (const p of ps) {
+      const { inside, particles } = kept(p);
+      const plain = p.cloneNode(true) as HTMLElement;
+      for (const span of plain.querySelectorAll("span")) span.replaceWith(...span.childNodes);
+      plain.normalize();
+      p.after(plain);
+      for (let w = 120; w <= 400; w += 2) {
+        p.style.width = plain.style.width = `${w}px`;
+        wrapped += count(p, inside);
+        unwrapped += count(plain, inside);
+        unwrappedParticles += count(plain, particles);
+        if (p.scrollWidth > p.clientWidth + 1) overflow++;
+      }
+      plain.remove();
+      p.style.width = "";
+    }
+    return { wrapped, unwrapped, unwrappedParticles, overflow };
+  });
+  expect(splits.unwrapped).toBeGreaterThan(0);
+  // 包まなければ、助詞（かなと句読点の塊）の途中でも行が分かれる幅がある（中黒の前だけで前提を満たさない）。
+  expect(splits.unwrappedParticles).toBeGreaterThan(0);
+  expect(splits.wrapped).toBe(0);
+  // 塊にしても、狭い箱（14 字の中黒の並びのカードも）から字がはみ出さない（並び全体を 1 つの nowrap にすると、120px の
+  // 箱で 336px まではみ出した）。
+  expect(splits.overflow).toBe(0);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("打ち手", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-kana, .slide-nobr")).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("関連として捉えます");
+  expect(stored).not.toContain("slide-kana");
+});
+
 test("漢字の語（方法・方式・部門）は、閲覧の面で語の途中で行を分けない（数字・英字の隣の語は包まず、保存する HTML は変えない）", async ({ page }) => {
   // 実 LLM のデッキで「設置方｜法を」「移行方｜式と」「営業部｜門から」と、Chrome の文節の区切りが語の途中で行を分けた段組の文。
   await openDeck(page, "kanji-word", [
