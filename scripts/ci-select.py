@@ -574,15 +574,27 @@ def shard_matrices(root: Path, members: dict[str, dict], tracked: list[str], sel
         specs = list(sel["e2e"]) if not sel["e2e_all"] and sel["e2e"] else ci_shards.e2e_specs(tracked)
     return {
         "e2e_matrix": ci_shards.e2e_matrix(specs, timings["e2e"]),
-        "coverage_matrix": ci_shards.coverage_matrix(sel["full"], ci_shards.integration_tests(root, members),
+        "coverage_matrix": ci_shards.coverage_matrix(sel["full"], coverage_targets(root, members, sel),
                                                      timings["coverage"]),
     }
+
+
+def coverage_targets(root: Path, members: dict[str, dict], sel: dict) -> list[str]:
+    """coverage ジョブが回す結合テストの target。全量は workspace の全部、選択実行は選んだパッケージの結合テストと
+    常に回す脅威テスト（ci.yml の 1 shard の経路が `-p …` と `--workspace --test …` で回すものと同じ集合）。"""
+    if sel["full"]:
+        return ci_shards.integration_tests(root, members)
+    packages = [p for p in sel.get("packages", []) if p in members]
+    if not packages:
+        return []
+    picked = set(ci_shards.integration_tests(root, {p: members[p] for p in packages}))
+    return sorted(picked | {t for _, t in ALWAYS_RUN})
 
 
 def always_run_errors(root: Path, members: dict[str, dict]) -> list[str]:
     """ALWAYS_RUN・ALWAYS_RUN_EXEMPT の空振りと、脅威テストらしい名前のテストの載せ忘れ。"""
     errors = []
-    tests = {(name, t.stem) for name, info in members.items() for t in (root / info["dir"] / "tests").glob("*.rs")}
+    tests = {(name, t) for name, info in members.items() for t in ci_shards.crate_test_targets(root, info["dir"])}
     for key in ALWAYS_RUN:
         if key not in tests:
             errors.append(f"ALWAYS_RUN のテストが無い: {key[0]} の tests/{key[1]}.rs（改名・削除したら ALWAYS_RUN も直す）")
@@ -604,10 +616,23 @@ def cmd_check(args: argparse.Namespace) -> int:
     scenarios = ci_scenarios.Scenarios.from_repo(root, tracked_files(root))
     errors = scenarios.check(members, lambda crate: reverse_closure(members, {crate}))
     errors += always_run_errors(root, members)
+    errors += duplicate_test_target_errors(root, members)
     for e in errors:
         print(f"::error title=テスト選択の表の更新漏れ::{e}")
     print(f"{len(errors)} 件の問題" if errors else "対応表・ALWAYS_RUN: 問題なし")
     return 1 if errors else 0
+
+
+def duplicate_test_target_errors(root: Path, members: dict[str, dict]) -> list[str]:
+    """結合テストの target 名の重複。coverage は `--workspace --test <名前>` で絞るので、同じ名前が 2 つのクレートに
+    あると、選んでいないクレートのテストまで回る（shard に分けた選択実行・回し直し）。"""
+    owners: dict[str, list[str]] = {}
+    for name, info in sorted(members.items()):
+        for test in ci_shards.crate_test_targets(root, info["dir"]):
+            owners.setdefault(test, []).append(name)
+    return [f"結合テストの target 名が workspace 内で重複している: {test}（{', '.join(pkgs)}）。"
+            "coverage の `--workspace --test` が選んでいないクレートの分まで回すので、どちらかを改名する"
+            for test, pkgs in sorted(owners.items()) if len(pkgs) > 1]
 
 
 RERUN = re.compile(r"to rerun pass `-p (\S+)(?: --(test|lib|bin|doc|bench|example)(?: (\S+))?)?`")
@@ -635,6 +660,15 @@ def failed_rust_tests(junit_texts: list[str], cargo_logs: list[str]) -> set[tupl
         for pkg, kind, name in RERUN.findall(text):
             failed.add((pkg, name if kind == "test" else ""))
     return failed
+
+
+def coverage_only_unit_failures(junit_texts: list[str], cargo_logs: list[str]) -> set[tuple[str, str]]:
+    """coverage ジョブ（cargo test のログ）でだけ落ちた lib・bin のテストの（パッケージ, ""）。
+
+    failed_rust_tests は lib・bin を同じキー（パッケージ, ""）に畳むので、nextest（JUnit）で同じキーが落ちていれば
+    除く（nextest の失敗を coverage の失敗で隠さない）。"""
+    coverage = {(pkg, "") for text in cargo_logs for pkg, kind, _ in RERUN.findall(text) if kind in ("lib", "bin")}
+    return coverage - failed_rust_tests(junit_texts, [])
 
 
 def failed_e2e_specs(reports: list[str]) -> set[str]:
@@ -726,8 +760,8 @@ def cargo_failures(log: str) -> list[dict]:
 def retry_args(failure: dict, full: bool) -> str:
     """落ちたバイナリだけを回し直す cargo の引数。
 
-    全量の run は `--workspace` で計装ビルドしているので、結合テスト（--test）とバイナリ（--bin）は `--workspace` のまま
-    名前で絞る（`-p` にするとフィーチャ集合が変わって計装ビルドがやり直しになり、coverage の shard 1 で 4 分かかった）。
+    full は `--workspace` で計装ビルドした run（全量と、coverage を shard に分けた選択実行）。その run では
+    結合テスト（--test）とバイナリ（--bin）を `--workspace` のまま名前で絞る（`-p` にするとフィーチャ集合が変わって計装ビルドがやり直しになり、coverage の shard 1 で 4 分かかった）。
     lib・doc は名前で絞れないので `-p` にする。
     """
     if failure["kind"] in ("test", "bin") and full and failure["name"]:
@@ -845,11 +879,20 @@ def skipped_jobs(sel: dict, failed_jobs: list[str]) -> list[str]:
 
 
 def selection_gap(sel: dict, rust_failed: set[tuple[str, str]], e2e_failed: set[str],
-                  failed_jobs: list[str] = ()) -> dict:
-    """落ちたテスト・ジョブのうち、sel（その変更を PR として選んだ結果）で選ばれていなかったもの。"""
+                  failed_jobs: list[str] = (), coverage_units: set[tuple[str, str]] = frozenset()) -> dict:
+    """落ちたテスト・ジョブのうち、sel（その変更を PR として選んだ結果）で選ばれていなかったもの。
+
+    coverage_units は coverage ジョブでだけ落ちた lib・bin のテストのキー（coverage_only_unit_failures）。"""
+
+    # coverage を shard に分けた選択実行では、shard 1 が workspace 全体のユニットテスト（`--workspace --lib --bins`）を
+    # 回す（scripts/ci_shards.py の coverage_matrix）。選んでいないクレートの lib・bin も PR の coverage では回るので、
+    # coverage で落ちたものに限って選ばれていたとみなす。nextest（rust ジョブ）だけで落ちたものは、実行の条件
+    # （`--all-features`・テストごとのプロセス）が違い PR の coverage で落ちるとは限らないので、そのまま突き合わせる。
+    split = len(sel.get("coverage_matrix", [])) > 1
 
     def rust_selected(pkg: str, binary: str) -> bool:
-        return sel["full"] or pkg in sel["packages"] or (pkg, binary) in ALWAYS_RUN
+        unit_in_coverage = split and (pkg, binary) in coverage_units
+        return sel["full"] or pkg in sel["packages"] or (pkg, binary) in ALWAYS_RUN or unit_in_coverage
 
     def e2e_selected(spec: str) -> bool:
         return sel["full"] or sel.get("e2e_all", False) or spec in sel.get("e2e", [])
@@ -874,7 +917,8 @@ def cmd_selection_gap(args: argparse.Namespace) -> int:
     # ci.yml は toJSON(needs) を渡す（{ジョブ: {result, outputs}}）。
     needs = json.loads(args.needs) if args.needs else {}
     failed_jobs = sorted(j for j, v in needs.items() if v.get("result") == "failure")
-    result = selection_gap(sel, failed_rust_tests(junit, logs), failed_e2e_specs(reports), failed_jobs)
+    result = selection_gap(sel, failed_rust_tests(junit, logs), failed_e2e_specs(reports), failed_jobs,
+                           coverage_only_unit_failures(junit, logs))
     print(json.dumps(result, ensure_ascii=False))
     if not result["missed"]:
         return 0
@@ -993,7 +1037,8 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("coverage-retry", help="coverage ジョブで落ちたテストバイナリを 1 回回し直す準備")
     r.add_argument("--log", required=True, action="append",
                    help="落ちた cargo test（cargo llvm-cov）呼出しのログ（呼出しごとに 1 つ・複数可）")
-    r.add_argument("--full", action="store_true", help="全量の run（--workspace で計装ビルドしている）")
+    r.add_argument("--full", action="store_true",
+                   help="--workspace で計装ビルドした run（全量・coverage を shard に分けた選択実行）")
     r.add_argument("--targets", required=True,
                    help="1 行 1 バイナリで「回し直す cargo の引数<TAB>通ったら flaky とするテスト<TAB>…」の書き出し先")
     r.set_defaults(func=cmd_coverage_retry)

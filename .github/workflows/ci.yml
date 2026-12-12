@@ -6,7 +6,8 @@ on:
   # changes ジョブ（scripts/ci-select.py の無視規則）が担い、そのとき動くのは changes・quality・ci-ok と、
   # 選択を持たない軽いジョブ（sdk・eval-app-builder・querylint）だけ。
   pull_request:
-  # マージキュー（下の ci-ok を required check にして使う）。PR は変更から選んだテストだけを回して速くし、選択の取りこぼしはマージ前の全量で止める
+  # マージキュー（下の ci-ok を required check にして使う）。PR は変更から選んだテストを回して速くし（Coverage を shard に
+  # 分けたときは workspace 全体のユニットテストも回す）、選択の取りこぼしはマージ前の全量で止める
   # （以前は main に入ってから selection-gap が事後に検知していた）。docs だけの変更はここでも何も回さない。
   merge_group:
     types: [checks_requested]
@@ -564,16 +565,18 @@ jobs:
     name: eval-app-builder
     uses: ./.github/workflows/eval-app-builder.yml
 
-  # main は全テストを計測して全体の行カバレッジ 80% で判定する。PR は changes ジョブが選んだテストだけを
-  # 計測し、**変更した行**のカバレッジ 80% で判定する（全体の数値は選んだテストだけの値になり意味が無いため・
-  # #921 の human 決定）。
+  # main は全テストを計測して全体の行カバレッジ 80% で判定する。PR は changes ジョブが選んだテスト（shard に分けたときは
+  # workspace 全体のユニットテストも）を計測し、**変更した行**のカバレッジ 80% で判定する（全体の数値は全テストの値に
+  # ならず意味が無いため・#921 の human 決定）。
   #
   # 全量は 1 ジョブで 26〜41 分かかり CI の 1 周を決めていたので、changes ジョブが出す matrix（scripts/ci_shards.py）で
   # 4 つに分ける。全 shard が同じ `--workspace` で計装ビルドし（フィーチャの集合が揃うので関数の識別子が一致する）、
   # 担当の target（shard 1 は lib / bin のユニットテスト＋結合テストの一部、他は結合テスト）だけを回す。shard 2 以降は
   # 計測（profraw）を 1 つの profdata にまとめて上げ、shard 1 が全 target をビルドしたうえで、他の shard の完了を待って
   # それを受け取り、自分の計測と一緒に `cargo llvm-cov report` に渡す。判定（全体 80%・変更行 80%）と集計のしかたは
-  # 1 ジョブのときと同じ。選択実行（PR）は 1 shard で、今までどおり選んだパッケージと脅威テストを回す。
+  # 1 ジョブのときと同じ。選択実行（PR）は、選んだテストの見積もりが 900 秒以下なら 1 shard で、今までどおり選んだ
+  # パッケージを `-p` で、脅威テストを `--workspace --test` で回す。超えたら全量と同じ形で、選んだパッケージの結合テストと脅威テストを分け、
+  # shard 1 が workspace 全体のユニットテストを持つ（scripts/ci_shards.py の coverage_matrix）。
   coverage:
     name: "Coverage (cargo-llvm-cov, gate 80%) ${{ matrix.shard }}/${{ matrix.total }}"
     # tabular の結合テスト（tabular_http_it / workflow_nodes_it の csv.*）は隔離ランナーが無いと
@@ -585,7 +588,8 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     # 全量の 1 shard は準備＋計装ビルド＋テストで 15〜20 分（shard 1 は他の shard を待つ分が乗る）。その 2 倍程度。
-    # 選択実行（1 shard）でも、選んだパッケージが多い PR は 1 ジョブのときと同じだけかかる。
+    # 選択実行は、選んだテストの見積もりが大きい（storage・data など多くのクレートに依存される所を変えた）PR だけ
+    # 全量と同じ形で shard に分ける（scripts/ci_shards.py の coverage_matrix）。1 ジョブのままだと 45 分に当たっていた。
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -659,12 +663,12 @@ jobs:
       # 過去の profraw/profdata が混入し得る。計測前に明示的に掃除して当該 run のみを反映させる。
       - name: clean stale coverage artifacts
         run: cargo llvm-cov clean --workspace
-      # 全量: 計装ビルドを、tabular-runner・compose を待つ前に済ませる。どのテストにも当たらない名前で絞って
+      # 全量と、shard に分けた選択実行: 計装ビルドを、tabular-runner・compose を待つ前に済ませる。どのテストにも当たらない名前で絞って
       # バイナリを起こすだけにする（計測は 0 回の分しか増えない）。shard 1 は report に計装した全テストバイナリを
       # 使うので全部を、ほかの shard は担当の target だけをビルドする（どちらも同じ `--workspace` なので、下の
-      # テストで作り直さない）。選択実行（PR）はビルドとテストを今までどおり下で続けて行う。
-      - name: "計装ビルド（全量・テストの前に）"
-        if: needs.changes.outputs.full == 'true'
+      # テストで作り直さない）。1 shard の選択実行（PR）はビルドとテストを今までどおり下で続けて行う。
+      - name: "計装ビルド（全量・shard に分けたとき・テストの前に）"
+        if: needs.changes.outputs.full == 'true' || matrix.total > 1
         env:
           SHARD: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ matrix.total }}
@@ -719,7 +723,7 @@ jobs:
           ALWAYS_RUN_TESTS: ${{ needs.changes.outputs.always_run_tests }}
           SHARD: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ matrix.total }}
-          # 全量のときの担当（`--lib --bins --test a --test b …`）。選択実行では空。
+          # 全量・shard に分けた選択実行のときの担当（`--lib --bins --test a --test b …`）。1 shard の選択実行では空。
           SHARD_ARGS: ${{ matrix.args }}
         # coverage は cargo test（バイナリ逐次＝in-process 共有 fixture が壊れない安全な実行
         # モデル）のまま。nextest はプロセス毎実行で in-process 共有状態に依存する IT を壊す
@@ -737,9 +741,9 @@ jobs:
             shift
             cargo llvm-cov --no-report --no-fail-fast "$@" 2>&1 | tee "$log" || failed_logs+=("$log")
           }
-          if [ "$FULL" = "true" ]; then
+          if [ "$FULL" = "true" ] || [ "$SHARD_TOTAL" -gt 1 ]; then
             # 担当の target だけを回す（matrix.args・語分割させる）。ビルドは上の計装ビルドと同じ `--workspace` なので
-            # 作り直さない。
+            # 作り直さない。shard に分けた選択実行の担当には、選んだパッケージの結合テストと常に回す脅威テストが入る。
             # shellcheck disable=SC2086
             run_stage cargo-test-all.log --workspace $SHARD_ARGS
           else
@@ -760,8 +764,9 @@ jobs:
           # 計装で遅くなる coverage では、時間や並行に依存するテストが毎回違うものが落ち、main が赤いままになっていた。
           # 通れば flaky として記録し（main は flaky-report が Issue にする）、もう一度落ちたら失敗にする。
           # 落ちたテストを読み取れない（ビルド失敗など）か、落ちたバイナリが多い（本物の故障）ときは回し直さない。
+          # --full は「`--workspace` で計装ビルドした」の意味（回し直しも `--workspace` のまま名前で絞る）。
           full_flag=""
-          if [ "$FULL" = "true" ]; then full_flag="--full"; fi
+          if [ "$FULL" = "true" ] || [ "$SHARD_TOTAL" -gt 1 ]; then full_flag="--full"; fi
           log_args=()
           for log in "${failed_logs[@]}"; do log_args+=(--log "$log"); done
           python3 scripts/ci-select.py coverage-retry "${log_args[@]}" $full_flag --targets retry-targets.txt || exit 1
@@ -909,11 +914,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
           FULL: ${{ needs.changes.outputs.full }}
+          SHARD_TOTAL: ${{ matrix.total }}
         run: |
           [ -f coverage-summary.txt ] || { echo "サマリ未生成のためスキップ"; exit 0; }
           marker='<!-- coverage-report -->'
           total_line=$(grep '^TOTAL' coverage-summary.txt || true)
-          # PR の判定は変更行カバレッジ。全体の数値は、テストを選んだ run では選んだテストだけの値なので参考にとどめる。
+          # PR の判定は変更行カバレッジ。全体の数値は、テストを選んだ run では選んだテスト（shard に分けたときは
+          # workspace 全体のユニットテストも）だけの値なので参考にとどめる。
           header() {
             echo "$marker"
             echo '## 📊 Rust test coverage'
@@ -922,7 +929,7 @@ jobs:
             if [ -f diff-coverage.md ]; then cat diff-coverage.md; else echo '変更行カバレッジは未計測です。'; fi
             echo
             if [ -n "$total_line" ]; then
-              if [ "$FULL" = "true" ]; then echo '全体（全テスト）:'; else echo '全体（参考・選んだテストだけの値）:'; fi
+              if [ "$FULL" = "true" ]; then echo '全体（全テスト）:'; elif [ "$SHARD_TOTAL" -gt 1 ]; then echo '全体（参考・選んだ結合テストと全ユニットテストの値）:'; else echo '全体（参考・選んだテストだけの値）:'; fi
               echo '```'
               echo "$total_line"
               echo '```'
