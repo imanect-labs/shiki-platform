@@ -2,7 +2,8 @@
 /// 毎月 120 件・週 2 回）と続く数字、括弧で囲んだ番号の並び（(1)(2)）、年月日の日付（2027 年 4 月 1 日・3 月 31 日・
 /// 2027 年 1 月末）、「〜」でつないだ数の範囲（2027 年 4〜9 月・10〜20%・4 月〜9 月）、万・億と数字の混ざる数（2 万 9,400 件）、
 /// 指標の名前と続く数（入力率 85%・合計 2.4 億円）を行末で分けない。かな 1 字と
-/// 句読点（2 回にし、）だけで行を始めさせない。
+/// 句読点（2 回にし、）だけで行を始めさせない。複合の助詞（として・に向けた）と、中黒でつないだ短い語の並び（関東・関西）も
+/// 途中で行を分けない。
 ///
 /// 本文の折り返しは文節の区切り（`word-break: auto-phrase`）に任せているが、Chrome は漢字・かなと数字のあいだを常に
 /// 区切れるとみなし、「〜が第｜4四半期へ」「合計で約｜2.4億円」と接頭語だけを行末に残す。日付も「2027年4月｜1日」
@@ -101,17 +102,52 @@ const METRIC = metric(true);
 /// （受注率85%に、）だと keep-all でもあいだで行が分かれるので、前の 1 字とかな・句読点を塊の中で `KANA_CLASS` の span に入れる。
 const KANA_TAIL = String.raw`\p{Script=Hiragana}[、。，．]`;
 const KANA_PUNCT = String.raw`[^\s、。，．,.(（「『\p{M}\p{Emoji_Modifier}\p{Extended_Pictographic}\u200d]${KANA_TAIL}`;
+/// 複合の助詞（として・に対して・に向けた・に基づく）と続く読点・句点。Chrome は「関連と｜して」「配属に｜向けた」「品質に｜
+/// 対して」と、助詞の途中を文節の区切りとみなして行を分け、行を「して捉えます。」「向けた不安や…」で始めた。助詞を `nowrap`
+/// の塊にすると、区切りは前の語の前（「、｜関連として」）に移る。
+const COMPOUND =
+  "として|について|に対し[てた]?|に対する|によって|により|において|における|にとって|に関し[てた]?|に関する|にわたって|にわたり|" +
+  "に向け[てた]?|に沿って|に沿った|に応じ[てた]|に基づいて|に基づき|に基づく|を通じて|を通して|をもって|に加えて|とともに";
+/// 後ろのかな 1 字と句読点（については、・に向ける。）も塊に含める（助詞の最後の字が塊に取られ、かなと句読点だけが残った）。
+const COMPOUND_RUN = `(?:${COMPOUND})(?:[、。，．]|${KANA_TAIL})?`;
+const COMPOUND_ONLY = new RegExp(`^${COMPOUND_RUN}$`, "u");
+/// 中黒でつないだ 2〜3 語（関東・関西、営業・開発・製造）。Chrome は中黒の後ろで「関東・｜関西」と組を分けることがある。
+/// 8 字までの並び（関東・関西に、）は全体を 1 つの `nowrap` の塊にする。それより長い並びは、全体を塊にすると狭い箱で非常用の
+/// 折り返し（`overflow-wrap: anywhere`）も効かずにはみ出すので、語と後ろの中黒（営業企画・）をそれぞれ塊にし、行は中黒の後ろ
+/// でだけ分ける（中黒と続く語「・開発推進」を塊にすると、「営業企画｜・開発推進」と行を中黒で始めた）。
+/// 語は漢字・カタカナの 6 字まで、全体は 14 字までにし、前後に漢字・カタカナ・中黒・数字・英字が続く所（語の途中・4 語以上の
+/// 並び・指標の名前と数「売上・利益率85%」）は取らない。表のセル（td・th）の中では取らない。後ろのかな 1 字と句読点も含める。
+const NAKAGURO_ITEM = String.raw`[\p{Script=Han}\p{Script=Katakana}ー々〆]{1,6}`;
+const NAKAGURO_EDGE = String.raw`[\p{Script=Han}\p{Script=Katakana}ー々〆・0-9０-９A-Za-zＡ-Ｚａ-ｚ]`;
+const NAKAGURO_BARE = String.raw`(?<!${NAKAGURO_EDGE})${NAKAGURO_ITEM}(?:・${NAKAGURO_ITEM}){1,2}(?!${NAKAGURO_EDGE})`;
+const NAKAGURO = `${NAKAGURO_BARE}(?:${KANA_TAIL})?`;
+const NAKAGURO_MAX = 14;
+const NAKAGURO_WHOLE = 8;
+const NAKAGURO_ONLY = new RegExp(`^${NAKAGURO}$`, "u");
+const NAKAGURO_TAIL = new RegExp(`${KANA_TAIL}$`, "u");
+/// 包まない塊（後ろのかなと句読点を除いて 14 字を超える中黒の並び）。
+/// 字数は UTF-16 の単位ではなく字で数える（𠮟・𩸽 は 2 単位）。
+const chars = (run: string) => [...run].length;
+const tooLong = (run: string) => NAKAGURO_ONLY.test(run) && chars(run.replace(NAKAGURO_TAIL, "")) > NAKAGURO_MAX;
+/// 包まない長い並びの後ろのかな 1 字と句読点（製造管理部に、）は、並びの最後の字とともにかな 1 字と句読点の塊にする（並びに
+/// 取られて、かなと句読点だけで行を始める規則から漏れた）。返すのは塊の始まりの位置（並びの中の位置）。無ければ null。
+/// 並びの最後の字が 2 単位の字（𩸽に、）でも、字の途中で分けない。
+const longTail = (run: string) =>
+  tooLong(run) && NAKAGURO_TAIL.test(run) ? run.length - [...run].slice(-3).join("").length : null;
+/// 包む中黒の並びを塊に分ける（8 字までは全体、それより長ければ語と後ろの中黒ごと）。中黒の並びでなければ null。
+const nakaguroPieces = (run: string) =>
+  NAKAGURO_ONLY.test(run) ? (chars(run) <= NAKAGURO_WHOLE ? [run] : run.split(/(?<=・)/u)) : null;
 const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE}|${MIXED})(?:${KANA_TAIL})?$`, "u");
-const prefixNumber = (name: string) =>
+const prefixNumber = (name: string, cell = false) =>
   new RegExp(
-    `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN}${name ? `|(?<metric>${name})` : ""})(?:${KANA_TAIL})?|${KANA_PUNCT}`,
+    `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN}${name ? `|(?<metric>${name})` : ""})(?:${KANA_TAIL})?|${KANA_PUNCT}|${COMPOUND_RUN}${cell ? "" : `|${NAKAGURO}`}`,
     "gu",
   );
 const PREFIX_NUMBER = prefixNumber(METRIC);
 /// 前の文字ノードが名前の前に来てよい字で終わらない文字ノードに掛ける版（文字ノードの始めの名前を取らない）。
 const PREFIX_NUMBER_AFTER_WORD = prefixNumber(metric(false));
-/// 表のセルの中の文字に掛ける版（指標の名前を取らない）。
-const PREFIX_NUMBER_IN_CELL = prefixNumber("");
+/// 表のセルの中の文字に掛ける版（指標の名前・中黒の並びを取らない）。
+const PREFIX_NUMBER_IN_CELL = prefixNumber("", true);
 /// 段落にあたる要素（前の文字ノードを同じ文の続きとみなす範囲）。
 const BLOCK = "p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, dt, dd, figcaption, div, section";
 /// 包む文字があるか（`g` の無い版。`g` 付きで test すると lastIndex が進み、後の matchAll が途中から探す）。HTML 全体に掛けるので、
@@ -120,7 +156,10 @@ const BLOCK = "p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, dt, dd, figcap
 const KANA_ONLY = new RegExp(`^${KANA_PUNCT}$`, "u");
 /// 指標の塊の終わりの、和字でない 1 字（% や数字）とかな・句読点（受注率85%に、）。
 const METRIC_KANA = new RegExp(`[^\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー々〆]${KANA_TAIL}$`, "u");
-const HAS_PREFIX_NUMBER = new RegExp(`${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMBER_RUN}|${NAME_CHAR}${DIGIT}|${KANA_PUNCT}`, "u");
+const HAS_PREFIX_NUMBER = new RegExp(
+  `${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMBER_RUN}|${NAME_CHAR}${DIGIT}|${KANA_PUNCT}|${COMPOUND}|${NAKAGURO}`,
+  "u",
+);
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 
@@ -210,7 +249,16 @@ function appendBreakingDate(span: HTMLElement, text: string, doc: Document): voi
 /// 外れるが、「<b>12</b>4月1日」のように数字が要素に分かれた日付は取らず、行を少なく数えうる。
 export function keptRuns(text: string): { start: number; end: number }[] {
   if (!HAS_PREFIX_NUMBER.test(text)) return [];
-  return Array.from(text.matchAll(PREFIX_NUMBER), (m) => ({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }));
+  return Array.from(text.matchAll(PREFIX_NUMBER)).flatMap((m) => {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (!tooLong(m[0])) {
+      let at = start;
+      return (nakaguroPieces(m[0]) ?? [m[0]]).map((piece) => ({ start: at, end: (at += piece.length) }));
+    }
+    const tail = longTail(m[0]);
+    return tail === null ? [] : [{ start: start + tail, end }];
+  });
 }
 
 /// サニタイズ済みのスライド HTML の文字の中で、接頭語と数字を `span.slide-nobr` で包み、漢字の語を `span.slide-word` で包む。
@@ -239,15 +287,36 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
       : afterWord
         ? PREFIX_NUMBER_AFTER_WORD
         : PREFIX_NUMBER;
-    const matches = [...value.matchAll(pattern)];
+    const matches = [...value.matchAll(pattern)].filter((m) => !tooLong(m[0]) || longTail(m[0]) !== null);
     if (matches.length === 0) continue;
     const wrap = doc.createElement("span");
     let at = 0;
     for (const m of matches) {
       const start = m.index ?? 0;
       if (start > at) wrap.append(value.slice(at, start));
+      const tail = longTail(m[0]);
+      if (tail !== null) {
+        wrap.append(m[0].slice(0, tail));
+        const kana = doc.createElement("span");
+        kana.className = KANA_CLASS;
+        kana.textContent = m[0].slice(tail);
+        wrap.append(kana);
+        at = start + m[0].length;
+        continue;
+      }
+      const pieces = nakaguroPieces(m[0]);
+      if (pieces) {
+        for (const part of pieces) {
+          const piece = doc.createElement("span");
+          piece.className = NOBR_CLASS;
+          piece.textContent = part;
+          wrap.append(piece);
+        }
+        at = start + m[0].length;
+        continue;
+      }
       const span = doc.createElement("span");
-      span.className = KANA_ONLY.test(m[0])
+      span.className = KANA_ONLY.test(m[0]) || COMPOUND_ONLY.test(m[0])
         ? KANA_CLASS
         : m.groups?.metric || KEEP_ALL.test(m[0])
           ? DATE_CLASS
