@@ -1278,6 +1278,23 @@ jobs:
       - name: build
         working-directory: web
         run: pnpm exec next build
+      # 本番と同じ standalone の server.js を起動し、画像最適化 API が閉じていることを確かめる
+      # （images.yml の公開前スモークと同じ検査。main に入る前に気付けるようにここでも回す）。
+      - name: 画像最適化 API が閉じているか（standalone）
+        working-directory: web
+        run: |
+          PORT=3300 HOSTNAME=127.0.0.1 node .next/standalone/server.js > /tmp/standalone.log 2>&1 &
+          pid=$!
+          tries=0
+          until curl -s -o /dev/null http://127.0.0.1:3300/login; do
+            tries=$((tries + 1))
+            [ "$tries" -ge 60 ] && { echo "起動しない"; cat /tmp/standalone.log; exit 1; }
+            sleep 1
+          done
+          status=0
+          bash ../scripts/check-next-image-closed.sh http://127.0.0.1:3300 || status=$?
+          kill "$pid"
+          exit "$status"
 
   # ミニアプリ SDK（sdk/app-sdk）と CLI（sdk/cli）の型検査とテスト（BUG-173）。web とは別の pnpm workspace
   # （sdk/pnpm-workspace.yaml・lockfile は sdk/pnpm-lock.yaml）。テストは node の型の取り除き（--experimental-strip-types）で走る。

@@ -23,6 +23,11 @@ const nextConfig = {
   // .next/standalone へまとめるので、イメージが数百 MB 小さくなる。
   // **サーバは `node server.js` で起動する**（`next start` ではない）。
   output: "standalone",
+  // 画像最適化 API（/_next/image）は使わない。next/image の利用箇所は unoptimized 指定で、
+  // それ以外は素の img で署名付き URL を直接読む。15.1 系には画像最適化の RCE 勧告
+  // （GHSA-2xp9-vwfh-vxw4・GHSA-2464-fhr4-w9xw）の修正版が無いので、口ごと閉じておく
+  // （全体で unoptimized にすると standalone の /_next/image は 404 を返す）。
+  images: { unoptimized: true },
   async rewrites() {
     // fallback: app の route handler（動的な `[id]` を含む）を先に解決し、無いものだけを素通しする。
     // 配列で返す既定（afterFiles）は動的ルートより先に効くため、/api/data/tables/[id]/stream などの
