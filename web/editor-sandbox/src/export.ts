@@ -201,11 +201,11 @@ function textRuns(
   return inlineRuns([el], el, ctx, skip);
 }
 
-/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。リード文・箇条・段組の段の本文は除く: 幅いっぱいに
+/// 行の折り返しを均す要素か（見出しなど・text-wrap: balance）。リード文・箇条・段組の段・横並びの手順の本文は除く: 幅いっぱいに
 /// 数行続くので、ブラウザの行で改行を固定すると、pptx の字幅がわずかに広いだけで各行が折り返し直され、箱からあふれる。
 /// これらは 1 つの段落のまま PowerPoint に折り返させる（行で分けると、折れ目の空白も落ちて語がつながる）。
 function isBalanced(el: HTMLElement): boolean {
-  if (el.classList.contains("lead") || el.tagName === "LI" || el.matches(".cols > div > p")) return false;
+  if (el.classList.contains("lead") || el.tagName === "LI" || el.matches(".cols > div > p, .steps.row > .step > p, .steps.row > .step > div > p")) return false;
   const cs = getComputedStyle(el) as CSSStyleDeclaration & { textWrap?: string; textWrapStyle?: string };
   return cs.textWrapStyle === "balance" || (cs.textWrap ?? "").includes("balance");
 }
