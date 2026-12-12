@@ -913,6 +913,12 @@ ${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
 ${r} .steps.row > .step { border-top: 3px solid var(--slide-border); margin-top: 22px; padding-right: 32px; }
 ${r} .steps.row > .step:last-child { border-top: 0; padding-top: 3px; padding-right: 0; }
 ${r} .steps.row > .step > .step-num { margin-top: -23.5px; }
+/* 横に並べた手順の本文も段組の箱と同じく行の長さをそろえる。段は狭く、文が 2〜3 行に折れて「展開。」「実施。」だけが
+   次の行に残っていた（実 LLM のデッキの横並びの手順の本文 200 本で、最後の行が幅の 3 割に満たないものが 51 本。balance では
+   0 本で、行の数が変わったものは無い）。同じスライドを組み直して伏せて比べると、balance が 12 対 2 で選ばれた。
+   pptx では改行を固定せず PowerPoint に折り返させる（export.ts の isBalanced）。
+   段の中の class の付いた文（図の値など nowrap のもの）は対象にしない（text-wrap は折り返しの有無も既定に戻す）。 */
+${r} :is(.steps.row > .step, .steps.row > .step > div) > p:not([class]:not([class=""])) { text-wrap: balance; }
 /* 横並びの手順が本文のすべてなら、手順を淡い地の箱にして見出しの下の残りの高さを使い、字を一段大きくする
    （上に詰めると下半分が空き、中央に置くと見出しから浮いて見えた）。箱が並ぶので、つなぐ線は引かない。
    段は残りの高さいっぱいに置き（中身より低くは縮めない）、箱はその残りか 340px の低い方まで伸ばす。
