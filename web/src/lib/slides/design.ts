@@ -808,6 +808,10 @@ ${r} .cols { display: flex; gap: 40px; align-items: stretch; margin: 0 0 16px; }
 ${r} .cols > * { flex: 1 1 0; min-width: 0; }
 /* 見出しで始まる地の無い段は、上罫で段の始まりを示す（カードの段には付けない）。 */
 ${r} .cols > div:not(.card):not(.card-accent):has(> h3:first-child) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
+/* 数値のカード 1 枚と見出しで始まる文の段 1 つの 2 段組では、文の段をカードの縦の中ほどに置く（上にそろえると、2〜3 行の
+   文の下にカードの高さの半分ほどが空き、右だけ軽く見えた）。上罫も文と一緒に下がる。文の段が 2 つ以上あると、段ごとに
+   中ほどへ置いた上罫の高さがずれるので、2 段組に限る。 */
+${r} .layout-content > .cols:not(:has(> :nth-child(3))):has(> :is(.card, .card-accent) > .stat-value) > div:not(.card):not(.card-accent):has(> h3:first-child) { align-self: center; }
 ${r} .cols > .grow { flex: 2 1 0; }
 /* 見出しで始まる段だけの段組が本文の最後なら、段を淡い地の箱にする（地が無いと、段の文が短いスライドで段の区切りが見えず、
    上に詰まった文だけが残った）。箱は中身の高さにし、伸ばさない（340px まで伸ばすと 1〜2 行の文の下に箱の 6 割が、240px でも
