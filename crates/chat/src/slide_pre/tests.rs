@@ -544,3 +544,50 @@ fn reads_br_as_a_line_break_and_quoted_gt_inside_tags() {
         [PreProblem::After { .. }]
     ));
 }
+
+#[test]
+fn compares_the_shrink_of_the_longest_block_and_ignores_trailing_spaces() {
+    // 9 行 2 つ（描いて測ると 38px 切れる）を 2 行と 15 行（46px）に付け替える編集は、越えた行の数（どちらも 2）が
+    // 同じでも、最も長いコードの縮みが増えるので差し戻す。同じ行の割り振りのままなら通す。
+    let two = |a: usize, b: usize| {
+        slide(&format!(
+            "<h2>短い見出し</h2><h3>小見出し</h3>{}{}",
+            code(a),
+            code(b)
+        ))
+    };
+    let over = |html: &str| match pre_problems(html).as_slice() {
+        [PreProblem::Tall { over, .. }] => *over,
+        other => panic!("{other:?}"),
+    };
+    assert!(over(&two(2, 15)) > over(&two(9, 9)));
+    let deck = serde_json::json!({ "slides": [{ "id": "s1", "html": two(9, 9) }] }).to_string();
+    let replace_s1: HashMap<String, String> =
+        HashMap::from([("ops の 1 番目".to_string(), "s1".to_string())]);
+    let edit = |html: String| {
+        new_pre_problems(
+            pre_problems_of([("ops の 1 番目".to_string(), html.as_str())]),
+            &replace_s1,
+            &deck,
+        )
+    };
+    assert!(edit(two(9, 9)).is_empty());
+    let moved = edit(two(2, 15));
+    assert!(
+        matches!(moved.as_slice(), [(_, PreProblem::Tall { lines: 17, .. })]),
+        "{moved:?}"
+    );
+    // 行末の空白は見えないので、幅の問題にしない（空白の後に字があれば幅で切れる）。
+    let line = |text: String| slide(&format!("<h2>例</h2><pre><code>{text}</code></pre>"));
+    let spaces = " ".repeat(120);
+    assert!(
+        pre_problems(&line(format!("ok();{spaces}"))).is_empty(),
+        "{:?}",
+        pre_problems(&line(format!("ok();{spaces}")))
+    );
+    assert!(pre_problems(&line(format!("ok();{spaces}\t\n"))).is_empty());
+    assert!(matches!(
+        pre_problems(&line(format!("ok();{spaces}x"))).as_slice(),
+        [PreProblem::Wide { chars: 126, .. }]
+    ));
+}

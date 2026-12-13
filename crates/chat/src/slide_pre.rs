@@ -265,11 +265,12 @@ fn code_lines(inner: &str) -> Vec<String> {
 pub(crate) enum PreProblem {
     /// コードの後ろに、結論の帯と注記のほかの部品（`name`）がある。
     After { first: String, name: String },
-    /// コードが下端に収まらない（`lines` 行・収まるのは `fit` 行まで）。
+    /// コードが下端に収まらない（`lines` 行・収まるのは `fit` 行まで）。`over` は最も長いコードが縮む高さ（px）。
     Tall {
         first: String,
         lines: usize,
         fit: usize,
+        over: usize,
     },
     /// 行が本文の幅を越える（最も長い行の字の数）。
     Wide {
@@ -280,11 +281,13 @@ pub(crate) enum PreProblem {
 }
 
 impl PreProblem {
-    /// 同じコードの同じ種類の問題か見分ける鍵と、はみ出しの大きさ（後ろの部品は 0・高さは越えた行・幅は字の数）。
+    /// 同じコードの同じ種類の問題か見分ける鍵と、はみ出しの大きさ（後ろの部品は 0・高さは最も長いコードが縮む高さ・
+    /// 幅は行の表示幅）。高さを越えた行の数で比べると、行の数を変えずにコードどうしの行を付け替えて最も長いコードの
+    /// 縮みを増やす編集を通してしまう（縮みは各コードの行の数に比べて分かれる）。
     fn key(&self) -> ((u8, &str), usize) {
         match self {
             Self::After { first, .. } => ((0, first), 0),
-            Self::Tall { first, lines, fit } => ((1, first), lines.saturating_sub(*fit)),
+            Self::Tall { first, over, .. } => ((1, first), *over),
             Self::Wide { first, width, .. } => ((2, first), *width),
         }
     }
@@ -330,13 +333,18 @@ pub(crate) fn pre_problems(html: &str) -> Vec<PreProblem> {
         .filter(|c| c.name == "pre")
         .map(|c| code_lines(c.inner))
         .collect();
-    let widest = pres.iter().flatten().max_by_key(|line| mono_width(line));
+    // 行末の空白は見えないので、切れても字は欠けない（コードの枠は overflow: hidden）。除いた幅で比べる。
+    let widest = pres
+        .iter()
+        .flatten()
+        .map(|line| line.trim_end())
+        .max_by_key(|line| mono_width(line));
     if let Some(line) = widest {
         // 15px の字で、幅（em の 100 分の 1）× 15 ÷ 100 が px。
         if mono_width(line) * 15 > CODE_WIDTH * 100 {
             problems.push(PreProblem::Wide {
                 first: first.clone(),
-                chars: line.trim_end().chars().count(),
+                chars: line.chars().count(),
                 width: mono_width(line),
             });
         }
@@ -345,17 +353,28 @@ pub(crate) fn pre_problems(html: &str) -> Vec<PreProblem> {
     // 後ろに見積もれない部品のあるスライドは fit_lines が None を返す。
     let lines: usize = pres.iter().map(Vec::len).sum();
     let longest = pres.iter().map(Vec::len).max().unwrap_or(0);
-    if let Some(fit) = fit_lines(&children, lines, longest) {
+    if let Some(Fit { fit, over }) = fit_lines(&children, lines, longest) {
         if lines > fit {
-            problems.push(PreProblem::Tall { first, lines, fit });
+            problems.push(PreProblem::Tall {
+                first,
+                lines,
+                fit,
+                over,
+            });
         }
     }
     problems
 }
 
+/// 下端に収まるコードの行の数と、最も長いコードが縮む高さ。
+struct Fit {
+    fit: usize,
+    over: usize,
+}
+
 /// コードの行が合わせて何行まで下端に収まるか。コードのほかの部品の高さを見積もれないときは None。縮む高さは各コードの
 /// 行の数に比べて分かれるので、最も長いコード（`longest` 行）の縮みが下の内側の余白に収まるかで決める（合わせて `lines` 行）。
-fn fit_lines(children: &[Child<'_>], lines: usize, longest: usize) -> Option<usize> {
+fn fit_lines(children: &[Child<'_>], lines: usize, longest: usize) -> Option<Fit> {
     let mut used = 0.0;
     let mut pres = 0.0;
     let mut bottom = CONTENT;
@@ -417,12 +436,20 @@ fn fit_lines(children: &[Child<'_>], lines: usize, longest: usize) -> Option<usi
     } else {
         lines as f64 / longest as f64
     };
-    let room = bottom - used - pres + CODE_BOTTOM_PAD * share - SLACK;
+    let space = bottom - used - pres - SLACK;
+    let room = space + CODE_BOTTOM_PAD * share;
     // 収まる行の数（スライド 1 枚のコードは数百行に届かないので、そこで打ち切る）。
     let fit = (0u16..500)
         .take_while(|n| f64::from(n + 1) * CODE_LINE <= room)
         .count();
-    Some(fit)
+    // 最も長いコードの縮み（px）は、はみ出し全体 ÷ share。
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    let over = ((lines as f64 * CODE_LINE - space) / share).ceil().max(0.0) as usize;
+    Some(Fit { fit, over })
 }
 
 /// 場所の名前とコードの問題。
@@ -525,7 +552,9 @@ pub(crate) fn reject_pre_problems(problems: &[(String, PreProblem)]) -> Result<(
             "{label}のコード{}の後ろに {name} を置いています。コードの後ろの部品が場所を取ると、コードが縮められて下の行が切れます。コードの後ろには結論の帯（p.takeaway）と注記（p.footnote）だけを置き、説明はコードの前の導入文（p.lead）に書くか、次のスライドに分けてください。",
             quote(first)
         ),
-        PreProblem::Tall { first, lines, fit } => format!(
+        PreProblem::Tall {
+            first, lines, fit, ..
+        } => format!(
             "{label}のコード{}が {lines} 行あり、見出し・導入文・帯と合わせると下端に収まらず、下の行が切れます。このスライドに収まるのは {fit} 行くらいまでです。要点の行だけに絞るか、導入文・帯を短くするか、コードを 2 枚に分けてください。",
             quote(first)
         ),
