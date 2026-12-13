@@ -19,6 +19,7 @@ use crate::slide_code::{code_problems, new_code_problems, reject_code_lines};
 use crate::slide_gantt::{
     gantt_marks, gantt_problems, new_gantt_mark_problems, new_gantt_problems,
 };
+use crate::slide_pre::{new_pre_problems, pre_problems_of, reject_pre_problems};
 use crate::slide_templates::{design_guidance, is_known_theme, unknown_classes, THEMES};
 use crate::slide_values::{new_problems, reject_value_units, value_problems};
 
@@ -298,6 +299,7 @@ impl Tool for SlideEditTool {
             })
         };
         let units = value_problems(labeled());
+        let pres = pre_problems_of(labeled());
         let code = code_problems(labeled());
         let node = match self
             .storage
@@ -307,7 +309,12 @@ impl Tool for SlideEditTool {
             Ok(node) => node,
             Err(e) => return Ok(denied_outcome(&collab::CollabError::Storage(e))),
         };
-        if !units.is_empty() || !gantt.is_empty() || !marks.is_empty() || !code.is_empty() {
+        if !units.is_empty()
+            || !gantt.is_empty()
+            || !marks.is_empty()
+            || !pres.is_empty()
+            || !code.is_empty()
+        {
             // 誤りがあるときだけ編集前のデッキを読み、元から無かった誤りだけを差し戻す。
             let deck = match self.collab.read_slide_json(ctx, &node).await {
                 Ok(json) => json,
@@ -317,6 +324,19 @@ impl Tool for SlideEditTool {
             reject_gantt_marks(&new_gantt_mark_problems(marks, &deck))?;
             reject_value_units(new_problems(units, &deck))?;
             reject_code_lines(&new_code_problems(code, &deck))?;
+            // コードの問題は、置き換える操作だけをそのスライドの元の問題と比べる（足す操作は比べない）。
+            let replaced = input
+                .ops
+                .iter()
+                .enumerate()
+                .filter_map(|(i, op)| match op {
+                    collab::slide::SlideEditOp::ReplaceSlide { slide_id, .. } => {
+                        Some((format!("ops の {} 番目", i + 1), slide_id.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            reject_pre_problems(&new_pre_problems(pres, &replaced, &deck))?;
         }
         let report = match self
             .collab
@@ -503,6 +523,7 @@ impl Tool for SaveSlideTool {
         };
         reject_value_units(value_problems(labeled()))?;
         reject_code_lines(&code_problems(labeled()))?;
+        reject_pre_problems(&pre_problems_of(labeled()))?;
         // 表示名は .slide を落として持つ（下書きカード/画面のタイトル用）。保存時に付与する。
         let display_name = name.strip_suffix(".slide").unwrap_or(name);
         // 下書き本文もサニタイズする（「サニタイズ済みが正規形」を下書きにも保証・PIT-40）。
