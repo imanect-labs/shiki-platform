@@ -316,7 +316,19 @@ impl Tool for SlideEditTool {
             reject_gantt_scales(&new_gantt_problems(gantt, &deck))?;
             reject_gantt_marks(&new_gantt_mark_problems(marks, &deck))?;
             reject_value_units(new_problems(units, &deck))?;
-            reject_pre_problems(&new_pre_problems(pres, &deck))?;
+            // コードの問題は、置き換える操作だけをそのスライドの元の問題と比べる（足す操作は比べない）。
+            let replaced = input
+                .ops
+                .iter()
+                .enumerate()
+                .filter_map(|(i, op)| match op {
+                    collab::slide::SlideEditOp::ReplaceSlide { slide_id, .. } => {
+                        Some((format!("ops の {} 番目", i + 1), slide_id.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            reject_pre_problems(&new_pre_problems(pres, &replaced, &deck))?;
         }
         let report = match self
             .collab

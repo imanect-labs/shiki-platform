@@ -23,8 +23,8 @@ const TITLE_GAP: f64 = 32.0;
 const BODY_LINE: f64 = 18.0 * 1.8;
 const LEAD_GAP: f64 = 20.0;
 /// 素の段落（18px）の下の間と、小見出し（h3・22px 太字・行の高さ 1.45）の下の間。小見出しの上の間は、
-/// 段落・箇条の直後だけ付く。
-const P_GAP: f64 = 16.0;
+/// 段落・箇条の直後だけ付く（本文は縦の flex で間を畳まないので、段落の後の小見出しには 10px と 24px の両方が付く）。
+const P_GAP: f64 = 10.0;
 const H3_LINE: f64 = 22.0 * 1.45;
 const H3_GAP: f64 = 8.0;
 const H3_TOP: f64 = 24.0;
@@ -381,30 +381,49 @@ pub(crate) fn pre_problems_of<'a>(
         .collect()
 }
 
-/// 編集前のデッキに元からあった問題を除く（人が書いたスライドを直さない編集を差し戻さない）。同じコードの同じ種類の
-/// 問題は、はみ出しが元より大きくなったときだけ新しい問題と数える（減らす編集は差し戻さない）。
-pub(crate) fn new_pre_problems(found: LabeledPreProblems, deck_json: &str) -> LabeledPreProblems {
+/// 問題の種類とコードの最初の行ごとの、元の問題のはみ出し（小さい順）。
+type Sizes = HashMap<(u8, String), Vec<usize>>;
+
+/// 編集前のデッキに元からあった問題を除く（人が書いたスライドを直さない編集を差し戻さない）。比べるのは、置き換える操作
+/// （`replaced`: 場所の名前 → 置き換えるスライドの id）の、そのスライドの元の問題だけ。足す操作は元の問題と比べない
+/// （デッキのどこかにある問題と同じコードを持つスライドを、足すたびに通してしまう）。同じコードの同じ種類の問題は、
+/// はみ出しが元より大きくなったときだけ新しい問題と数える（減らす編集は差し戻さない）。
+pub(crate) fn new_pre_problems(
+    found: LabeledPreProblems,
+    replaced: &HashMap<String, String>,
+    deck_json: &str,
+) -> LabeledPreProblems {
     let deck: serde_json::Value = serde_json::from_str(deck_json).unwrap_or_default();
-    let old: Vec<PreProblem> = deck["slides"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|slide| slide["html"].as_str())
-        .flat_map(pre_problems)
-        .collect();
-    let mut existing: HashMap<(u8, String), Vec<usize>> = HashMap::new();
-    for p in &old {
-        let ((kind, first), size) = p.key();
+    let old_of = |id: &str| {
+        let mut existing: Sizes = HashMap::new();
+        // 同じ id のスライドが並ぶときも、置き換えるのは最初の 1 枚だけ（ai_edit の find_index）。
+        let html = deck["slides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|slide| slide["id"].as_str() == Some(id))
+            .and_then(|slide| slide["html"].as_str());
+        for p in html.into_iter().flat_map(pre_problems) {
+            let ((kind, first), size) = p.key();
+            existing
+                .entry((kind, first.to_string()))
+                .or_default()
+                .push(size);
+        }
+        for sizes in existing.values_mut() {
+            sizes.sort_unstable();
+        }
         existing
-            .entry((kind, first.to_string()))
-            .or_default()
-            .push(size);
-    }
-    for sizes in existing.values_mut() {
-        sizes.sort_unstable();
-    }
+    };
+    // 操作ごとの元の問題（同じ操作の問題どうしで、元の 1 つを二度使わない）。
+    let mut pools: HashMap<String, Sizes> = HashMap::new();
     let mut fresh = Vec::new();
     for (label, p) in found {
+        let Some(id) = replaced.get(&label) else {
+            fresh.push((label, p));
+            continue;
+        };
+        let existing = pools.entry(label.clone()).or_insert_with(|| old_of(id));
         let ((kind, first), size) = p.key();
         // 元の問題のうち、はみ出しがこれ以上で最も小さいものと組にする。
         let matched = existing
@@ -633,19 +652,52 @@ mod tests {
     #[test]
     fn new_problems_skip_ones_already_in_the_deck() {
         let bad = slide(&format!(r#"<h2>例</h2>{}<ul><li>説明</li></ul>"#, code(3)));
-        let deck = serde_json::json!({ "slides": [{ "html": bad }] }).to_string();
+        let deck = serde_json::json!({ "slides": [{ "id": "s1", "html": bad }] }).to_string();
         let found = pre_problems_of([("ops の 1 番目".to_string(), bad.as_str())]);
         assert_eq!(found.len(), 1);
-        assert!(new_pre_problems(found.clone(), &deck).is_empty());
+        let replace_s1: HashMap<String, String> =
+            HashMap::from([("ops の 1 番目".to_string(), "s1".to_string())]);
+        assert!(new_pre_problems(found.clone(), &replace_s1, &deck).is_empty());
         let empty = serde_json::json!({ "slides": [] }).to_string();
-        assert_eq!(new_pre_problems(found, &empty).len(), 1);
+        assert_eq!(
+            new_pre_problems(found.clone(), &replace_s1, &empty).len(),
+            1
+        );
+        // 足す操作は、デッキに同じコードの問題があっても差し戻す（足すたびに通さない）。
+        assert_eq!(
+            new_pre_problems(found.clone(), &HashMap::new(), &deck).len(),
+            1
+        );
+        // 別のスライドを置き換えるときも、そのスライドの元の問題とだけ比べる。
+        let deck2 = serde_json::json!({ "slides": [
+            { "id": "s1", "html": bad },
+            { "id": "s2", "html": slide("<h2>例</h2><p>説明</p>") }
+        ] })
+        .to_string();
+        let replace_s2: HashMap<String, String> =
+            HashMap::from([("ops の 1 番目".to_string(), "s2".to_string())]);
+        assert_eq!(
+            new_pre_problems(found.clone(), &replace_s2, &deck2).len(),
+            1
+        );
+        // 同じ id のスライドが 2 枚あれば、置き換える最初の 1 枚の元の問題とだけ比べる。
+        let dup = serde_json::json!({ "slides": [
+            { "id": "s1", "html": slide("<h2>例</h2><p>説明</p>") },
+            { "id": "s1", "html": bad }
+        ] })
+        .to_string();
+        assert_eq!(new_pre_problems(found.clone(), &replace_s1, &dup).len(), 1);
+        // 同じ操作の 2 つの問題を、元の 1 つで両方は通さない。
+        let twice = vec![found[0].clone(), found[0].clone()];
+        assert_eq!(new_pre_problems(twice, &replace_s1, &deck).len(), 1);
         // 元から高すぎるコードは、はみ出しを減らす編集なら通し、増やす編集なら差し戻す。
         let tall = |n| slide(&format!("{HEAD}{}", code(n)));
-        let deck = serde_json::json!({ "slides": [{ "html": tall(20) }] }).to_string();
+        let deck = serde_json::json!({ "slides": [{ "id": "s1", "html": tall(20) }] }).to_string();
         let edit = |n| {
             let html = tall(n);
             new_pre_problems(
                 pre_problems_of([("ops の 1 番目".to_string(), html.as_str())]),
+                &replace_s1,
                 &deck,
             )
         };
@@ -695,6 +747,22 @@ mod tests {
             pre_problems(&after_p(15)).as_slice(),
             [PreProblem::Tall { fit: 14, .. }]
         ));
+        // 素の段落の下の間は 10px（見出し・導入文・段落の後の 15 行は切れ 12px で収まり、16 行で 36px 切れる）。
+        let lead_p = |n| {
+            slide(&format!(
+                "<h2>例</h2><p class=\"lead\">導入。</p><p>説明。</p>{}",
+                code(n)
+            ))
+        };
+        assert!(
+            pre_problems(&lead_p(15)).is_empty(),
+            "{:?}",
+            pre_problems(&lead_p(15))
+        );
+        assert!(matches!(
+            pre_problems(&lead_p(16)).as_slice(),
+            [PreProblem::Tall { fit: 15, .. }]
+        ));
         // 導入文のソースの改行は空白に畳まれる（行を増やさない）。
         let folded = slide(&format!(
             "<h2>例</h2><p class=\"lead\">短い説明。\n続き。</p>{}",
@@ -715,11 +783,15 @@ mod tests {
             ))
         };
         let deck =
-            serde_json::json!({ "slides": [{ "html": wide(&"a".repeat(120)) }] }).to_string();
+            serde_json::json!({ "slides": [{ "id": "s1", "html": wide(&"a".repeat(120)) }] })
+                .to_string();
+        let replace_s1: HashMap<String, String> =
+            HashMap::from([("ops の 1 番目".to_string(), "s1".to_string())]);
         let edit = |line: String| {
             let html = wide(&line);
             new_pre_problems(
                 pre_problems_of([("ops の 1 番目".to_string(), html.as_str())]),
+                &replace_s1,
                 &deck,
             )
         };
