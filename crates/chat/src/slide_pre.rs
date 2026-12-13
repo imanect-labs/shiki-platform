@@ -1,0 +1,657 @@
+//! 本文スライドのコード（`pre`）が切れずに収まるかを、保存・編集の前に確かめる。
+//!
+//! 描画（design.ts）は、本文が下端を越えるとき `pre` を先に縮め、`overflow: hidden` で下の行を切る（帯や注記を
+//! 下端の内側に保つため）。切れた行は見る人にも書いた AI にも分からないので、コードの後ろに部品を置いたスライドと、
+//! 見出し・導入文・帯と合わせて下端に収まらない長さのコードを差し戻す。行の長さが本文の幅を越えて右が切れるものも
+//! 差し戻す。高さと幅は描いて測った値（1280×720・本文スライド）から見積もる。
+
+use std::collections::HashMap;
+
+use agent_core::ToolError;
+
+use crate::slide_values::{close_of, has_class, strip_comments};
+
+/// 本文スライドの中身の高さ（720 − 上の余白 80 − 下の余白 72）。注記があると下の余白は 104。
+const CONTENT: f64 = 720.0 - 80.0 - 72.0;
+const FOOTNOTE_BOTTOM: f64 = 104.0 - 72.0;
+/// 本文の幅（1280 − 左右の余白 96×2）。
+const WIDTH: f64 = 1280.0 - 192.0;
+/// 見出し（h2・32px・行の高さ 1.4）と下の間 32px。
+const TITLE_LINE: f64 = 32.0 * 1.4;
+const TITLE_GAP: f64 = 32.0;
+/// 導入文（p.lead・18px・行の高さ 1.8）と、上の −12px・下の 32px を合わせた間。
+const BODY_LINE: f64 = 18.0 * 1.8;
+const LEAD_GAP: f64 = 20.0;
+/// 素の段落（18px）の下の間と、小見出し（h3・22px 太字・行の高さ 1.45）の上下の間。
+const P_GAP: f64 = 16.0;
+const H3_LINE: f64 = 22.0 * 1.45;
+const H3_GAP: f64 = 32.0;
+/// コード（15px・行の高さ 1.6）の上下の内側の余白 16×2 と下の間 16px。左右の内側の余白は 20×2。
+const CODE_LINE: f64 = 15.0 * 1.6;
+const CODE_PAD: f64 = 32.0;
+const CODE_GAP: f64 = 16.0;
+const CODE_WIDTH: f64 = WIDTH - 40.0;
+/// 等幅の欧字の幅（em）。書体による差を見込んで少し広めに取る。
+const MONO_EM: f64 = 0.62;
+/// 結論の帯（p.takeaway・18px 太字・行の高さ 1.6）の上下の余白と、1 行の幅。
+const BAND_LINE: f64 = 18.0 * 1.6;
+const BAND_PAD: f64 = 36.0;
+const BAND_WIDTH: f64 = WIDTH - 64.0;
+/// 1 本目の帯の前に置く空き（コードの後ろ）と、最後に置いた帯の下の空き。どちらもコードより縮みにくい。
+const BAND_BEFORE: f64 = 32.0;
+const BAND_AFTER: f64 = 28.0;
+/// 縮められたコードは、下の内側の余白（16px）までなら字が切れない。
+const CODE_BOTTOM_PAD: f64 = 16.0;
+/// 見積もりの余裕（描いて測った切れと見積もりの差は 1px 未満）。
+const SLACK: f64 = 1.0;
+
+/// `section` の直下の子（タグ名・class・中身）。
+struct Child<'a> {
+    name: String,
+    class: String,
+    inner: &'a str,
+}
+
+/// 開始タグ（`<tag …>`）の class の値。
+fn class_of(tag: &str) -> String {
+    let lower = tag.to_ascii_lowercase();
+    lower
+        .find("class=\"")
+        .and_then(|at| {
+            let rest = &tag[at + 7..];
+            rest.find('"').map(|end| rest[..end].to_string())
+        })
+        .unwrap_or_default()
+}
+
+/// 開始タグの `>` の後ろの位置。引用符の中の `>`（`style="--k:'>'"`）では終わらない。
+fn tag_end(bytes: &[u8], from: usize, limit: usize) -> usize {
+    let mut quote = None;
+    for (j, &b) in bytes.iter().enumerate().take(limit).skip(from) {
+        match quote {
+            Some(q) if b == q => quote = None,
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return j + 1,
+            _ => {}
+        }
+    }
+    limit
+}
+
+/// 最初の `section` の class と、直下の子。
+fn section_children(html: &str) -> Option<(String, Vec<Child<'_>>)> {
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let start = lower.find("<section")?;
+    let open_end = tag_end(bytes, start, bytes.len());
+    let section_class = class_of(&html[start..open_end]);
+    let (close, _) = close_of(bytes, "section", open_end, bytes.len());
+    let mut children = Vec::new();
+    let mut i = open_end;
+    while i < close {
+        if bytes[i] != b'<' || !bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
+            i += 1;
+            continue;
+        }
+        let name_end = (i + 1..close)
+            .find(|&j| !bytes[j].is_ascii_alphanumeric())
+            .unwrap_or(close);
+        let name = lower[i + 1..name_end].to_string();
+        let tag_end = tag_end(bytes, name_end, close);
+        let class = class_of(&html[i..tag_end]);
+        if matches!(name.as_str(), "br" | "img" | "hr" | "wbr") {
+            children.push(Child {
+                name,
+                class,
+                inner: "",
+            });
+            i = tag_end;
+            continue;
+        }
+        let (inner_end, after) = close_of(bytes, &name, tag_end, close);
+        children.push(Child {
+            name,
+            class,
+            inner: &html[tag_end..inner_end],
+        });
+        i = after.max(tag_end);
+    }
+    Some((section_class, children))
+}
+
+/// タグを除き、文字参照を 1 字に読んだ文字（改行と字下げは残す）。
+fn plain_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    let mut chars = html.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '<' => {
+                in_tag = true;
+                // `<br>` は改行（見出し・導入文・コードの行を分ける）。
+                let name: String = chars
+                    .clone()
+                    .take(3)
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if name.starts_with("br")
+                    && !name[2..].starts_with(|c: char| c.is_ascii_alphanumeric())
+                {
+                    out.push('\n');
+                }
+            }
+            '>' if in_tag => in_tag = false,
+            _ if in_tag => {}
+            '&' => {
+                // `&lt;`・`&#39;` などを 1 字に読む（8 字以内で `;` が来なければ字のまま）。
+                let entity: String = chars.clone().take(8).collect();
+                match entity.find(';') {
+                    Some(semi) if semi > 0 => {
+                        for _ in 0..=semi {
+                            chars.next();
+                        }
+                        out.push('x');
+                    }
+                    _ => out.push('&'),
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// 文の字の幅（em）。和文・全角は 1、欧文は 0.55。
+fn text_em(text: &str, ascii: f64) -> f64 {
+    text.chars()
+        .map(|c| match c {
+            '\t' => 8.0 * ascii,
+            c if c.is_ascii() => ascii,
+            _ => 1.0,
+        })
+        .sum()
+}
+
+/// 幅 `width` px・字の大きさ `px` で折り返したときの行の数（1 行以上）。改行（`<br>`）で分けた行ごとに数える。
+fn wrapped(text: &str, width: f64, px: f64, ascii: f64) -> f64 {
+    let per_line = width / px;
+    let lines: f64 = text
+        .trim()
+        .lines()
+        .map(|line| (text_em(line.trim(), ascii) / per_line).ceil().max(1.0))
+        .sum();
+    lines.max(1.0)
+}
+
+/// コードの行（前後の空の行を除く）。
+fn code_lines(inner: &str) -> Vec<String> {
+    plain_text(inner)
+        .trim_matches(['\n', '\r'])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// 差し戻す理由。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PreProblem {
+    /// コードの後ろに、結論の帯と注記のほかの部品（`name`）がある。
+    After { first: String, name: String },
+    /// コードが下端に収まらない（`lines` 行・収まるのは `fit` 行まで）。
+    Tall {
+        first: String,
+        lines: usize,
+        fit: usize,
+    },
+    /// 行が本文の幅を越える（最も長い行の字の数）。
+    Wide { first: String, chars: usize },
+}
+
+impl PreProblem {
+    /// 同じコードの同じ種類の問題か見分ける鍵と、はみ出しの大きさ（後ろの部品は 0・高さは越えた行・幅は字の数）。
+    fn key(&self) -> ((u8, &str), usize) {
+        match self {
+            Self::After { first, .. } => ((0, first), 0),
+            Self::Tall { first, lines, fit } => ((1, first), lines.saturating_sub(*fit)),
+            Self::Wide { first, chars } => ((2, first), *chars),
+        }
+    }
+}
+
+/// 本文スライドの HTML（サニタイズ済み）のコードの問題。本文スライドの直下に置いたコードだけを見る。
+pub(crate) fn pre_problems(html: &str) -> Vec<PreProblem> {
+    let html = strip_comments(html);
+    let Some((section_class, children)) = section_children(&html) else {
+        return Vec::new();
+    };
+    if !has_class(&section_class, "layout-content") {
+        return Vec::new();
+    }
+    let Some(first_pre) = children.iter().position(|c| c.name == "pre") else {
+        return Vec::new();
+    };
+    let first = code_lines(children[first_pre].inner)
+        .into_iter()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().to_string())
+        .unwrap_or_default();
+    let mut problems = Vec::new();
+    let band = |c: &Child<'_>| c.name == "p" && has_class(&c.class, "takeaway");
+    let footnote = |c: &Child<'_>| has_class(&c.class, "footnote");
+    if let Some(other) = children[first_pre + 1..]
+        .iter()
+        .find(|c| c.name != "pre" && !band(c) && !footnote(c))
+    {
+        let class = other.class.split_whitespace().next().unwrap_or("");
+        let name = if class.is_empty() {
+            other.name.clone()
+        } else {
+            format!("{}.{class}", other.name)
+        };
+        problems.push(PreProblem::After {
+            first: first.clone(),
+            name,
+        });
+    }
+    let pres: Vec<Vec<String>> = children
+        .iter()
+        .filter(|c| c.name == "pre")
+        .map(|c| code_lines(c.inner))
+        .collect();
+    let widest = pres
+        .iter()
+        .flatten()
+        .max_by(|a, b| text_em(a, MONO_EM).total_cmp(&text_em(b, MONO_EM)));
+    if let Some(line) = widest {
+        if text_em(line, MONO_EM) * 15.0 > CODE_WIDTH {
+            problems.push(PreProblem::Wide {
+                first: first.clone(),
+                chars: line.trim_end().chars().count(),
+            });
+        }
+    }
+    if problems.is_empty() {
+        if let Some(fit) = fit_lines(&children) {
+            let lines: usize = pres.iter().map(Vec::len).sum();
+            if lines > fit {
+                problems.push(PreProblem::Tall { first, lines, fit });
+            }
+        }
+    }
+    problems
+}
+
+/// コードの行が合わせて何行まで下端に収まるか。コードのほかの部品の高さを見積もれないときは None。
+fn fit_lines(children: &[Child<'_>]) -> Option<usize> {
+    let mut used = 0.0;
+    let mut pres = 0.0;
+    let mut bottom = CONTENT;
+    let mut seen_pre = false;
+    let mut bands = 0;
+    // 最後の部品（注記を除く）。帯がそれなら、帯の下に空きが入る。
+    let last = children
+        .iter()
+        .rposition(|c| !has_class(&c.class, "footnote"));
+    for (i, child) in children.iter().enumerate() {
+        let class = child.class.as_str();
+        let text = || plain_text(child.inner);
+        match child.name.as_str() {
+            _ if has_class(class, "eyebrow") => {}
+            _ if has_class(class, "footnote") => bottom = CONTENT - FOOTNOTE_BOTTOM,
+            "h2" => used += wrapped(&text(), WIDTH, 32.0, 0.6) * TITLE_LINE + TITLE_GAP,
+            "p" if has_class(class, "lead") => {
+                used += wrapped(&text(), WIDTH, 18.0, 0.55) * BODY_LINE + LEAD_GAP;
+            }
+            // コードの後ろの 1 本の帯だけを見積もる（コードの前の帯は描画で後ろへ回り、2 本目の帯は間が変わる）。
+            "p" if has_class(class, "takeaway") => {
+                bands += 1;
+                if !seen_pre || bands > 1 {
+                    return None;
+                }
+                used +=
+                    wrapped(&text(), BAND_WIDTH, 18.0, 0.6) * BAND_LINE + BAND_PAD + BAND_BEFORE;
+                if last == Some(i) {
+                    used += BAND_AFTER;
+                }
+            }
+            "p" if class.is_empty() => {
+                used += wrapped(&text(), WIDTH, 18.0, 0.55) * BODY_LINE + P_GAP;
+            }
+            "h3" if class.is_empty() => {
+                used += wrapped(&text(), WIDTH, 22.0, 0.6) * H3_LINE + H3_GAP;
+            }
+            "pre" => {
+                seen_pre = true;
+                pres += CODE_PAD + CODE_GAP;
+            }
+            _ => return None,
+        }
+    }
+    let room = bottom - used - pres + CODE_BOTTOM_PAD - SLACK;
+    // 収まる行の数（スライド 1 枚のコードは数百行に届かないので、そこで打ち切る）。
+    let fit = (0u16..500)
+        .take_while(|n| f64::from(n + 1) * CODE_LINE <= room)
+        .count();
+    Some(fit)
+}
+
+/// 場所の名前とコードの問題。
+pub(crate) type LabeledPreProblems = Vec<(String, PreProblem)>;
+
+/// 書く HTML（場所の名前と本文）をサニタイズしてから検査する（保存されるのはサニタイズ後の HTML）。
+pub(crate) fn pre_problems_of<'a>(
+    htmls: impl IntoIterator<Item = (String, &'a str)>,
+) -> LabeledPreProblems {
+    htmls
+        .into_iter()
+        .flat_map(|(label, html)| {
+            pre_problems(&collab::slide::sanitize_html(html))
+                .into_iter()
+                .map(move |p| (label.clone(), p))
+        })
+        .collect()
+}
+
+/// 編集前のデッキに元からあった問題を除く（人が書いたスライドを直さない編集を差し戻さない）。同じコードの同じ種類の
+/// 問題は、はみ出しが元より大きくなったときだけ新しい問題と数える（減らす編集は差し戻さない）。
+pub(crate) fn new_pre_problems(found: LabeledPreProblems, deck_json: &str) -> LabeledPreProblems {
+    let deck: serde_json::Value = serde_json::from_str(deck_json).unwrap_or_default();
+    let old: Vec<PreProblem> = deck["slides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|slide| slide["html"].as_str())
+        .flat_map(pre_problems)
+        .collect();
+    let mut existing: HashMap<(u8, String), Vec<usize>> = HashMap::new();
+    for p in &old {
+        let ((kind, first), size) = p.key();
+        existing
+            .entry((kind, first.to_string()))
+            .or_default()
+            .push(size);
+    }
+    for sizes in existing.values_mut() {
+        sizes.sort_unstable();
+    }
+    let mut fresh = Vec::new();
+    for (label, p) in found {
+        let ((kind, first), size) = p.key();
+        // 元の問題のうち、はみ出しがこれ以上で最も小さいものと組にする。
+        let matched = existing
+            .get_mut(&(kind, first.to_string()))
+            .and_then(|sizes| {
+                let at = sizes.iter().position(|&s| s >= size)?;
+                Some(sizes.remove(at))
+            });
+        if matched.is_none() {
+            fresh.push((label, p));
+        }
+    }
+    fresh
+}
+
+/// コードの最初の行を短く引く。
+fn quote(first: &str) -> String {
+    let short: String = first.chars().take(30).collect();
+    if short.chars().count() < first.chars().count() {
+        format!("「{short}…」")
+    } else {
+        format!("「{short}」")
+    }
+}
+
+/// 問題があれば、直し方を添えて差し戻す。
+pub(crate) fn reject_pre_problems(problems: &[(String, PreProblem)]) -> Result<(), ToolError> {
+    let Some((label, problem)) = problems.first() else {
+        return Ok(());
+    };
+    let more = if problems.len() > 1 {
+        format!("（ほか {} 件）", problems.len() - 1)
+    } else {
+        String::new()
+    };
+    let detail = match problem {
+        PreProblem::After { first, name } => format!(
+            "{label}のコード{}の後ろに {name} を置いています。コードの後ろの部品が場所を取ると、コードが縮められて下の行が切れます。コードの後ろには結論の帯（p.takeaway）と注記（p.footnote）だけを置き、説明はコードの前の導入文（p.lead）に書くか、次のスライドに分けてください。",
+            quote(first)
+        ),
+        PreProblem::Tall { first, lines, fit } => format!(
+            "{label}のコード{}が {lines} 行あり、見出し・導入文・帯と合わせると下端に収まらず、下の行が切れます。このスライドに収まるのは {fit} 行くらいまでです。要点の行だけに絞るか、導入文・帯を短くするか、コードを 2 枚に分けてください。",
+            quote(first)
+        ),
+        PreProblem::Wide { first, chars } => format!(
+            "{label}のコード{}に {chars} 字の行があり、右端が切れます。1 行は半角で 100 字・全角で 65 字くらいまでにし、長い行は途中で改行して字下げしてください。",
+            quote(first)
+        ),
+    };
+    Err(ToolError::Invalid(format!("{detail}{more}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slide(body: &str) -> String {
+        format!(r#"<section class="layout-content">{body}</section>"#)
+    }
+
+    const HEAD: &str = r#"<p class="eyebrow">TypeScript 例 2/2</p><h2>決済の再送は冪等性キーで同じ操作に束ねる</h2><p class="lead">タイムアウト時、決済が完了していて応答だけ失われた可能性があります。同じ論理操作には同じキーを再利用し、再試行ごとに新しいキーを作らないのが要点です。</p>"#;
+
+    fn code(lines: usize) -> String {
+        let body: Vec<String> = (0..lines)
+            .map(|i| format!("  const v{i} = await step({i});"))
+            .collect();
+        format!("<pre><code>{}</code></pre>", body.join("\n"))
+    }
+
+    #[test]
+    fn rejects_blocks_after_the_code() {
+        let html = slide(&format!(
+            r#"{HEAD}{}<div class="cols"><div><h3>サーバー側</h3><p>キーを保存する。</p></div><div><h3>境界条件</h3><p>有効期間を決める。</p></div></div><p class="takeaway">キーは再試行をまたいで保持する。</p>"#,
+            code(9)
+        ));
+        let problems = pre_problems(&html);
+        assert_eq!(
+            problems,
+            vec![PreProblem::After {
+                first: "const v0 = await step(0);".into(),
+                name: "div.cols".into()
+            }]
+        );
+        let Err(ToolError::Invalid(m)) =
+            reject_pre_problems(&[("slides の 6 枚目".into(), problems[0].clone())])
+        else {
+            panic!("差し戻すはず");
+        };
+        assert!(
+            m.contains("slides の 6 枚目のコード「const v0 = await step(0);」の後ろに div.cols"),
+            "{m}"
+        );
+        assert!(
+            m.contains("結論の帯（p.takeaway）と注記（p.footnote）だけ"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn keeps_code_with_only_a_band_and_footnote_after_it() {
+        let html = slide(&format!(
+            r#"{HEAD}{}<p class="takeaway">キーは再試行をまたいで保持する。</p><p class="footnote">request は説明用。</p>"#,
+            code(8)
+        ));
+        assert!(pre_problems(&html).is_empty(), "{:?}", pre_problems(&html));
+    }
+
+    #[test]
+    fn rejects_code_taller_than_the_room_left() {
+        // 見出し 1 行・導入文 2 行・帯 1 行で、収まるのは 10 行まで。描いて測ると、縮められたコードの切れ
+        // （scrollHeight − clientHeight）は 10 行で 6px（下の内側の余白 16px の中）、11 行で 30px（11 行目が切れる）。
+        // 帯の前の 32px と下の 28px の空きはコードより縮みにくい。
+        let band = |n| {
+            slide(&format!(
+                r#"{HEAD}{}<p class="takeaway">再試行をまたいで保持する。</p>"#,
+                code(n)
+            ))
+        };
+        let problems = pre_problems(&band(11));
+        let [PreProblem::Tall { lines, fit, .. }] = problems.as_slice() else {
+            panic!("{problems:?}");
+        };
+        assert_eq!((*lines, *fit), (11, 10));
+        assert!(pre_problems(&band(10)).is_empty());
+        // 帯が無ければ 15 行まで（15 行で 2px・16 行で 26px）、注記があれば 14 行まで（14 行で 10px）。
+        assert!(pre_problems(&slide(&format!("{HEAD}{}", code(15)))).is_empty());
+        assert!(matches!(
+            pre_problems(&slide(&format!("{HEAD}{}", code(16)))).as_slice(),
+            [PreProblem::Tall { fit: 15, .. }]
+        ));
+        let note = |n| {
+            slide(&format!(
+                r#"{HEAD}{}<p class="footnote">説明用。</p>"#,
+                code(n)
+            ))
+        };
+        assert!(pre_problems(&note(14)).is_empty());
+        assert!(matches!(
+            pre_problems(&note(15)).as_slice(),
+            [PreProblem::Tall { fit: 14, .. }]
+        ));
+        // 帯と注記の両方なら 9 行まで（9 行で 14px・10 行で 38px）。
+        let both = |n| {
+            slide(&format!(
+                r#"{HEAD}{}<p class="takeaway">再試行をまたいで保持する。</p><p class="footnote">注</p>"#,
+                code(n)
+            ))
+        };
+        assert!(pre_problems(&both(9)).is_empty());
+        assert!(matches!(
+            pre_problems(&both(10)).as_slice(),
+            [PreProblem::Tall { fit: 9, .. }]
+        ));
+        // 見出しを <br> で 2 行にすると、その分減る（15 行で 14px・16 行で 38px）。
+        let two = |n| {
+            slide(&format!(
+                r#"<h2>前半<br>後半</h2><p class="lead">導入。</p>{}"#,
+                code(n)
+            ))
+        };
+        assert!(
+            pre_problems(&two(15)).is_empty(),
+            "{:?}",
+            pre_problems(&two(15))
+        );
+        assert!(
+            matches!(
+                pre_problems(&two(16)).as_slice(),
+                [PreProblem::Tall { fit: 15, .. }]
+            ),
+            "{:?}",
+            pre_problems(&two(16))
+        );
+    }
+
+    #[test]
+    fn rejects_lines_wider_than_the_slide() {
+        let long = format!(
+            "<pre><code>const x = {};\nok();</code></pre>",
+            "a".repeat(120)
+        );
+        let problems = pre_problems(&slide(&format!("<h2>例</h2>{long}")));
+        assert!(
+            matches!(problems.as_slice(), [PreProblem::Wide { chars: 131, .. }]),
+            "{problems:?}"
+        );
+        // 和文のコメントは全角の幅で数える。
+        let ja = format!("<pre><code>x = 1  # {}</code></pre>", "説明".repeat(36));
+        assert!(matches!(
+            pre_problems(&slide(&format!("<h2>例</h2>{ja}"))).as_slice(),
+            [PreProblem::Wide { .. }]
+        ));
+        let ok = format!("<pre><code>x = 1  # {}</code></pre>", "説明".repeat(20));
+        assert!(pre_problems(&slide(&format!("<h2>例</h2>{ok}"))).is_empty());
+    }
+
+    #[test]
+    fn ignores_other_layouts_unknown_blocks_and_entities() {
+        let split = format!(
+            r#"<section class="layout-split"><div>{}</div></section>"#,
+            code(30)
+        );
+        assert!(pre_problems(&split).is_empty());
+        // 高さを見積もれない部品が前にあるときは、高さでは差し戻さない（後ろの部品は差し戻す）。
+        let table = slide(&format!(
+            "<h2>例</h2><table><tr><td>a</td></tr></table>{}",
+            code(30)
+        ));
+        assert!(pre_problems(&table).is_empty());
+        // 文字参照は 1 字に数え、前後の空の行は数えない。
+        let entities = slide(&format!(
+            "<h2>例</h2><pre><code>\nif (a &lt; b &amp;&amp; c) {{\n{}\n}}\n</code></pre>",
+            "x".repeat(100)
+        ));
+        assert!(
+            pre_problems(&entities).is_empty(),
+            "{:?}",
+            pre_problems(&entities)
+        );
+        assert_eq!(
+            code_lines("\nif (a &lt; b) {\n}\n"),
+            vec!["if (a x b) {", "}"]
+        );
+    }
+
+    #[test]
+    fn new_problems_skip_ones_already_in_the_deck() {
+        let bad = slide(&format!(r#"<h2>例</h2>{}<ul><li>説明</li></ul>"#, code(3)));
+        let deck = serde_json::json!({ "slides": [{ "html": bad }] }).to_string();
+        let found = pre_problems_of([("ops の 1 番目".to_string(), bad.as_str())]);
+        assert_eq!(found.len(), 1);
+        assert!(new_pre_problems(found.clone(), &deck).is_empty());
+        let empty = serde_json::json!({ "slides": [] }).to_string();
+        assert_eq!(new_pre_problems(found, &empty).len(), 1);
+        // 元から高すぎるコードは、はみ出しを減らす編集なら通し、増やす編集なら差し戻す。
+        let tall = |n| slide(&format!("{HEAD}{}", code(n)));
+        let deck = serde_json::json!({ "slides": [{ "html": tall(20) }] }).to_string();
+        let edit = |n| {
+            let html = tall(n);
+            new_pre_problems(
+                pre_problems_of([("ops の 1 番目".to_string(), html.as_str())]),
+                &deck,
+            )
+        };
+        assert!(edit(18).is_empty());
+        assert!(edit(20).is_empty());
+        assert_eq!(edit(22).len(), 1);
+    }
+
+    #[test]
+    fn reads_br_as_a_line_break_and_quoted_gt_inside_tags() {
+        // <br> で分けたコードの行は、1 行に続けて数えない。
+        let lines: Vec<String> = (0..10).map(|i| format!("const v{i} = {i};")).collect();
+        let br = slide(&format!(
+            "<h2>例</h2><pre><code>{}</code></pre>",
+            lines.join("<br>")
+        ));
+        assert!(pre_problems(&br).is_empty(), "{:?}", pre_problems(&br));
+        assert_eq!(code_lines("a;<br>b;<BR/>c;").len(), 3);
+        // 引用符の中の `>` でタグを切らない（class を落として帯を後ろの部品と読まない）。
+        let quoted = slide(&format!(
+            r#"<h2>例</h2>{}<p style="--k:'>'" class="takeaway">結論。</p>"#,
+            code(5)
+        ));
+        assert!(
+            pre_problems(&quoted).is_empty(),
+            "{:?}",
+            pre_problems(&quoted)
+        );
+        let section = format!(
+            r#"<section style="--k:'>'" class="layout-content"><h2>例</h2>{}<ul><li>説明</li></ul></section>"#,
+            code(3)
+        );
+        assert!(matches!(
+            pre_problems(&section).as_slice(),
+            [PreProblem::After { .. }]
+        ));
+    }
+}
