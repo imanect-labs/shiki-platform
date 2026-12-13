@@ -563,6 +563,9 @@ ${r} {
   line-break: strict; word-break: auto-phrase; overflow-wrap: anywhere;
   /* 和文と数字・英字のあいだの間隔は表示側で入れる（空白で書くと数字と単位が行末で泣き別れる）。 */
   text-autospace: normal;
+  /* 行頭の開き括弧（「『（など）の前の半角の空きは、段落・見出しの 1 行目でも詰める（既定では 1 行目だけ残り、
+     左にそろえた文の頭が半角だけ右へ入って見えた）。 */
+  text-spacing-trim: trim-start;
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
 }
 ${r} h1, ${r} h2, ${r} h3, ${r} h4 {
@@ -615,6 +618,8 @@ ${r} blockquote {
 ${r} pre, ${r} code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
 ${r} code { font-size: 0.9em; background: var(--slide-surface); border-radius: 6px; padding: 0.1em 0.35em; }
 ${r} pre { font-size: 15px; line-height: 1.6; background: var(--slide-surface); border-radius: 10px; padding: 16px 20px; margin: 0 0 16px; overflow: hidden; }
+/* 整形済みテキストは字の位置で列をそろえるので、括弧の空きを詰めない（行頭の「だけ半角ずれて列が崩れる）。 */
+${r} pre { text-spacing-trim: space-all; }
 ${r} pre code { background: none; padding: 0; font-size: inherit; }
 /* 表は地を敷かない罫線だけの組み（角の無い形なので、角丸のカードと並べても不揃いにならない）。
    見出し行はアクセントの太い下罫、先頭列は行の見出しとして太字・狭めの固定幅にする。 */
