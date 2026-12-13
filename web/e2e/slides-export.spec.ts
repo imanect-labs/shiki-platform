@@ -6751,7 +6751,22 @@ test("段落・見出しの 1 行目の頭の開き括弧（「）は半角の�
     const style = getComputedStyle(el);
     const size = parseFloat(style.fontSize) * scale;
     const left = box.left + parseFloat(style.paddingLeft) * scale;
-    return { advance: first.width / size, secondFromLeft: (second.left - left) / size };
+    // 書体が詰められる幅: 同じ書体の「を halt（半角の字送り）で組んだ幅を、全角の字の幅との比で取る（字の空きを詰める
+    // 働きは書体の halt に頼るので、halt を持たない書体（CI の IPA ゴシックなど）では全角のまま）。
+    const probe = el.ownerDocument.createElement("span");
+    probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font-family:${style.fontFamily};font-weight:${style.fontWeight};font-size:${style.fontSize}`;
+    probe.innerHTML = '<span style="font-feature-settings:\'halt\'">「</span><span>国</span>';
+    el.ownerDocument.documentElement.append(probe);
+    const [haltRect, fullRect] = [...probe.children].map((c) => c.getBoundingClientRect());
+    probe.remove();
+    return {
+      advance: first.width / size,
+      secondFromLeft: (second.left - left) / size,
+      halt: haltRect.width / fullRect.width,
+      trim: style.getPropertyValue("text-spacing-trim"),
+      // 1 字目が要素の直下の文字か（閲覧の面で語を包む span の中に入ると、Chrome は行頭の括弧を詰めない）。
+      headIsDirect: chars[0].node.parentNode === el,
+    };
   };
   // 編集の面と、閲覧の面（語・数字を span で包む。サムネイル・発表）で確かめる。
   const check = async (frame: FrameLocator) => {
@@ -6759,12 +6774,15 @@ test("段落・見出しの 1 行目の頭の開き括弧（「）は半角の�
     await expect(async () => {
       for (const sel of ["h2", "p:first-of-type", "p:nth-of-type(2)", "p:nth-of-type(3)"]) {
         const m = await frame.locator(sel).first().evaluate(firstChar);
-        // 「の字送りは半角（0.5 字）に詰まり、2 字目は左端から半角の位置で始まる。
-        expect(m.advance, sel).toBeLessThan(0.6);
-        expect(m.secondFromLeft, sel).toBeLessThan(0.6);
+        expect(m.trim, sel).toBe("trim-start");
+        expect(m.headIsDirect, sel).toBe(true);
+        // 「の字送りは書体の詰められる幅（halt を持つ書体なら半角）まで詰まり、2 字目は左端からその幅の位置で始まる。
+        expect(m.advance, sel).toBeLessThan(m.halt + 0.05);
+        expect(m.secondFromLeft, sel).toBeLessThan(m.halt + 0.05);
       }
       // 整形済みテキストは字の位置で列をそろえるので、「を全角のまま置く。
       const pre = await frame.locator("pre").evaluate(firstChar);
+      expect(pre.trim).toBe("space-all");
       expect(pre.advance).toBeGreaterThan(0.8);
     }).toPass({ timeout: 10_000 });
   };
