@@ -261,26 +261,56 @@ fn has_member(code: &str) -> bool {
     })
 }
 
-/// 型の欄（`id: string`・`name?: string | null`）。
+/// 型の欄（`id: string`・`name?: string | null`・`items: Item[]`）。型は組み込みの型の名前か、`[]`・`<…>` の
+/// 付いた名前だけ。単語の値（`status: active`・`owner: sales`）はラベルと値の箇条にも出るので読まない。
 fn type_field(body: &str) -> bool {
+    const TYPES: &[&str] = &[
+        "string",
+        "number",
+        "boolean",
+        "bigint",
+        "any",
+        "unknown",
+        "void",
+        "never",
+        "null",
+        "undefined",
+        "object",
+        "int",
+        "float",
+        "bool",
+        "str",
+        "i32",
+        "i64",
+        "u32",
+        "u64",
+        "f64",
+        "usize",
+        "String",
+    ];
     body.split_once(": ").is_some_and(|(name, ty)| {
+        let parts: Vec<&str> = ty.split(" | ").map(str::trim).collect();
         code_name(name.trim().trim_end_matches('?'))
             && !ty.trim().is_empty()
-            && ty
-                .split(" | ")
-                .all(|part| !part.trim().contains(char::is_whitespace))
+            && parts.iter().all(|part| !part.contains(char::is_whitespace))
+            && parts.iter().any(|part| {
+                TYPES.contains(part)
+                    || ((part.ends_with("[]") || part.ends_with('>'))
+                        && part.starts_with(|c: char| c.is_ascii_alphabetic()))
+            })
     })
 }
 
-/// キーワードで始まる行の、コードの印（代入・添字・ブロック・呼び出し・演算・文字列・行末の `{;`）。
-/// 英文の箇条にも出る `-`・`/`・`'`・`.`・`&`・`10+`、空白の後ろの括弧（`import customer data (CSV)`）は
-/// 印にしない。
+/// キーワードで始まる行の、コードの印（代入・添字・ブロック・呼び出し・演算・文字列・行末の `{`、名前の参照の
+/// 後ろの行末の `;`）。英文の箇条にも出る `-`・`/`・`'`・`.`・`&`・`10+`、空白の後ろの括弧
+/// （`import customer data (CSV)`）、行末の `;` だけ（`import customer data;`）は印にしない。
 fn keyword_signal(code: &str) -> bool {
     code.contains(['=', '[', '{', '"', '`'])
         || [" + ", " * ", "++", "&&", "||"]
             .iter()
             .any(|op| code.contains(op))
-        || code.ends_with(['{', ';'])
+        || code.ends_with('{')
+        || (code.ends_with(';') && has_member(code))
         || calls_name(code)
 }
 
@@ -627,6 +657,10 @@ mod tests {
         assert_eq!(flagged(sum), vec!["total = 0".to_string()], "{sum}");
         let ts = "<p>interface User {</p><p>id: string;</p><p>name?: string | null;</p><p>}</p>";
         assert_eq!(flagged(ts), vec!["interface User {".to_string()], "{ts}");
+        let java = "<p>import java.util.List;</p><p>import java.util.Map;</p><p>import java.time.Duration;</p>";
+        assert_eq!(flagged(java).len(), 1, "{java}");
+        let fields = "<ul><li>id: number;</li><li>tags: string[];</li><li>meta: Record&lt;string, string&gt;;</li></ul>";
+        assert_eq!(flagged(fields).len(), 1, "{fields}");
         let shell = "<p>$ npm install</p><p>$ npm run build</p><p>$ docker compose up -d</p>";
         assert_eq!(flagged(shell).len(), 1, "{shell}");
     }
@@ -700,6 +734,10 @@ mod tests {
             "<ul><li>v1.0 = MVP</li><li>v1.1 = SSO</li><li>v2.0 = API</li></ul>",
             "<ul><li>import CSV</li><li>export PDF</li><li>return policy</li></ul>",
             "<ul><li>import data</li><li>export reports</li><li>return results</li></ul>",
+            "<ul><li>import customer data;</li><li>export monthly report;</li><li>return unused licenses;</li></ul>",
+            "<ul><li>import data;</li><li>export reports;</li><li>return results;</li></ul>",
+            "<ul><li>status: active;</li><li>owner: sales;</li><li>region: global;</li></ul>",
+            "<ul><li>plan: Pro;</li><li>seats: 50;</li><li>term: annual;</li></ul>",
             "<ul><li>revenue = price * quantity</li><li>profit = revenue - cost</li><li>margin = profit / revenue</li></ul>",
             "<p>price = 1200</p><p>quantity = 30</p><p>revenue = price * quantity</p>",
             "<ol><li>import data</li><li>export reports</li><li>return results</li><li>delete drafts</li></ol>",
