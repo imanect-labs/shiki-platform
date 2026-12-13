@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use agent_core::ToolError;
+use unicode_width::UnicodeWidthChar;
 
 use crate::slide_values::{close_of, has_class, strip_comments};
 
@@ -19,9 +20,16 @@ const WIDTH: f64 = 1280.0 - 192.0;
 /// 見出し（h2・32px・行の高さ 1.4）と下の間 32px。
 const TITLE_LINE: f64 = 32.0 * 1.4;
 const TITLE_GAP: f64 = 32.0;
-/// 導入文（p.lead・18px・行の高さ 1.8）と、上の −12px・下の 32px を合わせた間。
+/// 見出しの直後の導入文（h2 + p.lead・18px・行の高さ 1.8）と、上の −12px・下の 32px を合わせた間。
 const BODY_LINE: f64 = 18.0 * 1.8;
 const LEAD_GAP: f64 = 20.0;
+/// 見出しの直後でない導入文（20px・行の高さ 1.7）と下の間 16px。
+const LEAD_LINE: f64 = 20.0 * 1.7;
+const LEAD_BOTTOM: f64 = 16.0;
+/// 章ラベル（p.eyebrow・14px 太字・字の間 0.06em・行の高さ 1.8）と下の間 16px。先頭か見出しの直後のラベルは見出しの上に
+/// 浮かせて描くので高さを取らない。
+const EYEBROW_LINE: f64 = 14.0 * 1.8;
+const EYEBROW_GAP: f64 = 16.0;
 /// 素の段落（18px）の下の間と、小見出し（h3・22px 太字・行の高さ 1.45）の下の間。小見出しの上の間は、
 /// 段落・箇条の直後だけ付く（本文は縦の flex で間を畳まないので、段落の後の小見出しには 10px と 24px の両方が付く）。
 const P_GAP: f64 = 10.0;
@@ -41,7 +49,8 @@ const BAND_WIDTH: f64 = WIDTH - 64.0;
 /// 1 本目の帯の前に置く空き（コードの後ろ）と、最後に置いた帯の下の空き。どちらもコードより縮みにくい。
 const BAND_BEFORE: f64 = 32.0;
 const BAND_AFTER: f64 = 28.0;
-/// 縮められたコードは、下の内側の余白（16px）までなら字が切れない。
+/// 縮められたコードは、下の内側の余白（16px）までなら字が切れない。コードが複数あると、縮む高さは各コードの行の高さに
+/// 比べて分かれる（flex-shrink の重み）。
 const CODE_BOTTOM_PAD: f64 = 16.0;
 /// 見積もりの余裕（描いて測った切れと見積もりの差は 1px 未満）。
 const SLACK: f64 = 1.0;
@@ -174,16 +183,20 @@ fn text_em(text: &str, ascii: f64) -> f64 {
         .sum()
 }
 
-/// 等幅の行の幅（em の 100 分の 1）。欧字は書体による差を見込んで少し広めに 0.62em、和文・全角は 1em。タブは次のタブ位置
-/// （欧字 8 字ごと。pre は tab-size を変えていない）まで進む。検出にも編集の前後の比べにも使う。
+/// 等幅の行の幅（em の 100 分の 1）。欧字（アクセント付き・ギリシャ・キリルなど U+2000 より前の半角の字）は書体による差を
+/// 見込んで少し広めに 0.62em、和文・全角と、U+2000 から後ろの記号（矢印・罫線・丸数字など。等幅の書体に無く和文の書体で
+/// 1em に描かれる）は 1em、結合文字は 0。タブは次のタブ位置（欧字 8 字ごと。pre は tab-size を変えていない）まで進む。
+/// 検出にも編集の前後の比べにも使う。
 fn mono_width(line: &str) -> usize {
-    const ASCII: usize = 62;
-    const TAB_STOP: usize = 8 * ASCII;
-    line.chars().fold(0, |at, c| match c {
-        '\t' => (at / TAB_STOP + 1) * TAB_STOP,
-        c if c.is_ascii() => at + ASCII,
-        _ => at + 100,
-    })
+    const NARROW: usize = 62;
+    const TAB_STOP: usize = 8 * NARROW;
+    line.chars()
+        .fold(0, |at, c| match (c, UnicodeWidthChar::width(c)) {
+            ('\t', _) => (at / TAB_STOP + 1) * TAB_STOP,
+            (_, Some(0)) => at,
+            (c, Some(1) | None) if c < '\u{2000}' => at + NARROW,
+            _ => at + 100,
+        })
 }
 
 /// 幅 `width` px・字の大きさ `px` で折り返したときの行の数（1 行以上）。改行（`<br>`）で分けた行ごとに数える。
@@ -295,8 +308,9 @@ pub(crate) fn pre_problems(html: &str) -> Vec<PreProblem> {
     }
     // 高さは、ほかの問題があっても測る（幅の問題が元からあるスライドで、行を足して下端で切れる編集を通さない）。
     // 後ろに見積もれない部品のあるスライドは fit_lines が None を返す。
-    if let Some(fit) = fit_lines(&children) {
-        let lines: usize = pres.iter().map(Vec::len).sum();
+    let lines: usize = pres.iter().map(Vec::len).sum();
+    let longest = pres.iter().map(Vec::len).max().unwrap_or(0);
+    if let Some(fit) = fit_lines(&children, lines, longest) {
         if lines > fit {
             problems.push(PreProblem::Tall { first, lines, fit });
         }
@@ -304,8 +318,9 @@ pub(crate) fn pre_problems(html: &str) -> Vec<PreProblem> {
     problems
 }
 
-/// コードの行が合わせて何行まで下端に収まるか。コードのほかの部品の高さを見積もれないときは None。
-fn fit_lines(children: &[Child<'_>]) -> Option<usize> {
+/// コードの行が合わせて何行まで下端に収まるか。コードのほかの部品の高さを見積もれないときは None。縮む高さは各コードの
+/// 行の数に比べて分かれるので、最も長いコード（`longest` 行）の縮みが下の内側の余白に収まるかで決める（合わせて `lines` 行）。
+fn fit_lines(children: &[Child<'_>], lines: usize, longest: usize) -> Option<usize> {
     let mut used = 0.0;
     let mut pres = 0.0;
     let mut bottom = CONTENT;
@@ -318,12 +333,19 @@ fn fit_lines(children: &[Child<'_>]) -> Option<usize> {
     for (i, child) in children.iter().enumerate() {
         let class = child.class.as_str();
         let text = || plain_text(child.inner, false);
+        let after_title = i > 0 && children[i - 1].name == "h2";
         match child.name.as_str() {
-            _ if has_class(class, "eyebrow") => {}
+            _ if has_class(class, "eyebrow") && (i == 0 || after_title) => {}
+            _ if has_class(class, "eyebrow") => {
+                used += wrapped(&text(), WIDTH, 14.0, 0.66) * EYEBROW_LINE + EYEBROW_GAP;
+            }
             _ if has_class(class, "footnote") => bottom = CONTENT - FOOTNOTE_BOTTOM,
             "h2" => used += wrapped(&text(), WIDTH, 32.0, 0.6) * TITLE_LINE + TITLE_GAP,
-            "p" if has_class(class, "lead") => {
+            "p" if has_class(class, "lead") && after_title => {
                 used += wrapped(&text(), WIDTH, 18.0, 0.55) * BODY_LINE + LEAD_GAP;
+            }
+            "p" if has_class(class, "lead") => {
+                used += wrapped(&text(), WIDTH, 20.0, 0.55) * LEAD_LINE + LEAD_BOTTOM;
             }
             // コードの後ろの 1 本の帯だけを見積もる（コードの前の帯は描画で後ろへ回り、2 本目の帯は間が変わる）。
             "p" if has_class(class, "takeaway") => {
@@ -353,7 +375,14 @@ fn fit_lines(children: &[Child<'_>]) -> Option<usize> {
             _ => return None,
         }
     }
-    let room = bottom - used - pres + CODE_BOTTOM_PAD - SLACK;
+    // 最も長いコードの縮みは、はみ出し全体 × 最も長いコードの行 ÷ 全部の行。
+    #[allow(clippy::cast_precision_loss)]
+    let share = if longest == 0 {
+        1.0
+    } else {
+        lines as f64 / longest as f64
+    };
+    let room = bottom - used - pres + CODE_BOTTOM_PAD * share - SLACK;
     // 収まる行の数（スライド 1 枚のコードは数百行に届かないので、そこで打ち切る）。
     let fit = (0u16..500)
         .take_while(|n| f64::from(n + 1) * CODE_LINE <= room)
@@ -808,6 +837,89 @@ mod tests {
             "1234567\t".repeat(12)
         ));
         assert!(pre_problems(&tabs).is_empty(), "{:?}", pre_problems(&tabs));
+    }
+
+    #[test]
+    fn splits_the_shrink_between_blocks_and_reads_labels_and_lone_leads() {
+        // コードが 2 つあると、縮む高さは行の数に比べて分かれる。描いて測ると、見出し・小見出しの後の 8 行 2 つは
+        // どちらも 14px の切れ（下の内側の余白の中）、9 行 2 つは 38px。2 行と 15 行では 15 行の方が 46px 切れる。
+        let two = |a: usize, b: usize| {
+            slide(&format!(
+                "<h2>短い見出し</h2><h3>小見出し</h3>{}{}",
+                code(a),
+                code(b)
+            ))
+        };
+        assert!(
+            pre_problems(&two(8, 8)).is_empty(),
+            "{:?}",
+            pre_problems(&two(8, 8))
+        );
+        assert!(matches!(
+            pre_problems(&two(9, 9)).as_slice(),
+            [PreProblem::Tall {
+                lines: 18,
+                fit: 16,
+                ..
+            }]
+        ));
+        assert!(matches!(
+            pre_problems(&two(2, 15)).as_slice(),
+            [PreProblem::Tall { lines: 17, .. }]
+        ));
+        // 見出しの直後でない導入文は 20px（全角 55 字で 2 行）。描いて測ると 15 行で 1px、16 行で 25px 切れる。
+        let lead = |n| {
+            slide(&format!(
+                r#"<h2>短い見出し</h2><p class="eyebrow">章</p><p class="lead">{}</p>{}"#,
+                "あ".repeat(55),
+                code(n)
+            ))
+        };
+        assert!(
+            pre_problems(&lead(15)).is_empty(),
+            "{:?}",
+            pre_problems(&lead(15))
+        );
+        assert!(matches!(
+            pre_problems(&lead(16)).as_slice(),
+            [PreProblem::Tall { fit: 15, .. }]
+        ));
+        // 見出しの直後でない章ラベルは高さを取る（15 行で 10px、16 行で 34px 切れる）。
+        let label = |n| {
+            slide(&format!(
+                r#"<h2>短い見出し</h2><p class="lead">短い説明</p><p class="eyebrow">章</p>{}"#,
+                code(n)
+            ))
+        };
+        assert!(
+            pre_problems(&label(15)).is_empty(),
+            "{:?}",
+            pre_problems(&label(15))
+        );
+        assert!(matches!(
+            pre_problems(&label(16)).as_slice(),
+            [PreProblem::Tall { fit: 15, .. }]
+        ));
+    }
+
+    #[test]
+    fn counts_accented_letters_as_narrow_and_symbols_as_wide() {
+        // 描いて測ると、é の 110 字は 914px（a は 825px）で収まり、140 字は 1163px で切れる。結合文字は幅を取らない。
+        // ① は 1em で、69 字は 1035px、70 字は 1050px（本文の幅 1048px を越える）。
+        let line = |text: String| slide(&format!("<h2>例</h2><pre><code>{text}</code></pre>"));
+        assert!(pre_problems(&line("é".repeat(110))).is_empty());
+        assert!(pre_problems(&line("e\u{301}".repeat(110))).is_empty());
+        assert!(matches!(
+            pre_problems(&line("é".repeat(140))).as_slice(),
+            [PreProblem::Wide { .. }]
+        ));
+        assert!(pre_problems(&line("①".repeat(69))).is_empty());
+        assert!(matches!(
+            pre_problems(&line("①".repeat(70))).as_slice(),
+            [PreProblem::Wide { .. }]
+        ));
+        assert_eq!(mono_width("λé"), 2 * 62);
+        assert_eq!(mono_width("→あ"), 200);
     }
 
     #[test]
