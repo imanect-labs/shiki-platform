@@ -173,14 +173,38 @@ fn plain_text(html: &str, keep_newlines: bool) -> String {
     out
 }
 
-/// 文の字の幅（em）。和文・全角は 1、欧文は 0.55。
-fn text_em(text: &str, ascii: f64) -> f64 {
-    text.chars()
-        .map(|c| match c {
-            c if c.is_ascii() => ascii,
-            _ => 1.0,
-        })
-        .sum()
+/// 字の幅（em）。web/src/lib/slides/fit.ts の charWidth と同じ表（和文・全角は 1、欧文は字の種類ごとに書体による差を
+/// 見込んで広めに取る）。
+fn char_em(c: char) -> f64 {
+    match c {
+        ' ' | '\u{a0}' => 0.34,
+        'W' | 'M' | 'm' | 'w' => 0.92,
+        'A'..='Z' => 0.72,
+        '0'..='9' => 0.62,
+        'a'..='z' => 0.6,
+        c if c.is_ascii() => 0.5,
+        c if c < '\u{2000}' => 0.72,
+        c if u32::from(c) > 0xffff => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// 文の幅（em）。fit.ts の textEm と同じく、和文と欧文の境目に表示側で入る間隔（0.25em）を足し、太字は欧文を 1.08 倍に取る。
+fn text_em(text: &str, bold: bool) -> f64 {
+    let mut em = 0.0;
+    let mut prev_wide: Option<bool> = None;
+    for c in text.chars() {
+        let wide = u32::from(c) >= 0x2e80;
+        let w = char_em(c);
+        em += if bold && !wide { w * 1.08 } else { w };
+        if c != ' ' {
+            if prev_wide.is_some_and(|p| p != wide) {
+                em += 0.25;
+            }
+            prev_wide = Some(wide);
+        }
+    }
+    em
 }
 
 /// 等幅の行の幅（em の 100 分の 1）。欧字（アクセント付き・ギリシャ・キリルなど U+2000 より前の半角の字）は書体による差を
@@ -199,13 +223,23 @@ fn mono_width(line: &str) -> usize {
         })
 }
 
-/// 幅 `width` px・字の大きさ `px` で折り返したときの行の数（1 行以上）。改行（`<br>`）で分けた行ごとに数える。
-fn wrapped(text: &str, width: f64, px: f64, ascii: f64) -> f64 {
-    let per_line = width / px;
+/// 幅 `width` px・字の大きさ `px` で折り返したときの行の数（1 行以上）。改行（`<br>`）で分けた行ごとに数え、続く空白・タブは
+/// 描画と同じく 1 つに畳む。幅に収まれば 1 行。収まらなければ、fit.ts の lines と同じく幅を 1.04 倍に取り、文節で折り返す
+/// 1 行あたり 2.5 字の空きを見込んで数える。描いて測った導入文・見出し・小見出し・帯 1,630 通り（和文と欧文の製品名・数の
+/// 混ざる文）で、行を少なく数えたものは無かった。
+fn wrapped(text: &str, width: f64, px: f64, bold: bool) -> f64 {
     let lines: f64 = text
         .trim()
         .lines()
-        .map(|line| (text_em(line.trim(), ascii) / per_line).ceil().max(1.0))
+        .map(|line| {
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let line_px = text_em(&line, bold) * px;
+            if line_px <= width {
+                1.0
+            } else {
+                (line_px * 1.04 / (width - px * 2.5)).ceil()
+            }
+        })
         .sum();
     lines.max(1.0)
 }
@@ -337,15 +371,15 @@ fn fit_lines(children: &[Child<'_>], lines: usize, longest: usize) -> Option<usi
         match child.name.as_str() {
             _ if has_class(class, "eyebrow") && (i == 0 || after_title) => {}
             _ if has_class(class, "eyebrow") => {
-                used += wrapped(&text(), WIDTH, 14.0, 0.66) * EYEBROW_LINE + EYEBROW_GAP;
+                used += wrapped(&text(), WIDTH, 14.0 * 1.06, true) * EYEBROW_LINE + EYEBROW_GAP;
             }
             _ if has_class(class, "footnote") => bottom = CONTENT - FOOTNOTE_BOTTOM,
-            "h2" => used += wrapped(&text(), WIDTH, 32.0, 0.6) * TITLE_LINE + TITLE_GAP,
+            "h2" => used += wrapped(&text(), WIDTH, 32.0, true) * TITLE_LINE + TITLE_GAP,
             "p" if has_class(class, "lead") && after_title => {
-                used += wrapped(&text(), WIDTH, 18.0, 0.55) * BODY_LINE + LEAD_GAP;
+                used += wrapped(&text(), WIDTH, 18.0, false) * BODY_LINE + LEAD_GAP;
             }
             "p" if has_class(class, "lead") => {
-                used += wrapped(&text(), WIDTH, 20.0, 0.55) * LEAD_LINE + LEAD_BOTTOM;
+                used += wrapped(&text(), WIDTH, 20.0, false) * LEAD_LINE + LEAD_BOTTOM;
             }
             // コードの後ろの 1 本の帯だけを見積もる（コードの前の帯は描画で後ろへ回り、2 本目の帯は間が変わる）。
             "p" if has_class(class, "takeaway") => {
@@ -354,16 +388,16 @@ fn fit_lines(children: &[Child<'_>], lines: usize, longest: usize) -> Option<usi
                     return None;
                 }
                 used +=
-                    wrapped(&text(), BAND_WIDTH, 18.0, 0.6) * BAND_LINE + BAND_PAD + BAND_BEFORE;
+                    wrapped(&text(), BAND_WIDTH, 18.0, true) * BAND_LINE + BAND_PAD + BAND_BEFORE;
                 if last == Some(i) {
                     used += BAND_AFTER;
                 }
             }
             "p" if class.is_empty() => {
-                used += wrapped(&text(), WIDTH, 18.0, 0.55) * BODY_LINE + P_GAP;
+                used += wrapped(&text(), WIDTH, 18.0, false) * BODY_LINE + P_GAP;
             }
             "h3" if class.is_empty() => {
-                used += wrapped(&text(), WIDTH, 22.0, 0.6) * H3_LINE + H3_GAP;
+                used += wrapped(&text(), WIDTH, 22.0, true) * H3_LINE + H3_GAP;
                 if i > 0 && matches!(children[i - 1].name.as_str(), "p" | "ul" | "ol") {
                     used += H3_TOP;
                 }
@@ -898,6 +932,45 @@ mod tests {
         );
         assert!(matches!(
             pre_problems(&label(16)).as_slice(),
+            [PreProblem::Tall { fit: 15, .. }]
+        ));
+    }
+
+    #[test]
+    fn folds_runs_of_spaces_and_counts_wide_letters_in_text() {
+        // 改行と字下げで整えた導入文は、空白が 1 つに畳まれて 1 行（描いて測ると、コード 16 行で切れ 0、17 行で 17px）。
+        let indented = |n| {
+            slide(&format!(
+                "<h2>短い見出し</h2><p class=\"lead\">{}\n        {}</p>{}",
+                "あ".repeat(30),
+                "あ".repeat(29),
+                code(n)
+            ))
+        };
+        assert!(
+            pre_problems(&indented(16)).is_empty(),
+            "{:?}",
+            pre_problems(&indented(16))
+        );
+        assert!(matches!(
+            pre_problems(&indented(17)).as_slice(),
+            [PreProblem::Tall { fit: 16, .. }]
+        ));
+        // 幅の広い欧字（W）の多い導入文は 2 行になる（15 行で 2px、16 行で 26px 切れる）。
+        let wide = |n| {
+            slide(&format!(
+                "<h2>短い見出し</h2><p class=\"lead\">{}</p>{}",
+                "WWW ".repeat(24),
+                code(n)
+            ))
+        };
+        assert!(
+            pre_problems(&wide(15)).is_empty(),
+            "{:?}",
+            pre_problems(&wide(15))
+        );
+        assert!(matches!(
+            pre_problems(&wide(16)).as_slice(),
             [PreProblem::Tall { fit: 15, .. }]
         ));
     }
