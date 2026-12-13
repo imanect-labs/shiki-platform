@@ -1825,6 +1825,12 @@ ${TABLE_COLS.map((n) => `${r} table:has(${headCell(`.num:nth-child(${n}) + :not(
 ${r}[data-tnarrow] .layout-content > table { table-layout: auto; }
 ${r}[data-tnarrow] .layout-content > table tr > * { width: auto !important; }
 ${TABLE_COLS.map((n) => `${r}[data-tnarrow~="${n}"] .layout-content > table tr > :nth-child(${n})`).join(",\n")} { white-space: nowrap; }
+/* 「あり」「なし」のような短い文の列の右に数値の列が続く、値の短い比較表は、値を中央にそろえ、値の列を等分する（左寄せの文と
+   右寄せの数値の間が 500px ほど空き、表の右端の数値が行から離れて見えた）。fit.ts の tableCenter が見積もり、描画面の地に
+   data-tcenter を付ける（文の値は 4 字・数値は 6 字まで、数値の列の桁がそろう 2 行以上の表に限る）。行の見出しの列の幅は変えない。セルに直に書いた
+   寄せ（style の text-align）はそのまま。 */
+${r}[data-tcenter] .layout-content > table tr > :not(:first-child) { width: auto !important; }
+${r}[data-tcenter] .layout-content > table tr > :not(:first-child):not([style*="text-align"]) { text-align: center !important; }
 /* 5 行以上の表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
 /* 6 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
