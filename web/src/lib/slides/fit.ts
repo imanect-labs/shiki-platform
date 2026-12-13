@@ -398,14 +398,29 @@ function contentColsFit(section: Element, kids: Element[], head: { h: number; ne
   const width = (CONTENT_WIDTH - 40 * (columns.length - 1)) / columns.length - 50;
   const body = columns.length >= 3 ? COLS_BODY_NARROW : COLS_BODY;
   if (columns.some((col) => col.tagName !== "DIV" || col.getAttribute("class") || col.firstElementChild?.tagName !== "H3")) return 0;
-  const tallest = (level: 1 | 2): number | null => {
+  // どの段も見出しと文 1 つ（段落か箇条）だけなら、見出しの段の高さを段どうしでそろえる（design.ts の colsHeadRow）ので、
+  // 下端に収まるかは、最も高い見出しと最も高い文を足した高さでも見る（aligned）。行の数は多めに見積もるので、足すと
+  // 多め同士が重なり、描くと下に 58px 空くスライドでも字を上げなくなった。足す方は多めに数えない見積もり（tight）で取り、
+  // 段ごとの高さの最大（max）より低くはしない（従来より緩めない）。字を上げる目安（340px）は max で見る。
+  const headRow = columns.every((col) => col.children.length === 2 && ["P", "UL", "OL"].includes(col.children[1].tagName));
+  const tallest = (level: 1 | 2): { max: number; aligned: number } | null => {
     let max = 0;
+    let head = 0;
+    let text = 0;
     for (const col of columns) {
-      const h = bodyHeight(Array.from(col.children), width, body[level], COLS_H3[level]);
+      const blocks = Array.from(col.children);
+      const h = bodyHeight(blocks, width, body[level], COLS_H3[level]);
       if (h === null) return null;
       max = Math.max(max, h);
+      if (headRow) {
+        const top = bodyHeight(blocks.slice(0, 1), width, body[level], COLS_H3[level], true);
+        const rest = bodyHeight(blocks.slice(1), width, body[level], COLS_H3[level], true);
+        if (top === null || rest === null) return null;
+        head = Math.max(head, top);
+        text = Math.max(text, rest);
+      }
     }
-    return max;
+    return { max, aligned: headRow ? Math.max(max, head + text) : max };
   };
   // 箱の上下の余白と罫は段ごとに COLS_BOX_PAD。
   const fits = (h: number | null, level: 1 | 2) => h !== null && head.h + h + COLS_BOX_PAD[level] + band <= contentLimit(section);
@@ -414,8 +429,8 @@ function contentColsFit(section: Element, kids: Element[], head: { h: number; ne
   // 目次などクラスの付いた箇条は自前の字の大きさを持つので、字を上げる段にはしない（箱にするだけ）。
   const styledList = columns.some((col) => Array.from(col.children).some((el) => (el.tagName === "UL" || el.tagName === "OL") && el.getAttribute("class")));
   const larger = styledList ? null : tallest(2);
-  if (larger !== null && larger + COLS_BOX_PAD[2] <= COLS_BOX && fits(larger, 2)) return 2;
-  return fits(tallest(1), 1) ? 1 : 0;
+  if (larger !== null && larger.max + COLS_BOX_PAD[2] <= COLS_BOX && fits(larger.aligned, 2)) return 2;
+  return fits(tallest(1)?.aligned ?? null, 1) ? 1 : 0;
 }
 
 /// 手順の段（番号 p.step-num と、h3 で始まり段落だけを持つ div の組）の文の高さ（番号は含めない）。見積もれなければ null。
