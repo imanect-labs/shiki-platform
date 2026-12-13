@@ -83,6 +83,9 @@ const SEMICOLON_MARKS: &[char] = &['=', '[', '{', '"', '`', '<', '>', '+', '*', 
 enum Line {
     /// コードの行。
     Code,
+    /// コードかもしれない行（`import time`・`return res` のような、記号の無い 2 語までのキーワードの行）。英文の箇条
+    /// （`import data`・`return results`）と見分けられないので、並びを始めて行の数には入れるが、コードの行には数えない。
+    Weak,
     /// コードの中にも文の中にも現れる行（コメント・`,` で終わる行）。並びを始めないが、切りもしない。
     Neutral,
     /// 文の行。並びを切る。
@@ -201,7 +204,7 @@ fn classify(line: &str) -> Line {
     Line::Prose
 }
 
-/// キーワードで始まる行。コードの印があるか、2 語まで（`import time`）ならコード。印の無い長い行
+/// キーワードで始まる行。コードの印があればコード、2 語まで（`import time`）ならコードかもしれない行。印の無い長い行
 /// （`import customer data (CSV)`・`for SMB:`）は、並びを始めも切りもしない。
 fn keyword_line(code: &str, keyword: &str) -> Line {
     let prose_keyword = PROSE_KEYWORDS.contains(&keyword);
@@ -218,8 +221,10 @@ fn keyword_line(code: &str, keyword: &str) -> Line {
             || code.contains(['<', '>', '=', '!'])
             || has_member(code)
             || calls_name(code));
-    if keyword_signal(code) || colon || short {
+    if keyword_signal(code) || colon {
         Line::Code
+    } else if short {
+        Line::Weak
     } else {
         Line::Neutral
     }
@@ -406,6 +411,10 @@ pub fn code_line_problems(html: &str) -> Vec<String> {
                 Line::Prose => run = Run::default(),
                 Line::Neutral if run.lines == 0 => {}
                 Line::Neutral => run.lines += 1,
+                Line::Weak => {
+                    run.first.get_or_insert(text);
+                    run.lines += 1;
+                }
                 Line::Code => {
                     run.first.get_or_insert(text);
                     run.lines += 1;
@@ -622,6 +631,8 @@ mod tests {
             "<ul><li>p50 = 80ms</li><li>p95 = 250ms</li><li>p99 = 600ms</li></ul>",
             "<ul><li>v1.0 = MVP</li><li>v1.1 = SSO</li><li>v2.0 = API</li></ul>",
             "<ul><li>import CSV</li><li>export PDF</li><li>return policy</li></ul>",
+            "<ul><li>import data</li><li>export reports</li><li>return results</li></ul>",
+            "<ol><li>import data</li><li>export reports</li><li>return results</li><li>delete drafts</li></ol>",
             "<ul><li>with partners in APAC</li><li>with resellers in EMEA</li><li>class A shares only</li></ul>",
             // 別の親の段落は続けて数えない（段組の各段の 1 行ずつ）。
             "<div><p>const a = 1;</p></div><div><p>const b = 2;</p></div><div><p>const c = 3;</p></div>",
