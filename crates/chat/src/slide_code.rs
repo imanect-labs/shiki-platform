@@ -159,8 +159,22 @@ fn classify(line: &str) -> Line {
     {
         return Line::Code;
     }
+    // SQL の文の頭。英文の手順（`SELECT your plan`）にも使うので、列の並び・`*`・列の参照・関数・`FROM`・`;` の
+    // どれかがある行だけをコードと読む。印の無い 2 語まで（`SELECT id`）はコードかもしれない行、ほかは並びを
+    // 始めも切りもしない行。
     if SQL_HEADS.iter().any(|k| code.starts_with(k)) {
-        return Line::Code;
+        if code.contains([',', '*', '('])
+            || has_member(code)
+            || code.contains(" FROM ")
+            || code.ends_with(';')
+        {
+            return Line::Code;
+        }
+        return if code.split_whitespace().count() <= 2 {
+            Line::Weak
+        } else {
+            Line::Neutral
+        };
     }
     if SQL_TAILS.iter().any(|k| code.starts_with(k)) {
         if code.contains('=') || has_member(code) || calls_name(code) || code.ends_with(';') {
@@ -641,6 +655,8 @@ mod tests {
             vec!["const a = 1;".to_string()],
             "{around}"
         );
+        let star = "<p>SELECT *</p><p>FROM orders</p><p>WHERE total &gt; 100;</p>";
+        assert_eq!(flagged(star), vec!["SELECT *".to_string()], "{star}");
         let sql = "<p>SELECT id, name</p><p>FROM users</p><p>WHERE active = true;</p>";
         assert_eq!(flagged(sql).len(), 1, "{sql}");
         let join = "<p>SELECT u.name</p><p>FROM users u</p><p>JOIN orders o ON o.user_id = u.id</p><p>ORDER BY o.created_at DESC;</p>";
@@ -736,6 +752,8 @@ mod tests {
             "<ul><li>import data</li><li>export reports</li><li>return results</li></ul>",
             "<ul><li>import customer data;</li><li>export monthly report;</li><li>return unused licenses;</li></ul>",
             "<ul><li>import data;</li><li>export reports;</li><li>return results;</li></ul>",
+            "<ol><li>SELECT your plan</li><li>SELECT your region</li><li>SELECT your payment method</li></ol>",
+            "<ol><li>SELECT plan</li><li>SELECT region</li><li>SELECT payment</li></ol>",
             "<ul><li>status: active;</li><li>owner: sales;</li><li>region: global;</li></ul>",
             "<ul><li>plan: Pro;</li><li>seats: 50;</li><li>term: annual;</li></ul>",
             "<ul><li>revenue = price * quantity</li><li>profit = revenue - cost</li><li>margin = profit / revenue</li></ul>",
