@@ -1980,6 +1980,99 @@ test("決まった列の幅では折り返し、列の幅を中身の長さで�
   grid.forEach((w, i) => expect(Math.abs(w / sum - accent.widths[i])).toBeLessThan(0.02));
 });
 
+test("「あり」「なし」のような短い文の列の右に数値の列が続く、値の短い比較表は値を中央にそろえて値の列を等分し、長い値・桁の違う数値・文の列が数値の列の右にだけある表は従来のまま（pptx も同じ寄せ・幅）", async ({
+  page,
+}) => {
+  const compare = (price: [string, string, string], alert: [string, string, string]) =>
+    `<table><thead><tr><th>製品</th><th class="num">月額/人</th><th>残業アラート</th><th class="num">給与連携</th></tr></thead><tbody>` +
+    `<tr class="accent"><td>勤怠クラウド Pro</td><td class="num">${price[0]}</td><td>${alert[0]}</td><td class="num">5社</td></tr>` +
+    `<tr><td>A社</td><td class="num">${price[1]}</td><td>${alert[1]}</td><td class="num">—</td></tr>` +
+    `<tr><td>B社</td><td class="num">${price[2]}</td><td>${alert[2]}</td><td class="num">2社</td></tr></tbody></table>`;
+  await openDeck(page, "table-center", [
+    `<section class="layout-content"><h2>アラートと連携の数で比べる</h2>${compare(["400円", "300円", "500円"], ["あり", "なし", "—"])}</section>`,
+    // 値の長い表（7 字）は中央にそろえない。
+    `<section class="layout-content"><h2>値の長い表</h2>${compare(["400円", "300円", "500円"], ["上限の前に通知", "なし", "—"])}</section>`,
+    // 桁の違う数値の列のある表は中央にそろえない（位がずれる）。
+    `<section class="layout-content"><h2>桁の違う表</h2>${compare(["400円", "1,200円", "500円"], ["あり", "なし", "—"])}</section>`,
+    // 文の列が数値の列の右にだけある表は、間が空かないので従来のまま。
+    `<section class="layout-content"><h2>数値の後ろの文</h2><table><thead><tr><th>製品</th><th class="num">月額/人</th><th>アラート</th></tr></thead><tbody><tr><td>勤怠クラウド Pro</td><td class="num">400円</td><td>あり</td></tr><tr><td>A社</td><td class="num">300円</td><td>なし</td></tr></tbody></table></section>`,
+    // 見出しの行の無い表は、先頭の行も値として見る（先頭の行の長い値・桁の違う数値で中央にそろえない）。
+    `<section class="layout-content"><h2>見出しの無い表</h2><table><tbody><tr><td>A社</td><td>上限の前に通知</td><td class="num">1,200円</td></tr><tr><td>B社</td><td>なし</td><td class="num">300円</td></tr><tr><td>C社</td><td>あり</td><td class="num">500円</td></tr></tbody></table></section>`,
+    // 空の列は数値の列と見ない（文だけの表を中央にそろえない）。
+    `<section class="layout-content"><h2>空の列</h2><table><thead><tr><th>製品</th><th>残業アラート</th><th>備考</th></tr></thead><tbody><tr><td>勤怠クラウド Pro</td><td>あり</td><td></td></tr><tr><td>A社</td><td>なし</td><td></td></tr></tbody></table></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  const thumb = (n: number) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  /// 本文の 1 行目のセルの幅の割合と寄せ、見出しのセルの寄せ。
+  const shape = (frame: FrameLocator = canvas) =>
+    frame.locator("table").evaluate((el) => {
+      const table = el.getBoundingClientRect().width;
+      const cells = Array.from(el.querySelectorAll("tbody tr:first-child > td"));
+      return {
+        widths: cells.map((c) => c.getBoundingClientRect().width / table),
+        align: cells.map((c) => getComputedStyle(c).textAlign),
+        head: Array.from(el.querySelectorAll("thead th")).map((c) => getComputedStyle(c).textAlign),
+        center: !!el.closest("[data-tcenter]"),
+      };
+    });
+  const centerOf = () => canvas.locator("table").evaluate((el) => !!el.closest("[data-tcenter]"));
+  await expect(canvas.locator("td", { hasText: "勤怠クラウド Pro" })).toHaveCount(1, { timeout: 20_000 });
+  // 中央にそろえるかはスライドを読み込んだ後にキャンバスの地へ付く。
+  await expect.poll(centerOf).toBe(true);
+  const centered = await shape();
+  // 行の見出しは左のまま、値（本文・見出し）は中央。
+  expect(centered.align).toEqual(["left", "center", "center", "center"]);
+  expect(centered.head).toEqual(["left", "center", "center", "center"]);
+  // 値の列は等分する（途中の数値の列を 16% に細めない）。
+  for (const w of centered.widths.slice(2)) expect(Math.abs(w - centered.widths[1])).toBeLessThan(0.01);
+  // 一覧（閲覧・発表と同じ描画）でも同じ。
+  const listed = await shape(thumb(0));
+  expect(listed.center).toBe(true);
+  expect(listed.align).toEqual(centered.align);
+  for (const [i, w] of listed.widths.entries()) expect(Math.abs(w - centered.widths[i])).toBeLessThan(0.01);
+  // 値の長い表・桁の違う表・文の列が数値の列の右にだけある表は従来のまま（数値は右、文は左）。
+  for (const [n, heading] of [
+    [1, "値の長い表"],
+    [2, "桁の違う表"],
+    [3, "数値の後ろの文"],
+  ] as const) {
+    await filmstrip.nth(n).click();
+    await expect(canvas.locator("h2", { hasText: heading })).toHaveCount(1, { timeout: 20_000 });
+    await expect.poll(centerOf).toBe(false);
+    const plain = await shape();
+    expect(plain.align[1]).toBe("right");
+    expect(plain.align[2]).toBe("left");
+    expect(plain.widths[1]).toBeLessThan(plain.widths[2] - 0.05);
+  }
+  // 見出しの行の無い表・空の列のある表も中央にそろえない（文は左のまま）。
+  for (const [n, heading] of [
+    [4, "見出しの無い表"],
+    [5, "空の列"],
+  ] as const) {
+    await filmstrip.nth(n).click();
+    await expect(canvas.locator("h2", { hasText: heading })).toHaveCount(1, { timeout: 20_000 });
+    await expect.poll(centerOf).toBe(false);
+    expect((await shape()).align[1]).toBe("left");
+  }
+  // pptx: 段落の寄せ（algn）と列の幅も描画面と同じ。
+  const xmls = await exportSlideXmls(page);
+  const alignOf = (xml: string, text: string) => {
+    const at = xml.indexOf(`<a:t>${text}</a:t>`);
+    expect(at, text).toBeGreaterThan(0);
+    const para = xml.slice(xml.lastIndexOf("<a:p>", at), at);
+    return /<a:pPr\b[^>]*\balgn="(\w+)"/.exec(para)?.[1] ?? "l";
+  };
+  expect(alignOf(xmls[0], "勤怠クラウド Pro")).toBe("l");
+  for (const text of ["400円", "あり", "5社", "給与連携"]) expect(alignOf(xmls[0], text)).toBe("ctr");
+  expect(alignOf(xmls[1], "上限の前に通知")).toBe("l");
+  expect(alignOf(xmls[1], "400円")).toBe("r");
+  const grid = Array.from(xmls[0].matchAll(/<a:gridCol w="(\d+)"/g)).map((m) => Number(m[1]));
+  expect(grid).toHaveLength(4);
+  const sum = grid.reduce((a, b) => a + b, 0);
+  grid.forEach((w, i) => expect(Math.abs(w / sum - centered.widths[i])).toBeLessThan(0.02));
+});
+
 test("2〜4 行の横棒は、本文の最後か結論の帯の前なら残りの高さへ行を広げて棒を太く・値を大きくし、1 行・5 行以上・2 つ並べた横棒や後ろに本文が続く横棒は従来のまま", async ({
   page,
 }) => {

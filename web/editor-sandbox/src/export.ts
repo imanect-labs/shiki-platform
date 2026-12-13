@@ -24,7 +24,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { colsChartFit, hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
+import { colsChartFit, hbarFit, slideFit, statFit, tableCenter, tableNarrow } from "../../src/lib/slides/fit";
 
 const PX_PER_IN = 96;
 
@@ -1121,6 +1121,9 @@ export async function exportPptx(
       const narrow = tableNarrow(html).join(" ");
       if (narrow) stage.setAttribute("data-tnarrow", narrow);
       else stage.removeAttribute("data-tnarrow");
+      // 値の短い比較表の値を中央にそろえる（閲覧・発表と同じ見積もり）。
+      if (tableCenter(html)) stage.setAttribute("data-tcenter", "");
+      else stage.removeAttribute("data-tcenter");
       // 横棒の値を棒の端に置くため、棒の右に取っておく幅（閲覧・発表と同じ見積もり）。
       const hval = hbarFit(html);
       if (hval) stage.setAttribute("data-hval", String(hval));

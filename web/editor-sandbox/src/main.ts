@@ -28,7 +28,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { colsChartFit, hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
+import { colsChartFit, hbarFit, slideFit, statFit, tableCenter, tableNarrow } from "../../src/lib/slides/fit";
 import { IMAGE_SLOT_CLASS, INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import {
   type ChartData,
@@ -492,6 +492,8 @@ function boot() {
     const stat = currentId ? String(statFit(html)) : "0";
     // 文の短い表の列を狭める列の番号も同じく付ける。
     const narrow = currentId ? tableNarrow(html).join(" ") : "";
+    // 値の短い比較表の値を中央にそろえるかも同じく付ける。
+    const center = currentId ? tableCenter(html) : false;
     // 横棒の値を棒の端に置くため、棒の右に取っておく幅も同じく付ける。
     const hval = currentId ? String(hbarFit(html)) : "0";
     // 段組の中のグラフを下端に収まる高さに低くする値も同じく付ける。
@@ -500,6 +502,7 @@ function boot() {
       (el.getAttribute("data-fit") ?? "0") === fit &&
       (el.getAttribute("data-stat") ?? "0") === stat &&
       (el.getAttribute("data-tnarrow") ?? "") === narrow &&
+      el.hasAttribute("data-tcenter") === center &&
       (el.getAttribute("data-hval") ?? "0") === hval &&
       (el.getAttribute("data-cchart") ?? "0") === cchart
     )
@@ -510,6 +513,8 @@ function boot() {
     else el.setAttribute("data-stat", stat);
     if (narrow) el.setAttribute("data-tnarrow", narrow);
     else el.removeAttribute("data-tnarrow");
+    if (center) el.setAttribute("data-tcenter", "");
+    else el.removeAttribute("data-tcenter");
     if (hval === "0") el.removeAttribute("data-hval");
     else el.setAttribute("data-hval", hval);
     if (cchart === "0") el.removeAttribute("data-cchart");

@@ -539,7 +539,7 @@ export const TABLE_ACCENT_EDGE = 12;
 /// 表の列の幅（px・セルの左右の余白を除く）。design.ts の表の列の幅（先頭の列 26%・項目と金額だけの表の項目 68%・
 /// 文の列が混ざる表の途中の数値の列 16% とそのときの先頭の列 20%、残りは等分）と、セルの左右の余白（16px。表の両端の外側は 0、
 /// 強調の行のある表では TABLE_ACCENT_EDGE。2 列目以降の数値の列の直後の文の列は、左を 32px 空ける）に合わせる。
-function tableWidths(first: Element[], rows: Element[][]): number[] {
+function tableWidths(first: Element[], rows: Element[][], centered = false): number[] {
   const n = first.length;
   const isNum = (cell: Element | undefined) => cell?.classList.contains("num") ?? false;
   const pct: (number | null)[] = Array.from({ length: n }, () => null);
@@ -548,6 +548,8 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
     for (let i = 1; i < n - 1; i++) if (isNum(first[i])) pct[i] = 0.16;
     if (pct.slice(1).some((x) => x !== null)) pct[0] = 0.2;
   }
+  // 値を中央にそろえる表（centeredTable）は、値の列を等分する（途中の数値の列の 16% を外す。行の見出しの列はそのまま）。
+  if (centered) for (let i = 1; i < n; i++) pct[i] = null;
   const fixed = pct.reduce<number>((a, b) => a + (b ?? 0), 0);
   const free = pct.filter((x) => x === null).length;
   const rest = free ? Math.max(0, 1 - fixed) / free : 0;
@@ -657,6 +659,49 @@ function contentColumns(rows: Element[][], px: number): boolean {
   );
 }
 
+/// 表の値（2 列目から）のセルで、値を中央にそろえてよい短さ（字の数）。文の値は「あり」「対応済み」のような印の長さまで、
+/// 数値は単位を含めて 6 字まで。
+const CENTER_TEXT_MAX = 4;
+const CENTER_NUM_MAX = 6;
+
+/// 値を中央にそろえて値の列を等分する表か（design.ts の data-tcenter）。「あり」「なし」のような短い文の列の右に数値の列が
+/// 続く比較表では、左寄せの文と右寄せの数値の間が 500px ほど空き、表の右端の数値が行から離れて見えた。値のセルがどれも
+/// 短い（文は CENTER_TEXT_MAX 字・数値は CENTER_NUM_MAX 字まで・改行なし）、本文の行が 2 行以上の表に限る（「初年度に集中」の
+/// ような文の列は、文の列に幅を回す従来の列の幅のまま）。数値の列は、数字を含むセルの数字の並び（数字を 0 に置き換えた形）が
+/// そろい、全角の数字の無い列に限る（桁の違う数値を中央にそろえると位がずれる）。見出しの行は thead か th だけの先頭の行で、
+/// それが無い表は先頭の行も値として見る。行や列をまたぐセル・合計の行（tfoot）のある表は rows に来ない（tableRows）。
+/// 表・行に寄せを書いた表は、書いた寄せを残すため当てない。
+function centeredTable(table: Element, rows: Element[][]): boolean {
+  const n = rows[0]?.length ?? 0;
+  if (n < 3) return false;
+  const inlineAlign = (el: Element) => /text-align/i.test(el.getAttribute("style") ?? "");
+  if ([table, ...Array.from(table.querySelectorAll("thead, tbody, tr"))].some(inlineAlign)) return false;
+  const headed = table.children[0]?.tagName === "THEAD" || rows[0].every((c) => c.tagName === "TH");
+  const body = headed ? rows.slice(1) : rows;
+  if (body.length < 2) return false;
+  const text = (cell: Element) => (inlineText(cell) ?? "").trim();
+  const isNumCell = (cell: Element) => cell.classList.contains("num");
+  // 数値の列: 見出しに num があるか、空でない値がすべて num で、num の値が 1 つ以上ある列（空の列は数値の列にしない）。
+  const isNum = (c: number) =>
+    (headed && isNumCell(rows[0][c])) ||
+    (body.some((r) => text(r[c]) && isNumCell(r[c])) && body.every((r) => !text(r[c]) || isNumCell(r[c])));
+  const kinds = rows[0].map((_, c) => c > 0 && isNum(c));
+  // 文の値の列の右に数値の列がある表に限る（数値の列の右に文の列が続くだけなら、間は 32px で空かない）。
+  const textThenNum = kinds.some((num, c) => c > 0 && !num && kinds.slice(c + 1).some(Boolean));
+  if (!textThenNum) return false;
+  for (let c = 1; c < n; c++) {
+    const cells = body.map((r) => text(r[c]));
+    const max = kinds[c] ? CENTER_NUM_MAX : CENTER_TEXT_MAX;
+    if (cells.some((t) => t.includes("\n") || [...t].length > max)) return false;
+    if (kinds[c]) {
+      const numbers = cells.filter((t) => /[0-9０-９]/.test(t));
+      if (numbers.some((t) => /[０-９]/.test(t))) return false;
+      if (new Set(numbers.map((t) => t.replace(/[0-9]/g, "0"))).size > 1) return false;
+    }
+  }
+  return true;
+}
+
 /// 表の列の決め方（data-tnarrow に並べる値）。文の短い列を狭める表はその列の番号（1 始まり）、列の幅を中身に合わせるだけの
 /// 表は [0]（どの列も折り返しを止めない）、決まった列の幅のままの表は []。px は表を描く字の大きさ（中身に合わせるかを決める）。
 function tableColumns(table: Element, px: number): number[] {
@@ -683,6 +728,26 @@ export function tableNarrow(html: string, doc: Document | undefined = globalThis
 /// 描画面の地に付ける属性（`data-tnarrow="2 3"`・中身に合わせるだけなら `data-tnarrow="0"`）。決まった列の幅のままなら付けない。
 export function narrowAttr(cols: number[]): string {
   return cols.length ? ` data-tnarrow="${cols.join(" ")}"` : "";
+}
+
+/// スライドの HTML から、表の値を中央にそろえて値の列を等分するか（centeredTable）を決める。tableNarrow と同じく、本文スライドに
+/// 表が 1 つだけ、本文の幅いっぱいに置いたときに限り、列の幅を中身に合わせる表（tableNarrow が列を返す表）は除く。
+export function tableCenter(html: string, doc: Document | undefined = globalThis.document): boolean {
+  if (!doc) return false;
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  const sections = Array.from(tpl.content.children).filter((c) => c.tagName === "SECTION");
+  if (sections.length !== 1 || !sections[0].classList.contains("layout-content")) return false;
+  const tables = sections[0].querySelectorAll("table");
+  if (tables.length !== 1 || tables[0].parentElement !== sections[0]) return false;
+  const rows = tableRows(tables[0], true);
+  if (!rows || !centeredTable(tables[0], rows)) return false;
+  return tableColumns(tables[0], TABLE_FONT[slideFit(html, doc)]).length === 0;
+}
+
+/// 描画面の地に付ける属性（`data-tcenter`）。値を中央にそろえない表なら付けない。
+export function centerAttr(on: boolean): string {
+  return on ? " data-tcenter" : "";
 }
 
 /// 本文スライドの、本文の最後か結論の帯の前に置いた短い表（本文の行が 6 行まで）の字を大きくしてよいか。
@@ -715,10 +780,13 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   if (n < 2 || spans[0].some((x) => x !== 1) || spans.some((r) => r.reduce((a, b) => a + b, 0) !== n)) return 0;
   // 文の短い列を狭めた表・列の幅を中身に合わせた表（tableNarrow と同じ判定）は、字の大きさの段ごとに列の幅が変わる。
   // 中身に合わせるかもその段の字の大きさで決まる。
-  const fixed = tableWidths(rows[0], rows);
+  // 値を中央にそろえる表（tableCenter と同じ判定）は、中身に合わせない段で値の列を等分する。
+  const plainRows = tableRows(table, true);
+  const centered = Boolean(plainRows && centeredTable(table, plainRows));
+  const even = tableWidths(rows[0], rows, centered);
   const widthsAt = (px: number) => {
     const cols = tableColumns(table, px);
-    return cols.length ? narrowWidths(rows, cols.filter((c) => c > 0).map((c) => c - 1), px) : fixed;
+    return cols.length ? narrowWidths(rows, cols.filter((c) => c > 0).map((c) => c - 1), px) : even;
   };
   if (TABLE_FONT.some((px) => widthsAt(px).some((w) => w <= 0))) return 0;
   /// 行 i の c 番目のセルの文の幅。またいだ列の幅と、その間のセルの左右の余白（16px×2）を足す。
