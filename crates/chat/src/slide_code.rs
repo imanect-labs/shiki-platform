@@ -198,10 +198,7 @@ fn classify(line: &str) -> Line {
     if code.ends_with(')') && is_call(code) {
         return Line::Code;
     }
-    if is_assignment(code) {
-        return Line::Code;
-    }
-    Line::Prose
+    assignment(code).unwrap_or(Line::Prose)
 }
 
 /// キーワードで始まる行。コードの印があればコード、2 語まで（`import time`）ならコードかもしれない行。印の無い長い行
@@ -321,9 +318,45 @@ fn is_call(code: &str) -> bool {
         || args.contains(['.', '(', '"', '\'', '=', '_', ','])
 }
 
-/// 代入の行か（`res.ok = true`・`cap = 30_000`・`total += int(row[1])`）。左辺がコードの名前 1 つで
-/// （`ARPU = 売上 / 人数`・`v1.0 = MVP` は読まない）、右辺が数で始まるなら単位の付かない数
-/// （`p95 = 250ms` は読まない）。
+/// 代入の行の種類（代入でなければ None）。左辺がコードの名前 1 つで（`ARPU = 売上 / 人数`・`v1.0 = MVP` は
+/// 読まない）、右辺が数で始まるなら単位の付かない数（`p95 = 250ms` は読まない）。小文字の数式の箇条
+/// （`revenue = price * quantity`・`delay = 0.2`）と見分けられないので、コードに固有の書き方（`res.ok = true`・
+/// `cap = 30_000`・`total += int(row[1])`・`x = base * 2 ** n`）がある代入だけをコードの行にし、ほかはコードかも
+/// しれない行にする。
+fn assignment(code: &str) -> Option<Line> {
+    if !is_assignment(code) {
+        return None;
+    }
+    let (at, op) = [" = ", " += ", " -= ", " *= ", " /= "]
+        .into_iter()
+        .filter_map(|op| code.find(op).map(|at| (at, op)))
+        .min()?;
+    let lhs = code[..at].trim();
+    let rhs = code[at + op.len()..].trim();
+    let snake = |t: &str| {
+        t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|w| w.trim_matches('_').contains('_'))
+    };
+    let literal = matches!(
+        rhs.trim_end_matches(';'),
+        "true" | "false" | "null" | "None" | "True" | "False" | "undefined" | "nil"
+    );
+    let strong = op != " = "
+        || lhs.contains('.')
+        || snake(lhs)
+        || snake(rhs)
+        || literal
+        || calls_name(rhs)
+        || has_member(rhs)
+        || rhs.contains(['[', '{', '"', '\'', '`'])
+        || ["**", "==", "!=", "=>", "&&", "||", "await ", "new "]
+            .iter()
+            .any(|t| rhs.contains(t))
+        || rhs.ends_with(';');
+    Some(if strong { Line::Code } else { Line::Weak })
+}
+
+/// 代入の行か。左辺がコードの名前 1 つで、右辺が数で始まるなら単位の付かない数。
 fn is_assignment(code: &str) -> bool {
     let Some((at, op)) = [" = ", " += ", " -= ", " *= ", " /= "]
         .into_iter()
@@ -538,7 +571,7 @@ mod tests {
     fn rejects_list_items_python_sql_shell_and_japanese_comments() {
         let li = "<ul><li>def retry(send):</li><li>    for i in range(5):</li><li>        res = send()</li><li>        if res.ok: return res</li></ul>";
         assert_eq!(flagged(li), vec!["def retry(send):".to_string()], "{li}");
-        let py = "<p>import time</p><p>delay = 0.2</p><p>time.sleep(delay)</p>";
+        let py = "<p>import time</p><p>delay = base * 2 ** n</p><p>time.sleep(delay)</p>";
         assert_eq!(flagged(py), vec!["import time".to_string()]);
         let ja = r#"<p>const cap = 30_000; // 上限 30 秒</p><p>const base = 200; // 基準</p><p>throw new Error("再試行の上限");</p>"#;
         assert_eq!(flagged(ja).len(), 1, "{ja}");
@@ -551,7 +584,7 @@ mod tests {
         assert_eq!(flagged(join), vec!["SELECT u.name".to_string()], "{join}");
         let calls = "<p>res = await fetch(url)</p><p>data = res.json()</p><p>return data.items</p>";
         assert_eq!(flagged(calls).len(), 1, "{calls}");
-        let hash = "<p>import time</p><p>delay = 0.2  # 待機秒</p><p>time.sleep(delay)  # 待つ</p>";
+        let hash = "<p>import time</p><p>delay = min(cap, base)  # 待機秒</p><p>time.sleep(delay)  # 待つ</p>";
         assert_eq!(flagged(hash), vec!["import time".to_string()], "{hash}");
         let chain = r#"<p>const { data } = await supabase</p><p>.from("users")</p><p>.select("*")</p><p>.eq("active", true);</p>"#;
         assert_eq!(flagged(chain).len(), 1, "{chain}");
@@ -632,6 +665,8 @@ mod tests {
             "<ul><li>v1.0 = MVP</li><li>v1.1 = SSO</li><li>v2.0 = API</li></ul>",
             "<ul><li>import CSV</li><li>export PDF</li><li>return policy</li></ul>",
             "<ul><li>import data</li><li>export reports</li><li>return results</li></ul>",
+            "<ul><li>revenue = price * quantity</li><li>profit = revenue - cost</li><li>margin = profit / revenue</li></ul>",
+            "<p>price = 1200</p><p>quantity = 30</p><p>revenue = price * quantity</p>",
             "<ol><li>import data</li><li>export reports</li><li>return results</li><li>delete drafts</li></ol>",
             "<ul><li>with partners in APAC</li><li>with resellers in EMEA</li><li>class A shares only</li></ul>",
             // 別の親の段落は続けて数えない（段組の各段の 1 行ずつ）。
