@@ -243,6 +243,7 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
     '<section class="layout-content"><h2>論点</h2><div class="cols"><div><h3>章立て</h3><ol class="agenda"><li><span class="agenda-num">01</span>現状</li></ol></div><div><h3>要点</h3><p>説明</p></div></div></section>',
     `<section class="layout-content"><h2>進め方</h2><p class="lead">${mid}</p>${steps(3, long.slice(0, 70))}<p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p></div><div><h3>論点B</h3><p>${long}</p></div></div><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>進め方</h2><p class="lead">${mid}</p>${steps(3, long.slice(0, 50))}<p class="takeaway">結論の帯</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -274,6 +275,10 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   expect(band.top).toBeGreaterThan(withBand.bottom);
   expect(band.bottom).toBeGreaterThan(560);
   expect(band.bottom).toBeLessThanOrEqual(720 - 72);
+  // 段の文が短く、帯まで下端に収まるなら、字は帯の続かない箱（上の 1 枚）と同じ大きさにする（一段上げるだけだと、
+  // 帯の上まで伸ばした箱の下の 3 分の 1 が空いた）。
+  expect(parseFloat((await box(".step h3")).size)).toBe(28);
+  expect(parseFloat((await box(".step p:not(.step-num)")).size)).toBe(20);
   // 見出しで始まる 2 段だけの本文も、淡い地の箱にする。文が短いときは中身の高さにし、伸ばさない
   // （340px では 1 行の文の下に箱の 6 割が、240px でも 2 行の文の下に 4 割が空いた）。文の下は箱の余白（28px）だけ。
   // 残りは箱の下に空け、箱を下へ寄せない（退行の確認）。
@@ -378,6 +383,17 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   await expect(canvas.locator(".lead")).toHaveText(long, { timeout: 20_000 });
   expect((await box(".cols > div")).bg).not.toBe("rgba(0, 0, 0, 0)");
   expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72);
+  // 帯の続かない箱と同じ字では帯が下端を越えるが、一段上げるだけなら収まる手順は、一段上げるだけに留める。
+  await filmstrip.nth(17).click();
+  await expect(canvas.locator(".step")).toHaveCount(3, { timeout: 20_000 });
+  await expect.poll(async () => (await box(".step h3")).size, { timeout: 20_000 }).toBe("24px");
+  expect(parseFloat((await box(".step p:not(.step-num)")).size)).toBe(18);
+  const midStep = await box(".step");
+  expect(midStep.bg).not.toBe("rgba(0, 0, 0, 0)");
+  // 箱は帯の上まで伸び、帯は下端の近くに来る。
+  expect((await box(".takeaway")).top).toBeGreaterThan(midStep.bottom);
+  expect((await box(".takeaway")).bottom).toBeGreaterThan(560);
+  expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72);
   // pptx でも、手順の箱は角の丸い塗りの図形として写る（番号の丸に加えて、段の数だけ増える）。
   const xmls = await exportSlideXmls(page);
   const [four, boxed, , colsBoxed, colsPlain] = xmls;
@@ -402,6 +418,13 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   expect(sizeOf(xmls[7], "章1")).toBeGreaterThan(sizeOf(four, "現状と課題"));
   // 文の短い段の箱は、pptx でも本文が箱にしない段より大きい字で写る。
   expect(sizeOf(colsBoxed, "説明")).toBeGreaterThan(sizeOf(colsPlain, "説明"));
+  // 帯が続く手順の字の段も pptx に写る（帯の続かない箱と同じ字・一段上げるだけの字・既定の字の順に小さい）。
+  const stepText = (xml: string) => sizeOf(xml, "段階1");
+  expect(stepText(xmls[2])).toBe(stepText(boxed));
+  expect(sizeOf(xmls[2], "説明")).toBe(sizeOf(boxed, "説明"));
+  expect(sizeOf(xmls[2], "説明")).toBeLessThan(stepText(xmls[2]));
+  expect(stepText(xmls[2])).toBeGreaterThan(stepText(xmls[17]));
+  expect(stepText(xmls[17])).toBeGreaterThan(stepText(xmls[15]));
 });
 
 test("縦に並べた手順だけ（結論の帯が続いてもよい）の本文は、段を残りの高さに均等に並べて字を大きくし、長い文は従来のまま", async ({

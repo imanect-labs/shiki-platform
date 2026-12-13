@@ -12,7 +12,8 @@ import { keptRuns } from "./nobr";
 // 描画面どうしでは同じ段になるが、入っている書体の違う端末どうしでは段が変わりうる。
 
 /// 大きくする段（0 = 従来の大きさ）。描画面の地（slideCss の root）に data-fit として付ける。
-export type SlideFit = 0 | 1 | 2;
+/// 3 段は結論の帯が続く横並びの手順だけが使う（contentRowStepsFit）。
+export type SlideFit = 0 | 1 | 2 | 3;
 
 /// 段ごとの字の大きさ（px）。0 段は従来の CSS の値と同じ。
 const SPLIT_BODY = [18, 22, 26] as const;
@@ -27,11 +28,17 @@ const QUOTE_BY = [16, 18, 20] as const;
 const COLS_BODY = [18, 18, 20] as const;
 const COLS_BODY_NARROW = [16, 16, 18] as const;
 const COLS_H3 = [22, 22, 24] as const;
-/// 結論の帯が続く横並びの手順を箱にしたときの見出し・文の大きさ（1 段は既定のまま、2 段で一段上げる）。
-const ROW_STEP_TITLE = [22, 22, 24] as const;
-const ROW_STEP_TEXT = [16, 16, 18] as const;
+/// 結論の帯が続く横並びの手順を箱にしたときの見出し・文の大きさ（1 段は既定のまま、2 段で一段上げ、3 段は帯の続かない
+/// 箱の手順（design.ts の stepsRow）と同じ大きさにする。箱は帯の上まで伸ばすので、文が 1〜2 行の段は 2 段の字だと
+/// 箱の下の 3 分の 1 が空いた）。
+const ROW_STEP_TITLE = [22, 22, 24, 28] as const;
+const ROW_STEP_TEXT = [16, 16, 18, 20] as const;
 /// 本文の最後か結論の帯の前に置いた短い表（本文の行が 6 行まで）の字の大きさ。0 段は既定（design.ts の table）の 16px。
 const TABLE_FONT = [16, 18, 20] as const;
+/// 段ごとの表の字の大きさ。3 段（横並びの手順だけが使う）は表の字を上げない。
+function tableFont(fit: SlideFit): number {
+  return fit === 3 ? TABLE_FONT[0] : TABLE_FONT[fit];
+}
 /// 本文が箇条 1 つだけ（後ろに結論の帯 1 つまで）の本文スライドの、箇条の字の大きさ。0 段は既定（18px）。
 /// 2〜3 項目の短い箇条が 18px のまま上に寄り、スライドの下半分が空いていた。2 段は 3 項目までで、結論の帯が続かないときに
 /// 限る（4〜5 項目を大きくすると詰まった重い面になり、帯の 18px の太字より箇条が大きいと結論が弱く見える）。
@@ -242,8 +249,8 @@ function limit(footnotes: Element[], widthPx: number): number {
   return Math.min(AVAILABLE - SLACK, above);
 }
 
-/// 3 段の候補のうち、上限に収まる最大の段。
-function largest(max: number, height: (level: SlideFit) => number | null): SlideFit {
+/// 0〜2 段の候補のうち、上限に収まる最大の段（3 段は横並びの手順だけが contentRowStepsFit で決める）。
+function largest(max: number, height: (level: 1 | 2) => number | null): SlideFit {
   const fits = (h: number | null) => h !== null && h <= max;
   if (fits(height(2))) return 2;
   if (fits(height(1))) return 1;
@@ -457,8 +464,8 @@ function stepsAtEnd(kids: Element[], next: number, className: string): { steps: 
   return { steps, band: band ?? null };
 }
 
-/// 本文スライドの、横並びの手順の後に結論の帯が続くとき、手順を淡い地の箱にしてよいか（2 = 箱にして字を少し大きくする、
-/// 1 = 箱にするだけで字は既定のまま）。箱の余白で文の幅が狭まるので、帯まで含めて下端に収まると見積もれたときだけにする。
+/// 本文スライドの、横並びの手順の後に結論の帯が続くとき、手順を淡い地の箱にしてよいか（3 = 箱にして字を帯の続かない
+/// 箱と同じ大きさにする、2 = 箱にして字を少し大きくする、1 = 箱にするだけで字は既定のまま）。箱の余白で文の幅が狭まるので、帯まで含めて下端に収まると見積もれたときだけにする。
 /// 手順は 2〜4 段。（帯の無い横並びの手順は、見積もらずに箱にする。）
 function contentRowStepsFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
   const end = stepsAtEnd(kids, head.next, "steps row");
@@ -480,6 +487,7 @@ function contentRowStepsFit(section: Element, kids: Element[], head: { h: number
   if (band === null) return 0;
   // 箱の上下の余白 32・28 と罫 1×2、番号 56 と番号の下 16、見出しの下 10。
   const fits = (h: number | null) => h !== null && head.h + h + 144 + band <= contentLimit(section);
+  if (fits(tallest(ROW_STEP_TITLE[3], ROW_STEP_TEXT[3]))) return 3;
   if (fits(tallest(ROW_STEP_TITLE[2], ROW_STEP_TEXT[2]))) return 2;
   return fits(tallest(ROW_STEP_TITLE[1], ROW_STEP_TEXT[1])) ? 1 : 0;
 }
@@ -722,7 +730,7 @@ export function tableNarrow(html: string, doc: Document | undefined = globalThis
   if (sections.length !== 1 || !sections[0].classList.contains("layout-content")) return [];
   const tables = sections[0].querySelectorAll("table");
   if (tables.length !== 1 || tables[0].parentElement !== sections[0]) return [];
-  return tableColumns(tables[0], TABLE_FONT[slideFit(html, doc)]);
+  return tableColumns(tables[0], tableFont(slideFit(html, doc)));
 }
 
 /// 描画面の地に付ける属性（`data-tnarrow="2 3"`・中身に合わせるだけなら `data-tnarrow="0"`）。決まった列の幅のままなら付けない。
@@ -742,7 +750,7 @@ export function tableCenter(html: string, doc: Document | undefined = globalThis
   if (tables.length !== 1 || tables[0].parentElement !== sections[0]) return false;
   const rows = tableRows(tables[0], true);
   if (!rows || !centeredTable(tables[0], rows)) return false;
-  return tableColumns(tables[0], TABLE_FONT[slideFit(html, doc)]).length === 0;
+  return tableColumns(tables[0], tableFont(slideFit(html, doc))).length === 0;
 }
 
 /// 描画面の地に付ける属性（`data-tcenter`）。値を中央にそろえない表なら付けない。
@@ -803,7 +811,7 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   // 見出しの行は上の余白 0・下 12 と太い下罫 3、本文の行は上下の余白 12×2 と下罫 1（5 行以上の表は余白を 8×2 に詰める）。
   // 太字の行もあるので、すべて太字で見積もる。
   const rowPad = bodyRows.length >= 5 ? 17 : 25;
-  const height = (level: SlideFit): number => {
+  const height = (level: 0 | 1 | 2): number => {
     const px = TABLE_FONT[level];
     const cellWidths = cellWidthsAt(widthsAt(px));
     let h = 0;
