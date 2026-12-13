@@ -32,9 +32,8 @@ const H3_TOP: f64 = 24.0;
 const CODE_LINE: f64 = 15.0 * 1.6;
 const CODE_PAD: f64 = 32.0;
 const CODE_GAP: f64 = 16.0;
-const CODE_WIDTH: f64 = WIDTH - 40.0;
-/// 等幅の欧字の幅（em）。書体による差を見込んで少し広めに取る。
-const MONO_EM: f64 = 0.62;
+/// コードの行の幅（px・本文の幅から左右の内側の余白を除く）。
+const CODE_WIDTH: usize = 1280 - 192 - 40;
 /// 結論の帯（p.takeaway・18px 太字・行の高さ 1.6）の上下の余白と、1 行の幅。
 const BAND_LINE: f64 = 18.0 * 1.6;
 const BAND_PAD: f64 = 36.0;
@@ -169,22 +168,22 @@ fn plain_text(html: &str, keep_newlines: bool) -> String {
 fn text_em(text: &str, ascii: f64) -> f64 {
     text.chars()
         .map(|c| match c {
-            '\t' => 8.0 * ascii,
             c if c.is_ascii() => ascii,
             _ => 1.0,
         })
         .sum()
 }
 
-/// 等幅の行の幅（em の 100 分の 1）。`text_em(line, MONO_EM)` と同じ尺度を整数で数える（編集の前後を比べる）。
+/// 等幅の行の幅（em の 100 分の 1）。欧字は書体による差を見込んで少し広めに 0.62em、和文・全角は 1em。タブは次のタブ位置
+/// （欧字 8 字ごと。pre は tab-size を変えていない）まで進む。検出にも編集の前後の比べにも使う。
 fn mono_width(line: &str) -> usize {
-    line.chars()
-        .map(|c| match c {
-            '\t' => 8 * 62,
-            c if c.is_ascii() => 62,
-            _ => 100,
-        })
-        .sum()
+    const ASCII: usize = 62;
+    const TAB_STOP: usize = 8 * ASCII;
+    line.chars().fold(0, |at, c| match c {
+        '\t' => (at / TAB_STOP + 1) * TAB_STOP,
+        c if c.is_ascii() => at + ASCII,
+        _ => at + 100,
+    })
 }
 
 /// 幅 `width` px・字の大きさ `px` で折り返したときの行の数（1 行以上）。改行（`<br>`）で分けた行ごとに数える。
@@ -283,12 +282,10 @@ pub(crate) fn pre_problems(html: &str) -> Vec<PreProblem> {
         .filter(|c| c.name == "pre")
         .map(|c| code_lines(c.inner))
         .collect();
-    let widest = pres
-        .iter()
-        .flatten()
-        .max_by(|a, b| text_em(a, MONO_EM).total_cmp(&text_em(b, MONO_EM)));
+    let widest = pres.iter().flatten().max_by_key(|line| mono_width(line));
     if let Some(line) = widest {
-        if text_em(line, MONO_EM) * 15.0 > CODE_WIDTH {
+        // 15px の字で、幅（em の 100 分の 1）× 15 ÷ 100 が px。
+        if mono_width(line) * 15 > CODE_WIDTH * 100 {
             problems.push(PreProblem::Wide {
                 first: first.clone(),
                 chars: line.trim_end().chars().count(),
@@ -296,12 +293,12 @@ pub(crate) fn pre_problems(html: &str) -> Vec<PreProblem> {
             });
         }
     }
-    if problems.is_empty() {
-        if let Some(fit) = fit_lines(&children) {
-            let lines: usize = pres.iter().map(Vec::len).sum();
-            if lines > fit {
-                problems.push(PreProblem::Tall { first, lines, fit });
-            }
+    // 高さは、ほかの問題があっても測る（幅の問題が元からあるスライドで、行を足して下端で切れる編集を通さない）。
+    // 後ろに見積もれない部品のあるスライドは fit_lines が None を返す。
+    if let Some(fit) = fit_lines(&children) {
+        let lines: usize = pres.iter().map(Vec::len).sum();
+        if lines > fit {
+            problems.push(PreProblem::Tall { first, lines, fit });
         }
     }
     problems
@@ -798,6 +795,51 @@ mod tests {
         assert!(edit("a".repeat(115)).is_empty());
         // 字の数は減っても、全角にして幅が増えたら差し戻す。
         assert_eq!(edit("あ".repeat(80)).len(), 1);
+    }
+
+    #[test]
+    fn tabs_advance_to_the_next_tab_stop() {
+        // タブは次の 8 字ごとの位置まで進む（描いて測ると、`1234567\t` を 12 回と `x` の行は欧字 97 字分）。
+        assert_eq!(mono_width("1234567\t"), 8 * 62);
+        assert_eq!(mono_width("\t\t"), 16 * 62);
+        assert_eq!(mono_width("あ\tx"), 9 * 62);
+        let tabs = slide(&format!(
+            "<h2>例</h2><pre><code>{}x</code></pre>",
+            "1234567\t".repeat(12)
+        ));
+        assert!(pre_problems(&tabs).is_empty(), "{:?}", pre_problems(&tabs));
+    }
+
+    #[test]
+    fn measures_height_even_with_a_wide_line() {
+        // 幅の問題があっても高さは測る（元から幅の問題があるスライドに行を足す編集を、高さで差し戻す）。
+        let wide = "a".repeat(120);
+        let code_of = |n: usize| {
+            let mut lines = vec!["const x = 1;".to_string(), wide.clone()];
+            lines.extend((0..n).map(|i| format!("const v{i} = {i};")));
+            slide(&format!(
+                "<h2>例</h2><pre><code>{}</code></pre>",
+                lines.join("\n")
+            ))
+        };
+        let deck =
+            serde_json::json!({ "slides": [{ "id": "s1", "html": code_of(1) }] }).to_string();
+        let replace_s1: HashMap<String, String> =
+            HashMap::from([("ops の 1 番目".to_string(), "s1".to_string())]);
+        let edit = |n| {
+            let html = code_of(n);
+            new_pre_problems(
+                pre_problems_of([("ops の 1 番目".to_string(), html.as_str())]),
+                &replace_s1,
+                &deck,
+            )
+        };
+        assert!(edit(1).is_empty());
+        let added = edit(100);
+        assert!(
+            matches!(added.as_slice(), [(_, PreProblem::Tall { lines: 102, .. })]),
+            "{added:?}"
+        );
     }
 
     #[test]
