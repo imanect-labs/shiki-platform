@@ -22,10 +22,12 @@ const TITLE_GAP: f64 = 32.0;
 /// 導入文（p.lead・18px・行の高さ 1.8）と、上の −12px・下の 32px を合わせた間。
 const BODY_LINE: f64 = 18.0 * 1.8;
 const LEAD_GAP: f64 = 20.0;
-/// 素の段落（18px）の下の間と、小見出し（h3・22px 太字・行の高さ 1.45）の上下の間。
+/// 素の段落（18px）の下の間と、小見出し（h3・22px 太字・行の高さ 1.45）の下の間。小見出しの上の間は、
+/// 段落・箇条の直後だけ付く。
 const P_GAP: f64 = 16.0;
 const H3_LINE: f64 = 22.0 * 1.45;
-const H3_GAP: f64 = 32.0;
+const H3_GAP: f64 = 8.0;
+const H3_TOP: f64 = 24.0;
 /// コード（15px・行の高さ 1.6）の上下の内側の余白 16×2 と下の間 16px。左右の内側の余白は 20×2。
 const CODE_LINE: f64 = 15.0 * 1.6;
 const CODE_PAD: f64 = 32.0;
@@ -119,8 +121,9 @@ fn section_children(html: &str) -> Option<(String, Vec<Child<'_>>)> {
     Some((section_class, children))
 }
 
-/// タグを除き、文字参照を 1 字に読んだ文字（改行と字下げは残す）。
-fn plain_text(html: &str) -> String {
+/// タグを除き、文字参照を 1 字に読んだ文字。`<br>` は改行にする。ソースの改行は、コード（`pre`）では残し、
+/// ほかの文では空白にする（描画で空白に畳まれる）。
+fn plain_text(html: &str, keep_newlines: bool) -> String {
     let mut out = String::new();
     let mut in_tag = false;
     let mut chars = html.chars().peekable();
@@ -155,6 +158,7 @@ fn plain_text(html: &str) -> String {
                     _ => out.push('&'),
                 }
             }
+            '\n' | '\r' if !keep_newlines => out.push(' '),
             _ => out.push(c),
         }
     }
@@ -172,6 +176,17 @@ fn text_em(text: &str, ascii: f64) -> f64 {
         .sum()
 }
 
+/// 等幅の行の幅（em の 100 分の 1）。`text_em(line, MONO_EM)` と同じ尺度を整数で数える（編集の前後を比べる）。
+fn mono_width(line: &str) -> usize {
+    line.chars()
+        .map(|c| match c {
+            '\t' => 8 * 62,
+            c if c.is_ascii() => 62,
+            _ => 100,
+        })
+        .sum()
+}
+
 /// 幅 `width` px・字の大きさ `px` で折り返したときの行の数（1 行以上）。改行（`<br>`）で分けた行ごとに数える。
 fn wrapped(text: &str, width: f64, px: f64, ascii: f64) -> f64 {
     let per_line = width / px;
@@ -183,13 +198,19 @@ fn wrapped(text: &str, width: f64, px: f64, ascii: f64) -> f64 {
     lines.max(1.0)
 }
 
-/// コードの行（前後の空の行を除く）。
+/// コードの行。描画と同じく、`pre` の開始タグの直後の改行 1 つと、終わりの改行 1 つは行にしない。それより
+/// 前後の空の行（`<code>` の直後の改行など）は 1 行の高さを取るので数える。
 fn code_lines(inner: &str) -> Vec<String> {
-    plain_text(inner)
-        .trim_matches(['\n', '\r'])
-        .lines()
-        .map(str::to_string)
-        .collect()
+    let inner = inner
+        .strip_prefix("\r\n")
+        .or_else(|| inner.strip_prefix('\n'))
+        .unwrap_or(inner);
+    let text = plain_text(inner, true).replace("\r\n", "\n");
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split('\n').map(str::to_string).collect()
 }
 
 /// 差し戻す理由。
@@ -204,7 +225,11 @@ pub(crate) enum PreProblem {
         fit: usize,
     },
     /// 行が本文の幅を越える（最も長い行の字の数）。
-    Wide { first: String, chars: usize },
+    Wide {
+        first: String,
+        chars: usize,
+        width: usize,
+    },
 }
 
 impl PreProblem {
@@ -213,7 +238,7 @@ impl PreProblem {
         match self {
             Self::After { first, .. } => ((0, first), 0),
             Self::Tall { first, lines, fit } => ((1, first), lines.saturating_sub(*fit)),
-            Self::Wide { first, chars } => ((2, first), *chars),
+            Self::Wide { first, width, .. } => ((2, first), *width),
         }
     }
 }
@@ -267,6 +292,7 @@ pub(crate) fn pre_problems(html: &str) -> Vec<PreProblem> {
             problems.push(PreProblem::Wide {
                 first: first.clone(),
                 chars: line.trim_end().chars().count(),
+                width: mono_width(line),
             });
         }
     }
@@ -294,7 +320,7 @@ fn fit_lines(children: &[Child<'_>]) -> Option<usize> {
         .rposition(|c| !has_class(&c.class, "footnote"));
     for (i, child) in children.iter().enumerate() {
         let class = child.class.as_str();
-        let text = || plain_text(child.inner);
+        let text = || plain_text(child.inner, false);
         match child.name.as_str() {
             _ if has_class(class, "eyebrow") => {}
             _ if has_class(class, "footnote") => bottom = CONTENT - FOOTNOTE_BOTTOM,
@@ -319,6 +345,9 @@ fn fit_lines(children: &[Child<'_>]) -> Option<usize> {
             }
             "h3" if class.is_empty() => {
                 used += wrapped(&text(), WIDTH, 22.0, 0.6) * H3_LINE + H3_GAP;
+                if i > 0 && matches!(children[i - 1].name.as_str(), "p" | "ul" | "ol") {
+                    used += H3_TOP;
+                }
             }
             "pre" => {
                 seen_pre = true;
@@ -420,7 +449,7 @@ pub(crate) fn reject_pre_problems(problems: &[(String, PreProblem)]) -> Result<(
             "{label}のコード{}が {lines} 行あり、見出し・導入文・帯と合わせると下端に収まらず、下の行が切れます。このスライドに収まるのは {fit} 行くらいまでです。要点の行だけに絞るか、導入文・帯を短くするか、コードを 2 枚に分けてください。",
             quote(first)
         ),
-        PreProblem::Wide { first, chars } => format!(
+        PreProblem::Wide { first, chars, .. } => format!(
             "{label}のコード{}に {chars} 字の行があり、右端が切れます。1 行は半角で 100 字・全角で 65 字くらいまでにし、長い行は途中で改行して字下げしてください。",
             quote(first)
         ),
@@ -623,6 +652,80 @@ mod tests {
         assert!(edit(18).is_empty());
         assert!(edit(20).is_empty());
         assert_eq!(edit(22).len(), 1);
+    }
+
+    #[test]
+    fn counts_blank_lines_h3_spacing_and_folds_source_newlines() {
+        // `<code>` の直後の改行は 1 行の高さを取る（`pre` の直後の改行 1 つと終わりの改行 1 つは取らない）。
+        assert_eq!(code_lines("<code>\na\nb</code>").len(), 3);
+        assert_eq!(code_lines("\na\nb\n").len(), 2);
+        assert_eq!(code_lines("<code>a\nb\n\n</code>").len(), 3);
+        let blank = slide(&format!(
+            "<h2>例</h2><pre><code>{}visible();</code></pre>",
+            "\n".repeat(30)
+        ));
+        assert!(
+            matches!(
+                pre_problems(&blank).as_slice(),
+                [PreProblem::Tall { lines: 31, .. }]
+            ),
+            "{:?}",
+            pre_problems(&blank)
+        );
+        // 見出しの直後の小見出しには上の間が付かない（17 行で切れ 5px・18 行で 29px）。段落の後なら付く
+        // （14 行は収まり、15 行で 23px）。
+        let h3 = |n| slide(&format!("<h2>例</h2><h3>小見出し</h3>{}", code(n)));
+        assert!(
+            pre_problems(&h3(17)).is_empty(),
+            "{:?}",
+            pre_problems(&h3(17))
+        );
+        assert!(matches!(
+            pre_problems(&h3(18)).as_slice(),
+            [PreProblem::Tall { fit: 17, .. }]
+        ));
+        let after_p = |n| {
+            slide(&format!(
+                "<h2>例</h2><p>説明。</p><h3>小見出し</h3>{}",
+                code(n)
+            ))
+        };
+        assert!(pre_problems(&after_p(14)).is_empty());
+        assert!(matches!(
+            pre_problems(&after_p(15)).as_slice(),
+            [PreProblem::Tall { fit: 14, .. }]
+        ));
+        // 導入文のソースの改行は空白に畳まれる（行を増やさない）。
+        let folded = slide(&format!(
+            "<h2>例</h2><p class=\"lead\">短い説明。\n続き。</p>{}",
+            code(16)
+        ));
+        let spaced = slide(&format!(
+            "<h2>例</h2><p class=\"lead\">短い説明。 続き。</p>{}",
+            code(16)
+        ));
+        assert_eq!(pre_problems(&folded), pre_problems(&spaced));
+    }
+
+    #[test]
+    fn edits_compare_widths_not_character_counts() {
+        let wide = |line: &str| {
+            slide(&format!(
+                "<h2>例</h2><pre><code>const x = 1;\n{line}</code></pre>"
+            ))
+        };
+        let deck =
+            serde_json::json!({ "slides": [{ "html": wide(&"a".repeat(120)) }] }).to_string();
+        let edit = |line: String| {
+            let html = wide(&line);
+            new_pre_problems(
+                pre_problems_of([("ops の 1 番目".to_string(), html.as_str())]),
+                &deck,
+            )
+        };
+        assert!(edit("a".repeat(115)).is_empty());
+        // 字の数は減っても、全角にして幅が増えたら差し戻す。
+        assert_eq!(edit("あ".repeat(80)).len(), 1);
     }
 
     #[test]
