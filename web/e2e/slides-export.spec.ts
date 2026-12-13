@@ -6432,6 +6432,90 @@ test("万・億と数字の混ざる数（2万9,400件・3億4,560万円）は�
   expect(stored).not.toContain("slide-date");
 });
 
+test("ハイフンでつないだ番号（電話番号・型番）は、閲覧の面でハイフンの後ろで行を分けない（英数字の長い列・表のセルは包まず、保存する HTML は変えない）", async ({ page }) => {
+  // 実 LLM の研修のデッキで、カードの本文の「POSヘルプデスク（0120-｜118-552、…）」と電話番号が 2 行に割れた。
+  await openDeck(page, "hyphen-number", [
+    '<section class="layout-content"><h2>困ったとき</h2><div class="cols"><div><h3>連絡先</h3><p>困ったときはヘルプデスク（0120-118-552、受付は朝から夜まで）へ。東京は03-1234-5678、型番KT-3080の部品は〒100-0001の倉庫から送ります。夜間は、携帯090-1234-5678に連絡し、型番AB-1234-1234-1234とSKU12345-67890-12345-67890-1234は長い列です。</p></div><div><h3>体制</h3><p>担当は今のまま置きます。</p></div></div></section>',
+    '<section class="layout-content"><h2>窓口</h2><table><thead><tr><th>窓口</th><th>電話</th></tr></thead><tbody><tr><td>ヘルプデスク</td><td>0120-118-552</td></tr></tbody></table></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = (n: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  await expect(thumb(0).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  const para = thumb(0).locator(".cols p").first();
+  await expect(para.locator(".slide-nobr")).toHaveText(["0120-118-552", "03-1234-5678", "KT-3080", "100-0001", "090-1234-5678"]);
+  // 指標の名前に続く番号（携帯090-1234-5678）は、名前ごとの塊（keep-all）の中で番号を nowrap にする。
+  await expect(para.locator(".slide-date")).toHaveText(["携帯090-1234-5678"]);
+  // 箱の幅を 100〜400px で 2px ずつ変え、番号の途中で行が分かれた回数を数える（番号が 1 行に収まらない幅は数えない）。
+  // span を外した写し（包まないときの折り返し）では分かれる幅があり（前提）、包んだ文では分かれない。
+  const splits = await para.evaluate((p: HTMLElement) => {
+    const targets = ["0120-118-552", "03-1234-5678", "KT-3080", "100-0001", "携帯090-1234-5678"];
+    const plain = p.cloneNode(true) as HTMLElement;
+    for (const span of plain.querySelectorAll(".slide-date, .slide-nobr, .slide-kana")) span.replaceWith(...span.childNodes);
+    plain.normalize();
+    p.after(plain);
+    const wide: Record<string, number> = {};
+    const probe = document.createElement("span");
+    probe.style.whiteSpace = "nowrap";
+    p.append(probe);
+    for (const target of targets) {
+      probe.textContent = target;
+      wide[target] = probe.getBoundingClientRect().width;
+    }
+    probe.remove();
+    const count = (el: HTMLElement) => {
+      const chars: { ch: string; top: number }[] = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        for (let k = 0; k < node.length; k++) {
+          const range = document.createRange();
+          range.setStart(node, k);
+          range.setEnd(node, k + 1);
+          chars.push({ ch: node.data[k], top: range.getClientRects()[0].top });
+        }
+      }
+      const text = chars.map((c) => c.ch).join("");
+      let n = 0;
+      for (const target of targets) {
+        if (wide[target] > el.clientWidth) continue;
+        const at = text.indexOf(target);
+        const tops = chars.slice(at, at + target.length).map((c) => c.top);
+        if (Math.max(...tops) - Math.min(...tops) > 1) n++;
+      }
+      return n;
+    };
+    let wrapped = 0;
+    let unwrapped = 0;
+    for (let w = 100; w <= 400; w += 2) {
+      p.style.width = plain.style.width = `${w}px`;
+      wrapped += count(p);
+      unwrapped += count(plain);
+    }
+    plain.remove();
+    p.style.width = "";
+    return { wrapped, unwrapped };
+  });
+  expect(splits.unwrapped).toBeGreaterThan(0);
+  expect(splits.wrapped).toBe(0);
+  // 長い番号（ハイフンの後ろの組が 3 つ以上。nowrap では狭い箱からはみ出す）・英数字の長い列（前後に英数字の続く所）と、
+  // 表のセルの番号は包まない。
+  await expect(para.locator(".slide-nobr", { hasText: "1234-1234" })).toHaveCount(0);
+  await expect(para.locator(".slide-nobr", { hasText: "SKU" })).toHaveCount(0);
+  await expect(thumb(1).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  await expect(thumb(1).locator("td").nth(1)).toHaveText("0120-118-552");
+  await expect(thumb(1).locator("td .slide-nobr")).toHaveCount(0);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("困ったとき", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-nobr")).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("0120-118-552");
+  expect(stored).not.toContain("slide-nobr");
+});
+
 test("指標の名前と続く数（入力率85%・合計2.4億円）は、閲覧の面で名前の後ろで行を分けず、名前の途中でも分けない（長い名前・前に英字や送りがなの付く語・後ろに漢字や % の続く数・表のセルの中は包まない）", async ({ page }) => {
   // 実 LLM のデッキの締めの文で「…2026年度末に入力率｜85%」と、名前だけが行末に残った。
   await openDeck(page, "metric-number", [
