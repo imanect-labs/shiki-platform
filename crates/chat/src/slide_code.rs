@@ -388,6 +388,31 @@ fn block_at(lower: &[u8], at: usize) -> Option<&'static str> {
     })
 }
 
+/// 要素の中身から `<pre>…</pre>` を除く（箇条の中に正しく pre で書いたコードは数えない）。
+/// 閉じの無い pre は終わりまで除く。`html` と `lower` は同じ長さの対（ASCII の小文字化）。
+fn without_pre(html: &str, lower: &str) -> (String, String) {
+    let (mut out, mut out_lower) = (String::new(), String::new());
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("<pre") {
+        let start = from + i;
+        let tail = lower.as_bytes().get(start + 4);
+        if !tail.is_some_and(|b| b.is_ascii_whitespace() || *b == b'>') {
+            out.push_str(&html[from..start + 4]);
+            out_lower.push_str(&lower[from..start + 4]);
+            from = start + 4;
+            continue;
+        }
+        out.push_str(&html[from..start]);
+        out_lower.push_str(&lower[from..start]);
+        from = lower[start..]
+            .find("</pre>")
+            .map_or(lower.len(), |j| start + j + "</pre>".len());
+    }
+    out.push_str(&html[from..]);
+    out_lower.push_str(&lower[from..]);
+    (out, out_lower)
+}
+
 /// 続けて並んだ要素の行の数え。
 #[derive(Default)]
 struct Run {
@@ -426,8 +451,9 @@ pub fn code_line_problems(html: &str) -> Vec<String> {
             }
         }
         let mut run = open_runs.remove(&(at, name)).unwrap_or_default();
-        let inner = &html[open_end..inner_end];
-        let inner_lower = &lower[open_end..inner_end];
+        let (inner, inner_lower) =
+            without_pre(&html[open_end..inner_end], &lower[open_end..inner_end]);
+        let (inner, inner_lower) = (inner.as_str(), inner_lower.as_str());
         let mut from = 0;
         let mut pieces = Vec::new();
         for (i, _) in inner_lower.match_indices("<br") {
@@ -578,6 +604,13 @@ mod tests {
         let items =
             "<ol><li>const a = 1;</li><li>const b = 2;</li><li>console.log(a + b);</li></ol>";
         assert_eq!(flagged(items).len(), 1, "{items}");
+        // pre の外に書いた行は数える（`<prefix>` のような pre で始まる別のタグも除かない）。
+        let around = "<ul><li><pre><code>x</code></pre>const a = 1;</li><li><prefix>const b = 2;</prefix></li><li>console.log(a + b);</li></ul>";
+        assert_eq!(
+            flagged(around),
+            vec!["const a = 1;".to_string()],
+            "{around}"
+        );
         let sql = "<p>SELECT id, name</p><p>FROM users</p><p>WHERE active = true;</p>";
         assert_eq!(flagged(sql).len(), 1, "{sql}");
         let join = "<p>SELECT u.name</p><p>FROM users u</p><p>JOIN orders o ON o.user_id = u.id</p><p>ORDER BY o.created_at DESC;</p>";
@@ -643,6 +676,8 @@ mod tests {
             "<ul><li>staging: https://stg.example.com</li><li>prod: https://example.com</li><li>dev: https://dev.example.com</li></ul>",
             "<p>const base = 200;</p><p>const cap = 30_000;</p><p>上の 2 つを設定で変えられる。</p><p>max = 5</p>",
             "<pre><code>const a = 1;\nconst b = 2;\nconsole.log(a + b);</code></pre>",
+            "<ul><li><pre><code>const a = 1;</code></pre></li><li><pre><code>const b = 2;</code></pre></li><li><pre><code>console.log(a + b);</code></pre></li></ul>",
+            "<ul><li>手順 1<pre class=\"x\"><code>const a = 1;</code></pre></li><li>手順 2<pre><code>const b = 2;</code></pre></li><li>手順 3<pre><code>run(a, b);</code></pre></li></ul>",
             "<ul><li>Customer data(CRM)</li><li>Sales data(SFA)</li><li>Support logs(Zendesk)</li></ul>",
             "<ul><li>Frontend: Next.js(React)</li><li>Backend: Node.js(Express)</li><li>Infra: aws.amazon.com(Tokyo)</li></ul>",
             "<ul><li>Next.js(React)</li><li>node.js(Express)</li><li>vue.js(Nuxt)</li></ul>",
