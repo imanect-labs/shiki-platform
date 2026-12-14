@@ -778,8 +778,11 @@ async function svgToPng(svg: SVGSVGElement, w: number, h: number): Promise<strin
 /// HTML 要素を PNG にする。html-to-image の `toPng` は画像の読み込み後に `requestAnimationFrame` を待つが、
 /// 書き出しの iframe は画面外の別オリジンなのでブラウザがフレームを止め、二度と返らなかった。
 /// 複製と計算済みスタイルの埋め込み（`toSvg`）だけを使い、ラスタライズはフレームを待たずに行う。
+/// 複製の外側の余白（margin）と位置のずらし（top・left など）は打ち消す。画像は要素の枠（rectOf）の位置に置くので、
+/// 複製に要素自身の計算済みの余白・ずらしが残ると、枠の中で中身がその分ずれる（年表は上の余白 48px の分だけ線と点が
+/// 下にずれ、写した見出しに重なった）。打ち消すのは要素自身の値だけで、子の余白はそのまま写る。
 async function htmlToPng(el: HTMLElement, w: number, h: number): Promise<string> {
-  return svgUrlToPng(await htmlToImage.toSvg(el, { width: w, height: h }), w, h);
+  return svgUrlToPng(await htmlToImage.toSvg(el, { width: w, height: h, style: { margin: "0", inset: "auto" } }), w, h);
 }
 
 /// SVG の data URL を 2 倍の解像度の PNG にする。
