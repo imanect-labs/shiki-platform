@@ -72,6 +72,16 @@ const NUM_OR_MIXED = `(?:${MIXED_NUM}|${NUM})`;
 const COUNTER = "[円件名人社台回個本枚点倍行]";
 const UNIT = `(?:[万億兆]${COUNTER}?|${COUNTER}|[代割]|時間|か月|ヶ月|カ月|月末|[年月日週時分秒%％])`;
 const UNIT_START = "[万億兆円件名人社台回個本枚点倍行代割時かヶカ年月日週分秒%％]";
+/// 数の後ろの「以上・以下・未満・超・前後・程度」（開封率5%未満・目標10%以下・3年以上・約10%以上）。Chrome は単位と後ろの漢字の
+/// あいだを区切れるとみなし、「開封率5%｜未満」と数の条件の後ろ半分だけを次の行に送る（読み手は行末で「5%」と読んでしまう）。
+/// 数の最後の 1 字・単位・この語を `nowrap` の塊にする（数まるごとではないので、桁の多い数でも塊は短い）。前に名前・接頭語の
+/// 付く数や範囲は全体を keep-all の塊にし、その中でこの部分だけを `nowrap` にする（狭い箱では数の途中で折れられる）。「超」は
+/// 後ろに「過・え・ー・し・す」や漢字・カタカナが続く所（10%超過・3年超え・10倍超高速）を取らない（「超」が後ろの語の頭）。
+/// 単位は数の単位のほか、期間（3週間・5日間・3ヵ月）・年齢（18歳）・英字 3 字まで（3GB・5pt）とポイントを取る。
+const QUAL = String.raw`(?:以上|以下|未満|超(?![過えーしす\p{Script=Han}\p{Script=Katakana}々〆])|前後|程度)`;
+const QUAL_UNIT = String.raw`(?:[かヶカヵケ]月間?|[年日週]間|時間|歳|ポイント|[A-Za-zＡ-Ｚａ-ｚ]{1,3}|${UNIT})`;
+const QUAL_SUFFIX = `(?:${QUAL_UNIT}?${QUAL})`;
+const QUAL_TAIL = `${DIGIT}${QUAL_SUFFIX}`;
 const NOT_AFTER = "(?![0-9０-９:：])";
 const RANGE = String.raw`(?<![0-9０-９.,．，:：])(?:${DIGIT}{1,4}年)?${NUM_OR_MIXED}${UNIT}?${TILDE}${NUM_OR_MIXED}(?:${UNIT}|(?!${UNIT_START}))${NOT_AFTER}`;
 const RANGE_JOINT = new RegExp(`.${TILDE}${DIGIT}`, "u");
@@ -103,7 +113,7 @@ const NAME_BEFORE_CHAR = String.raw`[\s、。，．,.・：:；;（(「『【［
 /// 前の文字ノードの最後の字が、名前の前に来てよい字か。
 const ENDS_BEFORE_NAME = new RegExp(`${NAME_BEFORE_CHAR}$`, "u");
 const metric = (atStart: boolean) =>
-  String.raw`(?<=${atStart ? "^|" : ""}${NAME_BEFORE_CHAR})${NAME_CHAR}{1,5}(?!${DATE}|${DIGIT}{1,4}年${DIGIT})(?:${RANGE}|${MIXED}|${HYPHEN_DIGITS}|${NUM}${UNIT}?)(?![0-9０-９:：.．,，%％〜～A-Za-zＡ-Ｚａ-ｚ]|[かヶカ]月|${NAME_CHAR})`;
+  String.raw`(?<=${atStart ? "^|" : ""}${NAME_BEFORE_CHAR})${NAME_CHAR}{1,5}(?!${DATE}|${DIGIT}{1,4}年${DIGIT})(?:(?:${RANGE}|${MIXED})${QUAL_SUFFIX}?|${HYPHEN_DIGITS}|${NUM}(?:${QUAL_SUFFIX}|${UNIT})?)(?![0-9０-９:：.．,，%％〜～A-Za-zＡ-Ｚａ-ｚ]|[かヶカ]月|${NAME_CHAR})`;
 const METRIC = metric(true);
 /// かな 1 字と読点・句点（2回にし、・24人とし、）。Chrome は「に」「と」と「し」のあいだを文節の区切りとみなし、行を「し、」で
 /// 始める。前の 1 字・かな・句読点を `nowrap` の塊にして、かな 1 字と句読点だけで行を始めさせない（区切りは前の字の前に移る）。
@@ -148,16 +158,17 @@ const longTail = (run: string) =>
 /// 包む中黒の並びを塊に分ける（8 字までは全体、それより長ければ語と後ろの中黒ごと）。中黒の並びでなければ null。
 const nakaguroPieces = (run: string) =>
   NAKAGURO_ONLY.test(run) ? (chars(run) <= NAKAGURO_WHOLE ? [run] : run.split(/(?<=・)/u)) : null;
-const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE}|${MIXED})(?:${KANA_TAIL})?$`, "u");
-const prefixNumber = (name: string, cell = false) =>
+const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE}|${MIXED})${QUAL_SUFFIX}?(?:${KANA_TAIL})?$`, "u");
+/// 表のセルでは数の後ろの「以上」などを取らない（狭い列で nowrap の塊がセルからはみ出す）。
+const prefixNumber = (name: string, cell = false, qual = cell ? "" : `${QUAL_SUFFIX}?`) =>
   new RegExp(
-    `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})|${PREFIX}[0-9０-９.,．，]*|${NUMBER_RUN}${cell ? "" : `|${HYPHEN_NUM}`}${name ? `|(?<metric>${name})` : ""})(?:${KANA_TAIL})?|${KANA_PUNCT}|${COMPOUND_RUN}${cell ? "" : `|${NAKAGURO}`}`,
+    `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})${qual}|${PREFIX}[0-9０-９.,．，]*${qual}${cell ? "" : `|${QUAL_TAIL}`}|${NUMBER_RUN}${cell ? "" : `|${HYPHEN_NUM}`}${name ? `|(?<metric>${name})` : ""})(?:${KANA_TAIL})?|${KANA_PUNCT}|${COMPOUND_RUN}${cell ? "" : `|${NAKAGURO}`}`,
     "gu",
   );
 const PREFIX_NUMBER = prefixNumber(METRIC);
 /// 前の文字ノードが名前の前に来てよい字で終わらない文字ノードに掛ける版（文字ノードの始めの名前を取らない）。
 const PREFIX_NUMBER_AFTER_WORD = prefixNumber(metric(false));
-/// 表のセルの中の文字に掛ける版（指標の名前・中黒の並び・ハイフンでつないだ番号を取らない。番号は nowrap の塊で、狭い列では
+/// 表のセルの中の文字に掛ける版（指標の名前・中黒の並び・ハイフンでつないだ番号・数の後ろの「以上」などを取らない。番号は nowrap の塊で、狭い列では
 /// セルからはみ出すため。広い列ではもともと 1 行に収まる）。
 const PREFIX_NUMBER_IN_CELL = prefixNumber("", true);
 /// 段落にあたる要素（前の文字ノードを同じ文の続きとみなす範囲）。
@@ -168,8 +179,12 @@ const BLOCK = "p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, dt, dd, figcap
 const KANA_ONLY = new RegExp(`^${KANA_PUNCT}$`, "u");
 /// 指標の塊の終わりの、和字でない 1 字（% や数字）とかな・句読点（受注率85%に、）。
 const METRIC_KANA = new RegExp(`[^\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー々〆]${KANA_TAIL}$`, "u");
+/// 塊（指標の開封率5%未満・範囲の10〜20%以上・混ざる数の2万9,400件以上）の終わりの、数の最後の 1 字から後ろ。塊は keep-all で
+/// 単位と「未満」のあいだは止まらないので、nowrap の span に入れる（後ろのかなと句読点も含める。範囲の記号の nowrap と重なれば
+/// そこから終わりまでを 1 つにする）。
+const QUAL_END = new RegExp(`${QUAL_TAIL}(?:${KANA_TAIL})?$`, "u");
 const HAS_PREFIX_NUMBER = new RegExp(
-  `${RANGE}|${DATE}|${MIXED}|${PREFIX}|${NUMBER_RUN}|${HYPHEN_NUM}|${NAME_CHAR}${DIGIT}|${KANA_PUNCT}|${COMPOUND}|${NAKAGURO}`,
+  `${RANGE}|${DATE}|${MIXED}|${PREFIX}|${QUAL_TAIL}|${NUMBER_RUN}|${HYPHEN_NUM}|${NAME_CHAR}${DIGIT}|${KANA_PUNCT}|${COMPOUND}|${NAKAGURO}`,
   "u",
 );
 
@@ -359,9 +374,11 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
         continue;
       }
       const span = doc.createElement("span");
+      // 数の後ろの「以上」など。前に名前・接頭語・数の残りの付く塊（約1,000万円以上）は keep-all にし、ここだけを nowrap にする。
+      const qual = QUAL_END.exec(m[0]);
       span.className = KANA_ONLY.test(m[0]) || COMPOUND_ONLY.test(m[0])
         ? KANA_CLASS
-        : m.groups?.metric || KEEP_ALL.test(m[0])
+        : m.groups?.metric || KEEP_ALL.test(m[0]) || (qual && qual.index > 0)
           ? DATE_CLASS
           : NOBR_CLASS;
       // 塊の中で nowrap にする所（範囲の記号の前後・指標の塊の中の番号・指標の塊の終わりのかなと句読点）。重なる所は前の
@@ -374,6 +391,11 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
       if (hyphen) {
         const end = hyphen.index + hyphen[0].length;
         inner.push({ at: hyphen.index, end: kana && kana.index < end ? m[0].length : end, className: NOBR_CLASS });
+      }
+      const prev = inner.at(-1);
+      if (qual && span.className === DATE_CLASS && !hyphen) {
+        if (prev && qual.index < prev.end) prev.end = m[0].length;
+        else inner.push({ at: qual.index, end: m[0].length, className: NOBR_CLASS });
       }
       const last = inner.at(-1);
       if (kana && (!last || kana.index >= last.end)) {
