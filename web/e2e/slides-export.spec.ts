@@ -243,6 +243,7 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
     '<section class="layout-content"><h2>論点</h2><div class="cols"><div><h3>章立て</h3><ol class="agenda"><li><span class="agenda-num">01</span>現状</li></ol></div><div><h3>要点</h3><p>説明</p></div></div></section>',
     `<section class="layout-content"><h2>進め方</h2><p class="lead">${mid}</p>${steps(3, long.slice(0, 70))}<p class="takeaway">結論の帯</p></section>`,
     `<section class="layout-content"><h2>論点</h2><p class="lead">${long}</p><div class="cols"><div><h3>論点A</h3><p>${long}</p></div><div><h3>論点B</h3><p>${long}</p></div></div><p class="takeaway">結論の帯</p></section>`,
+    `<section class="layout-content"><h2>進め方</h2><p class="lead">${mid}</p>${steps(3, long.slice(0, 50))}<p class="takeaway">結論の帯</p></section>`,
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const box = (selector: string) =>
@@ -274,6 +275,10 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   expect(band.top).toBeGreaterThan(withBand.bottom);
   expect(band.bottom).toBeGreaterThan(560);
   expect(band.bottom).toBeLessThanOrEqual(720 - 72);
+  // 段の文が短く、帯まで下端に収まるなら、字は帯の続かない箱（上の 1 枚）と同じ大きさにする（一段上げるだけだと、
+  // 帯の上まで伸ばした箱の下の 3 分の 1 が空いた）。
+  expect(parseFloat((await box(".step h3")).size)).toBe(28);
+  expect(parseFloat((await box(".step p:not(.step-num)")).size)).toBe(20);
   // 見出しで始まる 2 段だけの本文も、淡い地の箱にする。文が短いときは中身の高さにし、伸ばさない
   // （340px では 1 行の文の下に箱の 6 割が、240px でも 2 行の文の下に 4 割が空いた）。文の下は箱の余白（28px）だけ。
   // 残りは箱の下に空け、箱を下へ寄せない（退行の確認）。
@@ -378,6 +383,17 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   await expect(canvas.locator(".lead")).toHaveText(long, { timeout: 20_000 });
   expect((await box(".cols > div")).bg).not.toBe("rgba(0, 0, 0, 0)");
   expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72);
+  // 帯の続かない箱と同じ字では帯が下端を越えるが、一段上げるだけなら収まる手順は、一段上げるだけに留める。
+  await filmstrip.nth(17).click();
+  await expect(canvas.locator(".step")).toHaveCount(3, { timeout: 20_000 });
+  await expect.poll(async () => (await box(".step h3")).size, { timeout: 20_000 }).toBe("24px");
+  expect(parseFloat((await box(".step p:not(.step-num)")).size)).toBe(18);
+  const midStep = await box(".step");
+  expect(midStep.bg).not.toBe("rgba(0, 0, 0, 0)");
+  // 箱は帯の上まで伸び、帯は下端の近くに来る。
+  expect((await box(".takeaway")).top).toBeGreaterThan(midStep.bottom);
+  expect((await box(".takeaway")).bottom).toBeGreaterThan(560);
+  expect((await box(".takeaway")).bottom).toBeLessThanOrEqual(720 - 72);
   // pptx でも、手順の箱は角の丸い塗りの図形として写る（番号の丸に加えて、段の数だけ増える）。
   const xmls = await exportSlideXmls(page);
   const [four, boxed, , colsBoxed, colsPlain] = xmls;
@@ -402,6 +418,13 @@ test("目次・横並びの手順だけ（結論の帯が続いてもよい）�
   expect(sizeOf(xmls[7], "章1")).toBeGreaterThan(sizeOf(four, "現状と課題"));
   // 文の短い段の箱は、pptx でも本文が箱にしない段より大きい字で写る。
   expect(sizeOf(colsBoxed, "説明")).toBeGreaterThan(sizeOf(colsPlain, "説明"));
+  // 帯が続く手順の字の段も pptx に写る（帯の続かない箱と同じ字・一段上げるだけの字・既定の字の順に小さい）。
+  const stepText = (xml: string) => sizeOf(xml, "段階1");
+  expect(stepText(xmls[2])).toBe(stepText(boxed));
+  expect(sizeOf(xmls[2], "説明")).toBe(sizeOf(boxed, "説明"));
+  expect(sizeOf(xmls[2], "説明")).toBeLessThan(stepText(xmls[2]));
+  expect(stepText(xmls[2])).toBeGreaterThan(stepText(xmls[17]));
+  expect(stepText(xmls[17])).toBeGreaterThan(stepText(xmls[15]));
 });
 
 test("縦に並べた手順だけ（結論の帯が続いてもよい）の本文は、段を残りの高さに均等に並べて字を大きくし、長い文は従来のまま", async ({
@@ -4499,8 +4522,10 @@ test("段組の箱で 1 つの段だけ見出しが 2 行に折れても、ど�
 
 test("横に並べた手順の本文は 2〜3 行に折れても行の長さをそろえ、最後の行に文の終わりだけを残さない（縦に並べた手順と pptx は従来どおり）", async ({ page }) => {
   // 実 LLM の PC 更新の計画のデッキ。3 段の手順で「展開。」「実施。」だけが次の行に残っていた。
+  // 1 段目は和字だけにする（数字・英字の幅は書体で違い、CI の書体では折れる所が変わって前提が崩れた。和字は
+  // どの書体でも 1 字分の幅なので、既定の折り返しでは「展開。」だけが次の行に残る）。
   const three = [
-    "600台。購入費1.08億円相当。利用者と端末の準備を整えて展開。",
+    "利用者と端末の準備を整えて展開。",
     "900台。購入費1.62億円相当。拠点単位で順次入れ替え。",
     "900台。購入費1.62億円相当。生産ラインの停止日に合わせて実施。",
   ];
@@ -6859,6 +6884,126 @@ test("数値のカード 1 枚と文の段 1 つの段組は、文の段をカ�
   };
   expect(y(xmls[0], "今回のねらい") - y(xmls[0], "評価理由が不明")).toBeGreaterThan(40);
   expect(Math.abs(y(xmls[1], "今回のねらい") - y(xmls[1], "評価理由が不明"))).toBeLessThan(40);
+});
+
+test("数の後ろの「以上・以下・未満・超」（開封率5%未満・約10%以上・2万9,400件以上）は、閲覧の面で数と語のあいだで行を分けない（「超過」「超え」「超高速」・後ろに別の漢字の続く数・表のセルの中は包まない）", async ({ page }) => {
+  // 実 LLM の訓練の報告のデッキの決めてほしいことで、「…開封率5%｜未満・報告率70%以上」と条件の後ろ半分だけが次の行に送られた。
+  await openDeck(page, "qualifier-number", [
+    '<section class="layout-content"><h2>次の目標</h2><div class="cols"><div><h3>目標</h3><p>訓練の結果は開封率5%未満・報告率60%以上を目指し、値引き10%超の承認は課長に上げ、目標10%以下を保ちます。約10%以上の削減と3年以上の経験、件数は2万9,400件以上、比率は10〜20%以上、差は1〜2%以上とします。対象は18歳以上で2週間以上の在籍者、容量は3GB以上、費用は毎月1,000万円以上です。20%超過した月と3年超えの契約、10倍超高速の回線、前年比8%減は別に報告します。</p></div><div><h3>体制</h3><p>担当は今のまま置きます。</p></div></div></section>',
+    // 列の多い表の狭いセル。セルの中では包まない。
+    '<section class="layout-content"><h2>条件</h2><table><thead><tr><th>項目</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th><th>F</th><th>G</th><th>H</th><th>I</th><th>J</th><th>K</th></tr></thead><tbody><tr><td>条件</td><td>5%未満</td><td>60%以上</td><td>10%超</td><td>3年以上</td><td>20前後</td><td>5ポイント以上</td><td>10%以下</td><td>1割程度</td><td>8%未満</td><td>30日以内</td><td>2回以上</td></tr></tbody></table></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = (n: number) =>
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  await expect(thumb(0).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  // 指標の名前・接頭語・範囲・混ざる数は塊（keep-all）の中で、数の最後の 1 字から語までを nowrap にする（数まるごとを nowrap に
+  // すると、桁の多い数が狭い箱からはみ出す）。範囲の記号の nowrap と重なれば 1 つにする。名前の無い数は、数の最後の 1 字から
+  // 語までを nowrap にする（期間・年齢・英字の単位も）。
+  const para = thumb(0).locator(".cols p").first();
+  await expect(para.locator(".slide-date")).toHaveText([
+    "開封率5%未満",
+    "報告率60%以上",
+    "目標10%以下",
+    "約10%以上",
+    "2万9,400件以上",
+    "10〜20%以上",
+    "1〜2%以上",
+    "毎月1,000万円以上",
+  ]);
+  await expect(para.locator(".slide-date > .slide-nobr")).toHaveText([
+    "5%未満",
+    "0%以上",
+    "0%以下",
+    "0%以上",
+    "0件以上",
+    "0〜2",
+    "0%以上",
+    "1〜2%以上",
+    "0万円以上",
+  ]);
+  await expect(para.locator(".slide-nobr:not(.slide-date .slide-nobr)")).toHaveText(["0%超", "3年以上", "8歳以上", "2週間以上", "3GB以上"]);
+  // 「超過」「超え」「超高速」は「超」が後ろの語の頭なので包まない。後ろに「減」の続く数も包まない。
+  await expect(para.locator(".slide-nobr", { hasText: /超過|超え|超高|減/ })).toHaveCount(0);
+  // 箱の幅を 100〜400px で 2px ずつ変え、塊ごとに途中で行が分かれた回数を数える（塊が 1 行に収まらない幅は数えない）。
+  // span を外した写し（包まないときの折り返し）ではどの塊にも分かれる幅があり（前提）、包んだ文ではどの塊も分かれない。
+  const splits = await para.evaluate((p: HTMLElement) => {
+    // 漢字・英字の単位のもの（3年以上・18歳以上・2週間以上・3GB以上）は、包まなくても文節の区切りで分かれないので数えない。
+    const targets = ["開封率5%未満", "報告率60%以上", "10%超", "目標10%以下", "約10%以上", "2万9,400件以上", "10〜20%以上", "1〜2%以上", "毎月1,000万円以上"];
+    const plain = p.cloneNode(true) as HTMLElement;
+    for (const span of plain.querySelectorAll(".slide-date, .slide-nobr, .slide-kana")) span.replaceWith(...span.childNodes);
+    plain.normalize();
+    p.after(plain);
+    const wide: Record<string, number> = {};
+    const probe = document.createElement("span");
+    probe.style.whiteSpace = "nowrap";
+    p.append(probe);
+    for (const target of targets) {
+      probe.textContent = target;
+      wide[target] = probe.getBoundingClientRect().width;
+    }
+    probe.remove();
+    const count = (el: HTMLElement, out: Record<string, number>) => {
+      const chars: { ch: string; top: number }[] = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        for (let k = 0; k < node.length; k++) {
+          const range = document.createRange();
+          range.setStart(node, k);
+          range.setEnd(node, k + 1);
+          chars.push({ ch: node.data[k], top: range.getClientRects()[0].top });
+        }
+      }
+      const text = chars.map((c) => c.ch).join("");
+      for (const target of targets) {
+        if (wide[target] > el.clientWidth) continue;
+        // 塊は文の中に 1 回ずつ（前後の字ごと探すと、同じ字の並びの別の所を取り違えない）。
+        const at = text.indexOf(target);
+        if (at < 0 || text.indexOf(target, at + 1) >= 0) throw new Error(`target ${target} must occur once`);
+        const tops = chars.slice(at, at + target.length).map((c) => c.top);
+        if (Math.max(...tops) - Math.min(...tops) > 1) out[target]++;
+      }
+    };
+    const wrapped = Object.fromEntries(targets.map((t) => [t, 0]));
+    const unwrapped = Object.fromEntries(targets.map((t) => [t, 0]));
+    for (let w = 100; w <= 400; w += 2) {
+      p.style.width = plain.style.width = `${w}px`;
+      count(p, wrapped);
+      count(plain, unwrapped);
+    }
+    plain.remove();
+    p.style.width = "";
+    return { wrapped, unwrapped };
+  });
+  for (const n of Object.values(splits.unwrapped)) expect(n).toBeGreaterThan(0);
+  for (const n of Object.values(splits.wrapped)) expect(n).toBe(0);
+  // 表のセルの中は包まず、狭いセルからはみ出さない。
+  await expect(thumb(1).locator("section").first()).toBeVisible({ timeout: 20_000 });
+  await expect(thumb(1).locator("td").nth(1)).toHaveText("5%未満");
+  await expect(thumb(1).locator("td .slide-nobr")).toHaveCount(0);
+  const over = await thumb(1)
+    .locator("td")
+    .evaluateAll((cells) =>
+      Math.max(
+        ...cells.map((td) => {
+          const range = document.createRange();
+          range.selectNodeContents(td);
+          const right = td.getBoundingClientRect().right - parseFloat(getComputedStyle(td).paddingRight);
+          return Math.max(...[...range.getClientRects()].map((r) => r.right)) - right;
+        }),
+      ),
+    );
+  expect(over).toBeLessThanOrEqual(1);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("次の目標", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-nobr, .slide-date")).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("開封率5%未満");
+  expect(stored).not.toContain("slide-nobr");
 });
 
 test("段落・見出しの 1 行目の頭の開き括弧（「）は半角の空きを詰めて左の線にそろえ、整形済みテキストでは詰めない", async ({ page }) => {
