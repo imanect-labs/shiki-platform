@@ -12,7 +12,8 @@
 /// 接頭語と数字を `white-space: nowrap` の span（`NOBR_CLASS`）で包む。
 ///
 /// 1 つの文字ノードは、包んだ後もクラスの無い span 1 つに収める（親から見た子の数を変えない。flex や grid の容器の
-/// 直下の文字を「第4」と続きの 2 つのアイテムに分けると、あいだに gap が入る）。div・section の直下で要素と並ぶ文字は
+/// 直下の文字を「第4」と続きの 2 つのアイテムに分けると、あいだに gap が入る）。ただし文の箱の直下の文字の頭の開き括弧は
+/// span の前に文字のまま出す（`replaceWithWrap`。要素の数は変わらない）。div・section の直下で要素と並ぶ文字は
 /// 包まない（span が要素の子になり、`.card > :last-child` のような子の順を見る規則の当たり方が変わる）。SVG の中の文字は折り返さないうえ、
 /// span を置くとパーサが SVG を閉じてしまうので包まない。
 ///
@@ -209,6 +210,37 @@ function segmenter(): Intl.Segmenter | null {
   return wordSegmenter;
 }
 
+/// 文字の頭の開き括弧（「『（など。前の空白も含める）。
+const OPEN_BRACKETS = /^\s*[「『（【〔［〈《｛〘〚]+/u;
+/// 頭の開き括弧を span の外に出してよい親（文の箱）。flex・grid の容器（目次の行・左右分割の直下の要素）の直下の文字を
+/// 括弧と続きの 2 つに分けると、あいだに gap が入ったり縦に積まれたりするので出さない。
+const BRACKET_PARENT = "p, h1, h2, h3, h4, h5, h6, td, th, blockquote, dt, dd, figcaption, li:not(.agenda > li)";
+/// 文字ノードを包んだ span に置き換える。文の箱の直下の文字の頭の開き括弧は、span の前に文字のまま出す（括弧で始まる
+/// 番号（（1）（2））を包んだ span の中の括弧も出す）。Chrome は、インラインの要素の中の 1 字目にある行頭の開き括弧の
+/// 半角の空きを詰めない（`text-spacing-trim: trim-start` が効かない）ので、閲覧の面だけ段落の 1 行目の「が半角右へ
+/// 入った。開き括弧の後ろでは行を分けないので、外に出しても折り返しは変わらない。
+function replaceWithWrap(text: Text, wrap: HTMLElement): void {
+  const parent = text.parentElement;
+  let head: ChildNode | null = wrap.firstChild;
+  while (head && head.nodeType !== 3) head = head.firstChild;
+  const open =
+    head && parent?.matches(BRACKET_PARENT) && !parent.matches(".layout-split > *")
+      ? OPEN_BRACKETS.exec((head as Text).data)
+      : null;
+  if (!head || !open) {
+    text.replaceWith(wrap);
+    return;
+  }
+  (head as Text).deleteData(0, open[0].length);
+  // 字の無くなった文字ノードと、それだけを包んでいた span を外す。
+  for (let node: ChildNode | null = head; node && node !== wrap && node.textContent === ""; ) {
+    const up: HTMLElement | null = node.parentElement;
+    node.remove();
+    node = up;
+  }
+  text.replaceWith(open[0], ...(wrap.firstChild ? [wrap] : []));
+}
+
 /// 文字ノードの中の漢字の語を `span.slide-word` で包む。文字ノードはクラスの無い span 1 つに置き換える（親から見た子の数を
 /// 変えない）。div・section の直下の文字（子に要素が加わると、箱の先頭の要素を見る型の当たり方が変わる）・SVG の中の
 /// 文字・行末で分けない塊の中の文字・段落の文字が 4 字以下（語 1 つで、分ける所が無い）の文字は包まない。
@@ -249,7 +281,7 @@ function keepKanjiWords(root: DocumentFragment, doc: Document): void {
       at = w.index + w.segment.length;
     }
     if (at < data.length) wrap.append(data.slice(at));
-    text.replaceWith(wrap);
+    replaceWithWrap(text, wrap);
   }
 }
 
@@ -386,7 +418,7 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
       at = start + m[0].length;
     }
     if (at < value.length) wrap.append(value.slice(at));
-    text.replaceWith(wrap);
+    replaceWithWrap(text, wrap);
   }
   keepKanjiWords(tpl.content, doc);
   return tpl.innerHTML;
