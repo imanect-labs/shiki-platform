@@ -6860,3 +6860,81 @@ test("数値のカード 1 枚と文の段 1 つの段組は、文の段をカ�
   expect(y(xmls[0], "今回のねらい") - y(xmls[0], "評価理由が不明")).toBeGreaterThan(40);
   expect(Math.abs(y(xmls[1], "今回のねらい") - y(xmls[1], "評価理由が不明"))).toBeLessThan(40);
 });
+
+test("段落・見出しの 1 行目の頭の開き括弧（「）は半角の空きを詰めて左の線にそろえ、整形済みテキストでは詰めない", async ({ page }) => {
+  // 実 LLM の営業研修のデッキ。発言を「」でくくった段組の見出しと文で、1 行目の頭の「だけ半角右へ入って見えた。
+  await openDeck(page, "bracket-trim", [
+    `<section class="layout-content"><h2>「導入費が高い」と言われたら</h2><p>\n  「初期費用だけでなく、紙の申請を回す手間も含めて比べませんか。」</p><p>「約2割」の手間が減る部署から比べます。</p><p>（1）（2）の順に試算を見直します。</p><pre>「受付」→「承認」</pre></section>`,
+    `<section class="layout-content"><h2>「紙の申請」をなくす順番</h2><ol class="agenda"><li>「受付」の電子化</li><li>「承認」の電子化</li></ol></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  // 要素の 1 字目の字送りの幅と、要素の左端から 2 字目までの距離（字の大きさに対する比）。
+  const firstChar = (el: Element) => {
+    // 閲覧の面では語を span で包むので、字のある文字ノードを順にたどって 1 字目と 2 字目の位置を取る。
+    const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const chars: { node: Text; at: number }[] = [];
+    for (let n = walker.nextNode() as Text | null; n && chars.length < 2; n = walker.nextNode() as Text | null) {
+      for (let i = 0; i < n.length && chars.length < 2; i++) if (n.data[i].trim() !== "") chars.push({ node: n, at: i });
+    }
+    const range = el.ownerDocument.createRange();
+    const rectOf = ({ node, at }: { node: Text; at: number }) => {
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      return range.getBoundingClientRect();
+    };
+    const first = rectOf(chars[0]);
+    const second = rectOf(chars[1]);
+    // サムネイルは縮めて描くので、画面上の幅と CSS の幅の比で字の大きさを直す。
+    const box = el.getBoundingClientRect();
+    const scale = box.width / (el as HTMLElement).offsetWidth;
+    const style = getComputedStyle(el);
+    const size = parseFloat(style.fontSize) * scale;
+    const left = box.left + parseFloat(style.paddingLeft) * scale;
+    // 書体が詰められる幅: 同じ書体の「を halt（半角の字送り）で組んだ幅を、全角の字の幅との比で取る（字の空きを詰める
+    // 働きは書体の halt に頼るので、halt を持たない書体（CI の IPA ゴシックなど）では全角のまま）。
+    const probe = el.ownerDocument.createElement("span");
+    probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font-family:${style.fontFamily};font-weight:${style.fontWeight};font-size:${style.fontSize}`;
+    probe.innerHTML = '<span style="font-feature-settings:\'halt\'">「</span><span>国</span>';
+    el.ownerDocument.documentElement.append(probe);
+    const [haltRect, fullRect] = [...probe.children].map((c) => c.getBoundingClientRect());
+    probe.remove();
+    return {
+      advance: first.width / size,
+      secondFromLeft: (second.left - left) / size,
+      halt: haltRect.width / fullRect.width,
+      trim: style.getPropertyValue("text-spacing-trim"),
+      // 1 字目が要素の直下の文字か（閲覧の面で語を包む span の中に入ると、Chrome は行頭の括弧を詰めない）。
+      headIsDirect: chars[0].node.parentNode === el,
+    };
+  };
+  // 編集の面と、閲覧の面（語・数字を span で包む。サムネイル・発表）で確かめる。
+  const check = async (frame: FrameLocator) => {
+    await expect(frame.locator("h2")).toBeVisible({ timeout: 20_000 });
+    await expect(async () => {
+      for (const sel of ["h2", "p:first-of-type", "p:nth-of-type(2)", "p:nth-of-type(3)"]) {
+        const m = await frame.locator(sel).first().evaluate(firstChar);
+        expect(m.trim, sel).toBe("trim-start");
+        expect(m.headIsDirect, sel).toBe(true);
+        // 「の字送りは書体の詰められる幅（halt を持つ書体なら半角）まで詰まり、2 字目は左端からその幅の位置で始まる。
+        expect(m.advance, sel).toBeLessThan(m.halt + 0.05);
+        expect(m.secondFromLeft, sel).toBeLessThan(m.halt + 0.05);
+      }
+      // 整形済みテキストは字の位置で列をそろえるので、「を全角のまま置く。
+      const pre = await frame.locator("pre").evaluate(firstChar);
+      expect(pre.trim).toBe("space-all");
+      expect(pre.advance).toBeGreaterThan(0.8);
+    }).toPass({ timeout: 10_000 });
+  };
+  await check(canvas);
+  const thumbs = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe');
+  await check(thumbs.first());
+  // flex で組む目次の行の文字は、括弧と続きの 2 つのアイテムに分けない（あいだに gap が入る）。
+  await expect(thumbs.nth(1).locator(".agenda > li").first()).toBeVisible({ timeout: 20_000 });
+  const agenda = await thumbs.nth(1).locator(".agenda > li").first().evaluate((li) => ({
+    first: li.firstChild?.nodeType,
+    text: li.textContent,
+  }));
+  expect(agenda).toEqual({ first: 1, text: "「受付」の電子化" });
+  await page.getByTestId("slide-present").click();
+  await check(page.getByTestId("present-mode").frameLocator('[data-testid="slide-frame"] iframe').first());
+});
