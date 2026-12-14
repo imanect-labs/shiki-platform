@@ -714,6 +714,11 @@ ${r} .layout-content > .eyebrow:is(:first-child, h2 + *), ${r} .layout-message >
 /* 色面の上のラベルは、縦棒も色面の文字色にする（アクセント色では地に沈んだ）。 */
 ${r} :is(.layout-center, .layout-message) .eyebrow, ${r} .layout-message > .eyebrow:first-child { border-left-color: var(--slide-panel-fg); }
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
+/* 中央寄せの締めの言い切りと見出しは、句読点・括弧を半角の字形（OpenType の halt）で組む。全角の「、」「。」は字の右半分が
+   空きで、行末に来ると行がその分（40px の字で 10〜20px）左へずれて見えた（2 行の言い切りのうち句点で終わる行だけ左に出た）。
+   Chrome には行末の約物の空きを詰める text-spacing-trim: trim-both が無く、どこで行が折れるかは描くまで分からないので、
+   文の約物をすべて詰める（大きな字の見出しの約物詰め）。小さな注記は「・」が詰まって読みにくくなるので詰めない。 */
+${r} .layout-center > :is(h1, h2, .statement) { font-feature-settings: "halt"; }
 /* 中央寄せは子を中身の幅に縮める。カード（幅のコンテナ）・幅 0 から割り付ける段組や図（列が minmax(0, 1fr)、段が
    flex-basis: 0、棒が %）は中身の幅が 0 になり、カードは左右の余白の幅（56px）まで潰れて字が 1 字ずつ折り返し、数値も
    0px、図は棒が消えて項目名がくっついていた。段組と図は本文の幅いっぱいに取り、単独のカード（div に包んだものも）は
