@@ -210,18 +210,144 @@ function isBalanced(el: HTMLElement): boolean {
   return cs.textWrapStyle === "balance" || (cs.textWrap ?? "").includes("balance");
 }
 
-/// テキストノードをブラウザの表示上の行ごとに分ける（`top` は直前のノードの最後の行の上端）。
+/// 文節の区切りを保つためにブラウザの行で入れた改行（ラン → 折れ目で落とした空白）。枠に収まらないときは外す。
+const phraseBreaks = new WeakMap<PptxGenJS.TextProps, string>();
+
+const CJK_CHAR = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\u3000-\u303f\uff01-\uff60ー]/u;
+const LATIN_CHAR = /[A-Za-z0-9%]/;
+
+/// 和文と欧文・数字の境目の数（LibreOffice は境目に和欧間の空きをブラウザより広く足し、行が延びる）。
+function scriptJoints(text: string): number {
+  const chars = [...text];
+  let n = 0;
+  for (let i = 1; i < chars.length; i += 1) {
+    const [a, b] = [chars[i - 1], chars[i]];
+    if ((CJK_CHAR.test(a) && LATIN_CHAR.test(b)) || (LATIN_CHAR.test(a) && CJK_CHAR.test(b))) n += 1;
+  }
+  return n;
+}
+
+/// ランを行に分けた字（行内改行・段落の終わりで分ける）。
+function runLines(runs: PptxGenJS.TextProps[]): string[] {
+  const lines: string[] = [];
+  let cur: string | null = null;
+  for (const run of runs) {
+    if (run.options?.softBreakBefore && cur !== null) {
+      lines.push(cur);
+      cur = null;
+    }
+    if ((run.text ?? "") !== "" || cur !== null) cur = (cur ?? "") + (run.text ?? "");
+    if (run.options?.breakLine && cur !== null) {
+      lines.push(cur);
+      cur = null;
+    }
+  }
+  if (cur !== null) lines.push(cur);
+  return lines.filter((l) => l.trim() !== "");
+}
+
+/// ノードの字のブラウザでの行（上から順・各行の左右の端、stage 相対）。
+function browserLines(nodes: Node[], stage: Element, lineHeight: number): { left: number; right: number }[] {
+  const s = stage.getBoundingClientRect();
+  const range = document.createRange();
+  const lines: { bottom: number; left: number; right: number }[] = [];
+  for (const node of nodes) {
+    range.selectNodeContents(node);
+    for (const q of Array.from(range.getClientRects())) {
+      if (q.width <= 0 || q.height <= 0) continue;
+      // 行は字の下端で分ける（大きさの違う字の混ざる行でも下端はほぼそろう）。
+      const line = lines.find((l) => Math.abs(l.bottom - q.bottom) < lineHeight * 0.5);
+      if (line) {
+        line.left = Math.min(line.left, q.left - s.left);
+        line.right = Math.max(line.right, q.right - s.left);
+      } else lines.push({ bottom: q.bottom, left: q.left - s.left, right: q.right - s.left });
+    }
+  }
+  return lines.sort((a, b) => a.bottom - b.bottom);
+}
+
+/// ブラウザの行で入れた改行（文節の区切り）を残してよいか: 各行が書体の違い（字幅の差と和欧間の空き）で延びても、
+/// 広げてよい範囲（`limit`）に収まるか。収まるなら、延びた行の字が占める左右の端（`left`・`right`）も返す（枠はそこまでだけ広げる）。
+/// 収まらない行があると、その行だけ折り返し直されて 1〜2 字の行が挟まるので、呼び出し側は改行を外して 1 つの段落に戻し、
+/// 枠も元の幅に戻して PowerPoint の折り返しに任せる（文節の区切りは失うが、行の数は崩れない）。
+/// 外せる改行が無ければ null。両端揃えの行は改行の前で枠いっぱいに延ばされるので残さない。
+function phraseLinesFit(
+  runs: PptxGenJS.TextProps[],
+  nodes: Node[],
+  limit: { x: number; w: number },
+  ctx: Ctx,
+  el: HTMLElement,
+): { fits: boolean; left: number; right: number } | null {
+  if (!runs.some((run) => phraseBreaks.has(run))) return null;
+  const cs = getComputedStyle(el);
+  const fontSize = parseFloat(cs.fontSize) || 16;
+  const { lh } = lineMetrics(el);
+  const align = paragraphOptions(el).align;
+  const texts = runLines(runs);
+  const lines = browserLines(nodes, ctx.stage, lh);
+  let left = Infinity;
+  let right = -Infinity;
+  for (const [i, line] of lines.entries()) {
+    const need = (line.right - line.left) * PHRASE_WIDTH_SLACK + scriptJoints(texts[i] ?? "") * fontSize * PHRASE_JOINT_EM;
+    const mid = (line.left + line.right) / 2;
+    const [l, r] =
+      align === "center" ? [mid - need / 2, mid + need / 2] : align === "right" ? [line.right - need, line.right] : [line.left, line.left + need];
+    left = Math.min(left, l);
+    right = Math.max(right, r);
+  }
+  const fits =
+    align !== "justify" && lines.length > 0 && texts.length === lines.length && left >= limit.x - 0.5 && right <= limit.x + limit.w + 0.5;
+  return { fits, left, right };
+}
+
+/// 要素そのものが地・枠線を持つなら、その枠線の内側の矩形（stage 相対）。字をその外へ出すと地からはみ出して見える。
+function ownSurface(el: HTMLElement, stage: HTMLElement): { x: number; w: number } | null {
+  const cs = getComputedStyle(el);
+  const bl = parseFloat(cs.borderLeftWidth) || 0;
+  const br = parseFloat(cs.borderRightWidth) || 0;
+  if (parseColor(cs.backgroundColor) === null && cs.backgroundImage === "none" && bl + br <= 0) return null;
+  const b = rectOf(el, stage);
+  return { x: b.x + bl, w: b.w - bl - br };
+}
+
+/// ブラウザの行で入れた改行を外し、1 つの段落に戻す（折れ目で落とした空白は足し直し、行で分けた同じ書式のランは 1 つに戻す）。
+function dropPhraseBreaks(runs: PptxGenJS.TextProps[]): void {
+  // 前から順に戻す（前のランの改行を外してから比べないと、同じ書式でも結び付かない）。
+  for (let i = 0; i < runs.length; i += 1) {
+    const run = runs[i];
+    if (!phraseBreaks.has(run)) continue;
+    run.text = `${phraseBreaks.get(run) ?? ""}${run.text ?? ""}`;
+    if (run.options) run.options.softBreakBefore = undefined;
+    phraseBreaks.delete(run);
+    const prev = runs[i - 1];
+    if (prev && !prev.options?.breakLine && JSON.stringify(prev.options ?? {}) === JSON.stringify(run.options ?? {})) {
+      prev.text = `${prev.text ?? ""}${run.text}`;
+      runs.splice(i, 1);
+      i -= 1;
+    }
+  }
+}
+
+/// 書体の違いで行が延びる分の見積もり（字幅の比と、和欧間の境目 1 つあたりの空き〔字の大きさ比〕）。
+const PHRASE_WIDTH_SLACK = 1.03;
+const PHRASE_JOINT_EM = 0.125;
+
+/// テキストノードをブラウザの表示上の行ごとに分ける（`bottom` は直前のノードの最後の字の下端）。
+/// 行は字の下端（ベースラインの近く）で分ける。上端で分けると、数値の後ろの小さな単位（上端が大きな数字より下がる）を
+/// 次の行と取り違え、単位の前に改行が入って単位が数値の下へ落ちた。
 function splitByLines(
   node: Text,
   tolerance: number,
-  top: number | null,
-): { parts: { text: string; newLine: boolean }[]; lastTop: number | null } {
+  bottom: number | null,
+): { parts: { text: string; newLine: boolean; sep: string }[]; lastBottom: number | null } {
   const text = node.data;
   const range = document.createRange();
-  const parts: { text: string; newLine: boolean }[] = [];
+  const parts: { text: string; newLine: boolean; sep: string }[] = [];
   let current = "";
   let newLine = false;
-  let lastTop = top;
+  // 行の折れ目で落とした空白（欧文の語の間）。改行をやめて 1 つの段落に戻すときに足し直す。
+  let sep = "";
+  let lastBottom = bottom;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     if (!/\s/.test(ch)) {
@@ -229,21 +355,22 @@ function splitByLines(
       range.setEnd(node, i + 1);
       const rect = range.getClientRects()[0];
       if (rect) {
-        if (lastTop !== null && rect.top > lastTop + tolerance) {
-          if (current.length > 0) parts.push({ text: current.replace(/\s+/g, " ").trimEnd(), newLine });
+        if (lastBottom !== null && rect.bottom > lastBottom + tolerance) {
+          if (current.length > 0) parts.push({ text: current.replace(/\s+/g, " ").trimEnd(), newLine, sep });
+          sep = /\s$/.test(current) ? " " : "";
           current = "";
           newLine = true;
         }
-        lastTop = rect.top;
+        lastBottom = rect.bottom;
       }
     }
     current += ch;
   }
   if (current.length > 0) {
     const collapsed = current.replace(/\s+/g, " ");
-    parts.push({ text: newLine ? collapsed.trimStart() : collapsed, newLine });
+    parts.push({ text: newLine ? collapsed.trimStart() : collapsed, newLine, sep });
   }
-  return { parts, lastTop };
+  return { parts, lastBottom };
 }
 
 /// 等幅の書体（コード）。pptx では Office 標準の等幅書体にする。
@@ -272,8 +399,9 @@ function inlineRuns(
   const preserved = new Set<PptxGenJS.TextProps>();
   // 折り返しを揃える要素（見出しの text-wrap: balance）は、ブラウザが折り返した位置で改行を
   // 入れる（文節で割る word-break: auto-phrase を PowerPoint は再現できず語の途中で割る）。
-  const keepLines = isBalanced(el);
-  let lineTop: number | null = null;
+  const balanced = isBalanced(el);
+  const keepLines = balanced || el.closest("td,th") === null;
+  let lineBottom: number | null = null;
   const lineTol = (parseFloat(getComputedStyle(el).fontSize) || 16) * 0.5;
   const walk = (node: Node, href: string | null) => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -282,12 +410,13 @@ function inlineRuns(
       const pre = PRE_WHITE_SPACE.has(cs.whiteSpace);
       const raw = node.textContent ?? "";
       const whole = pre ? raw : raw.replace(/\s+/g, " ");
-      if (whole.trim().length === 0 && runs.length === 0 && !pre) return;
+      // 先頭と <br> の直後の空白だけのテキスト（HTML の改行・字下げ）は、行頭の空きになるので捨てる。
+      if (whole.trim().length === 0 && !pre && (runs.length === 0 || runs[runs.length - 1].options?.breakLine)) return;
       const deco = cs.textDecorationLine;
       const weight = Number(cs.fontWeight) || 400;
       const color = parseColor(cs.color);
-      const segments = keepLines && !pre ? splitByLines(node as Text, lineTol, lineTop) : null;
-      if (segments) lineTop = segments.lastTop;
+      const segments = keepLines && !pre ? splitByLines(node as Text, lineTol, lineBottom) : null;
+      if (segments) lineBottom = segments.lastBottom;
       const parts = segments?.parts ?? (pre ? preLines(whole, cs.whiteSpace) : [{ text: whole, newLine: false }]);
       for (const seg of parts) {
         const run: PptxGenJS.TextProps = {
@@ -310,6 +439,7 @@ function inlineRuns(
         };
         runs.push(run);
         if (pre) preserved.add(run);
+        if (seg.newLine && segments && !balanced) phraseBreaks.set(run, (seg as { sep?: string }).sep ?? "");
       }
       return;
     }
@@ -318,6 +448,8 @@ function inlineRuns(
     if (getComputedStyle(node).display === "none") return;
     if (node.tagName === "BR") {
       runs.push({ text: "", options: { breakLine: true } });
+      // <br> の後ろの字は改行済みなので、外せる改行（文節の区切り）として数えない（外すと <br> の改行まで消える）。
+      lineBottom = null;
       return;
     }
     const a = node.tagName === "A" ? node.getAttribute("href") : null;
@@ -462,17 +594,20 @@ function haltSlack(el: HTMLElement, fontSize: number): number {
 /// 隣の段）の手前まで。`r` と左右に重なる子（字そのもの・字を含む要素）は数えない。地か枠線のある箱（カードなど。スライド
 /// 全面を覆うものは除く）では、内側の余白まで含める（箱の地の上なら字が余白にかかっても読める。カードの添え書きは
 /// 内容領域いっぱいに組まれていて、内容領域だけでは書体差の分が足りなかった）。
-function roomBeside(r: Rect, container: HTMLElement, stage: HTMLElement): { left: number; right: number } {
+function roomBeside(r: Rect, container: HTMLElement, stage: HTMLElement, edge = 0): { left: number; right: number } {
   const cs = getComputedStyle(container);
+  const covers = coversStage(container, stage);
   const surface =
     (parseColor(cs.backgroundColor) !== null ||
       cs.backgroundImage !== "none" ||
       (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0) > 0) &&
-    !coversStage(container, stage);
+    !covers;
   const b = rectOf(container, stage);
   const c = surface
     ? { x: b.x + (parseFloat(cs.borderLeftWidth) || 0), w: b.w - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0) }
-    : contentRect(container, stage);
+    : covers && edge > 0
+      ? { x: edge, w: W_PX - edge * 2 }
+      : contentRect(container, stage);
   let lo = c.x;
   let hi = c.x + c.w;
   const st = stage.getBoundingClientRect();
@@ -523,7 +658,14 @@ const SHORT_LABEL_CHARS = 8;
 
 /// ランを矩形 `r` に置く（揃え・行間は段落の要素 `el` の計算済みスタイルに従う）。`container` は 1 行の字の枠を広げてよい範囲の
 /// 要素（字の要素の親か、インラインの並びを持つ要素）。
-function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: Ctx, container: HTMLElement | null) {
+function placeText(
+  runs: PptxGenJS.TextProps[],
+  r: Rect,
+  el: HTMLElement,
+  ctx: Ctx,
+  container: HTMLElement | null,
+  nodes: Node[] = [el],
+) {
   if (runs.length === 0) return;
   const cs = getComputedStyle(el);
   const fontSize = parseFloat(cs.fontSize) || 16;
@@ -551,6 +693,8 @@ function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: C
     const after = align === "center" ? before : align === "right" ? 0 : Math.max(slack, room.right);
     const left = Math.max(0, r.x - before);
     const right = Math.min(W_PX, r.x + r.w + after);
+    // 1 行の要素に改行は要らない（ブラウザの行の見分けが付かない字の並びでも、1 行のまま置く）。
+    dropPhraseBreaks(runs);
     ctx.slide.addText(runs, {
       ...box({ x: left, y, w: right - left, h: natural }),
       ...paragraphOptions(el),
@@ -568,10 +712,35 @@ function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: C
     // スライドの外へは広げない（約物を詰めない要素の箱はこれまでどおり）。
     const align = halt > 0 ? paragraphOptions(el).align : undefined;
     const before = align === "center" ? halt / 2 : align === "right" ? halt : 0;
-    const x = halt > 0 ? Math.min(r.x, Math.max(0, r.x - before)) : r.x;
-    const right = r.x + r.w + 2 + (halt > 0 ? Math.max(0, Math.min(W_PX - (r.x + r.w + 2), halt - before)) : 0);
+    const room = container ? roomBeside(r, container, ctx.stage, 24) : { left: 0, right: 0 };
+    const al = paragraphOptions(el).align;
+    const side = Math.min(room.left, room.right, r.x, W_PX - r.x - r.w);
+    const x0 = halt > 0 ? Math.min(r.x, Math.max(0, r.x - before)) : r.x;
+    const right0 = r.x + r.w + 2 + (halt > 0 ? Math.max(0, Math.min(W_PX - (r.x + r.w + 2), halt - before)) : 0);
+    const x = al === "center" ? Math.min(x0, r.x - side) : al === "right" ? Math.min(x0, Math.max(0, r.x - room.left)) : x0;
+    const right = al === "center" ? Math.max(right0, r.x + r.w + side) : al === "right" ? right0 : Math.max(right0, Math.min(W_PX, r.x + r.w + room.right));
+    // 改行を画面の行で固定するときだけ、延びた行の字が届く所まで枠を広げる（横の空き・要素そのものの地の内側まで）。
+    // 改行を外したら元の幅で折り返させ、行が画面より長くならないようにする。
+    const own = ownSurface(el, ctx.stage);
+    const lo = own ? Math.max(x, Math.min(x0, own.x)) : x;
+    const hi = own ? Math.min(right, Math.max(right0, own.x + own.w)) : right;
+    const fit = phraseLinesFit(runs, nodes, { x: lo, w: hi - lo }, ctx, el);
+    if (!fit?.fits) dropPhraseBreaks(runs);
+    let fx = x0;
+    let fr = right0;
+    if (fit?.fits) {
+      if (al === "center") {
+        // 中央揃えは字の中心を動かさないよう、左右に同じだけ広げる。
+        const mid = (x0 + right0) / 2;
+        const half = Math.max(mid - x0, mid - fit.left, fit.right - mid);
+        fx = mid - half;
+        fr = mid + half;
+      } else if (al === "right") fx = Math.min(x0, fit.left);
+      else fr = Math.max(right0, fit.right);
+    }
+    const fw = fr - fx;
     ctx.slide.addText(runs, {
-      ...box({ x, y: r.y - lead, w: right - x, h: r.h + lead }),
+      ...box({ x: fx, y: r.y - lead, w: fw, h: r.h + lead }),
       ...paragraphOptions(el),
       valign: "top",
       margin: 0,
@@ -635,7 +804,11 @@ async function fixupSlides(raw: ArrayBuffer, colors: string[][], gradients: (Lin
 function addListBlock(el: HTMLElement, ctx: Ctx) {
   const r = rectOf(el, ctx.stage);
   if (r.w <= 0 || r.h <= 0) return;
-  const paragraphs: PptxGenJS.TextProps[] = [];
+  const room = el.parentElement && el !== ctx.stage ? roomBeside(r, el.parentElement, ctx.stage, 24) : { left: 0, right: 0 };
+  const own = ownSurface(el, ctx.stage);
+  const wideRight = Math.min(r.x + Math.max(r.w + 2, Math.min(W_PX - r.x, r.w + room.right)), own ? Math.max(r.x + r.w + 2, own.x + own.w) : W_PX);
+  const wide = { x: r.x, w: wideRight - r.x };
+  const items: { li: HTMLElement; inline: PptxGenJS.TextProps[]; first: PptxGenJS.TextPropsOptions }[] = [];
   const visit = (list: HTMLElement, level: number) => {
     const ordered = list.tagName === "OL";
     for (const li of Array.from(list.children)) {
@@ -661,26 +834,49 @@ function addListBlock(el: HTMLElement, ctx: Ctx) {
           soft = inline.length > 0;
           continue;
         }
-        inline.push({ text: run.text, options: { ...run.options, softBreakBefore: soft || undefined } });
+        // 文節の区切りを保つ改行（ブラウザの行）は同じオブジェクトのまま残す（枠に収まらなければ下で外す）。
+        if (soft && run.options) run.options.softBreakBefore = true;
+        inline.push(run);
         soft = false;
       }
-      const text = inline.length > 0 ? inline : [{ text: " ", options: {} }];
-      text.forEach((run, i) => {
-        paragraphs.push({
-          text: run.text,
-          options: { ...run.options, ...(i === 0 ? first : {}), breakLine: i === text.length - 1 },
-        });
-      });
+      items.push({ li, inline, first });
       for (const n of nested) visit(n, level + 1);
     }
   };
   visit(el, 0);
-  if (paragraphs.length === 0) return;
+  if (items.length === 0) return;
+  // 文節の区切りの改行は、全項目が広げてよい範囲に収まるときだけ残し、枠は延びた行の届く所までだけ右へ広げる
+  // （枠は箇条全体で 1 つなので、1 項目でも収まらなければ全項目の改行を外して元の幅で折り返させる）。
+  // 枠を右へだけ広げるので、左揃えでない項目があれば残さない（中央・右揃えの字が右へずれる）。
+  const fits = items.map(({ li, inline }) =>
+    phraseLinesFit(
+      inline,
+      Array.from(li.childNodes).filter((c) => !(c instanceof HTMLElement && (c.tagName === "UL" || c.tagName === "OL"))),
+      wide,
+      ctx,
+      li,
+    ),
+  );
+  const leftAligned = items.every(({ li }) => paragraphOptions(li).align === "left");
+  const keep = leftAligned && fits.some((f) => f?.fits) && fits.every((f) => f === null || f.fits);
+  if (!keep) for (const { inline } of items) dropPhraseBreaks(inline);
+  const reach = Math.max(r.x + r.w + 2, ...fits.map((f) => (keep && f ? f.right : 0)));
+  const frame = { x: r.x, w: reach - r.x };
+  const paragraphs: PptxGenJS.TextProps[] = [];
+  for (const { inline, first } of items) {
+    const text = inline.length > 0 ? inline : [{ text: " ", options: {} }];
+    text.forEach((run, i) => {
+      paragraphs.push({
+        text: run.text,
+        options: { ...run.options, ...(i === 0 ? first : {}), breakLine: i === text.length - 1 },
+      });
+    });
+  }
   const last = paragraphs[paragraphs.length - 1];
   if (last.options) last.options.breakLine = false;
   const { lead } = lineMetrics(el);
   ctx.slide.addText(paragraphs, {
-    ...box({ x: r.x, y: r.y - lead, w: r.w + 2, h: r.h + lead }),
+    ...box({ x: frame.x, y: r.y - lead, w: frame.w, h: r.h + lead }),
     valign: "top",
     margin: 0,
     fit: "none",
@@ -1112,7 +1308,7 @@ function addInlineGroup(nodes: Node[], parent: HTMLElement, ctx: Ctx) {
   const s = ctx.stage.getBoundingClientRect();
   if (b.width <= 0 || b.height <= 0) return;
   const r = { x: b.left - s.left, y: b.top - s.top, w: b.width, h: b.height };
-  placeText(inlineRuns(nodes, parent, ctx), r, parent, ctx, parent);
+  placeText(inlineRuns(nodes, parent, ctx), r, parent, ctx, parent, nodes);
 }
 
 /// 枠のページ番号は、PowerPoint のスライド番号（フィールド）として置く（並べ替え・追加で番号が
