@@ -512,6 +512,8 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   // カードか見出し帯の箱だけを並べた段組で、本文の最後か後ろに結論の帯だけが続くもの（段がもとから箱なので、
   // 伸ばしても文の幅は変わらず、見積もり無しで伸ばせる）。`:has()` は入れ子にできないので、見出し帯で始まらない地の無い段を別に除く。
   // 画像・整形済みテキストのあるスライドは除く（それらは縮められるので、段を伸ばした分だけ画像や文が削られた）。
+  // そのうち、どの段も見出しと文 1 つ（段落か箇条）だけのもの。見出しの行の高さを段どうしでそろえる（fit.ts の contentColsFit も同じ形で見積もる）。
+  const colsHeadRow = colsBox.map((sel) => `${sel}:not(:has(> div > :nth-child(3), > div > h3:only-child, > div > h3 + :not(p, ul, ol)))`);
   const boxedColsBase = `${r} .layout-content:not(:has(> img, > pre)) > .cols:not(:has(> :not(.card, .card-accent, div), > div:not(.card, .card-accent) > :first-child:not(.heading-bar)))`;
   const boxedCols = [`${boxedColsBase}${bodyLast}`, `${boxedColsBase}${nextBand}${beforeTakeaway}`];
   // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
@@ -826,6 +828,12 @@ ${colsBox.map((sel) => `${sel} > div`).join(", ")} {
 }
 /* 箱の最後の文の下の空きは除き、箱の余白だけにする（中身の高さの箱では、段落の空きの分だけ下の余白が上より広く見えた）。 */
 ${colsBox.map((sel) => `${sel} > div > :last-child`).join(", ")} { margin-bottom: 0; }
+/* どの段も見出しと文 1 つだけの箱は、見出しと文を 2 段の格子に置き、見出しの段の高さを段どうしでそろえる（subgrid）。
+   1 つの段だけ見出しが 2 行に折り返すと、その段だけ文が 1 行下がって始まり、横に並ぶ文の頭がずれて見えた。 */
+${colsHeadRow.join(", ")} { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: auto auto; row-gap: 0; }
+${colsHeadRow.map((sel) => `${sel} > div`).join(", ")} { display: grid; grid-row: span 2; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); row-gap: 0; }
+/* 見出し・文は格子の段の高さに伸ばさない（伸ばすと 1 行の見出しが複数行の高さの箱になり、pptx で 1 行として置かれなくなる）。 */
+${colsHeadRow.map((sel) => `${sel} > div > *`).join(", ")} { align-self: start; }
 /* 文が短く字を一段上げた箱（data-fit="2"）は、上下の余白を広げる。上下の余白は fit.ts の COLS_BOX_PAD（2 段）と合わせる。 */
 ${colsBox.map((sel) => `${sel.replace(':is([data-fit="1"], [data-fit="2"])', '[data-fit="2"]')} > div`).join(", ")} { padding-top: 32px; padding-bottom: 28px; }
 /* カード・見出し帯の箱だけの段組も、本文の最後か結論の帯だけが続くなら 340px を目安の高さにする（中身の高さで止めると、

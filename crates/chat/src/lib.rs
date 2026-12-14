@@ -60,6 +60,7 @@ pub(crate) mod skill_search_tool;
 pub(crate) mod skill_tool;
 pub mod slide_code;
 pub mod slide_gantt;
+pub mod slide_pre;
 pub mod slide_templates;
 pub mod slide_tool;
 pub mod slide_values;
