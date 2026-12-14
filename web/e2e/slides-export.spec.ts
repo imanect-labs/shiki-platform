@@ -51,6 +51,29 @@ async function exportSlide1Xml(page: Page): Promise<string> {
   return (await exportSlideXmls(page))[0];
 }
 
+/// 図形（p:sp）の段落ごとの行（行内改行 a:br で分けた字）。
+function pptxLines(sp: string): string[][] {
+  return sp
+    .split("</a:p>")
+    .map((p) => p.split(/<a:br\b[^>]*?(?:\/>|>.*?<\/a:br>)/s).map((l) => l.replace(/<[^>]+>/g, "")))
+    .filter((ls) => ls.join("").trim().length > 0);
+}
+
+/// 字（タグと改行を除いた字）に needle を含む図形（p:sp）。ブラウザの行で改行した文は行ごとのランに分かれるので、
+/// XML のままでは文の途中の字を探せない。
+function spWithText(xml: string, needle: string): string {
+  const sp = (xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g) ?? []).find((s) => s.replace(/<[^>]+>/g, "").includes(needle));
+  expect(sp, needle).toBeDefined();
+  return sp ?? "";
+}
+
+/// pptx の段落の改行は画面の行の切れ目にだけ入る: 入れるなら画面の行とまったく同じに分け、入れないなら 1 行の段落のまま
+/// 字を落とさない（書体の違いで行が延びても枠に収まるときだけ画面の行で改行を固定し、収まらないときは PowerPoint に折り返させる）。
+function expectScreenLinesOrOne(lines: string[], screen: string[], label: string) {
+  if (lines.length > 1) expect(lines.map((l) => l.trim()), label).toEqual(screen.map((l) => l.trim()));
+  else expect(lines.join("").replace(/\s/g, ""), label).toBe(screen.join("").replace(/\s/g, ""));
+}
+
 /// API でスライドを用意して開く（画面の操作では作りにくい形をそのまま置く）。
 async function openDeck(
   page: Page,
@@ -3900,7 +3923,7 @@ test("6 行の工程表・段組のグラフに導入文と結論の帯を置い
   // pptx でも帯の文字の箱は下の余白の内側（720px = 6858000 EMU）。
   const xmls = await exportSlideXmls(page);
   for (const [i, text] of [[0, "部署での試行の結果を"], [2, "来期は西日本と海外"]] as const) {
-    const sp = Array.from(xmls[i].matchAll(/<p:sp>.*?<\/p:sp>/gs), (m) => m[0]).find((s) => s.includes(text))!;
+    const sp = spWithText(xmls[i], text);
     const [, y, cy] = /<a:off x="\d+" y="(\d+)"\/><a:ext cx="\d+" cy="(\d+)"/.exec(sp)!;
     expect(((Number(y) + Number(cy)) / 6858000) * 720).toBeLessThanOrEqual(720 - 72 + 2);
   }
@@ -4361,11 +4384,72 @@ test("和文の本文は文節の途中で折らず、見出しの下のリー�
   expect(leadLines[0].width * scale).toBeLessThanOrEqual(1088 + 1);
   expect(["広げて進めます。", "全社へ広げて進めます。", "1月に全社へ広げて進めます。"]).toContain(leadLines[1].text);
 
-  // pptx では、リード文は画面の行で改行を固定せず PowerPoint に折り返させる（字幅の違いで行が割れ直さない）。
+  // pptx では、リード文も画面の行で改行し、文節の区切りを保つ（PowerPoint は文節を知らず語の途中で折る）。
+  // リード文の右には余白があり、書体の違いで行が延びても枠に収まるので、画面の行のまま固定する。
   const xml = await exportSlide1Xml(page);
-  const para = xml.split("</p:sp>").find((sp) => sp.includes("測定を始め"));
-  expect(para).toBeDefined();
-  expect(para).not.toContain("<a:br/>");
+  const leadPptx = pptxLines(spWithText(xml, "測定を始め"));
+  expect(leadPptx).toHaveLength(1);
+  expect(leadPptx[0].map((l) => l.trim())).toEqual(leadLines.map((l) => l.text.trim()));
+});
+
+test("pptx の改行は画面の行で入れ、書体の違いで枠に収まらない行は改行せず PowerPoint に折り返させ、単位の小さい数値は 1 行のまま", async ({ page }) => {
+  const notes = [
+    "窓口の担当者が受け付けた内容を確かめてから、回答の候補を選んで送り返す流れに改めます。",
+    "よくある質問への回答を先に整え、担当者が確かめる手間を少しずつ減らしていきます。",
+  ];
+  // 和文と英数字の境目の多い文（境目ごとに字の間が空く書体では行が延び、枠に収まらない）。
+  const mixed = "A案は1日に3回、B案は1日に5回、C案は1日に8回、D案は1日に12回、E案は1日に20回の確認を行い、F案は2回、G案は4回、H案は6回、I案は9回、J案は15回とした。";
+  await openDeck(page, "pptx-phrase-lines", [
+    '<section class="layout-content"><h2>導入の進め方</h2><div class="cols">' +
+      notes.map((n, i) => `<div class="card"><p class="stat-value">${i ? "55" : "2,250"}<span class="unit">${i ? "%" : "万円"}</span></p><p class="stat-label">指標${i + 1}</p><p>${n}</p></div>`).join("") +
+      "</div></section>",
+    `<section class="layout-split"><div><h2>比較の結果</h2></div><div><p>${mixed}</p></div></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  // 1 字ずつの下端で行に分ける（単位の小さい字も同じ行に数える）。
+  const lines = (el: Element) => {
+    const text = el.firstChild as Text;
+    const range = el.ownerDocument.createRange();
+    const out: string[] = [];
+    let bottom: number | null = null;
+    for (let i = 0; i < text.length; i++) {
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const r = range.getClientRects()[0];
+      if (bottom === null || Math.abs(r.bottom - bottom) > 4) out.push("");
+      bottom = r.bottom;
+      out[out.length - 1] += text.data[i];
+    }
+    return out;
+  };
+  await expect(canvas.locator(".card")).toHaveCount(2, { timeout: 20_000 });
+  await canvas.locator(".cols").evaluate((el) => el.ownerDocument.fonts.ready.then(() => true));
+  const cardLines: string[][] = [];
+  for (let i = 0; i < notes.length; i++) cardLines.push(await canvas.locator(".card > p:last-child").nth(i).evaluate(lines));
+  // 前提: カードの文は画面で 2 行以上に折れる。
+  for (const ls of cardLines) expect(ls.length).toBeGreaterThan(1);
+
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".layout-split p")).toBeVisible({ timeout: 20_000 });
+  const mixedLines = await canvas.locator(".layout-split p").evaluate(lines);
+  // 前提: 左右分割の文は画面で 2 行以上に折れる。
+  expect(mixedLines.length).toBeGreaterThan(1);
+
+  const xmls = await exportSlideXmls(page);
+  const shape = (xml: string, needle: string) => pptxLines(spWithText(xml, needle));
+  // カードの文は画面の行とまったく同じ所で改行する（カードの地まで枠を広げれば書体の違いでも収まる）。
+  notes.forEach((n, i) => {
+    const ps = shape(xmls[0], n.slice(0, 8));
+    expect(ps, n).toHaveLength(1);
+    expect(ps[0].map((l) => l.trim()), n).toEqual(cardLines[i].map((l) => l.trim()));
+  });
+  // 数値と小さい単位は 1 行のまま（単位の字の上端が低くても次の行に数えない）。
+  for (const v of ["2,250万円", "55%"]) expect(shape(xmls[0], v)).toEqual([[v]]);
+  // 境目の多い文は改行を入れず、字を落とさず 1 行の段落にする（PowerPoint が枠の幅で折り返す）。
+  const ps = shape(xmls[1], "A案は");
+  expect(ps).toHaveLength(1);
+  expect(ps[0]).toHaveLength(1);
+  expect(ps[0][0].replace(/\s/g, "")).toBe(mixed);
 });
 
 test("左右分割の外側の端はほかのスライドと同じ 96px の余白で、本文と注記がページ番号の右端（1184px）を越えない（pptx も同じ位置）", async ({ page }) => {
@@ -4415,26 +4499,30 @@ test("左右分割の外側の端はほかのスライドと同じ 96px の余�
 
   // pptx の文字の箱も同じ位置（1280px = 12192000 EMU。文字の箱は PowerPoint で折れ直さないよう幅を 2px 足して書き出す）。
   const emu = 12192000 / 1280;
+  // 字はタグを除いて探す（画面の行で改行した文は行ごとのランに分かれる）。
   const shapes = (xml: string, s: string) =>
     [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
-      .filter((m) => m[0].includes(s))
+      .filter((m) => m[0].replace(/<[^>]+>/g, "").includes(s))
       .map((m) => {
         const [, ox, cx] = /<a:off x="(\d+)" y="\d+"\/><a:ext cx="(\d+)"/.exec(m[0])!;
-        return { left: Number(ox) / emu, right: (Number(ox) + Number(cx)) / emu };
+        return { left: Number(ox) / emu, right: (Number(ox) + Number(cx)) / emu, fixed: /<a:br\b/.test(m[0]) };
       });
+  // 文字の箱の右端の上限。改行を画面の行で固定した文は、書体の違いで延びる分だけ右の余白へ枠を広げてよい
+  // （字の行は画面と同じ所で終わる。広げるのはスライドの端から 24px まで）。固定しない文は 1184px で折り返させる。
+  const rightLimit = (s: { fixed: boolean }) => (s.fixed ? 1280 - 24 : 1187);
   const xmls = await exportSlideXmls(page);
   // 色面が左: 本文と注記は色面の右（1280 × 0.42 + 72）から始まり、1184px で終わる。
   const first = [...shapes(xmls[0], "メンター制度を"), ...shapes(xmls[0], "講師費")];
   expect(first).toHaveLength(2);
   for (const s of first) {
     expect(Math.abs(s.left - (1280 * 0.42 + 72))).toBeLessThan(1.5);
-    expect(s.right).toBeLessThanOrEqual(1187);
+    expect(s.right).toBeLessThanOrEqual(rightLimit(s));
   }
   const second = [...shapes(xmls[1], "メンター制度を"), ...shapes(xmls[1], "講師費")];
   expect(second).toHaveLength(3);
   for (const s of second) {
     expect(s.left).toBeGreaterThanOrEqual(95);
-    expect(s.right).toBeLessThanOrEqual(1187);
+    expect(s.right).toBeLessThanOrEqual(rightLimit(s));
   }
 });
 
@@ -4471,6 +4559,8 @@ test("箇条は 2 行に折れても最後の行に文節が 1 つだけ残ら�
       range.setStart(text, i);
       range.setEnd(text, i + 1);
       const r = range.getClientRects()[0];
+      // 行末で折った欧文の空白は字の箱を持たない。
+      if (!r) continue;
       if (top === null || Math.abs(r.top - top) > 2) out.push({ text: "", width: 0 });
       top = r.top;
       const line = out[out.length - 1];
@@ -4488,23 +4578,60 @@ test("箇条は 2 行に折れても最後の行に文節が 1 つだけ残ら�
     expect(ls[1].width, `${items[i]}: ${ls.map((l) => l.text).join(" / ")}`).toBeGreaterThan(ls[0].width * 0.5);
   }
 
-  // pptx では、箇条は画面の行で改行を固定せず、項目ごとに 1 つの段落のまま PowerPoint に折り返させる（字幅の違いで行が
-  // 割れ直して箱からあふれない）。
-  const xmls = await exportSlideXmls(page);
-  const shape = (xml: string, text: string) => {
-    const sp = xml.split("</p:sp>").find((s) => s.includes(text));
-    expect(sp, text).toBeDefined();
-    expect(sp, text).not.toContain("<a:br/>");
-    return (sp ?? "").split("</a:p>").map((p) => p.replace(/<[^>]+>/g, "")).filter((t) => t.length > 0);
+  // pptx では、箇条は項目ごとに 1 つの段落で、改行は画面の行の切れ目にだけ入る（書体の違いで行が延びても枠に収まるときだけ
+  // 画面の行で固定し、収まらないときは 1 行の段落のまま PowerPoint に折り返させる。行が割れ直して箱からあふれない）。
+  const screen = async (slide: number, count: number, marker: string) => {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(slide).click();
+    // 1・2 枚目はどちらも 3 項目なので、項目の数ではなくその枚の字で切り替わりを待つ。
+    await expect(canvas.locator("li").filter({ hasText: marker })).toHaveCount(1, { timeout: 20_000 });
+    await expect(canvas.locator("li")).toHaveCount(count);
+    const out: string[][] = [];
+    for (let i = 0; i < count; i++) out.push((await canvas.locator("li").nth(i).evaluate(lines)).map((l) => l.text));
+    return out;
   };
-  expect(shape(xmls[0], "メンター制度を")).toEqual(items);
-  // 折れ目の空白を落とさない（「the new」が「thenew」にならない）。
-  expect(shape(xmls[1], "Salesforce")).toEqual(english);
-  // 目次の章名も画面の行で改行を固定しない。
-  expect(shape(xmls[2], chapter).join("")).toContain(chapter);
+  const [jaLines, enLines] = [await screen(0, 3, "メンター制度を"), await screen(1, 3, "Salesforce")];
+  // 目次の章名の画面の行（番号の後ろの字のノード）。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.locator(".agenda li")).toHaveCount(1, { timeout: 20_000 });
+  const chapterLines = await canvas.locator(".agenda li").evaluate((li) => {
+    const text = li.lastChild as Text;
+    const range = li.ownerDocument.createRange();
+    const out: string[] = [];
+    let top: number | null = null;
+    for (let i = 0; i < text.length; i++) {
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const r = range.getClientRects()[0];
+      if (!r) continue;
+      if (top === null || Math.abs(r.top - top) > 2) out.push("");
+      top = r.top;
+      out[out.length - 1] += text.data[i];
+    }
+    return out;
+  });
+  const xmls = await exportSlideXmls(page);
+  const shape = (xml: string, text: string) => pptxLines(spWithText(xml, text));
+  const ja = shape(xmls[0], "メンター制度を");
+  expect(ja).toHaveLength(3);
+  ja.forEach((ls, i) => expectScreenLinesOrOne(ls, jaLines[i], items[i]));
+  // 1 行の段落に戻すときは、折れ目の空白を落とさない（「the new」が「thenew」にならない）。
+  const en = shape(xmls[1], "Salesforce");
+  expect(en).toHaveLength(3);
+  en.forEach((ls, i) => {
+    if (ls.length === 1) expect(ls[0]).toBe(english[i]);
+    else expect(ls.map((l) => l.trim())).toEqual(enLines[i].map((l) => l.trim()));
+  });
+  // 目次の章名も同じ（改行は画面の行の切れ目にだけ入る）。章名の中の改行の位置（字数）が、画面の行の切れ目の位置に含まれる。
+  const at = (ls: string[]) => ls.slice(0, -1).map((_, i) => ls.slice(0, i + 1).join("").replace(/\s/g, "").length);
+  const toc = shape(xmls[2], chapter).find((ls) => ls.join("").replace(/\s/g, "").includes(chapter));
+  expect(toc, chapter).toBeDefined();
+  const start = (toc ?? []).join("").replace(/\s/g, "").indexOf(chapter);
+  const tocBreaks = at(toc ?? []).map((n) => n - start).filter((n) => n > 0 && n < chapter.length);
+  expect(chapterLines.join("").replace(/\s/g, "")).toBe(chapter);
+  for (const n of tocBreaks) expect(at(chapterLines), `${chapter}: ${(toc ?? []).join(" / ")}`).toContain(n);
 });
 
-test("段組の段の本文は 2〜3 行に折れても行の長さをそろえ、最後の行に文の終わりだけを残さない（行の数は変えず、幅の広い段と pptx は従来どおり）", async ({ page }) => {
+test("段組の段の本文は 2〜3 行に折れても行の長さをそろえ、最後の行に文の終わりだけを残さない（行の数は変えず、幅の広い段は従来どおり・pptx は画面の行で改行する）", async ({ page }) => {
   // 実 LLM の障害報告のデッキ。2 段の段では「18分後の発覚です。」、4 段の箱では「検知します。」だけが次の行に残っていた。
   const two = ["顧客からの電話で障害を把握しました。発生から18分後の発覚です。", "復旧手順書が古く、実作業を担える担当者は1名でした。"];
   const four = [
@@ -4552,8 +4679,10 @@ test("段組の段の本文は 2〜3 行に折れても行の長さをそろえ�
     p.style.removeProperty("text-wrap");
     return { wrap, now, plain };
   };
+  const screenLines: string[][] = [];
   const check = async (i: number, label: string) => {
     const m = await boxes.nth(i).evaluate(measure);
+    screenLines.push(m.now.map((l) => l.text));
     expect(m.wrap, label).toBe("balance");
     const shown = m.now.map((l) => l.text).join(" / ");
     expect(m.now.length, `${label}: ${shown}`).toBeGreaterThanOrEqual(2);
@@ -4573,14 +4702,13 @@ test("段組の段の本文は 2〜3 行に折れても行の長さをそろえ�
   await expect(canvas.locator(".cols > .grow > p")).toHaveCount(1, { timeout: 20_000 });
   expect(await canvas.locator(".cols > .grow > p").evaluate(wrapStyle)).not.toBe("balance");
 
-  // pptx では段の本文の改行を画面の行で固定せず、1 つの段落のまま PowerPoint に折り返させる（字幅の違いで行が
-  // 割れ直して箱からあふれない）。
+  // pptx では段の本文の改行は画面の行の切れ目にだけ入る（行の長さをそろえた画面の行のまま。書体の違いで行が延びて
+  // 枠に収まらないときは、1 つの段落のまま PowerPoint に折り返させ、行が割れ直して箱からあふれない）。
   const xmls = await exportSlideXmls(page);
-  for (const [s, text] of [[0, two[0]], [1, four[0]]] as const) {
-    const sp = xmls[s].split("</p:sp>").find((x) => x.includes(text.slice(0, 8)));
-    expect(sp, text).toBeDefined();
-    expect(sp, text).not.toContain("<a:br/>");
-    expect((sp ?? "").replace(/<[^>]+>/g, ""), text).toContain(text);
+  for (const [s, text, k] of [[0, two[0], 0], [1, four[0], 1]] as const) {
+    const ls = pptxLines(spWithText(xmls[s], text.slice(0, 8)));
+    expect(ls, text).toHaveLength(1);
+    expectScreenLinesOrOne(ls[0], screenLines[k], text);
   }
 });
 
@@ -4670,7 +4798,7 @@ test("段組の箱で 1 つの段だけ見出しが 2 行に折れても、ど�
   expect(heightOf(xmls[0], cols[0][0])).toBeLessThan(heightOf(xmls[0], cols[2][0]) * 0.7);
 });
 
-test("横に並べた手順の本文は 2〜3 行に折れても行の長さをそろえ、最後の行に文の終わりだけを残さない（縦に並べた手順と pptx は従来どおり）", async ({ page }) => {
+test("横に並べた手順の本文は 2〜3 行に折れても行の長さをそろえ、最後の行に文の終わりだけを残さない（縦に並べた手順は従来どおり・pptx は画面の行で改行する）", async ({ page }) => {
   // 実 LLM の PC 更新の計画のデッキ。3 段の手順で「展開。」「実施。」だけが次の行に残っていた。
   // 1 段目は和字だけにする（数字・英字の幅は書体で違い、CI の書体では折れる所が変わって前提が崩れた。和字は
   // どの書体でも 1 字分の幅なので、既定の折り返しでは「展開。」だけが次の行に残る）。
@@ -4720,8 +4848,10 @@ test("横に並べた手順の本文は 2〜3 行に折れても行の長さを�
     return { wrap, now, plain, box: p.getBoundingClientRect().width };
   };
   let shortBefore = 0;
+  const screenLines: string[][] = [];
   for (const [i, t] of three.entries()) {
     const m = await texts.nth(i).evaluate(measure);
+    screenLines.push(m.now.map((l) => l.text));
     const shown = m.now.map((l) => l.text).join(" / ");
     expect(m.wrap, t).toBe("balance");
     expect(m.now.length, `${t}: ${shown}`).toBeGreaterThanOrEqual(2);
@@ -4740,15 +4870,14 @@ test("横に並べた手順の本文は 2〜3 行に折れても行の長さを�
   await expect(canvas.locator(".steps:not(.row) .step p:not(.step-num)")).toHaveCount(3, { timeout: 20_000 });
   expect(await canvas.locator(".steps:not(.row) .step p:not(.step-num)").first().evaluate(wrapStyle)).not.toBe("balance");
 
-  // pptx では手順の本文の改行を画面の行で固定せず、1 つの段落のまま PowerPoint に折り返させる（字幅の違いで行が
-  // 割れ直して箱からあふれない）。
+  // pptx の手順の本文は、改行を入れるなら画面の行とまったく同じ所で入れ、入れないなら 1 つの段落のまま字を落とさない
+  // （書体の違いで行が延びて枠に収まらないときは改行を外し、行が割れ直して箱からあふれないようにする）。
   const xmls = await exportSlideXmls(page);
-  for (const text of three) {
+  for (const [i, text] of three.entries()) {
     // 2 段目と 3 段目は書き出しが同じなので、文の終わりで箱を探す。
-    const sp = xmls[0].split("</p:sp>").find((x) => x.includes(text.slice(-8)));
-    expect(sp, text).toBeDefined();
-    expect(sp, text).not.toContain("<a:br/>");
-    expect((sp ?? "").replace(/<[^>]+>/g, ""), text).toContain(text);
+    const ls = pptxLines(spWithText(xmls[0], text.slice(-8)));
+    expect(ls, text).toHaveLength(1);
+    expectScreenLinesOrOne(ls[0], screenLines[i], text);
   }
 });
 
