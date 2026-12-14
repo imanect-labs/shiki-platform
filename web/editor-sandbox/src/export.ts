@@ -449,12 +449,22 @@ function addTextBlock(el: HTMLElement, ctx: Ctx) {
   placeText(textRuns(el, ctx), contentRect(el, ctx.stage), el, ctx);
 }
 
+/// 約物を半角の字形（`font-feature-settings: "halt"`）で組んだ要素（中央寄せの言い切り・見出し）で、PowerPoint が全角で組む
+/// 約物の分だけ足りなくなる幅（約物 1 つにつき半字）。PowerPoint は halt を写せないので、ブラウザの幅のままでは行の途中の
+/// 「、」「・」の分だけ行があふれ、1 行増えた。
+const HALVED_PUNCTUATION = /[、。，．・：；！？「」『』（）【】〔〕［］〈〉《》｛｝〝〟｟｠“”‘’]/gu;
+function haltSlack(el: HTMLElement, fontSize: number): number {
+  if (!getComputedStyle(el).fontFeatureSettings.includes("halt")) return 0;
+  return (el.textContent?.match(HALVED_PUNCTUATION)?.length ?? 0) * fontSize * 0.5;
+}
+
 /// ランを矩形 `r` に置く（揃え・行間は段落の要素 `el` の計算済みスタイルに従う）。
 function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: Ctx) {
   if (runs.length === 0) return;
   const cs = getComputedStyle(el);
   const fontSize = parseFloat(cs.fontSize) || 16;
   const lh = cs.lineHeight === "normal" ? fontSize * 1.2 : parseFloat(cs.lineHeight);
+  const halt = haltSlack(el, fontSize);
   if (r.h <= lh * 1.3) {
     // 1 行だけの要素: 行送りを指定せず（PowerPoint の行送りは行の上に足されて文字が下へずれる）、
     // 枠を CSS の行ボックスの中の字面の高さに合わせて上揃えで置く。書体差で折り返しても下へ
@@ -462,7 +472,7 @@ function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: C
     const natural = fontSize * 1.2;
     const y = r.y + Math.max(0, (r.h - natural) / 2);
     const align = paragraphOptions(el).align;
-    const slack = Math.min(r.w * 0.08, 48);
+    const slack = Math.min(r.w * 0.08, 48) + halt;
     const x = align === "center" ? r.x - slack / 2 : align === "right" ? r.x - slack : r.x;
     const left = Math.max(0, x);
     const right = Math.min(W_PX, x + r.w + slack);
@@ -479,8 +489,14 @@ function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: C
     });
   } else {
     const { lead } = lineMetrics(el);
+    // 約物を半角で組んだ要素は、その分を揃えの側へ広げる（改行はブラウザの行で入れてあるので、広げても折り返しは変わらない）。
+    // スライドの外へは広げない（約物を詰めない要素の箱はこれまでどおり）。
+    const align = halt > 0 ? paragraphOptions(el).align : undefined;
+    const before = align === "center" ? halt / 2 : align === "right" ? halt : 0;
+    const x = halt > 0 ? Math.min(r.x, Math.max(0, r.x - before)) : r.x;
+    const right = r.x + r.w + 2 + (halt > 0 ? Math.max(0, Math.min(W_PX - (r.x + r.w + 2), halt - before)) : 0);
     ctx.slide.addText(runs, {
-      ...box({ x: r.x, y: r.y - lead, w: r.w + 2, h: r.h + lead }),
+      ...box({ x, y: r.y - lead, w: right - x, h: r.h + lead }),
       ...paragraphOptions(el),
       valign: "top",
       margin: 0,
