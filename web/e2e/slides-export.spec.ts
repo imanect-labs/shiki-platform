@@ -4434,6 +4434,92 @@ test("段組の段の本文は 2〜3 行に折れても行の長さをそろえ�
   }
 });
 
+test("段組の箱で 1 つの段だけ見出しが 2 行に折れても、どの段も文を同じ高さから始め、pptx も同じ位置に置く（3 つ以上の組を持つ段・箱にしない段組は従来どおり）", async ({ page }) => {
+  // 実 LLM の営業研修のデッキ。3 段の箱の右の段だけ見出しが 2 行に折れ、その段の文だけが 1 行下がって始まっていた。
+  const cols = [
+    ["「導入費が高い」", "「初期費用だけでなく、紙の申請を回す手間も含めて比べませんか。削れる作業を一緒に洗い出します。」"],
+    ["「移行が大変そう」", "「今の申請の流れと承認の順を伺い、どこを変える必要があるか画面で確かめましょう。」"],
+    ["「今の会計システムとつながる？」", "「お使いの会計システム名を伺えますか。連携先に含まれるか確かめ、含まれれば受け渡しの流れをご案内します。」"],
+  ];
+  const row = (items: string[][]) => `<div class="cols">${items.map(([h, t]) => `<div><h3>${h}</h3><p>${t}</p></div>`).join("")}</div>`;
+  await openDeck(page, "cols-head-row", [
+    `<section class="layout-content"><h2>断られたら、懸念を聞いてから具体策で返す</h2><p class="lead">費用・移行・連携の懸念を切り分け、相手の条件を確かめてから案内します。</p>${row(cols)}<p class="takeaway">切り返しの後は、相手の懸念を確かめる質問につなげる。</p></section>`,
+    // 1 つの段が見出しと文 2 つを持つ段組（組の高さが段で違うので、格子にしない）。
+    `<section class="layout-content"><h2>補足のある懸念</h2><div class="cols"><div><h3>${cols[0][0]}</h3><p>${cols[0][1]}</p><p>月額の内訳を添えます。</p></div><div><h3>${cols[1][0]}</h3><p>${cols[1][1]}</p></div><div><h3>${cols[2][0]}</h3><p>${cols[2][1]}</p></div></div></section>`,
+    // 後ろに段落が続く段組は箱にしない（data-fit が付かない）ので、格子にもしない。
+    `<section class="layout-content"><h2>手引きのある懸念</h2>${row(cols)}<p>詳しくは手引きを参照してください。</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const thumb = (n: number) => page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
+  // 段組の display と、段ごとの見出し・文の上端（スライドの座標）。
+  const measure = async (frame: FrameLocator) =>
+    frame.locator(".cols").evaluate((el) => ({
+      display: getComputedStyle(el).display,
+      // 見出しの要素は格子の段の高さに伸びるので、字の範囲を測る。
+      heads: Array.from(el.querySelectorAll(":scope > div > h3"), (h) => {
+        const range = h.ownerDocument.createRange();
+        range.selectNodeContents(h);
+        const r = range.getBoundingClientRect();
+        return { top: r.top, height: r.height };
+      }),
+      // 見出しの要素の高さ（格子の段の高さに伸びると、pptx で 1 行の見出しを複数行として置く）。
+      headBoxes: Array.from(el.querySelectorAll(":scope > div > h3"), (h) => h.getBoundingClientRect().height),
+      texts: Array.from(el.querySelectorAll(":scope > div > h3 + p"), (p) => p.getBoundingClientRect().top),
+      boxes: Array.from(el.children, (d) => d.getBoundingClientRect().height),
+    }));
+  await expect(canvas.locator(".cols > div")).toHaveCount(3, { timeout: 20_000 });
+  for (const frame of [canvas, thumb(0)]) {
+    await expect(async () => {
+      const m = await measure(frame);
+      expect(m.display).toBe("grid");
+      // 前提: 右の段の見出しだけが 2 行に折れている。
+      expect(m.heads[2].height).toBeGreaterThan(m.heads[0].height * 1.6);
+      expect(Math.abs(m.heads[0].height - m.heads[1].height)).toBeLessThanOrEqual(1);
+      // 見出しの頭も文の頭も段どうしでそろい、箱の高さも同じ。
+      for (const h of m.heads) expect(Math.abs(h.top - m.heads[0].top)).toBeLessThanOrEqual(1);
+      // 1 行の見出しの要素は 1 行の高さのまま（2 行の見出しの段の高さに伸びない）。
+      expect(m.headBoxes[0]).toBeLessThan(m.headBoxes[2] * 0.7);
+      for (const t of m.texts) expect(Math.abs(t - m.texts[0])).toBeLessThanOrEqual(1);
+      for (const b of m.boxes) expect(Math.abs(b - m.boxes[0])).toBeLessThanOrEqual(1);
+    }).toPass({ timeout: 10_000 });
+  }
+  // 結論の帯は下の余白の内側に収まる（見出しの段をそろえて箱が高くなっても、はみ出さない）。
+  const bandBottom = await canvas.locator(".takeaway").evaluate((el) => {
+    const slide = el.closest("section")!.getBoundingClientRect();
+    return ((el.getBoundingClientRect().bottom - slide.top) / slide.height) * 720;
+  });
+  expect(bandBottom).toBeLessThanOrEqual(720 - 72 + 1);
+
+  // 組の数が段で違う段組・箱にしない段組は、従来どおり段ごとに上から詰める（格子にしない）。
+  for (const [i, title] of [[1, "補足のある懸念"], [2, "手引きのある懸念"]] as const) {
+    await page.getByTestId("slide-filmstrip").getByRole("option").nth(i).click();
+    await expect(canvas.locator("h2")).toHaveText(title, { timeout: 20_000 });
+    await expect(async () => {
+      const m = await measure(canvas);
+      expect(m.display).toBe("flex");
+      expect(m.texts[2] - m.texts[0]).toBeGreaterThan(m.heads[0].height * 0.6);
+    }).toPass({ timeout: 10_000 });
+  }
+
+  // pptx でも 3 つの段の文は同じ高さから始まる。
+  const xmls = await exportSlideXmls(page);
+  const topOf = (xml: string, text: string) => {
+    const sp = Array.from(xml.matchAll(/<p:sp>.*?<\/p:sp>/gs), (m) => m[0]).find((s) => s.replace(/<[^>]+>/g, "").includes(text));
+    expect(sp, text).toBeDefined();
+    return Number(/<a:off x="\d+" y="(\d+)"/.exec(sp!)![1]);
+  };
+  const tops = cols.map(([, t]) => topOf(xmls[0], t.slice(0, 8)));
+  // 1px = 9525 EMU。
+  for (const y of tops) expect(Math.abs(y - tops[0])).toBeLessThanOrEqual(9525 * 2);
+  // 1 行の見出しは 1 行の高さの枠で置く（2 行の見出しの枠より低い）。
+  const heightOf = (xml: string, text: string) => {
+    const sp = Array.from(xml.matchAll(/<p:sp>.*?<\/p:sp>/gs), (m) => m[0]).find((s) => s.replace(/<[^>]+>/g, "") === text);
+    expect(sp, text).toBeDefined();
+    return Number(/<a:ext cx="\d+" cy="(\d+)"/.exec(sp!)![1]);
+  };
+  expect(heightOf(xmls[0], cols[0][0])).toBeLessThan(heightOf(xmls[0], cols[2][0]) * 0.7);
+});
+
 test("横に並べた手順の本文は 2〜3 行に折れても行の長さをそろえ、最後の行に文の終わりだけを残さない（縦に並べた手順と pptx は従来どおり）", async ({ page }) => {
   // 実 LLM の PC 更新の計画のデッキ。3 段の手順で「展開。」「実施。」だけが次の行に残っていた。
   // 1 段目は和字だけにする（数字・英字の幅は書体で違い、CI の書体では折れる所が変わって前提が崩れた。和字は
@@ -6745,4 +6831,82 @@ test("指標の名前と続く数（入力率85%・合計2.4億円）は、閲�
   }, id);
   expect(stored).toContain("入力率85%");
   expect(stored).not.toContain("slide-date");
+});
+
+test("段落・見出しの 1 行目の頭の開き括弧（「）は半角の空きを詰めて左の線にそろえ、整形済みテキストでは詰めない", async ({ page }) => {
+  // 実 LLM の営業研修のデッキ。発言を「」でくくった段組の見出しと文で、1 行目の頭の「だけ半角右へ入って見えた。
+  await openDeck(page, "bracket-trim", [
+    `<section class="layout-content"><h2>「導入費が高い」と言われたら</h2><p>\n  「初期費用だけでなく、紙の申請を回す手間も含めて比べませんか。」</p><p>「約2割」の手間が減る部署から比べます。</p><p>（1）（2）の順に試算を見直します。</p><pre>「受付」→「承認」</pre></section>`,
+    `<section class="layout-content"><h2>「紙の申請」をなくす順番</h2><ol class="agenda"><li>「受付」の電子化</li><li>「承認」の電子化</li></ol></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  // 要素の 1 字目の字送りの幅と、要素の左端から 2 字目までの距離（字の大きさに対する比）。
+  const firstChar = (el: Element) => {
+    // 閲覧の面では語を span で包むので、字のある文字ノードを順にたどって 1 字目と 2 字目の位置を取る。
+    const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const chars: { node: Text; at: number }[] = [];
+    for (let n = walker.nextNode() as Text | null; n && chars.length < 2; n = walker.nextNode() as Text | null) {
+      for (let i = 0; i < n.length && chars.length < 2; i++) if (n.data[i].trim() !== "") chars.push({ node: n, at: i });
+    }
+    const range = el.ownerDocument.createRange();
+    const rectOf = ({ node, at }: { node: Text; at: number }) => {
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      return range.getBoundingClientRect();
+    };
+    const first = rectOf(chars[0]);
+    const second = rectOf(chars[1]);
+    // サムネイルは縮めて描くので、画面上の幅と CSS の幅の比で字の大きさを直す。
+    const box = el.getBoundingClientRect();
+    const scale = box.width / (el as HTMLElement).offsetWidth;
+    const style = getComputedStyle(el);
+    const size = parseFloat(style.fontSize) * scale;
+    const left = box.left + parseFloat(style.paddingLeft) * scale;
+    // 書体が詰められる幅: 同じ書体の「を halt（半角の字送り）で組んだ幅を、全角の字の幅との比で取る（字の空きを詰める
+    // 働きは書体の halt に頼るので、halt を持たない書体（CI の IPA ゴシックなど）では全角のまま）。
+    const probe = el.ownerDocument.createElement("span");
+    probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font-family:${style.fontFamily};font-weight:${style.fontWeight};font-size:${style.fontSize}`;
+    probe.innerHTML = '<span style="font-feature-settings:\'halt\'">「</span><span>国</span>';
+    el.ownerDocument.documentElement.append(probe);
+    const [haltRect, fullRect] = [...probe.children].map((c) => c.getBoundingClientRect());
+    probe.remove();
+    return {
+      advance: first.width / size,
+      secondFromLeft: (second.left - left) / size,
+      halt: haltRect.width / fullRect.width,
+      trim: style.getPropertyValue("text-spacing-trim"),
+      // 1 字目が要素の直下の文字か（閲覧の面で語を包む span の中に入ると、Chrome は行頭の括弧を詰めない）。
+      headIsDirect: chars[0].node.parentNode === el,
+    };
+  };
+  // 編集の面と、閲覧の面（語・数字を span で包む。サムネイル・発表）で確かめる。
+  const check = async (frame: FrameLocator) => {
+    await expect(frame.locator("h2")).toBeVisible({ timeout: 20_000 });
+    await expect(async () => {
+      for (const sel of ["h2", "p:first-of-type", "p:nth-of-type(2)", "p:nth-of-type(3)"]) {
+        const m = await frame.locator(sel).first().evaluate(firstChar);
+        expect(m.trim, sel).toBe("trim-start");
+        expect(m.headIsDirect, sel).toBe(true);
+        // 「の字送りは書体の詰められる幅（halt を持つ書体なら半角）まで詰まり、2 字目は左端からその幅の位置で始まる。
+        expect(m.advance, sel).toBeLessThan(m.halt + 0.05);
+        expect(m.secondFromLeft, sel).toBeLessThan(m.halt + 0.05);
+      }
+      // 整形済みテキストは字の位置で列をそろえるので、「を全角のまま置く。
+      const pre = await frame.locator("pre").evaluate(firstChar);
+      expect(pre.trim).toBe("space-all");
+      expect(pre.advance).toBeGreaterThan(0.8);
+    }).toPass({ timeout: 10_000 });
+  };
+  await check(canvas);
+  const thumbs = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe');
+  await check(thumbs.first());
+  // flex で組む目次の行の文字は、括弧と続きの 2 つのアイテムに分けない（あいだに gap が入る）。
+  await expect(thumbs.nth(1).locator(".agenda > li").first()).toBeVisible({ timeout: 20_000 });
+  const agenda = await thumbs.nth(1).locator(".agenda > li").first().evaluate((li) => ({
+    first: li.firstChild?.nodeType,
+    text: li.textContent,
+  }));
+  expect(agenda).toEqual({ first: 1, text: "「受付」の電子化" });
+  await page.getByTestId("slide-present").click();
+  await check(page.getByTestId("present-mode").frameLocator('[data-testid="slide-frame"] iframe').first());
 });
