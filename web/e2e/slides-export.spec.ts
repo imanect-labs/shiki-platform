@@ -6658,28 +6658,56 @@ test("複合の助詞（として・に向けた）と中黒でつないだ語�
 test("漢字の語（方法・方式・部門）は、閲覧の面で語の途中で行を分けない（数字・英字の隣の語は包まず、保存する HTML は変えない）", async ({ page }) => {
   // 実 LLM のデッキで「設置方｜法を」「移行方｜式と」「営業部｜門から」と、Chrome の文節の区切りが語の途中で行を分けた段組の文。
   await openDeck(page, "kanji-word", [
-    '<section class="layout-content"><h2>推進体制</h2><div class="cols"><div><h3>現場</h3><p>展開前に代表設備で取付け可否と設置方法を確認し、個別対応の範囲を定めます。</p></div><div><h3>移行</h3><p>データ量が多く、移行や照合に時間を要する可能性があります。移行チームを中心に移行方式と確認方法を検討します。</p></div><div><h3>体制</h3><p>12月はテスト担当が不足する懸念がある。営業部門から4名を2カ月確保し、テストを進める。</p></div><div><h3>見込み</h3><p>営業部門の2026<b>年度</b>の計画と、<b>Web</b>移行の方針を示します。</p></div></div></section>',
+    '<section class="layout-content"><h2>推進体制</h2><div class="cols"><div><h3>現場</h3><p>展開前に代表設備で取付け可否と設置方法を確認し、個別対応の範囲を定めます。</p></div><div><h3>移行</h3><p>データ量が多く、移行や照合に時間を要する可能性があります。移行チームを中心に移行方式と確認方法を検討します。</p></div><div><h3>体制</h3><p>12月はテスト担当が不足する懸念がある。営業部門から4名を2カ月確保し、テストを進める。</p></div><div><h3>見込み</h3><p>営業部門の2026<b>年度</b>の計画と、<b>Web</b>移行の方針を示します。</p></div><div><h3>補足</h3><p>2026年度に、<b>Web</b>移行に、後始末に、伝える。</p></div></div></section>',
   ]);
   const id = new URL(page.url()).pathname.split("/").pop();
   const thumb = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').first();
   await expect(thumb.locator("section").first()).toBeVisible({ timeout: 20_000 });
   // 2〜4 字の漢字の語を包む。文字は保存した文と同じ。
-  await expect(thumb.locator(".cols p").first().locator(".slide-word")).toHaveText(["展開", "代表", "設備", "可否", "設置", "方法", "個別", "対応", "範囲"]);
+  await expect(thumb.locator(".cols p").first().locator(".slide-word")).toHaveText(["展開", "代表", "設備", "可否", "設置", "方法", "確認し、", "個別", "対応", "範囲"]);
   await expect(thumb.locator(".cols p").first()).toHaveText("展開前に代表設備で取付け可否と設置方法を確認し、個別対応の範囲を定めます。");
   // 数字・英字に続く語は、要素で分かれていても包まない（keep-all が「Web移行」「2026年度」を 1 つの語とみなし、収まらない
   // 幅で語の中で折れる）。前の語を包んだ後も、隣の字を同じ段落の字として見る。
-  await expect(thumb.locator(".cols p").nth(3).locator(".slide-word")).toHaveText(["営業", "部門", "方針"]);
+  await expect(thumb.locator(".cols p").nth(3).locator(".slide-word")).toHaveText(["営業", "部門", "計画と、", "方針"]);
+  // かな 1 字と句読点の塊が取る前の字が漢字の語の最後の字なら、語の頭から塊にする（「確｜認し、」「確｜保し、」「計｜画と、」と
+  // 語を 2 つの文字に分けて、語の途中の区切りを残さない）。語は keep-all の span にし、nowrap は語の最後の字・かな・句読点
+  // だけにする。数字・英字に続く語（2026年度・要素で分かれた Web移行）は広げない。
+  const kanaWord = (i: number) => thumb.locator(".cols p").nth(i).locator(".slide-word:has(.slide-kana)");
+  await expect(kanaWord(0)).toHaveText(["確認し、"]);
+  await expect(kanaWord(0).locator(".slide-kana")).toHaveText(["認し、"]);
+  await expect(kanaWord(2)).toHaveText(["確保し、"]);
+  await expect(kanaWord(3)).toHaveText(["計画と、"]);
+  await expect(kanaWord(4)).toHaveText(["後始末に、"]);
+  await expect(thumb.locator(".cols p").nth(4).locator(".slide-kana")).toHaveText(["度に、", "行に、", "末に、", "える。"]);
+  await expect(thumb.locator(".cols p").nth(4)).toHaveText("2026年度に、Web移行に、後始末に、伝える。");
+  // 語の幅に足りない箱（3.5 字）では、語の中（keep-all の span の中）で折れて、はみ出さない（塊まるごとを nowrap にすると
+  // 5 字分はみ出す）。
+  const narrow = await thumb.locator(".cols p").nth(4).evaluate((p: HTMLElement) => {
+    p.style.width = "3.5em";
+    const over = p.scrollWidth - p.clientWidth;
+    const word = p.querySelector(".slide-word:has(.slide-kana)");
+    const tops = new Set([...(word?.getClientRects() ?? [])].map((r) => Math.round(r.top)));
+    p.style.width = "";
+    return { over, lines: tops.size };
+  });
+  expect(narrow).toEqual({ over: expect.any(Number), lines: 2 });
+  expect(narrow.over).toBeLessThanOrEqual(1);
   // 箱の幅を 120〜400px で 2px ずつ変え、行が包んだ語の中で分かれないことを確かめる（語の途中で分けるのは新しい
   // Chrome の文節の区切りで、E2E の Chromium では包まない文でも起きないため、ここでは包んで悪くならないことを見る）。
   const splits = await thumb.locator(".cols p").evaluateAll((ps: HTMLElement[]) => {
-    // 包んだ語の文字の位置（段落の文字の通し番号）。
+    // 包んだ語の 2 字目からの文字の位置（段落の文字の通し番号）。かなと句読点の塊を中に持つ語（確認し、）は、中の
+    // 塊の字も語の字として数える（「確｜認し、」の境目も見る）。
     const words = (el: HTMLElement) => {
       const inside = new Set<number>();
+      const seen = new Set<Element>();
       let at = 0;
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-        const word = node.parentElement?.classList.contains("slide-word");
-        for (let k = 0; k < node.length; k++) if (word && k > 0) inside.add(at + k);
+        const word = node.parentElement?.closest(".slide-word");
+        for (let k = 0; k < node.length; k++) {
+          if (word && seen.has(word)) inside.add(at + k);
+          if (word) seen.add(word);
+        }
         at += node.length;
       }
       return inside;
