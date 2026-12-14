@@ -219,9 +219,9 @@ const HAS_KANJI_PAIR = /[\p{Script=Han}々〆]{2}/u;
 /// keep-all は語と隣の数字・英字を 1 つの語とみなし、あいだの区切りまで消すので、塊が長くなって収まらない幅では
 /// `overflow-wrap: anywhere` で語の中（「2026年｜度」）で折れた。
 const WORD_NEIGHBOR = /^$|^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々〆\s、。，．・「」『』（）【】〔〕［］：；！？]$/u;
-/// 中の文字を包まない塊（行末で分けない塊は中に区切りが無い）と、中身を文字として読む要素（span を入れると
+/// 中の文字を包まない塊（行末で分けない塊は中に区切りが無い。かなと句読点の塊を語の頭から始めた語の span も含める）と、中身を文字として読む要素（span を入れると
 /// 印の文字のまま出る）。
-const KEPT = `.${NOBR_CLASS}, .${DATE_CLASS}, .${KANA_CLASS}, textarea, title`;
+const KEPT = `.${NOBR_CLASS}, .${DATE_CLASS}, .${KANA_CLASS}, .${WORD_CLASS}, textarea, title`;
 let wordSegmenter: Intl.Segmenter | null | undefined;
 /// 語の区切り（Intl.Segmenter が無い環境では null。そのときは包まない）。
 function segmenter(): Intl.Segmenter | null {
@@ -306,6 +306,28 @@ function keepKanjiWords(root: DocumentFragment, doc: Document): void {
   }
 }
 
+const HAN_CHAR = /^[\p{Script=Han}々〆]$/u;
+/// 文字の `at` の前の 1 字（2 単位の字も 1 字として返す）。文字の始めなら `before`。
+const charBefore = (text: string, at: number, before: string) => {
+  if (at === 0) return before;
+  const low = text.charCodeAt(at - 1);
+  return text.slice(at >= 2 && low >= 0xdc00 && low <= 0xdfff ? at - 2 : at - 1, at);
+};
+/// かな 1 字と句読点の塊（`KANA_PUNCT`）が前の 1 字として取った漢字が 2〜4 字の漢字の語の最後の字なら、塊を語の頭から始める
+/// （「全拠点に、」の「点に、」だけを塊にすると、語が 2 つの文字ノードに分かれて `keepKanjiWords` が語を包めず、
+/// 「全拠｜点に、」と語の途中の区切りが残った）。語の区切りは文字ノードの元の文で取る。語の頭が `floor`（前の塊の終わり）より
+/// 前のとき、語の前の字（文字の始めなら同じ段落の前の文字ノードの最後の字 `before`）が数字・英字・記号のとき（`WORD_NEIGHBOR`。
+/// 「2026｜年度に、」と数字と語のあいだで分けるだけになる）は広げない。返すのは塊の始まり。
+function kanaWordStart(text: string, start: number, floor: number, before = ""): number {
+  const first = text.codePointAt(start);
+  if (first === undefined || !HAN_CHAR.test(String.fromCodePoint(first))) return start;
+  const word = segmenter()?.segment(text).containing(start);
+  if (!word || word.index >= start || word.index < floor) return start;
+  if (word.index + word.segment.length !== start + String.fromCodePoint(first).length) return start;
+  if (!KANJI_WORD.test(word.segment) || !WORD_NEIGHBOR.test(charBefore(text, word.index, before))) return start;
+  return word.index;
+}
+
 /// 数字に続く年・月の後ろで、次も数字の所（2025年｜10月・4月｜1日）。
 const DATE_BREAK = /(?<=[0-9０-９][年月])(?=[0-9０-９])/u;
 
@@ -325,12 +347,16 @@ function appendBreakingDate(span: HTMLElement, text: string, doc: Document): voi
 /// 文の中で行末で分けない塊（`keepNumberPrefixes` が包む接頭語と数字・日付・数の範囲・かなと句読点など）。字の大きさの
 /// 見積もり（fit.ts）が、塊ごと次の行へ送られて行末に残る空きを見込むのに使う。要素をまたいでつないだ文に掛ける近似で、
 /// 文字ノードごとに掛ける `keepNumberPrefixes` と塊の取り方が違うことがある。多くは塊を長く取って行を多く数える側に
-/// 外れるが、「<b>12</b>4月1日」のように数字が要素に分かれた日付は取らず、行を少なく数えうる。
-export function keptRuns(text: string): { start: number; end: number }[] {
+/// 外れるが、「<b>12</b>4月1日」のように数字が要素に分かれた日付は取らず、行を少なく数えうる。`wordStart` は、漢字の語の
+/// 頭から始めたかなと句読点の塊（`kanaWordStart`）。語の前ではいつも行を分けられるので、前の塊とつながっていてもまとめない。
+export function keptRuns(text: string): { start: number; end: number; wordStart?: boolean }[] {
   if (!HAS_PREFIX_NUMBER.test(text)) return [];
+  let floor = 0;
   return Array.from(text.matchAll(PREFIX_NUMBER)).flatMap((m) => {
-    const start = m.index ?? 0;
-    const end = start + keptText(m).length;
+    const end = (m.index ?? 0) + keptText(m).length;
+    const start = KANA_ONLY.test(m[0]) ? kanaWordStart(text, m.index ?? 0, floor) : (m.index ?? 0);
+    floor = (m.index ?? 0) + m[0].length;
+    if (start !== m.index) return [{ start, end, wordStart: true }];
     if (!tooLong(m[0])) {
       let at = start;
       return (nakaguroPieces(m[0]) ?? [keptText(m)]).map((piece) => ({ start: at, end: (at += piece.length) }));
@@ -368,10 +394,27 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
         : PREFIX_NUMBER;
     const matches = [...value.matchAll(pattern)].filter((m) => !tooLong(m[0]) || longTail(m[0]) !== null);
     if (matches.length === 0) continue;
+    const before = i > 0 && blocks[i - 1] === blocks[i] ? charBefore(values[i - 1], values[i - 1].length, "") : "";
     const wrap = doc.createElement("span");
     let at = 0;
     for (const m of matches) {
       const start = m.index ?? 0;
+      // 漢字の語の最後の字で始まるかなと句読点の塊は、語の頭から塊にする。語は keep-all の span（`WORD_CLASS`）にし、
+      // nowrap は語の最後の字・かな・句読点だけにする（塊まるごとを nowrap にすると、収まらない幅で非常用の折り返しも
+      // 効かずに狭いセルや箱からはみ出す）。
+      const word = KANA_ONLY.test(m[0]) ? kanaWordStart(value, start, at, before) : start;
+      if (word < start) {
+        if (word > at) wrap.append(value.slice(at, word));
+        const outer = doc.createElement("span");
+        outer.className = WORD_CLASS;
+        const kana = doc.createElement("span");
+        kana.className = KANA_CLASS;
+        kana.textContent = m[0];
+        outer.append(value.slice(word, start), kana);
+        wrap.append(outer);
+        at = start + m[0].length;
+        continue;
+      }
       if (start > at) wrap.append(value.slice(at, start));
       const tail = longTail(m[0]);
       if (tail !== null) {
