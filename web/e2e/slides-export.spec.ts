@@ -7083,3 +7083,84 @@ test("段落・見出しの 1 行目の頭の開き括弧（「）は半角の�
   await page.getByTestId("slide-present").click();
   await check(page.getByTestId("present-mode").frameLocator('[data-testid="slide-frame"] iframe').first());
 });
+
+test("中央寄せの言い切りは約物を半角の字形で組んで行を中央にそろえ（pptx は約物の分だけ箱を広げる）、注記は詰めない", async ({ page }) => {
+  // 実 LLM の出店先の決定資料の締め。全角の「、」「。」の右半分の空きの分だけ、句読点で終わる行が左へずれて見えた。
+  await openDeck(page, "center-halt", [
+    `<section class="layout-center"><p class="statement">候補Bは年営業利益2,900万円を見込み、初期投資8,200万円の承認を求める。</p><p class="footnote">物流費・販管費は含まない。</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".statement")).toBeVisible({ timeout: 20_000 });
+  // 要素の中の字 ch の字送りの幅と、同じ書体で halt あり・なしに組んだ ch の幅（いずれも字の大きさに対する比）。
+  // halt を持たない書体（CI の IPA ゴシックなど）では、halt ありでも全角のまま。
+  const measure = (sel: string, ch: string) =>
+    canvas.locator(sel).evaluate((el, ch) => {
+      const scale = el.getBoundingClientRect().width / (el as HTMLElement).offsetWidth;
+      const style = getComputedStyle(el);
+      const size = parseFloat(style.fontSize) * scale;
+      const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let advance = -1;
+      for (let node = walker.nextNode() as Text | null; node && advance < 0; node = walker.nextNode() as Text | null) {
+        const at = node.data.indexOf(ch);
+        if (at < 0) continue;
+        const range = el.ownerDocument.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + 1);
+        advance = range.getBoundingClientRect().width / size;
+      }
+      const probe = el.ownerDocument.createElement("span");
+      probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font-family:${style.fontFamily};font-weight:${style.fontWeight};font-size:${style.fontSize}`;
+      probe.innerHTML = `<span style="font-feature-settings:'halt'">${ch}</span><span>${ch}</span>`;
+      el.ownerDocument.documentElement.append(probe);
+      const [halted, full] = [...probe.children].map((c) => c.getBoundingClientRect().width / parseFloat(style.fontSize));
+      probe.remove();
+      return { advance, halted, full, features: style.fontFeatureSettings };
+    }, ch);
+  let fontHasHalt = false;
+  await expect(async () => {
+    const comma = await measure(".statement", "、");
+    const period = await measure(".statement", "。");
+    const dot = await measure(".footnote", "・");
+    expect(comma.features).toContain("halt");
+    expect(comma.advance).toBeCloseTo(comma.halted, 1);
+    expect(period.advance).toBeCloseTo(period.halted, 1);
+    // 小さな注記の「・」は全角のまま（詰めると語の区切りが見えにくい）。
+    expect(dot.features).not.toContain("halt");
+    expect(dot.advance).toBeCloseTo(dot.full, 1);
+    fontHasHalt = comma.halted < comma.full - 0.2;
+  }).toPass({ timeout: 10_000 });
+  if (fontHasHalt) {
+    // 各行の字面（句読点は字の左半分）がスライドの中央にそろう（ずれは字の大きさの 1 割まで）。
+    const offsets = await canvas.locator(".statement").evaluate((el) => {
+      const scale = el.getBoundingClientRect().width / (el as HTMLElement).offsetWidth;
+      const size = parseFloat(getComputedStyle(el).fontSize);
+      const slide = el.closest("section")!.getBoundingClientRect();
+      const node = el.firstChild as Text;
+      const range = el.ownerDocument.createRange();
+      const lines = new Map<number, { left: number; right: number }>();
+      for (let i = 0; i < node.length; i++) {
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const rect = range.getBoundingClientRect();
+        const right = "、。".includes(node.data[i]) ? rect.left + (size / 2) * scale : rect.right;
+        const key = Math.round(rect.top / (size * scale));
+        const line = lines.get(key);
+        lines.set(key, { left: Math.min(line?.left ?? rect.left, rect.left), right: Math.max(line?.right ?? right, right) });
+      }
+      return [...lines.values()].map((l) => ((l.left + l.right) / 2 - (slide.left + slide.width / 2)) / scale / size);
+    });
+    expect(offsets.length).toBeGreaterThanOrEqual(2);
+    for (const off of offsets) expect(Math.abs(off)).toBeLessThan(0.1);
+  }
+  // pptx は約物を全角で組むので、言い切りの箱を約物 2 つ（半字ずつ）の分だけ広げる。
+  const box = await canvas.locator(".statement").evaluate((el) => {
+    const style = getComputedStyle(el);
+    const width = (el as HTMLElement).clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return { width, size: parseFloat(style.fontSize) };
+  });
+  const xml = (await exportSlideXmls(page))[0];
+  const sp = xml.split("<p:sp>").find((s) => s.includes("初期投資"));
+  expect(sp).toBeTruthy();
+  const cx = (Number(/<a:ext cx="(\d+)"/.exec(sp!)![1]) / 12192000) * 1280;
+  expect(cx).toBeGreaterThanOrEqual(box.width + box.size - 1);
+});
