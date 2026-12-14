@@ -3506,6 +3506,61 @@ test("タイムラインは点と線だけを画像にし、時期・見出し�
   expect(shape.dark).toBeLessThan(20);
 });
 
+test("上に余白のあるタイムライン（結論の帯の前）も、pptx の点と線の画像を時期と見出しの間に置く", async ({ page }) => {
+  const milestone = (date: string, title: string, cls = "") =>
+    `<div class="milestone${cls ? ` ${cls}` : ""}"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
+  await openDeck(page, "pptx-timeline-margin", [
+    `<section class="layout-content"><h2>沿革</h2><p class="lead">3 年の歩み。</p><div class="timeline">${milestone("2023年", "創業", "dim")}${milestone("2024年", "製品公開", "dim")}${milestone("2025年", "海外へ")}</div><p class="takeaway">結論の帯</p></section>`,
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".milestone")).toHaveCount(3, { timeout: 20_000 });
+  await canvas.locator(".timeline").evaluate((el) => el.ownerDocument.fonts.ready.then(() => true));
+  // 描画面の、いまの節目の点の中心（時期の下端と見出しの上端の中ほど）の高さ（スライドの 720px に対する px）と、年表の上の余白。
+  const html = await canvas.locator(".timeline").evaluate((tl) => {
+    const s = tl.closest("section")!.getBoundingClientRect();
+    const now = tl.querySelector(".milestone:not(.dim)")!;
+    const date = now.querySelector(".milestone-date")!.getBoundingClientRect();
+    const h3 = now.querySelector("h3")!.getBoundingClientRect();
+    const scale = 720 / s.height;
+    return { dot: ((date.bottom + h3.top) / 2 - s.top) * scale, margin: parseFloat(getComputedStyle(tl).marginTop) };
+  });
+  // 前提: この年表は上に余白を持つ（余白の無い年表では、画像の中身がずれない）。
+  expect(html.margin).toBeGreaterThan(24);
+
+  const zip = await exportPptx(page);
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const pics = xml.match(/<p:pic>[\s\S]*?<\/p:pic>/g) ?? [];
+  expect(pics).toHaveLength(1);
+  const xfrm = /<a:off x="(\d+)" y="(\d+)"\/>\s*<a:ext cx="(\d+)" cy="(\d+)"\/>/.exec(pics[0]!)!;
+  const [top, height] = [Number(xfrm[2]) / 9525, Number(xfrm[4]) / 9525];
+  const media = Object.keys(zip.files).filter((f) => f.startsWith("ppt/media/") && !zip.files[f].dir);
+  expect(media).toHaveLength(1);
+  // 画像の中の、いまの節目の点（アクセント色（既定のテーマの青）の画素）の中心の高さ（画像の高さに対する比）。
+  const dotAt = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const g = c.getContext("2d")!;
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] > 200 && d[i + 2] > 150 && d[i] < 120) {
+        sum += Math.floor(i / 4 / c.width);
+        n++;
+      }
+    }
+    return n ? sum / n / c.height : -1;
+  }, await zip.file(media[0])!.async("base64"));
+  expect(dotAt).toBeGreaterThan(0);
+  // pptx の点は描画面の点と同じ高さにある（年表の上の余白の分、下にずれない）。
+  expect(Math.abs(top + dotAt * height - html.dot)).toBeLessThan(6);
+});
+
 test("結論の帯が続くタイムラインは、残りの高さの中ほどに置いて帯を下へ送る（帯の後ろに本文があれば従来どおり）", async ({ page }) => {
   const milestone = (date: string, title: string) =>
     `<div class="milestone plan"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
