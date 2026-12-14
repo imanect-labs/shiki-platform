@@ -3561,6 +3561,101 @@ test("上に余白のあるタイムライン（結論の帯の前）も、pptx 
   expect(Math.abs(top + dotAt * height - html.dot)).toBeLessThan(6);
 });
 
+test("pptx の 1 行の短いラベルは折り返さず、長い 1 行は横の空き（節目の列・カードの地）まで枠を広げる", async ({ page }) => {
+  const milestone = (date: string, title: string) =>
+    `<div class="milestone"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;
+  await openDeck(page, "pptx-oneline-room", [
+    `<section class="layout-content"><h2>当日の経過</h2><div class="timeline">${milestone("9:40", "検知")}${milestone("2027年10月上旬", "公開")}${milestone("13:47", "復旧")}</div></section>`,
+    '<section class="layout-content"><h2>初年度の予算</h2><div class="cols">' +
+      '<div class="card"><p class="stat-value">2,250<span class="unit">万円</span></p><p class="stat-label">初年度予算</p><p>初期費用と年額の合計</p></div>' +
+      '<div class="card"><p class="stat-value">55<span class="unit">%</span></p><p class="stat-label">自動回答</p><p>定型の問い合わせ</p></div>' +
+      '<div class="card"><p class="stat-value">3<span class="unit">カ月</span></p><p class="stat-label">開始まで</p><p>契約から利用開始まで</p></div></div></section>',
+    '<section class="layout-content"><h2>地域別の売上</h2><div class="hbars">' +
+      '<div class="hbar"><p class="hbar-label">首都圏の直営店舗合計</p><div class="hbar-fill w-100"></div><p class="hbar-value">21.4<span class="unit">億円</span></p></div>' +
+      '<div class="hbar"><p class="hbar-label">関西</p><div class="hbar-fill w-62"></div><p class="hbar-value">13.3<span class="unit">億円</span></p></div></div></section>',
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator(".milestone")).toHaveCount(3, { timeout: 20_000 });
+  await canvas.locator(".timeline").evaluate((el) => el.ownerDocument.fonts.ready.then(() => true));
+  // 描画面の、長い時期の字の箱と、その節目の列（スライドの幅 1280px に対する px）。
+  const html = await canvas.locator(".milestone").nth(1).evaluate((m) => {
+    const s = m.closest("section")!.getBoundingClientRect();
+    const k = 1280 / s.width;
+    const col = m.getBoundingClientRect();
+    const date = m.querySelector(".milestone-date")!.getBoundingClientRect();
+    return { colLeft: (col.left - s.left) * k, colRight: (col.right - s.left) * k, dateW: date.width * k };
+  });
+  // 前提: 時期の字の箱は列より十分に狭い（広げる余地がある）。
+  expect(html.dateW).toBeLessThan(html.colRight - html.colLeft - 40);
+
+  // 2 枚目: カードの添え書き（1 行）と、カードの枠線の内側（内側の余白を含む）の左右の端。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(1).click();
+  await expect(canvas.locator(".card")).toHaveCount(3, { timeout: 20_000 });
+  const card = await canvas.locator(".card").first().evaluate((c) => {
+    const s = c.closest("section")!.getBoundingClientRect();
+    const k = 1280 / s.width;
+    const box = c.getBoundingClientRect();
+    const cs = getComputedStyle(c);
+    const note = c.querySelector("p:last-child")!;
+    const range = note.ownerDocument.createRange();
+    range.selectNodeContents(note);
+    return {
+      left: (box.left - s.left + parseFloat(cs.borderLeftWidth)) * k,
+      right: (box.right - s.left - parseFloat(cs.borderRightWidth)) * k,
+      padding: parseFloat(cs.paddingLeft),
+      lines: new Set(Array.from(range.getClientRects()).map((q) => Math.round(q.top))).size,
+      tall: note.getBoundingClientRect().height > parseFloat(getComputedStyle(note).lineHeight) * 1.3,
+    };
+  });
+  // 前提: 添え書きの字は 1 行で、箱は段の間でそろえた高さ（字より高い）を持ち、カードに内側の余白がある。
+  expect(card.lines).toBe(1);
+  expect(card.tall).toBe(true);
+  expect(card.padding).toBeGreaterThan(8);
+
+  // 3 枚目: 横棒の名前（1 行・8 字超）と、すぐ右の棒の左端。
+  await page.getByTestId("slide-filmstrip").getByRole("option").nth(2).click();
+  await expect(canvas.locator(".hbar")).toHaveCount(2, { timeout: 20_000 });
+  const bar = await canvas.locator(".hbar").first().evaluate((row) => {
+    const s = row.closest("section")!.getBoundingClientRect();
+    const k = 1280 / s.width;
+    return {
+      labelRight: (row.querySelector(".hbar-label")!.getBoundingClientRect().right - s.left) * k,
+      fillLeft: (row.querySelector(".hbar-fill")!.getBoundingClientRect().left - s.left) * k,
+    };
+  });
+  // 前提: 名前と棒の間に空きがある。
+  expect(bar.fillLeft - bar.labelRight).toBeGreaterThan(8);
+
+  const xmls = await exportSlideXmls(page);
+  const emu = 12192000 / 1280;
+  const shape = (text: string, xml = xmls[0]) => {
+    const sp = (xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g) ?? []).find(
+      (s) => [...s.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1]).join("") === text,
+    );
+    expect(sp, text).toBeTruthy();
+    const off = /<a:off x="(\d+)" y="\d+"\/>\s*<a:ext cx="(\d+)"/.exec(sp!)!;
+    return { x: Number(off[1]) / emu, w: Number(off[2]) / emu, nowrap: /<a:bodyPr[^>]*\bwrap="none"/.test(sp!) };
+  };
+  // 短い時期（8 字以下）は折り返さない（Yu Gothic の無い環境で「9:4｜0」と割れていた）。
+  expect(shape("9:40").nowrap).toBe(true);
+  expect(shape("13:47").nowrap).toBe(true);
+  // 長い時期は折り返す枠のまま、節目の列の幅まで広げる（隣の列へは広げない）。
+  const long = shape("2027年10月上旬");
+  expect(long.nowrap).toBe(false);
+  expect(long.x).toBeGreaterThan(html.colLeft - 2);
+  expect(long.x + long.w).toBeLessThan(html.colRight + 2);
+  expect(long.w).toBeGreaterThan(html.colRight - html.colLeft - 2);
+  // カードの添え書きは、カードの地の上（内側の余白まで）に広げる（内容領域の幅だけでは書体差の分が足りず、
+  // 「…1,050万｜円」のように最後の字が次の行へ落ちた）。カードの外へは広げない。
+  const note = shape("初期費用と年額の合計", xmls[1]);
+  expect(note.nowrap).toBe(false);
+  expect(Math.abs(note.x - card.left)).toBeLessThan(2);
+  expect(Math.abs(note.x + note.w - card.right)).toBeLessThan(2);
+  // 横棒の名前は、横に並ぶ棒の手前まで広げる（棒の上へは広げない）。
+  const label = shape("首都圏の直営店舗合計", xmls[2]);
+  expect(Math.abs(label.x + label.w - bar.fillLeft)).toBeLessThan(2);
+});
+
 test("結論の帯が続くタイムラインは、残りの高さの中ほどに置いて帯を下へ送る（帯の後ろに本文があれば従来どおり）", async ({ page }) => {
   const milestone = (date: string, title: string) =>
     `<div class="milestone plan"><p class="milestone-date">${date}</p><h3>${title}</h3><p>説明</p></div>`;

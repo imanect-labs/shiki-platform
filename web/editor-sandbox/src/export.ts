@@ -446,7 +446,7 @@ function keepsOneLine(el: HTMLElement): boolean {
 
 /// テキストを内容領域に置く（背景・枠は addBoxShape が別に敷く）。
 function addTextBlock(el: HTMLElement, ctx: Ctx) {
-  placeText(textRuns(el, ctx), contentRect(el, ctx.stage), el, ctx);
+  placeText(textRuns(el, ctx), contentRect(el, ctx.stage), el, ctx, el === ctx.stage ? null : el.parentElement);
 }
 
 /// 約物を半角の字形（`font-feature-settings: "halt"`）で組んだ要素（中央寄せの言い切り・見出し）で、PowerPoint が全角で組む
@@ -458,24 +458,99 @@ function haltSlack(el: HTMLElement, fontSize: number): number {
   return (el.textContent?.match(HALVED_PUNCTUATION)?.length ?? 0) * fontSize * 0.5;
 }
 
-/// ランを矩形 `r` に置く（揃え・行間は段落の要素 `el` の計算済みスタイルに従う）。
-function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: Ctx) {
+/// 1 行の字の矩形 `r` の左右に空いている幅。`container` の内容領域の端か、`r` と高さの重なる子（字の横に並ぶ図・値・
+/// 隣の段）の手前まで。`r` と左右に重なる子（字そのもの・字を含む要素）は数えない。地か枠線のある箱（カードなど。スライド
+/// 全面を覆うものは除く）では、内側の余白まで含める（箱の地の上なら字が余白にかかっても読める。カードの添え書きは
+/// 内容領域いっぱいに組まれていて、内容領域だけでは書体差の分が足りなかった）。
+function roomBeside(r: Rect, container: HTMLElement, stage: HTMLElement): { left: number; right: number } {
+  const cs = getComputedStyle(container);
+  const surface =
+    (parseColor(cs.backgroundColor) !== null ||
+      cs.backgroundImage !== "none" ||
+      (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0) > 0) &&
+    !coversStage(container, stage);
+  const b = rectOf(container, stage);
+  const c = surface
+    ? { x: b.x + (parseFloat(cs.borderLeftWidth) || 0), w: b.w - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0) }
+    : contentRect(container, stage);
+  let lo = c.x;
+  let hi = c.x + c.w;
+  const st = stage.getBoundingClientRect();
+  const range = document.createRange();
+  for (const child of Array.from(container.childNodes)) {
+    // 横に並ぶもの: 要素（見えなくても場所を取る visibility:hidden のページ番号などを含む）と、地の文の字。
+    let rects: DOMRect[];
+    if (child instanceof HTMLElement || child instanceof SVGElement) {
+      if (getComputedStyle(child).display === "none") continue;
+      rects = [child.getBoundingClientRect()];
+    } else if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim()) {
+      range.selectNodeContents(child);
+      rects = Array.from(range.getClientRects());
+    } else continue;
+    for (const q of rects) {
+      const s = { x: q.left - st.left, y: q.top - st.top, w: q.width, h: q.height };
+      if (s.w <= 0 || s.h <= 0 || s.y >= r.y + r.h || s.y + s.h <= r.y) continue;
+      if (s.x >= r.x + r.w - 1) hi = Math.min(hi, s.x);
+      else if (s.x + s.w <= r.x + 1) lo = Math.max(lo, s.x + s.w);
+    }
+  }
+  return { left: Math.max(0, r.x - lo), right: Math.max(0, hi - (r.x + r.w)) };
+}
+
+/// 要素の字がブラウザで 1 行に収まっているなら、その行の字面の矩形（stage 相対）。2 行以上・字が無いなら null。
+/// 箱が字より高い要素（数値カードの添え書きは段の間で高さをそろえる最小の高さを持つ）でも、字の行で 1 行かを決める。
+function singleLineRect(el: HTMLElement, stage: Element, lineHeight: number): Rect | null {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const rects = Array.from(range.getClientRects()).filter((q) => q.width > 0 && q.height > 0);
+  if (rects.length === 0) return null;
+  const top = Math.max(...rects.map((q) => q.top));
+  const bottom = Math.min(...rects.map((q) => q.bottom));
+  // 同じ行の字（大きさの違うインラインを含む）は、高さの範囲が互いに重なり、上端の差が行送りより十分小さい。
+  // 次の行の字は上端が行送り 1 つ分下がる（行送りの詰まった見出しでは、字面の高さの範囲は前の行と重なる）。
+  if (top >= bottom || top - Math.min(...rects.map((q) => q.top)) >= lineHeight * 0.75) return null;
+  const s = stage.getBoundingClientRect();
+  const left = Math.min(...rects.map((q) => q.left));
+  const right = Math.max(...rects.map((q) => q.right));
+  const y0 = Math.min(...rects.map((q) => q.top));
+  const y1 = Math.max(...rects.map((q) => q.bottom));
+  return { x: left - s.left, y: y0 - s.top, w: right - left, h: y1 - y0 };
+}
+
+/// 折り返さずに置く短いラベルの字数（空白を除く）。時期・単位付きの値・章番号などで、書体差で幅が足りなくなっても、はみ出す幅は
+/// 字の幅の 1 割ほどで済む。折り返すと「2027年2｜月」「0｜2」のように語の途中で割れて、下の要素に重なる。
+const SHORT_LABEL_CHARS = 8;
+
+/// ランを矩形 `r` に置く（揃え・行間は段落の要素 `el` の計算済みスタイルに従う）。`container` は 1 行の字の枠を広げてよい範囲の
+/// 要素（字の要素の親か、インラインの並びを持つ要素）。
+function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: Ctx, container: HTMLElement | null) {
   if (runs.length === 0) return;
   const cs = getComputedStyle(el);
   const fontSize = parseFloat(cs.fontSize) || 16;
   const lh = cs.lineHeight === "normal" ? fontSize * 1.2 : parseFloat(cs.lineHeight);
   const halt = haltSlack(el, fontSize);
-  if (r.h <= lh * 1.3) {
+  // 箱が字より高くても字が 1 行なら 1 行として置く（インラインの並びの `r` は並びの字の矩形なので、要素の箱のときだけ測る）。
+  const line = r.h > lh * 1.3 && container !== el ? singleLineRect(el, ctx.stage, lh) : null;
+  if (r.h <= lh * 1.3 || line) {
     // 1 行だけの要素: 行送りを指定せず（PowerPoint の行送りは行の上に足されて文字が下へずれる）、
     // 枠を CSS の行ボックスの中の字面の高さに合わせて上揃えで置く。書体差で折り返しても下へ
     // 伸びるだけで上の要素に重ならない。横幅は書体差の分だけ余裕を持たせ、揃えの側へ広げる。
+    // 余裕は、揃えの側ごとに字の幅の 8%（48px まで）と横に空いている幅（親の内容領域の端・横に並ぶ要素の手前まで）の
+    // 広い方（中央揃えは左右の空きの狭い方を両側に取る）。
+    // 8% だけでは「9:40」のような短い字で数 px しかなく、Yu Gothic の無い環境（代わりの書体・和欧間の空き）で折れた。
     const natural = fontSize * 1.2;
-    const y = r.y + Math.max(0, (r.h - natural) / 2);
+    // 字の行の高さの帯（箱が字より高いときは、字面の中ほどを中心にした行の高さ）の中ほどに置く。
+    const band = line ? { y: line.y + line.h / 2 - lh / 2, h: lh } : { y: r.y, h: r.h };
+    const y = band.y + Math.max(0, (band.h - natural) / 2);
     const align = paragraphOptions(el).align;
     const slack = Math.min(r.w * 0.08, 48) + halt;
-    const x = align === "center" ? r.x - slack / 2 : align === "right" ? r.x - slack : r.x;
-    const left = Math.max(0, x);
-    const right = Math.min(W_PX, x + r.w + slack);
+    const room = container ? roomBeside(r, container, ctx.stage) : { left: 0, right: 0 };
+    // 中央揃えはスライドの端で片側だけ切ると字の中心がずれるので、両側を同じ幅に収める。
+    const centered = Math.min(Math.max(slack / 2, Math.min(room.left, room.right)), r.x, W_PX - r.x - r.w);
+    const before = align === "center" ? Math.max(0, centered) : align === "right" ? Math.max(slack, room.left) : 0;
+    const after = align === "center" ? before : align === "right" ? 0 : Math.max(slack, room.right);
+    const left = Math.max(0, r.x - before);
+    const right = Math.min(W_PX, r.x + r.w + after);
     ctx.slide.addText(runs, {
       ...box({ x: left, y, w: right - left, h: natural }),
       ...paragraphOptions(el),
@@ -483,9 +558,9 @@ function placeText(runs: PptxGenJS.TextProps[], r: Rect, el: HTMLElement, ctx: C
       valign: "top",
       margin: 0,
       fit: "none",
-      // 折り返さない指定（数値の単位など）を含む 1 行は、書体差で幅が足りなくても PowerPoint でも
+      // 折り返さない指定（数値の単位など）を含む 1 行と短いラベルは、書体差で幅が足りなくても PowerPoint でも
       // 折り返さない（「万円」が「万」と「円」に割れていた）。
-      wrap: !keepsOneLine(el),
+      wrap: !keepsOneLine(el) && [...runs.map((run) => run.text ?? "").join("").replace(/\s/gu, "")].length > SHORT_LABEL_CHARS,
     });
   } else {
     const { lead } = lineMetrics(el);
@@ -1037,7 +1112,7 @@ function addInlineGroup(nodes: Node[], parent: HTMLElement, ctx: Ctx) {
   const s = ctx.stage.getBoundingClientRect();
   if (b.width <= 0 || b.height <= 0) return;
   const r = { x: b.left - s.left, y: b.top - s.top, w: b.width, h: b.height };
-  placeText(inlineRuns(nodes, parent, ctx), r, parent, ctx);
+  placeText(inlineRuns(nodes, parent, ctx), r, parent, ctx, parent);
 }
 
 /// 枠のページ番号は、PowerPoint のスライド番号（フィールド）として置く（並べ替え・追加で番号が
