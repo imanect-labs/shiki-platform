@@ -966,7 +966,10 @@ function statTextEm(text: string, tracking: number, doc: Document, weight = STAT
 /// 数値の字の組み方（字間・単位の大きさと前の間は数値の字の大きさに対する比）。
 /// autospace は、数値の中の和文と英数字の境に描画面が入れる間（text-autospace・1/8em）を見込むか。
 type ValueStyle = { tracking: number; unit: number; unitGap: number; weight: number; autospace?: boolean };
-const STAT_STYLE: ValueStyle = { tracking: STAT_TRACKING, unit: STAT_UNIT, unitGap: STAT_UNIT_GAP, weight: STAT_WEIGHT };
+/// 数値のカードの数値も、単位の span に入れない和文（3分10秒・2万9,400）は数字との境に間が入る（単位の span は
+/// design.ts で間を止めている）。見込まないと、「3分10秒」は収まると見積もった段で 3 か所の間（0.375em）だけはみ出して
+/// 「秒」が次の行へ折れた。
+const STAT_STYLE: ValueStyle = { tracking: STAT_TRACKING, unit: STAT_UNIT, unitGap: STAT_UNIT_GAP, weight: STAT_WEIGHT, autospace: true };
 /// 和文と英数字の境（text-autospace が 1/8em の間を入れる所）の数。
 const AUTOSPACE_EDGE = /[A-Za-z0-9][\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]|[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}][A-Za-z0-9]/gu;
 function autospaceEm(text: string): number {

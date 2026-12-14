@@ -714,6 +714,8 @@ test("数値のカードの長い数値は、数の途中や単位の前で折�
     `<section class="layout-content"><h2>全体と内訳</h2>${card("1,234,567,890", "円", "総額")}<div class="cols">${card("98", "%", "継続率")}${card("3.2", "倍", "伸び")}${card("120", "社", "導入")}</div></section>`,
     // 数値と単位の間に空白を打つと、空白も 1 字として描かれ、そこで折れうる。
     row("空白のある数値", [card("1,234 ", "万円", "売上"), card("98", "%", "継続率"), card("71", "%", "承諾率")]),
+    // 単位の span に入れない和文（3分10秒）は、数字との境に和欧間の空きが入る（見込まないと「秒」が次の行へ折れた）。
+    row("時間の数値", [card("3分10秒", "", "待ち時間"), card("8.1", "万", "入電数"), card("3.9", "点", "満足度")]),
   ]);
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
   const thumb = (n: number) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n);
@@ -765,6 +767,14 @@ test("数値のカードの長い数値は、数の途中や単位の前で折�
   await filmstrip.nth(4).click();
   await expect(canvas.locator("h2")).toHaveText("空白のある数値", { timeout: 20_000 });
   for (const v of [...(await values(canvas)), ...(await values(thumb(4)))]) {
+    expect(v.oneLine).toBe(true);
+    expect(v.share).toBeLessThanOrEqual(1);
+  }
+  await filmstrip.nth(5).click();
+  await expect(canvas.locator("h2")).toHaveText("時間の数値", { timeout: 20_000 });
+  const clock = [...(await values(canvas)), ...(await values(thumb(5)))];
+  expect(clock).toHaveLength(6);
+  for (const v of clock) {
     expect(v.oneLine).toBe(true);
     expect(v.share).toBeLessThanOrEqual(1);
   }
