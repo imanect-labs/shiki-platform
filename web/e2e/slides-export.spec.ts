@@ -6833,6 +6833,59 @@ test("指標の名前と続く数（入力率85%・合計2.4億円）は、閲�
   expect(stored).not.toContain("slide-date");
 });
 
+test("数値のカード 1 枚と文の段 1 つの段組は、文の段をカードの縦の中ほどに置き（pptx も同じ）、文の段が 2 つ以上なら上にそろえる", async ({ page }) => {
+  const card = '<div class="card"><p class="stat-value">58<span class="unit">%</span></p><p class="stat-label">評価理由が不明</p><p>昨年の社員調査</p></div>';
+  const side = (h: string) => `<div><h3>${h}</h3><p>評価の機会と対話を増やし、結果の理由を本人に伝えます。</p></div>`;
+  const slide = (cols: string) =>
+    `<section class="layout-content"><h2>評価の理由が伝わる仕組みに変える</h2><p class="lead">昨年の社員調査の結果です。</p><div class="cols">${cols}</div><p class="takeaway">評価の過程と結果を本人に見せる。</p></section>`;
+  const long = "評価の機会と対話を増やし、結果の理由を本人に伝えます。".repeat(6);
+  await openDeck(page, "stat-side", [
+    slide(card + side("今回のねらい")),
+    slide(card + side("今回のねらい") + side("進め方")),
+    slide(`${card}<div><h3>今回のねらい</h3><p>${long}</p></div>`),
+  ]);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  const filmstrip = page.getByTestId("slide-filmstrip").getByRole("option");
+  // スライドの座標（720px の高さ）での、数値のカードと最初の文の段の上下。
+  const measure = () =>
+    canvas.locator(".cols").first().evaluate((cols) => {
+      const s = cols.closest("section")!.getBoundingClientRect();
+      const k = s.height / 720;
+      const box = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return { top: (r.top - s.top) / k, bottom: (r.bottom - s.top) / k };
+      };
+      return { card: box(cols.querySelector(".card")!), side: box(cols.querySelector(":scope > div:not(.card)")!) };
+    });
+  await expect(canvas.locator(".cols > div")).toHaveCount(2, { timeout: 20_000 });
+  await canvas.locator(".cols").first().evaluate((el) => el.ownerDocument.fonts.ready.then(() => true));
+  // 文の段（上罫を含む）の中ほどがカードの中ほどにそろい、上罫はカードの上端より下がる。
+  const centered = await measure();
+  expect(Math.abs((centered.side.top + centered.side.bottom) / 2 - (centered.card.top + centered.card.bottom) / 2)).toBeLessThanOrEqual(1);
+  expect(centered.side.top - centered.card.top).toBeGreaterThan(40);
+  // 文の段が 2 つあると、上罫の高さがずれないよう上にそろえたまま。
+  await filmstrip.nth(1).click();
+  await expect(canvas.locator(".cols > div")).toHaveCount(3, { timeout: 20_000 });
+  const two = await measure();
+  expect(Math.abs(two.side.top - two.card.top)).toBeLessThanOrEqual(1);
+  // 文がカードより高ければ、段は上からそろう（中ほどに置いてもカードの上にはみ出さない）。
+  await filmstrip.nth(2).click();
+  await expect(canvas.locator(".cols > div > p")).toHaveCount(4, { timeout: 20_000 });
+  await expect.poll(async () => (await measure()).side.bottom - (await measure()).side.top, { timeout: 20_000 }).toBeGreaterThan(250);
+  const tall = await measure();
+  expect(tall.side.bottom - tall.side.top).toBeGreaterThanOrEqual(tall.card.bottom - tall.card.top - 1);
+  expect(Math.abs(tall.side.top - tall.card.top)).toBeLessThanOrEqual(1);
+  // pptx でも、1 枚目の文の段の見出しはカードの札より下に、2 枚目は札と同じ高さの近くに写る。
+  const xmls = await exportSlideXmls(page);
+  const y = (xml: string, text: string) => {
+    const sp = Array.from(xml.matchAll(/<p:sp>.*?<\/p:sp>/gs), (m) => m[0]).find((s) => s.includes(`>${text}</a:t>`));
+    expect(sp, text).toBeTruthy();
+    return (Number(/<a:off x="\d+" y="(\d+)"/.exec(sp!)![1]) / 6858000) * 720;
+  };
+  expect(y(xmls[0], "今回のねらい") - y(xmls[0], "評価理由が不明")).toBeGreaterThan(40);
+  expect(Math.abs(y(xmls[1], "今回のねらい") - y(xmls[1], "評価理由が不明"))).toBeLessThan(40);
+});
+
 test("数の後ろの「以上・以下・未満・超」（開封率5%未満・約10%以上・2万9,400件以上）は、閲覧の面で数と語のあいだで行を分けない（「超過」「超え」「超高速」・後ろに別の漢字の続く数・表のセルの中は包まない）", async ({ page }) => {
   // 実 LLM の訓練の報告のデッキの決めてほしいことで、「…開封率5%｜未満・報告率70%以上」と条件の後ろ半分だけが次の行に送られた。
   await openDeck(page, "qualifier-number", [
