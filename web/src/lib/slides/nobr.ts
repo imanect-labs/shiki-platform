@@ -72,16 +72,23 @@ const NUM_OR_MIXED = `(?:${MIXED_NUM}|${NUM})`;
 const COUNTER = "[円件名人社台回個本枚点倍行]";
 const UNIT = `(?:[万億兆]${COUNTER}?|${COUNTER}|[代割]|時間|か月|ヶ月|カ月|月末|[年月日週時分秒%％])`;
 const UNIT_START = "[万億兆円件名人社台回個本枚点倍行代割時かヶカ年月日週分秒%％]";
-/// 数の後ろの「以上・以下・未満・超・前後・程度」（開封率5%未満・目標10%以下・3年以上・約10%以上）。Chrome は単位と後ろの漢字の
+/// 数の後ろの「以上・以下・未満・超・前後・程度・相当」（開封率5%未満・目標10%以下・3年以上・約10%以上・購入費1.08億円相当）。Chrome は単位と後ろの漢字の
 /// あいだを区切れるとみなし、「開封率5%｜未満」と数の条件の後ろ半分だけを次の行に送る（読み手は行末で「5%」と読んでしまう）。
 /// 数の最後の 1 字・単位・この語を `nowrap` の塊にする（数まるごとではないので、桁の多い数でも塊は短い）。前に名前・接頭語の
-/// 付く数や範囲は全体を keep-all の塊にし、その中でこの部分だけを `nowrap` にする（狭い箱では数の途中で折れられる）。「超」は
+/// 付く数や範囲は全体を keep-all の塊にし、その中でこの部分だけを `nowrap` にする（狭い箱では数の途中で折れられる。指標の名前の
+/// 付く数は数の始めから `nowrap` にし、名前と数のあいだで折れる。`QUAL_END`）。「超」は
 /// 後ろに「過・え・ー・し・す」や漢字・カタカナが続く所（10%超過・3年超え・10倍超高速）を取らない（「超」が後ろの語の頭）。
+/// 「相当」は後ろに漢字・カタカナが続く所（100件相当数・1億円相当額）を取らない（「相当」が後ろの語の頭）。
 /// 単位は数の単位のほか、期間（3週間・5日間・3ヵ月）・年齢（18歳）・英字 3 字まで（3GB・5pt）とポイントを取る。
-const QUAL = String.raw`(?:以上|以下|未満|超(?![過えーしす\p{Script=Han}\p{Script=Katakana}々〆])|前後|程度)`;
+const QUAL = String.raw`(?:以上|以下|未満|超(?![過えーしす\p{Script=Han}\p{Script=Katakana}々〆])|前後|程度|相当(?![\p{Script=Han}\p{Script=Katakana}々〆]))`;
 const QUAL_UNIT = String.raw`(?:[かヶカヵケ]月間?|[年日週]間|時間|歳|ポイント|[A-Za-zＡ-Ｚａ-ｚ]{1,3}|${UNIT})`;
 const QUAL_SUFFIX = `(?:${QUAL_UNIT}?${QUAL})`;
 const QUAL_TAIL = `${DIGIT}${QUAL_SUFFIX}`;
+/// この語の直後の読点・句点（開封率5%未満。・購入費1.08億円相当、）。指標の塊の外に残すと、塊がちょうど行に収まる幅では非常用の
+/// 折り返しが句点の前で行を分け、行を「。」で始めた（購入費1.08億円相当｜。）。数の始めから `nowrap` にする指標の塊（`QUAL_END`）
+/// では、塊と `nowrap` の span に含めて、句読点だけで行を始めさせない（名前と数のあいだで折れる）。数の最後の 1 字から `nowrap`
+/// にする塊（名前の無い数・範囲・長い数）には含めない（含めると、その幅で数の途中で折れる）。
+const QUAL_PUNCT = String.raw`(?<=${QUAL})[、。，．]`;
 const NOT_AFTER = "(?![0-9０-９:：])";
 const RANGE = String.raw`(?<![0-9０-９.,．，:：])(?:${DIGIT}{1,4}年)?${NUM_OR_MIXED}${UNIT}?${TILDE}${NUM_OR_MIXED}(?:${UNIT}|(?!${UNIT_START}))${NOT_AFTER}`;
 const RANGE_JOINT = new RegExp(`.${TILDE}${DIGIT}`, "u");
@@ -162,7 +169,7 @@ const KEEP_ALL = new RegExp(`(?:${DATE}|${RANGE}|${MIXED})${QUAL_SUFFIX}?(?:${KA
 /// 表のセルでは数の後ろの「以上」などを取らない（狭い列で nowrap の塊がセルからはみ出す）。
 const prefixNumber = (name: string, cell = false, qual = cell ? "" : `${QUAL_SUFFIX}?`) =>
   new RegExp(
-    `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})${qual}|${PREFIX}[0-9０-９.,．，]*${qual}${cell ? "" : `|${QUAL_TAIL}`}|${NUMBER_RUN}${cell ? "" : `|${HYPHEN_NUM}`}${name ? `|(?<metric>${name})` : ""})(?:${KANA_TAIL})?|${KANA_PUNCT}|${COMPOUND_RUN}${cell ? "" : `|${NAKAGURO}`}`,
+    `(?:(?:${PREFIX_WORD})?(?:${RANGE}|${DATE}|${MIXED})${qual}|${PREFIX}[0-9０-９.,．，]*${qual}${cell ? "" : `|${QUAL_TAIL}`}|${NUMBER_RUN}${cell ? "" : `|${HYPHEN_NUM}`}${name ? `|(?<metric>${name}(?:${QUAL_PUNCT})?)` : ""})(?:${KANA_TAIL})?|${KANA_PUNCT}|${COMPOUND_RUN}${cell ? "" : `|${NAKAGURO}`}`,
     "gu",
   );
 const PREFIX_NUMBER = prefixNumber(METRIC);
@@ -181,8 +188,22 @@ const KANA_ONLY = new RegExp(`^${KANA_PUNCT}$`, "u");
 const METRIC_KANA = new RegExp(`[^\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー々〆]${KANA_TAIL}$`, "u");
 /// 塊（指標の開封率5%未満・範囲の10〜20%以上・混ざる数の2万9,400件以上）の終わりの、数の最後の 1 字から後ろ。塊は keep-all で
 /// 単位と「未満」のあいだは止まらないので、nowrap の span に入れる（後ろのかなと句読点も含める。範囲の記号の nowrap と重なれば
-/// そこから終わりまでを 1 つにする）。
-const QUAL_END = new RegExp(`${QUAL_TAIL}(?:${KANA_TAIL})?$`, "u");
+/// そこから終わりまでを 1 つにする）。指標の塊（範囲を除く）は数の始めから nowrap にする: 塊が行に収まらない幅での非常用の
+/// 折り返しを、数の途中（報告率6｜0%以上・購入費1.0｜8億円相当）ではなく名前と数のあいだ（報告率｜60%以上）に寄せる。数の始め
+/// から終わりまでが 9 字を超える塊（売上2万9,400件以上。）は、狭い箱からはみ出さないよう数の最後の 1 字からにする。
+const QUAL_END = new RegExp(`${QUAL_TAIL}(?:${KANA_TAIL}|${QUAL_PUNCT})?$`, "u");
+const DIGIT_AT = new RegExp(DIGIT, "u");
+const QUAL_PUNCT_END = new RegExp(`${QUAL_PUNCT}$`, "u");
+const QUAL_WHOLE = 9;
+/// 指標の塊（範囲を除く）の数の始めの位置。数の始めから終わり（後ろのかな・句読点を含む）が 9 字を超えれば -1。
+const numberStart = (run: string) => {
+  if (RANGE_JOINT.test(run)) return -1;
+  const at = run.search(DIGIT_AT);
+  return at >= 0 && chars(run.slice(at)) <= QUAL_WHOLE ? at : -1;
+};
+/// 塊として包む字（指標の塊の後ろの句読点は、数の始めから nowrap にする塊だけに含める。`QUAL_PUNCT`）。
+const keptText = (m: RegExpMatchArray) =>
+  m.groups?.metric && numberStart(m[0]) < 0 ? m[0].replace(QUAL_PUNCT_END, "") : m[0];
 const HAS_PREFIX_NUMBER = new RegExp(
   `${RANGE}|${DATE}|${MIXED}|${PREFIX}|${QUAL_TAIL}|${NUMBER_RUN}|${HYPHEN_NUM}|${NAME_CHAR}${DIGIT}|${KANA_PUNCT}|${COMPOUND}|${NAKAGURO}`,
   "u",
@@ -309,10 +330,10 @@ export function keptRuns(text: string): { start: number; end: number }[] {
   if (!HAS_PREFIX_NUMBER.test(text)) return [];
   return Array.from(text.matchAll(PREFIX_NUMBER)).flatMap((m) => {
     const start = m.index ?? 0;
-    const end = start + m[0].length;
+    const end = start + keptText(m).length;
     if (!tooLong(m[0])) {
       let at = start;
-      return (nakaguroPieces(m[0]) ?? [m[0]]).map((piece) => ({ start: at, end: (at += piece.length) }));
+      return (nakaguroPieces(m[0]) ?? [keptText(m)]).map((piece) => ({ start: at, end: (at += piece.length) }));
     }
     const tail = longTail(m[0]);
     return tail === null ? [] : [{ start: start + tail, end }];
@@ -373,49 +394,52 @@ export function keepNumberPrefixes(html: string, doc: Document | undefined = glo
         at = start + m[0].length;
         continue;
       }
+      // 指標の塊の後ろの句読点は、数の始めから nowrap にする塊だけに含める（含めない塊では句読点を塊の後ろへ戻す）。
+      const numberAt = m.groups?.metric ? numberStart(m[0]) : -1;
+      const run = keptText(m);
       const span = doc.createElement("span");
       // 数の後ろの「以上」など。前に名前・接頭語・数の残りの付く塊（約1,000万円以上）は keep-all にし、ここだけを nowrap にする。
-      const qual = QUAL_END.exec(m[0]);
-      span.className = KANA_ONLY.test(m[0]) || COMPOUND_ONLY.test(m[0])
+      const qual = QUAL_END.exec(run);
+      span.className = KANA_ONLY.test(run) || COMPOUND_ONLY.test(run)
         ? KANA_CLASS
-        : m.groups?.metric || KEEP_ALL.test(m[0]) || (qual && qual.index > 0)
+        : m.groups?.metric || KEEP_ALL.test(run) || (qual && qual.index > 0)
           ? DATE_CLASS
           : NOBR_CLASS;
       // 塊の中で nowrap にする所（範囲の記号の前後・指標の塊の中の番号・指標の塊の終わりのかなと句読点）。重なる所は前の
       // ものだけを使う（番号に続くかなと句読点（電話0120-118-552に、）は番号の span に含める）。
       const inner: { at: number; end: number; className: string }[] = [];
-      const joint = span.className === DATE_CLASS ? RANGE_JOINT.exec(m[0]) : null;
+      const joint = span.className === DATE_CLASS ? RANGE_JOINT.exec(run) : null;
       if (joint) inner.push({ at: joint.index, end: joint.index + joint[0].length, className: NOBR_CLASS });
-      const kana = m.groups?.metric ? METRIC_KANA.exec(m[0]) : null;
-      const hyphen = m.groups?.metric && !joint ? HYPHEN_RUN.exec(m[0]) : null;
+      const kana = m.groups?.metric ? METRIC_KANA.exec(run) : null;
+      const hyphen = m.groups?.metric && !joint ? HYPHEN_RUN.exec(run) : null;
       if (hyphen) {
         const end = hyphen.index + hyphen[0].length;
-        inner.push({ at: hyphen.index, end: kana && kana.index < end ? m[0].length : end, className: NOBR_CLASS });
+        inner.push({ at: hyphen.index, end: kana && kana.index < end ? run.length : end, className: NOBR_CLASS });
       }
       const prev = inner.at(-1);
       if (qual && span.className === DATE_CLASS && !hyphen) {
-        if (prev && qual.index < prev.end) prev.end = m[0].length;
-        else inner.push({ at: qual.index, end: m[0].length, className: NOBR_CLASS });
+        if (prev && qual.index < prev.end) prev.end = run.length;
+        else inner.push({ at: numberAt >= 0 ? numberAt : qual.index, end: run.length, className: NOBR_CLASS });
       }
       const last = inner.at(-1);
       if (kana && (!last || kana.index >= last.end)) {
-        inner.push({ at: kana.index, end: m[0].length, className: KANA_CLASS });
+        inner.push({ at: kana.index, end: run.length, className: KANA_CLASS });
       }
       // 日付だけの段落（年表の時期・表のセル）では、年・月の後ろを塊の中の折れる所にする。
-      const alone = span.className === DATE_CLASS && blocks[i]?.textContent?.trim() === m[0];
+      const alone = span.className === DATE_CLASS && blocks[i]?.textContent?.trim() === run;
       const put = (s: string) => (alone ? appendBreakingDate(span, s, doc) : span.append(s));
       let from = 0;
       for (const part of inner) {
         const nobr = doc.createElement("span");
         nobr.className = part.className;
-        nobr.textContent = m[0].slice(part.at, part.end);
-        put(m[0].slice(from, part.at));
+        nobr.textContent = run.slice(part.at, part.end);
+        put(run.slice(from, part.at));
         span.append(nobr);
         from = part.end;
       }
-      put(m[0].slice(from));
+      put(run.slice(from));
       wrap.append(span);
-      at = start + m[0].length;
+      at = start + run.length;
     }
     if (at < value.length) wrap.append(value.slice(at));
     replaceWithWrap(text, wrap);
