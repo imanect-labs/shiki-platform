@@ -6952,9 +6952,10 @@ test("数の後ろの「以上・以下・未満・超」（開封率5%未満・
   const thumb = (n: number) =>
     page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(n);
   await expect(thumb(0).locator("section").first()).toBeVisible({ timeout: 20_000 });
-  // 指標の名前・接頭語・範囲・混ざる数は塊（keep-all）の中で、数の最後の 1 字から語までを nowrap にする（数まるごとを nowrap に
-  // すると、桁の多い数が狭い箱からはみ出す）。範囲の記号の nowrap と重なれば 1 つにする。名前の無い数は、数の最後の 1 字から
-  // 語までを nowrap にする（期間・年齢・英字の単位も）。
+  // 接頭語・範囲・混ざる数は塊（keep-all）の中で、数の最後の 1 字から語までを nowrap にする（数まるごとを nowrap に
+  // すると、桁の多い数が狭い箱からはみ出す）。指標の名前の付く数は数の始めから nowrap にする。範囲の記号の nowrap と重なれば
+  // 1 つにする。名前の無い数は、数の最後の 1 字から語までを nowrap にする（期間・年齢・英字の単位も）。語の直後の読点・句点は
+  // 指標の名前の付く塊にだけ含める（ここには無い）。
   const para = thumb(0).locator(".cols p").first();
   await expect(para.locator(".slide-date")).toHaveText([
     "開封率5%未満",
@@ -6968,8 +6969,8 @@ test("数の後ろの「以上・以下・未満・超」（開封率5%未満・
   ]);
   await expect(para.locator(".slide-date > .slide-nobr")).toHaveText([
     "5%未満",
-    "0%以上",
-    "0%以下",
+    "60%以上",
+    "10%以下",
     "0%以上",
     "0件以上",
     "0〜2",
@@ -7058,6 +7059,112 @@ test("数の後ろの「以上・以下・未満・超」（開封率5%未満・
     return JSON.stringify(await res.json());
   }, id);
   expect(stored).toContain("開封率5%未満");
+  expect(stored).not.toContain("slide-nobr");
+});
+
+test("数の後ろの「相当」（購入費1.08億円相当）も塊にし、「以上」などの直後の句読点を塊に含めて、閲覧の面で句読点だけで行を始めず、収まらない幅では名前と数のあいだで折る（相当数・相当額は包まない）", async ({ page }) => {
+  // 実 LLM の PC 更新の計画のデッキの手順で、「購入費｜1.08億円相当」と名前と数のあいだで行が分かれた。塊にすると、塊が行に
+  // ちょうど収まる幅で「購入費1.08億円相当｜。」と句点で行を始め、収まらない幅で「購入費1.0｜8億円相当。」と数の途中で折れた。
+  await openDeck(page, "qualifier-soutou", [
+    '<section class="layout-content"><h2>更新の費用</h2><div class="cols"><div><h3>費用</h3><p>対象は600台。購入費1.08億円相当。拠点の端末を順に入れ替え、総額は約3億円相当、前年は年1,200万円相当で、開封率5%未満。100件相当数と1億円相当額は別に数えます。</p></div><div><h3>体制</h3><p>担当は今のまま置きます。</p></div></div></section>',
+  ]);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const thumb = page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').first();
+  await expect(thumb.locator("section").first()).toBeVisible({ timeout: 20_000 });
+  const para = thumb.locator(".cols p").first();
+  // 指標の名前の付く数は数の始めから nowrap にし、語の直後の句読点も含める。名前の無い数（約3億円相当）は数の最後の 1 字から
+  // nowrap にし、句読点は含めない（含めると、塊が収まらない幅で数の途中で折れる）。
+  await expect(para.locator(".slide-date")).toHaveText(["購入費1.08億円相当。", "約3億円相当", "年1,200万円相当で、", "開封率5%未満。"]);
+  await expect(para.locator(".slide-date > .slide-nobr")).toHaveText(["1.08億円相当。", "3億円相当", "0万円相当で、", "5%未満。"]);
+  // 「相当」が後ろの語の頭（相当数・相当額）の所は包まない。
+  await expect(para.locator(".slide-date, .slide-nobr, .slide-kana", { hasText: /相当[数額]/ })).toHaveCount(0);
+  // 箱の幅を 100〜400px で 2px ずつ変えて数える。前提として、句読点を塊と nowrap の外に出した写しでは句読点で行が
+  // 始まり、数の最後の 1 字から nowrap にした写しでは、塊が収まらない幅で数の途中で折れる。包んだ文ではどれも起きない。
+  const count = await para.evaluate((p: HTMLElement) => {
+    const targets = ["購入費1.08億円相当。", "約3億円相当", "年1,200万円相当で、", "開封率5%未満。"];
+    const outside = p.cloneNode(true) as HTMLElement;
+    for (const nobr of outside.querySelectorAll(".slide-date > .slide-nobr")) {
+      const mark = /[、。]$/.exec(nobr.textContent ?? "");
+      if (!mark) continue;
+      nobr.textContent = nobr.textContent!.slice(0, -1);
+      nobr.parentElement!.after(mark[0]);
+    }
+    const lastDigit = p.cloneNode(true) as HTMLElement;
+    for (const nobr of lastDigit.querySelectorAll(".slide-date > .slide-nobr")) {
+      if (!nobr.textContent?.startsWith("1.08")) continue;
+      nobr.before("1.0");
+      nobr.textContent = nobr.textContent.slice(3);
+    }
+    p.after(outside, lastDigit);
+    const wide: Record<string, number> = {};
+    const probe = document.createElement("span");
+    probe.style.whiteSpace = "nowrap";
+    p.append(probe);
+    for (const t of [...targets, "1.08億円相当。"]) {
+      probe.textContent = t;
+      wide[t] = probe.getBoundingClientRect().width;
+    }
+    probe.remove();
+    // 文字を文書の順に並べ（span の境目をまたいで）、各字の前で行が変わるか。
+    const lines = (el: HTMLElement) => {
+      const chars: { ch: string; top: number }[] = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        for (let k = 0; k < node.length; k++) {
+          const range = document.createRange();
+          range.setStart(node, k);
+          range.setEnd(node, k + 1);
+          chars.push({ ch: node.data[k], top: range.getClientRects()[0].top });
+        }
+      }
+      return { text: chars.map((c) => c.ch).join(""), breaks: chars.map((c, i) => i > 0 && c.top - chars[i - 1].top > 1) };
+    };
+    const count = { punct: { wrapped: 0, outside: 0 }, split: { wrapped: 0 }, number: { wrapped: 0, lastDigit: 0 } };
+    for (let w = 100; w <= 400; w += 2) {
+      for (const el of [p, outside, lastDigit]) el.style.width = `${w}px`;
+      const now = lines(p);
+      const old = lines(outside);
+      const last = lines(lastDigit);
+      for (const t of targets) {
+        const at = now.text.indexOf(t);
+        if (at < 0 || now.text.indexOf(t, at + 1) >= 0) throw new Error(`target ${t} must occur once`);
+        const end = at + t.length - 1;
+        // 塊の終わりの句読点で行が始まる。
+        if (/[、。]$/.test(t) && now.breaks[end]) count.punct.wrapped++;
+        if (/[、。]$/.test(t) && old.breaks[end]) count.punct.outside++;
+        // 塊が収まる幅で、塊の途中で行が分かれる。
+        if (wide[t] <= p.clientWidth && now.breaks.slice(at + 1, end + 1).some(Boolean)) count.split.wrapped++;
+      }
+      // 塊は収まらず、数から後ろは収まる幅で、数の途中（「1.08億円相当。」の 2 字目から後ろの前）で行が分かれる。
+      const t = "購入費1.08億円相当。";
+      if (wide[t] > p.clientWidth && wide["1.08億円相当。"] <= p.clientWidth) {
+        const inNumber = (x: { text: string; breaks: boolean[] }) => {
+          const at = x.text.indexOf(t);
+          return x.breaks.slice(at + 4, at + t.length).some(Boolean);
+        };
+        if (inNumber(now)) count.number.wrapped++;
+        if (inNumber(last)) count.number.lastDigit++;
+      }
+    }
+    outside.remove();
+    lastDigit.remove();
+    p.style.width = "";
+    return count;
+  });
+  expect(count.punct.outside).toBeGreaterThan(0);
+  expect(count.punct.wrapped).toBe(0);
+  expect(count.split.wrapped).toBe(0);
+  expect(count.number.lastDigit).toBeGreaterThan(0);
+  expect(count.number.wrapped).toBe(0);
+  // 保存した HTML と編集キャンバスには span を入れない（表示用）。
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("h2")).toHaveText("更新の費用", { timeout: 20_000 });
+  await expect(canvas.locator(".slide-nobr, .slide-date")).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/files/${id}/text`);
+    return JSON.stringify(await res.json());
+  }, id);
+  expect(stored).toContain("購入費1.08億円相当。");
   expect(stored).not.toContain("slide-nobr");
 });
 
