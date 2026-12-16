@@ -520,6 +520,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: fetch runsc (manifest 検証・PIT-33)
         run: bash scripts/fetch-native-assets.sh
+      # Docker Hub が runner に 429 を返すと compose の pull と FROM が全部落ちるので、ミラー経由で取る。
+      - name: Docker Hub をミラー経由にする（429 対策）
+        run: bash scripts/ci-docker-hub-mirror.sh
       - name: build rootfs (numpy/pandas 同梱・--require-hashes)
         run: bash scripts/build-sandbox-rootfs.sh
       - name: gvisor gated IT (create/exec/numpy/watchdog)
@@ -634,6 +637,9 @@ jobs:
       # Keycloak（realm shiki を import）も起こし、KEYCLOAK_TEST_URL を要る結合テスト（アプリのクライアントの
       # 登録・照合・B2 のトークンの交換とサービスアカウント・テナントのグループ）を走らせる（BUG-193）。
       # 他のサービスと同時に起こすので、待ちが増えるのは Keycloak が最後に healthy になるまでの差だけ。
+      # Docker Hub が runner に 429 を返すと compose の pull と FROM が全部落ちるので、ミラー経由で取る。
+      - name: Docker Hub をミラー経由にする（429 対策）
+        run: bash scripts/ci-docker-hub-mirror.sh
       - name: compose up (postgres + rustfs + openfga + redis + qdrant + keycloak → healthy 待ち)
         id: compose-up
         background: true
@@ -1040,6 +1046,10 @@ jobs:
         name: make tabular runner executable
         continue-on-error: true
         run: chmod +x "$RUNNER_TEMP/tabular-runner/shiki-tabular-runner"
+      # Docker Hub が runner に 429 を返すと compose の pull と FROM が全部落ちるので、ミラー経由で取る。
+      - name: Docker Hub をミラー経由にする（429 対策）
+        continue-on-error: true
+        run: bash scripts/ci-docker-hub-mirror.sh
       - id: services
         name: compose up (postgres + rustfs + openfga + redis + qdrant → healthy 待ち)
         continue-on-error: true
@@ -1150,6 +1160,9 @@ jobs:
           cache-on-failure: "true"
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # ビルドと compose の起動（pull ＋ healthcheck 待ち）は独立なので background で並列化する。
+      # Docker Hub が runner に 429 を返すと compose の pull と FROM が全部落ちるので、ミラー経由で取る。
+      - name: Docker Hub をミラー経由にする（429 対策）
+        run: bash scripts/ci-docker-hub-mirror.sh
       - name: compose up (postgres + openfga → healthy 待ち)
         id: compose-up
         background: true
@@ -1335,6 +1348,9 @@ jobs:
         with:
           name: shiki-tabular-runner-bin
           path: deploy/compose/prebuilt
+      # Docker Hub が runner に 429 を返すと compose の pull と FROM が全部落ちるので、ミラー経由で取る。
+      - name: Docker Hub をミラー経由にする（429 対策）
+        run: bash scripts/ci-docker-hub-mirror.sh
       # compose 起動（イメージ pull ＋ healthcheck 待ち）は authz テストのコンパイルと独立
       # なので background step で並列化する（2026-06 の parallel steps 機能）。
       - name: compose up (依存 + shiki-server → healthy 待ち)
@@ -1440,6 +1456,9 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
+      # Docker Hub が runner に 429 を返すと compose の pull と FROM が全部落ちるので、ミラー経由で取る。
+      - name: Docker Hub をミラー経由にする（429 対策）
+        run: bash scripts/ci-docker-hub-mirror.sh
       # BFF を web オリジン(:3000)経由で回すため、redirect_uri を web に向ける。
       # （compose-smoke は web 無しで :8080 を使うが、E2E はブラウザが :3000 を見る）
       # compose 起動チェーンは web ビルド（install / build / Playwright）と独立
