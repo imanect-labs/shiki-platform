@@ -1087,6 +1087,7 @@ test("挿入の子メニューは斜め移動を保護し、クリックとキ�
   await page.clock.install();
   for (const action of ["diagonal", "dwell", "click", "keyboard", "dismiss"] as const) {
     await insert.click();
+    await expect(insert).toHaveAttribute("aria-expanded", "true");
     await emphasis.hover();
     await expect(lastEmphasis).toBeVisible();
     const parent = await emphasis.boundingBox();
@@ -1140,5 +1141,7 @@ test("挿入の子メニューは斜め移動を保護し、クリックとキ�
     await page.clock.runFor(250);
     await expect(insert).toHaveAttribute("aria-expanded", "false");
     await page.clock.resume();
+    // 退場アニメーションで残ったメニューがDOMから外れてから次の操作へ進む。
+    await expect(emphasis).toHaveCount(0);
   }
 });
