@@ -1067,3 +1067,81 @@ test("写真のレイアウトは空の画像の枠を編集画面だけに見�
   await expect(canvas.locator("section.layout-photo h2 + img")).toHaveCount(0);
   await expect(canvas.locator("section.layout-photo > *")).toHaveCount(2);
 });
+
+test("挿入の子メニューは斜め移動を保護し、クリックとキー操作を優先する", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  trackCreatedResources(page, cleanup);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  await page.getByRole("button", { name: "新規作成" }).click();
+  await page.getByTestId("new-slide").click();
+  await page.waitForURL(/\/slides\//, { timeout: 20_000 });
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 20_000 });
+
+  const insert = page.getByTestId("slide-insert");
+  const emphasis = page.getByTestId("slide-insert-emphasis");
+  const figures = page.getByTestId("slide-insert-figures");
+  const lastEmphasis = page.getByTestId("slide-insert-takeaway");
+  const chart = page.getByTestId("slide-insert-chart");
+
+  await page.clock.install();
+  for (const action of ["diagonal", "dwell", "click", "keyboard", "dismiss"] as const) {
+    await insert.click();
+    await expect(insert).toHaveAttribute("aria-expanded", "true");
+    await emphasis.hover();
+    await expect(lastEmphasis).toBeVisible();
+    const parent = await emphasis.boundingBox();
+    const sibling = await figures.boundingBox();
+    const target = await lastEmphasis.boundingBox();
+    if (!parent || !sibling || !target) throw new Error("子メニューの位置が取れません");
+    const x = parent.x + parent.width / 2;
+    const y = parent.y + parent.height / 2;
+    const targetX = target.x + target.width / 2;
+    const targetY = target.y + target.height / 2;
+    const crossY = sibling.y + 4;
+    const crossX = x + (targetX - x) * ((crossY - y) / (targetY - y));
+    expect(crossX).toBeGreaterThan(sibling.x);
+    expect(crossX).toBeLessThan(sibling.x + sibling.width);
+    expect(crossY).toBeGreaterThan(sibling.y);
+    expect(crossY).toBeLessThan(sibling.y + sibling.height);
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(new Date(now + 100));
+    await page.mouse.move(crossX, crossY, { steps: 4 });
+    await page.clock.runFor(160);
+    expect(await figures.getAttribute("aria-expanded")).toBe("false");
+
+    if (action === "diagonal") {
+      await page.mouse.move(targetX, targetY, { steps: 4 });
+      await expect(lastEmphasis).toBeVisible();
+      await expect(figures).toHaveAttribute("aria-expanded", "false");
+    } else if (action === "dismiss") {
+      await page.keyboard.press("Escape");
+      await page.clock.runFor(400);
+      await expect(insert).toHaveAttribute("aria-expanded", "false");
+      await expect(figures).toBeHidden();
+    } else if (action === "keyboard") {
+      await page.keyboard.press("ArrowRight");
+      await page.clock.runFor(400);
+      await expect(emphasis).toHaveAttribute("aria-expanded", "true");
+      await expect(figures).toHaveAttribute("aria-expanded", "false");
+      await expect(page.getByTestId("slide-insert-heading-bar")).toBeFocused();
+    } else {
+      if (action === "click") {
+        // 同じ座標をクリック。locator.click() による中央へのマウス移動を挟まない。
+        await page.mouse.down();
+        await page.mouse.up();
+        expect(await figures.getAttribute("aria-expanded")).toBe("true");
+      }
+      await page.clock.runFor(400);
+      await expect(chart).toBeVisible();
+      await expect(lastEmphasis).toBeHidden();
+      if (action === "click") await expect(figures).toBeFocused();
+    }
+    if (action !== "dismiss") await page.keyboard.press("Escape");
+    await page.clock.runFor(250);
+    await expect(insert).toHaveAttribute("aria-expanded", "false");
+    await page.clock.resume();
+    // 退場アニメーションで残ったメニューがDOMから外れてから次の操作へ進む。
+    await expect(emphasis).toHaveCount(0);
+  }
+});
