@@ -265,7 +265,8 @@ fn reads_material(name: &str) -> bool {
         | ToolName::DataTableCreate
         | ToolName::DataTableUpdate
         | ToolName::DriveMove
-        | ToolName::DriveCopy => false,
+        | ToolName::DriveCopy
+        | ToolName::DriveConvertToWord => false,
     }
 }
 

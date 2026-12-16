@@ -65,6 +65,12 @@ pub enum RagError {
     /// 対象の文書が無い。**読めない・存在しない・別 org・削除済みを区別しない**（取りこぼし診断）。
     #[error("対象が見つかりません")]
     NotFound,
+
+    /// 一太郎の変換が時間内に終わらなかった（変換の枠の順番待ちを含む・トラックJTD）。
+    /// 混雑でも起きるので、正常な文書を取り込まないまま終わらせないよう一時エラーとして再試行する
+    /// （直らなければ再試行の上限で DLQ へ行く）。
+    #[error("一太郎の変換が時間内に終わりませんでした")]
+    ConvertTimedOut,
 }
 
 impl RagError {
@@ -88,6 +94,7 @@ impl RagError {
             RagError::Source(_) => "source",
             RagError::InvalidTenant(_) => "invalid_tenant",
             RagError::NotFound => "not_found",
+            RagError::ConvertTimedOut => "convert_timed_out",
         }
     }
 
@@ -104,7 +111,8 @@ impl RagError {
             | RagError::Jobq(_)
             | RagError::Storage(_)
             | RagError::Authz(_)
-            | RagError::Source(_) => true,
+            | RagError::Source(_)
+            | RagError::ConvertTimedOut => true,
             RagError::Parse { .. }
             | RagError::EmbeddingVersionMismatch { .. }
             | RagError::Serde(_)

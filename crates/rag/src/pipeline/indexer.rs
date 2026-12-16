@@ -46,12 +46,20 @@ const SUPPORTED_TYPES: &[&str] = &[
     "text/plain",
 ];
 
+/// 一太郎の文書（トラックJTD）。ブラウザーは MIME を付けない（`application/octet-stream`）ので名前の `.jtd` で
+/// 判定し、取り込みの中だけで使う種類名にする。worker は一太郎を読めないので、取り込みのときにプロセス内で
+/// Word（.docx）に変換して渡す（変換の防御は `jtd::convert_to_docx`）。
+pub const JTD_TYPE: &str = "application/x-js-taro";
+/// Word の MIME（一太郎を変換して worker に渡すときの種類）。
+const DOCX_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
 /// 取り込める種類なら、パラメーターを除いた小文字の MIME（取り込めない種類・種類が無いなら `None`）。
 ///
 /// 取り込み（[`handle`]）と、索引にまだ本文が無い理由の判定（[`crate::SearchService::index_state`]）が使う。
 /// MIME はブラウザーが付けた値をそのまま保存しているので、Excel を入れた Windows のブラウザーが `.csv` に付ける
 /// `application/vnd.ms-excel` は、名前が `.csv` で終わるときだけ CSV（`text/csv`）として扱う（中身が文章で
-/// なければ、取り込みの文字コードの判定で断る・D-118）。本物の `.xls` は取り込まない。
+/// なければ、取り込みの文字コードの判定で断る・D-118）。本物の `.xls` は取り込まない。一太郎は MIME が付かない
+/// ので、名前が `.jtd` で終わるものを [`JTD_TYPE`] として扱う（一太郎でなければ取り込みの変換で断る）。
 #[must_use]
 pub fn parsable_type(content_type: Option<&str>, file_name: &str) -> Option<String> {
     let base = content_type
@@ -64,10 +72,15 @@ pub fn parsable_type(content_type: Option<&str>, file_name: &str) -> Option<Stri
     if SUPPORTED_TYPES.contains(&base.as_str()) {
         return Some(base);
     }
-    let csv_name = file_name
-        .rsplit_once('.')
-        .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("csv"));
-    (base == "application/vnd.ms-excel" && csv_name).then(|| "text/csv".to_string())
+    let named = |extension: &str| {
+        file_name
+            .rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case(extension))
+    };
+    if named("jtd") {
+        return Some(JTD_TYPE.to_string());
+    }
+    (base == "application/vnd.ms-excel" && named("csv")).then(|| "text/csv".to_string())
 }
 
 /// 形式・大きさで取り込みの対象外になるか（対象なら `None`）。
@@ -190,6 +203,40 @@ pub async fn handle(
     result
 }
 
+/// worker に渡す本文（一太郎として読めないなら `None`。変換が時間切れなら再試行する誤り）。
+///
+/// 文章のファイルは、文字コードを決めて UTF-8 にしたバイト列を渡す（worker に判定を持たせない・D-118）。
+/// 一太郎はプロセス内で Word に変換したバイト列を渡す（worker は一太郎を読めない・トラックJTD）。
+/// ほかの種類（PDF・Office など）は、worker が内部向け・短 TTL の presigned GET で原本を読む。
+async fn body_for_worker(
+    deps: &Arc<PipelineDeps>,
+    ctx: &AuthContext,
+    base_type: &str,
+    blob_sha256: &str,
+) -> Result<Option<TextForWorker>, RagError> {
+    let is_jtd = base_type == JTD_TYPE;
+    if !is_jtd && !is_text_type(base_type) {
+        return Ok(Some(TextForWorker::Original));
+    }
+    let bytes = deps
+        .indexer_storage
+        .read_blob(ctx.tenant_id(), ctx.org(), blob_sha256)
+        .await?;
+    if !is_jtd {
+        return text_for_worker(&bytes, base_type, deps.config.max_parse_bytes).map(Some);
+    }
+    match jtd::convert_to_docx(bytes).await {
+        Ok(docx) => Ok(Some(TextForWorker::Converted(docx))),
+        // 混雑で枠を待つうちに時間切れになっても起きる。読めない文書と同じに扱うと、正常な文書が
+        // 取り込まれないまま処理済みになるので、再試行させる。
+        Err(jtd::JtdError::TimedOut) => Err(RagError::ConvertTimedOut),
+        Err(error) => {
+            tracing::info!(%error, "rag: 一太郎の文書を読み取れないので取り込みません");
+            Ok(None)
+        }
+    }
+}
+
 /// create/update/restore: parse → chunk → embed → 3 系統（DB/Qdrant/Tantivy）差替え。
 async fn index_node(
     deps: &Arc<PipelineDeps>,
@@ -226,20 +273,12 @@ async fn index_node(
         return Ok(IndexOutcome::Skipped("no-blob"));
     };
 
-    // parse。文章のファイルは、文字コードを決めて UTF-8 にしたバイト列を渡す（worker に判定を持たせない・D-118）。
-    // ほかの種類（PDF・Office など）は、worker が内部向け・短 TTL の presigned GET で原本を読む。
-    let text = if is_text_type(&base_type) {
-        let bytes = deps
-            .indexer_storage
-            .read_blob(ctx.tenant_id(), ctx.org(), blob_sha256)
-            .await?;
-        text_for_worker(&bytes, &base_type, deps.config.max_parse_bytes)?
-    } else {
-        TextForWorker::Original
+    let Some(text) = body_for_worker(deps, ctx, &base_type, blob_sha256).await? else {
+        return Ok(IndexOutcome::Skipped("unreadable-jtd"));
     };
     let source_url;
     let source = match &text {
-        TextForWorker::Utf8(body) => ParseSource::Bytes(body),
+        TextForWorker::Utf8(body) | TextForWorker::Converted(body) => ParseSource::Bytes(body),
         TextForWorker::Original => {
             source_url = deps
                 .indexer_storage
@@ -248,12 +287,17 @@ async fn index_node(
             ParseSource::Url(&source_url)
         }
     };
+    let parse_type = if base_type == JTD_TYPE {
+        DOCX_TYPE
+    } else {
+        base_type.as_str()
+    };
     let parsed = crate::telemetry::parse(
         deps.parser.as_ref(),
         ctx,
         ParseRequest {
             source,
-            content_type: &base_type,
+            content_type: parse_type,
             file_name: &snapshot.name,
         },
     )
@@ -544,6 +588,29 @@ mod tests {
         );
         assert_eq!(parsable_type(Some("image/png"), "a.csv"), None);
         assert_eq!(parsable_type(None, "a.csv"), None);
+    }
+
+    /// 一太郎は MIME に依らず名前の `.jtd` で取り込む（ブラウザーは `application/octet-stream` を付ける）。
+    #[test]
+    fn jtd_is_recognised_by_its_name() {
+        for content_type in [None, Some("application/octet-stream"), Some("")] {
+            assert_eq!(
+                parsable_type(content_type, "申請書.jtd").as_deref(),
+                Some(JTD_TYPE)
+            );
+        }
+        assert_eq!(parsable_type(None, "OLD.JTD").as_deref(), Some(JTD_TYPE));
+        assert_eq!(parsable_type(None, ".jtd"), None);
+        assert_eq!(parsable_type(None, "申請書.jtdx"), None);
+    }
+
+    /// 一太郎の変換の時間切れは混雑でも起きるので、取り込まないまま終わらせず再試行する。
+    #[test]
+    fn jtd_timeout_is_retried() {
+        let error = RagError::ConvertTimedOut;
+        assert!(error.is_transient());
+        assert_eq!(error.kind(), "convert_timed_out");
+        assert_eq!(error.document_rejection_code(), None);
     }
 
     #[test]

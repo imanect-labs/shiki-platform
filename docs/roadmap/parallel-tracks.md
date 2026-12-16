@@ -582,8 +582,10 @@
 > 未解読と明示している。**表・罫線・ページ幾何の解読と OOXML への写像が我々の担当分**。
 > 運用方針は [docs/jtd/fork-policy.md](../jtd/fork-policy.md) が正本。
 >
-> **対象**: 一太郎 8〜13 系（CFB ＋ `/DocumentText`）。
-> **スコープ外**: 一太郎 2004（v14）以降 / `.jtdc` 圧縮形式（認識のみ行い変換しない）。
+> **対象**: CFB ＋ `/DocumentText` の `.jtd`（一太郎 8 以降の保存形式）。一太郎 2004（v14）以降の版も
+> この形式で保存すると見ている。根拠: 2026-12 に顧客から受け取った実サンプル 9 件（最終保存 2009〜2026 年。
+> 保存した一太郎の版は記録に無く未確認）が、すべてこの形式で `crates/jtd` から読めた。
+> **スコープ外**: `.jtdc` / `.jttc` 圧縮形式（認識のみ行い変換しない）と、CFB ＋ `/DocumentText` でない形式。
 > JTD への書き戻しも行わない（原本は常に不変）。
 >
 > **到達目標**: 判定用サンプル 3 本（厚労省「研究計画書」`f1.jtd` / 厚労省「第一種使用規程」`betu.jtd` /
@@ -591,6 +593,11 @@
 > 並べて見て遜色ないレベルで docx に写せること。**PR3（表・罫線）と PR4（ページ幾何）は
 > リバースエンジニアリングであり、ページ割りの完全一致は達成できない可能性がある。**
 > その場合は到達水準を正直に報告して妥協点を human に判断してもらう。
+>
+> **配布 PDF が無い文書の原本の見た目**: ジャストシステムの無料の「一太郎ビューア」で表示して見比べられる
+> （Linux では WineHQ 版の Wine と日本語ロケールで動く。2026-12 に顧客サンプル 9 件で実施）。
+> 使用許諾がリバースエンジニアリング・商用サービスへの組み込み・共有可能なシステムでの使用を禁じているため、
+> **開発者の目視の答え合わせに限り、製品・CI・忠実度ハーネスには組み込まない**。
 
 ### タスク一覧
 
@@ -598,7 +605,7 @@
 |----|---------|------|------|
 | JTD.1 | OpenJTD を `vendor/openjtd` に所有フォークとして取り込む | infra | — |
 | JTD.2 | `crates/jtd`: 本文・段落の中間モデル ＋ OOXML ライタ ＋ 忠実度ハーネス | api | JTD.1 |
-| JTD.3 | 表と罫線の解読（`0x001C`…`0x001F` レコード・`0x000E` セル区切り）→ `w:tbl` | api | JTD.2 |
+| JTD.3 | 表と罫線の解読（セル境界 = `class=0x0030` レコード・行境界 = `0x000E`）→ `w:tbl` | api | JTD.2 |
 | JTD.4 | ページ・段組・余白の解読（`PageMark` / `PaperMark` / `PageLayoutStyle`）→ `w:sectPr` | api | JTD.2 |
 | JTD.5 | 文字書式・ルビ・フォント（`Font` / `TextLayoutStyle` / `DocumentEditStyles`）→ `w:rPr` / `w:ruby` | api | JTD.2 |
 | JTD.6 | 画像・数式・オブジェクト（`EmbedItems` / `Equation Native` / `Frame`）→ `w:drawing` / OMML | api | JTD.2 |
@@ -621,51 +628,79 @@
 - **仕様**: `DocumentText` トークン列 → 中間モデル `JtdDocument` → docx bytes。docx 生成は
   `zip` ＋ `quick-xml` で自前に書く（既存の `DocxComposer` は Python worker の python-docx 経由で、
   セル単位の罫線・絶対配置フレーム・ルビ・段組・OMML を組むには足りない）。
-  **忠実度ハーネスを同時に入れ、以後のタスクのゲートにする**: 生成した docx を Collabora で PDF 化し、
-  原本の配布 PDF と比べる。指標は ①正規化テキスト一致率 ②表の構造一致 ③ページ数一致 ④ページ画像の差分率。
-  ①②③を CI ゲートにし、④は PR にスクリーンショットを貼って目視で確認する。
+  レコード構造は vendor 済みの RFC 0009 に自己記述型として文書化されているので、
+  `len` と `class` のエコーを整合検査に使う（当てずっぽうの走査をしない）。
+  **忠実度ハーネスを同時に入れ、以後のタスクのゲートにする**。
+- **オラクルの現実**（着手時の想定と違ったので実態を書く）:
+  - 原本の配布 PDF があるのは **`f1` だけ**。`betu` は PDF も text 版も配布されておらず、
+    `tpwin_jp` は再配布条件が未確認でリポジトリに置けない。
+  - よって独立オラクルは **`f1` の配布 text 版**（同省が同じ様式で配布しているもの）とし、
+    手作りの別版なので「一致」ではなく**正規化したうえでの recall / precision** で測る。
+    recall だけだと、レコードのペイロードやバイナリ領域が本文へ漏れる退行を検出できない。
+  - `betu` は独立オラクルが無いのでゴールデン固定のみ。`tpwin_jp` は視覚比較のみ。
+  - **②表の構造一致 ③ページ数一致 は JTD.2 では測れない**（表もページ制御もまだ生成しない）。
+    JTD.3 / JTD.4 の受け入れ条件へ移した。
 - **受け入れ条件**:
-  - [ ] サンプル 3 本の本文テキストが原本 PDF の抽出テキストと一致する（正規化後）
-  - [ ] 忠実度ハーネスが Collabora 不在の環境で**黙ってスキップせず**明示的に失敗する
+  - [x] レコードのエコー整合検査が効く（壊れた `len`/`class` を弾く negative テスト）
+  - [x] `f1` の本文が配布 text 版に対して recall・precision とも 0.97 以上（実測 0.9815 / 0.9866）
+  - [x] `f1` / `betu` の本文がゴールデンと一致する
+  - [x] 生成した docx が Word / Collabora で開ける（視覚確認）
+  - [x] 忠実度ハーネスが Collabora 不在の環境で**黙ってスキップせず**明示的に失敗する
+  - [x] 細工入力に対して**有界な時間とメモリで返る**（経過時間もアサートする）
 
 ### Task JTD.3: 表と罫線
 - **area**: api / **path**: `crates/jtd/`
-- **仕様**: `0x001C` で開き `0x001F` で閉じる制御レコード（上流の `RECORD_CLASS_TABLE_CELL = 0x0030`）から
-  セルの水平範囲を取り、`0x000E` のセル区切りで行を束ねる。罫線は**セルごとに上下左右が独立**なので
-  `w:tcBorders` に個別に写す。結合は `w:gridSpan` / `w:vMerge`。
+- **仕様**: `0x001C` で開き `0x001F` で閉じる制御レコードのうち **`class=0x0030` が 1 セル 1 件**で、
+  ペイロードの `b0`/`b1` がセルの左右座標（同一行内で非重複・隣接セル間のギャップは常に 4）。
+  行の終わりは **`0x000E`**（RFC 0003 `TABLE_ROW_DELIMITER_CONTROL`・上流 `TEXT_ROW_DELIMITER`）で、
+  実データでも直後は必ず `class=0x0010` の行ヘッダになる。
+  **`0x000E` をセル区切りと読まないこと**（JTD.2 で一度踏んだ。セル区切りは `0x0030` レコード）。
+  罫線は**セルごとに上下左右が独立**なので `w:tcBorders` に個別に写す。結合は `w:gridSpan` / `w:vMerge`。
   解読の出発点は `vendor/openjtd/openjtd-spec/rfc/0009-document-text-paragraph-record` と同 `0003`。
+- **解読の実態（2026-12）**: 罫線はセルのレコードではなく**行ヘッダ（`0x0010`）の TLV タグ `0x8f`**にあり、
+  1 行ぶんの縦罫の位置と横罫の続きを持つ。横罫は行の中央を通るので、1 行を上下 2 つの半行に分けた格子に
+  罫線を引き、囲まれた領域を 1 セルにする（`crates/jtd/src/table.rs`）。罫線の種類（太線・破線）は未解読で、
+  すべて細い実線になる。詳細は `docs/jtd/fork-policy.md`。
 - **受け入れ条件**:
-  - [ ] `f1.jtd` の申請者テーブルが原本 PDF と同じ行数・列数・結合で出る（視覚確認必須）
+  - [x] `f1.jtd` の申請者テーブルが原本 PDF と同じ行数・列数・結合で出る（視覚確認済み）
+  - [x] 表の構造一致（表数・行列数・結合）を忠実度ハーネスの CI ゲートに足す（`fidelity_it` の
+    `f1_applicant_table_keeps_its_boxes`）
 
 ### Task JTD.4: ページ・段組・余白
 - **area**: api / **path**: `crates/jtd/`
 - **仕様**: `PageMark` / `PaperMark` / `PageLayoutStyle` の幾何を解読して `w:sectPr` に写す。
   **上流が `page-mark-u16-geometry-semantics-unproven` として踏み込んでいない領域**で、ここは
   我々のリバースエンジニアリングになる。出発点は同 RFC `0007-layout-mark-streams`。
+- **解読の実態（2026-12）**: 用紙と向きは `DocumentViewStyles` の用紙名、文字の大きさと行送りは
+  `PageMark` の 1 件目から読む（`crates/jtd/src/page.rs`）。左右の余白は最も広い表を中央に置く値、
+  上下は 20 mm を既定にして 1 ページの行数が入らないときだけ詰める。行ごとの行送り（行ヘッダのタグ `0x20`）は
+  未解読で、行間を詰めた表を含む文書はページ数が増えることがある。
 - **受け入れ条件**:
-  - [ ] ページ数が原本 PDF と一致する（`f1` = 11 / `betu` = 9 / `tpwin_jp` = 4）
-  - [ ] 達成できない場合、到達水準と妥協点を PR に明記して human の判断を仰いでいる
+  - [x] ページ数が原本 PDF と一致する（`f1` = 11 を一太郎ビューアの表示と照合。顧客サンプル 9 件では 7 件が一致し、
+    2 件は行ごとの行送りが未解読のため 1 ページ多い）
+  - [ ] ページ数一致を忠実度ハーネスの CI ゲートに足す（JTD.2 から移管。ページ数は LibreOffice の描画で数えるため、
+    ハーネスに描画を足すまで保留）
+  - [x] 達成できない場合、到達水準と妥協点を PR に明記して human の判断を仰いでいる
 
 ### Task JTD.7: プロダクト結線
 - **area**: storage / rag / frontend / **path**: `crates/storage`, `crates/rag`, `crates/api`, `web/`, `migrations/`
-- **前提（JTD.1 時点で未決定・human 判断が要る）**: **JTD パーサをどこで走らせるか。**
-  既存の文書パースのチョークポイントは `DocumentParser` トレイト（`crates/rag/src/parser.rs`）で、
-  既定実装は ingestion-worker への HTTP 呼び出し。JTD を `shiki-server` の**プロセス内**で解くのは
-  その差し替え点の外に経路を作る決定であり、CLAUDE.md の「トレイト境界の変更は human に確認」に当たる。
-  選択肢は ①`DocumentParser` の裏に入れる ②worker／別プロセスへ出す
-  ③in-process のまま semaphore ＋ `spawn_blocking` ＋ wall-clock timeout を必須にする。
-  **本タスクの着手前に決め、結論を `docs/design.md` に書く。**
-  判断材料: JTD.1 の独立レビューで、細工した 1 KiB〜1 MiB のファイルがプロセスごと落とせることを
-  実測している（`vendor/openjtd/patches/000{1,2,3}`）。in-process は被害が API 全体に及ぶ。
-- **仕様**: 変換は **StorageService チョークポイントの内側**でのみ走らせる（`AuthContext` 必須）。
-  派生 docx は原本ノードに**完全従属する rendition** として持ち、**rendition 固有の ReBAC タプルは作らない**
-  （権限は常に原本 node のもの＝認可の分岐点を増やさない）。RAG は rendition の docx bytes を
-  既存 Docling 経路へ流す。**JTD への書き戻しはしない**ので、編集は「Word として複製して編集」＝
-  新規 docx ノードの作成として UI に明示する。
+- **決定（2026-12・human 判断済み）**: JTD パーサは **shiki-server のプロセス内**で、semaphore ＋
+  `spawn_blocking` ＋ wall-clock timeout を必須にして走らせる（選択肢③）。結論は `docs/design.md` §4.8。
+  当初の選択肢は ①`DocumentParser` の裏に入れる ②worker／別プロセスへ出す ③in-process のまま防御を必須にする、
+  だった。判断材料: JTD.1 の独立レビューで、細工した 1 KiB〜1 MiB のファイルがプロセスごと落とせることを
+  実測している（`vendor/openjtd/patches/000{1,2,3}`）。in-process は被害が API 全体に及ぶので、入口を
+  `jtd::convert_to_docx` / `jtd::extract_text` の 1 箇所に絞り、同時実行数・時間を必ず縛る。
+- **仕様（2026-12・human 判断で「変換して保存＋検索」に確定）**: 変換は **StorageService チョークポイントの内側**で
+  のみ走らせる（`AuthContext` 必須）。当初案の「原本に完全従属する rendition」は採らず、ドライブの行メニュー
+  「Word に変換」（`POST /files/{id}/convert-to-docx`）とチャットのツール `drive.convert_to_word`（承認ゲート対象）が、
+  原本と同じフォルダーに**新しい .docx ノード**を作る（フォルダーの権限を継承する普通のファイル。以後は Collabora の
+  編集・共有・RAG に既存経路で乗る）。**JTD への書き戻しはしない**。RAG は取り込みの中で docx に変換して既存の
+  Docling 経路へ流し、変換結果は保存しない（索引の権限は原本ノードのまま）。
 - **受け入れ条件**:
-  - [ ] JTD をアップロードすると RAG 検索でヒットする
-  - [ ] rendition の閲覧可否が原本 node の ReBAC に完全に従う（negative 含む）
-  - [ ] 原本 JTD が変換・編集のどちらでも書き換わらない
+  - [x] JTD をアップロードすると RAG 検索でヒットする（取り込みが `.jtd` を docx に変換して worker へ渡す）
+  - [x] 変換で作る docx の閲覧可否は、作られたフォルダーの ReBAC に従う（rendition を持たないので固有の分岐は無い）。
+    原本を見られない人は変換できない（negative は `office::convert_jtd_file` のテスト）
+  - [x] 原本 JTD が変換・編集のどちらでも書き換わらない
 
 ---
 

@@ -39,10 +39,10 @@ pub(super) enum GateStage {
     Execute,
 }
 
-/// 計画フェーズまで**提示しない**ツール（調査・委譲・ドライブへの複製）。
+/// 計画フェーズまで**提示しない**ツール（調査・委譲・ドライブへの複製・変換）。
 ///
 /// 作業ファイル（`fs_write`/`fs_read`…）は brief/outline を書くために計画段階でも要る。
-const RESEARCH_TOOLS: [ToolName; 7] = [
+const RESEARCH_TOOLS: [ToolName; 8] = [
     ToolName::WebSearch,
     ToolName::WebFetch,
     ToolName::Browser,
@@ -50,6 +50,7 @@ const RESEARCH_TOOLS: [ToolName; 7] = [
     ToolName::DocRead,
     ToolName::Subagent,
     ToolName::DriveCopy,
+    ToolName::DriveConvertToWord,
 ];
 
 impl GateStage {

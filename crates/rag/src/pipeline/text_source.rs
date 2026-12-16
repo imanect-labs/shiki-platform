@@ -18,6 +18,8 @@ pub(super) enum TextForWorker {
     Utf8(Vec<u8>),
     /// 原本をそのまま渡す（文字コードを決められない HTML。宣言は HTML の読み手が読む）。
     Original,
+    /// 原本を別の形式に変換したバイト列（一太郎 → docx・トラックJTD）。
+    Converted(Vec<u8>),
 }
 
 /// 文字コードを決めて worker へ渡す本文にする種類か（`text/plain`・`text/csv`・`text/markdown`・`text/html`）。
@@ -82,7 +84,7 @@ mod tests {
     fn utf8(result: Result<TextForWorker, RagError>) -> String {
         match result.unwrap() {
             TextForWorker::Utf8(body) => String::from_utf8(body).unwrap(),
-            TextForWorker::Original => panic!("原本をそのまま渡した"),
+            TextForWorker::Original | TextForWorker::Converted(_) => panic!("原本をそのまま渡した"),
         }
     }
 

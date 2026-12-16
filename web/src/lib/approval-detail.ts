@@ -647,6 +647,23 @@ function driveCopy(o: Input): ApprovalDetail {
   };
 }
 
+// ── 一太郎 → Word の変換（drive.convert_to_word）──────────────────
+
+function driveConvertToWord(o: Input): ApprovalDetail {
+  return {
+    nodeId: str(o, "node_id"),
+    folder: { label: "保存先", id: null, fallback: "元と同じフォルダ" },
+    summary: null,
+    steps: [{ text: "一太郎の文書を Word（.docx）に変換し、「元の名前.docx」で保存する" }],
+    more: 0,
+    code: null,
+    effects: [
+      { tone: "info", text: "元の一太郎ファイルは変わりません。新しい Word ファイルができます。" },
+      { tone: "info", text: "保存先のフォルダを共有している人からも見えます。" },
+    ],
+  };
+}
+
 // ── 自律エージェントの作業（shell・fs_*）────────────────────────
 
 function shell(o: Input): ApprovalDetail {
@@ -745,6 +762,7 @@ const DETAIL: Partial<Record<ToolName, (input: Input) => ApprovalDetail>> = {
   save_document: saveDocument,
   save_sheet: saveSheet,
   "drive.copy": driveCopy,
+  "drive.convert_to_word": driveConvertToWord,
   shell,
   fs_write: fsWrite,
   fs_append: fsAppend,

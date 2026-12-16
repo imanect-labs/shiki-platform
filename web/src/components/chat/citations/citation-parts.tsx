@@ -51,6 +51,7 @@ const KIND_LABELS: [RegExp, string][] = [
   [/\.(docx?|odt|rtf)$/i, "Word"],
   [/\.(xlsx?|ods)$/i, "Excel"],
   [/\.(pptx?|odp)$/i, "PowerPoint"],
+  [/\.jtd$/i, "一太郎"],
   [/\.(md|markdown)$/i, "ノート"],
   [/\.csv$/i, "CSV"],
   [/\.slide$/i, "スライド"],

@@ -30,7 +30,7 @@ const NOT_FOUND: &str = "ファイルが見つかりません。削除された�
 /// 見えるが編集できない人。
 const FORBIDDEN: &str = "このファイルを取り込み直せるのは、ファイルを編集できる人だけです。編集できる人に頼んでください。";
 /// 取り込めない種類。
-const UNSUPPORTED: &str = "このファイルの種類は社内文書の検索に取り込めません。取り込めるのは PDF、Word（.docx）、Excel（.xlsx）、PowerPoint（.pptx）、テキスト、Markdown、CSV、HTML のファイルです。";
+const UNSUPPORTED: &str = "このファイルの種類は社内文書の検索に取り込めません。取り込めるのは PDF、Word（.docx）、Excel（.xlsx）、PowerPoint（.pptx）、一太郎（.jtd）、テキスト、Markdown、CSV、HTML のファイルです。";
 /// 取り込まない場所。
 const EXCLUDED: &str =
     "AI エージェントの作業用のフォルダーにあるファイルは、社内文書の検索に取り込みません。";

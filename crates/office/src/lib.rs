@@ -18,6 +18,7 @@ mod create;
 mod edit;
 pub mod engine;
 mod error;
+mod jtd_convert;
 pub mod live;
 pub mod relay;
 mod suite;
@@ -30,6 +31,7 @@ pub use edit::{
     EditOpResult, EditOutcome, EditReport, OfficeEditor, SavedEdit, EDITABLE_CONTENT_TYPES,
 };
 pub use error::OfficeError;
+pub use jtd_convert::{convert_jtd_file, docx_name_for, is_jtd_name, ConvertedJtd, JTD_EXTENSION};
 pub use suite::{CollaboraSuite, OfficeSuite, SUPPORTED_EXTENSIONS};
 pub use templates::{blank_template, OfficeKind, DOCX_CONTENT_TYPE, XLSX_CONTENT_TYPE};
 pub use wopi::lock::{current_lock, LockInfo};

@@ -597,6 +597,14 @@ const TOOL_DISPLAY: Record<ToolName, ToolDisplay> = {
     suru: true,
     nodeIdKey: "node_id",
   },
+  "drive.convert_to_word": {
+    icon: FileText,
+    category: "write",
+    lead: objectOf("一太郎の文書"),
+    verb: "Word に変換",
+    suru: true,
+    nodeIdKey: "node_id",
+  },
   "drive.move": {
     icon: FolderInput,
     category: "write",
