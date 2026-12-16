@@ -1,4 +1,5 @@
 import { SANS, SERIF } from "./fonts";
+import { keptRuns } from "./nobr";
 
 // 短い文を大きく見せる（左右分割の本文・メッセージと締めの言い切り・引用）。
 //
@@ -11,7 +12,8 @@ import { SANS, SERIF } from "./fonts";
 // 描画面どうしでは同じ段になるが、入っている書体の違う端末どうしでは段が変わりうる。
 
 /// 大きくする段（0 = 従来の大きさ）。描画面の地（slideCss の root）に data-fit として付ける。
-export type SlideFit = 0 | 1 | 2;
+/// 3 段は結論の帯が続く横並びの手順だけが使う（contentRowStepsFit）。
+export type SlideFit = 0 | 1 | 2 | 3;
 
 /// 段ごとの字の大きさ（px）。0 段は従来の CSS の値と同じ。
 const SPLIT_BODY = [18, 22, 26] as const;
@@ -26,11 +28,17 @@ const QUOTE_BY = [16, 18, 20] as const;
 const COLS_BODY = [18, 18, 20] as const;
 const COLS_BODY_NARROW = [16, 16, 18] as const;
 const COLS_H3 = [22, 22, 24] as const;
-/// 結論の帯が続く横並びの手順を箱にしたときの見出し・文の大きさ（1 段は既定のまま、2 段で一段上げる）。
-const ROW_STEP_TITLE = [22, 22, 24] as const;
-const ROW_STEP_TEXT = [16, 16, 18] as const;
+/// 結論の帯が続く横並びの手順を箱にしたときの見出し・文の大きさ（1 段は既定のまま、2 段で一段上げ、3 段は帯の続かない
+/// 箱の手順（design.ts の stepsRow）と同じ大きさにする。箱は帯の上まで伸ばすので、文が 1〜2 行の段は 2 段の字だと
+/// 箱の下の 3 分の 1 が空いた）。
+const ROW_STEP_TITLE = [22, 22, 24, 28] as const;
+const ROW_STEP_TEXT = [16, 16, 18, 20] as const;
 /// 本文の最後か結論の帯の前に置いた短い表（本文の行が 6 行まで）の字の大きさ。0 段は既定（design.ts の table）の 16px。
 const TABLE_FONT = [16, 18, 20] as const;
+/// 段ごとの表の字の大きさ。3 段（横並びの手順だけが使う）は表の字を上げない。
+function tableFont(fit: SlideFit): number {
+  return fit === 3 ? TABLE_FONT[0] : TABLE_FONT[fit];
+}
 /// 本文が箇条 1 つだけ（後ろに結論の帯 1 つまで）の本文スライドの、箇条の字の大きさ。0 段は既定（18px）。
 /// 2〜3 項目の短い箇条が 18px のまま上に寄り、スライドの下半分が空いていた。2 段は 3 項目までで、結論の帯が続かないときに
 /// 限る（4〜5 項目を大きくすると詰まった重い面になり、帯の 18px の太字より箇条が大きいと結論が弱く見える）。
@@ -102,19 +110,67 @@ function textEm(text: string, bold: boolean): number {
 }
 
 /// 文の行数。文節で折り返す（word-break: auto-phrase）ので、1 行あたり 2.5 字ほどの空きを見込む。
-function lines(text: string, widthPx: number, fontPx: number, bold = false): number {
+/// tight は左右分割の本文の見積もり（`tightLines`）。
+function lines(text: string, widthPx: number, fontPx: number, bold = false, tight = false): number {
   let total = 0;
   for (const seg of text.split("\n")) {
-    const px = textEm(seg, bold) * fontPx * 1.04;
-    if (px <= widthPx * 0.97) {
+    const px = textEm(seg, bold) * fontPx * (tight ? 1 : 1.04);
+    if (px <= widthPx * (tight ? 1 : 0.97)) {
       total += 1;
       continue;
     }
-    const per = widthPx - fontPx * 2.5;
+    const per = widthPx - fontPx * (tight ? TIGHT_SLACK : 2.5);
     if (per <= fontPx) return Number.POSITIVE_INFINITY;
-    total += Math.ceil(px / per);
+    total += tight ? tightLines(seg, per, fontPx, bold) : Math.ceil(px / per);
   }
   return total;
+}
+
+/// tight の 1 行の空き（字数）。和文の字の幅は表と実際が同じなので、和文の余裕はこの空きだけ。
+const TIGHT_SLACK = 1.5;
+
+/// 1.04 倍の上乗せをせず、1 行の空きを `TIGHT_SLACK` 字にした行数。閲覧・サムネイル・印刷では行末で分けない塊（日付・
+/// 接頭語と数字など。`keptRuns`）を塊ごと次の行へ送るので、塊は分けずに行を詰める（行ごとに最も長い塊の幅を空けると、
+/// 塊の多い文で行を多く数えすぎた）。
+/// 描いた行数と比べ、行を少なく数えたものが無いことを確かめた（Chromium）: 和文・片仮名の長い語・欧文の製品名の混ざる
+/// 箇条 489 通り、日付・数の範囲・接頭語と数字を 0〜30% 混ぜた箇条 1,206 行 × 5 組、同じく 4〜12 行の段落 333 行 × 3 組と
+/// 太字の小見出し 189 行 × 3 組。空きを 1 字にすると 8 行の段落を 1 件少なく数え、隣り合う塊をまとめないと 1〜2 件
+/// 少なく数えた。
+function tightLines(seg: string, perPx: number, fontPx: number, bold: boolean): number {
+  // 先頭からの幅（和欧の境目の空きを含めるため、切り出した片ではなく先頭からの差で測る）。
+  const at = (i: number) => textEm(seg.slice(0, i), bold) * fontPx;
+  let count = 1;
+  let used = 0;
+  const fill = (w: number) => {
+    used += w;
+    while (used > perPx) {
+      count += 1;
+      used -= perPx;
+    }
+  };
+  // 隣り合う塊は 1 つの塊として数える（あいだでも折れうるが、まとめないと「1,234万5,678円2026年12月31日」のような続きで
+  // 行を少なく数えた）。読点・句点で終わる塊の後ろはいつも折れるので、まとめない（「回し、毎月120件の」をまとめると、
+  // 収まる箇条を 1 行多く数えた）。中黒で終わる塊（長い中黒の並びの「営業企画・」）の後ろと、漢字の語の頭から始めた
+  // かなと句読点の塊（「に基づく判断で、」の「判断で、」）の前も折れるので、まとめない。
+  const runs: { start: number; end: number }[] = [];
+  for (const run of keptRuns(seg)) {
+    const last = runs.at(-1);
+    if (last && last.end === run.start && !run.wordStart && !/[、。，．・]$/u.test(seg.slice(last.start, last.end))) last.end = run.end;
+    else runs.push({ ...run });
+  }
+  let from = 0;
+  for (const run of runs) {
+    fill(at(run.start) - at(from));
+    const w = at(run.end) - at(run.start);
+    if (used > 0 && used + w > perPx) {
+      count += 1;
+      used = 0;
+    }
+    fill(w);
+    from = run.end;
+  }
+  fill(at(seg.length) - at(from));
+  return count;
 }
 
 /// 文の中に置いてよい要素（これ以外が入っていたら見積もらない）。
@@ -148,18 +204,19 @@ function rawText(el: Element): string | null {
 const plainP = (el: Element) => el.tagName === "P" && !el.getAttribute("class");
 
 /// 段落・箇条書き・小見出しの高さ（px）。見積もれないものがあれば null。
-function bodyHeight(blocks: Element[], widthPx: number, fontPx: number, h3Px = 22): number | null {
+function bodyHeight(blocks: Element[], widthPx: number, fontPx: number, h3Px = 22, tight = false): number | null {
   let h = 0;
   let prev: Element | null = null;
   for (const el of blocks) {
     if (plainP(el)) {
       const t = inlineText(el);
       if (t === null) return null;
-      h += lines(t, widthPx, fontPx) * fontPx * 1.8 + 10;
+      h += lines(t, widthPx, fontPx, false, tight) * fontPx * 1.8 + 10;
     } else if (el.tagName === "P" && el.getAttribute("class") === "small") {
       // 小さい字の添え書き（14px）は段を上げても大きくしない（fitCss で除く）ので、その大きさのまま見積もる。
       const t = inlineText(el);
       if (t === null) return null;
+      // 14px の行は詰めた見積もり（tight）で描いて比べていないので、従来の見積もりのまま。
       h += lines(t, widthPx, 14) * 14 * 1.8 + 10;
     } else if (el.tagName === "UL" || el.tagName === "OL") {
       // 行頭の記号の幅（padding-left 1.3em ＋ 項目の 0.2em）を除いた幅で折り返す。
@@ -168,14 +225,14 @@ function bodyHeight(blocks: Element[], widthPx: number, fontPx: number, h3Px = 2
         if (li.tagName !== "LI") return null;
         const t = inlineText(li);
         if (t === null) return null;
-        h += lines(t, inner, fontPx) * fontPx * 1.8 + 6;
+        h += lines(t, inner, fontPx, false, tight) * fontPx * 1.8 + 6;
       }
       h += 10;
     } else if (el.tagName === "H3") {
       const t = inlineText(el);
       if (t === null) return null;
       const after = prev && (prev.tagName === "P" || prev.tagName === "UL" || prev.tagName === "OL") ? 24 : 0;
-      h += after + lines(t, widthPx, h3Px, true) * h3Px * 1.45 + 8;
+      h += after + lines(t, widthPx, h3Px, true, tight) * h3Px * 1.45 + 8;
     } else return null;
     prev = el;
   }
@@ -193,8 +250,8 @@ function limit(footnotes: Element[], widthPx: number): number {
   return Math.min(AVAILABLE - SLACK, above);
 }
 
-/// 3 段の候補のうち、上限に収まる最大の段。
-function largest(max: number, height: (level: SlideFit) => number | null): SlideFit {
+/// 0〜2 段の候補のうち、上限に収まる最大の段（3 段は横並びの手順だけが contentRowStepsFit で決める）。
+function largest(max: number, height: (level: 1 | 2) => number | null): SlideFit {
   const fits = (h: number | null) => h !== null && h <= max;
   if (fits(height(2))) return 2;
   if (fits(height(1))) return 1;
@@ -231,7 +288,7 @@ function splitFit(section: Element): SlideFit {
   const blocks = Array.from(body.children).filter((c) => !isFootnote(c));
   if (blocks.length === 0) return 0;
   const max = limit(Array.from(body.children).filter(isFootnote), width);
-  return largest(max, (level) => bodyHeight(blocks, width, SPLIT_BODY[level], SPLIT_H3[level]));
+  return largest(max, (level) => bodyHeight(blocks, width, SPLIT_BODY[level], SPLIT_H3[level], true));
 }
 
 function statementHeight(el: Element, widthPx: number, fontPx: number): number | null {
@@ -309,7 +366,8 @@ function contentLimit(section: Element): number {
 
 /// 本文スライドの頭（見出し・導入文）の高さと、その次の子の位置。見積もれなければ null。
 /// 先頭の章の札（.eyebrow）は見出しの上の余白に重ねて置く（position: absolute）ので、高さに数えない。
-function headHeight(kids: Element[]): { h: number; next: number } | null {
+/// tight は行数を `tightLines` で見積もる（多めに数えないので、低くしすぎを避けたい見積もりで使う）。
+function headHeight(kids: Element[], tight = false): { h: number; next: number } | null {
   let h = 0;
   let i = 0;
   if (kids[i]?.classList.contains("eyebrow")) {
@@ -319,12 +377,12 @@ function headHeight(kids: Element[]): { h: number; next: number } | null {
   if (kids[i]?.tagName !== "H2") return null;
   const title = inlineText(kids[i]);
   if (title === null) return null;
-  h += lines(title, CONTENT_WIDTH, 32, true) * 32 * 1.4 + 32;
+  h += lines(title, CONTENT_WIDTH, 32, true, tight) * 32 * 1.4 + 32;
   i++;
   if (kids[i]?.classList.contains("lead")) {
     const t = inlineText(kids[i]);
     if (t === null) return null;
-    h += lines(t, Math.min(CONTENT_WIDTH, 62 * 18), 18) * 18 * 1.8 + 20;
+    h += lines(t, Math.min(CONTENT_WIDTH, 62 * 18), 18, false, tight) * 18 * 1.8 + 20;
     i++;
   }
   return { h, next: i };
@@ -348,14 +406,29 @@ function contentColsFit(section: Element, kids: Element[], head: { h: number; ne
   const width = (CONTENT_WIDTH - 40 * (columns.length - 1)) / columns.length - 50;
   const body = columns.length >= 3 ? COLS_BODY_NARROW : COLS_BODY;
   if (columns.some((col) => col.tagName !== "DIV" || col.getAttribute("class") || col.firstElementChild?.tagName !== "H3")) return 0;
-  const tallest = (level: 1 | 2): number | null => {
+  // どの段も見出しと文 1 つ（段落か箇条）だけなら、見出しの段の高さを段どうしでそろえる（design.ts の colsHeadRow）ので、
+  // 下端に収まるかは、最も高い見出しと最も高い文を足した高さでも見る（aligned）。行の数は多めに見積もるので、足すと
+  // 多め同士が重なり、描くと下に 58px 空くスライドでも字を上げなくなった。足す方は多めに数えない見積もり（tight）で取り、
+  // 段ごとの高さの最大（max）より低くはしない（従来より緩めない）。字を上げる目安（340px）は max で見る。
+  const headRow = columns.every((col) => col.children.length === 2 && ["P", "UL", "OL"].includes(col.children[1].tagName));
+  const tallest = (level: 1 | 2): { max: number; aligned: number } | null => {
     let max = 0;
+    let head = 0;
+    let text = 0;
     for (const col of columns) {
-      const h = bodyHeight(Array.from(col.children), width, body[level], COLS_H3[level]);
+      const blocks = Array.from(col.children);
+      const h = bodyHeight(blocks, width, body[level], COLS_H3[level]);
       if (h === null) return null;
       max = Math.max(max, h);
+      if (headRow) {
+        const top = bodyHeight(blocks.slice(0, 1), width, body[level], COLS_H3[level], true);
+        const rest = bodyHeight(blocks.slice(1), width, body[level], COLS_H3[level], true);
+        if (top === null || rest === null) return null;
+        head = Math.max(head, top);
+        text = Math.max(text, rest);
+      }
     }
-    return max;
+    return { max, aligned: headRow ? Math.max(max, head + text) : max };
   };
   // 箱の上下の余白と罫は段ごとに COLS_BOX_PAD。
   const fits = (h: number | null, level: 1 | 2) => h !== null && head.h + h + COLS_BOX_PAD[level] + band <= contentLimit(section);
@@ -364,8 +437,8 @@ function contentColsFit(section: Element, kids: Element[], head: { h: number; ne
   // 目次などクラスの付いた箇条は自前の字の大きさを持つので、字を上げる段にはしない（箱にするだけ）。
   const styledList = columns.some((col) => Array.from(col.children).some((el) => (el.tagName === "UL" || el.tagName === "OL") && el.getAttribute("class")));
   const larger = styledList ? null : tallest(2);
-  if (larger !== null && larger + COLS_BOX_PAD[2] <= COLS_BOX && fits(larger, 2)) return 2;
-  return fits(tallest(1), 1) ? 1 : 0;
+  if (larger !== null && larger.max + COLS_BOX_PAD[2] <= COLS_BOX && fits(larger.aligned, 2)) return 2;
+  return fits(tallest(1)?.aligned ?? null, 1) ? 1 : 0;
 }
 
 /// 手順の段（番号 p.step-num と、h3 で始まり段落だけを持つ div の組）の文の高さ（番号は含めない）。見積もれなければ null。
@@ -386,9 +459,10 @@ function stepHeight(item: Element, widthPx: number, titlePx: number, textPx: num
 }
 
 /// 結論の帯（左の罫 6・左右の余白 28×2、上下の余白 18×2）と、その上の間 32 の高さ。見積もれなければ null。
-function takeawayHeight(el: Element): number | null {
+/// tight は `headHeight` と同じ。
+function takeawayHeight(el: Element, tight = false): number | null {
   const t = inlineText(el);
-  return t === null ? null : lines(t, CONTENT_WIDTH - 62, 18, true) * 18 * 1.6 + 36 + 32;
+  return t === null ? null : lines(t, CONTENT_WIDTH - 62, 18, true, tight) * 18 * 1.6 + 36 + 32;
 }
 
 /// 部品のすぐ後ろが結論の帯か（間に注記が 1 つまであってよい。design.ts の nextBand と同じ範囲）。
@@ -406,8 +480,8 @@ function stepsAtEnd(kids: Element[], next: number, className: string): { steps: 
   return { steps, band: band ?? null };
 }
 
-/// 本文スライドの、横並びの手順の後に結論の帯が続くとき、手順を淡い地の箱にしてよいか（2 = 箱にして字を少し大きくする、
-/// 1 = 箱にするだけで字は既定のまま）。箱の余白で文の幅が狭まるので、帯まで含めて下端に収まると見積もれたときだけにする。
+/// 本文スライドの、横並びの手順の後に結論の帯が続くとき、手順を淡い地の箱にしてよいか（3 = 箱にして字を帯の続かない
+/// 箱と同じ大きさにする、2 = 箱にして字を少し大きくする、1 = 箱にするだけで字は既定のまま）。箱の余白で文の幅が狭まるので、帯まで含めて下端に収まると見積もれたときだけにする。
 /// 手順は 2〜4 段。（帯の無い横並びの手順は、見積もらずに箱にする。）
 function contentRowStepsFit(section: Element, kids: Element[], head: { h: number; next: number }): SlideFit {
   const end = stepsAtEnd(kids, head.next, "steps row");
@@ -429,6 +503,7 @@ function contentRowStepsFit(section: Element, kids: Element[], head: { h: number
   if (band === null) return 0;
   // 箱の上下の余白 32・28 と罫 1×2、番号 56 と番号の下 16、見出しの下 10。
   const fits = (h: number | null) => h !== null && head.h + h + 144 + band <= contentLimit(section);
+  if (fits(tallest(ROW_STEP_TITLE[3], ROW_STEP_TEXT[3]))) return 3;
   if (fits(tallest(ROW_STEP_TITLE[2], ROW_STEP_TEXT[2]))) return 2;
   return fits(tallest(ROW_STEP_TITLE[1], ROW_STEP_TEXT[1])) ? 1 : 0;
 }
@@ -488,7 +563,7 @@ export const TABLE_ACCENT_EDGE = 12;
 /// 表の列の幅（px・セルの左右の余白を除く）。design.ts の表の列の幅（先頭の列 26%・項目と金額だけの表の項目 68%・
 /// 文の列が混ざる表の途中の数値の列 16% とそのときの先頭の列 20%、残りは等分）と、セルの左右の余白（16px。表の両端の外側は 0、
 /// 強調の行のある表では TABLE_ACCENT_EDGE。2 列目以降の数値の列の直後の文の列は、左を 32px 空ける）に合わせる。
-function tableWidths(first: Element[], rows: Element[][]): number[] {
+function tableWidths(first: Element[], rows: Element[][], centered = false): number[] {
   const n = first.length;
   const isNum = (cell: Element | undefined) => cell?.classList.contains("num") ?? false;
   const pct: (number | null)[] = Array.from({ length: n }, () => null);
@@ -497,6 +572,8 @@ function tableWidths(first: Element[], rows: Element[][]): number[] {
     for (let i = 1; i < n - 1; i++) if (isNum(first[i])) pct[i] = 0.16;
     if (pct.slice(1).some((x) => x !== null)) pct[0] = 0.2;
   }
+  // 値を中央にそろえる表（centeredTable）は、値の列を等分する（途中の数値の列の 16% を外す。行の見出しの列はそのまま）。
+  if (centered) for (let i = 1; i < n; i++) pct[i] = null;
   const fixed = pct.reduce<number>((a, b) => a + (b ?? 0), 0);
   const free = pct.filter((x) => x === null).length;
   const rest = free ? Math.max(0, 1 - fixed) / free : 0;
@@ -606,6 +683,49 @@ function contentColumns(rows: Element[][], px: number): boolean {
   );
 }
 
+/// 表の値（2 列目から）のセルで、値を中央にそろえてよい短さ（字の数）。文の値は「あり」「対応済み」のような印の長さまで、
+/// 数値は単位を含めて 6 字まで。
+const CENTER_TEXT_MAX = 4;
+const CENTER_NUM_MAX = 6;
+
+/// 値を中央にそろえて値の列を等分する表か（design.ts の data-tcenter）。「あり」「なし」のような短い文の列の右に数値の列が
+/// 続く比較表では、左寄せの文と右寄せの数値の間が 500px ほど空き、表の右端の数値が行から離れて見えた。値のセルがどれも
+/// 短い（文は CENTER_TEXT_MAX 字・数値は CENTER_NUM_MAX 字まで・改行なし）、本文の行が 2 行以上の表に限る（「初年度に集中」の
+/// ような文の列は、文の列に幅を回す従来の列の幅のまま）。数値の列は、数字を含むセルの数字の並び（数字を 0 に置き換えた形）が
+/// そろい、全角の数字の無い列に限る（桁の違う数値を中央にそろえると位がずれる）。見出しの行は thead か th だけの先頭の行で、
+/// それが無い表は先頭の行も値として見る。行や列をまたぐセル・合計の行（tfoot）のある表は rows に来ない（tableRows）。
+/// 表・行に寄せを書いた表は、書いた寄せを残すため当てない。
+function centeredTable(table: Element, rows: Element[][]): boolean {
+  const n = rows[0]?.length ?? 0;
+  if (n < 3) return false;
+  const inlineAlign = (el: Element) => /text-align/i.test(el.getAttribute("style") ?? "");
+  if ([table, ...Array.from(table.querySelectorAll("thead, tbody, tr"))].some(inlineAlign)) return false;
+  const headed = table.children[0]?.tagName === "THEAD" || rows[0].every((c) => c.tagName === "TH");
+  const body = headed ? rows.slice(1) : rows;
+  if (body.length < 2) return false;
+  const text = (cell: Element) => (inlineText(cell) ?? "").trim();
+  const isNumCell = (cell: Element) => cell.classList.contains("num");
+  // 数値の列: 見出しに num があるか、空でない値がすべて num で、num の値が 1 つ以上ある列（空の列は数値の列にしない）。
+  const isNum = (c: number) =>
+    (headed && isNumCell(rows[0][c])) ||
+    (body.some((r) => text(r[c]) && isNumCell(r[c])) && body.every((r) => !text(r[c]) || isNumCell(r[c])));
+  const kinds = rows[0].map((_, c) => c > 0 && isNum(c));
+  // 文の値の列の右に数値の列がある表に限る（数値の列の右に文の列が続くだけなら、間は 32px で空かない）。
+  const textThenNum = kinds.some((num, c) => c > 0 && !num && kinds.slice(c + 1).some(Boolean));
+  if (!textThenNum) return false;
+  for (let c = 1; c < n; c++) {
+    const cells = body.map((r) => text(r[c]));
+    const max = kinds[c] ? CENTER_NUM_MAX : CENTER_TEXT_MAX;
+    if (cells.some((t) => t.includes("\n") || [...t].length > max)) return false;
+    if (kinds[c]) {
+      const numbers = cells.filter((t) => /[0-9０-９]/.test(t));
+      if (numbers.some((t) => /[０-９]/.test(t))) return false;
+      if (new Set(numbers.map((t) => t.replace(/[0-9]/g, "0"))).size > 1) return false;
+    }
+  }
+  return true;
+}
+
 /// 表の列の決め方（data-tnarrow に並べる値）。文の短い列を狭める表はその列の番号（1 始まり）、列の幅を中身に合わせるだけの
 /// 表は [0]（どの列も折り返しを止めない）、決まった列の幅のままの表は []。px は表を描く字の大きさ（中身に合わせるかを決める）。
 function tableColumns(table: Element, px: number): number[] {
@@ -626,12 +746,32 @@ export function tableNarrow(html: string, doc: Document | undefined = globalThis
   if (sections.length !== 1 || !sections[0].classList.contains("layout-content")) return [];
   const tables = sections[0].querySelectorAll("table");
   if (tables.length !== 1 || tables[0].parentElement !== sections[0]) return [];
-  return tableColumns(tables[0], TABLE_FONT[slideFit(html, doc)]);
+  return tableColumns(tables[0], tableFont(slideFit(html, doc)));
 }
 
 /// 描画面の地に付ける属性（`data-tnarrow="2 3"`・中身に合わせるだけなら `data-tnarrow="0"`）。決まった列の幅のままなら付けない。
 export function narrowAttr(cols: number[]): string {
   return cols.length ? ` data-tnarrow="${cols.join(" ")}"` : "";
+}
+
+/// スライドの HTML から、表の値を中央にそろえて値の列を等分するか（centeredTable）を決める。tableNarrow と同じく、本文スライドに
+/// 表が 1 つだけ、本文の幅いっぱいに置いたときに限り、列の幅を中身に合わせる表（tableNarrow が列を返す表）は除く。
+export function tableCenter(html: string, doc: Document | undefined = globalThis.document): boolean {
+  if (!doc) return false;
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  const sections = Array.from(tpl.content.children).filter((c) => c.tagName === "SECTION");
+  if (sections.length !== 1 || !sections[0].classList.contains("layout-content")) return false;
+  const tables = sections[0].querySelectorAll("table");
+  if (tables.length !== 1 || tables[0].parentElement !== sections[0]) return false;
+  const rows = tableRows(tables[0], true);
+  if (!rows || !centeredTable(tables[0], rows)) return false;
+  return tableColumns(tables[0], tableFont(slideFit(html, doc))).length === 0;
+}
+
+/// 描画面の地に付ける属性（`data-tcenter`）。値を中央にそろえない表なら付けない。
+export function centerAttr(on: boolean): string {
+  return on ? " data-tcenter" : "";
 }
 
 /// 本文スライドの、本文の最後か結論の帯の前に置いた短い表（本文の行が 6 行まで）の字を大きくしてよいか。
@@ -664,10 +804,13 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   if (n < 2 || spans[0].some((x) => x !== 1) || spans.some((r) => r.reduce((a, b) => a + b, 0) !== n)) return 0;
   // 文の短い列を狭めた表・列の幅を中身に合わせた表（tableNarrow と同じ判定）は、字の大きさの段ごとに列の幅が変わる。
   // 中身に合わせるかもその段の字の大きさで決まる。
-  const fixed = tableWidths(rows[0], rows);
+  // 値を中央にそろえる表（tableCenter と同じ判定）は、中身に合わせない段で値の列を等分する。
+  const plainRows = tableRows(table, true);
+  const centered = Boolean(plainRows && centeredTable(table, plainRows));
+  const even = tableWidths(rows[0], rows, centered);
   const widthsAt = (px: number) => {
     const cols = tableColumns(table, px);
-    return cols.length ? narrowWidths(rows, cols.filter((c) => c > 0).map((c) => c - 1), px) : fixed;
+    return cols.length ? narrowWidths(rows, cols.filter((c) => c > 0).map((c) => c - 1), px) : even;
   };
   if (TABLE_FONT.some((px) => widthsAt(px).some((w) => w <= 0))) return 0;
   /// 行 i の c 番目のセルの文の幅。またいだ列の幅と、その間のセルの左右の余白（16px×2）を足す。
@@ -684,7 +827,7 @@ function contentTableFit(section: Element, kids: Element[], head: { h: number; n
   // 見出しの行は上の余白 0・下 12 と太い下罫 3、本文の行は上下の余白 12×2 と下罫 1（5 行以上の表は余白を 8×2 に詰める）。
   // 太字の行もあるので、すべて太字で見積もる。
   const rowPad = bodyRows.length >= 5 ? 17 : 25;
-  const height = (level: SlideFit): number => {
+  const height = (level: 0 | 1 | 2): number => {
     const px = TABLE_FONT[level];
     const cellWidths = cellWidthsAt(widthsAt(px));
     let h = 0;
@@ -823,7 +966,10 @@ function statTextEm(text: string, tracking: number, doc: Document, weight = STAT
 /// 数値の字の組み方（字間・単位の大きさと前の間は数値の字の大きさに対する比）。
 /// autospace は、数値の中の和文と英数字の境に描画面が入れる間（text-autospace・1/8em）を見込むか。
 type ValueStyle = { tracking: number; unit: number; unitGap: number; weight: number; autospace?: boolean };
-const STAT_STYLE: ValueStyle = { tracking: STAT_TRACKING, unit: STAT_UNIT, unitGap: STAT_UNIT_GAP, weight: STAT_WEIGHT };
+/// 数値のカードの数値も、単位の span に入れない和文（3分10秒・2万9,400）は数字との境に間が入る（単位の span は
+/// design.ts で間を止めている）。見込まないと、「3分10秒」は収まると見積もった段で 3 か所の間（0.375em）だけはみ出して
+/// 「秒」が次の行へ折れた。
+const STAT_STYLE: ValueStyle = { tracking: STAT_TRACKING, unit: STAT_UNIT, unitGap: STAT_UNIT_GAP, weight: STAT_WEIGHT, autospace: true };
 /// 和文と英数字の境（text-autospace が 1/8em の間を入れる所）の数。
 const AUTOSPACE_EDGE = /[A-Za-z0-9][\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]|[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}][A-Za-z0-9]/gu;
 function autospaceEm(text: string): number {
@@ -922,6 +1068,121 @@ export function hbarFit(html: string, doc: Document | undefined = globalThis.doc
 /// 描画面の地に付ける属性（`data-hval="13"`）。0 なら付けない。
 export function hbarAttr(fit: number): string {
   return fit ? ` data-hval="${fit}"` : "";
+}
+
+/// 縦棒・折れ線の 100% の高さ（px。design.ts のグラフの既定）。
+export const CHART_BAR_MAX = 240;
+/// 段組の中の縦棒・折れ線を低くするときの、100% の高さの下限と刻み（px）。
+export const COLS_CHART_MIN = 120;
+export const COLS_CHART_STEP = 8;
+/// 段組の段の中の、グラフの外の高さ（px。描いて測った値）。縦棒は値の行・ラベル 1 行・軸・下の余白で 86、折れ線は 99。
+/// 小見出し 1 行で 67（2 行目からは 22px×1.45 の行ずつ）、ラベルは 2 行目から 16px×1.5 の行ずつ、
+/// グラフの下の段落は 18px×1.8 の行と上の間 11。
+const COLS_CHART_FRAME = { bar: 86, line: 99 } as const;
+const COLS_H3_FIRST = 67;
+
+/// 縦棒・折れ線の列のラベル（16px）の行数。列が細く文節の折り返しを見込めない（lines が Infinity）ときは、字の幅を
+/// 列の幅で割った行数とする（ラベルは短い語で、細い列では字の途中で折れる）。
+function labelLines(text: string, widthPx: number): number {
+  const n = lines(text, widthPx, 16);
+  if (Number.isFinite(n)) return n;
+  return text.split("\n").reduce((sum, seg) => sum + Math.max(1, Math.ceil((textEm(seg, false) * 16 * 1.04) / (widthPx * 0.97))), 0);
+}
+
+/// 段組の段のうち、縦棒か折れ線を持つ段の高さを「棒の 100% の高さ × r ＋ h」として見積もる。h はグラフの外の高さ、
+/// r は最も高い棒（目標の線を含む）の割合で、縦棒の段の高さは最も高い棒で決まる（折れ線は常に 1）。小見出し・グラフ・
+/// 段落の並び（小見出しは先頭に 1 つまで、グラフは 1 つ、段落はグラフの後ろ）だけを見積もり、グラフが無い段は r = 0、
+/// 見積もれない段は null。
+function colsChartFixed(col: Element, widthPx: number): { h: number; r: number } | null {
+  const kids = Array.from(col.children);
+  const at = kids.findIndex((k) => k.classList.contains("chart") || k.classList.contains("line-chart"));
+  if (at < 0) return { h: 0, r: 0 };
+  const chart = kids[at];
+  const line = chart.classList.contains("line-chart");
+  const before = kids.slice(0, at);
+  if (before.length > 1 || (before.length === 1 && before[0].tagName !== "H3")) return null;
+  let h = line ? COLS_CHART_FRAME.line : COLS_CHART_FRAME.bar;
+  if (before.length === 1) {
+    const t = inlineText(before[0]);
+    if (t === null) return null;
+    h += COLS_H3_FIRST + (lines(t, widthPx, 22, true) - 1) * 22 * 1.45;
+  }
+  const cols = Array.from(chart.children).filter((c) => c.classList.contains(line ? "line-col" : "chart-col"));
+  if (cols.length === 0) return null;
+  let labelRows = 1;
+  for (const c of cols) {
+    const label = c.querySelector(line ? ":scope > .line-label" : ":scope > .chart-label");
+    const t = label ? inlineText(label) : "";
+    if (t === null) return null;
+    if (t) labelRows = Math.max(labelRows, labelLines(t, widthPx / cols.length));
+  }
+  h += (labelRows - 1) * 16 * 1.5;
+  for (const p of kids.slice(at + 1)) {
+    const t = p.tagName === "P" && !p.getAttribute("class") ? inlineText(p) : null;
+    if (t === null) return null;
+    h += lines(t, widthPx, 18) * 18 * 1.8 + 11;
+  }
+  if (line) return { h, r: 1 };
+  // 棒の既定（h-N の無い棒）は 50%。目標の線も、その高さまで段を押し上げる。
+  const pct = (el: Element | null) => {
+    const m = el ? Array.from(el.classList).map((c) => /^h-(\d+)$/.exec(c)).find(Boolean) : null;
+    return m ? Math.min(100, Number(m[1])) : 50;
+  };
+  let top = 0;
+  for (const c of cols) top = Math.max(top, pct(c.querySelector(":scope > .chart-bar")));
+  const target = chart.querySelector(":scope > .chart-target");
+  if (target) top = Math.max(top, pct(target));
+  return { h, r: top / 100 };
+}
+
+/// 本文スライドの段組の中の縦棒・折れ線の、100% の棒の高さ（px）。見出し・導入文・結論の帯と合わせて下端に収まらないと
+/// 見積もったときだけ、収まる高さを COLS_CHART_STEP 刻み・COLS_CHART_MIN までで返す。収まるなら 0（既定の高さ）。
+/// 段組の段は高さを自分で縮められず、2 行の導入文・小見出し・帯を合わせると、帯が下の余白に食い込んだ。
+/// 帯の上の間（32px）は縮められるので、見積もりの誤差はそこで吸う。グラフの無い段は数えない（その段が高いときは、
+/// グラフを低くしても段組は低くならない）。行数を見積もれない文（Infinity）があれば、低くせずに 0 を返す。
+export function colsChartFit(html: string, doc: Document | undefined = globalThis.document): number {
+  if (!doc) return 0;
+  const tpl = doc.createElement("template");
+  tpl.innerHTML = html;
+  const sections = Array.from(tpl.content.children).filter((c) => c.tagName === "SECTION");
+  if (sections.length !== 1 || !sections[0].classList.contains("layout-content")) return 0;
+  const section = sections[0];
+  const kids = Array.from(section.children).filter((c) => !isFootnote(c));
+  if (!safeStyle(section) || !kids.every(plainStyle)) return 0;
+  // 見出し・導入文・帯の行数は多めに数えない見積もりにする（1 行の導入文を 2 行と数え、グラフを低くしすぎた）。
+  const head = headHeight(kids, true);
+  if (!head) return 0;
+  const rest = kids.slice(head.next);
+  const [cols, band] = rest;
+  if (!cols || cols.tagName !== "DIV" || cols.className !== "cols" || rest.length > 2) return 0;
+  if (band && (!band.classList.contains("takeaway") || !bandAfter(cols, band))) return 0;
+  const columns = Array.from(cols.children);
+  if (columns.length < 2 || columns.length > 4) return 0;
+  if (columns.some((c) => c.tagName !== "DIV" || !["", "grow"].includes(c.getAttribute("class") ?? ""))) return 0;
+  // 段は等分（.grow は 2 倍）。段の間は 40px。
+  const weight = (el: Element) => (el.classList.contains("grow") ? 2 : 1);
+  const total = columns.reduce((sum, el) => sum + weight(el), 0);
+  const charts: { h: number; r: number }[] = [];
+  for (const col of columns) {
+    const c = colsChartFixed(col, ((CONTENT_WIDTH - COLS_GAP * (columns.length - 1)) * weight(col)) / total);
+    if (c === null || !Number.isFinite(c.h)) return 0;
+    if (c.r > 0) charts.push(c);
+  }
+  if (charts.length === 0) return 0;
+  // 帯の前は段組の下の余白 16 と、帯の上の間（takeawayHeight に含めた 32）。
+  const takeaway = band ? takeawayHeight(band, true) : 0;
+  if (takeaway === null) return 0;
+  const room = contentLimit(section) + CONTENT_SLACK - head.h - (band ? 16 + takeaway : 0);
+  if (!Number.isFinite(room)) return 0;
+  // 各段が room に収まる、100% の棒の高さの上限。
+  const fit = Math.min(...charts.map((c) => (room - c.h) / c.r));
+  if (fit >= CHART_BAR_MAX) return 0;
+  return Math.max(COLS_CHART_MIN, Math.floor(fit / COLS_CHART_STEP) * COLS_CHART_STEP);
+}
+
+/// 描画面の地に付ける属性（`data-cchart="168"`）。0 なら付けない。
+export function colsChartAttr(px: number): string {
+  return px ? ` data-cchart="${px}"` : "";
 }
 
 /// 描画面の地に付ける属性（`data-stat="1"`）。0 段なら付けない。

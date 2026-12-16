@@ -19,6 +19,12 @@ const BARE_MAGNITUDES: &[&str] = &[
 /// 万・億・兆に直す桁（「3.5百万円」は「350万円」、「1千億円」は「1,000億円」と書く）。
 const ODD_MAGNITUDES: &[&str] = &["十万", "百万", "千万", "百億", "千億"];
 
+/// 量ではなく番号を表す単位（「1201号室」「内線4410」）。番号は大小を比べる量ではないので、数値のカードにしない。
+/// 「ロット」「階」「号」「番」は数える単位や大きさ・順位にもなる（8 ロット・3 階建て・500 号の絵・1 番）ので含めない。
+const ID_UNITS: &[&str] = &[
+    "号室", "号館", "号棟", "号機", "号車", "号線", "番線", "番地", "内線",
+];
+
 /// 幅の無い字（空の unit に紛れても見えない）。
 const ZERO_WIDTH: &[char] = &['\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}'];
 
@@ -48,6 +54,8 @@ pub enum ValueUnitProblem {
     BareMagnitude { value: String, unit: String },
     /// 単位に百万・千万などの桁がある（`unit` はその桁）。
     OddMagnitude { value: String, unit: String },
+    /// `stat-value` の単位が部屋・内線などの番号の単位（`unit` はその単位）。
+    IdUnit { value: String, unit: String },
 }
 
 pub(crate) fn has_class(class: &str, want: &str) -> bool {
@@ -262,6 +270,14 @@ fn check_value(kind: &str, body: &str, lower: &[u8]) -> Option<ValueUnitProblem>
             value,
         });
     }
+    // 番号の単位は、数字の前に書いた形（unit「内線」＋4410）も数字の無い値ではなく番号として返す。
+    if let Some(unit) = units
+        .first()
+        .filter(|u| kind == "stat-value" && units.len() == 1 && ID_UNITS.contains(&u.as_str()))
+    {
+        let unit = unit.clone();
+        return Some(P::IdUnit { value, unit });
+    }
     if kind == "stat-value" && !has_digit(&before) {
         return Some(P::NoNumber(value));
     }
@@ -357,7 +373,7 @@ pub(crate) fn new_problems(found: LabeledProblems, deck_json: &str) -> LabeledPr
 }
 
 /// 誤りの種類ごとの差し戻しの文言（`{}` に該当する値を並べる）。
-const MESSAGES: [&str; 7] = [
+const MESSAGES: [&str; 8] = [
     "単位（span.unit）が無いか空の stat-value があります: {}。数字と <span class=\"unit\">単位</span> で書いてください\
      （数で表せない内容は stat-value にせず、見出しや本文に書きます）。",
     "数字の無い stat-value があります: {}。数で表せない内容は stat-value にせず、見出しや本文に書きます。",
@@ -371,6 +387,8 @@ const MESSAGES: [&str; 7] = [
      （4.2<span class=\"unit\">万件</span>・3<span class=\"unit\">億円</span>。億と万を混ぜない）。",
     "百万・千万などの桁で書いた値があります: {}。万・億に直してください\
      （3.5百万円 なら 350<span class=\"unit\">万円</span>、1千億円 なら 1,000<span class=\"unit\">億円</span>）。",
+    "部屋・内線などの番号を数値のカードにした値があります: {}。番号は比べる量ではないので stat-value にせず、\
+     本文・箇条・表に依頼の書き方のまま書きます（1201号室・内線4410。桁区切りのカンマを入れない）。",
 ];
 
 /// 数値のカードとグラフの値の単位の書き方が誤っていれば差し戻す。`unit` の無い `stat-value` は単位まで数字の
@@ -382,7 +400,7 @@ pub(crate) fn reject_value_units(problems: LabeledProblems) -> Result<(), ToolEr
         Some((at, _)) => format!("{label}の「{}…」", &text[..at]),
         None => format!("{label}の「{text}」"),
     };
-    let mut groups: [Vec<String>; 7] = Default::default();
+    let mut groups: [Vec<String>; 8] = Default::default();
     for (label, problem) in problems {
         let (group, item) = match problem {
             ValueUnitProblem::NoUnit(text) => (0, short(&label, &text)),
@@ -395,6 +413,9 @@ pub(crate) fn reject_value_units(problems: LabeledProblems) -> Result<(), ToolEr
             }
             ValueUnitProblem::OddMagnitude { value, unit } => {
                 (6, format!("{}（桁が「{unit}」）", short(&label, &value)))
+            }
+            ValueUnitProblem::IdUnit { value, unit } => {
+                (7, format!("{}（単位が「{unit}」）", short(&label, &value)))
             }
         };
         groups[group].push(item);
@@ -655,6 +676,45 @@ mod tests {
         };
         assert!(m.contains(&format!("「{}…」", "あ".repeat(20))), "{m}");
         assert!(!m.contains(&"あ".repeat(21)), "{m}");
+    }
+
+    /// 部屋・内線などの番号を単位にした数値のカードは差し戻す（単位を数字の前に書いた形も）。数える単位や大きさ・順位
+    /// （ロット・階建て・号・番）とグラフの値は通す。
+    #[test]
+    fn 番号を数値のカードにした値を差し戻す() {
+        let id = |value: &str, unit: &str| ValueUnitProblem::IdUnit {
+            value: value.into(),
+            unit: unit.into(),
+        };
+        let html = r#"<div class="card"><p class="stat-value">1201<span class="unit">号室</span></p></div>
+            <div class="card"><p class="stat-value">4,410<span class="unit"> 内線 </span></p></div>
+            <div class="card"><p class="stat-value">3<span class="unit">号機</span></p></div>
+            <div class="card"><p class="stat-value"><span class="unit">内線</span>2275</p></div>"#;
+        assert_eq!(
+            value_unit_problems(html),
+            [
+                id("1201号室", "号室"),
+                id("4,410 内線", "内線"),
+                id("3号機", "号機"),
+                id("内線2275", "内線")
+            ]
+        );
+        let counts = r#"<p class="stat-value">8<span class="unit">ロット</span></p>
+            <p class="stat-value">3<span class="unit">階建て</span></p>
+            <p class="stat-value">12<span class="unit">番目</span></p>
+            <p class="stat-value">500<span class="unit">号</span></p>
+            <p class="stat-value">1<span class="unit">番</span></p>
+            <p class="chart-value">2<span class="unit">号</span></p>"#;
+        assert!(value_unit_problems(counts).is_empty());
+
+        let Err(ToolError::Invalid(m)) = reject_value_units(labeled(&[html])) else {
+            panic!("差し戻されない");
+        };
+        assert!(
+            m.contains("番号を数値のカードにした値があります: slides の 1 枚目の「1201号室」（単位が「号室」）"),
+            "{m}"
+        );
+        assert!(m.contains("カンマを入れない"), "{m}");
     }
 
     /// 検査はサニタイズした HTML に掛ける（閉じ忘れた p は次の p で閉じ、消える要素の中は読まない）。
