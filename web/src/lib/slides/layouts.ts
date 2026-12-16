@@ -181,7 +181,7 @@ export const INSERT_BLOCKS: readonly InsertBlock[] = [
   {
     id: "table",
     label: "表",
-    html: "<table><thead><tr><th>項目</th><th>値</th></tr></thead><tbody><tr><td>A</td><td>1</td></tr><tr><td>B</td><td>2</td></tr></tbody></table>",
+    html: '<table><thead><tr><th>項目</th><th class="num">値</th></tr></thead><tbody><tr><td>A</td><td class="num">1</td></tr><tr><td>B</td><td class="num">2</td></tr></tbody></table>',
   },
   { id: "quote", label: "引用", html: "<blockquote>引用文</blockquote>" },
   { id: "heading-bar", label: "見出し帯", html: '<p class="heading-bar">見出し帯</p>' },

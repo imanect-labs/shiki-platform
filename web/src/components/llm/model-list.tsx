@@ -12,6 +12,7 @@
 import * as React from "react";
 import { Check, Search, TriangleAlert } from "lucide-react";
 
+import { revealInScrollContainer } from "@/lib/reveal-in-scroll-container";
 import { cn } from "@/lib/utils";
 import type { LlmModelOption, LlmModelsResponse, ProviderNotice } from "@/lib/admin-ai-api";
 
@@ -174,13 +175,17 @@ export function ModelList({
   // 合わせ終わったとき（タイマー）とマウスで動かしたときに消す。
   const scrollToActive = React.useRef(true);
   React.useEffect(() => {
-    if (!activeOptionId || !scrollToActive.current) return;
-    const reveal = () => document.getElementById(activeOptionId)?.scrollIntoView({ block: "nearest" });
+    const list = listRef.current;
+    if (!list || !activeOptionId || !scrollToActive.current) return;
+    const reveal = () => {
+      if (!scrollToActive.current) return;
+      const option = list.ownerDocument.getElementById(activeOptionId);
+      if (option) revealInScrollContainer(list, option);
+    };
     reveal();
     // 開いた直後は高さが決まるまで何度か大きさが変わるので、変わるたびに合わせ直す（短い間だけ）。
-    const list = listRef.current;
-    const ro = list && typeof ResizeObserver !== "undefined" ? new ResizeObserver(reveal) : null;
-    if (list) ro?.observe(list);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(reveal) : null;
+    ro?.observe(list);
     const done = window.setTimeout(() => {
       ro?.disconnect();
       scrollToActive.current = false;

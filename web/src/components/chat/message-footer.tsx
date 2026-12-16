@@ -4,7 +4,7 @@ import * as React from "react";
 import { Check, Copy } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import { toast } from "@/components/ui/use-toast";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 
 /// アシスタントメッセージ下部のアクション（コピー＋呼び出し側の追加ボタン）。
 ///
@@ -23,17 +23,7 @@ export function MessageFooter({
   pinned?: boolean;
   children?: React.ReactNode;
 }) {
-  const [copied, setCopied] = React.useState(false);
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast({ description: "コピーに失敗しました" });
-    }
-  };
+  const { copied, copy } = useCopyFeedback();
 
   return (
     <div
@@ -44,7 +34,7 @@ export function MessageFooter({
         !pinned && "pointer-fine:has-[[data-state=open]]:opacity-100",
       )}
     >
-      <FooterButton label={copied ? "コピー済み" : "コピー"} onClick={copy}>
+      <FooterButton label={copied ? "コピー済み" : "コピー"} onClick={() => void copy(text)}>
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       </FooterButton>
       {children}

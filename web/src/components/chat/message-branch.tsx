@@ -17,6 +17,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { toast } from "@/components/ui/use-toast";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { cn } from "@/lib/utils";
 import { FooterButton, footerButtonClass } from "./message-footer";
 
@@ -86,21 +87,12 @@ export function UserMessageActions({
   editDisabled?: boolean;
   branch?: React.ReactNode;
 }) {
-  const [copied, setCopied] = React.useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast({ description: "コピーに失敗しました" });
-    }
-  };
+  const { copied, copy } = useCopyFeedback();
   return (
     <div className="flex items-center justify-end gap-0.5 pointer-coarse:gap-1" data-testid="user-message-actions">
       <div className="flex items-center gap-0.5 transition-opacity pointer-coarse:gap-1 pointer-fine:opacity-0 pointer-fine:focus-within:opacity-100 pointer-fine:group-hover/user:opacity-100">
         {text ? (
-          <FooterButton label={copied ? "コピー済み" : "コピー"} onClick={copy}>
+          <FooterButton label={copied ? "コピー済み" : "コピー"} onClick={() => void copy(text)}>
             {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
           </FooterButton>
         ) : null}

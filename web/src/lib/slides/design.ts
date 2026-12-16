@@ -17,9 +17,9 @@
 ///
 /// 本モジュールは React/DOM に依存しない（砂箱バンドルからも相対 import する）。
 
-import { fitCss, FOOTNOTE_FONT, TABLE_ACCENT_EDGE, TABLE_FILL_CAP } from "./fit";
+import { CHART_BAR_MAX, COLS_CHART_MIN, COLS_CHART_STEP, fitCss, FOOTNOTE_FONT, TABLE_ACCENT_EDGE, TABLE_FILL_CAP } from "./fit";
 import { SANS, SERIF } from "./fonts";
-import { DATE_CLASS, KANA_CLASS, NOBR_CLASS } from "./nobr";
+import { DATE_CLASS, KANA_CLASS, NOBR_CLASS, WORD_CLASS } from "./nobr";
 import themeCatalog from "./themes.json";
 
 /// 論理キャンバス（px）。ビューア・エディタ・pptx 計測で共通。
@@ -329,8 +329,13 @@ function themeVars(t: SlideTheme): string {
     `--slide-dim:${mixHex(t.border, t.muted, 0.3)}`,
     `--slide-hero:${heroGradient(t)}`,
     `--slide-hero-calm:${heroCalmGradient(t)}`,
-    // 色面の上の弱めの文字。透明度は pptx に写らないので、地の中間色と混ぜた色で弱める。
+    // 色面の上の弱めの文字。透明度は pptx に写らないので、地の中間色と混ぜた色で弱める。--slide-hero-soft は
+    // グラフの強調しない値・済んだ節目の時期など 20px 以上の太字（大きな字・コントラスト 3 で足りる）に使い、強調する値
+    // （色面の字の色）との差を残す。--slide-hero-text は年表の文・体制図の役職・色面のスライドのリード文・値の単位など
+    // 小さな字に使うので、色面（--slide-panel）と色面のスライドの中間色のどちらにも 4.5 以上が残るところまでで弱めるのを
+    // 止める（14% 混ぜると、明るめの色面のテーマで 4.1〜4.2 だった）。
     `--slide-hero-soft:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.14)}`,
+    `--slide-hero-text:${softest(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.14, [hexRgb(heroStops(t)[1]), hexRgb(t.panel ?? t.accent)])}`,
     `--slide-hero-faint:${mixHex(t.panelFg ?? t.accentFg, heroStops(t)[1], 0.32)}`,
     // 色面に置いた表で強調する行の地。色面を文字の色と反対の側へ透かして寄せる（文字の色へ寄せると、明るくした地の上で
     // 白い字が読める濃さに届かなかった）。グラデーションのどこに乗っても地から一段濃く（淡く）見え、pptx も透明度で写る。
@@ -373,16 +378,49 @@ export function slideSurface(html: string, theme: SlideTheme): string {
 
 /// 枠の出し方（スライドの最上位のレイアウトで決まる）。表紙には出さない。色面の上では色面の文字色にする。
 /// スライドに地（背景色）を指定したときは色面にならないので、本文と同じ色にする（`hasBg`）。
-export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "split" | "cover" | "plain" {
+/// 左右分割は色面（`.panel`）の位置で分ける: 左端の段なら `split`（フッターが色面に乗る）、右端の段なら `split-right`
+/// （ページ番号が色面に乗る）、色面が無い・端に無いなら `plain`。
+export function chromeVariant(html: string, hasBg = false): "none" | "panel" | "split" | "split-right" | "cover" | "plain" {
   const m = /^\s*<section\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html);
   const classes = (m?.[1] ?? "").split(/\s+/);
   if (classes.includes("layout-title")) return "none";
   if (["layout-section", "layout-center", "layout-message"].some((c) => classes.includes(c))) {
     return hasBg ? "plain" : "panel";
   }
-  if (classes.includes("layout-split")) return "split";
+  if (classes.includes("layout-split")) {
+    // 下端に別に置く注記（`.footnote`）は段に数えない（描画の CSS と同じ）。
+    const cols = topLevelClasses(html).filter((c) => !c.includes("footnote"));
+    if (cols[0]?.includes("panel")) return "split";
+    if (cols.length > 1 && cols[cols.length - 1].includes("panel")) return "split-right";
+    return "plain";
+  }
   if (classes.includes("layout-cover")) return "cover";
   return "plain";
+}
+
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+
+/// 最上位の `<section>` の直下の要素それぞれの class（語の配列）。
+function topLevelClasses(html: string): string[][] {
+  const open = /^\s*<section\b[^>]*>/i.exec(html);
+  if (!open) return [];
+  const out: string[][] = [];
+  let depth = 0;
+  // 属性の値の中の `>`（代替テキストなど）で切らない。
+  const tag = /<(\/?)([a-zA-Z][\w-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
+  tag.lastIndex = open[0].length;
+  for (let t = tag.exec(html); t; t = tag.exec(html)) {
+    const [, close, name, attrs, selfClose] = t;
+    const lower = name.toLowerCase();
+    if (close) {
+      if (depth === 0) break; // </section>
+      depth--;
+      continue;
+    }
+    if (depth === 0) out.push((/\bclass\s*=\s*"([^"]*)"/i.exec(attrs)?.[1] ?? "").split(/\s+/));
+    if (!selfClose && !VOID_TAGS.has(lower)) depth++;
+  }
+  return out;
 }
 
 /// スライドが色面（表紙・章扉・締め・メッセージの地のグラデーション）に乗るか。地を指定したスライドは色面にならない。
@@ -428,6 +466,9 @@ ${el}[data-variant="panel"] { color: var(--slide-panel-fg); }
 ${el}[data-variant="cover"] { color: rgba(255, 255, 255, 0.86); }
 /* 左右分割ではフッターが左の色面（幅 42%）の上に載るので、色面の中に収める。 */
 ${el}[data-variant="split"] .slide-footer { color: var(--slide-panel-fg); max-width: 400px; }
+/* 色面が右の段なら、フッターは左の地（色面の手前まで）に、ページ番号は右の色面に載る。 */
+${el}[data-variant="split-right"] .slide-footer { max-width: 560px; }
+${el}[data-variant="split-right"] .slide-page { color: var(--slide-panel-fg); }
 `;
 }
 
@@ -445,6 +486,8 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   const statColor = theme.stat === "heading" ? "var(--slide-heading)" : "var(--slide-accent)";
   // 地を指定した色面のスライド（表紙・章扉・締め・メッセージ）は、その地を活かす（グラデーションで覆わず、文字は本文の色に戻す）。
   const hero = ":is(.layout-title, .layout-section, .layout-center, .layout-message)";
+  /// 色面の上の、見出し帯で始まる段（淡い箱にする段）。色面のスライドは背景を差し替えていないときだけ。
+  const headingBoxOnGround = `:is(.layout-split > .panel, .card-accent${bgOverride ? "" : `, ${hero}`}) .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)${onGround}`;
   // 本文の最後の要素か（下端に別に置く注記だけが後ろにあっても最後とみなす）。
   const bodyLast = ":not(:has(~ :not(.footnote)))";
   // 本文の最後の要素か、後ろに結論の帯（と注記）だけが続くか。
@@ -452,8 +495,11 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   // 淡い地の箱にする横並びの手順（本文の最後のもの、と、結論の帯が続き箱にしても収まると見積もれたもの）。
   const stepsRow = [
     `${r} .layout-content > .steps.row${bodyLast}`,
-    `${r}:is([data-fit="1"], [data-fit="2"]) .layout-content > .steps.row${nextBand}${beforeTakeaway}`,
+    `${r}:is([data-fit="1"], [data-fit="2"], [data-fit="3"]) .layout-content > .steps.row${nextBand}${beforeTakeaway}`,
   ];
+  // 結論の帯が続く横並びの手順のうち、字を一段上げるだけに留めるもの（fit.ts の contentRowStepsFit が 1・2 段。3 段は
+  // 帯の続かない箱と同じ字にする）。
+  const stepsRowSmallText = `${r}:is([data-fit="1"], [data-fit="2"]) .layout-content > .steps.row${nextBand}${beforeTakeaway}`;
   // 結論の帯が続く横並びの手順のうち、箱にするだけで字は既定のままにするもの（fit.ts の contentRowStepsFit が 1 段）。
   const stepsRowPlainText = `${r}[data-fit="1"] .layout-content > .steps.row${nextBand}${beforeTakeaway}`;
   // 残りの高さに均等に並べる縦の手順（本文の最後か結論の帯が続き、段が上限の高さに収まると見積もれたもの）。
@@ -469,6 +515,8 @@ export function slideCss(root: string, theme: SlideTheme, bgOverride?: string): 
   // カードか見出し帯の箱だけを並べた段組で、本文の最後か後ろに結論の帯だけが続くもの（段がもとから箱なので、
   // 伸ばしても文の幅は変わらず、見積もり無しで伸ばせる）。`:has()` は入れ子にできないので、見出し帯で始まらない地の無い段を別に除く。
   // 画像・整形済みテキストのあるスライドは除く（それらは縮められるので、段を伸ばした分だけ画像や文が削られた）。
+  // そのうち、どの段も見出しと文 1 つ（段落か箇条）だけのもの。見出しの行の高さを段どうしでそろえる（fit.ts の contentColsFit も同じ形で見積もる）。
+  const colsHeadRow = colsBox.map((sel) => `${sel}:not(:has(> div > :nth-child(3), > div > h3:only-child, > div > h3 + :not(p, ul, ol)))`);
   const boxedColsBase = `${r} .layout-content:not(:has(> img, > pre)) > .cols:not(:has(> :not(.card, .card-accent, div), > div:not(.card, .card-accent) > :first-child:not(.heading-bar)))`;
   const boxedCols = [`${boxedColsBase}${bodyLast}`, `${boxedColsBase}${nextBand}${beforeTakeaway}`];
   // 表は地を持たず色面に直に乗るので、セル・見出し・罫線を色面の文字色にする（本文の暗い色のままでは読めない）。
@@ -487,13 +535,15 @@ ${r} ${hero} tbody > tr.accent > * { color: var(--slide-panel-fg); }`;
   const heroChart = bgOverride
     ? ""
     : `/* 色面に置いたグラフ */
-${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
-  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
+${r} ${hero} :is(.chart, .line-chart, .hbars, .donut, .timeline, .org)${onGround} {
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-text);
+  --slide-dim-value: var(--slide-hero-soft); --slide-dim-unit: var(--slide-hero-text);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent; --plan-fill: transparent;
 }
-${r} ${hero} .org { --slide-surface: transparent; }
-${r} ${hero} .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
-${r} ${hero} .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }`;
+${r} ${hero} .org${onGround} { --slide-surface: transparent; }
+${r} ${hero} .org${onGround} > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
+${r} ${hero} .org${onGround} > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
+${ganttOnPanel(`${r} ${hero}`)}`;
   // 色面のスライドに置いた手順の番号の丸も、地（既定はアクセント色）に溶けないよう色面の文字色の丸にする。
   const heroSteps = bgOverride ? "" : `\n${r} ${hero} { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }`;
   const coverOverride = bgOverride
@@ -518,6 +568,9 @@ ${r} {
   line-break: strict; word-break: auto-phrase; overflow-wrap: anywhere;
   /* 和文と数字・英字のあいだの間隔は表示側で入れる（空白で書くと数字と単位が行末で泣き別れる）。 */
   text-autospace: normal;
+  /* 行頭の開き括弧（「『（など）の前の半角の空きは、段落・見出しの 1 行目でも詰める（既定では 1 行目だけ残り、
+     左にそろえた文の頭が半角だけ右へ入って見えた）。 */
+  text-spacing-trim: trim-start;
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
 }
 ${r} h1, ${r} h2, ${r} h3, ${r} h4 {
@@ -553,9 +606,10 @@ ${r} img { max-width: 100%; height: auto; border-radius: 12px; }
 /* 数字の前の 1 字の接頭語（第・約・計など）と数字を行末で分けない。かな 1 字と句読点（2回にし、の「し、」）で行を始めない
    （表示用の HTML だけに入る span。nobr.ts）。 */
 ${r} .${NOBR_CLASS}, ${r} .${KANA_CLASS} { white-space: nowrap; }
-/* 年月日の日付は、年・月・日のあいだで行を分けない。日付は長いので nowrap にはせず、塊の中の区切りだけを止める
+/* 年月日の日付は、年・月・日のあいだで行を分けない。漢字の語（部門・方法）も語の中で行を分けない（Chrome の文節の区切りが
+   「部｜門間」と語の途中に切れ目を置いた）。日付は長いので nowrap にはせず、塊の中の区切りだけを止める
    （狭い表のセルでは overflow-wrap: anywhere で折れ、隣のセルに重ならない）。 */
-${r} .${DATE_CLASS} { word-break: keep-all; }
+${r} :is(.${DATE_CLASS}, .${WORD_CLASS}) { word-break: keep-all; }
 /* ドライブの画像（ブロックとして入れたもの）は縦横比を保ったまま枠に収める（レイアウトの残りの高さまで
    縮み、はみ出さない）。縦に並べるレイアウトの中で横に引き伸ばされないよう、行の頭（中央寄せの
    レイアウトでは中央）に置く。それ以外の画像（文中の画像など）の見た目は変えない。 */
@@ -569,6 +623,8 @@ ${r} blockquote {
 ${r} pre, ${r} code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
 ${r} code { font-size: 0.9em; background: var(--slide-surface); border-radius: 6px; padding: 0.1em 0.35em; }
 ${r} pre { font-size: 15px; line-height: 1.6; background: var(--slide-surface); border-radius: 10px; padding: 16px 20px; margin: 0 0 16px; overflow: hidden; }
+/* 整形済みテキストは字の位置で列をそろえるので、括弧の空きを詰めない（行頭の「だけ半角ずれて列が崩れる）。 */
+${r} pre { text-spacing-trim: space-all; }
 ${r} pre code { background: none; padding: 0; font-size: inherit; }
 /* 表は地を敷かない罫線だけの組み（角の無い形なので、角丸のカードと並べても不揃いにならない）。
    見出し行はアクセントの太い下罫、先頭列は行の見出しとして太字・狭めの固定幅にする。 */
@@ -603,7 +659,7 @@ ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) { back
 ${r} :is(.layout-center, .layout-message) { background: var(--slide-hero-calm); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .footnote { color: var(--slide-hero-faint); }
 ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(h1, h2, h3, .eyebrow, .lead, .statement, strong) { color: var(--slide-panel-fg); }
-${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { color: var(--slide-hero-soft); }
+${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) :is(.lead, p:not([class])) { color: var(--slide-hero-text); }
 /* 色面の中に置いたカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。
    淡いカードだけの規則は、色面のカードを「card card-accent」と重ねて書いたときに効かせない（数値が地と同じ差し色になって
    消え、本文・リードの色も色面のカードと変わっていた）。:where() で詳細度は .card のままにする。 */
@@ -627,15 +683,17 @@ ${r} :is(.layout-title, .layout-section, .layout-center, .layout-message) .accen
 ${heroChart}${heroSteps}
 /* 色面のカード・左右分割の色面に置いた図も、地（既定はアクセント色）に沈まないよう色面の文字の色で描く。
    地を指定しても、この 2 つは色面のまま残る。 */
-${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline, .org) {
-  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-soft);
+${r} :is(.card-accent, .layout-split > .panel) :is(.chart, .line-chart, .hbars, .donut, .timeline, .org)${onGround} {
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-hero-text);
+  --slide-dim-value: var(--slide-hero-soft); --slide-dim-unit: var(--slide-hero-text);
   --slide-border: var(--slide-hero-faint); --slide-dim: var(--slide-hero-faint); --figure-ground: transparent; --plan-fill: transparent;
 }
 /* 色面の体制図は、箱の地を抜いて淡い枠だけにし、先頭の箱は色面の文字の色で塗って地の色の字にする（地のままだと、先頭の
    箱が色面に溶け、ほかの箱は淡い地に白い字が乗って読めなかった）。 */
-${r} :is(.card-accent, .layout-split > .panel) .org { --slide-surface: transparent; }
-${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
-${r} :is(.card-accent, .layout-split > .panel) .org > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
+${r} :is(.card-accent, .layout-split > .panel) .org${onGround} { --slide-surface: transparent; }
+${r} :is(.card-accent, .layout-split > .panel) .org${onGround} > .org-node:nth-child(1 of .org-node) { background: var(--slide-panel-fg); border-color: var(--slide-panel-fg); }
+${r} :is(.card-accent, .layout-split > .panel) .org${onGround} > .org-node:nth-child(1 of .org-node) > * { color: var(--slide-panel); }
+${ganttOnPanel(`${r} :is(.card-accent, .layout-split > .panel)`)}
 ${r} .layout-content { justify-content: flex-start; padding-top: 80px; }
 /* 本文は種類によらず見出しの下から同じ間隔で始める（中央寄せと上詰めが混ざると、送るたびに位置が跳ねる）。 */
 ${r} .layout-content > h2 { margin-bottom: 32px; }
@@ -659,6 +717,11 @@ ${r} .layout-content > .eyebrow:is(:first-child, h2 + *), ${r} .layout-message >
 /* 色面の上のラベルは、縦棒も色面の文字色にする（アクセント色では地に沈んだ）。 */
 ${r} :is(.layout-center, .layout-message) .eyebrow, ${r} .layout-message > .eyebrow:first-child { border-left-color: var(--slide-panel-fg); }
 ${r} .layout-center { justify-content: center; align-items: center; text-align: center; }
+/* 中央寄せの締めの言い切りと見出しは、句読点・括弧を半角の字形（OpenType の halt）で組む。全角の「、」「。」は字の右半分が
+   空きで、行末に来ると行がその分（40px の字で 10〜20px）左へずれて見えた（2 行の言い切りのうち句点で終わる行だけ左に出た）。
+   Chrome には行末の約物の空きを詰める text-spacing-trim: trim-both が無く、どこで行が折れるかは描くまで分からないので、
+   文の約物をすべて詰める（大きな字の見出しの約物詰め）。小さな注記は「・」が詰まって読みにくくなるので詰めない。 */
+${r} .layout-center > :is(h1, h2, .statement) { font-feature-settings: "halt"; }
 /* 中央寄せは子を中身の幅に縮める。カード（幅のコンテナ）・幅 0 から割り付ける段組や図（列が minmax(0, 1fr)、段が
    flex-basis: 0、棒が %）は中身の幅が 0 になり、カードは左右の余白の幅（56px）まで潰れて字が 1 字ずつ折り返し、数値も
    0px、図は棒が消えて項目名がくっついていた。段組と図は本文の幅いっぱいに取り、単独のカード（div に包んだものも）は
@@ -700,13 +763,16 @@ ${r} .layout-split > .panel h1, ${r} .layout-split > .panel h2, ${r} .layout-spl
 ${r} .layout-split > .panel .eyebrow, ${r} .layout-split > .panel .lead { color: var(--slide-panel-fg); }
 /* 色面に直に置いた数値は色面の文字色（アクセントの数値は、アクセントが色面のテーマで地に溶けていた）。 */
 ${r} .layout-split > .panel .stat-value { color: var(--slide-panel-fg); }
-/* 色面の中の淡いカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に乗っていた）。 */
-${r} .layout-split > .panel .card:where(:not(.card-accent)) {
+/* 色面（左右分割の色面・色面のカード）の中の淡いカードは、淡い地の上の本文と同じ色に戻す（色面の白い文字のまま淡い地に
+   乗っていた）。 */
+${r} :is(.layout-split > .panel, .card-accent) .card:where(:not(.card-accent)) {
   --slide-heading: var(--slide-heading-base); --slide-fg: var(--slide-fg-base); --slide-muted: var(--slide-muted-base); color: var(--slide-fg);
 }
-${r} .layout-split > .panel .card:where(:not(.card-accent)) :is(h1, h2, h3, .eyebrow) { color: var(--slide-heading); }
-${r} .layout-split > .panel .card:where(:not(.card-accent)) .lead { color: var(--slide-fg); }
-${r} .layout-split > .panel .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
+${r} :is(.layout-split > .panel, .card-accent) .card:where(:not(.card-accent)) :is(h1, h2, h3, .eyebrow) { color: var(--slide-heading); }
+/* 色面のカードの太字（色面の字の色）も戻す。表の値の列の太字は差し色のまま（td:not(:first-child) strong）。 */
+${r} .card-accent .card:where(:not(.card-accent)) strong:where(:not(td:not(:first-child) strong)) { color: var(--slide-heading); }
+${r} :is(.layout-split > .panel, .card-accent) .card:where(:not(.card-accent)) .lead { color: var(--slide-fg); }
+${r} :is(.layout-split > .panel, .card-accent) .card:where(:not(.card-accent)) .stat-value { color: ${statColor}; }
 /* 色面の言い切りは本文の見出しより一段大きく（本文側の段落と同じ大きさに見えていた）。 */
 ${r} .layout-split > .panel h2 { font-size: 40px; line-height: 1.4; }
 /* 写真と説明: 左に文、右に写真（本文の余白の内側で、上下いっぱい・枠を埋めて切り抜く）。
@@ -757,6 +823,10 @@ ${r} .cols { display: flex; gap: 40px; align-items: stretch; margin: 0 0 16px; }
 ${r} .cols > * { flex: 1 1 0; min-width: 0; }
 /* 見出しで始まる地の無い段は、上罫で段の始まりを示す（カードの段には付けない）。 */
 ${r} .cols > div:not(.card):not(.card-accent):has(> h3:first-child) { border-top: 3px solid var(--slide-accent); padding-top: 24px; }
+/* 数値のカード 1 枚と見出しで始まる文の段 1 つの 2 段組では、文の段をカードの縦の中ほどに置く（上にそろえると、2〜3 行の
+   文の下にカードの高さの半分ほどが空き、右だけ軽く見えた）。上罫も文と一緒に下がる。文の段が 2 つ以上あると、段ごとに
+   中ほどへ置いた上罫の高さがずれるので、2 段組に限る。 */
+${r} .layout-content > .cols:not(:has(> :nth-child(3))):has(> :is(.card, .card-accent) > .stat-value) > div:not(.card):not(.card-accent):has(> h3:first-child) { align-self: center; }
 ${r} .cols > .grow { flex: 2 1 0; }
 /* 見出しで始まる段だけの段組が本文の最後なら、段を淡い地の箱にする（地が無いと、段の文が短いスライドで段の区切りが見えず、
    上に詰まった文だけが残った）。箱は中身の高さにし、伸ばさない（340px まで伸ばすと 1〜2 行の文の下に箱の 6 割が、240px でも
@@ -770,6 +840,12 @@ ${colsBox.map((sel) => `${sel} > div`).join(", ")} {
 }
 /* 箱の最後の文の下の空きは除き、箱の余白だけにする（中身の高さの箱では、段落の空きの分だけ下の余白が上より広く見えた）。 */
 ${colsBox.map((sel) => `${sel} > div > :last-child`).join(", ")} { margin-bottom: 0; }
+/* どの段も見出しと文 1 つだけの箱は、見出しと文を 2 段の格子に置き、見出しの段の高さを段どうしでそろえる（subgrid）。
+   1 つの段だけ見出しが 2 行に折り返すと、その段だけ文が 1 行下がって始まり、横に並ぶ文の頭がずれて見えた。 */
+${colsHeadRow.join(", ")} { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: auto auto; row-gap: 0; }
+${colsHeadRow.map((sel) => `${sel} > div`).join(", ")} { display: grid; grid-row: span 2; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); row-gap: 0; }
+/* 見出し・文は格子の段の高さに伸ばさない（伸ばすと 1 行の見出しが複数行の高さの箱になり、pptx で 1 行として置かれなくなる）。 */
+${colsHeadRow.map((sel) => `${sel} > div > *`).join(", ")} { align-self: start; }
 /* 文が短く字を一段上げた箱（data-fit="2"）は、上下の余白を広げる。上下の余白は fit.ts の COLS_BOX_PAD（2 段）と合わせる。 */
 ${colsBox.map((sel) => `${sel.replace(':is([data-fit="1"], [data-fit="2"])', '[data-fit="2"]')} > div`).join(", ")} { padding-top: 32px; padding-bottom: 28px; }
 /* カード・見出し帯の箱だけの段組も、本文の最後か結論の帯だけが続くなら 340px を目安の高さにする（中身の高さで止めると、
@@ -862,12 +938,18 @@ ${r} .steps.row > * { flex: 1 1 0; min-width: 0; }
 ${r} .steps.row > .step { border-top: 3px solid var(--slide-border); margin-top: 22px; padding-right: 32px; }
 ${r} .steps.row > .step:last-child { border-top: 0; padding-top: 3px; padding-right: 0; }
 ${r} .steps.row > .step > .step-num { margin-top: -23.5px; }
+/* 横に並べた手順の本文も段組の箱と同じく行の長さをそろえる。段は狭く、文が 2〜3 行に折れて「展開。」「実施。」だけが
+   次の行に残っていた（実 LLM のデッキの横並びの手順の本文 200 本で、最後の行が幅の 3 割に満たないものが 51 本。balance では
+   0 本で、行の数が変わったものは無い）。同じスライドを組み直して伏せて比べると、balance が 12 対 2 で選ばれた。
+   pptx では改行を固定せず PowerPoint に折り返させる（export.ts の isBalanced）。
+   段の中の class の付いた文（図の値など nowrap のもの）は対象にしない（text-wrap は折り返しの有無も既定に戻す）。 */
+${r} :is(.steps.row > .step, .steps.row > .step > div) > p:not([class]:not([class=""])) { text-wrap: balance; }
 /* 横並びの手順が本文のすべてなら、手順を淡い地の箱にして見出しの下の残りの高さを使い、字を一段大きくする
    （上に詰めると下半分が空き、中央に置くと見出しから浮いて見えた）。箱が並ぶので、つなぐ線は引かない。
    段は残りの高さいっぱいに置き（中身より低くは縮めない）、箱はその残りか 340px の低い方まで伸ばす。
    上に導入文などがあって残りが少なければ箱も低くなり、下端からはみ出さない。文が長ければ箱ごと伸ばす。
    後ろに結論の帯が続くときも同じ箱にし、箱を帯の上まで伸ばす（帯が手順のすぐ下で止まり、下の 3 割が空いていた）。
-   帯の分だけ残りが少ないので、帯まで含めて下端に収まると見積もれたとき（fit.ts の contentRowStepsFit が data-fit="1" か "2"）だけにする。 */
+   帯の分だけ残りが少ないので、帯まで含めて下端に収まると見積もれたとき（fit.ts の contentRowStepsFit が data-fit="1"〜"3"）だけにする。 */
 ${stepsRow.map((row) => `${row} { flex: 1 1 0; align-items: flex-start; gap: 32px; margin-bottom: 24px; }
 ${row} > .step {
   min-height: min(100%, 340px); margin: 0; padding: 32px 32px 28px; background: var(--slide-surface); border: 1px solid var(--slide-border); border-radius: 12px;
@@ -880,12 +962,12 @@ ${stepsRow[0]}:has(> :nth-child(5)) { gap: 20px; }
 ${stepsRow[0]}:has(> :nth-child(5)) > .step { padding: 24px 20px; }
 ${stepsRow[0]}:has(> :nth-child(5)) h3 { font-size: 22px; }
 ${stepsRow[0]}:has(> :nth-child(5)) p:not(.step-num) { font-size: 16px; }
-/* 帯が続くときは、箱を残りの高さいっぱいに伸ばして帯をそのすぐ下に置く。帯の分だけ残りが少ないので、字は一段小さく留め
-   （data-fit="2"）、それでも収まらなければ字は既定のまま箱にだけする（data-fit="1"。箱にしないと、手順が上に詰まり
-   帯の下が 140px ほど空いた）。 */
+/* 帯が続くときは、箱を残りの高さいっぱいに伸ばして帯をそのすぐ下に置く。帯まで収まるなら字は帯の続かない箱と同じにし
+   （data-fit="3"）、収まらなければ一段小さく留め（data-fit="2"）、それでも収まらなければ字は既定のまま箱にだけする
+   （data-fit="1"。箱にしないと、手順が上に詰まり帯の下が 140px ほど空いた）。 */
 ${stepsRow[1]} { align-items: stretch; margin-bottom: 32px; }
-${stepsRow[1]} h3 { font-size: 24px; }
-${stepsRow[1]} p:not(.step-num) { font-size: 18px; }
+${stepsRowSmallText} h3 { font-size: 24px; }
+${stepsRowSmallText} p:not(.step-num) { font-size: 18px; }
 ${stepsRowPlainText} h3 { font-size: 22px; }
 ${stepsRowPlainText} p:not(.step-num) { font-size: 16px; }
 /* 縦に並べた手順が本文のすべて（後ろは結論の帯だけでもよい）なら、目次と同じく段を見出しの下の残りの高さに均等に並べ、
@@ -923,7 +1005,7 @@ ${r} :is(.card-accent, .layout-split > .panel) .step h3 { color: var(--slide-pan
 /* 番号の丸も、色面の上では地と同じ差し色になって丸が消え、数字だけが浮くので、色面の文字色の丸に色面の色の数字で描く
    （色面のスライドの分は heroSteps）。色面の中の淡いカードでは、本文と同じ差し色の丸に戻す（白い丸だと淡い地に溶ける）。 */
 ${r} :is(.card-accent, .layout-split > .panel) { --step-num-bg: var(--slide-panel-fg); --step-num-fg: var(--slide-panel); }
-${r} :is(.layout-split > .panel, .layout-title, .layout-section, .layout-center, .layout-message) .card:where(:not(.card-accent)) { --step-num-bg: initial; --step-num-fg: initial; }
+${r} :is(.layout-split > .panel, .card-accent, .layout-title, .layout-section, .layout-center, .layout-message) .card:where(:not(.card-accent)) { --step-num-bg: initial; --step-num-fg: initial; }
 /* 段・カードの先頭に置く色帯の見出し。 */
 ${r} .heading-bar {
   background: var(--slide-panel); color: var(--slide-panel-fg); font-size: 18px; font-weight: 700; line-height: 1.5;
@@ -942,11 +1024,27 @@ ${r} .cols > div:has(> .heading-bar:first-child) > .heading-bar { margin: -1px -
 ${r} .cols > .card-accent:has(> .heading-bar:first-child) > .heading-bar { margin: 0 -24px 20px; }
 /* 色面のカードの中では地と同じ色になって帯が消えるので、反転させる。 */
 ${r} .card-accent .heading-bar { background: var(--slide-panel-fg); color: var(--slide-panel); }
+/* 色面のカードの中の淡いカードでは、淡い地の上なので色面の帯に戻す（反転した白い帯は淡い地に溶ける）。 */
+${r} .card-accent .card:where(:not(.card-accent)) .heading-bar { background: var(--slide-panel); color: var(--slide-panel-fg); }
 /* 色面のカードの先頭の帯は、反転させるとスライドの白い地に溶けて、見出しがカードの外に浮いて見えた（隣の淡いカードの
    帯とも上端がずれて見えた）。先頭では色面のまま、細い罫で本文と分けてカードの見出しにする（数値のカードでも、
    帯は中央に縮めずカードの幅いっぱいに引く）。 */
 ${r} .card-accent > .heading-bar:first-child {
   align-self: stretch; background: transparent; color: var(--slide-panel-fg); border-bottom: 1px solid var(--slide-hero-faint);
+}
+/* 色面（左右分割の色面・色面のカード・色面のスライド）の上の見出し帯の段は、淡い箱にせず色面のまま細い罫で輪郭を引き、
+   帯も色面のカードの先頭の帯と同じく色面のまま罫で分ける（淡い箱にすると、中の字・図が色面の字の色のまま淡い地に溶け、
+   帯は色面に溶けた）。目標の線の値の下に敷く地も塗らない。色面のスライドは字の色の変数を色面の字の色に替えていないので、
+   段の中で替える（小見出し・補助の字が暗いまま色面に沈む）。段の中に置いた淡いカードは、替えた字の色を受け継がず元に戻す。 */
+${r} ${headingBoxOnGround} { background: transparent; border-color: var(--slide-hero-faint); --chart-ground: transparent; }
+${bgOverride ? "" : `${r} ${hero} .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)${onGround} {
+  --slide-heading: var(--slide-panel-fg); --slide-fg: var(--slide-panel-fg); --slide-muted: var(--slide-hero-text);
+}
+${r} ${hero} .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)${onGround} .card:where(:not(.card-accent)) {
+  --slide-heading: var(--slide-heading-base); --slide-fg: var(--slide-fg-base); --slide-muted: var(--slide-muted-base);
+}
+`}${r} ${headingBoxOnGround} > .heading-bar {
+  background: transparent; color: var(--slide-panel-fg); border-bottom: 1px solid var(--slide-hero-faint);
 }
 /* 本文スライドの結論の帯。本文の直後に続けて置く（下端に寄せると、本文の短いスライドで本文と帯の間が大きく空いた。
    上の段は中身の高さのまま、見出しの下から始める）。 */
@@ -980,7 +1078,7 @@ ${r} .layout-content > .takeaway, ${r} .layout-content > .takeaway ~ * { order: 
 ${r} .layout-content > .takeaway:is(:last-child, :has(+ .footnote:last-child)) { margin-bottom: 0; }
 ${r} .layout-content:has(> .takeaway:last-child, > .takeaway + .footnote:last-child)::before { content: ""; order: 3; flex: 0 100 28px; min-height: 0; }
 /* 箱にした横並びの手順は帯との間を 32px に決めていて、収まると見積もれたときだけそうするので、伸び縮みする空きは置かない。 */
-${r}:is([data-fit="1"], [data-fit="2"]) .layout-content:has(> .steps.row + ${FIRST_BAND}, > .steps.row + .footnote + ${FIRST_BAND})::after { content: none; }
+${r}:is([data-fit="1"], [data-fit="2"], [data-fit="3"]) .layout-content:has(> .steps.row + ${FIRST_BAND}, > .steps.row + .footnote + ${FIRST_BAND})::after { content: none; }
 /* 結論を大きく言い切る一文（メッセージスライドの左など）。 */
 ${r} .statement {
   font-family: var(--slide-font-heading); font-size: 36px; font-weight: 800; line-height: 1.45;
@@ -1027,6 +1125,8 @@ const CHART_STEPS = Array.from({ length: 100 }, (_, i) => i + 1);
 /// 工程表の列（1〜12）。列の数は、目盛りの行と棒のうち最も右で終わるもの（from-N + span-N - 1）で決まる。
 /// 12 列に固定すると、6 カ月を 1カ月 = 1 列で書いた工程表が左半分に詰まり、右半分が空く。
 const GANTT_COLS = Array.from({ length: 12 }, (_, i) => i + 1);
+/// 工程表の高さの基準に数える子の数（目盛りを含む。2〜16。これより多い工程表は 16 として数える）。
+const GANTT_ROWS = Array.from({ length: 15 }, (_, i) => i + 2);
 /// 工程表の締切の菱形の幅（px）。
 const GANTT_MARK = 20;
 /// 列ごとの規則を作る表の列（数値の列の位置。先頭の列は行の見出しなので 2 列目から）。
@@ -1053,8 +1153,28 @@ const ganttEnds = (end: number) =>
   GANTT_COLS.filter((from) => from <= end).map((from) =>
     from === end ? `.from-${from}:not([class*="span-"]), .from-${from}.span-1` : `.from-${from}.span-${end - from + 1}`,
   );
-/// 縦棒の 100% の高さ（px）。
-const CHART_BAR_MAX = 240;
+/// 色面の上の図の色を色面の字の色に差し替える規則を、色面の中に置いた淡いカード（.card）の中の図には当てない
+/// （カードの淡い地の上なので本文の色のまま描く。淡いカードの中にさらに置いた色面のカードの中の図は、また色面の上なので当てる。
+/// :where() で詳細度は変えない）。
+const onGround = ":where(:not(.card:not(.card-accent) *), .card:not(.card-accent) .card-accent *)";
+/// 色面（色面のスライド・色面のカード・左右分割の色面）に置いた工程表の色。棒・期限の印・工程名・目盛りの字と罫を色面の字の色
+/// にし（差し色の棒と印が差し色の色面に溶け、色面のスライドでは工程名が暗い地に暗い字で乗っていた）、棒の字は色面の色にする。
+/// 月の目盛りの字は図の淡い字の色（--slide-hero-soft）では既定のテーマの色面で 4.5 に届かないので、色面の字の色にする。淡い棒
+/// （dim）は地を抜いて淡い色の枠だけにする（淡い色で塗ると、その上の字が地の色でも色面の字の色でも読めるほど離れなかった）。
+/// 枠の分だけ余白を詰め（--gantt-bar-edge）、棒の高さと字の位置は変えない。
+/// 色面の中に置いた淡いカードの工程表は、カードの淡い地の上なので本文の色のまま（:where() で詳細度は .gantt のまま）。
+function ganttOnPanel(scope: string): string {
+  const g = `${scope} .gantt${onGround}`;
+  return `${g} {
+  --slide-accent: var(--slide-panel-fg); --slide-heading: var(--slide-panel-fg); --slide-muted: var(--slide-panel-fg);
+  --slide-border: var(--slide-hero-faint); --slide-accent-fg: var(--slide-panel);
+}
+${g} .gantt-bar.dim {
+  --gantt-bar-edge: 2px; background: transparent; border: 2px solid var(--slide-hero-faint); padding: 6px 10px; color: var(--slide-panel-fg);
+}`;
+}
+/// 段組の中のグラフを低くする高さの段（px。COLS_CHART_MIN から CHART_BAR_MAX の手前まで）。
+const COLS_CHART_PX = Array.from({ length: (CHART_BAR_MAX - COLS_CHART_MIN) / COLS_CHART_STEP }, (_, i) => COLS_CHART_MIN + i * COLS_CHART_STEP);
 /// 目標の線の字を置く、縦棒の右の余白（px。「目標 6.0万」の 15px の字が収まる幅）。
 const CHART_TARGET_GUTTER = 104;
 /// 目標の線の上に取る高さ（px。目標の字と線の下の空き。棒の上の値 1 つ分と同じ: 22px の字の行の高さ＋棒との間 8px）。
@@ -1101,6 +1221,13 @@ const MILESTONE_HALO = 6;
 const MILESTONE_NOW_R = MILESTONE_NOW_DOT / 2 + MILESTONE_HALO;
 /// 線分を、両端の点の縁から離す長さ（px）。
 const MILESTONE_GAP = 7;
+/// 時期の字の大きさの上限を決める、列に 1 行で入れたい「2025年」の幅（em）。和文の書体に数字があれば 3.4em ほど、
+/// 数字だけ欧文の書体（DejaVu Sans の太字など）に落ちると 3.8em ほどになるので、広い方に合わせる。
+const MILESTONE_DATE_EM = 3.9;
+/// 時期の字の大きさを列の幅から決めるとき、数える節目の数の上限（年表の節目はこれより少ない前提）。
+const MILESTONE_MAX_COLS = 12;
+/// 太字が大きな字（コントラスト 3 で足りる）とみなされる下限（14pt = 18.66px）。
+const LARGE_BOLD_PX = 18.66;
 /// 節目の本文（見出し・説明・足された段落）を積む段の数。
 const MILESTONE_BODY_ROWS = 6;
 /// 体制図の上下の箱の間（線を引く高さ・px。上の箱が 2 つまでで結論の帯が続かなければ LARGE、リード文もあれば MEDIUM）・
@@ -1200,7 +1327,7 @@ ${r} .chart:has(> .chart-target) > .chart-col > .chart-value { padding: 0 4px; b
 ${r} :is(.card:where(:not(.card-accent)), .cols > div:not(.card):not(.card-accent):has(> .heading-bar:first-child)) {
   --chart-ground: var(--slide-surface);
 }
-${r} :is(.card-accent, .layout-split > .panel) .chart { --chart-ground: var(--slide-panel); }
+${r} :is(.card-accent, .layout-split > .panel) .chart${onGround} { --chart-ground: var(--slide-panel); }
 /* 折れ線（連続的な推移）。列の組み方は縦棒と同じで、棒の代わりに点（line-dot）を値の高さに置く。
    点は列の幅いっぱい・高さ 0 の要素で、その中央に円（::after）を描き、次の列の点までの線分（::before）を
    引く。高さはクラス（h-N）から列の変数に写し、前後の列の高さは隣の列のクラスから読む（style を書かせない）。
@@ -1274,9 +1401,12 @@ ${r} ${lineZoomed(LINE_LO_STEPS[0])} > .line-col:nth-child(1 of .line-col) > .li
   content: ""; position: absolute; left: 18px; right: 0; top: -2px; height: 2px; background: var(--slide-border); visibility: visible;
 }
 ${r} .line-col.dim > .line-dot::after { background: transparent; }
-${r} .line-col.dim > .line-value { color: var(--slide-muted); }
+${r} .line-col.dim > .line-value { color: var(--slide-dim-value, var(--slide-muted)); }
 /* 見出しの下にリード文があるときは棒を低くし、結論の帯と注記の分を残す（帯が下余白まで押し出されていた）。 */
 ${r} .layout-content > .lead ~ :is(.chart, .line-chart) { --chart-max: ${CHART_BAR_MAX - 48}px; }
+/* 段組の中のグラフは、見出し・導入文・結論の帯と合わせて下端に収まらないと見積もったスライド（fit の colsChartFit）だけ
+   低くする（2 行の導入文・小見出し・帯と並べると、段組が縮まず、帯が下の余白に食い込んだ）。 */
+${each(COLS_CHART_PX, (px) => `${r}[data-cchart="${px}"] .layout-content > .cols > div > :is(.chart, .line-chart) { --chart-max: ${px}px; }`)}
 /* 本文の最後の縦棒は、残りの高さを使う（棒の高さを決め打ちにすると、グラフの下にスライドの 2 割ほどが
    空いた）。グラフを高さのコンテナにして、値の行とラベル 4 行の分を除いた高さを 100% の棒にし、
    ${CHART_FILL_MAX}px で止める。従来の高さ（${CHART_BAR_MAX}px、リード文があれば ${CHART_BAR_MAX - 48}px）より
@@ -1357,7 +1487,7 @@ ${r} .donut-value {
   margin: 0; font-family: var(--slide-font-heading); font-size: 24px; font-weight: 800; line-height: 1.2;
   color: var(--slide-heading); text-align: right; white-space: nowrap;
 }
-${r} .donut-item.dim > .donut-value { color: var(--slide-muted); }
+${r} .donut-item.dim > .donut-value { color: var(--slide-dim-value, var(--slide-muted)); }
 ${r} .layout-content > .lead ~ .donut { --donut-size: ${DONUT_SIZE - 40}px; }
 /* 2 段組みの段・左右分割の片側（幅 ${DONUT_SIDE_MIN}〜${DONUT_SIDE_MAX}px）では、輪を小さくして凡例を右に並べる。輪の下に積むと、
    凡例 4 行で高さが 420px を超え、導入文と結論の帯のある本文ではその帯がスライドの下端を越えて切れた。高さの下限（.donut の
@@ -1389,7 +1519,14 @@ ${r} .timeline {
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
   grid-template-rows: auto var(--timeline-line) repeat(${MILESTONE_BODY_ROWS}, auto);
   margin: 8px 0 24px; align-self: stretch; justify-self: stretch;
+  /* 節目の列の幅（100cqi ÷ 節目の数）で時期の字を下げるための大きさの基準。節目（subgrid）の側には置けない
+     （container-type は独立した整形の文脈を作り、subgrid が外れて節目どうしの段がそろわなくなる）。 */
+  container-type: inline-size; --timeline-n: 1;
 }
+/* 大きさの基準にした年表は中身の幅を 0 と数えるので、中身の幅に縮む所（中央寄せのスライドで図や div に包んだとき）では
+   本文の幅いっぱいに取る（取らないと包みごと幅 0 か注記の幅に潰れた）。 */
+${r} .layout-center > :not(.timeline):has(> .timeline) { align-self: stretch; }
+${Array.from({ length: MILESTONE_MAX_COLS - 1 }, (_, k) => `${r} .timeline:has(> :nth-child(${k + 2} of .milestone)) { --timeline-n: ${k + 2}; }`).join("\n")}
 /* 本文の主役に置いたときは字を大きくし、見出しから離す。続く結論の帯が無ければ、残りの高さの中ほどに置く
    （本文が 1 段の線だけなので、上に寄せると下半分が空く）。節目が 6 つ以上なら列が狭いので字を戻す。
    段組み（cols）の中は狭いので、字を小さくする。 */
@@ -1406,7 +1543,9 @@ ${r} .layout-content > .timeline${bodyLast} { flex: 1 1 auto; align-content: cen
 ${r} .layout-content > .timeline${nextBand} { margin-bottom: 48px; }
 ${r} .layout-content > .timeline:where(:not(.takeaway ~ *))${nextBand} { margin-bottom: 16px; }
 ${r} .layout-content > .timeline${nextBand}${beforeTakeaway} { flex: 1 1 auto; align-content: center; }
-${r} .cols .timeline { --timeline-date: 18px; --timeline-title: 16px; --timeline-text: 13px; }
+/* 段組の中の時期は 18px で大きな字（太字 18.66px 以上）に届かないので、済んだ節目・予定の時期も小さな字の弱めの色にする
+   （--slide-dim-value は色面の上で大きな字向けの淡い色になる）。 */
+${r} .cols .timeline { --timeline-date: 18px; --timeline-title: 16px; --timeline-text: 13px; --timeline-dim-date: var(--slide-muted); }
 ${r} .milestone {
   --milestone-r: ${MILESTONE_DOT / 2}px; --milestone-next-r: ${MILESTONE_DOT / 2}px;
   grid-row: span ${MILESTONE_BODY_ROWS + 2}; display: grid; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
@@ -1416,8 +1555,12 @@ ${r} .milestone > * {
   margin: 0; padding: 6px 12px 0; max-width: 100%; font-size: var(--timeline-text); line-height: 1.6; color: var(--slide-muted);
 }
 ${r} .milestone > :nth-child(1 of :not(.milestone-date)) { padding-top: 14px; }
+/* 時期の字は、節目の列に「2025年」（書体により 3.4〜3.8em）が 1 行で入る大きさまでで下げる（色面・段組の中で節目が 4 つ
+   並ぶと列が 90px ほどになり、22px の字では年の途中で折れた）。年・月の後ろでは折れる（nobr.ts）ので、月は次の行に回る。
+   説明の字より小さくはしない（節目が 6 つ以上で列がさらに狭いときは、年の途中で折れるのを許す）。 */
 ${r} .milestone > .milestone-date {
-  grid-row: 1; align-self: end; padding: 0 12px 10px; font-family: var(--slide-font-heading); font-size: var(--timeline-date);
+  grid-row: 1; align-self: end; padding: 0 12px 10px; font-family: var(--slide-font-heading);
+  font-size: max(var(--timeline-text), min(var(--timeline-date), calc((100cqi / var(--timeline-n) - 24px) / ${MILESTONE_DATE_EM})));
   font-weight: 800; line-height: 1.2; color: var(--slide-accent);
 }
 ${r} .milestone > h3 { font-size: var(--timeline-title); font-weight: 700; line-height: 1.4; color: var(--slide-heading); }
@@ -1442,9 +1585,17 @@ ${r} .milestone:not(.dim, .plan)::after {
   box-shadow: 0 0 0 ${MILESTONE_HALO}px color-mix(in oklab, var(--slide-accent) 22%, transparent);
 }
 ${r} .milestone.dim::after { background: var(--slide-dim); }
-${r} .milestone.dim > .milestone-date { color: var(--slide-muted); }
+${r} .milestone.dim > .milestone-date { color: var(--timeline-dim-date, var(--slide-dim-value, var(--slide-muted))); }
 ${r} .milestone.plan::after { background: transparent; border: 3px solid var(--slide-dim); }
-${r} .milestone.plan > .milestone-date { color: var(--slide-muted); }
+${r} .milestone.plan > .milestone-date { color: var(--timeline-dim-date, var(--slide-dim-value, var(--slide-muted))); }
+/* 列が狭く時期の字が大きな字（太字 18.66px）より下がる年表では、済んだ節目・予定の時期も小さな字の弱めの色にする
+   （--slide-dim-value は色面の上で大きな字向けの淡い色で、小さな字では差が 4.5 に届かない）。節目の数ごとに、
+   字が下がり始める年表の幅を求めて切り替える。 */
+${Array.from({ length: MILESTONE_MAX_COLS }, (_, i) => {
+  const k = i + 1;
+  const width = Math.round(k * (LARGE_BOLD_PX * MILESTONE_DATE_EM + 24));
+  return `@container (width < ${width}px) { ${r} :where(.timeline:has(> :nth-child(${k} of .milestone)):not(:has(> :nth-child(${k + 1} of .milestone)))) > .milestone { --timeline-dim-date: var(--slide-muted); } }`;
+}).join("\n")}
 /* これからの予定だけのタイムライン（いまの節目も済んだ節目も無い）は、予定どうしを比べても強弱が無いので、時期を差し色に、
    点を差し色の輪に、線を実線にする（時期も点も線も灰色・破線になり、図全体が淡く沈んでいた）。 */
 ${r} .timeline:not(:has(> .milestone:not(.plan))) > .milestone > .milestone-date { color: var(--slide-accent); }
@@ -1555,11 +1706,27 @@ ${hbarsFill.map((h) => `${h}:not(:has(> :nth-child(3)))`).join(", ")} { max-heig
 ${hbarsFill[0]} { margin-bottom: 32px; }
 ${hbarsFill.map((h) => `${h} > .hbar`).join(", ")} { min-height: 40px; }
 ${hbarsFill.map((h) => `${h} .hbar-fill`).join(", ")} { height: clamp(40px, 60%, ${HBAR_FILL_BAR}px); }
+/* 項目名の折り返す行（値の字を書式で大きくした行も）は中身のぶん高くなるので、行の 60% のままではその行の棒だけが太り、
+   強調に見えた。余りは各行へ均等に足されるので、行の高さから中身（項目名と値の高い方）が棒の 40px を超えた高さを除いた値の
+   60% にすると、全行で同じ太さになる。項目名と値の高さは anchor-size で読む（棒を行の中で絶対配置にし、行の中の項目名・値
+   だけを基準にする。棒は行の高さに数えないので、行の下限 40px が棒の分を受け持つ）。anchor-size の無いブラウザは行の 60% のまま。 */
+@supports (anchor-name: --a) {
+  ${hbarsFill.map((h) => `${h} > .hbar`).join(", ")} { position: relative; }
+  ${hbarsFill.map((h) => `${h} > .hbar > .hbar-label`).join(", ")} { anchor-name: --hbar-label; }
+  ${hbarsFill.map((h) => `${h} > .hbar > .hbar-value`).join(", ")} { anchor-name: --hbar-value; }
+  ${hbarsFill.map((h) => `${h} > .hbar > .hbar-fill`).join(", ")} {
+    position: absolute; inset-inline-start: 0; inset-block: 0; margin-block: auto;
+    height: clamp(40px, calc(0.6 * (100% - max(0px, max(anchor-size(--hbar-label height, 0px), anchor-size(--hbar-value height, 0px)) - 40px))), ${HBAR_FILL_BAR}px);
+  }
+}
 ${hbarsFill.join(", ")} { --hbar-value-size: 28px; }
 ${r} :is(.chart-value, .hbar-value, .line-value, .donut-value) .unit { font-size: 0.6em; font-weight: 700; margin-left: 0.08em; }
 /* 強調しない列・行（比較の基準や過去の値）は棒を地の色に落とす。 */
 ${r} .chart-col.dim > .chart-bar, ${r} .hbar.dim > .hbar-fill { background: var(--slide-dim); }
-${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-muted); }
+${r} .chart-col.dim > .chart-value, ${r} .hbar.dim > .hbar-value { color: var(--slide-dim-value, var(--slide-muted)); }
+/* 値の単位は 0.6em の小さな字なので、色面の上（--slide-dim-unit を置く図）では小さな字の弱めの色にする（--slide-dim-value は
+   大きな字の色）。ほかの地では変数が無く、宣言が効かずに値の色を継ぐ（値に字の色を付けても、単位だけ元の色に残らない）。 */
+${r} :is(.chart-col.dim > .chart-value, .hbar.dim > .hbar-value, .line-col.dim > .line-value, .donut-item.dim > .donut-value) .unit { color: var(--slide-dim-unit); }
 /* 見込み・計画の列（chart-col.plan）は、実績の棒と見分けられるよう淡い地に破線の枠で描く（実績と同じ塗りでは、見込みの
    値が実績に見えた）。色面に置いた図では地を抜き、破線の枠だけにする。 */
 ${r} .chart-col.plan > .chart-bar { background: var(--plan-fill, var(--slide-accent-soft)); border: 2px dashed var(--slide-accent); }
@@ -1585,7 +1752,20 @@ ${r} .gantt-bar.dim { background: var(--slide-accent-soft); color: var(--slide-h
    （続く帯が 1 本の帯に溶け、段階の区切りが見えなかった）。HTML の並びではなく列で選ぶので、列を空けた帯・重ねた帯・
    後ろに書いた左の帯は目盛りの区切りとそろえたまま。空けた分だけ左の余白を詰め、字の入る幅と字の位置は変えない
    （幅が減ると「10月末」のような 1 列の帯の字が「…」で切れた）。描いた矩形をそのまま pptx に写すので、間は pptx にも出る。 */
-${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: 8px; }`)}
+${each(GANTT_COLS.slice(1), (n) => `${r} .gantt-row:has(> .gantt-bar:is(${ganttEnds(n - 1).join(", ")})) > .gantt-bar.from-${n} { margin-left: 4px; padding-left: calc(8px - var(--gantt-bar-edge, 0px)); }`)}
+/* 本文の工程表は、行を 56px にそろえたまま、見出し・導入文・結論の帯で残りの高さが足りないときだけ行を低くする（目盛りと
+   6 行の工程表に 2 行の導入文と帯を置くと、行が 56px のまま縮まず、帯が下の余白に 48px 食い込んだ）。工程表の高さの基準を
+   行の数 × 56px ＋ 目盛りの行の高さ（月の 1 行は 38px、年と月の 2 行は 65px）にして縮められるようにし、行は 0 から同じだけ
+   伸ばす（どの行も同じ高さになる）。行は中身（帯と上下の余白 4px・折り返した工程名）より、工程表は行の中身の合計より低くしない。
+   残りの高さへ広げる工程表（下の規則）は、伸び方と行の高さの下限をそちらで決める。 */
+${r} .layout-content > .gantt {
+  --gantt-n: 1; --gantt-s: 0; --gantt-sh: 0px; display: flex; flex-direction: column;
+  flex: 0 1 calc((var(--gantt-n) - var(--gantt-s)) * 56px + var(--gantt-sh)); min-height: min-content;
+}
+${r} .layout-content > .gantt:has(> .gantt-scale) { --gantt-s: 1; --gantt-sh: 38px; }
+${r} .layout-content > .gantt:has(> .gantt-scale + .gantt-scale) { --gantt-s: 2; --gantt-sh: 65px; }
+${each(GANTT_ROWS, (n) => `${r} .layout-content > .gantt:has(> :nth-child(${n})) { --gantt-n: ${n}; }`)}
+${r} .layout-content > .gantt > .gantt-row:not(.gantt-scale) { flex: 1 0 0; min-height: min-content; padding-block: 4px; }
 /* 行の少ない工程表が本文の最後（か結論の帯の前）なら、表と同じく見出しの下の残りの高さへ行を広げる（3 行の工程表の下に
    160px ほど空いていた）。帯は行の上下の中央に置いたまま、行だけを高くする。目盛りの行は高くしない。
    行が 90px を超えると帯が細く浮いて間延びするので、工程表の高さは 行の数 × 88px ＋ 目盛りの行の高さ（--gantt-sh。月の 1 行は 40px、
@@ -1599,7 +1779,7 @@ ${ganttFill.join(", ")} {
 ${ganttFill.map((g) => `${g}:has(> .gantt-scale)`).join(", ")} { --gantt-s: 1; --gantt-sh: 40px; }
 ${ganttFill.map((g) => `${g}:has(> .gantt-scale + .gantt-scale)`).join(", ")} { --gantt-s: 2; --gantt-sh: 65px; }
 ${each([2, 3, 4, 5, 6, 7], (n) => `${ganttFill.map((g) => `${g}:has(> :nth-child(${n}))`).join(", ")} { --gantt-n: ${n}; }`)}
-${ganttFill.map((g) => `${g} > .gantt-row:not(.gantt-scale)`).join(", ")} { flex: 1 0 auto; }
+${ganttFill.map((g) => `${g} > .gantt-row:not(.gantt-scale)`).join(", ")} { flex: 1 0 auto; min-height: 56px; padding-block: 8px; }
 ${ganttFill[0]} { margin-bottom: 32px; }
 ${r} .gantt-scale { min-height: 0; padding: 0 0 8px; border-bottom: 3px solid var(--slide-accent); }
 ${r} .gantt-scale > :not(.gantt-label) { padding-left: 8px; border-left: 1px solid var(--slide-border); font-size: 15px; font-weight: 700; color: var(--slide-muted); white-space: nowrap; }
@@ -1613,9 +1793,12 @@ ${r} .gantt-scale + .gantt-scale { padding-top: 4px; }
 /* 締切・節目（gantt-mark）。from/span で置いたセルの右端（期間の終わり）に菱形を置き、字はその左に右寄せで書く
    （「6月末までに業務フローを確認する」のような依頼の期限が、帯の字にしか無く図で読めなかった）。菱形の中心を列の
    区切りにそろえるため、セルを菱形の半分だけ右へはみ出させる。菱形は箱の内側に描くので、pptx ではセルを画像にし
-   （字は隠す）、字は続けてテキストとして写す。 */
+   （字は隠す）、字は続けてテキストとして写す。最後の列で終わる印は、はみ出させると菱形が図の右端（本文の右の余白）を
+   越えるので、菱形の右端を図の右端にそろえる（印の終わりの列 --gantt-end が列の数 --gantt-cols と同じなら、はみ出しは 0）。 */
+${each(GANTT_COLS, (n) => `${r} .gantt-row > .gantt-mark:is(${ganttEnds(n).join(", ")}) { --gantt-end: ${n}; }`)}
 ${r} .gantt-mark {
-  justify-self: end; position: relative; margin-right: -${GANTT_MARK / 2}px; padding: 6px ${GANTT_MARK + 8}px 6px 0;
+  justify-self: end; position: relative; margin-right: calc(-${GANTT_MARK / 2}px * min(1, var(--gantt-cols, 12) - var(--gantt-end, 0)));
+  padding: 6px ${GANTT_MARK + 8}px 6px 0;
   font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--slide-heading); white-space: nowrap; text-align: right;
 }
 ${r} .gantt-mark::after {
@@ -1667,6 +1850,12 @@ ${TABLE_COLS.map((n) => `${r} table:has(${headCell(`.num:nth-child(${n}) + :not(
 ${r}[data-tnarrow] .layout-content > table { table-layout: auto; }
 ${r}[data-tnarrow] .layout-content > table tr > * { width: auto !important; }
 ${TABLE_COLS.map((n) => `${r}[data-tnarrow~="${n}"] .layout-content > table tr > :nth-child(${n})`).join(",\n")} { white-space: nowrap; }
+/* 「あり」「なし」のような短い文の列の右に数値の列が続く、値の短い比較表は、値を中央にそろえ、値の列を等分する（左寄せの文と
+   右寄せの数値の間が 500px ほど空き、表の右端の数値が行から離れて見えた）。fit.ts の tableCenter が見積もり、描画面の地に
+   data-tcenter を付ける（文の値は 4 字・数値は 6 字まで、数値の列の桁がそろう 2 行以上の表に限る）。行の見出しの列の幅は変えない。セルに直に書いた
+   寄せ（style の text-align）はそのまま。 */
+${r}[data-tcenter] .layout-content > table tr > :not(:first-child) { width: auto !important; }
+${r}[data-tcenter] .layout-content > table tr > :not(:first-child):not([style*="text-align"]) { text-align: center !important; }
 /* 5 行以上の表は行の上下を詰め、結論の帯・注記と一緒に 1 枚へ収める。 */
 ${r} table:has(tbody > tr:nth-child(5)) td { padding-top: 8px; padding-bottom: 8px; }
 /* 6 行までの表が本文の最後なら、見出しの下の残りの高さへ行を広げる（細い表の下にスライドの半分が空いていた）。
