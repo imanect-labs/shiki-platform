@@ -1105,7 +1105,8 @@ export function SlideToolbar({
             </PopoverTrigger>
             <PopoverContent
               align="end"
-              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
+              collisionPadding={12}
+              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)] lg:w-[min(46rem,var(--radix-popover-content-available-width))]"
               onCloseAutoFocus={keepCanvasFocus}
               aria-labelledby="slide-relayout-title"
             >

@@ -49,6 +49,8 @@ async-trait.workspace = true
 futures.workspace = true
 base64.workspace = true
 # ヘッダーだけで画像寸法を検査し、巨大画像を展開しない。
+# コードの行の字の幅（結合文字・全角を見分ける・slide_pre）。
+unicode-width = "0.2"
 imagesize = { version = "0.15", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 chrono.workspace = true
 chrono-tz = "0.10"
