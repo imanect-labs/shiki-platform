@@ -1439,12 +1439,13 @@ test("発表者ビューを別ウィンドウに出すと発表画面からは�
   await expect(again.getByTestId("present-presenter-window")).toBeVisible();
 
   // 閉じた知らせ（pagehide）が発表画面に届く前に P を押しても空振りしない（#1653 の flaky の原因）。
-  // 届く前の状態を確実に作るため、閉じるウィンドウの pagehide を発表画面の受け手より先に止める。
-  await again.evaluate(() => {
-    window.addEventListener("pagehide", (e) => e.stopImmediatePropagation(), { capture: true });
+  // 届く前の状態を確実に作るため、発表画面の同じタスクの中で、ウィンドウを閉じてすぐ P を押す
+  // （close() の直後から closed は true だが、pagehide はその後のタスクで届く）。
+  await page.evaluate(() => {
+    window.open("", "shiki-presenter")?.close();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "p" }));
   });
-  await again.close();
-  await page.keyboard.press("p");
+  await expect.poll(() => again.isClosed()).toBe(true);
   await expect(page.getByTestId("present-presenter-view")).toBeVisible();
   await expect(page.getByTestId("present-presenter")).toHaveAttribute("aria-pressed", "true");
 
