@@ -56,7 +56,8 @@ const TONE: Record<ReplyTone, { box: string; icon?: React.ElementType; iconTone?
   warning: {
     box: "border-season-autumn/40 bg-season-autumn/[0.06]",
     icon: TriangleAlert,
-    iconTone: "text-season-autumn",
+    // 秋色そのままではライトの薄い背景に対して 3:1 に届かない（約 2.8:1）。文字色へ寄せて濃くする（ダークでは明るくなる）。
+    iconTone: "text-[color-mix(in_oklab,var(--season-autumn)_75%,var(--foreground))]",
     label: "注意",
   },
   error: {
@@ -335,6 +336,7 @@ export function YuiRunResult({ run, loaded }: { run: YuiRun; loaded: LoadedRun }
 function ReplySectionView({ section: s, failedAfter }: { section: ReplySection; failedAfter: boolean }) {
   const tone = TONE[s.tone];
   const Icon = tone.icon;
+  const status = tone.label ? <span className="sr-only">{tone.label}: </span> : null;
   return (
     <section
       className={cn("flex min-w-0 items-start gap-2 rounded-md border px-2.5 py-1.5", tone.box)}
@@ -344,8 +346,15 @@ function ReplySectionView({ section: s, failedAfter }: { section: ReplySection; 
     >
       {Icon ? <Icon className={cn("mt-[3px] size-3.5 shrink-0", tone.iconTone)} aria-hidden /> : null}
       <div className="min-w-0 flex-1">
-        {tone.label ? <span className="sr-only">{tone.label}: </span> : null}
-        {s.label ? <h4 className="mb-0.5 text-[12px] font-semibold text-foreground">{s.label}</h4> : null}
+        {/* 色合いの読み上げは見出しの中に入れる（見出しへ直接移動しても伝わる）。見出しが無ければ本文の前に置く。 */}
+        {s.label ? (
+          <h4 className="mb-0.5 text-[12px] font-semibold text-foreground">
+            {status}
+            {s.label}
+          </h4>
+        ) : (
+          status
+        )}
         <SectionBody section={s} />
         {s.truncated ? <p className="mt-0.5 text-[11px] text-muted-foreground">長いため途中までを表示しています</p> : null}
         {failedAfter && s.tone === "success" ? (
@@ -365,7 +374,8 @@ function SectionBody({ section: s }: { section: ReplySection }) {
       return (
         <YuiActionContext.Provider value={null}>
           <DataGridHostContext.Provider value={null}>
-            <Markdown external className="text-[13px]">
+            {/* 先頭・末尾のブロックの上下の余白を消す（見出しが無いとき、色合いのアイコンと本文の頭を揃える）。 */}
+            <Markdown external className="text-[13px] [&>:first-child]:!mt-0 [&>:last-child]:!mb-0">
               {s.text}
             </Markdown>
           </DataGridHostContext.Provider>
