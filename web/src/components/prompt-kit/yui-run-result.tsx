@@ -17,6 +17,7 @@ import {
   Hourglass,
   Loader2,
   MinusCircle,
+  TriangleAlert,
   XCircle,
 } from "lucide-react";
 
@@ -42,11 +43,28 @@ const STATUS: Record<YuiRun["status"], StatusView> = {
   skipped: { label: "見送り（同時実行の上限）", icon: MinusCircle, tone: "text-muted-foreground" },
 };
 
-const TONE_BORDER: Record<ReplyTone, string> = {
-  neutral: "border-border",
-  success: "border-[color:var(--season-summer)]",
-  warning: "border-[color:var(--season-autumn)]",
-  error: "border-destructive",
+/// 結果の節の色合い。左端の色の線（角丸と合わずに帯に見える・shiki-test#161）はやめ、色合いはアイコンと
+/// 読み上げの文で伝える。枠と背景は、注意・失敗のときだけ薄くその色に寄せる（成功・中立は無彩色）。
+const TONE: Record<ReplyTone, { box: string; icon?: React.ElementType; iconTone?: string; label?: string }> = {
+  neutral: { box: "border-border/70 bg-background/60" },
+  success: {
+    box: "border-border/70 bg-background/60",
+    icon: CheckCircle2,
+    iconTone: "text-season-summer",
+    label: "成功",
+  },
+  warning: {
+    box: "border-season-autumn/40 bg-season-autumn/[0.06]",
+    icon: TriangleAlert,
+    iconTone: "text-season-autumn",
+    label: "注意",
+  },
+  error: {
+    box: "border-destructive/35 bg-destructive/[0.05]",
+    icon: XCircle,
+    iconTone: "text-destructive",
+    label: "失敗",
+  },
 };
 
 /// 状態の表示。待機中は何を待っているか、成功でも業務上の失敗・注意を返したなら「完了」とその色にする
@@ -315,19 +333,25 @@ export function YuiRunResult({ run, loaded }: { run: YuiRun; loaded: LoadedRun }
 
 /// 結果の 1 節（見出し・色合い・形ごとの中身）。
 function ReplySectionView({ section: s, failedAfter }: { section: ReplySection; failedAfter: boolean }) {
+  const tone = TONE[s.tone];
+  const Icon = tone.icon;
   return (
     <section
-      className={cn("min-w-0 rounded-md border-l-2 bg-background/60 py-1 pl-2.5 pr-1", TONE_BORDER[s.tone])}
+      className={cn("flex min-w-0 items-start gap-2 rounded-md border px-2.5 py-1.5", tone.box)}
       data-testid="yui-run-section"
       data-format={s.format}
       data-tone={s.tone}
     >
-      {s.label ? <h4 className="mb-0.5 text-[12px] font-semibold text-foreground">{s.label}</h4> : null}
-      <SectionBody section={s} />
-      {s.truncated ? <p className="mt-0.5 text-[11px] text-muted-foreground">長いため途中までを表示しています</p> : null}
-      {failedAfter && s.tone === "success" ? (
-        <p className="mt-0.5 text-[11px] text-destructive">この後の処理で失敗しました</p>
-      ) : null}
+      {Icon ? <Icon className={cn("mt-[3px] size-3.5 shrink-0", tone.iconTone)} aria-hidden /> : null}
+      <div className="min-w-0 flex-1">
+        {tone.label ? <span className="sr-only">{tone.label}: </span> : null}
+        {s.label ? <h4 className="mb-0.5 text-[12px] font-semibold text-foreground">{s.label}</h4> : null}
+        <SectionBody section={s} />
+        {s.truncated ? <p className="mt-0.5 text-[11px] text-muted-foreground">長いため途中までを表示しています</p> : null}
+        {failedAfter && s.tone === "success" ? (
+          <p className="mt-0.5 text-[11px] text-destructive">この後の処理で失敗しました</p>
+        ) : null}
+      </div>
     </section>
   );
 }
