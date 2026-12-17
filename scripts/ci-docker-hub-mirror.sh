@@ -17,23 +17,35 @@ warn() { echo "::warning::Docker Hub のミラー（$mirror）を設定できな
 applied() { docker info --format '{{json .RegistryConfig.Mirrors}}' 2>/dev/null | grep -Fq "${mirror%/}"; }
 docker_up() { for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 
-# ACL の道具（acl パッケージ）が無い環境では、ACL も使われていないとみなして何もしない。
-copy_acl() { command -v getfacl >/dev/null 2>&1 || return 0; sudo getfacl -p "$1" | sudo setfacl --set-file=- "$2"; }
-strip_acl() { command -v setfacl >/dev/null 2>&1 || return 0; sudo setfacl -b "$1"; }
+# ACL の道具（acl パッケージ）が無い環境では ACL を写せないので、ACL が付いたファイルは扱わない（has_acl で見る）。
+have_acl_tools() { command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1; }
+copy_acl() { have_acl_tools || return 0; sudo getfacl -p "$1" | sudo setfacl --set-file=- "$2"; }
+strip_acl() { have_acl_tools || return 0; sudo setfacl -b "$1"; }
+# ls -l のモード欄の 11 文字目が + なら拡張 ACL が付いている（ACL の道具が無くても見られる）。
+has_acl() { [ "$(sudo ls -ld -- "$1" | cut -c11)" = "+" ]; }
 
-# 同じディレクトリの一時ファイルに書き切ってから mv で置き換える（途中で切れた daemon.json を残さない）。
+# daemon.json を置き換える。途中で切れたファイルを残さず、途中でも第三者に読ませないため、
+# 同じファイルシステム上のモード 0700 の非公開ディレクトリで内容・所有者・モード・ACL を整えてから mv する。
+# 元のファイルがあればその権限・所有者・ACL を引き継ぎ、無ければ 600（dockerd は root で読むので足りる）。
+# ACL を正しく引き継げない（道具が無いのに元のファイルか一時ファイルに ACL が付いている）ときは置き換えない。
 write_conf() {
-  local tmp
-  tmp=$(sudo mktemp "$conf.XXXXXX") || return 1
-  if ! sudo tee "$tmp" >/dev/null <<<"$1"; then sudo rm -f "$tmp"; return 1; fi
-  # 元のファイルがあれば権限・所有者・ACL を引き継ぐ（読み取り範囲を変えない。親ディレクトリの既定 ACL を
-  # 一時ファイルが継承していても、元の ACL で上書きする）。無ければ 600（dockerd は root で読むので足りる）。
-  if sudo test -e "$conf"; then
-    sudo chmod --reference="$conf" "$tmp" && sudo chown --reference="$conf" "$tmp" && copy_acl "$conf" "$tmp"
-  else
-    sudo chmod 600 "$tmp" && strip_acl "$tmp"
-  fi || { sudo rm -f "$tmp"; return 1; }
-  sudo mv -f "$tmp" "$conf" || { sudo rm -f "$tmp"; return 1; }
+  local dir tmp
+  dir=$(sudo mktemp -d "$(dirname "$conf")/.daemon-json.XXXXXX") || return 1
+  tmp="$dir/daemon.json"
+  if ! {
+    sudo tee "$tmp" >/dev/null <<<"$1" &&
+    if sudo test -e "$conf"; then
+      sudo chmod --reference="$conf" "$tmp" && sudo chown --reference="$conf" "$tmp" && copy_acl "$conf" "$tmp" &&
+      { have_acl_tools || ! has_acl "$conf"; }
+    else
+      sudo chmod 600 "$tmp" && strip_acl "$tmp"
+    fi &&
+    { have_acl_tools || ! has_acl "$tmp"; } &&
+    sudo mv -f "$tmp" "$conf"
+  }; then
+    sudo rm -rf "$dir"; return 1
+  fi
+  sudo rmdir "$dir" 2>/dev/null || true
 }
 
 had_conf=""
