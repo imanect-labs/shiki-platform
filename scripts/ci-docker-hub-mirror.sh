@@ -17,24 +17,31 @@ warn() { echo "::warning::Docker Hub のミラー（$mirror）を設定できな
 applied() { docker info --format '{{json .RegistryConfig.Mirrors}}' 2>/dev/null | grep -Fq "${mirror%/}"; }
 docker_up() { for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 
+# ACL の道具（acl パッケージ）が無い環境では、ACL も使われていないとみなして何もしない。
+copy_acl() { command -v getfacl >/dev/null 2>&1 || return 0; sudo getfacl -p "$1" | sudo setfacl --set-file=- "$2"; }
+strip_acl() { command -v setfacl >/dev/null 2>&1 || return 0; sudo setfacl -b "$1"; }
+
 # 同じディレクトリの一時ファイルに書き切ってから mv で置き換える（途中で切れた daemon.json を残さない）。
 write_conf() {
   local tmp
   tmp=$(sudo mktemp "$conf.XXXXXX") || return 1
   if ! sudo tee "$tmp" >/dev/null <<<"$1"; then sudo rm -f "$tmp"; return 1; fi
-  # 元のファイルがあれば権限・所有者を引き継ぐ（mktemp の 600 や固定の 644 で読み取り範囲を変えない）。
-  # 無ければ dockerd が作るときと同じ 644。
+  # 元のファイルがあれば権限・所有者・ACL を引き継ぐ（読み取り範囲を変えない。親ディレクトリの既定 ACL を
+  # 一時ファイルが継承していても、元の ACL で上書きする）。無ければ 600（dockerd は root で読むので足りる）。
   if sudo test -e "$conf"; then
-    sudo chmod --reference="$conf" "$tmp" && sudo chown --reference="$conf" "$tmp"
+    sudo chmod --reference="$conf" "$tmp" && sudo chown --reference="$conf" "$tmp" && copy_acl "$conf" "$tmp"
   else
-    sudo chmod 644 "$tmp"
+    sudo chmod 600 "$tmp" && strip_acl "$tmp"
   fi || { sudo rm -f "$tmp"; return 1; }
   sudo mv -f "$tmp" "$conf" || { sudo rm -f "$tmp"; return 1; }
 }
 
 had_conf=""
 backup=""
-if sudo test -e "$conf"; then had_conf=1; backup=$(sudo cat "$conf"); fi
+if sudo test -e "$conf"; then
+  had_conf=1
+  backup=$(sudo cat "$conf") || { warn "daemon.json を読めない（元の設定のまま）"; exit 0; }
+fi
 
 # 元の設定に戻す。systemd の起動回数制限（StartLimitBurst）に達していると restart が拒まれるので先に解除する。
 restore() {
@@ -59,17 +66,17 @@ fi
 # 反映する前に dockerd 自身に検証させる（不正な設定で再起動して落とさない）。
 if command -v dockerd >/dev/null 2>&1; then
   if ! vtmp=$(mktemp) || ! printf '%s\n' "$next" >"$vtmp"; then
-    rm -f "${vtmp:-}"
+    rm -f "${vtmp:-}" || true
     warn "検証用の一時ファイルを書けない（元の設定のまま）"; exit 0
   fi
   if ! verr=$(sudo dockerd --validate --config-file "$vtmp" 2>&1); then
-    rm -f "$vtmp"
+    rm -f "$vtmp" || true
     warn "dockerd --validate が拒否: $verr"; exit 0
   fi
-  rm -f "$vtmp"
+  rm -f "$vtmp" || true
 fi
 
-sudo mkdir -p "$(dirname "$conf")"
+sudo mkdir -p "$(dirname "$conf")" || { warn "設定のディレクトリを作れない（元の設定のまま）"; exit 0; }
 if ! write_conf "$next"; then
   warn "daemon.json を書けない（元の設定のまま）"; exit 0
 fi
