@@ -12,23 +12,54 @@ mirror="${DOCKER_HUB_MIRROR:-https://mirror.gcr.io}"
 conf="${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}"
 
 # 失敗してもジョブは止めない（ミラーはあくまで 429 対策。Docker Hub から直接取る元の動きに戻すだけ）。
+# ただし dockerd が元の設定でも動かないときは、後続の compose / build が意味を成さないので失敗にする。
 warn() { echo "::warning::Docker Hub のミラー（$mirror）を設定できなかったので、Docker Hub から直接取る: $*"; }
 applied() { docker info --format '{{json .RegistryConfig.Mirrors}}' 2>/dev/null | grep -Fq "${mirror%/}"; }
 docker_up() { for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 
+# 同じディレクトリの一時ファイルに書き切ってから mv で置き換える（途中で切れた daemon.json を残さない）。
+write_conf() {
+  local tmp
+  tmp=$(sudo mktemp "$conf.XXXXXX") || return 1
+  if ! sudo tee "$tmp" >/dev/null <<<"$1"; then sudo rm -f "$tmp"; return 1; fi
+  sudo chmod 644 "$tmp" && sudo mv -f "$tmp" "$conf"
+}
+
+had_conf=""
 backup=""
-if sudo test -s "$conf"; then backup=$(sudo cat "$conf"); fi
+if sudo test -e "$conf"; then had_conf=1; backup=$(sudo cat "$conf"); fi
+
+# 元の設定に戻す。systemd の起動回数制限（StartLimitBurst）に達していると restart が拒まれるので先に解除する。
 restore() {
-  if [ -n "$backup" ]; then sudo tee "$conf" >/dev/null <<<"$backup"; else sudo rm -f "$conf"; fi
+  if [ -n "$had_conf" ]; then write_conf "$backup" || echo "::error::daemon.json を元に戻せない"
+  else sudo rm -f "$conf"; fi
+  sudo systemctl reset-failed docker 2>/dev/null || true
   sudo systemctl restart docker || true
-  docker_up || echo "::error::dockerd が元の設定でも起動しない"
+  if ! docker_up; then
+    echo "::error::dockerd が元の設定でも起動しない"
+    exit 1
+  fi
 }
 
 if ! next=$(jq --arg m "$mirror" '."registry-mirrors" = ([$m] + ((."registry-mirrors" // []) - [$m]))' <<<"${backup:-"{}"}"); then
   warn "daemon.json を読めない"; exit 0
 fi
+
+# 反映する前に dockerd 自身に検証させる（不正な設定で再起動して落とさない）。
+if command -v dockerd >/dev/null 2>&1; then
+  vtmp=$(mktemp)
+  printf '%s\n' "$next" >"$vtmp"
+  if ! verr=$(sudo dockerd --validate --config-file "$vtmp" 2>&1); then
+    rm -f "$vtmp"
+    warn "dockerd --validate が拒否: $verr"; exit 0
+  fi
+  rm -f "$vtmp"
+fi
+
 sudo mkdir -p "$(dirname "$conf")"
-sudo tee "$conf" >/dev/null <<<"$next"
+if ! write_conf "$next"; then
+  warn "daemon.json を書けない（元の設定のまま）"; exit 0
+fi
 
 # registry-mirrors は SIGHUP で読み直せる（再起動より速く、動いているコンテナも止めない）。
 sudo systemctl reload docker || true
