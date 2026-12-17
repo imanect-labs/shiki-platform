@@ -375,10 +375,11 @@ function SectionBody({ section: s }: { section: ReplySection }) {
         <YuiActionContext.Provider value={null}>
           <DataGridHostContext.Provider value={null}>
             {/* 先頭・末尾のブロックの上下の余白を消す（見出しが無いとき、色合いのアイコンと本文の頭を揃える）。
-                別行立ての数式は包みの内側の `.katex-display` が余白（1em）を持つので、そこも消す。 */}
+                別行立ての数式は包みの内側の `.katex-display` が余白（1em）を持つので、包みがその親の先頭（末尾）に
+                あるときは消す（リスト・引用の頭の数式も揃う。段落の後に続く数式の余白は残す）。 */}
             <Markdown
               external
-              className="text-[13px] [&>:first-child]:!mt-0 [&>:first-child>.katex-display]:!mt-0 [&>:last-child]:!mb-0 [&>:last-child>.katex-display]:!mb-0"
+              className="text-[13px] [&>:first-child]:!mt-0 [&>:last-child]:!mb-0 [&>blockquote>:first-child]:!mt-0 [&>blockquote>:last-child]:!mb-0 [&_:first-child>.katex-display]:!mt-0 [&_:last-child>.katex-display]:!mb-0"
             >
               {s.text}
             </Markdown>
