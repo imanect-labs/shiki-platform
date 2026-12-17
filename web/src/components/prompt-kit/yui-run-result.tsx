@@ -374,8 +374,12 @@ function SectionBody({ section: s }: { section: ReplySection }) {
       return (
         <YuiActionContext.Provider value={null}>
           <DataGridHostContext.Provider value={null}>
-            {/* 先頭・末尾のブロックの上下の余白を消す（見出しが無いとき、色合いのアイコンと本文の頭を揃える）。 */}
-            <Markdown external className="text-[13px] [&>:first-child]:!mt-0 [&>:last-child]:!mb-0">
+            {/* 先頭・末尾のブロックの上下の余白を消す（見出しが無いとき、色合いのアイコンと本文の頭を揃える）。
+                別行立ての数式は包みの内側の `.katex-display` が余白（1em）を持つので、そこも消す。 */}
+            <Markdown
+              external
+              className="text-[13px] [&>:first-child]:!mt-0 [&>:first-child>.katex-display]:!mt-0 [&>:last-child]:!mb-0 [&>:last-child>.katex-display]:!mb-0"
+            >
               {s.text}
             </Markdown>
           </DataGridHostContext.Provider>
