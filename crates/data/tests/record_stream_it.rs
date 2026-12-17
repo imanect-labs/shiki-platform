@@ -1008,7 +1008,8 @@ async fn low_water_mark_never_skips_an_uncommitted_gap() {
     assert!(c.rows.contains_key(&ra.id) && c.rows.contains_key(&rb.id));
 }
 
-/// 権限の剥奪: SSE は TTL 以内に止まり、TTL を超えて続かない。REST は即時。共有解除は TTL を待たない。
+/// 権限の剥奪: SSE は剥奪から TTL を過ぎて始まった最初のバッチまでに、更新を配らずに購読を閉じる（TTL を超えて
+/// 配信が続かない）。REST は即時。共有解除は TTL を待たない。
 #[tokio::test]
 async fn revocation_stops_delivery_within_ttl_and_rest_is_immediate() {
     let Some((pool, authz)) = setup().await else {
@@ -1056,12 +1057,18 @@ async fn revocation_stops_delivery_within_ttl_and_rest_is_immediate() {
         fx.store.get_record(&fx.bob, fx.table, r.id, None).await,
         Err(DataError::NotFound)
     ));
-    // TTL が切れるまで配信を回し続け、止まった時刻を計る。購読の材料は剥奪より前（購読の開始時）に
-    // 解決したので、TTL は剥奪の時刻より前に切れる。判定はバッチの開始時刻で行う（配信の判定は
-    // バッチの先頭で材料を確かめてから行う）。
-    let mut stopped = None;
+    // TTL が切れるまで配信を回し続け、止まったバッチを確かめる。購読の材料は剥奪より前（購読の開始時）に
+    // 解決したので、材料の期限（解決時刻 + TTL）は「剥奪の時刻 + TTL」より前に来る。配信の判定はバッチの
+    // 先頭で材料を確かめてから行うので、**開始時刻が剥奪から TTL 以上後のバッチは、どれも配信せずに購読を
+    // 閉じなければならない**。それより前に始まったバッチでも、材料の期限を過ぎていれば閉じてよいが、
+    // 閉じるバッチは開始時刻を問わず更新を配らない（材料の確認より先に配信が走る回帰を捕まえる）。
+    //
+    // 止まるまでの経過時間（壁時計）では判定しない: バッチの間隔は、このループの 1 周（更新・他テストの
+    // リレーが掴んだ行を待つ `relay_all`・受信待ち）で決まり、負荷の高い CI では 1 周が数百 ms に延びる。
+    // TTL の直前のバッチの次が TTL を大きく過ぎて始まっても、それはテストの刻みであって配信の遅れではない
+    // （#1608: TTL 1 s に対し、止めたバッチの開始が 1.5〜1.6 s だった）。
     let mut seq = 1;
-    while revoked_at.elapsed() < ttl * 3 {
+    let stopped = loop {
         fx.store
             .update_record(
                 &fx.alice,
@@ -1083,23 +1090,29 @@ async fn revocation_stops_delivery_within_ttl_and_rest_is_immediate() {
                 upserts(&ms).is_empty(),
                 "TTL を超えて配信が続かない（{tick_started:?}）"
             );
+            assert!(
+                closed,
+                "TTL を過ぎて始まったバッチで購読が閉じる（{tick_started:?}）"
+            );
         }
         if closed {
-            stopped = Some(tick_started);
-            assert!(ms.iter().any(|m| matches!(
-                m.event,
-                StreamEvent::Reset(data::StreamResetEvent {
-                    reason: StreamResetReason::AuthzChanged
-                })
-            )));
-            break;
+            // 閉じたバッチで届くのは認可の変化による reset だけ（更新は届かない）。
+            assert!(
+                !ms.is_empty()
+                    && ms.iter().all(|m| matches!(
+                        m.event,
+                        StreamEvent::Reset(data::StreamResetEvent {
+                            reason: StreamResetReason::AuthzChanged
+                        })
+                    )),
+                "購読を閉じたバッチは更新を配らず reset だけを送る（{tick_started:?}）: {:?}",
+                c.raw
+            );
+            break tick_started;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let stopped = stopped.expect("TTL で止まる");
+    };
     eprintln!("剥奪から配信停止（を判定したバッチの開始）まで {stopped:?}（TTL {ttl:?}）");
-    // TTL 以内に止まる（バッチの窓 1 つ分の誤差を許す）。
-    assert!(stopped <= ttl + Duration::from_millis(350), "{stopped:?}");
 
     // 共有解除・ロール変更は世代で即時（TTL を長くしても待たない）。
     let fx2 = fixture(
