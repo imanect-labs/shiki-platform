@@ -22,7 +22,14 @@ write_conf() {
   local tmp
   tmp=$(sudo mktemp "$conf.XXXXXX") || return 1
   if ! sudo tee "$tmp" >/dev/null <<<"$1"; then sudo rm -f "$tmp"; return 1; fi
-  sudo chmod 644 "$tmp" && sudo mv -f "$tmp" "$conf"
+  # 元のファイルがあれば権限・所有者を引き継ぐ（mktemp の 600 や固定の 644 で読み取り範囲を変えない）。
+  # 無ければ dockerd が作るときと同じ 644。
+  if sudo test -e "$conf"; then
+    sudo chmod --reference="$conf" "$tmp" && sudo chown --reference="$conf" "$tmp"
+  else
+    sudo chmod 644 "$tmp"
+  fi || { sudo rm -f "$tmp"; return 1; }
+  sudo mv -f "$tmp" "$conf" || { sudo rm -f "$tmp"; return 1; }
 }
 
 had_conf=""
@@ -31,8 +38,12 @@ if sudo test -e "$conf"; then had_conf=1; backup=$(sudo cat "$conf"); fi
 
 # 元の設定に戻す。systemd の起動回数制限（StartLimitBurst）に達していると restart が拒まれるので先に解除する。
 restore() {
-  if [ -n "$had_conf" ]; then write_conf "$backup" || echo "::error::daemon.json を元に戻せない"
-  else sudo rm -f "$conf"; fi
+  # 元に戻せなければ、ミラー入りの設定が残ったまま後続が走るので失敗にする。
+  if [ -n "$had_conf" ]; then
+    write_conf "$backup" || { echo "::error::daemon.json を元に戻せない"; exit 1; }
+  else
+    sudo rm -f "$conf" || { echo "::error::daemon.json を消して元に戻せない"; exit 1; }
+  fi
   sudo systemctl reset-failed docker 2>/dev/null || true
   sudo systemctl restart docker || true
   if ! docker_up; then
@@ -47,8 +58,10 @@ fi
 
 # 反映する前に dockerd 自身に検証させる（不正な設定で再起動して落とさない）。
 if command -v dockerd >/dev/null 2>&1; then
-  vtmp=$(mktemp)
-  printf '%s\n' "$next" >"$vtmp"
+  if ! vtmp=$(mktemp) || ! printf '%s\n' "$next" >"$vtmp"; then
+    rm -f "${vtmp:-}"
+    warn "検証用の一時ファイルを書けない（元の設定のまま）"; exit 0
+  fi
   if ! verr=$(sudo dockerd --validate --config-file "$vtmp" 2>&1); then
     rm -f "$vtmp"
     warn "dockerd --validate が拒否: $verr"; exit 0
