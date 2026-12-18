@@ -160,6 +160,7 @@ use utoipa::{
         crate::routes::collab::collab_ws,
         crate::routes::collab::create_note,
         crate::routes::collab::create_slide,
+        crate::routes::slide_import::import_slide,
         crate::routes::collab::get_access,
         crate::routes::documents::create_document,
         crate::routes::documents::create_sheet,

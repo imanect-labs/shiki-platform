@@ -18,6 +18,7 @@ import { createOfficeSession, OfficeSessionError } from "@/lib/office-api";
 import { useContentSearch, type ContentHit, type ContentSearchStatus } from "@/lib/drive-search";
 import { extensionChangeError, stemRange } from "@/lib/file-name";
 import { isOfficeFile, resourcePath } from "@/lib/resource-link";
+import { importSkippedText, importSlide } from "@/lib/slides-api";
 import {
   breadcrumb,
   createFolder,
@@ -150,6 +151,51 @@ export function DriveBrowser() {
         });
       }
       router.push(`/file/${node.id}`);
+    }
+  };
+
+  // pptx を自前スライドに取り込み、できたスライドを開く（#2038）。変換に数秒〜数十秒かかるので、
+  // 終わるまで消えない通知で待っていることを示す。取り込めなかったもの（グラフなど）は開いた後も残る通知で伝える。
+  const importing = React.useRef(new Set<string>());
+  // 取り込みは数分かかり得る。終わったときにもうドライブを離れていたら、勝手に連れ戻さない。
+  const mounted = React.useRef(true);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const importToSlide = async (node: NodeResponse) => {
+    if (importing.current.has(node.id)) return;
+    importing.current.add(node.id);
+    const progress = toast({
+      title: "スライドに取り込んでいます…",
+      description: node.name,
+      duration: Number.POSITIVE_INFINITY,
+    });
+    try {
+      const res = await importSlide({ fileId: node.id });
+      progress.dismiss();
+      const skipped = importSkippedText(res.report);
+      if (!mounted.current) {
+        toast({
+          title: "スライドに取り込みました",
+          description: [`ドライブの「${res.node.name}」から開けます。`, skipped].filter(Boolean).join(" "),
+          duration: 12_000,
+        });
+        return;
+      }
+      toast({
+        title: "スライドに取り込みました",
+        description: skipped ?? res.node.name,
+        duration: skipped ? 12_000 : undefined,
+      });
+      router.push(`/slides/${res.node.id}`);
+    } catch (e) {
+      progress.dismiss();
+      toast({ variant: "destructive", title: "スライドに取り込めませんでした", description: errorText(e) });
+    } finally {
+      importing.current.delete(node.id);
     }
   };
 
@@ -363,6 +409,9 @@ export function DriveBrowser() {
         void reindex(node);
       case "analysis":
         router.push(`/file/${node.id}/chunks`);
+        break;
+      case "importslide":
+        void importToSlide(node);
         break;
       default:
         setActiveNode(node);
