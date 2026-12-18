@@ -45,6 +45,7 @@ export async function createSheet(input: {
 export async function markdownToDocx(input: { name: string; markdown: string }): Promise<Blob> {
   const res = await apiFetch("/documents/export", {
     method: "POST",
+    readOnly: true,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
