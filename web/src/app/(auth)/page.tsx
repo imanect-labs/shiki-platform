@@ -51,8 +51,8 @@ import { toast } from "@/components/ui/use-toast";
 /// ホーム＝新規チャットの起点。中央のコンポーザに入力するとスレッドを作成して会話画面へ
 /// 遷移し、最初のメッセージは会話画面側で SSE 送信する。
 ///
-/// 上から: 日付と七十二候 → あいさつ → モード切替とその設定 → コンポーザ → 候補 → 葉の区切り →
-/// 続きから／最近の共有 → ショートカット（#964）。
+/// 上から: 日付と七十二候 → あいさつ → モード切替 → コンポーザとその下に引き出すモードの設定 → 候補 →
+/// 葉の区切り → 続きから／最近の共有 → ショートカット（#964）。
 export default function HomePage() {
   const router = useRouter();
   const { data, loading } = useMe();
@@ -208,9 +208,10 @@ export default function HomePage() {
   const placeholder = desktop ? def.placeholder : def.short;
   const pick = (s: Suggestion) => startChat(s.text, s.attachment ? [s.attachment] : []);
 
-  // スマホは上寄せ（モードを切り替えて設定の段の高さが変わっても、あいさつ・切替が上下に動かない）。
+  // 上寄せにする（縦の中央に寄せると、モードを切り替えて設定の段の高さが変わるたびに、あいさつ・切替・
+  // 入力欄まで上下に動く）。設定の段は入力欄の下に引き出すので、入力欄から上は動かない。
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pb-10 pt-[12vh] sm:justify-center sm:py-10">
+    <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pb-10 pt-[12vh] sm:pt-[14vh]">
       {/* スマホは要素を絞る（説明文・候補の注記・最近の共有・ショートカットは出さない。ナビはサイドバーにある）。 */}
       <div className="flex flex-col items-center gap-6 sm:gap-8">
         <div className="text-center">
@@ -229,19 +230,6 @@ export default function HomePage() {
 
         <div className="flex w-full flex-col items-center gap-3">
           <HomeModeTabs value={mode} onChange={setMode} />
-          <HomeModeOptions
-            mode={mode}
-            skill={skill}
-            onSkillChange={setSkill}
-            workspace={workspace}
-            onWorkspaceChange={setWorkspace}
-            approvalMode={approvalMode}
-            onApprovalModeChange={setApprovalMode}
-            createKind={createKind}
-            onCreateKindChange={setCreateKind}
-            searchFolder={searchFolder}
-            onSearchFolderChange={setSearchFolder}
-          />
           <div className="relative mt-1 w-full max-w-2xl">
             {/* 入力欄の右外から、手描き風の点線矢印で「ここから話しかけてね」を演出（文字に重ねない）。 */}
             <ComposerArrow className="absolute -right-28 -top-16 z-10 hidden xl:block" />
@@ -257,6 +245,20 @@ export default function HomePage() {
               // エージェントのときは「+」の作成の保存先にワークスペースを使う。
               autonomous={mode === "agent"}
               workspace={workspace}
+            />
+            {/* モードの設定は入力欄の下から引き出す（切り替えで段の高さが変わっても入力欄が動かない）。 */}
+            <HomeModeOptions
+              mode={mode}
+              skill={skill}
+              onSkillChange={setSkill}
+              workspace={workspace}
+              onWorkspaceChange={setWorkspace}
+              approvalMode={approvalMode}
+              onApprovalModeChange={setApprovalMode}
+              createKind={createKind}
+              onCreateKindChange={setCreateKind}
+              searchFolder={searchFolder}
+              onSearchFolderChange={setSearchFolder}
             />
           </div>
         </div>

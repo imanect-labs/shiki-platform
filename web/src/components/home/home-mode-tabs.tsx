@@ -1,7 +1,10 @@
 "use client";
 
+import * as React from "react";
+
 import { cn } from "@/lib/utils";
 import { HOME_MODES, type HomeMode } from "@/lib/home-modes";
+import { ActiveIndicator } from "@/components/ui/motion-primitives";
 import { useRovingSelect } from "./use-roving-select";
 
 /// モードの設定の段（tabpanel）の id。タブの aria-controls から指す。
@@ -14,7 +17,8 @@ export function homeModeTabId(mode: HomeMode): string {
 const KEYS = HOME_MODES.map((m) => m.key);
 
 /// ホームの入力欄の上に置くモード切替（チャット／社内検索／エージェント／作成・#964）。
-/// 形はサイドバーの履歴の切替と同じ丸いピル。←→・Home・End で移れる（tablist の作法）。
+/// 選んでいる面（つまみ）が選び直したタブへ滑って移る。選んでいるタブのアイコンはモードの差し色にする。
+/// ←→・Home・End で移れる（tablist の作法）。
 export function HomeModeTabs({
   value,
   onChange,
@@ -23,12 +27,14 @@ export function HomeModeTabs({
   onChange: (mode: HomeMode) => void;
 }) {
   const roving = useRovingSelect(KEYS, value, onChange);
+  // つまみの layoutId は画面の中で一意にする（同じ id の要素どうしの間で動くため）。
+  const thumbId = `home-mode-thumb-${React.useId()}`;
 
   return (
     <div
       role="tablist"
       aria-label="モード"
-      className="inline-flex max-w-full gap-0.5 rounded-full border border-border bg-muted p-[3px]"
+      className="inline-flex max-w-full gap-0.5 rounded-full border border-border/70 bg-muted/70 p-[3px]"
     >
       {HOME_MODES.map((m, i) => {
         const active = m.key === value;
@@ -47,15 +53,24 @@ export function HomeModeTabs({
             onClick={() => onChange(m.key)}
             onKeyDown={roving.onKeyDown(i)}
             className={cn(
-              "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] transition-colors sm:px-3.5",
+              "relative inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] sm:px-3.5",
               "outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              active
-                ? "bg-card text-foreground shadow-xs ring-1 ring-border"
-                : "text-foreground/65 hover:text-foreground",
+              "transition-[color,transform] duration-[var(--duration-normal)] ease-[var(--ease-standard)] active:scale-[0.96]",
+              active ? "font-medium text-foreground" : "text-foreground/60 hover:text-foreground",
             )}
           >
-            <Icon className="hidden size-[15px] sm:block" aria-hidden />
-            {m.label}
+            {active ? (
+              <ActiveIndicator
+                layoutId={thumbId}
+                className="absolute inset-0 rounded-full bg-card shadow-[0_1px_2px_rgb(0_0_0/0.06),0_1px_6px_-1px_rgb(0_0_0/0.08)] ring-1 ring-border/80"
+              />
+            ) : null}
+            <Icon
+              className="relative z-[1] hidden size-[15px] transition-colors duration-[var(--duration-normal)] sm:block"
+              style={active ? { color: m.accent } : undefined}
+              aria-hidden
+            />
+            <span className="relative z-[1]">{m.label}</span>
           </button>
         );
       })}
