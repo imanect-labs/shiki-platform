@@ -50,6 +50,9 @@ export function HomeModeOptions({
   onCreateKindChange,
   searchFolder,
   onSearchFolderChange,
+  bypassAllowed = true,
+  onPicked,
+  className,
 }: {
   mode: HomeMode;
   skill: ArtifactMeta | null;
@@ -63,18 +66,63 @@ export function HomeModeOptions({
   /// 社内検索で探すフォルダ（null は見られる社内文書すべて・#965）。
   searchFolder: SearchFolder | null;
   onSearchFolderChange: (f: SearchFolder | null) => void;
+  /// 組織が全自動（bypass）を許しているか。許していなければ選べない形で見せる（選んでから断らない）。
+  bypassAllowed?: boolean;
+  /// 作るものをポインタで選んだあとに呼ぶ（入力欄へ移って、そのまま書き始められるようにする）。
+  onPicked?: () => void;
+  className?: string;
 }) {
   const [wsPickerOpen, setWsPickerOpen] = React.useState(false);
   const [searchPickerOpen, setSearchPickerOpen] = React.useState(false);
-  const approvalRoving = useRovingSelect(APPROVAL_KEYS, approvalMode, onApprovalModeChange);
+  // 矢印キーで移る先からも、選べない全自動は外す。
+  const approvalKeys = React.useMemo(
+    () => (bypassAllowed ? APPROVAL_KEYS : APPROVAL_KEYS.filter((k) => k !== "bypass")),
+    [bypassAllowed],
+  );
+  const approvalRoving = useRovingSelect(approvalKeys, approvalMode, onApprovalModeChange);
   const createRoving = useRovingSelect(CREATE_KEYS, createKind, onCreateKindChange);
   const approval = approvalModeDef(approvalMode);
   const ApprovalIcon = approval.icon;
   const uid = React.useId();
 
+  // スマホの「作るもの」は横に流すので、選んだ種類が右端のぼかしや画面の外に掛かっていたら見える所へ寄せる。
+  const createRow = React.useRef<HTMLDivElement>(null);
+  // 横に流した列の、まだ続きがある側だけをぼかす（端まで来た側は切らずに見せる）。
+  const [createEdges, setCreateEdges] = React.useState({ start: false, end: true });
+  const updateCreateEdges = React.useCallback(() => {
+    const row = createRow.current;
+    if (!row) return;
+    const start = row.scrollLeft > 2;
+    const end = row.scrollLeft + row.clientWidth < row.scrollWidth - 2;
+    setCreateEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  }, []);
+  React.useEffect(() => {
+    const row = createRow.current;
+    if (!row || mode !== "create" || row.scrollWidth <= row.clientWidth) return;
+    const chip = row.querySelector<HTMLElement>('[aria-checked="true"]');
+    if (!chip) return;
+    const r = row.getBoundingClientRect();
+    const c = chip.getBoundingClientRect();
+    const fade = r.width * 0.15; // 右端のぼかし（mask の 85% から先）
+    const delta =
+      c.right > r.right - fade ? c.right - (r.right - fade) : c.left < r.left ? c.left - r.left - 4 : 0;
+    if (delta === 0) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    row.scrollBy({ left: delta, behavior: reduce ? "auto" : "smooth" });
+  }, [mode, createKind]);
+  // 開いたときと幅が変わったときにも、どちらに続きがあるかを測り直す。
+  React.useEffect(() => {
+    const row = createRow.current;
+    if (!row) return;
+    updateCreateEdges();
+    const ro = new ResizeObserver(updateCreateEdges);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, [mode, updateCreateEdges]);
+
   return (
     // スマホでは、チャットの段（スキル・説明）は出さない（スキルは「+」から選べる）。
-    <AutoHeight className={cn(mode === "chat" && "max-sm:hidden")}>
+    <AutoHeight className={cn(mode === "chat" && "max-sm:hidden", className)}>
       <div
         id={HOME_MODE_PANEL_ID}
         role="tabpanel"
@@ -159,19 +207,39 @@ export function HomeModeOptions({
         <div hidden={mode !== "agent"} className="flex flex-col gap-2.5">
           <Row>
             <Field label="作業フォルダ">
-              <button
-                type="button"
-                onClick={() => setWsPickerOpen(true)}
-                aria-label={`作業フォルダ: ${workspace ? workspace.folderName : "マイドライブ"}`}
-                title="エージェントが作業するワークスペースの場所を選ぶ"
-                className={cn(OPTION, "text-foreground/80")}
-              >
-                <HardDrive className="size-3.5 shrink-0 text-[var(--season-summer)]" aria-hidden />
-                <span className="max-w-[160px] truncate">
-                  {workspace ? workspace.folderName : "マイドライブ"}
-                </span>
-                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-              </button>
+              <span className="inline-flex items-center">
+                <button
+                  type="button"
+                  onClick={() => setWsPickerOpen(true)}
+                  aria-label={`作業フォルダ: ${workspace ? workspace.folderName : "マイドライブ"}`}
+                  title="エージェントが作業するワークスペースの場所を選ぶ"
+                  className={cn(
+                    OPTION,
+                    workspace
+                      ? "rounded-r-none border-r-0 border-[var(--season-summer)]/50 bg-[var(--season-summer)]/[0.1] text-foreground"
+                      : "text-foreground/80",
+                  )}
+                >
+                  <HardDrive className="size-3.5 shrink-0 text-[var(--season-summer)]" aria-hidden />
+                  <span className="max-w-[160px] truncate">
+                    {workspace ? workspace.folderName : "マイドライブ"}
+                  </span>
+                  {workspace ? null : (
+                    <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                  )}
+                </button>
+                {workspace ? (
+                  <button
+                    type="button"
+                    onClick={() => onWorkspaceChange(null)}
+                    aria-label="作業フォルダをマイドライブに戻す"
+                    title="マイドライブに戻す"
+                    className="inline-flex h-8 items-center rounded-r-full border border-l-0 border-[var(--season-summer)]/50 bg-[var(--season-summer)]/[0.1] pl-1 pr-2.5 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <X className="size-3.5" aria-hidden />
+                  </button>
+                ) : null}
+              </span>
             </Field>
             <Field label="承認" labelId="home-approval-label" className="sm:ml-auto">
               <div
@@ -180,29 +248,34 @@ export function HomeModeOptions({
                 aria-describedby="home-approval-description"
                 className="inline-flex gap-0.5 rounded-full border border-border/70 bg-background/70 p-0.5"
               >
-                {APPROVAL_MODES.map((m, i) => {
+                {APPROVAL_MODES.map((m) => {
                   const active = m.mode === approvalMode;
                   const Icon = m.icon;
+                  // 組織が禁じている全自動は、並びには残して選べない形で見せる（何が選べないかが分かる）。
+                  const forbidden = m.mode === "bypass" && !bypassAllowed;
+                  const i = approvalKeys.indexOf(m.mode);
                   return (
                     <button
                       key={m.mode}
-                      ref={approvalRoving.ref(i)}
+                      ref={forbidden ? undefined : approvalRoving.ref(i)}
                       type="button"
                       role="radio"
                       aria-checked={active}
-                      tabIndex={approvalRoving.tabIndex(i)}
-                      title={m.description}
+                      disabled={forbidden}
+                      tabIndex={forbidden ? -1 : approvalRoving.tabIndex(i)}
+                      title={forbidden ? "組織の設定で、全自動は使えません" : m.description}
                       data-testid={`home-approval-${m.mode}`}
                       onClick={() => onApprovalModeChange(m.mode)}
-                      onKeyDown={approvalRoving.onKeyDown(i)}
+                      onKeyDown={forbidden ? undefined : approvalRoving.onKeyDown(i)}
                       className={cn(
                         "relative inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        "transition-[color,transform] duration-[var(--duration-normal)] ease-[var(--ease-standard)] active:scale-[0.96]",
+                        "transition-[color,background-color,transform] duration-[var(--duration-normal)] ease-[var(--ease-standard)] enabled:active:scale-[0.96]",
+                        "disabled:cursor-not-allowed disabled:opacity-40",
                         active
                           ? m.danger
                             ? "font-medium text-destructive"
                             : "font-medium text-foreground"
-                          : "text-muted-foreground hover:text-foreground",
+                          : "text-muted-foreground enabled:hover:bg-foreground/[0.05] enabled:hover:text-foreground",
                       )}
                     >
                       {active ? (
@@ -235,7 +308,7 @@ export function HomeModeOptions({
             key={approvalMode}
             id="home-approval-description"
             className={cn(
-              "shiki-rise flex items-start gap-1.5 border-t border-border/60 pt-2 text-xs leading-5",
+              "shiki-rise flex items-start gap-1.5 border-t border-border/60 pt-2 text-xs leading-5 [--rise-duration:180ms]",
               approval.danger ? "text-destructive" : "text-muted-foreground",
             )}
           >
@@ -247,11 +320,22 @@ export function HomeModeOptions({
         </div>
 
         <Row
+          ref={createRow}
           hidden={mode !== "create"}
           role="radiogroup"
           aria-label="作るもの"
-          // スマホは折り返さずに横へ流す（2 段に積まない）。
-          className="gap-x-1 max-sm:-mx-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-1 max-sm:[scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_right,black_85%,transparent)]"
+          onScroll={updateCreateEdges}
+          // スマホは折り返さずに横へ流す（2 段に積まない）。選んだ面の枠が上下で切れないよう少し余白を持たせる。
+          className={cn(
+            "gap-x-1 max-sm:-mx-1 max-sm:-my-0.5 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-1 max-sm:py-0.5 max-sm:[scrollbar-width:none]",
+            createEdges.start && createEdges.end
+              ? "max-sm:[mask-image:linear-gradient(to_right,transparent,black_12%,black_85%,transparent)]"
+              : createEdges.start
+                ? "max-sm:[mask-image:linear-gradient(to_right,transparent,black_12%)]"
+                : createEdges.end
+                  ? "max-sm:[mask-image:linear-gradient(to_right,black_85%,transparent)]"
+                  : null,
+          )}
         >
           {CREATE_KINDS.map((k, i) => {
             const active = k.key === createKind;
@@ -265,14 +349,18 @@ export function HomeModeOptions({
                 aria-checked={active}
                 tabIndex={createRoving.tabIndex(i)}
                 data-testid={`home-create-${k.key}`}
-                onClick={() => onCreateKindChange(k.key)}
+                onClick={(e) => {
+                  onCreateKindChange(k.key);
+                  // ポインタで選んだときだけ入力欄へ移る（キーボードでは並びの中を矢印で移り続けられるように）。
+                  if (e.detail > 0) onPicked?.();
+                }}
                 onKeyDown={createRoving.onKeyDown(i)}
                 className={cn(
                   "relative inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   "transition-[color,background-color,transform] duration-[var(--duration-normal)] ease-[var(--ease-standard)] active:scale-[0.96]",
                   active
                     ? "font-medium text-foreground"
-                    : "text-foreground/65 hover:bg-background/60 hover:text-foreground",
+                    : "text-foreground/65 hover:bg-foreground/[0.05] hover:text-foreground",
                 )}
               >
                 {active ? (
@@ -318,22 +406,30 @@ const OPTION =
 /// トレイの 1 段。どのモードの段も 1 行の高さを揃え、モードを行き来しても高さが変わらないようにする。
 /// 表示に戻るたびに浮かせて出す（`shiki-rise` は display が戻ると再生される）。
 function Row({
+  ref,
   hidden = false,
   className,
   children,
   ...aria
 }: {
+  ref?: React.Ref<HTMLDivElement>;
   hidden?: boolean;
   className?: string;
   children: React.ReactNode;
   role?: string;
   "aria-label"?: string;
+  onScroll?: React.UIEventHandler<HTMLDivElement>;
 }) {
   return (
     <div
+      ref={ref}
       hidden={hidden}
       {...aria}
-      className={cn("shiki-rise flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2", className)}
+      // 段の入れ替えは短く出す（高さが伸びる間に中身が空いて見える時間を作らない）。
+      className={cn(
+        "shiki-rise flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2 [--rise-duration:160ms]",
+        className,
+      )}
     >
       {children}
     </div>
@@ -386,7 +482,7 @@ function AutoHeight({ className, children }: { className?: string; children: Rea
     <div
       className={cn(
         "overflow-hidden",
-        animate && "transition-[height] duration-300 ease-[var(--ease-standard)]",
+        animate && "transition-[height] duration-[260ms] ease-[var(--ease-standard)]",
         className,
       )}
       style={height === null ? undefined : { height }}

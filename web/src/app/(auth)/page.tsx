@@ -47,6 +47,7 @@ import { HomeModeTabs } from "@/components/home/home-mode-tabs";
 import { PromptSuggestions } from "@/components/chat/prompt-suggestions";
 import { ShortcutGrid } from "@/components/home/shortcut-grid";
 import { toast } from "@/components/ui/use-toast";
+import { cn } from "@/lib/utils";
 
 /// ホーム＝新規チャットの起点。中央のコンポーザに入力するとスレッドを作成して会話画面へ
 /// 遷移し、最初のメッセージは会話画面側で SSE 送信する。
@@ -105,6 +106,16 @@ export default function HomePage() {
   const setMode = (next: HomeMode) => {
     if (next !== "chat") setSkill(null);
     setModeState(next);
+  };
+
+  // モードや作るものをポインタで選んだら、入力欄へ移ってそのまま書き始められるようにする。
+  // 指で操作する端末では移さない（ソフトキーボードが開いて、選んだ設定の段を隠してしまう）。
+  const composerBox = React.useRef<HTMLDivElement>(null);
+  const focusComposer = () => {
+    if (!window.matchMedia("(pointer: fine)").matches) return;
+    composerBox.current
+      ?.querySelector<HTMLElement>('[aria-label="メッセージを入力"]')
+      ?.focus({ preventScroll: true });
   };
 
   const suggestions = React.useMemo(
@@ -206,6 +217,9 @@ export default function HomePage() {
   // スマホの入力欄は 1 行なので、短い文言にする（長い文は途中で切れて読めない）。
   const def = mode === "create" ? createKindDef(createKind) : homeModeDef(mode);
   const placeholder = desktop ? def.placeholder : def.short;
+  // プレースホルダが変わったら（モード・作るものの切替）、新しい文言をふわっと出す。
+  // 2 つの同じアニメを交互に当てて、変わるたびに始め直す（最初の表示では動かさない）。
+  const placeholderSwaps = useChangeCount(placeholder);
   const pick = (s: Suggestion) => startChat(s.text, s.attachment ? [s.attachment] : []);
 
   // 上寄せにする（縦の中央に寄せると、モードを切り替えて設定の段の高さが変わるたびに、あいさつ・切替・
@@ -214,7 +228,7 @@ export default function HomePage() {
     <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pb-10 pt-[12vh] sm:pt-[14vh]">
       {/* スマホは要素を絞る（説明文・候補の注記・最近の共有・ショートカットは出さない。ナビはサイドバーにある）。 */}
       <div className="flex flex-col items-center gap-6 sm:gap-8">
-        <div className="text-center">
+        <div className="shiki-rise text-center">
           <TodayLine />
           {loading ? (
             <Skeleton className="mx-auto h-9 w-72" />
@@ -228,9 +242,21 @@ export default function HomePage() {
           </p>
         </div>
 
-        <div className="flex w-full flex-col items-center gap-3">
-          <HomeModeTabs value={mode} onChange={setMode} />
-          <div className="relative mt-1 w-full max-w-2xl">
+        <div
+          className="shiki-rise flex w-full flex-col items-center gap-3"
+          style={{ ["--rise-delay" as string]: "70ms" }}
+          aria-busy={starting || undefined}
+        >
+          <div className={cn("transition-opacity duration-[var(--duration-normal)]", starting && "opacity-60")}>
+            <HomeModeTabs value={mode} onChange={setMode} onPicked={focusComposer} disabled={starting} />
+          </div>
+          <div
+            ref={composerBox}
+            className={cn(
+              "relative mt-1 w-full max-w-2xl",
+              placeholderSwaps > 0 && (placeholderSwaps % 2 ? "home-placeholder-a" : "home-placeholder-b"),
+            )}
+          >
             {/* 入力欄の右外から、手描き風の点線矢印で「ここから話しかけてね」を演出（文字に重ねない）。 */}
             <ComposerArrow className="absolute -right-28 -top-16 z-10 hidden xl:block" />
             <Composer
@@ -259,6 +285,13 @@ export default function HomePage() {
               onCreateKindChange={setCreateKind}
               searchFolder={searchFolder}
               onSearchFolderChange={setSearchFolder}
+              bypassAllowed={bypassAllowed}
+              onPicked={focusComposer}
+              // 会話を始めている間は設定を変えさせない（送った内容と画面の設定を食い違わせない）。
+              className={cn(
+                "transition-opacity duration-[var(--duration-normal)]",
+                starting && "pointer-events-none opacity-60",
+              )}
             />
           </div>
         </div>
@@ -275,6 +308,13 @@ export default function HomePage() {
       </div>
     </div>
   );
+}
+
+/// 値が最初の値から変わった回数（変わるたびに演出を始め直すのに使う）。
+function useChangeCount<T>(value: T): number {
+  const [state, setState] = React.useState({ value, count: 0 });
+  if (!Object.is(state.value, value)) setState({ value, count: state.count + 1 });
+  return Object.is(state.value, value) ? state.count : state.count + 1;
 }
 
 /// 時間帯のあいさつ（端末の時刻）。

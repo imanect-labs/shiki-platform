@@ -22,9 +22,16 @@ const KEYS = HOME_MODES.map((m) => m.key);
 export function HomeModeTabs({
   value,
   onChange,
+  onPicked,
+  disabled = false,
 }: {
   value: HomeMode;
   onChange: (mode: HomeMode) => void;
+  /// ポインタでタブを選んだあとに呼ぶ（入力欄へ移って、そのまま書き始められるようにする）。
+  /// ←→ で移るときは呼ばない（フォーカスはタブに残し、続けて矢印で移れるようにする）。
+  onPicked?: () => void;
+  /// 会話を始めている間は切り替えさせない。
+  disabled?: boolean;
 }) {
   const roving = useRovingSelect(KEYS, value, onChange);
   // つまみの layoutId は画面の中で一意にする（同じ id の要素どうしの間で動くため）。
@@ -50,13 +57,20 @@ export function HomeModeTabs({
             aria-controls={HOME_MODE_PANEL_ID}
             tabIndex={roving.tabIndex(i)}
             data-testid={`home-mode-${m.key}`}
-            onClick={() => onChange(m.key)}
+            disabled={disabled}
+            onClick={(e) => {
+              onChange(m.key);
+              if (e.detail > 0) onPicked?.();
+            }}
             onKeyDown={roving.onKeyDown(i)}
             className={cn(
               "relative inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] sm:px-3.5",
               "outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              "transition-[color,transform] duration-[var(--duration-normal)] ease-[var(--ease-standard)] active:scale-[0.96]",
-              active ? "font-medium text-foreground" : "text-foreground/60 hover:text-foreground",
+              "transition-[color,background-color,transform] duration-[var(--duration-normal)] ease-[var(--ease-standard)] enabled:active:scale-[0.96]",
+              "disabled:cursor-default",
+              active
+                ? "font-medium text-foreground"
+                : "text-foreground/60 enabled:hover:bg-foreground/[0.045] enabled:hover:text-foreground",
             )}
           >
             {active ? (
