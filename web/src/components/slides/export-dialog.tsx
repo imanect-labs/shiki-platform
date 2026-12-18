@@ -29,6 +29,7 @@ import {
 import { toast } from "@/components/ui/use-toast";
 import { deckChrome } from "@/lib/slides/design";
 import { StorageApiError, uploadNewFile } from "@/lib/storage";
+import { storageScopeGeneration } from "@/lib/user-storage";
 
 type Phase =
   | { kind: "running" }
@@ -91,6 +92,9 @@ export function ExportDialog({
 
   /// ドライブに保存する。`open` なら保存した pptx を Office（Collabora）で開く。
   const saveToDrive = async (blob: Blob, open: boolean) => {
+    // 押した時点のユーザー世代を最後まで持ち回る。置き場所を調べているあいだに別タブでログアウト・
+    // 別の人がログインしても、その人のドライブへ上げない（画像の挿入と同じ扱い）。
+    const scope = storageScopeGeneration();
     setSaving(open ? "open" : "save");
     let leaving = false;
     try {
@@ -102,13 +106,13 @@ export function ExportDialog({
       // 同じ名前があれば連番名で保存する（書き出し直すたびに失敗していた・#880）。
       let node;
       try {
-        node = await uploadNewFile({ file, parentId });
+        node = await uploadNewFile({ file, parentId, expectedScopeGeneration: scope });
       } catch (e) {
         // スライドのフォルダへ置けない（閲覧だけの共有・ゴミ箱に入ったフォルダ）ときだけ最上位へ置き直す。
         // ログインし直しでの中断などは置き直さない（別の人のドライブへ上げてしまう）。
         const denied = e instanceof StorageApiError && (e.status === 403 || e.status === 404);
         if (parentId === undefined || !denied) throw e;
-        node = await uploadNewFile({ file });
+        node = await uploadNewFile({ file, expectedScopeGeneration: scope });
       }
       toast({ title: "ドライブに保存しました", description: node.name });
       if (open) {

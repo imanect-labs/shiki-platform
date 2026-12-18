@@ -107,3 +107,53 @@ test("スライドのフォルダへ置けないときは最上位へ置いて�
   expect(node.name).toMatch(/\.pptx$/);
   expect(node.parent_id).toBeNull();
 });
+
+/// 置き場所を調べているあいだに別タブでログアウトされたら、保存しない（押した時点の人のドライブにしか
+/// 上げない）。置き場所の問い合わせ（スライドのノードの取得）を止めておき、その間にログアウトを流す。
+test("保存先を調べている間に別タブでログアウトしたら保存しない", async ({ page }) => {
+  await loginViaKeycloak(page);
+  const folderId = await createFolderApi(page, uniqueName("書き出し先"));
+  cleanup.add(() => trashFolderApi(page, folderId));
+
+  await page.goto(`/drive?folder=${folderId}`);
+  await page.getByRole("button", { name: "新規作成" }).click();
+  await page.getByTestId("new-slide").click();
+  await page.waitForURL(/\/slides\//, { timeout: 60_000 });
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 20_000 });
+  const slideId = page.url().match(/\/slides\/([0-9a-f-]{36})/i)?.[1] ?? "";
+
+  await page.getByTestId("slide-export").click();
+  await page.getByTestId("slide-export-pptx").click();
+  await expect(page.getByTestId("slide-export-report")).toBeVisible({ timeout: 60_000 });
+
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let asked!: () => void;
+  const lookedUp = new Promise<void>((resolve) => {
+    asked = resolve;
+  });
+  await page.route(`**/api/files/${slideId}`, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    asked();
+    await held;
+    await route.fallback();
+  });
+  let uploads = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && new URL(r.url()).pathname === "/api/files") uploads += 1;
+  });
+
+  await page.getByTestId("slide-export-open-office").click();
+  await lookedUp;
+  const other = await page.context().newPage();
+  await other.goto(new URL("/icon.svg", page.url()).toString());
+  await other.evaluate(() => localStorage.setItem("shiki:logout-signal", String(Date.now())));
+  await other.close();
+  release();
+
+  await page.waitForTimeout(1_500);
+  expect(uploads).toBe(0);
+  expect(page.url()).not.toMatch(/\/office\//);
+});
