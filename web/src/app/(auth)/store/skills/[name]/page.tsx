@@ -135,7 +135,7 @@ function StoreSkillInner() {
         <DetailSection title="頼み方の例">
           <ul aria-label="頼み方の例">
             {item.guide.examples.map((ex) => (
-              <li key={ex} className={cn(SURFACE_ROW, "px-5 py-3.5 text-[14px] leading-relaxed [overflow-wrap:anywhere]")}>
+              <li key={ex} className={cn(SURFACE_ROW, "px-1 py-3.5 text-[14px] leading-relaxed [overflow-wrap:anywhere]")}>
                 <ExampleText text={ex} />
               </li>
             ))}
@@ -145,7 +145,7 @@ function StoreSkillInner() {
 
       {item.guide ? (
         <DetailSection title="扱うデータ">
-          <div className="grid gap-x-8 gap-y-4 px-5 py-4 md:grid-cols-2">
+          <div className={cn(SURFACE_ROW, "grid gap-x-8 gap-y-4 px-1 py-4 md:grid-cols-2")}>
             <DataList label="読むもの" items={reads} />
             <DataList label="外部に送るもの" items={sends} />
           </div>

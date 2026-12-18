@@ -127,7 +127,7 @@ function WorkflowEntry({ w }: { w: WorkflowTemplateSummary }) {
       title={w.title}
       description={w.summary}
       meta={`${w.trigger.label} · ${w.category}`}
-      media={<WorkflowPreview ir={w.ir} className="h-full w-full bg-background" />}
+      media={<WorkflowPreview ir={w.ir} className="h-full w-full bg-muted/45" />}
     />
   );
 }

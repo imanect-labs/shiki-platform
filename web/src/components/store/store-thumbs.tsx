@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import { cronLabel, fieldTypeLabel, splitExample } from "./store-format";
 
 /// 見本の台（画面の地の色・角丸）。一覧の箱はこれだけ（文字は台の下に地のまま置く）。
-export const THUMB_STAGE = "relative h-full w-full overflow-hidden bg-background";
+export const THUMB_STAGE = "relative h-full w-full overflow-hidden bg-muted/45";
 
 /// スキルの札（入力欄でスキルを選んだときと同じ、冬の色を淡く敷いた札）。
 function SkillToken({ label, className }: { label: string; className?: string }) {
@@ -104,14 +104,14 @@ export function AppMapThumb({ listing, name }: { listing: AppListing | null; nam
   }
   return (
     <div className={cn(THUMB_STAGE, "grid grid-cols-[minmax(0,1.1fr)_1.25rem_minmax(0,1fr)] items-center px-5 py-4")} aria-hidden>
-      <div className="space-y-2">
+      <div className="space-y-3">
         {tables.slice(0, 2).map((t) => (
-          <div key={t.name} className="rounded-lg border bg-card text-[11.5px] shadow-xs">
-            <p className="flex items-center gap-1.5 border-b px-2.5 py-1.5 font-medium">
+          <div key={t.name} className="text-[11.5px]">
+            <p className="flex items-center gap-1.5 border-b border-foreground/15 pb-1 font-medium">
               <Table2 className="size-3.5 text-season-summer" />
               <span className="truncate">{t.name}</span>
             </p>
-            <ul className="px-2.5 py-1">
+            <ul className="pt-1">
               {t.fields.slice(0, 4).map((f) => (
                 <li key={f.name} className="flex justify-between gap-2 py-px">
                   <span className="truncate">{f.name}</span>
@@ -126,7 +126,7 @@ export function AppMapThumb({ listing, name }: { listing: AppListing | null; nam
       <div className="h-[60%] border-y border-l border-dashed border-foreground/25" />
       <ul className="space-y-1.5 text-[11.5px]">
         {runs.slice(0, 5).map((r) => (
-          <li key={r.label} className="flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-1 shadow-xs">
+          <li key={r.label} className="flex items-center gap-1.5 py-0.5">
             <r.icon className="size-3 shrink-0 text-muted-foreground" />
             <span className="truncate">{r.label}</span>
           </li>

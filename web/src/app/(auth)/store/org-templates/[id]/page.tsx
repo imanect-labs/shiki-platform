@@ -87,7 +87,7 @@ export default function OrgTemplateDetailPage() {
           {detail.preview_text.trim() ? (
             <>
               <div
-                className="max-h-[70vh] overflow-y-auto rounded-md border bg-white px-6 py-6 text-zinc-800 md:px-10 md:py-8 dark:bg-card dark:text-foreground"
+                className="max-h-[70vh] overflow-y-auto rounded-xl bg-muted/45 px-6 py-6 md:px-10 md:py-8"
                 data-testid="org-template-preview"
               >
                 <Markdown>{detail.preview_text}</Markdown>
@@ -98,7 +98,7 @@ export default function OrgTemplateDetailPage() {
             </>
           ) : (
             <>
-              <div className="overflow-hidden rounded-md border">
+              <div className="overflow-hidden rounded-xl bg-muted/45">
                 <OrgTemplateThumb t={detail} large />
               </div>
               <p className="mt-2 text-[13px] text-muted-foreground">
@@ -127,15 +127,15 @@ export default function OrgTemplateDetailPage() {
           </div>
 
           <dl className={cn(SURFACE, "text-[13px]")}>
-            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-1 py-2.5")}>
               <dt className="text-muted-foreground">作成先</dt>
               <dd>マイドライブ</dd>
             </div>
-            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-1 py-2.5")}>
               <dt className="shrink-0 text-muted-foreground">ファイル名</dt>
               <dd className="truncate">{detail.file_name}</dd>
             </div>
-            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-1 py-2.5")}>
               <dt className="text-muted-foreground">大きさ</dt>
               <dd className="tabular-nums">{formatBytes(detail.size_bytes)}</dd>
             </div>

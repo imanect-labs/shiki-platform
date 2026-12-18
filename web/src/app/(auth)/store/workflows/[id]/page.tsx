@@ -87,7 +87,7 @@ export default function StoreWorkflowPage() {
         <WorkflowPreview
           ir={data.ir}
           interactive
-          className="h-[320px] rounded-2xl border bg-background shadow-xs md:h-[380px]"
+          className="h-[320px] rounded-xl bg-muted/45 md:h-[380px]"
         />
       </section>
 
@@ -121,7 +121,7 @@ function NumberedList({ items }: { items: string[] }) {
   return (
     <ol>
       {items.map((s, i) => (
-        <li key={`${i}-${s}`} className={cn(SURFACE_ROW, "grid grid-cols-[1.5rem_minmax(0,1fr)] gap-3 px-5 py-3")}>
+        <li key={`${i}-${s}`} className={cn(SURFACE_ROW, "grid grid-cols-[1.5rem_minmax(0,1fr)] gap-3 px-1 py-3")}>
           <span className="text-[12.5px] tabular-nums leading-6 text-muted-foreground">{i + 1}</span>
           <span>{s}</span>
         </li>

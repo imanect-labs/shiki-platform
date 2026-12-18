@@ -95,7 +95,7 @@ export default function TemplateDetailPage() {
                 if (e.key === "ArrowLeft") setPage((p) => Math.max(0, p - 1));
               }}
             >
-              <div className="overflow-hidden rounded-md border">
+              <div className="overflow-hidden rounded-xl">
                 <SlideFrame slide={current} title={`${detail.title} の ${page + 1} 枚目`} className="rounded-none" />
               </div>
               {current.notes ? (
@@ -133,7 +133,7 @@ export default function TemplateDetailPage() {
               </ol>
             </div>
           ) : detail.body.kind === "note" ? (
-            <div className="rounded-md border bg-white px-6 py-6 text-zinc-800 md:px-10 md:py-8 dark:bg-card dark:text-foreground">
+            <div className="rounded-xl bg-muted/45 px-6 py-6 md:px-10 md:py-8">
               <Markdown>{detail.body.markdown}</Markdown>
             </div>
           ) : detail.preview.kind === "table" ? (
@@ -200,11 +200,11 @@ export default function TemplateDetailPage() {
           </div>
 
           <dl className={cn(SURFACE, "text-[13px]")}>
-            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-1 py-2.5")}>
               <dt className="text-muted-foreground">作成先</dt>
               <dd>{detail.format === "table" ? "データ" : "マイドライブ"}</dd>
             </div>
-            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
+            <div className={cn(SURFACE_ROW, "flex justify-between gap-4 px-1 py-2.5")}>
               <dt className="text-muted-foreground">ファイル名</dt>
               <dd className="truncate">{detail.file_name}</dd>
             </div>

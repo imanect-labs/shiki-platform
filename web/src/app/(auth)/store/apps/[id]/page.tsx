@@ -119,7 +119,7 @@ export default function StoreAppPage() {
     >
       {status.kind === "requested" ? (
         <DetailSection title="あなたの申請">
-          <div className="px-5 py-3.5">
+          <div className={cn(SURFACE_ROW, "px-1 py-3.5")}>
             <p className="text-xs text-muted-foreground">{formatDateTime(status.request.created_at)} に申請 · 判断待ち</p>
             {status.request.reason ? <p className="mt-1 whitespace-pre-wrap">{status.request.reason}</p> : null}
           </div>
@@ -250,7 +250,7 @@ function AppContents({ listing }: { listing: AppListing }) {
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className={cn(SURFACE_ROW, "grid gap-1 px-5 py-3 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-4")}>
+    <div className={cn(SURFACE_ROW, "grid gap-1 px-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-4")}>
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="min-w-0">{children}</dd>
     </div>
@@ -260,7 +260,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 /// テーブルの列（名前・型・必須）。
 function TableColumns({ name, fields }: { name: string; fields: ListingField[] }) {
   return (
-    <div className={cn(SURFACE_ROW, "px-5 py-4")}>
+    <div className={cn(SURFACE_ROW, "px-1 py-4")}>
       <h3 className="mb-2 flex items-baseline gap-2 text-[13.5px] font-medium">
         {name}
         {fields.length > 0 ? (

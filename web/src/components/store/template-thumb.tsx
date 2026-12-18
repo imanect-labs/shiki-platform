@@ -66,7 +66,7 @@ export function NoteThumb({
       aria-hidden
       className={cn(
         // 行は縮めない（高さ固定の縦並びで truncate の行が潰れて消えるのを防ぎ、はみ出した下の行を切る）。
-        "flex aspect-video flex-col gap-1 overflow-hidden bg-white px-[7%] py-[6%] text-zinc-800 [&>*]:shrink-0",
+        "flex aspect-video flex-col gap-1 overflow-hidden px-[7%] py-[6%] text-foreground/85 [&>*]:shrink-0",
         large ? "text-[13px]" : "text-[9.5px]",
         className,
       )}
@@ -138,7 +138,7 @@ function NoteLine({ line, large }: { line: NoteLineKind; large?: boolean }) {
   switch (line.kind) {
     case "h1":
       return (
-        <p className={cn("truncate font-bold text-zinc-900", large ? "text-[20px]" : "text-[13px]")}>
+        <p className={cn("truncate font-bold text-foreground", large ? "text-[20px]" : "text-[13px]")}>
           {line.text}
         </p>
       );
@@ -146,7 +146,7 @@ function NoteLine({ line, large }: { line: NoteLineKind; large?: boolean }) {
       return (
         <p
           className={cn(
-            "mt-[0.4em] truncate border-b border-zinc-200 pb-[0.15em] font-semibold text-[var(--season-summer)]",
+            "mt-[0.4em] truncate border-b border-foreground/10 pb-[0.15em] font-semibold text-[var(--season-summer)]",
             large ? "text-[15px]" : "text-[10.5px]",
           )}
         >
@@ -154,11 +154,11 @@ function NoteLine({ line, large }: { line: NoteLineKind; large?: boolean }) {
         </p>
       );
     case "h3":
-      return <p className="truncate font-semibold text-zinc-700">{line.text}</p>;
+      return <p className="truncate font-semibold text-foreground/80">{line.text}</p>;
     case "li":
       return (
         <p className="flex min-w-0 items-baseline gap-[0.5em]">
-          <span className="shrink-0 text-zinc-400">{line.check === null ? "・" : line.check ? "☑" : "☐"}</span>
+          <span className="shrink-0 text-muted-foreground/70">{line.check === null ? "・" : line.check ? "☑" : "☐"}</span>
           <span className="truncate">{line.text}</span>
         </p>
       );
@@ -166,8 +166,8 @@ function NoteLine({ line, large }: { line: NoteLineKind; large?: boolean }) {
       return (
         <div
           className={cn(
-            "grid gap-[0.5em] border-b border-zinc-100 py-[0.1em]",
-            line.head && "bg-zinc-50 font-semibold text-zinc-600",
+            "grid gap-[0.5em] border-b border-foreground/[0.06] py-[0.1em]",
+            line.head && "font-semibold text-muted-foreground",
           )}
           style={{ gridTemplateColumns: `repeat(${Math.max(1, line.cells.length)}, minmax(0, 1fr))` }}
         >
@@ -179,7 +179,7 @@ function NoteLine({ line, large }: { line: NoteLineKind; large?: boolean }) {
         </div>
       );
     default:
-      return <p className="truncate text-zinc-600">{line.text}</p>;
+      return <p className="truncate text-muted-foreground">{line.text}</p>;
   }
 }
 
@@ -201,17 +201,17 @@ export function TableThumb({
     <div
       aria-hidden={!large}
       className={cn(
-        "flex flex-col overflow-hidden bg-white text-zinc-700",
+        "flex flex-col overflow-hidden text-foreground/80",
         !large && "aspect-video p-[5%] text-[9.5px]",
-        large && "rounded-lg border text-[13px]",
+        large && "text-[13px]",
         className,
       )}
     >
       {/* 大きく見せるときは列を詰めずに全部読めるようにし、はみ出す分は横にスクロールする。 */}
-      <div className={cn(large ? "overflow-x-auto" : "overflow-hidden rounded-md border border-zinc-200")}>
+      <div className={cn(large ? "overflow-x-auto" : "overflow-hidden")}>
         <table className={cn("w-full border-collapse", large ? "whitespace-nowrap" : "table-fixed")}>
           <thead>
-            <tr className="bg-zinc-50 text-left text-zinc-500">
+            <tr className="border-b border-foreground/15 text-left text-muted-foreground">
               {cols.map((c) => (
                 <th key={c} className={cn("font-semibold", !large && "truncate", large ? "px-3 py-2" : "px-[0.6em] py-[0.45em]")}>
                   {c}
@@ -221,7 +221,7 @@ export function TableThumb({
           </thead>
           <tbody>
             {shown.map((r, i) => (
-              <tr key={i} className="border-t border-zinc-100">
+              <tr key={i} className="border-t border-foreground/[0.06]">
                 {cols.map((c, j) => (
                   <td key={c} className={cn(!large && "truncate", large ? "px-3 py-2" : "px-[0.6em] py-[0.45em]")}>
                     <Cell value={r[j] ?? ""} />

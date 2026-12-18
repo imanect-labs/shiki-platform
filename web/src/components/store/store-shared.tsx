@@ -70,10 +70,10 @@ export function SectionHead({
   );
 }
 
-/// シキの面（設定・ホームと同じ角の大きい面・行の間は控えめな荒い破線）。
-export const SURFACE = "rule-soft overflow-hidden rounded-2xl border bg-card shadow-xs";
-/// 面の中の 1 行の区切り（先頭の行には線を引かない）。
-export const SURFACE_ROW = "shiki-dash-top first:bg-none";
+/// まとまり（箱で囲まない: 枠・地の色・影を持たず、行の間と終わりに控えめな荒い破線だけを引く）。
+export const SURFACE = "rule-soft shiki-dash-bottom";
+/// まとまりの中の 1 行（上に破線。最後の線はまとまりの下の破線が引く）。
+export const SURFACE_ROW = "shiki-dash-top";
 
 /// ワークフロー・スキル・アプリの並び（PC で 2 列）。箱で囲まず、見本の台の下に題・説明・事実を地のまま置く。
 export function MediaGrid({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
@@ -106,13 +106,13 @@ export function MediaTile({
 }) {
   return (
     <li data-testid={testId} className="group/tile relative min-w-0">
-      <div className="aspect-[16/9] overflow-hidden rounded-2xl border border-border/70 transition-colors duration-fast group-hover/tile:border-foreground/25">
+      <div className="aspect-[16/9] overflow-hidden rounded-xl transition-opacity duration-fast group-hover/tile:opacity-85">
         {media}
       </div>
       <div className="mt-3 flex items-start justify-between gap-3 px-0.5">
         <Link
           href={href}
-          className="min-w-0 truncate pt-0.5 text-[15px] font-medium outline-none after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-offset-4 focus-visible:after:ring-offset-background"
+          className="min-w-0 truncate pt-0.5 text-[15px] font-medium outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-offset-4 focus-visible:after:ring-offset-background"
         >
           {title}
         </Link>
@@ -166,7 +166,7 @@ export function FacetRail({ groups }: { groups: FacetGroup[] }) {
                   className={cn(
                     "flex h-8 shrink-0 items-center justify-between gap-3 rounded-full px-3 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring md:w-full md:rounded-lg md:px-2.5",
                     on
-                      ? "bg-card font-medium text-foreground shadow-xs ring-1 ring-border"
+                      ? "bg-foreground/[0.07] font-medium text-foreground"
                       : "bg-muted text-foreground/65 hover:text-foreground md:bg-transparent md:hover:bg-accent/60",
                   )}
                 >
@@ -348,7 +348,7 @@ export function ShowMore({ rest, onMore }: { rest: number; onMore: () => void })
 /// 欄の読み込み中。
 export function SectionLoading() {
   return (
-    <p className={cn(SURFACE, "flex items-center justify-center gap-2 px-5 py-7 text-[13px] text-muted-foreground")}>
+    <p className={cn(SURFACE, "shiki-dash-top flex items-center justify-center gap-2 px-1 py-7 text-[13px] text-muted-foreground")}>
       <Loader2 className="size-4 animate-spin" aria-hidden />
       読み込み中…
     </p>
@@ -357,7 +357,7 @@ export function SectionLoading() {
 
 /// 欄に何も無い・合うものが無い。
 export function SectionEmpty({ children }: { children: React.ReactNode }) {
-  return <p className={cn(SURFACE, "px-5 py-7 text-center text-[13px] text-muted-foreground")}>{children}</p>;
+  return <p className={cn(SURFACE, "shiki-dash-top px-1 py-7 text-center text-[13px] text-muted-foreground")}>{children}</p>;
 }
 
 /// 欄を読めなかった（空に見せない）。
@@ -366,7 +366,7 @@ export function SectionFailed({ what, onRetry }: { what: string; onRetry: () => 
     <div
       role="alert"
       data-testid="list-load-failed"
-      className={cn(SURFACE, "flex flex-wrap items-center justify-between gap-3 px-5 py-4 text-[13px]")}
+      className={cn(SURFACE, "shiki-dash-top flex flex-wrap items-center justify-between gap-3 px-1 py-4 text-[13px]")}
     >
       <span>{what}を読み込めませんでした。</span>
       <Button variant="outline" size="sm" onClick={onRetry}>
@@ -445,7 +445,7 @@ export function FactList({ items }: { items: [string, React.ReactNode][] }) {
   return (
     <dl className={cn(SURFACE, "text-[13px]")}>
       {items.map(([k, v]) => (
-        <div key={k} className={cn(SURFACE_ROW, "flex justify-between gap-4 px-4 py-2.5")}>
+        <div key={k} className={cn(SURFACE_ROW, "flex justify-between gap-4 px-1 py-2.5")}>
           <dt className="shrink-0 text-muted-foreground">{k}</dt>
           <dd className="min-w-0 text-right">{v}</dd>
         </div>
@@ -492,7 +492,7 @@ export function DetailSection({
 /// 面の中の 1 行（左に項目・右に値。`mono` の値は等幅で控えめに）。
 export function SurfaceRow({ label, children }: { label: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <div className={cn(SURFACE_ROW, "flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-baseline sm:justify-between sm:gap-6")}>
+    <div className={cn(SURFACE_ROW, "flex flex-col gap-1 px-1 py-3 sm:flex-row sm:items-baseline sm:justify-between sm:gap-6")}>
       <div className="min-w-0">{label}</div>
       {children !== undefined ? <div className="min-w-0 text-xs text-muted-foreground sm:text-right">{children}</div> : null}
     </div>

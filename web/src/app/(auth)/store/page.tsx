@@ -134,7 +134,7 @@ function StoreInner() {
           <div
             role="tablist"
             aria-label="種類"
-            className="inline-flex rounded-full border border-border bg-muted p-[3px] sm:gap-0.5"
+            className="inline-flex gap-0.5 sm:gap-1"
           >
             {KINDS.map((k) => {
               const selected = k.value === kind;
@@ -149,7 +149,7 @@ function StoreInner() {
                   className={cn(
                     "inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-[12.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring sm:px-3.5 sm:text-[13px]",
                     selected
-                      ? "bg-card text-foreground shadow-xs ring-1 ring-border"
+                      ? "bg-foreground/[0.07] font-medium text-foreground"
                       : "text-foreground/65 hover:text-foreground",
                   )}
                 >
@@ -283,7 +283,7 @@ function NoResults({ query }: { query: string }) {
     }
   };
   return (
-    <div className="rounded-2xl border border-dashed px-6 py-12 text-center">
+    <div className="shiki-dash-top px-1 py-12 text-center">
       <p className="text-sm">「{query}」に合うものはありません。</p>
       <p className="mt-1 text-[13px] text-muted-foreground">
         別の言葉で探すか、やりたいことをチャットで相談してください。

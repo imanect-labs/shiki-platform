@@ -99,22 +99,13 @@ const SAMPLES: Record<string, Sample> = {
   "template-maker": { kind: "form", title: "出張報告書", fields: ["日程", "目的", "成果", "経費"] },
 };
 
-/// 紙面（白い紙を台の下へはみ出させて置く）。
+/// 出来上がりの中身（紙や枠で囲まず、台の上に文字のまま置く）。
 function Sheet({ children, className }: { children: React.ReactNode; className?: string }) {
-  return (
-    <div
-      className={cn(
-        "absolute inset-x-[9%] top-[13%] bottom-[-8%] overflow-hidden rounded-t-lg border border-border/70 bg-white px-5 pt-4 text-[11px] leading-relaxed text-zinc-700 shadow-sm dark:bg-zinc-900 dark:text-zinc-300",
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
+  return <div className={cn("absolute inset-0 overflow-hidden px-7 pt-6 text-[11.5px] leading-relaxed text-foreground/75", className)}>{children}</div>;
 }
 
 function SheetTitle({ children }: { children: React.ReactNode }) {
-  return <p className="mb-2 truncate text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">{children}</p>;
+  return <p className="mb-2.5 truncate text-[14px] font-semibold text-foreground">{children}</p>;
 }
 
 const LEVEL_TONE: Record<"高" | "中" | "低", string> = {
@@ -131,7 +122,7 @@ function SampleBody({ sample }: { sample: Sample }) {
           <SheetTitle>{sample.title}</SheetTitle>
           {sample.sections.map((s) => (
             <div key={s.h} className="mb-1.5">
-              <p className="font-semibold text-zinc-900 dark:text-zinc-100">{s.h}</p>
+              <p className="font-semibold text-foreground">{s.h}</p>
               <ul>
                 {s.items.map((i) => (
                   <li key={i} className="truncate before:mr-1.5 before:content-['・']">
@@ -146,9 +137,9 @@ function SampleBody({ sample }: { sample: Sample }) {
     case "mail":
       return (
         <Sheet>
-          <p className="mb-2 flex gap-2 border-b pb-1.5">
-            <span className="shrink-0 text-zinc-500">件名</span>
-            <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">{sample.subject}</span>
+          <p className="mb-2 flex gap-2 shiki-dash-bottom rule-soft pb-2">
+            <span className="shrink-0 text-muted-foreground">件名</span>
+            <span className="truncate font-semibold text-foreground">{sample.subject}</span>
           </p>
           {sample.lines.map((l) => (
             <p key={l} className="mb-1 line-clamp-2">
@@ -161,10 +152,10 @@ function SampleBody({ sample }: { sample: Sample }) {
       return (
         <Sheet>
           <SheetTitle>{sample.title}</SheetTitle>
-          <ul className="divide-y">
+          <ul>
             {sample.rows.map((r) => (
-              <li key={r.clause} className="flex items-center gap-2 py-1.5">
-                <span className="w-12 shrink-0 text-zinc-500">{r.clause}</span>
+              <li key={r.clause} className="rule-soft shiki-dash-top flex items-center gap-2 py-1.5 first:bg-none">
+                <span className="w-12 shrink-0 text-muted-foreground">{r.clause}</span>
                 <span className="min-w-0 flex-1 truncate">{r.issue}</span>
                 <span className={cn("shrink-0 rounded px-1.5 py-px text-[10.5px] font-medium", LEVEL_TONE[r.level])}>
                   重要度 {r.level}
@@ -184,8 +175,8 @@ function SampleBody({ sample }: { sample: Sample }) {
               <sup className="ml-0.5 text-season-winter">[{i + 1}]</sup>
             </p>
           ))}
-          <p className="mt-2 border-t pt-1.5 text-[10.5px] text-zinc-500">出典</p>
-          <ol className="text-[10.5px] text-zinc-500">
+          <p className="rule-soft shiki-dash-top mt-2 pt-1.5 text-[10.5px] text-muted-foreground">出典</p>
+          <ol className="text-[10.5px] text-muted-foreground">
             {sample.sources.map((s, i) => (
               <li key={s} className="truncate">
                 <span className="mr-1.5 tabular-nums">{i + 1}.</span>
@@ -199,8 +190,8 @@ function SampleBody({ sample }: { sample: Sample }) {
       return (
         <Sheet className="grid grid-cols-2 gap-4">
           {[sample.src, sample.dst].map((col, ci) => (
-            <div key={ci} className={cn(ci === 1 && "border-l pl-4")}>
-              <p className="mb-1.5 text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">{col[0]}</p>
+            <div key={ci} className={cn(ci === 1 && "border-l border-foreground/10 pl-4")}>
+              <p className="mb-1.5 text-[13px] font-semibold text-foreground">{col[0]}</p>
               {col.slice(1).map((l) => (
                 <p key={l} className="line-clamp-3">
                   {l}
@@ -214,19 +205,19 @@ function SampleBody({ sample }: { sample: Sample }) {
       return (
         <Sheet>
           <SheetTitle>{sample.root}</SheetTitle>
-          <ul className="space-y-1 border-l pl-3">
+          <ul className="space-y-1">
             {sample.items.map((it) => (
               <li key={it.q} className="flex items-center gap-2">
                 <span
                   className={cn(
                     "flex size-3.5 shrink-0 items-center justify-center rounded-full border",
-                    it.a ? "border-season-winter bg-season-winter text-white" : "border-zinc-300",
+                    it.a ? "border-season-winter bg-season-winter text-white" : "border-foreground/25",
                   )}
                 >
                   {it.a ? <Check className="size-2.5" strokeWidth={3} /> : null}
                 </span>
                 <span className="shrink-0">{it.q}</span>
-                {it.a ? <span className="truncate text-zinc-500">— {it.a}</span> : null}
+                {it.a ? <span className="truncate text-muted-foreground">— {it.a}</span> : null}
               </li>
             ))}
           </ul>
@@ -235,15 +226,15 @@ function SampleBody({ sample }: { sample: Sample }) {
     case "message":
       return (
         <Sheet>
-          <p className="mb-2 flex items-center gap-1 font-semibold text-zinc-900 dark:text-zinc-100">
+          <p className="mb-2 flex items-center gap-1 font-semibold text-foreground">
             <Hash className="size-3.5" />
             {sample.channel}
           </p>
           <div className="flex gap-2">
-            <span className="size-6 shrink-0 rounded-md bg-zinc-200 dark:bg-zinc-700" />
+            <span className="size-6 shrink-0 rounded-md bg-foreground/10" />
             <div className="min-w-0">
-              <p className="font-semibold text-zinc-900 dark:text-zinc-100">
-                Shiki ワークフロー <span className="font-normal text-zinc-500">17:00</span>
+              <p className="font-semibold text-foreground">
+                Shiki ワークフロー <span className="font-normal text-muted-foreground">17:00</span>
               </p>
               <p className="line-clamp-3">{sample.text}</p>
             </div>
@@ -253,12 +244,12 @@ function SampleBody({ sample }: { sample: Sample }) {
     case "form":
       return (
         <Sheet>
-          <p className="mb-2 text-center text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">{sample.title}</p>
-          <div className="grid grid-cols-[3.5rem_1fr] border-l border-t">
+          <p className="mb-2 text-center text-[13px] font-semibold text-foreground">{sample.title}</p>
+          <div className="space-y-2.5 px-6">
             {sample.fields.map((f) => (
-              <div key={f} className="contents">
-                <span className="border-b border-r bg-zinc-50 px-1.5 py-1 dark:bg-zinc-800">{f}</span>
-                <span className="border-b border-r" />
+              <div key={f} className="flex items-end gap-3">
+                <span className="w-10 shrink-0">{f}</span>
+                <span className="h-px flex-1 bg-foreground/20" />
               </div>
             ))}
           </div>
@@ -270,8 +261,8 @@ function SampleBody({ sample }: { sample: Sample }) {
           <SheetTitle>{sample.title}</SheetTitle>
           <ol className="space-y-1.5">
             {sample.steps.map((s, i) => (
-              <li key={s} className="flex items-center gap-2 rounded-md border px-2 py-1">
-                <span className="w-3 shrink-0 text-zinc-500 tabular-nums">{i + 1}</span>
+              <li key={s} className="flex items-center gap-2">
+                <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-[10px] tabular-nums text-muted-foreground">{i + 1}</span>
                 <span className="truncate">{s}</span>
               </li>
             ))}
@@ -282,14 +273,14 @@ function SampleBody({ sample }: { sample: Sample }) {
       return (
         <Sheet>
           <SheetTitle>{sample.title}</SheetTitle>
-          <div className="grid overflow-hidden rounded border" style={{ gridTemplateColumns: `repeat(${sample.cols.length}, minmax(0,1fr))` }}>
+          <div className="grid" style={{ gridTemplateColumns: `repeat(${sample.cols.length}, minmax(0,1fr))` }}>
             {sample.cols.map((c) => (
-              <span key={c} className="truncate border-b bg-zinc-50 px-1.5 py-1 font-medium dark:bg-zinc-800">
+              <span key={c} className="truncate border-b border-foreground/15 py-1 pr-1.5 font-medium">
                 {c}
               </span>
             ))}
             {sample.rows.flat().map((v, i) => (
-              <span key={i} className="truncate border-b px-1.5 py-1">
+              <span key={i} className="truncate border-b border-foreground/10 py-1 pr-1.5">
                 {v}
               </span>
             ))}
@@ -304,7 +295,7 @@ export function SkillResultThumb({ name, guide }: { name: string; guide: SkillGu
   const sample = guide ? SAMPLES[name] : undefined;
   if (!sample) return <SkillPosterThumb name={name} guide={guide} />;
   return (
-    <div className={cn(THUMB_STAGE, "bg-muted/50")} aria-hidden>
+    <div className={THUMB_STAGE} aria-hidden>
       <SampleBody sample={sample} />
     </div>
   );
@@ -315,7 +306,7 @@ export function SkillPosterThumb({ name, guide }: { name: string; guide: SkillGu
   const ex = guide?.examples[0] ? splitExample(guide.examples[0]) : null;
   const command = ex?.command ?? `/${name}`;
   return (
-    <div className={cn(THUMB_STAGE, "flex flex-col justify-end gap-2 bg-muted/50 px-7 pb-6")} aria-hidden>
+    <div className={cn(THUMB_STAGE, "flex flex-col justify-end gap-2 px-7 pb-6")} aria-hidden>
       <p className="truncate font-mono text-[30px] font-semibold leading-none tracking-tight text-foreground/90">{command}</p>
       {ex?.body ? <p className="line-clamp-2 text-[14px] leading-snug text-muted-foreground">{ex.body}</p> : null}
     </div>

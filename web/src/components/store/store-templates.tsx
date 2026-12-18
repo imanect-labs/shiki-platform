@@ -216,7 +216,7 @@ export function OrgTemplateTile({ t }: { t: OrgTemplate }) {
       data-testid="store-org-template-card"
       className="group block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
     >
-      <div className="overflow-hidden rounded-xl border bg-card shadow-xs transition-colors duration-fast group-hover:border-foreground/25">
+      <div className="overflow-hidden rounded-xl bg-muted/45 transition-opacity duration-fast group-hover:opacity-85">
         <OrgTemplateThumb t={t} />
       </div>
       <p className="mt-2.5 truncate px-0.5 text-[13.5px] font-medium leading-snug">
@@ -234,7 +234,7 @@ export function TemplateTile({ t }: { t: TemplateSummary }) {
       data-testid="store-template-card"
       className="group block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
     >
-      <div className="overflow-hidden rounded-xl border bg-card shadow-xs transition-colors duration-fast group-hover:border-foreground/25">
+      <div className="overflow-hidden rounded-xl bg-muted/45 transition-opacity duration-fast group-hover:opacity-85">
         <TemplateThumb id={t.id} title={t.title} preview={t.preview} className="rounded-none border-0 shadow-none" />
       </div>
       <p className="mt-2.5 truncate px-0.5 text-[13.5px] font-medium leading-snug">
