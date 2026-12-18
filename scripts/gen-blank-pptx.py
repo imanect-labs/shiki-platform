@@ -61,6 +61,11 @@ def main(out: str) -> None:
             data = src.read(info.filename)
             if info.filename.startswith("ppt/theme/") and info.filename.endswith(".xml"):
                 data = fix_theme(data.decode("utf-8")).encode("utf-8")
+            elif info.filename == "ppt/presentation.xml":
+                # 寸法だけでなく種別も 16:9 にする（PowerPoint の 16:9 は type を持たない）。
+                data = data.replace(b' type="screen4x3"', b"")
+            elif info.filename == "docProps/app.xml":
+                data = data.replace(b"On-screen Show (4:3)", b"Widescreen")
             zi = zipfile.ZipInfo(info.filename, date_time=(1980, 1, 1, 0, 0, 0))
             zi.compress_type = zipfile.ZIP_DEFLATED
             dst.writestr(zi, data)

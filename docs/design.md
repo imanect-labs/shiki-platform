@@ -1049,12 +1049,12 @@ flowchart TB
   「外部接続必須機能」区分（NFR-2 参照）として扱う。
 - ワークフロー・ミニアプリの編集面（dnd / AI 編集 / shiki script）は [miniapp-platform.md](./miniapp-platform.md) が正本。
 
-### 4.8 資料作成・Office 統合（Collabora＝docx/xlsx 系・スライドは §4.8.3 の自前実装）
+### 4.8 資料作成・Office 統合（Collabora＝docx/xlsx/pptx 系・スライドは §4.8.3 の自前実装）
 
 - **役割分担（2026-07 確定）**: 製品の第一級ドキュメントは **ノート（md・§4.8.1）／スライド（§4.8.3）／
   CSV（§4.8.2）** の 3 種で、いずれも shiki 自身の編集エンジン上にあり **AI が人間と同じ共同編集参加者**。
-  Collabora は **Office 互換ファイル（docx/xlsx・アップロード済み pptx）のブラウザ内編集・共同編集**を担う
-  互換レイヤであり、スライドの新規作成経路には使わない。
+  Collabora は **Office 互換ファイル（docx/xlsx/pptx）のブラウザ内編集・共同編集**を担う
+  互換レイヤであり、AI のスライド作成経路には使わない（人が「新規作成」で空の pptx を作って開くのは可・下記）。
 - **生成（旧 v1）**: `DocumentGenerator` トレイト。xlsx=`rust_xlsxwriter`、docx/pptx=ingestion-worker(Python)。
   ひな型プレースホルダ穴埋め併設。サンドボックスのエージェントが「スペック→生成→ストレージ保存」。
 - **ブラウザ内編集・共同編集**: **Collabora Online** を採用し
