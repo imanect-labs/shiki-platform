@@ -3,9 +3,11 @@
 /// pptx エクスポートのダイアログ（Task 11.4・PIT-42 の変換レポート可視化）。
 ///
 /// 実行 → 変換レポート（何要素をネイティブ変換・何要素を画像化したか）を表示し、
-/// ダウンロード or ドライブ保存（既存アップロード API → Collabora で再編集可能）を選ぶ。
+/// ダウンロード・ドライブ保存・「保存して Office で開く」（保存 → /office/{id} の Collabora で仕上げる）を選ぶ。
+/// ドライブへはスライドと同じフォルダに置く（分からなければドライブの最上位）。
 
-import { CircleCheck, Download, FileUp, Loader2, TriangleAlert } from "lucide-react";
+import { CircleCheck, Download, FileUp, Loader2, SquarePen, TriangleAlert } from "lucide-react";
+import { useRouter } from "next/navigation";
 import * as React from "react";
 import type * as Y from "yjs";
 
@@ -40,6 +42,7 @@ export function ExportDialog({
   open,
   onClose,
   prepare,
+  folder,
 }: {
   doc: Y.Doc;
   /// デッキのテーマ（pptx の配色・書体）。
@@ -50,9 +53,13 @@ export function ExportDialog({
   onClose: () => void;
   /// 読み出す前に済ませること（エディタで書きかけの文字を確定させる）。
   prepare?: () => Promise<void>;
+  /// ドライブに置くフォルダ（スライドと同じフォルダ）。分からなければドライブの最上位に置く。
+  folder?: () => Promise<string | undefined>;
 }) {
+  const router = useRouter();
   const [phase, setPhase] = React.useState<Phase>({ kind: "running" });
-  const [saving, setSaving] = React.useState(false);
+  /// 保存中の操作（どちらのボタンにスピナーを出すか）。保存中は両方とも押せない。
+  const [saving, setSaving] = React.useState<"save" | "open" | null>(null);
 
   React.useEffect(() => {
     if (!open) return;
@@ -82,15 +89,23 @@ export function ExportDialog({
 
   const fileName = `${name}.pptx`;
 
-  const saveToDrive = async (blob: Blob) => {
-    setSaving(true);
+  /// ドライブに保存する。`open` なら保存した pptx を Office（Collabora）で開く。
+  const saveToDrive = async (blob: Blob, open: boolean) => {
+    setSaving(open ? "open" : "save");
     try {
       const file = new File([blob], fileName, {
         type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
       });
+      // 置き場所が分からない（読めない・消えた）ときは最上位に置く（保存そのものは止めない）。
+      const parentId = folder ? await folder().catch(() => undefined) : undefined;
       // 同じ名前があれば連番名で保存する（書き出し直すたびに失敗していた・#880）。
-      const node = await uploadNewFile({ file });
+      const node = await uploadNewFile({ file, parentId });
       toast({ title: "ドライブに保存しました", description: node.name });
+      if (open) {
+        // 開けない構成（Office 未配備）は /office 側が理由とダウンロードを案内する。
+        router.push(`/office/${node.id}`);
+        return;
+      }
       onClose();
     } catch (e) {
       toast({
@@ -99,7 +114,7 @@ export function ExportDialog({
         description: e instanceof Error ? e.message : String(e),
       });
     } finally {
-      setSaving(false);
+      setSaving(null);
     }
   };
 
@@ -143,41 +158,59 @@ export function ExportDialog({
           </div>
         ) : null}
 
-        <DialogFooter className="gap-2 sm:gap-2">
-          {phase.kind === "done" ? (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={saving}
-                onClick={() => void saveToDrive(phase.blob)}
-                data-testid="slide-export-save-drive"
-              >
-                {saving ? (
-                  <Loader2 className="mr-1.5 size-4 animate-spin" aria-hidden />
-                ) : (
-                  <FileUp className="mr-1.5 size-4" aria-hidden />
-                )}
-                ドライブに保存
-              </Button>
-              {/* 変換が終わったら主の操作へフォーカスを置く（変換中の「閉じる」が消えて、フォーカスが脇の
-                  ボタンへ落ちないように）。 */}
-              <Button
-                type="button"
-                autoFocus
-                onClick={() => downloadBlob(phase.blob, fileName)}
-                data-testid="slide-export-download"
-              >
-                <Download className="mr-1.5 size-4" aria-hidden />
-                ダウンロード
-              </Button>
-            </>
-          ) : (
+        {phase.kind === "done" ? (
+          // 主の操作（保存して Office で開く）を 1 行目に全幅で置き、脇の操作を 2 行目に並べる
+          // （3 つを横に並べるとダイアログの幅に収まらない）。
+          <DialogFooter className="grid grid-cols-2">
+            {/* 変換が終わったら主の操作へフォーカスを置く（変換中の「閉じる」が消えて、フォーカスが脇の
+                ボタンへ落ちないように）。主の操作は、保存して PowerPoint の形のまま仕上げに進むこと。 */}
+            <Button
+              type="button"
+              autoFocus
+              className="col-span-2"
+              disabled={saving !== null}
+              onClick={() => void saveToDrive(phase.blob, true)}
+              data-testid="slide-export-open-office"
+            >
+              {saving === "open" ? (
+                <Loader2 className="mr-1.5 size-4 animate-spin" aria-hidden />
+              ) : (
+                <SquarePen className="mr-1.5 size-4" aria-hidden />
+              )}
+              保存して Office で開く
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={saving !== null}
+              onClick={() => downloadBlob(phase.blob, fileName)}
+              data-testid="slide-export-download"
+            >
+              <Download className="mr-1.5 size-4" aria-hidden />
+              ダウンロード
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={saving !== null}
+              onClick={() => void saveToDrive(phase.blob, false)}
+              data-testid="slide-export-save-drive"
+            >
+              {saving === "save" ? (
+                <Loader2 className="mr-1.5 size-4 animate-spin" aria-hidden />
+              ) : (
+                <FileUp className="mr-1.5 size-4" aria-hidden />
+              )}
+              ドライブに保存
+            </Button>
+          </DialogFooter>
+        ) : (
+          <DialogFooter className="gap-2 sm:gap-2">
             <Button type="button" variant="outline" onClick={onClose}>
               閉じる
             </Button>
-          )}
-        </DialogFooter>
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   );
