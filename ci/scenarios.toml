@@ -171,6 +171,7 @@ e2e = [
     "slide-ai-edit.spec.ts",
     "slides-editor.spec.ts",
     "slides-export.spec.ts",
+    "slides-import.spec.ts",
     "slides-workspace.spec.ts",
     "slides.spec.ts",
     "visual-editors.spec.ts",
@@ -223,6 +224,7 @@ e2e = [
     "office-live-video.spec.ts",
     "office.spec.ts",
     "share-export.spec.ts",
+    "slides-import.spec.ts",
 ]
 
 [scenario.slides]
@@ -234,6 +236,7 @@ e2e = [
     "slide-conversation-drafts.spec.ts",
     "slides-editor.spec.ts",
     "slides-export.spec.ts",
+    "slides-import.spec.ts",
     "slides-workspace.spec.ts",
     "slides.spec.ts",
 ]

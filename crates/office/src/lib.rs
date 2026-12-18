@@ -19,6 +19,7 @@ mod edit;
 pub mod engine;
 mod error;
 pub mod live;
+mod pptx_import;
 pub mod relay;
 mod suite;
 mod templates;
@@ -30,6 +31,10 @@ pub use edit::{
     EditOpResult, EditOutcome, EditReport, OfficeEditor, SavedEdit, EDITABLE_CONTENT_TYPES,
 };
 pub use error::OfficeError;
+pub use pptx_import::{
+    is_pptx, link_images, ImportReport, ImportSkipped, ImportedImage, ImportedSlide, PptxImport,
+    PptxImporter, MAX_PPTX_IMPORT_BYTES,
+};
 pub use suite::{CollaboraSuite, OfficeSuite, SUPPORTED_EXTENSIONS};
 pub use templates::{blank_template, OfficeKind, DOCX_CONTENT_TYPE, XLSX_CONTENT_TYPE};
 pub use wopi::lock::{current_lock, LockInfo};

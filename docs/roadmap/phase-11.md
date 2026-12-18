@@ -84,6 +84,9 @@
   - [ ] テンプレート由来スライドがネイティブシェイプとして PowerPoint/Collabora で再編集できる
   - [ ] 変換不能要素だけが画像化され、レポートに件数が出る
   - [ ] e2e で .pptx が生成され `ppt/slides/slide1.xml` にテキストが存在する
+- **追補（逆方向・design §4.8.3）**: ドライブの `.pptx` を `.slide` に取り込む（ingestion-worker で絶対配置の
+  HTML へ変換・画像は「<名前> の画像」フォルダ・取り込めない要素は枠とレポート）。
+  - [ ] ドライブの pptx から「スライドに取り込む」で `/slides/{id}` が開き、文字・図形・表・画像が元の位置に出る（e2e）
 
 ### Task 11.5: OfficeSuite トレイト＋Collabora ソース自前ビルド/デプロイ
 - **area**: docgen / **path**: `crates/office`, `deploy/`

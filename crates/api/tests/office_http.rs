@@ -93,7 +93,11 @@ impl AuthzClient for AllowAll {
     }
 }
 
+/// 書いたものをメモリに持つだけのオブジェクトストア（取り込みの読み戻し・#2038）。
 struct FakeStore;
+
+static OBJECTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+    std::sync::LazyLock::new(Default::default);
 
 #[async_trait]
 impl storage::object_store::ObjectStore for FakeStore {
@@ -129,17 +133,23 @@ impl storage::object_store::ObjectStore for FakeStore {
     }
     async fn put_object(
         &self,
-        _key: &str,
-        _bytes: Vec<u8>,
+        key: &str,
+        bytes: Vec<u8>,
         _content_type: &str,
     ) -> Result<(), storage::ObjectStoreError> {
+        OBJECTS.lock().unwrap().insert(key.to_string(), bytes);
         Ok(())
     }
-    async fn get_object(&self, _key: &str) -> Result<Vec<u8>, storage::ObjectStoreError> {
-        Err(storage::ObjectStoreError::NotFound("test".into()))
+    async fn get_object(&self, key: &str) -> Result<Vec<u8>, storage::ObjectStoreError> {
+        OBJECTS
+            .lock()
+            .unwrap()
+            .get(key)
+            .cloned()
+            .ok_or_else(|| storage::ObjectStoreError::NotFound(key.to_string()))
     }
-    async fn exists(&self, _key: &str) -> Result<bool, storage::ObjectStoreError> {
-        Ok(false)
+    async fn exists(&self, key: &str) -> Result<bool, storage::ObjectStoreError> {
+        Ok(OBJECTS.lock().unwrap().contains_key(key))
     }
     async fn copy(&self, _src: &str, _dst: &str) -> Result<(), storage::ObjectStoreError> {
         Ok(())
@@ -462,6 +472,10 @@ async fn build_state(with_office: bool) -> Option<(AppState, Arc<dyn SessionStor
         office: office_runtime,
         egress_proxy: None,
         docx_composer: Arc::new(office::DocxComposer::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:1",
+        )),
+        pptx_importer: Arc::new(office::PptxImporter::new(
             reqwest::Client::new(),
             "http://127.0.0.1:1",
         )),
@@ -806,4 +820,248 @@ async fn office_disabled_routes_are_absent() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+/// pptx 取り込みのモック worker（実 TCP）。`mode` で応答を切り替える。
+async fn spawn_import_worker(mode: &'static str) -> String {
+    use axum::{response::IntoResponse, routing::post, Json, Router};
+    let app = Router::new().route(
+        "/import/pptx",
+        post(move |Json(req): Json<serde_json::Value>| async move {
+            assert_eq!(req["tenant_id"], "default");
+            let engine = base64::engine::general_purpose::STANDARD;
+            match mode {
+                "ok" => Json(serde_json::json!({
+                    "title": null,
+                    "slides": [{
+                        "html": "<section class=\"layout-free\"><div style=\"position:absolute;left:96px;top:96px;width:288px;height:144px\"><p>表紙</p></div><img data-shiki-import=\"img-1\" alt=\"\" style=\"position:absolute;left:0px;top:0px;width:10px;height:10px\"><script>alert(1)</script><img data-shiki-import=\"img-9\"></section>",
+                        "notes": "メモ",
+                        "bg": {"color": "#102030"},
+                        "hidden": false,
+                    }],
+                    "images": [{
+                        "key": "img-1",
+                        "content_type": "image/png",
+                        "ext": "png",
+                        "data_base64": base64::Engine::encode(&engine, b"\x89PNG-test"),
+                    }],
+                    "report": {
+                        "slides": 1,
+                        "images": 1,
+                        "skipped": [{"kind": "chart", "label": "グラフ", "slides": [1]}],
+                    },
+                }))
+                .into_response(),
+                "bad_key" => Json(serde_json::json!({
+                    "title": null,
+                    "slides": [{"html": "<section></section>"}],
+                    "images": [{
+                        "key": "img-1\" onerror=\"x",
+                        "content_type": "image/png",
+                        "ext": "png",
+                        "data_base64": "",
+                    }],
+                    "report": {"slides": 1, "images": 1, "skipped": []},
+                }))
+                .into_response(),
+                _ => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(serde_json::json!({
+                        "detail": {"error": "invalid_pptx", "detail": "pptx として開けません"}
+                    })),
+                )
+                    .into_response(),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+async fn children(
+    storage: &storage::StorageService,
+    ctx: &AuthContext,
+    folder: Uuid,
+) -> Vec<storage::Node> {
+    storage
+        .list_children(
+            ctx,
+            Some(folder),
+            storage::ChildSort::default(),
+            None,
+            100,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .items
+}
+
+const PPTX_TYPE: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+/// pptx の取り込み（#2038）: 画像を「<名前> の画像」に置き、目印をドライブ参照へ差し替え、
+/// サニタイズしてから `.slide` を作る。置き場所は pptx と同じフォルダ。
+#[tokio::test]
+async fn slides_import_creates_slide_and_image_folder() {
+    let Some((mut state, sessions)) = build_state(false).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    state.pptx_importer = Arc::new(office::PptxImporter::new(
+        reqwest::Client::new(),
+        &spawn_import_worker("ok").await,
+    ));
+    let storage = state.storage.clone();
+    let app = build_router(state);
+    let (cookie, csrf) = login(&sessions, "sid-import-1").await;
+    let ctx = test_ctx();
+    let folder = storage
+        .create_folder(&ctx, None, &format!("取り込み {}", Uuid::new_v4()), None)
+        .await
+        .unwrap();
+    let pptx = storage
+        .write_file_unique_internal(
+            &ctx,
+            Some(folder.id),
+            "提案.pptx",
+            b"PK-fake",
+            PPTX_TYPE,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(session_post(
+            "/slides/import",
+            &cookie,
+            csrf,
+            serde_json::json!({"file_id": pptx.id}),
+        ))
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = body_json(res).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["node"]["name"], "提案.slide");
+    assert_eq!(body["node"]["parent_id"], folder.id.to_string());
+    assert_eq!(body["report"]["skipped"][0]["label"], "グラフ");
+    let image_folder: Uuid = body["image_folder_id"].as_str().unwrap().parse().unwrap();
+
+    // スライドの本文: 画像はドライブ参照に差し替わり、script と未対応の目印はサニタイズで落ちる。
+    let slide_id: Uuid = body["node"]["id"].as_str().unwrap().parse().unwrap();
+    let (_, slide) = storage
+        .read_file_internal(&ctx, slide_id, None)
+        .await
+        .unwrap();
+    let slide: serde_json::Value = serde_json::from_slice(&slide).unwrap();
+    assert_eq!(slide["meta"]["title"], "提案");
+    let html = slide["slides"][0]["html"].as_str().unwrap();
+    assert!(html.contains("layout-free"), "{html}");
+    assert!(
+        !html.contains("script") && !html.contains("data-shiki-import"),
+        "{html}"
+    );
+    let image_id = html
+        .split("data-shiki-node=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
+    assert_eq!(slide["slides"][0]["notes"], "メモ");
+    assert_eq!(slide["slides"][0]["bg"]["color"], "#102030");
+
+    // 画像は「提案 の画像」フォルダ（pptx と同じフォルダの中）に置かれる。
+    let (image, bytes) = storage
+        .read_file_internal(&ctx, image_id, None)
+        .await
+        .unwrap();
+    assert_eq!(image.parent_id, Some(image_folder));
+    assert_eq!(image.name, "画像 1.png");
+    assert_eq!(bytes, b"\x89PNG-test");
+    let dir = children(&storage, &ctx, folder.id).await;
+    let names: Vec<_> = dir.iter().map(|n| n.name.as_str()).collect();
+    assert!(names.contains(&"提案 の画像"), "{names:?}");
+
+    // もう一度取り込むと、スライドも画像フォルダも連番の名前になる。
+    let res = app
+        .clone()
+        .oneshot(session_post(
+            "/slides/import",
+            &cookie,
+            csrf,
+            serde_json::json!({"file_id": pptx.id}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body["node"]["name"], "提案 (2).slide");
+
+    // pptx でないファイルは 400（worker を呼ばない）。
+    let text = storage
+        .write_file_unique_internal(&ctx, Some(folder.id), "メモ.txt", b"x", "text/plain", None)
+        .await
+        .unwrap();
+    let res = app
+        .clone()
+        .oneshot(session_post(
+            "/slides/import",
+            &cookie,
+            csrf,
+            serde_json::json!({"file_id": text.id}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+/// worker の拒否（422）は 400、不正な応答・不達は 503。どちらもフォルダを残さない。
+#[tokio::test]
+async fn slides_import_maps_worker_errors() {
+    let Some((state, sessions)) = build_state(false).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let storage = state.storage.clone();
+    let ctx = test_ctx();
+    let folder = storage
+        .create_folder(&ctx, None, &format!("取り込み {}", Uuid::new_v4()), None)
+        .await
+        .unwrap();
+    let pptx = storage
+        .write_file_unique_internal(&ctx, Some(folder.id), "壊れ.pptx", b"x", PPTX_TYPE, None)
+        .await
+        .unwrap();
+    let (cookie, csrf) = login(&sessions, "sid-import-2").await;
+    for (mode, status) in [
+        ("invalid", StatusCode::BAD_REQUEST),
+        ("bad_key", StatusCode::SERVICE_UNAVAILABLE),
+        ("unreachable", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let mut state = state.clone();
+        let url = if mode == "unreachable" {
+            "http://127.0.0.1:1".to_string()
+        } else {
+            spawn_import_worker(mode).await
+        };
+        state.pptx_importer = Arc::new(office::PptxImporter::new(reqwest::Client::new(), &url));
+        let res = build_router(state)
+            .oneshot(session_post(
+                "/slides/import",
+                &cookie,
+                csrf,
+                serde_json::json!({"file_id": pptx.id}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), status, "{mode}");
+    }
+    let dir = children(&storage, &ctx, folder.id).await;
+    assert_eq!(dir.len(), 1, "pptx だけが残る: {dir:?}");
 }

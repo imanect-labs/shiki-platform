@@ -516,6 +516,10 @@ async fn setup() -> Option<Harness> {
             reqwest::Client::new(),
             "http://127.0.0.1:1",
         )),
+        pptx_importer: std::sync::Arc::new(office::PptxImporter::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:1",
+        )),
     };
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
