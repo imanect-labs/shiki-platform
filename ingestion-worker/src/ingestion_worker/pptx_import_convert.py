@@ -25,6 +25,7 @@ from lxml import etree
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.oxml import parse_xml
 
+from .pptx_import_media import viewable_image
 from .pptx_import_shapes import auto_number, bullet_char, svg_shape
 from .pptx_style import (
     NS,
@@ -96,6 +97,11 @@ class Limits:
     max_text_chars: int = 1_000_000
     # 出力 HTML の合計（マスターの装飾は全スライドに繰り返し写すので、入力が小さくても膨らみうる）。
     max_html_chars: int = 40_000_000
+    # 1 枚の HTML。エディタの砂箱は 1,000,000 文字を超える変更を受け取らない（editor-bridge.ts の
+    # MAX_HTML_BYTES）ので、画像の参照の差し替えやサニタイズで増える分を見込んで下に置く。
+    max_slide_html_chars: int = 800_000
+    # 表示側（drive-image-load.ts の MAX_PIXELS）が描ける画素数。
+    max_image_pixels: int = 48_000_000
 
 
 @dataclass(frozen=True)
@@ -153,6 +159,7 @@ class SlideCtx:
     layout_el: etree._Element
     master_el: etree._Element
     elements: int = 0
+    html_chars: int = 0
     over_limit: bool = False
 
 
@@ -332,24 +339,39 @@ class DeckConverter:
                 ctx.over_limit = True
                 break
             if local == "sp":
-                out.append(self._emit(self._shape(el, xf, ctx, part)))
+                out.append(self._emit(self._shape(el, xf, ctx, part), ctx))
             elif local == "pic":
-                out.append(self._emit(self._picture(el, xf, ctx, part)))
+                out.append(self._emit(self._picture(el, xf, ctx, part), ctx))
             elif local == "cxnSp":
-                out.append(self._emit(self._connector(el, xf, ctx)))
+                out.append(self._emit(self._connector(el, xf, ctx), ctx))
             elif local == "grpSp":
                 if depth >= self.limits.max_depth:
                     self._skip("other", ctx.number)
                     continue
-                out.extend(self._tree(el, _group_xf(el, xf), ctx, part, depth + 1, skip_ph))
+                # 文字・余白・表の寸法もグループの拡縮に合わせる（self.scale を一時的に替える）。
+                inner = _group_xf(el, xf)
+                saved = self.scale
+                self.scale = math.sqrt(abs(inner.sx * inner.sy)) or saved
+                try:
+                    out.extend(self._tree(el, inner, ctx, part, depth + 1, skip_ph))
+                finally:
+                    self.scale = saved
             elif local == "graphicFrame":
-                out.append(self._emit(self._frame(el, xf, ctx, part)))
+                out.append(self._emit(self._frame(el, xf, ctx, part), ctx))
             elif local == "contentPart":
                 self._skip("other", ctx.number)
         return [h for h in out if h]
 
-    def _emit(self, html_part: str) -> str:
-        """出力の合計を数え、上限を超えたら変換ごと打ち切る（メモリを使い切らない）。"""
+    def _emit(self, html_part: str, ctx: SlideCtx) -> str:
+        """出力の量を数える。
+
+        1 枚の上限を超える要素は描かずに打ち切りとして報告する（編集で保存できないスライドを
+        作らない）。合計の上限を超えたら変換ごと断る（メモリを使い切らない）。
+        """
+        if ctx.html_chars + len(html_part) > self.limits.max_slide_html_chars:
+            ctx.over_limit = True
+            return ""
+        ctx.html_chars += len(html_part)
         self._html_chars += len(html_part)
         if self._html_chars > self.limits.max_html_chars:
             raise OutputTooLargeError
@@ -595,7 +617,7 @@ class DeckConverter:
                 p, styles, level, ctx, part, font_scale
             )
             if first_size is None:
-                end = child(p, "a:endParaRPr")
+                end = [child(p, "a:endParaRPr"), child(ppr, "a:defRPr")]
                 first_size = self._font_px(styles.run_attr(end, level, "sz"), font_scale)
             css = ["margin:0", "white-space:pre-wrap", f"font-size:{_n(first_size)}px"]
             algn = styles.ppr_attr(ppr, level, "algn")
@@ -637,6 +659,8 @@ class DeckConverter:
         first_size = None
         first_color = None
         text_len = 0
+        # 段落の既定の文字書式（pPr/defRPr）は文字列の rPr の次に効く。
+        para_rpr = path(p, "a:pPr", "a:defRPr")
         for el in p:
             local = _local(el)
             if local == "br":
@@ -644,7 +668,7 @@ class DeckConverter:
                 continue
             if local not in ("r", "fld"):
                 continue
-            rpr = child(el, "a:rPr")
+            rpr = [child(el, "a:rPr"), para_rpr]
             t = child(el, "a:t")
             text = (t.text or "") if t is not None else ""
             if local == "fld" and el.get("type") == "slidenum":
@@ -675,7 +699,7 @@ class DeckConverter:
                 css.append("text-decoration:" + " ".join(deco))
             if styles.run_attr(rpr, level, "cap") == "all":
                 css.append("text-transform:uppercase")
-            baseline = int_attr(rpr, "baseline", 0) or 0
+            baseline = _int(styles.run_attr(rpr, level, "baseline"))
             if baseline:
                 css.append(f"vertical-align:{'super' if baseline > 0 else 'sub'}")
             if color is not None:
@@ -695,7 +719,7 @@ class DeckConverter:
                     + ",var(--slide-font-body)"
                 )
             span = f'<span style="{";".join(css)}">{_esc(text)}</span>'
-            href = _hyperlink(rpr, part)
+            href = _hyperlink(rpr[0], part)
             if href:
                 span = f'<a href="{_esc(href)}">{span}</a>'
             out.append(span)
@@ -792,17 +816,24 @@ class DeckConverter:
         except (KeyError, AttributeError):
             return self._placeholder(box, "other", ctx)
         content_type = (getattr(image_part, "content_type", "") or "").lower()
-        ext = _IMAGE_EXT.get(content_type)
-        if ext is None:
+        if content_type not in _IMAGE_EXT:
             return self._placeholder(box, "image_format", ctx)
         blob = image_part.blob
         digest = hashlib.sha256(blob).hexdigest()
         key = self._image_keys.get(digest)
         if key is None:
-            too_many = len(self.out.images) >= self.limits.max_images
-            too_big = len(blob) > self.limits.max_image_bytes
-            over_total = self._image_bytes + len(blob) > self.limits.max_total_image_bytes
-            if too_many or too_big or over_total:
+            if len(self.out.images) >= self.limits.max_images or (
+                len(blob) > self.limits.max_image_bytes
+            ):
+                return self._placeholder(box, "image_limit", ctx)
+            viewable = viewable_image(blob, self.limits.max_image_pixels)
+            if isinstance(viewable, str):
+                return self._placeholder(box, viewable, ctx)
+            blob, content_type, ext = viewable
+            if (
+                len(blob) > self.limits.max_image_bytes
+                or self._image_bytes + len(blob) > self.limits.max_total_image_bytes
+            ):
                 return self._placeholder(box, "image_limit", ctx)
             key = f"img-{len(self.out.images) + 1}"
             self._image_keys[digest] = key

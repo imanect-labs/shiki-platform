@@ -166,6 +166,77 @@ def test_group_children_map_to_parent_space() -> None:
     assert "left:96.02px;top:96px;width:192px;height:192px" in html
 
 
+def _font_sizes(html: str) -> list[float]:
+    return [float(v) for v in re.findall(r"<span style=\"font-size:([\d.]+)px", html)]
+
+
+def test_group_scale_applies_to_text_size() -> None:
+    def convert(stretch: bool) -> str:
+        prs = _wide()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        group = slide.shapes.add_group_shape()
+        box = group.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+        box.text_frame.text = "グループの文字"
+        box.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+        if stretch:
+            xfrm = group._element.grpSpPr.find(f"{{{A_NS}}}xfrm")
+            xfrm.find(f"{{{A_NS}}}ext").set("cx", str(Inches(4)))
+            xfrm.find(f"{{{A_NS}}}ext").set("cy", str(Inches(2)))
+        return DeckConverter(prs).convert().slides[0]["html"]
+
+    plain, stretched = _font_sizes(convert(False)), _font_sizes(convert(True))
+    assert plain and stretched
+    assert stretched[0] == pytest.approx(plain[0] * 2, rel=0.01)
+
+
+def test_paragraph_default_run_props_are_inherited() -> None:
+    prs = _wide()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(1))
+    box.text_frame.text = "段落で指定した見出し"
+    p = box.text_frame.paragraphs[0]._p
+    ppr = p.get_or_add_pPr()
+    d = etree.SubElement(ppr, f"{{{A_NS}}}defRPr", sz="4400", b="1")
+    fill = etree.SubElement(d, f"{{{A_NS}}}solidFill")
+    etree.SubElement(fill, f"{{{A_NS}}}srgbClr", val="FF0000")
+    html = DeckConverter(prs).convert().slides[0]["html"]
+    scale = 1280 / Inches(13.333)
+    assert _font_sizes(html)[0] == pytest.approx(44 * 12700 * scale, abs=0.02)
+    assert "font-weight:700" in html
+    assert "color:#ff0000" in html
+
+
+def test_slide_html_stays_within_editor_limit() -> None:
+    prs = _wide()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    for i in range(10):
+        slide.shapes.add_textbox(Emu(i * 1000), 0, Inches(2), Inches(1)).text = f"文字 {i}"
+    out = DeckConverter(prs, Limits(max_slide_html_chars=1500)).convert()
+    html = out.slides[0]["html"]
+    assert 0 < len(html) <= 1500 + 200  # 枠（section）と背景の分だけ上に乗る
+    assert "文字 0" in html and "文字 9" not in html
+    assert any(s["kind"] == "element_limit" for s in out.report()["skipped"])
+
+
+def test_bmp_is_converted_to_png_and_huge_images_are_skipped() -> None:
+    prs = _wide()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    bmp = io.BytesIO()
+    Image.new("RGB", (6, 3), (0, 128, 0)).save(bmp, "BMP")
+    bmp.seek(0)
+    slide.shapes.add_picture(bmp, 0, 0, Inches(1), Inches(1))
+    out = DeckConverter(prs).convert()
+    assert [i["content_type"] for i in out.images] == ["image/png"]
+    data = base64.b64decode(out.images[0]["data_base64"])
+    assert data.startswith(b"\x89PNG")
+    assert Image.open(io.BytesIO(data)).size == (6, 3)
+
+    # 表示側が描けない大きさ（画素数）は取り込まずに枠にする。
+    out = DeckConverter(prs, Limits(max_image_pixels=10)).convert()
+    assert out.images == []
+    assert any(s["kind"] == "image_limit" for s in out.report()["skipped"])
+
+
 def test_theme_color_modifiers() -> None:
     theme = Theme(scheme={"accent1": "4F81BD", "dk1": "000000"}, color_map={"tx1": "dk1"})
     el = etree.fromstring(

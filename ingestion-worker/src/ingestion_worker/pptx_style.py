@@ -278,6 +278,15 @@ def fill_color(fill_parent: etree._Element | None, theme: Theme) -> tuple[bool, 
     return False, None
 
 
+# 文字列自身の書式。文字列の rPr と、所属する段落の pPr/defRPr をこの順に見る（lstStyle より強い）。
+RunProps = etree._Element | None | list[etree._Element | None]
+
+
+def _own(rpr: RunProps) -> list[etree._Element]:
+    items = rpr if isinstance(rpr, list) else [rpr]
+    return [el for el in items if el is not None]
+
+
 class TextStyles:
     """段落・文字の書式を、継承の鎖（lstStyle の並び）から解く。"""
 
@@ -326,16 +335,17 @@ class TextStyles:
                     return found
         return None
 
-    def run_attr(self, rpr: etree._Element | None, level: int, name: str) -> str | None:
-        if rpr is not None and rpr.get(name) is not None:
-            return rpr.get(name)
+    def run_attr(self, rpr: RunProps, level: int, name: str) -> str | None:
+        for own in _own(rpr):
+            if own.get(name) is not None:
+                return own.get(name)
         for ppr in self.level_pprs(level):
             d = child(ppr, "a:defRPr")
             if d is not None and d.get(name) is not None:
                 return d.get(name)
         return None
 
-    def run_color(self, rpr: etree._Element | None, level: int) -> Rgba | None:
+    def run_color(self, rpr: RunProps, level: int) -> Rgba | None:
         tag = f"a:lvl{min(max(level, 0), 8) + 1}pPr"
 
         def first(elements: list[etree._Element | None]) -> Rgba | None:
@@ -345,12 +355,12 @@ class TextStyles:
                     return color
             return None
 
-        strong = [rpr, *(path(el, tag, "a:defRPr") for el in self._strong)]
+        strong = [*_own(rpr), *(path(el, tag, "a:defRPr") for el in self._strong)]
         weak = [path(el, tag, "a:defRPr") for el in self._weak]
         return first(strong) or self.default_color or first(weak)
 
-    def run_font(self, rpr: etree._Element | None, level: int, script: str) -> str | None:
-        for el in [rpr, *(child(p, "a:defRPr") for p in self.level_pprs(level))]:
+    def run_font(self, rpr: RunProps, level: int, script: str) -> str | None:
+        for el in [*_own(rpr), *(child(p, "a:defRPr") for p in self.level_pprs(level))]:
             face = child(el, f"a:{script}")
             if face is not None and face.get("typeface"):
                 return self.theme.font(face.get("typeface"))
