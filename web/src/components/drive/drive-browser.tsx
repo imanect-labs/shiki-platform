@@ -126,6 +126,7 @@ export function DriveBrowser() {
     note: () => void content.createNoteAndOpen(),
     document: () => void content.createDocumentAndOpen(),
     sheet: () => void content.createSheetAndOpen(),
+    presentation: () => void content.createPresentationAndOpen(),
     slide: () => void content.createSlideAndOpen(),
     csv: () => void content.createCsvAndOpen(),
   };

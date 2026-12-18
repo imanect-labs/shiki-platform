@@ -48,6 +48,9 @@ pub(crate) fn documents_route_decls() -> Vec<RouteDecl> {
         r("/sheets", &["POST"], SessionLongRunning, || {
             post(create_sheet)
         }),
+        r("/presentations", &["POST"], SessionLongRunning, || {
+            post(create_presentation)
+        }),
     ]
 }
 
@@ -87,6 +90,48 @@ pub async fn create_sheet(
         req.parent_id,
         &req.name,
         office::OfficeKind::Spreadsheet,
+    )
+    .await
+}
+
+/// PowerPoint 作成リクエスト（「新規作成 > プレゼンテーション（PowerPoint）」）。
+///
+/// 本文は受けない。作成後は Collabora Impress で書く（AI で作るスライドは `.slide`・design §4.8.3）。
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreatePresentationRequest {
+    /// 配置先フォルダ（None は org ルート直下）。
+    pub parent_id: Option<Uuid>,
+    /// ファイル名（`.pptx` は自動付与）。
+    pub name: String,
+}
+
+/// PowerPoint プレゼンテーション（.pptx）を空テンプレから作成する。
+///
+/// Word・Excel と同じく認可は StorageService の内部書込に集約し、変換を伴わないため
+/// worker にも Collabora にも依存しない（開けない構成は `/office` 側が案内に落とす）。
+#[utoipa::path(
+    post, path = "/presentations", request_body = CreatePresentationRequest,
+    responses(
+        (status = 200, description = "作成した PowerPoint のノードメタ", body = NodeResponse),
+        (status = 400, description = "名前が不正"),
+        (status = 401, description = "未認証"),
+        (status = 403, description = "配置先への作成権限が無い"),
+    ),
+    security(("session" = [])),
+)]
+pub async fn create_presentation(
+    State(state): State<AppState>,
+    AuthContextExt(ctx): AuthContextExt,
+    trace: TraceIdExt,
+    Json(req): Json<CreatePresentationRequest>,
+) -> Result<Json<NodeResponse>, ApiError> {
+    create_blank(
+        &state,
+        &ctx,
+        trace.0.as_deref(),
+        req.parent_id,
+        &req.name,
+        office::OfficeKind::Presentation,
     )
     .await
 }
@@ -133,7 +178,7 @@ pub async fn create_document(
     .await
 }
 
-/// 空テンプレを実体化する共通経路（Word/Excel・#381）。
+/// 空テンプレを実体化する共通経路（Word/Excel/PowerPoint・#381）。
 async fn create_blank(
     state: &AppState,
     ctx: &authz::AuthContext,

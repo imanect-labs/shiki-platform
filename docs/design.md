@@ -1123,6 +1123,11 @@ flowchart TB
     docx 化させる方が忠実度が高い。AI 側は `save_document` / `save_sheet`（いずれも**承認ゲート対象**＝
     AI が黙ってドライブへファイルを作らない）で、Collabora 未配備の構成では**ツール自体を提示しない**。
     `append_markdown` は `office.edit`（非ライブのファイル単位編集）が使うため残るが、新規作成経路からは外れた。
+  - **PowerPoint の新規作成（ドライブ・チャット「+」のみ）**: 「新規作成 > プレゼンテーション（PowerPoint）」は
+    空テンプレ（`crates/office/templates/blank.pptx`・16:9・表紙 1 枚・テーマ書体 Yu Gothic・`scripts/gen-blank-pptx.py`
+    で再生成）を `POST /presentations` で実体化して Collabora Impress で開く。最初から pptx を正本にしたい人の受け皿で、
+    AI がスライドを作る経路は従来どおり自前の `.slide`（§4.8.3。`save_slide` → 必要なら pptx へ書き出し）に一本化し、
+    AI 向けの pptx 新規作成ツールは足さない（作成経路を 2 つにしない）。
   - **編集結果の可視化（#381）**: 作成/編集ツールは `ToolOutcome.document_refs`（`{id, name, kind, version}`）を
     返し、`AgentEvent::DocumentRef` → `StreamEventKind::DocumentRef` → `ContentBlock::DocumentRef` を通って
     チャットに成果物カードとして残る（`note_ref` と同型）。遷移先を決める `kind` の判定は**サーバ側 1 箇所**
