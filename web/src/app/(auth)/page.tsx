@@ -1,12 +1,24 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ExternalLink, Leaf } from "lucide-react";
+import { ClipboardCheck, ExternalLink, Leaf } from "lucide-react";
 
 import { useMe } from "@/hooks/use-me";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useHomeFeed } from "@/hooks/use-home-feed";
+import { useApprovalCount } from "@/hooks/use-approval-count";
+import { useStoreRequestCounts } from "@/hooks/use-store-request-counts";
+import {
+  createFromOrgTemplate,
+  listOrgTemplates,
+  listStoreTemplates,
+  type OrgTemplate,
+  type TemplateSummary,
+} from "@/lib/store-api";
+import { deleteFile } from "@/lib/storage";
+import { createFromTemplate, orgTemplateKindOf, templateDraftPrompt, templateFormatOf } from "@/lib/store-create";
 import {
   createThread,
   deleteThread,
@@ -64,7 +76,14 @@ export default function HomePage() {
   // エージェントモードのワークスペースの作成場所と承認モード（Phase 6 UX・#350）。
   const [workspace, setWorkspace] = React.useState<WorkspaceChoice | null>(null);
   const [approvalMode, setApprovalMode] = React.useState<AutonomousMode>("require_approval");
-  const [createKind, setCreateKind] = React.useState<CreateKind>("note");
+  const [createKind, setCreateKindState] = React.useState<CreateKind>("note");
+  // 作成モードで選んだテンプレート（ストアから・#1482）と、その配色（スライドだけ）。
+  const [template, setTemplate] = React.useState<TemplateSummary | null>(null);
+  const [templateTheme, setTemplateTheme] = React.useState<string | null>(null);
+  const [templates, setTemplates] = React.useState<TemplateSummary[]>([]);
+  // 社内のテンプレート（ドライブの Word・Excel から出したもの・ドキュメントと表の種類で選べる）。
+  const [orgTemplate, setOrgTemplate] = React.useState<OrgTemplate | null>(null);
+  const [orgTemplates, setOrgTemplates] = React.useState<OrgTemplate[]>([]);
   // 社内検索で探すフォルダ（#965・null は見られる社内文書すべて）。
   const [searchFolder, setSearchFolder] = React.useState<SearchFolder | null>(null);
   // 新しいチャットの既定（ユーザー設定・#952）。ホームを開いたときに 1 回だけ初期値にする:
@@ -102,14 +121,80 @@ export default function HomePage() {
   }, []);
 
   // スキルはチャットのモードでだけ選べる。他のモードへ移ったら、見えない選択を残さない。
+  // テンプレートも同じ（作成のモードと、その種類でだけ選べる）。
   const setMode = (next: HomeMode) => {
     if (next !== "chat") setSkill(null);
+    if (next !== "create") pickTemplate(null);
     setModeState(next);
   };
+  const setCreateKind = (next: CreateKind) => {
+    if (template && templateFormatOf(next) !== template.format) pickTemplate(null);
+    if (orgTemplate && orgTemplateKindOf(next) !== orgTemplate.kind) setOrgTemplate(null);
+    setCreateKindState(next);
+  };
+  // 公式と社内のテンプレートはどちらか 1 つだけを選ぶ（白紙はどちらも外す）。
+  const pickTemplate = (t: TemplateSummary | null, theme: string | null = null) => {
+    setTemplate(t);
+    setTemplateTheme(t ? theme : null);
+    setOrgTemplate(null);
+  };
+  const pickOrgTemplate = (t: OrgTemplate) => {
+    setTemplate(null);
+    setTemplateTheme(null);
+    setOrgTemplate(t);
+  };
 
+  // ストアのテンプレート（作成モードの列）。読めなければ列を出さない（白紙で作れる）。
+  // ストアの「AI に下書きしてもらう」から来たら（`/?template=…&theme=…`）、作成のモードでそのテンプレートを選んでおく。
+  React.useEffect(() => {
+    let alive = true;
+    listStoreTemplates()
+      .then((items) => {
+        if (!alive) return;
+        setTemplates(items);
+        const sp = new URLSearchParams(window.location.search);
+        const wanted = items.find((t) => t.id === sp.get("template"));
+        const kind = wanted ? createKindOf(wanted.format) : null;
+        if (wanted && kind) {
+          setModeState("create");
+          setCreateKindState(kind);
+          pickTemplate(wanted, sp.get("theme"));
+          // 読み直しても同じ選択を繰り返さない（URL からは外す）。
+          window.history.replaceState(window.history.state, "", "/");
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  React.useEffect(() => {
+    let alive = true;
+    listOrgTemplates()
+      .then((items) => alive && setOrgTemplates(items))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const kindTemplates = React.useMemo(
+    () => templates.filter((t) => t.format === templateFormatOf(createKind)),
+    [templates, createKind],
+  );
+  const kindOrgTemplates = React.useMemo(
+    () => orgTemplates.filter((t) => t.kind === orgTemplateKindOf(createKind)),
+    [orgTemplates, createKind],
+  );
+
+  // テンプレートを選んでいたら、そのテンプレートでの頼み方を候補にする（押すとテンプレートから作って頼む）。
+  const usingTemplate = mode === "create" && template !== null;
+  const chosenTitle = mode === "create" ? (template?.title ?? orgTemplate?.title ?? null) : null;
   const suggestions = React.useMemo(
-    () => homeSuggestions(mode, feed.sharedFiles ?? []),
-    [mode, feed.sharedFiles],
+    () =>
+      usingTemplate && template
+        ? template.prompts.map((text) => ({ text }))
+        : homeSuggestions(mode, feed.sharedFiles ?? []),
+    [mode, feed.sharedFiles, usingTemplate, template],
   );
 
   const startChat = async (
@@ -125,13 +210,31 @@ export default function HomePage() {
     }
     setStarting(true);
     const startedAt = storageScopeGeneration();
+    // テンプレートから作ったファイル。会話を始められなかったら片付ける（残ると、頼んでいないファイルがドライブに増える）。
+    let fromTemplate: string | null = null;
+    const discardTemplateFile = () => {
+      if (fromTemplate) void deleteFile(fromTemplate).catch(() => undefined);
+    };
     try {
       // スラッシュコマンドは skill を確実にピンし、長ホライズン（エージェントモード）で開始する。
       // 通常チャットは max_steps=6 で、質問→計画→調査のような多段の作法が途中で切れるため。
       const commanded = command != null;
       const asAutonomous = mode === "agent" || commanded;
       // 作成モードは作るものの種類を先頭に添える（会話に出る発話もこの文。隠れた指示は足さない）。
-      const body = mode === "create" && !commanded ? createPrompt(createKind, text) : text;
+      // テンプレートを選んでいたら、テンプレートから自分のドライブに作って添付し、それを書き換えてもらう（#1482）。
+      let body = mode === "create" && !commanded ? createPrompt(createKind, text) : text;
+      let files = attachments;
+      if (mode === "create" && !commanded && template) {
+        const created = await createFromTemplate(template.id, { theme: templateTheme });
+        fromTemplate = created.id;
+        files = [...files, { node_id: created.id, name: created.name }];
+        body = templateDraftPrompt(created.name, text);
+      } else if (mode === "create" && !commanded && orgTemplate) {
+        const created = await createFromOrgTemplate(orgTemplate.id);
+        fromTemplate = created.file_id;
+        files = [...files, { node_id: created.file_id, name: created.name }];
+        body = templateDraftPrompt(created.name, text);
+      }
       // スキルピッカー（チャットモード）の選択は**ピン**（このスレッドで最初からロード済み）。
       // コマンドは**その発話だけ**の適用なので、ピンにはせず送信時に渡す（#387）。
       const pinned = mode === "chat" ? skill : null;
@@ -160,6 +263,7 @@ export default function HomePage() {
               .catch(() => false));
           if (!reset) {
             void deleteThread(thread.id).catch(() => undefined);
+            discardTemplateFile();
             toast({
               description: "承認モードを確かめられなかったため、開始を取りやめました。もう一度お試しください。",
             });
@@ -176,7 +280,7 @@ export default function HomePage() {
         thread.id,
         {
           text: body,
-          attachments,
+          attachments: files,
           autonomous: asAutonomous,
           // CSV の「AI に依頼」の選択範囲（node_id 付き）を最初の発話へ載せる。
           context,
@@ -197,6 +301,7 @@ export default function HomePage() {
       }
       if (mounted.current) router.push(`/c/${thread.id}`);
     } catch {
+      discardTemplateFile();
       if (context && mounted.current) restorePendingSelection(context, context.kind === "pdf_selection" ? HOME_SCOPE : undefined, startedAt);
       toast({ description: "チャットを開始できませんでした。ログイン状態をご確認ください。" });
       setStarting(false);
@@ -207,10 +312,12 @@ export default function HomePage() {
   const def = mode === "create" ? createKindDef(createKind) : homeModeDef(mode);
   const placeholder = desktop ? def.placeholder : def.short;
   const pick = (s: Suggestion) => startChat(s.text, s.attachment ? [s.attachment] : []);
+  const placeholderText = chosenTitle ? `「${chosenTitle}」に入れる内容を書いてください` : placeholder;
 
   // スマホは上寄せ（モードを切り替えて設定の段の高さが変わっても、あいさつ・切替が上下に動かない）。
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pb-10 pt-[12vh] sm:justify-center sm:py-10">
+    <div className="relative mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pb-10 pt-[12vh] sm:justify-center sm:py-10">
+      <PendingApprovalsButton />
       {/* スマホは要素を絞る（説明文・候補の注記・最近の共有・ショートカットは出さない。ナビはサイドバーにある）。 */}
       <div className="flex flex-col items-center gap-6 sm:gap-8">
         <div className="text-center">
@@ -241,6 +348,12 @@ export default function HomePage() {
             onCreateKindChange={setCreateKind}
             searchFolder={searchFolder}
             onSearchFolderChange={setSearchFolder}
+            templates={kindTemplates}
+            template={template}
+            onTemplateChange={(t) => pickTemplate(t)}
+            orgTemplates={kindOrgTemplates}
+            orgTemplate={orgTemplate}
+            onOrgTemplateChange={pickOrgTemplate}
           />
           <div className="relative mt-1 w-full max-w-2xl">
             {/* 入力欄の右外から、手描き風の点線矢印で「ここから話しかけてね」を演出（文字に重ねない）。 */}
@@ -251,7 +364,7 @@ export default function HomePage() {
               draftKey="shiki.composer.draft:home"
               autoFocus
               disabled={starting}
-              placeholder={placeholder}
+              placeholder={placeholderText}
               className="w-full"
               // モードの切替は入力欄の外（上）に置くので、入力欄にはトグルを出さない。
               // エージェントのときは「+」の作成の保存先にワークスペースを使う。
@@ -261,6 +374,11 @@ export default function HomePage() {
           </div>
         </div>
 
+        {usingTemplate && template ? (
+          <p className="-mb-3 text-xs text-muted-foreground sm:-mb-5" data-testid="home-template-prompts">
+            「{template.title}」で、こんな頼み方ができます
+          </p>
+        ) : null}
         <PromptSuggestions items={suggestions} onPick={pick} />
 
         <SeasonDivider />
@@ -272,6 +390,35 @@ export default function HomePage() {
         </div>
       </div>
     </div>
+  );
+}
+
+/// 作るものの種類（テンプレートの形式から）。テーブルは作成モードの種類に無いので選ばない。
+function createKindOf(format: TemplateSummary["format"]): CreateKind | null {
+  return format === "slide" ? "slide" : format === "note" ? "note" : null;
+}
+
+/// 右上の「承認待ち N 件」（ワークフローの承認と、判断できるストアの申請・#1482）。0 件なら出さない。
+/// ベルと同じ数え方。ワークフローの承認が無くストアの申請だけなら、受信箱のストアの欄を開く。
+function PendingApprovalsButton() {
+  const approvals = useApprovalCount();
+  const store = useStoreRequestCounts();
+  const workflow = approvals?.count ?? 0;
+  const requests = store?.inbox_pending ?? 0;
+  const total = workflow + requests;
+  if (total === 0) return null;
+  const more = approvals?.more ?? false;
+  const text = `${total > 99 ? 99 : total}${more || total > 99 ? "+" : ""}`;
+  return (
+    <Link
+      href={workflow === 0 && !more ? "/approvals?tab=store" : "/approvals"}
+      data-testid="home-pending-approvals"
+      className="absolute right-4 top-3 inline-flex h-9 items-center gap-1.5 rounded-full border bg-card px-3.5 text-[13px] font-medium text-foreground/85 shadow-xs outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-sm:hidden sm:right-0 sm:top-6"
+    >
+      <ClipboardCheck className="size-4 text-[var(--season-autumn)]" aria-hidden />
+      承認待ち
+      <span className="tabular-nums">{text} 件</span>
+    </Link>
   );
 }
 
