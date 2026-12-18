@@ -1049,12 +1049,12 @@ flowchart TB
   「外部接続必須機能」区分（NFR-2 参照）として扱う。
 - ワークフロー・ミニアプリの編集面（dnd / AI 編集 / shiki script）は [miniapp-platform.md](./miniapp-platform.md) が正本。
 
-### 4.8 資料作成・Office 統合（Collabora＝docx/xlsx 系・スライドは §4.8.3 の自前実装）
+### 4.8 資料作成・Office 統合（Collabora＝docx/xlsx/pptx 系・スライドは §4.8.3 の自前実装）
 
 - **役割分担（2026-07 確定）**: 製品の第一級ドキュメントは **ノート（md・§4.8.1）／スライド（§4.8.3）／
   CSV（§4.8.2）** の 3 種で、いずれも shiki 自身の編集エンジン上にあり **AI が人間と同じ共同編集参加者**。
-  Collabora は **Office 互換ファイル（docx/xlsx・アップロード済み pptx）のブラウザ内編集・共同編集**を担う
-  互換レイヤであり、スライドの新規作成経路には使わない。
+  Collabora は **Office 互換ファイル（docx/xlsx/pptx）のブラウザ内編集・共同編集**を担う
+  互換レイヤであり、AI のスライド作成経路には使わない（人が「新規作成」で空の pptx を作って開くのは可・下記）。
 - **生成（旧 v1）**: `DocumentGenerator` トレイト。xlsx=`rust_xlsxwriter`、docx/pptx=ingestion-worker(Python)。
   ひな型プレースホルダ穴埋め併設。サンドボックスのエージェントが「スペック→生成→ストレージ保存」。
 - **ブラウザ内編集・共同編集**: **Collabora Online** を採用し
@@ -1123,6 +1123,11 @@ flowchart TB
     docx 化させる方が忠実度が高い。AI 側は `save_document` / `save_sheet`（いずれも**承認ゲート対象**＝
     AI が黙ってドライブへファイルを作らない）で、Collabora 未配備の構成では**ツール自体を提示しない**。
     `append_markdown` は `office.edit`（非ライブのファイル単位編集）が使うため残るが、新規作成経路からは外れた。
+  - **PowerPoint の新規作成（ドライブ・チャット「+」のみ）**: 「新規作成 > プレゼンテーション（PowerPoint）」は
+    空テンプレ（`crates/office/templates/blank.pptx`・16:9・表紙 1 枚・テーマ書体 Yu Gothic・`scripts/gen-blank-pptx.py`
+    で再生成）を `POST /presentations` で実体化して Collabora Impress で開く。最初から pptx を正本にしたい人の受け皿で、
+    AI がスライドを作る経路は従来どおり自前の `.slide`（§4.8.3。`save_slide` → 必要なら pptx へ書き出し）に一本化し、
+    AI 向けの pptx 新規作成ツールは足さない（作成経路を 2 つにしない）。
   - **編集結果の可視化（#381）**: 作成/編集ツールは `ToolOutcome.document_refs`（`{id, name, kind, version}`）を
     返し、`AgentEvent::DocumentRef` → `StreamEventKind::DocumentRef` → `ContentBlock::DocumentRef` を通って
     チャットに成果物カードとして残る（`note_ref` と同型）。遷移先を決める `kind` の判定は**サーバ側 1 箇所**

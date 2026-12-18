@@ -660,8 +660,8 @@ async fn office_session_rejects_unsupported_and_missing_files() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
-/// #332/#334/#381: /documents・/sheets（作成）と /documents/export（変換 DL）は office フラグ
-/// 非依存で常時配線される。作成は空テンプレ（blank.docx / blank.xlsx）をそのまま書くだけで、
+/// #332/#334/#381: /documents・/sheets・/presentations（作成）と /documents/export（変換 DL）は office フラグ
+/// 非依存で常時配線される。作成は空テンプレ（blank.docx / blank.xlsx / blank.pptx）をそのまま書くだけで、
 /// export の空 markdown も worker を呼ばないため、worker 未到達（127.0.0.1:1）でも成立する。
 #[tokio::test]
 async fn documents_create_and_export_work_without_office_or_worker() {
@@ -724,6 +724,41 @@ async fn documents_create_and_export_work_without_office_or_worker() {
         node["content_type"],
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     );
+
+    // 作成（PowerPoint）: 空テンプレから .pptx ノードが作られる（worker/Collabora 非依存）。
+    // 同名は連番で別ファイルになる（上書きしない）。
+    for expected in ["提案.pptx", "提案 (2).pptx"] {
+        let res = app
+            .clone()
+            .oneshot(session_post(
+                "/presentations",
+                &cookie,
+                csrf,
+                serde_json::json!({"name": "提案", "parent_id": null}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let node = body_json(res).await;
+        assert_eq!(node["name"], expected);
+        assert_eq!(
+            node["content_type"],
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        );
+    }
+
+    // 名前が空白だけなら 400（テンプレを書く前に弾く）。
+    let res = app
+        .clone()
+        .oneshot(session_post(
+            "/presentations",
+            &cookie,
+            csrf,
+            serde_json::json!({"name": "   ", "parent_id": null}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 
     // エクスポート: 空 markdown → .docx バイナリを attachment で返す（worker 非依存）。
     let res = app
