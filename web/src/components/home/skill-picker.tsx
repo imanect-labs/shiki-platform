@@ -29,7 +29,7 @@ const CHIPS = 6;
 
 const CHIP =
   "inline-flex h-7 items-center gap-1 rounded-full border px-3 text-xs outline-none pointer-coarse:h-8 " +
-  "transition-[color,background-color,border-color,transform] duration-[var(--duration-fast)] ease-[var(--ease-standard)] " +
+  "transition-[color,background-color,border-color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] " +
   "active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring";
 
 export function SkillPicker({

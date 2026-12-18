@@ -217,9 +217,10 @@ export default function HomePage() {
   // スマホの入力欄は 1 行なので、短い文言にする（長い文は途中で切れて読めない）。
   const def = mode === "create" ? createKindDef(createKind) : homeModeDef(mode);
   const placeholder = desktop ? def.placeholder : def.short;
-  // プレースホルダが変わったら（モード・作るものの切替）、新しい文言をふわっと出す。
+  // モード・作るものを切り替えたら、新しいプレースホルダをふわっと出す。
   // 2 つの同じアニメを交互に当てて、変わるたびに始め直す（最初の表示では動かさない）。
-  const placeholderSwaps = useChangeCount(placeholder);
+  // 文言そのものではなく選択で数える（PC 幅の判定が読み込み直後に変わって文言が替わるのは切替ではない）。
+  const placeholderSwaps = useChangeCount(mode === "create" ? `create:${createKind}` : mode);
   const pick = (s: Suggestion) => startChat(s.text, s.attachment ? [s.attachment] : []);
 
   // 上寄せにする（縦の中央に寄せると、モードを切り替えて設定の段の高さが変わるたびに、あいさつ・切替・
@@ -272,27 +273,31 @@ export default function HomePage() {
               autonomous={mode === "agent"}
               workspace={workspace}
             />
-            {/* モードの設定は入力欄の下から引き出す（切り替えで段の高さが変わっても入力欄が動かない）。 */}
-            <HomeModeOptions
-              mode={mode}
-              skill={skill}
-              onSkillChange={setSkill}
-              workspace={workspace}
-              onWorkspaceChange={setWorkspace}
-              approvalMode={approvalMode}
-              onApprovalModeChange={setApprovalMode}
-              createKind={createKind}
-              onCreateKindChange={setCreateKind}
-              searchFolder={searchFolder}
-              onSearchFolderChange={setSearchFolder}
-              bypassAllowed={bypassAllowed}
-              onPicked={focusComposer}
-              // 会話を始めている間は設定を変えさせない（送った内容と画面の設定を食い違わせない）。
+            {/* モードの設定は入力欄の下から引き出す（切り替えで段の高さが変わっても入力欄が動かない）。
+                会話を始めている間は設定を変えさせない（送った内容と画面の設定を食い違わせない）。
+                薄める遷移は包みに付ける（設定の段の高さの遷移と同じ要素に付けると、片方が打ち消される）。 */}
+            <div
               className={cn(
                 "transition-opacity duration-[var(--duration-normal)]",
                 starting && "pointer-events-none opacity-60",
               )}
-            />
+            >
+              <HomeModeOptions
+                mode={mode}
+                skill={skill}
+                onSkillChange={setSkill}
+                workspace={workspace}
+                onWorkspaceChange={setWorkspace}
+                approvalMode={approvalMode}
+                onApprovalModeChange={setApprovalMode}
+                createKind={createKind}
+                onCreateKindChange={setCreateKind}
+                searchFolder={searchFolder}
+                onSearchFolderChange={setSearchFolder}
+                bypassAllowed={bypassAllowed}
+                onPicked={focusComposer}
+              />
+            </div>
           </div>
         </div>
 

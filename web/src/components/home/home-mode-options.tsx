@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowUpRight, ChevronDown, FolderSearch, HardDrive, Sparkles, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, FolderSearch, HardDrive, Lock, Sparkles, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { ArtifactMeta } from "@/lib/artifact-api";
@@ -13,7 +13,7 @@ import { FolderPicker } from "@/components/artifacts/folder-picker";
 import { SkillPicker } from "@/components/home/skill-picker";
 import { ActiveIndicator } from "@/components/ui/motion-primitives";
 import { Skeleton } from "@/components/ui/skeleton";
-import { HOME_MODE_PANEL_ID, homeModeTabId } from "./home-mode-tabs";
+import { DANGER_TEXT, HOME_MODE_PANEL_ID, THUMB_SURFACE, homeModeTabId } from "./home-mode-tabs";
 import { useRovingSelect } from "./use-roving-select";
 
 /// 社内検索で探すフォルダ（ホームで選んだもの）。
@@ -52,7 +52,6 @@ export function HomeModeOptions({
   onSearchFolderChange,
   bypassAllowed = true,
   onPicked,
-  className,
 }: {
   mode: HomeMode;
   skill: ArtifactMeta | null;
@@ -70,9 +69,11 @@ export function HomeModeOptions({
   bypassAllowed?: boolean;
   /// 作るものをポインタで選んだあとに呼ぶ（入力欄へ移って、そのまま書き始められるようにする）。
   onPicked?: () => void;
-  className?: string;
 }) {
   const [wsPickerOpen, setWsPickerOpen] = React.useState(false);
+  // フォルダの指定を外す × は押すと消えるので、フォーカスはフォルダのチップへ戻す（body に落とさない）。
+  const wsChip = React.useRef<HTMLButtonElement>(null);
+  const searchChip = React.useRef<HTMLButtonElement>(null);
   const [searchPickerOpen, setSearchPickerOpen] = React.useState(false);
   // 矢印キーで移る先からも、選べない全自動は外す。
   const approvalKeys = React.useMemo(
@@ -122,7 +123,7 @@ export function HomeModeOptions({
 
   return (
     // スマホでは、チャットの段（スキル・説明）は出さない（スキルは「+」から選べる）。
-    <AutoHeight className={cn(mode === "chat" && "max-sm:hidden", className)}>
+    <AutoHeight className={cn(mode === "chat" && "max-sm:hidden")}>
       <div
         id={HOME_MODE_PANEL_ID}
         role="tabpanel"
@@ -161,6 +162,7 @@ export function HomeModeOptions({
             <span className="inline-flex items-center">
               <button
                 type="button"
+                ref={searchChip}
                 onClick={() => setSearchPickerOpen(true)}
                 aria-label={`探すフォルダ: ${searchFolder ? searchFolder.name : "すべての社内文書"}`}
                 title="社内文書を探すフォルダを選ぶ"
@@ -183,9 +185,12 @@ export function HomeModeOptions({
               {searchFolder ? (
                 <button
                   type="button"
-                  onClick={() => onSearchFolderChange(null)}
+                  onClick={() => {
+                    onSearchFolderChange(null);
+                    searchChip.current?.focus();
+                  }}
                   aria-label="フォルダの指定を外す"
-                  className="inline-flex h-8 items-center rounded-r-full border border-l-0 border-[var(--season-winter)]/50 bg-[var(--season-winter)]/[0.1] pl-1 pr-2.5 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex h-8 items-center rounded-r-full pointer-coarse:h-10 border border-l-0 border-[var(--season-winter)]/50 bg-[var(--season-winter)]/[0.1] pl-1 pr-2.5 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X className="size-3.5" aria-hidden />
                 </button>
@@ -210,6 +215,7 @@ export function HomeModeOptions({
               <span className="inline-flex items-center">
                 <button
                   type="button"
+                  ref={wsChip}
                   onClick={() => setWsPickerOpen(true)}
                   aria-label={`作業フォルダ: ${workspace ? workspace.folderName : "マイドライブ"}`}
                   title="エージェントが作業するワークスペースの場所を選ぶ"
@@ -231,10 +237,13 @@ export function HomeModeOptions({
                 {workspace ? (
                   <button
                     type="button"
-                    onClick={() => onWorkspaceChange(null)}
+                    onClick={() => {
+                      onWorkspaceChange(null);
+                      wsChip.current?.focus();
+                    }}
                     aria-label="作業フォルダをマイドライブに戻す"
                     title="マイドライブに戻す"
-                    className="inline-flex h-8 items-center rounded-r-full border border-l-0 border-[var(--season-summer)]/50 bg-[var(--season-summer)]/[0.1] pl-1 pr-2.5 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex h-8 items-center rounded-r-full pointer-coarse:h-10 border border-l-0 border-[var(--season-summer)]/50 bg-[var(--season-summer)]/[0.1] pl-1 pr-2.5 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <X className="size-3.5" aria-hidden />
                   </button>
@@ -268,12 +277,12 @@ export function HomeModeOptions({
                       onClick={() => onApprovalModeChange(m.mode)}
                       onKeyDown={forbidden ? undefined : approvalRoving.onKeyDown(i)}
                       className={cn(
-                        "relative inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        "transition-[color,background-color,transform] duration-[var(--duration-normal)] ease-[var(--ease-standard)] enabled:active:scale-[0.96]",
-                        "disabled:cursor-not-allowed disabled:opacity-40",
+                        "relative inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs outline-none pointer-coarse:h-9 focus-visible:ring-2 focus-visible:ring-ring",
+                        "transition-[color,background-color,scale] duration-[var(--duration-normal)] ease-[var(--ease-standard)] enabled:active:scale-[0.96]",
+                        "disabled:cursor-not-allowed disabled:opacity-60",
                         active
                           ? m.danger
-                            ? "font-medium text-destructive"
+                            ? cn("font-medium", DANGER_TEXT)
                             : "font-medium text-foreground"
                           : "text-muted-foreground enabled:hover:bg-foreground/[0.05] enabled:hover:text-foreground",
                       )}
@@ -283,7 +292,7 @@ export function HomeModeOptions({
                           layoutId={`home-approval-thumb-${uid}`}
                           className={cn(
                             "absolute inset-0 rounded-full shadow-xs ring-1 transition-colors duration-[var(--duration-normal)]",
-                            m.danger ? "bg-destructive/10 ring-destructive/35" : "bg-card ring-border",
+                            m.danger ? "bg-destructive/10 ring-destructive/35" : cn(THUMB_SURFACE, "ring-border"),
                           )}
                         />
                       ) : null}
@@ -293,7 +302,8 @@ export function HomeModeOptions({
                         style={active ? { color: APPROVAL_TONE[m.mode] } : undefined}
                         aria-hidden
                       >
-                        <Icon className="size-3.5 shrink-0" />
+                        {/* 組織が禁じているものは鍵で示す（薄いだけだと、なぜ選べないかが分からない）。 */}
+                        {forbidden ? <Lock className="size-3.5 shrink-0" /> : <Icon className="size-3.5 shrink-0" />}
                       </span>
                       <span className="relative z-[1]">{m.label}</span>
                     </button>
@@ -309,13 +319,18 @@ export function HomeModeOptions({
             id="home-approval-description"
             className={cn(
               "shiki-rise flex items-start gap-1.5 border-t border-border/60 pt-2 text-xs leading-5 [--rise-duration:180ms]",
-              approval.danger ? "text-destructive" : "text-muted-foreground",
+              approval.danger ? DANGER_TEXT : "text-muted-foreground",
             )}
           >
             <span className="mt-[3px] inline-flex shrink-0" style={{ color: APPROVAL_TONE[approvalMode] }} aria-hidden>
               <ApprovalIcon className="size-3.5" />
             </span>
-            <span>{approval.description}</span>
+            <span>
+              {approval.description}
+              {bypassAllowed ? null : (
+                <span className="text-muted-foreground">。全自動は組織の設定で使えません</span>
+              )}
+            </span>
           </p>
         </div>
 
@@ -356,8 +371,8 @@ export function HomeModeOptions({
                 }}
                 onKeyDown={createRoving.onKeyDown(i)}
                 className={cn(
-                  "relative inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  "transition-[color,background-color,transform] duration-[var(--duration-normal)] ease-[var(--ease-standard)] active:scale-[0.96]",
+                  "relative inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] outline-none pointer-coarse:h-10 focus-visible:ring-2 focus-visible:ring-ring",
+                  "transition-[color,background-color,scale] duration-[var(--duration-normal)] ease-[var(--ease-standard)] active:scale-[0.96]",
                   active
                     ? "font-medium text-foreground"
                     : "text-foreground/65 hover:bg-foreground/[0.05] hover:text-foreground",
@@ -366,7 +381,7 @@ export function HomeModeOptions({
                 {active ? (
                   <ActiveIndicator
                     layoutId={`home-create-thumb-${uid}`}
-                    className="absolute inset-0 rounded-full bg-card shadow-xs ring-1 ring-[var(--season-autumn)]/50"
+                    className={cn("absolute inset-0 rounded-full shadow-xs ring-1 ring-[var(--season-autumn)]/50", THUMB_SURFACE)}
                   />
                 ) : null}
                 <Icon
@@ -399,8 +414,8 @@ export function HomeModeOptions({
 
 /// トレイの中の丸いチップ（作業フォルダ・探すフォルダ）。
 const OPTION =
-  "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-card px-3 text-[12.5px] shadow-xs outline-none " +
-  "transition-[color,border-color,box-shadow,transform] duration-[var(--duration-fast)] ease-[var(--ease-standard)] " +
+  "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-card px-3 text-[12.5px] shadow-xs outline-none pointer-coarse:h-10 " +
+  "transition-[color,border-color,box-shadow,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] " +
   "hover:border-foreground/20 hover:text-foreground hover:shadow-sm active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring";
 
 /// トレイの 1 段。どのモードの段も 1 行の高さを揃え、モードを行き来しても高さが変わらないようにする。
@@ -436,7 +451,7 @@ function Row({
   );
 }
 
-/// 見出し＋操作の組。スマホは見出しの語を省いて 1 行に収める（読み上げには残す）。
+/// 見出し＋操作の組。見出しはスマホでも出す（無いと、並んだ選択肢が何を選ぶものか分からない）。
 function Field({
   label,
   labelId,
@@ -450,7 +465,7 @@ function Field({
 }) {
   return (
     <span className={cn("inline-flex items-center gap-2", className)}>
-      <span id={labelId} className="sr-only text-xs text-muted-foreground sm:not-sr-only">
+      <span id={labelId} className="shrink-0 text-xs text-muted-foreground">
         {label}
       </span>
       {children}
@@ -459,19 +474,29 @@ function Field({
 }
 
 /// 中身の高さに合わせて滑らかに伸び縮みする枠。最初の 1 回は測るだけで動かさない（開いた瞬間に伸びない）。
+/// 幅が変わったせい（ウィンドウのリサイズ・折り返しの変化）で高さが変わったときは、動かさずにすぐ合わせる
+/// （リサイズの間じゅう毎フレーム遷移を掛け直して、下の段を遅れて引きずらない）。
 function AutoHeight({ className, children }: { className?: string; children: React.ReactNode }) {
   const inner = React.useRef<HTMLDivElement>(null);
-  const [height, setHeight] = React.useState<number | null>(null);
-  const [animate, setAnimate] = React.useState(false);
+  const [box, setBox] = React.useState<{ height: number; instant: boolean } | null>(null);
+  const [ready, setReady] = React.useState(false);
 
   React.useLayoutEffect(() => {
     const el = inner.current;
     if (!el) return;
-    const measure = () => setHeight(el.offsetHeight);
+    let width = el.offsetWidth;
+    const measure = () => {
+      const w = el.offsetWidth;
+      // 隠れていた（幅 0）ところから出てきたときは、リサイズではないので伸ばして見せる。
+      const instant = width !== 0 && w !== 0 && w !== width;
+      width = w;
+      const height = el.offsetHeight;
+      setBox((prev) => (prev && prev.height === height && prev.instant === instant ? prev : { height, instant }));
+    };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    const raf = requestAnimationFrame(() => setAnimate(true));
+    const raf = requestAnimationFrame(() => setReady(true));
     return () => {
       ro.disconnect();
       cancelAnimationFrame(raf);
@@ -482,10 +507,10 @@ function AutoHeight({ className, children }: { className?: string; children: Rea
     <div
       className={cn(
         "overflow-hidden",
-        animate && "transition-[height] duration-[260ms] ease-[var(--ease-standard)]",
+        ready && !box?.instant && "transition-[height] duration-[260ms] ease-[var(--ease-standard)]",
         className,
       )}
-      style={height === null ? undefined : { height }}
+      style={box === null ? undefined : { height: box.height }}
     >
       <div ref={inner}>{children}</div>
     </div>

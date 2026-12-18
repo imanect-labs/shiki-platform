@@ -16,6 +16,13 @@ export function homeModeTabId(mode: HomeMode): string {
 
 const KEYS = HOME_MODES.map((m) => m.key);
 
+/// 選んでいる面（つまみ）の地。ライトは白く、ダークは周りより一段明るくして、どちらも「浮いて」見せる
+/// （ダークの card は周りの muted より暗く、そのままだと凹んで見える）。
+export const THUMB_SURFACE = "bg-card dark:bg-[color-mix(in_oklch,var(--foreground)_11%,var(--card))]";
+
+/// 危険（全自動）を示す文字色。ライトの destructive は淡い地の上で 4.5:1 に届かないので一段暗くする。
+export const DANGER_TEXT = "text-[color-mix(in_oklch,var(--destructive),black_22%)] dark:text-destructive";
+
 /// ホームの入力欄の上に置くモード切替（チャット／社内検索／エージェント／作成・#964）。
 /// 選んでいる面（つまみ）が選び直したタブへ滑って移る。選んでいるタブのアイコンはモードの差し色にする。
 /// ←→・Home・End で移れる（tablist の作法）。
@@ -64,9 +71,9 @@ export function HomeModeTabs({
             }}
             onKeyDown={roving.onKeyDown(i)}
             className={cn(
-              "relative inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] sm:px-3.5",
+              "relative inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] pointer-coarse:h-10 sm:px-3.5",
               "outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              "transition-[color,background-color,transform] duration-[var(--duration-normal)] ease-[var(--ease-standard)] enabled:active:scale-[0.96]",
+              "transition-[color,background-color,scale] duration-[var(--duration-normal)] ease-[var(--ease-standard)] enabled:active:scale-[0.96]",
               "disabled:cursor-default",
               active
                 ? "font-medium text-foreground"
@@ -76,7 +83,10 @@ export function HomeModeTabs({
             {active ? (
               <ActiveIndicator
                 layoutId={thumbId}
-                className="absolute inset-0 rounded-full bg-card shadow-[0_1px_2px_rgb(0_0_0/0.06),0_1px_6px_-1px_rgb(0_0_0/0.08)] ring-1 ring-border/80"
+                className={cn(
+                  "absolute inset-0 rounded-full shadow-[0_1px_2px_rgb(0_0_0/0.06),0_1px_6px_-1px_rgb(0_0_0/0.08)] ring-1 ring-border/80",
+                  THUMB_SURFACE,
+                )}
               />
             ) : null}
             <Icon

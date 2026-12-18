@@ -1003,8 +1003,15 @@
    `hidden` を外して表示に戻したときにも再生される（display が none から戻ると CSS アニメは始め直す）。
    ずらして出すときは --rise-delay、速さを変えるときは --rise-duration を渡す。終わったら transform を離す（backwards）ので、ホバーの浮きを妨げない。
    reduced-motion は base の @media が止める。 */
+@property --rise-delay { syntax: "<time>"; inherits: false; initial-value: 0ms; }
+@property --rise-duration { syntax: "<time>"; inherits: false; initial-value: 260ms; }
+/* 遅らせ・速さは付けた要素だけに効かせる（継承させると、中の段まで同じだけ遅れて空いて見える）。 */
 .shiki-rise {
-  animation: shiki-rise var(--rise-duration, 260ms) var(--ease-standard) var(--rise-delay, 0ms) backwards;
+  animation: shiki-rise var(--rise-duration) var(--ease-standard) var(--rise-delay) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* 一括の停止は持続を縮めるだけで遅らせは残る（その間は消えて見える）ので、入場そのものを止める。 */
+  .shiki-rise { animation: none; }
 }
 @keyframes shiki-rise {
   from { opacity: 0; transform: translate3d(0, 4px, 0); }

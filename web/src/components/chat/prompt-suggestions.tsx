@@ -37,7 +37,7 @@ export function PromptSuggestions({
             style={{ ["--season" as string]: season, ["--rise-delay" as string]: `${i * 40}ms` }}
             className={cn(
               "shiki-rise group inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-card px-3.5 py-2 text-[13px] text-foreground/80 shadow-xs",
-              "transition-[color,background-color,border-color,box-shadow,transform] duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+              "transition-[color,background-color,border-color,box-shadow,translate,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
               "hover:-translate-y-px hover:border-[var(--season)]/40 hover:bg-[var(--season)]/[0.07] hover:text-foreground hover:shadow-sm active:translate-y-0 active:scale-[0.98]",
               "outline-none focus-visible:ring-2 focus-visible:ring-ring",
               i >= 2 && "max-sm:hidden",
