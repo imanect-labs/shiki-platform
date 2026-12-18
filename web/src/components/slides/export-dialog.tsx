@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/use-toast";
 import { deckChrome } from "@/lib/slides/design";
-import { uploadNewFile } from "@/lib/storage";
+import { StorageApiError, uploadNewFile } from "@/lib/storage";
 
 type Phase =
   | { kind: "running" }
@@ -92,6 +92,7 @@ export function ExportDialog({
   /// ドライブに保存する。`open` なら保存した pptx を Office（Collabora）で開く。
   const saveToDrive = async (blob: Blob, open: boolean) => {
     setSaving(open ? "open" : "save");
+    let leaving = false;
     try {
       const file = new File([blob], fileName, {
         type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -99,10 +100,21 @@ export function ExportDialog({
       // 置き場所が分からない（読めない・消えた）ときは最上位に置く（保存そのものは止めない）。
       const parentId = folder ? await folder().catch(() => undefined) : undefined;
       // 同じ名前があれば連番名で保存する（書き出し直すたびに失敗していた・#880）。
-      const node = await uploadNewFile({ file, parentId });
+      let node;
+      try {
+        node = await uploadNewFile({ file, parentId });
+      } catch (e) {
+        // スライドのフォルダへ置けない（閲覧だけの共有・ゴミ箱に入ったフォルダ）ときだけ最上位へ置き直す。
+        // ログインし直しでの中断などは置き直さない（別の人のドライブへ上げてしまう）。
+        const denied = e instanceof StorageApiError && (e.status === 403 || e.status === 404);
+        if (parentId === undefined || !denied) throw e;
+        node = await uploadNewFile({ file });
+      }
       toast({ title: "ドライブに保存しました", description: node.name });
       if (open) {
-        // 開けない構成（Office 未配備）は /office 側が理由とダウンロードを案内する。
+        // 開けない構成（Office 未配備）は /office 側が理由とダウンロードを案内する。移り終わるまで
+        // ボタンは押せないままにする（もう一度押すと連番名でもう一つ保存される）。
+        leaving = true;
         router.push(`/office/${node.id}`);
         return;
       }
@@ -114,12 +126,13 @@ export function ExportDialog({
         description: e instanceof Error ? e.message : String(e),
       });
     } finally {
-      setSaving(null);
+      if (!leaving) setSaving(null);
     }
   };
 
+  // 保存中は閉じさせない（閉じても保存は続き、終わった時点で /office へ移ってしまう）。
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+    <Dialog open={open} onOpenChange={(v) => !v && saving === null && onClose()}>
       <DialogContent className="sm:max-w-md" data-testid="slide-export-dialog">
         <DialogHeader>
           <DialogTitle>PowerPoint へエクスポート</DialogTitle>

@@ -1,6 +1,14 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { cleanupQueue, loginViaKeycloak, trackCreatedResources, uniqueName } from "./helpers";
+import {
+  cleanupQueue,
+  createFolderApi,
+  loginViaKeycloak,
+  trackCreatedResources,
+  trashFileApi,
+  trashFolderApi,
+  uniqueName,
+} from "./helpers";
 
 // 画面から作ったもの（スライド・書き出した pptx）は、テストの後に片付ける（BUG-126）。
 const cleanup = cleanupQueue();
@@ -23,21 +31,11 @@ test.beforeAll(async () => {
   test.skip(!res?.ok, `エディタバンドル未配備のためスキップ（${BUILTIN_URL}）`);
 });
 
-async function csrf(page: Page): Promise<string> {
-  return (await page.context().cookies()).find((c) => c.name === "shiki_csrf")?.value ?? "";
-}
-
 test("書き出した pptx をスライドと同じフォルダに保存して Office で開く", async ({ page }) => {
   await loginViaKeycloak(page);
-  const res = await page.request.post("/api/folders", {
-    headers: { "X-CSRF-Token": await csrf(page) },
-    data: { name: uniqueName("書き出し先"), parent_id: null },
-  });
-  expect(res.status(), await res.text()).toBeLessThan(300);
-  const folderId = ((await res.json()) as { id: string }).id;
-  cleanup.add(async () =>
-    page.request.delete(`/api/folders/${folderId}`, { headers: { "X-CSRF-Token": await csrf(page) } }),
-  );
+  const folderId = await createFolderApi(page, uniqueName("書き出し先"));
+  // フォルダを中身ごと片付ける（スライドも書き出した pptx もこの中に置かれる）。
+  cleanup.add(() => trashFolderApi(page, folderId));
 
   // フォルダの中でスライドを作る。
   await page.goto(`/drive?folder=${folderId}`);
@@ -64,4 +62,48 @@ test("書き出した pptx をスライドと同じフォルダに保存して O
   expect(node.name).toMatch(/\.pptx$/);
   expect(node.content_type ?? "").toContain("presentationml.presentation");
   expect(node.parent_id).toBe(folderId);
+});
+
+/// スライドのフォルダへ置けない（閲覧だけで共有されたスライド・ゴミ箱に入ったフォルダ）ときは、止めずに
+/// ドライブの最上位へ置き直して開く（変更前は常に最上位へ置けていたので、そこへ戻す）。
+/// 閲覧だけの共有を組み立てる代わりに、フォルダへの保存の要求だけを 403 にする。
+test("スライドのフォルダへ置けないときは最上位へ置いて開く", async ({ page }) => {
+  await loginViaKeycloak(page);
+  const folderId = await createFolderApi(page, uniqueName("書き出し先"));
+  cleanup.add(() => trashFolderApi(page, folderId));
+
+  await page.goto(`/drive?folder=${folderId}`);
+  await page.getByRole("button", { name: "新規作成" }).click();
+  await page.getByTestId("new-slide").click();
+  await page.waitForURL(/\/slides\//, { timeout: 60_000 });
+  await expect(page.getByTestId("slide-editor-frame")).toBeVisible({ timeout: 20_000 });
+
+  let denied = 0;
+  await page.route("**/api/files", async (route) => {
+    const body = route.request().postDataJSON() as { parent_id?: string | null } | null;
+    if (route.request().method() === "POST" && body?.parent_id === folderId) {
+      denied += 1;
+      await route.fulfill({ status: 403, contentType: "application/json", body: '{"error":"forbidden"}' });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.getByTestId("slide-export").click();
+  await page.getByTestId("slide-export-pptx").click();
+  await expect(page.getByTestId("slide-export-report")).toBeVisible({ timeout: 60_000 });
+  await page.getByTestId("slide-export-open-office").click();
+
+  await page.waitForURL(/\/office\/[0-9a-f-]{36}/i, { timeout: 30_000 });
+  const nodeId = page.url().match(/\/office\/([0-9a-f-]{36})/i)?.[1] ?? "";
+  // 最上位に置かれたので、フォルダの片付けでは消えない。
+  cleanup.add(() => trashFileApi(page, nodeId));
+  expect(denied).toBe(1);
+  const node = await page.evaluate(async (id) => {
+    const r = await fetch(`/api/files/${id}`, { credentials: "include" });
+    if (!r.ok) throw new Error(`get_file: ${r.status}`);
+    return (await r.json()) as { name: string; parent_id: string | null };
+  }, nodeId);
+  expect(node.name).toMatch(/\.pptx$/);
+  expect(node.parent_id).toBeNull();
 });
