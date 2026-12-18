@@ -3,6 +3,7 @@
 //! `service.rs`（親）が持つ struct/フィールド/自由関数を `use super::*` で参照する。
 
 // 分割した impl ブロック。親 `service.rs` の struct/フィールド/自由関数/型 import を総取りする。
+use super::lock_set::{lock_nodes, LockMode, LockSpec, LockedSet};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::audit::AuditAction;
@@ -20,87 +21,89 @@ impl StorageService {
         file_id: Uuid,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
-        crate::span_err::storage(async {
-        let node = self.load_node(ctx, file_id, true).await?;
-        if node.kind != NodeKind::File {
-            return Err(StorageError::NotFound);
-        }
-        self.require(
-            ctx,
-            Relation::Editor,
-            &ctx.ns().file(&file_id.to_string()),
-            AuditAction::FileRestore,
-            "file",
-            &file_id.to_string(),
-            trace_id,
-        )
-        .await?;
+        crate::span_err::storage(
+            async {
+                let node = self.load_node(ctx, file_id, true).await?;
+                if node.kind != NodeKind::File {
+                    return Err(StorageError::NotFound);
+                }
+                self.require(
+                    ctx,
+                    Relation::Editor,
+                    &ctx.ns().file(&file_id.to_string()),
+                    AuditAction::FileRestore,
+                    "file",
+                    &file_id.to_string(),
+                    trace_id,
+                )
+                .await?;
 
-        let mut tx = self.db.begin().await?;
-        // 祖先に削除済みフォルダがあると、単体復元してもツリーから到達不能なまま直リンクだけで
-        // 露出する（subtree 削除の隠蔽が破れる）。祖先が全て生存している時のみ復元を許す。
-        let ancestor_deleted: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM node_closure c JOIN node n ON n.id = c.ancestor AND n.tenant_id = c.tenant_id \
-             WHERE c.tenant_id = $2 AND c.descendant = $1 AND c.ancestor <> $1 AND n.deleted_at IS NOT NULL)",
-        )
-        .bind(file_id)
-        .bind(ctx.tenant_id())
-        .fetch_one(&mut *tx)
-        .await?;
-        if ancestor_deleted {
-            return Err(StorageError::Invalid(
-                "祖先フォルダが削除済みのため復元できません（先に親フォルダを復元してください）"
-                    .into(),
-            ));
-        }
-        // deleted_at=NULL に戻す。生存兄弟と同名なら部分ユニークが効き Conflict になる。
-        // version も進めて書込イベントの冪等キー (node_id, version) を一意に保つ。
-        let sql = format!(
+                let mut tx = self.db.begin().await?;
+                // 祖先（自身を含む）を id の昇順に押さえてから、押さえた後の値で祖先の削除を確かめる（祖先の論理削除と
+                // 直列にする・#1205）。祖先に削除済みフォルダがあると、単体復元してもツリーから到達不能なまま直リンク
+                // だけで露出する（subtree 削除の隠蔽が破れる）。祖先が全て生存している時のみ復元を許す。
+                let locked = lock_nodes(
+                    &mut tx,
+                    ctx,
+                    LockSpec {
+                        ancestors_of: Some(file_id),
+                        ..LockSpec::default()
+                    },
+                    LockMode::NoKeyUpdate,
+                )
+                .await?;
+                if ancestor_deleted(&locked, file_id) {
+                    return Err(ancestor_deleted_error());
+                }
+                // deleted_at=NULL に戻す。生存兄弟と同名なら部分ユニークが効き Conflict になる。
+                // version も進めて書込イベントの冪等キー (node_id, version) を一意に保つ。
+                let sql = format!(
             "UPDATE node SET deleted_at = NULL, updated_at = now(), version = version + 1, \
              updated_by = $4 \
              WHERE id = $1 AND org = $2 AND tenant_id = $3 AND deleted_at IS NOT NULL \
              RETURNING {NODE_COLS}"
         );
-        let row: NodeRow = sqlx::query_as(&sql)
-            .bind(file_id)
-            .bind(ctx.org())
-            .bind(ctx.tenant_id())
-            .bind(&ctx.principal().id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(StorageError::NotFound)?;
-        // soft_delete で refcount を減らさないので、復元でも増やさない（対称・LbvQZ）。
-        audit::record_on(
-            &mut tx,
-            ctx,
-            AuditEntry {
-                action: AuditAction::FileRestore,
-                object_type: "file",
-                object_id: &file_id.to_string(),
-                decision: Decision::Allow,
-                trace_id,
-                metadata: json!({}),
-            },
-            Chain::Yes,
+                let row: NodeRow = sqlx::query_as(&sql)
+                    .bind(file_id)
+                    .bind(ctx.org())
+                    .bind(ctx.tenant_id())
+                    .bind(&ctx.principal().id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or(StorageError::NotFound)?;
+                // soft_delete で refcount を減らさないので、復元でも増やさない（対称・LbvQZ）。
+                audit::record_on(
+                    &mut tx,
+                    ctx,
+                    AuditEntry {
+                        action: AuditAction::FileRestore,
+                        object_type: "file",
+                        object_id: &file_id.to_string(),
+                        decision: Decision::Allow,
+                        trace_id,
+                        metadata: json!({}),
+                    },
+                    Chain::Yes,
+                )
+                .await?;
+                // 書込イベント（Task 1.8）。削除で除去した索引を購読側が再構築する。
+                event::emit_on(
+                    &mut tx,
+                    ctx,
+                    WriteEvent {
+                        node_id: file_id,
+                        version: row.version,
+                        op: WriteOp::Restore,
+                        payload: json!({ "kind": "file", "blob_sha256": row.blob_sha256 }),
+                    },
+                    trace_id,
+                )
+                .await?;
+                tx.commit().await?;
+                row_to_node(row)
+            }
+            .await,
         )
-        .await?;
-        // 書込イベント（Task 1.8）。削除で除去した索引を購読側が再構築する。
-        event::emit_on(
-            &mut tx,
-            ctx,
-            WriteEvent {
-                node_id: file_id,
-                version: row.version,
-                op: WriteOp::Restore,
-                payload: json!({ "kind": "file", "blob_sha256": row.blob_sha256 }),
-            },
-            trace_id,
-        )
-        .await?;
-        tx.commit().await?;
-        row_to_node(row)
-    }
-        .await)
     }
 
     /// ゴミ箱からのフォルダ復元（editor 権限・同名衝突は Conflict）。
@@ -119,104 +122,106 @@ impl StorageService {
         folder_id: Uuid,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
-        crate::span_err::storage(async {
-        let node = self.load_node(ctx, folder_id, true).await?;
-        if node.kind != NodeKind::Folder {
-            return Err(StorageError::NotFound);
-        }
-        self.require(
-            ctx,
-            Relation::Editor,
-            &ctx.ns().folder(&folder_id.to_string()),
-            AuditAction::FolderRestore,
-            "folder",
-            &folder_id.to_string(),
-            trace_id,
-        )
-        .await?;
+        crate::span_err::storage(
+            async {
+                let node = self.load_node(ctx, folder_id, true).await?;
+                if node.kind != NodeKind::Folder {
+                    return Err(StorageError::NotFound);
+                }
+                self.require(
+                    ctx,
+                    Relation::Editor,
+                    &ctx.ns().folder(&folder_id.to_string()),
+                    AuditAction::FolderRestore,
+                    "folder",
+                    &folder_id.to_string(),
+                    trace_id,
+                )
+                .await?;
 
-        let mut tx = self.db.begin().await?;
-        // 祖先（自身を除く）に削除済みフォルダがあれば、単体復元してもツリーから到達不能になる。
-        let ancestor_deleted: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM node_closure c JOIN node n ON n.id = c.ancestor AND n.tenant_id = c.tenant_id \
-             WHERE c.tenant_id = $2 AND c.descendant = $1 AND c.ancestor <> $1 AND n.deleted_at IS NOT NULL)",
-        )
-        .bind(folder_id)
-        .bind(ctx.tenant_id())
-        .fetch_one(&mut *tx)
-        .await?;
-        if ancestor_deleted {
-            return Err(StorageError::Invalid(
-                "祖先フォルダが削除済みのため復元できません（先に親フォルダを復元してください）"
-                    .into(),
-            ));
-        }
-        // 削除バッチの識別子＝フォルダ自身の deleted_at（同一 txn の now() で配下と一致）。
-        let batch: Option<DateTime<Utc>> = sqlx::query_scalar(
-            "SELECT deleted_at FROM node \
-             WHERE id = $1 AND org = $2 AND tenant_id = $3 AND deleted_at IS NOT NULL",
-        )
-        .bind(folder_id)
-        .bind(ctx.org())
-        .bind(ctx.tenant_id())
-        .fetch_optional(&mut *tx)
-        .await?
-        .flatten();
-        let Some(batch) = batch else {
-            return Err(StorageError::NotFound);
-        };
-        // 同一バッチ（同時削除）の配下を一括復元する。version も進めて書込イベントの冪等キーを保つ。
-        // 生存兄弟と同名なら部分ユニークが効き Conflict になる。
-        let affected: Vec<(Uuid, i64)> = sqlx::query_as(
+                let mut tx = self.db.begin().await?;
+                // 祖先と配下（どちらも自身を含む）を、先に id の昇順に押さえる（論理削除・完全削除と同じ順・#1205）。
+                // 削除済みかどうかに依らず押さえるので、押さえる前に並行の論理削除が commit しても、押さえる集合は
+                // 変わらない（UPDATE が押さえていない行を実行計画の順で取りに行くことが無い）。祖先も押さえるのは、
+                // 祖先の論理削除と直列にするため（押さえた後の値で祖先の削除を確かめるので、確かめた直後に祖先が
+                // 削除されて、削除済みの祖先の下に生きたフォルダが残ることが無い）。
+                let locked = lock_nodes(
+                    &mut tx,
+                    ctx,
+                    LockSpec {
+                        ancestors_of: Some(folder_id),
+                        subtree_of: Some(folder_id),
+                        extra: None,
+                    },
+                    LockMode::NoKeyUpdate,
+                )
+                .await?;
+                // 削除バッチの識別子＝フォルダ自身の deleted_at（同一 txn の now() で配下と一致）。押さえた後の値で決める。
+                let Some(batch) = locked.row(folder_id).and_then(|n| n.deleted_at) else {
+                    return Err(StorageError::NotFound);
+                };
+                // 祖先（自身を除く）に削除済みフォルダがあれば、単体復元してもツリーから到達不能になる。
+                if ancestor_deleted(&locked, folder_id) {
+                    return Err(ancestor_deleted_error());
+                }
+                // 同一バッチ（同時削除）の配下だけを、押さえた行の中から一括復元する。version も進めて書込イベントの
+                // 冪等キーを保つ。生存兄弟と同名なら部分ユニークが効き Conflict になる。
+                let targets: Vec<Uuid> = locked
+                    .rows
+                    .iter()
+                    .filter(|n| locked.subtree.contains(&n.id) && n.deleted_at == Some(batch))
+                    .map(|n| n.id)
+                    .collect();
+                let affected: Vec<(Uuid, i64)> = sqlx::query_as(
             "UPDATE node SET deleted_at = NULL, updated_at = now(), version = version + 1, \
              updated_by = $5 \
-             WHERE org = $1 AND tenant_id = $2 AND deleted_at = $3 \
-               AND id IN (SELECT descendant FROM node_closure WHERE tenant_id = $2 AND ancestor = $4) \
+             WHERE org = $1 AND tenant_id = $2 AND deleted_at = $3 AND id = ANY($4) \
              RETURNING id, version",
         )
         .bind(ctx.org())
         .bind(ctx.tenant_id())
         .bind(batch)
-        .bind(folder_id)
+        .bind(&targets)
         .bind(&ctx.principal().id)
         .fetch_all(&mut *tx)
         .await?;
-        let folder_version = affected
-            .iter()
-            .find(|(id, _)| *id == folder_id)
-            .map(|(_, v)| *v)
-            .ok_or(StorageError::NotFound)?;
-        audit::record_on(
-            &mut tx,
-            ctx,
-            AuditEntry {
-                action: AuditAction::FolderRestore,
-                object_type: "folder",
-                object_id: &folder_id.to_string(),
-                decision: Decision::Allow,
-                trace_id,
-                metadata: json!({ "subtree_count": affected.len() }),
-            },
-            Chain::Yes,
+                let folder_version = affected
+                    .iter()
+                    .find(|(id, _)| *id == folder_id)
+                    .map(|(_, v)| *v)
+                    .ok_or(StorageError::NotFound)?;
+                audit::record_on(
+                    &mut tx,
+                    ctx,
+                    AuditEntry {
+                        action: AuditAction::FolderRestore,
+                        object_type: "folder",
+                        object_id: &folder_id.to_string(),
+                        decision: Decision::Allow,
+                        trace_id,
+                        metadata: json!({ "subtree_count": affected.len() }),
+                    },
+                    Chain::Yes,
+                )
+                .await?;
+                event::emit_on(
+                    &mut tx,
+                    ctx,
+                    WriteEvent {
+                        node_id: folder_id,
+                        version: folder_version,
+                        op: WriteOp::Restore,
+                        payload: json!({ "kind": "folder", "subtree_count": affected.len() }),
+                    },
+                    trace_id,
+                )
+                .await?;
+                tx.commit().await?;
+                // 復元後のフォルダ自身を返す（最新メタ）。
+                self.load_node(ctx, folder_id, false).await
+            }
+            .await,
         )
-        .await?;
-        event::emit_on(
-            &mut tx,
-            ctx,
-            WriteEvent {
-                node_id: folder_id,
-                version: folder_version,
-                op: WriteOp::Restore,
-                payload: json!({ "kind": "folder", "subtree_count": affected.len() }),
-            },
-            trace_id,
-        )
-        .await?;
-        tx.commit().await?;
-        // 復元後のフォルダ自身を返す（最新メタ）。
-        self.load_node(ctx, folder_id, false).await
-    }
-        .await)
     }
 
     /// 過去版を**新しい版として**復元する（editor 権限）。
@@ -556,4 +561,18 @@ async fn lock_file_row(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StorageError::NotFound)
+}
+
+/// 押さえた祖先（`node` 自身を除く）に削除済みのものがあるか。
+fn ancestor_deleted(locked: &LockedSet, node: Uuid) -> bool {
+    locked
+        .rows
+        .iter()
+        .any(|n| n.id != node && locked.ancestors.contains(&n.id) && n.deleted_at.is_some())
+}
+
+fn ancestor_deleted_error() -> StorageError {
+    StorageError::Invalid(
+        "祖先フォルダが削除済みのため復元できません（先に親フォルダを復元してください）".into(),
+    )
 }
