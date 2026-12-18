@@ -231,6 +231,52 @@ def test_too_many_elements_are_cut_and_reported() -> None:
     assert any(s["kind"] == "element_limit" for s in out.report()["skipped"])
 
 
+def test_table_cells_count_toward_element_limit() -> None:
+    prs = _wide()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_table(10, 10, 0, 0, Inches(6), Inches(3))
+    out = DeckConverter(prs, Limits(max_elements_per_slide=50)).convert()
+    assert "<table" not in out.slides[0]["html"]
+    assert any(s["kind"] == "element_limit" for s in out.report()["skipped"])
+
+
+def test_output_over_html_budget_is_rejected(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ingestion_worker.pptx_import_convert as conv
+
+    prs = _wide()
+    for _ in range(3):
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide.shapes.add_textbox(0, 0, Inches(2), Inches(1)).text = "x" * 200
+    with pytest.raises(conv.OutputTooLargeError):
+        DeckConverter(prs, Limits(max_html_chars=500)).convert()
+
+    # 経路では 422 too_large に正規化される（膨らむ前に打ち切る）。
+    monkeypatch.setattr(conv, "Limits", lambda: Limits(max_html_chars=500))
+    buf = io.BytesIO()
+    prs.save(buf)
+    res = client.post(
+        "/import/pptx",
+        json={"tenant_id": "t", "file_name": "a.pptx", "data_base64": _b64(buf.getvalue())},
+    )
+    assert res.status_code == 422
+    assert res.json()["detail"]["error"] == "too_large"
+
+
+def test_malformed_numbers_fall_back_to_defaults() -> None:
+    prs = _wide()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    box = slide.shapes.add_textbox(0, 0, Inches(2), Inches(1))
+    box.text = "数字の壊れた属性"
+    body = box.text_frame._txBody.find(f"{{{A_NS}}}bodyPr")
+    body.set("lIns", "--5")
+    run = box.text_frame.paragraphs[0].runs[0]._r
+    run.get_or_add_rPr().set("sz", "²")
+    out = DeckConverter(prs).convert()
+    assert "数字の壊れた属性" in out.slides[0]["html"]
+
+
 def test_broken_input_is_422(client: TestClient) -> None:
     resp = _post(client, b"not a zip")
     assert resp.status_code == 422

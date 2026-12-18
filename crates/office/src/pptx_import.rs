@@ -8,9 +8,12 @@
 //! worker は内部サービスだが、返ってきた値は保存の前にここで形を確かめる（画像の目印・形式・
 //! 数と大きさ）。HTML はこのあと `collab::slide::normalize_slide_json` のサニタイズを必ず通る。
 
+use std::sync::Arc;
+
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use shiki_http_trace::TracedSend;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use utoipa::ToSchema;
 
 use crate::edit::map_worker_error;
@@ -33,6 +36,13 @@ const IMAGE_TYPES: &[(&str, &str)] = &[
 /// 受け取る画像の数と合計の上限（worker の Limits より少し緩い・二重の歯止め）。
 const MAX_IMAGES: usize = 300;
 const MAX_TOTAL_IMAGE_BYTES: usize = 80 * 1024 * 1024;
+
+/// worker 応答の上限（画像の base64 ＋ HTML。worker の出力上限より緩い・それを超える応答は読まない）。
+const MAX_RESPONSE_BYTES: usize = 160 * 1024 * 1024;
+
+/// このプロセスで同時に走らせる取り込みの数。pptx と変換結果を丸ごとメモリに持つので、
+/// 読み出しより前にここで絞る（溢れたら待たせず 503）。
+const MAX_CONCURRENT_IMPORTS: usize = 2;
 
 /// 取り込みの対象か（拡張子か content_type が pptx）。
 pub fn is_pptx(name: &str, content_type: Option<&str>) -> bool {
@@ -110,14 +120,28 @@ struct WorkerImportResponse {
 pub struct PptxImporter {
     http: reqwest::Client,
     worker_base_url: String,
+    slots: Arc<Semaphore>,
 }
+
+/// 取り込み 1 件分の枠（落とすと空く）。
+pub struct ImportSlot(#[allow(dead_code)] OwnedSemaphorePermit);
 
 impl PptxImporter {
     pub fn new(http: reqwest::Client, worker_base_url: &str) -> Self {
         PptxImporter {
             http,
             worker_base_url: worker_base_url.trim_end_matches('/').to_string(),
+            slots: Arc::new(Semaphore::new(MAX_CONCURRENT_IMPORTS)),
         }
+    }
+
+    /// 取り込みの枠を取る（空きが無ければ待たずに `Worker`＝混み合っている）。
+    /// pptx を読む前に取り、保存まで終わるまで持つ。
+    pub fn try_reserve(&self) -> Result<ImportSlot, OfficeError> {
+        Arc::clone(&self.slots)
+            .try_acquire_owned()
+            .map(ImportSlot)
+            .map_err(|_| OfficeError::Worker("取り込みが混み合っています".into()))
     }
 
     /// pptx の bytes を worker でスライドの形に変換する。
@@ -147,9 +171,8 @@ impl PptxImporter {
         if !resp.status().is_success() {
             return Err(map_worker_error(resp).await);
         }
-        let body: WorkerImportResponse = resp
-            .json()
-            .await
+        let raw = read_bounded(resp, MAX_RESPONSE_BYTES).await?;
+        let body: WorkerImportResponse = serde_json::from_slice(&raw)
             .map_err(|e| OfficeError::Worker(format!("worker 応答の解釈に失敗: {e}")))?;
         let images = check_images(body.images)?;
         Ok(PptxImport {
@@ -159,6 +182,22 @@ impl PptxImporter {
             report: body.report,
         })
     }
+}
+
+/// 応答の本文を上限まで読む（超えたら読むのをやめて `Worker`）。
+async fn read_bounded(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, OfficeError> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| OfficeError::Worker(format!("worker 応答の受信に失敗: {e}")))?
+    {
+        if buf.len() + chunk.len() > limit {
+            return Err(OfficeError::Worker("worker の応答が大きすぎます".into()));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// worker の返した画像を確かめる（目印の形・形式・数と大きさ）。
@@ -213,13 +252,29 @@ fn is_image_key(key: &str) -> bool {
 /// 差し替えなかった目印（対応する画像が無いもの）は、属性ごと後段のサニタイズで落ちる
 /// （`data-shiki-import` は許可リストに無い）。
 pub fn link_images(html: &str, nodes: &[(String, uuid::Uuid)]) -> String {
-    let mut out = html.to_string();
-    for (key, node) in nodes {
-        out = out.replace(
-            &format!(r#"data-shiki-import="{key}""#),
-            &format!(r#"data-shiki-node="{node}""#),
-        );
+    const MARK: &str = r#"data-shiki-import=""#;
+    let nodes: std::collections::HashMap<&str, &uuid::Uuid> =
+        nodes.iter().map(|(k, n)| (k.as_str(), n)).collect();
+    // 1 回の走査で差し替える（画像の数だけ HTML を舐め直さない）。
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(MARK) {
+        let value = &rest[at + MARK.len()..];
+        let Some(end) = value.find('"') else { break };
+        let after = &value[end + 1..];
+        out.push_str(&rest[..at]);
+        match nodes.get(&value[..end]) {
+            Some(node) => {
+                out.push_str(r#"data-shiki-node=""#);
+                out.push_str(&node.to_string());
+                out.push('"');
+            }
+            // 対応する画像が無い目印はそのまま残す（後段のサニタイズで落ちる）。
+            None => out.push_str(&rest[at..rest.len() - after.len()]),
+        }
+        rest = after;
     }
+    out.push_str(rest);
     out
 }
 
@@ -233,6 +288,20 @@ mod tests {
             content_type: content_type.into(),
             data_base64: base64::engine::general_purpose::STANDARD.encode(data),
         }
+    }
+
+    #[test]
+    fn 取り込みの枠は上限を超えると混み合いになる() {
+        let importer = PptxImporter::new(reqwest::Client::new(), "http://127.0.0.1:1/");
+        let held: Vec<_> = (0..MAX_CONCURRENT_IMPORTS)
+            .map(|_| importer.try_reserve().unwrap())
+            .collect();
+        assert!(matches!(
+            importer.try_reserve(),
+            Err(OfficeError::Worker(_))
+        ));
+        drop(held);
+        assert!(importer.try_reserve().is_ok());
     }
 
     #[test]
@@ -284,5 +353,8 @@ mod tests {
             out,
             format!(r#"<img data-shiki-node="{node}" style="x"><img data-shiki-import="img-12">"#)
         );
+        // 閉じていない目印は触らない。
+        let broken = r#"<p>a</p><img data-shiki-import="img-1"#;
+        assert_eq!(link_images(broken, &[("img-1".into(), node)]), broken);
     }
 }

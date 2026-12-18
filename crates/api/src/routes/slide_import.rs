@@ -8,6 +8,7 @@
 //!
 //! 置き場所は既定で pptx と同じフォルダ。そこへ書けない（閲覧だけの共有）ときはドライブの
 //! 最上位に置く。途中で失敗したら、作った画像フォルダはゴミ箱へ移す（散らかしたままにしない）。
+//! 保存は切り離したタスクで走らせ、応答側が落ちても（切断・タイムアウト）途中で止めない。
 
 use axum::extract::State;
 use axum::routing::post;
@@ -80,6 +81,8 @@ pub async fn import_slide(
     trace: TraceIdExt,
     Json(req): Json<ImportSlideRequest>,
 ) -> Result<Json<ImportSlideResponse>, ApiError> {
+    // pptx と変換結果を丸ごとメモリに持つので、読む前に同時実行の枠を取る（溢れたら 503）。
+    let slot = state.pptx_importer.try_reserve().map_err(to_api_error)?;
     let trace_id = trace.0.as_deref();
     let (source, bytes) = state
         .storage
@@ -104,75 +107,110 @@ pub async fn import_slide(
         .convert(ctx.tenant_id(), &source.name, &bytes)
         .await
         .map_err(to_api_error)?;
+    drop(bytes);
 
-    // 置き場所: 指定が無ければ pptx と同じフォルダ。書けなければ最上位へ（最初の書き込みで決める）。
-    let mut parent = req.parent_id.or(source.parent_id);
-    let may_fall_back = req.parent_id.is_none() && parent.is_some();
+    // 保存は切り離したタスクで最後まで走らせる。接続が切れたりタイムアウトで応答側が落ちても、
+    // スライドを作り終えるか、途中で失敗したら画像フォルダを片付けるところまで必ず進む。
+    let job = Store {
+        state,
+        ctx,
+        trace_id: trace.0.clone(),
+        parent: req.parent_id.or(source.parent_id),
+        may_fall_back: req.parent_id.is_none() && source.parent_id.is_some(),
+        name,
+    };
+    let saved = tokio::spawn(async move {
+        let _slot = slot;
+        job.run(imported).await
+    })
+    .await
+    .map_err(|e| ApiError::Internal(format!("pptx の取り込み: {e}")))??;
+    Ok(Json(saved))
+}
 
-    let mut image_folder = None;
-    let mut linked = Vec::with_capacity(imported.images.len());
-    if !imported.images.is_empty() {
-        let folder_name = format!("{name} の画像");
-        let folder = match create_folder_unique(&state, &ctx, parent, &folder_name, trace_id).await
-        {
-            Err(StorageError::Forbidden | StorageError::NotFound) if may_fall_back => {
-                parent = None;
-                create_folder_unique(&state, &ctx, None, &folder_name, trace_id).await
-            }
-            other => other,
-        }
-        .map_err(ApiError::from)?;
-        image_folder = Some(folder.id);
-        for (n, image) in imported.images.iter().enumerate() {
-            let file_name = format!("画像 {}.{}", n + 1, image.ext);
-            let saved = state
-                .storage
-                .write_file_unique_internal(
-                    &ctx,
-                    Some(folder.id),
-                    &file_name,
-                    &image.bytes,
-                    &image.content_type,
-                    trace_id,
-                )
-                .await;
-            match saved {
-                Ok(node) => linked.push((image.key.clone(), node.id)),
-                Err(e) => {
-                    discard_folder(&state, &ctx, folder.id, trace_id).await;
-                    return Err(ApiError::from(e));
+/// 変換結果の保存（画像フォルダ → 画像 → `.slide`）。呼び出した人の権限で StorageService を通す。
+struct Store {
+    state: AppState,
+    ctx: authz::AuthContext,
+    trace_id: Option<String>,
+    /// 置き場所（指定が無ければ pptx と同じフォルダ）。
+    parent: Option<Uuid>,
+    /// 置き場所が既定で、そこへ書けないとき最上位へ置き直してよいか。
+    may_fall_back: bool,
+    name: String,
+}
+
+impl Store {
+    async fn run(self, imported: office::PptxImport) -> Result<ImportSlideResponse, ApiError> {
+        let (state, ctx, name) = (&self.state, &self.ctx, self.name.as_str());
+        let trace_id = self.trace_id.as_deref();
+        let mut parent = self.parent;
+
+        let mut image_folder = None;
+        let mut linked = Vec::with_capacity(imported.images.len());
+        if !imported.images.is_empty() {
+            let folder_name = format!("{name} の画像");
+            let folder =
+                match create_folder_unique(state, ctx, parent, &folder_name, trace_id).await {
+                    Err(StorageError::Forbidden | StorageError::NotFound) if self.may_fall_back => {
+                        parent = None;
+                        create_folder_unique(state, ctx, None, &folder_name, trace_id).await
+                    }
+                    other => other,
+                }
+                .map_err(ApiError::from)?;
+            image_folder = Some(folder.id);
+            for (n, image) in imported.images.iter().enumerate() {
+                let file_name = format!("画像 {}.{}", n + 1, image.ext);
+                let saved = state
+                    .storage
+                    .write_file_unique_internal(
+                        ctx,
+                        Some(folder.id),
+                        &file_name,
+                        &image.bytes,
+                        &image.content_type,
+                        trace_id,
+                    )
+                    .await;
+                match saved {
+                    Ok(node) => linked.push((image.key.clone(), node.id)),
+                    Err(e) => {
+                        discard_folder(state, ctx, folder.id, trace_id).await;
+                        return Err(ApiError::from(e));
+                    }
                 }
             }
         }
-    }
 
-    let content = slide_json(
-        &imported,
-        imported.title.as_deref().unwrap_or(&name),
-        &linked,
-    );
-    let created = match create_slide_file(&state, &ctx, parent, &name, &content, trace_id).await {
-        Err(ApiError::Forbidden | ApiError::NotFound)
-            if may_fall_back && image_folder.is_none() =>
-        {
-            create_slide_file(&state, &ctx, None, &name, &content, trace_id).await
-        }
-        other => other,
-    };
-    let node = match created {
-        Ok(node) => node,
-        Err(e) => {
-            if let Some(folder) = image_folder {
-                discard_folder(&state, &ctx, folder, trace_id).await;
+        let content = slide_json(
+            &imported,
+            imported.title.as_deref().unwrap_or(name),
+            &linked,
+        );
+        let created = match create_slide_file(state, ctx, parent, name, &content, trace_id).await {
+            Err(ApiError::Forbidden | ApiError::NotFound)
+                if self.may_fall_back && image_folder.is_none() =>
+            {
+                create_slide_file(state, ctx, None, name, &content, trace_id).await
             }
-            return Err(e);
-        }
-    };
-    Ok(Json(ImportSlideResponse {
-        node: NodeResponse::from(node),
-        image_folder_id: image_folder,
-        report: imported.report,
-    }))
+            other => other,
+        };
+        let node = match created {
+            Ok(node) => node,
+            Err(e) => {
+                if let Some(folder) = image_folder {
+                    discard_folder(state, ctx, folder, trace_id).await;
+                }
+                return Err(e);
+            }
+        };
+        Ok(ImportSlideResponse {
+            node: NodeResponse::from(node),
+            image_folder_id: image_folder,
+            report: imported.report,
+        })
+    }
 }
 
 /// スライドの名前（拡張子なし）。指定が無ければ pptx の名前から `.pptx` を外す。

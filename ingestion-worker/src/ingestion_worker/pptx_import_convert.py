@@ -94,6 +94,8 @@ class Limits:
     max_image_bytes: int = 15 * 1024 * 1024
     max_total_image_bytes: int = 60 * 1024 * 1024
     max_text_chars: int = 1_000_000
+    # 出力 HTML の合計（マスターの装飾は全スライドに繰り返し写すので、入力が小さくても膨らみうる）。
+    max_html_chars: int = 40_000_000
 
 
 @dataclass(frozen=True)
@@ -139,6 +141,10 @@ class Box:
         return s
 
 
+class OutputTooLargeError(Exception):
+    """変換結果が上限を超えた（小さな pptx でも繰り返しで膨らむ・途中で打ち切って断る）。"""
+
+
 @dataclass
 class SlideCtx:
     number: int
@@ -168,12 +174,12 @@ class Converted:
         }
 
 
-def _int(raw: str | None) -> int:
-    """属性の整数（読めなければ 0）。"""
+def _int(raw: str | None, default: int = 0) -> int:
+    """属性の整数（無い・読めなければ既定値）。"""
     try:
-        return int(raw) if raw is not None else 0
+        return int(raw) if raw is not None else default
     except ValueError:
-        return 0
+        return default
 
 
 def _esc(text: str) -> str:
@@ -195,6 +201,7 @@ class DeckConverter:
         self._image_keys: dict[str, str] = {}
         self._image_bytes = 0
         self._text_chars = 0
+        self._html_chars = 0
         self._themes: dict[int, Theme] = {}
         self._table_styles = self._load_table_styles()
 
@@ -325,21 +332,28 @@ class DeckConverter:
                 ctx.over_limit = True
                 break
             if local == "sp":
-                out.append(self._shape(el, xf, ctx, part))
+                out.append(self._emit(self._shape(el, xf, ctx, part)))
             elif local == "pic":
-                out.append(self._picture(el, xf, ctx, part))
+                out.append(self._emit(self._picture(el, xf, ctx, part)))
             elif local == "cxnSp":
-                out.append(self._connector(el, xf, ctx))
+                out.append(self._emit(self._connector(el, xf, ctx)))
             elif local == "grpSp":
                 if depth >= self.limits.max_depth:
                     self._skip("other", ctx.number)
                     continue
                 out.extend(self._tree(el, _group_xf(el, xf), ctx, part, depth + 1, skip_ph))
             elif local == "graphicFrame":
-                out.append(self._frame(el, xf, ctx, part))
+                out.append(self._emit(self._frame(el, xf, ctx, part)))
             elif local == "contentPart":
                 self._skip("other", ctx.number)
         return [h for h in out if h]
+
+    def _emit(self, html_part: str) -> str:
+        """出力の合計を数え、上限を超えたら変換ごと打ち切る（メモリを使い切らない）。"""
+        self._html_chars += len(html_part)
+        if self._html_chars > self.limits.max_html_chars:
+            raise OutputTooLargeError
+        return html_part
 
     # ── プレースホルダの継承 ────────────────────────────────────────────────
 
@@ -400,6 +414,7 @@ class DeckConverter:
             (t.text or "").strip() for t in tx_body.iter(A + "t")
         )
         is_ph = _ph(sp) is not None
+        # 空のプレースホルダは発表（スライドショー）では塗りごと出ないので描かない。
         if is_ph and not has_text:
             return ""
         geom = path(sp_pr, "a:prstGeom")
@@ -523,9 +538,8 @@ class DeckConverter:
         font_scale = (int_attr(autofit, "fontScale", 100000) or 100000) / 100000
         ln_reduce = (int_attr(autofit, "lnSpcReduction", 0) or 0) / 100000
         insets = {
-            k: int(body_attr(k) or d) * self.scale
+            k: _int(body_attr(k), d) * self.scale
             for k, d in (("lIns", 91440), ("tIns", 45720), ("rIns", 91440), ("bIns", 45720))
-            if (body_attr(k) or str(d)).lstrip("-").isdigit()
         }
         anchor = {"t": "flex-start", "ctr": "center", "b": "flex-end"}.get(
             body_attr("anchor") or "t", "flex-start"
@@ -688,7 +702,7 @@ class DeckConverter:
         return "".join(out), first_size, first_color, text_len
 
     def _font_px(self, sz: str | None, font_scale: float) -> float:
-        hundredths = int(sz) if sz and sz.isdigit() else 1800
+        hundredths = _int(sz, 1800)
         hundredths = max(100, min(hundredths, 400000))
         return hundredths / 100 * 12700 * self.scale * font_scale
 

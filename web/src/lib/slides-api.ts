@@ -54,7 +54,7 @@ export async function importSlide(input: { fileId: string }): Promise<ImportSlid
 function importErrorText(status: number): string {
   switch (status) {
     case 400:
-      return "PowerPoint（.pptx）として読めないか、大きすぎます（50MB まで）。";
+      return "PowerPoint（.pptx）として取り込めませんでした。壊れているか、大きすぎる（50MB まで）か、中身が多すぎる可能性があります。";
     case 403:
       return "この場所にスライドを作る権限がありません。";
     case 404:

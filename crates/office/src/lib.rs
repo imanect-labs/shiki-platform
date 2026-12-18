@@ -32,8 +32,8 @@ pub use edit::{
 };
 pub use error::OfficeError;
 pub use pptx_import::{
-    is_pptx, link_images, ImportReport, ImportSkipped, ImportedImage, ImportedSlide, PptxImport,
-    PptxImporter, MAX_PPTX_IMPORT_BYTES,
+    is_pptx, link_images, ImportReport, ImportSkipped, ImportSlot, ImportedImage, ImportedSlide,
+    PptxImport, PptxImporter, MAX_PPTX_IMPORT_BYTES,
 };
 pub use suite::{CollaboraSuite, OfficeSuite, SUPPORTED_EXTENSIONS};
 pub use templates::{blank_template, OfficeKind, DOCX_CONTENT_TYPE, XLSX_CONTENT_TYPE};

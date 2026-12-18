@@ -118,7 +118,7 @@ def import_pptx(req: ImportRequest) -> ImportResponse:
     """pptx を自前スライドの形（絶対配置の HTML と画像）に変換する（ステートレス）。"""
     from pptx import Presentation
 
-    from .pptx_import_convert import DeckConverter
+    from .pptx_import_convert import DeckConverter, OutputTooLargeError
 
     try:
         data = base64.b64decode(req.data_base64, validate=True)
@@ -145,6 +145,10 @@ def import_pptx(req: ImportRequest) -> ImportResponse:
             converted = DeckConverter(prs).convert()
         except HTTPException:
             raise
+        except OutputTooLargeError as exc:
+            raise _error(
+                "too_large", "変換したスライドが大きすぎます（図形や表が多すぎます）"
+            ) from exc
         except Exception as exc:  # 変換の内部エラーも恒久エラーにする（再試行しても同じ）。
             logger.exception("import_pptx の変換に失敗 file=%s", req.file_name)
             raise _error(

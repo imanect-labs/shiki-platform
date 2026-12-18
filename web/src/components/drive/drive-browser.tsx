@@ -157,6 +157,14 @@ export function DriveBrowser() {
   // pptx を自前スライドに取り込み、できたスライドを開く（#2038）。変換に数秒〜数十秒かかるので、
   // 終わるまで消えない通知で待っていることを示す。取り込めなかったもの（グラフなど）は開いた後も残る通知で伝える。
   const importing = React.useRef(new Set<string>());
+  // 取り込みは数分かかり得る。終わったときにもうドライブを離れていたら、勝手に連れ戻さない。
+  const mounted = React.useRef(true);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const importToSlide = async (node: NodeResponse) => {
     if (importing.current.has(node.id)) return;
     importing.current.add(node.id);
@@ -169,6 +177,14 @@ export function DriveBrowser() {
       const res = await importSlide({ fileId: node.id });
       progress.dismiss();
       const skipped = importSkippedText(res.report);
+      if (!mounted.current) {
+        toast({
+          title: "スライドに取り込みました",
+          description: [`ドライブの「${res.node.name}」から開けます。`, skipped].filter(Boolean).join(" "),
+          duration: 12_000,
+        });
+        return;
+      }
       toast({
         title: "スライドに取り込みました",
         description: skipped ?? res.node.name,

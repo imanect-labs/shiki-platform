@@ -26,6 +26,11 @@ def render_table(conv: DeckConverter, tbl, box: Box, ctx: SlideCtx, part) -> str
     rows = tbl.findall(A + "tr")
     if not cols or not rows:
         return ""
+    # セルも要素として数える（1 つの表で上限を素通りしない）。
+    ctx.elements += len(rows) * len(cols)
+    if ctx.elements > conv.limits.max_elements_per_slide:
+        ctx.over_limit = True
+        return ""
     tbl_pr = child(tbl, "a:tblPr")
     flags = {
         k: (tbl_pr.get(k) in ("1", "true")) if tbl_pr is not None else False
