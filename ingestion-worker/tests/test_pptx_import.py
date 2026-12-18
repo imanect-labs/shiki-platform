@@ -18,6 +18,7 @@ from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.util import Emu, Inches, Pt
 
 from ingestion_worker import pptx_import
@@ -25,6 +26,8 @@ from ingestion_worker.pptx_import_convert import DeckConverter, Limits
 from ingestion_worker.pptx_style import Theme, color_of
 
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+RT_IMAGE = RT.IMAGE
 
 
 def _b64(data: bytes) -> str:
@@ -219,6 +222,22 @@ def test_unrenderable_image_format_becomes_placeholder() -> None:
     out = DeckConverter(prs).convert()
     assert out.images == []
     assert "画像（表示できない形式）" in out.slides[0]["html"]
+
+
+def test_linked_external_image_is_never_fetched() -> None:
+    prs = _wide()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    pic = slide.shapes.add_picture(_png((0, 0, 255)), 0, 0, Inches(1), Inches(1))
+    url = "http://169.254.169.254/latest/meta-data"
+    rid = slide.part.relate_to(url, RT_IMAGE, is_external=True)
+    blip = pic._element.blipFill.blip
+    del blip.attrib[f"{{{R_NS}}}embed"]
+    blip.set(f"{{{R_NS}}}link", rid)
+    out = DeckConverter(prs).convert()
+    assert out.images == []
+    assert "169.254" not in out.slides[0]["html"]
+    assert "画像（外部リンク）" in out.slides[0]["html"]
+    assert any(s["kind"] == "image_linked" for s in out.report()["skipped"])
 
 
 def test_too_many_elements_are_cut_and_reported() -> None:
