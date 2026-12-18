@@ -17,6 +17,7 @@ import { STORE_REQUESTS_CHANGED_EVENT } from "@/lib/store-api";
 import { scopeLabel } from "@/lib/workflow-scopes";
 import {
   AsideNote,
+  DetailHero,
   DetailLoading,
   DetailMissing,
   DetailSection,
@@ -29,6 +30,7 @@ import {
 import { cn } from "@/lib/utils";
 import { RequestDialog, appStatus, loadApps, useWithdraw } from "@/components/store/store-apps";
 import { cronLabel, fieldTypeLabel } from "@/components/store/store-format";
+import { AppMapThumb } from "@/components/store/store-thumbs";
 import { describeTool } from "@/lib/tool-display";
 import type { AppListing } from "@/lib/store-api";
 
@@ -117,6 +119,10 @@ export default function StoreAppPage() {
         </>
       }
     >
+      <DetailHero>
+        <AppMapThumb listing={listing} name={entry.name} large />
+      </DetailHero>
+
       {status.kind === "requested" ? (
         <DetailSection title="あなたの申請">
           <div className={cn(SURFACE_ROW, "px-1 py-3.5")}>

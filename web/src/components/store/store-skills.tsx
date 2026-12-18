@@ -41,9 +41,7 @@ import {
   usePaged,
 } from "./store-shared";
 import { splitExample } from "./store-format";
-import { SkillChatThumb, SkillComposerThumb } from "./store-thumbs";
-import { SkillPosterThumb, SkillResultThumb } from "./store-skill-thumbs";
-import { useSearchParams } from "next/navigation";
+import { SkillPosterThumb } from "./store-skill-thumbs";
 
 export { splitExample };
 
@@ -315,9 +313,6 @@ export function StoreSkills({
   const [source, setSource] = React.useState("all");
   const [state, setState] = React.useState("all");
   const [sort, setSort] = React.useState<Sort>("recommended");
-  // 見本の見比べ中（?pv=result で出来上がり・?pv=poster でポスター・?pv=alt で入力欄の形）。
-  const pv = useSearchParams().get("pv");
-  const preview = pv === "result" || pv === "poster" ? pv : pv === "alt" ? "composer" : "chat";
   const actions = useSkillActions((name, installed) =>
     setItems((prev) => (prev ?? []).map((x) => (x.name === name ? withInstalled(x, installed) : x))),
   );
@@ -413,17 +408,7 @@ export function StoreSkills({
                     onRemove={() => actions.remove(s)}
                   />
                 }
-                media={
-                  preview === "result" ? (
-                    <SkillResultThumb name={s.name} guide={s.guide} />
-                  ) : preview === "poster" ? (
-                    <SkillPosterThumb name={s.name} guide={s.guide} />
-                  ) : preview === "composer" ? (
-                    <SkillComposerThumb name={s.name} guide={s.guide} />
-                  ) : (
-                    <SkillChatThumb name={s.name} guide={s.guide} />
-                  )
-                }
+                media={<SkillPosterThumb name={s.name} guide={s.guide} />}
               />
             ))}
           </MediaGrid>

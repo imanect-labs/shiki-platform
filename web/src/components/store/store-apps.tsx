@@ -12,7 +12,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { LayoutGrid, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -63,7 +63,7 @@ import { StatusDot } from "@/components/settings/settings-ui";
 import { describeTool } from "@/lib/tool-display";
 import { scopeLabel } from "@/lib/workflow-scopes";
 import { startMakerChat } from "./create-menu";
-import { AppMapThumb, AppWindowThumb } from "./store-thumbs";
+import { AppMapThumb } from "./store-thumbs";
 
 /// 申請の理由の上限（サーバの `MAX_REQUEST_TEXT` と同じ）。
 const MAX_REASON = 1000;
@@ -243,8 +243,6 @@ export function StoreApps({
   const { busy, withdraw } = useWithdraw(reload);
   const [status, setStatus] = React.useState("all");
   const [sort, setSort] = React.useState<Sort>("new");
-  // 見本の見比べ中（?pv=alt で画面の枠の形）。
-  const preview = useSearchParams().get("pv") === "alt" ? "window" : "map";
 
   // 申請を出した・取り下げた・決まったら読み直す（ベルと同じ合図）。
   React.useEffect(() => {
@@ -331,11 +329,7 @@ export function StoreApps({
                     />
                   }
                   media={
-                    preview === "window" ? (
-                      <AppWindowThumb listing={listing} name={r.name} />
-                    ) : (
-                      <AppMapThumb listing={listing} name={r.name} />
-                    )
+                    <AppMapThumb listing={listing} name={r.name} />
                   }
                 />
               );

@@ -1,314 +1,106 @@
 "use client";
 
-/// ストアのスキルの一覧の見本（#1482・見比べ中）。
+/// スキルの見本（#1482）: ポスター。分類ごとの季節の色を地に敷き、呼び出しのコマンドを大きく、その下に頼み方の例を
+/// 重ねる（1 つ目を濃く、2 つ目以降を薄く）。題の頭の 1 文字を大きく淡く背景に置く。
 ///
-/// - 出来上がり: そのスキルで出来るもの（議事録・メールの下書き・確認の一覧・レポート…）を紙面の形で描く。
-///   中身は「こういう形で出る」ことを示す例（実在のデータではない）。公式スキルだけ。
-/// - ポスター: 呼び出しのコマンドと頼み方の例だけを大きな文字で置く。
-///
-/// 採る形が決まったら、例の中身はストアのカタログ（skill-guides.json）へ移す。
-
-import { Check, Hash } from "lucide-react";
+/// 中身はストアのカタログ（skill-guides.json）の事実だけ。案内の無いスキル（社内で公開したもの）は名前だけで描く。
 
 import type { SkillGuide } from "@/lib/store-api";
 import { cn } from "@/lib/utils";
 import { splitExample } from "./store-format";
-import { THUMB_STAGE } from "./store-thumbs";
 
-type Sample =
-  | { kind: "doc"; title: string; sections: { h: string; items: string[] }[] }
-  | { kind: "mail"; subject: string; lines: string[] }
-  | { kind: "review"; title: string; rows: { clause: string; issue: string; level: "高" | "中" | "低" }[] }
-  | { kind: "report"; title: string; lines: string[]; sources: string[] }
-  | { kind: "translate"; src: string[]; dst: string[] }
-  | { kind: "tree"; root: string; items: { q: string; a?: string }[] }
-  | { kind: "message"; channel: string; text: string }
-  | { kind: "form"; title: string; fields: string[] }
-  | { kind: "steps"; title: string; steps: string[] }
-  | { kind: "table"; title: string; cols: string[]; rows: string[][] };
+type Season = "spring" | "summer" | "autumn" | "winter";
 
-/// 公式スキルの出来上がりの例（形を示すための例文）。
-const SAMPLES: Record<string, Sample> = {
-  minutes: {
-    kind: "doc",
-    title: "営業定例 議事録（12/5）",
-    sections: [
-      { h: "決まったこと", items: ["新価格は 1/10 の受注分から適用", "見積の書式を新しいものに統一"] },
-      { h: "宿題", items: ["見積書の改定 — 田中・12/12 まで", "提案資料の差し替え — 佐藤・12/9 まで"] },
-    ],
-  },
-  "business-mail": {
-    kind: "mail",
-    subject: "お見積書ご提出の遅れについてのお詫び",
-    lines: [
-      "〇〇商事 田中様",
-      "いつもお世話になっております。",
-      "ご依頼いただいたお見積書ですが、社内の確認に時間を要しており、1 月 20 日のご提出となる見込みです。",
-    ],
-  },
-  "contract-review": {
-    kind: "review",
-    title: "確認したほうがよい条項",
-    rows: [
-      { clause: "第 8 条", issue: "損害賠償の上限がない", level: "高" },
-      { clause: "第 12 条", issue: "1 年ごとの自動更新", level: "中" },
-      { clause: "第 15 条", issue: "管轄が相手方の所在地", level: "低" },
-    ],
-  },
-  "deep-research": {
-    kind: "report",
-    title: "中小企業での生成 AI の導入",
-    lines: ["導入した企業の多くは、まず文書の作成と社内の問い合わせから始めている", "効果は作業時間の短縮として測られることが多い"],
-    sources: ["中小企業白書 2025", "業界団体の調査レポート", "社内: 導入検討メモ.docx"],
-  },
-  translate: {
-    kind: "translate",
-    src: ["Getting started", "Install the CLI and sign in with your account."],
-    dst: ["はじめに", "CLI を入れて、自分のアカウントでサインインします。"],
-  },
-  grilling: {
-    kind: "tree",
-    root: "来期の採用計画",
-    items: [
-      { q: "何人採るか", a: "エンジニア 3・営業 2" },
-      { q: "いつまでに", a: "9 月の入社まで" },
-      { q: "予算はいくらか" },
-      { q: "だれが面接するか" },
-    ],
-  },
-  "slack-notify": { kind: "message", channel: "営業", text: "今週の問い合わせ 12 件をまとめました。返信が必要なものは 3 件です。" },
-  "skill-maker": {
-    kind: "steps",
-    title: "経費の質問に答える",
-    steps: ["質問から費目と金額を読み取る", "経費規程の該当する条を引く", "使えるか・上限・必要な書類を答える"],
-  },
-  "workflow-maker": {
-    kind: "steps",
-    title: "週報の下書きを毎週つくる",
-    steps: ["毎週金曜 17:00", "今週のメモを読む", "AI が週報の形で下書き", "ドライブに保存"],
-  },
-  "app-maker": {
-    kind: "table",
-    title: "備品の貸し出し",
-    cols: ["備品", "借りた人", "返却日", "状態"],
-    rows: [
-      ["プロジェクタ", "佐藤", "12/10", "貸出中"],
-      ["ノート PC 3", "田中", "12/6", "返却済み"],
-    ],
-  },
-  "template-maker": { kind: "form", title: "出張報告書", fields: ["日程", "目的", "成果", "経費"] },
+/// 分類 → 季節の色（カタログの分類の語。知らない分類と社内のものは色を敷かない）。
+const CATEGORY_SEASON: Record<string, Season> = {
+  書く: "spring",
+  確かめる: "autumn",
+  調べる: "winter",
+  考える: "summer",
+  つなぐ: "winter",
+  作る: "autumn",
 };
 
-/// 出来上がりの中身（紙や枠で囲まず、台の上に文字のまま置く）。
-function Sheet({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cn("absolute inset-0 overflow-hidden px-7 pt-6 text-[11.5px] leading-relaxed text-foreground/75", className)}>{children}</div>;
-}
-
-function SheetTitle({ children }: { children: React.ReactNode }) {
-  return <p className="mb-2.5 truncate text-[14px] font-semibold text-foreground">{children}</p>;
-}
-
-const LEVEL_TONE: Record<"高" | "中" | "低", string> = {
-  高: "bg-season-autumn/18 text-[color-mix(in_oklab,var(--season-autumn)_80%,var(--foreground))]",
-  中: "bg-season-summer/18 text-[color-mix(in_oklab,var(--season-summer)_80%,var(--foreground))]",
-  低: "bg-muted text-muted-foreground",
+/// 季節の色ごとの地・文字・背景の字（Tailwind が拾えるように、組み立てずに書き切る）。
+const TONE: Record<Season | "plain", { field: string; ink: string; glyph: string }> = {
+  spring: {
+    field: "bg-season-spring/[0.16]",
+    ink: "text-[color-mix(in_oklab,var(--season-spring)_70%,var(--foreground))]",
+    glyph: "text-season-spring/25",
+  },
+  summer: {
+    field: "bg-season-summer/[0.16]",
+    ink: "text-[color-mix(in_oklab,var(--season-summer)_70%,var(--foreground))]",
+    glyph: "text-season-summer/25",
+  },
+  autumn: {
+    field: "bg-season-autumn/[0.16]",
+    ink: "text-[color-mix(in_oklab,var(--season-autumn)_70%,var(--foreground))]",
+    glyph: "text-season-autumn/25",
+  },
+  winter: {
+    field: "bg-season-winter/[0.16]",
+    ink: "text-[color-mix(in_oklab,var(--season-winter)_70%,var(--foreground))]",
+    glyph: "text-season-winter/25",
+  },
+  plain: { field: "bg-muted/45", ink: "text-muted-foreground", glyph: "text-foreground/[0.07]" },
 };
 
-function SampleBody({ sample }: { sample: Sample }) {
-  switch (sample.kind) {
-    case "doc":
-      return (
-        <Sheet>
-          <SheetTitle>{sample.title}</SheetTitle>
-          {sample.sections.map((s) => (
-            <div key={s.h} className="mb-1.5">
-              <p className="font-semibold text-foreground">{s.h}</p>
-              <ul>
-                {s.items.map((i) => (
-                  <li key={i} className="truncate before:mr-1.5 before:content-['・']">
-                    {i}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </Sheet>
-      );
-    case "mail":
-      return (
-        <Sheet>
-          <p className="mb-2 flex gap-2 shiki-dash-bottom rule-soft pb-2">
-            <span className="shrink-0 text-muted-foreground">件名</span>
-            <span className="truncate font-semibold text-foreground">{sample.subject}</span>
+/// 頼み方の例を重ねるときの濃さ（1 つ目から順に）。
+const EXAMPLE_FADE = ["text-foreground/85", "text-foreground/50", "text-foreground/30"];
+
+export function SkillPosterThumb({
+  name,
+  guide,
+  large = false,
+}: {
+  name: string;
+  guide: SkillGuide | null;
+  /// 詳細の上に置く大きな版。
+  large?: boolean;
+}) {
+  const examples = (guide?.examples ?? []).map(splitExample);
+  const command = examples.find((e) => e.command)?.command ?? `/${name}`;
+  const bodies = examples.map((e) => e.body).filter(Boolean).slice(0, 3);
+  const season = guide ? CATEGORY_SEASON[guide.category] : undefined;
+  const tone = TONE[season ?? "plain"];
+  const glyph = Array.from(guide?.title ?? name.toUpperCase())[0] ?? "";
+
+  return (
+    <div className={cn("relative h-full w-full overflow-hidden", tone.field)} aria-hidden>
+      <span
+        className={cn(
+          "pointer-events-none absolute select-none font-bold leading-none",
+          large ? "-bottom-[0.18em] right-[0.06em] text-[200px] md:text-[300px]" : "-bottom-[0.2em] -right-[0.04em] text-[176px]",
+          tone.glyph,
+        )}
+      >
+        {glyph}
+      </span>
+      <div className={cn("relative flex h-full flex-col justify-between", large ? "px-6 py-5 md:px-10 md:py-9" : "px-6 py-5")}>
+        <p className={cn("font-medium tracking-[0.2em]", large ? "text-[11px] md:text-[13px]" : "text-[11px]", tone.ink)}>
+          {guide?.category ?? "社内"}
+        </p>
+        <div className={cn("min-w-0", large ? "max-w-[86%] md:max-w-[64%]" : "max-w-[86%]")}>
+          <p
+            className={cn(
+              "truncate font-mono font-semibold leading-none tracking-tight text-foreground",
+              large ? "text-[30px] md:text-[44px]" : "text-[27px]",
+            )}
+          >
+            {command}
           </p>
-          {sample.lines.map((l) => (
-            <p key={l} className="mb-1 line-clamp-2">
-              {l}
-            </p>
-          ))}
-        </Sheet>
-      );
-    case "review":
-      return (
-        <Sheet>
-          <SheetTitle>{sample.title}</SheetTitle>
-          <ul>
-            {sample.rows.map((r) => (
-              <li key={r.clause} className="rule-soft shiki-dash-top flex items-center gap-2 py-1.5 first:bg-none">
-                <span className="w-12 shrink-0 text-muted-foreground">{r.clause}</span>
-                <span className="min-w-0 flex-1 truncate">{r.issue}</span>
-                <span className={cn("shrink-0 rounded px-1.5 py-px text-[10.5px] font-medium", LEVEL_TONE[r.level])}>
-                  重要度 {r.level}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Sheet>
-      );
-    case "report":
-      return (
-        <Sheet>
-          <SheetTitle>{sample.title}</SheetTitle>
-          {sample.lines.map((l, i) => (
-            <p key={l} className="mb-1 line-clamp-2">
-              {l}
-              <sup className="ml-0.5 text-season-winter">[{i + 1}]</sup>
-            </p>
-          ))}
-          <p className="rule-soft shiki-dash-top mt-2 pt-1.5 text-[10.5px] text-muted-foreground">出典</p>
-          <ol className="text-[10.5px] text-muted-foreground">
-            {sample.sources.map((s, i) => (
-              <li key={s} className="truncate">
-                <span className="mr-1.5 tabular-nums">{i + 1}.</span>
-                {s}
-              </li>
-            ))}
-          </ol>
-        </Sheet>
-      );
-    case "translate":
-      return (
-        <Sheet className="grid grid-cols-2 gap-4">
-          {[sample.src, sample.dst].map((col, ci) => (
-            <div key={ci} className={cn(ci === 1 && "border-l border-foreground/10 pl-4")}>
-              <p className="mb-1.5 text-[13px] font-semibold text-foreground">{col[0]}</p>
-              {col.slice(1).map((l) => (
-                <p key={l} className="line-clamp-3">
-                  {l}
-                </p>
+          {bodies.length > 0 ? (
+            <ul className={cn("space-y-0.5", large ? "mt-3 text-[13px] md:mt-4 md:text-[16px]" : "mt-2.5 text-[12.5px]")}>
+              {bodies.map((b, i) => (
+                <li key={b} className={cn("truncate leading-snug", EXAMPLE_FADE[i])}>
+                  {b}
+                </li>
               ))}
-            </div>
-          ))}
-        </Sheet>
-      );
-    case "tree":
-      return (
-        <Sheet>
-          <SheetTitle>{sample.root}</SheetTitle>
-          <ul className="space-y-1">
-            {sample.items.map((it) => (
-              <li key={it.q} className="flex items-center gap-2">
-                <span
-                  className={cn(
-                    "flex size-3.5 shrink-0 items-center justify-center rounded-full border",
-                    it.a ? "border-season-winter bg-season-winter text-white" : "border-foreground/25",
-                  )}
-                >
-                  {it.a ? <Check className="size-2.5" strokeWidth={3} /> : null}
-                </span>
-                <span className="shrink-0">{it.q}</span>
-                {it.a ? <span className="truncate text-muted-foreground">— {it.a}</span> : null}
-              </li>
-            ))}
-          </ul>
-        </Sheet>
-      );
-    case "message":
-      return (
-        <Sheet>
-          <p className="mb-2 flex items-center gap-1 font-semibold text-foreground">
-            <Hash className="size-3.5" />
-            {sample.channel}
-          </p>
-          <div className="flex gap-2">
-            <span className="size-6 shrink-0 rounded-md bg-foreground/10" />
-            <div className="min-w-0">
-              <p className="font-semibold text-foreground">
-                Shiki ワークフロー <span className="font-normal text-muted-foreground">17:00</span>
-              </p>
-              <p className="line-clamp-3">{sample.text}</p>
-            </div>
-          </div>
-        </Sheet>
-      );
-    case "form":
-      return (
-        <Sheet>
-          <p className="mb-2 text-center text-[13px] font-semibold text-foreground">{sample.title}</p>
-          <div className="space-y-2.5 px-6">
-            {sample.fields.map((f) => (
-              <div key={f} className="flex items-end gap-3">
-                <span className="w-10 shrink-0">{f}</span>
-                <span className="h-px flex-1 bg-foreground/20" />
-              </div>
-            ))}
-          </div>
-        </Sheet>
-      );
-    case "steps":
-      return (
-        <Sheet>
-          <SheetTitle>{sample.title}</SheetTitle>
-          <ol className="space-y-1.5">
-            {sample.steps.map((s, i) => (
-              <li key={s} className="flex items-center gap-2">
-                <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-[10px] tabular-nums text-muted-foreground">{i + 1}</span>
-                <span className="truncate">{s}</span>
-              </li>
-            ))}
-          </ol>
-        </Sheet>
-      );
-    case "table":
-      return (
-        <Sheet>
-          <SheetTitle>{sample.title}</SheetTitle>
-          <div className="grid" style={{ gridTemplateColumns: `repeat(${sample.cols.length}, minmax(0,1fr))` }}>
-            {sample.cols.map((c) => (
-              <span key={c} className="truncate border-b border-foreground/15 py-1 pr-1.5 font-medium">
-                {c}
-              </span>
-            ))}
-            {sample.rows.flat().map((v, i) => (
-              <span key={i} className="truncate border-b border-foreground/10 py-1 pr-1.5">
-                {v}
-              </span>
-            ))}
-          </div>
-        </Sheet>
-      );
-  }
-}
-
-/// スキルの見本（出来上がり）。例の無いスキル（社内で公開したもの）はポスターにする。
-export function SkillResultThumb({ name, guide }: { name: string; guide: SkillGuide | null }) {
-  const sample = guide ? SAMPLES[name] : undefined;
-  if (!sample) return <SkillPosterThumb name={name} guide={guide} />;
-  return (
-    <div className={THUMB_STAGE} aria-hidden>
-      <SampleBody sample={sample} />
-    </div>
-  );
-}
-
-/// スキルの見本（ポスター）: 呼び出しのコマンドを大きく、その下に頼み方の例。
-export function SkillPosterThumb({ name, guide }: { name: string; guide: SkillGuide | null }) {
-  const ex = guide?.examples[0] ? splitExample(guide.examples[0]) : null;
-  const command = ex?.command ?? `/${name}`;
-  return (
-    <div className={cn(THUMB_STAGE, "flex flex-col justify-end gap-2 px-7 pb-6")} aria-hidden>
-      <p className="truncate font-mono text-[30px] font-semibold leading-none tracking-tight text-foreground/90">{command}</p>
-      {ex?.body ? <p className="line-clamp-2 text-[14px] leading-snug text-muted-foreground">{ex.body}</p> : null}
+            </ul>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

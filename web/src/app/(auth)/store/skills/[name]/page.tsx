@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/use-toast";
 import {
   AsideNote,
+  DetailHero,
   DetailLoading,
   DetailMissing,
   DetailSection,
@@ -31,6 +32,7 @@ import {
   type SkillItem,
 } from "@/components/store/store-skills";
 import { createThread } from "@/lib/chat-api";
+import { SkillPosterThumb } from "@/components/store/store-skill-thumbs";
 
 export default function StoreSkillPage() {
   return (
@@ -131,6 +133,10 @@ function StoreSkillInner() {
         </>
       }
     >
+      <DetailHero>
+        <SkillPosterThumb name={item.name} guide={item.guide} large />
+      </DetailHero>
+
       {item.guide && item.guide.examples.length > 0 ? (
         <DetailSection title="頼み方の例">
           <ul aria-label="頼み方の例">

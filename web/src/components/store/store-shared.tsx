@@ -357,7 +357,7 @@ export function SectionLoading() {
 
 /// 欄に何も無い・合うものが無い。
 export function SectionEmpty({ children }: { children: React.ReactNode }) {
-  return <p className={cn(SURFACE, "shiki-dash-top px-1 py-7 text-center text-[13px] text-muted-foreground")}>{children}</p>;
+  return <p className={cn("rule-soft shiki-dash-top px-1 py-7 text-center text-[13px] text-muted-foreground")}>{children}</p>;
 }
 
 /// 欄を読めなかった（空に見せない）。
@@ -366,7 +366,7 @@ export function SectionFailed({ what, onRetry }: { what: string; onRetry: () => 
     <div
       role="alert"
       data-testid="list-load-failed"
-      className={cn(SURFACE, "shiki-dash-top flex flex-wrap items-center justify-between gap-3 px-1 py-4 text-[13px]")}
+      className={cn("rule-soft shiki-dash-top flex flex-wrap items-center justify-between gap-3 px-1 py-4 text-[13px]")}
     >
       <span>{what}を読み込めませんでした。</span>
       <Button variant="outline" size="sm" onClick={onRetry}>
@@ -438,6 +438,11 @@ export function DetailShell({
       </div>
     </div>
   );
+}
+
+/// 詳細の左の列の先頭に置く大きな見本（一覧の見本と同じ絵を大きく）。
+export function DetailHero({ children }: { children: React.ReactNode }) {
+  return <div className="aspect-[16/9] overflow-hidden rounded-xl sm:aspect-[2/1]">{children}</div>;
 }
 
 /// 詳細の右の列の事実の表（項目と値）。
