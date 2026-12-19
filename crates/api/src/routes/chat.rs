@@ -359,7 +359,7 @@ pub async fn get_messages(
     request_body = PostMessageRequest,
     responses(
         (status = 202, description = "受理（生成は接続非依存ジョブで継続）", body = PostMessageResponse),
-        (status = 400, description = "空メッセージ・組織で使えないモデル・未知のツール名／指定できないツール"),
+        (status = 400, description = "空メッセージ・組織で使えないモデル・未知のツール名／指定できないツール・添付の node_id が UUID でない"),
         (status = 403, description = "投稿権限なし"),
         (status = 404, description = "存在しない"),
         (status = 503, description = "chat 無効"),
@@ -376,7 +376,8 @@ pub async fn post_message(
     // この発話にだけ使ってほしいツール（#734）。指定できる集合での照合・重複除去（400）。
     // 誘導のみで権限ではないため、ここでは認可を引かない（提示はワーカーのプロファイルが決める）。
     let requested_tools = super::chat_dto::parse_requested_tools(req.tools.as_deref())?;
-    let attachments = req.attachments.unwrap_or_default();
+    // 添付の node_id は UUID のみ受理（#896・不正値は保存前に 400）。
+    let attachments = super::chat_dto::parse_attachments(req.attachments)?;
     // 選択コンテキストの受理検証（fail-closed・存在秘匿・chat_selection.rs 参照）。
     let selection =
         super::chat_selection::resolve_selection(&state, &ctx, req.context, trace.as_deref())
