@@ -1346,13 +1346,6 @@
       "fingerprint": "d0d4a79d8bd940ef"
     },
     {
-      "path": "crates/chat/src/store/pending_approvals.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "thread",
-      "fingerprint": "5af1b175298f2810"
-    },
-    {
       "path": "crates/chat/src/store/post.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
