@@ -49,6 +49,20 @@ fn search_finds_by_title_and_tag() {
     assert!(c
         .templates(Some(TemplateFormat::Slide), "議事録")
         .is_empty());
+    // スライドは用途の言葉で引ける（#2048）。
+    for (q, id) in [
+        ("会社紹介", "company-profile"),
+        ("定例", "monthly-report"),
+        ("研修", "training-session"),
+        ("振り返り", "project-retrospective"),
+    ] {
+        assert!(
+            c.templates(Some(TemplateFormat::Slide), q)
+                .iter()
+                .any(|t| t.id == id),
+            "{q} で {id} が見つかること"
+        );
+    }
     assert!(c.workflows("契約").iter().any(|w| w.id == "contract-check"));
     assert!(c
         .skill_guides("メール")
