@@ -64,6 +64,11 @@ pub struct CreateThreadRequest {
     /// 絞る（絞り込みのみ・作成者が閲覧できるフォルダに限る）。
     #[serde(default)]
     pub search_folder_id: Option<Uuid>,
+    /// 声掛けで始める（新規作成の「AI と作る」・#1482）。true のとき、付けたスキルのうち声掛け
+    /// （`SkillBody.opening`）を持つ最初のものの文を、アシスタントの最初のメッセージとして置く
+    /// （モデルは呼ばない）。声掛けを持つスキルが無ければ何もしない。
+    #[serde(default)]
+    pub opening: Option<bool>,
 }
 
 /// スレッド一覧レスポンス（keyset ページング）。

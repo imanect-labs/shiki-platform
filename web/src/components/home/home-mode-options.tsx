@@ -11,6 +11,8 @@ import { CREATE_KINDS, type CreateKind, type HomeMode } from "@/lib/home-modes";
 import { APPROVAL_MODES, approvalModeDef } from "@/components/chat/approval-mode-select";
 import { FolderPicker } from "@/components/artifacts/folder-picker";
 import { SkillPicker } from "@/components/home/skill-picker";
+import { TemplateStrip } from "@/components/home/template-strip";
+import type { OrgTemplate, TemplateSummary } from "@/lib/store-api";
 import { ActiveIndicator } from "@/components/ui/motion-primitives";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DANGER_TEXT, HOME_MODE_PANEL_ID, THUMB_SURFACE, homeModeTabId } from "./home-mode-tabs";
@@ -33,7 +35,7 @@ const APPROVAL_TONE: Record<AutonomousMode, string> = {
 /// - チャット: スキル（無ければ一言の説明）
 /// - 社内検索: 探すフォルダ（未指定は見られる社内文書すべて）と、検索画面への導線
 /// - エージェント: 作業フォルダ（ワークスペース）と承認モード、承認モードの説明
-/// - 作成: 作るものの種類
+/// - 作成: 作るものの種類と、その種類のテンプレート（#1482）
 ///
 /// 入力欄の下に置くので、モードを切り替えて段の高さが変わっても入力欄は動かない。高さの変化は滑らかに
 /// 伸び縮みさせ、出てきた段は下からわずかに浮かせて見せる。
@@ -52,6 +54,12 @@ export function HomeModeOptions({
   onSearchFolderChange,
   bypassAllowed = true,
   onPicked,
+  templates = [],
+  template = null,
+  onTemplateChange = () => undefined,
+  orgTemplates = [],
+  orgTemplate = null,
+  onOrgTemplateChange = () => undefined,
 }: {
   mode: HomeMode;
   skill: ArtifactMeta | null;
@@ -69,6 +77,14 @@ export function HomeModeOptions({
   bypassAllowed?: boolean;
   /// 作るものをポインタで選んだあとに呼ぶ（入力欄へ移って、そのまま書き始められるようにする）。
   onPicked?: () => void;
+  /// 作成モードで選べるテンプレート（選んでいる種類のもの）。
+  templates?: TemplateSummary[];
+  template?: TemplateSummary | null;
+  onTemplateChange?: (t: TemplateSummary | null) => void;
+  /// この種類の社内のテンプレート（ドライブの Word・Excel から出したもの）。
+  orgTemplates?: OrgTemplate[];
+  orgTemplate?: OrgTemplate | null;
+  onOrgTemplateChange?: (t: OrgTemplate) => void;
 }) {
   const [wsPickerOpen, setWsPickerOpen] = React.useState(false);
   // フォルダの指定を外す × は押すと消えるので、フォーカスはフォルダのチップへ戻す（body に落とさない）。
@@ -394,6 +410,17 @@ export function HomeModeOptions({
             );
           })}
         </Row>
+        {/* その種類のテンプレート（無ければ出さない・#1482）。 */}
+        <div hidden={mode !== "create"} className="mt-2.5">
+          <TemplateStrip
+            templates={templates}
+            selected={template}
+            onSelect={onTemplateChange}
+            orgTemplates={orgTemplates}
+            selectedOrg={orgTemplate}
+            onSelectOrg={onOrgTemplateChange}
+          />
+        </div>
 
         <FolderPicker
           open={wsPickerOpen}

@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { NODE_CATALOG } from "@/generated/workflow-catalog";
 import { categoryVar } from "../category-accent";
 import { AddNodeMenu } from "./add-node-menu";
+import { useCanvasReadOnly } from "./read-only";
 import { FRAME, NODE_H, frameHeaderHeight } from "./frames";
 import { NodeHeading, PortRow, type NodeCardData } from "./node-card";
 import { continuationPort, drawnPorts } from "./ports";
@@ -43,6 +44,7 @@ export type MapFrameData = NodeCardData & {
 
 export function MapFrame({ id, data, selected }: NodeProps & { data: MapFrameData }) {
   const { irNode, errors, onAddFrom } = data;
+  const readOnly = useCanvasReadOnly();
   const warnings = data.warnings ?? [];
   const entry = NODE_CATALOG.find((c) => c.type === irNode.type);
   const name = irNode.label || entry?.label_ja || irNode.id;
@@ -137,52 +139,56 @@ export function MapFrame({ id, data, selected }: NodeProps & { data: MapFrameDat
       </div>
 
       {/* 尻尾の＋（繰り返しの後ろに追加・全部の件が終わってから動く）。 */}
-      <Popover open={tailOpen} onOpenChange={setTailOpen}>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            aria-label={`「${name}」の後ろにブロックを追加`}
-            style={{ top: header / 2 }}
-            className={cn(
-              "nodrag absolute -right-9 flex size-6 -translate-y-1/2 items-center justify-center pointer-coarse:-right-11 pointer-coarse:size-8",
-              "rounded-full border bg-background text-muted-foreground shadow-sm",
-              "transition-all duration-fast pointer-fine:opacity-60 pointer-fine:group-hover/frame:opacity-100 focus-visible:opacity-100",
-              "hover:border-primary hover:bg-primary hover:text-primary-foreground hover:scale-110",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              tailOpen && "opacity-100 border-primary bg-primary text-primary-foreground",
-            )}
-          >
-            <Plus className="size-4" aria-hidden />
-          </button>
-        </PopoverTrigger>
-        <PopoverContent side="right" align="start" className="w-auto p-3">
-          <AddNodeMenu
-            contextLabel={`「${name}」の後ろに追加（全部の件が終わってから動きます）`}
-            refused={data.refusedTypes}
-            onPick={(nodeType) => {
-              setTailOpen(false);
-              onAddFrom(irNode.id, tailPort, nodeType);
-            }}
-          />
-        </PopoverContent>
-      </Popover>
+      {readOnly ? null : (
+        <Popover open={tailOpen} onOpenChange={setTailOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label={`「${name}」の後ろにブロックを追加`}
+              style={{ top: header / 2 }}
+              className={cn(
+                "nodrag absolute -right-9 flex size-6 -translate-y-1/2 items-center justify-center pointer-coarse:-right-11 pointer-coarse:size-8",
+                "rounded-full border bg-background text-muted-foreground shadow-sm",
+                "transition-all duration-fast pointer-fine:opacity-60 pointer-fine:group-hover/frame:opacity-100 focus-visible:opacity-100",
+                "hover:border-primary hover:bg-primary hover:text-primary-foreground hover:scale-110",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                tailOpen && "opacity-100 border-primary bg-primary text-primary-foreground",
+              )}
+            >
+              <Plus className="size-4" aria-hidden />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent side="right" align="start" className="w-auto p-3">
+            <AddNodeMenu
+              contextLabel={`「${name}」の後ろに追加（全部の件が終わってから動きます）`}
+              refused={data.refusedTypes}
+              onPick={(nodeType) => {
+                setTailOpen(false);
+                onAddFrom(irNode.id, tailPort, nodeType);
+              }}
+            />
+          </PopoverContent>
+        </Popover>
+      )}
 
-      <NodeResizeControl
-        position="bottom-right"
-        minWidth={data.minWidth}
-        minHeight={data.minHeight}
-        onResizeEnd={(_, p) => data.onResizeEnd(id, { width: p.width, height: p.height })}
-        className="!z-10 !size-5 !rounded-br-2xl !border-0 !bg-transparent"
-      >
-        <span
-          aria-hidden
-          className={cn(
-            "absolute bottom-1 right-1 size-2.5 border-b-2 border-r-2 border-muted-foreground/60 transition-opacity duration-fast",
-            selected ? "opacity-100" : "opacity-0 group-hover/frame:opacity-100",
-          )}
-          title="枠の大きさを変える"
-        />
-      </NodeResizeControl>
+      {readOnly ? null : (
+        <NodeResizeControl
+          position="bottom-right"
+          minWidth={data.minWidth}
+          minHeight={data.minHeight}
+          onResizeEnd={(_, p) => data.onResizeEnd(id, { width: p.width, height: p.height })}
+          className="!z-10 !size-5 !rounded-br-2xl !border-0 !bg-transparent"
+        >
+          <span
+            aria-hidden
+            className={cn(
+              "absolute bottom-1 right-1 size-2.5 border-b-2 border-r-2 border-muted-foreground/60 transition-opacity duration-fast",
+              selected ? "opacity-100" : "opacity-0 group-hover/frame:opacity-100",
+            )}
+            title="枠の大きさを変える"
+          />
+        </NodeResizeControl>
+      )}
     </div>
   );
 }
@@ -200,6 +206,7 @@ function InsideButton({
   prominent?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
+  if (useCanvasReadOnly()) return null;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
