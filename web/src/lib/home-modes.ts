@@ -25,6 +25,8 @@ export type HomeModeDef = {
   key: HomeMode;
   label: string;
   icon: LucideIcon;
+  /// 選んでいるときのアイコンの差し色（四季のトークン。社内検索のフォルダ・作成の種類の差し色と揃える）。
+  accent: string;
   /// 入力欄のプレースホルダ。作成モードは種類ごとの文言を使う。
   placeholder: string;
   /// スマホ（1 行の入力欄）向けの短いプレースホルダ。
@@ -36,6 +38,7 @@ export const HOME_MODES: readonly HomeModeDef[] = [
     key: "chat",
     label: "チャット",
     icon: MessageSquareText,
+    accent: "var(--season-spring)",
     placeholder: "何でも尋ねて、社内文書も検索",
     short: "Shiki に質問・依頼",
   },
@@ -43,6 +46,7 @@ export const HOME_MODES: readonly HomeModeDef[] = [
     key: "search",
     label: "社内検索",
     icon: Search,
+    accent: "var(--season-winter)",
     placeholder: "社内の文書から探して答えます（見る権限のある文書だけ）",
     short: "社内の文書から探す",
   },
@@ -50,6 +54,7 @@ export const HOME_MODES: readonly HomeModeDef[] = [
     key: "agent",
     label: "エージェント",
     icon: Bot,
+    accent: "var(--season-summer)",
     placeholder: "やってほしいことを書いてください。計画を立て、確認しながら進めます",
     short: "エージェントに依頼",
   },
@@ -57,6 +62,7 @@ export const HOME_MODES: readonly HomeModeDef[] = [
     key: "create",
     label: "作成",
     icon: NotebookPen,
+    accent: "var(--season-autumn)",
     placeholder: "作りたいものを書いてください",
     short: "作りたいもの",
   },

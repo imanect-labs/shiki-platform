@@ -8,7 +8,7 @@
 /// DOM の組み立てのみ。生 HTML を扱うので、スライド砂箱（apps オリジン）の中で呼ぶ（PIT-40）。
 /// 結果は呼び出し側でサニタイズしてから描く。
 
-import { barsFor, CHART_KINDS, CHART_PARTS, CHART_ROWS_MAX, SHARE_START_PREFIX, sharesFor } from "./chart-data";
+import { barsFor, CHART_KINDS, CHART_PARTS, CHART_ROWS_MAX, CHART_TARGET, SHARE_START_PREFIX, sharesFor } from "./chart-data";
 import { SLIDE_LAYOUTS } from "./layouts";
 
 /// 項目の本文 1 つ（段落・箇条書き）。
@@ -50,7 +50,7 @@ interface Outline {
 const TITLE_MAX_CHARS = 16;
 
 /// 図表として形のまま運ぶ要素。
-const FIGURE = ".chart, .line-chart, .hbars, .donut, .timeline, .gantt, table, figure, img, blockquote";
+const FIGURE = ".chart, .line-chart, .hbars, .donut, .timeline, .org, .gantt, table, figure, img, blockquote";
 /// 項目の見出しになる要素（項目の中で最初のもの）。
 const UNIT_TITLE = "h3, .heading-bar, .stat-value";
 
@@ -98,6 +98,7 @@ const SLOTS: Record<string, Slots> = {
   "line-chart": { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".line-chart" },
   donut: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".donut" },
   timeline: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".timeline" },
+  org: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".org" },
   hbars: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".hbars" },
   gantt: { heading: "h2", lead: ".lead", takeaway: ".takeaway", figure: ".gantt" },
   breakdown: { heading: "h2", lead: ".lead", figure: "table" },
@@ -143,7 +144,7 @@ const INLINE = new Set(["strong", "b", "em", "i", "u", "s", "span", "a", "br", "
 const escapeText = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /// 図表の要素（\`<figure>\` などで包まれていれば中の図表）。
-const FIGURE_CORE = ".chart, .line-chart, .hbars, .donut, .timeline, .gantt, table";
+const FIGURE_CORE = ".chart, .line-chart, .hbars, .donut, .timeline, .org, .gantt, table";
 const figureIn = (el: Element | null | undefined): Element | null =>
   el ? (el.matches(FIGURE_CORE) ? el : el.querySelector(FIGURE_CORE)) : null;
 
@@ -408,13 +409,18 @@ function convertFigure(block: Element, to: string, doc: Document): Element | nul
   const texts = rows.map((r) => r.text);
   const shares = into === "donut" && rows.length <= CHART_ROWS_MAX ? sharesFor(texts) : null;
   if (into === "donut" && !shares) return null;
-  const bars = from === "donut" && into !== "donut" ? barsFor(texts) : null;
+  // 目標の線は縦棒にだけ描くので組み替えると外れる。棒の長さは目標を含めた尺度で決めてあったので、値から決め直す
+  // （最大の棒が 100 に届かず、低く描かれたままになる）。
+  const scaledWithTarget = from === "chart" && block.querySelector(`:scope > .${CHART_TARGET}`) !== null;
+  const bars = (from === "donut" || scaledWithTarget) && into !== "donut" ? barsFor(texts) : null;
   const sizeOf = (i: number): string => {
     if (shares) {
       const at = shares.start[i] > 0 ? ` ${SHARE_START_PREFIX}-${shares.start[i]}` : "";
       return (shares.share[i] > 0 ? ` p-${shares.share[i]}` : "") + at;
     }
     if (from === "donut") return bars ? ` ${p.prefix}-${bars[i]}` : "";
+    // 値から決め直せなければ（単位が揃わないなど）、元の長さを残す（目標を含めた尺度のままだが、50% に揃えるよりよい）。
+    if (scaledWithTarget && bars) return ` ${p.prefix}-${bars[i]}`;
     return rows[i].size ? ` ${p.prefix}-${rows[i].size}` : "";
   };
   const t = doc.createElement("template");

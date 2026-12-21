@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CI 専用の Maven 設定（deploy/keycloak/Dockerfile の BuildKit secret `maven_settings` に渡す）。
+
+  GitHub Actions の runner から repo.maven.apache.org（Maven Central）へ同時に多く取りに行くと
+  `status code: 429, reason phrase: Too Many Requests (429)` で keycloak イメージのビルドが落ちる
+  （coverage 4 shard・web-e2e 8 shard・compose-smoke がそれぞれ guid-mapper をビルドする）。
+  CI では Google が公開している Maven Central のミラーから取る。中身は Maven Central と同じ。
+
+  渡し方は deploy/compose/docker-compose.ci.yml（keycloak の build.secrets）。ローカルの
+  `docker compose up` はこの設定を使わず、従来どおり Maven Central から取る。
+  イメージには入らない（.dockerignore で context から外し、secret としてビルド中だけ読ませる）。
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <mirrors>
+    <mirror>
+      <id>google-maven-central</id>
+      <name>Google Maven Central mirror</name>
+      <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+      <mirrorOf>central</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>

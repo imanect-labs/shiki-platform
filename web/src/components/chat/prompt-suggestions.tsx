@@ -13,6 +13,7 @@ const ICONS = [FileText, ListChecks, Lightbulb, Sparkles] as const;
 /// 4 つの候補のアイコンに控えめな季節の差し色を添える。`meta`（出どころ）は本文の右に小さく出す。
 /// 長い候補は 1 行に詰めるので、全文は title で確かめられるようにする。
 /// スマホは先頭の 2 つだけを注記なしで出す（縦に 4 段積むと入力欄の周りが詰まって見える）。
+/// 候補が入れ替わったら（モードの切替）、少しずつずらして浮かせて出す。
 export function PromptSuggestions({
   items,
   onPick,
@@ -33,9 +34,12 @@ export function PromptSuggestions({
             type="button"
             title={label}
             onClick={() => onPick(s)}
-            style={{ ["--season" as string]: season }}
+            style={{ ["--season" as string]: season, ["--rise-delay" as string]: `${i * 40}ms` }}
             className={cn(
-              "group inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-card px-3.5 py-2 text-[13px] text-foreground/80 transition-colors hover:border-[var(--season)]/40 hover:bg-[var(--season)]/[0.07] hover:text-foreground",
+              "shiki-rise group inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-card px-3.5 py-2 text-[13px] text-foreground/80 shadow-xs",
+              "transition-[color,background-color,border-color,box-shadow,translate,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+              "hover:-translate-y-px hover:border-[var(--season)]/40 hover:bg-[var(--season)]/[0.07] hover:text-foreground hover:shadow-sm active:translate-y-0 active:scale-[0.98]",
+              "outline-none focus-visible:ring-2 focus-visible:ring-ring",
               i >= 2 && "max-sm:hidden",
             )}
           >
