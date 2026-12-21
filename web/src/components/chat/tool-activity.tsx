@@ -301,7 +301,7 @@ export function ToolActivity({
             aria-hidden
           />
         </button>
-        {open ? <ExpandedTimeline items={items} nodeNames={nodeNames} /> : null}
+        {open ? <ExpandedTimeline items={items} nodeNames={nodeNames} memoryKey={memoryKey} /> : null}
       </div>
     );
   }
@@ -421,7 +421,7 @@ export function ToolActivity({
         />
       </button>
 
-      {open ? <ExpandedTimeline items={items} nodeNames={nodeNames} /> : null}
+      {open ? <ExpandedTimeline items={items} nodeNames={nodeNames} memoryKey={memoryKey} /> : null}
     </div>
   );
 }
@@ -462,9 +462,11 @@ function Ticker({
 function ExpandedTimeline({
   items,
   nodeNames,
+  memoryKey,
 }: {
   items: ToolActivityItem[];
   nodeNames: Record<string, string>;
+  memoryKey: string | null;
 }) {
   const groups = groupBySteps(items);
   return (
@@ -477,7 +479,7 @@ function ExpandedTimeline({
             </div>
           ) : null}
           {group.map((it) => (
-            <ActivityLine key={it.key} item={it} nodeNames={nodeNames} showResult />
+            <ActivityLine key={it.key} item={it} nodeNames={nodeNames} memoryKey={memoryKey} showResult />
           ))}
         </div>
       ))}
@@ -492,10 +494,12 @@ function ExpandedTimeline({
 function ActivityLine({
   item,
   nodeNames,
+  memoryKey = null,
   showResult = false,
 }: {
   item: ToolActivityItem;
   nodeNames: Record<string, string>;
+  memoryKey?: string | null;
   showResult?: boolean;
 }) {
   const nodeId = nodeIdOf(item);
@@ -516,8 +520,13 @@ function ActivityLine({
   // 出典チップの隣に灰色の棒が一瞬見える（`web_fetch` は取得先を呼んだ瞬間に持っている）。
   const everUnknown = React.useRef(!known);
   if (!known) everUnknown.current = true;
-  // コード実行の行は押すと実行したコードと出力の全文を開く（行は高さ固定で先頭しか出せないため）。
-  const codeRun = showResult ? codeRunOf(item.name, item.input) : null;
+  // コード実行の行は押すと実行したコードと出力を開く（行は高さ固定で先頭しか出せないため）。
+  // 結果の本文が届いた行だけ（共有の相手・実行中・承認待ちは開かない・[`codeRunOf`]）。
+  const codeRun = showResult ? codeRunOf(item.name, item.input, item.result) : null;
+  // 開閉は会話の記憶に置く（回答の確定で行が作り直されても、開いていた詳細を閉じない）。
+  const [detailOpen, setDetailOpen] = useRememberedOpen(
+    codeRun && memoryKey ? `${memoryKey}:run:${item.id}` : null,
+  );
   const label = rejected ? rejectedLabel(described) : withTense(described, item.running, failed);
   return (
     <div
@@ -529,11 +538,13 @@ function ActivityLine({
     >
       {codeRun ? (
         <CodeRunDialog
+          open={detailOpen}
+          onOpenChange={setDetailOpen}
           run={codeRun}
           title={label}
-          running={item.running}
           failed={failed}
-          output={item.result}
+          rejected={rejected}
+          output={item.result ?? ""}
           trigger={
             // 行全体を押し先にする（中の要素は表示だけなので、上に透明なボタンを重ねる）。
             <button

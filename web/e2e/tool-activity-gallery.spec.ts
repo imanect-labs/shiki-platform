@@ -84,19 +84,30 @@ test.describe("ツール実行表示ギャラリー", () => {
     if (SHOTS) await delegation.screenshot({ path: `${SHOTS}/tool-activity-delegation.png` });
   });
 
-  test("コード実行の行を押すと、実行したコードと出力の全文を開ける", async ({ page }) => {
+  test("コード実行の行を押すと、実行したコードと記録された出力を開ける", async ({ page }) => {
     const cell = page.getByTestId("tool-activity-code-runs");
     await cell.getByRole("button").first().click();
+    const expanded = cell.getByTestId("tool-activity-expanded");
+    // 開けるのは結果の本文が届いた 4 行（成功・失敗・shell・却下）。実行中と、本文が空の行（共有の相手が
+    // 見る形）は押し先にならない。
     const rows = cell.getByTestId("code-run-open");
     await expect(rows).toHaveCount(4);
+    await expect(expanded.getByText("コードを実行中")).toBeVisible();
     const dialog = page.getByTestId("code-run-dialog");
 
-    // 成功: コードと出力の全文（行には先頭しか出ない末尾の行まで）が見える。
+    // 成功: 行の要約（160 文字）より後ろにある出力の末尾まで、加工せずに見える。
     await rows.nth(0).click();
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId("code-run-source")).toContainText("df[\"前月比\"] = df[\"売上\"].pct_change()");
-    await expect(dialog.getByTestId("code-run-output")).toContainText("合計: 345");
+    const output = dialog.getByTestId("code-run-output").locator("pre");
+    const text = await output.textContent();
+    expect(text?.length ?? 0).toBeGreaterThan(300);
+    expect(text?.endsWith("合計: 1662（末尾の目印）")).toBe(true);
+    await expect(dialog.getByTestId("code-run-description")).toContainText("会話に記録された出力");
     await expect(dialog.getByText("出力（エラー）")).toHaveCount(0);
+    // 長い行は折り返し、ダイアログの中に収まる（横スクロールの先に隠れない）。
+    const [sw, cw] = await output.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    expect(sw).toBeLessThanOrEqual(cw);
     if (SHOTS) await dialog.screenshot({ path: `${SHOTS}/code-run-dialog.png` });
     // Esc で閉じ、押した行へフォーカスが戻る。
     await page.keyboard.press("Escape");
@@ -108,6 +119,7 @@ test.describe("ツール実行表示ギャラリー", () => {
     await page.keyboard.press("Enter");
     await expect(dialog.getByText("出力（エラー）")).toBeVisible();
     await expect(dialog.getByTestId("code-run-output")).toContainText("FileNotFoundError");
+    await expect(dialog.getByTestId("code-run-description")).toContainText("実行に失敗しました");
     if (SHOTS) await dialog.screenshot({ path: `${SHOTS}/code-run-dialog-failed.png` });
     await page.keyboard.press("Escape");
 
@@ -117,10 +129,11 @@ test.describe("ツール実行表示ギャラリー", () => {
     await expect(dialog.getByTestId("code-run-output")).toContainText("1024 report.csv");
     await page.keyboard.press("Escape");
 
-    // 実行中: コードは見え、出力は実行中と出す。
+    // 却下: 実行していないと分かる文言で、実行済み・エラーとは出さない。
     await rows.nth(3).click();
-    await expect(dialog.getByTestId("code-run-source")).toContainText("sum(range(10**7))");
-    await expect(dialog.getByTestId("code-run-output")).toContainText("実行中…");
+    await expect(dialog.getByTestId("code-run-description")).toContainText("実行していません");
+    await expect(dialog.getByText("コマンド（未実行）")).toBeVisible();
+    await expect(dialog.getByText("出力（エラー）")).toHaveCount(0);
     await page.keyboard.press("Escape");
   });
 

@@ -3,12 +3,18 @@
 /// コード実行の詳細（ツール実行の展開タイムラインで、コード実行の行を押すと開く）。
 ///
 /// タイムラインの行は高さ固定の 1 行で、結果も先頭しか出せない。コード実行は「何を動かして何が
-/// 返ったか」を確かめたい場面が多いので、実行したコード（コマンド）と出力の全文をここで見せる。
-/// 中身はフロントに既にあるもの（ツール入力と tool_result の本文）だけで、取り直しはしない。
+/// 返ったか」を確かめたい場面が多いので、実行したコード（コマンド）と、会話に記録された出力を
+/// ここで見せる。中身はフロントに既にあるもの（ツール入力と tool_result の本文）だけで、取り直しはしない。
+///
+/// **開けるのは結果の本文が届いた行だけ**（[`codeRunOf`]）。サーバは tool_result の本文を実行した本人
+/// 以外（共有の相手）には空にして返す（`crates/chat/src/store/message_view.rs`）一方、ツール入力は
+/// 残す（PIT-86 の 1）。本文が空なら詳細を出さないことで、共有の相手に実行コードの全文という新しい
+/// 欄を足さない。実行した本人のコード実行は、出力が無くても必ず本文（「出力なし・終了コード 0」等）を持つ。
+/// 承認待ち・生成の中断で結果が無い行も、実行したかどうかが分からないので開かない。
 
 import * as React from "react";
 
-import { AlertTriangle, Check, Copy, Loader2 } from "lucide-react";
+import { AlertTriangle, Ban, Check, Copy } from "lucide-react";
 
 import {
   Dialog,
@@ -28,8 +34,10 @@ export type CodeRun = {
   source: string;
 };
 
-/// コード実行の行なら、実行したコード（コマンド）を取り出す。入力にコードが無ければ null。
-export function codeRunOf(name: string, input: unknown): CodeRun | null {
+/// 詳細を開けるコード実行の行なら、実行したコード（コマンド）を取り出す。対象外のツール・入力に
+/// コードが無い・結果の本文が無い（実行中・承認待ち・中断・共有の相手）なら null。
+export function codeRunOf(name: string, input: unknown, result: string | undefined): CodeRun | null {
+  if (!result) return null;
   const o = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
   if (!o) return null;
   if (name === "code_interpreter" && typeof o.code === "string" && o.code.trim()) {
@@ -103,48 +111,59 @@ const PRE_CLASS =
   "max-h-[40vh] overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-[12px] leading-relaxed whitespace-pre text-foreground";
 
 /// 押し先（`trigger`）とダイアログ。閉じたら押し先へフォーカスを戻す（Radix は Trigger へ戻すため、
-/// 押し先は必ず Trigger として渡す）。
+/// 押し先は必ず Trigger として渡す）。開閉は呼び出し側が持つ（回答の確定で行が作り直されても開いたまま
+/// にするため。作り直した後は新しい行の押し先へ戻る）。
 export function CodeRunDialog({
   trigger,
+  open,
+  onOpenChange,
   run,
   title,
-  running,
   failed,
+  rejected,
   output,
 }: {
   trigger: React.ReactElement;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   run: CodeRun;
   /// 行と同じ文言（「コードを実行しました」など）。
   title: string;
-  running: boolean;
   failed: boolean;
-  /// tool_result の本文（標準出力・エラー・成果物の注記）。実行中は undefined。
-  output?: string;
+  /// 承認を求めて却下された（実行していない）。
+  rejected: boolean;
+  /// tool_result の本文（標準出力・エラー・成果物の注記）。**加工せずに**表示とコピーへ渡す。
+  output: string;
 }) {
   const sourceLabel = run.kind === "python" ? "Python コード" : "コマンド";
-  const out = output?.replace(/\s+$/, "") ?? "";
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="max-w-3xl" data-testid="code-run-dialog">
         <DialogHeader>
           <DialogTitle className="text-base">{title}</DialogTitle>
-          <DialogDescription>
-            {running ? "実行中です。" : failed ? "実行に失敗しました。" : "実行が終わりました。"}
-            実行した{sourceLabel}と出力の全文です。
+          <DialogDescription data-testid="code-run-description">
+            {rejected
+              ? `承認されなかったため実行していません。依頼された${sourceLabel}と、会話に記録された結果です。`
+              : `${failed ? "実行に失敗しました。" : ""}実行した${sourceLabel}と、会話に記録された出力です。長い出力は AI に渡したときと同じく途中で打ち切られています。`}
           </DialogDescription>
         </DialogHeader>
-        <Pane title={sourceLabel} copyText={run.source} copyLabel={sourceLabel} testId="code-run-source">
+        <Pane
+          title={rejected ? `依頼された${sourceLabel}（未実行）` : sourceLabel}
+          copyText={run.source}
+          copyLabel={sourceLabel}
+          testId="code-run-source"
+        >
           <pre className={PRE_CLASS}>
             <code>{run.source}</code>
           </pre>
         </Pane>
         <Pane
           title={
-            running ? (
+            rejected ? (
               <>
-                <Loader2 className="size-3 animate-spin" aria-hidden />
-                出力
+                <Ban className="size-3" aria-hidden />
+                結果
               </>
             ) : failed ? (
               <>
@@ -155,27 +174,17 @@ export function CodeRunDialog({
               "出力"
             )
           }
-          copyText={out || undefined}
-          copyLabel="出力"
-          tone={failed ? "error" : "default"}
+          copyText={output}
+          copyLabel={rejected ? "結果" : "出力"}
+          tone={failed && !rejected ? "error" : "default"}
           testId="code-run-output"
         >
-          {running ? (
-            <p className="rounded-lg border border-dashed border-border p-3 text-[12px] text-muted-foreground">
-              実行中…
-            </p>
-          ) : out ? (
-            <pre
-              // 出力（ログ・トレースバック）は折り返す。スマホ幅で長い行の末尾が横スクロールの先に隠れないように。
-              className={cn(PRE_CLASS, "whitespace-pre-wrap break-words", failed && "border-destructive/40")}
-            >
-              <code>{out}</code>
-            </pre>
-          ) : (
-            <p className="rounded-lg border border-dashed border-border p-3 text-[12px] text-muted-foreground">
-              出力はありません
-            </p>
-          )}
+          <pre
+            // 出力（ログ・トレースバック）は折り返す。スマホ幅で長い行の末尾が横スクロールの先に隠れないように。
+            className={cn(PRE_CLASS, "whitespace-pre-wrap break-words", failed && !rejected && "border-destructive/40")}
+          >
+            <code>{output}</code>
+          </pre>
         </Pane>
       </DialogContent>
     </Dialog>

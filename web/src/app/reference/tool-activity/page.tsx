@@ -229,7 +229,16 @@ const ALL_VOCAB: ToolActivityItem[] = [
   { name: "tool_search", input: { query: "select:csv.query,csv.patch" } },
 ].map((t, i) => ({ ...t, key: `v${i}`, id: `v${i}`, running: false, ok: true, step: i }));
 
-/// コード実行（行を押すと実行したコードと出力の全文を開く）。成功・失敗・実行中・shell を並べる。
+/// コード実行（結果の本文が届いた行を押すと、実行したコードと会話に記録された出力を開く）。
+/// 成功（行の 160 文字より長い出力）・失敗・shell・却下は開ける。実行中と、共有の相手が見る行（サーバが
+/// 結果の本文を空にして返す）は開けない。
+const LONG_OUTPUT = [
+  " 月  売上    前月比",
+  ...Array.from({ length: 12 }, (_, i) => `${String(i + 1).padStart(2)}月 ${String(100 + i * 7).padStart(4)} ${(0.07 - i * 0.004).toFixed(3).padStart(8)}`),
+  `備考: ${"長い行の折り返しを確かめるための注記です。".repeat(4)}`,
+  "合計: 1662（末尾の目印）",
+].join("\n");
+
 const CODE_RUNS: ToolActivityItem[] = [
   {
     key: "c1",
@@ -242,19 +251,13 @@ const CODE_RUNS: ToolActivityItem[] = [
       code: [
         "import pandas as pd",
         "",
-        "df = pd.DataFrame({\"月\": [\"1月\", \"2月\", \"3月\"], \"売上\": [120, 95, 130]})",
+        "df = pd.DataFrame({\"月\": [f\"{m}月\" for m in range(1, 13)], \"売上\": [100 + i * 7 for i in range(12)]})",
         "df[\"前月比\"] = df[\"売上\"].pct_change().round(3)",
         "print(df.to_string(index=False))",
         "print(\"合計:\", df[\"売上\"].sum())",
       ].join("\n"),
     },
-    result: [
-      " 月  売上    前月比",
-      "1月 120      NaN",
-      "2月  95   -0.208",
-      "3月 130    0.368",
-      "合計: 345",
-    ].join("\n"),
+    result: LONG_OUTPUT,
   },
   {
     key: "c2",
@@ -265,10 +268,11 @@ const CODE_RUNS: ToolActivityItem[] = [
     step: 1,
     input: { code: "import pandas as pd\ndf = pd.read_excel(\"/workspace/売上.xlsx\")\nprint(df.head())" },
     result: [
-      "exit code 1",
+      "stderr:",
       "Traceback (most recent call last):",
       "  File \"<stdin>\", line 2, in <module>",
       "FileNotFoundError: [Errno 2] No such file or directory: '/workspace/売上.xlsx'",
+      "（終了コード 1）",
     ].join("\n"),
   },
   {
@@ -279,14 +283,35 @@ const CODE_RUNS: ToolActivityItem[] = [
     ok: true,
     step: 2,
     input: { cmd: "wc -l report.csv" },
-    result: "1024 report.csv",
+    result: "stdout:\n1024 report.csv\n",
   },
   {
     key: "c4",
     id: "c4",
+    name: "shell",
+    running: false,
+    ok: false,
+    step: 3,
+    input: { cmd: "rm -rf build/" },
+    result: "操作 'shell' はユーザーに却下されました（実行していません）。",
+  },
+  {
+    // 共有の相手が見る行: サーバが結果の本文を空にして返す（成否は残る）。
+    key: "c5",
+    id: "c5",
+    name: "code_interpreter",
+    running: false,
+    ok: true,
+    step: 4,
+    input: { code: "print(42)" },
+    result: "",
+  },
+  {
+    key: "c6",
+    id: "c6",
     name: "code_interpreter",
     running: true,
-    step: 3,
+    step: 5,
     input: { code: "import time\nprint(sum(range(10**7)))" },
   },
 ];
@@ -390,7 +415,7 @@ export default function ToolActivityGalleryPage() {
         <ToolActivity items={DONE} />
       </Cell>
 
-      <Cell id="code-runs" title="コード実行（展開して行を押すと、コードと出力の全文）">
+      <Cell id="code-runs" title="コード実行（展開して行を押すと、コードと記録された出力）">
         <ToolActivity items={CODE_RUNS} streaming />
       </Cell>
       <Cell id="delegation" title="委譲（同一ステップ 3 体＝並行。展開で担当範囲とステップ数）">
