@@ -89,8 +89,13 @@ export function wasRejected(item: Pick<ToolActivityItem, "ok" | "result" | "reje
       // 本文が JSON でなければ文言で見る。
     }
   }
-  return /却下されました/.test(text);
+  // サーバの定型文（`agent_gate.rs` の Reject）と**全体が一致する**ときだけ却下とみなす。部分一致にすると、
+  // 同じ文言を標準エラーに出しただけの失敗まで「実行していない」と出してしまう。
+  return REJECTED_TEXT.test(text);
 }
+
+/// 承認ゲートで却下されたときのツール結果の定型文（`crates/agent-core/src/agent_gate.rs`）。
+const REJECTED_TEXT = /^操作 '[^'\n]*' はユーザーに却下されました（実行していません）。$/;
 
 /// 展開時の 1 件の**固定高さ**（rem・2 行ぶん）。中身（見出し＋事実行）は約 2.4rem。
 /// **余りは行と行のあいだに置く**。見出し→事実行の間隔と行間が同じだと、事実行が下の行の
@@ -301,7 +306,7 @@ export function ToolActivity({
             aria-hidden
           />
         </button>
-        {open ? <ExpandedTimeline items={items} nodeNames={nodeNames} memoryKey={memoryKey} /> : null}
+        {open ? <ExpandedTimeline items={items} nodeNames={nodeNames} /> : null}
       </div>
     );
   }
@@ -421,7 +426,7 @@ export function ToolActivity({
         />
       </button>
 
-      {open ? <ExpandedTimeline items={items} nodeNames={nodeNames} memoryKey={memoryKey} /> : null}
+      {open ? <ExpandedTimeline items={items} nodeNames={nodeNames} /> : null}
     </div>
   );
 }
@@ -462,11 +467,9 @@ function Ticker({
 function ExpandedTimeline({
   items,
   nodeNames,
-  memoryKey,
 }: {
   items: ToolActivityItem[];
   nodeNames: Record<string, string>;
-  memoryKey: string | null;
 }) {
   const groups = groupBySteps(items);
   return (
@@ -479,7 +482,7 @@ function ExpandedTimeline({
             </div>
           ) : null}
           {group.map((it) => (
-            <ActivityLine key={it.key} item={it} nodeNames={nodeNames} memoryKey={memoryKey} showResult />
+            <ActivityLine key={it.key} item={it} nodeNames={nodeNames} showResult />
           ))}
         </div>
       ))}
@@ -494,12 +497,10 @@ function ExpandedTimeline({
 function ActivityLine({
   item,
   nodeNames,
-  memoryKey = null,
   showResult = false,
 }: {
   item: ToolActivityItem;
   nodeNames: Record<string, string>;
-  memoryKey?: string | null;
   showResult?: boolean;
 }) {
   const nodeId = nodeIdOf(item);
@@ -523,10 +524,8 @@ function ActivityLine({
   // コード実行の行は押すと実行したコードと出力を開く（行は高さ固定で先頭しか出せないため）。
   // 結果の本文が届いた行だけ（共有の相手・実行中・承認待ちは開かない・[`codeRunOf`]）。
   const codeRun = showResult ? codeRunOf(item.name, item.input, item.result) : null;
-  // 開閉は会話の記憶に置く（回答の確定で行が作り直されても、開いていた詳細を閉じない）。
-  const [detailOpen, setDetailOpen] = useRememberedOpen(
-    codeRun && memoryKey ? `${memoryKey}:run:${item.id}` : null,
-  );
+  // 開閉は行ごとの state（呼び出し ID は使い回され得るので、会話の記憶のキーにはしない）。
+  const [detailOpen, setDetailOpen] = React.useState(false);
   const label = rejected ? rejectedLabel(described) : withTense(described, item.running, failed);
   return (
     <div

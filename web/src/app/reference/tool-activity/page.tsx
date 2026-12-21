@@ -272,6 +272,8 @@ const CODE_RUNS: ToolActivityItem[] = [
       "Traceback (most recent call last):",
       "  File \"<stdin>\", line 2, in <module>",
       "FileNotFoundError: [Errno 2] No such file or directory: '/workspace/売上.xlsx'",
+      // 却下の定型文を含むだけの失敗は、却下ではなく失敗として出す（全体一致でだけ却下とみなす）。
+      "note: 操作 'shell' はユーザーに却下されました（実行していません）。",
       "（終了コード 1）",
     ].join("\n"),
   },

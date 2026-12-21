@@ -111,8 +111,7 @@ const PRE_CLASS =
   "max-h-[40vh] overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-[12px] leading-relaxed whitespace-pre text-foreground";
 
 /// 押し先（`trigger`）とダイアログ。閉じたら押し先へフォーカスを戻す（Radix は Trigger へ戻すため、
-/// 押し先は必ず Trigger として渡す）。開閉は呼び出し側が持つ（回答の確定で行が作り直されても開いたまま
-/// にするため。作り直した後は新しい行の押し先へ戻る）。
+/// 押し先は必ず Trigger として渡す）。
 export function CodeRunDialog({
   trigger,
   open,

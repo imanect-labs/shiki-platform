@@ -120,6 +120,9 @@ test.describe("ツール実行表示ギャラリー", () => {
     await expect(dialog.getByText("出力（エラー）")).toBeVisible();
     await expect(dialog.getByTestId("code-run-output")).toContainText("FileNotFoundError");
     await expect(dialog.getByTestId("code-run-description")).toContainText("実行に失敗しました");
+    // 出力に却下の定型文が混ざっていても、却下（未実行）とは出さない。
+    await expect(dialog.getByTestId("code-run-description")).not.toContainText("実行していません");
+    await expect(expanded.getByText("コードを実行できませんでした")).toBeVisible();
     if (SHOTS) await dialog.screenshot({ path: `${SHOTS}/code-run-dialog-failed.png` });
     await page.keyboard.press("Escape");
 
