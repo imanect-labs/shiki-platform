@@ -144,7 +144,7 @@ export function CodeRunDialog({
           <DialogDescription data-testid="code-run-description">
             {rejected
               ? `承認されなかったため実行していません。依頼された${sourceLabel}と、会話に記録された結果です。`
-              : `${failed ? "実行に失敗しました。" : ""}実行した${sourceLabel}と、会話に記録された出力です。長い出力は AI に渡したときと同じく途中で打ち切られています。`}
+              : `${failed ? "実行に失敗しました（環境を用意できず動かなかった場合を含みます）。" : ""}AI が実行を依頼した${sourceLabel}と、会話に記録された出力です。長い出力は AI に渡したときと同じく途中で打ち切られています。`}
           </DialogDescription>
         </DialogHeader>
         <Pane
