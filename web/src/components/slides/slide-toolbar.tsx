@@ -17,6 +17,10 @@ import {
   ChartBarBig,
   ChartColumn,
   ChartGantt,
+  ChartLine,
+  ChartPie,
+  GitCommitHorizontal,
+  Network,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -99,6 +103,10 @@ const INSERT_ICONS: Record<string, LucideIcon> = {
   "heading-bar": PanelTop,
   statement: MessageSquareText,
   chart: ChartColumn,
+  "line-chart": ChartLine,
+  donut: ChartPie,
+  timeline: GitCommitHorizontal,
+  org: Network,
   hbars: ChartBarBig,
   gantt: ChartGantt,
   breakdown: Sigma,
@@ -115,7 +123,7 @@ const INSERT_GROUPS: readonly (readonly string[])[] = [
 ];
 const INSERT_SUBMENUS: readonly { label: string; icon: LucideIcon; ids: readonly string[]; testId: string }[] = [
   { label: "強調", icon: PanelTop, ids: ["heading-bar", "statement", "takeaway"], testId: "slide-insert-emphasis" },
-  { label: "図", icon: ChartColumn, ids: ["chart", "hbars", "gantt", "breakdown"], testId: "slide-insert-figures" },
+  { label: "図", icon: ChartColumn, ids: ["chart", "line-chart", "hbars", "donut", "timeline", "org", "gantt", "breakdown"], testId: "slide-insert-figures" },
 ];
 /// 上のどれにも入れていないブロック（タグ・区切り線など）。新しいブロックがメニューから漏れないよう残りを並べる。
 const INSERT_TAIL: readonly string[] = INSERT_BLOCKS.map((b) => b.id).filter(
@@ -458,10 +466,14 @@ function ColorGrid({
           type="button"
           variant="outline"
           size="sm"
-          className="w-full"
+          // いまの状態なら押しても変わらないので押せなくするが、薄くはしない（押せないボタンではなく
+          // 「いまこれ」の印として見せる。色見本の選択と同じくチェックを付ける）。
+          className={cn("w-full", noneActive && "disabled:opacity-100 border-primary/50 text-foreground")}
           disabled={noneActive}
+          aria-pressed={noneActive}
           onClick={() => onPick(null)}
         >
+          {noneActive ? <Check className="size-3.5" strokeWidth={3} aria-hidden /> : null}
           {noneLabel}
         </Button>
       ) : null}
@@ -471,10 +483,11 @@ function ColorGrid({
 
 /// 色のポップオーバーを開いたら、いまの色の見本へフォーカスを置く（無ければポップオーバー自体）。
 /// 既定の「最初の見本」へ置くと、そのフォーカス枠が選択の印と見分けにくい。
+/// 押せない印（テーマの背景のままの「戻す」）にはフォーカスが乗らないので飛ばす。
 function focusCurrentSwatch(e: Event) {
   e.preventDefault();
   const root = e.currentTarget as HTMLElement | null;
-  const current = root?.querySelector<HTMLElement>('[aria-pressed="true"]');
+  const current = root?.querySelector<HTMLElement>('[aria-pressed="true"]:not(:disabled)');
   (current ?? root)?.focus();
 }
 
@@ -682,7 +695,10 @@ export function SlideToolbar({
   slideBg = null,
   onSlideBgChange,
   hasSlide = true,
+  currentLayout = null,
+  onRelayout,
   image,
+  undoRedo,
 }: {
   state: EditorState | null;
   /// キャンバスを押した・Escape を押した合図（増えたら開いているポップオーバーを閉じる）。
@@ -700,6 +716,10 @@ export function SlideToolbar({
   onSlideBgChange: (color: string | null) => void;
   /// 編集中のスライドがある（0 枚のデッキでは挿入・背景を押せなくする）。
   hasSlide?: boolean;
+  /// 編集中のスライドのレイアウト（レイアウトの一覧で印を付ける。どれとも言えなければ null）。
+  currentLayout?: string | null;
+  /// レイアウトを選んだ（組み直しを頼んだ直後に呼ぶ）。
+  onRelayout?: (layout: string) => void;
   /// 画像の挿入（ドライブから選ぶ・コンピュータから上げる）。無ければメニューに出さない。
   image?: {
     fromDrive: () => void;
@@ -708,8 +728,13 @@ export function SlideToolbar({
     /// 引数は差し替える画像（選んでいる画像）の参照。
     replaceFromDrive: (target: string) => void;
     replaceFromComputer: (target: string) => void;
+    /// 選んでいる空の画像の枠に入れる。
+    fillFromDrive: () => void;
+    fillFromComputer: () => void;
     busy: boolean;
   };
+  /// 元に戻す・やり直す（エディタとデッキの操作をまとめた履歴）。無ければエディタの履歴だけを使う。
+  undoRedo?: { canUndo: boolean; canRedo: boolean; undo: () => void; redo: () => void };
 }) {
   const sel = state?.selection ?? null;
   const c = () => controller.current;
@@ -793,8 +818,22 @@ export function SlideToolbar({
             style={{ maskImage: stripMask, WebkitMaskImage: stripMask }}
             data-testid="slide-toolbar-format"
           >
-            <ToolButton label="元に戻す" shortcut="⌘Z" icon={Undo2} disabled={!state?.canUndo} onClick={() => c()?.command("undo")} testId="slide-undo" />
-            <ToolButton label="やり直す" shortcut="⇧⌘Z" icon={Redo2} disabled={!state?.canRedo} onClick={() => c()?.command("redo")} testId="slide-redo" />
+            <ToolButton
+              label="元に戻す"
+              shortcut="⌘Z"
+              icon={Undo2}
+              disabled={!(undoRedo ? undoRedo.canUndo : state?.canUndo)}
+              onClick={() => (undoRedo ? undoRedo.undo() : c()?.command("undo"))}
+              testId="slide-undo"
+            />
+            <ToolButton
+              label="やり直す"
+              shortcut="⇧⌘Z"
+              icon={Redo2}
+              disabled={!(undoRedo ? undoRedo.canRedo : state?.canRedo)}
+              onClick={() => (undoRedo ? undoRedo.redo() : c()?.command("redo"))}
+              testId="slide-redo"
+            />
             <Divider />
 
             <DropdownMenu>
@@ -870,6 +909,18 @@ export function SlideToolbar({
                 ) : null}
                 <ImageAltControl image={pickedImage} controller={controller} compact={tight} />
               </>
+            ) : sel?.slot ? (
+              image ? (
+                <ImageReplaceControl
+                  label="画像を入れる"
+                  hint="画像を入れる"
+                  testId="slide-image-slot"
+                  fromDrive={image.fillFromDrive}
+                  fromComputer={image.fillFromComputer}
+                  busy={image.busy}
+                  compact={tight}
+                />
+              ) : null
             ) : (
               <>
                 <DropdownMenu>
@@ -1054,7 +1105,8 @@ export function SlideToolbar({
             </PopoverTrigger>
             <PopoverContent
               align="end"
-              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
+              collisionPadding={12}
+              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)] lg:w-[min(46rem,var(--radix-popover-content-available-width))]"
               onCloseAutoFocus={keepCanvasFocus}
               aria-labelledby="slide-relayout-title"
             >
@@ -1064,8 +1116,10 @@ export function SlideToolbar({
               <LayoutGallery
                 theme={theme}
                 testId="slide-relayout"
+                current={currentLayout}
                 onPick={(l) => {
                   c()?.relayout(l.id);
+                  onRelayout?.(l.id);
                   setLayoutOpen(false);
                 }}
               />

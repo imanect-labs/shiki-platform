@@ -183,11 +183,16 @@ test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ�
   await page.keyboard.press("ControlOrMeta+V");
   await expect(thumbs(page)).toHaveCount(2);
   await expect(target.locator("h1").first()).toContainText("（写す元）");
+  // 貼り付けたスライドへのフォーカスは描画を待って移る。移り終えてから次のキーを向け直す（先に向けると、
+  // 後から届いたフォーカスがキーを貼り付けた側へ持っていく）。
+  await expect(thumbs(page).nth(1)).toBeFocused();
 
   // 最後の 1 枚まで切り取っても、そのまま ⌘V で戻せる。
   await thumbs(page).nth(0).focus();
   await page.keyboard.press("ControlOrMeta+X");
   await expect(thumbs(page)).toHaveCount(1);
+  // 切り取ると隣のスライドへフォーカスが移り、続く ⌘X はそのスライドに掛かる。
+  await expect(thumbs(page).nth(0)).toBeFocused();
   await page.keyboard.press("ControlOrMeta+X");
   await expect(thumbs(page)).toHaveCount(0);
   await expect(page.getByTestId("slide-filmstrip").getByRole("listbox")).toBeFocused();
@@ -557,6 +562,35 @@ test("図の値: 棒の長さを変えて保存され、数値の比に戻せる
   await expect(value).toHaveText("100社");
   await expect(canvas.locator(".chart-bar").first()).toHaveClass(/\bh-100\b/);
 
+  // 長さは 1% 刻みで値の比どおりに描く（72 は 70 に丸めない）。高さも最大の棒の 72% になる。
+  await expect(async () => {
+    await value.dblclick();
+    await expect(value).toHaveAttribute("contenteditable", "true", { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("72社");
+  await canvas.locator("h2").first().click();
+  const firstBar = canvas.locator(".chart-bar").first();
+  await expect(firstBar).toHaveClass(/\bh-72\b/);
+  const heights = async () =>
+    Promise.all([firstBar, canvas.locator(".chart-bar").nth(2)].map(async (b) => (await b.boundingBox())?.height ?? 0));
+  await expect.poll(async () => {
+    const [h72, h100] = await heights();
+    return Math.round((h72 / h100) * 100);
+  }).toBe(72);
+  // 図の操作のボタンは 5 の倍数へ送る（72 → 75 → 70）。1 ずつでは押しても見た目が変わらない。
+  await expect(async () => {
+    await firstBar.click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await expect(page.getByTestId("slide-figure-bar-value")).toHaveText("72%");
+  await page.getByTestId("slide-figure-bar-up").click();
+  await expect(firstBar).toHaveClass(/\bh-75\b/);
+  await page.getByTestId("slide-figure-bar-down").click();
+  await expect(firstBar).toHaveClass(/\bh-70\b/);
+  await page.keyboard.press("Escape");
+
   // 工程表: 8 列目から 5 列の帯を 1 列後ろへ → 12 列に収まるよう期間が詰まる。
   await page.getByTestId("slide-add-layout").click();
   await page.getByTestId("slide-layout-gantt").click();
@@ -615,8 +649,8 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await values.nth(3).fill("20%");
   await labels.nth(3).fill("福岡");
   await strong.nth(3).click();
-  // 反映前に、値の比で決まる棒の長さを表の中に描く（80 が最大 = 100%、20 は 25%）。
-  await expect(sheet.getByTestId("slide-chart-data-bar").nth(3)).toHaveAttribute("style", /width: 25%/);
+  // 反映前に、値で決まる棒の長さを表の中に描く（値がすべて % で最大の 80 が 50 以上なので、100% を全長にして 20% は 20%）。
+  await expect(sheet.getByTestId("slide-chart-data-bar").nth(3)).toHaveAttribute("style", /width: 20%/);
   // 単位が揃わない間は、棒の長さを変えないと伝える。
   await values.nth(1).fill("48件");
   await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
@@ -629,12 +663,12 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await sheet.getByTestId("slide-chart-data-apply").click();
   await expect(sheet).toBeHidden();
 
-  // スライドの部品が表どおりの順に組み直り、棒は値の比（80・48・20・40 → 100・60・25・50）になる。
+  // スライドの部品が表どおりの順に組み直り、棒は % の値のまま（80・48・20・40 → w-80・w-48・w-20・w-40）になる。
   await expect(canvas.locator(".hbar-label")).toHaveText(["東京", "項目B", "福岡", "項目C"]);
   await expect(canvas.locator(".hbar-value").nth(2)).toHaveText("20%");
   await expect(canvas.locator(".hbar-value").nth(2).locator(".unit")).toHaveText("%");
-  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-25\b/);
-  await expect(canvas.locator(".hbar-fill").nth(3)).toHaveClass(/\bw-50\b/);
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-20\b/);
+  await expect(canvas.locator(".hbar-fill").nth(3)).toHaveClass(/\bw-40\b/);
   await expect(canvas.locator(".hbar").nth(2)).not.toHaveClass(/\bdim\b/);
   await expect(
     page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).getByText("福岡"),
@@ -643,7 +677,614 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   // 取り消し 1 回で、組み直す前の 3 行に戻る。
   await page.getByTestId("slide-undo").click();
   await expect(canvas.locator(".hbar-label")).toHaveText(["項目A", "項目B", "項目C"]);
-  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-35\b/);
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-28\b/);
+});
+
+test("グラフの値の読み方: .5 は 0.5、全角の数字・小数点も読み、全角のマイナスは負の値として棒を変えない（表の見本と反映後が一致する）", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-hbars").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  await expect(canvas.locator(".hbar")).toHaveCount(3, { timeout: 10_000 });
+  const sheet = page.getByTestId("slide-chart-data");
+  const values = sheet.getByTestId("slide-chart-data-value");
+  const previews = sheet.getByTestId("slide-chart-data-bar");
+  const openSheet = async (part: string) => {
+    await expect(async () => {
+      await canvas.locator(part).first().click();
+      await expect(figure).toBeEnabled({ timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
+    await figure.click();
+    await page.getByTestId("slide-figure-data").click();
+    await expect(sheet).toBeVisible();
+  };
+
+  // 横棒: `.5`・全角の `．２５`・`0.25` は 0.5 : 0.25 : 0.25 として、表の見本も反映後の棒も 100 : 50 : 50。
+  // 値の文字は書いたとおりに残す。
+  await openSheet(".hbar-fill");
+  for (const [i, v] of [".5%", "．２５％", "0.25%"].entries()) await values.nth(i).fill(v);
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  for (const [i, w] of [100, 50, 50].entries()) await expect(previews.nth(i)).toHaveAttribute("style", new RegExp(`width: ${w}%`));
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  for (const [i, w] of [100, 50, 50].entries()) await expect(canvas.locator(".hbar-fill").nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+  await expect(canvas.locator(".hbar-value")).toHaveText([".5%", "．２５％", "0.25%"]);
+
+  // 縦棒に組み替えても同じ比のまま。全角のマイナス（－）は半角の - と同じく負の値として扱い、棒の長さは
+  // 決め直さない（表の見本も出さず、反映後の棒も今のまま）。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-chart").click();
+  const bars = canvas.locator(".chart-bar");
+  await expect(bars).toHaveCount(3, { timeout: 10_000 });
+  for (const [i, h] of [100, 50, 50].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+  await openSheet(".chart-bar");
+  for (const [i, v] of ["－２０万円", "－１０万円", "5万円"].entries()) await values.nth(i).fill(v);
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
+  await expect(previews).toHaveCount(0);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expect(canvas.locator(".chart-value")).toHaveText(["－２０万円", "－１０万円", "5万円"]);
+  for (const [i, h] of [100, 50, 50].entries()) await expect(bars.nth(i)).toHaveClass(new RegExp(`\\bh-${h}\\b`));
+});
+
+test("折れ線グラフ: 点を線で結び、表で値を直すと点の高さが比に合い、縦棒に組み替えても値が残る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-line-chart").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const dots = canvas.locator(".line-dot");
+  await expect(dots).toHaveCount(5, { timeout: 10_000 });
+  await expect(page.getByTestId("slide-relayout")).toBeEnabled();
+
+  // 各点から引いた線分の終わりが、次の点の中心に届く（最後の点からは引かない）。値の文字は、隣の点へ
+  // 向かう線分の、文字の端での高さより上にある（谷の点でも線が文字に掛からない）。
+  const geometry = () =>
+    dots.evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        const center = { x: r.left + r.width / 2, y: r.top };
+        const seg = getComputedStyle(el, "::before");
+        const v = el.parentElement!.querySelector(".line-value")!.getBoundingClientRect();
+        const value = { left: v.left, right: v.right, bottom: v.bottom };
+        if (seg.content === "none") return { center, end: null, value };
+        const [a, b] = (/matrix\(([^)]+)\)/.exec(seg.transform)?.[1] ?? "1,0").split(",").map(Number);
+        // 線分は点の縁（半径 9px）から次の点の縁まで。キャンバスは縮めて描くので、その比を掛ける。
+        const k = el.closest("section")!.getBoundingClientRect().height / 720;
+        const len = (parseFloat(seg.width) + 18) * k;
+        return { center, end: { x: center.x + a * len, y: center.y + b * len }, value };
+      }),
+    );
+  type Point = { x: number; y: number };
+  // 2 点を結ぶ線の、x での高さ（x は 2 点の間に収める）。
+  const lineY = (p: Point, q: Point, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - p.x) / (q.x - p.x)));
+    return p.y + (q.y - p.y) * t;
+  };
+  const expectDrawn = async () =>
+    expect(async () => {
+      const g = await geometry();
+      for (let i = 0; i < g.length; i++) {
+        const { center, end, value } = g[i];
+        if (i < g.length - 1) {
+          const next = g[i + 1].center;
+          expect(Math.abs(end!.x - next.x)).toBeLessThan(2);
+          expect(Math.abs(end!.y - next.y)).toBeLessThan(2);
+          expect(value.bottom).toBeLessThan(lineY(center, next, value.right));
+        } else expect(end).toBeNull();
+        if (i > 0) expect(value.bottom).toBeLessThan(lineY(g[i - 1].center, center, value.left));
+        expect(value.bottom).toBeLessThan(center.y - 8);
+      }
+    }).toPass({ timeout: 10_000 });
+  await expectDrawn();
+  // 値が大きい点ほど上にある（2021年 120万人 → 2025年 470万人）。
+  const first = await geometry();
+  expect(first[0].center.y).toBeGreaterThan(first[4].center.y);
+
+  // 値の文字を選んでも図の操作が開き、表で値を直すと点の高さが値の比（470 が最大）に合う。
+  await expect(async () => {
+    await canvas.locator(".line-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  const sheet = page.getByTestId("slide-chart-data");
+  await expect(sheet.getByRole("columnheader", { name: "高さ" })).toBeVisible();
+  const values = sheet.getByTestId("slide-chart-data-value");
+  await expect(values).toHaveCount(5);
+  await expect(values.nth(4)).toHaveValue("470万人");
+  await values.nth(0).fill("47万人");
+  // 真ん中を谷にする（180 → 47 → 330 の間で、点から上る線が両側にある）。
+  await values.nth(2).fill("47万人");
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expect(dots.nth(0)).toHaveClass(/\bh-10\b/);
+  await expect(dots.nth(2)).toHaveClass(/\bh-10\b/);
+  await expect(canvas.locator(".line-value").nth(0)).toHaveText("47万人");
+  await expectDrawn();
+
+  // 縦棒に組み替えると、項目・値・長さ・強調の印がそのまま棒になる。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-chart").click();
+  await expect(canvas.locator(".chart-bar")).toHaveCount(5, { timeout: 10_000 });
+  await expect(canvas.locator(".chart-bar").nth(0)).toHaveClass(/\bh-10\b/);
+  await expect(canvas.locator(".chart-bar").nth(2)).toHaveClass(/\bh-10\b/);
+  await expect(canvas.locator(".chart-value").nth(0)).toHaveText("47万人");
+  await expect(canvas.locator(".chart-col").nth(4)).not.toHaveClass(/\bdim\b/);
+  await expect(canvas.locator(".chart-col").nth(0)).toHaveClass(/\bdim\b/);
+
+  // 折れ線に戻し、全点を 0 にすると、表の見本も反映後の点もどれも最も低い高さになり、線は水平になる
+  // （高さを今のままにして、文字だけを 0 に書き換えない）。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-line-chart").click();
+  await expect(dots).toHaveCount(5, { timeout: 10_000 });
+  await expect(async () => {
+    await canvas.locator(".line-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (let i = 0; i < 5; i++) await values.nth(i).fill("0万人");
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  const previews = sheet.getByTestId("slide-chart-data-bar");
+  await expect(previews).toHaveCount(5);
+  for (let i = 0; i < 5; i++) await expect(previews.nth(i)).toHaveAttribute("style", /width: 1%/);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  for (let i = 0; i < 5; i++) await expect(dots.nth(i)).toHaveClass(/\bh-1\b/);
+  await expect(canvas.locator(".line-value").nth(4)).toHaveText("0万人");
+  await expect(async () => {
+    const ys = (await geometry()).map((g) => g.center.y);
+    for (const y of ys) expect(Math.abs(y - ys[0])).toBeLessThan(1);
+  }).toPass({ timeout: 10_000 });
+});
+
+test("構成比: 片は値の割合で輪を分け、表で値を直すと割合と始まりが組み直り、横棒に組み替えても値が残る", async ({ page }) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-donut").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const slices = canvas.locator(".donut-slice");
+  await expect(slices).toHaveCount(4, { timeout: 10_000 });
+
+  // 各片の割合（--p）と始まり（--at）。片はどれも同じ正方形の輪で、凡例より左に重なる。
+  const read = () =>
+    slices.evaluateAll((els) =>
+      els.map((el) => {
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        const label = el.parentElement!.querySelector(".donut-label")!.getBoundingClientRect();
+        return {
+          p: Number(cs.getPropertyValue("--p")),
+          at: Number(cs.getPropertyValue("--at")),
+          box: { left: r.left, top: r.top, w: r.width, h: r.height },
+          labelLeft: label.left,
+        };
+      }),
+    );
+  const expectRing = async (p: number[], at: number[]) =>
+    expect(async () => {
+      const g = await read();
+      expect(g.map((s) => s.p)).toEqual(p);
+      expect(g.map((s) => s.at)).toEqual(at);
+      for (const s of g) {
+        expect(Math.abs(s.box.w - s.box.h)).toBeLessThan(1);
+        expect(Math.abs(s.box.left - g[0].box.left)).toBeLessThan(1);
+        expect(Math.abs(s.box.top - g[0].box.top)).toBeLessThan(1);
+        expect(s.box.left + s.box.w).toBeLessThan(s.labelLeft);
+      }
+    }).toPass({ timeout: 10_000 });
+  await expectRing([42, 27, 18, 13], [0, 42, 69, 87]);
+
+  // 片は 1 つだけ増減しない（合計が 100 に決まっている）ので、図の操作に長さの増減は出さない。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await expect(page.getByTestId("slide-figure-bar")).toHaveCount(0);
+  await expect(page.getByTestId("slide-figure-fit")).toHaveText("割合を数値に合わせる");
+  await page.getByTestId("slide-figure-data").click();
+  const sheet = page.getByTestId("slide-chart-data");
+  await expect(sheet.getByRole("columnheader", { name: "割合" })).toBeVisible();
+  const values = sheet.getByTestId("slide-chart-data-value");
+  await expect(values).toHaveCount(4);
+  await expect(sheet.getByTestId("slide-chart-data-total")).toHaveCount(0);
+
+  // % の合計が 100 でなければ知らせる（片は値の比で描く）。100 に揃えると消える。
+  await values.nth(0).fill("60%");
+  await expect(sheet.getByTestId("slide-chart-data-total")).toHaveText("値の合計が 118% です。割合は値の比で描きます");
+  await values.nth(0).fill("50%");
+  await values.nth(1).fill("25%");
+  await values.nth(2).fill("15%");
+  await values.nth(3).fill("10%");
+  await expect(sheet.getByTestId("slide-chart-data-total")).toHaveCount(0);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expectRing([50, 25, 15, 10], [0, 50, 75, 90]);
+  await expect(slices.nth(0)).not.toHaveClass(/\bat-/);
+  await expect(canvas.locator(".donut-value").nth(0)).toHaveText("50%");
+
+  // 横棒に組み替えると、棒の長さは値で決め直し（値がすべて % で最大が 50% 以上なので % の値のまま）、値・項目名・強調の印は残る。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-hbars").click();
+  const fills = canvas.locator(".hbar-fill");
+  await expect(fills).toHaveCount(4, { timeout: 10_000 });
+  for (const [i, w] of [50, 25, 15, 10].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+  await expect(canvas.locator(".hbar-value").nth(1)).toHaveText("25%");
+  await expect(canvas.locator(".hbar").nth(0)).not.toHaveClass(/\bdim\b/);
+  await expect(canvas.locator(".hbar").nth(1)).toHaveClass(/\bdim\b/);
+
+  // 構成比に戻すと、割合と始まりを値から決め直す。
+  await page.getByTestId("slide-relayout").click();
+  await page.getByTestId("slide-relayout-donut").click();
+  await expect(slices).toHaveCount(4, { timeout: 10_000 });
+  await expectRing([50, 25, 15, 10], [0, 50, 75, 90]);
+
+  // 小さい値は少なくとも 1% にし、丸めても値の大小と片の大小は入れ替わらない。0 の行は片を持たない。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (const [i, v] of ["97.5%", "1.6%", "0.9%", "0%"].entries()) await values.nth(i).fill(v);
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expectRing([97, 2, 1, 0], [0, 97, 99, 0]);
+  await expect(slices.nth(3)).not.toHaveClass(/\b(p|at)-\d/);
+
+  // `.5` は 0.5 と読む（% の合計は 1 なので知らせる）。全角のマイナスは負の値として割合を決め直さない。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (const [i, v] of [".5%", ".25%", ".125%", "－２０%"].entries()) await values.nth(i).fill(v);
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
+  await values.nth(3).fill(".125%");
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  await expect(sheet.getByTestId("slide-chart-data-total")).toHaveText("値の合計が 1% です。割合は値の比で描きます");
+  await sheet.getByTestId("slide-chart-data-apply").click();
+  await expect(sheet).toBeHidden();
+  await expectRing([50, 25, 13, 12], [0, 50, 75, 88]);
+
+  // 値をすべて 0 にすると割合を決められないので、理由を示して反映させない（文字だけを 0 にしない）。
+  await expect(async () => {
+    await canvas.locator(".donut-value").nth(1).click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-data").click();
+  for (let i = 0; i < 4; i++) await values.nth(i).fill("0%");
+  await expect(sheet.getByTestId("slide-chart-data-zero")).toBeVisible();
+  await expect(sheet.getByTestId("slide-chart-data-unfit")).toHaveCount(0);
+  await expect(sheet.getByTestId("slide-chart-data-apply")).toBeDisabled();
+  // ⌘/Ctrl+Enter の反映も止める。
+  await values.nth(3).press("Control+Enter");
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(canvas.locator(".donut-value").nth(0)).toHaveText(".5%");
+  await expectRing([50, 25, 13, 12], [0, 50, 75, 88]);
+});
+
+test("タイムライン: 節目の点を線で結び、予定へは破線で向かい、図の操作で節目を済み・いま・予定に切り替えられる", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const figure = page.getByTestId("slide-figure");
+  await page.getByTestId("slide-add-layout").click();
+  await page.getByTestId("slide-layout-timeline").click();
+  await expect(page.getByTestId("slide-layout-gallery")).toBeHidden();
+  const milestones = canvas.locator(".milestone");
+  await expect(milestones).toHaveCount(5, { timeout: 10_000 });
+
+  // 各節目の点（::after）と、次の点へ向かう線分（::before）。線分は両端の点の縁（いまの節目は外側の淡い輪の縁）
+  // から 7px 離して引き、最後の節目からは引かない。キャンバスは縮めて描くので、その比を掛ける。
+  const geometry = () =>
+    milestones.evaluateAll((els) =>
+      els.map((el) => {
+        const k = el.closest("section")!.getBoundingClientRect().height / 720;
+        const r = el.getBoundingClientRect();
+        const dot = getComputedStyle(el, "::after");
+        const seg = getComputedStyle(el, "::before");
+        const date = el.querySelector(".milestone-date")!.getBoundingClientRect();
+        const title = el.querySelector("h3")!.getBoundingClientRect();
+        const left = r.left + parseFloat(seg.marginLeft) * k;
+        return {
+          center: r.left + r.width / 2,
+          dot: parseFloat(dot.width) * k,
+          seg: seg.content === "none" ? null : { left, right: left + parseFloat(seg.width) * k },
+          dashed: seg.backgroundImage.includes("repeating-linear-gradient"),
+          hollow: dot.backgroundColor === "rgba(0, 0, 0, 0)",
+          between: { dateBottom: date.bottom, titleTop: title.top },
+          k,
+        };
+      }),
+    );
+  const expectDrawn = async (plans: boolean[], now: number) =>
+    expect(async () => {
+      const g = await geometry();
+      for (let i = 0; i < g.length; i++) {
+        const m = g[i];
+        // 時期は線より上、見出しは線より下（点と線は 2 つの間の段に描く）。
+        expect(m.between.dateBottom).toBeLessThan(m.between.titleTop);
+        expect(m.hollow).toBe(plans[i]);
+        expect(m.dot / m.k).toBeCloseTo(i === now ? 26 : 18, 1);
+        if (i === g.length - 1) {
+          expect(m.seg).toBeNull();
+          continue;
+        }
+        const next = g[i + 1];
+        // 点の中心から外側の縁まで（いまの節目は直径 26px ＋ 輪 6px、ほかは直径 18px）。
+        const reach = (j: number) => (j === now ? 13 + 6 : 9);
+        const gapStart = m.seg!.left - m.center;
+        const gapEnd = next.center - m.seg!.right;
+        expect(Math.abs(gapStart - (reach(i) + 7) * m.k)).toBeLessThan(1);
+        expect(Math.abs(gapEnd - (reach(i + 1) + 7) * m.k)).toBeLessThan(1);
+        // 予定の節目へ向かう線分だけ破線にする。
+        expect(m.dashed).toBe(plans[i + 1]);
+      }
+    }).toPass({ timeout: 10_000 });
+  // 見本は 済み・済み・いま・予定・予定。
+  await expectDrawn([false, false, false, true, true], 2);
+
+  // 節目の見出しを選ぶと図の操作に節目の印が出て、いまの印が付いている。予定の節目を「いま」に、
+  // いまの節目を「済み」にすると、点と線が描き直る。
+  const choose = async (index: number, from: string, to: string) => {
+    await expect(async () => {
+      await milestones.nth(index).locator("h3").click();
+      await expect(figure).toBeEnabled({ timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
+    await figure.click();
+    const choice = page.getByTestId("slide-figure-milestone");
+    await expect(choice.getByRole("radio", { checked: true })).toHaveText(from);
+    await choice.getByRole("radio", { name: to }).click();
+    await expect(choice.getByRole("radio", { checked: true })).toHaveText(to);
+    await page.keyboard.press("Escape");
+  };
+  await choose(3, "予定", "いま");
+  await expect(milestones.nth(3)).not.toHaveClass(/\bplan\b/);
+  await choose(2, "いま", "済み");
+  await expect(milestones.nth(2)).toHaveClass(/\bdim\b/);
+  await expectDrawn([false, false, false, false, true], 3);
+  // いまの節目を予定に戻すと、点が白抜きになり、そこへ向かう線分が破線に戻る。
+  await choose(3, "いま", "予定");
+  await expect(milestones.nth(3)).toHaveClass(/\bplan\b/);
+  await expectDrawn([false, false, false, true, true], -1);
+  // 矢印キーでも隣の印へ移れる（ラジオの群と同じ動き）。
+  await expect(async () => {
+    await milestones.nth(4).locator("h3").click();
+    await expect(figure).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await figure.click();
+  await page.getByTestId("slide-figure-milestone-plan").focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByTestId("slide-figure-milestone-now")).toBeFocused();
+  await expect(page.getByTestId("slide-figure-milestone-now")).toHaveAttribute("aria-checked", "true");
+  await expect(milestones.nth(4)).not.toHaveClass(/\bplan\b/);
+  await page.keyboard.press("Escape");
+  // 節目の外（見出し）を選ぶと、図の操作は押せない。
+  await canvas.locator("h2").click();
+  await expect(figure).toBeDisabled();
+});
+
+test("スライドの追加・並べ替え・削除・テーマは ⌘Z で戻り ⇧⌘Z でやり直せ、キャンバスの文字の編集と新しい順に戻る", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const ids = () => thumbs(page).evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.slideId));
+  const undo = page.getByTestId("slide-undo");
+  const redo = page.getByTestId("slide-redo");
+  await thumbs(page).nth(0).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(2);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(3);
+  const [title, first, second] = await ids();
+
+  // ⌘↑ は選択を動かさずにスライドを動かす（続く Delete が別のスライドに掛からない）。
+  await page.keyboard.press("ControlOrMeta+ArrowUp");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await expect(thumbs(page).nth(1)).toBeFocused();
+  await page.keyboard.press("Delete");
+  await expect.poll(ids).toEqual([title, first]);
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-dark").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+
+  const pressedTheme = async () => {
+    await page.getByTestId("slide-theme").click();
+    const pressed = await page
+      .getByTestId("slide-theme-picker")
+      .locator('[aria-pressed="true"]')
+      .getAttribute("data-testid");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+    return pressed;
+  };
+  // 新しい順に 1 つずつ戻る: テーマ → 削除（消した位置へ戻り、選ばれる）→ 並べ替え。
+  await expect(undo).toBeEnabled();
+  await page.keyboard.press("ControlOrMeta+z");
+  expect(await pressedTheme()).toBe("slide-theme-plain");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(ids).toEqual([title, first, second]);
+  // やり直しも同じ順で進む（ツールバーのボタンからも）。
+  await expect(redo).toBeEnabled();
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await redo.click();
+  await expect.poll(ids).toEqual([title, first]);
+  await undo.click();
+  await expect.poll(ids).toEqual([title, second, first]);
+
+  // キャンバスで文字を書いてから表紙を動かす → キャンバスの ⌘Z は、先に移動を、次に文字を戻す。
+  await thumbs(page).nth(0).click();
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（改訂）");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(h1).toContainText("（改訂）");
+  await thumbs(page).nth(0).focus();
+  await page.keyboard.press("ControlOrMeta+ArrowDown");
+  await expect.poll(ids).toEqual([second, title, first]);
+  await h1.click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(ids).toEqual([title, second, first]);
+  await expect(h1).toContainText("（改訂）");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(h1).not.toContainText("（改訂）");
+  await expect.poll(ids).toEqual([title, second, first]);
+
+  // 書いている途中にツールバーの「元に戻す」を押すと、確定させてからその文字を戻す（前のデッキの
+  // 操作を先に戻さない）。
+  await h1.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（途中）");
+  await expect(h1).toContainText("（途中）");
+  await undo.click();
+  await expect(h1).not.toContainText("（途中）");
+  await expect.poll(ids).toEqual([title, second, first]);
+});
+
+test("書いている途中にテーマを変えても ⌘Z は先にテーマを戻し、文字を戻した直後に続けてスライドの追加を戻しても本文は戻した後のまま", async ({
+  page,
+}) => {
+  const canvas = await newDeck(page);
+  const pressedTheme = async () => {
+    await page.getByTestId("slide-theme").click();
+    const pressed = await page
+      .getByTestId("slide-theme-picker")
+      .locator('[aria-pressed="true"]')
+      .getAttribute("data-testid");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+    return pressed;
+  };
+
+  // 文字を書いている途中（確定前）にテーマを変える → ⌘Z はテーマ、次に文字の順で戻る。
+  const h1 = canvas.locator("h1").first();
+  await h1.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（途中）");
+  await expect(h1).toContainText("（途中）");
+  await page.getByTestId("slide-theme").click();
+  await page.getByTestId("slide-theme-dark").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("slide-theme-picker")).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+z");
+  expect(await pressedTheme()).toBe("slide-theme-plain");
+  await expect(h1).toContainText("（途中）");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(h1).not.toContainText("（途中）");
+
+  // 足したスライドに書いて確定・保存した後、キャンバスで ⌘Z を続けて押す（文字 → 追加の順に戻る）。
+  // 文字を戻した本文が保存される前に追加を戻しても、やり直すと文字は戻した後のまま。
+  await thumbs(page).nth(0).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(thumbs(page)).toHaveCount(2);
+  const heading = canvas.locator("h1, h2").first();
+  await heading.dblclick();
+  await page.keyboard.press("End");
+  await page.keyboard.type("（追記）");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).getByText("（追記）"),
+  ).toBeVisible({ timeout: 10_000 });
+  await heading.click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(thumbs(page)).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(thumbs(page)).toHaveCount(2);
+  await expect(thumbs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(heading).toBeVisible();
+  await expect(heading).not.toContainText("（追記）");
+  await expect(
+    page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).locator("h1, h2").first(),
+  ).not.toContainText("（追記）");
+});
+
+test("バーのデッキ名を押すとその場で名前を変えられ、Escape で取り消せる", async ({ page }) => {
+  await newDeck(page);
+  const title = page.getByTestId("slide-title");
+  const input = page.getByTestId("slide-title-input");
+  const before = await title.innerText();
+  // Escape は取り消し（名前は変わらず、ボタンへフォーカスが戻る）。
+  await title.click();
+  await expect(input).toBeFocused();
+  await input.fill("取り消す名前");
+  await page.keyboard.press("Escape");
+  await expect(title).toHaveText(before);
+  await expect(title).toBeFocused();
+  // Enter で確定し、開き直しても残る。
+  const name = uniqueName("e2e-スライド名");
+  await title.click();
+  await input.fill(name);
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveText(name);
+  await page.reload();
+  await expect(page.getByTestId("slide-title")).toHaveText(name, { timeout: 30_000 });
+
+  // 長い名前（拡張子込みで上限に近い）も付けられ、開いて何も変えずに外を押しても切り詰めない。
+  const long = uniqueName("e2e-長い名前").padEnd(220, "あ");
+  await title.click();
+  await input.fill(long);
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveText(long);
+  await title.click();
+  await expect(input).toHaveValue(long);
+  await page.getByTestId("slide-filmstrip").click({ position: { x: 4, y: 4 } });
+  await expect(title).toHaveText(long);
+  await page.reload();
+  await expect(page.getByTestId("slide-title")).toHaveText(long, { timeout: 30_000 });
+});
+
+test("アシスタントを開いて作業面が狭くなると、フィルムストリップは細くなりスライドを広く取る", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 860 });
+  await newDeck(page);
+  const strip = page.getByTestId("slide-filmstrip");
+  const width = async () => (await strip.boundingBox())?.width ?? 0;
+  expect(await width()).toBeGreaterThan(200);
+  await expect(page.getByTestId("slide-add")).toContainText("新しいスライド");
+  await expect(page.getByTestId("slide-thumb-number").first()).toBeHidden();
+  await page.getByTestId("slide-ask-ai").click();
+  // 細い形: 幅を詰め、番号はサムネイルの上に重ね、追加ボタンは記号だけ（名前は読み上げと吹き出しに残す）。
+  await expect.poll(width).toBeLessThan(130);
+  await expect(page.getByTestId("slide-thumb-number").first()).toBeVisible();
+  await expect(page.getByTestId("slide-add")).toHaveAccessibleName("新しいスライド");
+  expect((await page.getByTestId("slide-add").boundingBox())?.width ?? 999).toBeLessThan(70);
+  await page.getByTestId("slide-add").hover();
+  await expect(page.getByRole("tooltip")).toHaveText("新しいスライド");
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(2);
+});
+
+test("全画面に入れないときも、発表画面は作業面ではなく窓いっぱいに出る", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 860 });
+  await newDeck(page);
+  // 全画面を断るブラウザ（iPhone の Safari など）や、全画面を抜けて窓で発表を続けるときと同じ状態にする。
+  await page.evaluate(() => {
+    Element.prototype.requestFullscreen = () => Promise.reject(new Error("denied"));
+  });
+  await page.getByTestId("slide-present").click();
+  const box = await page.getByTestId("present-mode").boundingBox();
+  expect(box).toMatchObject({ x: 0, y: 0, width: 1100, height: 860 });
 });
 
 test("中身がスライドの外にはみ出すと警告し、収まると消える", async ({ page }) => {
@@ -740,6 +1381,63 @@ test("プレゼンモード: 送り・一覧・発表者ビュー・終了", asy
   await page.mouse.move(400, 400);
   await page.getByTestId("present-close").click();
   await expect(page.getByTestId("present-mode")).toBeHidden();
+});
+
+test("発表者ビューを別ウィンドウに出すと発表画面からは消え、そのウィンドウのキーやボタンでも送れ、終了で閉じる", async ({
+  page,
+}) => {
+  await newDeck(page);
+  await page.getByTestId("slide-add").click();
+  await page.getByTestId("slide-add").click();
+  await expect(thumbs(page)).toHaveCount(3);
+  await page.getByTestId("slide-present").click();
+  const counter = page.getByTestId("present-counter");
+  await page.keyboard.press("Home");
+  await expect(counter).toHaveText("1 / 3");
+  await page.keyboard.press("p");
+  await expect(page.getByTestId("present-presenter-view")).toBeVisible();
+
+  const [popup] = await Promise.all([
+    page.context().waitForEvent("page"),
+    page.getByTestId("present-presenter-popout").click(),
+  ]);
+  const panel = popup.getByTestId("present-presenter-window");
+  await expect(panel).toBeVisible();
+  // 映している画面には手元のメモを出さない（スライドだけになる）。
+  await expect(page.getByTestId("present-presenter-view")).toBeHidden();
+  await expect(popup.getByTestId("present-presenter-counter")).toHaveText("1 / 3");
+  // 映しているスライドと次のスライドが描かれる。
+  await expect(panel.getByTestId("slide-frame")).toHaveCount(2);
+
+  // 別ウィンドウのキー・ボタンで送ると、発表画面も同じ位置になる。
+  await popup.keyboard.press("ArrowRight");
+  await expect(counter).toHaveText("2 / 3");
+  await expect(popup.getByTestId("present-presenter-counter")).toHaveText("2 / 3");
+  await popup.getByTestId("present-presenter-next").click();
+  await expect(counter).toHaveText("3 / 3");
+  await expect(popup.getByTestId("present-presenter-next")).toHaveAttribute("aria-disabled", "true");
+  // キーボードでボタンへ移って Enter を押すと、送りではなくそのボタンが押される（前へ）。
+  await popup.keyboard.press("Shift+Tab");
+  await expect(popup.getByTestId("present-presenter-prev")).toBeFocused();
+  await popup.keyboard.press("Enter");
+  await expect(counter).toHaveText("2 / 3");
+
+  // 手元のウィンドウを閉じても発表は続き、発表画面にメモは出し直さない。
+  await popup.close();
+  await expect(page.getByTestId("present-mode")).toBeVisible();
+  await expect(page.getByTestId("present-presenter-view")).toBeHidden();
+
+  // 開き直して発表を終えると、ウィンドウも閉じる。
+  await page.keyboard.press("p");
+  const [again] = await Promise.all([
+    page.context().waitForEvent("page"),
+    page.getByTestId("present-presenter-popout").click(),
+  ]);
+  await expect(again.getByTestId("present-presenter-window")).toBeVisible();
+  await page.mouse.move(400, 400);
+  await page.getByTestId("present-close").click();
+  await expect(page.getByTestId("present-mode")).toBeHidden();
+  await expect.poll(() => again.isClosed()).toBe(true);
 });
 
 test("発表でスキップしたスライドは一覧で薄く示し、プレゼンでは飛ばす", async ({ page }) => {

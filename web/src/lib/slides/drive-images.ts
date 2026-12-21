@@ -50,7 +50,10 @@ const listeners = new Set<() => void>();
 let generation = storageScopeGeneration();
 let version = 0;
 let active = 0;
+/// 読み込み待ち。描画面・書き出しの画像（high）を、ピッカーのサムネイル（low）より先に読む
+/// （ピッカーで多くの画像を見た後でも、スライドに入れた画像を待たせない）。
 const queue: string[] = [];
+const lowQueue: string[] = [];
 
 const keyOf = (id: string, variant: ImageVariant) => `${id}:${variant}`;
 
@@ -66,6 +69,7 @@ function checkScope() {
   generation = g;
   cache.clear();
   queue.length = 0;
+  lowQueue.length = 0;
   notify();
 }
 if (typeof window !== "undefined") subscribeStorageScope(checkScope);
@@ -82,8 +86,13 @@ function evict() {
 }
 
 function pump() {
-  while (active < CONCURRENCY && queue.length > 0) {
-    const key = queue.shift() as string;
+  while (active < CONCURRENCY && queue.length + lowQueue.length > 0) {
+    const key = (queue.shift() ?? lowQueue.shift()) as string;
+    // 待っている間に誰も使わなくなった（ピッカーのタイルが画面から外れた・閉じた）なら読まない。
+    if (!retained.get(key)) {
+      if (cache.get(key)?.state === "loading") cache.delete(key);
+      continue;
+    }
     const [id, variant] = key.split(":") as [string, ImageVariant];
     const startedAt = generation;
     active += 1;
@@ -107,13 +116,13 @@ function pump() {
 }
 
 /// 画像を読み始める（読み込み済み・読み込み中なら何もしない。失敗は時間を置いて読み直す）。
-function request(id: string, variant: ImageVariant) {
+function request(id: string, variant: ImageVariant, priority: "high" | "low" = "high") {
   checkScope();
   const key = keyOf(id, variant);
   const entry = cache.get(key);
   if (entry && (entry.state !== "error" || Date.now() - entry.at < RETRY_MS)) return;
   cache.set(key, { state: "loading" });
-  queue.push(key);
+  (priority === "high" ? queue : lowQueue).push(key);
   pump();
 }
 
@@ -279,4 +288,51 @@ export function useDriveImages(html: string, variant: ImageVariant = "full"): Dr
   }, [sig, variant]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return React.useMemo(() => (ids.length === 0 ? EMPTY : snapshot(ids, variant)), [sig, variant]);
+}
+
+/// 1 枚の画像の今の状態（ピッカーのサムネイル用）。
+export type DriveImageState = { state: "idle" | "loading" | "error" } | { state: "ok"; url: string };
+
+function imageState(id: string | null, variant: ImageVariant): DriveImageState {
+  if (!id || !isDriveImageId(id)) return { state: "idle" };
+  const own = cache.get(keyOf(id, variant));
+  if (own?.state === "ok") return own;
+  const full = variant === "thumb" ? cache.get(keyOf(id, "full")) : undefined;
+  if (full?.state === "ok") return full;
+  return { state: own?.state === "error" ? "error" : "loading" };
+}
+
+/// ピッカーで画面に入っているタイルの画像を読み、状態を返す。`id` が null（画面の外）の間は読まず、
+/// 使用も外す（待ち行列に残った分は読まれず、キャッシュは数の上限で捨てられる）。
+/// 読み込みはスライドの画像と同じキャッシュで、閲覧者本人の権限で行う。スライドの画像より後に読む。
+export function useDriveImage(id: string | null, variant: ImageVariant = "thumb"): DriveImageState {
+  const key = id && isDriveImageId(id) ? keyOf(id, variant) : null;
+  // この画像の状態が変わったときだけ描き直す（他の画像の読み込みでは描き直さない）。
+  const sig = React.useSyncExternalStore(
+    subscribe,
+    () => {
+      if (!key) return "idle";
+      const e = cache.get(key);
+      const full = variant === "thumb" && id ? cache.get(keyOf(id, "full"))?.state : undefined;
+      return `${e?.state ?? "none"}${e?.state === "error" ? `@${e.at}` : ""}/${full ?? ""}`;
+    },
+    () => "idle",
+  );
+  React.useEffect(() => {
+    if (!key || !id) return;
+    retain([key]);
+    return () => release([key]);
+  }, [key, id]);
+  // 無い（初回・ログインし直してキャッシュが空になった）ときは読み始め、読めなかったら時間を置いて読み直す。
+  React.useEffect(() => {
+    if (!key || !id) return;
+    if (sig.startsWith("none")) {
+      request(id, variant, "low");
+      return;
+    }
+    if (!sig.startsWith("error")) return;
+    const t = window.setTimeout(() => request(id, variant, "low"), RETRY_MS + 100);
+    return () => window.clearTimeout(t);
+  }, [key, id, variant, sig]);
+  return imageState(id, variant);
 }

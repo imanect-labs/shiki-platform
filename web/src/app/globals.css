@@ -1007,6 +1007,41 @@
   .audio-bar-playing { animation: none; }
 }
 
+/* ---- 入場（ホームのモードの設定・候補）。わずかに下から浮かせて出す。
+   `hidden` を外して表示に戻したときにも再生される（display が none から戻ると CSS アニメは始め直す）。
+   ずらして出すときは --rise-delay、速さを変えるときは --rise-duration を渡す。終わったら transform を離す（backwards）ので、ホバーの浮きを妨げない。
+   reduced-motion は base の @media が止める。 */
+@property --rise-delay { syntax: "<time>"; inherits: false; initial-value: 0ms; }
+@property --rise-duration { syntax: "<time>"; inherits: false; initial-value: 260ms; }
+/* 遅らせ・速さは付けた要素だけに効かせる（継承させると、中の段まで同じだけ遅れて空いて見える）。 */
+.shiki-rise {
+  animation: shiki-rise var(--rise-duration) var(--ease-standard) var(--rise-delay) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* 一括の停止は持続を縮めるだけで遅らせは残る（その間は消えて見える）ので、入場そのものを止める。 */
+  .shiki-rise { animation: none; }
+}
+@keyframes shiki-rise {
+  from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---- ホームの入力欄のプレースホルダの入れ替え（モード・作るものの切替）。新しい文言をふわっと出す。
+   同じ動きを a / b の 2 つの名前で持ち、切り替えるたびに付け替えて始め直す（名前が変わると再生し直す）。
+   textarea の ::placeholder は色しか動かせないので色だけ、Markdown 入力欄の ::before は位置も動かす。 */
+.home-placeholder-a textarea::placeholder { animation: home-placeholder-a 280ms var(--ease-standard) backwards; }
+.home-placeholder-b textarea::placeholder { animation: home-placeholder-b 280ms var(--ease-standard) backwards; }
+.home-placeholder-a .composer-editor p.is-editor-empty:first-child::before {
+  animation: home-placeholder-rise-a 280ms var(--ease-standard) backwards;
+}
+.home-placeholder-b .composer-editor p.is-editor-empty:first-child::before {
+  animation: home-placeholder-rise-b 280ms var(--ease-standard) backwards;
+}
+@keyframes home-placeholder-a { from { color: transparent; } }
+@keyframes home-placeholder-b { from { color: transparent; } }
+@keyframes home-placeholder-rise-a { from { opacity: 0; transform: translate3d(0, 3px, 0); } }
+@keyframes home-placeholder-rise-b { from { opacity: 0; transform: translate3d(0, 3px, 0); } }
+
 /* ---- テキストの編集（CodeMirror・#827）。トークンの色は閲覧（shiki の github-light/dark）に揃える。 */
 /* フォーカスはカーソルと今の行で示す（アプリ共通の枠は本文全体を囲ってしまう）。 */
 .text-editor .cm-content:focus,

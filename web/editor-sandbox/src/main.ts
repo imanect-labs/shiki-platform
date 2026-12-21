@@ -19,6 +19,7 @@ import grapesjs, { type Component, type Editor } from "grapesjs";
 
 import {
   SLIDE_PURIFY_CONFIG,
+  escapeHtml,
   resolveTheme,
   safeBackground,
   slideChromeCss,
@@ -27,7 +28,8 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { INSERT_BLOCKS } from "../../src/lib/slides/layouts";
+import { colsChartFit, hbarFit, slideFit, statFit, tableCenter, tableNarrow } from "../../src/lib/slides/fit";
+import { IMAGE_SLOT_CLASS, INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import {
   type ChartData,
   type ChartRow,
@@ -40,7 +42,7 @@ import {
 import { relayout } from "../../src/lib/slides/relayout";
 import { acceptPort, type EditorState, type HostMessage, type SandboxMessage } from "./bridge";
 import { readTable, registerTableCells, runTableOp, watchTableKeys } from "./table";
-import { chartOfSelection, fitFigure, isFigureValue, readFigure, stepFigure } from "./figure";
+import { chartOfSelection, fitFigure, isFigureValue, readFigure, setMilestone, stepFigure } from "./figure";
 import { watchImageFiles } from "./image-files";
 import { watchPaste } from "./paste";
 import { liveHtml, liveMark } from "./live-html";
@@ -89,6 +91,32 @@ function textRectsOutside(el: HTMLElement): DOMRect[] {
   return rects;
 }
 
+/// 空の画像の枠に出す絵（写真の記号・線だけ。色は mask で付ける）。
+const SLOT_ICON = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="9.5" r="1.8"/><path d="m21 16-5-5-9 9"/></svg>',
+)}`;
+
+/// 空の画像の枠か。
+function isImageSlot(cmp: Component): boolean {
+  const cls = String(cmp.getAttributes().class ?? "").split(/\s+/);
+  return String(cmp.get("tagName") ?? "").toLowerCase() === "div" && cls.includes(IMAGE_SLOT_CLASS);
+}
+
+/// 部品のタグ名（小文字）。
+function tagName(cmp: Component): string {
+  return String(cmp.get("tagName") ?? "").toLowerCase();
+}
+
+/// 写真のレイアウト（写真と説明・全面写真）の最上位か。
+function isPhotoLayout(cmp: Component | null | undefined): cmp is Component {
+  return !!cmp && tagName(cmp) === "section" && /\blayout-(photo|cover)\b/.test(String(cmp.getAttributes().class ?? ""));
+}
+
+/// 写真のレイアウトの文の段（写真・枠でない最上位の div）。
+function photoColumnOf(section: Component): Component | undefined {
+  return section.components().find((c: Component) => tagName(c) === "div" && !isImageSlot(c));
+}
+
 /// キャンバス文書の CSS（テーマ・背景で作り直す）。編集時だけの補助表示もここに足す。
 function canvasCss(theme: SlideTheme, bg: string | undefined): string {
   return `
@@ -101,6 +129,28 @@ function canvasCss(theme: SlideTheme, bg: string | undefined): string {
     content: "ツールバーの「挿入」から要素を追加"; font-size: 22px; color: var(--slide-muted);
     border: 2px dashed var(--slide-border); border-radius: 16px; padding: 28px 40px;
   }
+  /* 空の画像の枠（写真のレイアウト）: 編集キャンバスだけに見せる。ダブルクリック・ドロップで画像を入れる。 */
+  ${WRAPPER} .${IMAGE_SLOT_CLASS} {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+    background: color-mix(in srgb, var(--slide-accent) 7%, var(--slide-bg));
+    border: 2px dashed color-mix(in srgb, var(--slide-accent) 45%, transparent); cursor: pointer;
+  }
+  ${WRAPPER} .${IMAGE_SLOT_CLASS}::before {
+    content: ""; width: 64px; height: 64px; background: var(--slide-accent);
+    -webkit-mask: url("${SLOT_ICON}") center / contain no-repeat; mask: url("${SLOT_ICON}") center / contain no-repeat;
+  }
+  ${WRAPPER} .${IMAGE_SLOT_CLASS}::after {
+    content: "画像を入れる\\Aダブルクリックで選ぶか、ファイルをドロップ"; white-space: pre-line; text-align: center;
+    font-size: 18px; line-height: 1.7; color: var(--slide-muted);
+  }
+  /* 全面写真では枠が全面に敷かれ、下端に見出しの帯が重なるので、手がかりは上寄りに置く
+     （描画 CSS の全面に敷く指定より強くするため、クラスを重ねる）。 */
+  ${WRAPPER} .layout-cover > .${IMAGE_SLOT_CLASS}.${IMAGE_SLOT_CLASS} {
+    inset: 20px; width: auto !important; height: auto !important; border-radius: 16px; justify-content: flex-start;
+    padding-top: 120px; background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.55);
+  }
+  ${WRAPPER} .layout-cover > .${IMAGE_SLOT_CLASS}::before { background: #fff; }
+  ${WRAPPER} .layout-cover > .${IMAGE_SLOT_CLASS}::after { color: rgba(255, 255, 255, 0.86); }
   ${WRAPPER} [contenteditable="true"] { outline: none; caret-color: var(--slide-accent); }
   /* 選択・ホバーの枠は字に密着させず少し離す（キャンバスは縮小表示なので太さ・間隔は表示の約 1.5 倍）。 */
   /* 青い枠は色面（表紙・章扉・パネル・濃い背景）では地に溶けるので、要素の縁に白い細線を添えて
@@ -261,6 +311,38 @@ function boot() {
   let port: MessagePort | null = null;
   let currentId: string | null = null;
   let editable = true;
+  /// 元に戻すの履歴を空にするたびに増える世代（親は、これが変われば履歴が作り直されたと分かる）。
+  /// 砂箱を作り直すと 0 からやり直さないよう、乱数から始める（前の砂箱の控えと取り違えない）。
+  let historyEpoch = Math.floor(Math.random() * 1e9);
+  const clearHistory = () => {
+    editor.UndoManager.clear();
+    historyEpoch += 1;
+  };
+  // ⌘Z・⇧⌘Z は親に決めさせる（スライドの追加・削除・並べ替えなどデッキの操作は親の履歴にあり、
+  // どちらを先に戻すかは親が 2 つの履歴を並べて決める）。GrapesJS の既定の割り当ては外す。
+  editor.Keymaps.remove("core:undo");
+  editor.Keymaps.remove("core:redo");
+  const historyKey = (ev: KeyboardEvent) => {
+    if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
+    const mod = ev.metaKey || ev.ctrlKey;
+    if (!mod || ev.altKey) return;
+    // ラテン文字以外の配列でも効くよう、物理キーでも見る。
+    const key = ev.key.toLowerCase();
+    let op: "undo" | "redo" | null = null;
+    if (key === "z" || ev.code === "KeyZ") op = ev.shiftKey ? "redo" : "undo";
+    else if ((key === "y" || ev.code === "KeyY") && ev.ctrlKey && !ev.shiftKey) op = "redo";
+    // 文字を書いている最中は、ブラウザの文字の取り消しに任せる（従来どおり）。
+    if (!op || rteEditing()) return;
+    ev.preventDefault();
+    // 状態は少し遅らせて送っている。直前の操作を親が見落とさないよう、先にいまの状態を送る。
+    pushStateNow();
+    send({ type: "history", op });
+  };
+  // GrapesJS はキャンバスのキー操作を、写した事象（`_parentEvent` 付き）として外側の文書へも送る。
+  // キャンバスの分はキャンバスの文書で受けるので、写しは数えない（1 回の ⌘Z で 2 つ戻さない）。
+  document.addEventListener("keydown", (ev) => {
+    if (!(ev as KeyboardEvent & { _parentEvent?: Event })._parentEvent) historyKey(ev);
+  });
 
   // デッキの枠を描き直す（枠の出し方はスライドの最上位のレイアウトで決まる）。
   let chrome: SlideChrome | undefined;
@@ -268,14 +350,28 @@ function boot() {
     const doc = editor.Canvas.getDocument();
     if (!doc?.documentElement) return;
     doc.documentElement.querySelector(":scope > .slide-chrome")?.remove();
-    // 枠の出し方はスライドの最上位の要素のタグとクラスだけで決まる（本文全体を文字列にしない）。
-    // キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
+    // 枠の出し方はスライドの最上位の要素と、その直下の要素（左右分割の色面の位置）のタグとクラスだけで決まる
+    // （本文全体を文字列にしない）。キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
+    // 直下の要素は中身を持たない自己終了の形で書く（img など閉じタグを持たない要素も同じ形で数える）。
     const top = editor.getWrapper()?.components().at(0)?.getEl();
-    const head = top ? `<${top.tagName.toLowerCase()} class="${top.getAttribute("class") ?? ""}">` : "";
+    const open = (el: Element) => `<${el.tagName.toLowerCase()} class="${escapeHtml(el.getAttribute("class") ?? "")}"`;
+    const head = top
+      ? `${open(top)}>${Array.from(top.children, (c) => `${open(c)}/>`).join("")}</${top.tagName.toLowerCase()}>`
+      : "";
     const html = currentId ? slideChromeHtml(head, chrome, Boolean(bgOverride)) : "";
     if (html) doc.documentElement.insertAdjacentHTML("beforeend", html);
   };
   editor.on("canvas:frame:load", applyChrome);
+  // 段を並べ替える・色面のクラスを付け外しすると、左右分割の色面の位置が変わるので描き直す（続けて起きる分はまとめる）。
+  let chromeFrame = 0;
+  const queueChrome = () => {
+    if (chromeFrame) return;
+    chromeFrame = requestAnimationFrame(() => {
+      chromeFrame = 0;
+      applyChrome();
+    });
+  };
+  editor.on("component:add component:remove component:update:classes", queueChrome);
   // 親からのロード適用中は change を親へ返さない（エコー抑制の砂箱側半分）。
   let applyingRemote = false;
   let pending: number | null = null;
@@ -296,6 +392,8 @@ function boot() {
   const pins = imagePins(editor);
   // 貼り付け・ドロップした画像を入れる位置（アップロードの間に選択が移っても、落とした位置に入れる）。
   const anchors = imagePins(editor, () => true);
+  // 空の画像の枠（選ぶ・アップロードする間に選択が移っても、始めたときの枠に入れる）。
+  const slotPins = imagePins(editor, isImageSlot);
   limitImageResize(editor);
   // 元に戻す・やり直すで参照が変わった画像（差し替えの取り消しなど）に、その参照の絵を入れ直す。
   editor.on("undo redo", () => images.apply());
@@ -330,12 +428,20 @@ function boot() {
       }
       el = el.parentElement;
     }
+    // 空の画像の枠へ落とした・枠を選んで貼り付けたら、最初の 1 枚はその枠に入れる（残りはその画像の後ろ）。
     const target = editor.getSelected();
     const anchor = target && target !== wrapper ? anchors.hold(target) : null;
-    for (const file of files) {
+    const slot = target && isImageSlot(target) ? slotPins.hold(target) : null;
+    files.forEach((file, i) => {
       const name = file.name.slice(0, 200);
-      send(anchor ? { type: "image:file", file, name, at: anchor } : { type: "image:file", file, name });
-    }
+      send({
+        type: "image:file",
+        file,
+        name,
+        ...(anchor ? { at: anchor } : {}),
+        ...(i === 0 && slot ? { slot } : {}),
+      });
+    });
   };
   // 外からファイルを運んでいる間は受け口を見せる。dragover は運んでいる間ずっと届くので、途切れたら
   // （画面の外へ出た・やめた）少し待って隠す（dragleave は子要素の出入りでも届き、当てにならない）。
@@ -377,6 +483,45 @@ function boot() {
     return mark && editing && el ? liveHtml(html, mark, editing.getInnerHTML(), el) : html;
   };
 
+  /// 短い文を大きく見せる段を、閲覧・発表と同じ見積もりでキャンバスの地に付ける（スライドの HTML には入れない）。
+  const applyFit = (html: string) => {
+    const el = editor.getWrapper()?.getEl();
+    if (!el) return;
+    const fit = currentId ? String(slideFit(html)) : "0";
+    // 長い数値を縮める段も同じく付ける。
+    const stat = currentId ? String(statFit(html)) : "0";
+    // 文の短い表の列を狭める列の番号も同じく付ける。
+    const narrow = currentId ? tableNarrow(html).join(" ") : "";
+    // 値の短い比較表の値を中央にそろえるかも同じく付ける。
+    const center = currentId ? tableCenter(html) : false;
+    // 横棒の値を棒の端に置くため、棒の右に取っておく幅も同じく付ける。
+    const hval = currentId ? String(hbarFit(html)) : "0";
+    // 段組の中のグラフを下端に収まる高さに低くする値も同じく付ける。
+    const cchart = currentId ? String(colsChartFit(html)) : "0";
+    if (
+      (el.getAttribute("data-fit") ?? "0") === fit &&
+      (el.getAttribute("data-stat") ?? "0") === stat &&
+      (el.getAttribute("data-tnarrow") ?? "") === narrow &&
+      el.hasAttribute("data-tcenter") === center &&
+      (el.getAttribute("data-hval") ?? "0") === hval &&
+      (el.getAttribute("data-cchart") ?? "0") === cchart
+    )
+      return;
+    if (fit === "0") el.removeAttribute("data-fit");
+    else el.setAttribute("data-fit", fit);
+    if (stat === "0") el.removeAttribute("data-stat");
+    else el.setAttribute("data-stat", stat);
+    if (narrow) el.setAttribute("data-tnarrow", narrow);
+    else el.removeAttribute("data-tnarrow");
+    if (center) el.setAttribute("data-tcenter", "");
+    else el.removeAttribute("data-tcenter");
+    if (hval === "0") el.removeAttribute("data-hval");
+    else el.setAttribute("data-hval", hval);
+    if (cchart === "0") el.removeAttribute("data-cchart");
+    else el.setAttribute("data-cchart", cchart);
+    pushState();
+  };
+
   const scheduleChange = () => {
     if (applyingRemote || !currentId || composing) return;
     if (pending !== null) window.clearTimeout(pending);
@@ -384,7 +529,9 @@ function boot() {
       pending = null;
       // 変換中の文字（未確定）は送らない。変換を終えたら送り直す。
       if (!currentId || composing) return;
-      send({ type: "slide:changed", id: currentId, html: currentHtml() });
+      const html = currentHtml();
+      applyFit(html);
+      send({ type: "slide:changed", id: currentId, html });
     }, CHANGE_DEBOUNCE_MS);
   };
 
@@ -417,7 +564,13 @@ function boot() {
   /// 選択要素の計算済みスタイルから、ツールバーに出す書式の状態を読む。
   const readState = (): EditorState => {
     const um = editor.UndoManager;
-    const base = { canUndo: um.hasUndo(), canRedo: um.hasRedo(), editable, overflow: measureOverflow() };
+    const base = {
+      canUndo: um.hasUndo(),
+      canRedo: um.hasRedo(),
+      history: { epoch: historyEpoch, pointer: um.getPointer() },
+      editable,
+      overflow: measureOverflow(),
+    };
     const cmp = editor.getSelected();
     const el = cmp?.getEl() as HTMLElement | undefined;
     if (!cmp || !el || !el.ownerDocument?.defaultView) return { ...base, selection: null };
@@ -456,11 +609,19 @@ function boot() {
         figure: readFigure(cmp),
         table: readTable(cmp),
         image: imageState(cmp),
+        slot: isImageSlot(cmp),
       },
     };
   };
 
   let stateTimer: number | null = null;
+  const pushStateNow = () => {
+    if (stateTimer !== null) {
+      window.clearTimeout(stateTimer);
+      stateTimer = null;
+    }
+    if (port) send({ type: "state", state: readState() });
+  };
   const pushState = () => {
     if (stateTimer !== null) return;
     stateTimer = window.setTimeout(() => {
@@ -532,7 +693,7 @@ function boot() {
     bar.style.top = `${y}px`;
   });
 
-  // グラフの値（chart-value / hbar-value）を書き換えたら、棒の長さを数値の比に合わせ直す
+  // グラフの値（chart-value / line-value / hbar-value）を書き換えたら、棒の長さ（点の高さ）を数値の比に合わせ直す
   // （数字と棒が食い違ったまま残らないように。値が読めない・単位が揃わないときは触らない）。
   let editingFigureValue: { cmp: Component; text: string } | null = null;
   editor.on("rte:enable", () => {
@@ -570,6 +731,16 @@ function boot() {
     );
     watchListKeys(doc, editor, { editable: () => editable, sanitize: sanitizeForCanvas });
     watchImageFiles(doc, { editable: () => editable, files: takeImageFiles, dragging });
+    // 空の画像の枠をダブルクリックしたら、画像を選ぶ入口（親のドライブの一覧）を開く。
+    doc.addEventListener("dblclick", (ev) => {
+      const el = ev.target instanceof Element ? ev.target.closest(`.${IMAGE_SLOT_CLASS}`) : null;
+      const cmp = (el as (Element & { __gjsv?: { model?: Component } }) | null)?.__gjsv?.model;
+      if (!editable || !cmp) return;
+      const slot = slotPins.hold(cmp);
+      if (!slot) return;
+      ev.preventDefault();
+      send({ type: "image:pick", slot });
+    });
     watchPaste(doc, { editable: () => editable, editingEl: () => editor.getEditing()?.getEl() ?? null });
     doc.addEventListener("compositionstart", () => (composing = true));
     doc.addEventListener("compositionend", () => {
@@ -615,6 +786,7 @@ function boot() {
     // キャンバスの中のクリック・Escape は親の文書に届かない。親のツールバーのポップオーバーを閉じさせる。
     doc.addEventListener("pointerdown", dismiss, true);
     doc.addEventListener("keydown", dismissOnEscape, true);
+    doc.addEventListener("keydown", historyKey);
     watchTableKeys(doc, editor, { editable: () => editable });
   };
   editor.on("canvas:frame:load", watchCanvasDoc);
@@ -637,6 +809,10 @@ function boot() {
       const cls = String(child.getAttributes().class ?? "");
       if (tagOf(child) === "section" && cls.includes("layout-")) {
         child.set({ removable: false, draggable: false, copyable: false, name: "レイアウト" });
+        // 写真のレイアウトの最上位には、画像・枠を落とせない・貼り付けられない（写真が 2 枚並ぶと文の段が潰れる）。
+        if (isPhotoLayout(child)) {
+          child.set({ droppable: (src: Component) => tagOf(src) !== "img" && !isImageSlot(src) });
+        }
       }
     });
     wrapper?.forEachChild((cmp: Component) => nameComponent(cmp));
@@ -644,6 +820,11 @@ function boot() {
 
   /// 選択枠のバッジに要素の種類（タイトル・見出し・カード…）を出す。
   const nameComponent = (cmp: Component) => {
+    // 画像の枠は中へ要素を落とせない（画像を入れると枠ごと置き換わる）。
+    if (isImageSlot(cmp)) {
+      cmp.set({ droppable: false, name: "画像の枠" });
+      return;
+    }
     const tag = tagOf(cmp);
     const cls = String(cmp.getAttributes().class ?? "");
     const byClass = cls.includes("card")
@@ -654,7 +835,13 @@ function boot() {
           ? "カラム"
           : cls.includes("step")
             ? "ステップ"
-            : null;
+            : cls.includes("milestone-date")
+              ? "時期"
+              : cls.includes("milestone")
+                ? "節目"
+                : cls.includes("timeline")
+                  ? "タイムライン"
+                  : null;
     const label = byClass ?? TAG_LABELS[tag];
     if (label && !cmp.get("name")) cmp.set("name", label);
   };
@@ -677,7 +864,9 @@ function boot() {
     if (view?.disableEditing) await view.disableEditing();
   };
 
-  const flushCurrent = async () => {
+  /// `keepSelection` は選択を外さない（元に戻す前に保存待ちの本文だけを送る。書いている途中の文字は
+  /// 親が先に確定させている）。
+  const flushCurrent = async (keepSelection = false) => {
     // 送っていない変更（保存待ち・書いている最中の文字）が無ければ送らない（変更の無いスライドを
     // エディタの書き出しで上書きしない）。
     const takePending = () => {
@@ -688,9 +877,13 @@ function boot() {
     };
     let dirty = takePending() || rteEditing();
     if (!currentId || applyingRemote) return;
-    await commitRte();
-    editor.select(undefined);
-    await new Promise((r) => window.setTimeout(r, 30));
+    if (keepSelection) {
+      if (rteEditing()) await commitRte();
+    } else {
+      await commitRte();
+      editor.select(undefined);
+    }
+    if (dirty || !keepSelection) await new Promise((r) => window.setTimeout(r, 30));
     dirty = takePending() || dirty;
     if (currentId && dirty) send({ type: "slide:changed", id: currentId, html: currentHtml() });
   };
@@ -718,7 +911,13 @@ function boot() {
       selected = up;
     }
     const parent = selected?.parent();
-    if (selected && parent && parent !== wrapper && !(tagOf(selected) === "section")) {
+    // 写真のレイアウトの最上位（写真・枠と文の段）には並べない（写真が 2 枚並ぶと文の段が潰れる）。
+    // 写真・枠・文の段・レイアウトそのものを選んでいたら、文の段の末尾に入れる。
+    const photoSection = selected && tagOf(selected) === "section" ? selected : parent;
+    const photoColumn = isPhotoLayout(photoSection) ? photoColumnOf(photoSection) : undefined;
+    if (photoColumn) {
+      added = photoColumn.components().add(sanitizeForCanvas(html)) as unknown as Component[];
+    } else if (selected && parent && parent !== wrapper && !(tagOf(selected) === "section")) {
       added = parent.components().add(sanitizeForCanvas(html), { at: selected.index() + 1 }) as unknown as Component[];
     } else {
       const layout =
@@ -820,10 +1019,14 @@ function boot() {
       case "duplicate":
         if (selected && selected.get("copyable") !== false && selected.parent()) {
           const parent = selected.parent()!;
+          // 写真のレイアウトの写真は、複製を文の段の末尾に入れる（写真の隣に並べると文の段が潰れる）。
+          // 空の枠は複製しない（中身の無い枠が文の段に入るだけになる）。
+          const column = isPhotoLayout(parent) && selected !== photoColumnOf(parent) ? photoColumnOf(parent) : undefined;
+          if (column && isImageSlot(selected)) break;
           // 単一のモデルを渡すと add は配列ではなくそのモデルを返す（GrapesJS 0.23）。
-          const added: Component | Component[] = parent
-            .components()
-            .add(selected.clone(), { at: selected.index() + 1 });
+          const added: Component | Component[] = column
+            ? column.components().add(selected.clone())
+            : parent.components().add(selected.clone(), { at: selected.index() + 1 });
           const copy = Array.isArray(added) ? added[0] : added;
           if (copy) editor.select(copy);
         }
@@ -943,7 +1146,7 @@ function boot() {
           protectStructure();
           images.apply();
           // スライド切替・リモート反映で元に戻す履歴を跨がせない（別スライドの操作を戻さない）。
-          editor.UndoManager.clear();
+          clearHistory();
           // 選択を引き継ぐ。id を持たない要素（ほとんどの部品）は、同じ位置に同じ種類の要素が
           // あればそれを選び直す（共同編集の反映で、開いているグラフの表などが選択を見失わない）。
           const again =
@@ -953,6 +1156,7 @@ function boot() {
           const body = editor.Canvas.getBody();
           if (body) body.setAttribute("contenteditable", "false");
           applyChrome();
+          applyFit(currentHtml());
         } finally {
           // setComponents 由来の change イベントが同期で流れ終わってから解除する。
           window.setTimeout(() => {
@@ -987,7 +1191,7 @@ function boot() {
         currentId = null;
         editor.setComponents("");
         applyChrome();
-        editor.UndoManager.clear();
+        clearHistory();
         pushState();
         break;
       }
@@ -1009,10 +1213,18 @@ function boot() {
         const html = imageBlockHtml(msg.node, msg.alt);
         if (html && editable && currentId) {
           await commitRte();
+          // 空の画像の枠に入れる操作なら、始めたときの枠と置き換える（枠がもう無ければ選択の位置に入れる）。
+          // 枠に入れる操作でなければ、枠を選んでいても枠は置き換えない。
           // 貼り付け・ドロップした画像は、そのとき覚えた位置の後ろに入れる（もう無ければ選択の位置）。
           // 続けて届く同じ貼り付け・ドロップの画像は、いま入れた画像の後ろへ（並べた順に入る）。
+          const slot = msg.slot ? slotPins.take(msg.slot) : null;
           const anchor = msg.at ? anchors.take(msg.at) : null;
-          const added = insertBlock(html, anchor);
+          let added: Component | undefined;
+          if (slot) {
+            const replaced = slot.replaceWith(sanitizeForCanvas(html));
+            added = Array.isArray(replaced) ? replaced[0] : replaced;
+            if (added) editor.select(added);
+          } else added = insertBlock(html, anchor);
           if (msg.at && added) anchors.hold(added, msg.at);
         }
         break;
@@ -1028,6 +1240,9 @@ function boot() {
       }
       case "image:pin":
         pins.pin(msg.token);
+        break;
+      case "slot:pin":
+        slotPins.pin(msg.token);
         break;
       case "image:replace": {
         // 差し替えるのは、選ぶ操作を始めたときに選んでいた画像（アップロードの間に選択が移っても、
@@ -1070,6 +1285,12 @@ function boot() {
         pushState();
         break;
       }
+      case "figure:milestone": {
+        const selected = editor.getSelected();
+        if (selected && editable && setMilestone(selected, msg.state)) scheduleChange();
+        pushState();
+        break;
+      }
       case "figure:fit": {
         const selected = editor.getSelected();
         if (selected && editable) {
@@ -1099,7 +1320,7 @@ function boot() {
         break;
       }
       case "flush":
-        await flushCurrent();
+        await flushCurrent(msg.keepSelection === true);
         send({ type: "flushed" });
         break;
       case "export:run": {

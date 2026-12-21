@@ -5,12 +5,13 @@
 /// - PC は縦一列（番号＋サムネイル）、スマホは横スクロール。
 /// - 編集可能なら: ドラッグで並べ替え（挿入位置に線を出す）・各サムネイルの ⋯ メニュー
 ///   （下に追加・複製・前後へ移動・削除）・下端の「新しいスライド」（レイアウトを選んで追加）。
-/// - キーボード（サムネイルにフォーカス）: ↑↓ で選択、⌥↑↓ で移動、⌘D で複製、Delete で削除。
+/// - キーボード（サムネイルにフォーカス）: ↑↓ で選択、⌥↑↓（⌘↑↓）で移動、⌘D で複製、Delete で削除。
 ///   削除はトーストの「元に戻す」で戻せる。
 
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   ChevronDown,
   Copy,
   Eye,
@@ -35,22 +36,23 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "@/components/ui/use-toast";
 import { shortcutLabel, useModKeyLabel } from "@/hooks/use-mod-key";
 import type { SlideData } from "@/lib/slides-api";
-import {
-  addSlide,
-  duplicateSlide,
-  insertSlides,
-  moveSlideTo,
-  readSlideById,
-  removeSlide,
-  restoreSlide,
-  setSlideHidden,
-} from "@/lib/slides-doc";
+import { readSlideById } from "@/lib/slides-doc";
 import { decodeSlidesClip, encodeSlidesClip, SLIDES_CLIP_MIME } from "@/lib/slides/clipboard";
+import {
+  addSlideStep,
+  duplicateSlideStep,
+  insertSlidesStep,
+  moveSlideStep,
+  removeSlideStep,
+  setSlideHiddenStep,
+} from "@/lib/slides/deck-steps";
 import type { SlideTheme } from "@/lib/slides/design";
-import { SLIDE_LAYOUTS, type SlideLayout } from "@/lib/slides/layouts";
+import type { DeckStep } from "@/lib/slides/history";
+import { layoutPreviewHtml, SLIDE_LAYOUTS, type SlideLayout } from "@/lib/slides/layouts";
 import { cn } from "@/lib/utils";
 
 /// レイアウトの一覧（新しいスライドの追加・いまのスライドのレイアウト変更）。
@@ -58,31 +60,57 @@ export function LayoutGallery({
   theme,
   onPick,
   testId = "slide-layout",
+  current = null,
 }: {
   theme: SlideTheme;
   onPick: (layout: SlideLayout) => void;
   /// テストの目印の接頭辞（一覧は `<testId>-gallery`・各項目は `<testId>-<id>`）。
   testId?: string;
+  /// いまのスライドのレイアウト（レイアウトの変更で印を付ける。新しいスライドの追加では無し）。
+  current?: string | null;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-2 md:grid-cols-4" data-testid={`${testId}-gallery`}>
-      {SLIDE_LAYOUTS.map((l) => (
-        <button
-          key={l.id}
-          type="button"
-          onClick={() => onPick(l)}
-          className="group rounded-lg p-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          data-testid={`${testId}-${l.id}`}
-        >
-          <SlideFrame
-            slide={{ id: l.id, html: l.html, notes: "", bg: null, hidden: false }}
-            title={`${l.label} のレイアウト`}
-            theme={theme}
-            className="rounded-md shadow-none transition-shadow group-hover:shadow-sm"
-          />
-          <div className="mt-1 truncate px-0.5 text-xs text-foreground/80">{l.label}</div>
-        </button>
-      ))}
+    // 列の数は置き場所の幅で決める（ポップオーバーの広い作業面では 5 列にし、25 のレイアウトを 900px の高さでも
+    // 1 画面に収める。4 列では 7 行になり、最後の行が画面の下端で切れてスクロールしないと見えなかった）。
+    <div className="@container">
+      <div className="grid grid-cols-3 gap-2 @lg:grid-cols-4 @2xl:grid-cols-5" data-testid={`${testId}-gallery`}>
+        {SLIDE_LAYOUTS.map((l) => (
+          <button
+            key={l.id}
+            type="button"
+            onClick={() => onPick(l)}
+            aria-current={l.id === current ? "true" : undefined}
+            className="group rounded-lg p-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid={`${testId}-${l.id}`}
+          >
+            {/* いまのレイアウトはテーマの一覧と同じ印（枠とチェック）で示す。 */}
+            <div className="relative">
+              <SlideFrame
+                slide={{ id: l.id, html: layoutPreviewHtml(l), notes: "", bg: null, hidden: false }}
+                title={`${l.label} のレイアウト`}
+                theme={theme}
+                className={cn(
+                  "rounded-md shadow-none transition-shadow group-hover:shadow-sm",
+                  l.id === current && "ring-2 ring-primary ring-offset-2 ring-offset-popover",
+                )}
+              />
+              {l.id === current ? (
+                <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
+                  <Check className="size-2.5" strokeWidth={3.5} aria-hidden />
+                </span>
+              ) : null}
+            </div>
+            <div
+              className={cn(
+                "mt-1 truncate px-0.5 text-xs",
+                l.id === current ? "font-medium text-foreground" : "text-foreground/80",
+              )}
+            >
+              {l.label}
+            </div>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -90,6 +118,9 @@ export function LayoutGallery({
 /// スライドの一覧（サムネイル列）。エディタの書式状態の更新で作業面が描き直されても、
 /// 一覧の props（slides・選択・テーマ）が変わらない限り描き直さない。
 export const SlideFilmstrip = React.memo(SlideFilmstripImpl);
+
+/// 作業面が 48rem より狭いときの細い形（スマホの横並びの形とは別。md 以上だけに効かせる）。
+const COMPACT_STRIP = "md:@max-3xl/slides:w-[7.5rem]";
 
 function SlideFilmstripImpl({
   doc,
@@ -100,6 +131,8 @@ function SlideFilmstripImpl({
   theme,
   chrome,
   onFlush,
+  onStep,
+  onUndoStep,
 }: {
   doc: Y.Doc;
   slides: SlideData[];
@@ -111,6 +144,10 @@ function SlideFilmstripImpl({
   chrome?: DeckChrome;
   /// 編集中のスライドの未確定の編集を確定させる（複製・削除がその内容を写すため）。
   onFlush?: () => Promise<void>;
+  /// 一覧での操作（追加・削除・複製・並べ替え・非表示・貼り付け）を、元に戻す履歴へ積む。
+  onStep?: (step: DeckStep | null) => void;
+  /// 指定の操作だけを戻す（削除の通知の「元に戻す」）。
+  onUndoStep?: (step: DeckStep) => void;
 }) {
   const modKey = useModKeyLabel();
   const stripRef = React.useRef<HTMLDivElement>(null);
@@ -118,6 +155,10 @@ function SlideFilmstripImpl({
   /// ドロップ先（移動後の index ではなく「この index の手前」）。
   const [dropBefore, setDropBefore] = React.useState<number | null>(null);
   const [layoutOpen, setLayoutOpen] = React.useState(false);
+  // 細い形では追加ボタンが記号だけになるので、そのときだけ名前を吹き出しで出す
+  // （文字が見えている幅では同じ言葉を重ねない）。文字が sr-only（1px）かどうかで見分ける。
+  const addLabelRef = React.useRef<HTMLSpanElement>(null);
+  const [addTip, setAddTip] = React.useState(false);
 
   const selectedIndex = slides.findIndex((s) => s.id === selectedId);
 
@@ -146,7 +187,8 @@ function SlideFilmstripImpl({
   };
 
   const add = (afterId: string | null, html?: string) => {
-    const id = addSlide(doc, afterId, html);
+    const { id, step } = addSlideStep(doc, afterId, html, selectedId);
+    onStep?.(step);
     onSelect(id);
     return id;
   };
@@ -191,9 +233,10 @@ function SlideFilmstripImpl({
   const removeNow = async (id: string) => {
     await settle(id);
     // 位置・元に戻す用の控え（確定後の本文）・隣は、消す瞬間の文書から取る。
-    const removed = removeSlide(doc, id);
+    const removed = removeSlideStep(doc, id);
     if (!removed) return;
-    const { index, slide, neighbor } = removed;
+    const { index, neighbor, step } = removed;
+    onStep?.(step);
     // 消したら隣（次、無ければ前）を選ぶ。
     if (neighbor) onSelect(neighbor);
     removeToastRef.current?.dismiss();
@@ -205,8 +248,7 @@ function SlideFilmstripImpl({
             type="button"
             className="-my-1 ml-auto shrink-0 rounded-md px-2 py-1 text-sm font-semibold text-primary hover:bg-accent"
             onClick={() => {
-              restoreSlide(doc, index, slide);
-              onSelect(slide.id);
+              onUndoStep?.(step);
               t.dismiss();
             }}
             data-testid="slide-undo-remove"
@@ -221,18 +263,20 @@ function SlideFilmstripImpl({
 
   const duplicate = async (id: string) => {
     await settle(id);
-    const next = duplicateSlide(doc, id);
-    if (next) onSelect(next);
-    return next;
+    const done = duplicateSlideStep(doc, id);
+    if (!done) return null;
+    onStep?.(done.step);
+    onSelect(done.id);
+    return done.id;
   };
 
   const toggleHidden = (slide: SlideData) => {
-    setSlideHidden(doc, slide.id, !slide.hidden);
+    onStep?.(setSlideHiddenStep(doc, slide.id, !slide.hidden));
     focusThumb(slide.id);
   };
 
   const move = (id: string, to: number) => {
-    moveSlideTo(doc, id, to);
+    onStep?.(moveSlideStep(doc, id, to));
     focusThumb(id);
   };
 
@@ -240,7 +284,9 @@ function SlideFilmstripImpl({
     const mod = e.metaKey || e.ctrlKey;
     const prevKey = e.key === "ArrowUp" || e.key === "ArrowLeft";
     const nextKey = e.key === "ArrowDown" || e.key === "ArrowRight";
-    if ((prevKey || nextKey) && e.altKey && editable) {
+    // ⌥↑↓ と ⌘↑↓（Google スライドと同じ）で並べ替える。修飾キー付きの矢印で選択だけ動かすと、
+    // 続く Delete が別のスライドに掛かる。
+    if ((prevKey || nextKey) && (e.altKey || mod) && editable) {
       e.preventDefault();
       move(slide.id, index + (prevKey ? -1 : 1));
       return;
@@ -408,7 +454,8 @@ function SlideFilmstripImpl({
       toast({ description: "スライドを貼り付けられませんでした" });
       return;
     }
-    const ids = insertSlides(doc, thumbIdOf(el) ?? selectedId, items);
+    const { ids, step } = insertSlidesStep(doc, thumbIdOf(el) ?? selectedId, items, selectedId);
+    onStep?.(step);
     const first = ids[0];
     if (first) {
       onSelect(first);
@@ -462,6 +509,9 @@ function SlideFilmstripImpl({
     <div
       className={cn(
         "flex w-[13.5rem] shrink-0 flex-col border-r border-border/60 bg-sidebar/40",
+        // 作業面が狭い（アシスタントを開いた・窓が小さい）ときは細くして、スライドを広く取る。
+        // 番号はサムネイルの上に重ね、追加ボタンは記号だけにする。
+        COMPACT_STRIP,
         "max-md:order-last max-md:mt-auto max-md:w-full max-md:border-r-0 max-md:border-t",
       )}
       data-testid="slide-filmstrip"
@@ -475,7 +525,7 @@ function SlideFilmstripImpl({
         // 貼り付け先としてだけフォーカスを受ける。
         tabIndex={-1}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-3 pl-1.5 pr-3",
+          "min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-3 pl-1.5 pr-3 md:@max-3xl/slides:px-2",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
           "max-md:flex max-md:flex-none max-md:gap-2 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:overscroll-x-contain max-md:px-3 max-md:py-2",
         )}
@@ -502,6 +552,7 @@ function SlideFilmstripImpl({
                 <span
                   className={cn(
                     "w-5 shrink-0 pt-0.5 text-right text-[11px] font-medium tabular-nums text-muted-foreground max-md:hidden",
+                    "md:@max-3xl/slides:hidden",
                     selected && "text-foreground",
                   )}
                   aria-hidden
@@ -531,7 +582,8 @@ function SlideFilmstripImpl({
                   className={cn(
                     "relative block min-w-0 flex-1 rounded-[9px] p-[3px] text-left outline-none transition-[box-shadow,background-color]",
                     "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                    selected ? "bg-[#3b6cf6] shadow-sm" : "hover:bg-foreground/10",
+                    // 操作メニューを開いている間は、そのスライドが対象だと分かるようにホバーと同じ地を残す。
+                    selected ? "bg-[#3b6cf6] shadow-sm" : "hover:bg-foreground/10 group-has-[[data-state=open]]:bg-foreground/10",
                     editable && "cursor-grab active:cursor-grabbing",
                   )}
                 >
@@ -551,7 +603,10 @@ function SlideFilmstripImpl({
                       <EyeOff className="size-3.5" />
                     </span>
                   ) : null}
-                  <span className="absolute bottom-1.5 left-1.5 rounded bg-background/90 px-1 text-[10.5px] font-medium tabular-nums text-muted-foreground md:hidden">
+                  <span
+                    className="absolute bottom-1.5 left-1.5 rounded bg-background/90 px-1 text-[10.5px] font-medium tabular-nums text-muted-foreground md:hidden md:@max-3xl/slides:block"
+                    data-testid="slide-thumb-number"
+                  >
                     {i + 1}
                   </span>
                 </button>
@@ -617,9 +672,7 @@ function SlideFilmstripImpl({
                       >
                         <Trash2 aria-hidden />
                         削除
-                        <span className="ml-auto pl-6 text-xs opacity-70" aria-hidden>
-                          Delete
-                        </span>
+                        <KeyHint>Delete</KeyHint>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -632,17 +685,27 @@ function SlideFilmstripImpl({
       </div>
       {editable ? (
         <div className="flex items-center gap-1 border-t border-border/60 p-2 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-9 flex-1 justify-start gap-2 px-2.5 text-[13px] font-medium max-md:h-10"
-            onClick={() => add(selectedId)}
-            data-testid="slide-add"
+          <Tooltip
+            open={addTip}
+            onOpenChange={(open) => setAddTip(open && (addLabelRef.current?.offsetWidth ?? 0) <= 1)}
           >
-            <Plus className="size-4" aria-hidden />
-            新しいスライド
-          </Button>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9 flex-1 justify-start gap-2 px-2.5 text-[13px] font-medium max-md:h-10 md:@max-3xl/slides:justify-center"
+                onClick={() => add(selectedId)}
+                data-testid="slide-add"
+              >
+                <Plus className="size-4" aria-hidden />
+                <span ref={addLabelRef} className="md:@max-3xl/slides:sr-only">
+                  新しいスライド
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">新しいスライド</TooltipContent>
+          </Tooltip>
           <Popover open={layoutOpen} onOpenChange={setLayoutOpen}>
             <PopoverTrigger asChild>
               <Button
@@ -660,7 +723,10 @@ function SlideFilmstripImpl({
             <PopoverContent
               side="right"
               align="end"
-              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
+              collisionPadding={12}
+              // 一覧の右に開くので、幅はボタンの右に空いている幅までにする（サイドバーを開いたときや 1024px 以下の画面で、
+              // 決まった幅のままでは右端が画面の外に出た）。列の数は幅に合わせて 3〜5 列に変わる。
+              className="max-h-(--radix-popover-content-available-height) w-[min(38rem,var(--radix-popover-content-available-width))] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)] lg:w-[min(46rem,var(--radix-popover-content-available-width))]"
               // 選んですぐキャンバスの文字を押したとき、閉じる動きの後でボタンへフォーカスを戻して奪わない。
               onCloseAutoFocus={keepCanvasFocus}
             >
@@ -684,7 +750,7 @@ function DropLine({ after }: { after?: boolean }) {
   return (
     <div
       className={cn(
-        "pointer-events-none absolute left-6 right-0 z-10 h-[3px] rounded-full bg-[#3b6cf6] max-md:bottom-0 max-md:left-auto max-md:top-0 max-md:h-auto max-md:w-[3px]",
+        "pointer-events-none absolute left-6 right-0 z-10 h-[3px] rounded-full bg-[#3b6cf6] md:@max-3xl/slides:left-0 max-md:bottom-0 max-md:left-auto max-md:top-0 max-md:h-auto max-md:w-[3px]",
         after ? "-bottom-[2px] max-md:-right-[5px]" : "-top-[2px] max-md:-left-[5px]",
       )}
       aria-hidden

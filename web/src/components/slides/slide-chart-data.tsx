@@ -1,6 +1,6 @@
 "use client";
 
-/// グラフのデータシート。縦棒・横棒グラフの 項目・値・強調 を表で編集し、行の追加・削除・並べ替えを
+/// グラフのデータシート。縦棒・折れ線・横棒グラフの 項目・値・強調 を表で編集し、行の追加・削除・並べ替えを
 /// まとめて 1 回で反映する（取り消しも 1 回で戻る）。棒の長さは値の比から決まり、表の右端に
 /// 反映後の長さを前もって描く。
 
@@ -18,13 +18,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  barsFor,
   CHART_LABEL_MAX,
   CHART_ROWS_MAX,
   CHART_VALUE_MAX,
   type ChartData,
   type ChartRow,
+  parseFigureValue,
+  percentTotal,
   sameChart,
+  scaleChart,
 } from "@/lib/slides/chart-data";
 import { cn } from "@/lib/utils";
 
@@ -84,15 +86,30 @@ export function ChartDataDialog({
   });
 
   const filled = rows.filter((r) => !isBlank(r));
-  const bars = barsFor(filled.map((r) => r.value.trim()));
+  // 縦棒に目標の線があれば、反映したときと同じく、棒と目標を合わせて決めた尺度（scaleChart）で見本を描く。
+  const bars = base ? scaleChart(base.kind, filled.map((r) => r.value.trim()), base.target).bars : null;
   const trimmed = rows.map((r) => ({ ...r, label: r.label.trim(), value: r.value.trim() }));
-  const changed = base !== null && !sameChart(base, { kind: base.kind, rows: trimmed });
+  const changed = base !== null && !sameChart(base, { ...base, rows: trimmed });
   // 開いてからグラフが他で変わった（共同編集で直された・選択が外れた）。古い表では反映しない。
   const stale = base !== null && !sameChart(base, data);
   const full = rows.length >= CHART_ROWS_MAX;
   // 値の入った行が 1 つも無ければ、棒の長さはそのまま（決めようがない）なので注意は出さない。
-  const unfit = filled.length > 0 && bars === null;
-  const unit = base?.kind === "hbars" ? "行" : "列";
+  // 構成比で値がすべて 0 なら、輪を分けようがない。割合を今のままにして文字だけを 0 に書き換えると、
+  // 輪と値が食い違うので、反映させない。
+  const zeroTotal =
+    base?.kind === "donut" && filled.length > 0 && filled.every((r) => parseFigureValue(r.value.trim())?.n === 0);
+  const unfit = filled.length > 0 && bars === null && !zeroTotal;
+  // 構成比で、% で書いた値の合計が 100 でない（片は値の比で描くので、書いた % と片の大きさがずれる）。
+  const total = base?.kind === "donut" && bars ? percentTotal(filled.map((r) => r.value.trim())) : null;
+  const offTotal = total !== null && Math.abs(total - 100) >= 0.5 ? total : null;
+  const unit = base?.kind === "hbars" || base?.kind === "donut" ? "行" : "列";
+  // 値の比で決まるもの（折れ線は点の高さ、構成比は割合、棒グラフは棒の長さ）。
+  const size =
+    base?.kind === "line-chart"
+      ? { head: "高さ", what: "点の高さ" }
+      : base?.kind === "donut"
+        ? { head: "割合", what: "割合" }
+        : { head: "棒", what: "棒の長さ" };
 
   const update = (key: number, patch: Partial<ChartRow>) =>
     setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -120,7 +137,7 @@ export function ChartDataDialog({
   };
 
   const apply = () => {
-    if (!base || !filled.length || !changed || stale) return;
+    if (!base || !filled.length || !changed || stale || zeroTotal) return;
     onApply(
       trimmed.filter((r) => r.label || r.value).map(({ label, value, strong, source }) => ({ label, value, strong, source })),
       base,
@@ -167,7 +184,7 @@ export function ChartDataDialog({
         <DialogHeader>
           <DialogTitle>グラフのデータ</DialogTitle>
           <DialogDescription className="sr-only">
-            項目と値を編集します。棒の長さは値の比で決まります。Enter で下の行へ移り、Alt と上下の矢印キーで
+            {`項目と値を編集します。${size.what}は値の比で決まります。`}Enter で下の行へ移り、Alt と上下の矢印キーで
             行を並べ替えます。
           </DialogDescription>
         </DialogHeader>
@@ -180,7 +197,7 @@ export function ChartDataDialog({
             className="grid grid-cols-[28px_36px_minmax(0,1fr)_112px_88px_36px] text-sm"
           >
             <div role="row" className="contents">
-              {["", "強調", "項目", "値", "棒", ""].map((h, i) => (
+              {["", "強調", "項目", "値", size.head, ""].map((h, i) => (
                 <div
                   key={i}
                   role="columnheader"
@@ -342,9 +359,17 @@ export function ChartDataDialog({
                 "グラフを選び直して開き直してください。"
               )}
             </p>
+          ) : zeroTotal ? (
+            <p className="text-xs text-pretty text-muted-foreground" data-testid="slide-chart-data-zero">
+              値がすべて 0 なので、割合を決められません。0 より大きい値を 1 つ以上入れてください
+            </p>
           ) : unfit ? (
             <p className="text-xs text-pretty text-muted-foreground" data-testid="slide-chart-data-unfit">
-              {`値が読めない${unit}・負の値・単位の違う${unit}があるため、棒の長さは今のままにします`}
+              {`値が読めない${unit}・負の値・単位の違う${unit}があるため、${size.what}は今のままにします`}
+            </p>
+          ) : offTotal !== null ? (
+            <p className="text-xs text-pretty text-muted-foreground" data-testid="slide-chart-data-total">
+              {`値の合計が ${offTotal}% です。割合は値の比で描きます`}
             </p>
           ) : null}
         </div>
@@ -356,7 +381,7 @@ export function ChartDataDialog({
           <Button
             type="button"
             onClick={apply}
-            disabled={!filled.length || !changed || stale}
+            disabled={!filled.length || !changed || stale || zeroTotal}
             data-testid="slide-chart-data-apply"
           >
             反映

@@ -21,9 +21,13 @@ export interface ExportReport {
   rasterized: number;
 }
 
+/// タイムラインの節目の印（砂箱 editor-sandbox/src/bridge.ts と対）。
+export type MilestoneState = "done" | "now" | "plan";
+const MILESTONE_STATES: readonly MilestoneState[] = ["done", "now", "plan"];
+
 /// 図の部品（棒グラフ・工程表）の選択状態。値はクラス（h-/w-/from-/span-）が持つ。
 export interface FigureState {
-  /// 棒の長さ（chart-bar の h- / hbar-fill の w-・5〜100）。棒を選んでいなければ null。
+  /// 棒の長さ（chart-bar・line-dot の h- / hbar-fill の w-・5〜100）。棒を選んでいなければ null。
   bar: number | null;
   /// 工程表の帯の開始列・列数（from- / span-・1〜12）。帯を選んでいなければ null。
   from: number | null;
@@ -32,12 +36,15 @@ export interface FigureState {
   /// 目盛りが無ければ null。
   fromLabel: string | null;
   endLabel: string | null;
-  /// グラフ（chart / hbars）の中を選んでいるか。
+  /// グラフ（chart / line-chart / hbars）の中を選んでいるか。
   fit: boolean;
   /// そのグラフの値がすべて読めて単位が揃い、棒を数値の比に合わせられるか。
   fittable: boolean;
   /// 選択中のグラフの行（項目・値・強調）。グラフの外・工程表なら null。
   data: ChartData | null;
+  /// タイムラインの節目を選んでいるときの印（done = 済んだ節目の dim・now = 印なし・plan = 予定）。
+  /// 節目の外なら null。
+  milestone: MilestoneState | null;
 }
 
 /// 選択中のセルで行える表の操作（砂箱 editor-sandbox/src/bridge.ts と対）。
@@ -71,11 +78,15 @@ export interface SelectionState {
   table: TableState | null;
   /// ドライブの画像を選んでいるときの代替テキスト。
   image: { alt: string; node: string } | null;
+  /// 空の画像の枠（写真のレイアウト）を選んでいる（画像を入れると枠の位置に入る）。
+  slot: boolean;
 }
 
 export interface EditorState {
   canUndo: boolean;
   canRedo: boolean;
+  /// 元に戻すの履歴の位置（`epoch` は履歴を空にするたびに増え、`pointer` はその中の位置）。
+  history: { epoch: number; pointer: number };
   editable: boolean;
   /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
   overflow: boolean;
@@ -106,7 +117,10 @@ export type HostMessage =
   | { type: "insert"; block: string }
   /// ドライブの画像を入れる（node はファイルの id。src は持たせない）。`at` は砂箱が入れる位置
   /// （ドロップした先など）を覚えた合札（image:file で届いたもの）。無ければ選択の位置。
-  | { type: "insert:image"; node: string; alt: string; at?: string }
+  /// `slot` は空の画像の枠の合札（`slot:pin`・枠のダブルクリック・ドロップで覚えさせたもの）。あればその枠に入れる。
+  | { type: "insert:image"; node: string; alt: string; at?: string; slot?: string }
+  /// いま選んでいる空の画像の枠を `token` で覚えさせる（選ぶ間に選択が移っても、その枠に入れる）。
+  | { type: "slot:pin"; token: string }
   | { type: "image:alt"; alt: string }
   /// いま選んでいる画像を、差し替えの対象として token で覚えさせる（差し替えを選び始めるとき）。
   | { type: "image:pin"; token: string }
@@ -122,9 +136,11 @@ export type HostMessage =
   /// 図の値の増減（棒は 5% 単位の段数、帯は列数）。連打でも古い値を基準に上書きしないよう増減で送る。
   | { type: "figure"; bar?: number; from?: number; span?: number }
   | { type: "figure:fit" }
+  | { type: "figure:milestone"; state: MilestoneState }
   | { type: "figure:data"; rows: ChartRow[]; base: ChartData }
   | { type: "table"; op: TableOp }
-  | { type: "flush" }
+  /// keepSelection: 選択を残したまま、保存待ちの本文だけを送る（元に戻す前。古い砂箱は無視して選択を外す）。
+  | { type: "flush"; keepSelection?: boolean }
   | {
       type: "export:run";
       slides: SlideData[];
@@ -150,11 +166,15 @@ export type SandboxMessage =
   | { type: "selection:clear" }
   | { type: "canvas:dismiss" }
   | { type: "canvas:page"; delta: -1 | 1 }
+  /// キャンバスで ⌘Z / ⇧⌘Z（⌃Y）を押した。
+  | { type: "history"; op: "undo" | "redo" }
   | { type: "state"; state: EditorState }
   | { type: "export:done"; blob: Blob; report: ExportReport }
   /// キャンバスへ貼り付け・ドロップしたファイル。中身も大きさも検証していない（受け手が確かめる）。
-  /// `at` は入れる位置を砂箱が覚えた合札（insert:image でそのまま返す）。
-  | { type: "image:file"; file: Blob; name: string; at?: string }
+  /// `at` は入れる位置を砂箱が覚えた合札、`slot` は空の画像の枠の合札（どちらも insert:image でそのまま返す）。
+  | { type: "image:file"; file: Blob; name: string; at?: string; slot?: string }
+  /// 空の画像の枠をダブルクリックした（画像を選ぶ入口を開く。`slot` はその枠の合札）。
+  | { type: "image:pick"; slot: string }
   | { type: "export:error"; message: string }
   | { type: "print:open" }
   | { type: "print:done" }
@@ -194,7 +214,20 @@ function parseFigure(value: unknown): FigureState | null {
   const fromLabel = label(f.fromLabel);
   const endLabel = label(f.endLabel);
   if (fromLabel === undefined || endLabel === undefined) return null;
-  return { bar, from, span, fromLabel, endLabel, fit: f.fit, fittable: f.fittable, data: parseChartData(f.data) };
+  // 節目の印は、無い・null なら節目の外。列挙の外の値は形の崩れとして図ごと捨てる。
+  const milestone = f.milestone === undefined || f.milestone === null ? null : MILESTONE_STATES.find((m) => m === f.milestone);
+  if (milestone === undefined) return null;
+  return {
+    bar,
+    from,
+    span,
+    fromLabel,
+    endLabel,
+    fit: f.fit,
+    fittable: f.fittable,
+    data: parseChartData(f.data),
+    milestone,
+  };
 }
 
 /// 表の操作の可否を検証する。形が崩れていれば「表の外」（null）として扱う。
@@ -221,6 +254,15 @@ function parseImage(value: unknown): { alt: string; node: string } | null {
   const { alt, node } = value as Record<string, unknown>;
   if (typeof alt !== "string" || !isDriveImageId(node)) return null;
   return { alt: alt.slice(0, IMAGE_ALT_MAX), node: node.toLowerCase() };
+}
+
+/// 履歴の位置。壊れていれば「履歴を作り直したばかり」として扱う（エディタの操作を先に戻す側に倒れる）。
+function parseHistory(value: unknown): { epoch: number; pointer: number } {
+  const v = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const int = (n: unknown, min: number) => (Number.isSafeInteger(n) && (n as number) >= min ? (n as number) : null);
+  const epoch = int(v.epoch, 0);
+  const pointer = int(v.pointer, -1);
+  return epoch === null || pointer === null ? { epoch: -1, pointer: -1 } : { epoch, pointer };
 }
 
 function parseState(value: unknown): EditorState | null {
@@ -259,11 +301,13 @@ function parseState(value: unknown): EditorState | null {
       figure: parseFigure(s.figure),
       table: parseTable(s.table),
       image: parseImage(s.image),
+      slot: s.slot === true,
     };
   }
   // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
   const overflow = v.overflow === true;
-  return { canUndo: v.canUndo, canRedo: v.canRedo, editable: v.editable, overflow, selection };
+  const history = parseHistory(v.history);
+  return { canUndo: v.canUndo, canRedo: v.canRedo, history, editable: v.editable, overflow, selection };
 }
 
 /// HTML ペイロードの上限（暴走・メモリ圧迫の遮断。1 スライドとして十分大きい）。
@@ -295,6 +339,9 @@ export function keepCanvasFocus(e: Event) {
 
 /// 部品を覚えさせた合札（砂箱の `crypto.randomUUID()`）。
 const isPinToken = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{8,64}$/i.test(v);
+
+/// 画像を入れる先として砂箱が覚えた合札（`at`: 入れる位置・`slot`: 空の画像の枠）。
+export type ImagePlace = { at?: string; slot?: string };
 
 export function parseSandboxMessage(data: unknown): SandboxMessage | null {
   if (typeof data !== "object" || data === null) return null;
@@ -336,6 +383,8 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
       return { type: "flushed" };
     case "canvas:page":
       return record.delta === 1 || record.delta === -1 ? { type: "canvas:page", delta: record.delta } : null;
+    case "history":
+      return record.op === "undo" || record.op === "redo" ? { type: "history", op: record.op } : null;
     case "state": {
       const state = parseState(record.state);
       return state ? { type: "state", state } : null;
@@ -349,12 +398,15 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
       return null;
     }
     case "image:file": {
-      const { file, name, at } = record;
+      const { file, name, at, slot } = record;
       // 大きさはここでは絞らない（受け手が中身を読む前に大きさを見て「大きすぎます」と知らせる）。
       if (!(file instanceof Blob) || !shortString(name, 200)) return null;
-      if (at === undefined) return { type: "image:file", file, name };
-      return isPinToken(at) ? { type: "image:file", file, name, at } : null;
+      if (at !== undefined && !isPinToken(at)) return null;
+      if (slot !== undefined && !isPinToken(slot)) return null;
+      return { type: "image:file", file, name, ...(at === undefined ? {} : { at }), ...(slot === undefined ? {} : { slot }) };
     }
+    case "image:pick":
+      return isPinToken(record.slot) ? { type: "image:pick", slot: record.slot } : null;
     case "export:error": {
       const { message } = record;
       if (typeof message === "string" && message.length <= 2000) {

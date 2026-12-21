@@ -19,6 +19,7 @@ import {
   usePageChrome,
   type ChromeMenuItem,
 } from "@/components/shell/page-header-context";
+import { SlideTitle } from "@/components/slides/slide-title";
 import { Button } from "@/components/ui/button";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import {
@@ -167,6 +168,8 @@ export type SlideChromeState = SlideActions & {
   provider: CollabProvider | null;
   chatOpen: boolean;
   onToggleChat: () => void;
+  /// 名前を変える（拡張子なしの新しい名前）。無ければ名前は押せない。
+  onRename?: (name: string) => Promise<void>;
 };
 
 /// クロームを登録する。`state` が null の間（読み込み中・開けない）は戻るだけを出す。
@@ -183,11 +186,12 @@ export function useSlideChrome(state: SlideChromeState | null): void {
   const onPrint = state?.onPrint;
   const onPresent = state?.onPresent;
   const empty = state?.empty ?? false;
+  const onRename = state?.onRename;
 
   usePageChrome(() => {
     if (!status || !onToggleChat || !onExport || !onPrint || !onPresent) return { back };
     return {
-      title: name,
+      title: name === undefined ? undefined : <SlideTitle name={name} editable={editable} onRename={onRename} />,
       menuTitle: name,
       back,
       subtitle: (
@@ -213,5 +217,19 @@ export function useSlideChrome(state: SlideChromeState | null): void {
       assistant: { active: chatOpen, onToggle: onToggleChat, testId: "slide-ask-ai" },
       menu: slideMenuItems({ onExport, onPrint, onPresent, empty }),
     };
-  }, [back, name, editable, status, synced, provider, chatOpen, onToggleChat, onExport, onPrint, onPresent, empty]);
+  }, [
+    back,
+    name,
+    editable,
+    status,
+    synced,
+    provider,
+    chatOpen,
+    onToggleChat,
+    onExport,
+    onPrint,
+    onPresent,
+    empty,
+    onRename,
+  ]);
 }

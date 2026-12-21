@@ -27,6 +27,8 @@ import {
   type SlideTheme,
 } from "@/lib/slides/design";
 import { applyDriveImages, useDriveImages, type DriveImageMap } from "@/lib/slides/drive-images";
+import { centerAttr, colsChartAttr, colsChartFit, fitAttr, hbarAttr, hbarFit, narrowAttr, slideFit, statAttr, statFit, tableCenter, tableNarrow } from "@/lib/slides/fit";
+import { keepNumberPrefixes } from "@/lib/slides/nobr";
 import { cn } from "@/lib/utils";
 
 export { SLIDE_HEIGHT, SLIDE_WIDTH };
@@ -49,9 +51,12 @@ export function slideSrcDoc(
   const html = applyDriveImages(sanitize(slide.html), images);
   // 枠は自前で組んだ HTML（文言はエスケープ済み）なので、サニタイズの後ろに足す。
   const bg = safeBackground(slide.bg);
-  const body = html + slideChromeHtml(html, chrome, Boolean(bg));
+  // 接頭語と数字を包む span は表示用（段の見積もりと枠の選び方は元の HTML で決める）。
+  const body = keepNumberPrefixes(html) + slideChromeHtml(html, chrome, Boolean(bg));
   const css = slideCss("body", theme, bg) + slideChromeCss("body > .slide-chrome", theme, bg);
-  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SLIDE_CSP}"><style>html{margin:0;overflow:hidden}${css}</style></head><body>${body}</body></html>`;
+  // 短い文を大きく見せる段（文字数からの見積もり・全描画面で同じ段）と、長い数値を縮める段（端末の書体で測る・同じ端末の描画面で同じ段）。
+  const fit = fitAttr(slideFit(html)) + statAttr(statFit(html)) + narrowAttr(tableNarrow(html)) + centerAttr(tableCenter(html)) + hbarAttr(hbarFit(html)) + colsChartAttr(colsChartFit(html));
+  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SLIDE_CSP}"><style>html{margin:0;overflow:hidden}${css}</style></head><body${fit}>${body}</body></html>`;
 }
 
 /// スライド 1 枚を 16:9 で描画する（親要素の幅に自動フィット）。
@@ -76,7 +81,9 @@ export function SlideFrame({
   React.useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const observer = new ResizeObserver((entries) => {
+    // 別ウィンドウ（発表者ビュー）に描くときは、そのウィンドウの ResizeObserver で見る。
+    const Observer = el.ownerDocument.defaultView?.ResizeObserver ?? ResizeObserver;
+    const observer = new Observer((entries) => {
       const width = entries[0]?.contentRect.width ?? 0;
       setScale(width / SLIDE_WIDTH);
     });
