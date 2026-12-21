@@ -229,6 +229,68 @@ const ALL_VOCAB: ToolActivityItem[] = [
   { name: "tool_search", input: { query: "select:csv.query,csv.patch" } },
 ].map((t, i) => ({ ...t, key: `v${i}`, id: `v${i}`, running: false, ok: true, step: i }));
 
+/// コード実行（行を押すと実行したコードと出力の全文を開く）。成功・失敗・実行中・shell を並べる。
+const CODE_RUNS: ToolActivityItem[] = [
+  {
+    key: "c1",
+    id: "c1",
+    name: "code_interpreter",
+    running: false,
+    ok: true,
+    step: 0,
+    input: {
+      code: [
+        "import pandas as pd",
+        "",
+        "df = pd.DataFrame({\"月\": [\"1月\", \"2月\", \"3月\"], \"売上\": [120, 95, 130]})",
+        "df[\"前月比\"] = df[\"売上\"].pct_change().round(3)",
+        "print(df.to_string(index=False))",
+        "print(\"合計:\", df[\"売上\"].sum())",
+      ].join("\n"),
+    },
+    result: [
+      " 月  売上    前月比",
+      "1月 120      NaN",
+      "2月  95   -0.208",
+      "3月 130    0.368",
+      "合計: 345",
+    ].join("\n"),
+  },
+  {
+    key: "c2",
+    id: "c2",
+    name: "code_interpreter",
+    running: false,
+    ok: false,
+    step: 1,
+    input: { code: "import pandas as pd\ndf = pd.read_excel(\"/workspace/売上.xlsx\")\nprint(df.head())" },
+    result: [
+      "exit code 1",
+      "Traceback (most recent call last):",
+      "  File \"<stdin>\", line 2, in <module>",
+      "FileNotFoundError: [Errno 2] No such file or directory: '/workspace/売上.xlsx'",
+    ].join("\n"),
+  },
+  {
+    key: "c3",
+    id: "c3",
+    name: "shell",
+    running: false,
+    ok: true,
+    step: 2,
+    input: { cmd: "wc -l report.csv" },
+    result: "1024 report.csv",
+  },
+  {
+    key: "c4",
+    id: "c4",
+    name: "code_interpreter",
+    running: true,
+    step: 3,
+    input: { code: "import time\nprint(sum(range(10**7)))" },
+  },
+];
+
 /// ローリングの「動き」を確認するための再生デモ。
 /// 実 LLM が無いとツールが 1 件ずつ増える様子を見られない（stub は一瞬で終わる）ため、
 /// ここで一定間隔に追加して、新着が下から入り古い行が上へ抜けるのを目視する。
@@ -328,6 +390,9 @@ export default function ToolActivityGalleryPage() {
         <ToolActivity items={DONE} />
       </Cell>
 
+      <Cell id="code-runs" title="コード実行（展開して行を押すと、コードと出力の全文）">
+        <ToolActivity items={CODE_RUNS} streaming />
+      </Cell>
       <Cell id="delegation" title="委譲（同一ステップ 3 体＝並行。展開で担当範囲とステップ数）">
         <ToolActivity items={DELEGATION} />
       </Cell>

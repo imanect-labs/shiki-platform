@@ -84,6 +84,53 @@ test.describe("ツール実行表示ギャラリー", () => {
     if (SHOTS) await delegation.screenshot({ path: `${SHOTS}/tool-activity-delegation.png` });
   });
 
+  test("コード実行の行を押すと、実行したコードと出力の全文を開ける", async ({ page }) => {
+    const cell = page.getByTestId("tool-activity-code-runs");
+    await cell.getByRole("button").first().click();
+    const rows = cell.getByTestId("code-run-open");
+    await expect(rows).toHaveCount(4);
+    const dialog = page.getByTestId("code-run-dialog");
+
+    // 成功: コードと出力の全文（行には先頭しか出ない末尾の行まで）が見える。
+    await rows.nth(0).click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId("code-run-source")).toContainText("df[\"前月比\"] = df[\"売上\"].pct_change()");
+    await expect(dialog.getByTestId("code-run-output")).toContainText("合計: 345");
+    await expect(dialog.getByText("出力（エラー）")).toHaveCount(0);
+    if (SHOTS) await dialog.screenshot({ path: `${SHOTS}/code-run-dialog.png` });
+    // Esc で閉じ、押した行へフォーカスが戻る。
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(rows.nth(0)).toBeFocused();
+
+    // 失敗: エラーと分かる見出しで、トレースバックの全文を出す。キーボード（Enter）でも開ける。
+    await rows.nth(1).focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByText("出力（エラー）")).toBeVisible();
+    await expect(dialog.getByTestId("code-run-output")).toContainText("FileNotFoundError");
+    if (SHOTS) await dialog.screenshot({ path: `${SHOTS}/code-run-dialog-failed.png` });
+    await page.keyboard.press("Escape");
+
+    // shell: コマンドと出力。
+    await rows.nth(2).click();
+    await expect(dialog.getByTestId("code-run-source")).toContainText("wc -l report.csv");
+    await expect(dialog.getByTestId("code-run-output")).toContainText("1024 report.csv");
+    await page.keyboard.press("Escape");
+
+    // 実行中: コードは見え、出力は実行中と出す。
+    await rows.nth(3).click();
+    await expect(dialog.getByTestId("code-run-source")).toContainText("sum(range(10**7))");
+    await expect(dialog.getByTestId("code-run-output")).toContainText("実行中…");
+    await page.keyboard.press("Escape");
+  });
+
+  test("コード実行以外の行は押し先にならない", async ({ page }) => {
+    const done = page.getByTestId("tool-activity-done");
+    await done.getByRole("button").first().click();
+    await expect(done.getByTestId("tool-activity-expanded")).toBeVisible();
+    await expect(done.getByTestId("code-run-open")).toHaveCount(0);
+  });
+
   test("全ツール語彙に日本語ラベルがある（生の英識別子を出さない）", async ({ page }) => {
     const vocab = page.getByTestId("tool-activity-vocab");
     await vocab.getByRole("button").first().click();
