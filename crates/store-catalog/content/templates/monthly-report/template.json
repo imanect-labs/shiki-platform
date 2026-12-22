@@ -2,8 +2,8 @@
   "id": "monthly-report",
   "format": "slide",
   "title": "月次報告・定例の報告",
-  "summary": "今月のまとめ → 前月からの変化 → 進み具合 → 課題と相談 → 来月の予定。部署の定例で毎月使う 6 枚。",
-  "description": "部署やチームの定例で、毎月（または毎週）同じ形で報告するための構成です。最初の 1 枚で結論と目標に対する進み具合を見せ、前月からの変化・案件の状況・相談したいことの順に話して、来月の予定で終えます。形を固定しておくと、聞く側が毎回同じ場所を見れば済みます。週次の定例にも、「今月」を「今週」に替えて使えます。",
+  "summary": "まとめ → 前の月との比較 → 進み具合 → 課題と相談 → 来月の予定。毎月同じ型で続ける 6 枚。",
+  "description": "暦と大小の枠で組んだ、毎月の定例のための報告です。指標を 3 つに固定して目標との差を見せ、取り組みは「順調・注意・遅れ」の 3 列に並べます。報告だけで終わらないよう、この場で決めたいことと来月の期限まで書きます。週次の定例にも使えます。",
   "category": "経営・企画",
   "tags": ["月次報告", "週次報告", "定例", "報告", "KPI", "進捗"],
   "file_name": "月次報告",
@@ -11,6 +11,27 @@
     "添付の実績の CSV から、2 枚目と 3 枚目の数字を埋めて",
     "先月の月次報告から、3 枚目の「10 月」の列を埋めて",
     "4 枚目の取り組みを、遅れているものから並べて",
-    "週次の定例で使うので、「今月」を「今週」に直して"
+    "週次の定例で使うので、「11 月」の表記を「第 48 週」に直して"
+  ],
+  "swatch": ["blue", "yellow", "pink"],
+  "palettes": [
+    {
+      "id": "cobalt",
+      "name": "青と黄",
+      "base_theme": "mist",
+      "colors": { "base": "#e9edf5", "card": "#ffffff", "lane": "#dbe2ef", "track": "#dfe5ef", "line": "#d5dce9", "ink": "#111a33", "muted": "#56607a", "blue": "#1f49e0", "blue2": "#4168ee", "on_blue": "#ffffff", "yellow": "#ffd23f", "on_yellow": "#2b2304", "pink": "#ff9d8c", "pink2": "#ffc6bb", "on_pink": "#3d0f07", "pink_text": "#b8321b" }
+    },
+    {
+      "id": "teal",
+      "name": "青緑と橙",
+      "base_theme": "ocean",
+      "colors": { "base": "#e8f0ef", "card": "#ffffff", "lane": "#d7e5e3", "track": "#dbe6e4", "line": "#cfdedb", "ink": "#0f2625", "muted": "#4d6362", "blue": "#086262", "blue2": "#27797a", "on_blue": "#ffffff", "yellow": "#ffcf70", "on_yellow": "#2e2205", "pink": "#f7a072", "pink2": "#fbcdb3", "on_pink": "#3a1604", "pink_text": "#ad4210" }
+    },
+    {
+      "id": "graphite",
+      "name": "灰と赤",
+      "base_theme": "mono",
+      "colors": { "base": "#ededeb", "card": "#ffffff", "lane": "#dfdfdc", "track": "#e0e0dd", "line": "#d6d6d2", "ink": "#1a1a19", "muted": "#5d5d59", "blue": "#262625", "blue2": "#4a4a48", "on_blue": "#ffffff", "yellow": "#f0c955", "on_yellow": "#2a2106", "pink": "#ef8f86", "pink2": "#f6c3bd", "on_pink": "#3a0c08", "pink_text": "#b32a1f" }
+    }
   ]
 }

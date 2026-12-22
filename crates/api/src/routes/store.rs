@@ -85,7 +85,7 @@ pub async fn list_templates(
 /// テンプレートの詳細の配色。
 #[derive(Debug, Default, Deserialize, IntoParams)]
 pub struct TemplateThemeQuery {
-    /// スライドの配色（`navy`・`sakura`・`shinryoku`・`white`。知らない配色は既定）。
+    /// スライドの配色（テンプレートの `themes` の `id`。知らない配色・省略は先頭の配色）。
     #[serde(default)]
     pub theme: Option<String>,
 }

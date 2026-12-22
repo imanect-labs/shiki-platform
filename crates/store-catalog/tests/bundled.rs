@@ -72,18 +72,43 @@ fn search_finds_by_title_and_tag() {
     assert!(c.workflow("nope").is_none());
 }
 
+/// エディタのテーマの ID（描画と AI のツールが読むのと同じ定義）。
+#[allow(clippy::expect_used)]
+fn editor_theme_ids() -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web/src/lib/slides/themes.json");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("themes.json")).expect("JSON");
+    json.as_array()
+        .or_else(|| json["themes"].as_array())
+        .expect("テーマの一覧")
+        .iter()
+        .filter_map(|t| t["id"].as_str().map(str::to_string))
+        .collect()
+}
+
 #[test]
 fn slides_use_known_tokens_and_survive_sanitizer() {
     let c = Catalog::bundled();
+    let editor_themes = editor_theme_ids();
     for t in c.templates(Some(TemplateFormat::Slide), "") {
-        for th in theme::THEMES {
-            let detail = c.template(&t.id, Some(th.id)).expect("詳細");
+        assert!(t.themes.len() >= 2, "{}: 配色を選べる", t.id);
+        for th in &t.themes {
+            assert!(th.swatch.len() >= 2, "{}: 配色の見本", t.id);
+            let detail = c.template(&t.id, Some(&th.id)).expect("詳細");
+            assert_eq!(detail.theme.as_deref(), Some(th.id.as_str()));
             let TemplateBody::Slide { slides, content } = &detail.body else {
                 panic!("{} はスライド", t.id)
             };
             assert_eq!(
                 content["slides"].as_array().map(Vec::len),
                 Some(slides.len())
+            );
+            let base = content["meta"]["theme_id"].as_str().expect("テーマ");
+            assert!(
+                editor_themes.iter().any(|id| id == base),
+                "{}: エディタに無いテーマ {base}",
+                t.id
             );
             for s in slides {
                 // 色の名前はすべて置き換わっている（知らない名前が残らない）。

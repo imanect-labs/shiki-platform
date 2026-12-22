@@ -51,21 +51,22 @@ test("テンプレート: 一覧の見た目から開き、配色を替えて作
     await page.waitForURL(/\/store\/templates\/proposal-deck$/);
     await expect(page.getByRole("heading", { name: "提案書", level: 1 })).toBeVisible();
     await expect(page.getByRole("list", { name: "ページ" }).getByRole("button")).toHaveCount(6);
-    await page.getByTestId("store-theme-sakura").click();
-    await expect(page.getByTestId("store-theme-sakura")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("store-theme-light").click();
+    await expect(page.getByTestId("store-theme-light")).toHaveAttribute("aria-checked", "true");
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/store-template.png` });
 
     await page.getByTestId("store-template-create").click();
     await page.waitForURL(/\/slides\/[0-9a-f-]+$/, { timeout: 20_000 });
     const id = page.url().split("/").pop()!;
     created.push(id);
-    // 作ったスライドは桜の配色（サーバが当てた色）で、テンプレートの枚数がそろっている。
+    // 作ったスライドは選んだ配色（サーバが当てた色）で、テンプレートの枚数がそろっている。
     const { url } = (await (await page.request.get(`/api/files/${id}/download-url`)).json()) as { url: string };
     const deck = (await (await page.request.get(url)).json()) as {
-      slides: { html: string }[];
+      slides: { html: string; bg: { color: string } }[];
     };
     expect(deck.slides).toHaveLength(6);
     expect(deck.slides[0].html).not.toContain("{{");
+    expect(deck.slides[0].bg.color).toBe("#f6f7fa");
   } finally {
     await cleanupAll(...created.map((id) => () => trashFileApi(page, id)));
   }
