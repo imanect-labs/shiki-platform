@@ -5,6 +5,8 @@ use utoipa::{
     Modify, OpenApi,
 };
 
+mod store;
+
 #[derive(OpenApi)]
 #[openapi(
     info(title = "shiki API", version = "0.0.0", description = "shiki-platform API"),
@@ -947,5 +949,6 @@ impl Modify for SecurityAddon {
 pub fn openapi_json() -> String {
     let mut doc = ApiDoc::openapi();
     doc.merge(crate::openapi_messaging::MessagingApiDoc::openapi());
+    doc.merge(store::StoreApiDoc::openapi());
     doc.to_pretty_json().expect("OpenAPI JSON 生成に失敗")
 }

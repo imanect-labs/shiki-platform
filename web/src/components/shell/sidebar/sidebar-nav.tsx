@@ -6,23 +6,22 @@ import { PenSquare, Search, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import {
-  APPROVALS_NAV,
   APPS_NAV,
   DATA_NAV,
   DRIVE_ICON,
   DRIVE_ROOT,
   MESSAGES_NAV,
   SKILLS_NAV,
+  STORE_NAV,
   WORKFLOWS_NAV,
   isActivePath,
 } from "@/lib/nav-config";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { approvalBadge, useApprovalCount } from "@/hooks/use-approval-count";
 import { useUnreadMentions } from "@/hooks/use-unread-mentions";
+import { NotificationBell } from "../notification-bell";
 import { CountBadge, NavItem, type NavBadge } from "./nav-item";
 import { useSidebar } from "./sidebar-context";
 
-/// スマホのドロワのナビ 1 マス（アイコン上・ラベル下）。
 /// 未読のメンションの件数（ナビのメッセージ項目の右上）。0 なら出さない。
 export function MentionBadge({ count, className }: { count: number; className?: string }) {
   if (count <= 0) return null;
@@ -40,6 +39,7 @@ export function MentionBadge({ count, className }: { count: number; className?: 
   );
 }
 
+/// スマホのドロワのナビ 1 マス（アイコン上・ラベル下）。
 function NavTile({
   icon: Icon,
   label,
@@ -85,16 +85,16 @@ function NavTile({
   );
 }
 
-/// スマホのドロワ上部: 「新しいチャット」（主ボタン）と検索を 1 段に、その下にナビ 6 マスを 3 列 2 行。
+/// スマホのドロワ上部: 「新しいチャット」（主ボタン）と検索・ベルを 1 段に、その下にナビ 6 マスを 3 列 2 行。
 /// 「メッセージ」「ワークフロー」が 6 列では収まらない（省略される）ので 3 列にし、マスを低くして縦幅を抑える。
-/// 「承認」は PC と同じくマスの下に件数つきの 1 行で置く（マスに足すと 3 列の 3 段目が 1 マスだけになる）。
+/// 「ストア」は PC と同じくマスの下の 1 行に置く（マスに足すと 3 列の 3 段目が 1 マスだけになる）。
 /// 履歴に使える縦幅を広げるため、ドライブの子メニューはここに出さない（区画の切替はドライブ画面上端のタブ）。
+/// 承認の受信箱はベルから入る（#1482）。
 function MobileNav({ onNavigate }: { onNavigate?: () => void }) {
   const router = useRouter();
   const pathname = usePathname();
   const { setSearchOpen } = useSidebar();
   const mentions = useUnreadMentions();
-  const approvals = approvalBadge(useApprovalCount());
   const tiles = [
     { key: "drive", label: "ドライブ", href: DRIVE_ROOT, icon: DRIVE_ICON },
     MESSAGES_NAV,
@@ -127,6 +127,7 @@ function MobileNav({ onNavigate }: { onNavigate?: () => void }) {
         >
           <Search className="size-5" aria-hidden />
         </button>
+        <NotificationBell variant="mobile" onNavigate={onNavigate} />
       </div>
       <nav aria-label="メインナビゲーション" className="grid grid-cols-3 gap-1">
         {tiles.map((t) => (
@@ -141,11 +142,10 @@ function MobileNav({ onNavigate }: { onNavigate?: () => void }) {
           />
         ))}
         <NavItem
-          icon={APPROVALS_NAV.icon}
-          label={APPROVALS_NAV.label}
-          badge={approvals}
-          href={APPROVALS_NAV.href}
-          active={isActivePath(APPROVALS_NAV.href, pathname)}
+          icon={STORE_NAV.icon}
+          label={STORE_NAV.label}
+          href={STORE_NAV.href}
+          active={isActivePath(STORE_NAV.href, pathname)}
           className="col-span-3"
           onClick={onNavigate}
         />
@@ -185,48 +185,54 @@ function TileInner({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
   );
 }
 
-/// PC の展開時: 主ボタン「新しいチャット」と検索（スマホのドロワと同じ 1 段）、その下にナビ 6 項目の 3×2 タイル
-/// （アイコン上・ラベル下）。ドライブの区画はサイドバーに出さず、ドライブ画面上端のタブが担う。
-/// 「承認」はタイルの下に件数つきの 1 行で置く（タイルに足すと 3 列の 3 段目が 1 マスだけになる）。
-/// 承認の件数はこの中とレールだけで読む（スマホのドロワは [`MobileNav`] が読む）。
-function DesktopNav({ onNavigate }: { onNavigate?: () => void }) {
+/// PC の展開時の上端（固定）: 主ボタン「新しいチャット」と、その右の検索・ベル（承認の受信箱とお知らせ・#1482）。
+/// 検索はスマホのドロワと同じくこの 1 段に置き、ナビのタイルを 6 項目の 3×2 に収める。
+/// この下（ナビのタイル・ストア・履歴）は 1 つの領域としてスクロールする（[`DesktopTiles`]）。
+export function DesktopTop({ onNavigate }: { onNavigate?: () => void }) {
   const router = useRouter();
-  const pathname = usePathname();
   const { setSearchOpen } = useSidebar();
+  return (
+    <div className="flex gap-1.5 px-2.5">
+      <button
+        type="button"
+        onClick={() => {
+          router.push("/");
+          onNavigate?.();
+        }}
+        className="flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-[12px] bg-primary px-3 text-[13.5px] font-semibold text-primary-foreground shadow-sm outline-none transition-[transform,background-color] duration-[var(--duration-fast)] ease-[var(--ease-standard)] hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar active:scale-[0.98]"
+      >
+        <PenSquare className="size-[18px] shrink-0" aria-hidden />
+        新しいチャット
+      </button>
+      {/* 検索（実体はシェルのパレット）。⌘K はツールチップで示す。 */}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            aria-label="文書・チャットを検索"
+            aria-keyshortcuts="Meta+K Control+K"
+            className="flex size-10 shrink-0 items-center justify-center rounded-[12px] bg-card text-sidebar-foreground/70 ring-1 ring-sidebar-border outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring active:scale-[0.97]"
+          >
+            <Search className="size-[18px]" aria-hidden />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">検索（⌘K）</TooltipContent>
+      </Tooltip>
+      <NotificationBell onNavigate={onNavigate} />
+    </div>
+  );
+}
+
+/// PC の展開時のナビ: ナビ 6 項目の 3×2 タイル（スマホのドロワと同じアイコン上・ラベル下の並び）と、
+/// その下の「ストア」の 1 行（タイルに足すと 3 列の 3 段目が 1 マスだけになる）。ドライブの区画はサイドバーに
+/// 出さず、ドライブ画面上端のタブが担う。承認の受信箱はベル（[`DesktopTop`]）から入る。
+export function DesktopTiles({ onNavigate }: { onNavigate?: () => void }) {
+  const pathname = usePathname();
   const mentions = useUnreadMentions();
-  const approvals = approvalBadge(useApprovalCount());
 
   return (
-    <div className="flex flex-col gap-3 px-2.5">
-      <div className="flex gap-1.5">
-        <button
-          type="button"
-          onClick={() => {
-            router.push("/");
-            onNavigate?.();
-          }}
-          className="flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-[12px] bg-primary px-3 text-[13.5px] font-semibold text-primary-foreground shadow-sm outline-none transition-[transform,background-color] duration-[var(--duration-fast)] ease-[var(--ease-standard)] hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar active:scale-[0.98]"
-        >
-          <PenSquare className="size-[18px] shrink-0" aria-hidden />
-          新しいチャット
-        </button>
-        {/* 検索（実体はシェルのパレット）。⌘K はツールチップで示す。 */}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              aria-label="文書・チャットを検索"
-              aria-keyshortcuts="Meta+K Control+K"
-              className="flex size-10 shrink-0 items-center justify-center rounded-[12px] bg-card text-sidebar-foreground/70 ring-1 ring-sidebar-border outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring active:scale-[0.97]"
-            >
-              <Search className="size-[18px]" aria-hidden />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">検索（⌘K）</TooltipContent>
-        </Tooltip>
-      </div>
-
+    <div className="px-2.5">
       <nav aria-label="メインナビゲーション" className="grid grid-cols-3 gap-1.5">
         {MAIN_NAV.map((item) => {
           const active = isActivePath(item.href, pathname);
@@ -246,11 +252,10 @@ function DesktopNav({ onNavigate }: { onNavigate?: () => void }) {
           );
         })}
         <NavItem
-          icon={APPROVALS_NAV.icon}
-          label={APPROVALS_NAV.label}
-          badge={approvals}
-          href={APPROVALS_NAV.href}
-          active={isActivePath(APPROVALS_NAV.href, pathname)}
+          icon={STORE_NAV.icon}
+          label={STORE_NAV.label}
+          href={STORE_NAV.href}
+          active={isActivePath(STORE_NAV.href, pathname)}
           className="col-span-3"
           onClick={onNavigate}
         />
@@ -262,6 +267,8 @@ function DesktopNav({ onNavigate }: { onNavigate?: () => void }) {
 /// サイドバー上部のナビ。展開時はタイル（`DesktopNav`）、レール（collapsed）時はアイコンのみの縦列、
 /// スマホのドロワは詰めたレイアウト（`MobileNav`）。
 /// 検索ダイアログ本体はシェルで単一管理し、ここは開くトリガーのみ（多重マウント回避）。
+///
+/// PC の展開時はここを使わず、[`DesktopTop`]（固定）と [`DesktopTiles`]（履歴と一緒にスクロール）をサイドバーが並べる。
 export function SidebarNav({
   collapsed,
   mobile = false,
@@ -272,7 +279,13 @@ export function SidebarNav({
   onNavigate?: () => void;
 }) {
   if (mobile) return <MobileNav onNavigate={onNavigate} />;
-  if (!collapsed) return <DesktopNav onNavigate={onNavigate} />;
+  if (!collapsed)
+    return (
+      <div className="flex flex-col gap-3">
+        <DesktopTop onNavigate={onNavigate} />
+        <DesktopTiles onNavigate={onNavigate} />
+      </div>
+    );
   return <RailNav onNavigate={onNavigate} />;
 }
 
@@ -282,7 +295,6 @@ function RailNav({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { setSearchOpen } = useSidebar();
   const mentions = useUnreadMentions();
-  const approvals = approvalBadge(useApprovalCount());
 
   return (
     <div className="flex flex-col gap-2 px-2.5">
@@ -302,6 +314,7 @@ function RailNav({ onNavigate }: { onNavigate?: () => void }) {
         </TooltipTrigger>
         <TooltipContent side="right">新しいチャット</TooltipContent>
       </Tooltip>
+      <NotificationBell variant="rail" onNavigate={onNavigate} />
       <Tooltip>
         <TooltipTrigger asChild>
           <button
@@ -332,12 +345,11 @@ function RailNav({ onNavigate }: { onNavigate?: () => void }) {
           </div>
         ))}
         <NavItem
-          icon={APPROVALS_NAV.icon}
-          label={APPROVALS_NAV.label}
+          icon={STORE_NAV.icon}
+          label={STORE_NAV.label}
           collapsed
-          badge={approvals}
-          href={APPROVALS_NAV.href}
-          active={isActivePath(APPROVALS_NAV.href, pathname)}
+          href={STORE_NAV.href}
+          active={isActivePath(STORE_NAV.href, pathname)}
           onClick={onNavigate}
         />
       </nav>

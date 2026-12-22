@@ -271,6 +271,59 @@ impl ChatStore {
             agent_mode,
         })
     }
+
+    /// 声掛けを置く（新規作成の「AI と作る」・#1482）。まだ何も無いスレッドの根に、スキルが持つ決まった文を
+    /// アシスタントの最初のメッセージとして書く。モデルは呼ばない（run もジョブも作らない）。
+    ///
+    /// editor 権限を要求する。メッセージがすでにあるスレッドには置かない（`Invalid`）。返すのは置いたメッセージの id。
+    pub async fn insert_opening(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        text: &str,
+        trace_id: Option<&str>,
+    ) -> Result<Uuid, ChatError> {
+        self.require_thread(
+            ctx,
+            thread_id,
+            Relation::Editor,
+            AuditAction::ThreadPost,
+            trace_id,
+        )
+        .await?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(ChatError::Invalid("empty opening".into()));
+        }
+        let content = vec![ContentBlock::Text {
+            text: text.to_string(),
+        }];
+        let mut tx = self.db.begin().await.map_err(map_db)?;
+        let active = touch_live_thread(&mut tx, thread_id, ctx.tenant_id()).await?;
+        if active.is_some() {
+            return Err(ChatError::Invalid("thread already has messages".into()));
+        }
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO message (thread_id, org, tenant_id, role, content, agent_mode, parent_id) \
+             SELECT $1, $2, $3, 'assistant', $4, agent_mode, NULL FROM thread \
+             WHERE id = $1 AND tenant_id = $3 AND org = $2 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM message m WHERE m.thread_id = $1 AND m.tenant_id = $3 AND m.org = $2 \
+               ) \
+             RETURNING id",
+        )
+        .bind(thread_id)
+        .bind(ctx.org())
+        .bind(ctx.tenant_id())
+        .bind(Json(&content))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db)?
+        .ok_or_else(|| ChatError::Invalid("thread already has messages".into()))?;
+        super::branches::set_active_leaf(&mut tx, thread_id, ctx.tenant_id(), id).await?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(id)
+    }
 }
 
 /// 新しい発話をどこに置くか（#1166）。既定は表示中の枝の続き。
