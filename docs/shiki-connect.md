@@ -1,19 +1,22 @@
 # Shiki Connect 設計
 
 > 状態: 設計先行。製品実装は未マージ。最初の実装はファイルコネクターのみ。
-> [共通基盤](./connect-ops-foundation.md) / [Ops](./shiki-ops.md) / [PoC検証記録](./connect-poc-evidence.md)。
+> [共通基盤](./connect-ops-foundation.md) / [Ops](./shiki-ops.md) / [Desktop](./shiki-desktop.md) / [PoC検証記録](./connect-poc-evidence.md)。
 
 ## 1. 製品の境界
 
 ConnectはShikiと顧客内の業務データ/システムを安全につなぐ基盤である。
 Drive、RAG、AI、Workflowを社内へ拡張するが、端末/Platformの運用管理・更新・脆弱性管理はOpsが担当する。
 将来のDB読取、承認付き社内API操作、登録済みジョブ、ソースイベントは別コネクターとして追加する。
+対象はNAS・サーバーと、利用者個人のPCである。どちらも原本を動かさずその場で扱い、Driveとの複製の同期は行わない。
+複製を持ち合う同期とPC上のコード実行は[Desktop](./shiki-desktop.md)の別機能とする。
 ファイル操作を万能RPCや任意shellへ拡張しない。DBの行/列権限、API承認、ジョブ隔離は各adapterで別途設計する。
 
 ### 1.1 配置と既存基盤の再利用
 
 - **Shiki側のConnect Gateway**: 接続登録・接続世代、能力一覧、有界な要求配送、イベント受領。業務認可の代替ではない。
 - **Rust daemon**: 顧客内で常駐し、GatewayへアウトバウンドTLS接続。設定済みmountと利用者別view以外を触らない。
+- **個人端末モード**: 利用者のPCでは常駐サービスを置かず、Shiki Desktopが同じ部品を内蔵する。端末の持ち主だけが使える（[Desktop §4](./shiki-desktop.md#4-つなぐconnect-の個人端末モード)）。
 - **File Connector**: OS/共有方式固有の安全なhandle操作・ACL評価・範囲読取・変更検知。SMB/NFSは顧客内の接続で終端する。
 - **既存StorageService**: 原本読取/変更の単一入口。OpenFGA、tenant/org/principal、監査、outboxを再利用する。
 - **既存RAG**: outbox→parse/chunk/embed→Qdrant/Tantivy、pre-filter＋post-filter、引用。別の検索基盤を作らない。
@@ -79,13 +82,15 @@ redbとNASとサーバーの単一transaction、無条件のexactly-onceは保�
 
 ## 4. 書込み契約
 
-**通常の共有NASはread-onlyを既定とする。** 安全な書込みを有効にできるのは、ソース側の権限と単独writerを強制できる領域のみ。
+**通常の共有NASはread-onlyを既定とする。** NAS・サーバーで安全な書込みを有効にできるのは、ソース側の権限と単独writerを強制できる領域のみ。
+個人端末は別契約とし、単独writerの代わりに本人の都度承認と旧版の退避を条件にする。この緩和をNAS・サーバーへ適用しない。
 
 | 方式 | 成立条件 | 保証/制約 |
 | --- | --- | --- |
 | 読取専用 | 利用者別ACL、現在の原本へ到達可能 | 書込み能力を広告しない |
 | privateローカル管理領域 | 所有者・root/親/原本のprivate権限、外部writerなし | operation ID、期待版、永続台帳、原子的rename。PoCはLinux overlayfsで検証 |
 | 管理下NAS領域 | ネイティブ利用者read-only、指定Connectブローカーだけが専用サービス資格情報で書く、均一読取ポリシー | 利用者file/mount editor ∩ 本人の原本読取許可に基づく管理者承認済み代理書込み |
+| 個人端末（提案） | 端末の持ち主本人、書込みを許可したフォルダ、PC上での操作ごとの承認 | 期待digestの再確認、旧版の退避、置換。別アプリの保存との原子的CASは保証しない。[Desktop §4.3](./shiki-desktop.md#43-書込み) |
 
 NASの代理書込みは利用者のNAS書込みACLをそのまま委任する方式ではない。
 個別POSIX ACL/Windows DACLの保存・継承、任意の直接編集とのCAS、分散failoverが必要な共有では、この方式を有効にしない。

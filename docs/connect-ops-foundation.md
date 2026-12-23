@@ -1,12 +1,12 @@
-# Shiki Connect / Shiki Ops 共通接続基盤
+# Shiki Connect / Shiki Ops / Shiki Desktop 共通接続基盤
 
-> 状態: 設計先行。2026-11-19。**この文書の機能・プロトコル・配備は未実装**。
-> 製品別の契約は [Connect](./shiki-connect.md) / [Ops](./shiki-ops.md)、検証事実は [PoC記録](./connect-poc-evidence.md)。
+> 状態: 設計先行。2026-11-19（2026-12-23 に Desktop と Outpost を追加）。**この文書の機能・プロトコル・配備は未実装**。
+> 製品別の契約は [Connect](./shiki-connect.md) / [Ops](./shiki-ops.md) / [Desktop](./shiki-desktop.md)、検証事実は [PoC記録](./connect-poc-evidence.md)。
 > 本書は [design.md](./design.md) のチョークポイント、[requirements.md](./requirements.md) のNFR-1〜4・NFR-6を拡張し、置き換えない。
 
 ## 1. 決定と責務
 
-**Connectは業務データ接続、Opsはオンプレ環境の運用・セキュリティ管理。共通化するのは接続の仕組みであり、権限ではない。**
+**Connectは業務データ接続、Opsはオンプレ環境の運用・セキュリティ管理、DesktopはPC上の利用者向けアプリ。共通化するのは接続の仕組みであり、権限ではない。**
 最初のConnect実装はファイルコネクターに限定する。Opsは任意コマンドを実行する遠隔管理シェルにしない。
 
 | 項目 | Connect | Ops | 共通ライブラリ |
@@ -21,6 +21,24 @@
 Connect daemonとOps agentは別プロセス、別OSサービス主体、別鍵・token、別DBファイル、別キュー、別接続を既定とする。
 同一マシンにも配置できるが、相手の秘密・状態ディレクトリ・IPCへアクセスさせない。
 同一コードベースでもrelease・停止・リソース制限を独立にし、Ops未導入でもConnectを使用可能にする。
+
+Desktopは利用者1人のPCで動くため、別デーモンを置かず、アプリ本体がConnectの個人端末モードを内蔵して常駐する。
+この場合もOpsとは分離し、NAS用Connect daemonの資格情報・台帳・接続を共用しない。詳細は[Desktop設計](./shiki-desktop.md)を正とする。
+
+### 1.1 Outpost（共有部品）
+
+3製品が使う接続側の部品をまとめて**Outpost**と呼ぶ。内部名であり、製品名や常駐プロセスの名前ではない。
+
+| 部品 | 責務 | Connect | Desktop | Ops |
+| --- | --- | :-: | :-: | :-: |
+| `outpost-link` | 登録、端末鍵、TLS、接続世代、再接続、有界な配送 | ○ | ○ | ○ |
+| `outpost-ledger` | redbの台帳、ACK、再送、操作の重複防止 | ○ | ○ | ○ |
+| `outpost-fs` | 許可したroot内の安全なファイル操作、変更検知 | ○ | ○ | × |
+
+- Opsは業務ファイルに触れないため、`outpost-fs`への依存を禁止し、実装時にCIで検査する。
+- 業務認可、操作語彙、承認、同期の競合判断は各製品に残し、Outpostへ入れない。
+- 部品は共用しても、製品ごとの資格情報、台帳ファイル、接続、キューは分ける。
+- crateの分割は実装時に調整できるが、上の依存規則は保つ。
 
 ## 2. 配備と接続方向
 
@@ -68,6 +86,7 @@ SaaS版ConnectではGatewayがShiki SaaS側にあり、本文が顧客外へ渡�
 ### 3.1 認証と登録
 
 - 顧客管理者が製品ごとに、一回限り・短期限・環境束縛された登録要求を承認する。秘密鍵は端末側で生成する。
+- Desktopだけは、顧客管理者が定めたポリシーの範囲で利用者本人がログインして端末を登録できる。端末はその利用者1人に束縛し、他の利用者の要求を扱わない。
 - オンプレの業務ユーザー認証はローカルIdPで成立させる。弊社IdPやOpsのオンライン照会をログイン条件にしない。
 - peer identityは顧客組織、オンプレ環境、製品、端末、credential epochへ束縛する。短命mTLS証明書と厳密なissuer/audience検証を基本とする。
 - Connect、Ops、LLM/Web proxy、updaterの資格情報を分離する。同じPKI用ライブラリを使っても検証する用途・trust設定は別。
@@ -106,6 +125,8 @@ redbを端末のローカル永続台帳に採用する。NAS上にDBを置か�
 | データ | 弊社側への既定 | 有効化時の制御 |
 | --- | --- | --- |
 | Connectの接続identity・製品/環境・protocol情報 | Connectの接続先/送信許可がなければ送らない | SaaS接続時は必要な最小項目を顧客が明示承認。Ops加入/監視送信の許可とは独立 |
+| Desktopの接続identity・端末名・版・protocol情報 | 端末登録がなければ送らない | 登録画面で項目を示す。接続先は設定済みのShikiだけとし、弊社への監視送信の許可とは独立 |
+| Desktopでつないだフォルダの内容・ファイル名 | 接続先のShikiへも、本人がフォルダを許可するまで送らない | 要求された範囲だけ送る。索引の保存は別に有効化する。外部LLMへの送信は下の行の許可も要する |
 | Opsの接続identity・製品/環境・protocol情報 | Opsの登録/加入許可がなければ送らない | 登録/加入を明示承認したときだけ、通信に必須な最小項目を事前明示して送信 |
 | 稼働/版/集約リソース量 | 外部送信オフ | フィールドallowlist、環境単位の明示許可、保持/宛先/上限 |
 | 脆弱性ID・構成適合性 | 外部送信オフ | 顧客内評価を基本にし、最小結果だけ送信 |
@@ -138,6 +159,7 @@ Ops障害・証明書失効・加入解除を業務APIのreadiness、ローカ�
 [実装フェーズ](./roadmap/parallel-tracks.md#connect-ops-track)に従い、
 認可語彙・protocol/schema・顧客送信設定・署名/鍵管理・配備RBACは実装PRで個別に確定する。本書のマージは機能完了を意味しない。
 
+- Desktopは個人PCの日常的な切断・スリープ・利用者の切替えも試験する。
 - 他製品token、他顧客/環境ID、古いepoch/世代、期限切れ、replay、未知操作をnegative testで拒否。
 - TLS/企業proxy/証明書更新、切断・復帰・長期offline・clock skew・容量枯渇を実環境で試験。
 - エアギャップ時の外部通信ゼロをpacket/DNSの観測で確認。Ops断でも顧客内Connect・コア機能のE2Eを継続。

@@ -3,7 +3,7 @@
 > フェーズの直線（Phase 0→8）に乗らない作業を、トラックごとにまとめる。
 > 各トラックは独立した起動タイミングを持ち、対応する基盤フェーズが安定してから着手する。
 > タスク粒度は各 Phase ファイルと同じ**イシュー粒度**（1タスク=1 GitHub Issue）。
-> task ID はトラック接頭辞（SK / V2 / SAAS / GUI2 / BR / ASR / JTD / AB）を使う。
+> task ID はトラック接頭辞（SK / V2 / SAAS / GUI2 / BR / ASR / JTD / AB / CO / DT）を使う。
 > 関連: [要件定義書](../requirements.md)（6. スコープ外/将来, FR-1.1 skillex 連携）/ [設計書](../design.md) / [ROADMAP](../roadmap.md)
 
 ---
@@ -769,7 +769,7 @@
 
 | Task | 対象と依存 | 成立条件（実装時に検証） |
 | --- | --- | --- |
-| CO.1 境界・接続契約 | Phase 0のidentity/tenant、8.10。Connect/Ops独立のenrollment・PKI、protocol/有界配送、redb運用契約 | 製品/顧客/環境token混用・失効・再送・破損を拒否、外部通信なしの配備成立 |
+| CO.1 境界・接続契約 | Phase 0のidentity/tenant、8.10。Connect/Ops/Desktop独立のenrollment・PKI、protocol/有界配送、redb運用契約。Outpostの部品分割と依存規則 | 製品/顧客/環境token混用・失効・再送・破損を拒否、外部通信なしの配備成立 |
 | CO.2 Connect read-only縦スライス | CO.1＋Phase 1/2/3。Gateway/file daemon、既存Storage/RAG/Drive | 利用者別ACL、原本/索引の版整合、開示直前検証。Ops未導入でも顧客内で成立 |
 | CO.3 Connect本番硬化・限定書込み | CO.2。対応OS/NAS、安定ID/移動、権限/リンク、単独writer、GC/復旧 | 実Windows/Linux/macOS・物理NAS等の対応matrixとfail-closed、負荷/故障の実測。読取保証未達は無効化し、読取保証充足・書込保証のみ未達ならread-only |
 | CO.4 Opsローカル監視と任意export | CO.1＋8.1/8.2/8.5/8.8。ローカルagent、fleet登録、フィールドallowlist | Ops断でもコア継続、他顧客/担当外の拒否、許可撤回後のqueued送信禁止、欠測/古いfeedはunknown |
@@ -779,3 +779,24 @@
 
 CO.1〜CO.7はこの設計PRで完了チェックを付けない。公開API・認可語彙・RBAC・trait変更、SLO、対応matrixは実装PRでレビューする。
 Connectの将来DB/社内API/登録ジョブ/イベントadapterはCO.2の境界を再利用し、ソース固有の認可・承認・隔離を定める別タスクとする。
+
+<a id="desktop-track"></a>
+
+## トラックDT — Shiki Desktop（接頭辞 DT.x）
+
+状態: **設計先行・製品実装は未着手**。文書は[Desktop設計](../shiki-desktop.md) / [共通基盤](../connect-ops-foundation.md)。
+既存フェーズやCOトラックの順序は変更せず、着手時期と優先順位は別途決める。
+
+| Task | 対象と依存 | 成立条件（実装時に検証） |
+| --- | --- | --- |
+| DT.0 事前PoC | なし。WebViewでの表・共同編集・日本語IME、Windows / macOSの安全なファイル操作、コード実行の隔離方式 | 両OSの実機で結果を記録し、Tauri継続の可否と隔離方式の候補を決める。隔離方式だけはDT.6までに決まればよい |
+| DT.1 端末認証とアプリの土台 | CO.1のうち`outpost-link`の契約、Phase 0。端末登録/失効、本体画面へのログイン、トレイ常駐、署名、専用CI | 他製品token・失効端末・他tenantを拒否。リモート画面からネイティブ機能を呼べない。両OSで導入と更新ができる |
+| DT.2 ランチャー・取り込み・通知 | DT.1、Phase 3。本人宛ての通知を受け取る経路の追加 | 取り込みは本人の操作だけで動き、送信前に確認できる。通知に本文を出さない |
+| DT.3 つなぐ（読取） | DT.1、CO.1、CO.2のGateway。`outpost-fs`のWindows / macOS対応 | 許可フォルダの外を読めない。端末の持ち主以外と無人の実行を拒否。切断中は本文と引用を返さない |
+| DT.4 つなぐ（承認付き書込み） | DT.3 | 承認内容との不一致・使い回し・二重実行を拒否。旧版から戻せる。別アプリの編集を検出して止まる |
+| DT.5 同期する | DT.1、Phase 1、`outpost-ledger` / `outpost-fs`、Driveの変更をcursorで取得するAPI。(a) PCからDriveへの一方向、(b) 双方向 | 競合・削除・改名・長期offline・台帳消失で編集を失わない。誤った大量削除を止める。権限剥奪を反映する |
+| DT.6 コード実行 | DT.4、DT.0の隔離方式 | 端末鍵・許可外のファイル・ネットワークに届かない。隔離できないPCでは動かない |
+| DT.7 企業配布と負荷 | DT.2〜DT.5。端末管理ツールでの設定、閉域配布、版の互換、支援技術 | 管理者の禁止が効く。閉域で外部通信ゼロ。1万件規模で時間・CPU・メモリ・電池を測定し上限を決める |
+
+CO.3が予定していたWindows / macOSのファイル操作の検証は、DT.0とDT.3で先に必要になる。結果はCO.3で再利用するが、NAS・SMB/NFSの検証は代替しない。
+OpenFGA schema、端末専用の入口の公開範囲、個人端末の書込み契約は、[設計書 §11](../shiki-desktop.md#11-実装前に-human-が決めること)のとおり実装前にhumanが決める。
