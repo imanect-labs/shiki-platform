@@ -1885,7 +1885,7 @@ FR-19/20/21の将来設計。**この節の追加は実装・配備・PoCコー�
 
 - **Connect**: 業務データ/システム接続。初期はRust file daemonとShiki側Gateway。原本I/OはStorageService、認可はOpenFGA、RAGはpre/postの二段認可を経由する。
 - **Ops**: オンプレの任意の運用・セキュリティ管理。外部LLM/Web proxy、選択的監視送信、署名更新/rollback、弊社fleet管理。SaaS運営コンソールやConnectの業務主体とは権限を分ける。
-- **Desktop**: Windows / macOSのTauriアプリ。本体画面は既存Webを使い、ランチャー・取り込み・通知を足す。PCのフォルダは「つなぐ」（Connectの個人端末モード・原本はPC）と「同期する」（Drive Sync・原本はDrive）を使い分ける。認証はブラウザ用のセッションと別の端末専用の入口を通し、リモートの画面にはネイティブ機能を渡さない。
+- **Desktop**: Windows / macOSのTauriアプリ。本体画面は既存Webを使い、ランチャー・取り込み・通知を足す。PCのフォルダは「つなぐ」（Connectの個人端末モード・原本はPC）と「同期する」（Drive Sync・原本はDrive）を使い分ける。拡張として、外部ランチャー連携、オンデマンド表示、引き渡したタブのブラウザ操作を予定する。認証はブラウザ用のセッションと別の端末専用の入口を通し、リモートの画面にはネイティブ機能を渡さない。
 - **共有範囲**: outbound TLS、認証部品、再接続/有界配送、台帳、安全なファイル操作のライブラリ（総称Outpost。Opsはファイル操作の部品に依存しない）。プロセス・資格情報・audience・台帳・キュー・特権を共有しない。
 - **外部送信/停止**: 顧客側の最終許可を必須とし、Ops障害をコアreadinessの条件にしない。エアギャップでは外部poll/exportを含め停止する。
 - **既存境界**: 弊社proxyはLlmProvider/SearchProviderのadapterとして追加し、§4.5の認可/会計/監査をオンプレ側に残す。Ops agentは業務本文や任意shellへ到達しない。
