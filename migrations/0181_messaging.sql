@@ -177,7 +177,7 @@ CREATE TABLE channel_agent_reply (
     FOREIGN KEY (tenant_id, org, channel_id) REFERENCES channel (tenant_id, org, id) ON DELETE CASCADE
 );
 CREATE INDEX channel_agent_reply_owner ON channel_agent_reply (tenant_id, org, invoked_by, channel_id, created_at DESC);
-CREATE INDEX channel_agent_reply_chat ON channel_agent_reply (created_at) WHERE chat_thread_id IS NOT NULL;
+CREATE INDEX channel_agent_reply_chat_thread ON channel_agent_reply (tenant_id, org, chat_thread_id) WHERE chat_thread_id IS NOT NULL;
 CREATE INDEX channel_agent_reply_trigger ON channel_agent_reply (tenant_id, org, trigger_message_id);
 
 -- パーソナルエージェントの名前とアイコン（見た目だけ・権限に影響しない）。

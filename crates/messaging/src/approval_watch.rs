@@ -1,7 +1,7 @@
 //! AI が作ったチャットの承認待ちを、照会者への DM で知らせる（design §4.14・Task 14.17）。
 //!
-//! 見張りの対象は `channel_agent_reply` に残した行（`chat_thread_id` があるもの・24 時間以内）で、
-//! 周期タスクが拾う。プロセスが再起動しても止まらず、複数のレプリカが動いても
+//! 見張りの対象は `channel_agent_reply` に残した行（`chat_thread_id` があるもの）のうち、いま承認待ちの run が
+//! あるチャットで、周期タスクが拾う（作ってからの経過時間では切らない）。プロセスが再起動しても止まらず、複数のレプリカが動いても
 //! `notified_approvals` への追記を先に取った 1 つだけが知らせる（二重通知しない）。
 //! 承認できるのは従来どおり照会者本人だけで、DM は承認カードへの案内だけを運ぶ。
 
@@ -58,7 +58,7 @@ impl MessagingService {
         runtime: &Arc<dyn AgentRuntime>,
     ) -> Result<usize, Error> {
         let mut sent = 0;
-        // 24 時間以内の対象を、古い順にページを送って全部見る（上限で新しい分だけに偏らない）。
+        // 承認待ちのある対象を、古い順にページを送って全部見る（上限で新しい分だけに偏らない）。
         let mut cursor: Option<(chrono::DateTime<chrono::Utc>, Uuid)> = None;
         loop {
             let rows = self.watch_page(cursor).await?;
@@ -81,12 +81,16 @@ impl MessagingService {
         let mut tx =
             begin_cross_tenant_tx(&self.pool, "messaging approval watch enumeration only").await?;
         let (at, id) = after.unzip();
+        // 対象は「いま承認を待っている run がある」AI のチャット（作ってからの経過時間では切らない。数日後の
+        // 追加の依頼で承認待ちになっても知らせる）。承認待ちの run は少ないので、そこから引く
+        // （generation_run_waiting_actor_idx・channel_agent_reply_chat_thread）。読むのは状態だけで本文は読まない。
         // tenant-sql: allow(AI が作ったチャットの有界列挙だけ。本文は読まない。通知は tenant tx と照会者の権限)
         // querylint: allow(scope/missing-predicate) 全 org を横断する見張りの列挙。行ごとの tenant_id・org で後段を絞る
         let rows: Vec<WatchRow> = sqlx::query_as(
             "SELECT tenant_id, org, id, invoked_by, chat_thread_id, chat_title, created_at \
              FROM channel_agent_reply WHERE chat_thread_id IS NOT NULL \
-               AND created_at > now() - interval '24 hours' \
+               AND (tenant_id, org, chat_thread_id) IN ( \
+                 SELECT tenant_id, org, thread_id FROM generation_run WHERE status = 'waiting_approval') \
                AND ($2::timestamptz IS NULL OR (created_at, id) > ($2, $3)) \
              ORDER BY created_at, id LIMIT $1",
         )
