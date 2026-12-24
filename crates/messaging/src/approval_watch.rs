@@ -131,7 +131,7 @@ impl MessagingService {
         let mut sent = 0;
         for p in pending {
             let text = format!(
-                "チャット「{title}」で承認が必要です（{}）。内容を確かめてから承認してください: /c/{}",
+                "チャット「{title}」で承認が必要です（{}）。内容を確かめてから承認してください: [チャットを開く](/c/{})",
                 p.tool_name, r.chat_thread_id
             );
             match self.notify_once(&ctx, r.id, &p.approval_id, &text).await {
