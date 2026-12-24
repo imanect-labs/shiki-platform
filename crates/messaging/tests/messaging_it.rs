@@ -113,6 +113,8 @@ impl AgentRuntime for FakeRuntime {
 
 struct Env {
     db: PgPool,
+    /// RLS を受ける `shiki_runtime` ロールの接続（サービスと同じ）。
+    runtime: PgPool,
     fga: Arc<OpenFgaClient>,
     svc: Arc<MessagingService>,
     files: Arc<Files>,
@@ -187,13 +189,14 @@ async fn setup() -> Option<Env> {
         .unwrap();
     let files = Arc::new(Files::default());
     let svc = Arc::new(MessagingService::new(
-        runtime,
+        runtime.clone(),
         fga.clone(),
         Hub::local(),
         files.clone(),
     ));
     let env = Env {
         db,
+        runtime,
         fga,
         svc,
         files,
@@ -2289,7 +2292,7 @@ async fn tenant_purge_removes_channel_and_dm_tuples() {
         );
     }
     let storage = storage::StorageService::new(
-        env.db.clone(),
+        env.runtime.clone(),
         Arc::new(NoObjects),
         env.fga.clone(),
         std::time::Duration::from_secs(60),
@@ -2311,12 +2314,17 @@ async fn tenant_purge_removes_channel_and_dm_tuples() {
             "撤去後にチャンネルのタプルが残った: {o:?}"
         );
     }
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM channel WHERE tenant_id = $1")
+    // 行の数は RLS を迂回する接続で数える（実行ロールで数えると、文脈なしでは 0 に見えてしまう）。
+    for table in ["channel", "channel_member"] {
+        let rows: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM {table} WHERE tenant_id = $1"
+        ))
         .bind(&env.tenant)
         .fetch_one(&env.db)
         .await
         .unwrap();
-    assert_eq!(rows, 0);
+        assert_eq!(rows, 0, "撤去後に {table} の行が残った");
+    }
 }
 
 /// 拒否の監査は、本体が DB の接続を返してから 1 本で残す（接続 1 本のプールでも、投稿・編集・削除・参加・
@@ -2667,11 +2675,56 @@ async fn public_invite_requires_fga_membership_not_just_a_member_row() {
     env.svc.join(&bob, ch.id, None).await.unwrap();
     // 参加の行は残したまま、タプルだけが外れた状態（除名のタプル剥奪の後に DB が巻き戻った等）。
     env.fga
-        .delete_tuple(&bob.subject(), Relation::Member, &bob.ns().channel(&ch.id.to_string()))
+        .delete_tuple(
+            &bob.subject(),
+            Relation::Member,
+            &bob.ns().channel(&ch.id.to_string()),
+        )
         .await
         .unwrap();
     assert!(matches!(
-        env.svc.invite(&bob, ch.id, vec!["carol".into()], None).await,
+        env.svc
+            .invite(&bob, ch.id, vec!["carol".into()], None)
+            .await,
         Err(Error::Forbidden(_))
     ));
+}
+
+/// テナントの撤去中は、チャンネル・DM を作れず参加者も足せない（撤去の列挙の後に作られたタプルが孤児にならない）。
+#[tokio::test]
+async fn channels_are_not_created_while_the_tenant_is_being_purged() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let ch = env
+        .svc
+        .create_channel(&alice, create("撤去の前から", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    let storage = storage::StorageService::new(
+        env.runtime.clone(),
+        Arc::new(NoObjects),
+        env.fga.clone(),
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(60),
+        1024,
+    );
+    storage::TenantStore::new(env.db.clone())
+        .upsert_active(&env.tenant, alice.org(), "messaging purge race test")
+        .await
+        .unwrap();
+    let guard = storage.begin_tenant_purge(alice.tenant()).await.unwrap();
+    assert!(env
+        .svc
+        .create_channel(&alice, create("撤去中に作る", ChannelKind::Public), None)
+        .await
+        .is_err());
+    assert!(env.svc.open_dm(&alice, "bob", None).await.is_err());
+    assert!(env.svc.join(&env.ctx("bob"), ch.id, None).await.is_err());
+    drop(guard);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM channel WHERE tenant_id = $1")
+        .bind(&env.tenant)
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "撤去中には作られない");
 }

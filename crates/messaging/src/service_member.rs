@@ -5,7 +5,7 @@
 use authz::{AuthContext, CheckTuple, Consistency, Relation};
 use sqlx::PgConnection;
 use storage::audit::AuditAction;
-use storage::db_tenant::{begin_tenant_tx, set_tenant};
+use storage::db_tenant::{begin_tenant_tx, protect_tenant_lifecycle, set_tenant};
 use uuid::Uuid;
 
 use crate::pubsub::Signal;
@@ -136,6 +136,8 @@ impl MessagingService {
         trace: Option<&str>,
     ) -> Result<(), Error> {
         let obj = ctx.ns().channel(&c.id.to_string());
+        // テナントの撤去と直列化する（撤去中は書かない・S2/D2）。
+        protect_tenant_lifecycle(conn, ctx.tenant()).await?;
         // 公開返信の書込（参加の境界の確かめ）と直列化する。
         store::lock_channel(conn, ctx, c.id).await?;
         // 新しく加わった人だけ（既に参加している人の境界 visible_from は動かさない）。

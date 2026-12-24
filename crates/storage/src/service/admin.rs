@@ -239,9 +239,14 @@ impl StorageService {
                 //     parent・design §4.14）。channel 行は 3. の汎用削除で消えるので、その前に台帳から列挙して
                 //     撤去しないとタプルの列挙元が失われる。資料のチャンネル共有（file / folder の viewer に付けた
                 //     channel#member）は 1a の node のタプルとして消える。
+                //     channel 表は強制 RLS（テナント文脈が無いと 1 行も見えない）なので、対象テナントの文脈つきの
+                //     トランザクションで読む。チャンネル・DM の作成は撤去ガードの共有ロックを取るので
+                //     （messaging の作成経路）、ガードを持つ間に列挙の後から作られることはない。
                 {
                     let mut last: Option<Uuid> = None;
                     loop {
+                        let mut page =
+                            crate::db_tenant::begin_tenant_tx(&self.db, guard.tenant()).await?;
                         // querylint: allow(scope/missing-predicate) テナント撤去は全 org のチャンネルを列挙する
                         let ids: Vec<Uuid> = sqlx::query_scalar(
                             "SELECT id FROM channel WHERE tenant_id = $1 \
@@ -249,8 +254,9 @@ impl StorageService {
                         )
                         .bind(tenant_id)
                         .bind(last)
-                        .fetch_all(&self.db)
+                        .fetch_all(&mut *page)
                         .await?;
+                        page.commit().await?;
                         if ids.is_empty() {
                             break;
                         }
@@ -299,6 +305,9 @@ impl StorageService {
                 let tables = crate::tenant_scope::tenant_scoped_tables(&self.db).await?;
                 let int_tables = crate::tenant_scope::tenant_int_scoped_tables(&self.db).await?;
                 let mut tx = self.db.begin().await?;
+                // 強制 RLS の表（職員間メッセージなど）は、テナント文脈が無いと DELETE が 0 行になって残る。
+                // 文脈を対象テナントに設定する（文脈が無ければ全行を許す表も、WHERE と同じ行だけになる）。
+                crate::db_tenant::set_tenant(&mut tx, guard.tenant()).await?;
                 let mut rows_deleted: u64 = 0;
                 // 実際に消したテーブル数はループで数える（CodeRabbit）。`tables.len() - RETAINED.len()` は
                 // 「保持対象が必ず導出集合に含まれる」前提に依存し、改名や保持対象の追加で usize が

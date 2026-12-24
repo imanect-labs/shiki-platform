@@ -193,3 +193,19 @@ pub async fn begin_cross_tenant_tx(
     tracing::debug!(purpose, "テナント横断のトランザクションを開いた");
     Ok(CrossTenantTx { tx, purpose })
 }
+
+/// テナント撤去と直列化する（撤去ガードの共有ロックをこのトランザクションの終わりまで持つ）。
+///
+/// 撤去が列挙してから消すまでの間に、ほかのクレートがテナントの行や OpenFGA のタプルを新しく作ると
+/// 取りこぼして孤児になる。作る側はトランザクションの最初にこれを呼び、撤去中・撤去済みなら作らない。
+/// 撤去の完了を待たずにすぐ返す（接続を握ったまま待たない）。
+///
+/// # Errors
+///
+/// 撤去中・撤去済みのテナントなら [`crate::StorageError::NotFound`]。DB の失敗はそのまま返す。
+pub async fn protect_tenant_lifecycle(
+    conn: &mut PgConnection,
+    tenant: &TenantId,
+) -> Result<(), crate::StorageError> {
+    crate::blob_storage::BlobStorage::protect_lifecycle_on(conn, tenant).await
+}

@@ -8,7 +8,7 @@ use authz::{AuthContext, AuthzClient, CheckTuple, Consistency, PrincipalKind, Re
 use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use storage::audit::{record_on, AuditAction, AuditEntry, Chain, Decision};
-use storage::db_tenant::begin_tenant_tx;
+use storage::db_tenant::{begin_tenant_tx, protect_tenant_lifecycle};
 use uuid::Uuid;
 
 use crate::files::FileAccess;
@@ -256,6 +256,8 @@ impl MessagingService {
             return Err(Error::Invalid("DM はチャンネルとして作れません".into()));
         }
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
+        // テナント撤去と直列化する（撤去の列挙の後に作ると、タプルが孤児になる）。
+        protect_tenant_lifecycle(&mut tx, ctx.tenant()).await?;
         if input.kind == ChannelKind::Public {
             let settings = store::settings(&mut tx, ctx).await?;
             if settings.public_channel_creators == "admins"
@@ -443,6 +445,8 @@ impl MessagingService {
         if let Some(row) = store::channel_by_dm_key(&mut tx, ctx, key).await? {
             return Ok(row.id);
         }
+        // テナント撤去と直列化する（撤去の列挙の後に作ると、タプルが孤児になる）。
+        protect_tenant_lifecycle(&mut tx, ctx.tenant()).await?;
         let id = Uuid::new_v4();
         let row = ChannelRow {
             id,
