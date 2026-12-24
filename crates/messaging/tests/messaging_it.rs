@@ -1064,6 +1064,20 @@ async fn agent_creates_chat_and_notifies_owner_by_dm() {
         .await
         .unwrap()
         .is_empty());
+    // チャットの run がまだ承認を待っていなければ知らせない（見張りは、いま承認待ちの run があるチャットだけを見る）。
+    let thread = rt.chats.lock().unwrap()[0];
+    assert_eq!(env.svc.watch_approvals_once(&runtime).await.unwrap(), 0);
+    // 作ってから 2 日たったチャットで承認待ちになっても知らせる（作成時刻の窓で切らない）。
+    sqlx::query(
+        "UPDATE channel_agent_reply SET created_at = now() - interval '2 days' \
+         WHERE tenant_id = $1 AND chat_thread_id = $2",
+    )
+    .bind(&env.tenant)
+    .bind(thread)
+    .execute(&env.db)
+    .await
+    .unwrap();
+    seed_waiting_run(&env, &alice, thread).await;
     // 人の承認が要る操作は、本人とエージェントの DM に通知が届く（見張りを 1 周回す）。
     assert_eq!(env.svc.watch_approvals_once(&runtime).await.unwrap(), 1);
     // 同じ承認待ちを二度知らせない。
@@ -2441,4 +2455,200 @@ async fn leaving_the_org_hides_joined_channels() {
     // 組織に戻れば、参加はそのまま戻る。
     env.org_member("bob").await;
     assert!(env.svc.channel_view(&bob, ch.id).await.is_ok());
+}
+
+/// チャンネルのロックを待つ間に確定した剥奪・アーカイブを、招待・除名・参加が見落とさない（ロックを取って
+/// から権限とアーカイブを確かめ直す）。参加者もタプルも変わらない。
+#[tokio::test]
+async fn invite_remove_and_join_recheck_after_the_channel_lock() {
+    let Some(env) = setup().await else { return };
+    let (alice, carol) = (env.ctx("alice"), env.ctx("carol"));
+    let private = env
+        .svc
+        .create_channel(
+            &alice,
+            CreateChannel {
+                members: vec!["carol".into()],
+                ..create("ロック待ちの招待", ChannelKind::Private)
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let hold = |channel: Uuid| {
+        let db = env.db.clone();
+        let key = format!("messaging:{}:{}:{channel}", env.tenant, alice.org());
+        async move {
+            let mut tx = db.begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(key)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx
+        }
+    };
+    let obj = alice.ns().channel(&private.id.to_string());
+
+    // 招待: alice が管理者のうちに招待を始め、ロック待ちの間に管理権を外す → 招待しない。
+    let lock = hold(private.id).await;
+    let invite = {
+        let (svc, alice, id) = (env.svc.clone(), alice.clone(), private.id);
+        tokio::spawn(async move { svc.invite(&alice, id, vec!["bob".into()], None).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    env.fga
+        .write_tuple(&carol.ns().user("carol"), Relation::Admin, &obj)
+        .await
+        .unwrap();
+    env.fga
+        .delete_tuple(&alice.ns().user("alice"), Relation::Admin, &obj)
+        .await
+        .unwrap();
+    lock.commit().await.unwrap();
+    assert!(matches!(invite.await.unwrap(), Err(Error::Forbidden(_))));
+    assert!(!env
+        .fga
+        .check(
+            &alice.ns().user("bob"),
+            Relation::Member,
+            &obj,
+            authz::Consistency::HigherConsistency
+        )
+        .await
+        .unwrap());
+
+    // 除名: alice（もう管理者でない）ではなく、管理者に戻してから外し始め、待つ間に外す → carol は残る。
+    env.fga
+        .write_tuple(&alice.ns().user("alice"), Relation::Admin, &obj)
+        .await
+        .unwrap();
+    let lock = hold(private.id).await;
+    let remove = {
+        let (svc, alice, id) = (env.svc.clone(), alice.clone(), private.id);
+        tokio::spawn(async move { svc.remove_member(&alice, id, "carol", None).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    env.fga
+        .delete_tuple(&alice.ns().user("alice"), Relation::Admin, &obj)
+        .await
+        .unwrap();
+    lock.commit().await.unwrap();
+    assert!(matches!(remove.await.unwrap(), Err(Error::Forbidden(_))));
+    assert!(
+        env.svc.channel_view(&carol, private.id).await.is_ok(),
+        "carol は外されない"
+    );
+
+    // 参加: 公開チャンネルへの参加を始め、待つ間にアーカイブする → 参加しない。
+    let public = env
+        .svc
+        .create_channel(
+            &alice,
+            create("ロック待ちの参加", ChannelKind::Public),
+            None,
+        )
+        .await
+        .unwrap();
+    let bob = env.ctx("bob");
+    let lock = hold(public.id).await;
+    let join = {
+        let (svc, bob, id) = (env.svc.clone(), bob.clone(), public.id);
+        tokio::spawn(async move { svc.join(&bob, id, None).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    env.svc
+        .set_archived(&alice, public.id, true, None)
+        .await
+        .unwrap();
+    lock.commit().await.unwrap();
+    assert!(matches!(join.await.unwrap(), Err(Error::Forbidden(_))));
+    let pub_obj = alice.ns().channel(&public.id.to_string());
+    assert!(!env
+        .fga
+        .check(
+            &bob.subject(),
+            Relation::Member,
+            &pub_obj,
+            authz::Consistency::HigherConsistency
+        )
+        .await
+        .unwrap());
+}
+
+/// チャットの thread・発言・承認待ちの run を DB に作る（チャットのワーカーが書く状態を SQL で再現する）。
+async fn seed_waiting_run(env: &Env, ctx: &AuthContext, thread: Uuid) {
+    sqlx::query(
+        "INSERT INTO thread (id, org, tenant_id, owner, title) VALUES ($1, $2, $3, $4, '調査')",
+    )
+    .bind(thread)
+    .bind(ctx.org())
+    .bind(&env.tenant)
+    .bind(&ctx.principal().id)
+    .execute(&env.db)
+    .await
+    .unwrap();
+    let message: Uuid = sqlx::query_scalar(
+        "INSERT INTO message (thread_id, org, tenant_id, role) VALUES ($1, $2, $3, 'assistant') RETURNING id",
+    )
+    .bind(thread)
+    .bind(ctx.org())
+    .bind(&env.tenant)
+    .fetch_one(&env.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO generation_run (message_id, thread_id, org, tenant_id, actor, agent_mode, status, \
+                                     pending_approval) \
+         VALUES ($1, $2, $3, $4, $5, true, 'waiting_approval', \
+                 jsonb_build_object('tool_call_id', 'tc', 'tool_name', 'drive.delete'))",
+    )
+    .bind(message)
+    .bind(thread)
+    .bind(ctx.org())
+    .bind(&env.tenant)
+    .bind(&ctx.principal().id)
+    .execute(&env.db)
+    .await
+    .unwrap();
+}
+
+/// 履歴のページは `(created_at, id)` で区切る（同じ時刻の発言をページの間で落とさない）。
+#[tokio::test]
+async fn history_pages_do_not_drop_messages_with_the_same_timestamp() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let ch = env
+        .svc
+        .create_channel(&alice, create("同時刻", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    for i in 0..3 {
+        env.svc
+            .post(&alice, ch.id, msg(&format!("同時刻の発言{i}")), None)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "UPDATE channel_message SET created_at = '2026-12-01T00:00:00.123456Z' \
+         WHERE tenant_id = $1 AND channel_id = $2",
+    )
+    .bind(&env.tenant)
+    .bind(ch.id)
+    .execute(&env.db)
+    .await
+    .unwrap();
+    let first = env.svc.list_messages(&alice, ch.id, None, 2).await.unwrap();
+    assert_eq!(first.len(), 2);
+    let last = first.last().unwrap();
+    let rest = env
+        .svc
+        .list_messages(&alice, ch.id, Some((last.created_at, Some(last.id))), 2)
+        .await
+        .unwrap();
+    assert_eq!(rest.len(), 1, "同じ時刻の 3 件目が次のページに出る");
+    let mut ids: Vec<_> = first.iter().chain(rest.iter()).map(|m| m.id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
 }
