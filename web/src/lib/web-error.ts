@@ -1,0 +1,222 @@
+/// 画面で起きたエラーの記録の形（`event: "web.error.raised"`）。ブラウザの送信（`client-error.ts`）・受け口
+/// （`app/api/client-error/route.ts`）・サーバー描画の失敗（`instrumentation.ts`）が同じ定義を使う。
+///
+/// 載せるのは固定語彙・整数・決まった形の識別子だけ（docs/design.md §4.9）。**例外の文言・生の URL・クエリは、
+/// 伏せ字にした形でも載せない**（`JSON.parse` の失敗などは、文言に利用者の入力がそのまま入る）。
+/// `error.name` も書き換えられるので、語彙に無い名前は `Other` に置き換える。
+///
+/// `schema_version`・`route`・`release`・`tab_id` は、今後 Web の記録（利用統計など）を足すときも同じ名前で使う。
+/// 見方は docs/guides/tracing.md。
+
+/// 記録のイベント名（「領域.対象.動作」の固定語。画面の文言は使わない）。
+export const WEB_ERROR_EVENT = "web.error.raised";
+
+/// 記録の形式の番号。項目の意味を変えたら上げる。
+export const WEB_ERROR_SCHEMA_VERSION = 1;
+
+/// ブラウザからの受け口（Web 専用。上流へは中継しない）。
+export const CLIENT_ERROR_PATH = "/api/client-error";
+
+/// ブラウザで拾った場所（固定語彙）。
+/// - `render`: 描画中の例外（エラー画面が受けた）
+/// - `uncaught`: 操作・タイマーなどの中の例外（`window` の `error`）
+/// - `unhandled_rejection`: 未処理の Promise の失敗
+export const CLIENT_ERROR_SOURCES = ["render", "uncaught", "unhandled_rejection"] as const;
+export type ClientErrorSource = (typeof CLIENT_ERROR_SOURCES)[number];
+
+/// エラーの種類（固定語彙）。言語の標準・ブラウザの標準（DOMException）・webpack・shiki の `this.name`。
+/// 無いものは `Other`（位置から追える）、Error ではない値を投げたものは `NonError`。
+export const ERROR_TYPES = [
+  "Error", "AggregateError", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError",
+  "InternalError", "ChunkLoadError",
+  "AbortError", "DataCloneError", "DataError", "EncodingError", "HierarchyRequestError", "IndexSizeError",
+  "InvalidAccessError", "InvalidCharacterError", "InvalidStateError", "NetworkError", "NotAllowedError",
+  "NotFoundError", "NotReadableError", "NotSupportedError", "OperationError", "QuotaExceededError",
+  "SecurityError", "TimeoutError", "UnknownError", "VersionError",
+  "ChartInsertError", "CsvFolderUnavailable", "CsvNameTaken", "DataApiError", "OfficeSessionError",
+  "PurgeRefusedError", "RevertConflict", "RevertLocked", "RunStartError", "SearchApiError", "StorageApiError",
+  "TabularConflict", "TabularLoadError", "ThreadNotFound", "UiActionAlreadyInvoked", "UiActionAppChanged",
+  "UiActionForbidden", "UiActionNotFound", "UiActionServerError", "UiActionUnavailable", "UiActionUncertain",
+  "WebhookApiError", "WorkflowValidationError",
+  "Other", "NonError",
+] as const;
+export type ErrorType = (typeof ERROR_TYPES)[number];
+
+/// 起きた位置。`file` は `/_next/static/` 以下のファイル名（ビルドのハッシュ付き）。
+export type ErrorPosition = { file: string; line: number; column: number };
+
+/// ブラウザから送る本文。分からない項目は付けない。
+export type ClientErrorReport = {
+  schema_version: typeof WEB_ERROR_SCHEMA_VERSION;
+  source: ClientErrorSource;
+  error_type: ErrorType;
+  /// タブごとの使い捨ての番号（UUID v4）。利用者とは結び付けない。
+  tab_id: string;
+  /// 画面のひな形（`/drive/[id]` の形）。
+  route?: string;
+  /// ブラウザが読み込んだ Web のコミット（イメージのビルドで渡したとき）。
+  release?: string;
+} & Partial<ErrorPosition>;
+
+/// サーバー描画の失敗の記録（ブラウザの記録と同じ項目名）。
+export type ServerErrorRecord = {
+  schema_version: typeof WEB_ERROR_SCHEMA_VERSION;
+  source: "server_render";
+  error_type: ErrorType;
+  route?: string;
+  /// Next.js が付けた番号。同じ番号で Next.js 自身のエラーログ（標準エラー出力）を引ける。
+  digest?: string;
+  release?: string;
+};
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const RELEASE = /^[0-9a-f]{40}$/;
+/// Next.js が作る digest は数字だけ（例外が自前の digest を持つと任意の文字列になりうるので、それは載せない）。
+const DIGEST = /^\d{1,20}$/;
+/// ビルドが出す JS の名前。末尾のハッシュを必須にして、任意の文字列が通らないようにする。
+const FILE = String.raw`chunks\/(?:[A-Za-z0-9_\-./()[\]]|%5B|%5D){0,160}[-.][0-9a-f]{16}\.js`;
+const FILE_ONLY = new RegExp(`^${FILE}$`);
+/// スタックの 1 行の末尾（Chromium は `(url:行:列)`、Firefox・Safari は `@url:行:列`）。
+const FRAME = new RegExp(String.raw`\/_next\/static\/(${FILE}):(\d{1,7}):(\d{1,7})\)?$`);
+const MAX_ROUTE_LENGTH = 120;
+
+/// このバンドルのコミット（next.config.mjs がビルド時に埋める。渡されていなければ undefined）。
+export function currentRelease(): string | undefined {
+  const v = process.env.SHIKI_BUILD_COMMIT;
+  return v && RELEASE.test(v) ? v : undefined;
+}
+
+/// 例外の種類を語彙に当てはめる。
+export function errorTypeOf(e: unknown): ErrorType {
+  try {
+    // 別の realm（iframe）の Error もあるので、instanceof だけで決めない。
+    const name = typeof e === "object" && e !== null ? (e as { name?: unknown }).name : undefined;
+    if ((ERROR_TYPES as readonly unknown[]).includes(name)) return name as ErrorType;
+    return e instanceof Error ? "Other" : "NonError";
+  } catch {
+    return "Other";
+  }
+}
+
+/// スタックから、ビルドした JS の中で最初に当たる位置を取る。文言はスタックの先頭に入る（Chromium）ので、先に外す。
+export function errorPositionOf(e: unknown): ErrorPosition | undefined {
+  try {
+    if (typeof e !== "object" || e === null) return undefined;
+    const { stack, message } = e as { stack?: unknown; message?: unknown };
+    if (typeof stack !== "string") return undefined;
+    const at = typeof message === "string" && message !== "" ? stack.indexOf(message) : -1;
+    const frames = at >= 0 && typeof message === "string" ? stack.slice(at + message.length) : stack;
+    for (const line of frames.split("\n", 60)) {
+      const m = FRAME.exec(line.trimEnd());
+      if (m) return { file: m[1], line: Number(m[2]), column: Number(m[3]) };
+    }
+  } catch {
+    /* 読めないスタックは位置なしにする */
+  }
+  return undefined;
+}
+
+/// サーバー描画の失敗（またはフレームワークの制御用の例外）が付ける digest を持つか。
+/// 持つものはサーバー側で記録済みなので、ブラウザからは送らない。
+export function hasDigest(e: unknown): boolean {
+  return typeof e === "object" && e !== null && typeof (e as { digest?: unknown }).digest === "string";
+}
+
+/// 今の画面のひな形を、Next.js のルートの区切り（`useSelectedLayoutSegments`）と可変部分の値（`useParams`）から作る。
+/// 決まった名前でも可変部分でもない区切りがあれば（存在しない画面など）、生の値を出さずに undefined にする。
+export function routeTemplate(
+  segments: readonly string[],
+  params: Readonly<Record<string, string | string[] | undefined>>,
+): string | undefined {
+  const names = new Map<string, string>();
+  for (const [key, value] of Object.entries(params)) {
+    if (Array.isArray(value)) names.set(value.join("/"), `[...${key}]`);
+    else if (value !== undefined) names.set(value, `[${key}]`);
+  }
+  const out: string[] = [];
+  for (const segment of segments) {
+    const name = names.get(segment);
+    if (name) out.push(name);
+    else if (/^\([a-z-]+\)$/.test(segment)) continue;
+    else if (/^[a-z0-9-]{1,40}$/.test(segment)) out.push(segment);
+    else return undefined;
+  }
+  const route = `/${out.join("/")}`;
+  return route.length <= MAX_ROUTE_LENGTH ? route : undefined;
+}
+
+/// 実在する画面のひな形（next.config.mjs がビルド時に `src/app` の `page.tsx` から作る）。サーバー側だけで使う。
+export function knownRoutes(): ReadonlySet<string> {
+  return new Set((process.env.SHIKI_ROUTE_TEMPLATES ?? "").split(",").filter(Boolean));
+}
+
+const REQUIRED = ["schema_version", "source", "error_type", "tab_id"];
+const OPTIONAL = ["route", "release", "file", "line", "column"];
+
+function isPosition(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 9_999_999;
+}
+
+/// 受け口の本文を検査する。キー・語彙・形が決まったとおりでなければ null（受けない）。
+/// 画面のひな形は形だけでは固有名と区別できないので、実在する画面の一覧にあるものだけを受ける。
+export function parseClientError(v: unknown, routes: ReadonlySet<string>): ClientErrorReport | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const keys = Object.keys(o);
+  if (!REQUIRED.every((k) => keys.includes(k))) return null;
+  if (!keys.every((k) => REQUIRED.includes(k) || OPTIONAL.includes(k))) return null;
+  if (o.schema_version !== WEB_ERROR_SCHEMA_VERSION) return null;
+  if (!(CLIENT_ERROR_SOURCES as readonly unknown[]).includes(o.source)) return null;
+  if (!(ERROR_TYPES as readonly unknown[]).includes(o.error_type)) return null;
+  if (typeof o.tab_id !== "string" || !UUID_V4.test(o.tab_id)) return null;
+  const report: ClientErrorReport = {
+    schema_version: WEB_ERROR_SCHEMA_VERSION,
+    source: o.source as ClientErrorSource,
+    error_type: o.error_type as ErrorType,
+    tab_id: o.tab_id,
+  };
+  if ("route" in o) {
+    if (typeof o.route !== "string" || !routes.has(o.route)) return null;
+    report.route = o.route;
+  }
+  if ("release" in o) {
+    if (typeof o.release !== "string" || !RELEASE.test(o.release)) return null;
+    report.release = o.release;
+  }
+  // 位置は 3 つ揃ったときだけ意味を持つ。
+  if ("file" in o || "line" in o || "column" in o) {
+    if (typeof o.file !== "string" || !FILE_ONLY.test(o.file)) return null;
+    if (!isPosition(o.line) || !isPosition(o.column)) return null;
+    report.file = o.file;
+    report.line = o.line;
+    report.column = o.column;
+  }
+  return report;
+}
+
+/// `onRequestError` が渡すルート（`/(auth)/c/[id]/page`）を、ブラウザの記録と同じひな形（`/c/[id]`）に揃える。
+/// 一緒に渡る `path` は生の URL（クエリ付き）なので使わない。
+function serverRoute(routePath: string): string {
+  const segments = routePath.split("/").filter((s) => s !== "" && !/^\(.*\)$/.test(s));
+  if (segments.at(-1) === "page") segments.pop();
+  return `/${segments.join("/")}`;
+}
+
+/// サーバー描画の失敗の記録を作る。
+export function serverErrorRecord(
+  error: unknown,
+  routePath: string,
+  routes: ReadonlySet<string>,
+): ServerErrorRecord {
+  const route = serverRoute(routePath);
+  const digest = hasDigest(error) ? (error as { digest: string }).digest : "";
+  const release = currentRelease();
+  return {
+    schema_version: WEB_ERROR_SCHEMA_VERSION,
+    source: "server_render",
+    error_type: errorTypeOf(error),
+    ...(routes.has(route) ? { route } : {}),
+    ...(DIGEST.test(digest) ? { digest } : {}),
+    ...(release ? { release } : {}),
+  };
+}
