@@ -2652,3 +2652,26 @@ async fn history_pages_do_not_drop_messages_with_the_same_timestamp() {
     ids.dedup();
     assert_eq!(ids.len(), 3);
 }
+
+/// 公開チャンネルの招待は、DB の参加の行ではなく OpenFGA の member で判定する（除名の途中で行だけ
+/// 残った人・組織を外れた人に招待させない）。
+#[tokio::test]
+async fn public_invite_requires_fga_membership_not_just_a_member_row() {
+    let Some(env) = setup().await else { return };
+    let (alice, bob) = (env.ctx("alice"), env.ctx("bob"));
+    let ch = env
+        .svc
+        .create_channel(&alice, create("行だけ残る", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    env.svc.join(&bob, ch.id, None).await.unwrap();
+    // 参加の行は残したまま、タプルだけが外れた状態（除名のタプル剥奪の後に DB が巻き戻った等）。
+    env.fga
+        .delete_tuple(&bob.subject(), Relation::Member, &bob.ns().channel(&ch.id.to_string()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        env.svc.invite(&bob, ch.id, vec!["carol".into()], None).await,
+        Err(Error::Forbidden(_))
+    ));
+}

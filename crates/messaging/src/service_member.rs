@@ -40,10 +40,16 @@ impl MessagingService {
         // チャンネルのロック（役割変更・公開返信と同じ）を取ってから、アーカイブと権限を確かめる。
         // 待つ間に確定したアーカイブ・剥奪を見落として参加者を書かない。
         store::lock_channel(&mut tx, ctx, id).await?;
-        if Self::lock_writable(&mut tx, ctx, id).await.is_err() || c.archived_at.is_some() {
-            return Err(Error::Forbidden(
-                "アーカイブされたチャンネルには参加できません",
-            ));
+        // ロックの下で読んだ状態で決める（待つ間のアーカイブ・解除の両方に従う）。DB の障害・対象の消失は
+        // そのまま返す（アーカイブの 403 にまとめない）。
+        match Self::lock_writable(&mut tx, ctx, id).await {
+            Ok(()) => {}
+            Err(Error::Forbidden(_)) => {
+                return Err(Error::Forbidden(
+                    "アーカイブされたチャンネルには参加できません",
+                ));
+            }
+            Err(e) => return Err(e),
         }
         if !self.check(ctx, Relation::CanJoin, id).await? {
             return Err(Self::denied(
@@ -88,14 +94,20 @@ impl MessagingService {
         }
         // ロックを取ってから、アーカイブと招待の権限を確かめる（待つ間の剥奪・アーカイブを見落とさない）。
         store::lock_channel(&mut tx, ctx, id).await?;
-        if Self::lock_writable(&mut tx, ctx, id).await.is_err() || c.archived_at.is_some() {
-            return Err(Error::Forbidden(
-                "アーカイブされたチャンネルには招待できません",
-            ));
+        // ロックの下で読んだ状態で決める（待つ間のアーカイブ・解除の両方に従う）。DB の障害・対象の消失は
+        // そのまま返す（アーカイブの 403 にまとめない）。
+        match Self::lock_writable(&mut tx, ctx, id).await {
+            Ok(()) => {}
+            Err(Error::Forbidden(_)) => {
+                return Err(Error::Forbidden(
+                    "アーカイブされたチャンネルには招待できません",
+                ));
+            }
+            Err(e) => return Err(e),
         }
-        let me = ctx.principal().id.clone();
         let allowed = match c.kind() {
-            ChannelKind::Public => store::member(&mut tx, ctx, id, &me).await?.is_some(),
+            // 参加の行ではなく OpenFGA の member で判定する（組織を外れた・除名の途中で行だけ残った人を通さない）。
+            ChannelKind::Public => self.check(ctx, Relation::Member, id).await?,
             _ => self.check(ctx, Relation::CanManage, id).await?,
         };
         if !allowed {
