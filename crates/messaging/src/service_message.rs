@@ -27,12 +27,12 @@ const MIN_QUERY_CHARS: usize = 1;
 const MAX_QUERY_CHARS: usize = 200;
 
 impl MessagingService {
-    /// 最上位の発言（新しい順・`before` より前）。
+    /// 最上位の発言（新しい順・`before` より前）。`before` に発言 id を添えると `(created_at, id)` の境界にする。
     pub async fn list_messages(
         &self,
         ctx: &AuthContext,
         channel: Uuid,
-        before: Option<DateTime<Utc>>,
+        before: Option<(DateTime<Utc>, Option<Uuid>)>,
         limit: i64,
     ) -> Result<Vec<MessageView>, Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
@@ -43,7 +43,8 @@ impl MessagingService {
             &ctx.principal().id,
             MessageFilter::Timeline {
                 channel,
-                before,
+                before: before.map(|(at, _)| at),
+                before_id: before.and_then(|(_, id)| id),
                 limit,
             },
         )

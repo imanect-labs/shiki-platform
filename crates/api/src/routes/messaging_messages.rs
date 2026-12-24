@@ -124,6 +124,8 @@ pub(crate) fn route_decls() -> Vec<RouteDecl> {
 pub struct MessagesQuery {
     /// これより前の発言（ページング・省略時は最新から）。
     pub before: Option<DateTime<Utc>>,
+    /// `before` の時刻の発言の id（並びと同じ `(created_at, id)` の境界にする。同じ時刻の発言を落とさない）。
+    pub before_id: Option<Uuid>,
     /// 件数（既定 50・最大 200）。
     pub limit: Option<i64>,
 }
@@ -140,7 +142,12 @@ pub async fn list_messages(
 ) -> Result<Json<Vec<MessageView>>, ApiError> {
     Ok(Json(
         service(&state)?
-            .list_messages(&ctx, id, q.before, q.limit.unwrap_or(50))
+            .list_messages(
+                &ctx,
+                id,
+                q.before.map(|b| (b, q.before_id)),
+                q.limit.unwrap_or(50),
+            )
             .await
             .map_err(error)?,
     ))

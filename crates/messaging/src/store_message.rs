@@ -40,10 +40,12 @@ pub struct MessageRow {
 /// [`fetch_messages`] の絞り込み。
 #[derive(Debug, Clone)]
 pub enum MessageFilter<'a> {
-    /// 最上位の発言を新しい順に（`before` より前）。
+    /// 最上位の発言を新しい順に（`before` より前）。`before_id` があれば並びと同じ `(created_at, id)` で
+    /// 境界を取る（同じ時刻の発言をページの間で落とさない）。
     Timeline {
         channel: Uuid,
         before: Option<DateTime<Utc>>,
+        before_id: Option<Uuid>,
         limit: i64,
     },
     /// スレッドの返信（古い順）。
@@ -120,12 +122,23 @@ pub async fn fetch_messages(
         MessageFilter::Timeline {
             channel,
             before,
+            before_id,
             limit,
         } => {
             q.push(" AND m.parent_id IS NULL AND m.channel_id = ")
                 .push_bind(channel);
-            if let Some(before) = before {
-                q.push(" AND m.created_at < ").push_bind(before);
+            match (before, before_id) {
+                (Some(before), Some(id)) => {
+                    q.push(" AND (m.created_at, m.id) < (")
+                        .push_bind(before)
+                        .push(", ")
+                        .push_bind(id)
+                        .push(")");
+                }
+                (Some(before), None) => {
+                    q.push(" AND m.created_at < ").push_bind(before);
+                }
+                (None, _) => {}
             }
             q.push(" ORDER BY m.created_at DESC, m.id DESC LIMIT ")
                 .push_bind(limit.clamp(1, 200));

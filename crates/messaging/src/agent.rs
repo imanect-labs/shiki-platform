@@ -208,6 +208,7 @@ impl MessagingService {
                 MessageFilter::Timeline {
                     channel,
                     before: Some(trigger.created_at + chrono::Duration::microseconds(1)),
+                    before_id: None,
                     limit: CONTEXT_MESSAGES,
                 },
             )
