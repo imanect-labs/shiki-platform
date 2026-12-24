@@ -36,7 +36,8 @@ pub(crate) fn service(state: &AppState) -> Result<&Arc<MessagingService>, ApiErr
 pub(crate) fn error(e: messaging::Error) -> ApiError {
     use messaging::Error;
     match e {
-        Error::NotFound => ApiError::NotFound,
+        // テナントの撤去中・撤去済み（撤去ガードの拒否）も、無いものとして 404 にする（500 にしない）。
+        Error::NotFound | Error::Storage(storage::StorageError::NotFound) => ApiError::NotFound,
         Error::Forbidden(m) => ApiError::ForbiddenJson(serde_json::json!({ "message": m })),
         // 通常は messaging の公開メソッドが監査に残して Forbidden に変える。漏れても拒否として返す。
         Error::Denied(d) => ApiError::ForbiddenJson(serde_json::json!({ "message": d.message })),
