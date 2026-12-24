@@ -822,6 +822,16 @@ async fn office_disabled_routes_are_absent() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
+/// 実行のたびに違う中身。blob は中身のハッシュで重ねるので、共有の DB に同じ中身の行が残っていると、
+/// このプロセスの FakeStore へは書かれず、読み戻しが 500 になる。
+fn unique_bytes(prefix: &[u8]) -> Vec<u8> {
+    [prefix, Uuid::new_v4().as_bytes()].concat()
+}
+
+/// 偽の worker が返す画像（プロセス内では同じ中身）。
+static IMPORT_IMAGE: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| unique_bytes(b"\x89PNG-test"));
+
 /// pptx 取り込みのモック worker（実 TCP）。`mode` で応答を切り替える。
 async fn spawn_import_worker(mode: &'static str) -> String {
     use axum::{response::IntoResponse, routing::post, Json, Router};
@@ -843,7 +853,7 @@ async fn spawn_import_worker(mode: &'static str) -> String {
                         "key": "img-1",
                         "content_type": "image/png",
                         "ext": "png",
-                        "data_base64": base64::Engine::encode(&engine, b"\x89PNG-test"),
+                        "data_base64": base64::Engine::encode(&engine, IMPORT_IMAGE.as_slice()),
                     }],
                     "report": {
                         "slides": 1,
@@ -927,7 +937,7 @@ async fn slides_import_creates_slide_and_image_folder() {
             &ctx,
             Some(folder.id),
             "提案.pptx",
-            b"PK-fake",
+            &unique_bytes(b"PK-fake"),
             PPTX_TYPE,
             None,
         )
@@ -983,7 +993,7 @@ async fn slides_import_creates_slide_and_image_folder() {
         .unwrap();
     assert_eq!(image.parent_id, Some(image_folder));
     assert_eq!(image.name, "画像 1.png");
-    assert_eq!(bytes, b"\x89PNG-test");
+    assert_eq!(bytes, *IMPORT_IMAGE);
     let dir = children(&storage, &ctx, folder.id).await;
     let names: Vec<_> = dir.iter().map(|n| n.name.as_str()).collect();
     assert!(names.contains(&"提案 の画像"), "{names:?}");
@@ -1005,7 +1015,14 @@ async fn slides_import_creates_slide_and_image_folder() {
 
     // pptx でないファイルは 400（worker を呼ばない）。
     let text = storage
-        .write_file_unique_internal(&ctx, Some(folder.id), "メモ.txt", b"x", "text/plain", None)
+        .write_file_unique_internal(
+            &ctx,
+            Some(folder.id),
+            "メモ.txt",
+            &unique_bytes(b"x"),
+            "text/plain",
+            None,
+        )
         .await
         .unwrap();
     let res = app
@@ -1035,7 +1052,14 @@ async fn slides_import_maps_worker_errors() {
         .await
         .unwrap();
     let pptx = storage
-        .write_file_unique_internal(&ctx, Some(folder.id), "壊れ.pptx", b"x", PPTX_TYPE, None)
+        .write_file_unique_internal(
+            &ctx,
+            Some(folder.id),
+            "壊れ.pptx",
+            &unique_bytes(b"x"),
+            PPTX_TYPE,
+            None,
+        )
         .await
         .unwrap();
     let (cookie, csrf) = login(&sessions, "sid-import-2").await;
