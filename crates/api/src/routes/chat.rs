@@ -67,6 +67,8 @@ pub async fn create_thread(
     // skill / ミニアプリの選択を**作成者の権限**で解決し、version 込みでピンする（Task 6.7/6.10・
     // #344 で複数化）。ミニアプリ指定時は skill ピンをバンドル定義から引く（個別指定より優先）。
     let skill_pins: Vec<chat::SkillPin>;
+    // 声掛け（`opening: true` のときだけ置く・#1482）。ミニアプリ経由では使わない。
+    let mut opening: Option<String> = None;
     let mut mini_app_pin: Option<(Uuid, i64)> = None;
     if let Some(pin) = req.mini_app {
         let resolved = state
@@ -102,7 +104,7 @@ pub async fn create_thread(
             (None, None) => Vec::new(),
         };
         // スレッド作成時のピンは「最初からロード済み」の宣言であり起動ではない（`None`）。
-        skill_pins = super::chat_skills::resolve_skill_pins(
+        let (pins, skill_opening) = super::chat_skills::resolve_skill_pins_with_opening(
             &state,
             &ctx,
             &requested,
@@ -110,6 +112,10 @@ pub async fn create_thread(
             trace.as_deref(),
         )
         .await?;
+        skill_pins = pins;
+        if req.opening == Some(true) {
+            opening = skill_opening;
+        }
     }
 
     // ワークスペース場所は **thread 作成前に**認可検証する（不正なら孤児 thread を残さない）。
@@ -199,6 +205,11 @@ pub async fn create_thread(
             .await?;
         thread.search_folder_id = Some(folder_id);
         thread.search_folder_name = Some(name);
+    }
+    if let Some(text) = opening {
+        store
+            .insert_opening(&ctx, thread.id, &text, trace.as_deref())
+            .await?;
     }
     Ok(Json(thread))
 }

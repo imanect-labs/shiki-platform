@@ -297,6 +297,8 @@ export async function createThread(
     originNoteId?: string;
     /// 検索フォルダ（ホームの「社内検索」・#965）。社内文書の検索をこのフォルダの配下に絞る。
     searchFolderId?: string;
+    /// 声掛けで始める（新規作成の「AI と作る」・#1482）。付けたスキルの声掛けを AI の最初のメッセージにする。
+    opening?: boolean;
   },
 ): Promise<Thread> {
   const toPin = (p?: ArtifactPin) =>
@@ -320,6 +322,7 @@ export async function createThread(
         workspace,
         origin_note_id: pins?.originNoteId,
         search_folder_id: pins?.searchFolderId,
+        opening: pins?.opening || undefined,
       }),
     }),
   );

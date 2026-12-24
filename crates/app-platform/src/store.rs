@@ -111,7 +111,8 @@ impl MiniAppCodeStore {
     /// artifact の owner のみが publish できる（読める viewer・editor は publish できない）。共有で viewer になった
     /// 人が name@version を先に公開すると、unique 制約で持ち主がその版を出せなくなるため、最初に owner を確かめる
     /// （足りなければ `app.registry.publish` の deny を監査に残して 403・GAP-69a）。登録と、`app.registry.publish`
-    /// の監査（チェーンにつなぐ・対象は `miniapp` のアプリの id）は同じ Tx で書く。
+    /// の監査（チェーンにつなぐ・対象は `miniapp` のアプリの id）と、ストアの掲載情報
+    /// （[`crate::ListingBody`]）も同じ Tx で書く。
     pub async fn publish(
         &self,
         ctx: &AuthContext,
@@ -150,6 +151,14 @@ impl MiniAppCodeStore {
                 },
             )
             .await?;
+        // 組織に出す範囲（説明・権限・テーブル名）を同じ Tx で写す（ストアの掲載・#1482）。
+        crate::registry_listing::set_listing_on(
+            &mut tx,
+            ctx,
+            entry.id,
+            &crate::ListingBody::of(&manifest),
+        )
+        .await?;
         record_on(
             &mut tx,
             ctx,

@@ -38,6 +38,7 @@ import type { Edge as IrEdge, Node as IrNode, Trigger, ValidationError, Workflow
 import { toast } from "@/components/ui/use-toast";
 import type { EditorLayout } from "@/lib/workflow-api";
 import { edgeKey, type EditorAction, type Selection } from "./ir-state";
+import { ReadOnlyViewport } from "./read-only-viewport";
 import { mapErrors, triggerErrorsOf } from "./validation";
 import { resolvePositions, nextPosition, triggerKeys, NODE_W } from "./auto-layout";
 import { addAction, regionEndTarget } from "./add-target";
@@ -47,6 +48,7 @@ import { NodeCard, type NodeCardData } from "./node-card";
 import { TriggerNode, type TriggerNodeData } from "./trigger-node";
 import { PlusEdge, type PlusEdgeData } from "./plus-edge";
 import { PALETTE_DND_TYPE } from "./palette";
+import { CanvasReadOnly } from "./read-only";
 import { edgePortsOf, type ServerPorts } from "./ports";
 import {
   blockName as nameOfNode,
@@ -90,6 +92,14 @@ type Props = {
   /// `serverPorts` を導いたときの各ノードの params（今の設定の出口かを見る）。
   serverPortsParams?: Readonly<Record<string, unknown>>;
   dispatch: React.Dispatch<EditorAction>;
+  /// 見るだけ（ストアの見本・#1482）: 動かす・つなぐ・選ぶ・消す・置くをさせず、追加の＋も出さない。
+  readOnly?: boolean;
+  /// 見るだけのとき、ドラッグで動かしピンチで拡大できるか（一覧の小さな見本は止める）。右下に拡大の操作も出す。
+  interactive?: boolean;
+  /// 見るだけのとき、最初に画面に収めるブロックの id（省略は全体）。幅の広い流れの一部を読める大きさで見せる。
+  focus?: readonly string[];
+  /// 見るだけのとき、最初の表示の最小の倍率（収めると小さすぎるときは、この倍率で流れの始まりを左にそろえて見せる）。
+  minFitZoom?: number;
 };
 
 function isTrigger(id: string): boolean {
@@ -158,6 +168,10 @@ export function Canvas({
   serverPorts = NO_PORTS,
   serverPortsParams = NO_PARAMS,
   dispatch,
+  readOnly = false,
+  interactive = true,
+  focus,
+  minFitZoom,
 }: Props) {
   const { fitView, screenToFlowPosition } = useReactFlow();
   const errors = React.useMemo(() => mapErrors(serverErrors), [serverErrors]);
@@ -612,6 +626,50 @@ export function Canvas({
     },
     [dispatch, screenToFlowPosition],
   );
+
+  if (readOnly) {
+    return (
+      <CanvasReadOnly.Provider value>
+        <ReactFlow
+          nodes={nodes}
+          edges={rfEdges}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          onNodesChange={onNodesChange}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          nodesFocusable={false}
+          edgesFocusable={false}
+          elementsSelectable={false}
+          deleteKeyCode={null}
+          panOnDrag={interactive}
+          zoomOnScroll={false}
+          zoomOnPinch={interactive}
+          zoomOnDoubleClick={interactive}
+          preventScrolling={false}
+          minZoom={0.05}
+          maxZoom={1.75}
+          proOptions={{ hideAttribution: true }}
+          className="bg-background"
+        >
+          <Background
+            variant={BackgroundVariant.Dots}
+            gap={20}
+            size={1.6}
+            color="color-mix(in oklch, var(--muted-foreground) 35%, transparent)"
+          />
+          <ReadOnlyViewport focus={focus} minZoom={minFitZoom} />
+          {interactive ? (
+            <Controls
+              position="bottom-right"
+              showInteractive={false}
+              className="!rounded-lg !border !bg-background !shadow-sm [&_button]:!border-border [&_button]:!bg-background [&_button]:!text-foreground [&_button:hover]:!bg-accent pointer-coarse:[&_button]:!size-10"
+            />
+          ) : null}
+        </ReactFlow>
+      </CanvasReadOnly.Provider>
+    );
+  }
 
   return (
     <ReactFlow

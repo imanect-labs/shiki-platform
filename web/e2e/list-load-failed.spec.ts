@@ -3,7 +3,7 @@ import { expect, test, type Browser, type Page, type Route } from "@playwright/t
 import { cleanupQueue, loginViaKeycloak, removeWorkflowApi, uniqueName } from "./helpers";
 
 /// 読み込みの失敗を空の状態に見せない（BUG-189・付録 C の P5）:
-/// - バージョン履歴（「履歴がありません。」に見せない）・スキルストア（欄ごと消さない）・インストール済みのコード
+/// - バージョン履歴（「履歴がありません。」に見せない）・ストアのスキル（欄ごと消さない）・インストール済みのコード
 ///   アプリ（「ありません」に見せない）とインストールできるアプリの一覧（欄が無いことに見せない）・実行履歴（「まだ
 ///   実行していません」に見せない）。どれも読み込めなかったことと「もう一度読み込む」を出す。
 /// 応答は route で差し替える。作ったもの（ワークフロー・ブラウザーの文脈）は最後に片付ける（失敗したテストでも走る）。
@@ -53,7 +53,7 @@ const SKILL = {
   updated_at: "2026-10-20T00:00:00Z",
 };
 
-test("スキルの画面: バージョン履歴とスキルストアの読み込みの失敗を、空に見せない（BUG-189）", async ({ page, browser }) => {
+test("スキルの画面とストア: バージョン履歴とストアのスキルの読み込みの失敗を、空に見せない（BUG-189）", async ({ page, browser }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await loginViaKeycloak(page);
@@ -65,11 +65,6 @@ test("スキルの画面: バージョン履歴とスキルストアの読み込
   const stopStore = await failThen(page, /\/api\/skills\/registry$/, 100);
   try {
     await page.goto("/skills");
-    // スキルストアは欄ごと消さずに、読み込めなかったことを言う。
-    const store = page.locator("#skill-store");
-    await expect(store.getByTestId("list-load-failed")).toContainText("スキルストアを読み込めませんでした。", {
-      timeout: 20_000,
-    });
     await page.getByRole("button", { name: `${SKILL.name} のその他の操作` }).click();
     await page.getByRole("menuitem", { name: "バージョン履歴" }).click();
     const dialog = page.getByRole("dialog");
@@ -80,7 +75,11 @@ test("スキルの画面: バージョン履歴とスキルストアの読み込
     await failed.getByRole("button", { name: "もう一度読み込む" }).click();
     await expect(dialog.getByTestId("version-label")).toHaveText(["v2"]);
     await dialog.getByRole("button", { name: "閉じる" }).click();
-    await store.scrollIntoViewIfNeeded();
+    // ストアのスキルの欄は、消さずに読み込めなかったことを言う。
+    await page.goto("/store?kind=skills");
+    await expect(page.getByTestId("list-load-failed")).toContainText("スキルを読み込めませんでした。", {
+      timeout: 20_000,
+    });
     if (process.env.E2E_SHOTS_DIR) await page.screenshot({ path: `${process.env.E2E_SHOTS_DIR}/skill-store-load-failed-pc.png` });
   } finally {
     await stopList();

@@ -10,6 +10,7 @@ import {
   FolderInput,
   FolderOpen,
   History,
+  LayoutTemplate,
   MoreVertical,
   Pencil,
   Presentation,
@@ -31,6 +32,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { toast } from "@/components/ui/use-toast";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import type { NodeResponse } from "@/lib/storage";
+import { canBeOrgTemplate } from "@/lib/store-api";
 import { cn } from "@/lib/utils";
 
 import { NodeIcon, nodeMetaParts } from "./primitives";
@@ -46,6 +48,7 @@ export type NodeAction =
   | "reindex"
   | "analysis"
   | "importslide"
+  | "template"
   | "delete";
 
 /// シェルの浮いたクロームと同じ切替幅（md 未満をスマホとして扱う）。
@@ -103,6 +106,10 @@ function actionGroups(node: NodeResponse): { tiles: ActionDef[]; rows: ActionDef
       // 社内文書の検索への取り込み直し（D-126）。頼めるのはファイルを編集できる人で、断るときはサーバーが理由を言う。
       { action: "reindex", label: "検索に取り込み直す", icon: FileSearch },
       { action: "analysis", label: "解析の結果", icon: ScanText },
+      // Word・Excel・PowerPoint は組織のテンプレートにできる（出せるのは持ち主だけで、断るときはサーバーが断る）。
+      ...(canBeOrgTemplate(node.name)
+        ? [{ action: "template", label: "テンプレートにする", icon: LayoutTemplate } satisfies ActionDef]
+        : []),
       COPY_ID,
     ],
   };
