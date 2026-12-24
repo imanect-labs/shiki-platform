@@ -2,8 +2,8 @@
   "id": "proposal-deck",
   "format": "slide",
   "title": "提案書",
-  "summary": "課題 → 提案 → 進め方 → 費用と効果 → 次の一手。お客さまに決めてもらうための 6 枚。",
-  "description": "ヒアリングで聞いた課題を 3 つに整理し、それぞれに対応する提案・スケジュール・費用と効果を示して、最後に「次に決めてほしいこと」で終える構成です。数字と相手の言葉を差し替えるだけで形になります。",
+  "summary": "課題 → 提案 → 進め方 → 費用と効果 → 次の一歩。お客さまに決めてもらうための 6 枚。",
+  "description": "表紙で「導入した後の画面」を先に見せる提案書です。ヒアリングで聞いた課題を 3 つの数字にまとめ、つなぎ方の図・スケジュール・費用と効果を示して、最後に「決めていただきたいこと」を期限つきで並べます。",
   "category": "営業",
   "tags": ["提案", "営業", "お客さま向け", "見積"],
   "file_name": "提案書",
@@ -12,5 +12,26 @@
     "費用の表を、添付の見積書の金額に合わせて",
     "相手が製造業の情報システム部門だとして、言葉づかいを整えて",
     "このスライドの話す内容を、1 枚 1 分で話せる長さにして"
+  ],
+  "swatch": ["base", "accent"],
+  "palettes": [
+    {
+      "id": "lime",
+      "name": "黒とライム",
+      "base_theme": "dark",
+      "colors": { "base": "#0c0e13", "ink": "#f5f6f8", "muted": "#a3abba", "accent": "#c8f250", "on_accent": "#141a05", "panel": "#171b24", "panel2": "#262c39", "line": "#2f3646", "dim": "#434c5f", "accent_panel": "#232b1a" }
+    },
+    {
+      "id": "sky",
+      "name": "紺と水色",
+      "base_theme": "dark",
+      "colors": { "base": "#0b1a33", "ink": "#f3f7fd", "muted": "#a9b8d3", "accent": "#6fd3ff", "on_accent": "#04202e", "panel": "#13274a", "panel2": "#1f3863", "line": "#2b4674", "dim": "#48659a", "accent_panel": "#123a55" }
+    },
+    {
+      "id": "light",
+      "name": "白と青",
+      "base_theme": "plain",
+      "colors": { "base": "#f6f7fa", "ink": "#12161f", "muted": "#586174", "accent": "#1c54e8", "on_accent": "#ffffff", "panel": "#ffffff", "panel2": "#e6eaf2", "line": "#d9dee8", "dim": "#b8c1d1", "accent_panel": "#e4ebff" }
+    }
   ]
 }

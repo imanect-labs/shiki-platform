@@ -174,11 +174,11 @@ export default function TemplateDetailPage() {
                         selected ? "border-foreground" : "hover:border-foreground/30",
                       )}
                     >
-                      <span
-                        className="size-3.5 rounded-sm ring-1 ring-black/10"
-                        style={{ background: `linear-gradient(135deg, ${t.primary} 0 50%, ${t.accent} 50% 100%)` }}
-                        aria-hidden
-                      />
+                      <span className="flex overflow-hidden rounded-sm ring-1 ring-black/10" aria-hidden>
+                        {t.swatch.map((color, i) => (
+                          <span key={i} className="h-3.5 w-2" style={{ background: color }} />
+                        ))}
+                      </span>
                       {t.name}
                     </button>
                   );
