@@ -248,6 +248,7 @@ async fn create_slide(env: &Env, owner: &AuthContext) -> (Node, String) {
             html: format!("<h1>表紙 {nonce}</h1>"),
             notes: String::new(),
             bg: None,
+            hidden: false,
         }],
     }
     .to_json();
@@ -293,6 +294,7 @@ async fn ai_edit_converges_with_human_edits_and_sanitizes() {
                     html: format!("<h1>人間が編集した表紙 {nonce}</h1>"),
                     notes: String::new(),
                     bg: None,
+                    hidden: false,
                 }],
             );
         }

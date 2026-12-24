@@ -9,6 +9,8 @@ import { History, LayoutGrid, Loader2, Play, Share2, Trash2 } from "lucide-react
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageContainer } from "@/components/shell/page-container";
+import { StoreLinkButton } from "@/components/store/store-link";
+import { CreateMenu } from "@/components/store/create-menu";
 import { ConfirmDialog } from "@/components/drive/dialogs";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { toast } from "@/components/ui/use-toast";
@@ -62,10 +64,10 @@ export default function AppsPage() {
   };
 
   const createButton = (
-    <Button onClick={() => setDialog({ kind: "create" })}>
+    <CreateMenu kind="apps" onBlank={() => setDialog({ kind: "create" })}>
       <LayoutGrid className="size-4" aria-hidden />
       アプリを作成
-    </Button>
+    </CreateMenu>
   );
 
   return (
@@ -88,8 +90,13 @@ export default function AppsPage() {
         <EmptyState
           icon={LayoutGrid}
           title="アプリはまだありません"
-          description="UI スペックとワークフローを束ねて、繰り返し使える画面にしましょう。"
-          action={createButton}
+          description="UI スペックとワークフローを束ねて、繰り返し使える画面にしましょう。社内で公開されたアプリはストアから申請できます。"
+          action={
+            <div className="flex flex-wrap justify-center gap-2">
+              {createButton}
+              <StoreLinkButton kind="apps" />
+            </div>
+          }
         />
       ) : (
         <ul className="grid gap-3 sm:grid-cols-2">

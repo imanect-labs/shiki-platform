@@ -3681,13 +3681,6 @@
       "scope": "org",
       "rule": "scope/column-write",
       "table": "directory_role",
-      "fingerprint": "0b9fc884ec313e2f"
-    },
-    {
-      "path": "crates/storage/src/directory.rs",
-      "scope": "org",
-      "rule": "scope/column-write",
-      "table": "directory_role",
       "fingerprint": "3030b0f4b8c3c6bb"
     },
     {
@@ -3703,13 +3696,6 @@
       "rule": "scope/column-write",
       "table": "directory_user",
       "fingerprint": "5eaf22c266c81015"
-    },
-    {
-      "path": "crates/storage/src/directory.rs",
-      "scope": "org",
-      "rule": "scope/conflict-target",
-      "table": "directory_role",
-      "fingerprint": "0b9fc884ec313e2f"
     },
     {
       "path": "crates/storage/src/directory.rs",
@@ -4557,13 +4543,6 @@
       "rule": "scope/conflict-target",
       "table": "node_share_link_grant",
       "fingerprint": "d9108a2a2fc84386"
-    },
-    {
-      "path": "crates/storage/src/service/shared_list.rs",
-      "scope": "",
-      "rule": "injection/format-sql",
-      "table": "",
-      "fingerprint": "src:d47b3128839d93f1"
     },
     {
       "path": "crates/storage/src/service/trash.rs",

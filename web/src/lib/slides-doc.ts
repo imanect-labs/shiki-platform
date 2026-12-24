@@ -7,6 +7,7 @@
 
 import * as Y from "yjs";
 
+import type { SlideData } from "@/lib/slides-api";
 import { FOOTER_MAX_CHARS } from "@/lib/slides/design";
 import { DEFAULT_LAYOUT_ID, layoutHtml } from "@/lib/slides/layouts";
 
@@ -131,20 +132,95 @@ export function duplicateSlide(doc: Y.Doc, id: string): string | null {
   return ok ? newId : null;
 }
 
-/// スライドを削除する。
-export function removeSlide(doc: Y.Doc, id: string) {
+/// Y.Map のスライド 1 枚を素の JS へ読む（クライアント実装差に寛容・壊れた要素は落とす）。
+export function readSlide(entry: unknown): SlideData | null {
+  if (!(entry instanceof Y.Map)) return null;
+  const id = entry.get("id");
+  if (typeof id !== "string" || id.length === 0) return null;
+  const html = entry.get("html");
+  const notes = entry.get("notes");
+  const bgRaw = entry.get("bg");
+  let bg: Record<string, unknown> | null = null;
+  if (typeof bgRaw === "string" && bgRaw.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(bgRaw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        bg = parsed as Record<string, unknown>;
+      }
+    } catch {
+      bg = null;
+    }
+  }
+  return {
+    id,
+    html: html instanceof Y.Text ? html.toString() : typeof html === "string" ? html : "",
+    notes: notes instanceof Y.Text ? notes.toString() : typeof notes === "string" ? notes : "",
+    bg,
+    hidden: entry.get("hidden") === true,
+  };
+}
+
+/// id のスライドを、いまの文書から素の JS で読む（無ければ null）。
+export function readSlideById(doc: Y.Doc, id: string): SlideData | null {
+  return readSlide(findSlide(doc, id));
+}
+
+/// スライド列を `afterId` の後ろ（無ければ末尾）へ新しい id で入れ、入れた id を順に返す
+/// （一覧の貼り付け）。HTML は解釈せず文字列のまま入れる（描画・保存の側でサニタイズする・PIT-40）。
+export function insertSlides(doc: Y.Doc, afterId: string | null, items: SlideJsonItem[]): string[] {
+  const ids: string[] = [];
+  doc.transact(() => {
+    const arr = slidesArray(doc);
+    const at = afterId ? indexOfSlide(arr, afterId) : -1;
+    const entries = items.map((s) => {
+      const id = crypto.randomUUID();
+      ids.push(id);
+      const slide = new Y.Map<unknown>();
+      slide.set("id", id);
+      const html = new Y.Text();
+      html.insert(0, typeof s.html === "string" ? s.html : "");
+      slide.set("html", html);
+      const notes = new Y.Text();
+      notes.insert(0, typeof s.notes === "string" ? s.notes : "");
+      slide.set("notes", notes);
+      if (s.bg && typeof s.bg === "object") slide.set("bg", JSON.stringify(s.bg));
+      if (s.hidden === true) slide.set("hidden", true);
+      return slide;
+    });
+    if (entries.length > 0) arr.insert(at >= 0 ? at + 1 : arr.length, entries);
+  }, LOCAL_ORIGIN);
+  return ids;
+}
+
+/// スライドを削除する。消した位置・消す直前の中身（元に戻す用の控え）・隣（次、無ければ前）の id を返す。
+/// 位置と控えは消す瞬間の文書から取る（画面の一覧は続けて消すと古くなる）。無ければ null。
+export function removeSlide(
+  doc: Y.Doc,
+  id: string,
+): { index: number; slide: SlideData; neighbor: string | null } | null {
+  let removed: { index: number; slide: SlideData; neighbor: string | null } | null = null;
   doc.transact(() => {
     const arr = slidesArray(doc);
     const at = indexOfSlide(arr, id);
-    if (at >= 0) arr.delete(at, 1);
+    const slide = at >= 0 ? readSlide(arr.get(at)) : null;
+    if (!slide) return;
+    const idAt = (i: number) => {
+      const entry = i >= 0 && i < arr.length ? arr.get(i) : null;
+      const value = entry instanceof Y.Map ? entry.get("id") : null;
+      return typeof value === "string" ? value : null;
+    };
+    const neighbor = idAt(at + 1) ?? idAt(at - 1);
+    arr.delete(at, 1);
+    removed = { index: at, slide, neighbor };
   }, LOCAL_ORIGIN);
+  return removed;
 }
 
 /// 削除したスライドを元の位置へ戻す（削除の「元に戻す」）。同じ id が既にあれば何もしない。
 export function restoreSlide(
   doc: Y.Doc,
   index: number,
-  slide: { id: string; html: string; notes: string; bg: Record<string, unknown> | null },
+  slide: { id: string; html: string; notes: string; bg: Record<string, unknown> | null; hidden?: boolean },
 ) {
   doc.transact(() => {
     const arr = slidesArray(doc);
@@ -158,6 +234,7 @@ export function restoreSlide(
     notes.insert(0, slide.notes);
     map.set("notes", notes);
     if (slide.bg) map.set("bg", JSON.stringify(slide.bg));
+    if (slide.hidden) map.set("hidden", true);
     arr.insert(Math.min(Math.max(index, 0), arr.length), [map]);
   }, LOCAL_ORIGIN);
 }
@@ -183,6 +260,16 @@ export function moveSlideTo(doc: Y.Doc, id: string, toIndex: number) {
     const clone = cloneSlideMap(entry);
     arr.delete(at, 1);
     arr.insert(to, [clone]);
+  }, LOCAL_ORIGIN);
+}
+
+/// スライドを発表で飛ばす（非表示にする）か戻す。false はキーごと消す（サーバの正規形と同じ）。
+export function setSlideHidden(doc: Y.Doc, id: string, hidden: boolean) {
+  doc.transact(() => {
+    const slide = findSlide(doc, id);
+    if (!slide) return;
+    if (hidden) slide.set("hidden", true);
+    else slide.delete("hidden");
   }, LOCAL_ORIGIN);
 }
 
@@ -261,6 +348,8 @@ export type SlideJsonItem = {
   html?: string;
   notes?: string;
   bg?: Record<string, unknown> | null;
+  /// true だけを真とする（型違いは false として読む・サーバと同じ）。
+  hidden?: unknown;
 };
 
 /// slides 配列の 1 要素として妥当か（オブジェクトかつ既知フィールドが正しい型）。
@@ -314,6 +403,7 @@ export function seedSlides(doc: Y.Doc, slides: SlideJsonItem[]) {
       notes.insert(0, typeof s.notes === "string" ? s.notes : "");
       slide.set("notes", notes);
       if (s.bg && typeof s.bg === "object") slide.set("bg", JSON.stringify(s.bg));
+      if (s.hidden === true) slide.set("hidden", true);
       return slide;
     });
     if (entries.length > 0) arr.insert(0, entries);
@@ -346,6 +436,7 @@ export function readSlidesJson(doc: Y.Doc): SlideJsonItem[] {
       html: html instanceof Y.Text ? html.toString() : typeof html === "string" ? html : "",
       notes: notes instanceof Y.Text ? notes.toString() : typeof notes === "string" ? notes : "",
       ...(bg ? { bg } : {}),
+      ...(entry.get("hidden") === true ? { hidden: true } : {}),
     });
   }
   return out;

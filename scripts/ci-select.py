@@ -54,6 +54,8 @@ FULL_TRIGGERS = (
     "vendor/",
     "migrations/",
     "deploy/compose/",
+    # compose を使う全ジョブが前置きで呼ぶ（Docker Hub のミラー設定）。
+    "scripts/ci-docker-hub-mirror.sh",
 )
 
 # crates/ の外にあって、クレートが include_str! でコンパイル・テストに取り込むファイル（パス接頭辞 → パッケージ）。

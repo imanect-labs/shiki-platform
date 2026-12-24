@@ -730,11 +730,14 @@ pub fn route_table() -> Vec<RouteDecl> {
     table.extend(routes::app_platform::app_platform_route_decls());
     table.extend(routes::app_install::app_install_route_decls());
     table.extend(routes::app_install::trusted_key_route_decls());
+    table.extend(routes::store::store_route_decls());
+    table.extend(routes::store_org_templates::org_template_route_decls());
     table.extend(routes::office::office_route_decls());
     table.extend(routes::llm_models::llm_model_route_decls());
     table.extend(routes::bug_reports::route_decls());
     table.extend(routes::chat_help_cases::route_decls());
     table.extend(routes::org_admin_bug_reports::route_decls());
+    table.extend(routes::org_admin_directory::route_decls());
     table.extend(routes::org_admin_ai::org_admin_ai_route_decls());
     table.extend(routes::org_admin_data::org_admin_data_route_decls());
     table.extend(routes::org_admin_webhook::org_admin_webhook_route_decls());

@@ -1,15 +1,20 @@
 "use client";
 
-/// 承認の受信箱（ワークフローの承認待ち・GAP-08・D-27）。
+/// 承認の受信箱（ワークフローの承認待ち・GAP-08・D-27／ストアの導入の申請・#1482）。
+///
+/// 上のタブで「ワークフロー」と「ストアの申請」（`?tab=store`）を切り替える。ベルの各項目から、その欄を開いて来る。
 ///
 /// 自分宛て（本人・所属ロール）の承認待ちのうち、行が自分に見えるものだけをサーバが返す。項目を開くと詳細の
 /// シートで判断する（判断は自分の権限で表の状態を進める・ワークフローはその変更を受けて続く）。判断を送ったら
 /// その項目を一覧から外し、読み直してサーバの状態で描き直す（押した事実の正はサーバ・PIT-57）。
 
 import * as React from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle, ClipboardCheck, Loader2, RefreshCw, Table2 } from "lucide-react";
 
 import { ApprovalSheet } from "@/components/approvals/approval-sheet";
+import { StoreRequests } from "@/components/approvals/store-requests";
+import { useStoreRequestCounts } from "@/hooks/use-store-request-counts";
 import {
   deadlineSoon,
   deadlineText,
@@ -29,6 +34,23 @@ import { cn } from "@/lib/utils";
 const SUMMARY_FIELDS = 3;
 
 export default function ApprovalsPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <ApprovalsInner />
+    </React.Suspense>
+  );
+}
+
+const TABS = [
+  { value: "workflow", label: "ワークフロー" },
+  { value: "store", label: "ストアの申請" },
+] as const;
+
+function ApprovalsInner() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const tab = params.get("tab") === "store" ? "store" : "workflow";
+  const storeCounts = useStoreRequestCounts();
   const [items, setItems] = React.useState<ApprovalItem[] | null>(null);
   const [cursor, setCursor] = React.useState<string | null>(null);
   const [error, setError] = React.useState(false);
@@ -108,62 +130,124 @@ export default function ApprovalsPage() {
   return (
     <PageContainer
       title="承認"
-      description="ワークフローがあなたの判断を待っている申請です。判断すると表の状態が進み、ワークフローが続きます。"
+      description={
+        tab === "store"
+          ? "ストアで導入を申請されたアプリです。承認すると、同意した権限でアプリが組織に入ります。"
+          : "ワークフローがあなたの判断を待っている申請です。判断すると表の状態が進み、ワークフローが続きます。"
+      }
       className="max-w-3xl"
       actions={
-        <Button variant="outline" size="sm" onClick={() => void load()} aria-label="読み直す">
-          <RefreshCw className="size-4" aria-hidden />
-          <span className="hidden sm:inline">読み直す</span>
-        </Button>
+        tab === "workflow" ? (
+          <Button variant="outline" size="sm" onClick={() => void load()} aria-label="読み直す">
+            <RefreshCw className="size-4" aria-hidden />
+            <span className="hidden sm:inline">読み直す</span>
+          </Button>
+        ) : null
       }
     >
-      {error && items && items.length === 0 ? (
-        <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-destructive/30 px-6 py-12 text-center">
-          <AlertTriangle className="size-6 text-destructive" aria-hidden />
-          <p className="text-sm">承認待ちを読み込めませんでした。</p>
-          <Button variant="outline" size="sm" onClick={() => void load()}>
-            もう一度読み込む
-          </Button>
-        </div>
-      ) : items === null ? (
-        <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" aria-hidden />
-          読み込み中…
-        </div>
-      ) : items.length === 0 && !cursor ? (
-        <EmptyState
-          seasonal
-          icon={ClipboardCheck}
-          title="承認待ちはありません"
-          description="ワークフローがあなたの判断を待つと、ここに出ます。"
-        />
-      ) : (
-        <>
-          {items.length ? (
-            <ul className="flex flex-col gap-2" aria-label="承認待ちの一覧" data-testid="approval-list">
-              {items.map((item) => (
-                <li key={item.approval_id}>
-                  <ApprovalRow item={item} onOpen={() => setOpen(item)} />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            // サーバは見えない承認を読み飛ばすが、1 回に読む台帳の行には上限があるので、見える承認が 1 件も無い
-            // まま続きの位置だけが返ることがある（その先に見える承認があるかもしれない）。
-            <p className="rounded-xl border px-4 py-6 text-center text-sm text-muted-foreground" data-testid="approval-list-pending">
-              ここまでの分に、あなたが見られる承認待ちはありませんでした。古い分を続けて読み込めます。
-            </p>
-          )}
-          {cursor ? (
-            <div className="mt-4 flex justify-center">
-              <Button variant="outline" size="sm" onClick={() => void more()} disabled={loadingMore}>
-                {loadingMore ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
-                さらに読み込む
-              </Button>
-            </div>
-          ) : null}
-        </>
-      )}
+      {/* タブは左右の矢印・Home・End で移り、Tab キーでは選ばれているタブだけに止まる（WAI-ARIA のタブの作法）。 */}
+      <div
+        role="tablist"
+        aria-label="承認の種類"
+        className="mb-5 flex gap-1 border-b"
+        onKeyDown={(e) => {
+          const i = TABS.findIndex((t) => t.value === tab);
+          const next =
+            e.key === "ArrowRight" ? (i + 1) % TABS.length
+            : e.key === "ArrowLeft" ? (i - 1 + TABS.length) % TABS.length
+            : e.key === "Home" ? 0
+            : e.key === "End" ? TABS.length - 1
+            : -1;
+          if (next < 0) return;
+          e.preventDefault();
+          const v = TABS[next].value;
+          router.replace(v === "store" ? "/approvals?tab=store" : "/approvals", { scroll: false });
+          document.getElementById(`approvals-tab-${v}`)?.focus();
+        }}
+      >
+        {TABS.map((t) => {
+          const selected = t.value === tab;
+          const n =
+            t.value === "store"
+              ? (storeCounts?.inbox_pending ?? 0)
+              : (items?.length ?? 0) + (cursor ? 1 : 0);
+          return (
+            <button
+              key={t.value}
+              type="button"
+              role="tab"
+              id={`approvals-tab-${t.value}`}
+              aria-selected={selected}
+              aria-controls="approvals-panel"
+              tabIndex={selected ? 0 : -1}
+              data-testid={`approvals-tab-${t.value}`}
+              onClick={() => router.replace(t.value === "store" ? "/approvals?tab=store" : "/approvals", { scroll: false })}
+              className={cn(
+                "-mb-px inline-flex h-10 items-center gap-1.5 border-b-2 px-3 text-[13.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                selected ? "border-primary font-semibold text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {t.label}
+              {n > 0 ? (
+                <span className="rounded-full bg-muted px-1.5 text-[11px] font-semibold tabular-nums text-foreground/80">
+                  {t.value === "workflow" && cursor ? `${items?.length ?? 0}+` : n}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+      <div role="tabpanel" id="approvals-panel" aria-labelledby={`approvals-tab-${tab}`}>
+        {tab === "store" ? (
+          <StoreRequests />
+        ) : error && items && items.length === 0 ? (
+          <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-destructive/30 px-6 py-12 text-center">
+            <AlertTriangle className="size-6 text-destructive" aria-hidden />
+            <p className="text-sm">承認待ちを読み込めませんでした。</p>
+            <Button variant="outline" size="sm" onClick={() => void load()}>
+              もう一度読み込む
+            </Button>
+          </div>
+        ) : items === null ? (
+          <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" aria-hidden />
+            読み込み中…
+          </div>
+        ) : items.length === 0 && !cursor ? (
+          <EmptyState
+            seasonal
+            icon={ClipboardCheck}
+            title="承認待ちはありません"
+            description="ワークフローがあなたの判断を待つと、ここに出ます。"
+          />
+        ) : (
+          <>
+            {items.length ? (
+              <ul className="flex flex-col gap-2" aria-label="承認待ちの一覧" data-testid="approval-list">
+                {items.map((item) => (
+                  <li key={item.approval_id}>
+                    <ApprovalRow item={item} onOpen={() => setOpen(item)} />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              // サーバは見えない承認を読み飛ばすが、1 回に読む台帳の行には上限があるので、見える承認が 1 件も無い
+              // まま続きの位置だけが返ることがある（その先に見える承認があるかもしれない）。
+              <p className="rounded-xl border px-4 py-6 text-center text-sm text-muted-foreground" data-testid="approval-list-pending">
+                ここまでの分に、あなたが見られる承認待ちはありませんでした。古い分を続けて読み込めます。
+              </p>
+            )}
+            {cursor ? (
+              <div className="mt-4 flex justify-center">
+                <Button variant="outline" size="sm" onClick={() => void more()} disabled={loadingMore}>
+                  {loadingMore ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+                  さらに読み込む
+                </Button>
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
       <ApprovalSheet item={open} onClose={() => setOpen(null)} onDecided={onDecided} onGone={onGone} />
     </PageContainer>
   );
