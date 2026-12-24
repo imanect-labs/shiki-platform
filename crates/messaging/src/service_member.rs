@@ -37,7 +37,10 @@ impl MessagingService {
     ) -> Result<ChannelView, Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let c = self.readable_channel(&mut tx, ctx, id).await?;
-        if c.archived_at.is_some() {
+        // チャンネルのロック（役割変更・公開返信と同じ）を取ってから、アーカイブと権限を確かめる。
+        // 待つ間に確定したアーカイブ・剥奪を見落として参加者を書かない。
+        store::lock_channel(&mut tx, ctx, id).await?;
+        if Self::lock_writable(&mut tx, ctx, id).await.is_err() || c.archived_at.is_some() {
             return Err(Error::Forbidden(
                 "アーカイブされたチャンネルには参加できません",
             ));
@@ -83,7 +86,9 @@ impl MessagingService {
                 "DM には招待できません（3 人以上は非公開チャンネルを作ってください）",
             ));
         }
-        if c.archived_at.is_some() {
+        // ロックを取ってから、アーカイブと招待の権限を確かめる（待つ間の剥奪・アーカイブを見落とさない）。
+        store::lock_channel(&mut tx, ctx, id).await?;
+        if Self::lock_writable(&mut tx, ctx, id).await.is_err() || c.archived_at.is_some() {
             return Err(Error::Forbidden(
                 "アーカイブされたチャンネルには招待できません",
             ));
@@ -173,6 +178,8 @@ impl MessagingService {
             return Err(Error::Forbidden("DM は退出できません（非表示にできます）"));
         }
         let me = ctx.principal().id.clone();
+        // ロックを取ってから管理権を確かめる（待つ間に管理権を外されていたら、他人を外さない）。
+        store::lock_channel(&mut tx, ctx, id).await?;
         if user != me && !self.check(ctx, Relation::CanManage, id).await? {
             return Err(Self::denied(
                 "channel",
@@ -182,7 +189,6 @@ impl MessagingService {
             ));
         }
         let obj = ctx.ns().channel(&id.to_string());
-        store::lock_channel(&mut tx, ctx, id).await?;
         let admins = self.admin_ids(&obj).await?;
         let target = ctx.ns().user(user).to_string();
         if admins.contains(&target) && admins.len() <= 1 {

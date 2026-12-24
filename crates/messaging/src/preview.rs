@@ -73,6 +73,13 @@ impl LinkPreviewer {
             let Ok(mut tx) = begin_tenant_tx(&pool, ctx.tenant()).await else {
                 return;
             };
+            // 取得の間にアーカイブされたチャンネルには書き戻さない（アーカイブの更新と直列化して確かめる）。
+            if MessagingService::lock_writable(&mut tx, &ctx, channel)
+                .await
+                .is_err()
+            {
+                return;
+            }
             if crate::store_message::set_link_previews(&mut tx, &ctx, message, &previews, &expected)
                 .await
                 .is_ok()
