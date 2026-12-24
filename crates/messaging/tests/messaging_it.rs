@@ -1015,6 +1015,35 @@ async fn retention_cannot_undercut_audit_and_purges_search() {
     .await
     .unwrap();
     assert_eq!(revisions, 0);
+    // 監査担当者の閲覧・エクスポートにも、期限切れの発言は出さない（ID・投稿者・時刻も返さない）。
+    let carol = env.ctx("carol");
+    env.fga
+        .write_tuple(
+            &carol.subject(),
+            Relation::AuditViewer,
+            &carol.ns().organization(carol.org()),
+        )
+        .await
+        .unwrap();
+    for export in [false, true] {
+        let read = env
+            .svc
+            .admin_read(
+                &carol,
+                ch.id,
+                chrono::Utc::now()
+                    - chrono::Duration::days(i64::from(s.retention_days.unwrap()) + 30),
+                chrono::Utc::now() + chrono::Duration::days(1),
+                export,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            read.iter().all(|m| m.id != old.id),
+            "期限切れの発言が監査に出た"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2700,6 +2729,7 @@ async fn channels_are_not_created_while_the_tenant_is_being_purged() {
         .create_channel(&alice, create("撤去の前から", ChannelKind::Public), None)
         .await
         .unwrap();
+    env.svc.join(&env.ctx("bob"), ch.id, None).await.unwrap();
     let storage = storage::StorageService::new(
         env.runtime.clone(),
         Arc::new(NoObjects),
@@ -2713,13 +2743,31 @@ async fn channels_are_not_created_while_the_tenant_is_being_purged() {
         .await
         .unwrap();
     let guard = storage.begin_tenant_purge(alice.tenant()).await.unwrap();
-    assert!(env
-        .svc
-        .create_channel(&alice, create("撤去中に作る", ChannelKind::Public), None)
-        .await
-        .is_err());
-    assert!(env.svc.open_dm(&alice, "bob", None).await.is_err());
-    assert!(env.svc.join(&env.ctx("bob"), ch.id, None).await.is_err());
+    // 撤去ガードの拒否は StorageError::NotFound（HTTP では 404）。DB の失敗（500）と区別する。
+    let purging =
+        |r: Result<_, Error>| matches!(r, Err(Error::Storage(storage::StorageError::NotFound)));
+    assert!(purging(
+        env.svc
+            .create_channel(&alice, create("撤去中に作る", ChannelKind::Public), None)
+            .await
+            .map(|_| ())
+    ));
+    assert!(purging(
+        env.svc.open_dm(&alice, "bob", None).await.map(|_| ())
+    ));
+    assert!(purging(
+        env.svc
+            .join(&env.ctx("carol"), ch.id, None)
+            .await
+            .map(|_| ())
+    ));
+    // 役割の変更も撤去と直列化する（撤去がタプルを回収した後に admin のタプルを書かない）。
+    assert!(purging(
+        env.svc
+            .set_member_role(&alice, ch.id, "bob", Some(true), None, None)
+            .await
+            .map(|_| ())
+    ));
     drop(guard);
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM channel WHERE tenant_id = $1")
         .bind(&env.tenant)
@@ -2758,4 +2806,33 @@ async fn leaving_the_org_signals_open_subscriptions() {
         matches!(got, Some(Signal::Leave { ref user_id }) if user_id == "bob"),
         "{got:?}"
     );
+}
+
+/// テナント移行の事前検査（`count_tenant_rows`）は、実行ロール（RLS を迂回しない）でもメッセージの行を数える。
+/// 文脈なしで数えると強制 RLS の表が 0 行に見え、移送できないメッセージを持つテナントを通してしまう。
+#[tokio::test]
+async fn tenant_row_counts_see_messaging_rows_under_rls() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    env.svc
+        .create_channel(&alice, create("移行前の検査", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    let url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let runtime = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE shiki_runtime").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .unwrap();
+    let counts =
+        storage::tenant_scope::count_tenant_rows(&runtime, &["channel".to_string()], &env.tenant)
+            .await
+            .unwrap();
+    assert_eq!(counts, vec![("channel".to_string(), 1)]);
 }
