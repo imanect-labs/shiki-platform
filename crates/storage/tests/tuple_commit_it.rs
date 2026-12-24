@@ -852,22 +852,219 @@ async fn compensation_finishes_before_next_share() {
     assert_eq!(mirror_of(&c.pool, &owner, file.id).await.len(), 1);
 }
 
+/// advisory lock（`hashtextextended(key, seed)`）を持つ（`granted`）か待つ接続の pid。
+async fn lock_pid(pool: &PgPool, key: &str, seed: i64, granted: bool) -> Option<i32> {
+    sqlx::query_scalar(
+        "WITH k AS (SELECT hashtextextended($1, $2) AS v) \
+         SELECT l.pid FROM pg_locks l, k \
+          WHERE l.locktype = 'advisory' AND l.granted = $3 AND l.objsubid = 1 \
+            AND l.classid::bigint = ((k.v >> 32) & 4294967295) \
+            AND l.objid::bigint = (k.v & 4294967295) LIMIT 1",
+    )
+    .bind(key)
+    .bind(seed)
+    .bind(granted)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
 /// このノードの共有のロックを待っている接続が現れるまで待つ。
 async fn share_lock_waiter(pool: &PgPool, node: Uuid) {
+    let key = format!("node_share:{node}");
     eventually("共有のロックを待つ", || async {
-        sqlx::query_scalar::<_, bool>(
-            "WITH k AS (SELECT hashtextextended('node_share:' || $1, 0) AS v) \
-             SELECT EXISTS(SELECT 1 FROM pg_locks l, k \
-              WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1 \
-                AND l.classid::bigint = ((k.v >> 32) & 4294967295) \
-                AND l.objid::bigint = (k.v & 4294967295))",
-        )
-        .bind(node.to_string())
-        .fetch_one(pool)
-        .await
-        .unwrap()
+        lock_pid(pool, &key, 0, false).await.is_some()
     })
     .await;
+}
+
+/// COMMIT に失敗した解除がタプルを戻し終えるまで、同じ相手への次の解除は待つ（成功した解除を、前の補償が取り消さない）。
+#[tokio::test]
+async fn commit_failure_compensation_does_not_undo_next_unshare() {
+    let Some(c) = setup().await else { return };
+    let owner = new_member(&c, &new_org()).await;
+    let file = c
+        .service
+        .write_file_internal(&owner, None, "確定.txt", b"commit", "text/plain", None)
+        .await
+        .unwrap();
+    let target = ShareTarget::User { id: "peer".into() };
+    c.service
+        .share_node(&owner, file.id, &target, ShareRole::Viewer, None)
+        .await
+        .unwrap();
+    let unshare = || {
+        c.service
+            .unshare_node(&owner, file.id, &target, ShareRole::Viewer, None)
+    };
+
+    // 遅延した制約トリガーは、文ではなく COMMIT を失敗させる。
+    let name = format!("tc_commit_{}", Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS \
+           $$ BEGIN RAISE EXCEPTION 'commit refused by test'; END $$; \
+         CREATE CONSTRAINT TRIGGER {name} AFTER DELETE ON node_direct_share \
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW \
+           WHEN (OLD.node_id = '{}') EXECUTE FUNCTION {name}();",
+        file.id
+    ))
+    .execute(&c.pool)
+    .await
+    .unwrap();
+
+    // 補償の write_tuple の前で止める。
+    let (reached, release) = c.gated.arm(Op::Write, Relation::Viewer, When::Before);
+    let next = async {
+        reached.await.unwrap();
+        sqlx::raw_sql(&format!(
+            "DROP TRIGGER {name} ON node_direct_share; DROP FUNCTION {name}();"
+        ))
+        .execute(&c.pool)
+        .await
+        .unwrap();
+        let call = unshare();
+        tokio::pin!(call);
+        tokio::select! {
+            r = &mut call => panic!("補償の途中で次の解除が終わった: {r:?}"),
+            () = share_lock_waiter(&c.pool, file.id) => {}
+        }
+        let _ = release.send(Release::Go);
+        call.await
+    };
+    let (failed, second) = tokio::join!(unshare(), next);
+    assert!(
+        matches!(&failed, Err(StorageError::Db(e)) if e.to_string().contains("commit refused")),
+        "{failed:?}"
+    );
+    second.unwrap();
+
+    let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
+    assert!(
+        !has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
+        "成功した解除の後に権限が残らない: {tuples:?}"
+    );
+    assert!(mirror_of(&c.pool, &owner, file.id).await.is_empty());
+}
+
+/// タプルを変えた後に DB の接続が切れたら、ロックも消えている。付与は外し、解除は付け直さない（権限が減る向きだけ）。
+#[tokio::test]
+async fn lost_connection_only_removes_access() {
+    let Some(c) = setup().await else { return };
+    let owner = new_member(&c, &new_org()).await;
+    let file = c
+        .service
+        .write_file_internal(&owner, None, "切断.txt", b"lost", "text/plain", None)
+        .await
+        .unwrap();
+    let target = ShareTarget::User { id: "peer".into() };
+    let obj = owner.ns().file(&file.id.to_string());
+    let key = format!("node_share:{}", file.id);
+
+    for grant in [true, false] {
+        if !grant {
+            c.service
+                .share_node(&owner, file.id, &target, ShareRole::Viewer, None)
+                .await
+                .unwrap();
+        }
+        let op = if grant { Op::Write } else { Op::Delete };
+        let (reached, release) = c.gated.arm(op, Relation::Viewer, When::After);
+        let call = async {
+            if grant {
+                c.service
+                    .share_node(&owner, file.id, &target, ShareRole::Viewer, None)
+                    .await
+            } else {
+                c.service
+                    .unshare_node(&owner, file.id, &target, ShareRole::Viewer, None)
+                    .await
+            }
+        };
+        let cut = async {
+            reached.await.unwrap();
+            let pid = lock_pid(&c.pool, &key, 0, true)
+                .await
+                .expect("ロックの接続");
+            let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+                .bind(pid)
+                .fetch_one(&c.pool)
+                .await
+                .unwrap();
+            let _ = release.send(Release::Go);
+        };
+        let (r, ()) = tokio::join!(call, cut);
+        assert!(
+            matches!(r, Err(StorageError::Db(_))),
+            "grant={grant}: {r:?}"
+        );
+        let tuples = tuples_of(&c.fga, &obj).await;
+        assert!(
+            !has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
+            "grant={grant}: {tuples:?}"
+        );
+    }
+    // やり直すと、残っていた写しも消えてそろう。
+    c.service
+        .unshare_node(&owner, file.id, &target, ShareRole::Viewer, None)
+        .await
+        .unwrap();
+    assert!(mirror_of(&c.pool, &owner, file.id).await.is_empty());
+}
+
+/// テナント撤去は進行中の共有の終わりを待ち、写しもタプルも残さない。撤去の間に来た共有は断る。
+#[tokio::test]
+async fn tenant_purge_waits_for_inflight_share() {
+    let Some(c) = setup().await else { return };
+    let org = new_org();
+    let tenant = format!("tcpurge{}", Uuid::new_v4().simple());
+    let user = make_ctx(&org, "owner");
+    let owner = AuthContext::new(
+        user.principal().clone(),
+        org.clone(),
+        authz::TenantId::parse(tenant.as_str()).unwrap(),
+    );
+    c.fga
+        .write_tuple(
+            &owner.subject(),
+            Relation::Member,
+            &owner.ns().organization(&org),
+        )
+        .await
+        .unwrap();
+    let file = c
+        .service
+        .write_file_internal(&owner, None, "撤去.txt", b"purge", "text/plain", None)
+        .await
+        .unwrap();
+    let target = ShareTarget::User { id: "peer".into() };
+    let share = || {
+        c.service
+            .share_node(&owner, file.id, &target, ShareRole::Viewer, None)
+    };
+
+    let (reached, release) = c.gated.arm(Op::Write, Relation::Viewer, When::After);
+    let purge = async {
+        reached.await.unwrap();
+        let call = c.service.purge_tenant(&tenant, &org, "provisioner:test");
+        tokio::pin!(call);
+        tokio::select! {
+            r = &mut call => panic!("共有の途中で撤去が終わった: {r:?}"),
+            () = eventually("撤去が共有を待つ", || async {
+                lock_pid(&c.pool, &tenant, 118_488, false).await.is_some()
+            }) => {}
+        }
+        // 撤去が待っている間の新しい共有は、待たずに断る。
+        assert!(matches!(share().await, Err(StorageError::NotFound)));
+        let _ = release.send(Release::Go);
+        call.await
+    };
+    let (shared, purged) = tokio::join!(share(), purge);
+    shared.unwrap();
+    purged.unwrap();
+
+    assert!(mirror_of(&c.pool, &owner, file.id).await.is_empty());
+    let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
+    assert!(tuples.is_empty(), "撤去後にタプルが残らない: {tuples:?}");
 }
 
 /// 共有がタプルを書いてから commit するまでの間に来た解除は、共有の終わりを待つ（写しだけが残らない）。

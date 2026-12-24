@@ -6,7 +6,9 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::audit::AuditAction;
+use crate::blob_storage::BlobStorage;
 use crate::tuple_commit::run_to_end;
+use share_lease::ShareLease;
 
 /// 共有先 subject の検証。subject 識別子（`user:<tenant>|<id>` / `role:<tenant>|<id>#member`）を
 /// 壊す/曖昧化する id を弾く。文字ポリシーの正本は [`authz::validate_local_id`]
@@ -42,6 +44,21 @@ impl ShareChange {
         match self {
             ShareChange::Grant => AuditAction::NodeShare,
             ShareChange::Revoke => AuditAction::NodeUnshare,
+        }
+    }
+
+    /// タプルを付ける（外す）。冪等で、実際に変えたら `true`。
+    async fn write(
+        self,
+        authz: &dyn AuthzClient,
+        ctx: &AuthContext,
+        share: &ShareAudit,
+    ) -> Result<bool, authz::AuthzError> {
+        let subject = share.target.subject(&ctx.ns());
+        let relation = share.role.relation();
+        match self {
+            ShareChange::Grant => authz.write_tuple(&subject, relation, &share.obj).await,
+            ShareChange::Revoke => authz.delete_tuple(&subject, relation, &share.obj).await,
         }
     }
 }
@@ -133,26 +150,89 @@ impl ShareAudit {
         Ok(())
     }
 
-    /// 同じノードの共有の付け外しを、Tx の終わりまで 1 つずつにする。
+    /// テナント文脈の付いた Tx を開き、ノードの行を `FOR KEY SHARE` で押さえる。
     ///
-    /// 並べないと、付与がタプルを書いてから行を入れるまでの間に解除が割り込み、タプルは無いのに写しの行が残る。
-    /// ノードの行も `FOR KEY SHARE` で押さえ、完全削除（`FOR UPDATE` で押さえて消す・`purge`）と直列にする。
-    /// 完全削除が先なら行が無くて [`StorageError::NotFound`]、こちらが先なら完全削除が写しとタプルを片付ける。
-    /// ロックの順は node_share: の advisory lock → node → 監査のチェーン（完全削除は node_share: を取らない）。
-    async fn lock(&self, conn: &mut PgConnection, ctx: &AuthContext) -> Result<(), StorageError> {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('node_share:' || $1, 0))")
-            .bind(self.node_id.to_string())
-            .execute(&mut *conn)
-            .await?;
+    /// 完全削除（`FOR UPDATE` で押さえて消す・`purge`）と直列にする。完全削除が先なら行が無くて
+    /// [`StorageError::NotFound`]、こちらが先なら完全削除がこの Tx を待ってから写しとタプルを片付ける。
+    /// ロックの順は [`ShareLease`]（テナント → ノード）→ node → 監査のチェーン（完全削除は [`ShareLease`] を取らない）。
+    async fn begin<'c>(
+        &self,
+        conn: &'c mut PgConnection,
+        ctx: &AuthContext,
+    ) -> Result<sqlx::Transaction<'c, sqlx::Postgres>, StorageError> {
+        let mut tx = sqlx::Connection::begin(conn).await?;
+        crate::db_tenant::set_tenant(&mut tx, ctx.tenant()).await?;
+        // 撤去を始めたテナントは断る（撤去のロックが外れた後でも）。
+        BlobStorage::protect_lifecycle_on(&mut tx, ctx.tenant()).await?;
         let node: Option<i32> = sqlx::query_scalar(
             "SELECT 1 FROM node WHERE id = $1 AND tenant_id = $2 AND org = $3 FOR KEY SHARE",
         )
         .bind(self.node_id)
         .bind(ctx.tenant_id())
         .bind(ctx.org())
-        .fetch_optional(conn)
+        .fetch_optional(&mut *tx)
         .await?;
-        node.map(|_| ()).ok_or(StorageError::NotFound)
+        node.ok_or(StorageError::NotFound)?;
+        Ok(tx)
+    }
+
+    /// タプルを付け外しし、写しと監査を 1 つの Tx で確定する。タプルを実際に変えたら `changed` を立てる
+    /// （その後で失敗したら、呼ぶ側が [`Self::undo`] で戻す）。
+    async fn apply(
+        &self,
+        conn: &mut PgConnection,
+        authz: &dyn AuthzClient,
+        ctx: &AuthContext,
+        change: ShareChange,
+        changed: &mut bool,
+    ) -> Result<(), StorageError> {
+        let mut tx = self.begin(conn, ctx).await?;
+        *changed = change.write(authz, ctx, self).await?;
+        self.mirror(&mut tx, ctx, change).await?;
+        self.record(&mut tx, ctx, change.action()).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 確定できなかった付け外しのタプルを戻す（best-effort・外し損ねはログに残す）。
+    ///
+    /// 同じ接続で Tx を開ければ [`ShareLease`] のロックは続いているので、変える前の状態に戻してよい。開けない（接続が
+    /// 切れた・ノードかテナントが消えた）ときは、ロックが外れてほかの操作が済んだかもしれず、COMMIT が通ったかも
+    /// 分からない。このときは**権限が減る向きにだけ**動かす: 付与は外し、解除は付け直さない（成功した解除を
+    /// 取り消さない・消えたノードにタプルを作らない）。
+    async fn undo(
+        &self,
+        conn: &mut PgConnection,
+        authz: &dyn AuthzClient,
+        ctx: &AuthContext,
+        change: ShareChange,
+    ) {
+        let held = self.begin(conn, ctx).await;
+        let reverse = match change {
+            ShareChange::Grant => ShareChange::Revoke,
+            ShareChange::Revoke if held.is_ok() => ShareChange::Grant,
+            ShareChange::Revoke => {
+                tracing::warn!(
+                    object = self.obj.as_str(),
+                    "確定できなかった共有の解除を戻しませんでした（接続が切れたか、ノードが消えた）"
+                );
+                return;
+            }
+        };
+        if let Err(e) = reverse.write(authz, ctx, self).await {
+            // 応答の本文は載せない（docs/design.md §4.9）。
+            let status = match &e {
+                authz::AuthzError::Unexpected { status, .. } => Some(*status),
+                _ => None,
+            };
+            tracing::warn!(
+                error.kind = "authz",
+                status,
+                object = self.obj.as_str(),
+                relation = self.role.relation().as_str(),
+                "共有の付け外しを戻せませんでした（監査の無い変更が残る）"
+            );
+        }
     }
 }
 
@@ -238,6 +318,8 @@ impl StorageService {
     /// 解除が残る（NFR-6）。タスクにしても補償の決まりは変えない: 写し（`node_direct_share`）か監査か commit に
     /// 失敗したら、実際に変えたとき（付与は `write_tuple`・解除は `delete_tuple` が `true`）だけ戻す。タプルの
     /// 付け外しの誤りはそのまま返す。写しと監査は同じ Tx なので、片方だけが残ることは無い。
+    ///
+    /// 区間の全体（補償を含む）で [`ShareLease`] を持ち、同じノードのほかの付け外しとテナント撤去を待たせる。
     async fn change_share(
         &self,
         ctx: &AuthContext,
@@ -247,48 +329,19 @@ impl StorageService {
         let authz = self.authz.clone();
         let db = self.db.clone();
         let ctx = ctx.clone();
-        let subject = audit.target.subject(&ctx.ns());
-        let relation = audit.role.relation();
         run_to_end(async move {
-            let obj = &audit.obj;
-            let mut tx = crate::db_tenant::begin_tenant_tx(&db, ctx.tenant()).await?;
-            audit.lock(&mut tx, &ctx).await?;
-            // 付け外しは冪等。changed=true なら実際に変えた。
-            let changed = match change {
-                ShareChange::Grant => authz.write_tuple(&subject, relation, obj).await?,
-                ShareChange::Revoke => authz.delete_tuple(&subject, relation, obj).await?,
-            };
-            // 写しと監査は SAVEPOINT の中で書く。文が失敗すると Postgres は Tx のロックをその場で手放すが、外側の
-            // Tx で取ったロックは SAVEPOINT の巻き戻しでは外れない。下の補償が終わるまで、同じノードのほかの
-            // 付け外し・完全削除を待たせる（割り込んで成功した解除を、補償が付け直してしまわないように）。
-            // 接続が切れたときと外側の commit の失敗では、ロックは先に外れる。
-            let recorded = async {
-                let mut inner = sqlx::Connection::begin(&mut *tx).await?;
-                audit.mirror(&mut inner, &ctx, change).await?;
-                audit.record(&mut inner, &ctx, change.action()).await?;
-                inner.commit().await?;
-                Ok(())
-            }
-            .await;
-            let (result, _held) = match recorded {
-                Ok(()) => (tx.commit().await.map_err(StorageError::from), None),
-                Err(e) => (Err(e), Some(tx)),
-            };
+            let mut lease = ShareLease::acquire(&db, &ctx, audit.node_id).await?;
+            let mut changed = false;
+            let result = audit
+                .apply(lease.conn()?, authz.as_ref(), &ctx, change, &mut changed)
+                .await;
             // 実際に変えた時だけ戻す（no-op を巻き戻して既存共有を壊す・権限昇格を起こすのを防ぐ）。
             if result.is_err() && changed {
-                let undone = match change {
-                    ShareChange::Grant => authz.delete_tuple(&subject, relation, obj).await,
-                    ShareChange::Revoke => authz.write_tuple(&subject, relation, obj).await,
-                };
-                if let Err(e) = undone {
-                    tracing::warn!(
-                        error = %e,
-                        object = obj.as_str(),
-                        relation = relation.as_str(),
-                        "共有の付け外しを戻せませんでした（監査の無い変更が残る）"
-                    );
-                }
+                audit
+                    .undo(lease.conn()?, authz.as_ref(), &ctx, change)
+                    .await;
             }
+            lease.release().await;
             result
         })
         .await
