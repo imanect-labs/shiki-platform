@@ -270,6 +270,7 @@ const DESKTOP_ORDER: MenuAction[] = [
   "versions",
   "reindex",
   "analysis",
+  "template",
   "copyid",
 ];
 
