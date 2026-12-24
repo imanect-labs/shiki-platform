@@ -198,9 +198,17 @@ export async function openDm(userId: string): Promise<ChannelView> {
 
 // ---- 発言 ----
 
-/// 最上位の発言（新しい順・`before` より前）。
-export async function listMessages(id: string, before?: string, limit = 50): Promise<MessageView[]> {
-  return json(await apiFetch(`/messaging/channels/${enc(id)}/messages${qs({ before, limit })}`));
+/// 最上位の発言（新しい順・`(before, beforeId)` より前）。境界は並びと同じ `(created_at, id)` で、
+/// `beforeId` を省くと `before` の時刻だけで切る（同じ時刻の発言を落としうる）。
+export async function listMessages(
+  id: string,
+  before?: string,
+  limit = 50,
+  beforeId?: string,
+): Promise<MessageView[]> {
+  return json(
+    await apiFetch(`/messaging/channels/${enc(id)}/messages${qs({ before, before_id: beforeId, limit })}`),
+  );
 }
 
 export async function postMessage(id: string, input: NewMessage): Promise<MessageView> {
@@ -414,8 +422,10 @@ export function subscribeChannel(channelId: string, h: ChannelStreamHandlers): (
   let closed = false;
   let since: string | null = null;
   let attempt = 0;
-  /// 一度でも `ready` を受け取ったか（以後の `ready` は繋ぎ直し）。
+  /// 一度でも `ready` を受け取ったか、接続が切れた・繋がらなかったことがあるか（以後の `ready` は
+  /// 繋ぎ直し）。最初の `ready` より前に失敗した場合も、その間の発言を取りこぼしうるので繋ぎ直し扱い。
   let opened = false;
+  let dropped = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let lastActivity = Date.now();
   const watchdog = setInterval(() => {
@@ -443,6 +453,7 @@ export function subscribeChannel(channelId: string, h: ChannelStreamHandlers): (
     es?.close();
     es = null;
     if (closed) return;
+    dropped = true;
     h.onError?.();
     const delay = Math.min(30_000, 1_000 * 2 ** attempt) + Math.floor(Math.random() * 500);
     attempt += 1;
@@ -463,7 +474,7 @@ export function subscribeChannel(channelId: string, h: ChannelStreamHandlers): (
     src.addEventListener("ready", () => {
       attempt = 0;
       touch();
-      const reconnected = opened;
+      const reconnected = opened || dropped;
       opened = true;
       h.onOpen?.(reconnected);
     });
