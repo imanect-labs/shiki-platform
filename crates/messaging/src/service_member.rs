@@ -2,7 +2,7 @@
 //!
 //! 剥奪は FGA から先に行い、購読中の接続へ leave を push する（PIT-64）。
 
-use authz::{AuthContext, CheckTuple, Consistency, Relation};
+use authz::{AuthContext, CheckTuple, Consistency, Relation, TenantId};
 use sqlx::PgConnection;
 use storage::audit::AuditAction;
 use storage::db_tenant::{begin_tenant_tx, protect_tenant_lifecycle, set_tenant};
@@ -17,6 +17,49 @@ use crate::{ChannelKind, ChannelView, Error, MemberView, MessagingService, Notif
 const MANAGE_ONLY: &str = "チャンネルの管理者だけが操作できます";
 
 impl MessagingService {
+    /// 組織の member を外された人の購読を閉じさせる（ログイン・セッション更新の同期と定期の照合が呼ぶ）。
+    ///
+    /// チャンネルの参加者は今も組織の member である人だけなので（design §4.14）、外された人は参加の行が残っていても
+    /// 読めない。その人が参加しているその組織のチャンネルへ `Leave` を送り、購読中の接続に権限を引き直させる
+    /// （読み取り許可の TTL を待たずに閉じる・各レプリカへは Redis で届く）。失敗は記録だけして続ける。
+    pub async fn notify_left_org(&self, tenant: &TenantId, org: &str, user: &str) {
+        let channels: Vec<Uuid> = match begin_tenant_tx(&self.pool, tenant).await {
+            Ok(mut tx) => {
+                let r = sqlx::query_scalar(
+                    "SELECT channel_id FROM channel_member WHERE tenant_id = $1 AND org = $2 AND user_id = $3",
+                )
+                .bind(tenant.as_str())
+                .bind(org)
+                .bind(user)
+                .fetch_all(&mut *tx)
+                .await;
+                let _ = tx.commit().await;
+                match r {
+                    Ok(ids) => ids,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "messaging: 組織を外れた人のチャンネルを引けません");
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "messaging: 組織を外れた人のチャンネルを引けません");
+                return;
+            }
+        };
+        for channel in channels {
+            self.hub
+                .publish(
+                    tenant.as_str(),
+                    channel,
+                    Signal::Leave {
+                        user_id: user.to_string(),
+                    },
+                )
+                .await;
+        }
+    }
+
     /// 公開チャンネルに参加する（`can_join`）。
     pub async fn join(
         &self,

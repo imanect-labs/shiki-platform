@@ -236,8 +236,9 @@ async fn sync_org_member_before_redirect(
         let principal = principal.clone();
         let tenant_id = tenant_id.clone();
         let layout = group_layout(&state.config.auth);
+        let messaging = state.messaging.clone();
         async move {
-            org_member::sync_org_member_audited(
+            let out = org_member::sync_org_member_audited(
                 &*authz,
                 &*audit,
                 MembershipSource::Login,
@@ -245,7 +246,15 @@ async fn sync_org_member_before_redirect(
                 &tenant_id,
                 layout,
             )
-            .await
+            .await;
+            notify_left_orgs(
+                messaging.as_deref(),
+                &tenant_id,
+                &principal.id,
+                &out.revoked,
+            )
+            .await;
+            out
         }
     });
     if tokio::time::timeout(ORG_MEMBER_WAIT, sync).await.is_err() {
@@ -345,13 +354,20 @@ pub(crate) async fn sync_memberships(
     principal: Principal,
     tenant_id: authz::TenantId,
 ) {
-    org_member::sync_org_member_audited(
+    let out = org_member::sync_org_member_audited(
         &*state.authz,
         &*state.audit,
         MembershipSource::SessionRefresh,
         &principal,
         &tenant_id,
         group_layout(&state.config.auth),
+    )
+    .await;
+    notify_left_orgs(
+        state.messaging.as_deref(),
+        &tenant_id,
+        &principal.id,
+        &out.revoked,
     )
     .await;
     provision_roles(
@@ -486,6 +502,20 @@ fn desired_role_ids(roles: &[String], departments: &[String], org: &str) -> Vec<
         .into_iter()
         .map(|(id, _)| id)
         .collect()
+}
+
+/// 組織の member を外した人の、職員間メッセージの購読を閉じさせる（読み取り許可の TTL を待たない）。
+async fn notify_left_orgs(
+    messaging: Option<&messaging::MessagingService>,
+    tenant: &authz::TenantId,
+    user: &str,
+    revoked: &[String],
+) {
+    if let Some(m) = messaging {
+        for org in revoked {
+            m.notify_left_org(tenant, org, user).await;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -2728,3 +2728,34 @@ async fn channels_are_not_created_while_the_tenant_is_being_purged() {
         .unwrap();
     assert_eq!(rows, 1, "撤去中には作られない");
 }
+
+/// 組織の member を外したら、その人が参加しているその組織のチャンネルの購読へ `Leave` が届く（購読は読み取り
+/// 許可の TTL を待たずに権限を引き直し、組織を外れた人の接続を閉じる）。
+#[tokio::test]
+async fn leaving_the_org_signals_open_subscriptions() {
+    let Some(env) = setup().await else { return };
+    let (alice, bob) = (env.ctx("alice"), env.ctx("bob"));
+    let ch = env
+        .svc
+        .create_channel(
+            &alice,
+            CreateChannel {
+                members: vec!["bob".into()],
+                ..create("購読中の非公開", ChannelKind::Private)
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let mut sub = env.svc.hub().subscribe(&env.tenant, ch.id);
+    env.svc
+        .notify_left_org(bob.tenant(), bob.org(), "bob")
+        .await;
+    let got = tokio::time::timeout(std::time::Duration::from_secs(5), sub.recv())
+        .await
+        .expect("Leave が届く");
+    assert!(
+        matches!(got, Some(Signal::Leave { ref user_id }) if user_id == "bob"),
+        "{got:?}"
+    );
+}
