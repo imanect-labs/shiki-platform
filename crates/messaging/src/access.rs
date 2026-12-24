@@ -690,7 +690,7 @@ async fn admin_messages(
          FROM channel_message m LEFT JOIN directory_user u ON u.tenant_id = m.tenant_id AND u.org = m.org \
            AND u.user_id = m.author_id \
          WHERE m.tenant_id = $1 AND m.org = $2 AND m.channel_id = $3 AND m.created_at >= $4 \
-           AND m.created_at < $5 ORDER BY m.created_at, m.id LIMIT $6",
+           AND m.created_at < $5 AND m.expired_at IS NULL ORDER BY m.created_at, m.id LIMIT $6",
     )
     .bind(ctx.tenant_id())
     .bind(ctx.org())
@@ -700,6 +700,7 @@ async fn admin_messages(
     .bind(ADMIN_READ_LIMIT + 1)
     .fetch_all(&mut *conn)
     .await?;
+    // 保存期間を過ぎた発言は管理者の閲覧・エクスポートにも出さない（Task 14.18・上限の件数にも数えない）。
     // 上限を超えたら黙って切らずに失敗させる（期間全体を取得したと誤認させない）。
     if rows.len() as i64 > ADMIN_READ_LIMIT {
         return Err(Error::Invalid(format!(
