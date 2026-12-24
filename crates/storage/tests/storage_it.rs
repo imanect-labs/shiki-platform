@@ -6334,6 +6334,15 @@ async fn sharing_with_a_channel_reaches_its_members_only() {
     }
     let channel = Uuid::new_v4();
     let channel_obj = owner.ns().channel(&channel.to_string());
+    // チャンネル作成時と同じく、組織を parent に結ぶ（参加者は今も組織の member である人だけ）。
+    authz
+        .write_tuple(
+            &authz::Subject::object(&owner.ns().organization(&org)),
+            Relation::Parent,
+            &channel_obj,
+        )
+        .await
+        .expect("channel parent seed");
     let file = upload(&service, &http, &owner, None, "議事録.txt", b"minutes")
         .await
         .expect("upload");
@@ -6447,6 +6456,15 @@ async fn concurrent_channel_share_changes_are_serialized() {
     let member = make_ctx(&org, &format!("ituser{}", Uuid::new_v4().simple()));
     let channel = Uuid::new_v4();
     let channel_obj = owner.ns().channel(&channel.to_string());
+    // チャンネル作成時と同じく、組織を parent に結ぶ（参加者は今も組織の member である人だけ）。
+    authz
+        .write_tuple(
+            &authz::Subject::object(&owner.ns().organization(&org)),
+            Relation::Parent,
+            &channel_obj,
+        )
+        .await
+        .expect("channel parent seed");
     for c in [&owner, &member] {
         authz
             .write_tuple(&c.subject(), Relation::Member, &c.ns().organization(&org))

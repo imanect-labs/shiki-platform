@@ -2374,3 +2374,71 @@ async fn denials_do_not_hold_two_connections() {
     .unwrap();
     assert_eq!(denies, 4, "拒否はどれも監査に残る");
 }
+
+/// 組織から外れた参加者は、参加の記録が残っていてもチャンネルを読めず・投稿できず・検索にも出ない
+/// （チャンネルの member は今も組織の member である人だけ・意思決定シート #154）。
+#[tokio::test]
+async fn leaving_the_org_hides_joined_channels() {
+    let Some(env) = setup().await else { return };
+    let (alice, bob) = (env.ctx("alice"), env.ctx("bob"));
+    let ch = env
+        .svc
+        .create_channel(
+            &alice,
+            CreateChannel {
+                members: vec!["bob".into()],
+                ..create("退職前の企画", ChannelKind::Private)
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    env.svc
+        .post(&alice, ch.id, msg("組織の中だけの話"), None)
+        .await
+        .unwrap();
+    assert!(env.svc.channel_view(&bob, ch.id).await.is_ok());
+    env.fga
+        .delete_tuple(
+            &bob.subject(),
+            Relation::Member,
+            &bob.ns().organization(bob.org()),
+        )
+        .await
+        .unwrap();
+    // 組織の member でない利用者は、サービスの入口（require_member）でも断られる。
+    assert!(matches!(
+        env.svc.channel_view(&bob, ch.id).await,
+        Err(Error::NotFound | Error::Forbidden(_))
+    ));
+    assert!(env
+        .svc
+        .post(&bob, ch.id, msg("まだ書ける？"), None)
+        .await
+        .is_err());
+    // 入口の判定に頼らず、OpenFGA の上でもチャンネルの参加者でなくなっている（資料の共有 channel#member も止まる）。
+    let ch_obj = bob.ns().channel(&ch.id.to_string());
+    for rel in [Relation::Member, Relation::CanRead, Relation::CanPost] {
+        assert!(
+            !env.fga
+                .check(
+                    &bob.subject(),
+                    rel,
+                    &ch_obj,
+                    authz::Consistency::HigherConsistency
+                )
+                .await
+                .unwrap(),
+            "{rel:?}"
+        );
+    }
+    assert!(env
+        .svc
+        .search(&bob, "組織の中", 20, None)
+        .await
+        .map(|h| h.is_empty())
+        .unwrap_or(true));
+    // 組織に戻れば、参加はそのまま戻る。
+    env.org_member("bob").await;
+    assert!(env.svc.channel_view(&bob, ch.id).await.is_ok());
+}

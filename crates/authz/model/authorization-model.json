@@ -779,14 +779,30 @@
           "this": {}
         },
         "member": {
-          "union": {
+          "intersection": {
             "child": [
               {
-                "this": {}
+                "union": {
+                  "child": [
+                    {
+                      "this": {}
+                    },
+                    {
+                      "computedUserset": {
+                        "relation": "admin"
+                      }
+                    }
+                  ]
+                }
               },
               {
-                "computedUserset": {
-                  "relation": "admin"
+                "tupleToUserset": {
+                  "tupleset": {
+                    "relation": "parent"
+                  },
+                  "computedUserset": {
+                    "relation": "member"
+                  }
                 }
               }
             ]
@@ -836,8 +852,19 @@
           }
         },
         "can_manage": {
-          "computedUserset": {
-            "relation": "admin"
+          "intersection": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "admin"
+                }
+              },
+              {
+                "computedUserset": {
+                  "relation": "member"
+                }
+              }
+            ]
           }
         }
       },

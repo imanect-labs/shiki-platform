@@ -13,8 +13,8 @@
 //! 対応する OpenFGA schema 1.1 の集合演算: 直接付与(`this`) / `computedUserset` /
 //! `tupleToUserset` / `union` / `intersection` / `difference`。本モデルは union と
 //! 直接付与のみだが、将来 relation が増えても drift を捕捉できるよう全演算を扱う。
-//! （DSL パーサは括弧なし・トップレベル単一演算子の文法を前提とする。現行モデルは
-//! この範囲に収まり、逸脱した場合はパースが失敗して気付ける。）
+//! （DSL パーサは、括弧の外では単一の演算子だけを使う文法を前提とする。混ぜるときは括弧で包む
+//! （`([user] or admin) and member from parent`）。逸脱した場合はパースが失敗して気付ける。）
 
 use std::collections::BTreeMap;
 
@@ -68,7 +68,7 @@ type Model = BTreeMap<String, BTreeMap<String, Userset>>;
 /// `.fga` DSL を [`Model`] へパースする。
 ///
 /// 文法（本モデルの範囲）: `type <name>` ブロック内の `relations` 配下に
-/// `define <rel>: <expr>` が並ぶ。`<expr>` は括弧なし・トップレベル単一演算子。
+/// `define <rel>: <expr>` が並ぶ。`<expr>` は括弧の外では単一演算子（混ぜるときは括弧で包む）。
 fn parse_fga(src: &str) -> Model {
     let mut model = Model::new();
     let mut current: Option<String> = None;
@@ -98,35 +98,106 @@ fn parse_fga(src: &str) -> Model {
     model
 }
 
-/// userset 式（`define` の右辺）をパースする。トップレベルの単一演算子で分岐する。
+/// userset 式（`define` の右辺）をパースする。括弧の外（深さ 0）にある単一演算子で分岐し、
+/// 括弧で包んだ部分式（`([user] or admin) and member from parent`）は再帰的に読む。
 fn parse_expr(expr: &str) -> Userset {
-    let expr = expr.trim();
-    if let Some((base, subtract)) = split_top(expr, " but not ") {
-        // `but not` は二項の差集合。左右をさらに再帰的にパースする。
+    let expr = strip_outer_parens(expr.trim());
+    if let Some(parts) = split_top_level(expr, " but not ") {
+        // `but not` は二項の差集合（最初の出現で分ける）。左右をさらに再帰的にパースする。
+        let (base, subtract) = parts
+            .split_first()
+            .map(|(b, rest)| (*b, rest.join(" but not ")))
+            .unwrap_or_else(|| panic!("but not の左右が無い: {expr}"));
         return Userset::Exclusion {
             base: Box::new(parse_expr(base)),
-            subtract: Box::new(parse_expr(subtract)),
+            subtract: Box::new(parse_expr(&subtract)),
         };
     }
-    if expr.contains(" or ") {
-        return Userset::Union(sorted_children(expr, " or "));
+    if let Some(parts) = split_top_level(expr, " or ") {
+        return Userset::Union(sorted_children(&parts));
     }
-    if expr.contains(" and ") {
-        return Userset::Intersection(sorted_children(expr, " and "));
+    if let Some(parts) = split_top_level(expr, " and ") {
+        return Userset::Intersection(sorted_children(&parts));
     }
     parse_term(expr)
 }
 
-/// `sep` で式を分割し、各項を [`parse_term`] してソート済み子リストにする。
-fn sorted_children(expr: &str, sep: &str) -> Vec<Userset> {
-    let mut children: Vec<Userset> = expr.split(sep).map(|t| parse_term(t.trim())).collect();
+/// 各項をパースしてソート済み子リストにする。括弧で包んだ部分式だけを式として読み、それ以外は単項として読む
+/// （OpenFGA と同じく、括弧なしで演算子を混ぜた `a or b and c` は受理せず失敗させる）。
+fn sorted_children(parts: &[&str]) -> Vec<Userset> {
+    let mut children: Vec<Userset> = parts
+        .iter()
+        .map(|t| {
+            let inner = strip_outer_parens(t);
+            if inner.len() < t.trim().len() {
+                parse_expr(inner)
+            } else {
+                parse_term(t)
+            }
+        })
+        .collect();
     children.sort();
     children
 }
 
-/// `sep` の最初の出現で二分割する（`but not` 用）。無ければ `None`。
-fn split_top<'a>(expr: &'a str, sep: &str) -> Option<(&'a str, &'a str)> {
-    expr.split_once(sep).map(|(l, r)| (l.trim(), r.trim()))
+/// 式全体を包む 1 組の括弧を外す（`(a or b)` → `a or b`）。途中で閉じる括弧（`(a) and (b)`）は外さない。
+fn strip_outer_parens(expr: &str) -> &str {
+    let mut e = expr.trim();
+    while e.starts_with('(') && e.ends_with(')') && closing_of_first(e) == Some(e.len() - 1) {
+        e = e[1..e.len() - 1].trim();
+    }
+    e
+}
+
+/// 先頭の `(` に対応する `)` の位置。
+fn closing_of_first(expr: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, ch) in expr.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 括弧の外（深さ 0）にある `sep` で分ける。1 つも無ければ `None`。括弧が閉じていなければ panic する。
+fn split_top_level<'a>(expr: &'a str, sep: &str) -> Option<Vec<&'a str>> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let bytes = expr.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth
+                    .checked_sub(1)
+                    .unwrap_or_else(|| panic!("括弧が釣り合わない: {expr}"));
+            }
+            _ if depth == 0 && expr[i..].starts_with(sep) => {
+                parts.push(expr[start..i].trim());
+                i += sep.len();
+                start = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    assert!(depth == 0, "括弧が閉じていない: {expr}");
+    if parts.is_empty() {
+        return None;
+    }
+    parts.push(expr[start..].trim());
+    Some(parts)
 }
 
 /// 単項（`[...]` / `X from Y` / 裸の relation 名）をパースする。

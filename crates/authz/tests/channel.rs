@@ -247,3 +247,43 @@ async fn sharing_a_document_with_a_channel_reaches_members_only() {
     // 共有されていない資料は、チャンネルの参加者集合から読めない。
     assert!(!can(&c, &members, Relation::Viewer, &t.ns().file("other")).await);
 }
+
+/// 組織から外れた人は、チャンネルの参加の記録が残っていても参加者でなくなる（意思決定シート #154）。
+/// 発言の閲覧・投稿・管理と、チャンネルに共有した資料の閲覧が同時に止まり、組織に戻ればそのまま戻る。
+#[tokio::test]
+async fn leaving_the_org_stops_channel_membership_and_shared_documents() {
+    let Some(c) = connect().await else { return };
+    let t = ctx("t1", "alice");
+    let ch = seed(&c, &t, "left").await;
+    let (alice, bob) = (t.ns().user("alice"), t.ns().user("bob"));
+    write(&c, &bob, Relation::Member, &ch).await;
+    let file = t.ns().file("left-f1");
+    write(&c, &t.ns().channel_member("left"), Relation::Viewer, &file).await;
+    let org = t.ns().organization("acme");
+    for u in [&alice, &bob] {
+        assert!(can(&c, u, Relation::CanRead, &ch).await);
+        assert!(can(&c, u, Relation::CanPost, &ch).await);
+        assert!(can(&c, u, Relation::Viewer, &file).await);
+    }
+    assert!(can(&c, &alice, Relation::CanManage, &ch).await);
+
+    // 組織の member だけを外す（チャンネルの参加・admin のタプルは残したまま）。
+    for u in [&alice, &bob] {
+        c.delete_tuple(u, Relation::Member, &org).await.unwrap();
+    }
+    for u in [&alice, &bob] {
+        assert!(!can(&c, u, Relation::Member, &ch).await);
+        assert!(!can(&c, u, Relation::CanRead, &ch).await);
+        assert!(!can(&c, u, Relation::CanPost, &ch).await);
+        assert!(
+            !can(&c, u, Relation::Viewer, &file).await,
+            "組織を外れた後も共有資料を読めた"
+        );
+    }
+    assert!(!can(&c, &alice, Relation::CanManage, &ch).await);
+
+    // 組織に戻れば、参加の記録はそのまま効く。
+    write(&c, &bob, Relation::Member, &org).await;
+    assert!(can(&c, &bob, Relation::CanRead, &ch).await);
+    assert!(can(&c, &bob, Relation::Viewer, &file).await);
+}

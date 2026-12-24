@@ -160,7 +160,10 @@ type channel
     # 作成者が admin になる。明示付与のみ。
     define admin: [user]
     # 参加者。参加・招待で明示タプルを書き、退出で消す（公開チャンネルも同じ）。
-    define member: [user] or admin
+    # 今も組織（parent）の member である人だけに限る。組織の所属の同期で organization#member を外せば、
+    # 参加の記録が残っていても、発言・チャンネルに共有した資料（channel#member）・投稿の権限が同時に止まる
+    # （組織に戻れば参加はそのまま戻る・意思決定シート #154）。
+    define member: ([user] or admin) and member from parent
     # 公開チャンネルだけ、作成時に org_reader@organization:<tenant>|<org>#member を書く。
     # 参加していない組織メンバーも読める・一覧に出る・参加できる。非公開と DM には書かない。
     define org_reader: [organization#member]
@@ -171,4 +174,5 @@ type channel
     define can_join: org_reader
     # 退出すれば投稿もできなくなるよう、member との積集合にする。
     define can_post: poster and member
-    define can_manage: admin
+    # 管理も、今も組織の member である admin だけ。
+    define can_manage: admin and member
