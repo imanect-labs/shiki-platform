@@ -351,6 +351,8 @@ impl MessagingService {
     ) -> Result<(), Error> {
         let mut tx = sqlx::Connection::begin(&mut *conn).await?;
         set_tenant(&mut tx, ctx.tenant()).await?;
+        // テナントの撤去と直列化する（撤去がタプルを回収した後に役割のタプルを書かない・S19）。
+        protect_tenant_lifecycle(&mut tx, ctx.tenant()).await?;
         // 入力の検証を書込より先に済ませる（途中で失敗して権限だけ変わる状態を作らない）。
         if poster.is_some() && !announcement {
             return Err(Error::Invalid(

@@ -207,10 +207,20 @@ impl StorageService {
         let mut lock = SessionLock::acquire(&self.db, key).await?;
         let result = match lock.conn() {
             Some(conn) => {
-                self.change_channel_share_locked(
-                    conn, ctx, node_id, obj, channel_id, grant, trace_id,
-                )
-                .await
+                // テナントの撤去と直列化する（撤去がタプルを回収した後に共有のタプルを書かない・S19）。
+                match crate::db_tenant::protect_tenant_lifecycle_session(conn, ctx.tenant()).await {
+                    Ok(()) => {
+                        let r = self
+                            .change_channel_share_locked(
+                                conn, ctx, node_id, obj, channel_id, grant, trace_id,
+                            )
+                            .await;
+                        crate::db_tenant::release_tenant_lifecycle_session(conn, ctx.tenant())
+                            .await;
+                        r
+                    }
+                    Err(e) => Err(e),
+                }
             }
             None => Err(StorageError::Integrity("ロックの接続がありません".into())),
         };

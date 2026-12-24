@@ -209,3 +209,53 @@ pub async fn protect_tenant_lifecycle(
 ) -> Result<(), crate::StorageError> {
     crate::blob_storage::BlobStorage::protect_lifecycle_on(conn, tenant).await
 }
+
+/// [`protect_tenant_lifecycle`] のセッション版。トランザクションを開かずに外部（OpenFGA）へ書く区間を、テナント撤去と
+/// 直列化する（同じキーの共有ロックをセッションで取る）。撤去中・撤去済みなら取らずに
+/// [`crate::StorageError::NotFound`] を返す。取れたら、区間の後に必ず [`release_tenant_lifecycle_session`] で外す。
+///
+/// # Errors
+///
+/// 撤去中・撤去済みのテナントなら [`crate::StorageError::NotFound`]。DB の失敗はそのまま返す。
+pub async fn protect_tenant_lifecycle_session(
+    conn: &mut PgConnection,
+    tenant: &TenantId,
+) -> Result<(), crate::StorageError> {
+    let acquired: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_lock_shared(hashtextextended($1, 118488))")
+            .bind(tenant.as_str())
+            .fetch_one(&mut *conn)
+            .await?;
+    if !acquired {
+        return Err(crate::StorageError::NotFound);
+    }
+    // querylint: allow(scope/missing-predicate) テナント台帳はテナントに 1 行（org を持たない）
+    let active: Result<bool, sqlx::Error> = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM tenant WHERE tenant_id = $1 AND status IN ('deleting', 'deleted'))",
+    )
+    .bind(tenant.as_str())
+    .fetch_one(&mut *conn)
+    .await;
+    match active {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            release_tenant_lifecycle_session(conn, tenant).await;
+            Err(crate::StorageError::NotFound)
+        }
+        Err(e) => {
+            release_tenant_lifecycle_session(conn, tenant).await;
+            Err(e.into())
+        }
+    }
+}
+
+/// [`protect_tenant_lifecycle_session`] で取った共有ロックを外す（失敗は記録だけ・接続を閉じれば外れる）。
+pub async fn release_tenant_lifecycle_session(conn: &mut PgConnection, tenant: &TenantId) {
+    if let Err(e) = sqlx::query("SELECT pg_advisory_unlock_shared(hashtextextended($1, 118488))")
+        .bind(tenant.as_str())
+        .execute(conn)
+        .await
+    {
+        tracing::warn!(error = %e, "テナントの撤去ガードの共有ロックを外せません（接続を閉じれば外れる）");
+    }
+}
