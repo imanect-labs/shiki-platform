@@ -1877,13 +1877,13 @@ type channel
   relations
     define parent: [organization]
     define admin: [user]
-    define member: [user] or admin
+    define member: ([user] or admin) and member from parent
     define org_reader: [organization#member]
     define poster: [user, channel#member]
     define can_read: member or org_reader
     define can_join: org_reader
     define can_post: poster and member
-    define can_manage: admin
+    define can_manage: admin and member
 ```
 
 - **参加は公開チャンネルでも明示タプル**（`member`）。退出できる。公開チャンネルは作成時に
@@ -1892,6 +1892,10 @@ type channel
 - **投稿は `poster ∩ member`**。通常は `poster@channel#member`、アナウンス専用チャンネルは投稿者を個別に書く。
   退出すれば投稿もできなくなる。
 - **`admin` は org 管理者から継承しない**（`organization#admin` を計算式から参照しない方針と同じ・PIT-65）。
+- **参加者は今も組織（`parent`）の member である人だけ**（human 決定 2026-12・意思決定シート #154）。所属の同期で
+  `organization#member` を外すと、参加・admin のタプルが残っていても、発言の閲覧・投稿・管理と、チャンネルに共有した
+  資料（`channel#member` の `viewer`）が同時に止まる。組織に戻れば、残っている参加のタプルがそのまま効く（参加し直しは
+  要らない）。退出させたいときは、組織から外すのとは別にチャンネルから外す。
 - **参加前の発言**: 公開チャンネルは過去の発言も読める。**非公開と DM は参加（入り直し）した時刻
   （`channel_member.visible_from`）より後だけ**読める。FGA では表せないため messaging の読取関数 1 か所で
   掛け、一覧・スレッド・配信・検索・対話文脈の全経路が同じ関数を通る（PIT-63）。監査担当者の閲覧・

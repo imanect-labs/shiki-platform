@@ -24,6 +24,9 @@
 > ✅ **human 決定（2026-11・追加）**: `folder` / `file` の viewer に `channel#member` を受理させる（資料のチャンネル
 > 共有・閲覧だけ）。非公開チャンネルは組織のメンバーなら誰でも作れる。いずれも design §4.14 に反映した。
 >
+> ✅ **human 決定（2026-12・意思決定シート #154）**: チャンネルの参加者（`member`）と管理（`can_manage`）は、今も組織の
+> member である人に限る。組織から外れると発言・共有資料・投稿・管理が同時に止まり、組織に戻れば元に戻る。design §4.14 に反映した。
+>
 > 🔒 **残る human 承認事項**:
 > - 法務: 初回利用時の同意画面・電気通信事業の届出ほか（[launch-compliance §7](../legal/launch-compliance.md)）。
 >
@@ -35,7 +38,7 @@
 |----|---------|------|------|
 | **Stage 1 — ドメインと配信** | | | |
 | 14.1 | `crates/messaging` ドメイン（channel / member / message / reaction / read_state）＋ migration | storage | 1.x |
-| 14.2 | OpenFGA `channel` 型と relation（参加は明示タプル・公開は org_reader・投稿は poster ∩ member） | authz | 14.1 |
+| 14.2 | OpenFGA `channel` 型と relation（参加は明示タプル ∩ 組織の member・公開は org_reader・投稿は poster ∩ member・管理は admin ∩ member） | authz | 14.1 |
 | 14.3 | メッセージ API（投稿・編集・削除・スレッド返信・リアクション・content blocks 共有） | api | 14.2, 3.1 |
 | 14.4 | リアルタイム配信（SSE ＋ Redis pub/sub・トピックに `tenant_id`・剥奪時の leave push） | api | 14.3 |
 | 14.5 | 未読とメンション（`read_state` 導出・個人／ロール／`@channel` の宛先解決・アプリ内通知・ミュート） | api | 14.3 |
