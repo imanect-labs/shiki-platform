@@ -39,6 +39,7 @@ export function ExportDialog({
   themeId,
   open,
   onClose,
+  prepare,
 }: {
   doc: Y.Doc;
   /// デッキのテーマ（pptx の配色・書体）。
@@ -47,6 +48,8 @@ export function ExportDialog({
   name: string;
   open: boolean;
   onClose: () => void;
+  /// 読み出す前に済ませること（エディタで書きかけの文字を確定させる）。
+  prepare?: () => Promise<void>;
 }) {
   const [phase, setPhase] = React.useState<Phase>({ kind: "running" });
   const [saving, setSaving] = React.useState(false);
@@ -55,10 +58,16 @@ export function ExportDialog({
     if (!open) return;
     let cancelled = false;
     setPhase({ kind: "running" });
-    const slides = readSlidesForExport(doc);
-    const meta = doc.getMap("meta");
-    const chrome = deckChrome({ footer: meta.get("footer"), page_numbers: meta.get("page_numbers") });
-    exportDeckToPptx(slides, name, themeId, { footer: chrome.footer ?? null, pageNumbers: chrome.pageNumbers })
+    (prepare?.() ?? Promise.resolve())
+      .then(() => {
+        const slides = readSlidesForExport(doc);
+        const meta = doc.getMap("meta");
+        const chrome = deckChrome({ footer: meta.get("footer"), page_numbers: meta.get("page_numbers") });
+        return exportDeckToPptx(slides, name, themeId, {
+          footer: chrome.footer ?? null,
+          pageNumbers: chrome.pageNumbers,
+        });
+      })
       .then(({ blob, report }) => {
         if (!cancelled) setPhase({ kind: "done", blob, report });
       })
@@ -69,7 +78,7 @@ export function ExportDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, doc, name, themeId]);
+  }, [open, doc, name, themeId, prepare]);
 
   const fileName = `${name}.pptx`;
 
@@ -116,23 +125,9 @@ export function ExportDialog({
         ) : null}
 
         {phase.kind === "done" ? (
-          <div className="space-y-3 py-1 text-sm" data-testid="slide-export-report">
-            <div className="grid grid-cols-5 overflow-hidden rounded-lg border bg-muted/40 text-center">
-              {(
-                [
-                  ["スライド", phase.report.slides],
-                  ["テキスト", phase.report.texts],
-                  ["表", phase.report.tables],
-                  ["図形", phase.report.shapes],
-                  ["画像", phase.report.images],
-                ] as const
-              ).map(([label, n]) => (
-                <div key={label} className="border-l px-1 py-2.5 first:border-l-0">
-                  <div className="text-lg font-semibold tabular-nums leading-tight">{n}</div>
-                  <div className="text-[11px] text-muted-foreground">{label}</div>
-                </div>
-              ))}
-            </div>
+          // 変換レポートは「画像になった要素があるか」だけを伝える（PIT-42）。要素の内訳は利用者の
+          // 判断に効かないので出さない。
+          <div className="py-1 text-sm" data-testid="slide-export-report">
             {phase.report.rasterized > 0 ? (
               <p className="flex items-start gap-2 text-amber-700 dark:text-amber-400">
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -165,8 +160,11 @@ export function ExportDialog({
                 )}
                 ドライブに保存
               </Button>
+              {/* 変換が終わったら主の操作へフォーカスを置く（変換中の「閉じる」が消えて、フォーカスが脇の
+                  ボタンへ落ちないように）。 */}
               <Button
                 type="button"
+                autoFocus
                 onClick={() => downloadBlob(phase.blob, fileName)}
                 data-testid="slide-export-download"
               >

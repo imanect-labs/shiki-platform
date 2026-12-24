@@ -257,6 +257,7 @@ fn config(db_url: &str, tenant: &str) -> AppConfig {
             migrate_url: None,
         },
         auth: AuthConfig {
+            directory_ldap_allowed_hosts: vec![],
             issuer: "http://localhost/realms/shiki".into(),
             internal_base_url: None,
             jwks_uri: None,

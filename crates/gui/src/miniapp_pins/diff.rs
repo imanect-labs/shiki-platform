@@ -208,6 +208,7 @@ fn skill_changes(from: &SkillBody, to: &SkillBody) -> Vec<PinDiff> {
         (SkillPart::Scripts, from.scripts != to.scripts),
         (SkillPart::References, from.references != to.references),
         (SkillPart::Command, from.command != to.command),
+        (SkillPart::Opening, from.opening != to.opening),
     ];
     parts
         .into_iter()

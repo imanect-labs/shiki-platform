@@ -42,7 +42,7 @@ export function SlideDraftCard({ raw, threadId }: { raw: unknown; threadId: stri
           {draft.name}
         </span>
         <span className="mt-0.5 block text-xs text-muted-foreground">
-          下書きスライドを用意しました。内容を確認・編集して「ドライブに保存」で確定します。
+          下書きスライドを用意しました。内容を確認・編集し、保存すると確定します。
         </span>
       </span>
       <Link
