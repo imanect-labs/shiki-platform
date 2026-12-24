@@ -5,6 +5,8 @@ use utoipa::{
     Modify, OpenApi,
 };
 
+mod store;
+
 #[derive(OpenApi)]
 #[openapi(
     info(title = "shiki API", version = "0.0.0", description = "shiki-platform API"),
@@ -114,6 +116,22 @@ use utoipa::{
         crate::routes::org_admin_bug_reports::approve,
         crate::routes::org_admin_bug_reports::reject,
         crate::routes::org_admin_bug_reports::retry,
+        crate::routes::org_admin_directory::import_plan,
+        crate::routes::org_admin_directory::operations,
+        crate::routes::org_admin_directory::folders,
+        crate::routes::org_admin_directory::preview,
+        crate::routes::org_admin_directory::members,
+        crate::routes::org_admin_directory::info,
+        crate::routes::org_admin_directory::roles,
+        crate::routes::org_admin_directory::groups,
+        crate::routes::org_admin_directory::apply,
+        crate::routes::org_admin_directory::operation,
+        crate::routes::org_admin_directory::retry,
+        crate::routes::org_admin_directory::connection,
+        crate::routes::org_admin_directory::save_connection,
+        crate::routes::org_admin_directory::test_connection,
+        crate::routes::org_admin_directory::sync,
+        crate::routes::org_admin_directory::auto_plan,
         crate::routes::org_admin_ai::list_providers,
         crate::routes::org_admin_ai_health::provider_status,
         crate::routes::org_admin_ai::list_models,
@@ -299,6 +317,24 @@ use utoipa::{
         crate::routes::app_install::admin_revoke_trusted_key,
     ),
     components(schemas(
+        storage::directory::admin::DirectoryMember,
+        storage::directory::admin::DirectoryMemberPage,
+        storage::directory::admin::AdFolder,
+        storage::directory::admin::AdFolderPage,
+        crate::directory_admin::import::DirectoryImportInput,
+        storage::directory::admin::AdGroup,
+        storage::directory::admin::AdGroupPage,
+        storage::directory::admin::ManagedRole,
+        storage::directory::admin::ManagedRolePage,
+        storage::directory::admin::DirectoryChangeSet,
+        storage::directory::admin::RoleEdit,
+        storage::directory::admin::GroupRoleMapping,
+        storage::directory::admin::DirectoryOperation,
+        crate::directory_admin::plan::DirectoryPlan,
+        crate::directory_admin::plan::AutoHierarchy,
+        crate::directory_admin::plan::AutoPlanInput,
+        crate::keycloak_admin::ldap::LdapConnectionInput,
+        crate::keycloak_admin::ldap::LdapConnectionStatus,
         crate::error_body::BadRequestBody,
         crate::error_body::ConflictBody,
         crate::error_body::ConflictCode,
@@ -910,7 +946,7 @@ impl Modify for SecurityAddon {
 // utoipa 派生の静的仕様の JSON 直列化であり失敗はビルド時に固定される不変条件。
 #[allow(clippy::expect_used)]
 pub fn openapi_json() -> String {
-    ApiDoc::openapi()
-        .to_pretty_json()
-        .expect("OpenAPI JSON 生成に失敗")
+    let mut doc = ApiDoc::openapi();
+    doc.merge(store::StoreApiDoc::openapi());
+    doc.to_pretty_json().expect("OpenAPI JSON 生成に失敗")
 }

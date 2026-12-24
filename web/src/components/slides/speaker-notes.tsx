@@ -83,7 +83,11 @@ export function SpeakerNotes({
   };
 
   return (
-    <div className="shrink-0 border-t border-border/60 bg-background" data-testid="slide-notes">
+    <div
+      // 書いている間は欄全体の地を薄く変え、どこにいるかを示す（リングは出さない。下の textarea を参照）。
+      className="shrink-0 border-t border-border/60 bg-background transition-colors has-[textarea:focus]:bg-muted/50"
+      data-testid="slide-notes"
+    >
       <button
         type="button"
         onClick={toggle}
@@ -115,6 +119,10 @@ export function SpeakerNotes({
             rows={3}
             className={cn(
               "block max-h-48 min-h-[4.5rem] w-full resize-y border-0 bg-transparent px-4 pb-3 text-base leading-relaxed outline-none placeholder:text-muted-foreground/70 md:text-sm max-md:px-3",
+              // 書いている位置はキャレットで分かるので、共通のフォーカスリング（欄の外周を端まで囲み、
+              // 画面の端で切れる）は出さない（ノートの本文と同じ扱い）。代わりに欄全体の地を変える
+              // （Tab で空の欄に入ったときも、どこにいるかが分かる）。
+              "focus-visible:ring-0 focus-visible:ring-offset-0",
             )}
             data-testid="slide-notes-input"
           />

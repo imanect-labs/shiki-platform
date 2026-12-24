@@ -119,7 +119,8 @@ export function SaveDraftDialog({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>ドライブに保存</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
+          {/* 説明はスクリーンリーダー向けに残し、見た目は名前と保存先の入力だけにする（レイアウトに説明させる）。 */}
+          <DialogDescription className="sr-only">{description}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3">

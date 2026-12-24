@@ -307,9 +307,12 @@ const MAX_FREE_NAME_TRIES = 50;
 export async function uploadNewFile(opts: {
   file: File;
   parentId?: string;
+  /// 呼び出し元のユーザー世代（順番待ちのアップロードは、受け取った時点の世代）。省けば呼んだ時点の世代。
+  expectedScopeGeneration?: number;
   onProgress?: (fraction: number) => void;
 }): Promise<NodeResponse> {
-  const startedAt = storageScopeGeneration();
+  const startedAt = opts.expectedScopeGeneration ?? storageScopeGeneration();
+  assertUploadScope(startedAt);
   const parent = opts.parentId ?? null;
   const candidates = [
     opts.file.name,

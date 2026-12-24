@@ -27,7 +27,7 @@ export function CsvDraftCard({ raw, threadId }: { raw: unknown; threadId: string
           {draft.name}
         </span>
         <span className="mt-0.5 block text-xs text-muted-foreground">
-          下書き CSV を用意しました。内容を確認・編集して「ドライブに保存」で確定します。
+          下書き CSV を用意しました。内容を確認・編集し、保存すると確定します。
         </span>
       </span>
       <Link

@@ -325,6 +325,7 @@ fn base_config() -> AppConfig {
             max_connections: 1,
         },
         auth: AuthConfig {
+            directory_ldap_allowed_hosts: vec![],
             issuer: "http://localhost/realms/shiki".into(),
             internal_base_url: None,
             jwks_uri: None,
@@ -2052,3 +2053,5 @@ async fn provider_status_reports_rates_and_users_see_only_the_state() {
     assert_eq!(status, StatusCode::OK, "{models}");
     assert_eq!(models["models"][0]["provider_notice"], "down");
 }
+#[path = "http/directory.rs"]
+mod directory;
