@@ -75,7 +75,7 @@ impl ShareAudit {
     /// 共有/解除の監査を**ハッシュチェーンに連結**して記録する（権限変更は改竄検知対象）。
     async fn record(
         &self,
-        recorder: &AuditRecorder,
+        conn: &mut PgConnection,
         ctx: &AuthContext,
         action: AuditAction,
     ) -> Result<(), StorageError> {
@@ -84,22 +84,75 @@ impl ShareAudit {
         } else {
             "file"
         };
-        recorder
-            .record_chained(
-                ctx,
-                AuditEntry {
-                    action,
-                    object_type,
-                    object_id: &self.node_id.to_string(),
-                    decision: Decision::Allow,
-                    trace_id: self.trace_id.as_deref(),
-                    metadata: json!({
-                        "target": self.target,
-                        "role": self.role,
-                    }),
-                },
-            )
-            .await
+        audit::record_on(
+            conn,
+            ctx,
+            AuditEntry {
+                action,
+                object_type,
+                object_id: &self.node_id.to_string(),
+                decision: Decision::Allow,
+                trace_id: self.trace_id.as_deref(),
+                metadata: json!({
+                    "target": self.target,
+                    "role": self.role,
+                }),
+            },
+            Chain::Yes,
+        )
+        .await
+    }
+
+    /// 直接の共有の写し（`node_direct_share`・表示用で認可には使わない）を、付け外しの後の状態に合わせる。
+    ///
+    /// タプルが実際に変わったかに依らず書く（写しの無い既存の共有を共有し直したときも行ができる）。
+    async fn mirror(
+        &self,
+        conn: &mut PgConnection,
+        ctx: &AuthContext,
+        change: ShareChange,
+    ) -> Result<(), StorageError> {
+        let sql = match change {
+            ShareChange::Grant => {
+                "INSERT INTO node_direct_share (tenant_id, org, node_id, subject, relation) \
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING"
+            }
+            ShareChange::Revoke => {
+                "DELETE FROM node_direct_share \
+                 WHERE tenant_id = $1 AND org = $2 AND node_id = $3 AND subject = $4 AND relation = $5"
+            }
+        };
+        sqlx::query(sql)
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(self.node_id)
+            .bind(self.target.local_subject())
+            .bind(self.role.relation().as_str())
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
+    /// 同じノードの共有の付け外しを、Tx の終わりまで 1 つずつにする。
+    ///
+    /// 並べないと、付与がタプルを書いてから行を入れるまでの間に解除が割り込み、タプルは無いのに写しの行が残る。
+    /// ノードの行も `FOR KEY SHARE` で押さえ、完全削除（`FOR UPDATE` で押さえて消す・`purge`）と直列にする。
+    /// 完全削除が先なら行が無くて [`StorageError::NotFound`]、こちらが先なら完全削除が写しとタプルを片付ける。
+    /// ロックの順は node_share: の advisory lock → node → 監査のチェーン（完全削除は node_share: を取らない）。
+    async fn lock(&self, conn: &mut PgConnection, ctx: &AuthContext) -> Result<(), StorageError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('node_share:' || $1, 0))")
+            .bind(self.node_id.to_string())
+            .execute(&mut *conn)
+            .await?;
+        let node: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM node WHERE id = $1 AND tenant_id = $2 AND org = $3 FOR KEY SHARE",
+        )
+        .bind(self.node_id)
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .fetch_optional(conn)
+        .await?;
+        node.map(|_| ()).ok_or(StorageError::NotFound)
     }
 }
 
@@ -178,12 +231,13 @@ impl StorageService {
         )
     }
 
-    /// 共有の付け外しの FGA の区間（タプルの付け外し → 監査 → 監査の失敗で戻す）を、別のタスクで最後まで
-    /// 走らせる（BUG-134）。
+    /// 共有の付け外しの FGA の区間（タプルの付け外し → 写しの行と監査の commit → 失敗で戻す）を、別のタスクで
+    /// 最後まで走らせる（BUG-134）。
     ///
     /// 区間の途中で呼ぶ側のフューチャが捨てられる（HTTP の切断・チャットの中止）と、監査の無い共有の付与・
-    /// 解除が残る（NFR-6）。タスクにしても補償の決まりは変えない: 監査に失敗したら、実際に変えたとき
-    /// （付与は `write_tuple`・解除は `delete_tuple` が `true`）だけ戻す。タプルの付け外しの誤りはそのまま返す。
+    /// 解除が残る（NFR-6）。タスクにしても補償の決まりは変えない: 写し（`node_direct_share`）か監査か commit に
+    /// 失敗したら、実際に変えたとき（付与は `write_tuple`・解除は `delete_tuple` が `true`）だけ戻す。タプルの
+    /// 付け外しの誤りはそのまま返す。写しと監査は同じ Tx なので、片方だけが残ることは無い。
     async fn change_share(
         &self,
         ctx: &AuthContext,
@@ -191,28 +245,51 @@ impl StorageService {
         audit: ShareAudit,
     ) -> Result<(), StorageError> {
         let authz = self.authz.clone();
-        let recorder = self.audit.clone();
+        let db = self.db.clone();
         let ctx = ctx.clone();
         let subject = audit.target.subject(&ctx.ns());
         let relation = audit.role.relation();
         run_to_end(async move {
             let obj = &audit.obj;
+            let mut tx = crate::db_tenant::begin_tenant_tx(&db, ctx.tenant()).await?;
+            audit.lock(&mut tx, &ctx).await?;
             // 付け外しは冪等。changed=true なら実際に変えた。
             let changed = match change {
                 ShareChange::Grant => authz.write_tuple(&subject, relation, obj).await?,
                 ShareChange::Revoke => authz.delete_tuple(&subject, relation, obj).await?,
             };
-            if let Err(e) = audit.record(&recorder, &ctx, change.action()).await {
-                // 実際に変えた時だけ戻す（no-op を巻き戻して既存共有を壊す・権限昇格を起こすのを防ぐ）。
-                if changed {
-                    let _ = match change {
-                        ShareChange::Grant => authz.delete_tuple(&subject, relation, obj).await,
-                        ShareChange::Revoke => authz.write_tuple(&subject, relation, obj).await,
-                    };
-                }
-                return Err(e);
+            // 写しと監査は SAVEPOINT の中で書く。文が失敗すると Postgres は Tx のロックをその場で手放すが、外側の
+            // Tx で取ったロックは SAVEPOINT の巻き戻しでは外れない。下の補償が終わるまで、同じノードのほかの
+            // 付け外し・完全削除を待たせる（割り込んで成功した解除を、補償が付け直してしまわないように）。
+            // 接続が切れたときと外側の commit の失敗では、ロックは先に外れる。
+            let recorded = async {
+                let mut inner = sqlx::Connection::begin(&mut *tx).await?;
+                audit.mirror(&mut inner, &ctx, change).await?;
+                audit.record(&mut inner, &ctx, change.action()).await?;
+                inner.commit().await?;
+                Ok(())
             }
-            Ok(())
+            .await;
+            let (result, _held) = match recorded {
+                Ok(()) => (tx.commit().await.map_err(StorageError::from), None),
+                Err(e) => (Err(e), Some(tx)),
+            };
+            // 実際に変えた時だけ戻す（no-op を巻き戻して既存共有を壊す・権限昇格を起こすのを防ぐ）。
+            if result.is_err() && changed {
+                let undone = match change {
+                    ShareChange::Grant => authz.delete_tuple(&subject, relation, obj).await,
+                    ShareChange::Revoke => authz.write_tuple(&subject, relation, obj).await,
+                };
+                if let Err(e) = undone {
+                    tracing::warn!(
+                        error = %e,
+                        object = obj.as_str(),
+                        relation = relation.as_str(),
+                        "共有の付け外しを戻せませんでした（監査の無い変更が残る）"
+                    );
+                }
+            }
+            result
         })
         .await
     }
