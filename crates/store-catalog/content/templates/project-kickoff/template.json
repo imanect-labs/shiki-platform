@@ -2,8 +2,8 @@
   "id": "project-kickoff",
   "format": "slide",
   "title": "プロジェクトのキックオフ",
-  "summary": "背景とゴール → やる・やらない → 体制 → マイルストーン → 進め方の約束。始める日に全員でそろえる 6 枚。",
-  "description": "プロジェクトを始める日に、なぜやるのか・どこまでやるのか・誰が決めるのか・いつ何が終わるのかを全員でそろえるための構成です。「やらないこと」と「進め方の約束」を最初に合意しておくと、途中で迷いません。",
+  "summary": "ゴール → やる・やらない → 体制 → マイルストーン → 進め方の約束。始める日に全員でそろえる 6 枚。",
+  "description": "プロジェクトを路線図に見立てたキックオフ資料です。いまの値とゴールを線で結び、通る駅（やること）と通らない駅（やらないこと）、五つの駅（マイルストーン）で道のりを見せます。最初に合意しておくと、途中で迷いません。",
   "category": "プロジェクト",
   "tags": ["キックオフ", "プロジェクト", "体制", "スケジュール"],
   "file_name": "キックオフ資料",
@@ -12,5 +12,26 @@
     "マイルストーンを 4 月末まで延ばした案に直して",
     "体制のページに、各チームの連絡先の欄を足して",
     "最初の定例で決めることのリストを作って"
+  ],
+  "swatch": ["navy", "yellow"],
+  "palettes": [
+    {
+      "id": "blue",
+      "name": "青の路線",
+      "base_theme": "mist",
+      "colors": { "base": "#ffffff", "card": "#ffffff", "panel": "#eaf0ff", "line": "#d3dae8", "ink": "#10183a", "muted": "#59637c", "navy": "#1230c4", "navy2": "#3350dd", "on_navy": "#ffffff", "yellow": "#ffd62e", "on_yellow": "#2b2400", "a": "#1f4dff", "a_text": "#1a42e0", "on_a": "#ffffff", "b": "#ff6a3d", "on_b": "#2f0d02", "g": "#13a870", "on_g": "#02160e", "stop": "#98a2b8" }
+    },
+    {
+      "id": "green",
+      "name": "緑の路線",
+      "base_theme": "forest",
+      "colors": { "base": "#ffffff", "card": "#ffffff", "panel": "#e6f4ec", "line": "#d0ddd5", "ink": "#0f2a20", "muted": "#53665d", "navy": "#0c5a3c", "navy2": "#26775a", "on_navy": "#ffffff", "yellow": "#ffd95a", "on_yellow": "#2b2400", "a": "#128a5b", "a_text": "#0d7049", "on_a": "#ffffff", "b": "#ff8f4d", "on_b": "#331502", "g": "#3f8fe0", "on_g": "#03152a", "stop": "#96a59d" }
+    },
+    {
+      "id": "red",
+      "name": "赤の路線",
+      "base_theme": "mono",
+      "colors": { "base": "#ffffff", "card": "#ffffff", "panel": "#fceceb", "line": "#e4d9d8", "ink": "#2a1214", "muted": "#6d5a5b", "navy": "#a51c30", "navy2": "#c24353", "on_navy": "#ffffff", "yellow": "#ffdc73", "on_yellow": "#2b2400", "a": "#cf2a41", "a_text": "#b71f35", "on_a": "#ffffff", "b": "#f0a13a", "on_b": "#2f1c02", "g": "#2f8f9d", "on_g": "#011418", "stop": "#ab9d9d" }
+    }
   ]
 }

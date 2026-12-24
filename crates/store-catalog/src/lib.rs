@@ -63,6 +63,11 @@ const TEMPLATES: &[(&str, &str)] = &[
     template!("deal-pipeline"),
     template!("budget-tracker"),
     template!("inquiry-log"),
+    // スライドの追加分（#2048）。「すべて」の先頭 6 件はスライド 3・ノート 3 のまま見せたいので末尾に置く。
+    template!("company-profile", "body.html"),
+    template!("monthly-report", "body.html"),
+    template!("training-session", "body.html"),
+    template!("project-retrospective", "body.html"),
 ];
 
 /// 同梱のワークフローのひな形（表示順）。

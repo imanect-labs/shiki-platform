@@ -2,13 +2,13 @@
 //!
 //! 同梱の形は `content/templates/<id>/template.json`（説明）と本文（スライドは `body.html`・ノートは `body.md`・
 //! テーブルは `template.json` の `table`）。スライドの本文は `<!-- slide -->` の行で 1 枚ずつに分け、
-//! `<!-- slide bg=primary -->` で地の色の名前、`<!-- notes: … -->` で話す内容を書く。
+//! `<!-- slide bg=base -->` で地の色の名前（必須）、`<!-- notes: … -->` で話す内容を書く。
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::search::matches_query;
-use crate::theme::{self, Theme, THEMES};
+use crate::theme::{self, Palette, Theme};
 use crate::{CatalogError, PUBLISHER};
 
 /// テンプレートの形式。
@@ -63,6 +63,12 @@ pub(crate) struct TemplateMeta {
     /// テーブルの形と見本の行（format=table のとき）。
     #[serde(default)]
     pub table: Option<TableSpec>,
+    /// 選べる配色（format=slide のとき・先頭が既定）。
+    #[serde(default)]
+    pub palettes: Vec<Palette>,
+    /// 配色の見本に並べる色の名前（format=slide のとき）。
+    #[serde(default)]
+    pub swatch: Vec<String>,
 }
 
 /// テーブルの形と見本の行。
@@ -81,7 +87,7 @@ pub(crate) struct TableSpec {
 pub(crate) struct RawSlide {
     pub html: String,
     pub notes: String,
-    /// 地の色の名前（`paper`・`primary` など）。
+    /// 地の色の名前（`palettes` の色の名前）。
     pub bg: String,
 }
 
@@ -197,6 +203,21 @@ impl Template {
             }
             _ => {}
         }
+        if meta.format == TemplateFormat::Slide {
+            let mut used = meta.swatch.clone();
+            for (i, s) in slides.iter().enumerate() {
+                if s.bg.is_empty() {
+                    return Err(bad(&format!("{} 枚目に地の色（bg=）がありません", i + 1)));
+                }
+                used.push(s.bg.clone());
+                used.extend(theme::tokens_in(&s.html));
+            }
+            if let Some(e) = theme::palettes_error(&meta.palettes, &used) {
+                return Err(bad(&e));
+            }
+        } else if !meta.palettes.is_empty() || !meta.swatch.is_empty() {
+            return Err(bad("配色はスライドだけに書けます"));
+        }
         Ok(Template {
             meta,
             slides,
@@ -226,16 +247,30 @@ impl Template {
         matches_query(&fields, q)
     }
 
+    /// ID の配色（知らない ID と `None` は既定＝先頭）。スライドのほかは `None`。
+    fn palette(&self, id: Option<&str>) -> Option<&Palette> {
+        let palettes = &self.meta.palettes;
+        id.and_then(|id| palettes.iter().find(|p| p.id == id))
+            .or_else(|| palettes.first())
+    }
+
+    /// 1 枚に配色を当てた HTML と地の色。
+    fn painted(slide: &RawSlide, palette: Option<&Palette>) -> (String, String) {
+        match palette {
+            Some(p) => (
+                p.apply(&slide.html),
+                p.color(&slide.bg).unwrap_or_default().to_string(),
+            ),
+            None => (slide.html.clone(), String::new()),
+        }
+    }
+
     /// 一覧の 1 件（スライドは既定の配色で 1 枚目を見せる）。
     pub fn summary(&self) -> TemplateSummary {
-        let t = theme::theme(None);
         let preview = match self.meta.format {
             TemplateFormat::Slide => {
-                let first = &self.slides[0];
-                TemplatePreview::Slide {
-                    html: theme::apply(&first.html, t),
-                    bg: bg_color(&first.bg, t),
-                }
+                let (html, bg) = Self::painted(&self.slides[0], self.palette(None));
+                TemplatePreview::Slide { html, bg }
             }
             TemplateFormat::Note => TemplatePreview::Note {
                 markdown: self
@@ -259,11 +294,12 @@ impl Template {
             tags: self.meta.tags.clone(),
             publisher: PUBLISHER,
             page_count: self.slides.len().max(1),
-            themes: if self.meta.format == TemplateFormat::Slide {
-                THEMES.to_vec()
-            } else {
-                Vec::new()
-            },
+            themes: self
+                .meta
+                .palettes
+                .iter()
+                .map(|p| p.theme(&self.meta.swatch))
+                .collect(),
             preview,
             prompts: self.meta.prompts.clone(),
         }
@@ -274,16 +310,19 @@ impl Template {
         let mut summary = self.summary();
         let (theme, body) = match self.meta.format {
             TemplateFormat::Slide => {
-                let t = theme::theme(theme_id);
+                let palette = self.palette(theme_id);
                 let slides: Vec<SlidePage> = self
                     .slides
                     .iter()
                     .enumerate()
-                    .map(|(i, s)| SlidePage {
-                        id: format!("s{}", i + 1),
-                        html: theme::apply(&s.html, t),
-                        notes: s.notes.clone(),
-                        bg: serde_json::json!({ "color": bg_color(&s.bg, t) }),
+                    .map(|(i, s)| {
+                        let (html, bg) = Self::painted(s, palette);
+                        SlidePage {
+                            id: format!("s{}", i + 1),
+                            html,
+                            notes: s.notes.clone(),
+                            bg: serde_json::json!({ "color": bg }),
+                        }
                     })
                     .collect();
                 if let Some(first) = slides.first() {
@@ -292,13 +331,17 @@ impl Template {
                         bg: first.bg["color"].as_str().unwrap_or_default().to_string(),
                     };
                 }
+                // 全面をデザインしたページなので、エディタのページ番号は切っておく（要るときはエディタで出せる）。
                 let content = serde_json::json!({
                     "version": 1,
-                    "meta": {},
+                    "meta": {
+                        "theme_id": palette.map(|p| p.base_theme.as_str()),
+                        "page_numbers": "off",
+                    },
                     "slides": slides,
                 });
                 (
-                    Some(t.id.to_string()),
+                    palette.map(|p| p.id.clone()),
                     TemplateBody::Slide { content, slides },
                 )
             }
@@ -403,11 +446,6 @@ fn group_thousands(i: i64) -> String {
     }
 }
 
-/// 地の色の名前を配色の色にする（知らない名前は紙の色）。
-fn bg_color(name: &str, t: &Theme) -> String {
-    t.color(name).unwrap_or(t.paper).to_string()
-}
-
 /// スライドの本文を `<!-- slide … -->` の行で 1 枚ずつに分ける。
 pub(crate) fn split_slides(body: &str) -> Vec<RawSlide> {
     let mut slides = Vec::new();
@@ -424,7 +462,7 @@ pub(crate) fn split_slides(body: &str) -> Vec<RawSlide> {
             let bg = rest
                 .split_whitespace()
                 .find_map(|kv| kv.strip_prefix("bg="))
-                .unwrap_or("paper")
+                .unwrap_or_default()
                 .to_string();
             current = Some((bg, Vec::new()));
             continue;
@@ -466,21 +504,23 @@ fn finish_slide(bg: String, lines: &[&str]) -> RawSlide {
 mod tests {
     use super::*;
 
-    const SLIDE_META: &str = r#"{"id":"t","format":"slide","title":"題","summary":"要約","description":"説明",
-        "category":"営業","tags":["提案"],"file_name":"提案書","prompts":["p"]}"#;
+    const SLIDE_META: &str = r##"{"id":"t","format":"slide","title":"題","summary":"要約","description":"説明",
+        "category":"営業","tags":["提案"],"file_name":"提案書","prompts":["p"],"swatch":["main"],
+        "palettes":[{"id":"navy","name":"紺","base_theme":"plain","colors":{"base":"#ffffff","main":"#1c2a4a"}},
+                    {"id":"sakura","name":"桜","base_theme":"warm","colors":{"base":"#fffdfc","main":"#8a3b4c"}}]}"##;
+
+    const NOTE_META: &str = r#"{"id":"n","format":"note","title":"題","summary":"要約","description":"説明",
+        "category":"営業","tags":["提案"],"file_name":"企画書","prompts":["p"]}"#;
 
     #[test]
     fn splits_slides_with_bg_and_notes() {
-        let body = "<!-- slide bg=primary -->\n<div style=\"color:{{on_primary}}\">表紙</div>\n<!-- notes: 挨拶する -->\n\n<!-- slide -->\n<h2>2 枚目</h2>\n";
+        let body = "<!-- slide bg=main -->\n<div style=\"color:{{base}}\">表紙</div>\n<!-- notes: 挨拶する -->\n\n<!-- slide -->\n<h2>2 枚目</h2>\n";
         let slides = split_slides(body);
         assert_eq!(slides.len(), 2);
-        assert_eq!(slides[0].bg, "primary");
+        assert_eq!(slides[0].bg, "main");
         assert_eq!(slides[0].notes, "挨拶する");
-        assert_eq!(
-            slides[0].html,
-            "<div style=\"color:{{on_primary}}\">表紙</div>"
-        );
-        assert_eq!(slides[1].bg, "paper");
+        assert_eq!(slides[0].html, "<div style=\"color:{{base}}\">表紙</div>");
+        assert_eq!(slides[1].bg, "");
         assert_eq!(slides[1].html, "<h2>2 枚目</h2>");
         assert!(split_slides("no markers").is_empty());
     }
@@ -489,7 +529,7 @@ mod tests {
     fn slide_detail_applies_theme_and_builds_content() {
         let t = Template::load(
             SLIDE_META,
-            "<!-- slide bg=primary -->\n<p style=\"color:{{on_primary}}\">x</p>",
+            "<!-- slide bg=main -->\n<p style=\"color:{{base}}\">x</p>",
         )
         .unwrap();
         let d = t.detail(Some("sakura"));
@@ -498,9 +538,15 @@ mod tests {
             panic!("slide")
         };
         assert_eq!(content["version"], 1);
+        assert_eq!(content["meta"]["theme_id"], "warm");
+        assert_eq!(content["meta"]["page_numbers"], "off");
         assert_eq!(slides[0].bg["color"], "#8a3b4c");
-        assert!(slides[0].html.contains("#ffffff"));
-        assert_eq!(d.summary.themes.len(), THEMES.len());
+        assert!(slides[0].html.contains("#fffdfc"));
+        let swatches: Vec<_> = d.summary.themes.iter().map(|t| &t.swatch[0]).collect();
+        assert_eq!(swatches, ["#1c2a4a", "#8a3b4c"]);
+        // 知らない配色と指定なしは、先頭の配色。
+        assert_eq!(t.detail(Some("nope")).theme.as_deref(), Some("navy"));
+        assert_eq!(t.detail(None).theme.as_deref(), Some("navy"));
         assert!(matches!(&d.summary.preview, TemplatePreview::Slide { bg, .. } if bg == "#8a3b4c"));
         // 一覧は既定の配色。
         assert!(
@@ -516,12 +562,20 @@ mod tests {
         let table = SLIDE_META.replace("\"slide\"", "\"table\"");
         assert!(Template::load(&table, "").is_err());
         assert!(Template::load("{", "").is_err());
+        // 地の色が無い・配色に無い色の名前を使うスライドは読み込まない。
+        assert!(Template::load(SLIDE_META, "<!-- slide -->\n<p>x</p>").is_err());
+        assert!(Template::load(SLIDE_META, "<!-- slide bg=base -->\n<p>{{nope}}</p>").is_err());
+        let e = Template::load(SLIDE_META, "<!-- slide -->\n<p>x</p>").unwrap_err();
+        assert!(e.to_string().contains("1 枚目に地の色"), "{e}");
+        // 配色はスライドだけ（ノート・テーブルに書いたら止める）。
+        let e = Template::load(&note, "本文").unwrap_err();
+        assert!(e.to_string().contains("スライドだけ"), "{e}");
     }
 
     #[test]
     fn note_and_table_previews() {
-        let note = SLIDE_META.replace("\"slide\"", "\"note\"");
-        let t = Template::load(&note, "# 見出し\n本文").unwrap();
+        let note = NOTE_META;
+        let t = Template::load(note, "# 見出し\n本文").unwrap();
         assert!(
             matches!(t.summary().preview, TemplatePreview::Note { ref markdown } if markdown.starts_with("# 見出し"))
         );
@@ -532,11 +586,11 @@ mod tests {
         ));
         assert_eq!(t.detail(None).theme, None);
 
-        let table = SLIDE_META.replace(
+        let table = NOTE_META.replace(
             "\"prompts\":[\"p\"]",
             r#""prompts":[],"table":{"schema":{"fields":[{"key":"name","display_name":"名前","type":"text"},{"key":"amount","type":"number"},{"key":"tags","type":"multi_select"}]},
                "sample_rows":[{"name":"A社","amount":1200000,"tags":["新規","重点"]},{"name":"B社"}]}"#,
-        ).replace("\"slide\"", "\"table\"");
+        ).replace("\"note\"", "\"table\"");
         let t = Template::load(&table, "").unwrap();
         let TemplatePreview::Table { columns, rows } = t.summary().preview else {
             panic!("table")
@@ -562,7 +616,7 @@ mod tests {
 
     #[test]
     fn matches_title_tags_and_format() {
-        let t = Template::load(SLIDE_META, "<!-- slide -->\n<p>x</p>").unwrap();
+        let t = Template::load(SLIDE_META, "<!-- slide bg=base -->\n<p>x</p>").unwrap();
         assert!(t.matches("提案"));
         assert!(t.matches("スライド 営業"));
         assert!(!t.matches("予算"));
