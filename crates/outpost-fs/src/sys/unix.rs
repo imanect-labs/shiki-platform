@@ -38,8 +38,7 @@ pub(crate) fn open_root(path: &Path) -> Result<File> {
 }
 
 pub(crate) fn probe(dir: &File, name: &str) -> Result<Facts> {
-    let stat =
-        rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(from_errno)?;
+    let stat = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(from_errno)?;
     let mut facts = facts_of(&stat);
     facts.not_downloaded |= is_icloud_stub(name);
     Ok(facts)
@@ -218,10 +217,7 @@ mod tests {
             (Errno::PERM, Error::PermissionDenied),
             (Errno::BUSY, Error::InUse),
             (Errno::NXIO, Error::Unsupported),
-            (
-                Errno::NAMETOOLONG,
-                Error::InvalidPath(InvalidPath::TooLong),
-            ),
+            (Errno::NAMETOOLONG, Error::InvalidPath(InvalidPath::TooLong)),
         ] {
             assert_eq!(from_errno(errno), want);
         }

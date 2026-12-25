@@ -5727,6 +5727,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiki-outpost-fs"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.18",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "shiki-rag"
 version = "0.0.0"
 dependencies = [

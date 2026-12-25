@@ -564,6 +564,83 @@ class DepsTest(unittest.TestCase):
                          f"ゲスト専用の除外は {ci.GUEST_ADVISORIES_CONFIG} にだけ書く")
 
 
+class OutpostFsTest(unittest.TestCase):
+    """Windows / macOS の outpost-fs ジョブ。関係する変更のときだけ回し、落ちたら ci-ok で止める。"""
+
+    def setUp(self):
+        self.members = ci.workspace_packages(REPO)
+
+    def test_related_changes_turn_it_on(self):
+        for f in ["crates/outpost-fs/src/sys/windows.rs", "crates/outpost-fs/tests/race_it.rs",
+                  "crates/outpost-fs/Cargo.toml", ".github/workflows/ci.yml", "scripts/ci-select.py",
+                  "rust-toolchain.toml", "Cargo.toml", "clippy.toml", ".cargo/config.toml"]:
+            with self.subTest(f=f):
+                self.assertTrue(ci.outpost_fs_changed(self.members, ["web/src/app/page.tsx", f], None))
+
+    def test_unrelated_changes_do_not(self):
+        for files in [[], ["crates/storage/src/lib.rs"], ["web/src/app/page.tsx"], ["ingestion-worker/pyproject.toml"],
+                      ["migrations/0001_init.sql"], ["docs/outpost-fs-evidence.md"], ["crates/data/Cargo.toml"],
+                      [".github/workflows/images.yml"]]:
+            with self.subTest(files=files):
+                self.assertFalse(ci.outpost_fs_changed(self.members, files, None))
+
+    def test_workspace_crates_it_uses_turn_it_on(self):
+        members = {"shiki-outpost-fs": {"dir": "crates/outpost-fs", "deps": {"shiki-a"}},
+                   "shiki-a": {"dir": "crates/a", "deps": {"shiki-b"}},
+                   "shiki-b": {"dir": "crates/b", "deps": set()},
+                   "shiki-user": {"dir": "crates/user", "deps": {"shiki-outpost-fs"}}}
+        self.assertTrue(ci.outpost_fs_changed(members, ["crates/b/src/lib.rs"], None))
+        # 使う側の変更では回さない。
+        self.assertFalse(ci.outpost_fs_changed(members, ["crates/user/src/lib.rs"], None))
+
+    def test_lock_change_matters_only_for_its_dependencies(self):
+        lock = (REPO / "Cargo.lock").read_text(encoding="utf-8")
+
+        def bumped(name):
+            return re.sub(rf'(name = "{name}"\nversion = )"[^"]+"', r'\1"999.0.0"', lock, count=1)
+
+        self.assertTrue(ci.outpost_fs_changed(self.members, ["Cargo.lock"], (lock, bumped("rustix"))))
+        self.assertFalse(ci.outpost_fs_changed(self.members, ["Cargo.lock"], (lock, bumped("tantivy"))))
+        # 中身を読めなければ、判断できないので回す。
+        self.assertTrue(ci.outpost_fs_changed(self.members, ["Cargo.lock"], None))
+        self.assertTrue(ci.outpost_fs_changed(self.members, ["Cargo.lock"], (lock, "壊れた [")))
+
+    def test_full_runs_still_look_at_the_diff(self):
+        cases = [
+            (["--full"], ["crates/storage/src/lib.rs"], False),  # main の push
+            (["--full"], ["crates/outpost-fs/src/lib.rs"], True),
+            (["--full-if-changed"], ["crates/storage/src/lib.rs"], False),  # マージキュー
+            (["--full-if-changed"], ["crates/outpost-fs/src/lib.rs"], True),
+            (["--full", "--deps"], ["crates/storage/src/lib.rs"], True),  # マージキューで base を取れない
+        ]
+        for flags, files, want in cases:
+            with self.subTest(flags=flags, files=files), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "out"
+                with mock.patch.object(ci, "changed_files", return_value=files), \
+                        mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+                    ci.main(["select", *flags, "--root", str(REPO), "--github-output", str(out), "--summary", ""])
+                text = out.read_text(encoding="utf-8")
+                self.assertIn("full=true", text)
+                self.assertIn(f"outpost_fs={str(want).lower()}", text)
+
+    def test_unreadable_diff_turns_it_on(self):
+        args = mock.Mock(full=True, deps=False, base="x", head="HEAD")
+        with mock.patch.object(ci, "changed_files", side_effect=subprocess.CalledProcessError(128, "git")):
+            self.assertTrue(ci.select_outpost_fs(args, self.members))
+
+    def test_ci_yml_wires_the_job(self):
+        text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", text))
+        self.assertIn("outpost_fs: ${{ steps.select.outputs.outpost_fs }}", jobs["changes"])
+        # main の push の全量も、push 前の先端からの差分を渡す。
+        self.assertIn('select --full --base "$base" --head HEAD', jobs["changes"])
+        self.assertIn("if: needs.changes.outputs.outpost_fs == 'true'", jobs["outpost-fs"])
+        for name in ["ci-ok", "selection-gap"]:
+            with self.subTest(job=name):
+                self.assertIn("outpost-fs", re.search(r"needs: \[([^\]]*)\]", jobs[name]).group(1))
+        self.assertIn("outpost-fs", ci.JOB_FLAGS)
+
+
 class RealWorkspaceTest(unittest.TestCase):
     """実際の workspace で、常に回す脅威テストが実在すること（改名で黙って外れないように）。"""
 
