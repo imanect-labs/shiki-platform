@@ -463,9 +463,9 @@ async fn approve_submission(
 fn submission_payload(
     policy: &BugReportPolicy,
     content: &ReportContent,
-    consent: bool,
+    agreed: bool,
 ) -> Result<(ReportContent, bool), Error> {
-    if policy.allow_content_sharing && consent {
+    if policy.allow_content_sharing && agreed {
         return Ok((content.clone(), true));
     }
     if !content.category.requires_content() {
