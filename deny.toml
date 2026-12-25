@@ -61,6 +61,12 @@ ignore = [
     { id = "RUSTSEC-2026-0391", reason = "影響は stream::raw::{Encoder,Decoder}::with_context のみ。tantivy は bulk API、wasmtime は encode_all/decode_all だけを使う。" },
     { id = "RUSTSEC-2026-0398", reason = "影響は seekable 機能の Seekable::decompress・AdvancedSeekable::decompress のみ。seekable 機能は無効。" },
     { id = "RUSTSEC-2026-0403", reason = "影響は DCtx::decompress_stream（stream::write::Decoder 経由）のみ。bulk API・decode_all は対象外と advisory に明記。" },
+    # rquickjs-sys 0.12.1 は shiki script のゲスト（crates/script-runtime/guest・独立の Cargo.lock）が javy 経由で
+    # 使う QuickJS。0.15.0 未満は quickjs-ng の use-after-free などの修正を含まない。javy の最新 8.1.0 も
+    # `rquickjs ^0.12` を固定していて cargo update では届かない。ゲストは wasm32-wasip1 で wasmtime の砂箱の中で
+    # 動くので、不具合を突かれても影響はゲストの線形メモリの内側にとどまる。human 判断で当面外す（2026-12-22）。
+    # javy が rquickjs 0.15 以上に上がったら追従してゲストを作り直し、ここを外す（#2051）。
+    { id = "RUSTSEC-2026-0709", reason = "javy 8.1.0 が rquickjs ^0.12 固定で更新先なし。ゲストは wasm 砂箱内で動く。javy 追従で外す（#2051）。" },
 ]
 
 [licenses]
