@@ -110,6 +110,11 @@ impl App {
 
     /// 同じサイトの中で移動し、読み込みが終わるのを待つ。
     pub fn go(&self, window: &str, path: &str) {
+        // 前の移動がまだ始まったばかりだと、消える側の画面（about:blank）で動いてしまう。
+        wait_for("いまの画面の読み込み", || {
+            self.try_eval(window, "document.readyState + location.protocol")
+                == Ok(json!("completehttp:"))
+        });
         self.act(window, &format!("location.href = '{path}'"));
         wait_for(&format!("{path} の読み込み"), || {
             self.try_eval(

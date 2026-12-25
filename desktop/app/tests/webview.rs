@@ -180,9 +180,21 @@ fn only_shiki_and_its_login_open_inside_the_window() {
     assert_eq!(app.url("web"), home);
     assert_ne!(app.url("web-1"), other("/popup"));
 
-    // ほかのサイトには、アプリの窓から 1 回も届いていない。
-    assert_eq!(world.other.hits(), Vec::<String>::new());
-    assert!(!world.login.hits().contains(&"/admin/".to_owned()));
+    // ほかのサイトの画面は、1 度も動いていない（どの画面も、動くと /ran を呼ぶ）。
+    for site in [&world.other, &world.login] {
+        assert!(!site.hits().contains(&"/ran".to_owned()));
+    }
+    // 要求も届いていない。Windows の WebView2 だけは、止めた移動の要求（GET）が先に相手へ届くことがある
+    // （docs/desktop/webview-poc.md §4）。返事は捨てられ、窓には出ない。
+    if cfg!(windows) {
+        for request in world.other.requests() {
+            println!("止めた移動の要求が届いた: {request}");
+            assert!(request.starts_with("GET "), "{request}");
+        }
+    } else {
+        assert_eq!(world.other.hits(), Vec::<String>::new());
+        assert!(!world.login.hits().contains(&"/admin/".to_owned()));
+    }
 }
 
 #[test]

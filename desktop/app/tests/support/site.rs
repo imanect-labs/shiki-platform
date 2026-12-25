@@ -45,6 +45,7 @@ enum Kind {
 #[derive(Default)]
 struct Shared {
     hits: Mutex<Vec<String>>,
+    requests: Mutex<Vec<String>>,
     reports: Mutex<HashMap<String, Value>>,
     commands: Mutex<Vec<String>>,
     stopped: AtomicBool,
@@ -120,6 +121,11 @@ impl Site {
         self.shared.hits.lock().unwrap().clone()
     }
 
+    /// 受けた要求そのまま（1 行目とヘッダ）。
+    pub fn requests(&self) -> Vec<String> {
+        self.shared.requests.lock().unwrap().clone()
+    }
+
     pub fn wait_hit(&self, path: &str) {
         wait_for(&format!("{path} への要求"), || {
             self.hits().iter().any(|hit| hit == path)
@@ -144,17 +150,18 @@ impl Drop for Site {
 
 fn serve(stream: TcpStream, port: u16, kind: &Kind, state: &Shared) {
     // ブラウザは使わない接続を先に張ることがある。相手が黙って切っても、テストの失敗ではない。
-    if let Some((target, body)) = read_request(&stream) {
+    if let Some((target, head, body)) = read_request(&stream) {
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
         if path != "/favicon.ico" {
             state.hits.lock().unwrap().push(path.to_owned());
+            state.requests.lock().unwrap().push(head);
         }
         let response = respond(port, kind, state, path, query, &body);
         (&stream).write_all(response.as_bytes()).ok();
     }
 }
 
-fn read_request(stream: &TcpStream) -> Option<(String, String)> {
+fn read_request(stream: &TcpStream) -> Option<(String, String, String)> {
     stream.set_nonblocking(false).ok()?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -163,6 +170,7 @@ fn read_request(stream: &TcpStream) -> Option<(String, String)> {
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let target = line.split(' ').nth(1)?.to_owned();
+    let mut head = line.trim().to_owned();
     let mut length = 0;
     loop {
         let mut header = String::new();
@@ -170,13 +178,14 @@ fn read_request(stream: &TcpStream) -> Option<(String, String)> {
         if header.trim().is_empty() {
             break;
         }
+        head = format!("{head} | {}", header.trim());
         if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
             length = value.trim().parse().ok()?;
         }
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
-    Some((target, String::from_utf8(body).ok()?))
+    Some((target, head, String::from_utf8(body).ok()?))
 }
 
 fn respond(port: u16, kind: &Kind, state: &Shared, path: &str, query: &str, body: &str) -> String {
@@ -209,6 +218,7 @@ fn respond(port: u16, kind: &Kind, state: &Shared, path: &str, query: &str, body
              <iframe src='{other}/ipc?page=other-origin-frame&to={origin}'></iframe>"
         )),
         (_, "/opener") => page("<script>window.opener.postMessage('hello', '*')</script>"),
+        (Kind::Other, _) | (Kind::Login, "/admin/") => page("<script>fetch('/ran')</script>"),
         _ => page("<h1>ok</h1>"),
     }
 }
