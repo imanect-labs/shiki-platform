@@ -242,7 +242,7 @@ impl ChatStore {
             // ワークスペースフォルダを先に外す。スレッドのタプルを先に消すと、フォルダ側で失敗した
             // ときに再試行で剥奪対象が見つからず、フォルダの editor が残ってしまう。
             if matches!(role, ThreadRole::Editor) {
-                self.set_workspace_editor(ctx, thread_id, &subject, false)
+                self.set_workspace_editor(ctx, thread_id, &target, false)
                     .await?;
             }
             self.authz

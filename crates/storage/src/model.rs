@@ -284,6 +284,18 @@ impl ShareRole {
     }
 }
 
+/// 一覧に出すノードの共有の状態（表示用・認可には使わない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareState {
+    /// このノードに、作成者以外の人・部署への共有か、有効な共有リンクがある。
+    Direct,
+    /// このノードには無く、上のフォルダの共有を受け継いでいる。
+    Inherited,
+    /// どちらも無い。
+    None,
+}
+
 /// 共有リンクの公開範囲（audience・#342。旧 #338 の一般アクセスレベルを流用）。
 ///
 /// broad な audience は共有先（subject）に写る: `organization` / `anyone` ともに

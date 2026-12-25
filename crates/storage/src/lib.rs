@@ -58,16 +58,16 @@ pub use event::{OutboxEvent, WriteOp};
 pub use indexing::{IndexerStorage, NodeSnapshot, CONTENT_VERSION_SQL};
 pub use model::{
     ChildPage, ChildSort, ChildSortKey, Crumb, DownloadTicket, FileVersion, GeneralAccessLevel,
-    Node, NodeKind, ShareEntry, ShareLink, ShareLinkGrant, ShareRole, ShareTarget, SharedPage,
-    SharedPosition, UploadTicket,
+    Node, NodeKind, ShareEntry, ShareLink, ShareLinkGrant, ShareRole, ShareState, ShareTarget,
+    SharedPage, SharedPosition, UploadTicket,
 };
 pub use naming::{numbered_name, OnNameTaken, MAX_NUMBERED_NAME};
 pub use object_store::{ObjectStore, ObjectStoreError, S3Config, S3ObjectStore};
 pub use pool_router::PoolRouter;
 pub use service::{
     named_scan_sql, shared_scan_sql, NodeLabel, OrgTemplate, OrgTemplateDraft, OrgTemplateKind,
-    RevertOutcome, StorageService, WriteAtOutcome, MAX_NODE_LABELS, MAX_TEMPLATE_DESCRIPTION,
-    MAX_TEMPLATE_PREVIEW, MAX_TEMPLATE_TITLE, NODE_SCAN_MAX_CHECKS, SHARED_SCAN_CHUNK,
-    SHARED_SCAN_MAX_CHECKS,
+    RevertOutcome, ShareMirror, StorageService, WriteAtOutcome, MAX_NODE_LABELS,
+    MAX_TEMPLATE_DESCRIPTION, MAX_TEMPLATE_PREVIEW, MAX_TEMPLATE_TITLE, NODE_SCAN_MAX_CHECKS,
+    SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS,
 };
 pub use tenant::{Tenant, TenantPlacement, TenantStatus, TenantStore};

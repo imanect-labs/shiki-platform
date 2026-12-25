@@ -6,7 +6,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::audit::AuditAction;
-use crate::blob_storage::BlobStorage;
 use crate::tuple_commit::run_to_end;
 use share_lease::ShareLease;
 
@@ -138,60 +137,13 @@ impl ShareAudit {
         .await
     }
 
-    /// 直接の共有の写し（`node_direct_share`・表示用で認可には使わない）を、付け外しの後の状態に合わせる。
-    ///
-    /// タプルが実際に変わったかに依らず書く（写しの無い既存の共有を共有し直したときも行ができる）。
-    async fn mirror(
-        &self,
-        conn: &mut PgConnection,
-        ctx: &AuthContext,
-        change: ShareChange,
-    ) -> Result<(), StorageError> {
-        let sql = match change {
-            ShareChange::Grant => {
-                "INSERT INTO node_direct_share (tenant_id, org, node_id, subject, relation) \
-                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING"
-            }
-            ShareChange::Revoke => {
-                "DELETE FROM node_direct_share \
-                 WHERE tenant_id = $1 AND org = $2 AND node_id = $3 AND subject = $4 AND relation = $5"
-            }
-        };
-        sqlx::query(sql)
-            .bind(ctx.tenant_id())
-            .bind(ctx.org())
-            .bind(self.node_id)
-            .bind(self.target.local_subject())
-            .bind(self.role.relation().as_str())
-            .execute(conn)
-            .await?;
-        Ok(())
-    }
-
-    /// テナント文脈の付いた Tx を開き、ノードの行を `FOR KEY SHARE` で押さえる。
-    ///
-    /// 完全削除（`FOR UPDATE` で押さえて消す・`purge`）と直列にする。完全削除が先なら行が無くて
-    /// [`StorageError::NotFound`]、こちらが先なら完全削除がこの Tx を待ってから写しとタプルを片付ける。
-    /// ロックの順は [`ShareLease`]（テナント → ノード）→ node → 監査のチェーン（完全削除は [`ShareLease`] を取らない）。
+    /// ノードの行を押さえた Tx を開く（[`share_mirror::begin_on_node`]）。
     async fn begin<'c>(
         &self,
         conn: &'c mut PgConnection,
         ctx: &AuthContext,
     ) -> Result<sqlx::Transaction<'c, sqlx::Postgres>, StorageError> {
-        let mut tx = sqlx::Connection::begin(conn).await?;
-        crate::db_tenant::set_tenant(&mut tx, ctx.tenant()).await?;
-        // 撤去を始めたテナントは断る（撤去のロックが外れた後でも）。
-        BlobStorage::protect_lifecycle_on(&mut tx, ctx.tenant()).await?;
-        let node: Option<i32> = sqlx::query_scalar(
-            "SELECT 1 FROM node WHERE id = $1 AND tenant_id = $2 AND org = $3 FOR KEY SHARE",
-        )
-        .bind(self.node_id)
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .fetch_optional(&mut *tx)
-        .await?;
-        node.ok_or(StorageError::NotFound)?;
-        Ok(tx)
+        share_mirror::begin_on_node(conn, ctx, self.node_id).await
     }
 
     /// タプルを付け外しし、写しと監査を 1 つの Tx で確定する。タプルを実際に変えたら `changed` に、変える前までに
@@ -215,7 +167,10 @@ impl ShareAudit {
         if change.write(authz, ctx, self).await? {
             *changed = Some(before.unwrap_or(0));
         }
-        self.mirror(&mut tx, ctx, change).await?;
+        // タプルが実際に変わったかに依らず書く（写しの無い既存の共有を共有し直したときも行ができる）。
+        let granted = matches!(change, ShareChange::Grant);
+        share_mirror::write_row(&mut tx, ctx, self.node_id, &self.target, self.role, granted)
+            .await?;
         self.record(&mut tx, ctx, change.action()).await?;
         tx.commit().await?;
         Ok(())

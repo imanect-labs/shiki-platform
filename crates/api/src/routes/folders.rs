@@ -134,6 +134,20 @@ async fn resolve_updated_by_names(
     }
 }
 
+/// NodeResponse 群の `share_state` を埋める（DB 1 クエリ）。
+/// 引けなくても一覧は返す（項目が無いままになり、画面は共有の有無を断定しない）。
+async fn fill_share_states(state: &AppState, ctx: &authz::AuthContext, items: &mut [NodeResponse]) {
+    let ids: Vec<Uuid> = items.iter().map(|n| n.id).collect();
+    match state.storage.share_states(ctx, &ids).await {
+        Ok(states) => {
+            for n in &mut *items {
+                n.share_state = states.get(&n.id).copied();
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "一覧の共有の状態を引けませんでした"),
+    }
+}
+
 /// パンくず 1 要素（祖先ノード）。
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CrumbResponse {
@@ -260,6 +274,9 @@ pub async fn list_children(
         .transpose()?;
     let mut items: Vec<NodeResponse> = page.items.into_iter().map(Into::into).collect();
     resolve_updated_by_names(&state, &ctx, &mut items).await;
+    if name_query.is_none() {
+        fill_share_states(&state, &ctx, &mut items).await;
+    }
     Ok(Json(ChildrenResponse { items, next_cursor }))
 }
 

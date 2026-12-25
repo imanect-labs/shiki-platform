@@ -10,7 +10,9 @@ use storage::audit::AuditAction;
 use authz::{AuthContext, AuthzError, ReadTupleKey, Relation};
 use serde_json::json;
 use storage::audit::{AuditEntry, Decision};
-use storage::model::ShareTarget;
+use storage::model::{ShareRole, ShareTarget};
+use storage::tuple_commit::run_to_end;
+use storage::{StorageError, StorageService};
 use uuid::Uuid;
 
 use super::threads::map_storage;
@@ -128,8 +130,21 @@ impl ChatStore {
             .map_err(|e| ChatError::Internal(e.to_string()))?;
         // editor だけが自律 run を起こせる（post は editor 必須）ため editor のみワークスペースへ伝播。
         let ws_granted = if matches!(role, ThreadRole::Editor) {
-            self.set_workspace_editor(ctx, thread_id, &subject, true)
-                .await?
+            match self
+                .set_workspace_editor(ctx, thread_id, target, true)
+                .await
+            {
+                Ok(changed) => changed,
+                Err(e) => {
+                    if granted {
+                        let _ = self
+                            .authz
+                            .delete_tuple(&subject, role.relation(), &obj)
+                            .await;
+                    }
+                    return Err(e);
+                }
+            }
         } else {
             false
         };
@@ -152,7 +167,7 @@ impl ChatStore {
             }
             if ws_granted {
                 let _ = self
-                    .set_workspace_editor(ctx, thread_id, &subject, false)
+                    .set_workspace_editor(ctx, thread_id, target, false)
                     .await;
             }
             return Err(e);
@@ -166,28 +181,79 @@ impl ChatStore {
     /// パターンに乗る（フォルダは起案者所有のため storage 側 `share_node`＝owner ゲートは通せない）。
     /// **egress/破壊操作の実行権限ではなくフォルダ read/write の ReBAC** であり、実行時は各ユーザーの
     /// AuthContext を素通す（confused-deputy 防御は維持）。
+    ///
+    /// ドライブの一覧が「共有」と出せるように、直接の共有の写しも同じ区間で書く（[`Self::change_folder_editors`]）。
     pub(crate) async fn set_workspace_editor(
         &self,
         ctx: &AuthContext,
         thread_id: Uuid,
-        subject: &authz::Subject,
+        target: &ShareTarget,
         grant: bool,
     ) -> Result<bool, ChatError> {
         let Some(folder_id) = self.workspace_folder_id(thread_id, ctx.tenant_id()).await? else {
             return Ok(false);
         };
-        let folder = ctx.ns().folder(&folder_id.to_string());
-        let changed = if grant {
-            self.authz
-                .write_tuple(subject, Relation::Editor, &folder)
-                .await
-        } else {
-            self.authz
-                .delete_tuple(subject, Relation::Editor, &folder)
-                .await
-        }
-        .map_err(|e| ChatError::Internal(e.to_string()))?;
-        Ok(changed)
+        self.change_folder_editors(ctx, folder_id, vec![target.clone()], grant)
+            .await
+    }
+
+    /// フォルダの editor のタプルを付け外しし、直接の共有の写しを合わせる。タプルを 1 本でも変えたら `true`。
+    ///
+    /// ドライブの共有・解除と同じロックを持つ間に行い、呼ぶ側のフューチャが捨てられても最後まで走る。
+    /// - 途中でタプルの付け外しに失敗したら、そこまでの分の写しを書いてから誤りを返す。
+    /// - 写しに失敗したら、実際に変えたタプルだけを戻す。
+    async fn change_folder_editors(
+        &self,
+        ctx: &AuthContext,
+        folder_id: Uuid,
+        targets: Vec<ShareTarget>,
+        grant: bool,
+    ) -> Result<bool, ChatError> {
+        let db = self.db.clone();
+        let authz = self.authz.clone();
+        let ctx = ctx.clone();
+        run_to_end(async move {
+            let folder = ctx.ns().folder(&folder_id.to_string());
+            let write = async |target: &ShareTarget, grant: bool| {
+                let subject = target.subject(&ctx.ns());
+                if grant {
+                    authz.write_tuple(&subject, Relation::Editor, &folder).await
+                } else {
+                    authz
+                        .delete_tuple(&subject, Relation::Editor, &folder)
+                        .await
+                }
+            };
+            let mut mirror = StorageService::lock_share_mirror(&db, &ctx, folder_id).await?;
+            let mut done = Vec::with_capacity(targets.len());
+            let mut changed = Vec::new();
+            let mut failed = None;
+            for target in targets {
+                match write(&target, grant).await {
+                    Ok(true) => changed.push(target.clone()),
+                    Ok(false) => {}
+                    Err(e) => {
+                        failed = Some(StorageError::Authz(e));
+                        break;
+                    }
+                }
+                done.push(target);
+            }
+            let recorded = mirror.record(&done, ShareRole::Editor, grant).await;
+            if recorded.is_err() {
+                for target in &changed {
+                    if let Err(e) = write(target, !grant).await {
+                        tracing::warn!(%folder_id, error = %e,
+                            "作業フォルダの共有の付け外しを戻せませんでした");
+                    }
+                }
+            }
+            mirror.release().await;
+            recorded?;
+            failed.map_or(Ok(!changed.is_empty()), Err)
+        })
+        .await
+        .map_err(|e| ChatError::Internal(format!("workspace share: {e}")))
     }
 
     /// 共有を解除する（owner 権限・冪等）。監査失敗時は剥奪を補償付与。
@@ -216,8 +282,21 @@ impl ChatStore {
             .map_err(|e| ChatError::Internal(e.to_string()))?;
         // editor 剥奪時は自律ワークスペースフォルダの editor も即時剥奪する（残留アクセス防止・(a)）。
         let ws_revoked = if matches!(role, ThreadRole::Editor) {
-            self.set_workspace_editor(ctx, thread_id, &subject, false)
-                .await?
+            match self
+                .set_workspace_editor(ctx, thread_id, target, false)
+                .await
+            {
+                Ok(changed) => changed,
+                Err(e) => {
+                    if revoked {
+                        let _ = self
+                            .authz
+                            .write_tuple(&subject, role.relation(), &obj)
+                            .await;
+                    }
+                    return Err(e);
+                }
+            }
         } else {
             false
         };
@@ -240,7 +319,7 @@ impl ChatStore {
             }
             if ws_revoked {
                 let _ = self
-                    .set_workspace_editor(ctx, thread_id, &subject, true)
+                    .set_workspace_editor(ctx, thread_id, target, true)
                     .await;
             }
             return Err(e);
@@ -262,28 +341,24 @@ impl ChatStore {
         let Some(folder_id) = self.workspace_folder_id(thread_id, ctx.tenant_id()).await? else {
             return Ok(());
         };
-        let folder = ctx.ns().folder(&folder_id.to_string());
         let thread_obj = ctx.ns().thread(&thread_id.to_string());
         let tuples = self
             .authz
             .read_tuples(&thread_obj, None)
             .await
             .map_err(|e| ChatError::Internal(e.to_string()))?;
-        for t in tuples {
-            let Some(rel) = Relation::parse(&t.relation) else {
-                continue;
-            };
-            if !matches!(rel, Relation::Owner | Relation::Editor) {
-                continue;
-            }
-            let Some(target) = ShareTarget::parse_subject(&ctx.ns(), &t.user) else {
-                continue;
-            };
-            self.authz
-                .write_tuple(&target.subject(&ctx.ns()), Relation::Editor, &folder)
-                .await
-                .map_err(|e| ChatError::Internal(e.to_string()))?;
-        }
+        let members = tuples
+            .iter()
+            .filter(|t| {
+                matches!(
+                    Relation::parse(&t.relation),
+                    Some(Relation::Owner | Relation::Editor)
+                )
+            })
+            .filter_map(|t| ShareTarget::parse_subject(&ctx.ns(), &t.user))
+            .collect();
+        self.change_folder_editors(ctx, folder_id, members, true)
+            .await?;
         Ok(())
     }
 
