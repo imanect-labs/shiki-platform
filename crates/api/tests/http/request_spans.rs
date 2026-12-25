@@ -74,6 +74,48 @@ fn install_noop_global_subscriber() {
     });
 }
 
+/// `share_state` は、最上位とフォルダの中身の一覧だけに付く（単体の取得・名前の検索には項目ごと無い）。
+async fn assert_share_state_fields(
+    app: &axum::Router,
+    service: &storage::StorageService,
+    ctx: &AuthContext,
+    folder: &storage::Node,
+    file_id: Uuid,
+) {
+    let top = "/nodes?sort=updated&desc=true&limit=1";
+    let inside = format!("/nodes?parent_id={}&limit=1", folder.id);
+    let search = format!("/nodes?q={}&limit=1", folder.name);
+    let file = format!("/files/{file_id}");
+    let get = async |path: &str| {
+        let (status, body) = get_with_session(app.clone(), path).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        body
+    };
+    let first = async |path: &str| get(path).await["items"][0].clone();
+
+    let item = first(top).await;
+    assert_eq!(item["id"], folder.id.to_string());
+    assert_eq!(item["share_state"], "none");
+    assert_eq!(first(&inside).await["share_state"], "none");
+    service
+        .share_node(
+            ctx,
+            folder.id,
+            &storage::ShareTarget::User { id: "bob".into() },
+            storage::ShareRole::Viewer,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first(top).await["share_state"], "direct");
+    assert_eq!(first(&inside).await["share_state"], "inherited");
+
+    let found = first(&search).await;
+    assert_eq!(found["id"], folder.id.to_string());
+    assert!(found.get("share_state").is_none(), "{found}");
+    assert!(get(&file).await.get("share_state").is_none());
+}
+
 /// 1 リクエストあたりの span 数の上限（Issue の目安「数十まで」）。
 const MAX_SPANS_PER_REQUEST: usize = 30;
 
@@ -174,9 +216,10 @@ async fn list_and_download_requests_emit_child_spans_under_http_request() {
 
     let mut state = state_with(store_with_valid_session().await, None);
     state.authz = fga;
-    state.storage = service;
+    state.storage = service.clone();
     state.directory = Arc::new(storage::DirectoryStore::new(pool.clone()));
     let app = build_router(state);
+    assert_share_state_fields(&app, &service, &ctx, &folder, file_id).await;
 
     // 本番の既定 EnvFilter（`info,...`）と同じく INFO 以上だけを数える。
     install_noop_global_subscriber();
@@ -199,6 +242,9 @@ async fn list_and_download_requests_emit_child_spans_under_http_request() {
     println!("GET /nodes の span 数: {} {spans:?}", spans.len());
     assert!(has(&spans, "storage.list_children", "http_request"));
     assert!(has(&spans, "authz.batch_check", "storage.list_children"));
+    // 共有の状態は、ページの件数に依らず 1 回で引く。
+    let share_states = spans.iter().filter(|(n, _)| *n == "storage.share_states");
+    assert_eq!(share_states.count(), 1);
     assert!(spans.len() <= MAX_SPANS_PER_REQUEST, "{}", spans.len());
 
     // --- ダウンロード（GET /files/{id}/download-url） ---

@@ -12,15 +12,17 @@ use crate::model::ShareState;
 /// ページのノードごとに、共有のある祖先（自分は depth 0）までの最短の深さ。共有が無いノードは行が無い。
 ///
 /// - ノードの作成者（＝持ち主）本人への共有は数えない。会話の共有が作業フォルダの持ち主にも editor を付けるため。
+///   作成者は主キーで 1 件ずつ引く。`node` を JOIN にすると、ノードの多いテナントで全件の走査が選ばれる。
 /// - 有効な共有リンクは、失効・期限切れでなく、`restricted`（付与ゼロの純ポインタ）でもないもの。
 const SHARED_DEPTH_SQL: &str = "\
     SELECT c.descendant, min(c.depth) \
     FROM node_closure c \
-    JOIN node a ON a.id = c.ancestor AND a.tenant_id = $1 AND a.org = $2 \
     WHERE c.tenant_id = $1 AND c.org = $2 AND c.descendant = ANY($3) \
       AND (EXISTS (SELECT 1 FROM node_direct_share s \
                    WHERE s.tenant_id = $1 AND s.org = $2 AND s.node_id = c.ancestor \
-                     AND s.subject <> 'user:' || a.created_by) \
+                     AND s.subject <> 'user:' || \
+                         (SELECT a.created_by FROM node a \
+                          WHERE a.id = c.ancestor AND a.tenant_id = $1 AND a.org = $2)) \
         OR EXISTS (SELECT 1 FROM node_share_link l \
                    WHERE l.tenant_id = $1 AND l.org = $2 AND l.node_id = c.ancestor \
                      AND l.revoked_at IS NULL AND (l.expires_at IS NULL OR l.expires_at > now()) \
