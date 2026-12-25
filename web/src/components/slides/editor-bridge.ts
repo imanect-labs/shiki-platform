@@ -87,6 +87,10 @@ export interface EditorState {
   canRedo: boolean;
   /// 元に戻すの履歴の位置（`epoch` は履歴を空にするたびに増え、`pointer` はその中の位置）。
   history: { epoch: number; pointer: number };
+  /// 一覧で選んだレイアウト。`layout` は取り消し履歴のいまの位置で効いている選択（無い・編集で形が変わったら
+  /// null で、親は HTML から推定する）。`req` は処理を終えた最後の `relayout` の番号、`slide` は対象のスライド。
+  /// 通知しない版の砂箱（親と別に配るので、版がずれることがある）では無い。
+  relayout?: { slide: string | null; layout: string | null; req: number };
   editable: boolean;
   /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
   overflow: boolean;
@@ -129,7 +133,8 @@ export type HostMessage =
   /// 読み込み中・読めない画像は代わりの印）。キャンバスに見せるだけで、保存する HTML には入れない。
   | { type: "images"; images: Record<string, string> }
   /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
-  | { type: "relayout"; layout: string }
+  /// `req` は選ぶたびに増やす番号（state の `relayout.req` で返る）。
+  | { type: "relayout"; layout: string; req: number }
   | { type: "format"; name: FormatName }
   | { type: "style"; prop: "font-size" | "color" | "text-align" | "background-color"; value: string | null }
   | { type: "text-kind"; tag: TextKind }
@@ -160,8 +165,7 @@ export type HostMessage =
 /// 砂箱 → 親（検証済み）。
 export type SandboxMessage =
   | { type: "ready" }
-  /// `relayout` は、この本文がそのレイアウトへ組み直した直後の本文であること。
-  | { type: "slide:changed"; id: string; html: string; relayout?: string }
+  | { type: "slide:changed"; id: string; html: string }
   | { type: "flushed" }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
@@ -257,6 +261,15 @@ function parseImage(value: unknown): { alt: string; node: string } | null {
   return { alt: alt.slice(0, IMAGE_ALT_MAX), node: node.toLowerCase() };
 }
 
+/// 選んだレイアウトの通知（形が違えば無いものとして扱い、親は HTML から推定する）。
+function parseRelayout(value: unknown): EditorState["relayout"] {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { slide, layout, req } = value as Record<string, unknown>;
+  const text = (v: unknown, max: number): v is string | null => v === null || (typeof v === "string" && v.length <= max);
+  if (!text(slide, 128) || !text(layout, 64) || !Number.isSafeInteger(req)) return undefined;
+  return { slide, layout, req: req as number };
+}
+
 /// 履歴の位置。壊れていれば「履歴を作り直したばかり」として扱う（エディタの操作を先に戻す側に倒れる）。
 function parseHistory(value: unknown): { epoch: number; pointer: number } {
   const v = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
@@ -308,7 +321,8 @@ function parseState(value: unknown): EditorState | null {
   // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
   const overflow = v.overflow === true;
   const history = parseHistory(v.history);
-  return { canUndo: v.canUndo, canRedo: v.canRedo, history, editable: v.editable, overflow, selection };
+  const relayout = parseRelayout(v.relayout);
+  return { canUndo: v.canUndo, canRedo: v.canRedo, history, relayout, editable: v.editable, overflow, selection };
 }
 
 /// HTML ペイロードの上限（暴走・メモリ圧迫の遮断。1 スライドとして十分大きい）。
@@ -351,7 +365,7 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
     case "ready":
       return { type: "ready" };
     case "slide:changed": {
-      const { id, html, relayout } = record;
+      const { id, html } = record;
       if (
         typeof id === "string" &&
         id.length > 0 &&
@@ -359,8 +373,7 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
         typeof html === "string" &&
         html.length <= MAX_HTML_BYTES
       ) {
-        const known = typeof relayout === "string" && relayout.length <= 64;
-        return { type: "slide:changed", id, html, ...(known ? { relayout } : {}) };
+        return { type: "slide:changed", id, html };
       }
       return null;
     }

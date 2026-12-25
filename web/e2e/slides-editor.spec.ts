@@ -62,31 +62,31 @@ function trackSaved(page: Page) {
   };
 }
 
-type PortHold = { type: string | null; queue: (() => void)[] };
+type PortHold = { types: string[]; queue: (() => void)[] };
 
 /// 画面と砂箱の間のメッセージを、種類を決めて止められるようにする（届く順番を固定して競合を確かめる）。
 async function installPortHold(page: Page) {
   await page.addInitScript(() => {
-    const hold: PortHold = { type: null, queue: [] };
+    const hold: PortHold = { types: [], queue: [] };
     (window as unknown as { __portHold: PortHold }).__portHold = hold;
     const post = MessagePort.prototype.postMessage as (this: MessagePort, ...args: unknown[]) => void;
     MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
       const type = (args[0] as { type?: unknown } | null | undefined)?.type;
-      if (hold.type !== null && type === hold.type) hold.queue.push(() => post.apply(this, args));
+      if (typeof type === "string" && hold.types.includes(type)) hold.queue.push(() => post.apply(this, args));
       else post.apply(this, args);
     };
   });
   const state = <T,>(frame: Frame, fn: (hold: PortHold) => T) =>
     frame.evaluate(`(${fn.toString()})(window.__portHold)`) as Promise<T>;
   return {
-    hold: (frame: Frame, type: string) =>
+    hold: (frame: Frame, ...types: string[]) =>
       frame.evaluate((t) => {
-        (window as unknown as { __portHold: PortHold }).__portHold.type = t;
-      }, type),
+        (window as unknown as { __portHold: PortHold }).__portHold.types = t;
+      }, types),
     held: (frame: Frame) => state(frame, (h) => h.queue.length),
     release: (frame: Frame) =>
       state(frame, (h) => {
-        h.type = null;
+        h.types = [];
         for (const send of h.queue.splice(0)) send();
       }),
   };
@@ -499,7 +499,8 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
   await expect(page.locator('[data-testid="slide-relayout-gallery"] [aria-current]')).toHaveCount(1);
 });
 
-test("前の組み直しの保存が、次のレイアウトを選んだ後に届いても、選んだレイアウトに印が付く", async ({ page }) => {
+/// 見出しと箇条書きの 1 枚を開き、レイアウトの一覧の印を見る道具と、砂箱とのメッセージを止める道具を返す。
+async function openRelayoutDeck(page: Page) {
   trackCreatedResources(page, cleanup);
   const port = await installPortHold(page);
   await loginViaKeycloak(page);
@@ -516,60 +517,142 @@ test("前の組み直しの保存が、次のレイアウトを選んだ後に�
     return ((await res.json()) as { id: string }).id;
   }, `${uniqueName("slides-relayout-order")}.slide`);
   await page.goto(`/slides/${id}`);
-
-  const editor = page.getByTestId("slide-editor-frame");
   const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
-  const thumb = page.frameLocator('[data-testid="slide-frame"] iframe').first();
-  const marked = page.locator('[data-testid="slide-relayout-gallery"] [aria-current]');
   await expect(canvas.locator("ul > li")).toHaveCount(2, { timeout: 20_000 });
-  const sandbox = (await (await editor.elementHandle())!.contentFrame())!;
+  const sandbox = (await (await page.getByTestId("slide-editor-frame").elementHandle())!.contentFrame())!;
+  const gallery = page.getByTestId("slide-relayout");
+  return {
+    port,
+    sandbox,
+    canvas,
+    /// フィルムストリップの n 枚目（保存された本文）。
+    thumb: (n = 0) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n),
+    pick: async (layout: string) => {
+      await gallery.click();
+      await page.getByTestId(`slide-relayout-${layout}`).click();
+    },
+    expectMarked: async (layout: string) => {
+      await gallery.click();
+      const marked = page.locator('[data-testid="slide-relayout-gallery"] [aria-current]');
+      await expect(marked).toHaveAttribute("data-testid", `slide-relayout-${layout}`);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("slide-relayout-gallery")).toHaveCount(0);
+    },
+  };
+}
 
-  // 章扉へ組み直し、その保存を砂箱の出口で止める（一覧はまだ元のまま）。
-  await port.hold(sandbox, "slide:changed");
-  await page.getByTestId("slide-relayout").click();
-  await page.getByTestId("slide-relayout-section").click();
+test("前の組み直しの保存が、次のレイアウトを選んだ後に届いても、選んだレイアウトに印が付く", async ({ page }) => {
+  const { port, sandbox, canvas, thumb, pick, expectMarked } = await openRelayoutDeck(page);
+
+  // 章扉へ組み直し、その結果の知らせを砂箱の出口で止める（一覧はまだ元のまま）。
+  await port.hold(sandbox, "slide:changed", "state");
+  await pick("section");
   await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
-  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(0);
-  await expect(thumb.locator("section.layout-content")).toHaveCount(1);
+  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(1);
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
 
-  // 続けて白紙を選ぶ。砂箱が組み直す前に、章扉の保存が届く。
+  // 続けて白紙を選ぶ。砂箱が組み直す前に、章扉の結果が届く。
   await port.hold(page.mainFrame(), "relayout");
-  await page.getByTestId("slide-relayout").click();
-  await page.getByTestId("slide-relayout-blank").click();
+  await pick("blank");
   await port.release(sandbox);
-  await expect(thumb.locator("section.layout-section")).toHaveCount(1);
-  await page.getByTestId("slide-relayout").click();
-  await expect(marked).toHaveAttribute("data-testid", "slide-relayout-blank");
-  await page.keyboard.press("Escape");
+  await expect(thumb().locator("section.layout-section")).toHaveCount(1);
+  await expectMarked("blank");
 
   // 白紙の組み直しが届いても、印は白紙のまま（HTML だけなら「見出しと箇条書き」に見える）。
   await port.release(page.mainFrame());
-  await expect(canvas.locator("section.layout-content li")).toHaveText(["探す手間", "集計の遅れ"]);
-  await expect(thumb.locator("section.layout-content")).toHaveCount(1);
-  await page.getByTestId("slide-relayout").click();
-  await expect(marked).toHaveAttribute("data-testid", "slide-relayout-blank");
-  await page.keyboard.press("Escape");
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
+  await expectMarked("blank");
 
   // 元に戻すと、印も章扉へ戻る。
   await page.getByTestId("slide-undo").click();
-  await expect(thumb.locator("section.layout-section")).toHaveCount(1);
-  await page.getByTestId("slide-relayout").click();
-  await expect(marked).toHaveAttribute("data-testid", "slide-relayout-section");
-  await page.keyboard.press("Escape");
+  await expect(thumb().locator("section.layout-section")).toHaveCount(1);
+  await expectMarked("section");
+});
 
-  // もう 1 回戻すと元の「見出しと箇条書き」へ（推定が白紙の結果と同じでも、選んだ印は復活しない）。
-  await page.getByTestId("slide-undo").click();
-  await expect(thumb.locator("section.layout-content")).toHaveCount(1);
-  await page.getByTestId("slide-relayout").click();
-  await expect(marked).toHaveAttribute("data-testid", "slide-relayout-content");
+test("同じレイアウトを選び直しても、前に選んだときの結果を今回の結果と取り違えない", async ({ page }) => {
+  const { port, sandbox, canvas, thumb, pick, expectMarked } = await openRelayoutDeck(page);
 
-  // ここから白紙を選んでも HTML は変わらないが、組み直しが届いた後も印は選んだ白紙に付く。
-  await port.hold(sandbox, "slide:changed");
-  await page.getByTestId("slide-relayout-blank").click();
-  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(0);
+  // 白紙の結果の知らせを止めたまま、章扉 → 白紙 と選ぶ。砂箱がその 2 つに取りかかる前に、最初の白紙の結果が届く。
+  await port.hold(sandbox, "slide:changed", "state");
+  await pick("blank");
+  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(1);
+  await port.hold(page.mainFrame(), "relayout");
+  await pick("section");
+  await pick("blank");
   await port.release(sandbox);
-  await page.getByTestId("slide-relayout").click();
-  await expect(marked).toHaveAttribute("data-testid", "slide-relayout-blank");
+  await expectMarked("blank");
+
+  await port.release(page.mainFrame());
+  // 章扉を経たので、章の番号が付く（最後の組み直しまで届いた）。
+  await expect(canvas.locator("section.layout-content .eyebrow")).toHaveCount(1);
+  await expect(thumb().locator("section.layout-content .eyebrow")).toHaveCount(1);
+  await expectMarked("blank");
+});
+
+test("取り消して同じ HTML に戻っても、取り消したレイアウトの印は付かない", async ({ page }) => {
+  const { thumb, pick, expectMarked } = await openRelayoutDeck(page);
+
+  // 元の HTML のまま白紙を選ぶ（組み直しても HTML は変わらない）。印は選んだ白紙に付く。
+  await pick("blank");
+  await expect(page.getByTestId("slide-undo")).toBeEnabled();
+  await expectMarked("blank");
+  await page.getByTestId("slide-undo").click();
+  await expect(page.getByTestId("slide-undo")).toBeDisabled();
+  await expectMarked("content");
+
+  // 表紙 → 白紙 の結果は、最初の HTML と同じになる。
+  const before = await thumb().locator("section").evaluate((el) => el.outerHTML);
+  await pick("title");
+  await expect(thumb().locator("section.layout-title")).toHaveCount(1);
+  await pick("blank");
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
+  expect(await thumb().locator("section").evaluate((el) => el.outerHTML)).toBe(before);
+  await expectMarked("blank");
+
+  await page.getByTestId("slide-undo").click();
+  await expect(thumb().locator("section.layout-title")).toHaveCount(1);
+  await expectMarked("title");
+  await page.getByTestId("slide-undo").click();
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
+  await expectMarked("content");
+
+  // やり直すと、選んだ印も戻る。
+  await page.getByTestId("slide-redo").click();
+  await expect(thumb().locator("section.layout-title")).toHaveCount(1);
+  await page.getByTestId("slide-redo").click();
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
+  await expectMarked("blank");
+});
+
+test("レイアウトを選んですぐ複製しても、組み直した後の本文が複製される", async ({ page }) => {
+  // 砂箱の応えを待つ上限（FLUSH_TIMEOUT_MS = 400）で先へ進むと順番を確かめられないので、ここでは時間切れにしない。
+  await page.addInitScript(() => {
+    const original = window.setTimeout.bind(window);
+    window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) =>
+      original(fn, ms === 400 ? 30_000 : ms, ...args)) as typeof window.setTimeout;
+  });
+  const { port, sandbox, canvas, thumb, pick } = await openRelayoutDeck(page);
+
+  // 章扉の保存が届く前に、3 つのカードを選んで複製する。
+  await port.hold(sandbox, "slide:changed");
+  await pick("section");
+  await expect(canvas.locator("section.layout-section")).toHaveCount(1);
+  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(0);
+  await port.hold(page.mainFrame(), "relayout", "flush");
+  await pick("cards");
+  await page.getByTestId("slide-filmstrip").getByRole("option").first().hover();
+  await page.getByTestId("slide-thumb-menu").first().click();
+  await page.getByTestId("slide-duplicate").click();
+  await expect.poll(() => port.held(page.mainFrame())).toBe(2);
+
+  // 章扉の保存だけでは複製しない。
+  await port.release(sandbox);
+  await expect(thumb().locator("section.layout-section")).toHaveCount(1);
+  await expect(page.getByTestId("slide-filmstrip").getByRole("option")).toHaveCount(1);
+
+  await port.release(page.mainFrame());
+  await expect(page.getByTestId("slide-filmstrip").getByRole("option")).toHaveCount(2);
+  await expect(thumb(1).locator(".card h3")).toHaveText(["探す手間", "集計の遅れ"]);
 });
 
 /// 160×120 の赤い PNG（画像の挿入に使う）。

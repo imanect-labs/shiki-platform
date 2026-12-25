@@ -29,7 +29,7 @@ import {
   type SlideTheme,
 } from "../../src/lib/slides/design";
 import { colsChartFit, hbarFit, slideFit, statFit, tableCenter, tableNarrow } from "../../src/lib/slides/fit";
-import { IMAGE_SLOT_CLASS, INSERT_BLOCKS } from "../../src/lib/slides/layouts";
+import { IMAGE_SLOT_CLASS, INSERT_BLOCKS, layoutOf } from "../../src/lib/slides/layouts";
 import {
   type ChartData,
   type ChartRow,
@@ -318,6 +318,31 @@ function boot() {
     editor.UndoManager.clear();
     historyEpoch += 1;
   };
+
+  // 一覧で選んだレイアウト。組み直しは図表・表を持ち越すので、HTML からは 白紙と見出しと箇条書き などを
+  // 見分けられない。取り消し履歴の項目に結び付けて覚え、取り消し・やり直しで選択も一緒に戻す・進める
+  // （HTML で見分けると、同じ HTML に戻ったときに取り違える）。`detected` は組み直した HTML の推定。
+  type ChosenLayout = { layout: string; detected: string | null };
+  const chosenAt = new WeakMap<object, ChosenLayout>();
+  /// 履歴の始まりで効いている選択（スライドを開き直したときに、前の選択を引き継ぐ）。
+  let chosenAtStart: ChosenLayout | null = null;
+  const chosenBySlide = new Map<string, ChosenLayout>();
+  /// 処理を終えた最後の組み直しの番号。
+  let relayoutReq = 0;
+  const historyItems = () => (editor.UndoManager.getStack() as unknown as { models: object[] }).models;
+  const findChosen = (): ChosenLayout | null => {
+    const items = historyItems();
+    for (let i = editor.UndoManager.getPointer(); i >= 0; i -= 1) {
+      const chosen = items[i] && chosenAt.get(items[i]);
+      if (chosen) return chosen;
+    }
+    return chosenAtStart;
+  };
+  /// いま効いている選択。その後の編集で推定が変わっていたら null。
+  const currentChosen = (): ChosenLayout | null => {
+    const chosen = findChosen();
+    return chosen && layoutOf(currentHtml()) === chosen.detected ? chosen : null;
+  };
   // ⌘Z・⇧⌘Z は親に決めさせる（スライドの追加・削除・並べ替えなどデッキの操作は親の履歴にあり、
   // どちらを先に戻すかは親が 2 つの履歴を並べて決める）。GrapesJS の既定の割り当ては外す。
   editor.Keymaps.remove("core:undo");
@@ -568,6 +593,7 @@ function boot() {
       canUndo: um.hasUndo(),
       canRedo: um.hasRedo(),
       history: { epoch: historyEpoch, pointer: um.getPointer() },
+      relayout: { slide: currentId, layout: currentChosen()?.layout ?? null, req: relayoutReq },
       editable,
       overflow: measureOverflow(),
     };
@@ -947,6 +973,10 @@ function boot() {
       comps.add(html);
     }
     protectStructure();
+    const chosen = { layout: layoutId, detected: layoutOf(currentHtml()) };
+    const item = historyItems()[editor.UndoManager.getPointer()];
+    if (item) chosenAt.set(item, chosen);
+    else chosenAtStart = chosen;
   };
 
   /// 選択中のグラフを、データシートの行どおりに組み直す。部品を 1 つずつ書き換えると取り消しが
@@ -1132,6 +1162,11 @@ function boot() {
         const keepPath = selectedBefore ? pathOf(selectedBefore) : null;
         // 別スライドへの切替なら、直前のスライドの未確定編集を先に確定・送信する。
         if (currentId && currentId !== msg.id) await flushCurrent();
+        if (currentId) {
+          const chosen = currentChosen();
+          if (chosen) chosenBySlide.set(currentId, chosen);
+          else chosenBySlide.delete(currentId);
+        }
         applyingRemote = true;
         try {
           if (pending !== null) {
@@ -1147,6 +1182,7 @@ function boot() {
           images.apply();
           // スライド切替・リモート反映で元に戻す履歴を跨がせない（別スライドの操作を戻さない）。
           clearHistory();
+          chosenAtStart = chosenBySlide.get(msg.id) ?? null;
           // 選択を引き継ぐ。id を持たない要素（ほとんどの部品）は、同じ位置に同じ種類の要素が
           // あればそれを選び直す（共同編集の反映で、開いているグラフの表などが選択を見失わない）。
           const again =
@@ -1258,19 +1294,15 @@ function boot() {
         break;
       }
       case "relayout":
-        // 前の編集は先に別の保存として送る（組み直す直前の本文を、親が正しく覚えられるように）。
-        await flushCurrent(true);
-        relayoutSlide(msg.layout);
+        try {
+          await commitRte();
+          relayoutSlide(msg.layout);
+        } finally {
+          if (Number.isSafeInteger(msg.req)) relayoutReq = msg.req;
+        }
         // 枠（ページ番号・フッター）の出し方はレイアウトで変わる（表紙・章扉では出さない）。
         applyChrome();
-        // まとめずにすぐ送る。直後に元に戻しても、組み直しと取り消しが別の保存になる。
-        if (pending !== null) window.clearTimeout(pending);
-        pending = null;
-        if (currentId) {
-          const html = currentHtml();
-          applyFit(html);
-          send({ type: "slide:changed", id: currentId, html, relayout: msg.layout });
-        }
+        scheduleChange();
         pushState();
         break;
       case "format":
@@ -1328,8 +1360,12 @@ function boot() {
         break;
       }
       case "flush":
-        await flushCurrent(msg.keepSelection === true);
-        send({ type: "flushed" });
+        // 親は flush と応えを順に突き合わせるので、失敗しても必ず応える。
+        try {
+          await flushCurrent(msg.keepSelection === true);
+        } finally {
+          send({ type: "flushed" });
+        }
         break;
       case "export:run": {
         // pptx エクスポート（Task 11.4）。計測・変換は砂箱内で完結し、bytes だけ親へ返す。

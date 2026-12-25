@@ -169,38 +169,17 @@ export function SlideWorkspace({
     [onEditorState],
   );
   const selectedIndex = selected ? slides.findIndex((s) => s.id === selected.id) : -1;
-  // レイアウトの一覧の印。選んだ直後は選んだものに付ける。組み直しは図表・表をそのまま持ち越すので、
-  // HTML からの推定（layoutOf）では 表と内訳表・白紙と見出しと箇条書き などを見分けられない。
-  // 選んだ後の HTML の推定が変わらない間だけ、選んだものを優先する（取り消し・編集で形が変われば推定に戻る）。
-  const [picked, setPicked] = React.useState<{
-    id: string;
-    layout: string;
-    /// 組み直す直前と直後の HTML（届くまでは undefined で、選んだものを印にする）。
-    result?: { before: string; after: string };
-    /// 取り消し・編集で、組み直した形から離れた（印は推定に戻す。やり直しで直後の HTML に戻れば選んだものに戻る）。
-    left?: boolean;
-  } | null>(null);
-  // 選んだ直後には、選ぶ前の編集・組み直しの保存が届くことがある。HTML が変わっただけでは今回の結果と
-  // みなさず、砂箱が添えたレイアウトで見分ける。
-  const onRelaidOut = React.useCallback(
-    (change: { slideId: string; layout: string; before: string; after: string }) =>
-      setPicked((p) =>
-        p && !p.result && p.id === change.slideId && p.layout === change.layout
-          ? { ...p, result: { before: change.before, after: change.after } }
-          : p,
-      ),
-    [],
-  );
-  const detectedLayout = selected ? layoutOf(selected.html) : null;
-  if (picked?.result && selected?.id === picked.id) {
-    const { before, after } = picked.result;
-    // 組み直しても HTML が変わらないことがある（直前と直後が同じ）ので、直後と同じかを先に見る。
-    const left =
-      selected.html !== after &&
-      (picked.left || selected.html === before || detectedLayout !== layoutOf(after));
-    if (left !== (picked.left ?? false)) setPicked({ ...picked, left });
-  }
-  const currentLayout = picked && selected?.id === picked.id && !picked.left ? picked.layout : detectedLayout;
+  // レイアウトの一覧の印。選んだレイアウトは砂箱が取り消し履歴と一緒に覚えて知らせる（組み直しは図表・表を
+  // そのまま持ち越すので、HTML からの推定では 表と内訳表・白紙と見出しと箇条書き などを見分けられない）。
+  // 選んだものが無ければ推定する。砂箱が組み直しを終えるまでは、選んだばかりのものに付ける。
+  const [picked, setPicked] = React.useState<{ doc: Y.Doc; id: string; layout: string; req: number } | null>(null);
+  const chosen = editorState?.relayout;
+  const waiting = picked && chosen && picked.doc === doc && picked.id === selected?.id && chosen.req < picked.req;
+  const currentLayout = waiting
+    ? picked.layout
+    : selected
+      ? ((chosen?.slide === selected.id ? chosen.layout : null) ?? layoutOf(selected.html))
+      : null;
 
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
@@ -415,7 +394,7 @@ export function SlideWorkspace({
               onSlideBgChange={(color) => selected && deckHistory.record(setSlideBackgroundStep(doc, selected.id, color))}
               hasSlide={Boolean(selected)}
               currentLayout={currentLayout}
-              onRelayout={(layout) => selected && setPicked({ id: selected.id, layout })}
+              onRelayout={(layout, req) => selected && setPicked({ doc, id: selected.id, layout, req })}
               image={{
                 fromDrive: () => imageInsert.pickFromDrive(),
                 fromComputer: () => imageInsert.pickFromComputer(),
@@ -472,7 +451,6 @@ export function SlideWorkspace({
                 onSelection={onSelectionChange}
                 onState={onState}
                 onHistory={(op) => (op === "undo" ? deckHistory.undo() : deckHistory.redo())}
-                onRelaidOut={onRelaidOut}
                 onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
                 onImageFile={(file, name, place) => void imageInsert.uploadDropped(file, name, place)}
                 onPickImage={(slot) => imageInsert.pickForSlot(slot)}
