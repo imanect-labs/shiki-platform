@@ -39,6 +39,8 @@ function addLoaded(entries: PerformanceEntryList): void {
   for (const entry of entries as PerformanceResourceTiming[]) {
     // `link` は先読み（読み込み済みの分をそのまま実行するので、`script` の記録は別に出ない）。fetch などは対象にしない。
     if (entry.initiatorType !== "script" && entry.initiatorType !== "link") continue;
+    // 取得に失敗したもの（404 など。値が分からないブラウザでは 0 か undefined）は、読み込んだとは見なさない。
+    if (entry.responseStatus >= 400) continue;
     // クエリなどに名前が現れただけのものを拾わないよう、URL のパスで見る。
     const { origin, pathname } = new URL(entry.name, location.href);
     if (origin !== location.origin || !/^\/_next\/static\/chunks\/.+\.js$/.test(pathname)) continue;
@@ -94,6 +96,9 @@ export function reportClientError(source: ClientErrorSource, error: unknown): vo
     if (route === LOGIN_ROUTE || hasDigest(error)) return;
     const thrown = typeof error === "object" && error !== null ? error : null;
     if (thrown && reported.has(thrown)) return;
+    // 上限に達したタブでは、位置を調べる前にやめる。
+    const state = tabState();
+    if (state.sent.length >= MAX_PER_TAB) return;
     const position = errorPositionOf(error, loadedChunks());
     const report: ClientErrorReport = {
       schema_version: WEB_ERROR_SCHEMA_VERSION,
@@ -107,8 +112,7 @@ export function reportClientError(source: ClientErrorSource, error: unknown): vo
     const key = position
       ? [report.error_type, route ?? "", `${position.file}:${position.line}:${position.column}`].join("|")
       : "";
-    const state = tabState();
-    if (state.sent.length >= MAX_PER_TAB || (key && state.sent.includes(key))) return;
+    if (key && state.sent.includes(key)) return;
     report.tab_id = state.id;
     const release = currentRelease();
     if (release) report.release = release;

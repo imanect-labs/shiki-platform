@@ -370,6 +370,13 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
       const name = `/_next/static/chunks/${secret}-0123456789abcdef.js`;
       await fetch(`/api/me?u=${name}`);
       await fetch(`/api/me?u=${location.origin}${name}`);
+      // 取得に失敗した（404 の）先読みやスクリプトも、読み込んだとは見なさない。
+      const preload = Object.assign(document.createElement("link"), { rel: "preload", as: "script", href: name });
+      const script = Object.assign(document.createElement("script"), { src: `${name}` });
+      await Promise.all([preload, script].map((el) => new Promise((done) => {
+        el.onload = el.onerror = done;
+        document.head.append(el);
+      })));
       for (const n of [1, 2]) {
         const e = new Error("x");
         e.stack = `Error: x\n    at f${n} (${location.origin}${name}:1:1)`;
@@ -514,6 +521,19 @@ test.describe("記録の値の作り方", () => {
     // 別のオリジンや、別の URL のクエリに現れた同じ名前は使わない。
     expect(at(`Error: m\n    at b (https://other/_next/static/${url}:1:23)`)).toBeUndefined();
     expect(at(`Error: m\n    at b (https://other/x?u=https://h/_next/static/${url}:1:23)`)).toBeUndefined();
+    // 別のスクリプトのクエリの中に、`@` などに続けて現れた URL を位置と取り違えない。
+    for (const q of ["", "@", "(", "&v=@"]) {
+      const outer = `https://h/other.js?u=${q}https://h/_next/static/${url}`;
+      for (const line of [`    at f (${outer}:1:23)`, `    at ${outer}:1:23`, `f@${outer}:1:23`, `@${outer}:1:23`]) {
+        expect(at(`Error: m\n${line}`), line).toBeUndefined();
+      }
+    }
+    expect(at(`Error: m\n    at f (https://h/_next/static/${url}?x=1:1:23)`)).toBeUndefined();
+    // 名前のない行・非同期の行・メソッド名に括弧がある行も読める。
+    for (const head of ["at ", "at async ", "at Object.get [as title] (", "at new Foo ("]) {
+      const line = `    ${head}https://h/_next/static/${url}:1:23${head.endsWith("(") ? ")" : ""}`;
+      expect(at(`Error: m\n${line}`), line).toEqual(position);
+    }
     // 読み込んでいない JS の名前は、形が合っていても使わない。
     expect(at(`Error: m\n    at b (https://h/_next/static/chunks/${SECRET}-0123456789abcdef.js:1:23)`)).toBeUndefined();
     expect(errorPositionOf(SECRET, loaded)).toBeUndefined();

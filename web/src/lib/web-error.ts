@@ -74,12 +74,11 @@ const RELEASE = /^[0-9a-f]{40}$/;
 /// Next.js が作る digest は数字だけ（例外が自前の digest を持つと任意の文字列になりうるので、それは載せない）。
 const DIGEST = /^\d{1,20}$/;
 /// ビルドが出す JS の名前。末尾のハッシュを必須にして、任意の文字列が通らないようにする。
-const FILE = String.raw`chunks\/(?:[A-Za-z0-9_\-./()[\]]|%5B|%5D){0,160}[-.][0-9a-f]{16}\.js`;
-const FILE_ONLY = new RegExp(`^${FILE}$`);
-/// スタックの 1 行の末尾（Chromium は `(url:行:列)`、Firefox・Safari は `@url:行:列`）。URL の先頭（オリジン）から当てる。
-const FRAME = new RegExp(
-  String.raw`(?:^|[\s(@])(https?:\/\/[^\s/?#]+)\/_next\/static\/(${FILE}):(\d{1,7}):(\d{1,7})\)?$`,
-);
+const FILE = /^chunks\/[A-Za-z0-9_\-./()[\]]{0,160}[-.][0-9a-f]{16}\.js$/;
+/// スタックの 1 行から、URL・行・列をまるごと取り出す。Chromium は `at 名前 (url:行:列)` か `at url:行:列`、
+/// Firefox・Safari は `名前@url:行:列`。URL の途中（クエリの中の `@` など）から読み始めない。
+const CHROMIUM_FRAME = /^at (?:.* \((\S+):(\d{1,7}):(\d{1,7})\)|(?:async )?(\S+):(\d{1,7}):(\d{1,7}))$/;
+const OTHER_FRAME = /^(?:[^@]*@)?(\S+):(\d{1,7}):(\d{1,7})$/;
 
 /// このバンドルのコミット（next.config.mjs がビルド時に埋める。渡されていなければ undefined）。
 export function currentRelease(): string | undefined {
@@ -104,6 +103,22 @@ export function chunkName(file: string): string {
   return file.replaceAll("%5B", "[").replaceAll("%5D", "]");
 }
 
+/// スタックの 1 行を、読み込んだ JS の URL（`loaded` と同じ形）と行・列に分ける。クエリの付いた URL などは対象にしない。
+function parseFrame(raw: string): { url: string; file: string; line: number; column: number } | undefined {
+  const text = raw.trim();
+  const c = CHROMIUM_FRAME.exec(text);
+  const [href, line, column] = c
+    ? c.slice(c[1] !== undefined ? 1 : 4).slice(0, 3)
+    : (OTHER_FRAME.exec(text)?.slice(1, 4) ?? []);
+  // `<anonymous>` や `native` など、URL でないものは飛ばす。
+  if (href === undefined || !/^https?:\/\//.test(href)) return undefined;
+  const { origin, pathname, search, hash } = new URL(href);
+  const prefix = "/_next/static/";
+  const file = chunkName(pathname.slice(prefix.length));
+  if (search || hash || !pathname.startsWith(prefix) || !FILE.test(file)) return undefined;
+  return { url: `${origin}${prefix}${file}`, file, line: Number(line), column: Number(column) };
+}
+
 /// スタックから、ビルドした JS の中で最初に当たる位置を取る。Chromium は先頭に「名前: 文言」が入るので、先に外す
 /// （Firefox・Safari には入らない。短い文言が URL の途中に当たって行を切らないよう、先頭の形のときだけ外す）。
 /// `loaded`（実際に読み込んだ JS の URL。名前は `chunkName` で揃える）に無い行は使わない。
@@ -116,10 +131,8 @@ export function errorPositionOf(e: unknown, loaded: ReadonlySet<string>): ErrorP
     const hasHeader = at === 0 || (at > 0 && /^[^\n@/]*: $/.test(stack.slice(0, at)));
     const frames = hasHeader ? stack.slice(at + (message as string).length) : stack;
     for (const line of frames.split("\n", 60)) {
-      const m = FRAME.exec(line.trimEnd());
-      if (!m) continue;
-      const file = chunkName(m[2]);
-      if (loaded.has(`${m[1]}/_next/static/${file}`)) return { file, line: Number(m[3]), column: Number(m[4]) };
+      const frame = parseFrame(line);
+      if (frame && loaded.has(frame.url)) return { file: frame.file, line: frame.line, column: frame.column };
     }
   } catch {
     /* 読めないスタックは位置なしにする */
@@ -200,7 +213,7 @@ export function parseClientError(
   }
   // 位置は 3 つ揃ったときだけ意味を持つ。
   if ("file" in o || "line" in o || "column" in o) {
-    if (typeof o.file !== "string" || !FILE_ONLY.test(o.file)) return null;
+    if (typeof o.file !== "string" || !FILE.test(o.file)) return null;
     if (!isPosition(o.line) || !isPosition(o.column)) return null;
     if (chunks.has(o.file)) {
       report.file = o.file;
