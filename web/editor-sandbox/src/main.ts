@@ -703,7 +703,15 @@ function boot() {
 
   // コンポーネント/スタイルの全変更を 1 本のフックで拾う（rte:disable = テキスト編集の確定）。
   // 元に戻す/やり直しは component:update を出さない変更（図の値のクラス）も戻すので、ここで確定する。
-  editor.on("component:add component:remove component:update style:change rte:disable undo redo", () => {
+  editor.on("component:add component:remove style:change rte:disable undo redo", () => {
+    scheduleChange();
+    pushState();
+  });
+  editor.on("component:update", (cmp?: Component) => {
+    // 要素を選ぶだけでも、親の部品の `open`（GrapesJS のレイヤーの開閉・本文には出ない）が変わって届く。
+    // それだけの更新では保存しない（選ぶたびに本文全体を書き出して送っていた）。
+    const changed = Object.keys(cmp?.changed ?? {});
+    if (changed.length === 1 && changed[0] === "open") return;
     scheduleChange();
     pushState();
   });
