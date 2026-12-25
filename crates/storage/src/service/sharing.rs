@@ -32,6 +32,16 @@ fn validate_share_target(target: &ShareTarget) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// 補償の途中で DB の接続が切れたとき、ロックを取り直してやり直すまでの間隔（回数ぶん）。
+const UNDO_RETRY: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_millis(200),
+    Duration::from_secs(1),
+];
+
+/// 補償のためにロックを取り直すときに待つ上限（OpenFGA の 1 回の呼び出しの上限より長くする）。
+const UNDO_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// 共有の付け外しのどちらか。
 #[derive(Debug, Clone, Copy)]
 enum ShareChange {
@@ -44,6 +54,14 @@ impl ShareChange {
         match self {
             ShareChange::Grant => AuditAction::NodeShare,
             ShareChange::Revoke => AuditAction::NodeUnshare,
+        }
+    }
+
+    /// 逆の付け外し。
+    fn reverse(self) -> Self {
+        match self {
+            ShareChange::Grant => ShareChange::Revoke,
+            ShareChange::Revoke => ShareChange::Grant,
         }
     }
 
@@ -176,50 +194,81 @@ impl ShareAudit {
         Ok(tx)
     }
 
-    /// タプルを付け外しし、写しと監査を 1 つの Tx で確定する。タプルを実際に変えたら `changed` を立てる
-    /// （その後で失敗したら、呼ぶ側が [`Self::undo`] で戻す）。
+    /// タプルを付け外しし、写しと監査を 1 つの Tx で確定する。タプルを実際に変えたら `changed` に、変える前までに
+    /// 確定していた監査の最後の id を入れる（その後で失敗したら、呼ぶ側が [`Self::undo`] で戻す）。
     async fn apply(
         &self,
         conn: &mut PgConnection,
         authz: &dyn AuthzClient,
         ctx: &AuthContext,
         change: ShareChange,
-        changed: &mut bool,
+        changed: &mut Option<i64>,
     ) -> Result<(), StorageError> {
         let mut tx = self.begin(conn, ctx).await?;
-        *changed = change.write(authz, ctx, self).await?;
+        let before: Option<i64> = sqlx::query_scalar(
+            "SELECT max(id) FROM audit_log WHERE tenant_id = $1 AND org = $2 AND chained",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .fetch_one(&mut *tx)
+        .await?;
+        if change.write(authz, ctx, self).await? {
+            *changed = Some(before.unwrap_or(0));
+        }
         self.mirror(&mut tx, ctx, change).await?;
         self.record(&mut tx, ctx, change.action()).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    /// 確定できなかった付け外しのタプルを戻す（best-effort・外し損ねはログに残す）。
+    /// 確定できなかった付け外しのタプルを戻す（best-effort・戻せなければログに残す）。
     ///
-    /// 同じ接続で Tx を開ければ [`ShareLease`] のロックは続いているので、変える前の状態に戻してよい。開けない（接続が
-    /// 切れた・ノードかテナントが消えた）ときは、ロックが外れてほかの操作が済んだかもしれず、COMMIT が通ったかも
-    /// 分からない。このときは**権限が減る向きにだけ**動かす: 付与は外し、解除は付け直さない（成功した解除を
-    /// 取り消さない・消えたノードにタプルを作らない）。
+    /// ふつうは `lease` のロックが続いているので、1 回で変える前に戻る。接続が切れるとロックも消え、その間にほかの
+    /// 付け外しが成功したかもしれず、COMMIT が通ったかも分からない。そこでロックを取り直して
+    /// [`Self::undo_locked`] をやり直す（戻している途中で切れたときも同じ）。DB に届かないまま [`UNDO_RETRY`] を
+    /// 使い切ったら、ほかの付け外しも確定できていないとみなし、確かめずに変える前へ戻す。
     async fn undo(
         &self,
-        conn: &mut PgConnection,
+        mut lease: ShareLease,
+        db: &PgPool,
         authz: &dyn AuthzClient,
         ctx: &AuthContext,
         change: ShareChange,
+        before: i64,
     ) {
-        let held = self.begin(conn, ctx).await;
-        let reverse = match change {
-            ShareChange::Grant => ShareChange::Revoke,
-            ShareChange::Revoke if held.is_ok() => ShareChange::Grant,
-            ShareChange::Revoke => {
-                tracing::warn!(
-                    object = self.obj.as_str(),
-                    "確定できなかった共有の解除を戻しませんでした（接続が切れたか、ノードが消えた）"
-                );
-                return;
+        let mut result = self
+            .undo_locked(&mut lease, authz, ctx, change, before)
+            .await;
+        for wait in UNDO_RETRY {
+            if !matches!(result, Err(StorageError::Db(_) | StorageError::Locked)) {
+                break;
             }
+            tokio::time::sleep(wait).await;
+            result = match tokio::time::timeout(
+                UNDO_LOCK_TIMEOUT,
+                ShareLease::acquire(db, ctx, self.node_id),
+            )
+            .await
+            {
+                Ok(Ok(fresh)) => {
+                    lease = fresh; // 切れた接続の lease は、ここで捨てて閉じる。
+                    self.undo_locked(&mut lease, authz, ctx, change, before)
+                        .await
+                }
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(StorageError::Locked),
+            };
+        }
+        let last = match result {
+            Ok(()) => Ok(()),
+            // ノードかテナントが消えた。消えたものにタプルを残さない。
+            Err(StorageError::NotFound) => {
+                ShareChange::Revoke.write(authz, ctx, self).await.map(drop)
+            }
+            Err(StorageError::Authz(e)) => Err(e),
+            Err(_) => change.reverse().write(authz, ctx, self).await.map(drop),
         };
-        if let Err(e) = reverse.write(authz, ctx, self).await {
+        if let Err(e) = last {
             // 応答の本文は載せない（docs/design.md §4.9）。
             let status = match &e {
                 authz::AuthzError::Unexpected { status, .. } => Some(*status),
@@ -233,6 +282,48 @@ impl ShareAudit {
                 "共有の付け外しを戻せませんでした（監査の無い変更が残る）"
             );
         }
+        lease.release().await;
+    }
+
+    /// ロックの中でタプルを戻す。`before` より後に同じ相手・同じ権限の付け外しが確定していれば（ロックが切れた間の
+    /// ほかの操作か、応答だけ失われた自分の COMMIT）、変える前ではなくその結果に合わせる。
+    ///
+    /// 判定は監査で行う（写しは表示用なので使わない）。終わりの commit が通れば、戻している間もロックは続いていた。
+    /// 通らなければ `Err(Db)` で、呼ぶ側がやり直す。
+    async fn undo_locked(
+        &self,
+        lease: &mut ShareLease,
+        authz: &dyn AuthzClient,
+        ctx: &AuthContext,
+        change: ShareChange,
+        before: i64,
+    ) -> Result<(), StorageError> {
+        let mut tx = self.begin(lease.conn()?, ctx).await?;
+        let later: Option<String> = sqlx::query_scalar(
+            "SELECT action FROM audit_log \
+             WHERE tenant_id = $1 AND org = $2 AND chained AND id > $3 \
+               AND object_id = $4 AND action IN ($5, $6) \
+               AND metadata -> 'target' = $7 AND metadata -> 'role' = $8 \
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(before)
+        .bind(self.node_id.to_string())
+        .bind(ShareChange::Grant.action().as_str())
+        .bind(ShareChange::Revoke.action().as_str())
+        .bind(json!(self.target))
+        .bind(json!(self.role))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let settled = match later {
+            Some(a) if a == ShareChange::Grant.action().as_str() => ShareChange::Grant,
+            Some(_) => ShareChange::Revoke,
+            None => change.reverse(),
+        };
+        settled.write(authz, ctx, self).await?;
+        tx.commit().await?;
+        Ok(())
     }
 }
 
@@ -331,17 +422,19 @@ impl StorageService {
         let ctx = ctx.clone();
         run_to_end(async move {
             let mut lease = ShareLease::acquire(&db, &ctx, audit.node_id).await?;
-            let mut changed = false;
+            let mut changed = None;
             let result = audit
                 .apply(lease.conn()?, authz.as_ref(), &ctx, change, &mut changed)
                 .await;
-            // 実際に変えた時だけ戻す（no-op を巻き戻して既存共有を壊す・権限昇格を起こすのを防ぐ）。
-            if result.is_err() && changed {
-                audit
-                    .undo(lease.conn()?, authz.as_ref(), &ctx, change)
-                    .await;
+            match (&result, changed) {
+                // 実際に変えた時だけ戻す（no-op を巻き戻して既存共有を壊す・権限昇格を起こすのを防ぐ）。
+                (Err(_), Some(before)) => {
+                    audit
+                        .undo(lease, &db, authz.as_ref(), &ctx, change, before)
+                        .await;
+                }
+                _ => lease.release().await,
             }
-            lease.release().await;
             result
         })
         .await

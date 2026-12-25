@@ -4,8 +4,8 @@
 //! 失敗した時点で外れ、その後の補償（OpenFGA のタプルを戻す）がロックの外で走る。その間に成功した解除を、補償が
 //! 付け直してしまう。セッションのロックは Tx の失敗では外れない。
 //!
-//! 接続そのものが切れたときだけはロックも消える。呼ぶ側は、補償の前に同じ接続が生きているかを確かめる
-//! （`StorageService::change_share`）。
+//! 接続そのものが切れたときだけはロックも消える。補償はそれを見つけたらロックを取り直し、その間に確定した
+//! 付け外しが無いかを確かめてから戻す（`sharing.rs` の `ShareAudit::undo`）。
 
 use authz::AuthContext;
 use sqlx::{pool::PoolConnection, PgConnection, PgPool, Postgres};

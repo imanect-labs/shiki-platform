@@ -725,8 +725,15 @@ async fn share_and_unshare_keep_mirror_rows() {
     );
 }
 
-/// `table` への、このノードの行の書き込み（`op`）を失敗させるトリガーを張る。後片付けの SQL を返す。
-async fn refuse_writes(pool: &PgPool, table: &str, op: &str, column: &str, node: Uuid) -> String {
+/// 張ったトリガーを止める SQL と、片付ける SQL。
+struct Refusal {
+    /// 関数を何もしないものに差し替える。表のロックを取らないので、表を読んでいる Tx があっても待たない。
+    disarm: String,
+    drop: String,
+}
+
+/// `table` への、このノードの行の書き込み（`op`）を失敗させるトリガーを張る。
+async fn refuse_writes(pool: &PgPool, table: &str, op: &str, column: &str, node: Uuid) -> Refusal {
     let name = format!("tc_refuse_{}", Uuid::new_v4().simple());
     let row = if op == "DELETE" { "OLD" } else { "NEW" };
     sqlx::raw_sql(&format!(
@@ -738,7 +745,13 @@ async fn refuse_writes(pool: &PgPool, table: &str, op: &str, column: &str, node:
     .execute(pool)
     .await
     .expect("トリガーを張れること");
-    format!("DROP TRIGGER {name} ON {table}; DROP FUNCTION {name}();")
+    Refusal {
+        disarm: format!(
+            "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS \
+               $$ BEGIN RETURN {row}; END $$;"
+        ),
+        drop: format!("DROP TRIGGER {name} ON {table}; DROP FUNCTION {name}();"),
+    }
 }
 
 /// タプルを変えた後に写しか監査の書き込みが失敗したら、タプルも写しも元のまま（付与なら残らず、解除なら残る）。
@@ -792,7 +805,7 @@ async fn failed_mirror_or_audit_undoes_share_change() {
                     .await
             };
             // 後片付けを先にする（検証で落ちてもトリガーを残さない）。
-            sqlx::raw_sql(&cleanup).execute(&c.pool).await.unwrap();
+            sqlx::raw_sql(&cleanup.drop).execute(&c.pool).await.unwrap();
             let what = format!("{table} grant={grant} target={target:?}");
             assert!(
                 matches!(&r, Err(StorageError::Db(e)) if e.to_string().contains("refused by test")),
@@ -833,7 +846,10 @@ async fn compensation_finishes_before_next_share() {
     let (reached, release) = c.gated.arm(Op::Delete, Relation::Viewer, When::Before);
     let next = async {
         reached.await.unwrap();
-        sqlx::raw_sql(&cleanup).execute(&c.pool).await.unwrap();
+        sqlx::raw_sql(&cleanup.disarm)
+            .execute(&c.pool)
+            .await
+            .unwrap();
         let call = share();
         tokio::pin!(call);
         tokio::select! {
@@ -844,6 +860,7 @@ async fn compensation_finishes_before_next_share() {
         call.await
     };
     let (failed, shared) = tokio::join!(share(), next);
+    sqlx::raw_sql(&cleanup.drop).execute(&c.pool).await.unwrap();
     assert!(matches!(failed, Err(StorageError::Db(_))), "{failed:?}");
     shared.unwrap();
 
@@ -946,68 +963,120 @@ async fn commit_failure_compensation_does_not_undo_next_unshare() {
     assert!(mirror_of(&c.pool, &owner, file.id).await.is_empty());
 }
 
-/// タプルを変えた後に DB の接続が切れたら、ロックも消えている。付与は外し、解除は付け直さない（権限が減る向きだけ）。
+/// `key` のロックを持つ接続を切り、ロックが外れるまで待つ。
+async fn cut_lock_holder(pool: &PgPool, node: Uuid) {
+    let key = format!("node_share:{node}");
+    let pid = lock_pid(pool, &key, 0, true).await.expect("ロックの接続");
+    let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    eventually("切れた接続のロックが外れる", || async {
+        lock_pid(pool, &key, 0, true).await.is_none()
+    })
+    .await;
+}
+
+async fn change(c: &Ctx, owner: &AuthContext, node: Uuid, grant: bool) -> Result<(), StorageError> {
+    let target = ShareTarget::User { id: "peer".into() };
+    if grant {
+        c.service
+            .share_node(owner, node, &target, ShareRole::Viewer, None)
+            .await
+    } else {
+        c.service
+            .unshare_node(owner, node, &target, ShareRole::Viewer, None)
+            .await
+    }
+}
+
+/// タプルを変えた後に DB の接続が切れても、変える前に戻る。切れた間に同じ操作がほかで成功していれば、その結果を残す。
 #[tokio::test]
-async fn lost_connection_only_removes_access() {
+async fn lost_connection_restores_state_unless_another_change_succeeded() {
+    let Some(c) = setup().await else { return };
+    let owner = new_member(&c, &new_org()).await;
+    for grant in [true, false] {
+        for other_succeeds in [false, true] {
+            let what = format!("grant={grant} other={other_succeeds}");
+            let file = c
+                .service
+                .write_file_internal(
+                    &owner,
+                    None,
+                    &format!("切断 {what}.txt"),
+                    what.as_bytes(),
+                    "text/plain",
+                    None,
+                )
+                .await
+                .unwrap();
+            if !grant {
+                change(&c, &owner, file.id, true).await.unwrap();
+            }
+            let op = if grant { Op::Write } else { Op::Delete };
+            let (reached, release) = c.gated.arm(op, Relation::Viewer, When::After);
+            let cut = async {
+                reached.await.unwrap();
+                cut_lock_holder(&c.pool, file.id).await;
+                if other_succeeds {
+                    change(&c, &owner, file.id, grant).await.unwrap();
+                }
+                let _ = release.send(Release::Go);
+            };
+            let (r, ()) = tokio::join!(change(&c, &owner, file.id, grant), cut);
+            assert!(matches!(r, Err(StorageError::Db(_))), "{what}: {r:?}");
+
+            // ほかが成功していればその結果（grant）、いなければ変える前（!grant）。
+            let shared = if other_succeeds { grant } else { !grant };
+            let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
+            assert_eq!(
+                has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
+                shared,
+                "{what}: {tuples:?}"
+            );
+            assert_eq!(
+                mirror_of(&c.pool, &owner, file.id).await.len(),
+                usize::from(shared),
+                "{what}: 写しもそろう"
+            );
+        }
+    }
+}
+
+/// 補償でタプルを戻している最中に接続が切れ、その間に別の解除が成功したら、戻した権限を外し直す。
+#[tokio::test]
+async fn connection_lost_during_undo_does_not_revive_access() {
     let Some(c) = setup().await else { return };
     let owner = new_member(&c, &new_org()).await;
     let file = c
         .service
-        .write_file_internal(&owner, None, "切断.txt", b"lost", "text/plain", None)
+        .write_file_internal(&owner, None, "復活.txt", b"revive", "text/plain", None)
         .await
         .unwrap();
-    let target = ShareTarget::User { id: "peer".into() };
-    let obj = owner.ns().file(&file.id.to_string());
-    let key = format!("node_share:{}", file.id);
+    change(&c, &owner, file.id, true).await.unwrap();
 
-    for grant in [true, false] {
-        if !grant {
-            c.service
-                .share_node(&owner, file.id, &target, ShareRole::Viewer, None)
-                .await
-                .unwrap();
-        }
-        let op = if grant { Op::Write } else { Op::Delete };
-        let (reached, release) = c.gated.arm(op, Relation::Viewer, When::After);
-        let call = async {
-            if grant {
-                c.service
-                    .share_node(&owner, file.id, &target, ShareRole::Viewer, None)
-                    .await
-            } else {
-                c.service
-                    .unshare_node(&owner, file.id, &target, ShareRole::Viewer, None)
-                    .await
-            }
-        };
-        let cut = async {
-            reached.await.unwrap();
-            let pid = lock_pid(&c.pool, &key, 0, true)
-                .await
-                .expect("ロックの接続");
-            let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
-                .bind(pid)
-                .fetch_one(&c.pool)
-                .await
-                .unwrap();
-            let _ = release.send(Release::Go);
-        };
-        let (r, ()) = tokio::join!(call, cut);
-        assert!(
-            matches!(r, Err(StorageError::Db(_))),
-            "grant={grant}: {r:?}"
-        );
-        let tuples = tuples_of(&c.fga, &obj).await;
-        assert!(
-            !has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
-            "grant={grant}: {tuples:?}"
-        );
-    }
-    // やり直すと、残っていた写しも消えてそろう。
-    c.service
-        .unshare_node(&owner, file.id, &target, ShareRole::Viewer, None)
-        .await
-        .unwrap();
+    let cleanup = refuse_writes(&c.pool, "audit_log", "INSERT", "object_id", file.id).await;
+    let (reached, release) = c.gated.arm(Op::Write, Relation::Viewer, When::Before);
+    let next = async {
+        reached.await.unwrap();
+        sqlx::raw_sql(&cleanup.disarm)
+            .execute(&c.pool)
+            .await
+            .unwrap();
+        cut_lock_holder(&c.pool, file.id).await;
+        change(&c, &owner, file.id, false).await.unwrap();
+        let _ = release.send(Release::Go);
+    };
+    let (failed, ()) = tokio::join!(change(&c, &owner, file.id, false), next);
+    sqlx::raw_sql(&cleanup.drop).execute(&c.pool).await.unwrap();
+    assert!(matches!(failed, Err(StorageError::Db(_))), "{failed:?}");
+
+    let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
+    assert!(
+        !has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
+        "成功した解除の後に権限が復活しない: {tuples:?}"
+    );
     assert!(mirror_of(&c.pool, &owner, file.id).await.is_empty());
 }
 
