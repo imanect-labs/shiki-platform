@@ -428,15 +428,15 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 
 ---
 
-## 9. チャットの承認の台帳の入れ替え（migration 0181）
+## 9. チャットの承認の台帳の入れ替え（migration 0182）
 
-0181 は新しい台帳 `run_approval_decision` を作るだけで、以前の台帳 `run_approval` は変えない（書き換え・索引の
+0182 は新しい台帳 `run_approval_decision` を作るだけで、以前の台帳 `run_approval` は変えない（書き換え・索引の
 作り直しは無い）。`generation_run` には外部キーを足す一瞬だけロックを取り、5 秒待っても取れなければ失敗して、次の起動で
 やり直す。
 
 ### 入れ替え
 
-1. 新しい版を起動する（起動時に 0181 が入る）。旧版の API とワーカーは以前の台帳を使い続けるので、順に入れ替えてよい。
+1. 新しい版を起動する（起動時に 0182 が入る）。旧版の API とワーカーは以前の台帳を使い続けるので、順に入れ替えてよい。
 2. 旧版をすべて止める。旧版のワーカーが承認待ちにしていた run は、リースが切れると新しい版が引き継ぎ、承認を求め直す。
 
 入れ替えの間は、画面・API・ワーカーの版がそろわない組み合わせで承認の送信がエラーになるか、送っても進まないことがある
@@ -445,24 +445,24 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 
 ### 旧版への切り戻し
 
-旧版は、自分の知らない migration が適用済みだと起動しない（sqlx の検査）。0181 の適用の記録だけを退避してから
+旧版は、自分の知らない migration が適用済みだと起動しない（sqlx の検査）。0182 の適用の記録だけを退避してから
 旧版を起動する。**`run_approval_decision` は消さない**（承認の記録は監査に使う）。
 
 ```sql
 -- 新しい版をすべて止めてから
 BEGIN;
-CREATE TABLE sqlx_migrations_hold_0181 AS SELECT * FROM _sqlx_migrations WHERE version = 181;
-DELETE FROM _sqlx_migrations WHERE version = 181;
+CREATE TABLE sqlx_migrations_hold_0182 AS SELECT * FROM _sqlx_migrations WHERE version = 182;
+DELETE FROM _sqlx_migrations WHERE version = 182;
 COMMIT;
 ```
 
-もう一度新しい版を入れる前に、記録を戻す（戻さないと、表が既にあるので 0181 が失敗する）。
+もう一度新しい版を入れる前に、記録を戻す（戻さないと、表が既にあるので 0182 が失敗する）。
 
 ```sql
 BEGIN;
-INSERT INTO _sqlx_migrations SELECT * FROM sqlx_migrations_hold_0181;
-DROP TABLE sqlx_migrations_hold_0181;
+INSERT INTO _sqlx_migrations SELECT * FROM sqlx_migrations_hold_0182;
+DROP TABLE sqlx_migrations_hold_0182;
 COMMIT;
 ```
 
-0181 より後の migration も適用済みなら、それらの切り戻しの可否を先に確かめる。
+0182 より後の migration も適用済みなら、それらの切り戻しの可否を先に確かめる。

@@ -29,7 +29,8 @@ import {
   type SlideTheme,
 } from "../../src/lib/slides/design";
 import { colsChartFit, hbarFit, slideFit, statFit, tableCenter, tableNarrow } from "../../src/lib/slides/fit";
-import { IMAGE_SLOT_CLASS, INSERT_BLOCKS } from "../../src/lib/slides/layouts";
+import { IMAGE_SLOT_CLASS, INSERT_BLOCKS, layoutOf } from "../../src/lib/slides/layouts";
+import { MAX_SLIDE_HTML_CHARS } from "../../src/lib/slides/limits";
 import {
   type ChartData,
   type ChartRow,
@@ -318,6 +319,50 @@ function boot() {
     editor.UndoManager.clear();
     historyEpoch += 1;
   };
+
+  // 一覧で選んだレイアウト。組み直しは図表・表を持ち越すので、HTML からは 白紙と見出しと箇条書き などを
+  // 見分けられない。取り消し履歴の項目に結び付けて覚え、取り消し・やり直しで選択も一緒に戻す・進める
+  // （HTML で見分けると、同じ HTML に戻ったときに取り違える）。`detected` は組み直した HTML の推定。
+  type ChosenLayout = { layout: string; detected: string | null };
+  const chosenAt = new WeakMap<object, ChosenLayout>();
+  /// 履歴の始まりで効いている選択（スライドを開き直したときに、前の選択を引き継ぐ）。
+  let chosenAtStart: ChosenLayout | null = null;
+  const chosenBySlide = new Map<string, ChosenLayout>();
+  /// 処理を終えた最後の組み直しの番号。
+  let relayoutReq = 0;
+  type HistoryStack = {
+    models: object[];
+    on: (event: "remove", fn: (item: object, stack: HistoryStack, opts: { index?: number }) => void) => void;
+  };
+  const historyStack = () => editor.UndoManager.getStack() as unknown as HistoryStack;
+  const historyItems = () => historyStack().models;
+  // 履歴が上限に達すると、先頭の項目から捨てられる。そこにあった選択は、残った履歴の始まりへ引き継ぐ。
+  // （取り消した先を捨てるときは末尾から外れる。最後の 1 件を外すときも index は 0 なので、残りの有無で見分ける。）
+  historyStack().on("remove", (item, stack, opts) => {
+    const chosen = chosenAt.get(item);
+    if (chosen && opts.index === 0 && stack.models.length > 0) chosenAtStart = chosen;
+  });
+  /// いまの本文のレイアウトの推定（undefined は求め直しが要る）。本文の書き出しは重いので、状態を知らせる
+  /// たびには求めない。部品の増減・取り消しの後と、保存で本文を書き出したときに更新する。
+  let detectedNow: string | null | undefined;
+  editor.on("component:add component:remove undo redo", () => {
+    detectedNow = undefined;
+  });
+  const findChosen = (): ChosenLayout | null => {
+    const items = historyItems();
+    for (let i = editor.UndoManager.getPointer(); i >= 0; i -= 1) {
+      const chosen = items[i] && chosenAt.get(items[i]);
+      if (chosen) return chosen;
+    }
+    return chosenAtStart;
+  };
+  /// いま効いている選択。その後の編集で推定が変わっていたら null。
+  const currentChosen = (): ChosenLayout | null => {
+    const chosen = findChosen();
+    if (!chosen) return null;
+    if (detectedNow === undefined) detectedNow = layoutOf(currentHtml());
+    return detectedNow === chosen.detected ? chosen : null;
+  };
   // ⌘Z・⇧⌘Z は親に決めさせる（スライドの追加・削除・並べ替えなどデッキの操作は親の履歴にあり、
   // どちらを先に戻すかは親が 2 つの履歴を並べて決める）。GrapesJS の既定の割り当ては外す。
   editor.Keymaps.remove("core:undo");
@@ -522,6 +567,30 @@ function boot() {
     pushState();
   };
 
+  /// 送った slide:changed の番号と、スライドごとの最後の保存（親が受け取ったと分かるまで持つ）。
+  let changeSeq = 0;
+  const unseenSaves = new Map<string, { seq: number; html: string }>();
+  const sendChanged = (id: string, html: string) => {
+    changeSeq += 1;
+    // 大きすぎる保存は親が受け取らない。覚えると、後から届くほかの人の本文より優先し続けてしまう。
+    if (html.length <= MAX_SLIDE_HTML_CHARS) unseenSaves.set(id, { seq: changeSeq, html });
+    else unseenSaves.delete(id);
+    send({ type: "slide:changed", id, html, seq: changeSeq });
+    const detected = layoutOf(html);
+    if (detected !== detectedNow) {
+      detectedNow = detected;
+      pushState();
+    }
+  };
+  /// 親から届いた本文と、行き違いになった自分の保存のうち、新しい方。親は届いた保存で本文を置き換えるが、
+  /// 砂箱へは送り返さないので、古い本文で開くと次の編集が保存を巻き戻す。
+  const latestHtml = (id: string, html: string, seen: unknown): string => {
+    // 親が受け取り終えた控えは、どのスライドの分も手放す（番号を添えない版の親なら、控えは使わない）。
+    const upTo = Number.isSafeInteger(seen) ? (seen as number) : Infinity;
+    for (const [key, save] of unseenSaves) if (save.seq <= upTo) unseenSaves.delete(key);
+    return unseenSaves.get(id)?.html ?? html;
+  };
+
   const scheduleChange = () => {
     if (applyingRemote || !currentId || composing) return;
     if (pending !== null) window.clearTimeout(pending);
@@ -531,7 +600,7 @@ function boot() {
       if (!currentId || composing) return;
       const html = currentHtml();
       applyFit(html);
-      send({ type: "slide:changed", id: currentId, html });
+      sendChanged(currentId, html);
     }, CHANGE_DEBOUNCE_MS);
   };
 
@@ -568,6 +637,7 @@ function boot() {
       canUndo: um.hasUndo(),
       canRedo: um.hasRedo(),
       history: { epoch: historyEpoch, pointer: um.getPointer() },
+      relayout: { slide: currentId, layout: currentChosen()?.layout ?? null, req: relayoutReq },
       editable,
       overflow: measureOverflow(),
     };
@@ -632,7 +702,15 @@ function boot() {
 
   // コンポーネント/スタイルの全変更を 1 本のフックで拾う（rte:disable = テキスト編集の確定）。
   // 元に戻す/やり直しは component:update を出さない変更（図の値のクラス）も戻すので、ここで確定する。
-  editor.on("component:add component:remove component:update style:change rte:disable undo redo", () => {
+  editor.on("component:add component:remove style:change rte:disable undo redo", () => {
+    scheduleChange();
+    pushState();
+  });
+  editor.on("component:update", (cmp?: Component) => {
+    // 要素を選ぶだけでも、親の部品の `open`（GrapesJS のレイヤーの開閉・本文には出ない）が変わって届く。
+    // それだけの更新では保存しない（選ぶたびに本文全体を書き出して送っていた）。
+    const changed = Object.keys(cmp?.changed ?? {});
+    if (changed.length === 1 && changed[0] === "open") return;
     scheduleChange();
     pushState();
   });
@@ -885,7 +963,7 @@ function boot() {
     }
     if (dirty || !keepSelection) await new Promise((r) => window.setTimeout(r, 30));
     dirty = takePending() || dirty;
-    if (currentId && dirty) send({ type: "slide:changed", id: currentId, html: currentHtml() });
+    if (currentId && dirty) sendChanged(currentId, currentHtml());
   };
 
   // ── 親ツールバーからのコマンド ─────────────────────────────────────────
@@ -947,6 +1025,11 @@ function boot() {
       comps.add(html);
     }
     protectStructure();
+    detectedNow = layoutOf(currentHtml());
+    const chosen = { layout: layoutId, detected: detectedNow };
+    const item = historyItems()[editor.UndoManager.getPointer()];
+    if (item) chosenAt.set(item, chosen);
+    else chosenAtStart = chosen;
   };
 
   /// 選択中のグラフを、データシートの行どおりに組み直す。部品を 1 つずつ書き換えると取り消しが
@@ -1132,6 +1215,11 @@ function boot() {
         const keepPath = selectedBefore ? pathOf(selectedBefore) : null;
         // 別スライドへの切替なら、直前のスライドの未確定編集を先に確定・送信する。
         if (currentId && currentId !== msg.id) await flushCurrent();
+        if (currentId) {
+          const chosen = currentChosen();
+          if (chosen) chosenBySlide.set(currentId, chosen);
+          else chosenBySlide.delete(currentId);
+        }
         applyingRemote = true;
         try {
           if (pending !== null) {
@@ -1142,11 +1230,13 @@ function boot() {
           editable = msg.editable;
           bgOverride = safeBackground(msg.bg ? { color: msg.bg } : null);
           applyCanvasCss();
-          editor.setComponents(sanitizeForCanvas(msg.html));
+          editor.setComponents(sanitizeForCanvas(latestHtml(msg.id, msg.html, msg.seen)));
+          detectedNow = undefined;
           protectStructure();
           images.apply();
           // スライド切替・リモート反映で元に戻す履歴を跨がせない（別スライドの操作を戻さない）。
           clearHistory();
+          chosenAtStart = chosenBySlide.get(msg.id) ?? null;
           // 選択を引き継ぐ。id を持たない要素（ほとんどの部品）は、同じ位置に同じ種類の要素が
           // あればそれを選び直す（共同編集の反映で、開いているグラフの表などが選択を見失わない）。
           const again =
@@ -1258,8 +1348,18 @@ function boot() {
         break;
       }
       case "relayout":
-        await commitRte();
-        relayoutSlide(msg.layout);
+        try {
+          await commitRte();
+          // 元に戻すは、同じ呼び出しの間に積まれた変更を 1 手順にまとめる（番号は setTimeout(…, 1) で進む・
+          // table.ts の separateUndo）。続けて届いた前後の操作と別々に戻せるよう、組み直しの前と後で、番号が
+          // 進むのを待つ。
+          const nextUndoStep = () => new Promise((r) => window.setTimeout(r, 1));
+          await nextUndoStep();
+          relayoutSlide(msg.layout);
+          await nextUndoStep();
+        } finally {
+          if (Number.isSafeInteger(msg.req)) relayoutReq = msg.req;
+        }
         // 枠（ページ番号・フッター）の出し方はレイアウトで変わる（表紙・章扉では出さない）。
         applyChrome();
         scheduleChange();
@@ -1320,8 +1420,12 @@ function boot() {
         break;
       }
       case "flush":
-        await flushCurrent(msg.keepSelection === true);
-        send({ type: "flushed" });
+        // 親は flush と応えを順に突き合わせるので、失敗しても必ず応える。
+        try {
+          await flushCurrent(msg.keepSelection === true);
+        } finally {
+          send({ type: "flushed" });
+        }
         break;
       case "export:run": {
         // pptx エクスポート（Task 11.4）。計測・変換は砂箱内で完結し、bytes だけ親へ返す。
