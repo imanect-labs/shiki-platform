@@ -100,8 +100,9 @@ pub(crate) fn link_dir(target: &Path, link: &Path) {
 pub(crate) fn junction(target: &Path, link: &Path) {
     let out = std::process::Command::new("cmd")
         .args(["/c", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
+        // `/` が混ざると、mklink がオプションと取り違える。
+        .arg(link.components().collect::<PathBuf>())
+        .arg(target.components().collect::<PathBuf>())
         .output()
         .expect("mklink");
     assert!(out.status.success(), "ジャンクションを作れない: {out:?}");

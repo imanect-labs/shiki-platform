@@ -11,7 +11,7 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, Prefix};
 use std::time::{Duration, SystemTime};
 
-use windows_sys::Wdk::Storage::FileSystem::{FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE};
+use windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_CLOUD_FILE_IN_USE, ERROR_DELETE_PENDING, ERROR_DIRECTORY,
     ERROR_FILE_NOT_FOUND, ERROR_FILE_OFFLINE, ERROR_HANDLE_EOF, ERROR_INVALID_NAME,
@@ -58,16 +58,13 @@ pub(crate) fn probe(dir: &File, name: &str) -> Result<Facts> {
 }
 
 pub(crate) fn open_dir(dir: &File, name: &str) -> Result<File> {
-    open_at(dir, name, 0, FILE_DIRECTORY_FILE)
+    // フォルダかどうかは、呼ぶ側が開いたハンドルで確かめる。FILE_DIRECTORY_FILE は FILE_OPEN_NO_RECALL と
+    // 一緒に指定できない（ERROR_INVALID_PARAMETER になる）。ダウンロードを始めない方を優先する。
+    open_at(dir, name, 0, 0)
 }
 
 pub(crate) fn open_list(dir: &File, name: Option<&str>) -> Result<File> {
-    open_at(
-        dir,
-        name.unwrap_or(""),
-        FILE_LIST_DIRECTORY,
-        FILE_DIRECTORY_FILE,
-    )
+    open_at(dir, name.unwrap_or(""), FILE_LIST_DIRECTORY, 0)
 }
 
 pub(crate) fn open_file(dir: &File, name: &str) -> Result<File> {

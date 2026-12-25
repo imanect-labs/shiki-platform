@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-26]
+        os: [windows-2025]
     defaults:
       run:
         # Windows でも bash（pipefail つき）にそろえる。
