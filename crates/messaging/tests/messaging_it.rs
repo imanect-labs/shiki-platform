@@ -90,16 +90,20 @@ impl AgentRuntime for FakeRuntime {
         })
     }
 
-    async fn start_chat(
-        &self,
-        _ctx: &AuthContext,
-        _title: &str,
-        req: &AgentRequest,
-    ) -> Result<Uuid, Error> {
-        self.seen.lock().unwrap().push(req.clone());
+    async fn create_chat(&self, _ctx: &AuthContext, _title: &str) -> Result<Uuid, Error> {
         let id = Uuid::new_v4();
         self.chats.lock().unwrap().push(id);
         Ok(id)
+    }
+
+    async fn post_to_chat(
+        &self,
+        _ctx: &AuthContext,
+        _thread: Uuid,
+        req: &AgentRequest,
+    ) -> Result<(), Error> {
+        self.seen.lock().unwrap().push(req.clone());
+        Ok(())
     }
 
     async fn chat_status(
@@ -1109,6 +1113,40 @@ async fn agent_creates_chat_and_notifies_owner_by_dm() {
     .execute(&env.db)
     .await
     .unwrap();
+    // 起動した発言が保存期間で消えても、見張りの行は残る（本文・題名だけ消して閉じる・D11）。
+    env.fga
+        .write_tuple(
+            &alice.subject(),
+            Relation::Admin,
+            &alice.ns().organization(alice.org()),
+        )
+        .await
+        .unwrap();
+    let mut s = env.svc.settings(&alice).await.unwrap();
+    s.retention_days = Some(s.audit_retention_days);
+    let s = env.svc.update_settings(&alice, s, None).await.unwrap();
+    sqlx::query(
+        "UPDATE channel_message SET created_at = now() - make_interval(days => $3) \
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(&env.tenant)
+    .bind(trigger.id)
+    .bind(s.retention_days.unwrap() + 1)
+    .execute(&env.db)
+    .await
+    .unwrap();
+    let swept = messaging::retention::sweep_org(&env.db, alice.tenant(), alice.org())
+        .await
+        .unwrap();
+    assert!(swept >= 1);
+    assert!(
+        env.svc
+            .agent_replies(&alice, ch.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "期限切れの発言への回答は表示から外れる"
+    );
     seed_waiting_run(&env, &alice, thread).await;
     // 人の承認が要る操作は、本人とエージェントの DM に通知が届く（見張りを 1 周回す）。
     assert_eq!(env.svc.watch_approvals_once(&runtime).await.unwrap(), 1);
@@ -1801,13 +1839,17 @@ impl AgentRuntime for UiRuntime {
         })
     }
 
-    async fn start_chat(
+    async fn create_chat(&self, _ctx: &AuthContext, _title: &str) -> Result<Uuid, Error> {
+        Err(Error::Unavailable("使わない"))
+    }
+
+    async fn post_to_chat(
         &self,
         _ctx: &AuthContext,
-        _title: &str,
+        _thread: Uuid,
         _req: &AgentRequest,
-    ) -> Result<Uuid, Error> {
-        Err(Error::Unavailable("使わない"))
+    ) -> Result<(), Error> {
+        Ok(())
     }
 
     async fn chat_status(
@@ -2114,13 +2156,17 @@ impl AgentRuntime for ArchivesWhileAnswering {
         })
     }
 
-    async fn start_chat(
+    async fn create_chat(&self, _ctx: &AuthContext, _title: &str) -> Result<Uuid, Error> {
+        Err(Error::Unavailable("使わない"))
+    }
+
+    async fn post_to_chat(
         &self,
         _ctx: &AuthContext,
-        _title: &str,
+        _thread: Uuid,
         _req: &AgentRequest,
-    ) -> Result<Uuid, Error> {
-        Err(Error::Unavailable("使わない"))
+    ) -> Result<(), Error> {
+        Ok(())
     }
 
     async fn chat_status(
@@ -2895,13 +2941,17 @@ impl AgentRuntime for EditsWhileAnswering {
         })
     }
 
-    async fn start_chat(
+    async fn create_chat(&self, _ctx: &AuthContext, _title: &str) -> Result<Uuid, Error> {
+        Err(Error::Unavailable("使わない"))
+    }
+
+    async fn post_to_chat(
         &self,
         _ctx: &AuthContext,
-        _title: &str,
+        _thread: Uuid,
         _req: &AgentRequest,
-    ) -> Result<Uuid, Error> {
-        Err(Error::Unavailable("使わない"))
+    ) -> Result<(), Error> {
+        Ok(())
     }
 
     async fn chat_status(
@@ -2965,4 +3015,41 @@ async fn agent_discards_answers_when_the_context_changes_meanwhile() {
         .await
         .unwrap()
         .is_empty());
+}
+
+/// 同じチャンネルの名前・トピックを同時に変えても、デッドロックで落ちない（最初から更新用の行ロックを取る・D16）。
+#[tokio::test]
+async fn concurrent_channel_updates_do_not_deadlock() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let ch = env
+        .svc
+        .create_channel(&alice, create("同時更新", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    for i in 0..5 {
+        let a = env.svc.update_channel(
+            &alice,
+            ch.id,
+            messaging::UpdateChannel {
+                name: Some(format!("名前{i}")),
+                topic: None,
+            },
+            None,
+        );
+        let b = env.svc.update_channel(
+            &alice,
+            ch.id,
+            messaging::UpdateChannel {
+                name: None,
+                topic: Some(format!("トピック{i}")),
+            },
+            None,
+        );
+        let (a, b) = tokio::join!(a, b);
+        a.unwrap();
+        b.unwrap();
+    }
+    let c = env.svc.channel_view(&alice, ch.id).await.unwrap();
+    assert_eq!(c.name, "名前4");
 }
