@@ -39,6 +39,8 @@ pub(crate) struct ToolPhase<'a> {
     pub(crate) trace_id: Option<&'a str>,
     pub(crate) opts: &'a AgentOptions,
     pub(crate) approver: Option<&'a dyn Approver>,
+    /// このステップで許す読み戻し（`opts.archive` がある run のみ効く・[`crate::archive`]）。
+    pub(crate) recall: crate::agent_archive::RecallAllowance,
 }
 
 /// ツール実行フェーズの結果。
@@ -56,6 +58,8 @@ pub(crate) enum ToolPhaseOutcome {
         /// ツールの内側で起きた LLM 消費の合計（`subagent`・#391）。
         /// 呼び出し側が親の `Spent` へ `add_external` で積む（子の消費で親の予算が止まる）。
         external: crate::tool::ToolUsage,
+        /// 実際に実行した読み戻し（`recall_*`）の数。枠を超えて実行しなかった呼び出しは数えない。
+        recalled: usize,
     },
 }
 
@@ -158,6 +162,7 @@ pub(crate) async fn run_tool_calls(
         blocks,
         looping,
         external,
+        recalled: seq.recalled,
     })
 }
 
@@ -234,6 +239,8 @@ fn politeness_key(call: &PendingCall) -> Option<String> {
 struct SequentialRun {
     results: Vec<Processed>,
     cancelled: bool,
+    /// 実際に実行した読み戻しの数。
+    recalled: usize,
 }
 
 /// 並列対象**以外**を呼び出し順に処理する（承認ゲート・plan メタツール・破壊系）。
@@ -245,8 +252,41 @@ async fn run_sequential(
     sink: &mut dyn EventSink,
 ) -> Result<SequentialRun, AgentError> {
     let mut results = Vec::new();
+    let mut recalled = 0usize;
     for (i, call) in calls.iter().enumerate() {
         if parallel.contains(&i) {
+            continue;
+        }
+        // 読み戻し（保存済みの記録を読む・[`crate::archive`]）: 副作用は無く、承認ゲートの対象外。
+        // 回数と 1 回の量はステップの枠で絞る。
+        if let Some(archive) = phase
+            .opts
+            .archive
+            .as_deref()
+            .filter(|_| crate::agent_archive::is_recall(&call.name))
+        {
+            let outcome = if recalled < phase.recall.left {
+                recalled += 1;
+                crate::archive::handle_recall(
+                    archive,
+                    phase.ctx,
+                    &call.name,
+                    &call.input,
+                    phase.recall.max_tokens,
+                )
+                .await
+            } else {
+                // このステップの枠が 1 ステップの上限より小さいなら、run 全体の上限で尽きた。
+                ToolOutcome::error(crate::agent_archive::recall_limit_message(
+                    phase.recall.left < crate::archive::RECALL_PER_STEP,
+                ))
+            };
+            results.push(Processed {
+                index: i,
+                outcome,
+                disposition: Disposition::Executed,
+                references: Vec::new(),
+            });
             continue;
         }
         if phase.opts.profile.is_autonomous() && call.name == PLAN_TOOL {
@@ -284,6 +324,7 @@ async fn run_sequential(
                     return Ok(SequentialRun {
                         results,
                         cancelled: true,
+                        recalled,
                     })
                 }
                 Authz::Reject(msg) => (ToolOutcome::error(msg), Disposition::Rejected),
@@ -302,6 +343,7 @@ async fn run_sequential(
     Ok(SequentialRun {
         results,
         cancelled: false,
+        recalled,
     })
 }
 

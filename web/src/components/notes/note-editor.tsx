@@ -30,6 +30,7 @@ import { LivePreview } from "./live-preview";
 import { MarkdownClipboard } from "./markdown-clipboard";
 import { createSlashCommand, type SlashItem } from "./slash-command";
 import {
+  NOTE_BODY_A11Y_ATTRIBUTES,
   NOTE_PROSE_CLASS,
   NoteBubbleMenu,
   NoteToolbar,
@@ -123,6 +124,9 @@ export function NoteEditor({
     [provider],
   );
 
+  // 閲覧専用かどうかを本文の aria-readonly に写す。attributes は ProseMirror が状態の更新
+  // （setEditable を含む）のたびに呼び直すので、最新の editable を ref で読む。
+  const editableRef = React.useRef(editable);
   const editor = useEditor(
     {
       extensions,
@@ -130,16 +134,19 @@ export function NoteEditor({
       // SSR ハイドレーション不整合を避ける（Yjs 内容はクライアントでのみ確定する）。
       immediatelyRender: false,
       editorProps: {
-        attributes: {
+        attributes: () => ({
           class: NOTE_PROSE_CLASS,
           "data-testid": "note-editor",
-        },
+          ...NOTE_BODY_A11Y_ATTRIBUTES,
+          "aria-readonly": editableRef.current ? "false" : "true",
+        }),
       },
     },
     [extensions],
   );
 
   React.useEffect(() => {
+    editableRef.current = editable;
     editor?.setEditable(editable);
   }, [editor, editable]);
 

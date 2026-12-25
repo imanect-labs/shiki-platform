@@ -25,7 +25,7 @@ pub struct SearchRequest {
     pub top_k: Option<u32>,
     /// 検索モード（既定 hybrid）。
     pub mode: Option<SearchMode>,
-    /// デバッグ情報（各段の件数・所要時間）を含めるか。
+    /// デバッグ情報（各段の件数・所要時間）を含めるか。組織の管理者のときだけ効く（ほかの人は無視される・D-80）。
     #[serde(default)]
     pub debug: bool,
 }
@@ -166,6 +166,63 @@ pub struct DocBlocksPage {
     pub next_from: Option<i32>,
 }
 
+/// 版のチャンク列の 1 チャンク（解析の結果の確認用・#44）。
+#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
+pub struct DocChunk {
+    /// 版の中の出現順（parent / leaf / table を通しで数える）。
+    pub ordinal: i32,
+    pub id: uuid::Uuid,
+    /// small-to-big の親チャンク（parent 自身と表は null のことがある）。
+    pub parent_id: Option<uuid::Uuid>,
+    #[sqlx(try_from = "String")]
+    pub kind: crate::types::ChunkKind,
+    pub page: Option<i32>,
+    /// 見出しの階層（上位から順・先頭 16 段まで、1 段 200 文字まで）。
+    pub heading_path: Vec<String>,
+    /// 本文（`content_offset` 文字目から、1 チャンクの上限 20,000 文字まで）。
+    pub content: String,
+    /// 本文の文字数（切り詰める前の全体・Unicode のスカラー値で数える）。
+    pub char_count: i32,
+    /// `content` が本文の何文字目から始まるか（窓の先頭のチャンクに `content_offset` を渡したときだけ 0 以外）。
+    pub content_offset: i32,
+    /// 本文の続きが残っているか。続きは `from` = このチャンクの ordinal、
+    /// `content_offset` = `content_offset` + `content` の文字数で読む。
+    pub content_truncated: bool,
+}
+
+/// 版の解析品質（数値と信号・本文は含まない）。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DocChunksQuality {
+    /// 保存された数値。形が読めない古い行は null。
+    pub metrics: Option<crate::quality::VersionQuality>,
+    /// 閾値を超えた信号。
+    pub signals: Vec<crate::quality::QualitySignal>,
+}
+
+/// `GET /files/{id}/versions/{version}/chunks` のレスポンス（ordinal 順の窓）。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DocChunksPage {
+    /// チャンクの窓。検索の索引は最新の版だけを持つので、古い版は空になる。
+    pub chunks: Vec<DocChunk>,
+    /// 窓の後ろに続きがあれば、次に `from` へ渡す ordinal。
+    pub next_from: Option<i32>,
+    /// 版の解析品質。品質を記録する前に取り込んだ版・未解析の版は null。
+    pub quality: Option<DocChunksQuality>,
+    /// 形式・大きさで取り込みの対象外なら、その理由（対象なら null）。
+    /// チャンクが空のとき「まだ解析していない」と「解析しない」を見分けるのに使う。
+    pub skipped: Option<IngestSkip>,
+}
+
+/// 取り込みの対象外になる理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IngestSkip {
+    /// 解析できない形式（画像・動画・圧縮ファイルなど）。
+    UnsupportedType,
+    /// 解析の上限より大きい。
+    TooLarge,
+}
+
 /// 各検索段の所要時間（ms）。
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 pub struct StageTimings {
@@ -180,7 +237,7 @@ pub struct StageTimings {
 /// デバッグ情報: どの段で何件に絞られたか（Task 2.10 受入条件「権限で絞られた件数」）。
 ///
 /// 注: `authz_denied_files` は「読めない一致文書の存在」を示すオラクルになり得るため、
-/// デバッグ表示は社内基盤前提。公開 API 化時は管理者ロール限定にする（docs/design.md §4.3）。
+/// `POST /search` は組織の管理者にだけ返す（ほかの人の `debug` は無視する・D-80・docs/design.md §4.3）。
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 pub struct SearchDebug {
     /// `tags`（authz_tags pre-filter）か `tenant_only`（可読集合の上限超過で縮退）か。
@@ -198,10 +255,16 @@ pub struct SearchDebug {
     /// post-filter は通ったが hydrate で落ちた chunk 数（他 org＝PIT-45 / 索引より先に削除済み）。
     /// バックフィルが埋め直すので結果は欠けないが、恒常的に大きいなら索引が実体とずれている合図。
     pub hydrate_dropped: u32,
+    /// hydrate は通ったが、絞り込みスコープの再検証（検索時点の木）で範囲外として落ちた chunk 数。
+    pub scope_dropped: u32,
     /// reranker に渡した候補数。
     pub reranked: u32,
     /// reranker の生スコアが設定の下限（`min_rerank_score`）未満で落としたヒット数（#100）。
     pub below_min_score: u32,
+    /// dense を使うモードなのにクエリ埋め込みが得られず、keyword だけで検索した。
+    pub embedding_degraded: bool,
+    /// スコープの絞り込みの交差が空で、検索せずに 0 件を返した。
+    pub scope_empty: bool,
     pub stage_ms: StageTimings,
 }
 
@@ -209,7 +272,7 @@ pub struct SearchDebug {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct SearchResponse {
     pub results: Vec<SearchResult>,
-    /// `debug: true` のリクエスト時のみ。
+    /// `debug: true` のリクエストで、検索した人が組織の管理者のときのみ（D-80）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debug: Option<SearchDebug>,
 }

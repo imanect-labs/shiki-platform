@@ -1,0 +1,9 @@
+{
+  "documents": [
+    {"name": "price_list.pdf", "src": "price_list.md", "format": "table_pdf", "kind": "table_pdf"},
+    {"name": "inspection_report.pdf", "src": "inspection_report.txt", "format": "scanned_pdf", "kind": "scanned_pdf"},
+    {"name": "work_rules.docx", "src": "work_rules.md", "format": "docx", "kind": "regulation"},
+    {"name": "travel_expense_rules.pdf", "src": "travel_expense_rules.md", "format": "text_pdf", "kind": "regulation"},
+    {"name": "controller_manual.md", "src": "controller_manual.md", "format": "markdown", "kind": "jargon"}
+  ]
+}

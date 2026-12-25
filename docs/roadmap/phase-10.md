@@ -113,6 +113,7 @@
 | 10.13 | AI 編集（チャット→IR 生成/変更・検証済みスペック・dnd に引き継ぎ） | ai | 10.12, 6.3 | B |
 | 10.14 | 実行履歴 UI＋Observability（run/step・OTel span・Langfuse 突合） | obs | 10.2, 3.8 | B（OTel/監査計装自体は Stage A 各タスクに含む） |
 | 10.15 | first-party skill 初期セット（Slack 通知等・http.request ラップ） | app | 10.10, 10.11 | B |
+| 10.16 | Webhook の受信のトリガ（`webhook.received`・hooks リスナ・署名・冪等・分散レート制限・#1474） | gateway | 10.3, 10.4, 10.9, 10.12, 13.6 の IP の契約 | 後追い（GAP-21） |
 
 ※ 10.6a の `agent.invoke` は Phase 4 完成済みの wasm ティアで実行する。5.1（自律エージェント）が未完の間は
 チャット相当の制約ツールセットで先行し、5.1 合流時にフルツール構成を解禁する。
@@ -219,6 +220,9 @@
   ノード設定スキーマは codegen で TS 型へ（右パネル UI の契約）。
 - **受け入れ条件**:
   - [x] agent.invoke がノード設定どおりに制限されたサンドボックスで実行される
+    （注: 当時の実装は依頼を Python としてサンドボックスで実行するもので、エージェントではなかった。agent-core の
+    ツールループにつなぎ、ノード設定（使ってよい道具・宛先・上限）どおりに制限されることは BUG-6 で達成した・
+    [workflow/ir.md §7.4](../workflow/ir.md)）
   - [x] ノード設定で ReBAC 外の権限が付与できないことがテストで担保される
   - [x] 全ノードの呼び出しが監査に run_id 付きで残る
 
@@ -291,6 +295,8 @@
 - **受け入れ条件**:
   - [x] 自然言語からワークフローが生成され、dnd に表示・編集できる
   - [x] AI が実在しないツール/スコープを参照した場合に保存前に拒否される
+  - [x] 新しい会話から既存のワークフローを名前で探し（`list_workflows`）、読み（`read_workflow`）、新しい版として
+        保存できる（本人に見えるものだけ・版の競合と権限の無さは保存しない・GAP-31）
 
 ### Task 10.14: 実行履歴 UI＋Observability
 - **area**: obs / **path**: `web/`, `crates/workflow-engine`
@@ -312,3 +318,17 @@
   - [x] 対話系の公式 skill も同じ経路で配れる（`sdk/first-party-skills/grilling`・
         設計ツリーを質問カードのラウンドで詰め切る面接プリミティブ・`/grill`・#428。
         上流 [mattpocock/skills](https://github.com/mattpocock/skills) の MIT 派生）
+
+### Task 10.16: Webhook の受信のトリガ（`webhook.received`・GAP-21・#1474）
+- **area**: gateway / **path**: `crates/workflow-engine`, `crates/app-gateway`, `crates/secrets`, `web/`
+- **仕様**: 予約済みの event source `webhook.received` を使えるようにし、外部のシステムからの POST で run を**非同期に**
+  起こす。受け口は app-gateway の hooks リスナ、受付の単一チョークポイントは `WebhookIntake`。推測できない URL と
+  HMAC-SHA256 の署名（時刻つき）の両方を必須にし、冪等・3 段の分散レート制限・監査を受け口に置く。正本は
+  [workflow/engine.md](../workflow/engine.md) §5.7・[workflow/ir.md](../workflow/ir.md) §6.5、落とし穴は PIT-92。
+  **依存**: 10.3（イベントトリガの発火）・10.4（委譲）・10.9（secrets の envelope 暗号）・10.12（エディタ）・
+  13.6 のうちクライアントの IP の信頼境界の契約（先に無ければ本タスクで作り、13.6 が使う）。
+  **後送り**: 結果を応答で返す形（#1475）・途中で呼び出しを待つ形（#1476）・署名形式のプリセット（#1477）。
+- **受け入れ条件**:
+  - [ ] engine.md §5.7.9 の受け入れ条件を結合テスト（実 Postgres・Redis・OpenFGA）で満たす
+  - [ ] エディタで URL の発行・鍵の作り直し・最近の受信を扱え、E2E（`ci/scenarios.toml` に載せる）で、発行した URL へ
+        署名した POST を送ると run ができる

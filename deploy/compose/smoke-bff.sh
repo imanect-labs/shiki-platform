@@ -22,6 +22,18 @@ location_of() { grep -i '^location:' | sed -E 's/^location:[[:space:]]*//I' | tr
 echo "--- /healthz ---"
 curl -fsS "$API/healthz" >/dev/null
 
+echo "--- /version（認証なし・commit と built_at だけを返す） ---"
+VERSION_JSON="$(curl -fsS "$API/version")"
+echo "$VERSION_JSON"
+python3 - "$VERSION_JSON" "${EXPECT_COMMIT:-}" <<'PY'
+import json, sys
+body, expect = json.loads(sys.argv[1]), sys.argv[2]
+assert set(body) == {"commit", "built_at"}, f"余計なキーがある: {sorted(body)}"
+if expect:
+    assert body["commit"] == expect, f"commit が違う: {body['commit']!r} != {expect!r}"
+    assert body["built_at"], "built_at が無い"
+PY
+
 echo "--- 1. GET /auth/login → authorize URL ---"
 AUTHZ="$(curl -sS -c "$CJ" -o /dev/null -D - "$API/auth/login" | location_of)"
 test -n "$AUTHZ" || { echo "authorize URL が取れません"; exit 1; }

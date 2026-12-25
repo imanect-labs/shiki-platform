@@ -1,6 +1,12 @@
 import { expect, test } from "@playwright/test";
 
-import { loginViaKeycloak, uniqueName } from "./helpers";
+import { cleanupQueue, loginViaKeycloak, trackCreatedResources, uniqueName } from "./helpers";
+
+// 画面から作ったもの（ドライブのトップのノート・スライド・文書・CSV・アップロードしたファイルなど）を、テストの後に
+// 片付ける（BUG-126）。
+const cleanup = cleanupQueue();
+test.beforeEach(({ page }) => trackCreatedResources(page, cleanup));
+test.afterEach(() => cleanup.run());
 
 /// スライド（Task 11.1）: 新規作成→閲覧→プレゼン、および XSS negative（PIT-40）。
 
@@ -11,7 +17,8 @@ test("新規作成→スライドが開きプレゼンできる", async ({ page 
   // 新規作成 > スライド → ビューアへ遷移。
   await page.getByRole("button", { name: "新規作成" }).click();
   await page.getByTestId("new-slide").click();
-  await page.waitForURL(/\/slides\//, { timeout: 20_000 });
+  // 移った先は重い編集画面で、手元の next dev は初めての組み立てに 20 秒近くかかる（CI の本番ビルドでは組み立て済み）。
+  await page.waitForURL(/\/slides\//, { timeout: 60_000 });
 
   // 初期スライド（タイトル 1 枚）がフィルムストリップとメインに描画される。
   await expect(page.getByTestId("slide-filmstrip")).toBeVisible({ timeout: 20_000 });
@@ -57,12 +64,22 @@ test("script 入り .slide の直接アップロードがどの経路でも実�
   });
 
   // ドライブへ直接アップロード（エディタ・API 正規化を通らない流入経路）。
+  // 先行 spec の成果物でルートは 50 件（一覧の 1 ページ目）を超えることがあり、名前順で後ろの
+  // xss-… は 1 ページ目に出ない。一覧での表示ではなく、アップロードの確定を待ってから検索で探す。
+  // 別のアップロードの確定で先走らないよう、確定したノードの名前まで照合する。
+  const finalized = page.waitForResponse(
+    async (r) =>
+      /\/files\/[^/]+\/finalize$/.test(new URL(r.url()).pathname) &&
+      r.request().method() === "POST" &&
+      (await r.json().catch(() => null))?.name === fileName,
+    { timeout: 20_000 },
+  );
   await page.locator('input[type="file"][multiple]').setInputFiles({
     name: fileName,
     mimeType: "application/vnd.shiki.slide+json",
     buffer: Buffer.from(malicious),
   });
-  await expect(page.getByText(fileName, { exact: true })).toBeVisible({ timeout: 20_000 });
+  expect((await finalized).ok()).toBe(true);
 
   // 一覧はアップロード直後の再取得で揺れるため、検索で 1 件に絞ってから開く。
   await page.getByPlaceholder("ドライブを検索").fill(fileName);

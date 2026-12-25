@@ -1,6 +1,6 @@
 //! skill の body スキーマ＋検証（Task 6.7 / FR-7）。
 //!
-//! skill = SKILL.md 相当の指示文＋知識スコープ＋許可ツール＋モデル既定＋few-shot＋
+//! skill = SKILL.md 相当の指示文＋知識スコープ＋使うツール（誘導）＋モデル既定＋few-shot＋
 //! （任意）script＋（任意）参照資料のバージョン付きアーティファクト（kind=skill）。
 //! 本モジュールは**保存時検証**（構造・上限・閉語彙照合）を担い、実行面（チャット適用）は
 //! chat 側が [`SkillBody`] を読んで構成する。script は保存のみ（実行は呼び出し面・Stage B）。
@@ -40,6 +40,8 @@ pub mod skill_limits {
     pub const MAX_MAX_TOKENS: u32 = 32_768;
     /// スラッシュコマンド名の最大文字数（`/` を除く）。
     pub const MAX_COMMAND_NAME_CHARS: usize = 32;
+    /// 声掛け（スキルを付けてチャットを始めたときに AI 側から最初に出す決まった文）の最大文字数。
+    pub const MAX_OPENING_CHARS: usize = 4000;
     /// コマンドのバリアント（引数プリセット）の最大数。
     pub const MAX_COMMAND_VARIANTS: usize = 8;
     /// コマンドの hint / variant.args / variant.summary の最大文字数。
@@ -58,7 +60,9 @@ pub struct SkillBody {
     /// 知識スコープ（RAG 参照範囲の限定）。None は全可読範囲。
     #[serde(default)]
     pub knowledge_scope: Option<KnowledgeScope>,
-    /// 許可ツール（None は全提示）。閉語彙照合・**縮小のみ**（破壊系の明示許可要求は無効化しない）。
+    /// 使うツールの宣言（None は宣言なし）。閉語彙照合する。**提示ツールは絞らない** — モデルへの
+    /// 誘導テキストに写すだけ（#344 で再定義・`chat::skill`）。権限の縮小には使えず、承認ゲート
+    /// （破壊系の明示許可）も無効化しない。
     #[serde(default)]
     pub allowed_tools: Option<Vec<ToolName>>,
     /// モデル/パラメータ既定。
@@ -78,6 +82,12 @@ pub struct SkillBody {
     /// 宣言しないスキルはコマンドを持たない（カタログには載るがコマンドでは呼べない）。
     #[serde(default)]
     pub command: Option<SkillCommand>,
+    /// 声掛け（任意）。このスキルを付けて「AI と作る」でチャットを始めたとき、利用者の発話より先に
+    /// アシスタントの最初のメッセージとしてそのまま出す決まった文（Markdown・モデルは呼ばない）。
+    /// 聞きたいことの箇条書きや、始め方の提案を書く。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub opening: Option<String>,
 }
 
 /// 知識スコープ（folders は配下全体・files は個別）。両方空の Some は保存時に拒否。
@@ -263,6 +273,25 @@ pub fn validate_skill_body(raw: &serde_json::Value) -> Result<SkillBody, Vec<Gui
             errors.push(
                 GuiValidationError::new("skill.too_long", "few_shot の発話が長すぎます")
                     .at(format!("few_shot[{i}]")),
+            );
+        }
+    }
+    if let Some(opening) = &body.opening {
+        if opening.trim().is_empty() {
+            errors.push(
+                GuiValidationError::new(
+                    "skill.empty_opening",
+                    "声掛けが空です（使わないなら省く）",
+                )
+                .at("opening"),
+            );
+        } else if opening.chars().count() > skill_limits::MAX_OPENING_CHARS {
+            errors.push(
+                GuiValidationError::new(
+                    "skill.too_long",
+                    format!("声掛けは最大 {} 文字", skill_limits::MAX_OPENING_CHARS),
+                )
+                .at("opening"),
             );
         }
     }

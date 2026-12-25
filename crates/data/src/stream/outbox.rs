@@ -40,7 +40,7 @@ pub(crate) enum ChangeKind {
     Delete,
     /// 派生値（ルックアップ・ロールアップ・数式・材料化）だけが変わった（`rev` は進まない）。
     Derived,
-    /// スキーマの改訂（`record_id` はテーブル id・購読者は `schema.changed` を受けて取り直す）。
+    /// スキーマの改訂（`record_id` はテーブル id・購読者は `schema.changed` を受け、手元より新しい版なら取り直す・data-platform §9.3）。
     Schema,
     /// テーブル全体の取り直し（派生値の影響が大きすぎて行ごとに配れない・`record_id` はテーブル id）。
     Refresh,
@@ -105,7 +105,8 @@ pub(crate) fn policy_keys(schema: &TableSchema) -> Vec<String> {
         match e {
             PolicyExpr::Any(v) | PolicyExpr::All(v) => v.iter().for_each(|c| walk(c, schema, out)),
             PolicyExpr::FieldCmp { field, .. } => {
-                if let Some(f) = schema.field(field) {
+                // 作成者の列は owner と比べる（owner は before に別に載る・D-122）。
+                if let Some(f) = schema.field(field).filter(|f| !f.is_created_by()) {
                     let k = json_key(f.id);
                     if !out.contains(&k) {
                         out.push(k);
@@ -164,8 +165,9 @@ pub(crate) async fn emit_record_changes(
     emit_record_changes_as(conn, ctx, table, changes, false, trace_id).await
 }
 
-/// [`emit_record_changes`] の一括取込版の区別つき（`bulk` は private payload にだけ載せる・SSE の配信が
-/// 取込の行を `records.bulk_applied` にまとめる材料。汎用の consumer が読む payload は変えない）。
+/// [`emit_record_changes`] の一括取込版の区別つき（`bulk` は private payload にだけ載せる・汎用の consumer が
+/// 読む payload は変えない）。SSE の配信は取込の**作成行**を `records.bulk_applied` にまとめ、ワークフローの
+/// トリガは作成・更新のどちらの取込行でも発火しない（[`crate::DataStore::bulk_flags`]・D-26）。
 pub(crate) async fn emit_record_changes_as(
     conn: &mut PgConnection,
     ctx: &AuthContext,
@@ -218,7 +220,8 @@ pub(crate) async fn emit_record_changes_as(
         .map_err(|e| DataError::Internal(format!("outbox: {e}")))
 }
 
-/// スキーマの改訂を発行する（購読者は `schema.changed` を受けて取り直す・ストリームを閉じる）。
+/// スキーマの改訂を発行する（購読者は `schema.changed` を受け、手元より新しい版なら取り直す・ストリームを閉じる・
+/// data-platform §9.3）。
 pub(crate) async fn emit_schema_changed(
     conn: &mut PgConnection,
     ctx: &AuthContext,

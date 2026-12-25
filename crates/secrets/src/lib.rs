@@ -19,6 +19,7 @@ mod crypto;
 mod key_provider;
 mod redact;
 mod row_aad;
+pub mod row_seal;
 mod store;
 mod store_helpers;
 

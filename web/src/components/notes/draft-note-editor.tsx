@@ -30,7 +30,12 @@ import { ShikiEmbed } from "./embed/shiki-embed-node";
 import { LivePreview } from "./live-preview";
 import { MarkdownClipboard } from "./markdown-clipboard";
 import { createSlashCommand } from "./slash-command";
-import { NOTE_PROSE_CLASS, NoteBubbleMenu, NoteToolbar } from "./note-toolbar";
+import {
+  NOTE_BODY_A11Y_ATTRIBUTES,
+  NOTE_PROSE_CLASS,
+  NoteBubbleMenu,
+  NoteToolbar,
+} from "./note-toolbar";
 import { YuiCodeBlock } from "./yui-code-block";
 
 /// md → エディタ doc（空でも段落 1 つは保証される）。
@@ -76,7 +81,11 @@ export function DraftNoteEditor({ seed, onChangeMarkdown, onReady }: DraftNoteEd
       immediatelyRender: false,
       content: docFromMarkdown(seed.markdown),
       editorProps: {
-        attributes: { class: NOTE_PROSE_CLASS, "data-testid": "draft-note-editor" },
+        attributes: {
+          class: NOTE_PROSE_CLASS,
+          "data-testid": "draft-note-editor",
+          ...NOTE_BODY_A11Y_ATTRIBUTES,
+        },
       },
       onUpdate: ({ editor }) => {
         onChangeMarkdown(serializeFragment(editor.state.doc.content));

@@ -11,6 +11,8 @@ export interface SlideData {
   html: string;
   notes: string;
   bg: Record<string, unknown> | null;
+  /// 発表で飛ばす（非表示スライド）。プレゼンでは送らず、pptx では非表示スライドになる。
+  hidden: boolean;
 }
 
 /// スライド（.slide ファイル）を作成する。content 省略時はタイトル 1 枚。

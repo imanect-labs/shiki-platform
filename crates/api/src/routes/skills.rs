@@ -24,7 +24,7 @@ use crate::{
 pub struct CreateSkillRequest {
     /// 参照名（tenant 内で kind ごとに一意）。
     pub name: String,
-    /// skill body（SKILL.md 指示文＋知識スコープ＋許可ツール＋モデル既定＋few-shot＋script）。
+    /// skill body（SKILL.md 指示文＋知識スコープ＋使うツール＋モデル既定＋few-shot＋script）。
     #[schema(value_type = Object)]
     pub body: serde_json::Value,
 }
@@ -56,7 +56,7 @@ pub struct SkillResponse {
         (status = 201, description = "作成した", body = SkillResponse),
         (status = 400, description = "検証エラー（全件）", body = GuiValidationErrorResponse),
         (status = 401, description = "未認証"),
-        (status = 409, description = "同名が既に存在する"),
+        (status = 409, description = "同じ名前のものがすでにある（code=name_taken・見えないものを含む）", body = crate::error_body::ArtifactConflictBody),
     ),
     security(("session" = [])),
 )]
@@ -93,7 +93,7 @@ pub async fn create_skill(
         (status = 401, description = "未認証"),
         (status = 403, description = "権限がない"),
         (status = 404, description = "存在しない"),
-        (status = 409, description = "バージョン競合"),
+        (status = 409, description = "比べた版の後にほかの保存があった（code=version_conflict・current_version）", body = crate::error_body::ArtifactConflictBody),
     ),
     security(("session" = [])),
 )]

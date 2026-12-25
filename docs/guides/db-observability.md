@@ -31,6 +31,12 @@ docker compose --profile observability up -d
   ```
 - Prometheus は `postgres-exporter:9187` を scrape する（`deploy/otel/prometheus.yml`）。
 
+> **例外: CI の結合テスト（Coverage・Data ジョブ）だけは `auto_explain` を無効にする。** 両ジョブは
+> `deploy/compose/docker-compose.ci-test.yml` を重ね、postgres を `auto_explain` 無し・`fsync` / `synchronous_commit` /
+> `full_page_writes` を off・データは tmpfs で起動する（使い捨ての DB で、テストは観測機能に依存しないため）。
+> `pg_stat_statements` は CI でも引き続き有効（読み込みと拡張の作成は上記のまま）。
+> ローカル開発・compose-smoke・Web E2E・本番相当の構成は `auto_explain` を含め上記のまま常時有効で、本書の手順はそちらが前提。
+
 ## 1. どのクエリが DB を食っているか
 
 ```sql
@@ -57,6 +63,29 @@ docker compose logs postgres | grep -A 30 "duration:"
 ```
 
 `auto_explain.log_timing` は既定で **off** にしてある。ノード単位の計時はそれ自体が重く、`log_analyze` と併用する際に off にするのが定石だからである。行数とバッファ数は取れるので、計画の形（`Seq Scan` / `Sort` / `Bitmap` への退化）を見る用途には十分足りる。
+
+## 2.5 このリクエストのどのクエリが遅かったか（トレース）
+
+§1・§2 は集計（全リクエストの合計・閾値超え）で、「この 1 リクエストのどのクエリが遅かったか」は分からない。
+`telemetry.otlp_endpoint` を設定して OTel を有効にすると、shiki-server は **SQL 1 本ごとに client span** を
+リクエスト span の子として出す（`crates/api/src/telemetry/db_spans.rs`）。Tempo でリクエストのトレースを開くと、
+クエリが実際の所要時間の長さの棒で並ぶ。
+
+| 属性 | 中身 |
+|---|---|
+| span 名・`db.query.summary` | `SELECT documents` のような「操作 主たる表」 |
+| `db.system.name` | `postgresql` |
+| `db.operation.name` | `SELECT`・`INSERT`・`UPDATE`・`DELETE` など（`WITH` は本体の文の操作） |
+| `db.collection.name` | `FROM`・`INTO`・`UPDATE` の直後の表名（副問い合わせ等で取れなければ無し） |
+| `db.response.returned_rows` / `shiki.db.rows_affected` | 返した行数・更新した行数 |
+
+- **SQL 本文とバインド値は載せない。** 文字列リテラル・ドル引用・コメントの中の語は表名として拾わない。sqlx が 1 秒超のクエリに出す WARN（SQL 本文付き）も OTel には送らない（ログには従来どおり出る）。同じ表への別のクエリを見分けたいときは、span の時刻で
+  §2 の `auto_explain`・§1 の `pg_stat_statements` と突き合わせる。
+- 親の span が無い（サンプルされていない）クエリ、たとえばバックグラウンドのポーリングは span にしない。
+- span の数はリクエストあたりのクエリ数だけ増える。高負荷時に送信キュー（既定 2048 件）があふれると span が捨てられるので、`OTEL_TRACES_SAMPLER`（割合でサンプル）で量を絞るか、`OTEL_BSP_MAX_QUEUE_SIZE` でキューを広げる。
+- 仕組みは sqlx が各クエリの終了時に出す `sqlx::query` イベント（経過時間つき）を受けて後付けで span を作るもので、
+  呼び出し側の計装は要らない。`RUST_LOG` によるログの絞り込みは従来どおりで、SQL がログに出ることは無い。
+- オーバーヘッドの計測: `DATA_BENCH=1 STORAGE_TEST_DATABASE_URL=… cargo test -p shiki-api --all-features --lib db_span_overhead -- --nocapture`
 
 ## 3. 掃除（vacuum）が追いついているか
 

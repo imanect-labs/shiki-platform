@@ -5,7 +5,16 @@ import { apiFetch } from "@/lib/api";
 export type LlmModelsResponse = components["schemas"]["LlmModelsResponse"];
 export type LlmModelOption = components["schemas"]["LlmModelOption"];
 export type EffortLevel = components["schemas"]["EffortLevel"];
+/// モデル一覧の見え方（chat: 本人から見た一覧・workflow: ワークフローの照合と同じ一覧＝本人専用を除く）。
+export type ModelPurpose = components["schemas"]["ModelPurpose"];
+/// モデルの種類（chat: 文章を生成する・decision: 判定のノード `ai.decide` 向けの判定用のモデル）。
+export type ModelModality = components["schemas"]["ModelModality"];
 export type AdminProvider = components["schemas"]["AdminProvider"];
+export type ProviderStatusResponse = components["schemas"]["ProviderStatusResponse"];
+export type AdminProviderHealth = components["schemas"]["AdminProviderHealth"];
+export type ProviderHealthState = components["schemas"]["ProviderHealthState"];
+export type ProviderHealthReason = components["schemas"]["ProviderHealthReason"];
+export type ProviderNotice = components["schemas"]["ProviderNotice"];
 export type AdminModel = components["schemas"]["AdminModel"];
 export type AdminModelsResponse = components["schemas"]["AdminModelsResponse"];
 export type AiSettings = components["schemas"]["AiSettings"];
@@ -43,13 +52,27 @@ async function json<T>(res: Response): Promise<T> {
   return (await res.json()) as T;
 }
 
-/// チャットで選べるモデル（一般ユーザー）。
-export async function fetchLlmModels(): Promise<LlmModelsResponse> {
-  return json(await apiFetch("/llm/models"));
+/// 選べるモデル（一般ユーザー）。`workflow` はワークフローのモデル欄向け（保存時の照合・実行時の解決と
+/// 同じ一覧・組織の既定と Auto の振り先もその見え方・BUG-33）。`modality: "decision"` は判定のノードの
+/// モデル欄向けで、組織で使える判定用のモデルだけを返す（Auto は無い）。
+export async function fetchLlmModels(
+  purpose: ModelPurpose = "chat",
+  modality: ModelModality = "chat",
+): Promise<LlmModelsResponse> {
+  const q = new URLSearchParams();
+  if (purpose !== "chat") q.set("purpose", purpose);
+  if (modality !== "chat") q.set("modality", modality);
+  const qs = q.toString();
+  return json(await apiFetch(qs ? `/llm/models?${qs}` : "/llm/models"));
 }
 
 export async function fetchAdminProviders(): Promise<AdminProvider[]> {
   return json(await apiFetch("/org-admin/ai/providers"));
+}
+
+/// プロバイダの稼働状況（組織管理者）。
+export async function fetchProviderStatus(): Promise<ProviderStatusResponse> {
+  return json(await apiFetch("/org-admin/ai/providers/status"));
 }
 
 export async function fetchAdminModels(): Promise<AdminModelsResponse> {

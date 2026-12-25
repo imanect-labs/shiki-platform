@@ -283,6 +283,7 @@ mod tests {
                 block(BlockType::Caption, "図1 推移", None, Some(2)),
             ],
             used_ocr: true,
+            quality: None,
         };
         let out = to_markdown(&parsed);
         assert_eq!(out.title.as_deref(), Some("令和8年度 市場動向調査"));
@@ -310,6 +311,7 @@ mod tests {
                 block(BlockType::Heading, "深い見出し", Some(99), None),
             ],
             used_ocr: false,
+            quality: None,
         };
         let out = to_markdown(&parsed);
         assert!(

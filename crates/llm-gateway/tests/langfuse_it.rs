@@ -14,7 +14,7 @@ use axum::Router;
 use serde_json::Value;
 
 use llm_gateway::config::LangfuseConfig;
-use llm_gateway::langfuse::{GenerationTrace, LangfuseClient};
+use llm_gateway::langfuse::{GenerationTrace, LangfuseClient, TraceAnnotation};
 use llm_gateway::model::Usage;
 
 /// **受信を全件ためる。** 1 件だけ保持する作りだと、
@@ -148,4 +148,162 @@ async fn end_time_comes_from_caller_not_from_send_time() {
         ended.to_rfc3339(),
         "送信時刻ではなく呼び出し側が渡した終了時刻を使うこと"
     );
+}
+
+/// 印のテスト用。
+fn annotation<'a>(
+    trace_id: &'a str,
+    id: &'a str,
+    tags: &'a [String],
+    scores: &'a [(&'a str, f64)],
+) -> TraceAnnotation<'a> {
+    TraceAnnotation {
+        trace_id,
+        annotation_id: id,
+        tags,
+        scores,
+    }
+}
+
+/// JSON object のキー（並べ替え済み）。
+fn keys(v: &Value) -> Vec<String> {
+    let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+    k.sort();
+    k
+}
+
+/// **印は trace の id と tags、score の数値だけを送る。** 本文（input / output）・名前・
+/// metadata を送らない（upsert で質問・応答を上書きせず、Langfuse に本文を増やさない）。
+#[tokio::test]
+async fn annotate_trace_sends_only_tags_and_numeric_scores() {
+    let (client, captured) = spawn().await;
+    let tags = vec!["rag:zero".to_owned(), "rag:reason:all_denied".to_owned()];
+    client
+        .annotate_trace(annotation(
+            "trace-abc",
+            "msg-1",
+            &tags,
+            &[("rag_outcome", 0.0)],
+        ))
+        .await;
+
+    let all = captured.lock().unwrap().clone();
+    assert_eq!(all.len(), 1);
+    let batch = all[0]["batch"].as_array().unwrap();
+    assert_eq!(batch.len(), 2);
+
+    assert_eq!(batch[0]["type"], "trace-create");
+    assert_eq!(batch[0]["id"], "msg-1-tags");
+    assert_eq!(keys(&batch[0]["body"]), vec!["id", "tags"]);
+    assert_eq!(batch[0]["body"]["id"], "trace-abc");
+    assert_eq!(
+        batch[0]["body"]["tags"],
+        serde_json::json!(["rag:zero", "rag:reason:all_denied"])
+    );
+
+    assert_eq!(batch[1]["type"], "score-create");
+    assert_eq!(
+        keys(&batch[1]["body"]),
+        vec!["dataType", "id", "name", "traceId", "value"]
+    );
+    assert_eq!(batch[1]["body"]["traceId"], "trace-abc");
+    assert_eq!(batch[1]["body"]["name"], "rag_outcome");
+    assert_eq!(batch[1]["body"]["value"], 0.0);
+    assert_eq!(batch[1]["body"]["dataType"], "NUMERIC");
+    // 同じ回答の再送は同じ score に upsert される（id が回答で決まる）。
+    assert_eq!(batch[1]["body"]["id"], "msg-1-rag_outcome");
+    // 本文を運ぶフィールドがどこにも無い。
+    let text = all[0].to_string();
+    for f in ["input", "output", "metadata", "comment"] {
+        assert!(
+            !text.contains(&format!("\"{f}\"")),
+            "{f} を送らないこと: {text}"
+        );
+    }
+}
+
+/// タグが無い（hit の）回答は trace-create を送らない（空のタグで既存のタグを上書きしない）。
+#[tokio::test]
+async fn annotate_trace_without_tags_sends_only_the_score() {
+    let (client, captured) = spawn().await;
+    client
+        .annotate_trace(annotation(
+            "trace-abc",
+            "msg-2",
+            &[],
+            &[("rag_outcome", 1.0)],
+        ))
+        .await;
+    let all = captured.lock().unwrap().clone();
+    let batch = all[0]["batch"].as_array().unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0]["type"], "score-create");
+
+    // 何も付けない印は送らない。
+    client
+        .annotate_trace(annotation("trace-abc", "msg-3", &[], &[]))
+        .await;
+    assert_eq!(captured.lock().unwrap().len(), 1);
+}
+
+/// **207 のボディの `errors` を読む。** 一部のイベント（例えばスコア）だけが拒まれても 207 が
+/// 返るので、ステータスだけでは見逃す。拒まれたイベントの id が返ること。
+#[tokio::test]
+async fn annotate_trace_reports_events_rejected_inside_a_207() {
+    async fn partial(Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
+        let score_id = body["batch"][1]["id"].clone();
+        (
+            StatusCode::MULTI_STATUS,
+            Json(serde_json::json!({
+                "successes": [{ "id": body["batch"][0]["id"], "status": 201 }],
+                "errors": [{ "id": score_id, "status": 400, "message": "invalid" }],
+            })),
+        )
+    }
+    let app = Router::new().route("/api/public/ingestion", post(partial));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let client = LangfuseClient::new(
+        reqwest::Client::new(),
+        &LangfuseConfig {
+            base_url: format!("http://{addr}"),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+        },
+    );
+    let tags = vec!["rag:zero".to_owned()];
+    let failed = client
+        .annotate_trace(annotation(
+            "trace-abc",
+            "msg-9",
+            &tags,
+            &[("rag_outcome", 0.0)],
+        ))
+        .await;
+    assert_eq!(failed, vec!["msg-9-score-rag_outcome".to_owned()]);
+
+    // 全件成功（errors が空）・ボディが JSON でない 207 は失敗なし。
+    let (ok_client, _) = spawn().await;
+    assert!(ok_client
+        .annotate_trace(annotation("trace-abc", "msg-10", &tags, &[]))
+        .await
+        .is_empty());
+}
+
+#[test]
+fn failed_events_reads_ids_and_statuses() {
+    use llm_gateway::langfuse::failed_events;
+    let body = serde_json::json!({
+        "successes": [{ "id": "a", "status": 201 }],
+        "errors": [{ "id": "b", "status": 400 }, { "id": "c", "status": 500 }],
+    });
+    assert_eq!(
+        failed_events(&body),
+        vec![("b".to_owned(), 400), ("c".to_owned(), 500)]
+    );
+    assert!(failed_events(&serde_json::json!({ "successes": [] })).is_empty());
+    assert!(failed_events(&Value::Null).is_empty());
 }

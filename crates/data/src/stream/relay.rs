@@ -35,6 +35,10 @@ pub(crate) const RELAY_BATCH_LEN: usize = 2_000;
 const RELAY_BATCH: i64 = RELAY_BATCH_LEN as i64;
 /// 1 つの参照元テーブルへ個別に積む派生イベントの上限（超えたらテーブル単位の refresh に畳む）。
 const DERIVED_FANOUT_CAP: usize = 1_000;
+/// スナップショット読取の前に同期で回す採番のバッチ数の上限（[`DataStore::catch_up_stream`]）。
+const CATCH_UP_BATCHES: usize = 4;
+/// スナップショット読取の前の採番にかける時間の上限（ミリ秒・ロック待ちを含む全体）。
+const CATCH_UP_DEADLINE_MS: u64 = 2_000;
 
 /// テーブルのストリーム名（購読ストリームの consumer・台帳 consumer の名前空間の下）。
 pub(crate) fn stream_key(ledger: &str, table_id: Uuid) -> String {
@@ -92,6 +96,99 @@ impl DataStore {
         Ok(total)
     }
 
+    /// スナップショット読取の基準位置を取る前に、このテーブルのコミット済みの未採番の変更を採番する
+    /// （data-platform §3.3）。
+    ///
+    /// 基準位置 `S` はストリームの先頭なので、まだ採番されていない変更は「`S` より後」として扱われ、作成は
+    /// 出ず・更新は前の値に戻る。常駐リレーは周期で回るため、取込・編集の直後に書き出すと自分が書いた行が
+    /// 抜ける。読取を始める前にコミット済みの変更を採番し、`S` に含める。
+    ///
+    /// - 通常の claim（`SKIP LOCKED`・下限のヒント）は他のコンシューマが掴んでいる行や後からコミットした
+    ///   小さい id の行を飛ばすので、テーブルで絞ってロック待ちで取る（[`storage::event::claim_table_undelivered`]）。
+    /// - 台帳 consumer が未登録のプロセスでは回さない（未登録の claim はバックログ全件を拾う）。
+    /// - 未採番が無いテーブルでは何もロックしない。
+    /// - 量は [`CATCH_UP_BATCHES`] バッチ・時間は [`CATCH_UP_DEADLINE_MS`] まで（ロック待ちを含む全体）。
+    ///   1 バッチごとに Tx を分け、全テーブル共通の採番行のロックをバッチの間で離す。失敗・時間切れは
+    ///   読取を止めない（途中のバッチは巻き戻り、それまでのバッチの採番だけが残る）。採番しきれなかった
+    ///   変更は修正前と同じく「基準位置より後」になる（基準位置が古いだけで、ページ間の一貫性は変わらない）。
+    pub(crate) async fn catch_up_stream(&self, tenant_id: &str, table_id: Uuid) {
+        // 全体の上限（`lock_timeout` はロック 1 回ごとの上限なので、合計はここで切る）。打ち切った Tx は
+        // 落として巻き戻る（採番は途中まで残らない）。
+        let deadline = std::time::Duration::from_millis(CATCH_UP_DEADLINE_MS);
+        match tokio::time::timeout(deadline, self.try_catch_up_stream(tenant_id, table_id)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, %table_id, "スナップショット読取の前の採番に失敗（基準位置は古いまま読む）");
+            }
+            Err(_) => {
+                tracing::warn!(%table_id, "スナップショット読取の前の採番が時間内に終わらない（基準位置は古いまま読む）");
+            }
+        }
+    }
+
+    async fn try_catch_up_stream(&self, tenant_id: &str, table_id: Uuid) -> Result<(), DataError> {
+        let st = |e: storage::StorageError| DataError::Internal(format!("outbox: {e}"));
+        let ledger = self.stream_config.consumer.as_str();
+        let pool = self.pools.for_tenant(tenant_id);
+        let mut conn = pool.acquire().await.map_err(map_db)?;
+        let registered = storage::event::registered_consumers(&mut conn)
+            .await
+            .map_err(st)?;
+        if !registered.iter().any(|n| n == ledger) {
+            return Ok(());
+        }
+        let table = table_id.to_string();
+        // 未採番が無ければ何もロックしない（台帳 consumer の採番行は全テーブル共通で、常駐リレーや
+        // 他のテーブルの読取を待たせる）。
+        let pending = storage::event::undelivered_table_events(
+            &mut conn,
+            ledger,
+            tenant_id,
+            RECORD_CHANGED_EVENT,
+            &table,
+            &[],
+            &[],
+            1,
+        )
+        .await
+        .map_err(st)?;
+        drop(conn);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        // 1 バッチ = 1 Tx（常駐リレーと同じ）。採番行のロックはバッチごとに離し、常駐リレーや他の
+        // テーブルの読取を何バッチも続けて待たせない。
+        for _ in 0..CATCH_UP_BATCHES {
+            let mut tx = pool.begin().await.map_err(map_db)?;
+            sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                .bind(CATCH_UP_DEADLINE_MS.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(map_db)?;
+            // 常駐リレーと同じ順（台帳 consumer の採番行 → outbox の行）でロックする。
+            storage::event::lock_consumer_seq(&mut tx, ledger, None)
+                .await
+                .map_err(st)?;
+            let events = storage::event::claim_table_undelivered(
+                &mut tx,
+                ledger,
+                tenant_id,
+                RECORD_CHANGED_EVENT,
+                &table,
+                RELAY_BATCH,
+            )
+            .await
+            .map_err(st)?;
+            let n = events.len();
+            self.relay_events(&mut tx, events).await?;
+            tx.commit().await.map_err(map_db)?;
+            if n < RELAY_BATCH_LEN {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     async fn relay_batch(&self, tx: &mut PgConnection, pool_id: &str) -> Result<usize, DataError> {
         let st = |e: storage::StorageError| DataError::Internal(format!("outbox: {e}"));
         // 台帳 consumer の採番行をロック（並行リレーの排他・コミットまで保持）。
@@ -107,9 +204,22 @@ impl DataStore {
             RELAY_BATCH,
         )
         .await?;
+        let n = events.len();
+        self.relay_events(tx, events).await?;
+        Ok(n)
+    }
+
+    /// claim 済みのイベントを採番する（台帳 consumer の採番行のロックを持った Tx の上で呼ぶ）。
+    async fn relay_events(
+        &self,
+        tx: &mut PgConnection,
+        events: Vec<storage::OutboxEvent>,
+    ) -> Result<(), DataError> {
         if events.is_empty() {
-            return Ok(0);
+            return Ok(());
         }
+        let st = |e: storage::StorageError| DataError::Internal(format!("outbox: {e}"));
+        let ledger = self.stream_config.consumer.as_str();
         let is_change = |e: &storage::OutboxEvent| {
             e.payload.get("event_type").and_then(Value::as_str) == Some(RECORD_CHANGED_EVENT)
         };
@@ -203,7 +313,7 @@ impl DataStore {
                 }
             }
         }
-        Ok(events.len())
+        Ok(())
     }
 
     /// 参照先テーブル `table_id` のレコード変更から、派生値・対称列が変わるレコードへ `derived` を積む。

@@ -12,6 +12,13 @@
 //! | `workflow_run` | 本モジュールが直接 DELETE |
 //! | `step_execution` / `run_event` / `wait_subscription` | FK の `ON DELETE CASCADE` |
 //! | `effect_journal` | run に FK で紐づかないので TTL で別途 DELETE（§7.3） |
+//! | `llm_decision_cache` | ai.decide の決定キャッシュ。期限切れ・保持期間より前に書いた行・ワークフローが無い行を DELETE |
+//! | `webhook_delivery` | Webhook の受信の冪等記録。テナントの保持日数によらず 7 日で DELETE（engine.md §5.7.8） |
+//!
+//! 決定キャッシュ（llm-gateway が読み書きする・ir.md §7.11）は判定の答え（確率込み）を持つので、run の step の
+//! 出力と同じく保持期間を超えて残さない（D-52 の H5）。ワークフローの論理削除ではトリガが同じ TX で消す
+//! （migration 0132）ので、ここで拾うのは期限切れ・保持期間切れと、削除と同時に走っていた run が後から書いた行・
+//! テナントの消去で artifact ごと消えた行。
 //!
 //! **削除は必ずバッチで行う。** 数百万行を 1 トランザクションで消すと、長時間のロックと巨大な
 //! WAL を生んで本番を止める。1 バッチごとにコミットし、消えなくなるまで繰り返す。
@@ -31,6 +38,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
+use tracing::Instrument;
 
 use super::{map_db, RunStore, RunStoreError};
 
@@ -54,6 +62,12 @@ pub struct GcReport {
     pub runs_deleted: u64,
     /// 削除した effect_journal の行数。
     pub journal_deleted: u64,
+    /// 削除した決定キャッシュ（llm_decision_cache）の行数。
+    #[serde(default)]
+    pub decision_cache_deleted: u64,
+    /// 削除した Webhook の受信の記録（webhook_delivery）の行数。
+    #[serde(default)]
+    pub webhook_deliveries_deleted: u64,
     /// バッチ上限に当たって消し残した場合 true（次回の日次ジョブが続きを消す）。
     pub truncated: bool,
     /// 失敗して飛ばしたテナント数。1 件でもあればジョブ全体を Err にして jobq に再試行させる。
@@ -138,6 +152,48 @@ const PURGE_JOURNAL_SQL: &str = "\
      WHERE e.tenant_id = v.tenant_id AND e.idempotency_key = v.idempotency_key \
      RETURNING e.created_at";
 
+/// 決定キャッシュの掃除（1 バッチ）。`$1`=tenant_id・`$2`=保持日数・`$3`=件数。
+///
+/// 期限切れ（`expires_at`）・保持期間より前に書いた行（`created_at`・ノードの期限が保持期間より長くても）・
+/// ワークフローが無い行（論理削除済み・物理削除済み）を消す。候補は `ctid` で固定してから消す（0129 の書き込み時の
+/// 掃除と同じ形）。キャッシュは消しても外れになるだけなので、ロックの順序は気にしない。
+const PURGE_DECISION_CACHE_SQL: &str = "\
+    DELETE FROM llm_decision_cache WHERE ctid = ANY(ARRAY( \
+        SELECT c.ctid FROM llm_decision_cache c \
+         WHERE c.tenant_id = $1 \
+           AND (c.expires_at <= now() \
+                OR c.created_at < now() - make_interval(days => $2) \
+                OR NOT EXISTS ( \
+                    SELECT 1 FROM artifact a \
+                     WHERE a.tenant_id = c.tenant_id AND a.id = c.workflow_id \
+                       AND a.deleted_at IS NULL)) \
+         LIMIT $3))";
+
+/// 1 バッチで消す決定キャッシュの行数（1 行が小さく CASCADE も無い）。
+const DECISION_CACHE_BATCH: i64 = 2_000;
+
+/// Webhook の受信の記録を持つ日数（冪等の窓・engine.md §5.7.8）。テナントの実行履歴の保持日数とは別に固定する
+/// （署名の時刻の窓 300 秒より十分長く、送り手の送り直しの間隔を覆う）。
+pub(crate) const WEBHOOK_DELIVERY_RETENTION_DAYS: i32 = 7;
+
+/// Webhook の受信の記録の掃除（1 バッチ）。`$1`=tenant_id・`$2`=保持日数・`$3`=件数。再試行待ち（pending）の発火が
+/// ある受信は消さない（再試行は受信の記録から受け口を照らし合わせるので、消すと受け付けた受信を `skipped` にしてしまう）。
+/// 照らし合わせは trigger_firing の主キー（tenant_id, trigger_id, event_id）で引く。
+const PURGE_WEBHOOK_DELIVERY_SQL: &str = "\
+    DELETE FROM webhook_delivery WHERE (tenant_id, id) IN ( \
+        SELECT d.tenant_id, d.id FROM webhook_delivery d \
+         WHERE d.tenant_id = $1 \
+           AND d.received_at < now() - make_interval(days => $2) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM trigger_firing f \
+                WHERE f.tenant_id = d.tenant_id AND f.trigger_id = d.trigger_id \
+                  AND f.event_id = -d.id AND f.outcome = 'pending') \
+         ORDER BY d.received_at \
+         LIMIT $3)";
+
+/// 1 バッチで消す受信の記録の行数（1 行が小さく CASCADE も無い）。
+const WEBHOOK_DELIVERY_BATCH: i64 = 2_000;
+
 impl RunStore {
     /// **1 テナント分**の保持期間 GC を実行する（外部から呼べる唯一の入口）。
     ///
@@ -178,10 +234,12 @@ impl RunStore {
         let mut last_error = None;
         for (tenant_id, days) in tenants {
             match self.purge_one_tenant(&tenant_id, days).await {
-                Ok((runs, journal, left)) => {
-                    report.runs_deleted += runs;
-                    report.journal_deleted += journal;
-                    report.truncated |= left;
+                Ok(one) => {
+                    report.runs_deleted += one.runs_deleted;
+                    report.journal_deleted += one.journal_deleted;
+                    report.decision_cache_deleted += one.decision_cache_deleted;
+                    report.webhook_deliveries_deleted += one.webhook_deliveries_deleted;
+                    report.truncated |= one.truncated;
                 }
                 Err(e) => {
                     tracing::error!(tenant = %tenant_id, error = %e, "テナントの履歴 GC に失敗（他テナントは継続）");
@@ -199,18 +257,41 @@ impl RunStore {
         Ok(report)
     }
 
-    /// 1 テナント分を消す。戻り値は (run 削除数, journal 削除数, 消し残しの有無)。
+    /// 1 テナント分を消す（`failed_tenants` は使わない）。
     async fn purge_one_tenant(
         &self,
         tenant_id: &str,
         days: i32,
-    ) -> Result<(u64, u64, bool), RunStoreError> {
+    ) -> Result<GcReport, RunStoreError> {
         // run を先に消す。journal はその結果（run 行の消滅）を見て消せるようになる。
         let (runs, runs_left) = self
             .purge_in_batches(PURGE_RUNS_SQL, tenant_id, days, RUN_BATCH)
             .await?;
         let (journal, journal_left) = self.purge_journal_in_batches(tenant_id, days).await?;
-        Ok((runs, journal, runs_left || journal_left))
+        let (decisions, decisions_left) = self
+            .purge_in_batches(
+                PURGE_DECISION_CACHE_SQL,
+                tenant_id,
+                days,
+                DECISION_CACHE_BATCH,
+            )
+            .await?;
+        let (deliveries, deliveries_left) = self
+            .purge_in_batches(
+                PURGE_WEBHOOK_DELIVERY_SQL,
+                tenant_id,
+                WEBHOOK_DELIVERY_RETENTION_DAYS,
+                WEBHOOK_DELIVERY_BATCH,
+            )
+            .await?;
+        Ok(GcReport {
+            runs_deleted: runs,
+            journal_deleted: journal,
+            decision_cache_deleted: decisions,
+            webhook_deliveries_deleted: deliveries,
+            truncated: runs_left || journal_left || decisions_left || deliveries_left,
+            failed_tenants: 0,
+        })
     }
 
     /// 1 テナント分を「消えなくなるまで」バッチ削除する。戻り値は (削除数, 消し残しの有無)。
@@ -363,7 +444,10 @@ impl RunStore {
         // 別のコネクションを取りに行くため、プールが 1 本の構成で永久待機する。長時間 GC の間
         // 1 本を無用に占有しないためでもある（Codex P2・#445）。
         drop(conn);
-        let outcome = self.purge_expired_history(None).await;
+        let outcome = self
+            .purge_expired_history(None)
+            .instrument(job.span(jobq::JobSpanLink::Link))
+            .await;
         let mut conn = self.db.acquire().await.map_err(map_db)?;
         match outcome {
             Ok(report) => {
@@ -442,6 +526,7 @@ impl HistoryGcWorker {
                     Ok(Some(report)) => tracing::info!(
                         runs_deleted = report.runs_deleted,
                         journal_deleted = report.journal_deleted,
+                        decision_cache_deleted = report.decision_cache_deleted,
                         truncated = report.truncated,
                         failed_tenants = report.failed_tenants,
                         "実行履歴 GC を実行しました"

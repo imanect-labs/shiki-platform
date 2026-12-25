@@ -5,7 +5,7 @@
 /// 形式ごとのプレビューが自分の操作（拡大縮小・折り返しなど）を足して登録する。クロームは
 /// 1 画面に 1 つなので、プレビューを出している間はページ側では登録しない。
 import * as React from "react";
-import { Download } from "lucide-react";
+import { Download, ScanText } from "lucide-react";
 
 import { nodeKindLabel } from "@/components/drive/primitives";
 import { useEditorBack } from "@/components/shell/editor-loading";
@@ -36,12 +36,19 @@ export function useFileChrome(
     const menu: ChromeMenuItem[] = [
       ...(extra.menu ?? []),
       {
+        key: "analysis",
+        label: "解析の結果",
+        icon: ScanText,
+        href: `/file/${node.id}/chunks`,
+        testId: "file-menu-analysis",
+        separatorBefore: (extra.menu?.length ?? 0) > 0,
+      },
+      {
         key: "download",
         label: "ダウンロード",
         icon: Download,
         onSelect: onDownload,
         testId: "file-menu-download",
-        separatorBefore: (extra.menu?.length ?? 0) > 0,
       },
     ];
     return {

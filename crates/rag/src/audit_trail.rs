@@ -14,6 +14,13 @@ pub struct AuditTrail<'a> {
     pub thread_id: Option<Uuid>,
     /// 生成中の回答（assistant のメッセージ）。
     pub message_id: Option<Uuid>,
+    /// 検索の呼び出し元（検索の記録 `rag_search_log` に残す）。監査の metadata には載せない。
+    pub caller: crate::search_log::SearchCaller,
+    /// 検索元（メトリクス `rag.search.results` の `source`）。監査の metadata には載せない。
+    pub source: crate::search_observe::SearchSource,
+    /// 検索を始めた時刻（検索の記録の `started_at`・同じ回答の検索の回を開始順で数える）。
+    /// 監査の metadata には載せない。
+    pub started: Option<std::time::SystemTime>,
 }
 
 impl<'a> AuditTrail<'a> {
@@ -24,7 +31,37 @@ impl<'a> AuditTrail<'a> {
             trace_id,
             thread_id: Some(thread_id),
             message_id: Some(message_id),
+            ..AuditTrail::default()
         }
+    }
+
+    /// 検索の呼び出し元を付ける。検索元（[`Self::source`]）が一意に決まる呼び出し元
+    /// （チャットの 2 経路と API）なら、検索元も合わせて付ける。
+    #[must_use]
+    pub fn with_caller(mut self, caller: crate::search_log::SearchCaller) -> Self {
+        use crate::search_log::SearchCaller;
+        use crate::search_observe::SearchSource;
+        self.caller = caller;
+        match caller {
+            SearchCaller::DocSearch | SearchCaller::ClassicRag => self.source = SearchSource::Chat,
+            SearchCaller::Api => self.source = SearchSource::Api,
+            SearchCaller::Other => {}
+        }
+        self
+    }
+
+    /// 検索元を付ける（ミニアプリ・ワークフローなど、`caller` では区別しない経路）。
+    #[must_use]
+    pub fn with_source(mut self, source: crate::search_observe::SearchSource) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// 検索の開始時刻を付ける（既に付いていれば変えない）。
+    #[must_use]
+    pub fn started_now(mut self) -> Self {
+        self.started.get_or_insert_with(std::time::SystemTime::now);
+        self
     }
 
     /// 監査の metadata に会話と回答を書き足す（無ければ何もしない）。
@@ -64,5 +101,29 @@ mod tests {
         assert_eq!(m["thread_id"], serde_json::json!(th));
         assert_eq!(m["message_id"], serde_json::json!(msg));
         assert_eq!(trail.trace_id, Some("t"));
+        let trail = trail.with_caller(crate::search_log::SearchCaller::Api);
+        assert_eq!(trail.caller, crate::search_log::SearchCaller::Api);
+        assert_eq!(trail.source, crate::search_observe::SearchSource::Api);
+    }
+
+    #[test]
+    fn caller_implies_source_only_when_unambiguous() {
+        use crate::search_log::SearchCaller;
+        use crate::search_observe::SearchSource;
+        let base = AuditTrail::default();
+        assert_eq!(base.source, SearchSource::Other);
+        for (caller, want) in [
+            (SearchCaller::DocSearch, SearchSource::Chat),
+            (SearchCaller::ClassicRag, SearchSource::Chat),
+            (SearchCaller::Api, SearchSource::Api),
+            (SearchCaller::Other, SearchSource::Other),
+        ] {
+            assert_eq!(base.with_caller(caller).source, want);
+        }
+        let app = base.with_source(SearchSource::App);
+        assert_eq!(
+            app.with_caller(SearchCaller::Other).source,
+            SearchSource::App
+        );
     }
 }

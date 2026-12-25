@@ -12,9 +12,10 @@
 
 import * as React from "react";
 
-import { Sparkles } from "lucide-react";
+import { Minimize2, Sparkles } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { revealInScrollContainer } from "@/lib/reveal-in-scroll-container";
 import { commandLabel, type SlashSuggestion } from "@/lib/slash-command";
 import { UndeclaredBadge } from "./skill-browser";
 
@@ -39,8 +40,9 @@ export function SlashCommandMenu({
 
   // キーボード移動でアクティブ項目が隠れないよう追従させる。
   React.useEffect(() => {
-    const el = listRef.current?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`);
-    el?.scrollIntoView({ block: "nearest" });
+    const list = listRef.current;
+    const el = list?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`);
+    if (list && el) revealInScrollContainer(list, el);
   }, [activeIndex]);
 
   if (suggestions.length === 0) return null;
@@ -67,18 +69,20 @@ export function SlashCommandMenu({
           data-index={i}
           data-testid="slash-command-option"
           onMouseEnter={() => onHover(i)}
-          // blur でメニューが閉じる前に確定させる（mousedown で拾う）。
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onPick(s);
-          }}
+          // 押した時点では入力欄のフォーカスだけを保つ。候補の外で離したら確定しない。
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onPick(s)}
           className={cn(
             "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left pointer-coarse:py-2.5",
             "transition-colors duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
             i === activeIndex ? "bg-accent" : "hover:bg-accent/50",
           )}
         >
-          <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden />
+          {s.builtin ? (
+            <Minimize2 className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          ) : (
+            <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden />
+          )}
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-baseline gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{commandLabel(s)}</span>

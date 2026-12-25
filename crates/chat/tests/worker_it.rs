@@ -503,14 +503,18 @@ async fn custom_instructions_reach_the_model_in_system_prompt() {
 /// サーバ側直列化が前提で、ページを離れても消えないのはメッセージがサーバにあるため。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn messages_sent_during_generation_are_queued_and_run_in_order() {
-    let Some(pool) = setup().await else { return };
+    // 専用 DB（共有 DB だと、ほかのテストのワーカーがこのスレッドの run を claim したまま、その
+    // テストの終わりとともに消え、リースが切れるまで run が進まない＝待ちが尽きて落ちる）。
+    let Some(pool) = isolated_setup("chat_queue_order").await else {
+        return;
+    };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
     let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
         .await
         .unwrap();
     let gateway = stub_gateway(pool.clone());
     // 並列 consumer を複数立てて「同時に claim され得る」状況を作る。
-    ChatWorker::new(
+    let workers = ChatWorker::new(
         pool.clone(),
         store.clone(),
         test_deps(gateway),
@@ -523,6 +527,8 @@ async fn messages_sent_during_generation_are_queued_and_run_in_order() {
         },
     )
     .spawn(4);
+    // テストの終わりでワーカーを止める（専用 DB なので、ほかのテストの run は拾わない）。
+    let _workers = AbortOnDrop(workers);
 
     let c = ctx(&tenant);
     let thread = store
@@ -585,7 +591,22 @@ async fn messages_sent_during_generation_are_queued_and_run_in_order() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(completed, "積んだ 3 本すべてが生成されること");
+    if !completed {
+        // 落ちたときに、どの run がどこで止まったかを残す（状態・試行・リース・ジョブの有無）。
+        let runs: Vec<String> = sqlx::query_scalar(
+            "SELECT format('%s attempt=%s fencing=%s lease_valid=%s job=%s', r.status, r.attempt, \
+                    r.fencing_token, r.lease_until > now(), \
+                    EXISTS (SELECT 1 FROM job_queue j WHERE j.payload->>'run_id' = r.run_id::text)) \
+             FROM generation_run r WHERE r.thread_id = $1 AND r.tenant_id = $2 \
+             ORDER BY r.created_at, r.run_id",
+        )
+        .bind(thread.id)
+        .bind(&tenant)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        panic!("積んだ 3 本すべてが生成されること: {runs:?}");
+    }
 
     // 3 本とも完走し、発話順どおりに終わっている。
     let order: Vec<uuid::Uuid> = sqlx::query_scalar(
@@ -732,6 +753,17 @@ async fn earlier_unfinished_run_blocks_later_ones_until_it_ends() {
 ///
 /// 生成ジョブの待ち行列は全テストで共有なので、同じ DB では他のテスト（並列に走る別プロセス）の
 /// ワーカーがジョブを拾い、自分の gateway（stub）で生成を成功させてしまう。
+/// 立てたワーカーのタスクを、持ち主が抜けるときに止める。
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
+        }
+    }
+}
+
 async fn isolated_setup(prefix: &str) -> Option<PgPool> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
@@ -874,11 +906,14 @@ async fn rejected_generation_fails_once_without_retrying() {
     };
     assert_eq!(status, "failed");
     assert_eq!(attempt, 1, "再試行していないこと");
+    // 記録に残るのは誤りの種類の語まで。プロバイダの本文（文・要求の ID など）はサーバのログにだけ残る（BUG-87）。
     assert!(
         last_error
             .as_deref()
-            .is_some_and(|e| e.contains("llm rejected") && e.contains("not supported")),
-        "詳細はサーバ側にだけ残る: {last_error:?}"
+            .is_some_and(|e| e.contains("llm rejected")
+                && e.contains("invalid_request_error")
+                && !e.contains("Codex with a ChatGPT account")),
+        "詳細はサーバのログにだけ残る: {last_error:?}"
     );
     // ジョブは再試行の待ち行列に戻らず DLQ へ移る。
     assert_eq!(dead, 1, "DLQ へ移ること");
@@ -986,5 +1021,151 @@ async fn ui_reference_is_offered_only_when_yui_is_enabled() {
     );
 }
 
+/// 回答が途中で止まった理由（GAP-106）が、done イベントとメッセージに載り、読み直しても返る。
+///
+/// 出力の上限での打ち切りは stub の `truncate:`（本文を返して `MaxTokens` で終える）、手数の上限は
+/// `loop:`（毎ターン tools[0] を呼び続ける）で起こす。古典 RAG の経路（エージェントモードでない発話）の
+/// 打ち切りも同じに残す。自然に終わった回答・利用者の発話には付かない。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_reason_reaches_done_event_and_message() {
+    use chat::{Role, StopReason};
+
+    // 設定（手数の上限・提示するツール）が違うワーカーにジョブを拾わせない。
+    let Some(pool) = isolated_setup("chat_stop").await else {
+        return;
+    };
+    let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+        .await
+        .unwrap();
+    let worker = ChatWorker::new(
+        pool.clone(),
+        store.clone(),
+        test_deps(stub_gateway(pool.clone())),
+        WorkerConfig {
+            // `loop:` が呼ぶツールが要るので、図の書き方（ui_reference）を提示する。
+            system_prompt: chat::with_yui_guide("あなたはアシスタントです。"),
+            model: Some("m".into()),
+            lease_secs: 120,
+            max_steps: 2,
+            yui: true,
+            // エージェントモードでない発話は古典 RAG の経路で生成する。
+            classic_rag: true,
+            ..Default::default()
+        },
+    );
+    worker.spawn(1);
+
+    /// 1 発話を done まで流し、(回答の id, run の id, done の停止理由, 本文) を返す。
+    async fn ask(
+        store: &ChatStore,
+        c: &AuthContext,
+        thread_id: uuid::Uuid,
+        text: &str,
+        agent_mode: bool,
+    ) -> (uuid::Uuid, uuid::Uuid, Option<StopReason>, String) {
+        let res = store
+            .post_message(
+                c,
+                thread_id,
+                text,
+                &[],
+                None,
+                Some(agent_mode),
+                false,
+                &[],
+                None,
+            )
+            .await
+            .unwrap();
+        let mut rx = store.event_stream(c.tenant_id(), res.run_id, 0);
+        let mut body = String::new();
+        for _ in 0..500 {
+            let next = tokio::time::timeout(Duration::from_mins(1), rx.next())
+                .await
+                .expect("イベント待ちがタイムアウト（ワーカーが生成しない）");
+            let Some(ev) = next else { break };
+            match ev.event {
+                StreamEventKind::Token { text: t } => body.push_str(&t),
+                StreamEventKind::Done {
+                    message_id,
+                    stop_reason,
+                } => {
+                    assert_eq!(message_id, res.assistant_message_id);
+                    return (res.assistant_message_id, res.run_id, stop_reason, body);
+                }
+                StreamEventKind::Error { message } => panic!("生成失敗: {message}"),
+                _ => {}
+            }
+        }
+        panic!("done イベントが届かない: {text}");
+    }
+
+    let c = ctx(&format!("t-{}", uuid::Uuid::new_v4()));
+    let thread = store
+        .create_thread(&c, "t", true, None, None)
+        .await
+        .unwrap();
+
+    let (truncated, truncated_run, stop, body) =
+        ask(&store, &c, thread.id, "truncate:長い説明", true).await;
+    assert_eq!(stop, Some(StopReason::Truncated), "出力の上限で切れた");
+    assert!(body.contains("長い説明"), "切れるまでの本文は残る: {body}");
+
+    let (step_limited, _, stop, _) = ask(&store, &c, thread.id, "loop:", true).await;
+    assert_eq!(stop, Some(StopReason::StepLimit), "手数の上限で止まった");
+
+    let (classic, _, stop, _) = ask(&store, &c, thread.id, "truncate:古典の経路", false).await;
+    assert_eq!(
+        stop,
+        Some(StopReason::Truncated),
+        "古典の経路でも打ち切りを残す"
+    );
+
+    let (plain, _, stop, _) = ask(&store, &c, thread.id, "こんにちは", true).await;
+    assert_eq!(stop, None, "自然に終わった回答には付かない");
+
+    // 読み直し（メッセージの取得）でも同じ理由が返る。
+    let msgs = store.get_messages(&c, thread.id, None).await.unwrap();
+    let reason = |id: uuid::Uuid| msgs.iter().find(|m| m.id == id).unwrap().stop_reason;
+    assert_eq!(reason(truncated), Some(StopReason::Truncated));
+    assert_eq!(reason(step_limited), Some(StopReason::StepLimit));
+    assert_eq!(reason(classic), Some(StopReason::Truncated));
+    assert_eq!(reason(plain), None);
+    assert!(msgs
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .all(|m| m.stop_reason.is_none()));
+    // API の形: 理由の無いメッセージには項目を出さない（今までどおりの JSON）。
+    let json = serde_json::to_value(msgs.iter().find(|m| m.id == plain).unwrap()).unwrap();
+    assert!(json.get("stop_reason").is_none(), "{json}");
+    let json = serde_json::to_value(msgs.iter().find(|m| m.id == truncated).unwrap()).unwrap();
+    assert_eq!(json["stop_reason"], "truncated");
+
+    // 生成の後から開いた画面（replay）にも、DB に残した done の理由が届く。
+    let replayed = store
+        .replay_events(c.tenant_id(), truncated_run, 0)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            replayed.last().map(|e| &e.event),
+            Some(StreamEventKind::Done {
+                stop_reason: Some(StopReason::Truncated),
+                ..
+            })
+        ),
+        "{:?}",
+        replayed.last()
+    );
+}
+
 #[path = "worker_it/bug_report.rs"]
 mod bug_report;
+#[path = "worker_it/compaction.rs"]
+mod compaction;
+#[path = "worker_it/context_snapshot.rs"]
+mod context_snapshot;
+#[path = "worker_it/retrieval_signal.rs"]
+mod retrieval_signal;
+#[path = "worker_it/retry_takeover.rs"]
+mod retry_takeover;

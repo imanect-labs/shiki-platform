@@ -77,6 +77,19 @@ pub fn neutralize_tag<'a>(s: &'a str, tag: &str) -> Cow<'a, str> {
     }
 }
 
+/// 畳み込みで先頭だけを残したときに閉じる封筒（開きタグの頭・閉じタグ）。
+///
+/// 開きタグは前方一致で数える（`<shared_artifact owner="…">` のように属性を持つ封筒がある）。どの頭も、閉じタグ
+/// （`</…`）や中和した文字（`&lt;…`）とは一致しない。
+const ENVELOPES: [(&str, &str); 4] = [
+    (OPEN, CLOSE),
+    ("<web_page>", "</web_page>"),
+    // 試運転の観測（会話の AI の try_workflow・T04）。
+    ("<run_output>", "</run_output>"),
+    // ほかの人が書いた artifact（list_workflows・read_workflow・T01）。
+    ("<shared_artifact", "</shared_artifact>"),
+];
+
 /// 畳み込みで先頭だけを残したとき、開いたまま切れた封筒を閉じる（`context::fold` 用）。
 ///
 /// 切れ目が封筒の内側に来ると、後ろに付くこちらの「省略」注記まで封筒の中＝文書のデータに見える。
@@ -84,12 +97,31 @@ pub fn neutralize_tag<'a>(s: &'a str, tag: &str) -> Cow<'a, str> {
 #[must_use]
 pub fn close_dangling(head: &str) -> String {
     let mut out = head.to_string();
-    for (open, close) in [(OPEN, CLOSE), ("<web_page>", "</web_page>")] {
+    for (open, close) in ENVELOPES {
         let opened = head.matches(open).count();
         let closed = head.matches(close).count();
         for _ in closed..opened {
             out.push('\n');
             out.push_str(close);
+        }
+    }
+    out
+}
+
+/// 文書の途中から切り出した本文の前に、`before`（切り出し位置より前）で開いたまま閉じていない
+/// 封筒の開始タグを補う（中ほどを削った結果の末尾・保存済みの記録の行範囲の読み戻し用）。
+///
+/// 切り出した位置が封筒の内側だと、本文が封筒の外に出て、文書の書き手が書いた文章が
+/// こちらの文章と区別できなくなる。本文中のタグは中和済みなので、数えるのは本物だけ。
+#[must_use]
+pub fn reopen_for(before: &str) -> String {
+    let mut out = String::new();
+    for (open, close) in [(OPEN, CLOSE), ("<web_page>", "</web_page>")] {
+        let opened = before.matches(open).count();
+        let closed = before.matches(close).count();
+        for _ in closed..opened {
+            out.push_str(open);
+            out.push('\n');
         }
     }
     out
@@ -133,6 +165,18 @@ pub fn wrap(label: &str, body: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+
+    #[test]
+    fn reopen_for_restores_the_envelope_of_a_tail_slice() {
+        let full = wrap("出典: 規程.pdf", "一行目\n二行目\n三行目");
+        let cut = full.find("三行目").unwrap();
+        let tail = format!("{}{}", reopen_for(&full[..cut]), &full[cut..]);
+        assert!(tail.starts_with(OPEN) && tail.trim_end().ends_with(CLOSE));
+        // 封筒の外から切り出したなら何も補わない。
+        assert_eq!(reopen_for(&full), "");
+        assert_eq!(reopen_for("前置き"), "");
+    }
+
     use super::*;
 
     #[test]
@@ -184,6 +228,32 @@ mod tests {
             "<document>\nx\n</document>"
         );
         assert_eq!(close_dangling("ふつう"), "ふつう");
+    }
+
+    /// 試運転の観測（`<run_output>`）と共有された artifact（`<shared_artifact …>`・属性つき）も閉じる。
+    #[test]
+    fn close_dangling_closes_run_output_and_shared_artifact() {
+        assert_eq!(
+            close_dangling("試運転: 成功\n<run_output>\n途中"),
+            "試運転: 成功\n<run_output>\n途中\n</run_output>"
+        );
+        assert_eq!(
+            close_dangling("<run_output>\nx\n</run_output>"),
+            "<run_output>\nx\n</run_output>"
+        );
+        assert_eq!(
+            close_dangling("共有: <shared_artifact owner=\"bob\">途中"),
+            "共有: <shared_artifact owner=\"bob\">途中\n</shared_artifact>"
+        );
+        assert_eq!(
+            close_dangling("<shared_artifact>a</shared_artifact> <shared_artifact>b"),
+            "<shared_artifact>a</shared_artifact> <shared_artifact>b\n</shared_artifact>"
+        );
+        // 中和した文字は開きタグに数えない。
+        assert_eq!(
+            close_dangling("<run_output>\n&lt;run_output>\n</run_output>"),
+            "<run_output>\n&lt;run_output>\n</run_output>"
+        );
     }
 
     #[test]

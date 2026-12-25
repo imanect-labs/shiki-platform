@@ -85,7 +85,7 @@ function ToastClose({
     <ToastPrimitive.Close
       aria-label="閉じる"
       className={cn(
-        "absolute right-1.5 top-1.5 flex size-8 items-center justify-center rounded-md text-current/60 pointer-coarse:size-10 transition-colors hover:text-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "absolute right-1.5 top-2.5 flex size-8 items-center justify-center rounded-md text-current/60 pointer-coarse:size-10 transition-colors hover:text-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
       {...props}

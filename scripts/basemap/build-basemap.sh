@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-basemap.sh — 背景地図のデータ（OpenMapTiles 形式の PMTiles）を OSM から作る（design.md §4.7・PIT-84）。
+# build-basemap.sh — 背景地図のデータ（OpenMapTiles 形式の PMTiles）を OSM から作る（design.md §4.7・PIT-93）。
 #
 #   使い方:
 #     build-basemap.sh --pbf <地域の .osm.pbf> --bounds <西,南,東,北> --out <出力ディレクトリ> [--jar <planetiler.jar>]
@@ -35,7 +35,7 @@ done
 
 [ -n "$PBF" ] && [ -n "$BOUNDS" ] && [ -n "$OUT" ] || { err "--pbf・--bounds・--out が必要です（--help）"; exit 2; }
 [ -f "$PBF" ] || { err ".osm.pbf がありません: $PBF"; exit 2; }
-# 西,南,東,北 の 4 つの数（範囲外の地点は背景が空白になる・PIT-84）。
+# 西,南,東,北 の 4 つの数（範囲外の地点は背景が空白になる・PIT-93）。
 if ! [[ "$BOUNDS" =~ ^-?[0-9.]+,-?[0-9.]+,-?[0-9.]+,-?[0-9.]+$ ]]; then
   err "--bounds は 西,南,東,北 の 10 進度で指定してください: $BOUNDS"; exit 2
 fi

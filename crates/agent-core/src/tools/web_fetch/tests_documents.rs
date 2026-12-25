@@ -52,6 +52,7 @@ impl rag::DocumentParser for SpyParser {
                 },
             ],
             used_ocr: true,
+            quality: None,
         })
     }
 }

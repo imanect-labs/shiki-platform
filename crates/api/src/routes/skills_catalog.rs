@@ -50,6 +50,35 @@ pub struct SkillCommandVariantDto {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SkillCatalogResponse {
     pub skills: Vec<SkillCatalogItem>,
+    /// 組み込みのスラッシュコマンド（スキルではなくアプリの操作・`gui::BUILTIN_COMMANDS`）。
+    /// スレッドの中（`thread_id` 指定）でだけ返す（会話の圧縮などスレッドが要る操作のため）。
+    pub builtin_commands: Vec<BuiltinCommandDto>,
+}
+
+/// 組み込みのスラッシュコマンド 1 件。
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BuiltinCommandDto {
+    /// コマンド名（`/` は含めない）。
+    pub name: String,
+    /// 補完候補の右に出す名前。
+    pub label: String,
+    /// 補完候補の説明。
+    pub summary: String,
+}
+
+/// 組み込みコマンドの一覧（スレッドの外では空）。
+fn builtin_commands(in_thread: bool) -> Vec<BuiltinCommandDto> {
+    if !in_thread {
+        return Vec::new();
+    }
+    gui::BUILTIN_COMMANDS
+        .iter()
+        .map(|c| BuiltinCommandDto {
+            name: c.name.to_string(),
+            label: c.label.to_string(),
+            summary: c.summary.to_string(),
+        })
+        .collect()
 }
 
 /// クエリ。`thread_id` 指定でそのスレッドのピン済み skill もマージする。
@@ -149,5 +178,20 @@ pub async fn list_skill_catalog(
             }),
         })
         .collect();
-    Ok(Json(SkillCatalogResponse { skills }))
+    Ok(Json(SkillCatalogResponse {
+        skills,
+        builtin_commands: builtin_commands(q.thread_id.is_some()),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_commands_are_offered_only_in_a_thread() {
+        assert!(builtin_commands(false).is_empty());
+        let inside = builtin_commands(true);
+        assert!(inside.iter().any(|c| c.name == "compact"), "{inside:?}");
+    }
 }

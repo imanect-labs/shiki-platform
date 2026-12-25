@@ -14,6 +14,7 @@
 /// 原因を確かめて繋ぎ直す（data-grid の diagnoseStream）。
 
 import { isGatewayFailure, upstreamUnavailable } from "@/lib/bff-upstream";
+import { dropTraceHeaders } from "@/lib/trace-headers";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -29,6 +30,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const search = new URL(req.url).search;
   const headers = new Headers(req.headers);
   for (const h of HOP) headers.delete(h);
+  dropTraceHeaders(headers);
 
   const abort = new AbortController();
   const onClientGone = () => abort.abort();

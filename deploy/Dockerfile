@@ -25,6 +25,8 @@ RUN npm install -g pnpm@9
 COPY web/package.json web/pnpm-lock.yaml web/.npmrc ./
 RUN pnpm install --frozen-lockfile
 COPY web/editor-sandbox ./editor-sandbox
+# 描画 CSS・テーマ・レイアウトはビューア（web 本体）と単一定義を共有する（相対 import）。
+COPY web/src/lib/slides ./src/lib/slides
 RUN node editor-sandbox/build.mjs
 
 # 本文は CI で準備する。ローカル build は空ディレクトリでも起動できる。
@@ -39,5 +41,12 @@ COPY --from=builder /usr/local/bin/shiki-server /usr/local/bin/shiki-server
 COPY --from=builder /usr/local/bin/shiki-tabular-runner /usr/local/bin/shiki-tabular-runner
 # スライドエディタ砂箱 dist（compose の SHIKI__GATEWAY__BUILTIN_DIR 既定 /opt/shiki/builtin）。
 COPY --from=editor-sandbox /web/editor-sandbox/dist /opt/shiki/builtin
+# 動いている版を外から確かめる値（`GET /version`）。images.yml がイメージのタグと同じコミットを渡す。
+# 最終段の末尾で入れるので、値が毎回変わっても Rust のビルドや上の COPY のキャッシュは壊さない。
+# 未指定（ローカルの素の build）なら空で、/version は null を返す。
+ARG SHIKI_BUILD_COMMIT=
+ARG SHIKI_BUILD_TIME=
+ENV SHIKI_BUILD_COMMIT=${SHIKI_BUILD_COMMIT} \
+    SHIKI_BUILD_TIME=${SHIKI_BUILD_TIME}
 EXPOSE 8080
 ENTRYPOINT ["shiki-server"]

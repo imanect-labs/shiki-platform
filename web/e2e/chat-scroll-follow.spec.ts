@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 
 import { loginViaKeycloak } from "./helpers";
 
@@ -25,6 +25,53 @@ function metrics(page: Page): Promise<Metrics> {
         : null,
     };
   });
+}
+
+/// 生成中の会話の中のボタンを、利用者と同じく「見えている位置をそのまま押す」。
+///
+/// `locator.click()` は押す前にボタンを画面に出すため会話の領域をスクロールすることがあり（当たり判定が
+/// 一度外れると位置を変えて出し直す）、そのスクロールは「上へ読み返し始めた」として追従を止めてしまう
+/// （CI で 2 回目のクリックの直前に入力なしで 178px 上へ動き、先頭まで追わずに止まっていた・#1153）。
+/// ここでは、ボタンの中心が会話の領域の中に見えていて、その点を押すとボタンに届く状態になるのを待って
+/// から、その座標をマウスで押す（スクロールさせない）。
+async function pressInPlace(page: Page, button: Locator) {
+  await expect(button).toBeVisible();
+  const scroller = await page.getByTestId("conversation-scroller").elementHandle();
+  type Aim = { x: number; y: number; top: number };
+  let aim: Aim | null = null;
+  // 押す座標と、その時点の位置を 1 回の呼び出しで取る（押す直前の位置と比べられるように）。
+  // 押した pointerdown がボタンに届いたかも、同じ呼び出しで見張り始める。
+  await expect
+    .poll(
+      async () => {
+        aim = await button.evaluate((el, s): Aim | null => {
+          const r = el.getBoundingClientRect();
+          const v = s!.getBoundingClientRect();
+          const x = r.left + r.width / 2;
+          const y = r.top + r.height / 2;
+          if (y < v.top || y > v.bottom) return null;
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || !el.contains(hit)) return null;
+          const w = window as unknown as { pressedOn?: boolean };
+          w.pressedOn = undefined;
+          document.addEventListener("pointerdown", (e) => (w.pressedOn = el.contains(e.target as Node)), {
+            capture: true,
+            once: true,
+          });
+          return { x, y, top: s!.scrollTop };
+        }, scroller);
+        return aim !== null;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  const { x, y, top } = aim!;
+  // 座標を取ってから押すまでの間に他の await を挟まない（その間にボタンが動くと別の場所を押す）。
+  await page.mouse.click(x, y);
+  // 押したのがそのボタンだった（生成で動いて別の要素を押したなら、ここで分かる形で落とす）。
+  expect(await page.evaluate(() => (window as unknown as { pressedOn?: boolean }).pressedOn)).toBe(true);
+  // 押しただけで会話の領域は上へ動かない（動けば追従が止まり、このテストの前提が崩れる）。
+  expect((await metrics(page)).top).toBeGreaterThanOrEqual(top);
 }
 
 const generating = (page: Page) => page.getByRole("button", { name: "生成を停止" });
@@ -167,8 +214,8 @@ test.describe("生成中のスクロール", () => {
     await startConversation(page, pcSend(page));
     await sendLongAnswer(page, pcSend(page), "longthink:25");
     // 思考が流れている間に、思考パネルと詳細な思考を開く。
-    await page.getByRole("button", { name: /考えています/ }).click();
-    await page.getByRole("button", { name: "詳細な思考を表示" }).click();
+    await pressInPlace(page, page.getByRole("button", { name: /考えています/ }));
+    await pressInPlace(page, page.getByRole("button", { name: "詳細な思考を表示" }));
     await expectStoppedAtAnswerStart(page);
 
     // 読んでいる詳細な思考の位置（画面上の y）。

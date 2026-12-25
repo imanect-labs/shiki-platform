@@ -13,6 +13,9 @@
                  （選ばれていなければ選択漏れか flaky。ci.yml の selection-gap ジョブが Issue にする・#922）。
   coverage-retry coverage ジョブ（cargo test）で落ちたテストバイナリを 1 回回し直す準備（#1355）。
   flaky          再試行で通ったテストを Issue 候補にする（main の flaky-report ジョブ）。
+  timings        main の全量 run の結果から、shard の割り当てに使う所要時間の表（ci/test-timings.json）を作り直す。
+
+select は、E2E と coverage を shard に分ける matrix（e2e_matrix・coverage_matrix）も出す（scripts/ci_shards.py）。
 
 依存は標準ライブラリのみ（changes ジョブに Rust ツールチェーンを入れない）。Cargo.toml は tomllib で読む。
 ロジックの検査は scripts/test_ci_select.py（quality ジョブで回す）。
@@ -32,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_scenarios  # noqa: E402  (scripts/ 直下の兄弟モジュール)
+import ci_shards  # noqa: E402
 
 # 変更されたら全量にするパス。依存グラフ・ツールチェーン・CI 自体・全テストが共有する入力
 # （migrations は Postgres を使う全テストが流す）・compose（結合テストの実行環境）。
@@ -46,15 +50,42 @@ FULL_TRIGGERS = (
     ".github/workflows/ci.yml",
     "scripts/ci-select.py",
     "scripts/ci_scenarios.py",
+    "scripts/ci_shards.py",
     "vendor/",
     "migrations/",
     "deploy/compose/",
+    # compose を使う全ジョブが前置きで呼ぶ（Docker Hub のミラー設定）。
+    "scripts/ci-docker-hub-mirror.sh",
 )
+
+# crates/ の外にあって、クレートが include_str! でコンパイル・テストに取り込むファイル（パス接頭辞 → パッケージ）。
+# web と Rust が同じ定義を読むもの（スライドのテーマカタログ・描画 CSS・web の依存の版）は、変えたら Rust 側も回す。
+# 新しく include_str! で crates/ の外を読んだら、ここに足す（足さないと web だけの PR でその Rust テストが選ばれない）。
+CROSS_TREE_INPUTS = (
+    ("web/src/lib/slides/", "shiki-chat"),
+    ("web/package.json", "shiki-chat"),
+)
+
+# 依存の定義。これを変えた PR では cargo-deny の advisories（脆弱性・yanked）も回してゲートにする。
+# advisories は advisory DB・crates.io の yank という日々変わる外の情報で判定するので、依存を変えない PR と
+# main の push では回さない（関係ない変更でマージの列を止めないため）。main は定期実行
+# （.github/workflows/deps-advisories.yml）が見る。名前で当てるので、ワークスペース外の lock
+# （crates/script-runtime/guest・crates/tabular/runner）・vendor/ のマニフェストも含む。
+# Cargo の設定（.cargo/config.toml の [patch]・[source] の差し替え・paths）も、依存の解決を変えるので含める。
+DEPS_FILE_NAMES = ("Cargo.lock", "Cargo.toml")
+# ゲストの deny-advisories.toml は、ゲストの Cargo.lock の advisories だけに使う設定（除外をほかの lock に効かせない）。
+GUEST_ADVISORIES_CONFIG = "crates/script-runtime/guest/deny-advisories.toml"
+DEPS_FILES = ("deny.toml", GUEST_ADVISORIES_CONFIG)
+DEPS_PREFIXES = (".cargo/",)
 
 # CI の起動条件（ci.yml の paths-ignore）と同じ。選択の判断に使わない。最上位の *.md だけを外し、
 # crates/ の下の .md はそのクレートの変更として扱う（include_str! でコンパイルに入るものがある・
 # 例 crates/chat/src/worker/yui_guide.md）。
 IGNORED_PREFIXES = ("docs/", ".claude/")
+
+# querylint（SQL の構文木検査・#1418）の設定とベースライン。ci.yml の querylint ジョブが変更の選択に依らず
+# 毎回回すので、ここが変わっても workspace のテストは選ばない。
+QUERYLINT_FILES = ("ci/querylint.toml", "ci/querylint-baseline.json")
 
 # パッケージ名は nextest の式・cargo の引数・GITHUB_OUTPUT に流すので、想定外の文字は通さない。
 PACKAGE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -86,13 +117,28 @@ ALWAYS_RUN_EXEMPT = {
 DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
 
+def member_manifests(root: Path, workspace: dict) -> list[Path]:
+    """ルートの Cargo.toml の workspace.members（glob）に当たり、workspace.exclude に無いクレートの Cargo.toml。
+
+    `crates/*` だけを見ると、members に足した入れ子のクレート（crates/tabular/protocol）が外のクレートの変更として
+    扱われ、選択からも検査からも外れる。"""
+    excluded = {e.rstrip("/") for e in workspace.get("exclude", [])}
+    found: set[Path] = set()
+    for pattern in workspace.get("members", []):
+        for manifest in root.glob(f"{pattern.rstrip('/')}/Cargo.toml"):
+            if manifest.parent.relative_to(root).as_posix() not in excluded:
+                found.add(manifest)
+    return sorted(found)
+
+
 def workspace_packages(root: Path) -> dict[str, dict]:
-    """crates/* の各パッケージ名 → {dir, deps}。deps は workspace 内の依存先パッケージ名（dev / build を含む）。"""
+    """workspace の各パッケージ名 → {dir, deps}。deps は workspace 内の依存先パッケージ名（dev / build を含む）。"""
     root_manifest = tomllib.loads((root / "Cargo.toml").read_text())
-    ws_deps = root_manifest.get("workspace", {}).get("dependencies", {})
+    workspace = root_manifest.get("workspace", {})
+    ws_deps = workspace.get("dependencies", {})
     members: dict[str, dict] = {}
     raw: dict[str, dict] = {}
-    for manifest in sorted(root.glob("crates/*/Cargo.toml")):
+    for manifest in member_manifests(root, workspace):
         data = tomllib.loads(manifest.read_text())
         name = data.get("package", {}).get("name")
         if not name:
@@ -120,6 +166,11 @@ def workspace_packages(root: Path) -> dict[str, dict]:
                 if dep in members and dep != name:
                     members[name]["deps"].add(dep)
     return members
+
+
+def member_manifest_paths(members: dict[str, dict]) -> set[str]:
+    """workspace のクレートの Cargo.toml（入れ子のクレート crates/tabular/protocol も含む）。"""
+    return {f"{info['dir']}/Cargo.toml" for info in members.values()}
 
 
 def reverse_closure(members: dict[str, dict], seeds: set[str]) -> set[str]:
@@ -213,7 +264,7 @@ def select(members: dict[str, dict], files: list[str], full_run: bool = False,
                 seeds |= used
                 lock_crates |= used
                 reasons.append(f"Cargo.lock: 変わった依存を使うクレート {len(used)} 件")
-        elif re.fullmatch(r"crates/[^/]+/Cargo\.toml", f):
+        elif re.fullmatch(r"crates/[^/]+/Cargo\.toml", f) or f in member_manifest_paths(members):
             # 依存・フィーチャの変更は、フィーチャ統合で依存を共有する他のクレートのビルドも変える。
             full = True
             reasons.append(f"全量（クレートの依存定義）: {f}")
@@ -226,10 +277,13 @@ def select(members: dict[str, dict], files: list[str], full_run: bool = False,
                 seeds.add(pkg)
         elif f.startswith("web/"):
             web = True
+            seeds |= {pkg for prefix, pkg in CROSS_TREE_INPUTS if f.startswith(prefix) and pkg in members}
         elif f.startswith("ingestion-worker/"):
             python = True
         elif f == ci_scenarios.TABLE:
             pass  # E2E の選び方だけが変わる（回すかどうかは他の変更で決まり、決まれば E2E を全部回す）
+        elif f in QUERYLINT_FILES:
+            pass  # querylint の設定とベースライン。専用の querylint ジョブが毎回回す（#1418）
         else:
             full = True
             reasons.append(f"全量（選択規則に無いパス）: {f}")
@@ -436,6 +490,12 @@ def tracked_files(root: Path) -> list[str]:
     return [f for f in out.split("\0") if f]
 
 
+def deps_changed(files: list[str]) -> bool:
+    """依存の定義（Cargo.lock・Cargo.toml・deny.toml・.cargo/ の設定）を変えたか。cargo-deny の advisories を回すかの判定。"""
+    return any(f in DEPS_FILES or f.startswith(DEPS_PREFIXES) or f.rsplit("/", 1)[-1] in DEPS_FILE_NAMES
+               for f in files)
+
+
 def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
     """マージキュー用: 選択規則の対象になる変更が 1 つでもあれば全量、docs だけなら何も回さない。
 
@@ -451,6 +511,9 @@ def cmd_select(args: argparse.Namespace) -> int:
     root = Path(args.root)
     members = workspace_packages(root)
     files = [] if args.full else changed_files(args.base, args.head)
+    # main の push（--full）は差分を見ないので false。マージキューは全量に倒す前の差分で判定し、base を取れずに
+    # 差分を見られないとき（--full --deps）は、依存を変えたかを判断できないので回す。
+    deps = args.deps or deps_changed(files)
     if args.full_if_changed and not args.full:
         args.full, files = full_if_changed(files)
     lock = None
@@ -459,16 +522,22 @@ def cmd_select(args: argparse.Namespace) -> int:
             lock = (git_show(args.base, "Cargo.lock"), git_show(args.head, "Cargo.lock"))
         except subprocess.CalledProcessError:
             lock = None  # 片側に無い（追加・削除）: select が全量に倒す
-    scenarios = ci_scenarios.Scenarios.from_repo(root, tracked_files(root))
+    tracked = tracked_files(root)
+    scenarios = ci_scenarios.Scenarios.from_repo(root, tracked)
     sel = select(members, files, full_run=args.full, lock=lock, scenarios=scenarios)
     sel["files"] = [f for f in files if not is_ignored(f)]
+    sel["deps"] = deps
+    sel.update(shard_matrices(root, members, tracked, sel))
     for reason in sel["reasons"] + sel["e2e_reasons"]:
         print(f"# {reason}", file=sys.stderr)
     write_outputs(
         args.github_output,
-        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "nextest_filter", "cargo_packages",
+        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "nextest_filter", "cargo_packages",
                              "always_run_tests", "e2e_args")},
     )
+    # matrix は JSON 1 行で出す（ci.yml が fromJSON で strategy.matrix.include に渡す）。
+    write_outputs(args.github_output, {k: json.dumps(sel[k], ensure_ascii=False, separators=(",", ":"))
+                                       for k in ("e2e_matrix", "coverage_matrix")})
     if args.json:
         Path(args.json).write_text(json.dumps(sel, ensure_ascii=False, indent=1), encoding="utf-8")
     if args.github_output:
@@ -480,21 +549,38 @@ def cmd_select(args: argparse.Namespace) -> int:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write("### テストの選択（scripts/ci-select.py）\n\n")
             fh.write(f"- 全量: {sel['full']}\n")
-            for key in ("rust", "web", "python", "compose"):
+            for key in ("rust", "web", "python", "compose", "deps"):
                 fh.write(f"- {key}: {sel[key]}\n")
             if not sel["full"]:
                 fh.write(f"- Rust の対象パッケージ（{len(sel['packages'])}）: {', '.join(sel['packages']) or 'なし'}\n")
             for reason in sel["reasons"][:20]:
                 fh.write(f"- {reason}\n")
+            fh.write(f"- coverage の shard: {len(sel['coverage_matrix'])}\n")
             if sel["compose"]:
                 spec_list = "全部" if sel["e2e_all"] else f"{len(sel['e2e'])} 本: {', '.join(sel['e2e'])}"
                 fh.write(f"\n#### E2E（{ci_scenarios.TABLE}）\n\n- 回す spec: {spec_list}\n")
+                fh.write(f"- shard: {len(sel['e2e_matrix'])}（{ci_shards.TIMINGS} の所要で割り当て）\n")
                 for reason in sel["e2e_reasons"][:20]:
                     fh.write(f"- {reason}\n")
                 if sel["unmapped"]:
                     fh.write("\n**対応表に無いため E2E を全部回した**（載せると必要な spec だけになる）:\n\n")
                     fh.write("".join(f"- {md_code(h)}\n" for h in sel["unmapped"][:20]))
     return 0
+
+
+def shard_matrices(root: Path, members: dict[str, dict], tracked: list[str], sel: dict) -> dict:
+    """E2E と coverage を shard に分ける matrix（scripts/ci_shards.py）。回さないジョブにも 1 shard を出す
+    （ジョブの if より先に strategy の fromJSON が評価されても壊れないように）。"""
+    timings = ci_shards.load_timings(root)
+    specs: list[str] = []
+    if sel["compose"]:
+        # 選んだ spec が無い（e2e_args が空）ときは、今までどおり全部回す（空の引数の playwright test と同じ）。
+        specs = list(sel["e2e"]) if not sel["e2e_all"] and sel["e2e"] else ci_shards.e2e_specs(tracked)
+    return {
+        "e2e_matrix": ci_shards.e2e_matrix(specs, timings["e2e"]),
+        "coverage_matrix": ci_shards.coverage_matrix(sel["full"], ci_shards.integration_tests(root, members),
+                                                     timings["coverage"]),
+    }
 
 
 def always_run_errors(root: Path, members: dict[str, dict]) -> list[str]:
@@ -644,11 +730,12 @@ def cargo_failures(log: str) -> list[dict]:
 def retry_args(failure: dict, full: bool) -> str:
     """落ちたバイナリだけを回し直す cargo の引数。
 
-    全量の run は `--workspace` で計装ビルドしているので、結合テスト（--test）は `--workspace` のまま絞る
-    （`-p` にするとフィーチャ集合が変わって計装ビルドがやり直しになる）。lib・doc は名前で絞れないので `-p` にする。
+    全量の run は `--workspace` で計装ビルドしているので、結合テスト（--test）とバイナリ（--bin）は `--workspace` のまま
+    名前で絞る（`-p` にするとフィーチャ集合が変わって計装ビルドがやり直しになり、coverage の shard 1 で 4 分かかった）。
+    lib・doc は名前で絞れないので `-p` にする。
     """
-    if failure["kind"] == "test" and full:
-        return f"--workspace --test {failure['name']}"
+    if failure["kind"] in ("test", "bin") and full and failure["name"]:
+        return f"--workspace --{failure['kind']} {failure['name']}"
     args = f"-p {failure['package']}"
     if failure["kind"]:
         args += f" --{failure['kind']}"
@@ -741,6 +828,7 @@ def cmd_flaky(args: argparse.Namespace) -> int:
 # ジョブ → それを回すかを決める選択結果のキー（ci.yml の各ジョブの if: と同じ）。
 JOB_FLAGS = {
     "rust": "rust", "coverage": "rust", "data-strategies": "rust", "cargo-deny": "rust",
+    "cargo-deny-advisories": "deps",
     "build-server": "compose", "compose-smoke": "compose", "web-e2e": "compose",
     "tabular-runner": ("rust", "compose"), "gen-api": ("web", "compose"),
     "web": "web", "python": "python",
@@ -865,6 +953,31 @@ def cmd_diff_coverage(args: argparse.Namespace) -> int:
     return 0 if result["percent"] >= args.min else 1
 
 
+def cmd_timings(args: argparse.Namespace) -> int:
+    """main の全量 run の結果（coverage の cargo test のログ・E2E の e2e-results.json）から所要時間の表を作り直す。
+
+    渡した結果に無い区分（coverage か e2e）は今の表の値を残す。"""
+    base = Path(args.dir)
+    path = Path(args.output)
+    current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    coverage: dict[str, float] = {}
+    for log in sorted(base.rglob("*.log")):
+        for name, sec in ci_shards.coverage_timings(log.read_text(encoding="utf-8", errors="replace")).items():
+            coverage[name] = round(coverage.get(name, 0.0) + sec, 1)
+    e2e: dict[str, float] = {}
+    for report in sorted(base.rglob("e2e-results.json")):
+        for name, sec in ci_shards.e2e_timings(json.loads(report.read_text(encoding="utf-8"))).items():
+            e2e[name] = round(e2e.get(name, 0.0) + sec, 1)
+    out = {
+        "_comment": "shard の割り当てに使う所要時間（秒）。scripts/ci-select.py timings で main の全量 run の結果から作り直す",
+        "coverage": dict(sorted((coverage or current.get("coverage", {})).items())),
+        "e2e": dict(sorted((e2e or current.get("e2e", {})).items())),
+    }
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(f"coverage: {len(out['coverage'])} 件・e2e: {len(out['e2e'])} 件 → {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -874,6 +987,12 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--output", required=True, help="Issue 候補 [{title, body}] の書き出し先")
     f.add_argument("--limit", type=int, default=20, help="1 回の run で記録する上限")
     f.set_defaults(func=cmd_flaky)
+
+    t = sub.add_parser("timings", help="main の全量 run の結果から shard の所要時間の表を作り直す")
+    t.add_argument("--dir", required=True,
+                   help="結果（coverage の cargo-test*.log・E2E の e2e-results.json。gh run download で落としたもの）")
+    t.add_argument("--output", default=ci_shards.TIMINGS)
+    t.set_defaults(func=cmd_timings)
 
     r = sub.add_parser("coverage-retry", help="coverage ジョブで落ちたテストバイナリを 1 回回し直す準備")
     r.add_argument("--log", required=True, action="append",
@@ -887,6 +1006,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--base", default="HEAD^1")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--full", action="store_true", help="変更に関係なく全量（main への push）")
+    p.add_argument("--deps", action="store_true",
+                   help="差分に関係なく cargo-deny の advisories も回す（差分を取れないマージキューの全量）")
     p.add_argument("--full-if-changed", action="store_true",
                    help="docs 以外の変更があれば全量、docs だけなら何も回さない（マージキュー）")
     p.add_argument("--root", default=".")

@@ -182,6 +182,57 @@ impl ChatStore {
         .map_err(map_db)
     }
 
+    /// 生成に失敗したワーカーが、自分のリースを手放す（再試行で取り直せるようにする）。
+    ///
+    /// 状態は変えず、`lease_until` だけを今にする。再試行で再配信されたジョブの `claim_run` は
+    /// リース失効の running として取り直す（fencing +1）。止めたハートビートの送信済みの延長が
+    /// 解放の後に届いてリースが延び直しても、再配信されたジョブは捨てられずにその期限まで先送り
+    /// される（[`Self::held_lease_remaining`]）ので、取り直しが最大リース 1 本分遅れるだけで済む。手放さないと、再配信がリースの残り
+    /// （`lease_secs`）より早いとき `claim_run` が取れず、ジョブは ack されて run は誰にも続けられない
+    /// （同じスレッドの後続の発話も、孤児回収まで順番待ちのまま止まる）。fencing 不一致（既に別の
+    /// ワーカーが取り直した）なら何もしない。手放したら true。
+    pub async fn release_run_lease(
+        &self,
+        run_id: Uuid,
+        fencing_token: i64,
+    ) -> Result<bool, ChatError> {
+        let n = sqlx::query(
+            // tenant-sql: allow(fencing 付きの内部 run_id でリースを手放す)
+            // org-sql: allow(fencing 付きの内部 run_id でリースを手放す)
+            "UPDATE generation_run SET lease_until = now(), updated_at = now() \
+             WHERE run_id = $1 AND fencing_token = $2 \
+               AND status IN ('running', 'waiting_approval')",
+        )
+        .bind(run_id)
+        .bind(fencing_token)
+        .execute(&self.db)
+        .await
+        .map_err(map_db)?
+        .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// run がまだ終わっていなければ（queued・running・waiting_approval）、持ち主のリースの残り秒数。
+    ///
+    /// `claim_run` が取れなかったジョブを、捨てて（ack）よいか・いつまで先送りするかの判定に使う。
+    /// `None`＝終わっている（捨ててよい）。`Some(残り)`＝別のワーカーが有効なリースを持っている。
+    /// 持ち主が落ちていても（失敗時の解放に失敗した・プロセスが死んだ）リースは期限で切れるので、
+    /// ジョブは捨てずにその期限まで先送りする（承認待ちで持ち主が生きている間は、延長のたびに
+    /// 先が延びるので、リースの長さごとに 1 回見るだけになる）。
+    pub async fn held_lease_remaining(&self, run_id: Uuid) -> Result<Option<f64>, ChatError> {
+        sqlx::query_scalar::<_, f64>(
+            // tenant-sql: allow(ワーカーが claim できなかった内部 run_id の状態確認)
+            // org-sql: allow(ワーカーが claim できなかった内部 run_id の状態確認)
+            "SELECT greatest(coalesce(extract(epoch FROM lease_until - now()), 0), 0)::float8 \
+             FROM generation_run WHERE run_id = $1 \
+               AND status IN ('queued', 'running', 'waiting_approval')",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(map_db)
+    }
+
     /// リースを延長し、最新の cancel_requested を返す（ハートビート・ゾンビは fencing で弾く）。
     /// 戻り値 `None` = fencing 不一致 or 非 running（リースを失った＝停止すべき）。
     pub async fn heartbeat(
@@ -272,14 +323,18 @@ impl ChatStore {
             last_error,
             terminal_event,
             &[],
+            None,
         )
         .await
     }
 
     /// [`Self::finalize_run`] に、本文の図のワークフローのボタンの束縛（#604）を添えて確定する。
     ///
-    /// 束縛は本文と**同じトランザクション**で書く。確定した直後に押されても束縛が見え、
+    /// 束縛と回答の文脈の控え（`context_snapshot`）は本文と**同じトランザクション**で書く。確定した直後に押されても束縛が見え、
     /// 本文が確定しなかった（fencing 不一致）ときは束縛も残らない。
+    ///
+    /// `terminal_event` が `Done` なら、その `stop_reason`（回答が途中で止まった理由・GAP-106）を
+    /// `message.stop_reason` にも書く（それ以外の確定では消す）。
     #[allow(clippy::too_many_arguments)]
     pub async fn finalize_run_with_ui(
         &self,
@@ -290,6 +345,7 @@ impl ChatStore {
         last_error: Option<&str>,
         terminal_event: Option<&StreamEventKind>,
         ui_bindings: &[crate::yui_actions::UiWorkflowBinding],
+        context_snapshot: Option<(&[super::SnapshotEntry], i32)>,
     ) -> Result<bool, ChatError> {
         let mut tx = self.db.begin().await.map_err(map_db)?;
         // 回答が確定したらスレッドの更新日を進める（サイドバー履歴の先頭へ上げる。別の画面に
@@ -321,14 +377,25 @@ impl ChatStore {
             tx.rollback().await.map_err(map_db)?;
             return Ok(false);
         };
+        // 回答が途中で止まった理由（GAP-106）は、終端の done イベントと同じ値を本文と同じ TX で残す
+        // （読み直しても注記が出る・イベントとメッセージで食い違わない）。done 以外の確定は null。
+        let stop_reason = match terminal_event {
+            Some(StreamEventKind::Done { stop_reason, .. }) => *stop_reason,
+            _ => None,
+        };
         // tenant-sql: allow(fencing 済みの run 行から得た message_id で本文確定)
-        sqlx::query("UPDATE message SET content = $2 WHERE id = $1")
+        sqlx::query("UPDATE message SET content = $2, stop_reason = $3 WHERE id = $1")
             .bind(message_id)
             .bind(Json(content))
+            .bind(stop_reason.map(crate::model::StopReason::as_str))
             .execute(&mut *tx)
             .await
             .map_err(map_db)?;
         super::yui_actions::insert_bindings(&mut tx, message_id, ui_bindings).await?;
+        // 回答の文脈の控え（#52）も同じ TX で書く（確定した回答に控えが欠けない）。
+        if let Some((entries, truncated)) = context_snapshot {
+            super::context_snapshot::insert_in_tx(&mut tx, run_id, entries, truncated).await?;
+        }
         // 端末確定でチェックポイントを落とす（再開対象でなくなった run の履歴 JSON を残さない・#351）。
         // tenant-sql: allow(fencing 確定済みの run の checkpoint を消去)
         sqlx::query("UPDATE generation_run SET checkpoint = NULL WHERE run_id = $1")

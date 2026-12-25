@@ -176,7 +176,10 @@ export const OfficeEditor = React.forwardRef<
         title="Office 文書エディタ"
         data-testid="office-frame"
         className="h-full w-full border-0"
-        allow="clipboard-read; clipboard-write"
+        // 許可先のオリジンを明示する。この iframe は src を持たず form POST で Collabora を開くので、
+        // 既定（'src' = src 属性のオリジン）では Collabora に委譲されず、コピーが
+        // navigator.clipboard.write の拒否で「ショートカットを使って」の警告に落ちる。
+        allow={`clipboard-read ${collaboraOrigin}; clipboard-write ${collaboraOrigin}`}
         onLoad={() => {
           // about:blank（初期 load）は同一オリジンで href が読める＝無視。Collabora 到着後は
           // クロスオリジンで参照が throw する＝読み込み完了。

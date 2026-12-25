@@ -692,3 +692,474 @@ async fn login_registers_users_and_requests_backfill() {
             .unwrap();
     assert_eq!(n, 0, "次の実行は初回と同じく遡る");
 }
+
+/// 何もしないオブジェクトストア（集計は名前の取得だけで本体を読まない）。
+struct FakeStore;
+
+#[async_trait]
+impl storage::object_store::ObjectStore for FakeStore {
+    async fn ensure_bucket(&self) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+    async fn presign_get_internal(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+    ) -> Result<String, storage::ObjectStoreError> {
+        Ok("http://fake/internal".into())
+    }
+    async fn presign_put(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+        _len: i64,
+    ) -> Result<String, storage::ObjectStoreError> {
+        Ok("http://test/put".into())
+    }
+    async fn presign_get(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+        _filename: Option<&str>,
+        _content_type: Option<&str>,
+    ) -> Result<String, storage::ObjectStoreError> {
+        Ok("http://test/get".into())
+    }
+    async fn read_and_hash(&self, _key: &str) -> Result<(String, u64), storage::ObjectStoreError> {
+        Err(storage::ObjectStoreError::NotFound("test".into()))
+    }
+    async fn put_object(
+        &self,
+        _key: &str,
+        _bytes: Vec<u8>,
+        _content_type: &str,
+    ) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+    async fn get_object(&self, _key: &str) -> Result<Vec<u8>, storage::ObjectStoreError> {
+        Err(storage::ObjectStoreError::NotFound("test".into()))
+    }
+    async fn exists(&self, _key: &str) -> Result<bool, storage::ObjectStoreError> {
+        Ok(false)
+    }
+    async fn copy(&self, _src: &str, _dst: &str) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+    async fn delete(&self, _key: &str) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+    async fn list_prefix(
+        &self,
+        _prefix: &str,
+        _continuation: Option<&str>,
+    ) -> Result<(Vec<String>, Option<String>), storage::ObjectStoreError> {
+        Ok((vec![], None))
+    }
+    async fn delete_batch(&self, _keys: &[String]) -> Result<(), storage::ObjectStoreError> {
+        Ok(())
+    }
+}
+
+/// 管理者が開けない文書だけを拒否する authz（StorageService に渡す）（`denied` に入れた file の viewer だけ false）。
+struct DenyFiles(Vec<String>);
+
+#[async_trait]
+impl AuthzClient for DenyFiles {
+    async fn check(
+        &self,
+        _s: &Subject,
+        _r: Relation,
+        o: &FgaObject,
+        _c: Consistency,
+    ) -> Result<bool, AuthzError> {
+        Ok(!self.0.iter().any(|d| d == o.as_str()))
+    }
+    async fn write_tuple(
+        &self,
+        _s: &Subject,
+        _r: Relation,
+        _o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        Ok(true)
+    }
+    async fn delete_tuple(
+        &self,
+        _s: &Subject,
+        _r: Relation,
+        _o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        Ok(true)
+    }
+    async fn read_tuples(
+        &self,
+        _o: &FgaObject,
+        _r: Option<Relation>,
+    ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        Ok(vec![])
+    }
+    async fn list_objects(
+        &self,
+        _s: &Subject,
+        _r: Relation,
+        _t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        Ok(vec![])
+    }
+    async fn delete_object_tuples(&self, _o: &FgaObject) -> Result<u32, AuthzError> {
+        Ok(0)
+    }
+    async fn read_subject_objects(
+        &self,
+        _s: &Subject,
+        _t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        Ok(vec![])
+    }
+}
+
+/// 見つからなかった文書の集計: 文書ごとの回数と段階の内訳。管理者が開けない文書・削除済み・
+/// 別組織の文書は名前を出さず `hidden` にまとめる。部署の範囲外（別テナント）は数えない。
+#[tokio::test]
+async fn missed_documents_hide_files_the_admin_cannot_open() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let other_tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let chat = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+        .await
+        .unwrap();
+
+    // file を作る（org を変えると別組織、deleted=true で削除済み）。
+    async fn file(pool: &PgPool, tenant: &str, org: &str, name: &str, deleted: bool) -> uuid::Uuid {
+        let sha = format!("{:0>64}", uuid::Uuid::new_v4().simple().to_string());
+        sqlx::query(
+            "INSERT INTO blob (tenant_id, org, sha256, size_bytes, content_type, object_key, \
+                               refcount) VALUES ($1, $2, $3, 10, 'text/plain', $4, 1)",
+        )
+        .bind(tenant)
+        .bind(org)
+        .bind(&sha)
+        .bind(format!("{tenant}/{org}/{sha}"))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query_scalar(
+            "INSERT INTO node (org, tenant_id, kind, name, blob_sha256, size_bytes, content_type, \
+                               created_by, updated_by, deleted_at) \
+             VALUES ($1, $2, 'file', $3, $4, 10, 'text/plain', 'x', 'x', \
+                     CASE WHEN $5 THEN now() END) RETURNING id",
+        )
+        .bind(org)
+        .bind(tenant)
+        .bind(name)
+        .bind(&sha)
+        .bind(deleted)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+    let visible = file(&pool, &tenant, "acme", "旅費規程.pdf", false).await;
+    let secret = file(&pool, &tenant, "acme", "人事評価.xlsx", false).await;
+    let deleted = file(&pool, &tenant, "acme", "古い規程.pdf", true).await;
+
+    // 👎「見つからなかった」と期待した文書（段階は保存値をそのまま入れる）。
+    async fn seed_one(
+        chat: &ChatStore,
+        tenant: &str,
+        user: &str,
+        file_id: uuid::Uuid,
+        stage: &str,
+    ) {
+        let c = ctx(tenant, user);
+        let t = chat
+            .create_thread(&c, "会話", false, None, None)
+            .await
+            .unwrap();
+        let posted = chat
+            .post_message(
+                &c,
+                t.id,
+                "規程は？",
+                &[],
+                None,
+                Some(false),
+                false,
+                &[],
+                None,
+            )
+            .await
+            .unwrap();
+        chat.set_feedback(
+            &c,
+            t.id,
+            posted.assistant_message_id,
+            -1,
+            Some("not_found"),
+            None,
+        )
+        .await
+        .unwrap();
+        chat.save_expected(
+            &c,
+            posted.assistant_message_id,
+            Some("trace"),
+            &[rag::FileDiagnosis {
+                file_id,
+                stage: rag::MissStage::parse(stage).unwrap(),
+                dense_rank: Some(3),
+                keyword_rank: None,
+                rerank_rank: None,
+                score: Some(0.2),
+            }],
+        )
+        .await
+        .unwrap();
+    }
+    let mut seeded = 0;
+    for (user, file_id, stage) in [
+        ("u0", visible, "indexing"),
+        ("u1", visible, "below_min_score"),
+        ("u2", visible, "indexing"),
+        ("u0", secret, "not_retrieved"),
+        ("u1", deleted, "not_indexed"),
+    ] {
+        seed_one(&chat, &tenant, user, file_id, stage).await;
+        seeded += 1;
+    }
+    // 別テナントの行は数えない。
+    let oc = ctx(&other_tenant, "u9");
+    let t = chat
+        .create_thread(&oc, "会話", false, None, None)
+        .await
+        .unwrap();
+    let posted = chat
+        .post_message(
+            &oc,
+            t.id,
+            "規程は？",
+            &[],
+            None,
+            Some(false),
+            false,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    chat.set_feedback(
+        &oc,
+        t.id,
+        posted.assistant_message_id,
+        -1,
+        Some("not_found"),
+        None,
+    )
+    .await
+    .unwrap();
+    chat.save_expected(
+        &oc,
+        posted.assistant_message_id,
+        None,
+        &[rag::FileDiagnosis {
+            file_id: visible,
+            stage: rag::MissStage::Included,
+            dense_rank: None,
+            keyword_rank: None,
+            rerank_rank: None,
+            score: None,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let admin = ctx(&tenant, "admin");
+    let storage = storage::StorageService::new(
+        pool.clone(),
+        Arc::new(FakeStore),
+        Arc::new(DenyFiles(vec![admin
+            .ns()
+            .file(&secret.to_string())
+            .as_str()
+            .to_string()])),
+        std::time::Duration::from_secs(120),
+        std::time::Duration::from_secs(900),
+        1024 * 1024,
+    );
+    let got = InsightsService::new(pool.clone())
+        .missed_documents(&storage, &admin, &range(None))
+        .await
+        .unwrap();
+    assert_eq!(got.total, seeded);
+    assert_eq!(got.items.len(), 1, "開ける文書だけ名前を出す: {got:?}");
+    let doc = &got.items[0];
+    assert_eq!(
+        (doc.file_id, doc.name.as_str(), doc.count),
+        (visible, "旅費規程.pdf", 3)
+    );
+    let stages: Vec<(rag::MissStage, i64)> =
+        doc.stages.iter().map(|s| (s.stage, s.count)).collect();
+    assert_eq!(
+        stages,
+        [
+            (rag::MissStage::Indexing, 2),
+            (rag::MissStage::BelowMinScore, 1)
+        ],
+        "回数の多い順"
+    );
+    assert!(
+        got.hidden.is_empty(),
+        "伏せた分が 5 件未満なら内訳も出さない（個別の診断を推測させない）: {got:?}"
+    );
+    let text = format!("{got:?}");
+    assert!(!text.contains("人事評価") && !text.contains(&secret.to_string()));
+
+    // 伏せた分が 5 件以上になれば、名前を伏せたまま段階の内訳だけ出す。
+    for user in ["u2", "u3", "u4"] {
+        seed_one(&chat, &tenant, user, secret, "not_retrieved").await;
+        seeded += 1;
+    }
+    let got = InsightsService::new(pool.clone())
+        .missed_documents(&storage, &admin, &range(None))
+        .await
+        .unwrap();
+    assert_eq!(got.total, seeded);
+    let hidden: Vec<(rag::MissStage, i64)> =
+        got.hidden.iter().map(|s| (s.stage, s.count)).collect();
+    assert_eq!(
+        hidden,
+        [
+            (rag::MissStage::NotRetrieved, 4),
+            (rag::MissStage::NotIndexed, 1)
+        ],
+        "開けない文書・削除済みは名前を伏せて段階だけ"
+    );
+    let text = format!("{got:?}");
+    assert!(!text.contains("人事評価") && !text.contains(&secret.to_string()));
+
+    // 期間外（昨日まで）なら 0 件。
+    let yesterday = today_jst() - Duration::days(1);
+    let empty = InsightsService::new(pool.clone())
+        .missed_documents(
+            &storage,
+            &admin,
+            &Range {
+                from: yesterday,
+                to: yesterday,
+                dept: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (empty.total, empty.items.len(), empty.hidden.len()),
+        (0, 0, 0)
+    );
+}
+
+/// 自分が残した診断の結果は、文書の閲覧権限を今の時点で確かめ直して返す（剥奪・削除後は返さない）。
+#[tokio::test]
+async fn my_expected_rechecks_file_permission() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let allow = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+        .await
+        .unwrap();
+    let c = ctx(&tenant, "u0");
+    let sha = format!("{:0>64}", uuid::Uuid::new_v4().simple().to_string());
+    sqlx::query(
+        "INSERT INTO blob (tenant_id, org, sha256, size_bytes, content_type, object_key, refcount) \
+         VALUES ($1, 'acme', $2, 10, 'text/plain', $3, 1)",
+    )
+    .bind(&tenant)
+    .bind(&sha)
+    .bind(format!("{tenant}/acme/{sha}"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let file: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO node (org, tenant_id, kind, name, blob_sha256, size_bytes, content_type, \
+                           created_by, updated_by) \
+         VALUES ('acme', $1, 'file', '規程.pdf', $2, 10, 'text/plain', 'x', 'x') RETURNING id",
+    )
+    .bind(&tenant)
+    .bind(&sha)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let t = allow
+        .create_thread(&c, "会話", false, None, None)
+        .await
+        .unwrap();
+    let posted = allow
+        .post_message(
+            &c,
+            t.id,
+            "規程は？",
+            &[],
+            None,
+            Some(false),
+            false,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    allow
+        .set_feedback(
+            &c,
+            t.id,
+            posted.assistant_message_id,
+            -1,
+            Some("not_found"),
+            None,
+        )
+        .await
+        .unwrap();
+    allow
+        .save_expected(
+            &c,
+            posted.assistant_message_id,
+            None,
+            &[rag::FileDiagnosis {
+                file_id: file,
+                stage: rag::MissStage::Indexing,
+                dense_rank: None,
+                keyword_rank: None,
+                rerank_rank: None,
+                score: None,
+            }],
+        )
+        .await
+        .unwrap();
+    let expected = |fb: Vec<chat::MessageFeedback>| fb[0].expected.len();
+    assert_eq!(
+        expected(allow.my_feedback(&c, t.id, None).await.unwrap()),
+        1
+    );
+
+    // 閲覧権限が剥奪された（authz が拒否する）なら返さない。評価そのものは返す。
+    let denied = ChatStore::connect(
+        pool.clone(),
+        Arc::new(DenyFiles(vec![c
+            .ns()
+            .file(&file.to_string())
+            .as_str()
+            .to_string()])),
+        None,
+    )
+    .await
+    .unwrap();
+    let fb = denied.my_feedback(&c, t.id, None).await.unwrap();
+    assert_eq!(fb.len(), 1, "評価は残る");
+    assert_eq!(fb[0].expected.len(), 0, "読めない文書の診断は返さない");
+
+    // 削除された文書も返さない。
+    sqlx::query("UPDATE node SET deleted_at = now() WHERE id = $1")
+        .bind(file)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        expected(allow.my_feedback(&c, t.id, None).await.unwrap()),
+        0
+    );
+}

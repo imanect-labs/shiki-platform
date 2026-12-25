@@ -64,7 +64,9 @@ services:
     # 26.2 で Standard Token Exchange（RFC 8693・V2）が GA（プレビュー flag 不要）。
     # ミニアプリ B2 の on-behalf-of は client 属性 standard.token.exchange.enabled=true で有効化する
     # （Task 9.7・crates/app-gateway/src/oauth.rs）。
-    image: quay.io/keycloak/keycloak:26.2
+    image: shiki-keycloak:26.2.5
+    build:
+      context: ../keycloak
     command: ["start-dev", "--import-realm", "--http-port=8080"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
@@ -276,6 +278,10 @@ services:
       # SHIKI__STORAGE__S3__INTERNAL_ENDPOINT のホスト）。それ以外（qdrant:6333 等の内部ホスト・
       # IP リテラル・リダイレクト先）は取りに行かない。空は URL 経路を全て拒否する（#812）。
       SOURCE_URL_ALLOWED_HOSTS: ${INGESTION_SOURCE_URL_ALLOWED_HOSTS-rustfs:9000}
+      # トレースの送り先（shiki-server と同じ OTLP_ENDPOINT・gRPC）。observability profile で
+      # `OTLP_ENDPOINT=http://otel-collector:4317` を渡したときだけ有効。空 = エクスポートしない。
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: ingestion-worker
     volumes:
       - hf-cache:/models
     ports:
@@ -538,6 +544,11 @@ services:
     build:
       context: ../..
       dockerfile: deploy/Dockerfile
+      # `GET /version` に埋め込む値。未指定なら null を返す
+      # （例: SHIKI_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build shiki-server）。
+      args:
+        SHIKI_BUILD_COMMIT: ${SHIKI_BUILD_COMMIT:-}
+        SHIKI_BUILD_TIME: ${SHIKI_BUILD_TIME:-}
     environment:
       SHIKI__SERVER__HOST: "0.0.0.0"
       SHIKI__SERVER__PORT: "8080"
@@ -582,6 +593,12 @@ services:
       SHIKI__GATEWAY__B1_PORT: "8091"
       SHIKI__GATEWAY__PUBLIC_ORIGIN: ${SHIKI__GATEWAY__PUBLIC_ORIGIN:-http://localhost:8090}
       SHIKI__GATEWAY__WEB_ORIGIN: ${SHIKI__GATEWAY__WEB_ORIGIN:-http://localhost:3000}
+      # Webhook の受け口（hooks リスナ 8092・engine.md §5.7）。既定はオフ（空）。オンにするには 3 つとも書く:
+      # HOOKS_PORT=8092・HOOKS_BASE_URL=送り手から見たオリジン・SECRETS__MASTER_KEY_FILE=鍵ファイル（URL と署名の鍵を
+      # 暗号化して持つ）。ingress の背後に置くなら TRUSTED_PROXIES にその番地を書く（'["10.0.0.0/8"]'）。
+      SHIKI__GATEWAY__HOOKS_PORT: ${SHIKI__GATEWAY__HOOKS_PORT:-}
+      SHIKI__GATEWAY__HOOKS_BASE_URL: ${SHIKI__GATEWAY__HOOKS_BASE_URL:-}
+      SHIKI__SECRETS__MASTER_KEY_FILE: ${SHIKI__SECRETS__MASTER_KEY_FILE:-}
       # 監視は observability profile のオプトイン。空 = OTel エクスポート無効。
       SHIKI__TELEMETRY__OTLP_ENDPOINT: ${OTLP_ENDPOINT:-}
       SHIKI__TELEMETRY__SERVICE_NAME: shiki-server
@@ -648,6 +665,16 @@ services:
       # ワークフロー実行時（Phase 10）。launcher/worker/scheduler を有効化（エディタからの実行・
       # スケジュール発火・実行履歴 SSE が動く）。
       SHIKI__WORKFLOW__ENABLED: ${SHIKI__WORKFLOW__ENABLED:-true}
+      # ワークフローの AI エージェント（agent.invoke）の web ページを読む道具が読んでよいサイトの天井（BUG-6）。
+      # 例: '["docs.example.com", "*.example.org"]'。未設定・空なら web ページを読む道具は提示しない
+      # （SHIKI__WORKFLOW__HTTP_ALLOWLIST には戻さない・D-59。ノードの設定はこの部分集合に限る）。
+      # SHIKI__WORKFLOW__AGENT__WEB_ALLOWLIST: '["docs.example.com"]'
+      # 外へ出るのに中継（フォワードプロキシ）が要る環境で、ワークフローの外部への送信・web.fetch・回答の画像の取得・
+      # ミニアプリの関数の外部 HTTP を通す中継（GAP-72）。環境の HTTP_PROXY / HTTPS_PROXY は、これらの送信には使わない。http:// の
+      # ホストとポートだけを書き、認証のパスワードはファイルで渡す（URL に利用者名やパスワードを書くと起動しない）。
+      # SHIKI__EGRESS__PROXY_URL: http://proxy.corp.example:8080
+      # SHIKI__EGRESS__PROXY_USERNAME: shiki
+      # SHIKI__EGRESS__PROXY_PASSWORD_FILE: /run/secrets/egress-proxy-password
       # RAG（Phase 2）: インジェスト・パイプラインと検索。
       SHIKI__BUG_REPORT__ENABLED: ${SHIKI_BUG_REPORT_ENABLED:-false}
       SHIKI__BUG_REPORT__BACKEND: ${SHIKI_BUG_REPORT_BACKEND:-disabled}
@@ -661,7 +688,7 @@ services:
       SHIKI__HELP__MAX_CHUNKS: ${SHIKI__HELP__MAX_CHUNKS:-20000}
       SHIKI__RAG__ENABLED: ${SHIKI__RAG__ENABLED:-true}
       SHIKI__CHAT__SANDBOX_ENDPOINT: http://sandbox-orchestrator:50000
-      # コード実行系（code_interpreter / shell / workflow agent_invoke）の隔離ティア（admin ポリシー）。
+      # コード実行系（code_interpreter / shell / workflow の agent.invoke の道具 code.run）の隔離ティア（admin ポリシー）。
       # gvisor（既定・#346。rootfs は numpy/pandas 同梱・orchestrator イメージに焼き込み済み）/
       # wasm / firecracker。runsc の動かない環境（KVM 不要だが非特権 userns が必要）では
       # `SHIKI__CHAT__SANDBOX_BACKEND=wasm` で明示的に退避する（自動降格はしない・design §4.6）。
@@ -714,6 +741,8 @@ services:
       # 第2リスナ（ゲートウェイ・別オリジン）と第3リスナ（B1 配信）。
       - "8090:8090"
       - "8091:8091"
+      # Webhook の受け口（hooks リスナ・既定はオフで、オフの間は何も応答しない）。
+      - "8092:8092"
       # ブラウザ ↔ Collabora の中継（office.relay_port・PIT-68）。ブラウザはここから Collabora を開く
       # （Collabora 自体はポートを公開しない）。office 無効時は中継が起動しないので何も応答しない。
       - "127.0.0.1:9980:9980"

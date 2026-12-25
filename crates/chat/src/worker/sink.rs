@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::stream_map::to_stream_kind;
 use crate::model::{ContentBlock, StreamEventKind};
-use crate::store::ChatStore;
+use crate::store::{ChatStore, SnapshotBuilder};
 
 /// durable 保存するチェックポイントの封筒（#351）。
 ///
@@ -39,11 +39,21 @@ pub(crate) struct WorkerSink {
     content: Vec<ContentBlock>,
     /// リース喪失（fencing 不一致）を検知したか。
     lost_lease: bool,
-    /// ステップ境界のチェックポイントを durable run 行へ永続化するか（自律 run のみ・#351）。
+    /// ステップ境界のチェックポイントを durable run 行へ永続化するか（#351）。
+    ///
+    /// 自律 run と再開した run は最初から。通常の会話は、作成系の道具（[`super::builder_tools::CHECKPOINT_ON`]）の
+    /// 呼び出しを受けた時点で立てる（R1）。立てたら run の終わりまで下ろさない。
     persist_checkpoints: bool,
     help: Option<(Arc<shiki_bug_report::BugReportService>, authz::AuthContext)>,
     /// この sink が追記した最新の `generation_event` seq（チェックポイント封筒の境界）。
     last_seq: i64,
+    /// 回答の文脈の控え（渡したチャンクの ID・版・順序・検索の回）。projection と同じ写像で組む。
+    snapshot: SnapshotBuilder,
+    /// この回答の社内文書検索の記録器（取りこぼし信号・#40）。doc_search ツールと古典の事前検索が足す。
+    retrieval: Arc<agent_core::RetrievalRecorder>,
+    /// takeover / 承認後の再開で、イベントログから続きを組み直したか。再開前の検索は記録器に
+    /// 無いので、取りこぼし信号は残さない（誤った判定を残さない）。
+    resumed: bool,
 }
 
 impl WorkerSink {
@@ -65,6 +75,9 @@ impl WorkerSink {
             persist_checkpoints: false,
             help: None,
             last_seq: 0,
+            snapshot: SnapshotBuilder::default(),
+            retrieval: agent_core::RetrievalRecorder::shared(),
+            resumed: false,
         }
     }
 
@@ -76,7 +89,7 @@ impl WorkerSink {
         self.help = help.map(|service| (service, ctx.clone()));
         self
     }
-    /// チェックポイント永続化を有効化する（自律 run・#351）。
+    /// チェックポイント永続化を最初から有効化する（自律 run・再開した run・#351）。
     #[must_use]
     pub(crate) fn with_checkpoints(mut self, enabled: bool) -> Self {
         self.persist_checkpoints = enabled;
@@ -86,6 +99,27 @@ impl WorkerSink {
     /// projection として確定した content を取り出す。
     pub(crate) fn content(&self) -> &[ContentBlock] {
         &self.content
+    }
+
+    /// 回答の文脈の控え（確定時に保存する）。
+    pub(crate) fn snapshot(&self) -> &SnapshotBuilder {
+        &self.snapshot
+    }
+
+    /// この回答の検索の記録器（ツール・古典注入へ渡す）。
+    pub(crate) fn retrieval(&self) -> &Arc<agent_core::RetrievalRecorder> {
+        &self.retrieval
+    }
+
+    /// 再開した run か（再開前の検索が記録器に無い）。
+    pub(crate) fn resumed(&self) -> bool {
+        self.resumed
+    }
+
+    /// 剪定で畳まれたツール結果（呼び出し ID）を控えに反映する（run の最終履歴から）。
+    pub(crate) fn mark_folded_in(&mut self, messages: &[llm_gateway::Message]) {
+        self.snapshot
+            .mark_folded(&agent_core::context::folded_tool_results(messages));
     }
 
     /// リースを失ったか（ゾンビ化）。
@@ -100,6 +134,7 @@ impl WorkerSink {
     /// `up_to_seq`＝チェックポイント境界までに限定する（中断ステップの途中イベントは当該ステップ
     /// ごと再生成されるため、混ぜると二重になる）。写像はライブ経路と同一の [`Self::accumulate`]。
     pub(crate) async fn seed_from_log(&mut self, up_to_seq: i64) -> Result<(), crate::ChatError> {
+        self.resumed = true;
         for ev in self
             .store
             .replay_events(&self.tenant_id, self.run_id, 0)
@@ -122,6 +157,8 @@ impl WorkerSink {
     /// projection しない種別（plan/予算/承認/office ライブ編集/status 等）はここで落とす
     /// （進捗はライブ SSE 側・履歴再生で二重 paste しない・#328）。
     fn accumulate(&mut self, kind: &StreamEventKind) {
+        // 回答の文脈の控えも同じ写像で組む（ライブ生成と takeover の再構築で同じ）。
+        self.snapshot.observe(kind);
         match kind {
             StreamEventKind::Token { text } => match self.content.last_mut() {
                 Some(ContentBlock::Text { text: acc }) => acc.push_str(text),
@@ -227,6 +264,11 @@ impl WorkerSink {
                 self.content.push(ContentBlock::DocumentRef {
                     document: document.clone(),
                 });
+            }
+            // 作ったテーブル・ビュー・アプリ・ワークフローへの参照（D-204）。カードと次のターンの文脈に残す。
+            StreamEventKind::BuilderRef { item } => {
+                self.content
+                    .push(ContentBlock::BuilderRef { item: item.clone() });
             }
             // レガシー（#381 で廃止）。新規発火は無いが replay 経路の網羅性のため残す。
             StreamEventKind::DocumentDraft { draft } => {
@@ -338,6 +380,15 @@ impl EventSink for WorkerSink {
             Err(e) => return Err(AgentError::Sink(e.to_string())),
         }
         self.accumulate(&kind);
+        // 作成系の道具の呼び出しを受けたら、このステップの終わりからチェックポイントを保存する（R1）。
+        // 429 などで run を頭からやり直すと、作成や試運転が二重に走るため。
+        if let AgentEvent::ToolCall { name, .. } = &event {
+            if !self.persist_checkpoints && super::builder_tools::starts_checkpoints(name) {
+                tracing::info!(run_id = %self.run_id, tool = %name,
+                    "作成系の道具を呼んだので、ステップ境界のチェックポイントの保存を始める");
+                self.persist_checkpoints = true;
+            }
+        }
         Ok(())
     }
 
@@ -345,7 +396,7 @@ impl EventSink for WorkerSink {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    /// ステップ境界のチェックポイントを durable run 行へ保存する（自律 run のみ・#351）。
+    /// ステップ境界のチェックポイントを durable run 行へ保存する（保存を有効にした run だけ・#351）。
     ///
     /// fencing 不一致はリース喪失としてループを止める（ゾンビ書込防止）。一時的な DB エラーは
     /// warn のみで続行する（best-effort: 次の境界で再保存され、resume は一つ前の境界へ戻るだけ。
@@ -380,6 +431,150 @@ impl EventSink for WorkerSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 道具が組んだ参照カード（D-204）は SSE の builder_ref になり、そのまま content の builder_ref ブロックに残る。
+    #[tokio::test]
+    async fn builder_ref_event_maps_to_sse_and_projection() {
+        let item = crate::builder_obs::BuilderRef::new(
+            crate::builder_obs::BuilderKind::DataTable,
+            Uuid::new_v4(),
+            "顧客",
+            1,
+        )
+        .to_value();
+        let kind = to_stream_kind(&AgentEvent::BuilderRef { item: item.clone() });
+        assert_eq!(kind.tag(), "builder_ref");
+        // DB に触れない sink（projection だけを見る）。
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://shiki@127.0.0.1:1/none")
+            .unwrap();
+        let store = ChatStore::connect(pool, Arc::new(NoAuthz), None)
+            .await
+            .unwrap();
+        let mut sink = WorkerSink::new(store, "t", Uuid::new_v4(), 1, Arc::default());
+        sink.accumulate(&kind);
+        assert_eq!(sink.content(), [ContentBlock::BuilderRef { item }]);
+    }
+
+    /// 問われない認可（projection のテストは認可を呼ばない）。
+    struct NoAuthz;
+
+    #[async_trait::async_trait]
+    impl authz::AuthzClient for NoAuthz {
+        async fn check(
+            &self,
+            _: &authz::Subject,
+            _: authz::Relation,
+            _: &authz::FgaObject,
+            _: authz::Consistency,
+        ) -> Result<bool, authz::AuthzError> {
+            Ok(false)
+        }
+        async fn write_tuple(
+            &self,
+            _: &authz::Subject,
+            _: authz::Relation,
+            _: &authz::FgaObject,
+        ) -> Result<bool, authz::AuthzError> {
+            Ok(false)
+        }
+        async fn delete_tuple(
+            &self,
+            _: &authz::Subject,
+            _: authz::Relation,
+            _: &authz::FgaObject,
+        ) -> Result<bool, authz::AuthzError> {
+            Ok(false)
+        }
+        async fn read_tuples(
+            &self,
+            _: &authz::FgaObject,
+            _: Option<authz::Relation>,
+        ) -> Result<Vec<authz::ReadTupleKey>, authz::AuthzError> {
+            Ok(vec![])
+        }
+        async fn list_objects(
+            &self,
+            _: &authz::Subject,
+            _: authz::Relation,
+            _: authz::ObjectType,
+        ) -> Result<Vec<String>, authz::AuthzError> {
+            Ok(vec![])
+        }
+        async fn delete_object_tuples(
+            &self,
+            _: &authz::FgaObject,
+        ) -> Result<u32, authz::AuthzError> {
+            Ok(0)
+        }
+        async fn read_subject_objects(
+            &self,
+            _: &authz::Subject,
+            _: authz::ObjectType,
+        ) -> Result<Vec<String>, authz::AuthzError> {
+            Ok(vec![])
+        }
+    }
+
+    #[test]
+    fn agent_events_build_the_context_snapshot() {
+        // ループが流す順（呼び出し → 結果 → 引用）を、SSE への写像（to_stream_kind）経由で控えへ。
+        let cite = |chunk: &str| agent_core::Citation {
+            cite_id: 0,
+            node_id: format!("file-{chunk}"),
+            chunk_id: chunk.into(),
+            snippet: "本文".into(),
+            page: None,
+            heading_path: Vec::new(),
+            score: 1.0,
+            version: Some(7),
+            anchor: None,
+            quote: None,
+            boxes: Vec::new(),
+            web: None,
+        };
+        let call = |id: &str, name: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            input: serde_json::json!({}),
+            step: 0,
+        };
+        let result = |id: &str| AgentEvent::ToolResult {
+            tool_call_id: id.into(),
+            ok: true,
+            content: String::new(),
+        };
+        let events = [
+            call("s1", "doc_search"),
+            result("s1"),
+            AgentEvent::Citation(cite("c1")),
+            call("sub", "subagent"),
+            result("sub"),
+            AgentEvent::Citation(cite("c-child")),
+            call("s2", "doc_search"),
+            result("s2"),
+            AgentEvent::Citation(cite("c2")),
+        ];
+        let mut b = SnapshotBuilder::default();
+        for ev in &events {
+            b.observe(&to_stream_kind(ev));
+        }
+        let got: Vec<String> = b
+            .entries()
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}:{}:{:?}:{}:{}",
+                    e.chunk_id, e.file_id, e.version, e.position, e.search_round
+                )
+            })
+            .collect();
+        // 子エージェントの引用は入らず、子の呼び出しは検索の回にも数えない。
+        assert_eq!(
+            got,
+            vec!["c1:file-c1:Some(7):1:1", "c2:file-c2:Some(7):2:2"]
+        );
+    }
 
     #[test]
     fn artifact_event_maps_to_file_ref() {

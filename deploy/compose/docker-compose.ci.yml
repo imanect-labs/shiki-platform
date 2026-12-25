@@ -1,4 +1,5 @@
 # CI 専用 override: shiki-server をビルド済みバイナリの runtime-only イメージに差し替える。
+# あわせて keycloak の guid-mapper の Maven 取得を Maven Central のミラーへ向ける（下の keycloak）。
 #
 # 使い方（CI の compose ジョブ。COMPOSE_FILE で本ファイルを重ねる）:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml
@@ -11,3 +12,36 @@ services:
     build:
       context: ../..
       dockerfile: deploy/Dockerfile.ci
+    environment:
+      # モデルのカタログ（BUG-86）。models が空だと既定のモデル 1 件だけを合成し、判定用のモデルが無いので、
+      # ai.decide の E2E（workflow-decide*・admin-decision-models）が CI で skip していた。
+      # - shiki-default: 既定のモデル。docker-compose.yml の SHIKI__LLM__DEFAULT_MODEL の既定と同じ ID にする
+      #   （カタログに無い ID を既定にすると、E2E の global-setup が「組織の既定が stub のモデルでない」で止める）。
+      # - decide-stub: stub の決定器（決まった規則で答える・実 LLM を呼ばない）。
+      # - decide-llm-stub: stub の chat モデルに判定を真似させる（AI の自信はいつも 0）。
+      # provider を書かないモデルは既定のプロバイダ（SHIKI__LLM__BACKEND=stub）へ振る。
+      # figment は env の [...] を配列、{...} を表として読む（crates/api/src/config/decision_tests.rs が
+      # この行をそのまま読んで確かめる。書き換えたら合わせて流す）。
+      SHIKI__LLM__MODELS: '[{id="shiki-default"},{id="decide-stub",modality="decision"},{id="decide-llm-stub",modality="decision",decision_via="shiki-default"}]'
+      # Webhook の受け口（hooks リスナ・engine.md §5.7）。workflow-webhook の E2E が署名した POST を送る。
+      # 鍵ファイルは Dockerfile.ci がイメージのビルドごとに乱数で作る（CI 専用・リポジトリに鍵を置かない）。
+      SHIKI__GATEWAY__HOOKS_PORT: "8092"
+      SHIKI__GATEWAY__HOOKS_BASE_URL: http://localhost:8092
+      SHIKI__SECRETS__MASTER_KEY_FILE: /etc/shiki/ci-master-key
+    # スライドエディタ砂箱（第3リスナの /builtin/）。runtime-only イメージには同梱しないので、web-e2e ジョブが
+    # ビルドした dist を読ませる（配信はリクエストごとにファイルを読む）。無い間は /builtin が 404 になり、
+    # エディタを使う E2E（slides-editor・slides-export・slides-workspace・slide-ai-edit）は skip する。
+    volumes:
+      - ../../web/editor-sandbox/dist:/opt/shiki/builtin:ro
+  # guid-mapper（deploy/keycloak/Dockerfile）の Maven の取得先を maven-settings.ci.xml のミラーにする。
+  # runner から Maven Central へ並列に取りに行くと 429（Too Many Requests）でビルドが落ちるため。
+  # 設定ファイルはビルドの context（deploy/keycloak）の中に置く。外に置くと、compose が使う buildx bake が
+  # 「additional privileges requested: pass "--allow=fs.read=..."」でビルドを断る。
+  keycloak:
+    build:
+      secrets:
+        - maven_settings
+
+secrets:
+  maven_settings:
+    file: ../keycloak/maven-settings.ci.xml

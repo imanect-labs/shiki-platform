@@ -1,6 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { loginViaKeycloak, uniqueName } from "./helpers";
+import { cleanupQueue, loginViaKeycloak, trackCreatedResources, uniqueName } from "./helpers";
+
+// 画面から作ったもの（ドライブのトップのノート・スライド・文書・CSV・アップロードしたファイルなど）を、テストの後に
+// 片付ける（BUG-126）。
+const cleanup = cleanupQueue();
+test.beforeEach(({ page }) => trackCreatedResources(page, cleanup));
+test.afterEach(() => cleanup.run());
 
 /// issue #282「会話→ドキュメント」の受け入れ条件を検証する（前提: LLM=stub）:
 /// - チャットで save_note（下書き）→ 下書きノート画面へ遷移し本文が seed される
@@ -60,6 +66,15 @@ test("下書き: チャット→下書き画面→ドライブに保存で会話
   await expect(editor).toBeVisible({ timeout: 20_000 });
   // stub が入れた本文（見出し = 下書き名）が seed されている。
   await expect(editor.getByRole("heading", { name: noteName })).toBeVisible({ timeout: 15_000 });
+
+  // 本文は role=textbox・名前「本文」の入力欄として取れて、そのまま書ける（WCAG 2.2 の 4.1.2）。
+  const body = page.getByRole("textbox", { name: "本文" });
+  await expect(body).toHaveAttribute("data-testid", "draft-note-editor");
+  await expect(body).toHaveAttribute("aria-multiline", "true");
+  await body.click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await body.pressSequentially("下書きに足した本文");
+  await expect(body).toContainText("下書きに足した本文", { timeout: 15_000 });
 
   // 「ドライブに保存」→ ダイアログ（既定=ルート）→ 保存。
   await page.getByTestId("draft-save-button").click();
@@ -275,9 +290,14 @@ test("アシスタントパネルは左端のつまみで幅を変えられ、�
   await page.reload();
   await page.getByTestId("note-ask-ai").click();
   await expect(handle).toHaveAttribute("aria-valuenow", saved!);
+  // 開くと入力欄が遅れて（別チャンクの読み込み後に）自動でフォーカスを取る。下の handle.focus() は
+  // プログラムのフォーカスなので、入力欄はそれを「利用者の操作」とみなさず奪い返す（useInteractedOutside）。
+  // 奪われた後に → を押すと入力欄へ入って幅が変わらないので、自動フォーカスが済むのを待ってから移す。
+  await expect(panel.getByLabel("メッセージを入力")).toBeFocused();
 
   // キーボード（→ で狭める）とダブルクリック（既定幅へ戻す）。
   await handle.focus();
+  await expect(handle).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect(handle).toHaveAttribute("aria-valuenow", String(Number(saved) - 16));
   await handle.dblclick();

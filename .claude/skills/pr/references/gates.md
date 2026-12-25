@@ -18,7 +18,8 @@ sed -n '/^  <ジョブ ID>:/,/^  [a-z-]*:$/p' .github/workflows/ci.yml | grep -E
 ```
 
 PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.claude/**` のみの変更では changes ジョブが重量ジョブを
-すべて skip し、`changes`・`quality`・`ci-ok` だけが走る（required check の `ci-ok` が pending のまま固着しないため）。
+すべて skip し、`changes`・`quality`・`ci-ok` と、選択を持たない軽いジョブ（`sdk`・`eval-app-builder`・`querylint`）だけが走る
+（required check の `ci-ok` が pending のまま固着しないため）。
 **チェックが 0 件なら CI は起動していない**（コンフリクトか未登録）。
 
 **マージは `ci-ok` が緑になってからマージキューに入れる。** PR は変更から選んだテストだけを回し、マージキュー
@@ -29,7 +30,7 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 
 | CI ジョブ | ローカルで回す | 回す条件 |
 | --- | --- | --- |
-| Rust (fmt/clippy/test) | `cargo fmt --all --check`<br>`cargo clippy --all-targets --all-features -- -D warnings`<br>`cargo nextest run --workspace --all-features` | `crates/` 差分 |
+| Rust (fmt/clippy/test) | `cargo fmt --all --check`<br>`cargo clippy --all-targets --all-features -- -D warnings`<br>`cargo nextest run --workspace --all-features`<br>`bash scripts/check-ts-bindings.sh`（ts-rs の書き出しが Rust の型と合っているか。import の拡張子の差は見ない） | `crates/` 差分 |
 | Build shiki-server | （ローカルでは不要。compose 系ジョブへ release バイナリを artifact 共有するための CI 専用ジョブ） | — |
 | Quality gates | `bash scripts/check-file-size.sh`<br>`bash scripts/check-migration-versions.sh`<br>`bash scripts/check-compose-ports.sh`<br>`python3 -m unittest discover -s scripts -p 'test_*.py'`<br>`python3 scripts/ci-select.py check`<br>`cargo machete crates` | 常に（`.rs` 追加・依存追加・migration 追加・E2E spec／ページ／クレート追加時は必須） |
 | cargo-deny | `cargo deny --all-features check` | `Cargo.toml` / `Cargo.lock` 差分 |
@@ -37,6 +38,7 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 | Web | `pnpm install --frozen-lockfile`<br>`pnpm gen:api`<br>`pnpm lint`<br>`pnpm build` | `web/` 差分 |
 | Python | `cd ingestion-worker && uv sync --frozen`<br>`uv run ruff check .`<br>`uv run pytest -m "not slow" -q` | `ingestion-worker/` 差分 |
 | Tabular runner | `cargo fmt --manifest-path crates/tabular/runner/Cargo.toml --check`<br>`cargo clippy --manifest-path crates/tabular/runner/Cargo.toml --release -- -D warnings`<br>`cargo build --manifest-path crates/tabular/runner/Cargo.toml --release`<br>→ `SHIKI_TABULAR_RUNNER=crates/tabular/runner/target/release/shiki-tabular-runner cargo test -p shiki-tabular --test runner_adversarial_it` | `crates/tabular/` 差分 |
+| querylint | `querylint --config ci/querylint.toml`（入れ方: `cargo install --locked --git https://github.com/imanect-labs/querylint --rev 086913fd69fb612596c29f3f0ffbde26c3d0f38c querylint`。版は ci.yml の `QUERYLINT_REV`） | 常に（CI は変更の選択に依らず毎回回す）。下記「querylint」節 |
 | compose smoke | `bash deploy/compose/smoke-bff.sh` | 認証・起動経路・compose 定義の変更時 |
 | Keycloak User Profile smoke | `bash deploy/compose/smoke-keycloak-user-profile.sh`（compose の Keycloak 相手。`KC=` で URL 指定可） | `deploy/keycloak/` 差分・Keycloak admin REST 経路（`crates/api/src/keycloak_admin.rs`）の変更時 |
 | Web E2E | `references/verify.md` 参照 | `web/` 差分（CI は下記「テストの選択」の spec だけを回す） |
@@ -51,15 +53,43 @@ PR の CI に `paths-ignore` は無い。`docs/**` / 最上位の `*.md` / `.cla
 - **rust ジョブは compose 非依存** = env ゲートされた結合テストはスキップされ、実質ユニットのみ走る。結合テストは coverage ジョブと compose ジョブが担保する。ローカルで IT も回すなら下記「結合テスト」節の env を与える。
 - **doctest は nextest が実行しない**。coverage 側（`cargo llvm-cov --all`）で走るため、doctest を書いたら `cargo test --doc` を別途回す。
 
+## querylint（SQL の構文木検査・#1418）
+
+[querylint](https://github.com/imanect-labs/querylint)（社内発の OSS）が、sqlx に渡した SQL を PostgreSQL のパーサで読み、
+次を検査する。規則と限界は querylint の README、shiki の設定は `ci/querylint.toml`（出力は日本語）。
+
+- `scope/*`: tenant 表・org 表の参照ごとに `tenant_id = <パラメータ>`・`org = <パラメータ>` が **AND の等式として**
+  あるか（`OR` の下・サブクエリだけにある条件・`IS NOT NULL` は条件とみなさない）。字句の tenant-sql gate より厳しく、org も見る。
+- `safety/*`: WHERE の無い UPDATE / DELETE、アプリのコードの TRUNCATE / DROP。
+- `correctness/*`: `= NULL` 等（error）、NULL を含み得る列への `NOT IN (SELECT …)`・ORDER BY の無い LIMIT（warn・落とさない）。
+- `schema/*`: migration に無い表・列、既定値の無い `NOT NULL` 列を省いた INSERT（error）。
+- `performance/*`: 先頭が `%` の LIKE、索引列を関数で包んだ条件、索引の先頭列を使わない絞り込み（warn・落とさない）。
+- `injection/*`: 値を埋め込む `format!` で組み立てた SQL（error）、その他の実行時組み立て（warn）。
+  `const` とリテラルだけの `format!`（`let` 経由も含む）は SQL に復元して他の検査にかける。
+  識別子だけを埋め込む正当な `format!` は、理由を添えて `// querylint: allow(injection/format-sql) <理由>`。
+
+既存の指摘は `ci/querylint-baseline.json` に載っていて、**新しい指摘**と**直したのにベースラインに残る指摘**で落ちる。
+
+- **新しい指摘が出た**: 条件を足す。JOIN 先も `AND o.tenant_id = u.tenant_id` のように明示する（外部キーを根拠には
+  通さない）。正当な例外は、呼び出しの直前 3 行以内に `// querylint: allow(<規則 ID かパック名>) <理由>`
+  （tenant・org なら従来の `// tenant-sql: allow(<理由>)`・`// org-sql: allow(<理由>)` も可）。理由は必須。
+- **既存の指摘を直した**（stale と出る）: `querylint --config ci/querylint.toml --update-baseline`
+  でベースラインから消してコミットする。**新しい指摘をベースラインに足して通すのは禁止**（レビューで差分を見る）。
+- 全指摘を見る: `--all`。静的に見えない動的 SQL（`format!` 等）の位置: `--list-dynamic`。
+- **版を上げる**: ci.yml の `QUERYLINT_REV` と上の入れ方を揃えて上げ、新しい規則の指摘を見てからベースラインを作り直す。
+
 ## テストの選択と対応表（CI が回すものを決める表）
 
 PR の CI は変更ファイルから回すジョブ・テストを選ぶ（`scripts/ci-select.py`・#921/#922。結果は Job Summary の「テストの選択」）。
-Rust はクレートの依存グラフから自動で決まる。手で保つ表は 2 つで、**載せ忘れは quality ジョブの
+Rust はクレートの依存グラフから自動で決まる。手で保つ表は 3 つで、うち 2 つの**載せ忘れは quality ジョブの
 `python3 scripts/ci-select.py check` が落とす**（エラー文言がどこに何を足すかを示す）:
 
 - **`ci/scenarios.toml`（E2E の担当シナリオ対応表）**: E2E spec を足した → その spec が開くページのシナリオの `e2e` へ。
   ページ（`page.tsx`）を足した → そのページを開く spec のシナリオの `pages` へ。クレートを足した → どこからも依存されない
   なら `crates`・`[all]`・`[none]` のどれかへ。部品・lib は import から自動で辿るので載せない。
+- **`scripts/ci-select.py` の `CROSS_TREE_INPUTS`**: クレートが `include_str!` で `crates/` の外（`web/` など）のファイルを
+  読むようにした → そのパス接頭辞とパッケージを足す（`check` は検査しない。足し忘れると、そのファイルだけを変えた PR で
+  Rust のテストが選ばれない）。
 - **`scripts/ci-select.py` の `ALWAYS_RUN`**: 名前が脅威テストらしい結合テスト（`threat`・`tenant`・`authz`・`scope` 等）を
   足した → 毎回回すなら `ALWAYS_RUN`、回さなくてよいなら理由を付けて `ALWAYS_RUN_EXEMPT` へ。
 
@@ -121,11 +151,15 @@ export RAG_TEST_QDRANT_URL=http://localhost:6333
 export RAG_TEST_QDRANT_API_KEY=shiki-qdrant-dev-key  # compose の Qdrant は API キー付き（#812）
 # tabular の IT（tabular_http_it / workflow_nodes_it の csv.*）は隔離ランナーが要る（無いと黙ってスキップ）
 export SHIKI_TABULAR_RUNNER=$PWD/crates/tabular/runner/target/release/shiki-tabular-runner
+# Keycloak を要る IT（app-gateway の keycloak_it・app-platform の install_it 等・BUG-193）。compose の Keycloak（realm shiki）
+export KEYCLOAK_TEST_URL=http://localhost:8081
 ```
 
 - **`SHIKI_REQUIRE_IT=1` を付けて回す。** 接続先が未設定の結合テストはスキップして pass に数えられるので、
   env を 1 つ渡し忘れても緑に見える。これを付けると未設定が失敗になる（`crates/testenv`・CI の coverage ジョブと同じ）。
-  CI が用意しない依存（実 Keycloak・実 LLM 等）は ci.yml の `SHIKI_REQUIRE_IT_EXCEPT` と同じ値を `SHIKI_REQUIRE_IT_EXCEPT` に渡す。
+  CI が用意しない依存（実 LLM・Office エンジン・VM 系サンドボックス等）は ci.yml の `SHIKI_REQUIRE_IT_EXCEPT` と同じ値を
+  `SHIKI_REQUIRE_IT_EXCEPT` に渡す。Keycloak（`KEYCLOAK_TEST_URL`）と隔離ランナー（`SHIKI_TABULAR_RUNNER`）は CI の
+  coverage ジョブが渡して必須にしているので、例外に入っていない（上のとおり渡す）。
   新しい結合テストの接続先は `shiki_testenv::var("…")` で読む（`std::env::var` 直読みは quality ジョブの it-env gate が落とす）。
 - tabular の IT はアップロードした blob を content-addressing で共有する。**別バケットで同じ DB を使い回すと**
   「同じ内容は既にある」扱いで実体が上がらず `ObjectStore(NotFound)` の 500 になる。再実行で落ちたら DB を作り直す。
@@ -185,8 +219,11 @@ cargo llvm-cov report --summary-only --ignore-filename-regex '<ci.yml と同じ 
 - **ゲートを回すと追跡済みの生成物が書き換わる。`git add -A` を無条件に使わない。**
   ts-rs のバインディング出力（`crates/*/bindings/*.ts`）はテスト実行時に生成されるため、
   `cargo nextest run --workspace --all-features`（＝ CI と同じコマンド）を回すと
-  リポジトリにコミット済みのファイルが書き換わる。`--all-features` が ts-rs の追加 feature を
-  有効にし、`import ... from "./X"` が `"./X.js"` になるため。
+  リポジトリにコミット済みのファイルが書き換わる。`--workspace` で回すと、vendor/secure-exec の
+  vm-config が ts-rs の `import-esm` を有効にし（feature の統合）、`import ... from "./X"` が
+  `"./X.js"` になるため。
   この状態で `git add -A` すると**無関係な生成物が数十件コミットに混入する**（実際に 82 件混入した）。
   CI も同じコマンドを使う＝ CI 側でも同じ差分が出るだけなので、**CI はこの混入を検出できない**。
   → ゲート実行後は必ず `git status` / `git diff --stat` を見てから、**パスを明示して add する**。
+  中身の差（型を変えたのに書き出しを commit し忘れた）は、rust ジョブの `scripts/check-ts-bindings.sh` が落とす。
+  拡張子だけの差は検査が見ないので、`git checkout -- crates/*/bindings` で戻してよい（#422）。

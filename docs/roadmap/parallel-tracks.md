@@ -3,7 +3,7 @@
 > フェーズの直線（Phase 0→8）に乗らない作業を、トラックごとにまとめる。
 > 各トラックは独立した起動タイミングを持ち、対応する基盤フェーズが安定してから着手する。
 > タスク粒度は各 Phase ファイルと同じ**イシュー粒度**（1タスク=1 GitHub Issue）。
-> task ID はトラック接頭辞（SK / V2 / SAAS / GUI2 / BR / ASR / JTD / AB）を使う。
+> task ID はトラック接頭辞（SK / V2 / SAAS / GUI2 / BR / ASR / JTD / AB / CO / DT）を使う。
 > 関連: [要件定義書](../requirements.md)（6. スコープ外/将来, FR-1.1 skillex 連携）/ [設計書](../design.md) / [ROADMAP](../roadmap.md)
 
 ---
@@ -676,8 +676,9 @@
   設計は [docs/agent/browser.md](../agent/browser.md)（設計 issue #1264）。
 - **タイミング**: Phase 4・5 の後ならいつでも（依存は web_fetch の取得関門・サンドボックスの gVisor ティア・承認ゲート）。
   設計の決定事項は browser.md §12（2026-11・human 承認済み）。
+- **PC 側との分担**: 本人がログイン済みの画面や社内からだけ開けるサイトは、[Desktop のブラウザ操作](../shiki-desktop.md#8-ブラウザ操作拡張)（DT.10）で扱う。
 - **状況**: PoC（2026-11）まで。評価サイトで成功率 24/24、所要時間・トークン・CPU はテキストエンジン単独並み（browser.md §10）。
-- ⚠️ 落とし穴: [PIT-79〜83](../design-caveats.md)（持ち出し経路の拡大・cookie の受け渡し・リダイレクトと Chromium の通信経路・Chromium の隔離・JS 必須の判定）。
+- ⚠️ 落とし穴: [PIT-87〜91](../design-caveats.md)（持ち出し経路の拡大・cookie の受け渡し・リダイレクトと Chromium の通信経路・Chromium の隔離・JS 必須の判定）。
 
 ### タスク一覧
 
@@ -705,22 +706,22 @@
 - **area**: agent / **path**: `crates/browser/`
 - **仕様**: browser.md §8。取得は `tools/public_fetch`、文字コードは web_fetch の `decode` を共有。
 - **受け入れ条件**:
-  - [ ] リダイレクトの 1 回ごとに検証し直す（私的アドレス・リンクローカルへのリダイレクトを拒否・PIT-81）
+  - [ ] リダイレクトの 1 回ごとに検証し直す（私的アドレス・リンクローカルへのリダイレクトを拒否・PIT-89）
   - [ ] 巨大 DOM で他の run を止めない（`spawn_blocking`・要素数上限）
 
 ### Task AB.3: `browser` ツール（読む操作）
 - **area**: agent / chat / **path**: `crates/agent-core/src/tools/`, `crates/chat/`
 - **仕様**: browser.md §6。語彙追加・`is_egress`・`READ_ONLY`・`RESEARCH_TOOLS`・同一ホストの直列化。
 - **受け入れ条件**:
-  - [ ] 出所に無い URL の `navigate`・別オリジン宛ての GET フォームを `browser` が拒否し、承認なしに通信しない（PIT-79）
+  - [ ] 出所に無い URL の `navigate`・別オリジン宛ての GET フォームを `browser` が拒否し、承認なしに通信しない（PIT-87）
   - [ ] スナップショットが `<web_page>` 封筒に包まれ、ページ由来の値が封筒の外に出ない（PIT-56）
 
 ### Task AB.4: Chromium エンジン
 - **area**: sandbox / **path**: 専用のブラウザランナー（browser.md §12-4。egress は `sandbox_orchestrator::backend::egress` を再利用）
 - **仕様**: browser.md §7。1 run 1 プロセス・gVisor・egress プロキシ 1 か所・資源上限。
 - **受け入れ条件**:
-  - [ ] Chromium からの直接接続（WebRTC・リテラル IP）が通らない（PIT-81）
-  - [ ] プロセスを run 間で共有しない・上限超過が他の run に波及しない（PIT-82）
+  - [ ] Chromium からの直接接続（WebRTC・リテラル IP）が通らない（PIT-89）
+  - [ ] プロセスを run 間で共有しない・上限超過が他の run に波及しない（PIT-90）
 
 ### Task AB.5: ハイブリッド切替
 - **area**: agent / **path**: `crates/browser/`
@@ -728,13 +729,13 @@
 - **受け入れ条件**:
   - [ ] ログイン後に JS が要るページへ切り替えて操作を続けられる
   - [ ] host-only・Secure・HttpOnly の属性が切替で失われない／往復で別ホストの cookie が消えずログアウトが復活しない／
-        D のクロスサイト送信に Strict の cookie が付かない／切替と `back` で主文書の要求が 2 回届かない（PIT-80）
+        D のクロスサイト送信に Strict の cookie が付かない／切替と `back` で主文書の要求が 2 回届かない（PIT-88）
 
 ### Task AB.6: `browser_act`
 - **area**: agent / frontend
 - **仕様**: browser.md §6.1。承認ダイアログに宛先ホストと送る値（パスワードは伏せる）。
 - **受け入れ条件**:
-  - [ ] Auto モードでも POST 送信・JS ボタンは承認なしに通信しない（PIT-79）
+  - [ ] Auto モードでも POST 送信・JS ボタンは承認なしに通信しない（PIT-87）
 
 ### Task AB.7: 評価セット
 - **area**: agent / **path**: `eval/agent-browser/`
@@ -769,7 +770,7 @@
 
 | Task | 対象と依存 | 成立条件（実装時に検証） |
 | --- | --- | --- |
-| CO.1 境界・接続契約 | Phase 0のidentity/tenant、8.10。Connect/Ops独立のenrollment・PKI、protocol/有界配送、redb運用契約 | 製品/顧客/環境token混用・失効・再送・破損を拒否、外部通信なしの配備成立 |
+| CO.1 境界・接続契約 | Phase 0のidentity/tenant、8.10。Connect/Ops/Desktop独立のenrollment・PKI、protocol/有界配送、redb運用契約。Outpostの部品分割と依存規則 | 製品/顧客/環境token混用・失効・再送・破損を拒否、外部通信なしの配備成立 |
 | CO.2 Connect read-only縦スライス | CO.1＋Phase 1/2/3。Gateway/file daemon、既存Storage/RAG/Drive | 利用者別ACL、原本/索引の版整合、開示直前検証。Ops未導入でも顧客内で成立 |
 | CO.3 Connect本番硬化・限定書込み | CO.2。対応OS/NAS、安定ID/移動、権限/リンク、単独writer、GC/復旧 | 実Windows/Linux/macOS・物理NAS等の対応matrixとfail-closed、負荷/故障の実測。読取保証未達は無効化し、読取保証充足・書込保証のみ未達ならread-only |
 | CO.4 Opsローカル監視と任意export | CO.1＋8.1/8.2/8.5/8.8。ローカルagent、fleet登録、フィールドallowlist | Ops断でもコア継続、他顧客/担当外の拒否、許可撤回後のqueued送信禁止、欠測/古いfeedはunknown |
@@ -779,3 +780,29 @@
 
 CO.1〜CO.7はこの設計PRで完了チェックを付けない。公開API・認可語彙・RBAC・trait変更、SLO、対応matrixは実装PRでレビューする。
 Connectの将来DB/社内API/登録ジョブ/イベントadapterはCO.2の境界を再利用し、ソース固有の認可・承認・隔離を定める別タスクとする。
+
+<a id="desktop-track"></a>
+
+## トラックDT — Shiki Desktop（接頭辞 DT.x）
+
+状態: **設計先行・製品実装は未着手**。文書は[Desktop設計](../shiki-desktop.md) / [共通基盤](../connect-ops-foundation.md)。
+既存フェーズやCOトラックの順序は変更せず、着手時期と優先順位は別途決める。
+
+| Task | 対象と依存 | 成立条件（実装時に検証） |
+| --- | --- | --- |
+| DT.0 事前PoC | なし。WebViewでの表・共同編集・日本語IME、Windows / macOSの安全なファイル操作、コード実行の隔離方式、PC上での索引作成と埋め込みの負荷 | 両OSの実機で結果を記録し、Tauri継続の可否と隔離方式の候補を決める。隔離方式だけはDT.6までに決まればよい |
+| DT.1 端末認証とアプリの土台 | CO.1のうち`outpost-link`の契約、Phase 0。端末登録/失効（Webセッションの破棄を含む）、本体画面へのログイン、トレイ常駐、署名、専用CI | 他製品token・失効端末・他tenantを拒否。リモート画面からネイティブ機能を呼べない。両OSで導入と更新ができる |
+| DT.2 ランチャー・取り込み・通知 | DT.1、Phase 3。つないだフォルダの検索はDT.3で加える。本人宛ての通知を受け取る経路の追加 | 取り込みは本人の操作だけで動き、送信前に確認できる。通知に本文を出さない |
+| DT.3 つなぐ（読取） | DT.1、CO.1、CO.2のGateway。`outpost-fs`のWindows / macOS対応、PC側の検索索引、読んだ後の外部送信の確認 | 許可フォルダの外を読めない。端末の持ち主以外と無人の実行を拒否。切断中は本文と引用を返さない。許可を外すと索引も消える。仕込まれた指示で、毎回確認と定めた経路から確認なしに外部送信できない |
+| DT.4 つなぐ（許可付き書込み） | DT.3 | 会話の間の許可が他の会話・フォルダへ及ばず、削除・移動・大量変更・自動実行され得るファイルは毎回確認。許可内容との不一致・使い回し・二重実行を拒否。旧版から戻せる。別アプリの編集を検出して止まる |
+| DT.5 同期する | DT.3（Windows / macOSの`outpost-fs`）、DT.4（退避と`prepared`の記録）、Phase 1、版の条件付き削除・移動、`outpost-ledger` / `outpost-fs`、Driveの変更をcursorで取得するAPI。(a) PCからDriveへの一方向、(b) 双方向 | 競合・削除・改名・長期offline・台帳消失で編集を失わない。誤った大量削除を止める。権限剥奪を反映する |
+| DT.6 コード実行 | DT.4、DT.0の隔離方式 | 端末鍵・許可外のファイル・ネットワークに届かない。隔離できないPCでは動かない |
+| DT.7 企業配布と負荷 | DT.2〜DT.5。端末管理ツールでの設定、閉域配布、版の互換、支援技術 | 管理者の禁止が効く。閉域で外部通信ゼロ。1万件規模で時間・CPU・メモリ・電池を測定し上限を決める |
+| DT.8 外部ランチャー連携（拡張） | DT.2。(a) リンクで開く、(b) Raycast / Command Palette 拡張とPC内通信、右クリック | 本人の確定なしに送信しない。承認していない相手を拒否。拡張へtokenを渡さない。許可・設定・本文取得の操作を公開しない |
+| DT.9 オンデマンド表示（拡張） | DT.5(b)。Windows Cloud Files API、macOS File Provider | 未取得を削除・空ファイルと誤認しない。見えない名前を出さない。他ソフトの読取で大量取得しない。オフラインで固まらない |
+| DT.10 ブラウザ操作（拡張） | DT.3（外部送信の確認）、DT.4（PC側の許可画面）、AB.1・AB.6（画面の表し方と操作の区分）。ブラウザ拡張 | 引き渡していないタブ・別サイト・Shiki自身に触れない。副作用のある操作を確認なしに行わない。cookie・パスワードを読まない |
+
+DT.8〜DT.10は互いに独立しており、順番は需要で決める。DT.7は、その時点で提供する拡張も対象に含める。
+
+CO.3が予定していたWindows / macOSのファイル操作の検証は、DT.0とDT.3で先に必要になる。結果はCO.3で再利用するが、NAS・SMB/NFSの検証は代替しない。
+OpenFGA schema、端末専用の入口の公開範囲などの未決事項は、[設計書 §12](../shiki-desktop.md#12-実装前に-human-が決めること)のとおり実装前にhumanが決める。
