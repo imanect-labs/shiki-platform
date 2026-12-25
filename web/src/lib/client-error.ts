@@ -39,8 +39,9 @@ function addLoaded(entries: PerformanceEntryList): void {
   for (const entry of entries as PerformanceResourceTiming[]) {
     // `link` は先読み（読み込み済みの分をそのまま実行するので、`script` の記録は別に出ない）。fetch などは対象にしない。
     if (entry.initiatorType !== "script" && entry.initiatorType !== "link") continue;
-    // 取得に失敗したもの（404 など。値が分からないブラウザでは 0 か undefined）は、読み込んだとは見なさない。
-    if (entry.responseStatus >= 400) continue;
+    // 取得の成功を確かめられたものだけを使う。404 などのほか、通信断（0）と、値を持たないブラウザ（undefined）も外す
+    // （そのブラウザでは位置が付かないだけで、エラーの記録は残る）。
+    if (!(entry.responseStatus >= 200 && entry.responseStatus < 400)) continue;
     // クエリなどに名前が現れただけのものを拾わないよう、URL のパスで見る。
     const { origin, pathname } = new URL(entry.name, location.href);
     if (origin !== location.origin || !/^\/_next\/static\/chunks\/.+\.js$/.test(pathname)) continue;

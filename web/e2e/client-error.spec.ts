@@ -363,32 +363,54 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
   });
 
   test("位置が分からない別々の例外は 1 件にまとめない。読み込んでいない JS の名前は送信にも載せない", async () => {
+    // 名前に `dropped` が付く取得は、応答の前に通信を切る（404 は web がそのまま返す）。
+    await page.route(/-dropped-[0-9a-f]{16}\.js$/, (r) => r.abort("connectionreset"));
     await page.goto(`${web.origin}/bug-reports`);
     await expect(page.getByText(REPORT.title)).toBeVisible();
-    await page.evaluate(async (secret) => {
+    const failures = await page.evaluate(async (secret) => {
       // JS ではない取得の URL に名前が現れても、読み込んだ JS とは見なさない。
       const name = `/_next/static/chunks/${secret}-0123456789abcdef.js`;
+      const dropped = (kind: string) => `/_next/static/chunks/${secret}-${kind}-dropped-0123456789abcdef.js`;
       await fetch(`/api/me?u=${name}`);
       await fetch(`/api/me?u=${location.origin}${name}`);
-      // 取得に失敗した（404 の）先読みやスクリプトも、読み込んだとは見なさない。
-      const preload = Object.assign(document.createElement("link"), { rel: "preload", as: "script", href: name });
-      const script = Object.assign(document.createElement("script"), { src: `${name}` });
-      await Promise.all([preload, script].map((el) => new Promise((done) => {
+      // 取得に失敗した（404・通信断の）先読みやスクリプトも、読み込んだとは見なさない。
+      const preload = (href: string) => Object.assign(document.createElement("link"), { rel: "preload", as: "script", href });
+      const script = (src: string) => Object.assign(document.createElement("script"), { src });
+      const failing = [preload(name), script(name), preload(dropped("link")), script(dropped("script"))];
+      await Promise.all(failing.map((el) => new Promise((done) => {
         el.onload = el.onerror = done;
         document.head.append(el);
       })));
-      for (const n of [1, 2]) {
+      for (const file of [name, dropped("link"), dropped("script")]) {
         const e = new Error("x");
-        e.stack = `Error: x\n    at f${n} (${location.origin}${name}:1:1)`;
+        e.stack = `Error: x\n    at f (${location.origin}${file}:1:1)`;
         void Promise.reject(e);
         // 同じ例外の値がもう一度届いても増えない。
         window.dispatchEvent(new ErrorEvent("error", { error: e }));
       }
+      // ブラウザが実際に失敗の履歴を残していること（残していなければ、この確かめに意味が無い）。
+      return performance
+        .getEntriesByType("resource")
+        .filter((r) => new URL(r.name).pathname.includes(secret))
+        .map((r) => (r as PerformanceResourceTiming).responseStatus);
     }, SECRET);
-    await expect.poll(() => added().length).toBe(2);
+    expect(failures).toEqual(expect.arrayContaining([0, 404]));
+    await expect.poll(() => added().length).toBe(3);
     await settle();
-    expect(added()).toHaveLength(2);
+    expect(added()).toHaveLength(3);
     for (const line of added()) expect(line).not.toHaveProperty("file");
+  });
+
+  test("取得の結果を返さないブラウザ: 位置を付けずに、エラーの記録だけを残す", async () => {
+    await page.addInitScript(() => {
+      Object.defineProperty(PerformanceResourceTiming.prototype, "responseStatus", { get: () => undefined });
+    });
+    await breakReportList();
+    await page.goto(`${web.origin}/bug-reports`);
+    await expect.poll(() => added().length).toBe(1);
+    expect(added()[0]).toMatchObject({ source: "render", error_type: "TypeError", route: "/bug-reports" });
+    expect(added()[0]).not.toHaveProperty("file");
+    expect(beacons.join("\n")).not.toContain("chunks/");
   });
 
   test("sendBeacon が一度断られても、受け付けられるようになれば同じエラーを送る", async () => {
