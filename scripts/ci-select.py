@@ -83,6 +83,11 @@ DEPS_PREFIXES = (".cargo/",)
 # 例 crates/chat/src/worker/yui_guide.md）。
 IGNORED_PREFIXES = ("docs/", ".claude/")
 
+# Shiki Desktop（ルートの workspace の外・自分の Cargo.lock を持つ）と、その検査・ビルドのワークフロー。専用の desktop
+# ジョブだけが見る。サーバーと Web のテストは読まないので選ばない。
+DESKTOP_PREFIX = "desktop/"
+DESKTOP_WORKFLOW = ".github/workflows/desktop.yml"
+
 # querylint（SQL の構文木検査・#1418）の設定とベースライン。ci.yml の querylint ジョブが変更の選択に依らず
 # 毎回回すので、ここが変わっても workspace のテストは選ばない。
 QUERYLINT_FILES = ("ci/querylint.toml", "ci/querylint-baseline.json")
@@ -202,6 +207,10 @@ def is_ignored(path: str) -> bool:
     return "/" not in path and path.endswith(".md")
 
 
+def is_desktop(path: str) -> bool:
+    return path.startswith(DESKTOP_PREFIX) or path == DESKTOP_WORKFLOW
+
+
 def parse_lock(text: str) -> dict[str, dict]:
     """Cargo.lock → {"名前 版": {"name", "id"（版・出所・checksum）, "deps"（依存先の名前）}}。"""
     data = tomllib.loads(text)
@@ -284,6 +293,8 @@ def select(members: dict[str, dict], files: list[str], full_run: bool = False,
             pass  # E2E の選び方だけが変わる（回すかどうかは他の変更で決まり、決まれば E2E を全部回す）
         elif f in QUERYLINT_FILES:
             pass  # querylint の設定とベースライン。専用の querylint ジョブが毎回回す（#1418）
+        elif is_desktop(f):
+            pass  # 専用の desktop ジョブが回す（desktop_changed）
         else:
             full = True
             reasons.append(f"全量（選択規則に無いパス）: {f}")
@@ -491,9 +502,17 @@ def tracked_files(root: Path) -> list[str]:
 
 
 def deps_changed(files: list[str]) -> bool:
-    """依存の定義（Cargo.lock・Cargo.toml・deny.toml・.cargo/ の設定）を変えたか。cargo-deny の advisories を回すかの判定。"""
+    """依存の定義（Cargo.lock・Cargo.toml・deny.toml・.cargo/ の設定）を変えたか。cargo-deny の advisories を回すかの判定。
+
+    desktop/ の依存は desktop ジョブが自分の設定で検査するので、ここでは数えない。"""
     return any(f in DEPS_FILES or f.startswith(DEPS_PREFIXES) or f.rsplit("/", 1)[-1] in DEPS_FILE_NAMES
-               for f in files)
+               for f in files if not is_desktop(f))
+
+
+def desktop_changed(files: list[str]) -> bool:
+    """Windows・macOS のランナーでアプリを検査・ビルドする desktop ジョブを回すか。時間がかかるので、全量のときも
+    差分だけで決める。"""
+    return any(is_desktop(f) and not f.endswith(".md") for f in files)
 
 
 def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
@@ -514,6 +533,8 @@ def cmd_select(args: argparse.Namespace) -> int:
     # main の push（--full）は差分を見ないので false。マージキューは全量に倒す前の差分で判定し、base を取れずに
     # 差分を見られないとき（--full --deps）は、依存を変えたかを判断できないので回す。
     deps = args.deps or deps_changed(files)
+    # deps と同じく、main の push では回さず（マージキューで済んでいる）、差分を見られないときは回す。
+    desktop = args.deps or desktop_changed(files)
     if args.full_if_changed and not args.full:
         args.full, files = full_if_changed(files)
     lock = None
@@ -527,12 +548,13 @@ def cmd_select(args: argparse.Namespace) -> int:
     sel = select(members, files, full_run=args.full, lock=lock, scenarios=scenarios)
     sel["files"] = [f for f in files if not is_ignored(f)]
     sel["deps"] = deps
+    sel["desktop"] = desktop
     sel.update(shard_matrices(root, members, tracked, sel))
     for reason in sel["reasons"] + sel["e2e_reasons"]:
         print(f"# {reason}", file=sys.stderr)
     write_outputs(
         args.github_output,
-        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "nextest_filter", "cargo_packages",
+        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "desktop", "nextest_filter", "cargo_packages",
                              "always_run_tests", "e2e_args")},
     )
     # matrix は JSON 1 行で出す（ci.yml が fromJSON で strategy.matrix.include に渡す）。
@@ -549,7 +571,7 @@ def cmd_select(args: argparse.Namespace) -> int:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write("### テストの選択（scripts/ci-select.py）\n\n")
             fh.write(f"- 全量: {sel['full']}\n")
-            for key in ("rust", "web", "python", "compose", "deps"):
+            for key in ("rust", "web", "python", "compose", "deps", "desktop"):
                 fh.write(f"- {key}: {sel[key]}\n")
             if not sel["full"]:
                 fh.write(f"- Rust の対象パッケージ（{len(sel['packages'])}）: {', '.join(sel['packages']) or 'なし'}\n")
@@ -862,7 +884,7 @@ def cmd_flaky(args: argparse.Namespace) -> int:
 # ジョブ → それを回すかを決める選択結果のキー（ci.yml の各ジョブの if: と同じ）。
 JOB_FLAGS = {
     "rust": "rust", "coverage": "rust", "data-strategies": "rust", "cargo-deny": "rust",
-    "cargo-deny-advisories": "deps",
+    "cargo-deny-advisories": "deps", "desktop": "desktop",
     "build-server": "compose", "compose-smoke": "compose", "web-e2e": "compose",
     "tabular-runner": ("rust", "compose"), "gen-api": ("web", "compose"),
     "web": "web", "python": "python",

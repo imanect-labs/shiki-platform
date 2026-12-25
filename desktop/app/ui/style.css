@@ -1,0 +1,166 @@
+/* 色は Web（web/src/app/globals.css）に合わせる。 */
+:root {
+  color-scheme: light dark;
+  --background: oklch(0.99 0 0);
+  --foreground: oklch(0.21 0.006 285.9);
+  --muted: oklch(0.5 0.016 285.9);
+  --surface: oklch(0.965 0.002 286);
+  --border: oklch(0.86 0.005 286);
+  --primary: oklch(0.28 0.055 264);
+  --primary-foreground: oklch(0.98 0.005 264);
+  --danger: oklch(0.52 0.2 27);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.16 0.004 285.8);
+    --foreground: oklch(0.96 0.002 286);
+    --muted: oklch(0.72 0.012 286);
+    --surface: oklch(0.22 0.006 285.9);
+    --border: oklch(0.36 0.008 286);
+    --primary: oklch(0.7 0.14 262);
+    --primary-foreground: oklch(0.22 0.03 264);
+    --danger: oklch(0.74 0.16 22);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: var(--background);
+  color: var(--foreground);
+  font: 14px/1.7 system-ui, "Hiragino Sans", "Yu Gothic UI", "Noto Sans CJK JP", sans-serif;
+  cursor: default;
+}
+
+main {
+  width: min(420px, 100%);
+  padding: 24px;
+}
+
+/* 印の余白のぶんだけ左へ寄せ、文の左端とそろえる。 */
+img {
+  display: block;
+  margin-left: -9px;
+}
+
+h1 {
+  margin: 16px 0 4px;
+  font-size: 20px;
+  line-height: 1.4;
+  outline: none;
+}
+
+p {
+  margin: 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.address {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+label {
+  display: block;
+  margin: 20px 0 6px;
+  font-weight: 600;
+}
+
+input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: inherit;
+  font: inherit;
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.error {
+  min-height: 24px;
+  margin-top: 6px;
+  color: var(--danger);
+}
+
+.notice {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+button {
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font: inherit;
+  font-weight: 600;
+}
+
+button.secondary {
+  border-color: var(--border);
+  background: transparent;
+  color: inherit;
+}
+
+button:hover {
+  opacity: 0.88;
+}
+
+:is(input, button):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.bar {
+  height: 3px;
+  margin-top: 20px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--surface) 30%, var(--primary) 50%, var(--surface) 70%);
+  background-size: 300% 100%;
+  animation: slide 1.4s linear infinite;
+}
+
+@keyframes slide {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+  }
+}

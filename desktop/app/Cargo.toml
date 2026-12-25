@@ -1,0 +1,36 @@
+[package]
+name = "shiki-desktop"
+description = "Shiki Desktop の試作（DT.0）。今の Web 画面をそのまま開く"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# 結合テスト（tests/webview.rs）が実物のアプリを動かすための口。配るビルドには入れない。
+e2e = []
+
+[dependencies]
+shiki-desktop-policy = { path = "../policy" }
+native-tls = "0.2"
+open = { version = "5", features = ["shellexecute-on-windows"] }
+# WebView と同じ証明書の置き場所（OS）を使わせるため、TLS は OS のもの（native-tls）にする。
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "macos-system-configuration"] }
+serde.workspace = true
+serde_json.workspace = true
+# dynamic-acl（実行中に権限を足す機能）は既定で入るが、外す。権限は capabilities/ だけで決まる。
+tauri = { version = "2.13", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
+url.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-web-kit = "0.3"
+
+[build-dependencies]
+tauri-build = "2.8"
+
+[lints]
+workspace = true

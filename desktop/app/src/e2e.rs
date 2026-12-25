@@ -1,0 +1,129 @@
+//! 結合テスト（tests/webview.rs）が実物のアプリを動かすための口。`e2e` フィーチャのときだけ入る。
+//!
+//! 置き場所は環境変数 `SHIKI_DESKTOP_E2E_DIR`。
+//! - `command-N.json` を置くと実行し、結果を `result-N.json` に書く。
+//! - `events.log` に、ブラウザへ渡した URL（external）と断った移動（refused）を書く。
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::Duration;
+use std::{env, fs, thread};
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tauri::webview::WebviewWindowBuilder;
+use tauri::{AppHandle, Manager, Wry};
+
+use crate::menu;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Command {
+    /// 窓で JavaScript を動かし、値を返す。
+    Eval {
+        window: String,
+        js: String,
+    },
+    /// メニューを選ぶ。
+    Menu {
+        id: String,
+    },
+    /// 開いている窓と URL。
+    Windows,
+    Exit,
+}
+
+pub fn dir() -> Option<PathBuf> {
+    env::var_os("SHIKI_DESKTOP_E2E_DIR").map(PathBuf::from)
+}
+
+/// 利用者の Cookie やキャッシュと混ざらないようにする。
+pub fn configure<'a>(
+    builder: WebviewWindowBuilder<'a, Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
+    match dir() {
+        Some(dir) => builder.data_directory(dir.join("webview")),
+        None => builder,
+    }
+}
+
+pub fn log(kind: &str, value: &str) {
+    let Some(path) = dir().map(|dir| dir.join("events.log")) else {
+        return;
+    };
+    let written = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| writeln!(file, "{kind} {value}"));
+    if let Err(error) = written {
+        eprintln!("e2e: 記録できない: {error}");
+    }
+}
+
+pub fn start(app: AppHandle) {
+    let Some(dir) = dir() else { return };
+    thread::spawn(move || {
+        for number in 1_u32.. {
+            let path = dir.join(format!("command-{number}.json"));
+            let command = loop {
+                match fs::read(&path) {
+                    Ok(bytes) => break bytes,
+                    Err(_) => thread::sleep(Duration::from_millis(20)),
+                }
+            };
+            let result = match serde_json::from_slice(&command) {
+                Ok(command) => run(&app, command),
+                Err(error) => json!({ "error": error.to_string() }),
+            };
+            // 書きかけを読まれないよう、書き終えてから名前を付ける。
+            let partial = dir.join("result.partial");
+            let done = fs::write(&partial, result.to_string())
+                .and_then(|()| fs::rename(&partial, dir.join(format!("result-{number}.json"))));
+            if let Err(error) = done {
+                eprintln!("e2e: 結果を書けない: {error}");
+            }
+        }
+    });
+}
+
+fn run(app: &AppHandle, command: Command) -> Value {
+    match command {
+        Command::Eval { window, js } => {
+            let Some(window) = app.get_webview_window(&window) else {
+                return json!({ "error": "窓が無い" });
+            };
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let sent = window.eval_with_callback(js, move |value| {
+                // 受け手が待ちきれずに去っていたら、捨ててよい。
+                sender.send(value).ok();
+            });
+            if let Err(error) = sent {
+                return json!({ "error": error.to_string() });
+            }
+            match receiver.recv_timeout(Duration::from_secs(5)) {
+                Ok(value) => json!({ "value": serde_json::from_str::<Value>(&value).ok() }),
+                Err(error) => json!({ "error": error.to_string() }),
+            }
+        }
+        Command::Menu { id } => {
+            menu::handle(app, &id);
+            json!({})
+        }
+        Command::Windows => {
+            let windows: serde_json::Map<_, _> = app
+                .webview_windows()
+                .into_iter()
+                .map(|(label, window)| {
+                    let url = window.url().map(|url| url.to_string());
+                    (label, json!(url.unwrap_or_default()))
+                })
+                .collect();
+            json!({ "value": windows })
+        }
+        Command::Exit => {
+            app.exit(0);
+            json!({})
+        }
+    }
+}

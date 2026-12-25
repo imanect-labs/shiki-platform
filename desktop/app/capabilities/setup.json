@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "setup",
+  "description": "アドレスを入れる同梱画面だけに、使うコマンドだけを渡す。Web を映す窓（web・web-*）には 1 つも渡さない",
+  "local": true,
+  "windows": ["setup"],
+  "permissions": ["allow-setup-state", "allow-connect", "allow-cancel-setup"]
+}

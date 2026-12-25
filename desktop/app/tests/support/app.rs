@@ -1,0 +1,152 @@
+use std::cell::Cell;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use serde_json::{json, Value};
+
+use super::wait_for;
+
+/// 起動中のアプリ。設定・Cookie は使い捨てのフォルダに置く。
+pub struct App {
+    process: Child,
+    dir: PathBuf,
+    next: Cell<u32>,
+}
+
+impl App {
+    /// `address` を渡すと、前にそのアドレスを入れた人として起動する。
+    pub fn start(address: Option<&str>) -> Self {
+        static NUMBER: AtomicU32 = AtomicU32::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::SeqCst);
+        let dir =
+            std::env::temp_dir().join(format!("shiki-desktop-{}-{number}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        if let Some(address) = address {
+            fs::write(
+                dir.join("settings.json"),
+                json!({ "address": address }).to_string(),
+            )
+            .unwrap();
+        }
+        Self::start_in(dir)
+    }
+
+    pub fn start_in(dir: PathBuf) -> Self {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with("command-") || name.starts_with("result") {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        let process = Command::new(env!("CARGO_BIN_EXE_shiki-desktop"))
+            .env("SHIKI_DESKTOP_E2E_DIR", &dir)
+            // 作業環境のプロキシを通さず、localhost へ直接つなぐ。
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .spawn()
+            .unwrap();
+        Self {
+            process,
+            dir,
+            next: Cell::new(1),
+        }
+    }
+
+    /// 終わるのを待ち、同じ設定で起動し直せるようにフォルダを返す。
+    pub fn stop(mut self) -> PathBuf {
+        self.command(json!("exit"));
+        wait_for("アプリの終了", || {
+            self.process.try_wait().unwrap().is_some()
+        });
+        self.dir.clone()
+    }
+
+    fn try_command(&self, command: &Value) -> Result<Value, String> {
+        let number = self.next.replace(self.next.get() + 1);
+        let partial = self.dir.join("command.partial");
+        fs::write(&partial, command.to_string()).unwrap();
+        fs::rename(&partial, self.dir.join(format!("command-{number}.json"))).unwrap();
+        let path = self.dir.join(format!("result-{number}.json"));
+        wait_for(&format!("{command} の結果"), || path.exists());
+        let result: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        match result.get("error") {
+            Some(error) => Err(error.to_string()),
+            None => Ok(result["value"].clone()),
+        }
+    }
+
+    pub fn command(&self, command: Value) -> Value {
+        self.try_command(&command).unwrap()
+    }
+
+    fn try_eval(&self, window: &str, js: &str) -> Result<Value, String> {
+        self.try_command(&json!({ "eval": { "window": window, "js": js } }))
+    }
+
+    /// 窓で JavaScript を動かす。
+    pub fn eval(&self, window: &str, js: &str) -> Value {
+        self.try_eval(window, js).unwrap()
+    }
+
+    /// 画面の移動を起こす。移動すると答えが返らないことがあるので、答えてから動かす。
+    pub fn act(&self, window: &str, js: &str) {
+        self.eval(window, &format!("setTimeout(() => {{ {js} }}, 100); 1"));
+    }
+
+    pub fn url(&self, window: &str) -> String {
+        self.command(json!("windows"))[window]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    pub fn wait_url(&self, window: &str, url: &str) {
+        wait_for(&format!("{window} が {url} になる"), || {
+            self.url(window) == url
+        });
+    }
+
+    /// 同じサイトの中で移動し、読み込みが終わるのを待つ。
+    pub fn go(&self, window: &str, path: &str) {
+        self.act(window, &format!("location.href = '{path}'"));
+        wait_for(&format!("{path} の読み込み"), || {
+            self.try_eval(
+                window,
+                "document.readyState + location.pathname + location.search",
+            ) == Ok(json!(format!("complete{path}")))
+        });
+    }
+
+    /// 同梱画面の要素（id）に、見える文として `text` が出るのを待つ。
+    pub fn wait_text(&self, id: &str, text: &str) {
+        let js = format!("document.getElementById('{id}')?.innerText ?? ''");
+        wait_for(&format!("#{id} の「{text}」"), || {
+            self.try_eval("setup", &js)
+                .is_ok_and(|value| value.as_str().is_some_and(|shown| shown.contains(text)))
+        });
+    }
+
+    pub fn events(&self) -> Vec<String> {
+        fs::read_to_string(self.dir.join("events.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn wait_event(&self, event: &str) {
+        wait_for(&format!("記録「{event}」"), || {
+            self.events().iter().any(|e| e == event)
+        });
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // すでに終わっていれば失敗してよい。
+        self.process.kill().ok();
+        self.process.wait().ok();
+    }
+}
