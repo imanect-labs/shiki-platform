@@ -80,13 +80,24 @@ function keepMasked(cur: MessageView, m: MessageView): MessageView {
   return { ...m, files, blocks };
 }
 
+/// 取得の世代（取得を始めた順の番号）。権限で取り直した版のうち、後から始めた取得の結果を残す。
+let fetchSeq = 0;
+
+/// 取得を始めるときに呼ぶ（その取得の世代）。
+function nextSeq(): number {
+  fetchSeq += 1;
+  return fetchSeq;
+}
+
+/// 発言ごとに、添付の見え方を反映した取得の世代（いちばん新しいもの）。
+type AuthSeen = Map<string, number>;
+
 /// 上書きする版の出どころ。`authoritative` は閲覧者の今の権限で取り直した版（一覧 API のページ・
 /// 単体取得・スレッドの取得）で、同じ版でも添付の見え方（伏せる・戻す）をこの版で置き換える。
+/// ただし、その発言で後から始めた取得の結果を既に反映していたら、遅れて届いた古い取得では置き換えない
+/// （共有の解除は `updated_at` を動かさないので、解除前に始めた取得が後に届くと伏せた添付が戻る）。
 /// それ以外（配信・操作の応答）は `keepMasked` で伏せた添付を伏せたままにする。
-type UpsertOpts = { authoritative?: boolean };
-
-/// 閲覧者の今の権限で取り直した版の上書き。
-const AUTH: UpsertOpts = { authoritative: true };
+type UpsertOpts = { authoritative?: { seq: number; seen: AuthSeen } };
 
 /// id で上書き（無ければ足して `(created_at, id)` の順に並べ直す）。`updated_at` が同じなら後から
 /// 渡した版を残す（ただし `authoritative` でない版では、今の版が伏せている添付を `keepMasked` で
@@ -98,12 +109,25 @@ function upsert(list: MessageView[], m: MessageView, opts: UpsertOpts = {}): Mes
     const c = compareTime(list[i].updated_at, m.updated_at);
     if (c > 0) return list;
     const next = list.slice();
-    next[i] = c === 0 && !opts.authoritative ? keepMasked(list[i], m) : m;
+    next[i] = c === 0 && !claimAuth(m.id, opts) ? keepMasked(list[i], m) : m;
     return next;
   }
+  // 後から始めた取得が既に扱った発言（その後に外れたもの）を、遅れて届いた古い取得で足し戻さない。
+  if (opts.authoritative && !claimAuth(m.id, opts)) return list;
   const next = [...list, m];
   next.sort(compareKey);
   return next;
+}
+
+/// 権限で取り直した版として扱ってよいか（その発言で、より後に始めた取得をまだ反映していない）。
+/// 扱うなら、その発言の世代を進める。
+function claimAuth(id: string, opts: UpsertOpts): boolean {
+  const a = opts.authoritative;
+  if (!a) return false;
+  const seen = a.seen.get(id);
+  if (seen !== undefined && seen > a.seq) return false;
+  a.seen.set(id, a.seq);
+  return true;
 }
 
 /// 一覧 API で読み込んだ範囲（履歴のカーソル）。`oldest`・`newest` は一覧 API の応答で確かめた最古・
@@ -196,10 +220,15 @@ async function refetch(ids: string[]): Promise<Refetched> {
 }
 
 /// 引き直した版（単体取得＝閲覧者の今の権限で作った版）を重ねる（読めなくなったものは外す）。
-function applyFresh(list: MessageView[], fresh: Fresh): MessageView[] {
+function applyFresh(list: MessageView[], fresh: Fresh, auth: UpsertOpts): MessageView[] {
   let acc = list;
   fresh.forEach((m, id) => {
-    acc = m ? upsert(acc, m, AUTH) : acc.some((x) => x.id === id) ? acc.filter((x) => x.id !== id) : acc;
+    if (m) {
+      acc = upsert(acc, m, auth);
+      return;
+    }
+    // 読めなくなった（403・404）。後から始めた取得が読めた版を反映していたら、そちらに任せる。
+    if (claimAuth(id, auth)) acc = acc.some((x) => x.id === id) ? acc.filter((x) => x.id !== id) : acc;
   });
   return acc;
 }
@@ -209,11 +238,18 @@ function applyFresh(list: MessageView[], fresh: Fresh): MessageView[] {
 /// 見え方も含めて残す）。
 /// `skip`（変わったと分かっているのに引き直せなかった発言）はページの版を使わず、表示からも外す
 /// （取り直しが成功したら `upsert` で戻る）。
-function mergePage(list: MessageView[], page: MessageView[], fresh: Fresh, skip: ReadonlySet<string>): MessageView[] {
+function mergePage(
+  list: MessageView[],
+  page: MessageView[],
+  fresh: Fresh,
+  skip: ReadonlySet<string>,
+  auth: UpsertOpts,
+): MessageView[] {
   const base = skip.size > 0 ? list.filter((m) => !skip.has(m.id)) : list;
   return applyFresh(
-    page.reduce((acc, m) => (skip.has(m.id) ? acc : upsert(acc, m, AUTH)), base),
+    page.reduce((acc, m) => (skip.has(m.id) ? acc : upsert(acc, m, auth)), base),
     fresh,
+    auth,
   );
 }
 
@@ -262,6 +298,10 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
   const pending = React.useRef(new Map<string, { attempt: number; due: number }>());
   const retryTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryRun = React.useRef<() => void>(() => undefined);
+  // 発言ごとの、添付の見え方を反映した取得の世代（遅れて届いた古い取得で上書きしない）。
+  const authSeen = React.useRef<AuthSeen>(new Map());
+  /// `seq`（取得を始めたときの世代）の取得の結果として上書きする。
+  const authAt = React.useCallback((seq: number): UpsertOpts => ({ authoritative: { seq, seen: authSeen.current } }), []);
 
   const refreshChannel = React.useCallback(async () => {
     if (!channelId) return;
@@ -312,15 +352,19 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       parentId,
       setTimeout(() => {
         timers.delete(parentId);
+        const target = channelRef.current;
+        const auth = authAt(nextSeq());
         getMessage(parentId)
           .then((p) => {
-            setMessages((list) => (list.some((x) => x.id === p.id) ? upsert(list, p, AUTH) : list));
-            if (threadRef.current === p.id) setThread((t) => (t.length > 0 ? upsert(t, p, AUTH) : t));
+            // 表示先を切り替えた後に届いた前のチャンネルの発言を混ぜない。
+            if (p.channel_id !== channelRef.current || channelRef.current !== target) return;
+            setMessages((list) => (list.some((x) => x.id === p.id) ? upsert(list, p, auth) : list));
+            if (threadRef.current === p.id) setThread((t) => (t.length > 0 ? upsert(t, p, auth) : t));
           })
           .catch(() => undefined);
       }, 300),
     );
-  }, []);
+  }, [authAt]);
 
   /// 発言の追加・変更を画面へ反映する（配信と、自分の操作の応答の両方から呼ぶ）。
   const apply = React.useCallback(
@@ -384,6 +428,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     });
     scheduleRetry();
     if (ids.length === 0) return;
+    const auth = authAt(nextSeq());
     void refetch(ids).then(({ fresh, failed }) => {
       if (channelRef.current !== target || pending.current !== store) return;
       // ページの取り込み（`settle`）が先に引き取った発言は、そちらの結果に任せる。
@@ -397,14 +442,16 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         let acc = list;
         own.forEach((m, id) => {
           if (m === null) acc = acc.filter((x) => x.id !== id);
-          else if (inWindow(acc, h, m)) acc = upsert(acc, m, AUTH);
+          // 別のチャンネルの発言（取り直しの登録の後に表示先が変わった）は表示に足さない。
+          else if (m.channel_id !== target) return;
+          else if (inWindow(acc, h, m)) acc = upsert(acc, m, auth);
           else hold(hs, id);
         });
         return acc;
       });
       const open = threadRef.current;
       const parent = open ? own.get(open) : undefined;
-      if (parent) setThread((t) => (t.length > 0 ? upsert(t, parent, AUTH) : t));
+      if (parent && parent.channel_id === target) setThread((t) => (t.length > 0 ? upsert(t, parent, auth) : t));
     });
   };
 
@@ -418,14 +465,19 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     async (page: MessageView[], since: number) => {
       const fresh: Fresh = new Map();
       const skip = new Set<string>();
+      // 取り込みを始めたときの表示先と取り直しの登録先。引き直しを待つ間に表示先が変わったら、前の
+      // チャンネルの発言を今の取り直しに登録しない（呼び出し側も表示先を確かめて取り込みをやめる）。
+      const target = channelRef.current;
+      const store = pending.current;
+      const moved = () => channelRef.current !== target || pending.current !== store;
       // 預かり（と取り直し待ち）から、このページの引き直す発言を取り出す。この取り込みで引き直せず
       // 取り直しに回した発言（`skip`）は、取り直しの間隔を守ってそちらに任せる。
       const take = (from: number) => {
         const ids = takeHeld(held.current, page, from).filter((id) => !skip.has(id));
         for (const m of page) {
-          if (pending.current.has(m.id) && !skip.has(m.id) && !ids.includes(m.id)) ids.push(m.id);
+          if (store.has(m.id) && !skip.has(m.id) && !ids.includes(m.id)) ids.push(m.id);
         }
-        ids.forEach((id) => pending.current.delete(id));
+        ids.forEach((id) => store.delete(id));
         return ids;
       };
       let from = since;
@@ -443,6 +495,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
           break;
         }
         const r = await refetch(ids);
+        if (moved()) break;
         r.fresh.forEach((m, id) => {
           fresh.set(id, m);
           skip.delete(id);
@@ -466,6 +519,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       const ids = takeHeld(held.current, page, since);
       if (ids.length === 0) return;
       const gen = historyGen.current;
+      const auth = authAt(nextSeq());
       void refetch(ids).then(({ fresh, failed }) => {
         if (channelRef.current !== target) return;
         markPending(failed);
@@ -475,11 +529,11 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         setMessages((list) => {
           // 表示から外れた発言（範囲の作り直し）は足し戻さない。
           const known = new Map([...fresh].filter(([id]) => list.some((x) => x.id === id)));
-          return applyFresh(list, known);
+          return applyFresh(list, known, auth);
         });
       });
     },
-    [markPending],
+    [markPending, authAt],
   );
 
   /// 最新のページと開いているスレッドを引き直して取り込む（配信の繋ぎ直しの後）。読み込み済みの
@@ -492,6 +546,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     const parentId = threadRef.current;
     try {
       const since = held.current.dropped;
+      const auth = authAt(nextSeq());
       const page = await listMessages(channelId, undefined, PAGE);
       if (channelRef.current !== channelId || historyGen.current !== gen || page.length === 0) return;
       const { fresh, skip, since: settled } = await settle(page, since);
@@ -507,14 +562,14 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         historyGen.current += 1;
         setHasMore(h.more);
         const store = held.current;
-        setMessages((current) => mergePage(keepWindow(current, h, store), page, fresh, skip));
+        setMessages((current) => mergePage(keepWindow(current, h, store), page, fresh, skip, auth));
       } else {
         const cur = history.current;
         history.current = {
           ...cur,
           newest: cur.newest === null || (newest !== null && compareKey(newest, cur.newest) > 0) ? newest : cur.newest,
         };
-        setMessages((current) => mergePage(current, page, fresh, skip));
+        setMessages((current) => mergePage(current, page, fresh, skip, auth));
       }
       followUp(channelId, page, settled);
     } catch {
@@ -522,13 +577,15 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     }
     if (parentId && threadRef.current === parentId) {
       try {
+        const tauth = authAt(nextSeq());
         const t = await getThread(channelId, parentId);
-        if (threadRef.current === parentId) setThread((cur) => t.reduce((acc, m) => upsert(acc, m, AUTH), cur));
+        if (threadRef.current === parentId && channelRef.current === channelId)
+          setThread((cur) => t.reduce((acc, m) => upsert(acc, m, tauth), cur));
       } catch {
         // スレッドは開き直せば読み直す。
       }
     }
-  }, [channelId, settle, followUp]);
+  }, [channelId, settle, followUp, authAt]);
 
   // チャンネルを開いたら読み込み、購読する。
   React.useEffect(() => {
@@ -552,6 +609,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     let active = true;
     setLoading(true);
     const since = held.current.dropped;
+    const auth = authAt(nextSeq());
     Promise.all([getChannel(channelId), listMessages(channelId, undefined, PAGE)])
       .then(async ([c, page]) => {
         if (!active) return;
@@ -563,7 +621,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         // 先に配信で反映した新しい版を、古いスナップショットで上書きしない（id と updated_at で合わせる）。
         // 読み込み前に配信で届いた範囲外の古い発言は預かりへ移す（範囲が決まるまでは振り分けられないため）。
         const store = held.current;
-        setMessages((current) => mergePage(keepWindow(current, h, store), page, fresh, skip));
+        setMessages((current) => mergePage(keepWindow(current, h, store), page, fresh, skip, auth));
         setHasMore(h.more);
         followUp(channelId, page, settled);
       })
@@ -623,6 +681,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     try {
       // 境界は `(created_at, id)`（同じ時刻の発言をページの継ぎ目で落とさない）。
       const since = held.current.dropped;
+      const auth = authAt(nextSeq());
       const page = await listMessages(channelId, before.created_at, PAGE, before.id);
       if (channelRef.current !== channelId || historyGen.current !== gen) return;
       const { fresh, skip, since: settled } = await settle(page, since);
@@ -634,7 +693,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         oldest: oldest !== null && compareKey(oldest, before) < 0 ? oldest : before,
         more,
       };
-      setMessages((list) => mergePage(list, page, fresh, skip));
+      setMessages((list) => mergePage(list, page, fresh, skip, auth));
       setHasMore(more);
       followUp(channelId, page, settled);
       // 全部読み込んだら範囲外は無い（預かりの残りは消えた発言への配信）。
@@ -644,7 +703,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     } finally {
       setLoadingOlder(false);
     }
-  }, [channelId, loadingOlder, hasMore, settle, followUp]);
+  }, [channelId, loadingOlder, hasMore, settle, followUp, authAt]);
 
   const openThread = React.useCallback(
     (parentId: string | null) => {
@@ -653,17 +712,19 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       setThreadError(null);
       if (!parentId || !channelId) return;
       setThreadLoading(true);
+      const auth = authAt(nextSeq());
       getThread(channelId, parentId)
         .then((t) => {
           // 取得中に配信で届いた返信・編集を失わないよう、上書きではなく取り込む（新しい版を残す）。
-          if (threadRef.current === parentId) setThread((cur) => t.reduce((acc, m) => upsert(acc, m, AUTH), cur));
+          if (threadRef.current === parentId && channelRef.current === channelId)
+            setThread((cur) => t.reduce((acc, m) => upsert(acc, m, auth), cur));
         })
         .catch((e: unknown) => {
           if (threadRef.current === parentId) setThreadError(e instanceof Error ? e.message : String(e));
         })
         .finally(() => setThreadLoading(false));
     },
-    [channelId],
+    [channelId, authAt],
   );
 
   /// 自分のエージェントを呼んだ（応答が届くまで「作成中」を出す・届かなければ 2 分で消す）。
