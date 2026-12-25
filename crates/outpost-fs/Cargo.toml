@@ -14,7 +14,8 @@ publish = false
 thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["fs"] }
+# 1.1.6 未満には、拡張属性の関数（ここでは使わない）に RUSTSEC-2026-0486 がある。
+rustix = { version = "1.1.6", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
