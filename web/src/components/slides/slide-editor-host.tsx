@@ -53,7 +53,7 @@ export interface EditorController {
   /// `pinImage` で覚えさせた画像を `node` に差し替える（その画像がもう無ければ何もしない）。
   replaceImage: (node: string, token: string) => void;
   /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
-  relayout: (layout: string) => void;
+  relayout: (layout: string) => number;
   format: (name: FormatName) => void;
   style: (prop: "font-size" | "color" | "text-align" | "background-color", value: string | null) => void;
   textKind: (tag: TextKind) => void;
@@ -167,6 +167,10 @@ export function SlideEditorHost({
   onUnavailableRef.current = onUnavailable;
 
   const send = React.useCallback((msg: HostMessage) => bridgeRef.current?.send(msg), []);
+  /// 送った組み直しの番号（砂箱が処理を終えたかを state で見分ける）。
+  const relayoutReqRef = React.useRef(0);
+  /// 受け取り終えた slide:changed の番号（砂箱ごとに 0 から）。
+  const seenChangeRef = React.useRef(0);
   const flushWaitersRef = React.useRef<(() => void)[]>([]);
   // 表示中のスライドの画像の参照（画像の読み込みに使う。挿入したばかりの画像も足しておく）。
   // 参照だけの文字列にして持つ（中身が同じなら描き直さない・打鍵ごとの保存で再描画しない）。
@@ -178,11 +182,6 @@ export function SlideEditorHost({
     setImageSource(ids.map((id) => `<img ${DRIVE_IMAGE_ATTR}="${id}">`).join(""));
   }, []);
   const lastStateRef = React.useRef<string | null>(null);
-  const settleFlushes = () => {
-    const waiters = flushWaitersRef.current;
-    flushWaitersRef.current = [];
-    for (const done of waiters) done();
-  };
 
   const loadCurrent = React.useCallback(() => {
     const bridge = bridgeRef.current;
@@ -197,7 +196,7 @@ export function SlideEditorHost({
     lastHtmlRef.current.set(id, html);
     lastBgRef.current.set(id, bg);
     trackImages(html);
-    bridge.send({ type: "slide:load", id, html, editable: true, bg });
+    bridge.send({ type: "slide:load", seen: seenChangeRef.current, id, html, editable: true, bg });
   }, [doc, trackImages]);
 
   // ブリッジの確立（iframe ロード後に port を移譲）。
@@ -206,9 +205,11 @@ export function SlideEditorHost({
   React.useEffect(() => {
     const iframe = iframeRef.current;
     if (!iframe) return;
+    const flushWaiters = flushWaitersRef.current;
     let bridge: EditorBridge | null = null;
     let readyTimer: number | null = null;
     const onLoad = () => {
+      seenChangeRef.current = 0;
       bridge = new EditorBridge(iframe, (msg) => {
         switch (msg.type) {
           case "ready":
@@ -242,6 +243,7 @@ export function SlideEditorHost({
             break;
           }
           case "slide:changed": {
+            seenChangeRef.current = msg.seq;
             // スライド切替時は「前のスライドの確定分」が選択変更後に届く（正当）。
             // 実在しない id への書き込みは updateSlideHtml が no-op（fail-closed）。
             if (readSlideHtml(doc, msg.id) === null) return;
@@ -250,7 +252,6 @@ export function SlideEditorHost({
             lastHtmlRef.current.set(msg.id, html);
             updateSlideHtml(doc, msg.id, html);
             if (msg.id === slideIdRef.current) trackImages(html);
-            settleFlushes();
             break;
           }
           case "image:file":
@@ -260,8 +261,9 @@ export function SlideEditorHost({
             onPickImageRef.current?.(msg.slot);
             break;
           case "flushed":
-            // 変更が無く slide:changed が来なかった flush も、タイムアウトを待たずに終える。
-            settleFlushes();
+            // 砂箱は flush に 1 つずつ順に応える。slide:changed では終えない（flush の前に送られていた
+            // 保存で終えると、その後の変更が入る前の本文を読んでしまう）。
+            flushWaitersRef.current.shift()?.();
             break;
           default:
         }
@@ -279,6 +281,8 @@ export function SlideEditorHost({
       if (readyTimer !== null) window.clearTimeout(readyTimer);
       bridge?.close();
       bridgeRef.current = null;
+      // 閉じたブリッジへの flush に応えは来ない。
+      for (const done of flushWaiters.splice(0)) done();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc]);
@@ -351,7 +355,11 @@ export function SlideEditorHost({
         setImageSource((h) => `${h}<img ${DRIVE_IMAGE_ATTR}="${node}">`);
         send({ type: "image:replace", node, token });
       },
-      relayout: (layout) => send({ type: "relayout", layout }),
+      relayout: (layout) => {
+        relayoutReqRef.current += 1;
+        send({ type: "relayout", layout, req: relayoutReqRef.current });
+        return relayoutReqRef.current;
+      },
       format: (name) => send({ type: "format", name }),
       style: (prop, value) => send({ type: "style", prop, value }),
       textKind: (tag) => send({ type: "text-kind", tag }),
