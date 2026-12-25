@@ -214,7 +214,8 @@ impl GatewayAgentRuntime {
                 },
             )
             .await;
-        if failed && text.trim().is_empty() {
+        // 途中で止まった応答は使わない（部分の文面を回答にしない・印だけ届いてチャットへ移さない）。
+        if failed {
             return Err(Error::Unavailable("AI の応答が途中で止まりました"));
         }
         Ok(text)
@@ -256,17 +257,31 @@ impl GatewayAgentRuntime {
             .batch_check(&items, Consistency::HigherConsistency)
             .await
         {
-            Ok(ok) => results
-                .into_iter()
-                .zip(ok.chunks(per))
-                .filter_map(|(r, ok)| ok.iter().all(|v| *v).then_some(r))
-                .collect(),
+            Ok(ok) => keep_readable(results, &ok, per),
             Err(e) => {
                 tracing::warn!(error = %e, "messaging agent: チャンネルへの共有を確かめられません");
                 Vec::new()
             }
         }
     }
+}
+
+/// 判定結果（文書ごとに読み手 `per` 件ずつ）がすべて真の文書だけを残す。判定の件数が文書と合わなければ
+/// 何も残さない（足りない判定を「読める」と扱わない・fail-closed）。
+fn keep_readable<T>(results: Vec<T>, ok: &[bool], per: usize) -> Vec<T> {
+    if per == 0 || ok.len() != results.len() * per {
+        tracing::warn!(
+            expected = results.len() * per,
+            got = ok.len(),
+            "messaging agent: 共有の判定の件数が合わないため資料を使わない"
+        );
+        return Vec::new();
+    }
+    results
+        .into_iter()
+        .zip(ok.chunks_exact(per))
+        .filter_map(|(r, ok)| ok.iter().all(|v| *v).then_some(r))
+        .collect()
 }
 
 #[async_trait]
@@ -475,6 +490,20 @@ mod tests {
             parse_answer("[[CHAT:]]", "@ 提案書の構成案を作って", true),
             (String::new(), Some("提案書の構成案を作って".into()))
         );
+    }
+
+    /// 判定がすべて真の文書だけを残し、判定の件数が足りなければ何も残さない（公開返信の資料・fail-closed）。
+    #[test]
+    fn keeps_only_documents_every_reader_can_view() {
+        // 文書 2 件 × 読み手 2（チャンネルの参加者・組織の member）。
+        assert_eq!(
+            keep_readable(vec![1, 2], &[true, true, true, false], 2),
+            vec![1]
+        );
+        // 最後の文書の組織の判定が欠けた（件数が足りない）。部分の判定で採用しない。
+        assert!(keep_readable(vec![1, 2], &[true, true, true], 2).is_empty());
+        assert!(keep_readable(vec![1, 2], &[true, true, true, true, true], 2).is_empty());
+        assert!(keep_readable(vec![1], &[], 0).is_empty());
     }
 
     /// 移す選択肢を見せていない依頼では、印があってもチャットを作らない（印は外して回答にする）。
