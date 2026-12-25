@@ -19,11 +19,11 @@ fn axis(column: &str) -> Option<i64> {
     }
 }
 
-/// 度分秒をつなげた整数を 10 進度に直す（度が `max_deg` を超える・分や秒が 60 以上なら `None`）。
+/// 度分秒をつなげた整数を 10 進度に直す（`max_deg` 度を超える・分や秒が 60 以上なら `None`）。
 /// 規則はランナーの `dms_to_deg` と同じ。
 fn degrees(v: i64, max_deg: i64) -> Option<f64> {
     let (deg, min, millis) = (v / DEGREE, v / 100_000 % 100, v % 100_000);
-    if v <= 0 || deg > max_deg || min >= 60 || millis >= 60_000 {
+    if v <= 0 || v > max_deg * DEGREE || min >= 60 || millis >= 60_000 {
         return None;
     }
     // 度・分・ミリ秒角はどれも小さい整数なので、f64 で正確に表せる。
@@ -104,7 +104,7 @@ impl PackedDms {
              （結果に足した列で、SQL の列としては使えない。CSV の行を 50 行まで全部見るなら SELECT * FROM data LIMIT 50）。\
              地図にはこの 2 列の値をそのまま写す（元の整数や、自分で計算した値は使わない）。\
              この結果の {} 行のうち、座標が空・0 で位置が分からない行は {missing} 行（地図に出さず、除いた件数を回答に書く）。\
-             SQL の中で平均などに使うときは dms_to_deg(\"{}\")・dms_to_deg(\"{}\")（空・0 は NULL）。\n",
+             SQL の中で平均などに使うときは dms_to_deg(\"{}\", 90)・dms_to_deg(\"{}\", 180)（空・0 は NULL）。\n",
             rows.len(),
             quoted(self.lat),
             quoted(self.lng),
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(dms.cells(&data[2]), ["", ""], "空は位置が無い");
         let note = dms.note(&cols, &data);
         assert!(note.contains("3 行のうち") && note.contains("位置が分からない行は 2 行"));
-        assert!(note.contains("dms_to_deg(\"地点　緯度（北緯）\")"));
+        assert!(note.contains("dms_to_deg(\"地点　緯度（北緯）\", 90)"));
     }
 
     #[test]
@@ -174,8 +174,10 @@ mod tests {
     #[test]
     fn other_values_are_left_alone() {
         let cols = columns(["名称", "緯度", "経度"]);
-        // 10 進度・分が 60 以上（度分秒ではない整数）・位置の無い行だけ・片方だけ。
+        // 10 進度・分が 60 以上（度分秒ではない整数）・位置の無い行だけ・片方だけ・90 度を超える緯度。
         for r in [
+            ["a", "1394536500", "1394536500"],
+            ["a", "900000001", "1394536500"],
             ["a", "35.681236", "139.767125"],
             ["a", "356812360", "1397671250"],
             ["a", "0", ""],
