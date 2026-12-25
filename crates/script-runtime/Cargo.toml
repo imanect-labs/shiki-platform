@@ -44,7 +44,7 @@ async-trait = { workspace = true }
 
 # コンパイルの子プロセスが自分に付ける資源の上限（unsafe を書かずに setrlimit を呼ぶ）。
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1.1.6", features = ["process"] }
 
 [build-dependencies]
 tonic-build = { workspace = true }
