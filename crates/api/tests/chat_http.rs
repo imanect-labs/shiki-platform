@@ -1806,13 +1806,16 @@ async fn today_endpoints_over_http() {
         .unwrap()
         .parse()
         .unwrap();
+    let approval_id = uuid::Uuid::new_v4();
     sqlx::query(
         "UPDATE generation_run SET status = 'waiting_approval', \
-             pending_approval = jsonb_build_object('tool_call_id', 'tc-home', \
+             pending_approval = jsonb_build_object('approval_id', $2::text, 'tool_call_id', 'tc-home', \
+                 'input_sha256', 'x', \
                  'tool_name', 'drive.move', 'requested_at', now()) \
          WHERE run_id = $1",
     )
     .bind(run_id)
+    .bind(approval_id.to_string())
     .execute(&pool)
     .await
     .unwrap();
@@ -1830,6 +1833,34 @@ async fn today_endpoints_over_http() {
     assert_eq!(item["thread_title"], serde_json::json!("承認のテスト"));
     assert_eq!(item["tool_name"], serde_json::json!("drive.move"));
     assert!(item["requested_at"].is_string());
+    // 決定は承認要求の ID で送る（ID が無い・違う決定は受け付けない・二重送信は no-op）。
+    let other = uuid::Uuid::new_v4();
+    for (id, want) in [
+        (None, StatusCode::UNPROCESSABLE_ENTITY),
+        (Some(other), StatusCode::BAD_REQUEST),
+        (Some(approval_id), StatusCode::NO_CONTENT),
+        (Some(approval_id), StatusCode::NO_CONTENT),
+    ] {
+        let mut body = serde_json::json!({ "tool_name": "drive.move", "approved": false });
+        if let Some(id) = id {
+            body["approval_id"] = serde_json::json!(id);
+        }
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/threads/{tid}/runs/{run_id}/approvals"))
+                    .header(COOKIE, &cookie)
+                    .header("x-csrf-token", csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), want, "{id:?}");
+    }
     // 後続のテストに承認待ちを残さない。
     sqlx::query(
         "UPDATE generation_run SET status = 'cancelled', pending_approval = NULL WHERE run_id = $1",

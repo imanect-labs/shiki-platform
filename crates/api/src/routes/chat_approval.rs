@@ -22,8 +22,8 @@ use crate::{
 /// 承認要求への決定（承認/却下）。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ApprovalDecisionRequest {
-    /// 承認対象のツール呼び出し ID（SSE の approval_requested で受け取る）。
-    pub tool_call_id: String,
+    /// 承認要求ごとに固有の ID（SSE の approval_requested で受け取る）。
+    pub approval_id: Uuid,
     /// 承認要求元のツール名（承認要求の値と一致しなければ 400）。
     pub tool_name: String,
     /// true で承認、false で却下。
@@ -40,7 +40,7 @@ pub struct ApprovalDecisionRequest {
     request_body = ApprovalDecisionRequest,
     responses(
         (status = 204, description = "決定を受理（先勝ち・既決なら no-op）"),
-        (status = 400, description = "承認待ちのツール呼び出しでない・ツール名が承認要求と一致しない", body = crate::error_body::BadRequestBody),
+        (status = 400, description = "承認待ちの承認要求でない・ツール名が承認要求と一致しない", body = crate::error_body::BadRequestBody),
         (status = 403, description = "認可されていない"),
         (status = 404, description = "存在しない"),
         (status = 503, description = "chat 無効"),
@@ -59,7 +59,7 @@ pub async fn submit_approval(
             &ctx,
             id,
             run_id,
-            &req.tool_call_id,
+            req.approval_id,
             &req.tool_name,
             req.approved,
             trace.as_deref(),

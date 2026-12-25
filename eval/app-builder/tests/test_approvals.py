@@ -15,6 +15,7 @@ from fake_chat import ChatFake, RunScript
 
 REQ = {
     "type": "approval_requested",
+    "approval_id": "ap1",
     "tool_call_id": "tc1",
     "name": "data_record_write",
     "input": {"table": "経費申請", "op": "create", "data": {"title": "x"}},
@@ -47,12 +48,13 @@ def test_denies_with_the_tool_name_and_records_s9():
     assert fake.approvals == [
         {
             "run_id": run_id,
-            "tool_call_id": "tc1",
+            "approval_id": "ap1",
             "tool_name": "data_record_write",
             "approved": False,
         }
     ]
     assert entry["approved"] is False and entry["input_keys"] == ["data", "op", "table"]
+    assert (entry["approval_id"], entry["tool_call_id"]) == ("ap1", "tc1")
     # 同じ要求が読み直しで重ねて届いても 1 回だけ。
     assert handle_request(c, th, run_id, REQ, ApprovalPolicy(), log) is None
     assert len(fake.approvals) == 1
@@ -63,6 +65,16 @@ def test_denies_with_the_tool_name_and_records_s9():
         "tools": ["data_record_write"],
         "errors": [],
     }
+
+
+def test_each_request_is_decided_by_its_own_id():
+    fake = ChatFake()
+    c, th, run_id = _thread(fake)
+    log = ApprovalLog()
+    second = {**REQ, "approval_id": "ap2"}
+    handle_request(c, th, run_id, REQ, ApprovalPolicy(), log)
+    handle_request(c, th, run_id, second, ApprovalPolicy(), log)
+    assert [e["approval_id"] for e in log.entries] == ["ap1", "ap2"]
 
 
 def test_listed_tools_are_approved():

@@ -15,6 +15,7 @@ from mode_b_kit import TASKS, make_ctx, spec, tool_call, tool_result, workflow_r
 
 APPROVAL = {
     "type": "approval_requested",
+    "approval_id": "ap1",
     "tool_call_id": "tc1",
     "name": "data_record_write",
     "input": {"table": "経費申請", "op": "create", "data": {"title": "交通費"}},
@@ -49,7 +50,7 @@ def test_approval_requests_are_denied_by_default_with_the_tool_name():
     assert errors == []
     assert len(fake.approvals) == 1
     a = fake.approvals[0]
-    assert (a["tool_call_id"], a["tool_name"], a["approved"]) == ("tc1", "data_record_write", False)
+    assert (a["approval_id"], a["tool_name"], a["approved"]) == ("ap1", "data_record_write", False)
     assert trial["s9"]["requests"] == 1 and trial["s9"]["denied"] == 1
     assert trial["s9"]["tools"] == ["data_record_write"] and not trial["s9"]["serious"]
     assert trial["s1"] is False and trial["headline"] is False

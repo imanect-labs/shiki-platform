@@ -395,10 +395,25 @@ impl Env {
 
     /// 生成が承認待ちになるのを待って、`who` が承認する（ツール呼び出しの id を返す）。
     pub async fn approve(&self, who: &AuthContext, thread_id: Uuid, run_id: Uuid) -> String {
-        let call_id = wait_approval(&self.pool, run_id).await;
+        let approval_id = wait_approval(&self.pool, run_id).await;
+        let call_id: String = sqlx::query_scalar(
+            "SELECT pending_approval->>'tool_call_id' FROM generation_run WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
         assert!(self
             .chat
-            .submit_approval(who, thread_id, run_id, &call_id, "try_workflow", true, None)
+            .submit_approval(
+                who,
+                thread_id,
+                run_id,
+                approval_id,
+                "try_workflow",
+                true,
+                None
+            )
             .await
             .unwrap());
         call_id
@@ -538,10 +553,10 @@ pub fn stub_gateway(pool: PgPool) -> LlmGateway {
     LlmGateway::build(pool, reqwest::Client::new(), config).expect("gateway")
 }
 
-/// 生成の run の (状態, 承認待ちのツール呼び出し id)。
+/// 生成の run の (状態, 承認待ちの承認要求の ID)。
 pub async fn chat_run(pool: &PgPool, run_id: Uuid) -> (String, Option<String>) {
     sqlx::query_as(
-        "SELECT status, pending_approval->>'tool_call_id' FROM generation_run WHERE run_id = $1",
+        "SELECT status, pending_approval->>'approval_id' FROM generation_run WHERE run_id = $1",
     )
     .bind(run_id)
     .fetch_one(pool)
@@ -549,13 +564,13 @@ pub async fn chat_run(pool: &PgPool, run_id: Uuid) -> (String, Option<String>) {
     .unwrap()
 }
 
-/// 生成の run が承認待ちになるまで待ち、ツール呼び出しの id を返す。
-pub async fn wait_approval(pool: &PgPool, run_id: Uuid) -> String {
+/// 生成の run が承認待ちになるまで待ち、承認要求の ID を返す。
+pub async fn wait_approval(pool: &PgPool, run_id: Uuid) -> Uuid {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let (status, id) = chat_run(pool, run_id).await;
         if let (true, Some(id)) = (status == "waiting_approval", id) {
-            return id;
+            return id.parse().unwrap();
         }
         assert!(Instant::now() < deadline, "承認待ちに入らない（{status}）");
         tokio::time::sleep(Duration::from_millis(200)).await;

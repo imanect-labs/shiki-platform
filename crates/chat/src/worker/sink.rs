@@ -10,7 +10,8 @@ use std::sync::Arc;
 use agent_core::{AgentError, AgentEvent, Checkpoint, EventSink};
 use uuid::Uuid;
 
-use super::stream_map::to_stream_kind;
+use super::stream_map::{to_stream_kind, with_approval_id};
+use crate::issued_approval::{CurrentApproval, IssuedApproval};
 use crate::model::{ContentBlock, StreamEventKind};
 use crate::store::{ChatStore, SnapshotBuilder};
 
@@ -54,6 +55,8 @@ pub(crate) struct WorkerSink {
     /// takeover / 承認後の再開で、イベントログから続きを組み直したか。再開前の検索は記録器に
     /// 無いので、取りこぼし信号は残さない（誤った判定を残さない）。
     resumed: bool,
+    /// いま承認を求めている要求（決定を待つ [`crate::DbApprover`] と共有する）。
+    current_approval: CurrentApproval,
 }
 
 impl WorkerSink {
@@ -78,6 +81,7 @@ impl WorkerSink {
             snapshot: SnapshotBuilder::default(),
             retrieval: agent_core::RetrievalRecorder::shared(),
             resumed: false,
+            current_approval: CurrentApproval::default(),
         }
     }
 
@@ -109,6 +113,11 @@ impl WorkerSink {
     /// この回答の検索の記録器（ツール・古典注入へ渡す）。
     pub(crate) fn retrieval(&self) -> &Arc<agent_core::RetrievalRecorder> {
         &self.retrieval
+    }
+
+    /// いま承認を求めている要求の共有（承認者へ渡す）。
+    pub(crate) fn current_approval(&self) -> CurrentApproval {
+        self.current_approval.clone()
     }
 
     /// 再開した run か（再開前の検索が記録器に無い）。
@@ -333,8 +342,6 @@ impl EventSink for WorkerSink {
             event
         };
 
-        // 承認要求は、SSE で利用者に見せる前に承認待ちのツール呼び出しを run へ永続化する（承認 API が
-        // 照合する・画面の再読込後も引ける・検証 C-P1-3）。
         let event = match event {
             AgentEvent::ToolCall { id, name, step, .. }
                 if name == agent_core::ToolName::BugReportDraft.as_str() =>
@@ -348,24 +355,34 @@ impl EventSink for WorkerSink {
             }
             other => other,
         };
+        // 承認要求は、固有の ID を発行し、SSE で利用者に見せる前に run へ永続化する（承認 API が
+        // 照合する・画面の再読込後も引ける・検証 C-P1-3）。
+        let mut approval_id = None;
         if let AgentEvent::ApprovalRequested {
-            tool_call_id, name, ..
+            tool_call_id,
+            name,
+            input,
+            ..
         } = &event
         {
+            let request = IssuedApproval::issue(tool_call_id, name, input);
+            approval_id = Some(request.approval_id);
             match self
                 .store
-                .set_pending_approval(self.run_id, self.fencing_token, tool_call_id, name)
+                .set_pending_approval(self.run_id, self.fencing_token, &request)
                 .await
             {
-                Ok(true) => {}
+                Ok(true) => self.current_approval.set(request),
                 Ok(false) => {
                     self.lost_lease = true;
                     return Err(AgentError::Sink("lease lost (fencing mismatch)".into()));
                 }
                 Err(e) => return Err(AgentError::Sink(e.to_string())),
             }
+        } else if matches!(event, AgentEvent::ApprovalResolved { .. }) {
+            approval_id = self.current_approval.take().map(|r| r.approval_id);
         }
-        let kind = to_stream_kind(&event);
+        let kind = with_approval_id(to_stream_kind(&event), approval_id);
         match self
             .store
             .append_stream_event(self.run_id, self.fencing_token, &kind)

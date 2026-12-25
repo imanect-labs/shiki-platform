@@ -175,33 +175,29 @@ fn worker(pool: &PgPool, store: &ChatStore, data: &DataStore) -> ChatWorker {
     .with_data(data.clone())
 }
 
-/// run の (status, fencing_token, 承認待ちのツール呼び出し id)。
-async fn run_row(observe: &PgPool, run_id: Uuid) -> (String, i64, Option<String>) {
-    sqlx::query_as(
-        "SELECT status, fencing_token, pending_approval->>'tool_call_id' \
+/// run の (status, fencing_token, 承認待ちの承認要求の ID)。
+async fn run_row(observe: &PgPool, run_id: Uuid) -> (String, i64, Option<Uuid>) {
+    let (status, fencing, id): (String, i64, Option<String>) = sqlx::query_as(
+        "SELECT status, fencing_token, pending_approval->>'approval_id' \
          FROM generation_run WHERE run_id = $1",
     )
     .bind(run_id)
     .fetch_one(observe)
     .await
-    .unwrap()
+    .unwrap();
+    (status, fencing, id.map(|s| s.parse().unwrap()))
 }
 
-/// 全 run が fencing `fencing` で承認待ちに入るまで待ち、承認待ちのツール呼び出し id を返す。
-async fn wait_parked(
-    observe: &PgPool,
-    runs: &[Uuid],
-    fencing: i64,
-    within: Duration,
-) -> Vec<String> {
+/// 全 run が fencing `fencing` で承認待ちに入るまで待ち、承認要求の ID を返す。
+async fn wait_parked(observe: &PgPool, runs: &[Uuid], fencing: i64, within: Duration) -> Vec<Uuid> {
     let deadline = Instant::now() + within;
     loop {
         let mut ids = Vec::new();
         for r in runs {
-            let (status, f, tc) = run_row(observe, *r).await;
+            let (status, f, id) = run_row(observe, *r).await;
             if status == "waiting_approval" && f == fencing {
-                if let Some(tc) = tc {
-                    ids.push(tc);
+                if let Some(id) = id {
+                    ids.push(id);
                 }
             }
         }
@@ -272,18 +268,10 @@ async fn other_user_chat_completes(store: &ChatStore, observe: &PgPool, c: &Auth
 }
 
 /// 承認の送信が（プールが尽きていないので）すぐ通る。
-async fn approve(store: &ChatStore, c: &AuthContext, thread: Uuid, run: Uuid, tool_call_id: &str) {
+async fn approve(store: &ChatStore, c: &AuthContext, thread: Uuid, run: Uuid, approval_id: Uuid) {
     let t = Instant::now();
     let accepted = store
-        .submit_approval(
-            c,
-            thread,
-            run,
-            tool_call_id,
-            "data_record_write",
-            true,
-            None,
-        )
+        .submit_approval(c, thread, run, approval_id, "data_record_write", true, None)
         .await
         .expect("承認を送れる");
     assert!(accepted, "決定が採用される");
@@ -372,7 +360,7 @@ async fn parked_approvals_beyond_pool_size_do_not_starve_the_server() {
         runs.push(res.run_id);
     }
     let parked_at = Instant::now();
-    let tool_calls = wait_parked(&observe, &runs, 1, Duration::from_secs(60)).await;
+    let approvals = wait_parked(&observe, &runs, 1, Duration::from_secs(60)).await;
 
     // 承認待ちの間、ワーカーは接続を持たない。他のユーザーのチャットは返る。
     pool_is_not_held(&pool).await;
@@ -394,7 +382,7 @@ async fn parked_approvals_beyond_pool_size_do_not_starve_the_server() {
     }
 
     // 1 件目を承認すると再開して完了する（他は承認待ちのまま）。
-    approve(&store, &alice, threads[0], runs[0], &tool_calls[0]).await;
+    approve(&store, &alice, threads[0], runs[0], approvals[0]).await;
     wait_status(&observe, runs[0], "done", Duration::from_secs(30)).await;
 
     // 再起動を模す: ワーカーの全タスクを止め、別のワーカーを起動する。残りの run はリースと可視期限が
@@ -418,7 +406,12 @@ async fn parked_approvals_beyond_pool_size_do_not_starve_the_server() {
     );
     assert_eq!(jobs_of(&observe, rest).await.len(), rest.len());
     let _second = worker(&pool, &store, &data).spawn(2);
-    let tool_calls = wait_parked(&observe, rest, 2, Duration::from_secs(60)).await;
+    let before = approvals;
+    let approvals = wait_parked(&observe, rest, 2, Duration::from_secs(60)).await;
+    assert!(
+        approvals.iter().all(|a| !before.contains(a)),
+        "承認を求め直すと ID も新しくなる"
+    );
     assert!(
         rest.len() > POOL as usize,
         "再配信後もプールより多く承認待ちにする"
@@ -428,7 +421,7 @@ async fn parked_approvals_beyond_pool_size_do_not_starve_the_server() {
 
     // 承認すれば全部完了する。
     for (i, r) in rest.iter().enumerate() {
-        approve(&store, &alice, threads[i + 1], *r, &tool_calls[i]).await;
+        approve(&store, &alice, threads[i + 1], *r, approvals[i]).await;
     }
     for r in rest {
         wait_status(&observe, *r, "done", Duration::from_secs(30)).await;
@@ -500,8 +493,11 @@ async fn sweeper_recovers_approval_runs_that_lost_their_job() {
                     .set_pending_approval(
                         run.run_id,
                         run.fencing_token,
-                        "tc-1",
-                        "data_record_write",
+                        &chat::IssuedApproval::issue(
+                            "tc-1",
+                            "data_record_write",
+                            &serde_json::json!({}),
+                        ),
                     )
                     .await
                     .unwrap();

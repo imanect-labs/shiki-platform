@@ -366,6 +366,7 @@ impl ChatWorker {
             run.run_id,
             run.fencing_token,
             cancel.clone(),
+            sink.current_approval(),
         )
         .with_slot(Arc::clone(slot), ctx.tenant_id(), &ctx.principal().id);
         // 実行前フェーズ（#400）。非自律は常に Execute（門は自律の調査フローだけの概念）。

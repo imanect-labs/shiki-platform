@@ -74,6 +74,7 @@ def _script_from(page: dict, *, approval: bool = False) -> RunScript:
         events.append(
             {
                 "type": "approval_requested",
+                "approval_id": "ap1",
                 "tool_call_id": call["id"],
                 "name": call["name"],
                 "input": call["input"],

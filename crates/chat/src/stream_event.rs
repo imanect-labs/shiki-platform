@@ -137,7 +137,12 @@ pub enum StreamEventKind {
         limit: u64,
     },
     /// 承認要求（破壊系/egress/高コスト・Task 5.6）。UI が承認ダイアログを出す。
+    ///
+    /// `approval_id` は承認要求ごとに固有の ID で、決定（承認 API）はこの値に結び付ける。
+    /// `None` はフィールド追加前の run を replay した場合だけ（その要求には決定を送れない）。
     ApprovalRequested {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_id: Option<Uuid>,
         tool_call_id: String,
         name: String,
         input: serde_json::Value,
@@ -145,6 +150,8 @@ pub enum StreamEventKind {
     },
     /// 承認結果（許可/却下・Task 5.6）。
     ApprovalResolved {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_id: Option<Uuid>,
         tool_call_id: String,
         approved: bool,
     },

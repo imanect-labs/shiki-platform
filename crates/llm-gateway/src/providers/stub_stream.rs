@@ -12,9 +12,7 @@ use crate::provider::{DeltaStream, LlmError};
 /// stub のツール呼び出しの id（`stubtool_<並びの番号>_<乱数>`）。
 ///
 /// 実プロバイダ（Anthropic の `toolu_*`・OpenAI の `call_*`）と同じく**呼び出しごとに一意**にする。
-/// 承認は (run, tool_call_id) を鍵にする（`chat` の `run_approval`）ので、手の番号だけの固定の id では、
-/// job の再試行や同じ run の 2 枚目の承認が前の決定に当たり、承認のカード無しに素通りする
-/// （stub で回すテストが偽の緑になる）。`n` は 1 ステップの中の並び（1 始まり）で、読みやすさのために残す。
+/// `n` は 1 ステップの中の並び（1 始まり）で、読みやすさのために残す。
 pub(super) fn stub_tool_call_id(n: usize) -> String {
     format!("stubtool_{n}_{}", uuid::Uuid::new_v4().simple())
 }

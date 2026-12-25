@@ -249,8 +249,8 @@ def wait_run(
                 if data.get("type") == "approval_requested":
                     if finished:
                         # 終わった run の要求には答えない（決める相手がいない・記録だけ残す）。
-                        call_id = data.get("tool_call_id")
-                        if isinstance(call_id, str) and not log.seen(call_id):
+                        approval_id = data.get("approval_id")
+                        if isinstance(approval_id, str) and not log.seen(approval_id):
                             log.add(data, run_id, False, "run は終わっていた（答えを送らない）")
                     else:
                         handle_request(ctx.client, thread_id, run_id, data, ctx.policy, log)
