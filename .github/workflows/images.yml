@@ -296,6 +296,7 @@ jobs:
                 echo "NEXT_PUBLIC_GATEWAY_ORIGIN=https://shiki-preview.imanect.app"
                 echo "NEXT_PUBLIC_B1_ORIGIN=https://shiki-preview.imanect.app"
                 echo "NEXT_PUBLIC_OIDC_ISSUER=https://shiki-preview-auth.imanect.app/realms/shiki"
+                echo "SHIKI_BUILD_COMMIT=$GITHUB_SHA"
                 echo "EOF"
               } >> "$GITHUB_ENV"
               ;;

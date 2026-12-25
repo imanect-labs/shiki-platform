@@ -1,3 +1,5 @@
+import type { Instrumentation } from "next";
+
 /// Next.js 標準の計装フック。中身は `instrumentation-node.ts`（OpenTelemetry・nodejs ランタイムだけ）。
 ///
 /// `NEXT_RUNTIME` の比較は**ビルド時に定数へ置き換わる**ので、この `if` の中で import すると edge（middleware）の
@@ -16,3 +18,16 @@ export async function register(): Promise<void> {
     registerNodeOTel();
   }
 }
+
+/// サーバー描画の失敗を、ブラウザのエラーと同じ形の 1 行で標準出力へ書く（`lib/web-error.ts`）。
+/// 例外の文言と `request.path`（クエリ付きの生の URL）は載せない。route handler の失敗は描画ではないので対象外。
+export const onRequestError: Instrumentation.onRequestError = async (error, _request, context) => {
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    if (context.routeType !== "render") return;
+    const [{ writeLogLine }, { WEB_ERROR_EVENT, knownRoutes, serverErrorRecord }] = await Promise.all([
+      import("./lib/inquiry"),
+      import("./lib/web-error"),
+    ]);
+    writeLogLine(WEB_ERROR_EVENT, serverErrorRecord(error, context.routePath, knownRoutes()));
+  }
+};
