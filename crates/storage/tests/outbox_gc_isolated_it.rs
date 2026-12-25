@@ -625,7 +625,8 @@ async fn hinted_claim_skips_scans_when_idle_and_still_sees_late_commits() {
 }
 
 /// 採番行のロックで直列化した claim（[`ClaimLock::Serialized`]）は、他のコンシューマの処理中の行も取れ、
-/// 相手にも飛ばさせない。同じコンシューマの二重取得の防止と、処理中の行を GC が消さないことは保つ（#1613）。
+/// 相手にも飛ばさせない。行ロックで排他する claim どうしの二重取得の防止と、処理中の行を GC が消さない
+/// ことは保つ（#1613）。直列化した claim どうしは、採番行のロックが先行の Tx の終わりを待つので二重に取らない。
 #[tokio::test]
 async fn serialized_claims_coexist_with_other_consumers_but_not_with_gc() {
     let Some(db) = IsolatedDb::create().await else {
@@ -711,8 +712,29 @@ async fn serialized_claims_coexist_with_other_consumers_but_not_with_gc() {
             .unwrap();
     assert_eq!(ids(got), vec![e1]);
     assert_eq!(gc_all(&pool).await, 0, "処理中の行は GC しない");
+    // 同じコンシューマの並行のリレーは採番行のロックで待ち、先行の配送記録を見てから claim する。
+    let mut s2 = pool.begin().await.unwrap();
+    let pid = backend_pid(&mut s2).await;
+    let second = tokio::spawn(async move {
+        storage::event::lock_consumer_seq(&mut s2, serialized, None)
+            .await
+            .unwrap();
+        let got = storage::event::claim_undelivered_after(
+            &mut s2,
+            serialized,
+            0,
+            10,
+            ClaimLock::Serialized,
+        )
+        .await
+        .unwrap();
+        s2.rollback().await.unwrap();
+        got.len()
+    });
+    wait_until_blocked(&pool, pid).await;
     mark_delivered(&mut s, serialized, &[e1]).await.unwrap();
     s.commit().await.unwrap();
+    assert_eq!(second.await.unwrap(), 0, "並行のリレーは二重に取らない");
     assert_eq!(gc_all(&pool).await, 1, "処理が終われば GC する");
     drop(pool);
     db.drop_db().await;
