@@ -269,6 +269,7 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await page.goto(`${web.origin}/bug-reports`);
     await expect(page.getByRole("heading", { name: TITLE })).toBeVisible();
     expect(await page.locator("body").innerText()).not.toContain(SECRET);
+    await expect.poll(() => added().length).toBe(1);
     await settle();
     expect(added()).toHaveLength(1);
     expect(added()[0]).toMatchObject({ source: "render", error_type: "TypeError" });
@@ -370,8 +371,7 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
       { ...ok, message: SECRET },
       { ...ok, error_type: SECRET },
       { ...ok, source: "server_render" },
-      { ...ok, route: `/${SECRET}` },
-      { ...ok, route: `/drive?q=${SECRET}` },
+      { ...ok, route: [SECRET] },
       { ...ok, file: `chunks/${SECRET}.js` },
       { ...ok, line: -1 },
       { ...ok, tab_id: SECRET },
@@ -386,6 +386,11 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     }
     await settle();
     expect(added()).toHaveLength(1);
+
+    // 実在しないひな形は落とし、残りは記録する。
+    for (const route of [`/${SECRET}`, `/drive?q=${SECRET}`]) expect(await post({ ...ok, route })).toBe(204);
+    await expect.poll(() => added().length).toBe(3);
+    for (const line of added().slice(1)) expect(line).not.toHaveProperty("route");
   });
 });
 
@@ -411,6 +416,8 @@ test.describe("記録の値の作り方", () => {
     const position = { file, line: 1, column: 23 };
     expect(at(`Error: m\n    at a (https://h/x.js:1:1)\n    at b (https://h/_next/static/${file}:1:23)`)).toEqual(position);
     expect(at(`b@https://h/_next/static/${file}:1:23\n`)).toEqual(position);
+    // Firefox・Safari のスタックには文言が無い。文言と同じ文字が URL にあっても、行を切らない。
+    expect(at(`b@https://h/_next/static/${file}:1:23\nc@https://h/_next/static/chunks/1-ffffffffffffffff.js:1:9`, "app")).toEqual(position);
     const fake = "boom\n    at x (https://h/_next/static/chunks/fake-ffffffffffffffff.js:9:9)";
     expect(at(`Error: ${fake}\n    at b (https://h/_next/static/${file}:1:23)`, fake)).toEqual(position);
     expect(at(`Error: m\n    at b (https://h/_next/static/chunks/${SECRET}.js:1:23)`)).toBeUndefined();

@@ -98,14 +98,16 @@ export function errorTypeOf(e: unknown): ErrorType {
   }
 }
 
-/// スタックから、ビルドした JS の中で最初に当たる位置を取る。文言はスタックの先頭に入る（Chromium）ので、先に外す。
+/// スタックから、ビルドした JS の中で最初に当たる位置を取る。Chromium は先頭に「名前: 文言」が入るので、先に外す
+/// （Firefox・Safari には入らない。短い文言が URL の途中に当たって行を切らないよう、先頭の形のときだけ外す）。
 export function errorPositionOf(e: unknown): ErrorPosition | undefined {
   try {
     if (typeof e !== "object" || e === null) return undefined;
     const { stack, message } = e as { stack?: unknown; message?: unknown };
     if (typeof stack !== "string") return undefined;
     const at = typeof message === "string" && message !== "" ? stack.indexOf(message) : -1;
-    const frames = at >= 0 && typeof message === "string" ? stack.slice(at + message.length) : stack;
+    const hasHeader = at === 0 || (at > 0 && /^[^\n@/]*: $/.test(stack.slice(0, at)));
+    const frames = hasHeader ? stack.slice(at + (message as string).length) : stack;
     for (const line of frames.split("\n", 60)) {
       const m = FRAME.exec(line.trimEnd());
       if (m) return { file: m[1], line: Number(m[2]), column: Number(m[3]) };
@@ -158,7 +160,8 @@ function isPosition(v: unknown): v is number {
 }
 
 /// 受け口の本文を検査する。キー・語彙・形が決まったとおりでなければ null（受けない）。
-/// 画面のひな形は形だけでは固有名と区別できないので、実在する画面の一覧にあるものだけを受ける。
+/// 画面のひな形は形だけでは固有名と区別できないので、実在する画面の一覧にあるものだけを載せる（無ければひな形だけを落とし、
+/// エラーの記録は残す）。
 export function parseClientError(v: unknown, routes: ReadonlySet<string>): ClientErrorReport | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
@@ -176,8 +179,8 @@ export function parseClientError(v: unknown, routes: ReadonlySet<string>): Clien
     tab_id: o.tab_id,
   };
   if ("route" in o) {
-    if (typeof o.route !== "string" || !routes.has(o.route)) return null;
-    report.route = o.route;
+    if (typeof o.route !== "string") return null;
+    if (routes.has(o.route)) report.route = o.route;
   }
   if ("release" in o) {
     if (typeof o.release !== "string" || !RELEASE.test(o.release)) return null;
