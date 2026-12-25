@@ -13,7 +13,7 @@ import * as React from "react";
 import { Check, Copy, ExternalLink, Languages, TriangleAlert } from "lucide-react";
 
 import { Markdown } from "@/components/prompt-kit/markdown";
-import { toast } from "@/components/ui/use-toast";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { collectImageSources, type ImageProxy } from "@/lib/answer-images";
 import { langLabel, parseTranslation, translationTitle, type Translation } from "@/lib/translation";
 
@@ -40,20 +40,10 @@ export function TranslationBlock({
     () => collectImageSources((t?.sourceImages ?? []).map((u) => `![](${u})`)),
     [t],
   );
-  const [copied, setCopied] = React.useState(false);
+  const { copied, copy } = useCopyFeedback();
   if (!t) return null;
   const title = translationTitle(t);
   const more = t.part < t.parts;
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(copyText(t));
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast({ description: "コピーに失敗しました" });
-    }
-  };
 
   return (
     <section className="my-2" data-testid="translation-block" aria-label={`${title ?? t.host} の翻訳`}>
@@ -73,7 +63,7 @@ export function TranslationBlock({
         {print ? null : (
         <button
           type="button"
-          onClick={copy}
+          onClick={() => void copy(copyText(t))}
           className="ml-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs transition-colors duration-fast hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="訳文をコピー"
         >

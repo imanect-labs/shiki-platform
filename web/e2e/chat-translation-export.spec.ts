@@ -157,3 +157,30 @@ test.describe("書き出しに Web ページの訳文が入る（#1161）", () =
     await expect(page.getByTestId("answer-print")).toHaveCount(0);
   });
 });
+
+test("訳文のコピー済み表示は最後に成功したコピーから数える", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.clipboard, "writeText", {
+      configurable: true,
+      value: async () => {},
+    });
+  });
+  await askWithTranslation(page);
+  const copy = page.getByRole("button", { name: "訳文をコピー" });
+  await page.clock.install();
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 100));
+  // 同じ座標の明示操作。時計停止中でもアニメーション待ちを挟まない。
+  const box = await copy.boundingBox();
+  if (!box) throw new Error("訳文のコピーボタンが見つかりません");
+  const clickCopy = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await clickCopy();
+  await expect(copy).toHaveText("コピー済み");
+  await page.clock.runFor(1200);
+  await clickCopy();
+  await page.clock.runFor(400);
+  await expect(copy).toHaveText("コピー済み");
+  await page.clock.runFor(1100);
+  await expect(copy).toHaveText("コピー");
+  await page.clock.resume();
+});

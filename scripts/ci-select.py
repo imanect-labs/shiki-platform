@@ -54,6 +54,8 @@ FULL_TRIGGERS = (
     "vendor/",
     "migrations/",
     "deploy/compose/",
+    # compose を使う全ジョブが前置きで呼ぶ（Docker Hub のミラー設定）。
+    "scripts/ci-docker-hub-mirror.sh",
 )
 
 # crates/ の外にあって、クレートが include_str! でコンパイル・テストに取り込むファイル（パス接頭辞 → パッケージ）。
@@ -71,7 +73,9 @@ CROSS_TREE_INPUTS = (
 # （crates/script-runtime/guest・crates/tabular/runner）・vendor/ のマニフェストも含む。
 # Cargo の設定（.cargo/config.toml の [patch]・[source] の差し替え・paths）も、依存の解決を変えるので含める。
 DEPS_FILE_NAMES = ("Cargo.lock", "Cargo.toml")
-DEPS_FILES = ("deny.toml",)
+# ゲストの deny-advisories.toml は、ゲストの Cargo.lock の advisories だけに使う設定（除外をほかの lock に効かせない）。
+GUEST_ADVISORIES_CONFIG = "crates/script-runtime/guest/deny-advisories.toml"
+DEPS_FILES = ("deny.toml", GUEST_ADVISORIES_CONFIG)
 DEPS_PREFIXES = (".cargo/",)
 
 # CI の起動条件（ci.yml の paths-ignore）と同じ。選択の判断に使わない。最上位の *.md だけを外し、

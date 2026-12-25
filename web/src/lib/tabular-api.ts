@@ -102,6 +102,7 @@ export async function runQuery(
 ): Promise<TableResponse> {
   const res = await apiFetch(`/files/${nodeId}/tabular/query`, {
     method: "POST",
+    readOnly: true,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(tables.length > 0 ? { sql, tables } : { sql }),
   });

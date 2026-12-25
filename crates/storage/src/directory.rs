@@ -12,6 +12,7 @@ use sqlx::PgPool;
 
 use crate::{error::StorageError, model::ShareTarget};
 
+pub mod admin;
 mod membership;
 mod share_profiles;
 
@@ -287,11 +288,15 @@ impl DirectoryStore {
         org: &str,
         display_name: &str,
     ) -> Result<(), StorageError> {
+        // querylint: allow(scope/column-write, scope/conflict-target) 検証済みIdP claimsが同一tenant内ロールの所属orgを更新する既存仕様。管理ロールのorg移動は予約行のFKで拒否する。
         sqlx::query(
             "INSERT INTO directory_role (role_id, tenant_id, org, display_name) \
              VALUES ($1, $2, $3, $4) \
              ON CONFLICT (tenant_id, role_id) DO UPDATE \
-               SET org = excluded.org, display_name = excluded.display_name, updated_at = now()",
+               SET org = excluded.org, display_name = CASE WHEN EXISTS( \
+               SELECT 1 FROM directory_managed_role m WHERE m.tenant_id = $2 \
+                AND m.org = $3 AND m.role_id = $1) THEN directory_role.display_name \
+                ELSE excluded.display_name END, updated_at = now()",
         )
         .bind(role_id)
         .bind(tenant_id)
@@ -400,20 +405,25 @@ impl DirectoryStore {
             .execute(&mut *tx)
             .await
             .map_err(StorageError::Db)?;
-        for (role_id, from_group) in roles {
-            sqlx::query(
-                "INSERT INTO directory_user_role (tenant_id, org, user_id, role_id, source) \
-                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, user_id, role_id) DO NOTHING",
-            )
-            .bind(tenant_id)
-            .bind(org)
-            .bind(user_id)
-            .bind(role_id)
-            .bind(if *from_group { "group" } else { "role" })
-            .execute(&mut *tx)
-            .await
-            .map_err(StorageError::Db)?;
-        }
+        let role_ids: Vec<&str> = roles.iter().map(|(id, _)| id.as_str()).collect();
+        let sources: Vec<&str> = roles
+            .iter()
+            .map(|(_, group)| if *group { "group" } else { "role" })
+            .collect();
+        sqlx::query(
+            "INSERT INTO directory_user_role (tenant_id, org, user_id, role_id, source) \
+             SELECT $1, $2, $3, r.role_id, r.source \
+             FROM unnest($4::text[], $5::text[]) AS r(role_id, source) \
+             ON CONFLICT (tenant_id, user_id, role_id) DO NOTHING",
+        )
+        .bind(tenant_id)
+        .bind(org)
+        .bind(user_id)
+        .bind(role_ids)
+        .bind(sources)
+        .execute(&mut *tx)
+        .await
+        .map_err(StorageError::Db)?;
         tx.commit().await.map_err(StorageError::Db)
     }
 

@@ -585,7 +585,7 @@ async fn mock_keycloak() -> String {
     let app = Router::new()
         .route(
             "/realms/shiki/protocol/openid-connect/token",
-            routing::post(|| async { Json(json!({ "access_token": "t" })) }),
+            routing::post(|| async { Json(json!({ "access_token": "t", "expires_in": 300 })) }),
         )
         .route(
             "/admin/realms/shiki/users/{id}/groups",
@@ -604,6 +604,7 @@ async fn mock_keycloak() -> String {
 /// Keycloak の管理 API を試しの Keycloak に向けた認証の設定（multi テナント）。
 fn mock_auth(base: &str) -> AuthConfig {
     AuthConfig {
+        directory_ldap_allowed_hosts: vec![],
         issuer: format!("{base}/realms/shiki"),
         internal_base_url: None,
         jwks_uri: None,

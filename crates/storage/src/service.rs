@@ -189,6 +189,8 @@ mod internal_io;
 mod labels;
 mod move_rename;
 mod node_scan;
+mod org_snapshot;
+mod org_template;
 mod post_filter;
 mod proposal;
 mod purge;
@@ -214,6 +216,10 @@ mod workspace_io;
 
 pub use labels::{NodeLabel, MAX_NODE_LABELS};
 pub use node_scan::{named_scan_sql, NODE_SCAN_MAX_CHECKS};
+pub use org_template::{
+    OrgTemplate, OrgTemplateDraft, OrgTemplateKind, MAX_TEMPLATE_DESCRIPTION, MAX_TEMPLATE_PREVIEW,
+    MAX_TEMPLATE_TITLE,
+};
 use post_filter::{ancestor_decisions, post_filter_front};
 pub use purge::{PurgeOutcome, PurgeReport};
 pub use purge_empty::{
@@ -254,7 +260,11 @@ fn row_to_node(row: NodeRow) -> Result<Node, StorageError> {
 /// provisioner 資格情報の不正使用をどのクライアントか追えない）。
 ///
 /// `tenant_id` は管理 API の入力でも DB の値でも、文字ポリシー（[`TenantId::parse`]）を通す。
-fn system_ctx(tenant_id: &str, org: &str, actor: &str) -> Result<AuthContext, StorageError> {
+pub(crate) fn system_ctx(
+    tenant_id: &str,
+    org: &str,
+    actor: &str,
+) -> Result<AuthContext, StorageError> {
     let tenant = TenantId::parse(tenant_id)
         .map_err(|e| StorageError::Invalid(format!("tenant_id が不正です: {e}")))?;
     Ok(AuthContext::new(

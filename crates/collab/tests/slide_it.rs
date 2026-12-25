@@ -248,6 +248,7 @@ fn slide_json(title: &str, html: &str) -> String {
             html: html.to_string(),
             notes: String::new(),
             bg: None,
+            hidden: false,
         }],
     }
     .to_json()
@@ -302,6 +303,7 @@ async fn edits_are_saved_as_sanitized_json_with_write_event() {
         ),
         notes: "ノート".into(),
         bg: None,
+        hidden: false,
     }];
     live.apply_and_persist(&env.store, &update_for_raw_slides(&dirty), &alice)
         .await

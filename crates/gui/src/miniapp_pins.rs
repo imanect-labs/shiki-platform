@@ -123,6 +123,8 @@ pub enum SkillPart {
     References,
     /// チャットで呼ぶコマンド。
     Command,
+    /// 始めたときの声掛け。
+    Opening,
 }
 
 /// 束ねた部品 1 つの、新しいバージョンの有無と差（ピンの順）。

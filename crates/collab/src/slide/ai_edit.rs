@@ -131,6 +131,7 @@ fn new_slide(html: &str, notes: Option<&str>) -> yrs::MapPrelim {
         html: sanitize_html(html),
         notes: notes.unwrap_or_default().to_string(),
         bg: None,
+        hidden: false,
     })
 }
 
@@ -219,6 +220,7 @@ mod tests {
                     html: "<h1>表紙</h1>".into(),
                     notes: String::new(),
                     bg: None,
+                    hidden: false,
                 }],
             );
         }
