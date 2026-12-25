@@ -1080,6 +1080,141 @@ async fn connection_lost_during_undo_does_not_revive_access() {
     assert!(mirror_of(&c.pool, &owner, file.id).await.is_empty());
 }
 
+/// DB に届かず、ほかの付け外しが成功したかを確かめられないときは、付与も解除も権限が無い側で終える。
+#[tokio::test]
+async fn unverifiable_undo_never_grants_access() {
+    for grant in [true, false] {
+        let Some(c) = setup().await else { return };
+        let owner = new_member(&c, &new_org()).await;
+        let file = c
+            .service
+            .write_file_internal(&owner, None, "不達.txt", b"unreachable", "text/plain", None)
+            .await
+            .unwrap();
+        if !grant {
+            change(&c, &owner, file.id, true).await.unwrap();
+        }
+        let op = if grant { Op::Write } else { Op::Delete };
+        let (reached, release) = c.gated.arm(op, Relation::Viewer, When::After);
+        let cut = async {
+            reached.await.unwrap();
+            cut_lock_holder(&c.pool, file.id).await;
+            // 以後の接続の取得はすべて失敗する。
+            let pool = c.pool.clone();
+            tokio::spawn(async move { pool.close().await });
+            while !c.pool.is_closed() {
+                tokio::task::yield_now().await;
+            }
+            let _ = release.send(Release::Go);
+        };
+        let (r, ()) = tokio::join!(change(&c, &owner, file.id, grant), cut);
+        assert!(
+            matches!(r, Err(StorageError::Db(_))),
+            "grant={grant}: {r:?}"
+        );
+        let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
+        assert!(
+            !has(&tuples, &owner.ns().user("peer"), Relation::Viewer),
+            "grant={grant}: {tuples:?}"
+        );
+    }
+}
+
+/// `node` の行ロックを待っている接続があるか（`pid` の接続か、`pid` に待たされている接続）。
+async fn waits_on_node_row(pool: &PgPool, pid: i32, blocked_by_pid: bool) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+          WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT 1 FROM node WHERE%' \
+            AND CASE WHEN $2 THEN $1 = ANY(pg_blocking_pids(pid)) ELSE pid = $1 END)",
+    )
+    .bind(pid)
+    .bind(blocked_by_pid)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// 補償の文だけが失敗して接続（とロック）が生きていても、自分のロックを待たずにやり直して元に戻す。
+///
+/// 補償の `FOR KEY SHARE` をテストの `FOR UPDATE` で待たせて取り消す。付与の Tx が失敗した後にどちらが先に行を取るかは
+/// 決められないので、補償が先に取った回は（何も取り消せないまま付け外しが終わる）、もう一度やる。
+#[tokio::test]
+async fn undo_retry_does_not_wait_for_its_own_lock() {
+    let Some(c) = setup().await else { return };
+    let owner = new_member(&c, &new_org()).await;
+    let file = c
+        .service
+        .write_file_internal(&owner, None, "自己待ち.txt", b"self", "text/plain", None)
+        .await
+        .unwrap();
+    let cleanup = refuse_writes(&c.pool, "node_direct_share", "INSERT", "node_id", file.id).await;
+
+    let mut cancelled = false;
+    let mut last = None;
+    for _ in 0..50 {
+        let (reached, release) = c.gated.arm(Op::Write, Relation::Viewer, When::After);
+        let call = change(&c, &owner, file.id, true);
+        tokio::pin!(call);
+        tokio::select! {
+            r = &mut call => panic!("付与の後で止まるはず: {r:?}"),
+            _ = reached => {}
+        }
+        let key = format!("node_share:{}", file.id);
+        let holder = lock_pid(&c.pool, &key, 0, true)
+            .await
+            .expect("ロックの接続");
+        let mut tx = c.pool.begin().await.unwrap();
+        let hold = async {
+            sqlx::query("SELECT 1 FROM node WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+                .bind(TENANT)
+                .bind(file.id)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            eventually("補償が行ロックを待つ", || {
+                waits_on_node_row(&c.pool, holder, false)
+            })
+            .await;
+        };
+        let go = async {
+            eventually("行ロックの順番を待つ", || {
+                waits_on_node_row(&c.pool, holder, true)
+            })
+            .await;
+            let _ = release.send(Release::Go);
+            std::future::pending::<()>().await;
+        };
+        // 補償が行を待てば取り消す。先に付け外しが終われば、補償が先に行を取った回。
+        let raced = tokio::select! {
+            r = &mut call => Some(r),
+            () = hold => None,
+            () = go => None,
+        };
+        if let Some(r) = raced {
+            assert!(matches!(r, Err(StorageError::Db(_))), "{r:?}");
+            tx.rollback().await.unwrap();
+            continue;
+        }
+        let _: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+            .bind(holder)
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        cancelled = true;
+        last = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .ok();
+        break;
+    }
+    sqlx::raw_sql(&cleanup.drop).execute(&c.pool).await.unwrap();
+    assert!(cancelled, "補償の文を取り消せた回がある");
+    let failed = last.expect("自分のロックを待って止まらない");
+    assert!(matches!(failed, Err(StorageError::Db(_))), "{failed:?}");
+    let tuples = tuples_of(&c.fga, &owner.ns().file(&file.id.to_string())).await;
+    assert!(!has(&tuples, &owner.ns().user("peer"), Relation::Viewer));
+}
+
 /// テナント撤去は進行中の共有の終わりを待ち、写しもタプルも残さない。撤去の間に来た共有は断る。
 #[tokio::test]
 async fn tenant_purge_waits_for_inflight_share() {

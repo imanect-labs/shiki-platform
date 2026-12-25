@@ -225,8 +225,10 @@ impl ShareAudit {
     ///
     /// ふつうは `lease` のロックが続いているので、1 回で変える前に戻る。接続が切れるとロックも消え、その間にほかの
     /// 付け外しが成功したかもしれず、COMMIT が通ったかも分からない。そこでロックを取り直して
-    /// [`Self::undo_locked`] をやり直す（戻している途中で切れたときも同じ）。DB に届かないまま [`UNDO_RETRY`] を
-    /// 使い切ったら、ほかの付け外しも確定できていないとみなし、確かめずに変える前へ戻す。
+    /// [`Self::undo_locked`] をやり直す（戻している途中で切れたときも同じ）。
+    ///
+    /// [`UNDO_RETRY`] を使い切ってもロックを取れなければ、ほかの付け外しが成功したかを確かめられない。このときだけは
+    /// 権限が減る向きにだけ動かす: 付与は外し、解除は付け直さない（成功した解除の後に権限を復活させない）。
     async fn undo(
         &self,
         mut lease: ShareLease,
@@ -243,30 +245,39 @@ impl ShareAudit {
             if !matches!(result, Err(StorageError::Db(_) | StorageError::Locked)) {
                 break;
             }
+            // 先に元のロックを外す。文だけが失敗して接続は生きていることがあり、持ったまま取り直すと自分を待つ。
+            lease.release().await;
             tokio::time::sleep(wait).await;
-            result = match tokio::time::timeout(
+            let fresh = tokio::time::timeout(
                 UNDO_LOCK_TIMEOUT,
                 ShareLease::acquire(db, ctx, self.node_id),
             )
             .await
-            {
-                Ok(Ok(fresh)) => {
-                    lease = fresh; // 切れた接続の lease は、ここで捨てて閉じる。
+            .unwrap_or(Err(StorageError::Locked));
+            result = match fresh {
+                Ok(fresh) => {
+                    lease = fresh;
                     self.undo_locked(&mut lease, authz, ctx, change, before)
                         .await
                 }
-                Ok(Err(e)) => Err(e),
-                Err(_) => Err(StorageError::Locked),
+                Err(e) => Err(e),
             };
         }
         let last = match result {
             Ok(()) => Ok(()),
-            // ノードかテナントが消えた。消えたものにタプルを残さない。
-            Err(StorageError::NotFound) => {
+            Err(StorageError::Authz(e)) => Err(e),
+            // ノードかテナントが消えたか、確かめられなかった。付いていれば外すだけにする。
+            Err(e) => {
+                if !matches!(e, StorageError::NotFound) {
+                    tracing::warn!(
+                        object = self.obj.as_str(),
+                        relation = self.role.relation().as_str(),
+                        action = change.action().as_str(),
+                        "確定できなかった共有の付け外しの後を確かめられず、権限が無い側で終えました"
+                    );
+                }
                 ShareChange::Revoke.write(authz, ctx, self).await.map(drop)
             }
-            Err(StorageError::Authz(e)) => Err(e),
-            Err(_) => change.reverse().write(authz, ctx, self).await.map(drop),
         };
         if let Err(e) = last {
             // 応答の本文は載せない（docs/design.md §4.9）。

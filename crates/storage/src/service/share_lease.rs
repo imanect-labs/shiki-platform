@@ -7,11 +7,16 @@
 //! 接続そのものが切れたときだけはロックも消える。補償はそれを見つけたらロックを取り直し、その間に確定した
 //! 付け外しが無いかを確かめてから戻す（`sharing.rs` の `ShareAudit::undo`）。
 
+use std::time::Duration;
+
 use authz::AuthContext;
 use sqlx::{pool::PoolConnection, PgConnection, PgPool, Postgres};
 use uuid::Uuid;
 
 use crate::error::StorageError;
+
+/// ロックを外す応答を待つ上限（切れかけた接続で止まらない）。
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 共有の付け外し 1 回分のロックと、それを持つ接続。
 pub(super) struct ShareLease {
@@ -59,8 +64,8 @@ impl ShareLease {
             .ok_or(StorageError::Db(sqlx::Error::PoolClosed))
     }
 
-    /// ロックを外して接続をプールへ返す。外せなければ接続ごと閉じる（[`Drop`]）。
-    pub(super) async fn release(mut self) {
+    /// ロックを外して接続をプールへ返す。外せなければ接続ごと閉じる。2 回目以降は何もしない。
+    pub(super) async fn release(&mut self) {
         let Some(conn) = self.conn.as_deref_mut() else {
             return;
         };
@@ -70,8 +75,11 @@ impl ShareLease {
         )
         .bind(self.node_id.to_string())
         .bind(self.tenant.as_str());
-        if matches!(unlocked.fetch_one(conn).await, Ok(true)) {
-            drop(self.conn.take());
+        let unlocked = tokio::time::timeout(RELEASE_TIMEOUT, unlocked.fetch_one(conn)).await;
+        if let Some(mut conn) = self.conn.take() {
+            if !matches!(unlocked, Ok(Ok(true))) {
+                conn.close_on_drop();
+            }
         }
     }
 }
