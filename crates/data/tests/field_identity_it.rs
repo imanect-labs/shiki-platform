@@ -33,7 +33,7 @@ use data::{
     RefResolver, TableSchema, FIELD_KEY_MIGRATION_QUEUE,
 };
 use serde_json::{json, Value};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -1098,17 +1098,54 @@ async fn ledger_init_promotes_row_policy_fields() {
 
 #[tokio::test]
 async fn record_int_never_leaks_to_responses_audit_outbox_or_errors() {
-    let Some(base) = setup().await else { return };
-    // 識別しやすい桁（13 桁）へ進める。新しいセッションはこの値以降からキャッシュを取る。
-    sqlx::query(
-        "SELECT setval('data_record_int_seq', \
-           greatest((SELECT last_value FROM data_record_int_seq), 8100000000000) + 1000)",
-    )
-    .execute(&base)
-    .await
-    .unwrap();
-    base.close().await;
-    let pool = setup().await.unwrap();
+    let Some(admin) = setup().await else { return };
+    // 専用の DB で回す。record_int / table_int を識別しやすい桁（13 桁）へ進め、出力に
+    // その数字列が現れないことを部分一致で調べる。table_int は小さいままだとフィールド ID
+    // （16〜）や rev と偶然一致して誤検知する（#1516）。table_int の連番は全テストで共有なので、
+    // 共有 DB で進めると他のテスト（pivot_index_it の GIN の読むブロック数）を変えてしまう。
+    let db = format!("shiki_leak_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {db}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    // 接続設定（ホスト・認証・クエリパラメータ）は共有 DB のものを引き継ぎ、DB 名だけを差し替える。
+    // URL の文字列を `/` で切ると、クエリパラメータに `/` があるとき共有 DB へ繋がってしまう。
+    let opts = admin.connect_options().as_ref().clone().database(&db);
+    // 本体は別タスクで回し、失敗（panic）しても専用 DB を消してから元の失敗を伝える。
+    let result = tokio::spawn(leak_check_in_isolated_db(opts, db.clone())).await;
+    let dropped = sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)"))
+        .execute(&admin)
+        .await;
+    // 本体の失敗を先に伝える（削除の失敗で元の原因を隠さない）。削除できなかったときは
+    // 残った DB の名前を出して、手で消せるようにする。
+    if let Err(e) = &dropped {
+        eprintln!("専用 DB {db} を削除できなかった（手で DROP してください）: {e}");
+    }
+    if let Err(e) = result {
+        std::panic::resume_unwind(e.into_panic());
+    }
+    dropped.unwrap();
+}
+
+async fn leak_check_in_isolated_db(opts: PgConnectOptions, db: String) {
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    // 連番を進める前に、繋がっている先が専用 DB であることを確かめる（共有 DB の連番を動かさない）。
+    let current: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(current, db, "専用 DB に繋がっていること");
+    sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+    for sql in [
+        "SELECT setval('data_record_int_seq', 8100000000000)",
+        "SELECT setval('data_table_int_seq', 8300000000000)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
     let store = store_with(pool.clone());
     let tenant = unique_tenant();
     let c = ctx(&tenant, "alice");
@@ -1252,6 +1289,7 @@ async fn record_int_never_leaks_to_responses_audit_outbox_or_errors() {
     .fetch_one(&pool)
     .await
     .unwrap();
+    assert!(table_int > 8_300_000_000_000, "{table_int}");
 
     // 監査ログ・outbox（SSE / workflow トリガの配信元）も検査対象に含める。
     let audits: Vec<String> = sqlx::query_scalar(
@@ -1287,11 +1325,12 @@ async fn record_int_never_leaks_to_responses_audit_outbox_or_errors() {
             );
         }
         assert!(
-            !out.contains(&format!("\"{table_int}\"")) && !out.contains(&format!(":{table_int},")),
-            "table_int が外部に出ている: {out}"
+            !out.contains(&table_int.to_string()),
+            "table_int {table_int} が外部に出ている: {out}"
         );
         let _ = tenant_int;
     }
+    pool.close().await;
 }
 
 // ---------------------------------------------------------------------------
