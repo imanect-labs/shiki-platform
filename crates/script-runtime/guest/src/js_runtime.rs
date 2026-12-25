@@ -112,6 +112,16 @@ const OWN_ERROR_STACK: &str = r#"
 })();
 "#;
 
+/// QuickJS 0.15 で増えた組み込みのメソッドを外す（有無で分岐するスクリプトの動きを変えない）。
+const REMOVE_NEW_BUILTINS: &str = r#"
+(function (proto) {
+  delete proto.chunks;
+  delete proto.windows;
+  delete proto.includes;
+  delete proto.join;
+})(Iterator.prototype);
+"#;
+
 /// 1 つのコンテキストを持つ JS ランタイム。
 pub struct JsRuntime {
     // wasm のインスタンスは 1 実行で捨てるので、後片付け（JS のヒープの解放）はしない。
@@ -130,7 +140,11 @@ impl JsRuntime {
             // javy と同じ実装（fastrand）にする。種は WASI の時計とスレッド ID から作られる。
             let math: Object<'_> = cx.globals().get("Math")?;
             math.set("random", Func::from(fastrand::f64))?;
+            // 以前の QuickJS は初期化で時計を 1 回読んでいた。ホストの時計は読むたびに進むだけの擬似時計なので、
+            // 同じ回数だけ進めて、`Date.now()` の値と `Math.random()` の列（時計が種）を以前と同じにする。
+            std::hint::black_box(std::time::SystemTime::now());
             install_console(&cx)?;
+            cx.eval::<(), _>(REMOVE_NEW_BUILTINS)?;
             cx.eval::<(), _>(OWN_ERROR_STACK)
         })?;
         Ok(Self {

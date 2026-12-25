@@ -2,7 +2,7 @@
 //!
 //! 期待値は javy 8.0.0（rquickjs 0.12.1）で作っていたゲストの実際の結果。エンジンやゲストを替えて落ちたら、
 //! 期待値を書き換える前に、保存済みのスクリプトに影響しないかを確かめること。
-//! スタックの行と桁・`Math.random` の値・擬似時計の値・fuel の消費量は、QuickJS の版で変わるので見ない。
+//! スタックの行と桁・fuel の消費量は、QuickJS の版で変わるので見ない。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -316,6 +316,22 @@ fn builtins_return_the_same_values() {
         ("return [undefined, NaN, -0, function () {}];", json!([null, null, 0, null])),
         ("return undefined;", Value::Null),
         ("return this === undefined;", json!(true)),
+        (
+            "return Object.getOwnPropertyNames(Iterator.prototype).sort();",
+            json!([
+                "constructor", "drop", "every", "filter", "find", "flatMap", "forEach", "map", "reduce", "some",
+                "take", "toArray"
+            ]),
+        ),
+        // ホストの時計は読むたびに 1ms 進む擬似時計で、乱数の種にもなる。どちらも毎回同じ値になる。
+        (
+            "return [Math.random(), Math.random(), Date.now(), new Date().getTime()];",
+            json!([0.431_145_678_815_886_6, 0.141_342_045_790_990_02, 3, 4]),
+        ),
+        (
+            "return [Date.now(), Math.random(), Date.now()];",
+            json!([2, 0.025_827_876_239_916_9, 4]),
+        ),
         (
             "var a = Math.random(), b = Math.random(); return a !== b && a >= 0 && a < 1 && b >= 0 && b < 1;",
             json!(true),
