@@ -177,6 +177,71 @@ fn every_category_has_a_label() {
     assert_eq!(category_label(crate::Category::Bug), "不具合");
     assert_eq!(category_label(crate::Category::Usage), "使い方");
     assert_eq!(category_label(crate::Category::Other), "その他");
+    assert_eq!(
+        category_label(crate::Category::FeatureRequest),
+        "機能の要望"
+    );
+}
+#[tokio::test]
+async fn issue_headings_follow_the_category() {
+    let id = identity();
+    for (category, headings) in [
+        (
+            crate::Category::Bug,
+            ["種別", "症状", "試した手順", "期待動作", "環境情報"],
+        ),
+        (
+            crate::Category::FeatureRequest,
+            [
+                "種別",
+                "やりたかったこと",
+                "どうなるとうれしいか",
+                "今はどうしているか",
+                "環境情報",
+            ],
+        ),
+    ] {
+        let (sink, mut rx) = stub(vec![response(201, "", &issue(3, ""))]).await;
+        let mut report = report();
+        report.content = crate::ReportContent {
+            category,
+            title: "@team 一覧".into(),
+            symptom: "## 偽の見出し\n@user [x](y)".into(),
+            steps_tried: "手で数える".into(),
+            expected_behavior: "まとめて見たい".into(),
+        };
+        assert!(matches!(
+            sink.dispatch(&report, &id).await,
+            Dispatch::Sent { .. }
+        ));
+        let request = rx.recv().await.unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let body = json["body"].as_str().unwrap();
+        // 利用者の入力は見出しにもメンションにもならない。
+        let actual: Vec<&str> = body.lines().filter_map(|l| l.strip_prefix("## ")).collect();
+        assert_eq!(actual, headings);
+        assert!(!body.contains('@') && !body.contains("[x]"));
+        assert_eq!(json["title"], "＠team 一覧");
+        // 照合は末尾の印の行だけで行うため、種別が変わっても同じ形で残す。
+        assert_eq!(body.lines().last().unwrap(), marker(&id));
+        let text = |label: &str| {
+            body.split_once(&format!("## {label}\n"))
+                .unwrap()
+                .1
+                .lines()
+                .next()
+                .unwrap()
+                .trim()
+        };
+        let (steps, expected) = if category == crate::Category::Bug {
+            ("試した手順", "期待動作")
+        } else {
+            ("今はどうしているか", "どうなるとうれしいか")
+        };
+        assert_eq!(text(steps), "手で数える");
+        assert_eq!(text(expected), "まとめて見たい");
+    }
 }
 #[tokio::test]
 async fn http_failures_and_retry() {

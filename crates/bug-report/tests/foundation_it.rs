@@ -750,4 +750,121 @@ async fn admin_cursor_survives_reopen_and_keeps_tenant_org_boundaries() {
     }
 }
 
+fn feature_request() -> ReportContent {
+    ReportContent {
+        category: Category::FeatureRequest,
+        title: "一覧をまとめて書き出したい".into(),
+        symptom: "月末に一覧を集計したい".into(),
+        steps_tried: String::new(),
+        expected_behavior: "一度に書き出せる".into(),
+    }
+}
+
+#[tokio::test]
+async fn feature_request_needs_org_permission_and_consent() {
+    let Some((db, _fga, svc, ctx)) = setup().await else {
+        return;
+    };
+    let draft = svc.create(&ctx, feature_request(), "draft").await.unwrap();
+    // 同意なしでは提出を作らず、下書きのまま残す（種別だけの要望にしない）。
+    assert!(matches!(
+        svc.command(&ctx, submit(draft.id, 1, 1, false, "no-consent"), "submit")
+            .await,
+        Err(Error::ConsentRequired)
+    ));
+    let submissions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM bug_report_submission WHERE tenant_id=$1 AND org=$2",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(submissions, 0);
+    assert_eq!(svc.get(&ctx, draft.id, "get").await.unwrap().rev, 1);
+
+    // 送り先が未設定なら保留。管理者は受信箱で本文まで読める。
+    let held = svc
+        .command(&ctx, submit(draft.id, 1, 1, true, "consent"), "submit")
+        .await
+        .unwrap();
+    assert_eq!(held.status, Status::Held);
+    let deliveries: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM bug_report_delivery WHERE tenant_id=$1 AND org=$2",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(deliveries, 0);
+    let detail = svc.detail(&ctx, draft.id, true, "admin").await.unwrap();
+    assert_eq!(detail.submission.unwrap().content, feature_request());
+
+    // 一覧では不具合と見分けられる。
+    svc.create(&ctx, content(), "bug").await.unwrap();
+    let own = svc.list(&ctx, false, None, "own").await.unwrap().items;
+    assert_eq!(
+        own.iter().map(|r| r.category).collect::<Vec<_>>(),
+        [Category::Bug, Category::FeatureRequest]
+    );
+    let inbox = svc.list(&ctx, true, None, "inbox").await.unwrap().items;
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].category, Category::FeatureRequest);
+}
+
+#[tokio::test]
+async fn feature_request_is_refused_while_sharing_is_prohibited() {
+    let Some((_db, _fga, svc, ctx)) = setup().await else {
+        return;
+    };
+    let draft = svc.create(&ctx, feature_request(), "draft").await.unwrap();
+    let mut policy = svc.policy(&ctx, "policy").await.unwrap();
+    policy.allow_content_sharing = false;
+    let policy = svc.set_policy(&ctx, policy, "policy").await.unwrap();
+    let mut category_only = feature_request();
+    category_only.title = "不具合報告（カテゴリのみ）".into();
+    category_only.symptom = String::new();
+    category_only.expected_behavior = String::new();
+    // 本文つきも、種別だけに落としたものも作れない。
+    for content in [feature_request(), category_only] {
+        assert!(matches!(
+            svc.create(&ctx, content.clone(), "create").await,
+            Err(Error::ContentSharingDisabled)
+        ));
+        assert!(matches!(
+            svc.update(&ctx, draft.id, draft.rev, content, "update")
+                .await,
+            Err(Error::ContentSharingDisabled)
+        ));
+    }
+    // 禁止される前の下書きも、同意の有無に関わらず提出できない。
+    for consent in [false, true] {
+        assert!(matches!(
+            svc.command(
+                &ctx,
+                submit(draft.id, draft.rev, policy.rev, consent, "submit"),
+                "submit"
+            )
+            .await,
+            Err(Error::ContentSharingDisabled)
+        ));
+    }
+    // 取り下げはできる。
+    let cancelled = svc
+        .command(
+            &ctx,
+            CommandRequest {
+                id: draft.id,
+                expected_rev: draft.rev,
+                key: "cancel".into(),
+                command: Command::Cancel,
+            },
+            "cancel",
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status, Status::Cancelled);
+}
+
 mod help_cases;

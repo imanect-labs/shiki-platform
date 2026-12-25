@@ -1,0 +1,53 @@
+import type { components } from "@/generated/api";
+
+export type Content = components["schemas"]["ReportContent"];
+export type Category = Content["category"];
+type FieldKey = Exclude<keyof Content, "category">;
+type Field = { key: FieldKey; input: string; preview: string };
+
+/** 選択肢の並び順。一覧・確認・詳細も同じ呼び名を使う。 */
+export const CATEGORIES: Record<Category, string> = {
+  bug: "うまく動かない",
+  usage: "使い方で困っている",
+  other: "その他",
+  feature_request: "機能の要望",
+};
+
+const TROUBLE_FIELDS: readonly Field[] = [
+  { key: "title", input: "題名", preview: "題名" },
+  { key: "symptom", input: "どのようなことが起きましたか", preview: "症状" },
+  { key: "steps_tried", input: "試したこと", preview: "試したこと" },
+  {
+    key: "expected_behavior",
+    input: "本来どう動いてほしいですか",
+    preview: "期待する動作",
+  },
+];
+const REQUEST_FIELDS: readonly Field[] = [
+  {
+    key: "title",
+    input: "欲しい機能をひとことで",
+    preview: "欲しい機能をひとことで",
+  },
+  { key: "symptom", input: "やりたかったこと", preview: "やりたかったこと" },
+  {
+    key: "expected_behavior",
+    input: "どうなるとうれしいか",
+    preview: "どうなるとうれしいか",
+  },
+  {
+    key: "steps_tried",
+    input: "今はどうしているか（書かなくてもよい）",
+    preview: "今はどうしているか",
+  },
+];
+
+/** 入力・確認・詳細で使う、種別ごとの欄の並びと見出し。 */
+export function fieldsFor(category: Category): readonly Field[] {
+  return category === "feature_request" ? REQUEST_FIELDS : TROUBLE_FIELDS;
+}
+
+/** 本文の共有と本人の同意が無ければ送れない種別か（判定の正はサーバー）。 */
+export function requiresContent(category: Category): boolean {
+  return category === "feature_request";
+}

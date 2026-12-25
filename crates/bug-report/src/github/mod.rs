@@ -141,14 +141,7 @@ impl GitHubIssueSink {
             Err(e) => return e,
         };
         let c = &report.content;
-        let body = format!(
-            "## 種別\n{}\n\n## 症状\n{}\n\n## 試した手順\n{}\n\n## 期待動作\n{}\n\n## 環境情報\n未収集\n\n{}",
-            category_label(c.category),
-            literal(&c.symptom),
-            literal(&c.steps_tried),
-            literal(&c.expected_behavior),
-            marker(identity)
-        );
+        let body = issue_body(c, identity);
         match self
             .request(
                 reqwest::Method::POST,
@@ -239,7 +232,30 @@ fn category_label(category: crate::Category) -> &'static str {
         crate::Category::Bug => "不具合",
         crate::Category::Usage => "使い方",
         crate::Category::Other => "その他",
+        crate::Category::FeatureRequest => "機能の要望",
     }
+}
+fn issue_body(c: &crate::ReportContent, identity: &DeliveryIdentity) -> String {
+    use crate::Category;
+    let sections = match c.category {
+        Category::Bug | Category::Usage | Category::Other => [
+            ("症状", &c.symptom),
+            ("試した手順", &c.steps_tried),
+            ("期待動作", &c.expected_behavior),
+        ],
+        Category::FeatureRequest => [
+            ("やりたかったこと", &c.symptom),
+            ("どうなるとうれしいか", &c.expected_behavior),
+            ("今はどうしているか", &c.steps_tried),
+        ],
+    }
+    .map(|(heading, text)| format!("## {heading}\n{}", literal(text)))
+    .join("\n\n");
+    format!(
+        "## 種別\n{}\n\n{sections}\n\n## 環境情報\n未収集\n\n{}",
+        category_label(c.category),
+        marker(identity)
+    )
 }
 fn marker(identity: &DeliveryIdentity) -> String {
     format!("<!-- shiki-delivery:{} -->", identity.id)
