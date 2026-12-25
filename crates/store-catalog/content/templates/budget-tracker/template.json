@@ -1,0 +1,41 @@
+{
+  "id": "budget-tracker",
+  "format": "table",
+  "title": "予算管理",
+  "summary": "費目ごとに予算と実績を並べ、部署・四半期で集計。超えそうなものに早く気づける表。",
+  "description": "部署・四半期・費目ごとに予算と実績を記録し、状況（予算内・注意・超過）で絞り込める形です。金額は円の整数で、集計（合計・平均）がそのまま使えます。",
+  "category": "経営・企画",
+  "tags": ["予算", "経費", "実績", "管理会計"],
+  "file_name": "予算管理",
+  "prompts": [
+    "実績が予算の 90% を超えている費目を教えて",
+    "部署ごとに、予算と実績の合計を出して",
+    "状況が「超過」の費目について、理由を聞くメールの下書きを作って",
+    "来期の予算案を、今期の実績から 5% 増しで作って"
+  ],
+  "table": {
+    "schema": {
+      "fields": [
+        { "key": "item", "display_name": "費目", "type": "text", "required": true, "searchable": true },
+        { "key": "department", "display_name": "部署", "type": "select", "indexed": true,
+          "options": ["営業部", "開発部", "マーケティング部", "管理部"] },
+        { "key": "quarter", "display_name": "四半期", "type": "select", "indexed": true,
+          "options": ["Q1", "Q2", "Q3", "Q4"] },
+        { "key": "budget", "display_name": "予算（円）", "type": "number", "indexed": true,
+          "numeric_spec": { "scale": 0, "min": 0 } },
+        { "key": "actual", "display_name": "実績（円）", "type": "number", "indexed": true,
+          "numeric_spec": { "scale": 0, "min": 0 } },
+        { "key": "status", "display_name": "状況", "type": "select", "indexed": true,
+          "options": ["予算内", "注意", "超過"] },
+        { "key": "memo", "display_name": "メモ", "type": "text" }
+      ]
+    },
+    "sample_rows": [
+      { "item": "広告費", "department": "マーケティング部", "quarter": "Q3", "budget": 6000000, "actual": 5820000, "status": "注意", "memo": "9 月の展示会で増加" },
+      { "item": "出張費", "department": "営業部", "quarter": "Q3", "budget": 1800000, "actual": 1240000, "status": "予算内" },
+      { "item": "クラウド利用料", "department": "開発部", "quarter": "Q3", "budget": 2400000, "actual": 2710000, "status": "超過", "memo": "検証環境の止め忘れ" },
+      { "item": "研修費", "department": "管理部", "quarter": "Q3", "budget": 900000, "actual": 450000, "status": "予算内" },
+      { "item": "外注費", "department": "開発部", "quarter": "Q3", "budget": 8000000, "actual": 7600000, "status": "注意" }
+    ]
+  }
+}

@@ -1,21 +1,25 @@
 # Shiki Connect 設計
 
 > 状態: 設計先行。製品実装は未マージ。最初の実装はファイルコネクターのみ。
-> [共通基盤](./connect-ops-foundation.md) / [Ops](./shiki-ops.md) / [PoC検証記録](./connect-poc-evidence.md)。
+> [共通基盤](./connect-ops-foundation.md) / [Ops](./shiki-ops.md) / [Desktop](./shiki-desktop.md) / [PoC検証記録](./connect-poc-evidence.md)。
 
 ## 1. 製品の境界
 
 ConnectはShikiと顧客内の業務データ/システムを安全につなぐ基盤である。
 Drive、RAG、AI、Workflowを社内へ拡張するが、端末/Platformの運用管理・更新・脆弱性管理はOpsが担当する。
 将来のDB読取、承認付き社内API操作、登録済みジョブ、ソースイベントは別コネクターとして追加する。
+対象はNAS・サーバーと、利用者個人のPCである。どちらも原本を動かさずその場で扱い、Driveとの複製の同期は行わない。
+複製を持ち合う同期とPC上のコード実行は[Desktop](./shiki-desktop.md)の別機能とする。
 ファイル操作を万能RPCや任意shellへ拡張しない。DBの行/列権限、API承認、ジョブ隔離は各adapterで別途設計する。
 
 ### 1.1 配置と既存基盤の再利用
 
 - **Shiki側のConnect Gateway**: 接続登録・接続世代、能力一覧、有界な要求配送、イベント受領。業務認可の代替ではない。
 - **Rust daemon**: 顧客内で常駐し、GatewayへアウトバウンドTLS接続。設定済みmountと利用者別view以外を触らない。
+- **個人端末モード**: 利用者のPCでは常駐サービスを置かず、Shiki Desktopが同じ部品を内蔵する。端末の持ち主だけが使える（[Desktop §4](./shiki-desktop.md#4-つなぐconnect-の個人端末モード)）。
 - **File Connector**: OS/共有方式固有の安全なhandle操作・ACL評価・範囲読取・変更検知。SMB/NFSは顧客内の接続で終端する。
 - **既存StorageService**: 原本読取/変更の単一入口。OpenFGA、tenant/org/principal、監査、outboxを再利用する。
+- **個人端末の検索**: 索引はShiki側に置かず、PC側に作る（[Desktop §4.2.1](./shiki-desktop.md#421-pc-側の検索索引)）。次の既存RAGの項はNAS・サーバーに適用する。
 - **既存RAG**: outbox→parse/chunk/embed→Qdrant/Tantivy、pre-filter＋post-filter、引用。別の検索基盤を作らない。
 - **既存llm-gateway / Workflow**: AI呼出し・会計と、イベントによる業務処理。Opsが業務主体に昇格する経路を作らない。
 
@@ -27,7 +31,7 @@ NASの所有者資格情報で全社員の読取を代行しない。利用者�
 NFS AUTH_SYSは信頼するクライアントを前提とし、暗号学的な本人認証とは扱わない。
 
 原本は移動せず、Shikiには外部ID・mount・source revision・索引版・digest・tombstone等を保持する。
-原本blobの複製がなくても抽出本文/埋め込みはShiki側に保存される。SaaS配置ならこれも顧客外送信である。
+NAS・サーバーでは、原本blobの複製がなくても抽出本文/埋め込みはShiki側に保存される。個人端末では保存せず、索引・digest・抽出本文をPC側に置く。SaaS配置ならこれも顧客外送信である。
 ACLを確認できない、接続が切れた、原本と索引版/digestが違う場合、保存済み索引の本文・引用を返さない。
 候補の絞込みと開示直前の再認可を両方行い、検索結果からの原本取得もStorageServiceを通す。
 メタデータ/一覧のファイル名も認可対象とする。
@@ -62,6 +66,7 @@ LinuxのPoCで使ったopenat2の保証をWindows/macOSや任意NASへ一般化�
 
 検索/原本読取の許可と、外部LLMへ本文を送る許可は分ける（[送信規則](./connect-ops-foundation.md#4-外部送信の判定)）。
 引用を持つ履歴/回答/SSEでは参照node・版・digest・現在のsourceアクセスを再検証し、不明なら依存する回答全体を伏せる。
+個人端末は、原本に届くのが常に本人だけなので、本人への過去の回答の表示では再検証しない。共有時の扱いは[Desktop §4.2](./shiki-desktop.md#42-読取と検索)に従う。
 既に配信したbytesやLLMへ送った内容は回収できない。PoCでは自動生成タイトル等、引用を持たない生成物は再認可できていない。
 本番化では派生生成物の依存関係と削除/表示制御を設計し、対応していない経路を保護済みと表示しない。
 
@@ -79,13 +84,15 @@ redbとNASとサーバーの単一transaction、無条件のexactly-onceは保�
 
 ## 4. 書込み契約
 
-**通常の共有NASはread-onlyを既定とする。** 安全な書込みを有効にできるのは、ソース側の権限と単独writerを強制できる領域のみ。
+**通常の共有NASはread-onlyを既定とする。** NAS・サーバーで安全な書込みを有効にできるのは、ソース側の権限と単独writerを強制できる領域のみ。
+個人端末は別契約とし、単独writerの代わりに、PC上での本人の許可（1回ごと、または会話の間だけ）と旧版の退避を条件にする。この緩和をNAS・サーバーへ適用しない。
 
 | 方式 | 成立条件 | 保証/制約 |
 | --- | --- | --- |
 | 読取専用 | 利用者別ACL、現在の原本へ到達可能 | 書込み能力を広告しない |
 | privateローカル管理領域 | 所有者・root/親/原本のprivate権限、外部writerなし | operation ID、期待版、永続台帳、原子的rename。PoCはLinux overlayfsで検証 |
 | 管理下NAS領域 | ネイティブ利用者read-only、指定Connectブローカーだけが専用サービス資格情報で書く、均一読取ポリシー | 利用者file/mount editor ∩ 本人の原本読取許可に基づく管理者承認済み代理書込み |
+| 個人端末 | 端末の持ち主本人、書込みを許可したフォルダ、PC上での許可（1回ごと、または会話の間だけ。削除・移動・大量変更・自動実行され得るファイルは毎回） | 期待digestの再確認、旧版の退避、置換。別アプリの保存との原子的CASは保証しない。[Desktop §4.3](./shiki-desktop.md#43-書込み) |
 
 NASの代理書込みは利用者のNAS書込みACLをそのまま委任する方式ではない。
 個別POSIX ACL/Windows DACLの保存・継承、任意の直接編集とのCAS、分散failoverが必要な共有では、この方式を有効にしない。

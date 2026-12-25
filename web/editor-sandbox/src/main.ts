@@ -19,6 +19,7 @@ import grapesjs, { type Component, type Editor } from "grapesjs";
 
 import {
   SLIDE_PURIFY_CONFIG,
+  escapeHtml,
   resolveTheme,
   safeBackground,
   slideChromeCss,
@@ -27,7 +28,7 @@ import {
   type SlideChrome,
   type SlideTheme,
 } from "../../src/lib/slides/design";
-import { hbarFit, slideFit, statFit, tableNarrow } from "../../src/lib/slides/fit";
+import { colsChartFit, hbarFit, slideFit, statFit, tableCenter, tableNarrow } from "../../src/lib/slides/fit";
 import { IMAGE_SLOT_CLASS, INSERT_BLOCKS } from "../../src/lib/slides/layouts";
 import {
   type ChartData,
@@ -349,14 +350,28 @@ function boot() {
     const doc = editor.Canvas.getDocument();
     if (!doc?.documentElement) return;
     doc.documentElement.querySelector(":scope > .slide-chrome")?.remove();
-    // 枠の出し方はスライドの最上位の要素のタグとクラスだけで決まる（本文全体を文字列にしない）。
-    // キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
+    // 枠の出し方はスライドの最上位の要素と、その直下の要素（左右分割の色面の位置）のタグとクラスだけで決まる
+    // （本文全体を文字列にしない）。キャンバスの body の先頭には GrapesJS の style などが入るので、DOM ではなく部品の木から取る。
+    // 直下の要素は中身を持たない自己終了の形で書く（img など閉じタグを持たない要素も同じ形で数える）。
     const top = editor.getWrapper()?.components().at(0)?.getEl();
-    const head = top ? `<${top.tagName.toLowerCase()} class="${top.getAttribute("class") ?? ""}">` : "";
+    const open = (el: Element) => `<${el.tagName.toLowerCase()} class="${escapeHtml(el.getAttribute("class") ?? "")}"`;
+    const head = top
+      ? `${open(top)}>${Array.from(top.children, (c) => `${open(c)}/>`).join("")}</${top.tagName.toLowerCase()}>`
+      : "";
     const html = currentId ? slideChromeHtml(head, chrome, Boolean(bgOverride)) : "";
     if (html) doc.documentElement.insertAdjacentHTML("beforeend", html);
   };
   editor.on("canvas:frame:load", applyChrome);
+  // 段を並べ替える・色面のクラスを付け外しすると、左右分割の色面の位置が変わるので描き直す（続けて起きる分はまとめる）。
+  let chromeFrame = 0;
+  const queueChrome = () => {
+    if (chromeFrame) return;
+    chromeFrame = requestAnimationFrame(() => {
+      chromeFrame = 0;
+      applyChrome();
+    });
+  };
+  editor.on("component:add component:remove component:update:classes", queueChrome);
   // 親からのロード適用中は change を親へ返さない（エコー抑制の砂箱側半分）。
   let applyingRemote = false;
   let pending: number | null = null;
@@ -477,13 +492,19 @@ function boot() {
     const stat = currentId ? String(statFit(html)) : "0";
     // 文の短い表の列を狭める列の番号も同じく付ける。
     const narrow = currentId ? tableNarrow(html).join(" ") : "";
+    // 値の短い比較表の値を中央にそろえるかも同じく付ける。
+    const center = currentId ? tableCenter(html) : false;
     // 横棒の値を棒の端に置くため、棒の右に取っておく幅も同じく付ける。
     const hval = currentId ? String(hbarFit(html)) : "0";
+    // 段組の中のグラフを下端に収まる高さに低くする値も同じく付ける。
+    const cchart = currentId ? String(colsChartFit(html)) : "0";
     if (
       (el.getAttribute("data-fit") ?? "0") === fit &&
       (el.getAttribute("data-stat") ?? "0") === stat &&
       (el.getAttribute("data-tnarrow") ?? "") === narrow &&
-      (el.getAttribute("data-hval") ?? "0") === hval
+      el.hasAttribute("data-tcenter") === center &&
+      (el.getAttribute("data-hval") ?? "0") === hval &&
+      (el.getAttribute("data-cchart") ?? "0") === cchart
     )
       return;
     if (fit === "0") el.removeAttribute("data-fit");
@@ -492,8 +513,12 @@ function boot() {
     else el.setAttribute("data-stat", stat);
     if (narrow) el.setAttribute("data-tnarrow", narrow);
     else el.removeAttribute("data-tnarrow");
+    if (center) el.setAttribute("data-tcenter", "");
+    else el.removeAttribute("data-tcenter");
     if (hval === "0") el.removeAttribute("data-hval");
     else el.setAttribute("data-hval", hval);
+    if (cchart === "0") el.removeAttribute("data-cchart");
+    else el.setAttribute("data-cchart", cchart);
     pushState();
   };
 

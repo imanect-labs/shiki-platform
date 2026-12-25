@@ -35,6 +35,7 @@ export async function resolveUserNames(ids: Iterable<string>): Promise<boolean> 
       try {
         const res = await apiFetch("/directory/users/names", {
           method: "POST",
+          readOnly: true,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ids: chunk }),
         });

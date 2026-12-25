@@ -263,6 +263,8 @@ test("繰り返し: 中に AI に聞くとデータを追加を足して保存�
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/map-region-pc.png` });
 
   // 繰り返しを選ぶと、中に AI のブロックがあるので、件数の分だけ利用量がかかると言う（付録 D の N3.1.4・P8）。
+  // 中のブロックへ寄った後なので、枠の左上の見出しはキャンバスの外にある。人と同じく全体を表示してから押す。
+  await page.locator(".react-flow").getByRole("button", { name: "Fit View" }).click();
   await page.getByTestId("rf__node-map_1").click({ position: { x: 60, y: 24 } });
   await expect(panel).toContainText("中に AI のブロックがあると、1 件ごとに AI を呼ぶので、件数の分だけ利用量がかかります。");
   // 「失敗した件があるとき」の選択肢の補足は、欄の注記ではなく一覧の中に出す。
