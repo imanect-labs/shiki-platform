@@ -283,7 +283,7 @@ async fn answers_without_search_leave_no_row() {
     // 経路で生成されない。逆に、テストの終わりで止まるワーカーがほかのテストの run を握ったまま
     // 消え、そのテストをリースが切れるまで待たせる）。
     for classic_rag in [false, true] {
-        let Some(pool) = isolated_setup("chat_signal").await else {
+        let Some((pool, _db)) = isolated_setup("chat_signal").await else {
             return;
         };
         let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
