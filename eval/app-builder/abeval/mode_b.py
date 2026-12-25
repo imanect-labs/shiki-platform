@@ -248,6 +248,7 @@ def wait_run(
                 if isinstance(ev.get("id"), int):
                     last_id = ev["id"]
                 data = ev.get("data") or {}
+                log.observe(data)
                 if data.get("type") == "approval_requested":
                     if finished:
                         # 終わった run の要求には答えない（決める相手がいない・記録だけ残す）。

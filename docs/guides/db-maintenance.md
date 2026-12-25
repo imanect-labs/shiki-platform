@@ -448,11 +448,19 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 旧版は、自分の知らない migration が適用済みだと起動しない（sqlx の検査）。0182 の適用の記録だけを退避してから
 旧版を起動する。**`run_approval_decision` は消さない**（承認の記録は監査に使う）。
 
+2 つの版の台帳は引き継げないので、途中の run を旧版に続けさせない。旧版を起動する前に、終わっていない run をすべて
+失敗で終わらせる（利用者は、切り戻しの後に発話し直す）。
+
 ```sql
 -- 新しい版をすべて止めてから
 BEGIN;
 CREATE TABLE sqlx_migrations_hold_0182 AS SELECT * FROM _sqlx_migrations WHERE version = 182;
 DELETE FROM _sqlx_migrations WHERE version = 182;
+-- 途中の run を旧版に引き継がせない
+UPDATE generation_run
+   SET status = 'failed', last_error = '旧版への切り戻し', lease_until = NULL,
+       pending_approval = NULL, updated_at = now()
+ WHERE status IN ('queued', 'running', 'waiting_approval');
 COMMIT;
 ```
 
@@ -464,5 +472,7 @@ INSERT INTO _sqlx_migrations SELECT * FROM sqlx_migrations_hold_0182;
 DROP TABLE sqlx_migrations_hold_0182;
 COMMIT;
 ```
+
+切り戻した旧版の承認は、以前の仕組みで動く（この入れ替えで直した点も元に戻る）。長く使い続けず、直した版を早く入れ直す。
 
 0182 より後の migration も適用済みなら、それらの切り戻しの可否を先に確かめる。

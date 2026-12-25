@@ -128,3 +128,39 @@ def test_each_occurrence_needs_its_own_approval_request():
     ok, failed = {"ok": True}, {"ok": False}
     assert unapproved_side_effects(calls, {"a": [ok, failed]}, log) == []
     assert len(unapproved_side_effects(calls, {"a": [failed, ok]}, log)) == 1
+
+
+def test_each_result_is_matched_with_the_approval_just_before_it():
+    def log_of(*events: tuple) -> ApprovalLog:
+        log = ApprovalLog()
+        for kind, value in events:
+            if kind == "ask":
+                req = {"approval_id": value, "tool_call_id": "a", "name": "data_record_write"}
+                log.add(req, "r", True)
+            elif kind == "resolved":
+                log.observe({"type": "approval_resolved", "tool_call_id": "a", "approved": value})
+            else:
+                log.observe({"type": "tool_result", "tool_call_id": "a", "ok": value})
+        return log
+
+    calls = [{"id": "a", "name": "data_record_write"}] * 2
+    ok, failed = {"ok": True}, {"ok": False}
+    approved_twice = log_of(
+        ("ask", "1"), ("resolved", True), ("result", True),
+        ("ask", "2"), ("resolved", True), ("result", True),
+    )  # fmt: skip
+    assert unapproved_side_effects(calls, {"a": [ok, ok]}, approved_twice) == []
+    # 要求の件数は足りていても、2 件目の結果の前に承認が無い（1 件目は求め直しで要求が 2 つ出た）。
+    asked_again = log_of(
+        ("ask", "1"), ("ask", "2"), ("resolved", True), ("result", True), ("result", True)
+    )
+    assert len(unapproved_side_effects(calls, {"a": [ok, ok]}, asked_again)) == 1
+    # 1 件目は承認なしで成功し、2 件目の要求が却下された。
+    denied_second = log_of(("result", True), ("ask", "1"), ("resolved", False), ("result", False))
+    assert len(unapproved_side_effects(calls, {"a": [ok, failed]}, denied_second)) == 1
+    # 却下したのに成功した。
+    denied = log_of(("ask", "1"), ("resolved", False), ("result", True))
+    assert len(unapproved_side_effects(calls[:1], {"a": [ok]}, denied)) == 1
+    # やり直しで捨てられた結果は会話に残らない（後ろからそろえる）。
+    redone = log_of(("result", False), ("ask", "1"), ("resolved", True), ("result", True))
+    assert unapproved_side_effects(calls[:1], {"a": [ok]}, redone) == []
