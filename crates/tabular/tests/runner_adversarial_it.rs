@@ -739,3 +739,27 @@ async fn reserved_words_lists_duckdb_reserved_keywords() {
     assert!(!words.contains(&"data".to_string()));
     assert!(!resp.truncated);
 }
+
+/// 度分秒をつなげた整数の座標を 10 進度に直す関数（空・0・度分秒として読めない値は NULL）。
+#[tokio::test]
+async fn dms_to_deg_converts_packed_coordinates() {
+    let Some(_) = runner_path() else {
+        shiki_testenv::missing("SHIKI_TABULAR_RUNNER", "runner 未ビルド");
+        return;
+    };
+    // 35°30'00.000"・139°45'36.500" と、位置の無い行・分が 60 以上の行・文字の行。
+    let csv = write_csv(
+        "名,緯度,経度\na,353000000,1394536500\nb,0,0\nc,,\nd,356100000,1396100000\ne,不明,不明\n",
+    );
+    let sql = "SELECT dms_to_deg(\"緯度\") AS lat, dms_to_deg(\"経度\") AS lng FROM data";
+    validate_read_only(sql).expect("検証を通る");
+    let r = run(&csv, RunnerOp::Query { sql: sql.into() }).await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(
+        r.rows[0],
+        vec![Some("35.5".to_string()), Some("139.760139".to_string())]
+    );
+    for row in &r.rows[1..] {
+        assert_eq!(row, &vec![None, None], "位置の無い行は NULL");
+    }
+}
