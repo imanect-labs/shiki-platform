@@ -7,8 +7,8 @@
 //! - **照合先は台帳の逐語引用**（証拠行 `E12 | … | 逐語引用` の最後の `|` より後ろ）。要約列・
 //!   `CONFLICT` 行はモデル自身が書いた文で、そこに一致しても引用の実在にはならない。`|` を
 //!   持たない行（書式が崩れた・改行で割れた引用）は行全体を照合先に含める（揺れに強く保つ）。
-//! - **正規化**: 空白・約物・括弧を落とし、全角英数を半角へ寄せる。ただし数値の意味を持つ記号
-//!   （小数点・符号・`%`）は数字に接していれば残す（「+3.2%」と「32%」を同じにしない）。
+//! - **正規化**: 空白・約物・全角半角の違いは無視し、数値の意味を持つ記号は残す。規則は
+//!   [`quote_match::normalize`] の 1 か所に置く。
 //! - **省略**（… ‥ ... ・・・ （中略））で割った断片は、**同じ証拠の中に順に**現れることを求める
 //!   （別の証拠の継ぎはぎを通さない）。
 //! - 引用の中の証拠 ID（`[E12]`）と Markdown のリンク記法は照合前に外す。入れ子の括弧は内側だけを
@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use authz::AuthContext;
+use quote_match::normalize;
 
 use crate::tool::{Tool, ToolError, ToolOutcome};
 use crate::workspace::WorkspaceStore;
@@ -50,83 +51,6 @@ struct CheckReport {
     checked: usize,
     /// 台帳に見つからなかった引用（レポートに書かれたままの文字列）。
     missing: Vec<String>,
-}
-
-/// 照合用の正規化。空白・約物・括弧を落とし、全角英数記号を半角へ、英字を小文字へ寄せる。
-/// 数字に接した `.` `+` `-` `%` は残し、数字に挟まれた `,` は落とす（桁区切り）。
-fn normalize(text: &str) -> String {
-    use unicode_normalization::UnicodeNormalization as _;
-    // NFKC で全角英数・半角カナ・康熙部首（PDF 抽出に混ざる ⼊ ⽇ など）を通常の字形へ寄せる。
-    let chars: Vec<char> = text.nfkc().map(fold).collect();
-    let digit_at = |i: Option<usize>| {
-        i.and_then(|i| chars.get(i))
-            .is_some_and(char::is_ascii_digit)
-    };
-    let mut out = String::with_capacity(text.len());
-    for (i, &c) in chars.iter().enumerate() {
-        let prev = i.checked_sub(1);
-        let next = Some(i + 1);
-        let numeric = match c {
-            '.' => digit_at(prev) && digit_at(next),
-            '+' | '-' => digit_at(next),
-            '%' => digit_at(prev),
-            _ => false,
-        };
-        let ignored = c.is_whitespace()
-            || c.is_ascii_punctuation()
-            || is_cjk_punct(c)
-            || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}');
-        if numeric {
-            out.push(c);
-        } else if !ignored {
-            out.push(c.to_ascii_lowercase());
-        }
-    }
-    out
-}
-
-/// 1 文字の表記ゆれを寄せる（全角 ASCII → 半角・ダッシュ類 → `-`）。
-fn fold(c: char) -> char {
-    match c as u32 {
-        0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-        0x3000 => ' ',
-        0x2212 | 0x2010 | 0x2011 | 0x2013 | 0xFE63 => '-',
-        _ => c,
-    }
-}
-
-/// 照合で無視する和文の約物・括弧（書き手ごとに揺れる）。長音符「ー」は文字なので含めない。
-fn is_cjk_punct(c: char) -> bool {
-    matches!(
-        c,
-        '、' | '。'
-            | '・'
-            | '…'
-            | '‥'
-            | '「'
-            | '」'
-            | '『'
-            | '』'
-            | '（'
-            | '）'
-            | '【'
-            | '】'
-            | '〔'
-            | '〕'
-            | '〈'
-            | '〉'
-            | '《'
-            | '》'
-            | '“'
-            | '”'
-            | '‘'
-            | '’'
-            | '―'
-            | '—'
-            | '〜'
-            | '～'
-            | '｜'
-    )
 }
 
 /// レポートから引用（「」と “” で囲まれた文字列）を出現順に取り出す。
@@ -553,13 +477,6 @@ CONFLICT | E12(1.2兆円) vs E18(9800億円) | 集計範囲が異なる可能性
         let r = check(&format!("「{long}」"), LEDGER);
         let text = observation("report.md", "notes.md", &r);
         assert!(text.chars().count() < 400, "{}", text.chars().count());
-    }
-
-    #[test]
-    fn normalize_folds_width_case_punctuation_but_keeps_long_vowel() {
-        assert_eq!(normalize("ＡＢＣ　１２３、「x/y」"), "abc123xy");
-        assert_eq!(normalize("データ"), "データ");
-        assert_eq!(normalize("−3.5％"), "-3.5%");
     }
 
     /// 読み取りだけを持つワークスペース（書込系は呼ばれない）。

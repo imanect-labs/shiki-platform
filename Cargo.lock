@@ -5218,6 +5218,7 @@ dependencies = [
  "shiki-authz",
  "shiki-browser",
  "shiki-llm-gateway",
+ "shiki-quote-match",
  "shiki-rag",
  "shiki-sandbox-client",
  "shiki-storage",
@@ -5232,7 +5233,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ts-rs",
- "unicode-normalization",
  "url",
  "utoipa",
  "uuid",
@@ -5724,6 +5724,14 @@ dependencies = [
  "tracing-subscriber",
  "utoipa",
  "uuid",
+]
+
+[[package]]
+name = "shiki-quote-match"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "unicode-normalization",
 ]
 
 [[package]]
