@@ -30,20 +30,30 @@ let route: string | undefined;
 let tab: TabState | null = null;
 /// 送った例外の値（同じものが描画と `window` の両方に届くことがある）。
 const reported = new WeakSet<object>();
-/// このページが実際に読み込んだ JS。スタックに出た名前がここに無ければ、位置として送らない。
+/// このページが実際に読み込んだ JS の URL（`https://…/_next/static/chunks/….js`）。スタックの行がここに無ければ、
+/// 位置として送らない。
 const loaded = new Set<string>();
 let resources: PerformanceObserver | null = null;
 
 function addLoaded(entries: PerformanceEntryList): void {
-  for (const { name } of entries) {
-    const at = name.indexOf("/_next/static/chunks/");
-    if (at >= 0) loaded.add(chunkName(name.slice(at + "/_next/static/".length)));
+  for (const entry of entries as PerformanceResourceTiming[]) {
+    // `link` は先読み（読み込み済みの分をそのまま実行するので、`script` の記録は別に出ない）。fetch などは対象にしない。
+    if (entry.initiatorType !== "script" && entry.initiatorType !== "link") continue;
+    // クエリなどに名前が現れただけのものを拾わないよう、URL のパスで見る。
+    const { origin, pathname } = new URL(entry.name, location.href);
+    if (origin !== location.origin || !/^\/_next\/static\/chunks\/.+\.js$/.test(pathname)) continue;
+    loaded.add(origin + chunkName(pathname));
   }
 }
 
 function loadedChunks(): ReadonlySet<string> {
-  // まだ通知されていない分（読み込んだ直後に落ちたとき）も入れる。
-  if (resources) addLoaded(resources.takeRecords());
+  try {
+    // 監視を始める前（土台のレイアウトが最初の描画で落ちたとき）や、まだ通知されていない分も入れる。
+    addLoaded(performance.getEntriesByType("resource"));
+    if (resources) addLoaded(resources.takeRecords());
+  } catch {
+    /* 読めなければ、分かっている分だけで照らす */
+  }
   return loaded;
 }
 
@@ -126,6 +136,7 @@ export function listenForErrors(): () => void {
   };
   const onRejection = (e: PromiseRejectionEvent) => reportClientError("unhandled_rejection", e.reason);
   try {
+    // ブラウザが残す読み込みの履歴は件数に上限があるので、溢れる前に控えておく。
     resources = new PerformanceObserver((list) => addLoaded(list.getEntries()));
     resources.observe({ type: "resource", buffered: true });
   } catch {

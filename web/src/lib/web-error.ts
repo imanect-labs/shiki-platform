@@ -76,8 +76,10 @@ const DIGEST = /^\d{1,20}$/;
 /// ビルドが出す JS の名前。末尾のハッシュを必須にして、任意の文字列が通らないようにする。
 const FILE = String.raw`chunks\/(?:[A-Za-z0-9_\-./()[\]]|%5B|%5D){0,160}[-.][0-9a-f]{16}\.js`;
 const FILE_ONLY = new RegExp(`^${FILE}$`);
-/// スタックの 1 行の末尾（Chromium は `(url:行:列)`、Firefox・Safari は `@url:行:列`）。
-const FRAME = new RegExp(String.raw`\/_next\/static\/(${FILE}):(\d{1,7}):(\d{1,7})\)?$`);
+/// スタックの 1 行の末尾（Chromium は `(url:行:列)`、Firefox・Safari は `@url:行:列`）。URL の先頭（オリジン）から当てる。
+const FRAME = new RegExp(
+  String.raw`(?:^|[\s(@])(https?:\/\/[^\s/?#]+)\/_next\/static\/(${FILE}):(\d{1,7}):(\d{1,7})\)?$`,
+);
 
 /// このバンドルのコミット（next.config.mjs がビルド時に埋める。渡されていなければ undefined）。
 export function currentRelease(): string | undefined {
@@ -104,8 +106,8 @@ export function chunkName(file: string): string {
 
 /// スタックから、ビルドした JS の中で最初に当たる位置を取る。Chromium は先頭に「名前: 文言」が入るので、先に外す
 /// （Firefox・Safari には入らない。短い文言が URL の途中に当たって行を切らないよう、先頭の形のときだけ外す）。
-/// `known`（実際に読み込んだ JS）に無い名前の行は使わない。
-export function errorPositionOf(e: unknown, known: ReadonlySet<string>): ErrorPosition | undefined {
+/// `loaded`（実際に読み込んだ JS の URL。名前は `chunkName` で揃える）に無い行は使わない。
+export function errorPositionOf(e: unknown, loaded: ReadonlySet<string>): ErrorPosition | undefined {
   try {
     if (typeof e !== "object" || e === null) return undefined;
     const { stack, message } = e as { stack?: unknown; message?: unknown };
@@ -115,7 +117,9 @@ export function errorPositionOf(e: unknown, known: ReadonlySet<string>): ErrorPo
     const frames = hasHeader ? stack.slice(at + (message as string).length) : stack;
     for (const line of frames.split("\n", 60)) {
       const m = FRAME.exec(line.trimEnd());
-      if (m && known.has(chunkName(m[1]))) return { file: chunkName(m[1]), line: Number(m[2]), column: Number(m[3]) };
+      if (!m) continue;
+      const file = chunkName(m[2]);
+      if (loaded.has(`${m[1]}/_next/static/${file}`)) return { file, line: Number(m[3]), column: Number(m[4]) };
     }
   } catch {
     /* 読めないスタックは位置なしにする */

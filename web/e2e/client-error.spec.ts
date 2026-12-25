@@ -267,8 +267,11 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
   test("レイアウトごと落ちたとき: 最後のエラー画面が日本語で出て、記録は 1 行だけ。再試行で戻る", async () => {
     await page.addInitScript((secret) => {
       if (sessionStorage.getItem("fixed")) return;
-      window.matchMedia = () => {
-        throw new TypeError(secret);
+      // 土台のテーマの部品だけを落とす（ほかの部品まで落とすと、読み込みごとに違う場所の例外になる）。
+      const matchMedia = window.matchMedia.bind(window);
+      window.matchMedia = (query) => {
+        if (query.includes("prefers-color-scheme")) throw new TypeError(secret);
+        return matchMedia(query);
       };
     }, SECRET);
     await page.goto(`${web.origin}/bug-reports`);
@@ -277,7 +280,22 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await expect.poll(() => added().length).toBe(1);
     await settle();
     expect(added()).toHaveLength(1);
-    expect(added()[0]).toMatchObject({ source: "render", error_type: "TypeError" });
+    // 監視を始める前に落ちても、読み込み済みの JS の位置が付く。
+    expect(added()[0]).toMatchObject({ source: "render", error_type: "TypeError", file: expect.stringMatching(FILE) });
+
+    // 直らないうちに再試行をくり返しても、同じ位置は送り直さない。テーマの部品はビルドで 2 つの JS に複製されていて、
+    // どちらが使われるかは読み込みの順で変わる。位置の種類はその数までで、再試行の回数では増えない。
+    for (let i = 0; i < 4; i++) {
+      const reloaded = page.waitForEvent("load");
+      await page.getByRole("button", { name: "再試行" }).click();
+      await reloaded;
+      await expect(page.getByRole("heading", { name: TITLE })).toBeVisible();
+    }
+    await settle();
+    const positions = added().map((l) => `${l.file}:${l.line}:${l.column}`);
+    expect(new Set(positions).size).toBe(positions.length);
+    expect(positions.length).toBeLessThanOrEqual(2);
+    expect(beacons).toHaveLength(positions.length);
 
     await fix();
     await page.getByRole("button", { name: "再試行" }).click();
@@ -347,10 +365,14 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
   test("位置が分からない別々の例外は 1 件にまとめない。読み込んでいない JS の名前は送信にも載せない", async () => {
     await page.goto(`${web.origin}/bug-reports`);
     await expect(page.getByText(REPORT.title)).toBeVisible();
-    await page.evaluate((secret) => {
+    await page.evaluate(async (secret) => {
+      // JS ではない取得の URL に名前が現れても、読み込んだ JS とは見なさない。
+      const name = `/_next/static/chunks/${secret}-0123456789abcdef.js`;
+      await fetch(`/api/me?u=${name}`);
+      await fetch(`/api/me?u=${location.origin}${name}`);
       for (const n of [1, 2]) {
         const e = new Error("x");
-        e.stack = `Error: x\n    at f${n} (${location.origin}/_next/static/chunks/${secret}-0123456789abcdef.js:1:1)`;
+        e.stack = `Error: x\n    at f${n} (${location.origin}${name}:1:1)`;
         void Promise.reject(e);
         // 同じ例外の値がもう一度届いても増えない。
         window.dispatchEvent(new ErrorEvent("error", { error: e }));
@@ -479,7 +501,8 @@ test.describe("記録の値の作り方", () => {
   });
 
   test("位置はスタックの行から取り、文言に書かれた位置らしい文字は拾わない", () => {
-    const at = (stack: string, message = "m") => errorPositionOf(Object.assign(new Error(message), { stack }), chunks);
+    const at = (stack: string, message = "m") => errorPositionOf(Object.assign(new Error(message), { stack }), loaded);
+    const loaded = new Set([`https://h/_next/static/${file}`]);
     const url = file.replace("[id]", "%5Bid%5D");
     const position = { file, line: 1, column: 23 };
     expect(at(`Error: m\n    at a (https://h/x.js:1:1)\n    at b (https://h/_next/static/${url}:1:23)`)).toEqual(position);
@@ -488,9 +511,12 @@ test.describe("記録の値の作り方", () => {
     expect(at(`b@https://h/_next/static/${url}:1:23\nc@https://h/_next/static/chunks/1-ffffffffffffffff.js:1:9`, "app")).toEqual(position);
     const fake = "boom\n    at x (https://h/_next/static/chunks/fake-ffffffffffffffff.js:9:9)";
     expect(at(`Error: ${fake}\n    at b (https://h/_next/static/${url}:1:23)`, fake)).toEqual(position);
+    // 別のオリジンや、別の URL のクエリに現れた同じ名前は使わない。
+    expect(at(`Error: m\n    at b (https://other/_next/static/${url}:1:23)`)).toBeUndefined();
+    expect(at(`Error: m\n    at b (https://other/x?u=https://h/_next/static/${url}:1:23)`)).toBeUndefined();
     // 読み込んでいない JS の名前は、形が合っていても使わない。
     expect(at(`Error: m\n    at b (https://h/_next/static/chunks/${SECRET}-0123456789abcdef.js:1:23)`)).toBeUndefined();
-    expect(errorPositionOf(SECRET, chunks)).toBeUndefined();
+    expect(errorPositionOf(SECRET, loaded)).toBeUndefined();
   });
 
   test("画面のひな形: 可変部分は名前に置き換え、実在する画面に当てはまらなければ出さない", () => {
