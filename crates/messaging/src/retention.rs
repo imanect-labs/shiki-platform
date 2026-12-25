@@ -99,7 +99,13 @@ pub async fn sweep_org(pool: &PgPool, tenant: &TenantId, org: &str) -> Result<u6
         "DELETE FROM channel_message_revision WHERE tenant_id = $1 AND org = $2 AND message_id = ANY($3)",
         "DELETE FROM channel_message_reaction WHERE tenant_id = $1 AND org = $2 AND message_id = ANY($3)",
         "DELETE FROM channel_mention WHERE tenant_id = $1 AND org = $2 AND message_id = ANY($3)",
-        "DELETE FROM channel_agent_reply WHERE tenant_id = $1 AND org = $2 AND trigger_message_id = ANY($3)",
+        // チャットへ作業を移した行は、承認待ちの見張りに使うので残し、本文と題名だけ消して閉じる
+        // （元の発言の保存期間とは別に見張る・見張りはチャットに承認待ちがある間だけ続く）。
+        "UPDATE channel_agent_reply SET blocks = '[]'::jsonb, sources = '[]'::jsonb, chat_title = NULL, \
+           dismissed_at = COALESCE(dismissed_at, now()) \
+         WHERE tenant_id = $1 AND org = $2 AND trigger_message_id = ANY($3) AND chat_thread_id IS NOT NULL",
+        "DELETE FROM channel_agent_reply WHERE tenant_id = $1 AND org = $2 AND trigger_message_id = ANY($3) \
+           AND chat_thread_id IS NULL",
         "UPDATE channel_message SET blocks = '[]'::jsonb, search_text = NULL, link_previews = '[]'::jsonb, \
            expired_at = now(), updated_at = clock_timestamp() \
          WHERE tenant_id = $1 AND org = $2 AND id = ANY($3)",

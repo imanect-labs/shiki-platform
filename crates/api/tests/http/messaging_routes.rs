@@ -75,13 +75,21 @@ impl AgentRuntime for EchoRuntime {
         })
     }
 
-    async fn start_chat(
+    async fn create_chat(
         &self,
         _ctx: &AuthContext,
         _title: &str,
-        _req: &AgentRequest,
     ) -> Result<uuid::Uuid, messaging::Error> {
         Ok(uuid::Uuid::new_v4())
+    }
+
+    async fn post_to_chat(
+        &self,
+        _ctx: &AuthContext,
+        _thread: uuid::Uuid,
+        _req: &AgentRequest,
+    ) -> Result<(), messaging::Error> {
+        Ok(())
     }
 
     async fn chat_status(

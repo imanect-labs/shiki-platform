@@ -315,12 +315,7 @@ impl AgentRuntime for GatewayAgentRuntime {
         })
     }
 
-    async fn start_chat(
-        &self,
-        ctx: &AuthContext,
-        title: &str,
-        req: &AgentRequest,
-    ) -> Result<Uuid, Error> {
+    async fn create_chat(&self, ctx: &AuthContext, title: &str) -> Result<Uuid, Error> {
         let Some(chat) = &self.chat else {
             return Err(Error::Unavailable("チャットが構成されていません"));
         };
@@ -337,6 +332,22 @@ impl AgentRuntime for GatewayAgentRuntime {
         chat.set_autonomous_mode(ctx, thread.id, prefs.default_autonomous_mode, None)
             .await
             .map_err(map)?;
+        Ok(thread.id)
+    }
+
+    async fn post_to_chat(
+        &self,
+        ctx: &AuthContext,
+        thread: Uuid,
+        req: &AgentRequest,
+    ) -> Result<(), Error> {
+        let Some(chat) = &self.chat else {
+            return Err(Error::Unavailable("チャットが構成されていません"));
+        };
+        let map = |e: chat::ChatError| {
+            tracing::warn!(error = %e, "messaging agent: チャットに依頼を投入できません");
+            Error::Unavailable("チャットに依頼を投入できませんでした")
+        };
         // チャンネルの流れは、照会者が読める発言だけ（agent_context で読み直したもの）。
         let transcript = req
             .transcript()
@@ -352,7 +363,7 @@ impl AgentRuntime for GatewayAgentRuntime {
         );
         chat.post_message(
             ctx,
-            thread.id,
+            thread,
             &prompt,
             &[],
             None,
@@ -363,7 +374,7 @@ impl AgentRuntime for GatewayAgentRuntime {
         )
         .await
         .map_err(map)?;
-        Ok(thread.id)
+        Ok(())
     }
 
     async fn chat_status(

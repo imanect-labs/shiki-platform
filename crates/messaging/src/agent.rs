@@ -22,6 +22,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::agent_profile::{agent_name, normalize_name, profiles};
+use crate::agent_save::{context_changed, context_still_valid, delete_reply, insert_reply};
 use crate::model::plain_text;
 use crate::pubsub::Signal;
 use crate::service_message::audit_message;
@@ -126,13 +127,16 @@ pub trait AgentRuntime: Send + Sync {
     /// 回答を作る。`ctx` は照会者。
     async fn answer(&self, ctx: &AuthContext, req: &AgentRequest) -> Result<AgentAnswer, Error>;
 
-    /// 照会者のチャットを作り、依頼を投入する（持ち主・実行者は照会者・承認モードは照会者の設定）。
-    async fn start_chat(
+    /// 照会者のチャットを作る（持ち主・実行者は照会者・承認モードは照会者の設定）。依頼はまだ投入しない。
+    async fn create_chat(&self, ctx: &AuthContext, title: &str) -> Result<Uuid, Error>;
+
+    /// 作ったチャットに依頼を投入する（実行が始まる）。承認待ちの見張りの行を残した後に呼ぶ。
+    async fn post_to_chat(
         &self,
         ctx: &AuthContext,
-        title: &str,
+        thread: Uuid,
         req: &AgentRequest,
-    ) -> Result<Uuid, Error>;
+    ) -> Result<(), Error>;
 
     /// チャットの人の承認待ちと、まだ動いているか。
     async fn chat_status(
@@ -300,43 +304,13 @@ impl MessagingService {
         req: &AgentRequest,
     ) -> Result<(), Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
-        let valid = self.context_still_valid(&mut tx, ctx, req).await?;
+        let valid = context_still_valid(&mut tx, ctx, &req.context_versions).await?;
         tx.commit().await?;
         if valid {
             Ok(())
         } else {
-            Err(Error::Conflict(
-                "回答を作っている間に元の発言が編集・削除されたため、回答を破棄しました。もう一度呼んでください",
-            ))
+            Err(context_changed())
         }
-    }
-
-    async fn context_still_valid(
-        &self,
-        conn: &mut PgConnection,
-        ctx: &AuthContext,
-        req: &AgentRequest,
-    ) -> Result<bool, Error> {
-        /// 発言の id・編集の時刻・削除か期限切れか。
-        type Version = (Uuid, Option<DateTime<Utc>>, bool);
-        let ids: Vec<Uuid> = req.context_versions.iter().map(|(id, _)| *id).collect();
-        let now: Vec<Version> = sqlx::query_as(
-            "SELECT id, edited_at, (deleted_at IS NOT NULL OR expired_at IS NOT NULL) FROM channel_message \
-             WHERE tenant_id = $1 AND org = $2 AND id = ANY($3)",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(&ids)
-        .fetch_all(conn)
-        .await?;
-        let now: std::collections::HashMap<Uuid, (Option<DateTime<Utc>>, bool)> = now
-            .into_iter()
-            .map(|(id, e, gone)| (id, (e, gone)))
-            .collect();
-        Ok(req
-            .context_versions
-            .iter()
-            .all(|(id, edited)| now.get(id).is_some_and(|(e, gone)| !gone && e == edited)))
     }
 
     /// 自分のエージェントを呼ぶ（呼び出しの発言を書いた本人だけ・`ctx` は照会者）。
@@ -404,26 +378,9 @@ impl MessagingService {
         let thread_root = trigger.parent_id.unwrap_or(trigger.id);
         let wants_chat = req.force_chat || answer.create_chat.is_some();
         if wants_chat {
-            let title = answer
-                .create_chat
-                .clone()
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| req.question.chars().take(40).collect());
-            let thread = runtime.start_chat(ctx, &title, &req).await?;
-            let text = format!(
-                "チャット「{title}」を作成して作業を始めました。人の承認が必要になったら、あなたへの DM でお知らせします。"
-            );
-            self.save_private_reply(
-                ctx,
-                channel,
-                trigger_id,
-                vec![ContentBlock::Text { text }],
-                &[],
-                Some((thread, title.as_str())),
-            )
-            .await?;
-            // 承認待ちの見張りは DB に残した行を周期タスクが拾う（再起動しても止まらない・approval_watch）。
-            return Ok(());
+            return self
+                .hand_off_to_chat(ctx, runtime, channel, trigger_id, &req, &answer)
+                .await;
         }
         let blocks = vec![ContentBlock::Text {
             text: answer.text.clone(),
@@ -433,7 +390,7 @@ impl MessagingService {
             .await?
         {
             ReplyMode::Private => {
-                self.save_private_reply(ctx, channel, trigger_id, blocks, &answer.sources, None)
+                self.save_private_reply(ctx, channel, trigger_id, blocks, &answer.sources, &req)
                     .await?;
             }
             ReplyMode::Public => {
@@ -458,7 +415,7 @@ impl MessagingService {
                             trigger_id,
                             blocks,
                             &answer.sources,
-                            None,
+                            &req,
                         )
                         .await?;
                         return Ok(());
@@ -466,6 +423,10 @@ impl MessagingService {
                 }
                 // 生成を待つ間にアーカイブされていたら書かない（アーカイブの更新と直列化して確かめる）。
                 Self::lock_writable(&mut tx, ctx, channel).await?;
+                // 保存と同じトランザクションで文脈の版を確かめる（確かめた後の編集を待たせる）。
+                if !context_still_valid(&mut tx, ctx, &req.context_versions).await? {
+                    return Err(context_changed());
+                }
                 let id = Uuid::new_v4();
                 let text = plain_text(&blocks);
                 sm::insert_message(
@@ -503,6 +464,67 @@ impl MessagingService {
         Ok(())
     }
 
+    /// 作業をチャットへ移す。承認待ちの見張りの行を実行より先に残し、文脈の投入は版の確認と直列化する。
+    async fn hand_off_to_chat(
+        &self,
+        ctx: &AuthContext,
+        runtime: &Arc<dyn AgentRuntime>,
+        channel: Uuid,
+        trigger_id: Uuid,
+        req: &AgentRequest,
+        answer: &AgentAnswer,
+    ) -> Result<(), Error> {
+        let title = answer
+            .create_chat
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| req.question.chars().take(40).collect());
+        let thread = runtime.create_chat(ctx, &title).await?;
+        let text = format!(
+            "チャット「{title}」を作成して作業を始めました。人の承認が必要になったら、あなたへの DM でお知らせします。"
+        );
+        // 承認待ちの見張りの行（チャットを指す回答）を、実行を始める前に残す（投入の後に止まっても、
+        // 再起動後の見張りが拾う・approval_watch）。
+        let reply = self
+            .save_reply_for_invoker(
+                ctx,
+                channel,
+                trigger_id,
+                "private",
+                vec![ContentBlock::Text { text }],
+                &[],
+                Some((thread, title.as_str())),
+                Some(req),
+            )
+            .await?;
+        // 文脈の投入は、元の発言の版の確認と直列化する（確かめた行を共有ロックしたまま投入し、
+        // その間の編集・削除・期限切れを待たせる）。やめたら見張りの行も消す。
+        let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
+        let posted = if context_still_valid(&mut tx, ctx, &req.context_versions).await? {
+            runtime.post_to_chat(ctx, thread, req).await
+        } else {
+            Err(context_changed())
+        };
+        if posted.is_err() {
+            delete_reply(&mut tx, ctx, reply).await?;
+        }
+        tx.commit().await?;
+        if let Err(e) = posted {
+            self.hub
+                .publish(
+                    ctx.tenant_id(),
+                    channel,
+                    Signal::AgentReply {
+                        user_id: ctx.principal().id.clone(),
+                    },
+                )
+                .await;
+            return Err(e);
+        }
+        // 承認待ちの見張りは DB に残した行を周期タスクが拾う（再起動しても止まらない・approval_watch）。
+        Ok(())
+    }
+
     /// エージェントが応答できなかったことを、呼んだ人だけに知らせる（失敗は黙らない）。
     pub async fn agent_failed(&self, ctx: &AuthContext, trigger: Uuid, err: &Error) {
         let channel = {
@@ -531,6 +553,7 @@ impl MessagingService {
                 vec![ContentBlock::Text { text }],
                 &[],
                 None,
+                None,
             )
             .await;
     }
@@ -542,13 +565,24 @@ impl MessagingService {
         trigger: Uuid,
         blocks: Vec<ContentBlock>,
         sources: &[Uuid],
-        chat: Option<(Uuid, &str)>,
+        req: &AgentRequest,
     ) -> Result<(), Error> {
-        self.save_reply_for_invoker(ctx, channel, trigger, "private", blocks, sources, chat)
-            .await
+        self.save_reply_for_invoker(
+            ctx,
+            channel,
+            trigger,
+            "private",
+            blocks,
+            sources,
+            None,
+            Some(req),
+        )
+        .await
+        .map(drop)
     }
 
     /// 呼んだ本人だけに見せる行（`private` = 回答・`failed` = 応答できなかった知らせ）を残して知らせる。
+    /// `verify` があれば、保存と同じトランザクションで文脈の版を確かめる（変わっていたら保存しない）。
     #[allow(clippy::too_many_arguments)]
     async fn save_reply_for_invoker(
         &self,
@@ -559,9 +593,15 @@ impl MessagingService {
         blocks: Vec<ContentBlock>,
         sources: &[Uuid],
         chat: Option<(Uuid, &str)>,
-    ) -> Result<(), Error> {
+        verify: Option<&AgentRequest>,
+    ) -> Result<Uuid, Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
-        insert_reply(
+        if let Some(req) = verify {
+            if !context_still_valid(&mut tx, ctx, &req.context_versions).await? {
+                return Err(context_changed());
+            }
+        }
+        let id = insert_reply(
             &mut tx, ctx, channel, trigger, visibility, &blocks, sources, chat, None,
         )
         .await?;
@@ -575,7 +615,7 @@ impl MessagingService {
                 },
             )
             .await;
-        Ok(())
+        Ok(id)
     }
 
     /// 自分だけに表示中の回答（このチャンネル・自分が呼んだもの・新しい順）。
@@ -927,54 +967,6 @@ impl ReplyRow {
             created_at: self.created_at,
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn insert_reply(
-    conn: &mut PgConnection,
-    ctx: &AuthContext,
-    channel: Uuid,
-    trigger: Uuid,
-    visibility: &str,
-    blocks: &[ContentBlock],
-    sources: &[Uuid],
-    chat: Option<(Uuid, &str)>,
-    posted: Option<Uuid>,
-) -> Result<(), Error> {
-    // 起動した発言が保存期間で消されていないことを、消す側（retention の FOR UPDATE）と競合する
-    // 共有ロックで確かめる。回答を作っている間に期限切れになった発言へ、回答を残さない。
-    let live: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM channel_message WHERE tenant_id = $1 AND org = $2 AND id = $3 \
-           AND expired_at IS NULL FOR SHARE",
-    )
-    .bind(ctx.tenant_id())
-    .bind(ctx.org())
-    .bind(trigger)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if live.is_none() {
-        return Err(Error::NotFound);
-    }
-    sqlx::query(
-        "INSERT INTO channel_agent_reply (tenant_id, org, id, channel_id, trigger_message_id, invoked_by, \
-            visibility, blocks, sources, chat_thread_id, posted_message_id, chat_title) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-    )
-    .bind(ctx.tenant_id())
-    .bind(ctx.org())
-    .bind(Uuid::new_v4())
-    .bind(channel)
-    .bind(trigger)
-    .bind(&ctx.principal().id)
-    .bind(visibility)
-    .bind(sqlx::types::Json(blocks))
-    .bind(sqlx::types::Json(sources))
-    .bind(chat.map(|(id, _)| id))
-    .bind(posted)
-    .bind(chat.map(|(_, title)| title))
-    .execute(conn)
-    .await?;
-    Ok(())
 }
 
 #[cfg(test)]

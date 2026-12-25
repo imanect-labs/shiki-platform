@@ -127,11 +127,15 @@ impl MessagingService {
         let Ok((pending, _active)) = runtime.chat_status(&ctx, r.chat_thread_id).await else {
             return Ok(0);
         };
-        let title = r.chat_title.clone().unwrap_or_default();
+        // 題名は元の発言の保存期間で消える（見張りは続く）。
+        let chat = r
+            .chat_title
+            .as_deref()
+            .map_or_else(|| "チャット".to_string(), |t| format!("チャット「{t}」"));
         let mut sent = 0;
         for p in pending {
             let text = format!(
-                "チャット「{title}」で承認が必要です（{}）。内容を確かめてから承認してください: [チャットを開く](/c/{})",
+                "{chat}で承認が必要です（{}）。内容を確かめてから承認してください: [チャットを開く](/c/{})",
                 p.tool_name, r.chat_thread_id
             );
             match self.notify_once(&ctx, r.id, &p.approval_id, &text).await {
