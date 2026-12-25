@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
 import tomllib
@@ -487,26 +488,27 @@ class DepsTest(unittest.TestCase):
             (root / "scripts").symlink_to(REPO / "scripts")
             fake = root / "bin" / "cargo"
             fake.parent.mkdir()
-            fake.write_text('#!/bin/sh\necho "$*" >> "$CARGO_ARGS_LOG"\n')
+            # 1 回の呼び出しを JSON の配列 1 行で残す（空白でつなぐと、引用符の誤りで引数の区切りが変わっても気づけない）。
+            fake.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                            "with open(os.environ['CARGO_ARGS_LOG'], 'a') as f:\n"
+                            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
             fake.chmod(0o755)
             log = root / "args.log"
             env = {**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}", "CARGO_ARGS_LOG": str(log)}
             done = subprocess.run(["bash", "-e", "-c", textwrap.dedent(steps[0])], cwd=root, env=env,
                                   capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            calls = [line.split() for line in log.read_text().splitlines()]
-        configs = {}
-        for args in calls:
-            self.assertEqual(args[0], "deny")
-            self.assertEqual(args[-2:], ["check", "advisories"])
-            self.assertIn("--config", args)
-            configs[args[args.index("--manifest-path") + 1]] = args[args.index("--config") + 1]
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(configs, {
-            "Cargo.toml": "deny.toml",
-            "crates/script-runtime/guest/Cargo.toml": ci.GUEST_ADVISORIES_CONFIG,
-            "crates/tabular/runner/Cargo.toml": "deny.toml",
-        })
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+        expected = [
+            ("Cargo.toml", "deny.toml"),
+            ("crates/script-runtime/guest/Cargo.toml", ci.GUEST_ADVISORIES_CONFIG),
+            ("crates/tabular/runner/Cargo.toml", "deny.toml"),
+        ]
+        self.assertEqual(calls, [
+            ["deny", "--manifest-path", manifest, "--config", config,
+             "--format", "json", "--all-features", "check", "advisories"]
+            for manifest, config in expected
+        ])
 
     def test_guest_only_ignores_are_not_in_root_config(self):
         # ルートの ignore は全部の Cargo.lock に効く。wasm の中で動くことを前提にした除外がルートに入ったら落とす。
