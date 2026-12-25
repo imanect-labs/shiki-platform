@@ -2492,3 +2492,45 @@ async fn approval_decision_waits_for_the_run_lock_before_checking() {
     let r = submit.await.unwrap();
     assert!(matches!(r, Err(ChatError::Invalid(_))), "{r:?}");
 }
+
+/// 決定できるのは run の実行者本人だけ（スレッドの編集権限があっても、別の利用者の決定は記録しない）。
+#[tokio::test]
+async fn approval_decision_is_limited_to_the_run_actor() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    let (thread, run_id, fencing) = approval_run(&store, &c).await;
+    let request = IssuedApproval::issue("tc-1", "shell", &serde_json::json!({}));
+    assert!(store
+        .set_pending_approval(run_id, fencing, &request)
+        .await
+        .unwrap());
+    let other = AuthContext::new(
+        Principal {
+            id: "someone-else".into(),
+            ..c.principal().clone()
+        },
+        c.org().to_string(),
+        authz::TenantId::parse(&tenant).unwrap(),
+    );
+    let r = store
+        .submit_approval(
+            &other,
+            thread,
+            run_id,
+            request.approval_id,
+            "shell",
+            true,
+            None,
+        )
+        .await;
+    assert!(matches!(r, Err(ChatError::Forbidden)), "{r:?}");
+    assert_eq!(
+        store
+            .poll_approval(run_id, request.approval_id)
+            .await
+            .unwrap(),
+        None
+    );
+}
