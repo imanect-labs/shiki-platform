@@ -1,0 +1,22 @@
+# ゲストの Cargo.lock を `cargo deny check advisories` で検査するときだけ使う設定。
+# ルートの deny.toml の ignore は ID 単位で全部の Cargo.lock に効くので、「wasm の中でだけ動く」ことを前提にした
+# 除外はここに分ける（同じ依存がワークスペースや tabular runner に入ったら、そちらの検査は落ちる）。
+# licenses / bans / sources はルートの deny.toml で検査する。cargo-deny はマニフェストの隣の deny.toml を
+# 自動で優先するので、このファイルを deny.toml という名前にしない（licenses などの設定まで差し替わる）。
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # rquickjs-sys 0.12.1 は javy 経由で使う QuickJS。0.15.0 未満は quickjs-ng の use-after-free などの修正を
+    # 含まない。javy の最新 8.1.0 も `rquickjs ^0.12` を固定していて cargo update では届かない。
+    # 脆弱性は残っている。当面の除外の根拠と限界:
+    # - wasmtime は、ゲストの直接のメモリアクセスをゲスト自身の線形メモリに隔離する。
+    # - 隔離の外への影響は残る。壊れたゲストも hostcall を呼べる（ホスト側のフレーム検証と認可の対象）。戻り値と
+    #   トラップはワークフローのステップやアプリ関数の結果になるので、実行の失敗や結果の破損は起こり得る。
+    # - この advisory がゲストで実際に発火するか、どこまで影響するかは実証していない。
+    # 当面除外する判断の記録と、修正版への追従は #2051。javy が rquickjs 0.15 以上に上がったら、ゲストを作り直して外す。
+    { id = "RUSTSEC-2026-0709", reason = "javy 8.1.0 が rquickjs ^0.12 固定で更新先なし。脆弱性は残る。wasm のメモリ隔離を前提にゲストの検査だけで当面外す（#2051）。" },
+]
