@@ -14,6 +14,8 @@ import { approvalDetail, type ApprovalDetail } from "@/lib/approval-detail";
 import { breadcrumb, type CrumbResponse } from "@/lib/storage";
 import { describeTool } from "@/lib/tool-display";
 
+import { useApprovalTargetShown } from "./approval-target";
+
 type Resolved = {
   loading: boolean;
   /// 対象のパンくず（末尾が自身）。読めなければ null。
@@ -63,6 +65,7 @@ export function ToolApprovalSummary({ request }: { request: ApprovalRequest }) {
 }
 
 function FallbackSummary({ request }: { request: ApprovalRequest }) {
+  useApprovalTargetShown(true);
   const d = describeTool(request);
   return (
     <div className="mb-2 space-y-1 text-[13px]" data-testid="tool-approval-summary">
@@ -79,6 +82,7 @@ function future(d: ReturnType<typeof describeTool>): string {
 
 function DetailSummary({ request, detail }: { request: ApprovalRequest; detail: ApprovalDetail }) {
   const resolved = useResolved(detail);
+  useApprovalTargetShown(!resolved.loading);
   const self = resolved.target?.[resolved.target.length - 1];
   const d = describeTool(request, self?.name ?? null);
   const Icon = d.icon;

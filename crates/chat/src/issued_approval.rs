@@ -51,7 +51,7 @@ fn input_sha256(input: &serde_json::Value) -> String {
 pub struct RecordedDecision {
     pub approved: bool,
     pub tool_name: String,
-    pub input_sha256: Option<String>,
+    pub input_sha256: String,
 }
 
 impl RecordedDecision {
@@ -60,7 +60,7 @@ impl RecordedDecision {
     pub fn approves(&self, request: &IssuedApproval) -> bool {
         self.approved
             && self.tool_name == request.tool_name
-            && self.input_sha256.as_deref() == Some(request.input_sha256.as_str())
+            && self.input_sha256 == request.input_sha256
     }
 }
 
@@ -111,7 +111,7 @@ mod tests {
         let ok = RecordedDecision {
             approved: true,
             tool_name: "shell".into(),
-            input_sha256: Some(req.input_sha256.clone()),
+            input_sha256: req.input_sha256.clone(),
         };
         assert!(ok.approves(&req));
         for bad in [
@@ -124,11 +124,7 @@ mod tests {
                 ..ok.clone()
             },
             RecordedDecision {
-                input_sha256: Some("0".repeat(64)),
-                ..ok.clone()
-            },
-            RecordedDecision {
-                input_sha256: None,
+                input_sha256: "0".repeat(64),
                 ..ok.clone()
             },
         ] {

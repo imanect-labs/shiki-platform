@@ -1,7 +1,7 @@
 //! 承認者アダプタ（Task 5.6）。
 //!
 //! agent-core の [`Approver`] を **durable run に配線**する。承認が必要になると run を
-//! `waiting_approval` にし、`run_approval` に決定が入るまで（or キャンセルまで）**ブロック**する。
+//! `waiting_approval` にし、`run_approval_decision` に決定が入るまで（or キャンセルまで）**ブロック**する。
 //! 待機中もハートビート（別タスク）がリースを延長するため、リースは失効しない。決定/キャンセルで
 //! 走行状態へ戻して継続する。**タイムアウトは既定 deny**（承認なしに破壊系を実行しない・fail-safe）。
 //! 決定は承認要求ごとの ID（[`IssuedApproval`]）で引き、対象（ツール名・入力）が同じときだけ使う。
@@ -29,7 +29,7 @@ pub const APPROVAL_MAX_WAIT: Duration = Duration::from_mins(30);
 /// 承認待ちの上限で承認要求を待たずに却下したときの `failure_recovery` の action（R3-5）。
 pub const APPROVAL_OVERLOADED: &str = "approval_overloaded";
 
-/// `run_approval` を待つ承認者。1 run に紐づく（run_id＋fencing でゾンビ書込を防ぐ）。
+/// `run_approval_decision` を待つ承認者。1 run に紐づく（run_id＋fencing でゾンビ書込を防ぐ）。
 pub struct DbApprover {
     store: ChatStore,
     run_id: Uuid,
@@ -246,6 +246,22 @@ impl DbApprover {
             .filter(|r| r.covers(tool_call_id, name, input))
     }
 
+    /// この承認要求への決定（未決・一時的な DB エラーは `None`）。対象が違う承認は使わない。
+    async fn recorded_decision(&self, request: &IssuedApproval) -> Option<ApprovalDecision> {
+        let decision = self
+            .store
+            .poll_approval(self.run_id, request.approval_id)
+            .await
+            .ok()??;
+        if decision.approves(request) {
+            return Some(ApprovalDecision::Approved);
+        }
+        if decision.approved {
+            tracing::error!(run_id = %self.run_id, approval_id = %request.approval_id, "承認の記録と実行する操作が一致しないため実行しない");
+        }
+        Some(ApprovalDecision::Rejected)
+    }
+
     /// 保留の上限で承認を待てないときの後始末（承認待ちの記録を消し、理由をストリームに出す）。
     ///
     /// 承認要求の SSE を出す前に記録された承認待ちのツール呼び出し（`WorkerSink`）を消す。run の状態は
@@ -339,26 +355,20 @@ impl Approver for DbApprover {
                     return ApprovalDecision::Approved;
                 }
             }
-            // この承認要求への決定が入っていれば適用する（対象が違う承認は使わない）。
-            if let Ok(Some(decision)) = self
-                .store
-                .poll_approval(self.run_id, request.approval_id)
-                .await
-            {
+            // この承認要求への決定が入っていれば適用する。
+            if let Some(decision) = self.recorded_decision(&request).await {
                 self.resume_running().await;
-                if decision.approves(&request) {
-                    return ApprovalDecision::Approved;
-                }
-                if decision.approved {
-                    tracing::error!(run_id = %self.run_id, approval_id = %request.approval_id, "承認の記録と実行する操作が一致しないため実行しない");
-                }
-                return ApprovalDecision::Rejected;
+                return decision;
             }
             // 未決 or 一時的な DB エラーは次ループで再試行（待機継続）。
             // タイムアウトは既定 deny（承認なしに破壊系を実行しない）。
             if start.elapsed() >= self.max_wait {
                 self.resume_running().await;
-                return ApprovalDecision::Rejected;
+                // 承認待ちの記録を消した後は新しい決定は入らない。消す直前に受理された決定があれば使う。
+                return self
+                    .recorded_decision(&request)
+                    .await
+                    .unwrap_or(ApprovalDecision::Rejected);
             }
             tokio::time::sleep(self.poll_interval).await;
         }

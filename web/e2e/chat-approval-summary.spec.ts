@@ -179,3 +179,89 @@ test("承認要求が片付いた後に届いた古い送信の失敗は、エ�
   await page.waitForTimeout(500);
   await expect(page.getByText("承認の送信に失敗しました")).toHaveCount(0);
 });
+
+test("承認の対象を表示できるまで承認ボタンは押せず、却下はできる", async ({ page }) => {
+  test.setTimeout(120_000);
+  await loginViaKeycloak(page);
+  const folderId = await createFolder(page, uniqueName("対象の表示"));
+
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.goto("/");
+  await page.route(`**/api/nodes/${folderId}/**`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await ask(
+    page,
+    `calltool:csv.write ${JSON.stringify({ name: uniqueName("対象の表"), csv: "k,v\na,1\n", parent_id: folderId })}`,
+  );
+  const card = page.getByTestId("approval-card");
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  await expect(card.getByText("ファイルの場所を確かめています…")).toBeVisible();
+  await expect(card.getByRole("button", { name: "承認して続行" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "却下" })).toBeEnabled();
+  release();
+  await expect(card.getByRole("button", { name: "承認して続行" })).toBeEnabled();
+
+  await card.getByRole("button", { name: "却下" }).click();
+  await expect(card).toHaveCount(0, { timeout: 30_000 });
+});
+
+test("承認要求が別の要求に替わったら、カードを作り直し、決定は表示中の要求の ID で送る", async ({ page }) => {
+  test.setTimeout(120_000);
+  await loginViaKeycloak(page);
+  const names = [uniqueName("移動先その1"), uniqueName("移動先その2")];
+  const folders = [await createFolder(page, names[0]), await createFolder(page, names[1])];
+  const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+
+  // 1 本目の接続で 1 つ目の要求を、つなぎ直した 2 本目で 2 つ目の要求を届ける。
+  let next: () => void = () => {};
+  const second = new Promise<void>((resolve) => (next = resolve));
+  let connects = 0;
+  await page.goto("/");
+  await page.route("**/api/threads/*/stream*", async (route) => {
+    const n = connects++;
+    if (n === 1) await second;
+    if (n > 1) return; // 以後のつなぎ直しには答えない（要求を待ったままにする）。
+    const event = {
+      type: "approval_requested",
+      approval_id: ids[n],
+      tool_call_id: "tc",
+      name: "drive.move",
+      input: { node_id: folders[n], new_name: `改名${n + 1}` },
+      reason: "",
+    };
+    await route.fulfill({
+      headers: { "content-type": "text/event-stream" },
+      body: `retry: 100\nid: ${n + 1}\ndata: ${JSON.stringify(event)}\n\n`,
+    });
+  });
+  const sent: { approval_id: string }[] = [];
+  await page.route("**/runs/*/approvals", async (route) => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({ status: 204 });
+  });
+  await ask(page, "long:1");
+
+  const card = page.getByTestId("approval-card");
+  const approve = card.getByRole("button", { name: "承認して続行" });
+  await expect(card).toContainText(names[0], { timeout: 30_000 });
+  await expect(approve).toBeEnabled();
+
+  // 2 つ目の対象の名前の取得を止めている間は、1 つ目の対象を出さず、承認もさせない。
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**/${folders[1]}/**`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  next();
+  await expect(card.getByText("移動の内容を確認しています…")).toBeVisible({ timeout: 30_000 });
+  await expect(card).not.toContainText(names[0]);
+  await expect(approve).toBeDisabled();
+  release();
+  await expect(card).toContainText(names[1]);
+  await approve.click();
+  await expect.poll(() => sent.map((b) => b.approval_id)).toEqual([ids[1]]);
+});

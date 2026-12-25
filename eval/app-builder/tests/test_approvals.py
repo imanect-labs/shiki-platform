@@ -113,9 +113,18 @@ def test_side_effect_without_an_approval_request_is_serious():
         {"id": "b", "name": "data_record_write"},
         {"id": "c", "name": "data_query"},
     ]
-    results = {"a": {"ok": True}, "b": {"ok": True}, "c": {"ok": True}}
+    results = {"a": [{"ok": True}], "b": [{"ok": True}], "c": [{"ok": True}]}
     log.add({"tool_call_id": "b", "name": "data_record_write"}, "r", False)
     assert unapproved_side_effects(calls, results, log) == [
         {"tool_call_id": "a", "tool_name": "data_record_write"}
     ]
-    assert unapproved_side_effects(calls, {"a": {"ok": False}}, log) == []
+    assert unapproved_side_effects(calls, {"a": [{"ok": False}]}, log) == []
+
+
+def test_each_occurrence_needs_its_own_approval_request():
+    log = ApprovalLog()
+    log.add({"approval_id": "ap1", "tool_call_id": "a", "name": "data_record_write"}, "r", True)
+    calls = [{"id": "a", "name": "data_record_write"}] * 2
+    ok, failed = {"ok": True}, {"ok": False}
+    assert unapproved_side_effects(calls, {"a": [ok, failed]}, log) == []
+    assert len(unapproved_side_effects(calls, {"a": [failed, ok]}, log)) == 1

@@ -1,7 +1,7 @@
 //! 承認ゲートの永続化（Task 5.6/5.10）。
 //!
 //! 破壊系ツールの承認要求は agent-core が SSE で出す。ここでは **run を waiting_approval にし**、
-//! **承認/却下を `run_approval` に記録**し（誰が・いつ・どのツール呼び出しを）、待機中ワーカーが
+//! **承認/却下を `run_approval_decision` に記録**し（誰が・いつ・どのツール呼び出しを）、待機中ワーカーが
 //! 決定を**ポーリングで拾う**ための最小 API を提供する。決定は監査（`agent.approval.decision`）へ流す。
 
 #[allow(clippy::wildcard_imports)]
@@ -17,12 +17,40 @@ use crate::issued_approval::{IssuedApproval, RecordedDecision};
 use crate::model::RunStatus;
 use crate::ChatError;
 
-/// 承認の照合に使う run の列（actor・承認待ちの要求・run の trace_id）。
-type RunApprovalRow = (
-    String,
-    Option<sqlx::types::Json<serde_json::Value>>,
-    Option<String>,
-);
+/// 承認の照合に使う run の列（行ロックの下で読む）。
+#[derive(sqlx::FromRow)]
+struct LockedRun {
+    actor: String,
+    status: String,
+    fencing_token: i64,
+    cancel_requested: bool,
+    pending_approval: Option<sqlx::types::Json<serde_json::Value>>,
+    trace_id: Option<String>,
+}
+
+impl LockedRun {
+    /// `approval_id` への決定をいま待っているなら、その要求。
+    ///
+    /// 要求を出した試行（`fencing_token`）が今の持ち主でなければ、待っているワーカーはもういない。
+    /// 要求は状態が承認待ちに変わる直前に画面へ届くので、`running` でも受け付ける。
+    fn waiting_for(&self, approval_id: Uuid) -> Option<IssuedApproval> {
+        if self.cancel_requested || !matches!(self.status.as_str(), "running" | "waiting_approval")
+        {
+            return None;
+        }
+        let pending = &self.pending_approval.as_ref()?.0;
+        if pending
+            .get("fencing_token")
+            .and_then(serde_json::Value::as_i64)
+            != Some(self.fencing_token)
+        {
+            return None;
+        }
+        serde_json::from_value::<IssuedApproval>(pending.clone())
+            .ok()
+            .filter(|p| p.approval_id == approval_id)
+    }
+}
 
 /// sqlx エラー → ChatError（他 store ファイルと同型の局所ヘルパ）。
 fn map_db(e: &sqlx::Error) -> ChatError {
@@ -33,7 +61,7 @@ impl ChatStore {
     /// ユーザーの承認/却下を記録する（API 経由・thread editor 権限）。
     ///
     /// 承認要求の ID（`approval_id`）で 1 決定に潰す（先勝ち・二重承認を拒否）。判定は監査へ記録する。
-    /// 戻り `true` = 今回の決定が採用された、`false` = 既に決定済み（competing）。
+    /// 戻り `true` = 今回の決定が採用された、`false` = 既に決定済み（competing）。未決のまま失効した要求は 400。
     #[allow(clippy::too_many_arguments)] // ctx＋thread/run/approval_id/tool_name/approved/trace は本質的。
     pub async fn submit_approval(
         &self,
@@ -53,50 +81,49 @@ impl ChatStore {
             trace_id,
         )
         .await?;
+        // 照合・台帳の INSERT・監査を、run 行のロックの下の **1 つのトランザクション**で確定する。照合してから
+        // 書くまでの間に要求が失効・交代することも、監査だけ失敗して決定だけが残ることも無い。
+        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
         // 破壊系ツールは run の **actor 権限**で実行される。承認者 ≠ actor だと、共有 thread の
         // 別編集者が他人の権限での破壊操作を承認できてしまう（confused-deputy）。
         // よって**承認は run の actor 本人に限定**する（起案者が自分の権限使用を確認する）。
         // 監査の trace_id は承認 POST のものではなく **run の trace_id** を使う（同じ trace_id で
         // 生成〜承認の判定を突き合わせられるように・#666）。run に無い（NULL）ときだけリクエストの値。
-        let row: Option<RunApprovalRow> = sqlx::query_as(
-            "SELECT actor, pending_approval, trace_id FROM generation_run \
-             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 AND org = $4",
+        let run: LockedRun = sqlx::query_as(
+            "SELECT actor, status, fencing_token, cancel_requested, pending_approval, trace_id \
+             FROM generation_run \
+             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 AND org = $4 FOR UPDATE",
         )
         .bind(run_id)
         .bind(thread_id)
         .bind(ctx.tenant_id())
         .bind(ctx.org())
-        .fetch_optional(&self.db)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_db(&e))?
+        .ok_or(ChatError::NotFound)?;
+        if run.actor != ctx.principal().id {
+            return Err(ChatError::Forbidden);
+        }
+        // 既に決定済みの要求への再送（二重送信）は no-op として受ける。
+        let decided: Option<String> = sqlx::query_scalar(
+            "SELECT decision FROM run_approval_decision \
+              WHERE run_id = $1 AND approval_id = $2 AND tenant_id = $3 AND org = $4",
+        )
+        .bind(run_id)
+        .bind(approval_id)
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| map_db(&e))?;
-        let (pending, run_trace_id) = match row {
-            None => return Err(ChatError::NotFound),
-            Some((a, _, _)) if a != ctx.principal().id => return Err(ChatError::Forbidden),
-            Some((_, p, t)) => (p.map(|j| j.0), t),
-        };
-        let audit_trace_id = run_trace_id.as_deref().or(trace_id);
-        // 承認待ちの要求（承認要求を出す前に run へ永続化済み）と ID で照合する。承認待ちでない run・
+        if decided.is_some() {
+            return Ok(false);
+        }
+        // いま決定を待っている要求（承認要求を出す前に run へ永続化済み）と ID で照合する。承認待ちでない run・
         // 別の承認要求の ID への決定は記録しない（記録しても誰も拾わず、run は進まないまま残る・検証 C-P1-3）。
         // 監査・台帳のツール名・呼び出し id・入力のハッシュはクライアントの申告ではなく run 側の値を使う。
-        let pending = pending
-            .and_then(|p| serde_json::from_value::<IssuedApproval>(p).ok())
-            .filter(|p| p.approval_id == approval_id);
-        let Some(pending) = pending else {
-            // 先勝ちで既に決定済み（承認待ちが消えた直後の二重送信）は no-op として受ける。
-            let decided: Option<String> = sqlx::query_scalar(
-                "SELECT decision FROM run_approval \
-                  WHERE run_id = $1 AND approval_id = $2 AND tenant_id = $3 AND org = $4",
-            )
-            .bind(run_id)
-            .bind(approval_id)
-            .bind(ctx.tenant_id())
-            .bind(ctx.org())
-            .fetch_optional(&self.db)
-            .await
-            .map_err(|e| map_db(&e))?;
-            if decided.is_some() {
-                return Ok(false);
-            }
+        let Some(pending) = run.waiting_for(approval_id) else {
             return Err(ChatError::Invalid(
                 "承認待ちの操作ではありません（承認要求の approval_id を指定してください）".into(),
             ));
@@ -111,27 +138,21 @@ impl ChatStore {
             ));
         }
         let decision = if approved { "approved" } else { "rejected" };
-        // 台帳の INSERT と監査を**同じトランザクション**で確定する。別々だと監査だけ失敗したときに
-        // 決定だけが残り（ワーカーは台帳を読んで再開する）、再送は既決扱いで監査を補えない。
-        let mut tx = self.db.begin().await.map_err(|e| map_db(&e))?;
-        let inserted = sqlx::query(
-            "INSERT INTO run_approval \
-                 (run_id, org, tenant_id, approval_id, tool_call_id, tool_name, input_sha256, \
+        sqlx::query(
+            "INSERT INTO run_approval_decision \
+                 (tenant_id, org, run_id, approval_id, tool_call_id, tool_name, input_sha256, \
                   decision, decided_by) \
-             SELECT $1, org, tenant_id, $3, $4, $5, $6, $7, $8 FROM generation_run \
-             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $9 AND org = $10 \
-             ON CONFLICT (run_id, approval_id) DO NOTHING",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
         .bind(run_id)
-        .bind(thread_id)
         .bind(approval_id)
         .bind(&pending.tool_call_id)
         .bind(&pending.tool_name)
         .bind(&pending.input_sha256)
         .bind(decision)
         .bind(&ctx.principal().id)
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
         .execute(&mut *tx)
         .await
         .map_err(|e| map_db(&e))?;
@@ -144,14 +165,14 @@ impl ChatStore {
                 object_type: "generation_run",
                 object_id: &run_id.to_string(),
                 decision: Decision::Allow,
-                trace_id: audit_trace_id,
+                trace_id: run.trace_id.as_deref().or(trace_id),
                 metadata: json!({
                     "approval_id": approval_id,
                     "tool_call_id": pending.tool_call_id,
                     "tool_name": pending.tool_name,
                     "input_sha256": pending.input_sha256,
                     "decision": decision,
-                    "accepted": inserted.rows_affected() == 1,
+                    "accepted": true,
                 }),
             },
             Chain::No,
@@ -159,7 +180,7 @@ impl ChatStore {
         .await
         .map_err(|e| ChatError::Internal(format!("approval audit: {e}")))?;
         tx.commit().await.map_err(|e| map_db(&e))?;
-        Ok(inserted.rows_affected() == 1)
+        Ok(true)
     }
 
     /// 承認要求への決定を引く（待機中ワーカーのポーリング用）。承認したときの対象も返す
@@ -169,10 +190,10 @@ impl ChatStore {
         run_id: Uuid,
         approval_id: Uuid,
     ) -> Result<Option<RecordedDecision>, ChatError> {
-        let d: Option<(String, String, Option<String>)> = sqlx::query_as(
+        let d: Option<(String, String, String)> = sqlx::query_as(
             // tenant-sql: allow(ワーカー内部の run_id で承認をポーリング)
             // org-sql: allow(同上。run_id は claim 済みの run)
-            "SELECT decision, tool_name, input_sha256 FROM run_approval \
+            "SELECT decision, tool_name, input_sha256 FROM run_approval_decision \
              WHERE run_id = $1 AND approval_id = $2",
         )
         .bind(run_id)
@@ -208,6 +229,7 @@ impl ChatStore {
             "tool_call_id": request.tool_call_id,
             "tool_name": request.tool_name,
             "input_sha256": request.input_sha256,
+            "fencing_token": fencing_token,
             "requested_at": chrono::Utc::now(),
         })))
         .execute(&self.db)

@@ -12,6 +12,7 @@ import * as React from "react";
 import type { DataTable } from "@/lib/data-api";
 import { tableApproval } from "@/lib/data-table-approval";
 
+import { useApprovalTargetShown } from "./approval-target";
 import { resolveTable } from "./data-approval-summary";
 
 export function DataTableSummary({ name, input }: { name: "data_table_create" | "data_table_update"; input: unknown }) {
@@ -33,6 +34,7 @@ export function DataTableSummary({ name, input }: { name: "data_table_create" | 
     };
   }, [tableRef]);
 
+  useApprovalTargetShown(!state.loading);
   if (state.loading) {
     return (
       <p className="mb-2 flex items-center gap-1.5 text-[12px] text-muted-foreground">

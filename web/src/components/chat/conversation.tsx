@@ -763,9 +763,10 @@ export function Conversation({
         updateStream((s) => {
           if (!s) return s;
           // 却下した操作は失敗ではなく「却下しました」と出す（3-A-8）。
-          const tools = res.approved
-            ? s.tools
-            : s.tools.map((t) => (t.id === res.tool_call_id ? { ...t, rejected: true } : t));
+          // 印は、その呼び出し ID のまだ実行中の最初の 1 件にだけ付ける（結果の対応付けと同じ）。
+          const i = res.approved ? -1 : s.tools.findIndex((t) => t.id === res.tool_call_id && t.running);
+          const tools = i < 0 ? s.tools : s.tools.slice();
+          if (i >= 0) tools[i] = { ...tools[i], rejected: true };
           return s.approval && s.approval.approval_id === res.approval_id
             ? { ...s, tools, approval: null, approvalPending: false }
             : { ...s, tools };
@@ -1047,10 +1048,11 @@ export function Conversation({
 
   // 承認/却下を送る（自律エージェントのブロックを解く・Task 5.6）。
   const decideApproval = React.useCallback(
-    (approved: boolean) => {
+    (request: ApprovalRequest, approved: boolean) => {
       const s = streamRef.current;
-      if (!s?.approval || !s.runId) return;
-      const { approval_id, name } = s.approval;
+      const { approval_id, name } = request;
+      // 押したカードの要求が、いま待っている要求のときだけ送る（別の要求へ替わっていたら送らない）。
+      if (!s?.runId || s.approval?.approval_id !== approval_id) return;
       const runId = s.runId;
       setError(null);
       updateStream((prev) => (prev ? { ...prev, approvalPending: true } : prev));
@@ -2083,7 +2085,7 @@ function StreamingRow({
   onOpenTasks,
 }: {
   stream: StreamState;
-  onApproval: (approved: boolean) => void;
+  onApproval: (request: ApprovalRequest, approved: boolean) => void;
   approvalRef: (el: HTMLDivElement | null) => void;
   threadId: string;
   /// 回答内にタスクの 1 行を出すか（上のバーが無い分割ビュー。押すとタスクのシートを開く）。
@@ -2150,6 +2152,8 @@ function StreamingRow({
           {stream.budget ? <BudgetBanner {...stream.budget} /> : null}
           {stream.approval ? (
             <ApprovalCard
+              // 要求ごとに作り直す（前の要求の対象の表示を持ち越さない）。
+              key={stream.approval.approval_id}
               request={stream.approval}
               pending={stream.approvalPending}
               onDecision={onApproval}

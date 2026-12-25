@@ -37,6 +37,8 @@ import { blockDisplayName } from "@/lib/workflow-block-name";
 import { fetchTryPreview, type TryPreview } from "@/lib/workflow-api";
 import { scopeLabel } from "@/lib/workflow-scopes";
 
+import { useApprovalTargetShown } from "./approval-target";
+
 type Schemas = components["schemas"];
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -210,6 +212,7 @@ export function TryWorkflowSummary({ input }: { input: unknown }) {
       : state.kind === "badVersion"
         ? "試運転する版が正しく指定されていないため、承認しても実行されません。"
         : null);
+  useApprovalTargetShown(blocked !== null || state.kind !== "loading");
   if (blocked) {
     return (
       <div className="mb-2 space-y-2 text-[13px]" data-testid="try-workflow-summary" data-state="blocked">

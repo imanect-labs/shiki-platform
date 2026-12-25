@@ -35,7 +35,7 @@ def test_a_emit_is_read_from_the_blocks():
     assert [c["name"] for c in t.tool_calls] == ["emit_workflow"]
     call = t.tool_calls[0]
     assert isinstance(call["input"]["ir"]["nodes"], list) and call["step"] == 0
-    assert t.results[call["id"]]["ok"] is True
+    assert t.results[call["id"]][0]["ok"] is True
     [ref] = t.workflow_refs
     assert ref["version"] == 1 and ref["name"].startswith("abeval-b-")
     assert t.final_text.startswith("回答: ") and t.steps_per_message == [1]
@@ -46,7 +46,7 @@ def test_b_denied_write_has_a_failed_result_and_no_reference():
     d = load("b-denied")
     t = mode_b.parse_transcript(d["page"])
     [call] = t.tool_calls
-    assert call["name"] == "data_record_write" and t.results[call["id"]]["ok"] is False
+    assert call["name"] == "data_record_write" and t.results[call["id"]][0]["ok"] is False
     assert t.workflow_refs == []
     assert [(a["tool_name"], a["approved"]) for a in d["approvals"]] == [
         ("data_record_write", False)

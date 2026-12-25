@@ -11,6 +11,8 @@ import * as React from "react";
 
 import { breadcrumb, type CrumbResponse } from "@/lib/storage";
 
+import { useApprovalTargetShown } from "./approval-target";
+
 type MoveInput = {
   node_id?: unknown;
   destination_folder_id?: unknown;
@@ -48,6 +50,7 @@ export function DriveMoveSummary({ input }: { input: unknown }) {
     };
   }, [nodeId, dest]);
 
+  useApprovalTargetShown(!state.loading);
   if (state.loading) {
     return (
       <p className="mb-2 flex items-center gap-1.5 text-[13px] text-muted-foreground">

@@ -1810,7 +1810,7 @@ async fn today_endpoints_over_http() {
     sqlx::query(
         "UPDATE generation_run SET status = 'waiting_approval', \
              pending_approval = jsonb_build_object('approval_id', $2::text, 'tool_call_id', 'tc-home', \
-                 'input_sha256', 'x', \
+                 'input_sha256', 'x', 'fencing_token', fencing_token, \
                  'tool_name', 'drive.move', 'requested_at', now()) \
          WHERE run_id = $1",
     )
