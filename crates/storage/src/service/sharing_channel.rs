@@ -33,6 +33,10 @@ impl StorageService {
         let obj = self
             .authorize_share_admin(ctx, node_id, AuditAction::NodeShare, trace_id)
             .await?;
+        // 共有先は資料と同じ組織のチャンネルに限る（同じテナントの別の組織のチャンネルへ流し込めない・D23）。
+        if self.channels_in_org(ctx, &[channel_id]).await?.is_empty() {
+            return Err(StorageError::NotFound);
+        }
         let channel = ctx.ns().channel(&channel_id.to_string());
         let member = self
             .authz
@@ -92,7 +96,34 @@ impl StorageService {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        Ok(ids)
+        // この組織のチャンネルだけを返す（別の組織のチャンネルの存在を出さない）。
+        self.channels_in_org(ctx, &ids).await
+    }
+
+    /// `ids` のうち、呼び出した人の組織（`AuthContext` の tenant・org）のチャンネルだけを返す（順序は保つ）。
+    async fn channels_in_org(
+        &self,
+        ctx: &AuthContext,
+        ids: &[Uuid],
+    ) -> Result<Vec<Uuid>, StorageError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = crate::db_tenant::begin_tenant_tx(&self.db, ctx.tenant()).await?;
+        let found: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM channel WHERE tenant_id = $1 AND org = $2 AND id = ANY($3)",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(ids
+            .iter()
+            .copied()
+            .filter(|id| found.contains(id))
+            .collect())
     }
 
     /// チャンネルに共有されている資料（チャンネルの参加者だけが一覧できる・閲覧者が読めるものだけ）。
@@ -108,6 +139,10 @@ impl StorageService {
         ctx: &AuthContext,
         channel_id: Uuid,
     ) -> Result<Vec<Node>, StorageError> {
+        // 呼び出した人の組織のチャンネルだけ（同じテナントの別の組織のチャンネルの資料を出さない・D23）。
+        if self.channels_in_org(ctx, &[channel_id]).await?.is_empty() {
+            return Err(StorageError::NotFound);
+        }
         let channel = ctx.ns().channel(&channel_id.to_string());
         let member = self
             .authz

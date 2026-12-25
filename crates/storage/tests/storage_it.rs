@@ -6343,6 +6343,51 @@ async fn sharing_with_a_channel_reaches_its_members_only() {
         )
         .await
         .expect("channel parent seed");
+    // チャンネルの行（共有先は資料と同じ組織のチャンネルに限る）。
+    sqlx::query(
+        "INSERT INTO channel (tenant_id, org, id, kind, name, created_by) VALUES ($1, $2, $3, 'private', '共有先', $4)",
+    )
+    .bind(owner.tenant_id())
+    .bind(&org)
+    .bind(channel)
+    .bind(&owner.principal().id)
+    .execute(&pool)
+    .await
+    .expect("channel row seed");
+    // 同じテナントの別の組織のチャンネルへは共有できない（両方の組織に属していても・D23）。
+    let other_org = format!("itorg{}", Uuid::new_v4().simple());
+    let other = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO channel (tenant_id, org, id, kind, name, created_by) VALUES ($1, $2, $3, 'private', '別の組織', $4)",
+    )
+    .bind(owner.tenant_id())
+    .bind(&other_org)
+    .bind(other)
+    .bind(&owner.principal().id)
+    .execute(&pool)
+    .await
+    .expect("other channel row seed");
+    authz
+        .write_tuple(
+            &owner.subject(),
+            Relation::Member,
+            &owner.ns().organization(&other_org),
+        )
+        .await
+        .expect("other org member seed");
+    let other_obj = owner.ns().channel(&other.to_string());
+    authz
+        .write_tuple(
+            &authz::Subject::object(&owner.ns().organization(&other_org)),
+            Relation::Parent,
+            &other_obj,
+        )
+        .await
+        .expect("other channel parent seed");
+    authz
+        .write_tuple(&owner.subject(), Relation::Admin, &other_obj)
+        .await
+        .expect("other channel admin seed");
     let file = upload(&service, &http, &owner, None, "議事録.txt", b"minutes")
         .await
         .expect("upload");
@@ -6366,6 +6411,17 @@ async fn sharing_with_a_channel_reaches_its_members_only() {
             .share_node_with_channel(&member, file.id, channel, None)
             .await,
         Err(StorageError::Forbidden)
+    ));
+    // 別の組織のチャンネル: 参加者で管理者でも、資料の組織と違えば共有できず、資料の一覧も出さない。
+    assert!(matches!(
+        service
+            .share_node_with_channel(&owner, file.id, other, None)
+            .await,
+        Err(StorageError::NotFound)
+    ));
+    assert!(matches!(
+        service.channel_shared_nodes(&owner, other).await,
+        Err(StorageError::NotFound)
     ));
     service
         .share_node_with_channel(&owner, file.id, channel, Some("trace-ch"))
