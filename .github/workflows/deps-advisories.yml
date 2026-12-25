@@ -75,7 +75,10 @@ jobs:
             manifest=${target#*:}
             echo "::group::${name}（${manifest}）"
             code=0
-            cargo deny --manifest-path "$manifest" --format json --all-features check advisories \
+            # ゲストだけは専用の設定（wasm の中で動くことを前提にした除外を、ほかの lock に効かせない）。ci.yml と揃える。
+            config=deny.toml
+            if [ "$name" = guest ]; then config=crates/script-runtime/guest/deny-advisories.toml; fi
+            cargo deny --manifest-path "$manifest" --config "$config" --format json --all-features check advisories \
               2> "deny-out/${name}.jsonl" || code=$?
             echo "$manifest" > "deny-out/${name}.manifest"
             echo "$code" > "deny-out/${name}.code"
