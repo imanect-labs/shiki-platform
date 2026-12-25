@@ -20,13 +20,16 @@ impl MessagingService {
     /// 組織の member を外された人の購読を閉じさせる（ログイン・セッション更新の同期と定期の照合が呼ぶ）。
     ///
     /// チャンネルの参加者は今も組織の member である人だけなので（design §4.14）、外された人は参加の行が残っていても
-    /// 読めない。その人が参加しているその組織のチャンネルへ `Leave` を送り、購読中の接続に権限を引き直させる
+    /// 読めない。その人が参加しているその組織のチャンネルと、参加せずに購読できる公開チャンネルへ `Leave` を送り、購読中の接続に権限を引き直させる
     /// （読み取り許可の TTL を待たずに閉じる・各レプリカへは Redis で届く）。失敗は記録だけして続ける。
     pub async fn notify_left_org(&self, tenant: &TenantId, org: &str, user: &str) {
         let channels: Vec<Uuid> = match begin_tenant_tx(&self.pool, tenant).await {
             Ok(mut tx) => {
+                // 参加しているチャンネルに加え、参加せずに開ける（購読できる）その組織の公開チャンネルにも送る。
                 let r = sqlx::query_scalar(
-                    "SELECT channel_id FROM channel_member WHERE tenant_id = $1 AND org = $2 AND user_id = $3",
+                    "SELECT c.id FROM channel c WHERE c.tenant_id = $1 AND c.org = $2 AND (c.kind = 'public' \
+                       OR EXISTS (SELECT 1 FROM channel_member m WHERE m.tenant_id = $1 AND m.org = $2 \
+                                    AND m.channel_id = c.id AND m.user_id = $3))",
                 )
                 .bind(tenant.as_str())
                 .bind(org)
@@ -237,6 +240,8 @@ impl MessagingService {
         let me = ctx.principal().id.clone();
         // ロックを取ってから管理権を確かめる（待つ間に管理権を外されていたら、他人を外さない）。
         store::lock_channel(&mut tx, ctx, id).await?;
+        // アーカイブ中は参加者も変えない（読み取り専用・退出・除名は解除してから）。
+        Self::lock_writable(&mut tx, ctx, id).await?;
         if user != me && !self.check(ctx, Relation::CanManage, id).await? {
             return Err(Self::denied(
                 "channel",
@@ -346,13 +351,34 @@ impl MessagingService {
         id: Uuid,
         user: &str,
         announcement: bool,
+        roles: (Option<bool>, Option<bool>),
+        trace: Option<&str>,
+    ) -> Result<(), Error> {
+        // テナントの撤去と直列化する（撤去がタプルを回収した後に役割のタプルを書かない・S19）。トランザクションの
+        // 外の巻き戻し（タプルの再付与）まで覆うよう、ロックの接続でセッションの共有ロックを持つ。
+        storage::db_tenant::protect_tenant_lifecycle_session(conn, ctx.tenant()).await?;
+        let r = self
+            .apply_member_role_guarded(conn, ctx, id, user, announcement, roles, trace)
+            .await;
+        storage::db_tenant::release_tenant_lifecycle_session(conn, ctx.tenant()).await;
+        r
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_member_role_guarded(
+        &self,
+        conn: &mut PgConnection,
+        ctx: &AuthContext,
+        id: Uuid,
+        user: &str,
+        announcement: bool,
         (admin, poster): (Option<bool>, Option<bool>),
         trace: Option<&str>,
     ) -> Result<(), Error> {
         let mut tx = sqlx::Connection::begin(&mut *conn).await?;
         set_tenant(&mut tx, ctx.tenant()).await?;
-        // テナントの撤去と直列化する（撤去がタプルを回収した後に役割のタプルを書かない・S19）。
-        protect_tenant_lifecycle(&mut tx, ctx.tenant()).await?;
+        // アーカイブ中は役割も変えない（読み取り専用・解除してから変える）。
+        Self::lock_writable(&mut tx, ctx, id).await?;
         // 入力の検証を書込より先に済ませる（途中で失敗して権限だけ変わる状態を作らない）。
         if poster.is_some() && !announcement {
             return Err(Error::Invalid(

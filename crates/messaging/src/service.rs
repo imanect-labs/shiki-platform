@@ -729,6 +729,8 @@ impl MessagingService {
         if topic.is_some_and(|t| t.chars().count() > 250) {
             return Err(Error::Invalid("トピックは 250 文字までです".into()));
         }
+        // アーカイブ中は名前・トピックも変えない（読み取り専用・アーカイブの解除は set_archived）。
+        Self::lock_writable(&mut tx, ctx, id).await?;
         store::update_channel(&mut tx, ctx, id, name.as_deref(), topic).await?;
         audit(
             &mut tx,
