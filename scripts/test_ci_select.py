@@ -426,6 +426,7 @@ class DepsTest(unittest.TestCase):
 
     def test_dependency_definitions_turn_on_advisories(self):
         for f in ["Cargo.lock", "Cargo.toml", "deny.toml", "crates/data/Cargo.toml",
+                  "crates/script-runtime/guest/deny-advisories.toml",
                   "crates/tabular/runner/Cargo.lock", "crates/script-runtime/guest/Cargo.lock",
                   "vendor/secure-exec/Cargo.toml", ".cargo/config.toml", ".cargo/config"]:
             with self.subTest(f=f):
@@ -436,7 +437,7 @@ class DepsTest(unittest.TestCase):
         # deps になる変更は必ず rust も立てる（依存を変えない PR では結果が変わらないので回らなくてよい）。
         members = ci.workspace_packages(REPO)
         for f in ["Cargo.toml", "deny.toml", "crates/data/Cargo.toml", "crates/script-runtime/guest/Cargo.lock",
-                  "crates/tabular/runner/Cargo.lock", "vendor/secure-exec/Cargo.toml", ".cargo/config.toml"]:
+                  "crates/script-runtime/guest/deny-advisories.toml", "crates/tabular/runner/Cargo.lock", "vendor/secure-exec/Cargo.toml", ".cargo/config.toml"]:
             with self.subTest(f=f):
                 self.assertTrue(ci.deps_changed([f]))
                 self.assertTrue(ci.select(members, [f])["rust"])
@@ -454,10 +455,16 @@ class DepsTest(unittest.TestCase):
         self.assertIn("deps: ${{ steps.select.outputs.deps }}", jobs["changes"])
         advisories = jobs["cargo-deny-advisories"]
         self.assertIn("if: needs.changes.outputs.deps == 'true'", advisories)
-        for manifest in ["", "--manifest-path crates/script-runtime/guest/Cargo.toml ",
+        for manifest in ["", "--manifest-path crates/script-runtime/guest/Cargo.toml "
+                         "--config crates/script-runtime/guest/deny-advisories.toml ",
                          "--manifest-path crates/tabular/runner/Cargo.toml "]:
             with self.subTest(manifest=manifest):
                 self.assertIn(f"cargo deny {manifest}--all-features check advisories", advisories)
+        # ゲスト専用の除外は、ゲストの検査だけに渡す（ほかの lock はルートの deny.toml）。定期実行も同じ設定を使う。
+        self.assertEqual(advisories.count("--config "), 1)
+        scheduled = (REPO / ".github/workflows/deps-advisories.yml").read_text(encoding="utf-8")
+        self.assertIn('if [ "$name" = guest ]; then config=%s; fi' % ci.GUEST_ADVISORIES_CONFIG, scheduled)
+        self.assertTrue((REPO / ci.GUEST_ADVISORIES_CONFIG).is_file())
         for job in ["cargo-deny", "tabular-runner"]:
             with self.subTest(job=job):
                 checks = re.findall(r"run: (cargo deny [^\n]*)", jobs[job])
