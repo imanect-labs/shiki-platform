@@ -2,7 +2,7 @@
 //!
 //! OneDrive そのものではない。同じ仕組みの上で、中身の無いファイルを見分けられることを確かめる。
 #![cfg(windows)]
-#![allow(unsafe_code, clippy::panic)]
+#![allow(unsafe_code, clippy::expect_used, clippy::panic)]
 
 mod common;
 
