@@ -54,7 +54,7 @@ function placeTag(el: HTMLElement, placement: Exclude<Placement, "none">, pin: P
 
 const TAG_BASE =
   "absolute flex h-[28px] max-w-[180px] items-center whitespace-nowrap rounded-full px-3 text-[12.5px] font-semibold tracking-tight " +
-  "leading-none shadow-[0_2px_8px_rgba(0,0,0,0.16)] ring-1 transition-[background-color,color,transform] duration-150 " +
+  "leading-normal shadow-[0_2px_8px_rgba(0,0,0,0.16)] ring-1 transition-[background-color,color,transform] duration-150 " +
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const TAG_IDLE = "bg-background text-foreground ring-black/5 hover:scale-[1.04] dark:ring-white/10";
 const TAG_ACTIVE = "scale-[1.06] bg-foreground text-background ring-foreground";

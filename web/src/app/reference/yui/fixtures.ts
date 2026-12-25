@@ -430,7 +430,7 @@ export const STRESS: YuiSample[] = [
   {
     id: "map-over-limit",
     title: "map 地図（上限を超える地点）",
-    text: block("120 か所のうち、読めない行が 2 つあります。", `map 点検の記録\n${mapRows(120)}\n- 位置不明 | 不明 | 不明\n- 度分秒のまま | 354052000 | 1394602000`),
+    text: block("120 か所と、読めない行が 2 つあります。", `map 点検の記録\n${mapRows(120)}\n- 位置不明 | 不明 | 不明\n- 度分秒のまま | 354052000 | 1394602000`),
   },
   {
     id: "map-at-limit",
