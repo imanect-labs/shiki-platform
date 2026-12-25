@@ -2180,7 +2180,7 @@ async fn guarded_post_runs_the_guard_on_the_posting_transaction() {
         Box::pin(async { Err(ChatError::Rejected("やめる".into())) })
     });
     let r = store
-        .post_message_guarded(&c, thread.id, "依頼", Some(true), &*refuse, None)
+        .post_message_guarded(&c, thread.id, "依頼", Some(true), true, &*refuse, None)
         .await;
     assert!(matches!(r, Err(ChatError::Rejected(_))), "{r:?}");
     assert!(
@@ -2213,7 +2213,7 @@ async fn guarded_post_runs_the_guard_on_the_posting_transaction() {
         })
     };
     store
-        .post_message_guarded(&c, thread.id, "依頼", Some(true), &*ok, None)
+        .post_message_guarded(&c, thread.id, "依頼", Some(true), true, &*ok, None)
         .await
         .unwrap();
     assert!(seen.load(std::sync::atomic::Ordering::SeqCst));

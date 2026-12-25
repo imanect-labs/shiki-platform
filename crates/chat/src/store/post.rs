@@ -148,7 +148,8 @@ impl ChatStore {
     /// `guard` が失敗したら投入しない（発話・run・生成ジョブを残さない）。呼び出し側は、投入と一緒に確定させたい
     /// 確認・更新（文脈の版の確認や、見張りの行の状態）を `guard` に書く（別の接続を持ったまま投入を待たない）。
     ///
-    /// 添付・選択・skill・モデル・ツールの指定は無い（既定）。
+    /// 添付・選択・skill・モデル・ツールの指定は無い（既定）。`autonomous` はエージェントのプロファイルで動かすか
+    /// （真なら、スレッドの承認モードと組織の制限をワーカーが実行時に当てる・通常の投稿と同じ）。
     #[allow(clippy::too_many_arguments)]
     pub async fn post_message_guarded(
         &self,
@@ -156,6 +157,7 @@ impl ChatStore {
         thread_id: Uuid,
         text: &str,
         agent_mode_override: Option<bool>,
+        autonomous: bool,
         guard: &PostGuard,
         trace_id: Option<&str>,
     ) -> Result<PostResult, ChatError> {
@@ -166,7 +168,7 @@ impl ChatStore {
             &[],
             None,
             agent_mode_override,
-            false,
+            autonomous,
             &[],
             None,
             &[],

@@ -13,7 +13,8 @@ use async_trait::async_trait;
 use authz::{AuthContext, AuthzClient, CheckTuple, Consistency, Relation};
 use futures::StreamExt as _;
 use llm_gateway::{
-    GenerateRequest, GenerationRecord, LlmGateway, Message, Role, StreamDelta, Usage, UsageSource,
+    GenerateRequest, GenerationRecord, LlmGateway, Message, Role, StopReason, StreamDelta, Usage,
+    UsageSource,
 };
 use messaging::{AgentAnswer, AgentRequest, AgentRuntime, Error, PendingApprovalRef, ReplyMode};
 use std::fmt::Write as _;
@@ -184,10 +185,17 @@ impl GatewayAgentRuntime {
         let mut text = String::new();
         let mut usage = Usage::default();
         let mut failed = false;
+        let mut stop: Option<StopReason> = None;
         while let Some(item) = stream.next().await {
             match item {
                 Ok(StreamDelta::TextDelta { text: t }) => text.push_str(&t),
-                Ok(StreamDelta::Done { usage: u, .. }) => usage = u,
+                Ok(StreamDelta::Done {
+                    usage: u,
+                    stop_reason,
+                }) => {
+                    usage = u;
+                    stop = Some(stop_reason);
+                }
                 Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(error = %e, "messaging agent: 生成が途中で失敗");
@@ -215,7 +223,7 @@ impl GatewayAgentRuntime {
             )
             .await;
         // 途中で止まった応答は使わない（部分の文面を回答にしない・印だけ届いてチャットへ移さない）。
-        if failed {
+        if failed || !completed(stop.as_ref()) {
             return Err(Error::Unavailable("AI の応答が途中で止まりました"));
         }
         Ok(text)
@@ -264,6 +272,20 @@ impl GatewayAgentRuntime {
             }
         }
     }
+}
+
+/// 移管するチャットの承認モード。組織が全自動を禁止していれば承認必須にする（黙って緩めない）。
+fn handoff_mode(default: chat::AutonomousMode, bypass_allowed: bool) -> chat::AutonomousMode {
+    if default == chat::AutonomousMode::Bypass && !bypass_allowed {
+        chat::AutonomousMode::default()
+    } else {
+        default
+    }
+}
+
+/// 生成が最後まで終わったか（終端のイベントがあり、出力の上限・拒否・ツール呼び出しで止まっていない）。
+fn completed(stop: Option<&StopReason>) -> bool {
+    matches!(stop, Some(StopReason::EndTurn | StopReason::Other))
 }
 
 /// 判定結果（文書ごとに読み手 `per` 件ずつ）がすべて真の文書だけを残す。判定の件数が文書と合わなければ
@@ -351,12 +373,20 @@ impl AgentRuntime for GatewayAgentRuntime {
             Error::Unavailable("チャットを作成できませんでした")
         };
         // 持ち主・実行者は照会者。承認モードは照会者の既定（§4.4 の 3 モード）に従い、権限は増えない。
+        // 既定が全自動でも組織が禁止していれば、承認必須で作る（作った後に設定で失敗して空のチャットを残さない・
+        // 安全側に倒す）。実行時の承認の判定（組織の制限を含む）はワーカーが run ごとに当てる。
+        let prefs = chat.get_preferences(ctx).await.map_err(map)?;
+        let mode = handoff_mode(
+            prefs.default_autonomous_mode,
+            chat.autonomous_bypass_allowed(ctx.tenant_id())
+                .await
+                .map_err(map)?,
+        );
         let thread = chat
             .create_thread(ctx, title, true, None, None)
             .await
             .map_err(map)?;
-        let prefs = chat.get_preferences(ctx).await.map_err(map)?;
-        chat.set_autonomous_mode(ctx, thread.id, prefs.default_autonomous_mode, None)
+        chat.set_autonomous_mode(ctx, thread.id, mode, None)
             .await
             .map_err(map)?;
         Ok(thread.id)
@@ -407,7 +437,7 @@ impl AgentRuntime for GatewayAgentRuntime {
             })
         };
         let posted = chat
-            .post_message_guarded(ctx, thread, &prompt, Some(true), &*cguard, None)
+            .post_message_guarded(ctx, thread, &prompt, Some(true), true, &*cguard, None)
             .await;
         if let Err(e) = posted {
             if let Some(refusal) = refused.lock().ok().and_then(|mut s| s.take()) {
@@ -490,6 +520,26 @@ mod tests {
             parse_answer("[[CHAT:]]", "@ 提案書の構成案を作って", true),
             (String::new(), Some("提案書の構成案を作って".into()))
         );
+    }
+
+    /// 組織が全自動を禁止していれば、移管するチャットは承認必須で作る。それ以外は本人の既定のまま。
+    #[test]
+    fn handoff_mode_respects_the_org_cap() {
+        use chat::AutonomousMode as M;
+        assert_eq!(handoff_mode(M::Bypass, false), M::default());
+        assert_eq!(handoff_mode(M::Bypass, true), M::Bypass);
+        assert_eq!(handoff_mode(M::Auto, false), M::Auto);
+    }
+
+    /// 終端のイベントがあり、自然に終わった生成だけを使う（出力の上限・拒否・終端なしは使わない）。
+    #[test]
+    fn uses_only_completed_generations() {
+        assert!(completed(Some(&StopReason::EndTurn)));
+        assert!(completed(Some(&StopReason::Other)));
+        assert!(!completed(Some(&StopReason::MaxTokens)));
+        assert!(!completed(Some(&StopReason::Refusal)));
+        assert!(!completed(Some(&StopReason::ToolUse)));
+        assert!(!completed(None));
     }
 
     /// 判定がすべて真の文書だけを残し、判定の件数が足りなければ何も残さない（公開返信の資料・fail-closed）。
