@@ -6535,6 +6535,24 @@ async fn concurrent_channel_share_changes_are_serialized() {
         .await
         .expect("upload");
     let db_url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    // チャンネルの行（共有先は資料と同じ組織のチャンネルに限る・D23）。
+    {
+        let seed = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&db_url)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO channel (tenant_id, org, id, kind, name, created_by) VALUES ($1, $2, $3, 'private', '並行', $4)",
+        )
+        .bind(owner.tenant_id())
+        .bind(&org)
+        .bind(channel)
+        .bind(&owner.principal().id)
+        .execute(&seed)
+        .await
+        .expect("channel row seed");
+    }
     let small = PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(Duration::from_secs(5))
