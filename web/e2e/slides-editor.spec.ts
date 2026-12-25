@@ -659,6 +659,90 @@ test("レイアウトを選んですぐ複製しても、組み直した後の�
   await expect(thumb(1).locator(".card h3")).toHaveText(["探す手間", "集計の遅れ"]);
 });
 
+test("レイアウトの保存が届く前に別のスライドへ行って戻っても、組み直した本文で開き、続く編集で失われない", async ({ page }) => {
+  const { port, sandbox, canvas, thumb, pick } = await openRelayoutDeck(page);
+  const strip = page.getByTestId("slide-filmstrip").getByRole("option");
+  await page.getByTestId("slide-add").click();
+  await expect(strip).toHaveCount(2);
+  await expect(canvas.locator("h2")).not.toHaveText("三つの課題");
+  await strip.first().click();
+  await expect(canvas.locator("h2")).toHaveText("三つの課題");
+
+  // 表紙の保存を砂箱の出口で止めたまま往復する（親は組み直す前の本文で開き直す）。
+  await port.hold(sandbox, "slide:changed");
+  await pick("title");
+  await expect(canvas.locator("section.layout-title")).toHaveCount(1);
+  await strip.nth(1).click();
+  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(0);
+  await expect(canvas.locator("section.layout-title")).toHaveCount(0);
+  await strip.first().click();
+  await expect(canvas.locator("h1, h2")).toHaveText("三つの課題");
+  await port.release(sandbox);
+  await expect(thumb().locator("section.layout-title")).toHaveCount(1);
+
+  // 続けて編集しても、表紙のまま保存される。
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-text").click();
+  await expect(thumb().locator("section p")).not.toHaveCount(0);
+  await expect(thumb().locator("section.layout-title h1")).toHaveText("三つの課題");
+});
+
+/// 砂箱の中のエディタ（e2e 用の限定フック）。
+type SandboxEditor = {
+  getHtml: (...args: unknown[]) => string;
+  getWrapper: () => { find: (q: string) => { addStyle: (s: Record<string, string>) => void }[] };
+  UndoManager: { getStack: () => { length: number; maximumStackLength: number } };
+};
+
+test("取り消し履歴が上限に達しても、選んだレイアウトの印は残る", async ({ page }) => {
+  const { sandbox, pick, expectMarked } = await openRelayoutDeck(page);
+  await pick("blank");
+  await expect(page.getByTestId("slide-undo")).toBeEnabled();
+  await expectMarked("blank");
+
+  // 組み直しの項目が履歴から押し出されるまで、見出しの書式を変える。
+  const [length, max] = await sandbox.evaluate(async () => {
+    const editor = (window as unknown as { __shikiEditor: SandboxEditor }).__shikiEditor;
+    const stack = editor.UndoManager.getStack();
+    const heading = editor.getWrapper().find("h2")[0];
+    for (let i = 0; i < stack.maximumStackLength + 20; i += 1) heading.addStyle({ color: i % 2 ? "#112233" : "#332211" });
+    return [stack.length, stack.maximumStackLength];
+  });
+  expect(length).toBe(max);
+  await expect(
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("h2"),
+  ).toHaveCSS("color", "rgb(17, 34, 51)");
+  await expectMarked("blank");
+});
+
+test("レイアウトを選んだ後でも、要素を選ぶだけでは本文を書き出さない", async ({ page }) => {
+  const { port, sandbox, canvas, pick } = await openRelayoutDeck(page);
+  await port.hold(sandbox, "slide:changed");
+  await pick("blank");
+  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(0);
+  await port.release(sandbox);
+
+  await sandbox.evaluate(() => {
+    const w = window as unknown as { __shikiEditor: SandboxEditor; __htmlReads: number };
+    const getHtml = w.__shikiEditor.getHtml.bind(w.__shikiEditor);
+    w.__htmlReads = 0;
+    w.__shikiEditor.getHtml = (...args) => {
+      w.__htmlReads += 1;
+      return getHtml(...args);
+    };
+  });
+  // 選んだ要素の種類がツールバーに出る（状態は知らせている）。
+  const kind = page.getByTestId("slide-text-kind");
+  await canvas.locator("h2").click();
+  await expect(kind).toContainText("見出し");
+  const heading = await kind.innerText();
+  await canvas.locator("li").first().click();
+  await expect(kind).not.toHaveText(heading);
+  await canvas.locator("h2").click();
+  await expect(kind).toHaveText(heading);
+  expect(await sandbox.evaluate(() => (window as unknown as { __htmlReads: number }).__htmlReads)).toBe(0);
+});
+
 /// 160×120 の赤い PNG（画像の挿入に使う）。
 const RED_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAAAzklEQVR42u3RAQ0AAAjDsMtBBP6DLHw8TaZgze2ouFgAWIAFWIAFWIAFGLAAC7AAC7AACzBgARZgARZgARZgAQYswAIswAIswAIMWIAFWIAFWIAFGLAAC7AAC7AAC7AAAxZgARZgARZgAQYswAIswAIswAIM2AXAAizAAizAAizAgAVYgAVYgAVYgAELsAALsAALsAALMGABFmABFmABFmDAAizAAizAAizAgAVYgAVYgAVYgAUYsAALsAALsAALMGABFmABFmABFmDALjT35qnpGh2Y76UAAAAASUVORK5CYII=",

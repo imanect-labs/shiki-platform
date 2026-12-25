@@ -83,7 +83,8 @@ export interface EditorState {
 
 /// 親 → 砂箱。
 export type HostMessage =
-  | { type: "slide:load"; id: string; html: string; editable: boolean; bg: string | null }
+  /// `seen` は、親がこの本文を読んだ時点で受け取り終えていた slide:changed の番号。
+  | { type: "slide:load"; seen: number; id: string; html: string; editable: boolean; bg: string | null }
   | { type: "slide:bg"; id: string; bg: string | null }
   | { type: "deck:theme"; themeId: string }
   | { type: "deck:chrome"; page: number; footer: string | null; pageNumbers: boolean }
@@ -141,7 +142,8 @@ export type HostMessage =
 /// 砂箱 → 親。
 export type SandboxMessage =
   | { type: "ready" }
-  | { type: "slide:changed"; id: string; html: string }
+  /// `seq` は送るたびに増える番号（親が slide:load の `seen` で返す）。
+  | { type: "slide:changed"; id: string; html: string; seq: number }
   /// flush を終えた（変更が無く slide:changed を送らなかったときも返す。親の待機を解く）。
   | { type: "flushed" }
   | { type: "selection"; id: string; html: string }

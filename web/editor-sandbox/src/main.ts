@@ -329,7 +329,24 @@ function boot() {
   const chosenBySlide = new Map<string, ChosenLayout>();
   /// 処理を終えた最後の組み直しの番号。
   let relayoutReq = 0;
-  const historyItems = () => (editor.UndoManager.getStack() as unknown as { models: object[] }).models;
+  type HistoryStack = {
+    models: object[];
+    on: (event: "remove", fn: (item: object, stack: HistoryStack, opts: { index?: number }) => void) => void;
+  };
+  const historyStack = () => editor.UndoManager.getStack() as unknown as HistoryStack;
+  const historyItems = () => historyStack().models;
+  // 履歴が上限に達すると、先頭の項目から捨てられる。そこにあった選択は、残った履歴の始まりへ引き継ぐ。
+  // （取り消した先を捨てるときは末尾から外れる。最後の 1 件を外すときも index は 0 なので、残りの有無で見分ける。）
+  historyStack().on("remove", (item, stack, opts) => {
+    const chosen = chosenAt.get(item);
+    if (chosen && opts.index === 0 && stack.models.length > 0) chosenAtStart = chosen;
+  });
+  /// いまの本文のレイアウトの推定（undefined は求め直しが要る）。本文の書き出しは重いので、状態を知らせる
+  /// たびには求めない。部品の増減・取り消しの後と、保存で本文を書き出したときに更新する。
+  let detectedNow: string | null | undefined;
+  editor.on("component:add component:remove undo redo", () => {
+    detectedNow = undefined;
+  });
   const findChosen = (): ChosenLayout | null => {
     const items = historyItems();
     for (let i = editor.UndoManager.getPointer(); i >= 0; i -= 1) {
@@ -341,7 +358,9 @@ function boot() {
   /// いま効いている選択。その後の編集で推定が変わっていたら null。
   const currentChosen = (): ChosenLayout | null => {
     const chosen = findChosen();
-    return chosen && layoutOf(currentHtml()) === chosen.detected ? chosen : null;
+    if (!chosen) return null;
+    if (detectedNow === undefined) detectedNow = layoutOf(currentHtml());
+    return detectedNow === chosen.detected ? chosen : null;
   };
   // ⌘Z・⇧⌘Z は親に決めさせる（スライドの追加・削除・並べ替えなどデッキの操作は親の履歴にあり、
   // どちらを先に戻すかは親が 2 つの履歴を並べて決める）。GrapesJS の既定の割り当ては外す。
@@ -547,6 +566,29 @@ function boot() {
     pushState();
   };
 
+  /// 送った slide:changed の番号と、スライドごとの最後の保存（親が受け取ったと分かるまで持つ）。
+  let changeSeq = 0;
+  const unseenSaves = new Map<string, { seq: number; html: string }>();
+  const sendChanged = (id: string, html: string) => {
+    changeSeq += 1;
+    unseenSaves.set(id, { seq: changeSeq, html });
+    send({ type: "slide:changed", id, html, seq: changeSeq });
+    const detected = layoutOf(html);
+    if (detected !== detectedNow) {
+      detectedNow = detected;
+      pushState();
+    }
+  };
+  /// 親から届いた本文と、行き違いになった自分の保存のうち、新しい方。親は届いた保存で本文を置き換えるが、
+  /// 砂箱へは送り返さないので、古い本文で開くと次の編集が保存を巻き戻す。
+  const latestHtml = (id: string, html: string, seen: unknown): string => {
+    const save = unseenSaves.get(id);
+    if (!save) return html;
+    if (Number.isSafeInteger(seen) && save.seq > (seen as number)) return save.html;
+    unseenSaves.delete(id);
+    return html;
+  };
+
   const scheduleChange = () => {
     if (applyingRemote || !currentId || composing) return;
     if (pending !== null) window.clearTimeout(pending);
@@ -556,7 +598,7 @@ function boot() {
       if (!currentId || composing) return;
       const html = currentHtml();
       applyFit(html);
-      send({ type: "slide:changed", id: currentId, html });
+      sendChanged(currentId, html);
     }, CHANGE_DEBOUNCE_MS);
   };
 
@@ -911,7 +953,7 @@ function boot() {
     }
     if (dirty || !keepSelection) await new Promise((r) => window.setTimeout(r, 30));
     dirty = takePending() || dirty;
-    if (currentId && dirty) send({ type: "slide:changed", id: currentId, html: currentHtml() });
+    if (currentId && dirty) sendChanged(currentId, currentHtml());
   };
 
   // ── 親ツールバーからのコマンド ─────────────────────────────────────────
@@ -973,7 +1015,8 @@ function boot() {
       comps.add(html);
     }
     protectStructure();
-    const chosen = { layout: layoutId, detected: layoutOf(currentHtml()) };
+    detectedNow = layoutOf(currentHtml());
+    const chosen = { layout: layoutId, detected: detectedNow };
     const item = historyItems()[editor.UndoManager.getPointer()];
     if (item) chosenAt.set(item, chosen);
     else chosenAtStart = chosen;
@@ -1177,7 +1220,8 @@ function boot() {
           editable = msg.editable;
           bgOverride = safeBackground(msg.bg ? { color: msg.bg } : null);
           applyCanvasCss();
-          editor.setComponents(sanitizeForCanvas(msg.html));
+          editor.setComponents(sanitizeForCanvas(latestHtml(msg.id, msg.html, msg.seen)));
+          detectedNow = undefined;
           protectStructure();
           images.apply();
           // スライド切替・リモート反映で元に戻す履歴を跨がせない（別スライドの操作を戻さない）。

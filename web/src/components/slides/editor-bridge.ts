@@ -112,7 +112,9 @@ export type TextKind = "h1" | "h2" | "h3" | "p";
 
 /// 親 → 砂箱。
 export type HostMessage =
-  | { type: "slide:load"; id: string; html: string; editable: boolean; bg: string | null }
+  /// `seen` は、この本文を読んだ時点で受け取り終えていた slide:changed の番号（砂箱が、行き違いになった
+  /// 自分の保存より古い本文かを見分ける）。
+  | { type: "slide:load"; seen: number; id: string; html: string; editable: boolean; bg: string | null }
   | { type: "slide:bg"; id: string; bg: string | null }
   | { type: "deck:theme"; themeId: string }
   | { type: "deck:chrome"; page: number; footer: string | null; pageNumbers: boolean }
@@ -165,7 +167,8 @@ export type HostMessage =
 /// 砂箱 → 親（検証済み）。
 export type SandboxMessage =
   | { type: "ready" }
-  | { type: "slide:changed"; id: string; html: string }
+  /// `seq` は砂箱が送るたびに増やす番号（番号を付けない版の砂箱では 0）。
+  | { type: "slide:changed"; id: string; html: string; seq: number }
   | { type: "flushed" }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
@@ -373,7 +376,8 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
         typeof html === "string" &&
         html.length <= MAX_HTML_BYTES
       ) {
-        return { type: "slide:changed", id, html };
+        const seq = Number.isSafeInteger(record.seq) ? (record.seq as number) : 0;
+        return { type: "slide:changed", id, html, seq };
       }
       return null;
     }

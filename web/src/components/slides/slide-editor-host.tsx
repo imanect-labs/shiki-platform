@@ -169,6 +169,8 @@ export function SlideEditorHost({
   const send = React.useCallback((msg: HostMessage) => bridgeRef.current?.send(msg), []);
   /// 送った組み直しの番号（砂箱が処理を終えたかを state で見分ける）。
   const relayoutReqRef = React.useRef(0);
+  /// 受け取り終えた slide:changed の番号（砂箱ごとに 0 から）。
+  const seenChangeRef = React.useRef(0);
   const flushWaitersRef = React.useRef<(() => void)[]>([]);
   // 表示中のスライドの画像の参照（画像の読み込みに使う。挿入したばかりの画像も足しておく）。
   // 参照だけの文字列にして持つ（中身が同じなら描き直さない・打鍵ごとの保存で再描画しない）。
@@ -194,7 +196,7 @@ export function SlideEditorHost({
     lastHtmlRef.current.set(id, html);
     lastBgRef.current.set(id, bg);
     trackImages(html);
-    bridge.send({ type: "slide:load", id, html, editable: true, bg });
+    bridge.send({ type: "slide:load", seen: seenChangeRef.current, id, html, editable: true, bg });
   }, [doc, trackImages]);
 
   // ブリッジの確立（iframe ロード後に port を移譲）。
@@ -207,6 +209,7 @@ export function SlideEditorHost({
     let bridge: EditorBridge | null = null;
     let readyTimer: number | null = null;
     const onLoad = () => {
+      seenChangeRef.current = 0;
       bridge = new EditorBridge(iframe, (msg) => {
         switch (msg.type) {
           case "ready":
@@ -240,6 +243,7 @@ export function SlideEditorHost({
             break;
           }
           case "slide:changed": {
+            seenChangeRef.current = msg.seq;
             // スライド切替時は「前のスライドの確定分」が選択変更後に届く（正当）。
             // 実在しない id への書き込みは updateSlideHtml が no-op（fail-closed）。
             if (readSlideHtml(doc, msg.id) === null) return;
