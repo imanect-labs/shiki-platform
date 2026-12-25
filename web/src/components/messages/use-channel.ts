@@ -27,6 +27,8 @@ const PAGE = 50;
 const HOLD_MAX = 2000;
 /// 預かっていた発言を引き直すときの同時取得数（1 ページは高々 `PAGE` 件）。
 const REFETCH_CONCURRENCY = 6;
+/// ページを取り込む前に、引き直しの間に届いた配信の発言を引き直す回数の上限。
+const SETTLE_ROUNDS = 3;
 /// 引き直しに失敗した発言を取り直すまでの間隔（ミリ秒）。使い切ったら最後の間隔で取り直し続ける。
 const RETRY_DELAYS = [2_000, 5_000, 15_000, 30_000];
 
@@ -63,9 +65,10 @@ function compareKey(a: Cursor, b: Cursor): number {
 }
 
 /// 同じ版（`updated_at` が同じ）の上書きで、今の版が伏せている添付（`available: false`）を伏せたまま
-/// にする。権限の剥奪は `updated_at` を動かさないので、後から届いた版（配信・操作の応答・スレッドの
-/// 取得・引き直し）が剥奪前の見え方を持っていても、伏せた添付は戻さない（安全側に倒す）。添付の
-/// 共有し直しは、読み直したとき・発言が更新されて新しい版が届いたときに反映される。
+/// にする。権限の剥奪は `updated_at` を動かさないので、後から届いた閲覧者の今の権限で作ったとは限らない
+/// 版（配信・操作の応答）が剥奪前の見え方を持っていても、伏せた添付は戻さない（安全側に倒す）。添付の
+/// 共有し直しは、閲覧者の今の権限で取り直した版（`authoritative`）・発言が更新されて新しい版が届いた
+/// ときに反映される。
 function keepMasked(cur: MessageView, m: MessageView): MessageView {
   const masked = cur.files.filter((f) => !f.available);
   if (masked.length === 0) return m;
@@ -77,17 +80,25 @@ function keepMasked(cur: MessageView, m: MessageView): MessageView {
   return { ...m, files, blocks };
 }
 
+/// 上書きする版の出どころ。`authoritative` は閲覧者の今の権限で取り直した版（一覧 API のページ・
+/// 単体取得・スレッドの取得）で、同じ版でも添付の見え方（伏せる・戻す）をこの版で置き換える。
+/// それ以外（配信・操作の応答）は `keepMasked` で伏せた添付を伏せたままにする。
+type UpsertOpts = { authoritative?: boolean };
+
+/// 閲覧者の今の権限で取り直した版の上書き。
+const AUTH: UpsertOpts = { authoritative: true };
+
 /// id で上書き（無ければ足して `(created_at, id)` の順に並べ直す）。`updated_at` が同じなら後から
-/// 渡した版を残す（ただし今の版が伏せている添付は `keepMasked` で伏せたままにする）ので、ページの
-/// 取り込みでは一覧 API・単体取得の版（閲覧者の今の権限で作った版）を後に渡す。
-function upsert(list: MessageView[], m: MessageView): MessageView[] {
+/// 渡した版を残す（ただし `authoritative` でない版では、今の版が伏せている添付を `keepMasked` で
+/// 伏せたままにする）ので、ページの取り込みでは一覧 API・単体取得の版を後に渡す。
+function upsert(list: MessageView[], m: MessageView, opts: UpsertOpts = {}): MessageView[] {
   const i = list.findIndex((x) => x.id === m.id);
   if (i >= 0) {
     // 古い版で新しい版を上書きしない（配信と操作の応答が前後しても戻らない）。
     const c = compareTime(list[i].updated_at, m.updated_at);
     if (c > 0) return list;
     const next = list.slice();
-    next[i] = c === 0 ? keepMasked(list[i], m) : m;
+    next[i] = c === 0 && !opts.authoritative ? keepMasked(list[i], m) : m;
     return next;
   }
   const next = [...list, m];
@@ -184,23 +195,24 @@ async function refetch(ids: string[]): Promise<Refetched> {
   return { fresh, failed };
 }
 
-/// 引き直した版を重ねる（読めなくなったものは外す）。
+/// 引き直した版（単体取得＝閲覧者の今の権限で作った版）を重ねる（読めなくなったものは外す）。
 function applyFresh(list: MessageView[], fresh: Fresh): MessageView[] {
   let acc = list;
   fresh.forEach((m, id) => {
-    acc = m ? upsert(acc, m) : acc.some((x) => x.id === id) ? acc.filter((x) => x.id !== id) : acc;
+    acc = m ? upsert(acc, m, AUTH) : acc.some((x) => x.id === id) ? acc.filter((x) => x.id !== id) : acc;
   });
   return acc;
 }
 
 /// 一覧 API のページを取り込み、引き直した版を重ねる（`upsert` が `updated_at` の新しい版を残すので、
-/// 取得中に配信で反映した新しい版がページの古い版に戻らない。同じ版ならページ・引き直しの版を残す）。
+/// 取得中に配信で反映した新しい版がページの古い版に戻らない。同じ版ならページ・引き直しの版を、添付の
+/// 見え方も含めて残す）。
 /// `skip`（変わったと分かっているのに引き直せなかった発言）はページの版を使わず、表示からも外す
 /// （取り直しが成功したら `upsert` で戻る）。
 function mergePage(list: MessageView[], page: MessageView[], fresh: Fresh, skip: ReadonlySet<string>): MessageView[] {
   const base = skip.size > 0 ? list.filter((m) => !skip.has(m.id)) : list;
   return applyFresh(
-    page.reduce((acc, m) => (skip.has(m.id) ? acc : upsert(acc, m)), base),
+    page.reduce((acc, m) => (skip.has(m.id) ? acc : upsert(acc, m, AUTH)), base),
     fresh,
   );
 }
@@ -302,8 +314,8 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         timers.delete(parentId);
         getMessage(parentId)
           .then((p) => {
-            setMessages((list) => (list.some((x) => x.id === p.id) ? upsert(list, p) : list));
-            if (threadRef.current === p.id) setThread((t) => (t.length > 0 ? upsert(t, p) : t));
+            setMessages((list) => (list.some((x) => x.id === p.id) ? upsert(list, p, AUTH) : list));
+            if (threadRef.current === p.id) setThread((t) => (t.length > 0 ? upsert(t, p, AUTH) : t));
           })
           .catch(() => undefined);
       }, 300),
@@ -385,32 +397,63 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         let acc = list;
         own.forEach((m, id) => {
           if (m === null) acc = acc.filter((x) => x.id !== id);
-          else if (inWindow(acc, h, m)) acc = upsert(acc, m);
+          else if (inWindow(acc, h, m)) acc = upsert(acc, m, AUTH);
           else hold(hs, id);
         });
         return acc;
       });
       const open = threadRef.current;
       const parent = open ? own.get(open) : undefined;
-      if (parent) setThread((t) => (t.length > 0 ? upsert(t, parent) : t));
+      if (parent) setThread((t) => (t.length > 0 ? upsert(t, parent, AUTH) : t));
     });
   };
 
   /// 取り込む前のページについて、預かっていた発言（と取り直し待ちの発言）を引き直す（`since` は取得を
-  /// 始めたときの `dropped`）。引き直しの間に届いた配信は、取り込んだ後に `followUp` で拾う（返す
-  /// `since` は引き直しを始めたときの `dropped`）。引き直せなかった発言は `skip` に入れ、ページの版
-  /// （削除前の本文など）で表示せず取り直しに回す。
+  /// 始めたときの `dropped`）。引き直しの間（まだ範囲外の間）に別の発言への配信が届いて預かられたら、
+  /// ページの版（削除前の本文など）で表示しないよう、取り込む前にその発言も引き直す（`SETTLE_ROUNDS`
+  /// 回まで。使い切っても預かりが増えたら、その発言は取り直しに回す）。引き直せなかった発言は `skip`
+  /// に入れ、ページの版で表示せず取り直しに回す（取り直しが成功したら表示へ足す）。返す `since` は最後に
+  /// 預かりを確かめたときの `dropped`（取り込んだ後に `followUp` で拾う）。
   const settle = React.useCallback(
     async (page: MessageView[], since: number) => {
-      const ids = takeHeld(held.current, page, since);
-      for (const m of page) {
-        if (pending.current.has(m.id) && !ids.includes(m.id)) ids.push(m.id);
+      const fresh: Fresh = new Map();
+      const skip = new Set<string>();
+      // 預かり（と取り直し待ち）から、このページの引き直す発言を取り出す。この取り込みで引き直せず
+      // 取り直しに回した発言（`skip`）は、取り直しの間隔を守ってそちらに任せる。
+      const take = (from: number) => {
+        const ids = takeHeld(held.current, page, from).filter((id) => !skip.has(id));
+        for (const m of page) {
+          if (pending.current.has(m.id) && !skip.has(m.id) && !ids.includes(m.id)) ids.push(m.id);
+        }
+        ids.forEach((id) => pending.current.delete(id));
+        return ids;
+      };
+      let from = since;
+      for (let round = 0; ; round++) {
+        const ids = take(from);
+        from = held.current.dropped;
+        if (ids.length === 0) break;
+        if (round >= SETTLE_ROUNDS) {
+          // 引き直す間にも配信が届き続けた。ページの版では表示せず、取り直しに回す。
+          for (const id of ids) {
+            fresh.delete(id);
+            skip.add(id);
+          }
+          markPending(ids);
+          break;
+        }
+        const r = await refetch(ids);
+        r.fresh.forEach((m, id) => {
+          fresh.set(id, m);
+          skip.delete(id);
+        });
+        for (const id of r.failed) {
+          fresh.delete(id);
+          skip.add(id);
+        }
+        markPending(r.failed);
       }
-      ids.forEach((id) => pending.current.delete(id));
-      const next = held.current.dropped;
-      const { fresh, failed } = ids.length > 0 ? await refetch(ids) : { fresh: new Map(), failed: [] };
-      markPending(failed);
-      return { fresh: fresh as Fresh, skip: new Set(failed) as ReadonlySet<string>, since: next };
+      return { fresh, skip: skip as ReadonlySet<string>, since: from };
     },
     [markPending],
   );
@@ -480,7 +523,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     if (parentId && threadRef.current === parentId) {
       try {
         const t = await getThread(channelId, parentId);
-        if (threadRef.current === parentId) setThread((cur) => t.reduce(upsert, cur));
+        if (threadRef.current === parentId) setThread((cur) => t.reduce((acc, m) => upsert(acc, m, AUTH), cur));
       } catch {
         // スレッドは開き直せば読み直す。
       }
@@ -613,7 +656,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       getThread(channelId, parentId)
         .then((t) => {
           // 取得中に配信で届いた返信・編集を失わないよう、上書きではなく取り込む（新しい版を残す）。
-          if (threadRef.current === parentId) setThread((cur) => t.reduce(upsert, cur));
+          if (threadRef.current === parentId) setThread((cur) => t.reduce((acc, m) => upsert(acc, m, AUTH), cur));
         })
         .catch((e: unknown) => {
           if (threadRef.current === parentId) setThreadError(e instanceof Error ? e.message : String(e));
