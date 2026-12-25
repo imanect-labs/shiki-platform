@@ -30,6 +30,7 @@ import {
 } from "../../src/lib/slides/design";
 import { colsChartFit, hbarFit, slideFit, statFit, tableCenter, tableNarrow } from "../../src/lib/slides/fit";
 import { IMAGE_SLOT_CLASS, INSERT_BLOCKS, layoutOf } from "../../src/lib/slides/layouts";
+import { MAX_SLIDE_HTML_CHARS } from "../../src/lib/slides/limits";
 import {
   type ChartData,
   type ChartRow,
@@ -571,7 +572,9 @@ function boot() {
   const unseenSaves = new Map<string, { seq: number; html: string }>();
   const sendChanged = (id: string, html: string) => {
     changeSeq += 1;
-    unseenSaves.set(id, { seq: changeSeq, html });
+    // 大きすぎる保存は親が受け取らない。覚えると、後から届くほかの人の本文より優先し続けてしまう。
+    if (html.length <= MAX_SLIDE_HTML_CHARS) unseenSaves.set(id, { seq: changeSeq, html });
+    else unseenSaves.delete(id);
     send({ type: "slide:changed", id, html, seq: changeSeq });
     const detected = layoutOf(html);
     if (detected !== detectedNow) {
@@ -1340,6 +1343,9 @@ function boot() {
       case "relayout":
         try {
           await commitRte();
+          // 元に戻すは、同じ呼び出しの間に積まれた変更を 1 手順にまとめる（番号は setTimeout(…, 1) で進む・
+          // table.ts の separateUndo）。続けて届いた組み直しを 1 つずつ戻せるよう、番号が進むのを待つ。
+          await new Promise((r) => window.setTimeout(r, 1));
           relayoutSlide(msg.layout);
         } finally {
           if (Number.isSafeInteger(msg.req)) relayoutReq = msg.req;

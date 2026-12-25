@@ -62,7 +62,7 @@ function trackSaved(page: Page) {
   };
 }
 
-type PortHold = { types: string[]; queue: (() => void)[] };
+type PortHold = { types: string[]; queue: { type: string; send: () => void }[] };
 
 /// 画面と砂箱の間のメッセージを、種類を決めて止められるようにする（届く順番を固定して競合を確かめる）。
 async function installPortHold(page: Page) {
@@ -72,8 +72,9 @@ async function installPortHold(page: Page) {
     const post = MessagePort.prototype.postMessage as (this: MessagePort, ...args: unknown[]) => void;
     MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
       const type = (args[0] as { type?: unknown } | null | undefined)?.type;
-      if (typeof type === "string" && hold.types.includes(type)) hold.queue.push(() => post.apply(this, args));
-      else post.apply(this, args);
+      if (typeof type === "string" && hold.types.includes(type)) {
+        hold.queue.push({ type, send: () => post.apply(this, args) });
+      } else post.apply(this, args);
     };
   });
   const state = <T,>(frame: Frame, fn: (hold: PortHold) => T) =>
@@ -83,11 +84,16 @@ async function installPortHold(page: Page) {
       frame.evaluate((t) => {
         (window as unknown as { __portHold: PortHold }).__portHold.types = t;
       }, types),
-    held: (frame: Frame) => state(frame, (h) => h.queue.length),
+    /// 止めているメッセージのうち、その種類の数。
+    held: (frame: Frame, type: string) =>
+      frame.evaluate(
+        (t) => (window as unknown as { __portHold: PortHold }).__portHold.queue.filter((m) => m.type === t).length,
+        type,
+      ),
     release: (frame: Frame) =>
       state(frame, (h) => {
         h.types = [];
-        for (const send of h.queue.splice(0)) send();
+        for (const held of h.queue.splice(0)) held.send();
       }),
   };
 }
@@ -552,7 +558,7 @@ test("前の組み直しの保存が、次のレイアウトを選んだ後に�
   await port.hold(sandbox, "slide:changed", "state");
   await pick("section");
   await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
-  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(1);
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
   await expect(thumb().locator("section.layout-content")).toHaveCount(1);
 
   // 続けて白紙を選ぶ。砂箱が組み直す前に、章扉の結果が届く。
@@ -579,7 +585,7 @@ test("同じレイアウトを選び直しても、前に選んだときの結�
   // 白紙の結果の知らせを止めたまま、章扉 → 白紙 と選ぶ。砂箱がその 2 つに取りかかる前に、最初の白紙の結果が届く。
   await port.hold(sandbox, "slide:changed", "state");
   await pick("blank");
-  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(1);
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
   await port.hold(page.mainFrame(), "relayout");
   await pick("section");
   await pick("blank");
@@ -591,6 +597,11 @@ test("同じレイアウトを選び直しても、前に選んだときの結�
   await expect(canvas.locator("section.layout-content .eyebrow")).toHaveCount(1);
   await expect(thumb().locator("section.layout-content .eyebrow")).toHaveCount(1);
   await expectMarked("blank");
+
+  // 続けて届いた組み直しも、1 つずつ戻る。
+  await page.getByTestId("slide-undo").click();
+  await expect(thumb().locator("section.layout-section")).toHaveCount(1);
+  await expectMarked("section");
 });
 
 test("取り消して同じ HTML に戻っても、取り消したレイアウトの印は付かない", async ({ page }) => {
@@ -641,13 +652,13 @@ test("レイアウトを選んですぐ複製しても、組み直した後の�
   await port.hold(sandbox, "slide:changed");
   await pick("section");
   await expect(canvas.locator("section.layout-section")).toHaveCount(1);
-  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(0);
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
   await port.hold(page.mainFrame(), "relayout", "flush");
   await pick("cards");
   await page.getByTestId("slide-filmstrip").getByRole("option").first().hover();
   await page.getByTestId("slide-thumb-menu").first().click();
   await page.getByTestId("slide-duplicate").click();
-  await expect.poll(() => port.held(page.mainFrame())).toBe(2);
+  await expect.poll(() => port.held(page.mainFrame(), "flush")).toBe(1);
 
   // 章扉の保存だけでは複製しない。
   await port.release(sandbox);
@@ -673,7 +684,7 @@ test("レイアウトの保存が届く前に別のスライドへ行って戻�
   await pick("title");
   await expect(canvas.locator("section.layout-title")).toHaveCount(1);
   await strip.nth(1).click();
-  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(0);
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
   await expect(canvas.locator("section.layout-title")).toHaveCount(0);
   await strip.first().click();
   await expect(canvas.locator("h1, h2")).toHaveText("三つの課題");
@@ -719,7 +730,7 @@ test("レイアウトを選んだ後でも、要素を選ぶだけでは本文�
   const { port, sandbox, canvas, pick } = await openRelayoutDeck(page);
   await port.hold(sandbox, "slide:changed");
   await pick("blank");
-  await expect.poll(() => port.held(sandbox)).toBeGreaterThan(0);
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
   await port.release(sandbox);
 
   await sandbox.evaluate(() => {

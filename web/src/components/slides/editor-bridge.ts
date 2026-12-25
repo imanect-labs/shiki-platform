@@ -10,6 +10,7 @@ import { b1Origin } from "@/lib/miniapp-b1-api";
 import { type ChartData, type ChartRow, parseChartData } from "@/lib/slides/chart-data";
 import { isDriveImageId } from "@/lib/slides/drive-images";
 import type { SlideData } from "@/lib/slides-api";
+import { MAX_SLIDE_HTML_CHARS } from "@/lib/slides/limits";
 
 /// pptx 変換レポート（砂箱の export.ts と対・PIT-42 の可視化）。
 export interface ExportReport {
@@ -328,8 +329,6 @@ function parseState(value: unknown): EditorState | null {
   return { canUndo: v.canUndo, canRedo: v.canRedo, history, relayout, editable: v.editable, overflow, selection };
 }
 
-/// HTML ペイロードの上限（暴走・メモリ圧迫の遮断。1 スライドとして十分大きい）。
-const MAX_HTML_BYTES = 1_000_000;
 /// pptx バイナリの上限（100MB・暴走遮断）。
 const MAX_PPTX_BYTES = 100_000_000;
 
@@ -374,7 +373,7 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
         id.length > 0 &&
         id.length <= 128 &&
         typeof html === "string" &&
-        html.length <= MAX_HTML_BYTES
+        html.length <= MAX_SLIDE_HTML_CHARS
       ) {
         const seq = Number.isSafeInteger(record.seq) ? (record.seq as number) : 0;
         return { type: "slide:changed", id, html, seq };
