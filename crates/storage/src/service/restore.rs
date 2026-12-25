@@ -216,9 +216,20 @@ impl StorageService {
                     trace_id,
                 )
                 .await?;
+                // 復元後のフォルダ自身を、commit の前に Tx の中で読んで返す。commit の後に読み直すと、その間に
+                // 祖先の論理削除（復元の commit を待っている）が入ったとき、復元は済んだのに NotFound を返す。
+                let sql = format!(
+                    "SELECT {NODE_COLS} FROM node WHERE id = $1 AND org = $2 AND tenant_id = $3"
+                );
+                // querylint: allow(injection/format-sql) 埋め込むのは列名の定数 NODE_COLS だけで、値はバインド引数で渡す
+                let row: NodeRow = sqlx::query_as(&sql)
+                    .bind(folder_id)
+                    .bind(ctx.org())
+                    .bind(ctx.tenant_id())
+                    .fetch_one(&mut *tx)
+                    .await?;
                 tx.commit().await?;
-                // 復元後のフォルダ自身を返す（最新メタ）。
-                self.load_node(ctx, folder_id, false).await
+                row_to_node(row)
             }
             .await,
         )
