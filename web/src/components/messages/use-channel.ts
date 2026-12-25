@@ -89,45 +89,98 @@ function nextSeq(): number {
   return fetchSeq;
 }
 
-/// 発言ごとに、添付の見え方を反映した取得の世代（いちばん新しいもの）。
-type AuthSeen = Map<string, number>;
+/// 発言ごとの、添付の見え方の確定（いちばん後に始めた、閲覧者の今の権限での取得の結果）。本文の版
+/// （`updated_at`）とは別に持ち、一覧・単体・取り直し・スレッドの取得で共有する。`gone` はその取得で読めなく
+/// なった（403・404）。`files`・`blocks` はその取得で伏せていた添付と、伏せた形のブロック。
+type AuthState = {
+  seq: number;
+  updated_at: string;
+  gone: boolean;
+  files: MessageView["files"];
+  blocks: Map<number, MessageView["blocks"][number]>;
+};
+type AuthStore = Map<string, AuthState>;
 
-/// 上書きする版の出どころ。`authoritative` は閲覧者の今の権限で取り直した版（一覧 API のページ・
-/// 単体取得・スレッドの取得）で、同じ版でも添付の見え方（伏せる・戻す）をこの版で置き換える。
-/// ただし、その発言で後から始めた取得の結果を既に反映していたら、遅れて届いた古い取得では置き換えない
-/// （共有の解除は `updated_at` を動かさないので、解除前に始めた取得が後に届くと伏せた添付が戻る）。
-/// それ以外（配信・操作の応答）は `keepMasked` で伏せた添付を伏せたままにする。
-type UpsertOpts = { authoritative?: { seq: number; seen: AuthSeen } };
+function authStateOf(seq: number, m: MessageView): AuthState {
+  const files = m.files.filter((f) => !f.available);
+  const blocks = new Map<number, MessageView["blocks"][number]>();
+  for (const f of files) {
+    const b = m.blocks[f.block_index];
+    if (b !== undefined) blocks.set(f.block_index, b);
+  }
+  return { seq, updated_at: m.updated_at, gone: false, files, blocks };
+}
 
-/// id で上書き（無ければ足して `(created_at, id)` の順に並べ直す）。`updated_at` が同じなら後から
-/// 渡した版を残す（ただし `authoritative` でない版では、今の版が伏せている添付を `keepMasked` で
-/// 伏せたままにする）ので、ページの取り込みでは一覧 API・単体取得の版を後に渡す。
+/// `st` が伏せていた添付を `m` でも伏せる（安全側。戻すのは、より後に始めた取得だけ）。
+function applyMask(m: MessageView, st: AuthState): MessageView {
+  if (st.files.length === 0) return m;
+  const idx = new Set(st.files.map((f) => f.block_index));
+  const files = [...m.files.filter((f) => !idx.has(f.block_index)), ...st.files].sort(
+    (a, b) => a.block_index - b.block_index,
+  );
+  const blocks = m.blocks.map((b, i) => st.blocks.get(i) ?? b);
+  return { ...m, files, blocks };
+}
+
+/// 上書きする版の出どころ。`seq` があるのは閲覧者の今の権限で取り直した版（一覧 API のページ・単体取得・
+/// スレッドの取得）で、その取得を始めた世代。より後に始めた取得の結果（`store`）が無ければ、同じ版でも添付の
+/// 見え方（伏せる・戻す）をこの版で置き換え、`store` を進める。後から始めた取得の結果があれば、本文は新しい
+/// 版を使っても、その結果が伏せた添付は伏せたままにし、読めなくなった発言は足し戻さない（共有の解除は
+/// `updated_at` を動かさないので、解除前に始めた取得が後に届くと伏せた添付が戻る）。
+/// `seq` が無い版（配信・操作の応答）は、同じ版なら `store` と表示の伏せた添付を伏せたままにする。
+type UpsertOpts = { store?: AuthStore; seq?: number };
+
+/// id で上書き（無ければ足して `(created_at, id)` の順に並べ直す）。古い版（`updated_at`）では新しい版を
+/// 上書きしない。添付の見え方は [`UpsertOpts`] の規則で決める。
 function upsert(list: MessageView[], m: MessageView, opts: UpsertOpts = {}): MessageView[] {
+  const st = opts.store?.get(m.id);
+  let v = m;
+  let auth = false;
+  if (opts.seq !== undefined && opts.store) {
+    if (st && st.seq > opts.seq) {
+      // 後から始めた取得の結果がある（この応答は遅れて届いた）。
+      if (st.gone) return list;
+      v = applyMask(m, st);
+    } else {
+      opts.store.set(m.id, authStateOf(opts.seq, m));
+      auth = true;
+    }
+  } else if (st && !st.gone && st.updated_at === m.updated_at) {
+    v = applyMask(m, st);
+  }
   const i = list.findIndex((x) => x.id === m.id);
   if (i >= 0) {
     // 古い版で新しい版を上書きしない（配信と操作の応答が前後しても戻らない）。
     const c = compareTime(list[i].updated_at, m.updated_at);
     if (c > 0) return list;
     const next = list.slice();
-    next[i] = c === 0 && !claimAuth(m.id, opts) ? keepMasked(list[i], m) : m;
+    next[i] = c === 0 && !auth ? keepMasked(list[i], v) : v;
     return next;
   }
-  // 後から始めた取得が既に扱った発言（その後に外れたもの）を、遅れて届いた古い取得で足し戻さない。
-  if (opts.authoritative && !claimAuth(m.id, opts)) return list;
-  const next = [...list, m];
+  const next = [...list, v];
   next.sort(compareKey);
   return next;
 }
 
-/// 権限で取り直した版として扱ってよいか（その発言で、より後に始めた取得をまだ反映していない）。
-/// 扱うなら、その発言の世代を進める。
-function claimAuth(id: string, opts: UpsertOpts): boolean {
-  const a = opts.authoritative;
-  if (!a) return false;
-  const seen = a.seen.get(id);
-  if (seen !== undefined && seen > a.seq) return false;
-  a.seen.set(id, a.seq);
-  return true;
+/// 世代 `seq` の取得で読めなくなった（403・404）発言を外す。より後に始めた取得が読めた版を反映していたら、
+/// そちらに任せる（外さない）。
+function removeAuth(list: MessageView[], id: string, opts: UpsertOpts): MessageView[] {
+  const st = opts.store?.get(id);
+  if (opts.seq === undefined || !opts.store) return list.filter((x) => x.id !== id);
+  if (st && st.seq > opts.seq) return list;
+  opts.store.set(id, { seq: opts.seq, updated_at: "", gone: true, files: [], blocks: new Map() });
+  return list.some((x) => x.id === id) ? list.filter((x) => x.id !== id) : list;
+}
+
+/// 世代 `seq` の取得に失敗した（503 など）発言を、変わったと分かっているので表示から外す。より後に始めた
+/// 取得の結果があれば、そちらに任せる（外さない）。
+function dropFailed(list: MessageView[], ids: ReadonlySet<string>, opts: UpsertOpts): MessageView[] {
+  if (ids.size === 0) return list;
+  return list.filter((x) => {
+    if (!ids.has(x.id)) return true;
+    const st = opts.store?.get(x.id);
+    return opts.seq !== undefined && st !== undefined && st.seq > opts.seq;
+  });
 }
 
 /// 一覧 API で読み込んだ範囲（履歴のカーソル）。`oldest`・`newest` は一覧 API の応答で確かめた最古・
@@ -191,15 +244,17 @@ function takeHeld(held: Held, page: MessageView[], since: number): string[] {
   return out;
 }
 
-/// 引き直した結果（id → 今の版。null は読めなくなった＝表示から外す）。
-type Fresh = Map<string, MessageView | null>;
+/// 引き直した結果（id → 今の版と、その取得の世代。null は読めなくなった＝表示から外す）。
+type Fresh = Map<string, { m: MessageView | null; seq: number }>;
 
 /// 引き直しの結果。`failed` は取得に失敗した（503 など）発言で、変わったと分かっているのでページの
 /// 古い版（削除前の本文など）では表示せず、取り直しに回す（`useChannel` の `pending`）。
-type Refetched = { fresh: Fresh; failed: string[] };
+type Refetched = { fresh: Fresh; failed: string[]; seq: number };
 
 /// 発言を単体で引き直す（単体取得は閲覧者の今の権限で添付の見え方を決める）。同時取得数を絞る。
 async function refetch(ids: string[]): Promise<Refetched> {
+  // 世代は取得を始める前に取る（この取得の結果は、これより後に始めた取得に負ける）。
+  const seq = nextSeq();
   const fresh: Fresh = new Map();
   const failed: string[] = [];
   let next = 0;
@@ -207,28 +262,24 @@ async function refetch(ids: string[]): Promise<Refetched> {
     while (next < ids.length) {
       const id = ids[next++];
       try {
-        fresh.set(id, await getMessage(id));
+        fresh.set(id, { m: await getMessage(id), seq });
       } catch (e) {
         // 削除は論理削除で単体取得に残るので、404・403 は読めなくなった（期限切れ・権限の剥奪）。
-        if (e instanceof MessagingError && (e.status === 404 || e.status === 403)) fresh.set(id, null);
+        if (e instanceof MessagingError && (e.status === 404 || e.status === 403)) fresh.set(id, { m: null, seq });
         else failed.push(id);
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(REFETCH_CONCURRENCY, ids.length) }, worker));
-  return { fresh, failed };
+  return { fresh, failed, seq };
 }
 
 /// 引き直した版（単体取得＝閲覧者の今の権限で作った版）を重ねる（読めなくなったものは外す）。
-function applyFresh(list: MessageView[], fresh: Fresh, auth: UpsertOpts): MessageView[] {
+function applyFresh(list: MessageView[], fresh: Fresh, store: AuthStore): MessageView[] {
   let acc = list;
-  fresh.forEach((m, id) => {
-    if (m) {
-      acc = upsert(acc, m, auth);
-      return;
-    }
-    // 読めなくなった（403・404）。後から始めた取得が読めた版を反映していたら、そちらに任せる。
-    if (claimAuth(id, auth)) acc = acc.some((x) => x.id === id) ? acc.filter((x) => x.id !== id) : acc;
+  fresh.forEach(({ m, seq }, id) => {
+    // 読めなくなった（403・404）なら外す。どちらも、後から始めた取得の結果があればそちらに任せる。
+    acc = m ? upsert(acc, m, { store, seq }) : removeAuth(acc, id, { store, seq });
   });
   return acc;
 }
@@ -245,11 +296,11 @@ function mergePage(
   skip: ReadonlySet<string>,
   auth: UpsertOpts,
 ): MessageView[] {
-  const base = skip.size > 0 ? list.filter((m) => !skip.has(m.id)) : list;
+  const base = dropFailed(list, skip, auth);
   return applyFresh(
     page.reduce((acc, m) => (skip.has(m.id) ? acc : upsert(acc, m, auth)), base),
     fresh,
-    auth,
+    auth.store ?? new Map(),
   );
 }
 
@@ -298,10 +349,12 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
   const pending = React.useRef(new Map<string, { attempt: number; due: number }>());
   const retryTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryRun = React.useRef<() => void>(() => undefined);
-  // 発言ごとの、添付の見え方を反映した取得の世代（遅れて届いた古い取得で上書きしない）。
-  const authSeen = React.useRef<AuthSeen>(new Map());
+  // 発言ごとの、添付の見え方の確定（遅れて届いた古い取得で上書きしない・一覧／単体／スレッドで共有）。
+  const authStore = React.useRef<AuthStore>(new Map());
   /// `seq`（取得を始めたときの世代）の取得の結果として上書きする。
-  const authAt = React.useCallback((seq: number): UpsertOpts => ({ authoritative: { seq, seen: authSeen.current } }), []);
+  const authAt = React.useCallback((seq: number): UpsertOpts => ({ store: authStore.current, seq }), []);
+  /// 配信・操作の応答の上書き（権限で取り直した結果が伏せた添付を伏せたままにする）。
+  const live = React.useCallback((): UpsertOpts => ({ store: authStore.current }), []);
 
   const refreshChannel = React.useCallback(async () => {
     if (!channelId) return;
@@ -373,17 +426,17 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       if (m.channel_id !== channelRef.current) return;
       if (!m.parent_id) {
         setMessages((list) => {
-          if (inWindow(list, history.current, m)) return upsert(list, m);
+          if (inWindow(list, history.current, m)) return upsert(list, m, live());
           hold(held.current, m.id);
           return list;
         });
-        if (threadRef.current === m.id) setThread((t) => (t.length > 0 ? upsert(t, m) : t));
+        if (threadRef.current === m.id) setThread((t) => (t.length > 0 ? upsert(t, m, live()) : t));
       } else {
-        if (threadRef.current === m.parent_id) setThread((t) => upsert(t, m));
+        if (threadRef.current === m.parent_id) setThread((t) => upsert(t, m, live()));
         refreshParent(m.parent_id);
       }
     },
-    [refreshParent],
+    [refreshParent, live],
   );
 
   /// 取り直しの時計を、いちばん早く取り直す発言に合わせて掛け直す。
@@ -428,8 +481,8 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     });
     scheduleRetry();
     if (ids.length === 0) return;
-    const auth = authAt(nextSeq());
-    void refetch(ids).then(({ fresh, failed }) => {
+    void refetch(ids).then(({ fresh, failed, seq }) => {
+      const auth = authAt(seq);
       if (channelRef.current !== target || pending.current !== store) return;
       // ページの取り込み（`settle`）が先に引き取った発言は、そちらの結果に任せる。
       const own = new Map([...fresh].filter(([id]) => store.has(id)));
@@ -440,8 +493,8 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       const hs = held.current;
       setMessages((list) => {
         let acc = list;
-        own.forEach((m, id) => {
-          if (m === null) acc = acc.filter((x) => x.id !== id);
+        own.forEach(({ m }, id) => {
+          if (m === null) acc = removeAuth(acc, id, auth);
           // 別のチャンネルの発言（取り直しの登録の後に表示先が変わった）は表示に足さない。
           else if (m.channel_id !== target) return;
           else if (inWindow(acc, h, m)) acc = upsert(acc, m, auth);
@@ -450,7 +503,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         return acc;
       });
       const open = threadRef.current;
-      const parent = open ? own.get(open) : undefined;
+      const parent = open ? own.get(open)?.m : undefined;
       if (parent && parent.channel_id === target) setThread((t) => (t.length > 0 ? upsert(t, parent, auth) : t));
     });
   };
@@ -496,8 +549,8 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         }
         const r = await refetch(ids);
         if (moved()) break;
-        r.fresh.forEach((m, id) => {
-          fresh.set(id, m);
+        r.fresh.forEach((entry, id) => {
+          fresh.set(id, entry);
           skip.delete(id);
         });
         for (const id of r.failed) {
@@ -519,17 +572,16 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       const ids = takeHeld(held.current, page, since);
       if (ids.length === 0) return;
       const gen = historyGen.current;
-      const auth = authAt(nextSeq());
-      void refetch(ids).then(({ fresh, failed }) => {
+      void refetch(ids).then(({ fresh, failed, seq }) => {
         if (channelRef.current !== target) return;
         markPending(failed);
         const gone = new Set(failed);
-        setMessages((list) => list.filter((x) => !gone.has(x.id)));
+        setMessages((list) => dropFailed(list, gone, authAt(seq)));
         if (historyGen.current !== gen) return;
         setMessages((list) => {
           // 表示から外れた発言（範囲の作り直し）は足し戻さない。
           const known = new Map([...fresh].filter(([id]) => list.some((x) => x.id === id)));
-          return applyFresh(list, known, auth);
+          return applyFresh(list, known, authStore.current);
         });
       });
     },
