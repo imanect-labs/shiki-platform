@@ -67,6 +67,9 @@ pub struct AgentRequest {
     force_chat: bool,
     /// 文脈を絞った参加の境界（公開返信を書く時に、生成中に新しい参加者が来ていないか確かめる）。
     history_boundary: Option<DateTime<Utc>>,
+    /// 文脈に使った発言（呼び出しの発言を含む）と、読んだときの版（編集の時刻）。生成の後、結果を保存・転送する
+    /// 前に、編集・削除・期限切れが無いかを確かめる（伏せられた本文を回答に残さない）。
+    context_versions: Vec<(Uuid, Option<DateTime<Utc>>)>,
 }
 
 impl AgentRequest {
@@ -241,6 +244,11 @@ impl MessagingService {
             rows.iter()
                 .flat_map(|r| crate::model::mentioned_users(&r.blocks.0)),
         );
+        let context_versions: Vec<(Uuid, Option<DateTime<Utc>>)> = rows
+            .iter()
+            .map(|r| (r.id, r.edited_at))
+            .chain(std::iter::once((trigger.id, trigger.edited_at)))
+            .collect();
         let names = store::display_names(conn, ctx, &authors).await?;
         let agents = profiles(conn, ctx, &authors).await?;
         let agent_name = agent_name(conn, ctx, &me).await?;
@@ -281,7 +289,54 @@ impl MessagingService {
             question,
             agent_name,
             history_boundary,
+            context_versions,
         })
+    }
+
+    /// 文脈に使った発言が、読んだ後に編集・削除・期限切れになっていたら [`Error::Conflict`]（生成結果を使わない）。
+    async fn ensure_context_valid(
+        &self,
+        ctx: &AuthContext,
+        req: &AgentRequest,
+    ) -> Result<(), Error> {
+        let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
+        let valid = self.context_still_valid(&mut tx, ctx, req).await?;
+        tx.commit().await?;
+        if valid {
+            Ok(())
+        } else {
+            Err(Error::Conflict(
+                "回答を作っている間に元の発言が編集・削除されたため、回答を破棄しました。もう一度呼んでください",
+            ))
+        }
+    }
+
+    async fn context_still_valid(
+        &self,
+        conn: &mut PgConnection,
+        ctx: &AuthContext,
+        req: &AgentRequest,
+    ) -> Result<bool, Error> {
+        /// 発言の id・編集の時刻・削除か期限切れか。
+        type Version = (Uuid, Option<DateTime<Utc>>, bool);
+        let ids: Vec<Uuid> = req.context_versions.iter().map(|(id, _)| *id).collect();
+        let now: Vec<Version> = sqlx::query_as(
+            "SELECT id, edited_at, (deleted_at IS NOT NULL OR expired_at IS NOT NULL) FROM channel_message \
+             WHERE tenant_id = $1 AND org = $2 AND id = ANY($3)",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(&ids)
+        .fetch_all(conn)
+        .await?;
+        let now: std::collections::HashMap<Uuid, (Option<DateTime<Utc>>, bool)> = now
+            .into_iter()
+            .map(|(id, e, gone)| (id, (e, gone)))
+            .collect();
+        Ok(req
+            .context_versions
+            .iter()
+            .all(|(id, edited)| now.get(id).is_some_and(|(e, gone)| !gone && e == edited)))
     }
 
     /// 自分のエージェントを呼ぶ（呼び出しの発言を書いた本人だけ・`ctx` は照会者）。
@@ -343,6 +398,9 @@ impl MessagingService {
         tx.commit().await?;
 
         let answer = runtime.answer(ctx, &req).await?;
+        // 生成の間に、文脈に使った発言が編集・削除・期限切れになっていたら、結果を保存も転送もしない
+        // （元の発言では伏せられた文面を、回答やチャットに残さない）。
+        self.ensure_context_valid(ctx, &req).await?;
         let thread_root = trigger.parent_id.unwrap_or(trigger.id);
         let wants_chat = req.force_chat || answer.create_chat.is_some();
         if wants_chat {
