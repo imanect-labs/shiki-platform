@@ -22,7 +22,9 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::agent_profile::{agent_name, normalize_name, profiles};
-use crate::agent_save::{context_changed, context_still_valid, delete_reply, insert_reply};
+use crate::agent_save::{
+    context_changed, context_still_valid, context_still_valid_for_reply, insert_reply,
+};
 use crate::model::plain_text;
 use crate::pubsub::Signal;
 use crate::service_message::audit_message;
@@ -63,14 +65,14 @@ pub struct AgentRequest {
     public_channel: bool,
     channel_name: String,
     transcript: Vec<ContextLine>,
-    question: String,
+    pub(crate) question: String,
     agent_name: String,
     force_chat: bool,
     /// 文脈を絞った参加の境界（公開返信を書く時に、生成中に新しい参加者が来ていないか確かめる）。
     history_boundary: Option<DateTime<Utc>>,
     /// 文脈に使った発言（呼び出しの発言を含む）と、読んだときの版（編集の時刻）。生成の後、結果を保存・転送する
     /// 前に、編集・削除・期限切れが無いかを確かめる（伏せられた本文を回答に残さない）。
-    context_versions: Vec<(Uuid, Option<DateTime<Utc>>)>,
+    pub(crate) context_versions: Vec<(Uuid, Option<DateTime<Utc>>)>,
 }
 
 impl AgentRequest {
@@ -121,6 +123,11 @@ pub struct PendingApprovalRef {
     pub tool_name: String,
 }
 
+/// [`AgentRuntime::post_to_chat`] の確定前の確認（投入と同じトランザクションの接続を受け取る）。
+pub type ChatGuard = dyn for<'c> Fn(&'c mut PgConnection) -> futures::future::BoxFuture<'c, Result<(), Error>>
+    + Send
+    + Sync;
+
 /// LLM とチャットへの窓口（実装は api 側・llm-gateway と chat を経由する）。
 #[async_trait]
 pub trait AgentRuntime: Send + Sync {
@@ -131,11 +138,15 @@ pub trait AgentRuntime: Send + Sync {
     async fn create_chat(&self, ctx: &AuthContext, title: &str) -> Result<Uuid, Error>;
 
     /// 作ったチャットに依頼を投入する（実行が始まる）。承認待ちの見張りの行を残した後に呼ぶ。
+    ///
+    /// `guard` は投入の確定（commit）の直前に、投入と同じトランザクションの接続で呼ぶ。失敗したら投入しない
+    /// （文脈の版の確認と見張りの行の状態を、投入と一緒に確定する・別の接続を持ったまま投入を待たない）。
     async fn post_to_chat(
         &self,
         ctx: &AuthContext,
         thread: Uuid,
         req: &AgentRequest,
+        guard: Arc<ChatGuard>,
     ) -> Result<(), Error>;
 
     /// チャットの人の承認待ちと、まだ動いているか。
@@ -424,7 +435,9 @@ impl MessagingService {
                 // 生成を待つ間にアーカイブされていたら書かない（アーカイブの更新と直列化して確かめる）。
                 Self::lock_writable(&mut tx, ctx, channel).await?;
                 // 保存と同じトランザクションで文脈の版を確かめる（確かめた後の編集を待たせる）。
-                if !context_still_valid(&mut tx, ctx, &req.context_versions).await? {
+                if !context_still_valid_for_reply(&mut tx, ctx, &req.context_versions, thread_root)
+                    .await?
+                {
                     return Err(context_changed());
                 }
                 let id = Uuid::new_v4();
@@ -461,67 +474,6 @@ impl MessagingService {
                     .await;
             }
         }
-        Ok(())
-    }
-
-    /// 作業をチャットへ移す。承認待ちの見張りの行を実行より先に残し、文脈の投入は版の確認と直列化する。
-    async fn hand_off_to_chat(
-        &self,
-        ctx: &AuthContext,
-        runtime: &Arc<dyn AgentRuntime>,
-        channel: Uuid,
-        trigger_id: Uuid,
-        req: &AgentRequest,
-        answer: &AgentAnswer,
-    ) -> Result<(), Error> {
-        let title = answer
-            .create_chat
-            .clone()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| req.question.chars().take(40).collect());
-        let thread = runtime.create_chat(ctx, &title).await?;
-        let text = format!(
-            "チャット「{title}」を作成して作業を始めました。人の承認が必要になったら、あなたへの DM でお知らせします。"
-        );
-        // 承認待ちの見張りの行（チャットを指す回答）を、実行を始める前に残す（投入の後に止まっても、
-        // 再起動後の見張りが拾う・approval_watch）。
-        let reply = self
-            .save_reply_for_invoker(
-                ctx,
-                channel,
-                trigger_id,
-                "private",
-                vec![ContentBlock::Text { text }],
-                &[],
-                Some((thread, title.as_str())),
-                Some(req),
-            )
-            .await?;
-        // 文脈の投入は、元の発言の版の確認と直列化する（確かめた行を共有ロックしたまま投入し、
-        // その間の編集・削除・期限切れを待たせる）。やめたら見張りの行も消す。
-        let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
-        let posted = if context_still_valid(&mut tx, ctx, &req.context_versions).await? {
-            runtime.post_to_chat(ctx, thread, req).await
-        } else {
-            Err(context_changed())
-        };
-        if posted.is_err() {
-            delete_reply(&mut tx, ctx, reply).await?;
-        }
-        tx.commit().await?;
-        if let Err(e) = posted {
-            self.hub
-                .publish(
-                    ctx.tenant_id(),
-                    channel,
-                    Signal::AgentReply {
-                        user_id: ctx.principal().id.clone(),
-                    },
-                )
-                .await;
-            return Err(e);
-        }
-        // 承認待ちの見張りは DB に残した行を周期タスクが拾う（再起動しても止まらない・approval_watch）。
         Ok(())
     }
 
@@ -584,7 +536,7 @@ impl MessagingService {
     /// 呼んだ本人だけに見せる行（`private` = 回答・`failed` = 応答できなかった知らせ）を残して知らせる。
     /// `verify` があれば、保存と同じトランザクションで文脈の版を確かめる（変わっていたら保存しない）。
     #[allow(clippy::too_many_arguments)]
-    async fn save_reply_for_invoker(
+    pub(crate) async fn save_reply_for_invoker(
         &self,
         ctx: &AuthContext,
         channel: Uuid,

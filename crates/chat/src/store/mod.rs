@@ -38,7 +38,7 @@ pub use compaction::{AppliedCompaction, CompactionInput, NewCompaction};
 pub(crate) use context_snapshot::SnapshotBuilder;
 pub use context_snapshot::{ContextSnapshot, SnapshotEntry};
 pub use feedback::{MessageFeedback, FEEDBACK_CATEGORIES};
-pub use post::{BranchTarget, PostResult};
+pub use post::{BranchTarget, PostGuard, PostResult};
 pub use retrieval_signal::AnswerRetrievalSignal;
 pub use runs::{ClaimedRun, CurrentRun, RunContext, CHAT_GENERATION_QUEUE};
 pub use thread_manage::{MAX_PINNED, MAX_THREAD_TITLE_CHARS};

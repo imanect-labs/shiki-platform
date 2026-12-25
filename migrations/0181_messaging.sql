@@ -167,6 +167,9 @@ CREATE TABLE channel_agent_reply (
     -- 作業を移したチャット（§4.4 のスレッド・Task 14.17）。
     chat_thread_id uuid,
     chat_title text,
+    -- チャットへ依頼を投入した時刻（投入と同じトランザクションで入れる）。NULL の間は準備中で、投入されないまま
+    -- 時間が過ぎた行は見張りが失敗の知らせに変える（作業を始めたと表示しない）。
+    chat_started_at timestamptz,
     -- 照会者へ DM で知らせた承認待ち（run_id:tool_call_id・同じ承認待ちを二度知らせない）。
     notified_approvals text[] NOT NULL DEFAULT '{}',
     posted_message_id uuid,

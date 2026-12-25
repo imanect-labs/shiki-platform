@@ -83,7 +83,7 @@ pub async fn sweep_org(pool: &PgPool, tenant: &TenantId, org: &str) -> Result<u6
     let days = days.max(audit_days.unwrap_or(storage::audit_retention::DEFAULT_RETENTION_DAYS));
     let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
         "SELECT id FROM channel_message WHERE tenant_id = $1 AND org = $2 AND expired_at IS NULL \
-           AND created_at < now() - make_interval(days => $3) ORDER BY created_at LIMIT $4 FOR UPDATE",
+           AND created_at < now() - make_interval(days => $3) ORDER BY created_at, id LIMIT $4 FOR UPDATE",
     )
     .bind(tenant.as_str())
     .bind(org)

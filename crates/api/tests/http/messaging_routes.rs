@@ -88,6 +88,7 @@ impl AgentRuntime for EchoRuntime {
         _ctx: &AuthContext,
         _thread: uuid::Uuid,
         _req: &AgentRequest,
+        _guard: std::sync::Arc<messaging::agent::ChatGuard>,
     ) -> Result<(), messaging::Error> {
         Ok(())
     }

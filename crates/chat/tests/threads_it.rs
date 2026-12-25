@@ -1958,3 +1958,70 @@ async fn approval_over_the_parking_cap_is_rejected_without_waiting() {
     );
     third.park(c.tenant_id(), "someone-else").await.unwrap();
 }
+
+/// 投入の確認（guard）は投入と同じトランザクションの接続で走り、失敗したら発話・run を残さない。接続が
+/// 1 本だけのプールでも、確認のために別の接続を待たずに進む（呼び出し側が接続を持ったまま投入を待たない・D21）。
+#[tokio::test]
+async fn guarded_post_runs_the_guard_on_the_posting_transaction() {
+    let Some(base) = setup().await else { return };
+    let url = shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap();
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&url)
+        .await
+        .unwrap();
+    base.close().await;
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    let thread = store
+        .create_thread(&c, "移管", true, None, None)
+        .await
+        .unwrap();
+    let refuse: Box<chat::PostGuard> = Box::new(|_conn: &mut sqlx::PgConnection| {
+        Box::pin(async { Err(ChatError::Rejected("やめる".into())) })
+    });
+    let r = store
+        .post_message_guarded(&c, thread.id, "依頼", Some(true), &*refuse, None)
+        .await;
+    assert!(matches!(r, Err(ChatError::Rejected(_))), "{r:?}");
+    assert!(
+        store
+            .get_messages(&c, thread.id, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "確認に失敗したら発話を残さない"
+    );
+    let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ok: Box<chat::PostGuard> = {
+        let seen = Arc::clone(&seen);
+        let tenant = tenant.clone();
+        Box::new(move |conn: &mut sqlx::PgConnection| {
+            let seen = Arc::clone(&seen);
+            let tenant = tenant.clone();
+            Box::pin(async move {
+                // 投入の行が同じトランザクションから見える（同じ接続）。
+                let n: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM message WHERE tenant_id = $1")
+                        .bind(&tenant)
+                        .fetch_one(&mut *conn)
+                        .await
+                        .map_err(|e| ChatError::Internal(e.to_string()))?;
+                assert_eq!(n, 2, "user と assistant の行");
+                seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+        })
+    };
+    store
+        .post_message_guarded(&c, thread.id, "依頼", Some(true), &*ok, None)
+        .await
+        .unwrap();
+    assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        store.get_messages(&c, thread.id, None).await.unwrap().len(),
+        2
+    );
+}

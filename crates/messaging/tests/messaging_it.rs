@@ -16,6 +16,7 @@ use authz::{
     AuthContext, AuthzClient, OpenFgaClient, OpenFgaConfig, Principal, PrincipalKind, Relation,
 };
 use chat::model::{ContentBlock, Mention};
+use messaging::agent::ChatGuard;
 use messaging::files::{FileAccess, FileMeta};
 use messaging::pubsub::{Hub, Signal};
 use messaging::{
@@ -77,6 +78,8 @@ struct FakeRuntime {
     pending: Mutex<Vec<PendingApprovalRef>>,
     /// 回答に付ける社内文書（公開返信に紛れ込んだ場合の扱いを確かめる）。
     sources: Mutex<Vec<Uuid>>,
+    /// チャットへの投入の確認（guard）を呼ぶ接続。無ければ呼ばない（投入の前に止まった扱い）。
+    db: Mutex<Option<PgPool>>,
 }
 
 #[async_trait]
@@ -101,8 +104,16 @@ impl AgentRuntime for FakeRuntime {
         _ctx: &AuthContext,
         _thread: Uuid,
         req: &AgentRequest,
+        guard: Arc<ChatGuard>,
     ) -> Result<(), Error> {
         self.seen.lock().unwrap().push(req.clone());
+        // 実際のチャットと同じく、投入のトランザクションの中で確認を呼ぶ（DB を渡したテストだけ）。
+        let db = self.db.lock().unwrap().clone();
+        if let Some(db) = db {
+            let mut tx = db.begin().await?;
+            guard(&mut tx).await?;
+            tx.commit().await?;
+        }
         Ok(())
     }
 
@@ -1060,6 +1071,7 @@ async fn agent_creates_chat_and_notifies_owner_by_dm() {
         .await
         .unwrap();
     let rt = Arc::new(FakeRuntime::default());
+    rt.db.lock().unwrap().replace(env.db.clone());
     rt.pending.lock().unwrap().push(PendingApprovalRef {
         approval_id: "a1".into(),
         tool_name: "drive.delete".into(),
@@ -1091,9 +1103,17 @@ async fn agent_creates_chat_and_notifies_owner_by_dm() {
         .await
         .unwrap();
     assert_eq!(rt.chats.lock().unwrap().len(), 1);
-    // チャットの案内は本人だけに見える（チャンネルには書かない）。
+    // チャットの案内は本人だけに見える（チャンネルには書かない）。投入と一緒に「作業を始めた」になる。
     let replies = env.svc.agent_replies(&alice, ch.id).await.unwrap();
     assert!(replies[0].chat_thread_id.is_some());
+    assert!(
+        replies[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("作業を始めました"))),
+        "{:?}",
+        replies[0].blocks
+    );
     assert!(env
         .svc
         .agent_replies(&env.ctx("bob"), ch.id)
@@ -1848,6 +1868,7 @@ impl AgentRuntime for UiRuntime {
         _ctx: &AuthContext,
         _thread: Uuid,
         _req: &AgentRequest,
+        _guard: Arc<ChatGuard>,
     ) -> Result<(), Error> {
         Ok(())
     }
@@ -2165,6 +2186,7 @@ impl AgentRuntime for ArchivesWhileAnswering {
         _ctx: &AuthContext,
         _thread: Uuid,
         _req: &AgentRequest,
+        _guard: Arc<ChatGuard>,
     ) -> Result<(), Error> {
         Ok(())
     }
@@ -2950,6 +2972,7 @@ impl AgentRuntime for EditsWhileAnswering {
         _ctx: &AuthContext,
         _thread: Uuid,
         _req: &AgentRequest,
+        _guard: Arc<ChatGuard>,
     ) -> Result<(), Error> {
         Ok(())
     }
@@ -3052,4 +3075,129 @@ async fn concurrent_channel_updates_do_not_deadlock() {
     }
     let c = env.svc.channel_view(&alice, ch.id).await.unwrap();
     assert_eq!(c.name, "名前4");
+}
+
+/// 同じスレッドで二人が同時にエージェントを呼んで公開返信しても、デッドロックで落ちない
+/// （親と文脈の行を最初から更新用のロックで、保存期間の処理と同じ順に取る・D20）。
+#[tokio::test]
+async fn concurrent_public_replies_in_one_thread_do_not_deadlock() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let bob = env.ctx("bob");
+    let ch = env
+        .svc
+        .create_channel(&alice, create("同時の回答", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    env.svc.join(&bob, ch.id, None).await.unwrap();
+    let rt = Arc::new(FakeRuntime::default());
+    let runtime: Arc<dyn AgentRuntime> = rt.clone();
+    let root = env
+        .svc
+        .post(&alice, ch.id, msg("見積の前提"), None)
+        .await
+        .unwrap();
+    let ask = |s: &str| NewMessage {
+        parent_id: Some(root.id),
+        blocks: vec![
+            ContentBlock::Mention {
+                mention: Mention::Agent,
+            },
+            ContentBlock::Text { text: s.into() },
+        ],
+        agent_private: false,
+    };
+    for _ in 0..3 {
+        let a = env
+            .svc
+            .post(&alice, ch.id, ask(" 要約して"), None)
+            .await
+            .unwrap();
+        let b = env
+            .svc
+            .post(&bob, ch.id, ask(" 要約して"), None)
+            .await
+            .unwrap();
+        let (ra, rb) = tokio::join!(
+            env.svc
+                .invoke_agent(&alice, &runtime, a.id, ReplyMode::Public, None),
+            env.svc
+                .invoke_agent(&bob, &runtime, b.id, ReplyMode::Public, None),
+        );
+        ra.unwrap();
+        rb.unwrap();
+    }
+}
+
+/// 依頼を投入する前に止まったチャットへの移管は「準備中」のまま残り、見張りが失敗の知らせに変える
+/// （作業を始めたと表示しない・空のチャットへ案内しない・D22）。
+#[tokio::test]
+async fn unstarted_chat_hand_off_turns_into_a_failure_notice() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let ch = env
+        .svc
+        .create_channel(&alice, create("止まった移管", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    // DB を渡さない = 投入の確認を呼ばない（投入の前に止まった扱い）。
+    let rt = Arc::new(FakeRuntime::default());
+    let runtime: Arc<dyn AgentRuntime> = rt.clone();
+    let trigger = env
+        .svc
+        .post(
+            &alice,
+            ch.id,
+            NewMessage {
+                parent_id: None,
+                blocks: vec![
+                    ContentBlock::Mention {
+                        mention: Mention::Agent,
+                    },
+                    ContentBlock::Text {
+                        text: " チャットで調べて".into(),
+                    },
+                ],
+                agent_private: false,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    env.svc
+        .invoke_agent(&alice, &runtime, trigger.id, ReplyMode::Public, None)
+        .await
+        .unwrap();
+    let replies = env.svc.agent_replies(&alice, ch.id).await.unwrap();
+    assert!(texts_of(&replies[0].blocks).contains("準備しています"));
+    // 時間が過ぎる前は変えない。
+    env.svc.watch_approvals_once(&runtime).await.unwrap();
+    let replies = env.svc.agent_replies(&alice, ch.id).await.unwrap();
+    assert!(replies[0].chat_thread_id.is_some());
+    sqlx::query(
+        "UPDATE channel_agent_reply SET created_at = now() - interval '10 minutes' \
+         WHERE tenant_id = $1 AND trigger_message_id = $2",
+    )
+    .bind(&env.tenant)
+    .bind(trigger.id)
+    .execute(&env.db)
+    .await
+    .unwrap();
+    env.svc.watch_approvals_once(&runtime).await.unwrap();
+    let replies = env.svc.agent_replies(&alice, ch.id).await.unwrap();
+    assert!(
+        replies[0].chat_thread_id.is_none(),
+        "空のチャットへ案内しない"
+    );
+    assert!(texts_of(&replies[0].blocks).contains("移せませんでした"));
+}
+
+fn texts_of(blocks: &[ContentBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }

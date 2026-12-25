@@ -352,6 +352,7 @@ impl AgentRuntime for GatewayAgentRuntime {
         ctx: &AuthContext,
         thread: Uuid,
         req: &AgentRequest,
+        guard: Arc<messaging::agent::ChatGuard>,
     ) -> Result<(), Error> {
         let Some(chat) = &self.chat else {
             return Err(Error::Unavailable("チャットが構成されていません"));
@@ -373,19 +374,32 @@ impl AgentRuntime for GatewayAgentRuntime {
             req.channel_name(),
             transcript
         );
-        chat.post_message(
-            ctx,
-            thread,
-            &prompt,
-            &[],
-            None,
-            Some(true),
-            false,
-            &[],
-            None,
-        )
-        .await
-        .map_err(map)?;
+        // 投入と同じトランザクションで、メッセージ側の確認（文脈の版・見張りの行）を行う。確認の失敗はそのまま返す。
+        let refused: Arc<std::sync::Mutex<Option<Error>>> = Arc::default();
+        let cguard: Box<chat::PostGuard> = {
+            let refused = Arc::clone(&refused);
+            Box::new(move |conn: &mut sqlx::PgConnection| {
+                let guard = Arc::clone(&guard);
+                let refused = Arc::clone(&refused);
+                Box::pin(async move {
+                    guard(conn).await.map_err(|e| {
+                        if let Ok(mut slot) = refused.lock() {
+                            *slot = Some(e);
+                        }
+                        chat::ChatError::Rejected("メッセージ側の確認で投入をやめました".into())
+                    })
+                })
+            })
+        };
+        let posted = chat
+            .post_message_guarded(ctx, thread, &prompt, Some(true), &*cguard, None)
+            .await;
+        if let Err(e) = posted {
+            if let Some(refusal) = refused.lock().ok().and_then(|mut s| s.take()) {
+                return Err(refusal);
+            }
+            return Err(map(e));
+        }
         Ok(())
     }
 

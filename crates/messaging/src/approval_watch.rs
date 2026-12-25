@@ -57,6 +57,7 @@ impl MessagingService {
         &self,
         runtime: &Arc<dyn AgentRuntime>,
     ) -> Result<usize, Error> {
+        self.fail_unstarted_chats().await?;
         let mut sent = 0;
         // 承認待ちのある対象を、古い順にページを送って全部見る（上限で新しい分だけに偏らない）。
         let mut cursor: Option<(chrono::DateTime<chrono::Utc>, Uuid)> = None;
@@ -72,6 +73,63 @@ impl MessagingService {
             cursor = last;
         }
         Ok(sent)
+    }
+
+    /// 依頼を投入しないまま止まった（投入の前にプロセスが落ちた）チャットへの移管を、本人への失敗の知らせに
+    /// 変える（「作業を始めた」と表示しない・空のチャットへ案内しない）。投入は同じ行を「始めた」にするのと
+    /// 同じトランザクションで確定するので、ここで変えた行に後から投入されることはない。
+    async fn fail_unstarted_chats(&self) -> Result<(), Error> {
+        type Stale = (String, String, Uuid, Uuid, String);
+        let mut tx = begin_cross_tenant_tx(
+            &self.pool,
+            "messaging unstarted chat hand-off enumeration only",
+        )
+        .await?;
+        // tenant-sql: allow(準備中のまま残った移管の有界列挙だけ。本文は読まない。更新は tenant tx で行う)
+        // querylint: allow(scope/missing-predicate) 全 org を横断する列挙。行ごとの tenant_id・org で後段を絞る
+        let rows: Vec<Stale> = sqlx::query_as(
+            "SELECT tenant_id, org, id, channel_id, invoked_by FROM channel_agent_reply \
+             WHERE chat_thread_id IS NOT NULL AND chat_started_at IS NULL AND visibility = 'private' \
+               AND created_at < now() - make_interval(mins => $1) \
+             ORDER BY created_at, id LIMIT $2",
+        )
+        .bind(crate::agent_save::CHAT_PREPARING_TIMEOUT_MINUTES)
+        .bind(BATCH)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        for (tenant_id, org, id, channel, user) in rows {
+            let Ok(tenant) = TenantId::parse(&tenant_id) else {
+                continue;
+            };
+            let blocks = vec![chat::model::ContentBlock::Text {
+                text: "チャットへ作業を移せませんでした（依頼を投入する前に処理が止まりました）。もう一度呼んでください。"
+                    .into(),
+            }];
+            let mut tx = begin_tenant_tx(&self.pool, &tenant).await?;
+            let changed = sqlx::query(
+                "UPDATE channel_agent_reply SET visibility = 'failed', chat_thread_id = NULL, chat_title = NULL, \
+                   blocks = $4 \
+                 WHERE tenant_id = $1 AND org = $2 AND id = $3 AND chat_started_at IS NULL",
+            )
+            .bind(&tenant_id)
+            .bind(&org)
+            .bind(id)
+            .bind(sqlx::types::Json(&blocks))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            if changed.rows_affected() > 0 {
+                self.hub
+                    .publish(
+                        &tenant_id,
+                        channel,
+                        crate::pubsub::Signal::AgentReply { user_id: user },
+                    )
+                    .await;
+            }
+        }
+        Ok(())
     }
 
     async fn watch_page(

@@ -98,6 +98,21 @@ pub async fn begin_tenant_tx(pool: &PgPool, tenant: &TenantId) -> Result<TenantT
     })
 }
 
+/// [`set_tenant`] の、トランザクションを開いた接続を受け取る版（他のクレートが開いたトランザクションに、
+/// テナントの表の操作を足すとき・トランザクション限り）。
+///
+/// # Errors
+///
+/// 問い合わせの失敗。
+pub async fn set_tenant_on(conn: &mut PgConnection, tenant: &TenantId) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_catalog.set_config($1, $2, true)")
+        .bind(TENANT_SETTING)
+        .bind(tenant.as_str())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// すでに開いているトランザクションにテナント文脈を設定する。
 ///
 /// 自前で `begin` した処理を移すとき用。トランザクションの外では効かないので、型で
