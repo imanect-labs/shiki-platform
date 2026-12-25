@@ -24,7 +24,7 @@ bash scripts/build-qjs-guest.sh
   QuickJS-ng のソースを同梱し、ビルド時に wasi-sdk を取得する。
 - 出力: `crates/script-runtime/assets/shiki_qjs_guest.wasm`（約 0.8MB）。
 - いまコミットしている wasm: rquickjs-sys 0.15.0・sha256
-  `818c882d744e364bd731ad8023aba922f2b618c88474afaf8f5903c9ffa37fbb`。
+  `d51d3a1b4da557aaea62cc4adbcbde473da4679b24e04818ac6c98659c260bdf`。
 
 ビルド中間成果物（wasi-sdk 展開物等）はコンテナ内 `/tmp` に置き、ソースツリーへは残さない
 （`crates/script-runtime/guest/.gitignore`）。
@@ -37,14 +37,16 @@ rquickjs 0.12 に留まり、QuickJS の use-after-free の修正（RUSTSEC-2026
 `crates/script-runtime/guest/src/js_runtime.rs` に持ち、スクリプトから見える面は javy の既定の構成と同じにしてある。
 `crates/script-runtime/tests/guest_compat_it.rs` が、javy で作っていたゲストの結果を期待値として固定する。
 
-QuickJS の版が上がって変わり、戻していない差: スタックの行と桁の一部、例外の `stack` が自身のプロパティから
-`Error.prototype` 側へ移ったこと（`e.stack` の読み書きは同じだが、`Object.getOwnPropertyNames(e)` に出ない）、
+QuickJS の版が上がって変わり、戻していない差: スタックの行と桁の一部、fuel の消費量（例外を 1 回投げるごとに約 1.7 倍。
+例外の `stack` を以前と同じ自身のプロパティにするため。ほかの処理はおおむね同じか減る。配列のソートは約 +7%）、
 `Iterator.prototype` の追加のメソッド、正規表現の新しい構文（`(?i:…)` など）、擬似時計の 1 ティックのずれ。
 
 ## ライセンス
 
 - QuickJS-ng: MIT
 - rquickjs / rquickjs-sys: MIT
+- `guest/src/js_runtime.rs` のうち javy 8.0.0 から移して書き換えた部分: Apache-2.0 WITH LLVM-exception
+  （本文は `crates/script-runtime/guest/LICENSE-javy`。依存ではないので `cargo deny` は見ない）
 
 いずれも `deny.toml` の `allow` に含まれる permissive ライセンス。ホスト側依存
 （wasmtime = Apache-2.0 WITH LLVM-exception 等）は通常の依存グラフとして `cargo deny` が検査する。

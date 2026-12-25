@@ -4,6 +4,10 @@
 //! （RUSTSEC-2026-0709）を取り込めないので、使っていた分だけをここに持つ。**スクリプトから見える面
 //! （グローバル・`console`・`Math.random`・例外の文言）は javy の既定の構成と同じにする**。変えると保存済みの
 //! スクリプトの動きが変わる（`crates/script-runtime/tests/guest_compat_it.rs` が固定している）。
+//!
+//! ランタイムの初期化・`Math.random` の登録・`console`・例外と値の文字列化は、javy 8.0.0
+//! （<https://github.com/bytecodealliance/javy>・Apache-2.0 WITH LLVM-exception）の実装を移して書き換えたもの。
+//! ライセンスの本文は `../LICENSE-javy` にある。
 
 use std::io::Write;
 use std::mem::ManuallyDrop;
@@ -30,19 +34,81 @@ type Intrinsics = (
     intrinsic::Promise,
 );
 
-/// `error.stack` への代入を、どんな値でも受け付けるようにする。
+/// 例外の `stack` を、以前の QuickJS と同じ「書き換えられる自身のプロパティ」にする。
 ///
-/// 以前の QuickJS では `stack` は書き換えられる自身のプロパティだった。0.15 の QuickJS は `Error.prototype` の
-/// getter / setter で持ち、文字列以外の代入（`e.stack = undefined` など）で例外を投げるので、代入したら以前と
-/// 同じ自身のプロパティになるようにする。
-const ASSIGNABLE_ERROR_STACK: &str = r#"
+/// 0.15 の QuickJS は `stack` を `Error.prototype` の getter / setter で持つ。封印した例外や文字列以外の値の代入が
+/// 失敗し、`Object.getOwnPropertyNames(e)` にも出ない。QuickJS はスタックを記録するたびに（組み込みが投げる例外でも）
+/// `Error.prepareStackTrace` を呼ぶので、そこで自身のプロパティを作り、`Error.prototype` の側は消す。
+/// 文の組み立ては `quickjs.c` の `build_backtrace` と同じ形にする。スクリプトが設定した `Error.prepareStackTrace` は、
+/// 以前と同じく、読むとその値が返り、関数なら戻り値が `stack` になる。
+const OWN_ERROR_STACK: &str = r#"
 (function () {
+  var ErrorCtor = Error;
+  var isError = Error.isError;
+  var hasOwn = Object.hasOwn;
   var define = Object.defineProperty;
-  var stack = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');
-  stack.set = function (value) {
-    define(this, 'stack', { value: value, writable: true, enumerable: false, configurable: true });
-  };
-  define(Error.prototype, 'stack', stack);
+  var call = Reflect.apply;
+  var prepare = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
+  var custom;
+
+  // 例外のたびに通るので、呼び出しとオブジェクトの生成を減らしてある（スクリプトの fuel を使う）。
+  var own = { __proto__: null, value: undefined, writable: true, enumerable: false, configurable: true };
+
+  // 深さごとに、前に組み立てた 1 行。ループの中で繰り返し投げられる例外は、同じ行がほとんどになる。
+  var lines = { __proto__: null };
+
+  function format(sites) {
+    var text = '';
+    for (var i = 0; i < sites.length; i++) {
+      var site = sites[i];
+      var name = site.getFunctionName();
+      var file = site.getFileName();
+      var line = file === null ? null : site.getLineNumber();
+      var column = line === null ? null : site.getColumnNumber();
+      // 先頭だけは、構文の誤りの位置（関数の無い行）のことがある。
+      var bare = i === 0 && name === null && file !== null && site.getFunction() === null;
+      var last = lines[i];
+      if (last === undefined || last.name !== name || last.line !== line || last.column !== column
+          || last.file !== file || last.bare !== bare) {
+        var where = line === null ? file : file + ':' + line + ':' + column;
+        last = {
+          name: name, file: file, line: line, column: column, bare: bare,
+          text: bare ? '    at ' + where + '\n'
+            : '    at ' + (name === null ? '<anonymous>' : name) + ' (' + (file === null ? 'native' : where) + ')\n'
+        };
+        lines[i] = last;
+      }
+      text += last.text;
+    }
+    return text;
+  }
+
+  call(prepare.set, ErrorCtor, [function (error, sites) {
+    var stack;
+    if (typeof custom === 'function') {
+      try { stack = call(custom, ErrorCtor, [error, sites]); } catch (e) { stack = null; }
+    } else if (typeof error !== 'object' && typeof error !== 'function') {
+      // throw 'x' のような、stack を持てない値。
+      return '';
+    } else {
+      stack = format(sites);
+    }
+    if (isError(error) && !hasOwn(error, 'stack')) {
+      own.value = stack;
+      define(error, 'stack', own);
+      own.value = undefined;
+    }
+    // Error.captureStackTrace は戻り値を対象の stack にする。
+    return stack;
+  }]);
+  define(ErrorCtor, 'prepareStackTrace', {
+    __proto__: null,
+    get: function () { return custom; },
+    set: function (value) { custom = value; },
+    enumerable: prepare.enumerable,
+    configurable: prepare.configurable,
+  });
+  delete ErrorCtor.prototype.stack;
 })();
 "#;
 
@@ -61,12 +127,11 @@ impl JsRuntime {
         runtime.set_max_stack_size(MAX_STACK_BYTES);
         let context = ManuallyDrop::new(Context::custom::<Intrinsics>(&runtime)?);
         context.with(|cx| -> rquickjs::Result<()> {
-            // QuickJS の Math.random は時刻を種にする。ホストの時計は実行ごとに同じ値から始まるので、
-            // 乱数の種（WASI の random_get）から作る。
+            // javy と同じ実装（fastrand）にする。種は WASI の時計とスレッド ID から作られる。
             let math: Object<'_> = cx.globals().get("Math")?;
             math.set("random", Func::from(fastrand::f64))?;
             install_console(&cx)?;
-            cx.eval::<(), _>(ASSIGNABLE_ERROR_STACK)
+            cx.eval::<(), _>(OWN_ERROR_STACK)
         })?;
         Ok(Self {
             context,
@@ -117,9 +182,9 @@ pub fn from_js_error(cx: &Ctx<'_>, e: Error) -> anyhow::Error {
     let thrown = cx.catch();
     match thrown.clone().into_exception() {
         Some(exception) => anyhow::anyhow!("{exception}"),
-        None => anyhow::anyhow!(
-            value_to_string(thrown).unwrap_or_else(|_| "Internal error".to_string())
-        ),
+        None => {
+            anyhow::anyhow!(value_to_string(thrown).unwrap_or_else(|_| "Internal error".to_string()))
+        }
     }
 }
 
@@ -142,22 +207,29 @@ fn to_string_lossy(s: JsString<'_>) -> rquickjs::Result<String> {
 }
 
 /// QuickJS はサロゲートを 3 バイト（`ED A0..BF 80..BF`）で返す。Rust の lossy は 1 バイトずつ 3 文字に
-/// 置き換えるので、先に 1 文字にまとめる。正しい UTF-8 に `ED A0..BF` の並びは現れない。
+/// 置き換えるので、1 文字にまとめる。正しい区間はまとめて写す（1 バイトずつ写すと、大きな `console.log` が
+/// fuel を使い切る）。
 fn decode_wtf8_lossy(bytes: &[u8]) -> String {
-    // ほとんどの文字列は正しい UTF-8。大きな `console.log` で fuel を使い切らないよう、先にまとめて写す。
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        return s.to_string();
-    }
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = String::new();
     let mut rest = bytes;
-    while let Some((&first, tail)) = rest.split_first() {
-        if let [0xED, 0xA0..=0xBF, 0x80..=0xBF, after @ ..] = rest {
-            out.extend_from_slice("\u{FFFD}".as_bytes());
-            rest = after;
-        } else {
-            out.push(first);
-            rest = tail;
-        }
+    loop {
+        let error = match std::str::from_utf8(rest) {
+            Ok(valid) if out.is_empty() => return valid.to_owned(),
+            Ok(valid) => {
+                out.push_str(valid);
+                return out;
+            }
+            Err(error) => error,
+        };
+        let (valid, invalid) = rest.split_at(error.valid_up_to());
+        out.reserve(rest.len());
+        // SAFETY: `valid_up_to` までは正しい UTF-8 だと `from_utf8` が確かめている。
+        out.push_str(unsafe { std::str::from_utf8_unchecked(valid) });
+        out.push(char::REPLACEMENT_CHARACTER);
+        let skip = match invalid {
+            [0xED, 0xA0..=0xBF, 0x80..=0xBF, ..] => 3,
+            _ => error.error_len().unwrap_or(invalid.len()),
+        };
+        rest = &invalid[skip..];
     }
-    String::from_utf8_lossy(&out).into_owned()
 }

@@ -21,7 +21,7 @@ crate-type = ["cdylib"]
 # - bindgen: wasm32-wasip1 向けの束縛をビルド時に作る（同梱の束縛に無い）
 # - disable-assertions: QuickJS の assert を外す
 rquickjs = { version = "0.15", features = ["bindgen", "disable-assertions"] }
-# Math.random の実装（種は WASI の random_get）。
+# Math.random の実装（javy と同じ）。
 fastrand = "2.4"
 anyhow = "1"
 

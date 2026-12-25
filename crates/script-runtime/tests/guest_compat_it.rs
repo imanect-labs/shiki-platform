@@ -2,8 +2,6 @@
 //!
 //! 期待値は javy 8.0.0（rquickjs 0.12.1）で作っていたゲストの実際の結果。エンジンやゲストを替えて落ちたら、
 //! 期待値を書き換える前に、保存済みのスクリプトに影響しないかを確かめること。
-//! 代入していない `stack` は例外自身のプロパティではなくなった（`Object.getOwnPropertyNames(e)` に出ない。`e.stack` で
-//! 読む分には同じ）ので見ない。
 //! スタックの行と桁・`Math.random` の値・擬似時計の値・fuel の消費量は、QuickJS の版で変わるので見ない。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -155,7 +153,11 @@ fn console_keeps_its_shape_and_stringifies_arguments() {
             "var n = 0; var o = { toString: function () { n++; return 'x'; } }; console.log(o); console.error(o, o); return n;",
             json!(3),
         ),
-        // 大きな出力でも既定の fuel に収まる。
+        // 大きな出力でも既定の fuel に収まる。絵文字の途中で切れた文字（孤立サロゲート）が混じっても同じ。
+        (
+            "var s = 'x'.repeat(999999) + '😀'.slice(0, 1); for (var i = 0; i < 20; i++) { console.log(s); } return 1;",
+            json!(1),
+        ),
         (
             "for (var i = 0; i < 20; i++) { console.log('x'.repeat(1000000)); } return 1;",
             json!(1),
@@ -191,7 +193,7 @@ fn thrown_values_keep_their_messages() {
     ]);
 }
 
-/// `stack` は読めて、どんな値でも代入できる（代入しても列挙されない）。
+/// `stack` は書き換えられる自身のプロパティ。明示的に作った例外でも、組み込みが投げた例外でも同じ。
 fn error_stack_is_readable_and_assignable() {
     assert_values(&[
         (
@@ -205,6 +207,49 @@ fn error_stack_is_readable_and_assignable() {
         (
             "try { null.x; } catch (e) { e.stack = 1; var a = e.stack; e.stack = 's'; return [a, e.stack, typeof new Error('n').stack]; }",
             json!([1, "s", "string"]),
+        ),
+        (
+            "function probe(e) { var d = Object.getOwnPropertyDescriptor(e, 'stack'); \
+               var r = [Object.getOwnPropertyNames(e), typeof d.value, d.writable, d.enumerable, d.configurable, typeof new Proxy(e, {}).stack, \
+                 typeof JSON.parse(JSON.stringify(e, Object.getOwnPropertyNames(e))).stack]; \
+               Object.seal(e); e.stack = 's'; r.push(e.stack); Object.freeze(e); r.push(Reflect.set(e, 'stack', 't'), e.stack); return r; } \
+             var made = new Error('m'), thrown; try { null.x; } catch (e) { thrown = e; } return [probe(made), probe(thrown)];",
+            json!([
+                [["message", "stack"], "string", true, false, true, "string", "string", "s", false, "s"],
+                [["message", "stack"], "string", true, false, true, "string", "string", "s", false, "s"]
+            ]),
+        ),
+        (
+            "var e = new Error('m'), p = new Error('p'); Object.setPrototypeOf(p, null); \
+             return [delete e.stack, typeof e.stack, 'stack' in Error.prototype, typeof p.stack];",
+            json!([true, "undefined", false, "string"]),
+        ),
+        (
+            "class E extends Error { get stack() { return 'mine'; } } return new E('a').stack === 'mine';",
+            json!(false),
+        ),
+        // 行と桁を除いたスタックの形（スクリプトの関数・組み込みの関数・構文の誤りの位置）。
+        (
+            "function f() { [1].map(function () { JSON.parse('{bad'); }); } \
+             try { f(); } catch (e) { return e.stack.replace(/:\\d+/g, '').split('\\n'); }",
+            json!([
+                "    at <input>",
+                "    at parse (native)",
+                "    at <anonymous> (eval_script)",
+                "    at map (native)",
+                "    at f (eval_script)",
+                "    at main (eval_script)",
+                "    at <anonymous> (eval_script)",
+                "    at <eval> (eval_script)",
+                ""
+            ]),
+        ),
+        (
+            "var before = typeof Error.prepareStackTrace; \
+             Error.prepareStackTrace = function (e, sites) { return [e.message, sites[0].getFunctionName()]; }; \
+             var custom = new Error('m').stack; Error.prepareStackTrace = undefined; \
+             var o = {}; Error.captureStackTrace(o); return [before, custom, typeof new Error('m').stack, typeof o.stack];",
+            json!(["undefined", ["m", "main"], "string", "string"]),
         ),
         (
             "class E extends Error { constructor(m) { super(m); this.stack = null; } } return [new E('a').stack, new E('a').message];",
