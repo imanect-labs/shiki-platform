@@ -13,6 +13,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { BrandMark } from "@/components/shell/brand-logo";
 import { CHROME_TRAY, MenuMarkButton } from "@/components/shell/header";
 import {
   adminEntry,
@@ -45,9 +46,9 @@ function Rail({ active, sections }: { active: AdminSection; sections: AdminSecti
           <Link
             href="/"
             aria-label="shiki に戻る"
-            className="mb-2 flex size-8 items-center justify-center rounded-lg bg-primary text-[13px] font-bold text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="group mb-2 flex size-9 items-center justify-center rounded-lg outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-sidebar-ring"
           >
-            四
+            <BrandMark className="size-7 transition-transform duration-[var(--duration-normal)] ease-[var(--ease-standard)] group-hover:scale-110" />
           </Link>
         </TooltipTrigger>
         <TooltipContent side="right">shiki に戻る</TooltipContent>

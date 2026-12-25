@@ -17,6 +17,7 @@ import {
   Hourglass,
   Loader2,
   MinusCircle,
+  TriangleAlert,
   XCircle,
 } from "lucide-react";
 
@@ -42,11 +43,29 @@ const STATUS: Record<YuiRun["status"], StatusView> = {
   skipped: { label: "見送り（同時実行の上限）", icon: MinusCircle, tone: "text-muted-foreground" },
 };
 
-const TONE_BORDER: Record<ReplyTone, string> = {
-  neutral: "border-border",
-  success: "border-[color:var(--season-summer)]",
-  warning: "border-[color:var(--season-autumn)]",
-  error: "border-destructive",
+/// 結果の節の色合い。左端の色の線（角丸と合わずに帯に見える・shiki-test#161）はやめ、色合いはアイコンと
+/// 読み上げの文で伝える。枠と背景は、注意・失敗のときだけ薄くその色に寄せる（成功・中立は無彩色）。
+const TONE: Record<ReplyTone, { box: string; icon?: React.ElementType; iconTone?: string; label?: string }> = {
+  neutral: { box: "border-border/70 bg-background/60" },
+  success: {
+    box: "border-border/70 bg-background/60",
+    icon: CheckCircle2,
+    iconTone: "text-season-summer",
+    label: "成功",
+  },
+  warning: {
+    box: "border-season-autumn/40 bg-season-autumn/[0.06]",
+    icon: TriangleAlert,
+    // 秋色そのままではライトの薄い背景に対して 3:1 に届かない（約 2.8:1）。文字色へ寄せて濃くする（ダークでは明るくなる）。
+    iconTone: "text-[color-mix(in_oklab,var(--season-autumn)_75%,var(--foreground))]",
+    label: "注意",
+  },
+  error: {
+    box: "border-destructive/35 bg-destructive/[0.05]",
+    icon: XCircle,
+    iconTone: "text-destructive",
+    label: "失敗",
+  },
 };
 
 /// 状態の表示。待機中は何を待っているか、成功でも業務上の失敗・注意を返したなら「完了」とその色にする
@@ -315,19 +334,33 @@ export function YuiRunResult({ run, loaded }: { run: YuiRun; loaded: LoadedRun }
 
 /// 結果の 1 節（見出し・色合い・形ごとの中身）。
 function ReplySectionView({ section: s, failedAfter }: { section: ReplySection; failedAfter: boolean }) {
+  const tone = TONE[s.tone];
+  const Icon = tone.icon;
+  const status = tone.label ? <span className="sr-only">{tone.label}: </span> : null;
   return (
     <section
-      className={cn("min-w-0 rounded-md border-l-2 bg-background/60 py-1 pl-2.5 pr-1", TONE_BORDER[s.tone])}
+      className={cn("flex min-w-0 items-start gap-2 rounded-md border px-2.5 py-1.5", tone.box)}
       data-testid="yui-run-section"
       data-format={s.format}
       data-tone={s.tone}
     >
-      {s.label ? <h4 className="mb-0.5 text-[12px] font-semibold text-foreground">{s.label}</h4> : null}
-      <SectionBody section={s} />
-      {s.truncated ? <p className="mt-0.5 text-[11px] text-muted-foreground">長いため途中までを表示しています</p> : null}
-      {failedAfter && s.tone === "success" ? (
-        <p className="mt-0.5 text-[11px] text-destructive">この後の処理で失敗しました</p>
-      ) : null}
+      {Icon ? <Icon className={cn("mt-[3px] size-3.5 shrink-0", tone.iconTone)} aria-hidden /> : null}
+      <div className="min-w-0 flex-1">
+        {/* 色合いの読み上げは見出しの中に入れる（見出しへ直接移動しても伝わる）。見出しが無ければ本文の前に置く。 */}
+        {s.label ? (
+          <h4 className="mb-0.5 text-[12px] font-semibold text-foreground">
+            {status}
+            {s.label}
+          </h4>
+        ) : (
+          status
+        )}
+        <SectionBody section={s} />
+        {s.truncated ? <p className="mt-0.5 text-[11px] text-muted-foreground">長いため途中までを表示しています</p> : null}
+        {failedAfter && s.tone === "success" ? (
+          <p className="mt-0.5 text-[11px] text-destructive">この後の処理で失敗しました</p>
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -341,7 +374,13 @@ function SectionBody({ section: s }: { section: ReplySection }) {
       return (
         <YuiActionContext.Provider value={null}>
           <DataGridHostContext.Provider value={null}>
-            <Markdown external className="text-[13px]">
+            {/* 先頭・末尾のブロックの上下の余白を消す（見出しが無いとき、色合いのアイコンと本文の頭を揃える）。
+                別行立ての数式は包みの内側の `.katex-display` が余白（1em）を持つので、包みがその親の先頭（末尾）に
+                あるときは消す（リスト・引用の頭の数式も揃う。段落の後に続く数式の余白は残す）。 */}
+            <Markdown
+              external
+              className="text-[13px] [&>:first-child]:!mt-0 [&>:last-child]:!mb-0 [&>blockquote>:first-child]:!mt-0 [&>blockquote>:last-child]:!mb-0 [&_:first-child>.katex-display]:!mt-0 [&_:last-child>.katex-display]:!mb-0"
+            >
               {s.text}
             </Markdown>
           </DataGridHostContext.Provider>

@@ -1,0 +1,37 @@
+{
+  "id": "quarterly-report",
+  "format": "slide",
+  "title": "四半期の業績報告",
+  "summary": "結論と 4 つの数字 → 売上のグラフ → 事業ごとの状況 → 課題と打ち手 → 次の重点。経営会議の 6 枚。",
+  "description": "大きな文字と余白で、結論だけが目に入る報告の型です。差し色は、いちばん見てほしい所にだけ使います。売上のグラフはエディタで数字を直すと棒の高さも変わります。",
+  "category": "経営・企画",
+  "tags": ["報告", "業績", "経営会議", "グラフ", "KPI"],
+  "file_name": "四半期の業績報告",
+  "prompts": [
+    "添付の売上の CSV から、2 枚目の 4 つの数字を埋めて",
+    "事業ごとの表を、計画比の低い順に並べ替えて",
+    "課題と打ち手を、役員が 30 秒で読める長さに縮めて",
+    "このスライドから、社内向けの 3 行の要約を書いて"
+  ],
+  "swatch": ["base", "accent"],
+  "palettes": [
+    {
+      "id": "vermilion",
+      "name": "生成りと朱",
+      "base_theme": "plain",
+      "colors": { "base": "#f6f4ef", "ink": "#15140f", "accent": "#d63a20", "accent_text": "#c4331b", "on_accent": "#ffffff", "muted": "#66635a", "line": "#c9c5b9", "bar": "#c4c0b4" }
+    },
+    {
+      "id": "ultramarine",
+      "name": "白と群青",
+      "base_theme": "mist",
+      "colors": { "base": "#ffffff", "ink": "#0f1420", "accent": "#2341d6", "accent_text": "#2341d6", "on_accent": "#ffffff", "muted": "#5d6474", "line": "#cfd4de", "bar": "#c3c9d6" }
+    },
+    {
+      "id": "orange",
+      "name": "薄青と橙",
+      "base_theme": "ocean",
+      "colors": { "base": "#eaf0f4", "ink": "#0f1d29", "accent": "#bd4a08", "accent_text": "#ad4306", "on_accent": "#ffffff", "muted": "#50606d", "line": "#c2ced7", "bar": "#b5c3ce" }
+    }
+  ]
+}

@@ -67,6 +67,8 @@ pub async fn create_thread(
     // skill / ミニアプリの選択を**作成者の権限**で解決し、version 込みでピンする（Task 6.7/6.10・
     // #344 で複数化）。ミニアプリ指定時は skill ピンをバンドル定義から引く（個別指定より優先）。
     let skill_pins: Vec<chat::SkillPin>;
+    // 声掛け（`opening: true` のときだけ置く・#1482）。ミニアプリ経由では使わない。
+    let mut opening: Option<String> = None;
     let mut mini_app_pin: Option<(Uuid, i64)> = None;
     if let Some(pin) = req.mini_app {
         let resolved = state
@@ -102,7 +104,7 @@ pub async fn create_thread(
             (None, None) => Vec::new(),
         };
         // スレッド作成時のピンは「最初からロード済み」の宣言であり起動ではない（`None`）。
-        skill_pins = super::chat_skills::resolve_skill_pins(
+        let (pins, skill_opening) = super::chat_skills::resolve_skill_pins_with_opening(
             &state,
             &ctx,
             &requested,
@@ -110,6 +112,10 @@ pub async fn create_thread(
             trace.as_deref(),
         )
         .await?;
+        skill_pins = pins;
+        if req.opening == Some(true) {
+            opening = skill_opening;
+        }
     }
 
     // ワークスペース場所は **thread 作成前に**認可検証する（不正なら孤児 thread を残さない）。
@@ -199,6 +205,11 @@ pub async fn create_thread(
             .await?;
         thread.search_folder_id = Some(folder_id);
         thread.search_folder_name = Some(name);
+    }
+    if let Some(text) = opening {
+        store
+            .insert_opening(&ctx, thread.id, &text, trace.as_deref())
+            .await?;
     }
     Ok(Json(thread))
 }
@@ -359,7 +370,7 @@ pub async fn get_messages(
     request_body = PostMessageRequest,
     responses(
         (status = 202, description = "受理（生成は接続非依存ジョブで継続）", body = PostMessageResponse),
-        (status = 400, description = "空メッセージ・組織で使えないモデル・未知のツール名／指定できないツール"),
+        (status = 400, description = "空メッセージ・組織で使えないモデル・未知のツール名／指定できないツール・添付の node_id が UUID でない"),
         (status = 403, description = "投稿権限なし"),
         (status = 404, description = "存在しない"),
         (status = 503, description = "chat 無効"),
@@ -376,7 +387,8 @@ pub async fn post_message(
     // この発話にだけ使ってほしいツール（#734）。指定できる集合での照合・重複除去（400）。
     // 誘導のみで権限ではないため、ここでは認可を引かない（提示はワーカーのプロファイルが決める）。
     let requested_tools = super::chat_dto::parse_requested_tools(req.tools.as_deref())?;
-    let attachments = req.attachments.unwrap_or_default();
+    // 添付の node_id は UUID のみ受理（#896・不正値は保存前に 400）。
+    let attachments = super::chat_dto::parse_attachments(req.attachments)?;
     // 選択コンテキストの受理検証（fail-closed・存在秘匿・chat_selection.rs 参照）。
     let selection =
         super::chat_selection::resolve_selection(&state, &ctx, req.context, trace.as_deref())

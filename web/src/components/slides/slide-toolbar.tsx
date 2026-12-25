@@ -20,6 +20,7 @@ import {
   ChartLine,
   ChartPie,
   GitCommitHorizontal,
+  Network,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -105,6 +106,7 @@ const INSERT_ICONS: Record<string, LucideIcon> = {
   "line-chart": ChartLine,
   donut: ChartPie,
   timeline: GitCommitHorizontal,
+  org: Network,
   hbars: ChartBarBig,
   gantt: ChartGantt,
   breakdown: Sigma,
@@ -121,7 +123,7 @@ const INSERT_GROUPS: readonly (readonly string[])[] = [
 ];
 const INSERT_SUBMENUS: readonly { label: string; icon: LucideIcon; ids: readonly string[]; testId: string }[] = [
   { label: "強調", icon: PanelTop, ids: ["heading-bar", "statement", "takeaway"], testId: "slide-insert-emphasis" },
-  { label: "図", icon: ChartColumn, ids: ["chart", "line-chart", "hbars", "donut", "timeline", "gantt", "breakdown"], testId: "slide-insert-figures" },
+  { label: "図", icon: ChartColumn, ids: ["chart", "line-chart", "hbars", "donut", "timeline", "org", "gantt", "breakdown"], testId: "slide-insert-figures" },
 ];
 /// 上のどれにも入れていないブロック（タグ・区切り線など）。新しいブロックがメニューから漏れないよう残りを並べる。
 const INSERT_TAIL: readonly string[] = INSERT_BLOCKS.map((b) => b.id).filter(
@@ -717,7 +719,7 @@ export function SlideToolbar({
   /// 編集中のスライドのレイアウト（レイアウトの一覧で印を付ける。どれとも言えなければ null）。
   currentLayout?: string | null;
   /// レイアウトを選んだ（組み直しを頼んだ直後に呼ぶ）。
-  onRelayout?: (layout: string) => void;
+  onRelayout?: (layout: string, req: number) => void;
   /// 画像の挿入（ドライブから選ぶ・コンピュータから上げる）。無ければメニューに出さない。
   image?: {
     fromDrive: () => void;
@@ -1103,7 +1105,8 @@ export function SlideToolbar({
             </PopoverTrigger>
             <PopoverContent
               align="end"
-              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
+              collisionPadding={12}
+              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)] lg:w-[min(46rem,var(--radix-popover-content-available-width))]"
               onCloseAutoFocus={keepCanvasFocus}
               aria-labelledby="slide-relayout-title"
             >
@@ -1115,8 +1118,8 @@ export function SlideToolbar({
                 testId="slide-relayout"
                 current={currentLayout}
                 onPick={(l) => {
-                  c()?.relayout(l.id);
-                  onRelayout?.(l.id);
+                  const req = c()?.relayout(l.id);
+                  if (req !== undefined) onRelayout?.(l.id, req);
                   setLayoutOpen(false);
                 }}
               />

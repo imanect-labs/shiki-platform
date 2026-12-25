@@ -70,43 +70,47 @@ export function LayoutGallery({
   current?: string | null;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-2 md:grid-cols-4" data-testid={`${testId}-gallery`}>
-      {SLIDE_LAYOUTS.map((l) => (
-        <button
-          key={l.id}
-          type="button"
-          onClick={() => onPick(l)}
-          aria-current={l.id === current ? "true" : undefined}
-          className="group rounded-lg p-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          data-testid={`${testId}-${l.id}`}
-        >
-          {/* いまのレイアウトはテーマの一覧と同じ印（枠とチェック）で示す。 */}
-          <div className="relative">
-            <SlideFrame
-              slide={{ id: l.id, html: layoutPreviewHtml(l), notes: "", bg: null, hidden: false }}
-              title={`${l.label} のレイアウト`}
-              theme={theme}
-              className={cn(
-                "rounded-md shadow-none transition-shadow group-hover:shadow-sm",
-                l.id === current && "ring-2 ring-primary ring-offset-2 ring-offset-popover",
-              )}
-            />
-            {l.id === current ? (
-              <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
-                <Check className="size-2.5" strokeWidth={3.5} aria-hidden />
-              </span>
-            ) : null}
-          </div>
-          <div
-            className={cn(
-              "mt-1 truncate px-0.5 text-xs",
-              l.id === current ? "font-medium text-foreground" : "text-foreground/80",
-            )}
+    // 列の数は置き場所の幅で決める（ポップオーバーの広い作業面では 5 列にし、25 のレイアウトを 900px の高さでも
+    // 1 画面に収める。4 列では 7 行になり、最後の行が画面の下端で切れてスクロールしないと見えなかった）。
+    <div className="@container">
+      <div className="grid grid-cols-3 gap-2 @lg:grid-cols-4 @2xl:grid-cols-5" data-testid={`${testId}-gallery`}>
+        {SLIDE_LAYOUTS.map((l) => (
+          <button
+            key={l.id}
+            type="button"
+            onClick={() => onPick(l)}
+            aria-current={l.id === current ? "true" : undefined}
+            className="group rounded-lg p-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid={`${testId}-${l.id}`}
           >
-            {l.label}
-          </div>
-        </button>
-      ))}
+            {/* いまのレイアウトはテーマの一覧と同じ印（枠とチェック）で示す。 */}
+            <div className="relative">
+              <SlideFrame
+                slide={{ id: l.id, html: layoutPreviewHtml(l), notes: "", bg: null, hidden: false }}
+                title={`${l.label} のレイアウト`}
+                theme={theme}
+                className={cn(
+                  "rounded-md shadow-none transition-shadow group-hover:shadow-sm",
+                  l.id === current && "ring-2 ring-primary ring-offset-2 ring-offset-popover",
+                )}
+              />
+              {l.id === current ? (
+                <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
+                  <Check className="size-2.5" strokeWidth={3.5} aria-hidden />
+                </span>
+              ) : null}
+            </div>
+            <div
+              className={cn(
+                "mt-1 truncate px-0.5 text-xs",
+                l.id === current ? "font-medium text-foreground" : "text-foreground/80",
+              )}
+            >
+              {l.label}
+            </div>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -719,7 +723,10 @@ function SlideFilmstripImpl({
             <PopoverContent
               side="right"
               align="end"
-              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
+              collisionPadding={12}
+              // 一覧の右に開くので、幅はボタンの右に空いている幅までにする（サイドバーを開いたときや 1024px 以下の画面で、
+              // 決まった幅のままでは右端が画面の外に出た）。列の数は幅に合わせて 3〜5 列に変わる。
+              className="max-h-(--radix-popover-content-available-height) w-[min(38rem,var(--radix-popover-content-available-width))] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)] lg:w-[min(46rem,var(--radix-popover-content-available-width))]"
               // 選んですぐキャンバスの文字を押したとき、閉じる動きの後でボタンへフォーカスを戻して奪わない。
               onCloseAutoFocus={keepCanvasFocus}
             >

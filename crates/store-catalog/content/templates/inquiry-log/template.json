@@ -1,0 +1,40 @@
+{
+  "id": "inquiry-log",
+  "format": "table",
+  "title": "問い合わせ管理",
+  "summary": "受付日・件名・種別・状態・担当・回答期限を 1 つの台帳に。対応漏れと遅れが見える表。",
+  "description": "メール・電話・フォームから来た問い合わせを 1 つの台帳に載せ、状態と回答期限で遅れを見つけられる形です。種別ごとの件数を集計すると、回答例を先に作るべき問い合わせが分かります。",
+  "category": "カスタマー",
+  "tags": ["問い合わせ", "サポート", "台帳", "対応履歴"],
+  "file_name": "問い合わせ管理",
+  "prompts": [
+    "回答期限を過ぎていて、状態が「完了」でない問い合わせを教えて",
+    "今月の問い合わせを種別ごとに数えて",
+    "「請求」の問い合わせの対応内容から、よくある質問の回答例を 5 つ作って",
+    "担当ごとの未対応の件数を出して"
+  ],
+  "table": {
+    "schema": {
+      "fields": [
+        { "key": "received_on", "display_name": "受付日", "type": "date", "required": true, "indexed": true },
+        { "key": "subject", "display_name": "件名", "type": "text", "required": true, "searchable": true },
+        { "key": "customer", "display_name": "お客さま", "type": "text", "searchable": true },
+        { "key": "channel", "display_name": "受付の経路", "type": "select", "indexed": true,
+          "options": ["メール", "電話", "フォーム", "チャット"] },
+        { "key": "category", "display_name": "種別", "type": "select", "indexed": true,
+          "options": ["請求", "ログイン", "使い方", "不具合", "契約", "その他"] },
+        { "key": "state", "display_name": "状態", "type": "select", "indexed": true,
+          "options": ["未対応", "対応中", "回答済み", "完了"] },
+        { "key": "assignee", "display_name": "担当", "type": "user_ref", "indexed": true },
+        { "key": "due_on", "display_name": "回答期限", "type": "date", "indexed": true },
+        { "key": "answer", "display_name": "対応内容", "type": "text", "searchable": true }
+      ]
+    },
+    "sample_rows": [
+      { "received_on": "2026-01-13", "subject": "請求書の宛名を変えたい", "customer": "〇〇商事", "channel": "メール", "category": "請求", "state": "回答済み", "assignee": "佐藤", "due_on": "2026-01-14", "answer": "変更の手順を案内" },
+      { "received_on": "2026-01-13", "subject": "ログインできない", "customer": "〇〇製作所", "channel": "電話", "category": "ログイン", "state": "対応中", "assignee": "鈴木", "due_on": "2026-01-14" },
+      { "received_on": "2026-01-14", "subject": "CSV の出力方法", "customer": "〇〇物流", "channel": "フォーム", "category": "使い方", "state": "未対応", "due_on": "2026-01-15" },
+      { "received_on": "2026-01-14", "subject": "契約の更新時期", "customer": "〇〇フーズ", "channel": "メール", "category": "契約", "state": "完了", "assignee": "山田", "due_on": "2026-01-16", "answer": "更新日と手続きを案内" }
+    ]
+  }
+}

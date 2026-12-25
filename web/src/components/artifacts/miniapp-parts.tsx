@@ -64,6 +64,7 @@ const SKILL_PART: Record<SkillPart, string> = {
   scripts: "スクリプト",
   references: "参考資料",
   command: "チャットで呼ぶコマンド",
+  opening: "始めたときの声掛け",
 };
 
 /// 差が無いときの言い方（調べた範囲を言う・付録 C の P7）。ワークフローの要る権限は、前もって確かめられないブロック

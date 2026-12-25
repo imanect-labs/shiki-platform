@@ -8,7 +8,8 @@
 /// 見せない（BUG-189）。
 
 import * as React from "react";
-import { Check, Search, Sparkles, X } from "lucide-react";
+import Link from "next/link";
+import { Check, Plus, Search, Sparkles, X } from "lucide-react";
 
 import { ListLoadFailed, ListMore } from "@/components/artifacts/shared-more";
 import {
@@ -28,26 +29,31 @@ import { cn } from "@/lib/utils";
 const CHIPS = 6;
 
 const CHIP =
-  "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs transition-colors pointer-coarse:py-1.5";
+  "inline-flex h-7 items-center gap-1 rounded-full border px-3 text-xs outline-none pointer-coarse:h-8 " +
+  "transition-[color,background-color,border-color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] " +
+  "active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring";
 
 export function SkillPicker({
   selected,
   onSelect,
   empty = null,
+  loading = null,
 }: {
   selected: ArtifactMeta | null;
   onSelect: (skill: ArtifactMeta | null) => void;
   empty?: React.ReactNode;
+  /// 一覧を読み込んでいる間に出すもの（チップの形の仮置き。読み終えて入れ替わっても段の高さが変わらない）。
+  loading?: React.ReactNode;
 }) {
   const list = useArtifactList("skill");
   const skills = list.items ?? [];
   const [open, setOpen] = React.useState(false);
 
-  // 読み込み中は何も出さない（説明も出さない。読み終えてから説明→チップへ入れ替わる揺れを避ける）。
-  if (list.items === null) return null;
+  // 読み込み中は説明を出さない（読み終えてから説明→チップへ入れ替わる揺れを避ける）。仮置きだけ出す。
+  if (list.items === null) return <>{loading}</>;
   if (list.error) {
     return (
-      <div className="flex justify-center" aria-label="スキルを選択">
+      <div className="flex" aria-label="スキルを選択">
         <ListLoadFailed what="スキルの一覧" compact onRetry={list.reload} />
       </div>
     );
@@ -61,7 +67,7 @@ export function SkillPicker({
   const searchable = skills.length > chips.length || list.hasMore;
 
   return (
-    <div className="flex flex-wrap items-center justify-center gap-1.5" aria-label="スキルを選択">
+    <div className="flex flex-wrap items-center gap-1.5" aria-label="スキルを選択">
       <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
         <Sparkles className="size-3.5" aria-hidden />
         スキル:
@@ -77,8 +83,8 @@ export function SkillPicker({
             className={cn(
               CHIP,
               active
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-border bg-card text-foreground/70 hover:border-primary/40 hover:text-foreground",
+                ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                : "border-border bg-card text-foreground/75 shadow-xs hover:border-primary/40 hover:text-foreground",
             )}
           >
             {s.name}
@@ -90,7 +96,7 @@ export function SkillPicker({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className={cn(CHIP, "border-dashed border-border text-muted-foreground hover:border-primary/40 hover:text-foreground")}
+          className={cn(CHIP, "border-dashed border-foreground/20 text-muted-foreground hover:border-primary/40 hover:bg-background/60 hover:text-foreground")}
           data-testid="skill-picker-search"
         >
           <Search className="size-3" aria-hidden />
@@ -194,6 +200,16 @@ function SkillSearchDialog({
           ) : null}
         </ul>
         <ListMore noun="スキル" found={skills.length > 0} list={list} compact />
+        {/* 手元に無いスキルはストアで探して追加する（#1482）。 */}
+        <Link
+          href="/store?kind=skills"
+          onClick={() => onOpenChange(false)}
+          data-testid="skill-picker-store"
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-dashed text-sm text-foreground/80 outline-none transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Plus className="size-4" aria-hidden />
+          ストアでスキルを探す
+        </Link>
       </DialogContent>
     </Dialog>
   );
