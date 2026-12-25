@@ -263,3 +263,9 @@ fn offline_attribute_is_not_downloaded() {
     );
     assert_eq!(read(&root, "f"), Err(Error::NotDownloaded));
 }
+
+/// 一時的なもの。Windows だけで落ちたときに ci-ok も落ちることを確かめたら消す。
+#[test]
+fn deliberate_failure_to_check_ci_ok() {
+    panic!("わざと落としている");
+}
