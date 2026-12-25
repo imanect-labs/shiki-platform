@@ -456,7 +456,7 @@ test("機能の要望：種別で見出しが変わり、同意して送ると�
   ).toBeVisible();
   // 種別を変えても、書いた内容は残り、見出しだけが変わる。
   await page.getByLabel("題名（必須）").fill(wish.title);
-  await page.getByLabel("種別").selectOption({ label: "機能の要望" });
+  await page.getByRole("combobox").selectOption({ label: "機能の要望" });
   await expect(page.getByLabel("欲しい機能をひとことで（必須）")).toHaveValue(
     wish.title,
   );
@@ -535,7 +535,7 @@ test("機能の要望：共有禁止では選べず、理由と下書きの扱�
   await expect(page.getByText(reason, { exact: true })).toBeVisible();
   await expect(
     page.getByRole("option", { name: "機能の要望" }),
-  ).toBeDisabled();
+  ).toHaveAttribute("disabled", "");
   await shot(page, "request-prohibited");
   // 禁止される前に書いた下書きは、種別を選び直すまで送れない。取り下げはできる。
   await page.goto(`/bug-reports/${report.id}`);
@@ -546,7 +546,7 @@ test("機能の要望：共有禁止では選べず、理由と下書きの扱�
   await expect(
     page.getByRole("button", { name: "報告を取り下げる" }),
   ).toBeEnabled();
-  await page.getByLabel("種別").selectOption({ label: "その他" });
+  await page.getByRole("combobox").selectOption({ label: "その他" });
   await expect(next).toBeEnabled();
 });
 
@@ -575,7 +575,7 @@ test("機能の要望：書いている間に共有が禁止されたら、サ�
         }),
   );
   await page.goto("/bug-reports/new");
-  await page.getByLabel("種別").selectOption({ label: "機能の要望" });
+  await page.getByRole("combobox").selectOption({ label: "機能の要望" });
   await page.getByLabel("欲しい機能をひとことで（必須）").fill("書き出し");
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "送信内容を確認" }).click();
