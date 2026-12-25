@@ -579,7 +579,11 @@ impl StreamState {
         {
             Ok(g) => self.grant = g,
             Err(messaging::Error::NotFound | messaging::Error::Forbidden(_)) => self.leave(),
-            Err(e) => tracing::warn!(error = %e, "messaging stream: 権限の引き直しに失敗"),
+            Err(e) => {
+                // 確かめられないまま古い許可で配信を続けない。接続を閉じ、繋ぎ直し（購読の開始の認可）に任せる。
+                tracing::warn!(error = %e, "messaging stream: 権限の引き直しに失敗したため接続を閉じる");
+                self.closed = true;
+            }
         }
     }
 
@@ -600,7 +604,16 @@ impl StreamState {
             let me = self.ctx.principal().id.clone();
             tokio::select! {
                 s = self.sub.recv() => match s {
-                    Some(Signal::Changed) => self.refresh().await,
+                    Some(Signal::Changed) => {
+                        // 取りこぼした合図に剥奪の Leave があったかもしれない。読み直す前に権限を引き直す。
+                        if self.sub.take_lagged() {
+                            self.recheck().await;
+                            if self.closed {
+                                continue;
+                            }
+                        }
+                        self.refresh().await;
+                    }
                     Some(Signal::Leave { user_id }) if user_id == me => self.recheck().await,
                     Some(Signal::Channel) => {
                         self.pending.push_back(Event::default().event("channel").data("{}"));
@@ -645,7 +658,10 @@ pub async fn stream_channel(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let svc = service(&state)?.clone();
-    // 購読の開始時に読めることを確かめる（読めなければ 404）。以後は許可を持ち回り、TTL で引き直す。
+    // 先に購読してから読めることを確かめる（読めなければ 404）。確かめた後に届いた剥奪の合図（Leave）を
+    // 取りこぼさない。以後は許可を持ち回り、合図と TTL で引き直す。
+    // トピックは AuthContext の tenant_id から組む（呼び出し側の値を使わない・PIT-66）。
+    let sub = svc.hub().subscribe(ctx.tenant_id(), id);
     let grant = svc.authorize_read(&ctx, id).await.map_err(error)?;
     let since = headers
         .get("last-event-id")
@@ -656,8 +672,6 @@ pub async fn stream_channel(
         .unwrap_or_else(Utc::now)
         // 端末の時計が進んでいても、未来の起点で発言を取りこぼさない。
         .min(Utc::now());
-    // トピックは AuthContext の tenant_id から組む（呼び出し側の値を使わない・PIT-66）。
-    let sub = svc.hub().subscribe(ctx.tenant_id(), id);
     let st = StreamState {
         svc,
         ctx,

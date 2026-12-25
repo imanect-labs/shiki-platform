@@ -187,7 +187,7 @@ async fn messaging_http_stream_closes_on_revocation_and_stays_in_org() {
         messaging::pubsub::Hub::local(),
         Arc::new(messaging::files::NoFiles),
     ));
-    state.messaging = Some(svc);
+    state.messaging = Some(svc.clone());
     let app = build_router(state);
 
     let (status, ch) = call(
@@ -270,6 +270,58 @@ async fn messaging_http_stream_closes_on_revocation_and_stays_in_org() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 組織の member から外すと、参加していない公開チャンネルの購読にも leave が届いて閉じる（S16・D15）。
+    let (status, public) = call(
+        &app,
+        "sid-alice",
+        "POST",
+        "/messaging/channels",
+        json!({"name": "全体", "kind": "public"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{public}");
+    let pid = public["id"].as_str().unwrap().to_string();
+    let (status, mut prx) = open_stream(
+        &app,
+        "sid-bob",
+        &format!("/messaging/channels/{pid}/stream"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let bob = authz::AuthContext::new(
+        {
+            let mut p = session_record(now() + 3600, None, "csrf").principal;
+            p.id = "bob".into();
+            p.groups = vec![format!("/{org}")];
+            p
+        },
+        org.clone(),
+        authz::TenantId::parse("default").unwrap(),
+    );
+    fga.delete_tuple(
+        &bob.subject(),
+        Relation::Member,
+        &bob.ns().organization(bob.org()),
+    )
+    .await
+    .unwrap();
+    svc.notify_left_org(bob.tenant(), bob.org(), "bob").await;
+    next_event(&mut prx, "leave").await;
+    let (status, _) = call(
+        &app,
+        "sid-alice",
+        "POST",
+        &format!("/messaging/channels/{pid}/messages"),
+        json!({"blocks": [{"type": "text", "text": "組織を外した後の発言"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rest = events_until_closed(&mut prx).await;
+    assert!(
+        rest.iter().all(|e| !e.starts_with("message")),
+        "組織を外した後に発言が届いた: {rest:?}"
+    );
 
     // 監査担当者の経路は /org-audit に分かれ、監査担当者でなければ middleware で拒否される。
     let (status, _) = call(

@@ -115,6 +115,7 @@ impl Hub {
     #[must_use]
     pub fn subscribe(&self, tenant_id: &str, channel: Uuid) -> Subscription {
         Subscription {
+            lagged: false,
             topic: topic(tenant_id, channel),
             rx: self.tx.subscribe(),
         }
@@ -148,6 +149,8 @@ async fn relay(
 pub struct Subscription {
     topic: String,
     rx: broadcast::Receiver<(String, Signal)>,
+    /// 取りこぼしがあった（`Leave` などの合図も落ちたかもしれない）。[`Self::take_lagged`] で読む。
+    lagged: bool,
 }
 
 impl Subscription {
@@ -158,10 +161,21 @@ impl Subscription {
             match self.rx.recv().await {
                 Ok((topic, signal)) if topic == self.topic => return Some(signal),
                 Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => return Some(Signal::Changed),
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    self.lagged = true;
+                    return Some(Signal::Changed);
+                }
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
+    }
+}
+
+impl Subscription {
+    /// 前回から取りこぼしがあったか（読んだら戻す）。あれば、配信の前に権限を引き直す（落ちた合図に
+    /// 剥奪の `Leave` が含まれていたかもしれない）。
+    pub fn take_lagged(&mut self) -> bool {
+        std::mem::take(&mut self.lagged)
     }
 }
 
@@ -190,5 +204,20 @@ mod tests {
         // a は自テナントの合図だけを受け、b の合図は飛ばす。
         assert_eq!(a.recv().await, Some(Signal::Channel));
         assert_eq!(b.recv().await, Some(Signal::Changed));
+    }
+
+    /// 取りこぼしは `Changed` として返し、権限を引き直すよう `take_lagged` で知らせる（一度だけ）。
+    #[tokio::test]
+    async fn lagging_is_reported_once() {
+        let hub = Hub::local();
+        let id = Uuid::new_v4();
+        let mut a = hub.subscribe("tenant-a", id);
+        for _ in 0..5000 {
+            hub.publish("tenant-a", id, Signal::Channel).await;
+        }
+        assert!(!a.take_lagged());
+        assert_eq!(a.recv().await, Some(Signal::Changed));
+        assert!(a.take_lagged());
+        assert!(!a.take_lagged());
     }
 }
