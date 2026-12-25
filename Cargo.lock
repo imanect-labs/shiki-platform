@@ -5428,6 +5428,7 @@ dependencies = [
  "cookie",
  "dom_query",
  "encoding_rs",
+ "nix",
  "psl",
  "reqwest 0.12.28",
  "shiki-authz",
