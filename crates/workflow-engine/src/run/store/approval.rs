@@ -142,6 +142,7 @@ pub(super) async fn suspend(
     let decisions = serde_json::to_value(&a.choices)
         .map_err(|e| RunStoreError::Internal(format!("approval decisions: {e}")))?;
     // 再実行・再開では同じ承認 id を保留中へ戻して待ち直す（判断の結果を消す）。
+    // querylint: allow(scope/conflict-target) 承認 id は tenant と step の冪等キーから決まり、org は run ごとに 1 つ
     sqlx::query(
         "INSERT INTO workflow_approval \
          (tenant_id, approval_id, org, workflow_id, run_id, step_path, node_id, table_id, record_id, \
@@ -386,6 +387,7 @@ impl RunStore {
         &self,
         limit: i64,
     ) -> Result<Vec<PendingApproval>, RunStoreError> {
+        // querylint: allow(scope/missing-predicate) relay がテナントを問わず走査する突合（利用者の要求の経路ではない）
         let sql = format!(
             "{PENDING_FROM} AND w.kind = 'event' AND w.reconciled_at IS NULL \
              ORDER BY a.created_at LIMIT $1"

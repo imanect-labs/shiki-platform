@@ -5169,13 +5169,6 @@
     },
     {
       "path": "crates/workflow-engine/src/run/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/conflict-target",
-      "table": "workflow_approval",
-      "fingerprint": "63b5ac5a7559247c"
-    },
-    {
-      "path": "crates/workflow-engine/src/run/store/approval.rs",
       "scope": "tenant",
       "rule": "scope/missing-predicate",
       "table": "step_execution",
