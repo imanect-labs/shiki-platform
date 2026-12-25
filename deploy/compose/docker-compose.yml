@@ -52,7 +52,9 @@ services:
       - postgres-data:/var/lib/postgresql/data
       - ./postgres/init-multiple-dbs.sh:/docker-entrypoint-initdb.d/init-multiple-dbs.sh:ro
     ports:
-      - "5432:5432"
+      # 既定の資格情報で OpenFGA の認可データ・アプリのデータを直接読み書きできるので、ホスト公開は
+      # ローカルに限る（redis・openfga と同じ）。コンテナ間は postgres:5432、結合テストは localhost で繋ぐ。
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
       interval: 5s
@@ -131,10 +133,24 @@ services:
       OPENFGA_DATASTORE_ENGINE: postgres
       OPENFGA_DATASTORE_URI: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/openfga?sslmode=disable
       OPENFGA_LOG_FORMAT: json
+      # 既定の info は全リクエストを本文（raw_request / raw_response）ごと 1 行ずつ出し、
+      # 結合テストを回す開発機ではログが数十 GiB に育つ（#1180）。既定は warn に絞り、
+      # 調べ物のときだけ .env の OPENFGA_LOG_LEVEL=info（または debug）で戻す。
+      # ログ設定は再作成で効く。この設定の取り込み直後と .env で変えたときは、deploy/compose で
+      # `docker compose up -d openfga` を流す（`docker compose restart` / `docker restart` では旧設定のまま）。
+      OPENFGA_LOG_LEVEL: ${OPENFGA_LOG_LEVEL:-warn}
+    # warn でも障害時に大量に出る場合の保険。json-file のログに上限を付ける。
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "3"
     ports:
-      - "8082:8080" # HTTP API
-      - "8083:8081" # gRPC
-      - "3003:3000" # playground
+      # 認証の無い API（タプルの参照・改変ができる）なので、ホスト公開はローカルに限る（redis と同じ）。
+      # コンテナ間は compose 網内の openfga:8080 で届き、結合テスト・E2E は localhost で繋ぐ。
+      - "127.0.0.1:8082:8080" # HTTP API
+      - "127.0.0.1:8083:8081" # gRPC
+      - "127.0.0.1:3003:3000" # playground
     depends_on:
       postgres:
         condition: service_healthy
