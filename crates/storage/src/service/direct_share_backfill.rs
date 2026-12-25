@@ -6,9 +6,11 @@
 //!
 //! # 写さないもの
 //!
-//! - **共有リンクを開いて付いた per-user のタプル**（`node_share_link_grant` の生きている行）。リンクの側で数える。
-//!   いまの redeem は `viewer_via_link`・`editor_via_link` に書くので、同じ人・同じ役割の via_link のタプルもあれば、
-//!   リンクの分はそちらで、viewer / editor のほうは明示の共有とみなして写す。
+//! - **共有リンクを開いて付いた per-user のタプル**。リンクの側で数える。いまの redeem は `viewer_via_link`・
+//!   `editor_via_link` に書くが、前の版は明示の共有と同じ viewer / editor に書いていて、再解錠しても失効しても
+//!   その旧いタプルは残る。タプルだけでは出自が分からないので、リンクで開いた形跡（台帳 `node_share_link_grant`・
+//!   via_link のタプル・解錠の監査のどれか）がある人は、明示の共有が続いていると監査（最後が `node.share`）で
+//!   確かめられるときだけ写す。
 //! - **そのノードの持ち主自身のタプル**。chat は誰にも共有していない会話でも、作業フォルダの editor を会話の持ち主に
 //!   付ける（`grant_workspace_to_members`）。写すと自分だけのフォルダが「共有」に見える。
 //!
@@ -20,6 +22,15 @@
 //! セッションの advisory lock を取れた 1 台だけで、ほかは [`WAIT`] ごとに見に行き、印があれば終わる。途中で落ちたら
 //! 頭からやり直す（挿入は冪等）。
 //!
+//! 接続は共用のプールから取らず、専用に 2 本（ロック用と作業用）張って、終わったら閉じる。長く持つロックで
+//! 利用者の処理や撤去を待たせず、共用のプールが 1 本でも走れる。
+//!
+//! # 撤去・移行との排他
+//!
+//! OpenFGA を読む前にテナントのロック（撤去・移行と同じキーの共有側）を取り、書き終えるまで持つ。移行はタプルを
+//! 先に移してから DB の名前を変えるので、ロックの外で読むと「共有なし」に見えたまま済んでしまう。ロックを取れない・
+//! 読んだ後に別のテナントへ移っていたページは、読むところからやり直す。
+//!
 //! # 表示がずれうるところ
 //!
 //! 写しは一覧の表示だけに使い、認可は OpenFGA で決まるので、次のずれは権限に影響しない。
@@ -28,7 +39,8 @@
 //!   もう一度解除すると、タプルが無くても行は消える。
 //! - 会話の共有・解除（chat）は OpenFGA だけを変え、写しには書かない。埋め戻した後に会話の共有を外しても、作業フォルダの
 //!   行は残る（ドライブの側で同じ相手を解除すると消える）。埋め戻した後の会話の共有も写らない。
-//! - テナント移行（`shiki-admin retenant`）と重なり、読んでから書くまでの間に名前が変わったノードは写らないことがある。
+//! - リンクで開いた形跡のある人への明示の共有は、監査が保持期間で消えているか、会話の共有で付いたもの（監査は会話の
+//!   側に残る）なら確かめられず、写らない。形跡のほうが全部消えていれば、旧いタプルを明示の共有として写す。
 //! - 版を入れ替えている間に、0181 より前の版のサーバーが付けた共有は、読み終えたノードなら写らない。共有し直すと入る。
 
 use std::collections::{BTreeMap, HashSet};
@@ -36,10 +48,11 @@ use std::{sync::Arc, time::Duration};
 
 use authz::{AuthzClient, Namespace, ReadTupleKey, Relation, TenantId};
 use futures::{StreamExt as _, TryStreamExt as _};
-use sqlx::PgPool;
+use sqlx::{postgres::PgPoolOptions, PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::node_fga_object;
+use crate::audit::AuditAction;
 use crate::blob_storage::BlobStorage;
 use crate::error::StorageError;
 use crate::model::{NodeKind, ShareRole, ShareTarget};
@@ -50,6 +63,10 @@ const JOB_NAME: &str = "storage_node_direct_share_backfill";
 const PAGE: i64 = 200;
 /// タプルの読み取りの並行数の上限（起動直後の OpenFGA を、利用者の認可と取り合わない）。
 const READ_CONCURRENCY: usize = 8;
+/// 1 つのテナント・組織の分のタプルを読む時間の上限（その間、撤去・移行を待たせるので長く持たない）。
+const READ_TIMEOUT: Duration = Duration::from_mins(1);
+/// 専用の接続の後片付けを待つ上限。
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// ページの処理に失敗したとき、同じページをやり直すまでの間隔（回数ぶん）。
 const PAGE_RETRY: [Duration; 3] = [
     Duration::from_millis(200),
@@ -89,8 +106,10 @@ struct NodeRef {
 struct Candidate {
     subject: String,
     relation: &'static str,
-    /// 台帳（`node_share_link_grant`）に生きている行があれば写さない相手。`None` は台帳を見ずに写す。
-    unless_link_user: Option<String>,
+    /// 相手が人なら、その id（リンクで開いた形跡を調べる）。部署はリンクを開かないので `None`。
+    user_id: Option<String>,
+    /// 同じ役割の via_link のタプルもある（リンクで開いた形跡の 1 つ）。
+    via_link: bool,
 }
 
 /// 埋め戻しをバックグラウンドで始める（shiki-server の起動から呼ぶ）。済むまでやり直し、済んだら終わる。
@@ -108,7 +127,12 @@ pub fn spawn_direct_share_backfill(
                 Ok(DirectShareBackfill::AlreadyDone) => return,
                 Ok(DirectShareBackfill::Busy) => {}
                 Err(e) => {
-                    tracing::warn!(error = %e, "直接の共有の埋め戻しに失敗しました（やり直します）");
+                    let (kind, status) = safe_fields(&e);
+                    tracing::warn!(
+                        error.kind = kind,
+                        status,
+                        "直接の共有の埋め戻しに失敗しました（やり直します）"
+                    );
                 }
             }
             tokio::time::sleep(WAIT).await;
@@ -118,7 +142,7 @@ pub fn spawn_direct_share_backfill(
 
 /// 埋め戻しを 1 回試す。済んでいるか、ほかの 1 台が走らせていれば何もしない。
 ///
-/// 走っている間、ロックのために `db` の接続を 1 本持つ（書き込みには別の接続を使う）。
+/// 走っている間は、`db` と同じ接続先へ専用の接続を 2 本張る（`db` の接続は、済んだかを見る間しか使わない）。
 ///
 /// # Errors
 ///
@@ -131,16 +155,24 @@ pub async fn backfill_direct_shares(
     if is_done(db).await? {
         return Ok(DirectShareBackfill::AlreadyDone);
     }
-    // ロックを持ったまま 2 本目を取るので、1 本のプールでは自分を待って、ほかの処理まで止めてしまう。
-    if db.options().get_max_connections() < 2 {
-        return Err(StorageError::Invalid(
-            "直接の共有の埋め戻しには DB の接続が 2 本以上必要です（database.max_connections）"
-                .into(),
-        ));
+    let own = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*db.connect_options()).clone())
+        .await?;
+    let result = run(&own, authz).await;
+    // 閉じ終わるのを待ち、戻った時点でロックが外れているようにする（途中で捨てられても、接続ごと閉じて外れる）。
+    if tokio::time::timeout(CLOSE_TIMEOUT, own.close())
+        .await
+        .is_err()
+    {
+        tracing::debug!("埋め戻しの専用の接続を時間内に閉じられませんでした");
     }
+    result
+}
+
+/// 専用のプール（2 本）で走らせる。
+async fn run(db: &PgPool, authz: &dyn AuthzClient) -> Result<DirectShareBackfill, StorageError> {
     let mut lock = db.acquire().await?;
-    // セッションのロックなので、途中で捨てられても必ず外れるよう、この接続はプールへ返さずに閉じる。
-    lock.close_on_drop();
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
         .bind(JOB_NAME)
         .fetch_one(&mut *lock)
@@ -165,11 +197,17 @@ pub async fn backfill_direct_shares(
         .bind(JOB_NAME)
         .execute(&mut *lock)
         .await?;
-    // 応答を待って閉じ、戻った時点でロックが外れているようにする。失敗しても接続は捨てられる。
-    if let Err(e) = lock.close().await {
-        tracing::debug!(error = %e, "埋め戻しのロックの接続を閉じられませんでした");
-    }
     Ok(DirectShareBackfill::Done { nodes, copied })
+}
+
+/// ログに出してよい項目（エラーの種別と、OpenFGA の HTTP ステータス）。応答の本文や DB の文言は載せない
+/// （docs/design.md §4.9）。
+fn safe_fields(e: &StorageError) -> (&'static str, Option<u16>) {
+    let status = match e {
+        StorageError::Authz(authz::AuthzError::Unexpected { status, .. }) => Some(*status),
+        _ => None,
+    };
+    (crate::span_err::storage_kind(e), status)
 }
 
 async fn is_done(db: &PgPool) -> Result<bool, StorageError> {
@@ -216,7 +254,14 @@ async fn copy_page_with_retry(
     for wait in PAGE_RETRY {
         match copy_page(db, authz, after).await {
             Ok(page) => return Ok(page),
-            Err(e) => tracing::debug!(error = %e, "直接の共有の埋め戻しのページをやり直します"),
+            Err(e) => {
+                let (kind, status) = safe_fields(&e);
+                tracing::debug!(
+                    error.kind = kind,
+                    status,
+                    "直接の共有の埋め戻しのページをやり直します"
+                );
+            }
         }
         tokio::time::sleep(wait).await;
     }
@@ -233,39 +278,95 @@ async fn copy_page(
     let Some(last) = page.last().map(|n| n.id) else {
         return Ok(None);
     };
-    // 先に Vec にする（借りた要素の `map` をそのまま流すと、spawn する側で Send と判定されない）。
-    let reads: Vec<_> = page.iter().map(|node| read_node(authz, node)).collect();
-    let read: Vec<(&NodeRef, Vec<Candidate>)> = futures::stream::iter(reads)
-        .buffer_unordered(READ_CONCURRENCY)
-        .try_collect()
-        .await?;
-
-    let mut scopes = BTreeMap::<(&str, &str), Vec<(Uuid, Candidate)>>::new();
-    for (node, found) in read {
-        if !found.is_empty() {
-            scopes
-                .entry((&node.tenant_id, &node.org))
-                .or_default()
-                .extend(found.into_iter().map(|c| (node.id, c)));
-        }
+    let nodes = page.len() as u64;
+    let mut scopes = BTreeMap::<(String, String), Vec<NodeRef>>::new();
+    for node in page {
+        scopes
+            .entry((node.tenant_id.clone(), node.org.clone()))
+            .or_default()
+            .push(node);
     }
-    let mut copied = 0;
-    for ((tenant, org), rows) in scopes {
+    let mut rows = 0;
+    for ((tenant, org), scope) in scopes {
         let tenant = TenantId::parse(tenant).map_err(|e| StorageError::Integrity(e.to_string()))?;
-        copied += insert(db, &tenant, org, &rows).await?;
+        rows += copy_scope(db, authz, &tenant, &org, &scope).await?;
     }
-    Ok(Some(Page {
-        last,
-        nodes: page.len() as u64,
-        rows: copied,
-    }))
+    Ok(Some(Page { last, nodes, rows }))
+}
+
+/// 1 つのテナント・組織のノードを写す。
+///
+/// テナントのロックを取ってからタプルを読み、同じ Tx で書く（モジュールの doc の「撤去・移行との排他」）。
+/// 撤去中・撤去済みのテナントには書かない。撤去でないのにロックを取れない（移行中など）ときと、ページを読んだ後に
+/// 別のテナントへ移ったノードがあるときは誤りを返す。飛ばすと、その共有を落としたまま済んだ印が付く。
+async fn copy_scope(
+    db: &PgPool,
+    authz: &dyn AuthzClient,
+    tenant: &TenantId,
+    org: &str,
+    scope: &[NodeRef],
+) -> Result<u64, StorageError> {
+    let mut tx = crate::db_tenant::begin_tenant_tx(db, tenant).await?;
+    match BlobStorage::protect_lifecycle_on(&mut tx, tenant).await {
+        Ok(()) => {}
+        Err(StorageError::NotFound) => {
+            let gone: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM tenant \
+                 WHERE tenant_id = $1 AND status IN ('deleting', 'deleted'))",
+            )
+            .bind(tenant.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+            return if gone {
+                Ok(0)
+            } else {
+                Err(StorageError::Locked)
+            };
+        }
+        Err(e) => return Err(e),
+    }
+    let ids: Vec<Uuid> = scope.iter().map(|n| n.id).collect();
+    let here: HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM node WHERE tenant_id = $1 AND org = $2 AND id = ANY($3)",
+    )
+    .bind(tenant.as_str())
+    .bind(org)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    let missing: Vec<Uuid> = ids.into_iter().filter(|id| !here.contains(id)).collect();
+    if !missing.is_empty() {
+        // 完全に削除されたのなら、読み直したページには出てこない。移行で名前が変わったのなら新しい名前で出てくる。
+        return Err(StorageError::Locked);
+    }
+
+    // 先に Vec にする（借りた要素の `map` をそのまま流すと、spawn する側で Send と判定されない）。
+    let reads: Vec<_> = scope.iter().map(|node| read_node(authz, node)).collect();
+    let read = futures::stream::iter(reads)
+        .buffer_unordered(READ_CONCURRENCY)
+        .try_collect::<Vec<_>>();
+    let rows: Vec<(Uuid, Candidate)> = tokio::time::timeout(READ_TIMEOUT, read)
+        .await
+        .map_err(|_| StorageError::Integrity("タプルの読み取りが時間切れです".into()))??
+        .into_iter()
+        .flat_map(|(id, found)| found.into_iter().map(move |c| (id, c)))
+        .collect();
+    let copied = if rows.is_empty() {
+        0
+    } else {
+        insert(&mut tx, tenant, org, &rows).await?
+    };
+    tx.commit().await?;
+    Ok(copied)
 }
 
 /// ノードの直接のタプルを読み、写す候補を返す。
-async fn read_node<'a>(
+async fn read_node(
     authz: &dyn AuthzClient,
-    node: &'a NodeRef,
-) -> Result<(&'a NodeRef, Vec<Candidate>), StorageError> {
+    node: &NodeRef,
+) -> Result<(Uuid, Vec<Candidate>), StorageError> {
     let kind = NodeKind::parse(&node.kind)
         .ok_or_else(|| StorageError::Integrity(format!("不正な kind: {}", node.kind)))?;
     // 識別子は、その行のテナントの名前空間で組む。
@@ -273,7 +374,7 @@ async fn read_node<'a>(
     let tuples = authz
         .read_tuples(&node_fga_object(&ns, kind, node.id), None)
         .await?;
-    Ok((node, candidates(&ns, &tuples)))
+    Ok((node.id, candidates(&ns, &tuples)))
 }
 
 /// ノードの直接のタプルから、写す候補を選ぶ（モジュールの doc の「写さないもの」）。
@@ -296,52 +397,30 @@ fn candidates(ns: &Namespace<'_>, tuples: &[ReadTupleKey]) -> Vec<Candidate> {
             Some(Candidate {
                 subject: target.local_subject(),
                 relation: role.relation().as_str(),
-                unless_link_user: match target {
-                    ShareTarget::User { id } if !via_link => Some(id),
-                    _ => None,
+                user_id: match target {
+                    ShareTarget::User { id } => Some(id),
+                    ShareTarget::Role { .. } => None,
                 },
+                via_link,
             })
         })
         .collect()
 }
 
-/// 1 つのテナント・組織の候補を写す。
+/// 候補のうち、共有リンクだけで付いたのではないものを写す（モジュールの doc の「写さないもの」）。
 ///
 /// ノードの行を `FOR KEY SHARE` で押さえてから書く（完全削除が先なら書かず、後なら書いた行も一緒に消える）。
-/// 撤去中・撤去済みのテナントには書かない。撤去でないのにテナントのロックを取れない（移行中など）ときは
-/// 誤りを返す。飛ばすと、そのテナントの共有を落としたまま済んだ印が付く。
 async fn insert(
-    db: &PgPool,
+    conn: &mut PgConnection,
     tenant: &TenantId,
     org: &str,
     rows: &[(Uuid, Candidate)],
 ) -> Result<u64, StorageError> {
-    let mut tx = crate::db_tenant::begin_tenant_tx(db, tenant).await?;
-    match BlobStorage::protect_lifecycle_on(&mut tx, tenant).await {
-        Ok(()) => {}
-        Err(StorageError::NotFound) => {
-            let gone: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM tenant \
-                 WHERE tenant_id = $1 AND status IN ('deleting', 'deleted'))",
-            )
-            .bind(tenant.as_str())
-            .fetch_one(&mut *tx)
-            .await?;
-            return if gone {
-                Ok(0)
-            } else {
-                Err(StorageError::Locked)
-            };
-        }
-        Err(e) => return Err(e),
-    }
     let nodes: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
     let subjects: Vec<&str> = rows.iter().map(|(_, c)| c.subject.as_str()).collect();
     let relations: Vec<&str> = rows.iter().map(|(_, c)| c.relation).collect();
-    let link_users: Vec<Option<&str>> = rows
-        .iter()
-        .map(|(_, c)| c.unless_link_user.as_deref())
-        .collect();
+    let users: Vec<Option<&str>> = rows.iter().map(|(_, c)| c.user_id.as_deref()).collect();
+    let via_links: Vec<bool> = rows.iter().map(|(_, c)| c.via_link).collect();
     let live: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM node WHERE tenant_id = $1 AND org = $2 AND id = ANY($3) \
          ORDER BY id FOR KEY SHARE",
@@ -349,18 +428,36 @@ async fn insert(
     .bind(tenant.as_str())
     .bind(org)
     .bind(&nodes)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await?;
+    // 台帳は取り消し済みの行も形跡に数える。監査の役割は、書いていない古い行も形跡に数える。
     let copied = sqlx::query(
         "INSERT INTO node_direct_share (tenant_id, org, node_id, subject, relation) \
          SELECT $1, $2, c.node_id, c.subject, c.relation \
-           FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[]) \
-                AS c (node_id, subject, relation, link_user) \
-          WHERE c.node_id = ANY($7) \
-            AND NOT EXISTS (SELECT 1 FROM node_share_link_grant g \
-                             WHERE g.tenant_id = $1 AND g.node_id = c.node_id \
-                               AND g.user_id = c.link_user AND g.role = c.relation \
-                               AND g.revoked_at IS NULL) \
+           FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::bool[]) \
+                AS c (node_id, subject, relation, user_id, via_link) \
+          WHERE c.node_id = ANY($8) \
+            AND (c.user_id IS NULL \
+                 OR NOT (c.via_link \
+                         OR EXISTS (SELECT 1 FROM node_share_link_grant g \
+                                     WHERE g.tenant_id = $1 AND g.node_id = c.node_id \
+                                       AND g.user_id = c.user_id AND g.role = c.relation) \
+                         OR EXISTS (SELECT 1 FROM audit_log a \
+                                     WHERE a.tenant_id = $1 AND a.org = $2 \
+                                       AND a.object_type IN ('file', 'folder') \
+                                       AND a.object_id = c.node_id::text \
+                                       AND a.action = $9 AND a.decision = 'allow' \
+                                       AND a.actor = c.user_id \
+                                       AND COALESCE(a.metadata ->> 'role', c.relation) = c.relation)) \
+                 OR $10 = (SELECT a.action FROM audit_log a \
+                            WHERE a.tenant_id = $1 AND a.org = $2 \
+                              AND a.object_type IN ('file', 'folder') \
+                              AND a.object_id = c.node_id::text \
+                              AND a.action IN ($10, $11) AND a.decision = 'allow' \
+                              AND a.metadata -> 'target' \
+                                  = jsonb_build_object('type', 'user', 'id', c.user_id) \
+                              AND a.metadata ->> 'role' = c.relation \
+                            ORDER BY a.id DESC LIMIT 1)) \
          ON CONFLICT DO NOTHING",
     )
     .bind(tenant.as_str())
@@ -368,12 +465,15 @@ async fn insert(
     .bind(&nodes)
     .bind(&subjects)
     .bind(&relations)
-    .bind(&link_users)
+    .bind(&users)
+    .bind(&via_links)
     .bind(&live)
-    .execute(&mut *tx)
+    .bind(AuditAction::NodeShareLinkRedeem.as_str())
+    .bind(AuditAction::NodeShare.as_str())
+    .bind(AuditAction::NodeUnshare.as_str())
+    .execute(&mut *conn)
     .await?
     .rows_affected();
-    tx.commit().await?;
     Ok(copied)
 }
 
@@ -389,10 +489,10 @@ mod tests {
         }
     }
 
-    fn picked(tuples: &[ReadTupleKey]) -> Vec<(String, &'static str, Option<String>)> {
+    fn picked(tuples: &[ReadTupleKey]) -> Vec<(String, &'static str, Option<String>, bool)> {
         candidates(&Namespace::for_tenant("t1"), tuples)
             .into_iter()
-            .map(|c| (c.subject, c.relation, c.unless_link_user))
+            .map(|c| (c.subject, c.relation, c.user_id, c.via_link))
             .collect()
     }
 
@@ -410,8 +510,8 @@ mod tests {
         assert_eq!(
             picked(&tuples),
             vec![
-                ("user:bob".into(), "viewer", Some("bob".into())),
-                ("role:sales#member".into(), "editor", None),
+                ("user:bob".into(), "viewer", Some("bob".into()), false),
+                ("role:sales#member".into(), "editor", None, false),
             ]
         );
     }
@@ -426,9 +526,9 @@ mod tests {
         assert_eq!(picked(&tuples), vec![]);
     }
 
-    /// 同じ役割の via_link があれば、リンクの分はそちらなので台帳を見ずに写す。役割が違えば見る。
+    /// 同じ役割の via_link があれば、リンクで開いた形跡として印を付ける。
     #[test]
-    fn explicit_share_beside_a_redeemed_link_is_kept() {
+    fn marks_the_same_role_via_link() {
         let tuples = [
             tuple("user:t1|bob", "viewer"),
             tuple("user:t1|bob", "editor"),
@@ -437,9 +537,20 @@ mod tests {
         assert_eq!(
             picked(&tuples),
             vec![
-                ("user:bob".into(), "viewer", None),
-                ("user:bob".into(), "editor", Some("bob".into())),
+                ("user:bob".into(), "viewer", Some("bob".into()), true),
+                ("user:bob".into(), "editor", Some("bob".into()), false),
             ]
         );
+    }
+
+    /// ログの項目に OpenFGA の応答の本文を載せない。
+    #[test]
+    fn log_fields_have_no_response_body() {
+        let e = StorageError::Authz(authz::AuthzError::Unexpected {
+            status: 503,
+            body: "secret".into(),
+        });
+        assert_eq!(safe_fields(&e), ("authz", Some(503)));
+        assert_eq!(safe_fields(&StorageError::Locked), ("locked", None));
     }
 }

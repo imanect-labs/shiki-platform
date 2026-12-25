@@ -24,6 +24,7 @@ use authz::{
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use storage::object_store::S3Config;
+use storage::tenant_scope::{rename_tenant_rows, tenant_scoped_tables};
 use storage::{
     backfill_direct_shares, spawn_direct_share_backfill, DirectShareBackfill, GeneralAccessLevel,
     ObjectStore, S3ObjectStore, ShareRole, ShareTarget, StorageService,
@@ -304,53 +305,100 @@ async fn copies_existing_shares_once() {
     .await;
 }
 
-/// 共有リンクを開いて付いたタプルは写さない（いまの via_link も、viewer に直接書いていた形も）。リンクも開いた相手への
-/// 明示の共有は写す。
+/// 共有リンクだけで付いたタプルは、前の版が viewer / editor に直接書いた旧い形でも写さない（再解錠して via_link も
+/// 付いた後・リンクが失効して台帳の行が消えた後も）。リンクも開いた相手への明示の共有は、続いていれば写す。
 #[tokio::test]
 async fn skips_grants_from_share_links() {
     with_env(|e| async move {
         let alice = e.member("t1", "alice").await;
-        let folder = e.folder(&alice, "リンク").await;
-        let link = e
-            .service
-            .create_share_link(
-                &alice,
-                folder,
-                GeneralAccessLevel::Organization,
-                ShareRole::Viewer,
-                None,
-                Some("password-1"),
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        for id in ["redeemer", "both", "legacy"] {
-            let ctx = e.member("t1", id).await;
+        for (role, relation, via_link) in [
+            (ShareRole::Viewer, Relation::Viewer, Relation::ViewerViaLink),
+            (ShareRole::Editor, Relation::Editor, Relation::EditorViaLink),
+        ] {
+            let folder = e.folder(&alice, relation.as_str()).await;
+            let object = alice.ns().folder(&folder.to_string());
+            let mut links = Vec::new();
+            for _ in 0..2 {
+                links.push(
+                    e.service
+                        .create_share_link(
+                            &alice,
+                            folder,
+                            GeneralAccessLevel::Organization,
+                            role,
+                            None,
+                            Some("password-1"),
+                            None,
+                            None,
+                        )
+                        .await
+                        .unwrap(),
+                );
+            }
+            // legacy: 旧い形のまま。again: 旧い形の後に再解錠。expired: 旧い形で、リンクは失効した。
+            // both: 明示の共有もある。ended: 明示の共有は解除され、旧い形だけが残った。
+            for (id, link) in [
+                ("redeemer", &links[0]),
+                ("legacy", &links[0]),
+                ("again", &links[0]),
+                ("both", &links[0]),
+                ("ended", &links[0]),
+                ("expired", &links[1]),
+                ("both-expired", &links[1]),
+            ] {
+                let ctx = e.member("t1", id).await;
+                e.service
+                    .redeem_share_link(&ctx, &link.token, Some("password-1"), None)
+                    .await
+                    .unwrap();
+            }
+            for id in ["both", "both-expired", "ended"] {
+                e.share(&alice, folder, &user(id), role).await;
+            }
             e.service
-                .redeem_share_link(&ctx, &link.token, Some("password-1"), None)
+                .unshare_node(&alice, folder, &user("ended"), role, None)
+                .await
+                .unwrap();
+            for id in ["legacy", "again", "ended", "expired"] {
+                e.fga
+                    .write_tuple(&alice.ns().user(id), relation, &object)
+                    .await
+                    .unwrap();
+            }
+            for id in ["legacy", "expired"] {
+                e.fga
+                    .delete_tuple(&alice.ns().user(id), via_link, &object)
+                    .await
+                    .unwrap();
+            }
+            let again = e.member("t1", "again").await;
+            e.service
+                .redeem_share_link(&again, &links[0].token, Some("password-1"), None)
+                .await
+                .unwrap();
+            e.service
+                .revoke_share_link(&alice, links[1].link_id, None)
                 .await
                 .unwrap();
         }
-        e.share(&alice, folder, &user("both"), ShareRole::Viewer)
-            .await;
-        // 台帳の行はあり、タプルは via_link ではなく viewer に付いている形にする。
-        let object = alice.ns().folder(&folder.to_string());
-        let legacy = alice.ns().user("legacy");
-        e.fga
-            .write_tuple(&legacy, Relation::Viewer, &object)
-            .await
-            .unwrap();
-        e.fga
-            .delete_tuple(&legacy, Relation::ViewerViaLink, &object)
-            .await
-            .unwrap();
         e.forget_mirror().await;
 
         assert!(matches!(e.run().await, DirectShareBackfill::Done { .. }));
+        let copied: Vec<(String, String)> = sqlx::query_as(
+            "SELECT subject, relation FROM node_direct_share ORDER BY relation, subject",
+        )
+        .fetch_all(&e.pool)
+        .await
+        .unwrap();
+        let pair = |s: &str, r: &str| (s.to_string(), r.to_string());
         assert_eq!(
-            e.mirror(folder).await,
-            vec![row("t1", "user:both", "viewer")]
+            copied,
+            vec![
+                pair("user:both", "editor"),
+                pair("user:both-expired", "editor"),
+                pair("user:both", "viewer"),
+                pair("user:both-expired", "viewer"),
+            ]
         );
     })
     .await;
@@ -496,15 +544,8 @@ async fn failure_leaves_no_mark() {
         assert!(!e.marked().await);
         assert_eq!(e.mirror(folder).await, vec![]);
 
-        // 失敗した回のロックは、接続を閉じて外れる（少し遅れうる）。
-        let mut result = DirectShareBackfill::Busy;
-        for _ in 0..100 {
-            result = backfill_direct_shares(&e.pool, &authz).await.unwrap();
-            if result != DirectShareBackfill::Busy {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        // 失敗した回も、戻った時点でロックは外れている。
+        let result = backfill_direct_shares(&e.pool, &authz).await.unwrap();
         assert_eq!(
             result,
             DirectShareBackfill::Done {
@@ -520,54 +561,74 @@ async fn failure_leaves_no_mark() {
     .await;
 }
 
-/// 撤去でないのにテナントのロックを取れない（移行中など）ときは、飛ばさずにやり直す。
+/// テナント移行がタプルを移し終えて DB の名前を変える前に読んでも、「共有なし」として済ませない。移行の後に新しい
+/// 名前で写す。
 #[tokio::test]
-async fn busy_tenant_is_not_skipped() {
+async fn tenant_move_is_not_mistaken_for_no_shares() {
     with_env(|e| async move {
         let alice = e.member("t1", "alice").await;
         let folder = e.folder(&alice, "共有").await;
         e.share(&alice, folder, &user("bob"), ShareRole::Viewer)
             .await;
         e.forget_mirror().await;
-        let mut holder = e.pool.begin().await.unwrap();
+
+        // 移行と同じ順: 排他ロック → タプルの移送 → DB の名前の変更 → ロックを放す。
+        let mut mover = e.pool.begin().await.unwrap();
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('t1', 118488))")
-            .execute(&mut *holder)
+            .execute(&mut *mover)
             .await
             .unwrap();
+        let (old, new) = (Namespace::for_tenant("t1"), Namespace::for_tenant("t9"));
+        let id = folder.to_string();
+        e.fga
+            .write_tuple(&new.user("bob"), Relation::Viewer, &new.folder(&id))
+            .await
+            .unwrap();
+        e.fga.delete_object_tuples(&old.folder(&id)).await.unwrap();
         let running = spawn_direct_share_backfill(e.pool.clone(), e.fga.clone());
         // 1 回目と最初のやり直し（0.2 秒後）はロックに当たる。放した後のやり直しで写る。
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!running.is_finished());
         assert!(!e.marked().await);
-        holder.rollback().await.unwrap();
+        let tables = tenant_scoped_tables(&e.pool).await.unwrap();
+        rename_tenant_rows(&mut mover, &tables, "t1", "t9")
+            .await
+            .unwrap();
+        mover.commit().await.unwrap();
+
         tokio::time::timeout(Duration::from_secs(60), running)
             .await
             .expect("埋め戻しが終わる")
             .unwrap();
         assert_eq!(
             e.mirror(folder).await,
-            vec![row("t1", "user:bob", "viewer")]
+            vec![row("t9", "user:bob", "viewer")]
         );
     })
     .await;
 }
 
-/// 接続が 1 本のプールでは、自分の接続を待って止まらずに断る。
+/// 共用のプールが 1 本でも走れる（走っている間の接続は専用に張る）。
 #[tokio::test]
-async fn refuses_a_single_connection_pool() {
+async fn runs_with_a_single_connection_pool() {
     with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        let folder = e.folder(&alice, "共有").await;
+        e.share(&alice, folder, &user("bob"), ShareRole::Viewer)
+            .await;
+        e.forget_mirror().await;
         let one = PgPoolOptions::new()
             .max_connections(1)
             .connect_with((*e.pool.connect_options()).clone())
             .await
             .unwrap();
-        let refused = tokio::time::timeout(
-            Duration::from_secs(5),
-            backfill_direct_shares(&one, e.fga.as_ref()),
-        )
-        .await
-        .expect("待たされない");
-        assert!(refused.is_err());
+        assert_eq!(
+            backfill_direct_shares(&one, e.fga.as_ref()).await.unwrap(),
+            DirectShareBackfill::Done {
+                nodes: 1,
+                copied: 1
+            }
+        );
         one.close().await;
     })
     .await;
