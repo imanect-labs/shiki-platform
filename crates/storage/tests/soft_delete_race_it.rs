@@ -673,3 +673,112 @@ async fn child_restore_after_ancestor_soft_delete_is_refused() {
         "削除した祖先の下に生きたフォルダが残らない"
     );
 }
+
+/// フォルダ `parent` の下にファイルを作り、その editor が check に見えるまで待ってから論理削除する。
+async fn new_deleted_file(c: &Ctx, ctx: &AuthContext, parent: Uuid) -> Uuid {
+    let bytes = format!("restore-file-race {}", Uuid::new_v4()).into_bytes();
+    let file = c
+        .service
+        .write_file_internal(ctx, Some(parent), "f.txt", &bytes, "text/plain", None)
+        .await
+        .expect("ファイル");
+    wait_check(
+        c,
+        ctx,
+        Relation::Editor,
+        &ctx.ns().file(&file.id.to_string()),
+    )
+    .await;
+    c.service
+        .soft_delete_file(ctx, file.id, None)
+        .await
+        .expect("ファイルの論理削除");
+    file.id
+}
+
+/// (9) 祖先のフォルダが削除済みなら、ファイル単体の復元は拒まれ、ファイルは削除済みのまま（直リンクだけで
+/// 見える生きたファイルを作らない）。
+#[tokio::test]
+async fn file_restore_under_deleted_ancestor_is_refused() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c).await;
+    let a = new_folder(&c, &ctx, None, "a").await;
+    let f = new_deleted_file(&c, &ctx, a).await;
+    c.service.soft_delete_folder(&ctx, a, None).await.unwrap();
+
+    let restored = c.service.restore_file(&ctx, f, None).await;
+    assert!(
+        matches!(restored, Err(StorageError::Invalid(_))),
+        "祖先が削除済みなら拒む: {restored:?}"
+    );
+    assert!(is_deleted(&c, &ctx, f).await, "ファイルは削除済みのまま");
+}
+
+/// (10) ファイルの復元が祖先を押さえている間に祖先の論理削除を始めると、論理削除は復元の commit を待ち、
+/// 戻したファイルにも印を付ける（#1205 のレビュー S1 のファイル版）。
+#[tokio::test]
+async fn ancestor_soft_delete_waits_for_file_restore() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c).await;
+    let a = new_folder(&c, &ctx, None, "a").await;
+    let f = new_deleted_file(&c, &ctx, a).await;
+
+    // 復元を、行を押さえた後の監査のチェーンで止める。
+    let (chain, key) = hold_advisory(
+        &c.pool,
+        "audit_chain:",
+        &format!("{}|{}", ctx.tenant_id(), ctx.org()),
+    )
+    .await;
+    let restore = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.restore_file(&ctx, f, None).await })
+    };
+    let restorer_pid = await_advisory_waiter(&c.pool, key).await;
+    let delete = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.soft_delete_folder(&ctx, a, None).await })
+    };
+    await_blocked_by(&c.pool, restorer_pid).await;
+    chain.rollback().await.unwrap();
+    restore.await.unwrap().expect("ファイルの復元");
+    delete.await.unwrap().expect("論理削除");
+    assert!(is_deleted(&c, &ctx, a).await);
+    assert!(
+        is_deleted(&c, &ctx, f).await,
+        "削除した祖先の下に生きたファイルが残らない"
+    );
+}
+
+/// (11) 祖先の論理削除が祖先を押さえている間にファイルの復元を始めると、復元は論理削除の commit を待ち、
+/// 押さえた後の値で祖先の削除に気づいて拒む（#1205 のレビュー S1 のファイル版）。
+#[tokio::test]
+async fn file_restore_after_ancestor_soft_delete_is_refused() {
+    let Some(c) = setup().await else { return };
+    let ctx = new_member(&c).await;
+    let a = new_folder(&c, &ctx, None, "a").await;
+    let f = new_deleted_file(&c, &ctx, a).await;
+
+    let (chain, deleter_pid, delete) = soft_delete_paused(&c, &ctx, a).await;
+    // 復元は Tx の外の確かめ（祖先は commit 済みの行では生きている）を通り、祖先のロックで待つ。
+    let restore = {
+        let svc = c.service.clone();
+        let ctx = ctx.clone();
+        tokio::spawn(async move { svc.restore_file(&ctx, f, None).await })
+    };
+    await_blocked_by(&c.pool, deleter_pid).await;
+    chain.rollback().await.unwrap();
+    delete.await.unwrap().expect("論理削除");
+    let restored = restore.await.unwrap();
+    assert!(
+        matches!(restored, Err(StorageError::Invalid(_))),
+        "祖先の削除の commit の後の値で拒む: {restored:?}"
+    );
+    assert!(is_deleted(&c, &ctx, a).await);
+    assert!(
+        is_deleted(&c, &ctx, f).await,
+        "削除した祖先の下に生きたファイルが残らない"
+    );
+}
