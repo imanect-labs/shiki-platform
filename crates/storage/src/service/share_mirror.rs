@@ -100,6 +100,15 @@ impl ShareMirror {
         Ok(())
     }
 
+    /// まだロックを持っているか（接続が切れるとロックも消える）。
+    pub async fn is_locked(&mut self) -> bool {
+        let Ok(conn) = self.lease.conn() else {
+            return false;
+        };
+        // ロックはセッションが持つので、同じ接続が応えれば続いている。
+        sqlx::query("SELECT 1").execute(conn).await.is_ok()
+    }
+
     /// ロックを外す。
     pub async fn release(mut self) {
         self.lease.release().await;

@@ -16,8 +16,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use authz::client::{OpenFgaClient, OpenFgaConfig};
-use authz::{AuthContext, AuthzClient, Principal, Relation, TenantId};
+use authz::{
+    AuthContext, AuthzClient, AuthzError, Consistency, FgaObject, ObjectType, Principal,
+    ReadTupleKey, Relation, Subject, TenantId,
+};
 use chat::{ChatStore, ThreadRole};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::object_store::S3Config;
@@ -378,4 +382,178 @@ async fn failed_mirror_undoes_only_real_changes() {
     // 失敗の後もロックは残らず、次の付け外しが通る。
     room.unshare(&alice, "kept").await;
     assert_eq!(state(&env, &alice, room.folder).await, ShareState::None);
+}
+
+/// フォルダの editor を変えた直後に起こす障害。
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    /// 適用した後に `Err` を返す（応答だけ失われた）。
+    LostReply,
+    /// 共有のロックを持つ DB の接続を切る。
+    CutLock,
+}
+
+/// 本物の OpenFGA に渡しつつ、フォルダのタプルを変えた後に 1 回だけ障害を起こす。
+struct Faulty {
+    inner: Arc<dyn AuthzClient>,
+    pool: PgPool,
+    folder: Uuid,
+    fault: std::sync::Mutex<Option<Fault>>,
+}
+
+impl Faulty {
+    async fn after(&self, o: &FgaObject, changed: bool) -> Result<bool, AuthzError> {
+        if !o.as_str().contains(&self.folder.to_string()) {
+            return Ok(changed);
+        }
+        let fault = self.fault.lock().unwrap().take();
+        match fault {
+            Some(Fault::LostReply) => Err(AuthzError::Unexpected {
+                status: 503,
+                body: "lost".into(),
+            }),
+            Some(Fault::CutLock) => {
+                let cut: Vec<bool> = sqlx::query_scalar(
+                    "SELECT pg_terminate_backend(pid) FROM pg_locks, \
+                        (SELECT hashtextextended('node_share:' || $1, 0) AS k) key \
+                     WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                       AND ((classid::bigint << 32) | objid::bigint) = k \
+                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                )
+                .bind(self.folder.to_string())
+                .fetch_all(&self.pool)
+                .await
+                .unwrap();
+                assert_eq!(cut, [true], "ロックを持つ接続を切れること");
+                Ok(changed)
+            }
+            None => Ok(changed),
+        }
+    }
+}
+
+#[async_trait]
+impl AuthzClient for Faulty {
+    async fn check(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+        c: Consistency,
+    ) -> Result<bool, AuthzError> {
+        self.inner.check(s, r, o, c).await
+    }
+    async fn write_tuple(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        let changed = self.inner.write_tuple(s, r, o).await?;
+        self.after(o, changed).await
+    }
+    async fn delete_tuple(
+        &self,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
+    ) -> Result<bool, AuthzError> {
+        let changed = self.inner.delete_tuple(s, r, o).await?;
+        self.after(o, changed).await
+    }
+    async fn read_tuples(
+        &self,
+        o: &FgaObject,
+        r: Option<Relation>,
+    ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        self.inner.read_tuples(o, r).await
+    }
+    async fn list_objects(
+        &self,
+        s: &Subject,
+        r: Relation,
+        t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        self.inner.list_objects(s, r, t).await
+    }
+    async fn delete_object_tuples(&self, o: &FgaObject) -> Result<u32, AuthzError> {
+        self.inner.delete_object_tuples(o).await
+    }
+    async fn read_subject_objects(
+        &self,
+        s: &Subject,
+        t: ObjectType,
+    ) -> Result<Vec<String>, AuthzError> {
+        self.inner.read_subject_objects(s, t).await
+    }
+}
+
+/// `room` の会話を、障害を起こす OpenFGA で操作するストア。
+async fn faulty_chat(env: &Env, room: &Room, fault: Fault) -> ChatStore {
+    let authz = Faulty {
+        inner: env.fga.clone(),
+        pool: env.pool.clone(),
+        folder: room.folder,
+        fault: std::sync::Mutex::new(Some(fault)),
+    };
+    ChatStore::connect(env.pool.clone(), Arc::new(authz), None)
+        .await
+        .unwrap()
+}
+
+/// フォルダに権限が付いたかもしれない失敗では、会話のタプルを残す。相手が一覧に見えるので、会話の削除で両方外れる。
+#[tokio::test]
+async fn uncertain_grant_stays_revocable() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    let folder = alice.ns().folder(&room.folder.to_string());
+    let thread = alice.ns().thread(&room.thread.to_string());
+
+    faulty_chat(&env, &room, Fault::LostReply)
+        .await
+        .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    assert!(is_editor(&env, &alice, &folder, "bob").await);
+    assert!(is_editor(&env, &alice, &thread, "bob").await);
+
+    room.chat
+        .delete_thread(&alice, room.thread, None)
+        .await
+        .unwrap();
+    assert!(!is_editor(&env, &alice, &folder, "bob").await);
+    assert_eq!(rows(&env, &alice, room.folder).await, []);
+}
+
+/// ロックを持つ接続が切れたら、付与でも解除でも、フォルダのタプルと写しは権限の無い側でそろう。
+#[tokio::test]
+async fn lost_lock_ends_without_access() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    let folder = alice.ns().folder(&room.folder.to_string());
+    let thread = alice.ns().thread(&room.thread.to_string());
+
+    faulty_chat(&env, &room, Fault::CutLock)
+        .await
+        .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    assert!(!is_editor(&env, &alice, &folder, "bob").await);
+    assert!(!is_editor(&env, &alice, &thread, "bob").await);
+    assert_eq!(rows(&env, &alice, room.folder).await, []);
+
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    faulty_chat(&env, &room, Fault::CutLock)
+        .await
+        .unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    assert!(!is_editor(&env, &alice, &folder, "bob").await);
+    assert_eq!(rows(&env, &alice, room.folder).await, []);
+    // 解除は失敗として返るので、会話の側は相手を残して、やり直せる。
+    assert!(is_editor(&env, &alice, &thread, "bob").await);
+    room.unshare(&alice, "bob").await;
+    assert!(!is_editor(&env, &alice, &thread, "bob").await);
 }
