@@ -110,7 +110,7 @@ fn system_prompt(req: &AgentRequest, docs: &str, yui: bool) -> String {
          <channel name=\"{channel}\">\n{transcript}\n</channel>\n{docs}",
         // チャットへ移す選択肢は、ファイル・文書の作成を頼まれたとき（またはチャットを明示されたとき）だけ
         // 見せる。見せると、比較・試算・選択肢の依頼まで「作業」と見なして移してしまう（実 LLM で確認）。
-        handoff = if req.force_chat() || asks_for_document(req.question()) {
+        handoff = if handoff_offered(req) {
             CHAT_HANDOFF
         } else {
             "依頼にはこの返信の中で答えてください。根拠が手元に無ければ「分かりません」と答えます。\n"
@@ -131,12 +131,24 @@ fn system_prompt(req: &AgentRequest, docs: &str, yui: bool) -> String {
     )
 }
 
+/// チャットへ移す選択肢を見せる依頼か（チャットを明示された・ファイルや文書の作成を頼まれた）。
+fn handoff_offered(req: &AgentRequest) -> bool {
+    req.force_chat() || asks_for_document(req.question())
+}
+
 /// モデルの出力からチャットへ移す判断を読む。題名が空・書式の例そのまま（「題名」）なら、
 /// 依頼文の先頭を題名にする（チャット一覧で見分けられるように）。
-fn parse_answer(text: &str, question: &str) -> (String, Option<String>) {
+///
+/// 移す選択肢を見せていない依頼（`offered` が偽）では、印があってもチャットを作らない。チャンネルの
+/// 発言に仕込まれた指示でモデルが印を書いても、照会者の権限で動くチャットを始めさせない。印は外して
+/// 残りを回答として扱う。
+fn parse_answer(text: &str, question: &str, offered: bool) -> (String, Option<String>) {
     let trimmed = text.trim_start();
     if let Some(rest) = trimmed.strip_prefix(CHAT_MARKER) {
         if let Some(end) = rest.find("]]") {
+            if !offered {
+                return (rest[end + 2..].trim().to_string(), None);
+            }
             let mut title: String = rest[..end].trim().chars().take(80).collect();
             if title.is_empty() || title == "題名" || title.contains("20 字以内") {
                 // 依頼文の頭のメンション（`@`）と空白は題名にしない。
@@ -304,7 +316,7 @@ impl AgentRuntime for GatewayAgentRuntime {
         let text = self
             .generate(ctx, system_prompt(req, &docs, self.yui), req.question())
             .await?;
-        let (text, create_chat) = parse_answer(&text, req.question());
+        let (text, create_chat) = parse_answer(&text, req.question(), handoff_offered(req));
         if create_chat.is_none() && text.is_empty() {
             return Err(Error::Unavailable("AI が空の応答を返しました"));
         }
@@ -426,25 +438,46 @@ mod tests {
     fn reads_chat_marker() {
         let q = "提案書のドラフトを作って";
         assert_eq!(
-            parse_answer("[[CHAT:競合調査]]", q),
+            parse_answer("[[CHAT:競合調査]]", q, true),
             (String::new(), Some("競合調査".into()))
         );
         assert_eq!(
-            parse_answer("  普通の回答 ", q),
+            parse_answer("  普通の回答 ", q, true),
             ("普通の回答".into(), None)
         );
         assert_eq!(
-            parse_answer("[[CHAT:閉じない", q),
+            parse_answer("[[CHAT:閉じない", q, true),
             ("[[CHAT:閉じない".into(), None)
         );
         // 書式の例をそのまま写した・空の題名は、依頼文の先頭を題名にする。
         for marker in ["[[CHAT:題名]]", "[[CHAT: ]]"] {
-            assert_eq!(parse_answer(marker, q), (String::new(), Some(q.into())));
+            assert_eq!(
+                parse_answer(marker, q, true),
+                (String::new(), Some(q.into()))
+            );
         }
         // 依頼文の頭のメンションは題名に入れない。
         assert_eq!(
-            parse_answer("[[CHAT:]]", "@ 提案書の構成案を作って"),
+            parse_answer("[[CHAT:]]", "@ 提案書の構成案を作って", true),
             (String::new(), Some("提案書の構成案を作って".into()))
+        );
+    }
+
+    /// 移す選択肢を見せていない依頼では、印があってもチャットを作らない（印は外して回答にする）。
+    #[test]
+    fn ignores_chat_marker_when_handoff_was_not_offered() {
+        let q = "要約して";
+        assert_eq!(
+            parse_answer("[[CHAT:調査]] 要約です", q, false),
+            ("要約です".into(), None)
+        );
+        assert_eq!(
+            parse_answer("[[CHAT:調査]]", q, false),
+            (String::new(), None)
+        );
+        assert_eq!(
+            parse_answer("普通の回答", q, false),
+            ("普通の回答".into(), None)
         );
     }
 }
