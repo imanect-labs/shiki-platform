@@ -30,6 +30,22 @@ type Intrinsics = (
     intrinsic::Promise,
 );
 
+/// `error.stack` への代入を、どんな値でも受け付けるようにする。
+///
+/// 以前の QuickJS では `stack` は書き換えられる自身のプロパティだった。0.15 の QuickJS は `Error.prototype` の
+/// getter / setter で持ち、文字列以外の代入（`e.stack = undefined` など）で例外を投げるので、代入したら以前と
+/// 同じ自身のプロパティになるようにする。
+const ASSIGNABLE_ERROR_STACK: &str = r#"
+(function () {
+  var define = Object.defineProperty;
+  var stack = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');
+  stack.set = function (value) {
+    define(this, 'stack', { value: value, writable: true, enumerable: false, configurable: true });
+  };
+  define(Error.prototype, 'stack', stack);
+})();
+"#;
+
 /// 1 つのコンテキストを持つ JS ランタイム。
 pub struct JsRuntime {
     // wasm のインスタンスは 1 実行で捨てるので、後片付け（JS のヒープの解放）はしない。
@@ -49,7 +65,8 @@ impl JsRuntime {
             // 乱数の種（WASI の random_get）から作る。
             let math: Object<'_> = cx.globals().get("Math")?;
             math.set("random", Func::from(fastrand::f64))?;
-            install_console(&cx)
+            install_console(&cx)?;
+            cx.eval::<(), _>(ASSIGNABLE_ERROR_STACK)
         })?;
         Ok(Self {
             context,
@@ -127,6 +144,10 @@ fn to_string_lossy(s: JsString<'_>) -> rquickjs::Result<String> {
 /// QuickJS はサロゲートを 3 バイト（`ED A0..BF 80..BF`）で返す。Rust の lossy は 1 バイトずつ 3 文字に
 /// 置き換えるので、先に 1 文字にまとめる。正しい UTF-8 に `ED A0..BF` の並びは現れない。
 fn decode_wtf8_lossy(bytes: &[u8]) -> String {
+    // ほとんどの文字列は正しい UTF-8。大きな `console.log` で fuel を使い切らないよう、先にまとめて写す。
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
     let mut out = Vec::with_capacity(bytes.len());
     let mut rest = bytes;
     while let Some((&first, tail)) = rest.split_first() {

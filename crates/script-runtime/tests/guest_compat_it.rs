@@ -2,6 +2,8 @@
 //!
 //! 期待値は javy 8.0.0（rquickjs 0.12.1）で作っていたゲストの実際の結果。エンジンやゲストを替えて落ちたら、
 //! 期待値を書き換える前に、保存済みのスクリプトに影響しないかを確かめること。
+//! 代入していない `stack` は例外自身のプロパティではなくなった（`Object.getOwnPropertyNames(e)` に出ない。`e.stack` で
+//! 読む分には同じ）ので見ない。
 //! スタックの行と桁・`Math.random` の値・擬似時計の値・fuel の消費量は、QuickJS の版で変わるので見ない。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -52,6 +54,7 @@ fn assert_errors(cases: &[(&str, &str)]) {
 /// （最適化なしの CI で 30〜50 秒）が要るため。
 #[test]
 fn guest_behaves_the_same_after_rebuild() {
+    error_stack_is_readable_and_assignable();
     globals_are_unchanged();
     console_keeps_its_shape_and_stringifies_arguments();
     thrown_values_keep_their_messages();
@@ -152,6 +155,11 @@ fn console_keeps_its_shape_and_stringifies_arguments() {
             "var n = 0; var o = { toString: function () { n++; return 'x'; } }; console.log(o); console.error(o, o); return n;",
             json!(3),
         ),
+        // 大きな出力でも既定の fuel に収まる。
+        (
+            "for (var i = 0; i < 20; i++) { console.log('x'.repeat(1000000)); } return 1;",
+            json!(1),
+        ),
     ]);
     assert_errors(&[
         ("console.warn('x');", "Error: not a function"),
@@ -181,6 +189,32 @@ fn thrown_values_keep_their_messages() {
         ("throw new TypeError('t');", "Error: t"),
         ("throw new Error();", "Error: "),
     ]);
+}
+
+/// `stack` は読めて、どんな値でも代入できる（代入しても列挙されない）。
+fn error_stack_is_readable_and_assignable() {
+    assert_values(&[
+        (
+            "try { null.x; } catch (e) { return [typeof e.stack, e.stack.length > 0, JSON.stringify(e), Object.keys(e)]; }",
+            json!(["string", true, "{}", []]),
+        ),
+        (
+            "var e = new Error('m'); e.stack = undefined; return [e.stack === undefined, e.hasOwnProperty('stack'), Object.keys(e)];",
+            json!([true, true, []]),
+        ),
+        (
+            "try { null.x; } catch (e) { e.stack = 1; var a = e.stack; e.stack = 's'; return [a, e.stack, typeof new Error('n').stack]; }",
+            json!([1, "s", "string"]),
+        ),
+        (
+            "class E extends Error { constructor(m) { super(m); this.stack = null; } } return [new E('a').stack, new E('a').message];",
+            json!([null, "a"]),
+        ),
+    ]);
+    assert_errors(&[(
+        "var e = new Error('m'); e.stack = undefined; throw e;",
+        "Error: m",
+    )]);
 }
 
 /// 組み込みが投げる例外の文（作成者に見せる・AI が直すときの手がかりになる）。
