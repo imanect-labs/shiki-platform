@@ -188,7 +188,6 @@ fn only_shiki_and_its_login_open_inside_the_window() {
     // （docs/desktop/webview-poc.md §4）。返事は捨てられ、窓には出ない。
     if cfg!(windows) {
         for request in world.other.requests() {
-            println!("止めた移動の要求が届いた: {request}");
             assert!(request.starts_with("GET "), "{request}");
         }
     } else {

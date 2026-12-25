@@ -126,7 +126,11 @@ impl App {
 
     /// 同梱画面の要素（id）に、見える文として `text` が出るのを待つ。
     pub fn wait_text(&self, id: &str, text: &str) {
-        let js = format!("document.getElementById('{id}')?.innerText ?? ''");
+        let js = format!(
+            // 隠れている要素の innerText は中の文字をそのまま返すので、見えていることを先に確かめる。
+            "(() => {{ const e = document.getElementById('{id}'); \
+             return e?.offsetParent ? e.innerText : ''; }})()"
+        );
         wait_for(&format!("#{id} の「{text}」"), || {
             self.try_eval("setup", &js)
                 .is_ok_and(|value| value.as_str().is_some_and(|shown| shown.contains(text)))

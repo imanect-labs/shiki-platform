@@ -67,7 +67,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       # 実物のアプリを、そのランナーの本物の WebView（WebView2・WKWebView）で動かす結合テストを含む。
       # 窓を同時に何枚も開くと遅いランナーで待ち切れなくなるので、1 本ずつ回す。
-      - run: cargo test --locked --workspace --all-features -- --test-threads=1 --nocapture
+      - run: cargo test --locked --workspace --all-features -- --test-threads=1
       # e2e フィーチャ（テスト用の口）は入れずに作る。
       - name: インストーラーを作る
         run: npx --yes @tauri-apps/cli@2.13.1 build --ci -- --locked
