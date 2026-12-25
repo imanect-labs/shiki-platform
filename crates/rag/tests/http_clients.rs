@@ -119,6 +119,34 @@ async fn parser_maps_422_to_permanent_parse_error() {
     assert!(!err.is_transient(), "パース失敗はリトライしない恒久エラー");
 }
 
+/// 0 バイトの文書（新規の空のノートなど）は worker を呼ばずに `empty_document` で拒否する。
+///
+/// worker の `/parse` は `content_base64` に 1 文字以上を求めるので、空のまま送ると
+/// 入力検証の 422（構造化エラーではない）が返り、原因の分からない恒久エラーとして
+/// ERROR で記録されていた。文書が空なのは想定どおりの拒否なので、文書が原因の拒否として扱う。
+#[tokio::test]
+async fn parser_rejects_empty_bytes_as_empty_document_without_calling_worker() {
+    // サーバ無し: worker を呼んだら接続失敗（一時エラー）になり、下の検査で落ちる。
+    let parser = HttpDocumentParser::new(reqwest::Client::new(), "http://127.0.0.1:1");
+    let err = parser
+        .parse(
+            &ctx(),
+            ParseRequest {
+                source: ParseSource::Bytes(b""),
+                content_type: "text/markdown",
+                file_name: "note.md",
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.document_rejection_code(),
+        Some("empty_document"),
+        "{err:?}"
+    );
+    assert!(!err.is_transient(), "空の文書は再試行しても直らない");
+}
+
 #[tokio::test]
 async fn parser_maps_5xx_to_transient_worker_error() {
     let router = Router::new().route(
