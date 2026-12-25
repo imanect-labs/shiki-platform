@@ -5,10 +5,12 @@
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -460,11 +462,8 @@ class DepsTest(unittest.TestCase):
                          "--manifest-path crates/tabular/runner/Cargo.toml "]:
             with self.subTest(manifest=manifest):
                 self.assertIn(f"cargo deny {manifest}--all-features check advisories", advisories)
-        # ゲスト専用の除外は、ゲストの検査だけに渡す（ほかの lock はルートの deny.toml）。定期実行も同じ設定を使う。
+        # ゲスト専用の設定は、ゲストの検査だけに渡す（ほかの lock はルートの deny.toml）。
         self.assertEqual(advisories.count("--config "), 1)
-        scheduled = (REPO / ".github/workflows/deps-advisories.yml").read_text(encoding="utf-8")
-        self.assertIn('if [ "$name" = guest ]; then config=%s; fi' % ci.GUEST_ADVISORIES_CONFIG, scheduled)
-        self.assertTrue((REPO / ci.GUEST_ADVISORIES_CONFIG).is_file())
         for job in ["cargo-deny", "tabular-runner"]:
             with self.subTest(job=job):
                 checks = re.findall(r"run: (cargo deny [^\n]*)", jobs[job])
@@ -476,6 +475,48 @@ class DepsTest(unittest.TestCase):
         ci_ok_needs = re.search(r"needs: \[([^\]]*)\]", jobs["ci-ok"]).group(1)
         self.assertIn("cargo-deny-advisories", ci_ok_needs)
         self.assertIn("cargo-deny-advisories", ci.JOB_FLAGS)
+
+    def test_scheduled_run_passes_guest_config_only_to_guest(self):
+        # 定期実行の検査の段を、引数を記録するだけの偽の cargo で実際に走らせ、マニフェストごとに渡る設定を確かめる
+        # （文字列の照合だと、変数への代入だけ残って --config が外れても気づけない）。
+        text = (REPO / ".github/workflows/deps-advisories.yml").read_text(encoding="utf-8")
+        steps = re.findall(r"(?ms)^      - name: cargo deny check advisories\n.*?^        run: \|\n((?:^ {10}[^\n]*\n|^\n)+)", text)
+        self.assertEqual(len(steps), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").symlink_to(REPO / "scripts")
+            fake = root / "bin" / "cargo"
+            fake.parent.mkdir()
+            fake.write_text('#!/bin/sh\necho "$*" >> "$CARGO_ARGS_LOG"\n')
+            fake.chmod(0o755)
+            log = root / "args.log"
+            env = {**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}", "CARGO_ARGS_LOG": str(log)}
+            done = subprocess.run(["bash", "-e", "-c", textwrap.dedent(steps[0])], cwd=root, env=env,
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            calls = [line.split() for line in log.read_text().splitlines()]
+        configs = {}
+        for args in calls:
+            self.assertEqual(args[0], "deny")
+            self.assertEqual(args[-2:], ["check", "advisories"])
+            self.assertIn("--config", args)
+            configs[args[args.index("--manifest-path") + 1]] = args[args.index("--config") + 1]
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(configs, {
+            "Cargo.toml": "deny.toml",
+            "crates/script-runtime/guest/Cargo.toml": ci.GUEST_ADVISORIES_CONFIG,
+            "crates/tabular/runner/Cargo.toml": "deny.toml",
+        })
+
+    def test_guest_only_ignores_are_not_in_root_config(self):
+        # ルートの ignore は全部の Cargo.lock に効く。wasm の中で動くことを前提にした除外がルートに入ったら落とす。
+        def ignored(path: str) -> set[str]:
+            entries = tomllib.loads((REPO / path).read_text(encoding="utf-8"))["advisories"]["ignore"]
+            return {e if isinstance(e, str) else e.get("id", "") for e in entries}
+
+        guest_only = ignored(ci.GUEST_ADVISORIES_CONFIG) | {"RUSTSEC-2026-0709"}
+        self.assertEqual(ignored("deny.toml") & guest_only, set(),
+                         f"ゲスト専用の除外は {ci.GUEST_ADVISORIES_CONFIG} にだけ書く")
 
 
 class RealWorkspaceTest(unittest.TestCase):
