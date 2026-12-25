@@ -54,6 +54,10 @@ pub enum ConflictCode {
     InstalledInOtherOrg,
     /// アプリ・スキルのインストールで、その版の公開が取り下げられている（`message` に理由・GAP-69b）。
     Yanked,
+    /// ストアからのアプリの導入申請で、組織にもう入っている（`message` に理由・#1482）。
+    AlreadyInstalled,
+    /// 導入申請の承認・却下・取り下げで、申請がもう決まっている（`message` に理由・#1482）。
+    AlreadyDecided,
     /// その他の競合（取込 ID の再利用・並行のスキーマ切替など）。
     Conflict,
 }
@@ -70,7 +74,7 @@ pub struct ConflictBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
     /// 利用者に見せてよい文言（`unique_violation`〔読める列なら表示名つき・値は含まない〕と `installed_in_other_org`・
-    /// `yanked`）。
+    /// `yanked`・`already_installed`・`already_decided`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// 索引の準備の進捗（0〜1・不明なら null）。`index_preparing` のときだけ項目を持つ。

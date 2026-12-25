@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Cpu,
   FolderTree,
+  MessageSquareReply,
   MessagesSquare,
   Plus,
   ScrollText,
@@ -338,6 +339,32 @@ function Section({
 export function SkillExtras({ draft, update }: { draft: SkillDraft; update: Update }) {
   return (
     <div className="mt-10 space-y-6">
+      <Section
+        icon={MessageSquareReply}
+        title="始めたときの声掛け"
+        description="「AI と作る」でこのスキルを付けてチャットを始めたとき、AI 側から最初に出す文（任意）。"
+        count={draft.opening ? 1 : 0}
+        onAdd={() => update("opening", draft.opening || "\n")}
+        addLabel="追加"
+      >
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-muted-foreground">Markdown。モデルは呼ばずにそのまま出します。</span>
+            <button type="button" aria-label="声掛けを削除" onClick={() => update("opening", "")} className={REMOVE_ROW}>
+              <X className="size-4" aria-hidden />
+            </button>
+          </div>
+          <Textarea
+            value={draft.opening}
+            onChange={(e) => update("opening", e.target.value)}
+            placeholder={"例:\nどんな議事録を作りますか。次を教えてください。\n- 会議の名前と日付\n- 参加者\n- メモか文字起こし（ファイルを添付しても構いません）"}
+            aria-label="始めたときの声掛け"
+            rows={6}
+            maxLength={4000}
+          />
+        </div>
+      </Section>
+
       <Section
         icon={MessagesSquare}
         title="お手本の対話"

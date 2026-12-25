@@ -113,6 +113,10 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
    本文検索なら `rag_search_log`（`trace_id` 列）を引く。
 4. **trace_id で監査ログを引く。** どの利用者・どのファイルへの操作だったかは監査ログで確かめる（閲覧権限の範囲で）。
    監査ログの突合には api 発行の trace_id を使い、ブラウザ由来の値（問い合わせ番号を含む）は使わない。
+   - **例外: 承認／却下の判定（`agent.approval.decision`）は、承認 POST ではなく run の trace_id で記録される**
+     （生成と承認判定を同じ trace_id で追えるように・#666）。承認 POST の完了ログの trace_id では見つからないので、
+     run の trace_id（`generation_run.trace_id`）か、監査の対象 ID（`object_id` = run ID）で引く。
+     run の trace_id が NULL の古い run の判定と、入口の権限拒否（`agent.approval.decide`）は承認 POST の trace_id で記録される。
 
 ### どの工程が遅いかの切り分け（名前検索・本文検索）
 
