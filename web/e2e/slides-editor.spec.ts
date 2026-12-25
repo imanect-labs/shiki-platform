@@ -487,6 +487,8 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
   // （組み直した HTML が届く前に開き直しても、届いた後でも同じ）。
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-blank").click();
+  // 閉じきってから開き直す（閉じかけの一覧がフォーカスを動かすと、次の Escape で一覧が閉じないことがある）。
+  await expect(page.getByTestId("slide-relayout-gallery")).toHaveCount(0);
   await page.getByTestId("slide-relayout").click();
   await expect(page.getByTestId("slide-relayout-blank")).toHaveAttribute("aria-current", "true");
   await page.keyboard.press("Escape");
@@ -530,6 +532,8 @@ async function openRelayoutDeck(page: Page) {
     pick: async (layout: string) => {
       await gallery.click();
       await page.getByTestId(`slide-relayout-${layout}`).click();
+      // 閉じきる前に開き直すと、閉じる側がフォーカスをボタンへ戻し、次の Escape で一覧が閉じないことがある。
+      await expect(page.getByTestId("slide-relayout-gallery")).toHaveCount(0);
     },
     expectMarked: async (layout: string) => {
       await gallery.click();
