@@ -257,6 +257,18 @@ impl ChannelLock {
             .ok_or(Error::Unavailable("チャンネルのロックは解放済みです"))
     }
 
+    /// 同じ接続でテナント撤去のガードも持つ（[`storage::session_lock::SessionLock::protect_tenant_lifecycle`]）。
+    ///
+    /// # Errors
+    ///
+    /// 撤去中・撤去済みなら [`storage::StorageError::NotFound`]（404）。DB の失敗。
+    pub async fn protect_tenant_lifecycle(
+        &mut self,
+        tenant: &authz::TenantId,
+    ) -> Result<(), Error> {
+        Ok(self.0.protect_tenant_lifecycle(tenant).await?)
+    }
+
     /// ロックを外して接続をプールへ返す（外せなければ接続を閉じる）。
     pub async fn release(self) {
         self.0.release().await;

@@ -322,7 +322,7 @@ impl MessagingService {
         let mut lock = store::lock_channel_session(&self.pool, ctx, id).await?;
         let result = self
             .apply_member_role(
-                lock.conn()?,
+                &mut lock,
                 ctx,
                 id,
                 user,
@@ -346,7 +346,7 @@ impl MessagingService {
     #[allow(clippy::too_many_arguments)]
     async fn apply_member_role(
         &self,
-        conn: &mut PgConnection,
+        lock: &mut store::ChannelLock,
         ctx: &AuthContext,
         id: Uuid,
         user: &str,
@@ -356,12 +356,10 @@ impl MessagingService {
     ) -> Result<(), Error> {
         // テナントの撤去と直列化する（撤去がタプルを回収した後に役割のタプルを書かない・S19）。トランザクションの
         // 外の巻き戻し（タプルの再付与）まで覆うよう、ロックの接続でセッションの共有ロックを持つ。
-        storage::db_tenant::protect_tenant_lifecycle_session(conn, ctx.tenant()).await?;
-        let r = self
-            .apply_member_role_guarded(conn, ctx, id, user, announcement, roles, trace)
-            .await;
-        storage::db_tenant::release_tenant_lifecycle_session(conn, ctx.tenant()).await;
-        r
+        // ガードの共有ロックはチャンネルのロックと一緒に lock.release() で外す（外せない・中断されたら接続を閉じる）。
+        lock.protect_tenant_lifecycle(ctx.tenant()).await?;
+        self.apply_member_role_guarded(lock.conn()?, ctx, id, user, announcement, roles, trace)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]

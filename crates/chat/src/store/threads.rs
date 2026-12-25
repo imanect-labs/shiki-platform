@@ -184,26 +184,32 @@ impl ChatStore {
         };
         // テナントの撤去と直列化する（撤去がタプルを回収した後に owner のタプルを書かない）。行の作成から
         // タプルの付与・補償の削除まで、同じ接続でセッションの共有ロックを持つ。撤去中なら作らない。
-        let mut conn = self.db.acquire().await.map_err(map_db)?;
-        storage::db_tenant::protect_tenant_lifecycle_session(&mut conn, ctx.tenant())
-            .await
-            .map_err(|e| match e {
-                storage::StorageError::NotFound => ChatError::NotFound,
-                other => ChatError::Internal(format!("tenant lifecycle: {other}")),
-            })?;
-        let created = self
-            .create_thread_guarded(
-                &mut conn,
-                ctx,
-                id,
-                title,
-                agent_mode,
-                origin_note_id,
-                origin_note_name,
-            )
-            .await;
-        storage::db_tenant::release_tenant_lifecycle_session(&mut conn, ctx.tenant()).await;
-        drop(conn);
+        // ガードが接続を持ち、外せない・中断された（リクエストの打ち切りなど）接続はプールへ戻さず閉じる。
+        let mut guard =
+            storage::session_lock::SessionLock::tenant_lifecycle(&self.db, ctx.tenant())
+                .await
+                .map_err(|e| match e {
+                    storage::StorageError::NotFound => ChatError::NotFound,
+                    other => ChatError::Internal(format!("tenant lifecycle: {other}")),
+                })?;
+        let created = match guard.conn() {
+            Some(conn) => {
+                self.create_thread_guarded(
+                    conn,
+                    ctx,
+                    id,
+                    title,
+                    agent_mode,
+                    origin_note_id,
+                    origin_note_name,
+                )
+                .await
+            }
+            None => Err(ChatError::Internal(
+                "tenant lifecycle: 接続がありません".into(),
+            )),
+        };
+        guard.release().await;
         let row = created?;
         self.after_thread_created(ctx, id, row, agent_mode, origin_note_id, trace_id)
             .await
