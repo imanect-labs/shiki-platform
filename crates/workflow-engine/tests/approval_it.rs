@@ -590,10 +590,36 @@ async fn approval_waits_for_the_decision_and_settles_the_ledger() {
         (mine.from_state.as_str(), mine.suspend_rev, mine.assignees),
         ("submitted", 4, 2)
     );
-    env.runs
-        .mark_approval_reconciled(&env.tenant, item.approval_id)
-        .await
-        .unwrap();
+    // 印は台帳の行に触れない: 判断の受付が台帳の行を持っていても、待たずに付く。台帳の行を取り合うと、逆に印の
+    // 更新と重なった判断が、ほかに判断している人がいないのに「判断中」（409）で断られる。
+    let deciding = env.open_decision(item.approval_id).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        env.runs.mark_approval_reconciled(mine),
+    )
+    .await
+    .expect("判断の受付が台帳の行を持っていても、印を付けられる")
+    .unwrap();
+    deciding.rollback().await.unwrap();
+    let todo = env.runs.approvals_to_reconcile(1000).await.unwrap();
+    assert!(todo.iter().all(|p| p.wait.approval_id != item.approval_id));
+
+    // 前の版のサーバーが作った承認（購読の印は作る時点で付き、台帳の印が空）も材料に出て、印を付けると出ない。
+    sqlx::query(
+        "UPDATE workflow_approval SET reconciled_at = NULL WHERE tenant_id = $1 AND approval_id = $2",
+    )
+    .bind(&env.tenant)
+    .bind(item.approval_id)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let todo = env.runs.approvals_to_reconcile(1000).await.unwrap();
+    let old: Vec<_> = todo
+        .iter()
+        .filter(|p| p.wait.approval_id == item.approval_id)
+        .collect();
+    assert_eq!(old.len(), 1);
+    env.runs.mark_approval_reconciled(old[0]).await.unwrap();
     let todo = env.runs.approvals_to_reconcile(1000).await.unwrap();
     assert!(todo.iter().all(|p| p.wait.approval_id != item.approval_id));
 

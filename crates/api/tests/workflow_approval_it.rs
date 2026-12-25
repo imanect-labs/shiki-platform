@@ -1399,7 +1399,7 @@ async fn reconcile_settles_transitions_that_raced_the_suspend() {
 
     // 突合の前に bob が遷移し、その変更は購読より前に配送済みになった（取りこぼした）ことにする。
     sqlx::query(
-        "UPDATE workflow_approval SET reconciled_at = NULL WHERE tenant_id = $1 AND run_id = $2",
+        "UPDATE wait_subscription SET reconciled_at = NULL WHERE tenant_id = $1 AND run_id = $2",
     )
     .bind(&env.tenant)
     .bind(run)
@@ -1682,7 +1682,7 @@ async fn runs_fail_when_the_delegation_is_revoked_while_waiting() {
 
     // 受付の突合: 委譲が無いので行を読めない。待ち続けず、取り下げの出口へも進めずに run を失敗させる。
     sqlx::query(
-        "UPDATE workflow_approval SET reconciled_at = NULL WHERE tenant_id = $1 AND run_id = $2",
+        "UPDATE wait_subscription SET reconciled_at = NULL WHERE tenant_id = $1 AND run_id = $2",
     )
     .bind(&env.tenant)
     .bind(first)
@@ -1971,7 +1971,7 @@ async fn user_runs_fail_when_the_launcher_loses_the_table_while_waiting() {
 
     // 受付の突合: テーブルを読めないので待ち続けず、取り下げの出口へも進めずに run を失敗させる。
     sqlx::query(
-        "UPDATE workflow_approval SET reconciled_at = NULL WHERE tenant_id = $1 AND run_id = $2",
+        "UPDATE wait_subscription SET reconciled_at = NULL WHERE tenant_id = $1 AND run_id = $2",
     )
     .bind(&env.tenant)
     .bind(first)
