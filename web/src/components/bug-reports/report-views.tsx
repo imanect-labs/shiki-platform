@@ -439,6 +439,13 @@ export function NewReport({
   useEffect(() => {
     void load();
   }, [load]);
+  // 書いている間に共有が禁止されたとき、書いた内容は残したまま、画面の案内と選択肢を合わせる。
+  async function refreshPolicyIfRefused(e: unknown) {
+    if (!(e instanceof RequestError && e.status === 403)) return;
+    await request<Schema["ReporterPolicy"]>("/bug-reports/policy")
+      .then(setPolicy)
+      .catch(() => {});
+  }
   async function saveOrCancel(cancel = false) {
     if (!draft || !policy || busy) return;
     setBusy(true);
@@ -459,6 +466,7 @@ export function NewReport({
       else toast({ title: "下書きを保存しました" });
     } catch (e) {
       setError(message(e));
+      await refreshPolicyIfRefused(e);
       if (e instanceof RequestError && e.status === 409) {
         try {
           await reload(draft.id);
@@ -501,12 +509,7 @@ export function NewReport({
       router.push(`/bug-reports/${current.id}?submitted=1`);
     } catch (e) {
       setError(message(e));
-      if (e instanceof RequestError && e.status === 403) {
-        // 書いている間に共有が禁止されたとき、画面の案内と選択肢も合わせる。
-        await request<Schema["ReporterPolicy"]>("/bug-reports/policy")
-          .then(setPolicy)
-          .catch(() => {});
-      }
+      await refreshPolicyIfRefused(e);
       if (e instanceof RequestError && e.status === 409) {
         try {
           await reload(currentId);

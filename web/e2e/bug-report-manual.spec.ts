@@ -588,3 +588,57 @@ test("機能の要望：書いている間に共有が禁止されたら、サ�
     page.getByRole("button", { name: "送信内容を確認" }),
   ).toBeDisabled();
 });
+
+test("機能の要望：下書きの保存が共有禁止で断られたら、種別を選び直して保存できる", async ({
+  page,
+}) => {
+  await loginReport(page);
+  let allowed = true;
+  let saved: unknown = null;
+  const draft = {
+    ...report,
+    status: "draft",
+    rev: 1,
+    content: { ...content, category: "feature_request" },
+  };
+  await page.route(/\/api\/bug-reports\/.+$/, (route) => {
+    if (new URL(route.request().url()).pathname.endsWith("/policy"))
+      return route.fulfill({
+        json: {
+          policy: { ...policy, allow_content_sharing: allowed },
+          destination_available: false,
+          destination_version: null,
+        },
+      });
+    if (route.request().method() !== "PATCH")
+      return route.fulfill({ json: { report: draft, submission: null } });
+    const sent = route.request().postDataJSON().content;
+    if (sent.category === "feature_request" || sent.symptom)
+      return route.fulfill({
+        status: 403,
+        json: {
+          status: 403,
+          title: "Forbidden",
+          code: "content_sharing_disabled",
+          message: "断った理由の文言",
+        },
+      });
+    saved = sent;
+    return route.fulfill({ json: { ...draft, rev: 2, content: sent } });
+  });
+  await page.goto(`/bug-reports/${report.id}`);
+  const save = page.getByRole("button", { name: "下書きを保存" });
+  await expect(save).toBeEnabled();
+  allowed = false;
+  await save.click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "断った理由の文言" }),
+  ).toBeVisible();
+  await expect(save).toBeDisabled();
+  await page.getByRole("combobox").selectOption({ label: "その他" });
+  await save.click();
+  await expect(
+    page.getByText("下書きを保存しました", { exact: true }),
+  ).toBeVisible();
+  expect(saved).toMatchObject({ category: "other", symptom: "" });
+});
