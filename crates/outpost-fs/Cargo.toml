@@ -1,0 +1,71 @@
+# Outpost のファイル部品: 許可したフォルダの外に出ない読み取り（docs/connect-ops-foundation.md §1.1）。
+#
+# ここは「渡されたフォルダの中だけを安全に触る」部品で、利用者の認可・承認・同期の判断は持たない。
+# `unsafe` は Windows の API を呼ぶ src/sys/windows/ffi.rs だけで許す（Linux / macOS は rustix の安全な API で足りる）。
+[package]
+name = "shiki-outpost-fs"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_SystemServices",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+# 本物の「未ダウンロード」のファイルと oplock をテストで作る。
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_CloudFilters",
+    "Win32_System_CorrelationVector",
+    "Win32_System_Ioctl",
+    "Win32_System_Threading",
+] }
+
+[lints.rust]
+# workspace は forbid。forbid はファイル単位で緩められないので、このクレートだけ deny にし、ffi.rs で allow する。
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[lints.clippy]
+# workspace と同じ床（lints は workspace と個別指定を混ぜられないので写す）。
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+large_enum_variant = "deny"
+too_many_arguments = "deny"
+cognitive_complexity = "warn"
+print_stdout = "deny"
+print_stderr = "deny"
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+doc_markdown = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+items_after_statements = "allow"
