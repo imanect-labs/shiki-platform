@@ -25,7 +25,7 @@ use authz::{
     client::{OpenFgaClient, OpenFgaConfig},
     AuthContext, AuthzClient, Consistency, ObjectType, Principal, Relation,
 };
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::{postgres::PgPoolOptions, ConnectOptions, PgConnection, PgPool};
 use storage::{
     content_address::sha256_hex, object_store::S3Config, DirectoryStore, GeneralAccessLevel, Node,
     NodeKind, ObjectStore, S3ObjectStore, ShareRole, ShareTarget, StorageError, StorageService,
@@ -5719,6 +5719,20 @@ async fn rename_tenant_rows_moves_every_table() {
     assert!(left.is_empty(), "後片付けで消えない行がある: {left:?}");
 }
 
+/// 共有の表・バケットで中断アップロードの回収を呼ぶテストを、1 本ずつ流すためのロック。
+///
+/// 回収は全テナント横断なので、並行する回収が先に対象を掴むと、自分の回収の件数や結果を確かめられない。
+/// 別のテストバイナリ（`trash_retention_sweep_it` の回収タイマの 1 周）とも重なるので、プロセス内の
+/// Mutex ではなく advisory lock にする（キーは両方で揃える）。返した接続を閉じると外れる。
+async fn lock_upload_gc(pool: &PgPool) -> PgConnection {
+    let mut conn = pool.connect_options().connect().await.expect("専用の接続");
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('upload_gc_it', 0))")
+        .execute(&mut conn)
+        .await
+        .expect("テストのロック");
+    conn
+}
+
 /// 中断アップロードの回収（#468）。
 ///
 /// finalize されないまま TTL を過ぎた declare が、行ごと・staging オブジェクトごと
@@ -5735,6 +5749,7 @@ async fn upload_gc_reclaims_expired_pending_uploads() {
     else {
         return;
     };
+    let _serial = lock_upload_gc(&pool).await;
     let org = format!("gc-ttl-{}", Uuid::new_v4());
     let uid = format!("u-{}", Uuid::new_v4());
     seed_org_member(&authz, &org, &uid).await;
@@ -5950,6 +5965,7 @@ async fn upload_gc_reclaims_orphan_staging_objects() {
     else {
         return;
     };
+    let _serial = lock_upload_gc(&pool).await;
     let org = format!("gc-orphan-{}", Uuid::new_v4());
     let uid = format!("u-{}", Uuid::new_v4());
     seed_org_member(&authz, &org, &uid).await;
