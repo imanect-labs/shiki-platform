@@ -281,14 +281,7 @@ impl BugReportService {
                 if notice_version != "bug-report-v1" {
                     return Err(Error::Invalid);
                 }
-                let shared = policy.allow_content_sharing && *consent;
-                if report.content.category.requires_content() && !shared {
-                    return Err(if policy.allow_content_sharing {
-                        Error::ConsentRequired
-                    } else {
-                        Error::ContentSharingDisabled
-                    });
-                }
+                let shared = shares_content(&policy, &report.content, *consent)?;
                 check_submit_limit(&mut tx, ctx).await?;
                 let payload = if shared {
                     report.content.clone()
@@ -467,6 +460,23 @@ async fn approve_submission(
     } else {
         Status::Held
     })
+}
+
+/// 提出で本文を共有するか。本文が要る種別は、種別だけに落とさず理由を分けて断る。
+fn shares_content(
+    policy: &BugReportPolicy,
+    content: &ReportContent,
+    consent: bool,
+) -> Result<bool, Error> {
+    let shared = policy.allow_content_sharing && consent;
+    if content.category.requires_content() && !shared {
+        return Err(if policy.allow_content_sharing {
+            Error::ConsentRequired
+        } else {
+            Error::ContentSharingDisabled
+        });
+    }
+    Ok(shared)
 }
 
 fn check_content_sharing(policy: &BugReportPolicy, content: &ReportContent) -> Result<(), Error> {
