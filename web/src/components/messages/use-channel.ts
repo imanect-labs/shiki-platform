@@ -128,33 +128,50 @@ function applyMask(m: MessageView, st: AuthState): MessageView {
 /// 版を使っても、その結果が伏せた添付は伏せたままにし、読めなくなった発言は足し戻さない（共有の解除は
 /// `updated_at` を動かさないので、解除前に始めた取得が後に届くと伏せた添付が戻る）。
 /// `seq` が無い版（配信・操作の応答）は、同じ版なら `store` と表示の伏せた添付を伏せたままにする。
-type UpsertOpts = { store?: AuthStore; seq?: number };
+/// `mismatch` は、本文の版と添付の判定がそろわず重ねられなかった発言を知らせる（取り直しに回す）。
+type UpsertOpts = { store?: AuthStore; seq?: number; mismatch?: (id: string) => void };
 
 /// id で上書き（無ければ足して `(created_at, id)` の順に並べ直す）。古い版（`updated_at`）では新しい版を
 /// 上書きしない。添付の見え方は [`UpsertOpts`] の規則で決める。
 function upsert(list: MessageView[], m: MessageView, opts: UpsertOpts = {}): MessageView[] {
   const st = opts.store?.get(m.id);
+  const i = list.findIndex((x) => x.id === m.id);
+  const cur = i >= 0 ? list[i] : undefined;
   let v = m;
   let auth = false;
   if (opts.seq !== undefined && opts.store) {
     if (st && st.seq > opts.seq) {
-      // 後から始めた取得の結果がある（この応答は遅れて届いた）。
+      // 後から始めた取得の結果がある（この応答は遅れて届いた）。読めなくなった発言は足し戻さない。
       if (st.gone) return list;
+      // 本文の版が添付の判定と違うと、添付の位置を合わせられない（本文を失う）。重ねずに取り直す。
+      if (st.updated_at !== m.updated_at) {
+        opts.mismatch?.(m.id);
+        return list;
+      }
       v = applyMask(m, st);
     } else {
       opts.store.set(m.id, authStateOf(opts.seq, m));
       auth = true;
+      // 表示が新しい版で、この判定（古い版の）をその版に当てられない。取り直してそろえる。
+      if (cur && compareTime(cur.updated_at, m.updated_at) > 0) {
+        opts.mismatch?.(m.id);
+        return list;
+      }
     }
-  } else if (st && !st.gone && st.updated_at === m.updated_at) {
-    v = applyMask(m, st);
+  } else if (st) {
+    // 配信・操作の応答。後から始めた取得で読めなくなっていたら出さず、取り直して確かめる。
+    if (st.gone) {
+      opts.mismatch?.(m.id);
+      return list;
+    }
+    if (st.updated_at === m.updated_at) v = applyMask(m, st);
   }
-  const i = list.findIndex((x) => x.id === m.id);
-  if (i >= 0) {
+  if (cur) {
     // 古い版で新しい版を上書きしない（配信と操作の応答が前後しても戻らない）。
-    const c = compareTime(list[i].updated_at, m.updated_at);
+    const c = compareTime(cur.updated_at, m.updated_at);
     if (c > 0) return list;
     const next = list.slice();
-    next[i] = c === 0 && !auth ? keepMasked(list[i], v) : v;
+    next[i] = c === 0 && !auth ? keepMasked(cur, v) : v;
     return next;
   }
   const next = [...list, v];
@@ -275,11 +292,12 @@ async function refetch(ids: string[]): Promise<Refetched> {
 }
 
 /// 引き直した版（単体取得＝閲覧者の今の権限で作った版）を重ねる（読めなくなったものは外す）。
-function applyFresh(list: MessageView[], fresh: Fresh, store: AuthStore): MessageView[] {
+function applyFresh(list: MessageView[], fresh: Fresh, base: UpsertOpts): MessageView[] {
   let acc = list;
   fresh.forEach(({ m, seq }, id) => {
     // 読めなくなった（403・404）なら外す。どちらも、後から始めた取得の結果があればそちらに任せる。
-    acc = m ? upsert(acc, m, { store, seq }) : removeAuth(acc, id, { store, seq });
+    const opts = { ...base, seq };
+    acc = m ? upsert(acc, m, opts) : removeAuth(acc, id, opts);
   });
   return acc;
 }
@@ -300,7 +318,7 @@ function mergePage(
   return applyFresh(
     page.reduce((acc, m) => (skip.has(m.id) ? acc : upsert(acc, m, auth)), base),
     fresh,
-    auth.store ?? new Map(),
+    auth,
   );
 }
 
@@ -352,9 +370,26 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
   // 発言ごとの、添付の見え方の確定（遅れて届いた古い取得で上書きしない・一覧／単体／スレッドで共有）。
   const authStore = React.useRef<AuthStore>(new Map());
   /// `seq`（取得を始めたときの世代）の取得の結果として上書きする。
-  const authAt = React.useCallback((seq: number): UpsertOpts => ({ store: authStore.current, seq }), []);
+  // 本文の版と添付の判定がそろわなかった発言を取り直しに回す（reducer の外で・`markPending` は後で定義）。
+  const markPendingRef = React.useRef<(ids: string[]) => void>(() => undefined);
+  const mismatch = React.useCallback((id: string) => {
+    setTimeout(() => markPendingRef.current([id]), 0);
+  }, []);
+  const authAt = React.useCallback(
+    (seq: number): UpsertOpts => ({ store: authStore.current, seq, mismatch }),
+    [mismatch],
+  );
   /// 配信・操作の応答の上書き（権限で取り直した結果が伏せた添付を伏せたままにする）。
-  const live = React.useCallback((): UpsertOpts => ({ store: authStore.current }), []);
+  const live = React.useCallback((): UpsertOpts => ({ store: authStore.current, mismatch }), [mismatch]);
+  /// 権限で取り直した結果を、一覧と開いているスレッドの両方に反映する（表示に出ている側だけ）。
+  /// `m` が null なら読めなくなった（403・404）。
+  const applyEverywhere = React.useCallback((id: string, m: MessageView | null, opts: UpsertOpts) => {
+    const put = (list: MessageView[]) =>
+      !list.some((x) => x.id === id) ? list : m ? upsert(list, m, opts) : removeAuth(list, id, opts);
+    setMessages(put);
+    const open = threadRef.current;
+    if (open && (id === open || m?.parent_id === open)) setThread((t) => (t.length > 0 ? put(t) : t));
+  }, []);
 
   const refreshChannel = React.useCallback(async () => {
     if (!channelId) return;
@@ -464,6 +499,7 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
     },
     [scheduleRetry],
   );
+  markPendingRef.current = markPending;
 
   // 取り直す時刻になった発言を引き直す。成功したら（今の範囲に入るなら）表示へ足し、403・404 なら外す。
   // 引き直した版はその発言の今の版なので、範囲を作り直していても捨てず、範囲に入るかだけ確かめ直す
@@ -502,9 +538,10 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         });
         return acc;
       });
+      // 開いているスレッドの親にも同じ結果を当てる（読めなくなったら外す）。
       const open = threadRef.current;
-      const parent = open ? own.get(open)?.m : undefined;
-      if (parent && parent.channel_id === target) setThread((t) => (t.length > 0 ? upsert(t, parent, auth) : t));
+      const e = open ? own.get(open) : undefined;
+      if (open && e && (e.m === null || e.m.channel_id === target)) applyEverywhere(open, e.m, auth);
     });
   };
 
@@ -581,11 +618,15 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
         setMessages((list) => {
           // 表示から外れた発言（範囲の作り直し）は足し戻さない。
           const known = new Map([...fresh].filter(([id]) => list.some((x) => x.id === id)));
-          return applyFresh(list, known, authStore.current);
+          return applyFresh(list, known, live());
         });
+        // 開いているスレッドの親も同じ結果にそろえる（一覧とスレッドで表示の状態を共有する）。
+        const open = threadRef.current;
+        const e = open ? fresh.get(open) : undefined;
+        if (open && e) applyEverywhere(open, e.m, { ...live(), seq: e.seq });
       });
     },
-    [markPending, authAt],
+    [markPending, authAt, live, applyEverywhere],
   );
 
   /// 最新のページと開いているスレッドを引き直して取り込む（配信の繋ぎ直しの後）。読み込み済みの
@@ -631,8 +672,12 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       try {
         const tauth = authAt(nextSeq());
         const t = await getThread(channelId, parentId);
-        if (threadRef.current === parentId && channelRef.current === channelId)
+        if (threadRef.current === parentId && channelRef.current === channelId) {
           setThread((cur) => t.reduce((acc, m) => upsert(acc, m, tauth), cur));
+          // スレッドの取得で分かった親の添付の見え方を、一覧の親にも当てる。
+          const parent = t.find((m) => m.id === parentId);
+          if (parent) setMessages((list) => (list.some((x) => x.id === parentId) ? upsert(list, parent, tauth) : list));
+        }
       } catch {
         // スレッドは開き直せば読み直す。
       }
@@ -768,8 +813,12 @@ export function useChannel(channelId: string | null, initial: ChannelView | null
       getThread(channelId, parentId)
         .then((t) => {
           // 取得中に配信で届いた返信・編集を失わないよう、上書きではなく取り込む（新しい版を残す）。
-          if (threadRef.current === parentId && channelRef.current === channelId)
+          if (threadRef.current === parentId && channelRef.current === channelId) {
             setThread((cur) => t.reduce((acc, m) => upsert(acc, m, auth), cur));
+            // スレッドの取得で分かった親の添付の見え方を、一覧の親にも当てる。
+            const parent = t.find((m) => m.id === parentId);
+            if (parent) setMessages((list) => (list.some((x) => x.id === parentId) ? upsert(list, parent, auth) : list));
+          }
         })
         .catch((e: unknown) => {
           if (threadRef.current === parentId) setThreadError(e instanceof Error ? e.message : String(e));
