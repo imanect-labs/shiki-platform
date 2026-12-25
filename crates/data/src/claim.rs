@@ -24,7 +24,14 @@ pub(crate) async fn claim_batch(
     limit: i64,
 ) -> Result<Vec<storage::OutboxEvent>, DataError> {
     let key = format!("{pool_id}\0{consumer}");
-    storage::event::claim_undelivered_hinted(&mut *tx, hints, &key, consumer, limit, ClaimLock::Serialized)
-        .await
-        .map_err(|e| DataError::Internal(format!("outbox: {e}")))
+    storage::event::claim_undelivered_hinted(
+        &mut *tx,
+        hints,
+        &key,
+        consumer,
+        limit,
+        ClaimLock::Serialized,
+    )
+    .await
+    .map_err(|e| DataError::Internal(format!("outbox: {e}")))
 }

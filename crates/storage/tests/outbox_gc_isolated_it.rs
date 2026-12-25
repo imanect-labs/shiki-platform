@@ -32,7 +32,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgPool};
 use storage::event::{
     claim_undelivered, gc_delivered_registered, mark_delivered, mark_delivered_seq, mark_processed,
-    outbox_backlog, register_ack_consumer, register_consumer, RAG_ACK_CONSUMER,
+    outbox_backlog, register_ack_consumer, register_consumer, ClaimLock, RAG_ACK_CONSUMER,
 };
 use uuid::Uuid;
 
@@ -538,13 +538,19 @@ async fn gc_with_rag_registered_waits_for_processed_at() {
 
 async fn hinted(pool: &PgPool, hints: &storage::event::ClaimHints, consumer: &str) -> Vec<i64> {
     let mut tx = pool.begin().await.unwrap();
-    let got: Vec<i64> =
-        storage::event::claim_undelivered_hinted(&mut tx, hints, consumer, consumer, 100)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| e.id)
-            .collect();
+    let got: Vec<i64> = storage::event::claim_undelivered_hinted(
+        &mut tx,
+        hints,
+        consumer,
+        consumer,
+        100,
+        ClaimLock::Exclusive,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|e| e.id)
+    .collect();
     mark_delivered(&mut tx, consumer, &got).await.unwrap();
     tx.commit().await.unwrap();
     got
@@ -614,6 +620,100 @@ async fn hinted_claim_skips_scans_when_idle_and_still_sees_late_commits() {
         vec![e2],
         "後からコミットした小さい id の行も届く"
     );
+    drop(pool);
+    db.drop_db().await;
+}
+
+/// 採番行のロックで直列化した claim（[`ClaimLock::Serialized`]）は、他のコンシューマの処理中の行も取れ、
+/// 相手にも飛ばさせない。同じコンシューマの二重取得の防止と、処理中の行を GC が消さないことは保つ（#1613）。
+#[tokio::test]
+async fn serialized_claims_coexist_with_other_consumers_but_not_with_gc() {
+    let Some(db) = IsolatedDb::create().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let tenant = format!("t-{}", Uuid::new_v4().simple());
+    let (exclusive, serialized) = ("exclusive", "serialized");
+    {
+        let mut tx = pool.begin().await.unwrap();
+        register_consumer(&mut tx, exclusive).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let e1 = insert_event(&pool, &tenant).await;
+    let ids = |v: Vec<storage::OutboxEvent>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
+    // 掴む順のどちらでも、直列化した claim と他のコンシューマの claim は飛ばし合わない。
+    for serialized_first in [true, false] {
+        let mut s = pool.begin().await.unwrap();
+        let mut x = pool.begin().await.unwrap();
+        let mut rag = pool.begin().await.unwrap();
+        if !serialized_first {
+            assert_eq!(
+                ids(claim_undelivered(&mut x, exclusive, 10).await.unwrap()),
+                vec![e1]
+            );
+        }
+        storage::event::lock_consumer_seq(&mut s, serialized, None)
+            .await
+            .unwrap();
+        let got = storage::event::claim_undelivered_after(
+            &mut s,
+            serialized,
+            0,
+            10,
+            ClaimLock::Serialized,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(got), vec![e1], "直列化した claim は飛ばさない");
+        if serialized_first {
+            assert_eq!(
+                ids(claim_undelivered(&mut x, exclusive, 10).await.unwrap()),
+                vec![e1],
+                "直列化した claim は他のコンシューマに飛ばさせない"
+            );
+        }
+        // 行ロックで排他する claim どうし（同じコンシューマの並行を含む）は今までどおり飛ばす。
+        assert!(claim_undelivered(&mut rag, exclusive, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(storage::event::claim(&mut rag, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        for tx in [s, x, rag] {
+            tx.rollback().await.unwrap();
+        }
+    }
+    // RAG の relay の claim どうしも二重に取らない。
+    let mut a = pool.begin().await.unwrap();
+    let mut b = pool.begin().await.unwrap();
+    assert_eq!(
+        ids(storage::event::claim(&mut a, 10).await.unwrap()),
+        vec![e1]
+    );
+    assert!(storage::event::claim(&mut b, 10).await.unwrap().is_empty());
+    a.rollback().await.unwrap();
+    b.rollback().await.unwrap();
+    // 登録済みの全コンシューマへ配送済み＝GC の対象になっても、処理中の行は消えない。
+    {
+        let mut tx = pool.begin().await.unwrap();
+        mark_delivered(&mut tx, exclusive, &[e1]).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let mut s = pool.begin().await.unwrap();
+    storage::event::lock_consumer_seq(&mut s, serialized, None)
+        .await
+        .unwrap();
+    let got =
+        storage::event::claim_undelivered_after(&mut s, serialized, 0, 10, ClaimLock::Serialized)
+            .await
+            .unwrap();
+    assert_eq!(ids(got), vec![e1]);
+    assert_eq!(gc_all(&pool).await, 0, "処理中の行は GC しない");
+    mark_delivered(&mut s, serialized, &[e1]).await.unwrap();
+    s.commit().await.unwrap();
+    assert_eq!(gc_all(&pool).await, 1, "処理が終われば GC する");
     drop(pool);
     db.drop_db().await;
 }

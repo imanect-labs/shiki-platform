@@ -146,7 +146,8 @@ tick を実行するのは常に 1 プロセスだけになる。
 
 この競合を避けるため、`outbox_delivery`（`migrations/0021_outbox_delivery.sql`）という
 **配送台帳**を追加した。各コンシューマ（例: `"workflow"`）は自分がまだ配送していない行を
-`NOT EXISTS` の反結合 + `FOR UPDATE SKIP LOCKED` で claim し、配送後に `outbox_delivery` へ
+`NOT EXISTS` の反結合 + `FOR NO KEY UPDATE SKIP LOCKED` で claim し（採番行のロックで自分の並行を直列化する
+コンシューマは `FOR KEY SHARE`＝互いの処理中の行を飛ばさない・`ClaimLock`）、配送後に `outbox_delivery` へ
 1 行追記する。存在性ベースの claim なので commit 順に依存せず、後から commit された小さい id の
 行も次スキャンで拾える。関数群は `crates/storage/src/event/` 配下:
 `claim_undelivered`(`delivery.rs:32`)・`mark_delivered`(`delivery.rs:273`)・`register_consumer`(`delivery.rs:324`、初回登録時に

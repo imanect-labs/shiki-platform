@@ -326,10 +326,10 @@ async fn drain(s: &mut RecordStream, c: &mut Client) -> (Vec<StreamMessage>, boo
 
 /// このテストのテナントの outbox を、このテストの台帳 consumer で全て採番し終えるまでリレーを回す。
 ///
-/// 「1 回のリレーが 0 件を返した」は「残りが無い」を意味しない: `claim_undelivered` は
-/// `FOR UPDATE SKIP LOCKED` なので、同じバイナリの**他テストのリレー（別の台帳 consumer）**が
-/// 掴んでいる行はその Tx のコミットまで飛ばされる（その Tx が積む派生値の再配信も、コミットまで
-/// 見えない）。テナントの未採番が 0 になるまで回すことで、他のリレーの Tx の完了も待つ。
+/// 「1 回のリレーが 0 件を返した」は「残りが無い」を意味しない: 派生値の再配信は元の変更 1 件につき
+/// 1 つのリレーだけが積むので、同じバイナリの**他テストのリレー（別の台帳 consumer）**が積んだ分は
+/// その Tx のコミットまで見えず、claim は GC が掴んでいる行も飛ばす（`SKIP LOCKED`）。テナントの
+/// 未採番が 0 になるまで回す。
 async fn relay_all(fx: &Fx) {
     let ledger = fx.store.stream_config().consumer.clone();
     for _ in 0..2_000 {
@@ -466,6 +466,59 @@ async fn other_users_edit_reaches_the_grid_within_one_second() {
     }
     eprintln!("他ユーザーの編集が届くまでの最悪値: {worst:?}");
     assert!(worst < Duration::from_secs(1), "{worst:?}");
+}
+
+/// 別のコンシューマが同じ変更を処理している最中（行ロックを持つ Tx が開いたまま）でも、次の 1 窓で届く。
+///
+/// 配信が相手の行を飛ばすと、相手の Tx が終わるまで窓ごとに 250 ms ずつ遅れ、重なると 1 秒を超える
+/// （上の計測テストが時々落ちた原因・#1613）。時間ではなく「1 回の配信で届く」ことで確かめる。
+#[tokio::test]
+async fn edits_are_delivered_while_other_consumers_hold_the_same_rows() {
+    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
+        return;
+    };
+    let fx = fixture(pool.clone(), authz, manual()).await;
+    let mut s = fx
+        .store
+        .subscribe_records(&fx.bob, fx.table, None, None)
+        .await
+        .unwrap();
+    let mut c = Client::default();
+    drain(&mut s, &mut c).await;
+    for holder in ["台帳のコンシューマ", "RAG の relay"] {
+        let rec = fx
+            .store
+            .create_record(
+                &fx.alice,
+                fx.table,
+                json!({"applicant": "bob", "title": holder}),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut tx = fx.pool.begin().await.unwrap();
+        let held = if holder == "RAG の relay" {
+            storage::event::claim(&mut tx, 1_000).await
+        } else {
+            storage::event::claim_undelivered(&mut tx, "holder", 1_000).await
+        }
+        .unwrap();
+        assert!(
+            held.iter().any(|e| e.node_id == rec.id),
+            "{holder}が行を掴んでいる"
+        );
+        fx.store.stream_tick().await.expect("tick");
+        let (ms, _) = drain(&mut s, &mut c).await;
+        assert!(
+            upserts(&ms).iter().any(|(id, _)| *id == rec.id),
+            "{holder}の処理中でも次の 1 窓で届く: {:?}",
+            c.raw
+        );
+        tx.rollback().await.unwrap();
+    }
+    drop(s);
+    drop(fx);
+    db.drop_db(&pool).await;
 }
 
 #[tokio::test]
@@ -950,7 +1003,14 @@ async fn low_water_mark_never_skips_an_uncommitted_gap() {
     let ledger = fx.store.stream_config().consumer.clone();
     let stream = format!("{ledger}:{}", fx.table);
     // 順序非依存のリレーを模す: head+1 を採番した Tx A がコミットする前に、head+2 の Tx B がコミットする。
+    // A は採番行のロックを取らない（実際のリレーは必ず取る）ので、配信の内部のリレーが A の行を claim して
+    // A のコミットを待たないよう、A が行を `FOR UPDATE` で掴んで飛ばさせる。
     let mut a = fx.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM storage_event_outbox WHERE id = $1 FOR UPDATE")
+        .bind(ea)
+        .execute(&mut *a)
+        .await
+        .unwrap();
     let insert =
         "INSERT INTO outbox_delivery (consumer, event_id, tenant_id, delivery_seq, retain_until) \
                   VALUES ($1, $2, $3, $4, now() + interval '1 hour')";
@@ -985,7 +1045,7 @@ async fn low_water_mark_never_skips_an_uncommitted_gap() {
     b.commit().await.unwrap();
     // head+2 だけが見える状態: 飛び番では進めない（何も送らない）。A が未コミットの間は
     // テナントの未採番が 0 にならないので（A の台帳行が見えない）、採番し切る `tick` ではなく
-    // 配信の 1 バッチだけを回す（内部のリレーは A が参照ロックを持つ行を飛ばす）。
+    // 配信の 1 バッチだけを回す（内部のリレーは A が掴んでいる行を飛ばす）。
     fx.store.stream_tick().await.unwrap();
     let (ms, _) = drain(&mut s, &mut c).await;
     assert!(upserts(&ms).is_empty(), "飛び番の先を送らない: {:?}", c.raw);
