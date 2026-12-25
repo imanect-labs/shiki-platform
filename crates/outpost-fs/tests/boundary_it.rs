@@ -105,7 +105,10 @@ fn hostile_path_syntax_never_reads_outside() {
             matches!(
                 result,
                 Err(Error::Outside(
-                    OutsideReason::Absolute | OutsideReason::Parent | OutsideReason::Drive
+                    OutsideReason::Absolute
+                        | OutsideReason::Parent
+                        | OutsideReason::Drive
+                        | OutsideReason::UncOrDevice
                 ) | Error::InvalidPath(_))
             ),
             "{path:?} を構文で断っていない: {result:?}"

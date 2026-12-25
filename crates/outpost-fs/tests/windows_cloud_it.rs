@@ -6,7 +6,10 @@
 
 mod common;
 
+use std::fs::OpenOptions;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -14,12 +17,15 @@ use common::{entry, read, rel, Sandbox, INSIDE};
 use shiki_outpost_fs::{EntryKind, Error, RelPath};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Storage::CloudFilters::{
-    CfCreatePlaceholders, CfRegisterSyncRoot, CfUnregisterSyncRoot, CF_CREATE_FLAG_NONE,
-    CF_FS_METADATA, CF_HYDRATION_POLICY, CF_HYDRATION_POLICY_FULL, CF_PLACEHOLDER_CREATE_INFO,
-    CF_POPULATION_POLICY, CF_POPULATION_POLICY_ALWAYS_FULL,
-    CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT, CF_SYNC_POLICIES, CF_SYNC_REGISTRATION,
+    CfConvertToPlaceholder, CfCreatePlaceholders, CfRegisterSyncRoot, CfUnregisterSyncRoot,
+    CF_CONVERT_FLAG_MARK_IN_SYNC, CF_CREATE_FLAG_NONE, CF_FS_METADATA, CF_HYDRATION_POLICY,
+    CF_HYDRATION_POLICY_FULL, CF_PLACEHOLDER_CREATE_INFO, CF_POPULATION_POLICY,
+    CF_POPULATION_POLICY_ALWAYS_FULL, CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT,
+    CF_SYNC_POLICIES, CF_SYNC_REGISTRATION,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+};
 
 fn wide(text: &Path) -> Vec<u16> {
     text.as_os_str().encode_wide().chain([0]).collect()
@@ -109,6 +115,29 @@ fn create_placeholder(dir: &Path, name: &str, size: i64) {
     );
 }
 
+/// 手元に中身のあるファイル・フォルダを、同期ソフトの管理下に置く（ダウンロード済みの状態）。
+fn mark_as_synced(path: &Path) {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .expect("開く");
+    let identity = [1_u8];
+    // SAFETY: 渡すポインタはすべて、この呼び出しの間生きている。
+    let result = unsafe {
+        CfConvertToPlaceholder(
+            file.as_raw_handle(),
+            identity.as_ptr().cast(),
+            1,
+            CF_CONVERT_FLAG_MARK_IN_SYNC,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(result, 0, "CfConvertToPlaceholder: {result:#x}");
+}
+
 #[test]
 fn cloud_placeholder_is_not_downloaded_and_not_read() {
     let sb = Sandbox::new();
@@ -124,4 +153,15 @@ fn cloud_placeholder_is_not_downloaded_and_not_read() {
     assert!(start.elapsed() < Duration::from_secs(5), "待たされた");
     // 同じ同期フォルダにある、手元のファイルは読める。
     assert_eq!(read(&root, "local.txt").as_deref(), Ok(INSIDE));
+
+    // 同期ソフトの管理下でも、ダウンロード済みなら読める。
+    let synced = sb.write("dir/synced.txt", INSIDE);
+    mark_as_synced(&synced);
+    mark_as_synced(&sb.allowed.join("dir"));
+    assert_eq!(entry(&root, &RelPath::root(), "dir").kind, EntryKind::Dir);
+    assert_eq!(
+        entry(&root, &rel("dir"), "synced.txt").kind,
+        EntryKind::File
+    );
+    assert_eq!(read(&root, "dir/synced.txt").as_deref(), Ok(INSIDE));
 }

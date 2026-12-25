@@ -785,7 +785,7 @@ Connectの将来DB/社内API/登録ジョブ/イベントadapterはCO.2の境界
 
 ## トラックDT — Shiki Desktop（接頭辞 DT.x）
 
-状態: **設計先行・製品実装は未着手**。文書は[Desktop設計](../shiki-desktop.md) / [共通基盤](../connect-ops-foundation.md)。
+状態: **設計先行**。DT.0のうちWindows / macOSの安全なファイル操作（読み取り）に着手した（[記録](../outpost-fs-evidence.md)）。DT.0は未完了で、製品の機能は未着手。文書は[Desktop設計](../shiki-desktop.md) / [共通基盤](../connect-ops-foundation.md)。
 既存フェーズやCOトラックの順序は変更せず、着手時期と優先順位は別途決める。
 
 | Task | 対象と依存 | 成立条件（実装時に検証） |
