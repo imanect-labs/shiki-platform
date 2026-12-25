@@ -470,15 +470,21 @@ impl SkillInstallService {
 
 /// `.shiki` script のコンパイル検証（publish/import 時・skill.invoke の実行前提・#344）。
 pub(crate) fn compile_shiki_scripts(body: &gui::SkillBody) -> Result<(), AppPlatformError> {
-    for script in &body.scripts {
-        if script.kind != gui::ScriptKind::Shiki {
-            continue;
-        }
-        script_runtime::compile::compile(&script.source).map_err(|e| {
-            AppPlatformError::Invalid(format!(
-                "shiki script '{}' がコンパイルできません: {e}",
-                script.path
-            ))
+    let scripts: Vec<_> = body
+        .scripts
+        .iter()
+        .filter(|script| script.kind == gui::ScriptKind::Shiki)
+        .collect();
+    let sources: Vec<&str> = scripts
+        .iter()
+        .map(|script| script.source.as_str())
+        .collect();
+    for (script, result) in scripts.iter().zip(script_runtime::compile_batch(&sources)) {
+        result.map_err(|e| {
+            crate::map_compile(
+                &format!("shiki script '{}' がコンパイルできません", script.path),
+                &e,
+            )
         })?;
     }
     Ok(())
