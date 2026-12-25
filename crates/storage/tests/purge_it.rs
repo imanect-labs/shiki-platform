@@ -236,7 +236,8 @@ async fn rows_referring(c: &Ctx, id: Uuid) -> i64 {
     sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM node_closure WHERE tenant_id = $1 AND (ancestor = $2 OR descendant = $2)) \
               + (SELECT count(*) FROM node_version WHERE tenant_id = $1 AND node_id = $2) \
-              + (SELECT count(*) FROM node_share_link WHERE tenant_id = $1 AND node_id = $2)",
+              + (SELECT count(*) FROM node_share_link WHERE tenant_id = $1 AND node_id = $2) \
+              + (SELECT count(*) FROM node_direct_share WHERE tenant_id = $1 AND node_id = $2)",
     )
     .bind(TENANT)
     .bind(id)
@@ -301,6 +302,28 @@ async fn purge_removes_rows_tuples_and_only_unshared_bodies() {
     .execute(&c.pool)
     .await
     .unwrap();
+    // 直接の共有の写しの行（purge で消える・消さないファイルの行は残る）。
+    let bob = ShareTarget::User {
+        id: o.bob.principal().id.clone(),
+    };
+    for id in [dir.id, a.id, keep.id] {
+        c.service
+            .share_node(&o.alice, id, &bob, ShareRole::Viewer, None)
+            .await
+            .expect("共有");
+    }
+    let mirrored = |id: Uuid| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM node_direct_share WHERE tenant_id = $1 AND org = $2 AND node_id = $3",
+        )
+        .bind(TENANT)
+        .bind(o.alice.org())
+        .bind(id)
+        .fetch_one(&c.pool)
+    };
+    for id in [dir.id, a.id, keep.id] {
+        assert_eq!(mirrored(id).await.unwrap(), 1, "写しの行ができている");
+    }
     assert_eq!(refcount(&c, &o.alice, &shared_sha).await, Some(2));
     c.service
         .soft_delete_folder(&o.alice, dir.id, None)
@@ -324,9 +347,14 @@ async fn purge_removes_rows_tuples_and_only_unshared_bodies() {
         assert_eq!(
             rows_referring(&c, id).await,
             0,
-            "closure・版・共有リンクが残らない"
+            "closure・版・共有リンク・直接の共有の写しが残らない"
         );
     }
+    assert_eq!(
+        mirrored(keep.id).await.unwrap(),
+        1,
+        "消していないファイルの写しは残る"
+    );
     assert_eq!(
         refcount(&c, &o.alice, &shared_sha).await,
         Some(1),

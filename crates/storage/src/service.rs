@@ -200,6 +200,7 @@ mod read;
 mod read_batch;
 mod reindex;
 mod restore;
+mod share_lease;
 mod share_link;
 mod share_link_expiry;
 mod share_link_grant;
