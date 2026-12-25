@@ -204,31 +204,6 @@ impl MessagingService {
         self.message(ctx, id).await
     }
 
-    /// チャンネルがアーカイブされていないことを、アーカイブ（`set_archived` の UPDATE）と競合する共有ロックで
-    /// 確かめ直す。書き込みと同じトランザクションで、書き込みの直前に呼ぶ（読んだ後・生成を待つ間にアーカイブ
-    /// されたチャンネルへ、確定前の書き込みが入り込まない・design §4.14 の読み取り専用）。
-    pub(crate) async fn lock_writable(
-        conn: &mut PgConnection,
-        ctx: &AuthContext,
-        channel: Uuid,
-    ) -> Result<(), Error> {
-        let archived: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
-            "SELECT archived_at FROM channel WHERE tenant_id = $1 AND org = $2 AND id = $3 FOR SHARE",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(channel)
-        .fetch_optional(conn)
-        .await?;
-        match archived {
-            None => Err(Error::NotFound),
-            Some(Some(_)) => Err(Error::Forbidden(
-                "アーカイブされたチャンネルは読み取り専用です",
-            )),
-            Some(None) => Ok(()),
-        }
-    }
-
     pub(crate) async fn require_post(
         &self,
         ctx: &AuthContext,

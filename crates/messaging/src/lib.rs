@@ -18,6 +18,7 @@
 pub mod access;
 pub mod agent;
 pub mod agent_profile;
+mod agent_save;
 mod approval_watch;
 mod error;
 pub mod files;
@@ -26,6 +27,7 @@ pub mod preview;
 pub mod pubsub;
 pub mod retention;
 mod service;
+mod service_lock;
 mod service_member;
 mod service_message;
 mod service_pin;
