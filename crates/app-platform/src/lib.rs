@@ -85,6 +85,15 @@ pub(crate) fn map_db(e: sqlx::Error) -> AppPlatformError {
     AppPlatformError::Internal(format!("db: {e}"))
 }
 
+/// script のコンパイルの誤り。混雑などソースと関係ない失敗は、作成者の誤り（`Invalid`）にしない。
+pub(crate) fn map_compile(what: &str, e: &script_runtime::CompileError) -> AppPlatformError {
+    let message = format!("{what}: {e}");
+    match e {
+        script_runtime::CompileError::Unavailable(_) => AppPlatformError::Internal(message),
+        _ => AppPlatformError::Invalid(message),
+    }
+}
+
 impl From<data::DataError> for AppPlatformError {
     fn from(e: data::DataError) -> Self {
         use data::DataError;
@@ -131,6 +140,51 @@ pub(crate) fn map_artifact(e: artifact::ArtifactError) -> AppPlatformError {
 mod tests {
     use super::*;
     use artifact::ArtifactError as AE;
+
+    /// 作成者が直す誤りだけを `Invalid` にし、混雑などは `Internal` にする。
+    #[test]
+    fn compile_errors_blame_the_author_only_for_the_source() {
+        use script_runtime::CompileError;
+
+        let too_complex = map_compile("コード", &CompileError::TooComplex);
+        assert!(
+            matches!(&too_complex, AppPlatformError::Invalid(m) if m.starts_with("コード: ")),
+            "{too_complex:?}"
+        );
+        let busy = map_compile("コード", &CompileError::Unavailable("混雑".into()));
+        assert!(
+            matches!(&busy, AppPlatformError::Internal(m) if m.contains("混雑")),
+            "{busy:?}"
+        );
+    }
+
+    /// スキルの script の誤りは、その script の名前を言う（shell script は対象にしない）。
+    #[test]
+    fn broken_skill_scripts_are_named() {
+        let body = |scripts: serde_json::Value| -> gui::SkillBody {
+            serde_json::from_value(serde_json::json!({
+                "description": "d", "instructions": "i", "scripts": scripts,
+            }))
+            .unwrap()
+        };
+        let good = serde_json::json!({
+            "path": "scripts/a.shiki", "kind": "shiki", "source": "function main() { return 1; }",
+        });
+        let shell = serde_json::json!({
+            "path": "scripts/b.sh", "kind": "shell", "source": "echo hi",
+        });
+        let broken = serde_json::json!({
+            "path": "scripts/c.shiki", "kind": "shiki", "source": "function main( { return }",
+        });
+        skill_install::compile_shiki_scripts(&body(serde_json::json!([good, shell]))).unwrap();
+        let err =
+            skill_install::compile_shiki_scripts(&body(serde_json::json!([good, shell, broken])))
+                .unwrap_err();
+        assert!(
+            matches!(&err, AppPlatformError::Invalid(m) if m.contains("'scripts/c.shiki'")),
+            "{err:?}"
+        );
+    }
 
     #[test]
     fn artifact_errors_map_by_kind() {

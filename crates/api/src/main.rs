@@ -27,7 +27,11 @@ mod wiring_hooks;
 mod wiring_office;
 mod wiring_websearch;
 /// ランタイムを組んで `run` を走らせ、停止は有限時間で打ち切る（shutdown.rs・B-OPS-1）。
+///
+/// 最初に、shiki script のコンパイルを子プロセスへ移す（子は同じ実行ファイルで、ここで処理して終わる。設定を読む前・
+/// スレッドを作る前に呼ぶ）。
 fn main() -> anyhow::Result<()> {
+    script_runtime::isolate_compiles();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
