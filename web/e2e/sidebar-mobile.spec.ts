@@ -16,6 +16,10 @@ async function phonePage(browser: Browser, page: Page): Promise<Page> {
     isMobile: true,
     deviceScaleFactor: 3,
     ignoreHTTPSErrors: true,
+    // ドロワのスライドインを一瞬で終わらせる（globals.css の prefers-reduced-motion）。Playwright 1.49 の
+    // Chromium 131 は、ページを読み込んだ直後にこの動きが始まると、まれに描画プロセスのメインスレッドが止まり、
+    // 以後どの操作にも応答しない（flaky の原因）。ここで確かめるのは閉じ方と遷移で、動きは対象にしない。
+    reducedMotion: "reduce",
   });
   return ctx.newPage();
 }
@@ -25,7 +29,7 @@ async function openDrawer(phone: Page) {
   await phone.getByRole("button", { name: "メニューを開く", exact: true }).tap();
   const drawer = phone.getByRole("dialog", { name: "ナビゲーション" });
   await expect(drawer).toBeVisible();
-  // スライドインの終了を待ってから測る。
+  // 画面の中に収まってから測る。
   await expect
     .poll(async () => (await drawer.boundingBox())?.x)
     .toBeGreaterThanOrEqual(0);
