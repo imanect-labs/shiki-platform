@@ -78,7 +78,6 @@ const FILE = String.raw`chunks\/(?:[A-Za-z0-9_\-./()[\]]|%5B|%5D){0,160}[-.][0-9
 const FILE_ONLY = new RegExp(`^${FILE}$`);
 /// スタックの 1 行の末尾（Chromium は `(url:行:列)`、Firefox・Safari は `@url:行:列`）。
 const FRAME = new RegExp(String.raw`\/_next\/static\/(${FILE}):(\d{1,7}):(\d{1,7})\)?$`);
-const MAX_ROUTE_LENGTH = 120;
 
 /// このバンドルのコミット（next.config.mjs がビルド時に埋める。渡されていなければ undefined）。
 export function currentRelease(): string | undefined {
@@ -98,9 +97,15 @@ export function errorTypeOf(e: unknown): ErrorType {
   }
 }
 
+/// スタックやリソースの URL に出るファイル名を、ビルドの出力の名前に揃える（`[id]` は `%5Bid%5D` で来ることがある）。
+export function chunkName(file: string): string {
+  return file.replaceAll("%5B", "[").replaceAll("%5D", "]");
+}
+
 /// スタックから、ビルドした JS の中で最初に当たる位置を取る。Chromium は先頭に「名前: 文言」が入るので、先に外す
 /// （Firefox・Safari には入らない。短い文言が URL の途中に当たって行を切らないよう、先頭の形のときだけ外す）。
-export function errorPositionOf(e: unknown): ErrorPosition | undefined {
+/// `known`（実際に読み込んだ JS）に無い名前の行は使わない。
+export function errorPositionOf(e: unknown, known: ReadonlySet<string>): ErrorPosition | undefined {
   try {
     if (typeof e !== "object" || e === null) return undefined;
     const { stack, message } = e as { stack?: unknown; message?: unknown };
@@ -110,7 +115,7 @@ export function errorPositionOf(e: unknown): ErrorPosition | undefined {
     const frames = hasHeader ? stack.slice(at + (message as string).length) : stack;
     for (const line of frames.split("\n", 60)) {
       const m = FRAME.exec(line.trimEnd());
-      if (m) return { file: m[1], line: Number(m[2]), column: Number(m[3]) };
+      if (m && known.has(chunkName(m[1]))) return { file: chunkName(m[1]), line: Number(m[2]), column: Number(m[3]) };
     }
   } catch {
     /* 読めないスタックは位置なしにする */
@@ -124,30 +129,28 @@ export function hasDigest(e: unknown): boolean {
   return typeof e === "object" && e !== null && typeof (e as { digest?: unknown }).digest === "string";
 }
 
-/// 今の画面のひな形を、Next.js のルートの区切り（`useSelectedLayoutSegments`）と可変部分の値（`useParams`）から作る。
-/// 決まった名前でも可変部分でもない区切りがあれば（存在しない画面など）、生の値を出さずに undefined にする。
+/// 今の画面のひな形を、Next.js のルートの区切り（`useSelectedLayoutSegments`）と可変部分の値（`useParams`）から求める。
+/// 実在するひな形と位置ごとに照らすので、可変部分の値が固定の名前と同じ（`/store/skills/store`）でも取り違えない。
+/// 当てはまるものが無ければ（存在しない画面など）、生の値を出さずに undefined にする。
 export function routeTemplate(
   segments: readonly string[],
   params: Readonly<Record<string, string | string[] | undefined>>,
+  routes: ReadonlySet<string>,
 ): string | undefined {
-  const names = new Map<string, string>();
-  for (const [key, value] of Object.entries(params)) {
-    if (Array.isArray(value)) names.set(value.join("/"), `[...${key}]`);
-    else if (value !== undefined) names.set(value, `[${key}]`);
+  const values = segments.filter((s) => !/^\(.+\)$/.test(s));
+  const count = Object.keys(params).length;
+  for (const route of routes) {
+    const parts = route.split("/").filter(Boolean);
+    if (parts.length !== values.length || parts.filter((p) => p.startsWith("[")).length !== count) continue;
+    const matches = parts.every((part, i) =>
+      part.startsWith("[") ? params[part.slice(1, -1)] === values[i] : part === values[i],
+    );
+    if (matches) return route;
   }
-  const out: string[] = [];
-  for (const segment of segments) {
-    const name = names.get(segment);
-    if (name) out.push(name);
-    else if (/^\([a-z-]+\)$/.test(segment)) continue;
-    else if (/^[a-z0-9-]{1,40}$/.test(segment)) out.push(segment);
-    else return undefined;
-  }
-  const route = `/${out.join("/")}`;
-  return route.length <= MAX_ROUTE_LENGTH ? route : undefined;
+  return undefined;
 }
 
-/// 実在する画面のひな形（next.config.mjs がビルド時に `src/app` の `page.tsx` から作る）。サーバー側だけで使う。
+/// 実在する画面のひな形（next.config.mjs がビルド時に `src/app` の `page.tsx` から作る）。
 export function knownRoutes(): ReadonlySet<string> {
   return new Set((process.env.SHIKI_ROUTE_TEMPLATES ?? "").split(",").filter(Boolean));
 }
@@ -162,7 +165,12 @@ function isPosition(v: unknown): v is number {
 /// 受け口の本文を検査する。キー・語彙・形が決まったとおりでなければ null（受けない）。
 /// 画面のひな形は形だけでは固有名と区別できないので、実在する画面の一覧にあるものだけを載せる（無ければひな形だけを落とし、
 /// エラーの記録は残す）。
-export function parseClientError(v: unknown, routes: ReadonlySet<string>): ClientErrorReport | null {
+/// 位置も同じで、`chunks`（このビルドの JS の一覧）に無い名前なら 3 つとも落とす。
+export function parseClientError(
+  v: unknown,
+  routes: ReadonlySet<string>,
+  chunks: ReadonlySet<string>,
+): ClientErrorReport | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
   const keys = Object.keys(o);
@@ -190,9 +198,11 @@ export function parseClientError(v: unknown, routes: ReadonlySet<string>): Clien
   if ("file" in o || "line" in o || "column" in o) {
     if (typeof o.file !== "string" || !FILE_ONLY.test(o.file)) return null;
     if (!isPosition(o.line) || !isPosition(o.column)) return null;
-    report.file = o.file;
-    report.line = o.line;
-    report.column = o.column;
+    if (chunks.has(o.file)) {
+      report.file = o.file;
+      report.line = o.line;
+      report.column = o.column;
+    }
   }
   return report;
 }

@@ -4,7 +4,9 @@ import * as React from "react";
 import { useParams, useSelectedLayoutSegments } from "next/navigation";
 
 import { listenForErrors, setCurrentRoute } from "@/lib/client-error";
-import { routeTemplate } from "@/lib/web-error";
+import { knownRoutes, routeTemplate } from "@/lib/web-error";
+
+const routes = knownRoutes();
 
 /// 画面のエラーの記録（`lib/client-error.ts`）を、ルートのレイアウトで一度だけ動かす。表示は無い。
 ///
@@ -14,7 +16,7 @@ export function ErrorReporter() {
   const segments = useSelectedLayoutSegments();
   const params = useParams();
   React.useLayoutEffect(() => {
-    setCurrentRoute(routeTemplate(segments, params));
+    setCurrentRoute(routeTemplate(segments, params, routes));
   }, [segments, params]);
   React.useLayoutEffect(() => listenForErrors(), []);
   return null;

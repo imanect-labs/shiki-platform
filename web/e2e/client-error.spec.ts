@@ -203,7 +203,12 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
 
   test("操作の中の例外: フォームの送信で落ちると記録は 1 行だけで、画面は残る", async () => {
     await page.goto(`${web.origin}/bug-reports/new`);
-    await page.getByLabel("題名（必須）").fill("合成の題名");
+    // 必須入力が画面の状態に反映され、フォームが送れるようになってから例外を起こす。
+    await expect(async () => {
+      await page.getByLabel("題名（必須）").fill("合成の題名");
+      await expect(page.getByLabel("題名（必須）")).toHaveValue("合成の題名", { timeout: 500 });
+      expect(await page.locator("form").evaluate((f: HTMLFormElement) => f.checkValidity())).toBe(true);
+    }).toPass();
     await page.evaluate((secret) => {
       const preventDefault = Event.prototype.preventDefault;
       Event.prototype.preventDefault = function () {
@@ -310,9 +315,11 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await expect(page.getByText(REPORT.title)).toBeVisible();
     await page.evaluate(() => {
       window.dispatchEvent(new ErrorEvent("error", { message: "ResizeObserver loop completed" }));
+      // 実際に読み込んだ JS の、違う位置で起きたことにする。
+      const { name } = performance.getEntriesByType("resource").find((r) => /\/chunks\/\d+-[0-9a-f]{16}\.js$/.test(r.name))!;
       for (let i = 1; i <= 40; i++) {
         const e = new Error("x");
-        e.stack = `Error: x\n    at f (${location.origin}/_next/static/chunks/1-0123456789abcdef.js:1:${i})`;
+        e.stack = `Error: x\n    at f (${name}:1:${i})`;
         window.dispatchEvent(new ErrorEvent("error", { error: e }));
       }
     });
@@ -324,14 +331,60 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     // 実在しない画面では、URL の文字をひな形として送らない。
     const other = await context.newPage();
     await other.goto(`${web.origin}/${SECRET}/name`);
-    // 画面が動き出す（受け手が付く）まで起こし直す。同じエラーなので、記録は 1 行で止まる。
+    // 画面が動き出す（受け手が付く）まで、同じ例外の値で起こし直す。記録は 1 行で止まる。
     await expect
       .poll(async () => {
-        await other.evaluate(() => void Promise.reject(new Error("x")));
+        await other.evaluate(() => {
+          const w = window as unknown as { __same?: Error };
+          void Promise.reject((w.__same ??= new Error("x")));
+        });
         return added().length;
       })
       .toBe(21);
     expect(added()[20]).not.toHaveProperty("route");
+  });
+
+  test("位置が分からない別々の例外は 1 件にまとめない。読み込んでいない JS の名前は送信にも載せない", async () => {
+    await page.goto(`${web.origin}/bug-reports`);
+    await expect(page.getByText(REPORT.title)).toBeVisible();
+    await page.evaluate((secret) => {
+      for (const n of [1, 2]) {
+        const e = new Error("x");
+        e.stack = `Error: x\n    at f${n} (${location.origin}/_next/static/chunks/${secret}-0123456789abcdef.js:1:1)`;
+        void Promise.reject(e);
+        // 同じ例外の値がもう一度届いても増えない。
+        window.dispatchEvent(new ErrorEvent("error", { error: e }));
+      }
+    }, SECRET);
+    await expect.poll(() => added().length).toBe(2);
+    await settle();
+    expect(added()).toHaveLength(2);
+    for (const line of added()) expect(line).not.toHaveProperty("file");
+  });
+
+  test("sendBeacon が一度断られても、受け付けられるようになれば同じエラーを送る", async () => {
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem("accept")) return;
+      Navigator.prototype.sendBeacon = () => false;
+    });
+    await breakReportList();
+    await page.goto(`${web.origin}/bug-reports`);
+    const alert = page.getByRole("alert").filter({ hasText: TITLE });
+    await expect(alert).toBeVisible();
+    await settle();
+    expect(added()).toHaveLength(0);
+    await page.evaluate(() => sessionStorage.setItem("accept", "1"));
+    await alert.getByRole("button", { name: "再試行" }).click();
+    await expect.poll(() => added().length).toBe(1);
+    await settle();
+    expect(added()).toHaveLength(1);
+  });
+
+  test("可変部分の値が固定の名前と同じ画面でも、ひな形を取り違えない", async () => {
+    await page.goto(`${web.origin}/store/skills/store`);
+    await page.waitForLoadState("networkidle");
+    await page.evaluate(() => void Promise.reject(new Error("x")));
+    await expect.poll(() => added().map((l) => l.route)).toContain("/store/skills/[name]");
   });
 
   test("普通に使っている間は何も送らない（ログイン前の画面の例外も送らない）", async () => {
@@ -344,13 +397,18 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
   });
 
   test("受け口: 決まったキー・語彙・形だけを受け、それ以外は 400 で記録しない", async () => {
+    // 実在するファイル名（ブラウザが読み込んだもの）で確かめる。
+    await page.goto(`${web.origin}/bug-reports`);
+    const file = await page.evaluate(
+      () => performance.getEntriesByType("resource").map((r) => /\/(chunks\/\d+-[0-9a-f]{16}\.js)$/.exec(r.name)?.[1]).find(Boolean),
+    );
     const ok = {
       schema_version: 1,
       source: "render",
       error_type: "TypeError",
       tab_id: "22222222-2222-4222-9222-222222222222",
       route: "/drive",
-      file: "chunks/app/(auth)/drive/page-0123456789abcdef.js",
+      file,
       line: 1,
       column: 234,
     };
@@ -387,15 +445,25 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await settle();
     expect(added()).toHaveLength(1);
 
-    // 実在しないひな形は落とし、残りは記録する。
+    // 実在しないひな形・ビルドに無いファイル名は落とし、残りは記録する。
     for (const route of [`/${SECRET}`, `/drive?q=${SECRET}`]) expect(await post({ ...ok, route })).toBe(204);
-    await expect.poll(() => added().length).toBe(3);
-    for (const line of added().slice(1)) expect(line).not.toHaveProperty("route");
+    expect(await post({ ...ok, file: `chunks/${SECRET}-0123456789abcdef.js` })).toBe(204);
+    await expect.poll(() => added().length).toBe(4);
+    for (const line of added().slice(1, 3)) expect(line).not.toHaveProperty("route");
+    for (const key of ["file", "line", "column"]) expect(added()[3]).not.toHaveProperty(key);
+    expect(added()[3]).toMatchObject({ route: "/drive", error_type: "TypeError" });
   });
 });
 
 test.describe("記録の値の作り方", () => {
-  const routes = new Set(["/", "/c/[id]"]);
+  const routes = new Set(["/", "/c/[id]", "/file/[id]/chunks", "/notes/[id]", "/notes/draft", "/store/skills/[name]"]);
+  const file = "chunks/app/(auth)/c/[id]/page-0123456789abcdef.js";
+  const chunks = new Set([file]);
+
+  // 版の付かない形で比べる（テストを動かす環境に渡されていても影響されないようにする）。
+  test.beforeAll(() => {
+    delete process.env.SHIKI_BUILD_COMMIT;
+  });
 
   test("種類は語彙だけ: 書き換えた name・Error 以外の値は置き換える", () => {
     expect(errorTypeOf(new TypeError("x"))).toBe("TypeError");
@@ -411,25 +479,30 @@ test.describe("記録の値の作り方", () => {
   });
 
   test("位置はスタックの行から取り、文言に書かれた位置らしい文字は拾わない", () => {
-    const at = (stack: string, message = "m") => errorPositionOf(Object.assign(new Error(message), { stack }));
-    const file = "chunks/app/(auth)/c/%5Bid%5D/page-0123456789abcdef.js";
+    const at = (stack: string, message = "m") => errorPositionOf(Object.assign(new Error(message), { stack }), chunks);
+    const url = file.replace("[id]", "%5Bid%5D");
     const position = { file, line: 1, column: 23 };
-    expect(at(`Error: m\n    at a (https://h/x.js:1:1)\n    at b (https://h/_next/static/${file}:1:23)`)).toEqual(position);
-    expect(at(`b@https://h/_next/static/${file}:1:23\n`)).toEqual(position);
+    expect(at(`Error: m\n    at a (https://h/x.js:1:1)\n    at b (https://h/_next/static/${url}:1:23)`)).toEqual(position);
+    expect(at(`b@https://h/_next/static/${url}:1:23\n`)).toEqual(position);
     // Firefox・Safari のスタックには文言が無い。文言と同じ文字が URL にあっても、行を切らない。
-    expect(at(`b@https://h/_next/static/${file}:1:23\nc@https://h/_next/static/chunks/1-ffffffffffffffff.js:1:9`, "app")).toEqual(position);
+    expect(at(`b@https://h/_next/static/${url}:1:23\nc@https://h/_next/static/chunks/1-ffffffffffffffff.js:1:9`, "app")).toEqual(position);
     const fake = "boom\n    at x (https://h/_next/static/chunks/fake-ffffffffffffffff.js:9:9)";
-    expect(at(`Error: ${fake}\n    at b (https://h/_next/static/${file}:1:23)`, fake)).toEqual(position);
-    expect(at(`Error: m\n    at b (https://h/_next/static/chunks/${SECRET}.js:1:23)`)).toBeUndefined();
-    expect(errorPositionOf(SECRET)).toBeUndefined();
+    expect(at(`Error: ${fake}\n    at b (https://h/_next/static/${url}:1:23)`, fake)).toEqual(position);
+    // 読み込んでいない JS の名前は、形が合っていても使わない。
+    expect(at(`Error: m\n    at b (https://h/_next/static/chunks/${SECRET}-0123456789abcdef.js:1:23)`)).toBeUndefined();
+    expect(errorPositionOf(SECRET, chunks)).toBeUndefined();
   });
 
-  test("画面のひな形: 可変部分は名前に置き換え、決まった形でない区切りがあれば出さない", () => {
-    expect(routeTemplate([], {})).toBe("/");
-    expect(routeTemplate(["(auth)", "file", "RAWID", "chunks"], { id: "RAWID" })).toBe("/file/[id]/chunks");
-    expect(routeTemplate(["x", "a/b"], { path: ["a", "b"] })).toBe("/x/[...path]");
-    expect(routeTemplate(["/_not-found"], {})).toBeUndefined();
-    expect(routeTemplate(["(auth)", "file", "山田"], {})).toBeUndefined();
+  test("画面のひな形: 可変部分は名前に置き換え、実在する画面に当てはまらなければ出さない", () => {
+    const of = (segments: string[], params: Record<string, string>) => routeTemplate(segments, params, routes);
+    expect(of([], {})).toBe("/");
+    expect(of(["(auth)", "file", "RAWID", "chunks"], { id: "RAWID" })).toBe("/file/[id]/chunks");
+    expect(of(["(auth)", "notes", "draft"], {})).toBe("/notes/draft");
+    expect(of(["(auth)", "notes", "draft"], { id: "draft" })).toBe("/notes/[id]");
+    // 可変部分の値が、固定の名前と同じ。
+    expect(of(["(auth)", "store", "skills", "store"], { name: "store" })).toBe("/store/skills/[name]");
+    expect(of(["/_not-found"], {})).toBeUndefined();
+    expect(of(["(auth)", SECRET], {})).toBeUndefined();
   });
 
   test("サーバー描画の記録: 文言を載せず、数字でない digest と実在しないひな形は落とす", () => {
@@ -450,8 +523,10 @@ test.describe("記録の値の作り方", () => {
 
   test("位置は 3 つ揃ったときだけ受ける", () => {
     const base = { schema_version: 1, source: "render", error_type: "Error", tab_id: "22222222-2222-4222-9222-222222222222" };
-    expect(parseClientError(base, routes)).toEqual(base);
-    expect(parseClientError({ ...base, line: 1 }, routes)).toBeNull();
-    expect(parseClientError({ ...base, release: "a".repeat(40) }, routes)).toEqual({ ...base, release: "a".repeat(40) });
+    const parse = (v: unknown) => parseClientError(v, routes, chunks);
+    expect(parse(base)).toEqual(base);
+    expect(parse({ ...base, line: 1 })).toBeNull();
+    expect(parse({ ...base, file, line: 1, column: 2 })).toEqual({ ...base, file, line: 1, column: 2 });
+    expect(parse({ ...base, release: "a".repeat(40) })).toEqual({ ...base, release: "a".repeat(40) });
   });
 });

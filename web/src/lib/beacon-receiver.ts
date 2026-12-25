@@ -64,7 +64,7 @@ async function readLimited(req: Request): Promise<string | null> {
 export async function receiveBeacon(
   req: Request,
   event: string,
-  parse: (body: unknown) => Record<string, unknown> | null,
+  parse: (body: unknown) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>,
 ): Promise<Response> {
   if (!hasSessionCookie(req) || !isSameOrigin(req)) return reject();
   const text = await readLimited(req);
@@ -75,7 +75,7 @@ export async function receiveBeacon(
   } catch {
     return reject();
   }
-  const fields = parse(body);
+  const fields = await parse(body);
   if (!fields) return reject();
   writeLogLine(event, fields);
   return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });

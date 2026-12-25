@@ -27,8 +27,9 @@ const routeTemplates = (existsSync(appDir) ? readdirSync(appDir, { recursive: tr
   .sort();
 
 const nextConfig = {
-  // ビルド時に定数として埋め込む値（どちらも公開してよい）。
+  // ビルド時に定数として埋め込む値（どれも公開してよい）。
   env: {
+    SHIKI_DIST_DIR: process.env.NEXT_DIST_DIR || ".next",
     SHIKI_ROUTE_TEMPLATES: routeTemplates.join(","),
     // このビルドのコミット（Dockerfile の ARG）。渡さなければ空で、記録の `release` が付かないだけ。
     SHIKI_BUILD_COMMIT: process.env.SHIKI_BUILD_COMMIT ?? "",

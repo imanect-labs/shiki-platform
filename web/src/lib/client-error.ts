@@ -1,11 +1,13 @@
 /// 画面で起きたエラーを、Web 専用の受け口へ 1 件ずつ送る（記録の形は `web-error.ts`、見方は docs/guides/tracing.md）。
 ///
-/// - 同じエラー（種類・位置・画面のひな形が同じ）は、タブごとに 1 回だけ送る。1 つのタブから送るのは `MAX_PER_TAB` 件まで。
+/// - 同じエラー（種類・位置・画面のひな形が同じ）は、タブごとに 1 回だけ送る。位置が分からないものは同じかどうかを
+///   決められないので、同じ例外の値が 2 度届いたときだけ省く。どちらも 1 つのタブから送るのは `MAX_PER_TAB` 件まで。
 ///   読み込み直しを繰り返しても増えないよう、送った印と番号はタブの中（sessionStorage）に置く。タブを閉じれば消える。
 /// - サーバー描画の失敗（digest 付き）は、サーバー側で記録済みなので送らない。
 /// - 送信の失敗・`sendBeacon` が無い環境では何もしない（画面の動きは変えない）。
 import {
   CLIENT_ERROR_PATH,
+  chunkName,
   WEB_ERROR_SCHEMA_VERSION,
   currentRelease,
   errorPositionOf,
@@ -21,10 +23,29 @@ const STORAGE_KEY = "shiki.web-error";
 /// ログイン前の画面。セッションが無く受け口が受けないので送らない。
 const LOGIN_ROUTE = "/login";
 
+/// `sent` は送った印（位置が分からないものは空文字。件数だけ数える）。
 type TabState = { id: string; sent: string[] };
 
 let route: string | undefined;
 let tab: TabState | null = null;
+/// 送った例外の値（同じものが描画と `window` の両方に届くことがある）。
+const reported = new WeakSet<object>();
+/// このページが実際に読み込んだ JS。スタックに出た名前がここに無ければ、位置として送らない。
+const loaded = new Set<string>();
+let resources: PerformanceObserver | null = null;
+
+function addLoaded(entries: PerformanceEntryList): void {
+  for (const { name } of entries) {
+    const at = name.indexOf("/_next/static/chunks/");
+    if (at >= 0) loaded.add(chunkName(name.slice(at + "/_next/static/".length)));
+  }
+}
+
+function loadedChunks(): ReadonlySet<string> {
+  // まだ通知されていない分（読み込んだ直後に落ちたとき）も入れる。
+  if (resources) addLoaded(resources.takeRecords());
+  return loaded;
+}
 
 /// 今の画面のひな形を控える（`ErrorReporter` が画面の切り替えごとに呼ぶ）。
 export function setCurrentRoute(next: string | undefined): void {
@@ -61,7 +82,9 @@ export function reportClientError(source: ClientErrorSource, error: unknown): vo
   try {
     if (typeof navigator.sendBeacon !== "function") return;
     if (route === LOGIN_ROUTE || hasDigest(error)) return;
-    const position = errorPositionOf(error);
+    const thrown = typeof error === "object" && error !== null ? error : null;
+    if (thrown && reported.has(thrown)) return;
+    const position = errorPositionOf(error, loadedChunks());
     const report: ClientErrorReport = {
       schema_version: WEB_ERROR_SCHEMA_VERSION,
       source,
@@ -71,24 +94,24 @@ export function reportClientError(source: ClientErrorSource, error: unknown): vo
       ...position,
     };
     // 位置が分かれば、拾った場所が違っても同じエラー（描画のやり直しで `error` にも届くことがある）。
-    const key = [
-      report.error_type,
-      route ?? "",
-      position ? `${position.file}:${position.line}:${position.column}` : source,
-    ].join("|");
+    const key = position
+      ? [report.error_type, route ?? "", `${position.file}:${position.line}:${position.column}`].join("|")
+      : "";
     const state = tabState();
-    if (state.sent.length >= MAX_PER_TAB || state.sent.includes(key)) return;
+    if (state.sent.length >= MAX_PER_TAB || (key && state.sent.includes(key))) return;
+    report.tab_id = state.id;
+    const release = currentRelease();
+    if (release) report.release = release;
+    // 文字列で送る（text/plain。受け口は Content-Type を見ず本文の JSON だけを検査する）。
+    // ブラウザが受け付けなかった（false・例外）ものは送った印を付けず、次に起きたときにまた試す。
+    if (!navigator.sendBeacon(CLIENT_ERROR_PATH, JSON.stringify(report))) return;
+    if (thrown) reported.add(thrown);
     state.sent.push(key);
     try {
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
       /* 保存できなければ、このページを開いている間だけ覚える */
     }
-    report.tab_id = state.id;
-    const release = currentRelease();
-    if (release) report.release = release;
-    // 文字列で送る（text/plain。受け口は Content-Type を見ず本文の JSON だけを検査する）。
-    navigator.sendBeacon(CLIENT_ERROR_PATH, JSON.stringify(report));
   } catch {
     /* 記録の失敗は画面に影響させない */
   }
@@ -102,9 +125,17 @@ export function listenForErrors(): () => void {
     reportClientError("uncaught", e.error);
   };
   const onRejection = (e: PromiseRejectionEvent) => reportClientError("unhandled_rejection", e.reason);
+  try {
+    resources = new PerformanceObserver((list) => addLoaded(list.getEntries()));
+    resources.observe({ type: "resource", buffered: true });
+  } catch {
+    /* 使えない環境では、位置を付けずに送る */
+  }
   window.addEventListener("error", onError);
   window.addEventListener("unhandledrejection", onRejection);
   return () => {
+    resources?.disconnect();
+    resources = null;
     window.removeEventListener("error", onError);
     window.removeEventListener("unhandledrejection", onRejection);
   };
