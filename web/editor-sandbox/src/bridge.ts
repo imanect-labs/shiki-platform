@@ -137,7 +137,8 @@ export type HostMessage =
 /// 砂箱 → 親。
 export type SandboxMessage =
   | { type: "ready" }
-  | { type: "slide:changed"; id: string; html: string }
+  /// `relayout` は、この本文がそのレイアウトへ組み直した直後の本文であること（親が前の保存と取り違えない）。
+  | { type: "slide:changed"; id: string; html: string; relayout?: string }
   /// flush を終えた（変更が無く slide:changed を送らなかったときも返す。親の待機を解く）。
   | { type: "flushed" }
   | { type: "selection"; id: string; html: string }

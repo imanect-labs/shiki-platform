@@ -175,21 +175,32 @@ export function SlideWorkspace({
   const [picked, setPicked] = React.useState<{
     id: string;
     layout: string;
-    /// 選んだ時点の HTML（組み直した HTML が届くまでは、選んだものを印にする）。
-    before: string;
-    /// 組み直した HTML の推定（届くまでは undefined）。
-    after?: string | null;
+    /// 組み直す直前と直後の HTML（届くまでは undefined で、選んだものを印にする）。
+    result?: { before: string; after: string };
+    /// 取り消し・編集で、組み直した形から離れた（印は推定に戻す。やり直しで直後の HTML に戻れば選んだものに戻る）。
+    left?: boolean;
   } | null>(null);
-  if (picked && picked.after === undefined && selected?.id === picked.id && selected.html !== picked.before) {
-    setPicked({ ...picked, after: layoutOf(selected.html) });
-  }
+  // 選んだ直後には、選ぶ前の編集・組み直しの保存が届くことがある。HTML が変わっただけでは今回の結果と
+  // みなさず、砂箱が添えたレイアウトで見分ける。
+  const onRelaidOut = React.useCallback(
+    (change: { slideId: string; layout: string; before: string; after: string }) =>
+      setPicked((p) =>
+        p && !p.result && p.id === change.slideId && p.layout === change.layout
+          ? { ...p, result: { before: change.before, after: change.after } }
+          : p,
+      ),
+    [],
+  );
   const detectedLayout = selected ? layoutOf(selected.html) : null;
-  const currentLayout =
-    picked &&
-    selected?.id === picked.id &&
-    (selected.html === picked.before ? picked.after === undefined : detectedLayout === picked.after)
-      ? picked.layout
-      : detectedLayout;
+  if (picked?.result && selected?.id === picked.id) {
+    const { before, after } = picked.result;
+    // 組み直しても HTML が変わらないことがある（直前と直後が同じ）ので、直後と同じかを先に見る。
+    const left =
+      selected.html !== after &&
+      (picked.left || selected.html === before || detectedLayout !== layoutOf(after));
+    if (left !== (picked.left ?? false)) setPicked({ ...picked, left });
+  }
+  const currentLayout = picked && selected?.id === picked.id && !picked.left ? picked.layout : detectedLayout;
 
   const canEdit = editable && !editorUnavailable;
   const editing = canEdit && (!narrowTouch || forceEdit);
@@ -307,6 +318,7 @@ export function SlideWorkspace({
     if (hostShown) return;
     resetEditor();
     setEditorState(null);
+    setPicked(null);
   }, [hostShown, resetEditor]);
 
   // 作業面のキー操作: 閲覧中は ←/→、編集中も PageUp/PageDown でスライドを送る。
@@ -403,7 +415,7 @@ export function SlideWorkspace({
               onSlideBgChange={(color) => selected && deckHistory.record(setSlideBackgroundStep(doc, selected.id, color))}
               hasSlide={Boolean(selected)}
               currentLayout={currentLayout}
-              onRelayout={(layout) => selected && setPicked({ id: selected.id, layout, before: selected.html })}
+              onRelayout={(layout) => selected && setPicked({ id: selected.id, layout })}
               image={{
                 fromDrive: () => imageInsert.pickFromDrive(),
                 fromComputer: () => imageInsert.pickFromComputer(),
@@ -460,6 +472,7 @@ export function SlideWorkspace({
                 onSelection={onSelectionChange}
                 onState={onState}
                 onHistory={(op) => (op === "undo" ? deckHistory.undo() : deckHistory.redo())}
+                onRelaidOut={onRelaidOut}
                 onCanvasDismiss={() => setCanvasDismiss((n) => n + 1)}
                 onImageFile={(file, name, place) => void imageInsert.uploadDropped(file, name, place)}
                 onPickImage={(slot) => imageInsert.pickForSlot(slot)}

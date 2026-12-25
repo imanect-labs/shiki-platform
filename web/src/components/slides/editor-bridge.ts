@@ -160,7 +160,8 @@ export type HostMessage =
 /// 砂箱 → 親（検証済み）。
 export type SandboxMessage =
   | { type: "ready" }
-  | { type: "slide:changed"; id: string; html: string }
+  /// `relayout` は、この本文がそのレイアウトへ組み直した直後の本文であること。
+  | { type: "slide:changed"; id: string; html: string; relayout?: string }
   | { type: "flushed" }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
@@ -350,7 +351,7 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
     case "ready":
       return { type: "ready" };
     case "slide:changed": {
-      const { id, html } = record;
+      const { id, html, relayout } = record;
       if (
         typeof id === "string" &&
         id.length > 0 &&
@@ -358,7 +359,8 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
         typeof html === "string" &&
         html.length <= MAX_HTML_BYTES
       ) {
-        return { type: "slide:changed", id, html };
+        const known = typeof relayout === "string" && relayout.length <= 64;
+        return { type: "slide:changed", id, html, ...(known ? { relayout } : {}) };
       }
       return null;
     }

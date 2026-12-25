@@ -1258,11 +1258,19 @@ function boot() {
         break;
       }
       case "relayout":
-        await commitRte();
+        // 前の編集は先に別の保存として送る（組み直す直前の本文を、親が正しく覚えられるように）。
+        await flushCurrent(true);
         relayoutSlide(msg.layout);
         // 枠（ページ番号・フッター）の出し方はレイアウトで変わる（表紙・章扉では出さない）。
         applyChrome();
-        scheduleChange();
+        // まとめずにすぐ送る。直後に元に戻しても、組み直しと取り消しが別の保存になる。
+        if (pending !== null) window.clearTimeout(pending);
+        pending = null;
+        if (currentId) {
+          const html = currentHtml();
+          applyFit(html);
+          send({ type: "slide:changed", id: currentId, html, relayout: msg.layout });
+        }
         pushState();
         break;
       case "format":

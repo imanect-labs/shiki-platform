@@ -105,6 +105,7 @@ export function SlideEditorHost({
   onCanvasDismiss,
   onCanvasPage,
   onHistory,
+  onRelaidOut,
   onImageFile,
   onPickImage,
   controllerRef,
@@ -129,6 +130,8 @@ export function SlideEditorHost({
   onCanvasPage?: (delta: -1 | 1) => void;
   /// キャンバスで ⌘Z / ⇧⌘Z を押した（デッキの操作と合わせて、どちらを戻すかは親が決める）。
   onHistory?: (op: "undo" | "redo") => void;
+  /// レイアウトの組み直しが本文に入った。`before` は入る直前の本文、`after` は入った本文。
+  onRelaidOut?: (change: { slideId: string; layout: string; before: string; after: string }) => void;
   /// キャンバスへ画像ファイルを貼り付けた・ドロップした（中身は未検証。受け手が確かめてから上げる）。
   /// `place` は砂箱が覚えた入れる位置・空の画像の枠の合札（insertImage にそのまま返す）。
   onImageFile?: (file: Blob, name: string, place: ImagePlace) => void;
@@ -159,6 +162,8 @@ export function SlideEditorHost({
   onCanvasPageRef.current = onCanvasPage;
   const onHistoryRef = React.useRef(onHistory);
   onHistoryRef.current = onHistory;
+  const onRelaidOutRef = React.useRef(onRelaidOut);
+  onRelaidOutRef.current = onRelaidOut;
   const onImageFileRef = React.useRef(onImageFile);
   onImageFileRef.current = onImageFile;
   const onPickImageRef = React.useRef(onPickImage);
@@ -244,11 +249,15 @@ export function SlideEditorHost({
           case "slide:changed": {
             // スライド切替時は「前のスライドの確定分」が選択変更後に届く（正当）。
             // 実在しない id への書き込みは updateSlideHtml が no-op（fail-closed）。
-            if (readSlideHtml(doc, msg.id) === null) return;
+            const before = readSlideHtml(doc, msg.id);
+            if (before === null) return;
             // 画像に差し込んだ data URL は保存しない（砂箱も外して送るが、ここでも外す）。
             const html = stripDriveImageSrc(msg.html);
             lastHtmlRef.current.set(msg.id, html);
             updateSlideHtml(doc, msg.id, html);
+            if (msg.relayout) {
+              onRelaidOutRef.current?.({ slideId: msg.id, layout: msg.relayout, before, after: html });
+            }
             if (msg.id === slideIdRef.current) trackImages(html);
             settleFlushes();
             break;
