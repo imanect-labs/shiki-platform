@@ -1,0 +1,307 @@
+//! ゲスト（QuickJS の wasm）を作り直しても、保存済みのスクリプトの動きが変わらないことを固定する。
+//!
+//! 期待値は javy 8.0.0（rquickjs 0.12.1）で作っていたゲストの実際の結果。エンジンやゲストを替えて落ちたら、
+//! 期待値を書き換える前に、保存済みのスクリプトに影響しないかを確かめること。
+//! スタックの行と桁・`Math.random` の値・擬似時計の値・fuel の消費量は、QuickJS の版で変わるので見ない。
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use script_runtime::compile::compile;
+use script_runtime::engine::{Limits, ScriptEngine, Termination};
+use script_runtime::host::HostResponse;
+use serde_json::{json, Value};
+
+/// 1 回実行して、成功なら戻り値、失敗なら文の 1 行目（以降はスタック）を返す。
+fn eval(body: &str) -> Result<Value, String> {
+    let engine = ScriptEngine::shared().expect("engine");
+    let src = format!("function main(input) {{ {body} }}");
+    let compiled = compile(&src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let out = engine.run(
+        "compat",
+        &compiled.compiled_js,
+        r#"{"s":"あ😀"}"#,
+        Limits::default(),
+        Box::new(|_| HostResponse::Ok(Value::Null)),
+    );
+    assert_eq!(out.termination, Termination::Completed, "{body}");
+    if out.ok {
+        return Ok(out.value.unwrap_or(Value::Null));
+    }
+    let (message, code, retryable) = out.error.expect("失敗なら error がある");
+    assert_eq!(
+        (code.as_str(), retryable),
+        ("script_error", false),
+        "{body}"
+    );
+    Err(message.lines().next().unwrap_or_default().to_string())
+}
+
+fn assert_values(cases: &[(&str, Value)]) {
+    for (body, expected) in cases {
+        assert_eq!(eval(body).as_ref(), Ok(expected), "{body}");
+    }
+}
+
+fn assert_errors(cases: &[(&str, &str)]) {
+    for (body, expected) in cases {
+        assert_eq!(eval(body), Err((*expected).to_string()), "{body}");
+    }
+}
+
+/// 1 本のテストにまとめる。nextest はテストごとに別プロセスで走らせ、そのたびにゲスト wasm のコンパイル
+/// （最適化なしの CI で 30〜50 秒）が要るため。
+#[test]
+fn guest_behaves_the_same_after_rebuild() {
+    globals_are_unchanged();
+    console_keeps_its_shape_and_stringifies_arguments();
+    thrown_values_keep_their_messages();
+    engine_errors_keep_their_messages();
+    dynamic_code_evaluation_stays_disabled();
+    builtins_return_the_same_values();
+    clearing_collections_while_iterating_is_safe();
+}
+
+/// スクリプトから見えるグローバルの一覧。増えても減っても落とす（`typeof x` で分岐するスクリプトの動きが変わる。
+/// 増えるほうは、サンドボックスの中で使える機能が黙って広がることでもある）。
+fn globals_are_unchanged() {
+    let names = eval("return Object.getOwnPropertyNames(globalThis).sort().join(' ');").unwrap();
+    assert_eq!(
+        names.as_str().unwrap().split(' ').collect::<Vec<_>>(),
+        [
+            "AggregateError",
+            "Array",
+            "ArrayBuffer",
+            "AsyncDisposableStack",
+            "BigInt",
+            "BigInt64Array",
+            "BigUint64Array",
+            "Boolean",
+            "DataView",
+            "Date",
+            "DisposableStack",
+            "Error",
+            "EvalError",
+            "Float16Array",
+            "Float32Array",
+            "Float64Array",
+            "Function",
+            "Infinity",
+            "Int16Array",
+            "Int32Array",
+            "Int8Array",
+            "InternalError",
+            "Iterator",
+            "JSON",
+            "Map",
+            "Math",
+            "NaN",
+            "Number",
+            "Object",
+            "Promise",
+            "Proxy",
+            "RangeError",
+            "ReferenceError",
+            "Reflect",
+            "RegExp",
+            "Set",
+            "SharedArrayBuffer",
+            "Shiki",
+            "String",
+            "SuppressedError",
+            "Symbol",
+            "SyntaxError",
+            "TypeError",
+            "URIError",
+            "Uint16Array",
+            "Uint32Array",
+            "Uint8Array",
+            "Uint8ClampedArray",
+            "WeakMap",
+            "WeakSet",
+            "__shiki_hostcall",
+            "console",
+            "decodeURI",
+            "decodeURIComponent",
+            "encodeURI",
+            "encodeURIComponent",
+            "escape",
+            "eval",
+            "globalThis",
+            "isFinite",
+            "isNaN",
+            "main",
+            "parseFloat",
+            "parseInt",
+            "queueMicrotask",
+            "undefined",
+            "unescape",
+        ]
+    );
+}
+
+/// `console` は `log` と `error` だけ。出力は捨てられるが、引数の文字列化（副作用と例外）は起きる。
+fn console_keeps_its_shape_and_stringifies_arguments() {
+    assert_values(&[
+        ("return Object.keys(console);", json!(["log", "error"])),
+        (
+            "return [console.log('a', 1, null, undefined, {}, [1, 2]), console.error('x'), console.log(Symbol('s')), \
+             console.log('\\uD800'), console.log()].every(function (r) { return r === undefined; });",
+            json!(true),
+        ),
+        (
+            "var n = 0; var o = { toString: function () { n++; return 'x'; } }; console.log(o); console.error(o, o); return n;",
+            json!(3),
+        ),
+    ]);
+    assert_errors(&[
+        ("console.warn('x');", "Error: not a function"),
+        (
+            "console.log({ toString: function () { throw new Error('in toString'); } });",
+            "Error: in toString",
+        ),
+        ("console.log(Object.create(null));", "Error: toPrimitive"),
+    ]);
+}
+
+/// 投げた値がそのまま失敗の文になる（`Error` 以外も）。
+fn thrown_values_keep_their_messages() {
+    assert_errors(&[
+        ("throw 'str';", "str"),
+        ("throw 42;", "42"),
+        ("throw null;", "null"),
+        ("throw undefined;", "undefined"),
+        ("throw Symbol('sym');", "Symbol(sym)"),
+        ("throw Symbol();", "Symbol()"),
+        ("throw { code: 'x', message: 'm' };", "[object Object]"),
+        ("throw Object.create(null);", "Internal error"),
+        // 対になっていないサロゲートは 1 文字の U+FFFD になる。
+        ("throw 'a\\uD800b';", "a\u{FFFD}b"),
+        ("throw new Error('a\\uD800b');", "Error:"),
+        ("throw new Error('金額が負です');", "Error: 金額が負です"),
+        ("throw new TypeError('t');", "Error: t"),
+        ("throw new Error();", "Error: "),
+    ]);
+}
+
+/// 組み込みが投げる例外の文（作成者に見せる・AI が直すときの手がかりになる）。
+fn engine_errors_keep_their_messages() {
+    assert_errors(&[
+        (
+            "var a = null; return a.b;",
+            "Error: cannot read property 'b' of null",
+        ),
+        (
+            "var a = {}; a.b.c = 1;",
+            "Error: cannot set property 'c' of undefined",
+        ),
+        ("return a.b;", "Error: a is not defined"),
+        ("var a = {}; a.f();", "Error: not a function"),
+        ("const a = 1; a = 2;", "Error: 'a' is read-only"),
+        ("undeclared = 1;", "Error: undeclared is not defined"),
+        (
+            "JSON.parse('{bad');",
+            "Error: Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+        ),
+        ("JSON.parse('');", "Error: Unexpected end of JSON input"),
+        (
+            "var a = {}; a.a = a; return a;",
+            "Error: circular reference",
+        ),
+        (
+            "return { b: 10n };",
+            "Error: BigInt are forbidden in JSON.stringify",
+        ),
+        ("return new RegExp('(');", "Error: expecting ')'"),
+        (
+            "return decodeURIComponent('%');",
+            "Error: expecting hex digit",
+        ),
+    ]);
+}
+
+fn dynamic_code_evaluation_stays_disabled() {
+    let disabled = "Error: dynamic code evaluation is disabled";
+    assert_errors(&[
+        ("return eval('1');", disabled),
+        ("return new Function('return 1')();", disabled),
+        (
+            "return (function () {}).constructor('return 1')();",
+            disabled,
+        ),
+    ]);
+}
+
+fn builtins_return_the_same_values() {
+    assert_values(&[
+        ("return [input.s, input.s.length, Array.from(input.s).length];", json!(["あ😀", 3, 2])),
+        ("return [undefined, NaN, -0, function () {}];", json!([null, null, 0, null])),
+        ("return undefined;", Value::Null),
+        ("return this === undefined;", json!(true)),
+        (
+            "var a = Math.random(), b = Math.random(); return a !== b && a >= 0 && a < 1 && b >= 0 && b < 1;",
+            json!(true),
+        ),
+        (
+            "return [new Date(0).toISOString(), new Date(2026, 0, 2, 3, 4, 5).getTime(), new Date(0).toString(), \
+             new Date(0).toLocaleDateString(), new Date(0).toLocaleString(), new Date('x').getTime()];",
+            json!([
+                "1970-01-01T00:00:00.000Z",
+                1_767_323_045_000_i64,
+                "Thu Jan 01 1970 00:00:00 GMT+0000",
+                "01/01/1970",
+                "01/01/1970, 12:00:00 AM",
+                null
+            ]),
+        ),
+        (
+            "return JSON.stringify({ a: [1, undefined, null], b: undefined, c: '\\uD800', d: new Date(0) });",
+            json!(r#"{"a":[1,null,null],"c":"\ud800","d":"1970-01-01T00:00:00.000Z"}"#),
+        ),
+        ("return JSON.parse('{\"a\":1e400}').a === Infinity;", json!(true)),
+        (
+            "return ['2026-01'.match(/(?<y>\\d+)-/).groups.y, 'xあ'.match(/\\p{Script=Hiragana}/u)[0], \
+             'ab'.match(/(?<=a)b/)[0], 'a,b;c'.split(/[,;]/), 'aXbX'.replaceAll('X', '-')];",
+            json!(["2026", "あ", "b", ["a", "b", "c"], "a-b-"]),
+        ),
+        (
+            "return [0.1 + 0.2, (1.005).toFixed(2), (1234567.891).toLocaleString(), String(1e21), (25).toPrecision(1)];",
+            json!([0.1 + 0.2, "1.00", "1234567.891", "1e+21", "3e+1"]),
+        ),
+        (
+            "return [[10, 9, 1].sort(), [3, 1].toSorted(), ['b', 'a', 'あ', 'ア'].sort(function (a, b) { return a.localeCompare(b); }), \
+             Object.groupBy([1, 2, 3], function (x) { return x % 2 ? 'o' : 'e'; })];",
+            json!([[1, 10, 9], [1, 3], ["a", "b", "あ", "ア"], { "o": [1, 3], "e": [2] }]),
+        ),
+        (
+            "return [new Uint8Array([1, 300]).join(), (2n ** 64n).toString(), \
+             new Proxy({}, { get: function (_, k) { return k; } }).z, escape('あ'), encodeURIComponent('あ/')];",
+            json!(["1,44", "18446744073709551616", "z", "%u3042", "%E3%81%82%2F"]),
+        ),
+        ("function f(x, y) { return x + y; } return [f.name, f.length, f.toString().slice(0, 16)];", json!(["f", 2, "function f(x, y)"])),
+        // 溜まったジョブ（Promise・microtask）は回さない。
+        (
+            "var log = []; Promise.resolve(1).then(function () { log.push('then'); }); \
+             queueMicrotask(function () { log.push('micro'); }); return log;",
+            json!([]),
+        ),
+        ("Promise.reject(new Error('r')); return Promise.resolve(1);", json!({})),
+        // 実用の深さの再帰は通る。
+        ("function f(n) { return n === 0 ? 0 : 1 + f(n - 1); } return f(300);", json!(300)),
+    ]);
+}
+
+/// RUSTSEC-2026-0709 で直った経路（反復中の `Map` / `Set` の `clear`）を通っても壊れない。
+fn clearing_collections_while_iterating_is_safe() {
+    assert_values(&[
+        (
+            "var m = new Map([[1, 1], [2, 2]]), o = []; \
+             m.forEach(function (v, k) { o.push(k); if (k === 1) { m.clear(); m.set(3, 3); } }); return o;",
+            json!([1, 3]),
+        ),
+        (
+            "var s = new Set([1, 2]), o = []; \
+             for (var x of s) { o.push(x); if (x === 1) { s.clear(); s.add(3); } } return [o, s.size];",
+            json!([[1, 3], 1]),
+        ),
+    ]);
+}

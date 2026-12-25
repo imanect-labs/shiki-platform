@@ -1,4 +1,4 @@
-# shiki script ゲスト（wasm32-wasip1・QuickJS/javy ベース）。
+# shiki script ゲスト（wasm32-wasip1・QuickJS/rquickjs ベース）。
 #
 # **独立ワークスペース**（メイン shiki workspace から exclude）。wasi-sdk + libclang を要する
 # ため CI ではビルドせず、scripts/build-qjs-guest.sh（pinned Docker）で再現ビルドして成果物
@@ -15,8 +15,14 @@ license = "UNLICENSED"
 crate-type = ["cdylib"]
 
 [dependencies]
-# QuickJS（QuickJS-ng・MIT）を wasm 上で駆動する javy（Apache-2.0・Bytecode Alliance）。
-javy = { version = "8", features = ["json"] }
+# QuickJS（QuickJS-ng・MIT）の Rust バインディング（MIT）。QuickJS の C のソースは rquickjs-sys が同梱する。
+# javy は使わない（公開版が rquickjs 0.12 固定で RUSTSEC-2026-0709 の修正を取り込めない）。使っていた分は
+# src/js_runtime.rs に持つ。feature は javy が有効にしていたもの:
+# - bindgen: wasm32-wasip1 向けの束縛をビルド時に作る（同梱の束縛に無い）
+# - disable-assertions: QuickJS の assert を外す
+rquickjs = { version = "0.15", features = ["bindgen", "disable-assertions"] }
+# Math.random の実装（種は WASI の random_get）。
+fastrand = "2.4"
 anyhow = "1"
 
 [profile.release]
