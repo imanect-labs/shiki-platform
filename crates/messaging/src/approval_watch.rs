@@ -109,7 +109,7 @@ impl MessagingService {
             let mut tx = begin_tenant_tx(&self.pool, &tenant).await?;
             let changed = sqlx::query(
                 "UPDATE channel_agent_reply SET visibility = 'failed', chat_thread_id = NULL, chat_title = NULL, \
-                   blocks = $4 \
+                   blocks = $4, updated_at = now() \
                  WHERE tenant_id = $1 AND org = $2 AND id = $3 AND chat_started_at IS NULL",
             )
             .bind(&tenant_id)

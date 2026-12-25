@@ -170,6 +170,8 @@ CREATE TABLE channel_agent_reply (
     -- チャットへ依頼を投入した時刻（投入と同じトランザクションで入れる）。NULL の間は準備中で、投入されないまま
     -- 時間が過ぎた行は見張りが失敗の知らせに変える（作業を始めたと表示しない）。
     chat_started_at timestamptz,
+    -- 本人に見せる状態が変わった時刻（作成・投入の確定・失敗への変更）。配信の取りこぼしを周期の確認で拾う。
+    updated_at timestamptz NOT NULL DEFAULT now(),
     -- 照会者へ DM で知らせた承認待ち（run_id:tool_call_id・同じ承認待ちを二度知らせない）。
     notified_approvals text[] NOT NULL DEFAULT '{}',
     posted_message_id uuid,

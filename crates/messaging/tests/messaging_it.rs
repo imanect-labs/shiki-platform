@@ -3170,10 +3170,12 @@ async fn unstarted_chat_hand_off_turns_into_a_failure_notice() {
         .unwrap();
     let replies = env.svc.agent_replies(&alice, ch.id).await.unwrap();
     assert!(texts_of(&replies[0].blocks).contains("準備しています"));
+    // 準備中はチャットを返さない（空のチャットへ案内しない）。
+    assert!(replies[0].chat_thread_id.is_none());
     // 時間が過ぎる前は変えない。
     env.svc.watch_approvals_once(&runtime).await.unwrap();
     let replies = env.svc.agent_replies(&alice, ch.id).await.unwrap();
-    assert!(replies[0].chat_thread_id.is_some());
+    assert!(texts_of(&replies[0].blocks).contains("準備しています"));
     sqlx::query(
         "UPDATE channel_agent_reply SET created_at = now() - interval '10 minutes' \
          WHERE tenant_id = $1 AND trigger_message_id = $2",
@@ -3200,4 +3202,77 @@ fn texts_of(blocks: &[ContentBlock]) -> String {
             _ => None,
         })
         .collect()
+}
+
+/// 本人だけの回答の公開と、保存期間の処理（起動した発言の期限切れ）が重なっても、デッドロックで落ちない
+/// （公開も発言の行を先にロックする・D25）。公開は成功するか、期限切れで NotFound になる。
+#[tokio::test]
+async fn publishing_a_reply_while_retention_expires_it_does_not_deadlock() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    env.fga
+        .write_tuple(
+            &alice.subject(),
+            Relation::Admin,
+            &alice.ns().organization(alice.org()),
+        )
+        .await
+        .unwrap();
+    let mut s = env.svc.settings(&alice).await.unwrap();
+    s.retention_days = Some(s.audit_retention_days);
+    let s = env.svc.update_settings(&alice, s, None).await.unwrap();
+    let ch = env
+        .svc
+        .create_channel(&alice, create("公開と期限切れ", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    let rt = Arc::new(FakeRuntime::default());
+    let runtime: Arc<dyn AgentRuntime> = rt.clone();
+    for _ in 0..3 {
+        let trigger = env
+            .svc
+            .post(
+                &alice,
+                ch.id,
+                NewMessage {
+                    parent_id: None,
+                    blocks: vec![
+                        ContentBlock::Mention {
+                            mention: Mention::Agent,
+                        },
+                        ContentBlock::Text {
+                            text: " 要約して".into(),
+                        },
+                    ],
+                    agent_private: true,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        env.svc
+            .invoke_agent(&alice, &runtime, trigger.id, ReplyMode::Private, None)
+            .await
+            .unwrap();
+        let reply = env.svc.agent_replies(&alice, ch.id).await.unwrap()[0].id;
+        sqlx::query(
+            "UPDATE channel_message SET created_at = now() - make_interval(days => $3) \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(&env.tenant)
+        .bind(trigger.id)
+        .bind(s.retention_days.unwrap() + 1)
+        .execute(&env.db)
+        .await
+        .unwrap();
+        let (published, swept) = tokio::join!(
+            env.svc.publish_agent_reply(&alice, reply, true, None),
+            messaging::retention::sweep_org(&env.db, alice.tenant(), alice.org()),
+        );
+        swept.unwrap();
+        match published {
+            Ok(_) | Err(Error::NotFound) => {}
+            Err(e) => panic!("公開が失敗した: {e:?}"),
+        }
+    }
 }

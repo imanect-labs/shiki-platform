@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::agent_profile::{agent_name, normalize_name, profiles};
 use crate::agent_save::{
     context_changed, context_still_valid, context_still_valid_for_reply, insert_reply,
+    lock_reply_messages,
 };
 use crate::model::plain_text;
 use crate::pubsub::Signal;
@@ -578,8 +579,10 @@ impl MessagingService {
     ) -> Result<Vec<AgentReplyView>, Error> {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         self.readable_channel(&mut tx, ctx, channel).await?;
+        // 準備中（依頼を投入する前）のチャットへの案内は、チャットを返さない（空のチャットへ案内しない）。
         let rows: Vec<ReplyRow> = sqlx::query_as(
-            "SELECT id, channel_id, trigger_message_id, visibility, blocks, sources, chat_thread_id, created_at \
+            "SELECT id, channel_id, trigger_message_id, visibility, blocks, sources, \
+                    CASE WHEN chat_started_at IS NOT NULL THEN chat_thread_id END AS chat_thread_id, created_at \
              FROM channel_agent_reply WHERE tenant_id = $1 AND org = $2 AND channel_id = $3 \
                AND invoked_by = $4 AND visibility IN ('private', 'failed') AND dismissed_at IS NULL \
              ORDER BY created_at DESC LIMIT 50",
@@ -647,7 +650,7 @@ impl MessagingService {
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
         let found: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM channel_agent_reply WHERE tenant_id = $1 AND org = $2 \
-               AND channel_id = $3 AND invoked_by = $4 AND visibility IN ('private', 'failed') AND created_at > $5)",
+               AND channel_id = $3 AND invoked_by = $4 AND visibility IN ('private', 'failed') AND updated_at > $5)",
         )
         .bind(ctx.tenant_id())
         .bind(ctx.org())
@@ -687,6 +690,9 @@ impl MessagingService {
     ) -> Result<Option<PublishWarning>, Error> {
         let me = ctx.principal().id.clone();
         let mut tx = begin_tenant_tx(&self.pool, ctx.tenant()).await?;
+        // 保存期間の処理（発言の行 → 回答の行の順にロックする）と同じ順で、先に発言の行をロックする
+        // （回答の行を先に取ると、返信の外部キーの確認と回答の削除で互いを待つ・D25）。
+        lock_reply_messages(&mut tx, ctx, reply).await?;
         let row: ReplyRow = sqlx::query_as(
             "SELECT id, channel_id, trigger_message_id, visibility, blocks, sources, chat_thread_id, created_at \
              FROM channel_agent_reply WHERE tenant_id = $1 AND org = $2 AND id = $3 AND invoked_by = $4 \

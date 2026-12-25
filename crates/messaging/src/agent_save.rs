@@ -110,8 +110,10 @@ async fn mark_chat_started(
     blocks: &[ContentBlock],
 ) -> Result<(), Error> {
     let done = sqlx::query(
-        "UPDATE channel_agent_reply SET chat_started_at = now(), blocks = $4 \
-         WHERE tenant_id = $1 AND org = $2 AND id = $3 AND chat_started_at IS NULL",
+        // 見張りが失敗に変えた行（visibility = 'failed'・チャットを外した）には投入しない。
+        "UPDATE channel_agent_reply SET chat_started_at = now(), updated_at = now(), blocks = $4 \
+         WHERE tenant_id = $1 AND org = $2 AND id = $3 AND chat_started_at IS NULL \
+           AND visibility = 'private' AND chat_thread_id IS NOT NULL",
     )
     .bind(ctx.tenant_id())
     .bind(ctx.org())
@@ -191,6 +193,41 @@ async fn lock_context(
     Ok(versions
         .iter()
         .all(|(id, edited)| now.get(id).is_some_and(|(e, gone)| !gone && e == edited)))
+}
+
+/// 回答を公開する前に、起動した発言とスレッドの親の行を `(created_at, id)` の順に `FOR UPDATE` で取る
+/// （保存期間の処理と同じ順・親への返信の `UPDATE` も先に取っておく）。回答が無ければ何もしない
+/// （呼び出し側が回答を読み直して NotFound にする）。
+pub(crate) async fn lock_reply_messages(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    reply: Uuid,
+) -> Result<(), Error> {
+    let ids: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT m.id, m.parent_id FROM channel_agent_reply r \
+         JOIN channel_message m ON m.tenant_id = $1 AND m.org = $2 AND m.id = r.trigger_message_id \
+         WHERE r.tenant_id = $1 AND r.org = $2 AND r.id = $3",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(reply)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((trigger, parent)) = ids else {
+        return Ok(());
+    };
+    let mut lock = vec![trigger];
+    lock.extend(parent);
+    sqlx::query(
+        "SELECT id FROM channel_message WHERE tenant_id = $1 AND org = $2 AND id = ANY($3) \
+         ORDER BY created_at, id FOR UPDATE",
+    )
+    .bind(ctx.tenant_id())
+    .bind(ctx.org())
+    .bind(&lock)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// 本人だけの回答の行を消す（チャットへの投入をやめたとき）。
