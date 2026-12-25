@@ -1,4 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Frame, type Page } from "@playwright/test";
+import * as decoding from "lib0/decoding";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
 
 import {
   cleanupQueue,
@@ -26,6 +29,90 @@ test.beforeAll(async () => {
   const res = await fetch(BUILTIN_URL).catch(() => null);
   test.skip(!res?.ok, `エディタバンドル未配備のためスキップ（${BUILTIN_URL}）`);
 });
+
+/// 共同編集へ送った更新を文書に当てて、保存される HTML を読む。本文は変わった所だけの差分で送るので、送った
+/// バイト列に値の全体があるとは限らない（ファイルの id は端の文字が前の id と同じだと、その分が抜ける）。
+function trackSaved(page: Page) {
+  const doc = new Y.Doc();
+  const frames: string[] = [];
+  const apply = (payload: string | Buffer) => {
+    if (typeof payload === "string") return;
+    const dec = decoding.createDecoder(payload);
+    // 種別 0 が同期のメッセージ（web/src/lib/collab.ts）。step1 は相手の版を尋ねるだけで、更新を持たない。
+    if (decoding.readVarUint(dec) !== 0) return;
+    if (decoding.readVarUint(dec) === syncProtocol.messageYjsSyncStep1) return;
+    Y.applyUpdate(doc, decoding.readVarUint8Array(dec));
+  };
+  page.on("websocket", (ws) => {
+    if (!ws.url().includes("/collab/docs/")) return;
+    // 開いたときの本文はサーバーから届く。送った差分はその上に当たる。
+    ws.on("framereceived", (f) => apply(f.payload));
+    ws.on("framesent", (f) => {
+      frames.push(typeof f.payload === "string" ? f.payload : f.payload.toString("latin1"));
+      apply(f.payload);
+    });
+  });
+  return {
+    html: (index: number) => {
+      const slide = doc.getArray<Y.Map<unknown>>("slides").toArray()[index];
+      return String(slide?.get("html") ?? "");
+    },
+    /// 送ったバイト列のどこかに text があるか（中身を送っていないことを見る）。
+    sentRaw: (text: string) => frames.some((f) => f.includes(text)),
+  };
+}
+
+type PortHold = { types: string[]; queue: { type: string; send: () => void }[]; port: MessagePort | null };
+
+/// 画面と砂箱の間のメッセージを、種類を決めて止められるようにする（届く順番を固定して競合を確かめる）。
+async function installPortHold(page: Page) {
+  await page.addInitScript(() => {
+    const hold: PortHold = { types: [], queue: [], port: null };
+    (window as unknown as { __portHold: PortHold }).__portHold = hold;
+    const post = MessagePort.prototype.postMessage as (this: MessagePort, ...args: unknown[]) => void;
+    MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
+      const type = (args[0] as { type?: unknown } | null | undefined)?.type;
+      if (type === "slide:load") hold.port = this;
+      if (typeof type === "string" && hold.types.includes(type)) {
+        hold.queue.push({ type, send: () => post.apply(this, args) });
+      } else post.apply(this, args);
+    };
+  });
+  const state = <T,>(frame: Frame, fn: (hold: PortHold) => T) =>
+    frame.evaluate(`(${fn.toString()})(window.__portHold)`) as Promise<T>;
+  return {
+    hold: (frame: Frame, ...types: string[]) =>
+      frame.evaluate((t) => {
+        (window as unknown as { __portHold: PortHold }).__portHold.types = t;
+      }, types),
+    /// 止めているメッセージのうち、その種類の数。
+    held: (frame: Frame, type: string) =>
+      frame.evaluate(
+        (t) => (window as unknown as { __portHold: PortHold }).__portHold.queue.filter((m) => m.type === t).length,
+        type,
+      ),
+    /// 選択を保ったまま、砂箱に保存待ちの本文を送らせ、終わるまで待つ（保存待ちが無ければ何も送らない）。
+    flush: () =>
+      page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            const port = (window as unknown as { __portHold: PortHold }).__portHold.port!;
+            const done = (ev: MessageEvent) => {
+              if ((ev.data as { type?: unknown }).type !== "flushed") return;
+              port.removeEventListener("message", done);
+              resolve();
+            };
+            port.addEventListener("message", done);
+            port.postMessage({ type: "flush", keepSelection: true });
+          }),
+      ),
+    release: (frame: Frame) =>
+      state(frame, (h) => {
+        h.types = [];
+        for (const held of h.queue.splice(0)) held.send();
+      }),
+  };
+}
 
 test("編集がもう一方のユーザーの画面に収束する（共同編集）", async ({ browser }) => {
   // ユーザー A がスライドを作成して編集する。
@@ -422,6 +509,8 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
   // （組み直した HTML が届く前に開き直しても、届いた後でも同じ）。
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-blank").click();
+  // 閉じきってから開き直す（閉じかけの一覧がフォーカスを動かすと、次の Escape で一覧が閉じないことがある）。
+  await expect(page.getByTestId("slide-relayout-gallery")).toHaveCount(0);
   await page.getByTestId("slide-relayout").click();
   await expect(page.getByTestId("slide-relayout-blank")).toHaveAttribute("aria-current", "true");
   await page.keyboard.press("Escape");
@@ -432,6 +521,275 @@ test("レイアウトを変えると、見出し・項目・注記を保った�
   await page.getByTestId("slide-relayout").click();
   await expect(page.getByTestId("slide-relayout-blank")).toHaveAttribute("aria-current", "true");
   await expect(page.locator('[data-testid="slide-relayout-gallery"] [aria-current]')).toHaveCount(1);
+});
+
+/// 見出しと箇条書きの 1 枚を開き、レイアウトの一覧の印を見る道具と、砂箱とのメッセージを止める道具を返す。
+async function openRelayoutDeck(page: Page) {
+  trackCreatedResources(page, cleanup);
+  const port = await installPortHold(page);
+  await loginViaKeycloak(page);
+  await page.goto("/drive");
+  const id = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(/(?:^|;\s*)shiki_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "");
+    const html = '<section class="layout-content"><h2>三つの課題</h2><ul><li>探す手間</li><li>集計の遅れ</li></ul></section>';
+    const res = await fetch("/api/slides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ parent_id: null, name, content: { version: 1, slides: [{ id: crypto.randomUUID(), html }] } }),
+    });
+    if (!res.ok) throw new Error(`スライドの作成に失敗 (${res.status})`);
+    return ((await res.json()) as { id: string }).id;
+  }, `${uniqueName("slides-relayout-order")}.slide`);
+  await page.goto(`/slides/${id}`);
+  const canvas = page.frameLocator('[data-testid="slide-editor-frame"]').frameLocator("iframe.gjs-frame");
+  await expect(canvas.locator("ul > li")).toHaveCount(2, { timeout: 20_000 });
+  const sandbox = (await (await page.getByTestId("slide-editor-frame").elementHandle())!.contentFrame())!;
+  const gallery = page.getByTestId("slide-relayout");
+  return {
+    port,
+    sandbox,
+    canvas,
+    /// フィルムストリップの n 枚目（保存された本文）。
+    thumb: (n = 0) => page.frameLocator('[data-testid="slide-frame"] iframe').nth(n),
+    pick: async (layout: string) => {
+      await gallery.click();
+      await page.getByTestId(`slide-relayout-${layout}`).click();
+      // 閉じきる前に開き直すと、閉じる側がフォーカスをボタンへ戻し、次の Escape で一覧が閉じないことがある。
+      await expect(page.getByTestId("slide-relayout-gallery")).toHaveCount(0);
+    },
+    expectMarked: async (layout: string) => {
+      await gallery.click();
+      const marked = page.locator('[data-testid="slide-relayout-gallery"] [aria-current]');
+      await expect(marked).toHaveAttribute("data-testid", `slide-relayout-${layout}`);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("slide-relayout-gallery")).toHaveCount(0);
+    },
+  };
+}
+
+test("前の組み直しの保存が、次のレイアウトを選んだ後に届いても、選んだレイアウトに印が付く", async ({ page }) => {
+  const { port, sandbox, canvas, thumb, pick, expectMarked } = await openRelayoutDeck(page);
+
+  // 章扉へ組み直し、その結果の知らせを砂箱の出口で止める（一覧はまだ元のまま）。
+  await port.hold(sandbox, "slide:changed", "state");
+  await pick("section");
+  await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
+
+  // 続けて白紙を選ぶ。砂箱が組み直す前に、章扉の結果が届く。
+  await port.hold(page.mainFrame(), "relayout");
+  await pick("blank");
+  await port.release(sandbox);
+  await expect(thumb().locator("section.layout-section")).toHaveCount(1);
+  await expectMarked("blank");
+
+  // 白紙の組み直しが届いても、印は白紙のまま（HTML だけなら「見出しと箇条書き」に見える）。
+  await port.release(page.mainFrame());
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
+  await expectMarked("blank");
+
+  // 元に戻すと、印も章扉へ戻る。
+  await page.getByTestId("slide-undo").click();
+  await expect(thumb().locator("section.layout-section")).toHaveCount(1);
+  await expectMarked("section");
+});
+
+test("同じレイアウトを選び直しても、前に選んだときの結果を今回の結果と取り違えない", async ({ page }) => {
+  const { port, sandbox, canvas, thumb, pick, expectMarked } = await openRelayoutDeck(page);
+
+  // 白紙の結果の知らせを止めたまま、章扉 → 白紙 と選ぶ。砂箱がその 2 つに取りかかる前に、最初の白紙の結果が届く。
+  await port.hold(sandbox, "slide:changed", "state");
+  await pick("blank");
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
+  await port.hold(page.mainFrame(), "relayout");
+  await pick("section");
+  await pick("blank");
+  await port.release(sandbox);
+  await expectMarked("blank");
+
+  await port.release(page.mainFrame());
+  // 章扉を経たので、章の番号が付く（最後の組み直しまで届いた）。
+  await expect(canvas.locator("section.layout-content .eyebrow")).toHaveCount(1);
+  await expect(thumb().locator("section.layout-content .eyebrow")).toHaveCount(1);
+  await expectMarked("blank");
+
+  // 続けて届いた組み直しも、1 つずつ戻る。
+  await page.getByTestId("slide-undo").click();
+  await expect(thumb().locator("section.layout-section")).toHaveCount(1);
+  await expectMarked("section");
+});
+
+test("組み直しに続く編集は、組み直しとは別に元に戻る", async ({ page }) => {
+  const { port, canvas, pick, expectMarked } = await openRelayoutDeck(page);
+  const added = canvas.locator("p", { hasText: "テキストを入力" });
+
+  // 章扉への組み直しとテキストの挿入を、砂箱へ続けて届ける。
+  await port.hold(page.mainFrame(), "relayout", "insert");
+  await pick("section");
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-text").click();
+  await expect.poll(() => port.held(page.mainFrame(), "insert")).toBe(1);
+  await port.release(page.mainFrame());
+  await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
+  await expect(added).toHaveCount(1);
+
+  await page.getByTestId("slide-undo").click();
+  await expect(added).toHaveCount(0);
+  await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
+  await expectMarked("section");
+});
+
+test("取り消して同じ HTML に戻っても、取り消したレイアウトの印は付かない", async ({ page }) => {
+  const { thumb, pick, expectMarked } = await openRelayoutDeck(page);
+
+  // 元の HTML のまま白紙を選ぶ（組み直しても HTML は変わらない）。印は選んだ白紙に付く。
+  await pick("blank");
+  await expect(page.getByTestId("slide-undo")).toBeEnabled();
+  await expectMarked("blank");
+  await page.getByTestId("slide-undo").click();
+  await expect(page.getByTestId("slide-undo")).toBeDisabled();
+  await expectMarked("content");
+
+  // 表紙 → 白紙 の結果は、最初の HTML と同じになる。
+  const before = await thumb().locator("section").evaluate((el) => el.outerHTML);
+  await pick("title");
+  await expect(thumb().locator("section.layout-title")).toHaveCount(1);
+  await pick("blank");
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
+  expect(await thumb().locator("section").evaluate((el) => el.outerHTML)).toBe(before);
+  await expectMarked("blank");
+
+  await page.getByTestId("slide-undo").click();
+  await expect(thumb().locator("section.layout-title")).toHaveCount(1);
+  await expectMarked("title");
+  await page.getByTestId("slide-undo").click();
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
+  await expectMarked("content");
+
+  // やり直すと、選んだ印も戻る。
+  await page.getByTestId("slide-redo").click();
+  await expect(thumb().locator("section.layout-title")).toHaveCount(1);
+  await page.getByTestId("slide-redo").click();
+  await expect(thumb().locator("section.layout-content")).toHaveCount(1);
+  await expectMarked("blank");
+});
+
+test("レイアウトを選んですぐ複製しても、組み直した後の本文が複製される", async ({ page }) => {
+  // 砂箱の応えを待つ上限（FLUSH_TIMEOUT_MS = 400）で先へ進むと順番を確かめられないので、ここでは時間切れにしない。
+  await page.addInitScript(() => {
+    const original = window.setTimeout.bind(window);
+    window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) =>
+      original(fn, ms === 400 ? 30_000 : ms, ...args)) as typeof window.setTimeout;
+  });
+  const { port, sandbox, canvas, thumb, pick } = await openRelayoutDeck(page);
+
+  // 章扉の保存が届く前に、3 つのカードを選んで複製する。
+  await port.hold(sandbox, "slide:changed");
+  await pick("section");
+  await expect(canvas.locator("section.layout-section")).toHaveCount(1);
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
+  await port.hold(page.mainFrame(), "relayout", "flush");
+  await pick("cards");
+  await page.getByTestId("slide-filmstrip").getByRole("option").first().hover();
+  await page.getByTestId("slide-thumb-menu").first().click();
+  await page.getByTestId("slide-duplicate").click();
+  await expect.poll(() => port.held(page.mainFrame(), "flush")).toBe(1);
+
+  // 章扉の保存だけでは複製しない。
+  await port.release(sandbox);
+  await expect(thumb().locator("section.layout-section")).toHaveCount(1);
+  await expect(page.getByTestId("slide-filmstrip").getByRole("option")).toHaveCount(1);
+
+  await port.release(page.mainFrame());
+  await expect(page.getByTestId("slide-filmstrip").getByRole("option")).toHaveCount(2);
+  await expect(thumb(1).locator(".card h3")).toHaveText(["探す手間", "集計の遅れ"]);
+});
+
+test("レイアウトの保存が届く前に別のスライドへ行って戻っても、組み直した本文で開き、続く編集で失われない", async ({ page }) => {
+  const { port, sandbox, canvas, thumb, pick } = await openRelayoutDeck(page);
+  const strip = page.getByTestId("slide-filmstrip").getByRole("option");
+  await page.getByTestId("slide-add").click();
+  await expect(strip).toHaveCount(2);
+  await expect(canvas.locator("h2")).not.toHaveText("三つの課題");
+  await strip.first().click();
+  await expect(canvas.locator("h2")).toHaveText("三つの課題");
+
+  // 表紙の保存を砂箱の出口で止めたまま往復する（親は組み直す前の本文で開き直す）。
+  await port.hold(sandbox, "slide:changed");
+  await pick("title");
+  await expect(canvas.locator("section.layout-title")).toHaveCount(1);
+  await strip.nth(1).click();
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
+  await expect(canvas.locator("section.layout-title")).toHaveCount(0);
+  await strip.first().click();
+  await expect(canvas.locator("h1, h2")).toHaveText("三つの課題");
+  await port.release(sandbox);
+  await expect(thumb().locator("section.layout-title")).toHaveCount(1);
+
+  // 続けて編集しても、表紙のまま保存される。
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-text").click();
+  await expect(thumb().locator("section p")).not.toHaveCount(0);
+  await expect(thumb().locator("section.layout-title h1")).toHaveText("三つの課題");
+});
+
+/// 砂箱の中のエディタ（e2e 用の限定フック）。
+type SandboxEditor = {
+  getHtml: (...args: unknown[]) => string;
+  getWrapper: () => { find: (q: string) => { addStyle: (s: Record<string, string>) => void }[] };
+  UndoManager: { getStack: () => { length: number; maximumStackLength: number } };
+};
+
+test("取り消し履歴が上限に達しても、選んだレイアウトの印は残る", async ({ page }) => {
+  const { sandbox, pick, expectMarked } = await openRelayoutDeck(page);
+  await pick("blank");
+  await expect(page.getByTestId("slide-undo")).toBeEnabled();
+  await expectMarked("blank");
+
+  // 組み直しの項目が履歴から押し出されるまで、見出しの書式を変える。
+  const [length, max] = await sandbox.evaluate(async () => {
+    const editor = (window as unknown as { __shikiEditor: SandboxEditor }).__shikiEditor;
+    const stack = editor.UndoManager.getStack();
+    const heading = editor.getWrapper().find("h2")[0];
+    for (let i = 0; i < stack.maximumStackLength + 20; i += 1) heading.addStyle({ color: i % 2 ? "#112233" : "#332211" });
+    return [stack.length, stack.maximumStackLength];
+  });
+  expect(length).toBe(max);
+  await expect(
+    page.frameLocator('[data-testid="slide-frame"] iframe').first().locator("h2"),
+  ).toHaveCSS("color", "rgb(17, 34, 51)");
+  await expectMarked("blank");
+});
+
+test("レイアウトを選んだ後でも、要素を選ぶだけでは本文を書き出さない", async ({ page }) => {
+  const { port, sandbox, canvas, pick } = await openRelayoutDeck(page);
+  await port.hold(sandbox, "slide:changed");
+  await pick("blank");
+  await expect.poll(() => port.held(sandbox, "slide:changed")).toBeGreaterThan(0);
+  await port.release(sandbox);
+
+  await sandbox.evaluate(() => {
+    const w = window as unknown as { __shikiEditor: SandboxEditor; __htmlReads: number };
+    const getHtml = w.__shikiEditor.getHtml.bind(w.__shikiEditor);
+    w.__htmlReads = 0;
+    w.__shikiEditor.getHtml = (...args) => {
+      w.__htmlReads += 1;
+      return getHtml(...args);
+    };
+  });
+  // 選んだ要素の種類がツールバーに出る（状態は知らせている）。
+  const kind = page.getByTestId("slide-text-kind");
+  await canvas.locator("h2").click();
+  await expect(kind).toContainText("見出し");
+  const heading = await kind.innerText();
+  await canvas.locator("li").first().click();
+  await expect(kind).not.toHaveText(heading);
+  await canvas.locator("h2").click();
+  await expect(kind).toHaveText(heading);
+  // 選んだことで保存が予約されていれば、ここで本文を書き出す。
+  await port.flush();
+  expect(await sandbox.evaluate(() => (window as unknown as { __htmlReads: number }).__htmlReads)).toBe(0);
 });
 
 /// 160×120 の赤い PNG（画像の挿入に使う）。
@@ -478,12 +836,7 @@ test("画像はドライブのファイルを参照して入り、保存する H
     { name: `${uniqueName("slides-image")}.slide`, missing },
   );
   // 共同編集へ送る更新（Yjs）に、画像の中身（data URL）が入らないことを見る。
-  const sent: string[] = [];
-  page.on("websocket", (ws) => {
-    ws.on("framesent", (f) => {
-      sent.push(typeof f.payload === "string" ? f.payload : Buffer.from(f.payload).toString("latin1"));
-    });
-  });
+  const saved = trackSaved(page);
   await page.goto(`/slides/${id}`);
 
   const canvas = page
@@ -512,8 +865,9 @@ test("画像はドライブのファイルを参照して入り、保存する H
   const redSrc = await img.getAttribute("src");
 
   // 保存（Yjs への書き込み）には参照だけが入り、中身は入らない。
-  await expect.poll(() => sent.some((s) => s.includes(node!)), { timeout: 20_000 }).toBe(true);
-  expect(sent.some((s) => s.includes("data:image"))).toBe(false);
+  await expect.poll(() => saved.html(0), { timeout: 20_000 }).toContain(`data-shiki-node="${node}"`);
+  expect(saved.html(0)).not.toContain("data:image");
+  expect(saved.sentRaw("data:image")).toBe(false);
 
   // 選んだ画像を差し替える: 同じ位置の画像が新しいファイルを参照し、前の画像の説明は外れる。
   await img.click();
@@ -537,8 +891,9 @@ test("画像はドライブのファイルを参照して入り、保存する H
   await expect.poll(() => thumb.getAttribute("src"), { timeout: 20_000 }).not.toBe(redSrc);
   const replaced = await img.getAttribute("data-shiki-node");
   const blueSrc = await img.getAttribute("src");
-  await expect.poll(() => sent.some((s) => s.includes(replaced!)), { timeout: 20_000 }).toBe(true);
-  expect(sent.some((s) => s.includes("data:image"))).toBe(false);
+  await expect.poll(() => saved.html(0), { timeout: 20_000 }).toContain(`data-shiki-node="${replaced}"`);
+  expect(saved.html(0)).not.toContain("data:image");
+  expect(saved.sentRaw("data:image")).toBe(false);
 
   // 元に戻す・やり直すで、参照と絵がそろって戻る・進む。
   await page.getByTestId("slide-undo").click();
