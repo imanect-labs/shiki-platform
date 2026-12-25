@@ -342,25 +342,27 @@ fn serve() -> std::io::Result<()> {
     limit_resources()?;
     let mut request = Vec::new();
     std::io::stdin().lock().read_to_end(&mut request)?;
-    let sources: Vec<String> = serde_json::from_slice(&request)?;
-    let compiling = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(
-        move || -> std::io::Result<()> {
-            let mut out = std::io::stdout().lock();
-            for source in &sources {
-                let reply: Reply = compile_in_process(source).map(|c| c.compiled_js);
-                let mut line = serde_json::to_vec(&reply)?;
-                line.push(b'\n');
-                out.write_all(&line)?;
-                out.flush()?;
-            }
-            Ok(())
-        },
-    )?;
+    let compiling = std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(move || compile_each(&request, &mut std::io::stdout().lock()))?;
     match compiling.join() {
         Ok(done) => done,
         // panic は既定の終了コード（101）のまま親へ伝える。
         Err(panic) => std::panic::resume_unwind(panic),
     }
+}
+
+/// 受け取ったソースの配列を順にコンパイルし、1 件終わるごとに 1 行で返す。
+fn compile_each(request: &[u8], out: &mut impl Write) -> std::io::Result<()> {
+    let sources: Vec<String> = serde_json::from_slice(request)?;
+    for source in &sources {
+        let reply: Reply = compile_in_process(source).map(|c| c.compiled_js);
+        let mut line = serde_json::to_vec(&reply)?;
+        line.push(b'\n');
+        out.write_all(&line)?;
+        out.flush()?;
+    }
+    Ok(())
 }
 
 /// このプロセスに CPU 時間・メモリの上限を付ける（超えると子だけが終わる）。core は残さない。

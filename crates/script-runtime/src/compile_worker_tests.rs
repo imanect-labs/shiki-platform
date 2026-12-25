@@ -138,3 +138,24 @@ fn nothing_to_compile_starts_no_child() {
         .compile(Purpose::Run, &[])
         .is_empty());
 }
+
+#[test]
+fn the_child_answers_one_line_per_source_in_order() {
+    let request = serde_json::to_vec(&[
+        "function main() {\n  return 1;\n}",
+        "function helper() { return 1; }",
+    ])
+    .unwrap();
+    let mut out = Vec::new();
+    compile_each(&request, &mut out).unwrap();
+    // 改行を含む JS も 1 行に収まる。
+    let replies: Vec<Reply> = out
+        .split_inclusive(|b| *b == b'\n')
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert!(replies[0].as_ref().unwrap().contains("function main()"));
+    assert_eq!(replies[1].as_ref().unwrap_err(), &CompileError::MissingMain);
+    // 読めない依頼は誤りにする（親には Unavailable として伝わる）。
+    assert!(compile_each(b"{", &mut Vec::new()).is_err());
+}

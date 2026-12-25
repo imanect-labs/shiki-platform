@@ -470,8 +470,6 @@ impl SkillInstallService {
 
 /// `.shiki` script のコンパイル検証（publish/import 時・skill.invoke の実行前提・#344）。
 pub(crate) fn compile_shiki_scripts(body: &gui::SkillBody) -> Result<(), AppPlatformError> {
-    use script_runtime::compile::{compile_batch, CompileError};
-
     let scripts: Vec<_> = body
         .scripts
         .iter()
@@ -481,15 +479,13 @@ pub(crate) fn compile_shiki_scripts(body: &gui::SkillBody) -> Result<(), AppPlat
         .iter()
         .map(|script| script.source.as_str())
         .collect();
-    for (script, result) in scripts.iter().zip(compile_batch(&sources)) {
-        if let Err(e) = result {
-            let message = format!("shiki script '{}' がコンパイルできません: {e}", script.path);
-            return Err(match e {
-                // 混雑などソースと関係ない失敗は、作成者の誤りにしない。
-                CompileError::Unavailable(_) => AppPlatformError::Internal(message),
-                _ => AppPlatformError::Invalid(message),
-            });
-        }
+    for (script, result) in scripts.iter().zip(script_runtime::compile_batch(&sources)) {
+        result.map_err(|e| {
+            crate::map_compile(
+                &format!("shiki script '{}' がコンパイルできません", script.path),
+                &e,
+            )
+        })?;
     }
     Ok(())
 }

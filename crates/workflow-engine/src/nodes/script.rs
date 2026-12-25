@@ -101,14 +101,7 @@ impl CapabilityNodeExecutor {
             engine,
             ceiling_override,
         } = req;
-        let compiled = script_runtime::compile::compile(source).map_err(|e| {
-            let message = format!("script コンパイル失敗: {e}");
-            match e {
-                // 混雑などソースと関係ない失敗は、やり直しの対象にする。
-                CompileError::Unavailable(_) => PortError::unavailable(message),
-                _ => PortError::invalid(message),
-            }
-        })?;
+        let compiled = script_runtime::compile::compile(source).map_err(|e| compile_failure(&e))?;
 
         let input_json = input.to_string();
         let mut limits = self.script_limits;
@@ -200,6 +193,15 @@ impl CapabilityNodeExecutor {
             }
             Err(PortError::new(&code, message, retryable))
         }
+    }
+}
+
+/// コンパイルの誤りを step の失敗にする。混雑などソースと関係ない失敗だけ、やり直しの対象にする。
+fn compile_failure(e: &CompileError) -> PortError {
+    let message = format!("script コンパイル失敗: {e}");
+    match e {
+        CompileError::Unavailable(_) => PortError::unavailable(message),
+        _ => PortError::invalid(message),
     }
 }
 
@@ -741,4 +743,21 @@ fn storage_list_req(a: &Value) -> Result<StorageListReq, PortError> {
         }
     };
     Ok(StorageListReq { parent_id, cursor })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ソースの誤りは直すまで失敗のまま、混雑などソースと関係ない失敗だけをやり直す。
+    #[test]
+    fn only_failures_unrelated_to_the_source_are_retried() {
+        for e in [CompileError::MissingMain, CompileError::TooComplex] {
+            let failed = compile_failure(&e);
+            assert_eq!((failed.code.as_str(), failed.retryable), ("invalid", false));
+        }
+        let busy = compile_failure(&CompileError::Unavailable("混雑".into()));
+        assert_eq!((busy.code.as_str(), busy.retryable), ("unavailable", true));
+        assert!(busy.message.contains("混雑"));
+    }
 }
