@@ -24,6 +24,7 @@ e2e = ["auth.spec.ts"]
 [all]
 pages = ["web/src/app/login/page.tsx"]
 paths = [
+    "deploy/keycloak/**",
     "web/src/middleware.ts",
     "web/e2e/helpers.ts",
     "web/e2e/fixtures/**",
@@ -390,6 +391,18 @@ e2e = [
     "approvals.spec.ts",
     "data-state-flow.spec.ts",
     "workflow-delete-stops.spec.ts",
+]
+
+[scenario.store]
+pages = ["web/src/app/(auth)/store/**"]
+crates = ["shiki-store-catalog", "shiki-app-platform"]
+e2e = [
+    "approvals.spec.ts",
+    "create-with-ai.spec.ts",
+    "list-load-failed.spec.ts",
+    "org-template.spec.ts",
+    "store-skill-update.spec.ts",
+    "store.spec.ts",
 ]
 
 [scenario.apps]

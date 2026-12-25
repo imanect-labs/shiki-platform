@@ -102,7 +102,7 @@
   --popover: oklch(0.21 0.006 285.9);
   --popover-foreground: oklch(0.96 0.001 286.4);
 
-  --primary: oklch(0.72 0.08 262);
+  --primary: oklch(0.7 0.14 262);
   --primary-foreground: oklch(0.22 0.03 264);
 
   --secondary: oklch(0.27 0.006 286);
@@ -465,6 +465,14 @@
   .scrollbar-subtle::-webkit-scrollbar-thumb:hover {
     background-color: color-mix(in oklab, currentColor 42%, transparent);
   }
+
+  /* 横に流す絞り込みの列など、スクロールバーを出さない（スワイプ・ホイールでは動く）。 */
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @layer base {
@@ -485,6 +493,16 @@
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+  }
+
+  /* 閉じる動きの途中のポップオーバー・メニューは、位置決めの枠ごと押せなくする。消えかけの面が、
+     すぐ後の下の要素への操作（選んですぐ本文を押すなど）を吸い込まない。モーダルのメニューは
+     中身に pointer-events: auto をインラインで付けるので、中身は !important で上書きする。 */
+  [data-radix-popper-content-wrapper]:has(> [data-state="closed"]) {
+    pointer-events: none;
+  }
+  [data-radix-popper-content-wrapper] > [data-state="closed"] {
+    pointer-events: none !important;
   }
 
   html {
@@ -988,6 +1006,41 @@
 @media (prefers-reduced-motion: reduce) {
   .audio-bar-playing { animation: none; }
 }
+
+/* ---- 入場（ホームのモードの設定・候補）。わずかに下から浮かせて出す。
+   `hidden` を外して表示に戻したときにも再生される（display が none から戻ると CSS アニメは始め直す）。
+   ずらして出すときは --rise-delay、速さを変えるときは --rise-duration を渡す。終わったら transform を離す（backwards）ので、ホバーの浮きを妨げない。
+   reduced-motion は base の @media が止める。 */
+@property --rise-delay { syntax: "<time>"; inherits: false; initial-value: 0ms; }
+@property --rise-duration { syntax: "<time>"; inherits: false; initial-value: 260ms; }
+/* 遅らせ・速さは付けた要素だけに効かせる（継承させると、中の段まで同じだけ遅れて空いて見える）。 */
+.shiki-rise {
+  animation: shiki-rise var(--rise-duration) var(--ease-standard) var(--rise-delay) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* 一括の停止は持続を縮めるだけで遅らせは残る（その間は消えて見える）ので、入場そのものを止める。 */
+  .shiki-rise { animation: none; }
+}
+@keyframes shiki-rise {
+  from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---- ホームの入力欄のプレースホルダの入れ替え（モード・作るものの切替）。新しい文言をふわっと出す。
+   同じ動きを a / b の 2 つの名前で持ち、切り替えるたびに付け替えて始め直す（名前が変わると再生し直す）。
+   textarea の ::placeholder は色しか動かせないので色だけ、Markdown 入力欄の ::before は位置も動かす。 */
+.home-placeholder-a textarea::placeholder { animation: home-placeholder-a 280ms var(--ease-standard) backwards; }
+.home-placeholder-b textarea::placeholder { animation: home-placeholder-b 280ms var(--ease-standard) backwards; }
+.home-placeholder-a .composer-editor p.is-editor-empty:first-child::before {
+  animation: home-placeholder-rise-a 280ms var(--ease-standard) backwards;
+}
+.home-placeholder-b .composer-editor p.is-editor-empty:first-child::before {
+  animation: home-placeholder-rise-b 280ms var(--ease-standard) backwards;
+}
+@keyframes home-placeholder-a { from { color: transparent; } }
+@keyframes home-placeholder-b { from { color: transparent; } }
+@keyframes home-placeholder-rise-a { from { opacity: 0; transform: translate3d(0, 3px, 0); } }
+@keyframes home-placeholder-rise-b { from { opacity: 0; transform: translate3d(0, 3px, 0); } }
 
 /* ---- テキストの編集（CodeMirror・#827）。トークンの色は閲覧（shiki の github-light/dark）に揃える。 */
 /* フォーカスはカーソルと今の行で示す（アプリ共通の枠は本文全体を囲ってしまう）。 */

@@ -65,7 +65,7 @@
   **wasmtime＋QuickJS** とは**エンジンが別系統**（[workflow/script.md](../workflow/script.md) §4.1）。
   RUSTSEC-2026-0222/0223（エンジン間の型インデックス混同・バルク操作中のプリエンプションによる VM
   内部状態の破壊・46.0.2 で解消）は **script-runtime 側の依存**に対するもので、wasm ティアを畳んでも
-  `wasmtime = "46"` の追従義務は残る。両者を混同しないこと。
+  wasmtime（版は `crates/script-runtime/Cargo.toml` を参照）の追従義務は残る。両者を混同しないこと。
 
 `validate::check_isolation()` は将来の機微度モデル導入時に、機微ワークロードで `UserspaceKernel` 要求を
 拒否/警告するポリシフック（現状は allow-all・隔離クラスは create 監査へ記録）。**NFR-1 は「KVM 前提」と

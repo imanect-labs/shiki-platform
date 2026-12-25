@@ -37,6 +37,8 @@ struct Env {
 }
 
 async fn setup() -> Option<Env> {
+    // rag の callsite を誰かが踏む前に置く（理由は install_noop_global_subscriber の doc）。
+    common::capture::install_noop_global_subscriber();
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;

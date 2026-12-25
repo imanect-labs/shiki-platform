@@ -178,6 +178,8 @@ impl ChatWorker {
         if let (Some(c), Some(_)) = (&compaction, compacted_through) {
             agent_core::compaction_manual::insert_summary(&mut out, &c.summary);
         }
+        // 声掛けで始まった会話（先頭がアシスタント）は、利用者の発話から始まる形にする（#1482）。
+        super::history_opening::lead_with_user(&mut out);
         Ok(ThreadHistory {
             messages: out,
             attachments,

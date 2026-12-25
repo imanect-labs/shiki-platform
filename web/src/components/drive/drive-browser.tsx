@@ -45,6 +45,7 @@ import { NodeRow, type NodeAction } from "./node-row";
 import { MoreRows, sentinelEnabled } from "./more-rows";
 import { Breadcrumbs, ListHeader, LoadingRow, MobileBreadcrumbs } from "./primitives";
 import { ShareDialog } from "./share-dialog";
+import { PublishTemplateDialog } from "@/components/store/publish-template-dialog";
 import { SortMenu, ViewToggle, type ViewMode } from "./toolbar";
 import { UploadConflictDialog } from "./upload-conflict-dialog";
 import { endDrag, isFileDrag, type DraggedNode, type DropHandlers } from "./use-drive-dnd";
@@ -55,7 +56,7 @@ import { VersionsDialog } from "./versions-dialog";
 /// 列見出しをクリックした時の既定の並び順（名前は昇順、更新日時・サイズは降順）。
 const DEFAULT_DESC: Record<SortField, boolean> = { name: false, updated: true, size: true };
 
-type DialogKind = "newfolder" | "rename" | "move" | "share" | "versions" | "delete" | null;
+type DialogKind = "newfolder" | "rename" | "move" | "share" | "versions" | "template" | "delete" | null;
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -361,6 +362,7 @@ export function DriveBrowser() {
         break;
       case "reindex":
         void reindex(node);
+        break;
       case "analysis":
         router.push(`/file/${node.id}/chunks`);
         break;
@@ -748,6 +750,12 @@ export function DriveBrowser() {
 
       <ShareDialog
         open={dialog === "share"}
+        onOpenChange={(o) => (o ? null : closeDialog())}
+        node={activeNode}
+      />
+
+      <PublishTemplateDialog
+        open={dialog === "template"}
         onOpenChange={(o) => (o ? null : closeDialog())}
         node={activeNode}
       />

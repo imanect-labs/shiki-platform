@@ -6,6 +6,7 @@ import {
   type LucideIcon,
   Share2,
   Sparkles,
+  Store,
   Workflow,
 } from "lucide-react";
 
@@ -44,6 +45,7 @@ export const HOME_SHORTCUT_CATEGORIES: HomeShortcutCategory[] = [
       { key: "skills", label: "スキル", icon: Sparkles, href: "/skills" },
       { key: "workflows", label: "ワークフロー", icon: Workflow, href: "/workflows" },
       { key: "data", label: "データ", icon: Database, href: "/data" },
+      { key: "store", label: "ストア", icon: Store, href: "/store" },
     ],
   },
 ];
