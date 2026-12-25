@@ -62,16 +62,17 @@ function trackSaved(page: Page) {
   };
 }
 
-type PortHold = { types: string[]; queue: { type: string; send: () => void }[] };
+type PortHold = { types: string[]; queue: { type: string; send: () => void }[]; port: MessagePort | null };
 
 /// 画面と砂箱の間のメッセージを、種類を決めて止められるようにする（届く順番を固定して競合を確かめる）。
 async function installPortHold(page: Page) {
   await page.addInitScript(() => {
-    const hold: PortHold = { types: [], queue: [] };
+    const hold: PortHold = { types: [], queue: [], port: null };
     (window as unknown as { __portHold: PortHold }).__portHold = hold;
     const post = MessagePort.prototype.postMessage as (this: MessagePort, ...args: unknown[]) => void;
     MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
       const type = (args[0] as { type?: unknown } | null | undefined)?.type;
+      if (type === "slide:load") hold.port = this;
       if (typeof type === "string" && hold.types.includes(type)) {
         hold.queue.push({ type, send: () => post.apply(this, args) });
       } else post.apply(this, args);
@@ -89,6 +90,21 @@ async function installPortHold(page: Page) {
       frame.evaluate(
         (t) => (window as unknown as { __portHold: PortHold }).__portHold.queue.filter((m) => m.type === t).length,
         type,
+      ),
+    /// 選択を保ったまま、砂箱に保存待ちの本文を送らせ、終わるまで待つ（保存待ちが無ければ何も送らない）。
+    flush: () =>
+      page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            const port = (window as unknown as { __portHold: PortHold }).__portHold.port!;
+            const done = (ev: MessageEvent) => {
+              if ((ev.data as { type?: unknown }).type !== "flushed") return;
+              port.removeEventListener("message", done);
+              resolve();
+            };
+            port.addEventListener("message", done);
+            port.postMessage({ type: "flush", keepSelection: true });
+          }),
       ),
     release: (frame: Frame) =>
       state(frame, (h) => {
@@ -604,6 +620,26 @@ test("同じレイアウトを選び直しても、前に選んだときの結�
   await expectMarked("section");
 });
 
+test("組み直しに続く編集は、組み直しとは別に元に戻る", async ({ page }) => {
+  const { port, canvas, pick, expectMarked } = await openRelayoutDeck(page);
+  const added = canvas.locator("p", { hasText: "テキストを入力" });
+
+  // 章扉への組み直しとテキストの挿入を、砂箱へ続けて届ける。
+  await port.hold(page.mainFrame(), "relayout", "insert");
+  await pick("section");
+  await page.getByTestId("slide-insert").click();
+  await page.getByTestId("slide-insert-text").click();
+  await expect.poll(() => port.held(page.mainFrame(), "insert")).toBe(1);
+  await port.release(page.mainFrame());
+  await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
+  await expect(added).toHaveCount(1);
+
+  await page.getByTestId("slide-undo").click();
+  await expect(added).toHaveCount(0);
+  await expect(canvas.locator("section.layout-section h1")).toHaveText("三つの課題");
+  await expectMarked("section");
+});
+
 test("取り消して同じ HTML に戻っても、取り消したレイアウトの印は付かない", async ({ page }) => {
   const { thumb, pick, expectMarked } = await openRelayoutDeck(page);
 
@@ -751,6 +787,8 @@ test("レイアウトを選んだ後でも、要素を選ぶだけでは本文�
   await expect(kind).not.toHaveText(heading);
   await canvas.locator("h2").click();
   await expect(kind).toHaveText(heading);
+  // 選んだことで保存が予約されていれば、ここで本文を書き出す。
+  await port.flush();
   expect(await sandbox.evaluate(() => (window as unknown as { __htmlReads: number }).__htmlReads)).toBe(0);
 });
 

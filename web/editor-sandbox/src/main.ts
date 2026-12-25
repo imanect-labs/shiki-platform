@@ -585,11 +585,10 @@ function boot() {
   /// 親から届いた本文と、行き違いになった自分の保存のうち、新しい方。親は届いた保存で本文を置き換えるが、
   /// 砂箱へは送り返さないので、古い本文で開くと次の編集が保存を巻き戻す。
   const latestHtml = (id: string, html: string, seen: unknown): string => {
-    const save = unseenSaves.get(id);
-    if (!save) return html;
-    if (Number.isSafeInteger(seen) && save.seq > (seen as number)) return save.html;
-    unseenSaves.delete(id);
-    return html;
+    // 親が受け取り終えた控えは、どのスライドの分も手放す（番号を添えない版の親なら、控えは使わない）。
+    const upTo = Number.isSafeInteger(seen) ? (seen as number) : Infinity;
+    for (const [key, save] of unseenSaves) if (save.seq <= upTo) unseenSaves.delete(key);
+    return unseenSaves.get(id)?.html ?? html;
   };
 
   const scheduleChange = () => {
@@ -1352,9 +1351,12 @@ function boot() {
         try {
           await commitRte();
           // 元に戻すは、同じ呼び出しの間に積まれた変更を 1 手順にまとめる（番号は setTimeout(…, 1) で進む・
-          // table.ts の separateUndo）。続けて届いた組み直しを 1 つずつ戻せるよう、番号が進むのを待つ。
-          await new Promise((r) => window.setTimeout(r, 1));
+          // table.ts の separateUndo）。続けて届いた前後の操作と別々に戻せるよう、組み直しの前と後で、番号が
+          // 進むのを待つ。
+          const nextUndoStep = () => new Promise((r) => window.setTimeout(r, 1));
+          await nextUndoStep();
           relayoutSlide(msg.layout);
+          await nextUndoStep();
         } finally {
           if (Number.isSafeInteger(msg.req)) relayoutReq = msg.req;
         }
