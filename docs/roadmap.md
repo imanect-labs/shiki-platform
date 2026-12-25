@@ -137,6 +137,7 @@ Stage A 完了前に本フェーズへ着手する場合はこの2タスクを�
 
 **設計先行の追加トラック**: [Connect / Ops（CO）](./roadmap/parallel-tracks.md#connect-ops-track)。
 Connectの業務接続とOpsのオンプレ運用管理を分離し、Phase 8.5/8.10〜8.12等を再利用する。
+[Desktop（DT）](./roadmap/parallel-tracks.md#desktop-track)はWindows / macOSアプリで、COの接続部品（Outpost）を共有する。
 文書整備のみで各機能/既存Phaseの完了にはせず、SaaS優先や他トラックの順序を変更しない。
 
 ## Phase 9 — ミニアプリ／業務アプリ基盤

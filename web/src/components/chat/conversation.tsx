@@ -86,7 +86,7 @@ import { CitationSources } from "./citations/citation-sources";
 import { EvidenceTable, EvidenceToggle } from "./citations/evidence-table";
 import { SourcePanelAside, SourcePanelSheet } from "./citations/source-panel";
 import { type ToolActivityItem } from "./tool-activity";
-import { AttachmentThumb, isImageAttachment } from "./attachment-thumb";
+import { AttachmentThumb, isImageAttachment, normalizeNodeId } from "./attachment-thumb";
 import { StreamWaitingLine, useStreamWaiting } from "./stream-waiting";
 import { PastWorkLoading } from "./past-work-toggle";
 import {
@@ -765,7 +765,10 @@ export function Conversation({
           // 却下した操作は失敗ではなく「却下しました」と出す（3-A-8）。
           const tools = res.approved
             ? s.tools
-            : s.tools.map((t) => (t.id === res.tool_call_id ? { ...t, rejected: true } : t));
+            : // 呼び出し ID は使い回され得るので、結果がまだ無い（いま承認を待っていた）呼び出しにだけ付ける。
+              s.tools.map((t) =>
+                t.id === res.tool_call_id && t.ok === undefined ? { ...t, rejected: true } : t,
+              );
           return s.approval?.tool_call_id === res.tool_call_id
             ? { ...s, tools, approval: null, approvalPending: false }
             : { ...s, tools };
@@ -969,7 +972,13 @@ export function Conversation({
       setEditingId(null);
       const attachments = m.content
         .filter((b): b is Extract<ContentBlock, { type: "file_ref" }> => b.type === "file_ref")
-        .map((b) => ({ node_id: b.node_id, name: b.name }));
+        // UUID でない添付（検証の導入前に API で直接書かれた値）はファイルを指せず、付け直すと
+        // サーバが 400 で断って本文も直せなくなるので外す。旧表記の UUID（ハイフンなし・波括弧・
+        // urn）はサーバと同じ規則で正規形に揃えて残す（#896）。
+        .flatMap((b) => {
+          const nodeId = normalizeNodeId(b.node_id);
+          return nodeId ? [{ node_id: nodeId, name: b.name }] : [];
+        });
       const context = m.content.find(
         (b): b is Extract<ContentBlock, { type: "selection_context" }> => b.type === "selection_context",
       )?.context;
@@ -1051,12 +1060,26 @@ export function Conversation({
       const s = streamRef.current;
       if (!s?.approval || !s.runId) return;
       const { tool_call_id, name } = s.approval;
+      const runId = s.runId;
+      setError(null);
       updateStream((prev) => (prev ? { ...prev, approvalPending: true } : prev));
-      void submitApproval(threadId, s.runId, {
+      void submitApproval(threadId, runId, {
         toolCallId: tool_call_id,
         toolName: name,
         approved,
-      }).catch((e) => setError(e instanceof Error ? e.message : "承認の送信に失敗しました"));
+      }).catch((e) => {
+        // 決定はサーバに残っていない（run は承認待ちのまま）。同じ承認要求をまだ出しているときだけ
+        // エラーを出して送信中を解き、同じカードから送り直せるようにする。次のカードへ進んだ後や
+        // 生成が終わった後に届いた古い失敗は、今の表示（別の承認・生成のエラー）を上書きしない。
+        const cur = streamRef.current;
+        if (!cur || cur.runId !== runId || cur.approval?.tool_call_id !== tool_call_id) return;
+        setError(e instanceof Error ? e.message : "承認の送信に失敗しました");
+        updateStream((prev) =>
+          prev && prev.runId === runId && prev.approval?.tool_call_id === tool_call_id
+            ? { ...prev, approvalPending: false }
+            : prev,
+        );
+      });
     },
     [threadId, updateStream],
   );
@@ -1194,7 +1217,7 @@ export function Conversation({
         if (!sentPending.current) {
           sentPending.current = true;
           const pending = popPending(threadId);
-          if (pending && msgs.length === 0) {
+          if (pending && !msgs.some((m) => m.role === "user")) {
             // ホームで選んだエージェントモードを初回メッセージへ反映し、トグル表示も合わせる。
             if (pending.autonomous) setAutonomous(true);
             send(
@@ -1296,7 +1319,7 @@ export function Conversation({
                 {isPanel && messages.length === 0 && !stream && !notFound && !error ? (
                   <PanelEmptyHint />
                 ) : null}
-                {messages.map((m) =>
+                {messages.map((m, i) =>
                   m.role === "user" ? (
                     <UserTurn
                       key={m.id}
@@ -1326,6 +1349,7 @@ export function Conversation({
                       onFork={forkAt}
                       compactDisclaimer={isPanel}
                       threadTitle={threadTitle}
+                      opening={i === 0}
                     />
                     </div>
                   ),
@@ -1827,6 +1851,7 @@ const AssistantRow = React.memo(function AssistantRow({
   onFork,
   compactDisclaimer = false,
   threadTitle = null,
+  opening = false,
 }: {
   threadId: string;
   messageId: string;
@@ -1851,6 +1876,8 @@ const AssistantRow = React.memo(function AssistantRow({
   onFork?: (messageId: string) => Promise<void>;
   /// 免責文を短くする（分割ビューのパネル）。
   compactDisclaimer?: boolean;
+  /// 会話の最初にある声掛け（スキルの決まった文・#1482）。モデルの回答ではないので評価・書き出し・分岐と免責文を出さない。
+  opening?: boolean;
   /// 会話の題名（書き出すファイル名の候補・回答に見出しが無いとき）。
   threadTitle?: string | null;
 }) {
@@ -2002,7 +2029,7 @@ const AssistantRow = React.memo(function AssistantRow({
           {evidenceOpen ? <EvidenceTable /> : null}
           {/* 途中で止まった回答は、本文と成果物の後ろ・操作の前に理由と続け方を添える（GAP-106）。 */}
           <StopReasonNote reason={stopReason} />
-          {text || translations.length > 0 ? (
+          {!opening && (text || translations.length > 0) ? (
             <MessageFooter text={text} pinned={latest}>
               <MessageExportMenu
                 threadId={threadId}
@@ -2020,7 +2047,7 @@ const AssistantRow = React.memo(function AssistantRow({
               ) : null}
             </MessageFooter>
           ) : null}
-          {latest ? (
+          {latest && !opening ? (
             <p className="mt-3 text-center text-[11.5px] leading-relaxed text-muted-foreground" data-testid="chat-disclaimer">
               {compactDisclaimer ? null : (
                 <span className="hidden sm:inline">Shiki は必要に応じて社内文書を参照して回答します。</span>

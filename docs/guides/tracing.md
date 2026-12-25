@@ -59,12 +59,15 @@
      -H 'tracestate: ext=leak' -b 'shiki_session=<テスト用アカウントのセッション>' http://<web>/api/me
    ```
    Tempo で TraceQL `{ trace:id = "0af7651916cd43dd8448eb211c80319c" }` が**何も返さない**こと、
-   `{ resource.service.name = "shiki-web" && span.http.route = "/api/[...path]/route" }` で新しいトレースが出ることを見る。
+   `{ resource.service.name = "shiki-web" && span.http.route = "/src/app/api/[...path]/route" }` で新しいトレースが出ることを見る。
+   > **中継のルート名は、web をビルドした場所で変わる。** Next.js（15.1）は route handler のルート名を、ファイルの絶対パスを
+   > 最初の `/app/` で切って作る。配布イメージ（`web/Dockerfile`）は `/app` でビルドするので `/src/app/api/[...path]/route`、
+   > リポジトリを直接ビルドしたとき（`web/e2e/otel-export.spec.ts`）は `/api/[...path]/route` になる。
 3. **生 URL が出ないこと。** 2. のトレースの span（web・api とも）の名前と属性に、ID 入りのパスやクエリが無いこと。
    `span.http.route` と `span.http.response.status_code = 200`（整数）で絞れること。
 4. **web → api が同じトレースで見えること（信頼済みの内部経路）。** api の
    `SHIKI__TELEMETRY__TRUST_INCOMING_TRACE_CONTEXT=true` で起動し直し、2. と同じリクエストを送る。web の
-   `GET /api/[...path]/route` の下に api の `GET /me` がぶら下がり、trace_id が外部の値と違うことを見る。監査ログに残る
+   `GET /src/app/api/[...path]/route` の下に api の `GET /me` がぶら下がり、trace_id が外部の値と違うことを見る。監査ログに残る
    trace_id も同じ値になる。
 5. 確かめ終わったら、本番の設定は上の 3 条件を満たすまで `false` に戻す。
 
@@ -116,6 +119,10 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 4. **trace_id で監査ログを引く。** どの利用者・どのファイルへの操作だったかは監査ログで確かめる（閲覧権限の範囲で）。
    監査ログに行があるのは監査対象の操作だけ（検索・一覧の表示などには無い。下の「既定構成での調べ方」の表）。
    監査ログの突合には api 発行の trace_id を使い、ブラウザ由来の値（問い合わせ番号を含む）は使わない。
+   - **例外: 承認／却下の判定（`agent.approval.decision`）は、承認 POST ではなく run の trace_id で記録される**
+     （生成と承認判定を同じ trace_id で追えるように・#666）。承認 POST の完了ログの trace_id では見つからないので、
+     run の trace_id（`generation_run.trace_id`）か、監査の対象 ID（`object_id` = run ID）で引く。
+     run の trace_id が NULL の古い run の判定と、入口の権限拒否（`agent.approval.decide`）は承認 POST の trace_id で記録される。
 
 ### どの工程が遅いかの切り分け（名前検索・本文検索）
 

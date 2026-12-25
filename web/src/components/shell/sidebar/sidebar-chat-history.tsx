@@ -11,6 +11,7 @@ import {
   setThreadPinned,
   type Thread,
 } from "@/lib/chat-api";
+import { cn } from "@/lib/utils";
 import { useInfiniteSentinel } from "@/hooks/use-infinite-list";
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { usePinnedThreads, useThreadList } from "@/hooks/use-thread-list";
@@ -65,16 +66,20 @@ export function SidebarChatHistory({
   collapsed,
   mobile = false,
   onNavigate,
+  scrollRef,
 }: {
   collapsed: boolean;
   /// スマホのドロワか（行を大きく・2 行目を出す・アクティブの塗りを静的にする）。
   mobile?: boolean;
   onNavigate?: () => void;
+  /// 外側のスクロール領域（PC の展開時: ナビのタイルと履歴を一緒にスクロールする・#1482）。渡すと履歴は自分では
+  /// スクロールせず、今いる会話を見せる位置合わせもこの領域で行う。
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   if (collapsed) return <div className="flex-1" aria-hidden />;
   return (
     <React.Suspense fallback={<div className="min-h-0 flex-1" aria-hidden />}>
-      <SidebarChatHistoryInner mobile={mobile} onNavigate={onNavigate} />
+      <SidebarChatHistoryInner mobile={mobile} onNavigate={onNavigate} outerScrollRef={scrollRef} />
     </React.Suspense>
   );
 }
@@ -177,9 +182,11 @@ function activeThreadIdOf(pathname: string, threadParam: string | null): string 
 function SidebarChatHistoryInner({
   mobile,
   onNavigate,
+  outerScrollRef,
 }: {
   mobile: boolean;
   onNavigate?: () => void;
+  outerScrollRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const { threads, loading, loadingMore, hasMore, loadMore, patchLocal, upsertLocal } =
     useThreadList();
@@ -216,7 +223,8 @@ function SidebarChatHistoryInner({
     [threads, pinnedIds, filter],
   );
   const groups = groupThreadsByDate(shown);
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const ownScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const scrollRef = outerScrollRef ?? ownScrollRef;
   // 裏で動いている生成の状態（実行中・承認待ち・開いていない間に終わった）。ピン留めの行も含める。
   // 既読にするのは、その会話を実際に表示しているとき（URL ではなく表示している本体が登録する。
   // 文書の横のパネルは URL を変えずに会話を切り替え・閉じるため）。
@@ -344,8 +352,11 @@ function SidebarChatHistoryInner({
   // 見出しと種類フィルタは一覧と一緒にスクロールして上へ流す（固定すると一覧の縦幅を常に食う）。
   return (
     <div
-      ref={scrollRef}
-      className="scrollbar-subtle min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-2.5 pb-2 max-md:px-2"
+      ref={outerScrollRef ? undefined : ownScrollRef}
+      className={cn(
+        "px-2.5 pb-2 max-md:px-2",
+        !outerScrollRef && "scrollbar-subtle min-h-0 flex-1 overflow-y-auto overscroll-y-contain",
+      )}
     >
       <div className="flex items-center justify-between gap-2 px-2.5 pt-2 max-md:px-3 max-md:pt-3">
         <h2 className="text-[11px] font-semibold uppercase tracking-[0.07em] text-sidebar-foreground/45 max-md:text-xs">

@@ -37,6 +37,9 @@ function Pending({ error }: { error: string | null }) {
   );
 }
 
+/// スキーマの取り直しが一時的に失敗したときの再試行の間隔（1 秒から倍々・上限 30 秒）。
+const SCHEMA_RETRY_MS = (attempt: number) => Math.min(30_000, 1_000 * 2 ** attempt);
+
 export default function DataTablePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const [table, setTable] = React.useState<DataTable | null>(null);
@@ -56,21 +59,48 @@ export default function DataTablePage({ params }: { params: Promise<{ id: string
   );
 
   /// スキーマの改訂を受けたとき・読取が 404 になったとき: 列（追加・削除・読めない列）と閲覧者の文脈を取り直す。
-  /// テーブルが見えなくなっていれば（共有の解除・削除＝404）ページを「開けません」に切り替え、それ以外の
-  /// 失敗では今の表示を保つ。
+  /// テーブルが見えなくなっていれば（共有の解除・削除＝404）ページを「開けません」に切り替える。一時的な失敗
+  /// （通信の失敗・5xx・429）は今の表示を保ったまま、間隔を空けて取り直す。グリッドは改訂の後の位置から購読を
+  /// 続けるので、同じ `schema.changed` はもう届かない（取り直さないと古い列・閲覧者の文脈のまま残る）。
+  const schemaReload = React.useRef<{ gen: number; timer: ReturnType<typeof setTimeout> | null }>({ gen: 0, timer: null });
   const reloadSchema = React.useCallback(() => {
-    Promise.all([getTable(id), getViewerContext(id)])
-      .then(([t, v]) => {
-        setTable(t);
-        setViewer(v);
-      })
-      .catch((e) => {
-        if (e instanceof DataApiError && e.status === 404) {
-          setTable(null);
-          setViewer(null);
-          setError(TABLE_NOT_FOUND);
-        }
-      });
+    const r = schemaReload.current;
+    if (r.timer) clearTimeout(r.timer);
+    r.timer = null;
+    const gen = ++r.gen;
+    const attempt = (n: number) => {
+      Promise.all([getTable(id), getViewerContext(id)])
+        .then(([t, v]) => {
+          if (gen !== r.gen) return;
+          setTable(t);
+          setViewer(v);
+        })
+        .catch((e) => {
+          if (gen !== r.gen) return;
+          if (e instanceof DataApiError && e.status === 404) {
+            setTable(null);
+            setViewer(null);
+            setError(TABLE_NOT_FOUND);
+            return;
+          }
+          const transient = !(e instanceof DataApiError) || e.status >= 500 || e.status === 429 || e.status === 408;
+          if (!transient) return;
+          r.timer = setTimeout(() => {
+            r.timer = null;
+            if (gen === r.gen) attempt(n + 1);
+          }, SCHEMA_RETRY_MS(n));
+        });
+    };
+    attempt(0);
+  }, [id]);
+  // 別のテーブルへ移った・画面を離れた: 予約中の取り直しを止める。
+  React.useEffect(() => {
+    const r = schemaReload.current;
+    return () => {
+      r.gen += 1;
+      if (r.timer) clearTimeout(r.timer);
+      r.timer = null;
+    };
   }, [id]);
 
   React.useEffect(() => {

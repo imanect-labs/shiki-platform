@@ -81,9 +81,9 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "ammonia"
-version = "4.2.5"
+version = "4.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b34ca49e407c06daac53f0c4debe8ff5df9cc2a4e9369d164a5d86ef8c219319"
+checksum = "46e8e86c5554732f3adf61fa85d9e5acd628c3399fce7211147b32a724532156"
 dependencies = [
  "cssparser 0.38.0",
  "html5ever 0.40.1",
@@ -1814,7 +1814,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4766,15 +4766,15 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.4"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.13.0",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4832,7 +4832,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5283,6 +5283,7 @@ dependencies = [
  "shiki-script-runtime",
  "shiki-secrets",
  "shiki-storage",
+ "shiki-store-catalog",
  "shiki-tabular",
  "shiki-testenv",
  "shiki-textenc",
@@ -5426,6 +5427,7 @@ dependencies = [
  "cookie",
  "dom_query",
  "encoding_rs",
+ "nix",
  "psl",
  "reqwest 0.12.28",
  "shiki-authz",
@@ -5858,6 +5860,7 @@ dependencies = [
  "proptest",
  "prost",
  "protoc-bin-vendored",
+ "rustix",
  "serde",
  "serde_json",
  "swc_common",
@@ -5927,6 +5930,20 @@ dependencies = [
  "utoipa",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "shiki-store-catalog"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shiki-collab",
+ "shiki-data",
+ "shiki-workflow-engine",
+ "thiserror 2.0.18",
+ "tracing",
+ "utoipa",
 ]
 
 [[package]]
@@ -7090,7 +7107,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

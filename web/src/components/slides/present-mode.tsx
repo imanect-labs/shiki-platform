@@ -148,8 +148,21 @@ export function PresentMode({
   // 別ウィンドウの発表者ビュー。手元の人が閉じたら、発表画面にはノートを出し直さない。
   const presenterWindow = usePresenterWindow({
     title: `発表者ビュー: ${title}`,
-    onClosed: () => setPresenter("off"),
+    // 別ウィンドウ表示のときだけ戻す（閉じた直後に P で隣の欄へ切り替えた後に遅れて届いても消さない）。
+    onClosed: () => setPresenter((p) => (p === "window" ? "off" : p)),
   });
+  /// 発表者ビューの切替（P キー・操作バー）。別ウィンドウが開いていれば、それを前に出す。
+  /// 閉じられた直後で、閉じた知らせ（pagehide）がまだ届いていなければ、閉じたものとして片付けてから
+  /// 隣の欄を出す（閉じたウィンドウを前に出そうとして空振りしない）。
+  const { window: presenterWin, close: closePresenterWindow } = presenterWindow;
+  const togglePresenter = React.useCallback(() => {
+    if (presenter === "window" && presenterWin && !presenterWin.closed) {
+      presenterWin.focus();
+      return;
+    }
+    if (presenter === "window") closePresenterWindow();
+    setPresenter((p) => (p === "side" ? "off" : "side"));
+  }, [presenter, presenterWin, closePresenterWindow]);
   // ウィンドウが無くなった（閉じられた・作り直しで片付いた）のに別ウィンドウのままなら、出さないに戻す
   // （どこにも出ないまま P でも戻せなくならないように）。
   const windowGone = presenter === "window" && presenterWindow.window === null;
@@ -395,9 +408,7 @@ export function PresentMode({
         case "P":
         case "s":
         case "S":
-          // 別ウィンドウに出しているときは、そのウィンドウを前に出す。
-          if (presenter === "window") presenterWindow.window?.focus();
-          else setPresenter((p) => (p === "side" ? "off" : "side"));
+          togglePresenter();
           break;
         case "f":
         case "F":
@@ -413,7 +424,7 @@ export function PresentMode({
     return () => {
       for (const w of targets) w.removeEventListener("keydown", onKey);
     };
-  }, [blank, close, goto, grid, last, moveGridFocus, step, typed, presenter, presenterWindow.window]);
+  }, [blank, close, goto, grid, last, moveGridFocus, step, typed, presenter, presenterWindow.window, togglePresenter]);
 
   // 横スワイプ（タッチ）。縦方向が勝つ動き・短い動きはタップとして扱う。
   const swipe = React.useRef<{ x: number; y: number } | null>(null);
@@ -617,11 +628,7 @@ export function PresentMode({
           </ControlButton>
           <ControlButton
             label="発表者ビュー (P)"
-            onClick={() =>
-              presenter === "window"
-                ? presenterWindow.window?.focus()
-                : setPresenter((p) => (p === "side" ? "off" : "side"))
-            }
+            onClick={togglePresenter}
             active={presenter !== "off"}
             testId="present-presenter"
             // 発表者ビューは狭い画面では出さない（隣に欄を置く幅が無い）ので、押せる形にもしない。

@@ -5,6 +5,8 @@ use utoipa::{
     Modify, OpenApi,
 };
 
+mod store;
+
 #[derive(OpenApi)]
 #[openapi(
     info(title = "shiki API", version = "0.0.0", description = "shiki-platform API"),
@@ -944,7 +946,7 @@ impl Modify for SecurityAddon {
 // utoipa 派生の静的仕様の JSON 直列化であり失敗はビルド時に固定される不変条件。
 #[allow(clippy::expect_used)]
 pub fn openapi_json() -> String {
-    ApiDoc::openapi()
-        .to_pretty_json()
-        .expect("OpenAPI JSON 生成に失敗")
+    let mut doc = ApiDoc::openapi();
+    doc.merge(store::StoreApiDoc::openapi());
+    doc.to_pretty_json().expect("OpenAPI JSON 生成に失敗")
 }

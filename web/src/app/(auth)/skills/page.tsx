@@ -5,11 +5,13 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { History, Loader2, MessageSquareText, Pencil, Share2, Sparkles, Store, Trash2, UploadCloud } from "lucide-react";
+import { History, Loader2, MessageSquareText, Pencil, Plus, Share2, Sparkles, Trash2, UploadCloud } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageContainer } from "@/components/shell/page-container";
+import { CreateMenu } from "@/components/store/create-menu";
+import { StoreLinkButton } from "@/components/store/store-link";
 import { ConfirmDialog } from "@/components/drive/dialogs";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { toast } from "@/components/ui/use-toast";
@@ -21,7 +23,6 @@ import { useArtifactList } from "@/hooks/use-artifact-list";
 import { createThread } from "@/lib/chat-api";
 import { useMe } from "@/hooks/use-me";
 import { publishSkill } from "@/lib/skill-registry-api";
-import { SkillStoreSection } from "@/components/artifacts/skill-store-section";
 
 type DialogState =
   | { kind: "closed" }
@@ -90,22 +91,16 @@ export default function SkillsPage() {
     }
   };
 
-  const scrollToStore = () => {
-    const store = document.getElementById("skill-store");
-    if (store) store.scrollIntoView({ behavior: "smooth", block: "start" });
-    else toast({ title: "ストアに公開されたスキルはまだありません" });
-  };
-
   return (
     <PageContainer
       title="スキル"
       description="指示文・知識スコープ・使うツールをまとめて、チャットに適用できます。"
       className="max-w-4xl"
       actions={
-        <Button onClick={() => router.push("/skills/new")}>
-          <Sparkles className="size-4" aria-hidden />
+        <CreateMenu kind="skills" onBlank={() => router.push("/skills/new")}>
+          <Plus className="size-4" aria-hidden />
           スキルを作成
-        </Button>
+        </CreateMenu>
       }
     >
       {items === null ? (
@@ -121,17 +116,14 @@ export default function SkillsPage() {
         <EmptyState
           icon={Sparkles}
           title="スキルはまだありません"
-          description="業務知識をまとめたスキルを作るか、組織のスキルストアから追加しましょう。"
+          description="業務の手順をまとめたスキルを作るか、ストアから追加できます。"
           action={
             <div className="flex flex-wrap justify-center gap-2">
               <Button onClick={() => router.push("/skills/new")}>
-                <Sparkles className="size-4" aria-hidden />
+                <Plus className="size-4" aria-hidden />
                 スキルを作成
               </Button>
-              <Button variant="outline" onClick={scrollToStore}>
-                <Store className="size-4" aria-hidden />
-                ストアから追加
-              </Button>
+              <StoreLinkButton kind="skills" />
             </div>
           }
         />
@@ -195,7 +187,6 @@ export default function SkillsPage() {
       )}
       {items && items.length > 0 ? <ListMore noun="スキル" found list={list} /> : null}
 
-      <SkillStoreSection />
 
       <ArtifactShareDialog
         open={dialog.kind === "share"}

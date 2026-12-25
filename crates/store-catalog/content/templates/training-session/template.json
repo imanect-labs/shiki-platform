@@ -1,0 +1,37 @@
+{
+  "id": "training-session",
+  "format": "slide",
+  "title": "研修・勉強会",
+  "summary": "ゴール → 三つの信号 → よい例・よくない例 → 演習 → まとめ。60 分の研修にちょうどよい 6 枚。",
+  "description": "会話の吹き出しと信号の色で覚えてもらう、参加型の研修資料です。「〜できるようになる」というゴールで始め、よい例とよくない例を比べてから、3 人 1 組の演習に入ります。時間割の帯は、時間の長さに合わせてあります。",
+  "category": "人事・教育",
+  "tags": ["研修", "勉強会", "新人研修", "説明会", "教育", "演習"],
+  "file_name": "研修資料",
+  "prompts": [
+    "ドライブの「社内規程」をもとに、3 枚目の 3 つの要点を書き直して",
+    "題材を「経費精算のルール」に替えて、全体を作り直して",
+    "4 枚目に、うちの会社で実際にあった例を足して",
+    "5 枚目の演習の答えと解説を、話す内容に書いて"
+  ],
+  "swatch": ["violet", "coral", "yellow"],
+  "palettes": [
+    {
+      "id": "violet",
+      "name": "紫と信号色",
+      "base_theme": "plain",
+      "colors": { "base": "#efebfa", "card": "#ffffff", "soft": "#dfd7f5", "ink": "#21153f", "muted": "#5f5679", "violet": "#4527a0", "violet2": "#5a3cb8", "on_violet": "#ffffff", "coral": "#ff8a75", "on_coral": "#3d0f07", "coral_text": "#b8321b", "yellow": "#ffd454", "on_yellow": "#2e2404", "mint": "#7fdcb5", "on_mint": "#062b1d" }
+    },
+    {
+      "id": "sky",
+      "name": "空と信号色",
+      "base_theme": "mist",
+      "colors": { "base": "#e8f2fa", "card": "#ffffff", "soft": "#cfe3f3", "ink": "#10243a", "muted": "#4c6076", "violet": "#14507f", "violet2": "#205f92", "on_violet": "#ffffff", "coral": "#ff927f", "on_coral": "#3d0f07", "coral_text": "#b3301a", "yellow": "#ffd454", "on_yellow": "#2e2404", "mint": "#86dbb0", "on_mint": "#062b1d" }
+    },
+    {
+      "id": "leaf",
+      "name": "若葉と信号色",
+      "base_theme": "forest",
+      "colors": { "base": "#eef4e6", "card": "#ffffff", "soft": "#d8e6c6", "ink": "#1b2a12", "muted": "#53634a", "violet": "#2f5d2b", "violet2": "#38652f", "on_violet": "#ffffff", "coral": "#f79a80", "on_coral": "#3a1206", "coral_text": "#a93a1a", "yellow": "#f8d355", "on_yellow": "#2d2404", "mint": "#a5dc8c", "on_mint": "#12300a" }
+    }
+  ]
+}
