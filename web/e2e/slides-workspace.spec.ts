@@ -183,11 +183,16 @@ test("サムネイルの ⌘C / ⌘V で別のデッキへスライドを写せ�
   await page.keyboard.press("ControlOrMeta+V");
   await expect(thumbs(page)).toHaveCount(2);
   await expect(target.locator("h1").first()).toContainText("（写す元）");
+  // 貼り付けたスライドへのフォーカスは描画を待って移る。移り終えてから次のキーを向け直す（先に向けると、
+  // 後から届いたフォーカスがキーを貼り付けた側へ持っていく）。
+  await expect(thumbs(page).nth(1)).toBeFocused();
 
   // 最後の 1 枚まで切り取っても、そのまま ⌘V で戻せる。
   await thumbs(page).nth(0).focus();
   await page.keyboard.press("ControlOrMeta+X");
   await expect(thumbs(page)).toHaveCount(1);
+  // 切り取ると隣のスライドへフォーカスが移り、続く ⌘X はそのスライドに掛かる。
+  await expect(thumbs(page).nth(0)).toBeFocused();
   await page.keyboard.press("ControlOrMeta+X");
   await expect(thumbs(page)).toHaveCount(0);
   await expect(page.getByTestId("slide-filmstrip").getByRole("listbox")).toBeFocused();
@@ -644,8 +649,8 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await values.nth(3).fill("20%");
   await labels.nth(3).fill("福岡");
   await strong.nth(3).click();
-  // 反映前に、値の比で決まる棒の長さを表の中に描く（80 が最大 = 100%、20 は 25%）。
-  await expect(sheet.getByTestId("slide-chart-data-bar").nth(3)).toHaveAttribute("style", /width: 25%/);
+  // 反映前に、値で決まる棒の長さを表の中に描く（値がすべて % で最大の 80 が 50 以上なので、100% を全長にして 20% は 20%）。
+  await expect(sheet.getByTestId("slide-chart-data-bar").nth(3)).toHaveAttribute("style", /width: 20%/);
   // 単位が揃わない間は、棒の長さを変えないと伝える。
   await values.nth(1).fill("48件");
   await expect(sheet.getByTestId("slide-chart-data-unfit")).toBeVisible();
@@ -658,12 +663,12 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   await sheet.getByTestId("slide-chart-data-apply").click();
   await expect(sheet).toBeHidden();
 
-  // スライドの部品が表どおりの順に組み直り、棒は値の比（80・48・20・40 → 100・60・25・50）になる。
+  // スライドの部品が表どおりの順に組み直り、棒は % の値のまま（80・48・20・40 → w-80・w-48・w-20・w-40）になる。
   await expect(canvas.locator(".hbar-label")).toHaveText(["東京", "項目B", "福岡", "項目C"]);
   await expect(canvas.locator(".hbar-value").nth(2)).toHaveText("20%");
   await expect(canvas.locator(".hbar-value").nth(2).locator(".unit")).toHaveText("%");
-  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-25\b/);
-  await expect(canvas.locator(".hbar-fill").nth(3)).toHaveClass(/\bw-50\b/);
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-20\b/);
+  await expect(canvas.locator(".hbar-fill").nth(3)).toHaveClass(/\bw-40\b/);
   await expect(canvas.locator(".hbar").nth(2)).not.toHaveClass(/\bdim\b/);
   await expect(
     page.getByTestId("slide-filmstrip").frameLocator('[data-testid="slide-frame"] iframe').nth(1).getByText("福岡"),
@@ -672,7 +677,7 @@ test("グラフのデータ: 表で項目・値・強調・順を直すと、棒
   // 取り消し 1 回で、組み直す前の 3 行に戻る。
   await page.getByTestId("slide-undo").click();
   await expect(canvas.locator(".hbar-label")).toHaveText(["項目A", "項目B", "項目C"]);
-  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-35\b/);
+  await expect(canvas.locator(".hbar-fill").nth(2)).toHaveClass(/\bw-28\b/);
 });
 
 test("グラフの値の読み方: .5 は 0.5、全角の数字・小数点も読み、全角のマイナスは負の値として棒を変えない（表の見本と反映後が一致する）", async ({
@@ -904,12 +909,12 @@ test("構成比: 片は値の割合で輪を分け、表で値を直すと割合
   await expect(slices.nth(0)).not.toHaveClass(/\bat-/);
   await expect(canvas.locator(".donut-value").nth(0)).toHaveText("50%");
 
-  // 横棒に組み替えると、棒の長さは値の比（最大 = 100）で決め直し、値・項目名・強調の印は残る。
+  // 横棒に組み替えると、棒の長さは値で決め直し（値がすべて % で最大が 50% 以上なので % の値のまま）、値・項目名・強調の印は残る。
   await page.getByTestId("slide-relayout").click();
   await page.getByTestId("slide-relayout-hbars").click();
   const fills = canvas.locator(".hbar-fill");
   await expect(fills).toHaveCount(4, { timeout: 10_000 });
-  for (const [i, w] of [100, 50, 30, 20].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
+  for (const [i, w] of [50, 25, 15, 10].entries()) await expect(fills.nth(i)).toHaveClass(new RegExp(`\\bw-${w}\\b`));
   await expect(canvas.locator(".hbar-value").nth(1)).toHaveText("25%");
   await expect(canvas.locator(".hbar").nth(0)).not.toHaveClass(/\bdim\b/);
   await expect(canvas.locator(".hbar").nth(1)).toHaveClass(/\bdim\b/);
@@ -1417,22 +1422,43 @@ test("発表者ビューを別ウィンドウに出すと発表画面からは�
   await popup.keyboard.press("Enter");
   await expect(counter).toHaveText("2 / 3");
 
-  // 手元のウィンドウを閉じても発表は続き、発表画面にメモは出し直さない。
+  // 手元のウィンドウを閉じても発表は続き、発表画面にメモは出し直さない（閉じたことが発表画面に
+  // 伝わると、操作バーの発表者ビューのボタンも押されていない状態に戻る）。
   await popup.close();
+  await expect(page.getByTestId("present-presenter")).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByTestId("present-mode")).toBeVisible();
   await expect(page.getByTestId("present-presenter-view")).toBeHidden();
 
-  // 開き直して発表を終えると、ウィンドウも閉じる。
+  // P で隣の欄に出し直し、そこからもう一度別ウィンドウに出せる。
   await page.keyboard.press("p");
+  await expect(page.getByTestId("present-presenter-view")).toBeVisible();
   const [again] = await Promise.all([
     page.context().waitForEvent("page"),
     page.getByTestId("present-presenter-popout").click(),
   ]);
   await expect(again.getByTestId("present-presenter-window")).toBeVisible();
+
+  // 閉じた知らせ（pagehide）が発表画面に届く前に P を押しても空振りしない（#1653 の flaky の原因）。
+  // 届く前の状態を確実に作るため、発表画面の同じタスクの中で、ウィンドウを閉じてすぐ P を押す
+  // （close() の直後から closed は true だが、pagehide はその後のタスクで届く）。
+  await page.evaluate(() => {
+    window.open("", "shiki-presenter")?.close();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "p" }));
+  });
+  await expect.poll(() => again.isClosed()).toBe(true);
+  await expect(page.getByTestId("present-presenter-view")).toBeVisible();
+  await expect(page.getByTestId("present-presenter")).toHaveAttribute("aria-pressed", "true");
+
+  // 開き直して発表を終えると、ウィンドウも閉じる。
+  const [third] = await Promise.all([
+    page.context().waitForEvent("page"),
+    page.getByTestId("present-presenter-popout").click(),
+  ]);
+  await expect(third.getByTestId("present-presenter-window")).toBeVisible();
   await page.mouse.move(400, 400);
   await page.getByTestId("present-close").click();
   await expect(page.getByTestId("present-mode")).toBeHidden();
-  await expect.poll(() => again.isClosed()).toBe(true);
+  await expect.poll(() => third.isClosed()).toBe(true);
 });
 
 test("発表でスキップしたスライドは一覧で薄く示し、プレゼンでは飛ばす", async ({ page }) => {

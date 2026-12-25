@@ -72,6 +72,9 @@ export interface EditorState {
   /// 元に戻すの履歴の位置。`epoch` はスライドを開き直して履歴を空にするたびに増え、`pointer` は
   /// その中で積んだ位置（親がデッキの操作の履歴と並べて、どちらを先に戻すかを決める）。
   history: { epoch: number; pointer: number };
+  /// 一覧で選んだレイアウト。`layout` は取り消し履歴のいまの位置で効いている選択（無い・編集で形が変わったら
+  /// null で、親は HTML から推定する）。`req` は処理を終えた最後の `relayout` の番号、`slide` は対象のスライド。
+  relayout: { slide: string | null; layout: string | null; req: number };
   editable: boolean;
   /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
   overflow: boolean;
@@ -80,7 +83,8 @@ export interface EditorState {
 
 /// 親 → 砂箱。
 export type HostMessage =
-  | { type: "slide:load"; id: string; html: string; editable: boolean; bg: string | null }
+  /// `seen` は、親がこの本文を読んだ時点で受け取り終えていた slide:changed の番号。
+  | { type: "slide:load"; seen: number; id: string; html: string; editable: boolean; bg: string | null }
   | { type: "slide:bg"; id: string; bg: string | null }
   | { type: "deck:theme"; themeId: string }
   | { type: "deck:chrome"; page: number; footer: string | null; pageNumbers: boolean }
@@ -102,7 +106,8 @@ export type HostMessage =
   /// 読み込み中・読めない画像は代わりの印）。キャンバスに見せるだけで、保存する HTML には入れない。
   | { type: "images"; images: Record<string, string> }
   /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
-  | { type: "relayout"; layout: string }
+  /// `req` は親が選ぶたびに増やす番号（state の `relayout.req` で返す）。
+  | { type: "relayout"; layout: string; req: number }
   | { type: "format"; name: "bold" | "italic" | "underline" | "strike" }
   | { type: "style"; prop: string; value: string | null }
   | { type: "text-kind"; tag: "h1" | "h2" | "h3" | "p" }
@@ -137,7 +142,8 @@ export type HostMessage =
 /// 砂箱 → 親。
 export type SandboxMessage =
   | { type: "ready" }
-  | { type: "slide:changed"; id: string; html: string }
+  /// `seq` は送るたびに増える番号（親が slide:load の `seen` で返す）。
+  | { type: "slide:changed"; id: string; html: string; seq: number }
   /// flush を終えた（変更が無く slide:changed を送らなかったときも返す。親の待機を解く）。
   | { type: "flushed" }
   | { type: "selection"; id: string; html: string }

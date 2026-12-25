@@ -719,7 +719,7 @@ export function SlideToolbar({
   /// 編集中のスライドのレイアウト（レイアウトの一覧で印を付ける。どれとも言えなければ null）。
   currentLayout?: string | null;
   /// レイアウトを選んだ（組み直しを頼んだ直後に呼ぶ）。
-  onRelayout?: (layout: string) => void;
+  onRelayout?: (layout: string, req: number) => void;
   /// 画像の挿入（ドライブから選ぶ・コンピュータから上げる）。無ければメニューに出さない。
   image?: {
     fromDrive: () => void;
@@ -1105,7 +1105,8 @@ export function SlideToolbar({
             </PopoverTrigger>
             <PopoverContent
               align="end"
-              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)]"
+              collisionPadding={12}
+              className="max-h-(--radix-popover-content-available-height) w-[38rem] overflow-y-auto p-3 max-md:w-[calc(100vw-1.5rem)] lg:w-[min(46rem,var(--radix-popover-content-available-width))]"
               onCloseAutoFocus={keepCanvasFocus}
               aria-labelledby="slide-relayout-title"
             >
@@ -1117,8 +1118,8 @@ export function SlideToolbar({
                 testId="slide-relayout"
                 current={currentLayout}
                 onPick={(l) => {
-                  c()?.relayout(l.id);
-                  onRelayout?.(l.id);
+                  const req = c()?.relayout(l.id);
+                  if (req !== undefined) onRelayout?.(l.id, req);
                   setLayoutOpen(false);
                 }}
               />

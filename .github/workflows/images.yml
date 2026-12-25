@@ -488,6 +488,9 @@ jobs:
           # Next.js が実際にレンダリングしたか（静的アセットの参照があるか）。
           grep -q '/_next/static' /tmp/body || { echo "描画されていない"; head -c 400 /tmp/body; exit 1; }
           echo "  /login が 200 で _next/static を含む"
+          # 画像最適化 API（/_next/image）は閉じていること（理由はスクリプトの先頭）。
+          bash scripts/check-next-image-closed.sh http://127.0.0.1:13000 \
+            || { docker logs web-smoke; exit 1; }
           # 非 root で動いていること。
           u=$(docker exec web-smoke id -u)
           echo "  uid=$u"

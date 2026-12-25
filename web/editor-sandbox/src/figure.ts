@@ -97,12 +97,14 @@ function drawnCell(cmp: Component): { from: number; span: number } {
 /// 目盛りの文字の上限（親の検証と同じ。長い文字は末尾を「…」にする）。
 const LABEL_MAX = 24;
 
-/// 工程表の目盛りの行（gantt-scale）のうち、列 col を覆うセルの文字。無ければ null。
+/// 工程表の目盛りの行（gantt-scale）のうち、列 col を覆うセルの文字。無ければ null。年の行を重ねた工程表では、
+/// 帯のすぐ上にある最後の目盛りの行（月・四半期）を読む（年の行だと「2027年 まで」のように期間が分からない）。
 function scaleLabel(cell: Component, col: number): string | null {
   const row = cell.parent();
   const gantt = row?.parent();
-  const scale = gantt ? firstChild(gantt, "gantt-scale") : null;
-  if (!scale || scale === row) return null;
+  const scales = gantt ? gantt.components().models.filter((c) => hasClass(c, "gantt-scale")) : [];
+  const scale = scales[scales.length - 1];
+  if (!scale || !row || scales.includes(row)) return null;
   for (const c of scale.components().models) {
     if (hasClass(c, "gantt-label")) continue;
     const { from, span } = drawnCell(c);
@@ -208,7 +210,7 @@ function fitPlan(chart: Component): { bar: Component; prefix: string; value: num
   }));
   if (rows.some((r) => !r.bar)) return null;
   const texts = rows.map((r) => r.text);
-  // 縦棒の目標の線は、棒と同じ尺度（棒と目標のうち最大を 100）で高さを決め直す（chart-data の writeChart と同じ）。
+  // 縦棒の目標の線は、棒と同じ尺度（scaleChart）で高さを決め直す（chart-data の writeChart と同じ）。
   const target = kind === "chart" ? chart.components().find((c: Component) => hasClass(c, CHART_TARGET)) : undefined;
   const scale = scaleChart(kind, texts, target ? (target.getEl()?.textContent ?? "") : null);
   const values = scale.bars;
@@ -228,7 +230,7 @@ function fitPlan(chart: Component): { bar: Component; prefix: string; value: num
 }
 
 /// グラフの棒の長さ（折れ線は点の高さ、構成比は片の割合）を、各列の数値（chart-value など）の比に合わせる
-/// （棒は最大 = 100・5% 刻み、構成比は合計 100・1% 刻み）。
+/// （棒は barsFor の尺度で 1% 刻み、構成比は合計 100・1% 刻み）。
 export function fitFigure(cmp: Component): boolean {
   const chart = chartOf(cmp);
   const plan = chart ? fitPlan(chart) : null;
