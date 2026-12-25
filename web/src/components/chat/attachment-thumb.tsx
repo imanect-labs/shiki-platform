@@ -21,6 +21,31 @@ export function isImageAttachment(a: { node_id: string; name: string }): boolean
   return NODE_ID.test(a.node_id) && previewKind({ name: a.name }) === "image";
 }
 
+const NODE_ID_SIMPLE = /^[0-9a-f]{32}$/i;
+
+/// 添付の node id を正規形（小文字・ハイフン付き）に揃える。UUID でなければ null（#896）。
+///
+/// サーバ（Rust の `Uuid::parse_str`）が受理する形と同じものだけを受ける: ハイフン付き・
+/// ハイフンなし 32 桁・`{ハイフン付き}`・`urn:uuid:ハイフン付き`。検証の導入前に保存された
+/// 旧表記の添付も、編集して送り直すときに落とさないため。
+export function normalizeNodeId(raw: string): string | null {
+  let hyphenated: string | null = null;
+  if (raw.length === 36) hyphenated = raw;
+  else if (raw.length === 38 && raw.startsWith("{") && raw.endsWith("}")) hyphenated = raw.slice(1, -1);
+  else if (raw.length === 45 && raw.startsWith("urn:uuid:")) hyphenated = raw.slice(9);
+  let hex: string;
+  if (hyphenated !== null) {
+    if (!NODE_ID.test(hyphenated)) return null;
+    hex = hyphenated.replace(/-/g, "");
+  } else if (NODE_ID_SIMPLE.test(raw)) {
+    hex = raw;
+  } else {
+    return null;
+  }
+  hex = hex.toLowerCase();
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function AttachmentThumb({
   nodeId,
   name,

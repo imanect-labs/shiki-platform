@@ -68,6 +68,13 @@ const SHELL_CSS = `
   .gjs-placeholder-int { background-color: #3b6cf6 !important; }
   .gjs-rte-toolbar { display: none !important; }
   .gjs-resizer-h { border-color: #3b6cf6; border-radius: 2px; }
+  /* 外からファイルを運んでいる間の受け口（落とせる所と、落とすと何が起きるかを示す）。 */
+  .shiki-drop { position: fixed; inset: 6px; z-index: 100; pointer-events: none; display: none;
+    align-items: center; justify-content: center; box-sizing: border-box;
+    border: 2px dashed #3b6cf6; border-radius: 10px; background: rgba(59, 108, 246, 0.07); }
+  .shiki-drop[data-on] { display: flex; }
+  .shiki-drop > span { background: #1f2937; color: #fff; font-size: 13px; font-weight: 500; line-height: 1;
+    padding: 9px 14px; border-radius: 999px; box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.4); }
 `;
 
 const html = `<!doctype html>

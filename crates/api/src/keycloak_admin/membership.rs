@@ -94,6 +94,8 @@ impl AdminSession<'_> {
 
     /// トークンを取り直す（Keycloak に届くかの確かめにも使う）。
     pub async fn refresh_token(&mut self) -> Result<(), KeycloakAdminError> {
+        // 401後の再取得と到達確認では、まだ有効期限内のキャッシュも再利用しない。
+        *self.admin.token.lock().await = None;
         self.token = self.admin.admin_token().await?;
         Ok(())
     }
@@ -130,7 +132,7 @@ impl AdminSession<'_> {
             match resp.status().as_u16() {
                 s if (200..300).contains(&s) => return Ok(Some(resp)),
                 404 => return Ok(None),
-                401 if !retry => self.token = self.admin.admin_token().await?,
+                401 if !retry => self.refresh_token().await?,
                 _ => return Err(status_error(resp).await),
             }
         }

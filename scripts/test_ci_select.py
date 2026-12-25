@@ -5,10 +5,13 @@
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -283,6 +286,49 @@ class SelectionGapTest(unittest.TestCase):
         # 常に回す脅威テストと、選ばれていたものは「PR でも選ばれる」側。
         self.assertEqual(r["caught"], ["shiki-chat::threads_it", "shiki-data::policy_threat_it", "E2E auth.spec.ts"])
 
+    def test_unit_tests_are_selected_when_the_pr_coverage_is_split(self):
+        # coverage を shard に分けた選択実行は shard 1 が workspace 全体の `--lib --bins` を回すので、選んでいない
+        # クレートの lib・bin のテストでも coverage で落ちたものは PR で回る。結合テストは選んだパッケージのものだけ。
+        log = "\n".join([
+            "error: test failed, to rerun pass `-p shiki-jobq --lib`",
+            "error: test failed, to rerun pass `-p shiki-jobq --bin jobq-worker`",
+            "error: test failed, to rerun pass `-p shiki-jobq --test jobq_trace_it`",
+        ])
+        failed = ci.failed_rust_tests([], [log])
+        units = ci.coverage_only_unit_failures([], [log])
+        self.assertEqual(units, {("shiki-jobq", "")})
+        one = {"full": False, "packages": ["shiki-chat"], "e2e_all": False, "e2e": [],
+               "coverage_matrix": [{"shard": 1, "total": 1, "args": ""}]}
+        split = {**one, "coverage_matrix": [{"shard": i, "total": 3, "args": ""} for i in (1, 2, 3)]}
+        self.assertEqual(ci.selection_gap(one, failed, set(), [], units)["missed"],
+                         ["shiki-jobq（lib）", "shiki-jobq::jobq_trace_it"])
+        self.assertEqual(ci.selection_gap(split, failed, set(), [], units)["missed"], ["shiki-jobq::jobq_trace_it"])
+
+    def test_unit_tests_failed_only_in_nextest_are_still_a_gap_when_split(self):
+        # nextest（rust ジョブ）は選んだパッケージだけを回し、実行の条件も coverage と違うので、nextest だけで落ちた
+        # 選外のクレートのユニットテストは、coverage を分けた選択でも漏れとして残す。
+        junit = ('<testsuites><testsuite><testcase name="a" classname="shiki-jobq"><failure/></testcase>'
+                 '<testcase name="b" classname="shiki-jobq::bin/jobq-worker"><failure/></testcase>'
+                 '</testsuite></testsuites>')
+        failed = ci.failed_rust_tests([junit], [])
+        split = {"full": False, "packages": ["shiki-chat"], "e2e_all": False, "e2e": [],
+                 "coverage_matrix": [{"shard": i, "total": 3, "args": ""} for i in (1, 2, 3)]}
+        self.assertEqual(ci.selection_gap(split, failed, set(), [], ci.coverage_only_unit_failures([junit], []))["missed"],
+                         ["shiki-jobq（lib）", "shiki-jobq::bin/jobq-worker"])
+
+    def test_coverage_bin_failure_does_not_hide_a_nextest_lib_failure_in_the_same_crate(self):
+        # 選外の同じクレートで nextest の lib と coverage の別の bin が落ちた: lib・bin は同じキーに畳まれるが、
+        # nextest で落ちたものは coverage の補正で隠さない。
+        junit = ('<testsuites><testsuite><testcase name="a" classname="shiki-jobq"><failure/></testcase>'
+                 '</testsuite></testsuites>')
+        log = "error: test failed, to rerun pass `-p shiki-jobq --bin jobq-worker`"
+        failed = ci.failed_rust_tests([junit], [log])
+        units = ci.coverage_only_unit_failures([junit], [log])
+        self.assertEqual(units, set())
+        split = {"full": False, "packages": ["shiki-chat"], "e2e_all": False, "e2e": [],
+                 "coverage_matrix": [{"shard": i, "total": 3, "args": ""} for i in (1, 2, 3)]}
+        self.assertEqual(ci.selection_gap(split, failed, set(), [], units)["missed"], ["shiki-jobq（lib）"])
+
     def test_failed_job_the_pr_would_skip_is_a_gap(self):
         sel = {"full": False, "rust": False, "web": True, "compose": True, "python": False,
                "packages": [], "e2e_all": False, "e2e": []}
@@ -426,6 +472,7 @@ class DepsTest(unittest.TestCase):
 
     def test_dependency_definitions_turn_on_advisories(self):
         for f in ["Cargo.lock", "Cargo.toml", "deny.toml", "crates/data/Cargo.toml",
+                  "crates/script-runtime/guest/deny-advisories.toml",
                   "crates/tabular/runner/Cargo.lock", "crates/script-runtime/guest/Cargo.lock",
                   "vendor/secure-exec/Cargo.toml", ".cargo/config.toml", ".cargo/config"]:
             with self.subTest(f=f):
@@ -436,7 +483,7 @@ class DepsTest(unittest.TestCase):
         # deps になる変更は必ず rust も立てる（依存を変えない PR では結果が変わらないので回らなくてよい）。
         members = ci.workspace_packages(REPO)
         for f in ["Cargo.toml", "deny.toml", "crates/data/Cargo.toml", "crates/script-runtime/guest/Cargo.lock",
-                  "crates/tabular/runner/Cargo.lock", "vendor/secure-exec/Cargo.toml", ".cargo/config.toml"]:
+                  "crates/script-runtime/guest/deny-advisories.toml", "crates/tabular/runner/Cargo.lock", "vendor/secure-exec/Cargo.toml", ".cargo/config.toml"]:
             with self.subTest(f=f):
                 self.assertTrue(ci.deps_changed([f]))
                 self.assertTrue(ci.select(members, [f])["rust"])
@@ -454,10 +501,13 @@ class DepsTest(unittest.TestCase):
         self.assertIn("deps: ${{ steps.select.outputs.deps }}", jobs["changes"])
         advisories = jobs["cargo-deny-advisories"]
         self.assertIn("if: needs.changes.outputs.deps == 'true'", advisories)
-        for manifest in ["", "--manifest-path crates/script-runtime/guest/Cargo.toml ",
+        for manifest in ["", "--manifest-path crates/script-runtime/guest/Cargo.toml "
+                         "--config crates/script-runtime/guest/deny-advisories.toml ",
                          "--manifest-path crates/tabular/runner/Cargo.toml "]:
             with self.subTest(manifest=manifest):
                 self.assertIn(f"cargo deny {manifest}--all-features check advisories", advisories)
+        # ゲスト専用の設定は、ゲストの検査だけに渡す（ほかの lock はルートの deny.toml）。
+        self.assertEqual(advisories.count("--config "), 1)
         for job in ["cargo-deny", "tabular-runner"]:
             with self.subTest(job=job):
                 checks = re.findall(r"run: (cargo deny [^\n]*)", jobs[job])
@@ -469,6 +519,49 @@ class DepsTest(unittest.TestCase):
         ci_ok_needs = re.search(r"needs: \[([^\]]*)\]", jobs["ci-ok"]).group(1)
         self.assertIn("cargo-deny-advisories", ci_ok_needs)
         self.assertIn("cargo-deny-advisories", ci.JOB_FLAGS)
+
+    def test_scheduled_run_passes_guest_config_only_to_guest(self):
+        # 定期実行の検査の段を、引数を記録するだけの偽の cargo で実際に走らせ、マニフェストごとに渡る設定を確かめる
+        # （文字列の照合だと、変数への代入だけ残って --config が外れても気づけない）。
+        text = (REPO / ".github/workflows/deps-advisories.yml").read_text(encoding="utf-8")
+        steps = re.findall(r"(?ms)^      - name: cargo deny check advisories\n.*?^        run: \|\n((?:^ {10}[^\n]*\n|^\n)+)", text)
+        self.assertEqual(len(steps), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").symlink_to(REPO / "scripts")
+            fake = root / "bin" / "cargo"
+            fake.parent.mkdir()
+            # 1 回の呼び出しを JSON の配列 1 行で残す（空白でつなぐと、引用符の誤りで引数の区切りが変わっても気づけない）。
+            fake.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                            "with open(os.environ['CARGO_ARGS_LOG'], 'a') as f:\n"
+                            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+            fake.chmod(0o755)
+            log = root / "args.log"
+            env = {**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}", "CARGO_ARGS_LOG": str(log)}
+            done = subprocess.run(["bash", "-e", "-c", textwrap.dedent(steps[0])], cwd=root, env=env,
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+        expected = [
+            ("Cargo.toml", "deny.toml"),
+            ("crates/script-runtime/guest/Cargo.toml", ci.GUEST_ADVISORIES_CONFIG),
+            ("crates/tabular/runner/Cargo.toml", "deny.toml"),
+        ]
+        self.assertEqual(calls, [
+            ["deny", "--manifest-path", manifest, "--config", config,
+             "--format", "json", "--all-features", "check", "advisories"]
+            for manifest, config in expected
+        ])
+
+    def test_guest_only_ignores_are_not_in_root_config(self):
+        # ルートの ignore は全部の Cargo.lock に効く。wasm の中で動くことを前提にした除外がルートに入ったら落とす。
+        def ignored(path: str) -> set[str]:
+            entries = tomllib.loads((REPO / path).read_text(encoding="utf-8"))["advisories"]["ignore"]
+            return {e if isinstance(e, str) else e.get("id", "") for e in entries}
+
+        guest_only = ignored(ci.GUEST_ADVISORIES_CONFIG) | {"RUSTSEC-2026-0709"}
+        self.assertEqual(ignored("deny.toml") & guest_only, set(),
+                         f"ゲスト専用の除外は {ci.GUEST_ADVISORIES_CONFIG} にだけ書く")
 
 
 class RealWorkspaceTest(unittest.TestCase):

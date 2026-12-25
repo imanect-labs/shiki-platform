@@ -90,6 +90,7 @@ mod tests {
                 html: "<h1>表紙</h1><p>こんにちは</p>".into(),
                 notes: "つかみ".into(),
                 bg: Some(serde_json::json!({"color": "#0a0a0a"})),
+                hidden: false,
             }],
         }
         .to_json()
