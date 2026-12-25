@@ -274,4 +274,68 @@ test.describe("背景地図（map の renderMap）", () => {
       await expect(at).not.toContainText("表示できませんでした");
     });
   }
+
+  test("カードに乗せても列が流れ続けず、カード・札・ほかの要素の全画面が地図の操作を妨げない", async ({ page }) => {
+    await mockMapApi(page, true);
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map-over-limit");
+    await section.scrollIntoViewIfNeeded();
+    const figure = section.getByTestId("basemap-figure");
+    await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+    // 札だけがボタンとして読み上げられる（MapLibre が外側に付ける「Map marker」を残さない）。
+    await expect(figure.getByRole("button", { name: "Map marker" })).toHaveCount(0);
+
+    // 右端で切れたカードに乗せて止めても、列は動かない。
+    const legend = figure.getByTestId("basemap-legend");
+    await figure.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const box = (await legend.boundingBox())!;
+    await page.mouse.move(box.x + box.width - 60, box.y + box.height / 2);
+    await expect(figure.getByTestId("basemap-card")).toBeVisible();
+    await page.waitForTimeout(1500);
+    expect(await legend.evaluate((el) => el.scrollLeft)).toBe(0);
+    // カードはポインタの操作を受けない（下のピン・地図を押せる）。
+    expect(
+      await figure.getByTestId("basemap-card").evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return !!hit && (hit === el.parentElement || el.contains(hit));
+      }),
+    ).toBe(false);
+
+    // 別の要素が全画面を出入りしても、拡大した表示位置は戻らない（札の並びが変わらない）。
+    await page.mouse.move(0, 0);
+    await figure.getByRole("button", { name: "拡大", exact: true }).click();
+    const pin = () =>
+      figure.locator(".maplibregl-marker").first().evaluate((el) => (el as HTMLElement).style.transform);
+    await page.waitForTimeout(800);
+    const before = await pin();
+    await page.evaluate(async () => {
+      await document.querySelector("header")!.requestFullscreen();
+      await document.exitFullscreen();
+    });
+    await page.waitForTimeout(500);
+    expect(await pin()).toBe(before);
+  });
+
+  test("全画面のパネルは、詳しい表示から戻っても絞り込みとフォーカスを保つ", async ({ page }) => {
+    await mockMapApi(page, true);
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map-at-limit");
+    await section.scrollIntoViewIfNeeded();
+    const figure = section.getByTestId("basemap-figure");
+    await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+    await figure.getByRole("button", { name: "全画面で表示", exact: true }).click();
+    const panel = figure.getByTestId("basemap-panel");
+    await panel.getByLabel("地点を絞り込む").fill("地点 4");
+    await expect(panel).toContainText("11 / 50 か所");
+    const row = panel.getByRole("button", { name: "地点 41" });
+    await row.focus();
+    await page.keyboard.press("Enter");
+    await expect(panel).toHaveAttribute("data-view", "detail");
+    await expect(panel.getByRole("button", { name: "一覧", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(panel).toHaveAttribute("data-view", "list");
+    await expect(panel).toContainText("11 / 50 か所");
+    await expect(row).toBeFocused();
+  });
 });

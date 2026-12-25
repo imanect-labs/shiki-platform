@@ -50,16 +50,17 @@ JAR=${JAR:-$OUT/planetiler.jar}
 
 # planetiler は拡張子で形式を決めるので、一時ファイルも .pmtiles で終える。
 TMP_OUT="$OUT/.basemap-$$.pmtiles"
-trap 'rm -f "$TMP_OUT"' EXIT
+# 一時データの置き場は新しく作る（出力ディレクトリに元からある tmp などを消さない）。
+TMP_DIR=$(mktemp -d "$OUT/.basemap-tmp-XXXXXX")
+trap 'rm -f "$TMP_OUT"; rm -rf "$TMP_DIR"' EXIT
 # 作業用のファイル（水域ポリゴンなどの取得物・一時データ）は出力ディレクトリの下に置く。
 java "-Xmx${PLANETILER_HEAP:-4g}" -jar "$JAR" \
   --osm-path="$PBF" \
   --bounds="$BOUNDS" \
   --download \
   --download-dir="$OUT/sources" \
-  --tmpdir="$OUT/tmp" \
+  --tmpdir="$TMP_DIR" \
   --output="$TMP_OUT" \
   --force
 mv -f "$TMP_OUT" "$OUT/basemap.pmtiles"
-rm -rf "$OUT/tmp"
 echo "作成しました: $OUT/basemap.pmtiles（SHIKI__MAP__DATA_DIR=$OUT）"

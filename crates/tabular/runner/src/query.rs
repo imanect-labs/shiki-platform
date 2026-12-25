@@ -52,9 +52,9 @@ fn without_trailing_semicolons(sql: &str) -> &str {
 }
 
 /// 度分秒をつなげた整数の座標（緯度 DDMMSSsss・経度 DDDMMSSsss。末尾 3 桁は秒の小数）を 10 進度に直す関数。
-/// 空・0・度分秒として読めない値は NULL。式を SQL に書かせると、モデルが写し間違えて数 km〜数十 km ずれる。
+/// 空・0・度分秒として読めない値（10 進度・桁の足りない整数）は NULL。式を SQL に書かせると、モデルが写し間違えて数 km〜数十 km ずれる。
 const DMS_TO_DEG: &str = "CREATE OR REPLACE MACRO dms_to_deg(v) AS CASE \
-     WHEN TRY_CAST(v AS BIGINT) > 0 \
+     WHEN TRY_CAST(v AS BIGINT) >= 10000000 \
       AND TRY_CAST(v AS BIGINT) // 10000000 <= 180 \
       AND TRY_CAST(v AS BIGINT) // 100000 % 100 < 60 \
       AND TRY_CAST(v AS BIGINT) % 100000 < 60000 \

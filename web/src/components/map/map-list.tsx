@@ -23,10 +23,6 @@ export type MapListProps = {
 function itemHandlers(i: number, p: MapListProps) {
   return {
     onClick: () => p.onPick(i),
-    onMouseEnter: () => p.onHover(i),
-    // 行から離れたら指すのをやめる（一覧の空いた所・地図へ出たときも）。
-    onMouseLeave: () => p.onLeave(i),
-    onFocus: () => p.onHover(i),
     onBlur: () => p.onLeave(i),
     disabled: !p.ready,
     "aria-pressed": p.selected === i,
@@ -44,6 +40,8 @@ function prefersReducedMotion(): boolean {
 /// - キーボードでは列全体が 1 つのタブ位置で、←→・Home・End でカードを移る。
 export function MapCardCarousel(p: MapListProps) {
   const ref = React.useRef<HTMLDivElement>(null);
+  // この列のカードにマウスを乗せて指している地点。
+  const pointedRef = React.useRef<number | null>(null);
   const [edges, setEdges] = React.useState({ start: true, end: true });
   // 左右の余白（矢印の置き場）の幅。続きがある側は、この幅をぼかす。
   const [gutter, setGutter] = React.useState(12);
@@ -72,6 +70,8 @@ export function MapCardCarousel(p: MapListProps) {
 
   // 指している・選んでいる地点のカードを見える所へ（列の中だけを動かす）。
   React.useEffect(() => {
+    // 自分のカードに乗せたときは送らない（送ると止まったポインタの下に次のカードが来て、流れ続ける）。
+    if (p.active !== null && p.active === pointedRef.current) return;
     const box = ref.current;
     const el = p.active === null ? null : box?.querySelector<HTMLElement>(`[data-index="${p.active}"]`);
     if (!box || !el) return;
@@ -140,7 +140,16 @@ export function MapCardCarousel(p: MapListProps) {
               <button
                 type="button"
                 {...itemHandlers(i, p)}
+                onMouseEnter={() => {
+                  pointedRef.current = i;
+                  p.onHover(i);
+                }}
+                onMouseLeave={() => {
+                  pointedRef.current = null;
+                  p.onLeave(i);
+                }}
                 onFocus={() => {
+                  pointedRef.current = null;
                   setFocusIndex(i);
                   p.onHover(i);
                 }}

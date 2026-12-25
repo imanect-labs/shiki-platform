@@ -58,13 +58,22 @@ impl PackedDms {
             }
             found
         };
-        let find = |max_deg: i64| {
-            (0..columns.len()).find(|&i| axis(&columns[i]) == Some(max_deg) && packed(i, max_deg))
-        };
-        Some(PackedDms {
-            lat: find(90)?,
-            lng: find(180)?,
-        })
+        let on_axis = |i: usize, max_deg: i64| axis(&columns[i]) == Some(max_deg);
+        // 座標の組が複数ある表で別の地点の緯度と経度を組にしないよう、緯度のすぐ後ろの経度（無ければ直前の経度）と組む。
+        (0..columns.len())
+            .filter(|&i| on_axis(i, 90))
+            .find_map(|lat| {
+                let lng = (lat + 1..columns.len())
+                    .take_while(|&i| !on_axis(i, 90))
+                    .find(|&i| on_axis(i, 180))
+                    .or_else(|| {
+                        (0..lat)
+                            .rev()
+                            .take_while(|&i| !on_axis(i, 90))
+                            .find(|&i| on_axis(i, 180))
+                    })?;
+                (packed(lat, 90) && packed(lng, 180)).then_some(PackedDms { lat, lng })
+            })
     }
 
     /// 行の位置（10 進度の緯度・経度）。どちらかが空・0 なら `None`。
@@ -140,6 +149,26 @@ mod tests {
         let note = dms.note(&cols, &data);
         assert!(note.contains("3 行のうち") && note.contains("位置が分からない行は 2 行"));
         assert!(note.contains("dms_to_deg(\"地点　緯度（北緯）\")"));
+    }
+
+    #[test]
+    fn latitude_is_never_paired_with_another_points_longitude() {
+        let cols: Vec<String> = ["出発緯度", "出発経度", "到着緯度", "到着経度"]
+            .map(String::from)
+            .to_vec();
+        let row = |c: [&str; 4]| c.iter().map(|v| Some((*v).to_string())).collect::<Vec<_>>();
+        // 出発の経度が読めない表では、到着の組だけを使う。
+        let data = vec![
+            row(["353000000", "1394536500", "360000000", "1400000000"]),
+            row(["353000000", "不明", "360000000", "1400000000"]),
+        ];
+        let dms = PackedDms::find(&cols, &data).expect("到着の組");
+        assert_eq!((dms.lat, dms.lng), (2, 3));
+        // 経度が先に並ぶ表も組にする。
+        let swapped = columns(["名称", "経度", "緯度"]);
+        let data = rows(&[["a", "1394536500", "353000000"]]);
+        let dms = PackedDms::find(&swapped, &data).expect("経度が先");
+        assert_eq!((dms.lat, dms.lng), (2, 1));
     }
 
     #[test]

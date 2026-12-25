@@ -124,6 +124,15 @@ function tagBox(placement: Exclude<Placement, "none">, x: number, y: number, w: 
 const overlaps = (a: Box, b: Box, m = 3) =>
   a.x0 - m < b.x1 && b.x0 - m < a.x1 && a.y0 - m < b.y1 && b.y0 - m < a.y1;
 
+/// MapLibre が地点の要素に足す role="button"・aria-label="Map marker" を外す
+/// （中の札がボタンなので、外側まで名前の合わないボタンとして読み上げられる）。地図に載せるたびに足される。
+function addPlain(marker: Marker, map: MlMap): Marker {
+  marker.addTo(map);
+  marker.getElement().removeAttribute("role");
+  marker.getElement().removeAttribute("aria-label");
+  return marker;
+}
+
 export function createFigureMarkers(
   maplibre: typeof import("maplibre-gl"),
   map: MlMap,
@@ -159,9 +168,10 @@ export function createFigureMarkers(
     text.textContent = mk.label;
     tag.append(text);
     root.append(pin, tag);
-    const marker = new maplibre.Marker({ element: root, anchor: "center" })
-      .setLngLat([mk.lng, mk.lat])
-      .addTo(map);
+    const marker = addPlain(
+      new maplibre.Marker({ element: root, anchor: "center" }).setLngLat([mk.lng, mk.lat]),
+      map,
+    );
     return { marker, root, tag, pin, lng: mk.lng, lat: mk.lat, width: 0, placement: "above" };
   });
 
@@ -259,6 +269,8 @@ export function createFigureMarkers(
   cardDesc.className = "mt-1 text-[12.5px] leading-relaxed text-muted-foreground";
   card.append(cardTitle, cardDesc);
   const cardRoot = document.createElement("div");
+  // カードの下のピン・地図も押せるように、外側ごと操作を通す。
+  cardRoot.style.pointerEvents = "none";
   cardRoot.append(card);
   // 置き場所は中心を基準に自分で決める（上に入らなければ下、左右は枠の中に収める）。
   const cardMarker = new maplibre.Marker({ element: cardRoot, anchor: "center" });
@@ -306,7 +318,7 @@ export function createFigureMarkers(
       cardTitle.textContent = mk.label;
       cardDesc.textContent = mk.desc ?? "";
       cardDesc.hidden = !mk.desc;
-      cardMarker.setLngLat([mk.lng, mk.lat]).addTo(map);
+      addPlain(cardMarker.setLngLat([mk.lng, mk.lat]), map);
       cardRoot.style.zIndex = "1001";
       // 大きさは文字を入れて地図に載せてから測る。
       placeCard(e);

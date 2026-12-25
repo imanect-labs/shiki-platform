@@ -25,9 +25,28 @@ const FILTER_MIN = 6;
 
 export const MapPanel = React.forwardRef<HTMLElement, MapPanelProps>(function MapPanel(p, ref) {
   const detail = p.selected !== null && p.markers[p.selected] ? p.selected : null;
+  // 絞り込みは、詳しい表示へ移って戻っても残す。
+  const [query, setQuery] = React.useState("");
+  const boxRef = React.useRef<HTMLElement | null>(null);
+  React.useImperativeHandle(ref, () => boxRef.current as HTMLElement, []);
+  // 一覧と詳しい表示を入れ替えると、押したボタンが消えてフォーカスが外へ落ちるので、続きの場所へ移す
+  // （地図の札などほかの場所にあるフォーカスは動かさない）。
+  const lastRef = React.useRef<number | null>(detail);
+  React.useEffect(() => {
+    const last = lastRef.current;
+    lastRef.current = detail;
+    if ((last === null) === (detail === null)) return;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const box = boxRef.current;
+    const to =
+      detail !== null
+        ? box?.querySelector<HTMLElement>("[data-panel-back]")
+        : (box?.querySelector<HTMLElement>(`[data-index="${last}"]`) ?? box?.querySelector<HTMLElement>("input"));
+    to?.focus();
+  }, [detail]);
   return (
     <aside
-      ref={ref}
+      ref={boxRef}
       aria-label="地点の一覧"
       data-testid="basemap-panel"
       data-view={detail === null ? "list" : "detail"}
@@ -38,7 +57,7 @@ export const MapPanel = React.forwardRef<HTMLElement, MapPanelProps>(function Ma
         "inset-x-3 bottom-3 max-h-[48%] sm:inset-x-auto sm:bottom-auto sm:left-4 sm:top-4 sm:max-h-[calc(100%-2rem)] sm:w-[360px]",
       )}
     >
-      {detail === null ? <PanelList {...p} /> : <PanelDetail {...p} index={detail} />}
+      {detail === null ? <PanelList {...p} query={query} setQuery={setQuery} /> : <PanelDetail {...p} index={detail} />}
     </aside>
   );
 });
@@ -61,8 +80,13 @@ function IconButton({ label, className, children, ...props }: React.ComponentPro
   );
 }
 
-function PanelList(p: MapPanelProps) {
-  const [query, setQuery] = React.useState("");
+function PanelList({
+  query,
+  setQuery,
+  ...p
+}: MapPanelProps & { query: string; setQuery: (q: string) => void }) {
+  // この一覧の行にマウスを乗せて指している地点。
+  const pointedRef = React.useRef<number | null>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
   const q = query.trim().toLowerCase();
   const shown = p.markers
@@ -71,6 +95,8 @@ function PanelList(p: MapPanelProps) {
 
   // 地図の札を指したとき、その行が一覧の見える所に来るようにする（一覧の中だけを動かす）。
   React.useEffect(() => {
+    // 自分の行に乗せたときは送らない（送ると止まったポインタの下に次の行が来て、流れ続ける）。
+    if (p.active !== null && p.active === pointedRef.current) return;
     const box = listRef.current;
     const el = p.active === null ? null : box?.querySelector<HTMLElement>(`[data-index="${p.active}"]`);
     if (!box || !el) return;
@@ -127,9 +153,20 @@ function PanelList(p: MapPanelProps) {
               <button
                 type="button"
                 onClick={() => p.onPick(i)}
-                onMouseEnter={() => p.onHover(i)}
-                onMouseLeave={() => p.onLeave(i)}
-                onFocus={() => p.onHover(i)}
+                onMouseEnter={() => {
+                  pointedRef.current = i;
+                  p.onHover(i);
+                }}
+                onMouseLeave={() => {
+                  pointedRef.current = null;
+                  p.onLeave(i);
+                }}
+                onFocus={(e) => {
+                  // マウスで一覧へ戻ったときのフォーカスでは指さない（指したままに見える）。
+                  if (!e.currentTarget.matches(":focus-visible")) return;
+                  pointedRef.current = null;
+                  p.onHover(i);
+                }}
                 onBlur={() => p.onLeave(i)}
                 disabled={!p.ready}
                 data-index={i}
@@ -196,6 +233,7 @@ function PanelDetail(p: MapPanelProps & { index: number }) {
       <div className="flex items-center gap-1 px-3 pt-3">
         <button
           type="button"
+          data-panel-back=""
           onClick={p.onClear}
           className="flex h-8 items-center gap-1.5 rounded-full pl-2 pr-3 text-[13px] font-medium text-foreground/80 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >

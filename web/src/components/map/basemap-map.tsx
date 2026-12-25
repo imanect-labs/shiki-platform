@@ -72,6 +72,10 @@ function pmtilesProtocol(maplibre: typeof import("maplibre-gl")) {
         },
       };
     });
+    // 部品の取得に失敗したら覚えておかない（次の地図で取り直す）。
+    protocolReady.catch(() => {
+      protocolReady = null;
+    });
   }
   return protocolReady;
 }
@@ -185,17 +189,31 @@ export function BasemapMap({ figure, fallbackClassName }: { figure: MapFigure; f
     const fail = (why: unknown) => {
       if (disposed || failed) return;
       failed = true;
-      window.clearTimeout(timeout);
+      stopTimeout();
       // 背景なしの図に戻したら地図は捨てる（後から load・idle が来ても地図へ戻らない）。
       map?.remove();
       map = null;
       mapRef.current = null;
-      void protocolReady?.then((p) => archives.forEach((u) => p.drop(u)));
+      void protocolReady?.then(
+        (p) => archives.forEach((u) => p.drop(u)),
+        () => {},
+      );
       console.warn("背景地図を表示できないため、背景なしの図を表示します", why);
       setPhase("fallback");
     };
     // スタイルや部品の読み込みも含めて待つ上限（応答しない接続で「読み込み中」のまま残さない）。
-    const timeout = window.setTimeout(() => fail(new Error("timeout")), LOAD_TIMEOUT_MS);
+    // 裏に回ったタブでは MapLibre の描画（load・idle）が止まるので数えず、表に戻ってから数え直す。
+    let timeout: number | undefined;
+    const restartTimeout = () => {
+      window.clearTimeout(timeout);
+      if (!document.hidden) timeout = window.setTimeout(() => fail(new Error("timeout")), LOAD_TIMEOUT_MS);
+    };
+    const stopTimeout = () => {
+      window.clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", restartTimeout);
+    };
+    document.addEventListener("visibilitychange", restartTimeout);
+    restartTimeout();
     (async () => {
       const [maplibre, loaded] = await Promise.all([
         import("maplibre-gl"),
@@ -265,14 +283,14 @@ export function BasemapMap({ figure, fallbackClassName }: { figure: MapFigure; f
           if ((e as { originalEvent?: Event }).originalEvent) refitPendingRef.current = false;
         });
         m.once("idle", () => {
-          window.clearTimeout(timeout);
+          stopTimeout();
           if (!disposed && !failed) setPhase("ready");
         });
       });
     })().catch(fail);
     return () => {
       disposed = true;
-      window.clearTimeout(timeout);
+      stopTimeout();
       markersRef.current?.remove();
       markersRef.current = null;
       setHoverState(null);
@@ -340,8 +358,13 @@ export function BasemapMap({ figure, fallbackClassName }: { figure: MapFigure; f
   // 全画面の出入り。全画面の間はスクロールで拡大縮小できるようにする。
   React.useEffect(() => {
     setCanFullscreen(document.fullscreenEnabled === true);
+    let was = frameRef.current !== null && document.fullscreenElement === frameRef.current;
     const onChange = () => {
-      const on = document.fullscreenElement === frameRef.current;
+      // 枠がまだ無い（設定を読む間）ときは、どちらも null で一致してしまうので全画面とみなさない。
+      const on = frameRef.current !== null && document.fullscreenElement === frameRef.current;
+      // ほかの要素（別の地図など）の全画面の出入りでは、この地図の表示位置を動かさない。
+      if (!on && !was) return;
+      was = on;
       setFullscreen(on);
       hoverLockUntilRef.current = performance.now() + 800;
       setHoverState(null);
