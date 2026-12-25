@@ -380,8 +380,17 @@ fn builtins_return_the_same_values() {
             json!([]),
         ),
         ("Promise.reject(new Error('r')); return Promise.resolve(1);", json!({})),
-        // 実用の深さの再帰は通る。
-        ("function f(n) { return n === 0 ? 0 : 1 + f(n - 1); } return f(300);", json!(300)),
+        // 以前のゲストで通っていた深さの再帰（上限は順に 955・955・334 段）。
+        ("function f(n) { return n === 0 ? 0 : 1 + f(n - 1); } return f(950);", json!(950)),
+        (
+            "var o = { f: function (n, a, b, c) { var x = n, y = a; return n === 0 ? 0 : 1 + this.f(n - 1, x, y, c); } }; \
+             return o.f(950, 1, 2, 3);",
+            json!(950),
+        ),
+        (
+            "function f(n) { return n === 0 ? 0 : 1 + [n - 1].map(f)[0]; } return f(330);",
+            json!(330),
+        ),
     ]);
 }
 

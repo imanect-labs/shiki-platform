@@ -26,7 +26,8 @@ fastrand = "2.4"
 anyhow = "1"
 
 [profile.release]
-opt-level = "s"
+# 実行の費用（fuel）を下げるため、サイズより速さを優先する。3 は fuel が変わらず大きくなるだけ。
+opt-level = 2
 lto = true
 strip = true
 codegen-units = 1

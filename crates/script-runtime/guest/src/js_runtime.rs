@@ -9,16 +9,24 @@
 //! （<https://github.com/bytecodealliance/javy>・Apache-2.0 WITH LLVM-exception）の実装を移して書き換えたもの。
 //! ライセンスの本文は `../LICENSE-javy` にある。
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::mem::ManuallyDrop;
 
+use rquickjs::atom::PredefinedAtom;
 use rquickjs::context::intrinsic;
 use rquickjs::convert::Coerced;
 use rquickjs::function::{Func, MutFn, Rest};
-use rquickjs::{Context, Ctx, Error, FromJs, Function, Object, Runtime, String as JsString, Value};
+use rquickjs::object::Property;
+use rquickjs::{
+    qjs, Array, Context, Ctx, Error, FromJs, Function, Object, Runtime, String as JsString, Value,
+};
 
-/// JS のスタックの上限（バイト）。深い再帰が `RangeError` になる深さを決める。
-const MAX_STACK_BYTES: usize = 256 * 1024;
+/// JS のスタックの上限（バイト・線形メモリの側）。
+///
+/// 以前は 256KiB だったが、QuickJS 0.15 は 1 段あたりの消費が増え、以前通っていた深さの再帰がここで止まる。
+/// その分だけ広げる（wasm のスタック全体は 1MiB）。ホストの側の上限は `engine.rs` の `MAX_WASM_STACK`。
+const MAX_STACK_BYTES: usize = 384 * 1024;
 
 /// スクリプトに見せる組み込み。`WeakRef`（`FinalizationRegistry` を含む）・`Performance`・`DOMException`
 /// （`atob` / `btoa` を含む）は入れない。
@@ -39,10 +47,10 @@ type Intrinsics = (
 /// 0.15 の QuickJS は `stack` を `Error.prototype` の getter / setter で持つ。封印した例外や文字列以外の値の代入が
 /// 失敗し、`Object.getOwnPropertyNames(e)` にも出ない。QuickJS はスタックを記録するたびに（組み込みが投げる例外でも）
 /// `Error.prepareStackTrace` を呼ぶので、そこで自身のプロパティを作り、`Error.prototype` の側は消す。
-/// 文の組み立ては `quickjs.c` の `build_backtrace` と同じ形にする。スクリプトが設定した `Error.prepareStackTrace` は、
-/// 以前と同じく、読むとその値が返り、関数なら戻り値が `stack` になる。
+/// 例外のたびに通るので、既定の処理は Rust（[`record_stack`]）で行う。スクリプトが設定した
+/// `Error.prepareStackTrace` は、以前と同じく、読むとその値が返り、関数なら戻り値が `stack` になる。
 const OWN_ERROR_STACK: &str = r#"
-(function () {
+(function (recordStack) {
   var ErrorCtor = Error;
   var isError = Error.isError;
   var hasOwn = Object.hasOwn;
@@ -51,66 +59,143 @@ const OWN_ERROR_STACK: &str = r#"
   var prepare = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
   var custom;
 
-  // 例外のたびに通るので、呼び出しとオブジェクトの生成を減らしてある（スクリプトの fuel を使う）。
-  var own = { __proto__: null, value: undefined, writable: true, enumerable: false, configurable: true };
-
-  // 深さごとに、前に組み立てた 1 行。ループの中で繰り返し投げられる例外は、同じ行がほとんどになる。
-  var lines = { __proto__: null };
-
-  function format(sites) {
-    var text = '';
-    for (var i = 0; i < sites.length; i++) {
-      var site = sites[i];
-      var name = site.getFunctionName();
-      var file = site.getFileName();
-      var line = file === null ? null : site.getLineNumber();
-      var column = line === null ? null : site.getColumnNumber();
-      // 先頭だけは、構文の誤りの位置（関数の無い行）のことがある。
-      var bare = i === 0 && name === null && file !== null && site.getFunction() === null;
-      var last = lines[i];
-      if (last === undefined || last.name !== name || last.line !== line || last.column !== column
-          || last.file !== file || last.bare !== bare) {
-        var where = line === null ? file : file + ':' + line + ':' + column;
-        last = {
-          name: name, file: file, line: line, column: column, bare: bare,
-          text: bare ? '    at ' + where + '\n'
-            : '    at ' + (name === null ? '<anonymous>' : name) + ' (' + (file === null ? 'native' : where) + ')\n'
-        };
-        lines[i] = last;
-      }
-      text += last.text;
+  function recordCustomStack(error, sites) {
+    var stack;
+    try { stack = call(custom, ErrorCtor, [error, sites]); } catch (e) { stack = null; }
+    if (isError(error) && !hasOwn(error, 'stack')) {
+      define(error, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
     }
-    return text;
+    return stack;
   }
 
-  call(prepare.set, ErrorCtor, [function (error, sites) {
-    var stack;
-    if (typeof custom === 'function') {
-      try { stack = call(custom, ErrorCtor, [error, sites]); } catch (e) { stack = null; }
-    } else if (typeof error !== 'object' && typeof error !== 'function') {
-      // throw 'x' のような、stack を持てない値。
-      return '';
-    } else {
-      stack = format(sites);
-    }
-    if (isError(error) && !hasOwn(error, 'stack')) {
-      own.value = stack;
-      define(error, 'stack', own);
-      own.value = undefined;
-    }
-    // Error.captureStackTrace は戻り値を対象の stack にする。
-    return stack;
-  }]);
+  call(prepare.set, ErrorCtor, [recordStack]);
   define(ErrorCtor, 'prepareStackTrace', {
     __proto__: null,
     get: function () { return custom; },
-    set: function (value) { custom = value; },
+    set: function (value) {
+      custom = value;
+      call(prepare.set, ErrorCtor, [typeof value === 'function' ? recordCustomStack : recordStack]);
+    },
     enumerable: prepare.enumerable,
     configurable: prepare.configurable,
   });
   delete ErrorCtor.prototype.stack;
-})();
+})
 "#;
+
+fn install_own_error_stack(cx: &Ctx<'_>) -> rquickjs::Result<()> {
+    let install: Function<'_> = cx.eval(OWN_ERROR_STACK)?;
+    install.call((Function::new(cx.clone(), record_stack)?,))
+}
+
+/// `Error.prepareStackTrace` の既定の処理。`quickjs.c` の `build_backtrace` と同じ形の文を作り、例外の `stack` にする。
+///
+/// 戻り値は `Error.captureStackTrace` が対象の `stack` にする。
+fn record_stack<'js>(
+    cx: Ctx<'js>,
+    error: Value<'js>,
+    sites: Array<'js>,
+) -> rquickjs::Result<Value<'js>> {
+    // `throw 'x'` のような、stack を持てない値。
+    if !error.is_object() {
+        return JsString::from_str(cx, "").map(JsString::into_value);
+    }
+    let stack = JsString::from_str(cx.clone(), &format_stack(&sites)?)?.into_value();
+    if let Some(error) = error.as_object().filter(|_| error.is_error()) {
+        if !has_own(error, PredefinedAtom::Stack)? {
+            error.prop(
+                PredefinedAtom::Stack,
+                Property::from(stack.clone()).writable().configurable(),
+            )?;
+        }
+    }
+    Ok(stack)
+}
+
+fn format_stack(sites: &Array<'_>) -> rquickjs::Result<String> {
+    let mut text = String::with_capacity(256);
+    let Some(first) = sites.iter::<Object<'_>>().next().transpose()? else {
+        return Ok(text);
+    };
+    let function_name: Function<'_> = first.get("getFunctionName")?;
+    let file_name: Function<'_> = first.get("getFileName")?;
+    let line_number: Function<'_> = first.get("getLineNumber")?;
+    let column_number: Function<'_> = first.get("getColumnNumber")?;
+    for (i, site) in sites.iter::<Object<'_>>().enumerate() {
+        let site = site?;
+        let name = call_method(&function_name, &site)?.into_string();
+        let file = call_method(&file_name, &site)?.into_string();
+        text.push_str("    at ");
+        // 先頭だけは、構文の誤りの位置（関数の無い行）のことがある。
+        let bare = i == 0
+            && name.is_none()
+            && file.is_some()
+            && call_method(&site.get("getFunction")?, &site)?.is_null();
+        if !bare {
+            match name {
+                Some(name) => push_js_string(&mut text, name)?,
+                None => text.push_str("<anonymous>"),
+            }
+            text.push_str(" (");
+        }
+        match file {
+            Some(file) => {
+                push_js_string(&mut text, file)?;
+                if let Some(line) = call_method(&line_number, &site)?.as_int() {
+                    let column = call_method(&column_number, &site)?.as_int();
+                    // String への書き込みは失敗しない。
+                    let _ = write!(text, ":{line}:{}", column.unwrap_or_default());
+                }
+            }
+            None => text.push_str("native"),
+        }
+        text.push_str(if bare { "\n" } else { ")\n" });
+    }
+    Ok(text)
+}
+
+/// 引数なしのメソッドを呼ぶ。例外のたびに何度も通るので、引数を組み立てる `Function::call` を使わない。
+fn call_method<'js>(method: &Function<'js>, this: &Object<'js>) -> rquickjs::Result<Value<'js>> {
+    let cx = method.ctx();
+    // SAFETY: 生きているコンテキストと、その関数・オブジェクトを渡す。引数は 0 個。戻り値の所有権は Value に渡す。
+    unsafe {
+        let result = qjs::JS_Call(
+            cx.as_raw().as_ptr(),
+            method.as_raw(),
+            this.as_raw(),
+            0,
+            std::ptr::null_mut(),
+        );
+        if qjs::JS_IsException(result) {
+            return Err(Error::Exception);
+        }
+        Ok(Value::from_raw(cx.clone(), result))
+    }
+}
+
+fn push_js_string(out: &mut String, s: JsString<'_>) -> rquickjs::Result<()> {
+    out.push_str(&to_string_lossy(s)?);
+    Ok(())
+}
+
+/// 自身のプロパティがあるか（プロトタイプは見ない）。
+fn has_own<'js>(object: &Object<'js>, key: PredefinedAtom) -> rquickjs::Result<bool> {
+    let cx = object.ctx();
+    // SAFETY: 生きているコンテキストと、そのオブジェクトを渡す。atom は QuickJS が持つ定数。記述子に NULL を渡すと
+    // 有無だけを返す。
+    let found = unsafe {
+        qjs::JS_GetOwnProperty(
+            cx.as_raw().as_ptr(),
+            std::ptr::null_mut(),
+            object.as_raw(),
+            key as qjs::JSAtom,
+        )
+    };
+    if found < 0 {
+        return Err(Error::Exception);
+    }
+    Ok(found == 1)
+}
 
 /// QuickJS 0.15 で増えた組み込みのメソッドを外す（有無で分岐するスクリプトの動きを変えない）。
 const REMOVE_NEW_BUILTINS: &str = r#"
@@ -145,7 +230,7 @@ impl JsRuntime {
             std::hint::black_box(std::time::SystemTime::now());
             install_console(&cx)?;
             cx.eval::<(), _>(REMOVE_NEW_BUILTINS)?;
-            cx.eval::<(), _>(OWN_ERROR_STACK)
+            install_own_error_stack(&cx)
         })?;
         Ok(Self {
             context,
