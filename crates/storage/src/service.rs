@@ -187,6 +187,7 @@ mod finalize;
 mod folder;
 mod internal_io;
 mod labels;
+mod lock_set;
 mod move_rename;
 mod node_scan;
 mod org_snapshot;
