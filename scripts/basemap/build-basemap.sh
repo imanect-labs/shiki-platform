@@ -7,8 +7,12 @@
 #   例（東京駅のまわり。経度・緯度の 10 進度）:
 #     build-basemap.sh --pbf ~/osm/kanto-latest.osm.pbf --bounds 139.70,35.65,139.83,35.72 --out ~/map-data
 #
-#   - 地域の .osm.pbf は Geofabrik などの OSM の抽出を各自で落とす（このスクリプトは OSM 本体を落とさない）。
-#   - planetiler（https://github.com/onthegomap/planetiler）は Java 21 以上で動く。--jar を省くと
+#   例（日本全体。範囲外の空白を避けたいときの第一候補）:
+#     build-basemap.sh --pbf ~/osm/japan-latest.osm.pbf --bounds 122.0,20.0,154.5,46.0 --out ~/map-data
+#
+#   - 地域の .osm.pbf は Geofabrik や download.openstreetmap.fr などの OSM の抽出を各自で落とす
+#     （このスクリプトは OSM 本体を落とさない）。
+#   - planetiler（https://github.com/onthegomap/planetiler）の求める Java は版で違う（0.10.0 は 21、最新は 25 以上）。--jar を省くと
 #     PLANETILER_JAR、無ければ出力ディレクトリの planetiler.jar を使う。
 #   - planetiler は低ズームの海岸線・湖・国境のために Natural Earth と OSM の水域ポリゴンを落とす（--download）。
 #     エアギャップ環境では、つながる環境で作った .pmtiles を運び込む。
@@ -39,7 +43,7 @@ done
 if ! [[ "$BOUNDS" =~ ^-?[0-9.]+,-?[0-9.]+,-?[0-9.]+,-?[0-9.]+$ ]]; then
   err "--bounds は 西,南,東,北 の 10 進度で指定してください: $BOUNDS"; exit 2
 fi
-command -v java >/dev/null 2>&1 || { err "java（21 以上）が見つかりません。"; exit 2; }
+command -v java >/dev/null 2>&1 || { err "java が見つかりません（planetiler 0.10.0 は 21 以上、最新は 25 以上）。"; exit 2; }
 mkdir -p "$OUT"
 JAR=${JAR:-$OUT/planetiler.jar}
 [ -f "$JAR" ] || { err "planetiler.jar がありません: $JAR（--jar か PLANETILER_JAR で指定）"; exit 2; }

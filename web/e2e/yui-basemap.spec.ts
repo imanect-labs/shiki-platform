@@ -251,4 +251,27 @@ test.describe("背景地図（map の renderMap）", () => {
     await section.scrollIntoViewIfNeeded();
     await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
   });
+
+  for (const available of [true, false]) {
+    test(`上限を超えた地点は、表示した数と表示していない数を伝える（地図データ${available ? "あり" : "なし"}）`, async ({ page }) => {
+      await mockMapApi(page, available);
+      await page.goto("/reference/yui");
+      const over = page.getByTestId("yui-map-over-limit");
+      await over.scrollIntoViewIfNeeded();
+      const caption = over.locator("figcaption");
+      await expect(caption).toContainText("120 か所のうち 50 か所を表示しています", { timeout: 30_000 });
+      await expect(caption).toContainText("残りの 70 か所は");
+      // 座標として読めない行は、上限で落ちた地点とは分けて数える。
+      await expect(caption).toContainText("2 件の行を表示できませんでした");
+      if (available) {
+        await expect(over.getByTestId("basemap-figure")).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+        await expect(over.getByTestId("basemap-legend").getByRole("listitem")).toHaveCount(50);
+      }
+      // ちょうど上限なら注意は出ない。
+      const at = page.getByTestId("yui-map-at-limit").locator("figcaption");
+      await expect(at.getByRole("button", { name: "表で表示" })).toBeVisible();
+      await expect(at).not.toContainText("か所");
+      await expect(at).not.toContainText("表示できませんでした");
+    });
+  }
 });

@@ -92,13 +92,21 @@ fn format_table(resp: &tabular::RunnerResponse, max_preview: usize) -> String {
     if let Some(total) = resp.total_rows {
         let _ = writeln!(out, "総行数: {total}");
     }
-    for row in resp.rows.iter().take(max_preview) {
+    let shown = resp.rows.len().min(max_preview);
+    for row in resp.rows.iter().take(shown) {
         let cells: Vec<String> = row.iter().map(|c| c.clone().unwrap_or_default()).collect();
         out.push_str(&cells.join(", "));
         out.push('\n');
     }
-    if resp.rows.len() > max_preview || resp.truncated {
-        out.push_str("…（結果は一部のみ表示）\n");
+    if resp.rows.len() > shown || resp.truncated {
+        // 何行のうち何行を見せたかを書く。書かないと、モデルが見えた行を全部と思って答える。
+        let returned = resp.rows.len();
+        let or_more = if resp.truncated { "以上" } else { "" };
+        let _ = writeln!(
+            out,
+            "…（結果は一部のみ表示: {returned} 行{or_more}のうち先頭 {shown} 行。残りは見えていない。\
+             件数は count(*) で数え、見たい行は WHERE・GROUP BY で {max_preview} 行以内に絞る）"
+        );
     }
     out
 }
@@ -115,7 +123,13 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          空白（全角空白を含む）・括弧・記号を含む列名は \"発生日時　　年\" のように二重引用符で囲む。\
          列の型は値から推定される（先頭が 0 の \"000\" は文字列、\"11\" のようなコードは数値になる）。\
          合計・平均で型エラーなら CAST(\"死者数\" AS INTEGER)、LIKE・文字列比較で型エラーなら\
-         CAST(\"昼夜\" AS VARCHAR) のように変換する。";
+         CAST(\"昼夜\" AS VARCHAR) のように変換する。\
+         一度に見える行は 50 行まで（超えた分は見えない）。\
+         緯度・経度は 10 進度（例 35.681236）で使う。緯度が 9 桁・経度が 10 桁ほどの整数なら、度分秒を\
+         つなげた値（緯度 DDMMSSsss・経度 DDDMMSSsss、末尾 3 桁は秒の小数）なので、自分で計算せず SQL で直す。\
+         緯度も経度も同じ式: SELECT round(v // 10000000 + (v // 100000 % 100) / 60.0 + (v % 100000) / 3600000.0, 6) \
+         FROM (SELECT TRY_CAST(\"緯度\" AS BIGINT) AS v FROM data)。\
+         座標が空・0・範囲外の行は位置が分からない行なので WHERE で除き、除いた行の数も count(*) で数える。";
 
 /// csv.query の入力スキーマ。追加テーブルの上限・名前規則は tabular の定義を参照する（単一定義）。
 fn query_input_schema() -> serde_json::Value {
@@ -633,10 +647,15 @@ mod tests {
             out.contains("一部のみ表示"),
             "max_preview 超過で注記: {out}"
         );
+        assert!(out.contains("5 行のうち先頭 2 行"), "見せた行の数: {out}");
         assert!(!out.contains("総行数"), "total_rows None なら行数表示なし");
 
         let trunc = resp(vec![vec![Some("x".into()), Some("y".into())]], None, true);
-        assert!(format_table(&trunc, 50).contains("一部のみ表示"));
+        let out = format_table(&trunc, 50);
+        assert!(
+            out.contains("一部のみ表示") && out.contains("1 行以上のうち先頭 1 行"),
+            "打ち切りは「以上」と書く: {out}"
+        );
     }
 
     /// Excel の表の上の表題の行を飛ばしたときは、見出しにした行を添える（GAP-83）。

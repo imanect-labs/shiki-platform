@@ -346,10 +346,10 @@ mod auth;
 mod backends;
 #[cfg(test)]
 mod data_tests;
-mod map;
 #[cfg(test)]
 mod decision_tests;
 mod egress;
+mod map;
 mod miniapp;
 #[cfg(test)]
 mod prompt_cache_tests;
@@ -369,8 +369,8 @@ pub use backends::{
     UploadGcConfig, VectorConfig, VectorStoreBackend, WebSearchBackend, WebSearchConfig,
 };
 pub use egress::EgressConfig;
-pub use miniapp::MINIAPP_OAUTH_CALLBACK_PATH;
 pub use map::{MapConfig, BASEMAP_FILE};
+pub use miniapp::MINIAPP_OAUTH_CALLBACK_PATH;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {

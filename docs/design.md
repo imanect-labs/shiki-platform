@@ -1051,7 +1051,7 @@ flowchart TB
   地図データが配備されていない環境では背景なしの図にする。外部の配信元のタイルを使う設定にした場合だけ
   「外部接続必須機能」として扱う（現在はその設定を持たず、web もスタイル中の自オリジン以外のソースを読まない）。
   配信は `GET /map/config`・`/map/style.json`・`/map/basemap.pmtiles`（範囲指定）で、置き場所は `SHIKI__MAP__DATA_DIR`
-  （compose の shiki-server には未配線。使うときは地図データのディレクトリをマウントして設定する）、
+  （compose では `SHIKI_MAP_DATA_HOST_DIR` にホスト側のディレクトリを書くとマウントして有効になる。既定は無し）、
   作り方は `scripts/basemap/build-basemap.sh`。データの古さと範囲外の扱いは PIT-93。
 - ワークフロー・ミニアプリの編集面（dnd / AI 編集 / shiki script）は [miniapp-platform.md](./miniapp-platform.md) が正本。
 
