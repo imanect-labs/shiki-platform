@@ -1,0 +1,450 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+
+import { errorPositionOf, errorTypeOf, parseClientError, routeTemplate, serverErrorRecord } from "../src/lib/web-error";
+
+/// 画面で起きたエラーの記録と、日本語のエラー画面（docs/guides/tracing.md「画面で起きたエラーを調べる」）。
+///
+/// ビルド済みの web を偽の上流（shiki-server の代わり）に向けて別ポートで起動し、本物のブラウザで例外を起こして、
+/// 送信の本文と web の標準出力の記録を確かめる。製品のコードには失敗用の入口を作らず、ブラウザの標準の関数を
+/// テスト側で差し替えて、実際の画面のコードの中で例外を起こす。compose（Keycloak・shiki-server）は使わない。
+
+const WEB_DIR = path.resolve(__dirname, "..");
+const PORT_HOST = "127.0.0.1";
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const FILE = /^chunks\/.+[-.][0-9a-f]{16}\.js$/;
+/// 例外の文言・URL・クエリに入れる合成の秘密。送信の本文にも記録にも出てはいけない。
+const SECRET = "synthetic-secret";
+const TITLE = "画面を表示できませんでした";
+
+type Line = Record<string, unknown>;
+
+async function listen(server: Server): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(0, PORT_HOST, resolve));
+  return (server.address() as AddressInfo).port;
+}
+
+const ME = { id: "u-synthetic", roles: [], org: "o-synthetic", tenant_id: "t-synthetic", is_admin: false, can_view_audit: false };
+const REPORT = { id: "r1", title: "合成の報告", status: "sent" };
+const POLICY = { destination_available: true, destination_version: 1, policy: { enabled: true, allow_content_sharing: true, require_approval: false, rev: 1 } };
+
+async function startBackend(): Promise<{ port: number; server: Server }> {
+  const server = createServer((req, res) => {
+    req.resume();
+    const { pathname } = new URL(req.url ?? "/", "http://upstream");
+    let body: unknown = {};
+    if (pathname === "/me") body = ME;
+    else if (pathname === "/bug-reports") body = { items: [REPORT], next_cursor: null };
+    else if (pathname === "/bug-reports/policy") body = POLICY;
+    // 報告の詳細（`/bug-reports/{id}`）は無いことにする。
+    const status = pathname.startsWith("/bug-reports/") && pathname !== "/bug-reports/policy" ? 404 : 200;
+    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+  });
+  return { port: await listen(server), server };
+}
+
+type Web = { origin: string; proc: ChildProcess; records: () => Line[] };
+
+/// ビルド済みの web を起動する。標準出力の JSON 行のうち、エラーの記録だけを読めるようにする。
+async function startWeb(backendPort: number): Promise<Web> {
+  const probe = createServer();
+  const port = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const preload = path.join(__dirname, "fixtures/fail-server-render.cjs");
+  const proc = spawn(path.join(WEB_DIR, "node_modules/.bin/next"), ["start", "-p", String(port)], {
+    cwd: WEB_DIR,
+    env: {
+      ...process.env,
+      NODE_ENV: "production",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "",
+      BACKEND_ORIGIN: `http://${PORT_HOST}:${backendPort}`,
+      NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  let err = "";
+  proc.stdout?.on("data", (c: Buffer) => (out += c.toString()));
+  proc.stderr?.on("data", (c: Buffer) => (err += c.toString()));
+  const records = () =>
+    out
+      .split("\n")
+      .filter((l) => l.startsWith('{"ts"') && l.endsWith("}"))
+      .map((l) => JSON.parse(l) as Line)
+      .filter((l) => l.event === "web.error.raised");
+  const origin = `http://${PORT_HOST}:${port}`;
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    try {
+      await fetch(`${origin}/login`, { redirect: "manual" });
+      return { origin, proc, records };
+    } catch {
+      if (Date.now() > deadline || proc.exitCode !== null) throw new Error(`web が起動しません:\n${out}\n${err}`);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+}
+
+/// 二重に出ないことを見るため、出てくるはずの時間を待ってから数える。
+const settle = () => new Promise((r) => setTimeout(r, 700));
+
+test.describe("画面で起きたエラーの記録（合成の上流）", () => {
+  let backend: Awaited<ReturnType<typeof startBackend>>;
+  let web: Web;
+  let context: BrowserContext;
+  let page: Page;
+  let beacons: string[];
+  let statuses: number[];
+  let before: number;
+
+  const added = () => web.records().slice(before);
+
+  test.beforeAll(async () => {
+    test.setTimeout(120_000);
+    backend = await startBackend();
+    web = await startWeb(backend.port);
+  });
+
+  test.afterAll(async () => {
+    if (web?.proc.exitCode === null) web.proc.kill("SIGTERM");
+    if (backend?.server.listening) {
+      backend.server.closeAllConnections();
+      await new Promise((r) => backend.server.close(r));
+    }
+  });
+
+  test.beforeEach(async ({ browser }) => {
+    context = await browser.newContext();
+    await context.addCookies([{ name: "shiki_session", value: "synthetic", url: web.origin }]);
+    page = await context.newPage();
+    beacons = [];
+    statuses = [];
+    page.on("request", (r) => {
+      if (new URL(r.url()).pathname === "/api/client-error") beacons.push(r.postData() ?? "");
+    });
+    page.on("response", (r) => {
+      if (new URL(r.url()).pathname === "/api/client-error") statuses.push(r.status());
+    });
+    before = web.records().length;
+  });
+
+  test.afterEach(async () => {
+    await context.close();
+    // どのテストでも、秘密は送信の本文にも記録にも出ない。
+    expect(beacons.join("\n") + JSON.stringify(web.records())).not.toContain(SECRET);
+  });
+
+  const fix = () => page.evaluate(() => sessionStorage.setItem("fixed", "1"));
+
+  /// 報告の一覧の題名を読むと例外になるようにする（`fix()` の後の読み込みからは直る）。
+  async function breakReportList() {
+    await page.addInitScript((secret) => {
+      if (sessionStorage.getItem("fixed")) return;
+      const json = Response.prototype.json;
+      Response.prototype.json = async function () {
+        const body = await json.call(this);
+        for (const item of Array.isArray(body?.items) ? body.items : []) {
+          Object.defineProperty(item, "title", {
+            get() {
+              throw new TypeError(`${secret} at https://host.example/files/x?q=${secret}`);
+            },
+          });
+        }
+        return body;
+      };
+    }, SECRET);
+  }
+
+  test("描画中の例外: 日本語のエラー画面が出て記録は 1 行だけ。再試行で画面に戻り、同じエラーは送り直さない", async () => {
+    await breakReportList();
+    await page.goto(`${web.origin}/bug-reports?q=${SECRET}`);
+    const alert = page.getByRole("alert").filter({ hasText: TITLE });
+    await expect(alert).toBeVisible();
+    // 例外の文言は画面に出ない。
+    expect(await page.locator("body").innerText()).not.toContain(SECRET);
+
+    await expect.poll(() => added().length).toBe(1);
+    await settle();
+    expect(added()).toHaveLength(1);
+    const [line] = added();
+    expect(line).toMatchObject({
+      event: "web.error.raised",
+      schema_version: 1,
+      source: "render",
+      error_type: "TypeError",
+      route: "/bug-reports",
+      file: expect.stringMatching(FILE),
+      line: expect.any(Number),
+      column: expect.any(Number),
+      tab_id: expect.stringMatching(UUID_V4),
+    });
+    expect(statuses).toEqual([204]);
+
+    // 直らないうちに再試行しても、同じエラーは送り直さない。
+    for (let i = 0; i < 2; i++) {
+      const reloaded = page.waitForEvent("load");
+      await alert.getByRole("button", { name: "再試行" }).click();
+      await reloaded;
+      await expect(alert).toBeVisible();
+    }
+    await settle();
+    expect(beacons).toHaveLength(1);
+
+    // 直ってから再試行すると画面に戻る。
+    await fix();
+    await alert.getByRole("button", { name: "再試行" }).click();
+    await expect(page.getByText(REPORT.title)).toBeVisible();
+    await expect(alert).toBeHidden();
+  });
+
+  test("操作の中の例外: フォームの送信で落ちると記録は 1 行だけで、画面は残る", async () => {
+    await page.goto(`${web.origin}/bug-reports/new`);
+    await page.getByLabel("題名（必須）").fill("合成の題名");
+    await page.evaluate((secret) => {
+      const preventDefault = Event.prototype.preventDefault;
+      Event.prototype.preventDefault = function () {
+        preventDefault.call(this);
+        if (this.type === "submit") throw new RangeError(`${secret} の送信に失敗`);
+      };
+    }, SECRET);
+    await page.locator("form").evaluate((f: HTMLFormElement) => f.requestSubmit());
+    await expect.poll(() => added().length).toBe(1);
+    // 同じ操作をくり返しても増えない。
+    for (let i = 0; i < 3; i++) await page.locator("form").evaluate((f: HTMLFormElement) => f.requestSubmit());
+    await settle();
+    expect(added()).toHaveLength(1);
+    expect(added()[0]).toMatchObject({
+      source: "uncaught",
+      error_type: "RangeError",
+      route: "/bug-reports/new",
+      file: expect.stringMatching(FILE),
+    });
+    await expect(page.getByLabel("題名（必須）")).toHaveValue("合成の題名");
+  });
+
+  test("未処理の Promise の失敗: 記録は 1 行だけ。文言に入った利用者の文は出ない", async () => {
+    await page.goto(`${web.origin}/bug-reports`);
+    await expect(page.getByText(REPORT.title)).toBeVisible();
+    await page.evaluate((secret) => {
+      void Promise.resolve(secret).then((text) => JSON.parse(text));
+    }, SECRET);
+    await expect.poll(() => added().length).toBe(1);
+    await settle();
+    expect(added()).toHaveLength(1);
+    expect(added()[0]).toMatchObject({ source: "unhandled_rejection", error_type: "SyntaxError", route: "/bug-reports" });
+  });
+
+  test("サーバー描画の失敗: サーバーの記録が 1 行だけで、ブラウザからは二重に送らない", async () => {
+    await page.goto(`${web.origin}/bug-reports/ssr-boom-${SECRET}?q=${SECRET}`);
+    await expect.poll(() => added().length).toBe(1);
+    // ブラウザ側の描き直しで画面は出る。
+    await expect(page.getByRole("heading", { name: "不具合報告" })).toBeVisible();
+    await settle();
+    expect(added()).toHaveLength(1);
+    const [line] = added();
+    expect(line).toMatchObject({
+      schema_version: 1,
+      source: "server_render",
+      error_type: "RangeError",
+      route: "/bug-reports/[id]",
+      digest: expect.stringMatching(/^\d+$/),
+    });
+    expect(Object.keys(line).sort()).toEqual(
+      ["digest", "error_type", "event", "route", "schema_version", "source", "ts", ...("release" in line ? ["release"] : [])].sort(),
+    );
+    expect(beacons).toHaveLength(0);
+  });
+
+  test("レイアウトごと落ちたとき: 最後のエラー画面が日本語で出て、記録は 1 行だけ。再試行で戻る", async () => {
+    await page.addInitScript((secret) => {
+      if (sessionStorage.getItem("fixed")) return;
+      window.matchMedia = () => {
+        throw new TypeError(secret);
+      };
+    }, SECRET);
+    await page.goto(`${web.origin}/bug-reports`);
+    await expect(page.getByRole("heading", { name: TITLE })).toBeVisible();
+    expect(await page.locator("body").innerText()).not.toContain(SECRET);
+    await settle();
+    expect(added()).toHaveLength(1);
+    expect(added()[0]).toMatchObject({ source: "render", error_type: "TypeError" });
+
+    await fix();
+    await page.getByRole("button", { name: "再試行" }).click();
+    await expect(page.getByText(REPORT.title)).toBeVisible();
+  });
+
+  for (const [name, setup] of [
+    ["sendBeacon が無い", () => Object.defineProperty(Navigator.prototype, "sendBeacon", { value: undefined })],
+    [
+      "sendBeacon が例外を投げる",
+      () => {
+        Navigator.prototype.sendBeacon = () => {
+          throw new TypeError("beacon");
+        };
+      },
+    ],
+    ["sendBeacon が送れない（false）", () => (Navigator.prototype.sendBeacon = () => false)],
+  ] as [string, () => void][]) {
+    test(`${name}: エラー画面と再試行はそのまま動く`, async () => {
+      await page.addInitScript(setup);
+      await breakReportList();
+      await page.goto(`${web.origin}/bug-reports`);
+      const alert = page.getByRole("alert").filter({ hasText: TITLE });
+      await expect(alert).toBeVisible();
+      await fix();
+      await alert.getByRole("button", { name: "再試行" }).click();
+      await expect(page.getByText(REPORT.title)).toBeVisible();
+      expect(beacons).toHaveLength(0);
+      expect(added()).toHaveLength(0);
+    });
+  }
+
+  test("違うエラーが続いてもタブごとの上限で止まり、番号は同じ。値の無い error と実在しない画面の名前は載せない", async () => {
+    await page.goto(`${web.origin}/bug-reports`);
+    await expect(page.getByText(REPORT.title)).toBeVisible();
+    await page.evaluate(() => {
+      window.dispatchEvent(new ErrorEvent("error", { message: "ResizeObserver loop completed" }));
+      for (let i = 1; i <= 40; i++) {
+        const e = new Error("x");
+        e.stack = `Error: x\n    at f (${location.origin}/_next/static/chunks/1-0123456789abcdef.js:1:${i})`;
+        window.dispatchEvent(new ErrorEvent("error", { error: e }));
+      }
+    });
+    await expect.poll(() => added().length).toBe(20);
+    await settle();
+    expect(added()).toHaveLength(20);
+    expect(new Set(added().map((l) => l.tab_id)).size).toBe(1);
+
+    // 実在しない画面では、URL の文字をひな形として送らない。
+    const other = await context.newPage();
+    await other.goto(`${web.origin}/${SECRET}/name`);
+    // 画面が動き出す（受け手が付く）まで起こし直す。同じエラーなので、記録は 1 行で止まる。
+    await expect
+      .poll(async () => {
+        await other.evaluate(() => void Promise.reject(new Error("x")));
+        return added().length;
+      })
+      .toBe(21);
+    expect(added()[20]).not.toHaveProperty("route");
+  });
+
+  test("普通に使っている間は何も送らない（ログイン前の画面の例外も送らない）", async () => {
+    for (const p of ["/", "/drive", "/bug-reports", "/settings/appearance"]) await page.goto(web.origin + p);
+    await page.goto(`${web.origin}/login`);
+    await page.waitForLoadState("networkidle");
+    await page.evaluate(() => void Promise.reject(new Error("x")));
+    await settle();
+    expect(beacons).toHaveLength(0);
+  });
+
+  test("受け口: 決まったキー・語彙・形だけを受け、それ以外は 400 で記録しない", async () => {
+    const ok = {
+      schema_version: 1,
+      source: "render",
+      error_type: "TypeError",
+      tab_id: "22222222-2222-4222-9222-222222222222",
+      route: "/drive",
+      file: "chunks/app/(auth)/drive/page-0123456789abcdef.js",
+      line: 1,
+      column: 234,
+    };
+    const post = (body: unknown, headers: Record<string, string> = {}) =>
+      fetch(`${web.origin}/api/client-error`, {
+        method: "POST",
+        headers: { cookie: "shiki_session=synthetic", "sec-fetch-site": "same-origin", ...headers },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      }).then((r) => r.status);
+    expect(await post(ok)).toBe(204);
+    await expect.poll(() => added().length).toBe(1);
+    expect(added()[0]).toMatchObject(ok);
+
+    expect(await post(ok, { cookie: "" })).toBe(400);
+    expect(await post(ok, { origin: "https://evil.example" })).toBe(400);
+    expect(await post(ok, { "sec-fetch-site": "cross-site" })).toBe(400);
+    for (const bad of [
+      { ...ok, message: SECRET },
+      { ...ok, error_type: SECRET },
+      { ...ok, source: "server_render" },
+      { ...ok, route: `/${SECRET}` },
+      { ...ok, route: `/drive?q=${SECRET}` },
+      { ...ok, file: `chunks/${SECRET}.js` },
+      { ...ok, line: -1 },
+      { ...ok, tab_id: SECRET },
+      { ...ok, release: SECRET },
+      { ...ok, schema_version: 2 },
+      { ...ok, pad: "a".repeat(3000) },
+      [ok],
+      "null",
+      "not json",
+    ]) {
+      expect(await post(bad), JSON.stringify(bad).slice(0, 80)).toBe(400);
+    }
+    await settle();
+    expect(added()).toHaveLength(1);
+  });
+});
+
+test.describe("記録の値の作り方", () => {
+  const routes = new Set(["/", "/c/[id]"]);
+
+  test("種類は語彙だけ: 書き換えた name・Error 以外の値は置き換える", () => {
+    expect(errorTypeOf(new TypeError("x"))).toBe("TypeError");
+    expect(errorTypeOf(Object.assign(new Error("x"), { name: SECRET }))).toBe("Other");
+    expect(errorTypeOf(new DOMException("x", "AbortError"))).toBe("AbortError");
+    for (const v of [SECRET, null, undefined, 1, {}]) expect(errorTypeOf(v)).toBe("NonError");
+    const hostile = Object.defineProperty(new Error("x"), "name", {
+      get() {
+        throw new Error("x");
+      },
+    });
+    expect(errorTypeOf(hostile)).toBe("Other");
+  });
+
+  test("位置はスタックの行から取り、文言に書かれた位置らしい文字は拾わない", () => {
+    const at = (stack: string, message = "m") => errorPositionOf(Object.assign(new Error(message), { stack }));
+    const file = "chunks/app/(auth)/c/%5Bid%5D/page-0123456789abcdef.js";
+    const position = { file, line: 1, column: 23 };
+    expect(at(`Error: m\n    at a (https://h/x.js:1:1)\n    at b (https://h/_next/static/${file}:1:23)`)).toEqual(position);
+    expect(at(`b@https://h/_next/static/${file}:1:23\n`)).toEqual(position);
+    const fake = "boom\n    at x (https://h/_next/static/chunks/fake-ffffffffffffffff.js:9:9)";
+    expect(at(`Error: ${fake}\n    at b (https://h/_next/static/${file}:1:23)`, fake)).toEqual(position);
+    expect(at(`Error: m\n    at b (https://h/_next/static/chunks/${SECRET}.js:1:23)`)).toBeUndefined();
+    expect(errorPositionOf(SECRET)).toBeUndefined();
+  });
+
+  test("画面のひな形: 可変部分は名前に置き換え、決まった形でない区切りがあれば出さない", () => {
+    expect(routeTemplate([], {})).toBe("/");
+    expect(routeTemplate(["(auth)", "file", "RAWID", "chunks"], { id: "RAWID" })).toBe("/file/[id]/chunks");
+    expect(routeTemplate(["x", "a/b"], { path: ["a", "b"] })).toBe("/x/[...path]");
+    expect(routeTemplate(["/_not-found"], {})).toBeUndefined();
+    expect(routeTemplate(["(auth)", "file", "山田"], {})).toBeUndefined();
+  });
+
+  test("サーバー描画の記録: 文言を載せず、数字でない digest と実在しないひな形は落とす", () => {
+    const e = Object.assign(new TypeError(SECRET), { digest: "123" });
+    expect(serverErrorRecord(e, "/(auth)/c/[id]/page", routes)).toEqual({
+      schema_version: 1,
+      source: "server_render",
+      error_type: "TypeError",
+      route: "/c/[id]",
+      digest: "123",
+    });
+    expect(serverErrorRecord(Object.assign(new Error(SECRET), { digest: SECRET }), "/nope/page", routes)).toEqual({
+      schema_version: 1,
+      source: "server_render",
+      error_type: "Error",
+    });
+  });
+
+  test("位置は 3 つ揃ったときだけ受ける", () => {
+    const base = { schema_version: 1, source: "render", error_type: "Error", tab_id: "22222222-2222-4222-9222-222222222222" };
+    expect(parseClientError(base, routes)).toEqual(base);
+    expect(parseClientError({ ...base, line: 1 }, routes)).toBeNull();
+    expect(parseClientError({ ...base, release: "a".repeat(40) }, routes)).toEqual({ ...base, release: "a".repeat(40) });
+  });
+});

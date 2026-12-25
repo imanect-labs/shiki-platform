@@ -479,8 +479,15 @@ paths = [
     "web/src/lib/inquiry.ts",
     "web/src/lib/client-timing.ts",
     "web/src/app/api/[...path]/route.ts",
+    "web/src/lib/beacon-receiver.ts",
     "web/src/app/api/client-timing/route.ts",
+    "web/src/lib/web-error.ts",
+    "web/src/lib/client-error.ts",
+    "web/src/components/errors/error-reporter.tsx",
+    "web/src/app/api/client-error/route.ts",
+    "web/e2e/fixtures/fail-server-render.cjs",
 ]
 crates = []
 # inquiry-id: 問い合わせ番号（合成の上流）とドライブ検索のブラウザ計測。
-e2e = ["otel-export.spec.ts", "inquiry-id.spec.ts"]
+# client-error: 画面で起きたエラーの記録と、日本語のエラー画面（合成の上流）。
+e2e = ["otel-export.spec.ts", "inquiry-id.spec.ts", "client-error.spec.ts"]
