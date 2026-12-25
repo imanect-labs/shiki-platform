@@ -792,7 +792,8 @@ async fn worker_backfills_legacy_versions_without_new_writes() {
         .unwrap();
     assert_eq!(download(&url.url).await, versions[0]);
     env.pool.close().await;
-    sqlx::query(&format!("DROP DATABASE {database}"))
+    // close() は返却の途中の接続を閉じ残すことがあるので、FORCE で切ってから消す（#1448）。
+    sqlx::query(&format!("DROP DATABASE {database} WITH (FORCE)"))
         .execute(&mut admin)
         .await
         .unwrap();
