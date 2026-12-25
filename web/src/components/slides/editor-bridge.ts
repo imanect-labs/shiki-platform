@@ -10,6 +10,7 @@ import { b1Origin } from "@/lib/miniapp-b1-api";
 import { type ChartData, type ChartRow, parseChartData } from "@/lib/slides/chart-data";
 import { isDriveImageId } from "@/lib/slides/drive-images";
 import type { SlideData } from "@/lib/slides-api";
+import { MAX_SLIDE_HTML_CHARS } from "@/lib/slides/limits";
 
 /// pptx 変換レポート（砂箱の export.ts と対・PIT-42 の可視化）。
 export interface ExportReport {
@@ -87,6 +88,10 @@ export interface EditorState {
   canRedo: boolean;
   /// 元に戻すの履歴の位置（`epoch` は履歴を空にするたびに増え、`pointer` はその中の位置）。
   history: { epoch: number; pointer: number };
+  /// 一覧で選んだレイアウト。`layout` は取り消し履歴のいまの位置で効いている選択（無い・編集で形が変わったら
+  /// null で、親は HTML から推定する）。`req` は処理を終えた最後の `relayout` の番号、`slide` は対象のスライド。
+  /// 通知しない版の砂箱（親と別に配るので、版がずれることがある）では無い。
+  relayout?: { slide: string | null; layout: string | null; req: number };
   editable: boolean;
   /// 表示中のスライドの中身が 1280×720 の外へはみ出しているか（はみ出した分は切れて見えない）。
   overflow: boolean;
@@ -108,7 +113,9 @@ export type TextKind = "h1" | "h2" | "h3" | "p";
 
 /// 親 → 砂箱。
 export type HostMessage =
-  | { type: "slide:load"; id: string; html: string; editable: boolean; bg: string | null }
+  /// `seen` は、この本文を読んだ時点で受け取り終えていた slide:changed の番号（砂箱が、行き違いになった
+  /// 自分の保存より古い本文かを見分ける）。
+  | { type: "slide:load"; seen: number; id: string; html: string; editable: boolean; bg: string | null }
   | { type: "slide:bg"; id: string; bg: string | null }
   | { type: "deck:theme"; themeId: string }
   | { type: "deck:chrome"; page: number; footer: string | null; pageNumbers: boolean }
@@ -129,7 +136,8 @@ export type HostMessage =
   /// 読み込み中・読めない画像は代わりの印）。キャンバスに見せるだけで、保存する HTML には入れない。
   | { type: "images"; images: Record<string, string> }
   /// 表示中のスライドを、中身を保ったまま別のレイアウトに組み直す。
-  | { type: "relayout"; layout: string }
+  /// `req` は選ぶたびに増やす番号（state の `relayout.req` で返る）。
+  | { type: "relayout"; layout: string; req: number }
   | { type: "format"; name: FormatName }
   | { type: "style"; prop: "font-size" | "color" | "text-align" | "background-color"; value: string | null }
   | { type: "text-kind"; tag: TextKind }
@@ -160,7 +168,8 @@ export type HostMessage =
 /// 砂箱 → 親（検証済み）。
 export type SandboxMessage =
   | { type: "ready" }
-  | { type: "slide:changed"; id: string; html: string }
+  /// `seq` は砂箱が送るたびに増やす番号（番号を付けない版の砂箱では 0）。
+  | { type: "slide:changed"; id: string; html: string; seq: number }
   | { type: "flushed" }
   | { type: "selection"; id: string; html: string }
   | { type: "selection:clear" }
@@ -256,6 +265,15 @@ function parseImage(value: unknown): { alt: string; node: string } | null {
   return { alt: alt.slice(0, IMAGE_ALT_MAX), node: node.toLowerCase() };
 }
 
+/// 選んだレイアウトの通知（形が違えば無いものとして扱い、親は HTML から推定する）。
+function parseRelayout(value: unknown): EditorState["relayout"] {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { slide, layout, req } = value as Record<string, unknown>;
+  const text = (v: unknown, max: number): v is string | null => v === null || (typeof v === "string" && v.length <= max);
+  if (!text(slide, 128) || !text(layout, 64) || !Number.isSafeInteger(req)) return undefined;
+  return { slide, layout, req: req as number };
+}
+
 /// 履歴の位置。壊れていれば「履歴を作り直したばかり」として扱う（エディタの操作を先に戻す側に倒れる）。
 function parseHistory(value: unknown): { epoch: number; pointer: number } {
   const v = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
@@ -307,11 +325,10 @@ function parseState(value: unknown): EditorState | null {
   // はみ出しは警告の表示だけに使う。値が無い・壊れていれば「はみ出していない」として扱う。
   const overflow = v.overflow === true;
   const history = parseHistory(v.history);
-  return { canUndo: v.canUndo, canRedo: v.canRedo, history, editable: v.editable, overflow, selection };
+  const relayout = parseRelayout(v.relayout);
+  return { canUndo: v.canUndo, canRedo: v.canRedo, history, relayout, editable: v.editable, overflow, selection };
 }
 
-/// HTML ペイロードの上限（暴走・メモリ圧迫の遮断。1 スライドとして十分大きい）。
-const MAX_HTML_BYTES = 1_000_000;
 /// pptx バイナリの上限（100MB・暴走遮断）。
 const MAX_PPTX_BYTES = 100_000_000;
 
@@ -356,9 +373,10 @@ export function parseSandboxMessage(data: unknown): SandboxMessage | null {
         id.length > 0 &&
         id.length <= 128 &&
         typeof html === "string" &&
-        html.length <= MAX_HTML_BYTES
+        html.length <= MAX_SLIDE_HTML_CHARS
       ) {
-        return { type: "slide:changed", id, html };
+        const seq = Number.isSafeInteger(record.seq) ? (record.seq as number) : 0;
+        return { type: "slide:changed", id, html, seq };
       }
       return null;
     }
