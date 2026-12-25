@@ -370,6 +370,7 @@ fn config_with(idp_base: &str, cors: Vec<String>) -> AppConfig {
             max_connections: 1,
         },
         auth: AuthConfig {
+            directory_ldap_allowed_hosts: vec![],
             // ブラウザ向け authorize/end-session は公開 issuer 由来。
             issuer: ISSUER.into(),
             // token 交換・JWKS はモック IdP（内部 base）へ向ける。

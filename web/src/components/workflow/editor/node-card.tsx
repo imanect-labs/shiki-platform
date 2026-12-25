@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import type { Node as IrNode, ValidationError } from "@/generated/workflow-ir";
 import { NODE_CATALOG } from "@/generated/workflow-catalog";
 import { AddNodeMenu } from "./add-node-menu";
+import { useCanvasReadOnly } from "./read-only";
 import { nodeIcon } from "./icons";
 import { continuationPort, drawnPorts, exitsPending, isStructuralPort, type DrawnPort } from "./ports";
 import { categoryVar } from "../category-accent";
@@ -190,6 +191,7 @@ export function NodeHeading({
 
 export function NodeCard({ id, data, selected }: NodeProps & { data: NodeCardData }) {
   const { irNode, errors, onAddFrom } = data;
+  const readOnly = useCanvasReadOnly();
   const warnings = data.warnings ?? [];
   const entry = NODE_CATALOG.find((c) => c.type === irNode.type);
   const ports = React.useMemo(
@@ -279,39 +281,41 @@ export function NodeCard({ id, data, selected }: NodeProps & { data: NodeCardDat
       ) : null}
 
       {/* 尻尾のプラスボタン（主導線・ノードの右側に生える）。 */}
-      <Popover open={menuOpen} onOpenChange={setMenuOpen}>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            aria-label="次のブロックを追加"
-            className={cn(
-              "nodrag absolute -right-9 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center pointer-coarse:-right-11 pointer-coarse:size-8",
-              "rounded-full border bg-background text-muted-foreground shadow-sm",
-              // マウスでは常時うっすら表示し（発見性）、ホバー/フォーカスで全表示＋プライマリ強調。
-              // タッチ端末には hover が無いので最初から全表示にする。
-              "transition-all duration-fast pointer-fine:opacity-60 pointer-fine:group-hover/node:opacity-100 focus-visible:opacity-100",
-              "hover:border-primary hover:bg-primary hover:text-primary-foreground hover:scale-110",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              menuOpen && "opacity-100 border-primary bg-primary text-primary-foreground",
-              tailBelow &&
-                "right-3 top-auto -bottom-3 translate-y-0 pointer-coarse:right-3 pointer-coarse:-bottom-4",
-            )}
-            data-tail={tailBelow ? "below" : "side"}
-          >
-            <Plus className="size-4" aria-hidden />
-          </button>
-        </PopoverTrigger>
-        <PopoverContent side="right" align="start" className="w-auto p-3">
-          <AddNodeMenu
-            contextLabel={`「${irNode.label || entry?.label_ja || irNode.id}」の後ろに追加`}
-            refused={data.refusedTypes}
-            onPick={(nodeType) => {
-              setMenuOpen(false);
-              onAddFrom(irNode.id, tailPort, nodeType);
-            }}
-          />
-        </PopoverContent>
-      </Popover>
+      {readOnly ? null : (
+        <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="次のブロックを追加"
+              className={cn(
+                "nodrag absolute -right-9 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center pointer-coarse:-right-11 pointer-coarse:size-8",
+                "rounded-full border bg-background text-muted-foreground shadow-sm",
+                // マウスでは常時うっすら表示し（発見性）、ホバー/フォーカスで全表示＋プライマリ強調。
+                // タッチ端末には hover が無いので最初から全表示にする。
+                "transition-all duration-fast pointer-fine:opacity-60 pointer-fine:group-hover/node:opacity-100 focus-visible:opacity-100",
+                "hover:border-primary hover:bg-primary hover:text-primary-foreground hover:scale-110",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                menuOpen && "opacity-100 border-primary bg-primary text-primary-foreground",
+                tailBelow &&
+                  "right-3 top-auto -bottom-3 translate-y-0 pointer-coarse:right-3 pointer-coarse:-bottom-4",
+              )}
+              data-tail={tailBelow ? "below" : "side"}
+            >
+              <Plus className="size-4" aria-hidden />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent side="right" align="start" className="w-auto p-3">
+            <AddNodeMenu
+              contextLabel={`「${irNode.label || entry?.label_ja || irNode.id}」の後ろに追加`}
+              refused={data.refusedTypes}
+              onPick={(nodeType) => {
+                setMenuOpen(false);
+                onAddFrom(irNode.id, tailPort, nodeType);
+              }}
+            />
+          </PopoverContent>
+        </Popover>
+      )}
     </div>
   );
 }

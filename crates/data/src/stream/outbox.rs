@@ -40,7 +40,7 @@ pub(crate) enum ChangeKind {
     Delete,
     /// 派生値（ルックアップ・ロールアップ・数式・材料化）だけが変わった（`rev` は進まない）。
     Derived,
-    /// スキーマの改訂（`record_id` はテーブル id・購読者は `schema.changed` を受けて取り直す）。
+    /// スキーマの改訂（`record_id` はテーブル id・購読者は `schema.changed` を受け、手元より新しい版なら取り直す・data-platform §9.3）。
     Schema,
     /// テーブル全体の取り直し（派生値の影響が大きすぎて行ごとに配れない・`record_id` はテーブル id）。
     Refresh,
@@ -220,7 +220,8 @@ pub(crate) async fn emit_record_changes_as(
         .map_err(|e| DataError::Internal(format!("outbox: {e}")))
 }
 
-/// スキーマの改訂を発行する（購読者は `schema.changed` を受けて取り直す・ストリームを閉じる）。
+/// スキーマの改訂を発行する（購読者は `schema.changed` を受け、手元より新しい版なら取り直す・ストリームを閉じる・
+/// data-platform §9.3）。
 pub(crate) async fn emit_schema_changed(
     conn: &mut PgConnection,
     ctx: &AuthContext,

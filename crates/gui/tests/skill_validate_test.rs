@@ -294,3 +294,30 @@ fn stored_body_with_removed_emit_ui_still_loads() {
     let body = validate_skill_body(&raw).expect("撤去したツール名を含む旧 body も読める");
     assert_eq!(body.allowed_tools.map(|t| t.len()), Some(2));
 }
+
+#[test]
+fn opening_is_optional_bounded_and_not_blank() {
+    // 無ければ持たない（書き出しにも出さない＝既存のスキルの本文を変えない）。
+    let body = validate_skill_body(&minimal()).unwrap();
+    assert_eq!(body.opening, None);
+    assert!(serde_json::to_value(&body)
+        .unwrap()
+        .get("opening")
+        .is_none());
+
+    let mut with = minimal();
+    with["opening"] = json!("何を作りますか。\n- 目的\n- 使う人");
+    let body = validate_skill_body(&with).unwrap();
+    assert_eq!(
+        body.opening.as_deref(),
+        Some("何を作りますか。\n- 目的\n- 使う人")
+    );
+
+    let mut blank = minimal();
+    blank["opening"] = json!("  \n ");
+    assert_rejected_with(blank, "skill.empty_opening");
+
+    let mut long = minimal();
+    long["opening"] = json!("あ".repeat(gui::skill::skill_limits::MAX_OPENING_CHARS + 1));
+    assert_rejected_with(long, "skill.too_long");
+}

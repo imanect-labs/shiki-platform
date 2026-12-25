@@ -1,5 +1,7 @@
 import { test, expect } from "@playwright/test";
 
+import { revealInScrollContainer } from "../src/lib/reveal-in-scroll-container";
+
 import { loginViaKeycloak, uniqueName } from "./helpers";
 
 /// コンポーザのスラッシュコマンド（issue #387）の E2E。
@@ -64,6 +66,20 @@ test("スラッシュコマンドの補完と確定", async ({ page }) => {
   await expect(page.getByTestId("slash-command-option")).toHaveCount(2);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/slash-command-menu.png` });
 
+  // マウスを押しただけでは確定しない。候補の外側に移動して離すと取り消せる。
+  const firstOption = page.getByTestId("slash-command-option").first();
+  const firstBox = await firstOption.boundingBox();
+  const inputBox = await input.boundingBox();
+  if (!firstBox || !inputBox) throw new Error("補完候補または入力欄の位置が取得できません");
+  await page.mouse.move(firstBox.x + firstBox.width / 2, firstBox.y + firstBox.height / 2);
+  await page.mouse.down();
+  await expect(page.getByTestId("slash-command-pill")).toHaveCount(0);
+  await page.mouse.move(inputBox.x + inputBox.width / 2, inputBox.y + inputBox.height / 2);
+  await page.mouse.up();
+  await expect(page.getByTestId("slash-command-pill")).toHaveCount(0);
+  await expect(menu).toBeVisible();
+  await expect(input).toBeFocused();
+
   // Enter で確定するとピルになる。
   await input.press("Enter");
   const pill = page.getByTestId("slash-command-pill");
@@ -75,6 +91,13 @@ test("スラッシュコマンドの補完と確定", async ({ page }) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/slash-command-pill.png` });
 
   // キャレット先頭の Backspace で外れる。
+  await input.press("Backspace");
+  await expect(pill).toHaveCount(0);
+
+  // 同じ候補の上で押して離す通常クリックは確定する。
+  await input.fill(`/${cmd}`);
+  await firstOption.click();
+  await expect(pill).toBeVisible();
   await input.press("Backspace");
   await expect(pill).toHaveCount(0);
 
@@ -196,4 +219,44 @@ test("コマンド宣言の無い自作スキルも / と「スキルを検索�
   };
   expect(body.skills?.[0]?.artifact_id).toBe(skillId);
   expect(body.text).toBe("今週分をまとめて");
+});
+
+
+test("候補の表示位置を合わせても一覧の祖先はスクロールしない", async ({ page }) => {
+  await page.setContent(`
+    <div id="outer" style="height:100px;overflow:auto">
+      <div style="height:75px"></div>
+      <div id="list" style="height:80px;overflow:auto;border:2px solid">
+        <div style="height:90px"></div>
+        <div id="option" style="height:20px;scroll-margin-top:12px">候補</div>
+        <div style="height:90px"></div>
+      </div>
+    </div>
+  `);
+  const geometry = () => page.evaluate(() => ({
+    outer: document.querySelector("#outer")!.scrollTop,
+    list: document.querySelector("#list")!.scrollTop,
+    page: window.scrollY,
+  }));
+  // 負の対照: 以前の scrollIntoView は、同じ座標条件で一覧の外側まで動かす。
+  await page.evaluate(() => document.querySelector("#option")!.scrollIntoView({ block: "nearest" }));
+  expect((await geometry()).outer).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    document.querySelector("#outer")!.scrollTop = 0;
+    document.querySelector("#list")!.scrollTop = 0;
+  });
+
+  await page.evaluate((source) => {
+    const reveal = (0, eval)(`(${source})`) as typeof revealInScrollContainer;
+    reveal(document.querySelector<HTMLElement>("#list")!, document.querySelector<HTMLElement>("#option")!);
+  }, revealInScrollContainer.toString());
+  expect(await geometry()).toEqual({ outer: 0, list: 30, page: 0 });
+
+  await page.evaluate((source) => {
+    const list = document.querySelector<HTMLElement>("#list")!;
+    list.scrollTop = 120;
+    const reveal = (0, eval)(`(${source})`) as typeof revealInScrollContainer;
+    reveal(list, document.querySelector<HTMLElement>("#option")!);
+  }, revealInScrollContainer.toString());
+  expect(await geometry()).toEqual({ outer: 0, list: 78, page: 0 });
 });
