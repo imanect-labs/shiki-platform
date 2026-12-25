@@ -383,9 +383,10 @@ jobs:
       # 1 つが落ちても残りの結果も出す。設定は作業の場所（リポジトリの根）の deny.toml（cargo-deny ジョブと同じ理由）。
       - name: cargo deny check advisories (ワークスペースの Cargo.lock)
         run: cargo deny --all-features check advisories
+      # ゲストだけは専用の設定（wasm の中で動くことを前提にした除外を、ほかの lock に効かせない）。deps-advisories.yml と揃える。
       - name: cargo deny check advisories (script-runtime guest の Cargo.lock)
         if: ${{ !cancelled() }}
-        run: cargo deny --manifest-path crates/script-runtime/guest/Cargo.toml --all-features check advisories
+        run: cargo deny --manifest-path crates/script-runtime/guest/Cargo.toml --config crates/script-runtime/guest/deny-advisories.toml --all-features check advisories
       - name: cargo deny check advisories (tabular runner の Cargo.lock)
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path crates/tabular/runner/Cargo.toml --all-features check advisories

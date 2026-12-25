@@ -50,6 +50,8 @@ QuickJS の版が上がって変わり、戻していない差: スタックの�
 （wasmtime = Apache-2.0 WITH LLVM-exception 等）は通常の依存グラフとして `cargo deny` が検査する。
 ゲストはワークスペースの外で自分の `Cargo.lock` を持つので、CI の cargo-deny のジョブが
 `--manifest-path crates/script-runtime/guest/Cargo.toml` でルートの `deny.toml` を使って別に検査する（GAP-85）。
+advisories（脆弱性・yanked）だけは `crates/script-runtime/guest/deny-advisories.toml` を使う。wasm の中で動くことを
+前提にした除外を、ワークスペースや tabular runner の検査に効かせないため。
 
 ## ABI 契約（ホスト ⇄ ゲスト）
 

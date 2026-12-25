@@ -5,10 +5,13 @@
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -426,6 +429,7 @@ class DepsTest(unittest.TestCase):
 
     def test_dependency_definitions_turn_on_advisories(self):
         for f in ["Cargo.lock", "Cargo.toml", "deny.toml", "crates/data/Cargo.toml",
+                  "crates/script-runtime/guest/deny-advisories.toml",
                   "crates/tabular/runner/Cargo.lock", "crates/script-runtime/guest/Cargo.lock",
                   "vendor/secure-exec/Cargo.toml", ".cargo/config.toml", ".cargo/config"]:
             with self.subTest(f=f):
@@ -436,7 +440,7 @@ class DepsTest(unittest.TestCase):
         # deps になる変更は必ず rust も立てる（依存を変えない PR では結果が変わらないので回らなくてよい）。
         members = ci.workspace_packages(REPO)
         for f in ["Cargo.toml", "deny.toml", "crates/data/Cargo.toml", "crates/script-runtime/guest/Cargo.lock",
-                  "crates/tabular/runner/Cargo.lock", "vendor/secure-exec/Cargo.toml", ".cargo/config.toml"]:
+                  "crates/script-runtime/guest/deny-advisories.toml", "crates/tabular/runner/Cargo.lock", "vendor/secure-exec/Cargo.toml", ".cargo/config.toml"]:
             with self.subTest(f=f):
                 self.assertTrue(ci.deps_changed([f]))
                 self.assertTrue(ci.select(members, [f])["rust"])
@@ -454,10 +458,13 @@ class DepsTest(unittest.TestCase):
         self.assertIn("deps: ${{ steps.select.outputs.deps }}", jobs["changes"])
         advisories = jobs["cargo-deny-advisories"]
         self.assertIn("if: needs.changes.outputs.deps == 'true'", advisories)
-        for manifest in ["", "--manifest-path crates/script-runtime/guest/Cargo.toml ",
+        for manifest in ["", "--manifest-path crates/script-runtime/guest/Cargo.toml "
+                         "--config crates/script-runtime/guest/deny-advisories.toml ",
                          "--manifest-path crates/tabular/runner/Cargo.toml "]:
             with self.subTest(manifest=manifest):
                 self.assertIn(f"cargo deny {manifest}--all-features check advisories", advisories)
+        # ゲスト専用の設定は、ゲストの検査だけに渡す（ほかの lock はルートの deny.toml）。
+        self.assertEqual(advisories.count("--config "), 1)
         for job in ["cargo-deny", "tabular-runner"]:
             with self.subTest(job=job):
                 checks = re.findall(r"run: (cargo deny [^\n]*)", jobs[job])
@@ -469,6 +476,49 @@ class DepsTest(unittest.TestCase):
         ci_ok_needs = re.search(r"needs: \[([^\]]*)\]", jobs["ci-ok"]).group(1)
         self.assertIn("cargo-deny-advisories", ci_ok_needs)
         self.assertIn("cargo-deny-advisories", ci.JOB_FLAGS)
+
+    def test_scheduled_run_passes_guest_config_only_to_guest(self):
+        # 定期実行の検査の段を、引数を記録するだけの偽の cargo で実際に走らせ、マニフェストごとに渡る設定を確かめる
+        # （文字列の照合だと、変数への代入だけ残って --config が外れても気づけない）。
+        text = (REPO / ".github/workflows/deps-advisories.yml").read_text(encoding="utf-8")
+        steps = re.findall(r"(?ms)^      - name: cargo deny check advisories\n.*?^        run: \|\n((?:^ {10}[^\n]*\n|^\n)+)", text)
+        self.assertEqual(len(steps), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").symlink_to(REPO / "scripts")
+            fake = root / "bin" / "cargo"
+            fake.parent.mkdir()
+            # 1 回の呼び出しを JSON の配列 1 行で残す（空白でつなぐと、引用符の誤りで引数の区切りが変わっても気づけない）。
+            fake.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                            "with open(os.environ['CARGO_ARGS_LOG'], 'a') as f:\n"
+                            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+            fake.chmod(0o755)
+            log = root / "args.log"
+            env = {**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}", "CARGO_ARGS_LOG": str(log)}
+            done = subprocess.run(["bash", "-e", "-c", textwrap.dedent(steps[0])], cwd=root, env=env,
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+        expected = [
+            ("Cargo.toml", "deny.toml"),
+            ("crates/script-runtime/guest/Cargo.toml", ci.GUEST_ADVISORIES_CONFIG),
+            ("crates/tabular/runner/Cargo.toml", "deny.toml"),
+        ]
+        self.assertEqual(calls, [
+            ["deny", "--manifest-path", manifest, "--config", config,
+             "--format", "json", "--all-features", "check", "advisories"]
+            for manifest, config in expected
+        ])
+
+    def test_guest_only_ignores_are_not_in_root_config(self):
+        # ルートの ignore は全部の Cargo.lock に効く。wasm の中で動くことを前提にした除外がルートに入ったら落とす。
+        def ignored(path: str) -> set[str]:
+            entries = tomllib.loads((REPO / path).read_text(encoding="utf-8"))["advisories"]["ignore"]
+            return {e if isinstance(e, str) else e.get("id", "") for e in entries}
+
+        guest_only = ignored(ci.GUEST_ADVISORIES_CONFIG) | {"RUSTSEC-2026-0709"}
+        self.assertEqual(ignored("deny.toml") & guest_only, set(),
+                         f"ゲスト専用の除外は {ci.GUEST_ADVISORIES_CONFIG} にだけ書く")
 
 
 class RealWorkspaceTest(unittest.TestCase):
