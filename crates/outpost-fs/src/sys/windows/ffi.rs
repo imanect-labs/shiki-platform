@@ -15,8 +15,9 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{
-    RtlNtStatusToDosError, ERROR_NO_MORE_FILES, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE,
-    STATUS_NAME_TOO_LONG, STATUS_OPLOCK_BREAK_IN_PROGRESS, STATUS_SUCCESS, UNICODE_STRING,
+    RtlNtStatusToDosError, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, HANDLE, NTSTATUS,
+    OBJ_CASE_INSENSITIVE, STATUS_NAME_TOO_LONG, STATUS_OPLOCK_BREAK_IN_PROGRESS, STATUS_SUCCESS,
+    UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, FileBasicInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
@@ -166,9 +167,10 @@ pub(super) fn read_dir(dir: &File, buf: &mut DirBuf, restart: bool) -> io::Resul
         return Ok(true);
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
-        Ok(false)
-    } else {
-        Err(error)
+    match error.raw_os_error().map(i32::cast_unsigned) {
+        Some(ERROR_NO_MORE_FILES) => Ok(false),
+        // 最初から 1 件も無い。`.` と `..` の無い、空のボリュームの最上位で起きる。
+        Some(ERROR_FILE_NOT_FOUND) if restart => Ok(false),
+        _ => Err(error),
     }
 }

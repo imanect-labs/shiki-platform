@@ -794,6 +794,9 @@ def flaky_e2e_tests(reports: list[str]) -> list[str]:
 FAILED_TEST = re.compile(r"^test (.+?)(?: - should panic)? \.\.\. FAILED$")
 # coverage ジョブで再試行するテストバイナリの上限。これより多く落ちたら、たまたまではなく本物の故障とみて再試行しない。
 RETRY_TARGET_LIMIT = 3
+# 回し直さないパッケージ。outpost-fs の競争のテストは、1 回でも落ちたら外の中身が返ったということなので、
+# 再試行で隠さない（nextest 側は .config/nextest.toml の retries = 0）。
+NO_RETRY_PACKAGES = (OUTPOST_FS,)
 
 
 def cargo_failures(log: str) -> list[dict]:
@@ -868,6 +871,10 @@ def cmd_coverage_retry(args: argparse.Namespace) -> int:
             return 1
         failures += found
     failures = merge_failures(failures)
+    never = sorted({f["package"] for f in failures} & set(NO_RETRY_PACKAGES))
+    if never:
+        print(f"再試行で隠してはいけないテストが落ちたので回し直さない: {', '.join(never)}")
+        return 1
     if len(failures) > RETRY_TARGET_LIMIT:
         print(f"落ちたテストバイナリが {len(failures)} 個あり、上限 {RETRY_TARGET_LIMIT} を超えるので回し直さない")
         return 1

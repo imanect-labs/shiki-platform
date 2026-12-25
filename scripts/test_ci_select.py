@@ -427,6 +427,15 @@ class SelectionGapTest(unittest.TestCase):
             self.assertEqual(ci.main(argv), 1)
             self.assertEqual(targets.read_text(), "")
 
+    def test_coverage_retry_never_hides_an_outpost_fs_failure(self):
+        # 差し替えとの競争のテスト。1 回でも落ちたら漏れなので、ほかの失敗と一緒でも回し直さない。
+        with tempfile.TemporaryDirectory() as tmp:
+            log, targets = Path(tmp, "log"), Path(tmp, "t")
+            log.write_text("test a ... FAILED\nerror: test failed, to rerun pass `-p shiki-outpost-fs --test race_it`\n"
+                           "test b ... FAILED\nerror: test failed, to rerun pass `-p shiki-data --test authz_memo_it`\n")
+            self.assertEqual(ci.main(["coverage-retry", "--log", str(log), "--targets", str(targets)]), 1)
+            self.assertEqual(targets.read_text(), "")
+
     def test_same_binary_from_both_runs_counts_once(self):
         # 選択したパッケージと常に回す脅威テストの両方で同じバイナリが落ちても、1 個と数える。
         twice = "".join(

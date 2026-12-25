@@ -99,9 +99,9 @@ impl DirReader {
                 Ok(stat) => Some(facts_of(&stat)),
                 // 一覧の途中で消えた。
                 Err(Errno::NOENT) => continue,
-                // 中を調べる権限が無い。名前だけを「見分けられない種類」として出す。
-                Err(Errno::ACCESS | Errno::PERM) => None,
-                Err(errno) => return Err(from_errno(errno)),
+                // 権限が無い、応答しないマウントポイント、など。1 件のために一覧全体を失敗にせず、
+                // 名前だけを「見分けられない種類」として出す。
+                Err(_) => None,
             };
             let name = raw_name.to_string_lossy();
             let name_is_lossy = raw_name.to_str().is_err();

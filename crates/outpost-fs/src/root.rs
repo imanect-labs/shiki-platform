@@ -120,6 +120,7 @@ impl Root {
             reader: sys::DirReader::new(handle)?,
             returned: 0,
             finished: false,
+            failed: None,
         })
     }
 }
@@ -274,6 +275,7 @@ pub struct Listing {
     reader: sys::DirReader,
     returned: usize,
     finished: bool,
+    failed: Option<Error>,
 }
 
 impl fmt::Debug for Listing {
@@ -286,7 +288,20 @@ impl fmt::Debug for Listing {
 }
 
 impl Listing {
+    /// 次のページを返す。
+    ///
+    /// 一度失敗したら、以後も同じ理由で失敗する。読み進めた分は戻せず、続けると、抜けのある一覧を
+    /// 最後まで読めたように見せてしまうため。やり直すときは [`Root::list`] から始める。
     pub fn next_page(&mut self) -> Result<Page> {
+        if let Some(error) = self.failed {
+            return Err(error);
+        }
+        let page = self.read_page();
+        self.failed = page.as_ref().err().copied();
+        page
+    }
+
+    fn read_page(&mut self) -> Result<Page> {
         let root = &self.root.inner;
         let mut entries = Vec::new();
         while !self.finished && entries.len() < root.limits.page_entries.max(1) {

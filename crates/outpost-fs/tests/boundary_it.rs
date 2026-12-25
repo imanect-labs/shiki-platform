@@ -301,10 +301,15 @@ fn limits_are_enforced() {
     assert_eq!(list_all(&root, &RelPath::root()).expect("一覧").len(), 5);
 
     let root = Root::open(&sb.allowed, limits(3)).expect("開く");
-    assert_eq!(
-        list_all(&root, &RelPath::root()),
-        Err(Error::LimitExceeded(Limit::DirEntries))
-    );
+    let mut listing = root.list(&RelPath::root()).expect("一覧");
+    assert!(listing.next_page().expect("1 ページ目").has_more);
+    // 一度失敗した一覧は、続けて呼んでも、最後まで読めたことにならない。
+    for _ in 0..3 {
+        assert_eq!(
+            listing.next_page(),
+            Err(Error::LimitExceeded(Limit::DirEntries))
+        );
+    }
 }
 
 #[test]
