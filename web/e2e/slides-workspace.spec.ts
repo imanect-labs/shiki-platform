@@ -1422,22 +1422,43 @@ test("発表者ビューを別ウィンドウに出すと発表画面からは�
   await popup.keyboard.press("Enter");
   await expect(counter).toHaveText("2 / 3");
 
-  // 手元のウィンドウを閉じても発表は続き、発表画面にメモは出し直さない。
+  // 手元のウィンドウを閉じても発表は続き、発表画面にメモは出し直さない（閉じたことが発表画面に
+  // 伝わると、操作バーの発表者ビューのボタンも押されていない状態に戻る）。
   await popup.close();
+  await expect(page.getByTestId("present-presenter")).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByTestId("present-mode")).toBeVisible();
   await expect(page.getByTestId("present-presenter-view")).toBeHidden();
 
-  // 開き直して発表を終えると、ウィンドウも閉じる。
+  // P で隣の欄に出し直し、そこからもう一度別ウィンドウに出せる。
   await page.keyboard.press("p");
+  await expect(page.getByTestId("present-presenter-view")).toBeVisible();
   const [again] = await Promise.all([
     page.context().waitForEvent("page"),
     page.getByTestId("present-presenter-popout").click(),
   ]);
   await expect(again.getByTestId("present-presenter-window")).toBeVisible();
+
+  // 閉じた知らせ（pagehide）が発表画面に届く前に P を押しても空振りしない（#1653 の flaky の原因）。
+  // 届く前の状態を確実に作るため、発表画面の同じタスクの中で、ウィンドウを閉じてすぐ P を押す
+  // （close() の直後から closed は true だが、pagehide はその後のタスクで届く）。
+  await page.evaluate(() => {
+    window.open("", "shiki-presenter")?.close();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "p" }));
+  });
+  await expect.poll(() => again.isClosed()).toBe(true);
+  await expect(page.getByTestId("present-presenter-view")).toBeVisible();
+  await expect(page.getByTestId("present-presenter")).toHaveAttribute("aria-pressed", "true");
+
+  // 開き直して発表を終えると、ウィンドウも閉じる。
+  const [third] = await Promise.all([
+    page.context().waitForEvent("page"),
+    page.getByTestId("present-presenter-popout").click(),
+  ]);
+  await expect(third.getByTestId("present-presenter-window")).toBeVisible();
   await page.mouse.move(400, 400);
   await page.getByTestId("present-close").click();
   await expect(page.getByTestId("present-mode")).toBeHidden();
-  await expect.poll(() => again.isClosed()).toBe(true);
+  await expect.poll(() => third.isClosed()).toBe(true);
 });
 
 test("発表でスキップしたスライドは一覧で薄く示し、プレゼンでは飛ばす", async ({ page }) => {
