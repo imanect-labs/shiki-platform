@@ -1836,7 +1836,7 @@ async fn today_endpoints_over_http() {
     // 決定は承認要求の ID で送る（ID が無い・違う決定は受け付けない・二重送信は no-op）。
     let other = uuid::Uuid::new_v4();
     for (id, want) in [
-        (None, StatusCode::UNPROCESSABLE_ENTITY),
+        (None, StatusCode::BAD_REQUEST),
         (Some(other), StatusCode::BAD_REQUEST),
         (Some(approval_id), StatusCode::NO_CONTENT),
         (Some(approval_id), StatusCode::NO_CONTENT),
