@@ -42,6 +42,10 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }
 
+# コンパイルの子プロセスが自分に付ける資源の上限（unsafe を書かずに setrlimit を呼ぶ）。
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [build-dependencies]
 tonic-build = { workspace = true }
 protoc-bin-vendored = "3"

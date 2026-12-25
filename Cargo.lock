@@ -5859,6 +5859,7 @@ dependencies = [
  "proptest",
  "prost",
  "protoc-bin-vendored",
+ "rustix",
  "serde",
  "serde_json",
  "swc_common",

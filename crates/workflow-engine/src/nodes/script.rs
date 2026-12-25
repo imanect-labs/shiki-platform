@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use script_runtime::compile::CompileError;
 /// script.run の戻り値の大きさの上限（バイト・script-runtime の単一定義・AI 向けの説明が読む・BUG-264）。
 pub use script_runtime::engine::MAX_RESULT_BYTES;
 use script_runtime::engine::{HostFn, Termination};
@@ -100,8 +101,14 @@ impl CapabilityNodeExecutor {
             engine,
             ceiling_override,
         } = req;
-        let compiled = script_runtime::compile::compile(source)
-            .map_err(|e| PortError::invalid(format!("script コンパイル失敗: {e}")))?;
+        let compiled = script_runtime::compile::compile(source).map_err(|e| {
+            let message = format!("script コンパイル失敗: {e}");
+            match e {
+                // 混雑などソースと関係ない失敗は、やり直しの対象にする。
+                CompileError::Unavailable(_) => PortError::unavailable(message),
+                _ => PortError::invalid(message),
+            }
+        })?;
 
         let input_json = input.to_string();
         let mut limits = self.script_limits;

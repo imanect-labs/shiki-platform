@@ -160,8 +160,14 @@ impl FunctionRunner {
         }
         let source = String::from_utf8(code)
             .map_err(|_| AppPlatformError::Invalid("サーバコードが UTF-8 ではありません".into()))?;
-        let compiled = compile::compile(&source)
-            .map_err(|e| AppPlatformError::Invalid(format!("サーバコードのコンパイル: {e}")))?;
+        let compiled = compile::compile(&source).map_err(|e| {
+            let message = format!("サーバコードのコンパイル: {e}");
+            match e {
+                // 混雑などコードと関係ない失敗は、作成者の誤りにしない。
+                compile::CompileError::Unavailable(_) => AppPlatformError::Internal(message),
+                _ => AppPlatformError::Invalid(message),
+            }
+        })?;
 
         let exec_id = format!("miniapp:{}:{}:{}", inv.app_id, inv.function, Uuid::new_v4());
         let input = serde_json::json!({
