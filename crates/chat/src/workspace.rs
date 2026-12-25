@@ -18,7 +18,8 @@
 //! 3. **権限は本人のまま**: 全操作は発話ユーザーの `AuthContext` で StorageService の認可
 //!    （folder viewer/editor）を通る。エージェントだから読める/書けるものは何一つ増えない。
 //!
-//! フォルダ未指定の thread は `agent-workspace-<thread>` を自動生成して root にする（既存ファイルに
+//! フォルダ未指定の thread は、会話の持ち主かフォルダの編集を許された相手の実行で `agent-workspace-<thread>` を
+//! 自動生成して root にする（既存ファイルに
 //! 触れない安全既定）。「このフォルダで作業」を明示選択した場合はその配下に作る
 //! （生成は [`LazyWorkspace::ensure_folder`]・呼び出しは worker/generate.rs `lazy_workspace`）。
 //! 「未指定なら Drive 全体」は採らない（#350 決定）。
@@ -50,6 +51,11 @@ use crate::store::ChatStore;
 const LIST_PAGE: usize = 100;
 /// ワークスペース列挙の全体上限（暴走防止・フラット namespace のアルファ既定）。
 const MAX_WORKSPACE_FILES: usize = 2000;
+
+/// フォルダがまだ無く、話している人が作れないときに、道具の結果として AI へ返す文。
+const NO_FOLDER_YET: &str = "この会話には、まだ作業フォルダーがありません。話している人は作業フォルダーの編集を\
+     許可されていないため、作成もできません。会話の持ち主が AI エージェントを動かすか、会話の共有画面で\
+     「作業フォルダーの編集」を許可すると使えるようになります";
 
 /// `StorageService` 裏のワークスペース CRUD（shiki-server 本番配線）。
 pub struct StorageWorkspaceStore {
@@ -106,15 +112,19 @@ impl LazyWorkspace {
         self.inner
             .get_or_try_init(|| async {
                 let folder_id = self.ensure_folder(ctx).await?;
-                // 共有中の thread editor/owner にワークスペースフォルダの editor を行き渡らせる
-                // （Task 5.6(a)・冪等）。失敗は操作を止めない（本人の書込には影響せず、次回再同期）。
-                if let Err(e) = self
-                    .store
-                    .grant_workspace_to_members(ctx, self.thread_id)
-                    .await
-                {
+                // 共有相手へ、会話の持ち主が許したとおりのフォルダの権限を付ける（冪等）。
+                if let Err(e) = self.store.sync_workspace(ctx, self.thread_id).await {
+                    // 共有相手の実行では、本人の権限がまだ付いていないかもしれない。ここで確定すると残りの操作が
+                    // すべて断られるので、失敗にして次の呼び出しでやり直す。
+                    let owner = self.store.thread_owner(ctx, self.thread_id).await.ok();
+                    if owner.as_deref() != Some(ctx.principal().id.as_str()) {
+                        return Err(ToolError::Unavailable(format!(
+                            "作業フォルダの共有の反映に失敗: {e}"
+                        )));
+                    }
+                    // 会話の持ち主の操作は止めない（相手の権限が足りない側に倒れるだけ）。
                     tracing::warn!(thread_id = %self.thread_id, error = %e,
-                        "workspace メンバー同期に失敗（次回再試行）");
+                        "作業フォルダの共有の反映に失敗（次の実行で再試行）");
                 }
                 Ok(StorageWorkspaceStore::new(
                     self.storage.clone(),
@@ -140,6 +150,22 @@ impl LazyWorkspace {
         // workspace_parent_folder_id（無ければ Drive 直下＝None）。親フォルダの editor は
         // create_folder 内で本人 ctx により検証される（confused-deputy 防止）。
         // **thread ごとに一意な名前**にする（`node` の (parent,name) unique・別 thread と衝突しない）。
+        // 作ってよいのは、会話の持ち主と、フォルダの編集を許した相手だけ。
+        let failed =
+            |e: crate::ChatError| ToolError::Unavailable(format!("workspace 解決に失敗: {e}"));
+        if !self
+            .store
+            .may_create_workspace(ctx, self.thread_id)
+            .await
+            .map_err(failed)?
+        {
+            return Err(ToolError::Invalid(NO_FOLDER_YET.into()));
+        }
+        let owner = self
+            .store
+            .thread_owner(ctx, self.thread_id)
+            .await
+            .map_err(failed)?;
         let parent = self
             .store
             .workspace_parent_folder_id(self.thread_id, tenant)
@@ -154,11 +180,15 @@ impl LazyWorkspace {
             self.storage.create_folder(ctx, parent, &name, None).await
         };
         match created {
-            Ok(node) => self
-                .store
-                .set_workspace_folder_if_absent(self.thread_id, tenant, node.id)
-                .await
-                .map_err(|e| ToolError::Unavailable(format!("workspace 紐付けに失敗: {e}"))),
+            Ok(node) => {
+                if owner != ctx.principal().id {
+                    self.hand_over(ctx, node.id, &owner).await?;
+                }
+                self.store
+                    .set_workspace_folder_if_absent(self.thread_id, tenant, node.id)
+                    .await
+                    .map_err(|e| ToolError::Unavailable(format!("workspace 紐付けに失敗: {e}")))
+            }
             // 作成失敗は 2 種を区別する: ①同一 thread の並行 run が先に作った（unique 衝突）
             // なら workspace_folder_id が既に埋まっている → それを使う。②親フォルダが選択後に
             // 削除された/editor が剥奪された等の**実失敗**なら未設定のまま → 元エラーを返す
@@ -181,6 +211,29 @@ impl LazyWorkspace {
                 }),
             },
         }
+    }
+
+    /// 作ったばかりのフォルダの持ち主を、会話の持ち主にそろえる。できなければフォルダを消して失敗にする
+    /// （残すと、次の作成が名前の重なりで通らなくなる）。
+    async fn hand_over(
+        &self,
+        ctx: &AuthContext,
+        folder_id: Uuid,
+        owner: &str,
+    ) -> Result<(), ToolError> {
+        let Err(e) = self
+            .store
+            .hand_over_workspace(ctx, self.thread_id, folder_id, owner)
+            .await
+        else {
+            return Ok(());
+        };
+        if let Err(cleanup) = self.storage.soft_delete_folder(ctx, folder_id, None).await {
+            tracing::error!(%folder_id, error = %cleanup, "持ち主を替えられなかった作業フォルダを消せなかった");
+        }
+        Err(ToolError::Unavailable(format!(
+            "workspace の持ち主の設定に失敗: {e}"
+        )))
     }
 }
 

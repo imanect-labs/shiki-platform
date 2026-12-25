@@ -1,9 +1,14 @@
 "use client";
 
 import * as React from "react";
-import { Loader2, Search, Users, X } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
+import { CopyLinkButton } from "@/components/share/copy-link-button";
+import { SHARE_DIALOG_CONTENT, ShareDialogFooter } from "@/components/share/share-dialog-layout";
+import {
+  SharePeoplePanel,
+  type PeopleEntry,
+  type PeopleRoleOption,
+} from "@/components/share/share-people-panel";
 import {
   Dialog,
   DialogContent,
@@ -11,36 +16,46 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { toast } from "@/components/ui/use-toast";
-import { CopyLinkButton } from "@/components/share/copy-link-button";
-import { searchDirectory, searchRoles } from "@/lib/storage";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import {
   listThreadShares,
   shareThread,
   unshareThread,
-  type ShareTarget,
   type ThreadRole,
   type ThreadShareEntry,
+  type ThreadWorkspaceInfo,
+  type WorkspaceAccess,
 } from "@/lib/chat-api";
 import { cn } from "@/lib/utils";
 
-const ROLES: { value: ThreadRole; label: string }[] = [
+const ROLES: PeopleRoleOption<ThreadRole>[] = [
   { value: "viewer", label: "閲覧" },
   { value: "commenter", label: "コメント" },
   { value: "editor", label: "編集" },
 ];
 
-type TargetKind = ShareTarget["type"];
-const KINDS: { value: TargetKind; label: string; placeholder: string }[] = [
-  { value: "user", label: "メンバー", placeholder: "名前・メールで検索" },
-  { value: "role", label: "部署・ロール", placeholder: "部署・ロール名で検索" },
-];
+const ACCESS_LABEL: Record<WorkspaceAccess, string> = {
+  none: "なし",
+  viewer: "閲覧",
+  editor: "編集",
+};
 
-type Candidate = { id: string; primary: string; secondary: string };
+/// 会話の権限ごとに選べる、作業フォルダーの権限（サーバの決まりと同じ）。
+const accessOptions = (role: ThreadRole): WorkspaceAccess[] =>
+  role === "editor" ? ["viewer", "editor"] : ["none", "viewer"];
 
-/// スレッド共有ダイアログ。同テナントのメンバー / 部署・ロールへ viewer/commenter/editor で共有する。
-/// 共有された相手がスレッドを開くと、引用は**その閲覧者の権限で再評価**される（他人の引用は見せない）。
+/// 会話の共有ダイアログ。同じテナントのメンバー・部署へ、会話の権限（閲覧・コメント・編集）を付ける。
+///
+/// 会話で AI エージェントが使う作業フォルダーの権限も、相手ごとにここで決める。編集で共有する相手は既定で閲覧だけ、
+/// 閲覧・コメントの相手は既定でなし。何が見えるようになるかを、共有する前に検索欄の下で説明する。
+/// 相手が会話を開くと、引用はその人自身の権限で見直される（他人の引用は見せない）。
 export function ThreadShareDialog({
   open,
   onOpenChange,
@@ -53,223 +68,216 @@ export function ThreadShareDialog({
   /// コピーするリンク（省略時は現在のページ URL＝会話ページから開くため妥当）。
   shareUrl?: string;
 }) {
-  const [kind, setKind] = React.useState<TargetKind>("user");
-  const [query, setQuery] = React.useState("");
-  const [results, setResults] = React.useState<Candidate[]>([]);
-  const [searching, setSearching] = React.useState(false);
-  const [role, setRole] = React.useState<ThreadRole>("viewer");
-  const [shares, setShares] = React.useState<ThreadShareEntry[]>([]);
-  const [busy, setBusy] = React.useState(false);
+  const [workspace, setWorkspace] = React.useState<ThreadWorkspaceInfo | null>(null);
+  // これから共有する相手に、既定より広い作業フォルダーの権限を許すか。どの権限のときに許したかも持ち、
+  // 会話の権限を切り替えたらオフに戻す（閲覧の許可が編集の許可に化けないように）。
+  const [widenFor, setWidenFor] = React.useState<ThreadRole | null>(null);
+  // いま開いている会話。サイドバーでは 1 つのダイアログを使い回すので、前の会話の遅れた応答で説明を上書きしない。
+  const threadRef = React.useRef(threadId);
+  threadRef.current = threadId;
 
-  const reloadShares = React.useCallback(() => {
-    if (!threadId) return;
-    listThreadShares(threadId)
-      .then(setShares)
-      .catch(() => setShares([]));
-  }, [threadId]);
-
-  React.useEffect(() => {
-    if (open) reloadShares();
-    else {
-      setQuery("");
-      setResults([]);
-    }
-  }, [open, reloadShares]);
-
-  // オートコンプリート（debounce）。
   React.useEffect(() => {
     if (!open) return;
-    const q = query.trim();
-    if (!q) {
-      setResults([]);
-      return;
-    }
-    setSearching(true);
-    const t = setTimeout(async () => {
-      try {
-        if (kind === "user") {
-          const r = await searchDirectory({ q, limit: 8 });
-          setResults(
-            r.items.map((u) => ({
-              id: u.id,
-              primary: u.display_name || u.id,
-              secondary: u.email ?? "",
-            })),
-          );
-        } else {
-          const r = await searchRoles({ q, limit: 8 });
-          setResults(
-            r.items.map((role) => ({
-              id: role.id,
-              primary: role.display_name || role.id,
-              secondary: "部署・ロール",
-            })),
-          );
-        }
-      } catch {
-        setResults([]);
-      } finally {
-        setSearching(false);
-      }
-    }, 200);
-    return () => clearTimeout(t);
-  }, [query, kind, open]);
+    setWorkspace(null);
+    setWidenFor(null);
+  }, [open, threadId]);
 
-  const doShare = async (targetId: string) => {
-    if (!threadId) return;
-    setBusy(true);
-    try {
-      const target: ShareTarget = { type: kind, id: targetId };
-      await shareThread(threadId, target, role);
-      toast({ description: "共有しました" });
-      setQuery("");
-      setResults([]);
-      reloadShares();
-    } catch (e) {
-      toast({ description: e instanceof Error ? e.message : "共有に失敗しました" });
-    } finally {
-      setBusy(false);
-    }
+  if (!threadId) return null;
+
+  const load = async () => {
+    const res = await listThreadShares(threadId);
+    if (threadRef.current === threadId) setWorkspace(res.workspace);
+    return res.shares;
   };
 
-  const doUnshare = async (entry: ThreadShareEntry) => {
-    if (!threadId) return;
-    setBusy(true);
-    try {
-      await unshareThread(threadId, entry.target, entry.role);
-      reloadShares();
-    } catch (e) {
-      toast({ description: e instanceof Error ? e.message : "共有解除に失敗しました" });
-    } finally {
-      setBusy(false);
+  /// 付けた後の作業フォルダーの権限。行の中で会話の権限を変えたときは、引き継げる分だけ引き継ぐ。
+  const accessFor = (role: ThreadRole, previous?: PeopleEntry<ThreadRole>): WorkspaceAccess => {
+    const base: WorkspaceAccess = role === "editor" ? "viewer" : "none";
+    if (previous) {
+      const before = (previous as ThreadShareEntry).workspace_access;
+      return previous.role !== "editor" && before === "viewer" ? "viewer" : base;
     }
+    if (widenFor !== role) return base;
+    return role === "editor" ? "editor" : "viewer";
   };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
+      <DialogContent className={SHARE_DIALOG_CONTENT}>
+        <DialogHeader className="mb-4">
           <DialogTitle>会話を共有</DialogTitle>
           <DialogDescription>
-            同じテナントのメンバー・部署へ共有します。共有相手には、その人自身の権限で引用が再評価されます。
+            相手ごとに、会話と作業フォルダーの権限を決められます。引用は、相手が見られるものだけが出ます。
           </DialogDescription>
         </DialogHeader>
 
-        {/* 種別＋権限 */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-border p-0.5">
-            {KINDS.map((k) => (
-              <button
-                key={k.value}
-                type="button"
-                onClick={() => setKind(k.value)}
-                className={cn(
-                  "rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors",
-                  kind === k.value ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {k.label}
-              </button>
-            ))}
-          </div>
-          <div className="inline-flex rounded-lg border border-border p-0.5">
-            {ROLES.map((r) => (
-              <button
-                key={r.value}
-                type="button"
-                onClick={() => setRole(r.value)}
-                className={cn(
-                  "rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors",
-                  role === r.value ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 検索 */}
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={KINDS.find((k) => k.value === kind)?.placeholder}
-            className="pl-9"
-          />
-          {searching ? (
-            <Loader2 className="absolute right-3 top-1/2 size-4 -translate-y-1/2 animate-spin text-muted-foreground" />
-          ) : null}
-        </div>
-
-        {results.length > 0 ? (
-          <ul className="max-h-52 overflow-y-auto rounded-lg border border-border">
-            {results.map((c) => (
-              <li key={c.id}>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => doShare(c.id)}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-secondary disabled:opacity-50"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-foreground">{c.primary}</span>
-                    {c.secondary ? (
-                      <span className="block truncate text-xs text-muted-foreground">{c.secondary}</span>
-                    ) : null}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-
-        {/* 現在の共有相手 */}
-        <div>
-          <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            <Users className="size-3.5" /> 共有中
-          </p>
-          {shares.length === 0 ? (
-            <p className="text-sm text-muted-foreground">まだ誰にも共有していません。</p>
-          ) : (
-            <ul className="flex flex-col gap-1">
-              {shares.map((s, i) => (
-                <li
-                  key={`${s.target.type}:${s.target.id}:${s.role}:${i}`}
-                  className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm"
-                >
-                  <span className="min-w-0 truncate">
-                    {s.target.type === "role" ? "部署/ロール " : ""}
-                    {s.display_name ?? s.target.id}
-                    <span className="ml-2 text-xs text-muted-foreground">
-                      {ROLES.find((r) => r.value === s.role)?.label}
-                    </span>
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => doUnshare(s)}
-                    aria-label="共有を解除"
-                  >
-                    <X className="size-4" />
-                  </Button>
-                </li>
-              ))}
-            </ul>
+        <SharePeoplePanel<ThreadRole>
+          open={open}
+          resourceId={threadId}
+          roles={ROLES}
+          load={load}
+          grant={async (target, role, { previous }) => {
+            await shareThread(threadId, target, role, accessFor(role, previous));
+            // 次の相手に、同じ許可をうっかり付けない。
+            setWidenFor(null);
+          }}
+          revoke={(target, role) => unshareThread(threadId, target, role)}
+          roleCaption="会話"
+          onAddRoleChange={() => setWidenFor(null)}
+          addExtra={(role) => (
+            <WorkspaceNotice
+              role={role}
+              workspace={workspace}
+              widened={widenFor === role}
+              onWidenedChange={(on) => setWidenFor(on ? role : null)}
+            />
           )}
-        </div>
+          entryExtra={(entry, { name, disabled, run }) => (
+            <EntryWorkspaceAccess
+              entry={entry as ThreadShareEntry}
+              name={name}
+              disabled={disabled}
+              onChange={(access) =>
+                run(() => shareThread(threadId, entry.target, entry.role, access))
+              }
+            />
+          )}
+        />
 
-        <div className="shiki-dash-x" />
-        <div className="flex justify-start">
+        <ShareDialogFooter>
+          <span className="min-w-0 text-xs text-muted-foreground">アクセス権のある人へリンクを渡す</span>
           <CopyLinkButton
-            url={() =>
-              shareUrl ?? (typeof window !== "undefined" ? window.location.href : "")
-            }
+            url={() => shareUrl ?? (typeof window !== "undefined" ? window.location.href : "")}
+            className="shrink-0"
           />
-        </div>
+        </ShareDialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/// 共有すると作業フォルダーの何が見えるようになるか。
+function readableText(workspace: ThreadWorkspaceInfo | null): string {
+  if (workspace?.state === "absent") {
+    return "作業フォルダーはまだありません。AI エージェントが作ると、相手もその中のファイルを見られるようになります。";
+  }
+  if (workspace?.state === "created") {
+    return "相手は、この会話のために作られた作業フォルダーの中のファイルを見られるようになります。";
+  }
+  if (workspace?.name) {
+    return `相手は、作業フォルダー「${workspace.name}」の中のすべてのファイルを見られるようになります。`;
+  }
+  return "相手は、この会話の作業フォルダーの中のファイルを見られるようになります。";
+}
+
+/// 共有する前の説明と、作業フォルダーの権限を広げるスイッチ。
+function WorkspaceNotice({
+  role,
+  workspace,
+  widened,
+  onWidenedChange,
+}: {
+  role: ThreadRole;
+  workspace: ThreadWorkspaceInfo | null;
+  widened: boolean;
+  onWidenedChange: (on: boolean) => void;
+}) {
+  const id = React.useId();
+  const editing = role === "editor";
+  const effect = !editing
+    ? null
+    : widened
+      ? "相手は、作業フォルダーの中のすべてのファイルを編集・削除できるようになります。"
+      : "オフのままだと、相手が AI エージェントに頼んでも、作業フォルダーには書き込めません。";
+  return (
+    <section
+      aria-label="作業フォルダー"
+      data-testid="share-workspace-notice"
+      className={cn(
+        "flex flex-col gap-2 rounded-xl border px-3.5 py-3 text-[13px] transition-colors",
+        widened ? "border-amber-500/30 bg-amber-500/5" : "border-border bg-muted/40",
+      )}
+    >
+      <h3 className="font-semibold">作業フォルダー</h3>
+      <p className="[overflow-wrap:anywhere]">
+        {editing || widened
+          ? readableText(workspace)
+          : "相手は、作業フォルダーの中のファイルを見られません。"}
+      </p>
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor={`${id}-switch`} className="min-w-0 cursor-pointer font-medium">
+          {editing ? "作業フォルダーの編集も許可する" : "作業フォルダーの閲覧も許可する"}
+        </label>
+        <Switch
+          id={`${id}-switch`}
+          checked={widened}
+          onCheckedChange={onWidenedChange}
+          aria-describedby={effect ? `${id}-effect` : undefined}
+          // 薄い面の上では既定のオフの色が背景に溶けるので、濃くする。
+          className="data-[state=unchecked]:bg-muted-foreground/40"
+        />
+      </div>
+      {effect ? (
+        <p
+          id={`${id}-effect`}
+          className={cn("text-xs", widened ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}
+        >
+          {effect}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/// 共有中の相手の、作業フォルダーの権限（行の下の段）。
+function EntryWorkspaceAccess({
+  entry,
+  name,
+  disabled,
+  onChange,
+}: {
+  entry: ThreadShareEntry;
+  name: string;
+  disabled: boolean;
+  onChange: (access: WorkspaceAccess) => void;
+}) {
+  const access = entry.workspace_access;
+  // 付けた直後の、一覧を読み直すまでの間は分からない。
+  if (!access) return null;
+  const choices = accessOptions(entry.role);
+  const options = choices.includes(access) ? choices : [access, ...choices];
+  const wider = entry.workspace_wider_access;
+  return (
+    <div className="flex w-full flex-col gap-1 pl-12 pr-12 pointer-coarse:pr-14">
+      <div className="flex items-center justify-end gap-3">
+        <span className="text-xs text-muted-foreground">作業フォルダー</span>
+        <Select value={access} onValueChange={(v) => onChange(v as WorkspaceAccess)} disabled={disabled}>
+          <SelectTrigger
+            aria-label={`${name} の作業フォルダーの権限`}
+            data-testid="share-workspace-access"
+            className="h-8 w-[6.25rem] shrink-0 gap-1 px-2 text-xs pointer-coarse:h-9 pointer-coarse:text-[13px]"
+          >
+            <SelectValue>{ACCESS_LABEL[access]}</SelectValue>
+          </SelectTrigger>
+          <SelectContent align="end" className="min-w-[7rem]">
+            {options.map((o) => (
+              <SelectItem key={o} value={o} data-testid={`share-workspace-${o}`}>
+                {ACCESS_LABEL[o]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      {entry.workspace_pending ? (
+        <p className="text-xs text-muted-foreground" data-testid="share-workspace-pending">
+          まだ反映されていません。次に AI エージェントが作業フォルダーを使うときに付きます。
+        </p>
+      ) : null}
+      {wider ? (
+        <p className="text-xs text-muted-foreground" data-testid="share-workspace-wider">
+          ドライブなどの共有で、作業フォルダーの「{ACCESS_LABEL[wider]}」の権限があります。ここからは下げられません。
+        </p>
+      ) : null}
+    </div>
   );
 }

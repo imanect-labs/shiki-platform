@@ -306,7 +306,23 @@ fn chat_budget_opts(config: &super::WorkerConfig) -> AgentOptions {
 }
 
 /// 自律プロファイルの system プロンプト（計画・ワークスペース・承認の作法を足す）。
-pub(super) fn autonomous_system_prompt(base: &str) -> String {
+///
+/// `writable` は、話している人が作業フォルダへ書き込めるか。書き込めないときは道具も出ないので、理由と頼み先を
+/// 利用者に伝えさせる。
+pub(super) fn autonomous_system_prompt(base: &str, writable: bool) -> String {
+    if !writable {
+        return format!(
+            "{base}\n\n\
+             あなたは自律エージェントです。与えられた目標を達成するため、次の作法で進めてください:\n\
+             - まず `plan` ツールで目標を数個のサブタスクに分解し、進捗に応じて計画を更新する。\n\
+             - 作業フォルダーのファイルは fs_list/fs_read/grep で調べられる。\n\
+             - 話している人は作業フォルダーの閲覧だけを許可されているため、作業フォルダーへの書き込み・編集・削除と\
+             コマンドの実行はできない。頼まれたら、できない理由（作業フォルダーの編集が許可されていない）と、\
+             会話の持ち主に、会話の共有画面で「作業フォルダーの編集」を許可してもらえばできることを伝える。\
+             できたふりをしない。\n\
+             - 目標を達成したら簡潔に要約して終了する。"
+        );
+    }
     format!(
         "{base}\n\n\
          あなたは自律エージェントです。与えられた目標を達成するため、次の作法で進めてください:\n\
@@ -330,6 +346,17 @@ impl ChatWorker {
 
 #[cfg(test)]
 mod tests {
+
+    /// 書き込めない人には、使えない道具を案内せず、理由と頼み先を伝えさせる。
+    #[test]
+    fn read_only_workspace_prompt_explains_why_and_whom_to_ask() {
+        let writable = super::autonomous_system_prompt("base", true);
+        assert!(writable.contains("fs_write") && writable.contains("shell"));
+        let read_only = super::autonomous_system_prompt("base", false);
+        assert!(!read_only.contains("fs_write") && !read_only.contains("shell"));
+        assert!(read_only.contains("編集が許可されていない"));
+        assert!(read_only.contains("会話の持ち主"));
+    }
 
     #[test]
     fn chat_profile_caps_tokens_and_cost() {

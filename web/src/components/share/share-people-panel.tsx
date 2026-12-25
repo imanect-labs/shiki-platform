@@ -1,6 +1,6 @@
 "use client";
 
-/// 共有ダイアログの「メンバー・部署」部分（ドライブ・データ表・アーティファクトで共用）。
+/// 共有ダイアログの「メンバー・部署」部分（ドライブ・データ表・アーティファクト・会話で共用）。
 ///
 /// - 検索欄は 1 つで、メンバーと部署・ロールをまとめて探す（以前は種別の切り替えが要った）。
 ///   付ける権限（閲覧/編集）は検索欄の横で 1 回だけ選び、候補の「共有」で付ける。
@@ -13,7 +13,7 @@
 ///   返らない相手は「名前を取得できないメンバー」＋短縮 ID で区別できるようにする。
 /// - 検索は先頭ページのみ（全件取得しない）。別テナントの相手はサーバ側で出ない。
 ///
-/// 付与・解除の API は呼び出し側から受け取る（ドライブ=ノード、アーティファクト=artifact、テーブル=table）。
+/// 付与・解除の API は呼び出し側から受け取る（ドライブ=ノード、アーティファクト=artifact、テーブル=table、会話=thread）。
 /// 選べる権限は呼び出し側が `roles` で渡す（テーブルは追加だけも）。探せる相手の種別も `kinds` で絞れる
 /// （アプリのテーブルを使える部署・グループは部署だけ・GAP-68）。
 /// 共有中の相手の一覧が 403（共有を管理できるのは持ち主だけ）なら、空の一覧と付与の欄を出さず、そのことを知らせる
@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "@/components/ui/use-toast";
+import type { ThreadRole } from "@/lib/chat-api";
 import type { TableShareRole } from "@/lib/data-api";
 import { searchDirectory, searchRoles, type ShareRole } from "@/lib/storage";
 import { seasonAccentStyle } from "@/lib/season";
@@ -44,7 +45,8 @@ export type PrincipalKind = "user" | "role";
 /// ドライブ・アーティファクトの共有の権限（既定・Rust の ShareRole から生成した型）。
 export type BasicPeopleRole = ShareRole;
 /// 共有の権限。submitter（追加だけ）はテーブルの共有だけが使う（D-113・Rust の TableShareRole から生成した型）。
-export type PeopleRole = TableShareRole | BasicPeopleRole;
+/// commenter は会話の共有だけが使う。
+export type PeopleRole = TableShareRole | BasicPeopleRole | ThreadRole;
 /// 選べる権限の 1 つ（`hint` は一覧の中だけに出す補足）。
 export type PeopleRoleOption<R extends PeopleRole = PeopleRole> = { value: R; label: string; hint?: string };
 export type PeopleTarget = { type: PrincipalKind; id: string };
@@ -55,6 +57,20 @@ export type PeopleEntry<R extends PeopleRole = PeopleRole> = {
   display_name?: string | null;
   email?: string | null;
 };
+
+/// 付与の呼び出しに添える、相手のいまの共有（行の中で権限を変えたときだけ。検索から付けるときは無い）。
+export type GrantContext<R extends PeopleRole = PeopleRole> = { previous?: PeopleEntry<R> };
+/// 共有中の相手の行に足す操作（会話の共有の、作業フォルダーの権限）。
+export type EntryExtra<R extends PeopleRole> = (
+  entry: PeopleEntry<R>,
+  helpers: {
+    /// 相手の読み上げ用の名前。
+    name: string;
+    disabled: boolean;
+    /// ほかの操作と重ならないように走らせ、終わったら一覧を読み直す。失敗は知らせる。
+    run: (change: () => Promise<void>) => void;
+  },
+) => React.ReactNode;
 
 /// ドライブ・アーティファクトの共有の権限（既定）。
 const DEFAULT_ROLES: PeopleRoleOption<BasicPeopleRole>[] = [
@@ -146,12 +162,16 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
   wording = SHARE_WORDING,
   onChanged,
   onCountChange,
+  addExtra,
+  onAddRoleChange,
+  roleCaption,
+  entryExtra,
 }: {
   /// 開いた時に状態を戻して共有中の相手を読み直す。
   open: boolean;
   resourceId: string;
   load: () => Promise<PeopleEntry<R>[]>;
-  grant: (target: PeopleTarget, role: R) => Promise<void>;
+  grant: (target: PeopleTarget, role: R, context: GrantContext<R>) => Promise<void>;
   revoke: (target: PeopleTarget, role: R) => Promise<void>;
   /// 選べる権限（先頭が既定）。省略時は閲覧・編集。
   roles?: PeopleRoleOption<R>[];
@@ -165,6 +185,14 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
   onChanged?: () => void;
   /// 共有中の相手の件数（読み込み中は null）。タブの件数表示に使う。
   onCountChange?: (count: number | null) => void;
+  /// これから共有する相手への説明や設定（検索欄のすぐ下。付ける権限に応じて変える）。
+  addExtra?: (role: R) => React.ReactNode;
+  /// これから付ける権限を選び直したとき。
+  onAddRoleChange?: (role: R) => void;
+  /// 権限の選択の前に出す短い見出し（1 人に 2 種類の権限があるとき、どちらの権限かを示す）。
+  roleCaption?: string;
+  /// 共有中の相手の行の下に足す操作。
+  entryExtra?: EntryExtra<R>;
 }) {
   const defaultRole = (roles[0]?.value ?? "viewer") as R;
   const roleLabel = (r: R) => roles.find((o) => o.value === r)?.label ?? r;
@@ -326,7 +354,7 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
     await runExclusive(entryKey({ target, role }), async () => {
       const forResource = resourceRef.current;
       try {
-        await grant(target, role);
+        await grant(target, role, {});
       } catch (e) {
         toast({
           variant: "destructive",
@@ -385,19 +413,20 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
     opts?: { clearQuery?: boolean },
   ) => {
     if (role === entry.role) return;
+    const context = opts?.clearQuery ? {} : { previous: entry };
     await runExclusive(entryKey(entry), async () => {
       const forResource = resourceRef.current;
       try {
         const hasNew = sharedKeys.has(entryKey({ target: entry.target, role }));
         if (role === "editor") {
           // 引き上げ（閲覧→編集）: 先に編集を付けてから閲覧を外す（途中で失敗してもアクセスが消えない）。
-          if (!hasNew) await grant(entry.target, role);
+          if (!hasNew) await grant(entry.target, role, context);
           await revoke(entry.target, entry.role);
         } else {
           // 引き下げ（編集→閲覧）: 先に編集を外してから閲覧を付ける。途中で失敗しても編集権限が残らない
           // （権限は小さい側に倒れる。閲覧の付与だけ失敗したら、一覧に出ないので付け直せる）。
           await revoke(entry.target, entry.role);
-          if (!hasNew) await grant(entry.target, role);
+          if (!hasNew) await grant(entry.target, role, context);
         }
       } catch (e) {
         toast({
@@ -423,6 +452,22 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
       await refreshAfterChange();
     });
   };
+
+  /// 行に足した操作（`entryExtra`）を、ほかの操作と重ならないように走らせる。
+  const runEntryChange = (entry: PeopleEntry<R>, change: () => Promise<void>) =>
+    runExclusive(entryKey(entry), async () => {
+      try {
+        await change();
+      } catch (e) {
+        toast({
+          variant: "destructive",
+          title: "権限を変更できませんでした",
+          description: e instanceof Error ? e.message : String(e),
+        });
+      }
+      changedRef.current?.();
+      await refreshAfterChange();
+    });
 
   const hasQuery = query.trim().length > 0;
   // いまの検索語の結果だけを出す（語を変えた直後の前の語の結果は出さない）。
@@ -549,10 +594,15 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
             />
           ) : null}
         </div>
+        {/* スマホ幅では検索欄の案内文が切れるので出さない（読み上げの名前は選択の側にある）。 */}
+        {roleCaption ? <RoleCaption className="max-sm:hidden">{roleCaption}</RoleCaption> : null}
         <RoleSelect
           value={addRole}
           roles={roles}
-          onChange={setAddRole}
+          onChange={(r) => {
+            setAddRole(r);
+            onAddRoleChange?.(r);
+          }}
           disabled={anyPending}
           label={wording.grantRoleLabel}
           size="lg"
@@ -565,6 +615,7 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
         data-testid="share-people-scroll"
         className="-mx-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-1"
       >
+        {addExtra ? <div className="mb-3">{addExtra(addRole)}</div> : null}
         {hasQuery ? (
           <div className="flex flex-col gap-3" aria-busy={searching || undefined}>
             {searching && results.length === 0 ? null : results.length === 0 ? (
@@ -627,7 +678,11 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
                   const a11yName = shortId ? `${fallback}（ID ${shortId}）` : (name ?? fallback);
                   const secondary = s.email ?? (shortId ? `メンバー · ID ${shortId}…` : "メンバー");
                   return (
-                    <li key={k} data-testid="share-entry" className={cn(ROW, "pr-1.5")}>
+                    <li
+                      key={k}
+                      data-testid="share-entry"
+                      className={cn(ROW, "pr-1.5", entryExtra && "flex-wrap gap-y-1.5")}
+                    >
                       <PrincipalAvatar kind={s.target.type} name={name} />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[13.5px] font-medium">{name ?? fallback}</p>
@@ -644,6 +699,7 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
                           </p>
                         )}
                       </div>
+                      {roleCaption ? <RoleCaption>{roleCaption}</RoleCaption> : null}
                       <RoleSelect
                         value={s.role}
                         roles={roles}
@@ -665,6 +721,13 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
                           <X className="size-4" aria-hidden />
                         )}
                       </button>
+                      {entryExtra
+                        ? entryExtra(s, {
+                            name: a11yName,
+                            disabled: anyPending,
+                            run: (change) => void runEntryChange(s, change),
+                          })
+                        : null}
                     </li>
                   );
                 })}
@@ -680,6 +743,15 @@ export function SharePeoplePanel<R extends PeopleRole = BasicPeopleRole>({
 /// 一覧の面と行（設定画面と同じシキの作法: 角の大きい面・行の間は控えめな荒い破線）。
 const PANEL = "rule-soft overflow-hidden rounded-xl border bg-card";
 const ROW = "shiki-dash-top flex items-center gap-3 px-3.5 py-2.5 first:bg-none";
+
+/// 権限の選択の見出し。読み上げには選択の側の名前を使う。
+function RoleCaption({ className, children }: { className?: string; children: React.ReactNode }) {
+  return (
+    <span aria-hidden className={cn("shrink-0 text-xs text-muted-foreground", className)}>
+      {children}
+    </span>
+  );
+}
 
 /// 見出し（面の外に置く）＋中身。
 function Section({

@@ -34,7 +34,15 @@ use http_body_util::BodyExt;
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 
-struct AllowAll;
+/// 全許可のモック。外したタプルだけを覚える（外した共有が一覧に残り続けないように）。
+#[derive(Default)]
+struct AllowAll {
+    deleted: std::sync::Mutex<std::collections::HashSet<(String, String, String)>>,
+}
+
+fn tuple_key(s: &str, r: &str, o: &FgaObject) -> (String, String, String) {
+    (s.to_owned(), r.to_owned(), o.as_str().to_owned())
+}
 
 /// AllowAll が返す共有タプル（tenant `default` の名前空間）。alice は同テナント・同 org の
 /// ディレクトリに居る／mallory は別テナントにだけ居る／ghost は未登録／eng は同テナントのロール。
@@ -59,18 +67,22 @@ impl AuthzClient for AllowAll {
     }
     async fn write_tuple(
         &self,
-        _s: &Subject,
-        _r: Relation,
-        _o: &FgaObject,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
     ) -> Result<bool, AuthzError> {
+        let key = tuple_key(s.as_str(), r.as_str(), o);
+        self.deleted.lock().unwrap().remove(&key);
         Ok(true)
     }
     async fn delete_tuple(
         &self,
-        _s: &Subject,
-        _r: Relation,
-        _o: &FgaObject,
+        s: &Subject,
+        r: Relation,
+        o: &FgaObject,
     ) -> Result<bool, AuthzError> {
+        let key = tuple_key(s.as_str(), r.as_str(), o);
+        self.deleted.lock().unwrap().insert(key);
         Ok(true)
     }
     /// 共有一覧（ノード/アーティファクト/スレッド）が読む直接タプル。どのオブジェクトにも
@@ -80,8 +92,10 @@ impl AuthzClient for AllowAll {
         o: &FgaObject,
         _r: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        let deleted = self.deleted.lock().unwrap();
         Ok(SHARE_FIXTURE
             .iter()
+            .filter(|(user, relation)| !deleted.contains(&tuple_key(user, relation, o)))
             .map(|(user, relation)| ReadTupleKey {
                 user: (*user).into(),
                 relation: (*relation).into(),
@@ -314,7 +328,7 @@ async fn build_state_with(
     let storage = Arc::new(storage::StorageService::new(
         pool.clone(),
         Arc::new(FakeStore),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
         Duration::from_secs(120),
         Duration::from_secs(900),
         5 * 1024 * 1024 * 1024,
@@ -324,7 +338,7 @@ async fn build_state_with(
     let rag_admin = Arc::new(rag::RagAdmin::new(pool.clone(), None, None));
     let chat = if with_chat {
         Some(Arc::new(
-            chat::ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
+            chat::ChatStore::connect(pool.clone(), Arc::new(AllowAll::default()), None)
                 .await
                 .expect("chat store"),
         ))
@@ -334,7 +348,7 @@ async fn build_state_with(
     let sessions: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
     let artifacts = Arc::new(artifact::ArtifactStore::new(
         pool.clone(),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
     ));
     let workflows = Arc::new(workflow_engine::WorkflowStore::new(Arc::clone(&artifacts)));
     let ui_actions = Arc::new(gui::ActionDispatcher::new(
@@ -344,7 +358,7 @@ async fn build_state_with(
     let mini_apps = Arc::new(gui::MiniAppStore::new(Arc::clone(&artifacts), pool.clone()));
     let data_store = Arc::new(data::DataStore::new(
         pool.clone(),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
         Arc::new(api::data_refs::ApiRefResolver {
             directory: Arc::clone(&directory),
             storage: Arc::clone(&storage),
@@ -367,7 +381,7 @@ async fn build_state_with(
         app_platform::Registry::new(pool.clone()),
         Arc::clone(&mini_app_code),
         Arc::clone(&data_store),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
         None,
         vec![],
     ));
@@ -376,20 +390,20 @@ async fn build_state_with(
         app_platform::Registry::new(pool.clone()),
         app_platform::TrustedKeyStore::new(pool.clone()),
         Arc::clone(&artifacts),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
     ));
     let bundles = Arc::new(app_platform::BundleStore::new(
         Arc::new(FakeStore),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
         storage::audit::AuditRecorder::new(pool.clone()),
     ));
     let app_usage = Arc::new(app_platform::AppUsageStore::new(
         pool.clone(),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
     ));
     let workflow_registration = Arc::new(workflow_engine::RegistrationService::new(
         pool.clone(),
-        workflow_engine::DelegationStore::new(pool.clone(), Arc::new(AllowAll)),
+        workflow_engine::DelegationStore::new(pool.clone(), Arc::new(AllowAll::default())),
     ));
     let audit_rec = Arc::new(storage::audit::AuditRecorder::new(pool.clone()));
     let workflow_summaries = Arc::new(workflow_engine::WorkflowSummaryStore::new(pool.clone()));
@@ -397,7 +411,7 @@ async fn build_state_with(
     let workflow_approvals = Arc::new(workflow_engine::ApprovalStore::new(pool.clone()));
     let collab_hub = Arc::new(collab::CollabHub::new(
         pool.clone(),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
         Arc::clone(&storage),
     ));
     let tabular_svc = std::sync::Arc::new(tabular::TabularService::new(
@@ -411,7 +425,7 @@ async fn build_state_with(
         config: Arc::new(config),
         insights: std::sync::Arc::new(api::insights::InsightsService::new(pool.clone())),
         db: api::state::ReadinessProbe::new(pool.clone()),
-        authz: Arc::new(AllowAll),
+        authz: Arc::new(AllowAll::default()),
         jwks,
         sessions: sessions.clone(),
         http: reqwest::Client::new(),
@@ -609,6 +623,28 @@ async fn chat_thread_lifecycle_over_http() {
     let shares = body_json(resp).await;
     // 応答形状のみ検証（この統合テストの AllowAll モックはタプルを永続しないため件数は不問）。
     assert!(shares["shares"].is_array());
+    // フォルダがまだ無い会話では、状態だけを返す（名前は無い）。
+    assert_eq!(shares["workspace"]["state"], "absent");
+    assert!(shares["workspace"]["name"].is_null());
+
+    // 会話の役割に合わない作業フォルダの権限は 400。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/threads/{tid}/shares"))
+                .header(COOKIE, &cookie)
+                .header("x-csrf-token", csrf)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"target":{"type":"user","id":"bob"},"role":"viewer","workspace_access":"editor"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
     let resp = app
         .clone()
@@ -1960,6 +1996,82 @@ async fn create_thread_with_search_folder() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
+/// 共有の一覧は、会話の作業フォルダの状態を返す。名前は、選んだフォルダを見られるときだけ返す。
+#[tokio::test]
+async fn thread_shares_describe_the_workspace() {
+    let Some((state, sessions)) = build_state(true).await else {
+        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
+        return;
+    };
+    let (cookie, csrf) = login(&sessions, "sid-share-workspace").await;
+    let auth = (cookie.as_str(), csrf);
+    let store = state.chat.clone().unwrap();
+    let app = build_router(state);
+    let new_folder = |name: String| {
+        let app = app.clone();
+        async move {
+            let body = Some(serde_json::json!({ "name": name }));
+            let (status, folder) = send_json(&app, "POST", "/folders", auth, body).await;
+            assert_eq!(status, StatusCode::OK, "{folder}");
+            folder["id"].as_str().unwrap().to_string()
+        }
+    };
+    let new_thread = |workspace: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let body = Some(serde_json::json!({ "title": "共有", "workspace": workspace }));
+            let (status, thread) = send_json(&app, "POST", "/threads", auth, body).await;
+            assert_eq!(status, StatusCode::OK, "{thread}");
+            thread["id"].as_str().unwrap().to_string()
+        }
+    };
+    let workspace_of = |tid: String| {
+        let app = app.clone();
+        async move {
+            let uri = format!("/threads/{tid}/shares");
+            let (status, body) = send_json(&app, "GET", &uri, auth, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["workspace"].clone()
+        }
+    };
+
+    let name = format!("資料-{}", uuid::Uuid::new_v4().simple());
+    let folder = new_folder(name.clone()).await;
+    let chosen = new_thread(serde_json::json!({ "mode": "existing", "folder_id": folder })).await;
+    assert_eq!(
+        workspace_of(chosen.clone()).await,
+        serde_json::json!({ "state": "chosen", "name": name })
+    );
+
+    // 作る場所だけを選んだ会話: できるまでは「まだ無い」、できたら「自動で作った」（名前は出さない）。
+    let under = new_thread(serde_json::json!({ "mode": "new_under", "folder_id": folder })).await;
+    assert_eq!(workspace_of(under.clone()).await["state"], "absent");
+    let made = new_folder(format!("ws-{}", uuid::Uuid::new_v4().simple())).await;
+    store
+        .set_workspace_folder_if_absent(under.parse().unwrap(), "default", made.parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        workspace_of(under).await,
+        serde_json::json!({ "state": "created", "name": null })
+    );
+
+    // 選んだフォルダを引けなくなったら、名前を返さない。
+    store
+        .set_thread_workspace(
+            chosen.parse().unwrap(),
+            "default",
+            Some(uuid::Uuid::new_v4()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        workspace_of(chosen).await,
+        serde_json::json!({ "state": "chosen", "name": null })
+    );
+}
+
 /// 会話の分岐（#1166）: 編集して送り直す（`edit_of`）→ 兄弟が載る → 枝の切り替え（204）→
 /// 新しいチャットに分岐（201）。存在しないメッセージは 404。
 #[tokio::test]
@@ -2221,7 +2333,7 @@ fn fake_search(pool: sqlx::PgPool) -> Arc<rag::SearchService> {
         Arc::new(ZeroReranker),
         Arc::new(EmptyVectors),
         Arc::new(rag::TantivyFulltext::new(&dir)),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
         storage::audit::AuditRecorder::new(pool),
     ))
 }
@@ -2657,7 +2769,7 @@ async fn regenerate_with_context_over_http() {
         Arc::new(rag::TantivyFulltext::new(
             std::env::temp_dir().join(format!("regen-http-{}", uuid::Uuid::new_v4())),
         )),
-        Arc::new(AllowAll),
+        Arc::new(AllowAll::default()),
         storage::audit::AuditRecorder::new(pool.clone()),
     )));
     let store = state.chat.clone().unwrap();
