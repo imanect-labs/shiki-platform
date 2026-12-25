@@ -5834,17 +5834,57 @@ async fn upload_gc_reclaims_expired_pending_uploads() {
     );
 }
 
-/// TTL sweep（#468）は 1 バッチ（500 行）を超える取り残しも 1 周で回収し切る。
+/// TTL sweep（#468）は 1 バッチ（500 行）を超える取り残しも 1 周で回収し切り、かつ 1 バッチの上限を守る。
 ///
 /// 既存デプロイへの初回投入では、それまで溜まった中断アップロードがまとめて対象になる。
-/// バッチ境界でループが止まると回収が何周にも渡って遅延するため、跨げることを確かめる。
+/// バッチ境界でループが止まると回収が何周にも渡って遅延し、上限が効かないと 1 文で全部消して
+/// 長いトランザクションになるため、両方を確かめる。
+///
+/// sweep は全テナント横断なので、共有の表では並行するテストの sweep と行を取り合う（相手が掴んだ行を
+/// SKIP LOCKED で飛ばして終わり、相手の commit 前に数えると残って見える・#1617）。1 本だけの接続に
+/// 同名の一時表を置き（`pg_temp` は `public` より先に引かれる）、ほかのテストから見えない行で確かめる。
 #[tokio::test]
 async fn upload_gc_sweeps_across_batch_boundary() {
-    let Some(Ctx { service, pool, .. }) = setup().await else {
+    let Some(Ctx {
+        pool, authz, store, ..
+    }) = setup().await
+    else {
         return;
     };
     let org = format!("gc-batch-{}", Uuid::new_v4());
     let tenant = "default";
+
+    // 一時表は接続に付くので、プールの接続は 1 本に限る。
+    let isolated = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("専用の接続");
+    let service = StorageService::new(
+        isolated.clone(),
+        store,
+        authz,
+        Duration::from_secs(300),
+        Duration::from_secs(900),
+        5 * 1024 * 1024 * 1024,
+    );
+    // 「行が消えた後に VACUUM された」統計（ページはあるが 0 行）を作る。`IN (SELECT ... LIMIT)` は
+    // この統計で副問い合わせが行ごとに実行し直され、上限が破れた。一時表は autovacuum の対象に
+    // ならないので、統計はこのまま変わらない。
+    for sql in [
+        "CREATE TEMP TABLE pending_upload (LIKE public.pending_upload INCLUDING ALL)",
+        "INSERT INTO pending_upload \
+           (org, tenant_id, name, content_type, declared_sha256, declared_size, \
+            staging_key, created_by) \
+         VALUES ('seed', 'default', 'x.txt', 'text/plain', 'deadbeef', 0, 'seed', 'u')",
+        "DELETE FROM pending_upload WHERE tenant_id = 'default' AND org = 'seed'",
+        "VACUUM (TRUNCATE false) pending_upload",
+    ] {
+        sqlx::query(sql)
+            .execute(&isolated)
+            .await
+            .expect("一時表の用意");
+    }
 
     // オブジェクトを伴わない行だけを直接入れる（バッチ境界の検証が目的で、
     // 実バイトの有無は sweep のループ制御に影響しない）。
@@ -5860,29 +5900,39 @@ async fn upload_gc_sweeps_across_batch_boundary() {
     .bind(&org)
     .bind(tenant)
     .bind(n)
-    .execute(&pool)
+    .execute(&isolated)
     .await
     .expect("バックログ投入");
 
-    // 返り値（全テナント横断の件数）ではなく **自分の org の行だけ**を見る。共有 DB で
-    // 並行するテストの sweep も同じ行を claim しうるため、件数アサーションは競合する
-    // （`share_link_sweep_ignores_poison_kind` と同じ作法）。
-    service
+    let reclaimed = service
         .sweep_expired_pending_uploads(Duration::from_secs(24 * 60 * 60))
         .await
         .expect("TTL sweep");
+    assert_eq!(
+        reclaimed, n as usize,
+        "1 回の sweep で {n} 行すべて回収される（バッチ境界で止まらない）"
+    );
 
     let left: i64 =
         sqlx::query_scalar("SELECT count(*) FROM pending_upload WHERE org = $1 AND tenant_id = $2")
             .bind(&org)
             .bind(tenant)
-            .fetch_one(&pool)
+            .fetch_one(&isolated)
             .await
             .expect("残数");
-    assert_eq!(
-        left, 0,
-        "1 回の sweep で {n} 行すべて回収される（バッチ境界で止まらない）"
-    );
+    assert_eq!(left, 0, "回収した行は表に残らない");
+
+    // 監査はバッチごと・org ごとに 1 件なので、件数の並びが 1 文で消した行数になる。
+    let batches: Vec<i64> = sqlx::query_scalar(
+        "SELECT (metadata->>'count')::bigint FROM audit_log \
+          WHERE org = $1 AND tenant_id = $2 AND action = 'storage.upload_gc.expire' ORDER BY id",
+    )
+    .bind(&org)
+    .bind(tenant)
+    .fetch_all(&pool)
+    .await
+    .expect("監査取得");
+    assert_eq!(batches, [500, 20], "1 文で消すのは 1 バッチの上限まで");
 }
 
 /// 孤児 sweep（#468）: `pending_upload` に対応行が無い staging/incoming を回収する。
