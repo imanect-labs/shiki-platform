@@ -2201,6 +2201,30 @@ async fn archived_channel_rejects_late_agent_replies_and_writes() {
         env.svc.delete(&alice, trigger.id, None).await,
         Err(Error::Forbidden(_))
     ));
+    // 管理の書き込み（名前・トピック・役割・退出／除名）も止まる。アーカイブの解除だけはできる。
+    env.svc.join(&env.ctx("bob"), ch.id, None).await.ok();
+    assert!(matches!(
+        env.svc
+            .update_channel(
+                &alice,
+                ch.id,
+                messaging::UpdateChannel {
+                    name: Some("新しい名前".into()),
+                    topic: None,
+                },
+                None,
+            )
+            .await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        env.svc.remove_member(&alice, ch.id, "alice", None).await,
+        Err(Error::Forbidden(_))
+    ));
+    env.svc
+        .set_archived(&alice, ch.id, false, None)
+        .await
+        .unwrap();
 }
 
 /// オブジェクトを持たないストア（テナント撤去の試験用。列挙は空・削除は何もしない）。
@@ -2795,17 +2819,30 @@ async fn leaving_the_org_signals_open_subscriptions() {
         )
         .await
         .unwrap();
+    // bob が参加していない公開チャンネル（組織の member なら参加せずに開いて購読できる）。
+    let public = env
+        .svc
+        .create_channel(
+            &alice,
+            create("参加していない公開", ChannelKind::Public),
+            None,
+        )
+        .await
+        .unwrap();
     let mut sub = env.svc.hub().subscribe(&env.tenant, ch.id);
+    let mut open_sub = env.svc.hub().subscribe(&env.tenant, public.id);
     env.svc
         .notify_left_org(bob.tenant(), bob.org(), "bob")
         .await;
-    let got = tokio::time::timeout(std::time::Duration::from_secs(5), sub.recv())
-        .await
-        .expect("Leave が届く");
-    assert!(
-        matches!(got, Some(Signal::Leave { ref user_id }) if user_id == "bob"),
-        "{got:?}"
-    );
+    for s in [&mut sub, &mut open_sub] {
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), s.recv())
+            .await
+            .expect("Leave が届く");
+        assert!(
+            matches!(got, Some(Signal::Leave { ref user_id }) if user_id == "bob"),
+            "{got:?}"
+        );
+    }
 }
 
 /// テナント移行の事前検査（`count_tenant_rows`）は、実行ロール（RLS を迂回しない）でもメッセージの行を数える。
@@ -2835,4 +2872,97 @@ async fn tenant_row_counts_see_messaging_rows_under_rls() {
             .await
             .unwrap();
     assert_eq!(counts, vec![("channel".to_string(), 1)]);
+}
+
+/// 回答を作っている間に、文脈に使った発言を書き直す LLM の代役。
+struct EditsWhileAnswering {
+    svc: Arc<MessagingService>,
+    author: AuthContext,
+    message: Mutex<Option<Uuid>>,
+}
+
+#[async_trait]
+impl AgentRuntime for EditsWhileAnswering {
+    async fn answer(&self, _ctx: &AuthContext, _req: &AgentRequest) -> Result<AgentAnswer, Error> {
+        let id = self.message.lock().unwrap().expect("編集する発言");
+        self.svc
+            .edit(&self.author, id, text("伏せたい内容は消しました"), None)
+            .await?;
+        Ok(AgentAnswer {
+            text: "伏せる前の本文を引用した回答".into(),
+            sources: vec![],
+            create_chat: None,
+        })
+    }
+
+    async fn start_chat(
+        &self,
+        _ctx: &AuthContext,
+        _title: &str,
+        _req: &AgentRequest,
+    ) -> Result<Uuid, Error> {
+        Err(Error::Unavailable("使わない"))
+    }
+
+    async fn chat_status(
+        &self,
+        _ctx: &AuthContext,
+        _thread: Uuid,
+    ) -> Result<(Vec<PendingApprovalRef>, bool), Error> {
+        Ok((vec![], false))
+    }
+}
+
+/// 生成の間に文脈の発言が編集されたら、回答を保存しない（伏せた文面を回答に残さない）。
+#[tokio::test]
+async fn agent_discards_answers_when_the_context_changes_meanwhile() {
+    let Some(env) = setup().await else { return };
+    let alice = env.ctx("alice");
+    let ch = env
+        .svc
+        .create_channel(&alice, create("生成中の編集", ChannelKind::Public), None)
+        .await
+        .unwrap();
+    let trigger = env
+        .svc
+        .post(
+            &alice,
+            ch.id,
+            NewMessage {
+                parent_id: None,
+                blocks: vec![
+                    ContentBlock::Mention {
+                        mention: Mention::Agent,
+                    },
+                    ContentBlock::Text {
+                        text: " これをまとめて（伏せたい内容）".into(),
+                    },
+                ],
+                agent_private: false,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let rt = Arc::new(EditsWhileAnswering {
+        svc: env.svc.clone(),
+        author: alice.clone(),
+        message: Mutex::new(Some(trigger.id)),
+    });
+    let runtime: Arc<dyn AgentRuntime> = rt;
+    let r = env
+        .svc
+        .invoke_agent(&alice, &runtime, trigger.id, ReplyMode::Public, None)
+        .await;
+    assert!(matches!(r, Err(Error::Conflict(_))), "{r:?}");
+    let thread = env.svc.thread(&alice, ch.id, trigger.id).await.unwrap();
+    assert!(thread
+        .iter()
+        .all(|m| m.author.kind != messaging::AuthorKind::Assistant));
+    assert!(env
+        .svc
+        .agent_replies(&alice, ch.id)
+        .await
+        .unwrap()
+        .is_empty());
 }
