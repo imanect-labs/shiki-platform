@@ -14,7 +14,7 @@ fn object_store_kind(e: &ObjectStoreError) -> &'static str {
     }
 }
 
-fn storage_kind(e: &StorageError) -> &'static str {
+pub(crate) fn storage_kind(e: &StorageError) -> &'static str {
     match e {
         StorageError::Forbidden => "forbidden",
         StorageError::NotFound => "not_found",
