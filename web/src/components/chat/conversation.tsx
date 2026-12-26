@@ -86,7 +86,7 @@ import { CitationSources } from "./citations/citation-sources";
 import { EvidenceTable, EvidenceToggle } from "./citations/evidence-table";
 import { SourcePanelAside, SourcePanelSheet } from "./citations/source-panel";
 import { type ToolActivityItem } from "./tool-activity";
-import { AttachmentThumb, isImageAttachment } from "./attachment-thumb";
+import { AttachmentThumb, isImageAttachment, normalizeNodeId } from "./attachment-thumb";
 import { StreamWaitingLine, useStreamWaiting } from "./stream-waiting";
 import { PastWorkLoading } from "./past-work-toggle";
 import {
@@ -765,7 +765,10 @@ export function Conversation({
           // 却下した操作は失敗ではなく「却下しました」と出す（3-A-8）。
           const tools = res.approved
             ? s.tools
-            : s.tools.map((t) => (t.id === res.tool_call_id ? { ...t, rejected: true } : t));
+            : // 呼び出し ID は使い回され得るので、結果がまだ無い（いま承認を待っていた）呼び出しにだけ付ける。
+              s.tools.map((t) =>
+                t.id === res.tool_call_id && t.ok === undefined ? { ...t, rejected: true } : t,
+              );
           return s.approval?.tool_call_id === res.tool_call_id
             ? { ...s, tools, approval: null, approvalPending: false }
             : { ...s, tools };
@@ -969,7 +972,13 @@ export function Conversation({
       setEditingId(null);
       const attachments = m.content
         .filter((b): b is Extract<ContentBlock, { type: "file_ref" }> => b.type === "file_ref")
-        .map((b) => ({ node_id: b.node_id, name: b.name }));
+        // UUID でない添付（検証の導入前に API で直接書かれた値）はファイルを指せず、付け直すと
+        // サーバが 400 で断って本文も直せなくなるので外す。旧表記の UUID（ハイフンなし・波括弧・
+        // urn）はサーバと同じ規則で正規形に揃えて残す（#896）。
+        .flatMap((b) => {
+          const nodeId = normalizeNodeId(b.node_id);
+          return nodeId ? [{ node_id: nodeId, name: b.name }] : [];
+        });
       const context = m.content.find(
         (b): b is Extract<ContentBlock, { type: "selection_context" }> => b.type === "selection_context",
       )?.context;

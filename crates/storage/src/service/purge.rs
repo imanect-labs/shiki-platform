@@ -403,6 +403,16 @@ impl StorageService {
         .bind(ids)
         .execute(&mut *conn)
         .await?;
+        // 直接の共有の写し（外部キーは無い・0181）。共有もノードの行を FOR KEY SHARE で押さえてから書くので、
+        // ここで消した後に新しい行は入らない。
+        sqlx::query(
+            "DELETE FROM node_direct_share WHERE tenant_id = $1 AND org = $2 AND node_id = ANY($3)",
+        )
+        .bind(ctx.tenant_id())
+        .bind(ctx.org())
+        .bind(ids)
+        .execute(&mut *conn)
+        .await?;
         // Office の編集のロック（外部キーは無い・0048・期限で消える助言のロック）。
         sqlx::query("DELETE FROM office_lock WHERE tenant_id = $1 AND file_id = ANY($2)")
             .bind(ctx.tenant_id())

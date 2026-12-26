@@ -59,12 +59,15 @@
      -H 'tracestate: ext=leak' -b 'shiki_session=<テスト用アカウントのセッション>' http://<web>/api/me
    ```
    Tempo で TraceQL `{ trace:id = "0af7651916cd43dd8448eb211c80319c" }` が**何も返さない**こと、
-   `{ resource.service.name = "shiki-web" && span.http.route = "/api/[...path]/route" }` で新しいトレースが出ることを見る。
+   `{ resource.service.name = "shiki-web" && span.http.route = "/src/app/api/[...path]/route" }` で新しいトレースが出ることを見る。
+   > **中継のルート名は、web をビルドした場所で変わる。** Next.js（15.1）は route handler のルート名を、ファイルの絶対パスを
+   > 最初の `/app/` で切って作る。配布イメージ（`web/Dockerfile`）は `/app` でビルドするので `/src/app/api/[...path]/route`、
+   > リポジトリを直接ビルドしたとき（`web/e2e/otel-export.spec.ts`）は `/api/[...path]/route` になる。
 3. **生 URL が出ないこと。** 2. のトレースの span（web・api とも）の名前と属性に、ID 入りのパスやクエリが無いこと。
    `span.http.route` と `span.http.response.status_code = 200`（整数）で絞れること。
 4. **web → api が同じトレースで見えること（信頼済みの内部経路）。** api の
    `SHIKI__TELEMETRY__TRUST_INCOMING_TRACE_CONTEXT=true` で起動し直し、2. と同じリクエストを送る。web の
-   `GET /api/[...path]/route` の下に api の `GET /me` がぶら下がり、trace_id が外部の値と違うことを見る。監査ログに残る
+   `GET /src/app/api/[...path]/route` の下に api の `GET /me` がぶら下がり、trace_id が外部の値と違うことを見る。監査ログに残る
    trace_id も同じ値になる。
 5. 確かめ終わったら、本番の設定は上の 3 条件を満たすまで `false` に戻す。
 
@@ -139,6 +142,68 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 
 取り込みジョブ・一括処理などは複数ファイルを 1 回で扱うため、その所要時間を特定のファイルのせいにしない。
 バッチ単位（ジョブ単位）の遅さとして扱う。本文検索の所要時間も、ヒットした個々のファイルではなく検索 1 回の遅さとして扱う。
+
+## 画面で起きたエラーを調べる
+
+画面が落ちる・ボタンが効かないといったエラーは、web の標準出力に `event: "web.error.raised"` の JSON 1 行で残る
+（形の定義は `web/src/lib/web-error.ts`）。外部のサービスは使わないので、外に送れないオンプレでも同じように動く。
+画面の描画中に落ちたときは、利用者には日本語のエラー画面と「再試行」（読み込み直し）が出る（例外の文言は出さない）。
+
+| `source` | 何が起きたか | どこで拾うか |
+| --- | --- | --- |
+| `render` | 描画中の例外。エラー画面が出た | `error.tsx`・`global-error.tsx` → `/api/client-error` |
+| `uncaught` | ボタンなどの操作・タイマーの中の例外。画面は残っている | `window` の `error` → `/api/client-error` |
+| `unhandled_rejection` | 受け手の無い Promise の失敗 | `window` の `unhandledrejection` → `/api/client-error` |
+| `server_render` | サーバーでの描画の失敗 | `web/src/instrumentation.ts` の `onRequestError` |
+
+| 項目 | 中身 |
+| --- | --- |
+| `schema_version` | 記録の形式の番号（いまは 1） |
+| `error_type` | エラーの種類（`TypeError` など、決まった語彙だけ）。語彙に無いものは `Other`、Error でない値は `NonError` |
+| `route` | 画面のひな形（`/drive/[id]` の形）。分からないとき（土台のレイアウトごと落ちた・実在しない画面など）は付かない |
+| `file`・`line`・`column` | 起きた位置。`/_next/static/` 以下のファイル名と、圧縮後の行・列（ブラウザの記録だけ）。受けた web のビルドに実在するファイルのときだけ付く（更新の直後に、前の版を開いたままの画面で起きたものには付かない）。JS を取得できたことをブラウザの履歴で確かめられないとき（取得の結果を返さないブラウザなど）も付かない |
+| `digest` | Next.js が付けた番号（`server_render` だけ） |
+| `release` | Web のコミット（イメージのビルドで `SHIKI_BUILD_COMMIT` を渡したときだけ） |
+| `tab_id` | タブごとの使い捨ての番号（ブラウザの記録だけ）。同じタブで続けて起きたかを見る。利用者とは結び付かない |
+
+**例外の文言・生の URL・クエリ・入力や文書の中身・利用者の ID は、どの項目にも入らない。** 文言には利用者の入力が
+そのまま入ることがある（`JSON.parse` の失敗など）ため、伏せ字にしても残さない。
+
+### 手順
+
+1. **web の標準出力から引く。** コンテナのログをそのまま絞る。
+   ```sh
+   docker logs <web のコンテナ> 2>&1 | grep '"web.error.raised"'
+   kubectl logs deploy/<web> | grep '"web.error.raised"'
+   ```
+   コンテナの標準出力を Loki に集めている環境なら、web のログに `| json | event="web.error.raised"`、画面で絞るなら
+   `| route="/drive"`。リポジトリの Compose の監視構成（otel-collector）は OTLP で届いたログだけを Loki に送るので、
+   標準出力を集める仕組みが別に要る。アプリ全体が落ちたときは `route` が付かないので、件数を見るときは画面で絞らない。
+   新しい版で増えたかは `release` か `file`（名前にビルドのハッシュが付く）で分ける。
+2. **位置を見る。** `file` が `chunks/app/` で始まれば、その画面のコード。`file`・`line`・`column` から元の行へ戻す仕組みは
+   まだ無いので、同じ版のビルドの該当の列の前後を読む。
+3. **`server_render` は `digest` で引く。** Next.js 自身が同じ番号でエラーを標準エラー出力に書く（こちらには**例外の文言が
+   入りうる**ので、写すときは中身を確かめる）。
+
+### 数えるときの注意
+
+- 同じエラー（種類・位置・画面のひな形が同じ）は、タブごとに 1 回だけ送る。位置が分からないものはまとめない。1 つのタブから送るのは 20 件まで。
+  位置が分かるものは読み込み直しても増えない（同じ部品がビルドで複数の JS に複製されていると、その数までは分かれて出る）。**行の数は「起きた回数」ではなく、おおよそ「起きたタブの数」。**
+  番号と送信済みの控えはタブを閉じるまで残る（同じタブでログインし直しても続き、タブを複製すると複製先にも写る）。
+- サーバー描画の失敗はサーバー側だけが記録し、ブラウザからは送らない。ただし、同じ画面がサーバーでもブラウザでも
+  落ちるときは別々の失敗なので、`server_render` と `render` が 1 行ずつ出る。
+- 受け口はセッション Cookie の有無と同一オリジンだけを見る（検索の計測と同じ。有効性は確かめない）。急に増えたときは、
+  利用者の画面以外から送られた可能性も考える。
+- 画面には見えない失敗も `uncaught` に出ることがある（サーバーとブラウザの描画の食い違いを React が直したときなど）。
+
+### 拾えないもの
+
+- ログイン前の画面（セッションが無いので受け口が受けない）と、別オリジンで動くミニアプリ・スライドの砂箱の中のエラー。
+- 画面の JavaScript が動き出す前の失敗（最初の JS が読み込めないなど）。
+- 画面のコードが受け止めて案内を出しているもの（API の失敗など）。API の失敗は api の完了ログを見る。
+- 送信の失敗。`navigator.sendBeacon` が無い・通信できないときは記録されない（画面の動きは変わらない）。
+- `window` の `error` のうち例外の値が無いもの（ResizeObserver の通知・別オリジンのスクリプト）。画面のエラーではないので捨てる。
+- route handler（`/api/*` の中継）の例外と、サーバーで Error ではなく文字列を投げたもの。
 
 ## 番号が無いときの調べ方
 
