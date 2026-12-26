@@ -115,6 +115,36 @@ async function openWithComposerHeld(page: Page, url: string): Promise<() => void
   return release;
 }
 
+/// ページの requestAnimationFrame を溜めて止める。返す関数を呼ぶと、溜めた分を流して元に戻す。
+/// Playwright 自身の待ち（要素が動いていないかの確認）は別の世界の requestAnimationFrame を使うので止まらない。
+async function holdAnimationFrames(page: Page): Promise<() => Promise<void>> {
+  const held = await page.evaluateHandle(() => {
+    const original = {
+      request: window.requestAnimationFrame,
+      cancel: window.cancelAnimationFrame,
+    };
+    const queue = new Map<number, FrameRequestCallback>();
+    // 溜めた分の番号は、本物の番号と重ならない大きな数から振る。負の数は使わない: 吹き出しの位置を決める
+    // floating-ui が「まだ頼んでいない」の印に -1 を使い、そのまま取り消すので、溜めた分が消える。
+    let id = 1_000_000_000;
+    window.requestAnimationFrame = (callback) => {
+      queue.set(++id, callback);
+      return id;
+    };
+    window.cancelAnimationFrame = (handle) => {
+      if (!queue.delete(handle)) original.cancel.call(window, handle);
+    };
+    return {
+      flush() {
+        window.requestAnimationFrame = original.request;
+        window.cancelAnimationFrame = original.cancel;
+        for (const callback of queue.values()) callback(performance.now());
+      },
+    };
+  });
+  return () => held.evaluate((h) => h.flush());
+}
+
 test.describe("回答の評価", () => {
   test("👍/👎 を付け直せて、👎 には理由を選べ、再読込しても残る", async ({ page }) => {
     await loginViaKeycloak(page);
@@ -236,8 +266,42 @@ test.describe("回答の評価", () => {
     await expect(composer).not.toBeFocused();
     await expect(reason).toBeVisible();
     const saved = feedbackSaved(page, "PUT", (body) => body.category === "not_found");
+    // 理由を選ぶと吹き出しは閉じる（検索が無効な CI の構成）。消えていくボタンは見ず、保存で確かめる。
     await reason.click();
-    await expect(reason).toHaveAttribute("aria-pressed", "true");
+    await saved;
+  });
+
+  test("入力欄が出てから自動フォーカスが動くまでの間に 👎 を押しても、理由の吹き出しを閉じられない", async ({
+    page,
+  }) => {
+    // 自動フォーカスは、入力欄が出た次のフレームで移る。その 1 フレームの間に 👎 が押されると、
+    // 押す前の判定のままフォーカスを取り、開いた吹き出しが閉じていた（CI の flaky・#1609）。
+    // フレームを止めて、その順を確実に作る。
+    await loginViaKeycloak(page);
+    await page.getByLabel("メッセージを入力").fill("自動フォーカスの直前に押す E2E");
+    await page.getByRole("button", { name: "送信" }).click();
+    await page.waitForURL(/\/c\//);
+    const down = page.getByRole("button", { name: "役に立たなかった" }).last();
+    await expect(down).toBeVisible({ timeout: 30_000 });
+
+    const release = await openWithComposerHeld(page, page.url());
+    const composer = page.getByLabel("メッセージを入力");
+    await expect(down).toBeVisible({ timeout: 30_000 });
+    await expect(composer).toHaveCount(0);
+    const flushFrames = await holdAnimationFrames(page);
+    release();
+    await expect(composer).toBeVisible();
+    await expect(composer).not.toBeFocused();
+
+    await down.click();
+    const reason = page.getByRole("button", { name: "社内の情報が見つからない" });
+    await expect(reason).toBeVisible();
+    await flushFrames();
+    await expect(composer).not.toBeFocused();
+    await expect(reason).toBeVisible();
+    const saved = feedbackSaved(page, "PUT", (body) => body.category === "not_found");
+    // 理由を選ぶと吹き出しは閉じる（検索が無効な CI の構成）。消えていくボタンは見ず、保存で確かめる。
+    await reason.click();
     await saved;
   });
 });
