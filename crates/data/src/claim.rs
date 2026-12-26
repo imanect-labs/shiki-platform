@@ -6,10 +6,16 @@
 //! outbox の採番が動くまで走査しない（3 回目の検証 3-D-1・毎秒の全走査で PG が CPU を食っていた）。
 
 use sqlx::PgConnection;
+use storage::event::ClaimLock;
 
 use crate::DataError;
 
 /// `consumer` の未配送のイベントを 1 バッチ取る（`pool_id` は id の空間を分けるキー）。
+///
+/// **同じ Tx で先に [`storage::event::lock_consumer_seq`] を取っておくこと**。同じ consumer の並行はその
+/// ロックで直列化し、outbox の行は他のコンシューマの claim と衝突しないロック（[`ClaimLock::Serialized`]）で
+/// 取る。衝突するロックだと、workflow・RAG などが同じ行を処理している間は飛ばされ、SSE の差分配信が
+/// 相手の Tx の長さ＋1 窓ずつ遅れる。
 pub(crate) async fn claim_batch(
     tx: &mut PgConnection,
     hints: &storage::event::ClaimHints,
@@ -18,7 +24,14 @@ pub(crate) async fn claim_batch(
     limit: i64,
 ) -> Result<Vec<storage::OutboxEvent>, DataError> {
     let key = format!("{pool_id}\0{consumer}");
-    storage::event::claim_undelivered_hinted(&mut *tx, hints, &key, consumer, limit)
-        .await
-        .map_err(|e| DataError::Internal(format!("outbox: {e}")))
+    storage::event::claim_undelivered_hinted(
+        &mut *tx,
+        hints,
+        &key,
+        consumer,
+        limit,
+        ClaimLock::Serialized,
+    )
+    .await
+    .map_err(|e| DataError::Internal(format!("outbox: {e}")))
 }
