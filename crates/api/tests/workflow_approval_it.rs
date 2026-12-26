@@ -3464,7 +3464,7 @@ impl Env {
 /// 1. 期限の前に受け付けた判断の遷移が終わる前に、期限の回収が来た: 回収は判断の受付を待ち、期限切れにせず
 ///    その判断で決める（行は承認・run も承認の出口）。
 /// 2. 判断を受け付ける前に期限が過ぎた（判断できるかを確かめてから台帳の行を取るまでの間）: 遷移せずに断り
-///    （行を持つ Tx があれば待たずに 409 判断中・期限が確定した後は 409 期限切れ）、行は動かない（回収で時間切れの
+///    （行を持つ Tx があれば短く待ち、空かなければ 409 判断中・期限が確定した後は 409 期限切れ）、行は動かない（回収で時間切れの
 ///    出口へ進む）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn decisions_racing_the_deadline_keep_the_row_and_the_run_in_step() {
@@ -3565,7 +3565,7 @@ async fn decisions_racing_the_deadline_keep_the_row_and_the_run_in_step() {
     );
 
     // 2. 判断できるかを確かめた後、台帳の行を取る前に期限が過ぎる（ほかの Tx が台帳の行を持ったまま期限を過ぎさせる）。
-    //    受付は行のロックを待たずに「判断中」で断り（接続を持ったまま待たない）、行は動かない。期限が確定した後の
+    //    受付は行のロックを短い上限（0.5 秒）まで待って「判断中」で断り、行は動かない。期限が確定した後の
     //    判断は 409 期限切れ。
     let item = env
         .item_for(&env.bob, second)
@@ -3593,7 +3593,7 @@ async fn decisions_racing_the_deadline_keep_the_row_and_the_run_in_step() {
         )),
     )
     .await
-    .expect("台帳の行のロックを待たない")
+    .expect("台帳の行のロックを待ち続けない")
     .unwrap();
     let status = resp.status();
     let body: Value =

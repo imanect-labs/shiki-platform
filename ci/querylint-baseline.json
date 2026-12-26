@@ -4696,13 +4696,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "workflow_approval",
-      "fingerprint": "b62a00d1781ebda6"
-    },
-    {
-      "path": "crates/workflow-engine/src/approval/inbox.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "workflow_approval",
       "fingerprint": "e2450320d393ec69"
     },
     {
