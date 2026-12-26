@@ -492,6 +492,14 @@ jobs:
           # 画像最適化 API（/_next/image）は閉じていること（理由はスクリプトの先頭）。
           bash scripts/check-next-image-closed.sh http://127.0.0.1:13000 \
             || { docker logs web-smoke; exit 1; }
+          # 対応表（source map）がイメージにあり、ブラウザからは取れないこと。
+          map=$(docker exec web-smoke sh -c 'cd .next/source-maps && find static/chunks -name "*.js.map" | head -n 1')
+          [ -n "$map" ] || { echo "対応表が無い"; exit 1; }
+          for path in "_next/${map}" "_next/source-maps/${map}" "source-maps/${map}" ".next/source-maps/${map}"; do
+            code=$(curl -s --globoff --path-as-is -o /tmp/map -w '%{http_code}' "http://127.0.0.1:13000/$path")
+            [ "$code" != "200" ] && ! grep -q '"mappings"' /tmp/map || { echo "対応表が取れてしまう: /$path ($code)"; exit 1; }
+          done
+          echo "  対応表はイメージの中だけにある"
           # 非 root で動いていること。
           u=$(docker exec web-smoke id -u)
           echo "  uid=$u"

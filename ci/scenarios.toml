@@ -487,6 +487,7 @@ paths = [
     "web/src/app/api/client-timing/route.ts",
     "web/src/lib/web-error.ts",
     "web/src/lib/client-error.ts",
+    "web/src/lib/source-position.ts",
     "web/src/components/errors/error-reporter.tsx",
     "web/src/app/api/client-error/route.ts",
     "web/e2e/fixtures/fail-server-render.cjs",
