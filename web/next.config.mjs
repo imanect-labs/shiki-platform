@@ -33,7 +33,11 @@ const routeTemplates = (existsSync(appDir) ? readdirSync(appDir, { recursive: tr
 const sourceMaps = process.env.SHIKI_SOURCE_MAPS !== "0";
 
 const nextConfig = {
+  // `webpack()` を書くと、Next.js はビルドを別プロセスに分けるのを既定でやめる。分けたままにして、メモリの山を抑える。
+  experimental: { webpackBuildWorker: true },
   webpack(config, { dev, isServer, webpack }) {
+    // 対応表の有無は、そのままではビルドのキャッシュの鍵に入らない（無しで作った分を使い回すと、対応表が出ない）。
+    if (!dev && typeof config.cache === "object") config.cache.version += `|source-maps=${sourceMaps}`;
     if (sourceMaps && !dev && !isServer) {
       config.plugins.push(
         new webpack.SourceMapDevToolPlugin({
