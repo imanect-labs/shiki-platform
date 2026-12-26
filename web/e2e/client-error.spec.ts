@@ -190,6 +190,11 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await settle();
     expect(added()).toHaveLength(1);
     const [line] = added();
+    // 起動するビルドに埋めた版（渡さずにビルドしたら空）。CI は配布するイメージと同じく必ず埋める。
+    const built = JSON.parse(await readFile(path.join(DIST_DIR, "required-server-files.json"), "utf8"));
+    const release: string = built.config.env.SHIKI_BUILD_COMMIT;
+    if (process.env.CI) expect(release).toMatch(/^[0-9a-f]{40}$/);
+    expect(line.release).toBe(release || undefined);
     expect(line).toMatchObject({
       event: "web.error.raised",
       schema_version: 1,
