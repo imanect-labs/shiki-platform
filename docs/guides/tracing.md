@@ -88,9 +88,10 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 
 | 記録 | 出どころ | いつ出るか | 中身 |
 | --- | --- | --- | --- |
-| `event: "bff.relay"` | web の標準出力（JSON 1 行） | 名前検索（`GET /nodes` の `q` 指定時）・本文検索（`POST /search`）は毎回。それ以外のルートは中継エラーのときだけ | `inquiry_id`・`operation`（`drive_name_search` / `content_search` / `other`）・`status`・`outcome`・`upstream_ms`・`trace_id`（web の OTel が有効なとき） |
-| `event: "web.client_timing"` | web の標準出力（JSON 1 行） | ブラウザが名前検索・本文検索の応答を受け取り終えたとき（`navigator.sendBeacon` で `/api/client-timing` へ） | `inquiry_id`・`kind`（`drive_name_search` / `content_search`）・`status`・`outcome`（`received` / `body_failed`）・`headers_ms`・`received_ms` |
-| 完了ログ `request` | api の標準出力 | api が応答を返すとき（届いても、処理の途中や途中で切れたものには無い） | `inquiry_id`・`trace_id`・`http.route`・status・所要時間 |
+| `event: "bff.relay"` | web の標準出力（JSON 1 行） | 名前検索（`GET /nodes` の `q` 指定時）・本文検索（`POST /search`）は毎回。それ以外のルートは `outcome` が `upstream` 以外のときだけ | `inquiry_id`・`operation`（`drive_name_search` / `content_search` / `other`）・`status`・`outcome`・`upstream_ms`・`trace_id`（web の OTel が有効なとき） |
+| `event: "web.client_timing"` | web の標準出力（JSON 1 行） | ブラウザが名前検索・本文検索の応答の本文を受け取り終えたとき、または読む途中で失敗したとき（`navigator.sendBeacon` で `/api/client-timing` へ） | `inquiry_id`・`kind`（`drive_name_search` / `content_search`）・`status`・`outcome`（`received` / `body_failed`）・`headers_ms`・`received_ms` |
+| `event: "web.error.raised"`（`source: "api_5xx"`） | web の標準出力（JSON 1 行） | 画面の `apiFetch` が 5xx を受け取り、記録が web に届き、1 つのタブの上限に達していないとき | `inquiry_id`・`method`・`status`・`route`（画面のひな形）ほか（「画面で起きたエラーを調べる」の表） |
+| 完了ログ `request` | api の標準出力 | api がレスポンスを組み立てた時点（本文を送り終えたか・ブラウザが受け取ったかは分からない。処理の途中のものには無い） | `inquiry_id`・`trace_id`・`http.route`・status・所要時間 |
 | span | Tempo | api（と web の OTel が有効なら web）| `shiki.inquiry_id`（api の span）・`trace_id` |
 | `rag_search_log` | DB | 本文検索ごと | `trace_id` |
 
@@ -103,20 +104,20 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 | `upstream` | 上流（api）が応答した | 上流の status |
 | `upstream_unavailable` | 上流との接続を確立できなかった（接続拒否・名前解決の失敗・接続の時間切れ。停止・再起動中など）。api には届いていない | 503 に置き換え |
 | `upstream_disconnected` | 接続した後、応答ヘッダの前に切れた（送信後の切断など）。api に届いて処理が進んでいることがある | 503 に置き換え |
-| `gateway_failure` | 上流の手前の経路（ロードバランサ等）が本文なしの 502/504 を返した。504（時間切れ）などでは api に届いて処理が進んでいることがある | 503 に置き換え |
+| `gateway_failure` | JSON でない 502/504 が返った。多くは上流の手前の経路（ロードバランサ等）のものだが、**api 自身が返した応答のこともある**（画像の代理取得で取得先が失敗したときなど）。504（時間切れ）などでは api に届いて処理が進んでいることがある | 503 に置き換え |
 | `client_aborted` | 上流の応答ヘッダが来る前にブラウザが離れた。要求はすでに api へ送られていて、api 側では処理が終わっていることがある | 499 |
 
 ### 手順
 
 1. **番号で Web の記録を引く。** Loki なら web のログに `|= "<番号>"` か `| json | inquiry_id="<番号>"`。
-   名前検索・本文検索なら `bff.relay` が 1 行、ブラウザが受け取り終えていれば `web.client_timing` も 1 行出る。それ以外の操作で
-   出るのは、中継エラーのときの `bff.relay` だけ（api が応答していれば、5xx でも出ない）。無ければ手順 3 へ進む。
-2. **上流に届いたかを `outcome` で分ける。** api に届いていないと言い切れるのは `upstream_unavailable` だけ（api の停止・再起動・
-   接続先の設定を疑う）。`upstream_disconnected`（api の異常終了・接続の切断を疑う）・`gateway_failure`（web と api の間の経路を疑う）・
+   どの記録がいつ出るかは上の表。`bff.relay` があれば手順 2 へ、無ければ（検索以外で api の応答をそのまま返したときなど）
+   手順 3 へ進む。
+2. **`bff.relay` があれば、上流に届いたかを `outcome` で分ける。** api に届いていないと言い切れるのは `upstream_unavailable` だけ（api の停止・再起動・
+   接続先の設定を疑う）。`upstream_disconnected`（api の異常終了・接続の切断を疑う）・`gateway_failure`（web と api の間の経路か、api 自身の 502/504 を疑う）・
    `client_aborted` は、api に届いている場合がある
-   ので、**必ず次の手順で api の完了ログを同じ番号で引く**。あれば届いて応答まで終わっている。**無いことだけでは、届かなかった
-   とは言えない**（完了ログは応答を返すときに出るので、処理の途中・途中で落ちた・ログが欠けた場合も無い）。
-3. **api の完了ログを同じ番号で引く。** api が応答を返すところまで進んでいれば 1 行ある。`| json | fields_inquiry_id="<番号>"`（完了ログ `request`）。
+   ので、**必ず次の手順で api の完了ログを同じ番号で引く**。あれば api に届き、レスポンスの組み立てまで進んでいる（本文を
+   送り終えたかは分からない）。**無いことだけでは、届かなかったとは言えない**（処理の途中・途中で落ちた・ログが欠けた場合も無い）。
+3. **api の完了ログを同じ番号で引く。** api がレスポンスを組み立てるところまで進んでいれば 1 行ある。`| json | fields_inquiry_id="<番号>"`（完了ログ `request`）。
    そこにある `trace_id` で、Tempo（TraceQL `{ trace:id = "<trace_id>" }`、または `{ span.shiki.inquiry_id = "<番号>" }`）と、
    本文検索なら `rag_search_log`（`trace_id` 列）を引く。Tempo の span は OTLP のエクスポートが有効なときだけある。
    既定の compose（OTLP 無効・Loki も起動しない）では、完了ログは `docker compose logs shiki-server | grep '<番号>'` で探し、
@@ -225,14 +226,14 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 
 1. 記録の `ts`（失敗が web に届いた時刻。呼び出しを始めたのはその前）・`route`・`method` から、その画面が呼ぶ API の見当を付ける。
 2. api の完了ログを、その時間帯と `http.route`・`method` で絞る。時間のかかる処理は、完了ログが画面の記録より後に出ることもある。
-   **画面の記録の `status` では候補を外さない。** 専用の中継も、上流側の 502・504 や接続の失敗を 503 に置き換えて返すので、
-   api の完了ログの status と違うことや、完了ログが無いことがある。
+   **画面の記録の `status` では候補を外さない。** 専用の中継も、JSON でない 502・504 と接続の失敗を 503 に置き換えて
+   返すので、api の完了ログの status と違うことや、完了ログが無いことがある。
 3. `api_network` なら、同じ時間帯の web の `bff.relay` も見る（`client_aborted` は、応答の前にブラウザとの通信が切れたもの）。
-   検索以外の操作では、api が応答していれば出ない。専用の中継は、どの場合も出さない。
+   出る条件は「記録の在りか」の表。専用の中継は、どの場合も出さない。
 
-**どちらにも見つからなくても、届かなかった・処理されなかったとは言えない。** api が応答した直後にブラウザとの通信だけが切れると
-`bff.relay` は出ず、api が処理の途中なら完了ログもまだ無い。更新の操作は反映されていることがあるので、データか監査ログ
-（監査対象の操作なら）で確かめる。
+**どちらにも見つからなくても、届かなかった・処理されなかったとは言えない。** 検索以外の操作では、api が応答した直後にブラウザとの
+通信だけが切れても `bff.relay` は出ず（`outcome` が `upstream` のため）、api が処理の途中なら完了ログもまだ無い。
+更新の操作は反映されていることがあるので、データか監査ログ（監査対象の操作なら）で確かめる。
 
 読むときの注意:
 
