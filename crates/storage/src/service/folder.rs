@@ -7,7 +7,18 @@ use super::upload::lock_parent_for_create;
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::audit::AuditAction;
-use crate::tuple_commit::{commit_tx_with_tuples, node_creation_tuples};
+use crate::tuple_commit::{commit_tx_with_tuples, owned_creation_tuples};
+
+/// 作成の監査に残す中身へ、指定された持ち主を足す（指定が無ければそのまま）。
+pub(super) fn creation_metadata(
+    mut metadata: serde_json::Value,
+    owner: Option<&str>,
+) -> serde_json::Value {
+    if let (Some(owner), Some(map)) = (owner, metadata.as_object_mut()) {
+        map.insert("owner".into(), json!(owner));
+    }
+    metadata
+}
 
 impl StorageService {
     /// フォルダに対する指定 relation を本人 ctx で検証する（deny は監査つき Forbidden）。
@@ -100,7 +111,7 @@ impl StorageService {
     ) -> Result<Node, StorageError> {
         crate::span_err::storage(
             async {
-                self.create_folder_inner(ctx, parent_id, name, false, trace_id)
+                self.create_folder_inner(ctx, parent_id, name, false, None, trace_id)
                     .await
             }
             .await,
@@ -126,11 +137,65 @@ impl StorageService {
     ) -> Result<Node, StorageError> {
         crate::span_err::storage(
             async {
-                self.create_folder_inner(ctx, parent_id, name, true, trace_id)
+                self.create_folder_inner(ctx, parent_id, name, true, None, trace_id)
                     .await
             }
             .await,
         )
+    }
+
+    /// 持ち主を `owner` にしてフォルダを作る（会話の作業フォルダ用）。
+    ///
+    /// 作る認可は `ctx` の主体で通常どおり行い、`owner` も作成先を使えることを確かめる。持ち主のタプルは作成と同じ区間で
+    /// 書くので、作った人が持ち主になる瞬間は無い。
+    pub async fn create_folder_owned_by(
+        &self,
+        ctx: &AuthContext,
+        owner: &str,
+        parent_id: Option<Uuid>,
+        name: &str,
+        system: bool,
+        trace_id: Option<&str>,
+    ) -> Result<Node, StorageError> {
+        crate::span_err::storage(
+            async {
+                self.create_folder_inner(ctx, parent_id, name, system, Some(owner), trace_id)
+                    .await
+            }
+            .await,
+        )
+    }
+
+    /// 作成するノードの持ち主を決める。本人以外にするなら、その人が作成先を編集できる（ルートなら組織の一員である）
+    /// ことを確かめる。作成先に関わりの無い人へノードを押し付けない。
+    pub(crate) async fn require_new_owner(
+        &self,
+        ctx: &AuthContext,
+        owner: Option<&str>,
+        parent_id: Option<Uuid>,
+    ) -> Result<authz::Subject, StorageError> {
+        let Some(owner) = owner.filter(|o| *o != ctx.principal().id) else {
+            return Ok(ctx.subject());
+        };
+        let subject = ctx.ns().user(owner);
+        let (relation, object) = match parent_id {
+            Some(p) => (Relation::Editor, ctx.ns().folder(&p.to_string())),
+            None => (Relation::Member, ctx.ns().organization(ctx.org())),
+        };
+        let allowed = self
+            .authz
+            .check(
+                &subject,
+                relation,
+                &object,
+                authz::Consistency::HigherConsistency,
+            )
+            .await?;
+        if allowed {
+            Ok(subject)
+        } else {
+            Err(StorageError::Forbidden)
+        }
     }
 
     /// `create_folder` / `create_system_folder` の実体。`force_system` は「この 1 段を
@@ -144,6 +209,7 @@ impl StorageService {
         parent_id: Option<Uuid>,
         name: &str,
         force_system: bool,
+        owner: Option<&str>,
         trace_id: Option<&str>,
     ) -> Result<Node, StorageError> {
         validate_name(name)?;
@@ -175,6 +241,7 @@ impl StorageService {
             }
         }
 
+        let owner_subject = self.require_new_owner(ctx, owner, parent_id).await?;
         let tx_result: Result<Node, StorageError> = async {
             let mut tx = self.db.begin().await?;
             // 親の生存を **txn 内で行ロックして再確認**する（pre-txn の ensure_folder 後に親が
@@ -237,7 +304,7 @@ impl StorageService {
                     object_id: &folder_id.to_string(),
                     decision: Decision::Allow,
                     trace_id,
-                    metadata: json!({ "parent_id": parent_id.map(|p| p.to_string()) }),
+                    metadata: creation_metadata(json!({ "parent_id": parent_id.map(|p| p.to_string()) }), owner),
                 },
                 Chain::Yes,
             )
@@ -265,7 +332,7 @@ impl StorageService {
             commit_tx_with_tuples(
                 self.authz.clone(),
                 tx,
-                node_creation_tuples(ctx, parent_id, &folder_obj),
+                owned_creation_tuples(ctx, &owner_subject, parent_id, &folder_obj),
             )
             .await?;
             row_to_node(row)

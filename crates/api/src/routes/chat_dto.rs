@@ -3,7 +3,7 @@
 //! 型は chat 側のドメイン型をそのまま OpenAPI へ流し、フロント `chat-api.ts` と同型に保つ
 //! （手書きミラー禁止・codegen が正）。
 
-use chat::{Attachment, Message, Thread, ThreadRole};
+use chat::{Attachment, Message, Thread, ThreadRole, WorkspaceAccess};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use storage::ShareTarget;
@@ -262,6 +262,11 @@ pub struct PostMessageResponse {
 pub struct ShareThreadRequest {
     pub target: ShareTarget,
     pub role: ThreadRole,
+    /// 相手に許す作業フォルダの権限（付与のときだけ使う・解除では見ない）。編集で共有する相手は `viewer` か `editor`、
+    /// 閲覧・コメントの相手は `none` か `viewer`。省略すると、新しい共有は役割の既定（編集は `viewer`、ほかは `none`）、
+    /// 共有済みの相手は今のまま。
+    #[serde(default)]
+    pub workspace_access: Option<WorkspaceAccess>,
 }
 
 /// 共有相手 1 件。`display_name` / `email` は呼び出し元テナント（＋ org）のディレクトリから
@@ -272,12 +277,39 @@ pub struct ThreadShareEntry {
     pub role: ThreadRole,
     pub display_name: Option<String>,
     pub email: Option<String>,
+    /// 会話の共有で許している、作業フォルダの権限。
+    pub workspace_access: WorkspaceAccess,
+    /// ドライブの共有などで、それより広い権限が付いているときの権限（会話の共有からは下げられない）。
+    pub workspace_wider_access: Option<WorkspaceAccess>,
+    /// `workspace_access` を許しているが、フォルダにはまだ付いていない（次に AI がフォルダを使うときに付く）。
+    pub workspace_pending: bool,
+}
+
+/// 会話の作業フォルダの状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadWorkspaceState {
+    /// まだ無い（AI エージェントが最初に使うときに作る）。
+    Absent,
+    /// この会話のために自動で作られた。
+    Created,
+    /// 会話を始めた人が選んだ既存のフォルダ。
+    Chosen,
+}
+
+/// 会話の作業フォルダ（共有画面の説明に使う）。
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ThreadWorkspaceInfo {
+    pub state: ThreadWorkspaceState,
+    /// 選んだフォルダの名前。呼び出した人がフォルダを見られないときと、選んだフォルダでないときは `null`。
+    pub name: Option<String>,
 }
 
 /// 共有相手一覧レスポンス。
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ThreadSharesResponse {
     pub shares: Vec<ThreadShareEntry>,
+    pub workspace: ThreadWorkspaceInfo,
 }
 
 /// スレッドの skill ピン集合の置換リクエスト（途中変更・owner のみ・#344）。

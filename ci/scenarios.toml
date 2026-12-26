@@ -82,6 +82,7 @@ e2e = [
     "chat-translation-export.spec.ts",
     "chat-modes.spec.ts",
     "chat-scroll-follow.spec.ts",
+    "chat-share-workspace.spec.ts",
     "chat-stop-reason.spec.ts",
     "chat.spec.ts",
     "help-figures.spec.ts",

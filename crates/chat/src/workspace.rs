@@ -18,7 +18,8 @@
 //! 3. **権限は本人のまま**: 全操作は発話ユーザーの `AuthContext` で StorageService の認可
 //!    （folder viewer/editor）を通る。エージェントだから読める/書けるものは何一つ増えない。
 //!
-//! フォルダ未指定の thread は `agent-workspace-<thread>` を自動生成して root にする（既存ファイルに
+//! フォルダ未指定の thread は、会話の持ち主かフォルダの編集を許された相手の実行で `agent-workspace-<thread>` を
+//! 自動生成して root にする（既存ファイルに
 //! 触れない安全既定）。「このフォルダで作業」を明示選択した場合はその配下に作る
 //! （生成は [`LazyWorkspace::ensure_folder`]・呼び出しは worker/generate.rs `lazy_workspace`）。
 //! 「未指定なら Drive 全体」は採らない（#350 決定）。
@@ -51,6 +52,11 @@ const LIST_PAGE: usize = 100;
 /// ワークスペース列挙の全体上限（暴走防止・フラット namespace のアルファ既定）。
 const MAX_WORKSPACE_FILES: usize = 2000;
 
+/// フォルダがまだ無く、話している人が作れないときに、道具の結果として AI へ返す文。
+const NO_FOLDER_YET: &str = "この会話には、まだ作業フォルダーがありません。話している人は作業フォルダーの編集を\
+     許可されていないため、作成もできません。会話の持ち主が AI エージェントを動かすか、会話の共有画面で\
+     「作業フォルダーの編集」を許可すると使えるようになります";
+
 /// `StorageService` 裏のワークスペース CRUD（shiki-server 本番配線）。
 pub struct StorageWorkspaceStore {
     storage: Arc<StorageService>,
@@ -67,6 +73,72 @@ impl StorageWorkspaceStore {
             root_folder_id,
             system,
         }
+    }
+}
+
+impl StorageWorkspaceStore {
+    /// [`WorkspaceStore::write`] の、新しく作るときの持ち主を選べる形（`None` は本人）。
+    async fn write_owned(
+        &self,
+        ctx: &AuthContext,
+        owner: Option<&str>,
+        name: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        trace_id: Option<&str>,
+    ) -> Result<WorkspaceWrite, ToolError> {
+        let out = self
+            .storage
+            .write_file_at_owned_by(
+                ctx,
+                owner,
+                self.root_folder_id,
+                name,
+                &bytes,
+                content_type,
+                trace_id,
+            )
+            .await
+            .map_err(|e| map_err(e, "write"))?;
+        Ok(WorkspaceWrite {
+            node_id: out.node_id.to_string(),
+            name: name.to_string(),
+            version: out.version,
+            created: out.created,
+        })
+    }
+
+    /// [`WorkspaceStore::append`] の、新しく作るときの持ち主を選べる形（`None` は本人）。
+    async fn append_owned(
+        &self,
+        ctx: &AuthContext,
+        owner: Option<&str>,
+        name: &str,
+        suffix: &str,
+        content_type: &str,
+        trace_id: Option<&str>,
+    ) -> Result<WorkspaceWrite, ToolError> {
+        // 既存内容の読み出し→連結→新版は StorageService 側の 1 txn（`(parent, name)` の
+        // advisory lock 下）で行う。ここで read してから write すると並行追記で片方が消える。
+        let out = self
+            .storage
+            .append_file_at_owned_by(
+                ctx,
+                owner,
+                self.root_folder_id,
+                name,
+                suffix.as_bytes(),
+                content_type,
+                trace_id,
+            )
+            .await
+            .map_err(|e| map_err(e, "append"))?;
+        Ok(WorkspaceWrite {
+            node_id: out.node_id.to_string(),
+            name: name.to_string(),
+            version: out.version,
+            created: out.created,
+        })
     }
 }
 
@@ -106,15 +178,19 @@ impl LazyWorkspace {
         self.inner
             .get_or_try_init(|| async {
                 let folder_id = self.ensure_folder(ctx).await?;
-                // 共有中の thread editor/owner にワークスペースフォルダの editor を行き渡らせる
-                // （Task 5.6(a)・冪等）。失敗は操作を止めない（本人の書込には影響せず、次回再同期）。
-                if let Err(e) = self
-                    .store
-                    .grant_workspace_to_members(ctx, self.thread_id)
-                    .await
-                {
+                // 共有相手へ、会話の持ち主が許したとおりのフォルダの権限を付ける（冪等）。
+                if let Err(e) = self.store.sync_workspace(ctx, self.thread_id).await {
+                    // 共有相手の実行では、本人の権限がまだ付いていないかもしれない。ここで確定すると残りの操作が
+                    // すべて断られるので、失敗にして次の呼び出しでやり直す。
+                    let owner = self.store.thread_owner(ctx, self.thread_id).await.ok();
+                    if owner.as_deref() != Some(ctx.principal().id.as_str()) {
+                        return Err(ToolError::Unavailable(format!(
+                            "作業フォルダの共有の反映に失敗: {e}"
+                        )));
+                    }
+                    // 会話の持ち主の操作は止めない（相手の権限が足りない側に倒れるだけ）。
                     tracing::warn!(thread_id = %self.thread_id, error = %e,
-                        "workspace メンバー同期に失敗（次回再試行）");
+                        "作業フォルダの共有の反映に失敗（次の実行で再試行）");
                 }
                 Ok(StorageWorkspaceStore::new(
                     self.storage.clone(),
@@ -140,19 +216,33 @@ impl LazyWorkspace {
         // workspace_parent_folder_id（無ければ Drive 直下＝None）。親フォルダの editor は
         // create_folder 内で本人 ctx により検証される（confused-deputy 防止）。
         // **thread ごとに一意な名前**にする（`node` の (parent,name) unique・別 thread と衝突しない）。
+        // 作ってよいのは、会話の持ち主と、フォルダの編集を許した相手だけ。
+        let failed =
+            |e: crate::ChatError| ToolError::Unavailable(format!("workspace 解決に失敗: {e}"));
+        if !self
+            .store
+            .may_create_workspace(ctx, self.thread_id)
+            .await
+            .map_err(failed)?
+        {
+            return Err(ToolError::Invalid(NO_FOLDER_YET.into()));
+        }
+        let owner = self
+            .store
+            .thread_owner(ctx, self.thread_id)
+            .await
+            .map_err(failed)?;
         let parent = self
             .store
             .workspace_parent_folder_id(self.thread_id, tenant)
             .await
             .map_err(|e| ToolError::Unavailable(format!("workspace 解決に失敗: {e}")))?;
         let name = format!("agent-workspace-{}", self.thread_id);
-        let created = if self.system {
-            self.storage
-                .create_system_folder(ctx, parent, &name, None)
-                .await
-        } else {
-            self.storage.create_folder(ctx, parent, &name, None).await
-        };
+        // 持ち主は、誰の実行で作っても会話の持ち主にする。
+        let created = self
+            .storage
+            .create_folder_owned_by(ctx, &owner, parent, &name, self.system, None)
+            .await;
         match created {
             Ok(node) => self
                 .store
@@ -181,6 +271,33 @@ impl LazyWorkspace {
                 }),
             },
         }
+    }
+
+    /// 作業フォルダに新しく作るファイルの持ち主。中のものは、フォルダの権限だけで使えるかどうかが決まるように、会話の
+    /// 持ち主にする。会話の持ち主がフォルダを編集できないときは `None`（作る本人）。書き込む**前**に決め、決められ
+    /// なければ書かない。
+    async fn file_owner(
+        &self,
+        ctx: &AuthContext,
+        folder_id: Uuid,
+    ) -> Result<Option<String>, ToolError> {
+        let failed = |e: crate::ChatError| {
+            ToolError::Unavailable(format!("ファイルの持ち主を確かめられません: {e}"))
+        };
+        let owner = self
+            .store
+            .thread_owner(ctx, self.thread_id)
+            .await
+            .map_err(failed)?;
+        if owner == ctx.principal().id {
+            return Ok(None);
+        }
+        let may_own = self
+            .store
+            .user_can_edit_folder(ctx, &owner, folder_id)
+            .await
+            .map_err(failed)?;
+        Ok(may_own.then_some(owner))
     }
 }
 
@@ -215,9 +332,10 @@ impl WorkspaceStore for LazyWorkspace {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
-        self.resolved(ctx)
-            .await?
-            .write(ctx, name, bytes, content_type, trace_id)
+        let workspace = self.resolved(ctx).await?;
+        let owner = self.file_owner(ctx, workspace.root_folder_id).await?;
+        workspace
+            .write_owned(ctx, owner.as_deref(), name, bytes, content_type, trace_id)
             .await
     }
 
@@ -229,9 +347,10 @@ impl WorkspaceStore for LazyWorkspace {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
-        self.resolved(ctx)
-            .await?
-            .append(ctx, name, suffix, content_type, trace_id)
+        let workspace = self.resolved(ctx).await?;
+        let owner = self.file_owner(ctx, workspace.root_folder_id).await?;
+        workspace
+            .append_owned(ctx, owner.as_deref(), name, suffix, content_type, trace_id)
             .await
     }
 
@@ -330,24 +449,8 @@ impl WorkspaceStore for StorageWorkspaceStore {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
-        let out = self
-            .storage
-            .write_file_at(
-                ctx,
-                self.root_folder_id,
-                name,
-                &bytes,
-                content_type,
-                trace_id,
-            )
+        self.write_owned(ctx, None, name, bytes, content_type, trace_id)
             .await
-            .map_err(|e| map_err(e, "write"))?;
-        Ok(WorkspaceWrite {
-            node_id: out.node_id.to_string(),
-            name: name.to_string(),
-            version: out.version,
-            created: out.created,
-        })
     }
 
     async fn append(
@@ -358,26 +461,8 @@ impl WorkspaceStore for StorageWorkspaceStore {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
-        // 既存内容の読み出し→連結→新版は StorageService 側の 1 txn（`(parent, name)` の
-        // advisory lock 下）で行う。ここで read してから write すると並行追記で片方が消える。
-        let out = self
-            .storage
-            .append_file_at(
-                ctx,
-                self.root_folder_id,
-                name,
-                suffix.as_bytes(),
-                content_type,
-                trace_id,
-            )
+        self.append_owned(ctx, None, name, suffix, content_type, trace_id)
             .await
-            .map_err(|e| map_err(e, "append"))?;
-        Ok(WorkspaceWrite {
-            node_id: out.node_id.to_string(),
-            name: name.to_string(),
-            version: out.version,
-            created: out.created,
-        })
     }
 
     async fn delete(
