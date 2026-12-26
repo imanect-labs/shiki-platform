@@ -76,7 +76,8 @@
 **問い合わせ番号**は、Web 中継（BFF・`web/src/app/api/[...path]/route.ts`）が `/api/*` の 1 リクエストごとに発行する
 UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流に届かなかった 503 にも付く）。利用者には開発者ツールの
 ネットワーク欄から、該当リクエストの応答ヘッダを写してもらう（画面への表示はまだ無い）。この中継を通った 5xx なら、
-写してもらわなくても画面の記録に番号が残る（「API の失敗を、画面の記録から辿る」）。CSV の取り込みと表の購読（SSE）は専用の
+写してもらわなくても画面の記録に番号が残っていることがある（`apiFetch` の呼び出しで、記録が web に届き、1 つのタブの上限に
+達していないとき。「API の失敗を、画面の記録から辿る」）。CSV の取り込みと表の購読（SSE）は専用の
 中継を通るので、番号も `bff.relay` も付かない。
 
 - ブラウザが送ってきた `x-shiki-inquiry-id` は捨てて付け直す。上流（api）へは同じ名前の内部ヘッダで、発行した値だけを渡す。
@@ -89,7 +90,7 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 | --- | --- | --- | --- |
 | `event: "bff.relay"` | web の標準出力（JSON 1 行） | 名前検索（`GET /nodes` の `q` 指定時）・本文検索（`POST /search`）は毎回。それ以外のルートは中継エラーのときだけ | `inquiry_id`・`operation`（`drive_name_search` / `content_search` / `other`）・`status`・`outcome`・`upstream_ms`・`trace_id`（web の OTel が有効なとき） |
 | `event: "web.client_timing"` | web の標準出力（JSON 1 行） | ブラウザが名前検索・本文検索の応答を受け取り終えたとき（`navigator.sendBeacon` で `/api/client-timing` へ） | `inquiry_id`・`kind`（`drive_name_search` / `content_search`）・`status`・`outcome`（`received` / `body_failed`）・`headers_ms`・`received_ms` |
-| 完了ログ `request` | api の標準出力 | api に届いたリクエストごと | `inquiry_id`・`trace_id`・`http.route`・status・所要時間 |
+| 完了ログ `request` | api の標準出力 | api が応答を返すとき（届いても、処理の途中や途中で切れたものには無い） | `inquiry_id`・`trace_id`・`http.route`・status・所要時間 |
 | span | Tempo | api（と web の OTel が有効なら web）| `shiki.inquiry_id`（api の span）・`trace_id` |
 | `rag_search_log` | DB | 本文検索ごと | `trace_id` |
 
@@ -108,13 +109,14 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 ### 手順
 
 1. **番号で Web の記録を引く。** Loki なら web のログに `|= "<番号>"` か `| json | inquiry_id="<番号>"`。
-   `bff.relay` が 1 行、ブラウザが受け取り終えていれば `web.client_timing` が 1 行出る。
+   名前検索・本文検索なら `bff.relay` が 1 行、ブラウザが受け取り終えていれば `web.client_timing` も 1 行出る。それ以外の操作で
+   出るのは、中継エラーのときの `bff.relay` だけ（api が応答していれば、5xx でも出ない）。無ければ手順 3 へ進む。
 2. **上流に届いたかを `outcome` で分ける。** api に届いていないと言い切れるのは `upstream_unavailable` だけ（api の停止・再起動・
    接続先の設定を疑う）。`upstream_disconnected`（api の異常終了・接続の切断を疑う）・`gateway_failure`（web と api の間の経路を疑う）・
    `client_aborted` は、api に届いている場合がある
    ので、**必ず次の手順で api の完了ログを同じ番号で引く**。あれば届いて応答まで終わっている。**無いことだけでは、届かなかった
    とは言えない**（完了ログは応答を返すときに出るので、処理の途中・途中で落ちた・ログが欠けた場合も無い）。
-3. **届いていれば api の完了ログを同じ番号で引く。** `| json | fields_inquiry_id="<番号>"`（完了ログ `request`）。
+3. **api の完了ログを同じ番号で引く。** api が応答を返すところまで進んでいれば 1 行ある。`| json | fields_inquiry_id="<番号>"`（完了ログ `request`）。
    そこにある `trace_id` で、Tempo（TraceQL `{ trace:id = "<trace_id>" }`、または `{ span.shiki.inquiry_id = "<番号>" }`）と、
    本文検索なら `rag_search_log`（`trace_id` 列）を引く。Tempo の span は OTLP のエクスポートが有効なときだけある。
    既定の compose（OTLP 無効・Loki も起動しない）では、完了ログは `docker compose logs shiki-server | grep '<番号>'` で探し、
@@ -222,9 +224,11 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 `api_network` は応答を受け取れていないので、ブラウザは番号を知らない。1 件に決める鍵は無く、次の順で候補を絞る。
 
 1. 記録の `ts`（失敗が web に届いた時刻。呼び出しを始めたのはその前）・`route`・`method` から、その画面が呼ぶ API の見当を付ける。
-2. api の完了ログを、その時間帯と `http.route`・`method`（`api_5xx` なら `status` も）で絞る。時間のかかる処理は、完了ログが
-   画面の記録より後に出ることもある。
+2. api の完了ログを、その時間帯と `http.route`・`method` で絞る。時間のかかる処理は、完了ログが画面の記録より後に出ることもある。
+   **画面の記録の `status` では候補を外さない。** 専用の中継も、上流側の 502・504 や接続の失敗を 503 に置き換えて返すので、
+   api の完了ログの status と違うことや、完了ログが無いことがある。
 3. `api_network` なら、同じ時間帯の web の `bff.relay` も見る（`client_aborted` は、応答の前にブラウザとの通信が切れたもの）。
+   検索以外の操作では、api が応答していれば出ない。専用の中継は、どの場合も出さない。
 
 **どちらにも見つからなくても、届かなかった・処理されなかったとは言えない。** api が応答した直後にブラウザとの通信だけが切れると
 `bff.relay` は出ず、api が処理の途中なら完了ログもまだ無い。更新の操作は反映されていることがあるので、データか監査ログ
@@ -239,7 +243,8 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
   確かめた。ほかのブラウザでは、移動で切れた通信が `api_network` に混ざることがある）。
 - `route` は呼び出しを始めたときの画面。
 - 同じ画面・同じ失敗（種類・メソッド・status）は 1 つのタブから 3 件まで、`api_5xx` と `api_network` はそれぞれ 5 件まで（下の 20 件の内数）。
-  件数は失敗の回数ではない。回数は api の完了ログで数える。
+  件数は失敗の回数ではない。api の完了ログで数えられるのは **api 自身が返した 5xx** だけで、中継が返した 503（api の停止中など）や、
+  ブラウザと web の間で切れた通信は入らない。ブラウザから見た失敗の全体の回数は、これらの記録からは出せない。
 - 5xx を受けた画面のコードが自分で投げた例外を誰も受け止めないと、`api_5xx` のほかに `unhandled_rejection` も 1 行出る
   （画面が案内を出せていない、という別の不具合）。通信の失敗は、受け止められなくても `api_network` の 1 行だけ。
 
