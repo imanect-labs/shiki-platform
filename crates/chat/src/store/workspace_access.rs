@@ -24,7 +24,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use authz::{AuthContext, CheckTuple, Consistency, FgaObject, ReadTupleKey, Relation, Subject};
 use serde_json::json;
@@ -62,6 +62,8 @@ pub struct ThreadShare {
 struct Grant {
     access: WorkspaceAccess,
     granted: Option<Relation>,
+    /// `granted` が、表が入る前の共有からの推定か（[`legacy_grant`]）。
+    inferred: bool,
     applied_folder: Option<Uuid>,
 }
 
@@ -126,24 +128,32 @@ fn has_tuple(tuples: &[ReadTupleKey], subject: &Subject, relation: Relation) -> 
 }
 
 /// 行が無い共有（表が入る前）を行の形に読む。編集で共有した相手に editor のタプルがあるときだけ `Some`。
+///
+/// `recorded` は、ほかの会話が自分で付けたと記録している相手（[`recorded_elsewhere`]）。そのタプルは、この会話のもの
+/// とみなさない。
 fn legacy_grant(
+    target: &ShareTarget,
+    recorded: &BTreeSet<String>,
     roles: &[ThreadRole],
     folder: Option<Uuid>,
     folder_tuples: &[ReadTupleKey],
     subject: &Subject,
 ) -> Option<Grant> {
-    (roles.contains(&ThreadRole::Editor) && has_tuple(folder_tuples, subject, Relation::Editor))
-        .then_some(Grant {
-            access: WorkspaceAccess::Editor,
-            granted: Some(Relation::Editor),
-            applied_folder: folder,
-        })
+    (roles.contains(&ThreadRole::Editor)
+        && has_tuple(folder_tuples, subject, Relation::Editor)
+        && !recorded.contains(&key(target)))
+    .then_some(Grant {
+        access: WorkspaceAccess::Editor,
+        granted: Some(Relation::Editor),
+        inferred: true,
+        applied_folder: folder,
+    })
 }
 
-type GrantRow = (String, String, String, Option<String>, Option<Uuid>);
+type GrantRow = (String, String, String, Option<String>, bool, Option<Uuid>);
 
 fn parse_row(row: GrantRow) -> Result<(ShareTarget, Grant), ChatError> {
-    let (kind, id, access, granted, applied_folder) = row;
+    let (kind, id, access, granted, inferred, applied_folder) = row;
     let target = match kind.as_str() {
         "role" => ShareTarget::Role { id },
         _ => ShareTarget::User { id },
@@ -155,6 +165,7 @@ fn parse_row(row: GrantRow) -> Result<(ShareTarget, Grant), ChatError> {
         Grant {
             access,
             granted: granted.as_deref().and_then(Relation::parse),
+            inferred,
             applied_folder,
         },
     ))
@@ -213,13 +224,40 @@ fn members_of(ctx: &AuthContext, tuples: &[ReadTupleKey]) -> Vec<(ShareTarget, V
     out
 }
 
+/// 同じフォルダを使うほかの会話が、自分で新しく付けた editor の相手（推定の行は含めない）。
+async fn recorded_elsewhere(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: &str,
+    thread_id: Uuid,
+    folder_id: Option<Uuid>,
+) -> Result<BTreeSet<String>, ChatError> {
+    let Some(folder_id) = folder_id else {
+        return Ok(BTreeSet::new());
+    };
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target_type, target_id FROM thread_workspace_share \
+         WHERE tenant_id = $1 AND applied_folder_id = $2 AND thread_id <> $3 \
+           AND granted = 'editor' AND NOT inferred",
+    )
+    .bind(tenant_id)
+    .bind(folder_id)
+    .bind(thread_id)
+    .fetch_all(conn)
+    .await
+    .map_err(map_db)?;
+    Ok(rows
+        .into_iter()
+        .map(|(kind, id)| format!("{kind}:{id}"))
+        .collect())
+}
+
 async fn load_grants(
     conn: &mut sqlx::PgConnection,
     tenant_id: &str,
     thread_id: Uuid,
 ) -> Result<BTreeMap<String, (ShareTarget, Grant)>, ChatError> {
     let rows: Vec<GrantRow> = sqlx::query_as(
-        "SELECT target_type, target_id, access, granted, applied_folder_id \
+        "SELECT target_type, target_id, access, granted, inferred, applied_folder_id \
          FROM thread_workspace_share WHERE tenant_id = $1 AND thread_id = $2",
     )
     .bind(tenant_id)
@@ -700,7 +738,12 @@ impl ChatStore {
             )
             .await?;
         let folder_id = self.workspace_folder_id(thread_id, ctx.tenant_id()).await?;
-        let mut grants = self.load_grants(ctx, thread_id).await?;
+        let mut tx = begin_tenant_tx(&self.db, ctx.tenant())
+            .await
+            .map_err(map_db)?;
+        let mut grants = load_grants(&mut tx, ctx.tenant_id(), thread_id).await?;
+        let recorded = recorded_elsewhere(&mut tx, ctx.tenant_id(), thread_id, folder_id).await?;
+        tx.commit().await.map_err(map_db)?;
         let (tuples, folder_tuples) = tokio::try_join!(
             async { self.authz.read_tuples(&obj, None).await.map_err(map_authz) },
             self.folder_tuples(ctx, folder_id),
@@ -710,10 +753,16 @@ impl ChatStore {
         let actuals = self.effective_access(ctx, folder_id, &members).await?;
         for ((target, roles), actual) in members.into_iter().zip(actuals) {
             let subject = target.subject(&ctx.ns());
-            let grant = grants
-                .remove(&key(&target))
-                .map(|(_, g)| g)
-                .or_else(|| legacy_grant(&roles, folder_id, &folder_tuples, &subject));
+            let grant = grants.remove(&key(&target)).map(|(_, g)| g).or_else(|| {
+                legacy_grant(
+                    &target,
+                    &recorded,
+                    &roles,
+                    folder_id,
+                    &folder_tuples,
+                    &subject,
+                )
+            });
             let limit = limit_for(&roles);
             let (access, pending) = match grant {
                 // 反映した後にドライブの側で外されていれば、実際の権限を見せる。

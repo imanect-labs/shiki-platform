@@ -1024,6 +1024,77 @@ async fn older_threads_on_the_same_folder_do_not_break_each_other() {
     assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
 }
 
+/// 古い会話が同じフォルダを使っていても、新しい会話で付けた編集は、閲覧に戻すか共有を外せば取り消せる。
+#[tokio::test]
+async fn new_permission_is_revocable_next_to_an_older_thread() {
+    let Some(env) = Env::new().await else { return };
+    // 古い会話に許可の行ができる前（同期していない）と、できた後の両方で確かめる。
+    for (unshare, synced) in [(false, false), (true, false), (false, true), (true, true)] {
+        let folder = env.folder().await;
+        let old = env.thread_with(folder).await;
+        env.legacy_share(old, "bob", Some(folder)).await;
+        // ドライブの側で、古い会話が付けた編集を外す。
+        env.storage
+            .unshare_node(
+                &env.ctx("alice"),
+                folder,
+                &user("bob"),
+                ShareRole::Editor,
+                None,
+            )
+            .await
+            .unwrap();
+        let new = env.thread_with(folder).await;
+        env.share(new, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+            .await;
+        // 新しい会話が付けたタプルを、古い会話のものとして見せない。
+        assert_eq!(
+            env.shares(old).await[0].workspace_access,
+            WorkspaceAccess::Viewer
+        );
+        if synced {
+            env.store
+                .sync_workspace(&env.ctx("alice"), old)
+                .await
+                .unwrap();
+        }
+        if unshare {
+            env.unshare(new, "bob", ThreadRole::Editor).await.unwrap();
+        } else {
+            env.share(new, "bob", ThreadRole::Editor, WorkspaceAccess::Viewer)
+                .await;
+        }
+        // 編集は残らない。閲覧は、新しい会話か、同期した古い会話が付けた分だけになる。
+        let expected = if unshare && !synced {
+            WorkspaceAccess::None
+        } else {
+            WorkspaceAccess::Viewer
+        };
+        assert_eq!(
+            env.access("bob", folder).await,
+            expected,
+            "{unshare} {synced}"
+        );
+    }
+}
+
+/// 古い会話の権限を画面で確定し直した後に外しても、同じフォルダを使う別の古い会話の編集は残る。
+#[tokio::test]
+async fn adopted_older_share_still_respects_other_older_threads() {
+    let Some(env) = Env::new().await else { return };
+    let folder = env.folder().await;
+    let (a, b) = (env.thread_with(folder).await, env.thread_with(folder).await);
+    for t in [a, b] {
+        env.legacy_share(t, "bob", Some(folder)).await;
+    }
+    env.share(a, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+        .await;
+    env.unshare(a, "bob", ThreadRole::Editor).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Editor);
+    env.unshare(b, "bob", ThreadRole::Editor).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+}
+
 /// 会話の削除が途中で失敗して編集の共有だけが外れた相手に、後からフォルダの編集が付かない。
 #[tokio::test]
 async fn interrupted_delete_does_not_revive_the_editor_permission() {
