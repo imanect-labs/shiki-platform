@@ -54,7 +54,8 @@ const UNTRACED_PATHS: &[&str] = &["/healthz", "/readyz"];
 ///   span 名・属性・イベントのどこにも載せない（span は Tempo にそのまま残るため。
 ///   `axum-tracing-opentelemetry` の既定 span は `url.path`/`url.query` を載せるので使わない）。
 /// - `trust_incoming` が `false`（既定）のあいだは受信した `traceparent` / `tracestate` を読まず、
-///   trace_id は常にここで発行する（ブラウザが持ち込んだ ID を監査ログの突合に使わない。
+///   trace_id は常に Shiki が発行する（OTel 有効時はこの span の trace_id、OTLP 無効時は
+///   [`telemetry::observe`] が同じ形式で採番する。ブラウザが持ち込んだ ID を監査ログの突合に使わない。
 ///   docs/design.md §4.9）。`true` は公開入口が外部ヘッダを捨てて Shiki 発行の ID を渡す
 ///   信頼済みの内部経路でだけ使う。
 /// - BFF が渡す問い合わせ番号（`x-shiki-inquiry-id`）は、形式を検査したうえで属性

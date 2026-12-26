@@ -23,6 +23,38 @@ async function csrfHeaders(page: Page): Promise<Record<string, string>> {
   return { "x-csrf-token": csrf, "content-type": "application/json" };
 }
 
+/// キャンバスの表示位置（fitView のアニメーション）が落ち着くまで待つ。200 ミリ秒をおいた 2 回の読みが同じになるまで
+/// （続けて読むと、動いている途中でも同じ値になって抜けてしまうので、1 回目は基準を記録するだけにする）。
+async function settleViewport(page: Page) {
+  const viewport = page.locator(".react-flow__viewport");
+  let prev: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        const cur = await viewport.evaluate((el) => (el as HTMLElement).style.transform);
+        const still = cur === prev;
+        prev = cur;
+        return still;
+      },
+      { intervals: [200] },
+    )
+    .toBe(true);
+}
+
+/// 別のブロックを押した後に、次のブロックを押す。
+/// ブロックを押すとキャンバスはそのブロックへ寄るので、隣のブロックは右端が設定パネルの下に隠れる。隠れたまま押すと、
+/// Playwright が `.react-flow`（overflow:hidden）を横へスクロールして見せ、React Flow がそれを 0 に戻す。戻るのが
+/// 「押す」と「離す」の間だと、押したのは次のブロック・離したのは前のブロックになり、設定が開かない（#1467 の flaky）。
+/// 人と同じく「全体を表示」してから、表示が止まり、ブロックの全体が見えているところで押す（スクロールに頼らない）。
+async function clickNextNode(page: Page, id: string) {
+  await settleViewport(page);
+  await page.locator(".react-flow").getByRole("button", { name: "Fit View" }).click();
+  await settleViewport(page);
+  const node = page.getByTestId(`rf__node-${id}`);
+  await expect(node).toBeInViewport({ ratio: 0.99 });
+  await node.click();
+}
+
 test("フォルダ一覧: 最大 100 件と続きの位置の欄を出し、結果に truncated と next_cursor が載る（BUG-180・D-131）", async ({ browser, page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -69,7 +101,7 @@ test("フォルダ一覧: 最大 100 件と続きの位置の欄を出し、結�
     await expect(cursorField.getByText("続きの位置は、同じフォルダーを一覧にした結果のものだけを使えます。", { exact: false })).toBeVisible();
     if (SHOTS) await panel.screenshot({ path: `${SHOTS}/storage-list-hint-pc.png` });
     // 後ろのブロックの参照に truncated と next_cursor を選べる（カタログの結果の項目から作る）。
-    await page.getByTestId("rf__node-count").click();
+    await clickNextNode(page, "count");
     await expect(panel.getByText("「受付フォルダを見る」の truncated").first()).toBeVisible();
 
     // 実行すると、結果に truncated が載る（中のフォルダー 1 件だけなので false）。
