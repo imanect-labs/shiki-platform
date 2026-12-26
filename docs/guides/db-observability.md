@@ -32,7 +32,8 @@ docker compose --profile observability up -d
 - **稼働中の環境に設定を反映する**（この設定の取り込み直後も、パスワードや公開先を変えたときも）: `.env` を直し、コンテナを作り直す。
   `docker compose restart` では旧設定のまま残る。
   ```bash
-  docker compose --profile observability up -d
+  # 監視のサービスだけを名指しする（名指ししないと、OTLP_ENDPOINT をコマンドで渡していた shiki-server まで空の値で作り直される）
+  docker compose --profile observability up -d tempo loki prometheus postgres-exporter otel-collector grafana
   docker compose --profile observability ps   # PORTS 欄の公開先が 127.0.0.1（または指定した番地）になったこと
   ```
   Grafana の DB は volume に置いていないので、作り直すと画面で作ったダッシュボード・ユーザーは消える。残すものは先に書き出す
