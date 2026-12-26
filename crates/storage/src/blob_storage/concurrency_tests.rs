@@ -32,11 +32,7 @@ async fn skipped_backfill_rows_do_not_count_as_progress() {
         .execute(&storage.pool)
         .await
         .unwrap();
-    storage.pool.close().await;
-    sqlx::query(&format!("DROP DATABASE {database}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    drop_isolated(storage, admin, &database).await;
 }
 
 #[tokio::test]
@@ -72,11 +68,7 @@ async fn held_org_cannot_starve_other_org_gc_candidates() {
         .execute(&storage.pool)
         .await
         .unwrap();
-    storage.pool.close().await;
-    sqlx::query(&format!("DROP DATABASE {database}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    drop_isolated(storage, admin, &database).await;
 }
 
 #[tokio::test]
@@ -140,11 +132,7 @@ async fn deleting_tenant_does_not_block_other_gc_scopes() {
         .execute(&storage.pool)
         .await
         .unwrap();
-    storage.pool.close().await;
-    sqlx::query(&format!("DROP DATABASE {database}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    drop_isolated(storage, admin, &database).await;
 }
 
 async fn isolated_storage(max_connections: u32) -> Option<(BlobStorage, sqlx::PgPool, String)> {
@@ -163,6 +151,19 @@ async fn isolated_storage(max_connections: u32) -> Option<(BlobStorage, sqlx::Pg
         .unwrap();
     let storage = storage_in(max_connections, Some(&database)).await.unwrap();
     Some((storage, admin, database))
+}
+
+/// 隔離 DB を片付ける。
+///
+/// sqlx の `Pool::close()` は、呼んだ時点で返却の途中（ping 中）だった接続を閉じ残すことがある
+/// （最後の permit を待ったあとに idle を見直さない）。残った接続は自分からは切れず、ただの
+/// `DROP DATABASE` は「being accessed by other users」で落ちるので、FORCE で切ってから消す（#1448）。
+async fn drop_isolated(storage: BlobStorage, admin: sqlx::PgPool, database: &str) {
+    storage.pool.close().await;
+    sqlx::query(&format!("DROP DATABASE {database} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .unwrap();
 }
 
 async fn storage(max_connections: u32) -> Option<BlobStorage> {
