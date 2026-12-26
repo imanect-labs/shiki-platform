@@ -99,6 +99,7 @@ async fn event_tick(deps: &TriggerDeps) -> anyhow::Result<usize> {
         "miniapp-functions",
         "miniapp-functions",
         EVENT_BATCH as i64,
+        storage::event::ClaimLock::Exclusive,
     )
     .await?;
     if events.is_empty() {
