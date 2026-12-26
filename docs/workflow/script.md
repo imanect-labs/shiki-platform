@@ -102,6 +102,7 @@ flowchart TB
 ```
 
 - IR 保存（[ir.md](./ir.md) §8 の V6）は**必ず [1][2] を通す**。[3][4] は保存時に前倒し実行してよい（実装最適化であって必須ではない）。artifact 参照（`script:<name>@<ver>`）は version 固定なので、保存時は**存在検証のみ**で足り再コンパイルしない。
+- **コンパイルは使い捨ての子プロセスで行う**（`crates/script-runtime` の `compile_worker`）: source は敵対的な入力として扱い、解析に使う資源を shiki-server から切り離して上限を掛ける。shiki-server は自分の実行ファイルを子として起動し、環境変数（資格情報）を渡さず、CPU 時間 1 秒・メモリ 256 MiB・出力 8 MiB・経過時間 10 秒（すべて初期値）を超えたら落とす。1 つの IR の script は 1 つの子でまとめて処理し、上限は合計に掛ける。同時に動かす子の数は、実行の直前と保存前の検証で別々に限る（待った順に渡し、待つ数にも上限がある）。子の上限に達した script は「複雑すぎる」誤り（保存時は `ir.script_syntax`・やり直しても同じ）、混雑などソースと関係ない失敗はやり直せる誤り（保存時は `ir.script_unavailable`）にする。
 - **ソースが正・compiled は導出物**: `compiled_js` には `swc_version` を記録する。swc 更新時は**次回保存で再コンパイル**する。既存 artifact はソースが正なのでいつでも再生成でき、compiled を永続的な真実として扱わない。
 - **実行時のバイトコード**: script-runtime は `compiled_js` を受け取る。QuickJS バイトコードへの事前コンパイルは**ランタイムプロセス内 LRU キャッシュ**（key: `tenant_id`＋`sha256(js)`＋`qjs_version`）に留め、**バイトコードを永続化しない**（qjs 版更新時の無効化が複雑になるのを避ける。キャッシュミスのコストは ms 級で許容）。
 - **エラー表示**: 実行時例外は source map で元ソース行へマップし、`run_event`・実行履歴 UI に出す（[engine.md](./engine.md) §11）。

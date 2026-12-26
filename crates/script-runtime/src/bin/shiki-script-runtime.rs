@@ -14,8 +14,14 @@ use script_runtime::server::ScriptRuntimeService;
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // コンパイルの子プロセスとして起動されたら、ここで処理して終わる。
+    script_runtime::isolate_compiles();
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let uds_path = std::env::args()
         .nth(1)
         .or_else(|| std::env::var("SHIKI_SCRIPT_RUNTIME_UDS").ok())

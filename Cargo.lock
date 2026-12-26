@@ -1814,7 +1814,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4774,7 +4774,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4832,7 +4832,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5218,6 +5218,7 @@ dependencies = [
  "shiki-authz",
  "shiki-browser",
  "shiki-llm-gateway",
+ "shiki-quote-match",
  "shiki-rag",
  "shiki-sandbox-client",
  "shiki-storage",
@@ -5232,7 +5233,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ts-rs",
- "unicode-normalization",
  "url",
  "utoipa",
  "uuid",
@@ -5427,6 +5427,7 @@ dependencies = [
  "cookie",
  "dom_query",
  "encoding_rs",
+ "nix",
  "psl",
  "reqwest 0.12.28",
  "shiki-authz",
@@ -5737,6 +5738,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiki-quote-match"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "shiki-rag"
 version = "0.0.0"
 dependencies = [
@@ -5869,6 +5878,7 @@ dependencies = [
  "proptest",
  "prost",
  "protoc-bin-vendored",
+ "rustix",
  "serde",
  "serde_json",
  "swc_common",
@@ -7115,7 +7125,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

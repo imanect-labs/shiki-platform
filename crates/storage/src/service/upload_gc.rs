@@ -163,12 +163,17 @@ impl StorageService {
         let mut total = 0usize;
         for _ in 0..MAX_TTL_BATCHES_PER_CYCLE {
             // 複数レプリカが同時に回っても同じ行を奪い合わない（SKIP LOCKED）。
+            //
+            // 対象は `ARRAY(...)` で 1 文につき 1 回だけ選ぶ。`IN (SELECT ... LIMIT)` のままだと、統計で
+            // 表が空に見えるときに Nested Loop Semi Join が選ばれ、副問い合わせが外側の行ごとに実行し
+            // 直される。消した分だけ LIMIT の窓がずれ、1 文で上限を超えて（＝溜まった分を全部）消す（#1617）。
+            // querylint: allow(scope/missing-predicate) 全テナントの期限切れを古い順に回収する保守スイープ（監査は org ごとに残す）
             let expired: Vec<ExpiredUpload> = sqlx::query_as(
-                "DELETE FROM pending_upload WHERE upload_id IN ( \
+                "DELETE FROM pending_upload WHERE upload_id = ANY(ARRAY( \
                    SELECT upload_id FROM pending_upload \
                     WHERE created_at < now() - make_interval(secs => $1) \
                     ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED \
-                 ) RETURNING upload_id, tenant_id, org, staging_key",
+                 )) RETURNING upload_id, tenant_id, org, staging_key",
             )
             .bind(ttl_secs)
             .bind(TTL_BATCH)

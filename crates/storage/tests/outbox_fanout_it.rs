@@ -79,7 +79,7 @@ async fn claim_mine(pool: &PgPool, consumer: &str, tenant: &str) -> Vec<i64> {
 
 /// 配送を**期待する** claim の短時間リトライ版。
 ///
-/// `claim_undelivered` は `FOR UPDATE SKIP LOCKED` で行をロックし、コンシューマ横断で
+/// `claim_undelivered` は `FOR NO KEY UPDATE SKIP LOCKED` で行をロックし、コンシューマ横断で
 /// 他テナントの行も掴む。並行実行中の他テストの claim txn に行を掴まれた瞬間は空振りする
 /// ため（CI flake の実績あり）、ロック解放を待って再試行する（at-least-once の意味論）。
 /// 空を期待する検証にはリトライしない [`claim_mine`] を使うこと。
