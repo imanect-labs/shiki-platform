@@ -130,10 +130,13 @@ async function settleViewport(page: Page) {
 }
 
 /// 要素の画面上の矩形が、枠の矩形の内側にあるか。
+/// 2 つの矩形は同じ瞬間に読む。別々に読むと、ブロックへ寄るズームの途中では間に画面が流れ、中にあるのに外と出る（#1470）。
 async function inside(inner: Locator, outer: Locator): Promise<boolean> {
-  const a = (await inner.boundingBox())!;
-  const b = (await outer.boundingBox())!;
-  return a.x >= b.x && a.y >= b.y && a.x + a.width <= b.x + b.width && a.y + a.height <= b.y + b.height;
+  return inner.evaluate((el, frame) => {
+    const a = el.getBoundingClientRect();
+    const b = frame!.getBoundingClientRect();
+    return a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom;
+  }, await outer.elementHandle());
 }
 
 /// `node` を見出しで掴んで、画面上で (dx, dy) だけ動かして離す。

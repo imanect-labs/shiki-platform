@@ -27,7 +27,11 @@ mod wiring_hooks;
 mod wiring_office;
 mod wiring_websearch;
 /// ランタイムを組んで `run` を走らせ、停止は有限時間で打ち切る（shutdown.rs・B-OPS-1）。
+///
+/// 最初に、shiki script のコンパイルを子プロセスへ移す（子は同じ実行ファイルで、ここで処理して終わる。設定を読む前・
+/// スレッドを作る前に呼ぶ）。
 fn main() -> anyhow::Result<()> {
+    script_runtime::isolate_compiles();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -130,6 +134,8 @@ async fn run() -> anyhow::Result<()> {
 
     // ストレージ: backend に応じて ObjectStore を選び StorageService を構築する（wiring）。
     let (object_store, storage) = wiring::wire_storage(&config, &db, &authz).await?;
+    // 写しの表（0181）より前からある直接の共有を 1 回だけ埋め戻す（済んでいれば何もしない・全レプリカで 1 本）。
+    storage::spawn_direct_share_backfill(db.clone(), authz.clone());
 
     let jwks = Arc::new(JwksCache::new(
         authz_http,
