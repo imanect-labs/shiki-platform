@@ -136,13 +136,13 @@ impl Section {
         self.store.folder_tuples(&self.ctx, self.folder_id).await
     }
 
-    /// 会話の持ち主が、フォルダに `relation` を持つか。
-    async fn owner_holds(&self, relation: Relation, folder: &FgaObject) -> Result<bool, ChatError> {
+    /// 会話の持ち主が、フォルダの共有を管理できるか（ドライブの共有と同じく、フォルダの持ち主だけ）。
+    async fn owner_may_share(&self, folder: &FgaObject) -> Result<bool, ChatError> {
         self.store
             .authz
             .check(
                 &self.ctx.ns().user(&self.owner),
-                relation,
+                Relation::Owner,
                 folder,
                 Consistency::HigherConsistency,
             )
@@ -221,7 +221,7 @@ impl Section {
 
     /// 相手の作業フォルダの権限を `access` に合わせ、行に残す。
     ///
-    /// 下げるときは、外してから付ける（途中で失敗しても editor が残らない）。会話の持ち主が持たない権限は付けず、
+    /// 下げるときは、外してから付ける（途中で失敗しても editor が残らない）。会話の持ち主がフォルダの持ち主でなければ付けず、
     /// 反映していない（`applied_folder_id` が null）まま残す。
     async fn apply(
         &mut self,
@@ -246,7 +246,8 @@ impl Section {
                 if has_tuple(&self.folder_tuples().await?, &subject, relation) {
                     // 元からある。この会話が付けたものでなければ `granted` には入れない。
                     held = granted.filter(|g| *g == relation);
-                } else if self.owner_holds(relation, &folder).await? {
+                } else if self.owner_may_share(&folder).await? {
+                    self.lapse_others(target, relation, folder_id).await?;
                     held = self
                         .write(&subject, relation, &folder)
                         .await?
@@ -273,6 +274,35 @@ impl Section {
             },
         )
         .await
+    }
+
+    /// ほかの会話が反映済みにしている同じ権限を、失効として扱う。
+    ///
+    /// タプルが無いのを確かめて新しく付けるときに呼ぶ。反映済みなのに無いなら、ドライブの側で外されている。残しておくと、
+    /// これから付けるタプルをその会話のものと取り違え、引き継ぎで権限を復活させてしまう。
+    async fn lapse_others(
+        &mut self,
+        target: &ShareTarget,
+        relation: Relation,
+        folder_id: Uuid,
+    ) -> Result<(), ChatError> {
+        let (kind, id) = target_parts(target);
+        sqlx::query(
+            "UPDATE thread_workspace_share \
+             SET access = 'none', granted = NULL, inferred = false, updated_at = now() \
+             WHERE tenant_id = $1 AND applied_folder_id = $2 AND target_type = $3 \
+               AND target_id = $4 AND access = $5 AND thread_id <> $6",
+        )
+        .bind(self.ctx.tenant_id())
+        .bind(folder_id)
+        .bind(kind)
+        .bind(id)
+        .bind(relation.as_str())
+        .bind(self.thread_id)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(map_db)?;
+        Ok(())
     }
 
     /// この会話が付けたタプルを手放す。同じフォルダを使うほかの会話が要るなら、その会話の分として引き継いで残す。
@@ -304,7 +334,9 @@ impl Section {
         .map_err(map_db)?;
         if let Some(heir) = heir {
             sqlx::query(
-                "UPDATE thread_workspace_share SET granted = $5, inferred = $6, updated_at = now() \
+                "UPDATE thread_workspace_share \
+                 SET inferred = CASE WHEN granted IS NULL THEN $6 ELSE inferred END, \
+                     granted = coalesce(granted, $5), updated_at = now() \
                  WHERE tenant_id = $1 AND thread_id = $2 AND target_type = $3 AND target_id = $4",
             )
             .bind(self.ctx.tenant_id())
@@ -367,8 +399,30 @@ impl Section {
         .fetch_all(&mut *self.tx)
         .await
         .map_err(map_db)?;
-        // 残るのは、この相手と共有している古い会話だけ。編集の共有かを確かめる。
-        for thread in others {
+        // 閲覧・コメントだけの共有を、1 回の照会でまとめて落とす。残りは、部署を通した編集でなく直接の共有かを確かめ、
+        // 1 つ見つかれば終わる。
+        let checks: Vec<CheckTuple> = others
+            .iter()
+            .map(|thread| CheckTuple {
+                subject: subject.clone(),
+                relation: Relation::Editor,
+                object: self.ctx.ns().thread(&thread.to_string()),
+            })
+            .collect();
+        if checks.is_empty() {
+            return Ok(false);
+        }
+        let editable = self
+            .store
+            .authz
+            .batch_check(&checks, Consistency::HigherConsistency)
+            .await
+            .map_err(map_authz)?;
+        let editors = others
+            .into_iter()
+            .zip(editable)
+            .filter_map(|(thread, editor)| editor.then_some(thread));
+        for thread in editors {
             let tuples = self
                 .store
                 .authz
@@ -456,15 +510,15 @@ impl Section {
             Some(a) if roles.contains(&ThreadRole::Editor) => a.max(WorkspaceAccess::Viewer),
             Some(a) => a,
         };
-        // 役割の既定より広い権限は、持ち主が自分で持っているときだけ許せる。黙って付けないと、許したつもりになる。
-        if let (Some(folder_id), Some(relation)) = (self.folder_id, access.relation()) {
+        // 役割の既定より広い権限は、フォルダの持ち主だけが許せる。黙って付けないと、許したつもりになる。
+        if let Some(folder_id) = self.folder_id {
             let folder = self.ctx.ns().folder(&folder_id.to_string());
             if access > default_access(role)
                 && before.is_none_or(|g| g.access < access)
-                && !self.owner_holds(relation, &folder).await?
+                && !self.owner_may_share(&folder).await?
             {
                 return Err(ChatError::Invalid(
-                    "あなたにこの作業フォルダーの権限が無いため、相手に許可できません".into(),
+                    "あなたはこの作業フォルダーの持ち主ではないため、相手に許可できません".into(),
                 ));
             }
         }

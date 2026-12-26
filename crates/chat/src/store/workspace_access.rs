@@ -10,8 +10,8 @@
 //! - 許した権限は表 `thread_workspace_share` に相手ごとに持つ（フォルダは共有の後にできることがある）。
 //! - 外すのは**この会話が新しく付けたタプルだけ**（`granted`）。先にドライブで共有されていた分は残す。同じフォルダを使う
 //!   ほかの会話が同じ権限を要るときは、消さずにその会話の分として引き継ぐ。
-//! - 付けられるのは、会話の持ち主自身がフォルダに持つ権限まで（持っていない権限を人に配らない）。足りないうちは
-//!   許した内容だけを覚え、持ち主が権限を持ったら次の同期で付ける。
+//! - 新しく付けられるのは、会話の持ち主がフォルダの持ち主でもあるときだけ（ドライブの共有の管理と同じ条件）。そうで
+//!   ないうちは許した内容だけを覚え、持ち主になったら次の同期で付ける。
 //! - 表が入る前の共有（行が無い）で付いた editor は自動では下げない。その会話が付けたものとみなし、解除で消す。
 //!
 //! # 並びと失敗
@@ -32,7 +32,6 @@ use sqlx::{Postgres, Transaction};
 use storage::audit::{record_on, AuditAction, AuditEntry, Chain, Decision};
 use storage::db_tenant::{begin_tenant_tx, set_tenant};
 use storage::model::ShareTarget;
-use storage::NodeKind;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
@@ -52,7 +51,7 @@ pub struct ThreadShare {
     pub workspace_access: WorkspaceAccess,
     /// 会話の外（ドライブや部署の共有、親フォルダからの継承）で、それより広い権限があるときの権限。会話からは下げられない。
     pub workspace_wider_access: Option<WorkspaceAccess>,
-    /// 許しているが、フォルダにはまだ付いていない（会話の持ち主の権限が足りないか、反映に失敗した）。次に AI が
+    /// 許しているが、フォルダにはまだ付いていない（会話の持ち主がフォルダの持ち主でないか、反映に失敗した）。次に AI が
     /// フォルダを使うときに付く。
     pub workspace_pending: bool,
 }
@@ -192,13 +191,6 @@ async fn run_to_end<T: Send + 'static>(
     tokio::spawn(fut.in_current_span())
         .await
         .unwrap_or_else(|e| Err(ChatError::Internal(format!("会話の共有の処理が中断: {e}"))))
-}
-
-fn node_object(ctx: &AuthContext, kind: NodeKind, id: Uuid) -> FgaObject {
-    match kind {
-        NodeKind::Folder => ctx.ns().folder(&id.to_string()),
-        NodeKind::File => ctx.ns().file(&id.to_string()),
-    }
 }
 
 fn key(target: &ShareTarget) -> String {
@@ -588,98 +580,6 @@ impl ChatStore {
             .await
             .map_err(map_authz)?;
         Ok(member.contains(&true))
-    }
-
-    /// 新しく作った作業フォルダと、その中のファイルの持ち主を、会話の持ち主にそろえる。
-    ///
-    /// 対象は、呼ぶ側が作ったばかりで、`ctx` の主体が持ち主のものだけ。監査に残し、別のタスクで最後まで走らせる。
-    /// 失敗したら呼ぶ前の持ち主に戻す（呼ぶ側が消せるように）。
-    pub(crate) async fn hand_over_node(
-        &self,
-        ctx: &AuthContext,
-        thread_id: Uuid,
-        kind: NodeKind,
-        node_id: Uuid,
-        owner: &str,
-    ) -> Result<(), ChatError> {
-        let (store, ctx, owner) = (self.clone(), ctx.clone(), owner.to_owned());
-        run_to_end(async move {
-            let object = node_object(&ctx, kind, node_id);
-            let me = ctx.subject();
-            let mine = store
-                .authz
-                .check(&me, Relation::Owner, &object, Consistency::HigherConsistency)
-                .await
-                .map_err(map_authz)?;
-            if !mine {
-                return Err(ChatError::Forbidden);
-            }
-            let result = store
-                .move_node_owner(&ctx, thread_id, kind, node_id, &owner)
-                .await;
-            if result.is_err() {
-                // 元の持ち主を戻してから、新しい持ち主を外す（持ち主のいないフォルダにしない）。
-                let restored = async {
-                    store
-                        .authz
-                        .write_tuple(&me, Relation::Owner, &object)
-                        .await?;
-                    store
-                        .authz
-                        .delete_tuple(&ctx.ns().user(&owner), Relation::Owner, &object)
-                        .await
-                };
-                if let Err(e) = restored.await {
-                    tracing::error!(%node_id, error = %e, "作業フォルダの中の持ち主を元に戻せなかった");
-                }
-            }
-            result
-        })
-        .await
-    }
-
-    /// 監査を書いてから持ち主のタプルを替え、最後に監査を確定する。
-    async fn move_node_owner(
-        &self,
-        ctx: &AuthContext,
-        thread_id: Uuid,
-        kind: NodeKind,
-        node_id: Uuid,
-        owner: &str,
-    ) -> Result<(), ChatError> {
-        let object = node_object(ctx, kind, node_id);
-        let mut tx = begin_tenant_tx(&self.db, ctx.tenant())
-            .await
-            .map_err(map_db)?;
-        record_on(
-            &mut tx,
-            ctx,
-            AuditEntry {
-                action: AuditAction::NodeShare,
-                object_type: kind.as_str(),
-                object_id: &node_id.to_string(),
-                decision: Decision::Allow,
-                trace_id: None,
-                metadata: json!({
-                    "target": ShareTarget::User { id: owner.to_owned() },
-                    "role": "owner",
-                    "previous_owner": ctx.principal().id,
-                    "thread_id": thread_id,
-                }),
-            },
-            Chain::Yes,
-        )
-        .await
-        .map_err(map_storage)?;
-        self.authz
-            .write_tuple(&ctx.ns().user(owner), Relation::Owner, &object)
-            .await
-            .map_err(map_authz)?;
-        self.authz
-            .delete_tuple(&ctx.subject(), Relation::Owner, &object)
-            .await
-            .map_err(map_authz)?;
-        tx.commit().await.map_err(map_db)
     }
 
     /// 相手ごとの、フォルダの実効の権限（親フォルダや部署から継いだ分も含む）。フォルダが無ければ「なし」。

@@ -17,7 +17,7 @@
 use super::*;
 use crate::audit::AuditAction;
 use crate::content_address::sha256_hex;
-use crate::tuple_commit::{commit_tx_with_tuples, node_creation_tuples};
+use crate::tuple_commit::{commit_tx_with_tuples, owned_creation_tuples};
 
 use super::upload::{lock_parent_for_create, BlobBody};
 
@@ -50,12 +50,31 @@ impl StorageService {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WriteAtOutcome, StorageError> {
+        self.write_file_at_owned_by(ctx, None, parent_id, name, bytes, content_type, trace_id)
+            .await
+    }
+
+    /// [`Self::write_file_at`] と同じで、新しく作るときの持ち主を選べる（会話の作業フォルダ用。`None` は本人）。
+    ///
+    /// 持ち主は作成先を編集できる人に限り、タプルは作成と同じ区間で書く。既存のファイルの持ち主は変えない。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn write_file_at_owned_by(
+        &self,
+        ctx: &AuthContext,
+        owner: Option<&str>,
+        parent_id: Uuid,
+        name: &str,
+        bytes: &[u8],
+        content_type: &str,
+        trace_id: Option<&str>,
+    ) -> Result<WriteAtOutcome, StorageError> {
         crate::span_err::storage(
             async {
                 validate_name(name)?;
                 let size = self.checked_size(bytes.len())?;
                 self.require_workspace_write(ctx, parent_id, trace_id)
                     .await?;
+                let owner_subject = self.require_new_owner(ctx, owner, Some(parent_id)).await?;
 
                 // content-addressing: 所持バイトをハッシュし、新規 blob のみオブジェクトストアへ。
                 // 全文置換は既存内容を読む必要が無いので、txn の**外**で put まで済ませる（ロックを短く保つ）。
@@ -80,6 +99,7 @@ impl StorageService {
                         parent_id,
                         name,
                         existing.map(|e| e.node_id),
+                        owner,
                         &BlobFacts {
                             sha256: &sha256,
                             size,
@@ -90,7 +110,7 @@ impl StorageService {
                         trace_id,
                     )
                     .await?;
-                self.commit_write_at(tx, ctx, parent_id, &node, created)
+                self.commit_write_at(tx, ctx, &owner_subject, parent_id, &node, created)
                     .await
             }
             .await,
@@ -116,11 +136,30 @@ impl StorageService {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WriteAtOutcome, StorageError> {
+        self.append_file_at_owned_by(ctx, None, parent_id, name, suffix, content_type, trace_id)
+            .await
+    }
+
+    /// [`Self::append_file_at`] と同じで、新しく作るときの持ち主を選べる（会話の作業フォルダ用。`None` は本人）。
+    ///
+    /// 持ち主は作成先を編集できる人に限り、タプルは作成と同じ区間で書く。既存のファイルの持ち主は変えない。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn append_file_at_owned_by(
+        &self,
+        ctx: &AuthContext,
+        owner: Option<&str>,
+        parent_id: Uuid,
+        name: &str,
+        suffix: &[u8],
+        content_type: &str,
+        trace_id: Option<&str>,
+    ) -> Result<WriteAtOutcome, StorageError> {
         crate::span_err::storage(
             async {
                 validate_name(name)?;
                 self.require_workspace_write(ctx, parent_id, trace_id)
                     .await?;
+                let owner_subject = self.require_new_owner(ctx, owner, Some(parent_id)).await?;
 
                 let mut tx = self.db.begin().await?;
                 let existing = Self::lock_child_file(&mut tx, ctx, parent_id, name).await?;
@@ -152,6 +191,7 @@ impl StorageService {
                         parent_id,
                         name,
                         existing.map(|e| e.node_id),
+                        owner,
                         &BlobFacts {
                             sha256: &sha256,
                             size,
@@ -162,7 +202,7 @@ impl StorageService {
                         trace_id,
                     )
                     .await?;
-                self.commit_write_at(tx, ctx, parent_id, &node, created)
+                self.commit_write_at(tx, ctx, &owner_subject, parent_id, &node, created)
                     .await
             }
             .await,
@@ -272,6 +312,7 @@ impl StorageService {
         parent_id: Uuid,
         name: &str,
         existing: Option<Uuid>,
+        owner: Option<&str>,
         blob: &BlobFacts<'_>,
         trace_id: Option<&str>,
     ) -> Result<(Node, bool), StorageError> {
@@ -353,7 +394,10 @@ impl StorageService {
                 object_id: &node.id.to_string(),
                 decision: Decision::Allow,
                 trace_id,
-                metadata: json!({ "sha256": blob.sha256, "size": blob.size, "version": node.version }),
+                metadata: super::folder::creation_metadata(
+                    json!({ "sha256": blob.sha256, "size": blob.size, "version": node.version }),
+                    owner.filter(|_| created),
+                ),
             },
             Chain::Yes,
         )
@@ -382,13 +426,14 @@ impl StorageService {
         &self,
         tx: sqlx::Transaction<'static, sqlx::Postgres>,
         ctx: &AuthContext,
+        owner: &authz::Subject,
         parent_id: Uuid,
         node: &Node,
         created: bool,
     ) -> Result<WriteAtOutcome, StorageError> {
         let tuples = if created {
             let file_obj = ctx.ns().file(&node.id.to_string());
-            node_creation_tuples(ctx, Some(parent_id), &file_obj)
+            owned_creation_tuples(ctx, owner, Some(parent_id), &file_obj)
         } else {
             Vec::new()
         };

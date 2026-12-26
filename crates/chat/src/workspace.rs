@@ -76,6 +76,72 @@ impl StorageWorkspaceStore {
     }
 }
 
+impl StorageWorkspaceStore {
+    /// [`WorkspaceStore::write`] の、新しく作るときの持ち主を選べる形（`None` は本人）。
+    async fn write_owned(
+        &self,
+        ctx: &AuthContext,
+        owner: Option<&str>,
+        name: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        trace_id: Option<&str>,
+    ) -> Result<WorkspaceWrite, ToolError> {
+        let out = self
+            .storage
+            .write_file_at_owned_by(
+                ctx,
+                owner,
+                self.root_folder_id,
+                name,
+                &bytes,
+                content_type,
+                trace_id,
+            )
+            .await
+            .map_err(|e| map_err(e, "write"))?;
+        Ok(WorkspaceWrite {
+            node_id: out.node_id.to_string(),
+            name: name.to_string(),
+            version: out.version,
+            created: out.created,
+        })
+    }
+
+    /// [`WorkspaceStore::append`] の、新しく作るときの持ち主を選べる形（`None` は本人）。
+    async fn append_owned(
+        &self,
+        ctx: &AuthContext,
+        owner: Option<&str>,
+        name: &str,
+        suffix: &str,
+        content_type: &str,
+        trace_id: Option<&str>,
+    ) -> Result<WorkspaceWrite, ToolError> {
+        // 既存内容の読み出し→連結→新版は StorageService 側の 1 txn（`(parent, name)` の
+        // advisory lock 下）で行う。ここで read してから write すると並行追記で片方が消える。
+        let out = self
+            .storage
+            .append_file_at_owned_by(
+                ctx,
+                owner,
+                self.root_folder_id,
+                name,
+                suffix.as_bytes(),
+                content_type,
+                trace_id,
+            )
+            .await
+            .map_err(|e| map_err(e, "append"))?;
+        Ok(WorkspaceWrite {
+            node_id: out.node_id.to_string(),
+            name: name.to_string(),
+            version: out.version,
+            created: out.created,
+        })
+    }
+}
+
 /// ワークスペースフォルダを**初回 fs ツール呼び出し時に**解決/作成する遅延ラッパ（#392）。
 ///
 /// 自律 run は fs ツールを常に提示するが、使わない run でフォルダを作ってしまうと空の
@@ -172,24 +238,17 @@ impl LazyWorkspace {
             .await
             .map_err(|e| ToolError::Unavailable(format!("workspace 解決に失敗: {e}")))?;
         let name = format!("agent-workspace-{}", self.thread_id);
-        let created = if self.system {
-            self.storage
-                .create_system_folder(ctx, parent, &name, None)
-                .await
-        } else {
-            self.storage.create_folder(ctx, parent, &name, None).await
-        };
+        // 持ち主は、誰の実行で作っても会話の持ち主にする。
+        let created = self
+            .storage
+            .create_folder_owned_by(ctx, &owner, parent, &name, self.system, None)
+            .await;
         match created {
-            Ok(node) => {
-                if owner != ctx.principal().id {
-                    self.hand_over(ctx, NodeKind::Folder, node.id, &owner)
-                        .await?;
-                }
-                self.store
-                    .set_workspace_folder_if_absent(self.thread_id, tenant, node.id)
-                    .await
-                    .map_err(|e| ToolError::Unavailable(format!("workspace 紐付けに失敗: {e}")))
-            }
+            Ok(node) => self
+                .store
+                .set_workspace_folder_if_absent(self.thread_id, tenant, node.id)
+                .await
+                .map_err(|e| ToolError::Unavailable(format!("workspace 紐付けに失敗: {e}"))),
             // 作成失敗は 2 種を区別する: ①同一 thread の並行 run が先に作った（unique 衝突）
             // なら workspace_folder_id が既に埋まっている → それを使う。②親フォルダが選択後に
             // 削除された/editor が剥奪された等の**実失敗**なら未設定のまま → 元エラーを返す
@@ -214,64 +273,31 @@ impl LazyWorkspace {
         }
     }
 
-    /// 作ったばかりのファイルの持ち主を、会話の持ち主にそろえる。作業フォルダの中のものは、フォルダの権限だけで
-    /// 使えるかどうかが決まるようにする。会話の持ち主がフォルダを編集できないときは、そのままにする。
-    async fn settle_new_file(
+    /// 作業フォルダに新しく作るファイルの持ち主。中のものは、フォルダの権限だけで使えるかどうかが決まるように、会話の
+    /// 持ち主にする。会話の持ち主がフォルダを編集できないときは `None`（作る本人）。書き込む**前**に決め、決められ
+    /// なければ書かない。
+    async fn file_owner(
         &self,
         ctx: &AuthContext,
         folder_id: Uuid,
-        out: WorkspaceWrite,
-    ) -> Result<WorkspaceWrite, ToolError> {
-        if !out.created {
-            return Ok(out);
-        }
-        let failed =
-            |e: String| ToolError::Unavailable(format!("ファイルの持ち主の設定に失敗: {e}"));
+    ) -> Result<Option<String>, ToolError> {
+        let failed = |e: crate::ChatError| {
+            ToolError::Unavailable(format!("ファイルの持ち主を確かめられません: {e}"))
+        };
         let owner = self
             .store
             .thread_owner(ctx, self.thread_id)
             .await
-            .map_err(|e| failed(e.to_string()))?;
-        if owner == ctx.principal().id
-            || !self
-                .store
-                .user_can_edit_folder(ctx, &owner, folder_id)
-                .await
-                .map_err(|e| failed(e.to_string()))?
-        {
-            return Ok(out);
+            .map_err(failed)?;
+        if owner == ctx.principal().id {
+            return Ok(None);
         }
-        let node_id = Uuid::parse_str(&out.node_id).map_err(|e| failed(e.to_string()))?;
-        self.hand_over(ctx, NodeKind::File, node_id, &owner).await?;
-        Ok(out)
-    }
-
-    /// 作ったばかりのものの持ち主を、会話の持ち主にそろえる。できなければ消して失敗にする
-    /// （残すと、次の作成が名前の重なりで通らなくなる）。
-    async fn hand_over(
-        &self,
-        ctx: &AuthContext,
-        kind: NodeKind,
-        node_id: Uuid,
-        owner: &str,
-    ) -> Result<(), ToolError> {
-        let Err(e) = self
+        let may_own = self
             .store
-            .hand_over_node(ctx, self.thread_id, kind, node_id, owner)
+            .user_can_edit_folder(ctx, &owner, folder_id)
             .await
-        else {
-            return Ok(());
-        };
-        let cleanup = match kind {
-            NodeKind::Folder => self.storage.soft_delete_folder(ctx, node_id, None).await,
-            NodeKind::File => self.storage.soft_delete_file(ctx, node_id, None).await,
-        };
-        if let Err(cleanup) = cleanup {
-            tracing::error!(%node_id, error = %cleanup, "持ち主をそろえられなかったものを消せなかった");
-        }
-        Err(ToolError::Unavailable(format!(
-            "workspace の持ち主の設定に失敗: {e}"
-        )))
+            .map_err(failed)?;
+        Ok(may_own.then_some(owner))
     }
 }
 
@@ -307,10 +333,9 @@ impl WorkspaceStore for LazyWorkspace {
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
         let workspace = self.resolved(ctx).await?;
-        let out = workspace
-            .write(ctx, name, bytes, content_type, trace_id)
-            .await?;
-        self.settle_new_file(ctx, workspace.root_folder_id, out)
+        let owner = self.file_owner(ctx, workspace.root_folder_id).await?;
+        workspace
+            .write_owned(ctx, owner.as_deref(), name, bytes, content_type, trace_id)
             .await
     }
 
@@ -323,10 +348,9 @@ impl WorkspaceStore for LazyWorkspace {
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
         let workspace = self.resolved(ctx).await?;
-        let out = workspace
-            .append(ctx, name, suffix, content_type, trace_id)
-            .await?;
-        self.settle_new_file(ctx, workspace.root_folder_id, out)
+        let owner = self.file_owner(ctx, workspace.root_folder_id).await?;
+        workspace
+            .append_owned(ctx, owner.as_deref(), name, suffix, content_type, trace_id)
             .await
     }
 
@@ -425,24 +449,8 @@ impl WorkspaceStore for StorageWorkspaceStore {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
-        let out = self
-            .storage
-            .write_file_at(
-                ctx,
-                self.root_folder_id,
-                name,
-                &bytes,
-                content_type,
-                trace_id,
-            )
+        self.write_owned(ctx, None, name, bytes, content_type, trace_id)
             .await
-            .map_err(|e| map_err(e, "write"))?;
-        Ok(WorkspaceWrite {
-            node_id: out.node_id.to_string(),
-            name: name.to_string(),
-            version: out.version,
-            created: out.created,
-        })
     }
 
     async fn append(
@@ -453,26 +461,8 @@ impl WorkspaceStore for StorageWorkspaceStore {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
-        // 既存内容の読み出し→連結→新版は StorageService 側の 1 txn（`(parent, name)` の
-        // advisory lock 下）で行う。ここで read してから write すると並行追記で片方が消える。
-        let out = self
-            .storage
-            .append_file_at(
-                ctx,
-                self.root_folder_id,
-                name,
-                suffix.as_bytes(),
-                content_type,
-                trace_id,
-            )
+        self.append_owned(ctx, None, name, suffix, content_type, trace_id)
             .await
-            .map_err(|e| map_err(e, "append"))?;
-        Ok(WorkspaceWrite {
-            node_id: out.node_id.to_string(),
-            name: name.to_string(),
-            version: out.version,
-            created: out.created,
-        })
     }
 
     async fn delete(

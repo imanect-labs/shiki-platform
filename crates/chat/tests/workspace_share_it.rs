@@ -42,8 +42,6 @@ struct Faulty {
     inner: OpenFgaClient,
     /// 失敗させる操作（"write" / "delete", relation, オブジェクトの型の接頭辞）。
     fail: Mutex<Option<(&'static str, Relation, &'static str)>>,
-    /// 1 回失敗させたら直る。
-    fail_once: AtomicBool,
     /// 会話のタプルの**次の 1 回の**読み取りを、読んだ後で止める。
     slow_next_read: AtomicBool,
 }
@@ -56,12 +54,8 @@ impl Faulty {
         *self.fail.lock().unwrap() = None;
     }
     fn check_fault(&self, op: &str, r: Relation, o: &FgaObject) -> Result<(), AuthzError> {
-        let mut fail = self.fail.lock().unwrap();
-        match *fail {
+        match *self.fail.lock().unwrap() {
             Some((f, rel, obj)) if f == op && rel == r && o.as_str().starts_with(obj) => {
-                if self.fail_once.swap(false, Ordering::SeqCst) {
-                    *fail = None;
-                }
                 Err(AuthzError::Unexpected {
                     status: 503,
                     body: "一時的な障害".into(),
@@ -179,7 +173,6 @@ impl Env {
         let authz = Arc::new(Faulty {
             inner,
             fail: Mutex::new(None),
-            fail_once: AtomicBool::new(false),
             slow_next_read: AtomicBool::new(false),
         });
         let endpoint = shiki_testenv::var("STORAGE_TEST_S3_ENDPOINT")
@@ -491,17 +484,14 @@ async fn new_workspace_belongs_to_the_thread_owner() {
     // 監査に残る。
     let audit: serde_json::Value = sqlx::query_scalar(
         "SELECT metadata FROM audit_log \
-         WHERE tenant_id = $1 AND object_id = $2 AND action = 'node.share' AND chained",
+         WHERE tenant_id = $1 AND object_id = $2 AND action = 'folder.create' AND chained",
     )
     .bind(&env.tenant)
     .bind(folder.to_string())
     .fetch_one(&env.pool)
     .await
     .unwrap();
-    assert_eq!(audit["role"], "owner");
-    assert_eq!(audit["target"]["id"], "alice");
-    assert_eq!(audit["previous_owner"], "bob");
-    assert_eq!(audit["thread_id"], thread.to_string());
+    assert_eq!(audit["owner"], "alice");
     env.unshare(thread, "bob", ThreadRole::Editor)
         .await
         .unwrap();
@@ -515,19 +505,17 @@ async fn failed_creation_leaves_nothing_and_can_retry() {
     let thread = env.thread().await;
     env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
         .await;
-    env.authz.fail_once.store(true, Ordering::SeqCst);
-    env.authz.fail("delete", Relation::Owner, "folder:");
+    env.authz.fail("write", Relation::Owner, "folder:");
     assert!(env.write_as("bob", thread).await.is_err());
     assert_eq!(env.folder_of(thread).await, None);
-    let discarded: Uuid = sqlx::query_scalar(
-        "SELECT id FROM node WHERE tenant_id = $1 AND name = $2 AND deleted_at IS NOT NULL",
-    )
-    .bind(&env.tenant)
-    .bind(format!("agent-workspace-{thread}"))
-    .fetch_one(&env.pool)
-    .await
-    .unwrap();
-    assert_eq!(env.access("alice", discarded).await, WorkspaceAccess::None);
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM node WHERE tenant_id = $1 AND name = $2")
+            .bind(&env.tenant)
+            .bind(format!("agent-workspace-{thread}"))
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
     env.authz.heal();
     env.write_as("bob", thread).await.unwrap();
 }
@@ -827,14 +815,25 @@ async fn owner_cannot_hand_out_permission_they_do_not_have() {
     let share = &env.shares(thread).await[0];
     assert_eq!(share.workspace_access, WorkspaceAccess::Viewer);
     assert!(share.workspace_pending, "まだ付いていない許可も隠さない");
-    // 持ち主が見られるようになれば、次の同期で付く。
-    env.storage
-        .share_node(
-            &env.ctx("carol"),
-            folder,
-            &user("alice"),
-            ShareRole::Viewer,
-            None,
+    // フォルダを見られる・編集できるだけでは、人に渡せない（ドライブの共有の管理と同じ）。
+    for role in [ShareRole::Viewer, ShareRole::Editor] {
+        env.storage
+            .share_node(&env.ctx("carol"), folder, &user("alice"), role, None)
+            .await
+            .unwrap();
+        env.store.sync_workspace(&alice, thread).await.unwrap();
+        assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+        env.try_share(thread, "bob", ThreadRole::Editor, None)
+            .await
+            .unwrap();
+        assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+    }
+    // フォルダの持ち主になれば、次の同期で付く。
+    env.authz
+        .write_tuple(
+            &alice.subject(),
+            Relation::Owner,
+            &alice.ns().folder(&folder.to_string()),
         )
         .await
         .unwrap();
@@ -1093,6 +1092,86 @@ async fn adopted_older_share_still_respects_other_older_threads() {
     assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Editor);
     env.unshare(b, "bob", ThreadRole::Editor).await.unwrap();
     assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+}
+
+/// ドライブの側で失効した古い許可の行は、後から付けた権限を引き継がず、記録も書き換えない。外す順に依らない。
+#[tokio::test]
+async fn lapsed_permission_is_not_revived_by_another_thread() {
+    let Some(env) = Env::new().await else { return };
+    for old_first in [false, true] {
+        let folder = env.folder().await;
+        let (old, silent) = (env.thread_with(folder).await, env.thread_with(folder).await);
+        for t in [old, silent] {
+            env.legacy_share(t, "bob", Some(folder)).await;
+        }
+        // 古い会話の権限を画面で確定して、推定の行を残す（`silent` は行の無いまま）。
+        env.share(old, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+            .await;
+        env.storage
+            .unshare_node(
+                &env.ctx("alice"),
+                folder,
+                &user("bob"),
+                ShareRole::Editor,
+                None,
+            )
+            .await
+            .unwrap();
+        let new = env.thread_with(folder).await;
+        env.share(new, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+            .await;
+        if old_first {
+            env.unshare(old, "bob", ThreadRole::Editor).await.unwrap();
+            assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Editor);
+        }
+        env.unshare(new, "bob", ThreadRole::Editor).await.unwrap();
+        assert_eq!(
+            env.access("bob", folder).await,
+            WorkspaceAccess::None,
+            "{old_first}"
+        );
+    }
+}
+
+/// ファイルの持ち主を決められない・書けないときは、ファイルを作らない。作った人の持ち物として残らない。
+#[tokio::test]
+async fn file_is_not_created_when_its_owner_cannot_be_set() {
+    let Some(env) = Env::new().await else { return };
+    let folder = env.folder().await;
+    let thread = env.thread_with(folder).await;
+    env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+        .await;
+    let bob = env.ctx("bob");
+    let files = || async {
+        env.storage
+            .resolve_child_file(&env.ctx("alice"), folder, "a.txt", None)
+            .await
+            .unwrap()
+    };
+    let workspace = env.workspace(thread);
+    workspace.list(&bob, None).await.unwrap();
+    env.authz.fail("write", Relation::Owner, "file:");
+    let write = || workspace.write(&bob, "a.txt", b"x".to_vec(), "text/plain", None);
+    assert!(write().await.is_err());
+    assert_eq!(files().await, None);
+    env.authz.heal();
+    // 実行の途中で会話が消えて、フォルダの編集だけがドライブに残っている場合。
+    env.store
+        .delete_thread(&env.ctx("alice"), thread, None)
+        .await
+        .unwrap();
+    env.storage
+        .share_node(
+            &env.ctx("alice"),
+            folder,
+            &user("bob"),
+            ShareRole::Editor,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(write().await.is_err());
+    assert_eq!(files().await, None);
 }
 
 /// 会話の削除が途中で失敗して編集の共有だけが外れた相手に、後からフォルダの編集が付かない。

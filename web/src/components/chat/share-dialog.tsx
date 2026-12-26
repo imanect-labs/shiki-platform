@@ -270,7 +270,7 @@ function EntryWorkspaceAccess({
       </div>
       {entry.workspace_pending ? (
         <p className="text-xs text-muted-foreground" data-testid="share-workspace-pending">
-          まだ反映されていません。次に AI エージェントが作業フォルダーを使うときに付きます。
+          まだ反映されていません。あなたが作業フォルダーの持ち主なら、次に AI エージェントが使うときに付きます。
         </p>
       ) : null}
       {wider ? (
