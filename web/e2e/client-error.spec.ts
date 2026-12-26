@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 import { errorPositionOf, errorTypeOf, parseClientError, routeTemplate, serverErrorRecord } from "../src/lib/web-error";
 
@@ -32,10 +32,21 @@ const ME = { id: "u-synthetic", roles: [], org: "o-synthetic", tenant_id: "t-syn
 const REPORT = { id: "r1", title: "合成の報告", status: "sent" };
 const POLICY = { destination_available: true, destination_version: 1, policy: { enabled: true, allow_content_sharing: true, require_approval: false, rev: 1 } };
 
-async function startBackend(): Promise<{ port: number; server: Server }> {
+/// `fail` に入れたパス（`/api` を外したもの）は、その status を秘密入りの本文で返す。`inquiries` は中継が付けた番号。
+type Backend = { port: number; server: Server; fail: Map<string, number>; inquiries: Map<string, string[]> };
+
+async function startBackend(): Promise<Backend> {
+  const fail: Backend["fail"] = new Map();
+  const inquiries: Backend["inquiries"] = new Map();
   const server = createServer((req, res) => {
     req.resume();
     const { pathname } = new URL(req.url ?? "/", "http://upstream");
+    inquiries.set(pathname, [...(inquiries.get(pathname) ?? []), String(req.headers["x-shiki-inquiry-id"])]);
+    const failStatus = fail.get(pathname);
+    if (failStatus) {
+      res.writeHead(failStatus, { "content-type": "application/json" }).end(JSON.stringify({ message: SECRET }));
+      return;
+    }
     let body: unknown = {};
     if (pathname === "/me") body = ME;
     else if (pathname === "/bug-reports") body = { items: [REPORT], next_cursor: null };
@@ -44,7 +55,7 @@ async function startBackend(): Promise<{ port: number; server: Server }> {
     const status = pathname.startsWith("/bug-reports/") && pathname !== "/bug-reports/policy" ? 404 : 200;
     res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
   });
-  return { port: await listen(server), server };
+  return { port: await listen(server), server, fail, inquiries };
 }
 
 type Web = { origin: string; proc: ChildProcess; records: () => Line[] };
@@ -93,7 +104,7 @@ async function startWeb(backendPort: number): Promise<Web> {
 const settle = () => new Promise((r) => setTimeout(r, 700));
 
 test.describe("画面で起きたエラーの記録（合成の上流）", () => {
-  let backend: Awaited<ReturnType<typeof startBackend>>;
+  let backend: Backend;
   let web: Web;
   let context: BrowserContext;
   let page: Page;
@@ -118,6 +129,8 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
   });
 
   test.beforeEach(async ({ browser }) => {
+    backend.fail.clear();
+    backend.inquiries.clear();
     context = await browser.newContext();
     await context.addCookies([{ name: "shiki_session", value: "synthetic", url: web.origin }]);
     page = await context.newPage();
@@ -438,6 +451,332 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await expect.poll(() => added().map((l) => l.route)).toContain("/store/skills/[name]");
   });
 
+  /// ビルドした JS の中の `apiFetch` を画面で直接呼ぶ。`window.__api` に置く（製品にはテスト用の入口を作らない）。
+  async function exposeApiFetch(target: Page = page) {
+    await target.evaluate(() => {
+      type Require = { (id: string): Record<string, unknown>; m: Record<string, unknown> };
+      const w = window as unknown as { webpackChunk_N_E: { push(chunk: unknown[]): void }; __api?: unknown };
+      w.webpackChunk_N_E.push([["e2e"], {}, (require: Require) => {
+        const id = Object.keys(require.m).find((k) => {
+          const source = String(require.m[k]);
+          return source.includes("X-CSRF-Token") && source.includes("shiki_csrf");
+        })!;
+        w.__api = Object.values(require(id)).find((f) => typeof f === "function" && String(f).includes("X-CSRF-Token"));
+      }]);
+      if (!w.__api) throw new Error("apiFetch が見つかりません");
+    });
+  }
+
+  type Api = (path: string, init?: RequestInit) => Promise<Response>;
+
+  const openReports = async () => {
+    await page.goto(`${web.origin}/bug-reports?q=${SECRET}`);
+    await expect(page.getByText(REPORT.title)).toBeVisible();
+    await page.waitForLoadState("networkidle");
+  };
+
+  test("API の 5xx: 問い合わせ番号つきの記録が 1 行だけ出て、番号は上流に渡ったものと同じ", async () => {
+    backend.fail.set("/bug-reports", 500);
+    await page.goto(`${web.origin}/bug-reports?q=${SECRET}`);
+    await expect(page.getByRole("alert").filter({ hasText: "読み込み・保存ができませんでした" })).toBeVisible();
+    await expect.poll(() => added().length).toBe(1);
+    await settle();
+    expect(added()).toHaveLength(1);
+    const [line] = added();
+    expect(line).toMatchObject({
+      schema_version: 1,
+      source: "api_5xx",
+      method: "GET",
+      status: 500,
+      inquiry_id: backend.inquiries.get("/bug-reports")![0],
+      route: "/bug-reports",
+      tab_id: expect.stringMatching(UUID_V4),
+    });
+    // 決まった項目だけ（URL・本文・文言の欄は無い）。
+    expect(Object.keys(line).filter((k) => k !== "release").sort()).toEqual(
+      ["event", "inquiry_id", "method", "route", "schema_version", "source", "status", "tab_id", "ts"],
+    );
+    expect(statuses).toEqual([204]);
+  });
+
+  test("API の通信の失敗: 記録は 1 行だけ。例外が未処理のまま画面のエラーとして届いても二重にならない", async () => {
+    await openReports();
+    await exposeApiFetch();
+    await page.route("**/api/files/**", (r) => r.abort("connectionreset"));
+    await page.evaluate((secret) => {
+      const w = window as unknown as { __api: Api; __unhandled: string[] };
+      w.__unhandled = [];
+      window.addEventListener("unhandledrejection", (e) => w.__unhandled.push(String(e.reason?.message)));
+      void w.__api(`/files/${secret}?q=${secret}`, { method: "post", body: secret });
+    }, SECRET);
+    await expect.poll(() => added().length).toBe(1);
+    await settle();
+    // 未処理の失敗として実際に届いている（届いていなければ、この確かめに意味が無い）。
+    const unhandled = await page.evaluate(() => (window as unknown as { __unhandled: string[] }).__unhandled);
+    expect(unhandled).toEqual([expect.stringContaining("サーバーとの通信が切れたため")]);
+    expect(added()).toHaveLength(1);
+    expect(added()[0]).toMatchObject({ source: "api_network", method: "POST", route: "/bug-reports" });
+    for (const key of ["status", "inquiry_id", "error_type"]) expect(added()[0]).not.toHaveProperty(key);
+  });
+
+  test("メソッドは決まった語彙だけを送る: OPTIONS は記録し、語彙に無い文字列は送信にも載せない", async () => {
+    await openReports();
+    await exposeApiFetch();
+    backend.fail.set("/files/options", 500);
+    await page.route("**/api/files/custom", (r) => r.abort("connectionreset"));
+    await page.evaluate(async (secret) => {
+      const api = (window as unknown as { __api: Api }).__api;
+      await api("/files/custom", { method: secret }).catch(() => {});
+      await api("/files/options", { method: "OPTIONS" });
+    }, SECRET);
+    await expect.poll(() => added().length).toBe(1);
+    await settle();
+    expect(added()).toHaveLength(1);
+    expect(added()[0]).toMatchObject({ source: "api_5xx", method: "OPTIONS", status: 500 });
+    // メソッドは大文字に揃えて扱うので、大文字にした秘密も探す。
+    expect(beacons.join("\n").toLowerCase()).not.toContain(SECRET);
+    expect(beacons).toHaveLength(1);
+  });
+
+  test("4xx と中断は記録しない（中断の例外が未処理のまま届いても）", async () => {
+    await openReports();
+    await exposeApiFetch();
+    for (const status of [400, 401, 403, 404, 409, 429]) backend.fail.set(`/files/${status}`, status);
+    await page.route("**/api/files/hang", () => {});
+    const seen = await page.evaluate(async () => {
+      const api = (window as unknown as { __api: Api }).__api;
+      const out: unknown[] = [];
+      for (const status of [400, 401, 403, 404, 409, 429]) out.push((await api(`/files/${status}`)).status);
+      for (const reason of [undefined, new TypeError("中断の理由")]) {
+        const c = new AbortController();
+        const call = api("/files/hang", { signal: c.signal });
+        c.abort(reason);
+        out.push(await call.catch((e: unknown) => e === c.signal.reason));
+        void api("/files/hang", { signal: c.signal });
+      }
+      return out;
+    });
+    expect(seen).toEqual([400, 401, 403, 404, 409, 429, true, true]);
+    await settle();
+    expect(beacons).toHaveLength(0);
+  });
+
+  test("画面の移動・再読み込みで切れた通信は記録しない。戻った後の失敗は記録する", async () => {
+    await page.route("**/api/files/hang", () => {});
+    // 応答待ちの通信が、移動で実際に失敗として届いたことを控える（届いていなければ、この確かめに意味が無い）。
+    const hang = () =>
+      page.evaluate(() => {
+        const w = window as unknown as { __api: Api };
+        w.__api("/files/hang").catch((e: Error) => localStorage.setItem("rejected", e.message));
+      });
+    await openReports();
+    for (const leave of [() => page.reload(), () => page.goto(`${web.origin}/bug-reports/new`)]) {
+      await exposeApiFetch();
+      await hang();
+      await leave();
+      await page.waitForLoadState("networkidle");
+      expect(await page.evaluate(() => localStorage.getItem("rejected"))).toContain("サーバーにつながりませんでした");
+      await page.evaluate(() => localStorage.removeItem("rejected"));
+    }
+    await settle();
+    // 離れていく画面からの送信は `beacons` に載らないことがあるので、記録の側で見る。
+    expect(added()).toHaveLength(0);
+
+    await page.goBack();
+    // 同じページが復元されたときの知らせ（ブラウザの設定で復元されないこともあるので、知らせも起こす）。
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await exposeApiFetch();
+    await page.route("**/api/files/cut", (r) => r.abort("connectionreset"));
+    await page.evaluate(() => (window as unknown as { __api: Api }).__api("/files/cut").catch(() => {}));
+    await expect.poll(() => added().map((l) => l.source)).toEqual(["api_network"]);
+  });
+
+  test("画面は、失敗が届いたときではなく呼び出しを始めたときのもの", async () => {
+    await openReports();
+    await exposeApiFetch();
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await page.route("**/api/files/late", async (r) => {
+      await held;
+      await r.abort("connectionreset");
+    });
+    await page.evaluate(() => void (window as unknown as { __api: Api }).__api("/files/late").catch(() => {}));
+    await page.getByRole("link", { name: "新しく報告する" }).click();
+    await expect(page.getByLabel("題名（必須）")).toBeVisible();
+    release();
+    await expect.poll(() => added().map((l) => l.route)).toEqual(["/bug-reports"]);
+  });
+
+  test("API が止まり続けても送信は上限で止まり、画面のエラーを送る枠は残る", async () => {
+    await openReports();
+    await exposeApiFetch();
+    for (let s = 500; s < 508; s++) backend.fail.set(`/files/${s}`, s);
+    const call = (path: string, times: number) =>
+      page.evaluate(
+        async ([p, n]) => {
+          const api = (window as unknown as { __api: Api }).__api;
+          for (let i = 0; i < Number(n); i++) await api(String(p));
+        },
+        [path, times],
+      );
+    // 同じ失敗のくり返しは 3 件まで。
+    await call("/files/500", 30);
+    await expect.poll(() => added().length).toBe(3);
+    await settle();
+    expect(added()).toHaveLength(3);
+    expect(new Set(added().map((l) => l.inquiry_id)).size).toBe(3);
+    // 違う失敗が続いても、5xx は 5 件まで。読み込み直しても増えない。
+    for (let s = 501; s < 508; s++) await call(`/files/${s}`, 5);
+    await expect.poll(() => added().length).toBe(5);
+    await page.reload();
+    await expect(page.getByText(REPORT.title)).toBeVisible();
+    await exposeApiFetch();
+    await call("/files/507", 5);
+    await settle();
+    expect(beacons).toHaveLength(5);
+    // 画面のエラーはまだ送れる。
+    await page.evaluate(() => void Promise.reject(new Error("x")));
+    await expect.poll(() => added().at(-1)?.source).toBe("unhandled_rejection");
+  });
+
+  test("戻る操作でページが復元されても、同じタブの上限は別のページで送った分と合わせて数える", async ({ launchOptions }) => {
+    // Playwright は戻る操作の復元（bfcache）を切って起動するので、このテストだけ有効にしたブラウザを使う。既定の
+    // headless shell は復元そのものに対応していないため、一緒に入る通常の Chromium（`channel: "chromium"`）にする。
+    const browser = await chromium.launch({
+      ...launchOptions,
+      channel: "chromium",
+      ignoreDefaultArgs: ["--disable-back-forward-cache"],
+    });
+    try {
+      const ctx = await browser.newContext();
+      await ctx.addCookies([{ name: "shiki_session", value: "synthetic", url: web.origin }]);
+      const tab = await ctx.newPage();
+      for (let s = 500; s < 508; s++) backend.fail.set(`/files/${s}`, s);
+      const fail = (from: number, times: number) =>
+        tab.evaluate(
+          async ([s, n]) => {
+            const api = (window as unknown as { __api: Api }).__api;
+            for (let i = 0; i < n; i++) await api(`/files/${s + i}`);
+          },
+          [from, times] as const,
+        );
+      const throwErrors = (label: string) =>
+        tab.evaluate((l) => {
+          for (let i = 0; i < 30; i++) void Promise.reject(new Error(`${l}${i}`));
+        }, label);
+      const open = async (p: string, text: string) => {
+        await tab.goto(web.origin + p);
+        await expect(tab.getByText(text).first()).toBeVisible();
+        await exposeApiFetch(tab);
+      };
+
+      await open("/bug-reports", REPORT.title);
+      await fail(500, 1);
+      await expect.poll(() => added().length).toBe(1);
+      await tab.evaluate(() => {
+        window.addEventListener("pageshow", (e) => ((window as unknown as { __restored: boolean }).__restored = e.persisted));
+      });
+      // 同じタブの別のページで、残りの枠を使い切る。
+      await open("/bug-reports/new", "題名（必須）");
+      await fail(501, 7);
+      await expect.poll(() => added().length).toBe(5);
+      await throwErrors("b");
+      await expect.poll(() => added().length).toBe(20);
+
+      // `goBack()` は復元されたページの読み込みを待ち続けるので使わない。
+      await tab.evaluate(() => void setTimeout(() => history.back(), 0));
+      // 実際に復元されている（読み込み直しなら、この確かめに意味が無い）。
+      await expect
+        .poll(() => tab.evaluate(() => (window as unknown as { __restored?: boolean }).__restored).catch(() => undefined))
+        .toBe(true);
+      await fail(500, 8);
+      await throwErrors("a");
+      await settle();
+      expect(added()).toHaveLength(20);
+      expect(added().filter((l) => l.source === "api_5xx")).toHaveLength(5);
+      expect(new Set(added().map((l) => l.tab_id)).size).toBe(1);
+      const sent = await tab.evaluate(() => JSON.parse(sessionStorage.getItem("shiki.web-error")!).sent.length);
+      expect(sent).toBe(20);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("記録が届かない間に失敗を重ねても、復旧した後の 5xx は番号つきで残る", async () => {
+    await openReports();
+    await exposeApiFetch();
+    const cut = (methods: string[], times: number) =>
+      page.evaluate(
+        async ([ms, n]) => {
+          const api = (window as unknown as { __api: Api }).__api;
+          for (const method of ms as string[]) {
+            for (let i = 0; i < Number(n); i++) await api("/files/cut", { method }).catch(() => {});
+          }
+        },
+        [methods, times] as const,
+      );
+    const all = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+    // 端末が通信できない間は、送ろうとしない。
+    await context.setOffline(true);
+    await cut(all, 5);
+    await context.setOffline(false);
+    await settle();
+    expect(beacons).toHaveLength(0);
+    // 端末はつながっているのに web に届かない間は、記録も届かない（送ろうとするのは 5 件まで）。
+    await page.route("**/api/{files,client-error}*{,/**}", (r) => r.abort("connectionrefused"));
+    await cut(all, 5);
+    await settle();
+    expect(beacons).toHaveLength(5);
+    expect(added()).toHaveLength(0);
+    await page.unrouteAll();
+    backend.fail.set("/files/500", 500);
+    await page.evaluate(() => (window as unknown as { __api: Api }).__api("/files/500"));
+    await expect.poll(() => added().length).toBe(1);
+    expect(added()[0]).toMatchObject({ source: "api_5xx", inquiry_id: backend.inquiries.get("/files/500")![0] });
+  });
+
+  for (const [name, setup] of [
+    ["sendBeacon が無い", () => Object.defineProperty(Navigator.prototype, "sendBeacon", { value: undefined })],
+    [
+      "sendBeacon が例外を投げる",
+      () => {
+        Navigator.prototype.sendBeacon = () => {
+          throw new TypeError("beacon");
+        };
+      },
+    ],
+  ] as [string, () => void][]) {
+    test(`${name}: API の失敗の案内と、apiFetch の返り値・例外は変わらない`, async () => {
+      await page.addInitScript(setup);
+      backend.fail.set("/bug-reports", 503);
+      await page.goto(`${web.origin}/bug-reports`);
+      const alert = page.getByRole("alert").filter({ hasText: "読み込み・保存ができませんでした" });
+      await expect(alert).toBeVisible();
+      await exposeApiFetch();
+      await page.route("**/api/files/cut", (r) => r.abort("connectionreset"));
+      const seen = await page.evaluate(async () => {
+        const api = (window as unknown as { __api: Api }).__api;
+        const res = await api("/bug-reports");
+        const err = await api("/files/cut").catch((e: Error) => e);
+        const cause = (err as Error).cause as Error;
+        return { status: res.status, body: await res.json(), message: (err as Error).message, cause: cause.name };
+      });
+      expect(seen).toEqual({
+        status: 503,
+        body: { message: SECRET },
+        message: "サーバーにつながりませんでした。通信の状態を確かめて、もう一度お試しください。",
+        cause: "TypeError",
+      });
+      backend.fail.clear();
+      await alert.getByRole("button", { name: "もう一度読み込む" }).click();
+      await expect(page.getByText(REPORT.title)).toBeVisible();
+      expect(beacons).toHaveLength(0);
+    });
+  }
+
   test("普通に使っている間は何も送らない（ログイン前の画面の例外も送らない）", async () => {
     for (const p of ["/", "/drive", "/bug-reports", "/settings/appearance"]) await page.goto(web.origin + p);
     await page.goto(`${web.origin}/login`);
@@ -587,6 +926,39 @@ test.describe("記録の値の作り方", () => {
       source: "server_render",
       error_type: "Error",
     });
+  });
+
+  test("API の失敗: 決まった項目・語彙・形だけを受ける", () => {
+    const id = "22222222-2222-4222-9222-222222222222";
+    const network = { schema_version: 1, source: "api_network", method: "POST", tab_id: id };
+    const failed = { ...network, source: "api_5xx", status: 503 };
+    const parse = (v: unknown) => parseClientError(v, routes, chunks);
+    for (const ok of [
+      network,
+      failed,
+      { ...failed, inquiry_id: id, route: "/c/[id]", release: "a".repeat(40) },
+    ]) expect(parse(ok)).toEqual(ok);
+    // 実在しない画面のひな形だけは、落として残りを受ける。
+    expect(parse({ ...network, route: `/${SECRET}` })).toEqual(network);
+    for (const bad of [
+      { ...network, status: 503 },
+      { ...network, inquiry_id: id },
+      { ...network, method: SECRET },
+      { ...network, method: "post" },
+      { ...network, tab_id: SECRET },
+      { ...network, schema_version: 2 },
+      { ...network, route: [SECRET] },
+      { ...network, release: SECRET },
+      { ...network, url: SECRET },
+      { ...network, error_type: "TypeError" },
+      { ...failed, status: 404 },
+      { ...failed, status: 600 },
+      { ...failed, status: 500.5 },
+      { ...failed, status: "503" },
+      { ...failed, inquiry_id: SECRET },
+      { ...failed, message: SECRET },
+      { schema_version: 1, source: "api_5xx", method: "GET", tab_id: id },
+    ]) expect(parse(bad), JSON.stringify(bad)).toBeNull();
   });
 
   test("位置は 3 つ揃ったときだけ受ける", () => {

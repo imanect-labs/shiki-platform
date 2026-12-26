@@ -1,4 +1,5 @@
 import type { components } from "@/generated/api";
+import { currentRoute, markReported, reportApiFailure } from "@/lib/client-error";
 import { setStorageScope, storageScopeGeneration } from "@/lib/user-storage";
 
 /// OpenAPI(utoipa) から生成した型。手書きの API 型は持たない。
@@ -60,6 +61,7 @@ export type ApiFetchInit = RequestInit & {
 /// 文字列の本文で Content-Type 未指定なら application/json を既定にする（fetch の既定
 /// text/plain だと JSON を受けるハンドラが 415 を返す・#1135）。CSV などは呼び出し側で明示する。
 /// 通信の失敗は [`toNetworkError`] で決まった日本語の文の Error にして投げる（#1225）。
+/// 5xx の応答と通信の失敗は、画面の記録に 1 行残す（`client-error.ts`。返り値と例外は記録の有無で変わらない）。
 export async function apiFetch(path: string, init?: ApiFetchInit): Promise<Response> {
   const { readOnly, ...requestInit } = init ?? {};
   const headers = new Headers(requestInit.headers);
@@ -72,14 +74,26 @@ export async function apiFetch(path: string, init?: ApiFetchInit): Promise<Respo
     const token = csrfToken();
     if (token) headers.set("X-CSRF-Token", token);
   }
+  const route = currentRoute();
   try {
-    return await fetch(apiUrl(path), { ...requestInit, headers, credentials: "include" });
+    const res = await fetch(apiUrl(path), { ...requestInit, headers, credentials: "include" });
+    if (res.status >= 500) reportApiFailure(route, method, res);
+    return res;
   } catch (e) {
     // 中断で拒否された回は、理由（`abort(reason)` の値・TypeError のこともある）をそのまま返し、呼び出し側が中断を
     // 見分けられるようにする。通信の失敗で拒否された直後に中断された回（e が理由と別）は、通信の失敗として包む。
     const signal = requestInit.signal;
-    if (signal?.aborted && e === signal.reason) throw e;
-    throw toNetworkError(e, readOnly ?? safeMethod);
+    if (signal?.aborted && e === signal.reason) {
+      markReported(e);
+      throw e;
+    }
+    const error = toNetworkError(e, readOnly ?? safeMethod);
+    // 記録するのは通信の失敗（包み直したもの）だけ。例外が受け止められずに画面のエラーとして届いても、二重に送らない。
+    if (error !== e) {
+      reportApiFailure(route, method);
+      markReported(error);
+    }
+    throw error;
   }
 }
 
