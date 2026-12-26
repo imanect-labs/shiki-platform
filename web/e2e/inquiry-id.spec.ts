@@ -245,7 +245,8 @@ test.describe("問い合わせ番号（合成の上流）", () => {
         outcome: "upstream",
       });
     }
-    expect(accepted.length).toBeGreaterThanOrEqual(2);
+    // 受け口はログ行を書いてから 204 を返すので、行が見えた時点でブラウザにはまだ応答が届いていないことがある。届くのを待つ。
+    await expect.poll(() => accepted.filter((s) => s === 204).length).toBeGreaterThanOrEqual(2);
     expect(accepted.every((s) => s === 204)).toBe(true);
     expect(JSON.stringify(web.lines())).not.toContain(PROBE);
     await context.close();
