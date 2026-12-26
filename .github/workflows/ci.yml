@@ -351,7 +351,7 @@ jobs:
       - name: cargo deny check (licenses / bans / sources)
         run: cargo deny --all-features check licenses bans sources
       # shiki script のゲスト（crates/script-runtime/guest）はワークスペースの外で、自分の Cargo.lock を持つ（CI では
-      # ビルドしない）。サンドボックスで動く JS エンジン（javy）の依存も、ルートの deny.toml で検査する（GAP-85）。
+      # ビルドしない）。サンドボックスで動く JS エンジン（QuickJS・rquickjs）の依存も、ルートの deny.toml で検査する（GAP-85）。
       # ワークスペースの検査が落ちても、こちらの結果も出す。設定は作業の場所（リポジトリの根）の deny.toml を使う
       # （--config は 0.20 で check の引数から全体の引数に移り、どちらかの版でしか通らないので書かない）。
       - name: cargo deny check (script-runtime guest の Cargo.lock)

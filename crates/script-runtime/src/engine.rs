@@ -101,6 +101,13 @@ pub struct ExecOutcome {
 /// wasmtime の `func_wrap` が `Send + 'static` を要求するため owned box を受ける。
 pub type HostFn = Box<dyn FnMut(&HostCall) -> HostResponse + Send>;
 
+/// wasm の呼び出しに使えるホストのスタック（バイト・スクリプトが再帰できる深さを決める）。
+///
+/// wasmtime の既定は 512KiB。ゲストを QuickJS 0.15 にしたら 1 段あたりの消費が増え、以前は通っていた深さの再帰が
+/// 止まるようになったので、以前の深さが通る分だけ広げる。実行スレッドのスタック（std・tokio の既定は 2MiB）に
+/// 収まる値にすること。
+const MAX_WASM_STACK: usize = 768 * 1024;
+
 /// epoch ティック間隔。共有エンジンの epoch を一定間隔で単調増加させ、各 Store は自分の
 /// deadline を「ティック数」で設定する。これにより 1 実行の deadline 到来が他実行を巻き込まない。
 const EPOCH_TICK: Duration = Duration::from_millis(1);
@@ -214,6 +221,7 @@ impl ScriptEngine {
         let mut config = Config::new();
         config.consume_fuel(true);
         config.epoch_interruption(true);
+        config.max_wasm_stack(MAX_WASM_STACK);
         let engine = Engine::new(&config).map_err(|e| format!("engine: {e}"))?;
         let module = Module::new(&engine, GUEST_WASM).map_err(|e| format!("module: {e}"))?;
 

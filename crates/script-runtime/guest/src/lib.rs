@@ -1,7 +1,7 @@
 //! shiki script ゲスト（QuickJS on wasm・PIT-35 の脱出面を wasm 境界に閉じ込める）。
 //!
 //! ホスト（`crates/script-runtime` の wasmtime エンジン）が **swc で JS へ変換済み**の
-//! ソースと入力 JSON を線形メモリへ渡し、[`exec`] を呼ぶ。ゲストは javy(QuickJS) で
+//! ソースと入力 JSON を線形メモリへ渡し、[`exec`] を呼ぶ。ゲストは QuickJS（rquickjs）で
 //! `main(input)` を評価し、結果エンベロープ JSON を返す。
 //!
 //! 能力呼び出し（`Shiki.*`）は **資格情報を一切持たず**、単一のホスト import
@@ -19,9 +19,13 @@
 
 use std::cell::RefCell;
 
-use javy::quickjs::{Ctx, Function, Value};
-use javy::quickjs::prelude::MutFn;
-use javy::{from_js_error, Config, Runtime};
+use rquickjs::context::EvalOptions;
+use rquickjs::function::{MutFn, Rest};
+use rquickjs::{Ctx, Function, Value};
+
+mod js_runtime;
+
+use js_runtime::{from_js_error, JsRuntime};
 
 /// ホスト import: 同期能力呼び出し（深さ 1 固定・script.md §5.2）。
 #[link(wasm_import_module = "shiki")]
@@ -32,7 +36,7 @@ extern "C" {
 thread_local! {
     /// プロセス内で使い回す Runtime（インスタンス使い捨ては**ホスト側の wasmtime Store**が担う。
     /// 1 wasm インスタンス = 1 実行のため、ここは実質単一実行のキャッシュ）。
-    static RUNTIME: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+    static RUNTIME: RefCell<Option<JsRuntime>> = const { RefCell::new(None) };
 }
 
 /// 線形メモリを `len` バイト確保し先頭ポインタを返す（ホストが書き込み用に呼ぶ）。
@@ -86,7 +90,7 @@ fn run(js: String, input_json: String) -> anyhow::Result<String> {
             install_shiki(&cx)?;
             // ユーザースクリプト（swc で JS 化済み）を評価し main を定義させる。
             cx.eval_with_options::<(), _>(js.as_bytes(), eval_opts())
-                .map_err(|e| from_js_error(cx.clone(), e))?;
+                .map_err(|e| from_js_error(&cx, e))?;
             // main(input) を呼ぶブートストラップ。入力は JSON.parse でオブジェクト化。
             let bootstrap = format!(
                 "(function(){{\
@@ -98,7 +102,7 @@ fn run(js: String, input_json: String) -> anyhow::Result<String> {
             );
             let value: Value = cx
                 .eval_with_options(bootstrap.as_bytes(), eval_opts())
-                .map_err(|e| from_js_error(cx.clone(), e))?;
+                .map_err(|e| from_js_error(&cx, e))?;
             let s: String = value
                 .as_string()
                 .and_then(|s| s.to_string().ok())
@@ -113,12 +117,11 @@ fn run(js: String, input_json: String) -> anyhow::Result<String> {
     })
 }
 
-fn build_runtime() -> anyhow::Result<Runtime> {
-    // EVAL intrinsic はホストの JS_Eval（スクリプト実行）に必須のため有効化し、
+fn build_runtime() -> anyhow::Result<JsRuntime> {
+    // Eval の組み込みはホストの JS_Eval（スクリプト実行）に必須のため有効化し、
     // 動的コード生成（`eval` / `new Function` / constructor 経由）は JS レベルで
     // 無効化する（NEUTRALIZE_EVAL）。真の封じ込めは wasm＋fuel＋epoch（script.md §4）。
-    let config = Config::default();
-    Runtime::new(config).map_err(|e| anyhow::anyhow!("runtime: {e}"))
+    JsRuntime::new().map_err(|e| anyhow::anyhow!("runtime: {e}"))
 }
 
 /// `eval` / `Function` / 関数コンストラクタ経由の動的コード生成を無効化する。
@@ -132,8 +135,8 @@ const NEUTRALIZE_EVAL: &str = r#"
 })();
 "#;
 
-fn eval_opts() -> javy::quickjs::context::EvalOptions {
-    let mut o = javy::quickjs::context::EvalOptions::default();
+fn eval_opts() -> EvalOptions {
+    let mut o = EvalOptions::default();
     o.strict = true;
     o
 }
@@ -145,7 +148,7 @@ fn install_shiki(cx: &Ctx<'_>) -> anyhow::Result<()> {
     // 戻り値を String にして rquickjs の IntoJs に任せる（Value を跨ぐ寿命問題を避ける）。
     let bridge = Function::new(
         cx.clone(),
-        MutFn::new(move |_cx: Ctx<'_>, args: javy::quickjs::prelude::Rest<Value<'_>>| -> String {
+        MutFn::new(move |_cx: Ctx<'_>, args: Rest<Value<'_>>| -> String {
             let req = args
                 .first()
                 .and_then(|v| v.as_string())
@@ -160,10 +163,10 @@ fn install_shiki(cx: &Ctx<'_>) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("set bridge: {e}"))?;
     // Shiki.* API（同期・能力ゲートウェイ 1:1）。参照名のみ扱い資格情報は持たない。
     cx.eval_with_options::<(), _>(SHIKI_BOOTSTRAP.as_bytes(), eval_opts())
-        .map_err(|e| from_js_error(cx.clone(), e))?;
+        .map_err(|e| from_js_error(cx, e))?;
     // 動的コード生成を無効化（ユーザースクリプト評価の直前に実行）。
     cx.eval_with_options::<(), _>(NEUTRALIZE_EVAL.as_bytes(), eval_opts())
-        .map_err(|e| from_js_error(cx.clone(), e))?;
+        .map_err(|e| from_js_error(cx, e))?;
     Ok(())
 }
 
