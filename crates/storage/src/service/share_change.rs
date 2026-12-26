@@ -197,12 +197,21 @@ impl ShareStep {
     }
 
     /// 写しの 1 行を付ける（消す）。行が変わったら `true`。
+    ///
+    /// ノードの作成者（＝持ち主）自身の行は付けない。自分以外への共有ではないため（埋め戻しの
+    /// `direct_share_backfill` と同じ決まり）。
     async fn write_row(
         &self,
         conn: &mut PgConnection,
         ctx: &AuthContext,
+        creator: &str,
         change: ShareChange,
     ) -> Result<bool, StorageError> {
+        if change == ShareChange::Grant
+            && matches!(&self.target, ShareTarget::User { id } if id == creator)
+        {
+            return Ok(false);
+        }
         let sql = match change {
             ShareChange::Grant => {
                 "INSERT INTO node_direct_share (tenant_id, org, node_id, subject, relation) \
@@ -412,7 +421,7 @@ impl ShareSession {
         let prior = self.read_prior(steps).await?;
         let (authz, ctx) = (self.authz.as_ref(), &self.ctx);
         let all: Vec<&ShareStep> = steps.iter().collect();
-        let (mut tx, present) = begin_on_nodes(self.lease.conn()?, ctx, &all).await?;
+        let (mut tx, creators) = begin_on_nodes(self.lease.conn()?, ctx, &all).await?;
         // 対象のロックを持っているので、この後に採番された監査だけが、後からの付け外し。
         progress.before = sqlx::query_scalar(
             "SELECT coalesce(pg_sequence_last_value('audit_log_id_seq'::regclass), 0)",
@@ -445,16 +454,19 @@ impl ShareSession {
             if changed {
                 progress.changed.push(i);
             }
-            written.push((step, present[i], changed));
+            written.push((step, creators[i].as_deref(), changed));
             if unknown.is_some() {
                 break;
             }
         }
         // 監査のチェーンは組織ごとのロックで直列にする。取る順をそろえて、組織をまたぐ付け外しどうしで待ち合わない。
         written.sort_by(|(a, ..), (b, ..)| a.org(ctx).cmp(b.org(ctx)));
-        for (step, present, changed) in written {
+        for (step, creator, changed) in written {
             // タプルが実際に変わったかに依らず書く（写しの無い既存の共有を共有し直したときも行ができる）。
-            let row = present && step.write_row(&mut tx, ctx, change).await?;
+            let row = match creator {
+                Some(creator) => step.write_row(&mut tx, ctx, creator, change).await?,
+                None => false,
+            };
             if changed || row || !step.quiet {
                 step.record(&mut tx, ctx, change).await?;
             }
@@ -565,15 +577,15 @@ impl ShareSession {
         before: i64,
     ) -> Result<(), StorageError> {
         let (authz, ctx) = (self.authz.as_ref(), &self.ctx);
-        let (mut tx, present) = begin_on_nodes(self.lease.conn()?, ctx, order).await?;
+        let (mut tx, creators) = begin_on_nodes(self.lease.conn()?, ctx, order).await?;
         let mut settled = Vec::with_capacity(order.len());
-        for (step, present) in order.iter().zip(present) {
+        for (step, creator) in order.iter().zip(creators) {
             let to = step
                 .later(&mut tx, ctx, before)
                 .await?
                 .unwrap_or(change.reverse());
             step.write(authz, ctx, to).await?;
-            if present {
+            if creator.is_some() {
                 settled.push((*step, to));
             }
         }
@@ -597,10 +609,10 @@ impl ShareSession {
     ) -> Result<(), StorageError> {
         let ctx = &self.ctx;
         let steps: Vec<&ShareStep> = settled.iter().map(|(step, _)| *step).collect();
-        let (mut tx, present) = begin_on_nodes(self.lease.conn()?, ctx, &steps).await?;
-        for ((step, to), present) in settled.iter().zip(present) {
-            if present {
-                step.write_row(&mut tx, ctx, *to).await?;
+        let (mut tx, creators) = begin_on_nodes(self.lease.conn()?, ctx, &steps).await?;
+        for ((step, to), creator) in settled.iter().zip(creators) {
+            if let Some(creator) = creator {
+                step.write_row(&mut tx, ctx, &creator, *to).await?;
             }
         }
         tx.commit().await?;
@@ -612,7 +624,8 @@ fn object_names<'a>(steps: &[&'a ShareStep]) -> Vec<&'a str> {
     steps.iter().map(|s| s.obj.as_str()).collect()
 }
 
-/// テナント文脈の付いた Tx を開き、手順のノードの行を `FOR KEY SHARE` で押さえる。手順ごとに、写しを書くかを返す。
+/// テナント文脈の付いた Tx を開き、手順のノードの行を `FOR KEY SHARE` で押さえる。手順ごとに、写しを書くノードの作成者を返す
+/// （会話と、もう無いフォルダは `None`＝写しを書かない）。
 ///
 /// 完全削除（`FOR UPDATE` で押さえて消す・`purge`）と直列にする。完全削除が先なら行が無くて
 /// [`StorageError::NotFound`]、こちらが先なら完全削除がこの Tx を待ってから写しとタプルを片付ける。
@@ -621,29 +634,29 @@ async fn begin_on_nodes<'c>(
     conn: &'c mut PgConnection,
     ctx: &AuthContext,
     steps: &[&ShareStep],
-) -> Result<(Transaction<'c, Postgres>, Vec<bool>), StorageError> {
+) -> Result<(Transaction<'c, Postgres>, Vec<Option<String>>), StorageError> {
     let mut tx = conn.begin().await?;
     crate::db_tenant::set_tenant(&mut tx, ctx.tenant()).await?;
     // 撤去を始めたテナントは断る（撤去のロックが外れた後でも）。
     BlobStorage::protect_lifecycle_on(&mut tx, ctx.tenant()).await?;
-    let mut present = Vec::new();
+    let mut creators = Vec::new();
     for step in steps {
         if step.scope == Scope::Thread {
-            present.push(false);
+            creators.push(None);
             continue;
         }
-        let node: Option<i32> = sqlx::query_scalar(
-            "SELECT 1 FROM node WHERE id = $1 AND tenant_id = $2 AND org = $3 FOR KEY SHARE",
+        let creator: Option<String> = sqlx::query_scalar(
+            "SELECT created_by FROM node WHERE id = $1 AND tenant_id = $2 AND org = $3 FOR KEY SHARE",
         )
         .bind(step.object_id)
         .bind(ctx.tenant_id())
         .bind(step.org(ctx))
         .fetch_optional(&mut *tx)
         .await?;
-        if node.is_none() && step.scope == Scope::Node {
+        if creator.is_none() && step.scope == Scope::Node {
             return Err(StorageError::NotFound);
         }
-        present.push(node.is_some());
+        creators.push(creator);
     }
-    Ok((tx, present))
+    Ok((tx, creators))
 }

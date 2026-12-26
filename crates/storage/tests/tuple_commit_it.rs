@@ -1124,7 +1124,7 @@ async fn unverifiable_undo_never_grants_access() {
 async fn waits_on_node_row(pool: &PgPool, pid: i32, blocked_by_pid: bool) -> bool {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
-          WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT 1 FROM node WHERE%' \
+          WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT % FROM node WHERE%' \
             AND CASE WHEN $2 THEN $1 = ANY(pg_blocking_pids(pid)) ELSE pid = $1 END)",
     )
     .bind(pid)

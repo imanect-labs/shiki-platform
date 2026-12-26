@@ -286,6 +286,7 @@ async fn member_backfill_counts_only_others() {
         .unwrap();
     let folder = alice.ns().folder(&solo.folder.to_string());
     assert!(is_editor(&env, &alice, &folder, "alice").await);
+    assert_eq!(rows(&env, &alice, solo.folder).await, []);
     assert_eq!(state(&env, &alice, solo.folder).await, ShareState::None);
 
     // フォルダを紐づける前に共有した相手にも、紐づけた後の付与で行ができる。
