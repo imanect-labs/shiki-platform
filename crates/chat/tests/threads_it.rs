@@ -20,8 +20,8 @@ use authz::{
     ReadTupleKey, Relation, Subject,
 };
 use chat::{
-    ChatError, ChatStore, ChatWorker, ContentBlock, DbApprover, Role, RunStatus, StreamEventKind,
-    ThreadOrigin, ThreadRole, WorkerConfig,
+    ChatError, ChatStore, ChatWorker, ContentBlock, CurrentApproval, DbApprover, IssuedApproval,
+    Role, RunStatus, StreamEventKind, ThreadOrigin, ThreadRole, WorkerConfig,
 };
 use futures::stream::StreamExt;
 use futures::FutureExt;
@@ -996,6 +996,19 @@ async fn agent_mode_worker_scenario(pool: PgPool) {
     assert!(done, "エージェントモード生成が Done まで完了すること");
 }
 
+/// 承認要求を発行し、決定を待つ側へ渡す（ワーカーが承認要求を出すときと同じ）。
+fn issue(
+    tool_call_id: &str,
+    name: &str,
+    input: &serde_json::Value,
+) -> (CurrentApproval, uuid::Uuid) {
+    let request = IssuedApproval::issue(tool_call_id, name, input);
+    let id = request.approval_id;
+    let current = CurrentApproval::default();
+    current.set(request);
+    (current, id)
+}
+
 /// Task 5.6: DbApprover が承認待ちでブロックし、API 決定（submit_approval）で解けることを検証する。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn db_approver_blocks_until_decision() {
@@ -1033,13 +1046,11 @@ async fn db_approver_blocks_until_decision() {
 
     // 承認者を別タスクで走らせる（短いポーリング間隔・上限）。
     let cancel = Arc::new(AtomicBool::new(false));
-    let approver = DbApprover::new(store.clone(), run_id, fencing, cancel.clone())
+    let input = serde_json::json!({"cmd": "rm x"});
+    let (current, approval_id) = issue("tc-1", "shell", &input);
+    let approver = DbApprover::new(store.clone(), run_id, fencing, cancel.clone(), current)
         .with_timing(StdDuration::from_millis(50), StdDuration::from_secs(10));
-    let handle = tokio::spawn(async move {
-        approver
-            .decide("tc-1", "shell", &serde_json::json!({"cmd": "rm x"}))
-            .await
-    });
+    let handle = tokio::spawn(async move { approver.decide("tc-1", "shell", &input).await });
 
     // 承認待ちへ遷移するのを待つ。
     let mut waited = false;
@@ -1067,7 +1078,7 @@ async fn db_approver_blocks_until_decision() {
 
     // API 相当: 承認を投入する。
     let accepted = store
-        .submit_approval(&c, thread.id, run_id, "tc-1", "shell", true, None)
+        .submit_approval(&c, thread.id, run_id, approval_id, "shell", true, None)
         .await
         .unwrap();
     assert!(accepted, "初回決定が採用される");
@@ -1085,7 +1096,7 @@ async fn db_approver_blocks_until_decision() {
 
     // 二重決定は no-op（先勝ち）。
     let again = store
-        .submit_approval(&c, thread.id, run_id, "tc-1", "shell", false, None)
+        .submit_approval(&c, thread.id, run_id, approval_id, "shell", false, None)
         .await
         .unwrap();
     assert!(!again, "既決の再決定は採用されない");
@@ -1126,8 +1137,15 @@ async fn db_approver_cancelled_by_flag() {
     let claimed = store.claim_run(run_id, "w1", 30).await.unwrap().unwrap();
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let approver = DbApprover::new(store.clone(), run_id, claimed.fencing_token, cancel.clone())
-        .with_timing(StdDuration::from_millis(50), StdDuration::from_secs(10));
+    let (current, _) = issue("tc-1", "shell", &serde_json::json!({}));
+    let approver = DbApprover::new(
+        store.clone(),
+        run_id,
+        claimed.fencing_token,
+        cancel.clone(),
+        current,
+    )
+    .with_timing(StdDuration::from_millis(50), StdDuration::from_secs(10));
     let handle = tokio::spawn(async move {
         approver
             .decide("tc-1", "shell", &serde_json::json!({}))
@@ -1599,9 +1617,17 @@ async fn pending_approval_is_persisted_and_the_wait_releases_the_slot() {
     let permit = Arc::clone(&sem).acquire_owned().await.unwrap();
     let slot = RunSlot::new(Arc::clone(&sem), ParkLimits::standard(), permit);
     let cancel = Arc::new(AtomicBool::new(false));
-    let approver = DbApprover::new(store.clone(), run_id, claimed.fencing_token, cancel)
-        .with_timing(StdDuration::from_millis(50), StdDuration::from_secs(20))
-        .with_slot(Arc::clone(&slot), c.tenant_id(), &c.principal().id);
+    let (current, approval_id) = issue("tc-9", "data_record_write", &serde_json::json!({}));
+    let issued = current.get();
+    let approver = DbApprover::new(
+        store.clone(),
+        run_id,
+        claimed.fencing_token,
+        cancel,
+        current,
+    )
+    .with_timing(StdDuration::from_millis(50), StdDuration::from_secs(20))
+    .with_slot(Arc::clone(&slot), c.tenant_id(), &c.principal().id);
     let handle = tokio::spawn(async move {
         approver
             .decide("tc-9", "data_record_write", &serde_json::json!({}))
@@ -1627,17 +1653,14 @@ async fn pending_approval_is_persisted_and_the_wait_releases_the_slot() {
     }
     assert_eq!(status, Some(RunStatus::WaitingApproval));
     // 承認待ちのツール呼び出しが run に残る（再読込後も引ける）。
-    assert_eq!(
-        store.pending_approval(run_id).await.unwrap(),
-        Some(("tc-9".to_string(), "data_record_write".to_string()))
-    );
+    assert_eq!(store.pending_approval(run_id).await.unwrap(), issued);
     // 別の id への決定は記録しない（400）。
     let r = store
         .submit_approval(
             &c,
             thread.id,
             run_id,
-            "stubtool_1",
+            uuid::Uuid::new_v4(),
             "data_record_write",
             true,
             None,
@@ -1646,12 +1669,12 @@ async fn pending_approval_is_persisted_and_the_wait_releases_the_slot() {
     assert!(matches!(r, Err(chat::ChatError::Invalid(_))), "{r:?}");
     // 正しい id に別のツール名を申告した決定も記録しない（400・3 回目の検証 3-B-4）。
     let r = store
-        .submit_approval(&c, thread.id, run_id, "tc-9", "shell", true, None)
+        .submit_approval(&c, thread.id, run_id, approval_id, "shell", true, None)
         .await;
     assert!(matches!(r, Err(chat::ChatError::Invalid(_))), "{r:?}");
     assert_eq!(
         store.pending_approval(run_id).await.unwrap(),
-        Some(("tc-9".to_string(), "data_record_write".to_string())),
+        issued,
         "承認待ちのまま"
     );
     // 他の run が枠を使っている間に承認しても、枠が空くまで続きは走らない。
@@ -1661,7 +1684,7 @@ async fn pending_approval_is_persisted_and_the_wait_releases_the_slot() {
             &c,
             thread.id,
             run_id,
-            "tc-9",
+            approval_id,
             "data_record_write",
             true,
             None
@@ -1876,9 +1899,10 @@ async fn approval_over_the_parking_cap_is_rejected_without_waiting() {
         .unwrap();
     let run_id = res.run_id;
     let claimed = store.claim_run(run_id, "w1", 30).await.unwrap().unwrap();
+    let (current, _) = issue("tc-1", "data_record_write", &serde_json::json!({}));
     // WorkerSink が承認要求の SSE を出す前に記録する承認待ち（上限で却下したら消す）。
     store
-        .set_pending_approval(run_id, claimed.fencing_token, "tc-1", "data_record_write")
+        .set_pending_approval(run_id, claimed.fencing_token, &current.get().unwrap())
         .await
         .unwrap();
 
@@ -1902,6 +1926,7 @@ async fn approval_over_the_parking_cap_is_rejected_without_waiting() {
         run_id,
         claimed.fencing_token,
         Arc::new(AtomicBool::new(false)),
+        current,
     )
     .with_timing(StdDuration::from_millis(50), StdDuration::from_secs(20))
     .with_slot(Arc::clone(&slot), c.tenant_id(), &c.principal().id);
@@ -1982,11 +2007,12 @@ async fn approval_decision_audit_carries_run_trace_id() {
                 .await
                 .unwrap()
                 .unwrap();
+            let request = IssuedApproval::issue(tool_call_id, "shell", &serde_json::json!({}));
             assert!(store
-                .set_pending_approval(res.run_id, claimed.fencing_token, tool_call_id, "shell")
+                .set_pending_approval(res.run_id, claimed.fencing_token, &request)
                 .await
                 .unwrap());
-            res.run_id
+            (res.run_id, request.approval_id)
         }
     };
     let decision_trace = |run_id: uuid::Uuid| {
@@ -2007,17 +2033,9 @@ async fn approval_decision_audit_carries_run_trace_id() {
     };
 
     // run に trace_id がある → 承認 POST の trace_id ではなく run の trace_id が載る。
-    let r1 = waiting_run("tc-a", Some("run-trace-666")).await;
+    let (r1, a1) = waiting_run("tc-a", Some("run-trace-666")).await;
     assert!(store
-        .submit_approval(
-            &c,
-            thread.id,
-            r1,
-            "tc-a",
-            "shell",
-            true,
-            Some("post-trace-666")
-        )
+        .submit_approval(&c, thread.id, r1, a1, "shell", true, Some("post-trace-666"))
         .await
         .unwrap());
     assert_eq!(
@@ -2026,13 +2044,13 @@ async fn approval_decision_audit_carries_run_trace_id() {
     );
 
     // run の trace_id が NULL → 承認 POST の trace_id で補う。
-    let r2 = waiting_run("tc-b", None).await;
+    let (r2, a2) = waiting_run("tc-b", None).await;
     assert!(store
         .submit_approval(
             &c,
             thread.id,
             r2,
-            "tc-b",
+            a2,
             "shell",
             false,
             Some("post-trace-666")
@@ -2097,8 +2115,10 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
+    let request = IssuedApproval::issue("tc-x", "shell", &serde_json::json!({}));
+    let approval_id = request.approval_id;
     assert!(store
-        .set_pending_approval(res.run_id, claimed.fencing_token, "tc-x", "shell")
+        .set_pending_approval(res.run_id, claimed.fencing_token, &request)
         .await
         .unwrap());
 
@@ -2121,7 +2141,7 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
     .unwrap();
 
     let r = store
-        .submit_approval(&c, thread.id, res.run_id, "tc-x", "shell", true, None)
+        .submit_approval(&c, thread.id, res.run_id, approval_id, "shell", true, None)
         .await;
 
     sqlx::query(&format!("DROP TRIGGER {func} ON audit_log"))
@@ -2135,13 +2155,13 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
 
     assert!(r.is_err(), "監査の失敗は承認 API の失敗になる: {r:?}");
     assert_eq!(
-        store.poll_approval(res.run_id, "tc-x").await.unwrap(),
+        store.poll_approval(res.run_id, approval_id).await.unwrap(),
         None,
         "監査が書けなかった決定は台帳に残らない（ワーカーが再開しない）"
     );
     // 再送すれば決定と監査がそろって記録される。
     assert!(store
-        .submit_approval(&c, thread.id, res.run_id, "tc-x", "shell", true, None)
+        .submit_approval(&c, thread.id, res.run_id, approval_id, "shell", true, None)
         .await
         .unwrap());
     let n: i64 = sqlx::query_scalar(
@@ -2154,4 +2174,363 @@ async fn approval_audit_fail_scenario(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(n, 1);
+}
+
+/// 承認の決定のテスト用に、発話して run を取る。
+async fn approval_run(store: &ChatStore, c: &AuthContext) -> (uuid::Uuid, uuid::Uuid, i64) {
+    let thread = store
+        .create_thread(c, "承認の決定", true, None, None)
+        .await
+        .unwrap();
+    let res = store
+        .post_message(c, thread.id, "do", &[], None, None, false, &[], None)
+        .await
+        .unwrap();
+    let claimed = store
+        .claim_run(res.run_id, "w1", 30)
+        .await
+        .unwrap()
+        .unwrap();
+    (thread.id, res.run_id, claimed.fencing_token)
+}
+
+/// 1 回ぶんの承認要求を発行し、決定を待つタスクを起こす（待ち始めるまで待って返す）。
+async fn ask(
+    store: &ChatStore,
+    run_id: uuid::Uuid,
+    fencing: i64,
+    input: serde_json::Value,
+    max_wait: Duration,
+) -> (
+    uuid::Uuid,
+    tokio::task::JoinHandle<agent_core::ApprovalDecision>,
+) {
+    use agent_core::Approver;
+    let (current, approval_id) = issue("tc-1", "shell", &input);
+    let approver = DbApprover::new(store.clone(), run_id, fencing, Arc::default(), current)
+        .with_timing(Duration::from_millis(30), max_wait);
+    let handle = tokio::spawn(async move { approver.decide("tc-1", "shell", &input).await });
+    for _ in 0..100 {
+        let pending = store.pending_approval(run_id).await.unwrap();
+        if pending.is_some_and(|p| p.approval_id == approval_id) || handle.is_finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    (approval_id, handle)
+}
+
+/// 承認要求ごとに、その要求への決定だけを使う（承認・却下、同じ試行・引き継いだ試行）。
+/// 監査は決定ごとに承認要求の ID を持つ。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approval_decision_belongs_to_one_request() {
+    use agent_core::ApprovalDecision::{Approved, Rejected};
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    let long = Duration::from_secs(20);
+
+    for (first, second) in [(true, false), (false, true)] {
+        for takeover in [false, true] {
+            let (thread, run_id, mut fencing) = approval_run(&store, &c).await;
+            let input = serde_json::json!({ "n": 1 });
+            let (id1, wait1) = ask(&store, run_id, fencing, input.clone(), long).await;
+            assert!(store
+                .submit_approval(&c, thread, run_id, id1, "shell", first, None)
+                .await
+                .unwrap());
+            assert_eq!(
+                wait1.await.unwrap(),
+                if first { Approved } else { Rejected }
+            );
+
+            if takeover {
+                sqlx::query("UPDATE generation_run SET lease_until = now() - interval '1 second' WHERE run_id = $1")
+                    .bind(run_id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let next = store.claim_run(run_id, "w2", 30).await.unwrap().unwrap();
+                assert!(next.fencing_token > fencing);
+                fencing = next.fencing_token;
+            }
+
+            let (id2, wait2) = ask(&store, run_id, fencing, input, long).await;
+            assert_ne!(id1, id2);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!wait2.is_finished(), "この要求への決定を待つ");
+            // 決着した要求への再送は no-op で、待っている要求には届かない。
+            assert!(!store
+                .submit_approval(&c, thread, run_id, id1, "shell", first, None)
+                .await
+                .unwrap());
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(!wait2.is_finished());
+            assert!(store
+                .submit_approval(&c, thread, run_id, id2, "shell", second, None)
+                .await
+                .unwrap());
+            assert_eq!(
+                wait2.await.unwrap(),
+                if second { Approved } else { Rejected }
+            );
+
+            let audited: Vec<(String, String)> = sqlx::query_as(
+                "SELECT metadata->>'approval_id', metadata->>'decision' FROM audit_log \
+                 WHERE tenant_id = $1 AND object_id = $2 AND action = 'agent.approval.decision' \
+                 ORDER BY created_at",
+            )
+            .bind(&tenant)
+            .bind(run_id.to_string())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let word = |b: bool| if b { "approved" } else { "rejected" }.to_string();
+            assert_eq!(
+                audited,
+                [
+                    (id1.to_string(), word(first)),
+                    (id2.to_string(), word(second))
+                ]
+            );
+        }
+    }
+}
+
+/// 承認の対象（ツール名・入力）が実行する操作と違えば実行しない。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approval_is_used_only_for_the_approved_target() {
+    use agent_core::{ApprovalDecision, Approver};
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    let approved_input = serde_json::json!({ "n": 1 });
+
+    // 発行した要求と違う操作には、待たずに却下を返す（要求が無い場合も同じ）。
+    let (_, run_id, fencing) = approval_run(&store, &c).await;
+    let (current, _) = issue("tc-1", "shell", &approved_input);
+    for (current, name, input) in [
+        (current.clone(), "shell", serde_json::json!({ "n": 2 })),
+        (current, "fs_write", approved_input.clone()),
+        (CurrentApproval::default(), "shell", approved_input.clone()),
+    ] {
+        let approver = DbApprover::new(store.clone(), run_id, fencing, Arc::default(), current);
+        let decision = tokio::time::timeout(
+            Duration::from_secs(5),
+            approver.decide("tc-1", name, &input),
+        )
+        .await
+        .expect("待たずに返る");
+        assert_eq!(decision, ApprovalDecision::Rejected);
+    }
+
+    // 台帳に残った対象が違う承認も使わない（ツール名・入力のハッシュのどちらでも）。
+    for (tool, digest) in [("fs_write", None), ("shell", Some("0".repeat(64)))] {
+        let (_, run_id, fencing) = approval_run(&store, &c).await;
+        let (id, wait) = ask(
+            &store,
+            run_id,
+            fencing,
+            approved_input.clone(),
+            Duration::from_secs(20),
+        )
+        .await;
+        let digest =
+            digest.unwrap_or(IssuedApproval::issue("tc-1", "shell", &approved_input).input_sha256);
+        sqlx::query(
+            "INSERT INTO run_approval_decision (run_id, org, tenant_id, approval_id, tool_call_id, tool_name, \
+                 input_sha256, decision, decided_by) \
+             SELECT run_id, org, tenant_id, $2, 'tc-1', $3, $4, 'approved', actor \
+             FROM generation_run WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .bind(id)
+        .bind(tool)
+        .bind(digest)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(wait.await.unwrap(), ApprovalDecision::Rejected);
+    }
+}
+
+/// ID を持たない旧い承認待ちには決定を記録しない。引き継いだ試行が新しい ID で求め直す。
+/// 期限までに決定が無ければ却下になる。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approval_request_without_an_id_is_asked_again() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    let (thread, run_id, fencing) = approval_run(&store, &c).await;
+    sqlx::query(
+        "UPDATE generation_run SET status = 'waiting_approval', pending_approval = \
+             '{\"tool_call_id\":\"tc-1\",\"tool_name\":\"shell\"}'::jsonb WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(store.pending_approval(run_id).await.unwrap(), None);
+    let r = store
+        .submit_approval(
+            &c,
+            thread,
+            run_id,
+            uuid::Uuid::new_v4(),
+            "shell",
+            true,
+            None,
+        )
+        .await;
+    assert!(matches!(r, Err(ChatError::Invalid(_))), "{r:?}");
+
+    let (id, wait) = ask(
+        &store,
+        run_id,
+        fencing,
+        serde_json::json!({}),
+        Duration::from_millis(600),
+    )
+    .await;
+    assert_eq!(
+        store
+            .pending_approval(run_id)
+            .await
+            .unwrap()
+            .map(|p| p.approval_id),
+        Some(id)
+    );
+    assert_eq!(
+        wait.await.unwrap(),
+        agent_core::ApprovalDecision::Rejected,
+        "期限切れは却下"
+    );
+}
+
+/// 決定は、要求がまだ待たれているときだけ受け付ける（引き継ぎ・停止で失効した未決の要求は 400・監査も残さない）。
+#[tokio::test]
+async fn approval_decision_is_accepted_only_while_the_request_is_live() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    for expire in [
+        "UPDATE generation_run SET fencing_token = fencing_token + 1 WHERE run_id = $1",
+        "UPDATE generation_run SET cancel_requested = true WHERE run_id = $1",
+        "UPDATE generation_run SET status = 'failed' WHERE run_id = $1",
+        "UPDATE generation_run SET pending_approval = NULL WHERE run_id = $1",
+    ] {
+        let (thread, run_id, fencing) = approval_run(&store, &c).await;
+        let request = IssuedApproval::issue("tc-1", "shell", &serde_json::json!({}));
+        assert!(store
+            .set_pending_approval(run_id, fencing, &request)
+            .await
+            .unwrap());
+        sqlx::query(expire)
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let r = store
+            .submit_approval(&c, thread, run_id, request.approval_id, "shell", true, None)
+            .await;
+        assert!(matches!(r, Err(ChatError::Invalid(_))), "{expire}: {r:?}");
+        assert_eq!(
+            store
+                .poll_approval(run_id, request.approval_id)
+                .await
+                .unwrap(),
+            None
+        );
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND object_id = $2 \
+             AND action = 'agent.approval.decision'",
+        )
+        .bind(&tenant)
+        .bind(run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(audited, 0, "{expire}");
+    }
+}
+
+/// 照合と記録の間に要求が失効しない（run 行のロックを待ってから照合する）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approval_decision_waits_for_the_run_lock_before_checking() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    let (thread, run_id, fencing) = approval_run(&store, &c).await;
+    let request = IssuedApproval::issue("tc-1", "shell", &serde_json::json!({}));
+    assert!(store
+        .set_pending_approval(run_id, fencing, &request)
+        .await
+        .unwrap());
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE generation_run SET pending_approval = NULL WHERE run_id = $1")
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let submit = {
+        let (store, c, id) = (store.clone(), c.clone(), request.approval_id);
+        tokio::spawn(async move {
+            store
+                .submit_approval(&c, thread, run_id, id, "shell", true, None)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!submit.is_finished(), "失効の確定を待つ");
+    tx.commit().await.unwrap();
+    let r = submit.await.unwrap();
+    assert!(matches!(r, Err(ChatError::Invalid(_))), "{r:?}");
+}
+
+/// 決定できるのは run の実行者本人だけ（スレッドの編集権限があっても、別の利用者の決定は記録しない）。
+#[tokio::test]
+async fn approval_decision_is_limited_to_the_run_actor() {
+    let Some(pool) = setup().await else { return };
+    let tenant = format!("t-{}", uuid::Uuid::new_v4());
+    let store = store(&pool, Arc::new(AllowAll::new())).await;
+    let c = ctx(&tenant);
+    let (thread, run_id, fencing) = approval_run(&store, &c).await;
+    let request = IssuedApproval::issue("tc-1", "shell", &serde_json::json!({}));
+    assert!(store
+        .set_pending_approval(run_id, fencing, &request)
+        .await
+        .unwrap());
+    let other = AuthContext::new(
+        Principal {
+            id: "someone-else".into(),
+            ..c.principal().clone()
+        },
+        c.org().to_string(),
+        authz::TenantId::parse(&tenant).unwrap(),
+    );
+    let r = store
+        .submit_approval(
+            &other,
+            thread,
+            run_id,
+            request.approval_id,
+            "shell",
+            true,
+            None,
+        )
+        .await;
+    assert!(matches!(r, Err(ChatError::Forbidden)), "{r:?}");
+    assert_eq!(
+        store
+            .poll_approval(run_id, request.approval_id)
+            .await
+            .unwrap(),
+        None
+    );
 }

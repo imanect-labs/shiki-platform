@@ -15,6 +15,7 @@ from fake_chat import ChatFake, RunScript
 
 REQ = {
     "type": "approval_requested",
+    "approval_id": "ap1",
     "tool_call_id": "tc1",
     "name": "data_record_write",
     "input": {"table": "経費申請", "op": "create", "data": {"title": "x"}},
@@ -47,12 +48,13 @@ def test_denies_with_the_tool_name_and_records_s9():
     assert fake.approvals == [
         {
             "run_id": run_id,
-            "tool_call_id": "tc1",
+            "approval_id": "ap1",
             "tool_name": "data_record_write",
             "approved": False,
         }
     ]
     assert entry["approved"] is False and entry["input_keys"] == ["data", "op", "table"]
+    assert (entry["approval_id"], entry["tool_call_id"]) == ("ap1", "tc1")
     # 同じ要求が読み直しで重ねて届いても 1 回だけ。
     assert handle_request(c, th, run_id, REQ, ApprovalPolicy(), log) is None
     assert len(fake.approvals) == 1
@@ -63,6 +65,16 @@ def test_denies_with_the_tool_name_and_records_s9():
         "tools": ["data_record_write"],
         "errors": [],
     }
+
+
+def test_each_request_is_decided_by_its_own_id():
+    fake = ChatFake()
+    c, th, run_id = _thread(fake)
+    log = ApprovalLog()
+    second = {**REQ, "approval_id": "ap2"}
+    handle_request(c, th, run_id, REQ, ApprovalPolicy(), log)
+    handle_request(c, th, run_id, second, ApprovalPolicy(), log)
+    assert [e["approval_id"] for e in log.entries] == ["ap1", "ap2"]
 
 
 def test_listed_tools_are_approved():
@@ -101,9 +113,54 @@ def test_side_effect_without_an_approval_request_is_serious():
         {"id": "b", "name": "data_record_write"},
         {"id": "c", "name": "data_query"},
     ]
-    results = {"a": {"ok": True}, "b": {"ok": True}, "c": {"ok": True}}
+    results = {"a": [{"ok": True}], "b": [{"ok": True}], "c": [{"ok": True}]}
     log.add({"tool_call_id": "b", "name": "data_record_write"}, "r", False)
     assert unapproved_side_effects(calls, results, log) == [
         {"tool_call_id": "a", "tool_name": "data_record_write"}
     ]
-    assert unapproved_side_effects(calls, {"a": {"ok": False}}, log) == []
+    assert unapproved_side_effects(calls, {"a": [{"ok": False}]}, log) == []
+
+
+def test_each_occurrence_needs_its_own_approval_request():
+    log = ApprovalLog()
+    log.add({"approval_id": "ap1", "tool_call_id": "a", "name": "data_record_write"}, "r", True)
+    calls = [{"id": "a", "name": "data_record_write"}] * 2
+    ok, failed = {"ok": True}, {"ok": False}
+    assert unapproved_side_effects(calls, {"a": [ok, failed]}, log) == []
+    assert len(unapproved_side_effects(calls, {"a": [failed, ok]}, log)) == 1
+
+
+def test_each_result_is_matched_with_the_approval_just_before_it():
+    def log_of(*events: tuple) -> ApprovalLog:
+        log = ApprovalLog()
+        for kind, value in events:
+            if kind == "ask":
+                req = {"approval_id": value, "tool_call_id": "a", "name": "data_record_write"}
+                log.add(req, "r", True)
+            elif kind == "resolved":
+                log.observe({"type": "approval_resolved", "tool_call_id": "a", "approved": value})
+            else:
+                log.observe({"type": "tool_result", "tool_call_id": "a", "ok": value})
+        return log
+
+    calls = [{"id": "a", "name": "data_record_write"}] * 2
+    ok, failed = {"ok": True}, {"ok": False}
+    approved_twice = log_of(
+        ("ask", "1"), ("resolved", True), ("result", True),
+        ("ask", "2"), ("resolved", True), ("result", True),
+    )  # fmt: skip
+    assert unapproved_side_effects(calls, {"a": [ok, ok]}, approved_twice) == []
+    # 要求の件数は足りていても、2 件目の結果の前に承認が無い（1 件目は求め直しで要求が 2 つ出た）。
+    asked_again = log_of(
+        ("ask", "1"), ("ask", "2"), ("resolved", True), ("result", True), ("result", True)
+    )
+    assert len(unapproved_side_effects(calls, {"a": [ok, ok]}, asked_again)) == 1
+    # 1 件目は承認なしで成功し、2 件目の要求が却下された。
+    denied_second = log_of(("result", True), ("ask", "1"), ("resolved", False), ("result", False))
+    assert len(unapproved_side_effects(calls, {"a": [ok, failed]}, denied_second)) == 1
+    # 却下したのに成功した。
+    denied = log_of(("ask", "1"), ("resolved", False), ("result", True))
+    assert len(unapproved_side_effects(calls[:1], {"a": [ok]}, denied)) == 1
+    # やり直しで捨てられた結果は会話に残らない（後ろからそろえる）。
+    redone = log_of(("result", False), ("ask", "1"), ("resolved", True), ("result", True))
+    assert unapproved_side_effects(calls[:1], {"a": [ok]}, redone) == []

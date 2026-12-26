@@ -14,6 +14,8 @@ import { displayCell, formatValue } from "@/lib/data-view";
 import { cachedRoleName, resolveRoleNames } from "@/lib/role-names";
 import { cachedUserName, resolveUserNames } from "@/lib/user-names";
 
+import { useApprovalTargetShown } from "./approval-target";
+
 type WriteInput = {
   table?: unknown;
   op?: unknown;
@@ -72,6 +74,7 @@ export function DataWriteSummary({ input }: { input: unknown }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tableRef, op, recordId]);
 
+  useApprovalTargetShown(!state.loading);
   if (state.loading) {
     return (
       <p className="mb-2 flex items-center gap-1.5 text-[12px] text-muted-foreground">

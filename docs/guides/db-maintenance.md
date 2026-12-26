@@ -425,3 +425,54 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 確かめ方: `SELECT version, description FROM _sqlx_migrations WHERE version IN (174, 175);` が
 `174 | tenant workflow webhook`・`175 | artifact display name idx` になる。開発用の DB は作り直してもよい
 （`.claude/skills/pr/scripts/dev-up.sh --reset-db`）。
+
+---
+
+## 9. チャットの承認の台帳の入れ替え（migration 0182）
+
+0182 は新しい台帳 `run_approval_decision` を作るだけで、以前の台帳 `run_approval` は変えない（書き換え・索引の
+作り直しは無い）。`generation_run` には外部キーを足す一瞬だけロックを取り、5 秒待っても取れなければ失敗して、次の起動で
+やり直す。
+
+### 入れ替え
+
+1. 新しい版を起動する（起動時に 0182 が入る）。旧版の API とワーカーは以前の台帳を使い続けるので、順に入れ替えてよい。
+2. 旧版をすべて止める。旧版のワーカーが承認待ちにしていた run は、リースが切れると新しい版が引き継ぎ、承認を求め直す。
+
+入れ替えの間は、画面・API・ワーカーの版がそろわない組み合わせで承認の送信がエラーになるか、送っても進まないことがある
+（新しい版のワーカーが、旧版の決定で操作を進めることはない）。入れ替えが終わってから画面を読み直し、承認し直す。
+この間を無くしたいときは、旧版の API とワーカーを止めてから新しい版を起動する。
+
+### 旧版への切り戻し
+
+旧版は、自分の知らない migration が適用済みだと起動しない（sqlx の検査）。0182 の適用の記録だけを退避してから
+旧版を起動する。**`run_approval_decision` は消さない**（承認の記録は監査に使う）。
+
+2 つの版の台帳は引き継げないので、途中の run を旧版に続けさせない。旧版を起動する前に、終わっていない run をすべて
+失敗で終わらせる（利用者は、切り戻しの後に発話し直す）。
+
+```sql
+-- 新しい版をすべて止めてから
+BEGIN;
+CREATE TABLE sqlx_migrations_hold_0182 AS SELECT * FROM _sqlx_migrations WHERE version = 182;
+DELETE FROM _sqlx_migrations WHERE version = 182;
+-- 途中の run を旧版に引き継がせない
+UPDATE generation_run
+   SET status = 'failed', last_error = '旧版への切り戻し', lease_until = NULL,
+       pending_approval = NULL, updated_at = now()
+ WHERE status IN ('queued', 'running', 'waiting_approval');
+COMMIT;
+```
+
+もう一度新しい版を入れる前に、記録を戻す（戻さないと、表が既にあるので 0182 が失敗する）。
+
+```sql
+BEGIN;
+INSERT INTO _sqlx_migrations SELECT * FROM sqlx_migrations_hold_0182;
+DROP TABLE sqlx_migrations_hold_0182;
+COMMIT;
+```
+
+切り戻した旧版の承認は、以前の仕組みで動く（この入れ替えで直した点も元に戻る）。長く使い続けず、直した版を早く入れ直す。
+
+0182 より後の migration も適用済みなら、それらの切り戻しの可否を先に確かめる。

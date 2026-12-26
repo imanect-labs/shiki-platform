@@ -311,18 +311,18 @@ def test_stream_reads_events_and_approve(fake):
     with client(fake) as c:
         th = c.create_thread()
         fake.sse[th["id"]] = (
-            'id: 1\ndata: {"type":"approval_requested","tool_call_id":"t1","name":"data_record_write"}\n\n'
+            'id: 1\ndata: {"type":"approval_requested","approval_id":"a1","name":"data_record_write"}\n\n'
             'id: 2\ndata: {"type":"done","message_id":"m"}\n\n'
         )
         evs = list(c.stream(th["id"]))
         assert [e["data"]["type"] for e in evs] == ["approval_requested", "done"]
-        c.approve(th["id"], "r1", tool_call_id="t1", tool_name="data_record_write", approved=False)
+        c.approve(th["id"], "r1", approval_id="a1", tool_name="data_record_write", approved=False)
         c.cancel_chat_run(th["id"], "r1")
     stream_req = fake.requests_to(f"/threads/{th['id']}/stream")[0]
     assert stream_req.url.params["last_event_id"] == "0"
     assert "x-csrf-token" not in stream_req.headers
     assert fake.threads[th["id"]]["approvals"] == [
-        {"tool_call_id": "t1", "tool_name": "data_record_write", "approved": False}
+        {"approval_id": "a1", "tool_name": "data_record_write", "approved": False}
     ]
 
 

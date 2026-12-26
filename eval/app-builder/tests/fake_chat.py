@@ -252,11 +252,11 @@ class ChatFake(FakeShiki):
             if run is None:
                 return _json(404, {})
             want = {
-                e["tool_call_id"]: e["name"]
+                e["approval_id"]: e["name"]
                 for e in run["script"].events
                 if e.get("type") == "approval_requested"
             }
-            if want.get(body.get("tool_call_id")) != body.get("tool_name"):
+            if want.get(body.get("approval_id")) != body.get("tool_name"):
                 return _json(400, {"title": "tool_name が承認の要求と違います"})
             self.approvals.append({"run_id": parts[3], **body})
             return httpx.Response(204)

@@ -582,6 +582,8 @@ function parseSubagentRun(raw: unknown): SubagentRun | null {
 
 /// 承認要求（破壊系/egress/高コスト・Task 5.6）。
 export type ApprovalRequest = {
+  /// 承認要求ごとに固有の ID（サーバが発行する。決定はこの値に結び付ける）。
+  approval_id: string;
   tool_call_id: string;
   name: string;
   input: unknown;
@@ -633,7 +635,7 @@ export type StreamHandlers = {
   onPlan?: (subtasks: PlanSubtask[]) => void;
   onBudgetWarning?: (w: { kind: string; used: number; limit: number }) => void;
   onApprovalRequested?: (req: ApprovalRequest) => void;
-  onApprovalResolved?: (res: { tool_call_id: string; approved: boolean }) => void;
+  onApprovalResolved?: (res: { approval_id: string | null; tool_call_id: string; approved: boolean }) => void;
   onFailureRecovery?: (r: { detail: string; action: string }) => void;
   /// 直前の LLM リクエストのコンテキスト使用量（生成のたびに届く・後のものが最新）。
   onContextUsage?: (usage: ContextUsage) => void;
@@ -782,7 +784,10 @@ function subscribe(threadId: string, handlers: StreamHandlers, runId?: string): 
         handlers.onBudgetWarning?.({ kind: kind.kind, used: kind.used, limit: kind.limit });
         break;
       case "approval_requested":
+        // ID の無い古い記録には決定を送れない（実行が引き継がれると、ID 付きで求め直される）。
+        if (!kind.approval_id) break;
         handlers.onApprovalRequested?.({
+          approval_id: kind.approval_id,
           tool_call_id: kind.tool_call_id,
           name: kind.name,
           input: kind.input,
@@ -791,6 +796,7 @@ function subscribe(threadId: string, handlers: StreamHandlers, runId?: string): 
         break;
       case "approval_resolved":
         handlers.onApprovalResolved?.({
+          approval_id: kind.approval_id ?? null,
           tool_call_id: kind.tool_call_id,
           approved: kind.approved,
         });
@@ -1010,13 +1016,13 @@ export async function cancelRun(threadId: string, runId: string): Promise<void> 
 export async function submitApproval(
   threadId: string,
   runId: string,
-  decision: { toolCallId: string; toolName: string; approved: boolean },
+  decision: { approvalId: string; toolName: string; approved: boolean },
 ): Promise<void> {
   const res = await apiFetch(`/threads/${threadId}/runs/${runId}/approvals`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      tool_call_id: decision.toolCallId,
+      approval_id: decision.approvalId,
       tool_name: decision.toolName,
       approved: decision.approved,
     }),

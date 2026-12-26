@@ -972,13 +972,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "generation_run",
-      "fingerprint": "8fbf4254ae418429"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
       "fingerprint": "cd8089a7c2717485"
     },
     {
@@ -1013,20 +1006,6 @@
       "path": "crates/chat/src/store/approval.rs",
       "scope": "org",
       "rule": "scope/missing-predicate",
-      "table": "run_approval",
-      "fingerprint": "9e569aaddde7cd0f"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "run_approval",
-      "fingerprint": "a24842195d81fe4d"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
       "table": "thread",
       "fingerprint": "5db4754656fddd8e"
     },
@@ -1050,13 +1029,6 @@
       "rule": "scope/missing-predicate",
       "table": "thread",
       "fingerprint": "c905daa7d6aca959"
-    },
-    {
-      "path": "crates/chat/src/store/approval.rs",
-      "scope": "org",
-      "rule": "scope/insert-unbound",
-      "table": "run_approval",
-      "fingerprint": "8fbf4254ae418429"
     },
     {
       "path": "crates/chat/src/store/autonomous.rs",

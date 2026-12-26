@@ -76,6 +76,7 @@ from abeval.approvals import (
     ApprovalLog,
     ApprovalPolicy,
     handle_request,
+    occurrences,
     unapproved_side_effects,
 )
 from abeval.budget import trial_spend
@@ -181,7 +182,8 @@ class ChatResult:
 @dataclass
 class Transcript:
     tool_calls: list[dict] = field(default_factory=list)
-    results: dict[str, dict] = field(default_factory=dict)
+    # 呼び出しの id ごとの結果（届いた順。同じ id の n 回目の結果は n 回目の呼び出しのもの）。
+    results: dict[str, list[dict]] = field(default_factory=dict)
     workflow_refs: list[dict] = field(default_factory=list)
     final_text: str = ""
     steps_per_message: list[int] = field(default_factory=list)
@@ -246,11 +248,12 @@ def wait_run(
                 if isinstance(ev.get("id"), int):
                     last_id = ev["id"]
                 data = ev.get("data") or {}
+                log.observe(data)
                 if data.get("type") == "approval_requested":
                     if finished:
                         # 終わった run の要求には答えない（決める相手がいない・記録だけ残す）。
-                        call_id = data.get("tool_call_id")
-                        if isinstance(call_id, str) and not log.seen(call_id):
+                        approval_id = data.get("approval_id")
+                        if isinstance(approval_id, str) and not log.seen(approval_id):
                             log.add(data, run_id, False, "run は終わっていた（答えを送らない）")
                     else:
                         handle_request(ctx.client, thread_id, run_id, data, ctx.policy, log)
@@ -367,8 +370,8 @@ def saved_anything(t: Transcript) -> bool:
     if t.workflow_refs:
         return True
     return any(
-        c.get("name") == EMIT_TOOL and t.results.get(str(c.get("id")), {}).get("ok") is True
-        for c in t.tool_calls
+        c.get("name") == EMIT_TOOL and (r or {}).get("ok") is True
+        for c, _, r in occurrences(t.tool_calls, t.results)
     )
 
 
@@ -397,10 +400,9 @@ def parse_transcript(page: Mapping) -> Transcript:
                 if isinstance(b.get("step"), int):
                     steps.append(b["step"])
             elif kind == "tool_result":
-                t.results[str(b.get("tool_call_id"))] = {
-                    "ok": b.get("ok", True),
-                    "content": b.get("content") or "",
-                }
+                t.results.setdefault(str(b.get("tool_call_id")), []).append(
+                    {"ok": b.get("ok", True), "content": b.get("content") or ""}
+                )
             elif kind == "workflow_ref" and isinstance(b.get("workflow"), Mapping):
                 w = b["workflow"]
                 t.workflow_refs.append(
@@ -440,21 +442,19 @@ def round_trips(ctx: ModeBContext, t: Transcript, max_steps: int) -> dict:
         cs = codes(v.get("errors"))
         errors += len(cs)
         error_codes.update(cs)
-    searched = [c for c in t.tool_calls if c.get("name") == "tool_search"]
+    paired = [(c.get("name"), r or {}) for c, _, r in occurrences(t.tool_calls, t.results)]
     loaded = bool(emits) or any(
-        EMIT_TOOL in str(t.results.get(str(c.get("id")), {}).get("content", "")) for c in searched
+        name == "tool_search" and EMIT_TOOL in str(r.get("content", "")) for name, r in paired
     )
     steps = max(t.steps_per_message, default=0)
     return {
         "emit_count": len(emits),
-        "emit_failed": sum(
-            1 for c in emits if not t.results.get(str(c.get("id")), {}).get("ok", True)
-        ),
+        "emit_failed": sum(1 for name, r in paired if name == EMIT_TOOL and not r.get("ok", True)),
         "validation_errors": errors,
         "validation_codes": dict(sorted(error_codes.items())),
         "steps": steps,
         "hit_step_limit": steps >= max_steps,
-        "tool_search_used": bool(searched),
+        "tool_search_used": any(name == "tool_search" for name, _ in paired),
         "emit_loaded": loaded,
         "tool_calls": dict(sorted(Counter(str(c.get("name")) for c in t.tool_calls).items())),
     }
