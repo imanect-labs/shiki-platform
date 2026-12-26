@@ -15,6 +15,7 @@ import {
   errorPositionOf,
   errorTypeOf,
   hasDigest,
+  isApiMethod,
   type ApiFailureReport,
   type ClientErrorReport,
   type ClientErrorSource,
@@ -132,6 +133,8 @@ export function markReported(error: unknown): void {
 export function reportApiFailure(from: string | undefined, method: string, res?: Response): void {
   try {
     if (typeof navigator.sendBeacon !== "function" || from === LOGIN_ROUTE) return;
+    // メソッドは呼び出し側の文字列なので、語彙に無いものは送らない。
+    if (!isApiMethod(method)) return;
     // 画面を移ると、ブラウザは応答待ちの通信を切る。Chromium では通信の失敗と同じ TypeError になるが、失敗ではない。
     if (!res && leaving) return;
     // 端末が通信できない間は送っても届かないので、枠を使わない。

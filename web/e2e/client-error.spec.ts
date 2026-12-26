@@ -519,6 +519,25 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     for (const key of ["status", "inquiry_id", "error_type"]) expect(added()[0]).not.toHaveProperty(key);
   });
 
+  test("メソッドは決まった語彙だけを送る: OPTIONS は記録し、語彙に無い文字列は送信にも載せない", async () => {
+    await openReports();
+    await exposeApiFetch();
+    backend.fail.set("/files/options", 500);
+    await page.route("**/api/files/custom", (r) => r.abort("connectionreset"));
+    await page.evaluate(async (secret) => {
+      const api = (window as unknown as { __api: Api }).__api;
+      await api("/files/custom", { method: secret }).catch(() => {});
+      await api("/files/options", { method: "OPTIONS" });
+    }, SECRET);
+    await expect.poll(() => added().length).toBe(1);
+    await settle();
+    expect(added()).toHaveLength(1);
+    expect(added()[0]).toMatchObject({ source: "api_5xx", method: "OPTIONS", status: 500 });
+    // メソッドは大文字に揃えて扱うので、大文字にした秘密も探す。
+    expect(beacons.join("\n").toLowerCase()).not.toContain(SECRET);
+    expect(beacons).toHaveLength(1);
+  });
+
   test("4xx と中断は記録しない（中断の例外が未処理のまま届いても）", async () => {
     await openReports();
     await exposeApiFetch();

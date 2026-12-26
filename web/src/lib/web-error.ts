@@ -31,8 +31,13 @@ export type ClientErrorSource = (typeof CLIENT_ERROR_SOURCES)[number];
 /// - `api_network`: 応答を受け取れなかった（通信の失敗）
 export type ApiFailureSource = "api_5xx" | "api_network";
 
-/// 記録に載せる HTTP のメソッド。
-const API_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
+/// 記録に載せる HTTP のメソッド（固定語彙）。中継（`app/api/[...path]/route.ts`）が受けるもの。
+const API_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+/// 記録に載せてよいメソッドか（送信側と受け口の両方で確かめる）。
+export function isApiMethod(v: unknown): v is string {
+  return typeof v === "string" && API_METHODS.includes(v);
+}
 
 /// エラーの種類（固定語彙）。言語の標準・ブラウザの標準（DOMException）・webpack・shiki の `this.name`。
 /// 無いものは `Other`（位置から追える）、Error ではない値を投げたものは `NonError`。
@@ -212,7 +217,7 @@ function parseApiFailure(o: Record<string, unknown>, routes: ReadonlySet<string>
   const keys = Object.keys(o);
   if (!required.every((k) => keys.includes(k)) || !keys.every((k) => allowed.includes(k))) return null;
   if (o.schema_version !== WEB_ERROR_SCHEMA_VERSION) return null;
-  if (typeof o.method !== "string" || !API_METHODS.includes(o.method)) return null;
+  if (!isApiMethod(o.method)) return null;
   if (typeof o.tab_id !== "string" || !UUID_V4.test(o.tab_id)) return null;
   const report: ApiFailureReport = {
     schema_version: WEB_ERROR_SCHEMA_VERSION,
