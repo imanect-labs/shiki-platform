@@ -30,7 +30,8 @@ pub enum EvidenceStatus {
     NotFound,
     /// その ID の資料が無い。
     UnknownSource,
-    /// 正規化した資料の量が上限（[`MAX_SOURCE_CHARS`]・[`MAX_SCAN_CHARS`]）を超えるので、照合していない。
+    /// 照合していない。資料の量の合計が上限を超える（正規化は [`MAX_SOURCE_CHARS`]、走査は [`MAX_SCAN_CHARS`]。
+    /// 数え方はそれぞれの説明を見る）。抜き書きが資料に無いとは言えない。
     NotChecked,
 }
 
@@ -95,9 +96,9 @@ struct Matcher<'s> {
     sources: &'s BTreeMap<&'s str, &'s str>,
     /// 上限を超えて正規化できなかった資料は `None`（根拠のたびにやり直さない）。
     normalized: BTreeMap<&'s str, Option<Normalized>>,
-    /// あと何文字を正規化できるか。1 つの資料で使い切ると、その後に初めて使う資料は照合しない。
+    /// あとどれだけ正規化できるか（数え方は [`MAX_SOURCE_CHARS`]）。入らない資料は、ここを減らさない。
     source_budget: usize,
-    /// あと何文字を走査できるか。
+    /// あとどれだけ走査できるか（数え方は [`MAX_SCAN_CHARS`]）。
     scan_budget: usize,
 }
 
@@ -204,6 +205,32 @@ mod tests {
                 EvidenceStatus::NotFound,
                 EvidenceStatus::UnknownSource,
                 EvidenceStatus::Located(1..4),
+            ]
+        );
+    }
+
+    /// 入らない資料は自分だけが照合されず、後の短い資料の分の予算を使わない。
+    #[test]
+    fn a_source_over_the_budget_does_not_block_the_others() {
+        let marks = "\u{344}".repeat(6); // 12 文字に分かれる
+        let sources = BTreeMap::from([
+            ("long", "0123456789a"),
+            ("marks", marks.as_str()),
+            ("short", "xabcx"),
+        ]);
+        let evidence = ["long", "marks", "short", "long"].map(|source_id| Evidence {
+            source_id: source_id.to_owned(),
+            excerpt: "abc".to_owned(),
+        });
+        assert_eq!(
+            Matcher::new(&sources, 10, 100)
+                .item("n1", &evidence)
+                .statuses,
+            [
+                EvidenceStatus::NotChecked,
+                EvidenceStatus::NotChecked,
+                EvidenceStatus::Located(1..4),
+                EvidenceStatus::NotChecked,
             ]
         );
     }
