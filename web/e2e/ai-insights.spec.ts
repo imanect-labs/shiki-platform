@@ -266,8 +266,8 @@ test.describe("回答の評価", () => {
     await expect(composer).not.toBeFocused();
     await expect(reason).toBeVisible();
     const saved = feedbackSaved(page, "PUT", (body) => body.category === "not_found");
+    // 理由を選ぶと吹き出しは閉じる（検索が無効な CI の構成）。消えていくボタンは見ず、保存で確かめる。
     await reason.click();
-    await expect(reason).toHaveAttribute("aria-pressed", "true");
     await saved;
   });
 
@@ -298,9 +298,10 @@ test.describe("回答の評価", () => {
     await expect(reason).toBeVisible();
     await flushFrames();
     await expect(composer).not.toBeFocused();
+    await expect(reason).toBeVisible();
     const saved = feedbackSaved(page, "PUT", (body) => body.category === "not_found");
+    // 理由を選ぶと吹き出しは閉じる（検索が無効な CI の構成）。消えていくボタンは見ず、保存で確かめる。
     await reason.click();
-    await expect(reason).toHaveAttribute("aria-pressed", "true");
     await saved;
   });
 });
