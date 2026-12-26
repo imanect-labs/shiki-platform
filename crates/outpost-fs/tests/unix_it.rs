@@ -85,6 +85,36 @@ fn unreadable_file_and_directory_are_permission_denied() {
     mode(&dir, 0o700);
 }
 
+/// 開けるファイルの数の上限より深いパスでも読める。途中のフォルダを開いたままにしない。
+#[test]
+fn path_deeper_than_the_open_file_limit_is_read() {
+    const CHILD: &str = "OUTPOST_FS_FEW_FILES_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // 上限はプロセス全体に効くので、このテストだけを、上限を下げたプロセスで起こし直す。
+        let out = Command::new("sh")
+            .args(["-c", "ulimit -n 40 && exec \"$0\" --exact \"$1\""])
+            .arg(std::env::current_exe().expect("exe"))
+            .arg("path_deeper_than_the_open_file_limit_is_read")
+            .env(CHILD, "1")
+            .output()
+            .expect("起こし直す");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{out:?}"
+        );
+        return;
+    }
+    let sb = Sandbox::new();
+    let dir = ["d"; 100].join("/");
+    let path = format!("{dir}/f");
+    sb.write(&path, INSIDE);
+    let root = sb.root();
+    assert_eq!(read(&root, &path).as_deref(), Ok(INSIDE));
+    assert_eq!(root.metadata(&rel(&path)).expect("情報").size, 6);
+    assert_eq!(common::list_all(&root, &rel(&dir)).expect("一覧").len(), 1);
+}
+
 /// Linux では名前がただのバイト列なので、UTF-8 でない名前が作れる（macOS の APFS では作れない）。
 #[cfg(target_os = "linux")]
 #[test]

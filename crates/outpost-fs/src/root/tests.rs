@@ -18,10 +18,10 @@ struct Sandbox {
 }
 
 impl Sandbox {
-    /// `allowed/a/b/f` と、空の `outside`。
+    /// `upper/allowed/a/b/f` と、空の `outside`。
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("一時フォルダ");
-        let allowed = dir.path().join("allowed");
+        let allowed = dir.path().join("upper").join("allowed");
         let outside = dir.path().join("outside");
         fs::create_dir_all(allowed.join("a").join("b")).expect("a/b");
         fs::create_dir(&outside).expect("outside");
@@ -71,10 +71,12 @@ fn moving_changes_the_stamp_of_both_the_item_and_its_parent() {
 #[test]
 fn moved_out_and_back_while_reading_is_discarded() {
     let path = RelPath::parse("a/b/f").expect("parse");
-    for item in ["a", "b", "f"] {
+    for item in ["upper", "allowed", "a", "b", "f"] {
         let sb = Sandbox::new();
         let root = sb.root();
         let real = match item {
+            "upper" => sb.allowed.parent().expect("上").to_path_buf(),
+            "allowed" => sb.allowed.clone(),
             "a" => sb.allowed.join("a"),
             "b" => sb.allowed.join("a").join("b"),
             _ => sb.allowed.join("a").join("b").join("f"),
@@ -98,6 +100,23 @@ fn moved_out_and_back_while_reading_is_discarded() {
         // 動きが止まれば、同じ道筋で読める。
         assert!(root.metadata(&path).is_ok(), "{item}");
     }
+}
+
+/// 許可したフォルダそのものが対象のとき（一覧など）。下の段が無いので、上の段だけで見分ける。
+#[test]
+fn root_moved_out_and_back_is_discarded() {
+    let sb = Sandbox::new();
+    let root = sb.root();
+    let away = sb.outside.join("away");
+    let result = root
+        .inner
+        .guarded(&RelPath::root(), None, Repeat::Yes, |_| {
+            fs::rename(&sb.allowed, &away).expect("外へ移す");
+            fs::rename(&away, &sb.allowed).expect("戻す");
+            Ok(())
+        });
+    assert_eq!(result, Err(Error::Changed));
+    assert!(root.metadata(&RelPath::root()).is_ok());
 }
 
 #[test]

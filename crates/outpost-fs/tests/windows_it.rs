@@ -217,6 +217,21 @@ fn held_oplock_does_not_block() {
     assert_eq!(read(&root, "f").as_deref(), Ok(INSIDE));
 }
 
+/// 許可したフォルダより上の移動は、OS が断る。`sys::steps_to` が 1 つ上までしか見ないのは、これを前提にしている。
+#[test]
+fn ancestors_cannot_move_while_root_is_open() {
+    let sb = Sandbox::new();
+    let deep = sb.allowed.join("a").join("b");
+    fs::create_dir_all(&deep).expect("a/b");
+    let root = Root::open(&deep, Limits::default()).expect("開く");
+    let away = sb.outside.join("away");
+    for ancestor in [&sb.allowed.join("a"), &sb.allowed] {
+        assert!(fs::rename(ancestor, &away).is_err(), "移動できてしまった");
+    }
+    drop(root);
+    fs::rename(sb.allowed.join("a"), &away).expect("閉じれば移せる");
+}
+
 #[test]
 fn dacl_denied_file_is_permission_denied() {
     let sb = Sandbox::new();

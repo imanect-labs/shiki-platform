@@ -1,4 +1,4 @@
-//! 許可したフォルダから対象までの道筋と、その間に移動が無かったことの確かめ方。
+//! ボリュームの最上位から、許可したフォルダを通って、対象までの道筋と、その間に移動が無かったことの確かめ方。
 //!
 //! 道筋の 1 段（親の中に子がある）は、次の**どちらか**が前後で変わっていなければ、その間ずっと保たれていた。
 //! - **親**の変更時刻: 中の名前が動くと、必ず変わる
@@ -53,22 +53,30 @@ fn now() -> i128 {
     }
 }
 
-/// 許可したフォルダ → 途中のフォルダ → 対象。
+/// 許可したフォルダの上のフォルダ → 許可したフォルダ → 途中のフォルダ → 対象。
 ///
-/// 途中のフォルダは開いたままにする。Windows では、それだけで上のフォルダの移動が断られる。
+/// 開いたままにするのは、対象のすぐ上のフォルダだけ。通り過ぎた段は、番号と時刻だけを覚える（深いパスで、
+/// 開けるファイルの数を使い切らないため）。
 pub(crate) struct Trail {
-    dirs: Vec<File>,
+    parent: Option<File>,
     steps: Vec<Step>,
     leaf: Step,
 }
 
 impl Trail {
-    pub(crate) fn start(root: impl FnOnce() -> Result<Facts>) -> Result<Self> {
+    pub(crate) fn start(top: impl FnOnce() -> Result<Facts>) -> Result<Self> {
         Ok(Self {
-            dirs: Vec::new(),
+            parent: None,
             steps: Vec::new(),
-            leaf: Step::take(root)?,
+            leaf: Step::take(top)?,
         })
+    }
+
+    /// 許可したフォルダまでの 1 段。
+    pub(crate) fn pass(&mut self, facts: impl FnOnce() -> Result<Facts>) -> Result<()> {
+        let step = Step::take(facts)?;
+        self.push(step);
+        Ok(())
     }
 
     fn push(&mut self, step: Step) {
@@ -83,7 +91,7 @@ impl Trail {
     ) -> Result<()> {
         let step = Step::take(|| facts(&dir))?;
         self.push(step);
-        self.dirs.push(dir);
+        self.parent = Some(dir);
         Ok(())
     }
 
@@ -92,14 +100,14 @@ impl Trail {
         &mut self,
         facts: impl FnOnce(Option<&File>) -> Result<Facts>,
     ) -> Result<()> {
-        let step = Step::take(|| facts(self.dirs.last()))?;
+        let step = Step::take(|| facts(self.parent.as_ref()))?;
         self.push(step);
         Ok(())
     }
 
     /// 対象の親。対象が直下にあるとき・許可したフォルダそのもののときは `root`。
     pub(crate) fn parent<'a>(&'a self, root: &'a File) -> &'a File {
-        self.dirs.last().unwrap_or(root)
+        self.parent.as_ref().unwrap_or(root)
     }
 
     pub(crate) fn leaf(&self) -> &Facts {

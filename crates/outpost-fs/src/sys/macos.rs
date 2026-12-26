@@ -1,8 +1,12 @@
-//! macOS の、スレッドごとの I/O の方針。**macOS で `unsafe` を許すのは、このファイルだけ。**
+//! macOS の、スレッドごとの I/O の方針と、マウントの一覧。**macOS で `unsafe` を許すのは、このファイルだけ。**
 #![allow(unsafe_code)]
 
+use std::ffi::{CStr, OsStr};
 use std::io;
 use std::marker::PhantomData;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::ptr;
 
 use crate::error::{Error, Result};
 
@@ -82,9 +86,90 @@ impl Drop for NoDownload {
     }
 }
 
+struct Mount {
+    path: PathBuf,
+    /// この端末の中のボリューム。ネットワークのマウントや、利用者のプログラムが実装するものには付かない。
+    is_local: bool,
+}
+
+/// 今のマウントの一覧。`MNT_NOWAIT` なので、応答しないマウントがあっても待たされない。
+fn mounts() -> Result<Vec<Mount>> {
+    // SAFETY: 領域を渡さないときは、件数を返すだけ。
+    let count = unsafe { libc::getfsstat(ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+    // 件数を聞いてから増えることがあるので、余分に取る。
+    let room = usize::try_from(count).map_err(|_| last_error())? + 16;
+    let mut buf: Vec<libc::statfs> = Vec::with_capacity(room);
+    let bytes = i32::try_from(room * size_of::<libc::statfs>()).map_err(|_| Error::Unsupported)?;
+    // SAFETY: `buf` は `bytes` バイトの書き込める領域。
+    let filled = unsafe { libc::getfsstat(buf.as_mut_ptr(), bytes, libc::MNT_NOWAIT) };
+    let filled = usize::try_from(filled).map_err(|_| last_error())?;
+    if filled >= room {
+        // 入り切らなかったかもしれない。見落とさないように断る。
+        return Err(Error::Unsupported);
+    }
+    // SAFETY: OS が先頭から `filled` 件を書いた。
+    unsafe { buf.set_len(filled) };
+    Ok(buf
+        .iter()
+        .map(|entry| {
+            // SAFETY: OS は、名前を NUL で終わらせて書く。
+            let path = unsafe { CStr::from_ptr(entry.f_mntonname.as_ptr()) };
+            Mount {
+                path: PathBuf::from(OsStr::from_bytes(path.to_bytes())),
+                is_local: entry.f_flags & libc::MNT_LOCAL.cast_unsigned() != 0,
+            }
+        })
+        .collect())
+}
+
+/// `real`（許可したフォルダ）の中に、応答しないと待たされ続けるマウントがあれば、フォルダごと断る。
+///
+/// macOS には、マウントを越える前に断る指定が無い。名前を調べるだけで待たされるので、触る前に一覧で見分ける。
+pub(crate) fn refuse_blocking_mounts(real: &Path) -> Result<()> {
+    if mounts()?.iter().any(|mount| may_block(real, mount)) {
+        Err(Error::InvalidRoot)
+    } else {
+        Ok(())
+    }
+}
+
+fn may_block(real: &Path, mount: &Mount) -> bool {
+    // 大文字と小文字を区別しないボリュームがあるので、断りすぎる側に倒して比べる。
+    let folded = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let (real, path) = (folded(real), folded(&mount.path));
+    !mount.is_local && path != real && path.starts_with(&real)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 中にあるネットワークのマウントだけを断る() {
+        let real = Path::new("/Users/me/Work");
+        for (path, is_local, want) in [
+            ("/Users/me/Work/nas", false, true),
+            ("/users/ME/work/deep/nas", false, true),
+            ("/Users/me/Work/usb", true, false),
+            ("/Users/me/Workspace/nas", false, false),
+            ("/Volumes/nas", false, false),
+            ("/Users/me/Work", false, false),
+        ] {
+            let mount = Mount {
+                path: path.into(),
+                is_local,
+            };
+            assert_eq!(may_block(real, &mount), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn マウントの一覧を読める() {
+        let mounts = mounts().expect("一覧");
+        assert!(mounts
+            .iter()
+            .any(|m| m.path == Path::new("/") && m.is_local));
+    }
 
     const ON: i32 = 2;
 

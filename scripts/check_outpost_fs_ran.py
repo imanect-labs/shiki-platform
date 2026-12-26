@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """outpost-fs のテストが、その OS で本当に走ったかを `cargo test` のログから確かめる（ci.yml の outpost-fs ジョブ）。
 
-`cfg` の書き間違いなどで OS 固有のテストが 0 件になっても、cargo test は成功する。スキップ（ignored）や
-絞り込み（filtered out）も成功になる。どちらも「通った」と数えない。
+`cfg` の書き間違いなどで OS 固有のテストが消えても、cargo test は成功する。スキップ（ignored）や
+絞り込み（filtered out）も成功になる。どれも「通った」と数えない。
+
+件数ではなく**名前**で確かめる。必要な名前は、ソースの `#[test]` から `cfg` を見ずに集める。だから、テストを
+足せば自動で必須になり、`cfg` が誤って外れれば「ソースにあるのに走っていない」として落ちる。
+ある OS で走らないのが正しいものだけを、下の表に書く。
 
     python3 scripts/check_outpost_fs_ran.py --os windows test.log
 """
@@ -14,58 +18,87 @@ import re
 import sys
 from pathlib import Path
 
-# テストバイナリ → 通るべき最低の件数。テストを足したときは直さなくてよい。減らしたときは、ここも直す。
-COMMON = {"src/lib.rs": 14, "tests/boundary_it.rs": 10, "tests/race_it.rs": 6, "tests/memory_it.rs": 1}
-REQUIRED = {
-    "windows": {**COMMON, "tests/windows_it.rs": 8, "tests/windows_cloud_it.rs": 1},
-    "macos": {**COMMON, "tests/macos_it.rs": 4, "tests/unix_it.rs": 2},
+CRATE = Path(__file__).resolve().parent.parent / "crates" / "outpost-fs"
+
+# その OS では走らないファイル（クレートの下の相対パス）。
+NOT_ON = {
+    "windows": {"src/sys/unix.rs", "src/sys/macos.rs", "tests/unix_it.rs", "tests/macos_it.rs"},
+    "macos": {"src/sys/windows.rs", "tests/windows_it.rs", "tests/windows_cloud_it.rs"},
+}
+# Linux だけで走るテスト（Linux の rust・coverage ジョブが回す）。
+LINUX_ONLY = {
+    ("tests/unix_it.rs", "non_utf8_name_is_listed_as_lossy"),
+    ("tests/unix_it.rs", "mount_point_is_refused_without_crossing"),
 }
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+TEST_FN = re.compile(r"#\[test\]\s*(?:#\[[^\n]*\]\s*)*fn\s+(\w+)\s*\(")
 RUNNING = re.compile(r"^\s*Running (?:unittests )?(\S+\.rs) \(")
-RESULT = re.compile(r"^test result: \S+ (\d+) passed; (\d+) failed; (\d+) ignored; \d+ measured; (\d+) filtered out")
+# --nocapture では、ほかのテストの出力が行の途中に混ざることがあるので、結果（ok）までは 1 行で求めない。
+# 落ちたテストが無いことは、バイナリごとの結果の行で確かめる。
+STARTED = re.compile(r"^test (\S+) \.\.\.")
+RESULT = re.compile(r"^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; \d+ measured; (\d+) filtered out")
 
 
-def results(log: str) -> dict[str, tuple[int, int, int, int]]:
-    """テストバイナリ → （passed, failed, ignored, filtered out）。"""
-    out: dict[str, tuple[int, int, int, int]] = {}
+def required(os_name: str, crate: Path = CRATE) -> set[tuple[str, str]]:
+    """その OS で走るべきテストの（テストバイナリ, テスト名）。"""
+    out = set()
+    for path in sorted([*crate.glob("src/**/*.rs"), *crate.glob("tests/*.rs")]):
+        rel = path.relative_to(crate).as_posix()
+        if rel in NOT_ON[os_name]:
+            continue
+        for name in TEST_FN.findall(path.read_text(encoding="utf-8")):
+            if (rel, name) in LINUX_ONLY:
+                continue
+            if rel.startswith("tests/"):
+                out.add((rel, name))
+            else:
+                # src/sys/macos.rs → sys::macos::tests、src/root/tests.rs → root::tests
+                module = rel.removeprefix("src/").removesuffix(".rs").split("/")
+                if module[-1] != "tests":
+                    module.append("tests")
+                out.add(("src/lib.rs", "::".join([*module, name])))
+    return out
+
+
+def problems(log: str, os_name: str, want: set[tuple[str, str]] | None = None) -> list[str]:
+    want = required(os_name) if want is None else want
+    errors = [] if want else ["必要なテストの一覧が空（ソースから集められていない）"]
+    started: set[tuple[str, str]] = set()
+    finished: set[str] = set()
     current = None
     for raw in log.splitlines():
         line = ANSI.sub("", raw)
         if m := RUNNING.match(line):
             current = m.group(1).replace("\\", "/")
-        elif (m := RESULT.match(line)) and current:
-            out[current] = tuple(int(n) for n in m.groups())
+        elif current and (m := STARTED.match(line)):
+            started.add((current, m.group(1)))
+        elif current and (m := RESULT.match(line)):
+            status, _, failed, ignored, filtered = m.groups()
+            finished.add(current)
+            if status != "ok" or failed != "0":
+                errors.append(f"{current}: {failed} 件が落ちた")
+            if ignored != "0" or filtered != "0":
+                errors.append(f"{current}: 飛ばしたテストがある（ignored {ignored}・filtered out {filtered}）")
             current = None
-    return out
-
-
-def problems(log: str, os_name: str) -> list[str]:
-    found = results(log)
-    errors = []
-    for binary, least in REQUIRED[os_name].items():
-        passed = found.get(binary, (0, 0, 0, 0))[0]
-        if passed < least:
-            errors.append(f"{binary}: 通ったテストが {passed} 件しか無い（{least} 件以上のはず）")
-    for binary, (_, failed, ignored, filtered) in found.items():
-        if failed:
-            errors.append(f"{binary}: {failed} 件が落ちた")
-        if ignored or filtered:
-            errors.append(f"{binary}: 飛ばしたテストがある（ignored {ignored}・filtered out {filtered}）")
+    for binary, name in sorted(want):
+        if binary not in finished or (binary, name) not in started:
+            errors.append(f"{binary}: {name} が走っていない")
     return errors
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--os", required=True, choices=sorted(REQUIRED))
+    parser.add_argument("--os", required=True, choices=sorted(NOT_ON))
     parser.add_argument("log")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")  # Windows の既定の文字コードでは日本語を出せない
-    errors = problems(Path(args.log).read_text(encoding="utf-8", errors="replace"), args.os)
+    want = required(args.os)
+    errors = problems(Path(args.log).read_text(encoding="utf-8", errors="replace"), args.os, want)
     for e in errors:
         print(f"::error title=outpost-fs のテストが走っていない::{e}")
     if not errors:
-        print(f"必要なテストはすべて走った（{args.os}）")
+        print(f"必要な {len(want)} 件のテストはすべて走った（{args.os}）")
     return 1 if errors else 0
 
 

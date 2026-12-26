@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::offset_of;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
-use std::path::{Path, Prefix};
+use std::path::{Path, PathBuf, Prefix};
 use std::time::{Duration, SystemTime};
 
 use windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
@@ -50,6 +50,24 @@ pub(crate) fn open_root(path: &Path) -> Result<File> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(|e| from_io(&e))
+}
+
+pub(crate) fn real_path(path: &Path) -> Result<PathBuf> {
+    path.canonicalize().map_err(|e| from_io(&e))
+}
+
+/// 許可したフォルダと、その 1 つ上だけ。それより上のフォルダは、許可したフォルダのハンドルを開いている間、
+/// OS が移動を断る。
+pub(crate) fn steps_to(real: &Path) -> Vec<PathBuf> {
+    real.parent()
+        .into_iter()
+        .chain([real])
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+pub(crate) fn probe_path(path: &Path) -> Result<Facts> {
+    facts(&open_root(path)?)
 }
 
 pub(crate) fn probe(dir: &File, name: &str) -> Result<Facts> {

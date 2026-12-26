@@ -20,7 +20,10 @@ pub struct Root {
 }
 
 struct Inner {
+    /// 渡されたパス。上のフォルダにリンクを含むことがある。
     path: PathBuf,
+    /// リンクを解いたパスの、確かめる段（上のフォルダ → 許可したフォルダ）。空にはならない。
+    real: Vec<PathBuf>,
     handle: File,
     id: FileId,
     limits: Limits,
@@ -65,9 +68,12 @@ impl Root {
         if judge(&facts, facts.id.volume)? != Allowed::Dir {
             return Err(Error::NotADirectory);
         }
+        let real = sys::real_path(&path)?;
+        sys::refuse_blocking_mounts(&real)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
+                real: sys::steps_to(&real),
                 handle,
                 id: facts.id,
                 limits,
@@ -179,10 +185,30 @@ impl Inner {
         }
     }
 
+    /// 許可したフォルダまでの道筋。
+    ///
+    /// 許可したフォルダ自身や、その上のフォルダが外へ移されて戻された場合も、見つけられるようにする。
+    fn walk_to_root(&self) -> Result<Trail> {
+        self.check_root()?;
+        let mut trail: Option<Trail> = None;
+        for path in &self.real {
+            match trail.as_mut() {
+                None => trail = Some(Trail::start(|| sys::probe_path(path))?),
+                Some(trail) => trail.pass(|| sys::probe_path(path))?,
+            }
+        }
+        match trail {
+            Some(trail) if trail.leaf().id == self.id => Ok(trail),
+            _ => Err(Error::RootUnavailable),
+        }
+    }
+
     /// 許可したフォルダから `path` まで、1 段ずつたどる。最後の要素は、開かずに調べるだけ。
     fn walk(&self, path: &RelPath) -> Result<Trail> {
-        self.check_root()?;
-        let mut trail = Trail::start(|| sys::facts(&self.handle))?;
+        let mut trail = self.walk_to_root().map_err(|e| match e {
+            Error::NotFound | Error::NotADirectory => Error::RootUnavailable,
+            other => other,
+        })?;
         let Some((last, parents)) = path.components().split_last() else {
             return Ok(trail);
         };
@@ -219,6 +245,9 @@ impl Inner {
         mut work: impl FnMut(&Trail) -> Result<T>,
     ) -> Result<T> {
         let _no_download = sys::NoDownload::new()?;
+        if let Some(real) = self.real.last() {
+            sys::refuse_blocking_mounts(real)?;
+        }
         for attempt in 0..ATTEMPTS {
             if attempt > 0 {
                 std::thread::sleep(SETTLE);

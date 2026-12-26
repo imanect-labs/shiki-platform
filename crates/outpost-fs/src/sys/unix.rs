@@ -3,11 +3,11 @@
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
-use std::path::{Path, Prefix};
+use std::path::{Path, PathBuf, Prefix};
 use std::time::{Duration, SystemTime};
 
 use rustix::fd::OwnedFd;
-use rustix::fs::{Dir, FileType, Mode, OFlags, Stat, CWD};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, CWD};
 use rustix::io::Errno;
 
 use super::RawEntry;
@@ -36,6 +36,23 @@ pub(crate) fn open_root(path: &Path) -> Result<File> {
         Ok(fd) => Ok(fd.into()),
         Err(errno) => Err(from_errno(errno)),
     }
+}
+
+pub(crate) fn real_path(path: &Path) -> Result<PathBuf> {
+    path.canonicalize().map_err(|e| from_io(&e))
+}
+
+/// ボリュームの最上位から、許可したフォルダまでのすべて。
+pub(crate) fn steps_to(real: &Path) -> Vec<PathBuf> {
+    let mut steps: Vec<_> = real.ancestors().map(Path::to_path_buf).collect();
+    steps.reverse();
+    steps
+}
+
+pub(crate) fn probe_path(path: &Path) -> Result<Facts> {
+    rustix::fs::statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW)
+        .map(|stat| facts_of(&stat))
+        .map_err(from_errno)
 }
 
 pub(crate) fn probe(dir: &File, name: &str) -> Result<Facts> {
@@ -75,15 +92,13 @@ fn open_beneath<P: rustix::path::Arg + Copy>(
 ) -> rustix::io::Result<OwnedFd> {
     use rustix::fs::ResolveFlags;
 
+    // `openat2` の無い 5.6 より前のカーネルでは、越えずに調べる方法が無いので、使えない（`NOSYS`）。
     let resolve = ResolveFlags::NO_XDEV | ResolveFlags::NO_MAGICLINKS;
-    match rustix::fs::openat2(dir, name, flags, Mode::empty(), resolve) {
-        // 5.6 より前のカーネル。別のボリュームかは、開いた後の番号で見分ける。
-        Err(Errno::NOSYS) => rustix::fs::openat(dir, name, flags, Mode::empty()),
-        other => other,
-    }
+    rustix::fs::openat2(dir, name, flags, Mode::empty(), resolve)
 }
 
 /// macOS には、マウントを越える前に断る指定が無い。別のボリュームかは、開いた後の番号で見分ける。
+/// 応答しないと待たされ続けるマウントは、先に `refuse_blocking_mounts` で断っている。
 #[cfg(not(target_os = "linux"))]
 fn open_beneath<P: rustix::path::Arg + Copy>(
     dir: &File,
@@ -103,7 +118,7 @@ fn stat_at<P: rustix::path::Arg + Copy>(dir: &File, name: P) -> rustix::io::Resu
 
 #[cfg(not(target_os = "linux"))]
 fn stat_at<P: rustix::path::Arg + Copy>(dir: &File, name: P) -> rustix::io::Result<Stat> {
-    rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+    rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
 }
 
 pub(crate) fn facts(handle: &File) -> Result<Facts> {
@@ -235,7 +250,8 @@ fn from_errno(errno: Errno) -> Error {
         Errno::DEADLK => Error::NotDownloaded,
         Errno::NAMETOOLONG => Error::InvalidPath(InvalidPath::TooLong),
         // ソケット・相手のいないデバイスを開いた。
-        Errno::NXIO | Errno::OPNOTSUPP => Error::Unsupported,
+        // NOSYS は、この部品に要る機能の無いカーネル。
+        Errno::NXIO | Errno::OPNOTSUPP | Errno::NOSYS => Error::Unsupported,
         other => Error::Io {
             kind: other.kind(),
             code: Some(other.raw_os_error()),

@@ -2,6 +2,9 @@
 //!
 //! どの OS も同じ形の関数を持つ:
 //! - `open_root(path)` 許可したフォルダを、最後の要素のリンクをたどらずに開く
+//! - `real_path(path)` / `steps_to(real)` リンクを解いたパスと、移動が無いかを確かめる段
+//! - `probe_path(path)` パスで調べる。最後の要素のリンクはたどらない
+//! - `refuse_blocking_mounts(real)` 中に、応答しないと待たされ続けるマウントがあれば断る
 //! - `probe(dir, name)` 中身に触らず（待たされず・ダウンロードを起こさず）に調べる。リンクはたどらない
 //! - `open_dir` / `open_list` / `open_file` `dir` の直下の `name` を、リンクをたどらずに開く
 //! - `facts(handle)` 開いたハンドルの事実
@@ -15,7 +18,15 @@ use crate::policy::Class;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::NoDownload;
+pub(crate) use macos::{refuse_blocking_mounts, NoDownload};
+
+/// Linux と Windows では、マウントを越える前に断るので、要らない。
+#[cfg(not(target_os = "macos"))]
+// macOS と形をそろえるため Result を返す。
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn refuse_blocking_mounts(_: &std::path::Path) -> crate::error::Result<()> {
+    Ok(())
+}
 
 /// macOS 以外では、開くときの指定（Windows）で足りるか、未取得という状態が無い（Linux）。
 #[cfg(not(target_os = "macos"))]
