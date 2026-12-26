@@ -166,8 +166,8 @@ export function PromptInputEditor({
   const coarse = useMediaQuery("(pointer: coarse)");
 
   // 拡張・キー処理は 1 度だけ作るので、変わる値は ref 越しに読む。
-  const latest = React.useRef({ onKeyDown, onSubmit, submitKey, coarse, placeholder });
-  latest.current = { onKeyDown, onSubmit, submitKey, coarse, placeholder };
+  const latest = React.useRef({ onKeyDown, onSubmit, submitKey, coarse, placeholder, autoFocus });
+  latest.current = { onKeyDown, onSubmit, submitKey, coarse, placeholder, autoFocus };
   // 最後にエディタから親へ渡した md。親の値がこれと違うときだけ本文を置き換える
   // （送信で空にする・書きかけを戻す・送れなかった発話を戻す）。
   const emitted = React.useRef(value);
@@ -322,6 +322,9 @@ export function PromptInputEditor({
     // 打った文字がこちらへ入る。判定と移動を同じフレームの中でまとめて行う。
     const frame = window.requestAnimationFrame(() => {
       if (editor.isDestroyed) return;
+      // エディタができてからこのフレームまでの間に、利用者が外で操作を始めた（👎 を押して理由の
+      // 吹き出しを開いた等）ら、呼び出し側が autoFocus を下ろしている。最新の値を見て奪わない。
+      if (!latest.current.autoFocus) return;
       // 既にこの入力欄にフォーカスがある（このフレームまでに利用者が押した等）なら、
       // カーソルの位置を末尾へ動かさない。
       if (editor.view.hasFocus()) return;
