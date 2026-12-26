@@ -8,6 +8,7 @@ use crate::error::{Error, Limit, Result};
 use crate::path::RelPath;
 use crate::policy::{classify, judge, Allowed, EntryKind, Facts, FileId, Limits};
 use crate::sys;
+use crate::trail::{Trail, ATTEMPTS, SETTLE};
 
 /// 許可したフォルダ。
 ///
@@ -58,6 +59,7 @@ impl Root {
     /// 許可するフォルダを、絶対パスで開く。フォルダそのものがリンクなら断る。
     pub fn open(path: &Path, limits: Limits) -> Result<Self> {
         let path = normalize_root(path)?;
+        let _no_download = sys::NoDownload::new()?;
         let handle = sys::open_root(&path)?;
         let facts = sys::facts(&handle)?;
         if judge(&facts, facts.id.volume)? != Allowed::Dir {
@@ -74,23 +76,27 @@ impl Root {
     }
 
     pub fn metadata(&self, path: &RelPath) -> Result<Meta> {
-        let (facts, allowed) = self.inner.probe(path)?;
-        self.inner.confirm(path, facts.id)?;
-        Ok(Meta::new(&facts, allowed))
+        self.inner.guarded(path, None, Repeat::Yes, |trail| {
+            let facts = trail.leaf();
+            Ok(Meta::new(facts, self.inner.judge(facts)?))
+        })
     }
 
     /// ファイルを読み取り用に開く。
     pub fn open_file(&self, path: &RelPath) -> Result<OpenFile> {
-        let (parent, name) = self.inner.parent_of(path)?.ok_or(Error::NotAFile)?;
-        let parent = parent.as_ref().unwrap_or(&self.inner.handle);
-        // 開く前に調べる。パイプで待たされる、読むだけでダウンロードが始まる、といった副作用を避けるため。
-        let before = sys::probe(parent, name)?;
-        self.inner.expect(&before, Allowed::File)?;
-        // 調べてから開くまでに差し替えられるので、判定は開いたハンドルでやり直す。
-        let handle = sys::open_file(parent, name)?;
-        let facts = sys::facts(&handle)?;
-        self.inner.expect(&facts, Allowed::File)?;
-        self.inner.confirm(path, facts.id)?;
+        let Some(name) = path.components().last() else {
+            return Err(Error::NotAFile);
+        };
+        let (handle, facts) = self.inner.guarded(path, None, Repeat::Yes, |trail| {
+            // 開く前に調べる。パイプで待たされる、読むだけでダウンロードが始まる、といった副作用を避けるため。
+            self.inner.expect(trail.leaf(), Allowed::File)?;
+            // 調べてから開くまでに差し替えられるので、判定は開いたハンドルでやり直す。
+            let handle = sys::open_file(trail.parent(&self.inner.handle), name)?;
+            let facts = sys::facts(&handle)?;
+            self.inner.expect(&facts, Allowed::File)?;
+            same_item(trail.leaf(), &facts)?;
+            Ok((handle, facts))
+        })?;
         Ok(OpenFile {
             root: self.clone(),
             path: path.clone(),
@@ -101,27 +107,47 @@ impl Root {
 
     /// フォルダの中を、[`Limits::page_entries`] 件ずつ返す一覧を始める。
     pub fn list(&self, path: &RelPath) -> Result<Listing> {
-        let handle = match self.inner.parent_of(path)? {
-            None => sys::open_list(&self.inner.handle, None)?,
-            Some((parent, name)) => {
-                let parent = parent.as_ref().unwrap_or(&self.inner.handle);
-                self.inner
-                    .expect(&sys::probe(parent, name)?, Allowed::Dir)?;
-                sys::open_list(parent, Some(name))?
-            }
-        };
-        let facts = sys::facts(&handle)?;
-        self.inner.expect(&facts, Allowed::Dir)?;
-        self.inner.confirm(path, facts.id)?;
+        let name = path.components().last().map(String::as_str);
+        let (reader, id) = self.inner.guarded(path, None, Repeat::Yes, |trail| {
+            self.inner.expect(trail.leaf(), Allowed::Dir)?;
+            let handle = sys::open_list(trail.parent(&self.inner.handle), name)?;
+            let facts = sys::facts(&handle)?;
+            self.inner.expect(&facts, Allowed::Dir)?;
+            same_item(trail.leaf(), &facts)?;
+            Ok((sys::DirReader::new(handle)?, facts.id))
+        })?;
         Ok(Listing {
             root: self.clone(),
             path: path.clone(),
-            id: facts.id,
-            reader: sys::DirReader::new(handle)?,
+            id,
+            reader,
             returned: 0,
             finished: false,
             failed: None,
         })
+    }
+}
+
+/// 途中で動きがあったときに、やり直せる処理か。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    Yes,
+    No,
+}
+
+fn same_item(a: &Facts, b: &Facts) -> Result<()> {
+    if a.id == b.id {
+        Ok(())
+    } else {
+        Err(Error::Changed)
+    }
+}
+
+/// 一度は着けた場所に着けなくなったのは、「無い」のではなく「途中で動いた」。
+fn moved(error: Error) -> Error {
+    match error {
+        Error::NotFound | Error::Link | Error::NotADirectory => Error::Changed,
+        other => other,
     }
 }
 
@@ -153,47 +179,72 @@ impl Inner {
         }
     }
 
-    /// 最後の要素の 1 つ手前までを、1 段ずつ開く。
-    ///
-    /// 親のハンドル（`None` は許可したフォルダそのもの）と、最後の要素の名前を返す。`path` が許可した
-    /// フォルダそのものなら `None`。
-    fn parent_of<'p>(&self, path: &'p RelPath) -> Result<Option<(Option<File>, &'p str)>> {
+    /// 許可したフォルダから `path` まで、1 段ずつたどる。最後の要素は、開かずに調べるだけ。
+    fn walk(&self, path: &RelPath) -> Result<Trail> {
         self.check_root()?;
+        let mut trail = Trail::start(|| sys::facts(&self.handle))?;
         let Some((last, parents)) = path.components().split_last() else {
-            return Ok(None);
+            return Ok(trail);
         };
-        let mut current: Option<File> = None;
         for name in parents {
-            let parent = current.as_ref().unwrap_or(&self.handle);
+            let parent = trail.parent(&self.handle);
             self.expect(&sys::probe(parent, name)?, Allowed::Dir)?;
-            let next = sys::open_dir(parent, name)?;
-            self.expect(&sys::facts(&next)?, Allowed::Dir)?;
-            current = Some(next);
+            let dir = sys::open_dir(parent, name)?;
+            trail.enter(dir, |dir| {
+                let facts = sys::facts(dir)?;
+                self.expect(&facts, Allowed::Dir)?;
+                Ok(facts)
+            })?;
         }
-        Ok(Some((current, last)))
+        trail.finish(|parent| {
+            let facts = sys::probe(parent.unwrap_or(&self.handle), last)?;
+            self.judge(&facts)?;
+            Ok(facts)
+        })?;
+        Ok(trail)
     }
 
-    fn probe(&self, path: &RelPath) -> Result<(Facts, Allowed)> {
-        let facts = match self.parent_of(path)? {
-            None => sys::facts(&self.handle)?,
-            Some((parent, name)) => sys::probe(parent.as_ref().unwrap_or(&self.handle), name)?,
-        };
-        let allowed = self.judge(&facts)?;
-        Ok((facts, allowed))
-    }
-
-    /// もう一度たどって、`id` に着くか。
+    /// `work` の間ずっと、`path` が許可したフォルダの中の同じ実体を指していたときだけ、結果を返す。
     ///
-    /// ハンドルを開いた後に途中のフォルダごと外へ移されると、同じハンドルが外の中身を返すようになる。
-    /// 返す直前にここを通し、読んだ実体が今も許可したフォルダの中にあると確かめる。
-    fn confirm(&self, path: &RelPath, id: FileId) -> Result<()> {
-        match self.probe(path) {
-            Ok((facts, _)) if facts.id == id => Ok(()),
-            Ok(_) | Err(Error::NotFound | Error::Link | Error::NotADirectory) => {
-                Err(Error::Changed)
+    /// ハンドルを開いた後に、途中のフォルダごと外へ移されると、同じハンドルが外の中身を返す。元の場所へ
+    /// 戻されると、後から見ても同じ実体なので、番号を比べるだけでは分からない。そこで `work` の前と後に
+    /// たどり、間に移動が無かったことを [`Trail::unmoved_until`] で確かめる。分からなければ結果を捨てる。
+    ///
+    /// `id` は、前に開いた実体。今もそこにあるかを、`work` の前に確かめる。
+    fn guarded<T>(
+        &self,
+        path: &RelPath,
+        id: Option<FileId>,
+        repeat: Repeat,
+        mut work: impl FnMut(&Trail) -> Result<T>,
+    ) -> Result<T> {
+        let _no_download = sys::NoDownload::new()?;
+        for attempt in 0..ATTEMPTS {
+            if attempt > 0 {
+                std::thread::sleep(SETTLE);
             }
-            Err(other) => Err(other),
+            let before = self
+                .walk(path)
+                .map_err(|e| if id.is_some() { moved(e) } else { e })?;
+            if id.is_some_and(|id| id != before.leaf().id) {
+                return Err(Error::Changed);
+            }
+            if !before.is_settled() {
+                continue;
+            }
+            let value = work(&before)?;
+            let after = self.walk(path).map_err(moved)?;
+            if !before.same_items(&after) {
+                return Err(Error::Changed);
+            }
+            if before.unmoved_until(&after) {
+                return Ok(value);
+            }
+            if repeat == Repeat::No {
+                break;
+            }
         }
+        Err(Error::Changed)
     }
 }
 
@@ -227,28 +278,29 @@ impl OpenFile {
         if len > root.limits.max_read_bytes {
             return Err(Error::LimitExceeded(Limit::ReadBytes));
         }
-        let before = sys::facts(&self.handle)?;
-        root.expect(&before, Allowed::File)?;
-        let rest = usize::try_from(before.size.saturating_sub(offset)).unwrap_or(usize::MAX);
-        let mut buf = vec![0; len.min(rest)];
-        let mut filled = 0;
-        while filled < buf.len() {
-            let n = sys::read_at(&self.handle, &mut buf[filled..], offset + filled as u64)?;
-            if n == 0 {
-                break;
+        root.guarded(&self.path, Some(self.meta.id), Repeat::Yes, |_| {
+            let before = sys::facts(&self.handle)?;
+            root.expect(&before, Allowed::File)?;
+            let rest = usize::try_from(before.size.saturating_sub(offset)).unwrap_or(usize::MAX);
+            let mut buf = vec![0; len.min(rest)];
+            let mut filled = 0;
+            while filled < buf.len() {
+                let n = sys::read_at(&self.handle, &mut buf[filled..], offset + filled as u64)?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
             }
-            filled += n;
-        }
-        buf.truncate(filled);
-        // 読んでいる間に、外と同じ実体になっていないか・外へ移されていないか。
-        root.expect(&sys::facts(&self.handle)?, Allowed::File)?;
-        root.confirm(&self.path, self.meta.id)?;
-        Ok(buf)
+            buf.truncate(filled);
+            // 読んでいる間に、外からも参照されるようになっていないか。
+            root.expect(&sys::facts(&self.handle)?, Allowed::File)?;
+            Ok(buf)
+        })
     }
 }
 
-/// 一覧の 1 件。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 一覧の 1 件。`Debug` には名前を出さない（ログに漏らさないため）。
+#[derive(Clone, PartialEq, Eq)]
 pub struct Entry {
     /// ディスク上の名前。正規化（NFC / NFD）も、大文字・小文字も変えない。
     pub name: String,
@@ -258,6 +310,15 @@ pub struct Entry {
     /// ファイルの大きさ（バイト）。ファイル以外では 0。
     pub size: u64,
     pub modified: Option<SystemTime>,
+}
+
+impl fmt::Debug for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Entry")
+            .field("kind", &self.kind)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,32 +363,43 @@ impl Listing {
     }
 
     fn read_page(&mut self) -> Result<Page> {
-        let root = &self.root.inner;
-        let mut entries = Vec::new();
-        while !self.finished && entries.len() < root.limits.page_entries.max(1) {
-            let Some(raw) = self.reader.next_entry()? else {
-                self.finished = true;
-                break;
-            };
-            if self.returned == root.limits.max_dir_entries {
-                return Err(Error::LimitExceeded(Limit::DirEntries));
+        let Self {
+            root,
+            path,
+            id,
+            reader,
+            returned,
+            finished,
+            ..
+        } = self;
+        let root = &root.inner;
+        // 読み進めた分は戻せないので、やり直さない。
+        root.guarded(path, Some(*id), Repeat::No, |_| {
+            let mut entries = Vec::new();
+            while !*finished && entries.len() < root.limits.page_entries.max(1) {
+                let Some(raw) = reader.next_entry()? else {
+                    *finished = true;
+                    break;
+                };
+                if *returned == root.limits.max_dir_entries {
+                    return Err(Error::LimitExceeded(Limit::DirEntries));
+                }
+                *returned += 1;
+                let volume = raw.volume.map(|own| (root.id.volume, own));
+                let kind = classify(raw.class, raw.not_downloaded, volume);
+                let has_size = matches!(kind, EntryKind::File | EntryKind::NotDownloaded);
+                entries.push(Entry {
+                    name: raw.name,
+                    name_is_lossy: raw.name_is_lossy,
+                    kind,
+                    size: if has_size { raw.size } else { 0 },
+                    modified: raw.modified,
+                });
             }
-            self.returned += 1;
-            let volume = raw.volume.map(|own| (root.id.volume, own));
-            let kind = classify(raw.class, raw.not_downloaded, volume);
-            let has_size = matches!(kind, EntryKind::File | EntryKind::NotDownloaded);
-            entries.push(Entry {
-                name: raw.name,
-                name_is_lossy: raw.name_is_lossy,
-                kind,
-                size: if has_size { raw.size } else { 0 },
-                modified: raw.modified,
-            });
-        }
-        root.confirm(&self.path, self.id)?;
-        Ok(Page {
-            entries,
-            has_more: !self.finished,
+            Ok(Page {
+                entries,
+                has_more: !*finished,
+            })
         })
     }
 }
@@ -352,3 +424,6 @@ fn normalize_root(path: &Path) -> Result<PathBuf> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;

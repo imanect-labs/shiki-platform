@@ -6,11 +6,12 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, Prefix};
 use std::time::{Duration, SystemTime};
 
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, CWD};
+use rustix::fd::OwnedFd;
+use rustix::fs::{Dir, FileType, Mode, OFlags, Stat, CWD};
 use rustix::io::Errno;
 
 use super::RawEntry;
-use crate::error::{Error, InvalidPath, Result};
+use crate::error::{Error, InvalidPath, OutsideReason, Result};
 use crate::policy::{Class, Facts, FileId};
 
 /// `NOFOLLOW`: 最後の要素がリンクなら失敗する。1 段ずつ開くので、どの段でもリンクをたどらない。
@@ -38,7 +39,7 @@ pub(crate) fn open_root(path: &Path) -> Result<File> {
 }
 
 pub(crate) fn probe(dir: &File, name: &str) -> Result<Facts> {
-    let stat = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(from_errno)?;
+    let stat = stat_at(dir, name).map_err(from_errno)?;
     let mut facts = facts_of(&stat);
     facts.not_downloaded |= is_icloud_stub(name);
     Ok(facts)
@@ -57,9 +58,52 @@ pub(crate) fn open_file(dir: &File, name: &str) -> Result<File> {
 }
 
 fn open_at(dir: &File, name: &str, flags: OFlags) -> Result<File> {
-    rustix::fs::openat(dir, name, flags, Mode::empty())
+    open_beneath(dir, name, flags)
         .map(File::from)
         .map_err(from_errno)
+}
+
+/// `dir` の直下の `name` を開く。マウントポイントは、**越える前に** `XDEV` で断る。
+///
+/// 越えてから調べると、応答しないネットワークのマウントで、待たされ続けることがある。
+/// 同じボリュームの bind mount も、ここで断れる。
+#[cfg(target_os = "linux")]
+fn open_beneath<P: rustix::path::Arg + Copy>(
+    dir: &File,
+    name: P,
+    flags: OFlags,
+) -> rustix::io::Result<OwnedFd> {
+    use rustix::fs::ResolveFlags;
+
+    let resolve = ResolveFlags::NO_XDEV | ResolveFlags::NO_MAGICLINKS;
+    match rustix::fs::openat2(dir, name, flags, Mode::empty(), resolve) {
+        // 5.6 より前のカーネル。別のボリュームかは、開いた後の番号で見分ける。
+        Err(Errno::NOSYS) => rustix::fs::openat(dir, name, flags, Mode::empty()),
+        other => other,
+    }
+}
+
+/// macOS には、マウントを越える前に断る指定が無い。別のボリュームかは、開いた後の番号で見分ける。
+#[cfg(not(target_os = "linux"))]
+fn open_beneath<P: rustix::path::Arg + Copy>(
+    dir: &File,
+    name: P,
+    flags: OFlags,
+) -> rustix::io::Result<OwnedFd> {
+    rustix::fs::openat(dir, name, flags, Mode::empty())
+}
+
+/// `dir` の直下の `name` を、中身を開かず、リンクをたどらずに調べる。
+#[cfg(target_os = "linux")]
+fn stat_at<P: rustix::path::Arg + Copy>(dir: &File, name: P) -> rustix::io::Result<Stat> {
+    // PATH は中身を開かないので、パイプで待たされず、読む権限も要らない。
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    rustix::fs::fstat(open_beneath(dir, name, flags)?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stat_at<P: rustix::path::Arg + Copy>(dir: &File, name: P) -> rustix::io::Result<Stat> {
+    rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
 }
 
 pub(crate) fn facts(handle: &File) -> Result<Facts> {
@@ -95,8 +139,13 @@ impl DirReader {
             if matches!(raw_name.to_bytes(), b"." | b"..") {
                 continue;
             }
-            let facts = match rustix::fs::statat(&self.dir, raw_name, AtFlags::SYMLINK_NOFOLLOW) {
+            let mut unknown = Class::Other;
+            let facts = match stat_at(&self.dir, raw_name) {
                 Ok(stat) => Some(facts_of(&stat)),
+                Err(Errno::XDEV) => {
+                    unknown = Class::Mount;
+                    None
+                }
                 // 一覧の途中で消えた。
                 Err(Errno::NOENT) => continue,
                 // 権限が無い、応答しないマウントポイント、など。1 件のために一覧全体を失敗にせず、
@@ -106,7 +155,7 @@ impl DirReader {
             let name = raw_name.to_string_lossy();
             let name_is_lossy = raw_name.to_str().is_err();
             return Ok(Some(RawEntry {
-                class: facts.map_or(Class::Other, |f| f.class),
+                class: facts.map_or(unknown, |f| f.class),
                 not_downloaded: facts.is_some_and(|f| f.not_downloaded) || is_icloud_stub(&name),
                 volume: facts.map(|f| f.id.volume),
                 size: facts.map_or(0, |f| f.size),
@@ -145,6 +194,7 @@ fn facts_of(stat: &Stat) -> Facts {
         links: stat.st_nlink as u64,
         size: stat.st_size as u64,
         modified,
+        changed: i128::from(stat.st_ctime) * 1_000_000_000 + i128::from(stat.st_ctime_nsec),
         not_downloaded: is_dataless(stat),
     }
 }
@@ -176,6 +226,7 @@ fn from_errno(errno: Errno) -> Error {
         Errno::NOTDIR => Error::NotADirectory,
         Errno::ISDIR => Error::NotAFile,
         Errno::LOOP => Error::Link,
+        Errno::XDEV => Error::Outside(OutsideReason::OtherVolume),
         // macOS の TCC（フォルダへのアクセス許可）による拒否は PERM。
         Errno::ACCESS | Errno::PERM => Error::PermissionDenied,
         Errno::BUSY | Errno::TXTBSY | Errno::AGAIN => Error::InUse,
@@ -213,6 +264,7 @@ mod tests {
             (Errno::NOTDIR, Error::NotADirectory),
             (Errno::ISDIR, Error::NotAFile),
             (Errno::LOOP, Error::Link),
+            (Errno::XDEV, Error::Outside(OutsideReason::OtherVolume)),
             (Errno::ACCESS, Error::PermissionDenied),
             (Errno::PERM, Error::PermissionDenied),
             (Errno::BUSY, Error::InUse),

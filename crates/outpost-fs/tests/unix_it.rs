@@ -99,3 +99,18 @@ fn non_utf8_name_is_listed_as_lossy() {
     assert!(found.name_is_lossy);
     assert_eq!(read(&root, &found.name), Err(Error::NotFound));
 }
+
+/// マウントポイントは、越える前に断る。応答しないネットワークのマウントで待たされないため。
+#[cfg(target_os = "linux")]
+#[test]
+fn mount_point_is_refused_without_crossing() {
+    use shiki_outpost_fs::OutsideReason;
+
+    let root = Root::open(Path::new("/"), Limits::default()).expect("/");
+    let found = entry(&root, &RelPath::root(), "proc");
+    // 越えて調べていれば、更新日時が付く。
+    assert_eq!((found.kind, found.modified), (EntryKind::OtherVolume, None));
+    let other = Error::Outside(OutsideReason::OtherVolume);
+    assert_eq!(root.metadata(&rel("proc")), Err(other));
+    assert_eq!(read(&root, "proc/version"), Err(other));
+}

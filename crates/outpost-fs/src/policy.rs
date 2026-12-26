@@ -43,6 +43,9 @@ pub(crate) enum Class {
     Dir,
     /// シンボリックリンク、ジャンクション、ボリュームのマウントポイントなど、別の場所を指すもの。
     Link,
+    /// 別のボリュームがマウントされている。越える前に OS が断ったので、中身は分からない。
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Mount,
     /// デバイス、パイプ、ソケット、見分けられないもの。
     Other,
 }
@@ -56,6 +59,9 @@ pub(crate) struct Facts {
     pub(crate) links: u64,
     pub(crate) size: u64,
     pub(crate) modified: Option<SystemTime>,
+    /// 最後に変わった時刻（1970 年からのナノ秒）。利用者が書き換えられる更新日時とは別のもので、
+    /// 移動があったかを見るために使う（`trail`）。
+    pub(crate) changed: i128,
     /// 中身がこの端末に無く、読むとダウンロードが始まる。
     pub(crate) not_downloaded: bool,
 }
@@ -82,6 +88,7 @@ pub(crate) fn classify(
 ) -> EntryKind {
     match class {
         Class::Link => EntryKind::Link,
+        Class::Mount => EntryKind::OtherVolume,
         Class::Other => EntryKind::Other,
         Class::File | Class::Dir if volume.is_some_and(|(root, own)| root != own) => {
             EntryKind::OtherVolume
@@ -126,6 +133,7 @@ mod tests {
             links: 1,
             size: 0,
             modified: None,
+            changed: 0,
             not_downloaded: false,
         }
     }
@@ -136,6 +144,10 @@ mod tests {
         assert_eq!(judge(&facts(Class::Dir), 1), Ok(Allowed::Dir));
         assert_eq!(judge(&facts(Class::Link), 1), Err(Error::Link));
         assert_eq!(judge(&facts(Class::Other), 1), Err(Error::Unsupported));
+        assert_eq!(
+            judge(&facts(Class::Mount), 1),
+            Err(Error::Outside(OutsideReason::OtherVolume))
+        );
         assert_eq!(
             judge(&facts(Class::Dir), 9),
             Err(Error::Outside(OutsideReason::OtherVolume))

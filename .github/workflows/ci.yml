@@ -106,14 +106,19 @@ jobs:
                 || echo "::warning::PR としての選択を出せなかった（selection-gap は突き合わせない）"
             else
               # 差分を見られないので、依存を変えたかも判断できない。advisories も回す（--deps）。
-              python3 scripts/ci-select.py select --full --deps
+              python3 scripts/ci-select.py select --full --deps --unknown-base
             fi
           else
-            # push 前の先端（before）からの差分を見る。取れなければ HEAD^1（squash マージ）。
-            base=HEAD^1
-            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE; fi
-            # 全量でも、outpost-fs（Windows / macOS）だけは差分で決めるので base を渡す。
-            python3 scripts/ci-select.py select --full --base "$base" --head HEAD
+            # push 前の先端（before）からの差分を見る。深さ 20 に入っていなければ（多くのコミットをまとめた push）取り直す。
+            git cat-file -e "$BEFORE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE" || true
+            # 全量でも、outpost-fs（Windows / macOS）だけは差分で決める。push 全体の差分を見られなければ回す。
+            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              base=$BEFORE
+              python3 scripts/ci-select.py select --full --base "$base" --head HEAD
+            else
+              base=HEAD^1
+              python3 scripts/ci-select.py select --full --unknown-base
+            fi
             # main で落ちたテストが PR で選ばれていたかを selection-gap ジョブで突き合わせるため、この変更を
             # PR として選んだ結果を残す。
             python3 scripts/ci-select.py select --base "$base" --head HEAD --github-output "" --summary "" \
@@ -1390,8 +1395,10 @@ jobs:
       - name: cargo test
         run: cargo test -p shiki-outpost-fs --all-features --locked --no-fail-fast -- --nocapture 2>&1 | tee test.log
       # 飛ばしたテストを「通った」と数えない。どの OS で何が走ったかを Job Summary に残す。
-      - name: 走ったテストの一覧（スキップがあれば落とす）
+      - name: 走ったテストの一覧（必要なテストが走っていなければ落とす）
         if: always()
+        env:
+          OS: ${{ startsWith(matrix.os, 'windows') && 'windows' || 'macos' }}
         run: |
           {
             echo "### outpost-fs（${{ matrix.os }}）"
@@ -1399,9 +1406,7 @@ jobs:
             grep -aE '^(test .* \.\.\. |test result|race\[|memory:)|\.\.\. (ok|FAILED)$' test.log || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          if grep -aE '^test result:' test.log | grep -vE ' 0 ignored;.* 0 filtered out;'; then
-            echo "::error::スキップされたテストがある"; exit 1
-          fi
+          python3 scripts/check_outpost_fs_ran.py --os "$OS" test.log
 
   compose-smoke:
     name: compose smoke (/healthz, /me, skillex)

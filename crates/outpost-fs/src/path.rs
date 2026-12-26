@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::error::{Error, InvalidPath, OutsideReason, Result};
 
 /// パス全体の長さの上限（UTF-8 のバイト数）。Windows の上限（UTF-16 で 32,767 文字）に合わせた桁。
@@ -19,9 +21,18 @@ const RULES: Rules = if cfg!(windows) {
 /// 許可したフォルダからの相対パス。区切りは、どの OS でも `/`。
 ///
 /// 作れた時点で、構文の上では外を指さない。リンクなど、実物を見ないと分からないことは開くときに確かめる。
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RelPath {
     components: Vec<String>,
+}
+
+impl fmt::Debug for RelPath {
+    // 名前をログに出さない。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RelPath")
+            .field("depth", &self.components.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl RelPath {

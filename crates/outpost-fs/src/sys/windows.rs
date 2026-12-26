@@ -93,6 +93,7 @@ pub(crate) fn facts(handle: &File) -> Result<Facts> {
         links: u64::from(standard.NumberOfLinks),
         size: u64::try_from(standard.EndOfFile).unwrap_or(0),
         modified: from_filetime(basic.LastWriteTime),
+        changed: (i128::from(basic.ChangeTime) - i128::from(UNIX_EPOCH_TICKS)) * 100,
         not_downloaded: is_not_downloaded(tag.FileAttributes),
     })
 }
@@ -144,9 +145,11 @@ fn is_not_downloaded(attributes: u32) -> bool {
         != 0
 }
 
+/// 1601 年から 1970 年まで（100 ナノ秒単位）。
+const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+
 /// 1601 年からの 100 ナノ秒単位の時刻。
 fn from_filetime(ticks: i64) -> Option<SystemTime> {
-    const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
     let ticks = u64::try_from(ticks.checked_sub(UNIX_EPOCH_TICKS)?).ok()?;
     let nanos = u32::try_from(ticks % 10_000_000 * 100).ok()?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::new(ticks / 10_000_000, nanos))

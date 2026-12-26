@@ -582,7 +582,7 @@ class OutpostFsTest(unittest.TestCase):
     def test_related_changes_turn_it_on(self):
         for f in ["crates/outpost-fs/src/sys/windows.rs", "crates/outpost-fs/tests/race_it.rs",
                   "crates/outpost-fs/Cargo.toml", ".github/workflows/ci.yml", "scripts/ci-select.py",
-                  "rust-toolchain.toml", "Cargo.toml", "clippy.toml", ".cargo/config.toml"]:
+                  "scripts/check_outpost_fs_ran.py", "rust-toolchain.toml", "Cargo.toml", "clippy.toml", ".cargo/config.toml"]:
             with self.subTest(f=f):
                 self.assertTrue(ci.outpost_fs_changed(self.members, ["web/src/app/page.tsx", f], None))
 
@@ -620,7 +620,9 @@ class OutpostFsTest(unittest.TestCase):
             (["--full"], ["crates/outpost-fs/src/lib.rs"], True),
             (["--full-if-changed"], ["crates/storage/src/lib.rs"], False),  # マージキュー
             (["--full-if-changed"], ["crates/outpost-fs/src/lib.rs"], True),
-            (["--full", "--deps"], ["crates/storage/src/lib.rs"], True),  # マージキューで base を取れない
+            # base を取れない（マージキュー・多くのコミットをまとめた main の push）。
+            (["--full", "--deps", "--unknown-base"], ["crates/storage/src/lib.rs"], True),
+            (["--full", "--unknown-base"], ["crates/storage/src/lib.rs"], True),
         ]
         for flags, files, want in cases:
             with self.subTest(flags=flags, files=files), tempfile.TemporaryDirectory() as tmp:
@@ -633,7 +635,7 @@ class OutpostFsTest(unittest.TestCase):
                 self.assertIn(f"outpost_fs={str(want).lower()}", text)
 
     def test_unreadable_diff_turns_it_on(self):
-        args = mock.Mock(full=True, deps=False, base="x", head="HEAD")
+        args = mock.Mock(unknown_base=False, base="x", head="HEAD")
         with mock.patch.object(ci, "changed_files", side_effect=subprocess.CalledProcessError(128, "git")):
             self.assertTrue(ci.select_outpost_fs(args, self.members))
 
@@ -643,6 +645,9 @@ class OutpostFsTest(unittest.TestCase):
         self.assertIn("outpost_fs: ${{ steps.select.outputs.outpost_fs }}", jobs["changes"])
         # main の push の全量も、push 前の先端からの差分を渡す。
         self.assertIn('select --full --base "$base" --head HEAD', jobs["changes"])
+        # base を取れないときは、最後の 1 コミットの差分で「関係ない」と決めずに回す。
+        self.assertEqual(jobs["changes"].count("select --full --unknown-base"), 1)
+        self.assertIn("select --full --deps --unknown-base", jobs["changes"])
         self.assertIn("if: needs.changes.outputs.outpost_fs == 'true'", jobs["outpost-fs"])
         for name in ["ci-ok", "selection-gap"]:
             with self.subTest(job=name):

@@ -17,6 +17,10 @@ use shiki_outpost_fs::{Error, RelPath, Root};
 const SWAPS: usize = 2_000;
 /// 読み取りの最低回数。
 const READS: usize = 2_000;
+/// 何回に 1 回、[`QUIET`] だけ静かにするか。
+const QUIET_EVERY: usize = 8;
+/// 読む側が「落ち着いた」とみなす 40 ミリ秒より長くする。
+const QUIET: Duration = Duration::from_millis(60);
 const DEADLINE: Duration = Duration::from_mins(3);
 
 /// Windows では、読む側が開いている間の改名が断られることがあるので、通るまで繰り返す。
@@ -34,8 +38,20 @@ struct Counts {
 }
 
 /// `live`（許可したフォルダの中の名前）を、外を指す `decoy` と入れ替え続けながら `attempt` を繰り返す。
-fn run(label: &str, live: &Path, decoy: &Path, mut attempt: impl FnMut() -> Result<String, Error>) {
+fn run(label: &str, live: &Path, decoy: &Path, attempt: impl FnMut() -> Result<String, Error>) {
     let parked = decoy.with_extension("parked");
+    let swap = || {
+        rename(live, &parked);
+        rename(decoy, live);
+        std::thread::yield_now();
+        rename(live, decoy);
+        rename(&parked, live);
+    };
+    race(label, swap, attempt);
+}
+
+/// `swap` を別のスレッドで [`SWAPS`] 回繰り返す間、`attempt` を繰り返す。
+fn race(label: &str, swap: impl Fn() + Sync, mut attempt: impl FnMut() -> Result<String, Error>) {
     let done = AtomicBool::new(false);
     let mut counts = Counts {
         inside: 0,
@@ -44,12 +60,12 @@ fn run(label: &str, live: &Path, decoy: &Path, mut attempt: impl FnMut() -> Resu
     let start = Instant::now();
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            for _ in 0..SWAPS {
-                rename(live, &parked);
-                rename(decoy, live);
-                std::thread::yield_now();
-                rename(live, decoy);
-                rename(&parked, live);
+            for i in 0..SWAPS {
+                // 動き続けている間は、読む側は中身に触る前に断る。ときどき静かにして、読んでいる最中に当てる。
+                if i % QUIET_EVERY == 0 {
+                    std::thread::sleep(QUIET);
+                }
+                swap();
                 std::thread::yield_now();
             }
             done.store(true, Ordering::Release);
@@ -203,4 +219,24 @@ fn root_itself_swapped() {
         &decoy,
         || read(&root, "f"),
     );
+}
+
+/// 途中のフォルダを外へ移し、そこで中身を書き換え、元に戻してから、許可したフォルダへ戻す。
+/// 読む側から見ると、前も後も同じ実体なので、番号を比べるだけでは分からない。
+#[test]
+fn directory_moved_out_and_back() {
+    let sb = Sandbox::new();
+    sb.write("a/mid/b/f", INSIDE);
+    let live = sb.allowed.join("a").join("mid");
+    let away = sb.outside.join("mid");
+    let file = away.join("b").join("f");
+    let root = sb.root();
+    let swap = || {
+        rename(&live, &away);
+        fs::write(&file, OUTSIDE).expect("外で書き換える");
+        std::thread::yield_now();
+        fs::write(&file, INSIDE).expect("元の中身に戻す");
+        rename(&away, &live);
+    };
+    race("外へ移して戻す", swap, || read(&root, "a/mid/b/f"));
 }

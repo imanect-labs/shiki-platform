@@ -323,7 +323,12 @@ fn errors_and_debug_do_not_reveal_paths() {
         format!("{root:?}"),
         format!("{file:?}"),
         format!("{listing:?}"),
+        format!("{:?}", rel("秘密の名前")),
     ];
+    let page = root.list(&RelPath::root()).expect("一覧").next_page();
+    let page = page.expect("ページ");
+    assert_eq!(page.entries[0].name, "秘密の名前");
+    texts.push(format!("{:?} {page:?}", page.entries[0]));
     fs::remove_file(sb.allowed.join("秘密の名前")).expect("消す");
     for error in [
         read(&root, "秘密の名前").expect_err("消えた"),

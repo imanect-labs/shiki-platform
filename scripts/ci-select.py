@@ -89,6 +89,7 @@ OUTPOST_FS_TRIGGERS = (
     ".cargo/",
     ".github/workflows/ci.yml",
     "scripts/ci-select.py",
+    "scripts/check_outpost_fs_ran.py",
 )
 
 # CI の起動条件（ci.yml の paths-ignore）と同じ。選択の判断に使わない。最上位の *.md だけを外し、
@@ -545,8 +546,8 @@ def read_lock(base: str, head: str) -> tuple[str, str] | None:
 
 def select_outpost_fs(args: argparse.Namespace, members: dict[str, dict]) -> bool:
     """outpost-fs ジョブを回すか。全量でも差分を見る。差分を取れなければ、判断できないので回す。"""
-    if args.full and args.deps:
-        return True  # マージキューで base を取れなかった
+    if args.unknown_base:
+        return True
     try:
         files = changed_files(args.base, args.head)
     except subprocess.CalledProcessError:
@@ -1117,6 +1118,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--full", action="store_true", help="変更に関係なく全量（main への push）")
     p.add_argument("--deps", action="store_true",
                    help="差分に関係なく cargo-deny の advisories も回す（差分を取れないマージキューの全量）")
+    p.add_argument("--unknown-base", action="store_true",
+                   help="base を取れなかった。差分で決める outpost-fs のジョブを、判断できないので回す")
     p.add_argument("--full-if-changed", action="store_true",
                    help="docs 以外の変更があれば全量、docs だけなら何も回さない（マージキュー）")
     p.add_argument("--root", default=".")

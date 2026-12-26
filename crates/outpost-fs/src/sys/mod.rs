@@ -6,10 +6,29 @@
 //! - `open_dir` / `open_list` / `open_file` `dir` の直下の `name` を、リンクをたどらずに開く
 //! - `facts(handle)` 開いたハンドルの事実
 //! - `read_at` / `DirReader` ハンドルからの読み取り
+//! - `NoDownload::new()` 生きている間、このスレッドの I/O が未取得の中身を取りに行かないようにする
 
 use std::time::SystemTime;
 
 use crate::policy::Class;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::NoDownload;
+
+/// macOS 以外では、開くときの指定（Windows）で足りるか、未取得という状態が無い（Linux）。
+#[cfg(not(target_os = "macos"))]
+pub(crate) struct NoDownload;
+
+#[cfg(not(target_os = "macos"))]
+impl NoDownload {
+    // macOS と形をそろえるため Result を返す。
+    #[allow(clippy::unnecessary_wraps)]
+    pub(crate) fn new() -> crate::error::Result<Self> {
+        Ok(Self)
+    }
+}
 
 #[cfg(unix)]
 mod unix;
