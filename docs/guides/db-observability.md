@@ -19,28 +19,51 @@ pganalyze・Datadog DBM 等は良いツールだが、**中身は `pg_stat_state
 
 ## 起動
 
-`deploy/compose/.env` に Grafana の管理者パスワードを設定してから起動する。
+初回は、`deploy/compose/.env` に Grafana の管理者パスワードを設定してから、`deploy/compose` で起動する
+（稼働中の環境を変えるときは、下の「稼働中の環境に設定を反映する」）。
 
 ```bash
-# .env: GRAFANA_ADMIN_PASSWORD=<推測できない値。例: openssl rand -hex 16 の出力>
+# .env: GRAFANA_ADMIN_PASSWORD=<推測できない値。例: openssl rand -hex 16 の出力。`$` と `%(` は使えない>
 docker compose --profile observability up -d
 ```
 
 `http://localhost:3001` を開き、ユーザー `admin`（`GRAFANA_ADMIN_USER` で変えられる）とそのパスワードでログインする。
-開けないときは `docker compose logs grafana` を見る。パスワードが未設定なら、Grafana だけが起動せず、その旨がログに出る。
+開けないときは `docker compose logs grafana` を見る。パスワードが未設定か、使えない文字を含むなら、
+Grafana だけが起動せず、その旨がログに出る。`.env` を直して `docker compose --profile observability up -d --no-deps grafana` を流す。
 
 - **稼働中の環境に設定を反映する**（この設定の取り込み直後も、パスワードや公開先を変えたときも）: `.env` を直し、コンテナを作り直す。
   `docker compose restart` では旧設定のまま残る。
+  監視のサービスだけを名指しし、`--no-deps` を付ける（付けないと、依存先の Postgres や、`OTLP_ENDPOINT` をコマンドで
+  渡していた shiki-server まで作り直されることがある）。
   ```bash
-  # 監視のサービスだけを名指しする（名指ししないと、OTLP_ENDPOINT をコマンドで渡していた shiki-server まで空の値で作り直される）
-  docker compose --profile observability up -d tempo loki prometheus postgres-exporter otel-collector grafana
+  docker compose ps postgres                  # Up (healthy) であること（postgres-exporter の接続先）
+  # loki-data volume が無い版から更新するなら、ここで先に下の「Loki のログを引き継ぐ」を行う
+  docker compose --profile observability up -d --no-deps tempo loki prometheus postgres-exporter otel-collector grafana
   docker compose --profile observability ps   # PORTS 欄の公開先が 127.0.0.1（または指定した番地）になったこと
   ```
   Grafana の DB は volume に置いていないので、作り直すと画面で作ったダッシュボード・ユーザーは消える。残すものは先に書き出す
   （データソースは `deploy/otel/grafana/provisioning` から毎回作られる）。画面で変えたパスワードも `.env` の値に戻る。
-- **別の端末から見る**: 監視のポートは、既定ではどれも `127.0.0.1` で待ち受ける。一時的に見るだけなら、設定を変えずに
-  SSH で転送する（`ssh -L 3001:127.0.0.1:3001 <ホスト>`）。常に見る配備では、接続元の制限（FW・VPN 等）を設定してから、
-  `.env` で要るものだけを変えて、上の手順で反映する。値はホストの内側の番地にする（`0.0.0.0` は全インターフェース）。
+- **Loki のログを引き継ぐ**（`loki-data` volume が無かった版から更新するときの 1 回だけ）: 以前の版はログをコンテナの中に
+  置いていたので、そのまま作り直すと消える。残すなら、上の `up` の**前に** volume へ移す。以後は作り直しても残る。
+  ```bash
+  docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' "$(docker compose --profile observability ps -aq loki)"   # loki-data が出たら移行済み（以下は不要）
+  docker compose --profile observability stop loki        # 書き込み途中のログをファイルへ出し切る
+  docker compose --profile observability cp loki:/loki - \
+    | docker compose --profile observability run --rm --no-deps -T --user root --entrypoint tar loki -x -C / -f -
+  ```
+  続けて上の `up` を流し、Grafana の Explore（Loki）で更新前の時刻のログが引けることを確かめる。
+  作り直すと元のコンテナは消えるので、移す途中でエラーが出たら `up` へ進まない。
+- **Docker Engine の版**: 監視のポートは、既定ではどれも `127.0.0.1` で待ち受ける。同じホストからだけ繋がる状態になるのは
+  Docker Engine 28.0.0 以降（`docker version`）。それより古い版では、同じ L2 セグメントの別のホストから届くことがあるので
+  （[Docker の説明](https://docs.docker.com/engine/network/port-publishing/)）、Engine を上げるか、ホストの FW で外からの到達を止める。
+- **別の端末から見る**: まず SSH の転送を使う。設定を変えずに、暗号化された経路で見られる（`ssh -L 3001:127.0.0.1:3001 <ホスト>`）。
+  公開先を変えるのは、次の 2 つを用意してからにする。監視のポートはどれも HTTP などの平文で受けるので、接続元の制限だけでは
+  パスワードやトレースが暗号化されずに流れる。
+  1. 接続元の制限（FW 等）
+  2. 暗号化された経路: 暗号化された VPN の番地を `*_BIND` に指定する。または `*_BIND` は `127.0.0.1` のまま、同じホストの
+     リバースプロキシで TLS を終端する
+
+  `.env` で要るものだけを変えて、上の手順で反映する。`0.0.0.0`（全インターフェース）は使わない。
 
   | 変数 | 対象（ホスト側のポート） |
   |---|---|

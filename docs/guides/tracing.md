@@ -57,8 +57,10 @@
    まず `false` のまま。`<collector>` は web を動かす場所で決まる:
    - compose と同じホストで直接動かす: `127.0.0.1`（既定のままで届く）。
    - 同じホストの別のコンテナで動かす: web を compose のネットワーク（`shiki_default`）に入れ、`otel-collector` を指定する。
-   - 別の端末で動かす: 接続元の制限（FW・VPN 等）を設定してから、`deploy/compose/.env` の `OTEL_COLLECTOR_BIND` を web から届く
-     ホストの番地にし、`docker compose --profile observability up -d otel-collector` で作り直して、その番地を指定する。
+   - 別の端末で動かす: collector は平文で受けるので、暗号化された経路で送る。SSH の転送（web の端末で
+     `ssh -L 4318:127.0.0.1:4318 <compose のホスト>`）なら、設定を変えずに `127.0.0.1` を指定できる。常に送る配備では、接続元の
+     制限を設定してから、`deploy/compose/.env` の `OTEL_COLLECTOR_BIND` を暗号化された VPN の番地にし、監視が稼働中の状態で
+     `docker compose --profile observability up -d --no-deps otel-collector` を流して作り直し、その番地を指定する。
 2. **外部ヘッダが引き継がれないこと。** 外部の値を付けて web にリクエストを送る。
    ```sh
    curl -s -o /dev/null -H 'traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' \

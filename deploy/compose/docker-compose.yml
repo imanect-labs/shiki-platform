@@ -446,8 +446,8 @@ services:
 
   # --- 監視スタック（observability profile・オプトイン起動） ---
   # ホスト公開の既定はローカルに限る。コンテナ間は tempo:3200 のようなサービス名で繋ぐので影響しない。
-  # 別の端末から繋ぐ配備では、接続元の制限（FW・VPN 等）を設定してから、要るサービスの *_BIND だけを変える
-  # （手順は docs/guides/db-observability.md の「起動」）。
+  # 別の端末から繋ぐ配備では、接続元の制限と暗号化された経路（VPN・TLS 等）を用意してから、要るサービスの *_BIND
+  # だけを変える。手順と Docker Engine の版の前提（28.0.0 以降）は docs/guides/db-observability.md の「起動」。
   tempo:
     restart: unless-stopped
     image: grafana/tempo:2.6.1
@@ -464,6 +464,8 @@ services:
     image: grafana/loki:3.2.1
     profiles: ["observability"]
     command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - loki-data:/loki
     ports:
       - "${LOKI_BIND:-127.0.0.1}:3100:3100"
 
@@ -526,9 +528,16 @@ services:
       - -c
       - |
         if [ -z "$${GF_SECURITY_ADMIN_PASSWORD}" ]; then
-          echo "GRAFANA_ADMIN_PASSWORD が未設定です。deploy/compose/.env に設定して docker compose --profile observability up -d を流してください。" >&2
+          echo "GRAFANA_ADMIN_PASSWORD が未設定です。deploy/compose/.env に設定して docker compose --profile observability up -d --no-deps grafana を流してください。" >&2
           exit 1
         fi
+        # Grafana は設定値の中の変数の書式を展開するので、設定した文字列と違うパスワードになる。
+        case "$${GF_SECURITY_ADMIN_PASSWORD}" in
+          *'$$'*|*'%('*)
+            echo "GRAFANA_ADMIN_PASSWORD に使えない文字（ドル記号か、パーセントと開き括弧の並び）があります。変えてから docker compose --profile observability up -d --no-deps grafana を流してください。" >&2
+            exit 1
+            ;;
+        esac
         exec /run.sh
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
@@ -536,6 +545,9 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      # 閲覧は必ずログインを通す（共有リンクで見せる機能は使わない）。
+      GF_SNAPSHOTS_ENABLED: "false"
+      GF_PUBLIC_DASHBOARDS_ENABLED: "false"
       # Grafana 自身の /metrics は収集していないので出さない。
       GF_METRICS_ENABLED: "false"
     volumes:
@@ -821,6 +833,7 @@ volumes:
   postgres-data:
   rustfs-data:
   tempo-data:
+  loki-data:
   qdrant-data:
   hf-cache:
   shiki-index-data:

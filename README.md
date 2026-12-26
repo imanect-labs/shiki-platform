@@ -44,7 +44,7 @@ docker compose up --build
 - 文書検索（RAG）: Drive にファイルをアップロード → 自動索引 → `http://localhost:3000/search`（要: 下記フロント起動）
 - 監視（observability profile 起動時）: Grafana `http://localhost:3001`。ユーザー `admin` と、`.env` の
   `GRAFANA_ADMIN_PASSWORD` でログインする。既定では同じホストからだけ繋がる
-  （別の端末から見る手順・稼働中の環境への反映は [DB パフォーマンスの観測](./docs/guides/db-observability.md)の「起動」）。
+  （Docker Engine 28.0.0 以降が前提。別の端末から見る手順・稼働中の環境への反映は [DB パフォーマンスの観測](./docs/guides/db-observability.md)の「起動」）。
 
 フロント（OIDC ログイン → `/me` 表示）は別途起動する:
 
