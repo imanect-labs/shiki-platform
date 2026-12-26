@@ -49,6 +49,29 @@ pub(crate) fn steps_to(real: &Path) -> Vec<PathBuf> {
     steps
 }
 
+/// ここに足す前に、そのファイルシステムを一時フォルダにして、このクレートの全テストを回す。
+#[cfg(target_os = "linux")]
+pub(crate) fn check_filesystem(path: &Path) -> Result<()> {
+    const EXT4: u32 = 0xEF53;
+    const TMPFS: u32 = 0x0102_1994;
+    let kind = rustix::fs::statfs(path).map_err(from_errno)?.f_type;
+    match u32::try_from(kind) {
+        Ok(EXT4 | TMPFS) => Ok(()),
+        _ => Err(Error::InvalidRoot),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn check_filesystem(path: &Path) -> Result<()> {
+    let stat = rustix::fs::statfs(path).map_err(from_errno)?;
+    let name = stat.f_fstypename.map(i8::cast_unsigned);
+    if name.starts_with(b"apfs\0") {
+        Ok(())
+    } else {
+        Err(Error::InvalidRoot)
+    }
+}
+
 pub(crate) fn probe_path(path: &Path) -> Result<Facts> {
     rustix::fs::statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW)
         .map(|stat| facts_of(&stat))

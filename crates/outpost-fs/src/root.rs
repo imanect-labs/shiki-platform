@@ -70,14 +70,21 @@ impl Root {
         }
         let real = sys::real_path(&path)?;
         sys::refuse_blocking_mounts(&real)?;
+        let real = sys::steps_to(&real);
+        for step in &real {
+            sys::check_filesystem(step)?;
+        }
+        let inner = Inner {
+            path,
+            real,
+            handle,
+            id: facts.id,
+            limits,
+        };
+        // 操作のたびに要る条件を、ここで確かめる。開けたのに何も読めない、を防ぐ。
+        inner.walk_to_root()?;
         Ok(Self {
-            inner: Arc::new(Inner {
-                path,
-                real: sys::steps_to(&real),
-                handle,
-                id: facts.id,
-                limits,
-            }),
+            inner: Arc::new(inner),
         })
     }
 

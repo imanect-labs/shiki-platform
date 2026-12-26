@@ -86,14 +86,8 @@ impl Drop for NoDownload {
     }
 }
 
-struct Mount {
-    path: PathBuf,
-    /// この端末の中のボリューム。ネットワークのマウントや、利用者のプログラムが実装するものには付かない。
-    is_local: bool,
-}
-
 /// 今のマウントの一覧。`MNT_NOWAIT` なので、応答しないマウントがあっても待たされない。
-fn mounts() -> Result<Vec<Mount>> {
+fn mounts() -> Result<Vec<PathBuf>> {
     // SAFETY: 領域を渡さないときは、件数を返すだけ。
     let count = unsafe { libc::getfsstat(ptr::null_mut(), 0, libc::MNT_NOWAIT) };
     // 件数を聞いてから増えることがあるので、余分に取る。
@@ -114,30 +108,43 @@ fn mounts() -> Result<Vec<Mount>> {
         .map(|entry| {
             // SAFETY: OS は、名前を NUL で終わらせて書く。
             let path = unsafe { CStr::from_ptr(entry.f_mntonname.as_ptr()) };
-            Mount {
-                path: PathBuf::from(OsStr::from_bytes(path.to_bytes())),
-                is_local: entry.f_flags & libc::MNT_LOCAL.cast_unsigned() != 0,
-            }
+            PathBuf::from(OsStr::from_bytes(path.to_bytes()))
         })
         .collect())
 }
 
-/// `real`（許可したフォルダ）の中に、応答しないと待たされ続けるマウントがあれば、フォルダごと断る。
+/// `real`（許可したフォルダ）の中に、別のマウントが 1 つでもあれば、フォルダごと断る。
 ///
-/// macOS には、マウントを越える前に断る指定が無い。名前を調べるだけで待たされるので、触る前に一覧で見分ける。
+/// macOS には、マウントを越える前に断る指定が無い。応答しないマウントは名前を調べるだけで待たされるので、
+/// 触る前に一覧で見分ける。ネットワークの上にあるかは見ない。利用者のプログラムが実装するもの（macFUSE など）は、
+/// ローカルを名乗れるため。
 pub(crate) fn refuse_blocking_mounts(real: &Path) -> Result<()> {
-    if mounts()?.iter().any(|mount| may_block(real, mount)) {
+    if mounts()?.iter().any(|mount| may_contain(real, mount)) {
         Err(Error::InvalidRoot)
     } else {
         Ok(())
     }
 }
 
-fn may_block(real: &Path, mount: &Mount) -> bool {
-    // 大文字と小文字を区別しないボリュームがあるので、断りすぎる側に倒して比べる。
-    let folded = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
-    let (real, path) = (folded(real), folded(&mount.path));
-    !mount.is_local && path != real && path.starts_with(&real)
+/// `mount` が `real` の中（`real` そのものは含まない）にあるかもしれないか。言い切れないときは「ある」とする。
+fn may_contain(real: &Path, mount: &Path) -> bool {
+    let (real, mount) = (parts(real), parts(mount));
+    mount.len() > real.len() && real.iter().zip(&mount).all(|(a, b)| may_be_same(a, b))
+}
+
+/// 同じ場所を指す別名をそろえて、要素に分ける。`/Users` の実体は `/System/Volumes/Data/Users` にある。
+fn parts(path: &Path) -> Vec<String> {
+    let text = path.to_string_lossy().to_lowercase();
+    let text = text.strip_prefix("/system/volumes/data/").unwrap_or(&text);
+    text.split('/')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// ASCII でない名前は、正規化（NFC / NFD）が違うだけの同じ名前かもしれないので、同じとみなす。
+fn may_be_same(a: &str, b: &str) -> bool {
+    a == b || !(a.is_ascii() || b.is_ascii())
 }
 
 #[cfg(test)]
@@ -145,30 +152,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 中にあるネットワークのマウントだけを断る() {
-        let real = Path::new("/Users/me/Work");
-        for (path, is_local, want) in [
-            ("/Users/me/Work/nas", false, true),
-            ("/users/ME/work/deep/nas", false, true),
-            ("/Users/me/Work/usb", true, false),
-            ("/Users/me/Workspace/nas", false, false),
-            ("/Volumes/nas", false, false),
-            ("/Users/me/Work", false, false),
+    fn 中にあるかもしれないマウントを断る() {
+        for (real, mount, want) in [
+            ("/Users/me/Work", "/Users/me/Work/nas", true),
+            ("/Users/me/Work", "/users/ME/work/deep/nas", true),
+            (
+                "/Users/me/Work",
+                "/System/Volumes/Data/Users/me/Work/nas",
+                true,
+            ),
+            ("/System/Volumes/Data/Users/me", "/Users/me/nas", true),
+            // 「ガ」の NFC と NFD。
+            ("/Users/me/\u{30ac}", "/Users/me/\u{30ab}\u{3099}/nas", true),
+            ("/", "/Volumes/usb", true),
+            ("/Users/me/Work", "/Users/me/Workspace/nas", false),
+            ("/Users/me/Work", "/Volumes/nas", false),
+            ("/Users/me/Work", "/", false),
+            ("/Volumes/usb", "/Volumes/usb", false),
+            ("/Users/me/資料", "/Users/me/other/nas", false),
         ] {
-            let mount = Mount {
-                path: path.into(),
-                is_local,
-            };
-            assert_eq!(may_block(real, &mount), want, "{path}");
+            assert_eq!(
+                may_contain(Path::new(real), Path::new(mount)),
+                want,
+                "{real} {mount}"
+            );
         }
     }
 
     #[test]
     fn マウントの一覧を読める() {
         let mounts = mounts().expect("一覧");
-        assert!(mounts
-            .iter()
-            .any(|m| m.path == Path::new("/") && m.is_local));
+        assert!(mounts.iter().any(|mount| mount == Path::new("/")));
+        // 最上位には、必ずほかのボリュームがある。
+        assert_eq!(
+            refuse_blocking_mounts(Path::new("/")),
+            Err(Error::InvalidRoot)
+        );
     }
 
     const ON: i32 = 2;

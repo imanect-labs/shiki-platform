@@ -259,6 +259,35 @@ fn dacl_denied_file_is_permission_denied() {
     assert_eq!(read(&root, "f").as_deref(), Ok(INSIDE));
 }
 
+/// 1 つ上のフォルダの属性は、移動を見つけるために要る。読めないなら、開くときに断る。
+#[test]
+fn unreadable_parent_is_refused_at_open() {
+    let sb = Sandbox::new();
+    let parent = sb.allowed.join("p");
+    let child = parent.join("child");
+    sb.write("p/child/f", INSIDE);
+    let icacls = |path: &Path, args: &[&str]| {
+        let out = Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .expect("icacls");
+        assert!(out.status.success(), "{out:?}");
+    };
+    // 属性の読み取り（RA）は、さらに上のフォルダを一覧（RD）できるだけでも許されるので、両方を拒否する。
+    icacls(&parent, &["/deny", "*S-1-1-0:(RA)"]);
+    icacls(&sb.allowed, &["/deny", "*S-1-1-0:(RD)"]);
+    // 前提: それでも、許可するフォルダそのものは読める。
+    let direct = fs::read_to_string(child.join("f"));
+    let opened = Root::open(&child, Limits::default());
+    icacls(&sb.allowed, &["/remove:d", "*S-1-1-0"]);
+    icacls(&parent, &["/remove:d", "*S-1-1-0"]);
+    assert_eq!(direct.expect("直接は読める"), INSIDE);
+    assert_eq!(opened.err(), Some(Error::PermissionDenied));
+    let root = Root::open(&child, Limits::default()).expect("戻せば開ける");
+    assert_eq!(read(&root, "f").as_deref(), Ok(INSIDE));
+}
+
 /// `attrib +O` 相当。古い階層型ストレージなどが、中身を別の場所へ移したファイルに付ける。
 #[test]
 fn offline_attribute_is_not_downloaded() {

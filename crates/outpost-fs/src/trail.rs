@@ -36,9 +36,18 @@ impl Step {
         })
     }
 
-    /// 次に変われば、必ず違う時刻になるか。時計が戻されて未来の時刻が付いていても、次の変更とは一致しない。
+    /// 次に変われば、必ず違う時刻になるか。
+    ///
+    /// 調べ始めるより十分に前の時刻だけを使う。後の時刻は、調べている間に変わったばかりのものと見分けられない。
     fn is_settled(&self) -> bool {
-        self.facts.changed.abs_diff(self.asked_at) > SETTLE.as_nanos()
+        const SECOND: i128 = 1_000_000_000;
+        // 1 秒単位でしか時刻を持てないもの（古い形式の ext4 など）は、次の秒まで待つ。
+        let tick = if self.facts.changed % SECOND == 0 {
+            SECOND
+        } else {
+            0
+        };
+        self.asked_at - self.facts.changed > tick + SETTLE.as_nanos().cast_signed()
     }
 
     fn unchanged_until(&self, later: &Self) -> bool {
@@ -152,7 +161,7 @@ mod tests {
     use super::*;
     use crate::policy::{Class, FileId};
 
-    const OLD: i128 = 1_000;
+    const OLD: i128 = 1_001;
 
     fn facts(file: u128, changed: i128) -> Facts {
         Facts {
@@ -196,8 +205,18 @@ mod tests {
         let before = trail(recent, OLD);
         assert!(before.unmoved_until(&trail(recent, OLD)));
         assert!(!before.unmoved_until(&trail(recent, OLD + 1)));
-        // 時計が戻されて、未来の時刻が付いている。
-        assert!(trail(recent + 3_600_000_000_000, recent).is_settled());
+        // 調べ始めた後の時刻。調べるのが遅れた間に動いたのか、時計が戻されたのかは分からない。
+        let later = recent + 3_600_000_000_000;
+        assert!(!trail(later, later).is_settled());
+    }
+
+    #[test]
+    fn 秒単位の時刻は次の秒まで使わない() {
+        const SECOND: i128 = 1_000_000_000;
+        let this_second = now() / SECOND * SECOND;
+        assert!(!trail(this_second, this_second).is_settled());
+        let before = this_second - 2 * SECOND;
+        assert!(trail(before, before).is_settled());
     }
 
     #[test]

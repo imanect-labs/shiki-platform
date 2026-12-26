@@ -1,8 +1,10 @@
 """scripts/check_outpost_fs_ran.py の検査（quality ジョブ）。"""
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import check_outpost_fs_ran as ran
 
@@ -44,6 +46,25 @@ class OutpostFsRanTest(unittest.TestCase):
                       ran.required("windows"))
         self.assertFalse(any("macos" in b or "macos" in n for b, n in ran.required("windows")))
         self.assertFalse(any("windows_it" in b or "sys::windows" in n for b, n in ran.required("macos")))
+
+    def test_deleting_a_test_from_source_is_noticed(self):
+        # ソースからも、ログからも消えた場合。空のクレートを見せて、ソースから 1 件も集まらない状態にする。
+        with tempfile.TemporaryDirectory() as empty:
+            for os_name, tables in ran.MUST.items():
+                fixed = ran.required(os_name, Path(empty))
+                self.assertEqual(len(fixed), sum(len(names) for t in tables for names in t.values()))
+                for binary, name in fixed:
+                    with self.subTest(os=os_name, test=name):
+                        errors = ran.problems(log(fixed - {(binary, name)}), os_name, fixed)
+                        self.assertEqual(errors, [f"{binary}: {name} が走っていない"])
+
+    def test_fixed_names_exist_in_source(self):
+        # Windows / macOS のジョブが回らない PR でも、消した・改名したことに quality ジョブで気づく。
+        for os_name in ran.MUST:
+            with mock.patch.object(ran, "MUST", {os_name: ()}):
+                source = ran.required(os_name)
+            with self.subTest(os=os_name):
+                self.assertEqual(ran.required(os_name) - source, set())
 
     def test_exceptions_exist(self):
         for files in ran.NOT_ON.values():

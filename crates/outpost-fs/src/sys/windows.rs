@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::offset_of;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
-use std::path::{Path, PathBuf, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::{Duration, SystemTime};
 
 use windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
@@ -53,7 +53,22 @@ pub(crate) fn open_root(path: &Path) -> Result<File> {
 }
 
 pub(crate) fn real_path(path: &Path) -> Result<PathBuf> {
-    path.canonicalize().map_err(|e| from_io(&e))
+    let real = path.canonicalize().map_err(|e| from_io(&e))?;
+    // 割り当てたネットワークドライブ（`Z:`）は、ここで UNC のパスになる。
+    match real.components().next() {
+        Some(Component::Prefix(prefix)) if is_local_disk(prefix.kind()) => Ok(real),
+        _ => Err(Error::InvalidRoot),
+    }
+}
+
+/// ここに足す前に、そのファイルシステムを一時フォルダにして、このクレートの全テストを回す。
+pub(crate) fn check_filesystem(path: &Path) -> Result<()> {
+    let name = ffi::filesystem_name(&open_root(path)?).map_err(|e| from_io(&e))?;
+    if name == "NTFS" {
+        Ok(())
+    } else {
+        Err(Error::InvalidRoot)
+    }
 }
 
 /// 許可したフォルダと、その 1 つ上だけ。それより上のフォルダは、許可したフォルダのハンドルを開いている間、

@@ -32,8 +32,13 @@ fn fifo_socket_and_device_are_not_opened() {
         );
         assert_eq!(read(&root, name), Err(Error::Unsupported), "{name}");
     }
-    let dev = Root::open(Path::new("/dev"), Limits::default()).expect("/dev");
-    assert_eq!(read(&dev, "null"), Err(Error::Unsupported));
+    // macOS の /dev は、確かめていないファイルシステムなので、許可するフォルダにできない。
+    let dev = Root::open(Path::new("/dev"), Limits::default());
+    if cfg!(target_os = "linux") {
+        assert_eq!(read(&dev.expect("/dev"), "null"), Err(Error::Unsupported));
+    } else {
+        assert_eq!(dev.err(), Some(Error::InvalidRoot));
+    }
     assert!(start.elapsed() < Duration::from_secs(5), "待たされた");
 }
 
@@ -128,6 +133,16 @@ fn non_utf8_name_is_listed_as_lossy() {
     let found = entry(&root, &RelPath::root(), "a\u{fffd}");
     assert!(found.name_is_lossy);
     assert_eq!(read(&root, &found.name), Err(Error::NotFound));
+}
+
+/// 移動で変更時刻が変わるかを確かめていないファイルシステムは、許可するフォルダにできない。
+#[cfg(target_os = "linux")]
+#[test]
+fn unverified_filesystem_is_refused_as_root() {
+    for path in ["/proc", "/sys"] {
+        let opened = Root::open(Path::new(path), Limits::default());
+        assert_eq!(opened.err(), Some(Error::InvalidRoot), "{path}");
+    }
 }
 
 /// マウントポイントは、越える前に断る。応答しないネットワークのマウントで待たされないため。
