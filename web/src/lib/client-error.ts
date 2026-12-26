@@ -3,8 +3,10 @@
 /// - 同じエラー（種類・位置・画面のひな形が同じ）は、タブごとに 1 回だけ送る。位置が分からないものは同じかどうかを
 ///   決められないので、同じ例外の値が 2 度届いたときだけ省く。どちらも 1 つのタブから送るのは `MAX_PER_TAB` 件まで。
 ///   読み込み直しを繰り返しても増えないよう、送った印と番号はタブの中（sessionStorage）に置く。タブを閉じれば消える。
+/// - API 呼び出しの失敗（5xx・通信の失敗）は `apiFetch` が `reportApiFailure` で送る。上限は画面のエラーと同じ枠の内数。
 /// - サーバー描画の失敗（digest 付き）は、サーバー側で記録済みなので送らない。
 /// - 送信の失敗・`sendBeacon` が無い環境では何もしない（画面の動きは変えない）。
+import { INQUIRY_HEADER, isInquiryId } from "./inquiry";
 import {
   CLIENT_ERROR_PATH,
   chunkName,
@@ -13,17 +15,23 @@ import {
   errorPositionOf,
   errorTypeOf,
   hasDigest,
+  type ApiFailureReport,
   type ClientErrorReport,
   type ClientErrorSource,
 } from "./web-error";
 
 /// 1 つのタブから送る上限。
 export const MAX_PER_TAB = 20;
+/// そのうち API 呼び出しの失敗の分。止まった API を画面が呼び続けても、画面のエラーを送る枠を残す。
+export const MAX_API_PER_TAB = 10;
+/// 同じ画面・同じ失敗（種類・メソッド・status）の分。番号は 1 回ごとに違うので数件は残すが、定期的な取り直しの失敗だけで
+/// API の枠を使い切らない。
+export const MAX_SAME_API_FAILURE = 3;
 const STORAGE_KEY = "shiki.web-error";
 /// ログイン前の画面。セッションが無く受け口が受けないので送らない。
 const LOGIN_ROUTE = "/login";
 
-/// `sent` は送った印（位置が分からないものは空文字。件数だけ数える）。
+/// `sent` は送った印（位置が分からないものは空文字。件数だけ数える。API 呼び出しの失敗は `api|` で始まる）。
 type TabState = { id: string; sent: string[] };
 
 let route: string | undefined;
@@ -34,6 +42,8 @@ const reported = new WeakSet<object>();
 /// 位置として送らない。
 const loaded = new Set<string>();
 let resources: PerformanceObserver | null = null;
+/// 画面を離れている最中か（`pagehide` から、戻る操作で同じページが復元される `pageshow` まで）。
+let leaving = false;
 
 function addLoaded(entries: PerformanceEntryList): void {
   for (const entry of entries as PerformanceResourceTiming[]) {
@@ -65,6 +75,11 @@ export function setCurrentRoute(next: string | undefined): void {
   route = next;
 }
 
+/// 今の画面のひな形。
+export function currentRoute(): string | undefined {
+  return route;
+}
+
 /// UUID v4。`crypto.randomUUID` は https か localhost でしか使えないので、社内の http で開いたときは自分で組み立てる。
 function newTabId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -88,6 +103,55 @@ function tabState(): TabState {
   }
   tab = { id: newTabId(), sent: [] };
   return tab;
+}
+
+/// 1 件を送り、送れたら印を残す。ブラウザが受け付けなかった（false・例外）ものは印を付けず、次に起きたときにまた試す。
+function send(state: TabState, key: string, report: ClientErrorReport | ApiFailureReport): boolean {
+  report.tab_id = state.id;
+  const release = currentRelease();
+  if (release) report.release = release;
+  // 文字列で送る（text/plain。受け口は Content-Type を見ず本文の JSON だけを検査する）。
+  if (!navigator.sendBeacon(CLIENT_ERROR_PATH, JSON.stringify(report))) return false;
+  state.sent.push(key);
+  try {
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    /* 保存できなければ、このページを開いている間だけ覚える */
+  }
+  return true;
+}
+
+/// 例外の値を、送らなくてよいもの（記録済み・中断）として扱う。受け止められずに画面のエラーとして届いても送らない。
+export function markReported(error: unknown): void {
+  if (typeof error === "object" && error !== null) reported.add(error);
+}
+
+/// API 呼び出しの失敗 1 件を送る（`res` は 5xx の応答。応答を受け取れなかったときは渡さない）。`from` は呼び出しを始めた
+/// ときの画面。呼び出し側へは何も投げない。
+export function reportApiFailure(from: string | undefined, method: string, res?: Response): void {
+  try {
+    if (typeof navigator.sendBeacon !== "function" || from === LOGIN_ROUTE) return;
+    // 画面を移ると、ブラウザは応答待ちの通信を切る。Chromium では通信の失敗と同じ TypeError になるが、失敗ではない。
+    if (!res && leaving) return;
+    const source = res ? "api_5xx" : "api_network";
+    const state = tabState();
+    const key = ["api", source, method, res?.status ?? "", from ?? ""].join("|");
+    if (state.sent.length >= MAX_PER_TAB) return;
+    if (state.sent.filter((k) => k.startsWith("api|")).length >= MAX_API_PER_TAB) return;
+    if (state.sent.filter((k) => k === key).length >= MAX_SAME_API_FAILURE) return;
+    const inquiryId = res?.headers.get(INQUIRY_HEADER);
+    send(state, key, {
+      schema_version: WEB_ERROR_SCHEMA_VERSION,
+      source,
+      method,
+      tab_id: "",
+      ...(from ? { route: from } : {}),
+      ...(res ? { status: res.status } : {}),
+      ...(isInquiryId(inquiryId) ? { inquiry_id: inquiryId } : {}),
+    });
+  } catch {
+    /* 記録の失敗は画面に影響させない */
+  }
 }
 
 /// 例外 1 件を送る。呼び出し側へは何も投げない。
@@ -114,19 +178,7 @@ export function reportClientError(source: ClientErrorSource, error: unknown): vo
       ? [report.error_type, route ?? "", `${position.file}:${position.line}:${position.column}`].join("|")
       : "";
     if (key && state.sent.includes(key)) return;
-    report.tab_id = state.id;
-    const release = currentRelease();
-    if (release) report.release = release;
-    // 文字列で送る（text/plain。受け口は Content-Type を見ず本文の JSON だけを検査する）。
-    // ブラウザが受け付けなかった（false・例外）ものは送った印を付けず、次に起きたときにまた試す。
-    if (!navigator.sendBeacon(CLIENT_ERROR_PATH, JSON.stringify(report))) return;
-    if (thrown) reported.add(thrown);
-    state.sent.push(key);
-    try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      /* 保存できなければ、このページを開いている間だけ覚える */
-    }
+    if (send(state, key, report)) markReported(thrown);
   } catch {
     /* 記録の失敗は画面に影響させない */
   }
@@ -140,6 +192,8 @@ export function listenForErrors(): () => void {
     reportClientError("uncaught", e.error);
   };
   const onRejection = (e: PromiseRejectionEvent) => reportClientError("unhandled_rejection", e.reason);
+  const onLeave = () => (leaving = true);
+  const onReturn = () => (leaving = false);
   try {
     // ブラウザが残す読み込みの履歴は件数に上限があるので、溢れる前に控えておく。
     resources = new PerformanceObserver((list) => addLoaded(list.getEntries()));
@@ -149,10 +203,14 @@ export function listenForErrors(): () => void {
   }
   window.addEventListener("error", onError);
   window.addEventListener("unhandledrejection", onRejection);
+  window.addEventListener("pagehide", onLeave);
+  window.addEventListener("pageshow", onReturn);
   return () => {
     resources?.disconnect();
     resources = null;
     window.removeEventListener("error", onError);
     window.removeEventListener("unhandledrejection", onRejection);
+    window.removeEventListener("pagehide", onLeave);
+    window.removeEventListener("pageshow", onReturn);
   };
 }

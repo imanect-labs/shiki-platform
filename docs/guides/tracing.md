@@ -75,7 +75,8 @@
 
 **問い合わせ番号**は、Web 中継（BFF・`web/src/app/api/[...path]/route.ts`）が `/api/*` の 1 リクエストごとに発行する
 UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流に届かなかった 503 にも付く）。利用者には開発者ツールの
-ネットワーク欄から、該当リクエストの応答ヘッダを写してもらう（画面への表示はまだ無い）。
+ネットワーク欄から、該当リクエストの応答ヘッダを写してもらう（画面への表示はまだ無い）。5xx なら、写してもらわなくても
+画面の記録に番号が残る（「API の失敗を、画面の記録から辿る」）。
 
 - ブラウザが送ってきた `x-shiki-inquiry-id` は捨てて付け直す。上流（api）へは同じ名前の内部ヘッダで、発行した値だけを渡す。
 - api は形式（小文字の UUID v4）を確かめたうえで、リクエスト span の `shiki.inquiry_id` と完了ログ `request` の
@@ -155,11 +156,16 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 | `uncaught` | ボタンなどの操作・タイマーの中の例外。画面は残っている | `window` の `error` → `/api/client-error` |
 | `unhandled_rejection` | 受け手の無い Promise の失敗 | `window` の `unhandledrejection` → `/api/client-error` |
 | `server_render` | サーバーでの描画の失敗 | `web/src/instrumentation.ts` の `onRequestError` |
+| `api_5xx` | API 呼び出しに 5xx が返った。画面は残っている | `apiFetch`（`web/src/lib/api.ts`）→ `/api/client-error` |
+| `api_network` | API 呼び出しの通信が切れ、応答を受け取れなかった | 同上 |
 
 | 項目 | 中身 |
 | --- | --- |
 | `schema_version` | 記録の形式の番号（いまは 1） |
-| `error_type` | エラーの種類（`TypeError` など、決まった語彙だけ）。語彙に無いものは `Other`、Error でない値は `NonError` |
+| `error_type` | エラーの種類（`TypeError` など、決まった語彙だけ）。語彙に無いものは `Other`、Error でない値は `NonError`。`api_*` には付かない |
+| `method` | HTTP のメソッド（`api_*` だけ） |
+| `status` | 応答の status（`api_5xx` だけ） |
+| `inquiry_id` | 問い合わせ番号（`api_5xx` だけ）。中継（`/api/[...path]`）を通らない応答（CSV の取り込みなど）には付かない |
 | `route` | 画面のひな形（`/drive/[id]` の形）。分からないとき（土台のレイアウトごと落ちた・実在しない画面など）は付かない |
 | `file`・`line`・`column` | 起きた位置。`/_next/static/` 以下のファイル名と、圧縮後の行・列（ブラウザの記録だけ）。受けた web のビルドに実在するファイルのときだけ付く（更新の直後に、前の版を開いたままの画面で起きたものには付かない）。JS を取得できたことをブラウザの履歴で確かめられないとき（取得の結果を返さないブラウザなど）も付かない |
 | `digest` | Next.js が付けた番号（`server_render` だけ） |
@@ -185,6 +191,37 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 3. **`server_render` は `digest` で引く。** Next.js 自身が同じ番号でエラーを標準エラー出力に書く（こちらには**例外の文言が
    入りうる**ので、写すときは中身を確かめる）。
 
+### API の失敗を、画面の記録から辿る
+
+`api_5xx` の行には問い合わせ番号が付く。どの API かは画面の記録には載せず（URL には ID やクエリが混ざる）、番号で引く。
+
+1. **web の標準出力から API の失敗を引く。** 画面（`route`）・時刻・`release` で絞り、`inquiry_id` を控える。
+   ```sh
+   docker logs <web のコンテナ> 2>&1 | grep '"web.error.raised"' | grep '"api_5xx"'
+   ```
+2. **同じ番号で api の完了ログを引く。** `http.route`・status・所要時間・`trace_id` が分かる。
+   ```sh
+   docker logs <api のコンテナ> 2>&1 | grep '<番号>'
+   ```
+   Loki なら `| json | fields_inquiry_id="<番号>"`。失敗の理由は、同じ番号の `ERROR`・`WARN` の行に出る。
+3. **トレースを開く。** Tempo で `{ trace:id = "<trace_id>" }` か `{ span.shiki.inquiry_id = "<番号>" }`。
+4. **api の完了ログに無いとき**は、api に届いていないか、api が応答を返す前に切れた。web の `bff.relay` を同じ番号で引き、
+   `outcome` で分ける（「問い合わせ番号から調べる」の手順 2）。
+
+`api_network` には番号が無い（応答を受け取れていないので、ブラウザは番号を知らない）。`route`・`method`・時刻で、web の
+`bff.relay`（`client_aborted` など）と api の完了ログを探す。どちらにも無ければ、web に届く前に切れている。
+
+読むときの注意:
+
+- **web に届かない間の失敗は、記録も届かない**（送り先が同じ web なので）。残るのは、その 1 回の通信だけが切れたときなど。
+- 4xx、呼び出し側の中断、画面の移動や再読み込みで切れた通信は記録しない。画面の移動は `pagehide` で見分ける（Chromium で
+  確かめた。ほかのブラウザでは、移動で切れた通信が `api_network` に混ざることがある）。
+- `route` は呼び出しを始めたときの画面。
+- 同じ画面・同じ失敗（種類・メソッド・status）は 1 つのタブから 3 件まで、API の失敗は合わせて 10 件まで（下の 20 件の内数）。
+  件数は失敗の回数ではない。回数は api の完了ログで数える。
+- 5xx を受けた画面のコードが自分で投げた例外を誰も受け止めないと、`api_5xx` のほかに `unhandled_rejection` も 1 行出る
+  （画面が案内を出せていない、という別の不具合）。通信の失敗は、受け止められなくても `api_network` の 1 行だけ。
+
 ### 数えるときの注意
 
 - 同じエラー（種類・位置・画面のひな形が同じ）は、タブごとに 1 回だけ送る。位置が分からないものはまとめない。1 つのタブから送るのは 20 件まで。
@@ -200,7 +237,8 @@ UUID v4。応答ヘッダ `x-shiki-inquiry-id` でブラウザへ返す（上流
 
 - ログイン前の画面（セッションが無いので受け口が受けない）と、別オリジンで動くミニアプリ・スライドの砂箱の中のエラー。
 - 画面の JavaScript が動き出す前の失敗（最初の JS が読み込めないなど）。
-- 画面のコードが受け止めて案内を出しているもの（API の失敗など）。API の失敗は api の完了ログを見る。
+- 画面のコードが受け止めて案内を出しているもの。ただし API の 5xx と通信の失敗は `api_*` として残る（4xx は残らない）。
+- `apiFetch` を通らない通信（`/auth/*`、購読の SSE、WebSocket など）の失敗。
 - 送信の失敗。`navigator.sendBeacon` が無い・通信できないときは記録されない（画面の動きは変わらない）。
 - `window` の `error` のうち例外の値が無いもの（ResizeObserver の通知・別オリジンのスクリプト）。画面のエラーではないので捨てる。
 - route handler（`/api/*` の中継）の例外と、サーバーで Error ではなく文字列を投げたもの。
