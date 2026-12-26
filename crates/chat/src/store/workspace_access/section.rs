@@ -23,6 +23,7 @@ impl Section {
         thread_id: Uuid,
     ) -> Result<Self, ChatError> {
         let mut tx = store.db.begin().await.map_err(map_db)?;
+        set_tenant(&mut tx, ctx.tenant()).await.map_err(map_db)?;
         lock(&mut tx, "thread_workspace", ctx.tenant_id(), thread_id).await?;
         let row: Option<(String, Option<Uuid>)> = sqlx::query_as(
             "SELECT owner, workspace_folder_id FROM thread \
@@ -289,9 +290,55 @@ impl Section {
             .map_err(map_db)?;
             return Ok(());
         }
+        if relation == Relation::Editor && self.kept_by_older_share(target, folder_id).await? {
+            return Ok(());
+        }
         let subject = target.subject(&self.ctx.ns());
         let folder = self.ctx.ns().folder(&folder_id.to_string());
         self.delete(&subject, relation, &folder).await
+    }
+
+    /// 同じフォルダを使うほかの会話が、表が入る前に同じ相手へ編集で共有しているか（行が無い共有）。
+    async fn kept_by_older_share(
+        &mut self,
+        target: &ShareTarget,
+        folder_id: Uuid,
+    ) -> Result<bool, ChatError> {
+        let (kind, id) = target_parts(target);
+        let others: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT t.id FROM thread t \
+             WHERE t.tenant_id = $1 AND t.org = $2 AND t.workspace_folder_id = $3 AND t.id <> $4 \
+               AND t.deleted_at IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM thread_workspace_share s \
+                 WHERE s.tenant_id = $1 AND s.thread_id = t.id \
+                   AND s.target_type = $5 AND s.target_id = $6) \
+             ORDER BY t.id",
+        )
+        .bind(self.ctx.tenant_id())
+        .bind(self.ctx.org())
+        .bind(folder_id)
+        .bind(self.thread_id)
+        .bind(kind)
+        .bind(id)
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(map_db)?;
+        let subject = target.subject(&self.ctx.ns());
+        for thread in others {
+            let tuples = self
+                .store
+                .authz
+                .read_tuples(
+                    &self.ctx.ns().thread(&thread.to_string()),
+                    Some(Relation::Editor),
+                )
+                .await
+                .map_err(map_authz)?;
+            if has_tuple(&tuples, &subject, Relation::Editor) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// この会話が付けた分をすべて外し、行を消す。
@@ -358,7 +405,7 @@ impl Section {
         let before = self.grant_of(target, &roles).await?;
         // 指定が無ければ、同じ役割の共有のやり直しは今の権限のまま。新しい役割なら既定まで上げる（下げない）。
         let access = match access {
-            None if had_role => before.map_or(WorkspaceAccess::None, |g| g.access),
+            None if had_role => before.map_or_else(|| default_for(&roles), |g| g.access),
             None => default_access(role).max(before.map_or(WorkspaceAccess::None, |g| g.access)),
             // 編集でも共有している相手を、別の役割の共有で「なし」にしない。
             Some(a) if roles.contains(&ThreadRole::Editor) => a.max(WorkspaceAccess::Viewer),
@@ -467,13 +514,17 @@ impl Section {
             match row {
                 // 反映済みなら触らない。ドライブの側で後から外された権限を付け直さない。
                 Some(g) if g.applied_folder == Some(folder_id) => {}
-                Some(g) => self.apply(&target, Some(g), g.access).await?,
+                // 会話の役割が減っていれば、いまの役割で許せるところまでにする。
+                Some(g) => {
+                    self.apply(&target, Some(g), g.access.min(limit_for(&roles)))
+                        .await?;
+                }
                 None => {
                     let subject = target.subject(&self.ctx.ns());
                     let legacy =
                         legacy_grant(&roles, self.folder_id, &folder_tuples, &subject).is_some();
-                    if roles.contains(&ThreadRole::Editor) && !legacy {
-                        self.apply(&target, None, WorkspaceAccess::Viewer).await?;
+                    if !legacy && default_for(&roles) > WorkspaceAccess::None {
+                        self.apply(&target, None, default_for(&roles)).await?;
                     }
                 }
             }

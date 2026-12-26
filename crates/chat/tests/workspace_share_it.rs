@@ -948,6 +948,189 @@ async fn losing_the_editor_role_caps_the_folder() {
     assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
 }
 
+/// 許した相手が作ったファイルも、フォルダの権限だけで使えるかどうかが決まる。閲覧に戻せば編集も削除もできない。
+#[tokio::test]
+async fn files_in_the_workspace_follow_the_folder_permission() {
+    let Some(env) = Env::new().await else { return };
+    let folder = env.folder().await;
+    let thread = env.thread_with(folder).await;
+    env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+        .await;
+    let bob = env.ctx("bob");
+    env.write_as("bob", thread).await.unwrap();
+    env.workspace(thread)
+        .append(&bob, "memo.txt", "x", "text/plain", None)
+        .await
+        .unwrap();
+    // 許されている間は、上書きできる。
+    env.write_as("bob", thread).await.unwrap();
+
+    env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Viewer)
+        .await;
+    for name in ["bob.txt", "memo.txt"] {
+        let ws = env.workspace(thread);
+        assert!(ws.read(&bob, name, None).await.is_ok());
+        assert!(ws.delete(&bob, name, None).await.is_err(), "{name}");
+        let node = env
+            .storage
+            .resolve_child_file(&env.ctx("alice"), folder, name, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let file = bob.ns().file(&node.to_string());
+        for (who, expected) in [("bob", false), ("alice", true)] {
+            let owns = env
+                .authz
+                .check(
+                    &env.ctx(who).subject(),
+                    Relation::Owner,
+                    &file,
+                    Consistency::HigherConsistency,
+                )
+                .await
+                .unwrap();
+            assert_eq!(owns, expected, "{who} {name}");
+        }
+        // ドライブから直接でも消せない。
+        assert!(env
+            .storage
+            .soft_delete_file(&bob, node, None)
+            .await
+            .is_err());
+    }
+    assert!(env.write_as("bob", thread).await.is_err());
+    env.unshare(thread, "bob", ThreadRole::Editor)
+        .await
+        .unwrap();
+    assert!(env
+        .workspace(thread)
+        .read(&bob, "bob.txt", None)
+        .await
+        .is_err());
+}
+
+/// 表が入る前の会話が 2 つ同じフォルダを使うとき、一方で外してももう一方の編集は残る。両方外せば残らない。
+#[tokio::test]
+async fn older_threads_on_the_same_folder_do_not_break_each_other() {
+    let Some(env) = Env::new().await else { return };
+    let folder = env.folder().await;
+    let (a, b) = (env.thread_with(folder).await, env.thread_with(folder).await);
+    for t in [a, b] {
+        env.legacy_share(t, "bob", Some(folder)).await;
+    }
+    env.unshare(a, "bob", ThreadRole::Editor).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Editor);
+    env.unshare(b, "bob", ThreadRole::Editor).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+}
+
+/// 会話の削除が途中で失敗して編集の共有だけが外れた相手に、後からフォルダの編集が付かない。
+#[tokio::test]
+async fn interrupted_delete_does_not_revive_the_editor_permission() {
+    let Some(env) = Env::new().await else { return };
+    let thread = env.thread().await;
+    env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+        .await;
+    env.try_share(thread, "bob", ThreadRole::Viewer, None)
+        .await
+        .unwrap();
+    let alice = env.ctx("alice");
+    env.authz.fail("delete", Relation::Viewer, "thread:");
+    assert!(env.store.delete_thread(&alice, thread, None).await.is_err());
+    env.authz.heal();
+    // 失敗の順に依らず確かめるため、編集の共有が残っていれば外す（許可の行は残る）。
+    env.authz
+        .delete_tuple(
+            &env.ctx("bob").subject(),
+            Relation::Editor,
+            &alice.ns().thread(&thread.to_string()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(env.rows(thread).await, 1);
+    assert!(!env
+        .store
+        .workspace_writable(&env.ctx("bob"), thread)
+        .await
+        .unwrap());
+    env.write_as("alice", thread).await.unwrap();
+    let folder = env.folder_of(thread).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Viewer);
+}
+
+/// 表が入る前の共有を、権限を指定せずにやり直しても、後から閲覧が付く。
+#[tokio::test]
+async fn resharing_an_older_share_keeps_the_default() {
+    let Some(env) = Env::new().await else { return };
+    let thread = env.thread().await;
+    env.legacy_share(thread, "bob", None).await;
+    env.try_share(thread, "bob", ThreadRole::Editor, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        env.shares(thread).await[0].workspace_access,
+        WorkspaceAccess::Viewer
+    );
+    env.write_as("alice", thread).await.unwrap();
+    let folder = env.folder_of(thread).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Viewer);
+}
+
+/// 部署と親フォルダから継いだ編集の権限も、一覧に「会話からは下げられない広い権限」として出る。
+#[tokio::test]
+async fn inherited_permission_is_reported() {
+    let Some(env) = Env::new().await else { return };
+    let (alice, bob) = (env.ctx("alice"), env.ctx("bob"));
+    let parent = env.folder().await;
+    let folder = env
+        .storage
+        .create_folder(&alice, Some(parent), "作業", None)
+        .await
+        .unwrap()
+        .id;
+    env.authz
+        .write_tuple(&bob.subject(), Relation::Member, &bob.ns().role("sales"))
+        .await
+        .unwrap();
+    env.storage
+        .share_node(
+            &alice,
+            parent,
+            &ShareTarget::Role { id: "sales".into() },
+            ShareRole::Editor,
+            None,
+        )
+        .await
+        .unwrap();
+    let thread = env.thread_with(folder).await;
+    env.try_share(thread, "bob", ThreadRole::Editor, None)
+        .await
+        .unwrap();
+    let share = &env.shares(thread).await[0];
+    assert_eq!(share.workspace_access, WorkspaceAccess::Viewer);
+    assert_eq!(share.workspace_wider_access, Some(WorkspaceAccess::Editor));
+}
+
+/// 会話と違うテナントの許可の行を、DB が受け付けない。
+#[tokio::test]
+async fn permission_rows_must_match_the_tenant_of_the_thread() {
+    let Some(env) = Env::new().await else { return };
+    let thread = env.thread().await;
+    let inserted = sqlx::query(
+        "INSERT INTO thread_workspace_share (tenant_id, thread_id, target_type, target_id, access) \
+         VALUES ($1, $2, 'user', 'bob', 'viewer')",
+    )
+    .bind(format!("t-{}", Uuid::new_v4()))
+    .bind(thread)
+    .execute(&env.pool)
+    .await;
+    let code = inserted
+        .unwrap_err()
+        .as_database_error()
+        .and_then(|e| e.code().map(|c| c.to_string()));
+    assert_eq!(code.as_deref(), Some("23503"));
+}
+
 /// スタブの LLM で自律の実行を動かすワーカー（`fswrite:` で始まる発話に、道具があれば fs_write を呼ぶ）。
 fn spawn_worker(env: &Env) {
     let gateway = LlmGateway::build(

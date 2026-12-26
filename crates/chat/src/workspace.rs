@@ -182,7 +182,8 @@ impl LazyWorkspace {
         match created {
             Ok(node) => {
                 if owner != ctx.principal().id {
-                    self.hand_over(ctx, node.id, &owner).await?;
+                    self.hand_over(ctx, NodeKind::Folder, node.id, &owner)
+                        .await?;
                 }
                 self.store
                     .set_workspace_folder_if_absent(self.thread_id, tenant, node.id)
@@ -213,23 +214,60 @@ impl LazyWorkspace {
         }
     }
 
-    /// 作ったばかりのフォルダの持ち主を、会話の持ち主にそろえる。できなければフォルダを消して失敗にする
+    /// 作ったばかりのファイルの持ち主を、会話の持ち主にそろえる。作業フォルダの中のものは、フォルダの権限だけで
+    /// 使えるかどうかが決まるようにする。会話の持ち主がフォルダを編集できないときは、そのままにする。
+    async fn settle_new_file(
+        &self,
+        ctx: &AuthContext,
+        folder_id: Uuid,
+        out: WorkspaceWrite,
+    ) -> Result<WorkspaceWrite, ToolError> {
+        if !out.created {
+            return Ok(out);
+        }
+        let failed =
+            |e: String| ToolError::Unavailable(format!("ファイルの持ち主の設定に失敗: {e}"));
+        let owner = self
+            .store
+            .thread_owner(ctx, self.thread_id)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        if owner == ctx.principal().id
+            || !self
+                .store
+                .user_can_edit_folder(ctx, &owner, folder_id)
+                .await
+                .map_err(|e| failed(e.to_string()))?
+        {
+            return Ok(out);
+        }
+        let node_id = Uuid::parse_str(&out.node_id).map_err(|e| failed(e.to_string()))?;
+        self.hand_over(ctx, NodeKind::File, node_id, &owner).await?;
+        Ok(out)
+    }
+
+    /// 作ったばかりのものの持ち主を、会話の持ち主にそろえる。できなければ消して失敗にする
     /// （残すと、次の作成が名前の重なりで通らなくなる）。
     async fn hand_over(
         &self,
         ctx: &AuthContext,
-        folder_id: Uuid,
+        kind: NodeKind,
+        node_id: Uuid,
         owner: &str,
     ) -> Result<(), ToolError> {
         let Err(e) = self
             .store
-            .hand_over_workspace(ctx, self.thread_id, folder_id, owner)
+            .hand_over_node(ctx, self.thread_id, kind, node_id, owner)
             .await
         else {
             return Ok(());
         };
-        if let Err(cleanup) = self.storage.soft_delete_folder(ctx, folder_id, None).await {
-            tracing::error!(%folder_id, error = %cleanup, "持ち主を替えられなかった作業フォルダを消せなかった");
+        let cleanup = match kind {
+            NodeKind::Folder => self.storage.soft_delete_folder(ctx, node_id, None).await,
+            NodeKind::File => self.storage.soft_delete_file(ctx, node_id, None).await,
+        };
+        if let Err(cleanup) = cleanup {
+            tracing::error!(%node_id, error = %cleanup, "持ち主をそろえられなかったものを消せなかった");
         }
         Err(ToolError::Unavailable(format!(
             "workspace の持ち主の設定に失敗: {e}"
@@ -268,9 +306,11 @@ impl WorkspaceStore for LazyWorkspace {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
-        self.resolved(ctx)
-            .await?
+        let workspace = self.resolved(ctx).await?;
+        let out = workspace
             .write(ctx, name, bytes, content_type, trace_id)
+            .await?;
+        self.settle_new_file(ctx, workspace.root_folder_id, out)
             .await
     }
 
@@ -282,9 +322,11 @@ impl WorkspaceStore for LazyWorkspace {
         content_type: &str,
         trace_id: Option<&str>,
     ) -> Result<WorkspaceWrite, ToolError> {
-        self.resolved(ctx)
-            .await?
+        let workspace = self.resolved(ctx).await?;
+        let out = workspace
             .append(ctx, name, suffix, content_type, trace_id)
+            .await?;
+        self.settle_new_file(ctx, workspace.root_folder_id, out)
             .await
     }
 

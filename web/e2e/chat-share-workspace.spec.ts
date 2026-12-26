@@ -134,7 +134,7 @@ test("閲覧で共有した相手には、許したときだけフォルダー�
 
   const dialog = await openShare(page, threadId);
   await expect(dialog.getByTestId("share-workspace-notice")).toContainText(
-    "相手は、作業フォルダーの中のファイルを見られません。",
+    "この共有では、作業フォルダーの権限は付きません。",
   );
   const entry = await addBob(dialog);
   await expect(entry.getByTestId("share-workspace-access")).toHaveText("なし");

@@ -188,7 +188,7 @@ function WorkspaceNotice({
     ? null
     : widened
       ? "相手は、作業フォルダーの中のすべてのファイルを編集・削除できるようになります。"
-      : "オフのままだと、相手が AI エージェントに頼んでも、作業フォルダーには書き込めません。";
+      : "オフのままだと、この共有だけでは、相手が AI エージェントに頼んでも作業フォルダーには書き込めません。";
   return (
     <section
       aria-label="作業フォルダー"
@@ -202,7 +202,7 @@ function WorkspaceNotice({
       <p className="[overflow-wrap:anywhere]">
         {editing || widened
           ? readableText(workspace)
-          : "相手は、作業フォルダーの中のファイルを見られません。"}
+          : "この共有では、作業フォルダーの権限は付きません。"}
       </p>
       <div className="flex items-center justify-between gap-3">
         <label htmlFor={`${id}-switch`} className="min-w-0 cursor-pointer font-medium">
@@ -275,7 +275,7 @@ function EntryWorkspaceAccess({
       ) : null}
       {wider ? (
         <p className="text-xs text-muted-foreground" data-testid="share-workspace-wider">
-          ドライブなどの共有で、作業フォルダーの「{ACCESS_LABEL[wider]}」の権限があります。ここからは下げられません。
+          ドライブや部署の共有で、作業フォルダーの「{ACCESS_LABEL[wider]}」の権限があります。ここからは下げられません。
         </p>
       ) : null}
     </div>

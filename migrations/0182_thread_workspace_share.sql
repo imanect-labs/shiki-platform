@@ -13,20 +13,29 @@
 -- みなす（自動では下げない）。
 create table thread_workspace_share (
     tenant_id          text        not null,
-    thread_id          uuid        not null references thread (id) on delete cascade,
+    thread_id          uuid        not null,
     target_type        text        not null check (target_type in ('user', 'role')),
     target_id          text        not null,
     access             text        not null check (access in ('none', 'viewer', 'editor')),
     granted            text        check (granted in ('viewer', 'editor')),
     applied_folder_id  uuid,
     updated_at         timestamptz not null default now(),
-    primary key (tenant_id, thread_id, target_type, target_id)
+    primary key (tenant_id, thread_id, target_type, target_id),
+    -- 会話と行のテナントの一致を DB で保証する（0080 と同じ流儀）。
+    constraint thread_workspace_share_tenant_id_thread_id_fkey
+        foreign key (tenant_id, thread_id) references thread (tenant_id, id)
+        on delete cascade deferrable initially immediate
 );
 
 -- 同じフォルダを使うほかの会話が、同じ相手に同じ権限を要るかを引く。
 create index thread_workspace_share_folder_idx
     on thread_workspace_share (tenant_id, applied_folder_id, target_type, target_id)
     where applied_folder_id is not null;
+
+-- 同じフォルダを使うほかの会話を引く。
+create index thread_workspace_folder_idx
+    on thread (tenant_id, workspace_folder_id)
+    where workspace_folder_id is not null and deleted_at is null;
 
 -- 0114 と同じ RLS（移行モード: 文脈が未設定なら通し、設定されていればその tenant の行だけ）。
 SET LOCAL lock_timeout = '5s';

@@ -30,7 +30,9 @@ use authz::{AuthContext, CheckTuple, Consistency, FgaObject, ReadTupleKey, Relat
 use serde_json::json;
 use sqlx::{Postgres, Transaction};
 use storage::audit::{record_on, AuditAction, AuditEntry, Chain, Decision};
+use storage::db_tenant::{begin_tenant_tx, set_tenant};
 use storage::model::ShareTarget;
+use storage::NodeKind;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
@@ -48,7 +50,7 @@ pub struct ThreadShare {
     pub role: ThreadRole,
     /// 会話の共有で許している、作業フォルダの権限。
     pub workspace_access: WorkspaceAccess,
-    /// 会話の外（ドライブの共有など）で、それより広い権限が付いているときの権限。会話からは下げられない。
+    /// 会話の外（ドライブや部署の共有、親フォルダからの継承）で、それより広い権限があるときの権限。会話からは下げられない。
     pub workspace_wider_access: Option<WorkspaceAccess>,
     /// 許しているが、フォルダにはまだ付いていない（会話の持ち主の権限が足りないか、反映に失敗した）。次に AI が
     /// フォルダを使うときに付く。
@@ -82,6 +84,26 @@ fn default_access(role: ThreadRole) -> WorkspaceAccess {
     }
 }
 
+/// 行が無い共有に付ける権限（一覧・共有のやり直し・同期で同じ値を使う）。
+fn default_for(roles: &[ThreadRole]) -> WorkspaceAccess {
+    roles
+        .iter()
+        .map(|r| default_access(*r))
+        .max()
+        .unwrap_or(WorkspaceAccess::None)
+}
+
+/// いまの会話の役割で許せる、いちばん広い権限。
+fn limit_for(roles: &[ThreadRole]) -> WorkspaceAccess {
+    if roles.contains(&ThreadRole::Editor) {
+        WorkspaceAccess::Editor
+    } else if roles.is_empty() {
+        WorkspaceAccess::None
+    } else {
+        WorkspaceAccess::Viewer
+    }
+}
+
 /// 会話の役割に合わない権限の指定を断る。
 fn validate_access(role: ThreadRole, access: WorkspaceAccess) -> Result<(), ChatError> {
     match (role, access) {
@@ -95,20 +117,6 @@ fn validate_access(role: ThreadRole, access: WorkspaceAccess) -> Result<(), Chat
         }
         _ => Ok(()),
     }
-}
-
-/// タプルの並びから、相手に直接付いた権限のいちばん広いものを出す。
-fn direct_access(tuples: &[ReadTupleKey], subject: &Subject) -> WorkspaceAccess {
-    tuples
-        .iter()
-        .filter(|t| t.user == subject.as_str())
-        .filter_map(|t| match Relation::parse(&t.relation) {
-            Some(Relation::Owner | Relation::Editor) => Some(WorkspaceAccess::Editor),
-            Some(Relation::Viewer) => Some(WorkspaceAccess::Viewer),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(WorkspaceAccess::None)
 }
 
 fn has_tuple(tuples: &[ReadTupleKey], subject: &Subject, relation: Relation) -> bool {
@@ -175,6 +183,13 @@ async fn run_to_end<T: Send + 'static>(
         .unwrap_or_else(|e| Err(ChatError::Internal(format!("会話の共有の処理が中断: {e}"))))
 }
 
+fn node_object(ctx: &AuthContext, kind: NodeKind, id: Uuid) -> FgaObject {
+    match kind {
+        NodeKind::Folder => ctx.ns().folder(&id.to_string()),
+        NodeKind::File => ctx.ns().file(&id.to_string()),
+    }
+}
+
 fn key(target: &ShareTarget) -> String {
     let (kind, id) = target_parts(target);
     format!("{kind}:{id}")
@@ -218,6 +233,19 @@ async fn load_grants(
 }
 
 impl ChatStore {
+    async fn load_grants(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+    ) -> Result<BTreeMap<String, (ShareTarget, Grant)>, ChatError> {
+        let mut tx = begin_tenant_tx(&self.db, ctx.tenant())
+            .await
+            .map_err(map_db)?;
+        let grants = load_grants(&mut tx, ctx.tenant_id(), thread_id).await?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(grants)
+    }
+
     async fn folder_tuples(
         &self,
         ctx: &AuthContext,
@@ -320,9 +348,7 @@ impl ChatStore {
             .read_tuples(&ctx.ns().thread(&thread_id.to_string()), None)
             .await
             .map_err(map_authz)?;
-        let mut conn = self.db.acquire().await.map_err(map_db)?;
-        let rows = load_grants(&mut conn, ctx.tenant_id(), thread_id).await?;
-        drop(conn);
+        let rows = self.load_grants(ctx, thread_id).await?;
         // 会話のタプルが外から消えていて、行だけが残った相手も片付ける。
         let mut targets: BTreeMap<String, ShareTarget> = rows
             .into_iter()
@@ -416,6 +442,9 @@ impl ChatStore {
         }
         // 許しているのに、まだ反映していないだけかもしれない。閲覧だけの相手の実行ごとにロックを取らないよう、
         // 反映待ちの編集の許可があるときだけ合わせる。
+        let mut tx = begin_tenant_tx(&self.db, ctx.tenant())
+            .await
+            .map_err(map_db)?;
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM thread_workspace_share \
              WHERE tenant_id = $1 AND thread_id = $2 AND access = 'editor' \
@@ -424,14 +453,33 @@ impl ChatStore {
         .bind(ctx.tenant_id())
         .bind(thread_id)
         .bind(folder_id)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await
         .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
         if !pending {
             return Ok(false);
         }
         self.sync_workspace(ctx, thread_id).await?;
         self.can_edit_folder(ctx, folder_id).await
+    }
+
+    /// `user` がフォルダを編集できるか。
+    pub(crate) async fn user_can_edit_folder(
+        &self,
+        ctx: &AuthContext,
+        user: &str,
+        folder: Uuid,
+    ) -> Result<bool, ChatError> {
+        self.authz
+            .check(
+                &ctx.ns().user(user),
+                Relation::Editor,
+                &ctx.ns().folder(&folder.to_string()),
+                Consistency::HigherConsistency,
+            )
+            .await
+            .map_err(map_authz)
     }
 
     async fn can_edit_folder(&self, ctx: &AuthContext, folder: Uuid) -> Result<bool, ChatError> {
@@ -456,25 +504,41 @@ impl ChatStore {
         if self.thread_owner(ctx, thread_id).await? == *me {
             return Ok(true);
         }
-        let allowed: Vec<(String, String)> = sqlx::query_as(
-            "SELECT target_type, target_id FROM thread_workspace_share \
-             WHERE tenant_id = $1 AND thread_id = $2 AND access = 'editor'",
-        )
-        .bind(ctx.tenant_id())
-        .bind(thread_id)
-        .fetch_all(&self.db)
-        .await
-        .map_err(map_db)?;
-        if allowed.iter().any(|(kind, id)| kind == "user" && id == me) {
+        let grants = self.load_grants(ctx, thread_id).await?;
+        if !grants
+            .values()
+            .any(|(_, g)| g.access == WorkspaceAccess::Editor)
+        {
+            return Ok(false);
+        }
+        // 許可の行だけでなく、いまも会話を編集で共有しているかを確かめる。
+        let tuples = self
+            .authz
+            .read_tuples(&ctx.ns().thread(&thread_id.to_string()), None)
+            .await
+            .map_err(map_authz)?;
+        let allowed: Vec<ShareTarget> = members_of(ctx, &tuples)
+            .into_iter()
+            .filter(|(target, roles)| {
+                limit_for(roles) == WorkspaceAccess::Editor
+                    && grants
+                        .get(&key(target))
+                        .is_some_and(|(_, g)| g.access == WorkspaceAccess::Editor)
+            })
+            .map(|(target, _)| target)
+            .collect();
+        if allowed.contains(&ShareTarget::User { id: me.clone() }) {
             return Ok(true);
         }
         let roles: Vec<CheckTuple> = allowed
             .iter()
-            .filter(|(kind, _)| kind == "role")
-            .map(|(_, role)| CheckTuple {
-                subject: ctx.subject(),
-                relation: Relation::Member,
-                object: ctx.ns().role(role),
+            .filter_map(|target| match target {
+                ShareTarget::Role { id } => Some(CheckTuple {
+                    subject: ctx.subject(),
+                    relation: Relation::Member,
+                    object: ctx.ns().role(id),
+                }),
+                ShareTarget::User { .. } => None,
             })
             .collect();
         if roles.is_empty() {
@@ -488,46 +552,47 @@ impl ChatStore {
         Ok(member.contains(&true))
     }
 
-    /// 新しく作った作業フォルダの持ち主を、会話の持ち主にそろえる。会話に結び付ける前に呼ぶ。
+    /// 新しく作った作業フォルダと、その中のファイルの持ち主を、会話の持ち主にそろえる。
     ///
-    /// 対象は、呼ぶ側が作ったばかりで、`ctx` の主体が持ち主のフォルダだけ。監査に残し、別のタスクで最後まで走らせる。
-    /// 失敗したら呼ぶ前の持ち主に戻す（呼ぶ側がフォルダを消せるように）。
-    pub(crate) async fn hand_over_workspace(
+    /// 対象は、呼ぶ側が作ったばかりで、`ctx` の主体が持ち主のものだけ。監査に残し、別のタスクで最後まで走らせる。
+    /// 失敗したら呼ぶ前の持ち主に戻す（呼ぶ側が消せるように）。
+    pub(crate) async fn hand_over_node(
         &self,
         ctx: &AuthContext,
         thread_id: Uuid,
-        folder_id: Uuid,
+        kind: NodeKind,
+        node_id: Uuid,
         owner: &str,
     ) -> Result<(), ChatError> {
         let (store, ctx, owner) = (self.clone(), ctx.clone(), owner.to_owned());
         run_to_end(async move {
-            let folder = ctx.ns().folder(&folder_id.to_string());
+            let object = node_object(&ctx, kind, node_id);
             let me = ctx.subject();
             let mine = store
                 .authz
-                .check(&me, Relation::Owner, &folder, Consistency::HigherConsistency)
+                .check(&me, Relation::Owner, &object, Consistency::HigherConsistency)
                 .await
                 .map_err(map_authz)?;
             if !mine {
                 return Err(ChatError::Forbidden);
             }
             let result = store
-                .move_folder_owner(&ctx, thread_id, folder_id, &owner)
+                .move_node_owner(&ctx, thread_id, kind, node_id, &owner)
                 .await;
             if result.is_err() {
                 // 元の持ち主を戻してから、新しい持ち主を外す（持ち主のいないフォルダにしない）。
                 let restored = async {
                     store
                         .authz
-                        .write_tuple(&me, Relation::Owner, &folder)
+                        .write_tuple(&me, Relation::Owner, &object)
                         .await?;
                     store
                         .authz
-                        .delete_tuple(&ctx.ns().user(&owner), Relation::Owner, &folder)
+                        .delete_tuple(&ctx.ns().user(&owner), Relation::Owner, &object)
                         .await
                 };
                 if let Err(e) = restored.await {
-                    tracing::error!(%folder_id, error = %e, "作業フォルダの持ち主を元に戻せなかった");
+                    tracing::error!(%node_id, error = %e, "作業フォルダの中の持ち主を元に戻せなかった");
                 }
             }
             result
@@ -536,22 +601,25 @@ impl ChatStore {
     }
 
     /// 監査を書いてから持ち主のタプルを替え、最後に監査を確定する。
-    async fn move_folder_owner(
+    async fn move_node_owner(
         &self,
         ctx: &AuthContext,
         thread_id: Uuid,
-        folder_id: Uuid,
+        kind: NodeKind,
+        node_id: Uuid,
         owner: &str,
     ) -> Result<(), ChatError> {
-        let folder = ctx.ns().folder(&folder_id.to_string());
-        let mut tx = self.db.begin().await.map_err(map_db)?;
+        let object = node_object(ctx, kind, node_id);
+        let mut tx = begin_tenant_tx(&self.db, ctx.tenant())
+            .await
+            .map_err(map_db)?;
         record_on(
             &mut tx,
             ctx,
             AuditEntry {
                 action: AuditAction::NodeShare,
-                object_type: "folder",
-                object_id: &folder_id.to_string(),
+                object_type: kind.as_str(),
+                object_id: &node_id.to_string(),
                 decision: Decision::Allow,
                 trace_id: None,
                 metadata: json!({
@@ -566,17 +634,56 @@ impl ChatStore {
         .await
         .map_err(map_storage)?;
         self.authz
-            .write_tuple(&ctx.ns().user(owner), Relation::Owner, &folder)
+            .write_tuple(&ctx.ns().user(owner), Relation::Owner, &object)
             .await
             .map_err(map_authz)?;
         self.authz
-            .delete_tuple(&ctx.subject(), Relation::Owner, &folder)
+            .delete_tuple(&ctx.subject(), Relation::Owner, &object)
             .await
             .map_err(map_authz)?;
         tx.commit().await.map_err(map_db)
     }
 
-    /// 共有相手の一覧（owner 権限・直接のタプルのみ）。
+    /// 相手ごとの、フォルダの実効の権限（親フォルダや部署から継いだ分も含む）。フォルダが無ければ「なし」。
+    async fn effective_access(
+        &self,
+        ctx: &AuthContext,
+        folder_id: Option<Uuid>,
+        members: &[(ShareTarget, Vec<ThreadRole>)],
+    ) -> Result<Vec<WorkspaceAccess>, ChatError> {
+        let Some(folder_id) = folder_id else {
+            return Ok(vec![WorkspaceAccess::None; members.len()]);
+        };
+        let folder = ctx.ns().folder(&folder_id.to_string());
+        let checks: Vec<CheckTuple> = members
+            .iter()
+            .flat_map(|(target, _)| {
+                [Relation::Editor, Relation::Viewer].map(|relation| CheckTuple {
+                    subject: target.subject(&ctx.ns()),
+                    relation,
+                    object: folder.clone(),
+                })
+            })
+            .collect();
+        if checks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let allowed = self
+            .authz
+            .batch_check(&checks, Consistency::HigherConsistency)
+            .await
+            .map_err(map_authz)?;
+        Ok(allowed
+            .chunks(2)
+            .map(|pair| match pair {
+                [true, ..] => WorkspaceAccess::Editor,
+                [_, true] => WorkspaceAccess::Viewer,
+                _ => WorkspaceAccess::None,
+            })
+            .collect())
+    }
+
+    /// 共有相手の一覧（owner 権限・会話に直接付いた共有のみ）。
     pub async fn list_thread_shares(
         &self,
         ctx: &AuthContext,
@@ -593,35 +700,36 @@ impl ChatStore {
             )
             .await?;
         let folder_id = self.workspace_folder_id(thread_id, ctx.tenant_id()).await?;
-        let mut conn = self.db.acquire().await.map_err(map_db)?;
-        let mut grants = load_grants(&mut conn, ctx.tenant_id(), thread_id).await?;
-        drop(conn);
+        let mut grants = self.load_grants(ctx, thread_id).await?;
         let (tuples, folder_tuples) = tokio::try_join!(
             async { self.authz.read_tuples(&obj, None).await.map_err(map_authz) },
             self.folder_tuples(ctx, folder_id),
         )?;
         let mut out = Vec::new();
-        for (target, roles) in members_of(ctx, &tuples) {
+        let members = members_of(ctx, &tuples);
+        let actuals = self.effective_access(ctx, folder_id, &members).await?;
+        for ((target, roles), actual) in members.into_iter().zip(actuals) {
             let subject = target.subject(&ctx.ns());
-            let actual = direct_access(&folder_tuples, &subject);
             let grant = grants
                 .remove(&key(&target))
                 .map(|(_, g)| g)
                 .or_else(|| legacy_grant(&roles, folder_id, &folder_tuples, &subject));
-            let editing = roles.contains(&ThreadRole::Editor);
+            let limit = limit_for(&roles);
             let (access, pending) = match grant {
                 // 反映した後にドライブの側で外されていれば、実際の権限を見せる。
                 Some(g) if folder_id.is_some() && g.applied_folder == folder_id => {
                     (g.access.min(actual), false)
                 }
                 // まだ反映していない許可は隠さない。後から付く権限を、持ち主が知らないままにしない。
-                Some(g) => (g.access, folder_id.is_some() && actual < g.access),
-                // 表が入る前に共有し、まだ何も付いていない編集の相手には、次に閲覧が付く。
-                None if editing => (
-                    WorkspaceAccess::Viewer,
-                    folder_id.is_some() && actual < WorkspaceAccess::Viewer,
-                ),
-                None => (WorkspaceAccess::None, false),
+                Some(g) => {
+                    let access = g.access.min(limit);
+                    (access, folder_id.is_some() && actual < access)
+                }
+                // 表が入る前に共有し、まだ何も付いていない相手には、次に既定の権限が付く。
+                None => {
+                    let access = default_for(&roles);
+                    (access, folder_id.is_some() && actual < access)
+                }
             };
             for role in roles {
                 out.push(ThreadShare {
