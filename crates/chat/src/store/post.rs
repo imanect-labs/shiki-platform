@@ -16,6 +16,11 @@ use super::runs::{map_db, CHAT_GENERATION_QUEUE};
 use crate::model::{Attachment, ContentBlock, RunModel, SkillPin};
 
 /// `post_message` の結果（202 で返す）。
+/// [`ChatStore::post_message_guarded`] の確定前の確認（投入と同じトランザクションの接続を受け取る）。
+pub type PostGuard = dyn for<'c> Fn(&'c mut sqlx::PgConnection) -> futures::future::BoxFuture<'c, Result<(), ChatError>>
+    + Send
+    + Sync;
+
 #[derive(Debug, Clone)]
 pub struct PostResult {
     pub run_id: Uuid,
@@ -120,6 +125,86 @@ impl ChatStore {
         // 親の指定（#1166）: 編集元の user 発話、または続ける先（画面で表示している枝の末尾）。
         branch: BranchTarget,
         trace_id: Option<&str>,
+    ) -> Result<PostResult, ChatError> {
+        self.post_message_core(
+            ctx,
+            thread_id,
+            text,
+            attachments,
+            selection,
+            agent_mode_override,
+            autonomous,
+            once_skills,
+            model,
+            requested_tools,
+            branch,
+            trace_id,
+            None,
+        )
+        .await
+    }
+
+    /// 依頼を投入し、確定（commit）の直前に `guard` を同じトランザクション（同じ接続）で呼ぶ。
+    /// `guard` が失敗したら投入しない（発話・run・生成ジョブを残さない）。呼び出し側は、投入と一緒に確定させたい
+    /// 確認・更新（文脈の版の確認や、見張りの行の状態）を `guard` に書く（別の接続を持ったまま投入を待たない）。
+    ///
+    /// 添付・選択・skill・モデル・ツールの指定は無い（既定）。`autonomous` はエージェントのプロファイルで動かすか
+    /// （真なら、スレッドの承認モードと組織の制限をワーカーが実行時に当てる・通常の投稿と同じ）。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn post_message_guarded(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        text: &str,
+        agent_mode_override: Option<bool>,
+        autonomous: bool,
+        guard: &PostGuard,
+        trace_id: Option<&str>,
+    ) -> Result<PostResult, ChatError> {
+        self.post_message_core(
+            ctx,
+            thread_id,
+            text,
+            &[],
+            None,
+            agent_mode_override,
+            autonomous,
+            &[],
+            None,
+            &[],
+            BranchTarget::default(),
+            trace_id,
+            Some(guard),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn post_message_core(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        text: &str,
+        attachments: &[Attachment],
+        // エディタの選択コンテキスト（Task 11.10）。node_id の可読性検証は api 層の責務
+        // （storage.get_metadata の viewer 判定・監査つき）。ここでは上限の切り詰めのみ行う。
+        selection: Option<crate::model::SelectionContext>,
+        agent_mode_override: Option<bool>,
+        autonomous: bool,
+        // `once_skills`: **この run にだけ**適用する skill（スラッシュコマンド起動・#387）。
+        // thread のピン（＝「最初からロード済み」）とは別で、次の発話には持ち越さない
+        // （積み上がる「専門家モード」ではなく「1 発の指示」という体験にするため）。
+        once_skills: &[SkillPin],
+        // モデル指定（API がテナント設定で解決・検証済み）。run にスナップショットする。
+        model: Option<&RunModel>,
+        // `requested_tools`: ユーザーが**この発話にだけ**使ってほしいと選んだツール（#734）。
+        // 語彙照合・重複除去・件数上限は API 層で済んでいる。run にスナップショットするだけで、
+        // 提示ツール・承認・認可は変えない（ワーカーが誘導＝常時ロード＋注記に使う）。
+        requested_tools: &[agent_core::ToolName],
+        // 親の指定（#1166）: 編集元の user 発話、または続ける先（画面で表示している枝の末尾）。
+        branch: BranchTarget,
+        trace_id: Option<&str>,
+        guard: Option<&PostGuard>,
     ) -> Result<PostResult, ChatError> {
         let post = AuditAction::ThreadPost;
         self.require_thread(ctx, thread_id, Relation::Editor, post, trace_id)
@@ -263,6 +348,9 @@ impl ChatStore {
         .await
         .map_err(|e| ChatError::Internal(format!("enqueue: {e}")))?;
 
+        if let Some(guard) = guard {
+            guard(&mut tx).await?;
+        }
         tx.commit().await.map_err(map_db)?;
         Ok(PostResult {
             run_id,

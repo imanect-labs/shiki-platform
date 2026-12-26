@@ -392,6 +392,8 @@ async fn setup_with(webhooks: bool, tenant: &str) -> Option<Env> {
     });
     let state = AppState {
         bug_report: None,
+        messaging: None,
+        messaging_agent: None,
         config: Arc::new(app_config),
         insights: std::sync::Arc::new(api::insights::InsightsService::new(pool.clone())),
         db: api::state::ReadinessProbe::new(pool.clone()),

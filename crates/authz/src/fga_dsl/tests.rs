@@ -231,3 +231,38 @@ fn parses_and_compares_conditional_assignable() {
     );
     assert_ne!(dsl_types, other, "条件名の差を drift として検出すること");
 }
+
+/// パーサ単体: 括弧で包んだ部分式を、外側の演算子の子として写すこと（channel の member）。
+#[test]
+fn parses_parenthesized_subexpression() {
+    assert_eq!(
+        parse_expr("([user] or admin) and member from parent"),
+        Userset::Intersection({
+            let mut c = vec![
+                Userset::Union({
+                    let mut u = vec![parse_term("[user]"), Userset::Computed("admin".into())];
+                    u.sort();
+                    u
+                }),
+                Userset::Ttu {
+                    tupleset: "parent".into(),
+                    computed: "member".into(),
+                },
+            ];
+            c.sort();
+            c
+        })
+    );
+    // 外側を包むだけの括弧は外す。
+    assert_eq!(
+        parse_expr("(owner or viewer)"),
+        parse_expr("owner or viewer")
+    );
+}
+
+/// パーサ契約: 括弧が釣り合わない式は失敗させること。
+#[test]
+#[should_panic(expected = "括弧")]
+fn rejects_unbalanced_parentheses() {
+    let _ = parse_expr("(owner or viewer and editor");
+}

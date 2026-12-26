@@ -214,6 +214,7 @@ async fn reconcile_revokes_members_who_left_their_groups_without_logging_in() {
     let ns = Namespace::for_tenant(TENANT);
     let org = ns.organization(TENANT);
     let deps = ReconcileDeps {
+        messaging: None,
         db: fx.pool.clone(),
         authz: authz.clone(),
         directory: Arc::clone(&directory),
@@ -686,6 +687,7 @@ async fn keycloak_failures_neither_revoke_nor_stall_the_sweep() {
     let token_ok = Arc::new(AtomicBool::new(true));
     let base = mock_keycloak(Arc::clone(&token_ok)).await;
     let deps = ReconcileDeps {
+        messaging: None,
         db: pool.clone(),
         authz: authz.clone(),
         directory: Arc::new(DirectoryStore::new(pool.clone())),

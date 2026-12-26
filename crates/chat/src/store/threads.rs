@@ -182,6 +182,50 @@ impl ChatStore {
             Some(o) => (Some(o.note_id), Some(o.note_name.as_str())),
             None => (None, None),
         };
+        // テナントの撤去と直列化する（撤去がタプルを回収した後に owner のタプルを書かない）。行の作成から
+        // タプルの付与・補償の削除まで、同じ接続でセッションの共有ロックを持つ。撤去中なら作らない。
+        // ガードが接続を持ち、外せない・中断された（リクエストの打ち切りなど）接続はプールへ戻さず閉じる。
+        let mut guard =
+            storage::session_lock::SessionLock::tenant_lifecycle(&self.db, ctx.tenant())
+                .await
+                .map_err(|e| match e {
+                    storage::StorageError::NotFound => ChatError::NotFound,
+                    other => ChatError::Internal(format!("tenant lifecycle: {other}")),
+                })?;
+        let created = match guard.conn() {
+            Some(conn) => {
+                self.create_thread_guarded(
+                    conn,
+                    ctx,
+                    id,
+                    title,
+                    agent_mode,
+                    origin_note_id,
+                    origin_note_name,
+                )
+                .await
+            }
+            None => Err(ChatError::Internal(
+                "tenant lifecycle: 接続がありません".into(),
+            )),
+        };
+        guard.release().await;
+        let row = created?;
+        self.after_thread_created(ctx, id, row, agent_mode, origin_note_id, trace_id)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_thread_guarded(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        ctx: &AuthContext,
+        id: Uuid,
+        title: &str,
+        agent_mode: bool,
+        origin_note_id: Option<Uuid>,
+        origin_note_name: Option<&str>,
+    ) -> Result<ThreadRow, ChatError> {
         let row: ThreadRow = sqlx::query_as(
             // 作成直後のピンは常に空（set_thread_pins が後から入れる）。
             "INSERT INTO thread (id, org, tenant_id, owner, title, agent_mode, origin_note_id, origin_note_name, title_pending) \
@@ -196,7 +240,7 @@ impl ChatStore {
         .bind(agent_mode)
         .bind(origin_note_id)
         .bind(origin_note_name)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *conn)
         .await
         .map_err(map_db)?;
 
@@ -210,10 +254,22 @@ impl ChatStore {
             let _ = sqlx::query("DELETE FROM thread WHERE id = $1 AND tenant_id = $2")
                 .bind(id)
                 .bind(ctx.tenant_id())
-                .execute(&self.db)
+                .execute(&mut *conn)
                 .await;
             return Err(ChatError::Internal(format!("owner tuple: {e}")));
         }
+        Ok(row)
+    }
+
+    async fn after_thread_created(
+        &self,
+        ctx: &AuthContext,
+        id: Uuid,
+        row: ThreadRow,
+        agent_mode: bool,
+        origin_note_id: Option<Uuid>,
+        trace_id: Option<&str>,
+    ) -> Result<Thread, ChatError> {
         self.audit
             .record(
                 ctx,

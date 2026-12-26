@@ -600,6 +600,8 @@ fn build_app(
     let directory = Arc::new(storage::DirectoryStore::new(pool.clone()));
     let state = AppState {
         bug_report: None,
+        messaging: None,
+        messaging_agent: None,
         config: Arc::new(config),
         insights: Arc::new(api::insights::InsightsService::new(pool.clone())),
         db: api::state::ReadinessProbe::new(pool.clone()),

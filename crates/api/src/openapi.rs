@@ -399,6 +399,7 @@ mod store;
         crate::routes::folders::CrumbResponse,
         crate::routes::folders::SortField,
         crate::routes::shares::ShareRequest,
+        crate::routes::channel_shares::ChannelShareEntry,
         crate::routes::directory::DirectoryUserResponse,
         crate::routes::directory::DirectorySearchResponse,
         crate::routes::directory::DirectoryRoleResponse,
@@ -947,6 +948,7 @@ impl Modify for SecurityAddon {
 #[allow(clippy::expect_used)]
 pub fn openapi_json() -> String {
     let mut doc = ApiDoc::openapi();
+    doc.merge(crate::openapi_messaging::MessagingApiDoc::openapi());
     doc.merge(store::StoreApiDoc::openapi());
     doc.to_pretty_json().expect("OpenAPI JSON 生成に失敗")
 }

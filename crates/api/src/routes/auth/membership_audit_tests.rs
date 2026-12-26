@@ -650,6 +650,7 @@ async fn login_and_reconcile_rows_are_chained_and_found_by_user() {
     let tenant = TenantId::parse(tenant_id.as_str()).unwrap();
     let base = mock_keycloak().await;
     let deps = ReconcileDeps {
+        messaging: None,
         db: pool.clone(),
         authz: authz.clone(),
         directory: Arc::new(DirectoryStore::new(pool.clone())),

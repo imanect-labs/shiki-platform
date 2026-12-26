@@ -24,6 +24,7 @@ mod wiring_egress;
 mod wiring_gateway;
 mod wiring_gui;
 mod wiring_hooks;
+mod wiring_messaging;
 mod wiring_office;
 mod wiring_websearch;
 /// ランタイムを組んで `run` を走らせ、停止は有限時間で打ち切る（shutdown.rs・B-OPS-1）。
@@ -372,6 +373,17 @@ async fn run() -> anyhow::Result<()> {
     };
     // AI 活用分析（#751）: 利用者×日のロールアップと用途分類を定期実行する。
     api::insights::timer::spawn(db.clone(), llm.clone(), config.insights.clone());
+    let (messaging, messaging_agent) = wiring_messaging::wire_messaging(
+        &config,
+        &db,
+        &authz,
+        &storage,
+        chat.as_ref(),
+        search.as_ref(),
+        llm.as_ref(),
+        egress_proxy.as_ref(),
+    )
+    .await;
     // 組織の member と部署を Keycloak の所属グループと定期に照合して外す（D-136・provisioner があるときだけ）。
     api::membership_reconcile::spawn(
         api::membership_reconcile::ReconcileDeps {
@@ -379,6 +391,7 @@ async fn run() -> anyhow::Result<()> {
             authz: authz.clone(),
             directory: Arc::clone(&directory),
             data: Arc::clone(&data_store),
+            messaging: Some(Arc::clone(&messaging)),
             http: keycloak_http.clone(),
             auth: config.auth.clone(),
             batch_size: config.membership_reconcile.batch_size,
@@ -395,6 +408,8 @@ async fn run() -> anyhow::Result<()> {
     });
     let state = AppState {
         bug_report,
+        messaging: Some(messaging),
+        messaging_agent,
         insights: Arc::new(api::insights::InsightsService::new(db.clone())),
         config: Arc::new(config),
         // 生 PgPool は StorageService 等のチョークポイントにのみ渡し、AppState には
