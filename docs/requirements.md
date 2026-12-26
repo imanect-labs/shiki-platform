@@ -151,7 +151,8 @@ shiki は **LLMチャットとストレージを核とするエンタープラ�
   要素単位ラスタライズ・「通常の PowerPoint として再編集できる」こと。design §4.8.3）。
   チャット「パワポを作成して」→スライド下書き画面（下書き確定型）。
 - **ブラウザ内 Office 編集・共同編集**: **Collabora Online（ソース自前ビルド・MPLv2）** を `OfficeSuite` トレイトで
-  ラップし、docx/xlsx（と既存アップロード pptx）の編集・共同編集を提供（共同編集は Collabora 内蔵に委任・自作しない）。
+  ラップし、docx/xlsx/pptx の編集・共同編集を提供（共同編集は Collabora 内蔵に委任・自作しない）。
+  新規作成は Word/Excel/PowerPoint とも空テンプレから（pptx を最初から正本にしたい人向け。AI のスライド作成は自前スライド）。
   保存は WOPI ホスト経由で StorageService（バージョニング→RAG 再索引）。
   **AI の編集**: 非ロック時=ファイルレベル編集→新バージョン／編集セッション中（WOPI ロック中）=
   **提案バージョンとして保存**（editor が採用で昇格。design §4.8）。

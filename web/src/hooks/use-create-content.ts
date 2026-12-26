@@ -10,6 +10,7 @@
 /// - ドキュメント(.docx): POST /documents（blank.docx テンプレはサーバ正本・#332。
 ///   markdown 省略なので ingestion-worker 非稼働でも作成できる）
 /// - Excel(.xlsx): POST /sheets（blank.xlsx テンプレはサーバ正本・#381。変換なし）
+/// - PowerPoint(.pptx): POST /presentations（blank.pptx テンプレはサーバ正本。変換なし）
 /// - スライド: POST /slides（同名はサーバ側連番リネーム）
 /// - CSV: POST /tabular/save（同名はサーバ側でノートと同じ規則の連番リネーム・`on_name_taken: add_number`）
 
@@ -17,12 +18,12 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 
 import { toast } from "@/components/ui/use-toast";
-import { createDocument, createSheet } from "@/lib/documents-api";
+import { createDocument, createPresentation, createSheet } from "@/lib/documents-api";
 import { createNote } from "@/lib/notes-api";
 import { createSlide } from "@/lib/slides-api";
 import { CsvNameTaken, saveNewCsv } from "@/lib/tabular-api";
 
-export type CreateContentKind = "note" | "document" | "sheet" | "slide" | "csv";
+export type CreateContentKind = "note" | "document" | "sheet" | "presentation" | "slide" | "csv";
 
 export function useCreateContent({ parentId }: { parentId?: string | null }) {
   const router = useRouter();
@@ -90,6 +91,21 @@ export function useCreateContent({ parentId }: { parentId?: string | null }) {
     [run, parentId],
   );
 
+  // PowerPoint（pptx）: サーバ側テンプレから作成して Collabora Impress へ遷移する。
+  // 自前のスライド（AI と共同編集・pptx へ書き出し）とは別物として並べる — 「最初から pptx で
+  // 持ちたい」人の受け皿。
+  const createPresentationAndOpen = React.useCallback(
+    () =>
+      run("presentation", "PowerPoint の作成に失敗しました", async () => {
+        const node = await createPresentation({
+          parentId: parentId ?? undefined,
+          name: "無題のプレゼンテーション",
+        });
+        return `/office/${node.id}`;
+      }),
+    [run, parentId],
+  );
+
   // スライド（自前実装・Task 11.1）を作成してビューアへ遷移する。
   const createSlideAndOpen = React.useCallback(
     () =>
@@ -127,6 +143,7 @@ export function useCreateContent({ parentId }: { parentId?: string | null }) {
     createNoteAndOpen,
     createDocumentAndOpen,
     createSheetAndOpen,
+    createPresentationAndOpen,
     createSlideAndOpen,
     createCsvAndOpen,
     /// 実行中の種別（ボタンの二重発火防止・スピナー表示用）。
