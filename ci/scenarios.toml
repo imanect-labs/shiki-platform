@@ -41,9 +41,10 @@ crates = [
     "shiki-gui",
 ]
 
-# E2E の実行環境（compose の shiki-server とその依存）に載らないクレート。変更しても E2E は回さない。
+# E2E の実行環境（compose の shiki-server とその依存）に載らないクレート（まだどこからも使われない部品を含む）。変更しても E2E は回さない。
 [none]
 crates = [
+    "shiki-diagram",
     "shiki-fuse",
     "shiki-jtd",
     "shiki-sandbox-agent-proto",

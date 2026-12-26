@@ -1,0 +1,28 @@
+[package]
+name = "shiki-diagram"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+version = "0.0.0"
+
+# つながりの図のデータの形（箱・線・枠・根拠・別名の候補）と検査。資料も DB も読まない純粋な計算だけを置く
+# （どの層からも軽く使え、上の層に依存しない）。引用の照合の規則は quote-match にある（ここに写しを作らない）。
+[lib]
+name = "diagram"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+shiki-quote-match.workspace = true
+utoipa.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+# クレート名と `use` の名前（quote_match）が違い、machete が未使用と誤検出するので除く。
+[package.metadata.cargo-machete]
+ignored = ["shiki-quote-match"]
+
+[lints]
+workspace = true

@@ -5576,6 +5576,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiki-diagram"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "shiki-quote-match",
+ "utoipa",
+]
+
+[[package]]
 name = "shiki-durable"
 version = "0.0.0"
 dependencies = [
