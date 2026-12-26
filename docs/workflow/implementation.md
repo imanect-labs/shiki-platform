@@ -152,8 +152,9 @@ tick を実行するのは常に 1 プロセスだけになる。
 行も次スキャンで拾える。関数群は `crates/storage/src/event/` 配下:
 `claim_undelivered`(`delivery.rs:32`)・`mark_delivered`(`delivery.rs:273`)・`register_consumer`(`delivery.rs:324`、初回登録時に
 既存バックログを fast-forward)・`gc_delivered`(`gc.rs:94`、全コンシューマの配送が揃った行だけ GC)。
-**生成側（emit_on）もRAG relay の `processed_at` 経路も一切変更していない** — 既存挙動を
-温存したまま、Postgres の行ロックだけで fan-out を追加した。
+**生成側（emit_on）も、RAG relay が `processed_at` で ack する方式も変えていない** — Postgres の行ロックだけで
+fan-out を追加した（RAG relay の claim のロックだけは、台帳のコンシューマと両立する `FOR NO KEY UPDATE` に
+してある）。
 
 ### 2.5 「exactly-once の代替」としての Postgres — effect_journal
 

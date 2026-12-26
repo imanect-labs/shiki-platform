@@ -31,8 +31,9 @@ use std::time::{Duration, Instant};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgPool};
 use storage::event::{
-    claim_undelivered, gc_delivered_registered, mark_delivered, mark_delivered_seq, mark_processed,
-    outbox_backlog, register_ack_consumer, register_consumer, ClaimLock, RAG_ACK_CONSUMER,
+    claim_undelivered, claim_undelivered_after, gc_delivered_registered, mark_delivered,
+    mark_delivered_seq, mark_processed, outbox_backlog, register_ack_consumer, register_consumer,
+    ClaimLock, RAG_ACK_CONSUMER,
 };
 use uuid::Uuid;
 
@@ -638,18 +639,33 @@ async fn serialized_claims_coexist_with_other_consumers_but_not_with_gc() {
     {
         let mut tx = pool.begin().await.unwrap();
         register_consumer(&mut tx, exclusive).await.unwrap();
+        // 採番行は先に作ってコミットしておく。未作成だと、並行の Tx は行ロックではなく、行を作る INSERT の
+        // 一意制約で待ってしまい、`lock_consumer_seq` の `FOR UPDATE` を確かめられない。
+        storage::event::lock_consumer_seq(&mut tx, serialized, None)
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
     }
+    // id を 1 つ捨てて、走査の下限（`after_id`）を正の値にできるようにする。
+    let after_e0: i64 = sqlx::query_scalar("SELECT nextval('storage_event_outbox_id_seq')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(after_e0 > 0);
     let e1 = insert_event(&pool, &tenant).await;
     let ids = |v: Vec<storage::OutboxEvent>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
-    // 掴む順のどちらでも、直列化した claim と他のコンシューマの claim は飛ばし合わない。
-    for serialized_first in [true, false] {
+    // 掴む順のどちらでも、走査の下限があっても（溜まっている間のテールからの走査）、直列化した claim と
+    // 他のコンシューマの claim は飛ばし合わない。
+    for (serialized_first, after) in [(true, 0), (false, 0), (true, after_e0), (false, after_e0)] {
+        let lock = ClaimLock::Exclusive;
         let mut s = pool.begin().await.unwrap();
         let mut x = pool.begin().await.unwrap();
         let mut rag = pool.begin().await.unwrap();
         if !serialized_first {
             assert_eq!(
-                ids(claim_undelivered(&mut x, exclusive, 10).await.unwrap()),
+                ids(claim_undelivered_after(&mut x, exclusive, after, 10, lock)
+                    .await
+                    .unwrap()),
                 vec![e1]
             );
         }
@@ -659,7 +675,7 @@ async fn serialized_claims_coexist_with_other_consumers_but_not_with_gc() {
         let got = storage::event::claim_undelivered_after(
             &mut s,
             serialized,
-            0,
+            after,
             10,
             ClaimLock::Serialized,
         )
@@ -668,16 +684,20 @@ async fn serialized_claims_coexist_with_other_consumers_but_not_with_gc() {
         assert_eq!(ids(got), vec![e1], "直列化した claim は飛ばさない");
         if serialized_first {
             assert_eq!(
-                ids(claim_undelivered(&mut x, exclusive, 10).await.unwrap()),
+                ids(claim_undelivered_after(&mut x, exclusive, after, 10, lock)
+                    .await
+                    .unwrap()),
                 vec![e1],
                 "直列化した claim は他のコンシューマに飛ばさせない"
             );
         }
         // 行ロックで排他する claim どうし（同じコンシューマの並行を含む）は今までどおり飛ばす。
-        assert!(claim_undelivered(&mut rag, exclusive, 10)
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            claim_undelivered_after(&mut rag, exclusive, after, 10, lock)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert!(storage::event::claim(&mut rag, 10)
             .await
             .unwrap()

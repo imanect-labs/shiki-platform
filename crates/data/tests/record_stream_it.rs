@@ -468,6 +468,23 @@ async fn other_users_edit_reaches_the_grid_within_one_second() {
     assert!(worst < Duration::from_secs(1), "{worst:?}");
 }
 
+/// 配信と同じ outbox の行を処理する、別のコンシューマ。
+const HOLDERS: [&str; 2] = ["台帳のコンシューマ", "RAG の relay"];
+
+/// `holder` として claim し、`record` の変更の行を `tx` で掴む（処理中のコンシューマを模す）。
+async fn hold_row(tx: &mut sqlx::PgConnection, holder: &str, record: Uuid) {
+    let held = if holder == "RAG の relay" {
+        storage::event::claim(tx, 1_000).await
+    } else {
+        storage::event::claim_undelivered(tx, "holder", 1_000).await
+    }
+    .unwrap();
+    assert!(
+        held.iter().any(|e| e.node_id == record),
+        "{holder}が行を掴んでいる"
+    );
+}
+
 /// 別のコンシューマが同じ変更を処理している最中（行ロックを持つ Tx が開いたまま）でも、次の 1 窓で届く。
 ///
 /// 配信が相手の行を飛ばすと、相手の Tx が終わるまで窓ごとに 250 ms ずつ遅れ、重なると 1 秒を超える
@@ -485,7 +502,7 @@ async fn edits_are_delivered_while_other_consumers_hold_the_same_rows() {
         .unwrap();
     let mut c = Client::default();
     drain(&mut s, &mut c).await;
-    for holder in ["台帳のコンシューマ", "RAG の relay"] {
+    for holder in HOLDERS {
         let rec = fx
             .store
             .create_record(
@@ -497,16 +514,7 @@ async fn edits_are_delivered_while_other_consumers_hold_the_same_rows() {
             .await
             .unwrap();
         let mut tx = fx.pool.begin().await.unwrap();
-        let held = if holder == "RAG の relay" {
-            storage::event::claim(&mut tx, 1_000).await
-        } else {
-            storage::event::claim_undelivered(&mut tx, "holder", 1_000).await
-        }
-        .unwrap();
-        assert!(
-            held.iter().any(|e| e.node_id == rec.id),
-            "{holder}が行を掴んでいる"
-        );
+        hold_row(&mut tx, holder, rec.id).await;
         fx.store.stream_tick().await.expect("tick");
         let (ms, _) = drain(&mut s, &mut c).await;
         assert!(
@@ -2065,6 +2073,49 @@ async fn snapshot_read_includes_committed_but_unrelayed_changes() {
             .await
             .unwrap();
     assert_eq!(claimed, 0, "未登録の consumer では claim しない");
+}
+
+/// 別のコンシューマが直前の変更を処理している最中でも、スナップショット読取の 1 ページ目はその変更を含む。
+///
+/// 読取の前の採番は他の Tx の行ロックを待つので、相手のロックと衝突すると待ちの上限（2 秒）で諦め、
+/// 直前の変更を含まない基準位置で応答する。
+#[tokio::test]
+async fn snapshot_read_includes_changes_other_consumers_are_processing() {
+    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
+        return;
+    };
+    let fx = fixture(pool.clone(), authz, manual()).await;
+    let query = data::DataQuery {
+        limit: Some(10),
+        snapshot: true,
+        ..data::DataQuery::default()
+    };
+    for holder in HOLDERS {
+        let rec = fx
+            .store
+            .create_record(
+                &fx.alice,
+                fx.table,
+                json!({"applicant": "bob", "title": holder}),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut tx = fx.pool.begin().await.unwrap();
+        hold_row(&mut tx, holder, rec.id).await;
+        let page = fx
+            .store
+            .run_query(&fx.bob, fx.table, &query, None)
+            .await
+            .unwrap();
+        assert!(
+            page.items.unwrap().iter().any(|r| r.id == rec.id),
+            "{holder}の処理中でも 1 ページ目に直前の作成が入る"
+        );
+        tx.rollback().await.unwrap();
+    }
+    drop(fx);
+    db.drop_db(&pool).await;
 }
 
 #[tokio::test]
