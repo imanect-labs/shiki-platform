@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -17,6 +17,9 @@ import { errorPositionOf, errorTypeOf, parseClientError, routeTemplate, serverEr
 /// テスト側で差し替えて、実際の画面のコードの中で例外を起こす。compose（Keycloak・shiki-server）は使わない。
 
 const WEB_DIR = path.resolve(__dirname, "..");
+/// 起動するビルドの出力先と、対応表を作ったかどうか。next.config.mjs と同じ決め方（ビルドしたときと同じ環境変数で流す）。
+const DIST_DIR = path.join(WEB_DIR, process.env.NEXT_DIST_DIR || ".next");
+const SOURCE_MAPS = process.env.SHIKI_SOURCE_MAPS !== "0";
 const PORT_HOST = "127.0.0.1";
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const FILE = /^chunks\/.+[-.][0-9a-f]{16}\.js$/;
@@ -186,10 +189,17 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
       tab_id: expect.stringMatching(UUID_V4),
     });
     expect(statuses).toEqual([204]);
-    // 位置は元のファイルと行に戻っていて、その行は例外を起こした所（題名を読む所）。
-    expect(line.src_file).toMatch(/^src\/.+\.tsx?$/);
-    const source = (await readFile(path.join(WEB_DIR, line.src_file as string), "utf8")).split("\n");
-    expect(source[(line.src_line as number) - 1].slice((line.src_column as number) - 1)).toMatch(/^(\w+\.)?title\b/);
+    if (SOURCE_MAPS) {
+      // 位置は、例外を起こした所（一覧の題名を読む `item.title` の `title`）に戻っている。
+      const src_file = "src/components/bug-reports/report-views.tsx";
+      const before = (await readFile(path.join(WEB_DIR, src_file), "utf8")).split('<span className="break-words font-medium">{item.title}<');
+      expect(before, "一覧の題名を読む所が 1 つに決まること").toHaveLength(2);
+      const lines = `${before[0]}<span className="break-words font-medium">{item.`.split("\n");
+      expect(line).toMatchObject({ src_file, src_line: lines.length, src_column: lines.at(-1)!.length + 1 });
+    } else {
+      // 対応表を作らないビルドでは、圧縮後の位置だけが残る。
+      for (const key of ["src_file", "src_line", "src_column"]) expect(line).not.toHaveProperty(key);
+    }
 
     // 直らないうちに再試行しても、同じエラーは送り直さない。
     for (let i = 0; i < 2; i++) {
@@ -421,10 +431,15 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
   });
 
   test("対応表はブラウザから取れず、JS にも対応表の場所を書かない", async () => {
-    const maps = (await readdir(path.join(WEB_DIR, ".next/source-maps"), { recursive: true })).filter((f) => f.endsWith(".js.map"));
-    expect(maps.length).toBeGreaterThan(0);
-    const published = await readdir(path.join(WEB_DIR, ".next/static"), { recursive: true });
+    const published = await readdir(path.join(DIST_DIR, "static"), { recursive: true });
     expect(published.filter((f) => f.endsWith(".map"))).toEqual([]);
+    if (!SOURCE_MAPS) {
+      const left = await readdir(path.join(DIST_DIR, "source-maps"), { recursive: true }).catch(() => []);
+      expect(left, "作らないビルドに、前の対応表が残っていないこと").toEqual([]);
+      return;
+    }
+    const maps = (await readdir(path.join(DIST_DIR, "source-maps"), { recursive: true })).filter((f) => f.endsWith(".js.map"));
+    expect(maps.length).toBeGreaterThan(0);
     const map = maps.find((f) => /chunks\/\d+-[0-9a-f]{16}\.js\.map$/.test(f))!;
     const js = `${web.origin}/_next/${map.replace(/\.map$/, "")}`;
     const chunk = await fetch(js);
@@ -648,7 +663,7 @@ test.describe("記録の値の作り方", () => {
 });
 
 test.describe("圧縮後の位置を元の行に戻す", () => {
-  const LIMITS = { maxFileBytes: 10_000, maxCachedBytes: 10_000, maxLoadsPerMinute: 100 };
+  const LIMITS = { maxFileBytes: 10_000, maxCachedBytes: 10_000, maxLoadsPerMinute: 100, maxWaiting: 8, maxWaitMs: 5_000 };
   // 1 行目の 1 列目 → src/a.tsx の 3 行 5 列、11 列目 → src/a.tsx の 4 行 1 列。
   const MAP = { version: 3, sources: ["./src/a.tsx"], names: [], mappings: "AAEI,UACJ" };
   const at = (name: string, column = 1, line = 1) => ({ file: `chunks/${name}`, line, column });
@@ -685,9 +700,12 @@ test.describe("圧縮後の位置を元の行に戻す", () => {
     await put("broken.js", "{");
     await put("null.js", "null");
     await put("mappings.js", { ...MAP, mappings: 1 });
+    // 例外にはならず、元の行・列が負になるもの。
+    await put("line.js", { ...MAP, mappings: "AADI" });
+    await put("column.js", { ...MAP, mappings: "AAEJ" });
     await put("large.js", { ...MAP, pad: "x".repeat(LIMITS.maxFileBytes) });
     const of = sourcePositions(root, LIMITS);
-    for (const name of ["none.js", "broken.js", "null.js", "mappings.js", "large.js"]) {
+    for (const name of ["none.js", "broken.js", "null.js", "mappings.js", "line.js", "column.js", "large.js"]) {
       expect(await of(at(name)), name).toBeUndefined();
     }
     await put("a.js", MAP);
@@ -706,6 +724,29 @@ test.describe("圧縮後の位置を元の行に戻す", () => {
     expect(await of(at("a.js"))).toBeDefined();
     expect(await of(at("c.js"))).toBeDefined();
     expect(await of(at("b.js"))).toBeUndefined();
+  });
+
+  test("対応表の読み込みが止まっても、覚えたものはすぐ使え、ほかは上限まで待って元の位置のままにする", async () => {
+    await put("a.js", MAP);
+    // 書き手が来るまで読み終わらないファイル。
+    const stuck = path.join(root, "static/chunks/stuck.js.map");
+    execFileSync("mkfifo", [stuck]);
+    const patient = sourcePositions(root, { ...LIMITS, maxWaiting: 1, maxWaitMs: 60_000 });
+    const hasty = sourcePositions(root, { ...LIMITS, maxWaitMs: 50 });
+    expect(await patient(at("a.js"))).toBeDefined();
+    const pending = patient(at("stuck.js"));
+    let done = false;
+    void pending.then(() => (done = true));
+    // 覚えたものは待たない。待つ数の上限を超えた新しいものは、待たずに諦める。
+    expect(await patient(at("a.js"))).toBeDefined();
+    expect(await patient(at("b.js"))).toBeUndefined();
+    expect(done).toBe(false);
+    await writeFile(stuck, JSON.stringify(MAP));
+    expect(await pending).toBeDefined();
+    // 待つ時間の上限を超えても、読み込みは続き、終わった後は使える。
+    expect(await hasty(at("stuck.js"))).toBeUndefined();
+    await writeFile(stuck, JSON.stringify(MAP));
+    await expect.poll(() => hasty(at("stuck.js"))).toBeDefined();
   });
 
   test("1 分間に新しく読む数を超えたら読まない。読み終えたものは使える", async () => {

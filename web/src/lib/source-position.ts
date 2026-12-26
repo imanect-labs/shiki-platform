@@ -18,6 +18,9 @@ export type SourcePositionLimits = {
   maxCachedBytes: number;
   /// 1 分間に新しく読む数。覚えておける量を超える種類の名前を送り続けられても、展開で CPU を使い切らせない。
   maxLoadsPerMinute: number;
+  /// 新しい対応表の読み込みを待つ数と時間（ms）。超えた分は、記録を遅らせずに圧縮後の位置だけにする。
+  maxWaiting: number;
+  maxWaitMs: number;
 };
 
 /// いまのビルドでは、最大の対応表が 0.4MB・全部（634 個）で 9.4MB・いちばん重いものの展開が 20ms 弱（2026-12 に計測）。
@@ -25,6 +28,8 @@ const DEFAULT_LIMITS: SourcePositionLimits = {
   maxFileBytes: 2 * 1024 * 1024,
   maxCachedBytes: 4 * 1024 * 1024,
   maxLoadsPerMinute: 20,
+  maxWaiting: 8,
+  maxWaitMs: 1000,
 };
 
 /// 元のファイル名の形。対応表の中身も、そのままは信用しない。
@@ -44,14 +49,21 @@ export function sourcePositions(
   let loads = 0;
   // 読み込みは 1 つずつにする（同じ対応表を同時に二重に読まない・一度に多くのメモリを使わない）。
   let queue: Promise<unknown> = Promise.resolve();
+  let waiting = 0;
 
-  async function load(file: string): Promise<SourceMap | null> {
+  function cached(file: string): Entry | undefined {
     const hit = cache.get(file);
     if (hit) {
       cache.delete(file);
       cache.set(file, hit);
-      return hit.map;
     }
+    return hit;
+  }
+
+  async function load(file: string): Promise<SourceMap | null> {
+    // 順番を待つ間に、同じ対応表が読み終わっていることがある。
+    const hit = cached(file);
+    if (hit) return hit.map;
     const now = Date.now();
     if (now - windowStart >= 60_000) {
       windowStart = now;
@@ -70,11 +82,26 @@ export function sourcePositions(
     return entry.map;
   }
 
-  return async (position) => {
-    const loading = queue.then(() => load(position.file));
+  /// 順番を待って読む。待つ数か時間の上限を超えたら null（読み込みは続け、終われば次から使う）。
+  async function loadInTurn(file: string): Promise<SourceMap | null> {
+    if (waiting >= limits.maxWaiting) return null;
+    waiting += 1;
+    const loading = queue.then(() => load(file)).finally(() => (waiting -= 1));
     queue = loading.catch(() => {});
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), limits.maxWaitMs)));
     try {
-      const map = await loading;
+      return await Promise.race([loading, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return async (position) => {
+    try {
+      // 覚えているものは、ほかの対応表の読み込みを待たずに使う。
+      const hit = cached(position.file);
+      const map = hit ? hit.map : await loadInTurn(position.file);
       return map ? originOf(map, position) : undefined;
     } catch {
       return undefined;
@@ -99,7 +126,10 @@ function originOf(map: SourceMap, { line, column }: ErrorPosition): SourcePositi
   if (!("originalSource" in entry) || entry.generatedLine !== line - 1) return undefined;
   const file = String(entry.originalSource).replace(/^\.\//, "");
   if (!SRC_FILE.test(file) || file.split("/").includes("..")) return undefined;
-  return { src_file: file, src_line: entry.originalLine + 1, src_column: entry.originalColumn + 1 };
+  // 壊れた対応表は、例外にならずに負の行・列を返すことがある。
+  const { originalLine, originalColumn } = entry;
+  if (![originalLine, originalColumn].every((n) => Number.isInteger(n) && n >= 0)) return undefined;
+  return { src_file: file, src_line: originalLine + 1, src_column: originalColumn + 1 };
 }
 
 let shared: ReturnType<typeof sourcePositions> | null = null;
