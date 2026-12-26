@@ -624,8 +624,13 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
   });
 
   test("戻る操作でページが復元されても、同じタブの上限は別のページで送った分と合わせて数える", async ({ launchOptions }) => {
-    // Playwright は戻る操作の復元（bfcache）を切って起動するので、このテストだけ有効にしたブラウザを使う。
-    const browser = await chromium.launch({ ...launchOptions, ignoreDefaultArgs: ["--disable-back-forward-cache"] });
+    // Playwright は戻る操作の復元（bfcache）を切って起動するので、このテストだけ有効にしたブラウザを使う。既定の
+    // headless shell は復元そのものに対応していないため、一緒に入る通常の Chromium（`channel: "chromium"`）にする。
+    const browser = await chromium.launch({
+      ...launchOptions,
+      channel: "chromium",
+      ignoreDefaultArgs: ["--disable-back-forward-cache"],
+    });
     try {
       const ctx = await browser.newContext();
       await ctx.addCookies([{ name: "shiki_session", value: "synthetic", url: web.origin }]);
