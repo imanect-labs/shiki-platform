@@ -258,6 +258,7 @@ fn base_config(db_url: &str) -> AppConfig {
         insights: api::insights::InsightsConfig::default(),
         membership_reconcile: api::membership_reconcile::MembershipReconcileConfig::default(),
         egress: Default::default(),
+        map: api::config::MapConfig::default(),
     }
 }
 

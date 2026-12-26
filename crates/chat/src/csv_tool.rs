@@ -12,6 +12,8 @@ use serde::Deserialize;
 use tabular::{PatchOp, TabularService};
 use uuid::Uuid;
 
+use crate::csv_coords::PackedDms;
+
 /// tabular エラーを**モデルが読む error 観測**へ（fail-closed・存在秘匿）。
 fn denied(err: &tabular::TabularError) -> ToolOutcome {
     use tabular::TabularError as TE;
@@ -88,17 +90,41 @@ fn format_table(resp: &tabular::RunnerResponse, max_preview: usize) -> String {
             "data の列の名前: {row} 行目（上の行は表題として読まない）"
         );
     }
-    let _ = writeln!(out, "列: {}", resp.columns.join(", "));
-    if let Some(total) = resp.total_rows {
-        let _ = writeln!(out, "総行数: {total}");
+    // 度分秒をつなげた整数の座標は、10 進度に直した値を末尾の 2 列に足す。
+    let dms = PackedDms::find(&resp.columns, &resp.rows);
+    let mut columns: Vec<&str> = resp.columns.iter().map(String::as_str).collect();
+    if dms.is_some() {
+        columns.extend(PackedDms::HEADERS);
     }
-    for row in resp.rows.iter().take(max_preview) {
-        let cells: Vec<String> = row.iter().map(|c| c.clone().unwrap_or_default()).collect();
+    let _ = writeln!(out, "列: {}", columns.join(", "));
+    if let Some(total) = resp.total_rows {
+        // LIMIT・WHERE の後の行の数。「総行数」と書くと、モデルが CSV 全体の件数と読み違える。
+        let _ = writeln!(
+            out,
+            "この SQL の結果: {total} 行（CSV 全体の件数は count(*) で数える）"
+        );
+    }
+    let shown = resp.rows.len().min(max_preview);
+    for row in resp.rows.iter().take(shown) {
+        let mut cells: Vec<String> = row.iter().map(|c| c.clone().unwrap_or_default()).collect();
+        if let Some(dms) = &dms {
+            cells.extend(dms.cells(row));
+        }
         out.push_str(&cells.join(", "));
         out.push('\n');
     }
-    if resp.rows.len() > max_preview || resp.truncated {
-        out.push_str("…（結果は一部のみ表示）\n");
+    if let Some(dms) = &dms {
+        out.push_str(&dms.note(&resp.columns, &resp.rows));
+    }
+    if resp.rows.len() > shown || resp.truncated {
+        // 何行のうち何行を見せたかを書く。書かないと、モデルが見えた行を全部と思って答える。
+        let returned = resp.rows.len();
+        let or_more = if resp.truncated { "以上" } else { "" };
+        let _ = writeln!(
+            out,
+            "…（結果は一部のみ表示: {returned} 行{or_more}のうち先頭 {shown} 行。残りは見えていない。\
+             件数は count(*) で数え、見たい行は WHERE・GROUP BY で {max_preview} 行以内に絞る）"
+        );
     }
     out
 }
@@ -115,7 +141,11 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          空白（全角空白を含む）・括弧・記号を含む列名は \"発生日時　　年\" のように二重引用符で囲む。\
          列の型は値から推定される（先頭が 0 の \"000\" は文字列、\"11\" のようなコードは数値になる）。\
          合計・平均で型エラーなら CAST(\"死者数\" AS INTEGER)、LIKE・文字列比較で型エラーなら\
-         CAST(\"昼夜\" AS VARCHAR) のように変換する。";
+         CAST(\"昼夜\" AS VARCHAR) のように変換する。\
+         一度に見える行は 50 行まで（超えた分は見えない）。\
+         座標は 10 進度（例 35.681236）で使う。度分秒をつなげた整数（緯度 9 桁・経度 10 桁）の列は、\
+         結果に 10 進度の値が付くのでそれを使う（自分で計算しない）。SQL の中では dms_to_deg(\"緯度\", 90)・dms_to_deg(\"経度\", 180) で直せる。\
+         座標が空・0 の行は位置が分からない行なので WHERE で除き、除いた行の数も count(*) で数える。";
 
 /// csv.query の入力スキーマ。追加テーブルの上限・名前規則は tabular の定義を参照する（単一定義）。
 fn query_input_schema() -> serde_json::Value {
@@ -616,9 +646,25 @@ mod tests {
         let r = resp(vec![vec![Some("1".into()), None]], Some(42), false);
         let out = format_table(&r, 50);
         assert!(out.contains("列: a, b"));
-        assert!(out.contains("総行数: 42"));
+        assert!(out.contains("この SQL の結果: 42 行"));
         assert!(out.contains("1, "), "NULL セルは空文字へ: {out}");
         assert!(!out.contains("一部のみ表示"));
+    }
+
+    /// 度分秒の座標の列には、10 進度に直した値の列と説明が付く。
+    #[test]
+    fn format_table_adds_decimal_degrees_to_packed_dms() {
+        let cells = |r: [&str; 2]| r.iter().map(|c| Some((*c).to_string())).collect();
+        let mut r = resp(
+            vec![cells(["353000000", "1394536500"]), cells(["0", "0"])],
+            Some(2),
+            false,
+        );
+        r.columns = vec!["緯度".into(), "経度".into()];
+        let out = format_table(&r, 50);
+        assert!(out.contains("列: 緯度, 経度, 緯度（10進度）, 経度（10進度）"));
+        assert!(out.contains("353000000, 1394536500, 35.500000, 139.760139\n0, 0, , \n"));
+        assert!(out.contains("位置が分からない行は 1 行"));
     }
 
     #[test]
@@ -633,10 +679,18 @@ mod tests {
             out.contains("一部のみ表示"),
             "max_preview 超過で注記: {out}"
         );
-        assert!(!out.contains("総行数"), "total_rows None なら行数表示なし");
+        assert!(out.contains("5 行のうち先頭 2 行"), "見せた行の数: {out}");
+        assert!(
+            !out.contains("この SQL の結果"),
+            "total_rows None なら行数表示なし"
+        );
 
         let trunc = resp(vec![vec![Some("x".into()), Some("y".into())]], None, true);
-        assert!(format_table(&trunc, 50).contains("一部のみ表示"));
+        let out = format_table(&trunc, 50);
+        assert!(
+            out.contains("一部のみ表示") && out.contains("1 行以上のうち先頭 1 行"),
+            "打ち切りは「以上」と書く: {out}"
+        );
     }
 
     /// Excel の表の上の表題の行を飛ばしたときは、見出しにした行を添える（GAP-83）。

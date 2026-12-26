@@ -5,9 +5,9 @@
 
 import * as React from "react";
 import { AppWindow, BarChart3, Check, Copy, Download, FileSpreadsheet, FileText, Loader2, Table2 } from "lucide-react";
-import { isEmpty, parseBlock, toText, type Kind } from "@imanect/yui";
+import { isEmpty, parseBlock, toText, type Kind, type MapFigure } from "@imanect/yui";
 import { copyFigure, downloadFigure } from "@imanect/yui/export";
-import { YuiFigure, diagnosticsSummary } from "@imanect/yui/react";
+import { YuiFigure } from "@imanect/yui/react";
 
 import {
   DropdownMenu,
@@ -18,10 +18,12 @@ import {
 import Link from "next/link";
 
 import { DrivePicker } from "@/components/chat/drive-picker";
+import { BasemapMap } from "@/components/map/basemap-map";
 import { useOfficeTarget } from "@/components/office/office-target";
 import { toast } from "@/components/ui/use-toast";
 import { ChartInsertError, figureToChartInsert, insertChart, officeTargetKind } from "@/lib/office/chart-insert";
 import { cn } from "@/lib/utils";
+import { figureDropNote } from "@/lib/yui-map-dropped";
 import { CodeBlock } from "./code-block";
 import { useYuiActions } from "./yui-actions";
 import { WorkflowPickDialog, type WorkflowPickTarget } from "./workflow-pick-dialog";
@@ -35,6 +37,11 @@ const HTML_KINDS: ReadonlySet<Kind> = new Set(["app", "ask", "plan", "calc"]);
 /// （広げるとスマホで画面の端からはみ出す）。ノートの図も同じ揃え方にする。
 export function figureBleed(kind: Kind): string | undefined {
   return HTML_KINDS.has(kind) ? undefined : "-mx-3 sm:-mx-4";
+}
+
+/// 地図（map）は背景地図を重ねて描く（地図データが無ければ Yui の背景なしの図に戻る・design.md §4.7）。
+function renderBasemap(figure: MapFigure) {
+  return <BasemapMap figure={figure} fallbackClassName={figureBleed("map")} />;
 }
 
 /// app の図の、選択肢の多い choice（select で描かれる）を欄の見出しと結び付ける（BUG-297）。
@@ -111,6 +118,11 @@ export const UiFigure = React.memo(function UiFigure({
   // 書き終わっても描けない（種類が分からない・データが 1 件も無い）ときは、記述をそのまま見せる。
   const failed = complete && (!figure || result.diagnostics.some((d) => d.severity === "error"));
   const text = React.useMemo(() => (figure && !failed ? toText(figure) : ""), [figure, failed]);
+  // 描けなかった行の文。上限を超えた地図は数え直しがあるので、書き終わってから 1 度だけ作る。
+  const dropNote = React.useMemo(
+    () => (complete && figure && !failed ? figureDropNote(source, figure, result.diagnostics) : null),
+    [complete, figure, failed, source, result.diagnostics],
+  );
   const [asTable, setAsTable] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
   // 操作を持つ図（app・ask・plan）のボタン。確定した回答の中でだけ押せる（#604）。
@@ -154,7 +166,7 @@ export const UiFigure = React.memo(function UiFigure({
   const note = complete
     ? [
         truncated ? "生成が途中で終わったため、最後の行は表示していません" : null,
-        diagnosticsSummary(result.diagnostics),
+        dropNote,
       ]
         .filter(Boolean)
         .join("。")
@@ -246,6 +258,8 @@ export const UiFigure = React.memo(function UiFigure({
           key={actions_?.formKey ?? 0}
           figure={figure}
           className={figureBleed(figure.kind)}
+          // 生成中は地点が増えるたびに地図を作り直さないよう、書き終わってから背景地図を重ねる。
+          {...(complete ? { renderMap: renderBasemap } : {})}
           {...(actions_?.onAction ? { onAction: actions_.onAction } : {})}
           {...(actions_?.actionDisabledReason ? { actionDisabledReason: actions_.actionDisabledReason } : {})}
           {...(actions_?.invokedActions ? { invokedActions: actions_.invokedActions } : {})}

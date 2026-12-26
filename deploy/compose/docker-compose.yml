@@ -735,6 +735,9 @@ services:
       SHIKI__OFFICE__WEB_ORIGIN: ${SHIKI__OFFICE__WEB_ORIGIN:-http://localhost:3000}
       # スライドエディタ砂箱（第3リスナ /builtin/ 配信・Task 11.2）。イメージ同梱の dist を指す。
       SHIKI__GATEWAY__BUILTIN_DIR: ${SHIKI__GATEWAY__BUILTIN_DIR:-/opt/shiki/builtin}
+      # 背景地図のデータの置き場所（design.md §4.7）。ホスト側のディレクトリを SHIKI_MAP_DATA_HOST_DIR に書いた
+      # ときだけ有効になる（下の volumes でマウントする）。無ければ空＝地図データなしで、図は背景なしになる。
+      SHIKI__MAP__DATA_DIR: ${SHIKI_MAP_DATA_HOST_DIR:+/var/lib/shiki/map}
       # web 検索（Phase 4 web ツール）。dev 既定は stub（決定的）。本番は brave / tinyfish / searxng。
       SHIKI__WEBSEARCH__BACKEND: ${SHIKI__WEBSEARCH__BACKEND:-stub}
       SHIKI__WEBSEARCH__BRAVE_API_KEY: ${SHIKI__WEBSEARCH__BRAVE_API_KEY:-}
@@ -776,6 +779,8 @@ services:
     volumes:
       # Tantivy 全文インデックス（index-per-tenant）の永続化先。
       - shiki-index-data:/var/lib/shiki/index
+      # 背景地図のデータ（basemap.pmtiles）。ホスト側のディレクトリが未設定なら空のボリュームを付けるだけ。
+      - ${SHIKI_MAP_DATA_HOST_DIR:-shiki-map-data}:/var/lib/shiki/map:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -805,4 +810,5 @@ volumes:
   tempo-data:
   qdrant-data:
   hf-cache:
+  shiki-map-data:
   shiki-index-data:
