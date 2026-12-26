@@ -324,6 +324,8 @@ pub struct ShareSession {
     authz: Arc<dyn AuthzClient>,
     ctx: AuthContext,
     lease: ShareLease,
+    /// 引いたノードの組織（もう無いノードは `None`）。同じフォルダを相手の数だけ引き直さない。
+    orgs: Vec<(Uuid, Option<String>)>,
 }
 
 impl ShareSession {
@@ -341,6 +343,7 @@ impl ShareSession {
             authz: Arc::clone(authz),
             ctx: ctx.clone(),
             lease: ShareLease::acquire(db, ctx, ids).await?,
+            orgs: Vec::new(),
         })
     }
 
@@ -352,6 +355,64 @@ impl ShareSession {
     /// ロックを外す。
     pub async fn release(mut self) {
         self.lease.release().await;
+    }
+
+    /// ノードの組織。会話の持ち主の組織は変わりうるので、作業フォルダの組織はここで引く。
+    async fn node_org(&mut self, id: Uuid) -> Result<Option<String>, StorageError> {
+        if let Some((_, org)) = self.orgs.iter().find(|(known, _)| *known == id) {
+            return Ok(org.clone());
+        }
+        // org-sql: allow(組織を知るために引く。テナントは絞る)
+        let org: Option<String> =
+            sqlx::query_scalar("SELECT org FROM node WHERE id = $1 AND tenant_id = $2")
+                .bind(id)
+                .bind(self.ctx.tenant_id())
+                .fetch_optional(self.lease.conn()?)
+                .await?;
+        self.orgs.push((id, org.clone()));
+        Ok(org)
+    }
+
+    /// 作業フォルダの写しに editor の行があるのに、OpenFGA にはもう権限の無い相手。
+    ///
+    /// 解除の結果が分からないまま確定にも失敗すると、権限は消えたのに行と監査だけが古いまま残る。そのとき会話の
+    /// タプルも消えていれば、会話からは相手を見つけられない。行を手がかりに、会話の削除が片付ける。
+    pub async fn stale_editors(
+        &mut self,
+        folder_id: Uuid,
+    ) -> Result<Vec<ShareTarget>, StorageError> {
+        let Some(org) = self.node_org(folder_id).await? else {
+            return Ok(Vec::new());
+        };
+        let editor = Relation::Editor.as_str();
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT subject FROM node_direct_share \
+             WHERE tenant_id = $1 AND org = $2 AND node_id = $3 AND relation = $4",
+        )
+        .bind(self.ctx.tenant_id())
+        .bind(org)
+        .bind(folder_id)
+        .bind(editor)
+        .fetch_all(self.lease.conn()?)
+        .await?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ns = self.ctx.ns();
+        let tuples = self
+            .authz
+            .read_tuples(&ns.folder(&folder_id.to_string()), None)
+            .await?;
+        let held: Vec<ShareTarget> = tuples
+            .iter()
+            .filter(|t| t.relation == editor)
+            .filter_map(|t| ShareTarget::parse_subject(&ns, &t.user))
+            .collect();
+        Ok(rows
+            .iter()
+            .filter_map(|subject| ShareTarget::parse_local(subject))
+            .filter(|target| !held.contains(target))
+            .collect())
     }
 
     /// 手順を並べた順に付け（外し）、写しと監査を 1 つの Tx で確定する。
@@ -373,13 +434,7 @@ impl ShareSession {
         let mut steps = steps.to_vec();
         for step in &mut steps {
             if step.scope == Scope::Workspace {
-                // org-sql: allow(会話の持ち主の組織は変わりうるので、紐づいたフォルダの組織をここで引く。テナントは絞る)
-                step.org =
-                    sqlx::query_scalar("SELECT org FROM node WHERE id = $1 AND tenant_id = $2")
-                        .bind(step.object_id)
-                        .bind(self.ctx.tenant_id())
-                        .fetch_optional(self.lease.conn()?)
-                        .await?;
+                step.org = self.node_org(step.object_id).await?;
             }
         }
         let mut progress = Progress::default();
@@ -639,10 +694,16 @@ async fn begin_on_nodes<'c>(
     crate::db_tenant::set_tenant(&mut tx, ctx.tenant()).await?;
     // 撤去を始めたテナントは断る（撤去のロックが外れた後でも）。
     BlobStorage::protect_lifecycle_on(&mut tx, ctx.tenant()).await?;
-    let mut creators = Vec::new();
+    // 同じノードの手順がいくつあっても、行は 1 回だけ押さえる。
+    let mut seen: Vec<(Uuid, Option<String>)> = Vec::new();
+    let mut creators = Vec::with_capacity(steps.len());
     for step in steps {
         if step.scope == Scope::Thread {
             creators.push(None);
+            continue;
+        }
+        if let Some((_, creator)) = seen.iter().find(|(id, _)| *id == step.object_id) {
+            creators.push(creator.clone());
             continue;
         }
         let creator: Option<String> = sqlx::query_scalar(
@@ -656,6 +717,7 @@ async fn begin_on_nodes<'c>(
         if creator.is_none() && step.scope == Scope::Node {
             return Err(StorageError::NotFound);
         }
+        seen.push((step.object_id, creator.clone()));
         creators.push(creator);
     }
     Ok((tx, creators))

@@ -215,6 +215,15 @@ impl ShareTarget {
         }
     }
 
+    /// [`Self::local_subject`] の逆。解けなければ `None`。
+    pub fn parse_local(subject: &str) -> Option<Self> {
+        if let Some(id) = subject.strip_prefix("user:") {
+            return Some(ShareTarget::User { id: id.to_owned() });
+        }
+        let id = subject.strip_prefix("role:")?.strip_suffix("#member")?;
+        Some(ShareTarget::Role { id: id.to_owned() })
+    }
+
     /// OpenFGA Read で得た subject 文字列を共有先へ戻す。
     /// `user:<tenant>|<id>` → User、`role:<tenant>|<id>#member` → Role。
     /// 共有相手として解釈できない subject（他テナント・owner の user・parent の folder 等）は `None`。

@@ -385,7 +385,7 @@ pub(super) async fn revoke_all_shares(
             Some((ShareTarget::parse_subject(&ctx.ns(), &t.user)?, role))
         })
         .collect();
-    let steps = share_steps(
+    let mut steps = share_steps(
         ShareChange::Revoke,
         ctx,
         thread_id,
@@ -393,6 +393,16 @@ pub(super) async fn revoke_all_shares(
         &shares,
         trace_id,
     );
+    // 前の解除が途中で失敗し、権限は消えたのにフォルダの写しと監査だけが残った相手も、ここで片付ける。
+    if let Some(folder) = folder {
+        for target in session.stale_editors(folder).await.map_err(map_share)? {
+            if !shares.contains(&(target.clone(), ThreadRole::Editor)) {
+                steps.push(ShareStep::workspace(
+                    ctx, folder, thread_id, &target, trace_id,
+                ));
+            }
+        }
+    }
     session
         .apply(ShareChange::Revoke, &steps)
         .await

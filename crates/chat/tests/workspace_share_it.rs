@@ -13,7 +13,7 @@
     clippy::cognitive_complexity
 )]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +28,7 @@ use futures::{future::BoxFuture, FutureExt};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::object_store::S3Config;
 use storage::{ObjectStore, S3ObjectStore, ShareRole, ShareState, ShareTarget, StorageService};
+use tracing_subscriber::layer::SubscriberExt;
 use uuid::Uuid;
 
 struct Env {
@@ -1180,4 +1181,133 @@ async fn lock_waiters_leave_the_pool_free() {
     drop(holder);
     room.share(&alice, "bob", ThreadRole::Editor).await;
     room.assert_access(&env, &alice, "bob", true).await;
+}
+
+/// 会話の解除の結果が分からないまま確定にも失敗し、行と監査だけが古いまま残っても、会話の削除をやり直すと片付く。
+#[tokio::test]
+async fn delete_repairs_a_row_left_by_a_failed_revoke() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    for delete in [false, true] {
+        let room = room(&env, &alice, &alice, true).await;
+        room.share(&alice, "bob", ThreadRole::Editor).await;
+        let chat = chat_with(&env, Hooked::lose_and_blind(&env, room.thread)).await;
+        let refusal = refuse_rows(&env.pool, room.folder).await;
+        let failed = if delete {
+            chat.delete_thread(&alice, room.thread, None).await
+        } else {
+            chat.unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+                .await
+        };
+        sqlx::raw_sql(&refusal).execute(&env.pool).await.unwrap();
+        failed.unwrap_err();
+        // 権限は消えたのに、行だけが残っている。
+        for obj in [
+            alice.ns().folder(&room.folder.to_string()),
+            alice.ns().thread(&room.thread.to_string()),
+        ] {
+            assert!(!is_editor(&env, &alice, &obj, "bob").await);
+        }
+        assert_eq!(state(&env, &alice, room.folder).await, ShareState::Direct);
+
+        room.chat
+            .delete_thread(&alice, room.thread, None)
+            .await
+            .unwrap();
+        assert_eq!(rows(&env, &alice, room.folder).await, []);
+        let last: String = sqlx::query_scalar(
+            "SELECT action FROM audit_log \
+             WHERE tenant_id = $1 AND org = $2 AND object_id = $3 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(alice.tenant_id())
+        .bind(alice.org())
+        .bind(room.folder.to_string())
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        assert_eq!(last, "node.unshare");
+    }
+}
+
+/// 待つ上限には、プールの接続を待つ時間も入る。
+#[tokio::test]
+async fn waiting_for_a_connection_counts_toward_the_limit() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*env.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let held = pool.acquire().await.unwrap();
+    let started = tokio::time::Instant::now();
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(11_000)).await;
+        drop(held);
+    };
+    let begin = async {
+        let session =
+            storage::ShareSession::begin(&pool, &env.fga, &alice, vec![Uuid::new_v4()]).await;
+        (session.map(|_| ()), started.elapsed())
+    };
+    let ((refused, waited), ()) = tokio::join!(begin, release);
+    assert!(
+        matches!(refused, Err(storage::StorageError::Busy)),
+        "{refused:?}"
+    );
+    assert!(waited < Duration::from_millis(10_900), "{waited:?}");
+}
+
+/// `node` を引いた文の数。
+struct NodeReads(Arc<AtomicUsize>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for NodeReads {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        struct Summary(bool);
+        impl tracing::field::Visit for Summary {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "summary" {
+                    self.0 |= format!("{value:?}").contains("FROM node ");
+                }
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "summary" {
+                    self.0 |= value.contains("FROM node ");
+                }
+            }
+        }
+        if event.metadata().target() == "sqlx::query" {
+            let mut summary = Summary(false);
+            event.record(&mut summary);
+            if summary.0 {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// 作業フォルダの組織と作成者は、相手が何人でも 1 回ずつしか引かない。
+#[tokio::test]
+async fn folder_is_read_once_for_all_members() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    for i in 0..5 {
+        room.share(&alice, &format!("u{i}"), ThreadRole::Editor)
+            .await;
+    }
+    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+    let reads = Arc::new(AtomicUsize::new(0));
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(NodeReads(reads.clone())),
+    );
+    room.chat
+        .grant_workspace_to_members(&alice, room.thread)
+        .await
+        .unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
 }

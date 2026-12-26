@@ -31,7 +31,7 @@ pub(super) struct ShareLease {
 const LOCK_WAIT: &str = "20ms";
 const RETRY_WAIT: Duration = Duration::from_millis(80);
 
-/// ロックを待つ上限。超えたら [`StorageError::Busy`]（やり直せる誤り）を返す。
+/// ロックを待つ上限（プールの接続を待つ時間も含む）。超えたら [`StorageError::Busy`]（やり直せる誤り）を返す。
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl ShareLease {
@@ -47,16 +47,18 @@ impl ShareLease {
         ctx: &AuthContext,
         ids: Vec<Uuid>,
     ) -> Result<Self, StorageError> {
-        let start = tokio::time::Instant::now();
-        loop {
-            if let Some(lease) = Self::try_acquire(db, ctx, &ids).await? {
-                return Ok(lease);
+        let attempts = async {
+            loop {
+                if let Some(lease) = Self::try_acquire(db, ctx, &ids).await? {
+                    return Ok(lease);
+                }
+                tokio::time::sleep(RETRY_WAIT).await;
             }
-            if start.elapsed() >= ACQUIRE_TIMEOUT {
-                return Err(StorageError::Busy);
-            }
-            tokio::time::sleep(RETRY_WAIT).await;
-        }
+        };
+        // 途中で打ち切られた試行は、接続ごと閉じてロックを外す（`Drop`）。
+        tokio::time::timeout(ACQUIRE_TIMEOUT, attempts)
+            .await
+            .unwrap_or(Err(StorageError::Busy))
     }
 
     /// 1 回だけ試す。取れなければ接続を返して `None`。
