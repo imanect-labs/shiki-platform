@@ -47,7 +47,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::{sync::Arc, time::Duration};
 
 use authz::{AuthzClient, Namespace, ReadTupleKey, Relation, TenantId};
-use futures::{StreamExt as _, TryStreamExt as _};
 use sqlx::{postgres::PgPoolOptions, PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -63,7 +62,7 @@ const JOB_NAME: &str = "storage_node_direct_share_backfill";
 const PAGE: i64 = 200;
 /// タプルの読み取りの並行数の上限（起動直後の OpenFGA を、利用者の認可と取り合わない）。
 const READ_CONCURRENCY: usize = 8;
-/// 1 つのテナント・組織の分のタプルを読む時間の上限（その間、撤去・移行を待たせるので長く持たない）。
+/// 1 つの単位（[`READ_CONCURRENCY`] 件）のタプルを読む時間の上限（その間、撤去・移行を待たせるので長く持たない）。
 const READ_TIMEOUT: Duration = Duration::from_mins(1);
 /// 専用の接続の後片付けを待つ上限。
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -289,22 +288,26 @@ async fn copy_page(
     let mut rows = 0;
     for ((tenant, org), scope) in scopes {
         let tenant = TenantId::parse(tenant).map_err(|e| StorageError::Integrity(e.to_string()))?;
-        rows += copy_scope(db, authz, &tenant, &org, &scope).await?;
+        for unit in scope.chunks(READ_CONCURRENCY) {
+            rows += copy_unit(db, authz, &tenant, &org, unit).await?;
+        }
     }
     Ok(Some(Page { last, nodes, rows }))
 }
 
-/// 1 つのテナント・組織のノードを写す。
+/// 1 つのテナント・組織の、並べて読める数（[`READ_CONCURRENCY`]）までのノードを写す。
+///
+/// この単位で確定する。OpenFGA が遅くても、読み終えた分を捨てずに進み、撤去・移行を長く待たせない。
 ///
 /// テナントのロックを取ってからタプルを読み、同じ Tx で書く（モジュールの doc の「撤去・移行との排他」）。
 /// 撤去中・撤去済みのテナントには書かない。撤去でないのにロックを取れない（移行中など）ときと、ページを読んだ後に
 /// 別のテナントへ移ったノードがあるときは誤りを返す。飛ばすと、その共有を落としたまま済んだ印が付く。
-async fn copy_scope(
+async fn copy_unit(
     db: &PgPool,
     authz: &dyn AuthzClient,
     tenant: &TenantId,
     org: &str,
-    scope: &[NodeRef],
+    unit: &[NodeRef],
 ) -> Result<u64, StorageError> {
     let mut tx = crate::db_tenant::begin_tenant_tx(db, tenant).await?;
     match BlobStorage::protect_lifecycle_on(&mut tx, tenant).await {
@@ -325,7 +328,7 @@ async fn copy_scope(
         }
         Err(e) => return Err(e),
     }
-    let ids: Vec<Uuid> = scope.iter().map(|n| n.id).collect();
+    let ids: Vec<Uuid> = unit.iter().map(|n| n.id).collect();
     let here: HashSet<Uuid> = sqlx::query_scalar(
         "SELECT id FROM node WHERE tenant_id = $1 AND org = $2 AND id = ANY($3)",
     )
@@ -342,11 +345,7 @@ async fn copy_scope(
         return Err(StorageError::Locked);
     }
 
-    // 先に Vec にする（借りた要素の `map` をそのまま流すと、spawn する側で Send と判定されない）。
-    let reads: Vec<_> = scope.iter().map(|node| read_node(authz, node)).collect();
-    let read = futures::stream::iter(reads)
-        .buffer_unordered(READ_CONCURRENCY)
-        .try_collect::<Vec<_>>();
+    let read = futures::future::try_join_all(unit.iter().map(|node| read_node(authz, node)));
     let rows: Vec<(Uuid, Candidate)> = tokio::time::timeout(READ_TIMEOUT, read)
         .await
         .map_err(|_| StorageError::Integrity("タプルの読み取りが時間切れです".into()))??
@@ -430,7 +429,8 @@ async fn insert(
     .bind(&nodes)
     .fetch_all(&mut *conn)
     .await?;
-    // 台帳は取り消し済みの行も形跡に数える。監査の役割は、書いていない古い行も形跡に数える。
+    // 台帳は取り消し済みの行も形跡に数える。node_id の索引は生きている行にしか無いので、ノードのリンクから主キー
+    // （link_id, user_id）で引く。監査の役割は、書いていない古い行も形跡に数える。
     let copied = sqlx::query(
         "INSERT INTO node_direct_share (tenant_id, org, node_id, subject, relation) \
          SELECT $1, $2, c.node_id, c.subject, c.relation \
@@ -439,9 +439,12 @@ async fn insert(
           WHERE c.node_id = ANY($8) \
             AND (c.user_id IS NULL \
                  OR NOT (c.via_link \
-                         OR EXISTS (SELECT 1 FROM node_share_link_grant g \
-                                     WHERE g.tenant_id = $1 AND g.node_id = c.node_id \
-                                       AND g.user_id = c.user_id AND g.role = c.relation) \
+                         OR EXISTS (SELECT 1 FROM node_share_link l \
+                                      JOIN node_share_link_grant g \
+                                        ON g.tenant_id = $1 AND g.link_id = l.link_id \
+                                       AND g.user_id = c.user_id AND g.role = c.relation \
+                                     WHERE l.tenant_id = $1 AND l.org = $2 \
+                                       AND l.node_id = c.node_id) \
                          OR EXISTS (SELECT 1 FROM audit_log a \
                                      WHERE a.tenant_id = $1 AND a.org = $2 \
                                        AND a.object_type IN ('file', 'folder') \

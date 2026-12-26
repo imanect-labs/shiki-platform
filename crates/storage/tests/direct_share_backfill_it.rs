@@ -457,9 +457,10 @@ async fn only_one_replica_runs() {
     .await;
 }
 
-/// 決めた回数だけ `read_tuples` を失敗させる。
+/// `read_tuples` を、決めた回数だけ通した後、決めた回数だけ失敗させる。
 struct FailingReads {
     inner: Arc<dyn AuthzClient>,
+    pass: AtomicU32,
     left: AtomicU32,
 }
 
@@ -495,10 +496,11 @@ impl AuthzClient for FailingReads {
         o: &FgaObject,
         r: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
-        let failed = self
-            .left
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
-        if failed.is_ok() {
+        let take = |n: &AtomicU32| {
+            n.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        };
+        if !take(&self.pass) && take(&self.left) {
             return Err(AuthzError::Unexpected {
                 status: 503,
                 body: "down".into(),
@@ -538,6 +540,7 @@ async fn failure_leaves_no_mark() {
         // 1 回の試みは 4 回まで読む（初回とやり直し 3 回）。5 回目の失敗は次の試みがやり直す。
         let authz = FailingReads {
             inner: e.fga.clone(),
+            pass: AtomicU32::new(0),
             left: AtomicU32::new(5),
         };
         assert!(backfill_direct_shares(&e.pool, &authz).await.is_err());
@@ -557,6 +560,38 @@ async fn failure_leaves_no_mark() {
             e.mirror(folder).await,
             vec![row("t1", "user:bob", "viewer")]
         );
+    })
+    .await;
+}
+
+/// 同じページの途中で OpenFGA を読めなくなっても、読み終えた単位（8 件）は写したまま残る。
+#[tokio::test]
+async fn finished_units_survive_a_failure_in_the_same_page() {
+    with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        for i in 0..10 {
+            let folder = e.folder(&alice, &format!("共有{i}")).await;
+            e.share(&alice, folder, &user("bob"), ShareRole::Viewer)
+                .await;
+        }
+        e.forget_mirror().await;
+        let count = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM node_direct_share")
+                .fetch_one(&e.pool)
+                .await
+                .unwrap()
+        };
+        let authz = FailingReads {
+            inner: e.fga.clone(),
+            pass: AtomicU32::new(8),
+            left: AtomicU32::new(u32::MAX),
+        };
+        assert!(backfill_direct_shares(&e.pool, &authz).await.is_err());
+        assert_eq!(count().await, 8);
+        assert!(!e.marked().await);
+
+        assert!(matches!(e.run().await, DirectShareBackfill::Done { .. }));
+        assert_eq!(count().await, 10);
     })
     .await;
 }
