@@ -14,15 +14,16 @@ export type SourcePosition = { src_file: string; src_line: number; src_column: n
 export type SourcePositionLimits = {
   /// 読む対応表 1 つの大きさ（バイト）。
   maxFileBytes: number;
-  /// 覚えておく対応表の合計（ファイルの大きさで数える。展開すると、メモリではこの数倍になる）。
+  /// 覚えておく対応表の合計（ファイルの大きさで数える。展開すると、メモリでは 20 倍近くになる）。
   maxCachedBytes: number;
   /// 1 分間に新しく読む数。覚えておける量を超える種類の名前を送り続けられても、展開で CPU を使い切らせない。
   maxLoadsPerMinute: number;
 };
 
+/// いまのビルドでは、最大の対応表が 0.4MB・全部（634 個）で 9.4MB・いちばん重いものの展開が 20ms 弱（2026-12 に計測）。
 const DEFAULT_LIMITS: SourcePositionLimits = {
-  maxFileBytes: 8 * 1024 * 1024,
-  maxCachedBytes: 16 * 1024 * 1024,
+  maxFileBytes: 2 * 1024 * 1024,
+  maxCachedBytes: 4 * 1024 * 1024,
   maxLoadsPerMinute: 20,
 };
 
