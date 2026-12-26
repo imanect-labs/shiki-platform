@@ -4490,20 +4490,6 @@
     },
     {
       "path": "crates/storage/src/service/upload_gc.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "pending_upload",
-      "fingerprint": "ab38eaa9caafb18a"
-    },
-    {
-      "path": "crates/storage/src/service/upload_gc.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "pending_upload",
-      "fingerprint": "ab38eaa9caafb18a"
-    },
-    {
-      "path": "crates/storage/src/service/upload_gc.rs",
       "scope": "tenant",
       "rule": "scope/missing-predicate",
       "table": "node",
@@ -4515,20 +4501,6 @@
       "rule": "scope/missing-predicate",
       "table": "node",
       "fingerprint": "782d908102887dc1"
-    },
-    {
-      "path": "crates/storage/src/service/upload_gc.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "pending_upload",
-      "fingerprint": "ab38eaa9caafb18a"
-    },
-    {
-      "path": "crates/storage/src/service/upload_gc.rs",
-      "scope": "tenant",
-      "rule": "scope/missing-predicate",
-      "table": "pending_upload",
-      "fingerprint": "ab38eaa9caafb18a"
     },
     {
       "path": "crates/storage/src/service/upload_gc.rs",

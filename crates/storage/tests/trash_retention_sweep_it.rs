@@ -23,7 +23,7 @@ use std::time::Duration;
 use authz::client::{OpenFgaClient, OpenFgaConfig};
 use authz::{AuthContext, AuthzClient, Consistency, FgaObject, Principal, Relation};
 use chrono::Utc;
-use sqlx::{postgres::PgPoolOptions, Connection, PgConnection, PgPool};
+use sqlx::{postgres::PgPoolOptions, ConnectOptions, Connection, PgConnection, PgPool};
 use storage::object_store::S3Config;
 use storage::trash_retention::{TrashRetentionSweep, SWEEP_MAX_ROOTS};
 use storage::upload_gc_timer::run_upload_gc_cycle;
@@ -294,6 +294,19 @@ async fn gc_cycle_runs_trash_retention_and_purge_cleanup() {
     let obj = t.alice.ns().file(&old.id.to_string());
     wait_check(&c, &t.alice, Relation::Editor, &obj).await;
     enable(&c, &t, 30).await;
+
+    // 1 周は中断アップロードも全テナント横断で回収する。`storage_it` の回収のテストが用意した対象を先に
+    // 消さないよう、同じキーのロックを持つ（`storage_it` の `lock_upload_gc`）。
+    let mut gc_serial = c
+        .pool
+        .connect_options()
+        .connect()
+        .await
+        .expect("専用の接続");
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('upload_gc_it', 0))")
+        .execute(&mut gc_serial)
+        .await
+        .expect("テストのロック");
 
     let mut done = false;
     for _ in 0..50 {
