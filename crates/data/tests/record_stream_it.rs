@@ -424,11 +424,14 @@ fn upserts(ms: &[StreamMessage]) -> Vec<(Uuid, Value)> {
 
 #[tokio::test]
 async fn other_users_edit_reaches_the_grid_within_one_second() {
-    let Some((pool, authz)) = setup().await else {
+    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
         return;
     };
-    // 本番と同じ常駐タスク（250 ms 窓・既定設定）で計る。
-    let fx = fixture(pool, authz, StreamConfig::default()).await;
+    // 本番と同じ常駐タスク（250 ms 窓・既定設定）で計る。共有のデータベースでは、他テストの配信リレー（本番には
+    // 無い、別名の台帳 consumer）と派生値の再配信の台帳（`data_stream_fanout`）で待ち合い、相手の Tx の長さまで
+    // 計ってしまうので、専用のデータベースで計る。他のコンシューマの処理中でも届くことは
+    // `edits_are_delivered_while_other_consumers_hold_the_same_rows` が確かめる。
+    let fx = fixture(pool.clone(), authz, StreamConfig::default()).await;
     let mut s = fx
         .store
         .subscribe_records(&fx.bob, fx.table, None, None)
@@ -466,6 +469,9 @@ async fn other_users_edit_reaches_the_grid_within_one_second() {
     }
     eprintln!("他ユーザーの編集が届くまでの最悪値: {worst:?}");
     assert!(worst < Duration::from_secs(1), "{worst:?}");
+    drop(s);
+    drop(fx);
+    db.drop_db(&pool).await;
 }
 
 /// 配信と同じ outbox の行を処理する、別のコンシューマ。
