@@ -2576,6 +2576,27 @@ async fn purge_tenant_leaves_no_tenant_rows_anywhere() {
         .await
         .expect("upload");
 
+    // 直接の共有の写し（node_direct_share・0181）にも、共有の操作で行を作る。
+    service
+        .share_node(
+            &ctx_a,
+            file.id,
+            &ShareTarget::User { id: "peer".into() },
+            ShareRole::Viewer,
+            None,
+        )
+        .await
+        .expect("共有");
+    let mirrored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM node_direct_share WHERE tenant_id = $1 AND org = $2",
+    )
+    .bind(&ta)
+    .bind(&org)
+    .fetch_one(&pool)
+    .await
+    .expect("写しの集計");
+    assert_eq!(mirrored, 1, "写しの行が仕込めている");
+
     // 旧実装が取りこぼしていた代表テーブルへ行を仕込む（チャット・RAG 本文・利用量）。
     let thread_id = Uuid::new_v4();
     sqlx::query(
@@ -5613,6 +5634,27 @@ async fn rename_tenant_rows_moves_every_table() {
         .await
         .expect("upload");
 
+    // 直接の共有の写し（node_direct_share・0181）にも、共有の操作で行を作る。
+    service
+        .share_node(
+            &ctx_f,
+            file.id,
+            &ShareTarget::User { id: "peer".into() },
+            ShareRole::Viewer,
+            None,
+        )
+        .await
+        .expect("共有");
+    let mirrored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM node_direct_share WHERE tenant_id = $1 AND org = $2",
+    )
+    .bind(&from)
+    .bind(&org)
+    .fetch_one(&pool)
+    .await
+    .expect("写しの集計");
+    assert_eq!(mirrored, 1, "写しの行が仕込めている");
+
     // FK が tenant_id を参照する関係（親子）を含めて仕込む: workflow_run → step_execution。
     let run_id = Uuid::new_v4();
     sqlx::query(
@@ -5687,6 +5729,17 @@ async fn rename_tenant_rows_moves_every_table() {
             .map_or(0, |(_, m)| *m);
         assert_eq!(moved, *n, "{table} の行数が移行前後で一致すること");
     }
+    // 写しの subject はテナント名を含まない（移行しても古い名前が残らない）。
+    let subject: String = sqlx::query_scalar(
+        "SELECT subject FROM node_direct_share WHERE tenant_id = $1 AND org = $2 AND node_id = $3",
+    )
+    .bind(&to)
+    .bind(&org)
+    .bind(file.id)
+    .fetch_one(&pool)
+    .await
+    .expect("移行後の写し");
+    assert_eq!(subject, "user:peer");
     // node が生きている（FK が壊れていない）ことを実クエリで確認する。
     let node_org: Option<String> =
         sqlx::query_scalar("SELECT org FROM node WHERE id = $1 AND tenant_id = $2")

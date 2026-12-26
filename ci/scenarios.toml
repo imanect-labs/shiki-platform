@@ -60,6 +60,7 @@ pages = ["web/src/app/(auth)/page.tsx", "web/src/app/(auth)/c/**"]
 # shiki-browser はチャットの browser ツールの本体（docs/agent/browser.md・AB.3）。
 crates = ["shiki-chat", "shiki-rag", "shiki-agent-core", "shiki-bug-report", "shiki-browser"]
 e2e = [
+    "client-error.spec.ts",
     "admin-console.spec.ts",
     "agent-full-stack.spec.ts",
     "agent-tools.spec.ts",
@@ -126,6 +127,7 @@ e2e = [
 pages = ["web/src/app/(auth)/drive/**", "web/src/app/(auth)/file/**", "web/src/app/(auth)/pdf/**"]
 crates = ["shiki-chat"]
 e2e = [
+    "client-error.spec.ts",
     "agent-full-stack.spec.ts",
     "ai-live-edit-video.spec.ts",
     "approvals.spec.ts",
@@ -398,6 +400,7 @@ e2e = [
 pages = ["web/src/app/(auth)/store/**"]
 crates = ["shiki-store-catalog", "shiki-app-platform"]
 e2e = [
+    "client-error.spec.ts",
     "approvals.spec.ts",
     "create-with-ai.spec.ts",
     "list-load-failed.spec.ts",
@@ -447,7 +450,7 @@ e2e = [
 [scenario.settings]
 pages = ["web/src/app/(settings)/**"]
 crates = []
-e2e = ["admin-data.spec.ts", "custom-instructions.spec.ts", "sidebar-mobile.spec.ts", "user-preferences.spec.ts"]
+e2e = ["client-error.spec.ts", "admin-data.spec.ts", "custom-instructions.spec.ts", "sidebar-mobile.spec.ts", "user-preferences.spec.ts"]
 
 [scenario.reference]
 pages = ["web/src/app/reference/**"]
@@ -469,7 +472,7 @@ e2e = ["campaign-app01a.spec.ts", "campaign-app01b.spec.ts", "campaign-app02-rag
 [scenario.bug_reports]
 pages = ["web/src/app/(auth)/bug-reports/**", "web/src/app/(admin)/admin/bug-reports/**"]
 crates = ["shiki-bug-report"]
-e2e = ["bug-report-manual.spec.ts", "bug-report-approval.spec.ts"]
+e2e = ["bug-report-manual.spec.ts", "bug-report-approval.spec.ts", "client-error.spec.ts"]
 
 # Web サーバのトレース（OTel の計装・公開入口でのトレース文脈の破棄・URL 情報の整形）。ページは持たない。
 [scenario.observability]
@@ -481,8 +484,15 @@ paths = [
     "web/src/lib/inquiry.ts",
     "web/src/lib/client-timing.ts",
     "web/src/app/api/[...path]/route.ts",
+    "web/src/lib/beacon-receiver.ts",
     "web/src/app/api/client-timing/route.ts",
+    "web/src/lib/web-error.ts",
+    "web/src/lib/client-error.ts",
+    "web/src/components/errors/error-reporter.tsx",
+    "web/src/app/api/client-error/route.ts",
+    "web/e2e/fixtures/fail-server-render.cjs",
 ]
 crates = []
 # inquiry-id: 問い合わせ番号（合成の上流）とドライブ検索のブラウザ計測。
-e2e = ["otel-export.spec.ts", "inquiry-id.spec.ts"]
+# client-error: 画面で起きたエラーの記録と、日本語のエラー画面（合成の上流）。
+e2e = ["otel-export.spec.ts", "inquiry-id.spec.ts", "client-error.spec.ts"]
