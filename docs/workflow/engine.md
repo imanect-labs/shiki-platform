@@ -316,8 +316,8 @@ create table wait_subscription (
     --   after_event_id（テーブル単位の data の wait の停止時の outbox の位置） }
     spec       jsonb       not null default '{}',
     fired      boolean     not null default false,
-    -- 受付の突合（§9.2）を済ませた時刻。データ変更の wait と承認は停止のたびに空にし、ほか（ファイルの
-    -- 保存の wait・timer）は作る時点で埋める。
+    -- 受付の突合（§9.2）を済ませた時刻。データ変更の wait は停止のたびに空にし、ほか（ファイルの保存の wait・
+    -- 承認・timer）は作る時点で埋める。
     reconciled_at timestamptz,
     -- データ変更の wait の束縛（spec の scope の table・record）を写した生成列（workflow_trigger.scope_table と
     -- 同じ理由・migration 0123・D-194）。
@@ -357,7 +357,7 @@ create table workflow_approval (
         -- pending | approved | rejected | returned | withdrawn | expired | cancelled
     deadline      timestamptz,
     decided_by    text, decided_at timestamptz, decided_to text, decided_rev bigint, comment text,
-    reconciled_at timestamptz,                    -- 作る時点で埋める（受付の突合の印は購読に付ける・§9.6）
+    reconciled_at timestamptz,                    -- 受付の突合を済ませた時刻
     created_at    timestamptz not null default now(),
     updated_at    timestamptz not null default now(),
     primary key (tenant_id, approval_id),
@@ -1512,8 +1512,7 @@ cancel 要求済み run の失効リースは sweeper の対象外とする。cl
   を**同じ Tx**で行う（`wake_step_and_advance` の前段・後段の間に台帳を書く）。台帳の行をロックしてから決める（判断 API の
   受付が行のロックを持っていれば、その commit を待つ）。判断 API が添えたコメントは、遷移の後の rev・遷移した人・判断の種別が
   一致するものだけを採る。テーブル画面・ミニアプリ・別のワークフローからの遷移でも同じ承認が決まる。
-- **受付の突合**（relay の tick・購読の `reconciled_at IS NULL` の保留中。印を台帳の行に付けると、待たずに行のロックを取る
-  判断 API の受付が、印の更新と重なっただけで 409 `deciding` になるため、購読に付ける。印を台帳に付けていた前の版が作った承認は、台帳の印が空のものとして拾う）: 購読の commit より前に起きて配送済みになった遷移を、
+- **受付の突合**（relay の tick・`reconciled_at IS NULL` の保留中）: 購読の commit より前に起きて配送済みになった遷移を、
   実行主体の見え方で行を読み直して決める（いまの状態が `from_state` なら待ち続け、判断の状態ならその出口、それ以外・
   見えない（消えた）なら `withdrawn`）。承認の依頼の監査（`workflow.approval.request`）もここで書く。
 - **実行主体の失権**（D-62）: 実行主体の委譲・テーブルの権限が停止の後に外れてテーブルを読めないとき（委譲が無い・data が
@@ -1560,8 +1559,10 @@ cancel 要求済み run の失効リースは sweeper の対象外とする。cl
   持った 1 つの Tx で行う（遷移に成功した判断のコメントだけが commit される）。要求が取り消されても受付は最後まで走らせる
   （BUG-47）。受付は台帳の行のロックを持った接続のまま遷移でもう 1 本を使うので、同時に走る受付をプロセス内の枠（プールの
   上限の 4 分の 1・最低 1）に抑え、枠は接続を取る前に接続を持たずに待つ（3 秒で空かなければ 429・判断の受付でプールを
-  使い切らない）。同じ承認の受付がこのプロセスで進んでいれば枠も接続も取らずに、別のプロセスの受付・起床が台帳の行を
-  持っていれば `FOR UPDATE NOWAIT` で待たずに、409 `deciding` で返す。
+  使い切らない）。同じ承認の受付がこのプロセスで進んでいれば枠も接続も取らずに、別のプロセスで進んでいれば
+  受付だけが取る advisory lock で見分けて待たずに、409 `deciding` で返す。受付でない更新（突合の印・起床・期限・取消）が
+  台帳の行を持っていれば、短い Tx なので 0.5 秒まで待ってから、いま判断できるかを確かめ直す（待たずに断ると、ほかに
+  判断している人がいないのに 409 `deciding` になる・#1598）。待ち切れなければ 409 `deciding`。
 - **決着の監査**: `workflow.approval.resolve`（起床・取り下げ・期限切れ・実行主体の失権・system）・`workflow.approval.decide`（判断 API・承認者）。
 - 待機中の run は `max_parallel_runs` に数えない（§8.3）。
 

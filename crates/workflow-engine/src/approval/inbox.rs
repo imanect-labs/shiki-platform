@@ -9,6 +9,7 @@
 //! run（`cancel_requested`・ワークフローの削除など）のものも、ドレインを待たずに出さず、判断も受け付けない（BUG-128）。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -135,6 +136,11 @@ impl From<Row> for ApprovalRow {
     }
 }
 
+/// 判断の受付が、台帳の行を持つほかの更新（relay の突合の印・起床・期限・取消）を待つ上限。
+///
+/// 接続を 1 本持ったまま待つので短くする（待つのは枠を取った受付だけ・同じ承認の別の受付は待たずに断る）。
+const ROW_WAIT: Duration = Duration::from_millis(500);
+
 /// 台帳の列（受信箱と 1 件の取得で共通）。期限は承認と run の早い方。
 const COLUMNS: &str = "a.approval_id, a.workflow_id, a.run_id, a.table_id, a.record_id, a.title, \
      a.instructions, a.show_fields, a.decisions, a.from_state, a.suspend_rev, \
@@ -187,6 +193,8 @@ pub struct ApprovalStore {
     db: PgPool,
     /// 判断の受付の同時実行の枠（プールの上限より十分小さく抑える・[`decision_gate`]）。
     decisions: Arc<DecisionGate>,
+    /// 台帳の行のロックを待つ上限。
+    row_wait: Duration,
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -201,6 +209,7 @@ impl ApprovalStore {
         ApprovalStore {
             db,
             decisions: Arc::new(DecisionGate::new(slots)),
+            row_wait: ROW_WAIT,
         }
     }
 
@@ -347,6 +356,14 @@ impl ApprovalStore {
         Ok(out)
     }
 
+    /// 台帳の行のロックを待つ上限を変える（結合テスト用。既定は [`ROW_WAIT`]）。
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_row_wait(mut self, wait: Duration) -> Self {
+        self.row_wait = wait;
+        self
+    }
+
     /// 判断の受付を始める（判断 API・承認者本人の遷移の前）。台帳の行を `FOR UPDATE` でロックした Tx を返す。
     ///
     /// コメントは [`DecisionTx::put_comment`] でこの Tx に置き、遷移に成功したら [`DecisionTx::accept`]、
@@ -355,9 +372,11 @@ impl ApprovalStore {
     /// 期限・突合）は台帳の行をロックしてからコメントを読むので、遷移と同時に起きても commit を待って拾う。
     ///
     /// 受付は同時実行の枠（プロセス内・プールの上限の 4 分の 1）を接続を取る前に取り、接続を持たずに待つ。待ち切れ
-    /// なければ [`DecisionStart::Crowded`]（受付の 2 本目の接続を待つ間に、プールを使い切らない）。同じ承認の受付が
-    /// このプロセスで進んでいるか、ほかの受付・起床が台帳の行を持っていれば、待たずに [`DecisionStart::Busy`]
-    /// （`FOR UPDATE NOWAIT`・接続を持ったまま待たない）。台帳の行が無い・決まった・取り消された・別の判断を受け付け
+    /// なければ [`DecisionStart::Crowded`]（受付の 2 本目の接続を待つ間に、プールを使い切らない）。同じ承認の別の受付が
+    /// 進んでいれば（このプロセスは枠の印・別のプロセスは advisory lock で見分ける）、待たずに [`DecisionStart::Busy`]。
+    /// 受付でない更新（relay の突合の印・起床・期限・取消）が台帳の行を持っていれば、終わるのを短く待つ
+    /// （[`ROW_WAIT`]・待ち切れなければ [`DecisionStart::Busy`]）。どれも行を持つのは短い Tx で、待たずに断ると、
+    /// ほかに判断している人がいないのに「判断中」になる。台帳の行が無い・決まった・取り消された・別の判断を受け付け
     /// 済み・期限を過ぎた（承認の期限と run の期限の早い方・いまの時刻で）なら [`DecisionStart::Closed`]（遷移しない）。
     pub async fn begin_decision(
         &self,
@@ -370,10 +389,26 @@ impl ApprovalStore {
             Err(Refused::Crowded) => return Ok(DecisionStart::Crowded),
         };
         let mut tx = self.db.begin().await.map_err(map_db)?;
-        // 別の担当者の判断（遷移の間ロックを持つ）・起床が行を持っていれば、待たずに「判断中」。
+        // 別のプロセスの受付（遷移の間ずっと持つ）がいれば、待たずに「判断中」。この鍵を取るのは受付だけ。続く行の
+        // ロックを待つ上限もここで決める（元の値を控え、行のロックを取ったら戻す）。
+        let (lock_timeout, _, alone): (String, String, bool) = sqlx::query_as(
+            "SELECT current_setting('lock_timeout'), set_config('lock_timeout', $3, true), \
+                    pg_try_advisory_xact_lock(hashtextextended($1 || ':' || $2, 161))",
+        )
+        .bind(tenant_id)
+        .bind(approval_id.to_string())
+        .bind(format!("{}ms", self.row_wait.as_millis()))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_db)?;
+        if !alone {
+            return Ok(DecisionStart::Busy);
+        }
+        // 受付でない短い更新が行を持っていれば、終わるのを待つ。
+        // querylint: allow(scope/missing-predicate) 担当か（org を含む）は呼び出し側が get_assigned で確かめた後。主キーの 1 行
         let locked = sqlx::query_scalar::<_, Uuid>(
             "SELECT approval_id FROM workflow_approval \
-             WHERE tenant_id = $1 AND approval_id = $2 FOR UPDATE NOWAIT",
+             WHERE tenant_id = $1 AND approval_id = $2 FOR UPDATE",
         )
         .bind(tenant_id)
         .bind(approval_id)
@@ -385,6 +420,13 @@ impl ApprovalStore {
             Err(e) if lock_not_available(&e) => return Ok(DecisionStart::Busy),
             Err(e) => return Err(map_db(e)),
         }
+        // 上限は行のロックを取るまでに限る。残すと、遷移が済んだ後の確定（[`DecisionTx::accept`]）まで短い待ちで打ち
+        // 切られ、受け付けた判断とコメントを失う。
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(&lock_timeout)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db)?;
         // ロックを取ってから、いま判断できるかを確かめ直す（別の文なので、API が判断できるかを確かめた後に確定した
         // 起床・期限切れも見える）。
         // 期限は**いまの時刻**（`clock_timestamp()`・Tx の開始時刻ではない）で決める。ここで期限前なら、遷移と
@@ -446,7 +488,7 @@ pub struct AcceptedDecision {
 pub enum DecisionStart {
     /// 受け付けられる（台帳の行をロックした）。
     Open(DecisionTx),
-    /// 別の担当者の判断（または起床）が台帳の行を持っている。
+    /// 別の担当者の判断が進んでいる（または、ほかの更新が台帳の行を [`ROW_WAIT`] より長く持っている）。
     Busy,
     /// 判断の受付が混み合っていて、枠が空かなかった（しばらくしてから再試行できる）。
     Crowded,
@@ -516,7 +558,7 @@ impl DecisionTx {
     }
 }
 
-/// 行のロックを取れなかった（`NOWAIT`・SQLSTATE 55P03）。
+/// 行のロックを上限まで待っても取れなかった（`lock_timeout`・SQLSTATE 55P03）。
 fn lock_not_available(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("55P03"))
 }

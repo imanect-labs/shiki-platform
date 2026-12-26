@@ -215,11 +215,7 @@ impl RunStore {
         self.mark_reconciled(&c.subscriber).await
     }
 
-    /// 購読に受付の突合の印を付ける（データ変更の wait・承認で共通）。
-    pub(super) async fn mark_reconciled(
-        &self,
-        s: &EventWaitSubscriber,
-    ) -> Result<(), RunStoreError> {
+    async fn mark_reconciled(&self, s: &EventWaitSubscriber) -> Result<(), RunStoreError> {
         sqlx::query(
             "UPDATE wait_subscription SET reconciled_at = now() \
              WHERE tenant_id = $1 AND run_id = $2 AND step_path = $3 AND reconciled_at IS NULL",

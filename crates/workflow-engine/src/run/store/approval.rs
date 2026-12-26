@@ -119,16 +119,15 @@ pub(super) async fn suspend(
         "suspend_rev": a.suspend_rev,
         "approval": wait,
     });
-    // 承認の受付の突合（[`RunStore::approvals_to_reconcile`]）の印は、台帳ではなくこの購読に付ける（停止のたびに
-    // 空にする）。台帳の行は判断 API の受付が待たずにロックを取るので、印の更新が台帳の行を持つと、ほかに
-    // 判断している人がいないのに「判断中」（409）で断ってしまう。台帳の印（reconciled_at）は作る時点で埋める。
+    // 承認の取りこぼしは台帳の受付の突合（workflow_approval.reconciled_at）が埋めるので、データ変更の wait の
+    // 突合（BUG-42）は要らない（作る時点で印を付ける）。
     sqlx::query(
         "INSERT INTO wait_subscription \
          (tenant_id, run_id, step_path, kind, wake_at, timeout_at, source, spec, fired, reconciled_at) \
-         VALUES ($1, $2, $3, 'event', NULL, $4, $5, $6, false, NULL) \
+         VALUES ($1, $2, $3, 'event', NULL, $4, $5, $6, false, now()) \
          ON CONFLICT (tenant_id, run_id, step_path) DO UPDATE SET \
          kind = 'event', wake_at = NULL, timeout_at = $4, source = $5, spec = $6, fired = false, \
-         reconciled_at = NULL",
+         reconciled_at = now()",
     )
     .bind(tenant)
     .bind(claimed.run_id)
@@ -141,18 +140,17 @@ pub(super) async fn suspend(
     .map_err(map_db)?;
     let decisions = serde_json::to_value(&a.choices)
         .map_err(|e| RunStoreError::Internal(format!("approval decisions: {e}")))?;
-    // 再実行・再開では同じ承認 id を保留中へ戻して待ち直す（判断の結果を消す）。
-    // querylint: allow(scope/conflict-target) 承認 id は tenant と step の冪等キーから決まり、org は run ごとに 1 つ
+    // 再実行・再開では同じ承認 id を保留中へ戻して待ち直す（判断の結果と突合の印を消す）。
     sqlx::query(
         "INSERT INTO workflow_approval \
          (tenant_id, approval_id, org, workflow_id, run_id, step_path, node_id, table_id, record_id, \
-          title, instructions, show_fields, decisions, from_state, suspend_rev, deadline, reconciled_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now()) \
+          title, instructions, show_fields, decisions, from_state, suspend_rev, deadline) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
          ON CONFLICT (tenant_id, approval_id) DO UPDATE SET \
            table_id = $8, record_id = $9, title = $10, instructions = $11, show_fields = $12, \
            decisions = $13, from_state = $14, suspend_rev = $15, deadline = $16, status = 'pending', \
            decided_by = NULL, decided_at = NULL, decided_to = NULL, decided_rev = NULL, comment = NULL, \
-           reconciled_at = now(), accepted = NULL, updated_at = now()",
+           reconciled_at = NULL, accepted = NULL, updated_at = now()",
     )
     .bind(tenant)
     .bind(a.approval_id)
@@ -387,26 +385,13 @@ impl RunStore {
         &self,
         limit: i64,
     ) -> Result<Vec<PendingApproval>, RunStoreError> {
-        // querylint: allow(scope/missing-predicate) relay がテナントを問わず走査する突合（利用者の要求の経路ではない）
-        let sql = format!(
-            "{PENDING_FROM} AND w.kind = 'event' AND w.reconciled_at IS NULL \
-             ORDER BY a.created_at LIMIT $1"
-        );
-        let mut rows: Vec<PendingRow> = sqlx::query_as(&sql)
-            .bind(limit)
-            .fetch_all(&self.db)
-            .await
-            .map_err(map_db)?;
-        // 印を台帳に付けていた前の版のサーバーが作った承認（版の入れ替えの間・台帳の印が空）も拾う。条件を OR に
-        // すると、どちらの部分索引も使えず保留中の承認を毎回すべて読むので、分けて引く。
-        let old =
+        let sql =
             format!("{PENDING_FROM} AND a.reconciled_at IS NULL ORDER BY a.created_at LIMIT $1");
-        let old: Vec<PendingRow> = sqlx::query_as(&old)
+        let rows: Vec<PendingRow> = sqlx::query_as(&sql)
             .bind(limit)
             .fetch_all(&self.db)
             .await
             .map_err(map_db)?;
-        rows.extend(old);
         Ok(rows
             .into_iter()
             .filter_map(PendingRow::into_pending)
@@ -489,17 +474,17 @@ impl RunStore {
     }
 
     /// 受付の突合を済ませた印を付ける（待ち続ける承認・確定した承認とも）。
-    ///
-    /// 印は購読（`wait_subscription`）に付ける。台帳の行を更新するのは、前の版のサーバーが作った承認（台帳の印が
-    /// 空）だけ（[`suspend`]）。
-    pub async fn mark_approval_reconciled(&self, p: &PendingApproval) -> Result<(), RunStoreError> {
-        self.mark_reconciled(&p.subscriber).await?;
+    pub async fn mark_approval_reconciled(
+        &self,
+        tenant_id: &str,
+        approval_id: Uuid,
+    ) -> Result<(), RunStoreError> {
         sqlx::query(
             "UPDATE workflow_approval SET reconciled_at = now() \
              WHERE tenant_id = $1 AND approval_id = $2 AND reconciled_at IS NULL",
         )
-        .bind(&p.subscriber.tenant_id)
-        .bind(p.wait.approval_id)
+        .bind(tenant_id)
+        .bind(approval_id)
         .execute(&self.db)
         .await
         .map_err(map_db)?;

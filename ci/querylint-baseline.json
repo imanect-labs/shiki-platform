@@ -4731,13 +4731,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "workflow_approval",
-      "fingerprint": "b62a00d1781ebda6"
-    },
-    {
-      "path": "crates/workflow-engine/src/approval/inbox.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "workflow_approval",
       "fingerprint": "e2450320d393ec69"
     },
     {
@@ -5166,6 +5159,13 @@
       "rule": "scope/missing-predicate",
       "table": "workflow_run",
       "fingerprint": "f33b3698a374ede4"
+    },
+    {
+      "path": "crates/workflow-engine/src/run/store/approval.rs",
+      "scope": "org",
+      "rule": "scope/conflict-target",
+      "table": "workflow_approval",
+      "fingerprint": "63b5ac5a7559247c"
     },
     {
       "path": "crates/workflow-engine/src/run/store/approval.rs",

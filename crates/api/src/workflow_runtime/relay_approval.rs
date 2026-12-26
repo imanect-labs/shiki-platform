@@ -255,7 +255,9 @@ pub(super) async fn reconcile_approvals(deps: &RelayDeps<'_>) -> Result<(), anyh
             )
             .await;
         }
-        deps.runs.mark_approval_reconciled(&p).await?;
+        deps.runs
+            .mark_approval_reconciled(&p.subscriber.tenant_id, p.wait.approval_id)
+            .await?;
     }
     Ok(())
 }

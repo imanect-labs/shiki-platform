@@ -450,6 +450,58 @@ impl Env {
         d.accept(&accepted(who, rev)).await.unwrap();
     }
 
+    /// 承認の行を更新し、commit せずに持つ（受付でない短い更新の途中）。
+    async fn hold_ledger(
+        &self,
+        approval: Uuid,
+        sql: &'static str,
+    ) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut tx = self.pool.begin().await.unwrap();
+        let done = sqlx::query(sql)
+            .bind(&self.tenant)
+            .bind(approval)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+        tx
+    }
+
+    /// `held` が台帳の行を持つ間に判断を始め、受付がその行を待つのを見届けてから `held` を commit する。
+    async fn decide_while_held(
+        &self,
+        store: &std::sync::Arc<ApprovalStore>,
+        approval: Uuid,
+        mut held: sqlx::Transaction<'static, sqlx::Postgres>,
+    ) -> workflow_engine::DecisionStart {
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        let deciding = tokio::spawn({
+            let (store, tenant) = (std::sync::Arc::clone(store), self.tenant.clone());
+            async move { store.begin_decision(&tenant, approval).await.unwrap() }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(holder)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            assert!(!deciding.is_finished(), "行を持つ更新を待たずに答えた");
+            assert!(std::time::Instant::now() < deadline, "行のロックを待たない");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        held.commit().await.unwrap();
+        deciding.await.unwrap()
+    }
+
     /// 判断の受付を始める（台帳の行をロックする）。
     async fn open_decision(&self, approval: Uuid) -> workflow_engine::DecisionTx {
         match self
@@ -590,36 +642,10 @@ async fn approval_waits_for_the_decision_and_settles_the_ledger() {
         (mine.from_state.as_str(), mine.suspend_rev, mine.assignees),
         ("submitted", 4, 2)
     );
-    // 印は台帳の行に触れない: 判断の受付が台帳の行を持っていても、待たずに付く。台帳の行を取り合うと、逆に印の
-    // 更新と重なった判断が、ほかに判断している人がいないのに「判断中」（409）で断られる。
-    let deciding = env.open_decision(item.approval_id).await;
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        env.runs.mark_approval_reconciled(mine),
-    )
-    .await
-    .expect("判断の受付が台帳の行を持っていても、印を付けられる")
-    .unwrap();
-    deciding.rollback().await.unwrap();
-    let todo = env.runs.approvals_to_reconcile(1000).await.unwrap();
-    assert!(todo.iter().all(|p| p.wait.approval_id != item.approval_id));
-
-    // 前の版のサーバーが作った承認（購読の印は作る時点で付き、台帳の印が空）も材料に出て、印を付けると出ない。
-    sqlx::query(
-        "UPDATE workflow_approval SET reconciled_at = NULL WHERE tenant_id = $1 AND approval_id = $2",
-    )
-    .bind(&env.tenant)
-    .bind(item.approval_id)
-    .execute(&env.pool)
-    .await
-    .unwrap();
-    let todo = env.runs.approvals_to_reconcile(1000).await.unwrap();
-    let old: Vec<_> = todo
-        .iter()
-        .filter(|p| p.wait.approval_id == item.approval_id)
-        .collect();
-    assert_eq!(old.len(), 1);
-    env.runs.mark_approval_reconciled(old[0]).await.unwrap();
+    env.runs
+        .mark_approval_reconciled(&env.tenant, item.approval_id)
+        .await
+        .unwrap();
     let todo = env.runs.approvals_to_reconcile(1000).await.unwrap();
     assert!(todo.iter().all(|p| p.wait.approval_id != item.approval_id));
 
@@ -933,6 +959,75 @@ async fn cancelling_the_run_cancels_the_pending_approval() {
         .is_empty());
 }
 
+/// 受付でない更新が台帳の行を持つ一瞬に判断しても、「判断中」で断らずに待って受け付ける（#1598）。待つ間に承認が
+/// 決まったら「もう決まった」になる。上限まで待っても外れなければ「判断中」。
+#[tokio::test]
+async fn decisions_wait_for_short_ledger_updates() {
+    let Some(pool) = setup().await else { return };
+    let env = Env::new(pool).await;
+    let run = env.start(&approval_ir(None)).await;
+    let a = env.candidate().await.approval().unwrap().approval_id;
+    // 混んだ環境でも先に諦めないよう、上限を延ばした受付で確かめる。
+    let patient = std::sync::Arc::new(
+        ApprovalStore::new(env.pool.clone()).with_row_wait(std::time::Duration::from_secs(60)),
+    );
+
+    // 上限を過ぎても行が空かなければ「判断中」。
+    let mark = env
+        .hold_ledger(a, "UPDATE workflow_approval SET reconciled_at = now() WHERE tenant_id = $1 AND approval_id = $2")
+        .await;
+    assert!(matches!(
+        env.inbox.begin_decision(&env.tenant, a).await.unwrap(),
+        workflow_engine::DecisionStart::Busy
+    ));
+
+    // relay の突合の印と重なった判断は、印の commit を待って受け付ける。
+    let start = env.decide_while_held(&patient, a, mark).await;
+    let workflow_engine::DecisionStart::Open(d) = start else {
+        panic!("印の更新が終わったら判断を受け付ける");
+    };
+    d.rollback().await.unwrap();
+
+    // 待つ上限は行のロックを取るまで: 受け付けた後の書き込みは、上限（0.5 秒）より長く待っても失敗しない。
+    sqlx::query(
+        "INSERT INTO workflow_approval_comment (tenant_id, approval_id, rev, author, decision, body) \
+         VALUES ($1, $2, 5, 'bob', 'approve', '置き残し')",
+    )
+    .bind(&env.tenant)
+    .bind(a)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let hold = env
+        .hold_ledger(
+            a,
+            "UPDATE workflow_approval_comment SET body = body WHERE tenant_id = $1 AND approval_id = $2",
+        )
+        .await;
+    let mut d = env.open_decision(a).await;
+    let put = tokio::spawn(async move {
+        let approve = workflow_engine::ir::params::ApprovalDecisionKind::Approve;
+        d.put_comment(5, "bob", approve, "規程どおりです")
+            .await
+            .unwrap();
+        d.rollback().await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+    assert!(!put.is_finished(), "コメントの行が空くのを待っている");
+    hold.commit().await.unwrap();
+    put.await.unwrap();
+
+    // 待っている間に取り消されたら、「判断中」ではなく「もう決まった」。
+    let cancel = env
+        .hold_ledger(a, "UPDATE workflow_approval SET status = 'cancelled' WHERE tenant_id = $1 AND approval_id = $2")
+        .await;
+    assert!(matches!(
+        env.decide_while_held(&patient, a, cancel).await,
+        workflow_engine::DecisionStart::Closed { expired: false }
+    ));
+    env.forget_run(run).await;
+}
+
 /// 判断の受付（置く → 遷移 → 失敗なら外す）は台帳の行のロックを持った 1 つの Tx（BUG-47）。取り消した・落とした
 /// 受付のコメントは残らず、同じ人が同じ rev に置き直せる。受付の間に起きた起床（relay）は、その commit を待って
 /// 置いたコメントを拾う。受付が行を持っている間の別の受付は「判断中」になる。
@@ -956,7 +1051,7 @@ async fn decision_comments_live_and_die_with_the_decision_tx() {
     assert!(env.comments(a).await.is_empty());
 
     // 受付が行を持っている間の別の受付は、待たずに「判断中」（同じプロセスなら枠も接続も取らない・別のプロセス
-    // なら台帳の行の NOWAIT で・接続を持ったまま行のロックを待たない）。直前に落とした受付のロックは、ROLLBACK が
+    // なら advisory lock で・接続を持ったまま行のロックを待たない）。直前に落とした受付のロックは、ROLLBACK が
     // 届くまで残るので、外れるのを待ってから受け付ける（BUG-133）。
     let mut d = env.open_decision_after_drop(a).await;
     d.put_comment(5, "bob", approve, "規程どおりです")
