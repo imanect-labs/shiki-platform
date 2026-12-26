@@ -566,6 +566,7 @@ export function SlideWorkspace({
           open={exporting}
           onClose={() => onExportingChange(false)}
           prepare={flushEditor}
+          folder={imageFolder}
         />
       ) : null}
     </>
