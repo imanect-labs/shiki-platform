@@ -9,7 +9,7 @@ WITH c AS (
            coalesce(n.system, false) AS system
     FROM storage_event_outbox o LEFT JOIN node n ON n.id = o.node_id
     WHERE o.processed_at IS NULL
-    ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 64
+    ORDER BY o.id FOR NO KEY UPDATE OF o SKIP LOCKED LIMIT 64
 ), j AS (
     INSERT INTO job_queue (queue, tenant_id, payload, max_attempts, trace_id)
     SELECT 'rag_ingest', tenant_id,
