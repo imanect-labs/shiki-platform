@@ -124,10 +124,11 @@ async function holdAnimationFrames(page: Page): Promise<() => Promise<void>> {
       cancel: window.cancelAnimationFrame,
     };
     const queue = new Map<number, FrameRequestCallback>();
-    let id = 0;
-    // 溜めた分の番号は負にして、止める前に頼まれた本物の番号と取り違えない。
+    // 溜めた分の番号は、本物の番号と重ならない大きな数から振る。負の数は使わない: 吹き出しの位置を決める
+    // floating-ui が「まだ頼んでいない」の印に -1 を使い、そのまま取り消すので、溜めた分が消える。
+    let id = 1_000_000_000;
     window.requestAnimationFrame = (callback) => {
-      queue.set(--id, callback);
+      queue.set(++id, callback);
       return id;
     };
     window.cancelAnimationFrame = (handle) => {
