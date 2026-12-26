@@ -57,35 +57,44 @@ impl Normalized {
 
     /// 抜き書きが原文に現れる位置（バイト範囲）を、前から順に全部返す。無ければ空。
     ///
+    /// 数え方は [`Self::find_iter`]。出現が多くなり得るときは、そちらで必要な分だけ取る。
+    pub fn find_all(&self, excerpt: &str) -> Vec<Range<usize>> {
+        self.find_iter(excerpt).collect()
+    }
+
+    /// 抜き書きが原文に現れる位置（バイト範囲）を、前から順に 1 つずつ返す。
+    ///
     /// - 範囲は、一致した最初の文字から最後の文字まで。間の空白・約物は含み、両端の外側の約物は含まない。
     /// - **重なる出現も別々に返す**（「はははは」の中の「ははは」は 2 か所）。ただし原文の範囲が同じになる
     ///   もの（`⑪` → `11` の中の「1」）は 1 つにまとめる。
     /// - 正規化して空になる抜き書き（空白・約物だけ）は「見つからない」とする。
     /// - 部分文字列の照合なので、語や数値の途中にも一致する（「3.2%」は「13.2%」の中にも見つかる）。
-    pub fn find_all(&self, excerpt: &str) -> Vec<Range<usize>> {
+    pub fn find_iter<'a>(&'a self, excerpt: &str) -> impl Iterator<Item = Range<usize>> + 'a {
         let needle: Vec<char> = normalize(excerpt).chars().collect();
-        let mut found: Vec<Range<usize>> = Vec::new();
-        if needle.is_empty() {
-            return found;
-        }
         // KMP 法。重なる出現も、同じ文字が続く長い原文でも、長さの和に比例する時間で拾う。
         let borders = borders(&needle);
         let mut matched = 0;
-        for (i, c) in self.text.chars().enumerate() {
+        let mut last: Option<Range<usize>> = None;
+        self.text.chars().enumerate().filter_map(move |(i, c)| {
+            if needle.is_empty() {
+                return None;
+            }
             while matched > 0 && (matched == needle.len() || needle[matched] != c) {
                 matched = borders[matched - 1];
             }
             if needle[matched] == c {
                 matched += 1;
             }
-            if matched == needle.len() {
-                let span = self.spans[i + 1 - matched].start..self.spans[i].end;
-                if found.last() != Some(&span) {
-                    found.push(span);
-                }
+            if matched < needle.len() {
+                return None;
             }
-        }
-        found
+            let span = self.spans[i + 1 - matched].start..self.spans[i].end;
+            if last.as_ref() == Some(&span) {
+                return None;
+            }
+            last = Some(span.clone());
+            Some(span)
+        })
     }
 }
 

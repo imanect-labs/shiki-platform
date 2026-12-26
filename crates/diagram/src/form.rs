@@ -6,7 +6,8 @@
 
 use serde_json::{Map, Value};
 
-use crate::check::{Found, Issues};
+use crate::issue::{Found, IssueKind, Issues};
+use crate::json;
 use crate::model::Diagram;
 use crate::schema::{json_schema, DEFS};
 use crate::text::{clean, shortened, shown};
@@ -14,7 +15,7 @@ use crate::text::{clean, shortened, shown};
 /// `json` を型として読む。形の誤りがあれば全部返す（必ず 1 件以上）。
 pub(crate) fn read(json: &str) -> Result<Diagram, Issues> {
     let mut found = Found::default();
-    let value = match serde_json::from_str::<Value>(json) {
+    let value = match json::read(json, &mut found) {
         Ok(value) => value,
         Err(e) => {
             let fix = if e.is_eof() {
@@ -22,7 +23,15 @@ pub(crate) fn read(json: &str) -> Result<Diagram, Issues> {
             } else {
                 "JSON だけを、文法どおりに書く（前後に説明や ``` を付けない）"
             };
-            found.push(whole(), None, unreadable(json, &e), fix);
+            // 途中まで読んで見つけた重複より、文法の誤りを先に直してもらう。
+            let mut found = Found::default();
+            found.push(
+                IssueKind::Unreadable,
+                whole(),
+                None,
+                unreadable(json, &e),
+                fix,
+            );
             return Err(found.into_issues());
         }
     };
@@ -35,13 +44,15 @@ pub(crate) fn read(json: &str) -> Result<Diagram, Issues> {
     if !found.is_empty() {
         return Err(found.into_issues());
     }
-    // 同じ項目の重複は `Value` にすると消えるので、型は元の文字列から読む。
-    serde_json::from_str(json).map_err(|e| {
+    // スキーマに合う値は必ず型として読める（スキーマのテストが確かめる）。万一読めなくても、誤りとして返す。
+    serde_json::from_value(value).map_err(|e| {
+        let problem = format!("形を読めない: {}", shortened(&e.to_string()));
         found.push(
+            IssueKind::Unreadable,
             whole(),
             None,
-            unreadable(json, &e),
-            "その位置の項目を直す（同じ項目を 2 回書かない）",
+            problem,
+            "スキーマの形に合わせる",
         );
         found.into_issues()
     })
@@ -81,6 +92,7 @@ impl<'a> Walk<'a> {
         if !type_names(schema).any(|t| t == type_name(value)) {
             let expected: Vec<&str> = type_names(schema).map(type_label).collect();
             self.push(
+                IssueKind::WrongType,
                 path,
                 id,
                 format!("値が{}になっている", type_label(type_name(value))),
@@ -99,6 +111,7 @@ impl<'a> Walk<'a> {
                 if let Some(codes) = schema["enum"].as_array() {
                     if !codes.iter().any(|c| c == s) {
                         self.push(
+                            IssueKind::UnknownValue,
                             path,
                             id,
                             if clean(s) == *s {
@@ -128,7 +141,7 @@ impl<'a> Walk<'a> {
         let order = schema["required"].as_array().map_or(&[][..], Vec::as_slice);
         for key in order.iter().filter_map(Value::as_str) {
             let prop = &schema["properties"][key];
-            let at = join(path, key);
+            let at = json::join(path, key);
             if let Some(v) = map.get(key) {
                 self.value(prop, v, &at, id);
                 continue;
@@ -141,11 +154,18 @@ impl<'a> Walk<'a> {
             } else {
                 "項目を足す"
             };
-            self.push(&at, id, "項目が無い".to_owned(), fix.to_owned());
+            self.push(
+                IssueKind::MissingField,
+                &at,
+                id,
+                "項目が無い".to_owned(),
+                fix.to_owned(),
+            );
         }
         for key in map.keys().filter(|k| !order.iter().any(|o| o == *k)) {
             self.push(
-                &join(path, &shortened(key)),
+                IssueKind::UnknownField,
+                &json::join(path, key),
                 id,
                 "使えない項目がある".to_owned(),
                 format!("この項目を消す（使えるのは {}）", listed(order.iter())),
@@ -160,21 +180,20 @@ impl<'a> Walk<'a> {
             .map_or(schema, |name| &self.root["$defs"][name])
     }
 
-    fn push(&mut self, path: &str, id: Option<&str>, problem: String, fix: String) {
+    fn push(
+        &mut self,
+        kind: IssueKind,
+        path: &str,
+        id: Option<&str>,
+        problem: String,
+        fix: String,
+    ) {
         let path = if path.is_empty() {
             whole()
         } else {
             path.to_owned()
         };
-        self.found.push(path, id, problem, fix);
-    }
-}
-
-fn join(path: &str, key: &str) -> String {
-    if path.is_empty() {
-        key.to_owned()
-    } else {
-        format!("{path}.{key}")
+        self.found.push(kind, path, id, problem, fix);
     }
 }
 

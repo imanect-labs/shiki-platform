@@ -4,104 +4,21 @@
 //! 形の誤りがあるうちは中身の誤りは返さない。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use crate::form;
+use crate::issue::{Found, IssueKind, Issues};
 use crate::limits;
 use crate::model::{Diagram, Evidence};
-use crate::text::{clean, is_blank, is_id, shortened, shown};
+use crate::text::{clean, is_blank, is_id, shown};
 use crate::vocabulary::{relation_sentence, RelationKind};
 
-/// 誤り 1 件。どの項目も 1 行で、入力の文字列は整えて短くしてある（AI への再依頼や記録にそのまま使える）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Issue {
-    /// 場所（`edges[3].to` のような道筋）。
-    pub path: String,
-    /// その箱・線・枠の ID（読めたとき）。
-    pub id: Option<String>,
-    /// 何が悪いか。
-    pub problem: String,
-    /// どう直すか。
-    pub fix: String,
-}
-
-impl fmt::Display for Issue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.path)?;
-        if let Some(id) = &self.id {
-            write!(f, "（ID「{id}」）")?;
-        }
-        write!(f, ": {}。直し方: {}", self.problem, self.fix)
-    }
-}
-
-/// 1 回の検査で見つかった誤り（[`limits::MAX_ISSUES`] 件まで）。表示は 1 件 1 行。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Issues {
-    pub issues: Vec<Issue>,
-    /// 件数の上限で載せなかった誤りの数。
-    pub omitted: usize,
-}
-
-impl fmt::Display for Issues {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, issue) in self.issues.iter().enumerate() {
-            if i > 0 {
-                writeln!(f)?;
-            }
-            write!(f, "{issue}")?;
-        }
-        if self.omitted > 0 {
-            write!(f, "\nほかに {} 件", self.omitted)?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for Issues {}
-
-/// 誤りをためる入れ物。
-#[derive(Default)]
-pub(crate) struct Found {
-    issues: Vec<Issue>,
-    omitted: usize,
-}
-
+/// 中身の検査の部品。
 impl Found {
-    pub(crate) fn push(
-        &mut self,
-        path: String,
-        id: Option<&str>,
-        problem: impl Into<String>,
-        fix: impl Into<String>,
-    ) {
-        if self.issues.len() >= limits::MAX_ISSUES {
-            self.omitted += 1;
-            return;
-        }
-        self.issues.push(Issue {
-            path,
-            id: id.filter(|s| !is_blank(s)).map(shortened),
-            problem: problem.into(),
-            fix: fix.into(),
-        });
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.issues.is_empty()
-    }
-
-    pub(crate) fn into_issues(self) -> Issues {
-        Issues {
-            issues: self.issues,
-            omitted: self.omitted,
-        }
-    }
-
     /// 件数の上限。
     fn count(&mut self, path: String, id: Option<&str>, what: &str, len: usize, max: usize) {
         if len > max {
             self.push(
+                IssueKind::OverLimit,
                 path,
                 id,
                 format!("{what}が {len} 件ある（上限 {max} 件）"),
@@ -115,6 +32,7 @@ impl Found {
         let len = s.chars().count();
         if len > max {
             self.push(
+                IssueKind::OverLimit,
                 path,
                 id,
                 format!("{what}が {len} 文字ある（上限 {max} 文字）"),
@@ -126,7 +44,13 @@ impl Found {
     /// 空にできない名前。
     fn name(&mut self, path: String, id: Option<&str>, what: &str, s: &str, max: usize) {
         if is_blank(s) {
-            self.push(path, id, format!("{what}が空"), "見える文字で名前を書く");
+            self.push(
+                IssueKind::Empty,
+                path,
+                id,
+                format!("{what}が空"),
+                "見える文字で名前を書く",
+            );
         } else {
             self.chars(path, id, what, s, max);
         }
@@ -143,11 +67,18 @@ impl Found {
         for (i, id) in ids.enumerate() {
             let path = format!("{list}[{i}].id");
             if is_blank(id) {
-                self.push(path, None, format!("{what}の ID が空"), "短い符号を付ける");
+                self.push(
+                    IssueKind::Empty,
+                    path,
+                    None,
+                    format!("{what}の ID が空"),
+                    "短い符号を付ける",
+                );
                 continue;
             }
             if !is_id(id) {
                 self.push(
+                    IssueKind::InvalidId,
                     path.clone(),
                     Some(id),
                     format!("{what}の ID に使えない文字がある"),
@@ -163,6 +94,7 @@ impl Found {
             );
             if let Some(earlier) = first.get(id) {
                 self.push(
+                    IssueKind::DuplicateId,
                     path,
                     Some(id),
                     format!(
@@ -192,6 +124,7 @@ impl Found {
         }
         if is_id(to) {
             self.push(
+                IssueKind::UnknownReference,
                 path,
                 id,
                 format!("{what}{}が無い", shown(to)),
@@ -200,6 +133,7 @@ impl Found {
         } else {
             // 整えて見せると正しい ID と同じに見えることがあるので、文を分ける。
             self.push(
+                IssueKind::InvalidId,
                 path,
                 id,
                 format!(
@@ -244,6 +178,7 @@ pub fn parse(json: &str) -> Result<CheckedDiagram, Issues> {
     if json.len() > limits::MAX_INPUT_BYTES {
         let mut found = Found::default();
         found.push(
+            IssueKind::InputTooLarge,
             form::whole(),
             None,
             format!(
@@ -259,13 +194,15 @@ pub fn parse(json: &str) -> Result<CheckedDiagram, Issues> {
 }
 
 impl Diagram {
-    /// 名前と文の文字を整えて（制御文字・改行・見えない文字を除く）、中身を検査する。
+    /// 中身を検査し、通ったら名前と文の文字を整える（制御文字・改行・見えない文字を除く）。
+    ///
+    /// 文字数は整える前の値で数える（スキーマの `maxLength` と同じ）。整えて長くなることは無い。
     pub fn check(mut self) -> Result<CheckedDiagram, Issues> {
-        self.clean_texts();
         let mut found = Found::default();
         let node_ids = self.check_groups_and_nodes(&mut found);
         self.check_edges_and_aliases(&mut found, &node_ids);
         if found.is_empty() {
+            self.clean_texts();
             Ok(CheckedDiagram(self))
         } else {
             Err(found.into_issues())
@@ -362,6 +299,7 @@ impl Diagram {
             let spec = e.kind.spec();
             if spec.form(e.direction).is_none() {
                 found.push(
+                    IssueKind::InvalidDirection,
                     format!("{path}.direction"),
                     id,
                     format!(
@@ -375,6 +313,7 @@ impl Diagram {
             }
             if e.kind == RelationKind::Other && is_blank(&e.text) {
                 found.push(
+                    IssueKind::Empty,
                     format!("{path}.text"),
                     id,
                     format!("{}（{}）の線の文が空", e.kind.code(), spec.label),
@@ -403,6 +342,7 @@ impl Diagram {
             found.target(format!("{path}.second"), None, nodes, node_ids, &a.second);
             if a.first == a.second {
                 found.push(
+                    IssueKind::SelfAlias,
                     path,
                     None,
                     format!("同じ箱{}どうしの組になっている", shown(&a.first)),

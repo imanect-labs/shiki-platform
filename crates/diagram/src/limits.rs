@@ -36,6 +36,11 @@ pub const MAX_INPUT_BYTES: usize = 3 * 1024 * 1024;
 pub const MAX_ISSUES: usize = 50;
 /// 根拠 1 つに添える位置の数。1 文字の抜き書きが長い資料の全部に当たっても、結果を膨らませない。
 pub const MAX_POSITIONS: usize = 1000;
+/// 1 回の照合で読む資料のバイト数の合計（正規化した結果を照合の間だけ持つので、メモリの上限になる）。
+pub const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+/// 1 回の照合で走査するバイト数の合計（根拠ごとにその資料の長さを足す）。1 MB 弱の資料に、根拠が上限の数
+/// あっても収まる。
+pub const MAX_SCAN_BYTES: usize = 1024 * 1024 * 1024;
 
 /// スキーマへ差し込む上限: （型の名前, 項目, 上限）。配列なら `maxItems`、文字列なら `maxLength` になる。
 ///

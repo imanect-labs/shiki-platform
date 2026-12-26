@@ -135,7 +135,7 @@ fn excerpts_are_located_and_unfounded_ones_are_kept_with_a_mark() {
     assert_eq!(edge.statuses[2], EvidenceStatus::NotFound);
     assert_eq!(found(&edge.statuses[3]), ["金額は１００万円"]);
     assert_eq!(edge.statuses[4], EvidenceStatus::UnknownSource);
-    assert!(edge.is_supported() && !edge.is_missing());
+    assert!(edge.has_located_excerpt() && !edge.is_missing());
 
     // 根拠の無い箱も、結果にも図にも残る。
     let ids: Vec<&str> = report.nodes.iter().map(|n| n.id).collect();
@@ -148,9 +148,9 @@ fn excerpts_are_located_and_unfounded_ones_are_kept_with_a_mark() {
     assert_eq!(missing, [false, true, true]);
     assert_eq!(serde_json::to_value(d.diagram()).unwrap(), v);
 
-    // 書かれていても原文に無い根拠だけなら、確かめられていない。
+    // 書かれていても原文に無い根拠だけなら、見つかったものは無い。
     let empty = d.verify_evidence(&BTreeMap::from([("memo", "")]));
-    assert!(!empty.edges[0].is_supported() && !empty.edges[0].is_missing());
+    assert!(!empty.edges[0].has_located_excerpt() && !empty.edges[0].is_missing());
 }
 
 #[test]

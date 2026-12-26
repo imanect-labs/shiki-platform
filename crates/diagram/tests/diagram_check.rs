@@ -4,8 +4,10 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use common::{edge, example, node, parse, paths};
-use diagram::limits;
+use diagram::{limits, IssueKind};
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
@@ -128,13 +130,68 @@ fn unreadable_json_says_where_it_broke() {
         "{}",
         japanese
     );
+}
 
-    // 同じ項目を 2 回書いた JSON は、後の値を黙って採らずに断る。
-    let twice = text.replacen("\"id\":\"e1\"", "\"id\":\"e0\",\"id\":\"e1\"", 1);
-    assert_ne!(twice, text);
-    let issues = diagram::parse(&twice).unwrap_err().issues;
-    assert_eq!(issues.len(), 1);
-    assert!(issues[0].problem.contains("duplicate field"));
+/// 重複した項目は、後の値を黙って採らず、ほかの形の誤りと一緒に場所つきで返す。
+#[test]
+fn duplicate_fields_are_listed_with_the_other_form_errors() {
+    let mut v = example();
+    v["nodes"][0]["kind"] = json!("robot");
+    let text = v
+        .to_string()
+        .replacen("\"id\":\"g1\"", "\"id\":\"g0\",\"id\":\"g1\"", 1)
+        .replacen("\"id\":\"n1\"", "\"id\":\"n0\",\"id\":\"n1\"", 1);
+    let issues = diagram::parse(&text).unwrap_err();
+    let mut at: Vec<&str> = issues.issues.iter().map(|i| i.path.as_str()).collect();
+    at.sort_unstable();
+    assert_eq!(at, ["groups[0].id", "nodes[0].id", "nodes[0].kind"]);
+    assert_eq!(
+        issues.counts,
+        BTreeMap::from([(IssueKind::DuplicateField, 2), (IssueKind::UnknownValue, 1)])
+    );
+}
+
+/// 項目名の中の区切り文字を、道筋の区切りと取り違えない。
+#[test]
+fn unknown_field_names_are_quoted_when_they_look_like_a_path() {
+    let mut v = example();
+    v["nodes"][0].as_object_mut().unwrap().remove("name");
+    v["nodes[0].name"] = json!("阿部");
+    v["a\"b"] = json!(1);
+    assert_eq!(
+        paths(&v),
+        ["nodes[0].name", r#"["a\"b"]"#, r#"["nodes[0].name"]"#]
+    );
+}
+
+/// 文字数は整える前の値で数える（スキーマの `maxLength` を超える入力は、整えて収まっても断る）。
+#[test]
+fn length_is_counted_before_cleaning() {
+    for (at, path, max) in [
+        ("/groups/0/name", "groups[0].name", limits::MAX_NAME_CHARS),
+        ("/nodes/0/name", "nodes[0].name", limits::MAX_NAME_CHARS),
+        (
+            "/nodes/0/attributes/0/label",
+            "nodes[0].attributes[0].label",
+            limits::MAX_ATTRIBUTE_LABEL_CHARS,
+        ),
+        (
+            "/nodes/0/attributes/0/value",
+            "nodes[0].attributes[0].value",
+            limits::MAX_ATTRIBUTE_VALUE_CHARS,
+        ),
+        (
+            "/edges/0/text",
+            "edges[0].text",
+            limits::MAX_EDGE_TEXT_CHARS,
+        ),
+    ] {
+        for extra in [" ", "\u{200B}", "\n"] {
+            let mut v = example();
+            *v.pointer_mut(at).unwrap() = json!(format!("{}{extra}", "あ".repeat(max)));
+            assert_eq!(paths(&v), vec![path], "{extra:?}");
+        }
+    }
 }
 
 #[test]
@@ -297,6 +354,10 @@ fn issue_count_is_capped_and_the_rest_is_counted() {
     assert_eq!(issues.issues.len(), limits::MAX_ISSUES);
     assert_eq!(issues.omitted, 100 - limits::MAX_ISSUES);
     assert!(issues.to_string().ends_with("\nほかに 50 件"));
+    assert_eq!(
+        issues.counts,
+        BTreeMap::from([(IssueKind::InvalidDirection, 100)])
+    );
 }
 
 #[test]

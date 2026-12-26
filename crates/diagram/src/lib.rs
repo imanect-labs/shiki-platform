@@ -16,6 +16,8 @@ mod alias;
 mod check;
 mod evidence;
 mod form;
+mod issue;
+mod json;
 pub mod limits;
 mod model;
 mod schema;
@@ -23,8 +25,9 @@ mod text;
 mod vocabulary;
 
 pub use alias::{AliasOrigin, AliasPair};
-pub use check::{parse, CheckedDiagram, EdgeSentence, Issue, Issues};
+pub use check::{parse, CheckedDiagram, EdgeSentence};
 pub use evidence::{EvidenceReport, EvidenceStatus, ItemEvidence};
+pub use issue::{Issue, IssueKind, Issues};
 pub use model::{AliasCandidate, Attribute, Diagram, Edge, Evidence, Group, Node};
 pub use schema::json_schema;
 pub use vocabulary::{
