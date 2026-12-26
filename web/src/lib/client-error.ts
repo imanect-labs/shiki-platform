@@ -22,10 +22,11 @@ import {
 
 /// 1 つのタブから送る上限。
 export const MAX_PER_TAB = 20;
-/// そのうち API 呼び出しの失敗の分。止まった API を画面が呼び続けても、画面のエラーを送る枠を残す。
-export const MAX_API_PER_TAB = 10;
+/// そのうち API 呼び出しの失敗の分（5xx と通信の失敗のそれぞれ）。止まった API を画面が呼び続けても、画面のエラーを送る
+/// 枠を残す。通信の失敗は記録も届いていないことがある（`sendBeacon` は受け付けただけで true を返す）ので、5xx と枠を分ける。
+export const MAX_API_PER_SOURCE = 5;
 /// 同じ画面・同じ失敗（種類・メソッド・status）の分。番号は 1 回ごとに違うので数件は残すが、定期的な取り直しの失敗だけで
-/// API の枠を使い切らない。
+/// 枠を使い切らない。
 export const MAX_SAME_API_FAILURE = 3;
 const STORAGE_KEY = "shiki.web-error";
 /// ログイン前の画面。セッションが無く受け口が受けないので送らない。
@@ -133,11 +134,13 @@ export function reportApiFailure(from: string | undefined, method: string, res?:
     if (typeof navigator.sendBeacon !== "function" || from === LOGIN_ROUTE) return;
     // 画面を移ると、ブラウザは応答待ちの通信を切る。Chromium では通信の失敗と同じ TypeError になるが、失敗ではない。
     if (!res && leaving) return;
+    // 端末が通信できない間は送っても届かないので、枠を使わない。
+    if (navigator.onLine === false) return;
     const source = res ? "api_5xx" : "api_network";
     const state = tabState();
     const key = ["api", source, method, res?.status ?? "", from ?? ""].join("|");
     if (state.sent.length >= MAX_PER_TAB) return;
-    if (state.sent.filter((k) => k.startsWith("api|")).length >= MAX_API_PER_TAB) return;
+    if (state.sent.filter((k) => k.startsWith(`api|${source}|`)).length >= MAX_API_PER_SOURCE) return;
     if (state.sent.filter((k) => k === key).length >= MAX_SAME_API_FAILURE) return;
     const inquiryId = res?.headers.get(INQUIRY_HEADER);
     send(state, key, {

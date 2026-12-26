@@ -609,18 +609,50 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await settle();
     expect(added()).toHaveLength(3);
     expect(new Set(added().map((l) => l.inquiry_id)).size).toBe(3);
-    // 違う失敗が続いても、API の分は 10 件まで。読み込み直しても増えない。
+    // 違う失敗が続いても、5xx は 5 件まで。読み込み直しても増えない。
     for (let s = 501; s < 508; s++) await call(`/files/${s}`, 5);
-    await expect.poll(() => added().length).toBe(10);
+    await expect.poll(() => added().length).toBe(5);
     await page.reload();
     await expect(page.getByText(REPORT.title)).toBeVisible();
     await exposeApiFetch();
     await call("/files/507", 5);
     await settle();
-    expect(beacons).toHaveLength(10);
+    expect(beacons).toHaveLength(5);
     // 画面のエラーはまだ送れる。
     await page.evaluate(() => void Promise.reject(new Error("x")));
     await expect.poll(() => added().at(-1)?.source).toBe("unhandled_rejection");
+  });
+
+  test("記録が届かない間に失敗を重ねても、復旧した後の 5xx は番号つきで残る", async () => {
+    await openReports();
+    await exposeApiFetch();
+    const cut = (methods: string[], times: number) =>
+      page.evaluate(
+        async ([ms, n]) => {
+          const api = (window as unknown as { __api: Api }).__api;
+          for (const method of ms as string[]) {
+            for (let i = 0; i < Number(n); i++) await api("/files/cut", { method }).catch(() => {});
+          }
+        },
+        [methods, times] as const,
+      );
+    const all = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+    // 端末が通信できない間は、送ろうとしない。
+    await context.setOffline(true);
+    await cut(all, 5);
+    await context.setOffline(false);
+    await settle();
+    expect(beacons).toHaveLength(0);
+    // 端末はつながっているのに web に届かない間は、記録も届かない（送ろうとするのは 5 件まで）。
+    await page.route("**/api/{files,client-error}*{,/**}", (r) => r.abort("connectionrefused"));
+    await cut(all, 5);
+    await settle();
+    expect(added()).toHaveLength(0);
+    await page.unrouteAll();
+    backend.fail.set("/files/500", 500);
+    await page.evaluate(() => (window as unknown as { __api: Api }).__api("/files/500"));
+    await expect.poll(() => added().length).toBe(1);
+    expect(added()[0]).toMatchObject({ source: "api_5xx", inquiry_id: backend.inquiries.get("/files/500")![0] });
   });
 
   for (const [name, setup] of [
