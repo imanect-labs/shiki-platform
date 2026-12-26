@@ -2,11 +2,19 @@
 //!
 //! 専用 DB は 1 つ約 110 MB あり、消し忘れると共有の Postgres に流すたびに溜まる。テストの途中の
 //! assert で落ちても消えるよう、片付けは [`IsolatedDb`] の `Drop` で行う。
+//!
+//! storage・data の結合テストも `#[path]` でこのファイルを読む（`outbox_gc_isolated_it`・`record_stream_it`）。
 
 use std::future::Future;
 use std::time::Duration;
 
 use sqlx::postgres::PgPoolOptions;
+
+/// マイグレーションを 1 つずつ流すための advisory lock のキー（管理用 DB の上で取る）。
+///
+/// 空の DB へのマイグレーションは 1 回で約 4 千のロックを取り、ロック表は全データベースで共有なので、4 つ
+/// 重なると既定の上限すれすれになる（溢れると `out of shared memory` で、無関係の接続も落ちる）。
+const MIGRATE_LOCK: &str = "shiki:test:isolated-db-migrate";
 
 /// 片付け 1 つにかける時間の上限。Postgres や OpenFGA が応答しなくても、テストの結果の報告と
 /// ほかの片付けを止めない。
@@ -44,11 +52,16 @@ impl IsolatedDb {
             name,
             url: url.to_string(),
         };
+        // 接続を閉じるとロックは外れる（途中で panic しても、ほかのテストを待たせ続けない）。
+        sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
+            .bind(MIGRATE_LOCK)
+            .execute(&admin)
+            .await
+            .expect("マイグレーションの順番を待てること");
         sqlx::query(&format!("CREATE DATABASE {}", db.name))
             .execute(&admin)
             .await
             .expect("テスト用 DB を作れること");
-        admin.close().await;
         let pool = PgPoolOptions::new()
             .max_connections(1)
             .connect(db.url())
@@ -59,6 +72,7 @@ impl IsolatedDb {
             .await
             .expect("マイグレーション適用");
         pool.close().await;
+        admin.close().await;
         Some(db)
     }
 
