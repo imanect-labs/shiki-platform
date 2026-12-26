@@ -54,7 +54,7 @@ git switch -c <branch-name> origin/main   # 作業中のブランチは git reba
 - 新規 migration は既存の最大番号 +1。番号重複は新規 DB でだけ壊れるため CI で弾いている。
 - E2E spec・ページ・クレートを足したら `ci/scenarios.toml`（PR の CI が回す E2E を選ぶ表）に載せる。載せ忘れは `python3 scripts/ci-select.py check` が落とす（直し方は `pr` スキルの `references/gates.md`）。
 - `vendor/` は所有フォーク。品質ゲート（1000 行 / カバレッジ / clippy / machete）の対象外で、`docs/sandbox/fork-policy.md`（secure-exec）／`docs/jtd/fork-policy.md`（openjtd）に従う。サンドボックス由来の入力・アップロードされた文書バイナリは敵対的として扱う。
-- workspace 外のクレート（`vendor/secure-exec`・`vendor/openjtd/rjtd`・`crates/script-runtime/{guest,fuzz}`・`crates/tabular/runner`）はワークスペースのコマンドでは検査されない。`--manifest-path` で個別に回す。
+- workspace 外のクレート（`vendor/secure-exec`・`vendor/openjtd/rjtd`・`crates/script-runtime/{guest,fuzz}`・`crates/tabular/runner`・`desktop`）はワークスペースのコマンドでは検査されない。`--manifest-path` で個別に回す。
 - tenant・org の表を読み書きする SQL は `tenant_id = <パラメータ>`（org の表なら `org = <パラメータ>` も）を AND の等式で書く。JOIN 先にも明示する。CI の querylint（`imanect-labs/querylint`・社内発の OSS）が構文木で検査し、既存分は `ci/querylint-baseline.json` で見逃している。直し方は `pr` スキルの `references/gates.md`。
 
 ## 検証コマンド（`.github/workflows/ci.yml` が正）
