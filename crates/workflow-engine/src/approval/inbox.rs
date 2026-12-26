@@ -136,7 +136,7 @@ impl From<Row> for ApprovalRow {
     }
 }
 
-/// 判断の受付が、台帳の行を持つほかの更新（relay の突合の印・起床・期限・取消）を待つ上限。
+/// 判断の受付が、台帳の行を持つほかの更新（relay の突合の印・起床・期限・取消）を待つ上限（続けて重なっても合計）。
 ///
 /// 接続を 1 本持ったまま待つので短くする（待つのは枠を取った受付だけ・同じ承認の別の受付は待たずに断る）。
 const ROW_WAIT: Duration = Duration::from_millis(500);
@@ -391,8 +391,8 @@ impl ApprovalStore {
         let mut tx = self.db.begin().await.map_err(map_db)?;
         // 別のプロセスの受付（遷移の間ずっと持つ）がいれば、待たずに「判断中」。この鍵を取るのは受付だけ。続く行の
         // ロックを待つ上限もここで決める（元の値を控え、行のロックを取ったら戻す）。
-        let (lock_timeout, _, alone): (String, String, bool) = sqlx::query_as(
-            "SELECT current_setting('lock_timeout'), set_config('lock_timeout', $3, true), \
+        let (statement_timeout, _, alone): (String, String, bool) = sqlx::query_as(
+            "SELECT current_setting('statement_timeout'), set_config('statement_timeout', $3, true), \
                     pg_try_advisory_xact_lock(hashtextextended($1 || ':' || $2, 161))",
         )
         .bind(tenant_id)
@@ -404,7 +404,8 @@ impl ApprovalStore {
         if !alone {
             return Ok(DecisionStart::Busy);
         }
-        // 受付でない短い更新が行を持っていれば、終わるのを待つ。
+        // 受付でない短い更新が行を持っていれば、終わるのを待つ。上限は文全体に掛ける（`lock_timeout` は待ちごとに
+        // 数え直すので、突合の印と取消のように更新が続けて重なると、合計が上限を超える）。
         // querylint: allow(scope/missing-predicate) 担当か（org を含む）は呼び出し側が get_assigned で確かめた後。主キーの 1 行
         let locked = sqlx::query_scalar::<_, Uuid>(
             "SELECT approval_id FROM workflow_approval \
@@ -417,13 +418,13 @@ impl ApprovalStore {
         match locked {
             Ok(Some(_)) => {}
             Ok(None) => return Ok(DecisionStart::Closed { expired: false }),
-            Err(e) if lock_not_available(&e) => return Ok(DecisionStart::Busy),
+            Err(e) if wait_expired(&e) => return Ok(DecisionStart::Busy),
             Err(e) => return Err(map_db(e)),
         }
         // 上限は行のロックを取るまでに限る。残すと、遷移が済んだ後の確定（[`DecisionTx::accept`]）まで短い待ちで打ち
         // 切られ、受け付けた判断とコメントを失う。
-        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
-            .bind(&lock_timeout)
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(&statement_timeout)
             .execute(&mut *tx)
             .await
             .map_err(map_db)?;
@@ -558,9 +559,10 @@ impl DecisionTx {
     }
 }
 
-/// 行のロックを上限まで待っても取れなかった（`lock_timeout`・SQLSTATE 55P03）。
-fn lock_not_available(e: &sqlx::Error) -> bool {
-    matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("55P03"))
+/// 行のロックを上限まで待っても取れなかった（`statement_timeout`・SQLSTATE 57014。DB 側に短い `lock_timeout` が設定
+/// されていれば 55P03）。
+fn wait_expired(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(d) if matches!(d.code().as_deref(), Some("57014" | "55P03")))
 }
 
 #[cfg(test)]

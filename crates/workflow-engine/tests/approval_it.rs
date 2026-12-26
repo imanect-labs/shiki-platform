@@ -467,21 +467,12 @@ impl Env {
         tx
     }
 
-    /// `held` が台帳の行を持つ間に判断を始め、受付がその行を待つのを見届けてから `held` を commit する。
-    async fn decide_while_held(
-        &self,
-        store: &std::sync::Arc<ApprovalStore>,
-        approval: Uuid,
-        mut held: sqlx::Transaction<'static, sqlx::Postgres>,
-    ) -> workflow_engine::DecisionStart {
+    /// `held` の接続が、ほかの接続を待たせるまで待つ。
+    async fn wait_blocked_by(&self, held: &mut sqlx::Transaction<'static, sqlx::Postgres>) {
         let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *held)
+            .fetch_one(&mut **held)
             .await
             .unwrap();
-        let deciding = tokio::spawn({
-            let (store, tenant) = (std::sync::Arc::clone(store), self.tenant.clone());
-            async move { store.begin_decision(&tenant, approval).await.unwrap() }
-        });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let waiting: bool = sqlx::query_scalar(
@@ -492,12 +483,25 @@ impl Env {
             .await
             .unwrap();
             if waiting {
-                break;
+                return;
             }
-            assert!(!deciding.is_finished(), "行を持つ更新を待たずに答えた");
             assert!(std::time::Instant::now() < deadline, "行のロックを待たない");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    /// `held` が台帳の行を持つ間に判断を始め、受付がその行を待つのを見届けてから `held` を commit する。
+    async fn decide_while_held(
+        &self,
+        store: &std::sync::Arc<ApprovalStore>,
+        approval: Uuid,
+        mut held: sqlx::Transaction<'static, sqlx::Postgres>,
+    ) -> workflow_engine::DecisionStart {
+        let deciding = tokio::spawn({
+            let (store, tenant) = (std::sync::Arc::clone(store), self.tenant.clone());
+            async move { store.begin_decision(&tenant, approval).await.unwrap() }
+        });
+        self.wait_blocked_by(&mut held).await;
         held.commit().await.unwrap();
         deciding.await.unwrap()
     }
@@ -1028,6 +1032,57 @@ async fn decisions_wait_for_short_ledger_updates() {
     env.forget_run(run).await;
 }
 
+/// 受付でない更新が続けて重なっても、待つのは合計で上限まで（待ちごとに数え直さない）。
+#[tokio::test]
+async fn the_ledger_wait_is_bounded_across_successive_updates() {
+    let Some(pool) = setup().await else { return };
+    let env = Env::new(pool).await;
+    let run = env.start(&approval_ir(None)).await;
+    let a = env.candidate().await.approval().unwrap().approval_id;
+    let bounded =
+        ApprovalStore::new(env.pool.clone()).with_row_wait(std::time::Duration::from_secs(3));
+
+    // 1 つ目の更新が行を持ち、2 つ目がその後ろで待つ。
+    let mut first = env
+        .hold_ledger(a, "UPDATE workflow_approval SET reconciled_at = now() WHERE tenant_id = $1 AND approval_id = $2")
+        .await;
+    let second = tokio::spawn({
+        let (pool, tenant) = (env.pool.clone(), env.tenant.clone());
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("UPDATE workflow_approval SET updated_at = now() WHERE tenant_id = $1 AND approval_id = $2")
+                .bind(&tenant)
+                .bind(a)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx
+        }
+    });
+    env.wait_blocked_by(&mut first).await;
+
+    // 判断が待ち始めてから 2.5 秒で 1 つ目を終え、2 つ目は判断が答えるまで持ち続ける。待ちごとに数え直すと、
+    // 答えるのは 5.5 秒後になる。
+    let started = std::time::Instant::now();
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        first.commit().await.unwrap();
+        second.await.unwrap()
+    };
+    let (start, second) = tokio::join!(bounded.begin_decision(&env.tenant, a), release);
+    let waited = started.elapsed();
+    assert!(matches!(
+        start.unwrap(),
+        workflow_engine::DecisionStart::Busy
+    ));
+    assert!(
+        waited < std::time::Duration::from_secs(5),
+        "待ちの合計が上限を超えた: {waited:?}"
+    );
+    second.rollback().await.unwrap();
+    env.forget_run(run).await;
+}
+
 /// 判断の受付（置く → 遷移 → 失敗なら外す）は台帳の行のロックを持った 1 つの Tx（BUG-47）。取り消した・落とした
 /// 受付のコメントは残らず、同じ人が同じ rev に置き直せる。受付の間に起きた起床（relay）は、その commit を待って
 /// 置いたコメントを拾う。受付が行を持っている間の別の受付は「判断中」になる。
@@ -1061,7 +1116,9 @@ async fn decision_comments_live_and_die_with_the_decision_tx() {
         env.inbox.begin_decision(&env.tenant, a).await.unwrap(),
         workflow_engine::DecisionStart::Busy
     ));
-    let other_process = ApprovalStore::new(env.pool.clone());
+    // 行のロックを待つ上限を長くしておく: 別の受付だと見分けられずに行を待てば、下の 1 秒に収まらない。
+    let other_process =
+        ApprovalStore::new(env.pool.clone()).with_row_wait(std::time::Duration::from_secs(30));
     let started = std::time::Instant::now();
     assert!(matches!(
         other_process.begin_decision(&env.tenant, a).await.unwrap(),
