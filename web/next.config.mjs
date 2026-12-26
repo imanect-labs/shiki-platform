@@ -26,7 +26,27 @@ const routeTemplates = (existsSync(appDir) ? readdirSync(appDir, { recursive: tr
   .map((parts) => `/${parts.slice(0, -1).filter((p) => !p.startsWith("(")).join("/")}`)
   .sort();
 
+// ブラウザ用の JS の対応表（source map）を、公開される `.next/static` ではなく `.next/source-maps` に作る。エラーの記録の
+// 位置を元のファイルと行に戻すために、サーバーだけが読む（src/lib/source-position.ts）。`productionBrowserSourceMaps` は
+// 対応表を `.next/static` に出して公開するので使わない。ソースの中身は入れず、JS に対応表の URL も書かない。
+// SHIKI_SOURCE_MAPS=0 で作らない（記録は圧縮後の位置だけになる）。
+const sourceMaps = process.env.SHIKI_SOURCE_MAPS !== "0";
+
 const nextConfig = {
+  webpack(config, { dev, isServer, webpack }) {
+    if (sourceMaps && !dev && !isServer) {
+      config.plugins.push(
+        new webpack.SourceMapDevToolPlugin({
+          test: /\.js$/,
+          filename: "source-maps/[file].map",
+          append: false,
+          noSources: true,
+          moduleFilenameTemplate: "[resource-path]",
+        }),
+      );
+    }
+    return config;
+  },
   // ビルド時に定数として埋め込む値（どれも公開してよい）。
   env: {
     SHIKI_DIST_DIR: process.env.NEXT_DIST_DIR || ".next",

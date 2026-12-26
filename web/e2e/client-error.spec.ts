@@ -1,10 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
+import { sourcePositions } from "../src/lib/source-position";
 import { errorPositionOf, errorTypeOf, parseClientError, routeTemplate, serverErrorRecord } from "../src/lib/web-error";
 
 /// 画面で起きたエラーの記録と、日本語のエラー画面（docs/guides/tracing.md「画面で起きたエラーを調べる」）。
@@ -183,6 +186,10 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
       tab_id: expect.stringMatching(UUID_V4),
     });
     expect(statuses).toEqual([204]);
+    // 位置は元のファイルと行に戻っていて、その行は例外を起こした所（題名を読む所）。
+    expect(line.src_file).toMatch(/^src\/.+\.tsx?$/);
+    const source = (await readFile(path.join(WEB_DIR, line.src_file as string), "utf8")).split("\n");
+    expect(source[(line.src_line as number) - 1].slice((line.src_column as number) - 1)).toMatch(/^(\w+\.)?title\b/);
 
     // 直らないうちに再試行しても、同じエラーは送り直さない。
     for (let i = 0; i < 2; i++) {
@@ -413,6 +420,31 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     expect(beacons.join("\n")).not.toContain("chunks/");
   });
 
+  test("対応表はブラウザから取れず、JS にも対応表の場所を書かない", async () => {
+    const maps = (await readdir(path.join(WEB_DIR, ".next/source-maps"), { recursive: true })).filter((f) => f.endsWith(".js.map"));
+    expect(maps.length).toBeGreaterThan(0);
+    const published = await readdir(path.join(WEB_DIR, ".next/static"), { recursive: true });
+    expect(published.filter((f) => f.endsWith(".map"))).toEqual([]);
+    const map = maps.find((f) => /chunks\/\d+-[0-9a-f]{16}\.js\.map$/.test(f))!;
+    const js = `${web.origin}/_next/${map.replace(/\.map$/, "")}`;
+    const chunk = await fetch(js);
+    expect(chunk.status).toBe(200);
+    expect(chunk.headers.get("sourcemap")).toBeNull();
+    expect(await chunk.text()).not.toContain("sourceMappingURL");
+    for (const url of [
+      `${js}.map`,
+      `${web.origin}/_next/source-maps/${map}`,
+      `${web.origin}/source-maps/${map}`,
+      `${web.origin}/.next/source-maps/${map}`,
+      `${web.origin}/_next/static/..%2fsource-maps/${map}`,
+      `${web.origin}/_next/static/%2e%2e%2fsource-maps%2f${encodeURIComponent(map)}`,
+    ]) {
+      const res = await fetch(url, { headers: { cookie: "shiki_session=synthetic" } });
+      expect(res.status, url).toBeGreaterThanOrEqual(400);
+      expect(await res.text(), url).not.toContain('"mappings"');
+    }
+  });
+
   test("sendBeacon が一度断られても、受け付けられるようになれば同じエラーを送る", async () => {
     await page.addInitScript(() => {
       if (sessionStorage.getItem("accept")) return;
@@ -501,8 +533,24 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     expect(await post({ ...ok, file: `chunks/${SECRET}-0123456789abcdef.js` })).toBe(204);
     await expect.poll(() => added().length).toBe(4);
     for (const line of added().slice(1, 3)) expect(line).not.toHaveProperty("route");
-    for (const key of ["file", "line", "column"]) expect(added()[3]).not.toHaveProperty(key);
+    for (const key of ["file", "line", "column", "src_file", "src_line", "src_column"]) expect(added()[3]).not.toHaveProperty(key);
     expect(added()[3]).toMatchObject({ route: "/drive", error_type: "TypeError" });
+
+    // 置き場所の外を指す名前は、形が合っていても位置として使わない。元の位置を送り付けることもできない。
+    const hash = "0123456789abcdef";
+    const outside = [`chunks/../../server/app-${hash}.js`, `chunks/../../../../etc/x-${hash}.js`, `chunks/./${file!.slice(7)}`];
+    for (const name of outside) expect(await post({ ...ok, file: name })).toBe(204);
+    for (const name of [`../${file}`, `/etc/passwd`, `chunks/%2e%2e/x-${hash}.js`, `chunks/a\\..\\x-${hash}.js`]) {
+      expect(await post({ ...ok, file: name })).toBe(400);
+    }
+    expect(await post({ ...ok, src_file: "src/x.ts" })).toBe(400);
+    await expect.poll(() => added().length).toBe(4 + outside.length);
+    for (const line of added().slice(4)) for (const key of ["file", "src_file"]) expect(line).not.toHaveProperty(key);
+    // 受け口は動き続け、実在する名前なら記録する（行の無い位置では、圧縮後の位置だけ）。
+    expect(await post({ ...ok, line: 9_999_999 })).toBe(204);
+    await expect.poll(() => added().length).toBe(5 + outside.length);
+    expect(added().at(-1)).toMatchObject({ file, line: 9_999_999 });
+    expect(added().at(-1)).not.toHaveProperty("src_file");
   });
 });
 
@@ -596,5 +644,75 @@ test.describe("記録の値の作り方", () => {
     expect(parse({ ...base, line: 1 })).toBeNull();
     expect(parse({ ...base, file, line: 1, column: 2 })).toEqual({ ...base, file, line: 1, column: 2 });
     expect(parse({ ...base, release: "a".repeat(40) })).toEqual({ ...base, release: "a".repeat(40) });
+  });
+});
+
+test.describe("圧縮後の位置を元の行に戻す", () => {
+  const LIMITS = { maxFileBytes: 10_000, maxCachedBytes: 10_000, maxLoadsPerMinute: 100 };
+  // 1 行目の 1 列目 → src/a.tsx の 3 行 5 列、11 列目 → src/a.tsx の 4 行 1 列。
+  const MAP = { version: 3, sources: ["./src/a.tsx"], names: [], mappings: "AAEI,UACJ" };
+  const at = (name: string, column = 1, line = 1) => ({ file: `chunks/${name}`, line, column });
+  let root: string;
+
+  const put = (name: string, body: unknown) =>
+    writeFile(path.join(root, "static/chunks", `${name}.map`), typeof body === "string" ? body : JSON.stringify(body));
+
+  test.beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "source-maps-"));
+    await mkdir(path.join(root, "static/chunks"), { recursive: true });
+  });
+  test.afterEach(() => rm(root, { recursive: true, force: true }));
+
+  test("元のファイルと行・列（どちらも 1 から）に戻す", async () => {
+    await put("a.js", MAP);
+    const of = sourcePositions(root, LIMITS);
+    expect(await of(at("a.js"))).toEqual({ src_file: "src/a.tsx", src_line: 3, src_column: 5 });
+    expect(await of(at("a.js", 10))).toEqual({ src_file: "src/a.tsx", src_line: 3, src_column: 5 });
+    expect(await of(at("a.js", 11))).toEqual({ src_file: "src/a.tsx", src_line: 4, src_column: 1 });
+    for (const [column, line] of [[1, 2], [0, 1], [1, 0]]) expect(await of(at("a.js", column, line))).toBeUndefined();
+  });
+
+  test("src/ の外（部品・Next.js の中・おかしな名前）には戻さない", async () => {
+    const of = sourcePositions(root, LIMITS);
+    const names = ["./node_modules/react/index.js", "webpack/runtime", "../../etc/passwd", "src/../../x.ts", "src/a\nb.ts", "/src/a.ts"];
+    for (const [i, source] of names.entries()) {
+      await put(`${i}.js`, { ...MAP, sources: [source] });
+      expect(await of(at(`${i}.js`)), source).toBeUndefined();
+    }
+  });
+
+  test("無い・壊れている・大きすぎる対応表では、例外にせず元の位置のままにする", async () => {
+    await put("broken.js", "{");
+    await put("null.js", "null");
+    await put("mappings.js", { ...MAP, mappings: 1 });
+    await put("large.js", { ...MAP, pad: "x".repeat(LIMITS.maxFileBytes) });
+    const of = sourcePositions(root, LIMITS);
+    for (const name of ["none.js", "broken.js", "null.js", "mappings.js", "large.js"]) {
+      expect(await of(at(name)), name).toBeUndefined();
+    }
+    await put("a.js", MAP);
+    expect(await of(at("a.js"))).toBeDefined();
+    expect(await sourcePositions(path.join(root, "none"), LIMITS)(at("a.js"))).toBeUndefined();
+  });
+
+  test("読んだ対応表は使い回し、合計の上限を超えたら長く使っていないものから忘れる", async () => {
+    const size = JSON.stringify(MAP).length;
+    for (const name of ["a.js", "b.js", "c.js"]) await put(name, MAP);
+    const of = sourcePositions(root, { ...LIMITS, maxCachedBytes: size * 2 });
+    await Promise.all([of(at("a.js")), of(at("b.js")), of(at("a.js"))]);
+    // c を読むと、最後に使った a は残り、b を忘れる。
+    expect(await of(at("c.js"))).toBeDefined();
+    await rm(path.join(root, "static"), { recursive: true });
+    expect(await of(at("a.js"))).toBeDefined();
+    expect(await of(at("c.js"))).toBeDefined();
+    expect(await of(at("b.js"))).toBeUndefined();
+  });
+
+  test("1 分間に新しく読む数を超えたら読まない。読み終えたものは使える", async () => {
+    for (const name of ["a.js", "b.js"]) await put(name, MAP);
+    const of = sourcePositions(root, { ...LIMITS, maxLoadsPerMinute: 1 });
+    expect(await of(at("a.js"))).toBeDefined();
+    expect(await of(at("b.js"))).toBeUndefined();
+    expect(await of(at("a.js"))).toBeDefined();
   });
 });
