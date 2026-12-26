@@ -466,9 +466,11 @@ services:
     image: grafana/loki:3.2.1
     profiles: ["observability"]
     # 保持期間は LOKI_RETENTION（既定の 0s は自動で消さない）。決め方は docs/guides/db-observability.md。
+    # ログを消すのは保持期間だけにし、削除 API は使わない（deletion-mode=disabled）。
     command:
       - -config.file=/etc/loki/local-config.yaml
       - -compactor.retention-enabled=true
+      - -compactor.deletion-mode=disabled
       - -compactor.delete-request-store=filesystem
       - -store.retention=${LOKI_RETENTION:-0s}
     volumes:

@@ -5,7 +5,8 @@
 > 方針の正本は [design.md](../design.md) §4.9（トレースの URL 情報と trace_id の出どころ）。本書はその運用手順。
 > 初回の起動は `OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d`。
 > 監視を起動したことがある環境では、これを流す前に [db-observability.md](./db-observability.md) の
-> 「稼働中の環境に設定を反映する」に従う（先に移さないと、以前の版の Loki のログが消える）。
+> 「稼働中の環境に設定を反映する」に従う（先に移さないと、以前の版の Loki のログが消える）。その手順は監視のサービスだけを
+> 作り直すので、api のトレースの送信先が未設定なら、続けて下の「確認手順」1 の「api の送信先」を行う。
 > Tempo は Grafana（`http://localhost:3001`）の Explore から見る。ログインの設定・別の端末から見る手順は
 > [db-observability.md](./db-observability.md) の「起動」。
 
@@ -63,6 +64,14 @@
      `ssh -L 4318:127.0.0.1:4318 <compose のホスト>`）なら、設定を変えずに `127.0.0.1` を指定できる。常に送る配備では、接続元の
      制限を設定してから、`deploy/compose/.env` の `OTEL_COLLECTOR_BIND` を暗号化された VPN の番地にし、監視が稼働中の状態で
      `docker compose --profile observability up -d --no-deps otel-collector` を流して作り直し、その番地を指定する。
+   **api の送信先。** `OTLP_ENDPOINT` を渡さずに監視を起動した環境（DB の観測だけに使っていた環境など）では、api の span が
+   出ない。監視のサービスを反映した後に、`deploy/compose` で送信先を確かめ、空なら `.env` に書いて反映する。
+   ```sh
+   docker compose exec shiki-server printenv SHIKI__TELEMETRY__OTLP_ENDPOINT   # 空なら未設定
+   # .env: OTLP_ENDPOINT=http://otel-collector:4317
+   docker compose up -d --no-deps shiki-server   # api が作り直される（数秒〜数十秒、応答が止まる）
+   ```
+   取り込み（ingestion-worker）のトレースも見るなら、同じように `ingestion-worker` も反映する。
 2. **外部ヘッダが引き継がれないこと。** 外部の値を付けて web にリクエストを送る。
    ```sh
    curl -s -o /dev/null -H 'traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' \
