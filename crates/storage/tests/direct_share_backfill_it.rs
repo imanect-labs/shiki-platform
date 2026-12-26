@@ -34,7 +34,7 @@ use storage::{
 };
 use uuid::Uuid;
 
-const JOB_NAME: &str = "storage_node_direct_share_backfill";
+const JOB_NAME: &str = "storage_node_direct_share_backfill_v2";
 const ORG: &str = "acme";
 
 struct Env {
@@ -776,6 +776,56 @@ async fn runs_with_a_single_connection_pool() {
             }
         );
         one.close().await;
+    })
+    .await;
+}
+
+/// 写しを書かない前の版が、埋め戻しの後にタプルだけを変えたとき: 足すだけの版の印があっても、次の起動で欠けた行を足し、
+/// 権限の無くなった相手の行を消す。そのまた後の変更は、合わせ直しのコマンドの入口（`redo`）で直る。
+#[tokio::test]
+async fn resync_adds_missing_rows_and_drops_stale_ones() {
+    with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        let folder = e.folder(&alice, "作業").await;
+        let object = alice.ns().folder(&folder.to_string());
+        for id in ["bob", "kept"] {
+            e.share(&alice, folder, &user(id), ShareRole::Editor).await;
+        }
+        sqlx::query("INSERT INTO maintenance_schedule (job_name) VALUES ($1)")
+            .bind("storage_node_direct_share_backfill")
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let editor = |id: &str| row("t1", &format!("user:{id}"), "editor");
+        let swap = async |from: &str, to: &str| {
+            let ns = alice.ns();
+            e.fga
+                .delete_tuple(&ns.user(from), Relation::Editor, &object)
+                .await
+                .unwrap();
+            e.fga
+                .write_tuple(&ns.user(to), Relation::Editor, &object)
+                .await
+                .unwrap();
+        };
+
+        swap("bob", "carol").await;
+        assert_eq!(e.mirror(folder).await, [editor("bob"), editor("kept")]);
+        assert_eq!(
+            e.run().await,
+            DirectShareBackfill::Done {
+                nodes: 1,
+                copied: 1
+            }
+        );
+        assert_eq!(e.mirror(folder).await, [editor("carol"), editor("kept")]);
+
+        swap("carol", "dave").await;
+        assert_eq!(e.run().await, DirectShareBackfill::AlreadyDone);
+        redo_direct_share_backfill(&e.pool, e.fga.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(e.mirror(folder).await, [editor("dave"), editor("kept")]);
     })
     .await;
 }

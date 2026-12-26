@@ -28,6 +28,9 @@ pub enum StorageError {
     /// 差し替えるとエディタの次の自動保存が古いメモリ上の内容で書き戻し、変更が黙って失われる。
     #[error("ファイルが Office エディタで開かれています")]
     Locked,
+    /// 同じ対象のほかの操作（共有の付け外し）が終わらず、待つ上限を超えた（503・やり直せる）。
+    #[error("ほかの操作が終わるのを待ちきれませんでした")]
+    Busy,
     /// 入力が不正（400）。
     #[error("不正な引数: {0}")]
     Invalid(String),
@@ -40,6 +43,15 @@ pub enum StorageError {
     Db(sqlx::Error),
     #[error("認可: {0}")]
     Authz(#[from] authz::AuthzError),
+}
+
+impl StorageError {
+    /// エラーの種別。ログ・トレースには `Display` でなくこれを載せる（OpenFGA の応答本文や DB の文言が入るため・
+    /// docs/design.md §4.9）。
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        crate::span_err::storage_kind(self)
+    }
 }
 
 /// 同一フォルダ内の名前一意制約のインデックス名（migration 0001）。

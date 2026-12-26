@@ -140,6 +140,16 @@ async fn workspace_editors_from_thread_shares_are_copied() {
             .unwrap();
     }
 
+    // 会話の共有は写しも書く。写しに書くようになる前からある共有を再現するため、行だけを消してから埋め戻す
+    // （埋め戻した結果は、会話の共有が書いた行と同じになる）。
+    let written = mirror(&pool, shared_folder).await;
+    sqlx::query("DELETE FROM node_direct_share WHERE tenant_id = $1 AND org = $2")
+        .bind(alice.tenant_id())
+        .bind(alice.org())
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let result = backfill_direct_shares(&pool, fga.as_ref()).await.unwrap();
     assert_eq!(
         result,
@@ -155,6 +165,7 @@ async fn workspace_editors_from_thread_shares_are_copied() {
             ("user:bob".to_string(), "editor".to_string()),
         ]
     );
+    assert_eq!(mirror(&pool, shared_folder).await, written);
     assert_eq!(mirror(&pool, revoked_folder).await, vec![]);
     assert_eq!(mirror(&pool, private_folder).await, vec![]);
 }

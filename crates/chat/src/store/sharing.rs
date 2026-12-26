@@ -8,12 +8,12 @@ use super::*;
 use storage::audit::AuditAction;
 
 use authz::{AuthContext, AuthzError, ReadTupleKey, Relation};
-use serde_json::json;
-use storage::audit::{AuditEntry, Decision};
+use futures::{future::BoxFuture, FutureExt as _};
 use storage::model::ShareTarget;
+use storage::tuple_commit::run_to_end;
+use storage::{ShareChange, ShareSession, ShareStep, StorageError};
 use uuid::Uuid;
 
-use super::threads::map_storage;
 use crate::model::ThreadRole;
 
 /// 会話を、話した人のほかに読める人がいるか（[`ChatStore::thread_audience`]）。
@@ -70,6 +70,36 @@ pub(crate) fn audience_or_shared(
     }
 }
 
+/// 共有の区間の誤り。種別だけを残す（OpenFGA の応答本文や DB の文言をログへ流さない・docs/design.md §4.9）。
+#[allow(clippy::needless_pass_by_value)]
+fn map_share(e: StorageError) -> ChatError {
+    match e {
+        StorageError::Busy => ChatError::Unavailable("share: busy".into()),
+        e => ChatError::Internal(format!("share: {}", e.kind())),
+    }
+}
+
+/// 共有の区間で、消えていない会話の作業フォルダを引く。会話が消えていれば `NotFound`、フォルダが無ければ `None`。
+///
+/// ロックを取った後に確かめる（待つ間に会話が削除されることがある）。
+async fn live_workspace(
+    session: &mut ShareSession,
+    ctx: &AuthContext,
+    thread_id: Uuid,
+) -> Result<Option<Uuid>, ChatError> {
+    // org-sql: allow(会話の認可は OpenFGA のタプルで決め、org では絞らない。require_thread と同じ範囲で生存を見る)
+    let folder: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT workspace_folder_id FROM thread \
+         WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(thread_id)
+    .bind(ctx.tenant_id())
+    .fetch_optional(session.conn().map_err(map_share)?)
+    .await
+    .map_err(|e| map_share(e.into()))?;
+    folder.ok_or(ChatError::NotFound)
+}
+
 impl ChatStore {
     /// 会話（スレッド）に、話した人（`ctx` の主体）のほかに読める人がいるか（PIT-84・D-214）。
     ///
@@ -99,7 +129,69 @@ impl ChatStore {
 }
 
 impl ChatStore {
-    /// スレッドを共有する（owner 権限・viewer/commenter/editor）。監査失敗時は付与を補償剥奪。
+    /// 会話の共有を変える区間を走らせる。`body` には作業フォルダ（無ければ `None`）を渡す。
+    ///
+    /// 会話の共有・解除・削除と、作業フォルダへの自動の付与を、会話ごとに 1 つずつにする。同じフォルダのドライブの共有も
+    /// 待たせる。呼ぶ側のフューチャが捨てられても最後まで走る。会話が消えていれば `NotFound`。
+    pub(super) async fn in_share_session<T, F>(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        body: F,
+    ) -> Result<T, ChatError>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(
+                &'a AuthContext,
+                &'a mut ShareSession,
+                Option<Uuid>,
+            ) -> BoxFuture<'a, Result<T, ChatError>>
+            + Send
+            + 'static,
+    {
+        let store = self.clone();
+        let ctx = ctx.clone();
+        run_to_end(async move { Ok(store.share_session(&ctx, thread_id, body).await) })
+            .await
+            .map_err(map_share)?
+    }
+
+    async fn share_session<T, F>(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        body: F,
+    ) -> Result<T, ChatError>
+    where
+        F: for<'a> FnOnce(
+            &'a AuthContext,
+            &'a mut ShareSession,
+            Option<Uuid>,
+        ) -> BoxFuture<'a, Result<T, ChatError>>,
+    {
+        let mut folder = self.workspace_folder_id(thread_id, ctx.tenant_id()).await?;
+        loop {
+            // ロックは会話 → フォルダの順にまとめて取る（会話を持ったままフォルダを待たない）。
+            let ids = [Some(thread_id), folder].into_iter().flatten().collect();
+            let mut session = ShareSession::begin(&self.db, &self.authz, ctx, ids)
+                .await
+                .map_err(map_share)?;
+            let result = match live_workspace(&mut session, ctx, thread_id).await {
+                // 待つ間にフォルダが紐づいた。そのロックも取ってやり直す（紐づけは 1 回だけ）。
+                Ok(now) if now != folder => {
+                    session.release().await;
+                    folder = now;
+                    continue;
+                }
+                Ok(_) => body(ctx, &mut session, folder).await,
+                Err(e) => Err(e),
+            };
+            session.release().await;
+            return result;
+        }
+    }
+
+    /// スレッドを共有する（owner 権限・viewer/commenter/editor）。
     ///
     /// editor 共有時は**自律ワークスペースフォルダにも editor を伝播**する（Task 5.6(a)）。共有相手の
     /// 自律 run がワークスペース（起案者所有の Drive フォルダ）を読み書きできるようにするため。
@@ -111,86 +203,12 @@ impl ChatStore {
         role: ThreadRole,
         trace_id: Option<&str>,
     ) -> Result<(), ChatError> {
-        let obj = self
-            .require_thread(
-                ctx,
-                thread_id,
-                Relation::Owner,
-                AuditAction::ThreadShare,
-                trace_id,
-            )
-            .await?;
-        let subject = target.subject(&ctx.ns());
-        let granted = self
-            .authz
-            .write_tuple(&subject, role.relation(), &obj)
+        self.change_thread_share(ctx, ShareChange::Grant, thread_id, target, role, trace_id)
             .await
-            .map_err(|e| ChatError::Internal(e.to_string()))?;
-        // editor だけが自律 run を起こせる（post は editor 必須）ため editor のみワークスペースへ伝播。
-        let ws_granted = if matches!(role, ThreadRole::Editor) {
-            self.set_workspace_editor(ctx, thread_id, &subject, true)
-                .await?
-        } else {
-            false
-        };
-        if let Err(e) = self
-            .record_share_audit(
-                ctx,
-                thread_id,
-                AuditAction::ThreadShare,
-                target,
-                role,
-                trace_id,
-            )
-            .await
-        {
-            if granted {
-                let _ = self
-                    .authz
-                    .delete_tuple(&subject, role.relation(), &obj)
-                    .await;
-            }
-            if ws_granted {
-                let _ = self
-                    .set_workspace_editor(ctx, thread_id, &subject, false)
-                    .await;
-            }
-            return Err(e);
-        }
-        Ok(())
     }
 
-    /// thread の自律ワークスペースフォルダへ **editor** を付与/剥奪する（Task 5.6(a)）。
-    ///
-    /// workspace 未作成なら no-op（`false`）。thread のタプルと同じく chat が直接 FGA を操作する既存
-    /// パターンに乗る（フォルダは起案者所有のため storage 側 `share_node`＝owner ゲートは通せない）。
-    /// **egress/破壊操作の実行権限ではなくフォルダ read/write の ReBAC** であり、実行時は各ユーザーの
-    /// AuthContext を素通す（confused-deputy 防御は維持）。
-    pub(crate) async fn set_workspace_editor(
-        &self,
-        ctx: &AuthContext,
-        thread_id: Uuid,
-        subject: &authz::Subject,
-        grant: bool,
-    ) -> Result<bool, ChatError> {
-        let Some(folder_id) = self.workspace_folder_id(thread_id, ctx.tenant_id()).await? else {
-            return Ok(false);
-        };
-        let folder = ctx.ns().folder(&folder_id.to_string());
-        let changed = if grant {
-            self.authz
-                .write_tuple(subject, Relation::Editor, &folder)
-                .await
-        } else {
-            self.authz
-                .delete_tuple(subject, Relation::Editor, &folder)
-                .await
-        }
-        .map_err(|e| ChatError::Internal(e.to_string()))?;
-        Ok(changed)
-    }
-
-    /// 共有を解除する（owner 権限・冪等）。監査失敗時は剥奪を補償付与。
+    /// 共有を解除する（owner 権限・冪等）。editor なら自律ワークスペースフォルダの editor も即時に外す（残留アクセス
+    /// 防止・(a)）。
     pub async fn unshare_thread(
         &self,
         ctx: &AuthContext,
@@ -199,53 +217,42 @@ impl ChatStore {
         role: ThreadRole,
         trace_id: Option<&str>,
     ) -> Result<(), ChatError> {
-        let obj = self
-            .require_thread(
-                ctx,
-                thread_id,
-                Relation::Owner,
-                AuditAction::ThreadUnshare,
-                trace_id,
-            )
-            .await?;
-        let subject = target.subject(&ctx.ns());
-        let revoked = self
-            .authz
-            .delete_tuple(&subject, role.relation(), &obj)
+        self.change_thread_share(ctx, ShareChange::Revoke, thread_id, target, role, trace_id)
             .await
-            .map_err(|e| ChatError::Internal(e.to_string()))?;
-        // editor 剥奪時は自律ワークスペースフォルダの editor も即時剥奪する（残留アクセス防止・(a)）。
-        let ws_revoked = if matches!(role, ThreadRole::Editor) {
-            self.set_workspace_editor(ctx, thread_id, &subject, false)
-                .await?
-        } else {
-            false
+    }
+
+    /// 会話と作業フォルダのタプルを付け外しし、フォルダの直接の共有の写しと、それぞれの監査を 1 つの Tx で確定する。
+    /// 失敗したら、実際に変えた分だけ戻す（[`ShareSession::apply`]）。
+    ///
+    /// フォルダは起案者の所有とは限らないので、storage の `share_node`（フォルダの owner を要る）は通せない。会話の
+    /// owner を確かめて付ける。**egress/破壊操作の実行権限ではなくフォルダ read/write の ReBAC** であり、実行時は
+    /// 各ユーザーの AuthContext を素通す（confused-deputy 防御は維持）。
+    async fn change_thread_share(
+        &self,
+        ctx: &AuthContext,
+        change: ShareChange,
+        thread_id: Uuid,
+        target: &ShareTarget,
+        role: ThreadRole,
+        trace_id: Option<&str>,
+    ) -> Result<(), ChatError> {
+        let action = match change {
+            ShareChange::Grant => AuditAction::ThreadShare,
+            ShareChange::Revoke => AuditAction::ThreadUnshare,
         };
-        if let Err(e) = self
-            .record_share_audit(
-                ctx,
-                thread_id,
-                AuditAction::ThreadUnshare,
-                target,
-                role,
-                trace_id,
-            )
-            .await
-        {
-            if revoked {
-                let _ = self
-                    .authz
-                    .write_tuple(&subject, role.relation(), &obj)
-                    .await;
+        self.require_thread(ctx, thread_id, Relation::Owner, action, trace_id)
+            .await?;
+        let shares = [(target.clone(), role)];
+        let trace_id = trace_id.map(str::to_owned);
+        self.in_share_session(ctx, thread_id, move |ctx, session, folder| {
+            async move {
+                let steps =
+                    share_steps(change, ctx, thread_id, folder, &shares, trace_id.as_deref());
+                session.apply(change, &steps).await.map_err(map_share)
             }
-            if ws_revoked {
-                let _ = self
-                    .set_workspace_editor(ctx, thread_id, &subject, true)
-                    .await;
-            }
-            return Err(e);
-        }
-        Ok(())
+            .boxed()
+        })
+        .await
     }
 
     /// thread の全 owner/editor に自律ワークスペースフォルダの editor を付与する（backfill・(a)）。
@@ -253,38 +260,48 @@ impl ChatStore {
     /// ワークスペース作成**前**に共有された相手や、フォルダを所有しない thread owner
     /// （＝別の editor が先に自律 run を回してフォルダを作った場合）にもアクセスを行き渡らせる。
     /// 自律 run 開始時（`ensure_workspace`）に冪等に呼ぶ。viewer/commenter は post 不可＝自律 run を
-    /// 起こせないので対象外。
+    /// 起こせないので対象外。相手はロックを取ってから読む（待つ間に外された相手へ付け直さない）。
     pub async fn grant_workspace_to_members(
         &self,
         ctx: &AuthContext,
         thread_id: Uuid,
     ) -> Result<(), ChatError> {
-        let Some(folder_id) = self.workspace_folder_id(thread_id, ctx.tenant_id()).await? else {
-            return Ok(());
-        };
-        let folder = ctx.ns().folder(&folder_id.to_string());
-        let thread_obj = ctx.ns().thread(&thread_id.to_string());
-        let tuples = self
-            .authz
-            .read_tuples(&thread_obj, None)
-            .await
-            .map_err(|e| ChatError::Internal(e.to_string()))?;
-        for t in tuples {
-            let Some(rel) = Relation::parse(&t.relation) else {
-                continue;
-            };
-            if !matches!(rel, Relation::Owner | Relation::Editor) {
-                continue;
-            }
-            let Some(target) = ShareTarget::parse_subject(&ctx.ns(), &t.user) else {
-                continue;
-            };
-            self.authz
-                .write_tuple(&target.subject(&ctx.ns()), Relation::Editor, &folder)
-                .await
-                .map_err(|e| ChatError::Internal(e.to_string()))?;
+        let authz = self.authz.clone();
+        let granted = self
+            .in_share_session(ctx, thread_id, move |ctx, session, folder| {
+                async move {
+                    let Some(folder) = folder else {
+                        return Ok(());
+                    };
+                    let steps: Vec<_> = authz
+                        .read_tuples(&ctx.ns().thread(&thread_id.to_string()), None)
+                        .await
+                        .map_err(|e| map_share(e.into()))?
+                        .iter()
+                        .filter(|t| {
+                            matches!(
+                                Relation::parse(&t.relation),
+                                Some(Relation::Owner | Relation::Editor)
+                            )
+                        })
+                        .filter_map(|t| ShareTarget::parse_subject(&ctx.ns(), &t.user))
+                        .map(|target| {
+                            ShareStep::workspace(ctx, folder, thread_id, &target, None).quiet()
+                        })
+                        .collect();
+                    session
+                        .apply(ShareChange::Grant, &steps)
+                        .await
+                        .map_err(map_share)
+                }
+                .boxed()
+            })
+            .await;
+        match granted {
+            // 会話が削除されていれば、付ける相手はいない。
+            Err(ChatError::NotFound) => Ok(()),
+            granted => granted,
         }
-        Ok(())
     }
 
     /// 共有相手一覧（owner 権限・直接タプルのみ）。
@@ -321,31 +338,76 @@ impl ChatStore {
         }
         Ok(out)
     }
+}
 
-    pub(super) async fn record_share_audit(
-        &self,
-        ctx: &AuthContext,
-        thread_id: Uuid,
-        action: AuditAction,
-        target: &ShareTarget,
-        role: ThreadRole,
-        trace_id: Option<&str>,
-    ) -> Result<(), ChatError> {
-        self.audit
-            .record(
-                ctx,
-                AuditEntry {
-                    action,
-                    object_type: "thread",
-                    object_id: &thread_id.to_string(),
-                    decision: Decision::Allow,
-                    trace_id,
-                    metadata: json!({ "target": target, "role": role }),
-                },
-            )
-            .await
-            .map_err(map_storage)
+/// 会話の共有の付け外しの手順。editor なら作業フォルダにも及ぶ（自律 run を起こせるのは editor だけ・post は editor 必須）。
+///
+/// 途中で止まっても作業フォルダの権限だけが残らない順にする: 付与は会話 → フォルダ、解除はフォルダ → 会話。
+/// 解除も会話の削除も、会話のタプルから相手を見つける。先に会話から消えると、残ったフォルダの権限を誰も外せない。
+fn share_steps(
+    change: ShareChange,
+    ctx: &AuthContext,
+    thread_id: Uuid,
+    folder: Option<Uuid>,
+    shares: &[(ShareTarget, ThreadRole)],
+    trace_id: Option<&str>,
+) -> Vec<ShareStep> {
+    let mut steps = Vec::new();
+    for (target, role) in shares {
+        let thread = ShareStep::thread(ctx, thread_id, target, role.relation(), trace_id);
+        let workspace = folder
+            .filter(|_| *role == ThreadRole::Editor)
+            .map(|folder| ShareStep::workspace(ctx, folder, thread_id, target, trace_id));
+        match change {
+            ShareChange::Grant => steps.extend([Some(thread), workspace].into_iter().flatten()),
+            ShareChange::Revoke => steps.extend([workspace, Some(thread)].into_iter().flatten()),
+        }
     }
+    steps
+}
+
+/// 消えていない会話の共有（viewer / commenter / editor）をすべて外し、外した件数を返す（会話の削除の前半）。
+pub(super) async fn revoke_all_shares(
+    authz: &dyn authz::AuthzClient,
+    ctx: &AuthContext,
+    session: &mut ShareSession,
+    thread_id: Uuid,
+    folder: Option<Uuid>,
+    trace_id: Option<&str>,
+) -> Result<usize, ChatError> {
+    let shares: Vec<_> = authz
+        .read_tuples(&ctx.ns().thread(&thread_id.to_string()), None)
+        .await
+        .map_err(|e| map_share(e.into()))?
+        .iter()
+        .filter_map(|t| {
+            let role = Relation::parse(&t.relation).and_then(ThreadRole::from_relation)?;
+            Some((ShareTarget::parse_subject(&ctx.ns(), &t.user)?, role))
+        })
+        .collect();
+    let mut steps = share_steps(
+        ShareChange::Revoke,
+        ctx,
+        thread_id,
+        folder,
+        &shares,
+        trace_id,
+    );
+    // 前の解除が途中で失敗し、権限は消えたのにフォルダの写しと監査だけが残った相手も、ここで片付ける。
+    if let Some(folder) = folder {
+        for target in session.stale_editors(folder).await.map_err(map_share)? {
+            if !shares.contains(&(target.clone(), ThreadRole::Editor)) {
+                steps.push(ShareStep::workspace(
+                    ctx, folder, thread_id, &target, trace_id,
+                ));
+            }
+        }
+    }
+    session
+        .apply(ShareChange::Revoke, &steps)
+        .await
+        .map_err(map_share)?;
+    Ok(shares.len())
 }
 
 #[cfg(test)]

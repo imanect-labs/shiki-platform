@@ -8,6 +8,7 @@
 //! shiki-admin trash-retention --tenant <t> --days <n|off> [--actor <id>]
 //! shiki-admin workflow-conditions [--tenant <t>] [--all-versions] [--batch <n>]
 //! shiki-admin data-table-shape --tenant <t> --table <uuid> [--out <path>]
+//! shiki-admin resync-direct-shares
 //! shiki-admin migrate-org-groups [--only <slug>]... [--exclude <slug>]... [--execute]
 //! ```
 //!
@@ -24,6 +25,9 @@
 //! `audit-retention`: 監査ログの保持期間（90〜3650 日・既定 365・#831）を設定する（即時実行）。
 //! `trash-retention`: ゴミ箱の保持期間（1〜3650 日・`off`・既定は無効・GAP-108c）を設定する（即時実行・
 //! `shiki_admin/trash_retention.rs`）。
+//!
+//! `resync-direct-shares`: ドライブの一覧に「共有」と出すための写しを、全テナントぶん OpenFGA に合わせ直す（即時実行・
+//! 冪等・稼働中に実行可・`shiki_admin/direct_shares.rs`）。
 //!
 //! `migrate-org-groups` はテナント無修飾の旧 org group（`/acme`）を `/tenants/<tenant>/...` へ
 //! 移す（#811・`shiki_admin/org_groups.rs`）。以下は `retenant` の説明。
@@ -64,6 +68,8 @@ mod audit_retention;
 mod audit_viewer;
 #[path = "shiki_admin/data_shape.rs"]
 mod data_shape;
+#[path = "shiki_admin/direct_shares.rs"]
+mod direct_shares;
 #[path = "shiki_admin/keys.rs"]
 mod keys;
 #[path = "shiki_admin/org_groups.rs"]
@@ -92,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
         Some("trash-retention") => trash_retention::run(&args[1..]).await,
         Some("workflow-conditions") => workflow_conditions::run(&args[1..]).await,
         Some("data-table-shape") => data_shape::run(&args[1..]).await,
+        Some("resync-direct-shares") => direct_shares::run(&args[1..]).await,
         Some("migrate-org-groups") => org_groups::run(&args[1..]).await,
         _ => {
             eprintln!(
@@ -102,6 +109,7 @@ async fn main() -> anyhow::Result<()> {
                  shiki-admin trash-retention --tenant <t> --days <n|off> [--actor <id>]\n       \
                  shiki-admin workflow-conditions [--tenant <t>] [--all-versions] [--batch <n>]\n       \
                  shiki-admin data-table-shape --tenant <t> --table <uuid> [--out <path>]\n       \
+                 shiki-admin resync-direct-shares\n       \
                  shiki-admin migrate-org-groups [--only <slug>]... [--exclude <slug>]... [--execute]"
             );
             bail!("不明なサブコマンド");

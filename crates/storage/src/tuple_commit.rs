@@ -145,11 +145,11 @@ pub(crate) fn node_creation_tuples(
     tuples
 }
 
-/// FGA の区間（共有の付け外しと監査・move の親の付け替え）を別のタスクで最後まで走らせ、その結果を待つ。
+/// FGA の区間（共有の付け外しと監査・move の親の付け替え・会話の作業フォルダの共有）を別のタスクで最後まで走らせ、その結果を待つ。
 ///
 /// 区間の補償の決まりは呼ぶ側のものをそのまま使い、捨てられない形にだけそろえる。タスクが終わらなかったら
 /// 内部の誤りにする。
-pub(crate) async fn run_to_end<T: Send + 'static>(
+pub async fn run_to_end<T: Send + 'static>(
     fut: impl Future<Output = Result<T, StorageError>> + Send + 'static,
 ) -> Result<T, StorageError> {
     spawn_to_end(fut)

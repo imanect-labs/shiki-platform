@@ -215,6 +215,15 @@ impl ShareTarget {
         }
     }
 
+    /// [`Self::local_subject`] の逆。解けなければ `None`。
+    pub fn parse_local(subject: &str) -> Option<Self> {
+        if let Some(id) = subject.strip_prefix("user:") {
+            return Some(ShareTarget::User { id: id.to_owned() });
+        }
+        let id = subject.strip_prefix("role:")?.strip_suffix("#member")?;
+        Some(ShareTarget::Role { id: id.to_owned() })
+    }
+
     /// OpenFGA Read で得た subject 文字列を共有先へ戻す。
     /// `user:<tenant>|<id>` → User、`role:<tenant>|<id>#member` → Role。
     /// 共有相手として解釈できない subject（他テナント・owner の user・parent の folder 等）は `None`。
@@ -282,6 +291,18 @@ impl ShareRole {
             _ => None,
         }
     }
+}
+
+/// 一覧に出すノードの共有の状態（表示用・認可には使わない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareState {
+    /// このノードに、作成者以外の人・部署への共有か、有効な共有リンクがある。
+    Direct,
+    /// このノードには無く、上のフォルダの共有を受け継いでいる。
+    Inherited,
+    /// どちらも無い。
+    None,
 }
 
 /// 共有リンクの公開範囲（audience・#342。旧 #338 の一般アクセスレベルを流用）。

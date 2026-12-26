@@ -380,6 +380,7 @@ mod store;
         crate::routes::me_security::SessionInfo,
         crate::routes::auth::action::AccountActionKind,
         crate::routes::files::NodeResponse,
+        storage::ShareState,
         crate::routes::files::UploadRequest,
         crate::routes::files::UploadTicketResponse,
         crate::routes::files::UpdateFileRequest,
