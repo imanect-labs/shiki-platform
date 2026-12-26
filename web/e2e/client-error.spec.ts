@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 import { errorPositionOf, errorTypeOf, parseClientError, routeTemplate, serverErrorRecord } from "../src/lib/web-error";
 
@@ -452,8 +452,8 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
   });
 
   /// ビルドした JS の中の `apiFetch` を画面で直接呼ぶ。`window.__api` に置く（製品にはテスト用の入口を作らない）。
-  async function exposeApiFetch() {
-    await page.evaluate(() => {
+  async function exposeApiFetch(target: Page = page) {
+    await target.evaluate(() => {
       type Require = { (id: string): Record<string, unknown>; m: Record<string, unknown> };
       const w = window as unknown as { webpackChunk_N_E: { push(chunk: unknown[]): void }; __api?: unknown };
       w.webpackChunk_N_E.push([["e2e"], {}, (require: Require) => {
@@ -623,6 +623,64 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await expect.poll(() => added().at(-1)?.source).toBe("unhandled_rejection");
   });
 
+  test("戻る操作でページが復元されても、同じタブの上限は別のページで送った分と合わせて数える", async ({ launchOptions }) => {
+    // Playwright は戻る操作の復元（bfcache）を切って起動するので、このテストだけ有効にしたブラウザを使う。
+    const browser = await chromium.launch({ ...launchOptions, ignoreDefaultArgs: ["--disable-back-forward-cache"] });
+    try {
+      const ctx = await browser.newContext();
+      await ctx.addCookies([{ name: "shiki_session", value: "synthetic", url: web.origin }]);
+      const tab = await ctx.newPage();
+      for (let s = 500; s < 508; s++) backend.fail.set(`/files/${s}`, s);
+      const fail = (from: number, times: number) =>
+        tab.evaluate(
+          async ([s, n]) => {
+            const api = (window as unknown as { __api: Api }).__api;
+            for (let i = 0; i < n; i++) await api(`/files/${s + i}`);
+          },
+          [from, times] as const,
+        );
+      const throwErrors = (label: string) =>
+        tab.evaluate((l) => {
+          for (let i = 0; i < 30; i++) void Promise.reject(new Error(`${l}${i}`));
+        }, label);
+      const open = async (p: string, text: string) => {
+        await tab.goto(web.origin + p);
+        await expect(tab.getByText(text).first()).toBeVisible();
+        await exposeApiFetch(tab);
+      };
+
+      await open("/bug-reports", REPORT.title);
+      await fail(500, 1);
+      await expect.poll(() => added().length).toBe(1);
+      await tab.evaluate(() => {
+        window.addEventListener("pageshow", (e) => ((window as unknown as { __restored: boolean }).__restored = e.persisted));
+      });
+      // 同じタブの別のページで、残りの枠を使い切る。
+      await open("/bug-reports/new", "題名（必須）");
+      await fail(501, 7);
+      await expect.poll(() => added().length).toBe(5);
+      await throwErrors("b");
+      await expect.poll(() => added().length).toBe(20);
+
+      // `goBack()` は復元されたページの読み込みを待ち続けるので使わない。
+      await tab.evaluate(() => void setTimeout(() => history.back(), 0));
+      // 実際に復元されている（読み込み直しなら、この確かめに意味が無い）。
+      await expect
+        .poll(() => tab.evaluate(() => (window as unknown as { __restored?: boolean }).__restored).catch(() => undefined))
+        .toBe(true);
+      await fail(500, 8);
+      await throwErrors("a");
+      await settle();
+      expect(added()).toHaveLength(20);
+      expect(added().filter((l) => l.source === "api_5xx")).toHaveLength(5);
+      expect(new Set(added().map((l) => l.tab_id)).size).toBe(1);
+      const sent = await tab.evaluate(() => JSON.parse(sessionStorage.getItem("shiki.web-error")!).sent.length);
+      expect(sent).toBe(20);
+    } finally {
+      await browser.close();
+    }
+  });
+
   test("記録が届かない間に失敗を重ねても、復旧した後の 5xx は番号つきで残る", async () => {
     await openReports();
     await exposeApiFetch();
@@ -647,6 +705,7 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     await page.route("**/api/{files,client-error}*{,/**}", (r) => r.abort("connectionrefused"));
     await cut(all, 5);
     await settle();
+    expect(beacons).toHaveLength(5);
     expect(added()).toHaveLength(0);
     await page.unrouteAll();
     backend.fail.set("/files/500", 500);

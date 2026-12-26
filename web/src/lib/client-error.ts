@@ -91,18 +91,18 @@ function newTabId(): string {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-function tabState(): TabState {
-  if (tab) return tab;
+function savedTabState(): TabState | null {
   try {
     const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "null") as Partial<TabState> | null;
-    if (saved && typeof saved.id === "string" && Array.isArray(saved.sent)) {
-      tab = { id: saved.id, sent: saved.sent };
-      return tab;
-    }
+    if (saved && typeof saved.id === "string" && Array.isArray(saved.sent)) return { id: saved.id, sent: saved.sent };
   } catch {
-    /* 読めなければ新しく始める */
+    /* 読めなければ無いものとして扱う */
   }
-  tab = { id: newTabId(), sent: [] };
+  return null;
+}
+
+function tabState(): TabState {
+  tab ??= savedTabState() ?? { id: newTabId(), sent: [] };
   return tab;
 }
 
@@ -196,7 +196,12 @@ export function listenForErrors(): () => void {
   };
   const onRejection = (e: PromiseRejectionEvent) => reportClientError("unhandled_rejection", e.reason);
   const onLeave = () => (leaving = true);
-  const onReturn = () => (leaving = false);
+  const onReturn = (e: PageTransitionEvent) => {
+    leaving = false;
+    // 戻る操作で復元されたページは、離れる前の控えを持ったまま。その間に同じタブの別のページが送った分を読み直す
+    // （読み直さないと、上限を超えて送り、控えも巻き戻す）。
+    if (e.persisted) tab = savedTabState() ?? tab;
+  };
   try {
     // ブラウザが残す読み込みの履歴は件数に上限があるので、溢れる前に控えておく。
     resources = new PerformanceObserver((list) => addLoaded(list.getEntries()));
