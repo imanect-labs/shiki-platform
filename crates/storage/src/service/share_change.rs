@@ -8,7 +8,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use authz::{AuthContext, AuthzClient, AuthzError, FgaObject, Relation};
+use authz::{AuthContext, AuthzClient, AuthzError, FgaObject, ReadTupleKey, Relation};
 use serde_json::json;
 use sqlx::{Connection as _, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -66,6 +66,10 @@ pub struct ShareStep {
     obj: FgaObject,
     target: ShareTarget,
     relation: Relation,
+    /// 作業フォルダを使う会話。
+    thread_id: Option<Uuid>,
+    /// ノードの組織。写しとノードの監査はここに書く。`None` は操作した人の組織。
+    org: Option<String>,
     /// タプルも写しも変わらなかったら監査に残さない（繰り返し走る自動の付与）。
     quiet: bool,
     trace_id: Option<String>,
@@ -91,6 +95,8 @@ impl ShareStep {
             obj,
             target: target.clone(),
             relation: role.relation(),
+            thread_id: None,
+            org: None,
             quiet: false,
             trace_id: trace_id.map(str::to_owned),
         }
@@ -112,6 +118,8 @@ impl ShareStep {
             obj: ctx.ns().thread(&thread_id.to_string()),
             target: target.clone(),
             relation,
+            thread_id: Some(thread_id),
+            org: None,
             quiet: false,
             trace_id: trace_id.map(str::to_owned),
         }
@@ -122,6 +130,7 @@ impl ShareStep {
     pub fn workspace(
         ctx: &AuthContext,
         folder_id: Uuid,
+        thread_id: Uuid,
         target: &ShareTarget,
         trace_id: Option<&str>,
     ) -> Self {
@@ -132,6 +141,8 @@ impl ShareStep {
             obj: ctx.ns().folder(&folder_id.to_string()),
             target: target.clone(),
             relation: Relation::Editor,
+            thread_id: Some(thread_id),
+            org: None,
             quiet: false,
             trace_id: trace_id.map(str::to_owned),
         }
@@ -167,13 +178,22 @@ impl ShareStep {
         }
     }
 
-    /// タプルが今あるか（付け外しの応答が失われたときの確かめ）。
+    /// タプルが今あるか。
     async fn exists(&self, authz: &dyn AuthzClient, ctx: &AuthContext) -> Result<bool, AuthzError> {
-        let subject = self.target.subject(&ctx.ns()).to_string();
         let tuples = authz.read_tuples(&self.obj, Some(self.relation)).await?;
-        Ok(tuples
+        Ok(self.is_in(&tuples, ctx))
+    }
+
+    fn is_in(&self, tuples: &[ReadTupleKey], ctx: &AuthContext) -> bool {
+        let subject = self.target.subject(&ctx.ns()).to_string();
+        tuples
             .iter()
-            .any(|t| t.user == subject && t.relation == self.relation.as_str()))
+            .any(|t| t.user == subject && t.relation == self.relation.as_str())
+    }
+
+    /// 写しと監査を書く組織。
+    fn org<'a>(&'a self, ctx: &'a AuthContext) -> &'a str {
+        self.org.as_deref().unwrap_or(ctx.org())
     }
 
     /// 写しの 1 行を付ける（消す）。行が変わったら `true`。
@@ -195,7 +215,7 @@ impl ShareStep {
         };
         let done = sqlx::query(sql)
             .bind(ctx.tenant_id())
-            .bind(ctx.org())
+            .bind(self.org(ctx))
             .bind(self.object_id)
             .bind(self.target.local_subject())
             .bind(self.relation.as_str())
@@ -211,9 +231,14 @@ impl ShareStep {
         ctx: &AuthContext,
         change: ShareChange,
     ) -> Result<(), StorageError> {
+        let ctx = AuthContext::new(
+            ctx.principal().clone(),
+            self.org(ctx).to_owned(),
+            ctx.tenant().clone(),
+        );
         audit::record_on(
             conn,
-            ctx,
+            &ctx,
             AuditEntry {
                 action: self.action(change),
                 object_type: self.object_type,
@@ -230,9 +255,11 @@ impl ShareStep {
         .await
     }
 
-    /// `before` より後に確定した、同じ相手・同じ権限の最後の付け外し。
+    /// `before` より後に確定した、同じ相手・同じ権限の最後の付け外し。会話が削除されていれば、解除とみなす。
     ///
-    /// 判定は監査で行う（写しは表示用なので使わない）。
+    /// 判定は監査で行う（写しは表示用なので使わない）。組織では絞らない（会話を操作する人の組織は変わりうる）。
+    /// 会話の削除は、そのときに会話の共有相手だった人の分だけ解除の監査を残す。途中の解除で先に消えていた相手は
+    /// 載らないので、削除そのものも見る。付け外しの監査があればそちらを採る（削除が触らなかった、ドライブの共有など）。
     async fn later(
         &self,
         conn: &mut PgConnection,
@@ -240,21 +267,24 @@ impl ShareStep {
         before: i64,
     ) -> Result<Option<ShareChange>, StorageError> {
         let grant = self.action(ShareChange::Grant);
+        // org-sql: allow(object_id は一意な UUID で、操作した人の組織が違っても同じ対象の付け外しを見落とさない)
         let last: Option<String> = sqlx::query_scalar(
             "SELECT action FROM audit_log \
-             WHERE tenant_id = $1 AND org = $2 AND chained AND id > $3 \
-               AND object_id = $4 AND action IN ($5, $6) \
-               AND metadata -> 'target' = $7 AND metadata -> 'role' = $8 \
-             ORDER BY id DESC LIMIT 1",
+             WHERE tenant_id = $1 AND chained AND id > $2 \
+               AND ((object_id = $3 AND action IN ($4, $5) \
+                     AND metadata -> 'target' = $6 AND metadata -> 'role' = $7) \
+                 OR (object_id = $8 AND action = $9)) \
+             ORDER BY action = $9, id DESC LIMIT 1",
         )
         .bind(ctx.tenant_id())
-        .bind(ctx.org())
         .bind(before)
         .bind(self.object_id.to_string())
         .bind(grant.as_str())
         .bind(self.action(ShareChange::Revoke).as_str())
         .bind(json!(self.target))
         .bind(json!(self.relation.as_str()))
+        .bind(self.thread_id.map(|id| id.to_string()))
+        .bind(AuditAction::ThreadDelete.as_str())
         .fetch_optional(conn)
         .await?;
         Ok(last.map(|action| {
@@ -270,9 +300,9 @@ impl ShareStep {
 /// 途中まで進めた付け外し（[`ShareSession::undo`] が戻す分）。
 #[derive(Default)]
 struct Progress {
-    /// 変える前までに確定していた監査の最後の id。
+    /// 変える前までに採番されていた監査の最後の id。
     before: i64,
-    /// 実際に変えた（か、変わったかもしれない付与の）手順の番号。
+    /// 実際に変えた（か、変わったかもしれない付与の）手順の番号。もとからあった（無かった）ものは入れない。
     changed: Vec<usize>,
 }
 
@@ -288,18 +318,20 @@ pub struct ShareSession {
 }
 
 impl ShareSession {
-    /// `id`（ノードか会話）のほかの付け外しと、テナント撤去を待たせる。
+    /// `ids`（ノードと会話）のほかの付け外しと、テナント撤去を待たせる。待つ上限を超えたら [`StorageError::Locked`]。
+    ///
+    /// 順は 会話 → 作業フォルダ。[`Self::apply`] に渡す手順の対象は、全部ここで取っておく。
     pub async fn begin(
         db: &PgPool,
         authz: &Arc<dyn AuthzClient>,
         ctx: &AuthContext,
-        id: Uuid,
+        ids: Vec<Uuid>,
     ) -> Result<Self, StorageError> {
         Ok(ShareSession {
             db: db.clone(),
             authz: Arc::clone(authz),
             ctx: ctx.clone(),
-            lease: ShareLease::acquire(db, ctx, vec![id]).await?,
+            lease: ShareLease::acquire(db, ctx, ids).await?,
         })
     }
 
@@ -318,69 +350,94 @@ impl ShareSession {
     /// 途中で OpenFGA が応えなくなると、補償もできずにそこまでの分が残る。呼ぶ側は、どこで止まってもやり直せる順に
     /// 並べる（会話の共有は chat の `share_steps`）。
     ///
-    /// - 失敗したら、実際に変えたタプルだけを戻す。冪等の no-op は戻さない（もとの共有を壊さず、無かった権限を
-    ///   作らない）。
-    /// - 応答だけ失われたら、タプルを読み直して結果を決める。付与の結果を読み直せなければ、付いたものとして写しと監査を
-    ///   確定してから誤りを返す（一覧にも共有相手にも出るので、解除かやり直しで合わせられる）。
-    /// - ロックは作業フォルダにも取る。順は 会話 → フォルダ（ドライブの共有はフォルダだけ）なので、互いに待ち合わない。
+    /// - 変える前にタプルを読んでおき、失敗したら、実際に変えたタプルだけを戻す（もとの共有を壊さず、無かった権限を
+    ///   作らない）。読めなければ、何も変えずに誤りを返す。
+    /// - 応答だけ失われたら、タプルを読み直して結果を決める。読み直せなければ、そこで止めて、分かっている分の写しと監査を
+    ///   確定してから誤りを返す。付与なら付いたものとして残す（一覧にも共有相手にも出るので、解除かやり直しで合わせ
+    ///   られる）。解除なら、その前に外した分（作業フォルダ）を戻さない。会話から消えたかもしれない相手へ、フォルダの
+    ///   権限だけが復活しないため。会話に残っていれば、やり直しで外せる。
     pub async fn apply(
         &mut self,
         change: ShareChange,
         steps: &[ShareStep],
     ) -> Result<(), StorageError> {
-        for step in steps.iter().filter(|s| s.scope == Scope::Workspace) {
-            self.lease.lock(step.object_id).await?;
+        let mut steps = steps.to_vec();
+        for step in &mut steps {
+            if step.scope == Scope::Workspace {
+                // org-sql: allow(会話の持ち主の組織は変わりうるので、紐づいたフォルダの組織をここで引く。テナントは絞る)
+                step.org =
+                    sqlx::query_scalar("SELECT org FROM node WHERE id = $1 AND tenant_id = $2")
+                        .bind(step.object_id)
+                        .bind(self.ctx.tenant_id())
+                        .fetch_optional(self.lease.conn()?)
+                        .await?;
+            }
         }
         let mut progress = Progress::default();
-        match self.write_all(change, steps, &mut progress).await {
+        match self.write_all(change, &steps, &mut progress).await {
             Ok(None) => Ok(()),
             Ok(Some(unknown)) => Err(StorageError::Authz(unknown)),
             Err(e) => {
                 if !progress.changed.is_empty() {
-                    self.undo(change, steps, &progress).await;
+                    self.undo(change, &steps, &progress).await;
                 }
                 Err(e)
             }
         }
     }
 
-    /// [`Self::apply`] の前半。結果の分からない付与を付いたものとして確定したら、その誤りを `Ok(Some)` で返す。
+    /// 手順のタプルが今あるかを、対象ごとに 1 回ずつ読む。
+    async fn read_prior(&self, steps: &[ShareStep]) -> Result<Vec<bool>, AuthzError> {
+        let mut read: Vec<(&FgaObject, Vec<ReadTupleKey>)> = Vec::new();
+        let mut prior = Vec::with_capacity(steps.len());
+        for step in steps {
+            let mut at = read.iter().position(|(obj, _)| *obj == &step.obj);
+            if at.is_none() {
+                read.push((&step.obj, self.authz.read_tuples(&step.obj, None).await?));
+                at = Some(read.len() - 1);
+            }
+            let tuples = at.map_or(&[][..], |at| &read[at].1);
+            prior.push(step.is_in(tuples, &self.ctx));
+        }
+        Ok(prior)
+    }
+
+    /// [`Self::apply`] の前半。結果の分からない手順で止めて確定したら、その誤りを `Ok(Some)` で返す。
     async fn write_all(
         &mut self,
         change: ShareChange,
         steps: &[ShareStep],
         progress: &mut Progress,
     ) -> Result<Option<AuthzError>, StorageError> {
+        let prior = self.read_prior(steps).await?;
         let (authz, ctx) = (self.authz.as_ref(), &self.ctx);
         let all: Vec<&ShareStep> = steps.iter().collect();
         let (mut tx, present) = begin_on_nodes(self.lease.conn()?, ctx, &all).await?;
-        let before: Option<i64> = sqlx::query_scalar(
-            "SELECT max(id) FROM audit_log WHERE tenant_id = $1 AND org = $2 AND chained",
+        // 対象のロックを持っているので、この後に採番された監査だけが、後からの付け外し。
+        progress.before = sqlx::query_scalar(
+            "SELECT coalesce(pg_sequence_last_value('audit_log_id_seq'::regclass), 0)",
         )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
         .fetch_one(&mut *tx)
         .await?;
-        progress.before = before.unwrap_or(0);
 
+        let wanted = change == ShareChange::Grant;
         let mut unknown = None;
         let mut written = Vec::with_capacity(steps.len());
         for (i, step) in steps.iter().enumerate() {
             let changed = match step.write(authz, ctx, change).await {
                 Ok(changed) => changed,
+                // もとから望む状態なら、応答が無くても変わっていない。
+                Err(_) if prior[i] == wanted => false,
                 Err(e) => match step.exists(authz, ctx).await {
-                    Ok(exists) if exists == (change == ShareChange::Grant) => {
-                        // 効いていた。もとからあった共有かは分からないので、戻すときは権限の無い側にする。
-                        // 解除なら、同じ相手の前の手順も戻さない（作業フォルダの権限だけを戻すことになる）。
-                        if change == ShareChange::Revoke {
-                            progress.changed.retain(|j| steps[*j].target != step.target);
-                        }
-                        exists
-                    }
+                    Ok(now) if now == wanted => true,
                     Ok(_) => return Err(e.into()),
-                    Err(_) if change == ShareChange::Revoke => return Err(e.into()),
                     Err(_) => {
                         unknown = Some(e);
+                        if change == ShareChange::Revoke {
+                            // この後の確定に失敗しても、同じ相手の前の手順（作業フォルダ）は戻さない。
+                            progress.changed.retain(|j| steps[*j].target != step.target);
+                            break;
+                        }
                         true
                     }
                 },
@@ -393,6 +450,8 @@ impl ShareSession {
                 break;
             }
         }
+        // 監査のチェーンは組織ごとのロックで直列にする。取る順をそろえて、組織をまたぐ付け外しどうしで待ち合わない。
+        written.sort_by(|(a, ..), (b, ..)| a.org(ctx).cmp(b.org(ctx)));
         for (step, present, changed) in written {
             // タプルが実際に変わったかに依らず書く（写しの無い既存の共有を共有し直したときも行ができる）。
             let row = present && step.write_row(&mut tx, ctx, change).await?;
@@ -410,8 +469,7 @@ impl ShareSession {
     /// 付け外しが成功したかもしれず、COMMIT が通ったかも分からない。そこでロックを取り直して
     /// [`Self::undo_locked`] をやり直す（戻している途中で切れたときも同じ）。
     ///
-    /// [`UNDO_RETRY`] を使い切ってもロックを取れなければ、ほかの付け外しが成功したかを確かめられない。このときだけは
-    /// 権限が減る向きにだけ動かす: 付与は外し、解除は付け直さない（成功した解除の後に権限を復活させない）。
+    /// [`UNDO_RETRY`] を使い切ってもロックを取れなければ、権限が減る向きにだけ動かす（[`Self::settle_unlocked`]）。
     async fn undo(&mut self, change: ShareChange, steps: &[ShareStep], progress: &Progress) {
         // 実行した順の逆に戻し、失敗したらそこで止める。手順は、どこで止まっても作業フォルダの権限だけが残らない順に
         // 並んでいる（付与は会話 → フォルダ、解除はフォルダ → 会話）ので、逆に戻す途中で止まっても同じことが言える。
@@ -441,7 +499,7 @@ impl ShareSession {
         let last = match result {
             Ok(()) => Ok(()),
             Err(StorageError::Authz(e)) => Err(e),
-            // ノードかテナントが消えたか、確かめられなかった。付いていれば外すだけにする。
+            // ノードかテナントが消えたか、ロックを取れなかった。
             Err(e) => {
                 if !matches!(e, StorageError::NotFound) {
                     tracing::warn!(
@@ -450,7 +508,7 @@ impl ShareSession {
                         "確定できなかった共有の付け外しの後を確かめられず、権限が無い側で終えました"
                     );
                 }
-                self.revoke_all(&order).await
+                self.settle_unlocked(change, &order, progress.before).await
             }
         };
         if let Err(e) = last {
@@ -469,11 +527,29 @@ impl ShareSession {
         }
     }
 
-    /// 並べた順に外す（失敗したらそこで止める）。
-    async fn revoke_all(&self, order: &[&ShareStep]) -> Result<(), AuthzError> {
+    /// ロックを取れないままの後始末。解除は付け直さない（成功した解除の後に権限を復活させない）。
+    ///
+    /// 付与は、後から同じ付与が確定していなければ外す。DB が応えず確かめられないときも外す（監査の無い権限を
+    /// 残さない）。
+    async fn settle_unlocked(
+        &self,
+        change: ShareChange,
+        order: &[&ShareStep],
+        before: i64,
+    ) -> Result<(), AuthzError> {
+        if change == ShareChange::Revoke {
+            return Ok(());
+        }
         for step in order {
-            step.write(self.authz.as_ref(), &self.ctx, ShareChange::Revoke)
-                .await?;
+            let later = async {
+                let mut conn = self.db.acquire().await?;
+                step.later(&mut conn, &self.ctx, before).await
+            };
+            let later = tokio::time::timeout(UNDO_LOCK_TIMEOUT, later).await;
+            if !matches!(later, Ok(Ok(Some(ShareChange::Grant)))) {
+                step.write(self.authz.as_ref(), &self.ctx, ShareChange::Revoke)
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -489,11 +565,43 @@ impl ShareSession {
         before: i64,
     ) -> Result<(), StorageError> {
         let (authz, ctx) = (self.authz.as_ref(), &self.ctx);
-        let (mut tx, _) = begin_on_nodes(self.lease.conn()?, ctx, order).await?;
-        for step in order {
-            let later = step.later(&mut tx, ctx, before).await?;
-            step.write(authz, ctx, later.unwrap_or(change.reverse()))
-                .await?;
+        let (mut tx, present) = begin_on_nodes(self.lease.conn()?, ctx, order).await?;
+        let mut settled = Vec::with_capacity(order.len());
+        for (step, present) in order.iter().zip(present) {
+            let to = step
+                .later(&mut tx, ctx, before)
+                .await?
+                .unwrap_or(change.reverse());
+            step.write(authz, ctx, to).await?;
+            if present {
+                settled.push((*step, to));
+            }
+        }
+        tx.commit().await?;
+        if let Err(e) = self.align_rows(&settled).await {
+            tracing::warn!(
+                error.kind = e.kind(),
+                "共有の写しを、戻した後の状態に合わせられませんでした"
+            );
+        }
+        Ok(())
+    }
+
+    /// 写しを、戻した後のタプルに合わせる。
+    ///
+    /// ふつうは Tx が巻き戻っているので変わらない。間に会話が削除されると、削除が見つけられなかった相手の行だけが残る。
+    /// 表示用の行のためにタプルの確定をやり直さないよう、別の Tx で書く。
+    async fn align_rows(
+        &mut self,
+        settled: &[(&ShareStep, ShareChange)],
+    ) -> Result<(), StorageError> {
+        let ctx = &self.ctx;
+        let steps: Vec<&ShareStep> = settled.iter().map(|(step, _)| *step).collect();
+        let (mut tx, present) = begin_on_nodes(self.lease.conn()?, ctx, &steps).await?;
+        for ((step, to), present) in settled.iter().zip(present) {
+            if present {
+                step.write_row(&mut tx, ctx, *to).await?;
+            }
         }
         tx.commit().await?;
         Ok(())
@@ -529,7 +637,7 @@ async fn begin_on_nodes<'c>(
         )
         .bind(step.object_id)
         .bind(ctx.tenant_id())
-        .bind(ctx.org())
+        .bind(step.org(ctx))
         .fetch_optional(&mut *tx)
         .await?;
         if node.is_none() && step.scope == Scope::Node {

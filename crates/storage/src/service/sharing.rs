@@ -128,7 +128,7 @@ impl StorageService {
         let db = self.db.clone();
         let ctx = ctx.clone();
         run_to_end(async move {
-            let mut session = ShareSession::begin(&db, &authz, &ctx, node_id).await?;
+            let mut session = ShareSession::begin(&db, &authz, &ctx, vec![node_id]).await?;
             let result = session.apply(change, &[step]).await;
             session.release().await;
             result

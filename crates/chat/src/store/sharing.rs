@@ -73,7 +73,10 @@ pub(crate) fn audience_or_shared(
 /// 共有の区間の誤り。種別だけを残す（OpenFGA の応答本文や DB の文言をログへ流さない・docs/design.md §4.9）。
 #[allow(clippy::needless_pass_by_value)]
 fn map_share(e: StorageError) -> ChatError {
-    ChatError::Internal(format!("share: {}", e.kind()))
+    match e {
+        StorageError::Locked => ChatError::Unavailable("share: locked".into()),
+        e => ChatError::Internal(format!("share: {}", e.kind())),
+    }
 }
 
 /// 共有の区間で、消えていない会話の作業フォルダを引く。会話が消えていれば `NotFound`、フォルダが無ければ `None`。
@@ -126,10 +129,10 @@ impl ChatStore {
 }
 
 impl ChatStore {
-    /// 会話の共有を変える区間を走らせる。
+    /// 会話の共有を変える区間を走らせる。`body` には作業フォルダ（無ければ `None`）を渡す。
     ///
-    /// 会話の共有・解除・削除と、作業フォルダへの自動の付与を、会話ごとに 1 つずつにする。呼ぶ側のフューチャが
-    /// 捨てられても最後まで走る。
+    /// 会話の共有・解除・削除と、作業フォルダへの自動の付与を、会話ごとに 1 つずつにする。同じフォルダのドライブの共有も
+    /// 待たせる。呼ぶ側のフューチャが捨てられても最後まで走る。会話が消えていれば `NotFound`。
     pub(super) async fn in_share_session<T, F>(
         &self,
         ctx: &AuthContext,
@@ -141,21 +144,51 @@ impl ChatStore {
         F: for<'a> FnOnce(
                 &'a AuthContext,
                 &'a mut ShareSession,
+                Option<Uuid>,
             ) -> BoxFuture<'a, Result<T, ChatError>>
             + Send
             + 'static,
     {
-        let db = self.db.clone();
-        let authz = self.authz.clone();
+        let store = self.clone();
         let ctx = ctx.clone();
-        run_to_end(async move {
-            let mut session = ShareSession::begin(&db, &authz, &ctx, thread_id).await?;
-            let result = body(&ctx, &mut session).await;
+        run_to_end(async move { Ok(store.share_session(&ctx, thread_id, body).await) })
+            .await
+            .map_err(map_share)?
+    }
+
+    async fn share_session<T, F>(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        body: F,
+    ) -> Result<T, ChatError>
+    where
+        F: for<'a> FnOnce(
+            &'a AuthContext,
+            &'a mut ShareSession,
+            Option<Uuid>,
+        ) -> BoxFuture<'a, Result<T, ChatError>>,
+    {
+        let mut folder = self.workspace_folder_id(thread_id, ctx.tenant_id()).await?;
+        loop {
+            // ロックは会話 → フォルダの順にまとめて取る（会話を持ったままフォルダを待たない）。
+            let ids = [Some(thread_id), folder].into_iter().flatten().collect();
+            let mut session = ShareSession::begin(&self.db, &self.authz, ctx, ids)
+                .await
+                .map_err(map_share)?;
+            let result = match live_workspace(&mut session, ctx, thread_id).await {
+                // 待つ間にフォルダが紐づいた。そのロックも取ってやり直す（紐づけは 1 回だけ）。
+                Ok(now) if now != folder => {
+                    session.release().await;
+                    folder = now;
+                    continue;
+                }
+                Ok(_) => body(ctx, &mut session, folder).await,
+                Err(e) => Err(e),
+            };
             session.release().await;
-            Ok(result)
-        })
-        .await
-        .map_err(map_share)?
+            return result;
+        }
     }
 
     /// スレッドを共有する（owner 権限・viewer/commenter/editor）。
@@ -211,9 +244,8 @@ impl ChatStore {
             .await?;
         let shares = [(target.clone(), role)];
         let trace_id = trace_id.map(str::to_owned);
-        self.in_share_session(ctx, thread_id, move |ctx, session| {
+        self.in_share_session(ctx, thread_id, move |ctx, session, folder| {
             async move {
-                let folder = live_workspace(session, ctx, thread_id).await?;
                 let steps =
                     share_steps(change, ctx, thread_id, folder, &shares, trace_id.as_deref());
                 session.apply(change, &steps).await.map_err(map_share)
@@ -235,35 +267,41 @@ impl ChatStore {
         thread_id: Uuid,
     ) -> Result<(), ChatError> {
         let authz = self.authz.clone();
-        self.in_share_session(ctx, thread_id, move |ctx, session| {
-            async move {
-                let folder = match live_workspace(session, ctx, thread_id).await {
-                    Ok(Some(folder)) => folder,
-                    Ok(None) | Err(ChatError::NotFound) => return Ok(()),
-                    Err(e) => return Err(e),
-                };
-                let steps: Vec<_> = authz
-                    .read_tuples(&ctx.ns().thread(&thread_id.to_string()), None)
-                    .await
-                    .map_err(|e| map_share(e.into()))?
-                    .iter()
-                    .filter(|t| {
-                        matches!(
-                            Relation::parse(&t.relation),
-                            Some(Relation::Owner | Relation::Editor)
-                        )
-                    })
-                    .filter_map(|t| ShareTarget::parse_subject(&ctx.ns(), &t.user))
-                    .map(|target| ShareStep::workspace(ctx, folder, &target, None).quiet())
-                    .collect();
-                session
-                    .apply(ShareChange::Grant, &steps)
-                    .await
-                    .map_err(map_share)
-            }
-            .boxed()
-        })
-        .await
+        let granted = self
+            .in_share_session(ctx, thread_id, move |ctx, session, folder| {
+                async move {
+                    let Some(folder) = folder else {
+                        return Ok(());
+                    };
+                    let steps: Vec<_> = authz
+                        .read_tuples(&ctx.ns().thread(&thread_id.to_string()), None)
+                        .await
+                        .map_err(|e| map_share(e.into()))?
+                        .iter()
+                        .filter(|t| {
+                            matches!(
+                                Relation::parse(&t.relation),
+                                Some(Relation::Owner | Relation::Editor)
+                            )
+                        })
+                        .filter_map(|t| ShareTarget::parse_subject(&ctx.ns(), &t.user))
+                        .map(|target| {
+                            ShareStep::workspace(ctx, folder, thread_id, &target, None).quiet()
+                        })
+                        .collect();
+                    session
+                        .apply(ShareChange::Grant, &steps)
+                        .await
+                        .map_err(map_share)
+                }
+                .boxed()
+            })
+            .await;
+        match granted {
+            // 会話が削除されていれば、付ける相手はいない。
+            Err(ChatError::NotFound) => Ok(()),
+            granted => granted,
+        }
     }
 
     /// 共有相手一覧（owner 権限・直接タプルのみ）。
@@ -319,7 +357,7 @@ fn share_steps(
         let thread = ShareStep::thread(ctx, thread_id, target, role.relation(), trace_id);
         let workspace = folder
             .filter(|_| *role == ThreadRole::Editor)
-            .map(|folder| ShareStep::workspace(ctx, folder, target, trace_id));
+            .map(|folder| ShareStep::workspace(ctx, folder, thread_id, target, trace_id));
         match change {
             ShareChange::Grant => steps.extend([Some(thread), workspace].into_iter().flatten()),
             ShareChange::Revoke => steps.extend([workspace, Some(thread)].into_iter().flatten()),
@@ -334,9 +372,9 @@ pub(super) async fn revoke_all_shares(
     ctx: &AuthContext,
     session: &mut ShareSession,
     thread_id: Uuid,
+    folder: Option<Uuid>,
     trace_id: Option<&str>,
 ) -> Result<usize, ChatError> {
-    let folder = live_workspace(session, ctx, thread_id).await?;
     let shares: Vec<_> = authz
         .read_tuples(&ctx.ns().thread(&thread_id.to_string()), None)
         .await

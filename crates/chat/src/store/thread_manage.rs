@@ -224,11 +224,12 @@ impl ChatStore {
         .await?;
         let authz = self.authz.clone();
         let trace_id = trace_id.map(str::to_owned);
-        self.in_share_session(ctx, thread_id, move |ctx, session| {
+        self.in_share_session(ctx, thread_id, move |ctx, session, folder| {
             async move {
                 let trace_id = trace_id.as_deref();
                 let revoked =
-                    revoke_all_shares(authz.as_ref(), ctx, session, thread_id, trace_id).await?;
+                    revoke_all_shares(authz.as_ref(), ctx, session, thread_id, folder, trace_id)
+                        .await?;
                 let conn = session.conn().map_err(map_storage)?;
                 mark_deleted(conn, ctx, thread_id, revoked, trace_id).await
             }

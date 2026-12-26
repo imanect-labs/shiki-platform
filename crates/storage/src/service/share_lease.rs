@@ -27,47 +27,91 @@ pub(super) struct ShareLease {
     ids: Vec<Uuid>,
 }
 
+/// ロックを DB の中で待つ長さ。取れなければ接続をプールへ返してから、[`RETRY_WAIT`] だけ置いてやり直す。
+const LOCK_WAIT: &str = "20ms";
+const RETRY_WAIT: Duration = Duration::from_millis(80);
+
+/// ロックを待つ上限。超えたら [`StorageError::Locked`]（やり直せる誤り）を返す。
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
+
 impl ShareLease {
     /// テナント撤去との排他（共有）→ `ids`（排他・並べた順）の順に取る。
     ///
     /// 前者のキーは [`crate::blob_storage::TenantPurgeGuard`] と同じ。撤去が進行中か順番を待っていれば、待たずに
-    /// [`StorageError::NotFound`] で断る（撤去の間、接続を占有しない）。取れたら、撤去はこの付け外しの終わりを待つ。
+    /// [`StorageError::NotFound`] で断る。取れたら、撤去はこの付け外しの終わりを待つ。
+    ///
+    /// `ids` を待つ間は、ほとんど接続を持たない（待つリクエストが共用のプールを使い切らない）。一部だけ取れたときも
+    /// 全部外してからやり直すので、取る順が違う相手とも待ち合わない。
     pub(super) async fn acquire(
         db: &PgPool,
         ctx: &AuthContext,
         ids: Vec<Uuid>,
     ) -> Result<Self, StorageError> {
+        let start = tokio::time::Instant::now();
+        loop {
+            if let Some(lease) = Self::try_acquire(db, ctx, &ids).await? {
+                return Ok(lease);
+            }
+            if start.elapsed() >= ACQUIRE_TIMEOUT {
+                return Err(StorageError::Locked);
+            }
+            tokio::time::sleep(RETRY_WAIT).await;
+        }
+    }
+
+    /// 1 回だけ試す。取れなければ接続を返して `None`。
+    async fn try_acquire(
+        db: &PgPool,
+        ctx: &AuthContext,
+        ids: &[Uuid],
+    ) -> Result<Option<Self>, StorageError> {
         let mut lease = ShareLease {
             conn: Some(db.acquire().await?),
             tenant: ctx.tenant_id().to_owned(),
             ids: Vec::with_capacity(ids.len()),
         };
-        let conn = lease.conn()?;
         let shared: bool =
             sqlx::query_scalar("SELECT pg_try_advisory_lock_shared(hashtextextended($1, 118488))")
                 .bind(ctx.tenant_id())
-                .fetch_one(&mut *conn)
+                .fetch_one(lease.conn()?)
                 .await?;
         if !shared {
             return Err(StorageError::NotFound);
         }
         for id in ids {
-            lease.lock(id).await?;
+            if !lease.lock(*id).await? {
+                lease.release().await;
+                return Ok(None);
+            }
         }
-        Ok(lease)
+        Ok(Some(lease))
     }
 
-    /// `id` のロックを足す（もう持っていれば何もしない）。
-    pub(super) async fn lock(&mut self, id: Uuid) -> Result<(), StorageError> {
-        if self.ids.contains(&id) {
-            return Ok(());
-        }
-        sqlx::query("SELECT pg_advisory_lock(hashtextextended('node_share:' || $1, 0))")
-            .bind(id.to_string())
-            .execute(self.conn()?)
+    /// `id` のロックを足す。[`LOCK_WAIT`] の間に取れなければ `false`。
+    async fn lock(&mut self, id: Uuid) -> Result<bool, StorageError> {
+        // `lock_timeout` をこの文だけに効かせるための Tx。セッションのロックは Tx が終わっても残る。
+        let mut tx = sqlx::Connection::begin(self.conn()?).await?;
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(LOCK_WAIT)
+            .execute(&mut *tx)
             .await?;
-        self.ids.push(id);
-        Ok(())
+        let locked =
+            sqlx::query("SELECT pg_advisory_lock(hashtextextended('node_share:' || $1, 0))")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await;
+        match locked {
+            Ok(_) => {
+                tx.commit().await?;
+                self.ids.push(id);
+                Ok(true)
+            }
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("55P03") => {
+                tx.rollback().await?;
+                Ok(false)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// 取ったロックの対象。

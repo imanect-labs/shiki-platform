@@ -402,8 +402,8 @@ struct Hooked {
     inner: Arc<dyn AuthzClient>,
     folder: Uuid,
     hook: Mutex<Option<Hook>>,
-    /// `folder` のタプルを読めなくする。
-    unreadable: AtomicBool,
+    /// 真の間、`folder` のタプルを読めなくする。
+    unreadable: Arc<AtomicBool>,
     /// `folder` のタプルを外すときから、呼び出しをすべて失敗させる。
     outage: Option<Outage>,
     down: AtomicBool,
@@ -435,7 +435,43 @@ impl Hooked {
             inner: env.fga.clone(),
             folder: room.folder,
             hook: Mutex::new(Some(Box::new(hook))),
-            unreadable: AtomicBool::new(false),
+            unreadable: Arc::default(),
+            outage: None,
+            down: AtomicBool::new(false),
+        })
+    }
+
+    /// `id`（会話かフォルダ）のタプルを変えた直後に `hook` を走らせる。
+    fn on(
+        env: &Env,
+        id: Uuid,
+        hook: impl FnOnce() -> BoxFuture<'static, Result<(), AuthzError>> + Send + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Hooked {
+            inner: env.fga.clone(),
+            folder: id,
+            hook: Mutex::new(Some(Box::new(hook))),
+            unreadable: Arc::default(),
+            outage: None,
+            down: AtomicBool::new(false),
+        })
+    }
+
+    /// `id` のタプルを変えた応答を失わせ、その後は `id` のタプルを読めなくする。
+    fn lose_and_blind(env: &Env, id: Uuid) -> Arc<Self> {
+        let unreadable = Arc::new(AtomicBool::new(false));
+        let blind = unreadable.clone();
+        Arc::new(Hooked {
+            inner: env.fga.clone(),
+            folder: id,
+            hook: Mutex::new(Some(Box::new(move || {
+                async move {
+                    blind.store(true, Ordering::SeqCst);
+                    Err(lost_reply())
+                }
+                .boxed()
+            }))),
+            unreadable,
             outage: None,
             down: AtomicBool::new(false),
         })
@@ -446,7 +482,7 @@ impl Hooked {
             inner: env.fga.clone(),
             folder: room.folder,
             hook: Mutex::new(None),
-            unreadable: AtomicBool::new(false),
+            unreadable: Arc::default(),
             outage: Some(outage),
             down: AtomicBool::new(false),
         })
@@ -619,8 +655,7 @@ async fn unreadable_grant_is_shown_and_stays_revocable() {
     let folder = alice.ns().folder(&room.folder.to_string());
     let thread = alice.ns().thread(&room.thread.to_string());
 
-    let authz = Hooked::new(&env, &room, || async { Err(lost_reply()) }.boxed());
-    authz.unreadable.store(true, Ordering::SeqCst);
+    let authz = Hooked::lose_and_blind(&env, room.folder);
     let failed = chat_with(&env, authz)
         .await
         .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
@@ -868,24 +903,15 @@ async fn outage_during_unshare_stays_retryable() {
     outage_during_revoke_stays_retryable(false).await;
 }
 
-/// 会話の解除の応答だけが失われ、その後の確定にも失敗したとき、フォルダの権限だけを戻さない。
+/// 会話の解除の応答だけが失われ、その後の確定にも失敗したら、会話・フォルダ・写しがそろって元に戻る。
 #[tokio::test]
-async fn unconfirmed_thread_revoke_does_not_restore_only_the_folder() {
+async fn lost_thread_revoke_reply_then_failed_commit_restores_both() {
     let Some(env) = setup().await else { return };
     let alice = new_member(&env, "alice").await;
     let room = room(&env, &alice, &alice, true).await;
     room.share(&alice, "bob", ThreadRole::Editor).await;
-    let folder = alice.ns().folder(&room.folder.to_string());
-    let thread = alice.ns().thread(&room.thread.to_string());
 
-    let authz = Arc::new(Hooked {
-        inner: env.fga.clone(),
-        folder: room.thread, // 会話のタプルを外した直後に応答を失わせる
-        hook: Mutex::new(Some(Box::new(|| async { Err(lost_reply()) }.boxed()))),
-        unreadable: AtomicBool::new(false),
-        outage: None,
-        down: AtomicBool::new(false),
-    });
+    let authz = Hooked::on(&env, room.thread, || async { Err(lost_reply()) }.boxed());
     let refusal = refuse_rows(&env.pool, room.folder).await;
     let failed = chat_with(&env, authz)
         .await
@@ -893,12 +919,250 @@ async fn unconfirmed_thread_revoke_does_not_restore_only_the_folder() {
         .await;
     sqlx::raw_sql(&refusal).execute(&env.pool).await.unwrap();
     failed.unwrap_err();
-    assert!(!is_editor(&env, &alice, &thread, "bob").await);
-    assert!(
-        !is_editor(&env, &alice, &folder, "bob").await,
-        "会話に出ない相手へフォルダの権限だけが残らない"
-    );
+    room.assert_access(&env, &alice, "bob", true).await;
 
     room.unshare(&alice, "bob").await;
-    assert_eq!(rows(&env, &alice, room.folder).await, []);
+    room.assert_access(&env, &alice, "bob", false).await;
+}
+
+impl Room {
+    /// 会話・フォルダのタプルと、フォルダの写しがそろって `expected`（権限の有無）になっている。
+    async fn assert_access(&self, env: &Env, ctx: &AuthContext, id: &str, expected: bool) {
+        for obj in [
+            ctx.ns().folder(&self.folder.to_string()),
+            ctx.ns().thread(&self.thread.to_string()),
+        ] {
+            assert_eq!(is_editor(env, ctx, &obj, id).await, expected, "{obj:?}");
+        }
+        let shown = rows(env, ctx, self.folder).await;
+        assert_eq!(
+            shown.contains(&row(&format!("user:{id}"), "editor")),
+            expected
+        );
+    }
+}
+
+/// 会話の解除が反映された後、応答も読み直しも失われたら、解除・削除は失敗するが、フォルダの権限は復活しない。
+#[tokio::test]
+async fn unreadable_thread_revoke_does_not_revive_the_folder() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    for delete in [false, true] {
+        let room = room(&env, &alice, &alice, true).await;
+        room.share(&alice, "bob", ThreadRole::Editor).await;
+        let chat = chat_with(&env, Hooked::lose_and_blind(&env, room.thread)).await;
+        if delete {
+            chat.delete_thread(&alice, room.thread, None).await
+        } else {
+            chat.unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+                .await
+        }
+        .unwrap_err();
+        room.assert_access(&env, &alice, "bob", false).await;
+        assert_eq!(state(&env, &alice, room.folder).await, ShareState::None);
+        room.chat
+            .delete_thread(&alice, room.thread, None)
+            .await
+            .unwrap();
+    }
+}
+
+/// もう共有している相手への付け直しで、応答が失われて確定にも失敗しても、もとの共有は残る（会話・フォルダ・ドライブ）。
+#[tokio::test]
+async fn lost_regrant_reply_then_failed_commit_keeps_the_share() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    for (id, drive) in [
+        (room.thread, false),
+        (room.folder, false),
+        (room.folder, true),
+    ] {
+        let authz = Hooked::on(&env, id, || async { Err(lost_reply()) }.boxed());
+        let refusal = refuse_rows(&env.pool, room.folder).await;
+        let failed = if drive {
+            storage_with(&env, authz)
+                .share_node(&alice, room.folder, &user("bob"), ShareRole::Editor, None)
+                .await
+                .is_err()
+        } else {
+            chat_with(&env, authz)
+                .await
+                .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+                .await
+                .is_err()
+        };
+        sqlx::raw_sql(&refusal).execute(&env.pool).await.unwrap();
+        assert!(failed);
+        room.assert_access(&env, &alice, "bob", true).await;
+    }
+}
+
+/// 会話とフォルダのタプルを外した直後に接続が切れ、その間に会話が削除されたら、補償は権限を戻さない。
+#[tokio::test]
+async fn unshare_undo_respects_a_later_delete() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = Arc::new(room(&env, &alice, &alice, true).await);
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    let authz = {
+        let (pool, ctx, inner) = (env.pool.clone(), alice.clone(), room.clone());
+        Hooked::on(&env, room.thread, move || {
+            async move {
+                cut_lock(&pool, inner.thread).await;
+                inner
+                    .chat
+                    .delete_thread(&ctx, inner.thread, None)
+                    .await
+                    .unwrap();
+                Ok(())
+            }
+            .boxed()
+        })
+    };
+    chat_with(&env, authz)
+        .await
+        .unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    room.assert_access(&env, &alice, "bob", false).await;
+}
+
+/// 接続が切れた間に付与が成功し、その後ロックを取り直せなくても、補償は成功した付与を消さない。
+#[tokio::test]
+async fn undo_without_lock_keeps_a_later_grant() {
+    let Some(env) = setup().await else { return };
+    for revoke in [false, true] {
+        let tenant = format!("ws{}", Uuid::new_v4().simple());
+        let alice = make_ctx(&tenant, "acme", "alice");
+        env.fga
+            .write_tuple(
+                &alice.subject(),
+                Relation::Member,
+                &alice.ns().organization("acme"),
+            )
+            .await
+            .unwrap();
+        let room = Arc::new(room(&env, &alice, &alice, true).await);
+        if revoke {
+            room.share(&alice, "bob", ThreadRole::Editor).await;
+        }
+        // 撤去と同じロックを持っている間、付け外しのロックは取れない。
+        let mut purge = env.pool.acquire().await.unwrap().detach();
+        let (send, held) = tokio::sync::oneshot::channel();
+        let last = if revoke { room.thread } else { room.folder };
+        let authz = {
+            let (pool, ctx, inner) = (env.pool.clone(), alice.clone(), room.clone());
+            Hooked::on(&env, last, move || {
+                async move {
+                    cut_lock(&pool, inner.thread).await;
+                    inner.share(&ctx, "bob", ThreadRole::Editor).await;
+                    sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 118488))")
+                        .bind(ctx.tenant_id())
+                        .execute(&mut purge)
+                        .await
+                        .unwrap();
+                    let _ = send.send(purge);
+                    Ok(())
+                }
+                .boxed()
+            })
+        };
+        let chat = chat_with(&env, authz).await;
+        let bob = user("bob");
+        if revoke {
+            chat.unshare_thread(&alice, room.thread, &bob, ThreadRole::Editor, None)
+                .await
+        } else {
+            chat.share_thread(&alice, room.thread, &bob, ThreadRole::Editor, None)
+                .await
+        }
+        .unwrap_err();
+        drop(held.await.unwrap());
+        room.assert_access(&env, &alice, "bob", true).await;
+    }
+}
+
+/// 会話の持ち主の組織が変わっても、写しとノードの監査は、作業フォルダの組織に書く。
+#[tokio::test]
+async fn owner_in_another_org_updates_the_folder_org() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    let moved = make_ctx(
+        "default",
+        &format!("org{}", Uuid::new_v4().simple()),
+        "alice",
+    );
+
+    room.share(&moved, "bob", ThreadRole::Editor).await;
+    room.assert_access(&env, &alice, "bob", true).await;
+    assert_eq!(state(&env, &alice, room.folder).await, ShareState::Direct);
+    room.unshare(&moved, "bob").await;
+    room.assert_access(&env, &alice, "bob", false).await;
+    assert_eq!(state(&env, &alice, room.folder).await, ShareState::None);
+
+    let audits: Vec<(String, String)> = sqlx::query_as(
+        "SELECT org, action FROM audit_log \
+         WHERE tenant_id = $1 AND object_id = $2 AND action LIKE 'node.%share' ORDER BY id",
+    )
+    .bind(alice.tenant_id())
+    .bind(room.folder.to_string())
+    .fetch_all(&env.pool)
+    .await
+    .unwrap();
+    let org = alice.org();
+    assert_eq!(audits, [row(org, "node.share"), row(org, "node.unshare")]);
+}
+
+/// 共有のロックを待つリクエストは、共用のプールを占有しない。待っても取れなければ、やり直せる誤りを返す。
+#[tokio::test]
+async fn lock_waiters_leave_the_pool_free() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    let mut holder = env.pool.acquire().await.unwrap().detach();
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('node_share:' || $1, 0))")
+        .bind(room.thread.to_string())
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    // 待つ数はプール（5 本）より多い。
+    let waiters: Vec<_> = (0..12)
+        .map(|i| {
+            let (chat, ctx, thread) = (room.chat.clone(), alice.clone(), room.thread);
+            tokio::spawn(async move {
+                chat.share_thread(
+                    &ctx,
+                    thread,
+                    &user(&format!("u{i}")),
+                    ThreadRole::Viewer,
+                    None,
+                )
+                .await
+            })
+        })
+        .collect();
+    for _ in 0..20 {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            sqlx::query("SELECT 1").execute(&env.pool),
+        )
+        .await
+        .expect("ほかの処理が接続を取れる")
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for waiter in waiters {
+        let refused = waiter.await.unwrap().unwrap_err();
+        assert!(
+            matches!(refused, chat::ChatError::Unavailable(_)),
+            "{refused}"
+        );
+    }
+    drop(holder);
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    room.assert_access(&env, &alice, "bob", true).await;
 }
