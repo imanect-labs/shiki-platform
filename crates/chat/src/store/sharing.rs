@@ -214,7 +214,8 @@ impl ChatStore {
         self.in_share_session(ctx, thread_id, move |ctx, session| {
             async move {
                 let folder = live_workspace(session, ctx, thread_id).await?;
-                let steps = share_steps(ctx, thread_id, folder, &shares, trace_id.as_deref());
+                let steps =
+                    share_steps(change, ctx, thread_id, folder, &shares, trace_id.as_deref());
                 session.apply(change, &steps).await.map_err(map_share)
             }
             .boxed()
@@ -303,8 +304,10 @@ impl ChatStore {
 
 /// 会話の共有の付け外しの手順。editor なら作業フォルダにも及ぶ（自律 run を起こせるのは editor だけ・post は editor 必須）。
 ///
-/// 会話を先にする。フォルダの付与の結果が分からなくなったときに、会話の共有相手の一覧に相手が出る。
+/// 途中で止まっても作業フォルダの権限だけが残らない順にする: 付与は会話 → フォルダ、解除はフォルダ → 会話。
+/// 解除も会話の削除も、会話のタプルから相手を見つける。先に会話から消えると、残ったフォルダの権限を誰も外せない。
 fn share_steps(
+    change: ShareChange,
     ctx: &AuthContext,
     thread_id: Uuid,
     folder: Option<Uuid>,
@@ -313,15 +316,13 @@ fn share_steps(
 ) -> Vec<ShareStep> {
     let mut steps = Vec::new();
     for (target, role) in shares {
-        steps.push(ShareStep::thread(
-            ctx,
-            thread_id,
-            target,
-            role.relation(),
-            trace_id,
-        ));
-        if let (ThreadRole::Editor, Some(folder)) = (role, folder) {
-            steps.push(ShareStep::workspace(ctx, folder, target, trace_id));
+        let thread = ShareStep::thread(ctx, thread_id, target, role.relation(), trace_id);
+        let workspace = folder
+            .filter(|_| *role == ThreadRole::Editor)
+            .map(|folder| ShareStep::workspace(ctx, folder, target, trace_id));
+        match change {
+            ShareChange::Grant => steps.extend([Some(thread), workspace].into_iter().flatten()),
+            ShareChange::Revoke => steps.extend([workspace, Some(thread)].into_iter().flatten()),
         }
     }
     steps
@@ -346,7 +347,14 @@ pub(super) async fn revoke_all_shares(
             Some((ShareTarget::parse_subject(&ctx.ns(), &t.user)?, role))
         })
         .collect();
-    let steps = share_steps(ctx, thread_id, folder, &shares, trace_id);
+    let steps = share_steps(
+        ShareChange::Revoke,
+        ctx,
+        thread_id,
+        folder,
+        &shares,
+        trace_id,
+    );
     session
         .apply(ShareChange::Revoke, &steps)
         .await

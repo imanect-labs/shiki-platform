@@ -315,6 +315,9 @@ impl ShareSession {
 
     /// 手順を並べた順に付け（外し）、写しと監査を 1 つの Tx で確定する。
     ///
+    /// 途中で OpenFGA が応えなくなると、補償もできずにそこまでの分が残る。呼ぶ側は、どこで止まってもやり直せる順に
+    /// 並べる（会話の共有は chat の `share_steps`）。
+    ///
     /// - 失敗したら、実際に変えたタプルだけを戻す。冪等の no-op は戻さない（もとの共有を壊さず、無かった権限を
     ///   作らない）。
     /// - 応答だけ失われたら、タプルを読み直して結果を決める。付与の結果を読み直せなければ、付いたものとして写しと監査を
@@ -368,6 +371,10 @@ impl ShareSession {
                 Err(e) => match step.exists(authz, ctx).await {
                     Ok(exists) if exists == (change == ShareChange::Grant) => {
                         // 効いていた。もとからあった共有かは分からないので、戻すときは権限の無い側にする。
+                        // 解除なら、同じ相手の前の手順も戻さない（作業フォルダの権限だけを戻すことになる）。
+                        if change == ShareChange::Revoke {
+                            progress.changed.retain(|j| steps[*j].target != step.target);
+                        }
                         exists
                     }
                     Ok(_) => return Err(e.into()),
@@ -406,12 +413,9 @@ impl ShareSession {
     /// [`UNDO_RETRY`] を使い切ってもロックを取れなければ、ほかの付け外しが成功したかを確かめられない。このときだけは
     /// 権限が減る向きにだけ動かす: 付与は外し、解除は付け直さない（成功した解除の後に権限を復活させない）。
     async fn undo(&mut self, change: ShareChange, steps: &[ShareStep], progress: &Progress) {
-        // 会話より作業フォルダの権限が長く残らない順に戻す。逆だと、途中で失敗したときに、共有相手の一覧に出ない
-        // 相手へフォルダの権限だけが残り、解除も会話の削除も見つけられない。
-        let mut order: Vec<&ShareStep> = progress.changed.iter().map(|i| &steps[*i]).collect();
-        if change == ShareChange::Grant {
-            order.reverse();
-        }
+        // 実行した順の逆に戻し、失敗したらそこで止める。手順は、どこで止まっても作業フォルダの権限だけが残らない順に
+        // 並んでいる（付与は会話 → フォルダ、解除はフォルダ → 会話）ので、逆に戻す途中で止まっても同じことが言える。
+        let order: Vec<&ShareStep> = progress.changed.iter().rev().map(|i| &steps[*i]).collect();
         let mut result = self.undo_locked(change, &order, progress.before).await;
         for wait in UNDO_RETRY {
             if !matches!(result, Err(StorageError::Db(_) | StorageError::Locked)) {

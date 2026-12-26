@@ -329,6 +329,23 @@ async fn thread_owner_counts_on_someone_elses_folder() {
     assert_eq!(state(&env, &bob, room.folder).await, ShareState::Direct);
 }
 
+/// このフォルダの写しの行の追加・削除だけを失敗させる。片付ける SQL を返す。
+async fn refuse_rows(pool: &PgPool, node: Uuid) -> String {
+    let name = format!("ws_refuse_{}", Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS \
+           $$ BEGIN RAISE EXCEPTION 'refused by test'; END $$; \
+         CREATE TRIGGER {name}_i BEFORE INSERT ON node_direct_share FOR EACH ROW \
+           WHEN (NEW.node_id::text = '{node}') EXECUTE FUNCTION {name}(); \
+         CREATE TRIGGER {name}_d BEFORE DELETE ON node_direct_share FOR EACH ROW \
+           WHEN (OLD.node_id::text = '{node}') EXECUTE FUNCTION {name}();"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    format!("DROP FUNCTION {name}() CASCADE")
+}
+
 /// 写しの書き込みに失敗したら、作業フォルダと会話のタプルを、実際に変えた分だけ戻す。
 #[tokio::test]
 async fn failed_mirror_undoes_only_real_changes() {
@@ -339,20 +356,7 @@ async fn failed_mirror_undoes_only_real_changes() {
     let folder = alice.ns().folder(&room.folder.to_string());
     let thread = alice.ns().thread(&room.thread.to_string());
 
-    // このフォルダの行の追加・削除だけを失敗させる。
-    let name = format!("ws_refuse_{}", Uuid::new_v4().simple());
-    let node = room.folder;
-    sqlx::raw_sql(&format!(
-        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS \
-           $$ BEGIN RAISE EXCEPTION 'refused by test'; END $$; \
-         CREATE TRIGGER {name}_i BEFORE INSERT ON node_direct_share FOR EACH ROW \
-           WHEN (NEW.node_id::text = '{node}') EXECUTE FUNCTION {name}(); \
-         CREATE TRIGGER {name}_d BEFORE DELETE ON node_direct_share FOR EACH ROW \
-           WHEN (OLD.node_id::text = '{node}') EXECUTE FUNCTION {name}();"
-    ))
-    .execute(&env.pool)
-    .await
-    .unwrap();
+    let refusal = refuse_rows(&env.pool, room.folder).await;
     let share = async |id| {
         room.chat
             .share_thread(&alice, room.thread, &user(id), ThreadRole::Editor, None)
@@ -366,10 +370,7 @@ async fn failed_mirror_undoes_only_real_changes() {
             .await,
     ];
     // 後片付けを先にする（検証で落ちてもトリガーを残さない）。
-    sqlx::raw_sql(&format!("DROP FUNCTION {name}() CASCADE"))
-        .execute(&env.pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(&refusal).execute(&env.pool).await.unwrap();
 
     for r in results {
         assert_eq!(r.unwrap_err().to_string(), "internal error: share: db");
@@ -403,6 +404,18 @@ struct Hooked {
     hook: Mutex<Option<Hook>>,
     /// `folder` のタプルを読めなくする。
     unreadable: AtomicBool,
+    /// `folder` のタプルを外すときから、呼び出しをすべて失敗させる。
+    outage: Option<Outage>,
+    down: AtomicBool,
+}
+
+/// OpenFGA が応えなくなる時点。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Outage {
+    /// フォルダのタプルを外す前。
+    BeforeFolderRevoke,
+    /// フォルダのタプルを外した後。
+    AfterFolderRevoke,
 }
 
 fn lost_reply() -> AuthzError {
@@ -423,7 +436,33 @@ impl Hooked {
             folder: room.folder,
             hook: Mutex::new(Some(Box::new(hook))),
             unreadable: AtomicBool::new(false),
+            outage: None,
+            down: AtomicBool::new(false),
         })
+    }
+
+    fn with_outage(env: &Env, room: &Room, outage: Outage) -> Arc<Self> {
+        Arc::new(Hooked {
+            inner: env.fga.clone(),
+            folder: room.folder,
+            hook: Mutex::new(None),
+            unreadable: AtomicBool::new(false),
+            outage: Some(outage),
+            down: AtomicBool::new(false),
+        })
+    }
+
+    fn up(&self) -> Result<(), AuthzError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(lost_reply());
+        }
+        Ok(())
+    }
+
+    fn reach(&self, o: &FgaObject, at: Outage) {
+        if self.is_folder(o) && self.outage == Some(at) {
+            self.down.store(true, Ordering::SeqCst);
+        }
     }
 
     fn is_folder(&self, o: &FgaObject) -> bool {
@@ -450,6 +489,7 @@ impl AuthzClient for Hooked {
         o: &FgaObject,
         c: Consistency,
     ) -> Result<bool, AuthzError> {
+        self.up()?;
         self.inner.check(s, r, o, c).await
     }
     async fn write_tuple(
@@ -458,6 +498,7 @@ impl AuthzClient for Hooked {
         r: Relation,
         o: &FgaObject,
     ) -> Result<bool, AuthzError> {
+        self.up()?;
         let changed = self.inner.write_tuple(s, r, o).await?;
         self.after(o, changed).await
     }
@@ -467,7 +508,10 @@ impl AuthzClient for Hooked {
         r: Relation,
         o: &FgaObject,
     ) -> Result<bool, AuthzError> {
+        self.reach(o, Outage::BeforeFolderRevoke);
+        self.up()?;
         let changed = self.inner.delete_tuple(s, r, o).await?;
+        self.reach(o, Outage::AfterFolderRevoke);
         self.after(o, changed).await
     }
     async fn read_tuples(
@@ -475,6 +519,7 @@ impl AuthzClient for Hooked {
         o: &FgaObject,
         r: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        self.up()?;
         if self.is_folder(o) && self.unreadable.load(Ordering::SeqCst) {
             return Err(lost_reply());
         }
@@ -777,4 +822,83 @@ async fn repeated_backfill_adds_no_audit() {
     .await
     .unwrap();
     assert_eq!(audits, 1);
+}
+
+/// 作業フォルダの解除から OpenFGA が応えなくなったら、解除・削除は失敗し、相手は会話の共有相手に残る。
+/// OpenFGA が戻ってからやり直すと、会話・フォルダのタプルも写しも残らない。
+async fn outage_during_revoke_stays_retryable(delete: bool) {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    for outage in [Outage::BeforeFolderRevoke, Outage::AfterFolderRevoke] {
+        let room = room(&env, &alice, &alice, true).await;
+        room.share(&alice, "bob", ThreadRole::Editor).await;
+        let folder = alice.ns().folder(&room.folder.to_string());
+        let thread = alice.ns().thread(&room.thread.to_string());
+        let revoke = async |chat: &ChatStore| {
+            if delete {
+                chat.delete_thread(&alice, room.thread, None).await
+            } else {
+                chat.unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+                    .await
+            }
+        };
+
+        let broken = chat_with(&env, Hooked::with_outage(&env, &room, outage)).await;
+        revoke(&broken).await.unwrap_err();
+        assert!(
+            is_editor(&env, &alice, &thread, "bob").await,
+            "{outage:?}: 会話の共有相手に残る"
+        );
+
+        revoke(&room.chat).await.unwrap();
+        for obj in [&folder, &thread] {
+            assert!(!is_editor(&env, &alice, obj, "bob").await, "{outage:?}");
+        }
+        assert_eq!(rows(&env, &alice, room.folder).await, [], "{outage:?}");
+    }
+}
+
+#[tokio::test]
+async fn outage_during_delete_stays_retryable() {
+    outage_during_revoke_stays_retryable(true).await;
+}
+
+#[tokio::test]
+async fn outage_during_unshare_stays_retryable() {
+    outage_during_revoke_stays_retryable(false).await;
+}
+
+/// 会話の解除の応答だけが失われ、その後の確定にも失敗したとき、フォルダの権限だけを戻さない。
+#[tokio::test]
+async fn unconfirmed_thread_revoke_does_not_restore_only_the_folder() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    let folder = alice.ns().folder(&room.folder.to_string());
+    let thread = alice.ns().thread(&room.thread.to_string());
+
+    let authz = Arc::new(Hooked {
+        inner: env.fga.clone(),
+        folder: room.thread, // 会話のタプルを外した直後に応答を失わせる
+        hook: Mutex::new(Some(Box::new(|| async { Err(lost_reply()) }.boxed()))),
+        unreadable: AtomicBool::new(false),
+        outage: None,
+        down: AtomicBool::new(false),
+    });
+    let refusal = refuse_rows(&env.pool, room.folder).await;
+    let failed = chat_with(&env, authz)
+        .await
+        .unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await;
+    sqlx::raw_sql(&refusal).execute(&env.pool).await.unwrap();
+    failed.unwrap_err();
+    assert!(!is_editor(&env, &alice, &thread, "bob").await);
+    assert!(
+        !is_editor(&env, &alice, &folder, "bob").await,
+        "会話に出ない相手へフォルダの権限だけが残らない"
+    );
+
+    room.unshare(&alice, "bob").await;
+    assert_eq!(rows(&env, &alice, room.folder).await, []);
 }
