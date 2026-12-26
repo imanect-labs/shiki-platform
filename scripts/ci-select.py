@@ -78,6 +78,20 @@ GUEST_ADVISORIES_CONFIG = "crates/script-runtime/guest/deny-advisories.toml"
 DEPS_FILES = ("deny.toml", GUEST_ADVISORIES_CONFIG)
 DEPS_PREFIXES = (".cargo/",)
 
+# Windows と macOS で回す outpost-fs ジョブ（OS ごとに違うコードは Linux ではコンパイルもされない）。同時実行の枠を
+# 組織で共有していて macOS は特に少ないので、main の push・マージキューの全量でも差分を見て、関係する変更のときだけ回す。
+# クレート自身と、それが（推移的に）使う workspace のクレートは依存グラフから求める（outpost_fs_changed）。
+OUTPOST_FS = "shiki-outpost-fs"
+OUTPOST_FS_TRIGGERS = (
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "clippy.toml",
+    ".cargo/",
+    ".github/workflows/ci.yml",
+    "scripts/ci-select.py",
+    "scripts/check_outpost_fs_ran.py",
+)
+
 # CI の起動条件（ci.yml の paths-ignore）と同じ。選択の判断に使わない。最上位の *.md だけを外し、
 # crates/ の下の .md はそのクレートの変更として扱う（include_str! でコンパイルに入るものがある・
 # 例 crates/chat/src/worker/yui_guide.md）。
@@ -496,6 +510,51 @@ def deps_changed(files: list[str]) -> bool:
                for f in files)
 
 
+def outpost_fs_changed(members: dict[str, dict], files: list[str], lock: tuple[str, str] | None) -> bool:
+    """Windows / macOS の outpost-fs ジョブを回すか。lock は Cargo.lock の（base, head）の中身。"""
+    if OUTPOST_FS not in members:
+        return False
+    used, todo = set(), [OUTPOST_FS]
+    while todo:
+        name = todo.pop()
+        if name not in used:
+            used.add(name)
+            todo += members[name]["deps"]
+    for f in files:
+        if is_ignored(f):
+            continue
+        if any(f == t or (t.endswith("/") and f.startswith(t)) for t in OUTPOST_FS_TRIGGERS):
+            return True
+        if owner(members, f) in used:
+            return True
+        if f == "Cargo.lock":
+            try:
+                if lock is None or OUTPOST_FS in lock_changed_packages(lock[0], lock[1], members):
+                    return True
+            except (ValueError, KeyError, tomllib.TOMLDecodeError):
+                return True
+    return False
+
+
+def read_lock(base: str, head: str) -> tuple[str, str] | None:
+    """Cargo.lock の（base, head）の中身。片側に無ければ（追加・削除）None。"""
+    try:
+        return git_show(base, "Cargo.lock"), git_show(head, "Cargo.lock")
+    except subprocess.CalledProcessError:
+        return None
+
+
+def select_outpost_fs(args: argparse.Namespace, members: dict[str, dict]) -> bool:
+    """outpost-fs ジョブを回すか。全量でも差分を見る。差分を取れなければ、判断できないので回す。"""
+    if args.unknown_base:
+        return True
+    try:
+        files = changed_files(args.base, args.head)
+    except subprocess.CalledProcessError:
+        return True
+    return outpost_fs_changed(members, files, read_lock(args.base, args.head) if "Cargo.lock" in files else None)
+
+
 def full_if_changed(files: list[str]) -> tuple[bool, list[str]]:
     """マージキュー用: 選択規則の対象になる変更が 1 つでもあれば全量、docs だけなら何も回さない。
 
@@ -514,26 +573,25 @@ def cmd_select(args: argparse.Namespace) -> int:
     # main の push（--full）は差分を見ないので false。マージキューは全量に倒す前の差分で判定し、base を取れずに
     # 差分を見られないとき（--full --deps）は、依存を変えたかを判断できないので回す。
     deps = args.deps or deps_changed(files)
+    outpost_fs = select_outpost_fs(args, members)
     if args.full_if_changed and not args.full:
         args.full, files = full_if_changed(files)
     lock = None
     if "Cargo.lock" in files:
-        try:
-            lock = (git_show(args.base, "Cargo.lock"), git_show(args.head, "Cargo.lock"))
-        except subprocess.CalledProcessError:
-            lock = None  # 片側に無い（追加・削除）: select が全量に倒す
+        lock = read_lock(args.base, args.head)  # None なら select が全量に倒す
     tracked = tracked_files(root)
     scenarios = ci_scenarios.Scenarios.from_repo(root, tracked)
     sel = select(members, files, full_run=args.full, lock=lock, scenarios=scenarios)
     sel["files"] = [f for f in files if not is_ignored(f)]
     sel["deps"] = deps
+    sel["outpost_fs"] = outpost_fs
     sel.update(shard_matrices(root, members, tracked, sel))
     for reason in sel["reasons"] + sel["e2e_reasons"]:
         print(f"# {reason}", file=sys.stderr)
     write_outputs(
         args.github_output,
-        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "nextest_filter", "cargo_packages",
-                             "always_run_tests", "e2e_args")},
+        {k: sel[k] for k in ("full", "rust", "web", "python", "compose", "deps", "outpost_fs", "nextest_filter",
+                             "cargo_packages", "always_run_tests", "e2e_args")},
     )
     # matrix は JSON 1 行で出す（ci.yml が fromJSON で strategy.matrix.include に渡す）。
     write_outputs(args.github_output, {k: json.dumps(sel[k], ensure_ascii=False, separators=(",", ":"))
@@ -549,7 +607,7 @@ def cmd_select(args: argparse.Namespace) -> int:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write("### テストの選択（scripts/ci-select.py）\n\n")
             fh.write(f"- 全量: {sel['full']}\n")
-            for key in ("rust", "web", "python", "compose", "deps"):
+            for key in ("rust", "web", "python", "compose", "deps", "outpost_fs"):
                 fh.write(f"- {key}: {sel[key]}\n")
             if not sel["full"]:
                 fh.write(f"- Rust の対象パッケージ（{len(sel['packages'])}）: {', '.join(sel['packages']) or 'なし'}\n")
@@ -737,6 +795,9 @@ def flaky_e2e_tests(reports: list[str]) -> list[str]:
 FAILED_TEST = re.compile(r"^test (.+?)(?: - should panic)? \.\.\. FAILED$")
 # coverage ジョブで再試行するテストバイナリの上限。これより多く落ちたら、たまたまではなく本物の故障とみて再試行しない。
 RETRY_TARGET_LIMIT = 3
+# 回し直さないパッケージ。outpost-fs の競争のテストは、1 回でも落ちたら外の中身が返ったということなので、
+# 再試行で隠さない（nextest 側は .config/nextest.toml の retries = 0）。
+NO_RETRY_PACKAGES = (OUTPOST_FS,)
 
 
 def cargo_failures(log: str) -> list[dict]:
@@ -811,6 +872,10 @@ def cmd_coverage_retry(args: argparse.Namespace) -> int:
             return 1
         failures += found
     failures = merge_failures(failures)
+    never = sorted({f["package"] for f in failures} & set(NO_RETRY_PACKAGES))
+    if never:
+        print(f"再試行で隠してはいけないテストが落ちたので回し直さない: {', '.join(never)}")
+        return 1
     if len(failures) > RETRY_TARGET_LIMIT:
         print(f"落ちたテストバイナリが {len(failures)} 個あり、上限 {RETRY_TARGET_LIMIT} を超えるので回し直さない")
         return 1
@@ -862,7 +927,7 @@ def cmd_flaky(args: argparse.Namespace) -> int:
 # ジョブ → それを回すかを決める選択結果のキー（ci.yml の各ジョブの if: と同じ）。
 JOB_FLAGS = {
     "rust": "rust", "coverage": "rust", "data-strategies": "rust", "cargo-deny": "rust",
-    "cargo-deny-advisories": "deps",
+    "cargo-deny-advisories": "deps", "outpost-fs": "outpost_fs",
     "build-server": "compose", "compose-smoke": "compose", "web-e2e": "compose",
     "tabular-runner": ("rust", "compose"), "gen-api": ("web", "compose"),
     "web": "web", "python": "python",
@@ -1053,6 +1118,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--full", action="store_true", help="変更に関係なく全量（main への push）")
     p.add_argument("--deps", action="store_true",
                    help="差分に関係なく cargo-deny の advisories も回す（差分を取れないマージキューの全量）")
+    p.add_argument("--unknown-base", action="store_true",
+                   help="base を取れなかった。差分で決める outpost-fs のジョブを、判断できないので回す")
     p.add_argument("--full-if-changed", action="store_true",
                    help="docs 以外の変更があれば全量、docs だけなら何も回さない（マージキュー）")
     p.add_argument("--root", default=".")

@@ -7,6 +7,12 @@ retries = 2
 # 遅いテストは警告のみで kill しない（誤検知回避）。
 slow-timeout = "120s"
 
+# 許可したフォルダの外を読まないことを、差し替えと競わせて確かめるテスト。1 回でも落ちたら漏れなので、
+# 再試行で隠さない。
+[[profile.default.overrides]]
+filter = "package(=shiki-outpost-fs)"
+retries = 0
+
 # main で落ちたテストを selection-gap ジョブが読む（PR で選ばれていたかの突き合わせ・#922）。
 # 出力先は target/nextest/default/junit.xml。再試行で通った flaky は failure にならない。
 [profile.default.junit]

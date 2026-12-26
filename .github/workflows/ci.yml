@@ -72,6 +72,8 @@ jobs:
       compose: ${{ steps.select.outputs.compose }}
       # 依存の定義（Cargo.lock・Cargo.toml・deny.toml）を変えたか。cargo-deny-advisories を回すか。
       deps: ${{ steps.select.outputs.deps }}
+      # outpost-fs を Windows と macOS で確かめるか。
+      outpost_fs: ${{ steps.select.outputs.outpost_fs }}
       nextest_filter: ${{ steps.select.outputs.nextest_filter }}
       cargo_packages: ${{ steps.select.outputs.cargo_packages }}
       always_run_tests: ${{ steps.select.outputs.always_run_tests }}
@@ -104,14 +106,21 @@ jobs:
                 || echo "::warning::PR としての選択を出せなかった（selection-gap は突き合わせない）"
             else
               # 差分を見られないので、依存を変えたかも判断できない。advisories も回す（--deps）。
-              python3 scripts/ci-select.py select --full --deps
+              python3 scripts/ci-select.py select --full --deps --unknown-base
             fi
           else
-            python3 scripts/ci-select.py select --full
+            # push 前の先端（before）からの差分を見る。深さ 20 に入っていなければ（多くのコミットをまとめた push）取り直す。
+            git cat-file -e "$BEFORE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE" || true
+            # 全量でも、outpost-fs（Windows / macOS）だけは差分で決める。push 全体の差分を見られなければ回す。
+            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              base=$BEFORE
+              python3 scripts/ci-select.py select --full --base "$base" --head HEAD
+            else
+              base=HEAD^1
+              python3 scripts/ci-select.py select --full --unknown-base
+            fi
             # main で落ちたテストが PR で選ばれていたかを selection-gap ジョブで突き合わせるため、この変更を
-            # PR として選んだ結果を残す。push 前の先端（before）からの差分で、取れなければ HEAD^1（squash マージ）。
-            base=HEAD^1
-            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE; fi
+            # PR として選んだ結果を残す。
             python3 scripts/ci-select.py select --base "$base" --head HEAD --github-output "" --summary "" \
               --json pr-selection.json \
               || echo "::warning::PR としての選択を出せなかった（selection-gap は突き合わせない）"
@@ -1353,6 +1362,52 @@ jobs:
         working-directory: sdk
         run: pnpm -r test
 
+  # 許可したフォルダの外に出ない読み取り（crates/outpost-fs）を、本物の Windows と macOS で確かめる。
+  # OS ごとのコードは Linux ではコンパイルされないので、clippy もここでかける（Linux の分は rust ジョブ）。
+  # 同時実行の枠を食うので、関係する変更のときだけ回す（main の push・マージキューでも差分を見る）。
+  # 標準の（公開リポジトリでは無料の）ランナーだけを使う。版を固定しているのは、結果の記録
+  # （docs/outpost-fs-evidence.md）を OS の版に結び付けるため。上げるときは記録も直す。
+  outpost-fs:
+    name: outpost-fs (${{ matrix.os }})
+    needs: [changes]
+    if: needs.changes.outputs.outpost_fs == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26]
+    defaults:
+      run:
+        # Windows でも bash（pipefail つき）にそろえる。
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.96.0"
+          components: clippy
+      # 依存は数個で 1 分もかからずビルドできるので、キャッシュ（リポジトリ全体で 10GB）は使わない。
+      - run: cargo clippy -p shiki-outpost-fs --all-targets --all-features --locked -- -D warnings
+      # 再試行はしない。競り合いのテストが 1 回でも落ちたら、外の中身が返ったということ。
+      - name: cargo test
+        run: cargo test -p shiki-outpost-fs --all-features --locked --no-fail-fast -- --nocapture 2>&1 | tee test.log
+      # 飛ばしたテストを「通った」と数えない。どの OS で何が走ったかを Job Summary に残す。
+      - name: 走ったテストの一覧（必要なテストが走っていなければ落とす）
+        if: always()
+        env:
+          OS: ${{ startsWith(matrix.os, 'windows') && 'windows' || 'macos' }}
+        run: |
+          {
+            echo "### outpost-fs（${{ matrix.os }}）"
+            echo '```'
+            grep -aE '^(test .* \.\.\. |test result|race\[|memory:)|\.\.\. (ok|FAILED)$' test.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/check_outpost_fs_ran.py --os "$OS" test.log
+
   compose-smoke:
     name: compose smoke (/healthz, /me, skillex)
     runs-on: ubuntu-latest
@@ -1608,7 +1663,7 @@ jobs:
   ci-ok:
     name: ci-ok
     needs: [changes, rust, build-server, quality, cargo-deny, cargo-deny-advisories, tabular-runner, querylint, python,
-            coverage, data-strategies, gen-api, web, sdk, eval-app-builder, compose-smoke, web-e2e]
+            coverage, data-strategies, gen-api, web, sdk, eval-app-builder, compose-smoke, web-e2e, outpost-fs]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1631,7 +1686,7 @@ jobs:
   selection-gap:
     name: 選択漏れの検知（main）
     needs: [changes, rust, coverage, data-strategies, cargo-deny, cargo-deny-advisories, build-server, compose-smoke,
-            web-e2e, tabular-runner, gen-api, web, python]
+            web-e2e, tabular-runner, gen-api, web, python, outpost-fs]
     if: always() && github.event_name != 'pull_request' && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 5
