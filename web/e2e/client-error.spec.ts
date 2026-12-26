@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
-import { sourcePositions } from "../src/lib/source-position";
+import { sourcePositions, withSourcePosition } from "../src/lib/source-position";
 import { errorPositionOf, errorTypeOf, parseClientError, routeTemplate, serverErrorRecord } from "../src/lib/web-error";
 
 /// 画面で起きたエラーの記録と、日本語のエラー画面（docs/guides/tracing.md「画面で起きたエラーを調べる」）。
@@ -17,9 +17,22 @@ import { errorPositionOf, errorTypeOf, parseClientError, routeTemplate, serverEr
 /// テスト側で差し替えて、実際の画面のコードの中で例外を起こす。compose（Keycloak・shiki-server）は使わない。
 
 const WEB_DIR = path.resolve(__dirname, "..");
-/// 起動するビルドの出力先と、対応表を作ったかどうか。next.config.mjs と同じ決め方（ビルドしたときと同じ環境変数で流す）。
-const DIST_DIR = path.join(WEB_DIR, process.env.NEXT_DIST_DIR || ".next");
-const SOURCE_MAPS = process.env.SHIKI_SOURCE_MAPS !== "0";
+/// 起動するビルドの出力先と、対応表を作ったかどうか。next.config.mjs と同じ決め方で、本番ビルドと同じ環境ファイル
+/// （`.env.local` など）も読む。Playwright の環境変数を書き換えないよう、別のプロセスで読む。
+const BUILD_ENV = JSON.parse(
+  execFileSync(
+    process.execPath,
+    [
+      "-e",
+      `const { loadEnvConfig } = require(require.resolve("@next/env", { paths: [require.resolve("next/package.json")] }));
+       loadEnvConfig(process.cwd(), false, { info() {}, error: console.error });
+       console.log(JSON.stringify({ dist: process.env.NEXT_DIST_DIR, maps: process.env.SHIKI_SOURCE_MAPS }));`,
+    ],
+    { cwd: WEB_DIR, env: { ...process.env, NODE_ENV: "production" }, encoding: "utf8" },
+  ),
+) as { dist?: string; maps?: string };
+const DIST_DIR = path.join(WEB_DIR, BUILD_ENV.dist || ".next");
+const SOURCE_MAPS = BUILD_ENV.maps !== "0";
 const PORT_HOST = "127.0.0.1";
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const FILE = /^chunks\/.+[-.][0-9a-f]{16}\.js$/;
@@ -210,6 +223,19 @@ test.describe("画面で起きたエラーの記録（合成の上流）", () =>
     }
     await settle();
     expect(beacons).toHaveLength(1);
+
+    // 同じ JS の同じ位置でも、別の版の画面から届いたものには、この版の行を付けない。
+    const { tab_id, file, line: row, column } = line;
+    const other = { schema_version: 1, source: "render", error_type: "TypeError", tab_id, file, line: row, column, release: "0".repeat(40) };
+    const res = await fetch(`${web.origin}/api/client-error`, {
+      method: "POST",
+      headers: { cookie: "shiki_session=synthetic", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify(other),
+    });
+    expect(res.status).toBe(204);
+    await expect.poll(() => added().length).toBe(2);
+    expect(added()[1]).toMatchObject(other);
+    for (const key of ["src_file", "src_line", "src_column"]) expect(added()[1]).not.toHaveProperty(key);
 
     // 直ってから再試行すると画面に戻る。
     await fix();
@@ -685,6 +711,19 @@ test.describe("圧縮後の位置を元の行に戻す", () => {
     expect(await of(at("a.js", 10))).toEqual({ src_file: "src/a.tsx", src_line: 3, src_column: 5 });
     expect(await of(at("a.js", 11))).toEqual({ src_file: "src/a.tsx", src_line: 4, src_column: 1 });
     for (const [column, line] of [[1, 2], [0, 1], [1, 0]]) expect(await of(at("a.js", column, line))).toBeUndefined();
+  });
+
+  test("画面と受け口の版が同じときだけ戻す（同じ名前の JS でも、版が違えば行が違うことがある）", async () => {
+    await put("a.js", MAP);
+    const of = sourcePositions(root, LIMITS);
+    const [mine, other] = ["a".repeat(40), "b".repeat(40)];
+    const report = { schema_version: 1, source: "render", error_type: "Error", tab_id: "t", ...at("a.js") } as const;
+    const src = { src_file: "src/a.tsx", src_line: 3, src_column: 5 };
+    expect(await withSourcePosition({ ...report, release: mine }, mine, of)).toEqual({ ...report, release: mine, ...src });
+    expect(await withSourcePosition(report, undefined, of)).toEqual({ ...report, ...src });
+    expect(await withSourcePosition({ ...report, release: other }, mine, of)).toEqual({ ...report, release: other });
+    expect(await withSourcePosition(report, mine, of)).toEqual(report);
+    expect(await withSourcePosition({ ...report, release: other }, undefined, of)).toEqual({ ...report, release: other });
   });
 
   test("src/ の外（部品・Next.js の中・おかしな名前）には戻さない", async () => {

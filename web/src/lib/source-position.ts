@@ -6,7 +6,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { SourceMap, type SourceMapPayload } from "node:module";
 
-import type { ErrorPosition } from "./web-error";
+import type { ClientErrorReport, ErrorPosition } from "./web-error";
 
 /// 元の位置。`src_file` は `src/` で始まる、web/ からのパス。
 export type SourcePosition = { src_file: string; src_line: number; src_column: number };
@@ -139,4 +139,19 @@ export function sourcePositionOf(position: ErrorPosition): Promise<SourcePositio
   // 変数で組み立て、ビルド時のファイル追跡に拾わせない（`build-chunks.ts` と同じ）。
   shared ??= sourcePositions(`${process.env.SHIKI_DIST_DIR}/source-maps`);
   return shared(position);
+}
+
+/// 受け口の検査を通った記録に、元の位置を足す。
+///
+/// `release` は動いているビルドのコミット（`currentRelease`）。同じビルドの画面と受け口には同じ値が埋まるので、食い違う
+/// （片方だけに無いのも含む）ときは別の版の画面からの記録で、位置は戻さない。改行やコメントだけの変更では JS の中身と名前が
+/// 変わらず、別の版の行が付いてしまうため、名前の一致だけでは決められない。
+export async function withSourcePosition(
+  report: ClientErrorReport,
+  release: string | undefined,
+  positionOf: (position: ErrorPosition) => Promise<SourcePosition | undefined> = sourcePositionOf,
+): Promise<ClientErrorReport & Partial<SourcePosition>> {
+  const { file, line, column } = report;
+  if (file === undefined || line === undefined || column === undefined || report.release !== release) return report;
+  return { ...report, ...(await positionOf({ file, line, column })) };
 }

@@ -7,8 +7,8 @@
 
 import { receiveBeacon } from "@/lib/beacon-receiver";
 import { builtChunks } from "@/lib/build-chunks";
-import { sourcePositionOf } from "@/lib/source-position";
-import { WEB_ERROR_EVENT, knownRoutes, parseClientError } from "@/lib/web-error";
+import { withSourcePosition } from "@/lib/source-position";
+import { WEB_ERROR_EVENT, currentRelease, knownRoutes, parseClientError } from "@/lib/web-error";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -18,8 +18,6 @@ const routes = knownRoutes();
 export function POST(req: Request): Promise<Response> {
   return receiveBeacon(req, WEB_ERROR_EVENT, async (body) => {
     const report = parseClientError(body, routes, await builtChunks());
-    if (report?.file === undefined || report.line === undefined || report.column === undefined) return report;
-    const { file, line, column } = report;
-    return { ...report, ...(await sourcePositionOf({ file, line, column })) };
+    return report && withSourcePosition(report, currentRelease());
   });
 }
