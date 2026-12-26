@@ -452,6 +452,10 @@ async fn setup_with(webhooks: bool, tenant: &str) -> Option<Env> {
             reqwest::Client::new(),
             "http://127.0.0.1:1",
         )),
+        pptx_importer: std::sync::Arc::new(office::PptxImporter::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:1",
+        )),
     };
     Some(Env {
         app: build_router(state),

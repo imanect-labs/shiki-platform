@@ -514,6 +514,10 @@ fn state_with_store(config: AppConfig, store: Arc<dyn api::session::SessionStore
             reqwest::Client::new(),
             "http://127.0.0.1:1",
         )),
+        pptx_importer: std::sync::Arc::new(office::PptxImporter::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:1",
+        )),
     }
 }
 

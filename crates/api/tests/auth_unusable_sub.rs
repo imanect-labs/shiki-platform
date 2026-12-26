@@ -587,6 +587,10 @@ fn state_with(
             reqwest::Client::new(),
             "http://127.0.0.1:1",
         )),
+        pptx_importer: std::sync::Arc::new(office::PptxImporter::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:1",
+        )),
     }
 }
 

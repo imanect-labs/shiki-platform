@@ -333,6 +333,18 @@ async fn run() -> anyhow::Result<()> {
         &config.rag.worker_base_url,
     ));
 
+    // pptx 取り込み（POST /slides/import・#2038）: docx 合成と同じく worker のみ必要。
+    // 画像の多いデッキは変換に時間がかかるので、合成より長めに切る。
+    let import_http = shiki_http_trace::internal_client_builder()
+        .timeout(Duration::from_mins(3))
+        .default_headers(wiring::worker_headers(&config)?)
+        .build()
+        .context("pptx 取り込み用 HTTP クライアントの構築に失敗")?;
+    let pptx_importer = Arc::new(office::PptxImporter::new(
+        import_http,
+        &config.rag.worker_base_url,
+    ));
+
     let bind = format!("{}:{}", config.server.host, config.server.port);
     // ミニアプリの第2/第3リスナ（ゲートウェイ・B1 配信）と B2 トリガ（event/cron）を
     // 一括で組んで spawn する（Task 9.6/9.8/9.9/9.11/9.12・enabled 時のみ）。
@@ -437,6 +449,7 @@ async fn run() -> anyhow::Result<()> {
         rag_admin,
         office,
         docx_composer,
+        pptx_importer,
         egress_proxy,
     };
 

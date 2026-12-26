@@ -546,6 +546,10 @@ fn state_with(sessions: Arc<dyn SessionStore>, internal_base_url: Option<String>
             reqwest::Client::new(),
             "http://127.0.0.1:1",
         )),
+        pptx_importer: std::sync::Arc::new(office::PptxImporter::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:1",
+        )),
     }
 }
 
