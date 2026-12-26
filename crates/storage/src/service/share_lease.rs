@@ -5,7 +5,7 @@
 //! 付け直してしまう。セッションのロックは Tx の失敗では外れない。
 //!
 //! 接続そのものが切れたときだけはロックも消える。補償はそれを見つけたらロックを取り直し、その間に確定した
-//! 付け外しが無いかを確かめてから戻す（`sharing.rs` の `ShareAudit::undo`）。
+//! 付け外しが無いかを確かめてから戻す（`share_change.rs` の `ShareSession::undo`）。
 
 use std::time::Duration;
 
@@ -23,23 +23,24 @@ pub(super) struct ShareLease {
     /// `None` は [`Self::release`] で返した後だけ。
     conn: Option<PoolConnection<Postgres>>,
     tenant: String,
-    node_id: Uuid,
+    /// 取った順のロックの対象（ノードか会話の id）。
+    ids: Vec<Uuid>,
 }
 
 impl ShareLease {
-    /// テナント撤去との排他（共有）→ ノード（排他）の順に取る。
+    /// テナント撤去との排他（共有）→ `ids`（排他・並べた順）の順に取る。
     ///
     /// 前者のキーは [`crate::blob_storage::TenantPurgeGuard`] と同じ。撤去が進行中か順番を待っていれば、待たずに
     /// [`StorageError::NotFound`] で断る（撤去の間、接続を占有しない）。取れたら、撤去はこの付け外しの終わりを待つ。
     pub(super) async fn acquire(
         db: &PgPool,
         ctx: &AuthContext,
-        node_id: Uuid,
+        ids: Vec<Uuid>,
     ) -> Result<Self, StorageError> {
         let mut lease = ShareLease {
             conn: Some(db.acquire().await?),
             tenant: ctx.tenant_id().to_owned(),
-            node_id,
+            ids: Vec::with_capacity(ids.len()),
         };
         let conn = lease.conn()?;
         let shared: bool =
@@ -50,11 +51,28 @@ impl ShareLease {
         if !shared {
             return Err(StorageError::NotFound);
         }
-        sqlx::query("SELECT pg_advisory_lock(hashtextextended('node_share:' || $1, 0))")
-            .bind(node_id.to_string())
-            .execute(conn)
-            .await?;
+        for id in ids {
+            lease.lock(id).await?;
+        }
         Ok(lease)
+    }
+
+    /// `id` のロックを足す（もう持っていれば何もしない）。
+    pub(super) async fn lock(&mut self, id: Uuid) -> Result<(), StorageError> {
+        if self.ids.contains(&id) {
+            return Ok(());
+        }
+        sqlx::query("SELECT pg_advisory_lock(hashtextextended('node_share:' || $1, 0))")
+            .bind(id.to_string())
+            .execute(self.conn()?)
+            .await?;
+        self.ids.push(id);
+        Ok(())
+    }
+
+    /// 取ったロックの対象。
+    pub(super) fn ids(&self) -> Vec<Uuid> {
+        self.ids.clone()
     }
 
     /// ロックを持つ接続。付け外しの Tx はこの接続で開く（2 本目を取ってプールを詰まらせない）。
@@ -70,10 +88,11 @@ impl ShareLease {
             return;
         };
         let unlocked = sqlx::query_scalar::<_, bool>(
-            "SELECT pg_advisory_unlock(hashtextextended('node_share:' || $1, 0)) \
-                AND pg_advisory_unlock_shared(hashtextextended($2, 118488))",
+            "SELECT coalesce(bool_and(pg_advisory_unlock(hashtextextended('node_share:' || id, 0))), true) \
+                AND pg_advisory_unlock_shared(hashtextextended($2, 118488)) \
+             FROM unnest($1::text[]) AS id",
         )
-        .bind(self.node_id.to_string())
+        .bind(self.ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
         .bind(self.tenant.as_str());
         let unlocked = tokio::time::timeout(RELEASE_TIMEOUT, unlocked.fetch_one(conn)).await;
         if let Some(mut conn) = self.conn.take() {

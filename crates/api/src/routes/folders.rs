@@ -144,7 +144,7 @@ async fn fill_share_states(state: &AppState, ctx: &authz::AuthContext, items: &m
                 n.share_state = states.get(&n.id).copied();
             }
         }
-        Err(e) => tracing::warn!(error = %e, "一覧の共有の状態を引けませんでした"),
+        Err(e) => tracing::warn!(error.kind = e.kind(), "一覧の共有の状態を引けませんでした"),
     }
 }
 

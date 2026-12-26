@@ -42,6 +42,15 @@ pub enum StorageError {
     Authz(#[from] authz::AuthzError),
 }
 
+impl StorageError {
+    /// エラーの種別。ログ・トレースには `Display` でなくこれを載せる（OpenFGA の応答本文や DB の文言が入るため・
+    /// docs/design.md §4.9）。
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        crate::span_err::storage_kind(self)
+    }
+}
+
 /// 同一フォルダ内の名前一意制約のインデックス名（migration 0001）。
 const SIBLING_NAME_CONSTRAINT: &str = "node_sibling_name_uidx";
 

@@ -13,7 +13,8 @@
     clippy::cognitive_complexity
 )]
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -23,6 +24,7 @@ use authz::{
     ReadTupleKey, Relation, Subject, TenantId,
 };
 use chat::{ChatStore, ThreadRole};
+use futures::{future::BoxFuture, FutureExt};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::object_store::S3Config;
 use storage::{ObjectStore, S3ObjectStore, ShareRole, ShareState, ShareTarget, StorageService};
@@ -64,7 +66,12 @@ async fn setup() -> Option<Env> {
         .await
         .expect("OpenFGA へ接続できること"),
     );
-    // フォルダしか作らないので、オブジェクトストアへは繋がない。
+    let service = storage_over(&pool, fga.clone());
+    Some(Env { service, pool, fga })
+}
+
+/// `authz` を使うストレージ。フォルダしか作らないので、オブジェクトストアへは繋がない。
+fn storage_over(pool: &PgPool, authz: Arc<dyn AuthzClient>) -> StorageService {
     let store: Arc<dyn ObjectStore> = Arc::new(S3ObjectStore::new(&S3Config {
         internal_endpoint: "http://localhost:9000".into(),
         public_endpoint: "http://localhost:9000".into(),
@@ -76,15 +83,18 @@ async fn setup() -> Option<Env> {
         presign_put_ttl_secs: 900,
         cors_allowed_origins: vec![],
     }));
-    let service = StorageService::new(
+    StorageService::new(
         pool.clone(),
         store,
-        fga.clone(),
+        authz,
         Duration::from_secs(300),
         Duration::from_secs(900),
         1024 * 1024,
-    );
-    Some(Env { service, pool, fga })
+    )
+}
+
+fn storage_with(env: &Env, authz: Arc<dyn AuthzClient>) -> StorageService {
+    storage_over(&env.pool, authz)
 }
 
 fn make_ctx(tenant: &str, org: &str, uid: &str) -> AuthContext {
@@ -362,7 +372,7 @@ async fn failed_mirror_undoes_only_real_changes() {
         .unwrap();
 
     for r in results {
-        assert!(r.unwrap_err().to_string().contains("refused by test"));
+        assert_eq!(r.unwrap_err().to_string(), "internal error: share: db");
     }
     for obj in [&folder, &thread] {
         assert!(
@@ -384,56 +394,55 @@ async fn failed_mirror_undoes_only_real_changes() {
     assert_eq!(state(&env, &alice, room.folder).await, ShareState::None);
 }
 
-/// フォルダの editor を変えた直後に起こす障害。
-#[derive(Clone, Copy, PartialEq)]
-enum Fault {
-    /// 適用した後に `Err` を返す（応答だけ失われた）。
-    LostReply,
-    /// 共有のロックを持つ DB の接続を切る。
-    CutLock,
-}
+type Hook = Box<dyn FnOnce() -> BoxFuture<'static, Result<(), AuthzError>> + Send>;
 
-/// 本物の OpenFGA に渡しつつ、フォルダのタプルを変えた後に 1 回だけ障害を起こす。
-struct Faulty {
+/// 本物の OpenFGA に渡しつつ、`folder` のタプルを変えた直後に 1 回だけ `hook` を走らせる。
+struct Hooked {
     inner: Arc<dyn AuthzClient>,
-    pool: PgPool,
     folder: Uuid,
-    fault: std::sync::Mutex<Option<Fault>>,
+    hook: Mutex<Option<Hook>>,
+    /// `folder` のタプルを読めなくする。
+    unreadable: AtomicBool,
 }
 
-impl Faulty {
+fn lost_reply() -> AuthzError {
+    AuthzError::Unexpected {
+        status: 503,
+        body: "lost".into(),
+    }
+}
+
+impl Hooked {
+    fn new(
+        env: &Env,
+        room: &Room,
+        hook: impl FnOnce() -> BoxFuture<'static, Result<(), AuthzError>> + Send + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Hooked {
+            inner: env.fga.clone(),
+            folder: room.folder,
+            hook: Mutex::new(Some(Box::new(hook))),
+            unreadable: AtomicBool::new(false),
+        })
+    }
+
+    fn is_folder(&self, o: &FgaObject) -> bool {
+        o.as_str().contains(&self.folder.to_string())
+    }
+
     async fn after(&self, o: &FgaObject, changed: bool) -> Result<bool, AuthzError> {
-        if !o.as_str().contains(&self.folder.to_string()) {
-            return Ok(changed);
-        }
-        let fault = self.fault.lock().unwrap().take();
-        match fault {
-            Some(Fault::LostReply) => Err(AuthzError::Unexpected {
-                status: 503,
-                body: "lost".into(),
-            }),
-            Some(Fault::CutLock) => {
-                let cut: Vec<bool> = sqlx::query_scalar(
-                    "SELECT pg_terminate_backend(pid) FROM pg_locks, \
-                        (SELECT hashtextextended('node_share:' || $1, 0) AS k) key \
-                     WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
-                       AND ((classid::bigint << 32) | objid::bigint) = k \
-                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
-                )
-                .bind(self.folder.to_string())
-                .fetch_all(&self.pool)
-                .await
-                .unwrap();
-                assert_eq!(cut, [true], "ロックを持つ接続を切れること");
-                Ok(changed)
+        if self.is_folder(o) {
+            let hook = self.hook.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook().await?;
             }
-            None => Ok(changed),
         }
+        Ok(changed)
     }
 }
 
 #[async_trait]
-impl AuthzClient for Faulty {
+impl AuthzClient for Hooked {
     async fn check(
         &self,
         s: &Subject,
@@ -466,6 +475,9 @@ impl AuthzClient for Faulty {
         o: &FgaObject,
         r: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        if self.is_folder(o) && self.unreadable.load(Ordering::SeqCst) {
+            return Err(lost_reply());
+        }
         self.inner.read_tuples(o, r).await
     }
     async fn list_objects(
@@ -488,72 +500,281 @@ impl AuthzClient for Faulty {
     }
 }
 
-/// `room` の会話を、障害を起こす OpenFGA で操作するストア。
-async fn faulty_chat(env: &Env, room: &Room, fault: Fault) -> ChatStore {
-    let authz = Faulty {
-        inner: env.fga.clone(),
-        pool: env.pool.clone(),
-        folder: room.folder,
-        fault: std::sync::Mutex::new(Some(fault)),
-    };
-    ChatStore::connect(env.pool.clone(), Arc::new(authz), None)
+async fn chat_with(env: &Env, authz: Arc<Hooked>) -> ChatStore {
+    ChatStore::connect(env.pool.clone(), authz, None)
         .await
         .unwrap()
 }
 
-/// フォルダに権限が付いたかもしれない失敗では、会話のタプルを残す。相手が一覧に見えるので、会話の削除で両方外れる。
+/// `id` の共有のロックを持つ（`granted`）か待っている接続。
+async fn lock_pids(pool: &PgPool, id: Uuid, granted: bool) -> Vec<i32> {
+    sqlx::query_scalar(
+        "SELECT pid FROM pg_locks, (SELECT hashtextextended('node_share:' || $1, 0) AS k) key \
+         WHERE locktype = 'advisory' AND granted = $2 AND objsubid = 1 \
+           AND ((classid::bigint << 32) | objid::bigint) = k \
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .bind(id.to_string())
+    .bind(granted)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// `id` の共有のロックを持つ接続を切り、ロックが消えるまで待つ。
+async fn cut_lock(pool: &PgPool, id: Uuid) {
+    let pids = lock_pids(pool, id, true).await;
+    assert_eq!(pids.len(), 1, "ロックを持つ接続があること");
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(pids[0])
+        .execute(pool)
+        .await
+        .unwrap();
+    for _ in 0..200 {
+        if lock_pids(pool, id, true).await.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("ロックが消えませんでした");
+}
+
+/// 応答だけ失われた付け外しは、OpenFGA を読み直して結果どおりに確定する。
 #[tokio::test]
-async fn uncertain_grant_stays_revocable() {
+async fn lost_reply_is_settled_by_reading_back() {
     let Some(env) = setup().await else { return };
     let alice = new_member(&env, "alice").await;
     let room = room(&env, &alice, &alice, true).await;
     let folder = alice.ns().folder(&room.folder.to_string());
-    let thread = alice.ns().thread(&room.thread.to_string());
+    let lose = || Hooked::new(&env, &room, || async { Err(lost_reply()) }.boxed());
 
-    faulty_chat(&env, &room, Fault::LostReply)
+    chat_with(&env, lose())
         .await
         .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
         .await
-        .unwrap_err();
+        .unwrap();
     assert!(is_editor(&env, &alice, &folder, "bob").await);
-    assert!(is_editor(&env, &alice, &thread, "bob").await);
+    assert_eq!(state(&env, &alice, room.folder).await, ShareState::Direct);
 
-    room.chat
-        .delete_thread(&alice, room.thread, None)
+    chat_with(&env, lose())
+        .await
+        .unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
         .await
         .unwrap();
     assert!(!is_editor(&env, &alice, &folder, "bob").await);
     assert_eq!(rows(&env, &alice, room.folder).await, []);
 }
 
-/// ロックを持つ接続が切れたら、付与でも解除でも、フォルダのタプルと写しは権限の無い側でそろう。
+/// 読み直しもできない付与は、付いたものとして一覧と会話の共有相手に出す。会話の削除で両方外れる。
 #[tokio::test]
-async fn lost_lock_ends_without_access() {
+async fn unreadable_grant_is_shown_and_stays_revocable() {
     let Some(env) = setup().await else { return };
     let alice = new_member(&env, "alice").await;
     let room = room(&env, &alice, &alice, true).await;
     let folder = alice.ns().folder(&room.folder.to_string());
     let thread = alice.ns().thread(&room.thread.to_string());
 
-    faulty_chat(&env, &room, Fault::CutLock)
+    let authz = Hooked::new(&env, &room, || async { Err(lost_reply()) }.boxed());
+    authz.unreadable.store(true, Ordering::SeqCst);
+    let failed = chat_with(&env, authz)
+        .await
+        .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await;
+    assert_eq!(
+        failed.unwrap_err().to_string(),
+        "internal error: share: authz"
+    );
+    assert!(is_editor(&env, &alice, &folder, "bob").await);
+    assert!(is_editor(&env, &alice, &thread, "bob").await);
+    assert_eq!(state(&env, &alice, room.folder).await, ShareState::Direct);
+
+    room.chat
+        .delete_thread(&alice, room.thread, None)
+        .await
+        .unwrap();
+    assert!(!is_editor(&env, &alice, &folder, "bob").await);
+    assert_eq!(state(&env, &alice, room.folder).await, ShareState::None);
+}
+
+/// ロックを持つ接続が切れても、ほかの付け外しが無ければ、会話・フォルダ・写しは変える前に戻る。
+#[tokio::test]
+async fn lost_lock_restores_the_previous_state() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    let folder = alice.ns().folder(&room.folder.to_string());
+    let thread = alice.ns().thread(&room.thread.to_string());
+    let cut = || {
+        let (pool, id) = (env.pool.clone(), room.folder);
+        Hooked::new(&env, &room, move || {
+            async move {
+                cut_lock(&pool, id).await;
+                Ok(())
+            }
+            .boxed()
+        })
+    };
+
+    chat_with(&env, cut())
         .await
         .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
         .await
         .unwrap_err();
-    assert!(!is_editor(&env, &alice, &folder, "bob").await);
-    assert!(!is_editor(&env, &alice, &thread, "bob").await);
+    for obj in [&folder, &thread] {
+        assert!(!is_editor(&env, &alice, obj, "bob").await);
+    }
     assert_eq!(rows(&env, &alice, room.folder).await, []);
 
     room.share(&alice, "bob", ThreadRole::Editor).await;
-    faulty_chat(&env, &room, Fault::CutLock)
+    chat_with(&env, cut())
         .await
         .unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
         .await
         .unwrap_err();
+    for obj in [&folder, &thread] {
+        assert!(is_editor(&env, &alice, obj, "bob").await);
+    }
+    assert_eq!(state(&env, &alice, room.folder).await, ShareState::Direct);
+}
+
+/// ドライブの解除の接続が切れた間に会話の解除が成功したら、ドライブの補償は権限を戻さない。
+#[tokio::test]
+async fn drive_undo_respects_a_later_thread_unshare() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = Arc::new(room(&env, &alice, &alice, true).await);
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    let folder = alice.ns().folder(&room.folder.to_string());
+
+    let authz = {
+        let (pool, ctx, inner) = (env.pool.clone(), alice.clone(), room.clone());
+        Hooked::new(&env, &room, move || {
+            async move {
+                cut_lock(&pool, inner.folder).await;
+                inner.unshare(&ctx, "bob").await;
+                Ok(())
+            }
+            .boxed()
+        })
+    };
+    storage_with(&env, authz)
+        .unshare_node(&alice, room.folder, &user("bob"), ShareRole::Editor, None)
+        .await
+        .unwrap_err();
     assert!(!is_editor(&env, &alice, &folder, "bob").await);
     assert_eq!(rows(&env, &alice, room.folder).await, []);
-    // 解除は失敗として返るので、会話の側は相手を残して、やり直せる。
-    assert!(is_editor(&env, &alice, &thread, "bob").await);
-    room.unshare(&alice, "bob").await;
+}
+
+/// 会話の共有の接続が切れた間にドライブの共有が成功したら、会話の補償はフォルダの権限を外さない。
+#[tokio::test]
+async fn thread_undo_respects_a_later_drive_share() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    let folder = alice.ns().folder(&room.folder.to_string());
+    let thread = alice.ns().thread(&room.thread.to_string());
+
+    let authz = {
+        let (pool, ctx, id) = (env.pool.clone(), alice.clone(), room.folder);
+        let drive = storage_with(&env, env.fga.clone());
+        Hooked::new(&env, &room, move || {
+            async move {
+                cut_lock(&pool, id).await;
+                drive
+                    .share_node(&ctx, id, &user("bob"), ShareRole::Editor, None)
+                    .await
+                    .unwrap();
+                Ok(())
+            }
+            .boxed()
+        })
+    };
+    chat_with(&env, authz)
+        .await
+        .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    assert!(is_editor(&env, &alice, &folder, "bob").await);
     assert!(!is_editor(&env, &alice, &thread, "bob").await);
+    assert_eq!(state(&env, &alice, room.folder).await, ShareState::Direct);
+}
+
+/// 会話の削除の途中（フォルダの権限を外した直後）に始まった自動の付与は、削除の終わりを待ち、何も付けない。
+#[tokio::test]
+async fn backfill_during_delete_grants_nothing() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    let folder = alice.ns().folder(&room.folder.to_string());
+
+    let (started, backfill) = tokio::sync::oneshot::channel();
+    let authz = {
+        let (pool, ctx, chat, thread) = (
+            env.pool.clone(),
+            alice.clone(),
+            room.chat.clone(),
+            room.thread,
+        );
+        Hooked::new(&env, &room, move || {
+            async move {
+                let task =
+                    tokio::spawn(
+                        async move { chat.grant_workspace_to_members(&ctx, thread).await },
+                    );
+                for _ in 0..500 {
+                    if !lock_pids(&pool, thread, false).await.is_empty() {
+                        break;
+                    }
+                    assert!(!task.is_finished(), "自動の付与が削除を待つこと");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                started.send(task).unwrap();
+                Ok(())
+            }
+            .boxed()
+        })
+    };
+    chat_with(&env, authz)
+        .await
+        .delete_thread(&alice, room.thread, None)
+        .await
+        .unwrap();
+    backfill.await.unwrap().await.unwrap().unwrap();
+    for id in ["alice", "bob"] {
+        assert!(!is_editor(&env, &alice, &folder, id).await, "{id}");
+    }
+    assert_eq!(rows(&env, &alice, room.folder).await, []);
+
+    // 消した会話はもう共有できない。
+    room.chat
+        .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    assert!(!is_editor(&env, &alice, &folder, "bob").await);
+}
+
+/// 繰り返し走る自動の付与は、何も変えなければ監査を増やさない。
+#[tokio::test]
+async fn repeated_backfill_adds_no_audit() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    for _ in 0..3 {
+        room.chat
+            .grant_workspace_to_members(&alice, room.thread)
+            .await
+            .unwrap();
+    }
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log \
+         WHERE tenant_id = $1 AND org = $2 AND object_id = $3 AND action = 'node.share'",
+    )
+    .bind(alice.tenant_id())
+    .bind(alice.org())
+    .bind(room.folder.to_string())
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(audits, 1);
 }

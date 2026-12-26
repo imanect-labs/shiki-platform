@@ -9,13 +9,15 @@
 use super::*;
 
 use authz::{AuthContext, Relation};
+use futures::FutureExt as _;
 use serde_json::json;
+use sqlx::{Connection as _, PgConnection};
 use storage::audit::{record_on, AuditAction, AuditEntry, Chain, Decision};
-use storage::model::ShareTarget;
 use uuid::Uuid;
 
+use super::sharing::revoke_all_shares;
 use super::threads::{map_db, map_storage, ThreadRow, THREAD_COLUMNS};
-use crate::model::{Thread, ThreadRole};
+use crate::model::Thread;
 
 /// ユーザーが付けるタイトルの上限（文字）。サイドバーでは 1 行に切り詰めて出す。
 pub const MAX_THREAD_TITLE_CHARS: usize = 200;
@@ -27,6 +29,56 @@ pub const MAX_PINNED: i64 = 50;
 /// （失敗し続けていても）もう試さない。
 const TITLE_SEED_MESSAGES: i64 = 3;
 const TITLE_SEED_CHARS: usize = 1500;
+
+/// 会話の削除・run の停止要求・監査を 1 トランザクションで確定する。
+async fn mark_deleted(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    thread_id: Uuid,
+    revoked: usize,
+    trace_id: Option<&str>,
+) -> Result<(), ChatError> {
+    let mut tx = conn.begin().await.map_err(map_db)?;
+    let updated = sqlx::query(
+        "UPDATE thread SET deleted_at = now(), pinned_at = NULL \
+         WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(thread_id)
+    .bind(ctx.tenant_id())
+    .execute(&mut *tx)
+    .await
+    .map_err(map_db)?;
+    if updated.rows_affected() == 0 {
+        tx.rollback().await.map_err(map_db)?;
+        return Err(ChatError::NotFound);
+    }
+    sqlx::query(
+        "UPDATE generation_run SET cancel_requested = true, updated_at = now() \
+         WHERE thread_id = $1 AND tenant_id = $2 \
+           AND status IN ('queued', 'running', 'waiting_approval')",
+    )
+    .bind(thread_id)
+    .bind(ctx.tenant_id())
+    .execute(&mut *tx)
+    .await
+    .map_err(map_db)?;
+    record_on(
+        &mut tx,
+        ctx,
+        AuditEntry {
+            action: AuditAction::ThreadDelete,
+            object_type: "thread",
+            object_id: &thread_id.to_string(),
+            decision: Decision::Allow,
+            trace_id,
+            metadata: json!({ "revoked_shares": revoked }),
+        },
+        Chain::Yes,
+    )
+    .await
+    .map_err(map_storage)?;
+    tx.commit().await.map_err(map_db)
+}
 
 impl ChatStore {
     /// スレッドの名前を変える（owner のみ）。以後は自動タイトルで上書きしない。
@@ -151,6 +203,8 @@ impl ChatStore {
     /// 先に共有をすべて剥奪する（editor に付けた自律ワークスペースフォルダの editor も・
     /// [`Self::unshare_thread`] と同じ）。復元しない削除なので、共有相手のタプルを残さない。
     /// その後、削除と生成中・順番待ちの run の停止要求と監査を 1 トランザクションで確定する。
+    /// 剥奪から削除の確定まで会話の共有のロックを持つ（間に入った共有や、作業フォルダへの自動の付与が、消した会話の
+    /// 権限を残さない）。
     /// 削除後は一覧から消え、誰も開けない（[`Self::require_thread`] が削除済みを NotFound にする）。
     /// 投稿（`post_message`）とはスレッド行のロックで直列化するので、削除と同時に積まれた run も
     /// 停止要求の対象になるか、投稿の方が NotFound になる。
@@ -160,108 +214,27 @@ impl ChatStore {
         thread_id: Uuid,
         trace_id: Option<&str>,
     ) -> Result<(), ChatError> {
-        let obj = self
-            .require_thread(
-                ctx,
-                thread_id,
-                Relation::Owner,
-                AuditAction::ThreadDelete,
-                trace_id,
-            )
-            .await?;
-        let revoked = self
-            .revoke_all_shares(ctx, thread_id, &obj, trace_id)
-            .await?;
-
-        let mut tx = self.db.begin().await.map_err(map_db)?;
-        let updated = sqlx::query(
-            "UPDATE thread SET deleted_at = now(), pinned_at = NULL \
-             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
-        )
-        .bind(thread_id)
-        .bind(ctx.tenant_id())
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db)?;
-        if updated.rows_affected() == 0 {
-            tx.rollback().await.map_err(map_db)?;
-            return Err(ChatError::NotFound);
-        }
-        sqlx::query(
-            "UPDATE generation_run SET cancel_requested = true, updated_at = now() \
-             WHERE thread_id = $1 AND tenant_id = $2 \
-               AND status IN ('queued', 'running', 'waiting_approval')",
-        )
-        .bind(thread_id)
-        .bind(ctx.tenant_id())
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db)?;
-        record_on(
-            &mut tx,
+        self.require_thread(
             ctx,
-            AuditEntry {
-                action: AuditAction::ThreadDelete,
-                object_type: "thread",
-                object_id: &thread_id.to_string(),
-                decision: Decision::Allow,
-                trace_id,
-                metadata: json!({ "revoked_shares": revoked }),
-            },
-            Chain::Yes,
+            thread_id,
+            Relation::Owner,
+            AuditAction::ThreadDelete,
+            trace_id,
         )
-        .await
-        .map_err(map_storage)?;
-        tx.commit().await.map_err(map_db)
-    }
-
-    /// スレッドの共有（viewer / commenter / editor）をすべて剥奪し、剥奪した件数を返す。
-    async fn revoke_all_shares(
-        &self,
-        ctx: &AuthContext,
-        thread_id: Uuid,
-        obj: &authz::FgaObject,
-        trace_id: Option<&str>,
-    ) -> Result<usize, ChatError> {
-        let tuples = self
-            .authz
-            .read_tuples(obj, None)
-            .await
-            .map_err(|e| ChatError::Internal(e.to_string()))?;
-        let ns = ctx.ns();
-        let mut revoked = 0;
-        for t in tuples {
-            let Some(role) = Relation::parse(&t.relation).and_then(ThreadRole::from_relation)
-            else {
-                continue;
-            };
-            let Some(target) = ShareTarget::parse_subject(&ns, &t.user) else {
-                continue;
-            };
-            let subject = target.subject(&ns);
-            // ワークスペースフォルダを先に外す。スレッドのタプルを先に消すと、フォルダ側で失敗した
-            // ときに再試行で剥奪対象が見つからず、フォルダの editor が残ってしまう。
-            if matches!(role, ThreadRole::Editor) {
-                self.set_workspace_editor(ctx, thread_id, &target, false)
-                    .await?;
+        .await?;
+        let authz = self.authz.clone();
+        let trace_id = trace_id.map(str::to_owned);
+        self.in_share_session(ctx, thread_id, move |ctx, session| {
+            async move {
+                let trace_id = trace_id.as_deref();
+                let revoked =
+                    revoke_all_shares(authz.as_ref(), ctx, session, thread_id, trace_id).await?;
+                let conn = session.conn().map_err(map_storage)?;
+                mark_deleted(conn, ctx, thread_id, revoked, trace_id).await
             }
-            self.authz
-                .delete_tuple(&subject, role.relation(), obj)
-                .await
-                .map_err(|e| ChatError::Internal(e.to_string()))?;
-            // 削除の確定（後段）が失敗しても剥奪は済んでいるので、剥奪ごとに監査を残す。
-            self.record_share_audit(
-                ctx,
-                thread_id,
-                AuditAction::ThreadUnshare,
-                &target,
-                role,
-                trace_id,
-            )
-            .await?;
-            revoked += 1;
-        }
-        Ok(revoked)
+            .boxed()
+        })
+        .await
     }
 
     /// 自分のピン留めしたスレッド（ピン留めの新しい順・上限 [`MAX_PINNED`] 件）。
