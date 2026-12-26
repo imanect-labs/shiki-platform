@@ -1,0 +1,23 @@
+[package]
+name = "shiki-quote-match"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+version = "0.0.0"
+
+# 引用の照合で「同じ文」とみなす表記の揺れの規則と、抜き書きが原文のどこにあるかの検索（#409）。
+# レポートの引用の照合（agent-core の quote_check）が使う。根拠の抜き書きを照合する側もここを使う（規則を 2 つ
+# 持たない）。依存は unicode-normalization だけにする（どの層からも軽く使え、上の層に依存しない）。
+[lib]
+name = "quote_match"
+
+[dependencies]
+# PDF 由来の康熙部首（⼊・⽇）や半角カナなどの字形を寄せる（NFKC）。
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

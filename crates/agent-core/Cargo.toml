@@ -19,6 +19,8 @@ shiki-sandbox-client.workspace = true
 shiki-websearch.workspace = true
 # 文字コードの判定（BOM・UTF-8・推定）をファイルの読み取りと共有する（GAP-45）。
 shiki-textenc.workspace = true
+# quote_check の照合で「同じ文」とみなす表記の揺れの規則（#409）。
+shiki-quote-match.workspace = true
 shiki-web-access.workspace = true
 # エージェントブラウザ（browser ツール・docs/agent/browser.md）。
 shiki-browser.workspace = true
@@ -45,8 +47,6 @@ tracing.workspace = true
 ts-rs = { workspace = true }
 # コンテキスト使用量（ContextUsage）を SSE の OpenAPI スキーマへ載せる（codegen が正）。
 utoipa.workspace = true
-# quote_check の照合で、PDF 由来の康熙部首（⼊・⽇）や半角カナなどの字形を寄せる（NFKC・#409）。
-unicode-normalization = "0.1"
 
 [dev-dependencies]
 # Shift_JIS の取得を再現するテスト（tests_efficiency）で使う。デコード本体は web-access に移した。
@@ -76,7 +76,7 @@ opentelemetry_sdk = { workspace = true, features = ["testing"] }
 
 # lib 名 authz/rag/llm_gateway で参照するため machete が誤検出する（実際は使用中）。
 [package.metadata.cargo-machete]
-ignored = ["shiki-authz", "shiki-storage", "shiki-rag", "shiki-llm-gateway", "shiki-sandbox-client", "shiki-websearch", "shiki-textenc", "shiki-web-access", "shiki-browser"]
+ignored = ["shiki-authz", "shiki-storage", "shiki-rag", "shiki-llm-gateway", "shiki-sandbox-client", "shiki-websearch", "shiki-textenc", "shiki-quote-match", "shiki-web-access", "shiki-browser"]
 
 [lints]
 workspace = true
