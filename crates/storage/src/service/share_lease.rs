@@ -31,7 +31,7 @@ pub(super) struct ShareLease {
 const LOCK_WAIT: &str = "20ms";
 const RETRY_WAIT: Duration = Duration::from_millis(80);
 
-/// ロックを待つ上限。超えたら [`StorageError::Locked`]（やり直せる誤り）を返す。
+/// ロックを待つ上限。超えたら [`StorageError::Busy`]（やり直せる誤り）を返す。
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl ShareLease {
@@ -53,7 +53,7 @@ impl ShareLease {
                 return Ok(lease);
             }
             if start.elapsed() >= ACQUIRE_TIMEOUT {
-                return Err(StorageError::Locked);
+                return Err(StorageError::Busy);
             }
             tokio::time::sleep(RETRY_WAIT).await;
         }

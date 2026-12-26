@@ -74,7 +74,7 @@ pub(crate) fn audience_or_shared(
 #[allow(clippy::needless_pass_by_value)]
 fn map_share(e: StorageError) -> ChatError {
     match e {
-        StorageError::Locked => ChatError::Unavailable("share: locked".into()),
+        StorageError::Busy => ChatError::Unavailable("share: busy".into()),
         e => ChatError::Internal(format!("share: {}", e.kind())),
     }
 }

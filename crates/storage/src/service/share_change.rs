@@ -318,7 +318,7 @@ pub struct ShareSession {
 }
 
 impl ShareSession {
-    /// `ids`（ノードと会話）のほかの付け外しと、テナント撤去を待たせる。待つ上限を超えたら [`StorageError::Locked`]。
+    /// `ids`（ノードと会話）のほかの付け外しと、テナント撤去を待たせる。待つ上限を超えたら [`StorageError::Busy`]。
     ///
     /// 順は 会話 → 作業フォルダ。[`Self::apply`] に渡す手順の対象は、全部ここで取っておく。
     pub async fn begin(
@@ -476,7 +476,7 @@ impl ShareSession {
         let order: Vec<&ShareStep> = progress.changed.iter().rev().map(|i| &steps[*i]).collect();
         let mut result = self.undo_locked(change, &order, progress.before).await;
         for wait in UNDO_RETRY {
-            if !matches!(result, Err(StorageError::Db(_) | StorageError::Locked)) {
+            if !matches!(result, Err(StorageError::Db(_) | StorageError::Busy)) {
                 break;
             }
             // 先に元のロックを外す。文だけが失敗して接続は生きていることがあり、持ったまま取り直すと自分を待つ。
@@ -487,7 +487,7 @@ impl ShareSession {
                 ShareLease::acquire(&self.db, &self.ctx, self.lease.ids()),
             )
             .await
-            .unwrap_or(Err(StorageError::Locked));
+            .unwrap_or(Err(StorageError::Busy));
             result = match fresh {
                 Ok(fresh) => {
                     self.lease = fresh;

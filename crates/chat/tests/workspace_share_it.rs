@@ -1162,6 +1162,20 @@ async fn lock_waiters_leave_the_pool_free() {
             "{refused}"
         );
     }
+    // ドライブの共有も同じ（Office エディタの `locked` とは別の誤り）。
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('node_share:' || $1, 0))")
+        .bind(room.folder.to_string())
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let refused = env
+        .service
+        .share_node(&alice, room.folder, &user("bob"), ShareRole::Viewer, None)
+        .await;
+    assert!(
+        matches!(refused, Err(storage::StorageError::Busy)),
+        "{refused:?}"
+    );
     drop(holder);
     room.share(&alice, "bob", ThreadRole::Editor).await;
     room.assert_access(&env, &alice, "bob", true).await;
