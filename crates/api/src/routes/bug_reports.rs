@@ -1,5 +1,6 @@
 use crate::{
     error::ApiError,
+    error_body::{to_body, BugReportRefusedBody, BugReportRefusedCode},
     extract::{AuthContextExt, TraceIdExt},
     server::{AccessPolicy, RouteDecl},
     state::AppState,
@@ -42,6 +43,12 @@ pub(crate) fn error(e: shiki_bug_report::Error) -> Response {
         Error::Invalid => {
             ApiError::BadRequest("入力内容を確認してください。URL・HTML・添付は送れません".into())
         }
+        Error::ContentSharingDisabled => ApiError::ForbiddenJson(to_body(
+            &BugReportRefusedBody::new(BugReportRefusedCode::ContentSharingDisabled),
+        )),
+        Error::ConsentRequired => ApiError::UnprocessableJson(to_body(&BugReportRefusedBody::new(
+            BugReportRefusedCode::ConsentRequired,
+        ))),
         Error::Disabled => ApiError::ServiceUnavailable("報告の受付は停止しています".into()),
         other => ApiError::Internal(other.to_string()),
     }
@@ -144,7 +151,7 @@ pub async fn policy(
             .map_err(error)?,
     ))
 }
-#[utoipa::path(post, path="/bug-reports", request_body=ReportContent, responses((status=200, description="成功", body=BugReport), (status=409, description="変更が競合"), (status=403, description="権限なし")), security(("session"=[])))]
+#[utoipa::path(post, path="/bug-reports", request_body=ReportContent, responses((status=200, description="成功", body=BugReport), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは本文つき", body=BugReportRefusedBody)), security(("session"=[])))]
 pub async fn create(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
@@ -174,7 +181,7 @@ pub async fn detail(
             .map_err(error)?,
     ))
 }
-#[utoipa::path(patch, path="/bug-reports/{id}", request_body=UpdateReport, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=409, description="変更が競合"), (status=403, description="権限なし")), security(("session"=[])))]
+#[utoipa::path(patch, path="/bug-reports/{id}", request_body=UpdateReport, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは本文つき", body=BugReportRefusedBody)), security(("session"=[])))]
 pub async fn update(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
@@ -196,7 +203,7 @@ pub async fn update(
             .map_err(error)?,
     ))
 }
-#[utoipa::path(post, path="/bug-reports/{id}/submit", request_body=ReportCommand, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=409, description="変更が競合"), (status=403, description="権限なし")), security(("session"=[])))]
+#[utoipa::path(post, path="/bug-reports/{id}/submit", request_body=ReportCommand, params(("id"=Uuid, Path)), responses((status=200, description="成功", body=BugReport), (status=400, description="入力の誤り。種別が本人の同意を要し、同意が無いときは本文つき", body=BugReportRefusedBody), (status=409, description="変更が競合"), (status=403, description="権限なし。種別が本文の共有を要し、組織が禁止しているときは本文つき", body=BugReportRefusedBody)), security(("session"=[])))]
 pub async fn submit(
     State(state): State<AppState>,
     AuthContextExt(ctx): AuthContextExt,
