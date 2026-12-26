@@ -3,7 +3,9 @@
 「〇〇が遅い」と言われたとき、Tempo のトレースからどこを順に見るか。
 
 > 方針の正本は [design.md](../design.md) §4.9（トレースの URL 情報と trace_id の出どころ）。本書はその運用手順。
-> 起動は `OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d`。
+> 初回の起動は `OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d`。
+> 監視を起動したことがある環境では、これを流す前に [db-observability.md](./db-observability.md) の
+> 「稼働中の環境に設定を反映する」に従う（先に移さないと、以前の版の Loki のログが消える）。
 > Tempo は Grafana（`http://localhost:3001`）の Explore から見る。ログインの設定・別の端末から見る手順は
 > [db-observability.md](./db-observability.md) の「起動」。
 
@@ -52,7 +54,7 @@
 破棄・上流への `traceparent`・span の中身を確かめる。compose は不要）。実環境（プレビュー）では次の順に確かめる。
 利用者のデータではなく、テスト用のアカウントと合成データを使う。
 
-1. **起動。** compose を observability profile で起動し（冒頭の起動コマンド）、web の起動時に collector の OTLP/HTTP
+1. **起動。** compose を observability profile で起動し（初回と、起動したことがある環境とで手順が違う。冒頭の案内に従う）、web の起動時に collector の OTLP/HTTP
    （`OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4318`）を渡す。api の `telemetry.trust_incoming_trace_context` は、
    まず `false` のまま。`<collector>` は web を動かす場所で決まる:
    - compose と同じホストで直接動かす: `127.0.0.1`（既定のままで届く）。

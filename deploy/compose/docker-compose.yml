@@ -3,8 +3,10 @@
 # `cp .env.example .env && docker compose up --build`。
 #
 # 監視スタック（OTel collector/Tempo/Loki/Prometheus/Grafana）は `observability` profile に
-# 隔離してある（開発機の RAM 節約）。使う時は .env に GRAFANA_ADMIN_PASSWORD を設定してから:
+# 隔離してある（開発機の RAM 節約）。初回は .env に GRAFANA_ADMIN_PASSWORD を設定してから:
 #   OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d
+# 監視を起動したことがある環境では、これを流す前に docs/guides/db-observability.md の「稼働中の環境に設定を反映する」に
+# 従う（先に移さないと、以前の版の Loki のログが消える）。
 #
 # Office 編集（Collabora・Task 11.5/11.6）は `office` profile でオプトイン起動:
 #   SHIKI__OFFICE__ENABLED=true docker compose --profile office up -d
@@ -463,7 +465,12 @@ services:
     restart: unless-stopped
     image: grafana/loki:3.2.1
     profiles: ["observability"]
-    command: ["-config.file=/etc/loki/local-config.yaml"]
+    # 保持期間は LOKI_RETENTION（既定の 0s は自動で消さない）。決め方は docs/guides/db-observability.md。
+    command:
+      - -config.file=/etc/loki/local-config.yaml
+      - -compactor.retention-enabled=true
+      - -compactor.delete-request-store=filesystem
+      - -store.retention=${LOKI_RETENTION:-0s}
     volumes:
       - loki-data:/loki
     ports:

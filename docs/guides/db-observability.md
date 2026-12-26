@@ -20,7 +20,7 @@ pganalyze・Datadog DBM 等は良いツールだが、**中身は `pg_stat_state
 ## 起動
 
 初回は、`deploy/compose/.env` に Grafana の管理者パスワードを設定してから、`deploy/compose` で起動する
-（稼働中の環境を変えるときは、下の「稼働中の環境に設定を反映する」）。
+（監視を起動したことがある環境では、次のコマンドを流さず、下の「稼働中の環境に設定を反映する」に従う）。
 
 ```bash
 # .env: GRAFANA_ADMIN_PASSWORD=<推測できない値。例: openssl rand -hex 16 の出力。`$` と `%(` は使えない>
@@ -53,6 +53,12 @@ Grafana だけが起動せず、その旨がログに出る。`.env` を直し�
   ```
   続けて上の `up` を流し、Grafana の Explore（Loki）で更新前の時刻のログが引けることを確かめる。
   作り直すと元のコンテナは消えるので、移す途中でエラーが出たら `up` へ進まない。
+- **Loki のログの容量**: ログは `loki-data` volume に溜まり、既定（`LOKI_RETENTION=0s`）では自動で消えない。Postgres の
+  volume と同じディスクに載る配備では、空きを使い切ると DB の書き込みも止まるので、次のどちらかを行う。
+  - 保持期間を決める: `.env` に `LOKI_RETENTION`（24h 以上。例: `720h` で 30 日）を書き、
+    `docker compose --profile observability up -d --no-deps loki` で反映する。期間を過ぎたログは既存の分も消え、戻せない。
+    消えるのは期間を過ぎてすぐではなく、数時間後になる。
+  - 消さずに使う: 使用量（`docker system df -v` の `shiki_loki-data`）とディスクの空き（`df -h`）を定期的に見る。
 - **Docker Engine の版**: 監視のポートは、既定ではどれも `127.0.0.1` で待ち受ける。同じホストからだけ繋がる状態になるのは
   Docker Engine 28.0.0 以降（`docker version`）。それより古い版では、同じ L2 セグメントの別のホストから届くことがあるので
   （[Docker の説明](https://docs.docker.com/engine/network/port-publishing/)）、Engine を上げるか、ホストの FW で外からの到達を止める。

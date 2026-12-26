@@ -36,7 +36,9 @@ docker compose up --build
 - ingestion-worker（Docling パース・Ruri 埋め込み・reranker）は初回起動時にモデルを
   `hf-cache` volume へダウンロードする（数百 MB・以後は再利用）。
 - 監視スタック（OTel / Tempo / Loki / Prometheus / Grafana）は既定で起動しない
-  （開発機の RAM 節約）。使う時は `.env` に `GRAFANA_ADMIN_PASSWORD` を設定してから: `OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d`
+  （開発機の RAM 節約）。初回は `.env` に `GRAFANA_ADMIN_PASSWORD` を設定してから: `OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d`。
+  監視を起動したことがある環境では、これを流す前に [DB パフォーマンスの観測](./docs/guides/db-observability.md)の
+  「稼働中の環境に設定を反映する」に従う（先に移さないと、以前の版の Loki のログが消える）
 
 起動後の確認:
 
