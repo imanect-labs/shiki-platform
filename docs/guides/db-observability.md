@@ -19,9 +19,35 @@ pganalyze・Datadog DBM 等は良いツールだが、**中身は `pg_stat_state
 
 ## 起動
 
+`deploy/compose/.env` に Grafana の管理者パスワードを設定してから起動する。
+
 ```bash
+# .env: GRAFANA_ADMIN_PASSWORD=<推測できない値。例: openssl rand -hex 16 の出力>
 docker compose --profile observability up -d
 ```
+
+`http://localhost:3001` を開き、ユーザー `admin`（`GRAFANA_ADMIN_USER` で変えられる）とそのパスワードでログインする。
+開けないときは `docker compose logs grafana` を見る。パスワードが未設定なら、Grafana だけが起動せず、その旨がログに出る。
+
+- **稼働中の環境に設定を反映する**（この設定の取り込み直後も、パスワードや公開先を変えたときも）: `.env` を直し、コンテナを作り直す。
+  `docker compose restart` では旧設定のまま残る。
+  ```bash
+  docker compose --profile observability up -d
+  docker compose --profile observability ps   # PORTS 欄の公開先が 127.0.0.1（または指定した番地）になったこと
+  ```
+  Grafana の DB は volume に置いていないので、作り直すと画面で作ったダッシュボード・ユーザーは消える。残すものは先に書き出す
+  （データソースは `deploy/otel/grafana/provisioning` から毎回作られる）。画面で変えたパスワードも `.env` の値に戻る。
+- **別の端末から見る**: 監視のポートは、既定ではどれも `127.0.0.1` で待ち受ける。一時的に見るだけなら、設定を変えずに
+  SSH で転送する（`ssh -L 3001:127.0.0.1:3001 <ホスト>`）。常に見る配備では、接続元の制限（FW・VPN 等）を設定してから、
+  `.env` で要るものだけを変えて、上の手順で反映する。値はホストの内側の番地にする（`0.0.0.0` は全インターフェース）。
+
+  | 変数 | 対象（ホスト側のポート） |
+  |---|---|
+  | `GRAFANA_BIND` | Grafana（3001） |
+  | `OTEL_COLLECTOR_BIND` | OTel collector の受信（4317・4318）。使い方は [tracing.md](./tracing.md) の確認手順 |
+  | `TEMPO_BIND` / `LOKI_BIND` / `PROMETHEUS_BIND` / `POSTGRES_EXPORTER_BIND` | Tempo（3200）・Loki（3100）・Prometheus（9090）・postgres-exporter（9187） |
+
+  Grafana は compose の中のサービス名で各データソースに繋ぐので、Grafana を見るだけなら `GRAFANA_BIND` 以外は変えなくてよい。
 
 - `pg_stat_statements` / `auto_explain` は `shared_preload_libraries` で読み込む（compose の `postgres` サービスに設定済み）。**後付けには再起動が要る。**
 - 統計を読む extension は DB ごとに必要。`init-multiple-dbs.sh` が初回起動時に作る。**既存ボリュームでは再実行されない**ので、その場合は 1 回だけ手で:

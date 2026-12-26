@@ -4,6 +4,8 @@
 
 > 方針の正本は [design.md](../design.md) §4.9（トレースの URL 情報と trace_id の出どころ）。本書はその運用手順。
 > 起動は `OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile observability up -d`。
+> Tempo は Grafana（`http://localhost:3001`）の Explore から見る。ログインの設定・別の端末から見る手順は
+> [db-observability.md](./db-observability.md) の「起動」。
 
 ## 前提: トレースに何が載り、何が載らないか
 
@@ -52,7 +54,11 @@
 
 1. **起動。** compose を observability profile で起動し（冒頭の起動コマンド）、web の起動時に collector の OTLP/HTTP
    （`OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4318`）を渡す。api の `telemetry.trust_incoming_trace_context` は、
-   まず `false` のまま。
+   まず `false` のまま。`<collector>` は web を動かす場所で決まる:
+   - compose と同じホストで直接動かす: `127.0.0.1`（既定のままで届く）。
+   - 同じホストの別のコンテナで動かす: web を compose のネットワーク（`shiki_default`）に入れ、`otel-collector` を指定する。
+   - 別の端末で動かす: 接続元の制限（FW・VPN 等）を設定してから、`deploy/compose/.env` の `OTEL_COLLECTOR_BIND` を web から届く
+     ホストの番地にし、`docker compose --profile observability up -d otel-collector` で作り直して、その番地を指定する。
 2. **外部ヘッダが引き継がれないこと。** 外部の値を付けて web にリクエストを送る。
    ```sh
    curl -s -o /dev/null -H 'traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' \
