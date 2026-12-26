@@ -114,6 +114,13 @@ impl IsolatedDb {
             .connect(&base)
             .await
             .expect("Postgres へ接続できること");
+        // 空のデータベースのマイグレーションは 1 回で約 4 千のロックを取り、ロック表は全データベースで共有なので、
+        // 4 つ重なると既定の上限すれすれになる（溢れると `out of shared memory`）。1 つずつ流す。途中で落ちても、
+        // 接続が閉じればロックは外れる。
+        sqlx::query("SELECT pg_advisory_lock(hashtext('record_stream_it:migrate'))")
+            .execute(&admin)
+            .await
+            .expect("migrate lock");
         let name = format!("shiki_record_stream_{}", Uuid::new_v4().simple());
         sqlx::query(&format!("CREATE DATABASE {name}"))
             .execute(&admin)
@@ -122,6 +129,10 @@ impl IsolatedDb {
         // 接続先・認証・TLS などの設定は元の URL のまま、DB 名だけを差し替える。
         let options: PgConnectOptions = base.parse().expect("db url");
         let pool = connect_migrated(options.database(&name)).await;
+        sqlx::query("SELECT pg_advisory_unlock(hashtext('record_stream_it:migrate'))")
+            .execute(&admin)
+            .await
+            .expect("migrate unlock");
         Some((pool, authz, Self { admin, name }))
     }
 
