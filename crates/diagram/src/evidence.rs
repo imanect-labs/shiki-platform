@@ -11,7 +11,7 @@ use std::ops::Range;
 use quote_match::Normalized;
 
 use crate::check::CheckedDiagram;
-use crate::limits::{MAX_POSITIONS, MAX_SCAN_BYTES, MAX_SOURCE_BYTES};
+use crate::limits::{MAX_POSITIONS, MAX_SCAN_CHARS, MAX_SOURCE_CHARS};
 use crate::model::Evidence;
 
 /// 根拠 1 つの照合の結果。位置は、渡された原文のバイト範囲。
@@ -30,7 +30,7 @@ pub enum EvidenceStatus {
     NotFound,
     /// その ID の資料が無い。
     UnknownSource,
-    /// 資料の量が上限（[`MAX_SOURCE_BYTES`]・[`MAX_SCAN_BYTES`]）を超えるので、照合していない。
+    /// 正規化した資料の量が上限（[`MAX_SOURCE_CHARS`]・[`MAX_SCAN_CHARS`]）を超えるので、照合していない。
     NotChecked,
 }
 
@@ -70,10 +70,10 @@ pub struct EvidenceReport<'d> {
 impl CheckedDiagram {
     /// 根拠を原文と照合する。`sources` は資料の ID から原文への対応（見せてよい資料だけを渡す）。
     ///
-    /// 手間は、（根拠の数 × その資料の長さ）に比例する。[`MAX_SCAN_BYTES`] まで使うと秒単位になるので、async
+    /// 手間は、（根拠の数 × その資料の長さ）に比例する。[`MAX_SCAN_CHARS`] まで使うと秒単位になるので、async
     /// からは `spawn_blocking` の中で呼ぶ。上限を超えた根拠は [`EvidenceStatus::NotChecked`] になる（図の順）。
     pub fn verify_evidence(&self, sources: &BTreeMap<&str, &str>) -> EvidenceReport<'_> {
-        let mut matcher = Matcher::new(sources, MAX_SOURCE_BYTES, MAX_SCAN_BYTES);
+        let mut matcher = Matcher::new(sources, MAX_SOURCE_CHARS, MAX_SCAN_CHARS);
         let d = self.diagram();
         EvidenceReport {
             nodes: d
@@ -93,10 +93,11 @@ impl CheckedDiagram {
 /// 使われた資料だけを、1 回だけ正規化して使い回す。
 struct Matcher<'s> {
     sources: &'s BTreeMap<&'s str, &'s str>,
-    normalized: BTreeMap<&'s str, Normalized>,
-    /// あと何バイトの資料を読めるか。
+    /// 上限を超えて正規化できなかった資料は `None`（根拠のたびにやり直さない）。
+    normalized: BTreeMap<&'s str, Option<Normalized>>,
+    /// あと何文字を正規化できるか。1 つの資料で使い切ると、その後に初めて使う資料は照合しない。
     source_budget: usize,
-    /// あと何バイト走査できるか。
+    /// あと何文字を走査できるか。
     scan_budget: usize,
 }
 
@@ -125,21 +126,22 @@ impl<'s> Matcher<'s> {
         let Some((id, text)) = self.sources.get_key_value(evidence.source_id.as_str()) else {
             return EvidenceStatus::UnknownSource;
         };
-        let Some(scan_left) = self.scan_budget.checked_sub(text.len()) else {
-            return EvidenceStatus::NotChecked;
-        };
-        if !self.normalized.contains_key(id) {
-            let Some(source_left) = self.source_budget.checked_sub(text.len()) else {
-                return EvidenceStatus::NotChecked;
-            };
-            self.source_budget = source_left;
+        // 空白・約物だけの抜き書きは原文を見ずに決まる。ほかの根拠のための予算を使わない。
+        if quote_match::normalize(&evidence.excerpt).is_empty() {
+            return EvidenceStatus::NotFound;
         }
-        self.scan_budget = scan_left;
-
         let source = self
             .normalized
             .entry(id)
-            .or_insert_with(|| Normalized::new(text));
+            .or_insert_with(|| Normalized::new_within(text, &mut self.source_budget));
+        let Some(source) = source else {
+            return EvidenceStatus::NotChecked;
+        };
+        let Some(scan_left) = self.scan_budget.checked_sub(source.spans().len()) else {
+            return EvidenceStatus::NotChecked;
+        };
+        self.scan_budget = scan_left;
+
         let mut found = source.find_iter(&evidence.excerpt);
         let Some(first) = found.next() else {
             return EvidenceStatus::NotFound;
@@ -183,6 +185,41 @@ mod tests {
             [hit(), hit(), NotChecked, hit(), NotChecked, UnknownSource]
         );
         assert_eq!(statuses((20, 20), &["a", "b"]), [hit(), hit()]);
-        assert_eq!(statuses((9, 100), &["a"]), [NotChecked]);
+        assert_eq!(statuses((9, 100), &["a", "a"]), [NotChecked, NotChecked]);
+    }
+
+    #[test]
+    fn an_excerpt_of_punctuation_spends_nothing() {
+        let sources = BTreeMap::from([("long", "とても長い資料"), ("b", "xabcx")]);
+        let evidence = [("long", "。"), ("long", " \n"), ("x", "。"), ("b", "abc")].map(
+            |(source_id, excerpt)| Evidence {
+                source_id: source_id.to_owned(),
+                excerpt: excerpt.to_owned(),
+            },
+        );
+        assert_eq!(
+            Matcher::new(&sources, 5, 5).item("n1", &evidence).statuses,
+            [
+                EvidenceStatus::NotFound,
+                EvidenceStatus::NotFound,
+                EvidenceStatus::UnknownSource,
+                EvidenceStatus::Located(1..4),
+            ]
+        );
+    }
+
+    /// 短い原文が長く広がるときも、広がった後の量で止める。
+    #[test]
+    fn budget_is_spent_by_the_normalized_length() {
+        let text = "\u{FDFA}".repeat(10); // 30 バイトが 180 文字（空白を除いて 150 文字）になる
+        let sources = BTreeMap::from([("a", text.as_str())]);
+        let evidence = [Evidence {
+            source_id: "a".to_owned(),
+            excerpt: "無い文".to_owned(),
+        }];
+        let status = |source, scan| Matcher::new(&sources, source, scan).status(&evidence[0]);
+        assert_eq!(status(179, 150), EvidenceStatus::NotChecked);
+        assert_eq!(status(180, 149), EvidenceStatus::NotChecked);
+        assert_eq!(status(180, 150), EvidenceStatus::NotFound);
     }
 }

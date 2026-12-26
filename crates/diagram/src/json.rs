@@ -1,130 +1,110 @@
-//! JSON を値の木に読む。同じ項目の重複を、黙って上書きせずに場所つきの誤りにする。
+//! JSON を、同じ項目の重複を残したまま値の木に読む。
+//!
+//! `serde_json::Value` は重複した項目を後の値で黙って上書きし、先の値の誤りも見えなくなるので使わない。
 
 use std::fmt;
 
-use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Number, Value};
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use crate::issue::{Found, IssueKind};
-use crate::text::{is_id, shortened};
-
-/// 値の木に読む。重複した項目は `found` に足す（木には後の値が残る）。
-pub(crate) fn read(json: &str, found: &mut Found) -> Result<Value, serde_json::Error> {
-    let mut path = String::new();
-    let mut de = serde_json::Deserializer::from_str(json);
-    let value = Reader {
-        path: &mut path,
-        found,
-    }
-    .deserialize(&mut de)?;
-    de.end()?;
-    Ok(value)
+/// 形の検査に要るだけの JSON の値（数と真偽の中身は使わない）。
+#[derive(Debug, PartialEq)]
+pub(crate) enum Json {
+    Null,
+    Bool,
+    Number,
+    String(String),
+    Array(Vec<Json>),
+    /// 書かれた順の項目。同じ名前が何度も出ることがある。
+    Object(Vec<(String, Json)>),
 }
 
-/// 道筋に項目を足す。符号でない項目名は `["…"]` で囲み、名前の中の `.` や `[` を道筋の区切りと見分ける。
-pub(crate) fn join(path: &str, key: &str) -> String {
-    if !is_id(key) {
-        format!("{path}[{}]", Value::from(shortened(key)))
-    } else if path.is_empty() {
-        shortened(key)
-    } else {
-        format!("{path}.{}", shortened(key))
-    }
-}
-
-struct Reader<'a> {
-    /// 今の道筋。中へ入る間だけ延ばす。
-    path: &'a mut String,
-    found: &'a mut Found,
-}
-
-impl Reader<'_> {
-    /// 中の値を読むために、同じ道筋と入れ物を貸す。
-    fn inner(&mut self) -> Reader<'_> {
-        Reader {
-            path: self.path,
-            found: self.found,
+impl Json {
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::String(s) => Some(s),
+            _ => None,
         }
     }
 }
 
-impl<'de> DeserializeSeed<'de> for Reader<'_> {
-    type Value = Value;
-
-    fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Value, D::Error> {
-        de.deserialize_any(self)
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        de.deserialize_any(JsonVisitor)
     }
 }
 
-impl<'de> Visitor<'de> for Reader<'_> {
-    type Value = Value;
+struct JsonVisitor;
+
+impl<'de> Visitor<'de> for JsonVisitor {
+    type Value = Json;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("JSON の値")
     }
 
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
+    fn visit_unit<E>(self) -> Result<Json, E> {
+        Ok(Json::Null)
     }
 
-    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
-        Ok(Value::Bool(v))
+    fn visit_bool<E>(self, _: bool) -> Result<Json, E> {
+        Ok(Json::Bool)
     }
 
-    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
-        Ok(Value::from(v))
+    fn visit_i64<E>(self, _: i64) -> Result<Json, E> {
+        Ok(Json::Number)
     }
 
-    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
-        Ok(Value::from(v))
+    fn visit_u64<E>(self, _: u64) -> Result<Json, E> {
+        Ok(Json::Number)
     }
 
-    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
-        Ok(Number::from_f64(v).map_or(Value::Null, Value::Number))
+    fn visit_f64<E>(self, _: f64) -> Result<Json, E> {
+        Ok(Json::Number)
     }
 
-    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
-        Ok(Value::from(v))
+    fn visit_str<E>(self, v: &str) -> Result<Json, E> {
+        Ok(Json::String(v.to_owned()))
     }
 
-    fn visit_string<E>(self, v: String) -> Result<Value, E> {
-        Ok(Value::from(v))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Value, A::Error> {
-        let base = self.path.len();
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
         let mut items = Vec::new();
-        loop {
-            self.path.push('[');
-            self.path.push_str(&items.len().to_string());
-            self.path.push(']');
-            let item = seq.next_element_seed(self.inner())?;
-            self.path.truncate(base);
-            match item {
-                Some(item) => items.push(item),
-                None => return Ok(Value::Array(items)),
-            }
+        while let Some(item) = seq.next_element()? {
+            items.push(item);
         }
+        Ok(Json::Array(items))
     }
 
-    fn visit_map<A: MapAccess<'de>>(mut self, mut entries: A) -> Result<Value, A::Error> {
-        let base = self.path.len();
-        let mut map = Map::new();
-        while let Some(key) = entries.next_key::<String>()? {
-            *self.path = join(self.path, &key);
-            if map.contains_key(&key) {
-                self.found.push(
-                    IssueKind::DuplicateField,
-                    self.path.clone(),
-                    None,
-                    "同じ項目が 2 回以上ある",
-                    "1 つだけ残す",
-                );
-            }
-            let value = entries.next_value_seed(self.inner())?;
-            self.path.truncate(base);
-            map.insert(key, value);
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+        let mut entries = Vec::new();
+        while let Some(entry) = map.next_entry()? {
+            entries.push(entry);
         }
-        Ok(Value::Object(map))
+        Ok(Json::Object(entries))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_of_value_is_read_and_duplicates_are_kept() {
+        let read: Json =
+            serde_json::from_str(r#"{"a": [null, true, -1, 2, 0.5, "\u3042"], "a": {}}"#).unwrap();
+        let first = Json::Array(vec![
+            Json::Null,
+            Json::Bool,
+            Json::Number,
+            Json::Number,
+            Json::Number,
+            Json::String("あ".to_owned()),
+        ]);
+        assert_eq!(
+            read,
+            Json::Object(vec![
+                ("a".to_owned(), first),
+                ("a".to_owned(), Json::Object(vec![])),
+            ])
+        );
     }
 }

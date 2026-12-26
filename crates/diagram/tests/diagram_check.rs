@@ -151,6 +151,36 @@ fn duplicate_fields_are_listed_with_the_other_form_errors() {
     );
 }
 
+/// 重複した項目は、後の値に隠れる先の値とその中の誤りも挙げる。使えない項目の重複は 1 件にまとめる。
+#[test]
+fn values_hidden_by_a_duplicate_are_checked_too() {
+    let text = r#"{
+        "groups": [], "edges": [], "alias_candidates": [], "x": 1, "x": 2,
+        "nodes": [{
+            "id": null, "id": "n1", "kind": "person", "name": "甲", "group": null,
+            "attributes": [{}], "attributes": [], "evidence": []
+        }]
+    }"#;
+    let issues = diagram::parse(text).unwrap_err();
+    let found: Vec<(IssueKind, &str)> = issues
+        .issues
+        .iter()
+        .map(|i| (i.kind, i.path.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (IssueKind::WrongType, "nodes[0].id"),
+            (IssueKind::DuplicateField, "nodes[0].id"),
+            (IssueKind::MissingField, "nodes[0].attributes[0].label"),
+            (IssueKind::MissingField, "nodes[0].attributes[0].value"),
+            (IssueKind::DuplicateField, "nodes[0].attributes"),
+            (IssueKind::UnknownField, "x"),
+        ]
+    );
+    assert!(issues.issues[0].id.as_deref() == Some("n1") && issues.omitted == 0);
+}
+
 /// 項目名の中の区切り文字を、道筋の区切りと取り違えない。
 #[test]
 fn unknown_field_names_are_quoted_when_they_look_like_a_path() {

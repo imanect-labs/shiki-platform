@@ -30,16 +30,35 @@ pub struct Normalized {
 
 impl Normalized {
     pub fn new(source: &str) -> Self {
-        let mut chars = Vec::with_capacity(source.len());
-        let mut origins = Vec::with_capacity(source.len());
+        let mut folded = Folded::with_capacity(source.len());
         for segment in segments(source) {
-            for c in source[segment.clone()].nfkc() {
-                chars.push(fold(c));
-                origins.push(segment.clone());
-            }
+            folded.push(source, &segment);
         }
-        let (spans, text) = kept(&chars).map(|(i, c)| (origins[i].clone(), c)).unzip();
-        Normalized { text, spans }
+        folded.finish()
+    }
+
+    /// [`Self::new`] と同じ結果を、`budget` 文字の範囲で作る。足りなければ途中でやめて `None` を返す。
+    ///
+    /// 数えるのは、割って NFKC をかける区切りごとの、前と後の多い方の文字数（後で落とす空白・約物も含む）で、
+    /// 使った分を `budget` から引く。互換文字は 1 文字が十数文字に広がるので、原文の長さではメモリを抑えられない。
+    /// 結果は 1 文字あたり約 20 バイトを持ち、作る間はその数倍を使う。`None` のときは `budget` を 0 にする。
+    pub fn new_within(source: &str, budget: &mut usize) -> Option<Self> {
+        let mut left = std::mem::take(budget);
+        let mut folded = Folded::with_capacity(source.len().min(left));
+        for segment in segments(source) {
+            // 結合文字が続く長い区切りは NFKC が全体を抱えるので、かける前にも見る。
+            let before = source[segment.clone()]
+                .chars()
+                .take(left.saturating_add(1))
+                .count();
+            if before > left {
+                return None;
+            }
+            let after = folded.push(source, &segment);
+            left = left.checked_sub(before.max(after))?;
+        }
+        *budget = left;
+        Some(folded.finish())
     }
 
     /// 正規化した文字列。
@@ -75,10 +94,9 @@ impl Normalized {
         let borders = borders(&needle);
         let mut matched = 0;
         let mut last: Option<Range<usize>> = None;
-        self.text.chars().enumerate().filter_map(move |(i, c)| {
-            if needle.is_empty() {
-                return None;
-            }
+        // 探すものが無ければ原文を走査しない。
+        let text = if needle.is_empty() { "" } else { &self.text };
+        text.chars().enumerate().filter_map(move |(i, c)| {
             while matched > 0 && (matched == needle.len() || needle[matched] != c) {
                 matched = borders[matched - 1];
             }
@@ -95,6 +113,40 @@ impl Normalized {
             last = Some(span.clone());
             Some(span)
         })
+    }
+}
+
+/// 正規化の途中: NFKC と [`fold`] を済ませた文字と、それぞれの原文の範囲。
+struct Folded {
+    chars: Vec<char>,
+    origins: Vec<Range<usize>>,
+}
+
+impl Folded {
+    fn with_capacity(chars: usize) -> Self {
+        Folded {
+            chars: Vec::with_capacity(chars),
+            origins: Vec::with_capacity(chars),
+        }
+    }
+
+    /// 区切り 1 つを足し、足した文字数を返す。
+    fn push(&mut self, source: &str, segment: &Range<usize>) -> usize {
+        let start = self.chars.len();
+        for c in source[segment.clone()].nfkc() {
+            self.chars.push(fold(c));
+            self.origins.push(segment.clone());
+        }
+        self.chars.len() - start
+    }
+
+    fn finish(self) -> Normalized {
+        let (mut spans, mut text): (Vec<_>, String) = kept(&self.chars)
+            .map(|(i, c)| (self.origins[i].clone(), c))
+            .unzip();
+        spans.shrink_to_fit();
+        text.shrink_to_fit();
+        Normalized { text, spans }
     }
 }
 
@@ -307,6 +359,28 @@ mod tests {
     }
 
     #[test]
+    fn budget_counts_expanded_characters_and_stops_without_a_result() {
+        // U+FDFA は 3 バイトの 1 文字が、空白を含む 18 文字に広がる。
+        let mut budget = 40;
+        let n = Normalized::new_within("\u{FDFA}\u{FDFA}", &mut budget);
+        assert_eq!(n, Some(Normalized::new("\u{FDFA}\u{FDFA}")));
+        assert_eq!(budget, 4);
+        assert_eq!(Normalized::new_within("\u{FDFA}", &mut budget), None);
+        assert_eq!(budget, 0);
+        // ちょうど使い切るのは範囲内。落とす空白も数える。
+        let mut budget = 3;
+        assert!(Normalized::new_within("a b", &mut budget).is_some());
+        assert_eq!(budget, 0);
+        assert!(Normalized::new_within("", &mut budget).is_some());
+        assert_eq!(Normalized::new_within("a", &mut budget), None);
+        // 結合文字だけが続く、割れない長い区切り。
+        let marks = "\u{301}".repeat(1000);
+        assert_eq!(Normalized::new_within(&marks, &mut 999), None);
+        assert!(Normalized::new_within(&marks, &mut 1000).is_some());
+        assert!(Normalized::new_within("a", &mut usize::MAX.clone()).is_some());
+    }
+
+    #[test]
     fn numbers_keep_sign_decimal_point_and_percent() {
         assert_eq!(found("前年比３．２％増", "3.2%"), vec!["３．２％"]);
         assert_eq!(found("前年比3.2%増", "32%"), Vec::<&str>::new());
@@ -335,6 +409,17 @@ mod tests {
             let n = Normalized::new(&source);
             prop_assert_eq!(n.as_str(), normalize(&source));
             prop_assert_eq!(n.spans().len(), n.as_str().chars().count());
+            // 範囲内で作った結果は同じで、文字数ちょうどの予算で足り、1 文字でも少なければ作らない。
+            let size = segments(&source)
+                .map(|r| source[r.clone()].chars().count().max(source[r].nfkc().count()))
+                .sum::<usize>();
+            let mut budget = size;
+            let within = Normalized::new_within(&source, &mut budget);
+            prop_assert_eq!(within.as_ref(), Some(&n));
+            prop_assert_eq!(budget, 0);
+            if let Some(mut short) = size.checked_sub(1) {
+                prop_assert_eq!(Normalized::new_within(&source, &mut short), None);
+            }
             for (span, c) in n.spans().iter().zip(n.as_str().chars()) {
                 // 範囲が文字の途中なら get が None になる。切り出した所にその文字がある。
                 let piece = source.get(span.clone());

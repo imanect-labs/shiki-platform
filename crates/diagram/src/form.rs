@@ -4,18 +4,20 @@
 //! そこで、読めたかどうかに関わらずスキーマ（[`json_schema`]）と見比べて誤りを挙げる。
 //! スキーマは型から作っているので、必須の項目・使える項目・種類の一覧をここに書き写さない。
 
-use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+
+use serde_json::Value;
 
 use crate::issue::{Found, IssueKind, Issues};
-use crate::json;
+use crate::json::Json;
 use crate::model::Diagram;
 use crate::schema::{json_schema, DEFS};
-use crate::text::{clean, shortened, shown};
+use crate::text::{clean, is_id, shortened, shown};
 
 /// `json` を型として読む。形の誤りがあれば全部返す（必ず 1 件以上）。
 pub(crate) fn read(json: &str) -> Result<Diagram, Issues> {
     let mut found = Found::default();
-    let value = match json::read(json, &mut found) {
+    let value = match serde_json::from_str::<Json>(json) {
         Ok(value) => value,
         Err(e) => {
             let fix = if e.is_eof() {
@@ -23,8 +25,6 @@ pub(crate) fn read(json: &str) -> Result<Diagram, Issues> {
             } else {
                 "JSON だけを、文法どおりに書く（前後に説明や ``` を付けない）"
             };
-            // 途中まで読んで見つけた重複より、文法の誤りを先に直してもらう。
-            let mut found = Found::default();
             found.push(
                 IssueKind::Unreadable,
                 whole(),
@@ -44,8 +44,8 @@ pub(crate) fn read(json: &str) -> Result<Diagram, Issues> {
     if !found.is_empty() {
         return Err(found.into_issues());
     }
-    // スキーマに合う値は必ず型として読める（スキーマのテストが確かめる）。万一読めなくても、誤りとして返す。
-    serde_json::from_value(value).map_err(|e| {
+    // スキーマに合い、重複も無ければ必ず型として読める（テストが確かめる）。万一読めなくても、誤りとして返す。
+    serde_json::from_str(json).map_err(|e| {
         let problem = format!("形を読めない: {}", shortened(&e.to_string()));
         found.push(
             IssueKind::Unreadable,
@@ -87,7 +87,7 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn value(&mut self, schema: &'a Value, value: &Value, path: &str, id: Option<&str>) {
+    fn value(&mut self, schema: &'a Value, value: &Json, path: &str, id: Option<&str>) {
         let schema = self.resolve(schema);
         if !type_names(schema).any(|t| t == type_name(value)) {
             let expected: Vec<&str> = type_names(schema).map(type_label).collect();
@@ -101,13 +101,13 @@ impl<'a> Walk<'a> {
             return;
         }
         match value {
-            Value::Object(map) => self.object(schema, map, path, id),
-            Value::Array(items) => {
+            Json::Object(entries) => self.object(schema, entries, path, id),
+            Json::Array(items) => {
                 for (i, item) in items.iter().enumerate() {
                     self.value(&schema["items"], item, &format!("{path}[{i}]"), id);
                 }
             }
-            Value::String(s) => {
+            Json::String(s) => {
                 if let Some(codes) = schema["enum"].as_array() {
                     if !codes.iter().any(|c| c == s) {
                         self.push(
@@ -131,19 +131,36 @@ impl<'a> Walk<'a> {
     fn object(
         &mut self,
         schema: &'a Value,
-        map: &Map<String, Value>,
+        entries: &[(String, Json)],
         path: &str,
         id: Option<&str>,
     ) {
         // 根拠などに紛れた「使えない項目」の id は、箱・線・枠の ID ではない。
-        let own = schema["properties"].get("id").and_then(|_| map.get("id"));
-        let id = own.and_then(Value::as_str).or(id);
+        let own = schema["properties"].get("id").and_then(|_| {
+            let mut ids = entries.iter().filter(|(k, _)| k == "id");
+            ids.find_map(|(_, v)| v.as_str())
+        });
+        let id = own.or(id);
         let order = schema["required"].as_array().map_or(&[][..], Vec::as_slice);
         for key in order.iter().filter_map(Value::as_str) {
             let prop = &schema["properties"][key];
-            let at = json::join(path, key);
-            if let Some(v) = map.get(key) {
-                self.value(prop, v, &at, id);
+            let at = join(path, key);
+            // 重複しているときは、どれを残すか分からないので、どの値の誤りも挙げる。
+            let mut times = 0;
+            for (_, value) in entries.iter().filter(|(k, _)| k == key) {
+                self.value(prop, value, &at, id);
+                times += 1;
+            }
+            if times > 1 {
+                self.push(
+                    IssueKind::DuplicateField,
+                    &at,
+                    id,
+                    format!("同じ項目が {times} 回ある"),
+                    "1 つだけ残す".to_owned(),
+                );
+            }
+            if times > 0 {
                 continue;
             }
             let types: Vec<&str> = type_names(self.resolve(prop)).collect();
@@ -162,10 +179,12 @@ impl<'a> Walk<'a> {
                 fix.to_owned(),
             );
         }
-        for key in map.keys().filter(|k| !order.iter().any(|o| o == *k)) {
+        // 使えない項目は消すだけなので、何度あっても 1 件にまとめ、中は見ない。
+        let mut seen: BTreeSet<&str> = order.iter().filter_map(Value::as_str).collect();
+        for (key, _) in entries.iter().filter(|(k, _)| seen.insert(k)) {
             self.push(
                 IssueKind::UnknownField,
-                &json::join(path, key),
+                &join(path, key),
                 id,
                 "使えない項目がある".to_owned(),
                 format!("この項目を消す（使えるのは {}）", listed(order.iter())),
@@ -197,6 +216,17 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// 道筋に項目を足す。符号でない項目名は `["…"]` で囲み、名前の中の `.` や `[` を道筋の区切りと見分ける。
+fn join(path: &str, key: &str) -> String {
+    if !is_id(key) {
+        format!("{path}[{}]", Value::from(shortened(key)))
+    } else if path.is_empty() {
+        shortened(key)
+    } else {
+        format!("{path}.{}", shortened(key))
+    }
+}
+
 fn listed<'v>(names: impl Iterator<Item = &'v Value>) -> String {
     let names: Vec<&str> = names.filter_map(Value::as_str).collect();
     names.join("・")
@@ -211,14 +241,14 @@ fn type_names(schema: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
-fn type_name(value: &Value) -> &'static str {
+fn type_name(value: &Json) -> &'static str {
     match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
+        Json::Null => "null",
+        Json::Bool => "boolean",
+        Json::Number => "number",
+        Json::String(_) => "string",
+        Json::Array(_) => "array",
+        Json::Object(_) => "object",
     }
 }
 
