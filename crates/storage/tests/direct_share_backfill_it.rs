@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use authz::client::{OpenFgaClient, OpenFgaConfig, ReadTupleKey};
+use authz::fga_http::FgaHttp;
+use authz::migrate::{retenant_object_tuples, FromNs};
 use authz::{
     AuthContext, AuthzClient, AuthzError, Consistency, FgaObject, Namespace, ObjectType, Principal,
     Relation, Subject, TenantId,
@@ -26,8 +28,9 @@ use sqlx::PgPool;
 use storage::object_store::S3Config;
 use storage::tenant_scope::{rename_tenant_rows, tenant_scoped_tables};
 use storage::{
-    backfill_direct_shares, spawn_direct_share_backfill, DirectShareBackfill, GeneralAccessLevel,
-    ObjectStore, S3ObjectStore, ShareRole, ShareTarget, StorageService,
+    backfill_direct_shares, redo_direct_share_backfill, spawn_direct_share_backfill,
+    DirectShareBackfill, GeneralAccessLevel, ObjectStore, S3ObjectStore, ShareRole, ShareTarget,
+    StorageService,
 };
 use uuid::Uuid;
 
@@ -38,6 +41,8 @@ struct Env {
     admin: PgPool,
     name: String,
     pool: PgPool,
+    /// 移行（raw の識別子を扱う）に渡す具体の型。
+    client: Arc<OpenFgaClient>,
     fga: Arc<dyn AuthzClient>,
     service: StorageService,
 }
@@ -66,7 +71,8 @@ where
     )
     .await
     .expect("OpenFGA へ接続できること");
-    let fga: Arc<dyn AuthzClient> = Arc::new(fga);
+    let client = Arc::new(fga);
+    let fga: Arc<dyn AuthzClient> = client.clone();
     let endpoint = std::env::var("STORAGE_TEST_S3_ENDPOINT")
         .unwrap_or_else(|_| "http://localhost:9000".into());
     let store: Arc<dyn ObjectStore> = Arc::new(S3ObjectStore::new(&S3Config {
@@ -116,6 +122,7 @@ where
         admin,
         name,
         pool,
+        client,
         fga,
         service,
     });
@@ -462,6 +469,8 @@ struct FailingReads {
     inner: Arc<dyn AuthzClient>,
     pass: AtomicU32,
     left: AtomicU32,
+    /// 呼ばれた回数。
+    calls: AtomicU32,
 }
 
 #[async_trait]
@@ -496,6 +505,7 @@ impl AuthzClient for FailingReads {
         o: &FgaObject,
         r: Option<Relation>,
     ) -> Result<Vec<ReadTupleKey>, AuthzError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let take = |n: &AtomicU32| {
             n.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_ok()
@@ -542,6 +552,7 @@ async fn failure_leaves_no_mark() {
             inner: e.fga.clone(),
             pass: AtomicU32::new(0),
             left: AtomicU32::new(5),
+            calls: AtomicU32::new(0),
         };
         assert!(backfill_direct_shares(&e.pool, &authz).await.is_err());
         assert!(!e.marked().await);
@@ -585,6 +596,7 @@ async fn finished_units_survive_a_failure_in_the_same_page() {
             inner: e.fga.clone(),
             pass: AtomicU32::new(8),
             left: AtomicU32::new(u32::MAX),
+            calls: AtomicU32::new(0),
         };
         assert!(backfill_direct_shares(&e.pool, &authz).await.is_err());
         assert_eq!(count().await, 8);
@@ -592,6 +604,105 @@ async fn finished_units_survive_a_failure_in_the_same_page() {
 
         assert!(matches!(e.run().await, DirectShareBackfill::Done { .. }));
         assert_eq!(count().await, 10);
+    })
+    .await;
+}
+
+/// 途中で一度だけ失敗しても、確定した単位は読み直さず、完了の件数にも全部入る。
+#[tokio::test]
+async fn retry_keeps_settled_units_and_counts() {
+    with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        for i in 0..10 {
+            let folder = e.folder(&alice, &format!("共有{i}")).await;
+            e.share(&alice, folder, &user("bob"), ShareRole::Viewer)
+                .await;
+        }
+        e.forget_mirror().await;
+        let authz = FailingReads {
+            inner: e.fga.clone(),
+            pass: AtomicU32::new(8),
+            left: AtomicU32::new(1),
+            calls: AtomicU32::new(0),
+        };
+        assert_eq!(
+            backfill_direct_shares(&e.pool, &authz).await.unwrap(),
+            DirectShareBackfill::Done {
+                nodes: 10,
+                copied: 10
+            }
+        );
+        // 確定した 8 件 ＋ 失敗した単位の 1〜2 件（失敗した時点で残りは打ち切られうる）＋ やり直しの 2 件。
+        let calls = authz.calls.load(Ordering::SeqCst);
+        assert!((11..=12).contains(&calls), "{calls}");
+    })
+    .await;
+}
+
+/// 旧い識別子（名前空間なし）のタプルは埋め戻しでは見えないので、移行の後にやり直すと写る。
+#[tokio::test]
+async fn redo_after_legacy_migration_copies_shares() {
+    with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        let folder = e.folder(&alice, "旧い識別子").await;
+        let id = folder.to_string();
+        let write = |user: &'static str| {
+            let (client, object) = (e.client.clone(), format!("folder:{id}"));
+            async move {
+                // 名前空間の無い識別子は AuthzClient では作れないので、HTTP の層で直接書く。
+                FgaHttp::new(
+                    reqwest::Client::new(),
+                    shiki_testenv::var("OPENFGA_TEST_URL").unwrap(),
+                )
+                .write_tuple(
+                    client.store_id(),
+                    client.model_id(),
+                    user,
+                    "viewer",
+                    &object,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        write("user:bob").await;
+        write("role:sales#member").await;
+        assert_eq!(
+            e.run().await,
+            DirectShareBackfill::Done {
+                nodes: 1,
+                copied: 0
+            }
+        );
+
+        // `shiki-admin retenant --legacy --execute` と同じ順: タプルを移してから、やり直す。
+        retenant_object_tuples(
+            &e.client,
+            ObjectType::Folder,
+            &id,
+            &FromNs::Legacy,
+            "t1",
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            redo_direct_share_backfill(&e.pool, e.fga.as_ref())
+                .await
+                .unwrap(),
+            DirectShareBackfill::Done {
+                nodes: 1,
+                copied: 2
+            }
+        );
+        assert_eq!(
+            e.mirror(folder).await,
+            vec![
+                row("t1", "role:sales#member", "viewer"),
+                row("t1", "user:bob", "viewer"),
+            ]
+        );
+        assert!(e.marked().await);
     })
     .await;
 }

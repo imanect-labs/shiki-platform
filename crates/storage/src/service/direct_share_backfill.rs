@@ -22,6 +22,9 @@
 //! セッションの advisory lock を取れた 1 台だけで、ほかは [`WAIT`] ごとに見に行き、印があれば終わる。途中で落ちたら
 //! 頭からやり直す（挿入は冪等）。
 //!
+//! 名前空間の無い旧い識別子のタプル（`folder:<id>`）は読まないので、旧い識別子の移行（`shiki-admin retenant --legacy`）は
+//! 終わりに印を外してやり直す（[`redo_direct_share_backfill`]）。
+//!
 //! 接続は共用のプールから取らず、専用に 2 本（ロック用と作業用）張って、終わったら閉じる。長く持つロックで
 //! 利用者の処理や撤去を待たせず、共用のプールが 1 本でも走れる。
 //!
@@ -184,19 +187,42 @@ async fn run(db: &PgPool, authz: &dyn AuthzClient) -> Result<DirectShareBackfill
         return Ok(DirectShareBackfill::AlreadyDone);
     }
 
-    let (mut nodes, mut copied) = (0u64, 0u64);
-    let mut after = Uuid::nil();
-    while let Some(page) = copy_page_with_retry(db, authz, after).await? {
-        after = page.last;
-        nodes += page.nodes;
-        copied += page.rows;
-    }
+    let mut progress = Progress::default();
+    while copy_page_with_retry(db, authz, &mut progress).await? {}
     // ロックの接続で書く。接続が切れてロックを失っていれば印を残さず、やり直す。
     sqlx::query("INSERT INTO maintenance_schedule (job_name) VALUES ($1) ON CONFLICT DO NOTHING")
         .bind(JOB_NAME)
         .execute(&mut *lock)
         .await?;
-    Ok(DirectShareBackfill::Done { nodes, copied })
+    Ok(DirectShareBackfill::Done {
+        nodes: progress.nodes,
+        copied: progress.copied,
+    })
+}
+
+/// 済んだ印を外して、もう一度走らせる（走っている埋め戻しがあれば、終わるのを待ってから外す）。
+///
+/// 写しに無かった共有のタプルが、埋め戻しの後にまとめて現れたとき（旧い識別子の移行）に呼ぶ。失敗しても印は外れた
+/// ままなので、次のサーバーの起動がやり直す。
+///
+/// # Errors
+///
+/// 印を外せなかったときと、[`backfill_direct_shares`] の失敗。
+pub async fn redo_direct_share_backfill(
+    db: &PgPool,
+    authz: &dyn AuthzClient,
+) -> Result<DirectShareBackfill, StorageError> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(JOB_NAME)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM maintenance_schedule WHERE job_name = $1")
+        .bind(JOB_NAME)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    backfill_direct_shares(db, authz).await
 }
 
 /// ログに出してよい項目（エラーの種別と、OpenFGA の HTTP ステータス）。応答の本文や DB の文言は載せない
@@ -237,22 +263,27 @@ async fn next_page(db: &PgPool, after: Uuid) -> Result<Vec<NodeRef>, StorageErro
     Ok(page)
 }
 
-/// 1 ページ分の結果。
-struct Page {
-    last: Uuid,
+/// どこまで写したか。ページのやり直しをまたいで持つ。
+#[derive(Default)]
+struct Progress {
+    /// 写し終えた最後のページの、最後のノード（nil は頭から）。
+    after: Uuid,
+    /// いまのページで確定したノード（やり直しで読み直さない）。
+    settled: HashSet<Uuid>,
     nodes: u64,
-    rows: u64,
+    copied: u64,
 }
 
-/// 1 ページを写す。一時的な失敗で頭からやり直さないよう、同じページを（読むところから）何回か試す。
+/// 次の 1 ページを写し、ノードが残っていなければ `false` を返す。一時的な失敗で頭からやり直さないよう、同じページを
+/// （読むところから・確定した分を除いて）何回か試す。
 async fn copy_page_with_retry(
     db: &PgPool,
     authz: &dyn AuthzClient,
-    after: Uuid,
-) -> Result<Option<Page>, StorageError> {
+    progress: &mut Progress,
+) -> Result<bool, StorageError> {
     for wait in PAGE_RETRY {
-        match copy_page(db, authz, after).await {
-            Ok(page) => return Ok(page),
+        match copy_page(db, authz, progress).await {
+            Ok(more) => return Ok(more),
             Err(e) => {
                 let (kind, status) = safe_fields(&e);
                 tracing::debug!(
@@ -264,35 +295,41 @@ async fn copy_page_with_retry(
         }
         tokio::time::sleep(wait).await;
     }
-    copy_page(db, authz, after).await
+    copy_page(db, authz, progress).await
 }
 
-/// `after` の次の 1 ページを写す。ノードが残っていなければ `None`。
+/// 次の 1 ページのうち、まだ確定していないノードを写す。ノードが残っていなければ `false`。
 async fn copy_page(
     db: &PgPool,
     authz: &dyn AuthzClient,
-    after: Uuid,
-) -> Result<Option<Page>, StorageError> {
-    let page = next_page(db, after).await?;
+    progress: &mut Progress,
+) -> Result<bool, StorageError> {
+    let page = next_page(db, progress.after).await?;
     let Some(last) = page.last().map(|n| n.id) else {
-        return Ok(None);
+        return Ok(false);
     };
-    let nodes = page.len() as u64;
     let mut scopes = BTreeMap::<(String, String), Vec<NodeRef>>::new();
     for node in page {
+        if progress.settled.contains(&node.id) {
+            continue;
+        }
         scopes
             .entry((node.tenant_id.clone(), node.org.clone()))
             .or_default()
             .push(node);
     }
-    let mut rows = 0;
     for ((tenant, org), scope) in scopes {
         let tenant = TenantId::parse(tenant).map_err(|e| StorageError::Integrity(e.to_string()))?;
         for unit in scope.chunks(READ_CONCURRENCY) {
-            rows += copy_unit(db, authz, &tenant, &org, unit).await?;
+            // 確定するたびに数える（後の単位が失敗しても、やり直しで二度読まず、件数も落とさない）。
+            progress.copied += copy_unit(db, authz, &tenant, &org, unit).await?;
+            progress.nodes += unit.len() as u64;
+            progress.settled.extend(unit.iter().map(|n| n.id));
         }
     }
-    Ok(Some(Page { last, nodes, rows }))
+    progress.after = last;
+    progress.settled.clear();
+    Ok(true)
 }
 
 /// 1 つのテナント・組織の、並べて読める数（[`READ_CONCURRENCY`]）までのノードを写す。

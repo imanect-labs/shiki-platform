@@ -218,7 +218,8 @@ mod versions;
 mod workspace_io;
 
 pub use direct_share_backfill::{
-    backfill_direct_shares, spawn_direct_share_backfill, DirectShareBackfill,
+    backfill_direct_shares, redo_direct_share_backfill, spawn_direct_share_backfill,
+    DirectShareBackfill,
 };
 pub use labels::{NodeLabel, MAX_NODE_LABELS};
 pub use node_scan::{named_scan_sql, NODE_SCAN_MAX_CHECKS};
