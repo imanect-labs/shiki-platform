@@ -34,6 +34,11 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "../../chat/tests/isolated_db/mod.rs"]
+mod isolated_db;
+
+use isolated_db::IsolatedDb;
+
 struct AllowRefs;
 
 #[async_trait]
@@ -96,54 +101,17 @@ async fn openfga() -> Option<Arc<dyn AuthzClient>> {
 /// 他のテストバイナリが残した消せる行を先に消し終えるまで、このテストの行に届かない（CI の coverage
 /// ジョブでは先に走ったバイナリの outbox が溜まっていて、30 秒で消し終わらず落ちた・#1360）。専用の
 /// データベースなら、消す対象はこのテストの行だけになる。
-struct IsolatedDb {
-    admin: PgPool,
-    name: String,
-}
-
-impl IsolatedDb {
-    /// 専用のデータベースを作り、その pool と OpenFGA を返す（接続先が未設定ならスキップ）。
-    async fn setup() -> Option<(PgPool, Arc<dyn AuthzClient>, Self)> {
-        let Ok(base) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
-            eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
-            return None;
-        };
-        let authz = openfga().await?;
-        let admin = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&base)
-            .await
-            .expect("Postgres へ接続できること");
-        // 空のデータベースのマイグレーションは 1 回で約 4 千のロックを取り、ロック表は全データベースで共有なので、
-        // 4 つ重なると既定の上限すれすれになる（溢れると `out of shared memory`）。1 つずつ流す。途中で落ちても、
-        // 接続が閉じればロックは外れる。
-        sqlx::query("SELECT pg_advisory_lock(hashtext('record_stream_it:migrate'))")
-            .execute(&admin)
-            .await
-            .expect("migrate lock");
-        let name = format!("shiki_record_stream_{}", Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE DATABASE {name}"))
-            .execute(&admin)
-            .await
-            .expect("create database");
-        // 接続先・認証・TLS などの設定は元の URL のまま、DB 名だけを差し替える。
-        let options: PgConnectOptions = base.parse().expect("db url");
-        let pool = connect_migrated(options.database(&name)).await;
-        sqlx::query("SELECT pg_advisory_unlock(hashtext('record_stream_it:migrate'))")
-            .execute(&admin)
-            .await
-            .expect("migrate unlock");
-        Some((pool, authz, Self { admin, name }))
-    }
-
-    /// `pool`（このデータベースへの pool）を閉じてからデータベースを消す。
-    async fn drop_db(self, pool: &PgPool) {
-        pool.close().await;
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
-            .execute(&self.admin)
-            .await
-            .expect("drop database");
-    }
+///
+/// 返す [`IsolatedDb`] を落とすと（成功でも panic でも）データベースが消えるので、テストの終わりまで持つ。
+async fn isolated_setup() -> Option<(PgPool, Arc<dyn AuthzClient>, IsolatedDb)> {
+    let authz = openfga().await?;
+    let db = IsolatedDb::create("shiki_record_stream").await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect(db.url())
+        .await
+        .expect("専用のデータベースへ接続できること");
+    Some((pool, authz, db))
 }
 
 fn ctx(tenant: &str, user: &str) -> AuthContext {
@@ -435,14 +403,14 @@ fn upserts(ms: &[StreamMessage]) -> Vec<(Uuid, Value)> {
 
 #[tokio::test]
 async fn other_users_edit_reaches_the_grid_within_one_second() {
-    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
+    let Some((pool, authz, _db)) = isolated_setup().await else {
         return;
     };
     // 本番と同じ常駐タスク（250 ms 窓・既定設定）で計る。共有のデータベースでは、他テストの配信リレー（本番には
     // 無い、別名の台帳 consumer）と派生値の再配信の台帳（`data_stream_fanout`）で待ち合い、相手の Tx の長さまで
     // 計ってしまうので、専用のデータベースで計る。他のコンシューマの処理中でも届くことは
     // `edits_are_delivered_while_other_consumers_hold_the_same_rows` が確かめる。
-    let fx = fixture(pool.clone(), authz, StreamConfig::default()).await;
+    let fx = fixture(pool, authz, StreamConfig::default()).await;
     let mut s = fx
         .store
         .subscribe_records(&fx.bob, fx.table, None, None)
@@ -480,9 +448,6 @@ async fn other_users_edit_reaches_the_grid_within_one_second() {
     }
     eprintln!("他ユーザーの編集が届くまでの最悪値: {worst:?}");
     assert!(worst < Duration::from_secs(1), "{worst:?}");
-    drop(s);
-    drop(fx);
-    db.drop_db(&pool).await;
 }
 
 /// 配信と同じ outbox の行を処理する、別のコンシューマ。
@@ -508,10 +473,10 @@ async fn hold_row(tx: &mut sqlx::PgConnection, holder: &str, record: Uuid) {
 /// （上の計測テストが時々落ちた原因・#1613）。時間ではなく「1 回の配信で届く」ことで確かめる。
 #[tokio::test]
 async fn edits_are_delivered_while_other_consumers_hold_the_same_rows() {
-    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
+    let Some((pool, authz, _db)) = isolated_setup().await else {
         return;
     };
-    let fx = fixture(pool.clone(), authz, manual()).await;
+    let fx = fixture(pool, authz, manual()).await;
     let mut s = fx
         .store
         .subscribe_records(&fx.bob, fx.table, None, None)
@@ -541,9 +506,6 @@ async fn edits_are_delivered_while_other_consumers_hold_the_same_rows() {
         );
         tx.rollback().await.unwrap();
     }
-    drop(s);
-    drop(fx);
-    db.drop_db(&pool).await;
 }
 
 #[tokio::test]
@@ -803,7 +765,7 @@ async fn resume_from_last_event_id_without_gaps_under_concurrent_commits() {
 
 #[tokio::test]
 async fn beyond_retention_gets_stream_reset() {
-    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
+    let Some((pool, authz, _db)) = isolated_setup().await else {
         return;
     };
     let fx = fixture(
@@ -858,7 +820,6 @@ async fn beyond_retention_gets_stream_reset() {
         .unwrap();
     let (ms, _) = drain(&mut s, &mut c).await;
     assert!(matches!(ms[0].event, StreamEvent::Ready(_)));
-    db.drop_db(&fx.pool).await;
 }
 
 /// 配信のクラッシュ窓（data-platform §9.2 の表）それぞれで欠落が無く、重複は冪等に捨てられる。
@@ -2098,10 +2059,10 @@ async fn snapshot_read_includes_committed_but_unrelayed_changes() {
 /// 直前の変更を含まない基準位置で応答する。
 #[tokio::test]
 async fn snapshot_read_includes_changes_other_consumers_are_processing() {
-    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
+    let Some((pool, authz, _db)) = isolated_setup().await else {
         return;
     };
-    let fx = fixture(pool.clone(), authz, manual()).await;
+    let fx = fixture(pool, authz, manual()).await;
     let query = data::DataQuery {
         limit: Some(10),
         snapshot: true,
@@ -2131,13 +2092,11 @@ async fn snapshot_read_includes_changes_other_consumers_are_processing() {
         );
         tx.rollback().await.unwrap();
     }
-    drop(fx);
-    db.drop_db(&pool).await;
 }
 
 #[tokio::test]
 async fn snapshot_cursor_beyond_retention_is_gone() {
-    let Some((pool, authz, db)) = IsolatedDb::setup().await else {
+    let Some((pool, authz, _db)) = isolated_setup().await else {
         return;
     };
     let fx = fixture(
@@ -2192,7 +2151,6 @@ async fn snapshot_cursor_beyond_retention_is_gone() {
         fx.store.run_query(&fx.carol, fx.table, &next, None).await,
         Err(DataError::Gone(_))
     ));
-    db.drop_db(&fx.pool).await;
 }
 
 /// FSM 遷移も同じ outbox を通る（status の変化が購読者へ届く）。
