@@ -1,4 +1,4 @@
-//! JSON Schema が、型・種類の表・上限と一致し、形を強制する出力で使えること。
+//! JSON Schema が、型・上限と一致し、形を強制する出力で使えること。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -7,7 +7,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::example;
-use diagram::{json_schema, limits, Direction, NodeKind, RelationKind};
+use diagram::{json_schema, limits};
 use serde_json::{json, Value};
 
 /// スキーマの中のスキーマを全部挙げる。
@@ -58,7 +58,7 @@ fn instance(schema: &Value, pick: usize, full: bool) -> Value {
 
 #[test]
 fn values_allowed_by_the_schema_are_readable_as_the_type() {
-    for pick in 0..RelationKind::ALL.len() {
+    for pick in 0..6 {
         for full in [false, true] {
             let v = instance(json_schema(), pick, full);
             let read = serde_json::from_value::<diagram::Diagram>(v.clone());
@@ -67,48 +67,31 @@ fn values_allowed_by_the_schema_are_readable_as_the_type() {
     }
 }
 
+/// 選べる値が決まっているのは線の向きだけ（箱と線の種類は決め打ちにしない）。
 #[test]
-fn kinds_in_the_schema_are_the_kinds_in_rust() {
-    fn check<T: serde::de::DeserializeOwned + serde::Serialize>(at: &str, codes: Vec<&str>) {
-        let listed = json_schema().pointer(at).unwrap();
-        assert_eq!(listed, &json!(codes));
-        for code in codes {
-            let value: T = serde_json::from_value(json!(code)).unwrap();
-            assert_eq!(serde_json::to_value(value).unwrap(), json!(code));
-        }
+fn only_the_direction_has_a_fixed_list() {
+    let mut lists = Vec::new();
+    walk(json_schema(), &mut |s| lists.extend(s.get("enum")));
+    assert_eq!(lists, [&json!(["one_way", "two_way", "undirected"])]);
+    for code in lists[0].as_array().unwrap() {
+        let read: diagram::Direction = serde_json::from_value(code.clone()).unwrap();
+        assert_eq!(&serde_json::to_value(read).unwrap(), code);
+        let described = &json_schema()["$defs"]["Edge"]["properties"]["direction"]["description"];
+        assert!(described.as_str().unwrap().contains(code.as_str().unwrap()));
     }
-    let codes = |it: &[RelationKind]| it.iter().map(|k| k.code()).collect();
-    check::<RelationKind>("/$defs/Edge/properties/kind/enum", codes(RelationKind::ALL));
-    check::<NodeKind>(
-        "/$defs/Node/properties/kind/enum",
-        NodeKind::ALL.iter().map(|k| k.code()).collect(),
+    let edge = json_schema()["$defs"]["Edge"]["x-order"].clone();
+    assert_eq!(
+        edge,
+        json!([
+            "id",
+            "from",
+            "to",
+            "direction",
+            "text",
+            "sentence",
+            "evidence"
+        ])
     );
-    check::<Direction>(
-        "/$defs/Edge/properties/direction/enum",
-        Direction::ALL.iter().map(|k| k.code()).collect(),
-    );
-}
-
-#[test]
-fn roles_and_directions_of_every_relation_are_described() {
-    let described = json_schema()["$defs"]["Edge"]["properties"]["kind"]["description"]
-        .as_str()
-        .unwrap();
-    for kind in RelationKind::ALL {
-        let spec = kind.spec();
-        let directions: Vec<&str> = spec.forms.iter().map(|f| f.direction.code()).collect();
-        let row = format!(
-            "- {}（{}）: 始点={}、終点={}。向き={}。{}",
-            kind.code(),
-            kind.label(),
-            spec.from,
-            spec.to,
-            directions.join("・"),
-            spec.note
-        );
-        assert!(described.lines().any(|l| l == row), "{row}");
-        assert!(!spec.from.is_empty() && !spec.to.is_empty() && !directions.is_empty());
-    }
 }
 
 #[test]
@@ -138,12 +121,14 @@ fn limits_in_the_schema_are_the_limits_in_rust() {
         ("Group.name", limits::MAX_NAME_CHARS),
         ("Node.id", limits::MAX_ID_CHARS),
         ("Node.name", limits::MAX_NAME_CHARS),
+        ("Node.kind", limits::MAX_KIND_CHARS),
         ("Node.attributes", limits::MAX_ATTRIBUTES),
         ("Node.evidence", limits::MAX_EVIDENCE),
         ("Attribute.label", limits::MAX_ATTRIBUTE_LABEL_CHARS),
         ("Attribute.value", limits::MAX_ATTRIBUTE_VALUE_CHARS),
         ("Edge.id", limits::MAX_ID_CHARS),
         ("Edge.text", limits::MAX_EDGE_TEXT_CHARS),
+        ("Edge.sentence", limits::MAX_SENTENCE_CHARS),
         ("Edge.evidence", limits::MAX_EVIDENCE),
         ("Evidence.source_id", limits::MAX_SOURCE_ID_CHARS),
         ("Evidence.excerpt", limits::MAX_EXCERPT_CHARS),

@@ -55,10 +55,8 @@ fn all_meaning_errors_are_returned_at_once_with_their_places() {
     v["nodes"][2]["name"] = json!("");
     v["nodes"][0]["group"] = json!("g9");
     v["nodes"][0]["attributes"][0]["label"] = json!("");
-    v["edges"] = json!([
-        edge("e1", "spouse", "one_way"),
-        edge("e1", "lending", "one_way")
-    ]);
+    v["edges"] = json!([edge("e1"), edge("e1")]);
+    v["edges"][0]["sentence"] = json!("阿部が森に貸した");
     v["edges"][1]["to"] = json!("n9");
     v["alias_candidates"] =
         json!([{ "first": "n1", "second": "n1" }, { "first": "n1", "second": "n8" }]);
@@ -67,14 +65,14 @@ fn all_meaning_errors_are_returned_at_once_with_their_places() {
     let lines: Vec<String> = issues.issues.iter().map(ToString::to_string).collect();
     let expected = [
         "nodes[1].id（ID「n1」）: 箱の ID 「n1」が nodes[0] と重なっている。直し方: 別の ID にする（指している側も確かめる）",
-        "groups[0].name（ID「g1」）: 枠の名前が空。直し方: 見える文字で名前を書く",
-        "nodes[0].attributes[0].label（ID「n1」）: 属性の項目名が空。直し方: 見える文字で名前を書く",
+        "groups[0].name（ID「g1」）: 枠の名前が空。直し方: 見える文字で書く",
+        "nodes[0].attributes[0].label（ID「n1」）: 属性の項目名が空。直し方: 見える文字で書く",
         "nodes[0].group（ID「n1」）: 枠「g9」が無い。直し方: groups にある ID を書くか、その枠を groups に足す",
-        "nodes[2].name（ID「n3」）: 箱の名前が空。直し方: 見える文字で名前を書く",
+        "nodes[2].name（ID「n3」）: 箱の名前が空。直し方: 見える文字で書く",
         "edges[1].id（ID「e1」）: 線の ID 「e1」が edges[0] と重なっている。直し方: 別の ID にする（指している側も確かめる）",
         // n2 は n1 に変えたので、線の終点も無くなる。
         "edges[0].to（ID「e1」）: 箱「n2」が無い。直し方: nodes にある ID を書くか、その箱を nodes に足す",
-        "edges[0].direction（ID「e1」）: spouse（夫婦）の線に one_way は使えない。直し方: undirected にする",
+        "edges[0].sentence（ID「e1」）: 線を表す 1 文「阿部が森に貸した」に、始点と終点の名前を入れられない。直し方: {from} と {to} をこの順に 1 回ずつ書き、どういう関係かの言葉を足す（箱の名前は書かない）",
         "edges[1].to（ID「e1」）: 箱「n9」が無い。直し方: nodes にある ID を書くか、その箱を nodes に足す",
         "alias_candidates[0]: 同じ箱「n1」どうしの組になっている。直し方: 別の箱の ID にするか、この組を消す",
         "alias_candidates[1].second: 箱「n8」が無い。直し方: nodes にある ID を書くか、その箱を nodes に足す",
@@ -86,7 +84,7 @@ fn all_meaning_errors_are_returned_at_once_with_their_places() {
 #[test]
 fn all_form_errors_are_returned_at_once_with_their_places() {
     let mut v = example();
-    v["nodes"][0]["kind"] = json!("robot");
+    v["edges"][0]["direction"] = json!("up");
     v["nodes"][0]["group"] = json!(3);
     v["nodes"][1].as_object_mut().unwrap().remove("group");
     v["nodes"][2].as_object_mut().unwrap().remove("evidence");
@@ -104,11 +102,11 @@ fn all_form_errors_are_returned_at_once_with_their_places() {
         lines,
         [
             "groups[0]: 値がnullになっている。直し方: オブジェクトを書く",
-            "nodes[0].kind（ID「n1」）: 「robot」という種類は無い。直し方: 次のどれかにする: person・organization・place・thing・other",
             "nodes[0].group（ID「n1」）: 値が数値になっている。直し方: 文字列かnullを書く",
             "nodes[1].group（ID「n2」）: 項目が無い。直し方: 項目を足す（無ければ null を書く）",
             "nodes[2].evidence（ID「n3」）: 項目が無い。直し方: 項目を足す（無ければ空の配列 [] を書く）",
             "edges[0].to（ID「e1」）: 項目が無い。直し方: 項目を足す",
+            "edges[0].direction（ID「e1」）: 「up」という値は無い。直し方: 次のどれかにする: one_way・two_way・undirected",
             "edges[0].evidence（ID「e1」）: 値がオブジェクトになっている。直し方: 配列を書く",
         ]
     );
@@ -136,7 +134,7 @@ fn unreadable_json_says_where_it_broke() {
 #[test]
 fn duplicate_fields_are_listed_with_the_other_form_errors() {
     let mut v = example();
-    v["nodes"][0]["kind"] = json!("robot");
+    v["edges"][0]["direction"] = json!("up");
     let text = v
         .to_string()
         .replacen("\"id\":\"g1\"", "\"id\":\"g0\",\"id\":\"g1\"", 1)
@@ -144,7 +142,7 @@ fn duplicate_fields_are_listed_with_the_other_form_errors() {
     let issues = diagram::parse(&text).unwrap_err();
     let mut at: Vec<&str> = issues.issues.iter().map(|i| i.path.as_str()).collect();
     at.sort_unstable();
-    assert_eq!(at, ["groups[0].id", "nodes[0].id", "nodes[0].kind"]);
+    assert_eq!(at, ["edges[0].direction", "groups[0].id", "nodes[0].id"]);
     assert_eq!(
         issues.counts,
         BTreeMap::from([(IssueKind::DuplicateField, 2), (IssueKind::UnknownValue, 1)])
@@ -157,7 +155,7 @@ fn values_hidden_by_a_duplicate_are_checked_too() {
     let text = r#"{
         "groups": [], "edges": [], "alias_candidates": [], "x": 1, "x": 2,
         "nodes": [{
-            "id": null, "id": "n1", "kind": "person", "name": "甲", "group": null,
+            "id": null, "id": "n1", "kind": null, "name": "甲", "group": null,
             "attributes": [{}], "attributes": [], "evidence": []
         }]
     }"#;
@@ -241,6 +239,18 @@ fn every_limit_accepts_the_maximum_and_rejects_one_more() {
     let (e1, e2) = (evidence.clone(), evidence);
     let cases: Vec<Case> = vec![
         (
+            "nodes[0].kind",
+            limits::MAX_KIND_CHARS,
+            text("/nodes/0/kind"),
+        ),
+        (
+            "edges[0].sentence",
+            limits::MAX_SENTENCE_CHARS,
+            Box::new(|v, n| {
+                v["edges"][0]["sentence"] = json!(format!("{{from}}{{to}}{}", "あ".repeat(n - 10)));
+            }),
+        ),
+        (
             "nodes",
             limits::MAX_NODES,
             list("/nodes", Box::new(|i| node(&format!("n{}", i + 1), "甲"))),
@@ -248,10 +258,7 @@ fn every_limit_accepts_the_maximum_and_rejects_one_more() {
         (
             "edges",
             limits::MAX_EDGES,
-            list(
-                "/edges",
-                Box::new(|i| edge(&format!("e{i}"), "trade", "undirected")),
-            ),
+            list("/edges", Box::new(|i| edge(&format!("e{i}")))),
         ),
         (
             "groups",
@@ -352,14 +359,15 @@ fn input_size_limit_fits_the_largest_diagram() {
         limits::MAX_ATTRIBUTES
     ];
     let name = long(limits::MAX_NAME_CHARS);
+    let sentence = format!("{{from}}{{to}}{}", long(limits::MAX_SENTENCE_CHARS - 10));
     let mut v = json!({
         "groups": (0..limits::MAX_GROUPS).map(|i| json!({ "id": id("g", i), "name": name })).collect::<Vec<_>>(),
         "nodes": (0..limits::MAX_NODES).map(|i| json!({
-            "id": id("n", i), "kind": "organization", "name": name, "group": id("g", 0),
+            "id": id("n", i), "kind": long(limits::MAX_KIND_CHARS), "name": name, "group": id("g", 0),
             "attributes": attributes, "evidence": evidence,
         })).collect::<Vec<_>>(),
         "edges": (0..limits::MAX_EDGES).map(|i| json!({
-            "id": id("e", i), "kind": "introduction", "from": id("n", 0), "to": id("n", 1),
+            "id": id("e", i), "sentence": sentence, "from": id("n", 0), "to": id("n", 1),
             "direction": "one_way", "text": long(limits::MAX_EDGE_TEXT_CHARS), "evidence": evidence,
         })).collect::<Vec<_>>(),
         "alias_candidates": vec![json!({ "first": id("n", 0), "second": id("n", 1) }); limits::MAX_ALIAS_CANDIDATES],
@@ -377,16 +385,17 @@ fn input_size_limit_fits_the_largest_diagram() {
 #[test]
 fn issue_count_is_capped_and_the_rest_is_counted() {
     let mut v = example();
-    v["edges"] = (0..100)
-        .map(|i| edge(&format!("e{i}"), "lending", "undirected"))
-        .collect();
+    v["edges"] = (0..100).map(|i| edge(&format!("e{i}"))).collect();
+    for e in v["edges"].as_array_mut().unwrap() {
+        e["to"] = json!("n9");
+    }
     let issues = parse(&v).unwrap_err();
     assert_eq!(issues.issues.len(), limits::MAX_ISSUES);
     assert_eq!(issues.omitted, 100 - limits::MAX_ISSUES);
     assert!(issues.to_string().ends_with("\nほかに 50 件"));
     assert_eq!(
         issues.counts,
-        BTreeMap::from([(IssueKind::InvalidDirection, 100)])
+        BTreeMap::from([(IssueKind::UnknownReference, 100)])
     );
 }
 
@@ -401,13 +410,13 @@ fn ids_with_hidden_or_control_characters_are_rejected() {
 
 /// 直し方に従うと同じ物を二重に足してしまう文にしない。
 #[test]
-fn almost_right_references_and_kinds_say_what_is_different() {
+fn almost_right_references_and_values_say_what_is_different() {
     let mut v = example();
     v["edges"][0]["to"] = json!("n2\u{200B}");
     let problem = parse(&v).unwrap_err().issues.remove(0).problem;
     assert!(problem.contains("使えない文字"), "{problem}");
     let mut v = example();
-    v["edges"][0]["kind"] = json!("lending ");
+    v["edges"][0]["direction"] = json!("one_way ");
     let problem = parse(&v).unwrap_err().issues.remove(0).problem;
     assert!(problem.contains("余分な空白"), "{problem}");
 }
@@ -419,23 +428,41 @@ fn spellings_outside_the_schema_are_rejected_even_if_serde_reads_them() {
     let mut v = example();
     v["groups"][0] = json!(["g1", "枠"]);
     v["nodes"][0]["evidence"][0] = json!(["memo", "x"]);
-    v["edges"][0]["kind"] = json!({ "lending": null });
+    v["edges"][0]["direction"] = json!({ "one_way": null });
     assert!(serde_json::from_value::<diagram::Diagram>(v.clone()).is_ok());
     assert_eq!(
         paths(&v),
-        vec!["groups[0]", "nodes[0].evidence[0]", "edges[0].kind"]
+        vec!["groups[0]", "nodes[0].evidence[0]", "edges[0].direction"]
     );
 }
 
+/// 線の文は空でもよく、向きと文の組み合わせも縛らない。始点と終点が同じ線も許す。
 #[test]
-fn other_relation_needs_a_text_and_a_line_to_itself_is_allowed() {
-    let mut v = example();
-    v["edges"] = json!([edge("e1", "other", "undirected")]);
-    assert_eq!(paths(&v), vec!["edges[0].text"]);
-    v["edges"][0]["text"] = json!("同じ船に乗った");
-    assert!(parse(&v).is_ok());
-    v["edges"][0]["to"] = json!("n1");
-    assert!(parse(&v).is_ok());
+fn a_line_is_free_in_text_direction_and_ends() {
+    for direction in ["one_way", "two_way", "undirected"] {
+        for (to, text) in [("n2", ""), ("n2", "何でも書ける"), ("n1", "やり直し")] {
+            let mut v = example();
+            v["edges"][0]["direction"] = json!(direction);
+            v["edges"][0]["to"] = json!(to);
+            v["edges"][0]["text"] = json!(text);
+            assert!(parse(&v).is_ok(), "{direction} {to} {text}");
+        }
+    }
+}
+
+/// 箱の種類は自由な文で、無くてもよい。
+#[test]
+fn a_box_kind_is_any_text_or_nothing() {
+    for (written, kept) in [
+        (json!("判断\nの箱"), json!("判断 の箱")),
+        (json!(null), json!(null)),
+        (json!(" "), json!(null)),
+    ] {
+        let mut v = example();
+        v["nodes"][0]["kind"] = written;
+        let d = parse(&v).unwrap();
+        assert_eq!(json!(d.diagram().nodes[0].kind), kept);
+    }
 }
 
 #[test]

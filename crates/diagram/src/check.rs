@@ -1,6 +1,6 @@
 //! AI の出力の検査。誤りは、場所・何が悪いか・どう直すかを 1 件ずつ、まとめて返す。
 //!
-//! 大きさ → 形 → 中身（参照・重複・空・向き・上限）の順に見る。形が読めないと参照を確かめられないので、
+//! 大きさ → 形 → 中身（参照・重複・空・1 文の形・上限）の順に見る。形が読めないと参照を確かめられないので、
 //! 形の誤りがあるうちは中身の誤りは返さない。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,8 +9,8 @@ use crate::form;
 use crate::issue::{Found, IssueKind, Issues};
 use crate::limits;
 use crate::model::{Diagram, Evidence};
+use crate::sentence::{fill_sentence, is_form};
 use crate::text::{clean, is_blank, is_id, shown};
-use crate::vocabulary::{relation_sentence, RelationKind};
 
 /// 中身の検査の部品。
 impl Found {
@@ -49,7 +49,7 @@ impl Found {
                 path,
                 id,
                 format!("{what}が空"),
-                "見える文字で名前を書く",
+                "見える文字で書く",
             );
         } else {
             self.chars(path, id, what, s, max);
@@ -216,9 +216,15 @@ impl Diagram {
             std::iter::once(&mut n.name)
                 .chain(attributes.flat_map(|a| [&mut a.label, &mut a.value]))
         });
-        let texts = self.edges.iter_mut().map(|e| &mut e.text);
+        let texts = self
+            .edges
+            .iter_mut()
+            .flat_map(|e| [&mut e.text, &mut e.sentence]);
         for s in groups.chain(names).chain(texts) {
             *s = clean(s);
+        }
+        for n in &mut self.nodes {
+            n.kind = n.kind.take().filter(|k| !is_blank(k)).map(|k| clean(&k));
         }
     }
 
@@ -253,6 +259,13 @@ impl Diagram {
                 "箱の名前",
                 &n.name,
                 limits::MAX_NAME_CHARS,
+            );
+            found.chars(
+                format!("{path}.kind"),
+                id,
+                "箱の種類",
+                n.kind.as_deref().unwrap_or_default(),
+                limits::MAX_KIND_CHARS,
             );
             found.count(
                 format!("{path}.attributes"),
@@ -296,30 +309,6 @@ impl Diagram {
             let id = Some(e.id.as_str());
             found.target(format!("{path}.from"), id, nodes, node_ids, &e.from);
             found.target(format!("{path}.to"), id, nodes, node_ids, &e.to);
-            let spec = e.kind.spec();
-            if spec.form(e.direction).is_none() {
-                found.push(
-                    IssueKind::InvalidDirection,
-                    format!("{path}.direction"),
-                    id,
-                    format!(
-                        "{}（{}）の線に {} は使えない",
-                        e.kind.code(),
-                        spec.label,
-                        e.direction.code()
-                    ),
-                    format!("{} にする", spec.directions()),
-                );
-            }
-            if e.kind == RelationKind::Other && is_blank(&e.text) {
-                found.push(
-                    IssueKind::Empty,
-                    format!("{path}.text"),
-                    id,
-                    format!("{}（{}）の線の文が空", e.kind.code(), spec.label),
-                    "何の関係かを短く書くか、当てはまる種類に替える",
-                );
-            }
             found.chars(
                 format!("{path}.text"),
                 id,
@@ -327,6 +316,26 @@ impl Diagram {
                 &e.text,
                 limits::MAX_EDGE_TEXT_CHARS,
             );
+            let sentence = format!("{path}.sentence");
+            found.name(
+                sentence.clone(),
+                id,
+                "線を表す 1 文",
+                &e.sentence,
+                limits::MAX_SENTENCE_CHARS,
+            );
+            if !is_blank(&e.sentence) && !is_form(&clean(&e.sentence)) {
+                found.push(
+                    IssueKind::InvalidSentence,
+                    sentence,
+                    id,
+                    format!(
+                        "線を表す 1 文{}に、始点と終点の名前を入れられない",
+                        shown(&e.sentence)
+                    ),
+                    "{from} と {to} をこの順に 1 回ずつ書き、どういう関係かの言葉を足す（箱の名前は書かない）",
+                );
+            }
             found.evidence(&path, &e.id, &e.evidence);
         }
         found.count(
@@ -373,7 +382,8 @@ impl CheckedDiagram {
         self.0
     }
 
-    /// 全部の線を 1 文にする（線の順）。形は [`relation_sentence`]。
+    /// 全部の線を 1 文にする（線の順）。形は [`fill_sentence`]。
+    /// 向きの取り違えを、人がこの文で確かめる。
     pub fn sentences(&self) -> Vec<EdgeSentence<'_>> {
         let names: BTreeMap<&str, &str> = self
             .0
@@ -381,7 +391,7 @@ impl CheckedDiagram {
             .iter()
             .map(|n| (n.id.as_str(), n.name.as_str()))
             .collect();
-        // 参照と向きは検査済みなので、落ちる線は無い。
+        // 参照と 1 文の形は検査済みなので、落ちる線は無い。
         self.0
             .edges
             .iter()
@@ -389,7 +399,7 @@ impl CheckedDiagram {
                 let (from, to) = (names.get(e.from.as_str())?, names.get(e.to.as_str())?);
                 Some(EdgeSentence {
                     edge_id: &e.id,
-                    text: relation_sentence(e.kind, e.direction, from, to, &e.text)?,
+                    text: fill_sentence(&e.sentence, from, to)?,
                 })
             })
             .collect()

@@ -1,6 +1,7 @@
-//! つながりの図のデータの形と検査。AI が出すのは「誰と誰がどうつながるか」と根拠だけで、位置は決めさせない。
+//! 箱と線の図のデータの形と検査。組織図・業務の流れ・システム構成・人の関係など、どんな図にも使う。
+//! AI が出すのは「何と何がどうつながるか」と根拠だけで、位置は決めさせない。
 //!
-//! - [`json_schema`] — AI に渡す出力の形（JSON Schema）。型と [`limits`] と関係の種類の表から作る。
+//! - [`json_schema`] — AI に渡す出力の形（JSON Schema）。型と [`limits`] から作る。
 //! - [`parse`] — AI の出力を読んで検査する。誤りは場所つきでまとめて返す（[`Issues`]）。
 //! - [`CheckedDiagram`] — 検査を通った図。線を 1 文にする（[`CheckedDiagram::sentences`]）、根拠を原文と照合する
 //!   （[`CheckedDiagram::verify_evidence`]）、別名の候補を集める（[`CheckedDiagram::alias_candidates`]）。
@@ -21,15 +22,13 @@ mod json;
 pub mod limits;
 mod model;
 mod schema;
+mod sentence;
 mod text;
-mod vocabulary;
 
-pub use alias::{AliasOrigin, AliasPair};
+pub use alias::{AliasOrigin, AliasPair, AliasRule};
 pub use check::{parse, CheckedDiagram, EdgeSentence};
 pub use evidence::{EvidenceReport, EvidenceStatus, ItemEvidence};
 pub use issue::{Issue, IssueKind, Issues};
-pub use model::{AliasCandidate, Attribute, Diagram, Edge, Evidence, Group, Node};
+pub use model::{AliasCandidate, Attribute, Diagram, Direction, Edge, Evidence, Group, Node};
 pub use schema::json_schema;
-pub use vocabulary::{
-    relation_sentence, Direction, NodeKind, RelationForm, RelationKind, RelationSpec, Term,
-};
+pub use sentence::fill_sentence;

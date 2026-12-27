@@ -17,7 +17,7 @@ pub enum IssueKind {
     DuplicateField,
     /// 値の型が違う。
     WrongType,
-    /// 一覧に無い種類。
+    /// 一覧に無い値。
     UnknownValue,
     /// 項目が無い。
     MissingField,
@@ -33,8 +33,8 @@ pub enum IssueKind {
     DuplicateId,
     /// 指している箱・枠が無い。
     UnknownReference,
-    /// 種類が許さない向き。
-    InvalidDirection,
+    /// 線を表す 1 文に、始点と終点の名前を入れられない。
+    InvalidSentence,
     /// 同じ箱どうしの別名の候補。
     SelfAlias,
 }

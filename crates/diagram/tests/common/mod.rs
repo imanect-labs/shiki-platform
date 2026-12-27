@@ -11,16 +11,16 @@ pub(crate) fn example() -> Value {
         "groups": [{ "id": "g1", "name": "北町の人たち" }],
         "nodes": [
             {
-                "id": "n1", "kind": "person", "name": "阿部", "group": "g1",
-                "attributes": [{ "label": "年齢", "value": "40代" }],
+                "id": "n1", "kind": "人", "name": "阿部", "group": "g1",
+                "attributes": [{ "label": "役", "value": "世話人" }],
                 "evidence": [{ "source_id": "memo", "excerpt": "阿部は開業資金を貸した" }]
             },
             node("n2", "森"),
             node("n3", "阿部涼"),
         ],
         "edges": [{
-            "id": "e1", "kind": "lending", "from": "n1", "to": "n2", "direction": "one_way",
-            "text": "開業資金",
+            "id": "e1", "from": "n1", "to": "n2", "direction": "one_way",
+            "text": "開業資金", "sentence": "{from}が{to}に開業資金を貸した",
             "evidence": [{ "source_id": "memo", "excerpt": "阿部は開業資金を貸した" }]
         }],
         "alias_candidates": [{ "first": "n1", "second": "n3" }]
@@ -29,14 +29,14 @@ pub(crate) fn example() -> Value {
 
 pub(crate) fn node(id: &str, name: &str) -> Value {
     json!({
-        "id": id, "kind": "person", "name": name, "group": null, "attributes": [], "evidence": []
+        "id": id, "kind": null, "name": name, "group": null, "attributes": [], "evidence": []
     })
 }
 
-pub(crate) fn edge(id: &str, kind: &str, direction: &str) -> Value {
+pub(crate) fn edge(id: &str) -> Value {
     json!({
-        "id": id, "kind": kind, "from": "n1", "to": "n2", "direction": direction, "text": "",
-        "evidence": []
+        "id": id, "from": "n1", "to": "n2", "direction": "undirected", "text": "",
+        "sentence": "{from}と{to}は知人", "evidence": []
     })
 }
 

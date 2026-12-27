@@ -21,8 +21,12 @@ pub const MAX_ID_CHARS: usize = 40;
 pub const MAX_SOURCE_ID_CHARS: usize = 200;
 /// 箱・枠の名前の文字数。
 pub const MAX_NAME_CHARS: usize = 60;
+/// 箱の種類の文字数。
+pub const MAX_KIND_CHARS: usize = 30;
 /// 線の上の文の文字数。
 pub const MAX_EDGE_TEXT_CHARS: usize = 40;
+/// 線を表す 1 文の形の文字数（名前を入れる前。`{from}`・`{to}` も数える）。
+pub const MAX_SENTENCE_CHARS: usize = 80;
 /// 属性の項目名の文字数。
 pub const MAX_ATTRIBUTE_LABEL_CHARS: usize = 30;
 /// 属性の値の文字数。
@@ -49,7 +53,7 @@ pub const MAX_SCAN_CHARS: usize = 400_000_000;
 ///
 /// utoipa の属性は数値のリテラルしか受けず、定数を書けないので、ここから差し込む。
 /// 参照（`from`・`to`・`group` など）は、実在する ID と一致するかを検査するので長さの上限を持たない。
-pub(crate) const BOUNDS: [(&str, &str, usize); 17] = [
+pub(crate) const BOUNDS: [(&str, &str, usize); 19] = [
     ("Diagram", "groups", MAX_GROUPS),
     ("Diagram", "nodes", MAX_NODES),
     ("Diagram", "edges", MAX_EDGES),
@@ -58,12 +62,14 @@ pub(crate) const BOUNDS: [(&str, &str, usize); 17] = [
     ("Group", "name", MAX_NAME_CHARS),
     ("Node", "id", MAX_ID_CHARS),
     ("Node", "name", MAX_NAME_CHARS),
+    ("Node", "kind", MAX_KIND_CHARS),
     ("Node", "attributes", MAX_ATTRIBUTES),
     ("Node", "evidence", MAX_EVIDENCE),
     ("Attribute", "label", MAX_ATTRIBUTE_LABEL_CHARS),
     ("Attribute", "value", MAX_ATTRIBUTE_VALUE_CHARS),
     ("Edge", "id", MAX_ID_CHARS),
     ("Edge", "text", MAX_EDGE_TEXT_CHARS),
+    ("Edge", "sentence", MAX_SENTENCE_CHARS),
     ("Edge", "evidence", MAX_EVIDENCE),
     ("Evidence", "source_id", MAX_SOURCE_ID_CHARS),
     ("Evidence", "excerpt", MAX_EXCERPT_CHARS),
