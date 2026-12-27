@@ -199,6 +199,11 @@ push・コミット・投稿の前には、顧客が分かる言葉の検査が�
 
    ```bash
    git add -A && git commit -m "<日本語・命令形の要約>"
+   ```
+
+   push は別の呼び出しにする（フックは呼び出しの前に見るので、1 つにまとめると、出来上がったコミットを調べられずに止まる）:
+
+   ```bash
    python3 scripts/check-private-terms.py commits && git push -u origin HEAD
    ```
 
@@ -209,10 +214,12 @@ push・コミット・投稿の前には、顧客が分かる言葉の検査が�
 4. 本文テンプレ:
 
    `--base` には**ブランチ名**を渡す。Phase 4 の `$BASE_REF`（`origin/main`）をそのまま使うと、
-   その名前のブランチは GitHub 側に存在しないため PR 作成に失敗する。
+   その名前のブランチは GitHub 側に存在しないため PR 作成に失敗する。値は直に書く（フックは、`$(…)` や
+   `${x#…}` で作った題・本文・パスを読み取れないと止める）。
 
    ```bash
-   BASE=${BASE_REF#origin/}       # origin/main → main
+   SCRATCH=<スクラッチパッドの絶対パス>
+   BASE=main                      # スタックなら親ブランチの名前
    cat > "$SCRATCH/pr-body.md" <<'EOF'
    <何を・なぜ変えたか>
 
@@ -289,7 +296,7 @@ push・コミット・投稿の前には、顧客が分かる言葉の検査が�
    - 誤検知やスコープ外でも**黙って無視しない**。根拠をスレッドに返信する:
 
      ```bash
-     # 返信をファイルに書いてから
+     # 返信をファイルに書いてから（$SCRATCH は直に書いた絶対パス）
      python3 scripts/check-private-terms.py text "$SCRATCH/reply.md" \
        && gh api repos/{owner}/{repo}/pulls/<n>/comments/<comment_id>/replies -F body=@"$SCRATCH/reply.md"
      ```
@@ -327,6 +334,6 @@ push・コミット・投稿の前には、顧客が分かる言葉の検査が�
 | チェック監視 | `gh pr checks --watch --interval 30` |
 | ゲート判定 | `.claude/skills/pr/scripts/review-status.sh [PR#]` |
 | bot コメント（生） | `gh api repos/{owner}/{repo}/pulls/<n>/comments` |
-| インライン返信 | `gh api repos/{owner}/{repo}/pulls/<n>/comments/<id>/replies -F body=@<ファイル>` |
+| インライン返信 | `python3 scripts/check-private-terms.py text <ファイル> && gh api repos/{owner}/{repo}/pulls/<n>/comments/<id>/replies -F body=@<ファイル>` |
 
 **ゲート扱いの AI レビュアー**: `chatgpt-codex-connector[bot]`（CodeRabbit は解約済みでゲート外。過去の PR に残るコメントは参考扱い）。bot 集合が変わる場合は `PR_REVIEW_BOTS`（空白区切り）で上書きする。

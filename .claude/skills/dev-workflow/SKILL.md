@@ -40,7 +40,8 @@ shiki-platform の開発タスクを進める標準手順。docs/roadmap.md の�
 - PR は /pr スキルで作る。ローカル品質ゲート（CI と同一）・動作確認・パフォーマンス評価・
   ドキュメント整合・独立レビュー・bot レビュー解消までを一通り回す手順がそこにある。
 - PR 本文には目的・対応 Issue（Closes #<n>）・検証方法を書く。
-- 対応する Issue に close コメントを付けてクローズする（PR 説明に Closes #<n> を含める）。
+- 対応する Issue に close コメントを付けてクローズする（PR 説明に Closes #<n> を含める）。コメントも公開されるので、
+  先に `python3 scripts/check-private-terms.py text <コメントのファイル>` で調べる。
 
 ## 注意
 

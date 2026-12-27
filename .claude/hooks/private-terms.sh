@@ -20,7 +20,14 @@ fi
 message="check-private-terms: 検査を動かせなかった（python3 か scripts/check-private-terms.py を確かめる）。具体名は調べていない"
 # 辞書のファイルは、「無い」と分かったときだけ無いとみなす（権限が無くてたどれないときは、あるものとして止める）。
 if [ -z "$FACTORY_DENYLIST_B64" ]; then
-  case "$(LC_ALL=C ls -d "${SHIKI_PRIVATE_TERMS_FILE:-$HOME/.config/shiki/private-terms.txt}" 2>&1)" in
+  file="${SHIKI_PRIVATE_TERMS_FILE:-$HOME/.config/shiki/private-terms.txt}"
+  found=$(LC_ALL=C ls -d "$file" 2>&1)
+  # 途中のリンクが切れているのは、置いたつもりの壊れた設定なので、無いとはみなさない。
+  while [ "$file" != "$(dirname "$file")" ]; do
+    [ -L "$file" ] && [ ! -e "$file" ] && found=broken
+    file=$(dirname "$file")
+  done
+  case "$found" in
     *"No such file"*)
       printf '{"systemMessage":"%s"}\n' "$message"
       exit 0
