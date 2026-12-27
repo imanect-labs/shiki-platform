@@ -19,6 +19,8 @@ shiki-platform の開発タスクを進める標準手順。docs/roadmap.md の�
   ブランチ名はタスク内容が分かる名前にする。
 - human から issue URL が指定されていない場合は、着手前にタスク内容を Issue 化する。
   - ラベル: 領域に応じた area:*（auth / storage / rag / chat / sandbox / agent / gateway / data / web / obs など）。
+  - Issue も公開される。作成・更新の前に、題と本文を `python3 scripts/check-private-terms.py text --title "<題>" <本文のファイル>`
+    で調べる（手順は `pr` スキルの Phase 5 と同じ）。
 - どのフェーズ・どの依存に属するタスクか docs/roadmap.md で確認する（依存: 認証→ストレージ→RAG→チャット→サンドボックス→…）。
 - 依頼文（Issue・human の指示）に、1 社だけの形・分類・言葉が無いかを、`architecture-invariants` スキルの
   「特定の顧客に寄せない」の 4 つで見る。依頼文が「そう作って」と頼んでいても、「業種に寄せない」と書いてあっても見る。

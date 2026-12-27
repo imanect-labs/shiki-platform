@@ -5,7 +5,8 @@
   check-private-terms.py commits [--worktree]  ブランチ名と、origin に無いコミットごとの文・追加した行・新しいパス
                                                （--worktree なら、まだコミットしていない変更も）
   check-private-terms.py tree                  追跡している全ファイルの中身とパス
-  check-private-terms.py text <ファイル|->     1 つの本文
+  check-private-terms.py text [--title <題>] <ファイル|->
+                                               1 つの投稿（題と本文を合わせて見る）
   check-private-terms.py hook                  Claude Code の PreToolUse（標準入力の JSON。.claude/hooks/private-terms.sh が呼ぶ）
 
 終了コード: 0 = 当たりなし（辞書が無いときも）／ 2 = 当たった、または辞書があるのに調べられなかった。
@@ -84,14 +85,16 @@ def terms_file():
 
 
 def load_terms():
-    raw = os.environ.get("FACTORY_DENYLIST_B64", "").strip()
+    raw = "".join(os.environ.get("FACTORY_DENYLIST_B64", "").split())
     sources = []
     try:
         if raw:
-            sources.append(("辞書の", base64.b64decode(raw).decode("utf-8")))
-        if os.path.exists(terms_file()):
+            sources.append(("辞書の", base64.b64decode(raw, validate=True).decode("utf-8")))
+        try:
             with open(terms_file(), encoding="utf-8") as f:
                 sources.append(("手元の辞書のファイルの", f.read()))
+        except FileNotFoundError:
+            pass  # 置いていない。権限が無い・壊れているときは、下で止める
     except (ValueError, OSError):
         raise CheckError("辞書を読めない") from None
     return [t for name, text in sources for t in parse_terms(name, text)]
@@ -255,22 +258,36 @@ def scan_commits(scanner, cwd, revs=("HEAD",)):
         scan_patch(scanner, patch, f"コミット {sha} の ")
 
 
-def scan_pending(scanner, cwd, base="HEAD", taken=(), staged=True):
-    """これからコミットする変更を調べる。
+class Taken:
+    """同じコマンドの git add と git commit が、索引ではなく作業ツリーから取り込む範囲。
 
-    base は比べる相手（作り直すときは、残るコミット）。taken は、同じコマンドの git add などが作業ツリーから取り込む
-    範囲（None なら全部）で、そこは今の索引ではなく作業ツリーの中身を見る。
+    tracked・untracked は、追跡しているファイルと追跡していないファイルのパス（None なら全部）。
+    index は、範囲の外の索引も見るか。forced は .gitignore を無視して足すパス。
     """
+    def __init__(self, tracked=(), untracked=(), index=True):
+        self.tracked, self.untracked, self.index, self.forced = tracked, untracked, index, []
+
+    def add(self, name, paths):
+        old = getattr(self, name)
+        setattr(self, name, None if old is None or paths is None else [*old, *paths])
+
+
+def scan_pending(scanner, cwd, taken, base="HEAD"):
+    """これからコミットする変更を調べる。base は比べる相手（作り直すときは、残るコミット）。"""
     base = (base and resolve(base, cwd)) or git(["hash-object", "-t", "tree", "/dev/null"], cwd).strip()
-    if staged:
-        left = [f":(exclude){t}" for t in taken or ()]
-        scan_patch(scanner, git(["diff", "--cached", *DIFF_OPTS, base, "--", ":/", *left], cwd), "コミットする変更の ")
-    if taken is None or taken:
-        root = git(["rev-parse", "--show-toplevel"], cwd).strip()
-        where, paths = (root, []) if taken is None else (cwd, list(taken))
-        scan_patch(scanner, git(["diff", *DIFF_OPTS, base, "--", *paths], where), "作業ツリーの ")
-        listed = git(["ls-files", "-z", "--full-name", "--others", "--exclude-standard", "--", *paths], where)
-        scan_files(scanner, root, listed.split("\0"), "追跡していない ")
+    root = git(["rev-parse", "--show-toplevel"], cwd).strip()
+    if taken.index:
+        left = [f":(exclude){t}" for t in taken.tracked or ()]
+        scan_patch(scanner, git(["diff", "--cached", *DIFF_OPTS, base, "--", ":/", *left], root), "コミットする変更の ")
+    if taken.tracked is None or taken.tracked:
+        scan_patch(scanner, git(["diff", *DIFF_OPTS, base, "--", *(taken.tracked or ())], root), "作業ツリーの ")
+    others = ["ls-files", "-z", "--full-name", "--others"]
+    listed = ""
+    if taken.untracked is None or taken.untracked:
+        listed += git([*others, "--exclude-standard", "--", *(taken.untracked or ())], root)
+    if taken.forced:
+        listed += git([*others, "--", *taken.forced], root)
+    scan_files(scanner, root, listed.split("\0"), "追跡していない ")
 
 
 def scan_files(scanner, root, paths, prefix=""):
@@ -303,7 +320,7 @@ HEREDOC = re.compile(r"((?<!<)<<-?[ \t]*(['\"]?)([\w.-]+)\2(?![<\w])[^\n]*\n)((?
 GIT_VALUE = re.compile(r"\$\(\s*git ((?:rev-parse|merge-base|branch --show-current)(?: [\w./@{}~^-]+)*)\s*\)")
 GH_READS = {"view", "list", "status", "checks", "diff", "checkout", "watch", "download", "clone", "search",
             "auth", "browse", "config", "help", "version", "verify", "token", "--version", "--help"}
-GH_FILE_OPTS = {"-F", "--body-file", "--notes-file"}
+GH_FILE_OPTS = {"-F", "--body-file", "--notes-file", "--recover"}
 FIELD_OPTS = {"-f", "-F", "--field", "--raw-field"}
 
 
@@ -311,6 +328,29 @@ class Command(list):
     """1 つの単純なコマンド。piped = 出力が次のコマンドへ流れる、inner = 出力が $(…) の値になる。"""
     piped = inner = False
     depth = low = 0  # 括弧の深さと、前のコマンドとの間でいちばん浅くなった深さ（サブシェルの中の cd を外へ漏らさない）
+
+
+# 値の前に付いて、コマンドの名前の位置をずらすシェルの語。
+KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "{", "!", "time"}
+MASK = str.maketrans("`$", "\ue000\ue001")
+UNMASK = str.maketrans("\ue000\ue001", "`$")
+
+
+def mask_quoted(text):
+    """実行されない `…` と $(…)（単一引用符の中と、\\ を付けたもの）を、別の文字に替える。"""
+    out, quote, i = [], "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            pair = text[i:i + 2]
+            out.append(pair[1:].translate(MASK) if pair[1:] in ("`", "$") else pair)
+            i += 2
+            continue
+        if c in "'\"" and quote in ("", c):
+            quote = "" if quote else c
+        out.append(c.translate(MASK) if quote == "'" else c)
+        i += 1
+    return text if quote else "".join(out)
 
 
 def split_commands(command, inner=False):
@@ -322,7 +362,7 @@ def split_commands(command, inner=False):
             bodies.append(m.group(4))
         return m.group(1)
 
-    text = HEREDOC.sub(drop, command).replace("\\\n", " ")
+    text = mask_quoted(HEREDOC.sub(drop, command).replace("\\\n", " "))
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=SEPARATORS + "<>")
         lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
@@ -343,11 +383,14 @@ def split_commands(command, inner=False):
                 cur.low = min(cur.low, depth)
             cur.depth = depth
         else:
-            cur.append(t)
+            plain = t.translate(UNMASK)
+            if cur or plain not in KEYWORDS:
+                cur.append(plain)
             # `sh -c "…"` と、引用の中の "$(…)"・`…` も読む。
-            if (len(cur) >= 2 and re.fullmatch(r"-\w*c|eval", cur[-2])) or t.startswith("eval "):
-                bodies.append(t)
-            values += re.findall(r"\$\((.*)\)", t, re.S) + re.findall(r"`([^`]*)`", t)
+            if (len(cur) >= 2 and re.fullmatch(r"-\w*c|eval", cur[-2])) or plain.startswith("eval "):
+                bodies.append(plain)
+            values += [v.translate(UNMASK) for v in
+                       re.findall(r"\$\((.*)\)", t, re.S) + re.findall(r"`([^`]*)`", t)]
     commands.append(cur)
     for body, is_value in [(b, inner) for b in bodies] + [(v, True) for v in values]:
         if body != command and re.search(r"\b(git|gh|cat)\b", body):
@@ -374,33 +417,39 @@ class HookScan:
         self.publishes = False
         self.jobs = []
         self.previous_cwd = cwd
+        self.adds = {}  # リポジトリの場所 → ここまでの git add の (指定, パス) の列
         self.tips = {}  # リポジトリの場所 → (調べるコミットの起点, 差分の相手)。同じコマンドの中の作り直しを追う
 
     def expand(self, path):
         return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: self.env.get(m[1] or m[2], m[0]), os.path.expanduser(path))
 
-    def add_file(self, path):
+    def add_file(self, path, cwd):
+        """投稿に使うファイルの中身を足す。cwd は、それを読むコマンドの作業ディレクトリ。"""
         if path in ("-", "/dev/stdin", ""):
             return
         # 同じコマンドの中のヒアドキュメントで書くファイルは、中身がコマンドの文に出ている。
         quoted = r"['\"]?" + re.escape(path) + r"['\"]?(?=[\s;)&|]|$)"
-        writes = [l for l in self.command.split("\n") if re.search(r">\s*" + quoted + r"|\btee\s+(-a\s+)?" + quoted, l)]
-        added_only = any(">>" in l or re.search(r"\btee\s+-a", l) for l in writes)
-        if writes and all("<<" in l for l in writes) and not (
-                added_only and os.path.exists(os.path.join(self.cwd or "", self.expand(path)))):
-            return
-        if added_only and all("<<" in l for l in writes):
-            writes = []  # 足す分はコマンドの文に、元の分はファイルにある
+        lines = HEREDOC.sub(lambda m: m[1], self.command).split("\n")
+        at = [i for i, l in enumerate(lines) if re.search(r">\s*" + quoted + r"|\btee\s+(-a\s+)?" + quoted, l)]
+        writes = [lines[i] for i in at]
+        full = os.path.join(cwd or "", self.expand(path))
         if writes:
-            raise CheckError("本文のファイルを同じコマンドの中で作っている。作るのと投稿するのを、別のコマンドに分ける")
+            moved = not os.path.isabs(self.expand(path)) and any(
+                re.search(r"\b(cd|pushd|popd)\b|\s-C\s", l) for l in lines[at[0]:])
+            if moved or not all("<<" in l for l in writes):
+                raise CheckError("本文のファイルを同じコマンドの中で作っている。作るのと投稿するのを、別のコマンドに分ける")
+            added_only = any(">>" in l or re.search(r"\btee\s+-a", l) for l in writes)
+            if not (added_only and os.path.exists(full)):
+                return  # 足すだけのときは、元の分がファイルにある
         try:
-            with open(os.path.join(self.cwd or "", self.expand(path)), "rb") as f:
+            with open(full, "rb") as f:
                 text = f.read().decode("utf-8", "replace")
         except OSError:
             raise CheckError("本文のファイルを読めない。パスを直に書き、先に作っておく") from None
         self.segments.append(("本文のファイルの", text, "text"))
+        self.segments += json_segments(text)
 
-    def add_files(self, words, opts, fields=False):
+    def add_files(self, words, opts, cwd, fields=False):
         for i, w in enumerate(words):
             nxt = words[i + 1] if i + 1 < len(words) else ""
             if fields and re.match(r"-F[^=]", w):
@@ -409,13 +458,13 @@ class HookScan:
             if fields and (w in FIELD_OPTS or (eq and name in FIELD_OPTS)):
                 value = nxt if w in FIELD_OPTS else value
                 if name != "-f" and name != "--raw-field" and "=@" in value:
-                    self.add_file(value.split("=@", 1)[1])
+                    self.add_file(value.split("=@", 1)[1], cwd)
             elif w in opts:
-                self.add_file(nxt)
+                self.add_file(nxt, cwd)
             elif eq and name in opts and name.startswith("--"):
-                self.add_file(value)
+                self.add_file(value, cwd)
             elif re.match(r"-F.", w) and "-F" in opts and not fields:
-                self.add_file(w[2:])
+                self.add_file(w[2:], cwd)
 
     def git_value(self, m):
         out = git(m[1].split(), self.cwd, check=False)
@@ -447,16 +496,22 @@ class HookScan:
                 self.change_dir(words)
             git_args, gh_args = find_program(words, "git"), find_program(words, "gh")
             if words[0] == "cat" and (words.inner or self.feeds(commands, n)):
-                inputs += [w for w in words[1:self.redirect(words)] if not w.startswith("-")]
+                inputs += [(w, self.cwd) for w in words[1:self.redirect(words)] if not w.startswith("-")]
             if git_args is not None or gh_args is not None or words[0] == "cat" and self.feeds(commands, n):
-                inputs += [words[i + 1] for i, w in enumerate(words[:-1]) if w == "<"]
+                inputs += [(words[i + 1], self.cwd) for i, w in enumerate(words[:-1]) if w == "<"]
             if git_args is not None:
-                self.read_git(git_args, commands)
+                self.read_git(git_args)
             if gh_args is not None:
                 self.read_gh(gh_args)
         if self.publishes:
-            for path in inputs:
-                self.add_file(path)
+            for path, cwd in inputs:
+                self.add_file(path, cwd)
+            # 行全体に当てる正規表現が、引用符や指定の名前に邪魔されないよう、渡す値そのものも調べる。
+            for value in {v for words in commands for w in words for v in argument_values(w)}:
+                self.segments.append(("コマンドの引数の", value, "text"))
+                self.segments += json_segments(value)
+            for m in HEREDOC.finditer(self.command):
+                self.segments += json_segments(m[4])
 
     @staticmethod
     def feeds(commands, n):
@@ -473,26 +528,34 @@ class HookScan:
         i = next((i for i, w in enumerate(words) if w and w[0] in "<>&"), len(words))
         return i - 1 if 0 < i < len(words) and words[i - 1].isdigit() else i
 
-    def read_git(self, args, commands):
+    def read_git(self, args):
         cwd = self.cwd
         while args and args[0].startswith("-"):
             if args[0] == "-C" and len(args) > 1:
                 cwd = os.path.join(cwd or "/", self.expand(args[1]))
             args = args[2:] if args[0] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else args[1:]
         moves = ("reset", "switch", "checkout", "merge", "cherry-pick", "rebase", "pull", "revert")
-        if not args or args[0] not in ("push", "commit", *moves):
+        if not args or args[0] not in ("push", "commit", "add", "stage", *moves):
             return
         sub, args = args[0], args[1:self.redirect(args)]
-        tips, base = self.tips.get(cwd, (["HEAD"], "HEAD"))
+        if sub in ("add", "stage"):
+            paths = [self.full_path(cwd, a) for a in args if not a.startswith("-")]
+            self.adds.setdefault(self.toplevel(cwd), []).append(([a for a in args if a.startswith("-")], paths))
+            return
+        top = self.toplevel(cwd)
+        tips, base = self.tips.get(top, (["HEAD"], "HEAD"))
         if sub in moves:
             # この後の commit・push が見るコミットは、これで変わる。
-            plain = [self.expand(a) for i, a in enumerate(args) if not a.startswith("-")
+            plain = ["@{-1}" if a == "-" else self.expand(a) for i, a in enumerate(args)
+                     if (a == "-" or not a.startswith("-"))
                      and not (i and args[i - 1] in ("-c", "-C", "-b", "-B", "-m", "--create"))]
-            revs = [a for a in plain if resolve(a, cwd)] if cwd and "--" not in args and os.path.isdir(cwd) else []
-            if revs and sub in ("reset", "switch", "checkout"):
-                self.tips[cwd] = ([revs[-1]], revs[-1])
+            revs = [a for a in plain if resolve(a, cwd)] if top and "--" not in args else []
+            if sub in ("reset", "switch", "checkout"):
+                # `git checkout <コミット> <ファイル>` のようにパスが付く形は、HEAD を動かさない。
+                if len(plain) == len(revs) == 1:
+                    self.tips[top] = (revs, revs[0])
             elif revs:
-                self.tips[cwd] = (tips + revs, base)
+                self.tips[top] = (tips + revs, base)
             return
         self.publishes = True
         if cwd is None:
@@ -500,43 +563,63 @@ class HookScan:
         if sub == "push":
             self.jobs.append(lambda: self.scan_push(args, cwd, tips))
             return
-        self.add_files(args, {"-F", "--file", "-t", "--template"})
+        self.add_files(args, {"-F", "--file", "-t", "--template"}, cwd)
         old = base
         if "--amend" in args:
             # 作り直すコミットは消えるので、直した後の形（親との差分）だけを見る。
             parents = git(["log", "-1", "--format=%P", base, "--"], cwd).split()
             tips, base = parents + [t for t in tips if t != base], parents[0] if parents else None
-            self.tips[cwd] = (tips, base)
+            self.tips[top] = (tips, base)
         reused = "--amend" in args and not any(re.match(r"-[a-zA-Z]*[mF]|--(message|file)\b", a) for a in args)
-        taken = self.taken_paths(args, commands)
+        taken = self.taken(args, cwd)
 
         def job():
             scan_branch(self.scanner, cwd)
             scan_commits(self.scanner, cwd, tips)
             if reused:
                 self.scanner.scan([("直すコミットの文", git(["log", "-1", "--format=%B", old, "--"], cwd), "text")])
-            scan_pending(self.scanner, cwd, base, taken, staged=taken is not None)
+            scan_pending(self.scanner, cwd, taken, base)
         self.jobs.append(job)
 
-    def taken_paths(self, args, commands):
-        """同じコマンドの git add と git commit が、作業ツリーから取り込む範囲。全部なら None。"""
-        # 値を取る短い指定（-m など）より前に a があれば --all。
-        if "--all" in args or any(re.match(r"-[a-ln-zA-Z]*a", a) and not a.startswith("--") for a in args):
+    @staticmethod
+    def toplevel(cwd):
+        """リポジトリの場所。分からなければ None。"""
+        out = git(["rev-parse", "--show-toplevel"], cwd, check=False) if cwd and os.path.isdir(cwd) else None
+        return out.strip() if out else None
+
+    def full_path(self, cwd, path):
+        """どこからでも同じ意味になるパス。読み取れない書き方なら None。"""
+        path = self.expand(path)
+        if cwd is None or path.startswith(":") or re.search(r"[$`]", path):
             return None
-        taken = [a for i, a in enumerate(args) if not a.startswith("-")
+        return os.path.normpath(os.path.join(cwd, path))
+
+    def taken(self, args, cwd):
+        taken = Taken()
+        adds = self.adds.get(self.toplevel(cwd), []) + self.adds.get(None, [])
+        for flags, paths in adds:
+            tracked_only = any(re.fullmatch(r"-[a-zA-Z]*u[a-zA-Z]*|--update", f) for f in flags)
+            whole = tracked_only or any(re.fullmatch(r"-[a-zA-Z]*A[a-zA-Z]*|--all", f) for f in flags)
+            if None in paths:
+                # 範囲を読み取れないときは、索引も作業ツリーも全部見る。
+                return Taken(None, None)
+            if not paths and whole:
+                paths, taken.index = None, False
+            taken.add("tracked", paths)
+            if not tracked_only:
+                taken.add("untracked", paths)
+                if paths and any(re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*|--force", f) for f in flags):
+                    taken.forced += paths
+        # 値を取る短い指定（-m など）より前に a があれば --all。取り込むのは、追跡しているファイルだけ。
+        if "--all" in args or any(re.match(r"-[a-ln-zA-Z]*a", a) and not a.startswith("--") for a in args):
+            taken.tracked, taken.index = None, False
+        paths = [self.full_path(cwd, a) for i, a in enumerate(args) if not a.startswith("-")
                  and not (i and re.fullmatch(r"-[a-zA-Z]*[mFCct]|--(message|file|author|date|trailer|template|cleanup|"
                                              r"reuse-message|reedit-message|fixup|squash)", args[i - 1]))]
-        adds = [c[:self.redirect(c)] for c in commands
-                if {"add", "stage"} & set((find_program(c, "git") or [])[:3])]
-        for add in adds:
-            words = add[next(i for i, w in enumerate(add) if w in ("add", "stage")) + 1:]
-            if {"-A", "--all", "-u", "--update"} & set(words):
-                return None
-            taken += [w for w in words if not w.startswith("-")]
-        taken = [self.expand(t) for t in taken]
-        # 範囲を読み取れない・場所が動くときは、広く見る。
-        moved = any(c[0] in ("cd", "pushd", "popd") or "-C" in c for c in commands)
-        return None if taken and (moved or any(re.match(r":", t) or re.search(r"[$`]", t) for t in taken)) else taken
+        if None in paths:
+            return Taken(None, None)
+        taken.add("tracked", paths)
+        return taken
 
     def scan_push(self, args, cwd, tips):
         if "--delete" in args or "-d" in args:
@@ -544,10 +627,14 @@ class HookScan:
         plain = [a for i, a in enumerate(args) if not a.startswith("-")
                  and not (i and args[i - 1] in ("-o", "--push-option", "--receive-pack", "--exec", "--repo"))]
         revs, head = [], resolve("HEAD", cwd)
+        everything = "--mirror" in args
         for spec in plain[1:]:
             spec = self.expand(spec).lstrip("+")
             src = spec.partition(":")[0]
             if not src:
+                continue
+            if "*" in src:
+                everything = True
                 continue
             self.scanner.scan([("push するブランチ名", spec, None)])
             known = resolve(src, cwd)
@@ -555,13 +642,18 @@ class HookScan:
             tag = resolve(src, cwd, "tag")
             if tag:
                 self.scanner.scan([("push するタグの文", git(["cat-file", "tag", tag], cwd), None)])
+        if everything:
+            # --mirror と `refs/*` は、notes などブランチでもタグでもない参照も送る。
+            revs.append("--all")
+            names = git(["for-each-ref", "--format=%(refname) %(if:equals=tag)%(objecttype)%(then)%(contents)%(end)"], cwd)
+            self.scanner.scan([("push する参照の名前か文", names, None)])
         if plain[1:] and not revs:
             return  # 消すだけの push
-        if {"--all", "--branches", "--mirror"} & set(args):
+        if {"--all", "--branches"} & set(args):
             revs.append("--branches")
             names = git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], cwd)
             self.scanner.scan([("push するブランチ名", names, None)])
-        if {"--tags", "--mirror", "--follow-tags"} & set(args):
+        if {"--tags", "--follow-tags"} & set(args):
             revs.append("--tags")
             names = git(["for-each-ref", "--format=%(refname:short) %(contents)", "refs/tags"], cwd)
             self.scanner.scan([("push するタグの名前か文", names, None)])
@@ -584,12 +676,67 @@ class HookScan:
             if method and method[-1].upper() in ("GET", "HEAD") or not (method or sends):
                 return
             self.publishes = True
-            self.add_files(args, {"--input"}, fields=True)
+            self.add_files(args, {"--input"}, self.cwd, fields=True)
             return
         if len(words) > 1 and words[1] in GH_READS:
             return
         self.publishes = True
-        self.add_files(args, GH_FILE_OPTS)
+        self.add_files(args, GH_FILE_OPTS, self.cwd)
+        if {"gist", "release"} & set(words[:2]):
+            # 引数で渡すファイルは、中身がそのまま公開される。
+            for w in (w.partition("#")[0] for w in words[2:]):
+                if re.search(r"[*?$`]", self.expand(w)):
+                    raise CheckError("公開するファイルを読み取れない。パスを直に書く")
+                if os.path.isfile(os.path.join(self.cwd or "", self.expand(w))):
+                    self.add_file(w, self.cwd)
+        if {"create", "new"} & set(words[1:3]):
+            for i, a in enumerate(args):
+                if a in ("-T", "--template") and i + 1 < len(args) or a.startswith("--template="):
+                    self.add_template(args[i + 1] if "=" not in a else a.partition("=")[2])
+        if "pr" in words and words[words.index("pr") + 1:][:1] in (["create"], ["new"]):
+            self.read_pr_create(args)
+
+    def add_template(self, name):
+        top = self.toplevel(self.cwd) or ""
+        places = [self.cwd or "", top, *(os.path.join(top, ".github", d)
+                                         for d in ("", "PULL_REQUEST_TEMPLATE", "ISSUE_TEMPLATE"))]
+        found = {os.path.join(d, self.expand(name)) for d in places}
+        found = [f for f in found if os.path.isfile(f)]
+        if not found:
+            raise CheckError("テンプレートの中身を読めない。題と本文を --title と --body-file で渡す")
+        for path in found:
+            self.add_file(path, self.cwd)
+
+    def read_pr_create(self, args):
+        """gh pr create は、push していないブランチを自分で push し、--fill ではコミットの文を題と本文にする。"""
+        def value(*names):
+            for i, a in enumerate(args):
+                if a in names and i + 1 < len(args):
+                    return self.expand(args[i + 1])
+                if a.startswith("--") and a.partition("=")[0] in names and "=" in a:
+                    return self.expand(a.partition("=")[2])
+            return None
+
+        cwd = self.cwd
+        fill = any(re.fullmatch(r"-f|--fill(-first|-verbose)?", a) for a in args)
+        if self.toplevel(cwd) is None:
+            if fill or cwd is None:
+                raise CheckError("PR にするコミットの場所を読み取れない")
+            return
+        head, base = (value("--head", "-H") or "HEAD").rpartition(":")[2], value("--base", "-B")
+        tips, _ = self.tips.get(self.toplevel(cwd), (["HEAD"], "HEAD"))
+
+        def job():
+            self.scan_push(["origin", head], cwd, tips)
+            if not fill:
+                return
+            into = next((b for b in ([f"origin/{base}"] if base else ["origin/HEAD", "origin/main"]) if resolve(b, cwd)), None)
+            source = head if resolve(head, cwd) else None
+            if into is None or source is None:
+                raise CheckError("--fill で作られる本文を読み取れない。--title と --body-file で渡す")
+            text = git(["log", "--format=%B", source, "--not", into, "--"], cwd)
+            self.scanner.scan([("--fill で作られる本文の", text, "text")])
+        self.jobs.append(job)
 
     def run(self):
         self.read()
@@ -611,15 +758,40 @@ def decode_escapes(text):
                   lambda m: bytes.fromhex(m[0].replace("\\u", "")).decode("utf-16-be", "replace").replace("\n", " "), text)
 
 
-def string_leaves(value, where):
+def argument_values(word):
+    """引数 1 つから、投稿される値になり得る文字列を取り出す（`--title=値`・`-f title=値`・`-m値`）。"""
+    yield word
+    m = re.match(r"(-{0,2}[\w.\[\]-]+)=(.*)", word, re.S)
+    if m:
+        yield from argument_values(m[2]) if m[1].startswith("-") else [m[2]]
+    if re.match(r"-[a-zA-Z]+[^=]", word, re.S) and not word.startswith("--"):
+        flags = re.match(r"-[a-zA-Z]*?[mtbfF]", word)
+        if flags:
+            yield from argument_values(word[flags.end():])
+
+
+def json_segments(text):
+    """本文が JSON なら、項目の名前と値を 1 つずつ取り出す。名前は出力に使わない。"""
+    if text.lstrip()[:1] not in ("{", "["):
+        return []
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return []
+    return [("JSON の値の", t, n) for _, t, n in string_leaves(value, "", str)]
+
+
+def string_leaves(value, where, label):
+    """(場所, 文字列, "text") の列。label は、項目の名前を出してよい形にする関数。"""
     if isinstance(value, str):
         yield where, decode_escapes(value), "text"
     elif isinstance(value, dict):
         for k, v in value.items():
-            yield from string_leaves(v, f"{where}.{k}" if where else str(k))
+            yield f"{where} の項目の名前", str(k), "text"
+            yield from string_leaves(v, f"{where}.{label(str(k))}".lstrip("."), label)
     elif isinstance(value, list):
         for i, v in enumerate(value):
-            yield from string_leaves(v, f"{where}[{i}]")
+            yield from string_leaves(v, f"{where}[{i}]", label)
 
 
 def is_github_write(tool):
@@ -634,7 +806,8 @@ def run_hook(scanner, event):
     if tool == "Bash":
         return HookScan(scanner, data.get("command", ""), event.get("cwd") or os.getcwd()).run()
     if is_github_write(tool):
-        scanner.scan([(f"{w} の", t, n) for w, t, n in string_leaves(data, "")])
+        scanner.scan([(f"{w} の", t, n) for w, t, n in string_leaves(
+            data, "", lambda k: scanner.label(k, "（名前を出せない項目）"))])
         return True
     return False
 
@@ -657,7 +830,8 @@ def report(scanner):
 
 def main(argv):
     mode = argv[0] if argv else ""
-    if mode not in ("commits", "tree", "text", "hook") or (mode == "text" and len(argv) != 2):
+    if mode not in ("commits", "tree", "text", "hook") or (mode == "text" and not (
+            len(argv) == 2 or len(argv) == 4 and argv[1] == "--title")):
         print(__doc__, file=sys.stderr)
         return 2
     event = {}
@@ -690,20 +864,21 @@ def main(argv):
         scan_branch(scanner, None)
         scan_commits(scanner, None)
         if "--worktree" in argv:
-            scan_pending(scanner, None, taken=None)
+            scan_pending(scanner, None, Taken(None, None))
     elif mode == "tree":
         root = git(["rev-parse", "--show-toplevel"]).strip()
         scan_files(scanner, root, git(["ls-files", "-z"], root).split("\0"))
     else:
-        if argv[1] == "-":
+        if argv[-1] == "-":
             text = sys.stdin.buffer.read().decode("utf-8", "replace")
         else:
             try:
-                with open(argv[1], "rb") as f:
+                with open(argv[-1], "rb") as f:
                     text = f.read().decode("utf-8", "replace")
             except OSError:
                 raise CheckError("本文のファイルを読めない") from None
-        scanner.scan([("本文の", text, "text")])
+        title = [("題の", argv[2], "text")] if len(argv) == 4 else []
+        scanner.scan([*title, ("本文の", text, "text"), *json_segments(text)])
     code = report(scanner)
     if code == 0:
         print("check-private-terms: 当たりなし")

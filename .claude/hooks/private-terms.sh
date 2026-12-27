@@ -18,9 +18,14 @@ fi
 
 # ここに来るのは、Python か検査のスクリプトが無い・途中で落ちたとき。辞書を持つ人の手元では止める。
 message="check-private-terms: 検査を動かせなかった（python3 か scripts/check-private-terms.py を確かめる）。具体名は調べていない"
-if [ -n "$FACTORY_DENYLIST_B64" ] || [ -f "${SHIKI_PRIVATE_TERMS_FILE:-$HOME/.config/shiki/private-terms.txt}" ]; then
-  echo "$message" >&2
-  exit 2
+# 辞書のファイルは、「無い」と分かったときだけ無いとみなす（権限が無くてたどれないときは、あるものとして止める）。
+if [ -z "$FACTORY_DENYLIST_B64" ]; then
+  case "$(LC_ALL=C ls -d "${SHIKI_PRIVATE_TERMS_FILE:-$HOME/.config/shiki/private-terms.txt}" 2>&1)" in
+    *"No such file"*)
+      printf '{"systemMessage":"%s"}\n' "$message"
+      exit 0
+      ;;
+  esac
 fi
-printf '{"systemMessage":"%s"}\n' "$message"
-exit 0
+echo "$message" >&2
+exit 2

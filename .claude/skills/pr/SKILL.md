@@ -188,14 +188,18 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
 ## Phase 5 — PR 作成 / 更新
 
 push・コミット・投稿の前には、顧客が分かる言葉の検査がフックで走る（`references/gates.md`「顧客が分かる言葉の検査」）。
-**フックが読まれないセッションがある**（リポジトリを 2 つ以上開いたクラウドのセッションなど）ので、PR・Issue・コメントの本文は
-ファイルに書き、`python3 scripts/check-private-terms.py text <ファイル>` を通してから投稿する。push の前は `commits` を通す。
+**フックが読まれないセッションがある**（リポジトリを 2 つ以上開いたクラウドのセッションなど）ので、次の 2 つは
+いつも手でも通し、成功したときだけ公開する（PR・Issue の作成と更新、コメント、返信のどれでも同じ）:
+
+- push: コミットを作った後に `python3 scripts/check-private-terms.py commits && git push …`
+- 投稿: 本文をファイルに書き、**実際に送る題と本文**を `python3 scripts/check-private-terms.py text --title "$TITLE" <ファイル> && gh …`
+  で調べる（題が無ければ `--title` は省く）。`--fill` やテンプレートの自動の補完は使わない
 
 1. 意味のある単位でコミットして push する。メッセージは**日本語・命令形**（例 `feat(storage): フォルダ共有のReBACタプル付与を追加`）:
 
    ```bash
    git add -A && git commit -m "<日本語・命令形の要約>"
-   git push -u origin HEAD
+   python3 scripts/check-private-terms.py commits && git push -u origin HEAD
    ```
 
    push が network エラーで失敗したら指数バックオフ（2s/4s/8s/16s）で最大 4 回再試行。
@@ -226,8 +230,9 @@ push・コミット・投稿の前には、顧客が分かる言葉の検査が�
    ## 独立レビュー
    <検証を生き残った所見と対応。所見なしなら「指摘なし」>
    EOF
-   python3 scripts/check-private-terms.py text "$SCRATCH/pr-body.md" \
-     && gh pr create --base "$BASE" --title "<タイトル>" --body-file "$SCRATCH/pr-body.md"
+   TITLE="<タイトル>"
+   python3 scripts/check-private-terms.py text --title "$TITLE" "$SCRATCH/pr-body.md" \
+     && gh pr create --base "$BASE" --title "$TITLE" --body-file "$SCRATCH/pr-body.md"
    ```
 
    タイトルは内容が分かる簡潔なもの。スコープが 1 クレートに明確なら接頭にクレート名を付けてよい（例 `storage: 共有ReBACタプル付与を追加`）。
