@@ -12,6 +12,8 @@ import type { MapListProps } from "./map-list";
 
 export type MapPanelProps = MapListProps & {
   title?: string | undefined;
+  /// 図の注記（座標の精度・注意など）。
+  note?: string | undefined;
   /// 選んだ地点を外す（一覧へ戻る）。
   onClear: () => void;
   /// その地点へ寄る（拡大して真ん中に）。
@@ -114,6 +116,11 @@ function PanelList({
           <div className={cn("text-[12.5px] text-muted-foreground", p.title ? "mt-0.5" : "text-[15px] font-semibold text-foreground")}>
             {q ? `${shown.length} / ${p.markers.length} か所` : `${p.markers.length} か所`}
           </div>
+          {p.note ? (
+            <p className="mt-1.5 max-h-24 overflow-y-auto text-[12.5px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+              ※ {p.note}
+            </p>
+          ) : null}
         </div>
         <IconButton label="一覧を隠す" onClick={p.onCollapse} className="-mr-2 -mt-0.5">
           <PanelLeftClose className="size-4" />

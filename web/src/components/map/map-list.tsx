@@ -70,7 +70,27 @@ export function MapCardCarousel(p: MapListProps) {
 
   const behavior: ScrollBehavior = prefersReducedMotion() ? "auto" : "smooth";
 
-  // 指している・選んでいる地点のカードを見える所へ（列の中だけを動かす）。
+  /// そのカードを見える所へ送る（列の中だけを動かす）。
+  const reveal = React.useCallback(
+    (i: number) => {
+      const box = ref.current;
+      const el = box?.querySelector<HTMLElement>(`[data-index="${i}"]`);
+      if (!box || !el) return;
+      // 左右の余白（矢印の置き場）の内側に収める。止める位置はカードの左端に揃える
+      // （揃えないとスクロールの吸着で戻され、カードが端で切れたままになる）。
+      const edge = parseFloat(getComputedStyle(box).paddingLeft) || 0;
+      const starts = [...box.querySelectorAll<HTMLElement>("[data-index]")].map((c) => c.offsetLeft - edge);
+      const left = el.offsetLeft - edge;
+      if (left < box.scrollLeft) {
+        box.scrollTo({ left, behavior });
+      } else if (el.offsetLeft + el.offsetWidth + edge > box.scrollLeft + box.clientWidth) {
+        const need = el.offsetLeft + el.offsetWidth + edge - box.clientWidth;
+        box.scrollTo({ left: starts.find((x) => x >= need) ?? left, behavior });
+      }
+    },
+    [behavior],
+  );
+  // 地図の札で指した地点・選んだ地点のカードを見える所へ。
   const lastSelectedRef = React.useRef(p.selected);
   React.useEffect(() => {
     // 指すのをやめて、前から選んでいる地点に戻っただけなら送らない（見て回っている列が選んだカードまで戻ってしまう）。
@@ -79,21 +99,8 @@ export function MapCardCarousel(p: MapListProps) {
     if (p.active !== null && p.active === p.selected && !reselected) return;
     // 自分のカードに乗せたときは送らない（送ると止まったポインタの下に次のカードが来て、流れ続ける）。
     if (p.active !== null && p.active === pointedRef.current) return;
-    const box = ref.current;
-    const el = p.active === null ? null : box?.querySelector<HTMLElement>(`[data-index="${p.active}"]`);
-    if (!box || !el) return;
-    // 左右の余白（矢印の置き場）の内側に収める。止める位置はカードの左端に揃える
-    // （揃えないとスクロールの吸着で戻され、カードが端で切れたままになる）。
-    const edge = parseFloat(getComputedStyle(box).paddingLeft) || 0;
-    const starts = [...box.querySelectorAll<HTMLElement>("[data-index]")].map((c) => c.offsetLeft - edge);
-    const left = el.offsetLeft - edge;
-    if (left < box.scrollLeft) {
-      box.scrollTo({ left, behavior });
-    } else if (el.offsetLeft + el.offsetWidth + edge > box.scrollLeft + box.clientWidth) {
-      const need = el.offsetLeft + el.offsetWidth + edge - box.clientWidth;
-      box.scrollTo({ left: starts.find((x) => x >= need) ?? left, behavior });
-    }
-  }, [p.active, p.selected, behavior]);
+    if (p.active !== null) reveal(p.active);
+  }, [p.active, p.selected, reveal]);
 
   const page = (dir: 1 | -1) => {
     const box = ref.current;
@@ -155,8 +162,10 @@ export function MapCardCarousel(p: MapListProps) {
                   pointedRef.current = null;
                   p.onLeave(i);
                 }}
-                onFocus={() => {
+                onFocus={(e) => {
                   pointedRef.current = null;
+                  // キーボードで移ったカードは、選択の有無にかかわらず見える所へ送る。
+                  if (e.currentTarget.matches(":focus-visible")) reveal(i);
                   setFocusIndex(i);
                   p.onHover(i);
                 }}

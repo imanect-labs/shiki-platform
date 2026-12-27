@@ -17,6 +17,9 @@ export type BasemapConfig = {
   attribution: MapAttribution[];
 };
 
+/// 設定の取得を待つ上限。応答が無いまま、後から開く図まで同じ要求を待ち続けないようにする。
+const CONFIG_TIMEOUT_MS = 10_000;
+
 let configPromise: Promise<BasemapConfig | null> | null = null;
 /// 読み終えた設定（まだなら undefined）。
 let resolved: BasemapConfig | null | undefined;
@@ -31,7 +34,7 @@ export function peekBasemapConfig(): BasemapConfig | null | undefined {
 export function loadBasemapConfig(): Promise<BasemapConfig | null> {
   if (!configPromise) {
     configPromise = (async () => {
-      const res = await apiFetch("/map/config");
+      const res = await apiFetch("/map/config", { signal: AbortSignal.timeout(CONFIG_TIMEOUT_MS) });
       // 未ログイン・権限なしは読み直しても変わらないので、このページでは背景なしと決める
       // （地図のたびに同じ要求を繰り返さない）。
       if (res.status === 401 || res.status === 403) {
@@ -72,31 +75,31 @@ export type BasemapStyle = {
 };
 
 /// スタイル JSON を読み、地図データの URL を自分のオリジンの絶対 URL に直して返す。
-/// 外部へ接続し得るもの（glyphs・sprite・自分以外を指すソース）が含まれていたら取り除く
+/// 外部へ接続し得るもの（glyphs・sprite・自分以外を指すソースや tiles など）を持ち込まないよう、使う項目だけで組み直す
 /// （サーバのスタイルは持たない前提だが、ブラウザ側でも外へ出ないことを保つ）。
 export async function loadBasemapStyle(
   styleUrl: string,
   theme: "light" | "dark",
   origin: string,
+  signal: AbortSignal,
 ): Promise<{ style: BasemapStyle; archives: string[] }> {
-  const res = await apiFetch(`${styleUrl}?theme=${theme}`);
+  const res = await apiFetch(`${styleUrl}?theme=${theme}`, { signal });
   if (!res.ok) throw new Error(`${styleUrl} が ${res.status} を返しました`);
-  const style = (await res.json()) as BasemapStyle;
-  delete style.glyphs;
-  delete style.sprite;
+  const served = (await res.json()) as BasemapStyle;
   const archives: string[] = [];
   const sources: BasemapStyle["sources"] = {};
-  for (const [id, src] of Object.entries(style.sources ?? {})) {
+  for (const [id, src] of Object.entries(served.sources ?? {})) {
+    if (src.type !== "vector") continue;
     const archive = typeof src.url === "string" ? resolveArchiveUrl(src.url, origin) : null;
     if (!archive) continue;
     archives.push(archive);
-    sources[id] = { ...src, url: `pmtiles://${archive}` };
+    // 確かめた項目だけで組み立てる（同じソースの tiles などに外部の URL があっても渡さない。MapLibre は tiles を優先する）。
+    sources[id] = { type: "vector", url: `pmtiles://${archive}` };
   }
   const kept = new Set(Object.keys(sources));
-  style.sources = sources;
-  style.layers = (style.layers ?? []).filter((l) => {
+  const layers = (served.layers ?? []).filter((l) => {
     const src = (l as { source?: unknown }).source;
     return src === undefined || (typeof src === "string" && kept.has(src));
   });
-  return { style, archives };
+  return { style: { version: served.version, sources, layers }, archives };
 }

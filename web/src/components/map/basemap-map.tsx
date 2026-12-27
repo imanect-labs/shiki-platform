@@ -209,11 +209,14 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     let map: MlMap | null = null;
     let failed = false;
     let archives: string[] = [];
+    // 時間切れ・破棄のときは、スタイルの取得も止める。
+    const abort = new AbortController();
     setPhase("loading");
     const fail = (why: unknown) => {
       if (disposed || failed) return;
       failed = true;
       stopTimeout();
+      abort.abort();
       // 背景なしの図に戻したら地図は捨てる（後から load・idle が来ても地図へ戻らない）。
       map?.remove();
       map = null;
@@ -241,7 +244,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     (async () => {
       const [maplibre, loaded] = await Promise.all([
         import("maplibre-gl"),
-        loadBasemapStyle(config.styleUrl, theme, window.location.origin),
+        loadBasemapStyle(config.styleUrl, theme, window.location.origin, abort.signal),
       ]);
       if (disposed || failed) return;
       if (loaded.archives.length === 0) throw new Error("スタイルに地図データがありません");
@@ -315,6 +318,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     return () => {
       disposed = true;
       stopTimeout();
+      abort.abort();
       markersRef.current?.remove();
       markersRef.current = null;
       setHoverState(null);
@@ -562,6 +566,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
               ref={panelRef}
               {...listProps}
               title={figure.title}
+              note={figure.note}
               onClear={() => setSelected(null)}
               onZoomTo={zoomTo}
               onCollapse={() => setPanelOpen(false)}
@@ -622,6 +627,12 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
           )}
         </div>
       </div>
+      {/* 図の注記（背景なしの図と同じ書き方）。全画面では一覧のパネルに出す。 */}
+      {figure.note ? (
+        <p className="mt-2 text-[12.5px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]" data-testid="basemap-note">
+          ※ {figure.note}
+        </p>
+      ) : null}
     </div>
     </>
   );

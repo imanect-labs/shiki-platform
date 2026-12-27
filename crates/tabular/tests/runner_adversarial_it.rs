@@ -739,3 +739,42 @@ async fn reserved_words_lists_duckdb_reserved_keywords() {
     assert!(!words.contains(&"data".to_string()));
     assert!(!resp.truncated);
 }
+
+/// csv.query の説明に載せた「地図に出せる座標」の数え方: 書き方の違う数（+35.6）は数として読め、空・0・数でない値・
+/// 範囲の外は出せない側に入る。読んだ値は、地図の記述が受け付ける書き方（符号なしの 10 進）になる。
+#[tokio::test]
+async fn coordinate_count_example_matches_the_values_it_returns() {
+    let Some(_) = runner_path() else {
+        shiki_testenv::missing("SHIKI_TABULAR_RUNNER", "runner 未ビルド");
+        return;
+    };
+    let csv = write_csv(
+        "名,緯度,経度\na,+35.681236,+139.767125\nb,不明,不明\nc,0,0\nd,,\ne,135.5,35.6\nf,35.5,139.5\n",
+    );
+    let ok = "lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0";
+    let coords = "SELECT 名, TRY_CAST(\"緯度\" AS DOUBLE) AS lat, TRY_CAST(\"経度\" AS DOUBLE) AS lng FROM data";
+    let query = |sql: String| RunnerOp::Query { sql };
+    let r = run(
+        &csv,
+        query(format!(
+            "SELECT count(*) AS 全件, count(*) FILTER (WHERE {ok}) AS 出せる件数 FROM ({coords})"
+        )),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.rows[0], vec![Some("6".into()), Some("2".into())]);
+    let r = run(
+        &csv,
+        query(format!("SELECT * FROM ({coords}) WHERE {ok} ORDER BY 名")),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    let cells = |v: [&str; 3]| v.map(|c| Some(c.to_string())).to_vec();
+    assert_eq!(
+        r.rows,
+        vec![
+            cells(["a", "35.681236", "139.767125"]),
+            cells(["f", "35.5", "139.5"])
+        ]
+    );
+}

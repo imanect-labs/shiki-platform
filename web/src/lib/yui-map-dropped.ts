@@ -6,6 +6,9 @@ import { diagnosticsSummary } from "@imanect/yui/react";
 
 const OVER_LIMIT = "limit_exceeded";
 
+/// 道順の行（Yui の `parseMap` と同じ語）。
+const ROUTE_LINE = /^\s*(?:(?:[-*+・•]|\d{1,3}[.)])\s+)?(?:route|道順|経路)\s*[:：]/i;
+
 /// 数え直すときに一度に読ませる行の数（Yui の地点の上限以下にして、数え直しの中では上限に当てない）。
 const CHUNK = 50;
 
@@ -31,17 +34,29 @@ export function figureDropNote(
   diagnostics: readonly Diagnostic[],
 ): string | null {
   if (figure.kind !== "map") return diagnosticsSummary([...diagnostics]);
-  // 上限のほかの理由（座標として読めない行など）で落ちた行。Yui は範囲の外の座標の行に診断を 2 件出すので、行ごとに 1 件と数える。
-  const others = new Map(diagnostics.filter((d) => d.code !== OVER_LIMIT).map((d) => [d.line, d]));
-  const unreadable = diagnosticsSummary([...others.values()]);
+  // 上限のほかの理由（座標として読めない行など）で落ちた行だけを数える。地点を残す診断（長い文字の省略・道順の
+  // 知らない名前）は落ちた行ではないので分ける。Yui は範囲の外の座標の行に診断を 2 件出すので、行ごとに 1 件と数える。
+  const lines = source.split(/\r?\n/);
+  const overLine = diagnostics.find((d) => d.code === OVER_LIMIT)?.line ?? Infinity;
+  const clipped = diagnostics.some((d) => d.code === "text_too_long" && d.line < overLine);
+  const routeGap = diagnostics.some((d) => d.code === "unrecognized_line" && ROUTE_LINE.test(lines[d.line - 1] ?? ""));
+  const lost = new Map(
+    diagnostics
+      .filter((d) => d.code === "bad_number" || d.code === "unrecognized_line")
+      .filter((d) => !ROUTE_LINE.test(lines[d.line - 1] ?? ""))
+      .map((d) => [d.line, d]),
+  );
+  const others = [
+    diagnosticsSummary([...lost.values()]),
+    routeGap ? "道順のうち、地点に無い名前は結んでいません" : null,
+    clipped ? "長い名前・説明は途中まで表示しています" : null,
+  ];
   const dropped = droppedMarkers(source, diagnostics);
-  if (dropped === 0) return unreadable;
   const shown = figure.markers.length;
   const n = (v: number) => v.toLocaleString("ja-JP");
-  return [
-    `${n(shown + dropped)} か所のうち ${n(shown)} か所を表示しています（残りの ${n(dropped)} か所は、1 枚に出せる数を超えたため表示していません）`,
-    unreadable,
-  ]
-    .filter(Boolean)
-    .join("。");
+  const over =
+    dropped === 0
+      ? null
+      : `${n(shown + dropped)} か所のうち ${n(shown)} か所を表示しています（残りの ${n(dropped)} か所は、1 枚に出せる数を超えたため表示していません）`;
+  return [over, ...others].filter(Boolean).join("。") || null;
 }

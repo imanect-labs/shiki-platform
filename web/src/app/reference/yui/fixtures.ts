@@ -435,7 +435,7 @@ export const STRESS: YuiSample[] = [
   {
     id: "map-single",
     title: "map 地図（地点が 1 つ）",
-    text: block("1 か所です。", "map 集合場所\n- 本社 | 34.6937 | 135.5023"),
+    text: block("1 か所です。", `map 集合場所\n- 本社 | 34.6937 | 135.5023 | ${"長い説明。".repeat(50)}\nnote: 位置は概算です`),
   },
   {
     id: "map-dateline",

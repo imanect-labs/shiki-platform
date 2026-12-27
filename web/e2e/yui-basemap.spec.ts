@@ -335,4 +335,61 @@ test.describe("背景地図（map の renderMap）", () => {
     await page.waitForTimeout(800);
     expect(await gap()).toBeGreaterThan(20);
   });
+
+  test("図の注記は背景地図でも読め、長い説明の省略は「表示できなかった行」に数えない", async ({ page }) => {
+    await mockMapApi(page, true);
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map-single");
+    await section.scrollIntoViewIfNeeded();
+    const figure = section.getByTestId("basemap-figure");
+    await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+    await expect(figure.getByTestId("basemap-note")).toHaveText("※ 位置は概算です");
+    await expect(figure.getByTestId("basemap-note")).toBeVisible();
+    const caption = section.locator("figcaption");
+    await expect(caption).toContainText("長い名前・説明は途中まで表示しています");
+    await expect(caption).not.toContainText("表示できませんでした");
+    // 全画面では一覧のパネルに出る。
+    await figure.getByRole("button", { name: "全画面で表示", exact: true }).click();
+    await expect(figure.getByTestId("basemap-panel")).toContainText("※ 位置は概算です");
+  });
+
+  test("選んだカードへキーボードで戻ると、列もそのカードまで戻る", async ({ page }) => {
+    await mockMapApi(page, true);
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map-at-limit");
+    await section.scrollIntoViewIfNeeded();
+    const figure = section.getByTestId("basemap-figure");
+    await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+    const legend = figure.getByTestId("basemap-legend");
+    const first = legend.getByRole("button").first();
+    await first.focus();
+    await page.keyboard.press("Enter");
+    await expect(first).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("End");
+    await expect.poll(() => legend.evaluate((el) => el.scrollLeft)).toBeGreaterThan(1000);
+    await page.keyboard.press("Home");
+    await expect(first).toBeFocused();
+    await expect.poll(() => legend.evaluate((el) => el.scrollLeft)).toBeLessThan(5);
+  });
+
+  test("地図の設定が応答しなければ待つのをやめ、次に開いた図で取り直す", async ({ page }) => {
+    await mockMapApi(page, true);
+    let calls = 0;
+    await page.route("**/api/map/config", (route) => {
+      calls += 1;
+      // 1 回目は答えない。
+      if (calls > 1) return route.fallback();
+    });
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map");
+    await expect(section.locator("[data-yui=map]").first()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => calls).toBe(1);
+    await page.waitForTimeout(10_500);
+    // 図を描き直す（表 → 図）と、設定を読み直して背景地図が出る。
+    await section.getByRole("button", { name: "表で表示" }).click();
+    await section.getByRole("button", { name: "図で表示" }).click();
+    await section.scrollIntoViewIfNeeded();
+    await expect.poll(() => calls).toBe(2);
+    await expect(section.getByTestId("basemap-figure")).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+  });
 });

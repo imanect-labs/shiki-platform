@@ -84,7 +84,12 @@ export async function mockMapApi(page: Page, available: boolean, withExternal = 
         version: 8,
         ...(withExternal ? { glyphs: EXTERNAL_PARTS.glyphs, sprite: EXTERNAL_PARTS.sprite } : {}),
         sources: {
-          openmaptiles: { type: "vector", url: "pmtiles:///map/basemap.pmtiles" },
+          // 外部の URL を混ぜる回は、正しいソースの tiles にも入れる（MapLibre は url より tiles を優先する）。
+          openmaptiles: {
+            type: "vector",
+            url: "pmtiles:///map/basemap.pmtiles",
+            ...(withExternal ? { tiles: ["https://tiles.invalid/{z}/{x}/{y}.pbf"] } : {}),
+          },
           ...(withExternal ? EXTERNAL_PARTS.sources : {}),
         },
         layers: [
