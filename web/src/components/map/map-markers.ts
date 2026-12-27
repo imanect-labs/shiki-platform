@@ -94,8 +94,6 @@ type Entry = {
   root: HTMLDivElement;
   tag: HTMLButtonElement;
   pin: HTMLSpanElement;
-  lng: number;
-  lat: number;
   width: number;
   placement: Placement;
 };
@@ -172,7 +170,7 @@ export function createFigureMarkers(
       new maplibre.Marker({ element: root, anchor: "center" }).setLngLat([mk.lng, mk.lat]),
       map,
     );
-    return { marker, root, tag, pin, lng: mk.lng, lat: mk.lat, width: 0, placement: "above" };
+    return { marker, root, tag, pin, width: 0, placement: "above" };
   });
 
   const style = (i: number) => {
@@ -214,7 +212,8 @@ export function createFigureMarkers(
     frame = 0;
     const view = visible();
     const blocked = cornerBoxes(view);
-    const pts = entries.map((e) => map.project([e.lng, e.lat]));
+    // 位置は MapLibre がピンを描いた側の経度で測る（日付変更線をまたぐ図では元の経度と 360 度ずれる）。
+    const pts = entries.map((e) => map.project(e.marker.getLngLat()));
     // ピンはすべて障害物（札でピンを隠さない）。
     const pins: Box[] = pts.map((p) => ({ x0: p.x - pinDim.w / 2, x1: p.x + pinDim.w / 2, y0: p.y - pinDim.h, y1: p.y + 1 }));
     const tags: Box[] = [];
@@ -277,7 +276,7 @@ export function createFigureMarkers(
   const MARGIN = 8;
   const placeCard = (e: Entry) => {
     const view = visible();
-    const p = map.project([e.lng, e.lat]);
+    const p = map.project(e.marker.getLngLat());
     const w = card.offsetWidth;
     const h = card.offsetHeight;
     const shown = e.placement === "none" ? "above" : e.placement;

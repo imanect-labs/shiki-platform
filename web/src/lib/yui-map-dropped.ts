@@ -30,14 +30,17 @@ export function figureDropNote(
   figure: Figure,
   diagnostics: readonly Diagnostic[],
 ): string | null {
-  const dropped = figure.kind === "map" ? droppedMarkers(source, diagnostics) : 0;
-  if (figure.kind !== "map" || dropped === 0) return diagnosticsSummary([...diagnostics]);
+  if (figure.kind !== "map") return diagnosticsSummary([...diagnostics]);
+  // 上限のほかの理由（座標として読めない行など）で落ちた行。Yui は範囲の外の座標の行に診断を 2 件出すので、行ごとに 1 件と数える。
+  const others = new Map(diagnostics.filter((d) => d.code !== OVER_LIMIT).map((d) => [d.line, d]));
+  const unreadable = diagnosticsSummary([...others.values()]);
+  const dropped = droppedMarkers(source, diagnostics);
+  if (dropped === 0) return unreadable;
   const shown = figure.markers.length;
   const n = (v: number) => v.toLocaleString("ja-JP");
   return [
     `${n(shown + dropped)} か所のうち ${n(shown)} か所を表示しています（残りの ${n(dropped)} か所は、1 枚に出せる数を超えたため表示していません）`,
-    // 上限のほかの理由（座標として読めない行など）で落ちた行は、今までどおり件数で伝える。
-    diagnosticsSummary(diagnostics.filter((d) => d.code !== OVER_LIMIT)),
+    unreadable,
   ]
     .filter(Boolean)
     .join("。");

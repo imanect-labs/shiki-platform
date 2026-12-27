@@ -84,7 +84,24 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 }
 
-export function BasemapMap({ figure, fallbackClassName }: { figure: MapFigure; fallbackClassName?: string }) {
+/// 記述が変わってから地図を作り直すまでの待ち（共同編集で打たれるたびに作り直さない）。
+const FIGURE_SETTLE_MS = 800;
+
+/// 中身が変わり、書き手の手が止まってから新しい図にする（中身が同じなら同じ物を返し、地図を作り直さない）。
+function useSettledFigure(latest: MapFigure): MapFigure {
+  const [settled, setSettled] = React.useState(latest);
+  const latestKey = React.useMemo(() => JSON.stringify(latest), [latest]);
+  const settledKey = React.useMemo(() => JSON.stringify(settled), [settled]);
+  React.useEffect(() => {
+    if (latestKey === settledKey) return;
+    const timer = window.setTimeout(() => setSettled(latest), FIGURE_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [latest, latestKey, settledKey]);
+  return settled;
+}
+
+export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapFigure; fallbackClassName?: string }) {
+  const figure = useSettledFigure(latest);
   const { resolvedTheme } = useTheme();
   const theme = resolvedTheme === "dark" ? "dark" : "light";
   // 読み込み済みなら最初から使う（2 つめ以降の地図で、背景なしの図を一瞬挟まない）。
@@ -384,9 +401,11 @@ export function BasemapMap({ figure, fallbackClassName }: { figure: MapFigure; f
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, [figure]);
 
+  // 背景なしの図（待たずにいまの記述で描く）。
+  const plain = <YuiFigure figure={latest} {...(fallbackClassName ? { className: fallbackClassName } : {})} />;
   if (phase === "fallback" || phase === "checking") {
     // 設定を読む間も背景なしの図を出しておく（地図データが無い環境ではそのまま）。
-    return <YuiFigure figure={figure} {...(fallbackClassName ? { className: fallbackClassName } : {})} />;
+    return plain;
   }
 
   const ready = phase === "ready";
@@ -415,7 +434,9 @@ export function BasemapMap({ figure, fallbackClassName }: { figure: MapFigure; f
     refitPendingRef.current = false;
     setSelected(i);
     // 見えていないとき（画面の外・カードの列やパネルの下）だけ寄せる（見えているなら、ほかの地点との位置関係を崩さない）。
-    const pt = m.project([mk.lng, mk.lat]);
+    // 日付変更線をまたぐ図では、いま見えている側の経度で測る。
+    const wrapped = mk.lng + 360 * Math.round((m.getCenter().lng - mk.lng) / 360);
+    const pt = m.project([wrapped, mk.lat]);
     const canvas = m.getCanvas();
     const hidden =
       pt.x < insets.left + 8 || pt.x > canvas.clientWidth - 8 || pt.y < 8 || pt.y > canvas.clientHeight - insets.bottom - 8;
@@ -471,7 +492,20 @@ export function BasemapMap({ figure, fallbackClassName }: { figure: MapFigure; f
   );
 
   return (
-    <div className="min-w-0" data-testid="basemap-figure" data-state={phase} data-list={fullscreen ? "panel" : "overlay"}>
+    <>
+    {/* 印刷（PDF の書き出し・ノートの印刷）では、地図は読み込み前だったり札（ボタン）が消えたりするので、
+        背景なしの図に入れ替える。 */}
+    <div className="hidden print:block" data-testid="basemap-print">
+      {plain}
+    </div>
+    <div
+      className="min-w-0 print:hidden"
+      data-testid="basemap-figure"
+      data-state={phase}
+      data-list={fullscreen ? "panel" : "overlay"}
+      // 地図・一覧の素早い 2 回押しを、ノートの「ダブルクリックで記述を開く」に渡さない。
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
       {figure.title ? (
         <div id={titleId} className="mb-2 text-[14px] font-semibold leading-snug text-foreground">
           {figure.title}
@@ -587,6 +621,7 @@ export function BasemapMap({ figure, fallbackClassName }: { figure: MapFigure; f
         </div>
       </div>
     </div>
+    </>
   );
 }
 

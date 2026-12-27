@@ -1,104 +1,10 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect } from "@playwright/test";
+
+import { mockMapApi } from "./basemap-mock";
 
 /// ```ui の map に背景地図を重ねる部品（design.md §4.7）を、図のギャラリー（/reference/yui）で確かめる。
-/// 地図の API（/api/map/*）は差し替える。地図データは中身の無い最小の PMTiles（タイル 0 枚）を
-/// テストの中で組み、範囲指定どおりに切り出して返す（配信の形を本物と同じにする）。
+/// 地図の API（/api/map/*）は差し替える（basemap-mock.ts）。
 /// 認証・バックエンド・LLM 不要。
-
-const ATTRIBUTION = [
-  { text: "© OpenStreetMap contributors", url: "https://www.openstreetmap.org/copyright" },
-  { text: "© OpenMapTiles", url: "https://openmaptiles.org/" },
-];
-
-/// 最小の PMTiles v3（ルートディレクトリ 0 件・メタデータ `{}`・圧縮なし）。
-function emptyPmtiles(): Buffer {
-  const HEADER = 127;
-  const rootDir = Buffer.from([0]); // 項目数 0（varint）
-  const metadata = Buffer.from("{}");
-  const h = Buffer.alloc(HEADER);
-  h.write("PMTiles", 0, "ascii");
-  h.writeUInt8(3, 7);
-  const u64 = (v: number, at: number) => h.writeBigUInt64LE(BigInt(v), at);
-  u64(HEADER, 8); // root dir offset
-  u64(rootDir.length, 16);
-  u64(HEADER + rootDir.length, 24); // metadata offset
-  u64(metadata.length, 32);
-  u64(HEADER + rootDir.length + metadata.length, 40); // leaf dirs
-  u64(0, 48);
-  u64(HEADER + rootDir.length + metadata.length, 56); // tile data
-  u64(0, 64);
-  u64(0, 72); // addressed tiles
-  u64(0, 80); // tile entries
-  u64(0, 88); // tile contents
-  h.writeUInt8(1, 96); // clustered
-  h.writeUInt8(1, 97); // internal compression: none
-  h.writeUInt8(1, 98); // tile compression: none
-  h.writeUInt8(1, 99); // tile type: mvt
-  h.writeUInt8(0, 100); // min zoom
-  h.writeUInt8(14, 101); // max zoom
-  const i32 = (v: number, at: number) => h.writeInt32LE(Math.round(v * 1e7), at);
-  i32(-180, 102);
-  i32(-85, 106);
-  i32(180, 110);
-  i32(85, 114);
-  h.writeUInt8(0, 118);
-  i32(0, 119);
-  i32(0, 123);
-  return Buffer.concat([h, rootDir, metadata]);
-}
-
-const ARCHIVE = emptyPmtiles();
-
-async function serveArchive(route: Route) {
-  const m = /bytes=(\d+)-(\d+)/.exec(route.request().headers()["range"] ?? "");
-  if (!m) return route.fulfill({ status: 416, headers: { "content-range": `bytes */${ARCHIVE.length}` } });
-  const start = Number(m[1]);
-  const end = Math.min(Number(m[2]), ARCHIVE.length - 1);
-  return route.fulfill({
-    status: 206,
-    headers: {
-      "content-type": "application/vnd.pmtiles",
-      "content-range": `bytes ${start}-${end}/${ARCHIVE.length}`,
-      "accept-ranges": "bytes",
-      etag: '"test-archive"',
-    },
-    body: ARCHIVE.subarray(start, end + 1),
-  });
-}
-
-/// 外へ接続し得るもの（glyphs・sprite・自分以外を指すソースとそのレイヤ）。web が読む前に取り除くこと。
-const EXTERNAL_PARTS = {
-  glyphs: "https://glyphs.invalid/{fontstack}/{range}.pbf",
-  sprite: "https://sprites.invalid/sprite",
-  sources: { outside: { type: "vector", url: "pmtiles://https://tiles.invalid/x.pmtiles" } },
-  layers: [{ id: "outside", type: "line", source: "outside", "source-layer": "roads" }],
-};
-
-async function mockMapApi(page: Page, available: boolean, withExternal = false) {
-  await page.route("**/api/map/config", (route) =>
-    route.fulfill({
-      json: { available, style_url: available ? "/map/style.json" : null, attribution: ATTRIBUTION },
-    }),
-  );
-  await page.route("**/api/map/style.json*", (route) =>
-    route.fulfill({
-      json: {
-        version: 8,
-        ...(withExternal ? { glyphs: EXTERNAL_PARTS.glyphs, sprite: EXTERNAL_PARTS.sprite } : {}),
-        sources: {
-          openmaptiles: { type: "vector", url: "pmtiles:///map/basemap.pmtiles" },
-          ...(withExternal ? EXTERNAL_PARTS.sources : {}),
-        },
-        layers: [
-          { id: "background", type: "background", paint: { "background-color": "#efece6" } },
-          { id: "water", type: "fill", source: "openmaptiles", "source-layer": "water", paint: { "fill-color": "#bcd5e6" } },
-          ...(withExternal ? EXTERNAL_PARTS.layers : []),
-        ],
-      },
-    }),
-  );
-  await page.route("**/api/map/basemap.pmtiles", serveArchive);
-}
 
 test.describe("背景地図（map の renderMap）", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
@@ -337,5 +243,69 @@ test.describe("背景地図（map の renderMap）", () => {
     await expect(panel).toHaveAttribute("data-view", "list");
     await expect(panel).toContainText("11 / 50 か所");
     await expect(row).toBeFocused();
+  });
+
+  test("印刷では、読み込み前でも背景なしの図（名前つき）に入れ替わる", async ({ page }) => {
+    await mockMapApi(page, true);
+    // スタイルが返らない＝地図がいつまでも出ない状態でも、紙面には図が出る。
+    await page.route("**/api/map/style.json*", () => {});
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map");
+    await section.scrollIntoViewIfNeeded();
+    const figure = section.getByTestId("basemap-figure");
+    await expect(figure).toHaveAttribute("data-state", "loading", { timeout: 30_000 });
+    await expect(section.locator("[data-yui=map] svg")).toBeHidden();
+    await page.emulateMedia({ media: "print" });
+    await expect(figure).toBeHidden();
+    const plain = section.getByTestId("basemap-print");
+    await expect(plain.locator("svg").first()).toBeVisible();
+    await expect(plain).toContainText("大阪駅");
+    await page.emulateMedia({ media: "screen" });
+    await expect(figure).toBeVisible();
+    await expect(plain).toBeHidden();
+  });
+
+  test("地点を選んだ後にほかのカードを見て回っても、列が選んだカードへ戻らない", async ({ page }) => {
+    await mockMapApi(page, true);
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map-at-limit");
+    await section.scrollIntoViewIfNeeded();
+    const figure = section.getByTestId("basemap-figure");
+    await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+    await figure.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const legend = figure.getByTestId("basemap-legend");
+    await legend.getByRole("button").first().click();
+    await expect(legend.getByRole("button").first()).toHaveAttribute("aria-pressed", "true");
+    // 列だけを送ってから、見えているカードに乗せて外す。
+    await legend.evaluate((el) => el.scrollTo({ left: 3000, behavior: "instant" }));
+    const box = (await legend.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(figure.getByTestId("basemap-card")).not.toContainText(/^地点 1$/);
+    const before = await legend.evaluate((el) => el.scrollLeft);
+    expect(before).toBeGreaterThan(1000);
+    await page.mouse.move(box.x + box.width / 2, box.y - 250);
+    await expect(figure.getByTestId("basemap-card")).toHaveText("地点 1");
+    await page.waitForTimeout(1000);
+    expect(Math.abs((await legend.evaluate((el) => el.scrollLeft)) - before)).toBeLessThan(5);
+  });
+
+  test("日付変更線をまたぐ地点も、両方の札が出て狭い範囲に収まる", async ({ page }) => {
+    await mockMapApi(page, true);
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map-dateline");
+    await section.scrollIntoViewIfNeeded();
+    const figure = section.getByTestId("basemap-figure");
+    await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+    await expect(figure.getByTestId("basemap-tag").nth(0)).toBeVisible();
+    await expect(figure.getByTestId("basemap-tag").nth(1)).toBeVisible();
+    // 指した地点のカードが地図の中に出る（世界 1 周分ずれない）。
+    await figure.getByTestId("basemap-tag").nth(1).hover();
+    const map = (await figure.locator("canvas.maplibregl-canvas").boundingBox())!;
+    const card = (await figure.getByTestId("basemap-card").boundingBox())!;
+    expect(card.x).toBeGreaterThanOrEqual(map.x);
+    expect(card.x + card.width).toBeLessThanOrEqual(map.x + map.width);
+    // 2 地点の間は 10 度（世界全体に引いた表示なら、画面上では数十 px に固まる）。
+    const xs = await figure.locator(".maplibregl-marker").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().x));
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(200);
   });
 });

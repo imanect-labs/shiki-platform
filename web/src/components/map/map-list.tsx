@@ -46,7 +46,9 @@ export function MapCardCarousel(p: MapListProps) {
   // 左右の余白（矢印の置き場）の幅。続きがある側は、この幅をぼかす。
   const [gutter, setGutter] = React.useState(12);
   // タブで入ったときに止まるカード（最後に移ったカード）。
-  const [focusIndex, setFocusIndex] = React.useState(0);
+  const [lastFocus, setFocusIndex] = React.useState(0);
+  // 地点が減っても、タブで入れるカードを必ず 1 枚残す。
+  const focusIndex = Math.min(lastFocus, Math.max(0, p.markers.length - 1));
 
   const updateEdges = React.useCallback(() => {
     const el = ref.current;
@@ -69,7 +71,12 @@ export function MapCardCarousel(p: MapListProps) {
   const behavior: ScrollBehavior = prefersReducedMotion() ? "auto" : "smooth";
 
   // 指している・選んでいる地点のカードを見える所へ（列の中だけを動かす）。
+  const lastSelectedRef = React.useRef(p.selected);
   React.useEffect(() => {
+    // 指すのをやめて、前から選んでいる地点に戻っただけなら送らない（見て回っている列が選んだカードまで戻ってしまう）。
+    const reselected = p.selected !== lastSelectedRef.current;
+    lastSelectedRef.current = p.selected;
+    if (p.active !== null && p.active === p.selected && !reselected) return;
     // 自分のカードに乗せたときは送らない（送ると止まったポインタの下に次のカードが来て、流れ続ける）。
     if (p.active !== null && p.active === pointedRef.current) return;
     const box = ref.current;
@@ -86,7 +93,7 @@ export function MapCardCarousel(p: MapListProps) {
       const need = el.offsetLeft + el.offsetWidth + edge - box.clientWidth;
       box.scrollTo({ left: starts.find((x) => x >= need) ?? left, behavior });
     }
-  }, [p.active, behavior]);
+  }, [p.active, p.selected, behavior]);
 
   const page = (dir: 1 | -1) => {
     const box = ref.current;

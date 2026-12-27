@@ -49,7 +49,11 @@ export type InitialView =
   | { kind: "bounds"; bounds: [Position, Position]; maxZoom: number };
 
 export function initialView(figure: MapFigure): InitialView {
-  const lngs = figure.markers.map((m) => m.lng);
+  const raw = figure.markers.map((m) => m.lng);
+  // 日付変更線をまたぐ方が狭ければ、西経を 360 度ずらして囲む（太平洋の両岸の図が世界全体にならないように）。
+  const shifted = raw.map((x) => (x < 0 ? x + 360 : x));
+  const span = (xs: number[]) => Math.max(...xs) - Math.min(...xs);
+  const lngs = span(shifted) < span(raw) ? shifted : raw;
   const lats = figure.markers.map((m) => m.lat);
   const sw: Position = [Math.min(...lngs), Math.min(...lats)];
   const ne: Position = [Math.max(...lngs), Math.max(...lats)];

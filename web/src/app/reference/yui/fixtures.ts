@@ -430,7 +430,12 @@ export const STRESS: YuiSample[] = [
   {
     id: "map-over-limit",
     title: "map 地図（上限を超える地点）",
-    text: block("120 か所と、読めない行が 2 つあります。", `map 点検の記録\n${mapRows(120)}\n- 位置不明 | 不明 | 不明\n- 度分秒のまま | 354052000 | 1394602000`),
+    text: block("120 か所と、読めない行が 2 つあります。", `map 点検の記録\n${mapRows(120)}\n- 位置不明 | 不明 | 不明\n- 緯度が範囲の外 | 135.5 | 35.5`),
+  },
+  {
+    id: "map-dateline",
+    title: "map 地図（日付変更線をまたぐ）",
+    text: block("2 か所です。", "map 拠点\n- 西の拠点 | -17.8 | 178\n- 東の拠点 | -13.8 | -172"),
   },
   {
     id: "map-at-limit",
