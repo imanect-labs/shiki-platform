@@ -187,6 +187,10 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
 
 ## Phase 5 — PR 作成 / 更新
 
+push・コミット・投稿の前には、顧客が分かる言葉の検査がフックで走る（`references/gates.md`「顧客が分かる言葉の検査」）。
+**フックが読まれないセッションがある**（リポジトリを 2 つ以上開いたクラウドのセッションなど）ので、PR・Issue・コメントの本文は
+ファイルに書き、`python3 scripts/check-private-terms.py text <ファイル>` を通してから投稿する。push の前は `commits` を通す。
+
 1. 意味のある単位でコミットして push する。メッセージは**日本語・命令形**（例 `feat(storage): フォルダ共有のReBACタプル付与を追加`）:
 
    ```bash
@@ -205,7 +209,7 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
 
    ```bash
    BASE=${BASE_REF#origin/}       # origin/main → main
-   gh pr create --base "$BASE" --title "<タイトル>" --body "$(cat <<'EOF'
+   cat > "$SCRATCH/pr-body.md" <<'EOF'
    <何を・なぜ変えたか>
 
    Closes #<n>
@@ -222,7 +226,8 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
    ## 独立レビュー
    <検証を生き残った所見と対応。所見なしなら「指摘なし」>
    EOF
-   )"
+   python3 scripts/check-private-terms.py text "$SCRATCH/pr-body.md" \
+     && gh pr create --base "$BASE" --title "<タイトル>" --body-file "$SCRATCH/pr-body.md"
    ```
 
    タイトルは内容が分かる簡潔なもの。スコープが 1 クレートに明確なら接頭にクレート名を付けてよい（例 `storage: 共有ReBACタプル付与を追加`）。
@@ -279,7 +284,9 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
    - 誤検知やスコープ外でも**黙って無視しない**。根拠をスレッドに返信する:
 
      ```bash
-     gh api repos/{owner}/{repo}/pulls/<n>/comments/<comment_id>/replies -f body="..."
+     # 返信をファイルに書いてから
+     python3 scripts/check-private-terms.py text "$SCRATCH/reply.md" \
+       && gh api repos/{owner}/{repo}/pulls/<n>/comments/<comment_id>/replies -F body=@"$SCRATCH/reply.md"
      ```
 
      コメント単体の取得は `/repos/{o}/{r}/pulls/comments/<id>`（`/pulls/<n>/comments/<id>` は **404**）。
@@ -315,6 +322,6 @@ A・B で見つけた劣化はこの PR で直す。C で見つけた**既存の
 | チェック監視 | `gh pr checks --watch --interval 30` |
 | ゲート判定 | `.claude/skills/pr/scripts/review-status.sh [PR#]` |
 | bot コメント（生） | `gh api repos/{owner}/{repo}/pulls/<n>/comments` |
-| インライン返信 | `gh api repos/{owner}/{repo}/pulls/<n>/comments/<id>/replies -f body="..."` |
+| インライン返信 | `gh api repos/{owner}/{repo}/pulls/<n>/comments/<id>/replies -F body=@<ファイル>` |
 
 **ゲート扱いの AI レビュアー**: `chatgpt-codex-connector[bot]`（CodeRabbit は解約済みでゲート外。過去の PR に残るコメントは参考扱い）。bot 集合が変わる場合は `PR_REVIEW_BOTS`（空白区切り）で上書きする。
