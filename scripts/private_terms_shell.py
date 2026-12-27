@@ -258,8 +258,11 @@ def parse(text):
     return Parser(text).commands()
 
 
-def options(args, short_values="", long_values=()):
-    """引数を ([(指定, 値か None)], [指定でない引数]) に分ける。値を取る指定は、短い形の文字と長い形の名前で渡す。"""
+def options(args, short_values="", long_values=(), eq=True):
+    """引数を ([(指定, 値か None)], [指定でない引数]) に分ける。値を取る指定は、短い形の文字と長い形の名前で渡す。
+
+    eq は、短い形の `-m=値` の `=` を区切りとみなすか（gh はみなし、git は値に含める）。
+    """
     opts, plain, rest = [], [], list(args)
     while rest:
         a = rest.pop(0)
@@ -275,7 +278,7 @@ def options(args, short_values="", long_values=()):
             for i, c in enumerate(a[1:], 2):
                 if c in short_values:
                     value = a[i:] or (rest.pop(0) if rest else "")
-                    opts.append(("-" + c, value[1:] if a[i:].startswith("=") else value))
+                    opts.append(("-" + c, value[1:] if eq and a[i:].startswith("=") else value))
                     break
                 opts.append(("-" + c, None))
         else:

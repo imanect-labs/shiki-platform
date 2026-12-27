@@ -170,10 +170,14 @@ class Scanner:
 
 # ---------------------------------------------------------------- git
 
+# 調べるだけで、リポジトリのフックを動かさない。
+QUIET_GIT = ["-c", "core.quotePath=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+
+
 def git(args, cwd=None, check=True, env=None, stdin=b""):
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C", **(env or {}))
     try:
-        p = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=cwd, env=env,
+        p = subprocess.run(["git", *QUIET_GIT, *args], cwd=cwd, env=env,
                            input=stdin, capture_output=True, timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         raise CheckError("git を実行できない、または時間がかかりすぎた") from None
@@ -313,6 +317,10 @@ KEYWORDS_IN = {"if", "while", "until", "for", "case", "select", "{"}
 KEYWORDS_MID = {"then", "do", "else", "elif", "!"}
 KEYWORDS_OUT = {"fi", "done", "esac", "}"}
 WRAPPERS = {"env", "timeout", "nohup", "command", "exec", "time", "nice", "sudo", "stdbuf", "builtin"}
+# 引数のファイルを書き換えないと分かっているもの（リダイレクトと tee・cp などは、別に追う）。
+READERS = {"cat", "head", "tail", "wc", "ls", "grep", "rg", "test", "[", "[[", "echo", "printf", "diff", "stat", "file", "jq",
+           "git", "gh", "cd", "true", "false", "sleep", "export", "factory-check", "tee", "cp", "mv", "install", "rsync", "ln",
+           "sed", "perl", "ruby", "truncate", "patch", "mkdir", "eval"} | {"sh", "bash", "zsh", "dash"}
 SHELLS = {"sh", "bash", "zsh", "dash"}
 # HEAD・ブランチ・タグ・索引・作業ツリーを変える git の操作（add と commit は、それぞれで扱う）。
 MOVES = {"reset", "switch", "checkout", "merge", "cherry-pick", "rebase", "pull", "revert", "am", "apply", "restore", "mv",
@@ -325,17 +333,18 @@ GH_SHORT = {
     ("pr", "close"): "cR", ("pr", "reopen"): "cR", ("pr", "merge"): "bFtAR",
     ("issue", "create"): "abFlmptTR", ("issue", "edit"): "bFmtR", ("issue", "comment"): "bFR",
     ("issue", "close"): "crR", ("issue", "reopen"): "cR",
-    ("release", "create"): "FntR", ("release", "edit"): "FntR", ("release", "upload"): "R",
-    ("gist", "create"): "df", ("gist", "edit"): "adfr",
+    ("issue", "develop"): "bnR", ("release", "create"): "FntR", ("release", "edit"): "FntR", ("release", "upload"): "R",
+    ("workflow", "run"): "fFrR", ("gist", "create"): "df", ("gist", "edit"): "adfr",
 }
 GH_LONG = {"assignee", "base", "body", "body-file", "head", "label", "milestone", "project", "reviewer", "title", "template",
            "recover", "repo", "subject", "author-email", "match-head-commit", "notes", "notes-file", "target", "tag",
            "notes-start-tag", "discussion-category", "desc", "filename", "add", "remove", "reason", "duplicate-of",
            "add-assignee", "remove-assignee", "add-label", "remove-label", "add-project", "remove-project",
-           "add-reviewer", "remove-reviewer"}
+           "add-reviewer", "remove-reviewer", "add-project-card", "branch-repo", "name", "description", "homepage", "color",
+           "add-topic", "remove-topic", "default-branch", "gitignore", "license", "source", "remote", "team"}
 API_LONG = {"cache", "field", "header", "hostname", "input", "jq", "method", "preview", "raw-field", "template"}
-GH_READS = {"view", "list", "status", "checks", "diff", "checkout", "watch", "download", "clone", "search", "develop",
-            "verify", "verify-asset"}
+GH_READS = {"view", "list", "status", "checks", "diff", "checkout", "watch", "download", "clone", "search",
+            "verify", "verify-asset", "co"}
 GH_LOCAL = {"auth", "browse", "config", "help", "version", "search", "status", "completion", "extension", "alias"}
 COMMIT_LONG = {"message", "file", "author", "date", "trailer", "template", "cleanup", "reuse-message", "reedit-message",
                "fixup", "squash", "pathspec-from-file"}
@@ -350,6 +359,7 @@ class Shell:
     def __init__(self, cwd, env=None):
         self.cwd, self.previous, self.env = cwd, None, env if env is not None else {}
         self.depth = 0          # if・for・{ … } などの深さ
+        self.chain = set()      # 今の `&&`・`||` の列で変えた名前
         self.doubtful = set()   # 条件つきで変えた変数の名前（"" は作業ディレクトリ）
 
     def copy(self):
@@ -376,6 +386,7 @@ class HookScan:
         self.moved = set()      # 公開の前に、HEAD などを変えたリポジトリ
         self.committed = set()  # 同じ呼び出しの中でコミットしたリポジトリ
         self.adds = []          # (作業ディレクトリ, git add の引数)
+        self.mentions = []      # 読むだけと分からないコマンドの文
         self.written = {}       # 同じ呼び出しの中で書くファイル → 中身（分からなければ None）
 
     # ---- 値の読み取り
@@ -388,6 +399,10 @@ class HookScan:
 
     def read_file(self, name, shell):
         path = self.path(name, shell)
+        if None in self.written:
+            raise CheckError("同じ呼び出しの中で、読み取れない場所に書いている。書くのと公開するのを、別の呼び出しに分ける")
+        if any(os.path.basename(path) in text for text in self.mentions):
+            raise CheckError("同じ呼び出しのほかのコマンドが、公開するファイルを書き換え得る。別の呼び出しに分ける")
         if path in self.written:
             if self.written[path] is None:
                 raise CheckError("公開するファイルを同じ呼び出しの中で作っている。作るのと公開するのを、別の呼び出しに分ける")
@@ -468,6 +483,17 @@ class HookScan:
         for n, cmd in enumerate(items):
             if cmd.op not in ("&&", "||", "|") and not shell.depth:
                 shell.settle()
+                shell.chain = set()
+            leaves = cmd.op == "||" and cmd.items is None and cmd.words and cmd.words[0].literal() in (
+                "exit", "return", "break", "continue")
+            if leaves:
+                # `cd x || exit` の先へ進むのは、前が全部うまくいったときだけ。
+                shell.doubtful, shell.chain = (shell.doubtful if shell.depth else set()), set()
+                continue
+            if cmd.op == "||":
+                # 前のどこで失敗したか分からないので、同じ列で変えたものは、どちらの値とも決められない。
+                shell.doubtful |= shell.chain
+                shell.settle()
             before = (items[n - 1], previous) if cmd.op == "|" and n else None
             previous = before
             for word in [*cmd.words, *(w for _, w in cmd.redirects)]:
@@ -476,10 +502,11 @@ class HookScan:
                         self.run(part.items, shell.copy())
             if cmd.items is not None:
                 self.run(cmd.items, shell.copy())
-            elif cmd.piped or cmd.background or cmd.op == "|":
-                self.command(cmd, before, shell.copy())
             else:
-                self.command(cmd, before, shell)
+                words = self.keywords(cmd, shell)
+                self.command(cmd, words, before,
+                             shell.copy() if cmd.piped or cmd.background or cmd.op == "|" else shell)
+                self.record_mention(words, shell)
             self.record_writes(cmd, before, shell)
 
     def record_writes(self, cmd, before, shell):
@@ -497,7 +524,10 @@ class HookScan:
         for op, target in targets:
             try:
                 path = self.path(target, shell) if target else None
-                if path is None or path.startswith("/dev/"):
+                if path is None:
+                    self.written[None] = None  # どこに書いたか分からない
+                    continue
+                if path.startswith("/dev/"):
                     continue
                 text = None
                 if op in (">", ">>") and (words == ["cat"] or words[:1] == ["tee"]) and not shell.depth and cmd.op != "||":
@@ -506,10 +536,11 @@ class HookScan:
                         text = (self.read_file(target, shell) if path in self.written or os.path.exists(path) else "") + text
                 self.written[path] = text
             except CheckError:
-                if target and (os.path.isabs(target) or shell.cwd is not None):
-                    self.written[self.path(target, shell)] = None
+                known = target and (os.path.isabs(target) or shell.cwd is not None)
+                self.written[self.path(target, shell) if known else None] = None
 
     def assign(self, name, value, cmd, shell):
+        shell.chain.add(name)
         if cmd.op in ("&&", "||") or shell.depth:
             shell.doubtful.add(name)
         if name:
@@ -519,7 +550,17 @@ class HookScan:
         if cmd.op == "||":
             shell.settle()
 
-    def command(self, cmd, before, shell):
+    def record_mention(self, words, shell):
+        """読むだけと分からないプログラムの引数に出たファイルは、書き換えられたかもしれない。"""
+        program = os.path.basename((words[0].literal() if words else None) or "")
+        text = " ".join("".join(p if isinstance(p, str) else shell.lookup(p.name) or "" if isinstance(p, Var) else ""
+                                for p in w.parts) for w in words)
+        if program and program not in READERS and "check-private-terms.py" not in text:
+            self.mentions.append(text)
+
+    @staticmethod
+    def keywords(cmd, shell):
+        """先頭の if・do・fi などを外し、残りの語を返す。深さは、パイプの中でも元のシェルで数える。"""
         words = list(cmd.words)
         while words and words[0].literal() in KEYWORDS_IN | KEYWORDS_MID | KEYWORDS_OUT:
             keyword = words.pop(0).literal()
@@ -528,9 +569,12 @@ class HookScan:
                 shell.settle()
             if keyword in ("for", "select") and words:
                 shell.env[words[0].literal() or "*"] = None
-                return
+                return []
             if keyword == "case":
-                return
+                return []
+        return words
+
+    def command(self, cmd, words, before, shell):
         assigned = []
         while words and isinstance((words[0].parts or [None])[0], str):
             # 語は 1 文字ずつの部分に分かれているので、先頭の文字列の部分をつなげて見る。
@@ -585,10 +629,12 @@ class HookScan:
                 self.nested(self.try_value(args[flag + 1], shell), args, shell.copy())
             elif not args or args[0].literal() == "-s":
                 try:
-                    self.nested(self.stdin(cmd, before, shell), args, shell.copy())
+                    source = self.stdin(cmd, before, shell)
                 except CheckError:
                     if any(op == "<<" for op, _ in cmd.redirects):
                         raise
+                    source = ""  # `curl … | sh` など。中身は分からない
+                self.nested(source, args, shell.copy())
         elif program == "git":
             self.git(args, cmd, before, shell, git_env)
         elif program == "gh":
@@ -608,10 +654,13 @@ class HookScan:
 
     # ---- git
 
-    def git(self, args, cmd, before, shell, git_env):
-        shell = shell.copy()
+    def git(self, args, cmd, before, outer, git_env):
+        shell = outer.copy()  # -C は git だけに効く。標準入力は、外のシェルのディレクトリから開く
+        configured = False
         while args and (args[0].literal() or "").startswith("-"):
             option = args[0].literal()
+            if option == "-c" and len(args) > 1:
+                configured = configured or bool(re.match(r"(push|remote)\.|$", args[1].literal() or "", re.I))
             if option == "-C" and len(args) > 1:
                 to = self.try_value(args[1], shell)
                 shell.cwd = self.path(to, shell) if to and (shell.cwd or os.path.isabs(to)) else None
@@ -625,9 +674,12 @@ class HookScan:
                 raise CheckError("リポジトリの場所を差し替えている。その場所に cd してから行う")
             values = [self.value(a, shell) for a in args[1:]]
             top = self.toplevel(shell)
-            (self.push if sub == "push" else self.commit)(values, cmd, before, shell, top)
-        elif sub in ("add", "stage"):
-            self.adds.append((shell.cwd, args[1:], shell.copy()))
+            if sub == "push":
+                self.push(values, shell, top, configured)
+            else:
+                self.commit(values, cmd, before, shell, top, outer)
+        elif sub in ("add", "stage", "rm"):
+            self.adds.append((shell.cwd, args[1:], shell.copy(), ["rm", "-q", "--cached", "-f"] if sub == "rm" else ["add"]))
         elif sub in MOVES and not self.detect:
             first = args[1].literal() if len(args) > 1 else None
             if not (sub in ("branch", "tag", "stash", "notes") and (first in LISTING or len(args) == 1 and sub != "stash")):
@@ -644,33 +696,39 @@ class HookScan:
         if (self.moved | (self.committed if commits else set())) & {None, top + "\n"}:
             raise CheckError(SPLIT)
 
-    def message_file(self, name, cmd, before, shell):
-        return self.stdin(cmd, before, shell) if name in ("-", "/dev/stdin") else self.read_file(name, shell)
+    def message_file(self, name, cmd, before, shell, outer=None):
+        return self.stdin(cmd, before, outer or shell) if name in ("-", "/dev/stdin") else self.read_file(name, shell)
 
-    def commit(self, args, cmd, before, shell, top):
+    def commit(self, args, cmd, before, shell, top, outer):
         self.check_not_moved(top, commits=False)
-        opts, paths = options(args, "mFCct", COMMIT_LONG)
+        opts, paths = options(args, "mFCct", COMMIT_LONG, eq=False)
         names = {o for o, _ in opts}
         if names & {"-p", "--patch", "--interactive", "--pathspec-from-file"}:
             raise CheckError("コミットする範囲を読み取れない。git add と git commit を分ける")
         amend, cwd = "--amend" in names, shell.cwd
+        if (self.adds or paths or names & {"-a", "--all"}) and any(
+                p is None or os.path.realpath(p).startswith(os.path.realpath(top) + os.sep) for p in self.written):
+            raise CheckError("ファイルの書き換えとコミットを、別の呼び出しに分ける")
         if amend and self.committed:
             raise CheckError(SPLIT)
         message = [v for o, v in opts if o in ("-m", "--message", "--trailer", "--author")]
-        message += [self.message_file(v, cmd, before, shell) for o, v in opts if o in ("-F", "--file", "-t", "--template")]
+        message += [self.message_file(v, cmd, before, shell, outer) for o, v in opts if o in ("-F", "--file", "-t", "--template")]
         reused = [v for o, v in opts if o in ("-C", "-c", "--reuse-message", "--reedit-message")]
         if amend and not names & {"-m", "--message", "-F", "--file"}:
             reused.append("HEAD")
         message += [git(["log", "-1", "--format=%B", v, "--"], cwd) for v in reused]
-        merging = None if amend else resolve("MERGE_HEAD", cwd)
+        parents = git(["log", "-1", "--format=%P", "HEAD", "--"], cwd).split() if amend else ["HEAD"] * bool(resolve("HEAD", cwd))
+        if amend:
+            merging = parents[1:]
+        else:
+            merging = [r for r in [resolve("MERGE_HEAD", cwd)] if r]
         prepared = os.path.join(top, git(["rev-parse", "--git-path", "MERGE_MSG"], top).rstrip("\n"))
-        if merging and not names & {"-m", "--message", "-F", "--file"} and os.path.exists(prepared):
+        if merging and not amend and not names & {"-m", "--message", "-F", "--file"} and os.path.exists(prepared):
             message.append(self.read_file(prepared, shell))
         self.scanner.scan([("コミットの文の", m, "text") for m in message])
-        parents = git(["log", "-1", "--format=%P", "HEAD", "--"], cwd).split() if amend else ["HEAD"] * bool(resolve("HEAD", cwd))
         scan_branch(self.scanner, cwd)
         # --amend で作り直すコミットは消えるので、直した後の形（親との差分）だけを見る。
-        scan_commits(self.scanner, cwd, parents + [merging] * bool(merging))
+        scan_commits(self.scanner, cwd, parents if amend else [*parents, *merging])
         self.scan_result(top, shell, paths, names, parents[0] if parents else None, merging)
         self.committed.add(top + "\n")
 
@@ -683,9 +741,11 @@ class HookScan:
             os.mkdir(os.path.join(tmp, "objects"))
             env = {"GIT_INDEX_FILE": os.path.join(tmp, "index"), "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objects"),
                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": place("objects")}
+            if (self.adds or paths or names & {"-a", "--all"}) and self.filtered(top, place("info/attributes")):
+                raise CheckError("clean フィルターを使うリポジトリなので、git add と git commit を、別の呼び出しに分ける")
             if os.path.exists(place("index")):
                 shutil.copyfile(place("index"), env["GIT_INDEX_FILE"])
-            for cwd, words, then in self.adds:
+            for cwd, words, then, verb in self.adds:
                 if cwd is None:
                     raise CheckError("git add の場所を読み取れない。git add と git commit を分ける")
                 values = [self.value(w, then) for w in words]
@@ -694,7 +754,7 @@ class HookScan:
                     raise CheckError("git add の範囲を読み取れない。git add と git commit を分ける")
                 if os.path.isdir(cwd) and git(["rev-parse", "--show-toplevel"], cwd, check=False) != top + "\n":
                     continue
-                self.stage(["add", *values], cwd, env)
+                self.stage([*verb, *values], cwd, env)
             if names & {"-a", "--all"}:
                 self.stage(["add", "-u"], top, env)
             if paths:
@@ -708,27 +768,59 @@ class HookScan:
                 # マージでは、どちらの親にも無い行だけを見る（取り込む側の公開済みの行で止めない）。
                 who = {f"GIT_{r}_{k}": "x" for r in ("AUTHOR", "COMMITTER") for k in ("NAME", "EMAIL")}
                 tree = git(["write-tree"], top, env=env).strip()
-                made = git(["commit-tree", "-p", "HEAD", "-p", merging, "-m", "x", tree], top, env={**env, **who}).strip()
+                made = git(["commit-tree", *(a for p in [base, *merging] for a in ("-p", p)), "-m", "x", tree], top, env={**env, **who}).strip()
                 patch = git(["show", "--cc", *DIFF_OPTS, "--format=", made, "--"], top, env=env)
                 return scan_patch(self.scanner, patch, "コミットする変更の ")
             base = base or git(EMPTY_TREE, top).strip()
             scan_patch(self.scanner, git(["diff", "--cached", *DIFF_OPTS, base, "--"], top, env=env), "コミットする変更の ")
 
     @staticmethod
+    def filtered(top, info):
+        """git add が、設定した外のコマンド（clean フィルター）を動かし得るか。"""
+        if git(["config", "--get-regexp", r"^filter\..*\.(clean|process)$"], top, check=False) is None:
+            return False
+        listed = git(["ls-files", "-z", "--cached", "--others", "--", ".gitattributes", "**/.gitattributes"], top)
+        extra = git(["config", "--type=path", "core.attributesFile"], top, check=False) or "~/.config/git/attributes"
+        for path in [info, os.path.expanduser(extra.strip()), *(os.path.join(top, f) for f in listed.split("\0") if f)]:
+            try:
+                with open(path, "rb") as f:
+                    if b"filter=" in f.read():
+                        return True
+            except FileNotFoundError:
+                continue
+        return False
+
+    @staticmethod
     def stage(args, cwd, env):
         if git(args, cwd, check=False, env=env) is None:
             raise CheckError("git add を確かめられない。git add と git commit を、別の呼び出しに分ける")
 
-    def push(self, args, cmd, before, shell, top):
+    def push(self, args, shell, top, configured=False):
         self.check_not_moved(top)
-        opts, plain = options(args, "o", {"push-option", "receive-pack", "exec", "repo"})
+        opts, plain = options(args, "o", {"push-option", "receive-pack", "exec", "repo"}, eq=False)
         names, cwd = {o for o, _ in opts}, shell.cwd
         if names & {"-d", "--delete"}:
             return
         revs, refs, specs = [], [], plain[1:]
+        if not specs and not names & {"--all", "--branches", "--mirror"}:
+            chosen = git(["config", "--get-regexp", r"^(remote\..*\.(push|mirror)|push\.default)$"], cwd, check=False) or ""
+            if configured or any(l and not re.match(r"push\.default (simple|current|upstream|tracking|nothing)$", l)
+                                 for l in chosen.split("\n")):
+                raise CheckError("push の対象が git の設定で決まっている。リモートと、送るブランチの名前を直に書く")
+        if (git(["config", "--type=bool", "push.followTags"], cwd, check=False) or "").strip() == "true":
+            names.add("--follow-tags")
         every = "--mirror" in names or any("*" in s for s in specs)
+        every_name = git(["for-each-ref", "--format=%(refname)"], cwd).split() if every else []
         for spec in specs:
             src, colon, dst = spec.lstrip("+").partition(":")
+            if colon and not src and not dst:
+                names.add("--branches")  # `:` は、同じ名前のブランチを全部送る
+                continue
+            if "*" in src and dst:
+                head, _, tail = src.partition("*")
+                for ref in every_name:
+                    if ref.startswith(head) and ref.endswith(tail) and len(ref) >= len(head) + len(tail):
+                        refs.append(dst.replace("*", ref[len(head):len(ref) - len(tail)], 1))
             if not src or "*" in src or src == "tag":
                 continue
             revs.append(src if resolve(src, cwd) else "HEAD")
@@ -736,7 +828,7 @@ class HookScan:
             tag = resolve(src, cwd, "tag")
             if tag:
                 self.scanner.scan([("push するタグの文の", git(["cat-file", "tag", tag], cwd), "text")])
-        if specs and not revs and not every:
+        if specs and not revs and not every and "--branches" not in names:
             return  # 消すだけの push
         for wanted, rev, where in ((every, "--all", []), (names & {"--all", "--branches"}, "--branches", ["refs/heads"]),
                                    (names & {"--tags", "--follow-tags"}, "--tags", ["refs/tags"])):
@@ -764,6 +856,12 @@ class HookScan:
             while len(names) > at and (names[at] or "").startswith("-") and names[0] != "api":
                 drop = 2 if names[at] in ("-R", "--repo") else 1
                 names, args = names[:at] + names[at + drop:], args[:at] + args[at + drop:]
+        if names[:2] in (["pr", "checkout"], ["pr", "co"], ["repo", "sync"]) and not self.detect:
+            self.moved.add(None)  # 手元のブランチを変える
+        if names[:2] == ["repo", "sync"] or names[:1] == ["co"]:
+            return
+        if names[:2] == ["issue", "develop"] and {"--list", "-l"} & set(names):
+            return
         if not names or names[0] in GH_LOCAL or names[0] != "api" and (len(names) < 2 or names[1] in GH_READS):
             return
         if names[0] == "api":
@@ -772,7 +870,7 @@ class HookScan:
             raise Published
         kind = (names[0], {"new": "create"}.get(names[1], names[1]))
         values = [self.value(a, shell) for a in args[2:]]
-        long = GH_LONG | ({"comment"} if kind[1] in ("close", "reopen") else set())
+        long = GH_LONG | ({"field", "raw-field", "ref"} if kind == ("workflow", "run") else set()) | ({"comment"} if kind[1] in ("close", "reopen") else set())
         opts, plain = options(values, GH_SHORT.get(kind, ""), long)
         given = {o for o, _ in opts}
         post, others = [], []
@@ -784,19 +882,25 @@ class HookScan:
                   **{f"-{k}": v for k, v in short.items()}}
         for option, value in opts:
             field = fields.get(option)
-            if value is None or option in ("-R", "--repo"):
-                continue
-            if field in ("file", "attach"):
-                post += self.contents("本文のファイルの", self.message_file(value, cmd, before, shell))
+            if value is None or option in ("-R", "--repo", "--duplicate-of", "--match-head-commit", "--notes-start-tag"):
+                continue  # 投稿先や、照らし合わせる相手を指すだけの値
+            if kind == ("workflow", "run") and option in ("-f", "-F", "--field", "--raw-field"):
+                key, _, text = value.partition("=")
+                if option in ("-F", "--field") and text.startswith("@"):
+                    text = self.message_file(text[1:], cmd, before, shell)
+                post += [("項目の名前の", key, "text"), ("項目の値の", text, "text")]
+            elif field in ("file", "attach"):
+                text = self.message_file(value, cmd, before, shell)
+                post += [("本文のファイルの", text, "text"), *json_segments(text)]
             elif field:
                 post.append((f"{field}の", value, "text"))
             else:
                 others.append(value)
-        if given & {"-T", "--template", "--recover", "--notes-from-tag"} and kind[1] == "create":
-            raise CheckError("自動で補われる本文は調べられない。題と本文を --title と --body-file で渡す")
-        titled, bodied = given & {"-t", "--title"}, given & {"-b", "--body", "-F", "--body-file"}
-        if kind in (("pr", "create"), ("issue", "create")) and not (titled and bodied):
-            raise CheckError("自動で補われる題や本文は調べられない。--title と --body-file の両方で渡す")
+        self.check_complete(kind, given, plain)
+        if kind == ("workflow", "run") and "--json" in given:
+            post += self.contents("標準入力の", self.stdin(cmd, before, shell))
+        if kind == ("issue", "develop") and given & {"-c", "--checkout"}:
+            self.moved.add(None)
         if kind[0] == "gist" or kind[0] == "release" and kind[1] in ("create", "upload"):
             files = plain if kind == ("gist", "create") else plain[1:]
             if kind == ("gist", "create") and not files:
@@ -804,20 +908,55 @@ class HookScan:
             for name in files:
                 name = name if kind[0] == "gist" else name.partition("#")[0]
                 others.append(os.path.basename(name))
-                post += self.contents("公開するファイルの", self.message_file(name, cmd, before, shell))
-        if kind[0] not in ("gist",):
+                text = self.message_file(name, cmd, before, shell)
+                post += [("公開するファイルの", text, "text"), *json_segments(text)]
+        elif kind[0] not in ("pr", "issue", "run", "workflow", "cache") and kind != ("release", "edit"):
             others += plain
+        if kind[0] == "release" and kind[1] == "create":
+            others += plain[:1]
         self.scanner.scan(post)
         for value in others:
-            if not re.fullmatch(r"#?\d+|https?://github\.com/\S+", value):  # 番号と URL は、投稿先を指すだけ
-                self.scanner.scan([("指定の値の", value, "text")])
-        if kind == ("pr", "create") and not given & {"-H", "--head"}:
+            self.scanner.scan([("指定の値の", value, "text")])
+        if kind == ("pr", "create") and not any(v for o, v in opts if o in ("-H", "--head")):
             # --head が無いと、gh が今のブランチを push することがある。
             top = git(["rev-parse", "--show-toplevel"], self.path(".", shell), check=False)
             if top is not None:
                 self.check_not_moved(top.rstrip("\n"))
                 scan_branch(self.scanner, shell.cwd)
                 scan_commits(self.scanner, shell.cwd)
+
+    @staticmethod
+    def check_complete(kind, given, plain):
+        """題や本文が、エディタ・ブラウザ・対話・自動の補完で後から決まる形なら止める。"""
+        body, title = given & {"-b", "--body", "-F", "--body-file"}, given & {"-t", "--title"}
+        notes = given & {"-n", "--notes", "-F", "--notes-file"}
+        late = {"--editor", "--web", "--recover", "--generate-notes", "--notes-from-tag"} & given
+        if kind[1] in ("create", "comment", "develop") and kind[0] in ("pr", "issue"):
+            late |= {"-e", "-w"} & given
+        if kind[1] == "create" and kind[0] in ("pr", "issue"):
+            complete = title and body and not given & {"-T", "--template"}
+        elif kind[1] == "comment":
+            complete = body or "--delete-last" in given
+        elif kind == ("pr", "review"):
+            complete = given & {"-a", "--approve", "-c", "--comment", "-r", "--request-changes"}
+        elif kind == ("pr", "merge"):
+            # マージキューでは方式を付けない。そのときは --match-head-commit のある形だけを通す。
+            complete = given & {"-m", "--merge", "-s", "--squash", "-r", "--rebase", "--auto", "--disable-auto",
+                                "--match-head-commit"}
+        elif kind[1] == "edit" and kind[0] in ("pr", "issue", "release"):
+            complete = given - {"-R", "--repo"}
+        elif kind == ("gist", "edit"):
+            complete = len(plain) > 1 or given & {"-a", "--add", "-d", "--desc", "-r", "--remove"} and not given & {
+                "-f", "--filename"}
+        elif kind == ("release", "create"):
+            complete = notes
+        elif kind == ("issue", "develop"):
+            complete = given & {"-n", "--name"}
+        else:
+            complete = True
+        if late or not complete:
+            raise CheckError("自動や対話で決まる題・本文・名前は調べられない。題は --title、本文は --body-file"
+                             "（リリースは --notes-file、ブランチは --name）のように、全部を直に渡す")
 
     @staticmethod
     def contents(label, text):

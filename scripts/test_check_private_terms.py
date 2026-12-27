@@ -160,6 +160,20 @@ class CommitTest(Base):
             with self.subTest(command=command.replace("hz-1234", "…")):
                 self.assertStops(self.bash(command), "push する参照の名前")
         self.assertPasses(self.bash("git push origin work"))
+        self.assertStops(self.bash("git push origin :"), "push する参照の名前")
+        self.git("branch", "-D", "hz-1234")
+        self.git("branch", "x-1234")
+        self.assertStops(self.bash("git push origin 'refs/heads/x-*:refs/heads/hz-*'"), "push する参照の名前")
+        self.assertPasses(self.bash("git push origin 'refs/heads/x-*:refs/heads/y-*'"))
+
+    def test_push_targets_from_the_configuration_are_refused(self):
+        self.assertNotInspected(self.bash("git -c push.default=matching push"), "設定で決まっている")
+        for key, value in (("remote.origin.push", "refs/heads/other"), ("push.default", "matching")):
+            self.git("config", key, value)
+            self.assertNotInspected(self.bash("git push"), "設定で決まっている")
+            self.assertPasses(self.bash("git push origin work"))
+            self.git("config", "--unset", key)
+        self.assertPasses(self.bash("git push"))
 
     def test_term_removed_by_a_later_commit(self):
         self.commit("足す", {"a.txt": f"{COMPANY}\n"})
@@ -218,6 +232,8 @@ class CommitTest(Base):
                         "git checkout - && gh pr create -t x -b y", "git switch -c new && git push", "git merge x; git push",
                         "git pull --rebase && git push", "git cherry-pick x && git push", "git tag v1 && git push --tags",
                         f"git -C {self.repo} switch main && git push", "git stash pop && git commit -am x",
+                        "gh pr checkout 1 && git push", "gh repo sync && gh pr create -t x -b y",
+                        "gh issue develop 1 --name x --checkout && git push",
                         "git push || (git pull --rebase && git push)", "git commit -m x && git commit --amend -m y"):
             with self.subTest(command=command.split(str(self.tmp))[0]):
                 self.assertSplit(self.bash(command))
@@ -263,6 +279,34 @@ class CommitTest(Base):
         self.assertPasses(self.bash(f"cd {self.repo} && git add a.txt && git commit -m x"))
         self.assertNotInspected(self.bash("git add $FILES && git commit -m x"))
 
+    def test_writing_and_committing_must_be_split(self):
+        self.write({"a.txt": "x\n"})
+        self.git("add", "a.txt")
+        for command in (f"printf '{COMPANY}' > README.md; git add README.md; git commit -m x",
+                        f"echo '{COMPANY}' >> README.md && git commit -am x", "sed -i s/a/b/ README.md; git commit README.md -m x",
+                        "cp /etc/hostname b.txt && git add -A && git commit -m x"):
+            with self.subTest(command=command.replace(COMPANY, "…")):
+                self.assertNotInspected(self.bash(command), "別の呼び出しに分ける")
+        self.assertPasses(self.bash("ls > README.md; git commit -m x"))  # 索引は変わらない
+        self.assertPasses(self.bash("ls > /tmp/not-in-the-repo.log 2>&1; git add -A && git commit -m x"))
+
+    def test_checking_runs_no_repository_hooks_or_filters(self):
+        hooks, seen = self.repo / ".git/hooks", self.tmp / "seen"
+        hooks.mkdir(exist_ok=True)
+        hook = hooks / "post-index-change"
+        hook.write_text(f"#!/bin/sh\ntouch {seen}\n")
+        hook.chmod(0o755)
+        self.write({"a.txt": "x\n"})
+        for command in ("git add -A && git commit -m x", "git commit -am x", "git commit README.md -m x"):
+            self.assertPasses(self.bash(command))
+        self.assertFalse(seen.exists())
+        self.git("config", "filter.demo.clean", f"touch {seen}; cat")
+        self.assertPasses(self.bash("git add -A && git commit -m x"))  # 使う属性が無い
+        self.write({".gitattributes": "*.txt filter=demo\n"})
+        self.assertNotInspected(self.bash("git add -A && git commit -m x"), "別の呼び出しに分ける")
+        self.assertPasses(self.bash("git commit --allow-empty -m x"))
+        self.assertFalse(seen.exists())
+
     def test_commit_with_paths_takes_only_them(self):
         self.write({"a.txt": f"{COMPANY}\n", "README.md": "直した\n"})
         self.git("add", "a.txt")
@@ -292,6 +336,12 @@ class CommitTest(Base):
         self.git("tag", "-a", "v1", "-m", COMPANY)
         self.assertStops(self.bash("git push origin v1"), "push するタグの文")
 
+    def test_removing_a_file_repairs_the_commit(self):
+        self.commit("足す", {"memo.txt": f"{COMPANY}\n"})
+        for rm in ("git rm --cached memo.txt", "git rm memo.txt", "git rm -r ."):
+            self.assertPasses(self.bash(f"{rm} && git commit --amend --no-edit"))
+        self.assertStops(self.bash("git rm README.md && git commit --amend --no-edit"), "memo.txt:1")
+
     def test_first_commit_can_be_amended(self):
         repo = self.tmp / "fresh"
         subprocess.run(["git", "init", "-q", str(repo)], check=True, env=self.env)
@@ -316,7 +366,9 @@ class CommitTest(Base):
         self.assertPasses(self.bash("git add -A && git commit --no-edit"))
         self.write({"a.txt": f"{LATIN}\n"})
         self.assertStops(self.bash("git add -A && git commit --no-edit"), "a.txt:1")
-        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "work"))
+        self.write({"a.txt": "両方\n"})
+        self.commit("取り込む")
+        self.assertPasses(self.bash("git commit --amend -m 'main を取り込む'"))
 
     def test_worktree_mode_and_tree_mode(self):
         self.write({"new.txt": f"{COMPANY}\n"})
@@ -429,6 +481,9 @@ class PostTest(Base):
             f"D={self.tmp}; gh api repos/o/r/issues/1/comments -Fbody=@\"$D/body.md\"",
             f"gh pr -R o/r comment 1 -F {body}",
             f"gh pr --repo=o/r create -t x -F {body}",
+            f"gh workflow run a.yml -f note='{COMPANY}'",
+            f"gh workflow run a.yml -F note=@{body}",
+            f"echo '{{\"note\": \"{COMPANY}\"}}' | gh workflow run a.yml --json",
             f"gh api -X PUT repos/o/r/contents/docs/{COMPANY}.md -f message=x -f content=eA==",
             f"gh api -X PUT repos/o/r/contents/a.md -f message=x -f content={base64.b64encode(COMPANY.encode()).decode()}",
             f"gh api repos/o/r/issues -f title=x -f body='{COMPANY} は curl -X GET で失敗する'",
@@ -449,6 +504,7 @@ class PostTest(Base):
                 self.assertStops(self.bash(command), "の文 1 行目")
         # --head を渡すと、gh は push しない。
         self.assertPasses(self.bash("gh pr create -t x -b y --head work"))
+        self.assertStops(self.bash('gh pr create -t x -b y --head=""'), "の文 1 行目")
         self.git("switch", "-q", "-c", "clean", "origin/main")
         self.assertPasses(self.bash("gh pr create -t x -b y"))
         self.assertPasses(self.bash(f"cd {self.tmp} && gh pr create -R o/r --head work -t x -b y"))
@@ -458,8 +514,22 @@ class PostTest(Base):
                         "gh pr create -t x -T a.md", "gh pr create -t x -b y --recover f", "gh issue create -t x",
                         "gh issue create --web", "gh release create v1 --notes-from-tag"):
             with self.subTest(command=command):
-                self.assertNotInspected(self.bash(command), "自動で補われる")
+                self.assertNotInspected(self.bash(command), "自動や対話で決まる")
         self.assertPasses(self.bash("gh pr create --fill -t x -b y"))
+
+    def test_texts_decided_later_are_refused(self):
+        for command in ("gh pr comment 1", "gh issue comment 1 --editor", "gh pr comment 1 -b x -e", "gh pr comment 1 -w",
+                        "gh pr review 1", "gh pr edit 1", "gh issue edit 1 -R o/r", "gh gist edit abc", "gh gist edit abc -f a.md",
+                        "gh pr merge 1", "gh release create v1", "gh release create v1 -n x --generate-notes",
+                        "gh pr create -t x -b y --web --fill", "gh pr create -t x -b y --editor", "gh issue develop 1"):
+            with self.subTest(command=command):
+                self.assertNotInspected(self.bash(command), "自動や対話で決まる")
+        for command in ("gh pr review 1 --approve", "gh pr edit 1 --add-label x", "gh pr merge 1 --squash",
+                        "gh pr merge 1 --match-head-commit abc", "gh pr close 1", "gh issue comment 1 --delete-last",
+                        "gh gist edit abc README.md", "gh issue develop 1 --list", "gh issue develop 1 --name x"):
+            with self.subTest(command=command):
+                self.assertPasses(self.bash(command))
+        self.assertStops(self.bash(f"gh issue develop 1 --name '{COMPANY}'"), "指定の値")
 
     def test_json_escapes_are_read(self):
         body = self.tmp / "body.json"
@@ -493,10 +563,29 @@ class PostTest(Base):
         for command in ('gh pr comment 1 -b "$UNSET_NAME"', 'gh pr comment 1 -b "$(date)"', 'gh pr comment 1 -b "${T:-x}"',
                         "gh pr comment 1 -b $'a'", 'read T; gh pr comment 1 -b "$T"', '. ./env; gh pr comment 1 -b "$HOME"',
                         'if x; then T=a; else T=b; fi; gh pr comment 1 -b "$T"', '[ x ] && HOME=a; gh pr comment 1 -b "$HOME"',
+                        "T=a; false && T=b || gh pr comment 1 -b $T", "T=a; false && T=b; gh pr comment 1 -b $T",
+                        "cat <<'EOF' | bash\ngh pr comment 1 -b \"$(date)\"\nEOF", "bash -c 'gh pr comment 1 -b $(date)'",
                         "gh pr comment 1 -F -", "curl x | gh pr comment 1 -F -", "ls | xargs gh pr comment 1 -b",
                         "for f in a b; do gh pr comment 1 -F $f; done", 'git commit -m "wip $(date)"', 'bash -c "git push $X"'):
             with self.subTest(command=command):
                 self.assertNotInspected(self.bash(command))
+
+    def test_published_values_are_checked_whatever_they_look_like(self):
+        self.set_dict("re:^\\d{4}$\nre:^https://github.com/hz-demo$\n")
+        for command in ("gh label create 1234", "gh pr edit 1 --add-label 1234", "gh repo edit --description 1234",
+                        "gh repo edit --homepage https://github.com/hz-demo", "gh release create 1234 -n x"):
+            with self.subTest(command=command.split()[1]):
+                self.assertStops(self.bash(command), "指定の値")
+        self.assertPasses(self.bash("gh pr merge 1234 --squash"))
+        self.assertPasses(self.bash("gh release edit 1234 -n x"))
+
+    def test_text_is_checked_as_it_is_posted(self):
+        self.set_dict('re:^=hz$\nre:^\\{"a": 1\\}$\n')
+        body = self.tmp / "b.json"
+        body.write_text('{"a": 1}')
+        self.assertStops(self.bash("git commit --allow-empty -m=hz"), "コミットの文")
+        self.assertStops(self.bash(f"gh pr comment 1 -F {body}"), "本文のファイル")
+        self.assertStops(self.bash(f"gh gist create {body}"), "公開するファイル")
 
     def test_separate_posts_do_not_make_a_pair(self):
         self.assertPasses(self.bash(f"gh pr comment 1 -b '{TOWN}'; gh pr comment 2 -b '{TRADE}'"))
@@ -518,6 +607,8 @@ class PostTest(Base):
                         f"cd ../other; git -C {self.repo} commit --allow-empty -F m.md",
                         f"cd ../other; bash -c 'cd {self.repo} && gh pr comment 1 -F m.md'",
                         f"cd ../other; cd {self.repo}; cd \"$(git rev-parse --show-toplevel)\" && gh pr comment 1 -F m.md",
+                        "git -C ../other commit --allow-empty -F - < m.md",
+                        "cat m.md | git -C ../other commit --allow-empty -F -",
                         f"F={self.repo}/m.md; cat $F | gh pr comment 1 -F -; F=../other/m.md",
                         f"F=m.md; gh pr comment 1 -F - < $F; F=../other/m.md"):
             with self.subTest(command=command.replace(str(self.tmp), "…")):
@@ -527,8 +618,15 @@ class PostTest(Base):
         self.assertStops(self.bash("cd ../other && sleep 0 & gh pr comment 1 -F m.md"))
         self.assertPasses(self.bash("cat > m.md <<'EOF'\nx\nEOF\ncd ../other && gh pr comment 1 -F m.md"))
         self.assertStops(self.bash(f"cd ../other; cat > m.md <<'EOF'\n{COMPANY}\nEOF\ngh pr comment 1 -F m.md"))
+        self.assertPasses(self.bash("if echo a | grep b; then ls; fi; cat > m.md <<'EOF'\nx\nEOF\ngh pr comment 1 -F m.md"))
+        self.assertPasses(self.bash(f"cd ../other; python3 {SCRIPT} text m.md && gh pr comment 1 -F m.md"))
         self.assertPasses(self.bash("cat > m.md <<'EOF'\n直した\nEOF\ngh pr comment 1 -F m.md"))
-        for command in ('cd "$(mktemp -d)"; gh pr comment 1 -F m.md', "if x; then cd ../other; fi; gh pr comment 1 -F m.md",
+        self.assertPasses(self.bash("cd ../other || exit 1; gh pr comment 1 -F m.md"))
+        self.assertPasses(self.bash("test -d ../other && cd ../other || exit 1\ngh pr comment 1 -F m.md"))
+        for command in ("if echo a | grep -q b; then cd ../other; fi; gh pr comment 1 -F m.md",
+                        "python3 -c \"open('m.md')\" && gh pr comment 1 -F m.md", "python3 gen.py --out m.md; gh pr comment 1 -F m.md",
+                        "false && cd ../other || gh pr comment 1 -F m.md", "cd ../other || echo x; gh pr comment 1 -F m.md",
+                        "cat x > $UNSET_NAME; gh pr comment 1 -F m.md", 'cd "$(mktemp -d)"; gh pr comment 1 -F m.md', "if x; then cd ../other; fi; gh pr comment 1 -F m.md",
                         "test -d y && cd ../other; gh pr comment 1 -F m.md", "sed s/a/b/ x > m.md; gh pr comment 1 -F m.md",
                         "cp ../other/m.md m.md; gh pr comment 1 -F m.md", "cp ../other/m.md . && gh pr comment 1 -F m.md",
                         "sed -i s/a/b/ m.md && gh pr comment 1 -F m.md"):
