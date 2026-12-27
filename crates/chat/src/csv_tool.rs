@@ -12,8 +12,6 @@ use serde::Deserialize;
 use tabular::{PatchOp, TabularService};
 use uuid::Uuid;
 
-use crate::csv_coords::PackedDms;
-
 /// tabular エラーを**モデルが読む error 観測**へ（fail-closed・存在秘匿）。
 fn denied(err: &tabular::TabularError) -> ToolOutcome {
     use tabular::TabularError as TE;
@@ -37,7 +35,7 @@ fn denied(err: &tabular::TabularError) -> ToolOutcome {
     // モデルが原因を掴めず同じ誤りを繰り返す（プレビュー検証 T3 で 4 回）。
     if let TE::SqlRejected(reason) = err {
         let hint = if reason.starts_with("解析に失敗") {
-            "空白（全角空白を含む）・括弧・記号を含む列名は \"発生日時　　年\" のように二重引用符で囲んでください。"
+            "空白（全角空白を含む）・括弧・記号を含む列名は \"売上日　　年\" のように二重引用符で囲んでください。"
         } else {
             "読み取り専用の SELECT を 1 文だけ実行できます。"
         };
@@ -90,13 +88,7 @@ fn format_table(resp: &tabular::RunnerResponse, max_preview: usize) -> String {
             "data の列の名前: {row} 行目（上の行は表題として読まない）"
         );
     }
-    // 度分秒をつなげた整数の座標は、10 進度に直した値を末尾の 2 列に足す。
-    let dms = PackedDms::find(&resp.columns, &resp.rows);
-    let mut columns: Vec<&str> = resp.columns.iter().map(String::as_str).collect();
-    if dms.is_some() {
-        columns.extend(PackedDms::HEADERS);
-    }
-    let _ = writeln!(out, "列: {}", columns.join(", "));
+    let _ = writeln!(out, "列: {}", resp.columns.join(", "));
     if let Some(total) = resp.total_rows {
         // LIMIT・WHERE の後の行の数。「総行数」と書くと、モデルが CSV 全体の件数と読み違える。
         let _ = writeln!(
@@ -106,15 +98,9 @@ fn format_table(resp: &tabular::RunnerResponse, max_preview: usize) -> String {
     }
     let shown = resp.rows.len().min(max_preview);
     for row in resp.rows.iter().take(shown) {
-        let mut cells: Vec<String> = row.iter().map(|c| c.clone().unwrap_or_default()).collect();
-        if let Some(dms) = &dms {
-            cells.extend(dms.cells(row));
-        }
+        let cells: Vec<String> = row.iter().map(|c| c.clone().unwrap_or_default()).collect();
         out.push_str(&cells.join(", "));
         out.push('\n');
-    }
-    if let Some(dms) = &dms {
-        out.push_str(&dms.note(&resp.columns, &resp.rows));
     }
     if resp.rows.len() > shown || resp.truncated {
         // 何行のうち何行を見せたかを書く。書かないと、モデルが見えた行を全部と思って答える。
@@ -138,14 +124,13 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          Excel（.xlsx）も読める。表示している左端のシートが `data` で、ほかのシートは FROM \"集計\" のように\
          シートの名前で読める（結果にシートの一覧が出る）。表の上の表題の行は飛ばし、値の多い最初の行が列の名前。\
          tables（JOIN）は CSV どうしだけで、Excel には使えない。\
-         空白（全角空白を含む）・括弧・記号を含む列名は \"発生日時　　年\" のように二重引用符で囲む。\
+         空白（全角空白を含む）・括弧・記号を含む列名は \"売上日　　年\" のように二重引用符で囲む。\
          列の型は値から推定される（先頭が 0 の \"000\" は文字列、\"11\" のようなコードは数値になる）。\
-         合計・平均で型エラーなら CAST(\"死者数\" AS INTEGER)、LIKE・文字列比較で型エラーなら\
-         CAST(\"昼夜\" AS VARCHAR) のように変換する。\
+         合計・平均で型エラーなら CAST(\"数量\" AS INTEGER)、LIKE・文字列比較で型エラーなら\
+         CAST(\"区分\" AS VARCHAR) のように変換する。\
          一度に見える行は 50 行まで（超えた分は見えない）。\
-         座標は 10 進度（例 35.681236）で使う。度分秒をつなげた整数（緯度 9 桁・経度 10 桁）の列は、\
-         結果に 10 進度の値が付くのでそれを使う（自分で計算しない）。SQL の中では dms_to_deg(\"緯度\", 90)・dms_to_deg(\"経度\", 180) で直せる。\
-         座標が空・0 の行は位置が分からない行なので WHERE で除き、除いた行の数も count(*) で数える。";
+         地図に出す座標は 10 進の緯度・経度（例 35.681236）だけ。空・0・数でない値・範囲の外（緯度は -90〜90、\
+         経度は -180〜180）など緯度・経度として読めない値は、推測や計算で直さず WHERE で除き、その行の数を count(*) で数える。";
 
 /// csv.query の入力スキーマ。追加テーブルの上限・名前規則は tabular の定義を参照する（単一定義）。
 fn query_input_schema() -> serde_json::Value {
@@ -649,22 +634,6 @@ mod tests {
         assert!(out.contains("この SQL の結果: 42 行"));
         assert!(out.contains("1, "), "NULL セルは空文字へ: {out}");
         assert!(!out.contains("一部のみ表示"));
-    }
-
-    /// 度分秒の座標の列には、10 進度に直した値の列と説明が付く。
-    #[test]
-    fn format_table_adds_decimal_degrees_to_packed_dms() {
-        let cells = |r: [&str; 2]| r.iter().map(|c| Some((*c).to_string())).collect();
-        let mut r = resp(
-            vec![cells(["353000000", "1394536500"]), cells(["0", "0"])],
-            Some(2),
-            false,
-        );
-        r.columns = vec!["緯度".into(), "経度".into()];
-        let out = format_table(&r, 50);
-        assert!(out.contains("列: 緯度, 経度, 緯度（10進度）, 経度（10進度）"));
-        assert!(out.contains("353000000, 1394536500, 35.500000, 139.760139\n0, 0, , \n"));
-        assert!(out.contains("位置が分からない行は 1 行"));
     }
 
     #[test]
