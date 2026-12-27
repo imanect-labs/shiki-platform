@@ -752,7 +752,7 @@ async fn coordinate_count_example_matches_the_values_it_returns() {
         "名,緯度,経度\na,+35.681236,+139.767125\nb,不明,不明\nc,0,0\nd,,\ne,135.5,35.6\nf,35.5,139.5\n",
     );
     let ok = "lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0";
-    let coords = "SELECT 名, TRY_CAST(\"緯度\" AS DOUBLE) AS lat, TRY_CAST(\"経度\" AS DOUBLE) AS lng FROM data";
+    let coords = "SELECT 名, TRY_CAST(CAST(\"緯度\" AS VARCHAR) AS DOUBLE) AS lat, TRY_CAST(CAST(\"経度\" AS VARCHAR) AS DOUBLE) AS lng FROM data";
     let query = |sql: String| RunnerOp::Query { sql };
     let r = run(
         &csv,
@@ -777,4 +777,20 @@ async fn coordinate_count_example_matches_the_values_it_returns() {
             cells(["f", "35.5", "139.5"])
         ]
     );
+
+    // 真偽値と推定される列（true / false だけ）は、1 度・0 度の座標にしない。
+    let csv = write_csv("名,緯度,経度\na,true,139.7\nb,false,139.8\n");
+    let r = run(&csv, query(coords.to_string())).await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.rows[0][1], None);
+    assert_eq!(r.rows[1][1], None);
+    let r = run(
+        &csv,
+        query(format!(
+            "SELECT count(*) AS 全件, count(*) FILTER (WHERE {ok}) AS 出せる件数 FROM ({coords})"
+        )),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.rows[0], vec![Some("2".into()), Some("0".into())]);
 }

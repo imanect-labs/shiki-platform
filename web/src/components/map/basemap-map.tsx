@@ -50,6 +50,8 @@ const LOAD_MARGIN = "300px 0px";
 const DISPOSE_DELAY_MS = 2000;
 /// これだけ待っても地図が出なければ背景なしの図に戻す。
 const LOAD_TIMEOUT_MS = 20_000;
+/// 地図データの最初の取得（ヘッダ）を待つ長さ。ページの中の地図が結果を分け合うので、応答しない要求を残さない。
+const HEADER_TIMEOUT_MS = 10_000;
 
 type Phase = "checking" | "fallback" | "idle" | "loading" | "ready";
 
@@ -58,12 +60,24 @@ let protocolReady: Promise<{ add: (url: string) => void; drop: (url: string) => 
 /// pmtiles:// を MapLibre に登録する（ページ内で 1 回）。
 function pmtilesProtocol(maplibre: typeof import("maplibre-gl")) {
   if (!protocolReady) {
-    protocolReady = import("pmtiles").then(({ PMTiles, Protocol }) => {
+    protocolReady = import("pmtiles").then(({ FetchSource, PMTiles, Protocol }) => {
+      // pmtiles はヘッダの取得に中止の合図を渡さない（タイルの取得には渡す）ので、期限を足す。
+      class TimedSource extends FetchSource {
+        getBytes(offset: number, length: number, signal?: AbortSignal, etag?: string) {
+          return super.getBytes(offset, length, signal ?? AbortSignal.timeout(HEADER_TIMEOUT_MS), etag);
+        }
+      }
       const protocol = new Protocol();
       maplibre.addProtocol("pmtiles", protocol.tile);
       return {
         add: (url: string) => {
-          if (!protocol.get(url)) protocol.add(new PMTiles(url));
+          if (protocol.get(url)) return;
+          const archive = new PMTiles(new TimedSource(url));
+          protocol.add(archive);
+          // 待っていた地図が先に破棄されていても、失敗した結果を残さない（次の地図で取り直す）。
+          archive.getHeader().catch(() => {
+            if (protocol.tiles.get(url) === archive) protocol.tiles.delete(url);
+          });
         },
         // 読み込みに失敗した地図データは捨てる（pmtiles は失敗したヘッダの読み込みを覚えたままにするので、
         // 使い回すと一時的な失敗のあと再読み込みするまで背景地図が出なくなる）。

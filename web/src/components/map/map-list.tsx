@@ -86,6 +86,9 @@ export function MapCardCarousel(p: MapListProps) {
       } else if (el.offsetLeft + el.offsetWidth + edge > box.scrollLeft + box.clientWidth) {
         const need = el.offsetLeft + el.offsetWidth + edge - box.clientWidth;
         box.scrollTo({ left: starts.find((x) => x >= need) ?? left, behavior });
+      } else {
+        // もう見えている。先に始めたスクロールが残っていれば止める（続けると、このカードが見えない所へ流れる）。
+        box.scrollTo({ left: box.scrollLeft, behavior: "instant" });
       }
     },
     [behavior],

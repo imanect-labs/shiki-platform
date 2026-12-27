@@ -131,10 +131,10 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          一度に見える行は 50 行まで（超えた分は見えない）。\
          地図に出す座標は 10 進の緯度・経度（例 35.681236）だけ。空・0・数でない値・範囲の外（緯度は -90〜90、\
          経度は -180〜180）など緯度・経度として読めない値は、推測や計算で直さず除く。\
-         読める値も書き方（+35.6 など）で地図に出ないことがあるので、件数も地図に書く値も、同じ TRY_CAST(… AS DOUBLE) の結果を使う。\
+         読める値も書き方（+35.6 など）で地図に出ないことがあるので、件数も地図に書く値も、同じ TRY_CAST(CAST(… AS VARCHAR) AS DOUBLE) の結果を使う（文字にしてから数にする。直に数にすると true が 1 度になる）。\
          全部の件数と出せる件数は、行を目で数えず SQL で数えてから回答に書く（出せない件数は 2 つの差）: \
          SELECT count(*) AS 全件, count(*) FILTER (WHERE lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0) AS 出せる件数 \
-         FROM (SELECT TRY_CAST(\"緯度\" AS DOUBLE) AS lat, TRY_CAST(\"経度\" AS DOUBLE) AS lng FROM data)。\
+         FROM (SELECT TRY_CAST(CAST(\"緯度\" AS VARCHAR) AS DOUBLE) AS lat, TRY_CAST(CAST(\"経度\" AS VARCHAR) AS DOUBLE) AS lng FROM data)。\
          地点は、同じ SELECT に名前の列を足し、同じ条件で絞って lat・lng を読む。";
 
 /// csv.query の入力スキーマ。追加テーブルの上限・名前規則は tabular の定義を参照する（単一定義）。

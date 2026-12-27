@@ -370,6 +370,45 @@ test.describe("背景地図（map の renderMap）", () => {
     await page.keyboard.press("Home");
     await expect(first).toBeFocused();
     await expect.poll(() => legend.evaluate((el) => el.scrollLeft)).toBeLessThan(5);
+
+    // 末尾へ送り始める前に戻っても、列だけが末尾へ進まない。
+    await first.evaluate((el) => {
+      const press = (key: string) =>
+        document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      (el as HTMLElement).focus();
+      press("End");
+      return new Promise<void>((resolve) =>
+        // React が移った先を描いてから戻る（同じ描画の中では、まだ先頭にいることになっている）。
+        setTimeout(() => {
+          press("Home");
+          resolve();
+        }, 0),
+      );
+    });
+    await expect(first).toBeFocused();
+    await page.waitForTimeout(1500);
+    expect(await legend.evaluate((el) => el.scrollLeft)).toBeLessThan(5);
+  });
+
+  test("地図データの最初の取得が応答しなければ待つのをやめ、次に開いた図で取り直す", async ({ page }) => {
+    await mockMapApi(page, true);
+    let calls = 0;
+    await page.route("**/api/map/basemap.pmtiles*", (route) => {
+      calls += 1;
+      // 1 回目は答えない。
+      if (calls > 1) return route.fallback();
+    });
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map");
+    await section.scrollIntoViewIfNeeded();
+    await expect.poll(() => calls, { timeout: 30_000 }).toBe(1);
+    // 地図が出る前に図を閉じる（最初の取得を待つ地図は無くなる）。
+    await section.getByRole("button", { name: "表で表示" }).click();
+    await page.waitForTimeout(10_500);
+    await section.getByRole("button", { name: "図で表示" }).click();
+    await section.scrollIntoViewIfNeeded();
+    await expect.poll(() => calls).toBeGreaterThan(1);
+    await expect(section.getByTestId("basemap-figure")).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
   });
 
   test("地図の設定が応答しなければ待つのをやめ、次に開いた図で取り直す", async ({ page }) => {
