@@ -3,6 +3,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use authz::ObjectType;
+use storage::model::ShareRole;
 
 /// 会話の共有を変える区間（ロックを持つトランザクション）。
 pub(super) struct Section {
@@ -25,7 +26,7 @@ impl Section {
     ) -> Result<Self, ChatError> {
         let mut tx = store.db.begin().await.map_err(map_db)?;
         set_tenant(&mut tx, ctx.tenant()).await.map_err(map_db)?;
-        lock(&mut tx, "thread_workspace", ctx.tenant_id(), thread_id).await?;
+        lock_thread(&mut tx, ctx.tenant_id(), thread_id).await?;
         let row: Option<(String, Option<Uuid>)> = sqlx::query_as(
             "SELECT owner, workspace_folder_id FROM thread \
              WHERE id = $1 AND tenant_id = $2 AND org = $3 AND deleted_at IS NULL",
@@ -38,8 +39,10 @@ impl Section {
         .map_err(map_db)?;
         let (owner, folder_id) = row.ok_or(ChatError::NotFound)?;
         if let Some(folder) = folder_id {
-            // 同じフォルダを使う別の会話の処理と順番をそろえる。
-            lock(&mut tx, "workspace_folder", ctx.tenant_id(), folder).await?;
+            // 同じフォルダを使う別の会話の処理と、ドライブの共有の付け外しを待たせる。
+            storage::lock_node_shares(&mut tx, folder)
+                .await
+                .map_err(map_storage)?;
         }
         Ok(Section {
             store,
@@ -158,7 +161,7 @@ impl Section {
     ) -> Result<Option<Grant>, ChatError> {
         let (kind, id) = target_parts(target);
         let row: Option<GrantRow> = sqlx::query_as(
-            "SELECT target_type, target_id, access, granted, inferred, applied_folder_id \
+            "SELECT target_type, target_id, access, granted, inferred, granted_after, applied_folder_id \
              FROM thread_workspace_share \
              WHERE tenant_id = $1 AND thread_id = $2 AND target_type = $3 AND target_id = $4",
         )
@@ -199,10 +202,11 @@ impl Section {
         let (kind, id) = target_parts(target);
         sqlx::query(
             "INSERT INTO thread_workspace_share \
-               (tenant_id, thread_id, target_type, target_id, access, granted, inferred, applied_folder_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+               (tenant_id, thread_id, target_type, target_id, access, granted, inferred, granted_after, applied_folder_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (tenant_id, thread_id, target_type, target_id) DO UPDATE \
                SET access = excluded.access, granted = excluded.granted, inferred = excluded.inferred, \
+                   granted_after = excluded.granted_after, \
                    applied_folder_id = excluded.applied_folder_id, updated_at = now()",
         )
         .bind(self.ctx.tenant_id())
@@ -212,6 +216,7 @@ impl Section {
         .bind(grant.access.as_str())
         .bind(grant.granted.map(Relation::as_str))
         .bind(grant.inferred)
+        .bind(grant.granted_after)
         .bind(grant.applied_folder)
         .execute(&mut *self.tx)
         .await
@@ -231,16 +236,18 @@ impl Section {
     ) -> Result<(), ChatError> {
         let mut granted = before.and_then(|g| g.granted);
         let mut inferred = before.is_some_and(|g| g.inferred);
+        let mut granted_after = before.and_then(|g| g.granted_after);
         let mut applied_folder = self.folder_id;
         if let Some(folder_id) = self.folder_id {
             let folder = self.ctx.ns().folder(&folder_id.to_string());
             let subject = target.subject(&self.ctx.ns());
             let want = access.relation();
             if granted == Some(Relation::Editor) && want != granted {
-                self.release(target, Relation::Editor, inferred, folder_id)
+                self.release(target, Relation::Editor, inferred, granted_after, folder_id)
                     .await?;
                 granted = None;
             }
+            let old_after = granted_after;
             let mut held = None;
             if let Some(relation) = want {
                 if has_tuple(&self.folder_tuples().await?, &subject, relation) {
@@ -254,15 +261,22 @@ impl Section {
                         .then_some(relation);
                     // いま自分で付けたと分かった。
                     inferred = false;
+                    granted_after = Some(
+                        storage::share_audit_mark(&mut self.tx, &self.ctx)
+                            .await
+                            .map_err(map_storage)?,
+                    );
                 } else {
                     applied_folder = None;
                 }
             }
             if let Some(old) = granted.filter(|g| Some(*g) != want) {
-                self.release(target, old, inferred, folder_id).await?;
+                self.release(target, old, inferred, old_after, folder_id)
+                    .await?;
             }
             granted = held;
             inferred = inferred && granted == Some(Relation::Editor);
+            granted_after = granted_after.filter(|_| granted.is_some() && !inferred);
         }
         self.save(
             target,
@@ -270,6 +284,7 @@ impl Section {
                 access,
                 granted,
                 inferred,
+                granted_after,
                 applied_folder,
             },
         )
@@ -289,7 +304,8 @@ impl Section {
         let (kind, id) = target_parts(target);
         sqlx::query(
             "UPDATE thread_workspace_share \
-             SET access = 'none', granted = NULL, inferred = false, updated_at = now() \
+             SET access = 'none', granted = NULL, inferred = false, granted_after = NULL, \
+                 updated_at = now() \
              WHERE tenant_id = $1 AND applied_folder_id = $2 AND target_type = $3 \
                AND target_id = $4 AND access = $5 AND thread_id <> $6",
         )
@@ -311,6 +327,7 @@ impl Section {
         target: &ShareTarget,
         relation: Relation,
         inferred: bool,
+        granted_after: Option<i64>,
         folder_id: Uuid,
     ) -> Result<(), ChatError> {
         let (kind, id) = target_parts(target);
@@ -336,6 +353,7 @@ impl Section {
             sqlx::query(
                 "UPDATE thread_workspace_share \
                  SET inferred = CASE WHEN granted IS NULL THEN $6 ELSE inferred END, \
+                     granted_after = CASE WHEN granted IS NULL THEN $7 ELSE granted_after END, \
                      granted = coalesce(granted, $5), updated_at = now() \
                  WHERE tenant_id = $1 AND thread_id = $2 AND target_type = $3 AND target_id = $4",
             )
@@ -345,9 +363,16 @@ impl Section {
             .bind(id)
             .bind(relation.as_str())
             .bind(inferred)
+            .bind(granted_after)
             .execute(&mut *self.tx)
             .await
             .map_err(map_db)?;
+            return Ok(());
+        }
+        if self
+            .held_by_drive(target, relation, inferred, granted_after, folder_id)
+            .await?
+        {
             return Ok(());
         }
         // この会話が新しく付けたタプルなら、古い会話が頼っていることは無い。推定のときだけ確かめる。
@@ -357,6 +382,72 @@ impl Section {
         let subject = target.subject(&self.ctx.ns());
         let folder = self.ctx.ns().folder(&folder_id.to_string());
         self.delete(&subject, relation, &folder).await
+    }
+
+    /// 同じ権限を、ドライブの共有としても付けているか。
+    ///
+    /// この会話が新しく付けたタプルなら、その後にドライブで付いた共有だけを数える（付けたときにタプルは無かったので、前の
+    /// 共有はもう続いていない）。推定なら、最後のドライブの共有より後に、前の版が同じフォルダの会話の共有を外していないことも
+    /// 確かめる。前の版はドライブの分も一緒に消し、フォルダの側に記録を残さなかった。
+    async fn held_by_drive(
+        &mut self,
+        target: &ShareTarget,
+        relation: Relation,
+        inferred: bool,
+        granted_after: Option<i64>,
+        folder_id: Uuid,
+    ) -> Result<bool, ChatError> {
+        let Some(role) = ShareRole::from_relation(relation) else {
+            return Ok(false);
+        };
+        let shared =
+            storage::explicit_folder_share(&mut self.tx, &self.ctx, folder_id, target, role)
+                .await
+                .map_err(map_storage)?;
+        let Some(shared) = shared else {
+            return Ok(false);
+        };
+        if !inferred {
+            return Ok(granted_after.is_some_and(|mark| shared > mark));
+        }
+        // いまの版の解除は `workspace_granted` を残す。無いものが前の版。
+        let unshared: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT object_id FROM audit_log \
+             WHERE tenant_id = $1 AND org = $2 AND object_type = 'thread' AND id > $3 \
+               AND action = $4 AND decision = 'allow' \
+               AND metadata -> 'target' = $5 AND metadata -> 'role' = $6 \
+               AND NOT jsonb_exists(metadata, 'workspace_granted')",
+        )
+        .bind(self.ctx.tenant_id())
+        .bind(self.ctx.org())
+        .bind(shared)
+        .bind(AuditAction::ThreadUnshare.as_str())
+        .bind(json!(target))
+        .bind(json!(ThreadRole::Editor))
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(map_db)?;
+        if unshared.is_empty() {
+            return Ok(true);
+        }
+        let threads: Vec<Uuid> = unshared
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        // 別のフォルダの会話だと分かるものだけを除く。もう無い会話は、同じフォルダだったとみなす。
+        let elsewhere: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread \
+             WHERE tenant_id = $1 AND org = $2 AND id = ANY($3) \
+               AND workspace_folder_id IS DISTINCT FROM $4",
+        )
+        .bind(self.ctx.tenant_id())
+        .bind(self.ctx.org())
+        .bind(&threads)
+        .bind(folder_id)
+        .fetch_one(&mut *self.tx)
+        .await
+        .map_err(map_db)?;
+        Ok(usize::try_from(elsewhere).is_ok_and(|n| n == unshared.len()))
     }
 
     /// 同じフォルダを使うほかの会話が、表が入る前に同じ相手へ編集で共有しているか（行が無い共有）。
@@ -448,11 +539,13 @@ impl Section {
         if let Some(Grant {
             granted: Some(relation),
             inferred,
+            granted_after,
             applied_folder: Some(folder_id),
             ..
         }) = before
         {
-            self.release(target, relation, inferred, folder_id).await?;
+            self.release(target, relation, inferred, granted_after, folder_id)
+                .await?;
         }
         let (kind, id) = target_parts(target);
         sqlx::query(
@@ -546,7 +639,7 @@ impl Section {
         let before = self.grant_of(target, &roles).await?;
         self.audit(
             AuditAction::ThreadUnshare,
-            json!({ "target": target, "role": role }),
+            unshare_metadata(target, role, before),
             trace_id,
         )
         .await?;
@@ -587,7 +680,7 @@ impl Section {
         for role in &roles {
             self.audit(
                 AuditAction::ThreadUnshare,
-                json!({ "target": target, "role": role }),
+                unshare_metadata(target, *role, before),
                 trace_id,
             )
             .await?;
@@ -638,6 +731,17 @@ impl Section {
         }
         Ok(())
     }
+}
+
+/// 解除の監査の中身。`workspace_granted` は、この会話が作業フォルダに付けていた権限（無ければ null）。キーがあることで
+/// 前の版の解除と見分ける（[`Section::held_by_drive`]）ので、null でも省かない。
+fn unshare_metadata(
+    target: &ShareTarget,
+    role: ThreadRole,
+    before: Option<Grant>,
+) -> serde_json::Value {
+    let granted = before.and_then(|g| g.granted).map(Relation::as_str);
+    json!({ "target": target, "role": role, "workspace_granted": granted })
 }
 
 /// 失敗した区間で新しく付けたタプルを、逆順に外す。

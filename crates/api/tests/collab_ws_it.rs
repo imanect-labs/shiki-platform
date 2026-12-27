@@ -62,6 +62,13 @@ impl RoleAuthz {
             .insert((subject.as_str().to_string(), relation));
     }
 
+    fn revoke(&self, subject: &Subject, relation: Relation) {
+        self.grants
+            .write()
+            .unwrap()
+            .remove(&(subject.as_str().to_string(), relation));
+    }
+
     fn revoke_all(&self, subject: &Subject) {
         self.grants
             .write()
@@ -358,6 +365,11 @@ async fn seed_file_node(pool: &PgPool) -> Uuid {
 }
 
 async fn setup() -> Option<Harness> {
+    // 剥奪切断を短時間で検証するため再チェック間隔を 200ms に縮める。
+    setup_with(Duration::from_millis(200)).await
+}
+
+async fn setup_with(recheck: Duration) -> Option<Harness> {
     let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
         eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
         return None;
@@ -426,14 +438,13 @@ async fn setup() -> Option<Harness> {
     let workflow_summaries = Arc::new(workflow_engine::WorkflowSummaryStore::new(pool.clone()));
     let workflow_layout = Arc::new(workflow_engine::EditorLayoutStore::new(pool.clone()));
     let workflow_approvals = Arc::new(workflow_engine::ApprovalStore::new(pool.clone()));
-    // 剥奪切断を短時間で検証するため再チェック間隔を 200ms に縮める。
     let collab_hub = Arc::new(
         collab::CollabHub::new(
             pool.clone(),
             Arc::clone(&authz_dyn),
             Arc::clone(&storage_svc),
         )
-        .with_recheck_interval(Duration::from_millis(200)),
+        .with_recheck_interval(recheck),
     );
     let jwks = Arc::new(api::middleware::JwksCache::new(
         reqwest::Client::new(),
@@ -751,6 +762,93 @@ async fn revocation_disconnects_session() {
         }
     }
     assert!(closed, "剥奪後にサーバから切断されること");
+}
+
+/// 閲覧に下げた直後の更新は、定期再チェックを待たずに捨てる（保存も配信もしない）。読み取りは続く。
+#[tokio::test]
+async fn demoted_session_cannot_save_before_the_periodic_recheck() {
+    let Some(h) = setup_with(Duration::from_hours(1)).await else {
+        return;
+    };
+    let (alice, bob) = (subject_of("alice"), subject_of("bob"));
+    for who in [&alice, &bob] {
+        h.authz.grant(who, Relation::Editor);
+        h.authz.grant(who, Relation::Viewer);
+    }
+    let mut ws_alice = connect_ws(&h, "sid-alice").await.unwrap();
+    let mut ws_bob = connect_ws(&h, "sid-bob").await.unwrap();
+    await_server_ready(&mut ws_alice).await;
+    await_server_ready(&mut ws_bob).await;
+    let (doc_alice, doc_bob) = (Doc::new(), Doc::new());
+    edit_and_send(&mut ws_bob, &doc_bob, 0, "allowed").await;
+    assert!(
+        pump_until(&mut ws_alice, &doc_alice, |d| text_of(d) == "allowed").await,
+        "下げる前の編集は届くこと"
+    );
+
+    h.authz.revoke(&bob, Relation::Editor);
+    edit_and_send(&mut ws_bob, &doc_bob, 0, "EVIL").await;
+    // 同じ接続の応答を待つ（サーバは 1 接続のメッセージを順に処理するので、上の更新は処理済みになる）。
+    let doc_probe = Doc::new();
+    request_sync(&mut ws_bob, &doc_probe).await;
+    assert!(
+        pump_until(&mut ws_bob, &doc_probe, |d| text_of(d).contains("allowed")).await,
+        "閲覧として読めること"
+    );
+    assert_eq!(text_of(&doc_probe), "allowed", "サーバの内容に入らないこと");
+    let saved: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT payload FROM collab_update WHERE node_id = $1")
+            .bind(h.node_id)
+            .fetch_all(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(saved.len(), 1, "下げた後の更新は保存されないこと");
+
+    // 閲覧の接続は生きていて、ほかの人の編集が届く。alice には EVIL が配信されていない。
+    edit_and_send(&mut ws_alice, &doc_alice, 0, "next ").await;
+    assert!(
+        pump_until(&mut ws_bob, &doc_probe, |d| text_of(d) == "next allowed").await,
+        "閲覧の相手への配信は続くこと"
+    );
+    assert_eq!(text_of(&doc_alice), "next allowed");
+}
+
+/// 共有を外した相手には、定期再チェックを待たずに配信を止めて切断する。
+#[tokio::test]
+async fn revoked_session_stops_receiving_before_the_periodic_recheck() {
+    let Some(h) = setup_with(Duration::from_hours(1)).await else {
+        return;
+    };
+    let (alice, bob) = (subject_of("alice"), subject_of("bob"));
+    h.authz.grant(&alice, Relation::Editor);
+    h.authz.grant(&alice, Relation::Viewer);
+    h.authz.grant(&bob, Relation::Viewer);
+    let mut ws_alice = connect_ws(&h, "sid-alice").await.unwrap();
+    let mut ws_bob = connect_ws(&h, "sid-bob").await.unwrap();
+    await_server_ready(&mut ws_alice).await;
+    await_server_ready(&mut ws_bob).await;
+
+    h.authz.revoke_all(&bob);
+    // 確認を使い回してよい時間（1 秒）を過ぎてから編集する。
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let doc_alice = Doc::new();
+    edit_and_send(&mut ws_alice, &doc_alice, 0, "secret").await;
+
+    let doc_bob = Doc::new();
+    let mut code = None;
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(5), ws_bob.next()).await
+    {
+        match msg {
+            TgMessage::Binary(bytes) => apply_server_message(&doc_bob, &bytes),
+            TgMessage::Close(frame) => {
+                code = frame.map(|f| u16::from(f.code));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(code, Some(4403), "切断されること");
+    assert_eq!(text_of(&doc_bob), "", "外した後の内容は届かないこと");
 }
 
 /// relation が無い主体は WS ハンドシェイク前に HTTP で拒否される。

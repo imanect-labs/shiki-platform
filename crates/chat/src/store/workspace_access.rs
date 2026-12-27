@@ -12,11 +12,13 @@
 //!   ほかの会話が同じ権限を要るときは、消さずにその会話の分として引き継ぐ。
 //! - 新しく付けられるのは、会話の持ち主がフォルダの持ち主でもあるときだけ（ドライブの共有の管理と同じ条件）。そうで
 //!   ないうちは許した内容だけを覚え、持ち主になったら次の同期で付ける。
-//! - 表が入る前の共有（行が無い）で付いた editor は自動では下げない。その会話が付けたものとみなし、解除で消す。
+//! - 会話が付けた後に、ドライブでも同じ権限を共有していれば、会話の分を外してもタプルは残す（`Section::held_by_drive`）。
+//! - 表が入る前の共有（行が無い）で付いた editor は自動では下げない。その会話が付けたものとみなし、解除で消す。ドライブの
+//!   共有が続いていると監査で確かめられるときだけ残す。
 //!
 //! # 並びと失敗
 //!
-//! 会話・フォルダの順に advisory lock を取り、終わるまで持つ。監査はタプルより先に同じトランザクションへ書くので、監査に失敗したら何も変えない。
+//! 会話・フォルダの順に advisory lock を取り、終わるまで持つ（フォルダのロックはドライブの共有の付け外しと同じもの）。監査はタプルより先に同じトランザクションへ書くので、監査に失敗したら何も変えない。
 //! 途中で失敗したら、この区間で新しく付けた分だけを外す。外した分は付け直さない（権限が多く残る側に倒さない）。
 //! 会話の削除は相手 1 人ごとに区間を分け、外し終えた相手の監査を、後の相手の失敗で失わない。
 //! 区間は別のタスクで最後まで走らせる（HTTP の切断で途中に止まらない）。
@@ -63,6 +65,8 @@ struct Grant {
     granted: Option<Relation>,
     /// `granted` が、表が入る前の共有からの推定か（[`legacy_grant`]）。
     inferred: bool,
+    /// 新しく付けたときの監査の目印（推定なら無い）。後からドライブで付いた共有を見分ける。
+    granted_after: Option<i64>,
     applied_folder: Option<Uuid>,
 }
 
@@ -145,14 +149,23 @@ fn legacy_grant(
         access: WorkspaceAccess::Editor,
         granted: Some(Relation::Editor),
         inferred: true,
+        granted_after: None,
         applied_folder: folder,
     })
 }
 
-type GrantRow = (String, String, String, Option<String>, bool, Option<Uuid>);
+type GrantRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    bool,
+    Option<i64>,
+    Option<Uuid>,
+);
 
 fn parse_row(row: GrantRow) -> Result<(ShareTarget, Grant), ChatError> {
-    let (kind, id, access, granted, inferred, applied_folder) = row;
+    let (kind, id, access, granted, inferred, granted_after, applied_folder) = row;
     let target = match kind.as_str() {
         "role" => ShareTarget::Role { id },
         _ => ShareTarget::User { id },
@@ -165,19 +178,19 @@ fn parse_row(row: GrantRow) -> Result<(ShareTarget, Grant), ChatError> {
             access,
             granted: granted.as_deref().and_then(Relation::parse),
             inferred,
+            granted_after,
             applied_folder,
         },
     ))
 }
 
-async fn lock(
+async fn lock_thread(
     tx: &mut Transaction<'static, Postgres>,
-    kind: &str,
     tenant: &str,
-    id: Uuid,
+    thread_id: Uuid,
 ) -> Result<(), ChatError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("{kind}:{tenant}|{id}"))
+        .bind(format!("thread_workspace:{tenant}|{thread_id}"))
         .execute(&mut **tx)
         .await
         .map_err(map_db)?;
@@ -249,7 +262,7 @@ async fn load_grants(
     thread_id: Uuid,
 ) -> Result<BTreeMap<String, (ShareTarget, Grant)>, ChatError> {
     let rows: Vec<GrantRow> = sqlx::query_as(
-        "SELECT target_type, target_id, access, granted, inferred, applied_folder_id \
+        "SELECT target_type, target_id, access, granted, inferred, granted_after, applied_folder_id \
          FROM thread_workspace_share WHERE tenant_id = $1 AND thread_id = $2",
     )
     .bind(tenant_id)
@@ -410,7 +423,7 @@ impl ChatStore {
         ctx: &AuthContext,
         thread_id: Uuid,
     ) -> Result<bool, ChatError> {
-        lock(tx, "thread_workspace", ctx.tenant_id(), thread_id).await?;
+        lock_thread(tx, ctx.tenant_id(), thread_id).await?;
         let tuples = self
             .authz
             .read_tuples(&ctx.ns().thread(&thread_id.to_string()), None)

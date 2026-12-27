@@ -1,4 +1,4 @@
-//! 会話の共有で作業フォルダに付いた editor が、直接の共有の埋め戻し（`storage::backfill_direct_shares`）で写るかの
+//! 会話の共有で許した作業フォルダの editor が、直接の共有の埋め戻し（`storage::backfill_direct_shares`）で写るかの
 //! 結合テスト。タプルを付けるのは chat、写すのは storage なので、両方の本物を実 Postgres・OpenFGA でつなぐ。
 //!
 //! 埋め戻しは全ノードを走査して DB に 1 つだけの印を残すので、専用の DB を使う。
@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use authz::client::{OpenFgaClient, OpenFgaConfig};
 use authz::{AuthContext, AuthzClient, Principal, PrincipalKind, Relation, TenantId};
-use chat::{ChatStore, ThreadRole};
+use chat::{ChatStore, ThreadRole, WorkspaceAccess};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use storage::{backfill_direct_shares, DirectShareBackfill, ShareTarget};
 use uuid::Uuid;
@@ -69,8 +69,8 @@ async fn mirror(pool: &PgPool, folder: Uuid) -> Vec<(String, String)> {
     .unwrap()
 }
 
-/// 会話を共有した相手（人・部署）の editor は写る。共有を外した会話と、誰にも共有していない会話（chat が持ち主自身に
-/// editor を付ける）の作業フォルダには行ができない。
+/// 会話の共有で編集を許した相手（人・部署）の editor は写る。共有を外した会話と、誰にも共有していない会話（前の版の chat は
+/// 持ち主自身に editor を付けた）の作業フォルダには行ができない。
 #[tokio::test]
 async fn workspace_editors_from_thread_shares_are_copied() {
     let Ok(openfga_url) = shiki_testenv::var("OPENFGA_TEST_URL") else {
@@ -118,13 +118,27 @@ async fn workspace_editors_from_thread_shares_are_copied() {
     let (shared, shared_folder) = workspace(&pool, fga.as_ref(), &store, &alice, "共有").await;
     for target in [&bob, &sales] {
         store
-            .share_thread(&alice, shared, target, ThreadRole::Editor, None)
+            .share_thread_with_workspace(
+                &alice,
+                shared,
+                target,
+                ThreadRole::Editor,
+                Some(WorkspaceAccess::Editor),
+                None,
+            )
             .await
             .unwrap();
     }
     let (revoked, revoked_folder) = workspace(&pool, fga.as_ref(), &store, &alice, "解除").await;
     store
-        .share_thread(&alice, revoked, &bob, ThreadRole::Editor, None)
+        .share_thread_with_workspace(
+            &alice,
+            revoked,
+            &bob,
+            ThreadRole::Editor,
+            Some(WorkspaceAccess::Editor),
+            None,
+        )
         .await
         .unwrap();
     store
@@ -132,12 +146,19 @@ async fn workspace_editors_from_thread_shares_are_copied() {
         .await
         .unwrap();
     let (private, private_folder) = workspace(&pool, fga.as_ref(), &store, &alice, "自分").await;
-    // 自律 run の開始と同じく、会話の全 owner / editor に作業フォルダの editor を付ける。
+    // 自律 run の開始と同じく、会話の共有を作業フォルダへ反映する。
     for thread in [shared, revoked, private] {
-        store
-            .grant_workspace_to_members(&alice, thread)
-            .await
-            .unwrap();
+        store.sync_workspace(&alice, thread).await.unwrap();
+    }
+    // 前の版は、このときに会話の持ち主自身にも editor を付けていた。残っているタプルとして置く。
+    for folder in [shared_folder, revoked_folder, private_folder] {
+        fga.write_tuple(
+            &alice.subject(),
+            Relation::Editor,
+            &alice.ns().folder(&folder.to_string()),
+        )
+        .await
+        .unwrap();
     }
 
     let result = backfill_direct_shares(&pool, fga.as_ref()).await.unwrap();

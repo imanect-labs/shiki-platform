@@ -13,6 +13,8 @@
 -- みなす（自動では下げない）。
 --   inferred           granted が推定か。この表が入る前の共有を引き取った行だけ true（同じフォルダを使う別の古い会話も、同じ
 --                      タプルに頼っているかもしれない）。この会話が新しく付けたと分かっている行は false
+--   granted_after      新しく付けたときの、変更の監査（audit_log）の最後の id。これより後にドライブで同じ共有が付いていれば、
+--                      会話の共有を外してもタプルを残す。推定の行と、付けていない行は null
 --
 -- 外部キーと索引は、使用中の thread にもロックを取る。待ちが長引いて会話の書き込みを止めないよう、最初に上限を置く。
 SET LOCAL lock_timeout = '5s';
@@ -25,6 +27,7 @@ create table thread_workspace_share (
     access             text        not null check (access in ('none', 'viewer', 'editor')),
     granted            text        check (granted in ('viewer', 'editor')),
     inferred           boolean     not null default false,
+    granted_after      bigint,
     applied_folder_id  uuid,
     updated_at         timestamptz not null default now(),
     primary key (tenant_id, thread_id, target_type, target_id),

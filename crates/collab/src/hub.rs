@@ -37,6 +37,11 @@ pub enum AccessMode {
 /// セッション中の権限再チェック間隔の既定値（PIT-37②・WOPI と同じ「定期再チェック」）。
 const DEFAULT_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// 配信や読み取りの前に、権限の確認を使い回してよい時間の上限。
+///
+/// 1 文字ごとの更新・カーソルの移動を、受け手の数だけ OpenFGA に問い合わせない。剥奪した相手への配信はこの時間で止まる。
+const MAX_READ_AGE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// ライブドキュメントの共有ハブ。1 プロセスに 1 つ（AppState 常駐）。
 pub struct CollabHub {
     docs: tokio::sync::Mutex<HashMap<Uuid, DocEntry>>,
@@ -70,6 +75,11 @@ impl CollabHub {
 
     pub fn recheck_interval(&self) -> std::time::Duration {
         self.recheck_interval
+    }
+
+    /// 配信や読み取りの前に、権限の確認を使い回してよい時間。
+    pub(crate) fn read_age(&self) -> std::time::Duration {
+        self.recheck_interval.min(MAX_READ_AGE)
     }
 
     pub fn store(&self) -> &DocStore {

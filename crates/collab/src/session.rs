@@ -3,12 +3,15 @@
 //! - 接続直後にサーバの sync step1（state vector）と awareness 全状態を送る。
 //! - viewer は update（sync step2 / update）を**受理しない**（黙って破棄・fail-closed）。
 //!   awareness（プレゼンス・カーソル）は viewer にも許可する。
-//! - `CollabHub::recheck_interval` ごとに relation を再チェックし、剥奪されたら切断する（PIT-37②）。
+//! - `CollabHub::recheck_interval` ごとに relation を再チェックし、剥奪されたら切断する（PIT-37②）。これは何も流れて
+//!   いない接続のためのもので、内容が動くときは待たない: 更新は受理のたびに editor を確かめ直し、配信と読み取りは
+//!   `CollabHub::read_age` より古い確認では行わない。降格・剥奪の後の更新は保存も配信もされない。
 //! - broadcast の Lagged（受信遅延で取りこぼし）は切断する。クライアントは再接続時の
 //!   sync step1/2 で全差分を回復できるため安全側に倒せる。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use authz::AuthContext;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
@@ -23,6 +26,36 @@ use crate::hub::{AccessMode, CollabHub};
 
 /// 接続 id の発番（プロセス内一意・自己エコー抑制用）。
 static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
+
+/// この接続に許すアクセスと、それを確かめた時刻。
+struct Access {
+    mode: AccessMode,
+    checked_at: Instant,
+}
+
+impl Access {
+    /// 確かめ直す。共有解除（Forbidden）・判定不能はどちらも `false`（呼ぶ側が切断する・fail-closed）。
+    async fn refresh(&mut self, hub: &CollabHub, ctx: &AuthContext, doc: &LiveDoc) -> bool {
+        // 問い合わせている間の変更を見落とさないよう、始めた時刻で数える。
+        let started = Instant::now();
+        match hub.authorize(ctx, doc.node_id).await {
+            Ok(mode) => {
+                self.mode = mode;
+                self.checked_at = started;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 内容を渡す前に呼ぶ。確認が新しければ使い回す。
+    async fn may_read(&mut self, hub: &CollabHub, ctx: &AuthContext, doc: &LiveDoc) -> bool {
+        self.checked_at.elapsed() < hub.read_age() || self.refresh(hub, ctx, doc).await
+    }
+}
+
+/// 権限が無くなった接続を閉じる理由。
+const REVOKED: &str = "permission revoked";
 
 /// 認可済み接続のセッションを実行する（切断まで戻らない）。
 ///
@@ -50,11 +83,15 @@ async fn session_body(
     hub: &Arc<CollabHub>,
     ctx: &AuthContext,
     doc: &Arc<LiveDoc>,
-    mut mode: AccessMode,
+    mode: AccessMode,
     conn_id: u64,
     announced_clients: &mut Vec<yrs::block::ClientID>,
 ) -> Result<Option<&'static str>, CollabError> {
     let mut rx = doc.subscribe();
+    let mut access = Access {
+        mode,
+        checked_at: Instant::now(),
+    };
     // 権限再チェック間隔（PIT-37②・WOPI と同じ「定期再チェック」の粒度）。
     let mut recheck = tokio::time::interval(hub.recheck_interval());
     recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -77,7 +114,7 @@ async fn session_body(
                 match incoming {
                     Some(Ok(WsMessage::Binary(bytes))) => {
                         if let Some(reason) = handle_client_message(
-                            socket, hub, doc, mode, conn_id, &bytes,
+                            socket, hub, doc, &mut access, conn_id, &bytes,
                             ctx, announced_clients,
                         ).await? {
                             break Some(reason);
@@ -91,17 +128,20 @@ async fn session_body(
             frame = rx.recv() => {
                 match frame {
                     Ok(f) if f.from == conn_id => {}
-                    Ok(f) => send_binary(socket, f.data).await?,
+                    Ok(f) => {
+                        if !access.may_read(hub, ctx, doc).await {
+                            break Some(REVOKED);
+                        }
+                        send_binary(socket, f.data).await?;
+                    }
                     // 取りこぼしは再接続での再同期に倒す（安全側）。
                     Err(RecvError::Lagged(_)) => break Some("resync required"),
                     Err(RecvError::Closed) => break None,
                 }
             }
             _ = recheck.tick() => {
-                match hub.authorize(ctx, doc.node_id).await {
-                    Ok(m) => mode = m,
-                    // 共有解除（Forbidden）・判定不能はどちらも切断（fail-closed）。
-                    Err(_) => break Some("permission revoked"),
+                if !access.refresh(hub, ctx, doc).await {
+                    break Some(REVOKED);
                 }
             }
         }
@@ -157,7 +197,7 @@ async fn handle_client_message(
     socket: &mut WebSocket,
     hub: &Arc<CollabHub>,
     doc: &Arc<LiveDoc>,
-    mode: AccessMode,
+    access: &mut Access,
     conn_id: u64,
     bytes: &[u8],
     ctx: &AuthContext,
@@ -167,6 +207,9 @@ async fn handle_client_message(
     let Ok(message) = Message::decode_v1(bytes) else {
         return Ok(Some("invalid message"));
     };
+    if !access.may_read(hub, ctx, doc).await {
+        return Ok(Some(REVOKED));
+    }
     match message {
         Message::Sync(SyncMessage::SyncStep1(sv)) => {
             let diff = doc.diff(&sv)?;
@@ -174,7 +217,11 @@ async fn handle_client_message(
             send_binary(socket, reply).await?;
         }
         Message::Sync(SyncMessage::SyncStep2(update) | SyncMessage::Update(update)) => {
-            if mode != AccessMode::Editor {
+            // 受理する直前に必ず確かめ直す（使い回さない）。閲覧の接続の更新は、確かめるまでもなく捨てる。
+            if access.mode == AccessMode::Editor && !access.refresh(hub, ctx, doc).await {
+                return Ok(Some(REVOKED));
+            }
+            if access.mode != AccessMode::Editor {
                 // viewer の書込は受理しない。プロトコル違反として扱わず黙って破棄する
                 // （読取専用 UI でも過渡的に update が飛び得るため接続は維持する）。
                 tracing::debug!(node_id = %doc.node_id, conn_id, "viewer からの update を破棄");

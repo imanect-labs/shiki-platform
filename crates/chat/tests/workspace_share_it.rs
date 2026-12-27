@@ -357,6 +357,24 @@ impl Env {
         .unwrap()
     }
 
+    /// 前の版が会話の共有の解除で残した監査（`workspace_granted` が無い）。
+    async fn legacy_unshare_audit(&self, thread: Uuid, who: &str) {
+        storage::audit::AuditRecorder::new(self.pool.clone())
+            .record(
+                &self.ctx("alice"),
+                storage::audit::AuditEntry {
+                    action: storage::audit::AuditAction::ThreadUnshare,
+                    object_type: "thread",
+                    object_id: &thread.to_string(),
+                    decision: storage::audit::Decision::Allow,
+                    trace_id: None,
+                    metadata: serde_json::json!({ "target": user(who), "role": ThreadRole::Editor }),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
     /// 表が入る前の版が「編集」の共有で書いていたタプル（会話の editor と、あればフォルダの editor）。
     async fn legacy_share(&self, thread: Uuid, who: &str, folder: Option<Uuid>) {
         let c = self.ctx("alice");
@@ -603,6 +621,193 @@ async fn drive_share_survives_and_is_reported() {
         .await
         .unwrap();
     assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Editor);
+}
+
+/// 会話で付けた後にドライブでも同じ権限を共有したら、会話の側で下げても外しても、ドライブの分は残る。
+#[tokio::test]
+async fn later_drive_share_survives_changes_in_the_thread() {
+    let Some(env) = Env::new().await else { return };
+    let alice = env.ctx("alice");
+    for (access, role) in [
+        (WorkspaceAccess::Viewer, ShareRole::Viewer),
+        (WorkspaceAccess::Editor, ShareRole::Editor),
+    ] {
+        let folder = env.folder().await;
+        let thread = env.thread_with(folder).await;
+        env.share(thread, "bob", ThreadRole::Editor, access).await;
+        env.storage
+            .share_node(&alice, folder, &user("bob"), role, None)
+            .await
+            .unwrap();
+        env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Viewer)
+            .await;
+        assert_eq!(env.access("bob", folder).await, access, "下げても残る");
+        env.unshare(thread, "bob", ThreadRole::Editor)
+            .await
+            .unwrap();
+        assert_eq!(env.access("bob", folder).await, access, "外しても残る");
+        assert_eq!(env.rows(thread).await, 0);
+        // ドライブで外せば残らない。
+        env.storage
+            .unshare_node(&alice, folder, &user("bob"), role, None)
+            .await
+            .unwrap();
+        env.storage
+            .unshare_node(&alice, folder, &user("bob"), ShareRole::Viewer, None)
+            .await
+            .unwrap();
+        assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+    }
+}
+
+/// ドライブの共有が既に解除されていれば、会話が付けた分は残らない（前に共有した記録だけでは残さない）。
+#[tokio::test]
+async fn ended_drive_share_does_not_keep_the_permission() {
+    let Some(env) = Env::new().await else { return };
+    let alice = env.ctx("alice");
+    let folder = env.folder().await;
+    let thread = env.thread_with(folder).await;
+    let subject = alice.ns().user("bob");
+    let object = alice.ns().folder(&folder.to_string());
+    env.storage
+        .share_node(&alice, folder, &user("bob"), ShareRole::Viewer, None)
+        .await
+        .unwrap();
+    // 前の版の会話の解除のように、ドライブに記録を残さずタプルだけが消えた。
+    env.authz
+        .delete_tuple(&subject, Relation::Viewer, &object)
+        .await
+        .unwrap();
+    env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Viewer)
+        .await;
+    env.unshare(thread, "bob", ThreadRole::Editor)
+        .await
+        .unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+
+    // 会話で付けた後にドライブで付けて外し、会話で付け直した分も残らない。
+    env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Viewer)
+        .await;
+    env.storage
+        .share_node(&alice, folder, &user("bob"), ShareRole::Viewer, None)
+        .await
+        .unwrap();
+    env.storage
+        .unshare_node(&alice, folder, &user("bob"), ShareRole::Viewer, None)
+        .await
+        .unwrap();
+    let other = env.thread_with(folder).await;
+    env.share(other, "bob", ThreadRole::Editor, WorkspaceAccess::Viewer)
+        .await;
+    env.unshare(other, "bob", ThreadRole::Editor).await.unwrap();
+    env.unshare(thread, "bob", ThreadRole::Editor)
+        .await
+        .unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+}
+
+/// 表が入る前の共有でも、ドライブの共有が続いていると監査で分かれば、会話を外しても残る。
+#[tokio::test]
+async fn legacy_share_keeps_a_known_drive_share() {
+    let Some(env) = Env::new().await else { return };
+    let alice = env.ctx("alice");
+    let folder = env.folder().await;
+    let (a, b) = (env.thread_with(folder).await, env.thread_with(folder).await);
+    env.storage
+        .share_node(&alice, folder, &user("bob"), ShareRole::Editor, None)
+        .await
+        .unwrap();
+    for thread in [a, b] {
+        env.legacy_share(thread, "bob", Some(folder)).await;
+        env.unshare(thread, "bob", ThreadRole::Editor)
+            .await
+            .unwrap();
+        // 2 つ目では、いまの版の 1 つ目の解除が監査にある。
+        assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Editor);
+    }
+
+    // ドライブで共有した後に、前の版の会話の解除がドライブの分も消し、会話で付け直した。続いているとは言えないので残さない。
+    let old = env.thread_with(folder).await;
+    env.legacy_unshare_audit(old, "bob").await;
+    let c = env.thread_with(folder).await;
+    env.legacy_share(c, "bob", Some(folder)).await;
+    env.unshare(c, "bob", ThreadRole::Editor).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+}
+
+/// 別のフォルダの会話を前の版で外していても、ドライブの共有が続いているとみなす。
+#[tokio::test]
+async fn legacy_unshare_on_another_folder_is_ignored() {
+    let Some(env) = Env::new().await else { return };
+    let folder = env.folder().await;
+    let thread = env.thread_with(folder).await;
+    env.storage
+        .share_node(
+            &env.ctx("alice"),
+            folder,
+            &user("bob"),
+            ShareRole::Editor,
+            None,
+        )
+        .await
+        .unwrap();
+    let elsewhere = env.thread_with(env.folder().await).await;
+    env.legacy_unshare_audit(elsewhere, "bob").await;
+    env.legacy_share(thread, "bob", Some(folder)).await;
+    env.unshare(thread, "bob", ThreadRole::Editor)
+        .await
+        .unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Editor);
+}
+
+/// ほかの会話へ引き継いだ権限でも、後から付いたドライブの共有を見分ける。
+#[tokio::test]
+async fn inherited_claim_still_respects_a_later_drive_share() {
+    let Some(env) = Env::new().await else { return };
+    let folder = env.folder().await;
+    let (a, b) = (env.thread_with(folder).await, env.thread_with(folder).await);
+    for t in [a, b] {
+        env.share(t, "bob", ThreadRole::Editor, WorkspaceAccess::Viewer)
+            .await;
+    }
+    env.storage
+        .share_node(
+            &env.ctx("alice"),
+            folder,
+            &user("bob"),
+            ShareRole::Viewer,
+            None,
+        )
+        .await
+        .unwrap();
+    env.unshare(a, "bob", ThreadRole::Editor).await.unwrap();
+    env.unshare(b, "bob", ThreadRole::Editor).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Viewer);
+}
+
+/// 会話の解除とドライブの共有が重なっても、成功したドライブの共有は残る。
+#[tokio::test]
+async fn drive_share_during_an_unshare_is_kept() {
+    let Some(env) = Env::new().await else { return };
+    let folder = env.folder().await;
+    for _ in 0..8 {
+        let thread = env.thread_with(folder).await;
+        env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Viewer)
+            .await;
+        let (alice, target) = (env.ctx("alice"), user("bob"));
+        let (unshared, shared) = tokio::join!(
+            env.unshare(thread, "bob", ThreadRole::Editor),
+            env.storage
+                .share_node(&alice, folder, &target, ShareRole::Viewer, None),
+        );
+        unshared.unwrap();
+        shared.unwrap();
+        assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Viewer);
+        env.storage
+            .unshare_node(&alice, folder, &target, ShareRole::Viewer, None)
+            .await
+            .unwrap();
+    }
 }
 
 /// 同じフォルダを使う 2 つの会話の一方で共有を外しても、もう一方の権限は残る。両方外せば残らない。
