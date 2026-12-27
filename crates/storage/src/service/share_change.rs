@@ -241,6 +241,7 @@ impl ShareStep {
         conn: &mut PgConnection,
         ctx: &AuthContext,
         change: ShareChange,
+        changed: bool,
     ) -> Result<(), StorageError> {
         let ctx = AuthContext::new(
             ctx.principal().clone(),
@@ -251,9 +252,13 @@ impl ShareStep {
             "target": self.target,
             "role": self.relation.as_str(),
         });
+        if let (Scope::Workspace, Some(thread_id)) = (self.scope, self.thread_id) {
+            // 会話の共有から導いた権限。もとの会話の共有が無くなるときに、監査からたどって一緒に取り消せるようにする。
+            metadata["thread"] = json!(thread_id);
+        }
         if self.quiet {
-            // 会話の共有から導いた自動の付与。補償が、もとの会話の共有と一緒に取り消せるようにする。
-            metadata["auto"] = json!(true);
+            // 自動の付与。値は、タプルを実際に変えたか（写しの行だけを足したときは偽）。
+            metadata["auto"] = json!(changed);
         }
         audit::record_on(
             conn,
@@ -339,25 +344,36 @@ struct Progress {
     changed: Vec<usize>,
     /// 変える前にタプルがあったか（手順ごと）。
     prior: Vec<bool>,
+    /// 解除が効いたか分からない手順の番号。戻さないが、会話の共有が無くなったものとして扱う。
+    uncertain: Vec<usize>,
 }
 
 impl Progress {
     /// 補償で見る手順の番号。実行した順の逆。
     ///
-    /// 変えた手順に加えて、会話の共有を変えたのなら、もとは権限の無かった同じ相手の作業フォルダも見る。ロックが切れた
-    /// 間に自動の付与が、確定していない会話の共有を見て付けていることがあるため。
-    fn undo_order(&self, steps: &[ShareStep]) -> Vec<usize> {
+    /// 変えた手順に加えて、会話の共有を変えたのなら、同じ相手の作業フォルダも見る（付与なら、もとは権限の無かった
+    /// ものだけ）。ロックが切れた間に自動の付与が、確定していない会話の共有を見て付けていることがあるため。
+    fn undo_order(&self, change: ShareChange, steps: &[ShareStep]) -> Vec<usize> {
         let of_thread = |i: usize| {
             steps[i].scope == Scope::Workspace
-                && !self.prior[i]
-                && self.changed.iter().any(|j| {
-                    steps[*j].scope == Scope::Thread && steps[*j].target == steps[i].target
-                })
+                && (change == ShareChange::Revoke || !self.prior[i])
+                && self
+                    .threads(steps)
+                    .any(|thread| thread.target == steps[i].target)
         };
         (0..steps.len())
             .rev()
-            .filter(|i| self.changed.contains(i) || of_thread(*i))
+            .filter(|i| self.changed.contains(i) || self.uncertain.contains(i) || of_thread(*i))
             .collect()
+    }
+
+    /// 変えたか、変わったかもしれない会話の editor の手順。
+    fn threads<'a>(&'a self, steps: &'a [ShareStep]) -> impl Iterator<Item = &'a ShareStep> {
+        self.changed
+            .iter()
+            .chain(&self.uncertain)
+            .map(|i| &steps[*i])
+            .filter(|s| s.scope == Scope::Thread && s.relation == Relation::Editor)
     }
 
     /// `order` の手順をどちらに合わせるかを決める。後から確定した付け外しがあればそれに、無ければ `fallback` にする。
@@ -378,13 +394,22 @@ impl Progress {
         }
         let unshared = |target: &ShareTarget| {
             found.iter().any(|(i, later)| {
+                let fallback = if self.uncertain.contains(i) {
+                    ShareChange::Revoke
+                } else {
+                    fallback
+                };
                 steps[*i].scope == Scope::Thread
+                    && steps[*i].relation == Relation::Editor
                     && steps[*i].target == *target
                     && later.map_or(fallback, |l| l.change) == ShareChange::Revoke
             })
         };
         let mut settled = Vec::with_capacity(found.len());
         for (i, later) in &found {
+            if self.uncertain.contains(i) {
+                continue;
+            }
             let step = &steps[*i];
             let (to, retract) = match later {
                 Some(l) if l.auto && l.change == ShareChange::Grant && unshared(&step.target) => {
@@ -407,8 +432,8 @@ impl Progress {
 /// [`crate::tuple_commit::run_to_end`] の中で使う。
 pub struct ShareSession {
     db: PgPool,
-    authz: Arc<dyn AuthzClient>,
-    ctx: AuthContext,
+    pub(super) authz: Arc<dyn AuthzClient>,
+    pub(super) ctx: AuthContext,
     lease: ShareLease,
     /// 引いたノードの組織（もう無いノードは `None`）。同じフォルダを相手の数だけ引き直さない。
     orgs: Vec<(Uuid, Option<String>)>,
@@ -451,7 +476,7 @@ impl ShareSession {
     }
 
     /// ノードの組織。会話の持ち主の組織は変わりうるので、作業フォルダの組織はここで引く。
-    async fn node_org(&mut self, id: Uuid) -> Result<Option<String>, StorageError> {
+    pub(super) async fn node_org(&mut self, id: Uuid) -> Result<Option<String>, StorageError> {
         if let Some((_, org)) = self.orgs.iter().find(|(known, _)| *known == id) {
             return Ok(org.clone());
         }
@@ -469,51 +494,6 @@ impl ShareSession {
         Ok(org)
     }
 
-    /// 作業フォルダの写しに editor の行があるのに、OpenFGA にはもう権限の無い相手。
-    ///
-    /// 解除の結果が分からないまま確定にも失敗すると、権限は消えたのに行と監査だけが古いまま残る。そのとき会話の
-    /// タプルも消えていれば、会話からは相手を見つけられない。行を手がかりに、会話の削除が片付ける。
-    pub async fn stale_editors(
-        &mut self,
-        folder_id: Uuid,
-    ) -> Result<Vec<ShareTarget>, StorageError> {
-        let Some(org) = self.node_org(folder_id).await? else {
-            return Ok(Vec::new());
-        };
-        let editor = Relation::Editor.as_str();
-        let tenant = self.ctx.tenant_id().to_owned();
-        let mut tx = self.tenant_tx().await?;
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT subject FROM node_direct_share \
-             WHERE tenant_id = $1 AND org = $2 AND node_id = $3 AND relation = $4",
-        )
-        .bind(tenant)
-        .bind(org)
-        .bind(folder_id)
-        .bind(editor)
-        .fetch_all(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        if rows.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ns = self.ctx.ns();
-        let tuples = self
-            .authz
-            .read_tuples(&ns.folder(&folder_id.to_string()), None)
-            .await?;
-        let held: Vec<ShareTarget> = tuples
-            .iter()
-            .filter(|t| t.relation == editor)
-            .filter_map(|t| ShareTarget::parse_subject(&ns, &t.user))
-            .collect();
-        Ok(rows
-            .iter()
-            .filter_map(|subject| ShareTarget::parse_local(subject))
-            .filter(|target| !held.contains(target))
-            .collect())
-    }
-
     /// 手順を並べた順に付け（外し）、写しと監査を 1 つの Tx で確定する。
     ///
     /// 途中で OpenFGA が応えなくなると、補償もできずにそこまでの分が残る。呼ぶ側は、どこで止まってもやり直せる順に
@@ -522,8 +502,8 @@ impl ShareSession {
     /// - 変える前にタプルを読んでおき、失敗したら、実際に変えたタプルだけを戻す（もとの共有を壊さず、無かった権限を
     ///   作らない）。読めなければ、何も変えずに誤りを返す。
     /// - 応答だけ失われたら、タプルを読み直して結果を決める。読み直して効いていなくても、後から遅れて効くことがある。
-    ///   - 付与が効いていなければ、念のためその手順も外してから戻す。
-    ///   - 付与を読み直せなければ、付いたものとして写しと監査を確定してから誤りを返す。会話の共有なら、共有相手に出るので
+    ///   - 会話・ドライブの付与が効いていなければ、念のためその手順も外してから戻す（遅れて効いても、共有相手に出る）。
+    ///   - 作業フォルダの付与が効いたと確かめられないか、ほかの付与を読み直せなければ、付いたものとして写しと監査を確定してから誤りを返す。会話の共有なら、共有相手に出るので
     ///     解除か会話の削除で合わせられる。ドライブの共有で実際には付いていなかったときは、一覧に「共有」とだけ出る。
     ///     同じ相手に共有し直すか、`shiki-admin resync-direct-shares` で直る。
     ///   - 解除が効いたと確かめられなければ、そこで止め、先に外した分（作業フォルダ）の写しと監査を確定してから誤りを
@@ -545,8 +525,8 @@ impl ShareSession {
             Ok(None) => Ok(()),
             Ok(Some(unknown)) => Err(StorageError::Authz(unknown)),
             Err(e) => {
-                if !progress.changed.is_empty() {
-                    self.undo(change, &steps, &progress).await;
+                if !(progress.changed.is_empty() && progress.uncertain.is_empty()) {
+                    self.undo(change, steps, progress).await;
                 }
                 Err(e)
             }
@@ -601,11 +581,11 @@ impl ShareSession {
                     Err(_) if progress.prior[i] == wanted => false,
                     Err(e) => match (step.exists(authz, ctx).await, change) {
                         (Ok(now), _) if now == wanted => true,
-                        (Ok(_), ShareChange::Grant) => {
+                        (Ok(_), ShareChange::Grant) if step.scope != Scope::Workspace => {
                             progress.changed.push(i);
                             return Err(e.into());
                         }
-                        (Err(_), ShareChange::Grant) => {
+                        (_, ShareChange::Grant) => {
                             unknown = Some(e);
                             true
                         }
@@ -613,6 +593,7 @@ impl ShareSession {
                             unknown = Some(e);
                             // この後の確定に失敗しても、同じ相手の前の手順（作業フォルダ）は戻さない。
                             progress.changed.retain(|j| steps[*j].target != step.target);
+                            progress.uncertain.push(i);
                             break;
                         }
                     },
@@ -635,7 +616,7 @@ impl ShareSession {
                 None => false,
             };
             if changed || row || !step.quiet {
-                step.record(&mut tx, ctx, change).await?;
+                step.record(&mut tx, ctx, change, changed).await?;
             }
         }
         tx.commit().await?;
@@ -649,12 +630,15 @@ impl ShareSession {
     /// [`Self::undo_locked`] をやり直す（戻している途中で切れたときも同じ）。
     ///
     /// [`UNDO_RETRY`] を使い切ってもロックを取れなければ、権限が減る向きにだけ動かす（[`Self::settle_unlocked`]）。
-    async fn undo(&mut self, change: ShareChange, steps: &[ShareStep], progress: &Progress) {
+    async fn undo(
+        &mut self,
+        change: ShareChange,
+        mut steps: Vec<ShareStep>,
+        mut progress: Progress,
+    ) {
         // 実行した順の逆に戻し、失敗したらそこで止める。手順は、どこで止まっても作業フォルダの権限だけが残らない順に
         // 並んでいる（付与は会話 → フォルダ、解除はフォルダ → 会話）ので、逆に戻す途中で止まっても同じことが言える。
-        let order = progress.undo_order(steps);
-        let objects: Vec<&str> = order.iter().map(|i| steps[*i].obj.as_str()).collect();
-        let mut result = self.undo_locked(change, steps, progress, &order).await;
+        let mut result = self.undo_locked(change, &mut steps, &mut progress).await;
         for wait in UNDO_RETRY {
             if !matches!(result, Err(StorageError::Db(_) | StorageError::Busy)) {
                 break;
@@ -671,11 +655,13 @@ impl ShareSession {
             result = match fresh {
                 Ok(fresh) => {
                     self.lease = fresh;
-                    self.undo_locked(change, steps, progress, &order).await
+                    self.undo_locked(change, &mut steps, &mut progress).await
                 }
                 Err(e) => Err(e),
             };
         }
+        let order = progress.undo_order(change, &steps);
+        let objects: Vec<&str> = order.iter().map(|i| steps[*i].obj.as_str()).collect();
         let last = match result {
             Ok(()) => Ok(()),
             Err(StorageError::Authz(e)) => Err(e),
@@ -688,7 +674,8 @@ impl ShareSession {
                         "確定できなかった共有の付け外しの後を確かめられず、権限が無い側で終えました"
                     );
                 }
-                self.settle_unlocked(change, steps, progress, &order).await
+                self.settle_unlocked(change, &steps, &progress, &order)
+                    .await
             }
         };
         if let Err(e) = last {
@@ -709,8 +696,10 @@ impl ShareSession {
 
     /// ロックを取れないままの後始末。解除は付け直さない（成功した解除の後に権限を復活させない）。
     ///
-    /// 付与は、後から同じ付与が確定していなければ外す。DB が応えず確かめられないときも外す（監査の無い権限を
-    /// 残さない）。会話の共有が無くなる相手への自動の付与は、どちらでも外す。
+    /// 付与は、後から同じ付与が確定していなければ外す。会話の共有が無くなる相手への自動の付与は、解除でも外す。
+    ///
+    /// DB が応えず確かめられないときは、見ている手順を全部外す。同じ間に成功した別の共有まで外すことがあるが、監査の
+    /// 無い権限や、会話の共有相手に出ない相手の権限を残さない側を採る。
     async fn settle_unlocked(
         &self,
         change: ShareChange,
@@ -735,12 +724,7 @@ impl ShareSession {
                 })
                 .map(|s| s.step)
                 .collect(),
-            _ if change == ShareChange::Grant => order
-                .iter()
-                .filter(|i| progress.changed.contains(i))
-                .map(|i| &steps[*i])
-                .collect(),
-            _ => Vec::new(),
+            _ => order.iter().map(|i| &steps[*i]).collect(),
         };
         for step in revoke {
             step.write(self.authz.as_ref(), ctx, ShareChange::Revoke)
@@ -756,10 +740,11 @@ impl ShareSession {
     async fn undo_locked(
         &mut self,
         change: ShareChange,
-        steps: &[ShareStep],
-        progress: &Progress,
-        order: &[usize],
+        steps: &mut Vec<ShareStep>,
+        progress: &mut Progress,
     ) -> Result<(), StorageError> {
+        self.adopt_derived(steps, progress).await?;
+        let order = &progress.undo_order(change, steps);
         let (authz, ctx) = (self.authz.as_ref(), &self.ctx);
         let touched: Vec<&ShareStep> = order.iter().map(|i| &steps[*i]).collect();
         let (mut tx, _) = begin_on_nodes(self.lease.conn()?, ctx, &touched).await?;
@@ -769,7 +754,7 @@ impl ShareSession {
         for s in &settled {
             s.step.write(authz, ctx, s.to).await?;
             if s.retract {
-                s.step.record(&mut tx, ctx, s.to).await?;
+                s.step.record(&mut tx, ctx, s.to, true).await?;
             }
         }
         tx.commit().await?;
@@ -780,6 +765,74 @@ impl ShareSession {
             );
         }
         Ok(())
+    }
+
+    /// ロックが切れた間に、戻そうとしている会話の共有から自動の付与ができていれば、そのフォルダも手順に足してロックを取る。
+    ///
+    /// 会話に作業フォルダが無いうちに始めた共有は、フォルダの手順を持たない。間にフォルダができると、監査からしか
+    /// 見つけられない。
+    async fn adopt_derived(
+        &mut self,
+        steps: &mut Vec<ShareStep>,
+        progress: &mut Progress,
+    ) -> Result<(), StorageError> {
+        loop {
+            let mut found: Vec<ShareStep> = Vec::new();
+            for thread in progress.threads(steps) {
+                let tenant = self.ctx.tenant_id().to_owned();
+                let mut tx = self.tenant_tx().await?;
+                // org-sql: allow(作業フォルダの組織は会話を操作する人と違いうる。テナントと会話の UUID で絞る)
+                let folders: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT DISTINCT object_id, org FROM audit_log \
+                     WHERE tenant_id = $1 AND chained AND id > $2 AND action = $3 \
+                       AND metadata ->> 'thread' = $4 AND metadata ->> 'auto' = 'true' \
+                       AND metadata -> 'target' = $5",
+                )
+                .bind(tenant)
+                .bind(progress.before)
+                .bind(AuditAction::NodeShare.as_str())
+                .bind(thread.object_id.to_string())
+                .bind(json!(thread.target))
+                .fetch_all(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                for (folder, org) in folders {
+                    let Ok(folder) = Uuid::parse_str(&folder) else {
+                        continue;
+                    };
+                    let known = |s: &ShareStep| s.object_id == folder && s.target == thread.target;
+                    if !steps.iter().any(known) {
+                        let mut step = ShareStep::workspace(
+                            &self.ctx,
+                            folder,
+                            thread.object_id,
+                            &thread.target,
+                            thread.trace_id.as_deref(),
+                        );
+                        step.org = Some(org);
+                        found.push(step);
+                    }
+                }
+            }
+            for step in found {
+                progress.prior.push(false);
+                steps.push(step);
+            }
+            // 前の回で足したまま、ロックを取り直せなかったものも含める。
+            let mut ids = self.lease.ids();
+            let held = ids.len();
+            for step in steps.iter().filter(|s| s.scope == Scope::Workspace) {
+                if !ids.contains(&step.object_id) {
+                    ids.push(step.object_id);
+                }
+            }
+            if ids.len() == held {
+                return Ok(());
+            }
+            // 取る順（会話 → フォルダ）を守るため、全部取り直す。外している間に増えた分は、次の回で見る。
+            self.lease.release().await;
+            self.lease = ShareLease::acquire(&self.db, &self.ctx, ids).await?;
+        }
     }
 
     /// 写しを、戻した後のタプルに合わせる。

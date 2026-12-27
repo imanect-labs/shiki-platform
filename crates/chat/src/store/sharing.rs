@@ -291,10 +291,13 @@ impl ChatStore {
                             ShareStep::workspace(ctx, folder, thread_id, &target, None).quiet()
                         })
                         .collect();
-                    session
-                        .apply(ShareChange::Grant, &steps)
-                        .await
-                        .map_err(map_share)
+                    for batch in steps.chunks(SHARE_BATCH) {
+                        session
+                            .apply(ShareChange::Grant, batch)
+                            .await
+                            .map_err(map_share)?;
+                    }
+                    Ok(())
                 }
                 .boxed()
             })
@@ -368,12 +371,12 @@ fn share_steps(
     steps
 }
 
-/// 会話の削除で、1 回に確定する相手の数。監査のチェーンのロック（組織に 1 つ）と Tx を長く持たない。
-const REVOKE_BATCH: usize = 50;
+/// 会話の削除と自動の付与で、1 回に確定する相手の数。監査のチェーンのロック（組織に 1 つ）と Tx を長く持たない。
+const SHARE_BATCH: usize = 50;
 
 /// 消えていない会話の共有（viewer / commenter / editor）をすべて外し、外した件数を返す（会話の削除の前半）。
 ///
-/// [`REVOKE_BATCH`] 人ずつ確定する。途中で失敗したら、残りの相手は会話の共有相手に残るので、やり直しで外せる。
+/// [`SHARE_BATCH`] 人ずつ確定する。途中で失敗したら、残りの相手は会話の共有相手に残るので、やり直しで外せる。
 pub(super) async fn revoke_all_shares(
     authz: &dyn authz::AuthzClient,
     ctx: &AuthContext,
@@ -382,17 +385,23 @@ pub(super) async fn revoke_all_shares(
     folder: Option<Uuid>,
     trace_id: Option<&str>,
 ) -> Result<usize, ChatError> {
-    let shares: Vec<_> = authz
+    let tuples = authz
         .read_tuples(&ctx.ns().thread(&thread_id.to_string()), None)
         .await
-        .map_err(|e| map_share(e.into()))?
+        .map_err(|e| map_share(e.into()))?;
+    let owners: Vec<_> = tuples
+        .iter()
+        .filter(|t| Relation::parse(&t.relation) == Some(Relation::Owner))
+        .filter_map(|t| ShareTarget::parse_subject(&ctx.ns(), &t.user))
+        .collect();
+    let shares: Vec<_> = tuples
         .iter()
         .filter_map(|t| {
             let role = Relation::parse(&t.relation).and_then(ThreadRole::from_relation)?;
             Some((ShareTarget::parse_subject(&ctx.ns(), &t.user)?, role))
         })
         .collect();
-    for batch in shares.chunks(REVOKE_BATCH) {
+    for batch in shares.chunks(SHARE_BATCH) {
         let steps = share_steps(ShareChange::Revoke, ctx, thread_id, folder, batch, trace_id);
         session
             .apply(ShareChange::Revoke, &steps)
@@ -401,8 +410,15 @@ pub(super) async fn revoke_all_shares(
     }
     // 前の解除が途中で失敗し、権限は消えたのにフォルダの写しと監査だけが残った相手も、ここで片付ける。
     if let Some(folder) = folder {
-        let stale = session.stale_editors(folder).await.map_err(map_share)?;
-        for batch in stale.chunks(REVOKE_BATCH) {
+        // 会話の共有から付いたのに会話の相手でなくなった人の権限も、ここで外す（会話の持ち主は残す）。
+        let mut stale = session.stale_editors(folder).await.map_err(map_share)?;
+        stale.extend(
+            session
+                .orphan_editors(folder, thread_id, &owners)
+                .await
+                .map_err(map_share)?,
+        );
+        for batch in stale.chunks(SHARE_BATCH) {
             let steps: Vec<_> = batch
                 .iter()
                 .map(|target| ShareStep::workspace(ctx, folder, thread_id, target, trace_id))

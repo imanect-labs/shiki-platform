@@ -543,6 +543,9 @@ impl AuthzClient for Hooked {
         o: &FgaObject,
     ) -> Result<bool, AuthzError> {
         self.up()?;
+        if self.is_folder(o) && self.late.swap(false, Ordering::SeqCst) {
+            return Err(lost_reply());
+        }
         let changed = self.inner.write_tuple(s, r, o).await?;
         self.after(o, changed).await
     }
@@ -1484,4 +1487,240 @@ async fn delete_revokes_many_shares_in_batches() {
     .await
     .unwrap();
     assert_eq!((audits, commits), (60, 2));
+}
+
+/// 相手の多い自動の付与も、分けて確定する。
+#[tokio::test]
+async fn auto_grant_commits_in_batches() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    let thread = alice.ns().thread(&room.thread.to_string());
+    for i in 0..60 {
+        env.fga
+            .write_tuple(
+                &alice.ns().user(&format!("u{i}")),
+                Relation::Editor,
+                &thread,
+            )
+            .await
+            .unwrap();
+    }
+    room.chat
+        .grant_workspace_to_members(&alice, room.thread)
+        .await
+        .unwrap();
+    let (rows, commits): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(DISTINCT xmin::text) FROM node_direct_share \
+         WHERE tenant_id = $1 AND org = $2 AND node_id = $3",
+    )
+    .bind(alice.tenant_id())
+    .bind(alice.org())
+    .bind(room.folder)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!((rows, commits), (60, 2));
+}
+
+/// 作業フォルダの無い会話を共有した接続が切れた間に、フォルダができて自動の付与が走っても、補償は両方を外す。
+#[tokio::test]
+async fn undone_thread_share_finds_a_folder_created_meanwhile() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = Arc::new(room(&env, &alice, &alice, false).await);
+    let authz = {
+        let (pool, ctx, inner) = (env.pool.clone(), alice.clone(), room.clone());
+        Hooked::on(&env, room.thread, move || {
+            async move {
+                cut_lock(&pool, inner.thread).await;
+                inner.link(&ctx).await;
+                inner
+                    .chat
+                    .grant_workspace_to_members(&ctx, inner.thread)
+                    .await
+                    .unwrap();
+                Ok(())
+            }
+            .boxed()
+        })
+    };
+    chat_with(&env, authz)
+        .await
+        .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    room.assert_access(&env, &alice, "bob", false).await;
+}
+
+/// フォルダへの付与が時間切れになり、後から遅れて効いても、相手は会話の共有相手に出ていて、外せる。
+#[tokio::test]
+async fn late_folder_grant_stays_visible_in_the_thread() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    let authz = Hooked::on(&env, room.folder, || async { Ok(()) }.boxed());
+    authz.late.store(true, Ordering::SeqCst);
+    chat_with(&env, authz)
+        .await
+        .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    let folder = alice.ns().folder(&room.folder.to_string());
+    assert!(
+        !is_editor(&env, &alice, &folder, "bob").await,
+        "まだ効いていない"
+    );
+    env.fga
+        .write_tuple(&alice.ns().user("bob"), Relation::Editor, &folder)
+        .await
+        .unwrap();
+    room.assert_access(&env, &alice, "bob", true).await;
+    room.unshare(&alice, "bob").await;
+    room.assert_access(&env, &alice, "bob", false).await;
+}
+
+/// 会話の解除が遅れて効く間に自動の付与が走り、フォルダの権限だけが残っても、会話の削除が見つけて外す。
+/// ドライブで別に共有した相手と、会話の持ち主は残す。
+#[tokio::test]
+async fn delete_revokes_an_orphaned_folder_grant() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    env.service
+        .share_node(&alice, room.folder, &user("carol"), ShareRole::Editor, None)
+        .await
+        .unwrap();
+    let authz = Hooked::on(&env, room.thread, || async { Ok(()) }.boxed());
+    authz.late.store(true, Ordering::SeqCst);
+    chat_with(&env, authz)
+        .await
+        .unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    room.chat
+        .grant_workspace_to_members(&alice, room.thread)
+        .await
+        .unwrap();
+    let ns = alice.ns();
+    env.fga
+        .delete_tuple(
+            &ns.user("bob"),
+            Relation::Editor,
+            &ns.thread(&room.thread.to_string()),
+        )
+        .await
+        .unwrap();
+    let folder = ns.folder(&room.folder.to_string());
+    assert!(
+        is_editor(&env, &alice, &folder, "bob").await,
+        "権限だけが残っている"
+    );
+
+    room.chat
+        .delete_thread(&alice, room.thread, None)
+        .await
+        .unwrap();
+    room.assert_access(&env, &alice, "bob", false).await;
+    for id in ["alice", "carol"] {
+        assert!(is_editor(&env, &alice, &folder, id).await, "{id}");
+    }
+}
+
+/// 自動の付与が間に入った後、DB へ二度と繋がらなくても、会話の共有相手に出ない相手の権限を残さない（付与・解除）。
+#[tokio::test]
+async fn undo_without_database_leaves_no_folder_access() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    for revoke in [false, true] {
+        let room = Arc::new(room(&env, &alice, &alice, true).await);
+        if revoke {
+            room.share(&alice, "bob", ThreadRole::Editor).await;
+        }
+        let pool = PgPoolOptions::new()
+            .max_connections(3)
+            .connect_with((*env.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        // 付与なら会話を、解除ならフォルダを変えた直後（どちらも、もう片方を変える前）。
+        let first = if revoke { room.folder } else { room.thread };
+        let authz = {
+            let (watch, own) = (env.pool.clone(), pool.clone());
+            let (ctx, inner) = (alice.clone(), room.clone());
+            Hooked::on(&env, first, move || {
+                async move {
+                    cut_lock(&watch, inner.thread).await;
+                    inner
+                        .chat
+                        .grant_workspace_to_members(&ctx, inner.thread)
+                        .await
+                        .unwrap();
+                    tokio::spawn(async move { own.close().await });
+                    tokio::task::yield_now().await;
+                    Ok(())
+                }
+                .boxed()
+            })
+        };
+        let chat = ChatStore::connect(pool, authz, None).await.unwrap();
+        let bob = user("bob");
+        if revoke {
+            chat.unshare_thread(&alice, room.thread, &bob, ThreadRole::Editor, None)
+                .await
+        } else {
+            chat.share_thread(&alice, room.thread, &bob, ThreadRole::Editor, None)
+                .await
+        }
+        .unwrap_err();
+        for obj in [
+            alice.ns().folder(&room.folder.to_string()),
+            alice.ns().thread(&room.thread.to_string()),
+        ] {
+            assert!(
+                !is_editor(&env, &alice, &obj, "bob").await,
+                "revoke={revoke}"
+            );
+        }
+    }
+}
+
+/// 解除の途中で接続が切れて自動の付与が入り、会話の解除の応答も読み直しも失われても、フォルダの権限だけが残らない。
+#[tokio::test]
+async fn uncertain_revoke_after_an_auto_grant_leaves_no_folder_access() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = Arc::new(room(&env, &alice, &alice, true).await);
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    let blind = Hooked::lose_and_blind(&env, room.thread);
+    let hook: Hook = {
+        let (pool, ctx, inner) = (env.pool.clone(), alice.clone(), room.clone());
+        Box::new(move || {
+            async move {
+                cut_lock(&pool, inner.thread).await;
+                inner
+                    .chat
+                    .grant_workspace_to_members(&ctx, inner.thread)
+                    .await
+                    .unwrap();
+                Ok(())
+            }
+            .boxed()
+        })
+    };
+    let authz = Arc::new(Hooked {
+        inner: blind,
+        folder: room.folder,
+        hook: Mutex::new(Some(hook)),
+        unreadable: Arc::default(),
+        outage: None,
+        down: AtomicBool::new(false),
+        late: AtomicBool::new(false),
+    });
+    chat_with(&env, authz)
+        .await
+        .unshare_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    room.assert_access(&env, &alice, "bob", false).await;
 }
