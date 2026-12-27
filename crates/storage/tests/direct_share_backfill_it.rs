@@ -471,6 +471,8 @@ struct FailingReads {
     left: AtomicU32,
     /// 呼ばれた回数。
     calls: AtomicU32,
+    /// 最初に読んだ直後に外すタプル（読んでから行を書くまでの間の解除）。
+    revoke_after_read: std::sync::Mutex<Option<(Subject, Relation, FgaObject)>>,
 }
 
 #[async_trait]
@@ -516,7 +518,12 @@ impl AuthzClient for FailingReads {
                 body: "down".into(),
             });
         }
-        self.inner.read_tuples(o, r).await
+        let tuples = self.inner.read_tuples(o, r).await?;
+        let revoke = self.revoke_after_read.lock().unwrap().take();
+        if let Some((s, r, o)) = revoke {
+            self.inner.delete_tuple(&s, r, &o).await?;
+        }
+        Ok(tuples)
     }
     async fn list_objects(
         &self,
@@ -553,6 +560,7 @@ async fn failure_leaves_no_mark() {
             pass: AtomicU32::new(0),
             left: AtomicU32::new(5),
             calls: AtomicU32::new(0),
+            revoke_after_read: std::sync::Mutex::default(),
         };
         assert!(backfill_direct_shares(&e.pool, &authz).await.is_err());
         assert!(!e.marked().await);
@@ -597,6 +605,7 @@ async fn finished_units_survive_a_failure_in_the_same_page() {
             pass: AtomicU32::new(8),
             left: AtomicU32::new(u32::MAX),
             calls: AtomicU32::new(0),
+            revoke_after_read: std::sync::Mutex::default(),
         };
         assert!(backfill_direct_shares(&e.pool, &authz).await.is_err());
         assert_eq!(count().await, 8);
@@ -621,9 +630,10 @@ async fn retry_keeps_settled_units_and_counts() {
         e.forget_mirror().await;
         let authz = FailingReads {
             inner: e.fga.clone(),
-            pass: AtomicU32::new(8),
+            pass: AtomicU32::new(16),
             left: AtomicU32::new(1),
             calls: AtomicU32::new(0),
+            revoke_after_read: std::sync::Mutex::default(),
         };
         assert_eq!(
             backfill_direct_shares(&e.pool, &authz).await.unwrap(),
@@ -632,9 +642,10 @@ async fn retry_keeps_settled_units_and_counts() {
                 copied: 10
             }
         );
-        // 確定した 8 件 ＋ 失敗した単位の 1〜2 件（失敗した時点で残りは打ち切られうる）＋ やり直しの 2 件。
+        // 確定した 8 件とその確かめ直しの 8 件 ＋ 失敗した単位の 1〜2 件（失敗した時点で残りは打ち切られうる）
+        // ＋ やり直しの 2 件とその確かめ直しの 2 件。
         let calls = authz.calls.load(Ordering::SeqCst);
-        assert!((11..=12).contains(&calls), "{calls}");
+        assert!((21..=22).contains(&calls), "{calls}");
     })
     .await;
 }
@@ -826,6 +837,33 @@ async fn resync_adds_missing_rows_and_drops_stale_ones() {
             .await
             .unwrap();
         assert_eq!(e.mirror(folder).await, [editor("dave"), editor("kept")]);
+    })
+    .await;
+}
+
+/// タプルを読んでから行を足すまでの間に解除された共有は、足した後に確かめ直して消す。
+#[tokio::test]
+async fn unshare_between_read_and_insert_leaves_no_row() {
+    with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        let folder = e.folder(&alice, "解除").await;
+        for id in ["bob", "kept"] {
+            e.share(&alice, folder, &user(id), ShareRole::Viewer).await;
+        }
+        e.forget_mirror().await;
+        let authz = FailingReads {
+            inner: e.fga.clone(),
+            pass: AtomicU32::new(u32::MAX),
+            left: AtomicU32::new(0),
+            calls: AtomicU32::new(0),
+            revoke_after_read: std::sync::Mutex::new(Some((
+                alice.ns().user("bob"),
+                Relation::Viewer,
+                alice.ns().folder(&folder.to_string()),
+            ))),
+        };
+        backfill_direct_shares(&e.pool, &authz).await.unwrap();
+        assert_eq!(e.mirror(folder).await, [row("t1", "user:kept", "viewer")]);
     })
     .await;
 }

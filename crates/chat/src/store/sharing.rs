@@ -87,6 +87,7 @@ async fn live_workspace(
     ctx: &AuthContext,
     thread_id: Uuid,
 ) -> Result<Option<Uuid>, ChatError> {
+    let mut tx = session.tenant_tx().await.map_err(map_share)?;
     // org-sql: allow(会話の認可は OpenFGA のタプルで決め、org では絞らない。require_thread と同じ範囲で生存を見る)
     let folder: Option<Option<Uuid>> = sqlx::query_scalar(
         "SELECT workspace_folder_id FROM thread \
@@ -94,9 +95,10 @@ async fn live_workspace(
     )
     .bind(thread_id)
     .bind(ctx.tenant_id())
-    .fetch_optional(session.conn().map_err(map_share)?)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| map_share(e.into()))?;
+    tx.commit().await.map_err(|e| map_share(e.into()))?;
     folder.ok_or(ChatError::NotFound)
 }
 
@@ -109,7 +111,7 @@ impl ChatStore {
     ///
     /// - 読めなければ warn を残して [`ThreadAudience::Shared`] を返す。fail-closed を口の中に閉じ、呼び手が誤りを
     ///   「相手がいない」側に倒せないようにする。
-    /// - 監査は書かない（前例: [`Self::grant_workspace_to_members`] も owner かを確かめずに読み、監査を残さない）。
+    /// - 監査は書かない（判定のために読むだけで、何も変えず、中身も返さない）。
     /// - [`Self::list_thread_shares`] は使わない。Owner を要求するので持ち主でない editor が話すと deny の監査を残して
     ///   断られ、呼ぶたびに一覧の監査を書くため。
     pub(crate) async fn thread_audience(
@@ -366,7 +368,12 @@ fn share_steps(
     steps
 }
 
+/// 会話の削除で、1 回に確定する相手の数。監査のチェーンのロック（組織に 1 つ）と Tx を長く持たない。
+const REVOKE_BATCH: usize = 50;
+
 /// 消えていない会話の共有（viewer / commenter / editor）をすべて外し、外した件数を返す（会話の削除の前半）。
+///
+/// [`REVOKE_BATCH`] 人ずつ確定する。途中で失敗したら、残りの相手は会話の共有相手に残るので、やり直しで外せる。
 pub(super) async fn revoke_all_shares(
     authz: &dyn authz::AuthzClient,
     ctx: &AuthContext,
@@ -385,28 +392,27 @@ pub(super) async fn revoke_all_shares(
             Some((ShareTarget::parse_subject(&ctx.ns(), &t.user)?, role))
         })
         .collect();
-    let mut steps = share_steps(
-        ShareChange::Revoke,
-        ctx,
-        thread_id,
-        folder,
-        &shares,
-        trace_id,
-    );
+    for batch in shares.chunks(REVOKE_BATCH) {
+        let steps = share_steps(ShareChange::Revoke, ctx, thread_id, folder, batch, trace_id);
+        session
+            .apply(ShareChange::Revoke, &steps)
+            .await
+            .map_err(map_share)?;
+    }
     // 前の解除が途中で失敗し、権限は消えたのにフォルダの写しと監査だけが残った相手も、ここで片付ける。
     if let Some(folder) = folder {
-        for target in session.stale_editors(folder).await.map_err(map_share)? {
-            if !shares.contains(&(target.clone(), ThreadRole::Editor)) {
-                steps.push(ShareStep::workspace(
-                    ctx, folder, thread_id, &target, trace_id,
-                ));
-            }
+        let stale = session.stale_editors(folder).await.map_err(map_share)?;
+        for batch in stale.chunks(REVOKE_BATCH) {
+            let steps: Vec<_> = batch
+                .iter()
+                .map(|target| ShareStep::workspace(ctx, folder, thread_id, target, trace_id))
+                .collect();
+            session
+                .apply(ShareChange::Revoke, &steps)
+                .await
+                .map_err(map_share)?;
         }
     }
-    session
-        .apply(ShareChange::Revoke, &steps)
-        .await
-        .map_err(map_share)?;
     Ok(shares.len())
 }
 

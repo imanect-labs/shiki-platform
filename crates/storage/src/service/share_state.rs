@@ -48,15 +48,18 @@ impl StorageService {
         if node_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let shared: Vec<(Uuid, i32)> = crate::span_err::storage(
-            sqlx::query_as(SHARED_DEPTH_SQL)
+        let shared = async {
+            let mut tx = crate::db_tenant::begin_tenant_tx(&self.db, ctx.tenant()).await?;
+            let shared: Vec<(Uuid, i32)> = sqlx::query_as(SHARED_DEPTH_SQL)
                 .bind(ctx.tenant_id())
                 .bind(ctx.org())
                 .bind(node_ids)
-                .fetch_all(&self.db)
-                .await
-                .map_err(StorageError::from),
-        )?;
+                .fetch_all(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok::<_, StorageError>(shared)
+        };
+        let shared = crate::span_err::storage(shared.await)?;
         let mut states: HashMap<Uuid, ShareState> =
             node_ids.iter().map(|id| (*id, ShareState::None)).collect();
         for (id, depth) in shared {

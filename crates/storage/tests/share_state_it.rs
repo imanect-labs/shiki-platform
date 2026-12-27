@@ -265,8 +265,20 @@ struct Statements(Arc<AtomicUsize>);
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Statements {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        struct Reads(bool);
+        impl tracing::field::Visit for Reads {
+            fn record_debug(&mut self, f: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0 |= f.name() == "summary" && format!("{value:?}").contains("SELECT");
+                // テナント文脈を付ける文は、判定の問い合わせに数えない。
+                self.0 &= !format!("{value:?}").contains("set_config");
+            }
+        }
         if event.metadata().target() == "sqlx::query" {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            let mut reads = Reads(false);
+            event.record(&mut reads);
+            if reads.0 {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 }

@@ -47,8 +47,6 @@
 //!
 //! 写しは一覧の表示だけに使い、認可は OpenFGA で決まるので、次のずれは権限に影響しない。
 //!
-//! - タプルを読んでから行を書くまでの間に解除された共有は、写しに残りうる（「共有」と出続ける）。同じ相手・同じ役割を
-//!   もう一度解除すると、タプルが無くても行は消える。
 //! - リンクで開いた形跡のある人への明示の共有は、監査が保持期間で消えているか、前の版の会話の共有で付いたもの（監査は
 //!   会話の側にだけ残る）なら確かめられず、写らない。形跡のほうが全部消えていれば、旧いタプルを明示の共有として写す。
 //! - 版を入れ替えている間に、0181 より前の版のサーバー（会話の共有は、写しに書くようになる前の版）が
@@ -106,7 +104,7 @@ pub enum DirectShareBackfill {
 }
 
 /// 埋め戻すノード 1 件。
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct NodeRef {
     id: Uuid,
     tenant_id: String,
@@ -281,6 +279,8 @@ struct Progress {
     after: Uuid,
     /// いまのページで確定したノード（やり直しで読み直さない）。
     settled: HashSet<Uuid>,
+    /// 確定したが、まだ共有のロックの下で確かめ直していないノード（失敗しても、ここからやり直す）。
+    recheck: Vec<NodeRef>,
     nodes: u64,
     copied: u64,
 }
@@ -315,6 +315,7 @@ async fn copy_page(
     authz: &dyn AuthzClient,
     progress: &mut Progress,
 ) -> Result<bool, StorageError> {
+    recheck_nodes(db, authz, progress).await?;
     let page = next_page(db, progress.after).await?;
     let Some(last) = page.last().map(|n| n.id) else {
         return Ok(false);
@@ -333,13 +334,13 @@ async fn copy_page(
         let tenant = TenantId::parse(tenant).map_err(|e| StorageError::Integrity(e.to_string()))?;
         for unit in scope.chunks(READ_CONCURRENCY) {
             // 確定するたびに数える（後の単位が失敗しても、やり直しで二度読まず、件数も落とさない）。
-            let (copied, stale) = copy_unit(db, authz, &tenant, &org, unit).await?;
+            let (copied, recheck) = copy_unit(db, authz, &tenant, &org, unit).await?;
             progress.copied += copied;
-            for node in unit.iter().filter(|n| stale.contains(&n.id)) {
-                drop_stale(db, authz, &tenant, &org, node).await?;
-            }
             progress.nodes += unit.len() as u64;
             progress.settled.extend(unit.iter().map(|n| n.id));
+            let recheck = unit.iter().filter(|n| recheck.contains(&n.id)).cloned();
+            progress.recheck.extend(recheck);
+            recheck_nodes(db, authz, progress).await?;
         }
     }
     progress.after = last;
@@ -347,14 +348,28 @@ async fn copy_page(
     Ok(true)
 }
 
-/// ノードの写しから、OpenFGA にタプルの無い行を消す。共有のロックを取って読み直すので、同時の付け外しの行は消さない。
+/// 確かめ直しの残りを片付ける。
+async fn recheck_nodes(
+    db: &PgPool,
+    authz: &dyn AuthzClient,
+    progress: &mut Progress,
+) -> Result<(), StorageError> {
+    while let Some(node) = progress.recheck.last() {
+        drop_stale(db, authz, node).await?;
+        progress.recheck.pop();
+    }
+    Ok(())
+}
+
+/// ノードの写しから、OpenFGA にタプルの無い行を消す（古い行があったノードと、行を足したノードに行う）。共有のロックを取って読み直すので、同時の付け外しの行は消さない。
 async fn drop_stale(
     db: &PgPool,
     authz: &dyn AuthzClient,
-    tenant: &TenantId,
-    org: &str,
     node: &NodeRef,
 ) -> Result<(), StorageError> {
+    let tenant = &TenantId::parse(node.tenant_id.clone())
+        .map_err(|e| StorageError::Integrity(e.to_string()))?;
+    let org = node.org.as_str();
     let ctx = super::system_ctx(tenant.as_str(), org, "system:direct-share-backfill")?;
     let mut lease = ShareLease::acquire(db, &ctx, vec![node.id]).await?;
     let result = async {
@@ -379,7 +394,9 @@ async fn drop_stale(
         .await?
         .rows_affected();
         tx.commit().await?;
-        tracing::info!(node_id = %node.id, removed, "共有の無くなった相手の写しを消しました");
+        if removed > 0 {
+            tracing::info!(node_id = %node.id, removed, "共有の無くなった相手の写しを消しました");
+        }
         Ok(())
     }
     .await;
@@ -451,7 +468,7 @@ async fn copy_unit(
     .bind(&ids)
     .fetch_all(&mut *tx)
     .await?;
-    let stale: HashSet<Uuid> = existing
+    let mut recheck: HashSet<Uuid> = existing
         .into_iter()
         .filter(|(id, subject, relation)| {
             let key = (subject.clone(), relation.clone());
@@ -464,12 +481,14 @@ async fn copy_unit(
         .flat_map(|n| n.candidates.into_iter().map(move |c| (n.id, c)))
         .collect();
     let copied = if rows.is_empty() {
-        0
+        Vec::new()
     } else {
         insert(&mut tx, tenant, org, &rows).await?
     };
     tx.commit().await?;
-    Ok((copied, stale))
+    // 読んでから書くまでの間に解除された共有を足したかもしれないので、足したノードも確かめ直す。
+    recheck.extend(&copied);
+    Ok((copied.len() as u64, recheck))
 }
 
 /// ノードの直接のタプルから読み取ったもの。
@@ -537,13 +556,15 @@ fn candidates(ns: &Namespace<'_>, tuples: &[ReadTupleKey]) -> Vec<Candidate> {
 
 /// 候補のうち、共有リンクだけで付いたのではないものを写す（モジュールの doc の「写さないもの」）。
 ///
+/// 足した行のノードを返す（行の数だけ並ぶ）。
+///
 /// ノードの行を `FOR KEY SHARE` で押さえてから書く（完全削除が先なら書かず、後なら書いた行も一緒に消える）。
 async fn insert(
     conn: &mut PgConnection,
     tenant: &TenantId,
     org: &str,
     rows: &[(Uuid, Candidate)],
-) -> Result<u64, StorageError> {
+) -> Result<Vec<Uuid>, StorageError> {
     let nodes: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
     let subjects: Vec<&str> = rows.iter().map(|(_, c)| c.subject.as_str()).collect();
     let relations: Vec<&str> = rows.iter().map(|(_, c)| c.relation).collect();
@@ -560,7 +581,7 @@ async fn insert(
     .await?;
     // 台帳は取り消し済みの行も形跡に数える。node_id の索引は生きている行にしか無いので、ノードのリンクから主キー
     // （link_id, user_id）で引く。監査の役割は、書いていない古い行も形跡に数える。
-    let copied = sqlx::query(
+    let copied = sqlx::query_scalar(
         "INSERT INTO node_direct_share (tenant_id, org, node_id, subject, relation) \
          SELECT $1, $2, c.node_id, c.subject, c.relation \
            FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::bool[]) \
@@ -590,7 +611,7 @@ async fn insert(
                                   = jsonb_build_object('type', 'user', 'id', c.user_id) \
                               AND a.metadata ->> 'role' = c.relation \
                             ORDER BY a.id DESC LIMIT 1)) \
-         ON CONFLICT DO NOTHING",
+         ON CONFLICT DO NOTHING RETURNING node_id",
     )
     .bind(tenant.as_str())
     .bind(org)
@@ -603,9 +624,8 @@ async fn insert(
     .bind(AuditAction::NodeShareLinkRedeem.as_str())
     .bind(AuditAction::NodeShare.as_str())
     .bind(AuditAction::NodeUnshare.as_str())
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
+    .fetch_all(&mut *conn)
+    .await?;
     Ok(copied)
 }
 
