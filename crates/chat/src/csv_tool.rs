@@ -130,7 +130,10 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          CAST(\"区分\" AS VARCHAR) のように変換する。\
          一度に見える行は 50 行まで（超えた分は見えない）。\
          地図に出す座標は 10 進の緯度・経度（例 35.681236）だけ。空・0・数でない値・範囲の外（緯度は -90〜90、\
-         経度は -180〜180）など緯度・経度として読めない値は、推測や計算で直さず WHERE で除き、その行の数を count(*) で数える。";
+         経度は -180〜180）など緯度・経度として読めない値は、推測や計算で直さず除く。\
+         全部の件数と出せる件数は、行を目で数えず SQL で数えてから回答に書く（出せない件数は 2 つの差）: \
+         SELECT count(*) AS 全件, count(*) FILTER (WHERE TRY_CAST(\"緯度\" AS DOUBLE) BETWEEN -90 AND 90 \
+         AND TRY_CAST(\"経度\" AS DOUBLE) BETWEEN -180 AND 180 AND TRY_CAST(\"緯度\" AS DOUBLE) <> 0) AS 出せる件数 FROM data。";
 
 /// csv.query の入力スキーマ。追加テーブルの上限・名前規則は tabular の定義を参照する（単一定義）。
 fn query_input_schema() -> serde_json::Value {

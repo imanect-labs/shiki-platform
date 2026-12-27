@@ -283,7 +283,8 @@ test.describe("背景地図（map の renderMap）", () => {
     await expect(figure.getByTestId("basemap-card")).not.toContainText(/^地点 1$/);
     const before = await legend.evaluate((el) => el.scrollLeft);
     expect(before).toBeGreaterThan(1000);
-    await page.mouse.move(box.x + box.width / 2, box.y - 250);
+    // 地図の外へ外す（地図の上だと、ほかの札を指すことがある）。
+    await page.mouse.move(2, 2);
     await expect(figure.getByTestId("basemap-card")).toHaveText("地点 1");
     await page.waitForTimeout(1000);
     expect(Math.abs((await legend.evaluate((el) => el.scrollLeft)) - before)).toBeLessThan(5);
@@ -304,8 +305,11 @@ test.describe("背景地図（map の renderMap）", () => {
     const card = (await figure.getByTestId("basemap-card").boundingBox())!;
     expect(card.x).toBeGreaterThanOrEqual(map.x);
     expect(card.x + card.width).toBeLessThanOrEqual(map.x + map.width);
-    // 2 地点の間は 10 度（世界全体に引いた表示なら、画面上では数十 px に固まる）。
-    const xs = await figure.locator(".maplibregl-marker").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().x));
-    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(200);
+    // 狭い方（日付変更線の側）で囲む: 東の拠点（西経 172 度）が、西の拠点（東経 178 度）の右に来る。
+    const xs = await figure
+      .locator(".maplibregl-marker", { has: page.getByTestId("basemap-tag") })
+      .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().x));
+    expect(xs).toHaveLength(2);
+    expect(xs[1]! - xs[0]!).toBeGreaterThan(200);
   });
 });
