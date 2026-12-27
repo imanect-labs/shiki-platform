@@ -312,4 +312,27 @@ test.describe("背景地図（map の renderMap）", () => {
     expect(xs).toHaveLength(2);
     expect(xs[1]! - xs[0]!).toBeGreaterThan(200);
   });
+
+  test("地点が 1 つの図でも、全画面のパネルの下にピンが隠れない", async ({ page }) => {
+    await page.setViewportSize({ width: 700, height: 800 });
+    await mockMapApi(page, true);
+    await page.goto("/reference/yui");
+    const section = page.getByTestId("yui-map-single");
+    await section.scrollIntoViewIfNeeded();
+    const figure = section.getByTestId("basemap-figure");
+    await expect(figure).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
+    await figure.getByRole("button", { name: "全画面で表示", exact: true }).click();
+    const panel = figure.getByTestId("basemap-panel");
+    await expect(panel).toBeVisible();
+    // パネル（左に浮く）の右端より右にピンが来る。「全地点を表示」を押しても同じ。
+    const gap = async () => {
+      const p = (await panel.boundingBox())!;
+      const pin = (await figure.locator(".maplibregl-marker").first().boundingBox())!;
+      return pin.x - (p.x + p.width);
+    };
+    await expect.poll(gap).toBeGreaterThan(20);
+    await figure.getByRole("button", { name: "全地点を表示", exact: true }).click();
+    await page.waitForTimeout(800);
+    expect(await gap()).toBeGreaterThan(20);
+  });
 });

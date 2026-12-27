@@ -154,6 +154,13 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     bottom: Math.max(FIT_PADDING.bottom, insetsRef.current.bottom + 24),
   }));
   const fitPadding = () => fitPaddingRef.current();
+  /// 全地点を、カードの列・パネルを除いた範囲に収める（地点が 1 つなら、その範囲の真ん中に置く）。
+  const fitViewRef = React.useRef((m: MlMap, fig: MapFigure, animate: boolean) => {
+    const v = initialView(fig);
+    const { left, bottom } = insetsRef.current;
+    if (v.kind === "center") m.easeTo({ center: v.center, zoom: v.zoom, offset: [left / 2, -bottom / 2], animate });
+    else m.fitBounds(v.bounds, { padding: fitPaddingRef.current(), maxZoom: v.maxZoom, animate });
+  });
   /// 全画面の出入りの後、利用者が自分で地図を動かすまでは、パネル・カードの列の大きさが変わるたびに
   /// 全地点に合わせ直す（大きさが決まる前に合わせると、地点がパネルの下に入る）。
   const refitPendingRef = React.useRef(false);
@@ -284,7 +291,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
         loadedOnce = true;
         // 枠の大きさが決まってから全地点に合わせ直す（作った時点では一覧の幅が反映されていないことがある）。
         m.resize();
-        if (view.kind === "bounds") m.fitBounds(view.bounds, { padding: fitPadding(), maxZoom: view.maxZoom, animate: false });
+        fitViewRef.current(m, figure, false);
         addRouteLayer(m, figure, colors);
         markersRef.current = createFigureMarkers(maplibre, m, figure, {
           onHover: setHover,
@@ -355,8 +362,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
     const m = mapRef.current;
     if (!refitPendingRef.current || !m) return;
     m.resize();
-    const v = initialView(figure);
-    if (v.kind === "bounds") m.fitBounds(v.bounds, { padding: fitPaddingRef.current(), maxZoom: v.maxZoom, animate: false });
+    fitViewRef.current(m, figure, false);
   }, [insets.left, insets.bottom, phase, figure]); // eslint-disable-line react-hooks/exhaustive-deps
   // 左上の件数・右上の操作ボタンの大きさ（札とカードがその下に潜らないように）。
   const countRef = React.useRef<HTMLDivElement>(null);
@@ -393,8 +399,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
       refitPendingRef.current = true;
       requestAnimationFrame(() => {
         m.resize();
-        const v = initialView(figure);
-        if (v.kind === "bounds") m.fitBounds(v.bounds, { padding: fitPaddingRef.current(), maxZoom: v.maxZoom, animate: false });
+        fitViewRef.current(m, figure, false);
       });
     };
     document.addEventListener("fullscreenchange", onChange);
@@ -416,10 +421,7 @@ export function BasemapMap({ figure: latest, fallbackClassName }: { figure: MapF
   };
   const fitAll = () => {
     const m = mapRef.current;
-    if (!m) return;
-    const v = initialView(figure);
-    if (v.kind === "center") m.easeTo({ center: v.center, zoom: v.zoom, animate });
-    else m.fitBounds(v.bounds, { padding: fitPadding(), maxZoom: v.maxZoom, animate });
+    if (m) fitViewRef.current(m, figure, animate);
   };
   const toggleFullscreen = () => {
     const done = document.fullscreenElement ? document.exitFullscreen() : frameRef.current?.requestFullscreen();

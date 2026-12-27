@@ -33,7 +33,10 @@ export function routeFeature(figure: MapFigure): {
   const coords: Position[] = [];
   for (const stop of figure.route.stops) {
     const m = figure.markers.find((mk) => mk.label === stop);
-    if (m) coords.push([m.lng, m.lat]);
+    if (!m) continue;
+    // 前の地点から近い側へ結ぶ（日付変更線をまたぐとき、反対側へ世界を一周する線にしない）。
+    const prev = coords[coords.length - 1]?.[0] ?? m.lng;
+    coords.push([m.lng + 360 * Math.round((prev - m.lng) / 360), m.lat]);
   }
   if (coords.length < 2) return null;
   return {
