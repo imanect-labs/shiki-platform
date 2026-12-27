@@ -50,6 +50,10 @@ ENV NEXT_PUBLIC_GATEWAY_ORIGIN=${NEXT_PUBLIC_GATEWAY_ORIGIN} \
     NEXT_PUBLIC_OIDC_ISSUER=${NEXT_PUBLIC_OIDC_ISSUER} \
     NEXT_PUBLIC_COLLAB_WS_ORIGIN=${NEXT_PUBLIC_COLLAB_WS_ORIGIN}
 
+# このイメージのコミット。画面のエラーの記録の `release` に載る（src/lib/web-error.ts）。未指定なら載らない。
+ARG SHIKI_BUILD_COMMIT=
+ENV SHIKI_BUILD_COMMIT=${SHIKI_BUILD_COMMIT}
+
 ENV NODE_ENV=production
 # prebuild(gen:api) を飛ばして next build だけ走らせる。
 RUN pnpm exec next build

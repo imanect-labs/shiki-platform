@@ -30,7 +30,7 @@ pub use ack::{ack_consumers, register_ack_consumer, unregister_ack_consumer, RAG
 pub use delivery::{
     claim_probe, claim_table_undelivered, claim_undelivered, claim_undelivered_after,
     claim_undelivered_hinted, mark_delivered, register_consumer, register_consumer_on_pool,
-    registered_consumers, unregister_consumer, ClaimHints, ClaimPlan, ClaimProbe,
+    registered_consumers, unregister_consumer, ClaimHints, ClaimLock, ClaimPlan, ClaimProbe,
     CLAIM_FULL_SWEEP_INTERVAL, CLAIM_SWEEP_INTERVAL,
 };
 pub use gc::{
@@ -216,7 +216,7 @@ macro_rules! claim_sql {
              WHERE o.processed_at IS NULL ",
             $filter,
             "ORDER BY o.id \
-             FOR UPDATE OF o SKIP LOCKED \
+             FOR NO KEY UPDATE OF o SKIP LOCKED \
              LIMIT $1"
         )
     };
@@ -224,7 +224,8 @@ macro_rules! claim_sql {
 
 /// 未処理イベントを FIFO で `limit` 件まで取り出す（**呼び出し側の txn 上で**）。
 ///
-/// `FOR UPDATE SKIP LOCKED` で同時消費者が同じ行を二重に掴まないようにする。掴んだ行は
+/// `FOR NO KEY UPDATE SKIP LOCKED` で同時消費者が同じ行を二重に掴まないようにする（`FOR UPDATE` にすると、
+/// 台帳コンシューマの [`ClaimLock::Serialized`] の claim がこの行を飛ばして配送が遅れる）。掴んだ行は
 /// 同一 txn 内で処理 → [`mark_processed`] → commit する。commit 前に失敗すればロックが解放され
 /// **未処理のまま再配信**される（at-least-once）。
 pub async fn claim(conn: &mut PgConnection, limit: i64) -> Result<Vec<OutboxEvent>, StorageError> {

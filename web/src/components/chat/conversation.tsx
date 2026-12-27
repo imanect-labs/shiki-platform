@@ -765,7 +765,10 @@ export function Conversation({
           // 却下した操作は失敗ではなく「却下しました」と出す（3-A-8）。
           const tools = res.approved
             ? s.tools
-            : s.tools.map((t) => (t.id === res.tool_call_id ? { ...t, rejected: true } : t));
+            : // 呼び出し ID は使い回され得るので、結果がまだ無い（いま承認を待っていた）呼び出しにだけ付ける。
+              s.tools.map((t) =>
+                t.id === res.tool_call_id && t.ok === undefined ? { ...t, rejected: true } : t,
+              );
           return s.approval?.tool_call_id === res.tool_call_id
             ? { ...s, tools, approval: null, approvalPending: false }
             : { ...s, tools };

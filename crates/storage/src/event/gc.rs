@@ -83,7 +83,7 @@ pub(super) async fn lock_outbox_gc(conn: &mut PgConnection) -> Result<(), Storag
 /// ロックと `DELETE` を別の文にすると、ロックが最初の文の終わりで外れて相互排除が黙って効かなくなる
 /// （実際に結合テストが autocommit の接続で呼び、並行する fast-forward を FK 違反で落とした）。
 ///
-/// ⚠️ `SKIP LOCKED` の帰結として、**消費者が claim 中（`FOR UPDATE` 保持中）の行はその回スキップ
+/// ⚠️ `SKIP LOCKED` の帰結として、**消費者が claim 中（行ロックの保持中）の行はその回スキップ
 /// される**。GC は「消せるものを取りこぼさない」より「hot path をブロックしない」を優先する
 /// （取り逃した行は次周期で消える）。したがって単発呼び出しの戻り値が 0 でも「消すものが無い」とは
 /// 断定できない。滞留判定には [`outbox_backlog`] を使うこと。

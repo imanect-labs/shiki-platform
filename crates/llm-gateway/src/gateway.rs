@@ -165,7 +165,10 @@ impl LlmGateway {
         // 追う）ではなく、リダイレクトを追わない内部用クライアントを使う（shiki-http-trace）。
         let langfuse = match config.langfuse.as_ref() {
             Some(c) => {
+                // 無応答の送り先で生成の完了を止めないよう、応答ボディまで含む総期限を掛ける
+                // （`LangfuseClient` 側でも同じ期限で打ち切る）。
                 let lf_http = shiki_http_trace::internal_client_builder()
+                    .timeout(crate::langfuse::INGEST_TIMEOUT)
                     .build()
                     .map_err(|e| LlmError::Config(format!("langfuse http client: {e}")))?;
                 Some(LangfuseClient::new(lf_http, c))

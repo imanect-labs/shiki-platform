@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 
+import { ErrorReporter } from "@/components/errors/error-reporter";
+
 import { Providers } from "./providers";
 import "./globals.css";
 
@@ -26,6 +28,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="ja" suppressHydrationWarning>
       <body className="font-sans">
+        {/* 画面より先に効かせる（最初の描画で落ちても、ひな形と受け手が揃っているように）。 */}
+        <ErrorReporter />
         <Providers>{children}</Providers>
       </body>
     </html>

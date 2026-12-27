@@ -813,6 +813,31 @@ mod tests {
         assert!(errs.iter().any(|e| e.code == "ir.script_syntax"));
     }
 
+    /// まとめてコンパイルしても、誤りは書いた script のブロックに付く（間の正しい script・inline でないものを挟む）。
+    #[test]
+    fn v6_script_errors_point_at_their_own_blocks() {
+        let script = |id: &str, source: &str| json!({ "id": id, "type": "script.run", "params": { "source": { "inline": source } } });
+        let ir = json!({
+            "ir_version": 1, "name": "wf",
+            "nodes": [
+                script("ok", "function main() { return 1; }"),
+                script("broken", "function main( { return }"),
+                { "id": "by_ref", "type": "script.run",
+                    "params": { "source": { "artifact": "script:x@1" } } },
+                script("ok2", "function main(input) { return input; }"),
+                script("no_main", "function helper() { return 1; }"),
+            ],
+            "edges": []
+        });
+        let errs = validate(&ir, &catalog()).unwrap_err();
+        let at: Vec<_> = errs
+            .iter()
+            .filter(|e| e.code == "ir.script_syntax")
+            .map(|e| e.node_id.as_deref())
+            .collect();
+        assert_eq!(at, [Some("broken"), Some("no_main")]);
+    }
+
     #[test]
     fn v7_too_many_nodes() {
         let nodes: Vec<_> = (0..201)

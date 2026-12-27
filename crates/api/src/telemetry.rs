@@ -213,17 +213,43 @@ fn http_metrics() -> &'static HttpMetrics {
     })
 }
 
+/// OTel の trace が無いとき（OTLP 無効・span 無し）の代わりの trace_id を採番する。
+///
+/// 形式は OTel と同じ 128 bit（小文字 16 進 32 桁）で、全 0（INVALID）にはしない。
+/// 監査ログ・LLM 会計・Langfuse の突合の鍵は OTel の有無に関係なくこれで揃う。
+fn generate_trace_id() -> opentelemetry::trace::TraceId {
+    use rand::RngCore;
+    loop {
+        let mut bytes = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        let id = opentelemetry::trace::TraceId::from_bytes(bytes);
+        if id != opentelemetry::trace::TraceId::INVALID {
+            return id;
+        }
+    }
+}
+
+/// リクエストの trace_id を決める。OTel の span に trace があればそれを、無ければ採番する。
+fn resolve_trace_id(span_trace_id: opentelemetry::trace::TraceId) -> opentelemetry::trace::TraceId {
+    if span_trace_id == opentelemetry::trace::TraceId::INVALID {
+        generate_trace_id()
+    } else {
+        span_trace_id
+    }
+}
+
 /// リクエスト span に trace_id を記録し、基本メトリクス（件数/レイテンシ）を計上する。
 /// span は `make_request_span` で `trace_id` フィールドを Empty 宣言済みである前提。
+///
+/// trace_id は OTel が無効でも必ず採番する（[`resolve_trace_id`]）。監査ログ・Langfuse は
+/// これが無いと記録されない・突合できない（#646）。
 pub async fn observe(mut req: Request, next: Next) -> Response {
     let span = tracing::Span::current();
-    let trace_id = span.context().span().span_context().trace_id();
-    if trace_id != opentelemetry::trace::TraceId::INVALID {
-        span.record("trace_id", tracing::field::display(trace_id));
-        // ハンドラ（監査ログ）が trace_id を参照できるよう extension に載せる。
-        req.extensions_mut()
-            .insert(crate::extract::TraceId(trace_id.to_string()));
-    }
+    let trace_id = resolve_trace_id(span.context().span().span_context().trace_id());
+    span.record("trace_id", tracing::field::display(trace_id));
+    // ハンドラ（監査ログ・LLM 会計・Langfuse）が trace_id を参照できるよう extension に載せる。
+    req.extensions_mut()
+        .insert(crate::extract::TraceId(trace_id.to_string()));
 
     let method = req.method().as_str().to_owned();
     // 生パスは記録しない（この event は span event として Tempo にも出る）。ルートテンプレート
@@ -316,6 +342,27 @@ mod tests {
             .iter()
             .chain(unmatched.iter())
             .all(|kv| kv.key.as_str() != "path"));
+    }
+
+    #[test]
+    fn resolve_trace_id_generates_when_otel_has_none() {
+        use opentelemetry::trace::TraceId;
+        let a = resolve_trace_id(TraceId::INVALID);
+        let b = resolve_trace_id(TraceId::INVALID);
+        assert_ne!(a, TraceId::INVALID);
+        assert_ne!(a, b, "リクエストごとに別の値になる");
+        let s = a.to_string();
+        assert_eq!(s.len(), 32);
+        assert!(s
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+    }
+
+    #[test]
+    fn resolve_trace_id_keeps_otel_trace_id() {
+        use opentelemetry::trace::TraceId;
+        let otel = TraceId::from_hex("4bf92f3577b34da6a3ce929d0e0e4736").unwrap();
+        assert_eq!(resolve_trace_id(otel), otel);
     }
 
     #[test]

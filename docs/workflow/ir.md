@@ -926,7 +926,7 @@ AI 編集も dnd 保存も**同一エンドポイント・同一パイプライ�
 | V3 | 語彙照合 | ノード type・declared_scopes・ツール名・モデル名を codegen 語彙と登録カタログ（モデルは組織が許可したもの・本人専用を除く）の閉じた集合へ照合。モデルの種類（文章を生成する chat・判定用の decision）。イベント source とトリガ・wait(event) の scope の形（§6.2・§7.5）。agent.invoke の道具と web.fetch の宛先（§7.4） | `ir.unknown_scope`・`ir.unknown_model`・`ir.model_choice_disabled`・`ir.model_modality_mismatch`・`ir.model_unavailable_for_user`・`ir.unknown_event_source`・`ir.bad_event_scope`・`ir.unknown_tool`・`ir.missing_egress`・`ir.bad_host`・`ir.host_outside_ceiling` |
 | V4 | 参照存在 | skill（レジストリ＋インストール済み）・secret（存在＋宛先束縛がノード URL ホストを許容）・テーブル/フォルダ/ファイル id・Webhook の受け口（このワークフローのもの・トリガごとに別・§6.5） | `ir.unknown_skill`・`ir.unknown_table`・`ir.unknown_folder`・`ir.unknown_file`・`ir.field_not_indexed`・`ir.field_not_usable`・`ir.status_not_writable`・`ir.unknown_webhook`・`ir.duplicate_webhook` |
 | V5 | データフロー | `$from` の祖先性（map 領域の中は囲む map ノードの祖先も）・default 要否・条件木の型整合（静的に分かる範囲）・regex コンパイル・出力の形から決まる範囲の `$from` の path（GAP-137） | `ir.bad_ref`・`ir.unknown_output_path` |
-| V6 | script コンパイル | inline script の swc パース・禁止構文（[script.md](./script.md) §3。artifact 参照は version 固定なので存在のみ） | `ir.script_syntax` |
+| V6 | script コンパイル | inline script の swc パース・禁止構文（[script.md](./script.md) §3。artifact 参照は version 固定なので存在のみ） | `ir.script_syntax`・`ir.script_unavailable`（混雑などで確かめられなかった・やり直せる） |
 | V7 | 上限 | ノード ≤ 200・エッジ ≤ 500・IR ≤ 1MB・条件木深さ ≤ 5・テンプレ var 数 ≤ 50・承認の期限 < `run_timeout_sec`・`workflow.reply` ≤ 10・agent.invoke の手順・時間・トークン・依頼の大きさ（§7.4）・ノードの `timeout_sec`（1〜ノード種の上限・agent.invoke は `max_duration_sec` 以上・§4） | `ir.limit_exceeded` |
 
 各ステージの詳細:

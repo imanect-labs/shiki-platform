@@ -231,22 +231,31 @@ pub(super) fn extract_host(url: &str) -> Option<String> {
 }
 
 /// V6: inline script のコンパイル検証（禁止構文・swc パース）。
+///
+/// 1 つの IR の script はまとめてコンパイルし、上限（CPU 時間・経過時間）を合計に掛ける。上限に達した script が
+/// あれば、その後ろの script は確かめずにその誤りだけを返す（どちらにしても保存は止まる）。
 pub(super) fn v6_script(ir: &WorkflowIr, errors: &mut Vec<ValidationError>) {
-    for node in &ir.nodes {
-        if node.node_type != NodeType::ScriptRun.as_str() {
-            continue;
-        }
-        let Some(source) = node
-            .params
-            .get("source")
-            .and_then(|s| s.get("inline"))
-            .and_then(|v| v.as_str())
-        else {
-            continue; // artifact 参照は存在検証のみ（Stage A は inline を検証）。
-        };
-        if let Err(e) = script_runtime::compile::compile(source) {
+    use script_runtime::compile::{compile_batch, CompileError};
+
+    let (nodes, sources): (Vec<_>, Vec<_>) = ir
+        .nodes
+        .iter()
+        .filter(|node| node.node_type == NodeType::ScriptRun.as_str())
+        .filter_map(|node| {
+            // artifact 参照は存在検証のみ（Stage A は inline を検証）。
+            let source = node.params.get("source")?.get("inline")?.as_str()?;
+            Some((node, source))
+        })
+        .unzip();
+    for (node, result) in nodes.iter().zip(compile_batch(&sources)) {
+        if let Err(e) = result {
+            // 混雑などソースと関係ない失敗は、書き直しではなくやり直しを求める別のコードにする。
+            let code = match e {
+                CompileError::Unavailable(_) => "ir.script_unavailable",
+                _ => "ir.script_syntax",
+            };
             errors.push(
-                ValidationError::new("ir.script_syntax", format!("script コンパイルエラー: {e}"))
+                ValidationError::new(code, format!("script コンパイルエラー: {e}"))
                     .at_node(&node.id),
             );
         }

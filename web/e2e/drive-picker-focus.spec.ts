@@ -115,8 +115,12 @@ test("ドライブから選ぶ: チャットの添付は、閉じると「+」�
   const plus = page.getByRole("button", { name: "追加メニューを開く" }).first();
   // 画面が動き出す前に押してもメニューは開かない（BUG-159）。PC の幅のメニューのボタンになるのを待つ。
   await expect(plus).toHaveAttribute("aria-haspopup", "menu", { timeout: 30_000 });
+  // 入力欄（後から読み込む）が、出た瞬間の自動フォーカスを取り終えてから「+」へ移る。先に移ると、そのフォーカスで
+  // 「+」から外され、Enter が入力欄へ入ってメニューが開かない（#1484）。
+  await expect(page.getByLabel("メッセージを入力")).toBeFocused();
 
   await plus.focus();
+  await expect(plus).toBeFocused();
   await page.keyboard.press("Enter");
   const item = page.getByRole("menuitem", { name: "ドライブから選択" });
   await expect(item).toBeVisible();
