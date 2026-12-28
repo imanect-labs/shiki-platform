@@ -461,6 +461,19 @@ async fn align(db: &PgPool, authz: &dyn AuthzClient, node: &NodeRef) -> Result<(
         let (subjects, relations): (Vec<String>, Vec<String>) = read.held.into_iter().unzip();
         let mut tx = sqlx::Connection::begin(lease.conn()?).await?;
         crate::db_tenant::set_tenant(&mut tx, tenant).await?;
+        // 写しより先にノードの行を押さえる。完全削除もノード → 写しの順に押さえるので、逆にするとデッドロックする。
+        let live: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM node WHERE id = $1 AND tenant_id = $2 AND org = $3 FOR KEY SHARE",
+        )
+        .bind(node.id)
+        .bind(tenant.as_str())
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if live.is_none() {
+            // 完全に削除された（写しも一緒に消えている）。
+            return Ok(());
+        }
         let removed = sqlx::query(
             "DELETE FROM node_direct_share s \
               WHERE s.tenant_id = $1 AND s.org = $2 AND s.node_id = $3 \

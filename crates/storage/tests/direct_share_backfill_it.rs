@@ -1014,3 +1014,72 @@ async fn copies_workspace_editors_despite_a_link_history() {
     })
     .await;
 }
+
+/// 完全削除（ノードの行を押さえてから写しを消す）と重なっても、互いに待ち合わない。
+#[tokio::test]
+async fn sync_does_not_deadlock_with_a_purge() {
+    with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        let folder = e.folder(&alice, "作業").await;
+        // 消える行（gone）と、足す行（kept）の両方がある状態にする。
+        e.share(&alice, folder, &user("kept"), ShareRole::Viewer)
+            .await;
+        e.forget_mirror().await;
+        sqlx::query(
+            "INSERT INTO node_direct_share (tenant_id, org, node_id, subject, relation) \
+             VALUES ('t1', $1, $2, 'user:gone', 'viewer')",
+        )
+        .bind(ORG)
+        .bind(folder)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+
+        let mut purge = e.pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *purge)
+            .await
+            .unwrap();
+        sqlx::query("SELECT 1 FROM node WHERE id = $1 FOR UPDATE")
+            .bind(folder)
+            .execute(&mut *purge)
+            .await
+            .unwrap();
+        let (pool, fga, ctx) = (e.pool.clone(), e.fga.clone(), alice.clone());
+        let sync =
+            tokio::spawn(
+                async move { sync_direct_shares(&pool, fga.as_ref(), &ctx, folder).await },
+            );
+        let mut waiting = false;
+        for _ in 0..100 {
+            waiting = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(waiting, "写しの合わせ直しが、ノードの行を待つ");
+        for sql in [
+            "DELETE FROM node_direct_share WHERE node_id = $1",
+            "DELETE FROM node_closure WHERE descendant = $1",
+            "DELETE FROM node WHERE id = $1",
+        ] {
+            sqlx::query(sql)
+                .bind(folder)
+                .execute(&mut *purge)
+                .await
+                .expect("完全削除が中断されない");
+        }
+        purge.commit().await.unwrap();
+        sync.await.unwrap().expect("合わせ直しも失敗しない");
+        assert_eq!(e.mirror(folder).await, []);
+    })
+    .await;
+}
