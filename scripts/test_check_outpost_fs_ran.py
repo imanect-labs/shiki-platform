@@ -74,7 +74,7 @@ class OutpostFsRanTest(unittest.TestCase):
         for f, name in ran.LINUX_ONLY:
             with self.subTest(test=name):
                 self.assertRegex((ran.CRATE / f).read_text(encoding="utf-8"),
-                                 rf'#\[cfg\(target_os = "linux"\)\]\n#\[test\]\nfn {name}\(')
+                                 rf'#\[cfg\(target_os = "linux"\)\]\n *#\[test\]\n *fn {name}\(')
 
     def test_skipped_failed_or_unfinished_runs_fail(self):
         want = ran.required("macos")

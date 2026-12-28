@@ -128,23 +128,36 @@ pub(crate) fn refuse_blocking_mounts(real: &Path) -> Result<()> {
 
 /// `mount` が `real` の中（`real` そのものは含まない）にあるかもしれないか。言い切れないときは「ある」とする。
 fn may_contain(real: &Path, mount: &Path) -> bool {
-    let (real, mount) = (parts(real), parts(mount));
-    mount.len() > real.len() && real.iter().zip(&mount).all(|(a, b)| may_be_same(a, b))
+    let inside = |real: &[String], mount: &[String]| {
+        mount.len() > real.len() && real.iter().zip(mount).all(|(a, b)| may_be_same(a, b))
+    };
+    let (reals, mounts) = (spellings(real), spellings(mount));
+    reals
+        .iter()
+        .any(|real| mounts.iter().any(|mount| inside(real, mount)))
 }
 
-/// 同じ場所を指す別名をそろえて、要素に分ける。`/Users` の実体は `/System/Volumes/Data/Users` にある。
-fn parts(path: &Path) -> Vec<String> {
-    let text = path.to_string_lossy().to_lowercase();
-    let text = text.strip_prefix("/system/volumes/data/").unwrap_or(&text);
-    text.split('/')
+/// 同じ場所を指しうる書き方を、要素に分けて返す。`/Users` の実体は `/System/Volumes/Data/Users` にあるので、
+/// 書かれたままのものと、`/System/Volumes/Data` を最上位とみなしたものの 2 通りがある。
+fn spellings(path: &Path) -> Vec<Vec<String>> {
+    let parts: Vec<String> = path
+        .to_string_lossy()
+        .to_lowercase()
+        .split('/')
         .filter(|part| !part.is_empty())
         .map(str::to_owned)
-        .collect()
+        .collect();
+    let mut out = vec![parts.clone()];
+    if parts.starts_with(&["system", "volumes", "data"].map(str::to_owned)) {
+        out.push(parts[3..].to_vec());
+    }
+    out
 }
 
-/// ASCII でない名前は、正規化（NFC / NFD）が違うだけの同じ名前かもしれないので、同じとみなす。
+/// ASCII でない文字を含む名前は、別の書き方の同じ名前かもしれない（NFC と NFD、`K` と U+212A など）。
+/// どちらかに含まれていれば、同じとみなす。
 fn may_be_same(a: &str, b: &str) -> bool {
-    a == b || !(a.is_ascii() || b.is_ascii())
+    a == b || !a.is_ascii() || !b.is_ascii()
 }
 
 #[cfg(test)]
@@ -169,7 +182,20 @@ mod tests {
             ("/Users/me/Work", "/Volumes/nas", false),
             ("/Users/me/Work", "/", false),
             ("/Volumes/usb", "/Volumes/usb", false),
-            ("/Users/me/資料", "/Users/me/other/nas", false),
+            // 最上位そのもの・その上を許可したとき。
+            ("/System/Volumes/Data", "/System/Volumes/Data/nas", true),
+            ("/System/Volumes/Data", "/Users/me/nas", true),
+            ("/System/Volumes/Data", "/Volumes/usb", true),
+            ("/System/Volumes", "/System/Volumes/Data", true),
+            // `;` と U+037E は、正規化すると同じ名前になる。
+            ("/Users/me/a;b", "/Users/me/a\u{37e}b/nas", true),
+            ("/Users/me/a\u{37e}b", "/Users/me/a;b/nas", true),
+            // 言い切れないので断る。
+            ("/Users/me/資料", "/Users/me/other/nas", true),
+            ("/Users/me/資料", "/Volumes/nas/share/a", false),
+            // ふつうの一時フォルダは、いつもある最上位のマウントに巻き込まれない。
+            ("/private/var/folders/a", "/System/Volumes/Data", false),
+            ("/private/var/folders/a", "/System/Volumes/VM", false),
         ] {
             assert_eq!(
                 may_contain(Path::new(real), Path::new(mount)),

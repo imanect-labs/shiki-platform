@@ -49,21 +49,54 @@ pub(crate) fn steps_to(real: &Path) -> Vec<PathBuf> {
     steps
 }
 
+/// 許可したフォルダの上の段を、種類を調べるためだけに開く。
+#[cfg(target_os = "linux")]
+pub(crate) fn open_step(path: &Path) -> Result<File> {
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    rustix::fs::openat(CWD, path, flags, Mode::empty())
+        .map(File::from)
+        .map_err(from_errno)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn open_step(path: &Path) -> Result<File> {
+    open_root(path)
+}
+
+/// 移動すると変更時刻が変わると確かめたファイルシステムだけを通す。
+///
+/// `statfs` の番号は ext2・ext3・ext4 で同じなので、マウントの一覧にある名前で見分ける。
 /// ここに足す前に、そのファイルシステムを一時フォルダにして、このクレートの全テストを回す。
 #[cfg(target_os = "linux")]
-pub(crate) fn check_filesystem(path: &Path) -> Result<()> {
-    const EXT4: u32 = 0xEF53;
-    const TMPFS: u32 = 0x0102_1994;
-    let kind = rustix::fs::statfs(path).map_err(from_errno)?.f_type;
-    match u32::try_from(kind) {
-        Ok(EXT4 | TMPFS) => Ok(()),
+pub(crate) fn check_filesystem(handle: &File) -> Result<()> {
+    use rustix::fs::{AtFlags, StatxFlags};
+
+    let stat = rustix::fs::statx(handle, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
+        .map_err(from_errno)?;
+    if stat.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+        return Err(Error::Unsupported);
+    }
+    let mounts = std::fs::read("/proc/self/mountinfo").map_err(|e| from_io(&e))?;
+    match filesystem_name(&String::from_utf8_lossy(&mounts), stat.stx_mnt_id) {
+        Some("ext4" | "tmpfs") => Ok(()),
         _ => Err(Error::InvalidRoot),
     }
 }
 
+/// `/proc/self/mountinfo` から、マウントの番号に当たるファイルシステムの名前を取る。
+///
+/// 1 行は「番号 親 … 任意の数の欄 - 名前 …」。パスの空白は `\040` と書かれるので、` - ` は区切りにしか出ない。
+#[cfg(target_os = "linux")]
+fn filesystem_name(mountinfo: &str, mount: u64) -> Option<&str> {
+    let line = mountinfo
+        .lines()
+        .find(|line| line.split(' ').next().and_then(|id| id.parse().ok()) == Some(mount))?;
+    line.split_once(" - ")?.1.split(' ').next()
+}
+
 #[cfg(target_os = "macos")]
-pub(crate) fn check_filesystem(path: &Path) -> Result<()> {
-    let stat = rustix::fs::statfs(path).map_err(from_errno)?;
+pub(crate) fn check_filesystem(handle: &File) -> Result<()> {
+    let stat = rustix::fs::fstatfs(handle).map_err(from_errno)?;
     let name = stat.f_fstypename.map(i8::cast_unsigned);
     if name.starts_with(b"apfs\0") {
         Ok(())
@@ -324,6 +357,31 @@ mod tests {
             from_io(&io::Error::other("x")),
             Error::Io { code: None, .. }
         ));
+    }
+
+    #[test]
+    fn デバイスは扱わない種類になる() {
+        let null = File::open("/dev/null").expect("/dev/null");
+        assert_eq!(facts(&null).expect("調べる").class, Class::Other);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ext2_と_ext3_は_ext4_と見分けて断る() {
+        let mountinfo = "\
+28 1 254:0 / / rw,relatime - ext4 /dev/vda rw
+30 28 7:0 / /mnt/a\\040-\\040b rw master:1 shared:2 - ext2 /dev/loop0 rw
+31 28 7:1 / /mnt/c rw - ext3 /dev/loop1 rw
+310 28 0:5 / /dev/shm rw - tmpfs tmpfs rw";
+        for (mount, want) in [
+            (28, Some("ext4")),
+            (30, Some("ext2")),
+            (31, Some("ext3")),
+            (310, Some("tmpfs")),
+            (3, None),
+        ] {
+            assert_eq!(filesystem_name(mountinfo, mount), want, "{mount}");
+        }
     }
 
     #[cfg(target_os = "macos")]

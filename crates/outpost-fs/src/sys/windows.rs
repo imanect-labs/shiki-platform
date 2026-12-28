@@ -63,8 +63,8 @@ pub(crate) fn real_path(path: &Path) -> Result<PathBuf> {
 }
 
 /// ここに足す前に、そのファイルシステムを一時フォルダにして、このクレートの全テストを回す。
-pub(crate) fn check_filesystem(path: &Path) -> Result<()> {
-    let name = ffi::filesystem_name(&open_real(path)?).map_err(|e| from_io(&e))?;
+pub(crate) fn check_filesystem(handle: &File) -> Result<()> {
+    let name = ffi::filesystem_name(handle).map_err(|e| from_io(&e))?;
     if name == "NTFS" {
         Ok(())
     } else {
@@ -83,14 +83,14 @@ pub(crate) fn steps_to(real: &Path) -> Vec<PathBuf> {
 }
 
 pub(crate) fn probe_path(path: &Path) -> Result<Facts> {
-    facts(&open_real(path)?)
+    facts(&open_step(path)?)
 }
 
 /// リンクを解いたパス（`real_path` が返す `\\?\C:\…` の形）を、属性を見るためだけに開く。
 ///
 /// `open_root` と違い、BACKUP_SEMANTICS を付けない。付けると、バックアップの特権が有効なプロセス（管理者が
 /// Git Bash から起こしたものなど）が DACL を素通りし、「開けるのに、ほかの環境では使えない」を見逃す。
-fn open_real(path: &Path) -> Result<File> {
+pub(crate) fn open_step(path: &Path) -> Result<File> {
     ffi::open_at(None, &nt_path(path)?, 0, 0).map_err(from_status)
 }
 

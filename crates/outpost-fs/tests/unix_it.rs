@@ -32,13 +32,9 @@ fn fifo_socket_and_device_are_not_opened() {
         );
         assert_eq!(read(&root, name), Err(Error::Unsupported), "{name}");
     }
-    // macOS の /dev は、確かめていないファイルシステムなので、許可するフォルダにできない。
+    // /dev は、確かめていないファイルシステムなので、許可するフォルダにできない。
     let dev = Root::open(Path::new("/dev"), Limits::default());
-    if cfg!(target_os = "linux") {
-        assert_eq!(read(&dev.expect("/dev"), "null"), Err(Error::Unsupported));
-    } else {
-        assert_eq!(dev.err(), Some(Error::InvalidRoot));
-    }
+    assert_eq!(dev.err(), Some(Error::InvalidRoot));
     assert!(start.elapsed() < Duration::from_secs(5), "待たされた");
 }
 

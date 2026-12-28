@@ -4,7 +4,8 @@
 //! - `open_root(path)` 許可したフォルダを、最後の要素のリンクをたどらずに開く
 //! - `real_path(path)` / `steps_to(real)` リンクを解いたパスと、移動が無いかを確かめる段
 //! - `probe_path(path)` パスで調べる。最後の要素のリンクはたどらない
-//! - `check_filesystem(path)` 移動すると変更時刻が変わると確かめたファイルシステムだけを通す（`trail` の前提）
+//! - `open_step(path)` 許可したフォルダの上の段を、調べるためだけに開く
+//! - `check_filesystem(handle)` 移動すると変更時刻が変わると確かめたファイルシステムだけを通す（`trail` の前提）
 //! - `refuse_blocking_mounts(real)` 中に、応答しないと待たされ続けるマウントがあれば断る
 //! - `probe(dir, name)` 中身に触らず（待たされず・ダウンロードを起こさず）に調べる。リンクはたどらない
 //! - `open_dir` / `open_list` / `open_file` `dir` の直下の `name` を、リンクをたどらずに開く

@@ -26,6 +26,9 @@ struct Inner {
     real: Vec<PathBuf>,
     handle: File,
     id: FileId,
+    /// 許可したフォルダの上の段にある、別のボリューム（macOS の `/` など）。種類を確かめたハンドルごと持つ。
+    /// 開いている間は、その番号が別のボリュームに使い回されない。
+    other_volumes: Vec<(u64, File)>,
     limits: Limits,
 }
 
@@ -70,17 +73,16 @@ impl Root {
         }
         let real = sys::real_path(&path)?;
         sys::refuse_blocking_mounts(&real)?;
-        let real = sys::steps_to(&real);
-        for step in &real {
-            sys::check_filesystem(step)?;
-        }
-        let inner = Inner {
+        sys::check_filesystem(&handle)?;
+        let mut inner = Inner {
             path,
-            real,
+            real: sys::steps_to(&real),
             handle,
             id: facts.id,
+            other_volumes: Vec::new(),
             limits,
         };
+        inner.verify_other_volumes()?;
         // 操作のたびに要る条件を、ここで確かめる。開けたのに何も読めない、を防ぐ。
         inner.walk_to_root()?;
         Ok(Self {
@@ -192,6 +194,37 @@ impl Inner {
         }
     }
 
+    /// 上の段にある別のボリュームも、確かめたファイルシステムかを調べる。
+    ///
+    /// 種類はボリュームごとに決まるので、ボリュームの番号と一緒に、**同じハンドルから**取る。道筋をたどるときは、
+    /// ここで確かめた番号だけを通す（`step`）。
+    fn verify_other_volumes(&mut self) -> Result<()> {
+        for path in &self.real {
+            if self.is_verified(sys::probe_path(path)?.id.volume) {
+                continue;
+            }
+            let handle = sys::open_step(path)?;
+            sys::check_filesystem(&handle)?;
+            let volume = sys::facts(&handle)?.id.volume;
+            self.other_volumes.push((volume, handle));
+        }
+        Ok(())
+    }
+
+    fn is_verified(&self, volume: u64) -> bool {
+        volume == self.id.volume || self.other_volumes.iter().any(|(v, _)| *v == volume)
+    }
+
+    /// 許可したフォルダまでの 1 段。
+    fn step(&self, path: &Path) -> Result<Facts> {
+        let facts = sys::probe_path(path)?;
+        if self.is_verified(facts.id.volume) {
+            Ok(facts)
+        } else {
+            Err(Error::RootUnavailable)
+        }
+    }
+
     /// 許可したフォルダまでの道筋。
     ///
     /// 許可したフォルダ自身や、その上のフォルダが外へ移されて戻された場合も、見つけられるようにする。
@@ -200,8 +233,8 @@ impl Inner {
         let mut trail: Option<Trail> = None;
         for path in &self.real {
             match trail.as_mut() {
-                None => trail = Some(Trail::start(|| sys::probe_path(path))?),
-                Some(trail) => trail.pass(|| sys::probe_path(path))?,
+                None => trail = Some(Trail::start(|| self.step(path))?),
+                Some(trail) => trail.pass(|| self.step(path))?,
             }
         }
         match trail {

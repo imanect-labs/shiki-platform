@@ -31,6 +31,7 @@ LINUX_ONLY = {
     ("tests/unix_it.rs", "non_utf8_name_is_listed_as_lossy"),
     ("tests/unix_it.rs", "mount_point_is_refused_without_crossing"),
     ("tests/unix_it.rs", "unverified_filesystem_is_refused_as_root"),
+    ("src/sys/unix.rs", "ext2_と_ext3_は_ext4_と見分けて断る"),
 }
 
 # 受け入れ条件を担うテスト。ソースから集めるだけだと、テストそのものを消したときに気づけないので、ここにも名前を
@@ -107,6 +108,7 @@ MUST_MACOS = {
         "sys::macos::tests::中にあるかもしれないマウントを断る",
         "sys::macos::tests::呼び出し元が許していても取りに行かず終わったら元に戻す",
         "sys::unix::tests::os_のエラーを理由に分ける",
+        "sys::unix::tests::デバイスは扱わない種類になる",
         "sys::unix::tests::未取得の印を見分ける",
     ),
     "tests/macos_it.rs": (
