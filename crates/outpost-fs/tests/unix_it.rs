@@ -155,3 +155,20 @@ fn mount_point_is_refused_without_crossing() {
     assert_eq!(root.metadata(&rel("proc")), Err(other));
     assert_eq!(read(&root, "proc/version"), Err(other));
 }
+
+/// 上のフォルダが後からリンクに替わると、リンクの先の動きを見張れない。同じ実体に着いても断る。
+#[test]
+fn ancestor_replaced_by_a_link_is_refused() {
+    let sb = Sandbox::new();
+    let upper = sb.base.join("upper");
+    let allowed = upper.join("allowed");
+    fs::create_dir_all(&allowed).expect("upper/allowed");
+    fs::write(allowed.join("f"), INSIDE).expect("f");
+    let root = Root::open(&allowed, Limits::default()).expect("開く");
+    assert_eq!(read(&root, "f").as_deref(), Ok(INSIDE));
+
+    let moved = sb.outside.join("upper");
+    fs::rename(&upper, &moved).expect("移す");
+    std::os::unix::fs::symlink(&moved, &upper).expect("リンク");
+    assert_eq!(read(&root, "f"), Err(Error::RootUnavailable));
+}

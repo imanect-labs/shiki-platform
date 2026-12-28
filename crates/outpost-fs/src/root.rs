@@ -218,7 +218,7 @@ impl Inner {
     /// 許可したフォルダまでの 1 段。
     fn step(&self, path: &Path) -> Result<Facts> {
         let facts = sys::probe_path(path)?;
-        if self.is_verified(facts.id.volume) {
+        if facts.class == crate::policy::Class::Dir && self.is_verified(facts.id.volume) {
             Ok(facts)
         } else {
             Err(Error::RootUnavailable)
