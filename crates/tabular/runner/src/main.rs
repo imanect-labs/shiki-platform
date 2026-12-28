@@ -11,7 +11,8 @@
 //! 2. `SET enable_external_access=false` — 以降 SQL からの任意パス/URL 到達を封じる。
 //! 3. `SET lock_configuration=true` — 設定変更（外部アクセス再有効化等）を封じる。
 //! 4. autoload/autoinstall 無効化。
-//! 5. ユーザーの**検証済み**読み取り専用 SQL を `data`（Excel はシートの名前の表も）に対して実行。
+//! 5. 集計で使える関数（[`functions`]・`distance_m`）を足す（設定もファイルも触らない式だけのマクロ）。
+//! 6. ユーザーの**検証済み**読み取り専用 SQL を `data`（Excel はシートの名前の表も）に対して実行。
 //!
 //! Excel（.xlsx・[`InputFormat::Xlsx`]）は 1 の代わりに [`xlsx`] が展開して左端のシートを `data` に入れる
 //! （CSV を集計の読み取りだけ・D-17）。集計は、SQL が名前で読むほかのシートも、その名前の表にする（GAP-84）。
@@ -23,6 +24,7 @@
 //! 付ける。DuckDB の memory_limit は Rust 側（Excel の読み取り）の確保に効かないため。超えると確保に失敗して
 //! 落ち、api はメモリの超過として返す（PIT-39）。
 
+mod functions;
 mod query;
 mod xlsx;
 
@@ -131,7 +133,8 @@ fn execute(req: &RunnerRequest) -> Result<RunnerResponse, String> {
     let mut response = match &req.op {
         RunnerOp::Schema => schema(&conn, query_types),
         RunnerOp::Rows { offset } => rows(&conn, *offset, req.max_rows),
-        RunnerOp::Query { sql } => query::query(&conn, sql, req.max_rows, req.max_result_bytes),
+        RunnerOp::Query { sql } => functions::define(&conn)
+            .and_then(|()| query::query(&conn, sql, req.max_rows, req.max_result_bytes)),
         RunnerOp::Dialect => Err("unreachable: dialect".into()),
         RunnerOp::ReservedWords => Err("unreachable: reserved_words".into()),
     }?;

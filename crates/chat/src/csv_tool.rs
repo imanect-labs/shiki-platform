@@ -135,7 +135,11 @@ const QUERY_DESCRIPTION: &str = "CSV ファイルに読み取り専用 SQL（SEL
          全部の件数と出せる件数は、行を目で数えず SQL で数えてから回答に書く（出せない件数は 2 つの差）: \
          SELECT count(*) AS 全件, count(*) FILTER (WHERE lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180 AND lat <> 0 AND lng <> 0) AS 出せる件数 \
          FROM (SELECT TRY_CAST(CAST(\"緯度\" AS VARCHAR) AS DOUBLE) AS lat, TRY_CAST(CAST(\"経度\" AS VARCHAR) AS DOUBLE) AS lng FROM data)。\
-         地点は、同じ SELECT に名前の列を足し、同じ条件で絞って lat・lng を読む。";
+         地点は、同じ SELECT に名前の列を足し、同じ条件で絞って lat・lng を読む。\
+         ある地点から半径 n m 以内の行は、関数 distance_m(緯度1, 経度1, 緯度2, 経度2)（2 点の距離・メートル）で絞る: \
+         SELECT count(*) FROM data WHERE distance_m(\"緯度\", \"経度\", 35.681236, 139.767125) <= 500。\
+         距離の式を自分で書かない。緯度・経度として読めない行は範囲に入らない。\
+         内訳も合計も、同じ WHERE の条件のまま SQL で数える。";
 
 /// csv.query の入力スキーマ。追加テーブルの上限・名前規則は tabular の定義を参照する（単一定義）。
 fn query_input_schema() -> serde_json::Value {
@@ -558,6 +562,17 @@ mod tests {
         );
         assert_eq!(schema["required"], serde_json::json!(["node_id", "sql"]));
         assert!(QUERY_DESCRIPTION.contains("tables"));
+    }
+
+    /// 説明に書いた範囲の例も、api の検証を通る SELECT である（実際の計算は隔離ランナーのテストで確かめる）。
+    #[test]
+    fn description_area_example_is_a_valid_select() {
+        let start = QUERY_DESCRIPTION
+            .find("SELECT count(*) FROM data WHERE distance_m(")
+            .unwrap();
+        let example = QUERY_DESCRIPTION[start..].split('。').next().unwrap();
+        assert!(example.ends_with("<= 500"), "{example}");
+        tabular::validate_read_only(example).unwrap();
     }
 
     #[test]
