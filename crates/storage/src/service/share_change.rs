@@ -290,7 +290,8 @@ impl ShareStep {
         let grant = self.action(ShareChange::Grant);
         // org-sql: allow(object_id は一意な UUID で、操作した人の組織が違っても同じ対象の付け外しを見落とさない)
         let last: Option<(String, bool)> = sqlx::query_as(
-            "SELECT action, metadata ? 'auto' FROM audit_log \
+            "SELECT action, coalesce(metadata ? 'auto' AND metadata ->> 'thread' = $8, false) \
+             FROM audit_log \
              WHERE tenant_id = $1 AND chained AND id > $2 \
                AND ((object_id = $3 AND action IN ($4, $5) \
                      AND metadata -> 'target' = $6 AND metadata -> 'role' = $7) \
@@ -323,7 +324,7 @@ impl ShareStep {
 #[derive(Debug, Clone, Copy)]
 struct Later {
     change: ShareChange,
-    /// 会話の共有から導いた、作業フォルダへの自動の付与。
+    /// この手順の会話の共有から導いた、作業フォルダへの自動の付与（同じフォルダを使う別の会話の分は含めない）。
     auto: bool,
 }
 
@@ -661,7 +662,7 @@ impl ShareSession {
             };
         }
         let order = progress.undo_order(change, &steps);
-        let objects: Vec<&str> = order.iter().map(|i| steps[*i].obj.as_str()).collect();
+        let objects: Vec<String> = order.iter().map(|i| steps[*i].obj.to_string()).collect();
         let last = match result {
             Ok(()) => Ok(()),
             Err(StorageError::Authz(e)) => Err(e),
@@ -674,8 +675,7 @@ impl ShareSession {
                         "確定できなかった共有の付け外しの後を確かめられず、権限が無い側で終えました"
                     );
                 }
-                self.settle_unlocked(change, &steps, &progress, &order)
-                    .await
+                self.settle_unlocked(change, steps, progress).await
             }
         };
         if let Err(e) = last {
@@ -703,28 +703,37 @@ impl ShareSession {
     async fn settle_unlocked(
         &self,
         change: ShareChange,
-        steps: &[ShareStep],
-        progress: &Progress,
-        order: &[usize],
+        mut steps: Vec<ShareStep>,
+        mut progress: Progress,
     ) -> Result<(), AuthzError> {
         let ctx = &self.ctx;
         let settled = async {
             let mut tx = crate::db_tenant::begin_tenant_tx(&self.db, ctx.tenant()).await?;
+            for step in derived_steps(&mut tx, ctx, &steps, &progress).await? {
+                progress.prior.push(false);
+                steps.push(step);
+            }
+            let order = progress.undo_order(change, &steps);
             let settled = progress
-                .settle(&mut tx, ctx, steps, order, ShareChange::Revoke)
+                .settle(&mut tx, ctx, &steps, &order, ShareChange::Revoke)
                 .await?;
             tx.commit().await?;
-            Ok::<_, StorageError>(settled)
+            Ok::<_, StorageError>(
+                settled
+                    .iter()
+                    .filter(|s| {
+                        s.retract || (change == ShareChange::Grant && s.to == ShareChange::Revoke)
+                    })
+                    .map(|s| s.step.clone())
+                    .collect::<Vec<_>>(),
+            )
         };
-        let revoke: Vec<&ShareStep> = match tokio::time::timeout(UNDO_LOCK_TIMEOUT, settled).await {
-            Ok(Ok(settled)) => settled
-                .iter()
-                .filter(|s| {
-                    s.retract || (change == ShareChange::Grant && s.to == ShareChange::Revoke)
-                })
-                .map(|s| s.step)
-                .collect(),
-            _ => order.iter().map(|i| &steps[*i]).collect(),
+        let settled = tokio::time::timeout(UNDO_LOCK_TIMEOUT, settled).await;
+        let revoke = if let Ok(Ok(settled)) = settled {
+            settled
+        } else {
+            let order = progress.undo_order(change, &steps);
+            order.iter().map(|i| steps[*i].clone()).collect()
         };
         for step in revoke {
             step.write(self.authz.as_ref(), ctx, ShareChange::Revoke)
@@ -776,44 +785,11 @@ impl ShareSession {
         steps: &mut Vec<ShareStep>,
         progress: &mut Progress,
     ) -> Result<(), StorageError> {
+        let ctx = self.ctx.clone();
         loop {
-            let mut found: Vec<ShareStep> = Vec::new();
-            for thread in progress.threads(steps) {
-                let tenant = self.ctx.tenant_id().to_owned();
-                let mut tx = self.tenant_tx().await?;
-                // org-sql: allow(作業フォルダの組織は会話を操作する人と違いうる。テナントと会話の UUID で絞る)
-                let folders: Vec<(String, String)> = sqlx::query_as(
-                    "SELECT DISTINCT object_id, org FROM audit_log \
-                     WHERE tenant_id = $1 AND chained AND id > $2 AND action = $3 \
-                       AND metadata ->> 'thread' = $4 AND metadata ->> 'auto' = 'true' \
-                       AND metadata -> 'target' = $5",
-                )
-                .bind(tenant)
-                .bind(progress.before)
-                .bind(AuditAction::NodeShare.as_str())
-                .bind(thread.object_id.to_string())
-                .bind(json!(thread.target))
-                .fetch_all(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                for (folder, org) in folders {
-                    let Ok(folder) = Uuid::parse_str(&folder) else {
-                        continue;
-                    };
-                    let known = |s: &ShareStep| s.object_id == folder && s.target == thread.target;
-                    if !steps.iter().any(known) {
-                        let mut step = ShareStep::workspace(
-                            &self.ctx,
-                            folder,
-                            thread.object_id,
-                            &thread.target,
-                            thread.trace_id.as_deref(),
-                        );
-                        step.org = Some(org);
-                        found.push(step);
-                    }
-                }
-            }
+            let mut tx = self.tenant_tx().await?;
+            let found = derived_steps(&mut tx, &ctx, steps, progress).await?;
+            tx.commit().await?;
             for step in found {
                 progress.prior.push(false);
                 steps.push(step);
@@ -851,6 +827,46 @@ impl ShareSession {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// 戻そうとしている会話の共有から導いた自動の付与のうち、手順に無い作業フォルダの分。
+async fn derived_steps(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    steps: &[ShareStep],
+    progress: &Progress,
+) -> Result<Vec<ShareStep>, StorageError> {
+    let mut found = Vec::new();
+    for thread in progress.threads(steps) {
+        // org-sql: allow(作業フォルダの組織は会話を操作する人と違いうる。テナントと会話の UUID で絞る)
+        let folders: Vec<(String, String)> = sqlx::query_as(
+            "SELECT DISTINCT object_id, org FROM audit_log \
+             WHERE tenant_id = $1 AND chained AND id > $2 AND action = $3 \
+               AND metadata ->> 'thread' = $4 AND metadata ->> 'auto' = 'true' \
+               AND metadata -> 'target' = $5",
+        )
+        .bind(ctx.tenant_id())
+        .bind(progress.before)
+        .bind(AuditAction::NodeShare.as_str())
+        .bind(thread.object_id.to_string())
+        .bind(json!(thread.target))
+        .fetch_all(&mut *conn)
+        .await?;
+        for (folder, org) in folders {
+            let Ok(folder) = Uuid::parse_str(&folder) else {
+                continue;
+            };
+            let known = |s: &ShareStep| s.object_id == folder && s.target == thread.target;
+            if !steps.iter().any(known) {
+                let trace_id = thread.trace_id.as_deref();
+                let mut step =
+                    ShareStep::workspace(ctx, folder, thread.object_id, &thread.target, trace_id);
+                step.org = Some(org);
+                found.push(step);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// テナント文脈の付いた Tx を開き、手順のノードの行を `FOR KEY SHARE` で押さえる。手順ごとに、写しを書くノードの作成者を返す

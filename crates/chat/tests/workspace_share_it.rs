@@ -1724,3 +1724,122 @@ async fn uncertain_revoke_after_an_auto_grant_leaves_no_folder_access() {
         .unwrap_err();
     room.assert_access(&env, &alice, "bob", false).await;
 }
+
+/// 同じフォルダを使う別の会話からの自動の付与は、補償で取り消さない。
+#[tokio::test]
+async fn undo_keeps_the_auto_grant_of_another_thread() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = Arc::new(room(&env, &alice, &alice, true).await);
+    let other = Room {
+        chat: room.chat.clone(),
+        thread: room
+            .chat
+            .create_thread(&alice, "別の会話", false, None, None)
+            .await
+            .unwrap()
+            .id,
+        folder: room.folder,
+    };
+    other.share(&alice, "bob", ThreadRole::Editor).await;
+    other.link(&alice).await;
+    let authz = {
+        let (pool, ctx, first) = (env.pool.clone(), alice.clone(), room.clone());
+        Hooked::on(&env, room.thread, move || {
+            async move {
+                cut_lock(&pool, first.thread).await;
+                other
+                    .chat
+                    .grant_workspace_to_members(&ctx, other.thread)
+                    .await
+                    .unwrap();
+                Ok(())
+            }
+            .boxed()
+        })
+    };
+    chat_with(&env, authz)
+        .await
+        .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    let ns = alice.ns();
+    let thread = ns.thread(&room.thread.to_string());
+    let folder = ns.folder(&room.folder.to_string());
+    assert!(!is_editor(&env, &alice, &thread, "bob").await);
+    assert!(is_editor(&env, &alice, &folder, "bob").await);
+}
+
+/// 時間切れになったフォルダへの付与が、解除の後で遅れて効いても、会話の削除が見つけて外す。
+#[tokio::test]
+async fn delete_revokes_a_grant_that_landed_after_unshare() {
+    let Some(env) = setup().await else { return };
+    let alice = new_member(&env, "alice").await;
+    let room = room(&env, &alice, &alice, true).await;
+    room.share(&alice, "bob", ThreadRole::Editor).await;
+    room.unshare(&alice, "bob").await;
+    let folder = alice.ns().folder(&room.folder.to_string());
+    env.fga
+        .write_tuple(&alice.ns().user("bob"), Relation::Editor, &folder)
+        .await
+        .unwrap();
+    room.chat
+        .delete_thread(&alice, room.thread, None)
+        .await
+        .unwrap();
+    room.assert_access(&env, &alice, "bob", false).await;
+}
+
+/// 切断中にできたフォルダへの自動の付与は、ロックを取り直せないときの後始末でも外す。
+#[tokio::test]
+async fn unlocked_undo_finds_a_folder_created_meanwhile() {
+    let Some(env) = setup().await else { return };
+    let tenant = format!("ws{}", Uuid::new_v4().simple());
+    let alice = make_ctx(&tenant, "acme", "alice");
+    env.fga
+        .write_tuple(
+            &alice.subject(),
+            Relation::Member,
+            &alice.ns().organization("acme"),
+        )
+        .await
+        .unwrap();
+    let room = Arc::new(room(&env, &alice, &alice, false).await);
+    let mut purge = env.pool.acquire().await.unwrap().detach();
+    let (send, held) = tokio::sync::oneshot::channel();
+    let authz = {
+        let (pool, ctx, inner) = (env.pool.clone(), alice.clone(), room.clone());
+        Hooked::on(&env, room.thread, move || {
+            async move {
+                cut_lock(&pool, inner.thread).await;
+                inner.link(&ctx).await;
+                inner
+                    .chat
+                    .grant_workspace_to_members(&ctx, inner.thread)
+                    .await
+                    .unwrap();
+                // 撤去と同じロックを持っている間、付け外しのロックは取れない。
+                sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 118488))")
+                    .bind(ctx.tenant_id())
+                    .execute(&mut purge)
+                    .await
+                    .unwrap();
+                let _ = send.send(purge);
+                Ok(())
+            }
+            .boxed()
+        })
+    };
+    chat_with(&env, authz)
+        .await
+        .share_thread(&alice, room.thread, &user("bob"), ThreadRole::Editor, None)
+        .await
+        .unwrap_err();
+    drop(held.await.unwrap());
+    for obj in [
+        alice.ns().folder(&room.folder.to_string()),
+        alice.ns().thread(&room.thread.to_string()),
+    ] {
+        assert!(!is_editor(&env, &alice, &obj, "bob").await);
+    }
+}

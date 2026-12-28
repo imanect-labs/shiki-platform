@@ -60,8 +60,8 @@ impl ShareSession {
 
     /// 作業フォルダの editor のうち、この会話の共有から付いたのに、会話の編集者（`members`）ではなくなった相手。
     ///
-    /// 解除が遅れて効いた・途中でサーバーが落ちた、などで残ったもの。最後の付け外しの監査が、この会話から導いた付与の
-    /// 相手だけを返す（ドライブで別に共有した相手は返さない）。会話の削除が片付ける。
+    /// 解除が遅れて効いた・途中でサーバーが落ちた、などで残ったもの。最後の付け外しの監査が、この会話から導いたもの
+    /// （解除も含む。解除の後で、前の付与が遅れて効くことがある）の相手だけを返す。ドライブで別に共有した相手は返さない。会話の削除が片付ける。
     pub async fn orphan_editors(
         &mut self,
         folder_id: Uuid,
@@ -88,13 +88,13 @@ impl ShareSession {
         let derived: Vec<serde_json::Value> = sqlx::query_scalar(
             "SELECT target FROM ( \
                  SELECT DISTINCT ON (metadata -> 'target') \
-                        metadata -> 'target' AS target, action, metadata ->> 'thread' AS thread \
+                        metadata -> 'target' AS target, metadata ->> 'thread' AS thread \
                    FROM audit_log \
                   WHERE tenant_id = $1 AND org = $2 AND object_type = 'folder' AND object_id = $3 \
                     AND chained AND action IN ($4, $5) AND metadata ->> 'role' = $6 \
                     AND metadata -> 'target' = ANY($7) \
                   ORDER BY metadata -> 'target', id DESC) last \
-              WHERE action = $4 AND thread = $8",
+              WHERE thread = $8",
         )
         .bind(tenant)
         .bind(org)
