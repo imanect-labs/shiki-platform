@@ -284,7 +284,10 @@ class CommitTest(Base):
         self.git("add", "a.txt")
         for command in (f"printf '{COMPANY}' > README.md; git add README.md; git commit -m x",
                         f"echo '{COMPANY}' >> README.md && git commit -am x", "sed -i s/a/b/ README.md; git commit README.md -m x",
-                        "cp /etc/hostname b.txt && git add -A && git commit -m x"):
+                        "cp /etc/hostname b.txt && git add -A && git commit -m x",
+                        "cp -t . /tmp/README.md && git add -A && git commit -m x",
+                        f"cp --target-directory={self.repo} /tmp/README.md; git commit -am x",
+                        "install -m 644 -t . /tmp/README.md && git commit -am x"):
             with self.subTest(command=command.replace(COMPANY, "…")):
                 self.assertNotInspected(self.bash(command), "別の呼び出しに分ける")
         self.assertPasses(self.bash("ls > README.md; git commit -m x"))  # 索引は変わらない
@@ -305,6 +308,19 @@ class CommitTest(Base):
         self.write({".gitattributes": "*.txt filter=demo\n"})
         self.assertNotInspected(self.bash("git add -A && git commit -m x"), "別の呼び出しに分ける")
         self.assertPasses(self.bash("git commit --allow-empty -m x"))
+        self.assertFalse(seen.exists())
+        # ユーザーの設定と、索引にだけある属性も、Git と同じに解決する。
+        hook.unlink()  # ここからは、準備で本物の git add・git rm を動かすため
+        self.git("-c", "filter.demo.clean=cat", "add", ".gitattributes")
+        (self.repo / ".gitattributes").unlink()
+        self.assertNotInspected(self.bash("git add a.txt && git commit -m x"), "別の呼び出しに分ける")
+        self.assertFalse(seen.exists())
+        self.git("rm", "-q", "--cached", ".gitattributes")
+        self.assertPasses(self.bash("git add a.txt && git commit -m x"))
+        (self.tmp / "xdg/git").mkdir(parents=True)
+        (self.tmp / "xdg/git/attributes").write_text("* filter=demo\n")
+        self.env["XDG_CONFIG_HOME"] = str(self.tmp / "xdg")
+        self.assertNotInspected(self.bash("git add a.txt && git commit -m x"), "別の呼び出しに分ける")
         self.assertFalse(seen.exists())
 
     def test_commit_with_paths_takes_only_them(self):
@@ -609,6 +625,7 @@ class PostTest(Base):
                         f"cd ../other; cd {self.repo}; cd \"$(git rev-parse --show-toplevel)\" && gh pr comment 1 -F m.md",
                         "git -C ../other commit --allow-empty -F - < m.md",
                         "cat m.md | git -C ../other commit --allow-empty -F -",
+                        'git -C ../other commit --allow-empty -m "$(cat m.md)"',
                         f"F={self.repo}/m.md; cat $F | gh pr comment 1 -F -; F=../other/m.md",
                         f"F=m.md; gh pr comment 1 -F - < $F; F=../other/m.md"):
             with self.subTest(command=command.replace(str(self.tmp), "…")):
@@ -622,6 +639,22 @@ class PostTest(Base):
         self.assertPasses(self.bash(f"cd ../other; python3 {SCRIPT} text m.md && gh pr comment 1 -F m.md"))
         self.assertPasses(self.bash("cat > m.md <<'EOF'\n直した\nEOF\ngh pr comment 1 -F m.md"))
         self.assertPasses(self.bash("cd ../other || exit 1; gh pr comment 1 -F m.md"))
+        write = "cat > m.md <<'EOF'\nx\nEOF\n"
+        for command in (f"false && {write}gh pr comment 1 -F m.md", f"true || {write}gh pr comment 1 -F m.md",
+                        f"x && (true; {write})\ngh pr comment 1 -F m.md", "x && cat <<'EOF' | tee m.md\nx\nEOF\ngh pr comment 1 -F m.md",
+                        "cat > m.md <<'EOF' &\nx\nEOF\ngh pr comment 1 -F m.md"):
+            with self.subTest(command=command):
+                self.assertNotInspected(self.bash(command))
+        self.assertPasses(self.bash("cd ../other && cat > m.md <<'EOF' && gh pr comment 1 -F m.md\nx\nEOF"))
+        for command in ("test -d no && (cat > m.md <<'EOF' || exit 1\nx\nEOF\n)\ngh pr comment 1 -F m.md",
+                        "test -d no && cat > m.md <<'EOF' && (true || exit 1)\nx\nEOF\ngh pr comment 1 -F m.md"):
+            self.assertNotInspected(self.bash(command))
+        for command in ("cd . && cat > m.md <<'EOF' && gh pr comment 1 -b \"$(git branch --show-current)\" -F m.md\nx\nEOF",
+                        "cd . && cat > m.md <<'EOF' && (gh pr comment 1 -F m.md)\nx\nEOF",
+                        "cd . && (cat > m.md <<'EOF'\nx\nEOF\ngh pr comment 1 -F m.md)"):
+            self.assertPasses(self.bash(command))
+        self.assertPasses(self.bash("mkdir -p a && cat > a/new.md <<'EOF'\nx\nEOF\ngh pr comment 1 -F a/new.md"))
+        self.assertStops(self.bash(f"mkdir -p a && cat > a/new.md <<'EOF'\n{COMPANY}\nEOF\ngh pr comment 1 -F a/new.md"))
         self.assertPasses(self.bash("test -d ../other && cd ../other || exit 1\ngh pr comment 1 -F m.md"))
         for command in ("if echo a | grep -q b; then cd ../other; fi; gh pr comment 1 -F m.md",
                         "python3 -c \"open('m.md')\" && gh pr comment 1 -F m.md", "python3 gen.py --out m.md; gh pr comment 1 -F m.md",
@@ -646,6 +679,9 @@ class PostTest(Base):
         self.assertStops(self.bash("gh gist create - < n.md"), "公開するファイル")
         self.assertStops(self.bash("gh release create v1 ok.md 'n.md#label' --notes x"), "公開するファイル")
         self.assertStops(self.bash(f"gh release create v1 --notes '{COMPANY}'"), "本文")
+        for command in ("gh release upload v1", "gh release create v1 -n x"):
+            self.assertStops(self.bash(f"{command} 'ok.md#{COMPANY}'"), "公開するファイルのラベル")
+            self.assertPasses(self.bash(f"{command} 'ok.md#見本'"))
         self.assertStops(self.bash(f"gh gist create ok.md --desc '{COMPANY}'"), "説明")
         for command in ('gh gist create -d "Ready?" ok.md', 'gh release create v1.2.3 --notes "Ready?"',
                         "gh gist create --desc 'a * b' ok.md", "gh release create v1 -n 'n.md' -t ok.md"):
