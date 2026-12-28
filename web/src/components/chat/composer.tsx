@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { usePdfAttachments, usePdfAttachmentTarget, takePdfAttachments } from "@/lib/pdf-attachment-handoff";
 import { uploadNewFile, type NodeResponse } from "@/lib/storage";
 import type { Attachment, AutonomousMode, WorkspaceChoice } from "@/lib/chat-api";
+import { useComposerDraftEdits } from "@/lib/composer-insert";
 import { HOME_SCOPE, useModelChoice } from "@/lib/model-choice";
 import { selectableTool, useToolChoice } from "@/lib/tool-choice";
 import { previewKind } from "@/lib/file-preview";
@@ -367,6 +368,21 @@ const ScopedComposer = React.memo(function ScopedComposer({
 
   const inputWrapRef = React.useRef<HTMLDivElement | null>(null);
   const [focusFirstLineKey, setFocusFirstLineKey] = React.useState(0);
+
+  // 画面の部品（地図の「この範囲で聞く」）が書きかけを書き換える。続きを打てるよう、本文の末尾へカーソルを置く。
+  useComposerDraftEdits(modelScope, (edit) => {
+    setValue(edit);
+    requestAnimationFrame(() => {
+      const el = inputWrapRef.current?.querySelector<HTMLElement>('[aria-label="メッセージを入力"]');
+      if (!el) return;
+      el.focus();
+      if (el instanceof HTMLTextAreaElement) el.setSelectionRange(el.value.length, el.value.length);
+      else {
+        window.getSelection()?.selectAllChildren(el);
+        window.getSelection()?.collapseToEnd();
+      }
+    });
+  });
 
   const pickSuggestion = (s: SlashSuggestion) => {
     setCommand(toActiveCommand(s));
