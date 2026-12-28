@@ -794,3 +794,47 @@ async fn coordinate_count_example_matches_the_values_it_returns() {
     assert!(r.ok, "{:?}", r.error);
     assert_eq!(r.rows[0], vec![Some("2".into()), Some("0".into())]);
 }
+
+/// 点からの距離で絞る `distance_m`: 楕円体の測地線で求めた距離と 0.5% 以内で合い、緯度・経度として読めない行は
+/// NULL になって範囲に入らない。日付変更線の向こう側も近い側で測る。
+#[tokio::test]
+async fn distance_m_filters_rows_within_a_radius() {
+    let Some(_) = runner_path() else {
+        shiki_testenv::missing("SHIKI_TABULAR_RUNNER", "runner 未ビルド");
+        return;
+    };
+    // 中心は東京駅（35.681236, 139.767125）。距離は WGS84 の楕円体（Vincenty）で求めた値。
+    let csv = write_csv(
+        "店,緯度,経度\n中心,35.681236,139.767125\n北,35.685742,139.767125\n東,35.681236,139.778175\n\
+         遠い,34.702485,135.495951\n不明,不明,139.7\n空,,\nゼロ,0,0\n範囲外,135.7,35.6\n",
+    );
+    let q = |sql: &str| RunnerOp::Query { sql: sql.into() };
+    let d = "distance_m(35.681236, 139.767125, \"緯度\", \"経度\")";
+    let r = run(&csv, q(&format!("SELECT 店, {d} AS m FROM data"))).await;
+    assert!(r.ok, "{:?}", r.error);
+    let metre = |i: usize| r.rows[i][1].as_deref().map(|v| v.parse::<f64>().unwrap());
+    assert_eq!(metre(0), Some(0.0));
+    for (i, expected) in [(1, 499.95), (2, 1000.30), (3, 403_826.7)] {
+        let got = metre(i).unwrap();
+        assert!((got - expected).abs() / expected < 0.005, "{i}: {got}");
+    }
+    for i in 4..8 {
+        assert_eq!(metre(i), None, "{:?}", r.rows[i]);
+    }
+    let r = run(
+        &csv,
+        q(&format!(
+            "SELECT count(*) FILTER (WHERE {d} <= 600) AS 範囲, count(*) FILTER (WHERE {d} IS NULL) AS 読めない FROM data"
+        )),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.rows[0], vec![Some("2".into()), Some("4".into())]);
+
+    // 関数の引数と同じ名前の列があっても、列の値で計算する。日付変更線をまたぐ 2 点は近い側で測る。
+    let csv = write_csv("lat1,lng1,v,lim\n1.5,179.999,1.5,-179.999\n");
+    let r = run(&csv, q("SELECT distance_m(lat1, lng1, v, lim) FROM data")).await;
+    assert!(r.ok, "{:?}", r.error);
+    let m: f64 = r.rows[0][0].as_deref().unwrap().parse().unwrap();
+    assert!((m - 222.6).abs() < 2.0, "{m}");
+}

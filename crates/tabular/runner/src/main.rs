@@ -23,6 +23,7 @@
 //! 付ける。DuckDB の memory_limit は Rust 側（Excel の読み取り）の確保に効かないため。超えると確保に失敗して
 //! 落ち、api はメモリの超過として返す（PIT-39）。
 
+mod geo;
 mod query;
 mod xlsx;
 
@@ -271,8 +272,9 @@ fn lockdown_load(conn: &Connection, req: &RunnerRequest) -> Result<Option<Vec<St
 }
 
 /// 以降、SQL からの外部到達を封じる（PIT-39 の核）。lock_configuration で enable_external_access を戻せないように
-/// する。表を作った後に呼ぶ。
+/// する。表を作った後に呼ぶ。集計で使う関数（[`geo`]）もここで足す（CSV と Excel のどちらでも使えるように）。
 fn lockdown(conn: &Connection) -> Result<(), String> {
+    geo::define(conn)?;
     conn.execute_batch(
         "SET autoinstall_known_extensions=false; \
          SET autoload_known_extensions=false; \
