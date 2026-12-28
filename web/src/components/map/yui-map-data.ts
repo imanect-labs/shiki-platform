@@ -1,6 +1,8 @@
 // Yui の map（地点・道順）を MapLibre に渡す形へ写す（描画に依存しない純粋な関数）。
 import type { MapFigure } from "@imanect/yui";
 
+import { areaBounds, type MapArea } from "@/lib/map-area";
+
 type Position = [number, number];
 
 export type PointFeature = {
@@ -51,13 +53,15 @@ export type InitialView =
   | { kind: "center"; center: Position; zoom: number }
   | { kind: "bounds"; bounds: [Position, Position]; maxZoom: number };
 
-export function initialView(figure: MapFigure): InitialView {
-  const raw = figure.markers.map((m) => m.lng);
+/// `area`（質問で選んだ範囲）があれば、円の全体も入れる。
+export function initialView(figure: MapFigure, area: MapArea | null = null): InitialView {
+  const circle = area ? areaBounds(area) : [];
+  const raw = [...figure.markers.map((m) => m.lng), ...circle.map((c) => c[0])];
   // 日付変更線をまたぐ方が狭ければ、西経を 360 度ずらして囲む（太平洋の両岸の図が世界全体にならないように）。
   const shifted = raw.map((x) => (x < 0 ? x + 360 : x));
   const span = (xs: number[]) => Math.max(...xs) - Math.min(...xs);
   const lngs = span(shifted) < span(raw) ? shifted : raw;
-  const lats = figure.markers.map((m) => m.lat);
+  const lats = [...figure.markers.map((m) => m.lat), ...circle.map((c) => c[1])];
   const sw: Position = [Math.min(...lngs), Math.min(...lats)];
   const ne: Position = [Math.max(...lngs), Math.max(...lats)];
   // Yui の zoom（1〜20）は寄りすぎ防止の上限として使う。

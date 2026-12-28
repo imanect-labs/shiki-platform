@@ -139,7 +139,10 @@ import {
 import { ApprovalAnnouncer, ApprovalBanner, revealApprovalCard, useApprovalTitle, useOffscreen } from "./approval-notice";
 import { StopReasonNote } from "./stop-reason-note";
 import { cn } from "@/lib/utils";
+import { AskedAreaContext, MapAskContext } from "@/components/map/map-area-context";
 import { answerImageProxy } from "@/lib/answer-images";
+import { editComposerDraft } from "@/lib/composer-insert";
+import { parseArea, withArea, type MapArea } from "@/lib/map-area";
 import { useMarkThreadViewing } from "@/lib/thread-viewing";
 
 /// ストリーミング中のアシスタント応答の蓄積状態。
@@ -1250,6 +1253,15 @@ export function Conversation({
     ? null
     : ([...messages].reverse().find((m) => m.role === "assistant")?.id ?? null);
 
+  // 地図の「この範囲で聞く」: 入力欄の書きかけに範囲の文を入れる（送るのは利用者）。
+  const askMapArea = React.useCallback(
+    (area: MapArea) => void editComposerDraft(threadId, (draft) => withArea(draft, area)),
+    [threadId],
+  );
+  // 生成中の回答の地図に重ねる円（直前の発話で選んだ範囲）。
+  const streamQuestion = stream ? questionBefore(messages, messages.length) : "";
+  const streamArea = React.useMemo(() => parseArea(streamQuestion), [streamQuestion]);
+
   if (notFound) {
     return (
       <div className="flex h-full items-center justify-center px-4">
@@ -1319,6 +1331,7 @@ export function Conversation({
                 {isPanel && messages.length === 0 && !stream && !notFound && !error ? (
                   <PanelEmptyHint />
                 ) : null}
+                <MapAskContext.Provider value={askMapArea}>
                 {messages.map((m, i) =>
                   m.role === "user" ? (
                     <UserTurn
@@ -1335,6 +1348,7 @@ export function Conversation({
                     <div key={m.id} className="min-w-0" {...{ [ANCHOR_ATTR]: savedMessageId(m) ?? m.id }}>
                     <AssistantRow
                       threadId={threadId}
+                      question={questionBefore(messages, i)}
                       messageId={m.id}
                       savedMessageId={savedMessageId(m)}
                       blocks={m.content}
@@ -1362,16 +1376,20 @@ export function Conversation({
                     data-testid="streaming-row"
                     {...(stream.assistantMessageId ? { [ANCHOR_ATTR]: stream.assistantMessageId } : {})}
                   >
-                    <StreamingRow
-                      stream={stream}
-                      onApproval={decideApproval}
-                      approvalRef={setApprovalCard}
-                      threadId={threadId}
-                      planInline={isPanel}
-                      onOpenTasks={openTaskPanel}
-                    />
+                    <AskedAreaContext.Provider value={streamArea}>
+                      <StreamingRow
+                        stream={stream}
+                        onApproval={decideApproval}
+                        approvalRef={setApprovalCard}
+                        threadId={threadId}
+                        planInline={isPanel}
+                        onOpenTasks={openTaskPanel}
+                      />
+                    </AskedAreaContext.Provider>
                   </div>
-                ) : isPanel && hasPlan ? (
+                ) : null}
+                </MapAskContext.Provider>
+                {!stream && isPanel && hasPlan ? (
                   // 分割ビューは上のバーが無いので、生成が終わってもここからタスクを開けるようにする。
                   <TaskInlineLine tasks={latestPlan} onOpen={openTaskPanel} />
                 ) : null}
@@ -1535,6 +1553,12 @@ function userText(blocks: ContentBlock[]): string {
     .filter((b): b is Extract<ContentBlock, { type: "text" }> => b.type === "text")
     .map((b) => b.text)
     .join("\n");
+}
+
+/// `end` 番目の行の直前の発話の本文（直前の行が発話でなければ空）。
+function questionBefore(messages: readonly ChatMessageT[], end: number): string {
+  const prev = messages[end - 1];
+  return prev?.role === "user" ? userText(prev.content) : "";
 }
 
 /// 保存済みの回答の ID。読み込んだ行は `id` そのもの、生成直後の仮の行は `serverId`
@@ -1837,6 +1861,7 @@ function QueuedRow({ item, onCancel }: { item: QueuedMessage; onCancel: () => vo
 /// （props は確定メッセージの blocks と安定したコールバックだけ）。
 const AssistantRow = React.memo(function AssistantRow({
   threadId,
+  question = "",
   messageId,
   savedMessageId,
   blocks,
@@ -1854,6 +1879,8 @@ const AssistantRow = React.memo(function AssistantRow({
   opening = false,
 }: {
   threadId: string;
+  /// 直前の発話の本文（地図で選んだ範囲を読み、答えの地図に円を重ねる）。
+  question?: string;
   messageId: string;
   /// 保存済みの回答の ID（評価に使う・まだ分からなければ null）。
   savedMessageId: string | null;
@@ -1908,6 +1935,7 @@ const AssistantRow = React.memo(function AssistantRow({
   // 図のボタンで起動したワークフローが終わるまで、会話を少しずつ読み直して状態を出す。待機中（承認など）
   // だけなら間隔を空け、画面に戻ったときに読み直す（BUG-20）。
   useRunsRefresh(uiRuns, onChanged, uiRuns, 4000);
+  const askedArea = React.useMemo(() => parseArea(question), [question]);
   // 本文と操作のまとまりを起きた順に（生成中と同じ配置）。
   const segments = React.useMemo(() => segmentsFromBlocks(blocks), [blocks]);
   // 出典の画像は shiki-server 経由で読む（#1044）。サーバ上の回答 ID がまだ無い間は読まない。
@@ -1984,14 +2012,16 @@ const AssistantRow = React.memo(function AssistantRow({
             カーソルの表示が消える。E2E は確定の行の図を操作する。 */}
         <div className="w-full min-w-0" data-message-state={provisional ?? "saved"}>
           <YuiActionContext.Provider value={yuiHost}>
-            <div className="space-y-2">
-              <MessageTimeline
-                segments={segments}
-                citations={citations}
-                memoryKey={savedMessageId ?? messageId}
-                imageProxy={imageProxy}
-              />
-            </div>
+            <AskedAreaContext.Provider value={askedArea}>
+              <div className="space-y-2">
+                <MessageTimeline
+                  segments={segments}
+                  citations={citations}
+                  memoryKey={savedMessageId ?? messageId}
+                  imageProxy={imageProxy}
+                />
+              </div>
+            </AskedAreaContext.Provider>
           </YuiActionContext.Provider>
           {/* 訳文は外部ページ由来なので、図のボタンの文脈（YuiActionContext）の外に置く。 */}
           {translations.map((b, i) => (
