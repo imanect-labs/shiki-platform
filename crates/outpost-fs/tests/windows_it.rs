@@ -283,7 +283,14 @@ fn unreadable_parent_is_refused_at_open() {
     icacls(&sb.allowed, &["/remove:d", "*S-1-1-0"]);
     icacls(&parent, &["/remove:d", "*S-1-1-0"]);
     assert_eq!(direct.expect("直接は読める"), INSIDE);
-    assert_eq!(opened.err(), Some(Error::PermissionDenied));
+    // バックアップの特権が有効だと、開き方によっては DACL を素通りする。落ちたときに見分けられるように出す。
+    let privileges = Command::new("whoami").arg("/priv").output();
+    assert_eq!(
+        opened.err(),
+        Some(Error::PermissionDenied),
+        "{:?}",
+        privileges.map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    );
     let root = Root::open(&child, Limits::default()).expect("戻せば開ける");
     assert_eq!(read(&root, "f").as_deref(), Ok(INSIDE));
 }

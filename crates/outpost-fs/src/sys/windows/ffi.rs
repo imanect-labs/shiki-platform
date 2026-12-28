@@ -30,14 +30,15 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 /// `dir` の直下の `name` を開く。`name` が空なら `dir` そのものを開き直す。
 ///
-/// 名前は `dir` のハンドルを起点に解決され、パスの文字列には戻さない。必ず付ける指定:
+/// 名前は `dir` のハンドルを起点に解決され、パスの文字列には戻さない。`dir` が `None` なら、`name` は
+/// `\??\` で始まる NT の絶対パス。必ず付ける指定:
 /// - `OPEN_REPARSE_POINT`: リンク・ジャンクションをたどらず、それ自身を開く
 /// - `OPEN_NO_RECALL`: 未取得のファイルのダウンロードを始めない
 /// - `COMPLETE_IF_OPLOCKED`: ほかのプログラムが oplock を手放すのを待たない
 ///
 /// `BACKUP_INTENT` は付けない。付けると、バックアップの特権を持つプロセスが DACL を素通りする。
 pub(super) fn open_at(
-    dir: &File,
+    dir: Option<&File>,
     name: &[u16],
     access: u32,
     options: u32,
@@ -52,7 +53,7 @@ pub(super) fn open_at(
     };
     let attributes = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: dir.as_raw_handle(),
+        RootDirectory: dir.map_or(ptr::null_mut(), File::as_raw_handle),
         ObjectName: &raw const name,
         Attributes: OBJ_CASE_INSENSITIVE,
         SecurityDescriptor: ptr::null(),

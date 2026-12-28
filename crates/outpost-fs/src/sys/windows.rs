@@ -7,6 +7,7 @@ mod ffi;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::offset_of;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::{Duration, SystemTime};
@@ -63,7 +64,7 @@ pub(crate) fn real_path(path: &Path) -> Result<PathBuf> {
 
 /// ここに足す前に、そのファイルシステムを一時フォルダにして、このクレートの全テストを回す。
 pub(crate) fn check_filesystem(path: &Path) -> Result<()> {
-    let name = ffi::filesystem_name(&open_root(path)?).map_err(|e| from_io(&e))?;
+    let name = ffi::filesystem_name(&open_real(path)?).map_err(|e| from_io(&e))?;
     if name == "NTFS" {
         Ok(())
     } else {
@@ -82,7 +83,24 @@ pub(crate) fn steps_to(real: &Path) -> Vec<PathBuf> {
 }
 
 pub(crate) fn probe_path(path: &Path) -> Result<Facts> {
-    facts(&open_root(path)?)
+    facts(&open_real(path)?)
+}
+
+/// リンクを解いたパス（`real_path` が返す `\\?\C:\…` の形）を、属性を見るためだけに開く。
+///
+/// `open_root` と違い、BACKUP_SEMANTICS を付けない。付けると、バックアップの特権が有効なプロセス（管理者が
+/// Git Bash から起こしたものなど）が DACL を素通りし、「開けるのに、ほかの環境では使えない」を見逃す。
+fn open_real(path: &Path) -> Result<File> {
+    ffi::open_at(None, &nt_path(path)?, 0, 0).map_err(from_status)
+}
+
+/// `\\?\C:\a` → `\??\C:\a`（NT の絶対パス）。
+fn nt_path(path: &Path) -> Result<Vec<u16>> {
+    const WIN32: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    const NT: [u16; 4] = [b'\\' as u16, b'?' as u16, b'?' as u16, b'\\' as u16];
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let rest = wide.strip_prefix(&WIN32).ok_or(Error::InvalidRoot)?;
+    Ok([&NT, rest].concat())
 }
 
 pub(crate) fn probe(dir: &File, name: &str) -> Result<Facts> {
@@ -106,7 +124,7 @@ pub(crate) fn open_file(dir: &File, name: &str) -> Result<File> {
 
 fn open_at(dir: &File, name: &str, access: u32, options: u32) -> Result<File> {
     let name: Vec<u16> = name.encode_utf16().collect();
-    ffi::open_at(dir, &name, access, options).map_err(from_status)
+    ffi::open_at(Some(dir), &name, access, options).map_err(from_status)
 }
 
 pub(crate) fn facts(handle: &File) -> Result<Facts> {
@@ -360,6 +378,17 @@ mod tests {
         ] {
             assert_eq!(from_status(status), want, "{status:#x}");
         }
+    }
+
+    #[test]
+    fn nt_の絶対パスに直す() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(
+            nt_path(Path::new(r"\\?\C:\資料\a")),
+            Ok(wide(r"\??\C:\資料\a"))
+        );
+        assert_eq!(nt_path(Path::new(r"\\?\C:\")), Ok(wide(r"\??\C:\")));
+        assert_eq!(nt_path(Path::new(r"C:\a")), Err(Error::InvalidRoot));
     }
 
     #[test]
