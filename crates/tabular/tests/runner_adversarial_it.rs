@@ -819,3 +819,50 @@ async fn place_ranking_example_groups_rows_of_one_place() {
         ]
     );
 }
+
+/// `distance_m`（緯度・経度 2 点の距離）: 緯度 1 度は約 111,195 m。範囲の境目の内と外を分け、日付変更線をまたいでも
+/// 近い側で測る。緯度・経度として読めない値は NULL になり、範囲に数えない。
+#[tokio::test]
+async fn distance_m_measures_meters_and_skips_unreadable_coordinates() {
+    let Some(_) = runner_path() else {
+        shiki_testenv::missing("SHIKI_TABULAR_RUNNER", "runner 未ビルド");
+        return;
+    };
+    let query = |sql: &str| RunnerOp::Query { sql: sql.into() };
+    let csv = write_csv("a\n1\n");
+    let r = run(
+        &csv,
+        query(
+            "SELECT round(distance_m(35, 139, 36, 139)), round(distance_m(0, 179.5, 0, -179.5)), \
+             distance_m(35, 139, 35, 139), round(distance_m(0, 0, 0, 180)), \
+             distance_m(135, 35, 35, 139), distance_m(true, 139, 35, 139) FROM data",
+        ),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    let some = |v: &str| Some(v.to_string());
+    assert_eq!(
+        r.rows[0],
+        vec![
+            some("111195"),
+            some("111195"),
+            some("0"),
+            some("20015114"),
+            None,
+            None
+        ]
+    );
+
+    // 列に読めない値が混ざる（列の型は文字になる）・列の名前が関数の引数と同じでも、そのまま渡せる。
+    // 0.001 度の緯度差は約 111.2 m。
+    let csv = write_csv(
+        "名,lat1,lng1\n中心,35.0,139.0\n内,35.001,139.0\n外,35.0011,139.0\n不明,不明,不明\n空,,\n逆,139.0,35.0\n",
+    );
+    let r = run(
+        &csv,
+        query("SELECT 名 FROM data WHERE distance_m(lat1, lng1, 35.0, 139.0) <= 111.2 ORDER BY 名"),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.rows, vec![vec![some("中心")], vec![some("内")]]);
+}
