@@ -173,19 +173,101 @@ impl Section {
         .await
         .map_err(map_db)?;
         if let Some(row) = row {
-            return parse_row(row).map(|(_, grant)| Some(grant));
+            let (_, mut grant) = parse_row(row)?;
+            if let (None, Some(relation), Some(folder)) =
+                (grant.granted, grant.access.relation(), grant.applied_folder)
+            {
+                if let Some((inferred, granted_after)) =
+                    self.take_stale_claim(target, relation, folder).await?
+                {
+                    grant.granted = Some(relation);
+                    grant.inferred = inferred;
+                    grant.granted_after = granted_after;
+                }
+            }
+            return Ok(Some(grant));
         }
         let tuples = self.folder_tuples().await?;
         let subject = target.subject(&self.ctx.ns());
-        let recorded = self.recorded_elsewhere().await?;
-        Ok(legacy_grant(
-            target,
-            &recorded,
-            roles,
-            self.folder_id,
-            &tuples,
-            &subject,
-        ))
+        let mut claim = None;
+        let mut recorded = self.recorded_elsewhere().await?;
+        if let (true, Some(folder)) = (recorded.contains(&key(target)), self.folder_id) {
+            claim = self
+                .take_stale_claim(target, Relation::Editor, folder)
+                .await?;
+            if claim.is_some() {
+                recorded.remove(&key(target));
+            }
+        }
+        let grant = legacy_grant(target, &recorded, roles, self.folder_id, &tuples, &subject);
+        Ok(grant.map(|grant| match claim {
+            Some((inferred, granted_after)) => Grant {
+                inferred,
+                granted_after,
+                ..grant
+            },
+            None => grant,
+        }))
+    }
+
+    /// ほかの会話の行が「自分が付けた」と覚えているのに、その会話の共有がもう権限に見合わない（途中で失敗した削除の残り）
+    /// とき、その分を引き取る。引き取らないと、この会話の共有を外しても、付けた会話が無いままタプルが残る。
+    async fn take_stale_claim(
+        &mut self,
+        target: &ShareTarget,
+        relation: Relation,
+        folder_id: Uuid,
+    ) -> Result<Option<(bool, Option<i64>)>, ChatError> {
+        let (kind, id) = target_parts(target);
+        let claims: Vec<(Uuid, bool, Option<i64>)> = sqlx::query_as(
+            "SELECT thread_id, inferred, granted_after FROM thread_workspace_share \
+             WHERE tenant_id = $1 AND applied_folder_id = $2 AND target_type = $3 \
+               AND target_id = $4 AND granted = $5 AND thread_id <> $6 \
+             ORDER BY thread_id",
+        )
+        .bind(self.ctx.tenant_id())
+        .bind(folder_id)
+        .bind(kind)
+        .bind(id)
+        .bind(relation.as_str())
+        .bind(self.thread_id)
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(map_db)?;
+        for (thread, inferred, granted_after) in claims {
+            if self.still_allows(thread, target, relation).await? {
+                continue;
+            }
+            sqlx::query(
+                "UPDATE thread_workspace_share \
+                 SET access = 'none', granted = NULL, inferred = false, granted_after = NULL, \
+                     updated_at = now() \
+                 WHERE tenant_id = $1 AND thread_id = $2 AND target_type = $3 AND target_id = $4",
+            )
+            .bind(self.ctx.tenant_id())
+            .bind(thread)
+            .bind(kind)
+            .bind(id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(map_db)?;
+            return Ok(Some((inferred, granted_after)));
+        }
+        Ok(None)
+    }
+
+    /// 相手が `thread` にいま持つ役割で、フォルダの `relation` を許せるか。
+    async fn still_allows(
+        &self,
+        thread: Uuid,
+        target: &ShareTarget,
+        relation: Relation,
+    ) -> Result<bool, ChatError> {
+        let limit = limit_for(&self.roles_in(thread, target).await?);
+        Ok(match relation {
+            Relation::Editor => limit == WorkspaceAccess::Editor,
+            _ => limit >= WorkspaceAccess::Viewer,
+        })
     }
 
     async fn recorded_elsewhere(&mut self) -> Result<BTreeSet<String>, ChatError> {
@@ -331,13 +413,13 @@ impl Section {
         folder_id: Uuid,
     ) -> Result<(), ChatError> {
         let (kind, id) = target_parts(target);
-        let heir: Option<Uuid> = sqlx::query_scalar(
+        let heirs: Vec<Uuid> = sqlx::query_scalar(
             "SELECT s.thread_id FROM thread_workspace_share s \
              JOIN thread t ON t.id = s.thread_id AND t.tenant_id = $1 AND t.org = $7 \
                AND t.deleted_at IS NULL \
              WHERE s.tenant_id = $1 AND s.applied_folder_id = $2 AND s.target_type = $3 \
                AND s.target_id = $4 AND s.access = $5 AND s.thread_id <> $6 \
-             ORDER BY s.thread_id LIMIT 1",
+             ORDER BY s.thread_id",
         )
         .bind(self.ctx.tenant_id())
         .bind(folder_id)
@@ -346,9 +428,17 @@ impl Section {
         .bind(relation.as_str())
         .bind(self.thread_id)
         .bind(self.ctx.org())
-        .fetch_optional(&mut *self.tx)
+        .fetch_all(&mut *self.tx)
         .await
         .map_err(map_db)?;
+        // 行だけでは決めない。その会話の共有が外れていれば、行が残っていても引き継がせない。
+        let mut heir = None;
+        for thread in heirs {
+            if self.still_allows(thread, target, relation).await? {
+                heir = Some(thread);
+                break;
+            }
+        }
         if let Some(heir) = heir {
             sqlx::query(
                 "UPDATE thread_workspace_share \
@@ -603,6 +693,9 @@ impl Section {
             Some(a) if roles.contains(&ThreadRole::Editor) => a.max(WorkspaceAccess::Viewer),
             Some(a) => a,
         };
+        // 途中で失敗した削除などで、会話の役割より広い許可が行に残っていても、いまの役割で許せるところまでにする。
+        let after: Vec<ThreadRole> = roles.iter().copied().chain([role]).collect();
+        let access = access.min(limit_for(&after));
         // 役割の既定より広い権限は、フォルダの持ち主だけが許せる。黙って付けないと、許したつもりになる。
         if let Some(folder_id) = self.folder_id {
             let folder = self.ctx.ns().folder(&folder_id.to_string());
@@ -660,9 +753,22 @@ impl Section {
     }
 
     async fn roles_of(&self, target: &ShareTarget) -> Result<Vec<ThreadRole>, ChatError> {
-        Ok(self
-            .members()
-            .await?
+        self.roles_in(self.thread_id, target).await
+    }
+
+    /// 相手が `thread` に持つ、直接の共有の役割。
+    async fn roles_in(
+        &self,
+        thread: Uuid,
+        target: &ShareTarget,
+    ) -> Result<Vec<ThreadRole>, ChatError> {
+        let tuples = self
+            .store
+            .authz
+            .read_tuples(&self.ctx.ns().thread(&thread.to_string()), None)
+            .await
+            .map_err(map_authz)?;
+        Ok(members_of(&self.ctx, &tuples)
             .into_iter()
             .find(|(t, _)| t == target)
             .map(|(_, roles)| roles)
@@ -705,8 +811,9 @@ impl Section {
         for (target, roles) in self.members().await? {
             let row = grants.remove(&key(&target)).map(|(_, g)| g);
             match row {
-                // 反映済みなら触らない。ドライブの側で後から外された権限を付け直さない。
-                Some(g) if g.applied_folder == Some(folder_id) => {}
+                // 反映済みで、会話の役割に合っていれば触らない。ドライブの側で後から外された権限を付け直さない。
+                Some(g) if g.applied_folder == Some(folder_id) && g.access <= limit_for(&roles) => {
+                }
                 // 会話の役割が減っていれば、いまの役割で許せるところまでにする。
                 Some(g) => {
                     self.apply(&target, Some(g), g.access.min(limit_for(&roles)))
@@ -728,6 +835,10 @@ impl Section {
                     }
                 }
             }
+        }
+        // 会話の共有がもう無い相手の行（途中で失敗した削除の残り）は、付けた分ごと片付ける。
+        for (target, grant) in grants.into_values() {
+            self.clear(&target, Some(grant)).await?;
         }
         Ok(())
     }

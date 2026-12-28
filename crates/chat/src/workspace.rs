@@ -274,8 +274,8 @@ impl LazyWorkspace {
     }
 
     /// 作業フォルダに新しく作るファイルの持ち主。中のものは、フォルダの権限だけで使えるかどうかが決まるように、会話の
-    /// 持ち主にする。会話の持ち主がフォルダを編集できないときは `None`（作る本人）。書き込む**前**に決め、決められ
-    /// なければ書かない。
+    /// 持ち主にする。会話の持ち主がフォルダを編集できないときは、フォルダの持ち主にする。書き込む**前**に決め、決められ
+    /// なければ書かない。`None` は、作る本人がその持ち主のとき。
     async fn file_owner(
         &self,
         ctx: &AuthContext,
@@ -297,7 +297,18 @@ impl LazyWorkspace {
             .user_can_edit_folder(ctx, &owner, folder_id)
             .await
             .map_err(failed)?;
-        Ok(may_own.then_some(owner))
+        if may_own {
+            return Ok(Some(owner));
+        }
+        let owner = self
+            .store
+            .folder_owner(ctx, folder_id)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| {
+                ToolError::Unavailable("作業フォルダの持ち主を確かめられません".into())
+            })?;
+        Ok(Some(owner).filter(|o| *o != ctx.principal().id))
     }
 }
 

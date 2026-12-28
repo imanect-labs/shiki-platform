@@ -154,18 +154,23 @@ test("閲覧で共有した相手には、許したときだけフォルダー�
 const SCENES = [
   {
     label: "まだ無い",
-    workspace: { state: "absent", name: null },
+    workspace: { state: "absent", name: null, shareable: true },
     text: "作業フォルダーはまだありません。AI エージェントが作ると、相手もその中のファイルを見られるようになります。",
   },
   {
     label: "自動で作った",
-    workspace: { state: "created", name: null },
+    workspace: { state: "created", name: null, shareable: true },
     text: "相手は、この会話のために作られた作業フォルダーの中のファイルを見られるようになります。",
   },
   {
     label: "名前を引けない",
-    workspace: { state: "chosen", name: null },
+    workspace: { state: "chosen", name: null, shareable: true },
     text: "相手は、この会話の作業フォルダーの中のファイルを見られるようになります。",
+  },
+  {
+    label: "フォルダの持ち主でない",
+    workspace: { state: "chosen", name: "資料", shareable: false },
+    text: "あなたはこの作業フォルダーの持ち主ではないため、会話だけが共有されます。",
   },
 ];
 
@@ -181,6 +186,10 @@ test("作業フォルダーの状態ごとの説明が共有する前に出て�
     const dialog = await openShare(page, thread.id);
     await pickRole(page, dialog, "編集");
     await expect(dialog.getByTestId("share-workspace-notice"), scene.label).toContainText(scene.text);
+    // 付けられない権限のスイッチは出さない。
+    await expect(dialog.getByTestId("share-workspace-notice").getByRole("switch")).toHaveCount(
+      scene.workspace.shareable ? 1 : 0,
+    );
     const overflow = await dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow, "横にはみ出さない").toBeLessThanOrEqual(0);
     await page.unroute("**/api/threads/*/shares");

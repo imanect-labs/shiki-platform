@@ -507,6 +507,44 @@ impl ChatStore {
         self.can_edit_folder(ctx, folder_id).await
     }
 
+    /// 会話の持ち主が、いまの作業フォルダの権限を相手に付けられるか（フォルダの持ち主か）。フォルダがまだ無ければ、できた
+    /// ときに会話の持ち主のものになるので `true`。
+    pub async fn workspace_shareable(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+    ) -> Result<bool, ChatError> {
+        let Some(folder) = self.workspace_folder_id(thread_id, ctx.tenant_id()).await? else {
+            return Ok(true);
+        };
+        let owner = self.thread_owner(ctx, thread_id).await?;
+        self.authz
+            .check(
+                &ctx.ns().user(&owner),
+                Relation::Owner,
+                &ctx.ns().folder(&folder.to_string()),
+                Consistency::HigherConsistency,
+            )
+            .await
+            .map_err(map_authz)
+    }
+
+    /// フォルダの持ち主（直接の owner の人）。
+    pub(crate) async fn folder_owner(
+        &self,
+        ctx: &AuthContext,
+        folder: Uuid,
+    ) -> Result<Option<String>, ChatError> {
+        let tuples = self.folder_tuples(ctx, Some(folder)).await?;
+        Ok(tuples
+            .iter()
+            .filter(|t| t.relation == Relation::Owner.as_str())
+            .find_map(|t| match ShareTarget::parse_subject(&ctx.ns(), &t.user) {
+                Some(ShareTarget::User { id }) => Some(id),
+                _ => None,
+            }))
+    }
+
     /// `user` がフォルダを編集できるか。
     pub(crate) async fn user_can_edit_folder(
         &self,

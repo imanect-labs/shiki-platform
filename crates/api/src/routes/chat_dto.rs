@@ -303,6 +303,8 @@ pub struct ThreadWorkspaceInfo {
     pub state: ThreadWorkspaceState,
     /// 選んだフォルダの名前。呼び出した人がフォルダを見られないときと、選んだフォルダでないときは `null`。
     pub name: Option<String>,
+    /// 会話の持ち主が、フォルダの権限を相手に付けられるか。`false`（フォルダの持ち主でない）なら、会話だけが共有される。
+    pub shareable: bool,
 }
 
 /// 共有相手一覧レスポンス。

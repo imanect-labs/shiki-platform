@@ -27,30 +27,49 @@ use crate::hub::{AccessMode, CollabHub};
 /// 接続 id の発番（プロセス内一意・自己エコー抑制用）。
 static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
-/// この接続に許すアクセスと、それを確かめた時刻。
+/// 確かめ直しの応答が遅く、届いたときにはもう古いとき、続けて確かめる回数の上限。
+const CONFIRM_ATTEMPTS: usize = 3;
+
+/// この接続に許すアクセスと、それを確かめ始めた時刻。
 struct Access {
     mode: AccessMode,
     checked_at: Instant,
 }
 
 impl Access {
-    /// 確かめ直す。共有解除（Forbidden）・判定不能はどちらも `false`（呼ぶ側が切断する・fail-closed）。
+    /// いまの権限を確かめる。共有解除（Forbidden）・判定不能・応答が遅すぎるときは、どれも `None`（呼ぶ側が切断する・
+    /// fail-closed）。
+    ///
+    /// 応答を待つ間の変更を見落とさないよう、時刻は始めたときで数える。
+    async fn confirm(hub: &CollabHub, ctx: &AuthContext, doc: &LiveDoc) -> Option<Self> {
+        for _ in 0..CONFIRM_ATTEMPTS {
+            let checked_at = Instant::now();
+            let mode = hub.authorize(ctx, doc.node_id).await.ok()?;
+            let access = Access { mode, checked_at };
+            if access.is_fresh(hub) {
+                return Some(access);
+            }
+        }
+        None
+    }
+
+    fn is_fresh(&self, hub: &CollabHub) -> bool {
+        self.checked_at.elapsed() < hub.read_age()
+    }
+
     async fn refresh(&mut self, hub: &CollabHub, ctx: &AuthContext, doc: &LiveDoc) -> bool {
-        // 問い合わせている間の変更を見落とさないよう、始めた時刻で数える。
-        let started = Instant::now();
-        match hub.authorize(ctx, doc.node_id).await {
-            Ok(mode) => {
-                self.mode = mode;
-                self.checked_at = started;
+        match Self::confirm(hub, ctx, doc).await {
+            Some(access) => {
+                *self = access;
                 true
             }
-            Err(_) => false,
+            None => false,
         }
     }
 
     /// 内容を渡す前に呼ぶ。確認が新しければ使い回す。
     async fn may_read(&mut self, hub: &CollabHub, ctx: &AuthContext, doc: &LiveDoc) -> bool {
-        self.checked_at.elapsed() < hub.read_age() || self.refresh(hub, ctx, doc).await
+        self.is_fresh(hub) || self.refresh(hub, ctx, doc).await
     }
 }
 
@@ -59,16 +78,16 @@ const REVOKED: &str = "permission revoked";
 
 /// 認可済み接続のセッションを実行する（切断まで戻らない）。
 ///
-/// `mode` は接続時の判定結果。セッション中の再チェックで昇格/降格/剥奪を反映する。
+/// 接続時の判定は、文書のロードを待つ間に古くなりうるので使わず、最初に確かめ直す。セッション中も再チェックで
+/// 昇格/降格/剥奪を反映する。
 pub async fn run_session(
     socket: WebSocket,
     hub: Arc<CollabHub>,
     ctx: AuthContext,
     doc: Arc<LiveDoc>,
-    mode: AccessMode,
 ) {
     let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
-    let result = session_loop(socket, &hub, &ctx, &doc, mode, conn_id).await;
+    let result = session_loop(socket, &hub, &ctx, &doc, conn_id).await;
     if let Err(e) = result {
         tracing::debug!(node_id = %doc.node_id, conn_id, error = %e, "collab セッション終了（異常系）");
     }
@@ -83,19 +102,17 @@ async fn session_body(
     hub: &Arc<CollabHub>,
     ctx: &AuthContext,
     doc: &Arc<LiveDoc>,
-    mode: AccessMode,
     conn_id: u64,
     announced_clients: &mut Vec<yrs::block::ClientID>,
 ) -> Result<Option<&'static str>, CollabError> {
     let mut rx = doc.subscribe();
-    let mut access = Access {
-        mode,
-        checked_at: Instant::now(),
+    let Some(mut access) = Access::confirm(hub, ctx, doc).await else {
+        return Ok(Some(REVOKED));
     };
     // 権限再チェック間隔（PIT-37②・WOPI と同じ「定期再チェック」の粒度）。
     let mut recheck = tokio::time::interval(hub.recheck_interval());
     recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    recheck.tick().await; // 初回 tick は即時発火するため読み捨てる（接続時に判定済み）。
+    recheck.tick().await; // 初回 tick は即時発火するため読み捨てる（上で判定済み）。
 
     // 初期ハンドシェイク: サーバ state vector と awareness 全状態。
     let sv = doc.state_vector()?;
@@ -158,21 +175,11 @@ async fn session_loop(
     hub: &Arc<CollabHub>,
     ctx: &AuthContext,
     doc: &Arc<LiveDoc>,
-    mode: AccessMode,
     conn_id: u64,
 ) -> Result<(), CollabError> {
     // この接続が awareness で名乗った client 群（終了時に削除通知を流す）。
     let mut announced_clients: Vec<yrs::block::ClientID> = Vec::new();
-    let outcome = session_body(
-        &mut socket,
-        hub,
-        ctx,
-        doc,
-        mode,
-        conn_id,
-        &mut announced_clients,
-    )
-    .await;
+    let outcome = session_body(&mut socket, hub, ctx, doc, conn_id, &mut announced_clients).await;
 
     // 切断掃除（終了理由に関わらず必ず実行）。掃除自体の失敗は best-effort で握る。
     if let Ok(Some(update)) = doc.remove_awareness_clients(&announced_clients) {

@@ -1413,6 +1413,162 @@ async fn interrupted_delete_does_not_revive_the_editor_permission() {
     assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Viewer);
 }
 
+/// 途中で失敗した削除の後、会話には閲覧だけが残り、許可の行は編集のまま・フォルダには反映済みになった状態。
+async fn half_deleted(env: &Env) -> (Uuid, Uuid) {
+    let folder = env.folder().await;
+    let thread = env.thread_with(folder).await;
+    half_delete(env, thread).await;
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+    (folder, thread)
+}
+
+async fn half_delete(env: &Env, thread: Uuid) {
+    env.share(thread, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+        .await;
+    env.try_share(thread, "bob", ThreadRole::Viewer, None)
+        .await
+        .unwrap();
+    let alice = env.ctx("alice");
+    env.authz.fail("delete", Relation::Viewer, "thread:");
+    assert!(env.store.delete_thread(&alice, thread, None).await.is_err());
+    env.authz.heal();
+    env.authz
+        .delete_tuple(
+            &env.ctx("bob").subject(),
+            Relation::Editor,
+            &alice.ns().thread(&thread.to_string()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(env.rows(thread).await, 1);
+}
+
+/// 残った古い許可は、権限を指定しない共有のやり直しでも、同期でも、会話の役割を超えて付かない。
+#[tokio::test]
+async fn stale_permission_is_capped_by_the_current_role() {
+    let Some(env) = Env::new().await else { return };
+    let (folder, thread) = half_deleted(&env).await;
+    env.try_share(thread, "bob", ThreadRole::Viewer, None)
+        .await
+        .unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Viewer);
+
+    let (folder, thread) = half_deleted(&env).await;
+    // フォルダの編集がまだ付いたままでも、同期が役割に合わせて下げる。
+    let alice = env.ctx("alice");
+    env.authz
+        .write_tuple(
+            &alice.ns().user("bob"),
+            Relation::Editor,
+            &alice.ns().folder(&folder.to_string()),
+        )
+        .await
+        .unwrap();
+    env.store.sync_workspace(&alice, thread).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Viewer);
+
+    // 会話の共有が 1 つも残っていなければ、行ごと片付ける。
+    env.authz
+        .delete_tuple(
+            &alice.ns().user("bob"),
+            Relation::Viewer,
+            &alice.ns().thread(&thread.to_string()),
+        )
+        .await
+        .unwrap();
+    env.store.sync_workspace(&alice, thread).await.unwrap();
+    assert_eq!(env.access("bob", folder).await, WorkspaceAccess::None);
+    assert_eq!(env.rows(thread).await, 0);
+}
+
+/// 同じフォルダを使う 2 つの会話の一方で削除が途中まで進んでも、もう一方を外せばフォルダの権限は残らない。
+#[tokio::test]
+async fn stale_row_does_not_inherit_the_permission() {
+    let Some(env) = Env::new().await else { return };
+    for (stale_first, legacy) in [(true, false), (false, false), (true, true)] {
+        let folder = env.folder().await;
+        let (stale, thread) = (env.thread_with(folder).await, env.thread_with(folder).await);
+        // 先に共有した会話が、タプルを付けたと覚える。
+        for t in if stale_first {
+            [stale, thread]
+        } else {
+            [thread, stale]
+        } {
+            if t == thread && legacy {
+                env.legacy_share(t, "bob", Some(folder)).await;
+            } else {
+                env.share(t, "bob", ThreadRole::Editor, WorkspaceAccess::Editor)
+                    .await;
+            }
+        }
+        half_delete(&env, stale).await;
+        if legacy {
+            // 削除の途中でフォルダの分は外れている。古い会話の editor が残っている状態に戻す。
+            env.legacy_share(thread, "bob", Some(folder)).await;
+        }
+        assert_eq!(env.access("bob", folder).await, WorkspaceAccess::Editor);
+        env.unshare(thread, "bob", ThreadRole::Editor)
+            .await
+            .unwrap();
+        assert_eq!(
+            env.access("bob", folder).await,
+            WorkspaceAccess::None,
+            "{stale_first} {legacy}"
+        );
+    }
+}
+
+/// 会話の持ち主がフォルダを編集できなくても、相手が作ったファイルは相手のものにならない。
+#[tokio::test]
+async fn files_belong_to_the_folder_owner_when_the_thread_owner_cannot_edit() {
+    let Some(env) = Env::new().await else { return };
+    let (carol, bob) = (env.ctx("carol"), env.ctx("bob"));
+    let folder = env
+        .storage
+        .create_folder(&carol, None, &format!("{}", Uuid::new_v4()), None)
+        .await
+        .unwrap()
+        .id;
+    let thread = env.thread_with(folder).await;
+    env.try_share(thread, "bob", ThreadRole::Editor, None)
+        .await
+        .unwrap();
+    assert!(!env
+        .store
+        .workspace_shareable(&env.ctx("alice"), thread)
+        .await
+        .unwrap());
+    env.storage
+        .share_node(&carol, folder, &user("bob"), ShareRole::Editor, None)
+        .await
+        .unwrap();
+    env.write_as("bob", thread).await.unwrap();
+    let node = env
+        .storage
+        .resolve_child_file(&carol, folder, "bob.txt", None)
+        .await
+        .unwrap()
+        .unwrap();
+    env.storage
+        .unshare_node(&carol, folder, &user("bob"), ShareRole::Editor, None)
+        .await
+        .unwrap();
+    let object = bob.ns().file(&node.to_string());
+    for (who, expected) in [(&bob, false), (&carol, true)] {
+        let editable = env
+            .authz
+            .check(
+                &who.subject(),
+                Relation::Editor,
+                &object,
+                Consistency::HigherConsistency,
+            )
+            .await
+            .unwrap();
+        assert_eq!(editable, expected);
+    }
+}
+
 /// 表が入る前の共有を、権限を指定せずにやり直しても、後から閲覧が付く。
 #[tokio::test]
 async fn resharing_an_older_share_keeps_the_default() {

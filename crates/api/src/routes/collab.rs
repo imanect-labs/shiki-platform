@@ -298,10 +298,10 @@ pub async fn collab_ws(
         .require_file(&ctx, node_id, trace.0.as_deref())
         .await
         .map_err(to_api_error)?;
-    let mode = hub.authorize(&ctx, node_id).await.map_err(to_api_error)?;
+    hub.authorize(&ctx, node_id).await.map_err(to_api_error)?;
     Ok(ws.on_upgrade(move |socket| async move {
         match hub.join(&ctx, &node).await {
-            Ok(doc) => collab::run_session(socket, hub, ctx, doc, mode).await,
+            Ok(doc) => collab::run_session(socket, hub, ctx, doc).await,
             Err(e) => {
                 tracing::warn!(%node_id, error = %e, "collab ドキュメントのロードに失敗");
             }

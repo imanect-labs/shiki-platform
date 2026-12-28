@@ -135,7 +135,12 @@ async fn workspace_info(
     thread_id: Uuid,
     trace_id: Option<&str>,
 ) -> Result<ThreadWorkspaceInfo, ApiError> {
-    let info = |state, name| ThreadWorkspaceInfo { state, name };
+    let shareable = store.workspace_shareable(ctx, thread_id).await?;
+    let info = |state, name| ThreadWorkspaceInfo {
+        state,
+        name,
+        shareable,
+    };
     let Some(folder_id) = store
         .workspace_folder_id(thread_id, ctx.tenant_id())
         .await?

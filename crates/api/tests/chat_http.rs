@@ -2040,7 +2040,7 @@ async fn thread_shares_describe_the_workspace() {
     let chosen = new_thread(serde_json::json!({ "mode": "existing", "folder_id": folder })).await;
     assert_eq!(
         workspace_of(chosen.clone()).await,
-        serde_json::json!({ "state": "chosen", "name": name })
+        serde_json::json!({ "state": "chosen", "name": name, "shareable": true })
     );
 
     // 作る場所だけを選んだ会話: できるまでは「まだ無い」、できたら「自動で作った」（名前は出さない）。
@@ -2053,7 +2053,7 @@ async fn thread_shares_describe_the_workspace() {
         .unwrap();
     assert_eq!(
         workspace_of(under).await,
-        serde_json::json!({ "state": "created", "name": null })
+        serde_json::json!({ "state": "created", "name": null, "shareable": true })
     );
 
     // 選んだフォルダを引けなくなったら、名前を返さない。
@@ -2068,7 +2068,7 @@ async fn thread_shares_describe_the_workspace() {
         .unwrap();
     assert_eq!(
         workspace_of(chosen).await,
-        serde_json::json!({ "state": "chosen", "name": null })
+        serde_json::json!({ "state": "chosen", "name": null, "shareable": true })
     );
 }
 

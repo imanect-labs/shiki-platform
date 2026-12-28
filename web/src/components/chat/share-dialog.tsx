@@ -158,6 +158,9 @@ export function ThreadShareDialog({
 
 /// 共有すると作業フォルダーの何が見えるようになるか。
 function readableText(workspace: ThreadWorkspaceInfo | null): string {
+  if (workspace?.shareable === false) {
+    return "あなたはこの作業フォルダーの持ち主ではないため、会話だけが共有されます。相手に作業フォルダーの権限は付きません。";
+  }
   if (workspace?.state === "absent") {
     return "作業フォルダーはまだありません。AI エージェントが作ると、相手もその中のファイルを見られるようになります。";
   }
@@ -184,7 +187,9 @@ function WorkspaceNotice({
 }) {
   const id = React.useId();
   const editing = role === "editor";
-  const effect = !editing
+  // フォルダの持ち主でなければ権限を付けられない。選べないスイッチは出さない。
+  const shareable = workspace?.shareable !== false;
+  const effect = !editing || !shareable
     ? null
     : widened
       ? "相手は、作業フォルダーの中のすべてのファイルを編集・削除できるようになります。"
@@ -200,23 +205,25 @@ function WorkspaceNotice({
     >
       <h3 className="font-semibold">作業フォルダー</h3>
       <p className="[overflow-wrap:anywhere]">
-        {editing || widened
+        {editing || widened || !shareable
           ? readableText(workspace)
           : "この共有では、作業フォルダーの権限は付きません。"}
       </p>
-      <div className="flex items-center justify-between gap-3">
-        <label htmlFor={`${id}-switch`} className="min-w-0 cursor-pointer font-medium">
-          {editing ? "作業フォルダーの編集も許可する" : "作業フォルダーの閲覧も許可する"}
-        </label>
-        <Switch
-          id={`${id}-switch`}
-          checked={widened}
-          onCheckedChange={onWidenedChange}
-          aria-describedby={effect ? `${id}-effect` : undefined}
-          // 薄い面の上では既定のオフの色が背景に溶けるので、濃くする。
-          className="data-[state=unchecked]:bg-muted-foreground/40"
-        />
-      </div>
+      {shareable ? (
+        <div className="flex items-center justify-between gap-3">
+          <label htmlFor={`${id}-switch`} className="min-w-0 cursor-pointer font-medium">
+            {editing ? "作業フォルダーの編集も許可する" : "作業フォルダーの閲覧も許可する"}
+          </label>
+          <Switch
+            id={`${id}-switch`}
+            checked={widened}
+            onCheckedChange={onWidenedChange}
+            aria-describedby={effect ? `${id}-effect` : undefined}
+            // 薄い面の上では既定のオフの色が背景に溶けるので、濃くする。
+            className="data-[state=unchecked]:bg-muted-foreground/40"
+          />
+        </div>
+      ) : null}
       {effect ? (
         <p
           id={`${id}-effect`}
