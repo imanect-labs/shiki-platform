@@ -25,12 +25,13 @@ use authz::{
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
+use storage::audit::{AuditAction, AuditEntry, Decision};
 use storage::object_store::S3Config;
 use storage::tenant_scope::{rename_tenant_rows, tenant_scoped_tables};
 use storage::{
     backfill_direct_shares, redo_direct_share_backfill, spawn_direct_share_backfill,
-    DirectShareBackfill, GeneralAccessLevel, ObjectStore, S3ObjectStore, ShareRole, ShareTarget,
-    StorageService,
+    sync_direct_shares, DirectShareBackfill, GeneralAccessLevel, ObjectStore, S3ObjectStore,
+    ShareRole, ShareTarget, StorageService,
 };
 use uuid::Uuid;
 
@@ -572,7 +573,8 @@ async fn failure_leaves_no_mark() {
             result,
             DirectShareBackfill::Done {
                 nodes: 1,
-                copied: 1
+                copied: 1,
+                empty: 0,
             }
         );
         assert_eq!(
@@ -639,7 +641,8 @@ async fn retry_keeps_settled_units_and_counts() {
             backfill_direct_shares(&e.pool, &authz).await.unwrap(),
             DirectShareBackfill::Done {
                 nodes: 10,
-                copied: 10
+                copied: 10,
+                empty: 0,
             }
         );
         // 確定した 8 件とその確かめ直しの 8 件 ＋ 失敗した単位の 1〜2 件（失敗した時点で残りは打ち切られうる）
@@ -682,7 +685,8 @@ async fn redo_after_legacy_migration_copies_shares() {
             e.run().await,
             DirectShareBackfill::Done {
                 nodes: 1,
-                copied: 0
+                copied: 0,
+                empty: 0,
             }
         );
 
@@ -703,7 +707,8 @@ async fn redo_after_legacy_migration_copies_shares() {
                 .unwrap(),
             DirectShareBackfill::Done {
                 nodes: 1,
-                copied: 2
+                copied: 2,
+                empty: 0,
             }
         );
         assert_eq!(
@@ -783,7 +788,8 @@ async fn runs_with_a_single_connection_pool() {
             backfill_direct_shares(&one, e.fga.as_ref()).await.unwrap(),
             DirectShareBackfill::Done {
                 nodes: 1,
-                copied: 1
+                copied: 1,
+                empty: 0,
             }
         );
         one.close().await;
@@ -826,7 +832,8 @@ async fn resync_adds_missing_rows_and_drops_stale_ones() {
             e.run().await,
             DirectShareBackfill::Done {
                 nodes: 1,
-                copied: 1
+                copied: 1,
+                empty: 0,
             }
         );
         assert_eq!(e.mirror(folder).await, [editor("carol"), editor("kept")]);
@@ -864,6 +871,146 @@ async fn unshare_between_read_and_insert_leaves_no_row() {
         };
         backfill_direct_shares(&e.pool, &authz).await.unwrap();
         assert_eq!(e.mirror(folder).await, [row("t1", "user:kept", "viewer")]);
+    })
+    .await;
+}
+
+/// つなぐ先のストアを間違えると、どのノードにもタプルが無く見える。そのとき写しの行を消さない。
+#[tokio::test]
+async fn an_empty_store_does_not_drop_rows() {
+    with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        let folder = e.folder(&alice, "共有").await;
+        e.share(&alice, folder, &user("bob"), ShareRole::Viewer)
+            .await;
+        // 撤去したテナントのノードは読まないので、「全部にタプルが無い」の判定に入れない。
+        let gone = e.member("t2", "carol").await;
+        e.folder(&gone, "撤去").await;
+        sqlx::query(
+            "INSERT INTO tenant (tenant_id, org, display_name, status) \
+             VALUES ('t2', $1, '撤去', 'deleted') \
+             ON CONFLICT (tenant_id) DO UPDATE SET status = 'deleted'",
+        )
+        .bind(ORG)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        let wrong = OpenFgaClient::connect(
+            reqwest::Client::new(),
+            &OpenFgaConfig {
+                base_url: shiki_testenv::var("OPENFGA_TEST_URL").unwrap(),
+                store_name: format!("shiki-share-backfill-wrong-{}", Uuid::new_v4().simple()),
+            },
+            &authz::model::default_model(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            redo_direct_share_backfill(&e.pool, &wrong).await.unwrap(),
+            DirectShareBackfill::Done {
+                nodes: 1,
+                copied: 0,
+                empty: 1,
+            }
+        );
+        assert!(!e.marked().await, "正しいストアでの次の起動がやり直す");
+        sync_direct_shares(&e.pool, &wrong, &alice, folder)
+            .await
+            .unwrap();
+        assert_eq!(e.mirror(folder).await, [row("t1", "user:bob", "viewer")]);
+    })
+    .await;
+}
+
+/// リンクで開いた形跡のある人でも、会話の共有で付いた作業フォルダの editor は写す。確かめるのは会話の監査
+/// （最後が共有）と会話の持ち主。解除で終わった人と、削除した会話の人は写さない。
+#[tokio::test]
+async fn copies_workspace_editors_despite_a_link_history() {
+    with_env(|e| async move {
+        let alice = e.member("t1", "alice").await;
+        let folder = e.folder(&alice, "作業").await;
+        let object = alice.ns().folder(&folder.to_string());
+        let link = e
+            .service
+            .create_share_link(
+                &alice,
+                folder,
+                GeneralAccessLevel::Organization,
+                ShareRole::Editor,
+                None,
+                Some("password-1"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let thread = async |owner: &str, deleted: bool| -> Uuid {
+            sqlx::query_scalar(
+                "INSERT INTO thread (tenant_id, org, owner, title, workspace_folder_id, deleted_at) \
+                 VALUES ('t1', $1, $2, '会話', $3, CASE WHEN $4 THEN now() END) RETURNING id",
+            )
+            .bind(ORG)
+            .bind(owner)
+            .bind(folder)
+            .bind(deleted)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap()
+        };
+        let live = thread("host", false).await;
+        let dead = thread("alice", true).await;
+        let recorder = storage::audit::AuditRecorder::new(e.pool.clone());
+        let audit = async |thread: Uuid, action: AuditAction, id: &str| {
+            recorder
+                .record(
+                    &alice,
+                    AuditEntry {
+                        action,
+                        object_type: "thread",
+                        object_id: &thread.to_string(),
+                        decision: Decision::Allow,
+                        trace_id: None,
+                        metadata: serde_json::json!({ "target": user(id), "role": "editor" }),
+                    },
+                )
+                .await
+                .unwrap();
+        };
+        audit(live, AuditAction::ThreadShare, "guest").await;
+        audit(live, AuditAction::ThreadShare, "left").await;
+        audit(live, AuditAction::ThreadUnshare, "left").await;
+        audit(dead, AuditAction::ThreadShare, "past").await;
+        for id in ["host", "guest", "left", "past"] {
+            let ctx = e.member("t1", id).await;
+            e.service
+                .redeem_share_link(&ctx, &link.token, Some("password-1"), None)
+                .await
+                .unwrap();
+            e.fga
+                .write_tuple(&ctx.subject(), Relation::Editor, &object)
+                .await
+                .unwrap();
+        }
+        e.service
+            .revoke_share_link(&alice, link.link_id, None)
+            .await
+            .unwrap();
+
+        let expected = [
+            row("t1", "user:guest", "editor"),
+            row("t1", "user:host", "editor"),
+        ];
+        e.run().await;
+        assert_eq!(e.mirror(folder).await, expected);
+        e.forget_mirror().await;
+        sync_direct_shares(&e.pool, e.fga.as_ref(), &alice, folder)
+            .await
+            .unwrap();
+        assert_eq!(e.mirror(folder).await, expected);
+        // 消えたノードは何もしない。
+        sync_direct_shares(&e.pool, e.fga.as_ref(), &alice, Uuid::new_v4())
+            .await
+            .unwrap();
     })
     .await;
 }

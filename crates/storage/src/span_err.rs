@@ -22,7 +22,6 @@ pub(crate) fn storage_kind(e: &StorageError) -> &'static str {
         StorageError::IdempotencyConflict => "idempotency_conflict",
         StorageError::VersionConflict { .. } => "version_conflict",
         StorageError::Locked => "locked",
-        StorageError::Busy => "busy",
         StorageError::Invalid(_) => "invalid",
         StorageError::Integrity(_) => "integrity",
         StorageError::ObjectStore(_) => "object_store",
@@ -48,8 +47,7 @@ fn is_client_error(e: &StorageError) -> bool {
         | StorageError::VersionConflict { .. }
         | StorageError::Locked
         | StorageError::Invalid(_) => true,
-        StorageError::Busy
-        | StorageError::Integrity(_)
+        StorageError::Integrity(_)
         | StorageError::ObjectStore(_)
         | StorageError::Db(_)
         | StorageError::Authz(_) => false,
@@ -114,7 +112,6 @@ mod tests {
                 "version_conflict",
             ),
             (StorageError::Locked, "locked"),
-            (StorageError::Busy, "busy"),
             (StorageError::Invalid("x".into()), "invalid"),
             (StorageError::Integrity("x".into()), "integrity"),
             (StorageError::Db(sqlx::Error::RowNotFound), "db"),

@@ -48,7 +48,13 @@ pub(crate) async fn run(args: &[String]) -> anyhow::Result<()> {
         .await
         .context("写しを合わせ直せませんでした（もう一度実行してください）")?
     {
-        DirectShareBackfill::Done { nodes, copied } => {
+        DirectShareBackfill::Done { nodes, empty, .. } if nodes > 0 && nodes == empty => {
+            bail!(
+                "どのノードにも OpenFGA のタプルがありません。ストア名（{}）がサーバーと同じか確かめてください（写しは変えていません）",
+                config.authz.store_name
+            )
+        }
+        DirectShareBackfill::Done { nodes, copied, .. } => {
             println!("写しを合わせ直しました: 確かめたノード {nodes} 件・足した行 {copied} 件");
             Ok(())
         }

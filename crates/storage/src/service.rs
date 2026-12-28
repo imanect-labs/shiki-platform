@@ -201,9 +201,7 @@ mod purge_pending;
 mod read;
 mod reindex;
 mod restore;
-mod share_change;
 mod share_lease;
-mod share_leftover;
 mod share_link;
 mod share_link_expiry;
 mod share_link_grant;
@@ -222,7 +220,7 @@ mod workspace_io;
 
 pub use direct_share_backfill::{
     backfill_direct_shares, redo_direct_share_backfill, spawn_direct_share_backfill,
-    DirectShareBackfill,
+    sync_direct_shares, DirectShareBackfill,
 };
 pub use labels::{NodeLabel, MAX_NODE_LABELS};
 pub use node_scan::{named_scan_sql, NODE_SCAN_MAX_CHECKS};
@@ -237,7 +235,6 @@ pub use purge_empty::{
 };
 pub use purge_pending::PurgeSweep;
 pub use restore::RevertOutcome;
-pub use share_change::{ShareChange, ShareSession, ShareStep};
 pub use shared_list::{shared_scan_sql, SHARED_SCAN_CHUNK, SHARED_SCAN_MAX_CHECKS};
 pub use workspace_io::WriteAtOutcome;
 

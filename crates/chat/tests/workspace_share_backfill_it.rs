@@ -155,7 +155,8 @@ async fn workspace_editors_from_thread_shares_are_copied() {
         result,
         DirectShareBackfill::Done {
             nodes: 3,
-            copied: 2
+            copied: 2,
+            empty: 0,
         }
     );
     assert_eq!(
