@@ -123,6 +123,47 @@ class CommitTest(Base):
         self.commit("足す", {"a.txt": f"++ b/x\n-- a/x\n@@ -1 +1 @@\ndiff --git a/q b/q\n{COMPANY}\n"})
         self.assertStops(self.bash("git push"), "a.txt:5")
 
+    def test_files_saved_by_spreadsheets_are_read(self):
+        text = f"番号,取引先\r\n1,見本\r\n2,{COMPANY}\r\n"
+        for encoding in ("cp932", "utf-16", "utf-16-le", "utf-16-be", "euc_jp", "utf-8-sig"):
+            with self.subTest(encoding=encoding):
+                self.git("reset", "-q", "--hard", "origin/main")
+                data = self.repo / "data.csv"
+                data.write_bytes(text.encode(encoding))
+                self.assertStops(self.run_script("commits", "--worktree"), "data.csv:3")
+                self.assertStops(self.run_script("text", str(data)), "3 行目")
+                self.assertStops(self.bash("gh gist create data.csv"), "3 行目")
+                self.assertStops(self.bash("git add -A && git commit -m x"), "data.csv:3")
+                self.commit("足す")
+                self.assertStops(self.bash("git push"), "data.csv:3")
+                self.assertStops(self.run_script("tree"), "data.csv:3")
+                self.git("push", "-q", "-f", "origin", "work")
+                data.write_bytes((text + "3,別\r\n").encode(encoding))  # 前からある行では止めない
+                self.assertPasses(self.run_script("commits", "--worktree"))
+                self.commit("足す")
+                self.assertPasses(self.bash("git push"))
+                self.git("push", "-q", "origin", "--delete", "work")
+        self.git("reset", "-q", "--hard", "origin/main")
+        (self.repo / "raw").write_bytes(bytes(range(256)) * 40)
+        self.assertPasses(self.bash("git add -A && git commit -m x"))
+
+    def test_slightly_broken_text_is_still_read(self):
+        words = f"見出し\n{COMPANY}\n".encode()
+        for data in (words + b"\0\n" + words, words + "あ".encode()[:2], b"x\n" * 5000 + words + b"\0\n"):
+            with self.subTest(size=len(data)):
+                self.git("reset", "-q", "--hard", "origin/main")
+                (self.repo / "app.log").write_bytes(data)
+                self.assertStops(self.run_script("text", "app.log"))
+                self.assertStops(self.bash("gh pr comment 1 -F app.log"))
+                self.commit("足す")
+                self.assertStops(self.bash("git push"), "app.log:")
+
+    def test_many_hits_are_counted_quickly(self):
+        start = time.monotonic()
+        p = self.run_script("text", "-", stdin=f"{COMPANY}\n" * 40000)
+        self.assertStops(p, "ほか 39970 か所")
+        self.assertLess(time.monotonic() - start, 3)
+
     def test_new_renamed_and_empty_paths(self):
         for step in ({f"docs/{COMPANY}.md": "x\n"}, {f"docs/{COMPANY}": ""}):
             with self.subTest(step=len(step)):
@@ -303,24 +344,26 @@ class CommitTest(Base):
         for command in ("git add -A && git commit -m x", "git commit -am x", "git commit README.md -m x"):
             self.assertPasses(self.bash(command))
         self.assertFalse(seen.exists())
-        self.git("config", "filter.demo.clean", f"touch {seen}; cat")
-        self.assertPasses(self.bash("git add -A && git commit -m x"))  # 使う属性が無い
-        self.write({".gitattributes": "*.txt filter=demo\n"})
-        self.assertNotInspected(self.bash("git add -A && git commit -m x"), "別の呼び出しに分ける")
-        self.assertPasses(self.bash("git commit --allow-empty -m x"))
-        self.assertFalse(seen.exists())
-        # ユーザーの設定と、索引にだけある属性も、Git と同じに解決する。
         hook.unlink()  # ここからは、準備で本物の git add・git rm を動かすため
-        self.git("-c", "filter.demo.clean=cat", "add", ".gitattributes")
-        (self.repo / ".gitattributes").unlink()
-        self.assertNotInspected(self.bash("git add a.txt && git commit -m x"), "別の呼び出しに分ける")
-        self.assertFalse(seen.exists())
-        self.git("rm", "-q", "--cached", ".gitattributes")
-        self.assertPasses(self.bash("git add a.txt && git commit -m x"))
+        quiet = ("-c", "filter.demo.clean=", "-c", "filter.demo.required=false")
+        self.git("config", "filter.demo.clean", f"touch {seen}; cat")
+        self.git("config", "filter.demo.required", "true")
+        self.write({".gitattributes": "*.txt filter=demo\n*.log filter=unset\n", ".gitignore": "*.log\n", "x.log": "x\n"})
+        self.git(*quiet, "add", "a.txt", ".gitattributes")
+        self.git(*quiet, "commit", "-q", "-m", "属性")
         (self.tmp / "xdg/git").mkdir(parents=True)
-        (self.tmp / "xdg/git/attributes").write_text("* filter=demo\n")
+        (self.tmp / "xdg/git/attributes").write_text("*.md filter=demo\n")
         self.env["XDG_CONFIG_HOME"] = str(self.tmp / "xdg")
-        self.assertNotInspected(self.bash("git add a.txt && git commit -m x"), "別の呼び出しに分ける")
+        self.write({"a.txt": "y\n", "README.md": "y\n"})
+        for command in ("git add -A && git commit -m x", "git commit -am x", "git commit a.txt README.md -m x",
+                        "F=-f; git add $F x.log && git commit -m x", "git rm -q --cached .gitattributes && git add a.txt && git commit -m x"):
+            with self.subTest(command=command):
+                self.assertPasses(self.bash(command))
+                self.assertFalse(seen.exists())
+        self.assertPasses(self.run_script("commits", "--worktree"))
+        self.write({"a.txt": f"{COMPANY}\n"})
+        self.assertStops(self.bash("git commit -am x"), "a.txt:1")
+        self.assertStops(self.run_script("commits", "--worktree"), "a.txt:1")
         self.assertFalse(seen.exists())
 
     def test_commit_with_paths_takes_only_them(self):
@@ -347,6 +390,20 @@ class CommitTest(Base):
         self.assertPasses(self.bash("git push --mirror origin"))
         self.git("tag", "-a", "v1", "-m", COMPANY)
         self.assertStops(self.bash("git push --mirror origin"), "push するタグの文")
+
+    def test_index_changes_that_may_not_run_are_refused(self):
+        self.write({"a.txt": f"{COMPANY}\n"})
+        self.git("add", "a.txt")
+        self.write({"a.txt": "一般の言い方\n"})
+        for command in ("false && git add a.txt; git commit -m x", "git add a.txt & git commit -m x",
+                        "test -f no && git rm --cached a.txt\ngit commit -m x", "true || git add a.txt; git commit -m x",
+                        "(git add a.txt) & git commit -m x", "if x; then git add a.txt; fi; git commit -m x"):
+            with self.subTest(command=command):
+                self.assertNotInspected(self.bash(command), "別の呼び出しに分ける")
+        for command in (f"cd {self.repo} && git add -A\ngit commit -m x", "pnpm fmt && git add -A && git commit -m x",
+                        "git status && git add a.txt; git commit -m x"):
+            with self.subTest(command=command):
+                self.assertPasses(self.bash(command))
 
     def test_annotated_tag_pushed_by_name(self):
         self.git("tag", "-a", "v1", "-m", COMPANY)
@@ -639,12 +696,23 @@ class PostTest(Base):
         self.assertPasses(self.bash(f"cd ../other; python3 {SCRIPT} text m.md && gh pr comment 1 -F m.md"))
         self.assertPasses(self.bash("cat > m.md <<'EOF'\n直した\nEOF\ngh pr comment 1 -F m.md"))
         self.assertPasses(self.bash("cd ../other || exit 1; gh pr comment 1 -F m.md"))
+        (self.tmp / "link").symlink_to(self.repo)
         write = "cat > m.md <<'EOF'\nx\nEOF\n"
         for command in (f"false && {write}gh pr comment 1 -F m.md", f"true || {write}gh pr comment 1 -F m.md",
                         f"x && (true; {write})\ngh pr comment 1 -F m.md", "x && cat <<'EOF' | tee m.md\nx\nEOF\ngh pr comment 1 -F m.md",
-                        "cat > m.md <<'EOF' &\nx\nEOF\ngh pr comment 1 -F m.md"):
+                        "cat > m.md <<'EOF' &\nx\nEOF\ngh pr comment 1 -F m.md",
+                        "(cat > m.md <<'EOF'\nx\nEOF\n) &\ngh pr comment 1 -F m.md",
+                        "bash -c 'echo x | cat > m.md' & gh pr comment 1 -F m.md",
+                        "mkdir a && cat > m.md <<'EOF'\nx\nEOF\ngh pr comment 1 -F m.md",
+                        "cat no && cat > m.md <<'EOF'\nx\nEOF\ngh pr comment 1 -F m.md",
+                        f"cd {self.tmp}/link && git restore m.md; gh pr comment 1 -F m.md",
+                        "git restore m.md && gh pr comment 1 -F m.md", "git checkout HEAD -- m.md; gh pr comment 1 -F m.md",
+                        "gh pr checkout 1; gh pr comment 1 -F m.md"):
             with self.subTest(command=command):
                 self.assertNotInspected(self.bash(command))
+        for append in ("-a", "--append", "-ai"):
+            self.assertStops(self.bash(f"tee {append} m.md <<'EOF'\nx\nEOF\ngh pr comment 1 -F m.md"), "本文のファイル")
+        self.assertPasses(self.bash("tee m.md <<'EOF'\nx\nEOF\ngh pr comment 1 -F m.md"))
         self.assertPasses(self.bash("cd ../other && cat > m.md <<'EOF' && gh pr comment 1 -F m.md\nx\nEOF"))
         for command in ("test -d no && (cat > m.md <<'EOF' || exit 1\nx\nEOF\n)\ngh pr comment 1 -F m.md",
                         "test -d no && cat > m.md <<'EOF' && (true || exit 1)\nx\nEOF\ngh pr comment 1 -F m.md"):
@@ -688,6 +756,13 @@ class PostTest(Base):
             with self.subTest(command=command):
                 self.assertPasses(self.bash(command))
         self.assertNotInspected(self.bash("gh gist create *.md"))
+        self.write({f"{COMPANY}.md": "x\n"})
+        for flag in ("--add ", "-a ", "--add="):
+            self.assertStops(self.bash(f"gh gist edit abc {flag}n.md"), "本文のファイル")
+            self.assertStops(self.bash(f"gh gist edit abc {flag}{COMPANY}.md"), "公開するファイルの名前")
+            self.assertStops(self.bash(f"gh gist edit abc {flag}new.md n.md"), "公開するファイル")
+            self.assertStops(self.bash(f"gh gist edit abc {flag}new.md - < n.md"), "公開するファイル")
+            self.assertPasses(self.bash(f"gh gist edit abc {flag}new.md - < ok.md"))
 
     def test_text_mode_with_a_title(self):
         body = self.tmp / "body.md"

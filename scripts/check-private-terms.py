@@ -26,6 +26,7 @@
 """
 
 import base64
+import functools
 import json
 import os
 import re
@@ -44,6 +45,7 @@ from private_terms_shell import Bad, ShellError, Sub, Var, Word, options, parse 
 NOT_CHECKED = "check-private-terms: 辞書が無いので、具体名は調べていない"
 GIT_TIMEOUT = 40
 MAX_LOCATIONS = 30
+READING = "\n\0別の文字コードで読んだ形\n"  # 1 つの本文を何通りかに読んだときの区切り。行番号はここで数え直す
 
 
 class CheckError(Exception):
@@ -132,6 +134,7 @@ class Scanner:
     def __init__(self, terms):
         self.terms = terms
         self.hits = []
+        self.seen = set()
 
     def scan(self, segments):
         """1 つの文を調べる。segments は (場所, 本文, 行番号) の列。
@@ -144,11 +147,12 @@ class Scanner:
             text = re.sub(r"\r(?=\n|$)", "", normalize(text))
             lines, folded = text.split("\n"), text.casefold()
             folded_lines = folded.split("\n")
+            restarts = [i for i, l in enumerate(lines, 1) if l == READING.strip("\n")] if numbers == "text" else []
             for term in self.terms:
                 for n in term.lines(lines, folded_lines, folded):
                     at = where
                     if numbers == "text":
-                        at = f"{where} {n} 行目"
+                        at = f"{where} {n - max((i for i in restarts if i < n), default=0)} 行目"
                     elif numbers:
                         at = f"{where}:{numbers[n - 1]}"
                     found.append((term, at))
@@ -156,7 +160,8 @@ class Scanner:
         for term, at in found:
             if term.group is None or both:
                 hit = f"{at}（{term.at}）"
-                if hit not in self.hits:
+                if hit not in self.seen:
+                    self.seen.add(hit)
                     self.hits.append(hit)
 
     def label(self, name, fallback):
@@ -170,14 +175,26 @@ class Scanner:
 
 # ---------------------------------------------------------------- git
 
+@functools.lru_cache(maxsize=None)
+def without_filters(cwd):
+    """clean フィルター（設定した外のコマンド）を空にする指定。中身は、変換する前のまま調べる。"""
+    p = subprocess.run(["git", "config", "-z", "--name-only", "--get-regexp", r"^filter\."], cwd=cwd,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT)
+    drivers = {k.rpartition(".")[0] for k in p.stdout.decode("utf-8", "surrogateescape").split("\0") if k.count(".") > 1}
+    if any("=" in d for d in drivers):
+        raise CheckError("clean フィルターの設定を読み取れない")
+    return [a for d in sorted(drivers) for a in ("-c", f"{d}.clean=", "-c", f"{d}.process=", "-c", f"{d}.required=false")]
+
+
 # 調べるだけで、リポジトリのフックを動かさない。
 QUIET_GIT = ["-c", "core.quotePath=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 
 
-def git(args, cwd=None, check=True, env=None, stdin=b""):
+def git(args, cwd=None, check=True, env=None, stdin=b"", raw=False):
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C", **(env or {}))
     try:
-        p = subprocess.run(["git", *QUIET_GIT, *args], cwd=cwd, env=env,
+        quiet = QUIET_GIT + (without_filters(cwd) if args[0] in ("add", "diff", "rm") else [])
+        p = subprocess.run(["git", *quiet, *args], cwd=cwd, env=env,
                            input=stdin, capture_output=True, timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         raise CheckError("git を実行できない、または時間がかかりすぎた") from None
@@ -186,10 +203,51 @@ def git(args, cwd=None, check=True, env=None, stdin=b""):
             # git の標準エラーにはブランチ名やパスが入るので出さない。
             raise CheckError(f"git {args[0]} が失敗した")
         return None
-    return p.stdout.decode("utf-8", "replace")
+    return p.stdout if raw else p.stdout.decode("utf-8", "surrogateescape")
 
 
-DIFF_OPTS = ["--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--ignore-submodules=none",
+# 中身を文字として読まない形式。
+MEDIA = re.compile(r"\.(png|jpe?g|gif|webp|ico|bmp|pdf|zip|gz|bz2|xz|zst|tar|7z|woff2?|ttf|otf|wasm|mp[34]|webm|mov|wav|"
+                   r"xlsx?|docx?|pptx?|jtd|so|a|o|exe|bin|db|sqlite3?|parquet)$", re.I)
+
+
+def looks_like_text(text, share):
+    head = text[:4000]
+    return sum(c.isprintable() and c != "\ufffd" or c in "\r\n\t\f" for c in head) >= share * len(head)
+
+
+def decodings(data, known_text=False):
+    """文字の並びとして読める形を全部返す。日本語の表計算ソフトが出す CP932・UTF-16 も読む。バイナリなら空。
+
+    どの文字コードか決められないときは、1 つに絞らず、読めた形を全部調べる。known_text は、Git が文字とみなした中身か。
+    """
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return [data.decode("utf-16", "replace")]
+    if b"\0" not in data[:8000]:
+        try:
+            return [data.decode("utf-8-sig")]
+        except ValueError:
+            candidates = ["cp932", "euc_jp"]
+    else:
+        # 大きなバイナリを全部展開しないよう、先頭だけで見分ける。
+        head = data[:8000]
+        candidates = [e for e in ("utf-16-le", "utf-16-be") if looks_like_text(head.decode(e, "replace"), 0.9)]
+        if not candidates and not known_text and not looks_like_text(head.decode("utf-8", "replace"), 0.8):
+            return []
+    broken = data.decode("utf-8", "replace")  # NUL や壊れたバイトが少し混じっただけの UTF-8
+    found = [broken] if known_text or b"\0" not in data[:8000] or looks_like_text(broken, 0.8) else []
+    for encoding in candidates:
+        try:
+            text = data.decode(encoding)
+        except ValueError:
+            continue
+        if encoding.startswith("utf-16") and not looks_like_text(text, 0.95):
+            continue
+        found.append(text)
+    return found
+
+
+DIFF_OPTS = ["--unified=0", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--ignore-submodules=none",
              "--src-prefix=a/", "--dst-prefix=b/"]
 
 
@@ -204,7 +262,7 @@ def parse_patch(patch):
     files, cur, in_hunk, parents, number = [], None, False, 1, 0
     for line in patch.split("\n"):
         if line.startswith("diff --"):
-            cur = {"path": "", "new": False, "added": []}
+            cur = {"path": "", "new": False, "added": [], "binary": False, "blobs": None}
             files.append(cur)
             in_hunk = False
             if line.startswith("diff --git "):
@@ -227,6 +285,10 @@ def parse_patch(patch):
             if "+" in mark:
                 cur["added"].append((number, body))
             number += 1
+        elif line.startswith("Binary files "):
+            cur["binary"] = True
+        elif line.startswith("index "):
+            cur["blobs"] = re.split(r"\.\.|,", line.split(" ")[1])
         elif line.startswith("new file mode"):
             cur["new"] = True
         elif line.startswith(("rename to ", "copy to ")):
@@ -237,13 +299,35 @@ def parse_patch(patch):
     return files
 
 
-def scan_patch(scanner, patch, prefix):
+def binary_additions(f, cwd, env):
+    """Git がバイナリとみなしたファイルのうち、UTF-16 などの文字のもの。前の版に無い行を返す。"""
+    if not f["binary"] or not f["blobs"] or MEDIA.search(f["path"]) or not f["blobs"][-1].strip("0"):
+        return []
+    *old, new = [git(["cat-file", "blob", b], cwd, check=False, env=env, raw=True) if b.strip("0") else b""
+                 for b in f["blobs"]]
+    if new is None:  # 作業ツリーにだけある中身
+        try:
+            with open(os.path.join(cwd or "", f["path"]), "rb") as file:
+                new = file.read()
+        except OSError:
+            raise CheckError("読めないファイルがある") from None
+    before = {l for data in old for t in decodings(data or b"") for l in t.split("\n")}
+    return [[(n, l) for n, l in enumerate(t.split("\n"), 1) if l not in before] for t in decodings(new)]
+
+
+def scan_patch(scanner, patch, prefix, cwd=None, env=None):
     for f in parse_patch(patch):
         if f["new"]:
             scanner.scan([(f"{prefix}新しいパスの名前", f["path"], None)])
+        versions = binary_additions(f, cwd, env)
         if f["added"]:
-            name = scanner.label(f["path"], "（名前を出せないファイル）")
-            scanner.scan([(prefix + name, "\n".join(b for _, b in f["added"]), [n for n, _ in f["added"]])])
+            data = "\n".join(b for _, b in f["added"]).encode("utf-8", "surrogateescape")
+            numbers = [n for n, _ in f["added"]]
+            versions += [list(zip(numbers, t.split("\n"))) for t in decodings(data, known_text=True)
+                         if t.count("\n") == len(numbers) - 1]
+        name = scanner.label(f["path"], "（名前を出せないファイル）")
+        for added in filter(None, versions):
+            scanner.scan([(prefix + name, "\n".join(b for _, b in added), [n for n, _ in added])])
 
 
 def scan_branch(scanner, cwd):
@@ -270,7 +354,7 @@ def scan_commits(scanner, cwd, revs=("HEAD",)):
         head, _, patch = chunk.partition("\n" + end)
         sha, _, message = head.partition("\n")
         scanner.scan([(f"コミット {sha} の文", message, "text")])
-        scan_patch(scanner, patch, f"コミット {sha} の ")
+        scan_patch(scanner, patch, f"コミット {sha} の ", cwd)
 
 
 EMPTY_TREE = ["hash-object", "-t", "tree", "/dev/null"]
@@ -280,8 +364,8 @@ def scan_worktree(scanner, cwd):
     """まだコミットしていない変更（索引・作業ツリー・追跡していないファイル）を調べる。"""
     base = resolve("HEAD", cwd) or git(EMPTY_TREE, cwd).strip()
     root = git(["rev-parse", "--show-toplevel"], cwd).strip()
-    scan_patch(scanner, git(["diff", "--cached", *DIFF_OPTS, base, "--"], root), "コミットする変更の ")
-    scan_patch(scanner, git(["diff", *DIFF_OPTS, base, "--"], root), "作業ツリーの ")
+    scan_patch(scanner, git(["diff", "--cached", *DIFF_OPTS, base, "--"], root), "コミットする変更の ", root)
+    scan_patch(scanner, git(["diff", *DIFF_OPTS, base, "--"], root), "作業ツリーの ", root)
     scan_files(scanner, root, git(["ls-files", "-z", "--others", "--exclude-standard"], root).split("\0"), "追跡していない ")
 
 
@@ -299,11 +383,11 @@ def scan_files(scanner, root, paths, prefix=""):
                 raise CheckError("読めないファイルがある") from None
         else:
             continue  # 消したファイル・サブモジュール
-        if b"\0" in data[:8000]:
+        if MEDIA.search(path):
             continue
-        text = data.decode("utf-8", "replace")
         name = scanner.label(path, "（名前を出せないファイル）")
-        scanner.scan([(prefix + name, text, range(1, text.count("\n") + 2))])
+        for text in decodings(data):
+            scanner.scan([(prefix + name, text, range(1, text.count("\n") + 2))])
 
 
 # ---------------------------------------------------------------- フック（コマンドの読み取り）
@@ -350,6 +434,9 @@ COMMIT_LONG = {"message", "file", "author", "date", "trailer", "template", "clea
                "fixup", "squash", "pathspec-from-file"}
 
 
+INDEX = "\0index"  # written の中で、索引を表す印
+
+
 class Published(Exception):
     """公開するコマンドがある（辞書を読む前の見分けに使う）。"""
 
@@ -385,6 +472,7 @@ class HookScan:
         self.scanner, self.cwd, self.detect = scanner, cwd, detect
         self.moved = set()      # 公開の前に、HEAD などを変えたリポジトリ
         self.committed = set()  # 同じ呼び出しの中でコミットしたリポジトリ
+        self.restored = set()   # 公開の前に、git で作業ツリーを変えたリポジトリ
         self.adds = []          # (作業ディレクトリ, git add の引数)
         self.conditional = False  # `&&`・`||` の後ろで、実行されないかもしれない所にいるか
         self.replaced = set()   # 古い中身があって、書き換えたファイル
@@ -404,6 +492,8 @@ class HookScan:
         path = self.path(name, shell)
         if None in self.written:
             raise CheckError("同じ呼び出しの中で、読み取れない場所に書いている。書くのと公開するのを、別の呼び出しに分ける")
+        if any(top is None or os.path.realpath(path).startswith(os.path.realpath(top) + os.sep) for top in self.restored):
+            raise CheckError("git で作業ツリーを変えてから、その中のファイルを公開している。別の呼び出しに分ける")
         if any(os.path.basename(path) in text for text in self.mentions):
             raise CheckError("同じ呼び出しのほかのコマンドが、公開するファイルを書き換え得る。別の呼び出しに分ける")
         if path in self.written:
@@ -412,7 +502,7 @@ class HookScan:
             return self.written[path]
         try:
             with open(path, "rb") as f:
-                return f.read().decode("utf-8", "replace")
+                return READING.join(decodings(f.read()))
         except OSError:
             raise CheckError("公開するファイルを読めない。パスを直に書き、先に作っておく") from None
 
@@ -481,18 +571,29 @@ class HookScan:
 
     # ---- 実行の順に読む
 
+    @staticmethod
+    def rarely_fails(cmd):
+        """`cd … && git add …` のように並べるだけの前置き。続きは、実行されたものとして読む。"""
+        words = [w.literal() for w in cmd.words]
+        return cmd.items is None and (words[:1] in (["cd"], ["export"], ["echo"], ["printf"], ["set"])
+                                      or words[:2] == ["mkdir", "-p"] or words == ["cat"]
+                                      or words[:2] in (["git", "add"], ["git", "fetch"], ["git", "status"]))
+
     def forget_doubtful_writes(self):
         self.written.update(dict.fromkeys(self.maybe))
         self.maybe = set()
 
     def run(self, items, shell):
-        previous = None
+        previous, sure = None, True  # sure = この列のここまでが、まず失敗しないコマンドだけか
         # 条件は入れ子ごとに追い、抜けるときに、外の列の条件を中で書いたものへ掛ける。
         outside = self.conditional, self.maybe, self.replaced
         self.conditional, self.maybe, self.replaced = False, set(), set()
         for n, cmd in enumerate(items):
             if cmd.op != "|":
-                self.conditional = cmd.op in ("&&", "||")
+                sure = sure and cmd.op == "&&"
+                self.conditional = cmd.op == "||" or cmd.op == "&&" and not sure
+                if cmd.op not in ("&&", "||"):
+                    sure = True
             if cmd.op not in ("&&", "||", "|") and not shell.depth:
                 shell.settle()
                 shell.chain = set()
@@ -509,6 +610,7 @@ class HookScan:
                 shell.doubtful |= shell.chain
                 shell.settle()
                 self.forget_doubtful_writes()
+            known, added = dict(self.written), len(self.adds)
             before = (items[n - 1], previous) if cmd.op == "|" and n else None
             previous = before
             for word in [*cmd.words, *(w for _, w in cmd.redirects)]:
@@ -523,6 +625,12 @@ class HookScan:
                              shell.copy() if cmd.piped or cmd.background or cmd.op == "|" else shell)
                 self.record_mention(words, shell)
             self.record_writes(cmd, before, shell)
+            sure = sure and self.rarely_fails(cmd)
+            if cmd.background:
+                # 背景で書くものは、後のコマンドが読むときに終わっているか分からない。
+                self.written.update({p: None for p in self.written if self.written[p] != known.get(p, Ellipsis)})
+                if len(self.adds) > added:
+                    self.written[INDEX] = None
         conditional, maybe, replaced = outside
         self.maybe = maybe | self.maybe | (self.replaced if conditional else set())
         self.conditional, self.replaced = conditional, replaced | self.replaced
@@ -533,7 +641,8 @@ class HookScan:
         words = [self.try_value(w, shell) for w in cmd.words]
         targets = [(op, self.try_value(w, shell)) for op, w in cmd.redirects if op in (">", ">>", ">|", "&>", "&>>")]
         if words[:1] == ["tee"]:
-            targets += [(">>" if "-a" in words else ">", w) for w in words[1:] if w and not w.startswith("-")]
+            appends = any(re.fullmatch(r"-\w*a\w*|--append", w or "") for w in words[1:])
+            targets += [(">>" if appends else ">", w) for w in words[1:] if w and not w.startswith("-")]
         elif words[:1] in (["cp"], ["mv"], ["install"], ["ln"]) and any(
                 re.match(r"-\w*t|--target-directory", w or "") for w in words[1:]):
             opts, sources = options([w or "" for w in words[1:]], "tSmog", {"target-directory", "suffix", "mode"})
@@ -707,12 +816,18 @@ class HookScan:
             else:
                 self.commit(values, cmd, before, shell, top, outer)
         elif sub in ("add", "stage", "rm"):
+            self.replaced.add(INDEX)
+            if self.conditional or outer.depth:
+                self.maybe.add(INDEX)
             self.adds.append((shell.cwd, args[1:], outer.copy(), ["rm", "-q", "--cached", "-f"] if sub == "rm" else ["add"]))
         elif sub in MOVES and not self.detect:
             first = args[1].literal() if len(args) > 1 else None
             if not (sub in ("branch", "tag", "stash", "notes") and (first in LISTING or len(args) == 1 and sub != "stash")):
-                self.moved.add(git(["rev-parse", "--show-toplevel"], shell.cwd, check=False)
-                               if shell.cwd and os.path.isdir(shell.cwd) else None)
+                top = git(["rev-parse", "--show-toplevel"], shell.cwd, check=False) if (
+                    shell.cwd and os.path.isdir(shell.cwd)) else None
+                self.moved.add(top)
+                if sub not in ("branch", "tag", "notes", "update-ref", "symbolic-ref"):
+                    self.restored.add(top and top.rstrip("\n"))
 
     def toplevel(self, shell):
         cwd = self.path(".", shell)
@@ -734,8 +849,10 @@ class HookScan:
         if names & {"-p", "--patch", "--interactive", "--pathspec-from-file"}:
             raise CheckError("コミットする範囲を読み取れない。git add と git commit を分ける")
         amend, cwd = "--amend" in names, shell.cwd
+        if INDEX in self.written:
+            raise CheckError("git add が実行されたか決められない。git add と git commit を、別の呼び出しに分ける")
         if (self.adds or paths or names & {"-a", "--all"}) and any(
-                p is None or os.path.realpath(p).startswith(os.path.realpath(top) + os.sep) for p in self.written):
+                p is None or p != INDEX and os.path.realpath(p).startswith(os.path.realpath(top) + os.sep) for p in self.written):
             raise CheckError("ファイルの書き換えとコミットを、別の呼び出しに分ける")
         if amend and self.committed:
             raise CheckError(SPLIT)
@@ -769,8 +886,6 @@ class HookScan:
             os.mkdir(os.path.join(tmp, "objects"))
             env = {"GIT_INDEX_FILE": os.path.join(tmp, "index"), "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objects"),
                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": place("objects")}
-            if (self.adds or paths or names & {"-a", "--all"}) and self.filtered(top):
-                raise CheckError("clean フィルターを使うリポジトリなので、git add と git commit を、別の呼び出しに分ける")
             if os.path.exists(place("index")):
                 shutil.copyfile(place("index"), env["GIT_INDEX_FILE"])
             for cwd, words, then, verb in self.adds:
@@ -798,20 +913,9 @@ class HookScan:
                 tree = git(["write-tree"], top, env=env).strip()
                 made = git(["commit-tree", *(a for p in [base, *merging] for a in ("-p", p)), "-m", "x", tree], top, env={**env, **who}).strip()
                 patch = git(["show", "--cc", *DIFF_OPTS, "--format=", made, "--"], top, env=env)
-                return scan_patch(self.scanner, patch, "コミットする変更の ")
+                return scan_patch(self.scanner, patch, "コミットする変更の ", top, env)
             base = base or git(EMPTY_TREE, top).strip()
-            scan_patch(self.scanner, git(["diff", "--cached", *DIFF_OPTS, base, "--"], top, env=env), "コミットする変更の ")
-
-    def filtered(self, top):
-        """git add が、設定した外のコマンド（clean フィルター）を動かし得るか。"""
-        if git(["config", "--get-regexp", r"^filter\..*\.(clean|process)$"], top, check=False) is None:
-            return False
-        listed = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], top)
-        # 属性がどこに書いてあるか（ユーザーの設定・索引・info/attributes など）は、Git 自身に解決させる。
-        found = git(["check-attr", "-z", "--stdin", "filter"], top, stdin=listed.encode("utf-8", "surrogateescape")).split("\0")
-        forced = any(re.fullmatch(r"-\w*f\w*|--force", w.literal() or "") for _, words, _, verb in self.adds
-                     if verb == ["add"] for w in words)
-        return forced or any(v not in ("unspecified", "unset") for v in found[2::3])
+            scan_patch(self.scanner, git(["diff", "--cached", *DIFF_OPTS, base, "--"], top, env=env), "コミットする変更の ", top, env)
 
     @staticmethod
     def stage(args, cwd, env):
@@ -881,6 +985,7 @@ class HookScan:
                 names, args = names[:at] + names[at + drop:], args[:at] + args[at + drop:]
         if names[:2] in (["pr", "checkout"], ["pr", "co"], ["repo", "sync"]) and not self.detect:
             self.moved.add(None)  # 手元のブランチを変える
+            self.restored.add(None)
         if names[:2] == ["repo", "sync"] or names[:1] == ["co"]:
             return
         if names[:2] == ["issue", "develop"] and {"--list", "-l"} & set(names):
@@ -913,6 +1018,10 @@ class HookScan:
                     text = self.message_file(text[1:], cmd, before, shell)
                 post += [("項目の名前の", key, "text"), ("項目の値の", text, "text")]
             elif field in ("file", "attach"):
+                if field == "attach":
+                    post.append(("公開するファイルの名前", os.path.basename(value), None))
+                    if len(plain) > 1:
+                        continue  # 中身は、位置で渡すファイルか標準入力から読まれる
                 text = self.message_file(value, cmd, before, shell)
                 post += [("本文のファイルの", text, "text"), *json_segments(text)]
             elif field:
@@ -1155,11 +1264,11 @@ def main(argv):
         scan_files(scanner, root, git(["ls-files", "-z"], root).split("\0"))
     else:
         if argv[-1] == "-":
-            text = sys.stdin.buffer.read().decode("utf-8", "replace")
+            text = READING.join(decodings(sys.stdin.buffer.read()))
         else:
             try:
                 with open(argv[-1], "rb") as f:
-                    text = f.read().decode("utf-8", "replace")
+                    text = READING.join(decodings(f.read()))
             except OSError:
                 raise CheckError("本文のファイルを読めない") from None
         title = [("題の", argv[2], "text")] if len(argv) == 4 else []
