@@ -81,7 +81,22 @@ pnpm build
 
 `cargo nextest run` は、DB などの接続先を環境変数で渡さないと、外部サービスを使う結合テストをスキップする。
 結合テストは nextest ではなく `cargo test` で回す（同じプロセスの中で共有するテスト用のデータに頼るものがあり、
-テストごとにプロセスを分ける nextest では競合する）。依存サービスの起動と環境変数は
+テストごとにプロセスを分ける nextest では競合する）。Postgres と OpenFGA は、クイックスタートの compose とは別の、
+使い捨てのテスト専用コンテナを使う:
+
+```sh
+docker run -d --name pg-test -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=shiki postgres:16-alpine
+docker run -d --name fga-test -p 127.0.0.1:58080:8080 openfga/openfga:v1.8.0 run
+
+# 例: Postgres と OpenFGA だけを使う結合テスト（SHIKI_REQUIRE_IT=1 は、接続先が未設定のテストを失敗にする）
+SHIKI_REQUIRE_IT=1 \
+STORAGE_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:55432/shiki \
+OPENFGA_TEST_URL=http://localhost:58080 \
+cargo test -p shiki-artifact --test artifact_it
+```
+
+ほかの依存（RustFS・Redis・Qdrant・Keycloak など）を使うテストの環境変数は
 [結合テストの手順](./.claude/skills/pr/references/gates.md#結合テストitをローカルで回す)を参照。
 
 詳細な開発フロー（ブランチ → issue → 実装 → PR）は `.claude/skills/dev-workflow` を参照。

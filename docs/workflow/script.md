@@ -477,7 +477,7 @@ Shiki.fail(message: string, opts?: { permanent?: boolean }): never;
 | 脅威 | 防御 | 根拠節 |
 |---|---|---|
 | QuickJS 脱出（JS エンジンのバグ） | wasm 境界（wasmtime のメモリ空間に閉じる二層隔離） | §4.1 |
-| wasm 脱出 | 非特権プロセス＋seccomp（no network / no fs / 最小権限）。blast radius＝プロセス内の**他実行なし**（インスタンス使い捨て）。※目標の設計。今は 1 実行ごとにインスタンスを分けるだけで、wasm の境界を越えられると shiki-server のプロセス全体に影響が及びうる（§4.2 の「現状」） | §4.1・§4.2 |
+| wasm 脱出 | 非特権プロセス＋seccomp（no network / no fs / 最小権限）。blast radius＝プロセス内の**他実行なし**（インスタンス使い捨て）。※目標の設計。インスタンス（Store / Instance）の使い捨てが実行どうしを分けるのは、wasm の境界が保たれている間だけ。境界を越えられたときの影響は、今は shiki-server のプロセス全体に、目標の設計では専用プロセス（リサイクルまでの同じプロセスの後続の実行を含む）に及びうる（§4.2 の「現状」） | §4.1・§4.2 |
 | ブリッジ入力の悪用（巨大ペイロード・不正 UTF-8・再入・ホスト側 panic → DoS） | フレーム検証（サイズ・UTF-8/JSON・api 名閉集合・seq 単調性・exec_id 一致）＋深さ 1 固定＋`catch_unwind`＋fuzzing（PIT-23/35 と同型） | §5.3・§5.4 |
 | リソース枯渇（無限ループ・メモリ爆発） | fuel（CPU）・epoch interruption（wall-clock）・メモリ上限＋プロセスリサイクル。※プロセスリサイクルは目標（§4.2 の「現状」） | §4.3 |
 | 資格情報窃取 | **プロセスに資格情報が構造的に存在しない**（AuthContext は server 側 NodeContext のみ・INV-1）。※目標の設計。今はゲストに資格情報を渡さないが、同じプロセスの中に資格情報がある（§4.2 の「現状」） | §5・§5.4 |
