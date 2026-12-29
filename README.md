@@ -67,8 +67,6 @@ Keycloak 管理コンソール `http://localhost:8081`、RustFS コンソール 
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo nextest run --workspace --all-features
-cargo test --workspace --all-features --doc                       # doctest（nextest は実行しない）
-cargo test -p shiki-workflow-engine --all-features --example ir_lint  # example のテスト（同上）
 cargo build
 
 # Web
@@ -78,10 +76,5 @@ pnpm gen:api      # Rust 定義から OpenAPI/TS 型・認可語彙を再生成
 pnpm lint
 pnpm build
 ```
-
-`cargo nextest run` は、DB などの接続先を環境変数で渡さないと、外部サービスを使う結合テストをスキップする。
-結合テストは nextest ではなく `cargo test` で回す（同じプロセスの中で共有するテスト用のデータに頼るものがあり、
-テストごとにプロセスを分ける nextest では競合する）。接続先の環境変数は
-[結合テストの手順](./.claude/skills/pr/references/gates.md#結合テストitをローカルで回す)を参照。
 
 詳細な開発フロー（ブランチ → issue → 実装 → PR）は `.claude/skills/dev-workflow` を参照。

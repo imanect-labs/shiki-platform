@@ -20,7 +20,7 @@
 ```
 IR の script.run ノード（source を参照）
   → 保存時にコンパイル検証（本書 §3・ir.md V6）
-  → 実行時に script-runtime プロセスで実行（本書 §4・§5。目標の設計・今の実行場所は §4.2 の「現状」）
+  → 実行時に script-runtime プロセスで実行（本書 §4・§5）
 ```
 
 すなわち script は **IR の中に格納される 1 ノードの実装言語**であって、IR そのものの記述言語でも編集面でもない。IR＝配線（データフロー模型・[ir.md](./ir.md) §3）、script＝ロジック、というすみ分けが全体の前提である。複雑な変換・計算は IR の式言語ではなく script ノードへ昇格させる（IR は自由記述の式言語を持たない・[ir.md](./ir.md) §3）。
@@ -164,8 +164,6 @@ script-runtime は **wasmtime 上の QuickJS**（javy 方式・二層隔離）�
 > **設計決定: 能力実行は shiki-server 側で行う。script-runtime プロセスは資格情報・シークレット・AuthContext を一切持たない。**
 
 ### 5.1 呼び出し経路
-
-次の図は目標の設計である。今は script-runtime が shiki-server のプロセスの中で動き、gRPC を通らない（§4.2 の「現状」）。
 
 ```mermaid
 sequenceDiagram
@@ -479,7 +477,7 @@ Shiki.fail(message: string, opts?: { permanent?: boolean }): never;
 | QuickJS 脱出（JS エンジンのバグ） | wasm 境界（wasmtime のメモリ空間に閉じる二層隔離） | §4.1 |
 | wasm 脱出 | 非特権プロセス＋seccomp（no network / no fs / 最小権限）。blast radius＝プロセス内の**他実行なし**（インスタンス使い捨て）。※プロセスの分離は目標（§4.2 の「現状」） | §4.1・§4.2 |
 | ブリッジ入力の悪用（巨大ペイロード・不正 UTF-8・再入・ホスト側 panic → DoS） | フレーム検証（サイズ・UTF-8/JSON・api 名閉集合・seq 単調性・exec_id 一致）＋深さ 1 固定＋`catch_unwind`＋fuzzing（PIT-23/35 と同型） | §5.3・§5.4 |
-| リソース枯渇（無限ループ・メモリ爆発） | fuel（CPU）・epoch interruption（wall-clock）・メモリ上限＋プロセスリサイクル。※プロセスリサイクルは目標（§4.2 の「現状」） | §4.3 |
+| リソース枯渇（無限ループ・メモリ爆発） | fuel（CPU）・epoch interruption（wall-clock）・メモリ上限＋プロセスリサイクル | §4.3 |
 | 資格情報窃取 | **プロセスに資格情報が構造的に存在しない**（AuthContext は server 側 NodeContext のみ・INV-1）。※プロセスの分離は目標（§4.2 の「現状」） | §5・§5.4 |
 | シークレット窃取 | 参照名のみ渡し・エンジン側解決＋宛先束縛（PIT-36）。平文がゲストに乗る経路なし | §6.7 |
 | テナント混線 | インスタンス使い捨て＋exec_id 検証＋キャッシュキーの tenant prefix | §4.2・§5.3・§3 |
