@@ -87,7 +87,12 @@ pnpm build
 ```sh
 docker run -d --name pg-test -p 127.0.0.1:55432:5432 \
   -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=shiki postgres:16-alpine
-docker run -d --name fga-test -p 127.0.0.1:58080:8080 openfga/openfga:v1.8.0 run
+docker run -d --name fga-test -p 127.0.0.1:58080:8080 openfga/openfga:v1.8.0 \
+  run --grpc-addr 127.0.0.1:8081   # Docker がプロキシ設定を渡す環境でも、内部の gRPC 接続がプロキシを通らない
+
+# 両方が接続を受け付けるまで待つ（60 秒で打ち切る）
+timeout 60 sh -c 'until docker exec pg-test pg_isready -q -h 127.0.0.1 -U postgres -d shiki &&
+  curl --noproxy "*" -fsS http://localhost:58080/healthz; do sleep 1; done'
 
 # 例: Postgres と OpenFGA だけを使う結合テスト（SHIKI_REQUIRE_IT=1 は、接続先が未設定のテストを失敗にする）
 SHIKI_REQUIRE_IT=1 \
