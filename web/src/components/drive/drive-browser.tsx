@@ -752,6 +752,12 @@ export function DriveBrowser() {
         open={dialog === "share"}
         onOpenChange={(o) => (o ? null : closeDialog())}
         node={activeNode}
+        // 共有の状態を読み直し、操作していた行へ戻す。名前の検索の結果には共有の状態が無いので、読み直さない。
+        onChanged={() => {
+          if (searching) return;
+          if (activeNode) reveal(activeNode);
+          else list.reload();
+        }}
       />
 
       <PublishTemplateDialog

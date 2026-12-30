@@ -98,11 +98,14 @@ export function ShareLinksPanel({
   nodeId,
   linkPath,
   passwordSupported,
+  onChanged,
   onCountChange,
 }: {
   nodeId: string;
   linkPath: string;
   passwordSupported: boolean;
+  /// リンクを発行した・失効した・期限を変えた後。
+  onChanged?: () => void;
   /// 発行済みリンクの件数（読み込み中・権限なしは null）。タブの件数表示に使う。
   onCountChange?: (count: number | null) => void;
 }) {
@@ -232,6 +235,7 @@ export function ShareLinksPanel({
         password: scoped && pwOn && pwValue ? pwValue : null,
         label: null,
       });
+      onChanged?.();
       setLinks((prev) => [link, ...prev]);
       // 発行と同時にコピーまで済ませる（Google/MS 式）。
       await copyUrl(link);
@@ -259,6 +263,7 @@ export function ShareLinksPanel({
     setPendingId(link.link_id);
     try {
       await revokeShareLink(link.link_id);
+      onChanged?.();
       setLinks((prev) => prev.filter((l) => l.link_id !== link.link_id));
       // broad リンクの失効は「公開範囲の解除」（誰か 1 人ではなく全員のアクセスが切れる）。
       // パスワードリンクだけが per-user capability として真に個別失効できる（A-1）。
@@ -282,6 +287,7 @@ export function ShareLinksPanel({
     try {
       const next = editExpiry ? dateInputToIso(editExpiry) : null;
       await extendShareLink(link.link_id, next);
+      onChanged?.();
       setLinks((prev) =>
         prev.map((l) => (l.link_id === link.link_id ? { ...l, expires_at: next } : l)),
       );

@@ -1,0 +1,184 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { cleanupQueue, createFolderApi, loginViaKeycloak, trashFolderApi, uniqueName } from "./helpers";
+
+/// ドライブの一覧が共有の状態を出し分ける: 自分に共有があれば「共有」、上のフォルダの共有を受け継いでいれば
+/// 「フォルダで共有」、どちらも無ければ「プライベート」、状態が分からなければ空欄。
+///
+/// ドライブのトップに作業用のフォルダーを 1 つ作り、その中で確かめる（トップにほかのものがたまって、名前の順の
+/// 最初の 50 件に入らなくても左右されない）。`E2E_SHOTS_DIR` があれば、PC（1440px）とスマホ（390px）の画面を撮る。
+
+const SHOTS = process.env.E2E_SHOTS_DIR;
+const PC = { width: 1440, height: 900 };
+const PHONE = { width: 390, height: 844 };
+const cleanup = cleanupQueue();
+test.afterEach(() => cleanup.run());
+
+async function shot(page: Page, name: string): Promise<void> {
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/drive-share-state-${name}.png` });
+}
+
+/// 名前の行（カード表示ではカード）。
+const nodeOf = (page: Page, name: string) =>
+  page.locator("[data-node-id]").filter({ has: page.getByText(name, { exact: true }) });
+/// 一覧の「共有」列（カード表示では共有の状態の行）。
+const shareStateOf = (page: Page, name: string) => nodeOf(page, name).getByTestId("node-share-state");
+
+async function openShare(page: Page, name: string) {
+  await page.getByRole("button", { name: `「${name}」の操作` }).click();
+  await page.getByRole("menuitem", { name: "共有", exact: true }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: `「${name}」を共有` });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/// 閉じるボタンで閉じる（Esc は、直前の操作のトーストが出ている間はトーストを閉じるのに使われる）。
+async function closeShare(dialog: Locator): Promise<void> {
+  await dialog.getByRole("button", { name: "閉じる", exact: true }).click();
+  await expect(dialog).toBeHidden();
+}
+
+/// 共有ダイアログから bob に閲覧で共有して閉じる。
+async function shareWithBob(page: Page, name: string): Promise<void> {
+  const dialog = await openShare(page, name);
+  await dialog.getByPlaceholder("名前や部署で検索").fill("bob");
+  await dialog
+    .locator("li", { hasText: "bob@a-corp.example.com" })
+    .getByRole("button", { name: "共有", exact: true })
+    .click();
+  await expect(dialog.getByTestId("share-entry")).toHaveCount(1, { timeout: 10_000 });
+  await closeShare(dialog);
+}
+
+/// 共有ダイアログから、ただ 1 人の共有を解除して閉じる。
+async function unshare(page: Page, name: string): Promise<void> {
+  const dialog = await openShare(page, name);
+  const entry = dialog.getByTestId("share-entry");
+  await expect(entry).toHaveCount(1, { timeout: 10_000 });
+  await entry.getByRole("button", { name: /の共有を解除$/ }).click();
+  await expect(entry).toHaveCount(0, { timeout: 10_000 });
+  await closeShare(dialog);
+}
+
+async function upload(page: Page, name: string): Promise<void> {
+  await page.locator('input[type="file"][multiple]').setInputFiles({
+    name,
+    mimeType: "text/plain",
+    buffer: Buffer.from("share state e2e\n"),
+  });
+  await expect(nodeOf(page, name)).toBeVisible({ timeout: 20_000 });
+}
+
+/// 作業用のフォルダーに、フォルダとファイルを 1 つずつ置いて開く。
+async function openWork(page: Page) {
+  await page.setViewportSize(PC);
+  await loginViaKeycloak(page);
+  const work = await createFolderApi(page, uniqueName("e2e-share-state"));
+  cleanup.add(() => trashFolderApi(page, work));
+  const folder = uniqueName("フォルダ");
+  const folderId = await createFolderApi(page, folder, work);
+  const file = `${uniqueName("メモ")}.txt`;
+  await page.goto(`/drive?folder=${work}`);
+  await upload(page, file);
+  return { work, folder, folderId, file };
+}
+
+test("ドライブの一覧: 共有すると「共有」、解除すると「プライベート」に戻る（フォルダ・ファイル）", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { folder, file } = await openWork(page);
+  await expect(shareStateOf(page, folder)).toHaveText("プライベート");
+  await expect(shareStateOf(page, file)).toHaveText("プライベート");
+  await shot(page, "private-pc");
+
+  // 共有して閉じると、画面を読み直さなくても変わる。
+  await shareWithBob(page, folder);
+  await expect(shareStateOf(page, folder)).toHaveText("共有");
+  // 隣のファイルは変わらない。
+  await expect(shareStateOf(page, file)).toHaveText("プライベート");
+  await shareWithBob(page, file);
+  await expect(shareStateOf(page, file)).toHaveText("共有");
+  await shot(page, "shared-pc");
+
+  await unshare(page, folder);
+  await expect(shareStateOf(page, folder)).toHaveText("プライベート");
+  await expect(shareStateOf(page, file)).toHaveText("共有");
+  await unshare(page, file);
+  await expect(shareStateOf(page, file)).toHaveText("プライベート");
+});
+
+test("ドライブの一覧: 共有リンクを発行すると「共有」、失効すると「プライベート」に戻る", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const { file } = await openWork(page);
+
+  let dialog = await openShare(page, file);
+  await dialog.getByTestId("share-tab-links").click();
+  await dialog.getByTestId("link-audience-organization").click();
+  await dialog.getByTestId("link-create").click();
+  await expect(dialog.getByTestId("link-item")).toHaveCount(1, { timeout: 10_000 });
+  await closeShare(dialog);
+  await expect(shareStateOf(page, file)).toHaveText("共有");
+
+  dialog = await openShare(page, file);
+  await dialog.getByTestId("share-tab-links").click();
+  await dialog.getByTestId("link-revoke").click();
+  await page.getByRole("dialog").last().getByRole("button", { name: "解除する" }).click();
+  // 確認のダイアログが閉じる（失効が終わる）と、共有ダイアログがまた操作できるようになる。
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId("link-item")).toHaveCount(0, { timeout: 10_000 });
+  await closeShare(dialog);
+  await expect(shareStateOf(page, file)).toHaveText("プライベート");
+});
+
+test("ドライブの一覧: 共有したフォルダの中は「フォルダで共有」（列・カード・スマホの行）", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { work, folder, folderId, file } = await openWork(page);
+  await shareWithBob(page, folder);
+  await expect(shareStateOf(page, folder)).toHaveText("共有");
+
+  await page.goto(`/drive?folder=${folderId}`);
+  const inner = `${uniqueName("中のメモ")}.txt`;
+  await upload(page, inner);
+  const sub = uniqueName("中のフォルダ");
+  await createFolderApi(page, sub, folderId);
+  await page.reload();
+  const label = shareStateOf(page, inner);
+  await expect(label).toHaveText("フォルダで共有");
+  await expect(shareStateOf(page, sub)).toHaveText("フォルダで共有");
+  // 列の幅で切れない。
+  expect(await label.locator("span").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await shot(page, "inherited-pc");
+
+  // スマホの幅では、名前の下のメタ情報に出る。
+  await page.setViewportSize(PHONE);
+  const meta = nodeOf(page, inner).getByTestId("node-meta");
+  await expect(meta).toHaveText(/・フォルダで共有$/);
+  // 幅が足りないときも、共有の状態は切れない（種類・更新日・サイズの側を省略する）。
+  expect(await meta.locator("span").last().evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await meta.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await shot(page, "inherited-390");
+  await page.goto(`/drive?folder=${work}`);
+  await expect(nodeOf(page, folder).getByTestId("node-meta")).toHaveText(/・共有$/);
+  await expect(nodeOf(page, file).getByTestId("node-meta")).toHaveText(/・プライベート$/);
+  await shot(page, "list-390");
+
+  // カード表示。
+  await page.evaluate(() => window.localStorage.setItem("drive:view", "grid"));
+  await page.reload();
+  await expect(shareStateOf(page, folder)).toHaveText("共有");
+  await expect(shareStateOf(page, file)).toHaveText("プライベート");
+  await shot(page, "grid-390");
+  await page.setViewportSize(PC);
+  await shot(page, "grid-pc");
+  await page.goto(`/drive?folder=${folderId}`);
+  await expect(shareStateOf(page, inner)).toHaveText("フォルダで共有");
+});
+
+test("ドライブの一覧: 共有の状態が分からないとき（名前の検索の結果）は「プライベート」と断定しない", async ({ page }) => {
+  const { file } = await openWork(page);
+  await expect(shareStateOf(page, file)).toHaveText("プライベート");
+  await page.goto(`/drive?q=${encodeURIComponent(file)}`);
+  await expect(nodeOf(page, file)).toBeVisible({ timeout: 15_000 });
+  await expect(shareStateOf(page, file)).toHaveText("");
+  await expect(nodeOf(page, file)).not.toContainText("プライベート");
+});
