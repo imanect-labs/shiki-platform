@@ -106,6 +106,22 @@ fn small_figures_are_not_split() {
     assert!(Figure::new("空", 0, &[]).checked().split(5).is_empty());
 }
 
+/// 線の無い箱は、分けたときも落とさず、最後の 1 枚にまとめる。
+#[test]
+fn boxes_without_lines_go_to_the_last_part() {
+    let d = Figure::new("線の無い箱", 6, &[(0, 1), (0, 2), (3, 2)]).checked();
+    let parts = d.split(2);
+    let last = parts.last().unwrap();
+    assert_eq!(
+        (&last.center, ids(&last.diagram)),
+        (&None, (vec!["n5", "n6"], vec![]))
+    );
+    let before = &parts[..parts.len() - 1];
+    assert!(before
+        .iter()
+        .all(|p| p.center.is_some() && !ids(&p.diagram).0.contains(&"n5")));
+}
+
 /// 箱 15・線 27 の図を分けると、どの 1 枚でも線の交差は 1 つまでで、線の文字を横切る線は無い。
 #[test]
 fn split_parts_of_a_busy_figure_are_easy_to_follow() {
