@@ -155,6 +155,7 @@ impl DocStore {
     pub async fn append_update_at(
         &self,
         node_id: Uuid,
+        org: &str,
         tenant_id: &str,
         payload: &[u8],
         author: &str,
@@ -163,10 +164,11 @@ impl DocStore {
         let mut tx = self.pool.begin().await?;
         let updated = sqlx::query(
             "UPDATE collab_doc SET next_seq = next_seq + 1, updated_at = now()
-             WHERE node_id = $1 AND tenant_id = $2 AND next_seq = $3",
+             WHERE node_id = $1 AND tenant_id = $2 AND org = $3 AND next_seq = $4",
         )
         .bind(node_id)
         .bind(tenant_id)
+        .bind(org)
         .bind(expected_seq)
         .execute(&mut *tx)
         .await?;

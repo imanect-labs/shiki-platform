@@ -207,7 +207,7 @@ impl CollabHub {
                 .await?;
             }
             // 修復を記録できなかったものは共有しない。他のプロセスが先に書いていたら読み直す。
-            if kind != Some(DocKind::Note) || live.repair_note(&self.store).await? {
+            if kind != Some(DocKind::Note) || live.repair_note(&self.store, &node.org).await? {
                 return Ok((live, kind));
             }
             tracing::info!(%node_id, "ロード中に他の追記があったため読み直す");

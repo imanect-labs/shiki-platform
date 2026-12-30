@@ -451,7 +451,7 @@ impl LiveDoc {
     /// 記録できたことを確かめられなければ `Err`、ロード後に他のプロセスが追記していたら
     /// `Ok(false)` を返す。どちらの場合も、呼び出し側はこのドキュメントを共有しない。記録されて
     /// いない修復の上に人の編集が積まれると、再ロードでその編集が依存を欠いて失われる。
-    pub async fn repair_note(&self, store: &DocStore) -> Result<bool, CollabError> {
+    pub async fn repair_note(&self, store: &DocStore, org: &str) -> Result<bool, CollabError> {
         let update = {
             let awareness = self.read_awareness()?;
             let doc = awareness.doc();
@@ -471,7 +471,14 @@ impl LiveDoc {
         };
         let seq = self.last_persisted_seq.load(Ordering::SeqCst) + 1;
         let recorded = store
-            .append_update_at(self.node_id, &self.tenant_id, &update, "system:repair", seq)
+            .append_update_at(
+                self.node_id,
+                org,
+                &self.tenant_id,
+                &update,
+                "system:repair",
+                seq,
+            )
             .await?;
         if recorded {
             self.last_persisted_seq.store(seq, Ordering::SeqCst);

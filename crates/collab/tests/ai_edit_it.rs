@@ -737,6 +737,8 @@ async fn offline_edits_below_the_limit_survive_a_reload() {
     let levels = 2 * collab::note::nesting::MAX_NESTING;
     let node = note_with_record(&env, &alice, &deep_state(levels), true).await;
 
+    // 内容を一意にする（create_note と同じ理由）。
+    let added = format!("切断中の追記 {}。", Uuid::new_v4());
     // 利用者のタブが持つ文書。切断中に、一番深い段落へ書き足す。
     let client = recorded_doc(&env, &node).await;
     let last = format!("本文{levels}。");
@@ -751,7 +753,7 @@ async fn offline_edits_below_the_limit_survive_a_reload() {
                 _ => None,
             })
             .expect("一番深い段落");
-        text.push(&mut txn, "切断中の追記。");
+        text.push(&mut txn, &added);
     }
     let update = client.transact().encode_state_as_update_v1(&before);
 
@@ -761,10 +763,19 @@ async fn offline_edits_below_the_limit_survive_a_reload() {
     live.apply_and_persist(env.hub.store(), &update, &alice)
         .await
         .unwrap();
+    let expected = format!("{last}{added}");
+    assert!(live.to_markdown().unwrap().contains(&expected));
     env.hub.leave(&live).await;
 
+    // 保存された版でも、記録から開き直しても残っている。
+    let (node, bytes) = env
+        .storage
+        .read_file_internal(&alice, node.id, None)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains(&expected));
     let md = env.hub.read_note_markdown(&alice, &node).await.unwrap();
-    assert!(md.contains(&format!("{last}切断中の追記。")));
+    assert!(md.contains(&expected));
 }
 
 /// 修復を記録できなければ知らせる（呼び出し側は共有しない）。同じ修復は 1 回だけ記録する。
@@ -787,12 +798,15 @@ async fn repairs_that_are_not_recorded_are_reported() {
         .unwrap();
     closed.close().await;
     let closed = collab::DocStore::new(closed);
-    assert!(restore().repair_note(&closed).await.is_err());
+    assert!(restore().repair_note(&closed, &node.org).await.is_err());
+
+    // 別の org の指定では書かない。
+    assert!(!restore().repair_note(store, "other").await.unwrap());
 
     // 同じ状態から 2 つが直すと、記録されるのは片方だけ。
     let (first, second) = (restore(), restore());
-    assert!(first.repair_note(store).await.unwrap());
-    assert!(!second.repair_note(store).await.unwrap());
+    assert!(first.repair_note(store, &node.org).await.unwrap());
+    assert!(!second.repair_note(store, &node.org).await.unwrap());
     let count = store.pending_update_count(node.id, &node.tenant_id).await;
     assert_eq!(count.unwrap(), 1);
     // 記録から開き直すと、本文は 1 回ずつある。
