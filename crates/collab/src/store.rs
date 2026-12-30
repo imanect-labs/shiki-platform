@@ -190,6 +190,48 @@ impl DocStore {
         Ok(true)
     }
 
+    /// 追記に失敗したときの受け皿: 最後の seq が `upto_seq` のままなら、全状態を snapshot として
+    /// 書き、取り込み済みの update を消す。書いたら true、他の追記や圧縮が先に進んでいたら
+    /// 何も書かずに false を返す。
+    ///
+    /// [`Self::compact`] は `snapshot_seq < upto_seq` のときだけ書くので、圧縮済みの文書では
+    /// 何も書かずに成功する。ここでは同じ seq でも書き、書けたかどうかを返す。
+    pub async fn replace_snapshot_at(
+        &self,
+        node_id: Uuid,
+        org: &str,
+        tenant_id: &str,
+        snapshot: &[u8],
+        upto_seq: i64,
+    ) -> Result<bool, CollabError> {
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query(
+            "UPDATE collab_doc SET snapshot = $4, snapshot_seq = $5, updated_at = now()
+             WHERE node_id = $1 AND tenant_id = $2 AND org = $3
+               AND snapshot_seq <= $5 AND next_seq = $5 + 1",
+        )
+        .bind(node_id)
+        .bind(tenant_id)
+        .bind(org)
+        .bind(snapshot)
+        .bind(upto_seq)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "DELETE FROM collab_update WHERE node_id = $1 AND tenant_id = $2 AND seq <= $3",
+        )
+        .bind(node_id)
+        .bind(tenant_id)
+        .bind(upto_seq)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// `upto_seq` までを snapshot に圧縮し、取り込み済み update 行を削除する。
     pub async fn compact(
         &self,

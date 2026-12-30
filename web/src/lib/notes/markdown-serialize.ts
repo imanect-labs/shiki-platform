@@ -157,10 +157,11 @@ function renderTaskList(node: PMNode): string {
     .join("\n");
 }
 
-/// リスト 1 項目を描画する。継続行はマーカー幅ぶんインデント（CommonMark 準拠・Rust と同じ）。
+/// リスト 1 項目を描画する。継続行はリストの記号の幅ぶんインデント（CommonMark 準拠・Rust と同じ）。
+/// チェックの `[x] ` は本文の側なので幅に数えない。
 function renderListItem(item: PMNode, marker: string): string {
   const inner = renderListItemBody(item);
-  const cont = " ".repeat(marker.length);
+  const cont = " ".repeat(marker.startsWith("- ") ? 2 : marker.length);
   const lines = inner.split("\n");
   return lines
     .map((line, i) => {

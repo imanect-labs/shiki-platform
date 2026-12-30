@@ -689,7 +689,7 @@ async fn note_with_record(env: &Env, owner: &AuthContext, state: &[u8], snapshot
 /// 平らな形の新しい版になる。記録を直すのは、エディタで編集できない深さのときだけ。
 #[tokio::test]
 async fn recorded_notes_beyond_the_nesting_limit_open_read_and_save() {
-    use collab::note::nesting::{MAX_NESTING, MAX_STORED_DEPTH};
+    use collab::note::nesting::{MAX_NESTING, MAX_STORED_DEPTH, REPAIRED_DEPTH};
     let Some(env) = setup().await else { return };
     let alice = ctx_for("alice");
     let bob = ctx_for("bob");
@@ -698,8 +698,8 @@ async fn recorded_notes_beyond_the_nesting_limit_open_read_and_save() {
     for (levels, recorded, snapshot) in [
         (2 * MAX_NESTING, 2 * MAX_NESTING, true),
         (2 * MAX_NESTING, 2 * MAX_NESTING, false),
-        (MAX_STORED_DEPTH + 1, MAX_NESTING, true),
-        (MAX_STORED_DEPTH + 1, MAX_NESTING, false),
+        (MAX_STORED_DEPTH + 1, REPAIRED_DEPTH, true),
+        (MAX_STORED_DEPTH + 1, REPAIRED_DEPTH, false),
     ] {
         let node = note_with_record(&env, &alice, &deep_state(levels), snapshot).await;
         let md = env.hub.read_note_markdown(&bob, &node).await.unwrap();
@@ -731,6 +731,16 @@ async fn recorded_notes_beyond_the_nesting_limit_open_read_and_save() {
 /// 切断中に上限より深い所へ書いた文字は、サーバが読み直したあとに届いても残る。
 #[tokio::test]
 async fn offline_edits_below_the_limit_survive_a_reload() {
+    offline_edit_survives(false).await;
+}
+
+/// 切断中に別の枝がロード時の修復の対象になっても、書いた文字は残る。
+#[tokio::test]
+async fn offline_edits_survive_the_repair_of_another_branch() {
+    offline_edit_survives(true).await;
+}
+
+async fn offline_edit_survives(repair_other_branch: bool) {
     use yrs::{GetString, ReadTxn, Text, Transact, XmlFragment, XmlOut};
     let Some(env) = setup().await else { return };
     let alice = ctx_for("alice");
@@ -757,8 +767,25 @@ async fn offline_edits_below_the_limit_survive_a_reload() {
     }
     let update = client.transact().encode_state_as_update_v1(&before);
 
+    if repair_other_branch {
+        // その間に、別の人が編集できない深さの枝を足す（直すのはその枝だけ）。
+        let depth = collab::note::nesting::MAX_STORED_DEPTH + 1;
+        env.hub
+            .store()
+            .append_update(node.id, &node.tenant_id, &deep_state(depth), "bob")
+            .await
+            .unwrap();
+    }
+
     // その間に別の人が開いて閉じる。続けて再接続し、溜めた編集を送る。
     env.hub.read_note_markdown(&alice, &node).await.unwrap();
+    let repaired = env
+        .hub
+        .store()
+        .load(node.id, &node.tenant_id)
+        .await
+        .unwrap();
+    assert_eq!(repaired.next_seq > 2, repair_other_branch, "修復の記録");
     let live = env.hub.join(&alice, &node).await.unwrap();
     live.apply_and_persist(env.hub.store(), &update, &alice)
         .await
@@ -813,4 +840,71 @@ async fn repairs_that_are_not_recorded_are_reported() {
     let md = env.hub.read_note_markdown(&alice, &node).await.unwrap();
     assert_eq!(md, first.to_markdown().unwrap());
     assert_eq!(md.matches(&format!("本文{levels}。")).count(), 1);
+}
+
+/// 追記に失敗しても、記録できたと確かめられたときだけ成功にする。圧縮済みの文書でも、開き直して
+/// 編集が残っている。
+#[tokio::test]
+async fn ai_edits_are_durable_when_the_append_fails() {
+    let Some(env) = setup().await else { return };
+    let alice = ctx_for("alice");
+    let node = create_note(&env, &alice, "# 元の版\n").await;
+    env.hub.read_note_markdown(&alice, &node).await.unwrap();
+    let store = env.hub.store();
+    let restore = |p: &PersistedDoc| {
+        LiveDoc::restore(node.id, &node.tenant_id, Some(collab::DocKind::Note), p).unwrap()
+    };
+    let edit = |live: &LiveDoc, text: &str| {
+        let op = EditOp::Append {
+            markdown: format!("{text}\n"),
+        };
+        live.apply_ai_edit(&[op], EditMode::Direct).unwrap().0
+    };
+    let live = restore(&store.load(node.id, &node.tenant_id).await.unwrap());
+
+    // このノートの追記だけを失敗させる。
+    let pool = PgPool::connect(&shiki_testenv::var("STORAGE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let name = format!("deny_{}", node.id.simple());
+    let deny = format!(
+        "ALTER TABLE collab_update ADD CONSTRAINT {name} CHECK (node_id <> '{}') NOT VALID",
+        node.id
+    );
+    let allow = format!("ALTER TABLE collab_update DROP CONSTRAINT {name}");
+    sqlx::raw_sql(&deny).execute(&pool).await.unwrap();
+    let update = edit(&live, "一つ目。");
+    let first = live.persist_ai_update(store, &update, &alice).await;
+    sqlx::raw_sql(&allow).execute(&pool).await.unwrap();
+    first.expect("snapshot に残せたので成功");
+    let reloaded = restore(&store.load(node.id, &node.tenant_id).await.unwrap());
+    assert!(reloaded.to_markdown().unwrap().contains("一つ目。"));
+
+    // どちらにも書けなければ失敗を返し、次の記録が失敗した分も残す。
+    let closed = PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/closed")
+        .unwrap();
+    closed.close().await;
+    let closed = collab::DocStore::new(closed);
+    let update = edit(&live, "二つ目。");
+    assert!(live
+        .persist_ai_update(&closed, &update, &alice)
+        .await
+        .is_err());
+    let update = edit(&live, "三つ目。");
+    live.persist_ai_update(store, &update, &alice)
+        .await
+        .unwrap();
+    let reloaded = restore(&store.load(node.id, &node.tenant_id).await.unwrap());
+    assert_eq!(reloaded.to_markdown().unwrap(), live.to_markdown().unwrap());
+
+    // 最後の変更の記録に失敗しても、閉じるときに残す。
+    let update = edit(&live, "四つ目。");
+    assert!(live
+        .persist_ai_update(&closed, &update, &alice)
+        .await
+        .is_err());
+    live.compact_now(store).await.unwrap();
+    let reloaded = restore(&store.load(node.id, &node.tenant_id).await.unwrap());
+    assert!(reloaded.to_markdown().unwrap().contains("四つ目。"));
 }
