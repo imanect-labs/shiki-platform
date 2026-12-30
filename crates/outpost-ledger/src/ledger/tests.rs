@@ -180,7 +180,7 @@ fn only_settled_operations_expire() {
     let ledger = Ledger::create(&path, &binding(), limits).unwrap();
     let start = 100 * DAY;
     ledger
-        .update_at(start, |tx| {
+        .write(start, |tx| {
             for name in ["done", "not-done", "unknown", "running"] {
                 assert_eq!(tx.begin(&id(name), &kind(), &digest())?, Begin::New);
             }
@@ -190,7 +190,7 @@ fn only_settled_operations_expire() {
             tx.finish(&id("unknown"), Outcome::Unknown, None)
         })
         .unwrap();
-    let add = |at, name: &str| ledger.update_at(at, |tx| tx.begin(&id(name), &kind(), &digest()));
+    let add = |at, name: &str| ledger.write(at, |tx| tx.begin(&id(name), &kind(), &digest()));
     // 期間のうちは、上限に達しても消さずに断る。
     assert_eq!(
         add(start + 30 * DAY, "new"),
@@ -226,7 +226,7 @@ fn opening_prunes_and_the_period_can_be_changed() {
     let path = dir.path().join("ledger");
     let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
     ledger
-        .update_at(now_ms() - 2 * DAY, |tx| {
+        .write(now_ms() - 2 * DAY, |tx| {
             assert_eq!(tx.begin(&id("a"), &kind(), &digest())?, Begin::New);
             tx.finish(&id("a"), Outcome::Done, None)
         })
@@ -348,7 +348,8 @@ fn expired_operations_never_block_new_ones() {
         ..Limits::default()
     };
     let (_dir, ledger) = over_limit(few);
-    let begun = ledger.update_at(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
+    ledger.make_room(later).unwrap();
+    let begun = ledger.write(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
     assert_eq!(begun, Ok(Begin::New));
 
     let small = Limits {
@@ -356,10 +357,45 @@ fn expired_operations_never_block_new_ones() {
         ..Limits::default()
     };
     let (_dir, ledger) = over_limit(small);
-    ledger
-        .update_at(later, |tx| tx.put_record(b"k", b"v"))
-        .unwrap();
+    ledger.make_room(later).unwrap();
+    ledger.write(later, |tx| tx.put_record(b"k", b"v")).unwrap();
     assert!(ledger.usage().unwrap().bytes <= 3_000);
+}
+
+/// 上限を大きく超えて期間を過ぎた記録が残っていても、起動と決着は掃除を待たず、登録の前にまとめて消す。
+#[test]
+fn opening_and_finishing_do_not_wait_for_cleaning() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
+    let extra = 2 * PRUNE_WHEN_OVER;
+    ledger
+        .write(DAY, |tx| {
+            for n in 0..PRUNE_ON_OPEN + extra {
+                let id = id(&n.to_string());
+                assert_eq!(tx.begin(&id, &kind(), &digest())?, Begin::New);
+                tx.finish(&id, Outcome::Done, None)?;
+            }
+            tx.begin(&id("a"), &kind(), &digest())
+        })
+        .map(|begun| assert_eq!(begun, Begin::New))
+        .unwrap();
+    drop(ledger);
+    let few = Limits {
+        max_operations: 10,
+        ..Limits::default()
+    };
+    let ledger = Ledger::open(&path, &binding(), few).unwrap();
+    let left = || ledger.usage().unwrap().operations;
+    assert_eq!(left(), extra as u64 + 1);
+    ledger.finish(&id("a"), Outcome::Done, None).unwrap();
+    assert_eq!(left(), extra as u64 + 1);
+    // まとめて書く口は 1 回分だけ。断られても、消した分は残る。
+    let begun = ledger.update(|tx| tx.begin(&id("b"), &kind(), &digest()));
+    assert_eq!(begun, Err(Error::Full(Bound::Operations)));
+    assert_eq!(left(), (extra - PRUNE_WHEN_OVER) as u64 + 1);
+    let begun = ledger.begin(&id("b"), &kind(), &digest());
+    assert_eq!(begun, Ok(Begin::New));
 }
 
 /// 製品ごとの記録だけで上限を超えていて断るときも、期間を過ぎた操作の掃除は残り、やり直しにならない。
@@ -371,7 +407,8 @@ fn cleaning_up_survives_a_refusal() {
         ..Limits::default()
     };
     let (_dir, ledger) = over_limit(small);
-    let begun = ledger.update_at(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
+    ledger.make_room(later).unwrap();
+    let begun = ledger.write(later, |tx| tx.begin(&id("new"), &kind(), &digest()));
     assert_eq!(begun, Err(Error::Full(Bound::Bytes)));
     assert_eq!(ledger.usage().unwrap().operations, 0);
 }
@@ -384,7 +421,7 @@ fn adding_an_operation_prunes_expired_ones() {
     let ledger = Ledger::create(&path, &binding(), Limits::default()).unwrap();
     let add = |at, name: &str| {
         ledger
-            .update_at(at, |tx| {
+            .write(at, |tx| {
                 assert_eq!(tx.begin(&id(name), &kind(), &digest())?, Begin::New);
                 tx.finish(&id(name), Outcome::Done, None)
             })

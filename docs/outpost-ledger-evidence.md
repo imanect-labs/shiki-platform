@@ -4,7 +4,7 @@
 
 ## 確かめたこと（2026-12-30）
 
-Linux x86_64（ext4）と、GitHub の標準のランナーの Windows Server 2025（x86_64）・macOS 26（arm64）で通した。Windows と macOS は、[確認用の実行](https://github.com/imanect-labs/shiki-platform/actions/runs/52752093207)で 1 回通しただけで、CI ではまだ毎回は回らない。その後に足した 2 つのテスト（確定を重ねる途中の読み取り、写しの上書き）は、Linux だけで通した。
+Linux x86_64（ext4）と、GitHub の標準のランナーの Windows Server 2025（x86_64）・macOS 26（arm64）で通した。Windows と macOS は、[確認用の実行](https://github.com/imanect-labs/shiki-platform/actions/runs/52752093207)で 1 回通しただけで、CI ではまだ毎回は回らない。その後に足した 3 つのテスト（確定を重ねる途中の読み取り、写しの上書き、掃除を待たないこと）は、Linux だけで通した。
 
 | 内容 | テスト |
 | --- | --- |

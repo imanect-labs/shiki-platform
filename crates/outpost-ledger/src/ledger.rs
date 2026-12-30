@@ -18,7 +18,7 @@ use crate::types::{Begin, Binding, Digest, Kind, Limits, Operation, OperationId,
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// 開くときに消す、期間を過ぎた記録の上限。残りは操作を足すたびに消す。
 const PRUNE_ON_OPEN: usize = 10_000;
-/// 上限を超えているとき、1 回の書き込みで消す件数。空きができるまで繰り返す。
+/// 上限を超えているとき、1 回の書き込みで消す件数。
 const PRUNE_WHEN_OVER: usize = 4096;
 
 /// 開いている台帳。同時に開けるのは 1 つだけ。複数のスレッドから使ってよく、書き込みは 1 つずつ順に行う。
@@ -114,7 +114,7 @@ impl Ledger {
             committing: RwLock::new(()),
             failed: AtomicBool::new(false),
         };
-        ledger.run = ledger.update_at(now, |tx| {
+        ledger.run = ledger.write(now, |tx| {
             tx.prune(PRUNE_ON_OPEN)?;
             tx.start_run()
         })?;
@@ -128,7 +128,8 @@ impl Ledger {
 
     /// 操作を未決着として登録する。[`Begin::New`] が返ったときに限り、効果を適用してよい。
     pub fn begin(&self, id: &OperationId, kind: &Kind, digest: &Digest) -> Result<Begin> {
-        self.update(|tx| tx.begin(id, kind, digest))
+        self.make_room(now_ms())?;
+        self.write(now_ms(), |tx| tx.begin(id, kind, digest))
     }
 
     /// 操作の終わりを記録する。同じ終わりをもう一度書いてもよい。
@@ -138,17 +139,18 @@ impl Ledger {
         outcome: Outcome,
         result: Option<&Digest>,
     ) -> Result<()> {
-        self.update(|tx| tx.finish(id, outcome, result))
+        self.write(now_ms(), |tx| tx.finish(id, outcome, result))
     }
 
     /// 送る待ち行列の最後に積む。[`Tx::enqueue`] を参照。
     pub fn enqueue(&self, id: &OperationId, kind: &Kind, digest: &Digest) -> Result<Begin> {
-        self.update(|tx| tx.enqueue(id, kind, digest))
+        self.make_room(now_ms())?;
+        self.write(now_ms(), |tx| tx.enqueue(id, kind, digest))
     }
 
     /// 次に送るものを、積んだ順に最大 `limit` 件返す。[`Tx::send_next`] を参照。
     pub fn send_next(&self, limit: usize) -> Result<Vec<Operation>> {
-        self.update(|tx| tx.send_next(limit))
+        self.write(now_ms(), |tx| tx.send_next(limit))
     }
 
     /// 送ったが届いたと分かっていないものを、もう一度最初から送るようにする。つなぎ直したときに呼ぶ。
@@ -157,43 +159,50 @@ impl Ledger {
         reason = "関数の名前で渡すと、寿命の型が合わずコンパイルできない"
     )]
     pub fn resend_unacknowledged(&self) -> Result<()> {
-        self.update(|tx| tx.resend_unacknowledged())
+        self.write(now_ms(), |tx| tx.resend_unacknowledged())
     }
 
     /// 複数の書き込みを、全部残るか全部残らないかの 1 回にまとめる。`f` がエラーを返せば何も残らない。
     ///
     /// `f` の中で操作そのものをしてはいけない。`f` の中で [`Begin::New`] を受け取っても、この関数が `Ok` を返すまで
-    /// 記録は残っていない。`f` の中から同じ台帳の書き込みを呼ぶと、終わらないか panic する。
+    /// 記録は残っていない。
+    ///
+    /// 上限を下げた後などで超えているときは、期間を過ぎた記録を 1 回につき 4096 件まで先に消す。それでも空かなければ
+    /// `f` の中の登録は [`Error::Full`] になるが、消した分は残るので、やり直せば進む。`f` の中から同じ台帳の書き込みを呼ぶと、終わらないか panic する。
     pub fn update<T, E: From<Error>>(
         &self,
         f: impl FnOnce(&mut Tx<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        self.update_at(now_ms(), f)
+        self.prune_when_over(now_ms())?;
+        self.write(now_ms(), f)
     }
 
-    fn update_at<T, E: From<Error>>(
+    /// 上限を超えている間、期間を過ぎた記録を消し続ける。新しい登録の前だけに呼ぶ。起動と決着は待たせない。
+    fn make_room(&self, now: u64) -> Result<()> {
+        while self.prune_when_over(now)? {}
+        Ok(())
+    }
+
+    /// 上限を超えていれば、期間を過ぎた記録を 1 回分消す。消したら `true`。1 回ごとに確定して、ほかの書き込みに譲る。
+    fn prune_when_over(&self, now: u64) -> Result<bool> {
+        self.write(now, |tx| {
+            Ok(tx.is_over_limit()? && tx.prune(PRUNE_WHEN_OVER)? > 0)
+        })
+    }
+
+    fn write<T, E: From<Error>>(
         &self,
         now: u64,
         f: impl FnOnce(&mut Tx<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
         // 守るデータは無く、`f` が panic しても書きかけは捨てられるので、そのまま続けてよい。
         let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut txn = format::begin_write(&self.db)?;
+        let txn = format::begin_write(&self.db)?;
         // 順番を待つ間に前の書き込みが失敗したかもしれないので、始めた後に見る。
         if self.failed.load(Ordering::Acquire) {
             return Err(Error::ReopenRequired.into());
         }
         self.check_present()?;
-        // 上限を下げた後などで超えていたら、先に別の書き込みで少しずつ消す。`f` が断っても、やり直しにならない。
-        loop {
-            let mut tx = Tx::new(&txn, &self.limits, self.run, now)?;
-            if !tx.is_over_limit()? || tx.prune(PRUNE_WHEN_OVER)? == 0 {
-                break;
-            }
-            tx.flush()?;
-            self.commit(txn)?;
-            txn = format::begin_write(&self.db)?;
-        }
         let mut tx = Tx::new(&txn, &self.limits, self.run, now)?;
         let value = f(&mut tx)?;
         let changed = tx.flush()?;
