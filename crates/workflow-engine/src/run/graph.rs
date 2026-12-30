@@ -144,14 +144,6 @@ impl RunGraph {
             .collect()
     }
 
-    /// 領域の入口（領域内 in-edge 0・複数可）。領域閉包（V2）で in-edge は領域内に閉じる。
-    pub fn region_entry_nodes(&self, map_id: &str) -> Vec<&str> {
-        self.region_nodes(map_id)
-            .into_iter()
-            .filter(|n| self.in_edges(n).is_empty())
-            .collect()
-    }
-
     /// 領域の出口（領域内 out-edge 0・V2 でちょうど 1 つ）。
     pub fn region_exit_node(&self, map_id: &str) -> Option<&str> {
         self.region_nodes(map_id)

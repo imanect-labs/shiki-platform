@@ -383,18 +383,6 @@ impl StorageService {
             .await
     }
 
-    /// フォルダのリネーム（[`update_folder`](Self::update_folder) の薄いラッパ）。
-    pub async fn rename_folder(
-        &self,
-        ctx: &AuthContext,
-        folder_id: Uuid,
-        new_name: &str,
-        trace_id: Option<&str>,
-    ) -> Result<Node, StorageError> {
-        self.update_folder(ctx, folder_id, Some(new_name), None, trace_id)
-            .await
-    }
-
     /// フォルダの移動（[`update_folder`](Self::update_folder) の薄いラッパ）。
     pub async fn move_folder(
         &self,
