@@ -116,6 +116,10 @@ impl LayoutOptions {
 
     /// 版面の上限にできる、いちばん大きい値（`gap` の何倍か）。これより大きいと、間隔が小数の誤差に埋もれる。
     pub const MOST_GAPS: f64 = 1_000_000.0;
+
+    /// 箱の幅と高さにできる、いちばん小さい値（`gap` の何倍か）。これより小さいと、線のつなぎ口が小数の誤差で
+    /// 1 点に重なり得る。
+    pub const LEAST_GAPS: f64 = 0.001;
 }
 
 /// 箱の辺。
@@ -159,7 +163,8 @@ pub struct PlacedEdge {
 pub struct PlacedGroup {
     pub id: String,
     pub rect: Rect,
-    /// 名前の場所。線が通らない所に置く。版面の上限に余裕が無いときだけ、線が重なることがあるので、下地を塗って描く。
+    /// 名前の場所。線が通らない所に置く。版面の上限に余裕が無いときだけ、線が重なることがある
+    /// （[`Layout::crossed_names`]）。
     pub name: Rect,
 }
 
@@ -187,6 +192,11 @@ pub struct Layout {
     /// 選んだ向きに逆らう片方向の線の ID。一周する関係があると、必ず 1 本以上残る。自分への線は含まない。
     pub against_flow: Vec<String>,
     pub crowded: Vec<CrowdedSide>,
+    /// 文字をほかの線が横切る線の ID。どの線の文字かを読み違えるおそれがある。空でなければ、図を分ける
+    /// （[`CheckedDiagram::split`]）か、箱を大きくする。文字どうし・文字と箱は、いつも重ならない。
+    pub crossed_texts: Vec<String>,
+    /// 名前を線が横切る枠の ID。版面の上限に余裕があれば、空になる。
+    pub crossed_names: Vec<String>,
 }
 
 /// 大きさを渡すものの種類。
@@ -212,7 +222,8 @@ impl SizeTarget {
 pub enum LayoutError {
     /// 大きさが渡されていない。
     MissingSize { what: SizeTarget, id: String },
-    /// 大きさが、正の有限の数でないか、版面の上限より大きい。
+    /// 大きさが、正の有限の数でないか、版面の上限より大きい。箱なら、間隔に比べて小さすぎる
+    /// （[`LayoutOptions::LEAST_GAPS`]）のも断る。
     InvalidSize {
         what: SizeTarget,
         id: String,
@@ -242,7 +253,7 @@ impl fmt::Display for LayoutError {
             }
             Self::InvalidSize { what, id, size } => write!(
                 f,
-                "{}（ID「{id}」）の大きさ（幅 {}・高さ {}）が使えない。正の数で、版面の上限以下にする",
+                "{}（ID「{id}」）の大きさ（幅 {}・高さ {}）が使えない。正の数で、版面の上限以下にする（箱は、間隔の 1000 分の 1 以上）",
                 what.label(),
                 size.width,
                 size.height

@@ -112,7 +112,8 @@ struct Assembler<'a> {
 /// 座標にする。版面の上限を超えたら断る。
 ///
 /// 枠の名前を置く所に線が通っていたら、枠の左の縁の内側に名前の幅だけ場所を足して、計算し直す。そこには縦の線が
-/// 通らないので、名前に線が重ならない。足すと版面の上限を超えるときだけ、足さずに返す。
+/// 通らないので、名前に線が重ならない。全部の枠に足すと版面の上限を超えるときは、入る枠にだけ足す。残った枠は
+/// [`Layout::crossed_names`] に載る。
 pub(super) fn assemble(
     g: &Graph,
     p: &Placement,
@@ -124,12 +125,22 @@ pub(super) fn assemble(
     let mut roomy = vec![false; g.frames.len()];
     // 足した枠は次から重ならないので、多くても枠の数だけくり返せば終わる。
     while !hidden.is_empty() {
-        for f in hidden {
-            roomy[f] = true;
+        let mut all = roomy.clone();
+        for &f in &hidden {
+            all[f] = true;
         }
+        let Ok(next) = once(g, p, routes, ports, max, &all) else {
+            break;
+        };
+        roomy = all;
+        (best, hidden) = next;
+    }
+    // 全部は入らなければ、1 つずつ足して、重なりの減るものを残す。
+    for f in hidden.clone() {
+        roomy[f] = true;
         match once(g, p, routes, ports, max, &roomy) {
-            Ok(next) => (best, hidden) = next,
-            Err(_) => break,
+            Ok(next) if next.1.len() < hidden.len() => (best, hidden) = next,
+            _ => roomy[f] = false,
         }
     }
     Ok(best)
@@ -464,6 +475,8 @@ impl<'a> Assembler<'a> {
                 .map(|(l, _)| l.id.clone())
                 .collect(),
             crowded: self.ports.crowded.clone(),
+            crossed_texts: crossed_texts(&edges),
+            crossed_names: hidden.iter().map(|&f| g.frames[f].id.clone()).collect(),
             edges,
         };
         (layout, hidden)
@@ -520,6 +533,27 @@ impl<'a> Assembler<'a> {
         };
         (group, x.is_finite())
     }
+}
+
+/// 文字をほかの線が横切る線の ID。
+fn crossed_texts(edges: &[PlacedEdge]) -> Vec<String> {
+    let crosses = |e: &PlacedEdge, t: &Rect| {
+        e.points.windows(2).any(|w| {
+            let (x, y) = ((w[0].x, w[1].x), (w[0].y, w[1].y));
+            x.0.min(x.1) < t.right()
+                && t.x < x.0.max(x.1)
+                && y.0.min(y.1) < t.bottom()
+                && t.y < y.0.max(y.1)
+        })
+    };
+    edges
+        .iter()
+        .filter(|e| {
+            let others = || edges.iter().filter(|o| o.id != e.id);
+            e.text.is_some_and(|t| others().any(|o| crosses(o, &t)))
+        })
+        .map(|e| e.id.clone())
+        .collect()
 }
 
 fn index(c: Channel) -> usize {

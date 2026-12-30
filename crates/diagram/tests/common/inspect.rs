@@ -100,6 +100,7 @@ pub(crate) fn problems(
     check_groups(d, l, &canvas, &rects, &mut bad);
     check_ports(l, options.gap, &mut bad);
     check_flow(d, options.arrangement, l, &rects, &mut bad);
+    check_crossed(l, &mut bad);
     bad
 }
 
@@ -315,6 +316,28 @@ fn check_flow(
         }
         if told && (!counts || arrangement == Arrangement::Free) {
             bad.push(format!("線 {} を逆らう線と申告した", e.id));
+        }
+    }
+}
+
+/// 線が横切る文字と枠の名前は、全部、結果に載っている。
+fn check_crossed(l: &Layout, bad: &mut Vec<String>) {
+    let hits = |own: Option<&str>, r: &Rect| {
+        l.edges
+            .iter()
+            .filter(|e| own != Some(e.id.as_str()))
+            .flat_map(|e| e.points.windows(2))
+            .any(|w| enters(&segment(w), r, -EPS))
+    };
+    for e in &l.edges {
+        let crossed = e.text.is_some_and(|t| hits(Some(&e.id), &t));
+        if crossed != l.crossed_texts.contains(&e.id) {
+            bad.push(format!("線 {} の文字を横切る線の申告が違う", e.id));
+        }
+    }
+    for g in &l.groups {
+        if hits(None, &g.name) && !l.crossed_names.contains(&g.id) {
+            bad.push(format!("枠 {} の名前を横切る線が申告に無い", g.id));
         }
     }
 }

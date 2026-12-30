@@ -544,6 +544,69 @@ fn frame_names_get_their_own_room_when_lines_are_in_the_way() {
     options.max.width = l.size.width - 1.0;
     let tight = lay(&f.name, &d, &s, &options);
     assert!(tight.size.width < l.size.width);
+    // 重なったことは、結果で分かる。
+    assert!(l.crossed_names.is_empty());
+    assert_eq!(tight.crossed_names, ["g1"]);
+
+    // 2 つの枠のうち 1 つにだけ足せる版面なら、足せる方には足す。
+    let d = Figure::new("枠 2 つ", 4, &[(0, 1), (2, 3)])
+        .one_way()
+        .without_texts()
+        .grouped(&[("甲", vec![1]), ("乙", vec![3])])
+        .checked();
+    let mut s = sizes(&d);
+    for name in s.group_names.values_mut() {
+        *name = Size {
+            width: 180.0,
+            height: 16.0,
+        };
+    }
+    options.max = Size {
+        width: 650.0,
+        height: 250.0,
+    };
+    let l = lay("枠 2 つ", &d, &s, &options);
+    assert_eq!(l.crossed_names.len(), 1, "{:?}", l.size);
+}
+
+/// 小さすぎる箱は断る。受け入れるいちばん小さい箱なら、上限の数の線を集めても、つなぎ口は 1 点に重ならない。
+#[test]
+fn boxes_too_small_to_separate_ports_are_refused() {
+    let links: Vec<_> = (1..60)
+        .map(|i| (0, i))
+        .chain(std::iter::repeat_n((0, 0), 61))
+        .collect();
+    let d = Figure::new("極小の箱", 60, &links)
+        .without_texts()
+        .checked();
+    let mut s = sizes(&d);
+    let options = LayoutOptions::new(Arrangement::Free, GAP);
+    let least = GAP * LayoutOptions::LEAST_GAPS;
+    let mut set = |side: f64| {
+        let size = Size {
+            width: side,
+            height: side,
+        };
+        s.nodes.insert("n1".into(), size);
+        s.clone()
+    };
+    let l = d.layout(&set(least), &options).unwrap();
+    let least_gap = l
+        .crowded
+        .iter()
+        .map(|c| c.gap)
+        .fold(f64::INFINITY, f64::min);
+    assert!(least_gap > least * 1e-3, "{least_gap}");
+    for side in [least * 0.99, 1e-14, f64::MIN_POSITIVE] {
+        let error = d.layout(&set(side), &options).unwrap_err();
+        assert!(matches!(
+            error,
+            LayoutError::InvalidSize {
+                what: SizeTarget::Node,
+                ..
+            }
+        ));
+    }
 }
 
 /// 小数の単位（インチなど）でも、要る大きさと上限を、表示で見分けられる。

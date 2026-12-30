@@ -63,7 +63,10 @@ impl Graph {
                 && is_length(size.height)
                 && size.width <= max.width
                 && size.height <= max.height;
-            if fits {
+            // 小さすぎる箱では、つなぎ口の間隔が小数の誤差に埋もれて、1 点に重なり得る。
+            let least = options.gap * LayoutOptions::LEAST_GAPS;
+            let tiny = what == SizeTarget::Node && size.width.min(size.height) < least;
+            if fits && !tiny {
                 Ok(size)
             } else {
                 Err(LayoutError::InvalidSize {
