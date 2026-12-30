@@ -570,21 +570,43 @@ flowchart TB
 
 ### 9.3 共有 — viewer/editor を付与/剥奪
 
-共有 API（`service/sharing.rs`）。前段で必ず**owner 権限**を要求する（`authorize_share_admin`, `sharing.rs:210`）。
+共有 API（`service/sharing.rs`）。前段で必ず**owner 権限**を要求する（`authorize_share_admin`）。
 editor が勝手に再共有する confused-deputy を防ぐため。
 
+付与 `share_node` も解除 `unshare_node` も、認可の後は同じ `change_share` を通る（要点だけの抜粋）:
+
 ```rust
-// 付与 share_node（sharing.rs:19）
-let granted = self.authz
-    .write_tuple(&target.subject(&ctx.ns()), role.relation(), &obj).await?;
-// 解除 unshare_node（sharing.rs:57）
-let revoked = self.authz
-    .delete_tuple(&target.subject(&ctx.ns()), role.relation(), &obj).await?;
+// StorageService::change_share
+run_to_end(async move {                                                  // 別のタスクで最後まで走らせる
+    let mut lease = ShareLease::acquire(&db, &ctx, audit.node_id).await?; // 同じノードの付け外しを 1 つずつにする
+    let mut changed = None;
+    let result = audit
+        .apply(lease.conn()?, authz.as_ref(), &ctx, change, &mut changed) // タプル → 写し・監査 → commit
+        .await;
+    match (&result, changed) {
+        // 実際に変えた後で確定に失敗したときだけ戻す（§9.6）
+        (Err(_), Some(before)) => audit.undo(lease, &db, authz.as_ref(), &ctx, change, before).await,
+        _ => lease.release().await,
+    }
+    result
+})
+.await
 ```
 
-- `ShareTarget`（`model.rs:156`）: `User{id}` → `user:acme|<id>`、`Role{id}` → `role:acme|<id>#member`（部署共有）。
-- `ShareRole`（`model.rs:189`）: `Viewer` / `Editor` のみ（owner/parent/member は共有語彙から除外）。
-- 共有相手一覧 `list_shares`（`sharing.rs:94`）は `read_tuples`（直接タプルのみ）で「誰に共有したか」を返す。
+1. **最後まで走らせる**（`run_to_end`）: 呼び出し側が途中で切れても（HTTP の切断・チャットの中止）、区間は別のタスクで
+   最後まで走る。タプルだけが変わって監査が無い状態で止まらないようにするため。
+   サーバのプロセス自体が落ちたとき（kill・OOM など）は途中で止まり、タプルだけが残りうる。
+2. **順番に行う**（`ShareLease`・`service/share_lease.rs`）: 同じノードの付け外しを、DB の**セッション**のロックで 1 つずつにする。
+   Tx のロックは文や COMMIT の失敗で外れるので使わない。ロックは戻し（§9.6）が終わるまで持つ。
+   ただし、戻す途中で DB の誤りが出ると一度外して取り直すので、その間はほかの付け外しが先に進むことがある。
+   テナント撤去とも排他で、撤去が進行中か順番待ちなら `NotFound` で断る。
+3. **変えて確定する**（`ShareAudit::apply`）: Tx を開いてノードの行を押さえ、タプルを付ける（`write_tuple`）か外す
+   （`delete_tuple`）。続けて DB の写し `node_direct_share` と監査を書き、**同じ Tx で** commit する。写しと監査は片方だけ残らない。
+   写しは表示用で、**認可には使わない**（判定は常に OpenFGA）。
+
+- `ShareTarget`（`model.rs`）: `User{id}` → `user:acme|<id>`、`Role{id}` → `role:acme|<id>#member`（部署共有）。
+- `ShareRole`（`model.rs`）: `Viewer` / `Editor` のみ（owner/parent/member は共有語彙から除外）。
+- 共有相手一覧 `list_shares` は `read_tuples`（直接タプルのみ）で「誰に共有したか」を返す。
 - 自分に共有された一覧 `list_shared_with_me`（`shared_list.rs`）は `list_objects`（継承込み実効集合）で引き、
   自テナント分のみ `strip_object_id` で抽出、作成者本人分を除いてページング。
   file か folder の `list_objects` の応答が上限（1,000 件・`authz::visible`）に届いたら実効集合を正にせず、組織・テナントの
@@ -661,21 +683,35 @@ sequenceDiagram
 
 ### 9.6 補償ロールバック — bool で実変更時だけ巻き戻す
 
-FGA と監査 DB は別の durability 境界。「ACL は変わったのに監査が無い」を残さないため、監査失敗時にタプルを巻き戻す。
+FGA と監査 DB は別の durability 境界。「ACL は変わったのに監査が無い」を残さないため、写しと監査の確定に失敗したらタプルを戻す。
 ただし**冪等 no-op を巻き戻すと逆に壊す**（既存共有の誤剥奪 / 存在しなかった権限の新規付与＝昇格）ので、bool で実変更時のみに絞る:
 
 ```rust
-// share_node（sharing.rs:31）
-let granted = self.authz.write_tuple(&target.subject(&ctx.ns()), role.relation(), &obj).await?;
-if let Err(e) = self.record_share_audit(...).await {
-    if granted {  // ← 実際に付与したときだけ剥奪。no-op を剥奪して既存共有を壊さない
-        let _ = self.authz.delete_tuple(&target.subject(&ctx.ns()), role.relation(), &obj).await;
-    }
-    return Err(e);
+// ShareAudit::apply（付与は write_tuple・解除は delete_tuple）
+if change.write(authz, ctx, self).await? {   // ← 実際に変えたときだけ true
+    *changed = Some(before.unwrap_or(0));    //    変える前に確定していた監査の最後の id
 }
+self.mirror(&mut tx, ctx, change).await?;                  // 表示用の写し
+self.record(&mut tx, ctx, change.action()).await?;         // 監査
+tx.commit().await?;                                        // 写しと監査を一緒に確定
 ```
 
-`unshare_node`（`sharing.rs:69`）は対称に「実剥奪したときだけ再付与」。
+`changed` が入った後で失敗すると、`change_share`（§9.3）が `ShareAudit::undo` を呼ぶ。no-op なら `changed` は空のままで、
+何も戻さない（タプルの付け外し自体が誤りを返したときも、その誤りを返すだけ）。付与と解除は対称で、
+付与は「実際に付けたときだけ外す」、解除は「実際に外したときだけ付け直す」が基本になる。
+
+戻しは、最初の 1 回もやり直しも、ロック（`ShareLease`）の中で監査を確かめてから行う（`ShareAudit::undo_locked`）:
+
+| 監査で分かったこと | 終わり方 |
+|---|---|
+| `before` より後に確定した、同じ相手・同じ権限の付け外しが無い | 変える前に戻す |
+| ある（ロックが切れた間のほかの操作か、応答だけが失われた自分の COMMIT） | 最後に確定した**その結果に合わせる** |
+| 確かめられない（やり直しを使い切った）・ノードやテナントが消えていた | **権限が無い側で終える**。元の操作が付与でも解除でも、対象のタプルを外す（ほかで成功した解除の後に権限を復活させない） |
+
+- **やり直し**: 途中で DB の誤りが出たら、接続が生きていても元のロックを先に外し（持ったままだと自分を待つ）、`UNDO_RETRY` の回数まで
+  ロックを取り直して、監査の確認からやり直す。取り直すまでの間はほかの付け外しが確定しうるので、毎回確かめる。
+- 判定は監査で行い、表示用の写しは使わない。
+- 戻しは best-effort。OpenFGA の失敗で戻せなければ、警告をログに残す。
 
 ---
 

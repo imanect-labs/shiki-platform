@@ -169,8 +169,22 @@ impl ChatStore {
                 trace_id,
             )
             .await?;
+        let result = self.revoke_and_delete(ctx, thread_id, &obj, trace_id).await;
+        // 表示用の写しは、剥奪と削除の確定の間を空けないように、最後に合わせる。
+        self.sync_workspace_shares(ctx, thread_id).await;
+        result
+    }
+
+    /// [`Self::delete_thread`] の本体（権限の確認の後）。
+    async fn revoke_and_delete(
+        &self,
+        ctx: &AuthContext,
+        thread_id: Uuid,
+        obj: &authz::FgaObject,
+        trace_id: Option<&str>,
+    ) -> Result<(), ChatError> {
         let revoked = self
-            .revoke_all_shares(ctx, thread_id, &obj, trace_id)
+            .revoke_all_shares(ctx, thread_id, obj, trace_id)
             .await?;
 
         let mut tx = self.db.begin().await.map_err(map_db)?;
