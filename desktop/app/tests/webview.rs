@@ -446,7 +446,9 @@ fn moving_on_or_closing_a_window_drops_its_old_failure() {
     world.shiki.set_unavailable(false);
     let home = count(&world, "/home");
     world.shiki.hold_checks(true);
-    app.act("web", "location.href = '/next'");
+    // Chromium 系（Windows）は中身の無い 503 を自前のエラー画面に替え、そこからは相対の行き先へ移れない。
+    let next = world.shiki.url("/next");
+    app.act("web", &format!("location.href = '{next}'"));
     let check = world.shiki.wait_check("/", 0);
     app.eval("setup", RETRY);
     let retry = world.shiki.wait_check("/auth/login", 0);
