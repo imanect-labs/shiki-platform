@@ -7,11 +7,13 @@
 //!
 //! - **カードはそのまま残す。** 選ばなかった選択肢はカードから読める。カードを外す・見出しだけにすると、
 //!   モデルが次の回答で同じ欠けた形を書き、質問が画面に出なくなることがある（実際のモデルで確かめた）。
-//! - **形は後から変わらない。** 見るのは、カードを出した回答と、そのすぐ次の発話の本文だけ。どちらも
+//! - **形は後から変わらない。** 見るのは、その発話と、それより前の回答の本文だけ。どちらも
 //!   発話が最初に履歴へ入る時点で決まっているので、以後どの回に組み直しても同じ文になる
 //!   （既に送った部分が書き換わると、プロンプトキャッシュが効かなくなる）。押した記録
 //!   （`invoked_actions`）は後から増えるので見ない。
-//! - カードの答えと読めない発話（自由に書いた・後から押した・自由記述のせいで区切りが決まらない）は、そのまま渡す。
+//! - **読み方が 1 通りに決まる答えだけを短くする。** 本文は文字だけなので、自由記述が後ろの質問文を
+//!   引用したときや、過去の別のカードの答えとも読めるときは、どの質問に何と答えたかを決められない。
+//!   決められない答えと、カードの答えでない発話は、そのまま渡す。
 
 use yui::{AskQuestion, Figure};
 
@@ -29,24 +31,29 @@ pub(super) fn shorten_answers(
     covered: Option<usize>,
     skip: uuid::Uuid,
 ) -> Option<String> {
+    let mut cards = Cards::default();
     let mut last = None;
-    let mut card: Option<usize> = None;
-    for i in covered.map_or(0, |at| at + 1)..msgs.len() {
+    let mut prev: Option<usize> = None;
+    for i in 0..msgs.len() {
         if msgs[i].id == skip {
             continue;
         }
         last = None;
-        let prev = card.replace(i);
-        let Some(prev) = prev.filter(|p| msgs[*p].role == Role::Assistant) else {
+        let Some(card) = prev.replace(i).filter(|p| covered.is_none_or(|at| *p > at)) else {
             continue;
         };
-        if msgs[i].role != Role::User {
+        if msgs[card].role != Role::Assistant || msgs[i].role != Role::User {
             continue;
         }
         let [ContentBlock::Text { text }] = msgs[i].content.as_slice() else {
             continue;
         };
-        if let Some(short) = short_answer(&msgs[prev].content, text) {
+        // カードの回答に必ずある印。普通の発話のたびに、過去の回答を読み直さない。
+        if !text.contains(ANSWER_MARK) {
+            continue;
+        }
+        cards.read_until(msgs, i);
+        if let Some(short) = cards.short_answer(card, text) {
             last = Some(text.clone());
             msgs[i].content = vec![ContentBlock::Text { text: short }];
         }
@@ -54,89 +61,173 @@ pub(super) fn shorten_answers(
     last
 }
 
-/// `text` が `card` の質問のカードへの回答なら、その短い形。
-fn short_answer(card: &[ContentBlock], text: &str) -> Option<String> {
-    crate::yui_actions::action_blocks(card)
-        .into_iter()
-        .find_map(|block| {
-            let Figure::Ask { questions, .. } = block.figure else {
-                return None;
-            };
-            let answers = read_answers(&questions, text)?;
-            Some(render(&questions, &answers))
-        })
+/// 会話に出た質問のカード（どの回答のものかと、その質問）。要るときに、回答ごとに 1 回だけ読む。
+#[derive(Default)]
+struct Cards {
+    found: Vec<(usize, Vec<AskQuestion>)>,
+    read: usize,
 }
 
-/// 質問の見出し（回答の本文での、値の前の部分）。
-fn heading(q: &AskQuestion) -> String {
-    format!("{}\n→ ", q.text)
-}
+impl Cards {
+    fn read_until(&mut self, msgs: &[Message], end: usize) {
+        for (i, m) in msgs.iter().enumerate().take(end).skip(self.read) {
+            if m.role != Role::Assistant {
+                continue;
+            }
+            for block in crate::yui_actions::action_blocks(&m.content) {
+                if let Figure::Ask { questions, .. } = block.figure {
+                    self.found.push((i, questions));
+                }
+            }
+        }
+        self.read = end;
+    }
 
-/// 送った回答の本文を、質問ごとの値に読み戻す（答えなかった任意の質問は `None`）。
-/// 形が合わない（カードの答えではない）か、区切りを 1 通りに決められなければ `None`。
-fn read_answers<'a>(questions: &[AskQuestion], text: &'a str) -> Option<Vec<Option<&'a str>>> {
-    let mut out = vec![None; questions.len()];
-    // 最初に答えた質問。それより前は、答えなくてよい質問だけ。
-    let mut at = questions
-        .iter()
-        .position(|q| q.required || text.starts_with(&heading(q)))?;
-    let mut rest = text.strip_prefix(&heading(&questions[at]))?;
-    loop {
-        // 次に答えた質問の見出しまでが、この質問の値。
-        let mut next = None;
-        for (j, q) in questions.iter().enumerate().skip(at + 1) {
-            let sep = format!("\n\n{}", heading(q));
-            if let Some(p) = rest.find(&sep) {
-                next = Some((j, p, p + sep.len()));
-                break;
-            }
-            if q.required {
-                return None;
+    /// `text` が、回答 `at` のカードへの答えとしか読めないときだけ、その短い形。
+    ///
+    /// 会話が進んだ後でも過去のカードは押せるので、`at` より前のカードの答えとも読めるなら
+    /// 決められない（要約が覆ったカードも数える）。同じ回答に 2 つあるカードも同じ。
+    fn short_answer(&self, at: usize, text: &str) -> Option<String> {
+        let mut only = None;
+        for (i, questions) in &self.found {
+            match read_answers(questions, text) {
+                Reading::No => {}
+                Reading::One(answers) if only.is_none() && *i == at => {
+                    only = Some(render(questions, &answers));
+                }
+                _ => return None,
             }
         }
-        let value = next.map_or(rest, |(_, end, _)| &rest[..end]);
-        if !accepts(&questions[at], value) {
-            return None;
-        }
-        out[at] = Some(value);
-        let Some((j, _, start)) = next else {
-            return Some(out);
-        };
-        // 自由記述が次の質問の見出しを引用していると、そこを答えの区切りと取り違える。
-        // 必ず答える質問の見出しが 1 つだけあるときのほかは、区切りを決められない。
-        let q = &questions[j];
-        let quoted = !q.required || rest[start..].contains(&format!("\n\n{}", heading(q)));
-        if quoted && !only_options(&questions[at], value) {
-            return None;
-        }
-        at = j;
-        rest = &rest[start..];
+        only
     }
 }
 
-/// 質問が受ける値か（1 つ選ぶ質問で自由記述を受けないなら、選択肢の名前だけ）。
+/// 質問文と答えの間の印（[`crate::yui_actions::chat_text`] の形）。
+const ANSWER_MARK: &str = "\n→ ";
+
+/// 1 つのカードで本文の読み方を探す手数の上限。超えたら決められないとみなす。
+const MAX_STEPS: usize = 200;
+
+/// 質問ごとの値（答えなかった任意の質問は `None`）。
+type Answers<'a> = Vec<Option<&'a str>>;
+
+/// カードの答えとしての本文の読み方。
+enum Reading<'a> {
+    /// このカードの答えではない。
+    No,
+    One(Answers<'a>),
+    /// 何通りにも読める（自由記述が後ろの質問文を引用していることがある）か、調べきれない。
+    Unsure,
+}
+
+/// 送った回答の本文を、質問ごとの値に読み戻す。
+fn read_answers<'a>(questions: &[AskQuestion], text: &'a str) -> Reading<'a> {
+    let mut reader = Reader {
+        questions,
+        headings: questions
+            .iter()
+            .map(|q| format!("{}{ANSWER_MARK}", q.text))
+            .collect(),
+        current: vec![None; questions.len()],
+        found: None,
+        steps: 0,
+    };
+    for (i, q) in questions.iter().enumerate() {
+        if let Some(rest) = text.strip_prefix(reader.headings[i].as_str()) {
+            if !reader.value_of(i, rest) {
+                return Reading::Unsure;
+            }
+        }
+        if q.required {
+            break; // 必ず答える質問は飛ばせない。
+        }
+    }
+    reader.found.map_or(Reading::No, Reading::One)
+}
+
+struct Reader<'q, 'a> {
+    questions: &'q [AskQuestion],
+    headings: Vec<String>,
+    current: Answers<'a>,
+    found: Option<Answers<'a>>,
+    steps: usize,
+}
+
+impl<'a> Reader<'_, 'a> {
+    /// `rest` の先頭が質問 `at` の値だとして、あり得る読み方をすべて試す。
+    /// 2 通り目が見つかるか、手数が上限を超えたら `false`。
+    fn value_of(&mut self, at: usize, rest: &'a str) -> bool {
+        self.steps += 1;
+        if self.steps > MAX_STEPS {
+            return false;
+        }
+        for j in at + 1..self.questions.len() {
+            let sep = format!("\n\n{}", self.headings[j]);
+            for (p, _) in rest.match_indices(&sep) {
+                if !accepts(&self.questions[at], &rest[..p]) {
+                    continue;
+                }
+                self.current[at] = Some(&rest[..p]);
+                let ok = self.value_of(j, &rest[p + sep.len()..]);
+                self.current[at] = None;
+                if !ok {
+                    return false;
+                }
+            }
+            if self.questions[j].required {
+                return true; // 必ず答える質問は飛ばせない。
+            }
+        }
+        if accepts(&self.questions[at], rest) {
+            if self.found.is_some() {
+                return false;
+            }
+            self.current[at] = Some(rest);
+            self.found = Some(self.current.clone());
+            self.current[at] = None;
+        }
+        true
+    }
+}
+
+/// 質問が受ける値か（送るときの検証 `yui::validate_action_values` が通す値を、狭めない）。
 fn accepts(q: &AskQuestion, value: &str) -> bool {
-    let choice_only = !q.options.is_empty() && !q.multi && !q.other;
-    !value.trim().is_empty() && (!choice_only || is_option(q, value))
+    if value.trim().is_empty() {
+        return false;
+    }
+    let free = q.options.is_empty() || q.other;
+    free || is_option(q, value) || (q.multi && joins_options(q, value))
 }
 
 fn is_option(q: &AskQuestion, value: &str) -> bool {
     q.options.iter().any(|o| o.label == value)
 }
 
-/// 選択肢の名前だけの値か（複数選択は `、` でつないだもの。名前が `、` を含んでもよい）。
-fn only_options(q: &AskQuestion, value: &str) -> bool {
-    is_option(q, value)
-        || (q.multi
-            && q.options.iter().any(|o| {
-                value
-                    .strip_prefix(o.label.as_str())
-                    .and_then(|rest| rest.strip_prefix('、'))
-                    .is_some_and(|rest| only_options(q, rest))
-            }))
+/// 選択肢の名前を `、` でつないだ値か（名前が `、` を含んでもよい）。同じ位置は 1 度だけ調べる。
+fn joins_options(q: &AskQuestion, value: &str) -> bool {
+    let mut seen = std::collections::HashSet::from([0]);
+    let mut todo = vec![0];
+    while let Some(at) = todo.pop() {
+        for o in &q.options {
+            let Some(rest) = value[at..].strip_prefix(o.label.as_str()) else {
+                continue;
+            };
+            if rest.is_empty() {
+                return true;
+            }
+            if let Some(rest) = rest.strip_prefix('、') {
+                let next = value.len() - rest.len();
+                if seen.insert(next) {
+                    todo.push(next);
+                }
+            }
+        }
+    }
+    false
 }
 
-/// 値は 1 文字も削らない。選択肢に無い文（自由記述）を含む値は「」で括り、区切りと見分けられるようにする。
+/// 値は 1 文字も削らない。選択肢の名前と決まる値だけをそのまま書き、自由記述を含みうる値は
+/// 「」で括る（`、` でつないだ値は、選択肢を並べたのか自由記述なのかが本文からは分からない）。
 fn render(questions: &[AskQuestion], answers: &[Option<&str>]) -> String {
     let short: Vec<String> = questions.iter().map(|q| label(&q.text)).collect();
     let items: Vec<String> = questions
@@ -149,7 +240,7 @@ fn render(questions: &[AskQuestion], answers: &[Option<&str>]) -> String {
             let name = if unique { name } else { &q.text };
             match answer {
                 None => format!("{name}=回答なし"),
-                Some(v) if only_options(q, v) => format!("{name}={v}"),
+                Some(v) if is_option(q, v) || (q.multi && !q.other) => format!("{name}={v}"),
                 Some(v) => format!("{name}=「{v}」"),
             }
         })
@@ -211,10 +302,14 @@ mod tests {
     }
 
     fn short(card: &str, values: &serde_json::Value) -> Option<String> {
-        short_answer(
-            &[ContentBlock::Text { text: card.into() }],
-            &sent(card, values),
-        )
+        short_text(card, &sent(card, values))
+    }
+
+    /// カードの直後の発話 `text` を履歴に入れたときの短い形。
+    fn short_text(card: &str, text: &str) -> Option<String> {
+        let mut msgs = vec![msg(Role::Assistant, card), msg(Role::User, text)];
+        shorten_answers(&mut msgs, None, Uuid::nil())?;
+        Some(text_of(&msgs[1]).to_string())
     }
 
     fn text_of(m: &Message) -> &str {
@@ -229,7 +324,7 @@ mod tests {
     fn keeps_every_value_and_drops_the_repeated_question() {
         assert_eq!(
             short(
-                CARD,
+                &CARD.replace(" 任意", ""),
                 &json!({ "q1": "東日本だけ", "q2": ["費用", "手間の少なさ"], "q3": "来期の計画に使う" })
             )
             .unwrap(),
@@ -264,6 +359,100 @@ mod tests {
         );
     }
 
+    /// 送る値が違うのに同じ本文になる組は短くしない（値の検証と本文の組み立ては本番の関数）。
+    #[test]
+    fn inputs_that_send_the_same_text_are_never_told_apart() {
+        use std::collections::HashMap;
+        let card = "```ui\nask 確認\n? 地域\n- 東\n- 西\n- その他\n? 点 multi 任意\n- 費用\n- 速さ\n- その他\n? 時期 任意\n- 今年\n- 来年\n? 感想\n```";
+        let free = [
+            "東",
+            "東\n\n時期\n→ 来年",
+            "東\n\n点\n→ 費用",
+            "他\n\n感想\n→ 良い",
+        ];
+        let points = [
+            json!(null),
+            json!(["費用"]),
+            json!(["費用", "速さ"]),
+            json!(["費用、速さ"]),
+            json!(["費用\n\n時期\n→ 来年"]),
+        ];
+        let mut by_text: HashMap<String, Vec<Vec<Option<String>>>> = HashMap::new();
+        for q1 in free {
+            for q2 in &points {
+                for q3 in [json!(null), json!("来年")] {
+                    for q4 in ["良い", "東\n\n感想\n→ 良い"] {
+                        let values = json!({ "q1": q1, "q2": q2, "q3": q3, "q4": q4 });
+                        // 画面に出る値（複数選択は `、` でつないだ文字）で比べる。
+                        let shown = [json!(q1), q2.clone(), q3.clone(), json!(q4)]
+                            .iter()
+                            .map(|v| match v {
+                                serde_json::Value::Array(a) => Some(
+                                    a.iter()
+                                        .filter_map(|x| x.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("、"),
+                                ),
+                                v => v.as_str().map(str::to_string),
+                            })
+                            .collect::<Vec<_>>();
+                        by_text.entry(sent(card, &values)).or_default().push(shown);
+                    }
+                }
+            }
+        }
+        let (mut unsure, mut kept) = (0, 0);
+        for (text, inputs) in &by_text {
+            let short = short_text(card, text);
+            if inputs.iter().any(|v| *v != inputs[0]) {
+                unsure += 1;
+                assert_eq!(short, None, "{text}");
+            } else if let Some(short) = short {
+                kept += 1;
+                for v in inputs[0].iter().flatten() {
+                    assert!(short.contains(v.as_str()), "{short}");
+                }
+            }
+        }
+        assert!(unsure > 0 && kept > 0, "{unsure} {kept}");
+    }
+
+    /// 過去のカードを後から押した答えを、直前の別のカードの答えにしない。
+    #[test]
+    fn an_answer_that_fits_an_older_card_is_left_whole() {
+        let old = "```ui\nask 前\n? 時期\n- 今年\n- 来年\n```";
+        let new = "```ui\nask 後\n? 時期\n- 今年\n- 来年\n? 予算 任意\n- 低\n- 高\n```";
+        let mut msgs = vec![
+            msg(Role::Assistant, old),
+            msg(Role::User, "先に進めて"),
+            msg(Role::Assistant, new),
+            msg(Role::User, &sent(old, &json!({ "q1": "来年" }))),
+        ];
+        for covered in [None, Some(0)] {
+            assert_eq!(shorten_answers(&mut msgs, covered, Uuid::nil()), None);
+        }
+        // 直前のカードにしか当てはまらない答えは短くする。
+        msgs[3] = msg(Role::User, &sent(new, &json!({ "q1": "来年", "q2": "低" })));
+        assert!(shorten_answers(&mut msgs, None, Uuid::nil()).is_some());
+        assert_eq!(text_of(&msgs[3]), "[質問 2 問に回答] 時期=来年 / 予算=低");
+        // 同じ回答に並んだカードのどちらにも当てはまる答えも、そのまま渡す。
+        let both = format!("{old}\n\n{new}");
+        assert_eq!(short_text(&both, "時期\n→ 来年"), None);
+    }
+
+    /// 区切りの候補が多すぎる本文は、調べきらずにそのまま渡す。
+    #[test]
+    fn the_search_is_bounded() {
+        let questions: Vec<String> = (0..7).map(|i| format!("? 問{i} 任意")).collect();
+        let card = format!(
+            "```ui\nask 確認\n{}\n? 最後\n- 甲\n- 乙\n```",
+            questions.join("\n")
+        );
+        let quoted: Vec<String> = (0..300).map(|i| format!("問{}\n→ x", i % 7)).collect();
+        let quoted = quoted.join("\n\n");
+        assert_eq!(short_text(&card, &quoted), None);
+    }
+
     /// 任意の質問だけのカードは、先頭や末尾を飛ばして答えられる。
     #[test]
     fn optional_questions_can_be_skipped_anywhere() {
@@ -292,7 +481,7 @@ mod tests {
         );
     }
 
-    /// 時刻や URL の `:` では切らず、複数選択は選択肢の名前だけのときだけ括らない。
+    /// 時刻や URL の `:` では切らず、自由記述を受ける複数選択の値は括る。
     #[test]
     fn colons_and_separators_do_not_change_the_meaning() {
         let card = "```ui\nask 確認\n? 会議は10:30開始でよいですか\n- はい\n- いいえ\n? 時期：いつ\n- 今年\n- 来年\n? 点 multi\n- 費用、手間\n- 速さ\n- その他\n```";
@@ -302,7 +491,7 @@ mod tests {
         let head = "[質問 3 問に回答] 会議は10:30開始でよいですか=はい / 時期=今年 / 点=";
         assert_eq!(
             of(json!(["費用、手間", "速さ"])),
-            format!("{head}費用、手間、速さ")
+            format!("{head}「費用、手間、速さ」")
         );
         assert_eq!(
             of(json!(["速さ", "安さ / 時期=来年"])),
@@ -320,13 +509,17 @@ mod tests {
             "地域\n→ 北\n\n予算\n→ 低",
             "予算\n→ 低",
         ] {
-            let blocks = [ContentBlock::Text { text: card.into() }];
-            assert_eq!(short_answer(&blocks, text), None, "{text}");
+            assert_eq!(short_text(card, text), None, "{text}");
         }
-        let plan = [ContentBlock::Text {
-            text: "```ui\nplan 計画\n1. 調べる\n```".into(),
-        }];
-        assert_eq!(short_answer(&plan, "この計画で進めてください。"), None);
+        let plan = "```ui\nplan 計画\n1. 調べる\n```";
+        assert_eq!(short_text(plan, "この計画で進めてください。"), None);
+        // 「その他」の無い複数選択に、選択肢に無い文は入らない。
+        let multi = "```ui\nask 確認\n? 点 multi\n- 費用\n- 速さ\n```";
+        assert_eq!(short_text(multi, "点\n→ 費用、安さ"), None);
+        assert_eq!(
+            short_text(multi, "点\n→ 費用、速さ").unwrap(),
+            "[質問 1 問に回答] 点=費用、速さ"
+        );
     }
 
     /// すぐ次の発話だけを短くする。会話が伸びても、押した記録が増えても、前に渡した分は変わらない。
