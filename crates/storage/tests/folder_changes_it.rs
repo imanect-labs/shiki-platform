@@ -1,9 +1,9 @@
 //! フォルダの中の変更を続きから取る（`StorageService::folder_changes`）の結合テスト（実 Postgres ＋実 OpenFGA ＋ RustFS）。
 //!
-//! - でたらめな順の操作（作成・更新・改名・範囲の中と外への移動・ごみ箱・復元・完全な削除・共有と共有リンクとロール）を
-//!   続けても、「はじめの一覧＋続き」から作った状態が今の状態と同じになる
+//! - でたらめな順の操作（作成・更新・改名・範囲の中と外への移動・ゴミ箱・復元・完全な削除・共有と共有リンクとロール）を
+//!   続けても、「全件一覧＋続き」から作った状態が今の状態と同じになる
 //! - 並行する書き込みの間に読んでも取りこぼさない。番号を振った後にコミットされた書き込みも届く
-//! - 見えなくなったら 404・移った先やシステム領域や、ほかの人の共有を明かさない・使えない位置はやり直し
+//! - 見えなくなったら 404・移った先やシステム領域や、ほかの人の共有を明かさない・使えない位置は取り直し
 //! - 期限を過ぎた記録の掃除と、テナントの撤去・RLS
 //!
 //! 各テストは自分のテナント（`t-<uuid>`）と OpenFGA のストアに閉じ、最後に消す（落ちても消す）。
@@ -349,7 +349,7 @@ impl Rng {
     }
 }
 
-/// `under` の下の（自身を除く）生きている・ごみ箱にあるノード。
+/// `under` の下の（自身を除く）生きている・ゴミ箱にあるノード。
 async fn nodes(env: &Env, under: &[Uuid], kind: &str, trashed: bool) -> Vec<Uuid> {
     sqlx::query_scalar(
         "SELECT DISTINCT n.id FROM node n JOIN node_closure c ON c.descendant = n.id \
@@ -486,7 +486,7 @@ async fn random_run(seed: u64) {
         let mut owner = Client::default();
         for n in 100..260 {
             random_op(&env, &mut rng, inside, outside, n).await;
-            // はじめの一覧・出し直しの途中にも操作が挟まるよう、ときどき 1 ページだけ読む。
+            // 全件一覧・出し直しの途中にも操作が挟まるよう、ときどき 1 ページだけ読む。
             let limit = 1 + rng.below(7);
             viewer.step(&env, &env.bob, inside, limit).await.unwrap();
             if rng.below(8) == 0 {
@@ -653,7 +653,7 @@ async fn a_folder_moved_in_arrives_with_its_contents_and_leaves_without_a_trace(
         assert_eq!(
             fresh.drain(&env, &env.bob, inside, 5).await,
             14,
-            "はじめの一覧の前の変更が、一覧の後にもう一度届かない"
+            "全件一覧の前の変更が、一覧の後にもう一度届かない"
         );
         c.drain(&env, &env.bob, inside, 5).await;
         assert_eq!(c.items, truth(&env, &env.bob, inside).await);
@@ -745,7 +745,7 @@ async fn an_item_whose_permission_is_not_there_yet_is_held_back() {
             .delete_tuple(&parent, Relation::Parent, &obj)
             .await
             .unwrap();
-        // はじめの一覧の途中。
+        // 全件一覧の途中。
         let mut c = Client::default();
         let page = c.step(&env, &env.bob, inside, 100).await.unwrap();
         assert!(page.entries.is_empty() && page.has_more);
@@ -825,7 +825,7 @@ async fn edit_rights_inherited_after_a_move_are_delivered() {
     .await;
 }
 
-/// 見えていなかったごみ箱の中身は、移しても、完全に消しても、id も件数も届かない。
+/// 見えていなかったゴミ箱の中身は、移しても、完全に消しても、id も件数も届かない。
 #[tokio::test(flavor = "multi_thread")]
 async fn trash_the_reader_never_saw_is_not_disclosed() {
     run(|env| async move {
@@ -848,7 +848,7 @@ async fn trash_the_reader_never_saw_is_not_disclosed() {
             [&dir],
             "ほかの id は届かない"
         );
-        // 復元されたら届く。見えていたものは、ごみ箱に入ってすぐ完全に消えても、無くなったことが届く。
+        // 復元されたら届く。見えていたものは、ゴミ箱に入ってすぐ完全に消えても、無くなったことが届く。
         s.restore_file(a, trashed, None).await.unwrap();
         c.drain(&env, &env.bob, inside, 100).await;
         assert!(c.items.contains_key(&trashed));
@@ -898,9 +898,39 @@ async fn sharing_with_others_is_not_disclosed_and_own_edit_rights_are() {
         env.unshare(sub, &user("bob"), ShareRole::Editor).await;
         assert_eq!(c.drain(&env, &env.bob, inside, 1).await, 2);
         assert!(!c.items[&file].5);
-        // 解錠して付いた編集権限（パスワード付きの共有リンク）と、その取り消し。
+        // 広い編集のリンクの失効。タプルだけが消えて確定に失敗した後のやり直しでも、変化が届く。
         let level = GeneralAccessLevel::Organization;
         let s = &env.service;
+        let open = s
+            .create_share_link(
+                &env.alice,
+                sub,
+                level,
+                ShareRole::Editor,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        c.drain(&env, &env.bob, inside, 100).await;
+        assert!(c.items[&file].5);
+        let ns = env.alice.ns();
+        env.authz
+            .delete_tuple(
+                &ns.organization_member(ORG),
+                Relation::Editor,
+                &ns.folder(&sub.to_string()),
+            )
+            .await
+            .unwrap();
+        s.revoke_share_link(&env.alice, open.link_id, None)
+            .await
+            .unwrap();
+        c.drain(&env, &env.bob, inside, 100).await;
+        assert!(!c.items[&file].5);
+        // 解錠して付いた編集権限（パスワード付きの共有リンク）と、その取り消し。
         let link = s
             .create_share_link(
                 &env.alice,
@@ -955,6 +985,14 @@ async fn system_areas_never_appear() {
         let seen = env.file(inside, "見える").await;
         c.drain(&env, &env.bob, inside, 100).await;
         s.move_file(a, seen, Some(system), None).await.unwrap();
+        c.drain(&env, &env.bob, inside, 100).await;
+        assert!(c.items.is_empty());
+        // フォルダごとシステム領域へ入ると、中のファイルも無くなる。
+        let dir = env.folder(Some(inside), "丸ごと").await;
+        env.file(dir, "中").await;
+        c.drain(&env, &env.bob, inside, 100).await;
+        assert_eq!(c.items.len(), 2);
+        s.move_folder(a, dir, Some(system), None).await.unwrap();
         c.drain(&env, &env.bob, inside, 100).await;
         assert!(c.items.is_empty());
         s.move_file(a, seen, Some(inside), None).await.unwrap();
@@ -1089,9 +1127,12 @@ async fn bench_ten_thousand_items() {
             .unwrap();
         for (label, who) in [("閲覧だけの人", &env.bob), ("持ち主", &env.alice)] {
             let mut c = Client::default();
+            sqlx::query("SELECT 'LIST-BEGIN'").execute(&env.pool).await.unwrap();
             let t = Instant::now();
             let n = c.drain(&env, who, inside, 500).await;
-            eprintln!("{label}: はじめの一覧 {n} 件 {:?}", t.elapsed());
+            eprintln!("{label}: 全件一覧 {n} 件 {:?}", t.elapsed());
+            // 一覧の間の SQL の数を、サーバーのログで数えるための目印。
+            sqlx::query("SELECT 'LIST-END'").execute(&env.pool).await.unwrap();
             let mut times = Vec::new();
             for _ in 0..50 {
                 let t = Instant::now();

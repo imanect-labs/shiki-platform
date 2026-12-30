@@ -114,7 +114,6 @@ impl StorageService {
                 }
             }
         }
-        let mut editor_changed = added.iter().any(|(_, rel)| *rel == Relation::Editor);
         // del（current − desired）を剥奪。失敗は補償＋Err（tx 未コミット→再試行）。
         for (sub_str, rel) in current {
             if desired_keys.contains(&(sub_str.clone(), rel)) {
@@ -130,23 +129,42 @@ impl StorageService {
                 self.compensate_broad(obj, &added).await;
                 return Err(e.into());
             }
-            editor_changed |= rel == Relation::Editor;
         }
-        if editor_changed {
-            if let Err(e) = folder_changes::touch_access(
-                tx,
-                tenant_id,
-                node_org,
-                node_id,
-                folder_changes::ORG_SUBJECT,
-            )
+        // 広い編集のリンクが（失効したものを含めて）あれば、編集権限の変化として残す。タプルの差分では決めない: 剥奪した
+        // 後に失敗してやり直すと、タプルはもう無いので差分が出ず、変化が届かなくなる。余分に残しても、もう一度届くだけ。
+        if let Err(e) = self
+            .touch_broad_editor(tx, tenant_id, node_org, node_id)
             .await
-            {
-                self.compensate_broad(obj, &added).await;
-                return Err(e);
-            }
+        {
+            self.compensate_broad(obj, &added).await;
+            return Err(e);
         }
         Ok(added)
+    }
+
+    /// 組織の全員に編集を許すリンクのあるノードなら、編集権限の変化を記録に残す。
+    async fn touch_broad_editor(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        tenant_id: &str,
+        org: &str,
+        node_id: Uuid,
+    ) -> Result<(), StorageError> {
+        let editor: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM node_share_link \
+             WHERE node_id = $1 AND tenant_id = $2 AND org = $3 \
+               AND role = 'editor' AND password_hash IS NULL)",
+        )
+        .bind(node_id)
+        .bind(tenant_id)
+        .bind(org)
+        .fetch_one(&mut **tx)
+        .await?;
+        if editor {
+            folder_changes::touch_access(tx, tenant_id, org, node_id, folder_changes::ORG_SUBJECT)
+                .await?;
+        }
+        Ok(())
     }
 
     /// reconcile 中に付与した broad タプルを best-effort で剥奪する（コミット失敗時の補償）。

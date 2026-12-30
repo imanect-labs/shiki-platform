@@ -1,6 +1,6 @@
-//! StorageService: フォルダの中の変更を、前に聞いた所の続きから取る（docs/shiki-desktop.md §5.2）。
+//! StorageService: フォルダの中の差分を、前回の応答の位置から返す（docs/shiki-desktop.md §5.2）。
 //!
-//! 範囲は「フォルダ 1 つとその中」。はじめの一覧（中の全部）と続き（変わったもの）を同じ入口で返し、`has_more` が偽に
+//! 範囲は「フォルダ 1 つとその中」。全件一覧（中の全部）と続き（変わったもの）を同じ入口で返し、`has_more` が偽に
 //! なるまで読めば今の状態になる。続きは今の状態にするための情報で、途中の版は返さない（同じものが二度届くことはある）。
 //!
 //! # 取りこぼしを防ぐ
@@ -9,7 +9,7 @@
 //! フォルダごとのロックの中で、コミット済みの行にだけ振る（[`number_pending`]）。振る処理が直列なので番号の順と見える
 //! ようになる順が一致し、まだコミットしていない書き込みは、後で必ず今の位置より大きい番号になる。
 //!
-//! はじめの一覧は、位置を先に決めてから id の順に読む。読んでいる間の変更は、すべてその位置より後の番号で届く。
+//! 全件一覧は、位置を先に決めてから id の順に読む。読んでいる間の変更は、すべてその位置より後の番号で届く。
 //!
 //! # 認可（二段）
 //!
@@ -38,13 +38,13 @@ use super::post_filter::batch_decisions;
 use crate::audit::AuditAction;
 use crate::db_tenant::{begin_tenant_tx, TenantTx};
 
-/// 位置の有効な日数。過ぎたら、はじめの一覧からやり直す。
+/// 位置の有効な日数。過ぎたら、全件一覧から取り直す。
 pub const FOLDER_CHANGE_RETENTION_DAYS: i64 = 30;
 /// 1 ページの件数の上限。
 pub const FOLDER_CHANGES_MAX_LIMIT: usize = 500;
 /// 1 回の呼び出しで番号を振る行数の上限（残りは次の呼び出しに回す）。
 const NUMBER_BATCH: i64 = 2_000;
-/// はじめの一覧の前に、溜まった変更に番号を振る 1 回の行数と、回数の上限。
+/// 全件一覧の前に、溜まった変更に番号を振る 1 回の行数と、回数の上限。
 const BACKLOG_BATCH: i64 = 10_000;
 const BACKLOG_ROUNDS: usize = 20;
 /// 1 回の呼び出しで「変わった行を引く／下を出し直す」を繰り返す回数の上限。
@@ -56,7 +56,7 @@ const SETTLE_SECS: f64 = 120.0;
 /// どこから読むか。
 #[derive(Debug, Clone, Copy)]
 pub enum ChangesFrom<'a> {
-    /// はじめの一覧から。
+    /// 全件一覧から。
     Start,
     /// 前の応答の [`FolderChangesPage::next`]。
     Position(&'a str),
@@ -70,9 +70,9 @@ pub enum ChangesFrom<'a> {
 pub enum FolderChangeKind {
     /// 今この範囲にある（新しい・変わった・編集できるかが変わった）。
     Changed,
-    /// ごみ箱に入った。
+    /// ゴミ箱へ移された。
     Trashed,
-    /// この範囲から無くなった（外へ移された・完全に削除された）。移った先は明かさない。
+    /// このフォルダの下にはもう無い（外へ移された・完全に削除された）。移った先は明かさない。
     Removed,
 }
 
@@ -98,7 +98,7 @@ pub struct FolderChangesPage {
     pub next: String,
     /// まだ続きがある。
     pub has_more: bool,
-    /// はじめの一覧の途中（この応答の中身は、今あるものの一覧）。
+    /// 全件一覧の途中（この応答の中身は、今あるものの一覧）。
     pub listing: bool,
 }
 
@@ -107,7 +107,7 @@ pub struct FolderChangesPage {
 struct Walk {
     root: Uuid,
     after: Option<Uuid>,
-    /// はじめの一覧か（編集権限の変化による出し直しではない）。
+    /// 全件一覧か（編集権限の変化による出し直しではない）。
     listing: bool,
 }
 
@@ -118,6 +118,9 @@ struct ChangePosition {
     at: i64,
     /// 届けた最後の番号。
     seq: i64,
+    /// 番号を振った DB の系譜（クラスタ・タイムライン・表の OID）。DB を前の時点へ復旧したり、別の DB へ戻したりすると
+    /// 変わる。番号だけで比べると、復旧の後に番号が追いついたとき、巻き戻った分を読み飛ばしたまま気付けない。
+    lineage: String,
     /// 編集権限の印（[`StorageService::access_mark`]）。
     access: String,
     walk: Option<Walk>,
@@ -129,6 +132,8 @@ struct ScopeRow {
     name: String,
     now: DateTime<Utc>,
     last_seq: i64,
+    /// 記録の系譜（[`ChangePosition::lineage`]）。
+    lineage: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -363,7 +368,7 @@ impl StorageService {
         if !self.changes_limiter.check(&key, Utc::now()) {
             return Err(StorageError::RateLimited);
         }
-        // 時刻と番号は、中を読むより先に決める（はじめの一覧の開始位置・読み切った時刻に使う）。
+        // 時刻と番号は、中を読むより先に決める（全件一覧の開始位置・読み切った時刻に使う）。
         let scope = self.load_scope(ctx, folder_id).await?;
         self.enforce_share_link_expiry(ctx, folder_id, NodeKind::Folder)
             .await?;
@@ -416,7 +421,7 @@ impl StorageService {
                     break;
                 }
                 Step::Stop => break,
-                // はじめの一覧と、その後の変化を同じページに混ぜない。
+                // 全件一覧と、その後の変化を同じページに混ぜない。
                 Step::More if listing && pos.walk.is_none() => break,
                 Step::More if out.room() == 0 => break,
                 Step::More => {}
@@ -470,7 +475,10 @@ impl StorageService {
         let row = sqlx::query_as(
             "SELECT n.name, clock_timestamp() AS now, \
                     (SELECT CASE WHEN s.is_called THEN s.last_value ELSE 0 END \
-                     FROM folder_change_seq s) AS last_seq \
+                     FROM folder_change_seq s) AS last_seq, \
+                    concat_ws(':', (SELECT system_identifier FROM pg_control_system()), \
+                              left(pg_walfile_name(pg_current_wal_lsn()), 8), \
+                              'folder_change'::regclass::oid) AS lineage \
              FROM node n \
              WHERE n.id = $1 AND n.org = $2 AND n.tenant_id = $3 \
                AND n.kind = 'folder' AND n.deleted_at IS NULL AND NOT n.system",
@@ -484,7 +492,7 @@ impl StorageService {
         row.ok_or(StorageError::NotFound)
     }
 
-    /// はじめの一覧の前に、溜まっている変更に番号を振り、一覧の開始位置を返す。
+    /// 全件一覧の前に、溜まっている変更に番号を振り、一覧の開始位置を返す。
     ///
     /// 一覧はこの後で読むので、ここで番号を振った変更はすべて一覧に入っている。振らないまま始めると、一覧の後の続きで
     /// 同じものがもう一度届く（振り残しは、二度届くだけで取りこぼしにはならない）。
@@ -856,6 +864,7 @@ fn start_position(
             return Ok(ChangePosition {
                 at: scope.now.timestamp_micros(),
                 seq: scope.last_seq,
+                lineage: scope.lineage.clone(),
                 access: access.to_owned(),
                 walk: Some(whole(true)),
             })
@@ -866,12 +875,15 @@ fn start_position(
     let mut pos: ChangePosition =
         serde_json::from_str(raw).map_err(|_| StorageError::ResyncRequired)?;
     let oldest = scope.now - chrono::Duration::days(FOLDER_CHANGE_RETENTION_DAYS);
-    // 今より先の番号は、DB を前の時点に戻した後の位置。間の変更が分からないので、やり直してもらう。
-    if pos.at < oldest.timestamp_micros() || pos.seq > scope.last_seq {
+    // 系譜が違う・今より先の番号は、DB を戻す前の位置。間の変更が分からないので、取り直してもらう。
+    if pos.at < oldest.timestamp_micros()
+        || pos.seq > scope.last_seq
+        || pos.lineage != scope.lineage
+    {
         return Err(StorageError::ResyncRequired);
     }
     if pos.access != access {
-        // 中を編集できるかが変わったかもしれないので、中を出し直す（はじめの一覧の途中なら、一覧をやり直す）。
+        // 中を編集できるかが変わったかもしれないので、中を出し直す（全件一覧の途中なら、一覧を先頭から取り直す）。
         let listing = pos.walk.as_ref().is_some_and(|w| w.listing);
         pos.walk = Some(whole(listing));
         access.clone_into(&mut pos.access);
@@ -904,6 +916,7 @@ mod tests {
             name: "f".into(),
             now: Utc::now(),
             last_seq: 100,
+            lineage: "db-1".into(),
         }
     }
 
@@ -911,6 +924,7 @@ mod tests {
         serde_json::to_string(&ChangePosition {
             at: (scope.now - chrono::Duration::days(days)).timestamp_micros(),
             seq,
+            lineage: scope.lineage.clone(),
             access: "editor".into(),
             walk: None,
         })
@@ -930,6 +944,16 @@ mod tests {
         }
         assert!(matches!(
             start_position(ChangesFrom::Unreadable, &s, id, "editor"),
+            Err(StorageError::ResyncRequired)
+        ));
+        // 復旧した DB で番号が追いついていても、前の系譜の位置は使わない。
+        let restored = ScopeRow {
+            lineage: "db-2".into(),
+            ..scope()
+        };
+        let before = at(&s, 0, 100);
+        assert!(matches!(
+            start_position(ChangesFrom::Position(&before), &restored, id, "editor"),
             Err(StorageError::ResyncRequired)
         ));
         let raw = at(&s, 29, 100);

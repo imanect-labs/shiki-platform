@@ -203,7 +203,7 @@ pub struct ResyncRequiredBody {
     /// 常に 410。
     pub status: u16,
     pub title: String,
-    /// `resync_required`。`cursor` を付けずに、はじめの一覧からやり直す。
+    /// `resync_required`。`cursor` を付けずに、全件一覧から取り直す。
     pub code: String,
 }
 
@@ -211,7 +211,7 @@ impl ResyncRequiredBody {
     pub fn new() -> Self {
         ResyncRequiredBody {
             status: 410,
-            title: "続きの位置が使えません。はじめの一覧からやり直してください".into(),
+            title: "この位置からは続けられません。cursor を付けずに取り直してください".into(),
             code: "resync_required".into(),
         }
     }

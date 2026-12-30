@@ -716,7 +716,7 @@ async fn folder_changes_route_binds_the_position_to_person_folder_and_tenant() {
     };
     let next = |body: &Value| Some(body["next_cursor"].as_str().unwrap().to_owned());
 
-    // はじめの一覧 → 続き。
+    // 全件一覧 → 続き。
     let (status, first) = get("bob", dir, None).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["listing"], true);

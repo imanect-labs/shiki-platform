@@ -45,7 +45,7 @@ pub enum ApiError {
     #[error("保持期間を過ぎました")]
     Gone,
     /// 構造化 410（変化の続きの位置が使えない `resync_required`）。
-    #[error("はじめから取り直してください")]
+    #[error("先頭から取り直してください")]
     GoneJson(serde_json::Value),
     /// 本文が上限を超えた（構造化 413・一括取込の `import_too_large` 等）。
     #[error("本文が大きすぎます")]

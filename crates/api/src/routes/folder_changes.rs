@@ -1,4 +1,4 @@
-//! フォルダの中の変更を、前に聞いた所の続きから取る API（docs/shiki-desktop.md §5.2）。
+//! フォルダの中の差分を、前回の応答の位置から返す API（docs/shiki-desktop.md §5.2）。
 //!
 //! 認可・記録・取りこぼしの防ぎ方は `storage::service::folder_changes`。ここは続きの位置を、テナント・フォルダ・本人に
 //! 束ねて暗号化する（中身は番号と時刻で、ほかの人の活動の量が分かるため）。
@@ -30,7 +30,7 @@ const RETRY_AFTER_SECS: &str = "30";
 /// フォルダの変更の取得のクエリ。
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct FolderChangesQuery {
-    /// 前の応答の `next_cursor`。省略すると、はじめの一覧から返す。
+    /// 前の応答の `next_cursor`。省略すると、全件一覧から返す。
     pub cursor: Option<String>,
     /// 1 ページの最大件数（1..=500。既定 200）。
     pub limit: Option<usize>,
@@ -40,11 +40,11 @@ pub struct FolderChangesQuery {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FolderChangeType {
-    /// 今この範囲にある（はじめの一覧の 1 件・新しい・変わった・編集できるかが変わった）。
+    /// 今この範囲にある（全件一覧の 1 件・新しい・変わった・編集できるかが変わった）。
     Changed,
-    /// ごみ箱に入った。
+    /// ゴミ箱へ移された。
     Trashed,
-    /// この範囲から無くなった（外へ移された・完全に削除された。どちらかは返さない）。
+    /// このフォルダの下にはもう無い（外へ移された・完全に削除された。どちらかは返さない）。
     Removed,
 }
 
@@ -96,7 +96,7 @@ pub struct FolderChangeScope {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct FolderChangesResponse {
     pub folder: FolderChangeScope,
-    /// はじめの一覧の途中か。真の応答の `entries` は、今あるものの一覧（すべて `changed`）。
+    /// 全件一覧の途中か。真の応答の `entries` は、今あるものの一覧（すべて `changed`）。
     pub listing: bool,
     pub entries: Vec<FolderChangeEntry>,
     /// 続きの位置。いつも入る。次に聞くときに `cursor` へ渡す。本人とこのフォルダにだけ使える。`has_more` が
@@ -133,9 +133,9 @@ impl From<FolderChange> for FolderChangeEntry {
     }
 }
 
-/// フォルダの中（下の階層を含む）の変更を、前に聞いた所の続きから返す。
+/// フォルダの中（下の階層を含む）の差分を、前回の応答の位置から返す。
 ///
-/// `cursor` を付けないと、はじめの一覧（今ある中身の全部）から始まる。`has_more` が偽になるまで `next_cursor` で読み、
+/// `cursor` を付けないと、全件一覧（今ある中身の全部）から始まる。`has_more` が偽になるまで `next_cursor` で読み、
 /// 最後の `next_cursor` を取っておいて、次はそこから聞く。1 件は id ごとの今の状態で、途中の版は返さない。同じものが
 /// 二度届くことと、中のものが親のフォルダより先に届くことがある。自分がした変更も届く。
 ///
@@ -149,7 +149,7 @@ impl From<FolderChange> for FolderChangeEntry {
         (status = 200, description = "変更の 1 ページ", body = FolderChangesResponse),
         (status = 401, description = "未認証"),
         (status = 404, description = "フォルダが無い（見えない場合を含む）"),
-        (status = 410, description = "続きの位置が使えない。はじめの一覧からやり直す", body = ResyncRequiredBody),
+        (status = 410, description = "続きの位置が使えない。全件一覧から取り直す", body = ResyncRequiredBody),
         (status = 429, description = "呼びすぎ（Retry-After の秒数だけ待つ）"),
     ),
     security(("session" = [])),
