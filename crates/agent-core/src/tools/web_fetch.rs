@@ -57,6 +57,8 @@ mod extract_limits;
 mod input;
 mod render;
 mod sections;
+#[cfg(test)]
+pub(crate) use extract_limits::MAX_DEPTH as MAX_HTML_DEPTH;
 
 use input::{
     file_name_of, is_html, is_textual, parse_options, sniff_html, validate_url, FetchTarget,

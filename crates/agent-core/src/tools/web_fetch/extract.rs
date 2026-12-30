@@ -74,7 +74,7 @@ pub(super) fn html_to_markdown(html: &str, url: &str) -> Article {
     // フォールバック用に掃除済み HTML を退避する（Readability は Document を消費する）。
     let cleaned = doc.html().to_string();
 
-    let article = extract_limits::can_score(&doc)
+    let article = extract_limits::can_score(&doc, html.len())
         .then(|| readability_article(doc, url))
         .flatten();
     if let Some(article) = article {

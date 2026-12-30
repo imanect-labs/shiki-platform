@@ -63,6 +63,7 @@ export async function translationMarkdown(t: Translation, depth: number): Promis
   const notes = [
     t.failedChunks > 0 ? "一部は翻訳できなかったため、原文のまま載せています。" : null,
     t.sourceTruncated && t.part >= t.parts ? "ページが非常に長いため、取得できた範囲までの訳です。" : null,
+    t.sourceClipped && t.part >= t.parts ? "ページの構造が複雑なため、原文の一部は取り出せていません。" : null,
   ].filter(Boolean);
   head.push(`出典: ${source} の機械翻訳（${escapeInline(langLabel(t.targetLang))}）${title ? "" : partLabel}${notes.length ? `。${notes.join("")}` : ""}`);
   const body = await closeTrailingFence((await pageMarkdown(t.markdown, depth)).trim());

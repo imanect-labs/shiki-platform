@@ -223,7 +223,7 @@ pub enum ContentBlock {
     },
     /// ページの訳文（web_translate・docs/agent/web-translate.md §4.6）。
     /// `translation = {source_url, title, translated_title, target_lang, markdown, failed_chunks,
-    /// chunks, source_images, source_truncated, fetched_at}`。訳文は**外部ページ由来**なので、
+    /// chunks, source_images, source_truncated, source_clipped, fetched_at}`。訳文は**外部ページ由来**なので、
     /// フロントは安全側の設定で描画する。モデルの履歴には 1 行の要約だけを残す。
     Translation {
         translation: serde_json::Value,

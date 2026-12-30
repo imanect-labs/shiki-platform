@@ -44,6 +44,11 @@ export function TranslationBlock({
   if (!t) return null;
   const title = translationTitle(t);
   const more = t.part < t.parts;
+  const notices = [
+    t.failedChunks > 0 ? "一部は翻訳できなかったため、原文のまま表示しています。" : null,
+    t.sourceTruncated && !more ? "ページが非常に長いため、取得できた範囲までを訳しています。" : null,
+    t.sourceClipped && !more ? "ページの構造が複雑なため、原文の一部は取り出せていません。" : null,
+  ].filter(Boolean);
 
   return (
     <section className="my-2" data-testid="translation-block" aria-label={`${title ?? t.host} の翻訳`}>
@@ -72,16 +77,13 @@ export function TranslationBlock({
         </button>
         )}
       </p>
-      {t.failedChunks > 0 || t.sourceTruncated ? (
+      {notices.length > 0 ? (
         <p
           className="mt-1.5 flex items-start gap-1.5 text-[13px] text-amber-700 dark:text-amber-300"
           data-testid="translation-notice"
         >
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span>
-            {t.failedChunks > 0 ? "一部は翻訳できなかったため、原文のまま表示しています。" : null}
-            {t.sourceTruncated && !more ? "ページが非常に長いため、取得できた範囲までを訳しています。" : null}
-          </span>
+          <span>{notices.join("")}</span>
         </p>
       ) : null}
       <div className="mt-3" data-testid="translation-body">
