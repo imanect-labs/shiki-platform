@@ -194,9 +194,7 @@ fn copy_flat(
                 XmlOut::Element(el) => {
                     let copy = dst.insert(txn, at, XmlElementPrelim::empty(el.tag().clone()));
                     copy_attributes(txn, &el, &copy);
-                    for mark in marks {
-                        copy.insert_attribute(txn, mark, Any::Bool(true));
-                    }
+                    add_marks(txn, &copy, marks);
                     // セルの中の入れ物もほどく。セル自身の印は属性として写し済み。
                     let cell = is_cell(el.tag());
                     let children = if cell {
@@ -209,12 +207,19 @@ fn copy_flat(
                 // ブロックの位置にある裸の文字は段落に入れる。
                 XmlOut::Text(text) if blocks => {
                     let para = dst.insert(txn, at, XmlElementPrelim::empty("paragraph"));
+                    add_marks(txn, &para, marks);
                     copy_text(txn, &text, &para, 0);
                 }
                 XmlOut::Text(text) => copy_text(txn, &text, &dst, at),
                 XmlOut::Fragment(_) => {}
             }
         }
+    }
+}
+
+fn add_marks(txn: &mut TransactionMut<'_>, el: &XmlElementRef, marks: Vec<&'static str>) {
+    for mark in marks {
+        el.insert_attribute(txn, mark, Any::Bool(true));
     }
 }
 
@@ -365,6 +370,7 @@ mod tests {
         let deep = outer.push_back(&mut txn, XmlElementPrelim::empty("blockquote"));
         deep.insert_attribute(&mut txn, DELETION, Any::Bool(true));
         deep.push_back(&mut txn, XmlElementPrelim::empty("horizontalRule"));
+        deep.push_back(&mut txn, XmlTextPrelim::new("裸の文字"));
         let blocks = read_blocks(&txn, &fragment);
         assert_eq!(flatten_deep(&mut txn, &fragment), 1);
         assert_eq!(read_blocks(&txn, &fragment), blocks);
@@ -372,10 +378,16 @@ mod tests {
             panic!("区切り線がある")
         };
         assert_eq!(&**rule.tag(), "horizontalRule");
-        assert_eq!(
-            rule.get_attribute(&txn, DELETION),
-            Some(Out::Any(Any::Bool(true)))
-        );
+        let Some(XmlOut::Element(para)) = outer.get(&txn, 2) else {
+            panic!("裸の文字を入れた段落がある")
+        };
+        assert_eq!(&**para.tag(), "paragraph");
+        for el in [rule, para] {
+            assert_eq!(
+                el.get_attribute(&txn, DELETION),
+                Some(Out::Any(Any::Bool(true)))
+            );
+        }
     }
 
     /// 表の中の表も数える。セルの中のブロックは平らになって残る。
