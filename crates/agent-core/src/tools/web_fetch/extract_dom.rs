@@ -317,8 +317,16 @@ fn first_srcset_url(srcset: &str) -> Option<&str> {
 
 /// `<code>` を持たない `<pre>` を `<pre><code>` に包む（htmd がフェンスにするのはこの形だけ）。
 fn wrap_bare_pre(doc: &Document) {
-    for pre in doc.select("pre").nodes() {
-        let pre = Selection::from(*pre);
+    // 入れ子の内側は、外側を包むときに作り直される。先に外側だけを選ぶ。
+    let outermost: Vec<_> = doc
+        .select("pre")
+        .nodes()
+        .iter()
+        .filter(|pre| !pre.ancestors_it(None).any(|a| a.has_name("pre")))
+        .copied()
+        .collect();
+    for pre in outermost {
+        let pre = Selection::from(pre);
         if pre.select("code").exists() {
             continue;
         }

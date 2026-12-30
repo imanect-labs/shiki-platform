@@ -22,6 +22,7 @@
 use dom_smoothie::{Config, Readability};
 
 use super::extract_dom::{self, MathStash};
+use super::extract_limits;
 
 /// 抽出結果。
 pub(super) struct Article {
@@ -32,6 +33,8 @@ pub(super) struct Article {
     pub markdown: String,
     /// どの経路で取れたか（観測用）。
     pub extractor: &'static str,
+    /// 入れ子か量の上限で、本文の一部を切ったか。
+    pub clipped: bool,
 }
 
 /// 本文特定の成功と見なす最小文字数。これを下回るならフォールバックの方がマシ。
@@ -64,16 +67,18 @@ const HEADING_AFFORDANCES: &str = "[class*='editsection'], .headerlink, .hash-li
 ///
 /// `url` は相対リンクの解決に使う絶対 URL。
 pub(super) fn html_to_markdown(html: &str, url: &str) -> Article {
-    let doc = dom_query::Document::from(html);
+    let (doc, clipped) = extract_limits::parse(html);
     clean(&doc);
     // 隠し要素を落とした後に正規化する（隠した数式の注釈を本文へ昇格させない）。
     let math = extract_dom::prepare(&doc);
     // フォールバック用に掃除済み HTML を退避する（Readability は Document を消費する）。
     let cleaned = doc.html().to_string();
 
-    let article = readability_article(doc, url);
+    let article = extract_limits::can_score(&doc)
+        .then(|| readability_article(doc, url))
+        .flatten();
     if let Some(article) = article {
-        let markdown = finish(&article.content, &math);
+        let (markdown, pruned) = finish(&article.content, &math);
         if markdown.chars().count() >= MIN_EXTRACTED_CHARS {
             return Article {
                 // 見出しの数式は本文と同じく目印になっているので戻す（byline は長さの判定より前に戻す）。
@@ -89,25 +94,27 @@ pub(super) fn html_to_markdown(html: &str, url: &str) -> Article {
                 published: article.published_time.as_deref().and_then(non_empty),
                 markdown,
                 extractor: "readability",
+                clipped: clipped || pruned,
             };
         }
     }
 
+    let (markdown, pruned) = finish(&cleaned, &math);
     Article {
         title: title_of(&cleaned).map(|t| math.restore(&t)),
         byline: None,
         site_name: None,
         published: None,
-        markdown: finish(&cleaned, &math),
+        markdown,
         extractor: "fallback",
+        clipped: clipped || pruned,
     }
 }
 
-/// HTML 断片を整形済みの Markdown にし、退避した数式を戻す。
-fn finish(html: &str, math: &MathStash) -> String {
-    math.restore(&normalize(&to_markdown(
-        &extract_dom::promote_table_headers(html),
-    )))
+/// HTML 断片を整形済みの Markdown にし、退避した数式を戻す。2 つ目は、上限で一部を切ったか。
+fn finish(html: &str, math: &MathStash) -> (String, bool) {
+    let (markdown, pruned) = to_markdown(&extract_dom::promote_table_headers(html));
+    (math.restore(&normalize(&markdown)), pruned)
 }
 
 /// ノイズ要素と隠し要素を DOM から落とす。
@@ -133,15 +140,20 @@ fn readability_article(doc: dom_query::Document, url: &str) -> Option<dom_smooth
 }
 
 /// HTML 断片を Markdown へ。htmd は失敗し得るが、その場合は空を返して呼び出し側に委ねる。
-fn to_markdown(html: &str) -> String {
-    htmd::HtmlToMarkdown::builder()
+///
+/// 渡す HTML は前の段で組み直しているので、htmd が読んだ後の木で深さを確かめる。2 つ目は、切ったか。
+fn to_markdown(html: &str) -> (String, bool) {
+    let converter = htmd::HtmlToMarkdown::builder()
         // clean() で落とし切れなかった残骸への保険（属性由来のノイズを本文にしない）。
         .skip_tags(vec![
             "script", "style", "noscript", "template", "svg", "iframe",
         ])
-        .build()
-        .convert(html)
-        .unwrap_or_default()
+        .build();
+    let Ok(tree) = converter.html_to_tree(html) else {
+        return (String::new(), false);
+    };
+    let pruned = extract_limits::prune_tree(&tree);
+    (converter.tree_to_markdown(&tree), pruned)
 }
 
 /// `<title>` を素朴に拾う（フォールバック時の見出し用）。

@@ -25,6 +25,7 @@ use crate::engine::{
 };
 use crate::snapshot::{ElementKind, EngineKind, RefId, Snapshot};
 use fetch::Fetcher;
+pub use guard::clip_depth;
 use render::{Field, FieldKind, FieldState, Form};
 
 /// テキストエンジンの上限。

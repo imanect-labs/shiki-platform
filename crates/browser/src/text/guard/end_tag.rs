@@ -102,9 +102,9 @@ const TABLE_PARTS: &[&str] = &[
     "table", "tbody", "thead", "tfoot", "tr", "td", "th", "caption",
 ];
 
-fn is_special(o: &Open) -> bool {
-    let n = o.name.as_str();
-    match o.ns {
+/// 終了タグの照合を止める特別な要素か（HTML の special カテゴリと、外部コンテンツの統合点）。
+pub(super) fn is_special(ns: Ns, n: &str) -> bool {
+    match ns {
         Ns::Html => SPECIAL.contains(&n),
         Ns::Svg => matches!(n, "foreignobject" | "desc" | "title"),
         Ns::Math => matches!(n, "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"),
@@ -126,7 +126,7 @@ fn in_scope(open: &[Open], hit: impl Fn(&str) -> bool, extra: &[&str]) -> Option
             Ns::Html => {
                 DEFAULT_SCOPE.contains(&o.name.as_str()) || extra.contains(&o.name.as_str())
             }
-            Ns::Svg | Ns::Math => is_special(o),
+            Ns::Svg | Ns::Math => o.special,
         };
         if boundary {
             return None;
@@ -195,7 +195,7 @@ pub(super) fn close(open: &mut Vec<Open>, name: &str) {
                     found = Some(p);
                     break;
                 }
-                if is_special(o) {
+                if o.special {
                     break;
                 }
             }

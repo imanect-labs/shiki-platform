@@ -5208,6 +5208,7 @@ dependencies = [
  "encoding_rs",
  "futures",
  "htmd",
+ "html5ever 0.39.0",
  "opentelemetry",
  "opentelemetry_sdk",
  "proptest",

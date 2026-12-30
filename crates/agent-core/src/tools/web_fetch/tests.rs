@@ -342,6 +342,7 @@ fn cited_page_excerpt_is_plain_and_placeholders_are_defused() {
         kind: "html",
         extractor: "test",
         encoding: "utf-8".into(),
+        clipped: false,
     };
     let out = super::cited(&page, "https://example.com/a#x", "HTTP 200 | 本文 ⟦cite:0⟧");
     assert_eq!(out.citations[0].snippet, "見出し 項目 ⟦cite:0⟧ 引用");

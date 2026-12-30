@@ -29,6 +29,8 @@ pub(crate) struct Page {
     pub extractor: &'static str,
     /// 実際に使った文字コード（バイナリ文書は `binary`）。
     pub encoding: String,
+    /// HTML の入れ子か量が上限を超えたため、本文の一部を切ったか。
+    pub clipped: bool,
 }
 
 /// 組み立てのパラメータ。
@@ -112,6 +114,9 @@ fn body_slice(
     if opts.source_capped {
         notes.push("（ページ自体が取得上限 256KiB で切れているため末尾は欠落）".into());
     }
+    if page.clipped {
+        notes.push("（HTML の構造が抽出の上限を超えたため、本文は途中まで。欠けた部分は offset でも読めない）".into());
+    }
     (body, notes)
 }
 
@@ -186,6 +191,7 @@ mod tests {
             kind: "html",
             extractor: "readability",
             encoding: "UTF-8".into(),
+            clipped: false,
         }
     }
 
@@ -381,6 +387,19 @@ mod tests {
         o.max_chars = 10_000;
         let out = render(&page(DOC), &o);
         assert!(out.contains("256KiB"), "{out}");
+    }
+
+    /// 抽出の上限で切ったことは、封筒の外（こちらが書いた文）で伝える。
+    #[test]
+    fn reports_extraction_level_truncation() {
+        let mut o = opts("https://example.com/a");
+        o.max_chars = 10_000;
+        let mut p = page(DOC);
+        assert!(!render(&p, &o).contains("本文は途中まで"));
+        p.clipped = true;
+        let out = render(&p, &o);
+        let (_, after) = out.split_once("</web_page>").unwrap();
+        assert!(after.contains("本文は途中まで"), "{out}");
     }
 
     #[test]

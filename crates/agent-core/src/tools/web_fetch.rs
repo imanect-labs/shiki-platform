@@ -53,6 +53,7 @@ pub const PAGE_OPEN: &str = envelope::OPEN;
 pub const PAGE_CLOSE: &str = envelope::CLOSE;
 mod extract;
 mod extract_dom;
+mod extract_limits;
 mod input;
 mod render;
 mod sections;
@@ -603,6 +604,7 @@ async fn document_page(
             "docling"
         },
         encoding: "binary".into(),
+        clipped: false,
     })
 }
 
@@ -629,6 +631,7 @@ async fn text_page(
             kind: "text",
             extractor: "raw",
             encoding,
+            clipped: false,
         });
     }
     let url = target.url.to_string();
@@ -646,6 +649,7 @@ async fn text_page(
         kind: "html",
         extractor: article.extractor,
         encoding,
+        clipped: article.clipped,
     })
 }
 
