@@ -24,38 +24,63 @@ pub(crate) fn is_form(form: &str) -> bool {
     split(form).is_some_and(|parts| !quote_match::normalize(&parts.concat()).is_empty())
 }
 
+/// データの項目の言葉。
+const FROM_WORD: &str = "始点";
+const TO_WORD: &str = "終点";
+
+/// 語を作る文字（漢字・カタカナ・英数字）か。ひらがなは、助詞や送り仮名として語を切るとみなす。
+fn joins(c: char) -> bool {
+    c.is_alphanumeric() && !matches!(c, '\u{3041}'..='\u{309F}')
+}
+
+/// `before` の直後で、語が切れるか。
+fn cut_before(before: &str) -> bool {
+    /// 助詞が無くても、後ろの語とは切れる言葉（時を表す言葉と「兼」）。
+    const ENDS: [&str; 15] = [
+        "後", "時", "前", "中", "際", "日", "週", "月", "朝", "昼", "夕", "晩", "夜", "回", "兼",
+    ];
+    /// 上の字で終わっていても、「終点」と 1 つの語になる言葉。
+    const NOT: [&str; 3] = ["臨時", "駅前", "途中"];
+    !before.chars().next_back().is_some_and(joins)
+        || (ENDS.iter().any(|w| before.ends_with(w)) && !NOT.iter().any(|w| before.ends_with(w)))
+}
+
+/// `after` の直前で、語が切れるか。
+fn cut_after(after: &str) -> bool {
+    /// 漢字で始まっても、前の語とは切れる言葉。
+    const AND: [&str; 6] = ["及び", "並びに", "又は", "若しくは", "或いは", "兼"];
+    /// すぐ後ろで語が切れるときだけ、端を指す言葉（「終点間隔」「終点側面」は別の語）。
+    const PLACE: [&str; 3] = ["側", "間", "等"];
+    let cut = |rest: &str| !rest.chars().next().is_some_and(joins);
+    cut(after)
+        || AND.iter().any(|w| after.starts_with(w))
+        || PLACE.iter().filter_map(|w| after.strip_prefix(w)).any(cut)
+        || [FROM_WORD, TO_WORD]
+            .iter()
+            .filter_map(|w| after.strip_prefix(w))
+            .any(cut_after)
+}
+
 /// 文に混ざった「始点」「終点」を、その線の箱の名前（『』で囲む）に置き換える。
 ///
 /// どちらもデータの項目の言葉で、図を読む人には、どの箱のことか分からないため。
 ///
 /// 替えるのは、前後の両方で語が切れているときだけ。ほかの語の一部かもしれない分は、意味を壊さないよう変えない。
-/// - 前: 文の始まり、ひらがな・記号・空白の後ろ、または「後」の後ろ（「確認後終点まで」）。漢字・カタカナ・英数字の
-///   後ろは語の一部とみなす（「起終点」「路線終点」「最終点検」「バス終点」）。
-/// - 後ろ: 文の終わり、ひらがな・記号・空白の前。または、そこで切れる言葉の前（「終点側へ」
+/// - 前: 文の始まり、ひらがな・記号・空白の後ろ、または時を表す言葉の後ろ（[`cut_before`]。「確認後終点まで」
+///   「処理完了時終点へ」）。ほかの漢字・カタカナ・英数字の後ろは語の一部とみなす（「起終点」「路線終点」
+///   「最終点検」「バス終点」）。
+/// - 後ろ: 文の終わり、ひらがな・記号・空白の前、またはそこで切れる言葉の前（[`cut_after`]。「終点側へ」
 ///   「始点及び終点」）。ほかの漢字・カタカナ・英数字の前は語の一部とみなす（「終点駅」「終点間隔」）。
-/// - 続けて書いた「始点終点」は、両方を替える。
+/// - 続けて書いた「始点終点」「終点始点」は、両方を替える。
 ///
 /// 「終点まで運ぶ」のように切れている語は、駅の終点のような意味でも替わる（文だけからは見分けられない）。
 pub(crate) fn name_ends(text: &str, from: &str, to: &str) -> String {
-    /// 漢字で始まっても、「始点」「終点」とは別の語になる言葉。
-    const AND: [&str; 4] = ["及び", "並びに", "又は", "若しくは"];
-    /// すぐ後ろで語が切れるときだけ、端を指す言葉（「終点間隔」「終点側面」は別の語）。
-    const PLACE: [&str; 2] = ["側", "間"];
-    let ends = [("始点", from), ("終点", to)];
-    // 漢字・カタカナ・英数字（ひらがな以外の、語を作る文字）。
-    let joins = |c: char| c.is_alphanumeric() && !matches!(c, '\u{3041}'..='\u{309F}');
-    let cut = |rest: &str| !rest.chars().next().is_some_and(joins);
-    let cut_before = |before: Option<char>| !before.is_some_and(|c| joins(c) && c != '後');
-    let cut_after = |after: &str| {
-        cut(after)
-            || AND.iter().any(|w| after.starts_with(w))
-            || PLACE.iter().filter_map(|w| after.strip_prefix(w)).any(cut)
-            || after.strip_prefix("終点").is_some_and(cut)
-            || after.strip_prefix("終点間").is_some_and(cut)
-    };
+    let ends = [(FROM_WORD, from), (TO_WORD, to)];
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    let mut before = None;
+    // `rest` の前にある、まだ替えていない文。
+    let mut before = "";
+    let mut start = 0;
     while let Some(c) = rest.chars().next() {
         let word = ends
             .iter()
@@ -64,12 +89,12 @@ pub(crate) fn name_ends(text: &str, from: &str, to: &str) -> String {
         if let Some((after, name)) = word {
             out.extend(["『", &inner_quotes(&clean(name)), "』"]);
             rest = after;
-            before = None;
+            start = text.len() - rest.len();
         } else {
             out.push(c);
             rest = &rest[c.len_utf8()..];
-            before = Some(c);
         }
+        before = &text[start..text.len() - rest.len()];
     }
     out
 }

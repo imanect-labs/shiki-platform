@@ -8,9 +8,11 @@ use super::{assemble, Arrangement, Layout, LayoutError, LayoutOptions, Size};
 
 /// つなぎ口が詰まったときの、通り道の決め直しの回数。
 const RETRIES: usize = 6;
-/// 通り道を 1 本ずつ総当たりで試す図の大きさ。これより大きい図は、分ければここまで小さくできる。
+/// 通り道の候補の組み合わせを試す図の大きさ。これより大きい図は、分ければここまで小さくできる。
 const FEW_LINES: usize = 4;
 const FEW_NODES: usize = 8;
+/// 全部の組を試す数の上限。
+const ALL_SETS: usize = 10_000;
 
 pub(super) fn arrange(g: &Graph, options: &LayoutOptions) -> Result<Layout, LayoutError> {
     let placement = place(g, options.arrangement, None);
@@ -20,6 +22,9 @@ pub(super) fn arrange(g: &Graph, options: &LayoutOptions) -> Result<Layout, Layo
     let Err(error @ LayoutError::TooLarge { .. }) = first else {
         return first;
     };
+    if is_hopeless(g, options.max) {
+        return Err(error);
+    }
     let mut fitting = Fitting {
         g,
         options,
@@ -109,32 +114,68 @@ impl Fitting<'_> {
         }
     }
 
-    /// 線を 1 本ずつ、全部の通り道の候補に替えてみて、はみ出しの減るものを選ぶ。
+    /// 通り道の候補の組み合わせを試す。
+    ///
+    /// 組が [`ALL_SETS`] 以下なら全部を試すので、入る組があれば必ず見つかる（線が 2 本までなら、いつもこちら）。
+    /// 多ければ、2 本ずつ全部の組に替えてみて、はみ出しの減るものを選ぶ。
     fn search(&mut self, p: &Placement, router: &mut Router<'_>) {
-        if self.done() {
+        if self.done() || self.g.lines.is_empty() {
             return;
         }
         router.restart(Taste::USUAL);
         let mut routes = router.solve();
         let mut least = self.weigh(p, &routes, &ports::assign(self.g, p, &routes));
-        for _ in 0..2 {
-            for l in 0..routes.len() {
-                for route in router.choices(l) {
-                    let old = std::mem::replace(&mut routes[l], route);
-                    let ports = ports::assign(self.g, p, &routes);
-                    let now = self.weigh(p, &routes, &ports);
-                    if now < least {
-                        least = now;
-                    } else {
-                        routes[l] = old;
-                    }
-                    if self.done() {
-                        return;
-                    }
-                }
+        let choices: Vec<Vec<Route>> = (0..routes.len()).map(|l| router.choices(l)).collect();
+        let lines: Vec<usize> = (0..routes.len()).collect();
+        if choices.iter().map(Vec::len).product::<usize>() <= ALL_SETS {
+            self.combine(p, &choices, &lines, &mut routes, &mut least);
+            return;
+        }
+        for a in 0..lines.len() {
+            for b in a + 1..lines.len() {
+                self.combine(p, &choices, &[a, b], &mut routes, &mut least);
             }
         }
     }
+
+    /// `lines` の線の候補を全部の組で試し、はみ出し（同じなら詰まった辺）のいちばん少ない組を `routes` に残す。
+    fn combine(
+        &mut self,
+        p: &Placement,
+        choices: &[Vec<Route>],
+        lines: &[usize],
+        routes: &mut [Route],
+        least: &mut (f64, usize),
+    ) {
+        let mut best = routes.to_vec();
+        // 線ごとの候補の番号。桁の繰り上がりの要領で、全部の組を回る。
+        let mut at = vec![0; lines.len()];
+        while !self.done() {
+            for (&l, &i) in lines.iter().zip(&at) {
+                routes[l].clone_from(&choices[l][i]);
+            }
+            let now = self.weigh(p, routes, &ports::assign(self.g, p, routes));
+            if now < *least {
+                *least = now;
+                best.clone_from_slice(routes);
+            }
+            let Some(k) = (0..lines.len()).find(|&k| at[k] + 1 < choices[lines[k]].len()) else {
+                break;
+            };
+            at[k] += 1;
+            at[..k].fill(0);
+        }
+        routes.clone_from_slice(&best);
+    }
+}
+
+/// どう置いても版面に入らないか。箱・線の文字・枠の名前は互いに重ならないので、面積の合計が版面を超えたら入らない。
+fn is_hopeless(g: &Graph, max: Size) -> bool {
+    let boxes = g.sizes.iter().copied();
+    let texts = g.lines.iter().filter_map(|l| l.text);
+    let names = g.frames.iter().map(|f| f.name);
+    let areas = boxes.chain(texts).chain(names).map(|s| s.width * s.height);
+    areas.sum::<f64>() > max.width * max.height
 }
 
 /// 版面の上限からはみ出す割合。

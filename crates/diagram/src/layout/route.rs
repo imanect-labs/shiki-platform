@@ -226,9 +226,11 @@ impl<'a> Router<'a> {
         self.room = rooms(self.g);
     }
 
-    /// 線 `l` の通り道の候補の全部。
-    pub(super) fn choices(&self, l: usize) -> impl Iterator<Item = Route> + '_ {
-        self.options[l].iter().map(|c| c.route.clone())
+    /// 線 `l` の通り道の候補の全部。短くて曲がりの少ない順。
+    pub(super) fn choices(&self, l: usize) -> Vec<Route> {
+        let mut order: Vec<&Choice> = self.options[l].iter().collect();
+        order.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        order.into_iter().map(|c| c.route.clone()).collect()
     }
 
     /// 全部の線の通り道を選ぶ。2 回目からは、前に選んだものから始める。

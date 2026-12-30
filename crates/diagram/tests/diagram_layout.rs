@@ -480,6 +480,38 @@ fn other_routes_and_places_are_tried_before_giving_up() {
         let l = lay(&f.name, &d, &s, &options);
         assert!(l.crowded.is_empty(), "{a:?}: {:?}", l.crowded);
     }
+    // 自分への線 2 本。2 本とも替えて、はじめて収まる。
+    let cases = [
+        (
+            Arrangement::TopToBottom,
+            size(32.0, 48.0),
+            [size(80.0, 15.0); 2],
+            size(262.0, 144.0),
+        ),
+        (
+            Arrangement::LeftToRight,
+            size(101.0, 37.0),
+            [size(130.0, 23.0), size(146.0, 28.0)],
+            size(260.0, 240.0),
+        ),
+    ];
+    for (a, node, texts, max) in cases {
+        let mut f = Figure::new("自分への線 2 本", 1, &[]);
+        f.d.edges = [1, 2]
+            .map(|i| edge(i, 1, 1, Direction::OneWay, "文字"))
+            .to_vec();
+        let mut s = Sizes::default();
+        s.nodes.insert("n1".into(), node);
+        s.edge_texts = ["e1", "e2"]
+            .map(String::from)
+            .into_iter()
+            .zip(texts)
+            .collect();
+        let mut options = LayoutOptions::new(a, GAP);
+        options.max = max;
+        let l = lay(&f.name, &f.checked(), &s, &options);
+        assert!(l.crowded.is_empty(), "{a:?}: {:?}", l.crowded);
+    }
     // 箱 2 個を結ぶ線。横長の版面でも縦長の版面でも収まる。
     let d = Figure::new("2 個", 2, &[(0, 1)]).without_texts().checked();
     let s = sizes(&d);
