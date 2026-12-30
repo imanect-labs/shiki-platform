@@ -1413,13 +1413,6 @@
       "scope": "org",
       "rule": "scope/missing-predicate",
       "table": "generation_run",
-      "fingerprint": "461a24f55489a230"
-    },
-    {
-      "path": "crates/chat/src/store/reaper.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
       "fingerprint": "76f847bea4aec527"
     },
     {
@@ -1512,13 +1505,6 @@
       "rule": "scope/missing-predicate",
       "table": "generation_run",
       "fingerprint": "46fb18e082878f1f"
-    },
-    {
-      "path": "crates/chat/src/store/runs.rs",
-      "scope": "org",
-      "rule": "scope/missing-predicate",
-      "table": "generation_run",
-      "fingerprint": "7a1985644eaa59f4"
     },
     {
       "path": "crates/chat/src/store/runs.rs",

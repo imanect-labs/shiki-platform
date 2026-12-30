@@ -152,9 +152,9 @@ const ASSIGNED: &str = "EXISTS (SELECT 1 FROM workflow_approval_assignee x \
      WHERE x.tenant_id = a.tenant_id AND x.approval_id = a.approval_id \
        AND ((x.kind = 'user' AND x.subject = $3) OR (x.kind = 'role' AND x.subject = ANY($4))))";
 
-/// 受信箱に出す承認の FROM 以降（[`ApprovalStore::inbox`] と [`ApprovalStore::inbox_keys`] で同じ条件・新しい順）。
-/// $1 = テナント・$2 = 組織・$3 = 本人・$4 = 所属ロール・$5/$6 = 続きの位置・$7 = 件数。
-fn inbox_from() -> String {
+/// 受信箱に出す承認の FROM と WHERE（一覧・件数・知らせで同じ条件）。
+/// $1 = テナント・$2 = 組織・$3 = 本人・$4 = 所属ロール。
+fn waiting_from() -> String {
     format!(
         "FROM workflow_approval a \
          JOIN workflow_run r ON r.tenant_id = a.tenant_id AND r.run_id = a.run_id \
@@ -164,9 +164,18 @@ fn inbox_from() -> String {
            AND r.status = 'running' AND NOT r.cancel_requested AND s.status = 'waiting_event' \
            AND (a.deadline IS NULL OR a.deadline > now()) \
            AND (r.timeout_at IS NULL OR r.timeout_at > now()) \
-           AND {ASSIGNED} \
+           AND {ASSIGNED}"
+    )
+}
+
+/// 受信箱の一覧と件数の FROM 以降（[`ApprovalStore::inbox`] と [`ApprovalStore::inbox_keys`]・新しい順）。
+/// [`waiting_from`] の引数に続けて、$5/$6 = 続きの位置・$7 = 件数。
+fn inbox_from() -> String {
+    format!(
+        "{} \
            AND ($5::timestamptz IS NULL OR (a.created_at, a.approval_id) < ($5, $6)) \
-         ORDER BY a.created_at DESC, a.approval_id DESC LIMIT $7"
+         ORDER BY a.created_at DESC, a.approval_id DESC LIMIT $7",
+        waiting_from()
     )
 }
 
@@ -251,6 +260,43 @@ impl ApprovalStore {
             .bind(roles)
             .bind(after.map(|c| c.created_at))
             .bind(after.map_or(Uuid::nil(), |c| c.approval_id))
+            .bind(limit)
+            .fetch_all(&self.db)
+            .await
+            .map_err(map_db)
+    }
+
+    /// 範囲の中で本人か所属ロール宛てに始まった、いま判断できる承認（古い順・`after` より後・本人への知らせ）。
+    ///
+    /// 台帳の行は待っている間も書き換わる（突合の印など）ので、担当者の行で見分ける。担当者の行は承認の停止と同じ
+    /// Tx で入れ直され、その後は書き換わらない（再実行で待ち直した承認は、新しい承認として載る）。
+    pub async fn arrived_keys(
+        &self,
+        ctx: &authz::AuthContext,
+        roles: &[String],
+        window: &storage::CommitWindow,
+        after: Option<InboxCursor>,
+        limit: i64,
+    ) -> Result<Vec<ApprovalKey>, RunStoreError> {
+        let sql = format!(
+            "SELECT a.approval_id, a.table_id, a.record_id, a.from_state, a.created_at {} \
+               AND EXISTS (SELECT 1 FROM workflow_approval_assignee n \
+                           WHERE n.tenant_id = a.tenant_id AND n.approval_id = a.approval_id \
+                             AND shiki_committed_between(n.xmin, $5::pg_snapshot, $6::pg_snapshot)) \
+               AND ($7::timestamptz IS NULL OR (a.created_at, a.approval_id) > ($7, $8)) \
+             ORDER BY a.created_at, a.approval_id LIMIT $9",
+            waiting_from()
+        );
+        // querylint: allow(injection/format-sql) 差し込むのは定数の FROM と WHERE（waiting_from）だけ
+        sqlx::query_as(&sql)
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .bind(&ctx.principal().id)
+            .bind(roles)
+            .bind(&window.after)
+            .bind(&window.upto)
+            .bind(after.map(|c| c.created_at))
+            .bind(after.map(|c| c.approval_id))
             .bind(limit)
             .fetch_all(&self.db)
             .await

@@ -449,18 +449,36 @@ impl ChatStore {
             trace_id,
         )
         .await?;
+        // 終わった run には書かない（止めるものが無い）。書くと行が新しくなり、同じ回答をもう一度知らせてしまう
+        // （[`super::finished_answers`] は、終わった run の行が書き換わらないことを前提にする）。
         let updated = sqlx::query(
             "UPDATE generation_run SET cancel_requested = true, updated_at = now() \
-             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3",
+             WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 AND org = $4 \
+               AND status IN ('queued', 'running', 'waiting_approval')",
         )
         .bind(run_id)
         .bind(thread_id)
         .bind(ctx.tenant_id())
+        .bind(ctx.org())
         .execute(&self.db)
         .await
         .map_err(map_db)?;
         if updated.rows_affected() == 0 {
-            return Err(ChatError::NotFound);
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM generation_run \
+                 WHERE run_id = $1 AND thread_id = $2 AND tenant_id = $3 \
+                 AND org = $4)",
+            )
+            .bind(run_id)
+            .bind(thread_id)
+            .bind(ctx.tenant_id())
+            .bind(ctx.org())
+            .fetch_one(&self.db)
+            .await
+            .map_err(map_db)?;
+            if !exists {
+                return Err(ChatError::NotFound);
+            }
         }
         Ok(())
     }

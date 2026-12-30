@@ -12,8 +12,8 @@ use crate::{config::AppConfig, middleware::JwksCache, session::SessionStore};
 ///
 /// `AppState` に生の `PgPool` を公開すると、ハンドラが `StorageService`
 /// （tenant/org スコープ・OpenFGA check・監査の単一チョークポイント）を迂回した
-/// 生 SQL を書けてしまう。ping 以外の操作を持たない newtype で包み、
-/// 「チョークポイント経由」を規約ではなく型で守る。
+/// 生 SQL を書けてしまう。行を読む操作を持たない newtype で包み、
+/// 「チョークポイント経由」を規約ではなく型で守る。行を読まない [`Self::commit_point`] だけを足してある。
 #[derive(Clone)]
 pub struct ReadinessProbe(PgPool);
 
@@ -25,6 +25,11 @@ impl ReadinessProbe {
     /// Postgres へ `SELECT 1` を投げて疎通確認する（readyz 専用）。
     pub async fn ping(&self) -> Result<(), sqlx::Error> {
         sqlx::query("SELECT 1").execute(&self.0).await.map(|_| ())
+    }
+
+    /// DB のいまの時点（スナップショットと時刻）。本人への知らせの続きの位置に使う。
+    pub async fn commit_point(&self) -> Result<storage::CommitPoint, sqlx::Error> {
+        storage::CommitPoint::now(&self.0).await
     }
 }
 

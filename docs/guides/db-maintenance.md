@@ -77,6 +77,11 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_thread_idx
 CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_waiting_actor_idx
     ON generation_run (tenant_id, actor)
     WHERE status = 'waiting_approval';
+
+-- migration 0182: 本人への知らせ（GET /me/notifications）が、終わった回答を本人ごとに終わった順で引く
+CREATE INDEX CONCURRENTLY IF NOT EXISTS generation_run_finished_actor_idx
+    ON generation_run (tenant_id, actor, updated_at)
+    WHERE status IN ('done', 'failed');
 ```
 
 停止時間を取れる環境なら、事前作成せずにそのまま migration に任せてもよい（通常の

@@ -113,6 +113,12 @@ impl InstallService {
         }
     }
 
+    /// アプリから本人への通知の台帳（本人への知らせが数える）。
+    #[must_use]
+    pub fn notifications(&self) -> app_gateway::NotificationStore {
+        app_gateway::NotificationStore::new(self.db.clone())
+    }
+
     /// B2 confidential secret の保管先を配線する（Task 9.12・宛先束縛=token endpoint）。
     #[must_use]
     pub fn with_secrets(

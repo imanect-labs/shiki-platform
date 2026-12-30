@@ -54,6 +54,10 @@ use workflow_engine::{
     WorkflowStore,
 };
 
+/// 本人への知らせ（`GET /me/notifications`）。業務の承認を実物で起こせるこの環境に載せる。
+#[path = "workflow_approval_it/notifications.rs"]
+mod notifications;
+
 /// このファイルのテストを直列にする（上のモジュールの説明）。
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -82,6 +86,8 @@ struct FgaCalls {
     roles_listed: std::sync::atomic::AtomicUsize,
     /// OpenFGA に問うた回数（ListObjects・BatchCheck・Check の合計）。
     asked: std::sync::atomic::AtomicUsize,
+    /// 立てると BatchCheck が誤りになる（OpenFGA の障害）。
+    down: std::sync::atomic::AtomicBool,
 }
 
 impl FgaCalls {
@@ -120,6 +126,12 @@ impl AuthzClient for CountingFga {
         c: authz::Consistency,
     ) -> Result<Vec<bool>, authz::AuthzError> {
         self.calls.ask();
+        if self.calls.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(authz::AuthzError::Unexpected {
+                status: 503,
+                body: "down".into(),
+            });
+        }
         self.inner.batch_check(items, c).await
     }
     async fn write_tuple(
@@ -347,6 +359,7 @@ struct Env {
     /// OpenFGA に問うた回数（[`CountingFga`]）。
     fga_calls: Arc<FgaCalls>,
     storage: Arc<storage::StorageService>,
+    chat: Arc<chat::ChatStore>,
     data: Arc<DataStore>,
     fsms: Arc<FsmStore>,
     executor: Arc<dyn NodeExecutor>,
@@ -508,8 +521,14 @@ async fn setup() -> Option<Env> {
             .await
             .unwrap();
     }
+    let chat = Arc::new(
+        chat::ChatStore::connect(pool.clone(), Arc::clone(&fga), None)
+            .await
+            .expect("chat store"),
+    );
     let app = build_app(
         &pool,
+        Arc::clone(&chat),
         config(&db_url, &tenant),
         Arc::clone(&storage),
         sessions,
@@ -532,6 +551,7 @@ async fn setup() -> Option<Env> {
         fga,
         fga_calls,
         storage,
+        chat,
         data,
         fsms,
         executor,
@@ -549,8 +569,10 @@ async fn setup() -> Option<Env> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_app(
     pool: &sqlx::PgPool,
+    chat: Arc<chat::ChatStore>,
     config: AppConfig,
     storage: Arc<storage::StorageService>,
     sessions: Arc<MemorySessionStore>,
@@ -647,7 +669,7 @@ fn build_app(
         directory,
         tenants: Arc::new(storage::TenantStore::new(pool.clone())),
         search: None,
-        chat: None,
+        chat: Some(chat),
         llm: None,
         rag_admin: Arc::new(rag::RagAdmin::new(pool.clone(), None, None)),
         office: None,

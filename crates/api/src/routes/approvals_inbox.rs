@@ -138,6 +138,15 @@ pub(super) async fn count(
     ctx: &AuthContext,
 ) -> Result<ApprovalCountResponse, ApiError> {
     let roles = my_roles(state, ctx, None).await?;
+    count_for(state, ctx, &roles).await
+}
+
+/// [`count`] の本体（所属ロールを引き終えているとき・本人への知らせと共用する）。
+pub(super) async fn count_for(
+    state: &AppState,
+    ctx: &AuthContext,
+    roles: &[String],
+) -> Result<ApprovalCountResponse, ApiError> {
     let mut count = 0usize;
     let mut scanned = 0usize;
     let mut truncated = false;
@@ -149,7 +158,7 @@ pub(super) async fn count(
                 ctx.tenant_id(),
                 ctx.org(),
                 &ctx.principal().id,
-                &roles,
+                roles,
                 after,
                 COUNT_PAGE,
             )
@@ -161,7 +170,7 @@ pub(super) async fn count(
             created_at: k.created_at,
             approval_id: k.approval_id,
         });
-        count += visible_count(state, ctx, &keys).await?;
+        count += visible_approvals(state, ctx, &keys).await?.len();
         if count > COUNT_CAP || (n as i64) < COUNT_PAGE {
             break;
         }
@@ -177,22 +186,22 @@ pub(super) async fn count(
     })
 }
 
-/// 台帳の承認のうち、行が本人に見えて、今の状態が停止時の状態のものの数（テーブルごとに 1 本のクエリ）。
+/// 台帳の承認のうち、行が本人に見えて、今の状態が停止時の状態のもの（テーブルごとに 1 本のクエリ）。
 ///
 /// 見えない・無い・確定的に読めないテーブルは数えない（一覧と同じ・Deny の監査に残さない・D-68）。一時障害だけを
 /// 応答の誤りにする。
-async fn visible_count(
+pub(super) async fn visible_approvals(
     state: &AppState,
     ctx: &AuthContext,
     keys: &[ApprovalKey],
-) -> Result<usize, ApiError> {
+) -> Result<HashSet<Uuid>, ApiError> {
     let mut tables: Vec<Uuid> = Vec::new();
     for k in keys {
         if !tables.contains(&k.table_id) {
             tables.push(k.table_id);
         }
     }
-    let mut count = 0;
+    let mut visible = HashSet::new();
     for table_id in tables {
         let mine: Vec<&ApprovalKey> = keys.iter().filter(|k| k.table_id == table_id).collect();
         let ids: Vec<Uuid> = mine.iter().map(|k| k.record_id).collect();
@@ -205,13 +214,14 @@ async fn visible_count(
                 continue;
             }
         };
-        count += mine
-            .iter()
-            .zip(states)
-            .filter(|(k, s)| {
-                s.as_ref().and_then(|s| s.status.as_deref()) == Some(k.from_state.as_str())
-            })
-            .count();
+        visible.extend(
+            mine.iter()
+                .zip(states)
+                .filter(|(k, s)| {
+                    s.as_ref().and_then(|s| s.status.as_deref()) == Some(k.from_state.as_str())
+                })
+                .map(|(k, _)| k.approval_id),
+        );
     }
-    Ok(count)
+    Ok(visible)
 }
