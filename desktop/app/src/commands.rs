@@ -6,7 +6,7 @@ use tauri::{AppHandle, State, WebviewWindow};
 
 use crate::probe::{self, Failure};
 use crate::state::{AppState, Screen};
-use crate::windows;
+use crate::windows::{self, Opening};
 
 #[derive(Serialize)]
 pub struct SetupState {
@@ -42,21 +42,24 @@ pub async fn connect(
     let refuse = |message: String| Failure { message, hint: "" };
     let server = ServerAddress::parse(&address).map_err(|error| refuse(error.to_string()))?;
     let login = probe::find_login(&server).await?;
-    let (changed, resume) = {
+    let opening = {
         let mut inner = state.lock();
         let changed = inner.policy.as_ref().map(Policy::server) != Some(&server);
-        let mut resume = std::mem::take(&mut inner.resume);
-        if changed {
-            resume.clear();
-        }
+        let lost = matches!(inner.screen, Screen::Lost(_));
+        let resume = std::mem::take(&mut inner.resume);
+        inner.screen = Screen::Start;
         if let Err(error) = inner.settings.set_address(server.clone()) {
             // 覚えられなくても、今回つなぐことはできる。次に開いたときにもう一度聞くだけ。
             eprintln!("アドレスを保存できませんでした: {error}");
         }
         inner.policy = Some(Policy::new(server, login));
-        (changed, resume)
+        match (changed, lost) {
+            (true, _) => Opening::NewServer,
+            (false, true) => Opening::Retry(resume),
+            (false, false) => Opening::Home,
+        }
     };
-    windows::show_web(&app, changed, resume)
+    windows::show_web(&app, opening)
         .map_err(|error| refuse(format!("画面を開けませんでした（{error}）。")))
 }
 

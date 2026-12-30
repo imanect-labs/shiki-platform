@@ -29,9 +29,8 @@ pub struct Inner {
     pub resume: BTreeMap<String, Url>,
     pub external: Throttle,
     pub next_window: u32,
-    /// サーバーが応答できるかを確かめている最中か。そのあいだに読み込みを始めた窓は `loading` に集め、結果を分け合う。
-    pub checking: bool,
-    pub loading: BTreeMap<String, Url>,
+    /// 窓ごとの、最後に始めた接続の確認の番号。古い確認の結果は捨てる。
+    pub checks: BTreeMap<String, u64>,
 }
 
 pub struct AppState(Mutex<Inner>);
@@ -45,8 +44,7 @@ impl AppState {
             resume: BTreeMap::new(),
             external: Throttle::default(),
             next_window: 1,
-            checking: false,
-            loading: BTreeMap::new(),
+            checks: BTreeMap::new(),
         }))
     }
 

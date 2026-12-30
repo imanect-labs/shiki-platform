@@ -50,6 +50,7 @@ struct Shared {
     commands: Mutex<Vec<String>>,
     stopped: AtomicBool,
     unavailable: AtomicBool,
+    slow_failure: AtomicBool,
 }
 
 pub struct Site {
@@ -104,6 +105,16 @@ impl Site {
     /// 手前のプロキシだけが生きていて、何を聞いても 503 を返す状態にする。
     pub fn set_unavailable(&self, unavailable: bool) {
         self.shared.unavailable.store(unavailable, Ordering::SeqCst);
+    }
+
+    /// 次の 1 回の接続の確認（`/auth/login`）だけ、遅れて 503 を返す。
+    pub fn fail_next_check_slowly(&self) {
+        self.shared.slow_failure.store(true, Ordering::SeqCst);
+    }
+
+    /// 上の 1 回が始まったか。
+    pub fn slow_check_started(&self) -> bool {
+        !self.shared.slow_failure.load(Ordering::SeqCst)
     }
 
     pub fn port(&self) -> u16 {
@@ -196,7 +207,11 @@ fn read_request(stream: &TcpStream) -> Option<(String, String, String)> {
 
 fn respond(port: u16, kind: &Kind, state: &Shared, path: &str, query: &str, body: &str) -> String {
     let origin = format!("http://127.0.0.1:{port}");
-    if state.unavailable.load(Ordering::SeqCst) {
+    let slow_failure = path == "/auth/login" && state.slow_failure.swap(false, Ordering::SeqCst);
+    if slow_failure {
+        std::thread::sleep(Duration::from_secs(4));
+    }
+    if slow_failure || state.unavailable.load(Ordering::SeqCst) {
         return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             .to_owned();
     }

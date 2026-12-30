@@ -53,35 +53,42 @@ fn is_bundled(url: &Url) -> bool {
     }
 }
 
+/// 接続の確認が済んだ後に、何を開くか。
+pub enum Opening {
+    /// 接続先が変わった。前の Shiki の画面を残さず、最初の画面から始める。
+    NewServer,
+    /// 同じ接続先を、もう一度選んだ。最初の画面へ戻る。
+    Home,
+    /// 途中で止まった窓を、それぞれの行き先から続ける。ここに無い窓は正常なので触らない。
+    Retry(BTreeMap<String, Url>),
+}
+
 /// 確認の済んだ Shiki を Web の窓で開き、同梱画面を閉じる。
-///
-/// `resume` は、つながらなくなったときに止まった窓と、その行き先。止まっていない窓はそのままにする。
-pub fn show_web(
-    app: &AppHandle,
-    changed: bool,
-    mut resume: BTreeMap<String, Url>,
-) -> tauri::Result<()> {
+pub fn show_web(app: &AppHandle, opening: Opening) -> tauri::Result<()> {
     let Some(server) = app.state::<AppState>().server() else {
         return Ok(());
     };
-    if changed {
-        // 前の Shiki の画面を残さない。
-        for window in child_windows(app) {
-            window.close()?;
+    let home = server.url().clone();
+    let mut targets = match opening {
+        Opening::NewServer => {
+            for window in child_windows(app) {
+                window.close()?;
+            }
+            BTreeMap::from([(WEB.to_owned(), home.clone())])
+        }
+        Opening::Home => BTreeMap::from([(WEB.to_owned(), home.clone())]),
+        Opening::Retry(resume) => resume,
+    };
+    let target = targets.remove(WEB);
+    for (label, url) in targets {
+        // 待っているあいだに閉じられた窓は、開き直さない。
+        if let Some(child) = app.get_webview_window(&label) {
+            child.navigate(url)?;
         }
     }
-    // 途中で閉じられた窓の分は捨てる。
-    resume.retain(|label, _| label == WEB || app.get_webview_window(label).is_some());
-    for (label, url) in resume.iter().filter(|(label, _)| *label != WEB) {
-        if let Some(child) = app.get_webview_window(label) {
-            child.navigate(url.clone())?;
-        }
-    }
-    let target = resume.get(WEB).unwrap_or(server.url()).clone();
     match app.get_webview_window(WEB) {
         Some(window) => {
-            // 開いた窓だけが止まっていたなら、元の窓の作業には触らない。
-            if resume.is_empty() || resume.contains_key(WEB) {
+            if let Some(target) = target {
                 window.navigate(target)?;
             }
             window.set_focus()?;
@@ -95,7 +102,7 @@ pub fn show_web(
             let window = builder.build()?;
             finish(&window)?;
             // 見張りをすべて付け終えてから読み込みを始める。
-            window.navigate(target)?;
+            window.navigate(target.unwrap_or(home))?;
         }
     }
     if let Some(setup) = app.get_webview_window(SETUP) {
@@ -274,9 +281,11 @@ fn open_child(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<Web
 /// 使っている途中でサーバーが応答できなくなったら、白い画面のままにせず同梱画面で知らせる。
 ///
 /// WebView は読み込みの失敗を教えてくれないので、Shiki の画面を読み込むたびに裏で応答できるかを見る。
+///
+/// 確認は窓ごとに行い、結果をほかの窓と分け合わない。遅れて届いた失敗で、正常に開けた窓まで読み込み直さないため。
 fn watch(app: &AppHandle, label: &str, url: &Url) {
     let state = app.state::<AppState>();
-    let server = {
+    let (server, number) = {
         let mut state = state.lock();
         let Some(server) = state.policy.as_ref().map(|p| p.server().clone()) else {
             return;
@@ -284,27 +293,29 @@ fn watch(app: &AppHandle, label: &str, url: &Url) {
         if !matches!(url.scheme(), "http" | "https") || !server.is_same_origin(url) {
             return;
         }
-        state.loading.insert(label.to_owned(), url.clone());
-        if std::mem::replace(&mut state.checking, true) {
-            return;
-        }
-        server
+        let number = state.checks.entry(label.to_owned()).or_default();
+        *number += 1;
+        (server, *number)
     };
-    let app = app.clone();
+    let (app, label, url) = (app.clone(), label.to_owned(), url.clone());
     tauri::async_runtime::spawn(async move {
         let result = probe::is_available(&server).await;
         let state = app.state::<AppState>();
         {
             let mut state = state.lock();
-            state.checking = false;
-            let loading = std::mem::take(&mut state.loading);
-            let Err(failure) = result else { return };
-            // 確かめているあいだに接続先が変わっていたら、前の相手のことは知らせない。
-            if state.policy.as_ref().map(|p| p.server()) != Some(&server) {
+            // 確かめているあいだに、接続先が変わったか、この窓が次の画面へ進んだ。
+            let stale = state.policy.as_ref().map(Policy::server) != Some(&server)
+                || state.checks.get(&label) != Some(&number);
+            if stale {
                 return;
             }
+            let Err(failure) = result else {
+                // 前に止まっていても、もう開けた。
+                state.resume.remove(&label);
+                return;
+            };
             state.screen = Screen::Lost(failure.message);
-            state.resume.extend(loading);
+            state.resume.insert(label, url);
         }
         if let Err(error) = show_setup(&app) {
             eprintln!("つながらないことを知らせる画面を開けませんでした: {error}");
