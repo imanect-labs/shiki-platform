@@ -29,12 +29,14 @@ impl Settings {
         self.address.as_ref()
     }
 
+    /// 書き込みに失敗しても、動いているあいだは新しいアドレスを使う。「もう一度」が前の接続先を開かないように。
     pub fn set_address(&mut self, address: ServerAddress) -> io::Result<()> {
-        if let Some(path) = &self.path {
-            write(path, &address)?;
-        }
+        let written = match &self.path {
+            Some(path) => write(path, &address),
+            None => Ok(()),
+        };
         self.address = Some(address);
-        Ok(())
+        written
     }
 }
 
@@ -60,4 +62,25 @@ fn write(path: &Path, address: &ServerAddress) -> io::Result<()> {
         address: Some(address.as_str().to_owned()),
     };
     fs::write(path, serde_json::to_vec_pretty(&file)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_current_address_is_kept_even_if_it_cannot_be_saved() {
+        // ファイルの下にはフォルダを作れないので、書き込みは必ず失敗する。
+        let file =
+            std::env::temp_dir().join(format!("shiki-desktop-settings-{}", std::process::id()));
+        fs::write(&file, "").unwrap();
+        let mut settings = Settings {
+            path: Some(file.join("settings.json")),
+            address: ServerAddress::parse("https://old.example.com").ok(),
+        };
+        let new = ServerAddress::parse("https://new.example.com").unwrap();
+        assert!(settings.set_address(new.clone()).is_err());
+        assert_eq!(settings.address(), Some(&new));
+        fs::remove_file(file).unwrap();
+    }
 }

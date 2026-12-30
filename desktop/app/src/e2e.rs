@@ -28,6 +28,13 @@ enum Command {
     Menu {
         id: String,
     },
+    /// 窓を閉じる。
+    Close {
+        window: String,
+    },
+    /// まだ解放されていない Web の窓の数。
+    #[cfg(target_os = "macos")]
+    LiveWebviews,
     /// 開いている窓と URL。
     Windows,
     Exit,
@@ -45,6 +52,19 @@ pub fn configure<'a>(
         Some(dir) => builder.data_directory(dir.join("webview")),
         None => builder,
     }
+}
+
+/// 保存先を使い捨てのフォルダに変える。
+#[cfg(not(windows))]
+pub fn redirect_download(destination: &mut PathBuf) {
+    let Some((dir, name)) = dir().zip(destination.file_name().map(ToOwned::to_owned)) else {
+        return;
+    };
+    let dir = dir.join("downloads");
+    if let Err(error) = fs::create_dir_all(&dir) {
+        eprintln!("e2e: 保存先を作れない: {error}");
+    }
+    *destination = dir.join(name);
 }
 
 pub fn log(kind: &str, value: &str) {
@@ -109,6 +129,21 @@ fn run(app: &AppHandle, command: Command) -> Value {
         Command::Menu { id } => {
             menu::handle(app, &id);
             json!({})
+        }
+        Command::Close { window } => {
+            let closed = app.get_webview_window(&window).map(|window| window.close());
+            json!({ "value": matches!(closed, Some(Ok(()))) })
+        }
+        #[cfg(target_os = "macos")]
+        Command::LiveWebviews => {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let sent = app.run_on_main_thread(move || {
+                sender.send(crate::macos::live_webviews()).ok();
+            });
+            match sent.map(|()| receiver.recv_timeout(Duration::from_secs(5))) {
+                Ok(Ok(count)) => json!({ "value": count }),
+                _ => json!({ "error": "主スレッドが答えない" }),
+            }
         }
         Command::Windows => {
             let windows: serde_json::Map<_, _> = app

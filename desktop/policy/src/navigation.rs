@@ -39,6 +39,19 @@ impl Policy {
         if self.server.is_same_origin(url) || self.login.contains(url) {
             return Decision::InApp;
         }
+        Self::outside(url)
+    }
+
+    /// アプリの中でファイルを保存してよい先。Shiki 自身（画面が作った `blob:` を含む）だけにし、枠の中のほかの
+    /// サイトが、利用者のフォルダへ直接保存できないようにする。`InApp` でなければ、その扱いに従う。
+    pub fn decide_download(&self, url: &Url) -> Decision {
+        if self.server.is_same_origin(url) {
+            return Decision::InApp;
+        }
+        Self::outside(url)
+    }
+
+    fn outside(url: &Url) -> Decision {
         match url.scheme() {
             "http" | "https" | "mailto" => Decision::External,
             _ => Decision::Refuse,
@@ -50,7 +63,7 @@ impl Policy {
 mod tests {
     use super::*;
 
-    fn decide(url: &str) -> Decision {
+    fn policy() -> Policy {
         let server = ServerAddress::parse("https://shiki.example.com").unwrap();
         let login = LoginArea::from_redirect(
             &server,
@@ -58,7 +71,30 @@ mod tests {
              &redirect_uri=https%3A%2F%2Fshiki.example.com%2Fauth%2Fcallback",
         )
         .unwrap();
-        Policy::new(server, login).decide(&Url::parse(url).unwrap())
+        Policy::new(server, login)
+    }
+
+    fn decide(url: &str) -> Decision {
+        policy().decide(&Url::parse(url).unwrap())
+    }
+
+    #[test]
+    fn only_shiki_can_save_files_from_the_app() {
+        for (url, decision) in [
+            ("https://shiki.example.com/files/1", Decision::InApp),
+            ("blob:https://shiki.example.com/6f1c", Decision::InApp),
+            ("https://files.example.com/a.pdf", Decision::External),
+            ("https://id.example.com/realms/shiki/x", Decision::External),
+            ("blob:https://evil.example/1", Decision::Refuse),
+            ("data:text/csv,x", Decision::Refuse),
+            ("file:///etc/passwd", Decision::Refuse),
+        ] {
+            assert_eq!(
+                policy().decide_download(&Url::parse(url).unwrap()),
+                decision,
+                "{url}"
+            );
+        }
     }
 
     #[test]

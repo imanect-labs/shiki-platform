@@ -49,6 +49,7 @@ struct Shared {
     reports: Mutex<HashMap<String, Value>>,
     commands: Mutex<Vec<String>>,
     stopped: AtomicBool,
+    unavailable: AtomicBool,
 }
 
 pub struct Site {
@@ -98,6 +99,11 @@ impl Site {
         wait_for("サーバーが止まる", || {
             TcpStream::connect(("127.0.0.1", self.port)).is_err()
         });
+    }
+
+    /// 手前のプロキシだけが生きていて、何を聞いても 503 を返す状態にする。
+    pub fn set_unavailable(&self, unavailable: bool) {
+        self.shared.unavailable.store(unavailable, Ordering::SeqCst);
     }
 
     pub fn port(&self) -> u16 {
@@ -190,6 +196,10 @@ fn read_request(stream: &TcpStream) -> Option<(String, String, String)> {
 
 fn respond(port: u16, kind: &Kind, state: &Shared, path: &str, query: &str, body: &str) -> String {
     let origin = format!("http://127.0.0.1:{port}");
+    if state.unavailable.load(Ordering::SeqCst) {
+        return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_owned();
+    }
     match (kind, path) {
         (Kind::Shiki { login, .. }, "/auth/login") => redirect(&format!(
             "{login}/realms/shiki/protocol/openid-connect/auth?response_type=code\
@@ -217,6 +227,13 @@ fn respond(port: u16, kind: &Kind, state: &Shared, path: &str, query: &str, body
             "<iframe src='/ipc?page=same-origin-frame&to={origin}'></iframe>\
              <iframe src='{other}/ipc?page=other-origin-frame&to={origin}'></iframe>"
         )),
+        (_, "/attachment") => "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+             Content-Length: 4\r\nContent-Disposition: attachment; filename=\"file.bin\"\r\n\
+             Connection: close\r\n\r\ndata"
+            .to_owned(),
+        (Kind::Shiki { other, .. }, "/attachment-frame") => {
+            page(&format!("<iframe src='{other}/attachment'></iframe>"))
+        }
         (_, "/opener") => page("<script>window.opener.postMessage('hello', '*')</script>"),
         (Kind::Other, _) | (Kind::Login, "/admin/") => page("<script>fetch('/ran')</script>"),
         _ => page("<h1>ok</h1>"),

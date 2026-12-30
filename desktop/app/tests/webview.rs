@@ -329,3 +329,84 @@ fn a_stopped_server_shows_the_reason_and_can_be_retried() {
     shiki.wait_hit("/home");
     wait_for("同梱画面が閉じる", || windows(&app) == ["web"]);
 }
+
+#[test]
+fn a_proxy_error_is_retried_in_the_window_that_failed() {
+    let world = World::new();
+    let app = App::start(Some(&world.shiki.origin()));
+    world.shiki.wait_hit("/");
+    app.go("web", "/home");
+    app.act("web", "window.open('/child')");
+    app.wait_url("web-1", &world.shiki.url("/child"));
+    let count = |path: &str| world.shiki.hits().iter().filter(|hit| *hit == path).count();
+
+    // 手前のプロキシは答えるが、Shiki は止まっている。開いた窓だけを読み込み直す。
+    let fail_and_retry = |window: &str| {
+        world.shiki.set_unavailable(true);
+        app.act(window, "location.reload()");
+        app.wait_text("failure", "エラー 503");
+        world.shiki.set_unavailable(false);
+        app.eval("setup", "document.getElementById('retry').click(); 1");
+        wait_for("同梱画面が閉じる", || {
+            windows(&app) == ["web", "web-1"]
+        });
+    };
+    let (home, child) = (count("/home"), count("/child"));
+    fail_and_retry("web-1");
+    wait_for("開いた窓の読み直し", || {
+        count("/child") >= child + 2
+    });
+    assert_eq!(app.url("web-1"), world.shiki.url("/child"));
+    // 元の窓は、止まっていないので触られない。
+    assert_eq!(app.url("web"), world.shiki.url("/home"));
+    assert_eq!(count("/home"), home);
+
+    let child = count("/child");
+    fail_and_retry("web");
+    wait_for("元の窓の読み直し", || count("/home") >= home + 2);
+    assert_eq!(app.url("web"), world.shiki.url("/home"));
+    assert_eq!(count("/child"), child);
+}
+
+/// Windows のダウンロードは WebView2 の画面に任せている（docs/desktop/webview-poc.md §4）。
+#[cfg(not(windows))]
+#[test]
+fn only_shiki_can_save_files_from_the_app() {
+    let world = World::new();
+    let app = App::start(Some(&world.shiki.origin()));
+    world.shiki.wait_hit("/");
+    // 枠の中のほかのサイトが添付ファイルを返しても、保存せずにブラウザへ渡す。
+    app.go("web", "/attachment-frame");
+    app.wait_event(&format!("external {}", world.other.url("/attachment")));
+    // Shiki のファイルは保存できる。後から頼んだこちらが済んでも、上のファイルは無い。
+    // Linux（対象外の OS）の WebView は保存の合図を出さないので、断る側だけを見る。
+    if cfg!(target_os = "macos") {
+        app.act(
+        "web",
+        "const a = document.createElement('a'); a.href = '/attachment'; a.download = 'file.bin'; document.body.append(a); a.click()",
+    );
+        wait_for("Shiki のファイルの保存", || {
+            !app.downloads().is_empty()
+        });
+        assert_eq!(app.downloads(), ["file.bin"]);
+    } else {
+        assert!(app.downloads().is_empty());
+    }
+    assert_eq!(app.url("web"), world.shiki.url("/attachment-frame"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_closed_window_is_released() {
+    let world = World::new();
+    let app = App::start(Some(&world.shiki.origin()));
+    world.shiki.wait_hit("/");
+    app.go("web", "/home");
+    app.act("web", "window.open('/child')");
+    app.wait_url("web-1", &world.shiki.url("/child"));
+    assert_eq!(app.command(json!("live_webviews")), json!(2));
+    app.command(json!({ "close": { "window": "web-1" } }));
+    wait_for("閉じた窓の解放", || {
+        app.command(json!("live_webviews")) == json!(1)
+    });
+}

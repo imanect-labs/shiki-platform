@@ -1,5 +1,6 @@
 //! アプリ全体で 1 つの状態。
 
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use shiki_desktop_policy::{Policy, ServerAddress};
@@ -24,11 +25,13 @@ pub struct Inner {
     pub screen: Screen,
     /// つないでいる Shiki。Web の窓が無いあいだは `None`。
     pub policy: Option<Policy>,
-    /// つながらなくなったときに開こうとしていた画面。戻ったらここから続ける。
-    pub resume: Option<Url>,
+    /// つながらなくなったときに、どの窓が何を開こうとしていたか。戻ったら、それぞれの窓で続ける。
+    pub resume: BTreeMap<String, Url>,
     pub external: Throttle,
     pub next_window: u32,
+    /// サーバーが応答できるかを確かめている最中か。そのあいだに読み込みを始めた窓は `loading` に集め、結果を分け合う。
     pub checking: bool,
+    pub loading: BTreeMap<String, Url>,
 }
 
 pub struct AppState(Mutex<Inner>);
@@ -39,10 +42,11 @@ impl AppState {
             settings,
             screen: Screen::Start,
             policy: None,
-            resume: None,
+            resume: BTreeMap::new(),
             external: Throttle::default(),
             next_window: 1,
             checking: false,
+            loading: BTreeMap::new(),
         }))
     }
 

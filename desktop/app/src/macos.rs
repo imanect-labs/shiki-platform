@@ -5,7 +5,8 @@
 //! 枠が「ほかのサイトへの移動」として止まる。枠の読み込みだけをここで通し、残りはすべて wry に渡す。
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -16,7 +17,7 @@ use objc2_web_kit::{
 use tauri::webview::PlatformWebview;
 
 struct Ivars {
-    /// wry の受け手。WKWebView は受け手を弱く持つので、ここで生かしておく。
+    /// wry の受け手。画面への通知のために WKWebView を握っているので、窓を閉じたら必ず手放す（`forget`）。
     wry: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
 }
 
@@ -86,8 +87,21 @@ fn is_frame_load(action: &WKNavigationAction) -> bool {
     }
 }
 
+thread_local! {
+    /// 窓の名前ごとの受け手（主スレッドだけで触る）。WKWebView は受け手を弱く持つので、ここで生かしておく。
+    /// WKWebView 自身に持たせると、WKWebView → この受け手 → wry の受け手 → WKWebView と輪になり、閉じた窓が残る。
+    static DELEGATES: RefCell<HashMap<String, Retained<FrameDelegate>>> = RefCell::default();
+}
+
+/// 窓が閉じたら呼ぶ。
+pub fn forget(label: &str) {
+    // 借りたまま捨てると、後片付けの中からここへ戻ってきたときに二重に借りてしまう。
+    let delegate = DELEGATES.with_borrow_mut(|delegates| delegates.remove(label));
+    drop(delegate);
+}
+
 /// 窓の受け手を、枠の読み込みを通すものに差し替える。
-pub fn let_frames_load(webview: &PlatformWebview) {
+pub fn let_frames_load(label: String, webview: &PlatformWebview) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -99,16 +113,23 @@ pub fn let_frames_load(webview: &PlatformWebview) {
     let delegate = mtm.alloc::<FrameDelegate>().set_ivars(Ivars { wry });
     // SAFETY: NSObject の `init` は引数を取らず、自分自身を返す。
     let delegate: Retained<FrameDelegate> = unsafe { msg_send![super(delegate), init] };
-    unsafe {
-        webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        // 受け手を窓と同じだけ生かす。
-        objc2::ffi::objc_setAssociatedObject(
-            std::ptr::from_ref(webview).cast_mut().cast(),
-            std::ptr::from_ref(&KEY).cast::<c_void>(),
-            Retained::as_ptr(&delegate).cast_mut().cast(),
-            objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
-        );
-    }
+    unsafe { webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+    #[cfg(feature = "e2e")]
+    LIVE.with_borrow_mut(|live| live.push(objc2::rc::Weak::new(webview)));
+    DELEGATES.with_borrow_mut(|delegates| delegates.insert(label, delegate));
 }
 
-static KEY: u8 = 0;
+#[cfg(feature = "e2e")]
+thread_local! {
+    static LIVE: RefCell<Vec<objc2::rc::Weak<WKWebView>>> = RefCell::default();
+}
+
+/// まだ解放されていない Web の窓の数（主スレッドで呼ぶ）。
+#[cfg(feature = "e2e")]
+pub fn live_webviews() -> usize {
+    LIVE.with_borrow(|live| {
+        live.iter()
+            .filter(|webview| webview.load().is_some())
+            .count()
+    })
+}

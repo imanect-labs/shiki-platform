@@ -30,40 +30,39 @@ impl Failure {
 }
 
 pub async fn find_login(server: &ServerAddress) -> Result<LoginArea, Failure> {
+    let response = ask(server).await?;
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .filter(|_| response.status().is_redirection())
+        .unwrap_or_default();
+    LoginArea::from_redirect(server, location).map_err(|error| Failure::new(error.to_string(), ""))
+}
+
+/// 使っている途中の確認。Shiki が応答できる状態かだけを見る。
+pub async fn is_available(server: &ServerAddress) -> Result<(), Failure> {
+    ask(server).await.map(|_| ())
+}
+
+/// ログインの入口を取りに行く。手前のプロキシだけが生きている（502・503 など）ときも、つながらないとみなす。
+async fn ask(server: &ServerAddress) -> Result<reqwest::Response, Failure> {
     let response = client()
         .map_err(|error| describe(&error))?
         .get(server.login_url())
         .send()
         .await
         .map_err(|error| describe(&error))?;
-    let status = response.status();
-    if status.is_server_error() {
+    if response.status().is_server_error() {
         return Err(Failure::new(
             format!(
                 "Shiki が応答できない状態です（エラー {}）。",
-                status.as_u16()
+                response.status().as_u16()
             ),
             "少し待ってから、もう一度試してください。続くときは管理者に知らせてください。",
         ));
     }
-    let location = response
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-        .filter(|_| status.is_redirection())
-        .unwrap_or_default();
-    LoginArea::from_redirect(server, location).map_err(|error| Failure::new(error.to_string(), ""))
-}
-
-/// 使っている途中の確認。応答の中身は問わず、届くかどうかだけを見る。
-pub async fn is_reachable(server: &ServerAddress) -> Result<(), Failure> {
-    client()
-        .map_err(|error| describe(&error))?
-        .get(server.login_url())
-        .send()
-        .await
-        .map(|_| ())
-        .map_err(|error| describe(&error))
+    Ok(response)
 }
 
 /// 証明書の検査は既定（OS の設定）のまま。リダイレクトは追わない（行き先そのものを見る）。
@@ -135,7 +134,7 @@ mod tests {
         let server = ServerAddress::parse(&format!("http://127.0.0.1:{port}")).unwrap();
         let failure = find(&server).unwrap_err();
         assert!(failure.message.contains("動いていない"), "{failure:?}");
-        assert!(tauri::async_runtime::block_on(is_reachable(&server)).is_err());
+        assert!(tauri::async_runtime::block_on(is_available(&server)).is_err());
     }
 
     #[test]
@@ -149,6 +148,10 @@ mod tests {
     fn a_server_error_and_a_non_shiki_page_are_told_apart() {
         let down = serve("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         assert!(find(&down).unwrap_err().message.contains("502"));
+        // 使っている途中でも、手前のプロキシが返す 5xx はつながらない扱いにする。
+        let down = serve("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        let lost = tauri::async_runtime::block_on(is_available(&down));
+        assert!(lost.unwrap_err().message.contains("503"));
         let page = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
         assert!(find(&page).unwrap_err().message.contains("Shiki ではない"));
     }

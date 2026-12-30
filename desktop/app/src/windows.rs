@@ -1,8 +1,11 @@
 //! 窓を開く・移動を見張る。
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
-use shiki_desktop_policy::Decision;
+use shiki_desktop_policy::{Decision, Policy};
+#[cfg(not(windows))]
+use tauri::webview::DownloadEvent;
 use tauri::webview::{NewWindowFeatures, NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, Wry};
 
@@ -51,7 +54,13 @@ fn is_bundled(url: &Url) -> bool {
 }
 
 /// 確認の済んだ Shiki を Web の窓で開き、同梱画面を閉じる。
-pub fn show_web(app: &AppHandle, changed: bool, resume: Option<Url>) -> tauri::Result<()> {
+///
+/// `resume` は、つながらなくなったときに止まった窓と、その行き先。止まっていない窓はそのままにする。
+pub fn show_web(
+    app: &AppHandle,
+    changed: bool,
+    mut resume: BTreeMap<String, Url>,
+) -> tauri::Result<()> {
     let Some(server) = app.state::<AppState>().server() else {
         return Ok(());
     };
@@ -61,14 +70,24 @@ pub fn show_web(app: &AppHandle, changed: bool, resume: Option<Url>) -> tauri::R
             window.close()?;
         }
     }
-    let target = resume.unwrap_or_else(|| server.url().clone());
+    // 途中で閉じられた窓の分は捨てる。
+    resume.retain(|label, _| label == WEB || app.get_webview_window(label).is_some());
+    for (label, url) in resume.iter().filter(|(label, _)| *label != WEB) {
+        if let Some(child) = app.get_webview_window(label) {
+            child.navigate(url.clone())?;
+        }
+    }
+    let target = resume.get(WEB).unwrap_or(server.url()).clone();
     match app.get_webview_window(WEB) {
         Some(window) => {
-            window.navigate(target)?;
+            // 開いた窓だけが止まっていたなら、元の窓の作業には触らない。
+            if resume.is_empty() || resume.contains_key(WEB) {
+                window.navigate(target)?;
+            }
             window.set_focus()?;
         }
         None => {
-            let builder = guard(app, WebviewWindowBuilder::new(app, WEB, blank()))
+            let builder = guard(app, WEB)
                 .title("Shiki")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(400.0, 480.0)
@@ -116,10 +135,11 @@ fn child_windows(app: &AppHandle) -> Vec<WebviewWindow> {
 type Builder<'a> = WebviewWindowBuilder<'a, Wry, AppHandle>;
 
 /// Web を映すすべての窓に、同じ見張りを付ける。
-fn guard<'a>(app: &AppHandle, builder: Builder<'a>) -> Builder<'a> {
+fn guard<'a>(app: &'a AppHandle, label: &str) -> Builder<'a> {
     let (for_navigation, for_new_window) = (app.clone(), app.clone());
-    let builder = builder
-        .on_navigation(move |url| allow_navigation(&for_navigation, url))
+    let own_label = label.to_owned();
+    let builder = WebviewWindowBuilder::new(app, label, blank())
+        .on_navigation(move |url| allow_navigation(&for_navigation, &own_label, url))
         .on_new_window(move |url, features| open_window(&for_new_window, &url, features))
         .on_document_title_changed(|window, title| {
             let title = if title.is_empty() { "Shiki" } else { &title };
@@ -135,7 +155,19 @@ fn guard<'a>(app: &AppHandle, builder: Builder<'a>) -> Builder<'a> {
     let builder = builder.zoom_hotkeys_enabled(true);
     // Windows は WebView が持つダウンロードの表示をそのまま使う。macOS は受け手がいないと保存されない。
     #[cfg(not(windows))]
-    let builder = builder.on_download(|_, _| true);
+    let builder = {
+        let app = app.clone();
+        builder.on_download(move |_, event| match event {
+            #[cfg(feature = "e2e")]
+            DownloadEvent::Requested { url, destination } => {
+                crate::e2e::redirect_download(destination);
+                allow_download(&app, &url)
+            }
+            #[cfg(not(feature = "e2e"))]
+            DownloadEvent::Requested { url, .. } => allow_download(&app, &url),
+            _ => true,
+        })
+    };
     #[cfg(feature = "e2e")]
     let builder = crate::e2e::configure(builder);
     builder
@@ -147,59 +179,67 @@ fn guard<'a>(app: &AppHandle, builder: Builder<'a>) -> Builder<'a> {
 )]
 fn finish(window: &WebviewWindow) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
-    window.with_webview(|webview| crate::macos::let_frames_load(&webview))?;
+    {
+        let label = window.label().to_owned();
+        let closed = label.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                crate::macos::forget(&closed);
+            }
+        });
+        window.with_webview(move |webview| crate::macos::let_frames_load(label, &webview))?;
+    }
     Ok(())
 }
 
-fn decide(app: &AppHandle, url: &Url) -> Decision {
+/// 今の接続先の決まりに照らす。ブラウザに渡す数の上限もここで数える。
+fn decide(app: &AppHandle, rule: impl FnOnce(&Policy) -> Decision) -> Decision {
     let state = app.state::<AppState>();
     let mut state = state.lock();
-    let decision = state
-        .policy
-        .as_ref()
-        .map_or(Decision::Refuse, |policy| policy.decide(url));
+    let decision = state.policy.as_ref().map_or(Decision::Refuse, rule);
     if decision == Decision::External && !state.external.allow(Instant::now()) {
         return Decision::Refuse;
     }
     decision
 }
 
-/// 移動とリダイレクトのたびに呼ばれる。`false` なら窓はそのまま。
-fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
-    match decide(app, url) {
-        Decision::InApp => {
-            watch(app, url);
-            true
-        }
-        Decision::External => {
-            external::open(url);
-            false
-        }
+/// 窓の中で進めてよいか。よくなければ、ブラウザに渡すか捨てる。
+fn admit(decision: Decision, url: &Url) -> bool {
+    match decision {
+        Decision::InApp => return true,
+        Decision::External => external::open(url),
         Decision::Refuse => {
             #[cfg(feature = "e2e")]
             crate::e2e::log("refused", url.as_str());
-            false
         }
     }
+    false
+}
+
+/// 移動とリダイレクトのたびに呼ばれる。`false` なら窓はそのまま。
+fn allow_navigation(app: &AppHandle, label: &str, url: &Url) -> bool {
+    let allowed = admit(decide(app, |policy| policy.decide(url)), url);
+    if allowed {
+        watch(app, label, url);
+    }
+    allowed
+}
+
+/// 枠の中のほかのサイトが返した添付ファイルは、移動の見張りを通らずにここへ来る。
+#[cfg(not(windows))]
+fn allow_download(app: &AppHandle, url: &Url) -> bool {
+    admit(decide(app, |policy| policy.decide_download(url)), url)
 }
 
 /// `window.open`・`target="_blank"`。
 fn open_window(app: &AppHandle, url: &Url, features: NewWindowFeatures) -> NewWindowResponse<Wry> {
-    match decide(app, url) {
-        Decision::InApp => match open_child(app, features) {
-            Ok(window) => NewWindowResponse::Create { window },
-            Err(error) => {
-                eprintln!("新しい窓を開けませんでした: {error}");
-                NewWindowResponse::Deny
-            }
-        },
-        Decision::External => {
-            external::open(url);
-            NewWindowResponse::Deny
-        }
-        Decision::Refuse => {
-            #[cfg(feature = "e2e")]
-            crate::e2e::log("refused", url.as_str());
+    if !admit(decide(app, |policy| policy.decide(url)), url) {
+        return NewWindowResponse::Deny;
+    }
+    match open_child(app, features) {
+        Ok(window) => NewWindowResponse::Create { window },
+        Err(error) => {
+            eprintln!("新しい窓を開けませんでした: {error}");
             NewWindowResponse::Deny
         }
     }
@@ -217,7 +257,7 @@ fn open_child(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<Web
         format!("{WEB}-{number}")
     };
     let size = features.size();
-    let builder = guard(app, WebviewWindowBuilder::new(app, label, blank()))
+    let builder = guard(app, &label)
         .title("Shiki")
         .inner_size(1000.0, 760.0)
         // 開いた側の画面とのつながり（`window.opener`）を保つ。発表者の画面とアプリの許可が使う。
@@ -231,39 +271,40 @@ fn open_child(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<Web
     Ok(window)
 }
 
-/// 使っている途中でサーバーに届かなくなったら、白い画面のままにせず同梱画面で知らせる。
+/// 使っている途中でサーバーが応答できなくなったら、白い画面のままにせず同梱画面で知らせる。
 ///
-/// WebView は読み込みの失敗を教えてくれないので、Shiki の画面を読み込むたびに裏で届くかを見る。
-fn watch(app: &AppHandle, url: &Url) {
+/// WebView は読み込みの失敗を教えてくれないので、Shiki の画面を読み込むたびに裏で応答できるかを見る。
+fn watch(app: &AppHandle, label: &str, url: &Url) {
     let state = app.state::<AppState>();
     let server = {
         let mut state = state.lock();
         let Some(server) = state.policy.as_ref().map(|p| p.server().clone()) else {
             return;
         };
-        if state.checking
-            || !matches!(url.scheme(), "http" | "https")
-            || !server.is_same_origin(url)
-        {
+        if !matches!(url.scheme(), "http" | "https") || !server.is_same_origin(url) {
             return;
         }
-        state.checking = true;
+        state.loading.insert(label.to_owned(), url.clone());
+        if std::mem::replace(&mut state.checking, true) {
+            return;
+        }
         server
     };
-    let (app, url) = (app.clone(), url.clone());
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let result = probe::is_reachable(&server).await;
+        let result = probe::is_available(&server).await;
         let state = app.state::<AppState>();
         {
             let mut state = state.lock();
             state.checking = false;
+            let loading = std::mem::take(&mut state.loading);
             let Err(failure) = result else { return };
             // 確かめているあいだに接続先が変わっていたら、前の相手のことは知らせない。
             if state.policy.as_ref().map(|p| p.server()) != Some(&server) {
                 return;
             }
             state.screen = Screen::Lost(failure.message);
-            state.resume = Some(url);
+            state.resume.extend(loading);
         }
         if let Err(error) = show_setup(&app) {
             eprintln!("つながらないことを知らせる画面を開けませんでした: {error}");

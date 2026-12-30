@@ -137,6 +137,18 @@ impl App {
         });
     }
 
+    /// アプリの中で保存されたファイル。
+    #[cfg(not(windows))]
+    pub fn downloads(&self) -> Vec<String> {
+        fs::read_dir(self.dir.join("downloads"))
+            .map(|files| {
+                files
+                    .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn events(&self) -> Vec<String> {
         fs::read_to_string(self.dir.join("events.log"))
             .unwrap_or_default()

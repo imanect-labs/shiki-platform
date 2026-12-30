@@ -45,7 +45,10 @@ pub async fn connect(
     let (changed, resume) = {
         let mut inner = state.lock();
         let changed = inner.policy.as_ref().map(Policy::server) != Some(&server);
-        let resume = inner.resume.take().filter(|_| !changed);
+        let mut resume = std::mem::take(&mut inner.resume);
+        if changed {
+            resume.clear();
+        }
         if let Err(error) = inner.settings.set_address(server.clone()) {
             // 覚えられなくても、今回つなぐことはできる。次に開いたときにもう一度聞くだけ。
             eprintln!("アドレスを保存できませんでした: {error}");

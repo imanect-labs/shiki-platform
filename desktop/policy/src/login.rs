@@ -20,6 +20,9 @@ pub enum LoginError {
     NotShiki,
     /// 認証サーバーが `https` でない。
     InsecureLogin,
+    /// 認証サーバーが Shiki と同じアドレスにある。移動の行き先が Shiki の画面か、認証サーバーの管理画面やほかの
+    /// realm かを、アドレスから見分けられない。
+    SameOrigin,
     /// ログインの戻り先が、入れたアドレスと違う。ログインしても元の窓へ戻れない。
     DifferentAddress(String),
 }
@@ -34,6 +37,10 @@ impl fmt::Display for LoginError {
             Self::InsecureLogin => write!(
                 f,
                 "ログイン画面のアドレスが https:// ではないため、開けません。管理者に知らせてください。"
+            ),
+            Self::SameOrigin => write!(
+                f,
+                "ログイン画面が Shiki と同じアドレスにあるため、この試作では開けません。管理者に知らせてください。"
             ),
             Self::DifferentAddress(address) => write!(
                 f,
@@ -72,6 +79,9 @@ impl LoginArea {
             return Err(LoginError::DifferentAddress(
                 callback.origin().ascii_serialization(),
             ));
+        }
+        if server.is_same_origin(&authorize) {
+            return Err(LoginError::SameOrigin);
         }
         let mut base = authorize.clone();
         base.set_query(None);
@@ -161,6 +171,21 @@ mod tests {
             LoginArea::from_redirect(&server(), &location),
             Err(LoginError::InsecureLogin)
         );
+    }
+
+    #[test]
+    fn a_login_on_the_same_origin_as_shiki_is_refused() {
+        // 同じ origin だと、realm の外（管理画面など）も Shiki の画面として通ってしまう。
+        for location in [
+            KEYCLOAK.replacen("https://id.example.com", "https://shiki.example.com", 1),
+            KEYCLOAK.replacen("https://id.example.com", "", 1),
+        ] {
+            assert_eq!(
+                LoginArea::from_redirect(&server(), &location),
+                Err(LoginError::SameOrigin),
+                "{location}"
+            );
+        }
     }
 
     #[test]
