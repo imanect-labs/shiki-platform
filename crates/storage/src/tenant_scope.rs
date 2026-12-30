@@ -83,6 +83,7 @@ pub const RETENANT_SIDECAR_COMPLETE: &[&str] = &[
     "node_direct_share",
     // フォルダの中の変更の記録。id と時刻だけを持ち、相手もテナント名を含まない。
     "folder_change",
+    "folder_change_scope",
     // outbox は配送先が tenant_id を参照するだけで外部状態を持たない。
     "storage_event_outbox",
     "outbox_delivery",

@@ -161,8 +161,14 @@ impl StorageService {
         .fetch_one(&mut **tx)
         .await?;
         if editor {
-            folder_changes::touch_access(tx, tenant_id, org, node_id, folder_changes::ORG_SUBJECT)
-                .await?;
+            folder_change_record::touch_access(
+                tx,
+                tenant_id,
+                org,
+                node_id,
+                folder_change_record::ORG_SUBJECT,
+            )
+            .await?;
         }
         Ok(())
     }

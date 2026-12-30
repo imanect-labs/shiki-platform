@@ -242,6 +242,20 @@ impl StorageService {
             .execute(&mut *tx)
             .await?;
         }
+        // 親のタプルは確定の後に付く。差分を読む側が、付いたのを確かめてから先へ進めるよう、移動と一緒に残す。親が
+        // 変わらないのは、同じ移動のやり直しでタプルを直すとき（中の行は変わらないので、出し直させる）。
+        if parent_changed {
+            folder_change_record::touch_barrier(&mut tx, ctx, node_id).await?;
+        } else if new_parent.is_some() {
+            folder_change_record::touch_access(
+                &mut tx,
+                ctx.tenant_id(),
+                ctx.org(),
+                node_id,
+                folder_change_record::MOVED_SUBJECT,
+            )
+            .await?;
+        }
         audit::record_on(
             &mut tx,
             ctx,
@@ -425,19 +439,15 @@ impl ParentSwap {
             // 移動が確定しなかったので、剥奪済みの旧親タプルを復元（冪等・best-effort）。
             if let Some(old) = &self.old {
                 let _ = authz.write_tuple(old, Relation::Parent, &self.object).await;
-                // 外している間に「見えない」と読んだ人に、もう一度届ける。
-                folder_changes::note_moved(&db, &ctx, self.node_id).await;
+                folder_change_record::note_move_undone(&db, &ctx, self.node_id).await;
             }
             return Err(StorageError::from(e));
         }
         // 現在の親（folder）への parent タプルを冪等に保証する（再試行で修復可能）。
         if let Some(new) = &self.new {
-            if authz
+            authz
                 .write_tuple(new, Relation::Parent, &self.object)
-                .await?
-            {
-                folder_changes::note_moved(&db, &ctx, self.node_id).await;
-            }
+                .await?;
         }
         Ok(())
     }

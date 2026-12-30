@@ -393,7 +393,9 @@ async fn random_op(env: &Env, rng: &mut Rng, inside: Uuid, outside: Uuid, n: usi
                 s.rename_file(a, f, &name, None).await.unwrap();
             }
             if let Some(f) = rng.pick(&folders) {
-                s.rename_folder(a, f, &format!("d{n}"), None).await.unwrap();
+                s.update_folder(a, f, Some(&format!("d{n}")), None, None)
+                    .await
+                    .unwrap();
             }
         }
         10 | 11 => {
@@ -627,6 +629,55 @@ async fn a_write_committed_after_a_later_one_is_delivered() {
     .await;
 }
 
+/// 初めて読むときに、登録を見ずに書き始めていた変更があれば、終わるのを待ってから一覧を始める。
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_listing_waits_for_writes_that_missed_the_registration() {
+    run(|env| async move {
+        let (inside, outside) = env.scope().await;
+        let slow = env.file(inside, "slow").await;
+        // 登録の直前に確定した移動で、親のタプルがまだ付いていないもの。
+        let moved = env.file(outside, "moved").await;
+        env.service
+            .move_file(&env.alice, moved, Some(inside), None)
+            .await
+            .unwrap();
+        let ns = env.alice.ns();
+        let parent = authz::Subject::object(&ns.folder(&inside.to_string()));
+        let obj = ns.file(&moved.to_string());
+        env.authz
+            .delete_tuple(&parent, Relation::Parent, &obj)
+            .await
+            .unwrap();
+
+        let mut tx = env.pool.begin().await.unwrap();
+        sqlx::query("UPDATE node SET name = 'slow2', version = version + 1 WHERE id = $1")
+            .bind(slow)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let mut c = Client::default();
+        for _ in 0..2 {
+            let page = c.step(&env, &env.bob, inside, 100).await.unwrap();
+            assert!(page.entries.is_empty() && page.has_more && page.listing);
+        }
+        tx.commit().await.unwrap();
+        // ほかのテストの書き込みも待つので、一覧が始まるまで読む。
+        while c.items.is_empty() {
+            c.step(&env, &env.bob, inside, 100).await.unwrap();
+        }
+        assert_eq!(c.items[&slow].1, "slow2");
+        let page = c.step(&env, &env.bob, inside, 100).await.unwrap();
+        assert!(page.has_more, "親のタプルを待つ");
+        env.authz
+            .write_tuple(&parent, Relation::Parent, &obj)
+            .await
+            .unwrap();
+        c.drain(&env, &env.bob, inside, 100).await;
+        assert_eq!(c.items, truth(&env, &env.bob, inside).await);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_moved_in_arrives_with_its_contents_and_leaves_without_a_trace() {
     run(|env| async move {
@@ -647,9 +698,11 @@ async fn a_folder_moved_in_arrives_with_its_contents_and_leaves_without_a_trace(
         assert_eq!(c.drain(&env, &env.bob, inside, 5).await, 14);
         let mut fresh = Client::default();
         env.service
-            .rename_folder(a, top, "改名", None)
+            .update_folder(a, top, Some("改名"), None, None)
             .await
             .unwrap();
+        // 移動の直後だけは、親のタプルを待つために重ねて届ける。
+        age(&env, "10 minutes").await;
         assert_eq!(
             fresh.drain(&env, &env.bob, inside, 5).await,
             14,
@@ -663,7 +716,7 @@ async fn a_folder_moved_in_arrives_with_its_contents_and_leaves_without_a_trace(
             .await
             .unwrap();
         env.service
-            .rename_folder(a, deep, "秘密の名前", None)
+            .update_folder(a, deep, Some("秘密の名前"), None, None)
             .await
             .unwrap();
         let page = c.step(&env, &env.bob, inside, 100).await.unwrap();
@@ -737,6 +790,7 @@ async fn losing_the_folder_is_the_same_not_found_as_a_missing_one() {
 async fn an_item_whose_permission_is_not_there_yet_is_held_back() {
     run(|env| async move {
         let (inside, _) = env.scope().await;
+        Client::default().drain(&env, &env.bob, inside, 100).await;
         let file = env.file(inside, "a").await;
         let ns = env.alice.ns();
         let parent = authz::Subject::object(&ns.folder(&inside.to_string()));
@@ -812,8 +866,13 @@ async fn edit_rights_inherited_after_a_move_are_delivered() {
             .delete_tuple(&parent, Relation::Parent, &obj)
             .await
             .unwrap();
+        let page = c.step(&env, &env.bob, inside, 100).await.unwrap();
+        assert!(page.entries.is_empty() && page.has_more, "付くまで待つ");
+        // 長く付かなければ、今の権限で先へ進む。
+        age(&env, "10 minutes").await;
         c.drain(&env, &env.bob, inside, 100).await;
         assert!(!c.items[&file].5, "まだ継承していない");
+        // 同じ移動のやり直しで付いたら、中も出し直す。
         env.service
             .move_folder(a, top, Some(inside), None)
             .await
@@ -1009,6 +1068,9 @@ async fn system_areas_never_appear() {
 async fn the_sweep_keeps_everything_a_valid_position_needs() {
     run(|env| async move {
         let (inside, _) = env.scope().await;
+        env.file(inside, "読まれる前").await;
+        let mut c = Client::default();
+        c.drain(&env, &env.bob, inside, 100).await;
         env.file(inside, "a").await;
         let count = || async {
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM folder_change WHERE tenant_id = $1")
@@ -1027,6 +1089,41 @@ async fn the_sweep_keeps_everything_a_valid_position_needs() {
             .await
             .unwrap();
         assert_eq!(count().await, 0);
+        // 読まれているフォルダの登録は残り、続きから読める。読まれなくなった登録は消え、前の位置は取り直しになる。
+        let unused = |days: i32| {
+            let env = Arc::clone(&env);
+            async move {
+                sqlx::query(
+                    "UPDATE folder_change_scope SET used_at = now() - make_interval(days => $2) \
+                     WHERE tenant_id = $1",
+                )
+                .bind(&env.tenant)
+                .bind(days)
+                .execute(&env.pool)
+                .await
+                .unwrap();
+                storage::folder_change_gc::sweep_folder_changes(&env.pool)
+                    .await
+                    .unwrap();
+            }
+        };
+        unused(31).await;
+        env.file(inside, "b").await;
+        assert_eq!(c.drain(&env, &env.bob, inside, 100).await, 1);
+        unused(33).await;
+        env.file(inside, "記録されない").await;
+        assert_eq!(count().await, 1, "登録の無いフォルダの分は書かない");
+        for _ in 0..2 {
+            let from = ChangesFrom::Position(c.cursor.as_deref().unwrap());
+            assert!(matches!(
+                env.service
+                    .folder_changes(&env.bob, inside, from, 10, None)
+                    .await,
+                Err(StorageError::ResyncRequired)
+            ));
+            // ほかの人が読み始めて登録ができ直しても、前の位置は使えない。
+            Client::default().drain(&env, &env.alice, inside, 100).await;
+        }
     })
     .await;
 }
@@ -1182,14 +1279,33 @@ async fn bench_writes_with_and_without_recording() {
         }
         let s = &env.service;
         let a = &env.alice;
-        let mut table: BTreeMap<(&str, bool), Vec<Duration>> = BTreeMap::new();
+        let mut table: BTreeMap<(&str, usize), Vec<Duration>> = BTreeMap::new();
         // 前と後を交互に測る（暖機や表の大きさの偏りを、片方に寄せない）。
-        for round in 0..6 {
-            let on = round % 2 == 1;
-            set(on).await;
+        // 0 = 記録なし、1 = 誰も差分を読んでいない、2 = 祖先のフォルダ 1 つの差分が読まれている。
+        for round in 0..9 {
+            let on = round % 3;
+            set(on > 0).await;
+            sqlx::query("DELETE FROM folder_change_scope WHERE tenant_id = $1")
+                .bind(&env.tenant)
+                .execute(&env.pool)
+                .await
+                .unwrap();
+            if on == 2 {
+                // 直接入れたフォルダには権限のタプルが無く、読むと待ち続けるので、登録だけを入れる。
+                sqlx::query(
+                    "INSERT INTO folder_change_scope (tenant_id, org, folder_id, ready) \
+                     VALUES ($1, $2, $3, true)",
+                )
+                .bind(&env.tenant)
+                .bind(ORG)
+                .bind(inside)
+                .execute(&env.pool)
+                .await
+                .unwrap();
+            }
             let mut note = |what, t: Instant| table.entry((what, on)).or_default().push(t.elapsed());
             let big = env.folder(Some(home), &format!("big{round}")).await;
-            for i in 0..60 {
+            for i in 0..40 {
                 let t = Instant::now();
                 let f = env.file(big, &format!("f{round}-{i}")).await;
                 note("1 作成", t);
@@ -1221,18 +1337,18 @@ async fn bench_writes_with_and_without_recording() {
                 for to in [outside, home] {
                     let t = Instant::now();
                     s.move_folder(a, big, Some(to), None).await.unwrap();
-                    note("4 1,060 件のフォルダの移動", t);
+                    note("4 1,040 件のフォルダの移動", t);
                 }
                 let t = Instant::now();
                 s.soft_delete_folder(a, big, None).await.unwrap();
-                note("5 1,060 件のフォルダの削除", t);
+                note("5 1,040 件のフォルダの削除", t);
                 s.restore_folder(a, big, None).await.unwrap();
             }
         }
         set(true).await;
         for ((what, on), mut times) in table {
             times.sort();
-            let word = if on { "記録あり" } else { "記録なし" };
+            let word = ["記録なし", "読まれていない", "読まれている"][on];
             eprintln!("{what} {word}: 中央値 {:?} p95 {:?}", times[times.len() / 2], times[times.len() * 95 / 100]);
         }
     })

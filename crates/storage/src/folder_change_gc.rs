@@ -27,7 +27,19 @@ const INTERVAL: Duration = Duration::from_hours(1);
 ///
 /// DB に届かないとき。
 pub async fn sweep_folder_changes(pool: &PgPool) -> Result<u64, StorageError> {
-    let mut total = 0;
+    // しばらく読まれていないフォルダの登録（以後は記録しない）。使える位置は、最後に使った日時から期限 + 1 日より前の
+    // ものは無い（使った日時は 1 日に 1 回進める）。
+    let mut tx = begin_cross_tenant_tx(pool, "folder_change_gc").await?;
+    let mut total = sqlx::query(
+        // tenant-sql: allow(全テナント横断の、読まれていないフォルダの登録の掃除)
+        // org-sql: allow(全テナント横断の、読まれていないフォルダの登録の掃除)
+        "DELETE FROM folder_change_scope WHERE used_at < now() - make_interval(days => $1)",
+    )
+    .bind(i32::try_from(FOLDER_CHANGE_RETENTION_DAYS + 2 * MARGIN_DAYS).unwrap_or(i32::MAX))
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
     for _ in 0..MAX_BATCHES {
         let mut tx = begin_cross_tenant_tx(pool, "folder_change_gc").await?;
         let n = sqlx::query(

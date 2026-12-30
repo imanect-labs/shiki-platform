@@ -480,6 +480,25 @@ async fn workspace_editor_changes_are_noted_for_the_enclosing_folder() {
     };
     let carol = ShareTarget::User { id: "carol".into() };
     let role = ThreadRole::Editor;
+    // 差分を読まれていないフォルダの分は書かない。
+    store
+        .share_thread(&c, thread.id, &carol, role, None)
+        .await
+        .unwrap();
+    store
+        .unshare_thread(&c, thread.id, &carol, role, None)
+        .await
+        .unwrap();
+    assert!(take().await.is_empty());
+    sqlx::query(
+        "INSERT INTO folder_change_scope (tenant_id, org, folder_id, ready) VALUES ($1, $2, $3, true)",
+    )
+    .bind(&tenant)
+    .bind(c.org())
+    .bind(outer)
+    .execute(&pool)
+    .await
+    .unwrap();
     store
         .share_thread(&c, thread.id, &carol, role, None)
         .await

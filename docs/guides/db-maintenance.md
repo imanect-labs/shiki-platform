@@ -425,3 +425,16 @@ DELETE FROM _sqlx_migrations WHERE version = 174 AND description = 'artifact dis
 確かめ方: `SELECT version, description FROM _sqlx_migrations WHERE version IN (174, 175);` が
 `174 | tenant workflow webhook`・`175 | artifact display name idx` になる。開発用の DB は作り直してもよい
 （`.claude/skills/pr/scripts/dev-up.sh --reset-db`）。
+
+## 9. フォルダの差分の API と、DB の復旧（migration 0182）
+
+`GET /folders/{id}/changes` の cursor は、DB を前の時点に戻すと使えなくなる（間の変更が分からないので、410 で全件一覧から
+取り直させる）。cursor には DB の系譜（クラスタの識別子・タイムライン・`folder_change` の OID と注釈）が入っていて、PITR・
+予備機への切り替え・ダンプからの復元では自動で変わる。
+
+**ディスクやボリュームのスナップショットをそのまま戻したときだけは、系譜が変わらない。** 利用者の接続を受ける前に、
+表の所有者（migration のロール）で注釈を書き換える。すべての cursor が 410 になる。
+
+```sql
+COMMENT ON TABLE folder_change IS 'スナップショットから復旧: <日時>';
+```

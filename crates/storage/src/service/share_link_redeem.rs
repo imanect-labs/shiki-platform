@@ -140,7 +140,7 @@ impl StorageService {
                 }
 
                 if l.role == ShareRole::Editor {
-                    folder_changes::touch_access(
+                    folder_change_record::touch_access(
                         &mut tx,
                         ctx.tenant_id(),
                         ctx.org(),

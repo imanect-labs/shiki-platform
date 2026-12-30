@@ -167,7 +167,7 @@ impl ShareAudit {
             .await?;
         // 相手が中を編集できるかが変わる（閲覧だけの付け外しは変えない）。
         if self.role == ShareRole::Editor {
-            folder_changes::touch_access(
+            folder_change_record::touch_access(
                 conn,
                 ctx.tenant_id(),
                 ctx.org(),

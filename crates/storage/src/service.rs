@@ -195,6 +195,7 @@ mod content_update;
 mod direct_share_backfill;
 mod finalize;
 mod folder;
+mod folder_change_record;
 mod folder_changes;
 mod internal_io;
 mod labels;
@@ -232,9 +233,10 @@ pub use direct_share_backfill::{
     backfill_direct_shares, redo_direct_share_backfill, spawn_direct_share_backfill,
     sync_direct_shares, DirectShareBackfill,
 };
+pub use folder_change_record::note_editor_change;
 pub use folder_changes::{
-    note_editor_change, ChangesFrom, FolderChange, FolderChangeKind, FolderChangesPage,
-    FOLDER_CHANGES_MAX_LIMIT, FOLDER_CHANGE_RETENTION_DAYS,
+    ChangesFrom, FolderChange, FolderChangeKind, FolderChangesPage, FOLDER_CHANGES_MAX_LIMIT,
+    FOLDER_CHANGE_RETENTION_DAYS,
 };
 pub use labels::{NodeLabel, MAX_NODE_LABELS};
 pub use node_scan::{named_scan_sql, NODE_SCAN_MAX_CHECKS};

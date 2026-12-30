@@ -6,7 +6,7 @@
 //! # 取りこぼしを防ぐ
 //!
 //! 変更は `folder_change`（migration 0182）に、書き込みと同じトランザクションで **番号なし**で残る。番号は読むときに、
-//! フォルダごとのロックの中で、コミット済みの行にだけ振る（[`number_pending`]）。振る処理が直列なので番号の順と見える
+//! フォルダごとのロックの中で、コミット済みの行にだけ振る（`folder_change_record::number_pending`）。振る処理が直列なので番号の順と見える
 //! ようになる順が一致し、まだコミットしていない書き込みは、後で必ず今の位置より大きい番号になる。
 //!
 //! 全件一覧は、位置を先に決めてから id の順に読む。読んでいる間の変更は、すべてその位置より後の番号で届く。
@@ -17,12 +17,17 @@
 //! DB の親子は範囲を決めるためだけに使い、認可の近道にしない。移動は「旧親のタプルを外す → DB の確定 → 新親のタプルを
 //! 付ける」の順なので、DB では中にあるのに権限がまだ無い瞬間がある。最近の変更でそうなったものは、読み飛ばすと後で届く
 //! 機会が無いので、その手前で止めて次の呼び出しに回す（[`SETTLE_SECS`]）。直接の共有などで先に見えているものは止められない
-//! ので、付け替えが済んだところで印を残し、移した木を出し直す（[`note_moved`]）。
+//! ので、移動と同じトランザクションで印（`folder_change_record::BARRIER_SUBJECT`）を残し、読む側は親のタプルが付いたのを確かめてから先へ進む。
+//!
+//! # 記録するフォルダ
+//!
+//! 記録するのは、差分を読まれているフォルダ（`folder_change_scope`）の分だけ。初めて読むときに登録し、登録を見ずに書いて
+//! いるトランザクションが終わるのを待ってから一覧を始める（[`StorageService::open_scope`]）。
 //!
 //! # 編集できるかの変化
 //!
 //! 範囲のフォルダの editor と本人のロールは、位置に入れた印（[`ChangePosition`] の `access`）と比べ、変わっていれば中を
-//! 出し直す。中のフォルダ・ファイルへの共有の付け外しは、`folder_change` の相手つきの行（[`touch_access`]）で知り、関わる
+//! 出し直す。中のフォルダ・ファイルへの共有の付け外しは、`folder_change` の相手つきの行（`folder_change_record::touch_access`）で知り、関わる
 //! 相手にだけ、その下を出し直す。
 
 // 分割した impl ブロック。親 `service.rs` の struct/フィールド/自由関数/型 import を総取りする。
@@ -34,25 +39,20 @@ use authz::CheckTuple;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::folder_change_record::{ChangeRow, MOVED_SUBJECT, ORG_SUBJECT, SETTLE_SECS};
 use super::post_filter::batch_decisions;
 use crate::audit::AuditAction;
-use crate::db_tenant::{begin_tenant_tx, TenantTx};
+use crate::db_tenant::begin_tenant_tx;
+
+/// まだ準備ができていないときに返す位置（次の呼び出しで、もう一度始めから試す）。
+const NOT_STARTED: &str = "start";
 
 /// 位置の有効な日数。過ぎたら、全件一覧から取り直す。
 pub const FOLDER_CHANGE_RETENTION_DAYS: i64 = 30;
 /// 1 ページの件数の上限。
 pub const FOLDER_CHANGES_MAX_LIMIT: usize = 500;
-/// 1 回の呼び出しで番号を振る行数の上限（残りは次の呼び出しに回す）。
-const NUMBER_BATCH: i64 = 2_000;
-/// 全件一覧の前に、溜まった変更に番号を振る 1 回の行数と、回数の上限。
-const BACKLOG_BATCH: i64 = 10_000;
-const BACKLOG_ROUNDS: usize = 20;
 /// 1 回の呼び出しで「変わった行を引く／下を出し直す」を繰り返す回数の上限。
 const MAX_ROUNDS: usize = 16;
-/// 権限のタプルがまだ付いていないものを待つ秒数（移動の DB の確定から新親のタプルが付くまで）。過ぎたら、見えないものと
-/// して扱う（付け損ねた移動はやり直しで版が進み、また届く）。
-const SETTLE_SECS: f64 = 120.0;
-
 /// どこから読むか。
 #[derive(Debug, Clone, Copy)]
 pub enum ChangesFrom<'a> {
@@ -118,9 +118,12 @@ struct ChangePosition {
     at: i64,
     /// 届けた最後の番号。
     seq: i64,
-    /// 番号を振った DB の系譜（クラスタ・タイムライン・表の OID）。DB を前の時点へ復旧したり、別の DB へ戻したりすると
-    /// 変わる。番号だけで比べると、復旧の後に番号が追いついたとき、巻き戻った分を読み飛ばしたまま気付けない。
+    /// 番号を振った DB の系譜（クラスタ・タイムライン・表の OID と注釈）。DB を前の時点へ復旧したり、別の DB へ戻したりすると
+    /// 変わる。番号だけで比べると、復旧の後に番号が追いついたとき、巻き戻った分を読み飛ばしたまま気付けない。ディスクの
+    /// スナップショットを戻したときは変わらないので、運用が表の注釈を書き換える（docs/guides/db-maintenance.md §9）。
     lineage: String,
+    /// 記録の登録（`folder_change_scope.id`）。消えて作り直された登録では、間の記録が無いので使えない。
+    scope: Uuid,
     /// 編集権限の印（[`StorageService::access_mark`]）。
     access: String,
     walk: Option<Walk>,
@@ -134,15 +137,10 @@ struct ScopeRow {
     last_seq: i64,
     /// 記録の系譜（[`ChangePosition::lineage`]）。
     lineage: String,
-}
-
-#[derive(sqlx::FromRow)]
-struct ChangeRow {
-    seq: i64,
-    node_id: Uuid,
-    subject: String,
-    kind: String,
-    recent: bool,
+    /// 記録の準備ができている登録（無ければ、まだ読まれていないか、しばらく読まれず消えた）。
+    scope_id: Option<Uuid>,
+    /// 登録を最後に使った日時を進める時期か。
+    scope_stale: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -182,139 +180,6 @@ enum Step {
     More,
     /// ここで止めて次の呼び出しに回す。
     Stop,
-}
-
-/// 編集権限が変わった相手を、変更の記録に残す（共有・共有リンクの付け外しと同じトランザクションで呼ぶ）。
-///
-/// 閲覧だけの付け外しは、範囲のフォルダが見えている人には何も変えないので残さない。`subject` は `user:<id>`・
-/// `role:<id>#member`・[`ORG_SUBJECT`]。
-pub(super) async fn touch_access(
-    conn: &mut PgConnection,
-    tenant_id: &str,
-    org: &str,
-    node_id: Uuid,
-    subject: &str,
-) -> Result<(), StorageError> {
-    sqlx::query(
-        "INSERT INTO folder_change (tenant_id, org, folder_id, node_id, subject, kind) \
-         SELECT c.tenant_id, c.org, c.ancestor, c.descendant, $4, n.kind \
-         FROM node_closure c JOIN node n ON n.id = c.descendant AND n.tenant_id = $1 AND n.org = $2 \
-         WHERE c.tenant_id = $1 AND c.org = $2 AND c.descendant = $3 AND c.depth > 0 AND NOT n.system \
-         ON CONFLICT (tenant_id, org, folder_id, node_id, subject) \
-         DO UPDATE SET seq = NULL, changed_at = excluded.changed_at",
-    )
-    .bind(tenant_id)
-    .bind(org)
-    .bind(node_id)
-    .bind(subject)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-/// 組織の全員（共有リンクの広い付与）を表す相手。
-pub(super) const ORG_SUBJECT: &str = "org";
-
-/// 移動の権限の付け替え（DB の確定の後）が済んだ印。誰にとっても、その下を出し直す。
-const MOVED_SUBJECT: &str = "*";
-
-/// StorageService を通さずにフォルダの editor を付け外しする所（会話の作業フォルダ）が、付け外しの後に呼ぶ。
-///
-/// 相手がフォルダの変化を取っていれば、中を編集できるかの変化が次の呼び出しで届く。認可には関わらない印なので、残せ
-/// なくても付け外しは失敗にしない（ログに残す）。
-pub async fn note_editor_change(
-    pool: &PgPool,
-    ctx: &AuthContext,
-    folder_id: Uuid,
-    target: &ShareTarget,
-) {
-    let subject = target.local_subject();
-    let noted = async {
-        let mut tx = begin_tenant_tx(pool, ctx.tenant()).await?;
-        touch_access(&mut tx, ctx.tenant_id(), ctx.org(), folder_id, &subject).await?;
-        tx.commit().await?;
-        Ok::<(), StorageError>(())
-    };
-    if let Err(e) = noted.await {
-        tracing::warn!(
-            error.kind = crate::span_err::storage_kind(&e),
-            node_id = %folder_id,
-            "編集権限の変化を、フォルダの変更の記録に残せませんでした"
-        );
-    }
-}
-
-/// 移動の権限の付け替えが済んだことを残す。
-///
-/// 移動は DB の確定の後に新しい親のタプルが付く。その間に読んだ人には、付け替える前の権限（編集できない・見えない）で
-/// 届いている。読まれたことのある（番号の振られた）範囲にだけ残し、移した木を出し直させる。残せなくても移動は失敗に
-/// しない（確定済み。ログに残す）。
-pub(super) async fn note_moved(pool: &PgPool, ctx: &AuthContext, node_id: Uuid) {
-    let noted = async {
-        let mut tx = begin_tenant_tx(pool, ctx.tenant()).await?;
-        sqlx::query(
-            "INSERT INTO folder_change (tenant_id, org, folder_id, node_id, subject, kind) \
-             SELECT c.tenant_id, c.org, c.ancestor, c.descendant, $4, n.kind \
-             FROM node_closure c JOIN node n ON n.id = c.descendant AND n.tenant_id = $1 AND n.org = $2 \
-             WHERE c.tenant_id = $1 AND c.org = $2 AND c.descendant = $3 AND c.depth > 0 \
-               AND NOT n.system AND n.deleted_at IS NULL \
-               AND (SELECT f.seq FROM folder_change f \
-                    WHERE f.tenant_id = $1 AND f.org = $2 AND f.folder_id = c.ancestor \
-                      AND f.seq IS NOT NULL ORDER BY f.seq LIMIT 1) IS NOT NULL \
-             ON CONFLICT (tenant_id, org, folder_id, node_id, subject) \
-             DO UPDATE SET seq = NULL, changed_at = excluded.changed_at",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(node_id)
-        .bind(MOVED_SUBJECT)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok::<(), StorageError>(())
-    };
-    if let Err(e) = noted.await {
-        tracing::warn!(
-            error.kind = crate::span_err::storage_kind(&e),
-            node_id = %node_id,
-            "移動の権限の付け替えを、フォルダの変更の記録に残せませんでした"
-        );
-    }
-}
-
-/// 番号の無いコミット済みの行に番号を振る。まだ残っているかもしれなければ `true`。
-///
-/// ロックは `tx` の終わりまで持つ。書き込み中の行は飛ばす（待たない。その書き込みは確定すると番号なしに戻る）ので、
-/// 書き込みとデッドロックしない。
-async fn number_pending(
-    tx: &mut TenantTx,
-    ctx: &AuthContext,
-    folder_id: Uuid,
-    batch: i64,
-) -> Result<bool, StorageError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('folder_change:' || $1, 0))")
-        .bind(folder_id.to_string())
-        .execute(&mut **tx)
-        .await?;
-    let numbered = sqlx::query(
-        "WITH pending AS MATERIALIZED ( \
-           SELECT node_id, subject FROM folder_change \
-           WHERE tenant_id = $1 AND org = $2 AND folder_id = $3 AND seq IS NULL \
-           ORDER BY changed_at, node_id, subject LIMIT $4 FOR UPDATE SKIP LOCKED), \
-         numbered AS MATERIALIZED ( \
-           SELECT node_id, subject, nextval('folder_change_seq') AS seq FROM pending) \
-         UPDATE folder_change f SET seq = n.seq FROM numbered n \
-         WHERE f.tenant_id = $1 AND f.org = $2 AND f.folder_id = $3 \
-           AND f.node_id = n.node_id AND f.subject = n.subject",
-    )
-    .bind(ctx.tenant_id())
-    .bind(ctx.org())
-    .bind(folder_id)
-    .bind(batch)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
-    Ok(i64::try_from(numbered).unwrap_or(i64::MAX) >= batch)
 }
 
 impl StorageService {
@@ -393,8 +258,31 @@ impl StorageService {
             .await?;
         let access = self.access_mark(ctx, can_edit).await?;
         let mut scope = scope;
-        if matches!(from, ChangesFrom::Start) {
-            scope.last_seq = self.settle_backlog(ctx, folder_id).await?;
+        let from = match from {
+            ChangesFrom::Position(NOT_STARTED) => ChangesFrom::Start,
+            from => from,
+        };
+        let starting = matches!(from, ChangesFrom::Start);
+        if starting {
+            scope.scope_id = self.open_scope(ctx, folder_id, scope.scope_id).await?;
+            if scope.scope_id.is_some() {
+                scope.last_seq = self.settle_backlog(ctx, folder_id).await?;
+            }
+        }
+        if scope.scope_stale && !self.keep_scope(ctx, folder_id).await? {
+            return Err(StorageError::ResyncRequired);
+        }
+        if starting && scope.scope_id.is_none() {
+            // 登録の前から書いているトランザクションがまだ終わらない。空のまま、次の呼び出しで続ける。
+            self.audit_changes(ctx, folder_id, 0, trace_id).await?;
+            return Ok(FolderChangesPage {
+                folder_name: scope.name,
+                folder_can_edit: can_edit,
+                entries: Vec::new(),
+                next: NOT_STARTED.into(),
+                has_more: true,
+                listing: true,
+            });
         }
         let mut pos = start_position(from, &scope, folder_id, &access)?;
         let listing = pos.walk.as_ref().is_some_and(|w| w.listing);
@@ -439,18 +327,7 @@ impl StorageService {
             )
             .await?;
         }
-        self.audit
-            .record(
-                ctx,
-                AuditEntry {
-                    action: AuditAction::FolderChangesList,
-                    object_type: "folder",
-                    object_id: &folder_id.to_string(),
-                    decision: Decision::Allow,
-                    trace_id,
-                    metadata: json!({ "returned": out.entries.len() }),
-                },
-            )
+        self.audit_changes(ctx, folder_id, out.entries.len(), trace_id)
             .await?;
         tracing::Span::current().record("count", out.entries.len());
         Ok(FolderChangesPage {
@@ -462,6 +339,28 @@ impl StorageService {
             has_more,
             listing,
         })
+    }
+
+    async fn audit_changes(
+        &self,
+        ctx: &AuthContext,
+        folder_id: Uuid,
+        returned: usize,
+        trace_id: Option<&str>,
+    ) -> Result<(), StorageError> {
+        self.audit
+            .record(
+                ctx,
+                AuditEntry {
+                    action: AuditAction::FolderChangesList,
+                    object_type: "folder",
+                    object_id: &folder_id.to_string(),
+                    decision: Decision::Allow,
+                    trace_id,
+                    metadata: json!({ "returned": returned }),
+                },
+            )
+            .await
     }
 
     /// 生きているフォルダを引く。ファイル・システム領域・無いものは区別しない。
@@ -478,8 +377,12 @@ impl StorageService {
                      FROM folder_change_seq s) AS last_seq, \
                     concat_ws(':', (SELECT system_identifier FROM pg_control_system()), \
                               left(pg_walfile_name(pg_current_wal_lsn()), 8), \
-                              'folder_change'::regclass::oid) AS lineage \
+                              'folder_change'::regclass::oid, \
+                              obj_description('folder_change'::regclass, 'pg_class')) AS lineage, \
+                    w.id AS scope_id, coalesce(w.used_at < now() - interval '1 day', false) AS scope_stale \
              FROM node n \
+             LEFT JOIN folder_change_scope w \
+               ON w.tenant_id = $3 AND w.org = $2 AND w.folder_id = n.id AND w.ready \
              WHERE n.id = $1 AND n.org = $2 AND n.tenant_id = $3 \
                AND n.kind = 'folder' AND n.deleted_at IS NULL AND NOT n.system",
         )
@@ -490,34 +393,6 @@ impl StorageService {
         .await?;
         tx.commit().await?;
         row.ok_or(StorageError::NotFound)
-    }
-
-    /// 全件一覧の前に、溜まっている変更に番号を振り、一覧の開始位置を返す。
-    ///
-    /// 一覧はこの後で読むので、ここで番号を振った変更はすべて一覧に入っている。振らないまま始めると、一覧の後の続きで
-    /// 同じものがもう一度届く（振り残しは、二度届くだけで取りこぼしにはならない）。
-    async fn settle_backlog(
-        &self,
-        ctx: &AuthContext,
-        folder_id: Uuid,
-    ) -> Result<i64, StorageError> {
-        for _ in 0..BACKLOG_ROUNDS {
-            let mut tx = begin_tenant_tx(&self.db, ctx.tenant()).await?;
-            let more = number_pending(&mut tx, ctx, folder_id, BACKLOG_BATCH).await?;
-            tx.commit().await?;
-            if !more {
-                break;
-            }
-        }
-        let mut tx = begin_tenant_tx(&self.db, ctx.tenant()).await?;
-        // querylint: allow(schema/unknown-table) folder_change_seq は表ではなく順序（0182 が作る）
-        let last = sqlx::query_scalar(
-            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM folder_change_seq",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(last)
     }
 
     /// 中のものを編集できるかに関わる、本人の側の状態の印。範囲のフォルダを編集できれば中は全部編集できるので、ロールは
@@ -621,45 +496,11 @@ impl StorageService {
         out: &mut Collect,
     ) -> Result<Step, StorageError> {
         let want = out.room();
-        let mut tx = begin_tenant_tx(&self.db, ctx.tenant()).await?;
-        // 変更が無いときは、索引を 2 か所のぞくだけで終わる。EXISTS にすると、当たる行が多いと見込んだプランナが表を
-        // 頭から読む（当たる行が無いので、ほかのフォルダの分まで全部読む）。索引の順の先頭の 1 件を引く形で書く。
-        let (pending, newer): (bool, bool) = sqlx::query_as(
-            "SELECT (SELECT changed_at FROM folder_change \
-                     WHERE tenant_id = $1 AND org = $2 AND folder_id = $3 AND seq IS NULL \
-                     ORDER BY changed_at LIMIT 1) IS NOT NULL, \
-                    (SELECT seq FROM folder_change \
-                     WHERE tenant_id = $1 AND org = $2 AND folder_id = $3 AND seq > $4 \
-                     ORDER BY seq LIMIT 1) IS NOT NULL",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(folder_id)
-        .bind(pos.seq)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !pending && !newer {
-            tx.commit().await?;
+        let Some((mut rows, unnumbered)) =
+            self.changes_after(ctx, folder_id, pos.seq, want).await?
+        else {
             return Ok(Step::Done);
-        }
-        let unnumbered = pending && number_pending(&mut tx, ctx, folder_id, NUMBER_BATCH).await?;
-        let mut rows: Vec<ChangeRow> = sqlx::query_as(
-            "SELECT seq, node_id, subject, kind, \
-                    changed_at > clock_timestamp() - make_interval(secs => $6) AS recent \
-             FROM folder_change \
-             WHERE tenant_id = $1 AND org = $2 AND folder_id = $3 AND seq > $4 \
-             ORDER BY seq LIMIT $5",
-        )
-        .bind(ctx.tenant_id())
-        .bind(ctx.org())
-        .bind(folder_id)
-        .bind(pos.seq)
-        .bind(i64::try_from(want).unwrap_or(i64::MAX))
-        .bind(SETTLE_SECS)
-        .fetch_all(&mut *tx)
-        .await?;
-        // 番号を振るロックと接続を、OpenFGA への問い合わせの間は持たない。
-        tx.commit().await?;
+        };
         let full = rows.len() == want;
         // 本人に関わる権限の変化があれば、そこまでを処理して、その下の出し直しに移る（後ろの行の判定を無駄にしない）。
         let walk = if let Some(i) = self
@@ -673,7 +514,8 @@ impl StorageService {
         };
         let ids: Vec<Uuid> = rows
             .iter()
-            .filter(|r| r.subject.is_empty())
+            .chain(&walk)
+            .filter(|r| r.is_state() || r.awaits_parent())
             .map(|r| r.node_id)
             .collect();
         // 今も範囲の中にあるものの状態（変化の行を読んだ後に引くので、行より新しいことはあっても古いことは無い）。
@@ -699,6 +541,15 @@ impl StorageService {
             nodes
         };
 
+        // 親のタプルがまだ付いていない移動があれば、その手前までを処理して止める。
+        let mut walk = walk;
+        let unsettled = self
+            .first_unsettled(ctx, &rows, walk.as_ref(), &nodes)
+            .await?;
+        if let Some(i) = unsettled {
+            rows.truncate(i);
+            walk = None;
+        }
         let targets: Vec<(NodeKind, Uuid)> = nodes
             .iter()
             .filter(|n| n.deleted_at.is_none())
@@ -707,9 +558,17 @@ impl StorageService {
         let seen = self.see(ctx, &targets).await?;
         let mut seen: HashMap<Uuid, Seen> = targets.iter().map(|(_, id)| *id).zip(seen).collect();
         let mut nodes: HashMap<Uuid, NodeRow> = nodes.into_iter().map(|n| (n.id, n)).collect();
+        let mut done: HashSet<Uuid> = HashSet::new();
 
         for row in rows {
-            if !row.subject.is_empty() {
+            let gone = nodes
+                .get(&row.node_id)
+                .is_none_or(|n| n.deleted_at.is_some());
+            // 権限の行と、同じページでもう返したものは飛ばす。範囲に無いものの移動の印は、変化の行が別に伝える。
+            if !row.is_state()
+                || done.contains(&row.node_id)
+                || (row.subject == MOVED_SUBJECT && gone)
+            {
                 pos.seq = row.seq;
                 continue;
             }
@@ -733,7 +592,11 @@ impl StorageService {
                 }
             };
             out.entries.push(entry);
+            done.insert(row.node_id);
             pos.seq = row.seq;
+        }
+        if unsettled.is_some() {
+            return Ok(Step::Stop);
         }
         if let Some(row) = walk {
             pos.seq = row.seq;
@@ -790,6 +653,50 @@ impl StorageService {
             .collect())
     }
 
+    /// 最近の移動の印のうち、新しい親のタプルがまだ付いていない最初の行の位置（`walk` は `rows` の次の位置）。
+    async fn first_unsettled(
+        &self,
+        ctx: &AuthContext,
+        rows: &[ChangeRow],
+        walk: Option<&ChangeRow>,
+        nodes: &[NodeRow],
+    ) -> Result<Option<usize>, StorageError> {
+        let ns = ctx.ns();
+        let mut at = Vec::new();
+        let mut ask = Vec::new();
+        for (i, r) in rows.iter().chain(walk).enumerate() {
+            if !r.awaits_parent() || !r.recent {
+                continue;
+            }
+            let Some(n) = nodes
+                .iter()
+                .find(|n| n.id == r.node_id && n.deleted_at.is_none())
+            else {
+                continue;
+            };
+            let Some(parent) = n.parent_id else { continue };
+            at.push(i);
+            ask.push(CheckTuple {
+                subject: Subject::object(&ns.folder(&parent.to_string())),
+                relation: Relation::Parent,
+                object: node_fga_object(&ns, parse_kind(&n.kind)?, n.id),
+            });
+        }
+        if ask.is_empty() {
+            return Ok(None);
+        }
+        let there = self
+            .authz
+            .batch_check(&ask, Consistency::HigherConsistency)
+            .await?;
+        if there.len() != ask.len() {
+            return Err(StorageError::Integrity(
+                "batch_check の応答数が問い数と一致しません".into(),
+            ));
+        }
+        Ok(at.into_iter().zip(there).find(|(_, t)| !t).map(|(i, _)| i))
+    }
+
     /// 本人が中を編集できるかに関わる、最初の権限の行（ほかの人の共有が変わったことは明かさない）。
     ///
     /// 範囲のフォルダを編集できる人は、中の共有に依らず全部編集できるので、移動の付け替えの印だけを見る。ロールの
@@ -837,7 +744,8 @@ impl StorageService {
         let me = ctx.principal().id.as_str();
         Ok(rows.iter().position(|r| match r.subject.as_str() {
             "" => false,
-            MOVED_SUBJECT => true,
+            // ファイルの移動は、そのファイルだけを返せば足りる。
+            MOVED_SUBJECT => r.kind == NodeKind::Folder.as_str(),
             _ if folder_can_edit => false,
             ORG_SUBJECT => true,
             s => s
@@ -859,12 +767,15 @@ fn start_position(
         after: None,
         listing,
     };
+    // 登録が無いのは、しばらく読まれずに消えたとき（始めるときは、呼ぶ側が先に登録する）。
+    let scope_id = scope.scope_id.ok_or(StorageError::ResyncRequired)?;
     let raw = match from {
         ChangesFrom::Start => {
             return Ok(ChangePosition {
                 at: scope.now.timestamp_micros(),
                 seq: scope.last_seq,
                 lineage: scope.lineage.clone(),
+                scope: scope_id,
                 access: access.to_owned(),
                 walk: Some(whole(true)),
             })
@@ -879,6 +790,7 @@ fn start_position(
     if pos.at < oldest.timestamp_micros()
         || pos.seq > scope.last_seq
         || pos.lineage != scope.lineage
+        || pos.scope != scope_id
     {
         return Err(StorageError::ResyncRequired);
     }
@@ -917,6 +829,8 @@ mod tests {
             now: Utc::now(),
             last_seq: 100,
             lineage: "db-1".into(),
+            scope_id: Some(Uuid::from_u128(1)),
+            scope_stale: false,
         }
     }
 
@@ -925,6 +839,7 @@ mod tests {
             at: (scope.now - chrono::Duration::days(days)).timestamp_micros(),
             seq,
             lineage: scope.lineage.clone(),
+            scope: Uuid::from_u128(1),
             access: "editor".into(),
             walk: None,
         })
@@ -952,6 +867,17 @@ mod tests {
             ..scope()
         };
         let before = at(&s, 0, 100);
+        // 登録が消えた・作り直された後の、前の登録の位置。
+        for scope_id in [None, Some(Uuid::from_u128(2))] {
+            let other = ScopeRow {
+                scope_id,
+                ..scope()
+            };
+            assert!(matches!(
+                start_position(ChangesFrom::Position(&before), &other, id, "editor"),
+                Err(StorageError::ResyncRequired)
+            ));
+        }
         assert!(matches!(
             start_position(ChangesFrom::Position(&before), &restored, id, "editor"),
             Err(StorageError::ResyncRequired)

@@ -132,7 +132,7 @@ impl StorageService {
                         .delete_tuple(&ns.user(user_id), role.relation_via_link(), &obj)
                         .await?;
                     if role == ShareRole::Editor {
-                        folder_changes::touch_access(
+                        folder_change_record::touch_access(
                             &mut tx,
                             ctx.tenant_id(),
                             ctx.org(),
@@ -240,7 +240,7 @@ impl StorageService {
                 .delete_tuple(&ns.user(user_id), role.relation_via_link(), obj)
                 .await?;
             if role == ShareRole::Editor {
-                folder_changes::touch_access(
+                folder_change_record::touch_access(
                     tx,
                     tenant_id,
                     org,
