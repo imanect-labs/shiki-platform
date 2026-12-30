@@ -205,6 +205,16 @@ impl ShareTarget {
         }
     }
 
+    /// 直接の共有の写し（`node_direct_share.subject`）に入れる、テナント名を含まない形。
+    ///
+    /// テナントは行の `tenant_id` 列が持つ。ここに含めると、列だけを付け替えるテナント移行で古い名前が残る。
+    pub fn local_subject(&self) -> String {
+        match self {
+            ShareTarget::User { id } => format!("user:{id}"),
+            ShareTarget::Role { id } => format!("role:{id}#member"),
+        }
+    }
+
     /// OpenFGA Read で得た subject 文字列を共有先へ戻す。
     /// `user:<tenant>|<id>` → User、`role:<tenant>|<id>#member` → Role。
     /// 共有相手として解釈できない subject（他テナント・owner の user・parent の folder 等）は `None`。

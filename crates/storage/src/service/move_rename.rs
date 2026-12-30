@@ -3,6 +3,7 @@
 //! `service.rs`（親）が持つ struct/フィールド/自由関数を `use super::*` で参照する。
 
 // 分割した impl ブロック。親 `service.rs` の struct/フィールド/自由関数/型 import を総取りする。
+use super::lock_set::{lock_nodes, LockMode, LockSpec};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::tuple_commit::run_to_end;
@@ -91,40 +92,20 @@ impl StorageService {
 
         let mut tx = self.db.begin().await?;
         // PIT-16: 移動時は「移動サブツリー ∪ 移動先の祖先列」を id 昇順ロック（祖先ロック下の単一 txn）。
-        // rename だけなら対象 1 行で足りる。
-        let lock_ids: Vec<Uuid> = if new_parent.is_some() {
-            let mut ids: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT descendant FROM node_closure WHERE tenant_id = $1 AND org = $2 AND ancestor = $3",
-            )
-            .bind(ctx.tenant_id())
-            .bind(ctx.org())
-            .bind(node_id)
-            .fetch_all(&mut *tx)
-            .await?;
-            if let Some(Some(p)) = new_parent {
-                let anc: Vec<Uuid> = sqlx::query_scalar(
-                    "SELECT ancestor FROM node_closure WHERE tenant_id = $1 AND org = $2 AND descendant = $3",
-                )
-                .bind(ctx.tenant_id())
-                .bind(ctx.org())
-                .bind(p)
-                .fetch_all(&mut *tx)
-                .await?;
-                ids.extend(anc);
-            }
-            ids
-        } else {
-            vec![node_id]
+        // rename だけなら対象 1 行で足りる。集合は押さえた後に読み直して確かめる（押さえる前に移動先の祖先が
+        // 変わると、昇順を外れて新しい祖先を取りに行く・#1205）。
+        let spec = match new_parent {
+            Some(target) => LockSpec {
+                ancestors_of: target,
+                subtree_of: Some(node_id),
+                extra: None,
+            },
+            None => LockSpec {
+                extra: Some(node_id),
+                ..LockSpec::default()
+            },
         };
-        sqlx::query(
-            "SELECT id FROM node \
-             WHERE id = ANY($1) AND org = $2 AND tenant_id = $3 ORDER BY id FOR UPDATE",
-        )
-        .bind(&lock_ids)
-        .bind(ctx.org())
-        .bind(ctx.tenant_id())
-        .fetch_all(&mut *tx)
-        .await?;
+        lock_nodes(&mut tx, ctx, spec, LockMode::Update).await?;
 
         // Lb76B: ロック取得後に**最新状態を再読込**する。並行 move とオーバーラップした際、
         // ロック前に読んだ stale な親/名前を使うと、FGA の parent タプルが DB とずれる

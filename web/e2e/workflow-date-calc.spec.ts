@@ -49,6 +49,7 @@ async function stepOutput(page: Page, id: string, runId: string, node: string): 
   return ((await res.json()) as { output: Record<string, unknown> }).output;
 }
 
+/// 実行が終わるまで待ち、終わった状態を返す（取り消しも終わり。待ち続けずに呼び出し側の確認で落とす）。
 async function waitEnd(page: Page, id: string, runId: string): Promise<string> {
   let status = "";
   await expect
@@ -56,7 +57,7 @@ async function waitEnd(page: Page, id: string, runId: string): Promise<string> {
       async () => {
         status = ((await (await page.request.get(`/api/workflows/${id}/runs/${runId}`)).json()) as { status: string })
           .status;
-        return ["succeeded", "failed"].includes(status);
+        return ["succeeded", "failed", "cancelled"].includes(status);
       },
       { timeout: 90_000 },
     )
@@ -232,13 +233,14 @@ test("スケジュールの実行: 予定の日時は分の境目の予定の時
       { timeout: 150_000, intervals: [5_000], message: "毎分のスケジュールで実行される" },
     )
     .toBe(true);
-  // 次の分の実行を待たない（片付けで止める）。
+  // 終わるのを待ってから止める（「権限も取り消す」停止は、動いている自動実行を取り消す・BUG-131）。
+  expect(await waitEnd(page, id, runId)).toBe("succeeded");
+  // 次の分からは実行させない。
   const off = await page.request.post(`/api/workflows/${id}/disable`, {
     headers: await csrfHeaders(page),
     data: { revoke_delegations: true },
   });
   expect(off.ok(), await off.text()).toBeTruthy();
-  expect(await waitEnd(page, id, runId)).toBe("succeeded");
   const seen = (await stepOutput(page, id, runId, "seen")) as {
     run: { scheduled_at: string; started_at: string };
     trigger: unknown;

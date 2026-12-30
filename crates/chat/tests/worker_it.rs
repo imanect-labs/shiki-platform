@@ -26,6 +26,9 @@ use llm_gateway::{
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
 
+mod isolated_db;
+use isolated_db::IsolatedDb;
+
 struct AllowAll;
 
 #[async_trait]
@@ -405,7 +408,7 @@ async fn system_prompt_carries_todays_date_from_run_creation() {
 async fn custom_instructions_reach_the_model_in_system_prompt() {
     for classic_rag in [false, true] {
         // 経路ごとに専用 DB（ほかのテストのワーカーに run を拾わせない＝確かめたい経路で生成させる）。
-        let Some(pool) = isolated_setup("custom_instr").await else {
+        let Some((pool, _db)) = isolated_setup("custom_instr").await else {
             return;
         };
         let tenant = format!("t-{}", uuid::Uuid::new_v4());
@@ -505,7 +508,7 @@ async fn custom_instructions_reach_the_model_in_system_prompt() {
 async fn messages_sent_during_generation_are_queued_and_run_in_order() {
     // 専用 DB（共有 DB だと、ほかのテストのワーカーがこのスレッドの run を claim したまま、その
     // テストの終わりとともに消え、リースが切れるまで run が進まない＝待ちが尽きて落ちる）。
-    let Some(pool) = isolated_setup("chat_queue_order").await else {
+    let Some((pool, _db)) = isolated_setup("chat_queue_order").await else {
         return;
     };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
@@ -764,33 +767,63 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn isolated_setup(prefix: &str) -> Option<PgPool> {
-    let Ok(db_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
-        eprintln!("STORAGE_TEST_DATABASE_URL 未設定のためスキップ");
-        return None;
-    };
-    let admin = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Postgres へ接続できること");
-    let name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .expect("テスト用 DB を作れること");
-    let mut url = reqwest::Url::parse(&db_url).expect("DB URL");
-    url.set_path(&name);
+/// 専用 DB（持ち主の `IsolatedDb` が抜けるときに消える）と、そこへのプールを返す。
+/// 返した `IsolatedDb` はテストの終わりまで束縛しておくこと（`_` に捨てるとすぐ消える）。
+async fn isolated_setup(prefix: &str) -> Option<(PgPool, IsolatedDb)> {
+    let db = IsolatedDb::create(prefix).await?;
     let pool = PgPoolOptions::new()
         .max_connections(5)
-        .connect(url.as_str())
+        .connect(db.url())
         .await
         .expect("テスト用 DB へ接続できること");
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
+    Some((pool, db))
+}
+
+/// 専用 DB の持ち主は、接続が握られたままテストが panic しても DB を消す（#990 の回帰）。
+/// 片付けが `Drop` から外れると、ほかのテストは通ったまま DB だけが溜まるので、ここで直接確かめる。
+///
+/// 接続は親タスクが握り続ける（持ち主より先に返らないようにする）。子タスクは持ち主だけを持って
+/// わざと panic し、その panic の内容まで確かめる（ほかの理由の panic で通らないように）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn isolated_db_is_dropped_even_when_the_test_panics_holding_a_connection() {
+    const MESSAGE: &str = "わざと落とす（片付けの確認）";
+    let Ok(admin_url) = shiki_testenv::var("STORAGE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, db) = isolated_setup("chat_drop_on_panic")
         .await
-        .expect("マイグレーション適用");
-    Some(pool)
+        .expect("専用 DB を作れること");
+    let name = db.name().to_string();
+    let held = pool.acquire().await.expect("接続を借りられること");
+    let outcome = tokio::spawn(async move {
+        let _db = db;
+        panic!("{MESSAGE}");
+    })
+    .await;
+    let payload = outcome.expect_err("子タスクは panic する").into_panic();
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied());
+    assert_eq!(message, Some(MESSAGE), "わざと起こした panic で終わる");
+
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&admin_url)
+        .await
+        .expect("Postgres へ接続できること");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_database WHERE datname = $1")
+        .bind(&name)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    assert_eq!(
+        left, 0,
+        "接続が握られたままでも、panic のあと専用 DB {name} が消えていること"
+    );
+    // 接続は持ち主が消えるまで握っていた（FORCE で切られている）。
+    drop(held);
 }
 
 /// どの要求にも 400 を返す OpenAI 互換のエンドポイント（プロバイダの拒否を再現する）。
@@ -820,7 +853,7 @@ async fn rejecting_provider() -> String {
 /// `LlmError::Config("unknown model")` を返すので、それで拒否を起こす。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejected_generation_fails_once_without_retrying() {
-    let Some(pool) = isolated_setup("chat_rejected").await else {
+    let Some((pool, _db)) = isolated_setup("chat_rejected").await else {
         return;
     };
     let tenant = format!("t-{}", uuid::Uuid::new_v4());
@@ -924,7 +957,7 @@ async fn rejected_generation_fails_once_without_retrying() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ui_reference_is_offered_only_when_yui_is_enabled() {
     // 生成ジョブの待ち行列を他のテストのワーカーと共有しない（設定の違うワーカーに拾われない）。
-    let Some(pool) = isolated_setup("chat_yui").await else {
+    let Some((pool, _db)) = isolated_setup("chat_yui").await else {
         return;
     };
     let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
@@ -1001,7 +1034,7 @@ async fn ui_reference_is_offered_only_when_yui_is_enabled() {
     assert!(observed.contains("```ui\npie "), "作例を含む: {observed}");
 
     // 書かせない構成は別の DB で（上のワーカーに拾われない）。
-    let Some(pool) = isolated_setup("chat_yui_off").await else {
+    let Some((pool, _db)) = isolated_setup("chat_yui_off").await else {
         return;
     };
     let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)
@@ -1031,7 +1064,7 @@ async fn stop_reason_reaches_done_event_and_message() {
     use chat::{Role, StopReason};
 
     // 設定（手数の上限・提示するツール）が違うワーカーにジョブを拾わせない。
-    let Some(pool) = isolated_setup("chat_stop").await else {
+    let Some((pool, _db)) = isolated_setup("chat_stop").await else {
         return;
     };
     let store = ChatStore::connect(pool.clone(), Arc::new(AllowAll), None)

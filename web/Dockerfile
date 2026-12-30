@@ -50,9 +50,17 @@ ENV NEXT_PUBLIC_GATEWAY_ORIGIN=${NEXT_PUBLIC_GATEWAY_ORIGIN} \
     NEXT_PUBLIC_OIDC_ISSUER=${NEXT_PUBLIC_OIDC_ISSUER} \
     NEXT_PUBLIC_COLLAB_WS_ORIGIN=${NEXT_PUBLIC_COLLAB_WS_ORIGIN}
 
+# このイメージのコミット。画面のエラーの記録の `release` に載る（src/lib/web-error.ts）。未指定なら載らない。
+ARG SHIKI_BUILD_COMMIT=
+ENV SHIKI_BUILD_COMMIT=${SHIKI_BUILD_COMMIT}
+
+# 0 を渡すと対応表（source map）を作らない（next.config.mjs）。エラーの記録は圧縮後の位置だけになる。
+ARG SHIKI_SOURCE_MAPS=1
+ENV SHIKI_SOURCE_MAPS=${SHIKI_SOURCE_MAPS}
+
 ENV NODE_ENV=production
-# prebuild(gen:api) を飛ばして next build だけ走らせる。
-RUN pnpm exec next build
+# prebuild(gen:api) を飛ばして next build だけ走らせる。対応表を作らないときも、下の COPY のために置き場所だけは作る。
+RUN pnpm exec next build && mkdir -p .next/source-maps
 
 # ----------------------------------------------------------------
 FROM node:22-bookworm-slim AS runner
@@ -65,6 +73,8 @@ USER node
 # standalone 出力は実際に使う node_modules だけを含む自己完結セット。
 COPY --from=builder --chown=node:node /app/.next/standalone ./
 COPY --from=builder --chown=node:node /app/.next/static ./.next/static
+# エラーの記録の位置を元の行に戻す対応表（src/lib/source-position.ts）。**`.next/static` の下に置かない**（公開される）。
+COPY --from=builder --chown=node:node /app/.next/source-maps ./.next/source-maps
 # web/public は存在しないので COPY しない（作ったら足すこと。無い状態で COPY すると
 # ビルドが失敗する）。
 

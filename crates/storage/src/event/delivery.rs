@@ -17,9 +17,26 @@ use sqlx::PgConnection;
 use super::{OutboxEvent, OutboxRow};
 use crate::error::StorageError;
 
+/// 台帳コンシューマの claim が outbox の行に取るロック。
+///
+/// 台帳のコンシューマは互いに独立で、同じ行を別々に配送してよい。それでも行ロックが衝突すると
+/// `SKIP LOCKED` が相手の処理中の行を飛ばし、配送が相手の Tx の長さ（＋自分の周期）だけ遅れる。そこで、
+/// 同じコンシューマの並行を別の手段で防いでいる claim は、他のコンシューマの claim と衝突しないロックで取る。
+/// どちらのロックも GC の `DELETE`（`FOR UPDATE`）とは衝突し、処理中の行は消えない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimLock {
+    /// `FOR NO KEY UPDATE`。行ロックそのもので同じコンシューマの並行の claim を排他する（既定）。
+    /// 同じロックを取る別のコンシューマの行も飛ばす。
+    Exclusive,
+    /// `FOR KEY SHARE`。行ロックでは排他しない。**同じ Tx で先に
+    /// [`lock_consumer_seq`](super::lock_consumer_seq) を取り、同じコンシューマの claim を直列化している
+    /// 呼び出し側だけが使う**（取らずに使うと、並行の claim が同じ行を二重に処理する）。
+    Serialized,
+}
+
 /// 指定コンシューマがまだ配送していない未処理イベントを FIFO で `limit` 件まで取り出す。
 ///
-/// [`claim`](super::claim) と同じく `FOR UPDATE SKIP LOCKED` で同時実行の二重取得を防ぐが、判定を
+/// [`claim`](super::claim) と同じく行ロック＋`SKIP LOCKED` で同時実行の二重取得を防ぐが、判定を
 /// `processed_at` 破壊的消費ではなく **`NOT EXISTS(outbox_delivery for consumer)`** で行う。
 /// 存在性ベースの anti-join なので id 順・コミット順に依存せず、**後からコミットした小さい id の
 /// 行も次スキャンで拾える**（単純 last_seq カーソルの「未コミット飛び越し」問題を回避）。
@@ -34,27 +51,10 @@ pub async fn claim_undelivered(
     consumer: &str,
     limit: i64,
 ) -> Result<Vec<OutboxEvent>, StorageError> {
-    let rows: Vec<OutboxRow> = sqlx::query_as(
-        "SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id, \
-                o.payload, o.created_at, coalesce(n.system, false) AS system \
-         FROM storage_event_outbox o \
-         LEFT JOIN node n ON n.id = o.node_id \
-         WHERE NOT EXISTS ( \
-             SELECT 1 FROM outbox_delivery d \
-             WHERE d.consumer = $1 AND d.event_id = o.id \
-         ) \
-         ORDER BY o.id \
-         FOR UPDATE OF o SKIP LOCKED \
-         LIMIT $2",
-    )
-    .bind(consumer)
-    .bind(limit)
-    .fetch_all(conn)
-    .await?;
-    Ok(rows.into_iter().map(OutboxRow::into_event).collect())
+    claim_undelivered_after(conn, consumer, 0, limit, ClaimLock::Exclusive).await
 }
 
-/// [`claim_undelivered`] の、`after_id` より大きい id だけを見る版（走査の下限つき）。
+/// [`claim_undelivered`] の、`after_id` より大きい id だけを見る版（走査の下限つき・行ロックを選べる）。
 ///
 /// 配送済みの全行を毎回走査しないための近道（[`ClaimHints`] が下限を決める）。`after_id` 以下で後から
 /// コミットした行は、定期的な全走査（下限 0）で拾う（取りこぼさない・遅れて届くだけ）。
@@ -63,38 +63,89 @@ pub async fn claim_undelivered_after(
     consumer: &str,
     after_id: i64,
     limit: i64,
+    lock: ClaimLock,
 ) -> Result<Vec<OutboxEvent>, StorageError> {
-    if after_id <= 0 {
-        return claim_undelivered(conn, consumer, limit).await;
+    let bounded = after_id > 0;
+    // ロックの強さと下限の有無だけが違う。SQL の検査（querylint）が読めるよう、組み立てずに書き下す。
+    let query = match (bounded, lock) {
+        // tenant-sql: allow(台帳コンシューマの claim は全テナント横断。配送先の権限は受け取る側が見る)
+        // org-sql: allow(台帳コンシューマの claim は org を跨ぐ。配送先の権限は受け取る側が見る)
+        (false, ClaimLock::Exclusive) => sqlx::query_as::<_, OutboxRow>(
+            "SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id, \
+                    o.payload, o.created_at, coalesce(n.system, false) AS system \
+             FROM storage_event_outbox o \
+             LEFT JOIN node n ON n.id = o.node_id \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM outbox_delivery d \
+                 WHERE d.consumer = $1 AND d.event_id = o.id \
+             ) \
+             ORDER BY o.id \
+             FOR NO KEY UPDATE OF o SKIP LOCKED \
+             LIMIT $2",
+        ),
+        // tenant-sql: allow(台帳コンシューマの claim は全テナント横断。配送先の権限は受け取る側が見る)
+        // org-sql: allow(台帳コンシューマの claim は org を跨ぐ。配送先の権限は受け取る側が見る)
+        (false, ClaimLock::Serialized) => sqlx::query_as::<_, OutboxRow>(
+            "SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id, \
+                    o.payload, o.created_at, coalesce(n.system, false) AS system \
+             FROM storage_event_outbox o \
+             LEFT JOIN node n ON n.id = o.node_id \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM outbox_delivery d \
+                 WHERE d.consumer = $1 AND d.event_id = o.id \
+             ) \
+             ORDER BY o.id \
+             FOR KEY SHARE OF o SKIP LOCKED \
+             LIMIT $2",
+        ),
+        // tenant-sql: allow(台帳コンシューマの claim は全テナント横断。配送先の権限は受け取る側が見る)
+        // org-sql: allow(台帳コンシューマの claim は org を跨ぐ。配送先の権限は受け取る側が見る)
+        (true, ClaimLock::Exclusive) => sqlx::query_as::<_, OutboxRow>(
+            "SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id, \
+                    o.payload, o.created_at, coalesce(n.system, false) AS system \
+             FROM storage_event_outbox o \
+             LEFT JOIN node n ON n.id = o.node_id \
+             WHERE o.id > $3 AND NOT EXISTS ( \
+                 SELECT 1 FROM outbox_delivery d \
+                 WHERE d.consumer = $1 AND d.event_id = o.id \
+             ) \
+             ORDER BY o.id \
+             FOR NO KEY UPDATE OF o SKIP LOCKED \
+             LIMIT $2",
+        ),
+        // tenant-sql: allow(台帳コンシューマの claim は全テナント横断。配送先の権限は受け取る側が見る)
+        // org-sql: allow(台帳コンシューマの claim は org を跨ぐ。配送先の権限は受け取る側が見る)
+        (true, ClaimLock::Serialized) => sqlx::query_as::<_, OutboxRow>(
+            "SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id, \
+                    o.payload, o.created_at, coalesce(n.system, false) AS system \
+             FROM storage_event_outbox o \
+             LEFT JOIN node n ON n.id = o.node_id \
+             WHERE o.id > $3 AND NOT EXISTS ( \
+                 SELECT 1 FROM outbox_delivery d \
+                 WHERE d.consumer = $1 AND d.event_id = o.id \
+             ) \
+             ORDER BY o.id \
+             FOR KEY SHARE OF o SKIP LOCKED \
+             LIMIT $2",
+        ),
+    };
+    let mut query = query.bind(consumer).bind(limit);
+    if bounded {
+        query = query.bind(after_id);
     }
-    let rows: Vec<OutboxRow> = sqlx::query_as(
-        "SELECT o.id, o.org, o.tenant_id, o.node_id, o.version, o.op, o.actor, o.trace_id, \
-                o.payload, o.created_at, coalesce(n.system, false) AS system \
-         FROM storage_event_outbox o \
-         LEFT JOIN node n ON n.id = o.node_id \
-         WHERE o.id > $3 AND NOT EXISTS ( \
-             SELECT 1 FROM outbox_delivery d \
-             WHERE d.consumer = $1 AND d.event_id = o.id \
-         ) \
-         ORDER BY o.id \
-         FOR UPDATE OF o SKIP LOCKED \
-         LIMIT $2",
-    )
-    .bind(consumer)
-    .bind(limit)
-    .bind(after_id)
-    .fetch_all(conn)
-    .await?;
+    let rows = query.fetch_all(conn).await?;
     Ok(rows.into_iter().map(OutboxRow::into_event).collect())
 }
 
 /// 1 つのテーブルの未配送のイベントを、**ロック待ちをして**（`SKIP LOCKED` を使わず）id 順に取り出す。
 ///
-/// 通常の claim は他のコンシューマが掴んでいる行を飛ばし（`SKIP LOCKED`）、[`ClaimHints`] の下限で
+/// 通常の claim は衝突するロックで掴まれている行を飛ばし（`SKIP LOCKED`・[`ClaimLock`]）、[`ClaimHints`] の下限で
 /// 後からコミットした小さい id の行を遅れて拾う。それでは「呼んだ時点でコミット済みの、このテーブルの
 /// イベントを全部」を約束できない。スナップショット読取の前の採番（data の `catch_up_stream`）はそれが
-/// 要るので、テーブルで絞り、他の Tx が掴んでいる行はその Tx の終わりを待って取る。待ちの上限は呼び出し側の
-/// `lock_timeout` で決める。
+/// 要るので、テーブルで絞り、衝突するロックを持つ Tx があればその終わりを待って取る。待ちの上限は呼び出し側の
+/// `lock_timeout` で決める。行ロックは [`ClaimLock::Serialized`] と同じ `FOR KEY SHARE` なので、
+/// **同じ Tx で先に [`lock_consumer_seq`](super::lock_consumer_seq) を取っておくこと**（他のコンシューマの
+/// 処理中の行は待たない。待つのは GC が消している行と、`FOR UPDATE` で claim する旧版のレプリカだけ）。
 pub async fn claim_table_undelivered(
     conn: &mut PgConnection,
     consumer: &str,
@@ -116,7 +167,7 @@ pub async fn claim_table_undelivered(
                WHERE d.tenant_id = o.tenant_id AND d.consumer = $1 AND d.event_id = o.id \
            ) \
          ORDER BY o.id \
-         FOR UPDATE OF o \
+         FOR KEY SHARE OF o \
          LIMIT $5",
     )
     .bind(consumer)
@@ -329,7 +380,7 @@ impl ClaimHints {
 
 /// [`ClaimHints`] を使って claim する（アイドル時は走査しない・溜まっている間はテールから読む）。
 ///
-/// [`claim_undelivered`] と同じく呼び出し側の Tx 上で行をロックする。返るイベントの集合の意味も同じ
+/// [`claim_undelivered`] と同じく呼び出し側の Tx 上で行をロックする（強さは `lock`）。返るイベントの集合の意味も同じ
 /// （未配送のものを id 順に最大 `limit` 件）だが、後からコミットした小さい id の行やアイドル判定の
 /// 外れる稀な行は、[`CLAIM_SWEEP_INTERVAL`]〜[`CLAIM_FULL_SWEEP_INTERVAL`] 遅れて届くことがある。
 pub async fn claim_undelivered_hinted(
@@ -338,15 +389,16 @@ pub async fn claim_undelivered_hinted(
     key: &str,
     consumer: &str,
     limit: i64,
+    lock: ClaimLock,
 ) -> Result<Vec<OutboxEvent>, StorageError> {
     let probe = claim_probe(&mut *conn).await?;
     let after = match hints.plan(key, probe) {
         ClaimPlan::Skip => return Ok(Vec::new()),
         ClaimPlan::Scan { after } => after,
     };
-    let events = claim_undelivered_after(&mut *conn, consumer, after, limit).await?;
-    // `SKIP LOCKED` の空振りは「未配送が無い」を意味しない。他のコンシューマの claim（outbox の行を
-    // `FOR UPDATE` で掴む）や GC が掴んでいる行は飛ばされる。それを見ずに `floor` を確定すると、その行は
+    let events = claim_undelivered_after(&mut *conn, consumer, after, limit, lock).await?;
+    // `SKIP LOCKED` の空振りは「未配送が無い」を意味しない。他のコンシューマの claim や GC が掴んでいる
+    // 行は、ロックが衝突すれば飛ばされる（[`ClaimLock`]）。それを見ずに `floor` を確定すると、その行は
     // 相手の Tx が終わった後も走査されず、下限 0 の全走査（[`CLAIM_FULL_SWEEP_INTERVAL`]）まで届かない。
     let verified_empty = match hints.settle_check_from(key, probe, after) {
         Some(from) if events.is_empty() => {
@@ -454,7 +506,7 @@ pub async fn mark_delivered(
     // 文のスナップショットで見えた行を、FK 検査の時点で並行 GC が消し終えていると FK 違反で落ちる
     // （バッチ全体が巻き戻る）。ロックを取れば、削除中の行はその完了を待って「消えた行」として
     // 外れる（消えたイベントは配送しようがないので台帳にも載せない）。claim 済みの行は既に
-    // `FOR UPDATE` を持っているので追加の待ちは無い。
+    // 同じかより強いロックを持っているので、追加の待ちは無い。
     sqlx::query(
         "INSERT INTO outbox_delivery (consumer, event_id, tenant_id) \
          SELECT $1, o.id, o.tenant_id \

@@ -98,6 +98,10 @@ impl DocumentParser for HttpDocumentParser {
         // worker 側は source_url / content_base64 の**排他**を検証する（両方/どちらも無しは 422）。
         let (key, value) = match req.source {
             ParseSource::Url(url) => ("source_url", url.to_string()),
+            // 0 バイト（新規の空のノートなど）は worker の入力検証（content_base64 は 1 文字以上）で
+            // 構造化されない 422 になり、原因不明の恒久エラーに見える。中身が空なのは文書が原因の
+            // 拒否なので、worker を呼ばずに worker と同じ `empty_document` で返す。
+            ParseSource::Bytes([]) => return Err(RagError::empty_document()),
             ParseSource::Bytes(bytes) => (
                 "content_base64",
                 base64::engine::general_purpose::STANDARD.encode(bytes),

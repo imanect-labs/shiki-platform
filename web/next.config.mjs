@@ -1,3 +1,6 @@
+import { existsSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 /** @type {import('next').NextConfig} */
 
 // BFF 同一オリジン化: ブラウザは web(:3000) だけを見て、API/認証はサーバ側で
@@ -14,7 +17,47 @@ if (!process.env.BACKEND_ORIGIN && process.env.NODE_ENV === "production") {
 }
 const backendOrigin = process.env.BACKEND_ORIGIN ?? "http://localhost:8080";
 
+// 画面のひな形の一覧（`/drive/[id]` の形・グループ名は除く）。エラーの記録（src/lib/web-error.ts）が、載せてよい
+// ひな形かどうかをこの一覧で確かめる。手で書かず src/app の page.tsx から作り、ビルド時に埋め込む。
+const appDir = fileURLToPath(new URL("./src/app", import.meta.url));
+const routeTemplates = (existsSync(appDir) ? readdirSync(appDir, { recursive: true }) : [])
+  .map((file) => String(file).replaceAll("\\", "/").split("/"))
+  .filter((parts) => parts.at(-1) === "page.tsx")
+  .map((parts) => `/${parts.slice(0, -1).filter((p) => !p.startsWith("(")).join("/")}`)
+  .sort();
+
+// ブラウザ用の JS の対応表（source map）を、公開される `.next/static` ではなく `.next/source-maps` に作る。エラーの記録の
+// 位置を元のファイルと行に戻すために、サーバーだけが読む（src/lib/source-position.ts）。`productionBrowserSourceMaps` は
+// 対応表を `.next/static` に出して公開するので使わない。ソースの中身は入れず、JS に対応表の URL も書かない。
+// SHIKI_SOURCE_MAPS=0 で作らない（記録は圧縮後の位置だけになる）。
+const sourceMaps = process.env.SHIKI_SOURCE_MAPS !== "0";
+
 const nextConfig = {
+  // `webpack()` を書くと、Next.js はビルドを別プロセスに分けるのを既定でやめる。分けたままにして、メモリの山を抑える。
+  experimental: { webpackBuildWorker: true },
+  webpack(config, { dev, isServer, webpack }) {
+    // 対応表の有無は、そのままではビルドのキャッシュの鍵に入らない（無しで作った分を使い回すと、対応表が出ない）。
+    if (!dev && typeof config.cache === "object") config.cache.version += `|source-maps=${sourceMaps}`;
+    if (sourceMaps && !dev && !isServer) {
+      config.plugins.push(
+        new webpack.SourceMapDevToolPlugin({
+          test: /\.js$/,
+          filename: "source-maps/[file].map",
+          append: false,
+          noSources: true,
+          moduleFilenameTemplate: "[resource-path]",
+        }),
+      );
+    }
+    return config;
+  },
+  // ビルド時に定数として埋め込む値（どれも公開してよい）。
+  env: {
+    SHIKI_DIST_DIR: process.env.NEXT_DIST_DIR || ".next",
+    SHIKI_ROUTE_TEMPLATES: routeTemplates.join(","),
+    // このビルドのコミット（Dockerfile の ARG）。渡さなければ空で、記録の `release` が付かないだけ。
+    SHIKI_BUILD_COMMIT: process.env.SHIKI_BUILD_COMMIT ?? "",
+  },
   reactStrictMode: true,
   // 出力先の差し替え（既定は .next）。起動中の本番ビルドを壊さずに別ポートで dev/build を並走させるときだけ
   // NEXT_DIST_DIR=.next-xxx を渡す（.gitignore・eslint・tsconfig は .next-* を除外済み）。

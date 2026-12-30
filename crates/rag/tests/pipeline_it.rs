@@ -669,6 +669,51 @@ async fn duplicate_events_do_not_double_ingest() {
     assert_eq!(status, "succeeded");
 }
 
+/// 0 バイトのファイルは、文字コード変換（HTML）や署名付き URL（PDF など）の経路に入る前に
+/// worker を呼ばず `empty_document`（文書が原因の拒否）で DLQ へ送る。
+///
+/// パーサーは呼ばれると毎回一時エラーを返すので、呼ばれていたら再試行に回り
+/// `empty_document` での dead にはならない（= 呼ばれていないことの確認になる）。
+#[tokio::test]
+async fn empty_file_is_rejected_as_empty_document_without_calling_parser() {
+    let Some(env) = setup(FakeParser {
+        calls: AtomicUsize::new(0),
+        transient_failures: Some(usize::MAX),
+        permanent_failure: false,
+    })
+    .await
+    else {
+        return;
+    };
+    for (name, content_type) in [
+        ("empty.md", "text/markdown"),
+        ("empty.html", "text/html"),
+        ("empty.pdf", "application/pdf"),
+    ] {
+        let node = create_file_with_event(&env, None, name).await;
+        sqlx::query(
+            "update node set size_bytes = 0, content_type = $3 \
+             where tenant_id = $1 and org = $4 and id = $2",
+        )
+        .bind(env.ctx.tenant_id())
+        .bind(node)
+        .bind(content_type)
+        .bind(env.ctx.org())
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        drain_pipeline(&env).await;
+
+        let (status, last_error) = job_status(&env, node, "create").await.unwrap();
+        assert_eq!(status, "dead", "{name}: 再試行せず DLQ");
+        let last_error = last_error.unwrap_or_default();
+        assert!(
+            last_error.contains("empty_document"),
+            "{name}: worker を呼ばずに空の文書として拒否する: {last_error}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn permanent_parse_failure_goes_straight_to_dlq_and_requeue_recovers() {
     let Some(env) = setup(FakeParser {

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 import { cleanupAll, loginViaKeycloak, removeWorkflowApi, uniqueName } from "./helpers";
 
@@ -102,6 +102,31 @@ test("実行履歴: 失敗詳細→フィルタ→失敗ステップから再開
 
 const SHOTS = process.env.E2E_SHOTS_DIR;
 
+/// BUG-72 のテストが開いたスマホの画面。
+let openPhone: BrowserContext | null = null;
+
+/// 画面は表示後も実行の詳細を取り直すため、差し替えの途中（route.fetch）で閉じると、閉じた後に差し替えが失敗して
+/// テストが落ちる。差し替えを外してから閉じる（外すのに失敗しても閉じる）。close() は 2 回目を呼んでもすぐ返るので、
+/// 参照は先に消す。
+async function closePhone() {
+  const ctx = openPhone;
+  openPhone = null;
+  if (!ctx) return;
+  try {
+    await ctx.unrouteAll({ behavior: "ignoreErrors" });
+  } finally {
+    await ctx.close();
+  }
+}
+
+// テスト全体のタイムアウトで本文の finally に届かなくても、PC とスマホの差し替えを外してから閉じる。
+test.afterEach(async ({ page }) =>
+  cleanupAll(
+    () => page.unrouteAll({ behavior: "ignoreErrors" }),
+    () => closePhone(),
+  ),
+);
+
 /// 承認の実行主体が失権したときに step に残る誤り（D-62・`relay_approval` の文言とコード）。
 const ACTOR_UNAVAILABLE = {
   code: "actor_unavailable",
@@ -128,14 +153,6 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
   test.setTimeout(180_000);
   await loginViaKeycloak(page);
   const id = await createFailingFlow(page, uniqueName("history-code"));
-  const phoneCtx = await browser.newContext({
-    storageState: await page.context().storageState(),
-    viewport: { width: 390, height: 844 },
-    hasTouch: true,
-    isMobile: true,
-    deviceScaleFactor: 2,
-    ignoreHTTPSErrors: true,
-  });
   try {
     const cookies = await page.context().cookies();
     const csrf = cookies.find((c) => c.name === "shiki_csrf")?.value ?? "";
@@ -154,7 +171,8 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
       .toBe("failed");
 
     // 失敗した step の誤りを、承認の実行主体が失権したときのもの（長いコード）にして描かせる（描画だけを見る）。
-    const asActorUnavailable = async (p: Page) =>
+    // 差し替えは付けた先ごとに、閉じる前に外す（closePhone・afterEach）。
+    const asActorUnavailable = async (p: Page | BrowserContext) =>
       p.route(`**/api/workflows/${id}/runs/${runId}`, async (route) => {
         if (route.request().method() !== "GET") return route.continue();
         const res = await route.fetch();
@@ -163,18 +181,31 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
         await route.fulfill({ response: res, json: body });
       });
 
-    const phone = await phoneCtx.newPage();
-    await asActorUnavailable(phone);
-    await phone.goto(`/workflows/${id}/runs?run=${runId}`);
-    const sheet = phone.locator('[role="dialog"]');
-    await expect(sheet.getByText(ACTOR_UNAVAILABLE.message)).toBeVisible({ timeout: 30_000 });
-    // コードは語の途中で折り返さず（1 行に収まり）、省略もされない。シートも横にはみ出さない。
-    expect(await linesOf(phone, ACTOR_UNAVAILABLE.code)).toBe(1);
-    const code = sheet.getByTestId("step-error-code");
-    await expect(code).toHaveText(`（${ACTOR_UNAVAILABLE.code}）`);
-    expect(await code.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    if (SHOTS) await phone.screenshot({ path: `${SHOTS}/bug72-step-error-phone.png` });
+    const phoneCtx = (openPhone = await browser.newContext({
+      storageState: await page.context().storageState(),
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2,
+      ignoreHTTPSErrors: true,
+    }));
+    try {
+      await asActorUnavailable(phoneCtx);
+      const phone = await phoneCtx.newPage();
+      await phone.goto(`/workflows/${id}/runs?run=${runId}`);
+      const sheet = phone.locator('[role="dialog"]');
+      await expect(sheet.getByText(ACTOR_UNAVAILABLE.message)).toBeVisible({ timeout: 30_000 });
+      // コードは語の途中で折り返さず（1 行に収まり）、省略もされない。シートも横にはみ出さない。
+      expect(await linesOf(phone, ACTOR_UNAVAILABLE.code)).toBe(1);
+      const code = sheet.getByTestId("step-error-code");
+      await expect(code).toHaveText(`（${ACTOR_UNAVAILABLE.code}）`);
+      expect(await code.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      if (SHOTS) await phone.screenshot({ path: `${SHOTS}/bug72-step-error-phone.png` });
+    } finally {
+      // スマホの確認はここまで（成功でも失敗でも）。PC の確認の裏で取り直しが走らないよう、差し替えを外して閉じる。
+      await closePhone();
+    }
 
     // PC でも同じ。
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -185,11 +216,15 @@ test("実行履歴: step の誤りのコードは、スマホでも語の途中�
     expect(await linesOf(page, ACTOR_UNAVAILABLE.code)).toBe(1);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/bug72-step-error-pc.png` });
   } finally {
-    await page.unrouteAll({ behavior: "ignoreErrors" });
-    await phoneCtx.close().catch(() => undefined);
-    const cookies = await page.context().cookies();
-    const csrf = cookies.find((c) => c.name === "shiki_csrf")?.value ?? "";
-    const res = await page.request.delete(`/api/artifacts/${id}`, { headers: { "x-csrf-token": csrf } });
-    expect([204, 404]).toContain(res.status());
+    // 外すのに失敗しても、ワークフローの削除まで試す。
+    await cleanupAll(
+      () => page.unrouteAll({ behavior: "ignoreErrors" }),
+      async () => {
+        const cookies = await page.context().cookies();
+        const csrf = cookies.find((c) => c.name === "shiki_csrf")?.value ?? "";
+        const res = await page.request.delete(`/api/artifacts/${id}`, { headers: { "x-csrf-token": csrf } });
+        expect([204, 404]).toContain(res.status());
+      },
+    );
   }
 });

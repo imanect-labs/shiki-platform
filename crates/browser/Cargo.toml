@@ -32,6 +32,12 @@ url.workspace = true
 tokio = { workspace = true }
 async-trait.workspace = true
 
+# 計算量のテストで、テストのスレッドの CPU 時間を測る（並列の他テストに待たされた時間を数えない）。
+# workspace は unsafe_code = forbid のため、clock_gettime の安全ラッパとして使う。
+# 対象 OS は nix 0.29 が CLOCK_THREAD_CPUTIME_ID を公開する範囲（render_tests.rs の cfg と揃える）。
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "dragonfly"))'.dev-dependencies]
+nix = { version = "0.29", features = ["time"] }
+
 # lib 名 authz / sandbox_client / web_access で参照するため machete が誤検出する（実際は使用中）。
 [package.metadata.cargo-machete]
 ignored = ["shiki-authz", "shiki-sandbox-client", "shiki-web-access"]
